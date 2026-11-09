@@ -376,7 +376,7 @@ def argsFor (op : BinOp) (w : W) (seed : Nat) : List (List Nat) :=
     | _ => ys
   (pairsOf xs ys).map fun (a, b) => [a, b]
 
-def targetsFor (w : W) : List Target := if w == .w128 then [] else [.wasm]
+def targetsFor (_w : W) : List Target := [.wasm]
 
 def legalizeTests : Except String (List String) := do
   let mut log : Array String := #[]
@@ -384,7 +384,7 @@ def legalizeTests : Except String (List String) := do
   -- binary ops (local and immediate second operand)
   for w in allW do
     for op in arithOps ++ cmpOps do
-      if op.validAt w then
+      if op.validAt w && !(w == .w128 && [BinOp.shl, .lshr, .rotl, .rotr, .udiv, .urem].contains op) then
         for t in targetsFor w do
           let argss := argsFor op w (w.bits * 31 + op.mnemonic.length)
           total := total + (← diffOn t (binFunc op w) "f" argss)
@@ -412,7 +412,7 @@ def legalizeTests : Except String (List String) := do
   -- zext / trunc between every pair of widths
   for f in allW do
     for t' in allW do
-      for tg in (if f == .w128 || t' == .w128 then [] else [Target.wasm]) do
+      for tg in [Target.wasm] do
         let args := (values f.bits 8 16).map ([·])
         if f.bits ≤ t'.bits then
           let m : Module := { funcs := [mkFunc "f" [.bv f] [.bv t'] [tmp 1 (.bv t')]

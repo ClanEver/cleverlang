@@ -17,8 +17,11 @@ Owner: legalization component. Each rewrite must preserve the interpreter semant
     mask; `mulhiU` is `mul` + `lshr`. Loads/stores of narrow widths use the relaxed forms.
   - **native** `bv 32/64` stay, except `mulhiU` (64: four 32×32→64 multiplies on halves;
     32: via a 64-bit product).
+  - **pairs**: `bv 128` becomes `(lo, hi) : bv 64` (params and results: lo first). `add sub`
+    with carry/borrow, `mul` = `lo·lo` (+ `mulhiU 64` expansion) + cross terms, bitwise per
+    limb, comparisons lexicographic.
   - comparisons write `bv 32` (relaxed form) and every condition is a `bv 32`;
-  - not implemented yet: `bv 128` values, memory instructions and calls.
+  - not implemented yet: 128-bit shifts, rotates and division, memory instructions and calls.
 * `wgsl` — not implemented yet.
 
 After a wasm rewrite the result is checked with `validate`.
@@ -242,7 +245,7 @@ def wasmCfg : Cfg :=
     narrow := [.w1, .w8, .w16], native := [.w32, .w64] }
 
 inductive Cat where
-  | narrow | native
+  | narrow | native | pair
   deriving BEq, Inhabited
 
 /-- How an original local is represented after the rewrite. -/
@@ -250,12 +253,14 @@ inductive Rep where
   /-- One local of (physical) width `w`. -/
   | one (id : LocalId) (w : W)
   | ptr (id : LocalId)
+  | two (lo hi : LocalId)
   deriving Inhabited
 
 /-- A rewritten operand. -/
 inductive LV where
   | one (o : Operand) (w : W)
   | ptr (o : Operand)
+  | two (lo hi : Operand)
   deriving Inhabited
 
 structure LSt where
@@ -276,12 +281,14 @@ def catOf (w : W) : LM Cat := do
   let c ← read
   if c.narrow.contains w then pure .narrow
   else if c.native.contains w then pure .native
+  else if w == c.wide then pure .pair
   else lfail s!"{w} values are not supported on {c.target}"
 
 def physOf (w : W) : LM W := do
   match ← catOf w with
   | .narrow => pure .w32
   | .native => pure w
+  | .pair => pure (← read).limb
 
 def freshL (ty : VTy) (name : String := "lg") (mutable : Bool := false) : LM LocalId := do
   let s ← get
@@ -331,6 +338,10 @@ def selL (ty : VTy) (c a b : Operand) : LM Operand := do
   emitL (.select d ty c a b)
   pure (.local d)
 
+def boolToLimb (b : Operand) : LM Operand := do
+  let c ← read
+  zextL c.boolW c.limb b
+
 def repOf (id : LocalId) : LM Rep := do
   match (← get).reps[id]? with
   | some r => pure r
@@ -342,10 +353,14 @@ def rd (o : Operand) : LM LV := do
     match ← catOf w with
     | .narrow => pure (.one (.imm .w32 n) .w32)
     | .native => pure (.one (.imm w n) w)
+    | .pair =>
+      let L := (← read).limb
+      pure (.two (imm L n) (imm L (n >>> L.bits)))
   | .local id =>
     match ← repOf id with
     | .one i w => pure (.one (.local i) w)
     | .ptr i => pure (.ptr (.local i))
+    | .two a b => pure (.two (.local a) (.local b))
 
 def rdOne (o : Operand) : LM (Operand × W) := do
   match ← rd o with
@@ -356,10 +371,12 @@ def rdOne (o : Operand) : LM (Operand × W) := do
 def LV.flat : LV → List Operand
   | .one x _ => [x]
   | .ptr x => [x]
+  | .two a b => [a, b]
 
 def Rep.flat : Rep → List LocalId
   | .one i _ => [i]
   | .ptr i => [i]
+  | .two a b => [a, b]
 
 def flatTy (t : VTy) : LM (List VTy) := do
   match t with
@@ -370,12 +387,16 @@ def flatTy (t : VTy) : LM (List VTy) := do
     match ← catOf w with
     | .narrow => pure [.bv .w32]
     | .native => pure [.bv w]
+    | .pair => let L := (← read).limb; pure [.bv L, .bv L]
 
 /-- Turn any value into a target condition (`boolW`, true iff nonzero). -/
 def cond (o : Operand) : LM Operand := do
   let c ← read
   match ← rd o with
   | .one x w => if w == c.boolW then pure x else bn .ne w x (.imm w 0)
+  | .two a b =>
+    let t ← bn .or c.limb a b
+    bn .ne c.limb t (.imm c.limb 0)
   | .ptr _ => lfail "pointer used as a condition"
 
 /-! ## Limb arithmetic -/
@@ -407,6 +428,61 @@ def mulhiLimb (a b : Operand) : LM Operand := do
   let r1 ← bn .add L r0 hlh
   bn .add L r1 midh
 
+abbrev Pair := Operand × Operand
+
+def pairAdd (a b : Pair) : LM Pair := do
+  let L := (← read).limb
+  let lo ← bn .add L a.1 b.1
+  let c ← bn .ult L lo a.1
+  let cz ← boolToLimb c
+  let h ← bn .add L a.2 b.2
+  let hi ← bn .add L h cz
+  pure (lo, hi)
+
+def pairSub (a b : Pair) : LM Pair := do
+  let L := (← read).limb
+  let lo ← bn .sub L a.1 b.1
+  let bw ← bn .ult L a.1 b.1
+  let bz ← boolToLimb bw
+  let h ← bn .sub L a.2 b.2
+  let hi ← bn .sub L h bz
+  pure (lo, hi)
+
+def pairMul (a b : Pair) : LM Pair := do
+  let L := (← read).limb
+  let lo ← bn .mul L a.1 b.1
+  let h ← mulhiLimb a.1 b.1
+  let x ← bn .mul L a.1 b.2
+  let y ← bn .mul L a.2 b.1
+  let s ← bn .add L h x
+  let hi ← bn .add L s y
+  pure (lo, hi)
+
+/-- Boolean `and` / `or` at `boolW`. -/
+def band (a b : Operand) : LM Operand := do bn .and (← read).boolW a b
+def bor (a b : Operand) : LM Operand := do bn .or (← read).boolW a b
+
+def pairCmp (op : BinOp) (a b : Pair) : LM Operand := do
+  let L := (← read).limb
+  match op with
+  | .eq => do band (← bn .eq L a.1 b.1) (← bn .eq L a.2 b.2)
+  | .ne => do bor (← bn .ne L a.1 b.1) (← bn .ne L a.2 b.2)
+  | .ult | .ule =>
+    let hl ← bn .ult L a.2 b.2
+    let he ← bn .eq L a.2 b.2
+    let ll ← bn op L a.1 b.1
+    bor hl (← band he ll)
+  | .ugt => pairCmp' .ult b a
+  | .uge => pairCmp' .ule b a
+  | _ => lfail s!"pairCmp: {op.mnemonic} is not a comparison"
+where
+  pairCmp' (op : BinOp) (a b : Pair) : LM Operand := do
+    let L := (← read).limb
+    let hl ← bn .ult L a.2 b.2
+    let he ← bn .eq L a.2 b.2
+    let ll ← bn op L a.1 b.1
+    bor hl (← band he ll)
+
 /-- `(x << k) | (x >> s)` rotation on a single value of width `w` held in a `p`-bit local
 (`p = w` or a widened narrow value), rotate amount `k mod w`, result masked to `w` bits. -/
 def rotSingle (left : Bool) (w p : W) (x k : Operand) : LM Operand := do
@@ -426,6 +502,14 @@ def writeOne (dst : LocalId) (v : Operand) : LM Unit := do
   match ← repOf dst with
   | .one d _ => emitL (.mov d v)
   | .ptr d => emitL (.mov d v)
+  | .two .. => lfail "single value written to a pair"
+
+def writeTwo (dst : LocalId) (p : Pair) : LM Unit := do
+  match ← repOf dst with
+  | .two lo hi =>
+    emitL (.mov lo p.1)
+    emitL (.mov hi p.2)
+  | _ => lfail "pair written to a single local"
 
 /-- Write a boolean (`boolW`, 0/1) into `dst`, whatever its representation. -/
 def writeBool (dst : LocalId) (b : Operand) : LM Unit := do
@@ -437,11 +521,15 @@ def writeBool (dst : LocalId) (b : Operand) : LM Unit := do
     else
       -- boolean into a narrower local (wasm 0/1 i32 into a native bv1: not reachable)
       emitL (.trunc d c.boolW w b)
+  | .two lo hi =>
+    emitL (.mov lo (← boolToLimb b))
+    emitL (.mov hi (imm c.limb 0))
   | .ptr _ => lfail "boolean written to a pointer"
 
 /-- Comparison of two rewritten operands at original width `w`; returns a `boolW` value. -/
 def cmpLV (op : BinOp) (_w : W) (A B : LV) : LM Operand := do
   match A, B with
+  | .two a0 a1, .two b0 b1 => pairCmp op (a0, a1) (b0, b1)
   | .one x p, .one y _ =>
     bn op p x y
   | _, _ => lfail s!"{op.mnemonic}: operand shapes differ"
@@ -473,7 +561,18 @@ def narrowBin (d : LocalId) (op : BinOp) (w : W) (x y : Operand) : LM Unit := do
   | .rotl | .rotr => emitL (.mov d (← rotSingle (op == .rotl) w p x y))
   | _ => lfail s!"narrowBin: {op.mnemonic}"
 
+def pairBin (op : BinOp) (a b : Pair) : LM Pair := do
+  let c ← read
+  let L := c.limb
+  match op with
+  | .add => pairAdd a b
+  | .sub => pairSub a b
+  | .mul => pairMul a b
+  | .and | .or | .xor => do pure (← bn op L a.1 b.1, ← bn op L a.2 b.2)
+  | _ => lfail s!"pairBin: {op.mnemonic}"
+
 partial def legInst (i : Inst) : LM Unit := do
+  let c ← read
   match i with
   | .bin dst op w a b =>
     unless op.validAt w do lfail s!"{op.mnemonic} at width {w} is ill-formed"
@@ -482,6 +581,7 @@ partial def legInst (i : Inst) : LM Unit := do
     if op.isComparison then writeBool dst (← cmpLV op w A B)
     else
       match ← catOf w, A, B with
+      | .pair, .two a0 a1, .two b0 b1 => writeTwo dst (← pairBin op (a0, a1) (b0, b1))
       | .narrow, .one x _, .one y _ =>
         let .one d _ ← repOf dst | lfail "bin: dst shape"
         narrowBin d op w x y
@@ -493,9 +593,18 @@ partial def legInst (i : Inst) : LM Unit := do
     match ← catOf w, ← rd a, ← repOf dst with
     | .narrow, .one x _, .one d _ => emitL (.bin d .xor .w32 x (imm .w32 w.mask))
     | .native, .one x _, .one d _ => emitL (.not d w x)
+    | .pair, .two x0 x1, .two d0 d1 =>
+      emitL (.not d0 c.limb x0)
+      emitL (.not d1 c.limb x1)
     | _, _, _ => lfail "not: shapes"
   | .zext dst _ _ a =>
     match ← repOf dst, ← rd a with
+    | .two lo hi, .two x0 x1 =>
+      emitL (.mov lo x0)
+      emitL (.mov hi x1)
+    | .two lo hi, .one x p =>
+      emitL (.mov lo (← zextL p c.limb x))
+      emitL (.mov hi (imm c.limb 0))
     | .one d p', .one x p =>
       if p == p' then emitL (.mov d x)
       else if p.bits < p'.bits then emitL (.zext d p p' x)
@@ -503,8 +612,12 @@ partial def legInst (i : Inst) : LM Unit := do
     | _, _ => lfail "zext: shapes"
   | .trunc dst f t a =>
     match ← repOf dst, ← rd a with
+    | .two lo hi, .two x0 x1 =>
+      emitL (.mov lo x0)
+      emitL (.mov hi x1)
     | .one d p', A =>
       let (x, p) ← match A with
+        | .two x0 _ => pure (x0, c.limb)
         | .one x p => pure (x, p)
         | .ptr _ => lfail "trunc of a pointer"
       let needMask := t.bits < p'.bits && t.bits < f.bits
@@ -523,11 +636,17 @@ partial def legInst (i : Inst) : LM Unit := do
     match ← repOf dst, ← rd a, ← rd b with
     | .one d p, .one x _, .one y _ => emitL (.select d (.bv p) cv x y)
     | .ptr d, .ptr x, .ptr y => emitL (.select d .ptr cv x y)
+    | .two d0 d1, .two x0 x1, .two y0 y1 =>
+      emitL (.select d0 (.bv c.limb) cv x0 y0)
+      emitL (.select d1 (.bv c.limb) cv x1 y1)
     | _, _, _ => lfail s!"select ({ty}): shapes"
   | .mov dst src =>
     match ← repOf dst, ← rd src with
     | .one d _, .one x _ => emitL (.mov d x)
     | .ptr d, .ptr x => emitL (.mov d x)
+    | .two d0 d1, .two x0 x1 =>
+      emitL (.mov d0 x0)
+      emitL (.mov d1 x1)
     | _, _ => lfail "mov: shapes"
   | .alloca .. | .dataAddr .. | .addr .. | .load .. | .store .. | .memcpy .. | .memset ..
   | .call .. => lfail "memory and call instructions are not implemented"
@@ -571,6 +690,10 @@ def legFunc (f : Func) : LM Func := do
       | .native =>
         push (.bv w) l.name
         modify fun s => { s with reps := s.reps.insert l.id (.one l.id w) }
+      | .pair =>
+        push (.bv c.limb) (l.name ++ "_lo")
+        let hi ← freshL (.bv c.limb) (l.name ++ "_hi") l.mutable
+        modify fun s => { s with reps := s.reps.insert l.id (.two l.id hi) }
   let params ← f.params.mapM fun p => do pure (← repOf p).flat
   let results ← f.results.mapM flatTy
   let (_, body) ← collectL (f.body.forM legInst)
