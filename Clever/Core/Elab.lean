@@ -531,6 +531,17 @@ partial def needsContext : Syntax.Expr → Bool
 def suffixWidth : Syntax.IntSuffix → Width
   | .u8 => .w8 | .u16 => .w16 | .u32 => .w32 | .u64 => .w64 | .u128 => .w128
 
+def widthHalf? : Width → Option Width
+  | .w16 => some .w8 | .w32 => some .w16 | .w64 => some .w32 | .w128 => some .w64
+  | .w8 => none
+
+/-- `toU64` ↦ `(false, w64)`, `truncU32` ↦ `(true, w32)`. -/
+def castTarget? (m : String) : Option (Bool × Width) :=
+  Width.all.findSome? fun w =>
+    if m == s!"toU{w.bits}" then some (false, w)
+    else if m == s!"truncU{w.bits}" then some (true, w)
+    else none
+
 def arithOp : Syntax.BinOp → BinOp
   | .add => .addChecked | .sub => .subChecked | .mul => .mulChecked
   | .addWrap => .addWrap | .subWrap => .subWrap | .mulWrap => .mulWrap
@@ -696,7 +707,7 @@ partial def elabExpr (e : Syntax.Expr) (exp : Option Ty) : ElabM Expr := do
   | .unary p op a => elabUnary p op a exp
   | .binary p op l r => elabBinary p op l r exp
   | .call p f args => elabCall p f args exp
-  | .methodCall p _ m _ => throwAt p s!"method `{m}`: methods are not implemented yet"
+  | .methodCall p r m args => elabMethod p r m args exp
   | .field p _ n => throwAt p s!"field `{n}`: record field access is not implemented yet"
   | .index p a i => do
     let a' ← elabExpr a none
@@ -943,17 +954,20 @@ partial def elabArrayLit (p : Pos) (es : List Syntax.Expr) (exp : Option Ty) : E
     let (es', et) ← elabBranches es none
     pure (.arrayLit (.array et es.length) es')
 
--- ### Calls
+-- ### Calls, intrinsics, methods
 
 partial def elabCall (p : Pos) (f : String) (args : List Syntax.Arg) (exp : Option Ty) :
     ElabM Expr := do
   if (← lookupLocal? f).isSome then throwAt p s!"`{f}` is a variable, not a function"
+  if let some op := Intrinsic.ofName? f then return ← elabIntrinsic p op args exp
   match ← findDecl? f with
   | some (.func d) => elabFunCall p d args exp
   | some (.data d) => throwAt p s!"record `{d.name}`: record construction is not implemented yet"
   | some (.const _) => throwAt p s!"constant `{f}` is not a function"
   | some (.law _) => throwAt p s!"law `{f}` cannot be called"
-  | none => throwAt p s!"unknown function `{f}`"
+  | none =>
+    if (castTarget? f).isSome then throwAt p s!"`{f}` is a method: write `x.{f}()`"
+    else throwAt p s!"unknown function `{f}`"
 
 partial def elabFunCall (p : Pos) (d : Syntax.FunDecl) (args : List Syntax.Arg)
     (exp : Option Ty) : ElabM Expr := do
@@ -985,6 +999,55 @@ partial def elabCallArg (fname : String) (prm : Param) (a : Syntax.Arg) : ElabM 
   match prm.mode with
   | .own => pure (.val (← elabExpr a.value (some prm.ty)))
   | _ => throwAt a.pos s!"argument for borrowed parameter `{prm.name}` of `{fname}`: borrows are not implemented yet"
+
+partial def elabIntrinsic (p : Pos) (op : Intrinsic) (args : List Syntax.Arg) (exp : Option Ty) :
+    ElabM Expr := do
+  if args.any (·.name.isSome) then throwAt p s!"`{op.name}` takes positional arguments"
+  let [a, b] := args.map (·.value) | throwAt p s!"`{op.name}` takes 2 arguments, got {args.length}"
+  match op with
+  | .mulHi | .mulWide =>
+    let opExp ← match op, exp with
+      | .mulWide, some (.uint w) => match widthHalf? w with
+        | some h => pure (some (Ty.uint h))
+        | none => throwAt p "type mismatch: `mulWide` cannot produce U8"
+      | .mulWide, some t => throwAt p s!"type mismatch: expected {t}, found the result of `mulWide`"
+      | _, e => pure e
+    let (a', b') ← elabPair a b opExp
+    let some w := a'.ty.width? | throwAt p s!"`{op.name}` needs unsigned integers, found {a'.ty}"
+    let some w2 := w.double? | throwAt p s!"`{op.name}` is not supported on U128"
+    let rt := if op == .mulHi then a'.ty else .uint w2
+    expectTy p exp rt
+    pure (.intrinsic rt op [a', b'])
+  | .rotl | .rotr =>
+    let x ← elabExpr a exp
+    unless x.ty.isUInt do throwAt p s!"`{op.name}` needs an unsigned integer, found {x.ty}"
+    let k ← elabAmount b x.ty
+    pure (.intrinsic x.ty op [x, k])
+
+partial def elabMethod (p : Pos) (recv : Syntax.Expr) (m : String) (args : List Syntax.Arg)
+    (exp : Option Ty) : ElabM Expr := do
+  match castTarget? m with
+  | some (isTrunc, w) =>
+    unless args.isEmpty do throwAt p s!"`{m}` takes no arguments"
+    let t := Ty.uint w
+    expectTy p exp t
+    if !isTrunc && needsContext recv then return ← elabExpr recv (some t)
+    let r ← elabExpr recv none
+    match r.ty with
+    | .uint wr =>
+      if isTrunc then
+        if w == wr then pure r
+        else if w.lt wr then pure (.cast t .trunc r)
+        else throwAt p s!"`{m}()` cannot widen {r.ty} to {t}; use `.to{t}()`"
+      else
+        if w == wr then pure r
+        else if wr.lt w then pure (.cast t .zext r)
+        else throwAt p s!"`{m}()` would narrow {r.ty} to {t}; use `.trunc{t}()` to truncate explicitly"
+    | .bool =>
+      if isTrunc then throwAt p s!"`{m}()` needs an unsigned integer; use `.to{t}()` for Bool"
+      else pure (.cast t .boolToUInt r)
+    | rt => throwAt p s!"cannot convert a value of type {rt} with `{m}()`"
+  | none => throwAt p s!"unknown method `{m}`"
 
 -- ### Statements
 
@@ -1176,6 +1239,10 @@ def elabProgram (prog : Syntax.Program) : Except String Program := do
         throwAt d.pos s!"duplicate declaration `{d.name}` (first declared at {q})"
       if reservedNames.contains d.name then
         throwAt d.pos s!"`{d.name}` is a built-in type name and cannot be redeclared"
+      if (Intrinsic.ofName? d.name).isSome then
+        throwAt d.pos s!"`{d.name}` is a built-in intrinsic and cannot be redeclared"
+      if (castTarget? d.name).isSome then
+        throwAt d.pos s!"`{d.name}` is a built-in method name and cannot be redeclared"
       seen := seen ++ [(d.name, d.pos)]
     for d in prog.decls do
       if let .data dd := d then let _ ← getData dd.pos dd.name

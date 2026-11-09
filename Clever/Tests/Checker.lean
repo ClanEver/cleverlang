@@ -382,6 +382,43 @@ def asg : List SD := [
 #guard hasErr [data_ "A" [("b", ty "B")], data_ "B" [("a", tArr (ty "A") 2)]] "contains itself"
 #guard hasErr [data_ "A" [("x", tU64), ("x", tU8)]] "duplicate field `x`"
 
+/-! ## Casts and intrinsics -/
+
+def casts : List SD := [
+  fnE "widen" [own "x" tU8] (some tU128) (meth (v "x") "toU128"),
+  fnE "trunc" [own "x" tU64] (some tU8) (meth (v "x") "truncU8"),
+  fnE "b2u" [own "b" tBool] (some tU64) (meth (v "b") "toU64"),
+  fnE "same" [own "x" tU64] (some tU64) (meth (v "x") "toU64"),
+  fnE "lit" [] (some tU64) (meth (n 5) "toU64"),
+  fnE "hi" [own "a" tU64, own "b" tU64] (some tU64) (call "mulHi" [v "a", v "b"]),
+  fnE "wide" [own "a" tU64, own "b" tU64] (some tU128) (call "mulWide" [v "a", v "b"]),
+  fnE "wide32" [own "a" tU32] (some tU64) (call "mulWide" [v "a", n 3]),
+  fnE "rl" [own "x" tU64, own "k" tU32] (some tU64) (call "rotl" [v "x", v "k"]),
+  fnE "rr" [own "x" tU8] (some tU8) (call "rotr" [v "x", n 1])
+]
+#guard ok casts
+#guard run casts "widen" [U .w8 200] == "200"
+#guard run casts "trunc" [U64 0x1234] == "52"
+#guard run casts "b2u" [.bool true] == "1"
+#guard run casts "same" [U64 9] == "9"
+#guard run casts "lit" [] == "5"
+#guard run casts "hi" [U64 (2^64 - 1), U64 (2^64 - 1)] == s!"{2^64 - 2}"
+#guard run casts "wide" [U64 (2^64 - 1), U64 (2^64 - 1)] == s!"{(2^64 - 1) * (2^64 - 1)}"
+#guard run casts "wide32" [U .w32 (2^32 - 1)] == s!"{(2^32 - 1) * 3}"
+#guard run casts "rl" [U64 (2^63 + 1), U .w32 1] == "3"
+#guard run casts "rl" [U64 5, U .w32 64] == "5"
+#guard run casts "rr" [U .w8 1] == "128"
+#guard (match funcBody casts "same" with | some (.var ..) => true | _ => false)
+#guard (match funcBody casts "widen" with | some (.cast (.uint .w128) .zext _) => true | _ => false)
+#guard (match funcBody casts "rl" with
+  | some (.intrinsic _ .rotl [_, .cast (.uint .w64) .zext _]) => true | _ => false)
+#guard hasErr [fnE "f" [own "x" tU64] (some tU8) (meth (v "x") "toU8")] "would narrow U64 to U8"
+#guard hasErr [fnE "f" [own "x" tU8] (some tU64) (meth (v "x") "truncU64")] "cannot widen U8"
+#guard hasErr [fnE "f" [own "x" tU128] (some tU128) (call "mulHi" [v "x", v "x"])] "not supported on U128"
+#guard hasErr [fnE "f" [own "x" tU64] (some tU64) (meth (v "x") "frob")] "unknown method `frob`"
+#guard hasErr [fnE "f" [own "x" tU64] (some tU64) (call "toU64" [v "x"])] "is a method"
+#guard hasErr [fnE "mulHi" [own "x" tU64] (some tU64) (v "x")] "built-in intrinsic"
+
 /-! ## Ownership on hand-built Core (bypassing Elab) -/
 
 open Core in
