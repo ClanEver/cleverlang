@@ -293,57 +293,77 @@ def u_check (x : UInt64) : UInt64 :=
 def u_mk (l_run : UInt64) (l_check : UInt64) : UInt64 :=
   (l_run ^^^ l_check)
 
-/-! ## Laws -/
+/-! ## Law statements -/
 
 /-- Clever law `xor_self`. -/
-theorem xor_self : ∀ (x : UInt64), ((x ^^^ x) == (0 : UInt64)) = true := by
-  intro x; simp
+def xor_self.stmt : Prop := ∀ (x : UInt64), ((x ^^^ x) == (0 : UInt64)) = true
 
 /-- Evaluate the claim of law `xor_self` (`false` if it traps). -/
 def xor_self.check (x : UInt64) : Bool :=
   ((x ^^^ x) == (0 : UInt64))
 
 /-- Clever law `xor_self_bv`. -/
-theorem xor_self_bv : ∀ (x : UInt64), ((x ^^^ x) == (0 : UInt64)) = true := by
-  bv_decide
+def xor_self_bv.stmt : Prop := ∀ (x : UInt64), ((x ^^^ x) == (0 : UInt64)) = true
 
 /-- Evaluate the claim of law `xor_self_bv` (`false` if it traps). -/
 def xor_self_bv.check (x : UInt64) : Bool :=
   ((x ^^^ x) == (0 : UInt64))
 
 /-- Clever law `xor_self_simp`. -/
-theorem xor_self_simp : ∀ (x : UInt64), ((x ^^^ x) == (0 : UInt64)) = true := by
-  simp
+def xor_self_simp.stmt : Prop := ∀ (x : UInt64), ((x ^^^ x) == (0 : UInt64)) = true
 
 /-- Evaluate the claim of law `xor_self_simp` (`false` if it traps). -/
 def xor_self_simp.check (x : UInt64) : Bool :=
   ((x ^^^ x) == (0 : UInt64))
 
 /-- Clever law `check_succ`. -/
-theorem check_succ : ∀ (x : UInt64), ((u_check x) == ((u_run x) + (1 : UInt64))) = true := by
-  intro y
-  simp [u_check, u_run]
+def check_succ.stmt : Prop := ∀ (x : UInt64), ((u_check x) == ((u_run x) + (1 : UInt64))) = true
 
 /-- Evaluate the claim of law `check_succ` (`false` if it traps). -/
 def check_succ.check (x : UInt64) : Bool :=
   ((u_check x) == ((u_run x) + (1 : UInt64)))
 
 /-- Clever law `mk_self`. -/
-theorem mk_self : ∀ (a : UInt64) (b : UInt64), ((u_mk a a) == (b ^^^ b)) = true := by
-  intro a b
-  simp [u_mk]
+def mk_self.stmt : Prop := ∀ (a : UInt64) (b : UInt64), ((u_mk a a) == (b ^^^ b)) = true
 
 /-- Evaluate the claim of law `mk_self` (`false` if it traps). -/
 def mk_self.check (a : UInt64) (b : UInt64) : Bool :=
   ((u_mk a a) == (b ^^^ b))
 
 /-- Clever law `run_example`. -/
-theorem run_example : ((u_run (4 : UInt64)) == (4 : UInt64)) = true := by
-  decide
+def run_example.stmt : Prop := ((u_run (4 : UInt64)) == (4 : UInt64)) = true
 
 /-- Evaluate the claim of law `run_example` (`false` if it traps). -/
 def run_example.check : Bool :=
   ((u_run (4 : UInt64)) == (4 : UInt64))
+
+/-! ## Laws -/
+
+theorem xor_self : xor_self.stmt := by
+  unfold xor_self.stmt
+  intro x; simp
+
+theorem xor_self_bv : xor_self_bv.stmt := by
+  unfold xor_self_bv.stmt
+  bv_decide
+
+theorem xor_self_simp : xor_self_simp.stmt := by
+  unfold xor_self_simp.stmt
+  simp
+
+theorem check_succ : check_succ.stmt := by
+  unfold check_succ.stmt
+  intro y
+  simp [u_check, u_run]
+
+theorem mk_self : mk_self.stmt := by
+  unfold mk_self.stmt
+  intro a b
+  simp [u_mk]
+
+theorem run_example : run_example.stmt := by
+  unfold run_example.stmt
+  decide
 
 /-! ## Evaluation helpers -/
 

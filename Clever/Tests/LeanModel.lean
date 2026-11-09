@@ -572,7 +572,8 @@ def contains (s pat : String) : Bool := (s.splitOn pat).length > 1
   | .ok s => contains s "def canonical (x : UInt64) : UInt64 :=" &&
              contains s "def addChk (a : UInt64) (b : UInt64) : Except Trap UInt64 :=" &&
              contains s "def safeDiv (a : UInt64) (b : UInt64) : Except Trap Bool :=" &&
-             contains s "theorem canonical_lt : ∀ (x : UInt64), (decide ((canonical x) < P)) = true := by" &&
+             contains s "def canonical_lt.stmt : Prop := ∀ (x : UInt64), (decide ((canonical x) < P)) = true" &&
+             contains s "theorem canonical_lt : canonical_lt.stmt := by\n  unfold canonical_lt.stmt" &&
              contains s "theorem unproved_assoc" && contains s "  sorry" &&
              contains s "def unprovedLaws : List String := [\"unproved_assoc\"]"
   | .error _ => false
@@ -596,9 +597,9 @@ def contains (s pat : String) : Bool := (s.splitOn pat).length > 1
              contains s "def u_run.run (x : UInt64) : String :=" &&
              contains s "def u_check.run (x : UInt64) : String :=" &&
              contains s "def u_mk (l_run : UInt64) (l_check : UInt64) : UInt64 :=" &&
-             contains s "theorem xor_self : ∀ (x : UInt64), " &&
-             contains s "theorem mk_self : ∀ (a : UInt64) (b : UInt64), " &&
-             contains s "theorem run_example : " &&
+             contains s "def xor_self.stmt : Prop := ∀ (x : UInt64), " &&
+             contains s "def mk_self.stmt : Prop := ∀ (a : UInt64) (b : UInt64), " &&
+             contains s "theorem run_example : run_example.stmt := by" &&
              contains s "def xor_self.check (x : UInt64) : Bool :=" &&
              !contains s "def run " && !contains s "def check "
   | .error _ => false

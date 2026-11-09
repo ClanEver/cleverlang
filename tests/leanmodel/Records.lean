@@ -373,39 +373,34 @@ def noop (x : UInt64) : Unit :=
 def callNoop (x : UInt64) : UInt64 :=
   x
 
-/-! ## Laws -/
+/-! ## Law statements -/
 
 /-- Clever law `split_join`. -/
-theorem split_join : ∀ (x : (BitVec 128)), ((join (split x)) == x) = true := by
-  simp only [join, split]
-  bv_decide
+def split_join.stmt : Prop := ∀ (x : (BitVec 128)), ((join (split x)) == x) = true
 
 /-- Evaluate the claim of law `split_join` (`false` if it traps). -/
 def split_join.check (x : (BitVec 128)) : Bool :=
   ((join (split x)) == x)
 
 /-- Clever law `setHi_lo`. -/
-theorem setHi_lo : ∀ (p : Pair), ((Pair.lo (setHi p)) == (Pair.lo p)) = true := by
-  simp [setHi]
+def setHi_lo.stmt : Prop := ∀ (p : Pair), ((Pair.lo (setHi p)) == (Pair.lo p)) = true
 
 /-- Evaluate the claim of law `setHi_lo` (`false` if it traps). -/
 def setHi_lo.check (p : Pair) : Bool :=
   ((Pair.lo (setHi p)) == (Pair.lo p))
 
 /-- Clever law `origin_join`. -/
-theorem origin_join : ((join ORIGIN) == (36893488147419103233#128)) = true := by
-  decide
+def origin_join.stmt : Prop := ((join ORIGIN) == (36893488147419103233#128)) = true
 
 /-- Evaluate the claim of law `origin_join` (`false` if it traps). -/
 def origin_join.check : Bool :=
   ((join ORIGIN) == (36893488147419103233#128))
 
 /-- Clever law `table_sum`. -/
-theorem table_sum :
+def table_sum.stmt : Prop :=
     (show Except Trap Bool from do
       let _t0 ← U8.addC (idxU TABLE 0) (idxU TABLE 2)
-      pure (_t0 == (16 : UInt8))) = Except.ok true := by
-  decide
+      pure (_t0 == (16 : UInt8))) = Except.ok true
 
 /-- Evaluate the claim of law `table_sum` (`false` if it traps). -/
 def table_sum.check : Bool :=
@@ -414,6 +409,25 @@ def table_sum.check : Bool :=
       pure (_t0 == (16 : UInt8))) with
   | .ok b => b
   | .error _ => false
+
+/-! ## Laws -/
+
+theorem split_join : split_join.stmt := by
+  unfold split_join.stmt
+  simp only [join, split]
+  bv_decide
+
+theorem setHi_lo : setHi_lo.stmt := by
+  unfold setHi_lo.stmt
+  simp [setHi]
+
+theorem origin_join : origin_join.stmt := by
+  unfold origin_join.stmt
+  decide
+
+theorem table_sum : table_sum.stmt := by
+  unfold table_sum.stmt
+  decide
 
 /-! ## Evaluation helpers -/
 

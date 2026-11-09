@@ -397,14 +397,13 @@ def firstOver (a : (Vector UInt64 4)) (t : UInt64) : Except Trap UInt64 := do
       return i.toUInt64
   pure acc
 
-/-! ## Laws -/
+/-! ## Law statements -/
 
 /-- Clever law `sum_example`. -/
-theorem sum_example :
+def sum_example.stmt : Prop :=
     (show Except Trap Bool from do
       let _t0 ← (sum (#v[(1 : UInt64), (2 : UInt64), (3 : UInt64), (4 : UInt64)] : (Vector UInt64 4)))
-      pure (_t0 == (10 : UInt64))) = Except.ok true := by
-  decide
+      pure (_t0 == (10 : UInt64))) = Except.ok true
 
 /-- Evaluate the claim of law `sum_example` (`false` if it traps). -/
 def sum_example.check : Bool :=
@@ -415,11 +414,10 @@ def sum_example.check : Bool :=
   | .error _ => false
 
 /-- Clever law `caller_example`. -/
-theorem caller_example :
+def caller_example.stmt : Prop :=
     (show Except Trap Bool from do
       let _t0 ← (caller (1 : UInt32) (1 : UInt64))
-      pure (_t0 == (11 : UInt64))) = Except.ok true := by
-  decide
+      pure (_t0 == (11 : UInt64))) = Except.ok true
 
 /-- Evaluate the claim of law `caller_example` (`false` if it traps). -/
 def caller_example.check : Bool :=
@@ -430,35 +428,31 @@ def caller_example.check : Bool :=
   | .error _ => false
 
 /-- Clever law `find_example`. -/
-theorem find_example : ((find (#v[(5 : UInt64), (6 : UInt64), (7 : UInt64), (8 : UInt64)] : (Vector UInt64 4)) (7 : UInt64)) == (2 : UInt32)) = true := by
-  decide
+def find_example.stmt : Prop := ((find (#v[(5 : UInt64), (6 : UInt64), (7 : UInt64), (8 : UInt64)] : (Vector UInt64 4)) (7 : UInt64)) == (2 : UInt32)) = true
 
 /-- Evaluate the claim of law `find_example` (`false` if it traps). -/
 def find_example.check : Bool :=
   ((find (#v[(5 : UInt64), (6 : UInt64), (7 : UInt64), (8 : UInt64)] : (Vector UInt64 4)) (7 : UInt64)) == (2 : UInt32))
 
 /-- Clever law `countUp_example`. -/
-theorem countUp_example : ((countUp (6 : UInt64)) == (12 : UInt64)) = true := by
-  rfl
+def countUp_example.stmt : Prop := ((countUp (6 : UInt64)) == (12 : UInt64)) = true
 
 /-- Evaluate the claim of law `countUp_example` (`false` if it traps). -/
 def countUp_example.check : Bool :=
   ((countUp (6 : UInt64)) == (12 : UInt64))
 
 /-- Clever law `rep_example`. -/
-theorem rep_example : ∀ (x : UInt8), ((idxU (rep x) 2) == (x + (1 : UInt8))) = true := by
-  simp [rep]
+def rep_example.stmt : Prop := ∀ (x : UInt8), ((idxU (rep x) 2) == (x + (1 : UInt8))) = true
 
 /-- Evaluate the claim of law `rep_example` (`false` if it traps). -/
 def rep_example.check (x : UInt8) : Bool :=
   ((idxU (rep x) 2) == (x + (1 : UInt8)))
 
 /-- Clever law `block_claim`. -/
-theorem block_claim : ∀ (x : UInt64),
+def block_claim.stmt : Prop := ∀ (x : UInt64),
     (
       let y : UInt64 := (x + (1 : UInt64))
-      ((y - (1 : UInt64)) == x)) = true := by
-  simp
+      ((y - (1 : UInt64)) == x)) = true
 
 /-- Evaluate the claim of law `block_claim` (`false` if it traps). -/
 def block_claim.check (x : UInt64) : Bool :=
@@ -466,11 +460,10 @@ def block_claim.check (x : UInt64) : Bool :=
     ((y - (1 : UInt64)) == x)
 
 /-- Clever law `firstOver_example`. -/
-theorem firstOver_example :
+def firstOver_example.stmt : Prop :=
     (show Except Trap Bool from do
       let _t0 ← (firstOver (#v[(1 : UInt64), (2 : UInt64), (3 : UInt64), (4 : UInt64)] : (Vector UInt64 4)) (2 : UInt64))
-      pure (_t0 == (1 : UInt64))) = Except.ok true := by
-  decide
+      pure (_t0 == (1 : UInt64))) = Except.ok true
 
 /-- Evaluate the claim of law `firstOver_example` (`false` if it traps). -/
 def firstOver_example.check : Bool :=
@@ -479,6 +472,36 @@ def firstOver_example.check : Bool :=
       pure (_t0 == (1 : UInt64))) with
   | .ok b => b
   | .error _ => false
+
+/-! ## Laws -/
+
+theorem sum_example : sum_example.stmt := by
+  unfold sum_example.stmt
+  decide
+
+theorem caller_example : caller_example.stmt := by
+  unfold caller_example.stmt
+  decide
+
+theorem find_example : find_example.stmt := by
+  unfold find_example.stmt
+  decide
+
+theorem countUp_example : countUp_example.stmt := by
+  unfold countUp_example.stmt
+  rfl
+
+theorem rep_example : rep_example.stmt := by
+  unfold rep_example.stmt
+  simp [rep]
+
+theorem block_claim : block_claim.stmt := by
+  unfold block_claim.stmt
+  simp
+
+theorem firstOver_example : firstOver_example.stmt := by
+  unfold firstOver_example.stmt
+  decide
 
 /-! ## Evaluation helpers -/
 

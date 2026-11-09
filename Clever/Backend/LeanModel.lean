@@ -959,10 +959,25 @@ def emitFunc (env : Env) (f : Func) : Except String String := do
   let doc := s!"/-- Clever: `{docSig f}` -/\n"
   match f.body with
   | none =>
-    let locals := localNames env (f.params.map (·.name))
+    let s := f.requires.foldl (fun s r => sumExpr s r.clause) {}
+    let locals := localNames env (f.params.map (·.name) ++ s.binders)
     let bs := binderStr env locals f.params
     let bs := if bs.isEmpty then "" else " " ++ bs
-    return doc ++ s!"opaque {sig.lname}{bs} : {monTy} := .error .unreachable\n"
+    if f.requires.isEmpty then
+      return doc ++ s!"opaque {sig.lname}{bs} : {monTy} := .error .unreachable\n"
+    -- an extern with `requires`: the clauses are checked, then the (uninterpreted) host runs
+    let fc : FCtx := { env, locals, assigned := s.assigned, mutParams := [], retTy := f.ret }
+    let act : CM (List DoS) := do
+      let mut req : List DoS := []
+      for r in f.requires do
+        let c ← compileExpr fc r.clause
+        req := req ++ c.lines ++ [.line s!"chkReq {c.term}"]
+      pure req
+    let (req, _) ← act.run 0
+    let args := " ".intercalate (f.params.map fun p => (locals.lookup p.name).getD p.name)
+    return doc ++ s!"opaque {sig.lname}.host{bs} : {monTy} := .error .unreachable\n" ++
+      s!"def {sig.lname}{bs} : {monTy} := do\n" ++
+      renderBody "  " (req ++ [.line s!"{sig.lname}.host {args}"]) ++ "\n"
   | some body =>
     let s := f.requires.foldl (fun s r => sumExpr s r.clause) (sumExpr {} body)
     let locals := localNames env (f.params.map (·.name) ++ s.binders)
@@ -1026,8 +1041,36 @@ def lawUnproved (l : Law) : Bool :=
   | none => true
   | some t => t.toList.all (·.isWhitespace)
 
-/-- Emit one law: theorem + `.check`. Returns the text and whether it is unproved. -/
-def emitLaw (env : Env) (l : Law) : Except String (String × Bool) := do
+/-- One law of the emitted model (SPEC-v1 §11.4). The file lists every statement
+(`def L.stmt : Prop`) before any proof text, and only then the theorems
+`theorem L : L.stmt := by unfold L.stmt; <proof text>`, so that free-form proof text cannot
+change what is being proven. -/
+structure LawPart where
+  /-- Clever name: the law's name, or `f.ensures.k`. -/
+  name     : String
+  /-- Lean name of the theorem. -/
+  lean     : String
+  /-- `law` or `ensures`. -/
+  kind     : String
+  /-- The function of an `ensures` law, and the clause's index. -/
+  function : Option String := none
+  index    : Nat := 0
+  /-- `def L.stmt : Prop := ...` (with its doc comment). -/
+  stmt     : String
+  /-- The proof lines after `unfold L.stmt` (`sorry` if unproved). -/
+  proof    : List String
+  unproved : Bool
+  /-- Declarations that go with the statements (`L.check`). -/
+  extra    : String := ""
+  deriving Inhabited
+
+/-- The theorem of a law: after all statements. -/
+def LawPart.theorem (l : LawPart) : String :=
+  let body := if l.unproved then ["sorry"] else ("unfold " ++ l.lean ++ ".stmt") :: l.proof
+  s!"theorem {l.lean} : {l.lean}.stmt := by\n{"\n".intercalate (body.map ("  " ++ ·))}\n"
+
+/-- Emit one law: statement, proof and `.check`. -/
+def emitLaw (env : Env) (l : Law) : Except String LawPart := do
   let s := sumExpr {} l.claim
   let lname := env.gname l.name
   let locals := localNames env (l.params.map (·.name) ++ s.binders)
@@ -1047,12 +1090,11 @@ def emitLaw (env : Env) (l : Law) : Except String (String × Bool) := do
   let proof := match l.proof with
     | some t => if unproved then ["sorry"] else proofLines t
     | none => ["sorry"]
-  let proofStr := "\n".intercalate (proof.map ("  " ++ ·))
-  -- `Core.Law` is `∀ params, claim = true`: the binders go after the colon so proof text
-  -- written for that shape (`intro x; simp`) works; `simp`/`bv_decide`/`omega` still do.
+  -- `Core.Law` is `∀ params, claim = true`: the binders are part of the statement, so proof
+  -- text written for that shape (`intro x; simp`) works after `unfold L.stmt`.
   let allBs := if l.params.isEmpty then "" else s!" ∀{bs},"
-  let thm := s!"/-- Clever law `{l.name}`{if unproved then " (unproved)" else ""}. -/\n" ++
-    s!"theorem {lname} :{allBs}{stmt} := by\n{proofStr}\n"
+  let stmtDef := s!"/-- Clever law `{l.name}`{if unproved then " (unproved)" else ""}. -/\n" ++
+    s!"def {lname}.stmt : Prop :={allBs}{stmt}\n"
   let checkBody :=
     if traps then
       s!"  match (show Except Trap Bool from do\n{body "      "}) with\n  | .ok b => b\n  | .error _ => false"
@@ -1062,7 +1104,8 @@ def emitLaw (env : Env) (l : Law) : Except String (String × Bool) := do
       | none => s!"  Id.run do\n{body "    "}"
   let check := s!"/-- Evaluate the claim of law `{l.name}` (`false` if it traps). -/\n" ++
     s!"def {lname}.check{bs} : Bool :=\n{checkBody}\n"
-  return (thm ++ "\n" ++ check, unproved)
+  return { name := l.name, lean := lname, kind := "law", stmt := stmtDef, proof, unproved,
+           extra := check }
 
 /-- Lean name of the theorem for the `k`-th `ensures` clause of `f` (the law
 `f.ensures.k`; a numeral is not a Lean name component). -/
@@ -1077,7 +1120,7 @@ def ensuresUnproved (e : Ensures) : Bool :=
 /-- The law of the `k`-th `ensures` clause of `f` (v1 §6.2, §6.3): for all arguments, if the
 call returns, the clause is true of the arguments, the result and the final values of the
 `&mut` parameters. Returns the text and whether it is unproved. -/
-def emitEnsures (env : Env) (f : Func) (k : Nat) (e : Ensures) : Except String (String × Bool) := do
+def emitEnsures (env : Env) (f : Func) (k : Nat) (e : Ensures) : Except String LawPart := do
   let some sig := env.sig? f.name | throw s!"LeanModel: internal error ({f.name})"
   let s := sumExpr {} e.claim
   let comps := resultTys f.ret f.params
@@ -1122,11 +1165,12 @@ def emitEnsures (env : Env) (f : Func) (k : Nat) (e : Ensures) : Except String (
   let proof := match e.proof with
     | some t => if unproved then ["sorry"] else proofLines t
     | none => ["sorry"]
-  let proofStr := "\n".intercalate (proof.map ("  " ++ ·))
-  let thm := s!"/-- Clever law `{ensuresName f.name k}`: `{f.name}` ensures `{e.text}`" ++
+  let lean := ensuresLean env f.name k
+  let stmtDef := s!"/-- Clever law `{ensuresName f.name k}`: `{f.name}` ensures `{e.text}`" ++
     s!"{if unproved then " (unproved)" else ""}. -/\n" ++
-    s!"theorem {ensuresLean env f.name k} :{allBs}{claim} := by\n{proofStr}\n"
-  return (thm, unproved)
+    s!"def {lean}.stmt : Prop :={allBs}{claim}\n"
+  return { name := ensuresName f.name k, lean, kind := "ensures", function := some f.name,
+           index := k, stmt := stmtDef, proof, unproved }
 
 /-- `f.run`: render a call like `clever run`. -/
 def emitRun (env : Env) (f : Func) : String :=
@@ -1450,9 +1494,31 @@ def emitRecord (env : Env) (d : DataDef) : String :=
     "  deriving Repr, BEq, DecidableEq, Inhabited\n\n" ++
     s!"instance : Render {rn} where\n  render r := {renderBody}\n"
 
-/-- Emit a Lean 4 source file (namespace `moduleName`) modelling the program; see the module
-documentation for the encoding. -/
-def emitLeanModel (p : Core.Program) (moduleName : String) : Except String String := do
+/-- The emitted model in parts, so that `clever prove` can hash what a proof depends on
+(SPEC-v1 §11.4) and emit a skeleton without proof text. `render` joins them. -/
+structure ModelParts where
+  header  : String
+  /-- Prelude text (the same for every program that uses the same features). -/
+  prelude : String
+  /-- Records, constants and functions. -/
+  decls   : String
+  laws    : List LawPart
+  /-- Evaluation helpers and the closing of the namespace. -/
+  tail    : String
+
+/-- The model file. `skeleton`: every proof replaced by `sorry` (the declarations the
+compiler itself emits; `tools/proof_audit.lean` compares the real model against it). -/
+def ModelParts.render (m : ModelParts) (skeleton : Bool := false) : String :=
+  let sec (title : String) (xs : List String) : String :=
+    if xs.isEmpty then "" else s!"/-! ## {title} -/\n\n" ++ "\n".intercalate xs ++ "\n"
+  let laws := if skeleton then m.laws.map fun l => { l with unproved := true } else m.laws
+  m.header ++ "/-! ## Prelude -/\n\n" ++ m.prelude ++ "\n" ++ m.decls ++
+    sec "Law statements" (laws.map fun l => if l.extra.isEmpty then l.stmt else l.stmt ++ "\n" ++ l.extra) ++
+    sec "Laws" (laws.map (·.theorem)) ++ m.tail
+
+/-- Build the parts of the Lean 4 model (namespace `moduleName`) of the program; see the
+module documentation for the encoding. -/
+def modelParts (p : Core.Program) (moduleName : String) : Except String ModelParts := do
   let modName := quoteIdent moduleName
   let (env, funcs) ← buildEnv p moduleName
   let recOrder ← topoSort (p.datas.map (·.name))
@@ -1469,9 +1535,7 @@ def emitLeanModel (p : Core.Program) (moduleName : String) : Except String Strin
   let unprovedStr := "[" ++ ", ".intercalate (unproved.map fun n => s!"\"{n}\"") ++ "]"
   -- the header names the theorems as they are declared (the test runner matches them with
   -- the `sorry` warnings): an `ensures` law by its Lean name
-  let unprovedDecls := (p.laws.filter lawUnproved).map (·.name) ++
-    p.funcs.flatMap fun f => f.ensures.zipIdx.filterMap fun (e, k) =>
-      if ensuresUnproved e then some (ensuresLean env f.name k) else none
+  let unprovedDecls := (laws.filter (·.unproved)).map (·.lean)
   let unprovedList := if unprovedDecls.isEmpty then "none" else ", ".intercalate unprovedDecls
   let feat := features p
   let primPrelude := Prim.leanPrelude feat.prims
@@ -1500,10 +1564,13 @@ namespace {modName}
     if xs.isEmpty then "" else s!"/-! ## {title} -/\n\n" ++ "\n".intercalate xs ++ "\n"
   let unprovedDef :=
     s!"/-- Laws stated with `by sorry`. -/\ndef unprovedLaws : List String := {unprovedStr}\n"
-  return header ++ "/-! ## Prelude -/\n\n" ++ prelude ++ "\n" ++
-    sec "Records" records ++ sec "Constants" consts ++ sec "Functions" fs ++
-    sec "Laws" (laws.map (·.1)) ++ sec "Evaluation helpers" (runs ++ [unprovedDef]) ++
-    s!"end {modName}\n"
+  return { header, prelude, laws
+           decls := sec "Records" records ++ sec "Constants" consts ++ sec "Functions" fs
+           tail := sec "Evaluation helpers" (runs ++ [unprovedDef]) ++ s!"end {modName}\n" }
+
+/-- Emit a Lean 4 source file (namespace `moduleName`) modelling the program. -/
+def emitLeanModel (p : Core.Program) (moduleName : String) : Except String String := do
+  pure (← modelParts p moduleName).render
 
 /-- Lean term for a Core value of program `p` (e.g. a `clever run` argument). -/
 def argTerm (p : Program) (moduleName : String) (v : Value) : Except String String := do
