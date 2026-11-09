@@ -38,6 +38,9 @@ namespace WasmTest
 #guard Enc.toSigned 32 0xFFFFFFFF == -1
 #guard Enc.toSigned 32 0x7FFFFFFF == 0x7FFFFFFF
 #guard Enc.toSigned 64 (2 ^ 63) == -(2 ^ 63)
+#guard chunks 15 == [(0, 8), (8, 4), (12, 2), (14, 1)]
+#guard chunks 0 == []
+#guard bytePattern 0xAB 3 == 0xABABAB
 
 /-! ## Building Flow by hand -/
 
@@ -60,6 +63,8 @@ def wasmMod (funcs : List Func) (imports : List Import := []) (datas : List Data
 
 def leBytes (width n : Nat) : List UInt8 :=
   (List.range width).map fun k => (n / 256 ^ k % 256).toUInt8
+
+def fmtList (xs : List Nat) : String := "[" ++ ", ".intercalate (xs.map toString) ++ "]"
 
 def isErr : Except String α → Bool
   | .error _ => true
@@ -274,10 +279,29 @@ def memModule : Module := wasmMod (datas := memDatas) [
   { mkFn "mkPair" [(0, .ptr), (1, i64t)] [] [(2, i64t)]
       [.store .w64 p0 (lo 1), .bin 2 .add .w64 (lo 1) (c64 1),
        .store .w64 { p0 with offset := 8 } (lo 2), .ret []] with sret := true },
+  -- memmove / memset, inline and via helpers, with overlap in both directions
+  mkFn "mmSmallBack" [(0, .ptr)] [] [] [.memcpy { p0 with offset := 1 } p0 23],
+  mkFn "mmSmallFwd" [(0, .ptr)] [] [] [.memcpy p0 { p0 with offset := 3 } 23],
+  mkFn "mmIdx" [(0, .ptr), (1, i32t)] [] []
+    [.memcpy { base := lo 0, index := some (lo 1), scale := 8, offset := 2 } p0 13],
+  mkFn "mmFar" [(0, .ptr)] [] [] [.memcpy { p0 with offset := 60 } p0 50],
+  mkFn "msSmall" [(0, .ptr)] [] [] [.memset { p0 with offset := 1 } 0x15A 13],
   -- non-power-of-two stride with an i64 index (e.g. an array of 24-byte records)
   mkFn "strideGet" [(0, .ptr), (1, i64t)] [i64t] [(2, i64t)]
     [.load 2 .w64 { base := lo 0, index := some (lo 1), scale := 24, offset := 8 },
      .ret [lo 2]] ]
+
+def memInit : List Nat := (List.range 120).map fun k => (k * 7 + 3) % 256
+
+def memmoveRef (mem : List Nat) (d s n : Nat) : List Nat :=
+  (List.range mem.length).map fun i => if d ≤ i && i < d + n then mem[s + (i - d)]! else mem[i]!
+
+def memsetRef (mem : List Nat) (d b n : Nat) : List Nat :=
+  (List.range mem.length).map fun i => if d ≤ i && i < d + n then b else mem[i]!
+
+def memCall (fn : String) (extra : String) (expected : List Nat) : String × List String :=
+  (s!"{fn} heap{extra} --write heap:u8:{",".intercalate (memInit.map toString)} --read heap:u8:120",
+   [fmtList expected])
 
 def memCalls : List (String × List String) :=
   [("tblGet 0", ["10"]), ("tblGet 3", [toString (2 ^ 64 - 1)]), ("tblImm", ["30"]),
@@ -287,6 +311,11 @@ def memCalls : List (String × List String) :=
    ("incAll heap --write heap:u64:1,2,3,18446744073709551615 --read heap:u64:4",
      ["[2, 3, 4, 0]"]),
    ("mkPair heap+16 41 --read heap+16:u64:2", ["[41, 42]"]),
+   memCall "mmSmallBack" "" (memmoveRef memInit 1 0 23),
+   memCall "mmSmallFwd" "" (memmoveRef memInit 0 3 23),
+   memCall "mmIdx" " 3" (memmoveRef memInit 26 0 13),
+   memCall "mmFar" "" (memmoveRef memInit 60 0 50),
+   memCall "msSmall" "" (memsetRef memInit 1 0x5A 13),
    ("strideGet heap 2 --write heap:u64:0,1,2,3,4,5,6,7,8,9", ["7"])]
 
 -- data-segment layout used above

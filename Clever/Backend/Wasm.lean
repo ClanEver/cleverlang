@@ -20,6 +20,8 @@ structure Options where
   stackSize : Nat := 65536
   /-- Bytes above `__heap_base` that the initial memory must cover. -/
   heapReserve : Nat := 65536
+  /-- `memcpy` / `memset` / alloca zero-fills of at most this many bytes are inlined. -/
+  inlineMemLimit : Nat := 64
   /-- Emit the `name` custom section. -/
   names : Bool := true
   deriving Repr, Inhabited
@@ -189,6 +191,14 @@ def bin : BinOp → ValTy → Option UInt8
   | .ult, .i64 => some 0x54 | .ugt, .i64 => some 0x56
   | .ule, .i64 => some 0x58 | .uge, .i64 => some 0x5A
   | .mulhiU, _ => none
+
+/-- `i64` load of `n` bytes, zero-extending (`n ∈ {1,2,4,8}`). -/
+def load64 : Nat → UInt8
+  | 1 => i64Load8u | 2 => i64Load16u | 4 => i64Load32u | _ => i64Load
+
+/-- `i64` store of the low `n` bytes (`n ∈ {1,2,4,8}`). -/
+def store64 : Nat → UInt8
+  | 1 => i64Store8 | 2 => i64Store16 | 4 => i64Store32 | _ => i64Store
 end Op
 
 /-! ## Function-body emitter -/
@@ -350,6 +360,70 @@ def emitAddrFull (a : Addr) : M Unit := do
   if off != 0 then
     i32Const off; emitB Op.i32Add
 
+/-- Make the base address of `a` available in a wasm local: returns the local and the
+constant offset still to add. A plain `local` base without a runtime index is used directly;
+otherwise `base + index·scale` is computed into scratch `i32` local `k`. -/
+def addrInLocal (a : Addr) (k : Nat) : M (Nat × Nat) := do
+  let constIndex : Option Nat := match a.index with
+    | none => some 0
+    | some (.imm _ n) => some (n * a.scale)
+    | some (.local _) => if a.scale == 0 then some 0 else none
+  match a.base, constIndex with
+  | .local id, some ci => do
+    let (i, t) ← localInfo id
+    expectTy s!"address base local {id}" t .i32
+    pure (i, a.offset + ci)
+  | _, _ => do
+    let off ← emitAddrBase a
+    let t ← scratch .i32 k
+    localSet t
+    pure (t, off)
+
+/-- Split `size` bytes into `(offset, width)` chunks of 8, then 4, 2, 1 bytes. -/
+def chunks (size : Nat) : List (Nat × Nat) :=
+  let n8 := size / 8
+  let l8 := (List.range n8).map fun k => (8 * k, 8)
+  let o := 8 * n8
+  let r := size % 8
+  let (l4, o, r) := if r ≥ 4 then ([(o, 4)], o + 4, r - 4) else ([], o, r)
+  let (l2, o, r) := if r ≥ 2 then ([(o, 2)], o + 2, r - 2) else ([], o, r)
+  let l1 := if r ≥ 1 then [(o, 1)] else []
+  l8 ++ l4 ++ l2 ++ l1
+
+/-- `n` copies of byte `b`, as a little-endian number. -/
+def bytePattern (b n : Nat) : Nat := (List.range n).foldl (fun acc _ => acc * 256 + b) 0
+
+/-- Fill `size` bytes at `a` with `byte`. -/
+def emitMemset (a : Addr) (byte size : Nat) : M Unit := do
+  if size == 0 then return
+  let ctx ← read
+  let b := byte % 256
+  if size ≤ ctx.mod.opts.inlineMemLimit then
+    let (t, off) ← addrInLocal a 0
+    for (o, n) in chunks size do
+      localGet t; i64Const (bytePattern b n); emitB (Op.store64 n); memarg 0 (off + o)
+  else fail s!"memset of {size} bytes needs the memset helper (not implemented)"
+
+/-- Copy `size` bytes from `s` to `d` (memmove semantics). -/
+def emitMemcpy (d s : Addr) (size : Nat) : M Unit := do
+  if size == 0 then return
+  let ctx ← read
+  if size ≤ ctx.mod.opts.inlineMemLimit then
+    let (td, dOff) ← addrInLocal d 0
+    let (ts, sOff) ← addrInLocal s 1
+    let cs := chunks size
+    let mut k := 0
+    for (o, n) in cs do
+      let v ← scratch .i64 k
+      localGet ts; emitB (Op.load64 n); memarg 0 (sOff + o); localSet v
+      k := k + 1
+    k := 0
+    for (o, n) in cs do
+      let v ← scratch .i64 k
+      localGet td; localGet v; emitB (Op.store64 n); memarg 0 (dOff + o)
+      k := k + 1
+  else fail s!"memcpy of {size} bytes needs the memmove helper (not implemented)"
+
 /-- Push the high 64 bits of the 128-bit product of two `i64` operands. -/
 def emitMulhi64 (a b : Operand) : M Unit := do
   let a0 ← scratch .i64 0
@@ -483,6 +557,8 @@ partial def emitInst : Inst → M Unit
       | .i64, .w64 => pure (Op.i64Store, 3)
       | _, _ => fail s!"store of width {w} from a value of type {vt}"
     emitB opc; memarg al off
+  | .memcpy d s size => emitMemcpy d s size
+  | .memset d byte size => emitMemset d byte size
   | .call kind dsts callee args => do
     let ctx ← read
     let (c?, kname) := match kind with
