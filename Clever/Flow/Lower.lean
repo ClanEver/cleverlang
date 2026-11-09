@@ -87,6 +87,27 @@ structure Ctx where
   fname  : String := ""
   /-- Expand small literal loops to expose fixed array accesses to Optimize. -/
   unroll : Bool := false
+  /-- With `unroll`, expand only innermost loops (wasm: outer round loops stay rolled, so
+  the module does not grow by the product of the trip counts). -/
+  unrollInnermost : Bool := false
+
+mutual
+/-- Does any statement (or nested expression block) contain a `for` loop? -/
+partial def stmtsHaveLoop (ss : List Core.Stmt) : Bool := ss.any fun
+  | .forRange .. => true
+  | .let _ _ _ _ e | .assign _ _ e | .ret _ e | .expr _ e => exprHasLoop e
+
+partial def exprHasLoop : Core.Expr → Bool
+  | .block _ ss r => stmtsHaveLoop ss || exprHasLoop r
+  | .ite _ c t e => exprHasLoop c || exprHasLoop t || exprHasLoop e
+  | .unary _ _ a | .cast _ _ a | .field _ a .. | .arrayRepeat _ a _ => exprHasLoop a
+  | .binary _ _ _ a b | .index _ _ a b _ => exprHasLoop a || exprHasLoop b
+  | .intrinsic _ _ es | .record _ _ es | .arrayLit _ es => es.any exprHasLoop
+  | .call _ _ _ args => args.any fun
+    | .val e | .refTemp e => exprHasLoop e
+    | _ => false
+  | _ => false
+end
 
 structure St where
   unrollLeft : Nat := 128
@@ -712,7 +733,8 @@ partial def stmt (s : Core.Stmt) : M Unit := do
         if let .imm _ b := hv then
           -- The bounds were evaluated above, exactly once and left-to-right.
           -- Every iteration gets fresh temps; return/trap retain their original order.
-          if b - a ≤ 16 && b - a ≤ (← get).unrollLeft then
+          if b - a ≤ 16 && b - a ≤ (← get).unrollLeft &&
+              !((← read).unrollInnermost && stmtsHaveLoop body) then
             modify fun s => { s with unrollLeft := s.unrollLeft - (b - a) }
             for k in [a:b] do
               bindVar var (.val (some (.imm fw k)))
@@ -836,10 +858,11 @@ Contract (see `Clever/Flow/IR.lean` for the IR rules):
 * names (functions, imports, data segments) are preserved; locals get fresh ids.
 
 Laws are not lowered. Errors (only for unsupported constructs) are plain messages. -/
-def lowerProgram (p : Core.Program) (unroll : Bool := false) : Except String Module := do
+def lowerProgram (p : Core.Program) (unroll : Bool := false) (unrollInnermost : Bool := false) :
+    Except String Module := do
   let env := p.recordEnv
   let ctx : Ctx := {
-    env, unroll
+    env, unroll, unrollInnermost
     funcs := p.funcs.foldl (fun m f => m.insert f.name f) {}
     consts := p.consts.foldl (fun m c => m.insert c.name c) {} }
   let mut fs : Array Func := #[]
