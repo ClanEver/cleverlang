@@ -7,9 +7,12 @@ and remainder by 2^32):
 * `addRound_correct`: addRoundConstant a b ≡ a + b (mod P) for a < 2^64, b < P;
 * `reduceRaw_correct`: reduceRaw lo hi ≡ lo + 2^64·hi (mod P) for any two words;
 * `mulRaw_correct`, `addRaw_correct`: ≡ a·b and a + b (mod P) for any two words;
+* `exp7Raw_correct`: exp7Raw x ≡ x^7 (mod P) for any word;
 * `canon_correct`: canon x = x mod P for any word.
-The models are hand-written, not extracted from the compiler: compiler/backend correctness
-and the U128 no-overflow bounds of the linear layers are separate obligations. -/
+The models are hand-written, not extracted from the compiler. The same facts are also stated
+as `law`s in examples/poseidon2_lazy.clv, where they are proved against the model that
+`clever lean` emits for the real source (proofs/check.sh); this file is the readable Nat
+version. Compiler/backend correctness is a separate obligation (differential tests). -/
 set_option maxRecDepth 2048
 namespace Clever.Tests.LazyField
 
@@ -132,6 +135,30 @@ theorem addRaw_correct (a b : Nat) (ha : a < B) (hb : b < B) :
           < 18446744073709551616 := by omega
       rw [Nat.mod_eq_of_lt hu]
       exact step_mod _ _ 2 (by omega)
+
+theorem reduceRaw_lt (lo hi : Nat) : reduceRaw lo hi < B := by
+  unfold reduceRaw; exact Nat.mod_lt _ (by decide)
+
+def exp7Raw (x : Nat) : Nat :=
+  let x2 := mulRaw x x
+  let x3 := mulRaw x2 x
+  let x4 := mulRaw x2 x2
+  mulRaw x3 x4
+
+/-- `exp7Raw x ≡ x^7 (mod P)` for every word `x`. -/
+theorem exp7Raw_correct (x : Nat) (hx : x < B) : exp7Raw x % P = x ^ 7 % P := by
+  have h2 : mulRaw x x < B := reduceRaw_lt _ _
+  have h3 : mulRaw (mulRaw x x) x < B := reduceRaw_lt _ _
+  have h4 : mulRaw (mulRaw x x) (mulRaw x x) < B := reduceRaw_lt _ _
+  have e2 := mulRaw_correct x x hx hx
+  have e3 : mulRaw (mulRaw x x) x % P = x * x * x % P := by
+    rw [mulRaw_correct _ _ h2 hx, ← Nat.mod_mul_mod, e2, Nat.mod_mul_mod]
+  have e4 : mulRaw (mulRaw x x) (mulRaw x x) % P = (x * x) * (x * x) % P := by
+    rw [mulRaw_correct _ _ h2 h2, Nat.mul_mod, e2, ← Nat.mul_mod]
+  unfold exp7Raw
+  simp only []
+  rw [mulRaw_correct _ _ h3 h4, Nat.mul_mod, e3, e4, ← Nat.mul_mod]
+  simp only [Nat.pow_succ, Nat.pow_zero, Nat.one_mul, Nat.mul_assoc]
 
 def canon (x : Nat) : Nat := if x ≥ P then x - P else x
 
