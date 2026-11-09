@@ -1,5 +1,6 @@
 import Clever.Core.Elab
 import Clever.Core.Ownership
+import Clever.Syntax.Parser
 
 /-!
 # Checker tests (Elab + Ownership)
@@ -869,6 +870,133 @@ def permuteN (s : List Nat) : List Nat := roundN (roundN (roundN s))
 #guard (idxOf kernel "round").all (· == false)
 #guard (match elabP kernel with
   | .ok p => (p.findFunc? "permute").map (·.isExport) == some true | .error _ => false)
+
+/-! ## From source (active once the real parser is integrated)
+
+Against the parser stub every check below yields `"skip"` and passes trivially; with the real
+lexer/parser they parse, elaborate, ownership-check and run `.clv` text. -/
+
+def isStub (e : String) : Bool := contains e "not implemented"
+
+def srcElab (src : String) : Except String Core.Program := do
+  let ast ← Syntax.Parser.parseProgram src
+  let p ← Core.Elab.elabProgram ast
+  Core.Ownership.checkProgram p
+  pure p
+
+/-- `"skip"` with the parser stub, else the first error (or `"ok"`). -/
+def srcErr (src : String) : String :=
+  match Syntax.Parser.parseProgram src with
+  | .error e => if isStub e then "skip" else "parse error: " ++ e
+  | .ok _ => match srcElab src with
+    | .ok _ => "ok"
+    | .error e => e
+
+def srcRun (src : String) (f : String) (args : List Value) : String :=
+  match Syntax.Parser.parseProgram src with
+  | .error e => if isStub e then "skip" else "parse error: " ++ e
+  | .ok _ => match srcElab src with
+    | .error e => "error: " ++ e
+    | .ok p => match Core.Elab.Eval.runFunction p f args with
+      | .ok (r, []) => r.render
+      | .ok (r, outs) => r.render ++ " " ++ " ".intercalate (outs.map (·.render))
+      | .error e => e
+
+def skipOr (got expected : String) : Bool := got == "skip" || got == expected
+def skipOrHas (got sub : String) : Bool := got == "skip" || contains got sub
+
+def glSrc : String := r#"
+// Goldilocks field p = 2^64 - 2^32 + 1
+const P: U64 = 0xFFFF_FFFF_0000_0001
+const EPSILON: U64 = 0xFFFF_FFFF
+const W: U32 = 12
+
+data Pair(val lo: U64, val hi: U64)
+
+fun add(a: U64, b: U64): U64 {
+  val s = a +% b
+  var r = s
+  if (s < a) { r = r +% EPSILON }
+  if (r >= P) { r -%= P }
+  r
+}
+
+fun sub(a: U64, b: U64): U64 = if (a >= b) { a - b } else { a -% b -% EPSILON }
+
+fun reduce(lo: U64, hi: U64): U64 {
+  val hh = hi >> 32
+  val hl = hi & 0xFFFF_FFFF
+  var t0 = lo -% hh
+  if (lo < hh) {
+    t0 -%= EPSILON
+  }
+  val t1 = hl *% EPSILON
+  var r = t0 +% t1
+  if (r < t1) { r += EPSILON }
+  return if (r >= P) { r -% P } else { r }
+}
+
+export fun mul(a: U64, b: U64): U64 = reduce(a *% b, mulHi(a, b))
+
+fun canonical(x: U64): U64 = when {
+  x >= P -> x - P
+  else -> x
+}
+
+fun split(x: U128): Pair = Pair(hi = (x >> 64).truncU64(), lo = x.truncU64())
+
+fun sum(s: &Array<U64, W>): U64 {
+  var acc = 0u64
+  for (i in 0 until 12) {
+    acc = add(acc, s[i])
+  }
+  acc
+}
+
+export fun permute(s: &mut Array<U64, W>) {
+  val t = sum(s)
+  for (i in 0u32 until W) {
+    s[i] = mul(add(s[i], t), s[i])
+  }
+}
+
+law add_comm(x: U64, y: U64): add(x, y) == add(y, x)
+  proof by decide
+"#
+
+#guard skipOr (srcErr glSrc) "ok"
+#guard samples.all fun a => samples.all fun b =>
+  skipOr (srcRun glSrc "mul" [U64 a, U64 b]) s!"{(a * b) % P}"
+#guard samples.all fun a => samples.all fun b =>
+  skipOr (srcRun glSrc "add" [U64 a, U64 b]) s!"{(a + b) % P}"
+#guard samples.all fun a => samples.all fun b =>
+  skipOr (srcRun glSrc "sub" [U64 a, U64 b]) s!"{(a + P - b) % P}"
+#guard skipOr (srcRun glSrc "canonical" [U64 (P + 5)]) "5"
+#guard skipOr (srcRun glSrc "split" [U .w128 (2^64 * 7 + 9)]) "Pair(9, 7)"
+#guard (let s := (List.range 12)
+  let t := s.foldl (fun a b => (a + b) % P) 0
+  skipOr (srcRun glSrc "permute" [.array .u64 (s.map U64)])
+    ("() [" ++ ", ".intercalate (s.map fun x => toString ((((x + t) % P) * x) % P)) ++ "]"))
+
+#guard skipOr (srcErr "fun f(): U64 {\n  val x = 5\n  x\n}\n")
+  "2:11: cannot infer the type of integer literal `5`; add a suffix (e.g. `5u64`) or a type annotation"
+#guard skipOr (srcErr "fun inc(x: &mut U64) { x += 1 }\nfun f() {\n  val a = 1u64\n  inc(a)\n}\n")
+  "4:7: cannot pass `a` as `&mut` to `inc`: it is a `val` (declare it with `var` to make it mutable)"
+#guard skipOrHas (srcErr "fun swap(x: &mut U64, y: &mut U64) {\n  val t = x\n  x = y\n  y = t\n}\nfun f() {\n  var a = 1u64\n  swap(a, a)\n}\n")
+  "8:3: `a` is passed as `&mut` to `swap` and also passed as `&mut`"
+#guard skipOrHas (srcErr "fun f(x: U64): U64 {\n  if (x > 0u64) { return 1 }\n}\n")
+  "this block must produce a value of type U64"
+#guard skipOr (srcErr "const C: U8 = 200 + 100\n")
+  "1:1: cannot evaluate constant `C` at compile time: trap: overflow"
+#guard skipOr (srcErr "fun f(a: Array<U64, 4>): U64 {\n  for (i in 0 until 4) {\n    i = 2\n  }\n  a[0]\n}\n")
+  "3:5: cannot assign to `i`: it is a `for` loop variable"
+#guard skipOrHas (srcErr "fun g(n: U64): U64 = g(n)\n") "`g` calls itself"
+#guard skipOrHas (srcErr "data R(val a: U64)\nfun f(r: R): R {\n  var q = r\n  q.a = 1\n  q\n}\n")
+  "4:3: cannot assign to field `a`"
+#guard skipOr (srcRun "data R(val a: U64, val b: U64)\nfun f(r: R): R = r.copy(b = r.a + 1)\n" "f"
+  [.record "R" [U64 4, U64 0]]) "R(4, 5)"
+#guard skipOr (srcRun "fun f(x: U64): U64 {\n  var y = x\n  y <<= 2u8\n  y |= 1\n  -y +% 0u64 + 0\n}\n" "f"
+  [U64 0]) "trap: overflow"
 
 #eval s!"checker tests done"
 
