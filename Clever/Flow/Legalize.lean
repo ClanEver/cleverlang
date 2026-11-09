@@ -16,7 +16,7 @@ Owner: legalization component. Each rewrite must preserve the interpreter semant
     width (`add sub mul shl not`, rotates); `udiv urem and or xor lshr` and comparisons need no
     mask; `mulhiU` is `mul` + `lshr`. Loads/stores of narrow widths use the relaxed forms.
   - **native** `bv 32/64` stay, except `mulhiU` (64: four 32×32→64 multiplies on halves,
-    three for a square; 32: via a 64-bit product).
+    three for a square; or kept as is by `legalizeWasmC`; 32: via a 64-bit product).
   - **pairs**: `bv 128` becomes `(lo, hi) : bv 64` (params, results, call args, imports: lo
     first). `add sub` with carry/borrow, `mul` = `lo·lo` (+ `mulhiU 64` expansion) + cross
     terms, bitwise per limb, shifts by `n = amount.lo` with `n = 0 / n < 64 / n ≥ 64` cases,
@@ -256,6 +256,8 @@ structure Cfg where
   narrow : List W
   /-- Widths kept as they are. -/
   native : List W
+  /-- Keep `mulhiU` at the limb width instead of expanding it (`legalizeWasmC`). -/
+  keepMulhi : Bool := false
   fname  : String := ""
   /-- Use the two-step middle column for the high limb product (`mulhiLimb`). `--no-opt`
   turns it off and gets the original four-sum expansion, byte for byte. -/
@@ -459,8 +461,10 @@ halves `a = ah·2^h + al`, `b = bh·2^h + bl` (three for a square, where `al·bh
 The middle column is accumulated in two steps that cannot overflow `L` bits, each at most
 `(2^h-1)^2 + (2^h-1) < 2^L`:
 `t = ah·bl + (al·bl >> h)`, `u = al·bh + (t & (2^h-1))`, `hi = ah·bh + (t >> h) + (u >> h)`.
-This needs 3 masks/shifts fewer than summing all four partial halves. -/
+This needs 3 masks/shifts fewer than summing all four partial halves. A configuration
+with `keepMulhi` gets a single `mulhiU L` instead. -/
 def mulhiLimb (a b : Operand) : LM Operand := do
+  if (← read).keepMulhi then return ← bn .mulhiU (← read).limb a b
   unless (← read).shortMulhi do return ← mulhiLimbSum a b
   let L := (← read).limb
   let h := L.bits / 2
@@ -1058,6 +1062,15 @@ where
       | .block _ b | .loop _ b => go fn b
       | .ite _ t e => do go fn t; go fn e
       | _ => pure ()
+
+/-- Legalize for `Target.wasm`, but keep `mulhiU 64` (also inside 128-bit multiplies) as one
+instruction, for the LLVM wasm route (`Backend.C.emitCWith .wasm32`), which prints it as a
+helper clang compiles to straight-line `i64` code. The result is valid wasm Flow (the direct
+backend expands a kept `mulhiU 64` the same way Legalize does). -/
+def legalizeWasmC (m : Module) : Except String Module := do
+  let m' ← legalizeWith { wasmCfg with keepMulhi := true } m
+  validate (some .wasm) m'
+  pure m'
 
 /-- Rewrite `m` so that it only uses what `t` supports (`Target.supports` plus the per-target
 notes in `IR.lean`), and set `target := some t`.
