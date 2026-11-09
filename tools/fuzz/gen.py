@@ -247,6 +247,15 @@ class Gen:
                 self.lnames.add(n)
                 return n
 
+    def own_name(self, prefix):
+        """A fresh local name that shadows nothing: for bindings a generator shape adds
+        next to names it is about to use (local_name may pick one of those)."""
+        while True:
+            n = self.fresh(prefix, nasty=False)
+            if not self.lookup(n) and n not in self.gnames:
+                self.lnames.add(n)
+                return n
+
     # ------------------------------------------------------------ access paths
     def paths(self, t, roots, maxd=3):
         """Expressions of type `t` reading a binding / const through index and field steps."""
@@ -820,7 +829,7 @@ class Gen:
             # and equal to the edge value n on about one call in n + 2, where an
             # off-by-one in the refined interval shows up as a lost bounds trap
             src = self.ch(mods)
-            y = self.local_name("x")
+            y = self.own_name("x")
             pre = [Let(y, False, self.p_(0.3), src.ty,
                        Bin("%", Var(src.name, src.ty), Lit(src.ty, n + 2, "dec", True),
                            src.ty))]
@@ -830,7 +839,7 @@ class Gen:
             # a copy of a sweeping loop variable (Lower keeps it an alias of the counter
             # in a rolled loop; expanded loops make it a constant per iteration)
             f = self.ch(fors)
-            y = self.local_name("x")
+            y = self.own_name("x")
             init = Var(f.name, f.ty) if self.p_(0.6) else \
                 Bin(self.ch(["+", "-%"]), Var(f.name, f.ty), Lit(f.ty, 1, "dec", True), f.ty)
             pre = [Let(y, False, self.p_(0.3), f.ty, init)]
@@ -858,7 +867,7 @@ class Gen:
                     self.ch(["&", "|", "^"] if et == BOOL else ["+%", "^", "|"])
                 return [Assign(Place(name, bty, [copy.copy(xv)], et), op, self.ex(et, d - 1))]
             src = Var(name, bty) if isinstance(b, Bind) else b
-            y = self.local_name("x")
+            y = self.own_name("x")
             self.bind(y, et, "val")
             return [Let(y, False, self.p_(0.3), et, Index(copy.copy(src), copy.copy(xv), et))]
         self.push()
@@ -875,7 +884,7 @@ class Gen:
         """`var v = k; if (c) { v = e } [else { v = e' }]; val y = v op ..`: a variable with
         a known value before a branch that may change it, read after the merge."""
         t = U(self.width())
-        v = self.local_name("v")
+        v = self.own_name("v")
         out = [Let(v, True, self.p_(0.4), t, self.lit(t))]
         self.bind(v, t, "var")
         pl = Place(v, t, [], t)
@@ -887,7 +896,7 @@ class Gen:
         elif kk < 0.7:
             then, els = [], then
         out.append(IfS(self.ex(BOOL, d - 1), then, els))
-        y = self.local_name("x")
+        y = self.own_name("x")
         use = Bin(self.ch(["+%", "^", "-%", ">>"]) , Var(v, t),
                   self.lit(t, self.r.randint(0, min(3, t[1] - 1))), t)
         out.append(Let(y, False, self.p_(0.3), t, use))
@@ -923,11 +932,7 @@ class Gen:
                 if not cands and self.opt and not self.inl:
                     # declare a buffer of the parameter's type to lend; a name of its
                     # own (local_name may shadow, and may pick the `val` bind's name)
-                    while True:
-                        name = self.fresh("b", nasty=False)
-                        if not self.lookup(name) and name not in self.gnames:
-                            break
-                    self.lnames.add(name)
+                    name = self.own_name("b")
                     pre.append(Let(name, True, self.p_(0.4), pt, self.ex(pt, d - 1)))
                     self.bind(name, pt, "var")
                     cands = [p for p in self.places(pt) if p[0].name == name and p[1] == 0]
