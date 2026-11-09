@@ -4,10 +4,11 @@ Test and benchmark tooling for Clever Zero. Python 3.9+, Node 24, clang.
 
 | file | what |
 |---|---|
-| `difftest.py` | differential runner behind `tests/run.sh`: `clever check` / `run` / `c` / `wasm` / `lean --calls` for every `tests/cases/*.clv` and `examples/*.clv`, compared with `.expect` / `.err`, the Poseidon2 vectors and the Rust oracle; prints a table, exit 1 on any mismatch |
+| `difftest.py` | differential runner behind `tests/run.sh`: `clever check` / `run` / `c` / `wasm` / `wasm --via-c` / `lean --calls` for every `tests/cases/*.clv` and `examples/*.clv`, compared with `.expect` / `.err`, the Poseidon2 vectors and the Rust oracle; prints a table, exit 1 on any mismatch |
 | `bench.py` | Poseidon2 benchmark behind `tests/bench.sh` (C -O3, wasm/Node, Rust oracle) |
 | `c_harness.py` | generates the C driver that calls scalar exports of a `clever c` output (fork per call; trap = fatal signal) |
-| `wasm_run.mjs` | Node driver for `clever wasm` output (fresh instance per call; trap = `WebAssembly.RuntimeError`) |
+| `wasm_run.mjs` | Node driver for `clever wasm` output, direct or `--via-c` (fresh instance per call; trap = `WebAssembly.RuntimeError`) |
+| `bench_wasm_backends.py` | both Poseidon2 sources on every wasm route (direct, `--via-c`, the old `__int128` C route) vs the Rust fixture, one alternating Node run |
 | `clvsig.py` | reads `export fun` / `extern fun` signatures from a `.clv` file (decides which calls are scalar-only and can go through C / wasm) |
 | `gen_case_expects.py` | Python models of every function in `tests/cases/*.clv`; writes the `.expect` files (`--check` verifies them) |
 | `goldilocks_ref.py` | line-by-line model of `examples/goldilocks.clv` (`selftest`: model == modular arithmetic on ~90k inputs; `expect`: prints `examples/goldilocks.expect`) |
@@ -26,8 +27,8 @@ Test and benchmark tooling for Clever Zero. Python 3.9+, Node 24, clang.
   do not depend on the exact wording of messages.
 
 Only calls of `export fun`s whose parameters are all by-value scalars (Bool, U8..U128) and
-whose result is scalar or Unit run on C and wasm; every call runs in the interpreter. On C
-and wasm an expected `trap: <reason>` only has to trap.
+whose result is scalar or Unit run on C and wasm (both routes); every call runs in the
+interpreter. On C and wasm an expected `trap: <reason>` only has to trap.
 
 ## Native ABI assumed by the drivers
 
@@ -37,3 +38,7 @@ and wasm an expected `trap: <reason>` only has to trap.
 * wasm (`Clever/Flow/Legalize.lean`, `Clever/Backend/Wasm.lean`): export name = source name;
   Bool/U8/U16/U32 = `i32`, U64 = `i64`, U128 = `(lo, hi)` `i64` pair in parameters and a
   two-value result `[lo, hi]` (multi-value); imports from `"env"` are stubbed.
+* wasm through LLVM (`clever wasm --via-c`: `Legalize.legalizeWasmC`, the `wasm32` dialect of
+  `Clever/Backend/C.lean`, clang): the same exports, imports and ABI as the direct backend
+  (the experimental-mv ABI makes a U128 result two `i64` results), plus `memory`,
+  `__heap_base` and `__data_end`; the memory layout differs (stack first).

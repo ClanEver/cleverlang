@@ -37,6 +37,10 @@ What works end to end today:
   - C, compiled with clang. Traps become `__builtin_trap()`.
   - A direct wasm binary emitter (MVP plus multi-value, no clang or LLVM).
     Node runs its output.
+  - The LLVM wasm route (`clever wasm --via-c`): the wasm-legalized Flow is
+    printed as freestanding C (no `__int128`, no runtime library) and linked by
+    clang for wasm32. It has the same exports, imports, ABI and feature set as
+    the direct emitter, and is 1.7x-3.5x faster than it on Poseidon2.
   - A Lean 4 model. Every function becomes a `def`, every law becomes a
     `theorem`, and checked operations become `Except` with trap reasons.
 - **Bit-exact programs**: Goldilocks field arithmetic, U128 arithmetic, and
@@ -46,7 +50,8 @@ What works end to end today:
   (`canon`, `add`, `sub`, `mulHi`, `reduce128`, `mul`) are proven in the
   generated Lean model. None uses `sorry`, and the only axioms are `propext`,
   `Classical.choice` and `Quot.sound`. See [PROOF_STATUS.md](PROOF_STATUS.md).
-- **Testing**: a differential runner (interpreter = C = wasm = Lean model),
+- **Testing**: a differential runner (interpreter = C = wasm = wasm via LLVM =
+  Lean model),
   backend unit tests, and a differential fuzzer that checks every backend
   against an independent Python model of the semantics.
 
@@ -66,7 +71,10 @@ What is not done, and what comes next (per [docs/ROADMAP.md](docs/ROADMAP.md)):
   of Rust's wasm time and ties it on the canonical source (0.95x-1.02x), on
   one machine under load
   ([docs/WASM-PERFORMANCE.md](docs/WASM-PERFORMANCE.md#closing-the-direct-backend-gap-perfdirect-wasm)).
-  Native C still ties or trails Rust
+  The LLVM route `clever wasm --via-c` takes 0.81x of Rust's wasm time on the
+  noncanonical Poseidon2 and 0.84x-0.86x on the canonical one, in the quietest
+  runs on a shared machine; most of that comes from keeping the 64x64 high
+  multiply inline, where Rust calls `__multi3`. Native C still ties or trails Rust
   ([docs/LAZY-FIELD-EXPERIMENT.md](docs/LAZY-FIELD-EXPERIMENT.md)).
 - **WGSL** is wired into the CLI (`clever wgsl`) but not implemented.
 - **Week 2**: add `Bytes`, enums, `Option` / `Result` and a `Storage`
@@ -86,7 +94,10 @@ Requirements:
 
 - Lean 4.34.0 through elan (`lean-toolchain` pins it). The build uses core
   Lean only, with no Mathlib.
-- clang (Apple clang or Homebrew LLVM).
+- clang (Apple clang or Homebrew LLVM). `clever wasm --via-c` and the
+  `wasm-llvm` test target need a clang with the wasm32 target and `wasm-ld`
+  (Homebrew `llvm` and `lld`; tested with clang 23.1.4), found automatically or
+  given by `CLEVER_CC`.
 - Node 24, to run wasm.
 - Python 3.9+, for the test tools.
 - Optional: wabt (`wasm-validate`, `wasm-objdump`) for the wasm unit tests,
@@ -104,7 +115,9 @@ lake build                     # library + .lake/build/bin/clever
 clever check F.clv                         # parse, elaborate, ownership check
 clever run F.clv fn args...                # run in the reference interpreter
 clever c F.clv -o out.c                    # C (build with clang -std=c11 -O3)
-clever wasm F.clv -o out.wasm              # wasm binary
+clever wasm F.clv -o out.wasm              # wasm binary (direct emitter)
+clever wasm F.clv -o out.wasm --via-c      # wasm through wasm32 C + clang (CLEVER_CC)
+clever wasm-c F.clv -o out.c               # the wasm32 C of --via-c
 clever lean F.clv -o Model.lean [--calls CALLS]   # Lean model with laws as theorems
 clever ast F.clv | clever core F.clv | clever flow F.clv [--target c|wasm|wgsl|interp]
 ```
@@ -156,9 +169,10 @@ in the field code break them.
 ## Test
 
 ```
-tests/run.sh                  # differential: interp, C, wasm, Lean model (~30 s)
+tests/run.sh                  # differential: interp, C, wasm, wasm via LLVM, Lean model (~35 s)
 tests/c/run.sh                # C backend unit tests (-O0, -O2, ASan+UBSan, -Werror)
 lake env lean Clever/Tests/Wasm.lean     # wasm emitter unit tests (wasm-validate + node)
+lake env lean Clever/Tests/WasmC.lean    # wasm32 C dialect / --via-c checks
 tests/leanmodel/check.sh      # Lean-model backend unit tests
 lake env lean Clever/Tests/{Parser,Checker,Interp,Lower}.lean
 proofs/check.sh               # laws: model check, axiom audit, mutants (~20 s)

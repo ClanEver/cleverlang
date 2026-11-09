@@ -73,7 +73,10 @@ Comments `//` and `/* */`. Kotlin-style: no semicolons needed (newline ends a st
   These passes are tested,
   not yet formally proved. `--no-opt` restores the original C/Wasm compilation path.
 - `Main.lean` → `clever` CLI: `clever check F`, `clever run F fn args...` (interpreter),
-  `clever c F -o out.c`, `clever wasm F -o out.wasm`, `clever lean F -o Model.lean`.
+  `clever c F -o out.c`, `clever wasm F -o out.wasm [--via-c]`, `clever lean F -o Model.lean`.
+  `--via-c` is the LLVM wasm route: Flow legalized for wasm (`Legalize.legalizeWasmC`, which
+  keeps `mulhiU 64`) printed by the C backend's `wasm32` dialect and linked by clang
+  (`CLEVER_CC`); same wasm ABI as the direct emitter.
 
 ## Semantics source of truth
 `Clever/Flow/Interp.lean` is the reference semantics. Every backend must agree with it bit-for-bit

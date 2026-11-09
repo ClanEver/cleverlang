@@ -56,9 +56,12 @@ the table):
 3. **C**: `clever c NAME.clv -o out/difftest/NAME.c`, compile with a generated harness
    (`clang -std=c11 -O2`), run each call; a trap must abort (fatal signal), otherwise the
    printed value must match.
-4. **wasm**: `clever wasm NAME.clv -o out/difftest/NAME.wasm`, run each call with Node 24
-   (fresh instance per call, `unreachable` ⇒ trap), compare.
-5. **lean**: `clever lean NAME.clv -o out/difftest/lean/NAME.lean --calls CALLS` and
+4. **wasm**: `clever wasm NAME.clv -o out/difftest/NAME.wasm`, check it with `wasm-validate`
+   restricted to MVP + multi-value (if WABT is installed), run each call with Node 24 (fresh
+   instance per call, `unreachable` ⇒ trap), compare.
+5. **wasm-llvm**: the same for `clever wasm NAME.clv --via-c -o out/difftest/NAME.llvm.wasm`
+   (the LLVM route: wasm32 C linked by clang; `CLEVER_CC` picks the clang).
+6. **lean**: `clever lean NAME.clv -o out/difftest/lean/NAME.lean --calls CALLS` and
    `lake env lean` it. The model must check with no diagnostics except a `sorry` warning on
    each law it lists as unproved (laws without a proof), and its `#eval` of every call must
    print exactly the `.expect` block, trap reasons included.
@@ -69,8 +72,8 @@ call. Traps compare only as "trapped" on C and wasm (the reason is interpreter-o
 Poseidon2 chained permutations run in the interpreter and the Lean model only up to
 `--interp-max-perms` (default 2). Generated files go to `out/` (git-ignored).
 
-C and wasm are compiled with the Flow optimizer (`Clever/Flow/Optimize.lean`), the default.
-`tests/run.sh --no-opt` checks the unoptimized pipeline instead (`clever c/wasm --no-opt`,
+C and both wasm routes are compiled with the Flow optimizer (`Clever/Flow/Optimize.lean`),
+the default. `tests/run.sh --no-opt` checks the unoptimized pipeline instead (`--no-opt`,
 output under `out/difftest-noopt/`). The interpreter and the Lean model are never optimized,
 so both runs compare against the same reference.
 
