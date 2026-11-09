@@ -136,11 +136,28 @@ def select : UInt8 := 0x1B
 def localGet : UInt8 := 0x20
 def localSet : UInt8 := 0x21
 def localTee : UInt8 := 0x22
+def i32Load : UInt8 := 0x28
+def i64Load : UInt8 := 0x29
+def i32Load8u : UInt8 := 0x2D
+def i32Load16u : UInt8 := 0x2F
+def i64Load8u : UInt8 := 0x31
+def i64Load16u : UInt8 := 0x33
+def i64Load32u : UInt8 := 0x35
+def i32Store : UInt8 := 0x36
+def i64Store : UInt8 := 0x37
+def i32Store8 : UInt8 := 0x3A
+def i32Store16 : UInt8 := 0x3B
+def i64Store8 : UInt8 := 0x3C
+def i64Store16 : UInt8 := 0x3D
+def i64Store32 : UInt8 := 0x3E
 def i32Const : UInt8 := 0x41
 def i64Const : UInt8 := 0x42
 def i64Ne : UInt8 := 0x52
+def i32Add : UInt8 := 0x6A
+def i32Mul : UInt8 := 0x6C
 def i32And : UInt8 := 0x71
 def i32Xor : UInt8 := 0x73
+def i32Shl : UInt8 := 0x74
 def i64Add : UInt8 := 0x7C
 def i64Mul : UInt8 := 0x7E
 def i64And : UInt8 := 0x83
@@ -218,6 +235,10 @@ def brTo (depth : Nat) : M Unit := do emitB Op.br; emitU depth
 def brIfTo (depth : Nat) : M Unit := do emitB Op.brIf; emitU depth
 def beginBlock (op : UInt8) : M Unit := do emitB op; emitB Op.blockTypeEmpty
 
+def memarg (alignLog off : Nat) : M Unit := do
+  if off ≥ 2 ^ 32 then fail s!"memory offset {off} does not fit in 32 bits"
+  emitU alignLog; emitU off
+
 /-- A fresh wasm local (declared after the Flow locals). -/
 def newLocal (t : ValTy) : M Nat := do
   let s ← get
@@ -273,6 +294,12 @@ def emitOperand (t : ValTy) (o : Operand) : M Unit :=
     if w.bits > t.bits then fail s!"immediate {n} of width {w} used as {t}"
     constOf t n
 
+/-- The wasm type an operand naturally has. -/
+def operandTy (o : Operand) : M ValTy :=
+  match o with
+  | .local id => return (← localInfo id).2
+  | .imm w _ => holderTy w
+
 /-- Push the `i32` truth value of a condition operand (true iff `≠ 0`). -/
 def emitCond (o : Operand) : M Unit :=
   match o with
@@ -282,6 +309,34 @@ def emitCond (o : Operand) : M Unit :=
     localGet i
     if t == .i64 then
       i64Const 0; emitB Op.i64Ne
+
+def isPow2 (n : Nat) : Bool := n != 0 && n &&& (n - 1) == 0
+
+/-- Push `base + index·scale` (an `i32`) and return the constant byte offset still to add. -/
+def emitAddrBase (a : Addr) : M Nat := do
+  emitOperand .i32 a.base
+  match a.index with
+  | none => pure a.offset
+  | some (.imm _ n) => pure (a.offset + n * a.scale)
+  | some (.local id) =>
+    if a.scale == 0 then pure a.offset
+    else
+      let (i, t) ← localInfo id
+      localGet i
+      if t == .i64 then emitB Op.i32WrapI64
+      if a.scale != 1 then
+        if isPow2 a.scale then
+          i32Const a.scale.log2; emitB Op.i32Shl
+        else
+          i32Const a.scale; emitB Op.i32Mul
+      emitB Op.i32Add
+      pure a.offset
+
+/-- Push the full address `a` as an `i32`. -/
+def emitAddrFull (a : Addr) : M Unit := do
+  let off ← emitAddrBase a
+  if off != 0 then
+    i32Const off; emitB Op.i32Add
 
 /-- Push the high 64 bits of the 128-bit product of two `i64` operands. -/
 def emitMulhi64 (a b : Operand) : M Unit := do
@@ -376,6 +431,42 @@ partial def emitInst : Inst → M Unit
   | .mov dst src => do
     let (di, dt) ← localInfo dst
     emitOperand dt src; localSet di
+  | .addr dst a => do
+    emitAddrFull a; setDst dst .i32
+  | .load dst w a => do
+    let (di, dt) ← localInfo dst
+    let off ← emitAddrBase a
+    let (opc, al) ← match dt, w with
+      | .i32, .w1 | .i32, .w8 => pure (Op.i32Load8u, 0)
+      | .i32, .w16 => pure (Op.i32Load16u, 1)
+      | .i32, .w32 => pure (Op.i32Load, 2)
+      | .i64, .w1 | .i64, .w8 => pure (Op.i64Load8u, 0)
+      | .i64, .w16 => pure (Op.i64Load16u, 1)
+      | .i64, .w32 => pure (Op.i64Load32u, 2)
+      | .i64, .w64 => pure (Op.i64Load, 3)
+      | _, _ => fail s!"load of width {w} into a local of type {dt}"
+    emitB opc; memarg al off; localSet di
+  | .store w a v => do
+    let vt ← match v with
+      | .local _ => operandTy v
+      | .imm _ _ => holderTy w
+    let off ← emitAddrBase a
+    match v with
+    | .imm _ n => constOf vt (if w == .w1 then n % 2 else n)
+    | .local _ =>
+      emitOperand vt v
+      if w == .w1 then
+        constOf vt 1; emitB (if vt == .i32 then Op.i32And else Op.i64And)
+    let (opc, al) ← match vt, w with
+      | .i32, .w1 | .i32, .w8 => pure (Op.i32Store8, 0)
+      | .i32, .w16 => pure (Op.i32Store16, 1)
+      | .i32, .w32 => pure (Op.i32Store, 2)
+      | .i64, .w1 | .i64, .w8 => pure (Op.i64Store8, 0)
+      | .i64, .w16 => pure (Op.i64Store16, 1)
+      | .i64, .w32 => pure (Op.i64Store32, 2)
+      | .i64, .w64 => pure (Op.i64Store, 3)
+      | _, _ => fail s!"store of width {w} from a value of type {vt}"
+    emitB opc; memarg al off
   | .trap _ => emitB Op.unreachable
   | .block l body => do
     beginBlock Op.block; withLabel (some l) (emitBody body); emitB Op.end_

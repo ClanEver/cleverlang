@@ -239,7 +239,32 @@ def memDatas : List DataSeg :=
    { name := "tbl2", bytes := ([7, 0xFFFFFFFF].flatMap (leBytes 4)).toArray, align := 4 },
    { name := "empty", bytes := #[], align := 16 }]
 
-def memModule : Module := wasmMod (datas := memDatas) []
+def p0 : Addr := { base := lo 0 }
+
+def memModule : Module := wasmMod (datas := memDatas) [
+  -- pointer parameter (&mut): add 1 to four u64 at p
+  mkFn "incAll" [(0, .ptr)] [] [(1, i32t), (2, i32t), (3, i64t)]
+    [.mov 1 (c32 0),
+     .block "done" [.loop "next" [
+       .bin 2 .uge .w32 (lo 1) (c32 4), .brIf (lo 2) "done",
+       .load 3 .w64 { base := lo 0, index := some (lo 1), scale := 8 },
+       .bin 3 .add .w64 (lo 3) (c64 1),
+       .store .w64 { base := lo 0, index := some (lo 1), scale := 8 } (lo 3),
+       .bin 1 .add .w32 (lo 1) (c32 1), .br "next"]]],
+  -- sret: aggregate result written through the hidden first parameter
+  { mkFn "mkPair" [(0, .ptr), (1, i64t)] [] [(2, i64t)]
+      [.store .w64 p0 (lo 1), .bin 2 .add .w64 (lo 1) (c64 1),
+       .store .w64 { p0 with offset := 8 } (lo 2), .ret []] with sret := true },
+  -- non-power-of-two stride with an i64 index (e.g. an array of 24-byte records)
+  mkFn "strideGet" [(0, .ptr), (1, i64t)] [i64t] [(2, i64t)]
+    [.load 2 .w64 { base := lo 0, index := some (lo 1), scale := 24, offset := 8 },
+     .ret [lo 2]] ]
+
+def memCalls : List (String × List String) :=
+  [("incAll heap --write heap:u64:1,2,3,18446744073709551615 --read heap:u64:4",
+     ["[2, 3, 4, 0]"]),
+   ("mkPair heap+16 41 --read heap+16:u64:2", ["[41, 42]"]),
+   ("strideGet heap 2 --write heap:u64:0,1,2,3,4,5,6,7,8,9", ["7"])]
 
 -- data-segment layout used above
 #guard (layoutOf memModule).dataAddrs ==
@@ -306,7 +331,8 @@ def runCase (c : Case) : IO Nat := do
 
 def cases : List Case :=
   [{ name := "arith", mod := arithModule, calls := arithCalls },
-   { name := "control", mod := controlModule, calls := controlCalls }]
+   { name := "control", mod := controlModule, calls := controlCalls },
+   { name := "memory", mod := memModule, calls := memCalls }]
 
 def main : IO Unit := do
   let mut n := 0
