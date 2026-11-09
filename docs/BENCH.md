@@ -119,3 +119,31 @@ measurable overhead.
   these from clang.
 - `perm_chain_xor` (the reference-shaped `permute`) is 2.9x slower than
   `permuteFast` natively and 1.4x slower on wasm.
+
+## With the Flow optimizer
+
+`clever c` and `clever wasm` now run `Flow.Optimize` by default (see
+[OPTIMIZER.md](OPTIMIZER.md)). The same script on `track/perf`, rebased onto
+`main` `caef766`, `SKIP_BUILD=1 tools/rust-baseline/bench.sh`, measured
+2026-11-09 at load average about 2.5:
+
+```
+Poseidon2 width 12, N = 100000 chained permutations from [0..11], median of 5
+target                                   median ms   ns/perm  vs rust  xor
+wasm   clever perm_chain_xor_fast           556.05    5560.5    2.52x  4139566418512165789 ok
+wasm   clever perm_chain_xor                820.33    8203.3    3.72x  4139566418512165789 ok
+wasm   rust   perm_chain_xor                220.38    2203.8    1.00x  4139566418512165789 ok
+native clever perm_chain_xor_fast            74.00     740.0    1.11x  4139566418512165789 ok
+native clever perm_chain_xor                221.26    2212.6    3.32x  4139566418512165789 ok
+native rust   perm_chain_xor                 66.56     665.6    1.00x  4139566418512165789 ok
+native rust   oracle perm N                  67.04     670.4    1.01x  4139566418512165789 ok
+```
+
+These ratios come from a different run than the table above, so the change
+(native 1.31x -> 1.11x, wasm 2.65x -> 2.52x) is indicative only. The
+same-run optimizer effect, `--no-opt` against optimized, is in
+OPTIMIZER.md: about 0.86x-0.89x of the baseline time natively and
+0.96x-0.98x on wasm. The direct wasm backend remains the main gap; the
+noncanonical-field experiment in
+[LAZY-FIELD-EXPERIMENT.md](LAZY-FIELD-EXPERIMENT.md) and the backend
+comparison in [WASM-PERFORMANCE.md](WASM-PERFORMANCE.md) cover it.
