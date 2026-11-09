@@ -28,6 +28,8 @@ extern void make_arr(uint64_t *sret, uint64_t seed);
 extern uint64_t rec_sum(struct R *copy);
 extern void rec_bump(struct R *r);
 extern uint16_t table_lookup(uint32_t);
+extern uint64_t sum_sq2(uint64_t, uint64_t);
+extern uint64_t mix(uint64_t, uint32_t);
 extern bool bool_eqv(bool, bool);
 extern bool is_even(uint64_t);
 extern void shift_bytes(uint8_t *);
@@ -38,6 +40,9 @@ extern uint64_t always_trap(void);
 extern u128 u128_mix(u128, u128);
 extern uint64_t no_back_edge(uint64_t);
 extern uint32_t relaxed(uint8_t *, uint32_t);
+
+/* the import */
+uint64_t host_mix(uint64_t a, uint32_t b) { return a * 31 + b; }
 
 static const uint64_t P = 0xffffffff00000001ull;
 static long checks = 0, fails = 0;
@@ -142,6 +147,8 @@ int main(int argc, char **argv) {
   for (int k = 0; k < 1000; k++) {
     uint64_t a = next(), b = next();
     uint32_t c = (uint32_t)next();
+    CHECK(sum_sq2(a, b) == a * a + b * b, "sum_sq2");
+    CHECK(mix(a, c) == ((a * 31 + c) ^ 1), "mix");
     u128 x = ((u128)a << 64) | b, y = ((u128)next() << 64) | next();
     if (k & 1) y >>= 70;
     CHECK(u128_mix(x, y) == rotl128((x * y) / (y | 1), 77), "u128_mix");

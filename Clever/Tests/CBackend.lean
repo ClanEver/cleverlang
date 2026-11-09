@@ -387,6 +387,22 @@ def tableLookup : Func := fn "table_lookup" [0] [.bv .w16]
   [.bin 1 .ult .w32 (lc 0) (i32 16), .ite (lc 1) [] [.trap .outOfBounds],
    .dataAddr 2 "tbl", .load 3 .w16 (atIx 2 (lc 0) 2), .ret [lc 3]]
 
+/-- A static (non-exported) helper with a name that needs mangling. -/
+def sq : Func := fn "sq'1" [0] [u64]
+  [mkLocal 0 "x" u64, mkLocal 1 "r" u64] [.bin 1 .mul .w64 (lc 0) (lc 0), .ret [lc 1]]
+  (export_ := false)
+
+def sumSq2 : Func := fn "sum_sq2" [0, 1] [u64]
+  [mkLocal 0 "a" u64, mkLocal 1 "b" u64, mkLocal 2 "s1" u64, mkLocal 3 "s2" u64,
+   mkLocal 4 "r" u64]
+  [.call .direct [2] "sq'1" [lc 0], .call .direct [3] "sq'1" [lc 1],
+   .bin 4 .add .w64 (lc 2) (lc 3), .ret [lc 4]]
+
+/-- Calls the embedder's `host_mix(a, b)`. -/
+def mix : Func := fn "mix" [0, 1] [u64]
+  [mkLocal 0 "a" u64, mkLocal 1 "b" u32, mkLocal 2 "h" u64, mkLocal 3 "r" u64]
+  [.call .extern [2] "host_mix" [lc 0, lc 1], .bin 3 .xor .w64 (lc 2) (i64 1), .ret [lc 3]]
+
 def boolEqv : Func := fn "bool_eqv" [0, 1] [bool_]
   [mkLocal 0 "a" bool_, mkLocal 1 "b" bool_, mkLocal 2 "x" bool_, mkLocal 3 "n" bool_]
   [.bin 2 .xor .w1 (lc 0) (lc 1), .not 3 .w1 (lc 2), .ret [lc 3]]
@@ -446,9 +462,10 @@ def deadStatic : Func := fn "dead" [0] []
 
 /-- Hand-built Flow functions for `tests/c/progs_harness.c`. -/
 def progsModule : Module := {
-  funcs := [glAdd, glMul, sumSq, countPairs, revSum, makeArr, recSum, recBump, tableLookup,
-            boolEqv, isEven, shiftBytes, checkedAdd, shlChecked, pick, alwaysTrap, u128Mix,
-            noBackEdge, relaxed, deadStatic]
+  funcs := [glAdd, glMul, sumSq, countPairs, revSum, makeArr, recSum, recBump, tableLookup, sq,
+            sumSq2, mix, boolEqv, isEven, shiftBytes, checkedAdd, shlChecked, pick, alwaysTrap,
+            u128Mix, noBackEdge, relaxed, deadStatic]
+  imports := [{ name := "host_mix", params := [u64, u32], results := [u64] }]
   datas := [tblSeg, { name := "unused_seg", bytes := #[1, 2, 3] }]
   target := some .c }
 
@@ -481,7 +498,9 @@ open Clever.Core in
 
 -- shapes of the output
 #guard contains (outOf progsModule) "uint64_t gl_add(uint64_t v0_a, uint64_t v1_b)"
+#guard contains (outOf progsModule) "static uint64_t clv_f9_sq_1(uint64_t v0_x)"
 #guard contains (outOf progsModule) "void make_arr(uint8_t *v0_sret, uint64_t v1_seed)"
+#guard contains (outOf progsModule) "extern uint64_t host_mix(uint64_t a0, uint32_t a1);"
 #guard contains (outOf progsModule) "__builtin_trap(); /* index out of bounds */"
 #guard contains (outOf progsModule) "__builtin_trap(); /* unreachable: fell off the end */"
 #guard contains (outOf progsModule) "static _Alignas(2) const uint8_t clv_d0_tbl[32]"
@@ -514,6 +533,13 @@ def dupLabel : Func := fn "f" [] [] [] [.block "a" [], .block "a" []]
 
 def badRet : Func := fn "f" [] [u64] [] [.ret []]
 #guard contains (errOf (one badRet)) "ret with 0 values"
+
+def badCall : Func := fn "g" [] [] [] [.call .direct [] "nope" []]
+#guard contains (errOf (one badCall)) "unknown function nope"
+
+def badArity : Func := fn "g" [] [u64] [mkLocal 0 "r" u64]
+  [.call .direct [0] "gl_add" [i64 1], .ret [lc 0]]
+#guard contains (errOf { funcs := [glAdd, badArity], target := some .c }) "with 1 arguments, expected 2"
 
 def badSret : Func := fn "f" [0] [u64] [mkLocal 0 "p" .ptr] [.ret [i64 0]] (sret := true)
 #guard contains (errOf (one badSret)) "sret"

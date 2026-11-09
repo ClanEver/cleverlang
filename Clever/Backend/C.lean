@@ -117,6 +117,7 @@ structure FCtx where
 structure MCtx where
   /-- Flow function name ↦ (C symbol, function). -/
   funcs   : Std.HashMap String (String × Func)
+  imports : Std.HashMap String Import
   /-- Data segment name ↦ C name. -/
   datas   : Std.HashMap String String
 
@@ -273,6 +274,17 @@ def nextPow2 (n : Nat) : Nat := Id.run do
     if p < n then p := p * 2
   return p
 
+def callArgs (fc : FCtx) (callee : String) (ps : List VTy) (args : List Operand) : M String := do
+  unless ps.length == args.length do
+    fail s!"C backend: function {fc.fname}: call to {callee} with {args.length} arguments, expected {ps.length}"
+  let mut out : List String := []
+  for (p, a) in ps.zip args do
+    let t ← opndTy fc a
+    unless t == p do
+      fail s!"C backend: function {fc.fname}: call to {callee}: argument of type {t}, expected {p}"
+    out := out ++ [← plain fc a]
+  return ", ".intercalate out
+
 mutual
 partial def insts (mc : MCtx) (fc : FCtx) (ind : String) (encl : List String) (is : List Inst) :
     M Unit :=
@@ -374,6 +386,22 @@ partial def inst (mc : MCtx) (fc : FCtx) (ind : String) (encl : List String) : I
     unless byte < 256 do fail s!"C backend: function {fc.fname}: memset byte {byte} > 255"
     let d ← addrExpr fc dst
     if size > 0 then emit s!"{ind}__builtin_memset({d}, {byte}, {size});"
+  | .call kind dsts callee args => do
+    let (cname, ps, rs) ← match kind with
+      | .direct => match mc.funcs.get? callee with
+        | some (n, f) => pure (n, f.paramTys, f.results)
+        | none => fail s!"C backend: function {fc.fname}: call to unknown function {callee}"
+      | .extern => match mc.imports.get? callee with
+        | some im => pure (im.name, im.params, im.results)
+        | none => fail s!"C backend: function {fc.fname}: call to unknown import {callee}"
+    let as_ ← callArgs fc callee ps args
+    unless dsts.length == rs.length do
+      fail s!"C backend: function {fc.fname}: call to {callee} binds {dsts.length} results, it returns {rs.length}"
+    let ds ← (dsts.zip rs).mapM fun (d, r) => expectDst fc d r s!"call to {callee}"
+    match ds with
+    | [] => emit s!"{ind}{cname}({as_});"
+    | [d] => emit s!"{ind}{d} = {cname}({as_});"
+    | _ => fail s!"C backend: function {fc.fname}: call to {callee}: multiple results are not supported yet"
   | .trap r => emit s!"{ind}__builtin_trap(); /* {r} */"
   | .block lab body => do
     let some cl := fc.labels.get? lab
@@ -419,7 +447,6 @@ partial def inst (mc : MCtx) (fc : FCtx) (ind : String) (encl : List String) : I
     | [] => emit s!"{ind}return;"
     | [v] => emit s!"{ind}return {v};"
     | _ => fail s!"C backend: function {fc.fname}: multiple results are not supported yet"
-  | _ => fail s!"C backend: function {fc.fname}: instruction not supported yet"
 end
 
 /-! ## Functions and module -/
@@ -598,6 +625,11 @@ partial def dataRefs : List Inst → List String
 Errors if the module was not legalized for `.c`, or is ill-formed (see the module doc). -/
 def emitC (m : Flow.Module) : Except String String := do
   if m.target != some .c then throw "C backend: module not legalized for target c"
+  let mut imports : Std.HashMap String Import := {}
+  for im in m.imports do
+    if im.results.length ≥ 2 then
+      throw s!"C backend: import {im.name}: multiple results are not supported yet"
+    imports := imports.insert im.name im
   let mut funcs : Std.HashMap String (String × Func) := {}
   for (f, k) in m.funcs.zipIdx do
     if funcs.contains f.name then throw s!"C backend: duplicate function `{f.name}`"
@@ -609,7 +641,7 @@ def emitC (m : Flow.Module) : Except String String := do
   for (d, k) in m.datas.zipIdx do
     if datas.contains d.name then throw s!"C backend: duplicate data segment `{d.name}`"
     datas := datas.insert d.name s!"clv_d{k}_{sanitize d.name}"
-  let mc : MCtx := { funcs, datas }
+  let mc : MCtx := { funcs, imports, datas }
   -- prototypes
   let mut protos : List String := []
   for f in m.funcs do
@@ -620,6 +652,10 @@ def emitC (m : Flow.Module) : Except String String := do
     | some _ =>
       protos := protos ++ [sig ++ ";"]
     | none => protos := protos ++ ["static " ++ sig ++ " __attribute__((unused));"]
+  let importSigs := m.imports.map fun im =>
+    let ps := if im.params.isEmpty then "void"
+      else ", ".intercalate (im.params.zipIdx.map fun (t, k) => declare t s!"a{k}")
+    s!"{retTyName im.results} {im.name}({ps})"
   -- data segments (only referenced ones, to stay warning-free)
   let refs := m.funcs.flatMap (dataRefs ·.body)
   let dataLines := m.datas.zipIdx.flatMap fun (d, k) =>
@@ -630,6 +666,7 @@ def emitC (m : Flow.Module) : Except String String := do
     let some (cname, _) := funcs.get? f.name | throw "C backend: internal error"
     bodies := bodies ++ (← emitFunc mc cname f)
   let lines := runtimePrelude ++
+    (if importSigs.isEmpty then [] else importSigs.map (s!"extern " ++ · ++ ";") ++ [""]) ++
     (if protos.isEmpty then [] else protos ++ [""]) ++
     dataLines ++ bodies
   return "\n".intercalate lines
