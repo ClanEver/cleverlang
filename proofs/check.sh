@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Regenerate the Lean model of examples/goldilocks_laws.clv and check its proofs.
+# Regenerate the Lean models of the files with laws and check their proofs:
+#   examples/goldilocks_laws.clv  (canonical Goldilocks field, copied from goldilocks.clv)
 #
 #   proofs/check.sh               # build, drift check, model check, axiom audit, mutants
 #   proofs/check.sh --no-mutants  # skip the mutation sanity check
@@ -8,9 +9,9 @@
 # Steps (any failure exits nonzero):
 #  1. the FIELD block of examples/goldilocks_laws.clv is byte-identical to the one in
 #     examples/goldilocks.clv (the laws must be about the code that ships);
-#  2. `clever lean` emits out/proofs/GoldilocksLaws.lean and `lake env lean` checks it with
-#     no errors; the laws it proves with `sorry` must be exactly the ones PROOF_STATUS.md
-#     marks **sorry**, and every law must have a row in PROOF_STATUS.md;
+#  2. for each file, `clever lean` emits out/proofs/<Model>.lean and `lake env lean` checks it
+#     with no errors; the laws it proves with `sorry` must be exactly the ones the file's
+#     section of PROOF_STATUS.md marks **sorry**, and every law must have a row there;
 #  3. axiom audit: `#print axioms` for every law; only propext, Classical.choice and
 #     Quot.sound are accepted (no sorryAx, no native-code / bv_decide axioms);
 #  4. mutants: a few one-token bugs planted in a copy of the field code must each make the
@@ -27,9 +28,7 @@ for arg in "$@"; do
   esac
 done
 
-SRC=examples/goldilocks_laws.clv
 OUT=out/proofs
-MODEL=$OUT/GoldilocksLaws.lean
 CLEVER=.lake/build/bin/clever
 mkdir -p "$OUT"
 
@@ -41,87 +40,85 @@ fi
 field() { sed -n '/^\/\/ BEGIN FIELD$/,/^\/\/ END FIELD$/p' "$1"; }
 
 echo "== field code matches examples/goldilocks.clv"
-if ! diff <(field examples/goldilocks.clv) <(field "$SRC") >/dev/null; then
-  echo "FAIL: the FIELD block of $SRC differs from examples/goldilocks.clv:"
-  diff <(field examples/goldilocks.clv) <(field "$SRC") || true
+if ! diff <(field examples/goldilocks.clv) <(field examples/goldilocks_laws.clv) >/dev/null; then
+  echo "FAIL: the FIELD block of examples/goldilocks_laws.clv differs from examples/goldilocks.clv:"
+  diff <(field examples/goldilocks.clv) <(field examples/goldilocks_laws.clv) || true
   exit 1
 fi
-[[ -n "$(field "$SRC")" ]] || { echo "FAIL: no FIELD block in $SRC"; exit 1; }
+[[ -n "$(field examples/goldilocks_laws.clv)" ]] || { echo "FAIL: no FIELD block"; exit 1; }
 echo "ok"
 
-echo "== clever lean $SRC -> $MODEL"
-"$CLEVER" check "$SRC"
-"$CLEVER" lean "$SRC" -o "$MODEL"
+check_model() {
+  # check_model SRC NAME: model check, PROOF_STATUS rows, axiom audit, mutants (array `mutants`)
+  local SRC=$1 NAME=$2
+  local MODEL=$OUT/$NAME.lean
+  echo "== clever lean $SRC -> $MODEL"
+  "$CLEVER" check "$SRC"
+  "$CLEVER" lean "$SRC" -o "$MODEL"
 
-ns=$(grep -m1 '^namespace ' "$MODEL" | awk '{print $2}')
-laws=$(grep -E '^theorem ' "$MODEL" | awk '{print $2}')
-unproved=$(sed -n 's/^  Functions: .*unproved laws (by sorry): \(.*\)$/\1/p' "$MODEL" \
-  | tr -d ' ' | tr ',' '\n' | grep -v '^none$' | sort || true)
+  ns=$(grep -m1 '^namespace ' "$MODEL" | awk '{print $2}')
+  laws=$(grep -E '^theorem ' "$MODEL" | awk '{print $2}')
+  unproved=$(sed -n 's/^  Functions: .*unproved laws (by sorry): \(.*\)$/\1/p' "$MODEL" \
+    | tr -d ' ' | tr ',' '\n' | grep -v '^none$' | sort || true)
 
-echo "== lake env lean $MODEL"
-start=$(date +%s)
-if ! out=$(lake env lean "$MODEL" 2>&1); then
-  echo "$out"; echo "FAIL: the model does not check"; exit 1
-fi
-if grep -q 'error' <<<"$out"; then echo "$out"; echo "FAIL: errors in the model"; exit 1; fi
-echo "ok ($(( $(date +%s) - start ))s, $(wc -w <<<"$laws" | tr -d ' ') laws)"
-
-echo "== PROOF_STATUS.md agrees with the model"
-# rows of the table in the "## `examples/goldilocks_laws.clv` ..." section only
-rows=$(awk '/^## /{on = ($0 ~ /^## `examples\/goldilocks_laws\.clv`/)} on' PROOF_STATUS.md \
-  | grep -E '^\| `[A-Za-z0-9_]+` \|' || true)
-status_sorry=$(awk -F'|' '$3 ~ /\*\*sorry\*\*/ {print $2}' <<<"$rows" | tr -d ' `' | sort || true)
-status_all=$(awk -F'|' '{print $2}' <<<"$rows" | tr -d ' `')
-missing=0
-for l in $laws; do
-  grep -qx "$l" <<<"$status_all" || { echo "FAIL: law $l has no row in PROOF_STATUS.md"; missing=1; }
-done
-[[ $missing -eq 0 ]] || exit 1
-if [[ "$unproved" != "$status_sorry" ]]; then
-  echo "FAIL: laws proved by sorry in the model: [$(echo $unproved)]"
-  echo "      laws marked **sorry** in PROOF_STATUS.md: [$(echo $status_sorry)]"
-  exit 1
-fi
-echo "ok (sorry: [$(echo $unproved)])"
-
-echo "== axiom audit"
-audit=$OUT/GoldilocksLawsAxioms.lean
-cp "$MODEL" "$audit"
-for l in $laws; do echo "#print axioms $ns.$l" >>"$audit"; done
-aout=$(lake env lean "$audit" 2>&1 | tr -d '\n' | sed "s/'$ns\./\n/g" | sed 1d)
-bad=0
-while IFS= read -r line; do
-  name=${line%%\'*}
-  axs=$(sed -n 's/.*depends on axioms: \[\(.*\)\].*/\1/p' <<<"$line" | tr -d ' ')
-  [[ -z "$axs" ]] && axs="(none)"
-  extra=$(tr ',' '\n' <<<"$axs" | grep -vxE 'propext|Classical\.choice|Quot\.sound|\(none\)' || true)
-  if grep -qx "$name" <<<"$unproved"; then
-    printf '  %-16s sorry (listed in PROOF_STATUS.md)\n' "$name"
-  elif [[ -n "$extra" ]]; then
-    printf '  %-16s EXTRA AXIOMS: %s\n' "$name" "$(echo $extra)"; bad=1
-  else
-    printf '  %-16s %s\n' "$name" "$axs"
+  echo "== lake env lean $MODEL"
+  start=$(date +%s)
+  if ! out=$(lake env lean "$MODEL" 2>&1); then
+    echo "$out"; echo "FAIL: the model does not check"; exit 1
   fi
-done <<<"$aout"
-[[ $bad -eq 0 ]] || { echo "FAIL: a proved law depends on an unexpected axiom"; exit 1; }
-echo "ok"
+  if grep -q 'error' <<<"$out"; then echo "$out"; echo "FAIL: errors in the model"; exit 1; fi
+  echo "ok ($(( $(date +%s) - start ))s, $(wc -w <<<"$laws" | tr -d ' ') laws)"
 
-if [[ $MUTANTS -eq 1 ]]; then
-  echo "== mutants (each must break a proof)"
-  # "<description>|<exact line in the FIELD block>|<replacement line>"
-  mutants=(
-    "canon keeps p itself|fun canon(x: U64): U64 = if (x >= P) { x - P } else { x }|fun canon(x: U64): U64 = if (x > P) { x - P } else { x }"
-    "add carry off by one|    s + EPSILON|    s + EPSILON + 1"
-    "sub borrow off by one|    d - EPSILON|    d - EPSILON + 1"
-    "reduce128 drops 2^96 term|  var t0 = lo -% hiHi|  var t0 = lo"
-  )
-  mfail=0
-  i=0
-  for m in "${mutants[@]}"; do
-    i=$((i + 1))
-    IFS='|' read -r desc from to <<<"$m"
-    mclv=$OUT/mutant$i.clv
-    python3 - "$SRC" "$mclv" "$from" "$to" <<'EOF'
+  echo "== PROOF_STATUS.md agrees with the model"
+  # rows of the table in the "## `<SRC>` ..." section only
+  rows=$(awk -v h="## \`$SRC\`" '/^## /{on = (index($0, h) == 1)} on' PROOF_STATUS.md \
+    | grep -E '^\| `[A-Za-z0-9_]+` \|' || true)
+  status_sorry=$(awk -F'|' '$3 ~ /\*\*sorry\*\*/ {print $2}' <<<"$rows" | tr -d ' `' | sort || true)
+  status_all=$(awk -F'|' '{print $2}' <<<"$rows" | tr -d ' `')
+  missing=0
+  for l in $laws; do
+    grep -qx "$l" <<<"$status_all" || { echo "FAIL: law $l has no row in PROOF_STATUS.md"; missing=1; }
+  done
+  [[ $missing -eq 0 ]] || exit 1
+  if [[ "$unproved" != "$status_sorry" ]]; then
+    echo "FAIL: laws proved by sorry in the model: [$(echo $unproved)]"
+    echo "      laws marked **sorry** in PROOF_STATUS.md: [$(echo $status_sorry)]"
+    exit 1
+  fi
+  echo "ok (sorry: [$(echo $unproved)])"
+
+  echo "== axiom audit"
+  audit=${MODEL%.lean}Axioms.lean
+  cp "$MODEL" "$audit"
+  for l in $laws; do echo "#print axioms $ns.$l" >>"$audit"; done
+  aout=$(lake env lean "$audit" 2>&1 | tr -d '\n' | sed "s/'$ns\./\n/g" | sed 1d)
+  bad=0
+  while IFS= read -r line; do
+    name=${line%%\'*}
+    axs=$(sed -n 's/.*depends on axioms: \[\(.*\)\].*/\1/p' <<<"$line" | tr -d ' ')
+    [[ -z "$axs" ]] && axs="(none)"
+    extra=$(tr ',' '\n' <<<"$axs" | grep -vxE 'propext|Classical\.choice|Quot\.sound|\(none\)' || true)
+    if grep -qx "$name" <<<"$unproved"; then
+      printf '  %-16s sorry (listed in PROOF_STATUS.md)\n' "$name"
+    elif [[ -n "$extra" ]]; then
+      printf '  %-16s EXTRA AXIOMS: %s\n' "$name" "$(echo $extra)"; bad=1
+    else
+      printf '  %-16s %s\n' "$name" "$axs"
+    fi
+  done <<<"$aout"
+  [[ $bad -eq 0 ]] || { echo "FAIL: a proved law depends on an unexpected axiom"; exit 1; }
+  echo "ok"
+
+  if [[ $MUTANTS -eq 1 ]]; then
+    echo "== mutants (each must break a proof)"
+    # "<description>|<exact line in the FIELD block>|<replacement line>"
+    mfail=0
+    i=0
+    for m in "${mutants[@]}"; do
+      i=$((i + 1))
+      IFS='|' read -r desc from to <<<"$m"
+      mclv=$OUT/$NAME.mutant$i.clv
+      python3 - "$SRC" "$mclv" "$from" "$to" <<'EOF'
 import sys
 src, dst, old, new = sys.argv[1:]
 text = open(src).read()
@@ -129,17 +126,26 @@ if text.count(old + "\n") != 1:
     sys.exit(f"mutant pattern not found exactly once: {old!r}")
 open(dst, "w").write(text.replace(old + "\n", new + "\n"))
 EOF
-    "$CLEVER" lean "$mclv" -o "$OUT/Mutant$i.lean" >/dev/null
-    if mout=$(lake env lean "$OUT/Mutant$i.lean" 2>&1) && ! grep -q 'error' <<<"$mout"; then
-      printf '  %-28s SURVIVED (no law caught it)\n' "$desc"; mfail=1
-    else
-      broke=$(grep -oE "Mutant$i.lean:[0-9]+" <<<"$mout" | head -1 | cut -d: -f2)
-      thm=$(awk -v n="${broke:-0}" 'NR<=n && /^theorem /{t=$2} END{print t}' "$OUT/Mutant$i.lean")
-      printf '  %-28s killed (first failing law: %s)\n' "$desc" "${thm:-?}"
-    fi
-  done
-  [[ $mfail -eq 0 ]] || { echo "FAIL: a mutant survived"; exit 1; }
-  echo "ok"
-fi
+      "$CLEVER" lean "$mclv" -o "$OUT/${NAME}Mutant$i.lean" >/dev/null
+      if mout=$(lake env lean "$OUT/${NAME}Mutant$i.lean" 2>&1) && ! grep -q 'error' <<<"$mout"; then
+        printf '  %-28s SURVIVED (no law caught it)\n' "$desc"; mfail=1
+      else
+        broke=$(grep -oE "${NAME}Mutant$i.lean:[0-9]+" <<<"$mout" | head -1 | cut -d: -f2)
+        thm=$(awk -v n="${broke:-0}" 'NR<=n && /^theorem /{t=$2} END{print t}' "$OUT/${NAME}Mutant$i.lean")
+        printf '  %-28s killed (first failing law: %s)\n' "$desc" "${thm:-?}"
+      fi
+    done
+    [[ $mfail -eq 0 ]] || { echo "FAIL: a mutant survived"; exit 1; }
+    echo "ok"
+  fi
+}
+
+mutants=(
+  "canon keeps p itself|fun canon(x: U64): U64 = if (x >= P) { x - P } else { x }|fun canon(x: U64): U64 = if (x > P) { x - P } else { x }"
+  "add carry off by one|    s + EPSILON|    s + EPSILON + 1"
+  "sub borrow off by one|    d - EPSILON|    d - EPSILON + 1"
+  "reduce128 drops 2^96 term|  var t0 = lo -% hiHi|  var t0 = lo"
+)
+check_model examples/goldilocks_laws.clv GoldilocksLaws
 
 echo "ALL OK"
