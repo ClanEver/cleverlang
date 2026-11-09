@@ -88,6 +88,133 @@ def binNat (op : BinOp) (w : W) (a b : Nat) : Nat :=
 /-- Bitwise not at width `w` (`a < 2^w`). -/
 def notNat (w : W) (a : Nat) : Nat := w.mask - a % w.modulus
 
+/-! ## Machine values -/
+
+/-- Machine representation of a value: `v lo hi` is `lo + 2^64·hi` (`hi = 0` unless the local
+is `bv 128`; pointers are `v addr 0`). `undef` marks a local not yet written. -/
+inductive RV where
+  | undef
+  | v (lo hi : UInt64)
+  deriving Inhabited, BEq, Repr
+
+namespace RV
+
+def ofNat (n : Nat) : RV := .v (UInt64.ofNat n) (UInt64.ofNat (n >>> 64))
+
+def toNat : RV → Nat
+  | .undef => 0
+  | .v lo hi => (hi.toNat <<< 64) + lo.toNat
+
+def zero : RV := .v 0 0
+def one : RV := .v 1 0
+
+@[inline] def ofBool (b : Bool) : RV := if b then one else zero
+
+@[inline] def isTrue : RV → Bool
+  | .v lo hi => lo != 0 || hi != 0
+  | .undef => false
+
+def ofVal : Val → RV
+  | .bv _ n => ofNat n
+  | .ptr a => ofNat a
+
+def toVal : VTy → RV → Val
+  | .bv w, r => .bv w r.toNat
+  | .ptr, r => .ptr r.toNat
+
+end RV
+
+/-- `2^w - 1` as a `UInt64` (for `w ≤ 64`). -/
+@[inline] def maskU (w : W) : UInt64 :=
+  match w with
+  | .w1 => 1 | .w8 => 0xFF | .w16 => 0xFFFF | .w32 => 0xFFFFFFFF
+  | .w64 | .w128 => 0xFFFFFFFFFFFFFFFF
+
+@[inline] def bitsU (w : W) : UInt64 :=
+  match w with
+  | .w1 => 1 | .w8 => 8 | .w16 => 16 | .w32 => 32 | .w64 => 64 | .w128 => 128
+
+/-- High 64 bits of the 128-bit product of two `UInt64`s (schoolbook on 32-bit halves). -/
+@[inline] def mulhi64 (a b : UInt64) : UInt64 :=
+  let a0 := a &&& 0xFFFFFFFF
+  let a1 := a >>> 32
+  let b0 := b &&& 0xFFFFFFFF
+  let b1 := b >>> 32
+  let p00 := a0 * b0
+  let p01 := a0 * b1
+  let p10 := a1 * b0
+  let p11 := a1 * b1
+  let mid := (p00 >>> 32) + (p01 &&& 0xFFFFFFFF) + (p10 &&& 0xFFFFFFFF)
+  p11 + (p01 >>> 32) + (p10 >>> 32) + (mid >>> 32)
+
+@[inline] private def b2u (b : Bool) : UInt64 := if b then 1 else 0
+
+/-- `op` at width `w ≤ 64` on in-range operands (agrees with `binNat`). -/
+def bin64 (op : BinOp) (w : W) (a b : UInt64) : UInt64 :=
+  let m := maskU w
+  let k := bitsU w
+  match op with
+  | .add => (a + b) &&& m
+  | .sub => (a - b) &&& m
+  | .mul => (a * b) &&& m
+  | .mulhiU => if k == 64 then mulhi64 a b else (a * b) >>> k
+  | .udiv => if b == 0 then m else a / b
+  | .urem => if b == 0 then a else a % b
+  | .and => a &&& b
+  | .or => a ||| b
+  | .xor => a ^^^ b
+  | .shl => if b ≥ k then 0 else (a <<< b) &&& m
+  | .lshr => if b ≥ k then 0 else a >>> b
+  | .rotl =>
+    let s := b % k
+    if s == 0 then a else ((a <<< s) ||| (a >>> (k - s))) &&& m
+  | .rotr =>
+    let s := b % k
+    if s == 0 then a else ((a >>> s) ||| (a <<< (k - s))) &&& m
+  | .eq => b2u (a == b)
+  | .ne => b2u (a != b)
+  | .ult => b2u (a < b)
+  | .ule => b2u (a ≤ b)
+  | .ugt => b2u (a > b)
+  | .uge => b2u (a ≥ b)
+
+/-- `op` at width 128 (limbs `lo hi`; agrees with `binNat`). Common ops use limb arithmetic,
+the rest go through `binNat`. -/
+def bin128 (op : BinOp) (alo ahi blo bhi : UInt64) : RV :=
+  let ltU := ahi < bhi || (ahi == bhi && alo < blo)
+  let eqU := ahi == bhi && alo == blo
+  match op with
+  | .add =>
+    let lo := alo + blo
+    .v lo (ahi + bhi + b2u (lo < alo))
+  | .sub => .v (alo - blo) (ahi - bhi - b2u (alo < blo))
+  | .and => .v (alo &&& blo) (ahi &&& bhi)
+  | .or => .v (alo ||| blo) (ahi ||| bhi)
+  | .xor => .v (alo ^^^ blo) (ahi ^^^ bhi)
+  | .eq => RV.ofBool eqU
+  | .ne => RV.ofBool (!eqU)
+  | .ult => RV.ofBool ltU
+  | .ule => RV.ofBool (ltU || eqU)
+  | .ugt => RV.ofBool (!(ltU || eqU))
+  | .uge => RV.ofBool (!ltU)
+  | _ =>
+    RV.ofNat (binNat op .w128 ((ahi.toNat <<< 64) + alo.toNat) ((bhi.toNat <<< 64) + blo.toNat))
+
+@[inline] def binRV (op : BinOp) (w : W) (alo ahi blo bhi : UInt64) : RV :=
+  match w with
+  | .w128 => bin128 op alo ahi blo bhi
+  | _ => .v (bin64 op w alo blo) 0
+
+@[inline] def notRV (w : W) (lo hi : UInt64) : RV :=
+  match w with
+  | .w128 => .v (~~~lo) (~~~hi)
+  | _ => .v ((~~~lo) &&& maskU w) 0
+
+@[inline] def truncRV (w : W) (lo hi : UInt64) : RV :=
+  match w with
+  | .w128 => .v lo hi
+  | _ => .v (lo &&& maskU w) 0
+
 /-- Run `fn` of module `m` on raw Flow arguments, with `mem` as the initial memory contents
 (`mem` holds caller-allocated buffers that pointer arguments refer to; data segments and the
 stack are placed above `mem.size` by the interpreter). Returns the outcome and the final
