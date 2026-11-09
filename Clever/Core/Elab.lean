@@ -1479,20 +1479,40 @@ partial def pruneGraph (g : List (String × List (String × Pos))) :
   let g' := g.filter fun (_, calls) => calls.any (fun (c, _) => names.contains c)
   if g'.length == g.length then g else pruneGraph g'
 
-/-- Reject (mutual) recursion: v0 functions are total. -/
+/-- Reject (mutual) recursion: v0 functions are total.
+
+`graph` lists every function with its calls (callee, call position), in source order.
+`pruneGraph` drops functions that call nothing left in the graph, so every remaining
+function calls a remaining one; but a remaining function may only call *into* a cycle
+without being on it. Following each function's first remaining callee from the first
+remaining function therefore closes a cycle within `left.length` steps. The error names
+that cycle and points at the call made by its member declared first. -/
 def checkRecursion (graph : List (String × List (String × Pos))) : ElabM Unit := do
   let left := pruneGraph graph
-  match left with
-  | [] => pure ()
-  | (f, calls) :: _ =>
-    let names := left.map (·.1)
-    match calls.find? (fun (c, _) => names.contains c) with
-    | some (c, p) =>
-      if c == f then
-        throwAt p s!"`{f}` calls itself; recursion is not supported in v0 (functions must be total)"
-      else
-        throwAt p s!"call from `{f}` to `{c}` is part of a recursive cycle; recursion is not supported in v0 (functions must be total)"
-    | none => pure ()
+  let names := left.map (·.1)
+  let some (start, _) := left.head? | return
+  let succ (f : String) : Option (String × Pos) :=
+    (left.lookup f).bind (·.find? fun (c, _) => names.contains c)
+  -- the walk so far, most recent first
+  let mut path : List String := [start]
+  let mut cycle : List String := []
+  for _ in names do
+    let some (c, _) := succ path.head! | break
+    if path.contains c then
+      cycle := c :: (path.takeWhile (· != c)).reverse
+      break
+    path := c :: path
+  -- unreachable (see above), but never accept a program with recursive functions left
+  let some f := names.find? cycle.contains
+    | throwAt ((succ start).map (·.2) |>.getD {})
+        s!"recursion is not supported in v0 (functions must be total): {names}"
+  let some (c, p) := succ f
+    | throwAt {} s!"recursion is not supported in v0 (functions must be total): {names}"
+  if c == f then
+    throwAt p s!"`{f}` calls itself; recursion is not supported in v0 (functions must be total)"
+  let fromF := cycle.dropWhile (· != f) ++ cycle.takeWhile (· != f)
+  let shown := " → ".intercalate ((fromF ++ [f]).map fun n => s!"`{n}`")
+  throwAt p s!"call from `{f}` to `{c}` is part of a recursive cycle ({shown}); recursion is not supported in v0 (functions must be total)"
 
 def reservedNames : List String := ["Bool", "U8", "U16", "U32", "U64", "U128", "Unit", "Array"]
 
@@ -1535,7 +1555,10 @@ def elabProgram (prog : Syntax.Program) : Except String Program := do
     let mut laws : List Law := []
     for d in prog.decls do
       if let .law l := d then laws := laws ++ [← elabLaw l]
-    checkRecursion (← get).callGraph
+    let graph := (← get).callGraph
+    checkRecursion <| prog.decls.filterMap fun d => match d with
+      | .func f => (graph.lookup f.name).map (f.name, ·)
+      | _ => none
     let s ← get
     pure {
       consts := prog.decls.flatMap fun d => match d with

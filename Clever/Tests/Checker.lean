@@ -1051,6 +1051,17 @@ law add_comm(x: U64, y: U64): add(x, y) == add(y, x)
 #guard skipOr (srcErr "fun f(a: Array<U64, 4>): U64 {\n  for (i in 0 until 4) {\n    i = 2\n  }\n  a[0]\n}\n")
   "3:5: cannot assign to `i`: it is a `for` loop variable"
 #guard skipOrHas (srcErr "fun g(n: U64): U64 = g(n)\n") "`g` calls itself"
+-- the error is on the cycle, at the call made by its member declared first: not on `main`,
+-- which only calls into the cycle and is elaborated last, and not on `isOdd`, which is
+-- elaborated first (on demand, to infer its result type)
+#guard skipOr (srcErr "fun isEven(n: U32): U32 = if (n == 0) { 1u32 } else { isOdd(n - 1) }\nfun isOdd(n: U32) = if (n == 0) { 0u32 } else { isEven(n - 1) }\nfun main(n: U32): U32 = isEven(n)\n")
+  "1:55: call from `isEven` to `isOdd` is part of a recursive cycle (`isEven` → `isOdd` → `isEven`); recursion is not supported in v0 (functions must be total)"
+#guard hasErr [fnE "a" [own "x" tU64] (some tU64) (call "b" [v "x"]),
+               fnE "b" [own "x" tU64] (some tU64) (add (call "c" [v "x"]) (call "d" [v "x"])),
+               fnE "c" [own "x" tU64] (some tU64) (v "x"),
+               fnE "d" [own "x" tU64] (some tU64) (call "e" [v "x"]),
+               fnE "e" [own "x" tU64] (some tU64) (call "b" [v "x"])]
+  "call from `b` to `d` is part of a recursive cycle (`b` → `d` → `e` → `b`)"
 #guard skipOrHas (srcErr "data R(val a: U64)\nfun f(r: R): R {\n  var q = r\n  q.a = 1\n  q\n}\n")
   "4:3: cannot assign to field `a`"
 #guard skipOr (srcRun "data R(val a: U64, val b: U64)\nfun f(r: R): R = r.copy(b = r.a + 1)\n" "f"
