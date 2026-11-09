@@ -12,6 +12,10 @@
 //     error: unexpected token 'while'; expected '(', ':=', 'rec', '|' or term
 // and every `#eval` aborts because the definitions depend on `sorry`. The interpreter,
 // C and wasm are fine.
+//
+// Fixed: `leanKeywords` is now every identifier-like word of Lean's token table for the
+// model's imports, generated into Clever/Backend/LeanKeywords.lean by
+// tools/gen_lean_keywords.lean (tests/run.sh checks it is current).
 
 data renaming(val using: U32, val hiding: U32)
 

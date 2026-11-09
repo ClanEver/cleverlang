@@ -2,4 +2,3 @@
 # tests/run.sh runs every other tests/fuzz/regressions/NAME.clv; tools/fuzz/regress.py
 # runs them all and does not count a failure of a name listed here.
 # The commit that fixes a bug removes its name from this list.
-lean_keyword_identifiers

@@ -1,4 +1,5 @@
 import Clever.Core.Core
+import Clever.Backend.LeanKeywords
 
 /-!
 # Clever.Backend.LeanModel — typed Core → Lean 4 model
@@ -75,17 +76,11 @@ open Clever.Core
 
 /-! ## Identifiers -/
 
-def leanKeywords : List String :=
-  ["abbrev", "at", "attribute", "axiom", "break", "by", "calc", "catch", "class", "continue",
-   "decreasing_by", "def", "deriving", "do", "elab", "else", "end", "example", "exists",
-   "export", "extends", "finally", "for", "forall", "from", "fun", "have", "if", "import",
-   "in", "include", "inductive", "infix", "infixl", "infixr", "initialize", "instance",
-   "lemma", "let", "local", "macro", "macro_rules", "match", "meta", "module", "mut", "mutual",
-   "namespace", "nofun", "nomatch", "noncomputable", "notation", "omit", "opaque", "open",
-   "partial", "postfix", "prefix", "private", "protected", "public", "rec", "return",
-   "scoped", "section", "set_option", "show", "sorry", "structure", "suffices", "syntax",
-   "termination_by", "then", "theorem", "this", "try", "unless", "universe", "unsafe",
-   "variable", "where", "with", "Type", "Prop", "Sort", "admit", "obtain"]
+/-- Words that cannot be Lean identifiers in an emitted model: the identifier-like tokens
+of Lean's token table for the model's imports, generated into `LeanKeywords.lean` by
+`tools/gen_lean_keywords.lean` (a hand-kept list misses atoms such as `while`, `using` or
+`generalizing`, which come from `syntax` declarations). -/
+def leanKeywords : List String := leanTokenWords
 
 /-- Names the emitted code refers to unqualified (prelude helpers and Lean globals); user
 names equal to one of them are renamed so they cannot shadow it. -/

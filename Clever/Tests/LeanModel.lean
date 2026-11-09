@@ -621,6 +621,13 @@ def contains (s pat : String) : Bool := (s.splitOn pat).length > 1
 #guard unprovedLaws goldProg == ["unproved_assoc"]
 #guard unprovedLaws { laws := [law "blank" [] Expr.tt (some "  \n ")] } == ["blank"]
 #guard contains (proofStatus goldProg "Gold") "| `unproved_assoc` | **sorry** |"
+-- Lean token words are quoted, including atoms of `syntax` declarations (fuzz regression
+-- lean_keyword_identifiers); other words, and those that only look special, are not
+#guard ["while", "repeat", "using", "hiding", "renaming", "nonrec", "generalizing",
+        "elab_rules", "declare_syntax_cat", "binder_predicate", "at", "end"].all
+  fun w => quoteIdent w == "«" ++ w ++ "»"
+#guard leanTokenWords.all fun w => quoteIdent w != w
+#guard ["x", "loop", "this", "rec", "lemma", "obtain"].all fun w => quoteIdent w == w
 
 -- call helpers
 #guard (emitGuardCall goldProg "Gold" "addChk" [uintV .w64 1, uintV .w64 2] "3").toOption ==

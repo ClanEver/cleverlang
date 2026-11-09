@@ -27,6 +27,7 @@ fi
 echo "== consistency of generated test data"
 python3 tools/gen_poseidon2_consts.py --check
 python3 tools/gen_case_expects.py --check
+lake env lean --run tools/gen_lean_keywords.lean --check
 python3 tools/goldilocks_ref.py expect | diff -q - examples/goldilocks.expect >/dev/null \
   || { echo "examples/goldilocks.expect is out of date (tools/goldilocks_ref.py expect)"; exit 1; }
 python3 tools/u128_ref.py | diff -q - examples/u128.expect >/dev/null \

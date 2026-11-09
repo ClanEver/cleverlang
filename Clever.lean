@@ -12,6 +12,7 @@ import Clever.Flow.Legalize
 import Clever.Flow.Interp
 import Clever.Backend.C
 import Clever.Backend.Wasm
+import Clever.Backend.LeanKeywords
 import Clever.Backend.LeanModel
 import Clever.Backend.WGSL
 import Clever.Driver
