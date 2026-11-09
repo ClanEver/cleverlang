@@ -1,0 +1,38 @@
+# tools/
+
+Test and benchmark tooling for Clever Zero. Python 3.9+, Node 24, clang.
+
+| file | what |
+|---|---|
+| `difftest.py` | differential runner behind `tests/run.sh`: `clever check` / `run` / `c` / `wasm` for every `tests/cases/*.clv` and `examples/*.clv`, compared with `.expect` / `.err`, the Poseidon2 vectors and the Rust oracle; prints a table, exit 1 on any mismatch |
+| `bench.py` | Poseidon2 benchmark behind `tests/bench.sh` (C -O3, wasm/Node, Rust oracle) |
+| `c_harness.py` | generates the C driver that calls scalar exports of a `clever c` output (fork per call; trap = fatal signal) |
+| `wasm_run.mjs` | Node driver for `clever wasm` output (fresh instance per call; trap = `WebAssembly.RuntimeError`) |
+| `clvsig.py` | reads `export fun` / `extern fun` signatures from a `.clv` file (decides which calls are scalar-only and can go through C / wasm) |
+| `gen_case_expects.py` | Python models of every function in `tests/cases/*.clv`; writes the `.expect` files (`--check` verifies them) |
+| `goldilocks_ref.py` | line-by-line model of `examples/goldilocks.clv` (`selftest`: model == modular arithmetic on ~90k inputs; `expect`: prints `examples/goldilocks.expect`) |
+| `u128_ref.py` | model of `examples/u128.clv`; prints `examples/u128.expect` |
+| `poseidon2_ref.py` | Poseidon2 reference (`check` against `ref/poseidon2_perm_vectors.txt`, `perm N`, `expect` prints `examples/poseidon2.expect`) |
+| `gen_poseidon2_consts.py` | fills the generated FIELD / CONSTANTS sections of `examples/poseidon2.clv` (`--check` verifies) |
+
+## Test file formats
+
+* `NAME.expect`: `>>> fn arg1 arg2` header lines (arguments in `clever run` syntax, one
+  whitespace-free word each, e.g. `[1,2,3]`, `Point(1,2)`), each followed by the exact
+  stdout of `clever run NAME.clv fn args` (`Interp.RunResult.render`).
+* `NAME.err`: the program must fail `clever check` with exit 1 and stderr containing the
+  file's text. The texts are `NAME.clv:LINE:` (the line of the offending construct), so they
+  do not depend on the exact wording of messages.
+
+Only calls of `export fun`s whose parameters are all by-value scalars (Bool, U8..U128) and
+whose result is scalar or Unit run on C and wasm; every call runs in the interpreter. On C
+and wasm an expected `trap: <reason>` only has to trap.
+
+## Native ABI assumed by the drivers
+
+* C (`Clever/Backend/C.lean`): exported symbol = source name; Bool = `uint8_t` 0/1,
+  `U8..U64` = `uintN_t`, `U128` = `unsigned __int128`, Unit result = `void`. The driver is a
+  separate translation unit with its own prototypes; `extern fun`s are stubbed (scalar ones).
+* wasm (`Clever/Flow/Legalize.lean`, `Clever/Backend/Wasm.lean`): export name = source name;
+  Bool/U8/U16/U32 = `i32`, U64 = `i64`, U128 = `(lo, hi)` `i64` pair in parameters and a
+  two-value result `[lo, hi]` (multi-value); imports from `"env"` are stubbed.
