@@ -416,6 +416,15 @@ def firstDecl (src : String) : Option Decl :=
 #guard prog "extern fun g(x: U32): U32\nfun h() = g(1u32)" ==
   "(extern fun g(x: U32): U32)\n(fun h() = (call g 1:u32))"
 #guard prog "extern fun g()" == "(extern fun g())"
+#guard prog "law comm(x: U64, y: U64): x +% y == y +% x" ==
+  "(law comm(x: U64, y: U64): (== (+% x y) (+% y x)))"
+#guard prog "law comm(x: U64, y: U64): x +% y == y +% x\n  proof by\n    simp [Nat.add_comm]\n    omega\nfun f() = 1" ==
+  "(law comm(x: U64, y: U64): (== (+% x y) (+% y x)) proof[simp [Nat.add_comm]\nomega])\n(fun f() = 1)"
+#guard prog "law l(x: U64): x == x proof by rfl" == "(law l(x: U64): (== x x) proof[rfl])"
+#guard prog "law l: true\n  proof by decide" == "(law l(): true proof[decide])"
+#guard prog "law l():\n  a &&\n  b\n  proof by simp" == "(law l(): (&& a b) proof[simp])"
+#guard prog "law a: true\nlaw b: false proof by decide" ==
+  "(law a(): true)\n(law b(): false proof[decide])"
 #guard prog "const A: U8 = 1; const B: U8 = 2" == "(const A: U8 1)\n(const B: U8 2)"
 #guard prog "" == ""
 #guard prog "\n// only a comment\n" == ""
@@ -455,6 +464,9 @@ def funBodyStmts (src : String) : List Stmt :=
 #guard (match funBodyStmts "fun f() {\n  if (c) { a } else { b }\n}" with
   | [.expr p (.ifE pi _ (.block pt _) (some (.block pe _)))] =>
     p == ⟨2, 3⟩ && pi == ⟨2, 3⟩ && pt == ⟨2, 10⟩ && pe == ⟨2, 21⟩
+  | _ => false)
+#guard (match firstDecl "law l(x: U64): x == x\n  proof by simp" with
+  | some (.law d) => d.pos == ⟨1, 1⟩ && d.proofPos == ⟨2, 3⟩ && d.claim.pos == ⟨1, 16⟩
   | _ => false)
 #guard (match firstDecl "fun f() = R(a = 1,\n  b = 2)" with
   | some (.func { body := .expr (.call p _ [a1, a2]), .. }) =>
@@ -518,6 +530,8 @@ def funBodyStmts (src : String) : List Stmt :=
 #guard perr "fun f() = [1, 2; 3]" == "1:16: expected `,` or `]` in array literal, got `;`"
 #guard perr "fun f() = [0; x + 1]" == "1:17: expected `]` to close `[e; N]`, got `+`"
 #guard perr "fun f() = a[1" == "1:14: expected `]` to close the index, got end of file"
+#guard perr "law l(x: U64) x == x" == "1:15: expected `:` and the claim (`law l(params): <Bool expression>`), got identifier `x`"
+#guard perr "law l: true proof by\nfun f() = 1" == "1:13: expected Lean tactics after `proof by`"
 #guard perr "fun f() = 1 +% \n\n" == "3:1: expected an expression, got end of file"
 #guard perr "fun f() = 12abc" == "1:11: invalid suffix `abc` on integer literal `12abc` (expected u8, u16, u32, u64 or u128)"
 #guard perr "fun f() = a ++ b" == "1:14: expected an expression, got `+`"

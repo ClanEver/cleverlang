@@ -571,6 +571,21 @@ def parseFun (start : Pos) (isExport isExtern : Bool) : P FunDecl := do
         {n.tok.describe}"
   return { pos := start, name, params, ret, body, isExport, isExtern }
 
+def parseLaw : P LawDecl := do
+  let t ← bump
+  let (_, name) ← expectIdent "a law name"
+  let params ← if (← peekTok) == .lparen then parseParams else pure []
+  expect_ .colon s!"`:` and the claim (`law {name}(params): <Bool expression>`)"
+  skipNls
+  let claim ← parseExpr
+  let (n, j) ← peekPastNl
+  match n.tok with
+  | .proofText txt =>
+    jumpTo (j + 1)
+    if txt.isEmpty then failAt n.pos "expected Lean tactics after `proof by`"
+    return { pos := t.pos, name, params, claim, proof := some txt, proofPos := n.pos }
+  | _ => return { pos := t.pos, name, params, claim }
+
 def parseDecl : P Decl := do
   let t ← peek
   match t.tok with
@@ -579,8 +594,10 @@ def parseDecl : P Decl := do
   | .kw .fun => return .func (← parseFun t.pos false false)
   | .kw .export => bump_; return .func (← parseFun t.pos true false)
   | .kw .extern => bump_; return .func (← parseFun t.pos false true)
+  | .kw .law => return .law (← parseLaw)
   | .kw .val | .kw .var =>
     failAt t.pos "top-level `val`/`var` is not supported; use `const NAME: T = value`"
+  | .proofText _ => failAt t.pos "`proof by` must directly follow the claim of a `law`"
   | _ => expected "a declaration (`const`, `data`, `fun`, `export fun`, `extern fun` or `law`)"
 
 def parseProgramP : P Program := do
