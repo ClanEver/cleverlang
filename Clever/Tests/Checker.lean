@@ -47,6 +47,11 @@ open Core in
   "cannot pass constant `K` as `&mut`"
 open Core in
 #guard contains (errS (handCore (.block .unit [.let {} "v" .u64 true (.u64 1),
+    .expr ⟨6, 1⟩ (.call .unit ⟨6, 2⟩ "two" [.refMut (.var .u64 "v" .own), .ref (.var .u64 "v" .own)])]
+    (.unit .unit))))
+  "6:2: `v` is passed as `&mut` to `two` and also borrowed"
+open Core in
+#guard contains (errS (handCore (.block .unit [.let {} "v" .u64 true (.u64 1),
     .expr ⟨6, 1⟩ (.call .unit ⟨6, 2⟩ "two" [.ref (.var .u64 "v" .own), .ref (.var .u64 "v" .own)])]
     (.unit .unit))))
   "wrong borrow mode"

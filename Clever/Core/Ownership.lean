@@ -9,7 +9,8 @@ The checker walks every function body, law claim and constant initializer, keepi
 table of binders (Core binder names are unique per function, invariant 2) with their kind:
 by-value / `&` / `&mut` parameter, `val`, `var`, or `for` variable. It re-checks the rules Elab
 already enforces with friendlier messages (assignability, `&mut` roots) so that hand-built or
-transformed Core is also checked.
+transformed Core is also checked, and adds the one rule Elab does not check: no aliasing of a
+`&mut` argument within one call.
 -/
 
 namespace Clever.Core.Ownership
@@ -72,6 +73,40 @@ def checkMutRoot (p : Pos) (what : String) (pl : Place) : OwnM Unit := do
   | some b => err p s!"{what} `{displayName r}`: it is {describe b}"
 
 mutual
+/-- Does the expression mention variable `r` (read, borrow, or assignment)? -/
+partial def mentionsE (r : String) : Expr → Bool
+  | .var _ n _ => n == r
+  | .unary _ _ a | .cast _ _ a => mentionsE r a
+  | .binary _ _ _ a b => mentionsE r a || mentionsE r b
+  | .intrinsic _ _ as => as.any (mentionsE r)
+  | .call _ _ _ args => args.any (mentionsA r)
+  | .field _ x .. => mentionsE r x
+  | .index _ _ a i _ => mentionsE r a || mentionsE r i
+  | .record _ _ fs | .arrayLit _ fs => fs.any (mentionsE r)
+  | .arrayRepeat _ e _ => mentionsE r e
+  | .ite _ c a b => mentionsE r c || mentionsE r a || mentionsE r b
+  | .block _ ss res => ss.any (mentionsS r) || mentionsE r res
+  | _ => false
+
+partial def mentionsP (r : String) : Place → Bool
+  | .var _ n _ => n == r
+  | .const _ n => n == r
+  | .index _ _ b i _ => mentionsP r b || mentionsE r i
+  | .field _ b .. => mentionsP r b
+
+partial def mentionsA (r : String) : CallArg → Bool
+  | .val e | .refTemp e => mentionsE r e
+  | .ref p | .refMut p => mentionsP r p
+
+partial def mentionsS (r : String) : Stmt → Bool
+  | .let _ _ _ _ e => mentionsE r e
+  | .assign _ p v => mentionsP r p || mentionsE r v
+  | .forRange _ _ _ lo hi body => mentionsE r lo || mentionsE r hi || body.any (mentionsS r)
+  | .ret _ v => mentionsE r v
+  | .expr _ e => mentionsE r e
+end
+
+mutual
 partial def chkE (p : Pos) : Expr → OwnM Unit
   | .var _ n m => checkVarMode p n m
   | .lit .. | .boolLit .. | .unit _ | .const .. | .unreachable _ => pure ()
@@ -130,10 +165,24 @@ partial def chkCall (p : Pos) (f : String) (args : List CallArg) : OwnM Unit := 
       if pl.isConstRoot then err p s!"cannot pass constant `{pl.root}` as `&mut` to `{f}`"
       chkPlace p pl
       checkMutRoot p s!"cannot pass as `&mut` to `{f}`" pl
+  -- exclusivity: a `&mut` argument's root appears in no other argument
+  let indexed := (List.range args.length).zip args
+  for (i, a) in indexed do
+    if let .refMut pl := a then
+      let r := pl.root
+      for (j, b) in indexed do
+        if i != j && mentionsA r b then
+          let how := match b with
+            | .refMut _ => "also passed as `&mut`"
+            | .ref _ | .refTemp _ => "also borrowed"
+            | .val _ => "also read"
+          err p s!"`{displayName r}` is passed as `&mut` to `{f}` and {how} in another argument of the same call"
 end
 
 /-- Check the v0 ownership rules on an elaborated program:
 
+* in one call, a variable passed as `&mut` (any place rooted at it) must not appear in any
+  other argument of the same call (neither borrowed nor read by value);
 * `&mut` arguments must be places rooted at a `var` local or a `&mut` parameter
   (not a `val`, a `&` parameter, a `for` variable or a `const`);
 * assignments must target places rooted at a `var` local or a `&mut` parameter;
