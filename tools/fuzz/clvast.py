@@ -396,7 +396,80 @@ def force(e):
 
 
 def diverges(b):
-    return isinstance(b, Block) and b.res is None
+    """Elab's `divE` (Clever/Core/Elab.lean): every path executes a `return`. A block
+    diverges if it has no result or any statement of it diverges (the tail is dead)."""
+    return div_e(b)
+
+
+def div_e(e):
+    if e is None:
+        return False
+    if isinstance(e, Block):
+        return e.res is None or any(div_s(s) for s in e.stmts) or div_e(e.res)
+    if isinstance(e, (Un, Cast)):
+        return div_e(e.a)
+    if isinstance(e, Bin):
+        return div_e(e.a) or (e.op not in ("&&", "||") and div_e(e.b))
+    if isinstance(e, Intr):
+        return div_e(e.a) or div_e(e.b)
+    if isinstance(e, Call):
+        return any(div_arg(a) for a in e.args)
+    if isinstance(e, Field):
+        return div_e(e.r)
+    if isinstance(e, Index):
+        return div_e(e.a) or div_e(e.i)
+    if isinstance(e, RecLit):
+        return any(div_e(x) for _, x in e.fields)
+    if isinstance(e, Copy):
+        return div_e(e.r) or any(div_e(x) for _, x in e.ups)
+    if isinstance(e, ArrLit):
+        return any(div_e(x) for x in e.es)
+    if isinstance(e, ArrRep):
+        return div_e(e.e)
+    if isinstance(e, If):
+        return div_e(e.c) or (div_e(e.t) and div_e(e.e))
+    if isinstance(e, When):
+        return div_arms([(c, b) for c, b in e.arms], lambda: div_e(e.els))
+    return False
+
+
+def div_arms(arms, els):
+    """`when` arms as Core's nested `ite`: c1 diverges, or b1 and the rest do."""
+    if not arms:
+        return els()
+    (c, b), rest = arms[0], arms[1:]
+    return div_e(c) or (div_b(b) and div_arms(rest, els))
+
+
+def div_b(b):
+    """A statement-list branch (list) or an expression branch."""
+    if isinstance(b, list):
+        return any(div_s(s) for s in b)
+    return div_e(b)
+
+
+def div_arg(a):
+    if isinstance(a, Place):
+        return any(div_e(i) for i in a.idx)
+    return div_e(a)
+
+
+def div_s(s):
+    if isinstance(s, Return):
+        return True
+    if isinstance(s, Let):
+        return div_e(s.e)
+    if isinstance(s, Assign):
+        return any(div_e(i) for i in s.p.idx) or div_e(s.e)
+    if isinstance(s, For):
+        return div_e(s.lo) or div_e(s.hi)
+    if isinstance(s, IfS):
+        return div_e(s.c) or (s.e is not None and div_b(s.t) and div_b(s.e))
+    if isinstance(s, WhenS):
+        return div_arms(s.arms, lambda: s.els is not None and div_b(s.els))
+    if isinstance(s, ExprS):
+        return div_e(s.e)
+    return False
 
 
 def half(t):
