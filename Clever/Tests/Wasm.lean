@@ -76,6 +76,98 @@ def isErr : Except String α → Bool
 #guard isErr (emitWasm (wasmMod [mkFn "f" [(0, i64t)] [i32t] [] [.ret [lo 0]]]))  -- type
 #guard isErr (emitWasm (wasmMod [mkFn "memory" [] [] [] []]))                  -- export clash
 #guard isErr (emitWasm (wasmMod [mkFn "f" [] [] [] [], mkFn "f" [] [] [] []]))
+#guard isErr (emitWasm (wasmMod [mkFn "f" [(0, i32t)] [] [(1, i32t)]
+  [.bin 1 .add .w8 (lo 0) (lo 0)]]))
+
+/-! ## Reference semantics for the op tests (plain `Nat`) -/
+
+def refBin (op : BinOp) (bits a b : Nat) : Nat :=
+  let m := 2 ^ bits
+  let bool (c : Bool) := if c then 1 else 0
+  match op with
+  | .add => (a + b) % m
+  | .sub => (a + m - b) % m
+  | .mul => a * b % m
+  | .mulhiU => a * b / m
+  | .udiv => a / b
+  | .urem => a % b
+  | .and => a &&& b
+  | .or => a ||| b
+  | .xor => a ^^^ b
+  | .shl => (a <<< b) % m
+  | .lshr => a >>> b
+  | .rotl => let k := b % bits; ((a <<< k) ||| (a >>> (bits - k))) % m
+  | .rotr => let k := b % bits; ((a >>> k) ||| (a <<< (bits - k))) % m
+  | .eq => bool (a == b)
+  | .ne => bool (a != b)
+  | .ult => bool (a < b)
+  | .ule => bool (a ≤ b)
+  | .ugt => bool (a > b)
+  | .uge => bool (a ≥ b)
+
+def allOps : List BinOp :=
+  [.add, .sub, .mul, .udiv, .urem, .and, .or, .xor, .shl, .lshr, .rotl, .rotr,
+   .eq, .ne, .ult, .ule, .ugt, .uge]
+
+def vals64 : List Nat :=
+  [0, 1, 2, 3, 31, 63, 64, 0xFFFFFFFF, 0x100000000, 0x7FFFFFFFFFFFFFFF, 0x8000000000000000,
+   2 ^ 64 - 1, 0x123456789ABCDEF0, 0xFEDCBA9876543211, 0xFFFFFFFF00000001]
+
+def vals32 : List Nat :=
+  [0, 1, 2, 3, 5, 31, 32, 0xFFFF, 0x10000, 0x7FFFFFFF, 0x80000000, 0xFFFFFFFF, 0x12345678,
+   0xDEADBEEF]
+
+def opFnName (op : BinOp) (bits : Nat) : String := s!"{op.mnemonic}{bits}"
+
+/-- One function per (op, width): `(a, b) -> a op b`. -/
+def opFn (op : BinOp) (w : W) : Func :=
+  let t : VTy := .bv w
+  let rt := if op.isComparison then i32t else t
+  mkFn (opFnName op w.bits) [(0, t), (1, t)] [rt] [(2, rt)]
+    [.bin 2 op w (lo 0) (lo 1), .ret [lo 2]]
+
+def opCalls (op : BinOp) (bits : Nat) (vs : List Nat) : List (String × List String) :=
+  vs.flatMap fun a => vs.filterMap fun b =>
+    let b' := if op == .shl || op == .lshr then b % bits else b
+    if (op == .udiv || op == .urem) && b == 0 then
+      some (s!"{opFnName op bits} {a} 0",
+        [if op == .udiv then "trap: divide by zero" else "trap: remainder by zero"])
+    else some (s!"{opFnName op bits} {a} {b'}", [toString (refBin op bits a b')])
+
+/-- Conversions and `not`. -/
+def convFns : List Func :=
+  [ mkFn "not32" [(0, i32t)] [i32t] [(1, i32t)] [.not 1 .w32 (lo 0), .ret [lo 1]],
+    mkFn "not64" [(0, i64t)] [i64t] [(1, i64t)] [.not 1 .w64 (lo 0), .ret [lo 1]],
+    mkFn "zext32to64" [(0, i32t)] [i64t] [(1, i64t)] [.zext 1 .w32 .w64 (lo 0), .ret [lo 1]],
+    mkFn "zext8to64" [(0, i32t)] [i64t] [(1, i64t)] [.zext 1 .w8 .w64 (lo 0), .ret [lo 1]],
+    mkFn "zext16to32" [(0, i32t)] [i32t] [(1, i32t)] [.zext 1 .w16 .w32 (lo 0), .ret [lo 1]],
+    mkFn "trunc64to32" [(0, i64t)] [i32t] [(1, i32t)] [.trunc 1 .w64 .w32 (lo 0), .ret [lo 1]],
+    mkFn "trunc64to16" [(0, i64t)] [i32t] [(1, i32t)] [.trunc 1 .w64 .w16 (lo 0), .ret [lo 1]],
+    mkFn "trunc64to8" [(0, i64t)] [i32t] [(1, i32t)] [.trunc 1 .w64 .w8 (lo 0), .ret [lo 1]],
+    mkFn "trunc32to1" [(0, i32t)] [i32t] [(1, i32t)] [.trunc 1 .w32 .w1 (lo 0), .ret [lo 1]],
+    mkFn "trunc64to64" [(0, i64t)] [i64t] [(1, i64t)] [.trunc 1 .w64 .w64 (lo 0), .ret [lo 1]],
+    mkFn "immMix" [] [i64t, i32t, i64t] [(0, i64t), (1, i32t), (2, i64t)]
+      [.mov 0 (c64 (2 ^ 64 - 1)), .mov 1 (.imm .w8 200), .bin 2 .add .w64 (c64 (2 ^ 63)) (c64 5),
+       .ret [lo 0, lo 1, lo 2]] ]
+
+def convCalls : List (String × List String) :=
+  (vals64.map fun v => (s!"not64 {v}", [toString (2 ^ 64 - 1 - v)])) ++
+  (vals32.map fun v => (s!"not32 {v}", [toString (2 ^ 32 - 1 - v)])) ++
+  (vals32.map fun v => (s!"zext32to64 {v}", [toString v])) ++
+  [("zext8to64 255", ["255"]), ("zext16to32 65535", ["65535"])] ++
+  (vals64.flatMap fun v =>
+    [(s!"trunc64to32 {v}", [toString (v % 2 ^ 32)]),
+     (s!"trunc64to16 {v}", [toString (v % 2 ^ 16)]),
+     (s!"trunc64to8 {v}", [toString (v % 2 ^ 8)]),
+     (s!"trunc64to64 {v}", [toString v])]) ++
+  (vals32.map fun v => (s!"trunc32to1 {v}", [toString (v % 2)])) ++
+  [("immMix", [toString (2 ^ 64 - 1), "200", toString (2 ^ 63 + 5)])]
+
+def arithModule : Module :=
+  wasmMod (allOps.flatMap (fun op => [opFn op .w32, opFn op .w64]) ++ convFns)
+
+def arithCalls : List (String × List String) :=
+  allOps.flatMap (fun op => opCalls op 32 vals32 ++ opCalls op 64 vals64) ++ convCalls
 
 /-! ## Control flow -/
 
@@ -161,7 +253,8 @@ def runCase (c : Case) : IO Nat := do
   pure c.calls.length
 
 def cases : List Case :=
-  [{ name := "control", mod := controlModule, calls := controlCalls }]
+  [{ name := "arith", mod := arithModule, calls := arithCalls },
+   { name := "control", mod := controlModule, calls := controlCalls }]
 
 def main : IO Unit := do
   let mut n := 0

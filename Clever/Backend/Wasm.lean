@@ -130,6 +130,32 @@ def localGet : UInt8 := 0x20
 def localSet : UInt8 := 0x21
 def i32Const : UInt8 := 0x41
 def i64Const : UInt8 := 0x42
+def i32And : UInt8 := 0x71
+def i32Xor : UInt8 := 0x73
+def i64And : UInt8 := 0x83
+def i64Xor : UInt8 := 0x85
+def i32WrapI64 : UInt8 := 0xA7
+def i64ExtendI32U : UInt8 := 0xAD
+
+/-- Opcode of a Flow binary op (other than `mulhiU`) at a wasm type. -/
+def bin : BinOp → ValTy → Option UInt8
+  | .add, .i32 => some 0x6A | .sub, .i32 => some 0x6B | .mul, .i32 => some 0x6C
+  | .udiv, .i32 => some 0x6E | .urem, .i32 => some 0x70
+  | .and, .i32 => some 0x71 | .or, .i32 => some 0x72 | .xor, .i32 => some 0x73
+  | .shl, .i32 => some 0x74 | .lshr, .i32 => some 0x76
+  | .rotl, .i32 => some 0x77 | .rotr, .i32 => some 0x78
+  | .eq, .i32 => some 0x46 | .ne, .i32 => some 0x47
+  | .ult, .i32 => some 0x49 | .ugt, .i32 => some 0x4B
+  | .ule, .i32 => some 0x4D | .uge, .i32 => some 0x4F
+  | .add, .i64 => some 0x7C | .sub, .i64 => some 0x7D | .mul, .i64 => some 0x7E
+  | .udiv, .i64 => some 0x80 | .urem, .i64 => some 0x82
+  | .and, .i64 => some 0x83 | .or, .i64 => some 0x84 | .xor, .i64 => some 0x85
+  | .shl, .i64 => some 0x86 | .lshr, .i64 => some 0x88
+  | .rotl, .i64 => some 0x89 | .rotr, .i64 => some 0x8A
+  | .eq, .i64 => some 0x51 | .ne, .i64 => some 0x52
+  | .ult, .i64 => some 0x54 | .ugt, .i64 => some 0x56
+  | .ule, .i64 => some 0x58 | .uge, .i64 => some 0x5A
+  | .mulhiU, _ => none
 end Op
 
 /-! ## Function-body emitter -/
@@ -173,6 +199,20 @@ def localInfo (id : LocalId) : M (Nat × ValTy) := do
   | some x => pure x
   | none => fail s!"unknown local {id}"
 
+/-- wasm type of an operation at width `w` (only 32 and 64 survive legalization). -/
+def wTy (w : W) : M ValTy :=
+  match w with
+  | .w32 => pure .i32
+  | .w64 => pure .i64
+  | _ => fail s!"operation at width {w} (module not legalized for wasm?)"
+
+/-- wasm type holding a value of width `w` (≤ 32 bits in `i32`, 64 in `i64`). -/
+def holderTy (w : W) : M ValTy :=
+  match w with
+  | .w128 => fail "128-bit value (module not legalized for wasm?)"
+  | .w64 => pure .i64
+  | _ => pure .i32
+
 def expectTy (what : String) (actual expected : ValTy) : M Unit := do
   if actual != expected then fail s!"{what} has type {actual}, expected {expected}"
 
@@ -187,10 +227,45 @@ def emitOperand (t : ValTy) (o : Operand) : M Unit :=
     if w.bits > t.bits then fail s!"immediate {n} of width {w} used as {t}"
     constOf t n
 
+def setDst (dst : LocalId) (t : ValTy) : M Unit := do
+  let (di, dt) ← localInfo dst
+  expectTy s!"destination local {dst}" dt t
+  localSet di
+
 mutual
 partial def emitBody (is : List Inst) : M Unit := is.forM emitInst
 
 partial def emitInst : Inst → M Unit
+  | .bin dst op w a b => do
+    let t ← wTy w
+    let some opc := Op.bin op t | fail s!"no wasm opcode for {op.mnemonic}"
+    emitOperand t a; emitOperand t b; emitB opc
+    if op.isComparison then
+      let (di, dt) ← localInfo dst
+      if dt == .i64 then emitB Op.i64ExtendI32U
+      localSet di
+    else setDst dst t
+  | .not dst w a => do
+    let t ← wTy w
+    emitOperand t a; constOf t (2 ^ t.bits - 1)
+    emitB (if t == .i32 then Op.i32Xor else Op.i64Xor)
+    setDst dst t
+  | .zext dst fromW toW a => do
+    if fromW.bits > toW.bits then fail s!"zext from {fromW} to narrower {toW}"
+    let st ← holderTy fromW
+    let tt ← holderTy toW
+    emitOperand st a
+    if st == .i32 && tt == .i64 then emitB Op.i64ExtendI32U
+    setDst dst tt
+  | .trunc dst fromW toW a => do
+    if toW.bits > fromW.bits then fail s!"trunc from {fromW} to wider {toW}"
+    let st ← holderTy fromW
+    let tt ← holderTy toW
+    emitOperand st a
+    if st == .i64 && tt == .i32 then emitB Op.i32WrapI64
+    if toW.bits < fromW.bits && toW.bits < tt.bits then
+      constOf tt (2 ^ toW.bits - 1); emitB (if tt == .i32 then Op.i32And else Op.i64And)
+    setDst dst tt
   | .mov dst src => do
     let (di, dt) ← localInfo dst
     emitOperand dt src; localSet di
