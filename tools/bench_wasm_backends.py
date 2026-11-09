@@ -2,8 +2,8 @@
 """Compare Clever's wasm routes on both Poseidon2 sources against the Rust fixture.
 
 For examples/poseidon2.clv (canonical field) and examples/poseidon2_lazy.clv (noncanonical),
-builds the direct backend (`clever wasm`, optimized and `--no-opt`), the LLVM route
-(`clever wasm --via-c`, with its default -O3 and with -O3 -mllvm -inline-threshold=100), and,
+builds the direct backend (`clever wasm --direct`, optimized and `--no-opt`), the LLVM route
+(`clever wasm`, with its default -O3 and with -O3 -mllvm -inline-threshold=100), and,
 for reference, the older route this replaced (`clever c` with `unsigned __int128` + clang
 --target=wasm32 -O3 -mllvm -inline-threshold=100, linked with Rust's compiler-builtins for
 `__multi3`; Binaryen off, like the LLVM route), plus the default Rust build of
@@ -48,13 +48,14 @@ def main():
     cases = [("rust-standard", target / "wasm32-unknown-unknown/release/poseidon_wasm_comparison.wasm")]
     for src in ["poseidon2", "poseidon2_lazy"]:
         clv = ROOT / "examples" / f"{src}.clv"
-        run([compiler, "wasm", clv, "--no-opt", "-o", out / f"{src}.direct-noopt.wasm"])
-        run([compiler, "wasm", clv, "-o", out / f"{src}.direct.wasm"])
+        run([compiler, "wasm", clv, "--direct", "--no-opt", "-o",
+             out / f"{src}.direct-noopt.wasm"])
+        run([compiler, "wasm", clv, "--direct", "-o", out / f"{src}.direct.wasm"])
         for name, flags in [("llvm", None), ("llvm-it100", "-O3 -mllvm -inline-threshold=100")]:
             env = dict(os.environ, CLEVER_CC=opts.wasm_cc)
             if flags is not None:
                 env["CLEVER_WASM_CFLAGS"] = flags
-            subprocess.check_call([str(compiler), "wasm", str(clv), "--via-c", "-o",
+            subprocess.check_call([str(compiler), "wasm", str(clv), "-o",
                                    str(out / f"{src}.{name}.wasm")], cwd=ROOT, env=env)
         run([compiler, "c", clv, "-o", out / f"{src}.c"])
         run([opts.wasm_cc, "--target=wasm32", "-O3", "-mllvm", "-inline-threshold=100",
