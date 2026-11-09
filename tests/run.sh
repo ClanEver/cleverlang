@@ -1,0 +1,37 @@
+#!/usr/bin/env bash
+# Differential tests: every tests/cases/*.clv and examples/*.clv through the interpreter
+# (`clever run`), the C path (`clever c` + clang + generated driver) and the wasm path
+# (`clever wasm` + Node), compared with the .expect / .err files, the Poseidon2 reference
+# vectors and the Rust oracle. Prints a table; exits nonzero on any mismatch.
+#
+#   tests/run.sh                      # everything
+#   tests/run.sh goldilocks u128      # only programs whose name contains these
+#   tests/run.sh --targets interp     # one target (interp,c,wasm)
+#   tests/run.sh -v                   # list every failing call
+#   tests/run.sh --interp-max-perms 10 --oracle-perms 1,3,100,100000
+#
+# Environment: CC (default clang), NODE (default node), SKIP_BUILD=1 to reuse the binary.
+# Generated files go to out/difftest/.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+export PATH="$HOME/.elan/bin:$PATH"
+
+if [[ "${SKIP_BUILD:-0}" != 1 ]]; then
+  echo "== lake build clever"
+  lake build clever 2>&1 | tail -n 3
+fi
+
+echo "== consistency of generated test data"
+python3 tools/gen_poseidon2_consts.py --check
+python3 tools/gen_case_expects.py --check
+python3 tools/goldilocks_ref.py expect | diff -q - examples/goldilocks.expect >/dev/null \
+  || { echo "examples/goldilocks.expect is out of date (tools/goldilocks_ref.py expect)"; exit 1; }
+python3 tools/u128_ref.py | diff -q - examples/u128.expect >/dev/null \
+  || { echo "examples/u128.expect is out of date (tools/u128_ref.py)"; exit 1; }
+python3 tools/poseidon2_ref.py expect | diff -q - examples/poseidon2.expect >/dev/null \
+  || { echo "examples/poseidon2.expect is out of date (tools/poseidon2_ref.py expect)"; exit 1; }
+python3 tools/poseidon2_ref.py check >/dev/null \
+  || { echo "tools/poseidon2_ref.py disagrees with ref/poseidon2_perm_vectors.txt"; exit 1; }
+
+echo "== differential run"
+exec python3 tools/difftest.py "$@"

@@ -1,0 +1,368 @@
+#!/usr/bin/env python3
+"""Differential test runner for Clever Zero (driven by tests/run.sh).
+
+For every tests/cases/NAME.clv and examples/NAME.clv:
+  * NAME.err present: `clever check` must fail and its stderr must contain the .err text;
+  * otherwise `clever check` must succeed, and every `>>> fn args` call in NAME.expect is run
+      - interp: `clever run NAME.clv fn args` must print exactly the expected block;
+      - c:      `clever c` + clang + a generated driver (tools/c_harness.py), scalar exports only;
+      - wasm:   `clever wasm` + Node (tools/wasm_run.mjs), scalar exports only;
+    on c / wasm an expected `trap: ...` only has to trap (the reason is interpreter-only).
+examples/poseidon2.clv is also checked against ref/poseidon2_perm_vectors.txt and the Rust
+oracle (`quantus-oracle perm N`) for chained permutations.
+
+Prints a table (one row per program, one column per target) and exits 1 on any failure.
+"""
+import argparse
+import concurrent.futures as cf
+import glob
+import json
+import os
+import shutil
+import subprocess
+import sys
+import time
+
+TOOLS = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(TOOLS)
+sys.path.insert(0, TOOLS)
+import c_harness  # noqa: E402
+import clvsig  # noqa: E402
+
+ORACLE = os.path.expanduser("~/.cache/quantus-m5/oracle-target/release/quantus-oracle")
+TARGETS = ["interp", "c", "wasm"]
+
+
+# ---------------------------------------------------------------- helpers
+
+def sh(cmd, inp=None, timeout=600, cwd=ROOT):
+    try:
+        p = subprocess.run(cmd, input=inp, capture_output=True, text=True, timeout=timeout,
+                           cwd=cwd)
+        return p.returncode, p.stdout, p.stderr
+    except subprocess.TimeoutExpired:
+        return -999, "", f"timeout after {timeout}s: {' '.join(cmd)}"
+    except OSError as e:
+        return -998, "", f"{e}"
+
+
+def short(s, n=300):
+    s = s.strip().replace("\n", " | ")
+    return s if len(s) <= n else s[:n] + " ..."
+
+
+def parse_expect(path):
+    """[(fn, [args], expected_text)] from a .expect file."""
+    calls, cur = [], None
+    for line in open(path).read().splitlines():
+        if line.startswith(">>>"):
+            words = line[3:].split()
+            cur = [words[0], words[1:], []]
+            calls.append(cur)
+        elif cur is not None:
+            cur[2].append(line)
+    return [(fn, args, "\n".join(lines).rstrip("\n")) for fn, args, lines in calls]
+
+
+def native_expect(text):
+    """What a C / wasm harness line must be for an expected `clever run` block."""
+    return "TRAP" if text.startswith("trap:") else "R " + text
+
+
+class Cell:
+    """Result of one (program, target) pair."""
+
+    def __init__(self):
+        self.ok = 0
+        self.total = 0
+        self.status = None  # None (counts), "skip", "ERR"
+        self.note = ""
+        self.fails = []
+
+    def add(self, good, what):
+        self.total += 1
+        if good:
+            self.ok += 1
+        else:
+            self.fails.append(what)
+
+    def err(self, note):
+        self.status = "ERR"
+        self.note = note
+
+    def skip(self, note=""):
+        self.status = "skip"
+        self.note = note
+
+    @property
+    def failed(self):
+        return self.status == "ERR" or self.ok != self.total
+
+    def text(self):
+        if self.status == "ERR":
+            return "ERR"
+        if self.status == "skip":
+            return "-"
+        if self.total == 0:
+            return "-"
+        return f"{'ok' if self.ok == self.total else 'FAIL'} {self.ok}/{self.total}"
+
+
+# ---------------------------------------------------------------- per-target runners
+
+class Runner:
+    def __init__(self, opts):
+        self.o = opts
+        self.out = os.path.join(ROOT, "out", "difftest")
+        os.makedirs(self.out, exist_ok=True)
+
+    # -- interp
+    def interp(self, src, calls, cell):
+        def one(c):
+            fn, args, want = c
+            code, so, se = sh([self.o.clever, "run", src, fn] + args, timeout=self.o.timeout)
+            got = so.rstrip("\n")
+            good = got == want and (code == 3) == want.startswith("trap:") and code in (0, 3)
+            detail = f"{fn} {' '.join(args)}: want {short(want, 120)!r}, got {short(got, 120)!r}"
+            if code not in (0, 3):
+                detail += f" (exit {code}: {short(se, 200)})"
+            return good, detail
+        with cf.ThreadPoolExecutor(self.o.jobs) as ex:
+            for good, detail in ex.map(one, calls):
+                cell.add(good, detail)
+
+    # -- C
+    def c(self, name, src, sigs, calls, cell):
+        cfile = os.path.join(self.out, name + ".c")
+        code, so, se = sh([self.o.clever, "c", src, "-o", cfile])
+        if code != 0:
+            return cell.err(f"clever c: {short(se or so)}")
+        obj = os.path.join(self.out, name + ".o")
+        code, so, se = sh([self.o.cc, "-std=c11", "-O2", "-c", cfile, "-o", obj])
+        if code != 0:
+            return cell.err(f"clang (emitted C): {short(se)}")
+        exports = [s for s in sigs.values() if s.kind == "export" and s.scalar]
+        externs = [s for s in sigs.values() if s.kind == "extern"]
+        hfile = os.path.join(self.out, name + "_harness.c")
+        open(hfile, "w").write(c_harness.generate(exports, externs))
+        exe = os.path.join(self.out, name + "_c")
+        code, so, se = sh([self.o.cc, "-std=c11", "-O2", "-w", hfile, obj, "-o", exe])
+        if code != 0:
+            return cell.err(f"clang (harness): {short(se)}")
+        if not calls:
+            return
+        code, so, se = sh([exe], inp="".join(f"{fn} {' '.join(a)}\n" for fn, a, _ in calls),
+                          timeout=self.o.timeout * max(1, len(calls) // 10))
+        lines = so.splitlines()
+        for i, (fn, args, want) in enumerate(calls):
+            got = lines[i] if i < len(lines) else f"<missing> {short(se, 200)}"
+            w = native_expect(want)
+            cell.add(got == w, f"{fn} {' '.join(args)}: want {short(w, 120)!r}, got {short(got, 120)!r}")
+
+    # -- wasm
+    def wasm(self, name, src, sigs, calls, cell):
+        wfile = os.path.join(self.out, name + ".wasm")
+        code, so, se = sh([self.o.clever, "wasm", src, "-o", wfile])
+        if code != 0:
+            return cell.err(f"clever wasm: {short(se or so)}")
+        if not calls:
+            code, so, se = sh([self.o.node, "-e",
+                               f"new WebAssembly.Module(require('fs').readFileSync({json.dumps(wfile)}))"])
+            if code != 0:
+                cell.err(f"invalid wasm: {short(se)}")
+            return
+        spec = {"wasm": wfile, "sigs": {n: s.json() for n, s in sigs.items()},
+                "calls": [[fn, a] for fn, a, _ in calls]}
+        sfile = os.path.join(self.out, name + "_wasm.json")
+        json.dump(spec, open(sfile, "w"))
+        code, so, se = sh([self.o.node, os.path.join(TOOLS, "wasm_run.mjs"), sfile],
+                          timeout=self.o.timeout * max(1, len(calls) // 10))
+        if code != 0 and not so:
+            return cell.err(f"node: {short(se)}")
+        lines = so.splitlines()
+        for i, (fn, args, want) in enumerate(calls):
+            got = lines[i] if i < len(lines) else f"<missing> {short(se, 200)}"
+            w = native_expect(want)
+            cell.add(got == w, f"{fn} {' '.join(args)}: want {short(w, 120)!r}, got {short(got, 120)!r}")
+
+
+# ---------------------------------------------------------------- poseidon2 vectors
+
+def read_vectors():
+    out = {}
+    path = os.path.join(ROOT, "ref", "poseidon2_perm_vectors.txt")
+    for line in open(path):
+        if line.startswith("perm"):
+            head, vals = line.split(":", 1)
+            out[int(head.split()[1])] = [int(v) for v in vals.split()]
+    return out
+
+
+def oracle_perm(n):
+    code, so, _ = sh([ORACLE, "perm", str(n)], timeout=600)
+    if code != 0:
+        return None
+    vals = [int(l) for l in so.split() if l.isdigit()]
+    return vals if len(vals) == 12 else None
+
+
+def poseidon_calls(source_name, opts):
+    """Extra rows for poseidon2: [(row label, calls, interp_ok)]."""
+    rows = []
+    vec = read_vectors()
+    calls = [(fn, [str(n), str(i)], str(v))
+             for fn in ("perm_chain_out", "perm_chain_out_fast")
+             for n, vals in sorted(vec.items()) for i, v in enumerate(vals)]
+    small = [c for c in calls if int(c[1][0]) <= opts.interp_max_perms]
+    rows.append(("poseidon2 vs ref vectors", calls, small))
+    if os.path.exists(ORACLE) and not opts.no_oracle:
+        ocalls = []
+        for n in opts.oracle_perms:
+            vals = oracle_perm(n)
+            if vals is None:
+                continue
+            ocalls += [("perm_chain_out", [str(n), str(i)], str(v)) for i, v in enumerate(vals)]
+            x = 0
+            for v in vals:
+                x ^= v
+            ocalls.append(("perm_chain_xor", [str(n)], str(x)))
+            ocalls.append(("perm_chain_xor_fast", [str(n)], str(x)))
+        osmall = [c for c in ocalls if int(c[1][0]) <= opts.interp_max_perms]
+        rows.append(("poseidon2 vs Rust oracle", ocalls, osmall))
+    return rows
+
+
+# ---------------------------------------------------------------- main
+
+def collect(opts):
+    progs = sorted(glob.glob(os.path.join(ROOT, "tests", "cases", "*.clv")))
+    progs += sorted(glob.glob(os.path.join(ROOT, "examples", "*.clv")))
+    if opts.filter:
+        progs = [p for p in progs if any(f in os.path.basename(p) for f in opts.filter)]
+    return progs
+
+
+def main(argv):
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("filter", nargs="*", help="only programs whose file name contains one of these")
+    ap.add_argument("--clever", default=os.path.join(ROOT, ".lake", "build", "bin", "clever"))
+    ap.add_argument("--cc", default=os.environ.get("CC", "clang"))
+    ap.add_argument("--node", default=os.environ.get("NODE", "node"))
+    ap.add_argument("--targets", default=",".join(TARGETS))
+    ap.add_argument("--jobs", type=int, default=os.cpu_count() or 4)
+    ap.add_argument("--timeout", type=int, default=120, help="seconds per interpreter call")
+    ap.add_argument("--interp-max-perms", type=int, default=2,
+                    help="largest chained-permutation count run in the interpreter")
+    ap.add_argument("--oracle-perms", type=lambda s: [int(x) for x in s.split(",")],
+                    default=[1, 3, 100, 5000])
+    ap.add_argument("--no-oracle", action="store_true")
+    ap.add_argument("-v", "--verbose", action="store_true", help="list every failing call")
+    o = ap.parse_args(argv)
+    targets = [t for t in o.targets.split(",") if t]
+    for t in targets:
+        if t not in TARGETS:
+            ap.error(f"unknown target {t}")
+    if not os.path.exists(o.clever):
+        print(f"clever binary not found: {o.clever} (run `lake build` first)")
+        return 2
+    missing = [t for t, tool in (("c", o.cc), ("wasm", o.node)) if t in targets and not shutil.which(tool)]
+    if missing:
+        print(f"missing tools for targets {missing}")
+        return 2
+
+    r = Runner(o)
+    rows = []  # (label, kind, {"check": Cell, target: Cell})
+    t_start = time.time()
+    for src in collect(o):
+        name = os.path.splitext(os.path.basename(src))[0]
+        stem = os.path.splitext(src)[0]
+        rel = os.path.relpath(src, ROOT)
+        cells = {k: Cell() for k in ["check"] + TARGETS}
+        code, so, se = sh([o.clever, "check", rel])
+        if os.path.exists(stem + ".err"):
+            want = open(stem + ".err").read().strip()
+            good = code == 1 and want in se
+            cells["check"].add(good, f"want exit 1 and stderr containing {want!r}; "
+                                      f"got exit {code}, stderr {short(se or so, 200)!r}")
+            for t in TARGETS:
+                cells[t].skip()
+            rows.append((rel, "err", cells))
+            continue
+        cells["check"].add(code == 0, f"clever check: exit {code}: {short(se or so, 300)}")
+        if not os.path.exists(stem + ".expect"):
+            cells["check"].add(False, "missing .expect")
+            rows.append((rel, "run", cells))
+            continue
+        calls = parse_expect(stem + ".expect")
+        try:
+            sigs = clvsig.signatures(open(src).read())
+        except ValueError as e:
+            sigs = {}
+            cells["check"].add(False, f"signature parse: {e}")
+        native = [c for c in calls if c[0] in sigs and sigs[c[0]].kind == "export" and sigs[c[0]].scalar]
+        extra = poseidon_calls(name, o) if name == "poseidon2" else []
+        if code != 0:
+            for t in TARGETS:
+                cells[t].err("check failed") if t in targets else cells[t].skip()
+            rows.append((rel, "run", cells))
+            for label, ecalls, _ in extra:
+                ec = {k: Cell() for k in ["check"] + TARGETS}
+                for t in TARGETS:
+                    ec[t].err("check failed") if t in targets else ec[t].skip()
+                rows.append((label, "run", ec))
+            continue
+        if "interp" in targets:
+            r.interp(rel, calls, cells["interp"])
+        else:
+            cells["interp"].skip()
+        for t, fn in (("c", r.c), ("wasm", r.wasm)):
+            if t in targets:
+                fn(name, rel, sigs, native, cells[t])
+            else:
+                cells[t].skip()
+        rows.append((rel, "run", cells))
+        for label, ecalls, esmall in extra:
+            ec = {k: Cell() for k in ["check"] + TARGETS}
+            ec["check"].skip()
+            if "interp" in targets:
+                r.interp(rel, esmall, ec["interp"])
+            else:
+                ec["interp"].skip()
+            for t, fn in (("c", r.c), ("wasm", r.wasm)):
+                if t in targets:
+                    fn(name + "_extra", rel, sigs, ecalls, ec[t])
+                else:
+                    ec[t].skip()
+            rows.append((label, "run", ec))
+
+    # ---- table
+    w = max([len(l) for l, _, _ in rows] + [8])
+    cols = ["check"] + TARGETS
+    print(f"{'program':<{w}}  " + "  ".join(f"{c:<12}" for c in cols))
+    print("-" * (w + 2 + 14 * len(cols)))
+    nfail = 0
+    for label, _, cells in rows:
+        print(f"{label:<{w}}  " + "  ".join(f"{cells[c].text():<12}" for c in cols))
+        nfail += any(cells[c].failed for c in cols)
+    print("-" * (w + 2 + 14 * len(cols)))
+    # ---- details
+    shown = 0
+    for label, _, cells in rows:
+        for c in cols:
+            cell = cells[c]
+            if cell.status == "ERR" and cell.note != "check failed":
+                print(f"[{label} / {c}] ERR: {cell.note}")
+            limit = len(cell.fails) if o.verbose else 3
+            for f in cell.fails[:limit]:
+                print(f"[{label} / {c}] {f}")
+                shown += 1
+            if len(cell.fails) > limit:
+                print(f"[{label} / {c}] ... {len(cell.fails) - limit} more (use -v)")
+    total = len(rows)
+    print(f"{total - nfail}/{total} programs passed on all targets "
+          f"({', '.join(targets)}) in {time.time() - t_start:.1f}s")
+    return 1 if nfail else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
