@@ -1,3 +1,4 @@
+import Std.Data.HashMap
 import Clever.Core.Core
 import Clever.Flow.IR
 
@@ -5,10 +6,184 @@ import Clever.Flow.IR
 # Clever.Flow.Lower — typed Core → Flow
 
 Owner: lowering component. Target-independent: the result uses any widths (`bv 1 … bv 128`)
-and has `Module.target = none`.
+and has `Module.target = none`. Only the **exact** typing forms of `IR.lean` are produced.
+
+## Storage of Core bindings
+* own scalar parameters and immutable scalar `val`s: plain operands (a temp or an immediate);
+* `Unit` values do not exist at all (no local, no parameter, no result), whatever their mode.
 -/
 
 namespace Clever.Flow.Lower
+
+open Clever.Core (Ty Width Value RecordEnv)
+
+/-- Core width ↦ Flow width. -/
+def wOf : Width → W
+  | .w8 => .w8 | .w16 => .w16 | .w32 => .w32 | .w64 => .w64 | .w128 => .w128
+
+/-- Flow width of a scalar non-`Unit` Core type (`Bool` ↦ `w1`). -/
+def scalarW? : Ty → Option W
+  | .bool => some .w1
+  | .uint w => some (wOf w)
+  | _ => none
+
+/-- How a Core binding is stored. -/
+inductive Binding where
+  /-- Immutable scalar value (`none` for `Unit`). -/
+  | val (op : Option Operand)
+  deriving Inhabited
+
+structure Ctx where
+  consts : Std.HashMap String Core.Const
+  fname  : String := ""
+
+structure St where
+  locals   : Array Local := #[]
+  code     : Array Inst := #[]
+  vars     : Std.HashMap String Binding := {}
+
+abbrev M := ReaderT Ctx (StateT St (Except String))
+
+instance {α : Type} : Inhabited (M α) := ⟨throw "Lower: internal error"⟩
+
+def fail {α : Type} (msg : String) : M α := do
+  throw s!"Lower: in function `{(← read).fname}`: {msg}"
+
+def fresh (ty : VTy) (name : String := "t") (mutable : Bool := false) : M LocalId := do
+  let s ← get
+  let id := s.locals.size
+  set { s with locals := s.locals.push { id, name, ty, mutable } }
+  pure id
+
+def emit (i : Inst) : M Unit := modify fun s => { s with code := s.code.push i }
+
+def bindVar (n : String) (b : Binding) : M Unit :=
+  modify fun s => { s with vars := s.vars.insert n b }
+
+def wOfTy (t : Ty) : M W :=
+  match scalarW? t with
+  | some w => pure w
+  | none => fail s!"expected a scalar type, got {t}"
+
+def need (o : Option Operand) : M Operand :=
+  match o with
+  | some o => pure o
+  | none => fail "expected a value, got Unit"
+
+/-- `dst := a op_w b` into a fresh temp (`bv 1` for comparisons). -/
+def bin (op : BinOp) (w : W) (a b : Operand) (name : String := "t") : M Operand := do
+  let d ← fresh (if op.isComparison then .bv .w1 else .bv w) name
+  emit (.bin d op w a b)
+  pure (.local d)
+
+def valueOperand : Value → Option Operand
+  | .bool b => some (.imm .w1 (if b then 1 else 0))
+  | .uint w n => some (.imm (wOf w) n)
+  | _ => none
+
+def constOperand (n : String) : M (Option Operand) := do
+  match (← read).consts[n]? with
+  | none => fail s!"unknown const {n}"
+  | some c =>
+    if c.ty.isUnit then pure none
+    else match valueOperand c.value with
+      | some o => pure (some o)
+      | none => fail s!"const {n} is not a scalar"
+
+mutual
+
+/-- Evaluate a scalar (or `Unit`) expression. -/
+partial def scalar (e : Core.Expr) : M (Option Operand) := do
+  match e with
+  | .lit t n => pure (some (.imm (← wOfTy t) n))
+  | .boolLit _ b => pure (some (.imm .w1 (if b then 1 else 0)))
+  | .unit _ => pure none
+  | .var _ n _ =>
+    match (← get).vars[n]? with
+    | some (.val o) => pure o
+    | none => fail s!"unbound variable {n}"
+  | .const _ n => constOperand n
+  | .binary _ _ op l r => binary op l r
+  | .record .. | .arrayLit .. | .arrayRepeat .. =>
+    fail "aggregate expression in scalar position"
+  | _ => fail "expression not implemented"
+
+partial def binary (op : Core.BinOp) (l r : Core.Expr) : M (Option Operand) := do
+  match op with
+  | .and | .or => fail "short-circuit operators are not implemented"
+  | _ =>
+    let lv ← need (← scalar l)
+    let rv ← need (← scalar r)
+    let w ← wOfTy l.ty
+    let res ← match op with
+      | .addChecked | .subChecked | .mulChecked | .udivChecked | .uremChecked | .shlChecked
+      | .lshrChecked => fail "checked operators are not implemented"
+      | .addWrap => bin .add w lv rv
+      | .subWrap => bin .sub w lv rv
+      | .mulWrap => bin .mul w lv rv
+      | .udivNZ => bin .udiv w lv rv
+      | .uremNZ => bin .urem w lv rv
+      | .band => bin .and w lv rv
+      | .bor => bin .or w lv rv
+      | .bxor => bin .xor w lv rv
+      | .shlInRange => bin .shl w lv rv
+      | .lshrInRange => bin .lshr w lv rv
+      | .eq => bin .eq w lv rv
+      | .ne => bin .ne w lv rv
+      | .ult => bin .ult w lv rv
+      | .ule => bin .ule w lv rv
+      | .ugt => bin .ugt w lv rv
+      | .uge => bin .uge w lv rv
+      | .and | .or => fail "unreachable: short-circuit op"
+    pure (some res)
+
+/-- Evaluate for effects only. -/
+partial def effect (e : Core.Expr) : M Unit := do
+  let _ ← scalar e
+
+partial def retE (v : Core.Expr) : M Unit := do
+  if v.ty.isUnit then
+    effect v
+    emit (.ret [])
+  else emit (.ret [← need (← scalar v)])
+
+end
+
+/-! ## Functions, imports, data -/
+
+/-- Flow parameter type of a Core parameter (`none` for `Unit`). -/
+def paramVTy (p : Core.Param) : Option VTy :=
+  if p.ty.isUnit then none
+  else if p.mode == .own && p.ty.isScalar then (scalarW? p.ty).map VTy.bv
+  else some .ptr
+
+def resultVTys (t : Ty) : List VTy :=
+  match scalarW? t with
+  | some w => [.bv w]
+  | none => []
+
+def lowerFunc (ctx : Ctx) (f : Core.Func) (body : Core.Expr) : Except String Func := do
+  let ctx := { ctx with fname := f.name }
+  let act : M (List LocalId) := do
+    let mut ps : Array LocalId := #[]
+    for p in f.params do
+      match paramVTy p with
+      | none => bindVar p.name (.val none)
+      | some .ptr =>
+        fail s!"parameter `{p.name}`: aggregate and borrowed parameters are not implemented"
+      | some ty =>
+        let id ← fresh ty p.name
+        bindVar p.name (.val (some (.local id)))
+        ps := ps.push id
+    retE body
+    pure ps.toList
+  let (ps, st) ← (act.run ctx).run {}
+  pure {
+    name := f.name
+    params := ps
+    results := resultVTys f.ret
+    locals := st.locals.toList
+    body := st.code.toList }
 
 /-- Lower an elaborated, ownership-checked program to Flow.
 
@@ -36,7 +211,14 @@ Contract (see `Clever/Flow/IR.lean` for the IR rules):
 * names (functions, imports, data segments) are preserved; locals get fresh ids.
 
 Laws are not lowered. Errors (only for unsupported constructs) are plain messages. -/
-def lowerProgram (_p : Core.Program) : Except String Module :=
-  .error "Lower: not implemented"
+def lowerProgram (p : Core.Program) : Except String Module := do
+  let ctx : Ctx := {
+    consts := p.consts.foldl (fun m c => m.insert c.name c) {} }
+  let mut fs : Array Func := #[]
+  for f in p.funcs do
+    match f.body with
+    | some b => fs := fs.push (← lowerFunc ctx f b)
+    | none => throw s!"Lower: function `{f.name}` has no body (extern functions are not implemented)"
+  pure { funcs := fs.toList }
 
 end Clever.Flow.Lower

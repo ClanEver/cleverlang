@@ -1,3 +1,4 @@
+import Clever.Flow.Lower
 import Clever.Flow.Legalize
 
 /-!
@@ -13,11 +14,15 @@ do not fit their destination, out-of-frame memory accesses and non-0/1 booleans 
 
 1. **Legalize**: hand-built Flow functions for every op × width, compared on edge and random
    inputs between the original module and its wasm / wgsl legalization.
+2. **Lower**: hand-built Core programs run through Lower (+ `validate none`), compared with
+   expected `clever run`-style output; every program is also run legalized for wasm (and wgsl
+   where it has no memory) and must give the same output.
 -/
 
 namespace Clever.Tests.LowerTest
 
 open Clever Clever.Flow
+open Clever.Core (Ty Width Value RecordEnv)
 
 /-! ## Test-only Flow interpreter -/
 
@@ -480,9 +485,209 @@ def legalizeTests : Except String (List String) := do
   | .error e => log := log.push s!"c rejects mulhiU 128: {e}"
   pure log.toList
 
+/-! ## Lower: hand-built Core programs -/
+
+section CoreBuild
+open Clever.Core
+
+abbrev E := Core.Expr
+def tU (w : Width) : Ty := .uint w
+def U64 : Ty := .uint .w64
+def U32 : Ty := .uint .w32
+def U128 : Ty := .uint .w128
+def L (w : Width) (n : Nat) : E := .lit (.uint w) n
+def L64 (n : Nat) : E := .lit U64 n
+def V (t : Ty) (n : String) (m : BorrowMode := .own) : E := .var t n m
+def Bin (t : Ty) (op : Core.BinOp) (a b : E) : E := .binary t {} op a b
+def letv (n : String) (t : Ty) (e : E) : Core.Stmt := .let {} n t false e
+def letm (n : String) (t : Ty) (e : E) : Core.Stmt := .let {} n t true e
+def setv (n : String) (t : Ty) (e : E) (m : BorrowMode := .own) : Core.Stmt :=
+  .assign {} (.var t n m) e
+def blk (t : Ty) (ss : List Core.Stmt) (r : E) : E := .block t ss r
+def callE (t : Ty) (f : String) (args : List CallArg) : E := .call t {} f args
+def prm (n : String) (t : Ty) (mode : BorrowMode := .own) : Param := { name := n, ty := t, mode }
+def fn (n : String) (ps : List Param) (ret : Ty) (body : E) (exp : Bool := false) : Core.Func :=
+  { name := n, params := ps, ret, body := some body, isExport := exp }
+def arrT (t : Ty) (n : Nat) : Ty := .array t n
+def idx (t : Ty) (a : E) (i : E) : E := .index t {} a i true
+def pidx (t : Ty) (p : Place) (i : E) : Place := .index t {} p i true
+def ret (e : E) : Core.Stmt := .ret {} e
+def unitE : E := .unit .unit
+
+end CoreBuild
+
+/-- Test host: run Core function `fn` of `core` in module `m` (lowered, maybe legalized). -/
+partial def writeV (env : RecordEnv) (p : Nat) (v : Value) : IM Unit := do
+  match v with
+  | .bool b => writeMem p 1 (if b then 1 else 0)
+  | .uint w n => writeMem p w.bytes n
+  | .unit => pure ()
+  | .array et xs =>
+    let sz := Core.Ty.sizeOf env et
+    for (x, k) in xs.zip (List.range xs.length) do writeV env (p + k * sz) x
+  | .record r fs =>
+    let some d := env.find? r | throw s!"unknown record {r}"
+    for (x, o) in fs.zip (Core.fieldOffsets env d) do writeV env (p + o) x
+
+partial def readV (env : RecordEnv) (p : Nat) (t : Ty) : IM Value := do
+  match t with
+  | .bool => do
+    let b ← readMem p 1
+    if b > 1 then throw s!"bad bool byte {b}"
+    pure (.bool (b == 1))
+  | .uint w => pure (.uint w (← readMem p w.bytes))
+  | .unit => pure .unit
+  | .array et n =>
+    let sz := Core.Ty.sizeOf env et
+    pure (.array et (← (List.range n).mapM fun k => readV env (p + k * sz) et))
+  | .record r =>
+    let some d := env.find? r | throw s!"unknown record {r}"
+    let offs := Core.fieldOffsets env d
+    pure (.record r (← (d.fields.zip offs).mapM fun (f, o) => readV env (p + o) f.ty))
+
+def runCore (core : Core.Program) (m : Module) (fname : String) (args : List Value) :
+    Except String String := do
+  let env := core.recordEnv
+  let some f := core.findFunc? fname | throw s!"no Core function {fname}"
+  let some ff := m.findFunc? fname | throw s!"no Flow function {fname}"
+  let t := m.target
+  let st ← initMach m
+  let act : IM String := do
+    let mut flat : Array Nat := #[]
+    let mut muts : Array (String × Nat × Ty) := #[]
+    let sretBuf ← if f.ret.isAggregate then
+        some <$> allocMem (Core.Ty.sizeOf env f.ret) (Core.Ty.alignOf env f.ret)
+      else pure none
+    if let some b := sretBuf then flat := flat.push b
+    for (p, v) in f.params.zip args do
+      if p.ty.isUnit then continue
+      if p.mode == .own && p.ty.isScalar then
+        let n := match v with | .bool b => if b then 1 else 0 | .uint _ n => n | _ => 0
+        let w := (Flow.Lower.scalarW? p.ty).getD .w64
+        flat := flat ++ (flatVal t w n).toArray
+      else
+        let buf ← allocMem (Core.Ty.sizeOf env p.ty) (Core.Ty.alignOf env p.ty)
+        writeV env buf v
+        flat := flat.push buf
+        if p.mode == .refMut then muts := muts.push (p.name, buf, p.ty)
+    match ← callF m ff flat.toList with
+    | .error r => pure s!"trap: {r}"
+    | .ok rs =>
+      let v ← match sretBuf, Flow.Lower.scalarW? f.ret with
+        | some b, _ => readV env b f.ret
+        | none, some w =>
+          match unflat t [.bv w] rs with
+          | .ok [n] => pure (if f.ret.isBool then .bool (n == 1) else .uint (f.ret.width?.getD .w64) n)
+          | .ok _ => throw "result count"
+          | .error e => throw e
+        | none, none => pure .unit
+      let mut lines := #[v.render]
+      for (n, b, ty) in muts do lines := lines.push s!"{n} = {(← readV env b ty).render}"
+      pure ("\n".intercalate lines.toList)
+  let (r, _) ← act.run st
+  pure r
+
+/-- Lower `core`, validate, run each call on the unlegalized module and on its wasm (and, if it
+legalizes, wgsl) versions; all must print `expected`. -/
+def checkProgram (name : String) (core : Core.Program)
+    (calls : List (String × List Value × String)) : Except String (Nat × Bool) := do
+  let m ← Flow.Lower.lowerProgram core
+  Legalize.validate none m
+  let mi ← Legalize.legalize .interp m
+  let mc ← Legalize.legalize .c m
+  let mw ← Legalize.legalize .wasm m
+  let mg? := (Legalize.legalize .wgsl m).toOption
+  let mut n := 0
+  for (fname, args, expected) in calls do
+    for (tn, mm) in [("flow", m), ("interp", mi), ("c", mc), ("wasm", mw)] ++
+        (mg?.map (fun g => [("wgsl", g)])).getD [] do
+      let got ← match runCore core mm fname args with
+        | .ok s => pure s
+        | .error e => throw s!"{name}/{tn}: {fname} {args.map Value.render}: error: {e}"
+      if got != expected then
+        throw s!"{name}/{tn}: {fname} {args.map Value.render}: expected\n{expected}\ngot\n{got}"
+      n := n + 1
+  pure (n, mg?.isSome)
+
+section Programs
+open Clever.Core
+
+def u (w : Width) (n : Nat) : Value := .uint w n
+def u64 (n : Nat) : Value := .uint .w64 n
+def vb (b : Bool) : Value := .bool b
+def M64 : Nat := 2 ^ 64 - 1
+
+/-- Reference semantics of Core binary ops. -/
+def refOp (op : Core.BinOp) (w : Width) (a b : Nat) : String :=
+  let m := w.modulus
+  let ok (n : Nat) := s!"{n}"
+  let bool (c : Bool) := if c then "true" else "false"
+  match op with
+  | .addChecked => if a + b ≥ m then "trap: overflow" else ok (a + b)
+  | .subChecked => if a < b then "trap: overflow" else ok (a - b)
+  | .mulChecked => if a * b ≥ m then "trap: overflow" else ok (a * b)
+  | .addWrap => ok ((a + b) % m)
+  | .subWrap => ok ((a + m - b) % m)
+  | .mulWrap => ok (a * b % m)
+  | .udivChecked => if b == 0 then "trap: division by zero" else ok (a / b)
+  | .uremChecked => if b == 0 then "trap: division by zero" else ok (a % b)
+  | .udivNZ => ok (a / b)
+  | .uremNZ => ok (a % b)
+  | .band => ok (a &&& b)
+  | .bor => ok (a ||| b)
+  | .bxor => ok (a ^^^ b)
+  | .shlChecked => if b ≥ w.bits then "trap: shift amount out of range" else ok ((a <<< b) % m)
+  | .lshrChecked => if b ≥ w.bits then "trap: shift amount out of range" else ok (a >>> b)
+  | .shlInRange => ok ((a <<< b) % m)
+  | .lshrInRange => ok (a >>> b)
+  | .eq => bool (a == b) | .ne => bool (a != b) | .ult => bool (a < b)
+  | .ule => bool (a ≤ b) | .ugt => bool (a > b) | .uge => bool (a ≥ b)
+  | .and | .or => "n/a"
+
+def coreOps : List Core.BinOp :=
+  [.addWrap, .subWrap, .mulWrap, .udivNZ, .uremNZ, .band, .bor, .bxor, .shlInRange,
+   .lshrInRange, .eq, .ne, .ult, .ule, .ugt, .uge]
+
+/-- Every Core binary op at every width against `refOp`. -/
+def opsTest : Except String Nat := do
+  let mut total := 0
+  for w in Width.all do
+    let t := tU w
+    let funcs := coreOps.map fun op =>
+      let rt := if op.isComparison then Ty.bool else t
+      fn s!"op{coreOps.idxOf op}" [prm "a" t, prm "b" t] rt (Bin rt op (V t "a") (V t "b"))
+    let core : Program := { funcs }
+    let mut calls := #[]
+    for op in coreOps do
+      let xs := values w.bits (w.bits + 3) 10
+      let ys := values w.bits (w.bits + 50) 10
+      let ys := match op with
+        | .shlInRange | .lshrInRange => ys.map (· % w.bits)
+        | .shlChecked | .lshrChecked => ys.map (· % (w.bits + 3) % w.modulus)
+        | .udivNZ | .uremNZ => ys.map fun y => if y == 0 then 3 else y
+        | _ => ys
+      for (a, b) in pairsOf xs ys do
+        calls := calls.push (s!"op{coreOps.idxOf op}", [u w a, u w b], refOp op w a b)
+    let (n, _) ← checkProgram s!"ops{w.bits}" core calls.toList
+    total := total + n
+  pure total
+
+end Programs
+
+def lowerTests : Except String (List String) := do
+  let mut log : Array String := #[]
+  let ops ← opsTest
+  log := log.push s!"core ops: {ops} runs agree with the reference"
+  pure log.toList
+
 #eval show IO Unit from do
   match legalizeTests with
   | .ok log => log.forM IO.println
   | .error e => throw (IO.userError s!"LEGALIZE TEST FAILED: {e}")
+
+#eval show IO Unit from do
+  match lowerTests with
+  | .ok log => log.forM IO.println
+  | .error e => throw (IO.userError s!"LOWER TEST FAILED: {e}")
 
 end Clever.Tests.LowerTest
