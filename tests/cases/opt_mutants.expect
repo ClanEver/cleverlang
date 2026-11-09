@@ -1,0 +1,36 @@
+>>> refine_ule 28
+trap: index out of bounds
+>>> refine_ule 2
+0
+>>> refine_ule 0
+0
+>>> trunc_edge true
+0
+>>> add_edge 4294967294
+trap: overflow
+>>> add_edge 1
+0
+>>> add_edge 0
+0
+>>> loop_exit
+0
+>>> block_facts 1
+0
+>>> block_facts 18446744073709551615
+trap: overflow
+>>> dead_checked 0
+false
+>>> dead_checked 4294967214
+false
+>>> dead_checked 4294967215
+trap: overflow
+>>> inline_return 0
+0
+>>> inline_return 7
+7
+>>> lshr_range 0
+1
+>>> lshr_range 65535
+16382
+>>> merge_else
+0

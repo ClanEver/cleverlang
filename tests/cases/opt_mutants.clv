@@ -1,0 +1,93 @@
+// Flow.Optimize mutation guards. Each function was minimised (tools/fuzz/reduce.py) from an
+// opt-profile fuzz seed on which a deliberately broken copy of Clever/Flow/Optimize.lean
+// disagreed with the interpreter; the correct optimizer must give the interpreter's answer.
+// The comment above each function names the rule and the mutation it catches. Run with and
+// without --no-opt by tests/run.sh, and through `clever run --target c|wasm` by the fuzzer.
+
+const KZ: Array<U64, 3> = [0u64, 0u64, 0u64]
+const KW: Array<U128, 5> = [1u128, 0x0, 0x16, 1, 0u128]
+const KS: Array<U8, 3> = [5, 2, 0u8]
+const KM: U64 = 0xa764ab9cb013f628
+
+// refine: under `x <= 3` the interval of x is [0, 3] (mutation: [0, 2]); x = 3 must still
+// trap on KZ[3]. p = 28 gives x = 3.
+export fun refine_ule(p: U8): U64 {
+  for (i: U32 in 1u32 until 13) {
+    val x: U8 = p % 5u8
+    if (x <= 3u8) {
+      val y = KZ[x]
+    }
+  }
+  0u64
+}
+
+// trunc: 2^32 truncated to U32 is 0, not an interval [2^32, 2^32] of a U32 (mutation:
+// an interval up to 2^32 survived `trunc`, giving an immediate that does not fit i32).
+export fun trunc_edge(p: Bool): U32 {
+  for (i in 0u64 until 6) {
+    return (1u64 +% 4294967295u64).truncU32()
+  }
+  0u32
+}
+
+// add: (2^128 - 2) + p is not in [2^128 - 2, 2^128 + 2^32 - 3] (mutation: an add whose
+// bounds sum to 2^w was kept). It must trap when it overflows, in wasm too.
+export fun add_edge(p: U32): U128 {
+  val c = (340282366920938463463374607431768211454 + p.toU128()).truncU16() < 1
+  0u128
+}
+
+// loops: facts at loop entry must forget what the body assigns (mutation: `i = 1` was
+// kept, the exit test folded to false and the loop never ended).
+export fun loop_exit(): U16 {
+  for (i: U32 in 1u32 until 829) { }
+  0u16
+}
+
+// blocks: facts from inside a block do not escape it, since a `br` may skip the rest
+// (mutation: they did; the legalized wasm U128 multiply then trapped on overflow).
+export fun block_facts(p: U64): U32 {
+  val x = KW[2] * mulWide(p, KM)
+  0u32
+}
+
+// DCE: the overflow check of a dead `var b = p + 81` stays, and the comparison it
+// branches on is live (mutation: `ite` conditions were not counted as reads, so the
+// comparison was deleted and the check read an undefined local).
+export fun dead_checked(p: U32): Bool {
+  var b = p + 81
+  return false
+}
+
+// inlining: an inlined `return` leaves the helper body (mutation: it fell through to the
+// helper's trailing `unreachable`).
+fun ret_early(a: &mut Array<U32, 1>, q: U16): U8 {
+  return 0u8
+}
+
+export fun inline_return(p: U32): U32 {
+  var b: Array<U32, 1> = [p]
+  val x = ret_early(b, 0u16)
+  p
+}
+
+// lshr: the interval of `a >> b` is [a.lo >> b.hi, a.hi >> b.lo] (mutation: the bounds
+// were swapped, so (5 ^ 0) >> 2 = 1 folded to 0).
+export fun lshr_range(p: U32): U16 {
+  for (i in 1u32 until 0x13) {
+    return (0x5 ^ p.truncU16()) >> KS[1]
+  }
+  0u16
+}
+
+// merges: after an `if`, forget what either branch assigns (mutation: only the then
+// branch; v = 1 was assumed after the else branch set it to 0, and 0 - 1 trapped).
+export fun merge_else(): U128 {
+  var v = 1u64
+  if (false == (KW[0u32] >= 1u128)) { } else {
+    v = 0u64
+  }
+  val x = v
+  v = 0u64 - x
+  0u128
+}
