@@ -9,7 +9,7 @@ Not imported by the pipeline. Run with
 apart from the `#eval` summaries).
 
 The parser is written concurrently, so programs are built as ASTs with the small DSL below,
-elaborated and ownership-checked.
+elaborated and ownership-checked. Core shapes are inspected directly.
 -/
 
 namespace Clever.Tests.Checker
@@ -137,6 +137,72 @@ def hasErr (ds : List SD) (sub : String) : Bool := contains (errOf ds) sub
 
 def ok (ds : List SD) : Bool := errOf ds == "ok"
 
+def funcBody (ds : List SD) (f : String) : Option Core.Expr :=
+  match elabP ds with
+  | .ok p => (p.findFunc? f).bind (·.body)
+  | .error _ => none
+
+/-! ## Literal typing -/
+
+#guard ok [fn "f" [] (some tU8) [valT "x" tU8 (n 255), ex (v "x")]]
+#guard hasErr [fn "f" [] (some tU8) [valT "x" tU8 (n 256), ex (v "x")]]
+  "integer literal 256 does not fit in U8 (max 255)"
+#guard hasErr [fn "f" [] none [val_ "x" (n 5)]] "cannot infer the type of integer literal `5`"
+#guard hasErr [fn "f" [] none [val_ "x" (add (n 1) (n 2))]] "cannot infer the type"
+-- literal on the left gets its type from the right operand
+#guard (match funcBody [fn "f" [own "x" tU16] (some tBool) [ex (lt (n 3) (v "x"))]] "f" with
+  | some (.block _ [] (.binary .bool _ .ult (.lit (.uint .w16) 3) _)) => true | _ => false)
+#guard hasErr [fn "f" [own "x" tU32, own "y" tU64] none [val_ "z" (add (v "x") (v "y"))]]
+  "type mismatch: expected U32, found U64"
+#guard hasErr [fn "f" [] (some tU64) [ex (u32 3)]] "type mismatch: expected U64, found U32"
+#guard hasErr [fn "f" [] (some tBool) [ex (n 1)]] "expected Bool, found an integer literal"
+
+/-! ## Arithmetic semantics, traps -/
+
+def arith : List SD := [
+  fnE "add" [own "a" tU64, own "b" tU64] (some tU64) (add (v "a") (v "b")),
+  fnE "sub8" [own "a" tU8, own "b" tU8] (some tU8) (sub (v "a") (v "b")),
+  fnE "mul" [own "a" tU64, own "b" tU64] (some tU64) (mul (v "a") (v "b")),
+  fnE "div" [own "a" tU64, own "b" tU64] (some tU64) (dv (v "a") (v "b")),
+  fnE "rem" [own "a" tU64, own "b" tU64] (some tU64) (rm (v "a") (v "b")),
+  fnE "shl" [own "a" tU64, own "k" tU8] (some tU64) (shl (v "a") (v "k")),
+  fnE "shr" [own "a" tU32, own "k" tU32] (some tU32) (shr (v "a") (v "k")),
+  fnE "neg" [own "a" tU64] (some tU64) (neg (v "a")),
+  fnE "bnot" [own "a" tU8] (some tU8) (bnot (v "a")),
+  fnE "wrap" [own "a" tU8, own "b" tU8] (some tU8) (addW (v "a") (v "b")),
+  fnE "wsub" [own "a" tU8, own "b" tU8] (some tU8) (subW (v "a") (v "b")),
+  fnE "wmul" [own "a" tU8, own "b" tU8] (some tU8) (mulW (v "a") (v "b")),
+  fnE "u128" [own "a" tU128, own "b" tU128] (some tU128) (mul (v "a") (v "b"))
+]
+#guard ok arith
+-- shift amount of a narrower type is zero-extended in Core
+#guard (match funcBody arith "shl" with
+  | some (.binary _ _ .shlChecked _ (.cast (.uint .w64) .zext _)) => true | _ => false)
+#guard hasErr [fnE "f" [own "a" tU32, own "k" tU64] (some tU32) (shl (v "a") (v "k"))]
+  "shift amount of type U64 is wider"
+#guard hasErr [fnE "f" [own "a" tBool, own "b" tBool] (some tBool) (add (v "a") (v "b"))]
+  "`+` needs unsigned integers, found Bool"
+#guard hasErr [fnE "f" [own "a" tBool, own "b" tBool] (some tBool) (lt (v "a") (v "b"))]
+  "`<` needs unsigned integers"
+
+/-! ## Bool ops -/
+
+def bools : List SD := [
+  fnE "f" [own "a" tBool, own "b" tBool] (some tBool)
+    (lor (land (v "a") (lnot (v "b"))) (eq (bxor (v "a") (v "b")) ff)),
+  -- short circuit: `false && (1/0 == 0)` must not trap
+  fnE "sc" [own "z" tU64] (some tBool) (land ff (eq (dv (u64 1) (v "z")) (n 0))),
+  fnE "sc2" [own "z" tU64] (some tBool) (lor tt (eq (dv (u64 1) (v "z")) (n 0))),
+  fnE "nsc" [own "z" tU64] (some tBool) (band ff (eq (dv (u64 1) (v "z")) (n 0)))
+]
+#guard ok bools
+
+/-! ## Unique binder names, shadowing -/
+
+#guard hasErr [fn "f" [] none [val_ "x" (u64 1), val_ "x" (u64 2)]] "`x` is already declared in this scope"
+#guard hasErr [fn "f" [own "x" tU64, own "x" tU64] none []] "duplicate parameter `x`"
+#guard hasErr [fn "f" [] none [ex (v "nope")]] "unknown name `nope`"
+
 /-! ## Records -/
 
 #guard hasErr [data_ "A" [("b", ty "B")], data_ "B" [("a", tArr (ty "A") 2)]] "contains itself"
@@ -192,6 +258,11 @@ open Core in
 
 #guard hasErr [fnE "f" [] (some tU64) (u64 1), const_ "f" tU64 (n 1)] "duplicate declaration `f`"
 #guard hasErr [data_ "U64" [("x", tU8)]] "built-in type name"
+
+/-! ## Error positions -/
+
+#guard errOf [fn "f" [] none [.valDecl ⟨3, 5⟩ "x" none (.intLit ⟨3, 13⟩ 7 none)]] ==
+  "3:13: cannot infer the type of integer literal `7`; add a suffix (e.g. `7u64`) or a type annotation"
 
 #eval s!"checker tests done"
 
