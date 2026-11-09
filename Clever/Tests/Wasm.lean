@@ -249,6 +249,40 @@ def memDatas : List DataSeg :=
 def p0 : Addr := { base := lo 0 }
 
 def memModule : Module := wasmMod (datas := memDatas) [
+  -- narrow loads/stores with zero extension / truncation
+  mkFn "narrow" [] [i32t, i32t, i64t, i64t, i32t, i64t]
+    [(0, .ptr), (1, i32t), (2, i32t), (3, i64t), (4, i64t), (5, i32t), (6, i64t), (7, i32t),
+     (8, i64t)]
+    [.alloca 0 32 8,
+     .store .w64 p0 (c64 0x1122334455667788),
+     .load 1 .w8 { p0 with offset := 1 },
+     .load 2 .w16 { p0 with offset := 2 },
+     .load 3 .w32 { p0 with offset := 4 },
+     .store .w8 { p0 with offset := 8 } (lo 2),
+     .store .w16 { p0 with offset := 10 } (lo 1),
+     .store .w1 { p0 with offset := 12 } (c32 3),
+     .mov 7 (c32 3),
+     .store .w1 { p0 with offset := 13 } (lo 7),
+     .load 4 .w64 { p0 with offset := 8 },
+     .mov 8 (c64 0xAABBCCDDEEFF0011),
+     .store .w32 { p0 with offset := 16 } (lo 8),
+     .store .w16 { p0 with offset := 20 } (lo 8),
+     .store .w8 { p0 with offset := 22 } (lo 8),
+     .load 5 .w32 { p0 with offset := 16 },
+     .load 6 .w64 { p0 with offset := 16 },
+     .ret [lo 1, lo 2, lo 3, lo 4, lo 5, lo 6]],
+  -- alloca zero-fill: `dirty` and `fresh` get the same frame address when called in turn
+  mkFn "dirty" [] [] [(0, .ptr)] [.alloca 0 48 8, .memset p0 0xFF 48] (exported := false),
+  mkFn "fresh" [] [i64t] [(0, .ptr), (1, i64t)]
+    [.alloca 0 48 8, .load 1 .w64 { p0 with offset := 40 }, .ret [lo 1]] (exported := false),
+  mkFn "dirtyBig" [] [] [(0, .ptr)] [.alloca 0 200 8, .memset p0 0xFF 200] (exported := false),
+  mkFn "freshBig" [] [i64t] [(0, .ptr), (1, i64t)]
+    [.alloca 0 200 8, .load 1 .w64 { p0 with offset := 192 }, .ret [lo 1]] (exported := false),
+  mkFn "peekDirty" [] [i64t] [(0, .ptr), (1, i64t)]
+    [.alloca 0 48 8, .memset p0 0xFF 48, .load 1 .w64 { p0 with offset := 40 }, .ret [lo 1]],
+  mkFn "zeroFill" [] [i64t, i64t] [(0, i64t), (1, i64t)]
+    [.call .direct [] "dirty" [], .call .direct [0] "fresh" [],
+     .call .direct [] "dirtyBig" [], .call .direct [1] "freshBig" [], .ret [lo 0, lo 1]],
   -- data segments, indexed loads (i64 index, i32 index, immediate index)
   mkFn "tblGet" [(0, i64t)] [i64t] [(1, .ptr), (2, i64t)]
     [.dataAddr 1 "tbl", .load 2 .w64 { base := lo 1, index := some (lo 0), scale := 8 },
@@ -309,7 +343,12 @@ def memCall (fn : String) (extra : String) (expected : List Nat) : String × Lis
    [fmtList expected])
 
 def memCalls : List (String × List String) :=
-  [("tblGet 0", ["10"]), ("tblGet 3", [toString (2 ^ 64 - 1)]), ("tblImm", ["30"]),
+  let narrowBytes8 := 0x66 + 0x77 * 2 ^ 16 + 2 ^ 32 + 2 ^ 40
+  [("narrow", ["119", toString 0x5566, toString 0x11223344, toString narrowBytes8,
+               toString 0xEEFF0011, toString (0xEEFF0011 + 0x0011 * 2 ^ 32 + 0x11 * 2 ^ 48)]),
+   ("peekDirty", [toString (2 ^ 64 - 1)]),
+   ("zeroFill", ["0", "0"]),
+   ("tblGet 0", ["10"]), ("tblGet 3", [toString (2 ^ 64 - 1)]), ("tblImm", ["30"]),
    ("tbl2Get 0", ["7"]), ("tbl2Get 1", ["4294967295"]),
    ("bytesGet 0", ["1"]), ("bytesGet 2", ["3"]),
    ("addrOf", ["1024", "1056", toString (1024 + 25)]),
@@ -335,6 +374,10 @@ def memCalls : List (String × List String) :=
 
 /-! ## Calls, multi-value, frames, imports -/
 
+def fact : Nat → Nat
+  | 0 => 1
+  | n + 1 => (n + 1) * fact n
+
 def callModule : Module := wasmMod
   (imports := [{ name := "hostDouble", params := [i64t], results := [i64t] },
                { name := "hostPair", params := [i32t], results := [i32t, i32t] }])
@@ -347,6 +390,15 @@ def callModule : Module := wasmMod
     mkFn "add128swap" [(0, i64t), (1, i64t), (2, i64t), (3, i64t)] [i64t, i64t]
       [(4, i64t), (5, i64t)]
       [.call .direct [4, 5] "add128" [lo 0, lo 1, lo 2, lo 3], .ret [lo 5, lo 4]],
+    -- recursion with a frame: n is kept in stack memory across the recursive call
+    mkFn "fact" [(0, i64t)] [i64t] [(1, .ptr), (2, i32t), (3, i64t), (4, i64t), (5, i64t),
+                                    (6, i64t)]
+      [.alloca 1 8 8, .store .w64 { base := lo 1 } (lo 0),
+       .bin 2 .eq .w64 (lo 0) (c64 0), .ite (lo 2) [.ret [c64 1]] [],
+       .bin 3 .sub .w64 (lo 0) (c64 1), .call .direct [4] "fact" [lo 3],
+       .load 5 .w64 { base := lo 1 }, .bin 6 .mul .w64 (lo 5) (lo 4), .ret [lo 6]],
+    -- frame address (16-aligned alloca): equal before and after other calls ⇒ sp restored
+    mkFn "spProbe" [] [i32t] [(0, .ptr)] [.alloca 0 16 16, .ret [lo 0]],
     mkFn "inner" [(0, i32t)] [i32t] [(1, i32t)]
       [.bin 1 .mul .w32 (lo 0) (c32 3), .ret [lo 1]] (exported := false),
     mkFn "outer" [(0, i32t)] [i32t] [(1, i32t)]
@@ -356,11 +408,16 @@ def callModule : Module := wasmMod
     mkFn "callPair" [(0, i32t)] [i32t] [(1, i32t), (2, i32t), (3, i32t)]
       [.call .extern [1, 2] "hostPair" [lo 0], .bin 3 .sub .w32 (lo 2) (lo 1), .ret [lo 3]] ]
 
-def callCalls : List (String × List String) :=
+def callCalls (lay : Layout) : List (String × List String) :=
+  let probe := toString (lay.stackTop - 16)
   [("add128 18446744073709551615 0 1 0", ["0", "1"]),
    ("add128 5 7 6 8", ["11", "15"]),
    ("add128swap 18446744073709551615 18446744073709551615 1 0", ["0", "0"]),
    ("add128swap 1 2 3 4", ["6", "4"]),
+   ("spProbe", [probe]),
+   ("fact 0", ["1"]), ("fact 5", ["120"]), ("fact 20", [toString (fact 20)]),
+   ("fact 30", [toString (fact 30 % 2 ^ 64)]),
+   ("spProbe", [probe]),
    ("outer 14", ["42"]),
    ("callHost 20", ["41"]),
    ("callHost 9223372036854775808", ["1"]),
@@ -428,7 +485,7 @@ def cases : List Case :=
   [{ name := "arith", mod := arithModule, calls := arithCalls },
    { name := "control", mod := controlModule, calls := controlCalls },
    { name := "memory", mod := memModule, calls := memCalls },
-   { name := "calls", mod := callModule, calls := callCalls,
+   { name := "calls", mod := callModule, calls := callCalls (layoutOf callModule),
      imports := ["--imports", "tests/wasm/test_imports.mjs"] }]
 
 def main : IO Unit := do

@@ -141,6 +141,8 @@ def select : UInt8 := 0x1B
 def localGet : UInt8 := 0x20
 def localSet : UInt8 := 0x21
 def localTee : UInt8 := 0x22
+def globalGet : UInt8 := 0x23
+def globalSet : UInt8 := 0x24
 def i32Load : UInt8 := 0x28
 def i64Load : UInt8 := 0x29
 def i32Load8u : UInt8 := 0x2D
@@ -221,11 +223,19 @@ structure ModCtx where
   memmove?  : Option Nat
   memset?   : Option Nat
 
+/-- The static stack frame of a function with allocas. -/
+structure Frame where
+  savedIdx : Nat
+  fpIdx    : Nat
+  offsets  : Std.HashMap LocalId Nat
+  size     : Nat
+
 structure FnCtx where
   mod     : ModCtx
   name    : String
   locals  : Std.HashMap LocalId (Nat × ValTy)
   results : List ValTy
+  frame   : Option Frame
 
 structure St where
   code       : ByteArray := .empty
@@ -465,6 +475,10 @@ def emitMulhi64 (a b : Operand) : M Unit := do
   localGet p10; shr32; emitB Op.i64Add
   localGet a0; shr32; emitB Op.i64Add
 
+def restoreSp : M Unit := do
+  if let some fr := (← read).frame then
+    localGet fr.savedIdx; emitB Op.globalSet; emitU 0
+
 def labelDepth (l : String) : M Nat := do
   match (← get).labels.findIdx? (· == some l) with
   | some d => pure d
@@ -530,6 +544,14 @@ partial def emitInst : Inst → M Unit
   | .mov dst src => do
     let (di, dt) ← localInfo dst
     emitOperand dt src; localSet di
+  | .alloca dst size _ => do
+    let some fr := (← read).frame | fail "internal: alloca without a frame"
+    let some off := fr.offsets[dst]? | fail s!"internal: alloca {dst} not in frame"
+    localGet fr.fpIdx
+    if off != 0 then
+      i32Const off; emitB Op.i32Add
+    setDst dst .i32
+    emitMemset { base := .local dst } 0 size
   | .dataAddr dst seg => do
     let some a := (← read).mod.layout.dataAddrs.lookup seg
       | fail s!"unknown data segment `{seg}`"
@@ -606,9 +628,26 @@ partial def emitInst : Inst → M Unit
     if vals.length != rs.length then
       fail s!"ret with {vals.length} values, function has {rs.length} results"
     for (v, t) in vals.zip rs do emitOperand t v
+    restoreSp
     emitB Op.return_
-  | i => fail s!"instruction not implemented yet: {(repr i).pretty}"
 end
+
+/-- Prologue of a function with a frame: save the stack pointer, allocate the frame. -/
+def emitPrologue : M Unit := do
+  let ctx ← read
+  let some fr := ctx.frame | return
+  emitB Op.globalGet; emitU 0; localTee fr.savedIdx
+  i32Const fr.size; emitB Op.i32Sub
+  localTee fr.fpIdx; emitB Op.globalSet; emitU 0
+
+/-- Every `alloca` in a body: `(dst, size, align)`. -/
+partial def collectAllocas (is : List Inst) : List (LocalId × Nat × Nat) :=
+  is.foldl (fun acc i => acc ++ match i with
+    | .alloca d s a => [(d, s, a)]
+    | .block _ b => collectAllocas b
+    | .loop _ b => collectAllocas b
+    | .ite _ t e => collectAllocas t ++ collectAllocas e
+    | _ => []) []
 
 /-- Does a body need the memmove / memset helpers? -/
 partial def scanMem (lim : Nat) (is : List Inst) : Bool × Bool :=
@@ -616,6 +655,7 @@ partial def scanMem (lim : Nat) (is : List Inst) : Bool × Bool :=
     let (a, b) := match i with
       | .memcpy _ _ n => (decide (n > lim), false)
       | .memset _ _ n => (false, decide (n > lim))
+      | .alloca _ n _ => (false, decide (n > lim))
       | .block _ b => scanMem lim b
       | .loop _ b => scanMem lim b
       | .ite _ t e =>
@@ -663,10 +703,25 @@ def emitFunc (mc : ModCtx) (f : Func) : Except String ByteArray := do
   let results ← f.results.mapM fun r => match valTyOf? r with
     | some t => pure t
     | none => err s!"result type {r} unsupported on wasm (not legalized?)"
-  let ctx : FnCtx := { mod := mc, name := f.name, locals := map, results }
+  -- static frame
+  let allocas := collectAllocas f.body
+  let mut frame : Option Frame := none
+  if !allocas.isEmpty then
+    if allocas.any (·.2.2 > 16) then
+      err "alloca aligned to more than 16 bytes (not implemented)"
+    let (offs, end_) := allocas.foldl (fun (offs, cur) (d, sz, a) =>
+      let o := alignUp cur (max a 1)
+      (if offs.contains d then offs else offs.insert d o, o + sz))
+      (({} : Std.HashMap LocalId Nat), 0)
+    frame := some { savedIdx := idx, fpIdx := idx + 1, offsets := offs,
+                    size := alignUp end_ 16 }
+    declared := (declared.push .i32).push .i32
+    idx := idx + 2
+  let ctx : FnCtx := { mod := mc, name := f.name, locals := map, results, frame }
   let prog : M Unit := do
+    emitPrologue
     emitBody f.body
-    if !results.isEmpty then emitB Op.unreachable
+    if results.isEmpty then restoreSp else emitB Op.unreachable
     emitB Op.end_
   let ((), st) ← (prog.run ctx).run { nextLocal := idx }
   pure (codeEntry (declared.toList ++ st.extra.toList) st.code)
@@ -674,7 +729,7 @@ def emitFunc (mc : ModCtx) (f : Func) : Except String ByteArray := do
 /-! ## Internal helpers (plain wasm, no Flow source) -/
 
 def helperCtx (mc : ModCtx) (name : String) : FnCtx :=
-  { mod := mc, name, locals := {}, results := [] }
+  { mod := mc, name, locals := {}, results := [], frame := none }
 
 def bump (i k : Nat) (add : Bool) : M Unit := do
   localGet i; i32Const k; emitB (if add then Op.i32Add else Op.i32Sub); localSet i
