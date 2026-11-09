@@ -558,6 +558,22 @@ def badArity : Func := fn "g" [] [u64] [mkLocal 0 "r" u64]
 def badSret : Func := fn "f" [0] [u64] [mkLocal 0 "p" .ptr] [.ret [i64 0]] (sret := true)
 #guard contains (errOf (one badSret)) "sret"
 
+#guard contains (errOf (one { glAdd with export_ := some "int" })) "not a usable C identifier"
+#guard contains (errOf (one { glAdd with export_ := some "clv_x" })) "not a usable C identifier"
+#guard contains (errOf (one { glAdd with export_ := some "v1_x" })) "not a usable C identifier"
+#guard contains (errOf (one { glAdd with export_ := some "a-b" })) "not a usable C identifier"
+#guard contains (errOf (one { glAdd with export_ := some "size_t" })) "not a usable C identifier"
+#guard contains (errOf (one { glAdd with export_ := some "offsetof" })) "not a usable C identifier"
+#guard contains (errOf (one { glAdd with export_ := some "SIZE_MAX" })) "not a usable C identifier"
+#guard contains (errOf (one { glAdd with export_ := some "_Foo" })) "not a usable C identifier"
+#guard contains (errOf (one { glAdd with export_ := some "" })) "not a usable C identifier"
+#guard isOk (one { glAdd with export_ := some "gl_add_v2" })
+#guard contains (errOf { funcs := [glAdd, { glMul with export_ := some "gl_add" }], target := some .c })
+  "duplicate symbol"
+#guard contains (errOf { funcs := [{ glAdd with export_ := some "host" }],
+                         imports := [{ name := "host", params := [], results := [] }],
+                         target := some .c }) "duplicate symbol"
+
 /-! ## Write the C files -/
 
 def writeAll : IO Unit := do

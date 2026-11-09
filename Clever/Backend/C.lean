@@ -101,6 +101,34 @@ def lit (w : W) (n : Nat) : String :=
     if n < 2 ^ 64 then s!"((clv_u128)UINT64_C({litNum n}))"
     else s!"(((clv_u128)UINT64_C({hexNat (n / 2 ^ 64)}) << 64) | UINT64_C({hexNat (n % 2 ^ 64)}))"
 
+def cKeywords : List String :=
+  ["auto", "break", "case", "char", "const", "continue", "default", "do", "double", "else",
+   "enum", "extern", "float", "for", "goto", "if", "inline", "int", "long", "register",
+   "restrict", "return", "short", "signed", "sizeof", "static", "struct", "switch", "typedef",
+   "union", "unsigned", "void", "volatile", "while", "_Alignas", "_Alignof", "_Atomic", "_Bool",
+   "_Complex", "_Generic", "_Imaginary", "_Noreturn", "_Static_assert", "_Thread_local",
+   "asm", "typeof", "bool", "true", "false", "main", "memcpy", "memmove", "memset", "memcmp",
+   "abort", "alignas", "alignof", "static_assert", "thread_local", "nullptr", "constexpr",
+   "NULL", "offsetof", "unreachable", "typeof_unqual", "noreturn"]
+
+/-- Is `s` usable as an external C symbol (export or import name) without colliding with
+C keywords, `<stdint.h>`/`<stdbool.h>`/`<stddef.h>` names (typedefs `*_t`, macros `INT…`,
+`UINT…`, `…_MAX`, `…_MIN`, `…_WIDTH`, `offsetof`), the libc memory functions clang may call,
+reserved identifiers (`__…`, `_X…`), or the names this printer generates (`clv_…`, `CLV_…`,
+`v<digits>…`)? -/
+def validSymbol (s : String) : Bool :=
+  match s.toList with
+  | [] => false
+  | c :: rest =>
+    let second (p : Char → Bool) := (rest.head?.map p).getD false
+    (c.isAlpha || c == '_') && rest.all (fun c => c.isAlphanum || c == '_') &&
+    !cKeywords.contains s &&
+    !(c == '_' && (second Char.isUpper || second (· == '_'))) &&
+    !(s.startsWith "clv_") && !(s.startsWith "CLV_") &&
+    !(s.endsWith "_t") && !(s.startsWith "INT") && !(s.startsWith "UINT") &&
+    !(s.endsWith "_MAX") && !(s.endsWith "_MIN") && !(s.endsWith "_WIDTH") &&
+    !(c == 'v' && second Char.isDigit)
+
 /-! ## Printer state -/
 
 /-- Per-function context. -/
@@ -629,13 +657,25 @@ partial def dataRefs : List Inst → List String
 Errors if the module was not legalized for `.c`, or is ill-formed (see the module doc). -/
 def emitC (m : Flow.Module) : Except String String := do
   if m.target != some .c then throw "C backend: module not legalized for target c"
+  let mut globals : Std.HashMap String Unit := {}
   let mut imports : Std.HashMap String Import := {}
   for im in m.imports do
+    unless validSymbol im.name do
+      throw s!"C backend: import name `{im.name}` is not a usable C identifier (invalid or reserved)"
+    if globals.contains im.name then throw s!"C backend: duplicate symbol `{im.name}`"
+    globals := globals.insert im.name ()
     imports := imports.insert im.name im
   let mut funcs : Std.HashMap String (String × Func) := {}
   for (f, k) in m.funcs.zipIdx do
     if funcs.contains f.name then throw s!"C backend: duplicate function `{f.name}`"
-    let cname := f.export_.getD s!"clv_f{k}_{sanitize f.name}"
+    let cname ← match f.export_ with
+      | some e =>
+        if !validSymbol e then
+          throw s!"C backend: export name `{e}` is not a usable C identifier (invalid or reserved)"
+        else if globals.contains e then throw s!"C backend: duplicate symbol `{e}`"
+        else pure e
+      | none => pure s!"clv_f{k}_{sanitize f.name}"
+    globals := globals.insert cname ()
     funcs := funcs.insert f.name (cname, f)
   let mut datas : Std.HashMap String String := {}
   for (d, k) in m.datas.zipIdx do
