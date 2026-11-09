@@ -180,6 +180,15 @@ def constOperand (n : String) : M (Option Operand) := do
       | some o => pure (some o)
       | none => fail s!"const {n} is not a scalar"
 
+def fieldOffs (rname : String) : M (List Nat) := do
+  let env := (← read).env
+  match env.find? rname with
+  | some d => pure (Core.fieldOffsets env d)
+  | none => fail s!"unknown record {rname}"
+
+def fieldOff (rname : String) (idx : Nat) : M Nat := do
+  pure ((← fieldOffs rname).getD idx 0)
+
 def loadTy (t : Ty) (a : Addr) : M (Option Operand) := do
   match scalarW? t with
   | some w =>
@@ -257,6 +266,9 @@ partial def scalar (e : Core.Expr) : M (Option Operand) := do
     | .rotr, [x, k] => some <$> bin .rotr tw x k
     | _, _ => fail s!"intrinsic {op.name}: wrong number of arguments"
   | .call t _ callee args => callE t callee args none
+  | .field t recv rname _ idx =>
+    let a ← aggPtr recv
+    loadTy t (addOffset a (← fieldOff rname idx))
   | .index t _ arr idx chk =>
     let a ← elemAddr arr idx chk
     loadTy t a
@@ -282,7 +294,6 @@ partial def scalar (e : Core.Expr) : M (Option Operand) := do
     dummy t
   | .record .. | .arrayLit .. | .arrayRepeat .. =>
     fail "aggregate expression in scalar position"
-  | _ => fail "expression not implemented"
 
 /-- Evaluate scalar expressions left to right, snapshotting slot reads that a later operand
 could overwrite. -/
@@ -381,6 +392,9 @@ partial def aggPtr (e : Core.Expr) : M Addr := do
     match (← get).vars[n]? with
     | some (.mem p) => pure { base := p }
     | _ => fail s!"aggregate variable {n} is not in memory"
+  | .field _ recv rname _ idx =>
+    let a ← aggPtr recv
+    pure (addOffset a (← fieldOff rname idx))
   | .index _ _ arr idx chk => elemAddr arr idx chk
   | .block _ ss r =>
     ss.forM stmt
@@ -394,10 +408,14 @@ partial def aggPtr (e : Core.Expr) : M Addr := do
 may be built in place, e.g. passed as a callee's `sret`). -/
 partial def aggInto (e : Core.Expr) (dst : Addr) (isFresh : Bool) : M Unit := do
   match e with
-  | .var .. | .index .. =>
+  | .var .. | .field .. | .index .. =>
     let src ← aggPtr e
     let n ← sizeOf e.ty
     if n > 0 then emit (.memcpy dst src n)
+  | .record _ rname fields =>
+    let offs ← fieldOffs rname
+    for (fe, off) in fields.zip offs do
+      elemInto fe (addOffset dst off) isFresh
   | .arrayLit t elems =>
     let some (et, _) := t.array? | fail "array literal of non-array type"
     let sz ← sizeOf et
@@ -423,7 +441,7 @@ partial def aggInto (e : Core.Expr) (dst : Addr) (isFresh : Bool) : M Unit := do
     ss.forM stmt
     aggInto r dst isFresh
   | .unreachable _ => emit (.trap .unreachable)
-  | .record .. | .const .. | .field .. => fail "not implemented in aggregate position"
+  | .const .. => fail "not implemented in aggregate position"
   | _ => fail "scalar expression in aggregate position"
 
 partial def elemInto (e : Core.Expr) (a : Addr) (isFresh : Bool) : M Unit := do
@@ -559,7 +577,9 @@ partial def placeLoc (p : Core.Place) : M Loc := do
     let iw ← wOfTy idx.ty
     if chk then boundsCheck i iw len
     pure (.mem (← indexAddr a i (← sizeOf et)))
-  | _ => fail "place not implemented"
+  | .field _ base rname _ idx =>
+    let .mem a ← placeLoc base | fail "field of a place that is not in memory"
+    pure (.mem (addOffset a (← fieldOff rname idx)))
 
 partial def assign (p : Core.Place) (v : Core.Expr) : M Unit := do
   let loc ← placeLoc p

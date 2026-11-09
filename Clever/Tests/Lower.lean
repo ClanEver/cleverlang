@@ -514,6 +514,11 @@ def pidx (t : Ty) (p : Place) (i : E) : Place := .index t {} p i true
 def ret (e : E) : Core.Stmt := .ret {} e
 def unitE : E := .unit .unit
 
+def dataP : DataDef := { name := "P", fields := [{ name := "x", ty := U64 },
+  { name := "y", ty := U32 }, { name := "b", ty := .bool }] }
+def PT : Ty := .record "P"
+def fld (t : Ty) (r : E) (name : String) (i : Nat) : E := .field t r "P" name i
+
 end CoreBuild
 
 /-- Test host: run Core function `fn` of `core` in module `m` (lowered, maybe legalized). -/
@@ -738,6 +743,29 @@ def progArr : Program := { funcs := [
        (.unary .bool .not (idx .bool (V (arrT .bool 3) "b") (L64 1)))]
     (V (arrT .bool 3) "b"))] }
 
+def progRec : Program := { datas := [dataP], funcs := [
+  fn "mk" [prm "a" U64, prm "b" U32] PT (.record PT "P" [V U64 "a", V U32 "b", .boolLit .bool true]),
+  fn "bump" [prm "p" PT] PT (.record PT "P"
+    [Bin U64 .addChecked (fld U64 (V PT "p") "x" 0) (L64 1), fld U32 (V PT "p") "y" 1,
+     .unary .bool .not (fld .bool (V PT "p") "b" 2)]),
+  fn "getY" [prm "p" PT .ref] U32 (fld U32 (V PT "p" .ref) "y" 1),
+  fn "useAll" [prm "a" U64] U64 (blk U64
+    [letv "p" PT (callE PT "mk" [.val (V U64 "a"), .val (L .w32 7)]),
+     letv "q" PT (callE PT "bump" [.val (V PT "p")])]
+    (Bin U64 .addChecked (fld U64 (V PT "q") "x" 0)
+      (.cast U64 .zext (callE U32 "getY" [.ref (.var PT "q" .own)])))),
+  -- early return of an aggregate, and an aggregate-typed `if`
+  fn "early" [prm "c" .bool] PT (blk PT
+    [.expr {} (.ite .unit (V .bool "c") (blk .unit [ret (.record PT "P" [L64 1, L .w32 2, .boolLit .bool true])] unitE) unitE)]
+    (.record PT "P" [L64 3, L .w32 4, .boolLit .bool false])),
+  fn "sel" [prm "c" .bool, prm "a" PT, prm "b" PT] PT (.ite PT (V .bool "c") (V PT "a") (V PT "b")),
+  -- record assignment from its own fields (needs a temporary)
+  fn "swapish" [prm "a" U64] PT (blk PT
+    [letm "r" PT (callE PT "mk" [.val (V U64 "a"), .val (L .w32 9)]),
+     setv "r" PT (.record PT "P" [.cast U64 .zext (fld U32 (V PT "r") "y" 1),
+                                  .cast U32 .trunc (fld U64 (V PT "r") "x" 0), fld .bool (V PT "r") "b" 2])]
+    (V PT "r"))] }
+
 def A3 : Ty := arrT U64 3
 def progBorrow : Program := {
   funcs := [
@@ -814,6 +842,15 @@ def lowerTests : Except String (List String) := do
        ("nest", [u64 0, u64 2], "trap: index out of bounds"),
        ("byval", [], "10"),
        ("copyArr", [.array .bool [vb true, vb false, vb true]], "[true, true, true]")]),
+    ("rec", progRec, [("mk", [u64 5, u .w32 6], "P(5, 6, true)"),
+       ("bump", [.record "P" [u64 1, u .w32 2, vb false]], "P(2, 2, true)"),
+       ("bump", [.record "P" [u64 M64, u .w32 2, vb false]], "trap: overflow"),
+       ("getY", [.record "P" [u64 1, u .w32 77, vb false]], "77"),
+       ("useAll", [u64 10], "18"), ("early", [vb true], "P(1, 2, true)"),
+       ("early", [vb false], "P(3, 4, false)"),
+       ("sel", [vb false, .record "P" [u64 1, u .w32 2, vb false], .record "P" [u64 3, u .w32 4, vb true]],
+         "P(3, 4, true)"),
+       ("swapish", [u64 3], "P(9, 3, true)")]),
     ("borrow", progBorrow, [("caller", [], "8"),
        ("inc", [.array U64 [u64 1, u64 2, u64 3], u64 2], "()\na = [1, 2, 4]"),
        ("inc", [.array U64 [u64 1, u64 2, u64 3], u64 3], "trap: index out of bounds"),
@@ -844,6 +881,11 @@ def lowerTests : Except String (List String) := do
   for (name, core, calls) in progs do
     let (n, wgsl) ← checkProgram name core calls
     log := log.push s!"{name}: {n} runs ok{if wgsl then " (incl. wgsl)" else ""}"
+  -- structure: sret
+  let mr ← Flow.Lower.lowerProgram progRec
+  unless (mr.findFunc? "mk").map (fun f => (f.sret, f.results, f.params.length)) == some (true, [], 3) do
+    throw "mk should be sret with 3 params"
+  log := log.push "structure (sret): ok"
   pure log.toList
 
 #eval show IO Unit from do
