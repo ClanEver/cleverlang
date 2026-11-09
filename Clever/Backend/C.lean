@@ -11,6 +11,17 @@ Owner: C backend component. The printer is small and trusted.
 `<stdint.h>` and `<stdbool.h>`; memory primitives use `__builtin_memcpy/memmove/memset`, traps
 `__builtin_trap()`, 128-bit values `unsigned __int128` (clang / gcc on a 64-bit target).
 
+A second dialect, `Dialect.wasm32` (`emitCWith .wasm32`), prints a module legalized for
+`Target.wasm` as freestanding C for `clang --target=wasm32` (the LLVM wasm route, `clever wasm
+--via-c`): no `unsigned __int128`, a kept `mulhiU 64` through the `clv_mulhi64` helper (four
+32×32→64-bit multiplies behind an empty `asm`, so LLVM cannot fold them back into an i128
+multiply, which wasm32 only has as the runtime call `__multi3`), self-contained
+`memcpy`/`memmove`/`memset`/`__multi3` definitions (LLVM still calls `__multi3` for the
+multiplies it introduces itself), and wasm export / import names as `export_name` /
+`import_module` + `import_name` attributes on mangled C names. With `-mmultivalue` and the
+experimental-mv ABI the linked module has the direct backend's wasm ABI
+(`Clever.Backend.Wasm`).
+
 ## C ABI (also written as a comment at the top of every generated file)
 * `bv 1` ↦ `bool` (0/1), `bv 8/16/32/64` ↦ `uint8_t … uint64_t`, `bv 128` ↦ `clv_u128`
   (`typedef unsigned __int128`), `ptr` ↦ `uint8_t *` (ABI-identical to any object pointer).
@@ -58,6 +69,15 @@ immediates.
 namespace Clever.Backend.C
 
 open Clever.Flow
+
+/-- Which C the printer writes (see `emitCWith`). -/
+inductive Dialect where
+  /-- Hosted C11 for a 64-bit target, from a module legalized for `Target.c`. -/
+  | native
+  /-- Freestanding C11 for `clang --target=wasm32`, from a module legalized for `Target.wasm`
+  (no 128-bit values), with the wasm ABI of `Clever.Backend.Wasm`. -/
+  | wasm32
+  deriving BEq, Repr, Inhabited
 
 /-! ## Names and literals -/
 
@@ -140,14 +160,19 @@ structure FCtx where
   labels  : Std.HashMap String String
   /-- Labels that are targets of some `br` / `brIf`. -/
   used    : Std.HashMap String Unit
+  /-- Printing the `wasm32` dialect. -/
+  wasm    : Bool := false
 
 /-- Module-level context. -/
 structure MCtx where
   /-- Flow function name ↦ (C symbol, function). -/
   funcs   : Std.HashMap String (String × Func)
-  imports : Std.HashMap String Import
+  /-- Flow import name ↦ (C symbol, import). -/
+  imports : Std.HashMap String (String × Import)
   /-- Data segment name ↦ C name. -/
   datas   : Std.HashMap String String
+  /-- Printing the `wasm32` dialect. -/
+  wasm    : Bool := false
 
 structure PState where
   out       : Array String := #[]
@@ -272,6 +297,7 @@ def binExpr (fc : FCtx) (op : BinOp) (w : W) (a b : Operand) : M String := do
       let e := s!"((uint64_t){x'} * (uint64_t){y'}) >> {bits}"
       return if w == .w32 then s!"(uint32_t)({e})" else wrapTo w e
     else if bits == 64 then
+      if fc.wasm then return s!"clv_mulhi64({x}, {y})"
       return s!"(uint64_t)(((clv_u128){x} * {y}) >> 64)"
     else fail s!"C backend: function {fc.fname}: mulhi_u at i128 is ill-formed"
   | .udiv => return wrapTo w s!"{x} / {y}"
@@ -424,7 +450,7 @@ partial def inst (mc : MCtx) (fc : FCtx) (ind : String) (encl : List String) : I
         | some (n, f) => pure (n, f.paramTys, f.results)
         | none => fail s!"C backend: function {fc.fname}: call to unknown function {callee}"
       | .extern => match mc.imports.get? callee with
-        | some im => pure (im.name, im.params, im.results)
+        | some (n, im) => pure (n, im.params, im.results)
         | none => fail s!"C backend: function {fc.fname}: call to unknown import {callee}"
     let as_ ← callArgs fc callee ps args
     unless dsts.length == rs.length do
@@ -569,7 +595,7 @@ def emitFunc (mc : MCtx) (cname : String) (f : Func) : Except String (List Strin
     if labels.contains l then throw s!"C backend: function {f.name}: duplicate label {l}"
     labels := labels.insert l s!"L{k}_{sanitize l}"
   let used : Std.HashMap String Unit := uses.foldl (fun m l => m.insert l ()) {}
-  let fc : FCtx := { fname := f.name, locals, results := f.results, labels, used }
+  let fc : FCtx := { fname := f.name, locals, results := f.results, labels, used, wasm := mc.wasm }
   let body : M Unit := do
     insts mc fc "  " [] f.body
     if !f.results.isEmpty && mayFallOff f.body then
@@ -623,6 +649,86 @@ def runtimePrelude : List String := [
   "static inline __attribute__((unused)) void clv_st128(uint8_t *p, clv_u128 v) { __builtin_memcpy(p, &v, 16); }",
   ""]
 
+/-- Prelude of a `wasm32` translation unit: freestanding headers, the memory helpers without
+the 128-bit ones, and `memcpy` / `memmove` / `memset`. clang calls these for every
+`__builtin_mem*` it does not expand inline (wasm MVP has no bulk-memory instructions);
+`no_builtin` stops it from turning their loops back into such calls. -/
+def wasm32Prelude : List String := [
+  "#include <stdint.h>",
+  "#include <stdbool.h>",
+  "#include <stddef.h>",
+  "",
+  "#if !defined(__wasm32__)",
+  "#error \"Clever wasm32 C: compile with clang --target=wasm32 (see clever wasm --via-c)\"",
+  "#endif",
+  "",
+  "static inline __attribute__((unused)) bool clv_ld1(const uint8_t *p) { return *p != 0; }",
+  "static inline __attribute__((unused)) uint8_t clv_ld8(const uint8_t *p) { return *p; }",
+  "static inline __attribute__((unused)) uint16_t clv_ld16(const uint8_t *p) { uint16_t v; __builtin_memcpy(&v, p, 2); return v; }",
+  "static inline __attribute__((unused)) uint32_t clv_ld32(const uint8_t *p) { uint32_t v; __builtin_memcpy(&v, p, 4); return v; }",
+  "static inline __attribute__((unused)) uint64_t clv_ld64(const uint8_t *p) { uint64_t v; __builtin_memcpy(&v, p, 8); return v; }",
+  "static inline __attribute__((unused)) void clv_st1(uint8_t *p, bool v) { *p = (uint8_t)v; }",
+  "static inline __attribute__((unused)) void clv_st8(uint8_t *p, uint8_t v) { *p = v; }",
+  "static inline __attribute__((unused)) void clv_st16(uint8_t *p, uint16_t v) { __builtin_memcpy(p, &v, 2); }",
+  "static inline __attribute__((unused)) void clv_st32(uint8_t *p, uint32_t v) { __builtin_memcpy(p, &v, 4); }",
+  "static inline __attribute__((unused)) void clv_st64(uint8_t *p, uint64_t v) { __builtin_memcpy(p, &v, 8); }",
+  "",
+  "/* mulhi_u i64: high 64 bits of the 128-bit product, from four 32x32->64-bit multiplies.",
+  "   The empty asm hides one half from LLVM, which would otherwise fold the expansion back",
+  "   into an i128 multiply that wasm32 can only do by calling the runtime helper __multi3. */",
+  "static inline __attribute__((unused)) uint64_t clv_mulhi64(uint64_t a, uint64_t b) {",
+  "  uint64_t al = a & 0xffffffffu, ah = a >> 32, bl = b & 0xffffffffu, bh = b >> 32;",
+  "  __asm__(\"\" : \"+r\"(al));",
+  "  uint64_t ll = al * bl, lh = al * bh, hl = ah * bl, hh = ah * bh;",
+  "  uint64_t mid = (ll >> 32) + (lh & 0xffffffffu) + (hl & 0xffffffffu);",
+  "  return hh + (lh >> 32) + (hl >> 32) + (mid >> 32);",
+  "}",
+  "",
+  "/* i128 multiply (low 128 bits) for the multiplies LLVM itself introduces, e.g. the closed",
+  "   form of a summation loop. wasm32 lowers them to a call of this runtime helper; it gets",
+  "   (a.lo, a.hi, b.lo, b.hi) and returns (lo, hi), multi-value under experimental-mv. */",
+  "struct clv_multi3 { uint64_t lo; uint64_t hi; };",
+  "__attribute__((visibility(\"hidden\"), used)) struct clv_multi3 __multi3(uint64_t alo, uint64_t ahi, uint64_t blo, uint64_t bhi) {",
+  "  return (struct clv_multi3){ alo * blo, clv_mulhi64(alo, blo) + alo * bhi + ahi * blo };",
+  "}",
+  "",
+  "__attribute__((visibility(\"hidden\"), no_builtin)) void *memcpy(void *d, const void *s, size_t n) {",
+  "  uint8_t *p = d; const uint8_t *q = s;",
+  "  while (n--) *p++ = *q++;",
+  "  return d;",
+  "}",
+  "__attribute__((visibility(\"hidden\"), no_builtin)) void *memmove(void *d, const void *s, size_t n) {",
+  "  uint8_t *p = d; const uint8_t *q = s;",
+  "  if ((uintptr_t)p <= (uintptr_t)q) { while (n--) *p++ = *q++; }",
+  "  else { p += n; q += n; while (n--) *--p = *--q; }",
+  "  return d;",
+  "}",
+  "__attribute__((visibility(\"hidden\"), no_builtin)) void *memset(void *d, int c, size_t n) {",
+  "  uint8_t *p = d;",
+  "  while (n--) *p++ = (uint8_t)c;",
+  "  return d;",
+  "}",
+  ""]
+
+def wasm32AbiComment (exports : List String) (imports : List String) : List String :=
+  ["/* Generated by the Clever Zero compiler (C backend, wasm32 dialect). Do not edit.",
+   " *",
+   " * Freestanding C for clang --target=wasm32 -mcpu=mvp -mmultivalue",
+   " * -Xclang -target-abi -Xclang experimental-mv (`clever wasm --via-c` adds the rest).",
+   " * The module was legalized for wasm, so it has no 128-bit values and no runtime helpers;",
+   " * the linked module has the wasm ABI of the direct backend (Clever.Backend.Wasm):",
+   " *   Bool, U8, U16, U32 -> i32; U64 -> i64; U128 -> (lo, hi) i64 pair, a U128 result is",
+   " *   two i64 results (multi-value: struct clv_ret_... under the experimental-mv ABI);",
+   " *   arrays and records -> i32 pointer into the exported memory; an aggregate result is",
+   " *   a hidden FIRST i32 parameter (sret); traps are `unreachable`.",
+   " *   Exports: the functions below (export_name), memory, __heap_base, __data_end.",
+   " *",
+   " * Exported functions (wasm export name: C prototype):"] ++
+  (if exports.isEmpty then [" *   (none)"] else exports.map (" *   " ++ ·)) ++
+  [" * Imported functions (wasm imports, to be provided by the embedder):"] ++
+  (if imports.isEmpty then [" *   (none)"] else imports.map (" *   " ++ · ++ ";")) ++
+  [" */", ""]
+
 def abiComment (exports : List String) (imports : List String) : List String :=
   ["/* Generated by the Clever Zero compiler (C backend). Do not edit.",
    " *",
@@ -673,9 +779,15 @@ partial def dataRefs : List Inst → List String
       | .ite _ t e => dataRefs t ++ dataRefs e
       | _ => []) ++ dataRefs is
 
-/-- Print a module legalized for `Target.c` as one self-contained C11 translation unit
-(compiles with `clang -std=c11 -O2 -c`).
+/-- Is `s` printable inside a C string literal as is (non-empty, printable ASCII, no `"` or
+`\`)? Used for wasm export / import names, which need not be C identifiers. -/
+def plainString (s : String) : Bool :=
+  !s.isEmpty && s.all fun c => c.toNat ≥ 0x20 && c.toNat < 0x7f && c != '"' && c != '\\'
 
+/-- Print a legalized module as one self-contained C11 translation unit.
+
+`.native` (`emitC`): the module must be legalized for `Target.c`; compiles with
+`clang -std=c11 -O2 -c`.
 * includes `<stdint.h>` / `<stdbool.h>` / `<stddef.h>`; `bv 1` ↦ `bool`, `bv 8/16/32/64` ↦
   `uint8_t … uint64_t`, `bv 128` ↦ `unsigned __int128`, `ptr` ↦ `uint8_t *` (memory accesses go
   through `__builtin_memcpy` helpers);
@@ -684,34 +796,61 @@ partial def dataRefs : List Inst → List String
   `static`; imports become `extern` prototypes; data segments become `static const` arrays;
 * identifiers are mangled to valid, collision-free C names.
 
-Errors if the module was not legalized for `.c`, or is ill-formed (see the module doc). -/
-def emitC (m : Flow.Module) : Except String String := do
-  if m.target != some .c then throw "C backend: module not legalized for target c"
+`.wasm32`: the module must be legalized for `Target.wasm` (only `bv 32`, `bv 64`, `ptr`; no
+`unsigned __int128`, no compiler runtime helpers). Same code shape, but freestanding (the
+prelude defines `memcpy`/`memmove`/`memset`); every function gets a mangled C name, exports
+carry `__attribute__((export_name(…)))` and imports `import_module`/`import_name`, so the
+wasm names need not be C identifiers. Export names must be distinct and not `memory`,
+`__heap_base` or `__data_end`, as in the direct backend.
+
+Errors if the module was not legalized for the dialect's target, or is ill-formed (see the
+module doc). -/
+def emitCWith (dialect : Dialect) (m : Flow.Module) : Except String String := do
+  let wasm := dialect == .wasm32
+  if wasm then
+    if m.target != some .wasm then throw "C backend (wasm32): module not legalized for target wasm"
+  else if m.target != some .c then throw "C backend: module not legalized for target c"
   let mut globals : Std.HashMap String Unit := {}
-  let mut imports : Std.HashMap String Import := {}
-  for im in m.imports do
-    unless validSymbol im.name do
-      throw s!"C backend: import name `{im.name}` is not a usable C identifier (invalid or reserved)"
-    if globals.contains im.name then throw s!"C backend: duplicate symbol `{im.name}`"
-    globals := globals.insert im.name ()
-    imports := imports.insert im.name im
+  let mut imports : Std.HashMap String (String × Import) := {}
+  for (im, k) in m.imports.zipIdx do
+    let cname ←
+      if wasm then
+        if imports.contains im.name then throw s!"C backend (wasm32): duplicate import `{im.name}`"
+        unless plainString im.name && plainString im.module do
+          throw s!"C backend (wasm32): import `{im.module}.{im.name}` has an unprintable name"
+        pure s!"clv_i{k}_{sanitize im.name}"
+      else
+        unless validSymbol im.name do
+          throw s!"C backend: import name `{im.name}` is not a usable C identifier (invalid or reserved)"
+        if globals.contains im.name then throw s!"C backend: duplicate symbol `{im.name}`"
+        pure im.name
+    globals := globals.insert cname ()
+    imports := imports.insert im.name (cname, im)
   let mut funcs : Std.HashMap String (String × Func) := {}
+  let mut exportNames : Std.HashMap String Unit :=
+    if wasm then (["memory", "__heap_base", "__data_end"].foldl (·.insert · ())) {} else {}
   for (f, k) in m.funcs.zipIdx do
     if funcs.contains f.name then throw s!"C backend: duplicate function `{f.name}`"
-    let cname ← match f.export_ with
-      | some e =>
+    let cname ← match f.export_, wasm with
+      | some e, true =>
+        unless plainString e do
+          throw s!"C backend (wasm32): export name `{e}` is not printable"
+        if exportNames.contains e then throw s!"C backend (wasm32): duplicate export `{e}`"
+        exportNames := exportNames.insert e ()
+        pure s!"clv_f{k}_{sanitize f.name}"
+      | some e, false =>
         if !validSymbol e then
           throw s!"C backend: export name `{e}` is not a usable C identifier (invalid or reserved)"
         else if globals.contains e then throw s!"C backend: duplicate symbol `{e}`"
         else pure e
-      | none => pure s!"clv_f{k}_{sanitize f.name}"
+      | none, _ => pure s!"clv_f{k}_{sanitize f.name}"
     globals := globals.insert cname ()
     funcs := funcs.insert f.name (cname, f)
   let mut datas : Std.HashMap String String := {}
   for (d, k) in m.datas.zipIdx do
     if datas.contains d.name then throw s!"C backend: duplicate data segment `{d.name}`"
     datas := datas.insert d.name s!"clv_d{k}_{sanitize d.name}"
-  let mc : MCtx := { funcs, imports, datas }
+  let mc : MCtx := { funcs, imports, datas, wasm }
   -- structs for multi-result functions / imports
   let multi := (m.funcs.map (·.results) ++ m.imports.map (·.results)).filter (·.length ≥ 2)
   let mut structNames : List String := []
@@ -730,14 +869,27 @@ def emitC (m : Flow.Module) : Except String String := do
     let locals : Std.HashMap LocalId Local := f.locals.foldl (fun h l => h.insert l.id l) {}
     let sig ← signature cname f locals
     match f.export_ with
-    | some _ =>
-      protos := protos ++ [sig ++ ";"]
-      exportSigs := exportSigs ++ [sig ++ ";" ++ (if f.sret then "  (sret)" else "")]
+    | some e =>
+      if wasm then
+        protos := protos ++ [s!"__attribute__((export_name(\"{e}\"))) {sig};"]
+        exportSigs := exportSigs ++ [s!"{e}: {sig};" ++ (if f.sret then "  (sret)" else "")]
+      else
+        protos := protos ++ [sig ++ ";"]
+        exportSigs := exportSigs ++ [sig ++ ";" ++ (if f.sret then "  (sret)" else "")]
     | none => protos := protos ++ ["static " ++ sig ++ " __attribute__((unused));"]
-  let importSigs := m.imports.map fun im =>
+  let importSig (im : Import) (cname : String) : String :=
     let ps := if im.params.isEmpty then "void"
       else ", ".intercalate (im.params.zipIdx.map fun (t, k) => declare t s!"a{k}")
-    s!"{retTyName im.results} {im.name}({ps})"
+    s!"{retTyName im.results} {cname}({ps})"
+  let importSigs := m.imports.map fun im =>
+    importSig im ((imports.get? im.name).map (·.1) |>.getD im.name)
+  let importDecls := if wasm then
+      m.imports.zip importSigs |>.map fun (im, sig) =>
+        s!"__attribute__((import_module(\"{im.module}\"), import_name(\"{im.name}\"))) extern {sig};"
+    else importSigs.map (s!"extern " ++ · ++ ";")
+  let importDoc := if wasm then
+      m.imports.zip importSigs |>.map fun (im, sig) => s!"{im.module}.{im.name}: {sig}"
+    else importSigs
   -- data segments (only referenced ones, to stay warning-free)
   let refs := m.funcs.flatMap (dataRefs ·.body)
   let dataLines := m.datas.zipIdx.flatMap fun (d, k) =>
@@ -747,11 +899,16 @@ def emitC (m : Flow.Module) : Except String String := do
   for f in m.funcs do
     let some (cname, _) := funcs.get? f.name | throw "C backend: internal error"
     bodies := bodies ++ (← emitFunc mc cname f)
-  let lines := abiComment exportSigs importSigs ++ runtimePrelude ++
+  let header := if wasm then wasm32AbiComment exportSigs importDoc ++ wasm32Prelude
+    else abiComment exportSigs importDoc ++ runtimePrelude
+  let lines := header ++
     (if structs.isEmpty then [] else structs ++ [""]) ++
-    (if importSigs.isEmpty then [] else importSigs.map (s!"extern " ++ · ++ ";") ++ [""]) ++
+    (if importDecls.isEmpty then [] else importDecls ++ [""]) ++
     (if protos.isEmpty then [] else protos ++ [""]) ++
     dataLines ++ bodies
   return "\n".intercalate lines
+
+/-- Print a module legalized for `Target.c` as hosted C11 (`emitCWith .native`). -/
+def emitC (m : Flow.Module) : Except String String := emitCWith .native m
 
 end Clever.Backend.C
