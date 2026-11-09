@@ -889,6 +889,24 @@ CASE["extern"] = [
 ]
 
 
+# ---- comments ----
+CASE["comments"] = [
+    ("between", lambda a, b: add(32, a, b), [[3, 4], [M32, 1]]),
+    ("tight", lambda a, b: mul(32, a, b), [[6, 7], [2**16, 2**16]]),
+    ("divide", lambda a, b: div(a, b), [[100, 7], [1, 0]]),
+    ("nested", lambda x: add(32, x, 1), [[41], [M32]]),
+    ("slashStar", lambda x: add(32, x, 1), [[9]]),
+    ("twoStatements", lambda: 12, [[]]),
+    ("counter", lambda x: mul(32, add(32, x, 1), 3), [[4], [M32 // 3]]),
+    ("continued", lambda a, b: mul(32, add(32, a, b), 2), [[5, 6], [2**31, 0]]),
+    ("sameLine", lambda a, b: mul(32, a, b), [[5, 6]]),
+    ("args", lambda a, b: add(32, add(32, mul(32, a, 100), mul(32, b, 10)), 7),
+     [[1, 2], [M32, 0]]),
+    ("lineHidesBlock", lambda x: mul(32, add(32, x, 2), 2), [[5], [M32 - 1]]),
+    ("branch", lambda x: 1 if x > 10 else 2, [[11], [10]]),
+    ("arms", lambda x: 100 if x == 0 else (200 if x < 10 else 300), [[0], [9], [10]]),
+]
+
 def expect_text(name):
     out = []
     for fn, f, arglists in CASE[name]:

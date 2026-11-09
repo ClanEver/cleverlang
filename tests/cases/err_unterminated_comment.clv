@@ -1,0 +1,5 @@
+// An unterminated block comment is a lexer error.
+
+export fun f(x: U32): U32 = x
+
+export fun g(): U32 = 1u32 /* outer /* inner */ never closed

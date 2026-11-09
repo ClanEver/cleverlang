@@ -1,0 +1,48 @@
+>>> between 3 4
+7
+>>> between 4294967295 1
+trap: overflow
+>>> tight 6 7
+42
+>>> tight 65536 65536
+trap: overflow
+>>> divide 100 7
+14
+>>> divide 1 0
+trap: division by zero
+>>> nested 41
+42
+>>> nested 4294967295
+trap: overflow
+>>> slashStar 9
+10
+>>> twoStatements
+12
+>>> counter 4
+15
+>>> counter 1431655765
+trap: overflow
+>>> continued 5 6
+22
+>>> continued 2147483648 0
+trap: overflow
+>>> sameLine 5 6
+30
+>>> args 1 2
+127
+>>> args 4294967295 0
+trap: overflow
+>>> lineHidesBlock 5
+14
+>>> lineHidesBlock 4294967294
+trap: overflow
+>>> branch 11
+1
+>>> branch 10
+2
+>>> arms 0
+100
+>>> arms 9
+200
+>>> arms 10
+300

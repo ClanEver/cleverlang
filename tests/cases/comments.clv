@@ -1,0 +1,112 @@
+// Comments: `//` line comments and `/* */` block comments. Block comments nest, and a block
+// comment that contains a newline counts as one newline, so it ends a statement wherever a
+// newline would (and is ignored wherever a newline would be: after a binary operator, inside
+// an argument list).
+
+/* A block comment before the first declaration. */
+/** Doc-style comment with extra stars, and a * b / c ** / inside. **/
+
+/* Disabled code at the top level, with a nested comment inside:
+export fun disabled(): U32 {
+  /* this inner comment does not close the outer one */
+  0u32
+}
+*/
+
+// Inline block comments between operands; empty and unspaced ones.
+export fun between(a: U32, b: U32): U32 {
+  a /* c */ + b
+}
+
+export fun tight(a: U32, b: U32): U32 {
+  a/**/*/*times*/b
+}
+
+// `/ /*` is a division then a comment; `//*` starts a line comment, not a block comment.
+export fun divide(a: U32, b: U32): U32 {
+  val q = a / /* divisor: */ b //* a line comment, not a block comment
+  q
+}
+
+// Nesting: an inner `*/` does not close the outer comment.
+export fun nested(x: U32): U32 {
+  /* outer /* inner */ still comment */
+  val y = x /* outer /* inner /* innermost */ */ still */ + 1
+  /* disabled code spanning lines:
+     val y = x * 1000
+     /* nested note
+        on two lines */
+     return y
+  */
+  y
+}
+
+// `/*/` opens a comment (the `/` after `/*` does not close it).
+export fun slashStar(x: U32): U32 {
+  val z = x /*/ still a comment */ + 1
+  z
+}
+
+// A block comment containing a newline ends the statement before it.
+export fun twoStatements(): U32 {
+  val x = 1u32 /* this comment
+  spans two lines */ val y = 2u32
+  x * 10 + y
+}
+
+export fun counter(x: U32): U32 {
+  var r = x /* first
+  */ r += 1 /* second
+  */ r *= 3
+  r
+}
+
+// ... but, like a newline, it does not end an expression after a binary operator.
+export fun continued(a: U32, b: U32): U32 {
+  val s = a + /* the newline in this comment
+  does not end the statement */ b
+  s * 2
+}
+
+// A single-line block comment does not end a statement.
+export fun sameLine(a: U32, b: U32): U32 {
+  val s = a /* not a newline */ * b
+  s
+}
+
+// Comments in parameter and argument lists.
+fun pick(first: U32 /* hundreds */, /* tens */ second: U32, third: U32 // ones
+): U32 {
+  first * 100 + second * 10 + third
+}
+
+export fun args(a: U32, b: U32): U32 {
+  pick(a /* first */, /* second */ b, /* a multi-line
+  comment inside the argument list */ 7 /* trailing */)
+}
+
+// Line comments hide `/*`; block comments hide `//`.
+export fun lineHidesBlock(x: U32): U32 {
+  // a `/*` inside a line comment opens nothing
+  val y = x + 2
+  y /* a `//` inside a block comment does not hide the rest: */ * 2
+}
+
+// Comments around `if` / `else` and `when` arms.
+export fun branch(x: U32): U32 {
+  if (x > 10) { /* big */
+    1u32
+  } /* still the same if */ else { // small
+    2u32
+  }
+}
+
+export fun arms(x: U32): U32 = when { /* subject-less */
+  x == 0 -> 100 // zero
+  /* a whole-line block comment between arms */
+  x < 10 /* small */ -> 200
+  else -> /* default */ 300
+}
+
+// The file ends in a line comment with no trailing newline.
+// end of file
