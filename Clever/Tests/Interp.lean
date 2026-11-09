@@ -1,4 +1,5 @@
 import Clever.Flow.Interp
+import Lean.Data.Json
 
 /-!
 # Tests for `Clever.Flow.Interp`
@@ -17,7 +18,11 @@ lake env lean Clever/Tests/Interp.lean
   alignment), calls with sret and multiple results, data segments (read-only), externs
   (default error and a host handler), fuel, relaxed (legalized) forms, static checks;
 * `runFunction` marshalling (scalars, `&`, `&mut` arrays, records, sret, Bool/U128 through
-  wasm-style legalized signatures).
+  wasm-style legalized signatures);
+* Poseidon2 (width 12, Goldilocks) written in Flow, bit-exact against
+  `ref/poseidon2_perm_vectors.txt` (`perm 1`, `perm 2`; `benchPoseidon` runs `perm 1000`
+  compiled: call it from an executable `main`; measured ~0.33 s for 1000 permutations, ~70M
+  Flow steps/s on an M-series Mac).
 -/
 
 namespace Clever.Tests.Interp
@@ -461,5 +466,225 @@ open Clever.Core in
     expectHas (t "run arity") (showRun m "addc" [u64 1]) "takes 2 arguments"
     expectHas (t "run unknown") (showRun m "zzz" []) "no function named"
   IO.println "runFunction: ok (interp and wasm-style signatures)"
+
+/-! ## Poseidon2 over Goldilocks, written in Flow
+
+Mirrors `/Users/betterclever/projects/quantus/poseidon2/gen.py` (qp-poseidon-core 3.1.0):
+`gl_add`/`gl_mul` are Flow functions (canonical inputs and outputs), `permute(s)` is
+straight-line code over a `&mut Array<U64, 12>`, `perms(s, n)` applies it `n` times. -/
+
+def P_GL : Nat := 2^64 - 2^32 + 1
+def EPS : Nat := 2^32 - 1
+
+/-- `gl_add(a, b)`: `a + b mod p` for canonical `a b`. -/
+def fGlAdd : Func :=
+  mkFn "gl_add" [0, 1] [.i64]
+    [lc 0 .i64, lc 1 .i64, lc 2 .i64, lc 3 .i1, lc 4 .i64, lc 5 .i64, lc 6 .i1, lc 7 .i64,
+     lc 8 .i64]
+    [.bin 2 .add .w64 (o 0) (o 1), .bin 3 .ult .w64 (o 2) (o 0),
+     .bin 4 .add .w64 (o 2) (k64 EPS), .select 5 .i64 (o 3) (o 4) (o 2),
+     .bin 6 .uge .w64 (o 5) (k64 P_GL), .bin 7 .sub .w64 (o 5) (k64 P_GL),
+     .select 8 .i64 (o 6) (o 7) (o 5), .ret [o 8]]
+
+/-- `gl_mul(a, b)`: `a · b mod p` (128-bit product via `mul`/`mulhiU`, then reduction). -/
+def fGlMul : Func :=
+  mkFn "gl_mul" [0, 1] [.i64]
+    ([lc 0 .i64, lc 1 .i64] ++ ((List.range 16).map fun i =>
+      lc (i + 2) (if i ∈ [5, 10, 13] then .i1 else .i64)))
+    [.bin 2 .mul .w64 (o 0) (o 1), .bin 3 .mulhiU .w64 (o 0) (o 1),
+     .bin 4 .lshr .w64 (o 3) (k64 32), .bin 5 .and .w64 (o 3) (k64 EPS),
+     .bin 6 .sub .w64 (o 2) (o 4), .bin 7 .ult .w64 (o 2) (o 4),
+     .bin 8 .sub .w64 (o 6) (k64 EPS), .select 9 .i64 (o 7) (o 8) (o 6),
+     .bin 10 .mul .w64 (o 5) (k64 EPS),
+     .bin 11 .add .w64 (o 9) (o 10), .bin 12 .ult .w64 (o 11) (o 9),
+     .bin 13 .add .w64 (o 11) (k64 EPS), .select 14 .i64 (o 12) (o 13) (o 11),
+     .bin 15 .uge .w64 (o 14) (k64 P_GL), .bin 16 .sub .w64 (o 14) (k64 P_GL),
+     .select 17 .i64 (o 15) (o 16) (o 14),
+     .ret [o 17]]
+
+structure PB where
+  locals : Array Local
+  insts  : Array Inst
+  n      : Nat
+
+abbrev PM := StateM PB
+
+def tmp : PM Nat :=
+  modifyGet fun s => (s.n, { s with n := s.n + 1, locals := s.locals.push (lc s.n .i64) })
+
+def emit (i : Inst) : PM Unit := modify fun s => { s with insts := s.insts.push i }
+
+def call1 (f : String) (args : List Operand) : PM Operand := do
+  let d ← tmp
+  emit (.call .direct [d] f args)
+  pure (o d)
+
+def gadd (x y : Operand) : PM Operand := call1 "gl_add" [x, y]
+def gmul (x y : Operand) : PM Operand := call1 "gl_mul" [x, y]
+
+def exp7 (x : Operand) : PM Operand := do
+  let x2 ← gmul x x
+  let x3 ← gmul x2 x
+  let x4 ← gmul x2 x2
+  gmul x3 x4
+
+def mat4 (x : Array Operand) : PM (Array Operand) := do
+  let t01 ← gadd x[0]! x[1]!
+  let t23 ← gadd x[2]! x[3]!
+  let t0123 ← gadd t01 t23
+  let t01123 ← gadd t0123 x[1]!
+  let t01233 ← gadd t0123 x[3]!
+  let y3 ← gadd t01233 (← gadd x[0]! x[0]!)
+  let y1 ← gadd t01123 (← gadd x[2]! x[2]!)
+  let y0 ← gadd t01123 t01
+  let y2 ← gadd t01233 t23
+  pure #[y0, y1, y2, y3]
+
+def extLinear (s : Array Operand) : PM (Array Operand) := do
+  let s := (← mat4 (s.extract 0 4)) ++ (← mat4 (s.extract 4 8)) ++ (← mat4 (s.extract 8 12))
+  let mut sums := #[]
+  for k in [0:4] do
+    sums := sums.push (← gadd (← gadd s[k]! s[k + 4]!) s[k + 8]!)
+  let mut out := #[]
+  for i in [0:12] do
+    out := out.push (← gadd s[i]! sums[i % 4]!)
+  pure out
+
+def intLinear (diag : Array Nat) (s : Array Operand) : PM (Array Operand) := do
+  let mut acc := s[0]!
+  for i in [1:12] do
+    acc ← gadd acc s[i]!
+  let mut out := #[]
+  for i in [0:12] do
+    out := out.push (← gadd (← gmul s[i]! (k64 diag[i]!)) acc)
+  pure out
+
+structure PConsts where
+  internal : Array Nat
+  diag     : Array Nat
+  initial  : Array (Array Nat)
+  terminal : Array (Array Nat)
+
+def extRound (rc : Array Nat) (s : Array Operand) : PM (Array Operand) := do
+  let mut t := #[]
+  for i in [0:12] do
+    t := t.push (← exp7 (← gadd s[i]! (k64 rc[i]!)))
+  extLinear t
+
+def intRound (diag : Array Nat) (rc : Nat) (s : Array Operand) : PM (Array Operand) := do
+  let s0 ← exp7 (← gadd s[0]! (k64 rc))
+  intLinear diag (s.set! 0 s0)
+
+def permuteBody (c : PConsts) : PM Unit := do
+  let mut s := #[]
+  for i in [0:12] do
+    let d ← tmp
+    emit (.load d .w64 (at_ 0 (8 * i)))
+    s := s.push (o d)
+  s ← extLinear s
+  for r in c.initial do s ← extRound r s
+  for r in c.internal do s ← intRound c.diag r s
+  for r in c.terminal do s ← extRound r s
+  for i in [0:12] do
+    emit (.store .w64 (at_ 0 (8 * i)) s[i]!)
+
+def fPermute (c : PConsts) : Func :=
+  let (_, b) := (permuteBody c).run { locals := #[lc 0 .ptr], insts := #[], n := 1 }
+  mkFn "permute" [0] [] b.locals.toList b.insts.toList
+
+def fPerms : Func :=
+  mkFn "perms" [0, 1] [] [lc 0 .ptr, lc 1 .i64, lc 2 .i64 true, lc 3 .i1, lc 4 .i64]
+    [.mov 2 (k64 0),
+     .block "x" [.loop "l" [
+       .bin 3 .uge .w64 (o 2) (o 1), .brIf (o 3) "x",
+       .call .direct [] "permute" [o 0],
+       .bin 4 .add .w64 (o 2) (k64 1), .mov 2 (o 4), .br "l"]]]
+
+def poseidonModule (c : PConsts) : Module :=
+  { funcs := [fGlAdd, fGlMul, fPermute c, fPerms] }
+
+open Clever.Core in
+def poseidonCore : Core.Program :=
+  { funcs := [coreFn "perms" [{ name := "s", ty := .array Ty.u64 12, mode := .refMut },
+                              { name := "n", ty := Ty.u64 }] .unit,
+              coreFn "gl_mul" [{ name := "a", ty := Ty.u64 }, { name := "b", ty := Ty.u64 }] Ty.u64,
+              coreFn "gl_add" [{ name := "a", ty := Ty.u64 }, { name := "b", ty := Ty.u64 }] Ty.u64] }
+
+def loadConsts (path : System.FilePath) : IO PConsts := do
+  let j ← IO.ofExcept (Lean.Json.parse (← IO.FS.readFile path))
+  let arr (k : String) : IO (Array Nat) := do
+    let a ← IO.ofExcept ((j.getObjValD k).getArr?)
+    a.mapM fun x => do pure ((← IO.ofExcept x.getNat?) % P_GL)
+  let rows (xs : Array Nat) : Array (Array Nat) :=
+    (Array.range (xs.size / 12)).map fun r => xs.extract (12 * r) (12 * r + 12)
+  pure { internal := ← arr "INTERNAL_CONSTANTS", diag := ← arr "MATRIX_DIAG"
+         initial := rows (← arr "INITIAL_EXTERNAL_CONSTANTS")
+         terminal := rows (← arr "TERMINAL_EXTERNAL_CONSTANTS") }
+
+/-- `perm N` lines of the reference vectors, as rendered `Array<U64, 12>` values. -/
+def loadVectors (path : System.FilePath) : IO (List (Nat × String)) := do
+  let lines := (← IO.FS.readFile path).splitOn "\n"
+  pure <| lines.filterMap fun l =>
+    match l.splitOn ":" with
+    | [h, rest] =>
+      let n := (h.drop 5).toString.toNat!
+      let ws := (rest.splitOn " ").filter (· != "")
+      some (n, "[" ++ ", ".intercalate ws ++ "]")
+    | _ => none
+
+open Clever.Core in
+def runPerms (m : Module) (n : Nat) (fuel := runFuel) : Except String RunResult :=
+  runFunctionWith { fuel } poseidonCore m "perms"
+    [.array Ty.u64 ((List.range 12).map (.uint .w64 ·)), .uint .w64 n]
+
+/-- Check `perm n` against the vectors; returns the step count. -/
+def checkPerm (m : Module) (vecs : List (Nat × String)) (n : Nat) : IO Unit := do
+  let some want := vecs.lookup n | throw (IO.userError s!"no vector perm {n}")
+  match runPerms m n with
+  | .ok r => expect s!"poseidon2 perm {n}" r.render s!"()\ns = {want}"
+  | .error e => throw (IO.userError e)
+
+open Clever.Core in
+#eval show IO Unit from do
+  let c ← loadConsts "ref/poseidon2_constants.json"
+  let m := poseidonModule c
+  -- Goldilocks primitives against Nat arithmetic
+  let xs := [0, 1, 2, EPS, 2^32, P_GL - 1, P_GL - 2, 2^63, 12345678901234567890 % P_GL,
+             0xFFFFFFFF00000000, 0x123456789ABCDEF % P_GL]
+  for a in xs do
+    for b in xs do
+      for (fn, want) in [("gl_mul", a * b % P_GL), ("gl_add", (a + b) % P_GL)] do
+        match runFunction poseidonCore m fn [.uint .w64 a, .uint .w64 b] with
+        | .ok r => expect s!"{fn} {a} {b}" r.render (toString want)
+        | .error e => throw (IO.userError e)
+  let vecs ← loadVectors "ref/poseidon2_perm_vectors.txt"
+  checkPerm m vecs 1
+  checkPerm m vecs 2
+  checkPerm m vecs 10
+  IO.println "poseidon2: gl_add/gl_mul and perm 1, 2, 10 bit-exact"
+
+/-- Compiled benchmark entry point (used from a scratch executable): `perm 1000`, with
+timing. Run with the repository root as the working directory. -/
+def benchPoseidon (n : Nat := 1000) : IO Unit := do
+  let c ← loadConsts "ref/poseidon2_constants.json"
+  let m := poseidonModule c
+  let vecs ← loadVectors "ref/poseidon2_perm_vectors.txt"
+  let t0 ← IO.monoMsNow
+  match runPerms m n with
+  | .ok r =>
+    let t1 ← IO.monoMsNow
+    IO.println s!"perms {n}: {t1 - t0} ms"
+    match vecs.lookup n with
+    | some want => expect s!"poseidon2 perm {n}" r.render s!"()\ns = {want}"; IO.println "match"
+    | none => IO.println r.render
+  | .error e => throw (IO.userError e)
+  -- steps per second, raw machine
+  let mem := ByteArray.mk (Array.replicate 96 0)
+  let t2 ← IO.monoMsNow
+  match callFuncWith { fuel := runFuel } m "perms" [.ptr 0, .bv .w64 n] mem with
+  | .ok r =>
+    let t3 ← IO.monoMsNow
+    IO.println s!"steps {r.steps} in {t3 - t2} ms ({r.steps * 1000 / max 1 (t3 - t2)} steps/s)"
+  | .error e => throw (IO.userError e)
 
 end Clever.Tests.Interp
