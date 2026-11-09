@@ -10,6 +10,42 @@ namespace Clever.Backend.Wasm
 
 open Clever.Flow
 
+/-! ## Options and layout -/
+
+structure Options where
+  /-- First address used for data segments (lower addresses are never used). -/
+  dataBase : Nat := 1024
+  /-- Bytes of shadow stack (rounded up to a multiple of 16). -/
+  stackSize : Nat := 65536
+  /-- Bytes above `__heap_base` that the initial memory must cover. -/
+  heapReserve : Nat := 65536
+  deriving Repr, Inhabited
+
+def pageSize : Nat := 65536
+
+/-- Round `n` up to a multiple of `a` (`a > 0`). -/
+def alignUp (n a : Nat) : Nat := if a == 0 then n else (n + a - 1) / a * a
+
+/-- Placement of data segments and the stack. -/
+structure Layout where
+  /-- `(segment name, address)`, in module order. -/
+  dataAddrs : List (String × Nat)
+  dataEnd   : Nat
+  stackTop  : Nat
+  heapBase  : Nat
+  /-- Initial memory size in 64 KiB pages. -/
+  pages     : Nat
+  deriving Repr, Inhabited
+
+def computeLayout (opts : Options) (datas : List DataSeg) : Layout :=
+  let (addrs, end_) := datas.foldl (fun (acc, cur) d =>
+    let a := alignUp cur (max d.align 1)
+    (acc ++ [(d.name, a)], a + d.bytes.size)) ([], alignUp opts.dataBase 16)
+  let dataEnd := alignUp end_ 16
+  let stackTop := dataEnd + alignUp opts.stackSize 16
+  let pages := max 1 ((stackTop + opts.heapReserve + pageSize - 1) / pageSize)
+  { dataAddrs := addrs, dataEnd, stackTop, heapBase := stackTop, pages }
+
 /-! ## Byte encoding -/
 
 /-- wasm value types used by the emitter. -/
@@ -96,5 +132,9 @@ Errors if the module was not legalized for `.wasm`. -/
 def emitWasm (m : Flow.Module) : Except String ByteArray :=
   if m.target != some .wasm then .error "Wasm backend: module not legalized for target wasm"
   else .error "Wasm backend: not implemented"
+
+/-- Memory layout `emitWasm` uses for `m` (for hosts and tests). -/
+def layoutOf (m : Flow.Module) (opts : Options := {}) : Layout :=
+  computeLayout opts m.datas
 
 end Clever.Backend.Wasm

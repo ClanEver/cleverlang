@@ -7,7 +7,7 @@ Not part of the main build. Run from the repository root:
 ```
 lake build && lake env lean Clever/Tests/Wasm.lean
 ```
-* `#guard`s check the LEB128 encoders.
+* `#guard`s check the LEB128 encoders and the layout.
 -/
 
 open Clever.Flow Clever.Backend.Wasm
@@ -33,5 +33,32 @@ namespace WasmTest
 #guard Enc.toSigned 32 0xFFFFFFFF == -1
 #guard Enc.toSigned 32 0x7FFFFFFF == 0x7FFFFFFF
 #guard Enc.toSigned 64 (2 ^ 63) == -(2 ^ 63)
+
+/-! ## Building Flow by hand -/
+
+def wasmMod (funcs : List Func) (imports : List Import := []) (datas : List DataSeg := []) :
+    Module :=
+  { funcs, imports, datas, target := some .wasm }
+
+def leBytes (width n : Nat) : List UInt8 :=
+  (List.range width).map fun k => (n / 256 ^ k % 256).toUInt8
+
+/-! ## Memory -/
+
+def tblVals : List Nat := [10, 20, 30, 2 ^ 64 - 1]
+
+def memDatas : List DataSeg :=
+  [{ name := "tbl", bytes := (tblVals.flatMap (leBytes 8)).toArray, align := 8 },
+   { name := "bytes", bytes := #[1, 2, 3], align := 1 },
+   { name := "tbl2", bytes := ([7, 0xFFFFFFFF].flatMap (leBytes 4)).toArray, align := 4 },
+   { name := "empty", bytes := #[], align := 16 }]
+
+def memModule : Module := wasmMod (datas := memDatas) []
+
+-- data-segment layout used above
+#guard (layoutOf memModule).dataAddrs ==
+  [("tbl", 1024), ("bytes", 1056), ("tbl2", 1060), ("empty", 1072)]
+#guard (layoutOf memModule).dataEnd == 1072
+#guard (layoutOf memModule).heapBase == 1072 + 65536
 
 end WasmTest
