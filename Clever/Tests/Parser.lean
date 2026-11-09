@@ -412,6 +412,10 @@ def firstDecl (src : String) : Option Decl :=
 #guard prog "fun f()\n{\n}" == "(fun f() {})"
 #guard prog "fun f(): U64 =\n  1" == "(fun f(): U64 = 1)"
 #guard prog "fun f(\n  a: U64,\n  b: U64,\n): U64 = a" == "(fun f(a: U64, b: U64): U64 = a)"
+#guard prog "export fun f(): Unit {}" == "(export fun f(): Unit {})"
+#guard prog "extern fun g(x: U32): U32\nfun h() = g(1u32)" ==
+  "(extern fun g(x: U32): U32)\n(fun h() = (call g 1:u32))"
+#guard prog "extern fun g()" == "(extern fun g())"
 #guard prog "const A: U8 = 1; const B: U8 = 2" == "(const A: U8 1)\n(const B: U8 2)"
 #guard prog "" == ""
 #guard prog "\n// only a comment\n" == ""
@@ -435,6 +439,7 @@ def funBodyStmts (src : String) : List Stmt :=
 #guard (match firstDecl "fun f() = -x.y" with
   | some (.func { body := .expr (.unary p _ (.field pf _ _)), .. }) => p == ⟨1, 11⟩ && pf == ⟨1, 12⟩
   | _ => false)
+#guard (firstDecl "export fun f() = 1").map Decl.pos == some ⟨1, 1⟩
 #guard (match firstDecl "fun f(a: U64,\n      b: &mut U8) = a" with
   | some (.func d) => d.params.map (fun p => (p.pos, p.ty.pos)) == [(⟨1, 7⟩, ⟨1, 10⟩), (⟨2, 7⟩, ⟨2, 15⟩)]
   | _ => false)
@@ -494,6 +499,9 @@ def funBodyStmts (src : String) : List Stmt :=
 #guard perr "fun f() = when {\n a -> 1" == "2:8: expected `}` to close the `when` opened at 1:16, got end of file"
 #guard perr "fun f(): U64" == "1:13: expected `=` or `{` to start the body of `f`, got end of file"
 #guard perr "fun f() = 1 2" == "1:13: expected a newline after the declaration, got integer `2`"
+#guard perr "extern fun g(): U64 { }" == "1:21: `extern fun g` cannot have a body"
+#guard perr "extern fun g() = 1" == "1:16: `extern fun g` cannot have a body"
+#guard perr "export extern fun g()" == "1:8: expected `fun` after `export`, got `extern`"
 #guard perr "val x = 1" == "1:1: top-level `val`/`var` is not supported; use `const NAME: T = value`"
 #guard perr "x = 1" == "1:1: expected a declaration (`const`, `data`, `fun`, `export fun`, `extern fun` or `law`), got identifier `x`"
 #guard perr "const N = 1" == "1:9: expected `:` and a type after `const N` (constants need a type), got `=`"

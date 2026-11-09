@@ -546,12 +546,17 @@ def parseData : P DataDecl := do
   return { pos := t.pos, name, fields }
 
 /-- `fun name(params)[: T] body` (`fun` not yet consumed; `start` = first keyword). -/
-def parseFun (start : Pos) : P FunDecl := do
-  expect_ (.kw .fun) "`fun`"
+def parseFun (start : Pos) (isExport isExtern : Bool) : P FunDecl := do
+  let after := if isExport then "after `export`" else if isExtern then "after `extern`" else ""
+  expect_ (.kw .fun) s!"`fun` {after}"
   let (_, name) ← expectIdent "a function name"
   let params ← parseParams
   let ret ← if (← peekTok) == .colon then bump_; some <$> parseType else pure none
   let (n, j) ← peekPastNl
+  if isExtern then
+    if n.tok == .lbrace || n.tok == .assign then
+      failAt n.pos s!"`extern fun {name}` cannot have a body"
+    return { pos := start, name, params, ret, body := .none, isExport, isExtern }
   let body ← match n.tok with
     | .assign =>
       jumpTo (j + 1)
@@ -564,14 +569,16 @@ def parseFun (start : Pos) : P FunDecl := do
       pure (FunBody.block p ss)
     | _ => failAt n.pos s!"expected `=` or `{"{"}` to start the body of `{name}`, got \
         {n.tok.describe}"
-  return { pos := start, name, params, ret, body }
+  return { pos := start, name, params, ret, body, isExport, isExtern }
 
 def parseDecl : P Decl := do
   let t ← peek
   match t.tok with
   | .kw .const => return .const (← parseConst)
   | .kw .data => return .data (← parseData)
-  | .kw .fun => return .func (← parseFun t.pos)
+  | .kw .fun => return .func (← parseFun t.pos false false)
+  | .kw .export => bump_; return .func (← parseFun t.pos true false)
+  | .kw .extern => bump_; return .func (← parseFun t.pos false true)
   | .kw .val | .kw .var =>
     failAt t.pos "top-level `val`/`var` is not supported; use `const NAME: T = value`"
   | _ => expected "a declaration (`const`, `data`, `fun`, `export fun`, `extern fun` or `law`)"
