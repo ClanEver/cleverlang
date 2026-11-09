@@ -210,7 +210,11 @@ def binExpr (fc : FCtx) (op : BinOp) (w : W) (a b : Operand) : M String := do
     let back := s!"((0u - {k}) & {bits - 1}u)"
     let (l, r) := if op == .rotl then ("<<", ">>") else (">>", "<<")
     return wrapTo w s!"({x} {l} {k}) | ({x} {r} {back})"
-  | _ => fail s!"C backend: function {fc.fname}: {op.mnemonic} is not supported yet"
+  | _ => fail "C backend: internal error (comparison in binExpr)"
+
+def cmpOp : BinOp → String
+  | .eq => "==" | .ne => "!=" | .ult => "<" | .ule => "<=" | .ugt => ">" | .uge => ">="
+  | _ => "?"
 
 /-- C return type for a result list. -/
 def retTyName (rs : List VTy) : String :=
@@ -229,9 +233,17 @@ partial def inst (mc : MCtx) (fc : FCtx) (ind : String) (encl : List String) : I
     unless op.validAt w do
       fail s!"C backend: function {fc.fname}: {op.mnemonic} is not valid at {w}"
     if op.isComparison then
-      fail s!"C backend: function {fc.fname}: {op.mnemonic}: comparisons are not supported yet"
-    let d ← expectDst fc dst (.bv w) op.mnemonic
-    emit s!"{ind}{d} = {← binExpr fc op w a b};"
+      let x ← opnd fc w a "left operand"
+      let y ← opnd fc w b "right operand"
+      let l ← localOf fc dst
+      match l.ty with
+      | .bv dw =>
+        let e := s!"{x} {cmpOp op} {y}"
+        emit s!"{ind}{lname l} = {if dw == .w1 then e else s!"({wTy dw})({e})"};"
+      | .ptr => fail s!"C backend: function {fc.fname}: comparison into a pointer"
+    else
+      let d ← expectDst fc dst (.bv w) op.mnemonic
+      emit s!"{ind}{d} = {← binExpr fc op w a b};"
   | .mov dst src => do
     let l ← localOf fc dst
     let t ← opndTy fc src
