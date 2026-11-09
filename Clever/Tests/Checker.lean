@@ -297,8 +297,28 @@ open Core in
     .expr {} (.call .unit {} "two" [.refMut (.var .u64 "v" .own), .ref (.var .u64 "p" .ref)])]
     (.unit .unit))) == "ok"
 
-/-! ## Duplicates -/
+/-! ## Named arguments to functions -/
 
+def namedFn : List SD := [
+  fnE "f" [own "a" tU64, own "b" tU64] (some tU64) (sub (v "a") (v "b")),
+  fnE "g" [] (some tU64) (callN "f" [("b", n 3), ("a", n 10)]),
+  -- source order: `b` (traps: overflow) before `a` (divByZero)
+  fnE "h" [own "z" tU64] (some tU64) (callN "f" [("b", sub (u64 0) (n 1)), ("a", dv (u64 1) (v "z"))]),
+  fnE "k" [] (some tU64) (.call p0 "f" [.mk p0 none (n 10), .mk p0 (some "b") (n 4)])
+]
+#guard run namedFn "g" [] == "7"
+#guard run namedFn "h" [U64 0] == "trap: overflow"
+#guard run namedFn "k" [] == "6"
+#guard hasErr (namedFn ++ [fnE "q" [] (some tU64) (call "f" [n 1])]) "missing argument(s) for `f`: `b`"
+#guard hasErr (namedFn ++ [fnE "q" [] (some tU64) (call "f" [n 1, n 2, n 3])]) "too many arguments"
+
+/-! ## Recursion, duplicates -/
+
+#guard hasErr [fnE "f" [own "x" tU64] (some tU64) (call "f" [v "x"])] "`f` calls itself"
+#guard hasErr [fnE "f" [own "x" tU64] (some tU64) (call "g" [v "x"]),
+               fnE "g" [own "x" tU64] (some tU64) (call "f" [v "x"])] "recursive cycle"
+#guard hasErr [fnE "f" [own "x" tU64] none (call "g" [v "x"]),
+               fnE "g" [own "x" tU64] none (call "f" [v "x"])] "cannot infer the return type"
 #guard hasErr [fnE "f" [] (some tU64) (u64 1), const_ "f" tU64 (n 1)] "duplicate declaration `f`"
 #guard hasErr [data_ "U64" [("x", tU8)]] "built-in type name"
 
@@ -306,6 +326,7 @@ open Core in
 
 #guard errOf [fn "f" [] none [.valDecl ⟨3, 5⟩ "x" none (.intLit ⟨3, 13⟩ 7 none)]] ==
   "3:13: cannot infer the type of integer literal `7`; add a suffix (e.g. `7u64`) or a type annotation"
+#guard (errOf [fn "f" [] none [.expr p0 (.call ⟨9, 4⟩ "nope" [])]]).startsWith "9:4: unknown function"
 
 #eval s!"checker tests done"
 

@@ -9,14 +9,17 @@ Owner: elaborator component. Establishes every invariant listed in `Clever/Core/
 
 ## Overview
 * `elabProgram` resolves declarations on demand (declarations may be used before they are
-  defined): records (`getData`) and functions (`elabFunc`).
+  defined): records (`getData`), function signatures (`getSig`; an expression-bodied
+  function without a return annotation is elaborated on demand to infer it) and functions
+  (`elabFunc`).
 * Expressions are elaborated against an optional expected type (`elabExpr e exp`). Unsuffixed
   integer literals take their type from the expected type, or from the other operand of a
   binary operator; otherwise they are an error ("cannot infer the type of integer literal").
 * An expected type of `Unit` means "value discarded" for blocks: they may end in an
   expression of any type (statement position).
 * Unique binder names: the first binder named `x` in a function keeps `x`; later ones become
-  `x'N`. (`'` cannot appear in surface identifiers.)
+  `x'N`. Elab temporaries are `tmp'N`. (`'` cannot appear in surface identifiers.)
+* Recursion (direct or mutual) is rejected: v0 functions are total.
 
 ## Constant evaluation
 `Eval` is a small big-step evaluator for Core (same semantics as the Flow interpreter, with
@@ -353,13 +356,22 @@ structure FState where
   scopes  : List (List (String × Local)) := [[]]
   used    : List String := []
   counter : Nat := 0
+  calls   : List (String × Pos) := []
+  deriving Inhabited
+
+structure FunSig where
+  params : List Param
+  ret    : Ty
   deriving Inhabited
 
 structure St where
   decls     : List Syntax.Decl
   datas     : List DataDef := []
   dataBusy  : List String := []
+  sigs      : List (String × FunSig) := []
   funcs     : List Func := []
+  funBusy   : List String := []
+  callGraph : List (String × List (String × Pos)) := []
   f         : FState := {}
   deriving Inhabited
 
@@ -394,6 +406,8 @@ def freshName (base : String) : ElabM String := do
   else
     modifyF fun f => { f with used := base :: f.used }
     pure base
+
+def freshTemp : ElabM String := freshFrom "tmp"
 
 def pushScope : ElabM Unit := modifyF fun f => { f with scopes := [] :: f.scopes }
 def popScope : ElabM Unit := modifyF fun f => { f with scopes := f.scopes.tail }
@@ -450,6 +464,33 @@ def arithOp : Syntax.BinOp → BinOp
   | .eq => .eq | .ne => .ne | .lt => .ult | .le => .ule | .gt => .ugt | .ge => .uge
   | .and => .and | .or => .or
 
+/-- Map call arguments (positional prefix, then named) to parameter indices, in source order. -/
+def matchArgs (p : Pos) (what : String) (names : List String) (args : List Syntax.Arg) :
+    ElabM (List Nat) := do
+  let mut out : List Nat := []
+  let mut seenNamed := false
+  let mut i := 0
+  for a in args do
+    match a.name with
+    | none =>
+      if seenNamed then throwAt a.pos "positional arguments must come before named arguments"
+      if i ≥ names.length then
+        throwAt a.pos s!"too many arguments for {what}: expected {names.length}"
+      out := out ++ [i]
+    | some n =>
+      seenNamed := true
+      match names.findIdx? (· == n) with
+      | some k =>
+        if out.contains k then throwAt a.pos s!"argument `{n}` of {what} is given twice"
+        out := out ++ [k]
+      | none => throwAt a.pos s!"{what} has no parameter or field named `{n}`"
+    i := i + 1
+  if out.length != names.length then
+    let missing := (List.range names.length).filter (fun k => !out.contains k)
+      |>.map (fun k => s!"`{names.getD k ""}`")
+    throwAt p s!"missing argument(s) for {what}: {", ".intercalate missing}"
+  pure out
+
 /-! ## Elaboration -/
 
 mutual
@@ -501,30 +542,57 @@ partial def resolveParams (ps : List Syntax.Param) : ElabM (List Param) := do
     out := out ++ [{ pos := q.pos, name := q.name, ty := t, mode }]
   pure out
 
+partial def getSig (p : Pos) (d : Syntax.FunDecl) : ElabM FunSig := do
+  if let some sg := (← get).sigs.lookup d.name then return sg
+  match d.ret, d.body with
+  | none, .expr _ =>
+    if (← get).funBusy.contains d.name then
+      throwAt p s!"cannot infer the return type of `{d.name}`: it is recursive (recursion is not supported in v0)"
+    elabFunc d
+    match (← get).sigs.lookup d.name with
+    | some sg => return sg
+    | none => throwAt p s!"internal error: no signature for `{d.name}`"
+  | _, _ =>
+    let params ← resolveParams d.params
+    let ret ← match d.ret with
+      | some t => resolveTy t
+      | none => pure .unit
+    let sg : FunSig := { params, ret }
+    modify fun s => { s with sigs := (d.name, sg) :: s.sigs }
+    return sg
+
 partial def elabFunc (d : Syntax.FunDecl) : ElabM Unit := do
   if (← get).funcs.any (·.name == d.name) then return
+  modify fun s => { s with funBusy := d.name :: s.funBusy }
   let params ← resolveParams d.params
   let retAnn ← match d.ret with
     | some t => some <$> resolveTy t
     | none => match d.body with
       | .expr _ => pure none
       | _ => pure (some .unit)
+  if let some r := retAnn then
+    if ((← get).sigs.lookup d.name).isNone then
+      modify fun s => { s with sigs := (d.name, { params, ret := r }) :: s.sigs }
   if d.isExtern || d.isExport then
     throwAt d.pos s!"function `{d.name}`: `extern`/`export` functions are not implemented yet"
-  let (body, ret) ← withFState {} do
+  let (body, ret, calls) ← withFState {} do
     for q in params do
       let _ ← bindLocal q.pos q.name q.ty (.param q.mode)
     match d.body with
     | .none => throwAt d.pos s!"function `{d.name}` needs a body"
     | .expr e =>
       let b ← elabExpr e retAnn
-      pure (some b, retAnn.getD b.ty)
+      pure (some b, retAnn.getD b.ty, (← get).f.calls)
     | .block p ss =>
       let r := retAnn.getD .unit
       let b ← elabBlock p ss (some r)
-      pure (some b, r)
+      pure (some b, r, (← get).f.calls)
   let fn : Func := { pos := d.pos, name := d.name, params, ret, body }
-  modify fun s => { s with funcs := s.funcs ++ [fn] }
+  modify fun s => { s with
+    sigs := (d.name, { params, ret }) :: s.sigs.filter (·.1 != d.name)
+    funcs := s.funcs ++ [fn]
+    callGraph := (d.name, calls.reverse) :: s.callGraph
+    funBusy := s.funBusy.erase d.name }
 
 -- ### Expressions
 
@@ -536,7 +604,7 @@ partial def elabExpr (e : Syntax.Expr) (exp : Option Ty) : ElabM Expr := do
   | .ident p n => elabIdent p n exp
   | .unary p op a => elabUnary p op a exp
   | .binary p op l r => elabBinary p op l r exp
-  | .call p f _ => throwAt p s!"call of `{f}`: calls are not implemented yet"
+  | .call p f args => elabCall p f args exp
   | .methodCall p _ m _ => throwAt p s!"method `{m}`: methods are not implemented yet"
   | .field p _ n => throwAt p s!"field `{n}`: record field access is not implemented yet"
   | .index p .. => throwAt p "array indexing is not implemented yet"
@@ -677,6 +745,49 @@ partial def elabBlock (p : Pos) (ss : List Syntax.Stmt) (exp : Option Ty) : Elab
   popScope
   pure r
 
+-- ### Calls
+
+partial def elabCall (p : Pos) (f : String) (args : List Syntax.Arg) (exp : Option Ty) :
+    ElabM Expr := do
+  if (← lookupLocal? f).isSome then throwAt p s!"`{f}` is a variable, not a function"
+  match ← findDecl? f with
+  | some (.func d) => elabFunCall p d args exp
+  | some (.data d) => throwAt p s!"record `{d.name}`: record construction is not implemented yet"
+  | some (.const _) => throwAt p s!"constant `{f}` is not a function"
+  | some (.law _) => throwAt p s!"law `{f}` cannot be called"
+  | none => throwAt p s!"unknown function `{f}`"
+
+partial def elabFunCall (p : Pos) (d : Syntax.FunDecl) (args : List Syntax.Arg)
+    (exp : Option Ty) : ElabM Expr := do
+  let sg ← getSig p d
+  modifyF fun f => { f with calls := (d.name, p) :: f.calls }
+  let names := sg.params.map (·.name)
+  let order ← matchArgs p s!"`{d.name}`" names args
+  let r ← if order == List.range order.length then
+      let cargs ← (sg.params.zip args).mapM fun (prm, a) => elabCallArg d.name prm a
+      pure (Expr.call sg.ret p d.name cargs)
+    else
+      if sg.params.any (·.mode != .own) then
+        throwAt p s!"named arguments of `{d.name}` must be given in parameter order because it has borrowed (`&`/`&mut`) parameters"
+      -- evaluate in source order into temporaries, then call in parameter order
+      let mut lets : List Stmt := []
+      let mut tmps : List (Nat × Expr) := []
+      for (k, a) in order.zip args do
+        let prm := sg.params.getD k default
+        let e ← elabExpr a.value (some prm.ty)
+        let n ← freshTemp
+        lets := lets ++ [.let a.pos n prm.ty false e]
+        tmps := tmps ++ [(k, .var prm.ty n .own)]
+      let cargs := (List.range names.length).map fun k => CallArg.val ((tmps.lookup k).getD default)
+      pure (Expr.block sg.ret lets (.call sg.ret p d.name cargs))
+  expectTy p exp sg.ret
+  pure r
+
+partial def elabCallArg (fname : String) (prm : Param) (a : Syntax.Arg) : ElabM CallArg := do
+  match prm.mode with
+  | .own => pure (.val (← elabExpr a.value (some prm.ty)))
+  | _ => throwAt a.pos s!"argument for borrowed parameter `{prm.name}` of `{fname}`: borrows are not implemented yet"
+
 -- ### Statements
 
 partial def elabStmtList (ss : List Syntax.Stmt) : ElabM (List Stmt) := do
@@ -723,6 +834,27 @@ partial def visitRecord (datas : List DataDef) (posOf : String → Pos) (path : 
 def checkRecordCycles (datas : List DataDef) (posOf : String → Pos) : ElabM Unit := do
   for d in datas do visitRecord datas posOf [] d.name
 
+partial def pruneGraph (g : List (String × List (String × Pos))) :
+    List (String × List (String × Pos)) :=
+  let names := g.map (·.1)
+  let g' := g.filter fun (_, calls) => calls.any (fun (c, _) => names.contains c)
+  if g'.length == g.length then g else pruneGraph g'
+
+/-- Reject (mutual) recursion: v0 functions are total. -/
+def checkRecursion (graph : List (String × List (String × Pos))) : ElabM Unit := do
+  let left := pruneGraph graph
+  match left with
+  | [] => pure ()
+  | (f, calls) :: _ =>
+    let names := left.map (·.1)
+    match calls.find? (fun (c, _) => names.contains c) with
+    | some (c, p) =>
+      if c == f then
+        throwAt p s!"`{f}` calls itself; recursion is not supported in v0 (functions must be total)"
+      else
+        throwAt p s!"call from `{f}` to `{c}` is part of a recursive cycle; recursion is not supported in v0 (functions must be total)"
+    | none => pure ()
+
 def reservedNames : List String := ["Bool", "U8", "U16", "U32", "U64", "U128", "Unit", "Array"]
 
 /-- Elaborate and type-check a parsed program.
@@ -759,6 +891,7 @@ def elabProgram (prog : Syntax.Program) : Except String Program := do
       if let .func f := d then elabFunc f
     for d in prog.decls do
       if let .law l := d then throwAt l.pos s!"law `{l.name}`: laws are not implemented yet"
+    checkRecursion (← get).callGraph
     let s ← get
     pure {
       datas := prog.decls.flatMap fun d => match d with
