@@ -1,0 +1,1324 @@
+# Clever v1: specification
+
+Status: **contract for implementers.** Nothing in this file is implemented yet unless §1 says
+so. It extends the v0 language in [`../BRIEF.md`](../BRIEF.md); where the two disagree about a
+v1 feature, this file wins. The reason for every choice is in [`THESIS.md`](THESIS.md).
+
+The goal of v1 is the smallest language that makes real cryptography fast and checkable:
+hashes over byte buffers, 255/256/381-bit field arithmetic, lattice NTTs and AEADs, measured
+against the best Rust.
+
+Contents: [1 Ground rules](#1-ground-rules) · [2 Foundation](#2-foundation-lands-first) ·
+[3 Slices](#3-slices) · [4 Tuples](#4-tuples-and-multiple-results) ·
+[5 Carries and scalar builtins](#5-carry-arithmetic-and-scalar-builtins) ·
+[6 Contracts](#6-contracts) · [7 Vectors](#7-vectors) ·
+[8 Hardware intrinsics](#8-hardware-intrinsics) · [9 Secret data](#9-secret-data) ·
+[10 Parallelism](#10-parallelism) · [11 Tooling](#11-tooling) ·
+[12 Trust report](#12-trust-report) · [13 File ownership](#13-file-ownership) ·
+[14 Benchmarks and acceptance](#14-benchmarks-and-acceptance) ·
+[15 Order of work](#15-order-of-work) · [16 Not in v1](#16-not-in-v1) ·
+[17 Amendments](#17-amendments)
+
+---
+
+## 1. Ground rules
+
+### 1.1 What exists today (v0, on `main`)
+
+Scalars `Bool`, `U8`..`U128`, `Unit`; `Array<T, N>`; records; total non-recursive functions;
+`&T` / `&mut T` parameters; `for (i in a until b)`; checked `+ - *`, wrapping `+% -% *%`,
+`/ %`, bitwise, shifts; `mulHi`, `mulWide`, `rotl`, `rotr`; `law ... proof by`. Pipeline:
+`Syntax → Core (Elab, Ownership) → Flow (Lower, Optimize, Legalize) → C | wasm | Lean model`,
+with `Clever/Flow/Interp.lean` as the reference semantics. `clever wasm` goes through C and
+clang; `clever wasm --direct` is the reference emitter.
+
+### 1.2 Rules that bind every feature
+
+1. **The interpreter is the semantics.** Every construct below is defined by what
+   `Flow/Interp.lean` does on the Flow that `Lower` produces *without* optimization and
+   without proofs. Every backend agrees with it bit for bit, traps included
+   (`tests/run.sh`). On C and wasm a trap is only observable as "trapped".
+2. **Checks leave only by proof.** A trap check is removed only when (a) the compiler's
+   analysis proves it cannot fire, or (b) a proven law or a `requires` discharges it. Each
+   removal is recorded (§12). No flag disables checks; generated code is never patched.
+3. **Direct wasm stays correct, not fast.** It must compile a feature exactly or reject it
+   with the error text given here. No tuning.
+4. **Vocabulary.** These four words have one meaning each in code comments, docs and reports:
+   - **proven**: a theorem checked by Lean's kernel about the emitted Lean model, with its
+     axioms listed.
+   - **checked**: enforced at run time by a trap in the generated code.
+   - **tested**: established only by tests. This includes every compiler analysis and pass
+     (none is proven) and every law that passes `clever test` without a proof.
+   - **assumed**: nothing checks it.
+
+   **Trusted base** (printed once per report, never per function): Lean's kernel; the Lean
+   compiler where a proof uses `bv_decide`'s native path; *the Lean model means the same as
+   the interpreter* (tested); every compiler pass and printer (tested); clang/LLVM and the
+   linker; the C runtime (§10); the CPU.
+5. **Expected values come from somewhere else.** A `.expect` file is produced by an
+   independent Python model or by published test vectors (cite them), never by running
+   `clever run` and pasting the output.
+6. **Reserved names.** Every builtin function named below is reserved the way `mulHi` is: a
+   user declaration with that name is a compile error. `requires`, `ensures`, `result`,
+   `old`, `par` and `chunks` are contextual keywords and stay usable as identifiers
+   elsewhere, so no v0 program changes meaning.
+7. **Unchanged output for v0 programs.** A program that uses no v1 feature must compile to
+   the same C and wasm as before the feature landed (compare `out/difftest` before and
+   after; state it in the commit).
+
+### 1.3 Backend names used below
+
+| Name | Command | Notes |
+|---|---|---|
+| **C** | `clever c` + clang `-O3` | native fast path |
+| **wasm-c** | `clever wasm` | wasm32 C dialect + clang, the fast wasm path |
+| **wasm-direct** | `clever wasm --direct` | reference emitter |
+| **interp** | `clever run` | reference semantics |
+| **lean** | `clever lean` | model for proofs; must `#eval` to the interpreter's output |
+
+---
+
+## 2. Foundation (lands first)
+
+Three implementers work in parallel (§13). They can only do that if the shared types exist
+first. The **Core implementer lands the foundation before anything else** and announces the
+commit; Vector and Safety/Parallel start in their own new files (§13.3) until it is in.
+
+The foundation contains *declarations and generic plumbing only*. Every construct it
+introduces compiles to the error `not implemented yet: <construct>` until its owner fills it
+in. Each bullet is one commit.
+
+**F1. Grammar (whole v1 surface).** Additions to the v0 grammar:
+
+```
+type      ::= Name
+            | Name '<' typeArg (',' typeArg)* '>'      // Array, Slice, Vec, Secret
+            | '(' type (',' type)+ ')'                 // tuple (result types only)
+typeArg   ::= type | INT | ConstName
+fun       ::= ['export' | 'extern'] 'fun' name '(' params ')' [':' type] contract* body
+contract  ::= 'requires' expr
+            | 'ensures' expr ['proof' 'by' leanText]   // leanText lexed as for `law`
+stmt      ::= ...
+            | 'val' '(' pat (',' pat)+ ')' '=' expr
+            | 'par' 'for' '(' name ',' name 'in' expr '.' 'chunks' '(' expr ')' ')' block
+pat       ::= name | '_'
+primary   ::= ...
+            | '(' expr (',' expr)+ ')'                 // tuple
+            | 'Vec' '<' type ',' INT '>' '(' args ')'  // vector from lanes
+            | 'Vec' '<' type ',' INT '>' '.' name '(' args ')'   // splat, load, from, ...
+            | expr '.' INT                             // only `result.0` inside `ensures`
+```
+
+`Vec` followed by `<` in expression position always starts a vector constructor (`Vec` is a
+reserved type name, so this is not a comparison). `Bytes` is a built-in alias for
+`Slice<U8>`. Contract clauses sit between the signature and the body, one per line; the
+lexer's `proof by` capture, today enabled only inside a `law`, is also enabled after
+`ensures`.
+
+**F2. Types.** `Core.Ty` gains `vec (lane : Width) (n : Nat)`, `slice (elem : Ty)` and
+`tuple (elems : List Ty)`. Secrecy is *not* part of `Core.Ty` (§9.5): `Secret<T>` resolves to
+`T`, and the declared type with its labels is kept in a side field on parameters, results,
+record fields and annotated bindings.
+
+**F3. Primitive registry.** A new module `Clever/Prim.lean` defines
+
+```lean
+inductive Prim | scalar (p : ScalarPrim) | vec (p : VecPrim) | ct (p : CtPrim)
+inductive PVal | bv (w : Flow.W) (n : Nat) | vec (lane : Flow.W) (lanes : Array Nat)
+```
+
+with one file per family, each owned by one implementer: `Clever/Prim/Scalar.lean` (Core),
+`Clever/Prim/Vec.lean` (Vector), `Clever/Prim/Ct.lean` (Safety). A *primitive* is a pure,
+total operation that never traps and touches no memory. Each family file provides, for its
+own constructors:
+
+| Function | Used by |
+|---|---|
+| surface name, form (`f(..)`, `x.f(..)` or `Vec<T,N>.f(..)`), which arguments must be compile-time constants | Elab |
+| `typeOf`: argument types (and constant values) → result type or an error message | Elab |
+| `flowSig`: Flow argument and result types | Lower, interpreter's checker |
+| `eval : List PVal → List PVal`, **the reference semantics** | interp, Elab's constant folder |
+| `emitC`: C expression or statements, per dialect (native, wasm32) | C printer |
+| `emitLean`: model term | Lean model |
+| `expand?`: optional rewrite into plain scalar Flow | Legalize for wasm-direct |
+
+Core gets `Expr.prim ty p args`; Flow gets `Inst.prim (dsts) (p : Prim) (args)`. Elab, Lower,
+Interp, Optimize (pure, results unconstrained unless `eval` folds constants), the C printer,
+the Lean model and Legalize each handle `prim` once, generically, by calling the table. After
+the foundation, **adding a primitive touches only its family file**. The v0 intrinsics
+(`mulHi`, `mulWide`, `rotl`, `rotr`) stay where they are.
+
+**F4. Flow additions** (`Clever/Flow/IR.lean`); the semantics column is what `Interp` does.
+
+| Addition | Interpreter semantics |
+|---|---|
+| `VTy.vec (lane : W) (n : Nat)` | A local holding `n` lanes, each `< 2^lane.bits`. Not allowed for `Target.wasm` or `Target.wgsl` |
+| `Inst.prim dsts p args` | `dsts := p.eval args`. Never traps |
+| `Inst.vload dst lane n addr` | Lane `i` := the little-endian `lane.bytes`-byte value at `addr + i * lane.bytes` |
+| `Inst.vstore lane n addr v` | The inverse of `vload` |
+| `Inst.assume cond origin` | If `cond ≠ 0`, nothing. If `cond = 0`, an interpreter **error** `assume violated: <origin>` (a compiler or proof bug, never a trap). Never emitted on the reference path (§6.4) |
+| `Inst.par callee ctx count` | `for i in 0 until count: callee(ctx, i)`, in order (§10) |
+| `TrapReason.contract` | Renders as `precondition failed` |
+| `Func.hw : Option String` | Marks a hardware-intrinsic reference function (§8). Ignored by the interpreter |
+
+**Alignment.** From v1 on, `load`, `store`, `vload` and `vstore` have **no alignment
+requirement**: the interpreter's alignment check is removed, the C printer already goes
+through `__builtin_memcpy`, and the direct wasm emitter writes alignment hint 0. Reason:
+byte buffers hold words at arbitrary offsets, and one unaligned load is the fast lowering.
+
+**F5. Extension points in shared files.** `Main.lean` falls through to
+`Clever.Cli.Vector.dispatch` and `Clever.Cli.Safety.dispatch` (each returns
+`Option (IO UInt32)`), so new commands do not edit `Main.lean`. `Clever.lean` imports every
+module named in §13 as a stub. `Driver.frontend` runs, in order: parse (with the prelude of
+§8 when needed), Elab, `Secrecy.check` (§9), `ParOutline.run` (§10), Ownership.
+`tools/gen_case_expects.py` loads models from `tools/expects/{core,vector,safety}.py`.
+
+**F6. Harness.** `tools/c_harness.py`, `tools/wasm_run.mjs` and `tools/clvsig.py` learn
+arrays, slices and tuple results on exports (§3.5, §4.4), so calls with buffers run on C and
+both wasm routes, not only in the interpreter and the model. `tests/run.sh` reports a target
+as `skip` (not fail) when the compiler exits 1 with a message containing
+`not supported by the reference wasm emitter`, and prints the number of skips.
+
+---
+
+## 3. Slices
+
+Owner: Core.
+
+### 3.1 Surface
+
+```kotlin
+fun sum(xs: &Slice<U32>): U64 {
+  var t = 0u64
+  for (i in 0u64 until xs.len) { t = t + xs[i].toU64() }
+  t
+}
+
+export fun sha256(out: &mut Array<U8, 32>, msg: &Bytes) {
+  var st = IV
+  for (k in 0u64 until msg.len / 64) {
+    compress(st, msg.sub(k * 64, 64))        // callee takes &Array<U8, 64>: one check per block
+  }
+  ...
+}
+
+fun xorInto(dst: &mut Bytes, src: &Bytes) {
+  for (i in 0u64 until dst.len) { dst[i] = dst[i] ^ src[i] }
+}
+```
+
+| Form | Meaning |
+|---|---|
+| `&Slice<T>`, `&mut Slice<T>` | Parameter types only. `T` is `U8`, `U16`, `U32` or `U64` (optionally `Secret<..>`). `Bytes` = `Slice<U8>` |
+| `s.len` | `U64`, the element count. Also on `Array<T, N>`, where it is the constant `N` |
+| `s[i]`, `s[i] = e` | Element read; write needs `&mut`. `i` is `U8`..`U64` |
+| `X.sub(off, n)` | Sub-borrow of `n` elements starting at `off` (both `U64`) |
+| `b.loadLe16(off)`, `loadLe32`, `loadLe64`, `loadBe16`, `loadBe32`, `loadBe64` | Read an integer from a byte place at byte offset `off: U64` |
+| `b.storeLe32(off, v)` etc. (same six) | Write an integer to a `&mut` byte place |
+| `dst.copyFrom(src)` | Copy all elements; lengths must match |
+| `dst.fill(v)` | Set every element to `v` |
+
+A **slice place** is one of: a slice parameter; an array place (`var` array, array
+parameter, array `const` for read-only use, or an index/field path to an array) viewed as a
+slice of its elements; or `X.sub(off, n)` of a slice place. A **byte place** is a slice
+place with element type `U8`.
+
+### 3.2 Typing and ownership
+
+- Slices are second-class, like every borrow: `Slice<T>` may not be the type of a `val`,
+  `var`, record field, array element, tuple component or result. Error:
+  `slices are borrows: pass it to a function instead of storing it`.
+- A slice place may appear only (a) as the argument for a `&Slice<T>` / `&mut Slice<T>`
+  parameter, (b) as the receiver of the methods in §3.1, (c) as the source of `par for`
+  (§10), or (d), when it has the form `X.sub(off, N)` with `N` a literal or integer `const`,
+  as the argument for a `&Array<T, N>` / `&mut Array<T, N>` parameter. Form (d) is the main
+  way to get check-free inner loops: the callee indexes a fixed-size array.
+- `&mut` needs a writable root: a `var` array or a `&mut` parameter (the v0 rule).
+- Aliasing is the v0 rule, by root variable: in one call, the root of a `&mut` argument may
+  not be the root of any other argument, even for disjoint `.sub` ranges. `copyFrom`
+  requires different roots. This is conservative on purpose (no range reasoning in the
+  checker); the way to work on two halves of one buffer is `par for` or index arithmetic in
+  one function.
+- Slices may appear in `export` and `extern` signatures (§3.5).
+
+### 3.3 Semantics and traps
+
+A slice value is a pair `(ptr, len)` with `len : U64` counting elements. Evaluation is left
+to right; a check happens after its operands are evaluated and before the access.
+
+| Operation | Traps `index out of bounds` iff | Result |
+|---|---|---|
+| `s[i]` (read or write) | `i >= s.len` | element at `ptr + i * size` |
+| `X.sub(off, n)` | `off > X.len \|\| n > X.len - off` | `(X.ptr + off * size, n)` |
+| `b.loadLeW(off)` | `off > b.len \|\| W/8 > b.len - off` | `Σ b[off + j] << 8j` |
+| `b.loadBeW(off)` | same | `byteSwap` of the little-endian load |
+| `b.storeLeW(off, v)` / `storeBeW` | same; operands are evaluated `off`, then `v`, then the check | bytes written |
+| `dst.copyFrom(src)` | `dst.len != src.len` | elementwise copy |
+| `dst.fill(v)` | never | |
+
+Both comparison forms are written so that no intermediate overflows. Array-to-slice
+conversion never traps.
+
+### 3.4 Lowering
+
+| Backend | Lowering |
+|---|---|
+| Core | Slice parameters have `Ty.slice e`. `Place` gains `sub` (base, off, n, checked) and array-as-slice / slice-as-array views. Load/store helpers are Core nodes with a `checked` flag, like `index` |
+| Flow | A slice is two values: `ptr` and `len : bv 64`. No new instruction. Checks are the usual `ult`/`ugt` + `trap outOfBounds`. `loadLe64` is one `load w64` at `base + off` (scale 1); big-endian adds `byteSwap` (§5). `copyFrom` and `fill` are loops |
+| C | Two parameters, `uint8_t *` and `uint64_t`. Nothing else is new. Optional later: `restrict` on `&mut` pointers of non-exported functions, justified by the ownership check and listed in the trust report |
+| wasm-c | Same, `(i32, i64)` |
+| wasm-direct | Same, `(i32, i64)`; the index is truncated to `i32` after its bounds check |
+| lean | `&Slice<T>` is a Lean `Array`; `&mut Slice<T>` is state passing (the function returns the array). `X.sub` for `&` is `extract` after the check; for `&mut` it is extract, call, splice back. `sub` as an array borrow converts to `Vector` |
+| interp host (`clever run`) | A slice argument is written `[1,2,3]`; a `&mut` slice prints after the call as `name = [...]` |
+
+### 3.5 Export ABI and host obligations
+
+An exported slice parameter is `(ptr, len)` in that order, `len` in elements, 64 bits wide
+on every target. The host must pass `ptr` valid for `len * size` bytes, and memory behind a
+`&mut` parameter must not overlap any other argument. These are **assumed** and listed in
+the trust report for every export that takes a borrow. No alignment is required.
+
+### 3.6 Removing slice checks
+
+Clever removes a slice check in exactly two ways, both in `Flow/Optimize` and both logged
+(§12):
+
+1. interval analysis, as in v0;
+2. the **fact set** (new, §6.5): comparisons known true on the current path, from enclosing
+   branch and loop conditions, earlier guards, and `assume`. A guard whose condition is in
+   the set, or follows by one step of `<` / `<=` transitivity, folds.
+
+So `for (i in 0u64 until s.len) { s[i] }` has no check (loop condition `i < s.len`), and
+after `requires n <= s.len`, `for (i in 0u64 until n) { s[i] }` has none either. Anything
+subtler stays a branch for LLVM to remove or keep; `clever trust` counts what remains.
+
+### 3.7 Proven, tested, trusted
+
+| Claim | Status |
+|---|---|
+| Out-of-range access traps | checked (every access, unless removed per §3.6) |
+| No `&mut` aliasing inside Clever code | tested (ownership checker is not proven) |
+| Host passes valid, non-overlapping buffers | assumed |
+| All backends agree | tested (`tests/run.sh`) |
+
+### 3.8 Required tests
+
+`tests/cases/sl_*.clv` with Python models: index and `sub` at 0, `len-1`, `len`, `len+1`,
+`2^64-1`; empty slices; nested `sub`; `sub` passed as `&Array<U8, 64>`; all twelve load/store
+helpers at every offset 0..8 of a 16-byte buffer and at the last valid offset; `copyFrom`
+with equal and unequal lengths; `fill`; `&mut` results visible to the caller; an array
+`const` as `&Slice`. `err_sl_*.clv`: slice in `val`, in a record, as a result; `&mut` slice
+of a `val`; same root passed twice; `Slice<U128>`; store through `&`. A wasm test that calls
+an export with a buffer placed above `__heap_base`. One Flow-optimizer test that counts trap
+sites for the two loops of §3.6 (expected: zero).
+
+---
+
+## 4. Tuples and multiple results
+
+Owner: Core.
+
+### 4.1 Surface
+
+```kotlin
+fun divMod(a: U64, b: U64): (U64, U64) = (a / b, a % b)
+
+fun use(x: U64): U64 {
+  val (q, r) = divMod(x, 10)
+  val (lo, _) = split(x)
+  q + r + lo
+}
+```
+
+### 4.2 Typing
+
+- `(T1, ..., Tn)`, `2 <= n <= 8`. Components are scalars (`Bool`, `U8`..`U128`, optionally
+  `Secret<..>`) or `Vec<..>`. No nesting, no aggregates.
+- A tuple type appears only as the **result type** of a function (including `extern` and
+  `export`) or of a builtin.
+- A tuple-typed expression is a tuple literal, a call, or an `if` / `when` / block whose
+  result expressions are tuple-typed. It may be used only as (a) the initializer of
+  `val (..) = e`, (b) the operand of `return`, or (c) the tail expression of a function
+  body. There are no tuple variables, no `.0` projections (except `result.k` in `ensures`,
+  §6), no tuples in arrays, records or parameters.
+- Patterns bind immutable names; `_` discards. The number of patterns must equal `n`.
+
+### 4.3 Semantics
+
+Components are evaluated left to right. `val (a, b) = e` evaluates `e` once and binds each
+component. No tuple operation traps by itself.
+
+### 4.4 Lowering
+
+| Backend | Lowering |
+|---|---|
+| Core | `Expr.tuple`, `Stmt.letTuple` |
+| Flow | A tuple result is a multi-result function (`Func.results`, which already exists). Tuple-typed `if` arms assign one slot per component |
+| C | Result `struct clv_ret_...` by value (already printed for multi-result functions). An exported tuple function returns that struct; the harness declares the same struct |
+| wasm-c, wasm-direct | wasm multi-value results in component order; a `U128` component is its `(lo, hi)` pair in place |
+| lean | Lean product. A trapping function returns `Except Trap (A × B)`; with `&mut` parameters, `((a, b), m1, ...)` |
+| interp host | Renders `(1, true)` |
+
+### 4.5 Status and tests
+
+Everything is tested. `tests/cases/tup_*.clv`: two to eight components of mixed widths
+including `Bool` and `U128`; tuple through `if`, `when`, early `return`; evaluation order
+with a trapping second component; tuple-returning `export` on every target; `_` patterns.
+`err_tup_*.clv`: tuple parameter, tuple `var`, arity mismatch, nested tuple, tuple in array.
+
+---
+
+## 5. Carry arithmetic and scalar builtins
+
+Owner: Core. All of these are primitives (§2 F3): pure, total, never trap.
+
+### 5.1 Surface and semantics
+
+| Builtin | Type (`W` is `U32` or `U64` unless noted) | Result |
+|---|---|---|
+| `addCarry(a, b, c)` | `(W, W, Bool) → (W, Bool)` | `t = a + b + c` over the naturals; `(t mod 2^w, t >= 2^w)` |
+| `subBorrow(a, b, c)` | `(W, W, Bool) → (W, Bool)` | `(a - b - c) mod 2^w`, and the borrow `a < b + c` over the naturals |
+| `select(c, x, y)` | `(Bool, T, T) → T`, `T` scalar or `Vec` | `x` if `c` else `y`. **Both** `x` and `y` are evaluated, in order, before the choice |
+| `byteSwap(x)` | `U16`, `U32`, `U64` | Bytes reversed |
+| `mulWide(a, b)`, `mulHi(a, b)` | exist in v0 | unchanged |
+
+```kotlin
+// r = a + b over four 64-bit limbs; returns the carry out.
+fun add4(r: &mut Array<U64, 4>, a: &Array<U64, 4>, b: &Array<U64, 4>): Bool {
+  val (s0, c0) = addCarry(a[0], b[0], false)
+  val (s1, c1) = addCarry(a[1], b[1], c0)
+  val (s2, c2) = addCarry(a[2], b[2], c1)
+  val (s3, c3) = addCarry(a[3], b[3], c2)
+  r[0] = s0; r[1] = s1; r[2] = s2; r[3] = s3
+  c3
+}
+```
+
+The multiply-accumulate step of schoolbook and Montgomery multiplication is written with
+what exists: `val t = mulWide(a, b) +% c.toU128() +% d.toU128()` cannot wrap
+(`(2^64-1)^2 + 2(2^64-1) = 2^128 - 1`), and its halves are `t.truncU64()` and
+`(t >> 64).truncU64()`. No new builtin is added for it; if the measured code is not
+`mul`/`umulh`/`adds`/`adcs`, that is a compiler gap to report, not a reason to add surface.
+
+### 5.2 Lowering
+
+| Backend | `addCarry` / `subBorrow` | `select` | `byteSwap` |
+|---|---|---|---|
+| Flow | `prim` with two results | existing `Inst.select` | `prim` |
+| C | `__builtin_addcll` / `__builtin_subcll` (`__builtin_addc` / `__builtin_subc` at 32 bits) | ternary | `__builtin_bswap16/32/64` |
+| wasm-c | the same builtins (clang lowers them without a runtime call) | ternary | builtin |
+| wasm-direct | `expand?`: `t = a + b; c1 = t < a; s = t + c; c2 = s < t; (s, c1 \| c2)`, and the mirror image for borrow | `select` | shifts and masks |
+| lean | `UInt64 × Bool` defined with `BitVec` operations so `bv_decide` applies | `if` | shifts and masks |
+| interp | `Prim.eval` over naturals | existing | `Prim.eval` |
+
+### 5.3 Status and tests
+
+Tested; the lowering to add-with-carry instructions is a performance expectation, not a
+semantic one. Tests: `tests/cases/carry_*.clv` with Python models over the edge grid
+`{0, 1, 2^w-2, 2^w-1, 2^(w-1)} × same × {false, true}` plus 200 fixed random triples, both
+widths; a 4-limb and a 6-limb add, sub and Montgomery multiply against Python big integers
+(`examples/fe25519.clv`, `examples/mont.clv`); `select` evaluating a trapping unselected
+operand (must trap); `byteSwap` at each width. `tools/check_asm.py` (new): compile `add4`
+with clang `-O3` for arm64 and fail unless the function body is one `adds` and three `adcs`
+with no `cset` between them; the same for `sub4` with `subs` / `sbcs`.
+
+---
+
+## 6. Contracts
+
+Owner: Core.
+
+### 6.1 Surface
+
+```kotlin
+const P: U64 = 0xFFFF_FFFF_0000_0001
+
+fun add(a: U64, b: U64): U64
+  requires a < P
+  requires b < P
+  ensures result < P
+    proof by
+      intro a b r h
+      ...
+{
+  val s = a +% b
+  if (s < a || s >= P) { s -% P } else { s }
+}
+
+fun bump(x: &mut U64, d: U64)
+  requires d < 16
+  ensures x == old(x) +% d
+{ x = x +% d }
+```
+
+- A clause is a `Bool` expression over the parameters and top-level constants. It may call
+  functions. It may not assign, and may not mention `Secret` values in `requires` (§9).
+- A top-level `&&` in a clause is the same as two clauses, in order.
+- In `ensures`: `result` is the returned value (`result.0`, `result.1`, ... for a tuple);
+  `old(p)` is the value a `&mut` parameter had at entry; a bare `&mut` parameter name is its
+  value at exit.
+- `ensures` on an `extern fun` is a compile error in v1 (nothing could justify it).
+  `requires` on an `extern fun` is allowed and checked like any other.
+
+### 6.2 Semantics
+
+**`requires`.** A call evaluates its arguments, then the callee's `requires` clauses in
+source order with the parameters bound. If a clause evaluates to `false`, the call traps
+`precondition failed`. If evaluating a clause traps, that trap is the result. Then the body
+runs. This holds for every call, including calls from the host to an `export`.
+
+**`ensures`.** No run-time effect, ever. Each clause is a *law about the function*:
+
+> for all arguments, if the call returns (does not trap), the clause is true of the
+> arguments, the result and the final values of the `&mut` parameters.
+
+The law is named `f.ensures.k` (`k` from 0), carries the clause's `proof by` text if there
+is one, and is treated exactly like a `law` by `clever test`, `clever prove`, `clever
+spec-mutate` and `clever trust`. If evaluating the clause traps on a returned call, the law
+is false.
+
+### 6.3 Lowering on the reference path
+
+Lower turns a function `f` with `requires` into two Flow functions: `f`, which evaluates the
+clauses, traps `contract` on a false one and then calls `f$impl`; and `f$impl`, the body.
+`f` keeps the export name. Functions without `requires` are not split. The interpreter and
+the unoptimized pipeline run exactly this. The Lean model's `f` begins with the same checks
+(`Trap.contract`), so the model equals the reference semantics, and the `ensures` theorem is
+stated as
+
+```lean
+theorem f.ensures.0 : ∀ a b r, f a b = .ok r → (clause a b r) = true
+```
+
+(for a function whose model cannot trap: `clause a b (f a b) = true`).
+
+### 6.4 What the optimized pipeline may do
+
+These apply to `clever c`, `clever wasm`, `clever wasm --direct` (not to `clever run`, not
+to `clever lean`):
+
+1. The wrapper `f` is always inlined into its callers, so the checks sit in the caller.
+2. `f$impl` starts with `assume(clause)` for each `requires` clause. This is sound without
+   any proof: every path into `f$impl` passes the check or a discharged copy of it.
+3. **With `--use-proofs M`**: after each call to `g`, for each `ensures` clause of `g` whose
+   law is recorded *proven* in manifest `M` under a key that matches the code being compiled
+   (§11.4), Lower emits `assume(clause)` over the actual arguments and results. Without the
+   flag, or without a matching entry, nothing is emitted.
+4. `Optimize` folds guards with the fact set (§6.5) and interval analysis. A `requires`
+   guard that folds is a **discharged precondition**; any other guard that folds is a
+   removed check. Both are logged with their justification.
+
+The interpreter stays total: when it runs optimized Flow (`clever run --target c
+[--use-proofs M]`), a false `assume` is an error, not a trap. That run is part of the test
+suite, so a wrong discharge is caught on every tested input.
+
+**C emission of `assume`.**
+
+```c
+#ifdef CLEVER_CHECK_ASSUMES
+#define CLV_ASSUME(c) ((c) ? (void)0 : __builtin_trap())
+#else
+#define CLV_ASSUME(c) __builtin_assume(c)
+#endif
+```
+
+`tests/run.sh` builds every program that contains an `assume` both ways and requires
+identical results. wasm-direct emits nothing for `assume`.
+
+Honest limit: clang may remove further checks using an emitted assumption. Those removals
+are not listed one by one; **every emitted assumption is listed** with its justification
+(§12), and that list is what a reader audits.
+
+### 6.5 The fact set
+
+A fact is a comparison `(op, a, b)` over Flow operands, `op ∈ {eq, ne, ult, ule}` after
+normalization (`ugt`/`uge` swap operands). On a path, the facts are: the condition of every
+enclosing `ite` arm and loop test (negated where the path took the false edge); for every
+earlier `if (!c) trap` on the path, `c`; every earlier `assume`. A fact dies when one of its
+operands is reassigned (slots) or at a loop back edge unless both operands are loop
+invariant. A guard condition folds to true when it is syntactically a fact after copy
+propagation and constant normalization, or when it follows from two facts by
+`a < b ∧ b <= c ⇒ a < c`, `a <= b ∧ b < c ⇒ a < c`, `a <= b ∧ b <= c ⇒ a <= c`, or
+`a < b ⇒ a <= b`, `a < b ⇒ a != b`. Nothing else. No arithmetic reasoning: that is what
+interval analysis and LLVM are for.
+
+This small engine is what makes "a proven law removes a check" real this week:
+`mul(add(a, b), c)` with `add ensures result < P` (proven) and `mul requires a < P` has no
+check between the two calls.
+
+### 6.6 Status
+
+| Claim | Status |
+|---|---|
+| `requires` holds in the body | checked at each call, or discharged (logged: `range`, `fact`, or `ensures g #k [key]`) |
+| `ensures` holds | proven if the manifest says so; otherwise tested (`clever test`) or assumed if never tested. Never relied on by the compiler unless proven |
+| Fact engine and inliner are correct | tested |
+| A proof about the model licenses a change in generated code | rests on *model = interpreter*, which is tested, not proven |
+
+### 6.7 Required tests
+
+`tests/cases/req_*.clv`: a false `requires` traps `precondition failed` from an internal call
+and from an export; clause order (first false clause wins; a trapping clause reports its own
+reason); `requires` reading a `&` array; `ensures` with `result`, `result.1`, `old`; a
+function with only `ensures` is not split (inspect `clever flow`). `err_req_*.clv`:
+assignment in a clause, `ensures` on `extern`, `old` of a by-value parameter, `result` in
+`requires`. `tests/contracts/run.sh`: for `examples/goldilocks_contracts.clv` (the field code
+with contracts and proofs), run `clever prove`, then compile with and without
+`--use-proofs`, and check (a) both builds agree on all vectors, (b) the trust report lists
+the discharged preconditions, (c) the number of trap sites drops, (d) editing one token of
+`add` makes the manifest entry stop matching and the checks return, (e) a manifest with a
+forged `proven` status under the wrong key is ignored, (f) `CLEVER_CHECK_ASSUMES` builds
+pass. Unit tests for the fact engine: each inference rule, fact death on reassignment and
+on back edges.
+
+---
+
+## 7. Vectors
+
+Owner: Vector.
+
+### 7.1 Surface
+
+```kotlin
+fun quarter(a: Vec<U32, 4>, b: Vec<U32, 4>, c: Vec<U32, 4>, d: Vec<U32, 4>)
+    : (Vec<U32, 4>, Vec<U32, 4>, Vec<U32, 4>, Vec<U32, 4>) {
+  val a1 = a +% b;  val d1 = rotl(d ^ a1, 16)
+  val c1 = c +% d1; val b1 = rotl(b ^ c1, 12)
+  val a2 = a1 +% b1; val d2 = rotl(d1 ^ a2, 8)
+  val c2 = c1 +% d2; val b2 = rotl(b1 ^ c2, 7)
+  (a2, b2, c2, d2)
+}
+
+fun xorBlock(out: &mut Bytes, inp: &Bytes, ks: Vec<U8, 16>, off: U64) {
+  val x = Vec<U8, 16>.loadLe(inp, off)
+  (x ^ ks).storeLe(out, off)
+}
+```
+
+`Vec<T, N>`: `T ∈ {U8, U16, U32, U64}`, `N` a power of two, `N * bits(T) ∈ {128, 256, 512}`.
+Lane 0 is the lowest-addressed lane in memory.
+
+| Form | Type | Meaning (lanewise unless stated) |
+|---|---|---|
+| `Vec<T,N>(e0, ..., eN-1)` | | lanes, lane 0 first |
+| `Vec<T,N>.splat(x)` | | every lane `x` |
+| `a +% b`, `a -% b`, `a *% b` | same | modulo `2^bits` |
+| `a & b`, `a \| b`, `a ^ b`, `~a` | same | |
+| `a << k`, `a >> k`, `rotl(a, k)`, `rotr(a, k)` | same | `k` is a literal or `const`, `k < bits` |
+| `mulHi(a, b)` | same, `T <= U32` | high half of each lane product |
+| `mulWideLo(a, b)`, `mulWideHi(a, b)` | `Vec<2T, N/2>`, `T <= U32` | full products of lanes `0..N/2-1` / `N/2..N-1` |
+| `a.eq(b)`, `a.lt(b)` | same | lane is all ones if true, else 0 (unsigned `<`) |
+| `a.lane(i)`, `a.withLane(i, x)` | `T` / same | `i` constant, `i < N` |
+| `a.shuffle(i0, ..., iN-1)` | same | result lane `j` = `a` lane `ij`; constants `< N` |
+| `shuffle2(a, b, i0, ..., iN-1)` | same | index `< N` picks from `a`, `N..2N-1` from `b`; constants |
+| `Vec<U,M>.from(a)` | `Vec<U,M>`, same total bits | reinterpret the little-endian byte image |
+| `select(c, a, b)` | same | scalar `Bool` condition (§5) |
+| `Vec<T,N>.loadLe(b, off)`, `Vec<T,N>.loadBe(b, off)` | | from a byte place; each lane little/big-endian |
+| `a.storeLe(b, off)`, `a.storeBe(b, off)` | | to a `&mut` byte place |
+| `Vec<T,N>.load(s, i)`, `a.store(s, i)` | | lanes ↔ elements `i..i+N-1` of a slice place of `T` |
+| `eor3(a, b, c)`, `rax1(a, b)`, `xar(a, b, k)`, `bcax(a, b, c)` | `Vec<U64, 2>` | `a^b^c`; `a ^ rotl(b, 1)`; `rotr(a ^ b, k)`, constant `k`; `a ^ (b & ~c)` |
+
+### 7.2 Typing
+
+- `Vec` is a value type. Allowed: `val` / `var`, by-value parameters and results of
+  functions that are neither `export` nor `extern`, tuple components, `select`.
+- Not allowed in v1: `Vec` in arrays, records, slices, `const`, `export` / `extern`
+  signatures, `&` / `&mut` parameters. Keep round keys and tables in byte or word arrays and
+  load them. Error: `Vec values live in locals; store them with .storeLe / .store`.
+- Checked `+ - *`, `/`, `%`, comparison operators and `==` on `Vec` are compile errors that
+  name the wrapping or method form. Both operands of a binary operator have the same vector
+  type; there is no implicit splat.
+- A non-constant shift, rotate, lane or shuffle index is a compile error.
+
+### 7.3 Semantics and traps
+
+Every operation except load and store is a primitive: lanewise over naturals as in the
+table, total, never traps. Reference: `VecPrim.eval`.
+
+| Operation | Traps `index out of bounds` iff |
+|---|---|
+| `loadLe` / `loadBe` / `storeLe` / `storeBe` at byte offset `off` | `off > b.len \|\| N * bytes(T) > b.len - off` |
+| `load` / `store` at element `i` | `i > s.len \|\| N > s.len - i` |
+
+Store evaluates the vector, then the place and offset, then checks, then writes.
+
+### 7.4 Lowering
+
+| Backend | Lowering |
+|---|---|
+| Flow | Locals of `VTy.vec`; `prim` for operations; `vload` / `vstore` after the usual bounds check; big-endian forms add a byte shuffle |
+| C | `typedef uint32_t clv_v4u32 __attribute__((vector_size(16)));` and the like. Operators and `__builtin_shufflevector`, `__builtin_convertvector`; lane access `v[i]`; load/store and `from` through `__builtin_memcpy`. `eor3` / `rax1` / `xar` / `bcax` use `veor3q_u64` etc. under `#if defined(__ARM_FEATURE_SHA3)` and the plain expression otherwise. The file `#error`s on a big-endian target. No NEON intrinsic appears outside such `#if` blocks |
+| wasm-c | The same C; `-msimd128` is added to the clang flags **only** for modules that contain a `Vec`, so scalar modules stay wasm MVP. Wider vectors are split by LLVM |
+| wasm-direct | v1: compile error `Vec is not supported by the reference wasm emitter (use clever wasm)`; the test runner counts a skip. Later, optional: `VecPrim.expand?` scalarizes every lane in Legalize |
+| lean | `Vector UIntN n`; operations are `Vector.zipWith` / `map` helpers in the model prelude; `from` goes through `BitVec` |
+| interp | `PVal.vec`, `VecPrim.eval`, `vload` / `vstore` per §2 F4 |
+
+Clever does not auto-vectorize; LLVM still may. A `Vec` operation is an instruction the
+programmer asked for.
+
+### 7.5 Status
+
+All tested. "The C vector operation equals `VecPrim.eval`" is tested per primitive. Proofs
+about vector code are expected to go through `clever equiv` against a scalar version (random
+testing first); tactic support for `Vector` goals is not promised.
+
+### 7.6 Required tests
+
+`tests/vec/run.sh`: for every primitive and every allowed `(T, N)`, a generated program
+applies it to 1,000 seeded random inputs plus the edge lanes `{0, 1, 2^b-1, 2^(b-1)}`, and
+the C result (native, `-O0` and `-O3`), the wasm-c result and `VecPrim.eval` must agree.
+`tests/cases/vec_*.clv` with Python models: each row of §7.1; loads and stores at offsets
+0..3 and at the last valid offset; out-of-range load traps; `from` between every pair of
+lane widths; shuffles including duplicates. `err_vec_*.clv`: each rule of §7.2.
+`examples/chacha20.clv` against RFC 8439 vectors on interp, C, wasm-c and lean.
+
+---
+
+## 8. Hardware intrinsics
+
+Owner: Vector.
+
+### 8.1 Design
+
+A hardware intrinsic **is its reference implementation**: an ordinary Clever function in the
+prelude `Clever/Prelude/hw.clv`, marked `@hw("name")`. The prelude is embedded in the
+compiler and added to a program only when the program names one of its functions, so other
+programs are unaffected. `@hw` is rejected in user files.
+
+- The interpreter, the Lean model, wasm-c and wasm-direct compile the reference body like
+  any other code. There is no second definition to keep in sync.
+- The C backend prints, for each used intrinsic,
+
+  ```c
+  static inline clv_v16u8 clv_hw_aesEnc(clv_v16u8 s, clv_v16u8 k) {
+  #if defined(__ARM_FEATURE_AES) && !defined(CLEVER_NO_HW)
+    return (clv_v16u8)veorq_u8(vaesmcq_u8(vaeseq_u8((uint8x16_t)s, vdupq_n_u8(0))), (uint8x16_t)k);
+  #else
+    /* the compiled reference body */
+  #endif
+  }
+  ```
+
+  and the Flow optimizer never inlines a function with `Func.hw` set on the C path.
+- The instruction is chosen at C compile time from the target's feature macros. There is no
+  run-time dispatch in v1.
+- **"The instruction computes the reference" is assumed.** It is tested (§8.4) and listed in
+  the trust report once per intrinsic used.
+
+### 8.2 The intrinsics
+
+Byte and lane conventions: lane `i` of a `Vec<U8, 16>` is byte `i` of the AES block as it
+lies in memory (FIPS 197 `in[i]`, state `s[r][c] = in[r + 4c]`). In SHA state vectors lane 0
+is the first variable named.
+
+| Intrinsic | Type | Reference | arm64 lowering (to be confirmed by §8.4 before it lands) | Feature macro |
+|---|---|---|---|---|
+| `aesEnc(s, k)` | `(Vec<U8,16>, Vec<U8,16>) → Vec<U8,16>` | `MixColumns(SubBytes(ShiftRows(s))) ^ k` | `veorq_u8(vaesmcq_u8(vaeseq_u8(s, 0)), k)` | `__ARM_FEATURE_AES` |
+| `aesEncLast(s, k)` | same | `SubBytes(ShiftRows(s)) ^ k` | `veorq_u8(vaeseq_u8(s, 0), k)` | `__ARM_FEATURE_AES` |
+| `aesDec(s, k)` | same | `InvMixColumns(InvSubBytes(InvShiftRows(s))) ^ k` | `veorq_u8(vaesimcq_u8(vaesdq_u8(s, 0)), k)` | `__ARM_FEATURE_AES` |
+| `aesDecLast(s, k)` | same | `InvSubBytes(InvShiftRows(s)) ^ k` | `veorq_u8(vaesdq_u8(s, 0), k)` | `__ARM_FEATURE_AES` |
+| `aesInvMixColumns(s)` | `Vec<U8,16> → Vec<U8,16>` | `InvMixColumns(s)` | `vaesimcq_u8(s)` | `__ARM_FEATURE_AES` |
+| `clmulLo(a, b)` | `(Vec<U64,2>, Vec<U64,2>) → Vec<U64,2>` | carry-less product of lane 0 of `a` and lane 0 of `b`; low 64 bits in lane 0, high in lane 1 | `vmull_p64` | `__ARM_FEATURE_AES` |
+| `clmulHi(a, b)` | same | the same for lane 1 of each | `vmull_high_p64` | `__ARM_FEATURE_AES` |
+| `sha256Rounds4(abcd, efgh, wk)` | `(Vec<U32,4>)³ → (Vec<U32,4>, Vec<U32,4>)` | four rounds of FIPS 180-4 §6.2.2 step 3 with `wk` lane `i` = `W[t+i] + K[t+i]`; returns the new `(abcd, efgh)` | `vsha256hq_u32(abcd, efgh, wk)`, `vsha256h2q_u32(efgh, abcd, wk)` | `__ARM_FEATURE_SHA2` |
+| `sha256Sched4(w0, w1, w2, w3)` | `(Vec<U32,4>)⁴ → Vec<U32,4>` | `W[16..19]` from `w_i = W[4i..4i+3]` (§6.2.2 step 1) | `vsha256su1q_u32(vsha256su0q_u32(w0, w1), w2, w3)` | `__ARM_FEATURE_SHA2` |
+| `sha512Rounds2(ab, cd, ef, gh, wk)` | `(Vec<U64,2>)⁵ → (Vec<U64,2>)⁴` | two rounds of FIPS 180-4 §6.4.2 step 3 with `wk` lane `i` = `W[t+i] + K[t+i]`; returns the new `(ab, cd, ef, gh)` | built from `vsha512hq_u64`, `vsha512h2q_u64` and `vextq_u64`; derive it from the ACLE definitions | `__ARM_FEATURE_SHA512` |
+| `sha512Sched2(w0, w1, w4, w5, w7)` | `(Vec<U64,2>)⁵ → Vec<U64,2>` | `W[16..17]` from `w_i = W[2i..2i+1]` (§6.4.2 step 1) | `vsha512su1q_u64(vsha512su0q_u64(w0, w1), w7, vextq_u64(w4, w5, 1))` | `__ARM_FEATURE_SHA512` |
+
+The AES shape is the x86 one (round key added last) so one source maps to both instruction
+sets. On arm64 the extra `eor` should fold into the next `aese` (LLVM has that combine);
+`tools/check_asm.py` must confirm it on an AES-256 block function, and if it does not fold,
+report the gap rather than change the surface. x86 mappings (`__AES__`, `__PCLMUL__`,
+`__SHA__`) are optional this week; without them x86 gets the reference body, which is
+correct and slow.
+
+The SHA-3 helpers (`eor3`, `rax1`, `xar`, `bcax`) are vector primitives (§7), not prelude
+functions, because their references are one-line expressions.
+
+AES key expansion needs no extra intrinsic: `SubWord(w)` is any column of
+`aesEncLast(Vec<U8,16>.from(Vec<U32,4>.splat(w)), Vec<U8,16>.splat(0))`, since `ShiftRows` does nothing to a state
+whose four columns are equal.
+
+### 8.3 Constant time
+
+The reference bodies of the SHA and `clmul` intrinsics must be written without
+secret-dependent branches or indices (`clmul` with masks, not `if`). The AES reference uses
+an S-box table and is **not** constant time. Therefore (§9): applying an AES intrinsic to
+`Secret` data makes the generated C contain
+
+```c
+#if !defined(__ARM_FEATURE_AES) && !defined(CLEVER_ALLOW_VARTIME_AES)
+#error "AES on secret data needs AES instructions on this target"
+#endif
+```
+
+and `clever wasm` rejects the program unless `--allow-vartime-aes` is given. Either
+override is recorded in the trust report as an assumed item.
+
+### 8.4 Status and required tests
+
+| Claim | Status |
+|---|---|
+| Reference body is the AES / SHA / GHASH primitive | tested against published vectors |
+| Instruction equals reference | **assumed**, tested as below |
+| Fallback is used when the feature is absent | tested with `-DCLEVER_NO_HW` |
+
+`tests/hw/run.sh`: every intrinsic is exported through a byte-buffer wrapper and built
+twice, default and `-DCLEVER_NO_HW`. Both builds must agree with each other on 10,000 seeded
+random inputs, with the interpreter on 200 of them, and with known answers: FIPS 197
+appendix C (AES-128/192/256 through `examples/aes.clv`), the NIST SHA-256 and SHA-512 short
+and long message vectors (`examples/sha256_hw.clv`, `examples/sha512_hw.clv`), and the GCM
+specification's GHASH vectors (`examples/ghash.clv`). The build log must show which path
+each build took (a `#pragma message` under `CLEVER_HW_REPORT`). An intrinsic's hardware
+mapping does not merge without this test passing on the M5.
+
+---
+
+## 9. Secret data
+
+Owner: Safety/Parallel.
+
+### 9.1 Surface
+
+```kotlin
+fun ctEq(a: &Array<Secret<U8>, 32>, b: &Array<Secret<U8>, 32>): Secret<Bool> {
+  var acc: Secret<U8> = 0
+  for (i in 0u32 until 32) { acc = acc | (a[i] ^ b[i]) }
+  acc == 0
+}
+
+fun cswap(swap: Secret<Bool>, x: &mut Array<Secret<U64>, 5>, y: &mut Array<Secret<U64>, 5>) {
+  for (i in 0u32 until 5) {
+    val xi = x[i]; val yi = y[i]
+    x[i] = select(swap, yi, xi)
+    y[i] = select(swap, xi, yi)
+  }
+}
+
+export fun verify(tag: &Array<Secret<U8>, 32>, want: &Array<Secret<U8>, 32>): Bool =
+  declassify(ctEq(tag, want))
+```
+
+`Secret<T>` for `T` = `Bool`, `U8`..`U128` or `Vec<..>`. It may be an array element, slice
+element, record field, parameter, result or tuple component. `Secret<Secret<T>>` and
+`Secret` of an aggregate are errors (label the elements).
+
+### 9.2 Rules
+
+Two labels, `public ⊑ secret`. A public value is accepted wherever a secret one is expected.
+The label of an expression is the join of its operands' labels. A `val` takes its
+initializer's label; an unannotated `var` takes its initializer's label and may not later be
+assigned something more secret (error: `annotate the variable as Secret<..>`).
+
+**Allowed on secrets:** `+% -% *%`; `& | ^ ~`; `<< >>`, `rotl`, `rotr` with a public
+amount; comparisons and `!`, `&`, `|`, `^` on `Bool` (result secret); casts; `mulHi`,
+`mulWide`, `addCarry`, `subBorrow`, `byteSwap`; `select` (a secret condition is fine);
+every `Vec` operation; hardware intrinsics; storing into and loading from secret-typed
+memory; passing to parameters declared `Secret`.
+
+**Rejected at compile time**, each with a message naming the rule:
+
+| Rule | Rejected |
+|---|---|
+| no secret control flow | secret condition of `if`, `when`, `&&`, `\|\|`; secret `for` bound; secret `chunks` size |
+| no secret addresses | secret index, `sub` offset or length, load/store offset |
+| no secret traps | checked `+ - *` with a secret operand (write `+%`); `/` or `%` with any secret operand; shift or rotate by a secret amount |
+| no secret in `requires` | a `requires` clause that mentions a secret value |
+| no leak by typing | secret value where a public one is expected: assignment, argument, return, store into public memory, `extern` argument declared public |
+
+Because no control flow or trap can depend on a secret, there are no implicit flows to
+track, and a trap never reveals secret data.
+
+`declassify(e)` returns `e` with the public label. It is the only downgrade. Inside `law`
+claims and `ensures` clauses labels are ignored (they are never executed in a build).
+
+Functions are not polymorphic in secrecy in v1: a function over `Secret<U64>` accepts public
+arguments and returns secret results. Builtins and intrinsics are label-polymorphic (join).
+
+### 9.3 Semantics
+
+`Secret<T>` has the values, representation and operations of `T`; `declassify` is the
+identity. The interpreter, the Lean model and the ABI do not know about labels.
+
+### 9.4 What the guarantee is
+
+> In a program accepted by the checker, the sequence of branches taken, the memory addresses
+> accessed and whether and where the program traps are the same for any two runs that differ
+> only in secret inputs, **as executed by the reference interpreter**, up to `declassify`.
+
+Not claimed, and listed as trusted or assumed in the report: that clang preserves this
+property; that the CPU's multiply, shift and vector instructions take data-independent time
+(Clever does not set the DIT bit); speculation; that secrets are erased from memory.
+
+### 9.5 Implementation and lowering
+
+- Elab erases `Secret<..>` when it resolves a type and keeps the declared labelled type in a
+  side field (§2 F2). `Clever/Core/Secrecy.lean` is a pass over elaborated Core that infers
+  labels and enforces §9.2. It runs in `Driver.frontend` after Elab.
+- Generated code is the same as for public values with **one exception**: a `select` whose
+  condition is secret is rewritten to the primitive `ctSelect`, which every backend except C
+  lowers exactly like `select`, and which the C printer lowers to a masked form behind a
+  value barrier so LLVM cannot turn it into a branch:
+
+  ```c
+  static inline uint64_t clv_ct_sel64(uint64_t c, uint64_t a, uint64_t b) {
+    uint64_t m = 0 - c;
+    __asm__("" : "+r"(m));
+    return b ^ ((a ^ b) & m);
+  }
+  ```
+
+  This departs from "same code as public values" on purpose: `select` is the one operation
+  whose public lowering compilers are known to convert into a branch.
+- `declassify` is dropped by Lower.
+
+### 9.6 Status and required tests
+
+| Claim | Status |
+|---|---|
+| §9.4 on the reference semantics | tested (checker is not proven) |
+| Machine code keeps it | assumed (clang); `ctSelect` barrier reduces the risk |
+| Each `declassify` is justified | assumed, listed by position |
+
+`tests/cases/sec_*.clv`: the three examples above; public-to-secret coercion at every
+position; secret arrays, slices, records, tuples, vectors. `err_sec_*.clv`: one program per
+row of the rejection table and per construct in it (at least 20), plus `Secret<Secret<U8>>`,
+unannotated `var` assigned a secret, secret returned from a public function. A test that the
+C for a secret-labelled copy of `examples/goldilocks.clv` (with `+%` where needed) is
+byte-identical to the public copy. `tools/check_asm.py`: `cswap` and `ctEq` compiled at
+`-O3` contain no conditional branch other than the loop back edge.
+
+---
+
+## 10. Parallelism
+
+Owner: Safety/Parallel.
+
+### 10.1 Surface
+
+```kotlin
+// One SHA-256 per 64-byte leaf, written into 32-byte chunks of `out`.
+export fun hashLeaves(out: &mut Bytes, leaves: &Bytes)
+  requires leaves.len / 64 == out.len / 32
+{
+  par for (i, digest in out.chunks(32)) {
+    sha256Block(digest, leaves.sub(i * 64, 64))
+  }
+}
+```
+
+`par for (i, c in X.chunks(n)) { body }`: `X` is a slice place with a writable root, `n` is
+`U64`. `i: U64` is the chunk number; `c` is a `&mut Slice<T>` borrow of chunk `i`.
+
+### 10.2 Rules (compile errors otherwise)
+
+Inside the body:
+
+- `c` is used like a `&mut Slice<T>` parameter. The root of `X` may not be named.
+- Everything else from outside the body is **read-only**: constants; `val`s, `var`s and
+  by-value parameters (read); `&` and `&mut` parameters (read, or passed as `&`). No
+  assignment to an outer `var`, no outer place as a `&mut` argument.
+- The body may declare its own locals and call functions.
+- No `return`, no nested `par for`, no `extern` calls.
+
+### 10.3 Semantics
+
+Evaluate `X` (with its checks), then `n`. If `n == 0`, trap `division by zero`. Let
+`count = ceil(X.len / n)`. Then, **in order** for `i = 0 .. count-1`: bind `c` to
+`X.sub(i * n, min(n, X.len - i * n))` and run the body. The meaning of `par for` is exactly
+this sequential loop; the interpreter and the Lean model run it that way. If an iteration
+traps, the construct traps.
+
+Parallel execution is indistinguishable: iterations write only their own chunk and locals
+and read only memory no iteration writes, so they commute; and a trap aborts the program, so
+which iteration trapped first is not observable outside the interpreter.
+
+### 10.4 Lowering
+
+| Stage | What happens |
+|---|---|
+| `Clever/Core/ParOutline.lean` (Core → Core) | Checks §10.2. Outlines the body into a function `f$parK(i: U64, c: &mut Slice<T>, captures...)`, each capture a by-value scalar or `Vec`, or a `&` borrow. Replaces the statement with `Stmt.parCall`. The outlined function is ordinary Core, so Ownership, Secrecy, the Lean model and every backend handle it unchanged |
+| Lower + `Clever/Flow/ParThunk.lean` | Packs captures and the slice `(ptr, len, n)` into a context block (`alloca`), builds the Flow function `f$parK$thunk(ctx: ptr, i: bv 64)` that unpacks it, computes chunk `i` and calls `f$parK`, and emits `Inst.par thunk ctx count` |
+| interp | Sequential loop (§2 F4) |
+| C | `clv_par_for(count, ctx, thunk)` from `runtime/clever_rt.c`. The generated file declares it only if the module uses `par for`; programs without it stay self-contained |
+| wasm-c, wasm-direct | A sequential loop calling the thunk. No wasm threads in v1 |
+| lean | A `for` loop over chunks: extract, call, splice back |
+
+**Runtime** (`runtime/clever_rt.h`, `runtime/clever_rt.c`, C11, no dependencies):
+
+```c
+void clv_par_for(uint64_t count, void *ctx, void (*fn)(void *ctx, uint64_t i));
+```
+
+`count <= 1`, a call from inside a worker, `CLEVER_THREADS=1`, or a build with
+`-DCLEVER_RT_SEQUENTIAL` runs the plain loop. Otherwise macOS uses
+`dispatch_apply_f(count, DISPATCH_APPLY_AUTO, ...)`; other systems use a lazily created
+pthread pool (size `CLEVER_THREADS` or the number of online CPUs) whose workers and the
+caller claim indices from an atomic counter. A trap in a worker is `__builtin_trap()` and
+ends the process, the same as anywhere else.
+
+### 10.5 GPU launch (stage 2: only after the CPU path passes §10.7)
+
+`par(gpu) for (...)` asks for a Metal launch. It is explicit and there is **no fallback**:
+a body outside the kernel profile is a compile error, and a machine without a Metal device
+aborts at run time with a message.
+
+*Kernel profile*, checked on the outlined function and everything it calls: only `Bool`,
+`U8`..`U64` and fixed arrays of them; no `U128`, `Vec`, hardware intrinsics or records
+containing them; every loop bound a compile-time constant; captures are scalars and
+read-only slices; no `par`.
+
+*Lowering*: `Clever/Backend/Metal.lean` prints the outlined function as an MSL compute
+kernel (one thread per chunk); `runtime/clever_metal.m` wraps buffers (`newBufferWithBytesNoCopy`
+when page-aligned, copy in and out otherwise), dispatches and waits. *Traps*: the kernel
+writes 1 to a one-word trap buffer and returns; the host traps after the dispatch if it is
+set. *Status*: the MSL printer, the Metal compiler and the GPU driver are trusted; agreement
+with the interpreter is tested on the test kernels only.
+
+### 10.6 Status
+
+| Claim | Status |
+|---|---|
+| Parallel run equals the sequential loop | tested; rests on the §10.2 checker and the ownership checker (not proven) and on the runtime (trusted) |
+| Runtime has no races of its own | tested under ThreadSanitizer |
+
+### 10.7 Required tests
+
+`tests/cases/par_*.clv` (run on every target; sequential there except native C): chunk sizes
+that divide and do not divide the length; `n > len`; `len == 0`; `n == 0` traps; a body that
+traps in chunk 3 of 8; captures of every allowed kind. `err_par_*.clv`: each rule of §10.2.
+`tests/par/run.sh`: build `examples/par_hash.clv` with the runtime, with
+`-DCLEVER_RT_SEQUENTIAL`, and with `-fsanitize=thread`; for 50 seeded sizes from 0 to 2^20
+bytes all three outputs must be identical and TSan silent; run with `CLEVER_THREADS` 1, 2
+and 16; the pthread pool is also built and tested on macOS with `-DCLEVER_RT_FORCE_PTHREAD`.
+
+---
+
+## 11. Tooling
+
+Exit codes for all tools: 0 success; 1 compile error; 2 usage or I/O error; 3 trap
+(`clever run`); **4** counterexample found; **5** surviving mutants; **6** unknown.
+
+### 11.1 `clever test F.clv [--law NAME] [--n 1000] [--seed S]`
+
+Owner: Safety/Parallel. Runs every law (and every `ensures` law) in the reference
+interpreter on generated inputs and prints counterexamples.
+
+- **Law as a function.** Each law is lowered, for tooling only, to a Flow function returning
+  `Bool`. A law passes on an input iff it returns `true`. Returning `false` or trapping is a
+  failure. For an `ensures` law the input is first run through the function's `requires`;
+  inputs that fail them are discarded, and if fewer than 1% are accepted the tool says
+  `requires too narrow for random testing (k of n accepted)` and reports the law as
+  **untested**.
+- **Inputs.** For an integer of width `w` the edge set is `{0, 1, 2, 2^w-1, 2^w-2, 2^(w-1),
+  2^(w-1) ± 1}` plus `c - 1, c, c + 1` for every integer literal and constant in the file
+  that fits. First all combinations of edge values across parameters, capped at 256 (sampled
+  beyond that); then `n` random inputs from a seeded xorshift generator where each scalar is
+  an edge value with probability 1/4, a value below 16 with probability 1/8, and uniform
+  otherwise. Arrays are filled per element; slices get a length in 0..64.
+- **Output.** `ok law NAME (N inputs)` or
+
+  ```
+  FAIL law add_spec: claim is false
+    a = 18446744069414584320
+    b = 1
+    rerun: clever test F.clv --law add_spec --seed 7 --n 1000
+  ```
+
+  and exit code 4. Counterexamples are shrunk by trying, per parameter, 0, then halving.
+
+### 11.2 `clever spec-mutate F.clv [--fn NAME] [--max 200] [--n 300] [--seed S]`
+
+Owner: Safety/Parallel. Asks whether the laws would notice a wrong implementation.
+
+- **Mutants** are made on the surface AST, in function bodies only (never in laws,
+  contracts or constants): swap an operator within its class (`+%`↔`-%`, `+`↔`-`, `&`↔`|`↔`^`,
+  `<<`↔`>>`, `<`↔`<=`, `>`↔`>=`, `==`↔`!=`, `&&`↔`||`); integer literal ± 1; rotate amount
+  ± 1; swap two same-typed arguments of a call; replace a condition by `true` / `false`;
+  delete an assignment statement. One change per mutant, enumerated in source order,
+  sampled down to `--max` with the seed.
+- **Classification.** *stillborn*: does not compile. *killed*: some law fails under
+  `clever test` with the given `--n` and seed. *likely equivalent*: no law fails **and** the
+  mutated function agrees with the original on the same inputs. *survived*: no law fails
+  but the function's results differ from the original on at least one input.
+- **Output.** A table per function and, for each survivor, the line, the change and one
+  input on which the behaviors differ. Exit 5 if anything survived. A survivor means the
+  specification is weak there; the fix is a law, not a change to the tool.
+
+Proof-based killing (`--prove`: a mutant is killed if a proof stops checking) is not in v1.
+
+### 11.3 `clever equiv F.clv f g [--n 10000] [--timeout 60]`
+
+Owner: Safety/Parallel. `f` and `g` must have identical signatures.
+
+1. **Test.** Run both in the interpreter on `clever test`-style inputs. Results, `&mut`
+   outputs and trap/no-trap must agree. A difference prints `counterexample: ...`, exit 4.
+2. **Prove.** Emit the Lean model plus `theorem equiv : ∀ args, f args = g args` (trapping
+   functions compare as `Except` values, so a proof covers traps) and try, each in its own
+   Lean process with the timeout, at most four at a time: `decide`; `simp [f, g]`;
+   `unfold f g; bv_decide`; `unfold f g; simp; omega`; `unfold f g; grind`. The first
+   success prints `proven by <tactic>` with the axioms used, exit 0.
+3. Otherwise `unknown: N inputs agree, no tactic closed the goal`, exit 6.
+
+Functions with slice parameters skip step 2 in v1 and can only answer `counterexample` or
+`unknown`.
+
+### 11.4 `clever prove F.clv [-o F.proofs.json] [--cache DIR] [--timeout S]`
+
+Owner: Core. Runs Lean on the model and writes the **proof manifest**.
+
+- **Key of a law** = SHA-256 of: the string `clever-proof-key-v1`; the Lean version; the
+  model prelude text; the model text of every declaration the law's statement depends on
+  (transitively: functions, constants, records, in emission order); the theorem statement;
+  the proof text; and the keys of earlier laws whose names occur in the proof text. The key
+  changes iff something the proof could depend on changes. SHA-256 is implemented in
+  `Clever/Proof/Sha256.lean` and tested against the NIST vectors.
+- **Run.** If every law's key has a cache entry (`--cache`, default `out/proof-cache/`),
+  Lean is not started. Otherwise the whole model is checked once; diagnostics are attributed
+  to laws by position; `#print axioms` is appended for each law. A law is `proven` iff it
+  has no error, no `sorry`, and its axioms are within `propext`, `Classical.choice`,
+  `Quot.sound`, optionally `Lean.ofReduceBool` (recorded as `"native": true`).
+- **Manifest.**
+
+  ```json
+  { "version": 1, "lean": "4.34.0", "source": "examples/goldilocks_contracts.clv",
+    "laws": [
+      { "name": "add.ensures.0", "kind": "ensures", "function": "add",
+        "key": "sha256:9f2c…", "status": "proven",
+        "axioms": ["propext"], "native": false },
+      { "name": "mul_comm", "kind": "law", "key": "sha256:41aa…", "status": "unproven" },
+      { "name": "sub_spec", "kind": "law", "key": "sha256:7b10…", "status": "failed",
+        "message": "line 212: unsolved goals" } ] }
+  ```
+
+- **Use.** `--use-proofs M` on `clever c`, `wasm`, `wasm-c`, `run --target`, `trust`: the
+  compiler recomputes each `ensures` law's key from the source in front of it and accepts
+  only entries with that exact key and `status: proven`. A stale or edited manifest
+  therefore cannot apply to changed code. The manifest's honesty (that Lean really ran) is
+  **trusted input**; `clever prove --verify M` reruns Lean ignoring the cache.
+
+Exit 0 if no law is `failed`; 4 if any is.
+
+### 11.5 `clever trust F.clv [--use-proofs M] [--target c|wasm] [--json] [--lines]`
+
+Owner: Core. Prints the trust report (§12). `--lines` adds the north-star metric of
+`THESIS.md`, using a `clever spec-mutate` result file if one is given (`--mutants R.json`),
+and otherwise counting every function body as unpinned.
+
+### 11.6 Required tests
+
+`tests/tools/run.sh`: `clever test` finds the planted counterexample in each of the five
+mutants `proofs/check.sh` already uses, within the default budget, and passes the unmutated
+files; a law that traps is reported as failing; seeds are reproducible. `clever spec-mutate`
+on `examples/goldilocks_laws.clv` kills every non-equivalent mutant of `add`, `sub`, `mul`,
+and reports survivors for a copy of the file with the `_spec` laws removed. `clever equiv`
+answers `proven` for `canon` against a rewritten `canon`, `counterexample` for `add` against
+`addRaw`, and `unknown` for two Poseidon2 variants. `clever prove` twice in a row starts
+Lean once; editing a proof or a function invalidates exactly the affected keys.
+
+---
+
+## 12. Trust report
+
+`clever trust` prints, for the chosen target:
+
+```
+function add  (examples/goldilocks_contracts.clv:12)
+  laws        add.ensures.0  proven  [sha256:9f2c…; axioms: propext]
+              add_comm       tested  (1256 inputs)
+  checks      remaining      overflow 0, bounds 0, shift 0, div 0, precondition 2
+              removed        overflow 1  (range)
+  preconds    discharged     mul@41: a < P   by ensures add.ensures.0 [sha256:9f2c…]
+                             mul@41: b < P   by fact (enclosing requires)
+  assumptions emitted        requires a < P (checked at 3 call sites, discharged at 1)
+  assumed     none
+```
+
+followed once by: every `extern` and its contract; every `declassify` with its position;
+every hardware intrinsic used ("instruction = reference, tested by tests/hw"); every
+override (`--allow-vartime-aes`); host obligations for each export with borrows (§3.5); and
+the fixed trusted base (§1.2). `--json` emits the same data.
+
+Every obligation has exactly one status:
+
+| Obligation | proven | checked | tested | assumed |
+|---|---|---|---|---|
+| Law / `ensures` | manifest entry with matching key | | passes `clever test`, no proof | never tested |
+| Trap site | removed using a proven `ensures`, shown as `by ensures … [key]` (the fact is proven; the pass that applies it is tested) | still in the generated code | removed by analysis alone (`range`, `fact`) | |
+| `requires` at a call | discharged using a proven `ensures`, as above | guard present | discharged by analysis alone | |
+| `extern` contract, `declassify`, intrinsic mapping, host ABI | | | | always |
+
+The data comes from: the Core program (laws, Elab's elided checks), an elision log that
+`Flow/Optimize` returns alongside the module (function, trap reason, justification), the
+final Flow (remaining trap sites by reason), and the manifest.
+
+Required test: a golden-file test of the report for `examples/goldilocks_contracts.clv` with
+and without `--use-proofs`, and a check that the counts of remaining trap sites equal the
+number of `__builtin_trap()` reachable sites in the emitted C for three programs.
+
+---
+
+## 13. File ownership
+
+Three implementers, three branches: `v1/core`, `v1/vector`, `v1/safety`. A file has **one
+owner**, and only the owner commits to it. If you need a change in someone else's file, ask
+the owner (or send the patch for them to commit); do not edit it. The foundation (§2) exists
+so that this is rarely needed.
+
+### 13.1 Existing files
+
+| File | Owner | Others reach it through |
+|---|---|---|
+| `Clever/Syntax/*` | Core | grammar is fixed by §2 F1 |
+| `Clever/Core/{Types,Core,Elab,Ownership}.lean` | Core | primitive registry; `Secrecy` and `ParOutline` passes |
+| `Clever/Flow/{IR,Lower,Optimize,Interp}.lean` | Core | `Inst.prim`, `vload`/`vstore`, `par`; `ParThunk` |
+| `Clever/Flow/Legalize.lean` | Vector | `Prim.expand?` for scalar and ct primitives |
+| `Clever/Backend/C.lean` | Vector | `Prim.emitC`; Core supplies the `assume` and `par` cases in the foundation |
+| `Clever/Backend/Wasm.lean` | Core | |
+| `Clever/Backend/LeanModel.lean` | Core | `Prim.emitLean` |
+| `Clever/Backend/WGSL.lean` | nobody (unchanged) | |
+| `Clever/Driver.lean`, `Main.lean`, `Clever.lean`, `lakefile.toml` | Core | `Clever/Cli/{Vector,Safety}.lean` |
+| `tools/{difftest,c_harness,clvsig,gen_case_expects}.py`, `tools/wasm_run.mjs`, `tests/run.sh` | Core | `tools/expects/<owner>.py` |
+| `tools/fuzz/*` | Core | |
+| `README.md`, `BRIEF.md`, `docs/PERF.md`, `PROOF_STATUS.md` | integrator, at the end | each owner writes the facts into their final report |
+| `docs/SPEC-v1.md` | the owner of the section being amended (§17) | |
+
+### 13.2 New files
+
+| Owner | Files |
+|---|---|
+| **Core** (slices, tuples, carries, contracts, proofs) | `Clever/Prim.lean`, `Clever/Prim/Scalar.lean`, `Clever/Flow/Facts.lean`, `Clever/Proof/{Sha256,Key,Manifest,Prove,Trust}.lean`, `Clever/Cli/Core.lean`, `Clever/Tests/{Slices,Tuples,Carry,Contracts,Facts}.lean`, `tools/expects/core.py`, `tools/check_asm.py`, `tests/cases/{sl,tup,carry,req}_*`, `tests/cases/err_{sl,tup,req}_*`, `tests/contracts/`, `examples/{fe25519,mont,sha256,goldilocks_contracts}.clv`, `tests/perf/crypto/{x25519,fp256,fp381,sha256_scalar}/` |
+| **Vector** (SIMD, hardware intrinsics) | `Clever/Prim/Vec.lean`, `Clever/Prelude.lean`, `Clever/Prelude/hw.clv`, `Clever/Backend/CVec.lean`, `Clever/Cli/Vector.lean`, `Clever/Tests/{VecPrim,Hw}.lean`, `tools/expects/vector.py`, `tests/cases/{vec,hw}_*`, `tests/cases/err_vec_*`, `tests/vec/`, `tests/hw/`, `examples/{chacha20,poly1305,aes,ghash,aes_gcm,sha256_hw,sha512_hw,keccak,mlkem_ntt}.clv`, `tools/bench_crypto.py`, `tests/perf/crypto/{sha256,sha512,keccak,chacha20poly1305,aes256gcm,mlkem_ntt}/` |
+| **Safety/Parallel** (secret types, parallel construct, runtime, law tooling) | `Clever/Prim/Ct.lean`, `Clever/Core/{Secrecy,ParOutline}.lean`, `Clever/Flow/ParThunk.lean`, `Clever/Tools/{Gen,Test,Mutate,Equiv}.lean`, `Clever/Cli/Safety.lean`, `Clever/Backend/Metal.lean` (stage 2), `runtime/*`, `Clever/Tests/{Secrecy,Par,Tools}.lean`, `tools/expects/safety.py`, `tests/cases/{sec,par}_*`, `tests/cases/err_{sec,par}_*`, `tests/par/`, `tests/tools/`, `examples/{par_hash,x25519_secret}.clv`, `tests/perf/crypto/par_hash/` |
+
+`tools/check_asm.py` takes its expectations from one file per check under
+`tests/asm/<name>.toml`, so Vector and Safety add checks without editing the tool.
+`tools/bench_crypto.py` discovers benchmarks as directories under `tests/perf/crypto/`, each
+with a `bench.toml`, a `.clv` source (or a path into `examples/`) and a `rust/` crate
+exporting the same C signature (§14).
+
+### 13.3 Dependencies between implementers
+
+| Needs | From | Until then |
+|---|---|---|
+| Vector, Safety: everything in shared files | Core: foundation (§2) | work in own new files: `VecPrim.eval` and its tests, the prelude references as plain Clever over arrays, the runtime and its tests, the input generator, Rust baselines |
+| Vector: `Vec.loadLe` / `load` / `store` | Core: slice places and the bounds-check helper in Lower | build vectors from lanes |
+| Vector: tuple results for `sha256Rounds4` etc. | Core: tuples | |
+| Safety: `par for` over `.chunks` | Core: slices | `ParOutline` on a hand-built Core test |
+| Safety: `ensures` laws in `clever test` | Core: contracts | plain laws |
+| Safety: secret hardware intrinsics (§8.3) | Vector: prelude | |
+| Core: `clever trust --lines` | Safety: `spec-mutate` result file | count all bodies as unpinned |
+
+### 13.4 Commits and merging
+
+Rules of the repository apply: many small commits, subject `<area>: <imperative summary>`
+of at most 72 characters, a wrapped body saying why and what, every commit builds. Rebase
+your branch on `main` before each merge; `main` moves by fast-forward only. Before a merge:
+`lake build`, `tests/run.sh`, `tests/run.sh --no-opt`, `proofs/check.sh`,
+`python3 tools/fuzz/regress.py`, and your own test scripts. At most four parallel build
+jobs; no fuzz or mutation run longer than two minutes or 300 programs.
+
+---
+
+## 14. Benchmarks and acceptance
+
+The user asked for jaw-dropping cryptographic performance, measured honestly. This section
+says what is measured and what may be claimed.
+
+### 14.1 Protocol
+
+One tool, `tools/bench_crypto.py`, modelled on `tools/bench_perf.py`:
+
+- Clever and Rust are built and timed **in the same run**, as fresh processes in alternating
+  order that reverses every other round, after one discarded warmup round, at least 7 samples
+  (default 15).
+- Both sides are called through the same C driver with the same buffers; every timed result
+  must be bit-identical to the others and to a known answer.
+- Reported per benchmark: median, fastest sample, median of paired ratios, rounds won, the
+  load average at start, and the toolchain versions. **Verdict**: *win* if the paired median
+  is below 0.95 and Clever is faster in at least two thirds of rounds; *loss* above 1.05;
+  otherwise *tie*. Losses and ties go in the table like wins.
+- Never compare with a number from another run. Say that the machine is shared and noisy.
+
+### 14.2 Workloads and baselines
+
+For each workload two Rust baselines are measured when both exist: the best **pure Rust**
+crate and the best implementation **callable from Rust** (which may be assembly underneath).
+The implementer must confirm which code path the baseline takes on this CPU (hardware
+instructions or not) and record it; crate versions are pinned by `Cargo.lock`.
+
+| Workload | Clever features exercised | Candidate baselines |
+|---|---|---|
+| SHA-256, 64 B / 1 KiB / 1 MiB | slices, hardware intrinsics | `sha2`; `ring` or `aws-lc-rs` |
+| SHA-512, same sizes | same | `sha2`; `aws-lc-rs` |
+| Keccak-f[1600], SHA3-256 1 MiB | slices, scalar and `Vec<U64,2>` with SHA-3 helpers | `sha3` / `keccak`; `aws-lc-rs` |
+| ChaCha20-Poly1305, 1 KiB / 64 KiB | vectors, carries | `chacha20poly1305`; `ring` |
+| AES-256-GCM, 1 KiB / 64 KiB | AES and `clmul` intrinsics | `aes-gcm`; `ring` or `aws-lc-rs` |
+| X25519 scalar multiplication | carries, `mulWide`, secret types | `x25519-dalek`; `aws-lc-rs` |
+| 256-bit and 381-bit Montgomery multiplication | carries, contracts | `p256` / `ark-ff`; `blst` |
+| ML-KEM-768 NTT and inverse NTT | vectors (`mulHi`, `mulWideLo`) | `ml-kem`; `libcrux-ml-kem` |
+| Hash 2^20 64-byte leaves (SHA-256) | `par for` | the SHA-256 baseline under `rayon` |
+| Poseidon2 (existing) | contracts removing checks | `qp-poseidon-core` (existing fixture) |
+
+### 14.3 What may be claimed
+
+- Single-stream SHA-2 and AES-GCM with hardware instructions are bounded by instruction
+  latency; against tuned assembly the realistic ceiling is a tie. A tie there is reported as
+  a tie.
+- Wins are most plausible where the Rust baseline is scalar or generic and Clever can be
+  specialized and check-free (field arithmetic, NTT, Keccak, multi-buffer and parallel
+  hashing). Whether they materialize is an empirical question; the spec does not promise a
+  number.
+- Each win must name its cause (which instruction selection, which removed checks, which
+  parallelism), as `docs/PERF.md` does for the wasm multiply, and say whether Rust could do
+  the same.
+- "Proofs pay rent" is demonstrated only by a pair of builds of the same source with and
+  without `--use-proofs`, timed in the same run, with the trust report showing which checks
+  the proofs removed.
+
+---
+
+## 15. Order of work
+
+Each line is mergeable on its own. "Done" means the required tests of that section pass on
+every backend the section lists, and v0 programs still produce identical output (§1.2).
+
+| Step | Core | Vector | Safety/Parallel |
+|---|---|---|---|
+| 0 | Foundation F1–F6 | `VecPrim.eval` + unit tests; Rust baselines and `bench_crypto.py` skeleton | runtime + `tests/par` on hand-written C; input generator |
+| 1 | Tuples (§4), carries (§5) | Vec types and primitives on interp, C, lean (§7) | `clever test` (§11.1) |
+| 2 | Slices (§3), harness with buffers | Vec load/store; wasm-c with simd128; ChaCha20 | `Secrecy` (§9) |
+| 3 | Contracts on the reference path (§6.1–6.3) | Prelude and hardware intrinsics (§8); SHA-256, AES-GCM | `par for` on CPU (§10.1–10.4) |
+| 4 | Fact set, `--use-proofs`, `clever prove` (§6.4–6.5, §11.4) | Keccak, ML-KEM NTT, Poly1305; benchmarks | `spec-mutate`, `equiv` (§11.2–11.3) |
+| 5 | `clever trust` (§12); field-arithmetic examples and benchmarks | wasm-direct scalarization (optional) | secret X25519; parallel benchmark; Metal (optional) |
+
+---
+
+## 16. Not in v1
+
+Stated so that nobody builds them by accident, and so that reports can say "refused" rather
+than "missing":
+
+- Slices stored in variables, records or results; disjoint `&mut` sub-borrows of one buffer
+  in one call; slices of records, `Bool`, `U128` or `Vec`.
+- Tuple variables, tuple parameters, nested tuples.
+- `Vec` in arrays, records, constants or exported signatures; variable shift, lane or
+  shuffle indices; signed lanes; saturating arithmetic; table lookup (`tbl` / `pshufb`).
+- Run-time CPU feature dispatch; x86 hardware mappings beyond optional.
+- Secrecy-polymorphic user functions; wiping secrets; setting the DIT bit; any claim about
+  the timing of machine code.
+- Run-time checking of `ensures`; contracts on `extern` results; quantifiers in clauses;
+  discharging a `requires` by anything beyond the fact set.
+- `while` loops, recursion, heap allocation.
+- Threads in wasm; nested or reducing parallel loops (`par` with accumulation); atomics.
+- Proven compiler passes. Every pass remains tested, and the trust report says so.
+
+---
+
+## 17. Amendments
+
+A change to this contract is a commit `spec: <what changed>` that edits the section and adds
+a dated line here saying what changed and why. Implementation never silently diverges from
+the text: if a rule turns out wrong or unimplementable, amend first, then implement.
+
+- 2026-11-10: first version.
