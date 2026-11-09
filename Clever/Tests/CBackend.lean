@@ -278,6 +278,54 @@ def glAdd : Func := fn "gl_add" [0, 1] [u64]
    .bin 5 .uge .w128 (lc 4) (.imm .w128 P), .bin 6 .sub .w128 (lc 4) (.imm .w128 P),
    .select 7 u128 (lc 5) (lc 6) (lc 4), .trunc 8 .w128 .w64 (lc 7), .ret [lc 8]]
 
+/-- Goldilocks multiplication: `mul` + `mulhi_u` and the plonky2 `reduce128`, with slots. -/
+def glMul : Func := fn "gl_mul" [0, 1] [u64]
+  [mkLocal 0 "a" u64, mkLocal 1 "b" u64, mkLocal 2 "lo" u64, mkLocal 3 "hi" u64,
+   mkLocal 4 "hh" u64, mkLocal 5 "hl" u64, mkLocal 6 "t0" u64 true, mkLocal 7 "borrow" bool_,
+   mkLocal 8 "d" u64, mkLocal 9 "d2" u64, mkLocal 10 "t1" u64, mkLocal 11 "t2" u64 true,
+   mkLocal 12 "s" u64, mkLocal 13 "carry" bool_, mkLocal 14 "s3" u64, mkLocal 15 "ge" bool_,
+   mkLocal 16 "s4" u64]
+  [.bin 2 .mul .w64 (lc 0) (lc 1), .bin 3 .mulhiU .w64 (lc 0) (lc 1),
+   .bin 4 .lshr .w64 (lc 3) (i64 32), .bin 5 .and .w64 (lc 3) (i64 0xffffffff),
+   .bin 7 .ult .w64 (lc 2) (lc 4), .bin 8 .sub .w64 (lc 2) (lc 4), .mov 6 (lc 8),
+   .ite (lc 7) [.bin 9 .sub .w64 (lc 6) (i64 EPS), .mov 6 (lc 9)] [],
+   .bin 10 .mul .w64 (lc 5) (i64 EPS),
+   .bin 12 .add .w64 (lc 6) (lc 10), .mov 11 (lc 12), .bin 13 .ult .w64 (lc 12) (lc 10),
+   .ite (lc 13) [.bin 14 .add .w64 (lc 11) (i64 EPS), .mov 11 (lc 14)] [],
+   .bin 15 .uge .w64 (lc 11) (i64 P),
+   .ite (lc 15) [.bin 16 .sub .w64 (lc 11) (i64 P), .mov 11 (lc 16)] [],
+   .ret [lc 11]]
+
+/-- `acc = Σ i*i` for `i < n`, stopping early once `acc > limit` (block/loop/brIf/br). -/
+def sumSq : Func := fn "sum_sq" [0, 1] [u64]
+  [mkLocal 0 "n" u64, mkLocal 1 "limit" u64, mkLocal 2 "i" u64 true, mkLocal 3 "acc" u64 true,
+   mkLocal 4 "done" bool_, mkLocal 5 "sq" u64, mkLocal 6 "acc2" u64, mkLocal 7 "over" bool_,
+   mkLocal 8 "i2" u64]
+  [.mov 2 (i64 0), .mov 3 (i64 0),
+   .block "exit" [.loop "top" [
+      .bin 4 .uge .w64 (lc 2) (lc 0), .brIf (lc 4) "exit",
+      .bin 5 .mul .w64 (lc 2) (lc 2), .bin 6 .add .w64 (lc 3) (lc 5), .mov 3 (lc 6),
+      .bin 7 .ugt .w64 (lc 3) (lc 1), .brIf (lc 7) "exit",
+      .bin 8 .add .w64 (lc 2) (i64 1), .mov 2 (lc 8), .br "top"]],
+   .ret [lc 3]]
+
+/-- Nested loops; the inner loop breaks out of the outer one (`br` to an outer block). -/
+def countPairs : Func := fn "count_pairs" [0] [u32]
+  [mkLocal 0 "n" u32, mkLocal 1 "i" u32 true, mkLocal 2 "j" u32 true, mkLocal 3 "c" u32 true,
+   mkLocal 4 "t" bool_, mkLocal 5 "t2" bool_, mkLocal 6 "x" u32, mkLocal 7 "y" u32,
+   mkLocal 8 "c2" u32, mkLocal 9 "t3" bool_, mkLocal 10 "j2" u32, mkLocal 11 "i2" u32]
+  [.mov 1 (i32 0), .mov 3 (i32 0),
+   .block "o exit" [.loop "o.top" [
+     .bin 4 .uge .w32 (lc 1) (lc 0), .brIf (lc 4) "o exit", .mov 2 (i32 0),
+     .block "i'exit" [.loop "i'top" [
+       .bin 5 .uge .w32 (lc 2) (lc 0), .brIf (lc 5) "i'exit",
+       .bin 6 .xor .w32 (lc 1) (lc 2), .bin 7 .and .w32 (lc 6) (i32 1),
+       .ite (lc 7) [.bin 8 .add .w32 (lc 3) (i32 1), .mov 3 (lc 8)] [],
+       .bin 9 .uge .w32 (lc 3) (i32 1000), .brIf (lc 9) "o exit",
+       .bin 10 .add .w32 (lc 2) (i32 1), .mov 2 (lc 10), .br "i'top"]],
+     .bin 11 .add .w32 (lc 1) (i32 1), .mov 1 (lc 11), .br "o.top"]],
+   .ret [lc 3]]
+
 def boolEqv : Func := fn "bool_eqv" [0, 1] [bool_]
   [mkLocal 0 "a" bool_, mkLocal 1 "b" bool_, mkLocal 2 "x" bool_, mkLocal 3 "n" bool_]
   [.bin 2 .xor .w1 (lc 0) (lc 1), .not 3 .w1 (lc 2), .ret [lc 3]]
@@ -286,6 +334,23 @@ def isEven : Func := fn "is_even" [0] [bool_]
   [mkLocal 0 "x" u64, mkLocal 1 "t" bool_, mkLocal 2 "r" bool_]
   [.trunc 1 .w64 .w1 (lc 0), .not 2 .w1 (lc 1), .ret [lc 2]]
 
+def checkedAdd : Func := fn "checked_add" [0, 1] [u64]
+  [mkLocal 0 "a" u64, mkLocal 1 "b" u64, mkLocal 2 "s" u64, mkLocal 3 "ov" bool_]
+  [.bin 2 .add .w64 (lc 0) (lc 1), .bin 3 .ult .w64 (lc 2) (lc 0),
+   .ite (lc 3) [.trap .overflow] [], .ret [lc 2]]
+
+def shlChecked : Func := fn "shl_checked" [0, 1] [u64]
+  [mkLocal 0 "x" u64, mkLocal 1 "k" u64, mkLocal 2 "bad" bool_, mkLocal 3 "r" u64]
+  [.bin 2 .uge .w64 (lc 1) (i64 64), .ite (lc 2) [.trap .badShift] [],
+   .bin 3 .shl .w64 (lc 0) (lc 1), .ret [lc 3]]
+
+/-- Every path returns inside an `ite`; the printer must add a trailing trap. -/
+def pick : Func := fn "pick" [0] [u64]
+  [mkLocal 0 "x" u64, mkLocal 1 "c" bool_]
+  [.bin 1 .ugt .w64 (lc 0) (i64 5), .ite (lc 1) [.ret [i64 1]] [.ret [i64 2]]]
+
+def alwaysTrap : Func := fn "always_trap" [] [u64] [] [.trap .unreachable]
+
 /-- 128-bit arithmetic: `rotl((a*b) / (b|1), 77)`. -/
 def u128Mix : Func := fn "u128_mix" [0, 1] [u128]
   [mkLocal 0 "a" u128, mkLocal 1 "b" u128, mkLocal 2 "m" u128, mkLocal 3 "d" u128,
@@ -293,12 +358,19 @@ def u128Mix : Func := fn "u128_mix" [0, 1] [u128]
   [.bin 2 .mul .w128 (lc 0) (lc 1), .bin 3 .or .w128 (lc 1) (.imm .w128 1),
    .bin 4 .udiv .w128 (lc 2) (lc 3), .bin 5 .rotl .w128 (lc 4) (.imm .w128 77), .ret [lc 5]]
 
+/-- A loop whose label is never branched to (prints without a C label) and an unused,
+uncalled static function. -/
+def noBackEdge : Func := fn "no_back_edge" [0] [u64]
+  [mkLocal 0 "x" u64, mkLocal 1 "y" u64, mkLocal 2 "unused" u64]
+  [.loop "l" [.bin 1 .add .w64 (lc 0) (i64 1)], .block "b" [], .ret [lc 1]]
+
 def deadStatic : Func := fn "dead" [0] []
   [mkLocal 0 "x" u64, mkLocal 1 "y" u64] [.bin 1 .add .w64 (lc 0) (i64 1)] (export_ := false)
 
 /-- Hand-built Flow functions for `tests/c/progs_harness.c`. -/
 def progsModule : Module := {
-  funcs := [glAdd, boolEqv, isEven, u128Mix, deadStatic]
+  funcs := [glAdd, glMul, sumSq, countPairs, boolEqv, isEven, checkedAdd, shlChecked, pick,
+            alwaysTrap, u128Mix, noBackEdge, deadStatic]
   target := some .c }
 
 /-! ## `#guard` checks -/
@@ -323,6 +395,10 @@ def one (f : Func) : Module := { funcs := [f], target := some .c }
 
 -- shapes of the output
 #guard contains (outOf progsModule) "uint64_t gl_add(uint64_t v0_a, uint64_t v1_b)"
+#guard contains (outOf progsModule) "__builtin_trap(); /* unreachable: fell off the end */"
+#guard contains (outOf progsModule) "(uint64_t)(((clv_u128)v0_a * v1_b) >> 64)"
+#guard !contains (outOf progsModule) "v2_unused"      -- unreferenced locals are not declared
+#guard contains (outOf progsModule) "/* loop l (no back edge) */"
 
 -- error handling
 def badLocal : Func := fn "f" [0] [u64] [mkLocal 0 "a" u64] [.ret [lc 7]]
@@ -338,6 +414,12 @@ def badMulhi : Func := fn "f" [0] [u128] [mkLocal 0 "a" u128, mkLocal 1 "r" u128
 
 def badImm : Func := fn "f" [] [.bv .w8] [] [.ret [.imm .w8 256]]
 #guard contains (errOf (one badImm)) "immediate 256 does not fit"
+
+def badBr : Func := fn "f" [] [] [] [.block "a" [], .br "a"]
+#guard contains (errOf (one badBr)) "not an enclosing"
+
+def dupLabel : Func := fn "f" [] [] [] [.block "a" [], .block "a" []]
+#guard contains (errOf (one dupLabel)) "duplicate label a"
 
 def badRet : Func := fn "f" [] [u64] [] [.ret []]
 #guard contains (errOf (one badRet)) "ret with 0 values"

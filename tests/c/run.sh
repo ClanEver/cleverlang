@@ -35,6 +35,20 @@ for cfg in "${configs[@]}"; do
   $CC $STD $cfg "$OUT/progs.c" tests/c/progs_harness.c -o "$OUT/progs_test"
   "$OUT/ops_test" || fail=1
   "$OUT/progs_test" || fail=1
+  for t in checked_add shl_checked always_trap; do
+    if ! "$OUT/progs_test" notrap "$t" >/dev/null; then
+      echo "FAIL: $t trapped on good input"; fail=1
+    fi
+    set +e
+    ( "$OUT/progs_test" trap "$t" >/dev/null 2>&1; exit $? ) 2>/dev/null
+    rc=$?
+    set -e
+    # killed by a signal: shell reports 128+signo (SIGILL=4, SIGTRAP=5)
+    if [ "$rc" -le 128 ]; then
+      echo "FAIL: $t did not trap (exit $rc)"; fail=1
+    fi
+  done
+  echo "traps ok"
 done
 
 if [ "$fail" -ne 0 ]; then echo "C BACKEND TESTS FAILED"; exit 1; fi

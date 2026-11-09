@@ -108,6 +108,10 @@ structure FCtx where
   fname   : String
   locals  : Std.HashMap LocalId Local
   results : List VTy
+  /-- Flow label ↦ C label. -/
+  labels  : Std.HashMap String String
+  /-- Labels that are targets of some `br` / `brIf`. -/
+  used    : Std.HashMap String Unit
 
 /-- Module-level context. -/
 structure MCtx where
@@ -288,6 +292,38 @@ partial def inst (mc : MCtx) (fc : FCtx) (ind : String) (encl : List String) : I
     unless t == l.ty do
       fail s!"C backend: function {fc.fname}: mov of {t} into {lname l} : {l.ty}"
     emit s!"{ind}{lname l} = {← plain fc src};"
+  | .trap r => emit s!"{ind}__builtin_trap(); /* {r} */"
+  | .block lab body => do
+    let some cl := fc.labels.get? lab
+      | fail s!"C backend: internal error (label {lab})"
+    emit s!"{ind}\{ /* block {commentSafe lab} */"
+    insts mc fc (ind ++ "  ") (lab :: encl) body
+    emit s!"{ind}}"
+    if fc.used.contains lab then emit s!"{ind}{cl}:;"
+  | .loop lab body => do
+    let some cl := fc.labels.get? lab
+      | fail s!"C backend: internal error (label {lab})"
+    if fc.used.contains lab then emit s!"{ind}{cl}:; /* loop {commentSafe lab} */"
+    else emit s!"{ind}/* loop {commentSafe lab} (no back edge) */"
+    emit s!"{ind}\{"
+    insts mc fc (ind ++ "  ") (lab :: encl) body
+    emit s!"{ind}}"
+  | .ite c t e => do
+    emit s!"{ind}if ({← cond fc c}) \{"
+    insts mc fc (ind ++ "  ") encl t
+    if e.isEmpty then emit s!"{ind}}"
+    else
+      emit s!"{ind}} else \{"
+      insts mc fc (ind ++ "  ") encl e
+      emit s!"{ind}}"
+  | .br lab => do
+    unless encl.contains lab do
+      fail s!"C backend: function {fc.fname}: br to {lab}, which is not an enclosing block/loop"
+    emit s!"{ind}goto {fc.labels.getD lab "?"};"
+  | .brIf c lab => do
+    unless encl.contains lab do
+      fail s!"C backend: function {fc.fname}: br_if to {lab}, which is not an enclosing block/loop"
+    emit s!"{ind}if ({← cond fc c}) goto {fc.labels.getD lab "?"};"
   | .ret vals => do
     unless vals.length == fc.results.length do
       fail s!"C backend: function {fc.fname}: ret with {vals.length} values, function returns {fc.results.length}"
@@ -305,6 +341,19 @@ partial def inst (mc : MCtx) (fc : FCtx) (ind : String) (encl : List String) : I
 end
 
 /-! ## Functions and module -/
+
+/-- All labels defined (in order) and all labels branched to. -/
+partial def collectLabels : List Inst → List String × List String
+  | [] => ([], [])
+  | i :: is =>
+    let (d, u) := collectLabels is
+    let (d', u') := match i with
+      | .block l b | .loop l b => let (d, u) := collectLabels b; (l :: d, u)
+      | .ite _ t e => let (d1, u1) := collectLabels t; let (d2, u2) := collectLabels e
+                      (d1 ++ d2, u1 ++ u2)
+      | .br l | .brIf _ l => ([], [l])
+      | _ => ([], [])
+    (d' ++ d, u' ++ u)
 
 def opLocals : Operand → List LocalId
   | .local id => [id]
@@ -337,6 +386,13 @@ partial def usesDefs : List Inst → List LocalId × List LocalId
       | .trap _ | .br _ => ([], [])
     (r' ++ r, w' ++ w)
 
+/-- May control fall off the end of this instruction list? (Conservative: `true` unless the
+last instruction is `ret` / `trap` / `br`.) -/
+def mayFallOff (is : List Inst) : Bool :=
+  match is.getLast? with
+  | some (.ret _) | some (.trap _) | some (.br _) => false
+  | _ => true
+
 /-- C prototype of a function. -/
 def signature (cname : String) (f : Func) (locals : Std.HashMap LocalId Local) :
     Except String String := do
@@ -356,8 +412,17 @@ def emitFunc (mc : MCtx) (cname : String) (f : Func) : Except String (List Strin
       throw s!"C backend: function {f.name}: parameter {p} is not a declared local"
   if f.params.eraseDups.length != f.params.length then
     throw s!"C backend: function {f.name}: duplicate parameter"
-  let fc : FCtx := { fname := f.name, locals, results := f.results }
-  let body : M Unit := insts mc fc "  " [] f.body
+  let (defs, uses) := collectLabels f.body
+  let mut labels : Std.HashMap String String := {}
+  for (l, k) in defs.zipIdx do
+    if labels.contains l then throw s!"C backend: function {f.name}: duplicate label {l}"
+    labels := labels.insert l s!"L{k}_{sanitize l}"
+  let used : Std.HashMap String Unit := uses.foldl (fun m l => m.insert l ()) {}
+  let fc : FCtx := { fname := f.name, locals, results := f.results, labels, used }
+  let body : M Unit := do
+    insts mc fc "  " [] f.body
+    if !f.results.isEmpty && mayFallOff f.body then
+      emit "  __builtin_trap(); /* unreachable: fell off the end */"
   let ((), st) ← body.run {}
   let sig ← signature cname f locals
   let (reads, writes) := usesDefs f.body

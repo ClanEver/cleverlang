@@ -4,6 +4,8 @@
  * by pointer, sret, struct return for two results, extern imports).
  *
  *   progs_harness            run all value checks, print a summary, exit 0 iff all pass
+ *   progs_harness trap NAME  call a function that must trap (the process must die by signal)
+ *   progs_harness notrap NAME  the same call with arguments that must not trap (exit 0)
  */
 #include <stdint.h>
 #include <stdbool.h>
@@ -13,9 +15,17 @@
 __extension__ typedef unsigned __int128 u128;
 
 extern uint64_t gl_add(uint64_t, uint64_t);
+extern uint64_t gl_mul(uint64_t, uint64_t);
+extern uint64_t sum_sq(uint64_t, uint64_t);
+extern uint32_t count_pairs(uint32_t);
 extern bool bool_eqv(bool, bool);
 extern bool is_even(uint64_t);
+extern uint64_t checked_add(uint64_t, uint64_t);
+extern uint64_t shl_checked(uint64_t, uint64_t);
+extern uint64_t pick(uint64_t);
+extern uint64_t always_trap(void);
 extern u128 u128_mix(u128, u128);
+extern uint64_t no_back_edge(uint64_t);
 
 static const uint64_t P = 0xffffffff00000001ull;
 static long checks = 0, fails = 0;
@@ -31,9 +41,37 @@ static uint64_t next(void) {           /* splitmix64 */
   return z ^ (z >> 31);
 }
 
+static uint64_t ref_sum_sq(uint64_t n, uint64_t limit) {
+  uint64_t acc = 0;
+  for (uint64_t i = 0; i < n; i++) { acc += i * i; if (acc > limit) break; }
+  return acc;
+}
+
+static uint32_t ref_count_pairs(uint32_t n) {
+  uint32_t c = 0;
+  for (uint32_t i = 0; i < n; i++)
+    for (uint32_t j = 0; j < n; j++) {
+      if ((i ^ j) & 1) c++;
+      if (c >= 1000) return c;
+    }
+  return c;
+}
+
 static u128 rotl128(u128 x, unsigned k) { k &= 127; return k ? (x << k) | (x >> (128 - k)) : x; }
 
+static int run_traps(const char *mode, const char *name) {
+  int trap = strcmp(mode, "trap") == 0;
+  volatile uint64_t sink = 0;
+  if (!strcmp(name, "checked_add")) sink = checked_add(trap ? UINT64_MAX : 5, 1);
+  else if (!strcmp(name, "shl_checked")) sink = shl_checked(1, trap ? 64 : 63);
+  else if (!strcmp(name, "always_trap")) { if (trap) sink = always_trap(); }
+  else { printf("unknown trap test %s\n", name); return 2; }
+  printf("%s %s returned %llu\n", mode, name, (unsigned long long)sink);
+  return 0;
+}
+
 int main(int argc, char **argv) {
+  if (argc == 3) return run_traps(argv[1], argv[2]);
 
   /* Goldilocks */
   for (int k = 0; k < 20000; k++) {
@@ -41,7 +79,17 @@ int main(int argc, char **argv) {
     if (k < 4) { a = k & 1 ? P - 1 : 0; b = k & 2 ? P - 1 : 1; }
     uint64_t ar = a % P, br = b % P;
     CHECK(gl_add(ar, br) == (uint64_t)(((u128)ar + br) % P), "gl_add %llu %llu", (unsigned long long)ar, (unsigned long long)br);
+    CHECK(gl_mul(a, b) == (uint64_t)(((u128)a * b) % P), "gl_mul %llx %llx", (unsigned long long)a, (unsigned long long)b);
   }
+  CHECK(gl_mul(UINT64_MAX, UINT64_MAX) == (uint64_t)(((u128)UINT64_MAX * UINT64_MAX) % P), "gl_mul max");
+
+  /* loops */
+  for (uint64_t n = 0; n < 200; n += 7)
+    for (uint64_t lim = 0; lim < 3000000; lim = lim * 3 + 11)
+      CHECK(sum_sq(n, lim) == ref_sum_sq(n, lim), "sum_sq %llu %llu", (unsigned long long)n, (unsigned long long)lim);
+  CHECK(sum_sq(5000000, UINT64_MAX) == ref_sum_sq(5000000, UINT64_MAX), "sum_sq wrap");
+  for (uint32_t n = 0; n < 80; n++)
+    CHECK(count_pairs(n) == ref_count_pairs(n), "count_pairs %u: %u vs %u", n, count_pairs(n), ref_count_pairs(n));
 
   /* calls */
   for (int k = 0; k < 1000; k++) {
@@ -57,6 +105,10 @@ int main(int argc, char **argv) {
     for (int b = 0; b < 2; b++) CHECK(bool_eqv(a, b) == (a == b), "bool_eqv %d %d", a, b);
   for (uint64_t x = 0; x < 10; x++) CHECK(is_even(x) == (x % 2 == 0), "is_even %llu", (unsigned long long)x);
   CHECK(is_even(UINT64_MAX) == false, "is_even max");
+  for (uint64_t x = 0; x < 10; x++) CHECK(pick(x) == (x > 5 ? 1 : 2), "pick");
+  CHECK(checked_add(1, 2) == 3, "checked_add");
+  CHECK(shl_checked(3, 63) == (3ull << 63), "shl_checked");
+  CHECK(no_back_edge(41) == 42, "no_back_edge");
 
   printf("progs: %ld checks, %ld failures\n", checks, fails);
   return fails != 0;
