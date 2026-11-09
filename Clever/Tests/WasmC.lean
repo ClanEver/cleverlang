@@ -1,7 +1,7 @@
 import Clever.Driver
 
 /-!
-# Tests for the LLVM wasm route (`clever wasm --via-c`)
+# Tests for the LLVM wasm route (`clever wasm`, the default route)
 
 Not part of the main build. Run from the repository root:
 ```
@@ -11,7 +11,7 @@ lake build && lake env lean Clever/Tests/WasmC.lean
 (`Backend.C.emitCWith .wasm32`): no 128-bit C type or `__int128` arithmetic, `mulhiU 64` through
 the `clv_mulhi64` helper, wasm export / import names as attributes, and the same export-name
 rules as the direct backend. Running the linked modules is the job of the differential suite
-(`tests/run.sh --targets wasm-llvm`).
+(`tests/run.sh --targets wasm`).
 -/
 
 open Clever Clever.Flow

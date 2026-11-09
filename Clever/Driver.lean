@@ -64,7 +64,7 @@ def compileC (src : String) (optimize : Bool := true) : Except String String := 
   let core ← frontend src
   Backend.C.emitC (← toFlow core .c optimize)
 
-/-- Core → Flow for the LLVM wasm route (`clever wasm --via-c`): lowered like the C path
+/-- Core → Flow for the LLVM wasm route (`clever wasm`, the default): lowered like the C path
 (small literal loops expanded, since clang schedules straight-line code well), optimized,
 legalized for `.wasm` keeping `mulhiU 64` (`Legalize.legalizeWasmC`: no 128-bit values,
 128-bit division by the Flow helper) and folded again, as on the direct wasm path. -/
@@ -98,7 +98,7 @@ def wasmCFlags : List String :=
 /-- Default optimization flags of the LLVM wasm route (`CLEVER_WASM_CFLAGS` replaces them).
 The `__int128` C route was fastest with `-O3 -mllvm -inline-threshold=100`. On this route,
 plain `-O3` ties on noncanonical Poseidon2 and is 9-13% faster on canonical Poseidon2, at the
-same size (docs/WASM-PERFORMANCE.md). -/
+same size (docs/PERF.md). -/
 def wasmCOptFlags : List String := ["-O3"]
 
 def compileWasm (src : String) (optimize : Bool := true) : Except String ByteArray := do
