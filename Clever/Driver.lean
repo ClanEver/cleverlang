@@ -185,12 +185,17 @@ def parseCall (core : Core.Program) (fn : String) (args : List String) :
     | .ok v => .ok v
     | .error e => .error s!"parameter `{p.name}`: {e}"
 
-/-- `clever run`: compile `src` for the interpreter and call `fn` with the given arguments. -/
-def run (src : String) (fn : String) (args : List String) :
-    Except String Flow.Interp.RunResult := do
+/-- `clever run`: compile `src` for the interpreter and call `fn` with the given arguments.
+
+With `t = .c` or `.wasm` the interpreter instead runs the Flow module that target's backend
+prints (optimized unless `optimize = false`, then legalized). The differential fuzzer uses
+this to compare the optimizer's output with the reference text exactly, trap reasons
+included, rather than only `value` / `TRAP` as seen through a backend. -/
+def run (src : String) (fn : String) (args : List String) (t : Target := .interp)
+    (optimize : Bool := true) : Except String Flow.Interp.RunResult := do
   let core ← frontend src
   let vals ← parseCall core fn args
-  let m ← toFlow core .interp
+  let m ← toFlow core t optimize
   Flow.Interp.runFunction core m fn vals
 
 /-- `clever lean F --calls CALLS`: the Lean model followed by one `#eval` pair per call line

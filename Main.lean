@@ -6,6 +6,8 @@ import Clever
 ```
 clever check F                 parse + elaborate + ownership check; prints `ok`
 clever run F fn args...        run `fn` in the reference interpreter (args: see Driver)
+clever run F fn args... --target c|wasm [--no-opt]
+                               interpret the Flow that target's backend prints instead
 clever c F [-o out.c]          emit C (stdout if no -o)
 clever wasm F -o out.wasm      emit a wasm binary (-o required)
 clever lean F [-o Model.lean] [--calls CALLS]
@@ -17,7 +19,7 @@ clever ast F | core F | flow F [--target T]   debug dumps (Repr)
 ```
 `c`, `wasm`, `wgsl` and `flow` run `Flow.Optimize` unless `--no-opt` is given; `--no-opt`
 restores the unoptimized lowering. `run` (the reference interpreter) and `lean` never
-optimize.
+optimize; `run --target c|wasm` interprets the optimized Flow of that target, as a check.
 Exit codes: 0 success; 1 compile error; 2 usage / IO error; 3 `run` trapped
 (the trap line is still printed on stdout).
 -/
@@ -27,7 +29,7 @@ open Clever
 def usage : String :=
 "usage:
   clever check F
-  clever run F fn args...
+  clever run F fn args... [--target c|wasm [--no-opt]]
   clever c F [-o out.c] [--no-opt]
   clever wasm F -o out.wasm [--no-opt]
   clever lean F [-o Model.lean] [--calls CALLS]
@@ -99,9 +101,15 @@ def cmdCheck (file : String) : IO UInt32 :=
       return 0
     | .error e => reportError file e
 
-def cmdRun (file fnName : String) (args : List String) : IO UInt32 :=
+def cmdRun (file fnName : String) (args : List String) (target : Option String)
+    (optimize : Bool) : IO UInt32 :=
   withSource file fun src => do
-    match Driver.run src fnName args with
+    let t ← match target with
+      | none => pure Flow.Target.interp
+      | some s => match Flow.Target.ofString? s with
+        | some t => pure t
+        | none => IO.eprintln s!"clever run: unknown target {s}"; return 2
+    match Driver.run src fnName args t optimize with
     | .ok r =>
       IO.println r.render
       return (if r.outcome matches .ok _ then 0 else 3)
@@ -127,7 +135,7 @@ def main (argv : List String) : IO UInt32 := do
   let (pos, { out, target, calls, optimize }) := parseOpts argv
   match pos with
   | ["check", file] => cmdCheck file
-  | "run" :: file :: fnName :: args => cmdRun file fnName args
+  | "run" :: file :: fnName :: args => cmdRun file fnName args target optimize
   | ["c", file] => emitWith file out (Driver.compileC · optimize)
   | ["wasm", file] => cmdWasm file out optimize
   | ["lean", file] => cmdLean file out calls
