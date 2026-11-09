@@ -157,6 +157,54 @@ def funcBody (ds : List SD) (f : String) : Option Core.Expr :=
   | .error _ => none
 
 mutual
+partial def opsE : Core.Expr → List Core.BinOp
+  | .binary _ _ op a b => op :: (opsE a ++ opsE b)
+  | .unary _ _ a | .cast _ _ a => opsE a
+  | .intrinsic _ _ as | .record _ _ as | .arrayLit _ as => as.flatMap opsE
+  | .call _ _ _ args => args.flatMap opsA
+  | .field _ r .. => opsE r
+  | .index _ _ a i _ => opsE a ++ opsE i
+  | .arrayRepeat _ e _ => opsE e
+  | .ite _ c a b => opsE c ++ opsE a ++ opsE b
+  | .block _ ss r => ss.flatMap opsS ++ opsE r
+  | _ => []
+partial def opsA : Core.CallArg → List Core.BinOp
+  | .val e | .refTemp e => opsE e
+  | .ref p | .refMut p => opsP p
+partial def opsP : Core.Place → List Core.BinOp
+  | .index _ _ b i _ => opsP b ++ opsE i
+  | .field _ b .. => opsP b
+  | _ => []
+partial def opsS : Core.Stmt → List Core.BinOp
+  | .let _ _ _ _ e | .ret _ e | .expr _ e => opsE e
+  | .assign _ p e => opsP p ++ opsE e
+  | .forRange _ _ _ lo hi body => opsE lo ++ opsE hi ++ body.flatMap opsS
+end
+
+mutual
+/-- `checked` flags of every index (expression or place), in order. -/
+partial def idxE : Core.Expr → List Bool
+  | .index _ _ a i c => idxE a ++ idxE i ++ [c]
+  | .binary _ _ _ a b => idxE a ++ idxE b
+  | .unary _ _ a | .cast _ _ a | .field _ a .. | .arrayRepeat _ a _ => idxE a
+  | .intrinsic _ _ as | .record _ _ as | .arrayLit _ as => as.flatMap idxE
+  | .call _ _ _ args => args.flatMap fun a => match a with
+    | .val e | .refTemp e => idxE e
+    | .ref p | .refMut p => idxP p
+  | .ite _ c a b => idxE c ++ idxE a ++ idxE b
+  | .block _ ss r => ss.flatMap idxS ++ idxE r
+  | _ => []
+partial def idxP : Core.Place → List Bool
+  | .index _ _ b i c => idxP b ++ idxE i ++ [c]
+  | .field _ b .. => idxP b
+  | _ => []
+partial def idxS : Core.Stmt → List Bool
+  | .let _ _ _ _ e | .ret _ e | .expr _ e => idxE e
+  | .assign _ p e => idxP p ++ idxE e
+  | .forRange _ _ _ lo hi body => idxE lo ++ idxE hi ++ body.flatMap idxS
+end
+
+mutual
 /-- All binder names (lets and for variables). -/
 partial def bindersE : Core.Expr → List String
   | .block _ ss r => ss.flatMap bindersS ++ bindersE r
@@ -172,6 +220,9 @@ partial def bindersS : Core.Stmt → List String
   | .forRange _ x _ lo hi body => x :: (bindersE lo ++ bindersE hi ++ body.flatMap bindersS)
   | .ret _ e | .expr _ e | .assign _ _ e => bindersE e
 end
+
+def opsOf (ds : List SD) (f : String) : List Core.BinOp := ((funcBody ds f).map opsE).getD []
+def idxOf (ds : List SD) (f : String) : List Bool := ((funcBody ds f).map idxE).getD []
 
 /-! ## Literal typing -/
 
@@ -262,6 +313,48 @@ def bools : List SD := [
 #guard run bools "sc" [U64 0] == "false"
 #guard run bools "sc2" [U64 0] == "true"
 #guard run bools "nsc" [U64 0] == "trap: divByZero"
+
+/-! ## Check elision -/
+
+def el (body : List SS) (ps : List Syntax.Param := [own "x" tU64, own "a" (tArr tU64 8)])
+    (r : ST := tU64) : List SD :=
+  [const_ "K" tU64 (n 5), const_ "Z" tU64 (n 0), fn "f" ps (some r) body]
+
+-- constants: literal + literal and const + literal elided; anything with a parameter checked
+#guard opsOf (el [ex (add (u64 1) (u64 2))]) "f" == [.addWrap]
+#guard opsOf (el [ex (add (v "K") (n 2))]) "f" == [.addWrap]
+#guard opsOf (el [ex (add (v "x") (n 2))]) "f" == [.addChecked]
+#guard opsOf (el [ex (add (n (2^64 - 1)) (n 1))]) "f" == [.addChecked]
+#guard opsOf (el [ex (sub (v "K") (n 5))]) "f" == [.subWrap]
+#guard opsOf (el [ex (sub (v "K") (n 6))]) "f" == [.subChecked]
+#guard opsOf (el [ex (mul (n (2^32 - 1)) (n (2^32 + 1)))]) "f" == [.mulWrap]
+#guard opsOf (el [ex (mul (n (2^32)) (n (2^32)))]) "f" == [.mulChecked]
+-- nonzero literal divisor
+#guard opsOf (el [ex (dv (v "x") (n 3))]) "f" == [.udivNZ]
+#guard opsOf (el [ex (rm (v "x") (v "K"))]) "f" == [.uremNZ]
+#guard opsOf (el [ex (dv (v "x") (v "Z"))]) "f" == [.udivChecked]
+#guard opsOf (el [ex (dv (v "x") (v "x"))]) "f" == [.udivChecked]
+-- literal shift amounts
+#guard opsOf (el [ex (shl (v "x") (n 63))]) "f" == [.shlInRange]
+#guard opsOf (el [ex (shr (v "x") (n 64))]) "f" == [.lshrChecked]
+#guard opsOf (el [ex (shr (v "x") (v "x"))]) "f" == [.lshrChecked]
+-- unary minus of literal 0 / of a parameter
+#guard opsOf (el [ex (neg (n 0))]) "f" == [.subWrap]
+#guard opsOf (el [ex (neg (v "x"))]) "f" == [.subChecked]
+-- literal indices
+#guard idxOf (el [ex (idx (v "a") (n 7))]) "f" == [false]
+#guard idxOf (el [ex (idx (v "a") (n 8))]) "f" == [true]
+#guard run (el [ex (idx (v "a") (n 8))]) "f" [U64 0, .array .u64 ((List.range 8).map U64)]
+  == "trap: outOfBounds"
+#guard idxOf (el [ex (idx (v "a") (v "x"))]) "f" == [true]
+#guard idxOf (el [ex (idx (v "a") (band (v "x") (n 15)))]) "f" == [true]
+#guard idxOf (el [ex (idx (v "a") (rm (v "x") (n 8)))]) "f" == [false]
+#guard idxOf (el [ex (idx (v "a") (shr (v "x") (n 61)))]) "f" == [false]
+-- elided programs still compute the right thing (the evaluator fails loudly on an elided
+-- check that would fail)
+#guard run (el [var_ "s" (u64 0),
+    for_ "i" (n 0) (n 8) [cset .add "s" (idx (v "a") (band (add (v "i") (v "x")) (n 7)))],
+    ex (v "s")]) "f" [U64 3, .array .u64 ((List.range 8).map U64)] == "28"
 
 /-! ## Unique binder names, shadowing -/
 
@@ -501,6 +594,10 @@ def borrows : List SD := [
   | some (.block _ ss _) => ss.any fun s => match s with
     | .expr _ (.call _ _ "inc" [.refMut (.index _ _ (.var _ "a" .own) _ true)]) => true | _ => false
   | _ => false)
+-- a `&mut` parameter re-borrowed as `&mut` (element of it): `bump` calls inc(a[0])
+#guard (match funcBody borrows "bump" with
+  | some (.block _ ss _) => ss.any (fun s => s matches .expr _ (.call _ _ "inc" [.refMut (.index _ _ (.var _ "a" .refMut) _ false)]))
+  | _ => false)
 
 /-! ## Ownership errors -/
 
@@ -624,6 +721,8 @@ def consts2 : List SD := consts.map fun d => match d with
       (p.findConst? "B").map (·.value) == some (.bool true) &&
       (p.findConst? "LAST").map (·.value) == some (U64 3)
   | .error _ => false)
+-- the index `a[LAST]` is a constant 3 < 4: elided
+#guard idxOf consts2 "f" == [false]
 #guard hasErr [const_ "X" tU8 (add (n 255) (n 1))] "cannot evaluate constant `X` at compile time: trap: overflow"
 #guard hasErr [const_ "X" tU64 (v "Y"), const_ "Y" tU64 (v "X")] "defined in terms of itself"
 #guard hasErr [fnE "f" [] (some tU64) (u64 1), const_ "X" tU64 (call "f" [])]

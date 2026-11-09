@@ -24,6 +24,16 @@ Owner: elaborator component. Establishes every invariant listed in `Clever/Core/
   `x'N`. Elab temporaries are `tmp'N`. (`'` cannot appear in surface identifiers.)
 * Recursion (direct or mutual) is rejected: v0 functions are total.
 
+## Check elision (invariant 7)
+Elab keeps an interval (`Range`) for every unsigned expression, built only from literals and
+folded scalar constants, propagated through `zext`, `trunc` (when the interval fits), `~`, and
+the arithmetic / bitwise / shift operators by exact interval arithmetic (`& m` gives `[0, m]`,
+`% m` gives `[0, m - 1]`, `>> k` divides, ...). Every other expression (variables, calls,
+loads, intrinsics) has the full range `[0, 2^w - 1]`.
+A check is elided exactly when the intervals prove it cannot fail:
+`a + b`: `a.hi + b.hi ≤ max`; `a - b`: `b.hi ≤ a.lo`; `a * b`: `a.hi * b.hi ≤ max`;
+`/ %`: `0 < b.lo`; `<< >>`: `b.hi < w`; `a[i]`: `i.hi < length`.
+
 ## Constant evaluation
 `Eval` is a small big-step evaluator for Core (same semantics as the Flow interpreter, with
 copy-in/copy-out for `&mut`, which is equivalent because the ownership checker forbids
@@ -110,6 +120,78 @@ partial def retype (e : Expr) (t : Ty) : Expr :=
 def nestIte (ty : Ty) : List Expr → List Expr → Expr → Expr
   | c :: cs, b :: bs, el => .ite ty c b (nestIte ty cs bs el)
   | _, _, el => el
+
+/-! ## Value ranges (check elision) -/
+
+/-- Inclusive interval of the possible values of an unsigned expression. -/
+structure Range where
+  lo : Nat
+  hi : Nat
+  deriving Repr, BEq, Inhabited
+
+namespace Range
+def full (w : Width) : Range := ⟨0, w.maxVal⟩
+def exact (n : Nat) : Range := ⟨n, n⟩
+def union (a b : Range) : Range := ⟨min a.lo b.lo, max a.hi b.hi⟩
+end Range
+
+/-- Smallest `2^k - 1 ≥ n`. -/
+def bitMask (n : Nat) : Nat := if n == 0 then 0 else 2 ^ (Nat.log2 n + 1) - 1
+
+/-- Interval of `a op b` (sound for every execution in which the op does not trap). -/
+def binRange (w : Width) (a b : Range) : BinOp → Range
+  | .addChecked | .addWrap =>
+    if a.hi + b.hi ≤ w.maxVal then ⟨a.lo + b.lo, a.hi + b.hi⟩ else .full w
+  | .subChecked => ⟨if b.hi ≤ a.lo then a.lo - b.hi else 0, a.hi - b.lo⟩
+  | .subWrap => if b.hi ≤ a.lo then ⟨a.lo - b.hi, a.hi - b.lo⟩ else .full w
+  | .mulChecked | .mulWrap =>
+    if a.hi * b.hi ≤ w.maxVal then ⟨a.lo * b.lo, a.hi * b.hi⟩ else .full w
+  | .udivChecked | .udivNZ => if 0 < b.lo then ⟨a.lo / b.hi, a.hi / b.lo⟩ else ⟨0, a.hi⟩
+  | .uremChecked | .uremNZ => ⟨0, min a.hi (b.hi - 1)⟩
+  | .band => ⟨0, min a.hi b.hi⟩
+  | .bor | .bxor => ⟨0, bitMask (max a.hi b.hi)⟩
+  | .shlChecked | .shlInRange =>
+    if b.hi < w.bits && a.hi <<< b.hi ≤ w.maxVal then ⟨a.lo <<< b.lo, a.hi <<< b.hi⟩
+    else .full w
+  | .lshrChecked | .lshrInRange => ⟨a.lo >>> b.hi, a.hi >>> b.lo⟩
+  | _ => .full w
+
+/-- Can the check of `a op b` (at width `w`) be proved never to fail? -/
+def canElide (w : Width) (op : BinOp) (a b : Range) : Bool :=
+  match op with
+  | .addChecked => a.hi + b.hi ≤ w.maxVal
+  | .subChecked => b.hi ≤ a.lo
+  | .mulChecked => a.hi * b.hi ≤ w.maxVal
+  | .udivChecked | .uremChecked => 0 < b.lo
+  | .shlChecked | .lshrChecked => b.hi < w.bits
+  | _ => false
+
+/-- Interval of an unsigned expression, given the folded constants (`cv`). Non-integer
+expressions get `[0, 0]` (unused). -/
+partial def rangeOf (cv : List (String × Value)) (e : Expr) : Range :=
+  match e.ty.width? with
+  | none => ⟨0, 0⟩
+  | some w =>
+    let r : Range := match e with
+      | .lit _ n => .exact n
+      | .const _ n => match cv.lookup n with
+        | some (.uint _ v) => .exact v
+        | _ => .full w
+      | .cast _ .zext a => rangeOf cv a
+      | .cast _ .trunc a =>
+        let r := rangeOf cv a
+        if r.hi ≤ w.maxVal then r else .full w
+      | .cast _ .boolToUInt a => match a with
+        | .boolLit _ b => .exact (if b then 1 else 0)
+        | _ => ⟨0, 1⟩
+      | .unary _ .bnot a =>
+        let r := rangeOf cv a
+        ⟨w.maxVal - r.hi, w.maxVal - r.lo⟩
+      | .binary _ _ op a b => binRange w (rangeOf cv a) (rangeOf cv b) op
+      | .ite _ _ a b => (rangeOf cv a).union (rangeOf cv b)
+      | .block _ _ res => rangeOf cv res
+      | _ => .full w
+    if r.lo ≤ r.hi && r.hi ≤ w.maxVal then r else .full w
 
 /-! ## Core evaluator -/
 
@@ -517,14 +599,25 @@ def withFState {α} (fs : FState) (act : ElabM α) : ElabM α := do
   modifyF fun _ => saved
   pure r
 
+def rangeE (e : Expr) : ElabM Range := do
+  let s ← get
+  pure (rangeOf (s.consts.map fun c => (c.name, c.value)) e)
+
+def needCheck (idx : Expr) (len : Nat) : ElabM Bool := do
+  return !((← rangeE idx).hi < len)
+
 def expectTy (p : Pos) (exp : Option Ty) (t : Ty) : ElabM Unit :=
   match exp with
   | some e => if e == t then pure () else throwAt p s!"type mismatch: expected {e}, found {t}"
   | none => pure ()
 
-/-- Build a binary node (comparisons have type `Bool`, every other op its operands' type). -/
+/-- Build a binary node, eliding its check when the operand ranges prove it cannot fail. -/
 def mkBinary (p : Pos) (op : BinOp) (l r : Expr) : ElabM Expr := do
   let ty := if op.isComparison then Ty.bool else l.ty
+  if let some w := l.ty.width? then
+    if op.canTrap then
+      if canElide w op (← rangeE l) (← rangeE r) then
+        return .binary ty p op.elide l r
   pure (.binary ty p op l r)
 
 /-- Does the expression's type come only from context (unsuffixed literal arithmetic)? -/
@@ -761,10 +854,10 @@ partial def elabExpr (e : Syntax.Expr) (exp : Option Ty) : ElabM Expr := do
     pure (.field ft r' rn n i)
   | .index p a i => do
     let a' ← elabExpr a none
-    let some (et, _) := a'.ty.array? | throwAt p s!"cannot index a value of type {a'.ty}"
+    let some (et, len) := a'.ty.array? | throwAt p s!"cannot index a value of type {a'.ty}"
     let i' ← elabIndex i
     expectTy p exp et
-    pure (.index et p a' i' true)
+    pure (.index et p a' i' (← needCheck i' len))
   | .ifE p c t el => elabIf p c t el exp
   | .whenE p arms el => elabWhen p arms el exp
   | .block p ss => elabBlock p ss exp
@@ -1088,9 +1181,9 @@ partial def elabPlaceExpr : Syntax.Expr → ElabM (Place × Option LocalKind)
       pure (.const c.ty n, none)
   | .index p b i => do
     let (b', k) ← elabPlaceExpr b
-    let some (et, _) := b'.ty.array? | throwAt p s!"cannot index a value of type {b'.ty}"
+    let some (et, len) := b'.ty.array? | throwAt p s!"cannot index a value of type {b'.ty}"
     let i' ← elabIndex i
-    pure (.index et p b' i' true, k)
+    pure (.index et p b' i' (← needCheck i' len), k)
   | .field p b f => do
     let (b', k) ← elabPlaceExpr b
     let .record rn := b'.ty | throwAt p s!"cannot read field `{f}` of a value of type {b'.ty}"
@@ -1234,9 +1327,9 @@ partial def elabLValue : Syntax.LValue → ElabM Place
       | none => throwAt p s!"unknown variable `{n}`"
   | .index p b i => do
     let b' ← elabLValue b
-    let some (et, _) := b'.ty.array? | throwAt p s!"cannot index a value of type {b'.ty}"
+    let some (et, len) := b'.ty.array? | throwAt p s!"cannot index a value of type {b'.ty}"
     let i' ← elabIndex i
-    pure (.index et p b' i' true)
+    pure (.index et p b' i' (← needCheck i' len))
   | .field p _ f =>
     throwAt p s!"cannot assign to field `{f}`: record fields are immutable; build a new record with `.copy({f} = ...)`"
 
