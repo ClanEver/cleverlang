@@ -7,13 +7,130 @@ Not part of the main build. Run with
 
     lake build Clever.Syntax.Parser && lake env lean Clever/Tests/Parser.lean
 
-Every `#guard` must hold; the file fails to elaborate otherwise.
+Every `#guard` must hold; the file fails to elaborate otherwise. ASTs are compared through a
+position-free S-expression printer (`showExpr`, `showStmt`, `showDecl`), plus explicit
+position checks.
 -/
 
 namespace Clever.Tests.Parser
 open Clever Clever.Syntax
 
+/-! ## Position-free printer -/
+
+def showTy : TypeExpr → String
+  | .named _ n => n
+  | .array _ e (.lit n) => s!"Array<{showTy e}, {n}>"
+  | .array _ e (.name _ n) => s!"Array<{showTy e}, {n}>"
+
+def showLen : ArrayLen → String
+  | .lit n => toString n
+  | .name _ n => n
+
+def showUn : UnOp → String
+  | .neg => "neg" | .not => "!" | .bnot => "~"
+
+mutual
+partial def showExpr : Expr → String
+  | .intLit _ v none => toString v
+  | .intLit _ v (some s) => s!"{v}:{s}"
+  | .boolLit _ b => toString b
+  | .unitLit _ => "()"
+  | .ident _ n => n
+  | .unary _ op a => s!"({showUn op} {showExpr a})"
+  | .binary _ op l r => s!"({op.toString} {showExpr l} {showExpr r})"
+  | .call _ f args => s!"(call {f}{showArgs args})"
+  | .methodCall _ r m args => s!"(.{m} {showExpr r}{showArgs args})"
+  | .field _ r n => s!"(. {showExpr r} {n})"
+  | .index _ a i => s!"(idx {showExpr a} {showExpr i})"
+  | .ifE _ c t none => s!"(if {showExpr c} {showExpr t})"
+  | .ifE _ c t (some e) => s!"(if {showExpr c} {showExpr t} {showExpr e})"
+  | .whenE _ arms e =>
+    let as := arms.map fun a => s!" ({showExpr a.cond} -> {showExpr a.body})"
+    let el := match e with | some e => s!" (else -> {showExpr e})" | none => ""
+    s!"(when{String.join as}{el})"
+  | .block _ ss => "{" ++ "; ".intercalate (ss.map showStmt) ++ "}"
+  | .arrayLit _ es => "[" ++ ", ".intercalate (es.map showExpr) ++ "]"
+  | .arrayRepeat _ e n => s!"[{showExpr e}; {showLen n}]"
+
+partial def showArgs (args : List Arg) : String :=
+  String.join <| args.map fun a =>
+    match a.name with
+    | some n => s!" {n}={showExpr a.value}"
+    | none => s!" {showExpr a.value}"
+
+partial def showLV : LValue → String
+  | .var _ n => n
+  | .index _ b i => s!"(idx {showLV b} {showExpr i})"
+  | .field _ b n => s!"(. {showLV b} {n})"
+
+partial def showStmt : Stmt → String
+  | .valDecl _ n t e => s!"(val {n}{showOptTy t} {showExpr e})"
+  | .varDecl _ n t e => s!"(var {n}{showOptTy t} {showExpr e})"
+  | .assign _ lv none e => s!"(= {showLV lv} {showExpr e})"
+  | .assign _ lv (some op) e => s!"({op.toString}= {showLV lv} {showExpr e})"
+  | .forRange _ v t lo hi body =>
+    s!"(for {v}{showOptTy t} {showExpr lo} {showExpr hi} " ++ "{" ++
+      "; ".intercalate (body.map showStmt) ++ "})"
+  | .ret _ none => "(return)"
+  | .ret _ (some e) => s!"(return {showExpr e})"
+  | .expr _ e => showExpr e
+
+partial def showOptTy : Option TypeExpr → String
+  | some t => s!": {showTy t}"
+  | none => ""
+end
+
+def showMode : BorrowKind → String
+  | .own => "" | .ref => "&" | .refMut => "&mut "
+
+def showParams (ps : List Param) : String :=
+  ", ".intercalate (ps.map fun p => s!"{p.name}: {showMode p.mode}{showTy p.ty}")
+
+def showDecl : Decl → String
+  | .const d => s!"(const {d.name}: {showTy d.ty} {showExpr d.value})"
+  | .data d =>
+    let fs := d.fields.map fun f =>
+      s!"{if f.mutable then "var" else "val"} {f.name}: {showTy f.ty}"
+    s!"(data {d.name}({", ".intercalate fs}))"
+  | .func d =>
+    let mods := (if d.isExport then "export " else "") ++ (if d.isExtern then "extern " else "")
+    let ret := match d.ret with | some t => s!": {showTy t}" | none => ""
+    let body := match d.body with
+      | .expr e => s!" = {showExpr e}"
+      | .block _ ss => " {" ++ "; ".intercalate (ss.map showStmt) ++ "}"
+      | .none => ""
+    s!"({mods}fun {d.name}({showParams d.params}){ret}{body})"
+  | .law d =>
+    let pr := match d.proof with | some p => s!" proof[{p}]" | none => ""
+    s!"(law {d.name}({showParams d.params}): {showExpr d.claim}{pr})"
+
 /-! ## Helpers -/
+
+def prog (src : String) : String :=
+  match Parser.parseProgram src with
+  | .ok p => "\n".intercalate (p.decls.map showDecl)
+  | .error e => s!"ERR {e}"
+
+/-- Parse `src` as the body expression of a function. -/
+def pexpr (src : String) : String :=
+  match Parser.parseProgram ("fun t() = " ++ src) with
+  | .ok ⟨[.func { body := .expr e, .. }]⟩ => showExpr e
+  | .ok p => s!"UNEXPECTED {"\n".intercalate (p.decls.map showDecl)}"
+  | .error e => s!"ERR {e}"
+
+/-- Parse `src` as the statements of a block body (the block starts on line 1, so the
+statements start on line 2). -/
+def pstmts (src : String) : String :=
+  match Parser.parseProgram ("fun t() {\n" ++ src ++ "\n}") with
+  | .ok ⟨[.func { body := .block _ ss, .. }]⟩ => " | ".intercalate (ss.map showStmt)
+  | .ok p => s!"UNEXPECTED {"\n".intercalate (p.decls.map showDecl)}"
+  | .error e => s!"ERR {e}"
+
+/-- The error message (or `OK`). -/
+def perr (src : String) : String :=
+  match Parser.parseProgram src with
+  | .ok _ => "OK"
+  | .error e => e
 
 def lexToks (src : String) : List Tok :=
   match Lexer.tokenize src with
@@ -29,6 +146,11 @@ def lexPos (src : String) : List (Nat × Nat × Nat × Nat) :=
   match Lexer.tokenize src with
   | .ok ts => ts.toList.map fun t => (t.pos.line, t.pos.col, t.stop.line, t.stop.col)
   | .error _ => []
+
+def firstDecl (src : String) : Option Decl :=
+  match Parser.parseProgram src with
+  | .ok ⟨d :: _⟩ => some d
+  | _ => none
 
 /-! ## Lexer -/
 
@@ -131,6 +253,15 @@ def lexPos (src : String) : List (Nat × Nat × Nat × Nat) :=
 #guard lexPos "law l: true\n  proof by rfl\nx" ==
   [(1, 1, 1, 4), (1, 5, 1, 6), (1, 6, 1, 7), (1, 8, 1, 12), (1, 12, 2, 1), (2, 3, 2, 15),
    (2, 15, 3, 1), (3, 1, 3, 2), (3, 2, 3, 2)]
+
+/-! ## Declarations -/
+
+#guard prog "" == ""
+#guard prog "\n// only a comment\n" == ""
+
+/-! ## Errors -/
+
+#guard perr "x = 1" == "1:1: expected a declaration (`const`, `data`, `fun`, `export fun`, `extern fun` or `law`), got identifier `x`"
 
 /-! ## Scale: long inputs must not overflow the stack -/
 
