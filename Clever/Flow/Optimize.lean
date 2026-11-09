@@ -106,6 +106,85 @@ partial def inlineBody (m : Module) (depth : Nat) (xs : List Inst) :
     | _ => out := out ++ [i]
   return out
 
+/-! ## Scalar helper inlining (wasm)
+
+The wasm backend emits each Flow function as a wasm function, and V8's own inliner runs out
+of budget long before the Poseidon2 field helpers (`mulRaw`, `reduceRaw`, ...) are all
+inlined. Native C leaves this to LLVM. For wasm, small helpers without pointer parameters,
+stack memory or loops are therefore inlined here, callee first, as straight-line code: the
+callee's single `ret` is its last top-level instruction, so the call becomes the callee's
+renamed body followed by one `mov` per result. Each call result keeps its single static
+write, so the folder can still forward it. -/
+
+partial def retCount (xs : List Inst) : Nat := xs.foldl (fun n i => n + match i with
+  | .ret _ => 1
+  | .block _ b | .loop _ b => retCount b
+  | .ite _ t e => retCount t + retCount e
+  | _ => 0) 0
+
+/-- Body and returned operands of an inlinable scalar helper. -/
+def scalarHelper? (f : Func) (limit : Nat) : Option (List Inst × List Operand) := do
+  guard (!f.sret && !f.paramTys.contains .ptr && !hasStackOrLoop f.body &&
+    cost f.body ≤ limit && retCount f.body == 1)
+  let .ret vs ← f.body.getLast? | none
+  return (f.body.dropLast, vs)
+
+/-- Inline the scalar helpers found by `look` into `xs`, one level: `look` returns callees
+that were already flattened themselves, so inlined bodies are not revisited. -/
+partial def inlineScalarBody (look : String → Option Func) (limit : Nat) (xs : List Inst) :
+    StateM InlineState (List Inst) := do
+  let mut out := []
+  for i in xs do
+    match i with
+    | .call .direct ds name args =>
+      let st : InlineState ← get
+      if let some f := look name then
+        if let some (body, vs) := scalarHelper? f limit then
+          if cost body ≤ st.budget && vs.length == ds.length then
+            let base := st.next
+            let newLocals := f.locals.map fun l => { l with id := base + l.id }
+            set ({ st with locals := st.locals ++ newLocals, next := base + f.nextLocalId,
+                           budget := st.budget - cost body } : InlineState)
+            let body := rename (base + ·) (fun l => s!"opt_scalar_{base}_{l}") body
+            let shift : Operand → Operand := fun | .local n => .local (base + n) | o => o
+            let init := (f.params.zip args).map fun (p, a) => Inst.mov (base + p) a
+            let fin := (ds.zip vs).map fun (d, v) => Inst.mov d (shift v)
+            out := out ++ init ++ body ++ fin
+            continue
+      out := out ++ [i]
+    | .block l b => out := out ++ [.block l (← inlineScalarBody look limit b)]
+    | .loop l b => out := out ++ [.loop l (← inlineScalarBody look limit b)]
+    | .ite c t e =>
+      out := out ++ [.ite c (← inlineScalarBody look limit t) (← inlineScalarBody look limit e)]
+    | _ => out := out ++ [i]
+  return out
+
+partial def directCallees (xs : List Inst) : List String := xs.flatMap fun
+  | .call .direct _ n _ => [n]
+  | .block _ b | .loop _ b => directCallees b
+  | .ite _ t e => directCallees t ++ directCallees e
+  | _ => []
+
+/-- Callee size limit, in Flow instructions after the callee's own flattening. A helper
+larger than this stays a call (e.g. Poseidon2's `exp7Raw`, four inlined multiplies). -/
+def scalarLimit : Nat := 48
+
+/-- Flatten `name` callee first (memoized in the state). Recursive cycles are cut: a
+function under construction is never inlined into itself or its callees. -/
+partial def flattenFunc (m : Module) (visiting : List String) (name : String) :
+    StateM (Std.HashMap String Func) Unit := do
+  if (← get).contains name || visiting.contains name then return
+  let some f := m.findFunc? name | return
+  for c in (directCallees f.body).eraseDups do flattenFunc m (name :: visiting) c
+  let done ← get
+  let (body, st) := (inlineScalarBody done.get? scalarLimit f.body).run
+    ⟨f.locals, f.nextLocalId, 2000⟩
+  modify (·.insert name { f with body, locals := st.locals })
+
+def inlineScalars (m : Module) : Module :=
+  let done := ((m.funcs.forM fun f => flattenFunc m [] f.name).run {}).2
+  { m with funcs := m.funcs.map fun f => (done.get? f.name).getD f }
+
 structure Range where
   lo : Nat := 0
   hi : Nat
@@ -403,7 +482,9 @@ def optimizeFunc (m : Module) (f : Func) : Func := Id.run do
   let f := promote (prune f)
   return prune { f with body := ((foldBody f f.body).run {}).1 }
 
-def optimize (m : Module) : Except String Module := do
+/-- `scalarInline` (wasm only) first flattens small scalar helpers, see `inlineScalars`. -/
+def optimize (m : Module) (scalarInline : Bool := false) : Except String Module := do
+  let m := if scalarInline then inlineScalars m else m
   let m := { m with funcs := m.funcs.map (optimizeFunc m) }
   Legalize.validate none m
   return m
