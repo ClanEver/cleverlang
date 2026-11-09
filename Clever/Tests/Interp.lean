@@ -12,8 +12,9 @@ lake env lean Clever/Tests/Interp.lean
 (each `#eval` throws on a failed expectation, so the command fails). Covers:
 * the fast `UInt64` op paths against the `Nat` specification `binNat`/`notNat` (all ops, all
   widths, edge and pseudo-random operands);
-* hand-built Flow modules: checked arithmetic and traps, loops/blocks/branches, fuel, static
-  checks and run-time errors.
+* hand-built Flow modules: checked arithmetic and traps, loops/blocks/branches, memory (alloca,
+  little-endian loads/stores, alignment, caller buffers), fuel, relaxed (legalized) forms,
+  static checks and run-time errors.
 -/
 
 namespace Clever.Tests.Interp
@@ -38,6 +39,7 @@ def lc (id : Nat) (ty : VTy) (mutable := false) : Local :=
 def o (id : Nat) : Operand := .local id
 def k64 (n : Nat) : Operand := .imm .w64 n
 def k32 (n : Nat) : Operand := .imm .w32 n
+def at_ (base : Nat) (offset := 0) : Addr := { base := o base, offset }
 
 def mkFn (name : String) (params : List LocalId) (results : List VTy) (locals : List Local)
     (body : List Inst) (sret := false) : Func :=
@@ -125,11 +127,29 @@ def fSum : Func :=
         .bin 5 .add .w64 (o 1) (k64 1), .mov 1 (o 5), .br "top"]],
      .ret [o 2]]
 
+def leBytes (n bytes : Nat) : List UInt8 :=
+  (List.range bytes).map fun i => ((n >>> (8 * i)) % 256).toUInt8
+
 def fForever : Func :=
   mkFn "forever" [] [] [] [.loop "l" [.br "l"]]
 
+/-- Relaxed (wasm-legalized) forms: `bv 32` comparison results and conditions, narrow loads
+and stores with `bv 32` values, `w1` memory with a widened boolean. -/
+def fRelaxed : Func :=
+  mkFn "rel" [0, 1] [.i32, .i32, .i32, .i32]
+    [lc 0 .i32, lc 1 .i32, lc 2 .i32, lc 3 .ptr, lc 4 .i32, lc 5 .i32, lc 6 .i32 true]
+    [.bin 2 .ult .w32 (o 0) (o 1),               -- comparison into i32
+     .alloca 3 16 16,
+     .store .w8 (at_ 3 0) (k32 0x1FF),           -- truncating store
+     .load 4 .w8 (at_ 3 0),                      -- zero-extending load into i32
+     .store .w1 (at_ 3 1) (k32 3),               -- w1 store of a wide value: v mod 2
+     .load 5 .w1 (at_ 3 1),
+     .mov 6 (k32 0),
+     .block "b" [.brIf (o 2) "b", .mov 6 (k32 77)],
+     .ret [o 2, o 4, o 5, o 6]]
+
 def baseModule : Module :=
-  { funcs := [fAddc, fSum, fForever] }
+  { funcs := [fAddc, fSum, fForever, fRelaxed] }
 
 #eval show IO Unit from do
   let m := baseModule
@@ -140,11 +160,30 @@ def baseModule : Module :=
   expectHas "fuel" (showCall m "forever" [] (fuel := 10000)) "out of fuel"
   expect "fuel exact" (showCall m "sum" [bv64 3] (fuel := 31)) "returned [3:i64]"
   expectHas "fuel exact - 1" (showCall m "sum" [bv64 3] (fuel := 30)) "out of fuel"
+  expect "relaxed forms" (showCall m "rel" [.bv .w32 1, .bv .w32 2])
+    "returned [1:i32, 255:i32, 1:i32, 0:i32]"
+  expect "relaxed forms 2" (showCall m "rel" [.bv .w32 2, .bv .w32 1])
+    "returned [0:i32, 255:i32, 1:i32, 77:i32]"
   expectHas "bad arg type" (showCall m "addc" [.bv .w32 1, bv64 2]) "does not have type"
   expectHas "bad arg range" (showCall m "addc" [.bv .w64 (2^64), bv64 2]) "does not have type"
   expectHas "unknown fn" (showCall m "nope" []) "no Flow function"
   match callFuncWith {} m "sum" [bv64 1000] .empty with
   | .ok r => expect "steps" (toString r.steps) (toString (3 + 1000 * 8 + 3 + 1))
+  | .error e => throw (IO.userError e)
+
+/-! ## Caller memory through `callFunc` -/
+
+/-- `inc(p)`: `*p += 1` on a u64 in the caller's buffer. -/
+def fInc : Func :=
+  mkFn "inc" [0] [] [lc 0 .ptr, lc 1 .i64, lc 2 .i64]
+    [.load 1 .w64 (at_ 0), .bin 2 .add .w64 (o 1) (k64 1), .store .w64 (at_ 0) (o 2)]
+
+#eval show IO Unit from do
+  let mem := ByteArray.mk ((leBytes 0 8 ++ leBytes 41 8).toArray)
+  match callFunc { funcs := [fInc] } "inc" [.ptr 8] mem with
+  | .ok (out, mem') =>
+    expect "inc outcome" (toString out) "returned []"
+    expect "inc memory" (toString mem'.toList) (toString (leBytes 0 8 ++ leBytes 42 8))
   | .error e => throw (IO.userError e)
 
 /-! ## Static checks and run-time errors -/
@@ -166,9 +205,17 @@ def illFormed (f : Func) (fn : String := f.name) (args : List Val := []) : Strin
   expectHas "immediate range" (illFormed (mkFn "f" [] [] [lc 0 .i32]
     [.mov 0 (k32 (2^32))])) "does not fit"
   expectHas "ret arity" (illFormed (mkFn "f" [] [.i64] [] [.ret []])) "ret of 0 values"
+  expectHas "load too narrow" (illFormed (mkFn "f" [] [] [lc 0 .ptr, lc 1 .i32]
+    [.alloca 0 8 8, .load 1 .w64 (at_ 0)])) "narrower"
   expectHas "uninitialized read" (illFormed (mkFn "f" [] [.i64] [lc 0 .i64] [.ret [o 0]]))
     "read of uninitialized local v0#0"
   expectHas "fell off the end" (illFormed (mkFn "f" [] [.i64] [] [])) "fell off the end"
+  expectHas "misaligned" (illFormed (mkFn "f" [] [] [lc 0 .ptr, lc 1 .i64]
+    [.alloca 0 16 16, .load 1 .w64 (at_ 0 4)])) "invalid memory load"
+  expectHas "out of stack" (illFormed (mkFn "f" [] [] [lc 0 .ptr, lc 1 .i64]
+    [.alloca 0 16 16, .load 1 .w64 (at_ 0 16)])) "invalid memory load"
+  expectHas "i1 byte" (illFormed (mkFn "f" [] [] [lc 0 .ptr, lc 1 .i1]
+    [.alloca 0 16 16, .store .w8 (at_ 0) (.imm .w8 2), .load 1 .w1 (at_ 0)])) "not 0/1"
   expectHas "unknown local" (illFormed (mkFn "f" [] [] [] [.mov 3 (k64 0)])) "unknown local 3"
   expect "trap reason" (illFormed (mkFn "f" [] [] [] [.trap .outOfBounds])) "trap: index out of bounds"
   expect "unreachable" (illFormed (mkFn "f" [] [.i64] [] [.trap .unreachable, .ret [k64 1]]))

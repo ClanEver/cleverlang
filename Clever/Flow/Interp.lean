@@ -228,6 +228,14 @@ inductive COp where
   | imm (v : RV)
   deriving Inhabited
 
+/-- Compiled address: `base + index·scale + offset`. -/
+structure CAddr where
+  base   : COp
+  index  : Option COp
+  scale  : Nat
+  offset : Nat
+  deriving Inhabited
+
 /-- Compiled instructions (see the module doc). Branch targets are depths: `br 0` targets the
 innermost enclosing `block`/`loop`. -/
 inductive CInst where
@@ -236,6 +244,10 @@ inductive CInst where
   | trunc (dst : Nat) (w : W) (a : COp)
   | mov (dst : Nat) (a : COp)
   | select (dst : Nat) (c a b : COp)
+  | alloca (dst : Nat) (size align : Nat)
+  | addr (dst : Nat) (a : CAddr)
+  | load (dst : Nat) (w : W) (a : CAddr)
+  | store (w : W) (a : CAddr) (v : COp)
   | trap (r : TrapReason)
   | block (body : Array CInst)
   | loop (body : Array CInst)
@@ -301,12 +313,25 @@ private def expectBv (e : CEnv) (what : String) : VTy → CM W
 private def expectTy (e : CEnv) (what : String) (want got : VTy) : CM Unit := do
   unless want == got do cerr e s!"{what}: expected {want}, got {got}"
 
+private def caddr (e : CEnv) (a : Addr) : CM CAddr := do
+  let (b, bt) ← cop e a.base
+  expectTy e "address base" .ptr bt
+  let idx ← match a.index with
+    | none => pure none
+    | some i => do
+      let (ci, it) ← cop e i
+      let _ ← expectBv e "address index" it
+      pure (some ci)
+  pure { base := b, index := idx, scale := a.scale, offset := a.offset }
+
 private def findIdx (xs : List String) (x : String) : Option Nat :=
   go xs 0
 where
   go : List String → Nat → Option Nat
     | [], _ => none
     | y :: ys, i => if y == x then some i else go ys (i + 1)
+
+private def wideEnough (w v : W) : Bool := w.bits ≤ v.bits
 
 mutual
 private partial def cinst (e : CEnv) (labels : List String) : Inst → CM CInst
@@ -351,6 +376,24 @@ private partial def cinst (e : CEnv) (labels : List String) : Inst → CM CInst
     let (cs, ts) ← cop e src
     expectTy e "mov" ts (← defLocal e dst)
     pure (.mov dst cs)
+  | .alloca dst size align => do
+    expectTy e "alloca result" .ptr (← defLocal e dst)
+    pure (.alloca dst size (max align 1))
+  | .addr dst a => do
+    let ca ← caddr e a
+    expectTy e "addr result" .ptr (← defLocal e dst)
+    pure (.addr dst ca)
+  | .load dst w a => do
+    let ca ← caddr e a
+    let v ← expectBv e "load result" (← defLocal e dst)
+    unless wideEnough w v do cerr e s!"load {w} into a narrower {v} local"
+    pure (.load dst w ca)
+  | .store w a v => do
+    let ca ← caddr e a
+    let (cv, tv) ← cop e v
+    let u ← expectBv e "stored value" tv
+    unless wideEnough w u do cerr e s!"store {w} of a narrower {u} value"
+    pure (.store w ca cv)
   | .trap r => pure (.trap r)
   | .block l body => do
     newLabel e l
@@ -379,8 +422,8 @@ private partial def cinst (e : CEnv) (labels : List String) : Inst → CM CInst
       expectTy e "returned value" t tv
       pure cv
     pure (.ret cs.toArray)
-  | _ => throw s!"Interp: function `{e.fn.name}`: memory and call instructions are not \
-      implemented yet"
+  | _ => throw s!"Interp: function `{e.fn.name}`: bulk memory, data segment and call \
+      instructions are not implemented yet"
 
 private partial def newLabel (e : CEnv) (l : String) : CM Unit := do
   if (← get).labels.contains l then cerr e s!"duplicate label `{l}`"
@@ -452,6 +495,35 @@ private def undefMsg (f : CFunc) (L : Array RV) (ops : List COp) : String :=
   let bad := ops.find? fun o => rd L o matches .undef
   s!"Interp: in `{f.name}`: read of uninitialized {(bad.map (opName f)).getD "operand"}"
 
+@[inline] private def evalAddr (L : Array RV) (a : CAddr) : Option Nat :=
+  match rd L a.base with
+  | .undef => none
+  | .v base _ =>
+    match a.index with
+    | none => some (base.toNat + a.offset)
+    | some i =>
+      match rd L i with
+      | .undef => none
+      | r => some (base.toNat + r.toNat * a.scale + a.offset)
+
+private def addrOps (a : CAddr) : List COp :=
+  a.base :: a.index.toList
+
+/-- Little-endian read of `n ≤ 8` bytes at `a` (accumulator starts at 0). -/
+private def loadLE (M : ByteArray) (a : Nat) : Nat → UInt64 → UInt64
+  | 0, acc => acc
+  | k + 1, acc => loadLE M a k ((acc <<< 8) ||| (M.get! (a + k)).toUInt64)
+
+/-- Little-endian write of the low `n` bytes of `v` at `a`. -/
+private def storeLE : ByteArray → Nat → UInt64 → Nat → ByteArray
+  | M, _, _, 0 => M
+  | M, a, v, k + 1 => storeLE (M.set! a v.toUInt8) (a + 1) (v >>> 8) k
+
+private def fill (M : ByteArray) (b : UInt8) (a n : Nat) : ByteArray := Id.run do
+  let mut M := M
+  for i in [a:a+n] do M := M.set! i b
+  M
+
 private def setDsts (L : Array RV) (dsts : Array Nat) (vals : Array RV) : Array RV := Id.run do
   let mut L := L
   for h : j in [0:dsts.size] do
@@ -468,6 +540,10 @@ private def evalOps (L : Array RV) (ops : Array COp) : Option (Array RV) := Id.r
 
 private def outOfFuel (P : Prog) (f : CFunc) : String :=
   s!"Interp: out of fuel (step budget of {P.fuel0} instructions exhausted, in `{f.name}`)"
+
+private def memErr (f : CFunc) (what : String) (a n sp : Nat) : String :=
+  s!"Interp: in `{f.name}`: invalid memory {what} of {n} bytes at address {a} \
+    (stack top {sp})"
 
 @[inline] private def errR (msg : String) (L : Array RV) (M : ByteArray) (sp fuel : Nat) : Res :=
   ⟨.err msg, L, M, sp, fuel⟩
@@ -502,6 +578,47 @@ partial def exec (P : Prog) (f : CFunc) (depth : Nat) (body : Array CInst) (i : 
       | .undef, _, _ | _, .undef, _ | _, _, .undef => errR (undefMsg f L [c, a, b]) L M sp fuel
       | rc, ra, rb =>
         exec P f depth body (i + 1) (L.set! dst (if rc.isTrue then ra else rb)) M sp fuel
+    | .alloca dst size align =>
+      let base := Core.alignUp sp align
+      let top := base + size
+      let M := fill M 0 base (min top M.size - min base M.size)
+      let M := if top ≤ M.size then M else Id.run do
+        let mut M := M
+        for _ in [M.size:max top (2 * M.size)] do M := M.push 0
+        M
+      exec P f depth body (i + 1) (L.set! dst (RV.ofNat base)) M top fuel
+    | .addr dst a =>
+      match evalAddr L a with
+      | some x => exec P f depth body (i + 1) (L.set! dst (RV.ofNat x)) M sp fuel
+      | none => errR (undefMsg f L (addrOps a)) L M sp fuel
+    | .load dst w a =>
+      match evalAddr L a with
+      | none => errR (undefMsg f L (addrOps a)) L M sp fuel
+      | some x =>
+        let n := w.bytes
+        if x + n ≤ sp && x % n == 0 then
+          match w with
+          | .w128 =>
+            exec P f depth body (i + 1) (L.set! dst (.v (loadLE M x 8 0) (loadLE M (x + 8) 8 0)))
+              M sp fuel
+          | .w1 =>
+            let b := M.get! x
+            if b ≤ 1 then exec P f depth body (i + 1) (L.set! dst (.v b.toUInt64 0)) M sp fuel
+            else errR s!"Interp: in `{f.name}`: load i1 at address {x} found byte {b} (not 0/1)" L M sp fuel
+          | _ => exec P f depth body (i + 1) (L.set! dst (.v (loadLE M x n 0) 0)) M sp fuel
+        else errR (memErr f "load" x n sp) L M sp fuel
+    | .store w a v =>
+      match evalAddr L a, rd L v with
+      | some x, .v lo hi =>
+        let n := w.bytes
+        if x + n ≤ sp && x % n == 0 then
+          match w with
+          | .w128 =>
+            exec P f depth body (i + 1) L (storeLE (storeLE M x lo 8) (x + 8) hi 8) sp fuel
+          | .w1 => exec P f depth body (i + 1) L (M.set! x (lo &&& 1).toUInt8) sp fuel
+          | _ => exec P f depth body (i + 1) L (storeLE M x lo n) sp fuel
+        else errR (memErr f "store" x n sp) L M sp fuel
+      | _, _ => errR (undefMsg f L (v :: addrOps a)) L M sp fuel
     | .trap r => ⟨.trap r, L, M, sp, fuel⟩
     | .block b =>
       let r := exec P f depth b 0 L M sp fuel
