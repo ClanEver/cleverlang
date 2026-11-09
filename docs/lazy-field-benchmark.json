@@ -1,0 +1,254 @@
+{
+  "short_run": {
+    "n": 100000,
+    "samples": 9,
+    "xor": "4139566418512165789",
+    "compiler": "Apple clang version 21.0.0 (clang-2100.3.34.2)",
+    "rustc": "rustc 1.98.1 (48a229cea 2026-09-01)",
+    "cases": [
+      {
+        "name": "clever-canonical",
+        "native": "out/lazy-field-final/clever-canonical/native.stripped",
+        "wasm": "out/lazy-field-final/clever-canonical/program.stripped.wasm",
+        "flags": [
+          "-O3",
+          "-mllvm",
+          "-inline-threshold=100"
+        ],
+        "native_unstripped_bytes": 34072,
+        "wasm_unstripped_bytes": 15805,
+        "native_bytes": 33952,
+        "wasm_bytes": 11923,
+        "native_text_bytes": 11480,
+        "native_ms": [
+          72.086,
+          70.896,
+          68.462,
+          70.747,
+          68.161,
+          68.944,
+          71.963,
+          71.938,
+          72.199
+        ],
+        "wasm_ms": [
+          204.555292,
+          203.74558300000035,
+          204.1360840000002,
+          204.06475000000046,
+          204.72875000000022,
+          205.16962500000045,
+          204.54462499999954,
+          204.84187500000007,
+          204.86120800000026
+        ],
+        "wasm_ns": 2045.55292,
+        "native_ns": 708.96
+      },
+      {
+        "name": "clever-speed",
+        "native": "out/lazy-field-final/clever-speed/native.stripped",
+        "wasm": "out/lazy-field-final/clever-speed/program.stripped.wasm",
+        "flags": [
+          "-O3"
+        ],
+        "native_unstripped_bytes": 50568,
+        "wasm_unstripped_bytes": 44951,
+        "native_bytes": 50464,
+        "wasm_bytes": 41069,
+        "native_text_bytes": 27416,
+        "native_ms": [
+          64.832,
+          65.866,
+          64.384,
+          64.6,
+          64.3,
+          64.641,
+          64.637,
+          65.565,
+          64.138
+        ],
+        "wasm_ms": [
+          190.60287500000004,
+          189.74212500000021,
+          190.69041700000025,
+          190.47629200000029,
+          191.7318750000004,
+          190.3608750000003,
+          190.69174999999996,
+          191.49125000000095,
+          194.68420799999876
+        ],
+        "wasm_ns": 1906.9041700000023,
+        "native_ns": 646.37
+      },
+      {
+        "name": "clever-balanced",
+        "native": "out/lazy-field-final/clever-balanced/native.stripped",
+        "wasm": "out/lazy-field-final/clever-balanced/program.stripped.wasm",
+        "flags": [
+          "-O3",
+          "-mllvm",
+          "-inline-threshold=100"
+        ],
+        "native_unstripped_bytes": 34072,
+        "wasm_unstripped_bytes": 12967,
+        "native_bytes": 33952,
+        "wasm_bytes": 9085,
+        "native_text_bytes": 9816,
+        "native_ms": [
+          70.344,
+          70.566,
+          69.57,
+          70.137,
+          70.305,
+          69.722,
+          69.673,
+          70.321,
+          69.48
+        ],
+        "wasm_ms": [
+          177.96758299999988,
+          179.20470799999975,
+          178.1000829999998,
+          179.40095800000017,
+          178.13916700000027,
+          179.18358399999943,
+          178.08366699999988,
+          178.34350000000086,
+          179.02991699999984
+        ],
+        "wasm_ns": 1783.4350000000086,
+        "native_ns": 701.37
+      },
+      {
+        "name": "rust-standard",
+        "native": "out/lazy-field-final/rust-standard/native.stripped",
+        "wasm": "out/lazy-field-final/rust-standard/program.stripped.wasm",
+        "native_unstripped_bytes": 34424,
+        "wasm_unstripped_bytes": 27615,
+        "native_bytes": 34160,
+        "wasm_bytes": 22252,
+        "native_text_bytes": 4236,
+        "native_ms": [
+          63.783,
+          63.511,
+          63.647,
+          63.319,
+          65.415,
+          63.611,
+          63.304,
+          63.641,
+          63.785
+        ],
+        "wasm_ms": [
+          181.3933750000001,
+          181.80891699999984,
+          181.98004100000026,
+          183.32449999999972,
+          182.27529199999935,
+          182.3769999999995,
+          182.0789589999995,
+          183.08812500000022,
+          182.96495800000048
+        ],
+        "wasm_ns": 1822.7529199999935,
+        "native_ns": 636.41
+      },
+      {
+        "name": "rust-minimal",
+        "native": "out/lazy-field-final/rust-minimal/native.stripped",
+        "wasm": "out/lazy-field-final/rust-minimal/program.stripped.wasm",
+        "native_unstripped_bytes": 34424,
+        "wasm_unstripped_bytes": 9708,
+        "native_bytes": 34160,
+        "wasm_bytes": 8624,
+        "native_text_bytes": 4236,
+        "native_ms": [
+          63.448,
+          63.221,
+          63.889,
+          63.344,
+          63.375,
+          63.346,
+          63.592,
+          63.395,
+          63.636
+        ],
+        "wasm_ms": [
+          228.31108300000005,
+          229.07883300000003,
+          226.95116700000017,
+          228.50487499999963,
+          225.862666,
+          226.10954200000015,
+          227.20108300000084,
+          227.3141250000008,
+          228.42504199999894
+        ],
+        "wasm_ns": 2273.141250000008,
+        "native_ns": 633.95
+      }
+    ]
+  },
+  "long_repeat": {
+    "n": 1000000,
+    "samples": 7,
+    "wasm": [
+      {
+        "name": "clever-balanced",
+        "ms": [
+          1790.2732500000002,
+          1790.3437080000003,
+          1787.1235419999994,
+          1794.451000000001,
+          1791.6735830000034,
+          1792.9734590000007,
+          1791.640041999999
+        ],
+        "median_ns": 1791.640041999999
+      },
+      {
+        "name": "rust-standard",
+        "ms": [
+          1832.6708329999992,
+          1826.5012500000012,
+          1824.3004579999997,
+          1846.492833000002,
+          1832.721125,
+          1828.7587080000012,
+          1860.934959000002
+        ],
+        "median_ns": 1832.6708329999992
+      }
+    ],
+    "native": [
+      {
+        "name": "clever-speed",
+        "ms": [
+          651.039,
+          647.579,
+          655.411,
+          683.688,
+          658.587,
+          651.107,
+          685.465
+        ],
+        "median_ns": 655.411
+      },
+      {
+        "name": "rust-standard",
+        "ms": [
+          645.61,
+          657.369,
+          675.542,
+          678.736,
+          639.229,
+          657.516,
+          679.684
+        ],
+        "median_ns": 657.516
+      }
+    ]
+  }
+}
