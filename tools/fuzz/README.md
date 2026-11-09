@@ -110,8 +110,10 @@ touches: `for` loops with literal bounds around the C expansion limit of 16 iter
 `i - k` / `i * 2` indices (out of range or underflowing on the last iterations of an
 expanded loop), shift amounts `i * s` that reach the width inside a loop, short loop-
 and buffer-free helpers with `&mut` / `&` array parameters and early returns (the
-shape the inliner takes), a buffer of the right type declared to lend to them, and dead
-bindings.
+shape the inliner takes), a buffer of the right type declared to lend to them, dead
+bindings, and guarded accesses `if (x < n) { b[x] = .. }` with `x` immutable and `n` near
+the buffer length (comparisons `== != < <= > >=`, sometimes `&&` / `||` of two), which
+Optimize's branch refinement may use to drop the bounds check.
 
 ## Reducing
 

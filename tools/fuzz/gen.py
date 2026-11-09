@@ -665,7 +665,7 @@ class Gen:
         if self.opt:
             k = self.wch([("val", 4), ("var", 4), ("assign", 4), ("compound", 4),
                           ("for", 4 if self.loop < 2 and not self.inl else 0), ("if", 2.5),
-                          ("when", 1), ("call", 3), ("dead", 1.5)])
+                          ("when", 1), ("call", 3), ("dead", 1.5), ("guard", 3)])
         else:
             k = self.wch([("val", 5), ("var", 3), ("assign", 4), ("compound", 3),
                           ("for", 2.5 if self.loop < 2 else 0), ("if", 2), ("when", 1),
@@ -677,6 +677,11 @@ class Gen:
             s = Let(name, True, self.p_(0.4), t, self.ex(t, d))
             self.bind(name, t, "var")
             return [s]
+        if k == "guard":
+            g = self.guard_stmt(d)
+            if g is not None:
+                return g
+            k = "val"
         if k in ("val", "var", "dead"):
             if self.inl:
                 t = self.scalar_ty()
@@ -764,6 +769,51 @@ class Gen:
         if k == "call":
             return self.call_stmt(d)
         return []
+
+    def guard_stmt(self, d):
+        """`if (x < n) { b[x] ... }`: a buffer access under a comparison of an immutable
+        index against a bound near the buffer length, so that Optimize's branch
+        refinement (`refine`) decides whether the bounds check stays."""
+        xs = [b for b in self.visible() if b.kind in ("val", "param", "for", "ref") and
+              is_u(b.ty)]
+        bufs = [b for b in self.visible() if b.ty[0] == "arr" and is_scalar(b.ty[1])]
+        bufs += [ConstRef(n, t) for n, t, _ in self.p.consts if t[0] == "arr"]
+        if not xs or not bufs:
+            return None
+        x = self.ch(xs)
+        b = self.ch(bufs)
+        name, bty = (b.name, b.ty)
+        n, et = bty[2], bty[1]
+        xv = Var(x.name, x.ty)
+
+        def bound():
+            return Lit(x.ty, min(mask(x.ty[1]), max(0, n + self.ch([-2, -1, 0, 0, 1]))),
+                       "dec", self.p_(0.3))
+        cond = Bin(self.ch(CMPS), xv, bound(), BOOL)
+        if self.p_(0.3):
+            cond = Bin(self.ch(["&&", "||"]), cond, Bin(self.ch(CMPS), copy.copy(xv), bound(),
+                                                     BOOL), BOOL)
+
+        def access():
+            writable = isinstance(b, Bind) and b.kind in ("var", "mut") and \
+                name not in self.frozen and name not in self.excl
+            if writable and self.p_(0.5):
+                op = None if self.p_(0.5) else \
+                    self.ch(["&", "|", "^"] if et == BOOL else ["+%", "^", "|"])
+                return [Assign(Place(name, bty, [copy.copy(xv)], et), op, self.ex(et, d - 1))]
+            src = Var(name, bty) if isinstance(b, Bind) else b
+            y = self.local_name("x")
+            self.bind(y, et, "val")
+            return [Let(y, False, self.p_(0.3), et, Index(copy.copy(src), copy.copy(xv), et))]
+        self.push()
+        t = access()
+        self.pop()
+        e = None
+        if self.p_(0.3):
+            self.push()
+            e = access()
+            self.pop()
+        return [IfS(cond, t, e)]
 
     def stmt_if_only(self, d):
         els = self.sub_stmts(d) if self.p_(0.5) else None
