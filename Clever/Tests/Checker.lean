@@ -458,6 +458,88 @@ def casts : List SD := [
 #guard hasErr [fnE "f" [own "x" tU64] (some tU64) (call "toU64" [v "x"])] "is a method"
 #guard hasErr [fnE "mulHi" [own "x" tU64] (some tU64) (v "x")] "built-in intrinsic"
 
+/-! ## Borrows: implicit borrows at call sites -/
+
+def borrows : List SD := [
+  const_ "TBL" (tArr tU64 4) (arr [n 10, n 20, n 30, n 40]),
+  fn "inc" [mutR "x" tU64] none [cset .add "x" (n 1)],
+  fn "sum" [ref "a" (tArr tU64 4)] (some tU64) [
+    var_ "s" (u64 0), for_ "i" (n 0) (n 4) [cset .add "s" (idx (v "a") (v "i"))], ex (v "s")],
+  fn "get" [ref "a" (tArr tU64 4), own "i" tU64] (some tU64) [ex (idx (v "a") (v "i"))],
+  fn "bump" [mutR "a" (tArr tU64 4)] none [
+    for_ "i" (n 0) (n 4) [csetI .add "a" (v "i") (n 1)], ex (call "inc" [idx (v "a") (n 0)])],
+  fn "swap" [mutR "x" tU64, mutR "y" tU64] none [
+    val_ "t" (v "x"), set "x" (v "y"), set "y" (v "t")],
+  fn "main" [own "k" tU64] (some tU64) [
+    var_ "a" (arr [u64 1, n 2, n 3, n 4]),
+    ex (call "bump" [v "a"]),                               -- a = [3,3,4,5]
+    ex (call "inc" [idx (v "a") (v "k")]),                  -- a[k] += 1
+    ex (call "swap" [idx (v "a") (n 0), idx (v "a") (n 3)]) |> fun _ => ex (u64 0),
+    val_ "s1" (call "sum" [v "a"]),
+    val_ "s2" (call "sum" [v "TBL"]),                       -- borrow a const
+    val_ "s3" (call "sum" [arr [n 1, n 1, n 1, n 1]]),      -- borrow a temporary
+    val_ "g" (call "get" [v "TBL", n 2]),
+    ex (add (add (add (v "s1") (v "s2")) (v "s3")) (v "g"))],
+  fn "sw" [] (some (tArr tU64 2)) [
+    var_ "x" (u64 1), var_ "y" (u64 2), ex (call "swap" [v "x", v "y"]),
+    ex (arr [v "x", v "y"])]
+]
+#guard ok borrows
+#guard run borrows "main" [U64 1] == s!"{(3 + 4 + 4 + 5) + 100 + 4 + 30}"
+#guard run borrows "main" [U64 4] == "trap: outOfBounds"
+#guard run borrows "sw" [] == "[2, 1]"
+#guard run borrows "inc" [U64 41] == "() 42"
+#guard (match funcBody borrows "main" with
+  | some (.block _ ss _) =>
+    let calls := ss.filterMap fun s => match s with
+      | .let _ _ _ _ (.call _ _ "sum" [a]) => some a | _ => none
+    match calls with
+    | [Core.CallArg.ref (.var _ "a" .own), Core.CallArg.ref (.const _ "TBL"), Core.CallArg.refTemp (.arrayLit ..)] => true
+    | _ => false
+  | _ => false)
+#guard (match funcBody borrows "main" with
+  | some (.block _ ss _) => ss.any fun s => match s with
+    | .expr _ (.call _ _ "inc" [.refMut (.index _ _ (.var _ "a" .own) _ true)]) => true | _ => false
+  | _ => false)
+
+/-! ## Ownership errors -/
+
+#guard hasErr (borrows ++ [fn "bad" [] none [val_ "c" (u64 1), ex (call "inc" [v "c"])]])
+  "cannot pass `c` as `&mut` to `inc`: it is a `val`"
+#guard hasErr (borrows ++ [fn "bad" [] none [ex (call "bump" [v "TBL"])]])
+  "cannot pass `TBL` as `&mut` to `bump`: it is a constant"
+#guard hasErr (borrows ++ [fn "bad" [] none [for_ "i" (n 0) (n 3) [ex (call "inc" [v "i"])]]])
+  "it is a `for` loop variable"
+#guard hasErr (borrows ++ [fn "bad" [ref "p" tU64] none [ex (call "inc" [v "p"])]])
+  "it is a `&` (read-only) parameter"
+#guard hasErr (borrows ++ [fn "bad" [own "p" tU64] none [ex (call "inc" [v "p"])]])
+  "it is a by-value parameter"
+#guard hasErr (borrows ++ [fn "bad" [] none [ex (call "inc" [u64 3])]])
+  "must be a `var` (or an element of one)"
+-- aliasing within one call
+#guard hasErr (borrows ++ [fn "bad" [] none [var_ "x" (u64 1), ex (call "swap" [v "x", v "x"])]])
+  "`x` is passed as `&mut` to `swap` and also passed as `&mut` in another argument"
+#guard hasErr (borrows ++ [fn "bad" [] none [var_ "a" (rep (u64 0) 4),
+    ex (call "swap" [idx (v "a") (n 0), idx (v "a") (n 1)])]])
+  "`a` is passed as `&mut` to `swap`"
+#guard hasErr (borrows ++ [
+    fn "mix" [mutR "a" (tArr tU64 4), own "x" tU64] none [],
+    fn "bad" [] none [var_ "a" (rep (u64 0) 4), ex (call "mix" [v "a", idx (v "a") (n 0)])]])
+  "and also read in another argument"
+#guard hasErr (borrows ++ [
+    fn "mix" [ref "b" (tArr tU64 4), mutR "a" (tArr tU64 4)] none [],
+    fn "bad" [] none [var_ "a" (rep (u64 0) 4), ex (call "mix" [v "a", v "a"])]])
+  "and also borrowed in another argument"
+-- reading inside a nested call in another argument is also a use
+#guard hasErr (borrows ++ [
+    fn "mix" [mutR "a" (tArr tU64 4), own "x" tU64] none [],
+    fn "bad" [] none [var_ "a" (rep (u64 0) 4), ex (call "mix" [v "a", call "sum" [v "a"]])]])
+  "`a` is passed as `&mut` to `mix`"
+-- the &mut argument's own index may read the root; different variables are fine
+#guard ok (borrows ++ [fn "fine" [] none [var_ "a" (rep (u64 0) 4), var_ "b" (rep (u64 1) 4),
+    ex (call "inc" [idx (v "a") (idx (v "a") (n 0))]),
+    ex (call "swap" [idx (v "a") (n 0), idx (v "b") (n 0)])]])
+
 /-! ## Ownership on hand-built Core (bypassing Elab) -/
 
 open Core in

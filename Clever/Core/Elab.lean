@@ -593,6 +593,12 @@ def matchArgs (p : Pos) (what : String) (names : List String) (args : List Synta
     throwAt p s!"missing argument(s) for {what}: {", ".intercalate missing}"
   pure out
 
+/-- Name of the root variable of a syntactic place (for messages). -/
+partial def syntaxRoot : Syntax.Expr → String
+  | .ident _ n => n
+  | .index _ b _ | .field _ b _ => syntaxRoot b
+  | _ => "?"
+
 def describeKind : Option LocalKind → String
   | some .val => "a `val` (declare it with `var` to make it mutable)"
   | some .var => "a `var`"
@@ -1045,9 +1051,53 @@ partial def elabFunCall (p : Pos) (d : Syntax.FunDecl) (args : List Syntax.Arg)
   pure r
 
 partial def elabCallArg (fname : String) (prm : Param) (a : Syntax.Arg) : ElabM CallArg := do
+  let v := a.value
   match prm.mode with
-  | .own => pure (.val (← elabExpr a.value (some prm.ty)))
-  | _ => throwAt a.pos s!"argument for borrowed parameter `{prm.name}` of `{fname}`: borrows are not implemented yet"
+  | .own => pure (.val (← elabExpr v (some prm.ty)))
+  | .ref =>
+    if ← isPlaceSyntax v then
+      let (pl, _) ← elabPlaceExpr v
+      unless pl.ty == prm.ty do throwAt v.pos s!"type mismatch: expected {prm.ty}, found {pl.ty}"
+      pure (.ref pl)
+    else pure (.refTemp (← elabExpr v (some prm.ty)))
+  | .refMut =>
+    unless ← isPlaceSyntax v do
+      throwAt v.pos s!"argument for `&mut` parameter `{prm.name}` of `{fname}` must be a `var` (or an element of one)"
+    let (pl, k) ← elabPlaceExpr v
+    unless pl.ty == prm.ty do throwAt v.pos s!"type mismatch: expected {prm.ty}, found {pl.ty}"
+    match k with
+    | some .var | some (.param .refMut) => pure (.refMut pl)
+    | k => throwAt v.pos s!"cannot pass `{syntaxRoot v}` as `&mut` to `{fname}`: it is {describeKind k}"
+
+partial def isPlaceSyntax : Syntax.Expr → ElabM Bool
+  | .ident _ n => do
+    if (← lookupLocal? n).isSome then return true
+    match ← findDecl? n with
+    | some (.const _) => pure true
+    | _ => pure false
+  | .index _ b _ | .field _ b _ => isPlaceSyntax b
+  | _ => pure false
+
+/-- A syntactic place used as a borrow; also returns the root's kind (`none` = const). -/
+partial def elabPlaceExpr : Syntax.Expr → ElabM (Place × Option LocalKind)
+  | .ident p n => do
+    match ← lookupLocal? n with
+    | some l => pure (.var l.ty l.uname l.mode, some l.kind)
+    | none =>
+      let c ← getConst p n
+      pure (.const c.ty n, none)
+  | .index p b i => do
+    let (b', k) ← elabPlaceExpr b
+    let some (et, _) := b'.ty.array? | throwAt p s!"cannot index a value of type {b'.ty}"
+    let i' ← elabIndex i
+    pure (.index et p b' i' true, k)
+  | .field p b f => do
+    let (b', k) ← elabPlaceExpr b
+    let .record rn := b'.ty | throwAt p s!"cannot read field `{f}` of a value of type {b'.ty}"
+    let dd ← getData p rn
+    let some (idx, ft) := dd.field? f | throwAt p s!"record `{rn}` has no field `{f}`"
+    pure (.field ft b' rn f idx, k)
+  | e => throwAt e.pos "internal error: not a place"
 
 partial def elabRecordCons (p : Pos) (rn : String) (args : List Syntax.Arg) (exp : Option Ty) :
     ElabM Expr := do
