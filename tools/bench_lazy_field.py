@@ -6,6 +6,7 @@ Clang with a Wasm linker, Node, wasm-strip, and macOS size/strip. No network is 
 """
 import argparse
 import json
+import os
 from pathlib import Path
 import re
 import statistics
@@ -17,8 +18,8 @@ import clvsig
 ROOT = Path(__file__).resolve().parent.parent
 
 
-def run(args):
-    return subprocess.check_output([str(a) for a in args], cwd=ROOT, text=True)
+def run(args, env=None):
+    return subprocess.check_output([str(a) for a in args], cwd=ROOT, text=True, env=env)
 
 
 def main():
@@ -97,18 +98,30 @@ export fun field_reduce(lo: U64, hi: U64): U64 = canon(reduceRaw(lo,hi))
                             ['field_add', 'field_round', 'field_mul', 'field_reduce']],
          fields_c, builtins, '-o', fields_wasm])
     print(run(['node', ROOT / 'tools/check_lazy_field.mjs', fields_wasm]).strip(), flush=True)
-    for name, features in [('rust-standard', []), ('rust-minimal', ['--features', 'minimal-runtime'])]:
+    # rust-balanced gives Rust the same LLVM inlining threshold as clever-balanced, so a
+    # per-target tuning advantage is not attributed to the language. Clever's emitted kernel
+    # functions carry no inline hint, while Rust's `#[inline]` functions are governed by
+    # -inlinehint-threshold (alone, -inline-threshold=100 leaves Rust's output unchanged).
+    for name, features, rustflags in [
+        ('rust-standard', [], None),
+        ('rust-minimal', ['--features', 'minimal-runtime'], None),
+        ('rust-balanced', [], '-C llvm-args=-inline-threshold=100 -C llvm-args=-inlinehint-threshold=100'),
+    ]:
         dest = out / name
         dest.mkdir(exist_ok=True)
         target = dest / 'target'
         cargo = ['cargo', 'build', '--offline', '--release', '--lib', '--manifest-path', manifest,
                  '--target-dir', target, *features]
-        run([*cargo, '--target', 'wasm32-unknown-unknown'])
-        run(cargo)
+        env = dict(os.environ)
+        env.pop('RUSTFLAGS', None)
+        if rustflags:
+            env['RUSTFLAGS'] = rustflags
+        run([*cargo, '--target', 'wasm32-unknown-unknown'], env)
+        run(cargo, env)
         native = dest / 'native'
         run(['clang', '-std=c11', '-O2', '-w', '-Wl,-dead_strip', harness,
              target / 'release/libposeidon_wasm_comparison.a', '-o', native])
-        cases.append(dict(name=name, native=str(native), wasm=str(
+        cases.append(dict(name=name, native=str(native), rustflags=rustflags, wasm=str(
             target / 'wasm32-unknown-unknown/release/poseidon_wasm_comparison.wasm')))
     for c in cases:
         native = Path(c['native'])
