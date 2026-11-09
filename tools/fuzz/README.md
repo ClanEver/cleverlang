@@ -120,13 +120,25 @@ also truncated from a wider type and compared with 0, 1 or the maximum (the limi
 the add / sub / trunc interval rules), and merges `var v = k; if (c) { v = e }
 [else { .. }]; val y = v op ..` (facts known before a branch, read after it).
 
-Mutation check (scratch copy of the compiler, 200 seeds each, before the last two
-shapes were added): dropping `ite` conditions from the liveness used by DCE (removes
-traps), keeping facts across loops or blocks, an inlined `return` that falls through
-and a wrong `lshr` interval are all found; an off-by-one in `refine` for `<=`,
-edge-of-width errors in the `add` and `trunc` rules and forgetting only the then-branch
-writes after an `if` were not, which is what the last shapes are for. The overlap test
-of buffer promotion cannot be reached from source (each buffer has one element type).
+Mutation check (ten broken copies of `Optimize.lean`, 200 opt seeds each, `--timeout 10`):
+
+| mutation | failing seeds |
+|---|---|
+| `ite` conditions not counted as reads by DCE (removes traps) | 153 |
+| facts kept across a loop's back edge (loop exits fold away) | 69 |
+| an inlined `return` falls through | 7 |
+| facts from inside a block escape it | 3 |
+| `lshr` interval bounds swapped | 1 |
+| `add` keeps an interval whose bounds sum to 2^w | 2 |
+| only the then-branch writes forgotten after an `if` | 4 |
+| `trunc` keeps an interval up to 2^w | 4 |
+| `<=` refinement one too narrow | 4 |
+| no overlap test in buffer promotion | 0 |
+
+The last five were first missed (0 seeds) and are found since the edge, merge and
+`p % (n + 2)` guard shapes were added. The overlap test cannot be reached from source:
+each buffer has one element type. One reduced seed per caught mutation is kept in
+`tests/cases/opt_mutants.clv`, so `tests/run.sh` alone fails on each of them.
 
 ## Reducing
 
