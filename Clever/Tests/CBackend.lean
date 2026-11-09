@@ -105,7 +105,7 @@ def mkLocal (id : Nat) (name : String) (ty : VTy) (mutable : Bool := false) : Lo
 def allW : List W := [.w1, .w8, .w16, .w32, .w64, .w128]
 
 def allOps : List BinOp :=
-  [.add, .sub, .mul, .udiv, .urem, .and, .or, .xor, .shl, .lshr, .rotl, .rotr]
+  [.add, .sub, .mul, .mulhiU, .udiv, .urem, .and, .or, .xor, .shl, .lshr, .rotl, .rotr]
 
 /-- Binary-op function; `form` 0 = both params, 1 = `b` immediate, 2 = `a` immediate. -/
 def binTest (op : BinOp) (w : W) (form : Nat) (seed : Nat) : Func × OpTest :=
@@ -240,6 +240,10 @@ def badLocal : Func := fn "f" [0] [u64] [mkLocal 0 "a" u64] [.ret [lc 7]]
 def badWidth : Func := fn "f" [0] [u64] [mkLocal 0 "a" u64, mkLocal 1 "r" u64]
   [.bin 1 .add .w64 (lc 0) (i32 1), .ret [lc 1]]
 #guard contains (errOf (one badWidth)) "right operand has type i32, expected i64"
+
+def badMulhi : Func := fn "f" [0] [u128] [mkLocal 0 "a" u128, mkLocal 1 "r" u128]
+  [.bin 1 .mulhiU .w128 (lc 0) (lc 0), .ret [lc 1]]
+#guard contains (errOf (one badMulhi)) "mulhi_u is not valid at i128"
 
 def badImm : Func := fn "f" [] [.bv .w8] [] [.ret [.imm .w8 256]]
 #guard contains (errOf (one badImm)) "immediate 256 does not fit"

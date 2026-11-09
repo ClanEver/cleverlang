@@ -189,6 +189,14 @@ def binExpr (fc : FCtx) (op : BinOp) (w : W) (a b : Operand) : M String := do
   | .add => return wrapTo w s!"{x} + {y}"
   | .sub => return wrapTo w s!"{x} - {y}"
   | .mul => return wrapTo w s!"{x} * {y}"
+  | .mulhiU =>
+    if bits ≤ 32 then
+      let x' ← plain fc a; let y' ← plain fc b
+      let e := s!"((uint64_t){x'} * (uint64_t){y'}) >> {bits}"
+      return if w == .w32 then s!"(uint32_t)({e})" else wrapTo w e
+    else if bits == 64 then
+      return s!"(uint64_t)(((clv_u128){x} * {y}) >> 64)"
+    else fail s!"C backend: function {fc.fname}: mulhi_u at i128 is ill-formed"
   | .udiv => return wrapTo w s!"{x} / {y}"
   | .urem => return wrapTo w s!"{x} % {y}"
   | .and => return wrapTo w s!"{x} & {y}"
@@ -218,6 +226,8 @@ partial def insts (mc : MCtx) (fc : FCtx) (ind : String) (encl : List String) (i
 
 partial def inst (mc : MCtx) (fc : FCtx) (ind : String) (encl : List String) : Inst → M Unit
   | .bin dst op w a b => do
+    unless op.validAt w do
+      fail s!"C backend: function {fc.fname}: {op.mnemonic} is not valid at {w}"
     if op.isComparison then
       fail s!"C backend: function {fc.fname}: {op.mnemonic}: comparisons are not supported yet"
     let d ← expectDst fc dst (.bv w) op.mnemonic
