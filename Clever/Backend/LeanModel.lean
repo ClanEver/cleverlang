@@ -9,10 +9,10 @@ Owner: Lean-model component. The emitted file builds with core Lean 4.34 only (n
 
 ```
 namespace <moduleName>
-  -- prelude: Render, scalar helpers per width (rotations, wide multiply)
+  -- prelude: Trap, Render, checked-op helpers per width
   -- records    (structure, topologically ordered)
   -- consts     (def, from the folded `Const.value`)
-  -- functions  (def, topologically ordered by calls)
+  -- functions  (def / opaque for externs, topologically ordered by calls)
 end <moduleName>
 ```
 
@@ -22,21 +22,30 @@ end <moduleName>
   Wrapping ops are Lean's `+ - * &&& ||| ^^^ ~~~`, comparisons `decide (a < b)`, `==`, `!=`.
   All of them are `bv_decide`-able; `UIntN` literals are written `(n : UIntN)`, `U128` literals
   `(n#128)`.
-* **Functions** are total Lean functions returning `α` directly, emitted callees first.
+* **Traps.** A function is *trapping* if its body contains a trapping op (`BinOp.canTrap`), a
+  checked index, or a call to a trapping function (externs are always trapping). Trapping
+  functions return `Except Trap α`; the others are total Lean functions returning `α` directly
+  (so laws over them are plain `Bool` equations). `Trap` mirrors `Flow.TrapReason`, with the
+  same `toString`. Checked ops are the `@[simp]` helpers `U<w>.addC subC mulC divC remC shlC
+  shrC` (overflow via `BitVec.uaddOverflow` / `umulOverflow`, which `bv_decide` understands).
   Elided ops (`addWrap`, `udivNZ`, `shlInRange`, …) are the plain Lean operators (Elab proved
-  the precondition, so they agree with the checked forms). Intrinsics are `@[simp]` helpers
-  `U<w>.rotl rotr mulHi mulWide`.
+  the precondition, so they agree with the checked forms).
+* **Evaluation order.** Expressions are compiled to A-normal form inside a `do` block: every
+  effect (checked op, trapping call, bounds check) is its own `let _tN ← …` line, emitted in
+  Core's evaluation order, so the first trap is the interpreter's. Operand terms whose value a
+  later effect could change are frozen into `let _tN := …` first.
 * **Arrays** are `Vector α n` (size in the type).
 * **Records** are `structure`s with the same field order (`deriving Repr, BEq, DecidableEq,
   Inhabited`).
 * **Statements** use Lean `do` notation: `val` ↦ `let`, `return` ↦ `return`,
   `if` ↦ `if … then … else`.
 * **`Expr.unreachable ty`** is `(default : ty)` (dead code).
+* **Externs** are `opaque` (uninterpreted in proofs; `#eval` reports `trap: unreachable`).
 
 Unsupported (reported as errors): recursive functions (they would need a termination proof).
-Not modelled yet (also errors): checked (trapping) operators, externs, array and record
-expressions (indexing, field reads, literals), `var` / assignment, `for` loops, `&` / `&mut`
-parameters and borrowed call arguments.
+Not modelled yet (also errors): array and record expressions (indexing, field reads,
+literals), `var` / assignment, `for` loops, `&` / `&mut` parameters and borrowed call
+arguments.
 -/
 
 namespace Clever.Backend.LeanModel
@@ -90,10 +99,12 @@ def quoteIdent (s : String) : String :=
 partial def freshName (used : List String) (base : String) : String :=
   if used.contains base then freshName used (base ++ "_") else base
 
-/-! ## Summaries of Core code (calls, assigned roots, binders) -/
+/-! ## Summaries of Core code (calls, traps, assigned roots, binders) -/
 
 structure Summary where
   calls    : List String := []
+  /-- Contains a trapping op or a checked index (ignoring callees). -/
+  traps    : Bool := false
   /-- Roots of assignments and `&mut` borrows. -/
   assigned : List String := []
   /-- Names bound by `let` / `for`. -/
@@ -104,14 +115,18 @@ mutual
 partial def sumExpr (s : Summary) : Expr → Summary
   | .lit .. | .boolLit .. | .unit _ | .var .. | .const .. | .unreachable _ => s
   | .unary _ _ a => sumExpr s a
-  | .binary _ _ _ l r => sumExpr (sumExpr s l) r
+  | .binary _ _ op l r =>
+    let s := sumExpr (sumExpr s l) r
+    if op.canTrap then { s with traps := true } else s
   | .cast _ _ a => sumExpr s a
   | .intrinsic _ _ args => args.foldl sumExpr s
   | .call _ _ callee args =>
     let s := args.foldl sumArg s
     { s with calls := if s.calls.contains callee then s.calls else s.calls ++ [callee] }
   | .field _ r _ _ _ => sumExpr s r
-  | .index _ _ a i _ => sumExpr (sumExpr s a) i
+  | .index _ _ a i checked =>
+    let s := sumExpr (sumExpr s a) i
+    if checked then { s with traps := true } else s
   | .record _ _ fs => fs.foldl sumExpr s
   | .arrayLit _ es => es.foldl sumExpr s
   | .arrayRepeat _ e _ => sumExpr s e
@@ -125,7 +140,9 @@ partial def sumArg (s : Summary) : CallArg → Summary
 
 partial def sumPlace (s : Summary) : Place → Summary
   | .var .. | .const .. => s
-  | .index _ _ b i _ => sumExpr (sumPlace s b) i
+  | .index _ _ b i checked =>
+    let s := sumExpr (sumPlace s b) i
+    if checked then { s with traps := true } else s
   | .field _ b _ _ _ => sumPlace s b
 
 partial def sumStmt (s : Summary) : Stmt → Summary
@@ -182,6 +199,8 @@ structure FnSig where
   lname    : String
   params   : List Param
   ret      : Ty
+  mayTrap  : Bool
+  isExtern : Bool
   deriving Inhabited
 
 structure Env where
@@ -290,6 +309,11 @@ def seqCEs (cs : List CE) : CM (List DoS × List CE) := do
     done := done.push { c with lines := [] }
   return (lines, done.toList)
 
+/-- An effectful step `let t ← action`. -/
+def effect (lines : List DoS) (action : String) : CM CE := do
+  let t ← fresh
+  return { lines := lines ++ [.line s!"let {t} ← {action}" true], term := t }
+
 def widthOf (t : Ty) : CM Width :=
   match t with
   | .uint w => pure w
@@ -333,6 +357,13 @@ def binTerm (op : BinOp) (isBool : Bool) (a b : String) : Option String :=
     | .ugt => some s!"(decide ({a} > {b}))"
     | .uge => some s!"(decide ({a} ≥ {b}))"
     | _ => none
+
+/-- Name of the checked helper for a trapping op. -/
+def checkedHelper : BinOp → Option String
+  | .addChecked => some "addC" | .subChecked => some "subC" | .mulChecked => some "mulC"
+  | .udivChecked => some "divC" | .uremChecked => some "remC"
+  | .shlChecked => some "shlC" | .lshrChecked => some "shrC"
+  | _ => none
 
 def castTerm (k : CastKind) (src dst : Ty) (a : String) : CM String := do
   match k with
@@ -382,7 +413,12 @@ partial def compileExpr (fc : FCtx) : Expr → CM CE
       let isBool := l.ty.isBool
       match binTerm op isBool a b with
       | some t => pure { lines, term := t, stable := st }
-      | none => throw s!"LeanModel: operator `{op.toString}` not supported on {l.ty}"
+      | none =>
+        match checkedHelper op with
+        | some h =>
+          let w ← widthOf l.ty
+          effect lines s!"{wNs w}.{h} {a} {b}"
+        | none => throw s!"LeanModel: operator `{op.toString}` not supported on {l.ty}"
   | .cast ty k a => do
     let c ← compileExpr fc a
     let t ← castTerm k a.ty ty c.term
@@ -434,8 +470,12 @@ partial def compileCall (fc : FCtx) (ty : Ty) (callee : String) (args : List Cal
   let (lines, ts) ← seqCEs ces.toList
   let callTerm := if ts.isEmpty then sig.lname
     else s!"({sig.lname} {" ".intercalate (ts.map (·.term))})"
-  if ty.isUnit then return { lines, term := "()" }
-  return { lines, term := callTerm, stable := ts.all (·.stable) }
+  if ty.isUnit then
+    if sig.mayTrap then return { lines := lines ++ [.line callTerm], term := "()" }
+    else return { lines, term := "()" }
+  if !sig.mayTrap then
+    return { lines, term := callTerm, stable := ts.all (·.stable) }
+  effect lines callTerm
 
 partial def compileStmt (fc : FCtx) : Stmt → CM (List DoS)
   | .let _ n ty _ init => do
@@ -551,26 +591,58 @@ def emitFunc (env : Env) (f : Func) : Except String String := do
   if f.params.any (·.mode != .own) then
     throw s!"LeanModel: borrowed parameters are not supported yet (`{f.name}`)"
   let resTy := tyStr env f.ret
+  let monTy := if sig.mayTrap then s!"Except Trap {resTy}" else resTy
   let doc := s!"/-- Clever: `{docSig f}` -/\n"
   match f.body with
-  | none => throw s!"LeanModel: extern functions are not supported yet (`{f.name}`)"
+  | none =>
+    let locals := localNames env (f.params.map (·.name))
+    let bs := binderStr env locals f.params
+    let bs := if bs.isEmpty then "" else " " ++ bs
+    return doc ++ s!"opaque {sig.lname}{bs} : {monTy} := .error .unreachable\n"
   | some body =>
     let s := sumExpr {} body
     let locals := localNames env (f.params.map (·.name) ++ s.binders)
     let fc : FCtx := { env, locals, assigned := s.assigned, retTy := f.ret }
     let (ce, _) ← (compileExpr fc body).run 0
     let bs := binderStr env locals f.params
-    let header := s!"def {sig.lname}{if bs.isEmpty then "" else " " ++ bs} : {resTy} :="
-    if ce.lines.isEmpty then
+    let header := s!"def {sig.lname}{if bs.isEmpty then "" else " " ++ bs} : {monTy} :="
+    if ce.lines.isEmpty && !sig.mayTrap then
       return doc ++ header ++ "\n  " ++ retTuple fc ce.term ++ "\n"
+    -- peephole: `…; let t ← act; pure t` ⇒ `…; act` (and a lone action needs no `do`)
+    let bindPfx := s!"let {ce.term} ← "
+    let tailBind? : Option (List DoS × String) :=
+      if !sig.mayTrap || f.ret.isUnit then none
+      else match ce.lines.getLast? with
+        | some (.line t true false) =>
+          if t.startsWith bindPfx then some (ce.lines.dropLast, (t.drop bindPfx.length).toString)
+          else none
+        | _ => none
+    if let some (pre, act) := tailBind? then
+      if pre.isEmpty then return doc ++ header ++ "\n  " ++ act ++ "\n"
+      return doc ++ header ++ " do\n" ++ renderBody "  " (pre ++ [.line act]) ++ "\n"
     let final := if diverges ce.lines then [] else [DoS.line s!"pure {retTuple fc ce.term}"]
-    if let some t := toPureTerm "  " (ce.lines ++ final) then
-      return doc ++ header ++ "\n" ++ "\n".intercalate t ++ "\n"
-    return doc ++ header ++ " Id.run do\n" ++ renderBody "  " (ce.lines ++ final) ++ "\n"
+    if !sig.mayTrap then
+      if let some t := toPureTerm "  " (ce.lines ++ final) then
+        return doc ++ header ++ "\n" ++ "\n".intercalate t ++ "\n"
+    let opener := if sig.mayTrap then "do" else "Id.run do"
+    return doc ++ header ++ " " ++ opener ++ "\n" ++
+      renderBody "  " (ce.lines ++ final) ++ "\n"
 
 /-! ## Prelude -/
 
-def preludeCommon : String := "/-- `clever run`-style rendering of values. -/
+def preludeCommon : String := "/-- Why a computation trapped (mirrors `Clever.Flow.TrapReason`). -/
+inductive Trap where
+  | overflow | divByZero | outOfBounds | badShift | unreachable
+  deriving Repr, BEq, DecidableEq, Inhabited
+
+def Trap.toString : Trap → String
+  | .overflow => \"overflow\" | .divByZero => \"division by zero\"
+  | .outOfBounds => \"index out of bounds\" | .badShift => \"shift amount out of range\"
+  | .unreachable => \"unreachable\"
+
+instance : ToString Trap := ⟨Trap.toString⟩
+
+/-- `clever run`-style rendering of values. -/
 class Render (α : Type) where
   render : α → String
 
@@ -605,6 +677,20 @@ def preludeWidth (w : Width) : String :=
 "
     | none => ""
   s!"namespace {ns}
+@[simp] def addC (a b : {T}) : Except Trap ({T}) :=
+  if BitVec.uaddOverflow {bv "a"} {bv "b"} then .error .overflow else .ok (a + b)
+@[simp] def subC (a b : {T}) : Except Trap ({T}) :=
+  if a < b then .error .overflow else .ok (a - b)
+@[simp] def mulC (a b : {T}) : Except Trap ({T}) :=
+  if BitVec.umulOverflow {bv "a"} {bv "b"} then .error .overflow else .ok (a * b)
+@[simp] def divC (a b : {T}) : Except Trap ({T}) :=
+  if b = 0 then .error .divByZero else .ok (a / b)
+@[simp] def remC (a b : {T}) : Except Trap ({T}) :=
+  if b = 0 then .error .divByZero else .ok (a % b)
+@[simp] def shlC (a b : {T}) : Except Trap ({T}) :=
+  if b < {n} then .ok (a <<< b) else .error .badShift
+@[simp] def shrC (a b : {T}) : Except Trap ({T}) :=
+  if b < {n} then .ok (a >>> b) else .error .badShift
 /-- Rotate left by `k mod {n}`. -/
 @[simp] def rotl (x k : {T}) : {T} :=
   let s := k % {n}
@@ -621,8 +707,8 @@ def prelude : String :=
 
 /-! ## Entry points -/
 
-/-- Build the environment (names, function signatures) and the functions in dependency
-order. -/
+/-- Build the environment (names, function signatures with trap analysis) and the functions
+in dependency order. -/
 def buildEnv (p : Program) (moduleName : String) : Except String (Env × List Func) := do
   let (gnames, fnames) := buildNames p moduleName
   let sums := p.funcs.map fun f => (f.name, (f.body.map (sumExpr {})).getD {})
@@ -634,8 +720,11 @@ def buildEnv (p : Program) (moduleName : String) : Except String (Env × List Fu
   let mut sigs : List FnSig := []
   for n in order do
     let some f := p.findFunc? n | throw s!"LeanModel: internal error ({n})"
+    let s := (sums.lookup n).getD {}
+    let mayTrap := f.isExtern || s.traps ||
+      s.calls.any fun c => ((sigs.find? (·.name == c)).map (·.mayTrap)).getD true
     sigs := sigs ++ [{ name := n, lname := (gnames.lookup n).getD (quoteIdent n),
-                       params := f.params, ret := f.ret }]
+                       params := f.params, ret := f.ret, mayTrap, isExtern := f.isExtern }]
   let funcs := order.filterMap p.findFunc?
   return ({ prog := p, gnames, fnames, sigs }, funcs)
 
