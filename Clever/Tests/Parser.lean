@@ -351,6 +351,10 @@ def firstDecl (src : String) : Option Decl :=
 
 #guard pstmts "val a: Array<Array<U8, 4>, 4> = x" == "(val a: Array<Array<U8, 4>, 4> x)"
 #guard pstmts "val a: Array<Array<U8, 4>, N> = x" == "(val a: Array<Array<U8, 4>, N> x)"
+-- `>>` closing two type-argument lists (not valid here, but must lex/parse as two `>`)
+#guard prog "fun f(a: Array<Array<U8, 4>>) = a" == "ERR 1:28: expected `,` and the length in `Array<T, N>`, got `>`"
+-- `>=` directly after a type: split into `>` and `=`
+#guard pstmts "val a: Array<U8, 4>= x" == "(val a: Array<U8, 4> x)"
 #guard pstmts "val a: Array<\n  U64,\n  12\n> = x" == "(val a: Array<U64, 12> x)"
 
 /-! ## Declarations -/

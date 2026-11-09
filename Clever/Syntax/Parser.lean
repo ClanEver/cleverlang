@@ -97,6 +97,19 @@ def withNl {α : Type} (ignore : Bool) (x : P α) : P α := do
   modify fun s => { s with ignoreNl := old }
   return r
 
+/-- Expect the `>` closing a type-argument list, splitting `>>`, `>=` and `>>=`. -/
+def expectCloseAngle (what : String) : P Unit := do
+  let t ← peek
+  let replace (nt : Tok) : P Unit := modify fun s =>
+    let nt' : Token := { tok := nt, pos := ⟨t.pos.line, t.pos.col + 1⟩, stop := t.stop }
+    { s with toks := s.toks.set! s.i nt' }
+  match t.tok with
+  | .gt => bump_
+  | .shr => replace .gt
+  | .ge => replace .assign
+  | .shrEq => replace .ge
+  | _ => expected what
+
 /-- Parse `item, item, ... close` (the opener already consumed; trailing comma allowed).
 Run it with newlines insignificant. -/
 def commaList {α : Type} (close : Tok) (item : P α) : P (List α) := do
@@ -182,7 +195,7 @@ partial def parseType : P TypeExpr := do
       let elem ← parseType
       expect_ .comma "`,` and the length in `Array<T, N>`"
       let len ← parseArrayLen
-      expect_ .gt "`>` to close `Array<T, N>`"
+      expectCloseAngle "`>` to close `Array<T, N>`"
       return .array t.pos elem len
   | .ident n => bump_; return .named t.pos n
   | .amp | .andAnd =>
