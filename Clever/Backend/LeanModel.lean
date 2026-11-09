@@ -277,6 +277,9 @@ partial def tyStr (env : Env) : Ty → String
   | .unit => "Unit"
   | .array e n => s!"(Vector {tyStr env e} {n})"
   | .record r => env.rname r
+  | .vec l n => s!"(Vector UInt{l.bits} {n})"
+  | .slice e => s!"(Array {tyStr env e})"
+  | .tuple ts => "(" ++ " × ".intercalate (ts.map (tyStr env)) ++ ")"
 
 def litStr : Width → Nat → String
   | .w128, n => s!"({n}#128)"
@@ -292,6 +295,8 @@ partial def valueTerm (env : Env) : Value → String
   | .record r fs =>
     if fs.isEmpty then env.rname r ++ ".mk"
     else s!"({env.rname r}.mk {" ".intercalate (fs.map (valueTerm env))})"
+  | .slice e xs => s!"(#[{", ".intercalate (xs.map (valueTerm env))}] : Array {tyStr env e})"
+  | .tuple xs => "(" ++ ", ".intercalate (xs.map (valueTerm env)) ++ ")"
 
 /-- Components of a function result: the return type unless `Unit`, then every `&mut`
 parameter. -/

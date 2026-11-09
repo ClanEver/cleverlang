@@ -1,3 +1,6 @@
+import Clever.Flow.Base
+import Clever.Prim
+
 /-!
 # Clever.Flow.IR — Flow, the structured low-level IR
 
@@ -82,10 +85,12 @@ Flat, byte-addressed, little-endian. Three kinds of storage:
 * data segments (`Module.datas`), read-only, address obtained with `dataAddr`.
 * memory reachable through pointer parameters (borrows / by-value aggregates, see ABI).
 `load w addr` / `store w addr v` access `w/8` bytes (`bv 1` occupies one byte holding 0 or 1;
-loading a `bv 1` reads that byte and it must be 0 or 1). All Lower-generated accesses are
-naturally aligned (layouts from `Core.Ty.sizeOf/alignOf`), so backends may assume alignment
-`min(w/8, 16)`. `memcpy dst src size` has memmove semantics (overlap allowed);
-`memset dst byte size` fills bytes.
+loading a `bv 1` reads that byte and it must be 0 or 1). From v1 on **no access has an
+alignment requirement** (`load`, `store`, `vload`, `vstore`): byte buffers hold words at any
+offset, so backends must emit unaligned accesses (C: `__builtin_memcpy`; wasm: alignment
+hint 0). `memcpy dst src size` has memmove semantics (overlap allowed);
+`memset dst byte size` fills bytes. `copyBytes` / `fillBytes` are their forms with a run-time
+byte count; the two ranges of a `copyBytes` never overlap.
 
 ## Calling convention (Lower ⇄ backends)
 * Scalar params/results: one `bv w` each (`Bool` → `bv 1`, `Unit` → no value at all).
@@ -116,96 +121,8 @@ naturally aligned (layouts from `Core.Ty.sizeOf/alignOf`), so backends may assum
 
 namespace Clever.Flow
 
-/-- Bitvector widths. -/
-inductive W where
-  | w1 | w8 | w16 | w32 | w64 | w128
-  deriving Repr, BEq, Inhabited, DecidableEq, Hashable, Ord
-
-namespace W
-
-def bits : W → Nat
-  | .w1 => 1 | .w8 => 8 | .w16 => 16 | .w32 => 32 | .w64 => 64 | .w128 => 128
-
-/-- Bytes occupied in memory (`w1` takes one byte). -/
-def bytes : W → Nat
-  | .w1 => 1 | .w8 => 1 | .w16 => 2 | .w32 => 4 | .w64 => 8 | .w128 => 16
-
-def ofBits? : Nat → Option W
-  | 1 => some .w1 | 8 => some .w8 | 16 => some .w16 | 32 => some .w32 | 64 => some .w64
-  | 128 => some .w128 | _ => none
-
-def modulus (w : W) : Nat := 2 ^ w.bits
-def mask (w : W) : Nat := w.modulus - 1
-def wrap (w : W) (n : Nat) : Nat := n % w.modulus
-
-instance : ToString W := ⟨fun w => s!"i{w.bits}"⟩
-
-end W
-
-/-- Types of Flow values. -/
-inductive VTy where
-  | bv (w : W)
-  | ptr
-  deriving Repr, BEq, Inhabited, DecidableEq, Hashable
-
-instance : ToString VTy := ⟨fun | .bv w => toString w | .ptr => "ptr"⟩
-
-def VTy.i1 : VTy := .bv .w1
-def VTy.i32 : VTy := .bv .w32
-def VTy.i64 : VTy := .bv .w64
-
-/-- Local variable identifier (unique within a function). -/
-abbrev LocalId := Nat
-
-/-- A local: parameter, temp (`mutable = false`, single static write) or slot (`mutable`). -/
-structure Local where
-  id      : LocalId
-  /-- Debug name (source variable name or `t17`); not necessarily unique; backends that print
-  names should combine it with `id`. -/
-  name    : String
-  ty      : VTy
-  mutable : Bool := false
-  deriving Repr, BEq, Inhabited
-
-/-- Instruction operands. -/
-inductive Operand where
-  | local (id : LocalId)
-  /-- Immediate bitvector constant; `value < 2^w`. -/
-  | imm (w : W) (value : Nat)
-  deriving Repr, BEq, Inhabited
-
-def Operand.true_ : Operand := .imm .w1 1
-def Operand.false_ : Operand := .imm .w1 0
-
-/-- Binary ops (see module doc for exact semantics). -/
-inductive BinOp where
-  | add | sub | mul | mulhiU
-  | udiv | urem
-  | and | or | xor
-  | shl | lshr | rotl | rotr
-  | eq | ne | ult | ule | ugt | uge
-  deriving Repr, BEq, Inhabited, DecidableEq
-
-namespace BinOp
-
-/-- Comparisons produce `bv 1`; everything else produces `bv w`. -/
-def isComparison : BinOp → Bool
-  | .eq | .ne | .ult | .ule | .ugt | .uge => true
-  | _ => false
-
-/-- Widths at which the op is well formed (`mulhiU` only up to 64 bits). -/
-def validAt : BinOp → W → Bool
-  | .mulhiU, w => w.bits ≤ 64
-  | _, _ => true
-
-/-- Textual mnemonic (used by `Flow` pretty-printers and C comments). -/
-def mnemonic : BinOp → String
-  | .add => "add" | .sub => "sub" | .mul => "mul" | .mulhiU => "mulhi_u"
-  | .udiv => "udiv" | .urem => "urem" | .and => "and" | .or => "or" | .xor => "xor"
-  | .shl => "shl" | .lshr => "lshr" | .rotl => "rotl" | .rotr => "rotr"
-  | .eq => "eq" | .ne => "ne" | .ult => "ult" | .ule => "ule" | .ugt => "ugt" | .uge => "uge"
-
-end BinOp
+-- `W`, `VTy`, `LocalId`, `Local`, `Operand` and `BinOp` live in `Clever/Flow/Base.lean`, so
+-- that the primitive registry (`Clever/Prim.lean`), which `Inst.prim` names, can use them.
 
 /-- Why execution aborted. All traps behave identically on real targets (`abort`); the reason
 is reported by the interpreter and used by differential tests ("traps" vs "returns"). -/
@@ -217,12 +134,15 @@ inductive TrapReason where
   /-- Control reached a point proved unreachable (Core `Expr.unreachable`, e.g. the tail of
   a non-unit function whose every path returns). -/
   | unreachable
+  /-- A `requires` clause evaluated to `false` (v1 §6.2). -/
+  | contract
   deriving Repr, BEq, Inhabited, DecidableEq
 
 def TrapReason.toString : TrapReason → String
   | .overflow => "overflow" | .divByZero => "division by zero"
   | .outOfBounds => "index out of bounds" | .badShift => "shift amount out of range"
   | .unreachable => "unreachable"
+  | .contract => "precondition failed"
 
 instance : ToString TrapReason := ⟨TrapReason.toString⟩
 
@@ -281,6 +201,26 @@ inductive Inst where
   | memcpy (dst src : Addr) (size : Nat)
   /-- Fill `size` bytes at `dst` with `byte`. -/
   | memset (dst : Addr) (byte : Nat) (size : Nat)
+  /-- `dsts := p.eval args` (v1 §2 F3). `args` and `dsts` have the types of `p.flowSig`.
+  Pure, total, never traps. -/
+  | prim (dsts : List LocalId) (p : Prim) (args : List Operand)
+  /-- `dst : vec lane n` := the `n` lanes at `a`; lane `i` is the little-endian
+  `lane.bytes`-byte value at `a + i * lane.bytes`. -/
+  | vload (dst : LocalId) (lane : W) (n : Nat) (a : Addr)
+  /-- The inverse of `vload`: store the lanes of `v : vec lane n` at `a`. -/
+  | vstore (lane : W) (n : Nat) (a : Addr) (v : Operand)
+  /-- A fact the compiler may rely on (v1 §6.4): `cond ≠ 0` here. Never emitted on the
+  reference path. The interpreter checks it: `cond = 0` is the **error**
+  `assume violated: <origin>` (a compiler or proof bug), never a trap. -/
+  | assume (cond : Operand) (origin : String)
+  /-- `callee(ctx, 0, count)` (v1 §10): `callee` is a function of this module with parameters
+  `(ptr, bv 64, bv 64)` and no results that runs indices `lo .. hi-1`; `count : bv 64`.
+  Backends with a runtime may split the range. -/
+  | par (callee : String) (ctx : Operand) (count : Operand)
+  /-- Copy `n : bv 64` bytes from `src` to `dst`; the ranges do not overlap (v1 §3.2). -/
+  | copyBytes (dst src : Addr) (n : Operand)
+  /-- Fill `n : bv 64` bytes at `dst` with the low 8 bits of `byte : bv 8`. -/
+  | fillBytes (dst : Addr) (byte : Operand) (n : Operand)
   /-- `dsts := callee(args)`. `dsts` match the callee's `results` in number and type. -/
   | call (kind : CallKind) (dsts : List LocalId) (callee : String) (args : List Operand)
   | trap (reason : TrapReason)
@@ -306,6 +246,13 @@ structure Func where
   export_ : Option String := none
   /-- The first parameter is a hidden destination pointer for an aggregate result. -/
   sret    : Bool := false
+  /-- Marks a hardware-intrinsic reference function (v1 §8). Ignored by the interpreter. -/
+  hw      : Option String := none
+  /-- Pointer parameters that are `&` borrows: never written through. The C printer
+  declares them `const`. (Every pointer parameter is `restrict`, v1 §3.4.) -/
+  readOnly : List LocalId := []
+  /-- `inline fun` (v1 §4.7): the optimized pipeline replaces every call by the body. -/
+  inline_ : Bool := false
   deriving Repr, BEq, Inhabited
 
 namespace Func
@@ -358,8 +305,10 @@ def supports : Target → VTy → Bool
   | .interp, _ => true
   | .wasm, .bv w => w == .w32 || w == .w64
   | .wasm, .ptr => true
+  | .wasm, .vec .. => false
   | .wgsl, .bv w => w == .w32 || w == .w1
   | .wgsl, .ptr => false
+  | .wgsl, .vec .. => false
 
 /-- Size of a pointer in bytes on the target (interp uses 8). -/
 def ptrBytes : Target → Nat
@@ -387,5 +336,19 @@ def exports (m : Module) : List (String × Func) :=
   m.funcs.filterMap fun f => f.export_.map (·, f)
 
 end Module
+
+/-- Message for a construct only the LLVM wasm route can compile. `tests/run.sh` counts a
+target as skipped when the compiler fails with this text (SPEC-v1 §2 F6). -/
+def notInReference (what : String) : String :=
+  s!"{what} is not supported by the reference wasm emitter (use clever wasm)"
+
+/-- An expansion instruction (`Prim.expand?`) as the Flow instruction it stands for. -/
+def xinst : Prim.XInst → Inst
+  | .bin d op w a b => .bin d op w a b
+  | .not d w a => .not d w a
+  | .zext d f t a => .zext d f t a
+  | .trunc d f t a => .trunc d f t a
+  | .select d ty c a b => .select d ty c a b
+  | .mov d s => .mov d s
 
 end Clever.Flow

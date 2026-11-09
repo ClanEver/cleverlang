@@ -40,9 +40,10 @@ argument of `callFunc`), then the data segments (each aligned to its `align`, re
 the stack (16-aligned). `alloca` bumps the stack pointer (aligned to its `align`) and
 zero-fills; the stack pointer is restored when the function returns. Every access must lie
 below the current stack pointer (so freed frames are inaccessible), must not write a data
-segment, and `load`/`store` of `w` must be aligned to `w.bytes` (Lower only emits naturally
-aligned accesses, see `IR.lean`); violations are errors. Loading a `w1` requires the byte to be
-0 or 1; storing a `w1` stores `v mod 2`.
+segment; violations are errors. No access has an alignment requirement (v1, see `IR.lean`).
+Loading a `w1` requires the byte to be 0 or 1; storing a `w1` stores `v mod 2`. A `copyBytes`
+whose ranges overlap and an `assume` whose condition is 0 are errors too: both mean a compiler
+(or proof) bug, never a trap.
 
 ## Budget, externs, depth
 Every executed instruction (and every loop back edge) costs one unit of fuel; running out is
@@ -60,6 +61,8 @@ inductive Val where
   | bv (w : W) (n : Nat)
   /-- A byte address in the machine's memory. -/
   | ptr (addr : Nat)
+  /-- A vector: lanes of `lane` bits, lane 0 first. -/
+  | vec (lane : W) (lanes : Array Nat)
   deriving Repr, BEq, Inhabited
 
 namespace Val
@@ -68,11 +71,13 @@ namespace Val
 def hasTy : Val → VTy → Bool
   | .bv w n, .bv w' => w == w' && n < w.modulus
   | .ptr _, .ptr => true
+  | .vec l xs, .vec l' n => l == l' && xs.size == n && xs.all (· < l.modulus)
   | _, _ => false
 
 def toString : Val → String
   | .bv w n => s!"{n}:{w}"
   | .ptr a => s!"ptr {a}"
+  | .vec l xs => s!"{xs}:{l}"
 
 instance : ToString Val := ⟨Val.toString⟩
 
@@ -146,6 +151,8 @@ is `bv 128`; pointers are `v addr 0`). `undef` marks a local not yet written. -/
 inductive RV where
   | undef
   | v (lo hi : UInt64)
+  /-- A `vec` local: its lanes, lane 0 first, each below `2^lane.bits`. -/
+  | vec (lanes : Array Nat)
   deriving Inhabited, BEq, Repr
 
 namespace RV
@@ -155,6 +162,7 @@ def ofNat (n : Nat) : RV := .v (UInt64.ofNat n) (UInt64.ofNat (n >>> 64))
 def toNat : RV → Nat
   | .undef => 0
   | .v lo hi => (hi.toNat <<< 64) + lo.toNat
+  | .vec _ => 0
 
 def zero : RV := .v 0 0
 def one : RV := .v 1 0
@@ -163,15 +171,29 @@ def one : RV := .v 1 0
 
 @[inline] def isTrue : RV → Bool
   | .v lo hi => lo != 0 || hi != 0
-  | .undef => false
+  | _ => false
 
 def ofVal : Val → RV
   | .bv _ n => ofNat n
   | .ptr a => ofNat a
+  | .vec _ xs => .vec xs
 
 def toVal : VTy → RV → Val
   | .bv w, r => .bv w r.toNat
   | .ptr, r => .ptr r.toNat
+  | .vec l _, .vec xs => .vec l xs
+  | .vec l _, _ => .vec l #[]
+
+/-- As an argument of a primitive of Flow type `t`. -/
+def toPVal : VTy → RV → PVal
+  | .vec l _, .vec xs => .vec l xs
+  | .vec l _, _ => .vec l #[]
+  | .bv w, r => .bv w r.toNat
+  | .ptr, r => .bv .w64 r.toNat
+
+def ofPVal : PVal → RV
+  | .bv _ n => ofNat n
+  | .vec _ xs => .vec xs
 
 end RV
 
@@ -296,6 +318,12 @@ inductive CInst where
   | store (w : W) (a : CAddr) (v : COp)
   | memcpy (dst src : CAddr) (size : Nat)
   | memset (dst : CAddr) (byte : UInt8) (size : Nat)
+  | prim (dsts : Array Nat) (p : Prim) (args : Array COp) (argTys : Array VTy)
+  | vload (dst : Nat) (lane : W) (n : Nat) (a : CAddr)
+  | vstore (lane : W) (n : Nat) (a : CAddr) (v : COp)
+  | assume (c : COp) (origin : String)
+  | copyBytes (dst src : CAddr) (n : COp)
+  | fillBytes (dst : CAddr) (byte : COp) (n : COp)
   | call (dsts : Array Nat) (fi : Nat) (args : Array COp)
   | callExt (dsts : Array Nat) (ii : Nat) (args : Array COp)
   | trap (r : TrapReason)
@@ -367,7 +395,7 @@ private def defLocal (e : CEnv) (id : LocalId) : CM VTy := do
 
 private def expectBv (e : CEnv) (what : String) : VTy → CM W
   | .bv w => pure w
-  | .ptr => cerr e s!"{what}: expected a bitvector, got ptr"
+  | t => cerr e s!"{what}: expected a bitvector, got {t}"
 
 private def expectTy (e : CEnv) (what : String) (want got : VTy) : CM Unit := do
   unless want == got do cerr e s!"{what}: expected {want}, got {got}"
@@ -461,6 +489,53 @@ private partial def cinst (e : CEnv) (labels : List String) : Inst → CM CInst
   | .memset d b n => do
     unless b < 256 do cerr e s!"memset byte {b} out of range"
     pure (.memset (← caddr e d) b.toUInt8 n)
+  | .prim dsts p args => do
+    let sig := p.flowSig
+    unless sig.params.length == args.length do
+      cerr e s!"primitive {p.name}: {args.length} arguments, expected {sig.params.length}"
+    unless sig.results.length == dsts.length do
+      cerr e s!"primitive {p.name}: {dsts.length} results, expected {sig.results.length}"
+    let cargs ← (args.zip sig.params).mapM fun (a, t) => do
+      let (ca, ta) ← cop e a
+      expectTy e s!"argument of primitive {p.name}" t ta
+      pure ca
+    for (d, t) in dsts.zip sig.results do
+      expectTy e s!"result of primitive {p.name}" t (← defLocal e d)
+    pure (.prim dsts.toArray p cargs.toArray sig.params.toArray)
+  | .vload dst lane n a => do
+    let ca ← caddr e a
+    expectTy e "vload result" (.vec lane n) (← defLocal e dst)
+    pure (.vload dst lane n ca)
+  | .vstore lane n a v => do
+    let ca ← caddr e a
+    let (cv, tv) ← cop e v
+    expectTy e "vstore value" (.vec lane n) tv
+    pure (.vstore lane n ca cv)
+  | .assume c origin => do
+    let (cc, tc) ← cop e c
+    let _ ← expectBv e "assume condition" tc
+    pure (.assume cc origin)
+  | .par callee ctx count => do
+    let some i := e.funcs.findIdx? (·.name == callee)
+      | cerr e s!"par: unknown function `{callee}`"
+    let g := e.funcs[i]!
+    unless g.paramTys == [.ptr, .bv .w64, .bv .w64] && g.results.isEmpty do
+      cerr e s!"par: `{callee}` must take (ptr, i64, i64) and return nothing"
+    let (cc, tc) ← cop e ctx
+    expectTy e "par context" .ptr tc
+    let (cn, tn) ← cop e count
+    expectTy e "par count" (.bv .w64) tn
+    pure (.call #[] i #[cc, .imm RV.zero, cn])
+  | .copyBytes d s n => do
+    let (cn, tn) ← cop e n
+    expectTy e "copyBytes count" (.bv .w64) tn
+    pure (.copyBytes (← caddr e d) (← caddr e s) cn)
+  | .fillBytes d b n => do
+    let (cb, tb) ← cop e b
+    expectTy e "fillBytes byte" (.bv .w8) tb
+    let (cn, tn) ← cop e n
+    expectTy e "fillBytes count" (.bv .w64) tn
+    pure (.fillBytes (← caddr e d) cb cn)
   | .call kind dsts callee args => do
     let (pts, rts, mk) ← match kind with
       | .direct =>
@@ -605,7 +680,7 @@ private def undefMsg (f : CFunc) (L : Array RV) (ops : List COp) : String :=
 
 @[inline] private def evalAddr (L : Array RV) (a : CAddr) : Option Nat :=
   match rd L a.base with
-  | .undef => none
+  | .undef | .vec _ => none
   | .v base _ =>
     match a.index with
     | none => some (base.toNat + a.offset)
@@ -704,7 +779,7 @@ partial def exec (P : Prog) (f : CFunc) (depth : Nat) (body : Array CInst) (i : 
       | none => errR (undefMsg f L (addrOps a)) L M sp fuel
       | some x =>
         let n := w.bytes
-        if x + n ≤ sp && x % n == 0 then
+        if x + n ≤ sp then
           match w with
           | .w128 =>
             exec P f depth body (i + 1) (L.set! dst (.v (loadLE M x 8 0) (loadLE M (x + 8) 8 0)))
@@ -719,7 +794,7 @@ partial def exec (P : Prog) (f : CFunc) (depth : Nat) (body : Array CInst) (i : 
       match evalAddr L a, rd L v with
       | some x, .v lo hi =>
         let n := w.bytes
-        if x + n ≤ sp && x % n == 0 && (x + n ≤ P.roLo || P.roHi ≤ x) then
+        if x + n ≤ sp && (x + n ≤ P.roLo || P.roHi ≤ x) then
           match w with
           | .w128 =>
             exec P f depth body (i + 1) L (storeLE (storeLE M x lo 8) (x + 8) hi 8) sp fuel
@@ -744,6 +819,62 @@ partial def exec (P : Prog) (f : CFunc) (depth : Nat) (body : Array CInst) (i : 
           exec P f depth body (i + 1) L (fill M b xd n) sp fuel
         else errR (memErr f "memset" xd n sp) L M sp fuel
       | none => errR (undefMsg f L (addrOps d)) L M sp fuel
+    | .prim dsts p args tys =>
+      match evalOps L args with
+      | none => errR (undefMsg f L args.toList) L M sp fuel
+      | some vals =>
+        let pvs := (tys.toList.zip vals.toList).map fun (t, r) => r.toPVal t
+        let rs := p.eval pvs
+        if rs.length != dsts.size then
+          errR s!"Interp: in `{f.name}`: primitive {p.name} returned {rs.length} values" L M sp fuel
+        else exec P f depth body (i + 1) (setDsts L dsts (rs.map RV.ofPVal).toArray) M sp fuel
+    | .vload dst lane n a =>
+      match evalAddr L a with
+      | none => errR (undefMsg f L (addrOps a)) L M sp fuel
+      | some x =>
+        let k := lane.bytes
+        if x + n * k ≤ sp then
+          let lanes := (Array.range n).map fun j => (loadLE M (x + j * k) k 0).toNat
+          exec P f depth body (i + 1) (L.set! dst (.vec lanes)) M sp fuel
+        else errR (memErr f "vload" x (n * k) sp) L M sp fuel
+    | .vstore lane n a v =>
+      match evalAddr L a, rd L v with
+      | some x, .vec lanes =>
+        let k := lane.bytes
+        if x + n * k ≤ sp && (x + n * k ≤ P.roLo || P.roHi ≤ x) then
+          let M := (List.range n).foldl
+            (fun M j => storeLE M (x + j * k) (UInt64.ofNat (lanes.getD j 0)) k) M
+          exec P f depth body (i + 1) L M sp fuel
+        else errR (memErr f "vstore" x (n * k) sp) L M sp fuel
+      | _, _ => errR (undefMsg f L (v :: addrOps a)) L M sp fuel
+    | .assume c origin =>
+      match rd L c with
+      | .undef => errR (undefMsg f L [c]) L M sp fuel
+      | rc =>
+        if rc.isTrue then exec P f depth body (i + 1) L M sp fuel
+        else errR s!"Interp: in `{f.name}`: assume violated: {origin}" L M sp fuel
+    | .copyBytes d s cn =>
+      match evalAddr L d, evalAddr L s, rd L cn with
+      | some xd, some xs, .v nlo _ =>
+        let n := nlo.toNat
+        if n == 0 then exec P f depth body (i + 1) L M sp fuel
+        else if xs + n ≤ sp && xd + n ≤ sp && (xd + n ≤ P.roLo || P.roHi ≤ xd) then
+          if xd < xs + n && xs < xd + n then
+            errR s!"Interp: in `{f.name}`: copyBytes of {n} bytes: ranges at {xd} and {xs} overlap" L M sp fuel
+          else
+            let tmp := M.extract xs (xs + n)
+            exec P f depth body (i + 1) L (tmp.copySlice 0 M xd n) sp fuel
+        else errR (memErr f "copyBytes" xd n sp) L M sp fuel
+      | _, _, _ => errR (undefMsg f L (cn :: addrOps d ++ addrOps s)) L M sp fuel
+    | .fillBytes d cb cn =>
+      match evalAddr L d, rd L cb, rd L cn with
+      | some xd, .v b _, .v nlo _ =>
+        let n := nlo.toNat
+        if n == 0 then exec P f depth body (i + 1) L M sp fuel
+        else if xd + n ≤ sp && (xd + n ≤ P.roLo || P.roHi ≤ xd) then
+          exec P f depth body (i + 1) L (fill M b.toUInt8 xd n) sp fuel
+        else errR (memErr f "fillBytes" xd n sp) L M sp fuel
+      | _, _, _ => errR (undefMsg f L (cb :: cn :: addrOps d)) L M sp fuel
     | .call dsts fi args =>
       match evalOps L args with
       | none => errR (undefMsg f L args.toList) L M sp fuel
@@ -971,6 +1102,7 @@ partial def decode (env : RecordEnv) (t : Ty) (M : ByteArray) (off : Nat) :
     let some d := env.find? r | throw s!"Interp: unknown record `{r}`"
     let offs := Core.fieldOffsets env d
     pure (.record r (← (d.fields.zip offs).mapM fun (fd, o) => decode env fd.ty M (off + o)))
+  | t => throw s!"Interp: cannot read a value of type {t} from memory"
 where
   readBytes (off : Nat) : Nat → Nat → Nat
     | 0, acc => acc
@@ -1012,7 +1144,7 @@ partial def combineResults (fn : String) : List W → List Val → Except String
         throw s!"Interp: missing or ill-typed result limbs of `{fn}`"
       let n := limbs.foldr (fun l acc => match l with
         | .bv _ x => (acc <<< v.bits) + x
-        | .ptr _ => acc) 0
+        | _ => acc) 0
       pure (n :: (← combineResults fn ws (rs.drop (k - 1))))
     else throw s!"Interp: cannot read a {w} result of `{fn}` from {v}"
   | ws, rs => throw s!"Interp: Flow results {rs} of `{fn}` do not match the Core result \

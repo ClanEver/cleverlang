@@ -22,8 +22,8 @@ partial def cost (xs : List Inst) : Nat := xs.foldl (fun n i => n + match i with
 
 partial def writes (xs : List Inst) : List LocalId := xs.flatMap fun i => match i with
   | .bin d .. | .not d .. | .zext d .. | .trunc d .. | .select d .. | .mov d ..
-  | .alloca d .. | .dataAddr d .. | .addr d .. | .load d .. => [d]
-  | .call _ ds .. => ds
+  | .alloca d .. | .dataAddr d .. | .addr d .. | .load d .. | .vload d .. => [d]
+  | .call _ ds .. | .prim ds .. => ds
   | .block _ b | .loop _ b => writes b
   | .ite _ t e => writes t ++ writes e
   | _ => []
@@ -49,6 +49,13 @@ partial def rename (id : LocalId → LocalId) (label : String → String)
   | .store w a v => .store w (ad a) (op v)
   | .memcpy a b n => .memcpy (ad a) (ad b) n
   | .memset a b n => .memset (ad a) b n
+  | .prim ds p vs => .prim (ds.map id) p (vs.map op)
+  | .vload d l n a => .vload (id d) l n (ad a)
+  | .vstore l n a v => .vstore l n (ad a) (op v)
+  | .assume c o => .assume (op c) o
+  | .par f c n => .par f (op c) (op n)
+  | .copyBytes a b n => .copyBytes (ad a) (ad b) (op n)
+  | .fillBytes a b n => .fillBytes (ad a) (op b) (op n)
   | .call k ds f vs => .call k (ds.map id) f (vs.map op)
   | .block l b => .block (label l) (rename id label b)
   | .loop l b => .loop (label l) (rename id label b)
@@ -355,6 +362,32 @@ partial def foldBody (f : Func) (xs : List Inst) : StateM Facts (List Inst) := d
     | .store w a v => emitted := [.store w (ad a) (op v)]
     | .memcpy a b n => emitted := [.memcpy (ad a) (ad b) n]
     | .memset a b n => emitted := [.memset (ad a) b n]
+    | .prim ds p args =>
+      let args := args.map op
+      -- constant arguments: fold through the reference semantics (`Prim.eval`)
+      let consts := args.filterMap fun | .imm w n => some (PVal.bv w n) | _ => none
+      let folded : Option (List Operand) :=
+        if consts.length != args.length then none else
+        let rs := p.eval consts
+        if rs.length != ds.length then none else
+        rs.mapM fun | .bv w n => some (Operand.imm w n) | .vec .. => none
+      match folded with
+      | some vs =>
+        emitted := (ds.zip vs).map fun (d, v) => Inst.mov d v
+        set ((ds.zip vs).foldl (fun s (d, v) =>
+          known f s d v (some (match v with | .imm _ n => exact n | _ => ⟨0, 0⟩))) s)
+      | none =>
+        emitted := [.prim ds p args]
+        set (forget s ds)
+    | .vload d l n a => emitted := [.vload d l n (ad a)]; set (forget s [d])
+    | .vstore l n a v => emitted := [.vstore l n (ad a) (op v)]
+    | .assume c o =>
+      match op c with
+      | .imm _ n => emitted := if n == 0 then [i] else []
+      | c => emitted := [.assume c o]
+    | .par g c n => emitted := [.par g (op c) (op n)]
+    | .copyBytes a b n => emitted := [.copyBytes (ad a) (ad b) (op n)]
+    | .fillBytes a b n => emitted := [.fillBytes (ad a) (op b) (op n)]
     | .select d ty c a b =>
       let c := op c
       if let .imm _ n := c then
@@ -405,11 +438,14 @@ partial def reads (xs : List Inst) : List LocalId := xs.flatMap fun i =>
     | .bin _ _ _ a b => [a, b]
     | .not _ _ a | .zext _ _ _ a | .trunc _ _ _ a | .mov _ a => [a]
     | .select _ _ c a b => [c, a, b]
-    | .addr _ a | .load _ _ a | .memset a .. => addrReads a
-    | .store _ a v => v :: addrReads a
+    | .addr _ a | .load _ _ a | .memset a .. | .vload _ _ _ a => addrReads a
+    | .store _ a v | .vstore _ _ a v => v :: addrReads a
     | .memcpy a b _ => addrReads a ++ addrReads b
-    | .call _ _ _ vs | .ret vs => vs
-    | .ite c .. | .brIf c _ => [c]
+    | .copyBytes a b n => n :: addrReads a ++ addrReads b
+    | .fillBytes a b n => b :: n :: addrReads a
+    | .call _ _ _ vs | .ret vs | .prim _ _ vs => vs
+    | .par _ c n => [c, n]
+    | .ite c .. | .brIf c _ | .assume c _ => [c]
     | _ => []
   let here := os.filterMap fun | .local id => some id | _ => none
   here ++ match i with
@@ -422,6 +458,8 @@ partial def pruneBody (live : Std.HashSet LocalId) (xs : List Inst) : List Inst 
   | .bin d .. | .not d .. | .zext d .. | .trunc d .. | .mov d ..
   | .select d .. | .addr d .. | .dataAddr d .. =>
     if live.contains d then some i else none
+  -- primitives are pure and total
+  | .prim ds .. => if ds.any live.contains then some i else none
   | .block l b => some (.block l (pruneBody live b))
   | .loop l b => some (.loop l (pruneBody live b))
   | .ite c t e => some (.ite c (pruneBody live t) (pruneBody live e))
@@ -455,9 +493,15 @@ partial def accesses (id size : Nat) (xs : List Inst) : Option (List (Nat × W))
     | .bin _ _ _ a b => if mentions id a || mentions id b then none
     | .not _ _ a | .zext _ _ _ a | .trunc _ _ _ a | .mov _ a =>
       if mentions id a then none
-    | .addr _ a | .memset a .. => if addrMentions id a then none
+    | .addr _ a | .memset a .. | .vload _ _ _ a => if addrMentions id a then none
+    | .vstore _ _ a v => if addrMentions id a || mentions id v then none
     | .memcpy a b _ => if addrMentions id a || addrMentions id b then none
-    | .call _ _ _ vs | .ret vs => if vs.any (mentions id) then none
+    | .copyBytes a b n =>
+      if addrMentions id a || addrMentions id b || mentions id n then none
+    | .fillBytes a b n => if addrMentions id a || mentions id b || mentions id n then none
+    | .par _ c n => if mentions id c || mentions id n then none
+    | .assume c _ => if mentions id c then none
+    | .call _ _ _ vs | .ret vs | .prim _ _ vs => if vs.any (mentions id) then none
     | .select _ _ c a b => if [c, a, b].any (mentions id) then none
     | .brIf c _ => if mentions id c then none
     | _ => pure ()

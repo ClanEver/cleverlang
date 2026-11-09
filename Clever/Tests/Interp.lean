@@ -102,7 +102,7 @@ def opMismatches : List String := Id.run do
         for t in allWidths do
           if t.bits ≤ w.bits && (truncRV t lo hi).toNat != a % t.modulus then
             bad := bad ++ [s!"trunc {w}->{t} {a}"]
-      | .undef => pure ()
+      | _ => pure ()
   bad
 
 #eval show IO Unit from do
@@ -311,8 +311,9 @@ def illFormed (f : Func) (fn : String := f.name) (args : List Val := []) : Strin
   expectHas "uninitialized read" (illFormed (mkFn "f" [] [.i64] [lc 0 .i64] [.ret [o 0]]))
     "read of uninitialized local v0#0"
   expectHas "fell off the end" (illFormed (mkFn "f" [] [.i64] [] [])) "fell off the end"
-  expectHas "misaligned" (illFormed (mkFn "f" [] [] [lc 0 .ptr, lc 1 .i64]
-    [.alloca 0 16 16, .load 1 .w64 (at_ 0 4)])) "invalid memory load"
+  -- v1: no access has an alignment requirement (IR.lean, Memory)
+  expectHas "unaligned load is fine" (illFormed (mkFn "f" [] [] [lc 0 .ptr, lc 1 .i64]
+    [.alloca 0 16 16, .load 1 .w64 (at_ 0 4)])) "returned []"
   expectHas "out of stack" (illFormed (mkFn "f" [] [] [lc 0 .ptr, lc 1 .i64]
     [.alloca 0 16 16, .load 1 .w64 (at_ 0 16)])) "invalid memory load"
   expectHas "i1 byte" (illFormed (mkFn "f" [] [] [lc 0 .ptr, lc 1 .i1]

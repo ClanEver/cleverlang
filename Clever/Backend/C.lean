@@ -86,20 +86,36 @@ def wTy : W → String
   | .w1 => "bool" | .w8 => "uint8_t" | .w16 => "uint16_t" | .w32 => "uint32_t"
   | .w64 => "uint64_t" | .w128 => "clv_u128"
 
+/-- C type of a vector: `clv_v<n>u<bits>`, a `vector_size` typedef (`vecTypedef`). -/
+def vecTy (lane : W) (n : Nat) : String := s!"clv_v{n}u{lane.bits}"
+
+/-- `typedef uint32_t clv_v4u32 __attribute__((vector_size(16)));` -/
+def vecTypedef (lane : W) (n : Nat) : String :=
+  s!"typedef {wTy lane} {vecTy lane n} __attribute__((vector_size({n * lane.bytes})));"
+
 /-- C type of a Flow value type. -/
 def vTy : VTy → String
   | .bv w => wTy w
   | .ptr => "uint8_t *"
+  | .vec l n => vecTy l n
 
 /-- `ty name` (no space after `*`). -/
 def declare (t : VTy) (name : String) : String :=
   match t with
   | .ptr => "uint8_t *" ++ name
-  | .bv w => wTy w ++ " " ++ name
+  | t => vTy t ++ " " ++ name
+
+/-- A pointer parameter (SPEC-v1 §3.4): always `restrict`, and `const` for a `&` borrow.
+`restrict` is licensed by the ownership rule inside Clever (tested) and is a host
+obligation at exports (assumed); see the ABI comment. -/
+def declareParam (t : VTy) (name : String) (readOnly : Bool) : String :=
+  match t with
+  | .ptr => (if readOnly then "const " else "") ++ "uint8_t *restrict " ++ name
+  | t => declare t name
 
 /-- Short tag used in generated struct names. -/
 def tyTag : VTy → String
-  | .bv .w1 => "b" | .bv w => s!"u{w.bits}" | .ptr => "p"
+  | .bv .w1 => "b" | .bv w => s!"u{w.bits}" | .ptr => "p" | .vec l n => s!"v{n}u{l.bits}"
 
 /-- Keep `[A-Za-z0-9_]`, map everything else to `_`. -/
 def sanitize (s : String) : String :=
@@ -162,6 +178,8 @@ structure FCtx where
   used    : Std.HashMap String Unit
   /-- Printing the `wasm32` dialect. -/
   wasm    : Bool := false
+  /-- `&` parameters, declared `const`: uses cast the qualifier away (they are only read). -/
+  readOnly : List LocalId := []
 
 /-- Module-level context. -/
 structure MCtx where
@@ -207,9 +225,13 @@ def opndTy (fc : FCtx) : Operand → M VTy
   | .local id => return (← localOf fc id).ty
   | .imm w n => do checkImm fc w n; return .bv w
 
+/-- Name of a local as an rvalue: a `const` (`&`) parameter is cast to `uint8_t *`. -/
+def rname (fc : FCtx) (l : Local) : String :=
+  if fc.readOnly.contains l.id then s!"((uint8_t *){lname l})" else lname l
+
 /-- Plain rendering (assignment / argument / condition context). -/
 def plain (fc : FCtx) : Operand → M String
-  | .local id => return lname (← localOf fc id)
+  | .local id => return rname fc (← localOf fc id)
   | .imm w n => do checkImm fc w n; return lit w n
 
 /-- Operand of an op of width `w`, rendered in the op type (`uint32_t` for `w ≤ 32`,
@@ -236,7 +258,7 @@ def wrapTo (w : W) (e : String) : String :=
 def cond (fc : FCtx) (o : Operand) : M String := do
   match ← opndTy fc o with
   | .bv _ => plain fc o
-  | .ptr => fail s!"C backend: function {fc.fname}: pointer used as a condition"
+  | _ => fail s!"C backend: function {fc.fname}: pointer or vector used as a condition"
 
 def expectDst (fc : FCtx) (id : LocalId) (t : VTy) (what : String) : M String := do
   let l ← localOf fc id
@@ -254,7 +276,7 @@ def addrExpr (fc : FCtx) (a : Addr) : M String := do
       let l ← localOf fc id
       unless l.ty == .ptr do
         fail s!"C backend: function {fc.fname}: address base {lname l} is not a pointer"
-      pure (lname l)
+      pure (rname fc l)
     | .imm .. => fail s!"C backend: function {fc.fname}: address base is an immediate"
   let mut terms : List String := []
   let mut off := a.offset
@@ -262,8 +284,8 @@ def addrExpr (fc : FCtx) (a : Addr) : M String := do
   | none => pure ()
   | some ix =>
     match ← opndTy fc ix with
-    | .ptr => fail s!"C backend: function {fc.fname}: pointer used as an address index"
     | .bv _ => pure ()
+    | _ => fail s!"C backend: function {fc.fname}: pointer or vector used as an address index"
     if a.scale != 0 then
       match ix with
       | .imm _ n => off := off + n * a.scale
@@ -360,7 +382,7 @@ partial def inst (mc : MCtx) (fc : FCtx) (ind : String) (encl : List String) : I
       | .bv dw =>
         let e := s!"{x} {cmpOp op} {y}"
         emit s!"{ind}{lname l} = {if dw == .w1 then e else s!"({wTy dw})({e})"};"
-      | .ptr => fail s!"C backend: function {fc.fname}: comparison into a pointer"
+      | _ => fail s!"C backend: function {fc.fname}: comparison into a pointer or vector"
     else
       let d ← expectDst fc dst (.bv w) op.mnemonic
       emit s!"{ind}{d} = {← binExpr fc op w a b};"
@@ -426,7 +448,7 @@ partial def inst (mc : MCtx) (fc : FCtx) (ind : String) (encl : List String) : I
       unless w.bits ≤ dw.bits do
         fail s!"C backend: function {fc.fname}: load {w} into narrower {lname l} : {l.ty}"
       emit s!"{ind}{lname l} = clv_ld{w.bits}({← addrExpr fc a});"
-    | .ptr => fail s!"C backend: function {fc.fname}: load into pointer {lname l}"
+    | _ => fail s!"C backend: function {fc.fname}: load into pointer or vector {lname l}"
   | .store w a v => do
     match ← opndTy fc v with
     | .bv vw =>
@@ -435,7 +457,7 @@ partial def inst (mc : MCtx) (fc : FCtx) (ind : String) (encl : List String) : I
       let x ← plain fc v
       let x := if w == .w1 && vw != .w1 then s!"(bool)({x} & 1u)" else x
       emit s!"{ind}clv_st{w.bits}({← addrExpr fc a}, {x});"
-    | .ptr => fail s!"C backend: function {fc.fname}: store of a pointer"
+    | _ => fail s!"C backend: function {fc.fname}: store of a pointer or vector"
   | .memcpy dst src size => do
     let d ← addrExpr fc dst
     let s ← addrExpr fc src
@@ -444,6 +466,51 @@ partial def inst (mc : MCtx) (fc : FCtx) (ind : String) (encl : List String) : I
     unless byte < 256 do fail s!"C backend: function {fc.fname}: memset byte {byte} > 255"
     let d ← addrExpr fc dst
     if size > 0 then emit s!"{ind}__builtin_memset({d}, {byte}, {size});"
+  | .prim dsts p args => do
+    let sig := p.flowSig
+    unless sig.params.length == args.length && sig.results.length == dsts.length do
+      fail s!"C backend: function {fc.fname}: primitive {p.name}: wrong number of operands"
+    -- the wasm32 dialect sees relaxed widths (a Bool is a uint32_t), so only the native
+    -- dialect checks the exact signature
+    unless fc.wasm do
+      for (a, t) in args.zip sig.params do
+        let ta ← opndTy fc a
+        unless ta == t do
+          fail s!"C backend: function {fc.fname}: primitive {p.name}: argument of type {ta}, expected {t}"
+      for (d, t) in dsts.zip sig.results do
+        let _ ← expectDst fc d t s!"primitive {p.name}"
+    let ds ← dsts.mapM fun d => do pure (lname (← localOf fc d))
+    let as_ ← args.mapM (plain fc)
+    match p.emitC fc.wasm ds as_ with
+    | .ok lines => lines.forM fun l => emit s!"{ind}{l}"
+    | .error e => fail e
+  | .vload dst lane n a => do
+    let d ← expectDst fc dst (.vec lane n) "vload"
+    emit s!"{ind}__builtin_memcpy(&{d}, {← addrExpr fc a}, {n * lane.bytes});"
+  | .vstore lane n a v => do
+    let t ← opndTy fc v
+    unless t == .vec lane n do
+      fail s!"C backend: function {fc.fname}: vstore of {t}, expected {VTy.vec lane n}"
+    emit s!"{ind}__builtin_memcpy({← addrExpr fc a}, &{← plain fc v}, {n * lane.bytes});"
+  | .assume c origin => do
+    emit s!"{ind}CLV_ASSUME({← cond fc c}); /* {commentSafe origin} */"
+  | .par callee ctx count => do
+    let some (cname, f) := mc.funcs.get? callee
+      | fail s!"C backend: function {fc.fname}: par over unknown function {callee}"
+    unless f.paramTys == [.ptr, .bv .w64, .bv .w64] && f.results.isEmpty do
+      fail s!"C backend: function {fc.fname}: par thunk {callee} must take (ptr, i64, i64)"
+    let cx ← plain fc ctx
+    let n ← plain fc count
+    -- wasm has no threads in v1: the thunk runs the whole range
+    if fc.wasm then emit s!"{ind}{cname}({cx}, UINT64_C(0), {n});"
+    else emit s!"{ind}clv_par_for({n}, {cx}, clv_par_{cname});"
+  | .copyBytes dst src n => do
+    let d ← addrExpr fc dst
+    let s ← addrExpr fc src
+    emit s!"{ind}__builtin_memcpy({d}, {s}, (size_t){← plain fc n});"
+  | .fillBytes dst byte n => do
+    let d ← addrExpr fc dst
+    emit s!"{ind}__builtin_memset({d}, (int){← plain fc byte}, (size_t){← plain fc n});"
   | .call kind dsts callee args => do
     let (cname, ps, rs) ← match kind with
       | .direct => match mc.funcs.get? callee with
@@ -548,6 +615,13 @@ partial def usesDefs : List Inst → List LocalId × List LocalId
       | .store _ a v => (addrLocals a ++ opLocals v, [])
       | .memcpy d s _ => (addrLocals d ++ addrLocals s, [])
       | .memset d _ _ => (addrLocals d, [])
+      | .prim ds _ as_ => (as_.flatMap opLocals, ds)
+      | .vload d _ _ a => (addrLocals a, [d])
+      | .vstore _ _ a v => (addrLocals a ++ opLocals v, [])
+      | .assume c _ => (opLocals c, [])
+      | .par _ c n => (opLocals c ++ opLocals n, [])
+      | .copyBytes d s n => (addrLocals d ++ addrLocals s ++ opLocals n, [])
+      | .fillBytes d b n => (addrLocals d ++ opLocals b ++ opLocals n, [])
       | .call _ ds _ as_ => (as_.flatMap opLocals, ds)
       | .block _ b | .loop _ b => usesDefs b
       | .ite c t e => let (r1, w1) := usesDefs t; let (r2, w2) := usesDefs e
@@ -568,7 +642,7 @@ def mayFallOff (is : List Inst) : Bool :=
 def signature (cname : String) (f : Func) (locals : Std.HashMap LocalId Local) :
     Except String String := do
   let ps ← f.params.mapM fun id => match locals.get? id with
-    | some l => .ok (declare l.ty (lname l))
+    | some l => .ok (declareParam l.ty (lname l) (f.readOnly.contains id))
     | none => .error s!"C backend: function {f.name}: parameter {id} is not a declared local"
   let ps := if ps.isEmpty then "void" else ", ".intercalate ps
   return s!"{retTyName f.results} {cname}({ps})"
@@ -595,7 +669,8 @@ def emitFunc (mc : MCtx) (cname : String) (f : Func) : Except String (List Strin
     if labels.contains l then throw s!"C backend: function {f.name}: duplicate label {l}"
     labels := labels.insert l s!"L{k}_{sanitize l}"
   let used : Std.HashMap String Unit := uses.foldl (fun m l => m.insert l ()) {}
-  let fc : FCtx := { fname := f.name, locals, results := f.results, labels, used, wasm := mc.wasm }
+  let fc : FCtx := { fname := f.name, locals, results := f.results, labels, used, wasm := mc.wasm,
+                     readOnly := f.readOnly }
   let body : M Unit := do
     insts mc fc "  " [] f.body
     if !f.results.isEmpty && mayFallOff f.body then
@@ -612,7 +687,7 @@ def emitFunc (mc : MCtx) (cname : String) (f : Func) : Except String (List Strin
     if declared.contains l.id then continue
     if readSet.contains l.id || writeSet.contains l.id then
       declared := declared.insert l.id ()
-      decls := decls.push s!"  {declare l.ty (lname l)} = 0;"
+      decls := decls.push s!"  {declare l.ty (lname l)} = {if l.ty matches .vec .. then "{0}" else "0"};"
       unless readSet.contains l.id do voids := voids.push s!"  (void){lname l};"
   for p in f.params do
     unless readSet.contains p do
@@ -744,7 +819,10 @@ def abiComment (exports : List String) (imports : List String) : List String :=
    " *     - aggregate result (sret): an extra FIRST parameter pointing to caller-allocated",
    " *       storage of the result's size; the function returns void.",
    " *   Several results are returned by value in a struct clv_ret_... { r0; r1; ... }.",
-   " *   A &mut pointer must not alias any other pointer argument of the same call.",
+   " *   Every pointer parameter is `restrict` (noalias): the memory behind a &mut or sret
+ *   pointer must not overlap the memory behind any other pointer argument of the call.
+ *   Inside Clever the ownership checker enforces this; at an export it is the host's
+ *   obligation. If a call traps, the memory behind its &mut pointers is unspecified.",
    " *   Traps (overflow, division by zero, out-of-bounds index, bad shift) execute",
    " *   __builtin_trap(): the process dies with SIGILL / SIGTRAP.",
    " *   Requires a little-endian target with unsigned __int128 (clang or gcc, 64-bit).",
@@ -754,6 +832,26 @@ def abiComment (exports : List String) (imports : List String) : List String :=
   [" * Imported functions (to be provided by the embedder):"] ++
   (if imports.isEmpty then [" *   (none)"] else imports.map (" *   extern " ++ · ++ ";")) ++
   [" */", ""]
+
+/-- `Inst.assume` (SPEC-v1 §6.4). `-DCLEVER_CHECK_ASSUMES` turns every assumption into a
+check, so a wrong one is a trap in tests instead of undefined behaviour. -/
+def assumePrelude : List String := [
+  "#ifdef CLEVER_CHECK_ASSUMES",
+  "#define CLV_ASSUME(c) ((c) ? (void)0 : __builtin_trap())",
+  "#else",
+  "#define CLV_ASSUME(c) __builtin_assume(c)",
+  "#endif"]
+
+/-- `Inst.par` (SPEC-v1 §10.4): the runtime entry point of `runtime/clever_rt.c`. Declared
+only in modules that use `par for`, so every other program stays self-contained. -/
+def parPrelude : List String := [
+  "void clv_par_for(uint64_t count, void *ctx, void (*fn)(void *ctx, uint64_t lo, uint64_t hi));"]
+
+/-- Every instruction of a body, nested ones included. -/
+partial def flatInsts (is : List Inst) : List Inst := is.flatMap fun i => match i with
+  | .block _ b | .loop _ b => i :: flatInsts b
+  | .ite _ t e => i :: (flatInsts t ++ flatInsts e)
+  | _ => [i]
 
 /-- Data segment as a `static const` array. -/
 def emitData (cname : String) (d : DataSeg) : List String :=
@@ -901,11 +999,26 @@ def emitCWith (dialect : Dialect) (m : Flow.Module) : Except String String := do
     bodies := bodies ++ (← emitFunc mc cname f)
   let header := if wasm then wasm32AbiComment exportSigs importDoc ++ wasm32Prelude
     else abiComment exportSigs importDoc ++ runtimePrelude
+  -- v1 extras, printed only for modules that use them (v0 programs print as before)
+  let allInsts := m.funcs.flatMap fun f => flatInsts f.body
+  let prims := (allInsts.filterMap fun | .prim _ p _ => some p | _ => none).eraseDups
+  let vecTys := (m.funcs.flatMap fun f => f.locals.filterMap fun l => match l.ty with
+    | .vec lane n => some (lane, n) | _ => none).eraseDups
+  let parFns := (allInsts.filterMap fun | .par c _ _ => some c | _ => none).eraseDups
+  let parNames := parFns.filterMap fun c => (funcs.get? c).map (·.1)
+  let extras :=
+    (if vecTys.isEmpty then [] else vecTys.map (fun (l, n) => vecTypedef l n) ++ [""]) ++
+    (let p := Prim.cPrelude wasm prims; if p.isEmpty then [] else p ++ [""]) ++
+    (if allInsts.any (· matches .assume ..) then assumePrelude ++ [""] else []) ++
+    (if parNames.isEmpty || wasm then [] else parPrelude ++ [""])
+  let parTramps := if wasm then [] else parNames.flatMap fun c =>
+    [s!"static void clv_par_{c}(void *ctx, uint64_t lo, uint64_t hi) \{ {c}((uint8_t *)ctx, lo, hi); }", ""]
+  let header := header ++ extras
   let lines := header ++
     (if structs.isEmpty then [] else structs ++ [""]) ++
     (if importDecls.isEmpty then [] else importDecls ++ [""]) ++
     (if protos.isEmpty then [] else protos ++ [""]) ++
-    dataLines ++ bodies
+    parTramps ++ dataLines ++ bodies
   return "\n".intercalate lines
 
 /-- Print a module legalized for `Target.c` as hosted C11 (`emitCWith .native`). -/

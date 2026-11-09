@@ -513,7 +513,8 @@ def one (f : Func) : Module := { funcs := [f], target := some .c }
 -- the record layout used by `rec_sum` agrees with `Core.Ty.sizeOf` / `fieldOffsets`
 open Clever.Core in
 #guard
-  let d : DataDef := { name := "R", fields := [⟨"a", .u8⟩, ⟨"b", .u64⟩, ⟨"c", .bool⟩, ⟨"d", .u128⟩] }
+  let d : DataDef := { name := "R", fields := [{ name := "a", ty := .u8 }, { name := "b", ty := .u64 }, { name := "c", ty := .bool },
+      { name := "d", ty := .u128 }] }
   fieldOffsets [d] d == [0, 8, 16, 32] && Ty.sizeOf [d] (.record "R") == 48 &&
   Ty.alignOf [d] (.record "R") == 16
 
@@ -524,7 +525,7 @@ open Clever.Core in
 -- shapes of the output
 #guard contains (outOf progsModule) "uint64_t gl_add(uint64_t v0_a, uint64_t v1_b)"
 #guard contains (outOf progsModule) "static uint64_t clv_f9_sq_1(uint64_t v0_x)"
-#guard contains (outOf progsModule) "void make_arr(uint8_t *v0_sret, uint64_t v1_seed)"
+#guard contains (outOf progsModule) "void make_arr(uint8_t *restrict v0_sret, uint64_t v1_seed)"
 #guard contains (outOf progsModule) "struct clv_ret_u64_u64 divmod2("
 #guard contains (outOf progsModule) "extern uint64_t host_mix(uint64_t a0, uint32_t a1);"
 #guard contains (outOf progsModule) "__builtin_trap(); /* index out of bounds */"

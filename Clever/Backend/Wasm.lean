@@ -648,12 +648,13 @@ partial def emitInst : Inst → M Unit
     let off ← emitAddrBase a
     let (opc, al) ← match dt, w with
       | .i32, .w1 | .i32, .w8 => pure (Op.i32Load8u, 0)
-      | .i32, .w16 => pure (Op.i32Load16u, 1)
-      | .i32, .w32 => pure (Op.i32Load, 2)
+      -- alignment hint 0 everywhere: v1 accesses have no alignment requirement (IR.lean)
+      | .i32, .w16 => pure (Op.i32Load16u, 0)
+      | .i32, .w32 => pure (Op.i32Load, 0)
       | .i64, .w1 | .i64, .w8 => pure (Op.i64Load8u, 0)
-      | .i64, .w16 => pure (Op.i64Load16u, 1)
-      | .i64, .w32 => pure (Op.i64Load32u, 2)
-      | .i64, .w64 => pure (Op.i64Load, 3)
+      | .i64, .w16 => pure (Op.i64Load16u, 0)
+      | .i64, .w32 => pure (Op.i64Load32u, 0)
+      | .i64, .w64 => pure (Op.i64Load, 0)
       | _, _ => fail s!"load of width {w} into a local of type {dt}"
     memAccess opc al off; localSet di
   | .store w a v => do
@@ -669,16 +670,38 @@ partial def emitInst : Inst → M Unit
         constOf vt 1; emitB (if vt == .i32 then Op.i32And else Op.i64And)
     let (opc, al) ← match vt, w with
       | .i32, .w1 | .i32, .w8 => pure (Op.i32Store8, 0)
-      | .i32, .w16 => pure (Op.i32Store16, 1)
-      | .i32, .w32 => pure (Op.i32Store, 2)
+      | .i32, .w16 => pure (Op.i32Store16, 0)
+      | .i32, .w32 => pure (Op.i32Store, 0)
       | .i64, .w1 | .i64, .w8 => pure (Op.i64Store8, 0)
-      | .i64, .w16 => pure (Op.i64Store16, 1)
-      | .i64, .w32 => pure (Op.i64Store32, 2)
-      | .i64, .w64 => pure (Op.i64Store, 3)
+      | .i64, .w16 => pure (Op.i64Store16, 0)
+      | .i64, .w32 => pure (Op.i64Store32, 0)
+      | .i64, .w64 => pure (Op.i64Store, 0)
       | _, _ => fail s!"store of width {w} from a value of type {vt}"
     memAccess opc al off
   | .memcpy d s size => emitMemcpy d s size
   | .memset d byte size => emitMemset d byte size
+  | .prim _ p _ =>
+    fail (notInReference s!"primitive `{p.name}`")
+  | .vload .. | .vstore .. => fail (notInReference "Vec")
+  -- an assumption is a licence, not code: the reference emitter does not use it
+  | .assume .. => pure ()
+  | .par callee ctx count => do
+    -- no threads in wasm (v1): the thunk runs the whole index range
+    let some c := (← read).mod.funcs[callee]? | fail s!"par over unknown function `{callee}`"
+    unless c.params == [.i32, .i64, .i64] && c.results.isEmpty do
+      fail s!"par thunk `{callee}` must take (i32, i64, i64)"
+    emitOperand .i32 ctx; i64Const 0; emitOperand .i64 count
+    emitB Op.call; emitU c.idx
+  | .copyBytes d s n => do
+    -- the ranges do not overlap, so the memmove helper is a correct memcpy
+    emitAddrFull d; emitAddrFull s
+    emitOperand .i64 n; emitB Op.i32WrapI64
+    callHelper (← read).mod.memmove? "memmove"
+  | .fillBytes d b n => do
+    emitAddrFull d
+    emitOperand .i32 b
+    emitOperand .i64 n; emitB Op.i32WrapI64
+    callHelper (← read).mod.memset? "memset"
   | .call kind dsts callee args => do
     let ctx ← read
     let (c?, kname) := match kind with
@@ -746,6 +769,8 @@ partial def scanMem (lim : Nat) (is : List Inst) : Bool × Bool :=
       | .memcpy _ _ n => (decide (n > lim), false)
       | .memset _ _ n => (false, decide (n > lim))
       | .alloca _ n _ => (false, decide (n > lim))
+      | .copyBytes .. => (true, false)
+      | .fillBytes .. => (false, true)
       | .block _ b => scanMem lim b
       | .loop _ b => scanMem lim b
       | .ite _ t e =>

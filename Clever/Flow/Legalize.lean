@@ -80,7 +80,7 @@ def expectTy (o : Operand) (t : VTy) (what : String) : VM Unit := do
 def bvWidth (o : Operand) (what : String) : VM W := do
   match ← opTy o with
   | .bv w => pure w
-  | .ptr => vfail s!"{what}: expected a bitvector, got ptr"
+  | t => vfail s!"{what}: expected a bitvector, got {t}"
 
 def dstTy (d : LocalId) : VM VTy := do
   let some l := (← read).tys[d]? | vfail s!"undeclared local {d}"
@@ -127,7 +127,7 @@ where
           match e.t with
           | some .wasm => unless dw == .w32 || dw == .w64 do vfail s!"wasm comparison dst {dw}"
           | _ => pure ()
-        | .ptr => vfail "comparison into a ptr"
+        | _ => vfail "comparison into a ptr or vec"
       else
         unless dt == .bv w do vfail s!"{op.mnemonic}: dst type {dt}, expected {VTy.bv w}"
         noNarrowOp w op.mnemonic
@@ -168,7 +168,7 @@ where
         if e.exact then unless dw == w do vfail "load: dst width differs (exact form)"
         if dw.bits < w.bits then vfail "load: dst narrower than the access"
         noNarrowOp dw "load dst"
-      | .ptr => vfail "load into a ptr"
+      | _ => vfail "load into a ptr or vec"
     | .store w a v =>
       checkAddr a
       let vw ← bvWidth v "store value"
@@ -178,6 +178,42 @@ where
     | .memset a byte _ =>
       checkAddr a
       if byte ≥ 256 then vfail "memset: byte ≥ 256"
+    | .prim ds p args =>
+      let sig := p.flowSig
+      unless sig.params.length == args.length do vfail s!"primitive {p.name}: argument count"
+      unless sig.results.length == ds.length do vfail s!"primitive {p.name}: result count"
+      -- exact forms only: a primitive that survives legalization for wasm keeps its
+      -- signature (the relaxed widths are the business of whoever keeps it)
+      if e.exact then
+        for (a, t) in args.zip sig.params do expectTy a t s!"argument of primitive {p.name}"
+        for (d, r) in ds.zip sig.results do
+          unless (← dstTy d) == r do vfail s!"primitive {p.name}: result type"
+      else
+        for a in args do let _ ← opTy a
+        for d in ds do let _ ← dstTy d
+    | .vload d lane n a =>
+      checkAddr a
+      unless (← dstTy d) == .vec lane n do vfail "vload: dst type"
+    | .vstore lane n a v =>
+      checkAddr a
+      expectTy v (.vec lane n) "vstore"
+    | .assume c _ => checkCond c
+    | .par callee ctx count =>
+      match e.m.findFunc? callee with
+      | some g =>
+        unless g.paramTys == [.ptr, .bv .w64, .bv .w64] && g.results.isEmpty do
+          vfail s!"par: `{callee}` must take (ptr, i64, i64) and return nothing"
+      | none => vfail s!"par: unknown function {callee}"
+      expectTy ctx .ptr "par context"
+      expectTy count (.bv .w64) "par count"
+    | .copyBytes a b n =>
+      checkAddr a; checkAddr b
+      expectTy n (.bv .w64) "copyBytes count"
+    | .fillBytes a byte n =>
+      checkAddr a
+      let bw ← bvWidth byte "fillBytes byte"
+      if e.exact then unless bw == .w8 do vfail "fillBytes: byte is not a bv 8 (exact form)"
+      expectTy n (.bv .w64) "fillBytes count"
     | .call kind ds callee args =>
       let (ps, rs) ← match kind with
         | .direct =>
@@ -416,6 +452,7 @@ def flatTy (t : VTy) : LM (List VTy) := do
     | .narrow => pure [.bv .w32]
     | .native => pure [.bv w]
     | .pair => let L := (← read).limb; pure [.bv L, .bv L]
+  | .vec .. => lfail (notInReference "Vec")
 
 /-- Turn any value into a target condition (`boolW`, true iff nonzero). -/
 def cond (o : Operand) : LM Operand := do
@@ -902,6 +939,20 @@ partial def legInst (i : Inst) : LM Unit := do
     | .ptr _ => lfail "store of a pointer"
   | .memcpy d s n => emitL (.memcpy (← legAddr d) (← legAddr s) n)
   | .memset d b n => emitL (.memset (← legAddr d) b n)
+  | .prim _ p _ => lfail (notInReference s!"primitive `{p.name}`")
+  | .vload .. | .vstore .. => lfail (notInReference "Vec")
+  | .assume cnd origin => emitL (.assume (← cond cnd) origin)
+  | .par callee ctx count =>
+    let .ptr cx ← rd ctx | lfail "par: context is not a pointer"
+    let (n, _) ← rdOne count
+    emitL (.par callee cx n)
+  | .copyBytes d s n =>
+    let (n', _) ← rdOne n
+    emitL (.copyBytes (← legAddr d) (← legAddr s) n')
+  | .fillBytes d b n =>
+    let (b', _) ← rdOne b
+    let (n', _) ← rdOne n
+    emitL (.fillBytes (← legAddr d) b' n')
   | .call kind dsts callee args =>
     let args' ← args.mapM fun a => do pure (← rd a).flat
     let dsts' ← dsts.mapM fun d => do pure (← repOf d).flat
@@ -950,6 +1001,7 @@ def legFunc (f : Func) : LM Func := do
         push (.bv c.limb) (l.name ++ "_lo")
         let hi ← freshL (.bv c.limb) (l.name ++ "_hi") l.mutable
         modify fun s => { s with reps := s.reps.insert l.id (.two l.id hi) }
+    | .vec .. => lfail (notInReference "Vec")
   let params ← f.params.mapM fun p => do pure (← repOf p).flat
   let results ← f.results.mapM flatTy
   let (_, body) ← collectL (f.body.forM legInst)
@@ -1037,7 +1089,37 @@ def legImport (c : Cfg) (i : Import) : Except String Import := do
   let (r, _) ← (act.run { c with fname := s!"import {i.name}" }).run {}
   pure r
 
+/-- Replace every primitive that has an `expand?` rewrite by that rewrite (plain scalar
+Flow). Both wasm routes do this before the limb rewrite, so a scalar primitive needs no
+wasm-specific code: wasm has no carry flag, and LLVM compiles the expansion of `addCarry` as
+it would the builtin. A primitive without a rewrite is left in place. -/
+partial def expandPrims (f : Func) : Func := Id.run do
+  let (body, locals) := go f.body (f.locals.toArray, f.nextLocalId) |>.run
+  { f with body, locals := locals.1.toList }
+where
+  go (is : List Inst) (st : Array Local × Nat) : Id (List Inst × (Array Local × Nat)) := do
+    let mut st := st
+    let mut out : Array Inst := #[]
+    for i in is do
+      match i with
+      | .prim ds p args =>
+        match p.expand? ds args st.2 with
+        | some x =>
+          st := (st.1 ++ x.locals.toArray, st.2 + x.locals.length)
+          out := out ++ (x.insts.map xinst).toArray
+        | none => out := out.push i
+      | .block l b => let (b', st') ← go b st; st := st'; out := out.push (.block l b')
+      | .loop l b => let (b', st') ← go b st; st := st'; out := out.push (.loop l b')
+      | .ite c t e =>
+        let (t', st') ← go t st
+        let (e', st'') ← go e st'
+        st := st''
+        out := out.push (.ite c t' e')
+      | _ => out := out.push i
+    pure (out.toList, st)
+
 def legalizeWith (c : Cfg) (m : Module) : Except String Module := do
+  let m := { m with funcs := m.funcs.map expandPrims }
   let mut fs : Array Func := #[]
   let mut needDiv := false
   for f in m.funcs do

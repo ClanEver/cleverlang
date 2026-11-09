@@ -131,7 +131,7 @@ def opW (fi : FInfo) (o : Operand) (w : W) : FM Nat := do
 def setL (fi : FInfo) (d : LocalId) (v : Nat) : FM Unit := do
   match fi.tys[d]? with
   | some (.bv w) => unless v < w.modulus do throw s!"value {v} does not fit local {d} : {w}"
-  | some .ptr => pure ()
+  | some _ => pure ()
   | none => throw s!"write of undeclared local {d}"
   modify fun m => m.insert d v
 
@@ -219,6 +219,7 @@ partial def execInst (m : Module) (fi : FInfo) (i : Inst) : FM Sig := do
   | .br l => pure (.br l)
   | .brIf c l => if (← opAny c) != 0 then pure (.br l) else pure .next
   | .ret vs => pure (.ret (← vs.mapM opAny))
+  | _ => throw "v1 instruction: not modelled by this test interpreter"
 
 partial def callF (m : Module) (f : Func) (args : List Nat) :
     IM (Except TrapReason (List Nat)) := do
@@ -348,7 +349,7 @@ def diffOn (t : Target) (m0 : Module) (fn : String) (argss : List (List Nat)) :
     let flatArgs := (ptys.zip args).flatMap fun (ty, v) =>
       match ty with
       | .bv w => flatVal (some t) w v
-      | .ptr => [v]
+      | _ => [v]
     let r1 ← match ← runFlow m1 fn flatArgs with
       | .ok vs => do pure (.ok (← unflat (some t) f.results vs))
       | .error r => pure (.error r)
@@ -533,6 +534,7 @@ partial def writeV (env : RecordEnv) (p : Nat) (v : Value) : IM Unit := do
   | .record r fs =>
     let some d := env.find? r | throw s!"unknown record {r}"
     for (x, o) in fs.zip (Core.fieldOffsets env d) do writeV env (p + o) x
+  | _ => throw "slice / tuple values: not modelled by this test host"
 
 partial def readV (env : RecordEnv) (p : Nat) (t : Ty) : IM Value := do
   match t with
@@ -549,6 +551,7 @@ partial def readV (env : RecordEnv) (p : Nat) (t : Ty) : IM Value := do
     let some d := env.find? r | throw s!"unknown record {r}"
     let offs := Core.fieldOffsets env d
     pure (.record r (← (d.fields.zip offs).mapM fun (f, o) => readV env (p + o) f.ty))
+  | _ => throw "v1 types: not modelled by this test host"
 
 def runCore (core : Core.Program) (m : Module) (fname : String) (args : List Value) :
     Except String String := do

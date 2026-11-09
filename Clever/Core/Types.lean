@@ -72,6 +72,13 @@ inductive Ty where
   | array (elem : Ty) (len : Nat)
   /-- A record declared with `data name(...)`; look its fields up in the `RecordEnv`. -/
   | record (name : String)
+  /-- `Vec<lane, n>` (v1 §7): `n` lanes of `lane`; a value type that lives in locals. -/
+  | vec (lane : Width) (n : Nat)
+  /-- `Slice<elem>` (v1 §3): a borrowed run of elements, `(ptr, len)`. Only the type of a
+  `&` / `&mut` parameter and of slice places; never the type of a value. -/
+  | slice (elem : Ty)
+  /-- `(T1, ..., Tn)` (v1 §4): only the result type of a function or builtin. -/
+  | tuple (elems : List Ty)
   deriving Repr, BEq, Inhabited, Hashable
 
 namespace Ty
@@ -105,7 +112,33 @@ def isScalar : Ty → Bool
   | _ => false
 
 /-- Aggregates live in memory in Flow: arrays and records. -/
-def isAggregate (t : Ty) : Bool := !t.isScalar
+def isAggregate : Ty → Bool
+  | .array .. | .record _ => true
+  | _ => false
+
+def isVec : Ty → Bool
+  | .vec .. => true
+  | _ => false
+
+def isSlice : Ty → Bool
+  | .slice _ => true
+  | _ => false
+
+def isTuple : Ty → Bool
+  | .tuple _ => true
+  | _ => false
+
+/-- Element type of a slice type. -/
+def slice? : Ty → Option Ty
+  | .slice e => some e
+  | _ => none
+
+/-- Components of a result type: the elements of a tuple, nothing for `Unit`, else the type
+itself. -/
+def components : Ty → List Ty
+  | .tuple ts => ts
+  | .unit => []
+  | t => [t]
 
 /-- Element type and length, if this is an array type. -/
 def array? : Ty → Option (Ty × Nat)
@@ -119,6 +152,9 @@ partial def toString : Ty → String
   | .unit => "Unit"
   | .array e n => s!"Array<{toString e}, {n}>"
   | .record n => n
+  | .vec l n => s!"Vec<{l.typeName}, {n}>"
+  | .slice e => s!"Slice<{toString e}>"
+  | .tuple ts => "(" ++ ", ".intercalate (ts.map toString) ++ ")"
 
 instance : ToString Ty := ⟨toString⟩
 
@@ -133,10 +169,26 @@ def builtin? : String → Option Ty
 
 end Ty
 
+/-- Secrecy labels of a declared type (v1 §9.5). `Secret<T>` is erased from `Ty`; the labels
+of a declaration are kept beside its `Ty` in this mirror of the type's shape. The default,
+`leaf false`, is "public everywhere". -/
+inductive Labels where
+  /-- A scalar or `Vec`: secret or public. Also stands for any wholly public type. -/
+  | leaf (secret : Bool)
+  /-- `Array<T, N>` / `Slice<T>`: the labels of the element type. -/
+  | elems (elem : Labels)
+  /-- A tuple: one entry per component. -/
+  | tuple (elems : List Labels)
+  deriving Repr, BEq, Inhabited
+
+def Labels.pub : Labels := .leaf false
+
 /-- One field of a record definition. -/
 structure FieldDef where
   name : String
   ty   : Ty
+  /-- Declared secrecy labels (`Secret<..>` in the field type). -/
+  labels : Labels := .pub
   deriving Repr, BEq, Inhabited
 
 /-- A resolved `data` declaration. Field order is declaration order (also the memory order
@@ -185,6 +237,8 @@ partial def Ty.sizeOf (env : RecordEnv) : Ty → Nat
   | .uint w => w.bytes
   | .unit => 0
   | .array e n => n * Ty.sizeOf env e
+  | .vec l n => n * l.bytes
+  | .slice _ | .tuple _ => 0
   | .record r =>
     match env.find? r with
     | none => 0
@@ -200,6 +254,8 @@ partial def Ty.alignOf (env : RecordEnv) : Ty → Nat
   | .uint w => w.bytes
   | .unit => 1
   | .array e _ => Ty.alignOf env e
+  | .vec l _ => l.bytes
+  | .slice _ | .tuple _ => 1
   | .record r =>
     match env.find? r with
     | none => 1
@@ -229,6 +285,11 @@ inductive Value where
   | array (elemTy : Ty) (elems : List Value)
   /-- Record value; fields in declaration order. -/
   | record (name : String) (fields : List Value)
+  /-- A slice argument or `&mut` slice output of the host interface (`clever run`):
+  rendered and written like an array. -/
+  | slice (elemTy : Ty) (elems : List Value)
+  /-- A tuple result (v1 §4). -/
+  | tuple (elems : List Value)
   deriving Repr, BEq, Inhabited
 
 namespace Value
@@ -240,6 +301,8 @@ def ty : Value → Ty
   | .unit => .unit
   | .array e xs => .array e xs.length
   | .record n _ => .record n
+  | .slice e _ => .slice e
+  | .tuple xs => .tuple (xs.map ty)
 
 /-- Does the value fit the type (widths in range, array lengths, record field types)? -/
 partial def hasType (env : RecordEnv) : Value → Ty → Bool
@@ -252,6 +315,8 @@ partial def hasType (env : RecordEnv) : Value → Ty → Bool
       | none => false
       | some d => fs.length == d.fields.length &&
           (fs.zip d.fields).all (fun (v, f) => hasType env v f.ty)
+  | .slice e xs, .slice e' => e == e' && xs.all (hasType env · e)
+  | .tuple xs, .tuple ts => xs.length == ts.length && (xs.zip ts).all fun (v, t) => hasType env v t
   | _, _ => false
 
 /-- The zero value of a type (`false`, `0`, `()`, arrays/records of zeros). -/
@@ -264,6 +329,9 @@ partial def zero (env : RecordEnv) : Ty → Value
     match env.find? r with
     | none => .record r []
     | some d => .record r (d.fields.map (zero env ·.ty))
+  | .vec .. => .unit
+  | .slice e => .slice e []
+  | .tuple ts => .tuple (ts.map (zero env))
 
 /-- Surface-like rendering: `true`, `42`, `()`, `[1, 2]`, `R(1, 2)`. Used by `clever run`
 output and test expectations, so keep it stable. -/
@@ -273,6 +341,8 @@ partial def render : Value → String
   | .unit => "()"
   | .array _ xs => "[" ++ ", ".intercalate (xs.map render) ++ "]"
   | .record n fs => n ++ "(" ++ ", ".intercalate (fs.map render) ++ ")"
+  | .slice _ xs => "[" ++ ", ".intercalate (xs.map render) ++ "]"
+  | .tuple xs => "(" ++ ", ".intercalate (xs.map render) ++ ")"
 
 instance : ToString Value := ⟨render⟩
 

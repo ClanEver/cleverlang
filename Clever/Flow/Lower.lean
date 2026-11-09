@@ -792,8 +792,16 @@ def lowerFunc (ctx : Ctx) (f : Core.Func) (body : Core.Expr) : Except String Fun
     retE body
     pure ps.toList
   let (ps, st) ← (act.run ctx).run {}
+  -- `&` parameters are never written through (the C printer declares them `const`)
+  let readOnly := (f.params.filterMap fun p =>
+    if p.mode == .ref then
+      match st.vars[p.name]? with
+      | some (Binding.mem (.local id)) => some id
+      | _ => none
+    else none)
   pure {
     name := f.name
+    readOnly
     params := ps
     results := if sret then [] else resultVTys f.ret
     locals := st.locals.toList
@@ -825,6 +833,8 @@ partial def writeValue (env : RecordEnv) (buf : Array UInt8) (off : Nat) (v : Va
     | none => buf
     | some d =>
       (fs.zip (Core.fieldOffsets env d)).foldl (fun b (x, o) => writeValue env b (off + o) x) buf
+  -- never the value of a `const`
+  | .slice .. | .tuple .. => buf
 
 def constSeg (env : RecordEnv) (c : Core.Const) : DataSeg :=
   let size := Core.Ty.sizeOf env c.ty
