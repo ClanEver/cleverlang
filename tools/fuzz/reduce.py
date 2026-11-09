@@ -95,7 +95,9 @@ class Reducer:
         self.kind = kind
         fn, args, _ = case.calls[call_idx]
         self.fn = fn
-        self.args = [a for a in args]
+        # Case.calls holds argument *text* (`5`, `true`); the model needs values
+        self.args = [a if not isinstance(a, str) else
+                     (a == "true") if a in ("true", "false") else int(a, 0) for a in args]
         self.targets = self.targets_for(kind)
         self.tmp = tempfile.mkdtemp(prefix="clvreduce")
         self.key = None
@@ -212,8 +214,10 @@ class Reducer:
                              if f.ebody is None else body.split("=", 1)[-1]):
                 yield f"drop param {pn}", q, args[:i] + args[i + 1:]
         for i, a in enumerate(args):
+            # only toward smaller arguments: trying both 0 and 1 for a 0 / 1 argument
+            # made the reducer flip it back and forth forever
             for v in (False, 0, 1):
-                if type(v) is type(a) and a != v:
+                if type(v) is type(a) and (a > v if type(a) is int else a != v):
                     yield f"arg {i} := {v}", prog, args[:i] + [v] + args[i + 1:]
         # statements
         _, lists = holes(prog)
