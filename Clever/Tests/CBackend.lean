@@ -344,6 +344,17 @@ def revSum : Func := fn "rev_sum" [0, 1] [u64]
      .bin 8 .add .w64 (lc 2) (i64 1), .mov 2 (lc 8), .br "t"]],
    .ret [lc 3]]
 
+/-- sret: `[seed, 2 seed, 3 seed, 0xABAB…]` built in an alloca (memset, stores, memcpy). -/
+def makeArr : Func := fn "make_arr" [0, 1] []
+  [mkLocal 0 "sret" .ptr, mkLocal 1 "seed" u64, mkLocal 2 "tmp" .ptr, mkLocal 3 "v0" u64,
+   mkLocal 4 "v1" u64, mkLocal 5 "v2" u64]
+  [.alloca 2 32 8, .memset (at_ 2) 0xAB 32,
+   .bin 3 .mul .w64 (lc 1) (i64 1), .store .w64 (at_ 2 0) (lc 3),
+   .bin 4 .mul .w64 (lc 1) (i64 2), .store .w64 (at_ 2 8) (lc 4),
+   .bin 5 .mul .w64 (lc 1) (i64 3), .store .w64 (at_ 2 16) (lc 5),
+   .memcpy (at_ 0) (at_ 2) 32]
+  (sret := true)
+
 /-- Record `R(a: U8, b: U64, c: Bool, d: U128)` (offsets 0, 8, 16, 32; size 48) by value:
 returns `a + b + c + lo(d)` and scribbles on its own copy. -/
 def recSum : Func := fn "rec_sum" [0] [u64]
@@ -422,8 +433,9 @@ def deadStatic : Func := fn "dead" [0] []
 
 /-- Hand-built Flow functions for `tests/c/progs_harness.c`. -/
 def progsModule : Module := {
-  funcs := [glAdd, glMul, sumSq, countPairs, revSum, recSum, recBump, boolEqv, isEven, shiftBytes,
-            checkedAdd, shlChecked, pick, alwaysTrap, u128Mix, noBackEdge, relaxed, deadStatic]
+  funcs := [glAdd, glMul, sumSq, countPairs, revSum, makeArr, recSum, recBump, boolEqv, isEven,
+            shiftBytes, checkedAdd, shlChecked, pick, alwaysTrap, u128Mix, noBackEdge, relaxed,
+            deadStatic]
   target := some .c }
 
 /-! ## `#guard` checks -/
@@ -455,6 +467,7 @@ open Clever.Core in
 
 -- shapes of the output
 #guard contains (outOf progsModule) "uint64_t gl_add(uint64_t v0_a, uint64_t v1_b)"
+#guard contains (outOf progsModule) "void make_arr(uint8_t *v0_sret, uint64_t v1_seed)"
 #guard contains (outOf progsModule) "__builtin_trap(); /* unreachable: fell off the end */"
 #guard contains (outOf progsModule) "(uint64_t)(((clv_u128)v0_a * v1_b) >> 64)"
 #guard contains (outOf progsModule) "(((clv_u128)UINT64_C(0x1000000000) << 64) | UINT64_C(0x5))"

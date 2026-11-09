@@ -120,6 +120,9 @@ structure MCtx where
 
 structure PState where
   out       : Array String := #[]
+  /-- Declarations of `alloca` stack buffers (hoisted to the top of the function). -/
+  stackDecl : Array String := #[]
+  nStack    : Nat := 0
 
 abbrev M := StateT PState (Except String)
 
@@ -262,6 +265,12 @@ def retTyName (rs : List VTy) : String :=
   | [t] => vTy t
   | ts => "struct clv_ret_" ++ "_".intercalate (ts.map tyTag)
 
+def nextPow2 (n : Nat) : Nat := Id.run do
+  let mut p := 1
+  for _ in [0:64] do
+    if p < n then p := p * 2
+  return p
+
 mutual
 partial def insts (mc : MCtx) (fc : FCtx) (ind : String) (encl : List String) (is : List Inst) :
     M Unit :=
@@ -321,6 +330,15 @@ partial def inst (mc : MCtx) (fc : FCtx) (ind : String) (encl : List String) : I
     unless t == l.ty do
       fail s!"C backend: function {fc.fname}: mov of {t} into {lname l} : {l.ty}"
     emit s!"{ind}{lname l} = {← plain fc src};"
+  | .alloca dst size align => do
+    let d ← expectDst fc dst .ptr "alloca"
+    let st ← get
+    let buf := s!"clv_stack{st.nStack}"
+    let al := nextPow2 (max align 1)
+    set { st with nStack := st.nStack + 1,
+                  stackDecl := st.stackDecl.push s!"  _Alignas({al}) uint8_t {buf}[{max size 1}];" }
+    if size > 0 then emit s!"{ind}__builtin_memset({buf}, 0, {size});"
+    emit s!"{ind}{d} = {buf};"
   | .addr dst a => do
     let d ← expectDst fc dst .ptr "addr"
     emit s!"{ind}{d} = {← addrExpr fc a};"
@@ -498,7 +516,8 @@ def emitFunc (mc : MCtx) (cname : String) (f : Func) : Except String (List Strin
     unless readSet.contains p do
       if let some l := locals.get? p then voids := voids.push s!"  (void){lname l};"
   let hdr := s!"/* Flow function {commentSafe f.name} */"
-  return [hdr, sig ++ " {"] ++ decls.toList ++ voids.toList ++ st.out.toList ++ ["}", ""]
+  return [hdr, sig ++ " {"] ++ decls.toList ++ st.stackDecl.toList ++ voids.toList ++
+    st.out.toList ++ ["}", ""]
 
 def runtimePrelude : List String := [
   "#include <stdint.h>",

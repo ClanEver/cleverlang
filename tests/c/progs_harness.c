@@ -24,6 +24,7 @@ extern uint64_t gl_mul(uint64_t, uint64_t);
 extern uint64_t sum_sq(uint64_t, uint64_t);
 extern uint32_t count_pairs(uint32_t);
 extern uint64_t rev_sum(const uint64_t *, uint64_t *);
+extern void make_arr(uint64_t *sret, uint64_t seed);
 extern uint64_t rec_sum(struct R *copy);
 extern void rec_bump(struct R *r);
 extern bool bool_eqv(bool, bool);
@@ -107,6 +108,12 @@ int main(int argc, char **argv) {
     for (int i = 0; i < 8; i++) { in[i] = next(); s += in[i]; out[i] = 0; }
     CHECK(rev_sum(in, out) == s, "rev_sum sum");
     for (int i = 0; i < 8; i++) CHECK(out[7 - i] == in[i], "rev_sum out[%d]", 7 - i);
+  }
+  {
+    uint64_t arr[4] = {1, 2, 3, 4};
+    make_arr(arr, 0x123456789ull);
+    CHECK(arr[0] == 0x123456789ull && arr[1] == 2 * 0x123456789ull && arr[2] == 3 * 0x123456789ull &&
+          arr[3] == 0xABABABABABABABABull, "make_arr");
   }
   {
     struct R r; memset(&r, 0, sizeof r);
