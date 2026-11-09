@@ -1,0 +1,150 @@
+// 128-bit unsigned arithmetic. C keeps `unsigned __int128`; wasm has no i128, so Legalize
+// splits every U128 value, parameter and result into a (lo, hi) pair of i64 — these entry
+// points exercise that path (all exported functions have scalar signatures).
+//
+// Reference model and expected outputs: tools/u128_ref.py (examples/u128.expect).
+
+const P128: U128 = 0xFFFF_FFFF_0000_0001
+const MAX: U128 = 0xFFFF_FFFF_FFFF_FFFF_FFFF_FFFF_FFFF_FFFF
+
+// ---- the basic operators (checked and wrapping) ----
+
+export fun add128(a: U128, b: U128): U128 = a + b
+export fun sub128(a: U128, b: U128): U128 = a - b
+export fun mul128(a: U128, b: U128): U128 = a * b
+export fun div128(a: U128, b: U128): U128 = a / b
+export fun rem128(a: U128, b: U128): U128 = a % b
+export fun addw128(a: U128, b: U128): U128 = a +% b
+export fun subw128(a: U128, b: U128): U128 = a -% b
+export fun mulw128(a: U128, b: U128): U128 = a *% b
+export fun neg128(a: U128): U128 = -a
+
+// ---- bitwise and shifts (amount is a U32, zero-extended; >= 128 traps) ----
+
+export fun and128(a: U128, b: U128): U128 = a & b
+export fun or128(a: U128, b: U128): U128 = a | b
+export fun xor128(a: U128, b: U128): U128 = a ^ b
+export fun not128(a: U128): U128 = ~a
+export fun shl128(a: U128, k: U32): U128 = a << k
+export fun shr128(a: U128, k: U32): U128 = a >> k
+export fun rotl128(a: U128, k: U32): U128 = rotl(a, k)
+export fun rotr128(a: U128, k: U32): U128 = rotr(a, k)
+
+// ---- comparisons ----
+
+export fun lt128(a: U128, b: U128): Bool = a < b
+export fun le128(a: U128, b: U128): Bool = a <= b
+export fun gt128(a: U128, b: U128): Bool = a > b
+export fun ge128(a: U128, b: U128): Bool = a >= b
+export fun eq128(a: U128, b: U128): Bool = a == b
+export fun ne128(a: U128, b: U128): Bool = a != b
+
+// 0 if a < b, 1 if a == b, 2 if a > b
+export fun cmp128(a: U128, b: U128): U32 = when {
+  a < b -> 0u32
+  a == b -> 1u32
+  else -> 2u32
+}
+
+// ---- conversions between U64 halves and U128 ----
+
+export fun mulwide64(a: U64, b: U64): U128 = mulWide(a, b)
+export fun lo64(a: U128): U64 = a.truncU64()
+export fun hi64(a: U128): U64 = (a >> 64).truncU64()
+export fun make128(hi: U64, lo: U64): U128 = (hi.toU128() << 64) | lo.toU128()
+export fun widen8(x: U8): U128 = x.toU128()
+export fun narrow8(x: U128): U8 = x.truncU8()
+
+// Goldilocks product via a 128-bit remainder (cross-check for examples/goldilocks.clv).
+export fun glmul128(a: U64, b: U64): U64 = (mulWide(a, b) % P128).truncU64()
+
+// ---- small algorithms ----
+
+// Fibonacci F(n) with checked additions. The loop also computes F(n+1), so fib128(185)
+// is the last that succeeds (F(186) < 2^128 < F(187)); fib128(186) traps.
+export fun fib128(n: U32): U128 {
+  var a = 0u128
+  var b = 1u128
+  for (i in 0u32 until n) {
+    val c = a + b
+    a = b
+    b = c
+  }
+  a
+}
+
+// n! with checked multiplication: 34! fits, 35! traps.
+export fun fact128(n: U32): U128 {
+  var acc = 1u128
+  for (i in 1u32 until n + 1) {
+    acc = acc * i.toU128()
+  }
+  acc
+}
+
+// floor(sqrt(x)), bit by bit from the top (c < 2^64, so c * c never overflows).
+export fun isqrt128(x: U128): U64 {
+  var r = 0u128
+  for (i in 0u32 until 64u32) {
+    val c = r | (1u128 << (63 - i))
+    if (c * c <= x) {
+      r = c
+    }
+  }
+  r.truncU64()
+}
+
+export fun popcount128(x: U128): U32 {
+  var n = 0u32
+  for (i in 0u32 until 128u32) {
+    n = n + ((x >> i) & 1).truncU32()
+  }
+  n
+}
+
+// Number of leading zero bits (128 for x = 0).
+export fun clz128(x: U128): U32 {
+  var n = 0u32
+  var seen = false
+  for (i in 0u32 until 128u32) {
+    val bit = (x >> (127 - i)) & 1
+    if (!seen && bit == 0) {
+      n = n + 1
+    } else {
+      seen = true
+    }
+  }
+  n
+}
+
+// Sum of i^2 for i < n, accumulated in 128 bits.
+export fun sum_squares(n: U64): U128 {
+  var acc = 0u128
+  for (i in 0u64 until n) {
+    val w = i.toU128()
+    acc = acc + w * w
+  }
+  acc
+}
+
+// a == (a / b) * b + a % b  (traps if b == 0)
+export fun divmod_ok(a: U128, b: U128): Bool = (a / b) * b + a % b == a
+
+// (a * b) mod m for any a, b < 2^128 and m != 0, by double-and-add on the bits of b
+// (operands kept below m, so the doubled values fit when m < 2^127).
+export fun mulmod128(a: U128, b: U128, m: U128): U128 {
+  var acc = 0u128
+  var x = a % m
+  for (i in 0u32 until 128u32) {
+    if (((b >> i) & 1) == 1) {
+      acc = (acc + x) % m
+    }
+    x = (x + x) % m
+  }
+  acc
+}
+
+export fun max128(): U128 = MAX
+
+law add_sub(a: U128, b: U128): b > MAX - a || (a + b) - b == a
+law make_split(x: U128): make128(hi64(x), lo64(x)) == x
