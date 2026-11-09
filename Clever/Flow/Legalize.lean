@@ -20,9 +20,11 @@ Owner: legalization component. Each rewrite must preserve the interpreter semant
   - **pairs**: `bv 128` becomes `(lo, hi) : bv 64` (params and results: lo first). `add sub`
     with carry/borrow, `mul` = `lo·lo` (+ `mulhiU 64` expansion) + cross terms, bitwise per
     limb, shifts by `n = amount.lo` with `n = 0 / n < 64 / n ≥ 64` cases, rotates as a half
-    swap plus a sub-64 rotation, comparisons lexicographic.
+    swap plus a sub-64 rotation, comparisons lexicographic, `udiv urem` via the helper
+    function `__clever_udivmod128` (restoring shift-subtract, 128 iterations, with a 64-bit
+    fast path; for divisor 0 it yields `q = 2^128-1, r = a`, matching the interpreter).
   - comparisons write `bv 32` (relaxed form) and every condition is a `bv 32`;
-  - not implemented yet: 128-bit division, memory instructions and calls.
+  - not implemented yet: memory instructions and calls.
 * `wgsl` — not implemented yet.
 
 Shift amounts keep their precondition (`amount < w`, guaranteed by Lower's checks); the
@@ -272,6 +274,7 @@ structure LSt where
   next    : Nat := 0
   code    : Array Inst := #[]
   reps    : Std.HashMap LocalId Rep := {}
+  needDiv : Bool := false
 
 abbrev LM := ReaderT Cfg (StateT LSt (Except String))
 
@@ -554,6 +557,19 @@ def pairRotl (a : Pair) (k : Operand) : LM Pair := do
   emitL (.ite z zb nzb)
   pure (.local r0, .local r1)
 
+def divName (c : Cfg) : String := s!"__clever_udivmod{c.wide.bits}"
+
+def pairDivMod (a b : Pair) : LM (Pair × Pair) := do
+  let c ← read
+  let L := c.limb
+  let q0 ← freshL (.bv L) "q_lo"
+  let q1 ← freshL (.bv L) "q_hi"
+  let r0 ← freshL (.bv L) "r_lo"
+  let r1 ← freshL (.bv L) "r_hi"
+  emitL (.call .direct [q0, q1, r0, r1] (divName c) [a.1, a.2, b.1, b.2])
+  modify fun s => { s with needDiv := true }
+  pure ((.local q0, .local q1), (.local r0, .local r1))
+
 /-- `(x << k) | (x >> s)` rotation on a single value of width `w` held in a `p`-bit local
 (`p = w` or a widened narrow value), rotate amount `k mod w`, result masked to `w` bits. -/
 def rotSingle (left : Bool) (w p : W) (x k : Operand) : LM Operand := do
@@ -639,6 +655,8 @@ def pairBin (op : BinOp) (a b : Pair) : LM Pair := do
   | .add => pairAdd a b
   | .sub => pairSub a b
   | .mul => pairMul a b
+  | .udiv => do pure (← pairDivMod a b).1
+  | .urem => do pure (← pairDivMod a b).2
   | .and | .or | .xor => do pure (← bn op L a.1 b.1, ← bn op L a.2 b.2)
   | .shl => pairShift true a b.1
   | .lshr => pairShift false a b.1
@@ -775,11 +793,91 @@ def legFunc (f : Func) : LM Func := do
   pure { f with params := params.flatten, results := results.flatten,
                 locals := (← get).locals.toList, body }
 
+/-- `(q, r) = (a / b, a % b)` on pairs, as a Flow function with params `alo ahi blo bhi` and
+results `qlo qhi rlo rhi`. Restoring division: 2L iterations of shift-in-one-bit, compare,
+subtract (the bit shifted out of `r` counts: `r' = 2r + bit < 2b`, so the subtraction is
+exact mod `2^(2L)`). Fast path when both high limbs are 0 and `blo ≠ 0`. -/
+def divHelper (c : Cfg) : Except String Func := do
+  let act : LM (List LocalId) := do
+    let L := c.limb
+    let Lb := L.bits
+    let a0 ← freshL (.bv L) "alo"
+    let a1 ← freshL (.bv L) "ahi"
+    let b0 ← freshL (.bv L) "blo"
+    let b1 ← freshL (.bv L) "bhi"
+    let (A0, A1, B0, B1) := ((.local a0 : Operand), (.local a1 : Operand),
+                             (.local b0 : Operand), (.local b1 : Operand))
+    let o ← bn .or L A1 B1
+    let z ← bn .eq L o (imm L 0)
+    let nz ← bn .ne L B0 (imm L 0)
+    let fast ← band z nz
+    let (_, fb) ← collectL do
+      let q ← bn .udiv L A0 B0
+      let r ← bn .urem L A0 B0
+      emitL (.ret [q, imm L 0, r, imm L 0])
+    emitL (.ite fast fb [])
+    let x0 ← slotL "x_lo"
+    let x1 ← slotL "x_hi"
+    let q0 ← slotL "q_lo"
+    let q1 ← slotL "q_hi"
+    let r0 ← slotL "r_lo"
+    let r1 ← slotL "r_hi"
+    let i ← slotL "i"
+    emitL (.mov x0 A0)
+    emitL (.mov x1 A1)
+    for s in [q0, q1, r0, r1, i] do emitL (.mov s (imm L 0))
+    let top := imm L (Lb - 1)
+    let one := imm L 1
+    let (X0, X1, Q0, Q1, R0, R1, I) := ((.local x0 : Operand), (.local x1 : Operand),
+      (.local q0 : Operand), (.local q1 : Operand), (.local r0 : Operand),
+      (.local r1 : Operand), (.local i : Operand))
+    let (_, body) ← collectL do
+      let d ← bn .uge L I (imm L (2 * Lb))
+      emitL (.brIf d "div_end")
+      let carry ← bn .lshr L R1 top
+      let t1 ← bn .shl L R1 one
+      let t2 ← bn .lshr L R0 top
+      emitL (.bin r1 .or L t1 t2)
+      let t3 ← bn .shl L R0 one
+      let t4 ← bn .lshr L X1 top
+      emitL (.bin r0 .or L t3 t4)
+      let t5 ← bn .shl L X1 one
+      let t6 ← bn .lshr L X0 top
+      emitL (.bin x1 .or L t5 t6)
+      emitL (.bin x0 .shl L X0 one)
+      let t7 ← bn .shl L Q1 one
+      let t8 ← bn .lshr L Q0 top
+      emitL (.bin q1 .or L t7 t8)
+      emitL (.bin q0 .shl L Q0 one)
+      let cz ← bn .ne L carry (imm L 0)
+      let ge ← pairCmp .uge (R0, R1) (B0, B1)
+      let g ← bor cz ge
+      let (_, sb) ← collectL do
+        let (s0, s1) ← pairSub (R0, R1) (B0, B1)
+        emitL (.mov r0 s0)
+        emitL (.mov r1 s1)
+        emitL (.bin q0 .or L Q0 one)
+      emitL (.ite g sb [])
+      emitL (.bin i .add L I one)
+      emitL (.br "div_loop")
+    emitL (.block "div_end" [.loop "div_loop" body])
+    emitL (.ret [Q0, Q1, R0, R1])
+    pure [a0, a1, b0, b1]
+  let (ps, st) ← ((act.run { c with fname := divName c }).run {})
+  pure { name := divName c, params := ps, results := List.replicate 4 (.bv c.limb),
+         locals := st.locals.toList, body := st.code.toList }
+
 def legalizeWith (c : Cfg) (m : Module) : Except String Module := do
   let mut fs : Array Func := #[]
+  let mut needDiv := false
   for f in m.funcs do
-    let (f', _) ← ((legFunc f).run { c with fname := f.name }).run {}
+    let (f', st) ← ((legFunc f).run { c with fname := f.name }).run {}
+    needDiv := needDiv || st.needDiv
     fs := fs.push f'
+  if needDiv then
+    if (m.findFunc? (divName c)).isSome then
+      throw s!"Legalize ({c.target}): function name {divName c} is reserved"
+    fs := fs.push (← divHelper c)
   pure { m with funcs := fs.toList, target := some c.target }
 
 /-- `mulhiU` must not occur at 128 bits in any module. -/
