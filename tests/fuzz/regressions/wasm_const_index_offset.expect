@@ -1,0 +1,8 @@
+>>> load
+trap: index out of bounds
+>>> store
+trap: index out of bounds
+>>> viaVal
+trap: index out of bounds
+>>> viaConst
+trap: index out of bounds

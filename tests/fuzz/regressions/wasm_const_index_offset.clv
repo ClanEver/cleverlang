@@ -1,0 +1,36 @@
+// Fuzz regression (tools/fuzz; first seen as seeds 879, 1084, 1155, 1192, 1415 ...).
+// Class: wasm backend, constant out-of-range index whose byte offset needs more than 32
+// bits.
+//
+// Expected (BRIEF: an out-of-bounds index traps at run time; interpreter agrees): the
+// program compiles on every target and each call traps with `index out of bounds`.
+//
+// Actual: `clever wasm` fails for the whole module:
+//     Wasm backend: function `load`: memory offset 4294967296 does not fit in 32 bits
+// The constant U32 index is folded into the load/store `offset` immediate even though the
+// access sits behind an always-taken bounds trap. Constant indices reach this path
+// directly, through a `val` and through a `const`. (The C target builds and traps.)
+
+const K: U32 = 0x2000_0000
+
+export fun load(): U64 {
+  var a = [7u64; 4]
+  a[0x2000_0000u32]
+}
+
+export fun store(): U64 {
+  var a = [7u64; 4]
+  a[0x2000_0000u32] = 1
+  a[0]
+}
+
+export fun viaVal(): U64 {
+  val a = [7u64; 4]
+  val k = 0x2000_0000u32
+  a[k]
+}
+
+export fun viaConst(): U64 {
+  val a = [7u64; 4]
+  a[K]
+}

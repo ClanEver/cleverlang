@@ -17,3 +17,4 @@ expected to fail until the owning component fixes them.
 | file | component | symptom |
 |---|---|---|
 | `c_const_index_offset` | C backend | constant out-of-range index: byte offset printed as a C literal ≥ 2^64, clang rejects the file |
+| `wasm_const_index_offset` | wasm backend | constant out-of-range U32 index: offset ≥ 2^32, `clever wasm` fails for the module |
