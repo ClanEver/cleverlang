@@ -375,12 +375,50 @@ def asg : List SD := [
 #guard hasErr [fn "f" [ref "p" tU64] none [set "p" (n 2)]] "cannot assign to `p`: it is a `&` (read-only) parameter"
 #guard hasErr [fn "f" [] none [for_ "i" (n 0) (n 2) [set "i" (n 0)]]] "cannot assign to `i`: it is a `for` loop variable"
 #guard hasErr [fn "f" [] none [val_ "a" (arr [u64 1]), setI "a" (n 0) (n 2)]] "cannot assign to `a`: it is a `val`"
+#guard hasErr [data_ "R" [("x", tU64)], fn "f" [] none [var_ "r" (call "R" [n 1]),
+  .assign p0 (.field p0 (.var p0 "r") "x") none (n 2)]] "record fields are immutable"
 #guard hasErr [fn "f" [] none [var_ "a" (u64 1), cset .add "a" tt]] "type mismatch: expected U64, found Bool"
 
-/-! ## Records -/
+/-! ## Records: construction, named args, copy -/
 
+def recs : List SD := [
+  data_ "R" [("a", tU64), ("b", tU64), ("c", tU8)],
+  fn "pos" [] (some (ty "R")) [ex (call "R" [n 1, n 2, n 3])],
+  fn "named" [] (some (ty "R")) [ex (callN "R" [("c", n 3), ("a", n 1), ("b", n 2)])],
+  -- source order matters: `b` is evaluated first and overflows before `a` divides by zero
+  fn "order" [own "z" tU64] (some (ty "R")) [
+    ex (callN "R" [("b", sub (u64 1) (n 2)), ("a", dv (u64 1) (v "z")), ("c", n 0)])],
+  fn "cp" [own "r" (ty "R")] (some (ty "R")) [ex (copyE (v "r") [("c", n 9), ("a", fld (v "r") "b")])],
+  fn "cp2" [own "r" (ty "R")] (some (ty "R")) [ex (copyE (v "r") [("b", n 7)])],
+  fn "sum" [own "r" (ty "R")] (some tU64) [
+    ex (add (add (fld (v "r") "a") (fld (v "r") "b")) (meth (fld (v "r") "c") "toU64"))]
+]
+#guard ok recs
+def Rv (a b c : Nat) : Value := .record "R" [U64 a, U64 b, U .w8 c]
+#guard run recs "pos" [] == "R(1, 2, 3)"
+#guard run recs "named" [] == "R(1, 2, 3)"
+#guard run recs "order" [U64 0] == "trap: overflow"
+#guard run recs "cp" [Rv 1 2 3] == "R(2, 2, 9)"
+#guard run recs "cp2" [Rv 1 2 3] == "R(1, 7, 3)"
+#guard run recs "sum" [Rv 1 2 3] == "6"
+-- out-of-order named construction binds temporaries (in source order)
+#guard (match funcBody recs "named" with
+  | some (.block _ [] (.block _ [.let .., .let .., .let ..] (.record _ "R" [.var .., .var .., .var ..]))) => true
+  | _ => false)
+#guard (match funcBody recs "pos" with
+  | some (.block _ [] (.record _ "R" [.lit .., .lit .., .lit ..])) => true | _ => false)
+#guard hasErr (recs ++ [fn "bad" [] (some (ty "R")) [ex (call "R" [n 1, n 2])]]) "missing argument(s) for record `R`: `c`"
+#guard hasErr (recs ++ [fn "bad" [] (some (ty "R")) [ex (callN "R" [("a", n 1), ("a", n 2), ("c", n 3)])]])
+  "argument `a` of record `R` is given twice"
+#guard hasErr (recs ++ [fn "bad" [] (some (ty "R")) [ex (callN "R" [("a", n 1), ("q", n 2), ("c", n 3)])]])
+  "has no parameter or field named `q`"
+#guard hasErr (recs ++ [fn "bad" [own "r" (ty "R")] (some tU64) [ex (fld (v "r") "zz")]])
+  "record `R` has no field `zz`"
+#guard hasErr (recs ++ [fn "bad" [own "r" (ty "R")] (some (ty "R")) [ex (meth (v "r") "copy" [n 1])]])
+  "`copy` arguments must be named"
 #guard hasErr [data_ "A" [("b", ty "B")], data_ "B" [("a", tArr (ty "A") 2)]] "contains itself"
 #guard hasErr [data_ "A" [("x", tU64), ("x", tU8)]] "duplicate field `x`"
+#guard ok [data_ "A" [("b", ty "B")], data_ "B" [("x", tU8)], fn "f" [own "a" (ty "A")] (some tU8) [ex (fld (fld (v "a") "b") "x")]]
 
 /-! ## Casts and intrinsics -/
 

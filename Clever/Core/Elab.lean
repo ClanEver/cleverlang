@@ -708,7 +708,13 @@ partial def elabExpr (e : Syntax.Expr) (exp : Option Ty) : ElabM Expr := do
   | .binary p op l r => elabBinary p op l r exp
   | .call p f args => elabCall p f args exp
   | .methodCall p r m args => elabMethod p r m args exp
-  | .field p _ n => throwAt p s!"field `{n}`: record field access is not implemented yet"
+  | .field p r n => do
+    let r' ← elabExpr r none
+    let .record rn := r'.ty | throwAt p s!"cannot read field `{n}` of a value of type {r'.ty}"
+    let dd ← getData p rn
+    let some (i, ft) := dd.field? n | throwAt p s!"record `{rn}` has no field `{n}`"
+    expectTy p exp ft
+    pure (.field ft r' rn n i)
   | .index p a i => do
     let a' ← elabExpr a none
     let some (et, _) := a'.ty.array? | throwAt p s!"cannot index a value of type {a'.ty}"
@@ -954,7 +960,7 @@ partial def elabArrayLit (p : Pos) (es : List Syntax.Expr) (exp : Option Ty) : E
     let (es', et) ← elabBranches es none
     pure (.arrayLit (.array et es.length) es')
 
--- ### Calls, intrinsics, methods
+-- ### Calls, records, intrinsics, methods
 
 partial def elabCall (p : Pos) (f : String) (args : List Syntax.Arg) (exp : Option Ty) :
     ElabM Expr := do
@@ -962,7 +968,7 @@ partial def elabCall (p : Pos) (f : String) (args : List Syntax.Arg) (exp : Opti
   if let some op := Intrinsic.ofName? f then return ← elabIntrinsic p op args exp
   match ← findDecl? f with
   | some (.func d) => elabFunCall p d args exp
-  | some (.data d) => throwAt p s!"record `{d.name}`: record construction is not implemented yet"
+  | some (.data d) => elabRecordCons p d.name args exp
   | some (.const _) => throwAt p s!"constant `{f}` is not a function"
   | some (.law _) => throwAt p s!"law `{f}` cannot be called"
   | none =>
@@ -1000,6 +1006,56 @@ partial def elabCallArg (fname : String) (prm : Param) (a : Syntax.Arg) : ElabM 
   | .own => pure (.val (← elabExpr a.value (some prm.ty)))
   | _ => throwAt a.pos s!"argument for borrowed parameter `{prm.name}` of `{fname}`: borrows are not implemented yet"
 
+partial def elabRecordCons (p : Pos) (rn : String) (args : List Syntax.Arg) (exp : Option Ty) :
+    ElabM Expr := do
+  let dd ← getData p rn
+  let t := Ty.record rn
+  expectTy p exp t
+  let order ← matchArgs p s!"record `{rn}`" (dd.fields.map (·.name)) args
+  if order == List.range order.length then
+    let es ← (dd.fields.zip args).mapM fun (f, a) => elabExpr a.value (some f.ty)
+    pure (.record t rn es)
+  else
+    let mut lets : List Stmt := []
+    let mut tmps : List (Nat × Expr) := []
+    for (k, a) in order.zip args do
+      let f := dd.fields.getD k default
+      let e ← elabExpr a.value (some f.ty)
+      let n ← freshTemp
+      lets := lets ++ [.let a.pos n f.ty false e]
+      tmps := tmps ++ [(k, .var f.ty n .own)]
+    let fs := (List.range dd.fields.length).map fun k => (tmps.lookup k).getD default
+    pure (.block t lets (.record t rn fs))
+
+partial def elabCopy (p : Pos) (recv : Syntax.Expr) (args : List Syntax.Arg) (exp : Option Ty) :
+    ElabM Expr := do
+  let r ← elabExpr recv none
+  let .record rn := r.ty | throwAt p s!"`copy` needs a record, found {r.ty}"
+  let dd ← getData p rn
+  expectTy p exp r.ty
+  let mut idxs : List Nat := []
+  for a in args do
+    let some n := a.name | throwAt a.pos "`copy` arguments must be named: `copy(field = value)`"
+    let some k := dd.fields.findIdx? (·.name == n) | throwAt a.pos s!"record `{rn}` has no field `{n}`"
+    if idxs.contains k then throwAt a.pos s!"field `{n}` is given twice"
+    idxs := idxs ++ [k]
+  let tmp ← freshTemp
+  let tmpE := Expr.var r.ty tmp .own
+  let mut lets : List Stmt := [.let p tmp r.ty false r]
+  let mut given : List (Nat × Expr) := []
+  let sorted := idxs == idxs.mergeSort (· ≤ ·)
+  for (k, a) in idxs.zip args do
+    let f := dd.fields.getD k default
+    let e ← elabExpr a.value (some f.ty)
+    if sorted then given := given ++ [(k, e)]
+    else
+      let n ← freshTemp
+      lets := lets ++ [.let a.pos n f.ty false e]
+      given := given ++ [(k, .var f.ty n .own)]
+  let fs := ((List.range dd.fields.length).zip dd.fields).map fun (k, f) =>
+    (given.lookup k).getD (.field f.ty tmpE rn f.name k)
+  pure (.block r.ty lets (.record r.ty rn fs))
+
 partial def elabIntrinsic (p : Pos) (op : Intrinsic) (args : List Syntax.Arg) (exp : Option Ty) :
     ElabM Expr := do
   if args.any (·.name.isSome) then throwAt p s!"`{op.name}` takes positional arguments"
@@ -1026,6 +1082,7 @@ partial def elabIntrinsic (p : Pos) (op : Intrinsic) (args : List Syntax.Arg) (e
 
 partial def elabMethod (p : Pos) (recv : Syntax.Expr) (m : String) (args : List Syntax.Arg)
     (exp : Option Ty) : ElabM Expr := do
+  if m == "copy" then return ← elabCopy p recv args exp
   match castTarget? m with
   | some (isTrunc, w) =>
     unless args.isEmpty do throwAt p s!"`{m}` takes no arguments"
@@ -1241,7 +1298,7 @@ def elabProgram (prog : Syntax.Program) : Except String Program := do
         throwAt d.pos s!"`{d.name}` is a built-in type name and cannot be redeclared"
       if (Intrinsic.ofName? d.name).isSome then
         throwAt d.pos s!"`{d.name}` is a built-in intrinsic and cannot be redeclared"
-      if (castTarget? d.name).isSome then
+      if d.name == "copy" || (castTarget? d.name).isSome then
         throwAt d.pos s!"`{d.name}` is a built-in method name and cannot be redeclared"
       seen := seen ++ [(d.name, d.pos)]
     for d in prog.decls do
