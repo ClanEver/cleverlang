@@ -96,9 +96,9 @@ def wasmCFlags : List String :=
    "-Wl,--export=__heap_base", "-Wl,--export=__data_end"]
 
 /-- Default optimization flags of the LLVM wasm route (`CLEVER_WASM_CFLAGS` replaces them).
-The `__int128` C route was fastest with `-O3 -mllvm -inline-threshold=100`; on this route
-plain `-O3` is as fast on noncanonical Poseidon2 and about 7% faster on canonical Poseidon2,
-at the same size (docs/WASM-PERFORMANCE.md). -/
+The `__int128` C route was fastest with `-O3 -mllvm -inline-threshold=100`. On this route,
+plain `-O3` ties on noncanonical Poseidon2 and is 9-13% faster on canonical Poseidon2, at the
+same size (docs/WASM-PERFORMANCE.md). -/
 def wasmCOptFlags : List String := ["-O3"]
 
 def compileWasm (src : String) (optimize : Bool := true) : Except String ByteArray := do
