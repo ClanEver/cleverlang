@@ -72,6 +72,7 @@ def isErr : Except String α → Bool
 #guard !isErr (emitWasm (wasmMod []))
 #guard isErr (emitWasm (wasmMod [mkFn "f" [(0, .bv .w8)] [] [] []]))          -- i8 local
 #guard isErr (emitWasm (wasmMod [mkFn "f" [] [.bv .w128] [] [.trap .unreachable]]))
+#guard isErr (emitWasm (wasmMod [mkFn "f" [] [] [] [.br "nowhere"]]))
 #guard isErr (emitWasm (wasmMod [mkFn "f" [] [i64t] [] [.ret []]]))
 #guard isErr (emitWasm (wasmMod [mkFn "f" [(0, i64t)] [i32t] [] [.ret [lo 0]]]))  -- type
 #guard isErr (emitWasm (wasmMod [mkFn "memory" [] [] [] []]))                  -- export clash
@@ -172,10 +173,61 @@ def arithCalls : List (String × List String) :=
 /-! ## Control flow -/
 
 def controlModule : Module := wasmMod [
+  -- sum of 0..n-1 with block/loop/brIf/br
+  mkFn "sumTo" [(0, i64t)] [i64t] [(1, i64t), (2, i64t), (3, i32t)]
+    [.mov 1 (c64 0), .mov 2 (c64 0),
+     .block "exit" [.loop "top" [
+        .bin 3 .uge .w64 (lo 2) (lo 0), .brIf (lo 3) "exit",
+        .bin 1 .add .w64 (lo 1) (lo 2), .bin 2 .add .w64 (lo 2) (c64 1), .br "top"]],
+     .ret [lo 1]],
+  -- nested blocks, branches to an outer label
+  mkFn "classify" [(0, i32t)] [i32t] [(1, i32t), (2, i32t)]
+    [.block "a" [
+       .block "b" [
+         .bin 1 .eq .w32 (lo 0) (c32 0), .brIf (lo 1) "b",
+         .bin 2 .eq .w32 (lo 0) (c32 1), .brIf (lo 2) "a",
+         .ret [c32 30]],
+       .ret [c32 10]],
+     .ret [c32 20]],
+  -- ite without else, ret inside branches, fall-through after a loop (loop exits at its end)
+  mkFn "popcount" [(0, i64t)] [i64t] [(1, i64t), (2, i64t), (3, i64t), (4, i32t)]
+    [.mov 1 (lo 0), .mov 2 (c64 0),
+     .loop "l" [
+        .bin 3 .and .w64 (lo 1) (c64 1),
+        .bin 2 .add .w64 (lo 2) (lo 3),
+        .bin 1 .lshr .w64 (lo 1) (c64 1),
+        .brIf (lo 1) "l"],                         -- i64 condition
+     .ret [lo 2]],
+  mkFn "max32" [(0, i32t), (1, i32t)] [i32t] [(2, i32t), (3, i32t)]
+    [.bin 2 .ugt .w32 (lo 0) (lo 1), .select 3 i32t (lo 2) (lo 0) (lo 1), .ret [lo 3]],
+  mkFn "selWide" [(0, i64t), (1, i64t), (2, i64t)] [i64t] [(3, i64t)]
+    [.select 3 i64t (lo 0) (lo 1) (lo 2), .ret [lo 3]],
+  mkFn "condWide" [(0, i64t)] [i32t] []
+    [.ite (lo 0) [.ret [c32 7]] [.ret [c32 9]]],
+  mkFn "condImm" [] [i32t] [] [.ite (c32 0) [.ret [c32 1]] [], .ite (c32 5) [.ret [c32 2]] []],
+  mkFn "cmpWide" [(0, i64t), (1, i64t)] [i64t] [(2, i64t)]
+    [.bin 2 .ult .w64 (lo 0) (lo 1), .ret [lo 2]],
+  -- checked add: trap on overflow
+  mkFn "addChecked" [(0, i64t), (1, i64t)] [i64t] [(2, i64t), (3, i32t)]
+    [.bin 2 .add .w64 (lo 0) (lo 1), .bin 3 .ult .w64 (lo 2) (lo 0),
+     .ite (lo 3) [.trap .overflow] [], .ret [lo 2]],
+  -- unit function: falls off its end
+  mkFn "nothing" [(0, i32t)] [] [] [.ite (lo 0) [.ret []] []],
   mkFn "deadTail" [] [i32t] [] [.ret [c32 4], .trap .unreachable] ]
 
 def controlCalls : List (String × List String) :=
-  [("deadTail", ["4"])]
+  [("sumTo 0", ["0"]), ("sumTo 10", ["45"]), ("sumTo 100000", ["4999950000"]),
+   ("classify 0", ["10"]), ("classify 1", ["20"]), ("classify 2", ["30"]),
+   ("max32 3 4294967295", ["4294967295"]), ("max32 7 2", ["7"]),
+   ("selWide 4294967296 1 2", ["1"]), ("selWide 0 1 2", ["2"]),
+   ("condWide 4294967296", ["7"]), ("condWide 0", ["9"]), ("condImm", ["2"]),
+   ("cmpWide 1 2", ["1"]), ("cmpWide 18446744073709551615 2", ["0"]),
+   ("addChecked 1 2", ["3"]),
+   ("addChecked 18446744073709551615 1", ["trap: unreachable"]),
+   ("addChecked 9223372036854775808 9223372036854775807", ["18446744073709551615"]),
+   ("nothing 0", []), ("nothing 1", []), ("deadTail", ["4"])] ++
+  ([0, 1, 0xFF, 2 ^ 64 - 1, 0x8000000000000001, 0x123456789ABCDEF0].map fun v =>
+    (s!"popcount {v}", [toString ((Nat.toDigits 2 v).filter (· == '1')).length]))
 
 /-! ## Memory -/
 

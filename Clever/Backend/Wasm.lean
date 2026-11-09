@@ -124,13 +124,21 @@ end Enc
 
 namespace Op
 def unreachable : UInt8 := 0x00
+def block : UInt8 := 0x02
+def loop : UInt8 := 0x03
+def if_ : UInt8 := 0x04
+def else_ : UInt8 := 0x05
 def end_ : UInt8 := 0x0B
+def br : UInt8 := 0x0C
+def brIf : UInt8 := 0x0D
 def return_ : UInt8 := 0x0F
+def select : UInt8 := 0x1B
 def localGet : UInt8 := 0x20
 def localSet : UInt8 := 0x21
 def localTee : UInt8 := 0x22
 def i32Const : UInt8 := 0x41
 def i64Const : UInt8 := 0x42
+def i64Ne : UInt8 := 0x52
 def i32And : UInt8 := 0x71
 def i32Xor : UInt8 := 0x73
 def i64Add : UInt8 := 0x7C
@@ -140,6 +148,7 @@ def i64Xor : UInt8 := 0x85
 def i64ShrU : UInt8 := 0x88
 def i32WrapI64 : UInt8 := 0xA7
 def i64ExtendI32U : UInt8 := 0xAD
+def blockTypeEmpty : UInt8 := 0x40
 
 /-- Opcode of a Flow binary op (other than `mulhiU`) at a wasm type. -/
 def bin : BinOp → ValTy → Option UInt8
@@ -176,6 +185,8 @@ structure FnCtx where
 
 structure St where
   code       : ByteArray := .empty
+  /-- Enclosing structured-control frames, innermost first (`none` = an `if`). -/
+  labels     : List (Option String) := []
   nextLocal  : Nat
   /-- Locals added by the emitter, declared after the Flow locals. -/
   extra      : Array ValTy := #[]
@@ -203,6 +214,9 @@ def constOf (t : ValTy) (n : Nat) : M Unit :=
 def localGet (i : Nat) : M Unit := do emitB Op.localGet; emitU i
 def localSet (i : Nat) : M Unit := do emitB Op.localSet; emitU i
 def localTee (i : Nat) : M Unit := do emitB Op.localTee; emitU i
+def brTo (depth : Nat) : M Unit := do emitB Op.br; emitU depth
+def brIfTo (depth : Nat) : M Unit := do emitB Op.brIf; emitU depth
+def beginBlock (op : UInt8) : M Unit := do emitB op; emitB Op.blockTypeEmpty
 
 /-- A fresh wasm local (declared after the Flow locals). -/
 def newLocal (t : ValTy) : M Nat := do
@@ -259,6 +273,16 @@ def emitOperand (t : ValTy) (o : Operand) : M Unit :=
     if w.bits > t.bits then fail s!"immediate {n} of width {w} used as {t}"
     constOf t n
 
+/-- Push the `i32` truth value of a condition operand (true iff `≠ 0`). -/
+def emitCond (o : Operand) : M Unit :=
+  match o with
+  | .imm _ n => i32Const (if n == 0 then 0 else 1)
+  | .local id => do
+    let (i, t) ← localInfo id
+    localGet i
+    if t == .i64 then
+      i64Const 0; emitB Op.i64Ne
+
 /-- Push the high 64 bits of the 128-bit product of two `i64` operands. -/
 def emitMulhi64 (a b : Operand) : M Unit := do
   let a0 ← scratch .i64 0
@@ -286,6 +310,16 @@ def emitMulhi64 (a b : Operand) : M Unit := do
   localGet p01; shr32; emitB Op.i64Add
   localGet p10; shr32; emitB Op.i64Add
   localGet a0; shr32; emitB Op.i64Add
+
+def labelDepth (l : String) : M Nat := do
+  match (← get).labels.findIdx? (· == some l) with
+  | some d => pure d
+  | none => fail s!"branch to unknown label `{l}`"
+
+def withLabel (l : Option String) (k : M Unit) : M Unit := do
+  modify fun s => { s with labels := l :: s.labels }
+  k
+  modify fun s => { s with labels := s.labels.drop 1 }
 
 def setDst (dst : LocalId) (t : ValTy) : M Unit := do
   let (di, dt) ← localInfo dst
@@ -335,10 +369,29 @@ partial def emitInst : Inst → M Unit
     if toW.bits < fromW.bits && toW.bits < tt.bits then
       constOf tt (2 ^ toW.bits - 1); emitB (if tt == .i32 then Op.i32And else Op.i64And)
     setDst dst tt
+  | .select dst ty c a b => do
+    let some t := valTyOf? ty | fail s!"select at type {ty} (not legalized for wasm?)"
+    emitOperand t a; emitOperand t b; emitCond c; emitB Op.select
+    setDst dst t
   | .mov dst src => do
     let (di, dt) ← localInfo dst
     emitOperand dt src; localSet di
   | .trap _ => emitB Op.unreachable
+  | .block l body => do
+    beginBlock Op.block; withLabel (some l) (emitBody body); emitB Op.end_
+  | .loop l body => do
+    beginBlock Op.loop; withLabel (some l) (emitBody body); emitB Op.end_
+  | .ite c t e => do
+    emitCond c
+    beginBlock Op.if_
+    withLabel none (emitBody t)
+    if !e.isEmpty then
+      emitB Op.else_
+      withLabel none (emitBody e)
+    emitB Op.end_
+  | .br l => do brTo (← labelDepth l)
+  | .brIf c l => do
+    emitCond c; brIfTo (← labelDepth l)
   | .ret vals => do
     let rs := (← read).results
     if vals.length != rs.length then
