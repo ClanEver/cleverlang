@@ -1,0 +1,86 @@
+>>> early true
+2
+>>> early false
+17
+>>> fixed 0
+6
+>>> fixed 100
+406
+>>> fixed 18446744073709551615
+trap: overflow
+>>> dynamic 0
+99
+>>> dynamic 2
+30
+>>> dynamic 4
+trap: index out of bounds
+>>> mutableLoop 0
+7
+>>> mutableLoop 1
+11
+>>> mutableLoop 20
+11
+>>> branch 0
+1
+>>> branch 15
+256
+>>> branch 16
+0
+>>> branch 18446744073709551615
+0
+>>> nested
+24
+>>> emptyBounds
+14
+>>> wrapAndTrap 18446744073709551615
+1
+>>> wrapAndTrap 18446744073709551614
+trap: overflow
+>>> earlyInLoop 5
+5
+>>> earlyInLoop 6
+9
+>>> earlyInLoop 18446744073709551613
+trap: overflow
+>>> earlyInLoop 18446744073709551612
+18446744073709551615
+>>> escapes 7
+14
+>>> escapes 9223372036854775807
+18446744073709551614
+>>> escapes 9223372036854775808
+trap: overflow
+>>> deep 0
+4
+>>> deep 18446744073709551611
+18446744073709551615
+>>> deep 18446744073709551612
+trap: overflow
+>>> guarded 0
+1
+>>> guarded 3
+4
+>>> guarded 4
+0
+>>> guarded 4294967295
+0
+>>> guardedOffByOne 0
+1
+>>> guardedOffByOne 3
+4
+>>> guardedOffByOne 4
+trap: index out of bounds
+>>> guardedOffByOne 5
+0
+>>> wideShift 0
+0
+>>> wideShift 1099511627776
+1099511627792
+>>> wideShift 18446744073709551615
+268435454
+>>> narrowFold 0
+44
+>>> narrowFold 255
+43
+>>> narrowFold 100
+144

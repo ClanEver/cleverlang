@@ -964,6 +964,116 @@ CASE["comments"] = [
     ("arms", lambda x: 100 if x == 0 else (200 if x < 10 else 300), [[0], [9], [10]]),
 ]
 
+# ---- optimizer (shapes the Flow optimizer rewrites; the models are plain semantics) ----
+
+def opt_early(stop):
+    a = [0] * 4
+    a[0] = add(64, a[0], 1)
+    if stop:
+        r = a[0]
+    else:
+        a[1] = add(64, a[0], 7)
+        r = a[1]
+    return add(64, add(64, r, a[0]), a[1])
+
+
+def opt_fixed(x):
+    a = [0] * 4
+    for i in range(4):
+        a[i] = add(64, x, i)
+    total = 0
+    for i in range(4):
+        total = add(64, total, a[i])
+    return total
+
+
+def opt_dynamic(i):
+    a = [10, 20, 30, 40]
+    a[0] = 99
+    return idx(a, i)
+
+
+def opt_mutable_loop(n):
+    x = 0
+    for _ in range(n):
+        x = add(64, x, 1)
+    return 7 if x == 0 else 11
+
+
+def opt_branch(x):
+    if x < 16:
+        y = add(64, x, 1)
+        return mul(64, y, y)
+    return 0
+
+
+def opt_nested():
+    a = [0] * 4
+    for i in range(4):
+        for j in range(4):
+            a[i] = add(64, a[i], j)
+    return add(64, add(64, add(64, a[0], a[1]), a[2]), a[3])
+
+
+def opt_empty_bounds():
+    n = 2
+    n = add(32, n, 1)  # bump(n) for the lower bound, evaluated once
+    lo = n
+    n = add(32, n, 1)  # bump(n) for the upper bound, evaluated once
+    hi = n
+    for _ in range(lo, hi):
+        n = add(32, n, 10)
+    return n
+
+
+def opt_early_in_loop(x):
+    a = [0] * 4
+    for i in range(4):
+        a[i] = add(64, x, i)
+        if i == 2 and x == 5:
+            return add(64, a[0], a[3])
+    return a[3]
+
+
+def opt_escapes(x):
+    a = [0, x, 0, 0]
+    t = 0
+    for v in a:
+        t = add(64, t, v)
+    return add(64, t, a[1])
+
+
+def opt_deep(x):
+    a = x
+    for _ in range(4):
+        a = add(64, a, 1)
+    return a
+
+
+def opt_guarded(i, le):
+    a = [1, 2, 3, 4]
+    return idx(a, i) if (i <= 4 if le else i < 4) else 0
+
+
+CASE["optimizer"] = [
+    ("early", opt_early, [[True], [False]]),
+    ("fixed", opt_fixed, [[0], [100], [M64]]),
+    ("dynamic", opt_dynamic, [[0], [2], [4]]),
+    ("mutableLoop", opt_mutable_loop, [[0], [1], [20]]),
+    ("branch", opt_branch, [[0], [15], [16], [M64]]),
+    ("nested", opt_nested, [[]]),
+    ("emptyBounds", opt_empty_bounds, [[]]),
+    ("wrapAndTrap", lambda x: add(64, wadd(64, x, 1), 1), [[M64], [M64 - 1]]),
+    ("earlyInLoop", opt_early_in_loop, [[5], [6], [M64 - 2], [M64 - 3]]),
+    ("escapes", opt_escapes, [[7], [M64 // 2], [M64 // 2 + 1]]),
+    ("deep", opt_deep, [[0], [M64 - 4], [M64 - 3]]),
+    ("guarded", lambda i: opt_guarded(i, False), [[0], [3], [4], [M32]]),
+    ("guardedOffByOne", lambda i: opt_guarded(i, True), [[0], [3], [4], [5]]),
+    ("wideShift", lambda x: wadd(64, x, x >> 36), [[0], [1 << 40], [M64]]),
+    ("narrowFold", lambda x: (x + 300) % 256, [[0], [255], [100]]),
+]
+
+
 def expect_text(name):
     out = []
     for fn, f, arglists in CASE[name]:

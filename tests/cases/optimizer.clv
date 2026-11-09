@@ -1,0 +1,121 @@
+// Regression cases for unrolling, helper inlining, range facts and scalar replacement.
+fun touch(a: &mut Array<U64, 4>, stop: Bool): U64 {
+  a[0] = a[0] + 1
+  if (stop) { return a[0] }
+  a[1] = a[0] + 7
+  a[1]
+}
+
+export fun early(stop: Bool): U64 {
+  var a = [0u64; 4]
+  val r = touch(a, stop)
+  r + a[0] + a[1]
+}
+
+export fun fixed(x: U64): U64 {
+  var a = [0u64; 4]
+  for (i in 0u32 until 4u32) { a[i] = x + i.toU64() }
+  var total = 0u64
+  for (i in 0u32 until 4u32) { total = total + a[i] }
+  total
+}
+
+export fun dynamic(i: U32): U64 {
+  var a = [10u64, 20u64, 30u64, 40u64]
+  a[0] = 99
+  a[i]
+}
+
+export fun mutableLoop(n: U32): U64 {
+  var x = 0u64
+  for (i in 0u32 until n) { x = x + 1 }
+  if (x == 0) { 7u64 } else { 11u64 }
+}
+
+export fun branch(x: U64): U64 {
+  if (x < 16) {
+    val y = x + 1
+    y * y
+  } else { 0u64 }
+}
+
+export fun nested(): U64 {
+  var a = [0u64; 4]
+  for (i in 0u32 until 4u32) {
+    for (j in 0u32 until 4u32) { a[i] = a[i] + j.toU64() }
+  }
+  a[0] + a[1] + a[2] + a[3]
+}
+
+fun bump(x: &mut U32): U32 {
+  x = x + 1
+  x
+}
+
+export fun emptyBounds(): U32 {
+  var n = 2u32
+  for (i in bump(n) until bump(n)) { n = n + 10 }
+  n
+}
+
+export fun wrapAndTrap(x: U64): U64 {
+  val y = x +% 1
+  y + 1
+}
+
+// Early return from inside an expanded loop: later iterations must not run.
+export fun earlyInLoop(x: U64): U64 {
+  var a = [0u64; 4]
+  for (i in 0u32 until 4u32) {
+    a[i] = x + i.toU64()
+    if (i == 2u32 && x == 5u64) { return a[0] + a[3] }
+  }
+  a[3]
+}
+
+// A helper with a loop is not inlined, so the buffer escapes and stays in memory.
+fun sumAll(a: &Array<U64, 4>): U64 {
+  var t = 0u64
+  for (i in 0u32 until 4u32) { t = t + a[i] }
+  t
+}
+
+export fun escapes(x: U64): U64 {
+  var a = [0u64; 4]
+  a[1] = x
+  sumAll(a) + a[1]
+}
+
+// Three levels of helpers; inlining stops at depth 2 and leaves real calls.
+fun inc1(a: &mut Array<U64, 2>) { a[0] = a[0] + 1 }
+fun inc2(a: &mut Array<U64, 2>) { inc1(a); inc1(a) }
+fun inc3(a: &mut Array<U64, 2>) { inc2(a); inc2(a) }
+
+export fun deep(x: U64): U64 {
+  var a = [x, 0u64]
+  inc3(a)
+  a[0]
+}
+
+// Branch facts may drop the index check only where it is really in range.
+export fun guarded(i: U32): U64 {
+  val a = [1u64, 2u64, 3u64, 4u64]
+  if (i < 4u32) { a[i] } else { 0u64 }
+}
+
+export fun guardedOffByOne(i: U32): U64 {
+  val a = [1u64, 2u64, 3u64, 4u64]
+  if (i <= 4u32) { a[i] } else { 0u64 }
+}
+
+// Constant 128-bit shifts: wasm folds the legalized limb cases after splitting.
+export fun wideShift(x: U64): U64 {
+  val w = x.toU128() << 64
+  (w >> 64).truncU64() +% (w >> 100).truncU64()
+}
+
+// Narrowing a value whose range is wider than the target width.
+export fun narrowFold(x: U8): U8 {
+  val y = x.toU32() + 300u32
+  y.truncU8()
+}
