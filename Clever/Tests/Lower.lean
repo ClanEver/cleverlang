@@ -645,7 +645,8 @@ def refOp (op : Core.BinOp) (w : Width) (a b : Nat) : String :=
   | .and | .or => "n/a"
 
 def coreOps : List Core.BinOp :=
-  [.addWrap, .subWrap, .mulWrap, .udivNZ, .uremNZ, .band, .bor, .bxor, .shlInRange,
+  [.addChecked, .subChecked, .mulChecked, .addWrap, .subWrap, .mulWrap, .udivChecked,
+   .uremChecked, .udivNZ, .uremNZ, .band, .bor, .bxor, .shlChecked, .lshrChecked, .shlInRange,
    .lshrInRange, .eq, .ne, .ult, .ule, .ugt, .uge]
 
 /-- Every Core binary op at every width against `refOp`. -/

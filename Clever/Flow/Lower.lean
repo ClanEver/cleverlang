@@ -11,6 +11,15 @@ and has `Module.target = none`. Only the **exact** typing forms of `IR.lean` are
 ## Storage of Core bindings
 * own scalar parameters and immutable scalar `val`s: plain operands (a temp or an immediate);
 * `Unit` values do not exist at all (no local, no parameter, no result), whatever their mode.
+
+## Checks (Core invariant 7: Lower never decides elision)
+* `+` : `r = add a b; trap overflow if r <u a`
+* `-` : `trap overflow if a <u b; r = sub a b`
+* `*` (w ≤ 64): `trap overflow if mulhi_u a b ≠ 0; r = mul a b`;
+  (w = 128): `r = mul a b; if a ≠ 0 { trap overflow if udiv r a ≠ b }` (no `mulhiU w128`)
+* `/ %`: `trap divByZero if b = 0`
+* `<< >>`: `trap badShift if b ≥u w`
+A trap is emitted as `ite c [trap r] []`.
 -/
 
 namespace Clever.Flow.Lower
@@ -57,6 +66,15 @@ def fresh (ty : VTy) (name : String := "t") (mutable : Bool := false) : M LocalI
 
 def emit (i : Inst) : M Unit := modify fun s => { s with code := s.code.push i }
 
+/-- Run `k` with an empty instruction buffer; return what it emitted. -/
+def collect {α : Type} (k : M α) : M (α × List Inst) := do
+  let saved := (← get).code
+  modify fun s => { s with code := #[] }
+  let r ← k
+  let body := (← get).code
+  modify fun s => { s with code := saved }
+  pure (r, body.toList)
+
 def bindVar (n : String) (b : Binding) : M Unit :=
   modify fun s => { s with vars := s.vars.insert n b }
 
@@ -75,6 +93,8 @@ def bin (op : BinOp) (w : W) (a b : Operand) (name : String := "t") : M Operand 
   let d ← fresh (if op.isComparison then .bv .w1 else .bv w) name
   emit (.bin d op w a b)
   pure (.local d)
+
+def trapIf (c : Operand) (r : TrapReason) : M Unit := emit (.ite c [.trap r] [])
 
 def valueOperand : Value → Option Operand
   | .bool b => some (.imm .w1 (if b then 1 else 0))
@@ -116,16 +136,46 @@ partial def binary (op : Core.BinOp) (l r : Core.Expr) : M (Option Operand) := d
     let rv ← need (← scalar r)
     let w ← wOfTy l.ty
     let res ← match op with
-      | .addChecked | .subChecked | .mulChecked | .udivChecked | .uremChecked | .shlChecked
-      | .lshrChecked => fail "checked operators are not implemented"
+      | .addChecked =>
+        let s ← bin .add w lv rv
+        let c ← bin .ult w s lv "ovf"
+        trapIf c .overflow
+        pure s
+      | .subChecked =>
+        let c ← bin .ult w lv rv "ovf"
+        trapIf c .overflow
+        bin .sub w lv rv
+      | .mulChecked =>
+        if w == .w128 then
+          let p ← bin .mul w lv rv
+          let nz ← bin .ne w lv (.imm w 0)
+          let (_, chk) ← collect do
+            let q ← bin .udiv w p lv
+            let c ← bin .ne w q rv "ovf"
+            trapIf c .overflow
+          emit (.ite nz chk [])
+          pure p
+        else
+          let h ← bin .mulhiU w lv rv
+          let c ← bin .ne w h (.imm w 0) "ovf"
+          trapIf c .overflow
+          bin .mul w lv rv
       | .addWrap => bin .add w lv rv
       | .subWrap => bin .sub w lv rv
       | .mulWrap => bin .mul w lv rv
+      | .udivChecked | .uremChecked =>
+        let c ← bin .eq w rv (.imm w 0) "dz"
+        trapIf c .divByZero
+        bin (if op == .udivChecked then .udiv else .urem) w lv rv
       | .udivNZ => bin .udiv w lv rv
       | .uremNZ => bin .urem w lv rv
       | .band => bin .and w lv rv
       | .bor => bin .or w lv rv
       | .bxor => bin .xor w lv rv
+      | .shlChecked | .lshrChecked =>
+        let c ← bin .uge w rv (.imm w w.bits) "bs"
+        trapIf c .badShift
+        bin (if op == .shlChecked then .shl else .lshr) w lv rv
       | .shlInRange => bin .shl w lv rv
       | .lshrInRange => bin .lshr w lv rv
       | .eq => bin .eq w lv rv
