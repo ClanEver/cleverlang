@@ -1,0 +1,1 @@
+`inline` cannot be combined with `export` or `extern`

@@ -42,6 +42,8 @@ python3 tools/poseidon2_ref.py check >/dev/null \
   || { echo "tools/poseidon2_ref.py disagrees with ref/poseidon2_perm_vectors.txt"; exit 1; }
 python3 tools/mont_ref.py | diff -q - examples/mont.expect >/dev/null \
   || { echo "examples/mont.expect is out of date (tools/mont_ref.py)"; exit 1; }
+python3 tools/contracts_ref.py | diff -q - examples/goldilocks_contracts.expect >/dev/null \
+  || { echo "examples/goldilocks_contracts.expect is out of date (tools/contracts_ref.py)"; exit 1; }
 
 echo "== assembly expectations (tests/asm/*.toml)"
 python3 tools/check_asm.py

@@ -467,3 +467,123 @@ def register(m):
                               [[0, 0], [1, 2, 3], [1, 2]], [[0, 0], [1, 2], [1]],
                               [[0] * 5, [M32] * 5, [M32] * 5]]),
     ]
+
+    # ------------------------------------------------------------------ contracts (§6)
+    PRE = "precondition failed"
+    P = 0xFFFF_FFFF_0000_0001
+
+    def need(c):
+        if not c:
+            raise Trap(PRE)
+
+    def gl_add(a, b):
+        need(a < P)
+        need(b < P)
+        s_ = wadd(64, a, b)
+        return wsub(64, s_, P) if (s_ < a or s_ >= P) else s_
+
+    def direct(a, b):
+        need(a < P)
+        need(b < P)
+        return gl_add(a, b)
+
+    def order_req(a, b):
+        need(div(10, a) > 0)
+        need(add(64, b, 1) > a)
+        need(a != 3)
+        return add(64, a, b)
+
+    def args_first(a, b):
+        x = add(64, a, 1)
+        y = sub(64, b, 1)
+        return gl_add(x, y)
+
+    def table(t, i):
+        need(i < 4)
+        need(t[0] < 100)
+        need(t[3] != 0)
+        return div(t[i], t[3])
+
+    def div_mod_req(a, b):
+        need(b != 0)
+        return Tup((a // b, a % b))
+
+    def bump(x, d):
+        need(d < 16)
+        return Out(None, ("x", [wadd(64, x[0], d), x[1]]))
+
+    def dot(a, b):
+        need(len(a) <= len(b))
+        t = 0
+        for i in range(len(a)):
+            t = wadd(64, t, mul(64, a[i], b[i]))
+        return t
+
+    def aggregate(a):
+        need(a != 0)
+        return wadd(64, a, wadd(64, a, 1))
+
+    def unit_result(buf, i):
+        need(i < len(buf))
+        buf = list(buf)
+        buf[i] = 7
+        return Out(None, ("buf", buf))
+
+    def call_host(x):
+        if x >= 5:
+            need(x < 5)
+        return x
+
+    CASE["req_basic"] = [
+        ("viaInternal", gl_add, [[1, 2], [P - 1, P - 1], [P, 0], [0, P], [P, P], [M64, 1]]),
+        ("direct", direct, [[1, 2], [P - 1, 1], [P, 0], [0, P], [M64, M64]]),
+        ("order", order_req, [[1, 5], [0, 5], [20, 30], [5, 3], [5, M64], [3, 9], [10, M64 - 5]]),
+        ("argsFirst", args_first, [[1, 2], [M64, 0], [5, 0], [P - 1, 5], [5, P + 1], [P - 2, P]]),
+        ("table", table, [[[1, 2, 3, 4], 2], [[1, 2, 3, 4], 4], [[100, 2, 3, 4], 0],
+                          [[1, 2, 3, 0], 0], [[100, 2, 3, 0], 9], [[99, 8, 7, 3], 0]]),
+        ("divMod", div_mod_req, [[17, 5], [5, 0], [M64, 1]]),
+        ("bump", bump, [[[1, 2], 3], [[M64, 2], 15], [[1, 2], 16]]),
+        ("wrongEnsures", lambda x: x, [[0], [7]]),
+        ("dot", dot, [[[1, 2, 3], [4, 5, 6]], [[1, 2], [4, 5, 6]], [[1, 2, 3], [4, 5]], [[], []],
+                      [[M32, M32], [M32, M32, 1]]]),
+        ("aggregate", aggregate, [[1], [M64], [0]]),
+        ("unitResult", unit_result, [[[1, 2, 3], 0], [[1, 2, 3], 2], [[1, 2, 3], 3], [[], 0]]),
+        ("callHost", call_host, [[0], [4], [5], [M64]]),
+    ]
+
+    # ------------------------------------------------------------------ inline fun (§4.7)
+    def sum_sq(a, b):
+        return add(64, mul(64, a, a), mul(64, b, b))
+
+    def fold(x):
+        a = [x, 1, 2, 3, 4, 5, 6, 7]
+        for ln in (4, 2, 1):
+            tmp = [wadd(32, a[i], a[i + ln]) for i in range(ln)]
+            a[:ln] = tmp
+        return a[0]
+
+    def in_loop(n):
+        s_ = 0
+        for i in range(n):
+            if i >= 4:
+                raise Trap(OOB)
+            s_ = add(32, s_, i + 1)
+        return s_
+
+    def clamp_sum(x, y):
+        a, ca = (100, True) if x > 100 else (x, False)
+        b, cb = (100, True) if y > 100 else (y, False)
+        return a + b + int(ca) + int(cb)
+
+    def nested_inl(x):
+        q = mul(64, x, x)
+        return add(64, add(64, q, q), 1)
+
+    CASE["inl_basic"] = [
+        ("sumSq", sum_sq, [[3, 4], [2**32, 1], [2**31, 2**32 - 1], [M32, M32], [2**32 - 1, 2**32]]),
+        ("sumSqPlain", sum_sq, [[3, 4], [2**32, 1], [M32, M32]]),
+        ("fold", fold, [[0], [100], [M32]]),
+        ("inLoop", in_loop, [[0], [1], [4], [5]]),
+        ("clampSum", clamp_sum, [[1, 2], [100, 101], [M64, M64], [0, 100]]),
+        ("nested", nested_inl, [[0], [3], [2**31], [2**32], [3037000500]]),
+    ]

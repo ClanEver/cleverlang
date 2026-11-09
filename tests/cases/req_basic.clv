@@ -1,0 +1,82 @@
+// Contracts on the reference path (SPEC-v1 §6.1-6.3): a false `requires` traps
+// `precondition failed`, from an internal call and from an export; clauses are checked in
+// source order after the arguments; `ensures` has no run-time effect.
+
+const P: U64 = 0xFFFF_FFFF_0000_0001
+
+fun add(a: U64, b: U64): U64
+  requires a < P
+  requires b < P
+  ensures result < P
+{
+  val s = a +% b
+  if (s < a || s >= P) { s -% P } else { s }
+}
+
+// an internal call: the callee's clauses are checked with the arguments bound
+export fun viaInternal(a: U64, b: U64): U64 = add(a, b)
+
+// an export with clauses: the host's call is checked too
+export fun direct(a: U64, b: U64): U64
+  requires a < P && b < P
+= add(a, b)
+
+// order: the first false clause wins; a clause that traps reports its own reason
+export fun order(a: U64, b: U64): U64
+  requires 10 / a > 0
+  requires b + 1 > a
+  requires a != 3
+= a + b
+
+// the arguments are evaluated before any clause
+export fun argsFirst(a: U64, b: U64): U64 = add(a + 1, b - 1)
+
+// a clause that reads a `&` array and calls a function
+fun small(x: U64): Bool = x < 100
+export fun table(t: &Array<U64, 4>, i: U64): U64
+  requires i < 4
+  requires small(t[0]) && t[3] != 0
+= t[i] / t[3]
+
+// `ensures` with `result`, `result.k` and `old`: no run-time effect, even when false
+export fun divMod(a: U64, b: U64): (U64, U64)
+  requires b != 0
+  ensures result.0 * b + result.1 == a
+  ensures result.1 < b
+= (a / b, a % b)
+
+export fun bump(x: &mut Array<U64, 2>, d: U64)
+  requires d < 16
+  ensures x[0] == old(x)[0] +% d
+{ x[0] = x[0] +% d }
+
+export fun wrongEnsures(x: U64): U64
+  ensures result > x
+= x
+
+// a contract on a slice length, and a loop its fact covers
+export fun dot(a: &Slice<U32>, b: &Slice<U32>): U64
+  requires a.len <= b.len
+{
+  var t = 0u64
+  for (i in 0u64 until a.len) { t = t +% a[i].toU64() * b[i].toU64() }
+  t
+}
+
+// a function with clauses returning an aggregate and Unit
+fun pairOf(a: U64): Array<U64, 2>
+  requires a != 0
+= [a, a +% 1]
+export fun aggregate(a: U64): U64 {
+  val p = pairOf(a)
+  p[0] +% p[1]
+}
+
+export fun unitResult(buf: &mut Bytes, i: U64)
+  requires i < buf.len
+{ buf[i] = 7 }
+
+// an extern with `requires`: the check runs before the host would be called
+extern fun hostLog(x: U64): U64
+  requires x < 5
+export fun callHost(x: U64): U64 = if (x >= 5) { hostLog(x) } else { x }

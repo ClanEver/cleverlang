@@ -1,0 +1,48 @@
+>>> sumSq 3 4
+25
+>>> sumSq 4294967296 1
+trap: overflow
+>>> sumSq 2147483648 4294967295
+trap: overflow
+>>> sumSq 4294967295 4294967295
+trap: overflow
+>>> sumSq 4294967295 4294967296
+trap: overflow
+>>> sumSqPlain 3 4
+25
+>>> sumSqPlain 4294967296 1
+trap: overflow
+>>> sumSqPlain 4294967295 4294967295
+trap: overflow
+>>> fold 0
+28
+>>> fold 100
+128
+>>> fold 4294967295
+27
+>>> inLoop 0
+0
+>>> inLoop 1
+1
+>>> inLoop 4
+10
+>>> inLoop 5
+trap: index out of bounds
+>>> clampSum 1 2
+3
+>>> clampSum 100 101
+201
+>>> clampSum 18446744073709551615 18446744073709551615
+202
+>>> clampSum 0 100
+100
+>>> nested 0
+1
+>>> nested 3
+19
+>>> nested 2147483648
+9223372036854775809
+>>> nested 4294967296
+trap: overflow
+>>> nested 3037000500
+trap: overflow

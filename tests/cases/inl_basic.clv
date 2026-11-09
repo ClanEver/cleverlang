@@ -1,0 +1,51 @@
+// `inline fun` (SPEC-v1 §4.7): an ordinary call in the reference semantics; replaced by
+// the body in the optimized pipeline. Results equal the non-inline copy, a trap inside an
+// inlined body is the same trap, and bodies with loops and stack slots are inlined too.
+
+inline fun sq(x: U64): U64 = x * x
+fun sqPlain(x: U64): U64 = x * x
+
+export fun sumSq(a: U64, b: U64): U64 = sq(a) + sq(b)
+export fun sumSqPlain(a: U64, b: U64): U64 = sqPlain(a) + sqPlain(b)
+
+// a body with a loop, a stack buffer and a constant argument that removes its checks
+inline fun layer(a: &mut Array<U32, 8>, len: U32) {
+  var tmp: Array<U32, 8> = [0; 8]
+  for (i in 0u32 until len) { tmp[i] = a[i] +% a[i + len] }
+  for (i in 0u32 until len) { a[i] = tmp[i] }
+}
+
+export fun fold(x: U32): U32 {
+  var a: Array<U32, 8> = [x, 1, 2, 3, 4, 5, 6, 7]
+  layer(a, 4)
+  layer(a, 2)
+  layer(a, 1)
+  a[0]
+}
+
+// called in a loop: the callee's buffer is zeroed on every call
+inline fun fresh(k: U32): U32 {
+  var t: Array<U32, 4> = [0; 4]
+  t[k] = t[k] + k + 1
+  t[0] + t[1] + t[2] + t[3]
+}
+export fun inLoop(n: U32): U32 {
+  var s = 0u32
+  for (i in 0u32 until n) { s = s + fresh(i) }
+  s
+}
+
+// an early return and a tuple result
+inline fun clamp(x: U64, hi: U64): (U64, Bool) {
+  if (x > hi) { return (hi, true) }
+  (x, false)
+}
+export fun clampSum(x: U64, y: U64): U64 {
+  val (a, ca) = clamp(x, 100)
+  val (b, cb) = clamp(y, 100)
+  a + b + ca.toU64() + cb.toU64()
+}
+
+// nested inline functions
+inline fun twice(x: U64): U64 = sq(x) + sq(x)
+export fun nested(x: U64): U64 = twice(x) + 1

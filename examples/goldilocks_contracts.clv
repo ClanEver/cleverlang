@@ -1,0 +1,93 @@
+// Goldilocks field arithmetic with contracts (SPEC-v1 §6): p = 2^64 - 2^32 + 1.
+//
+// Every operation requires canonical inputs and ensures a canonical result. The `ensures`
+// clauses are proven in the Lean model (`clever prove`). With the proof manifest
+// (`--use-proofs`) the compiler assumes `result < P` after each call, so a chain such as
+// `mul(add(a, b), c)` needs no check between the calls: the proof removes it.
+
+const P: U64 = 0xFFFF_FFFF_0000_0001
+const EPSILON: U64 = 0xFFFF_FFFF            // 2^64 mod p
+
+fun add(a: U64, b: U64): U64
+  requires a < P
+  requires b < P
+  ensures result < P
+    proof by
+      intro a b r h
+      have hP : P.toNat = 18446744069414584321 := rfl
+      have ha := a.toNat_lt
+      have hb := b.toNat_lt
+      unfold add chkReq at h
+      by_cases h1 : a < P <;> by_cases h2 : b < P <;>
+        simp only [h1, h2, decide_true, decide_false, ite_true, ite_false, except_pure_ok,
+          except_ok_bind, except_error_bind, Except.ok.injEq, reduceCtorEq, Bool.false_eq_true] at h
+      subst h
+      repeat' split
+      all_goals simp only [decide_eq_true_eq, ge_iff_le, UInt64.lt_iff_toNat_lt,
+        UInt64.le_iff_toNat_le, UInt64.toNat_sub, UInt64.toNat_add, hP, Nat.reducePow, Nat.not_le,
+        Nat.not_lt, Bool.false_eq_true, Bool.true_eq_false, not_true_eq_false, not_false_eq_true] at *
+      all_goals omega
+{
+  val s = a +% b
+  if (s < a || s >= P) { s -% P } else { s }
+}
+
+fun sub(a: U64, b: U64): U64
+  requires a < P
+  requires b < P
+  ensures result < P
+    proof by
+      intro a b r h
+      have hP : P.toNat = 18446744069414584321 := rfl
+      have ha := a.toNat_lt
+      have hb := b.toNat_lt
+      unfold sub chkReq at h
+      by_cases h1 : a < P <;> by_cases h2 : b < P <;>
+        simp only [h1, h2, decide_true, decide_false, ite_true, ite_false, except_pure_ok,
+          except_ok_bind, except_error_bind, Except.ok.injEq, reduceCtorEq, Bool.false_eq_true] at h
+      subst h
+      repeat' split
+      all_goals simp only [decide_eq_true_eq, ge_iff_le, UInt64.lt_iff_toNat_lt,
+        UInt64.le_iff_toNat_le, UInt64.toNat_sub, UInt64.toNat_add, hP, Nat.reducePow, Nat.not_le,
+        Nat.not_lt, Bool.false_eq_true, Bool.true_eq_false, not_true_eq_false, not_false_eq_true] at *
+      all_goals omega
+{
+  if (a < b) { a -% b +% P } else { a -% b }
+}
+
+// x mod p for any x < 2^64 (one conditional subtraction, since 2p > 2^64)
+fun canon(x: U64): U64
+  ensures result < P
+    proof by
+      intro x
+      have hP : P.toNat = 18446744069414584321 := rfl
+      have hx := x.toNat_lt
+      unfold canon
+      repeat' split
+      all_goals simp only [decide_eq_true_eq, ge_iff_le, UInt64.lt_iff_toNat_lt,
+        UInt64.le_iff_toNat_le, UInt64.toNat_sub, hP, Nat.reducePow, Nat.not_le] at *
+      all_goals omega
+= if (x >= P) { x -% P } else { x }
+
+// (a + b) - c without a check between the calls once `add.ensures.0` is proven
+export fun addSub(a: U64, b: U64, c: U64): U64
+  requires a < P && b < P && c < P
+= sub(add(a, b), c)
+
+// a chain of additions on canonical values
+export fun sum4(a: U64, b: U64, c: U64, d: U64): U64
+  requires a < P && b < P && c < P && d < P
+= add(add(a, b), add(c, d))
+
+// `canon` makes any input acceptable
+export fun addAny(x: U64, y: U64): U64 = add(canon(x), canon(y))
+
+// a slice loop behind a contract: the bound on `n` removes the check of `xs[i]`, and the
+// proven `ensures` keeps the accumulator canonical
+export fun sumFirst(xs: &Slice<U64>, n: U64): U64
+  requires n <= xs.len
+{
+  var acc = 0u64
+  for (i in 0u64 until n) { acc = add(acc, canon(xs[i])) }
+  acc
+}
