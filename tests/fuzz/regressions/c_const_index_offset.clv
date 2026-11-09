@@ -12,6 +12,10 @@
 // type"), so the C target (-O0 and -O2) does not build at all. Loads, stores and `&mut`
 // sub-borrows are affected, with U64 and U128 indices. wasm and the interpreter are fine
 // for these four functions.
+//
+// Fixed: `addrExpr` folds a constant index modulo 2^64, like the `size_t` arithmetic it
+// prints for a runtime index (`Flow.Addr` documents that dead accesses may carry any
+// constant).
 
 fun inc(x: &mut U64) {
   x = x + 1

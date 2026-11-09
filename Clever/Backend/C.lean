@@ -219,7 +219,10 @@ def expectDst (fc : FCtx) (id : LocalId) (t : VTy) (what : String) : M String :=
     fail s!"C backend: function {fc.fname}: {what}: destination {lname l} has type {l.ty}, expected {t}"
   return lname l
 
-/-- Address expression `base + (index*scale + offset)`. -/
+/-- Address expression `base + (index*scale + offset)`. A runtime index is scaled in
+`size_t`, i.e. modulo 2^64; a constant index is folded into the offset with the same
+wrap-around, so the literal always fits in 64 bits (a constant beyond the array only occurs
+in an access that never executes, see `Flow.Addr`). -/
 def addrExpr (fc : FCtx) (a : Addr) : M String := do
   let base ← match a.base with
     | .local id => do
@@ -242,6 +245,7 @@ def addrExpr (fc : FCtx) (a : Addr) : M String := do
       | .local _ =>
         let i ← plain fc ix
         terms := terms ++ [if a.scale == 1 then s!"(size_t){i}" else s!"(size_t){i} * {a.scale}u"]
+  off := off % 2 ^ 64
   if off != 0 then terms := terms ++ [s!"{off}u"]
   match terms with
   | [] => return base

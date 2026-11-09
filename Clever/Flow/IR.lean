@@ -227,7 +227,16 @@ def TrapReason.toString : TrapReason → String
 instance : ToString TrapReason := ⟨TrapReason.toString⟩
 
 /-- A memory address: `base + zext(index) * scale + offset` (bytes). `base` is a `ptr`
-operand; `index`, if present, is a `bv` operand (already bounds-checked by Lower). -/
+operand; `index`, if present, is a `bv` operand.
+
+Every access that executes is in bounds: Lower emits the bounds check before it, so on any
+run that reaches the access, `index * scale + offset` lies inside the object. An access that
+can never execute may still carry any constant, e.g. a constant out-of-range index behind
+its always-taken check (`a[1 << 61]`: Elab only elides checks that cannot fail, and the
+dead access after the `trap` stays). Backends therefore must not assume that an `imm` index
+times `scale`, plus `offset`, fits their address encoding; they must emit valid code for
+any value (C: the folded constant is taken modulo 2^64, as `size_t` index arithmetic
+computes it at run time). -/
 structure Addr where
   base   : Operand
   index  : Option Operand := none

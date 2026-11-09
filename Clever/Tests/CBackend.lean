@@ -470,6 +470,18 @@ def relaxed : Func := fn "relaxed" [0, 1] [u32]
    .ite (lc 2) [.bin 5 .add .w32 (lc 4) (i32 1000), .mov 4 (lc 5)] [],
    .block "b" [.brIf (lc 2) "b", .mov 4 (i32 7)], .ret [lc 4]]
 
+/-- Accesses behind an always-taken bounds trap whose constant index times `scale` needs more
+than 64 bits (`Flow.Addr`: they never execute, but must print as valid C): the folded
+offsets wrap modulo 2^64 like `size_t` index arithmetic. -/
+def deadIndex : Func := fn "dead_index" [0] [u64]
+  [mkLocal 0 "p" .ptr, mkLocal 1 "v" u64, mkLocal 2 "q" .ptr]
+  [.trap .outOfBounds,
+   .load 1 .w64 (atIx 0 (i64 (2 ^ 61)) 8),
+   .store .w64 (atIx 0 (.imm .w128 (2 ^ 64 + 3)) 8 16) (lc 1),
+   .addr 2 (atIx 0 (i64 (2 ^ 63)) 4),
+   .memset (atIx 2 (i64 (2 ^ 62)) 8) 0 8,
+   .ret [lc 1]]
+
 def deadStatic : Func := fn "dead" [0] []
   [mkLocal 0 "x" u64, mkLocal 1 "y" u64] [.bin 1 .add .w64 (lc 0) (i64 1)] (export_ := false)
 
@@ -477,7 +489,7 @@ def deadStatic : Func := fn "dead" [0] []
 def progsModule : Module := {
   funcs := [glAdd, glMul, sumSq, countPairs, revSum, makeArr, recSum, recBump, tableLookup,
             sq, sumSq2, mix, divmod2, useDivmod, boolEqv, isEven, shiftBytes, checkedAdd,
-            shlChecked, pick, alwaysTrap, u128Mix, noBackEdge, relaxed, deadStatic]
+            shlChecked, pick, alwaysTrap, u128Mix, noBackEdge, relaxed, deadIndex, deadStatic]
   imports := [{ name := "host_mix", params := [u64, u32], results := [u64] }]
   datas := [tblSeg, { name := "unused_seg", bytes := #[1, 2, 3] }]
   target := some .c }
@@ -523,6 +535,10 @@ open Clever.Core in
 #guard contains (outOf progsModule) "(((clv_u128)UINT64_C(0x1000000000) << 64) | UINT64_C(0x5))"
 #guard !contains (outOf progsModule) "v2_unused"      -- unreferenced locals are not declared
 #guard contains (outOf progsModule) "/* loop l (no back edge) */"
+-- constant offsets of dead accesses wrap modulo 2^64 instead of printing literals ≥ 2^64
+#guard contains (outOf (one deadIndex)) "v1_v = clv_ld64(v0_p);"
+#guard contains (outOf (one deadIndex)) "clv_st64(v0_p + 40u, v1_v);"
+#guard !contains (outOf (one deadIndex)) "18446744073709551616"
 
 -- error handling
 def badLocal : Func := fn "f" [0] [u64] [mkLocal 0 "a" u64] [.ret [lc 7]]
