@@ -17,6 +17,12 @@ and has `Module.target = none`. Only the **exact** typing forms of `IR.lean` are
 
 ## Calling convention (see `IR.lean`)
 * aggregate by-value argument: the caller `alloca`s a fresh copy and passes its address;
+* `&p` / `&mut p` of a memory place: the address of the place;
+* `&x` of a scalar that lives in a local (or an immediate / scalar `const`): the caller stores the
+  current value in a fresh `alloca` and passes its address (read-only, so copying is exact);
+* `&mut x` of a scalar `var` slot: copy-in / copy-out through a fresh `alloca`; the slot is
+  reloaded right after the call (the borrow is exclusive and cannot escape, so this is exact);
+* `refTemp e`: `e` is evaluated into a fresh `alloca` (scalars too);
 * aggregate results: hidden first parameter (`sret`). The destination passed by a caller never
   aliases anything the callee can read (fresh `let` storage or a temp), so callees build their
   result in place.
@@ -499,9 +505,42 @@ partial def callArgs : List (Core.Param × Core.CallArg) → M (List Operand × 
         else do
           let v ← need (← scalar e)
           pure ([v], [])
-      | .ref _ | .refMut _ | .refTemp _ => fail "borrowed arguments are not implemented"
+      | .ref pl => do
+        let o ← refPtr pl
+        pure (o.toList, [])
+      | .refMut pl => refMutPtr pl
+      | .refTemp e =>
+        if e.ty.isUnit then do effect e; pure ([], [])
+        else do
+          let tmp ← allocaTy e.ty "reft"
+          if e.ty.isAggregate then aggInto e { base := tmp } true
+          else storeTy e.ty { base := tmp } (← scalar e)
+          pure ([tmp], [])
     let (ops, post') ← callArgs rest
     pure (here ++ ops, post ++ post')
+
+partial def refPtr (pl : Core.Place) : M (Option Operand) := do
+  match ← placeLoc pl with
+  | .mem a => some <$> materialize a
+  | .val none => pure none
+  | .val (some o) =>
+    let tmp ← allocaTy pl.ty "ref"
+    storeTy pl.ty { base := tmp } (some o)
+    pure (some tmp)
+  | .slot id _ =>
+    let tmp ← allocaTy pl.ty "ref"
+    storeTy pl.ty { base := tmp } (some (.local id))
+    pure (some tmp)
+
+partial def refMutPtr (pl : Core.Place) : M (List Operand × List Inst) := do
+  match ← placeLoc pl with
+  | .mem a => do pure ([← materialize a], [])
+  | .slot id w =>
+    let tmp ← allocaTy pl.ty "mut"
+    emit (.store w { base := tmp } (.local id))
+    pure ([tmp], [.load id w { base := tmp }])
+  | .val none => pure ([], [])
+  | .val (some _) => fail "`&mut` borrow of an immutable value"
 
 /-- Evaluate a place: index expressions and bounds checks, root first. -/
 partial def placeLoc (p : Core.Place) : M Loc := do

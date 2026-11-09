@@ -738,6 +738,30 @@ def progArr : Program := { funcs := [
        (.unary .bool .not (idx .bool (V (arrT .bool 3) "b") (L64 1)))]
     (V (arrT .bool 3) "b"))] }
 
+def A3 : Ty := arrT U64 3
+def progBorrow : Program := {
+  funcs := [
+  fn "inc" [prm "a" A3 .refMut, prm "i" U64] .unit (blk .unit
+    [.assign {} (pidx U64 (.var A3 "a" .refMut) (V U64 "i"))
+       (Bin U64 .addChecked (idx U64 (V A3 "a" .refMut) (V U64 "i")) (L64 1))] unitE),
+  fn "caller" [] U64 (blk U64
+    [letm "a" A3 (.arrayLit A3 [L64 5, L64 6, L64 7]),
+     .expr {} (callE .unit "inc" [.refMut (.var A3 "a" .own), .val (L64 1)]),
+     .expr {} (callE .unit "inc" [.refMut (.var A3 "a" .own), .val (L64 1)])]
+    (idx U64 (V A3 "a") (L64 1))),
+  fn "rd" [prm "x" U64 .ref] U64 (V U64 "x" .ref),
+  fn "bumpv" [prm "x" U64 .refMut] .unit (blk .unit
+    [setv "x" U64 (Bin U64 .addChecked (V U64 "x" .refMut) (L64 1)) .refMut] unitE),
+  fn "twice" [] U64 (blk U64
+    [letm "v" U64 (L64 1),
+     .expr {} (callE .unit "bumpv" [.refMut (.var U64 "v" .own)]),
+     .expr {} (callE .unit "bumpv" [.refMut (.var U64 "v" .own)])]
+    (V U64 "v")),
+  fn "rt" [prm "a" U64, prm "b" U64] U64 (callE U64 "rd" [.refTemp (Bin U64 .addChecked (V U64 "a") (V U64 "b"))]),
+  -- &mut of an element of a &mut parameter, bounds-checked at the call
+  fn "incAt" [prm "a" A3 .refMut, prm "i" U64] .unit (blk .unit
+    [.expr {} (callE .unit "bumpv" [.refMut (pidx U64 (.var A3 "a" .refMut) (V U64 "i"))])] unitE)] }
+
 def progMisc : Program := { funcs := [
   fn "mh" [prm "a" U64, prm "b" U64] U64 (.intrinsic U64 .mulHi [V U64 "a", V U64 "b"]),
   fn "mw" [prm "a" U64, prm "b" U64] U128 (.intrinsic U128 .mulWide [V U64 "a", V U64 "b"]),
@@ -790,6 +814,13 @@ def lowerTests : Except String (List String) := do
        ("nest", [u64 0, u64 2], "trap: index out of bounds"),
        ("byval", [], "10"),
        ("copyArr", [.array .bool [vb true, vb false, vb true]], "[true, true, true]")]),
+    ("borrow", progBorrow, [("caller", [], "8"),
+       ("inc", [.array U64 [u64 1, u64 2, u64 3], u64 2], "()\na = [1, 2, 4]"),
+       ("inc", [.array U64 [u64 1, u64 2, u64 3], u64 3], "trap: index out of bounds"),
+       ("twice", [], "3"),
+       ("bumpv", [u64 41], "()\nx = 42"), ("rt", [u64 4, u64 5], "9"),
+       ("incAt", [.array U64 [u64 1, u64 2, u64 3], u64 1], "()\na = [1, 3, 3]"),
+       ("incAt", [.array U64 [u64 1, u64 2, u64 3], u64 5], "trap: index out of bounds")]),
     ("misc", progMisc, [("mh", [u64 M64, u64 M64], s!"{M64 - 1}"),
        ("mw", [u64 M64, u64 M64], s!"{M64 * M64}"), ("mw8", [u .w8 255, u .w8 255], "65025"),
        ("rl", [u64 0x8000000000000001, u64 65], "3"), ("rr", [u .w16 1, u .w16 17], "32768"),
