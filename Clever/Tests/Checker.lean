@@ -347,6 +347,24 @@ def el (body : List SS) (ps : List Syntax.Param := [own "x" tU64, own "a" (tArr 
 #guard run (el [ex (idx (v "a") (n 8))]) "f" [U64 0, .array .u64 ((List.range 8).map U64)]
   == "trap: outOfBounds"
 #guard idxOf (el [ex (idx (v "a") (v "x"))]) "f" == [true]
+-- for variables with constant bounds
+#guard idxOf (el [var_ "s" (u64 0), for_ "i" (n 0) (n 8) [cset .add "s" (idx (v "a") (v "i"))],
+  ex (v "s")]) "f" == [false]
+#guard idxOf (el [var_ "s" (u64 0), for_ "i" (n 0) (n 9) [cset .add "s" (idx (v "a") (v "i"))],
+  ex (v "s")]) "f" == [true]
+#guard idxOf (el [var_ "s" (u64 0), for_ "i" (n 0) (v "x") [cset .add "s" (idx (v "a") (v "i"))],
+  ex (v "s")]) "f" == [true]
+-- `i + 1` with i < 7 stays in bounds and cannot overflow
+#guard (let ds := el [var_ "s" (u64 0),
+    for_ "i" (n 0) (n 7) [cset .addWrap "s" (idx (v "a") (add (v "i") (n 1)))], ex (v "s")]
+  idxOf ds "f" == [false] && (opsOf ds "f").contains .addWrap && !(opsOf ds "f").contains .addChecked)
+-- `i + 1` with a non-constant bound `x`: i ≤ 2^64 - 2, so `i + 1` cannot overflow
+#guard (opsOf (el [for_ "i" (n 0) (v "x") [val_ "j" (add (v "i") (n 1))], ex (u64 0)]) "f")
+  == [.addWrap]
+-- a `var` loses its range; a `val` keeps it
+#guard idxOf (el [var_ "k" (u64 3), ex (idx (v "a") (v "k"))]) "f" == [true]
+#guard idxOf (el [val_ "k" (u64 3), ex (idx (v "a") (v "k"))]) "f" == [false]
+#guard idxOf (el [val_ "k" (band (v "x") (n 7)), ex (idx (v "a") (v "k"))]) "f" == [false]
 #guard idxOf (el [ex (idx (v "a") (band (v "x") (n 15)))]) "f" == [true]
 #guard idxOf (el [ex (idx (v "a") (rm (v "x") (n 8)))]) "f" == [false]
 #guard idxOf (el [ex (idx (v "a") (shr (v "x") (n 61)))]) "f" == [false]

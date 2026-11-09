@@ -25,11 +25,12 @@ Owner: elaborator component. Establishes every invariant listed in `Clever/Core/
 * Recursion (direct or mutual) is rejected: v0 functions are total.
 
 ## Check elision (invariant 7)
-Elab keeps an interval (`Range`) for every unsigned expression, built only from literals and
-folded scalar constants, propagated through `zext`, `trunc` (when the interval fits), `~`, and
-the arithmetic / bitwise / shift operators by exact interval arithmetic (`& m` gives `[0, m]`,
-`% m` gives `[0, m - 1]`, `>> k` divides, ...). Every other expression (variables, calls,
-loads, intrinsics) has the full range `[0, 2^w - 1]`.
+Elab keeps an interval (`Range`) for every unsigned expression, built only from literals,
+folded scalar constants, `val` bindings (immutable, so their initializer's interval holds) and
+`for` variables (`i ∈ [lo.lo, hi.hi - 1]`), propagated through `zext`, `trunc` (when the
+interval fits), `~`, and the arithmetic / bitwise / shift operators by exact interval
+arithmetic (`& m` gives `[0, m]`, `% m` gives `[0, m - 1]`, `>> k` divides, ...). Every other
+expression (parameters, `var`s, calls, loads, intrinsics) has the full range `[0, 2^w - 1]`.
 A check is elided exactly when the intervals prove it cannot fail:
 `a + b`: `a.hi + b.hi ≤ max`; `a - b`: `b.hi ≤ a.lo`; `a * b`: `a.hi * b.hi ≤ max`;
 `/ %`: `0 < b.lo`; `<< >>`: `b.hi < w`; `a[i]`: `i.hi < length`.
@@ -166,9 +167,10 @@ def canElide (w : Width) (op : BinOp) (a b : Range) : Bool :=
   | .shlChecked | .lshrChecked => b.hi < w.bits
   | _ => false
 
-/-- Interval of an unsigned expression, given the folded constants (`cv`). Non-integer
-expressions get `[0, 0]` (unused). -/
-partial def rangeOf (cv : List (String × Value)) (e : Expr) : Range :=
+/-- Interval of an unsigned expression, given the intervals of `val`/`for` binders (`vr`) and
+the folded constants (`cv`). Non-integer expressions get `[0, 0]` (unused). -/
+partial def rangeOf (vr : List (String × Range)) (cv : List (String × Value)) (e : Expr) :
+    Range :=
   match e.ty.width? with
   | none => ⟨0, 0⟩
   | some w =>
@@ -177,19 +179,20 @@ partial def rangeOf (cv : List (String × Value)) (e : Expr) : Range :=
       | .const _ n => match cv.lookup n with
         | some (.uint _ v) => .exact v
         | _ => .full w
-      | .cast _ .zext a => rangeOf cv a
+      | .var _ n .own => (vr.lookup n).getD (.full w)
+      | .cast _ .zext a => rangeOf vr cv a
       | .cast _ .trunc a =>
-        let r := rangeOf cv a
+        let r := rangeOf vr cv a
         if r.hi ≤ w.maxVal then r else .full w
       | .cast _ .boolToUInt a => match a with
         | .boolLit _ b => .exact (if b then 1 else 0)
         | _ => ⟨0, 1⟩
       | .unary _ .bnot a =>
-        let r := rangeOf cv a
+        let r := rangeOf vr cv a
         ⟨w.maxVal - r.hi, w.maxVal - r.lo⟩
-      | .binary _ _ op a b => binRange w (rangeOf cv a) (rangeOf cv b) op
-      | .ite _ _ a b => (rangeOf cv a).union (rangeOf cv b)
-      | .block _ _ res => rangeOf cv res
+      | .binary _ _ op a b => binRange w (rangeOf vr cv a) (rangeOf vr cv b) op
+      | .ite _ _ a b => (rangeOf vr cv a).union (rangeOf vr cv b)
+      | .block _ _ res => rangeOf vr cv res
       | _ => .full w
     if r.lo ≤ r.hi && r.hi ≤ w.maxVal then r else .full w
 
@@ -523,6 +526,7 @@ structure FState where
   scopes  : List (List (String × Local)) := [[]]
   used    : List String := []
   counter : Nat := 0
+  ranges  : List (String × Range) := []
   ret     : Option Ty := none
   ctx     : Ctxt := .func
   calls   : List (String × Pos) := []
@@ -599,9 +603,15 @@ def withFState {α} (fs : FState) (act : ElabM α) : ElabM α := do
   modifyF fun _ => saved
   pure r
 
+def setRange (n : String) (r : Range) : ElabM Unit :=
+  modifyF fun f => { f with ranges := (n, r) :: f.ranges }
+
 def rangeE (e : Expr) : ElabM Range := do
   let s ← get
-  pure (rangeOf (s.consts.map fun c => (c.name, c.value)) e)
+  pure (rangeOf s.f.ranges (s.consts.map fun c => (c.name, c.value)) e)
+
+def setRangeOf (n : String) (e : Expr) : ElabM Unit := do
+  if e.ty.isUInt then setRange n (← rangeE e)
 
 def needCheck (idx : Expr) (len : Nat) : ElabM Bool := do
   return !((← rangeE idx).hi < len)
@@ -1136,6 +1146,7 @@ partial def elabFunCall (p : Pos) (d : Syntax.FunDecl) (args : List Syntax.Arg)
         let prm := sg.params.getD k default
         let e ← elabExpr a.value (some prm.ty)
         let n ← freshTemp
+        setRangeOf n e
         lets := lets ++ [.let a.pos n prm.ty false e]
         tmps := tmps ++ [(k, .var prm.ty n .own)]
       let cargs := (List.range names.length).map fun k => CallArg.val ((tmps.lookup k).getD default)
@@ -1208,6 +1219,7 @@ partial def elabRecordCons (p : Pos) (rn : String) (args : List Syntax.Arg) (exp
       let f := dd.fields.getD k default
       let e ← elabExpr a.value (some f.ty)
       let n ← freshTemp
+      setRangeOf n e
       lets := lets ++ [.let a.pos n f.ty false e]
       tmps := tmps ++ [(k, .var f.ty n .own)]
     let fs := (List.range dd.fields.length).map fun k => (tmps.lookup k).getD default
@@ -1236,6 +1248,7 @@ partial def elabCopy (p : Pos) (recv : Syntax.Expr) (args : List Syntax.Arg) (ex
     if sorted then given := given ++ [(k, e)]
     else
       let n ← freshTemp
+      setRangeOf n e
       lets := lets ++ [.let a.pos n f.ty false e]
       given := given ++ [(k, .var f.ty n .own)]
   let fs := ((List.range dd.fields.length).zip dd.fields).map fun (k, f) =>
@@ -1309,6 +1322,7 @@ partial def elabLet (p : Pos) (n : String) (tyE : Option Syntax.TypeExpr) (init 
   let t? ← tyE.mapM resolveTy
   let init' ← elabExpr init t?
   let l ← bindLocal p n init'.ty (if mutable then .var else .val)
+  if !mutable then setRangeOf l.uname init'
   pure [.let p l.uname init'.ty mutable init']
 
 /-- An assignment target. Only `var` locals and `&mut` parameters (and their elements) are
@@ -1341,6 +1355,7 @@ partial def hoistPlace (pl : Place) : ElabM (List Stmt × Place) := do
     if isPure i then pure (pre, .index t p b' i c)
     else
       let n ← freshTemp
+      setRangeOf n i
       pure (pre ++ [.let p n i.ty false i], .index t p b' (.var i.ty n .own) c)
   | .field t b r n k =>
     let (pre, b') ← hoistPlace b
@@ -1395,8 +1410,11 @@ partial def elabStmt (s : Syntax.Stmt) : ElabM (List Stmt) := do
       | .uint .w32 => pure Width.w32
       | .uint .w64 => pure Width.w64
       | t => throwAt p s!"`for` range bounds must be U32 or U64, found {t}"
+    let rl ← rangeE lo'
+    let rh ← rangeE hi'
     pushScope
     let l ← bindLocal p n lo'.ty .forVar
+    setRange l.uname ⟨min rl.lo (rh.hi - 1), rh.hi - 1⟩
     pushScope
     let body' ← elabStmtList body
     popScope
