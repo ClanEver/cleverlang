@@ -9,7 +9,7 @@ Owner: Lean-model component. The emitted file builds with core Lean 4.34 only (n
 
 ```
 namespace <moduleName>
-  -- prelude: Trap, Render, checked-op helpers per width, index helpers
+  -- prelude: Trap, Render, checked-op helpers per width, index helpers, loop ranges
   -- records    (structure, topologically ordered)
   -- consts     (def, from the folded `Const.value`)
   -- functions  (def / opaque for externs, topologically ordered by calls)
@@ -35,18 +35,20 @@ end <moduleName>
   Core's evaluation order, so the first trap is the interpreter's. Operand terms whose value a
   later effect could change are frozen into `let _tN := …` first.
 * **Arrays** are `Vector α n` (size in the type). Reads `idxU v i` (unchecked, `default` out
-  of range — never happens, Elab proved it) / `idxC v i` (checked, `Trap.outOfBounds`).
-  `#v[…]` literals, `Vector.replicate`.
+  of range — never happens, Elab proved it) / `idxC v i` (checked, `Trap.outOfBounds`), writes
+  `vset v i x` (after a `chkIdx` for checked places). `#v[…]` literals, `Vector.replicate`.
 * **Records** are `structure`s with the same field order (`deriving Repr, BEq, DecidableEq,
-  Inhabited`); construction is `R.mk …`, field read `R.f r`.
-* **Statements** use Lean `do` notation: `val` ↦ `let`, `return` ↦ `return`,
-  `if` ↦ `if … then … else`.
+  Inhabited`); construction is `R.mk …`, field read `R.f r`, field update `{ r with f := v }`.
+* **Statements** use Lean `do` notation: `var` ↦ `let mut`, assignment ↦ `x := …`
+  (`a[i] = e` ↦ `a := vset a i e`), `return` ↦ `return`, `if` ↦ `if … then … else`,
+  `for (i in lo until hi)` ↦ `for i in Range64.mk lo hi do` where `Range<w>` has a
+  `ForIn` instance implemented by **structural recursion** on the iteration count
+  (`loopNat`, fuel = `hi - lo`), so `decide`/`rfl`/`simp` can unfold loops on concrete bounds.
 * **`Expr.unreachable ty`** is `(default : ty)` (dead code).
 * **Externs** are `opaque` (uninterpreted in proofs; `#eval` reports `trap: unreachable`).
 
 Unsupported (reported as errors): recursive functions (they would need a termination proof).
-Not modelled yet (also errors): `var` / assignment, `for` loops, `&` / `&mut` parameters and
-borrowed call arguments.
+Not modelled yet (also errors): `&` / `&mut` parameters and borrowed call arguments.
 -/
 
 namespace Clever.Backend.LeanModel
@@ -165,6 +167,7 @@ inductive DoS where
   /-- One line. `isLet`: a `let` (cannot end a sequence). `isRet`: a `return`. -/
   | line (text : String) (isLet : Bool := false) (isRet : Bool := false)
   | ite (cond : String) (thenB elseB : List DoS)
+  | loop (var : String) (range : String) (body : List DoS)
   deriving Inhabited
 
 /-- Does control never fall off the end of this sequence? -/
@@ -187,6 +190,7 @@ partial def renderDoS (ind : String) : DoS → List String
   | .ite c t e =>
     [ind ++ s!"if {c} then"] ++ renderSeq (ind ++ "  ") (fixSeq t) ++
       (if e.isEmpty then [] else [ind ++ "else"] ++ renderSeq (ind ++ "  ") (fixSeq e))
+  | .loop v r body => [ind ++ s!"for {v} in {r} do"] ++ renderSeq (ind ++ "  ") (fixSeq body)
 
 partial def renderSeq (ind : String) (b : List DoS) : List String :=
   b.foldl (fun acc d => acc ++ renderDoS ind d) []
@@ -319,6 +323,22 @@ def widthOf (t : Ty) : CM Width :=
   match t with
   | .uint w => pure w
   | _ => throw s!"LeanModel: expected an integer type, got {t}"
+
+/-- One step of a place path, from the root outwards. -/
+inductive Step where
+  /-- Index (a `Nat`-valued term) into an array of length `len`. -/
+  | idx (nat : String) (len : Nat)
+  /-- Field `f` of record `r`. -/
+  | fld (r f : String)
+  deriving Inhabited
+
+partial def setPath (env : Env) (cur : String) (path : List Step) (v : String) : String :=
+  match path with
+  | [] => v
+  | .idx i _ :: rest => s!"(vset {cur} {i} {setPath env s!"(idxU {cur} {i})" rest v})"
+  | .fld r f :: rest =>
+    "{ " ++ cur ++ " with " ++ env.fname r f ++ " := " ++
+      setPath env s!"({env.accessor r f} {cur})" rest v ++ " }"
 
 /-- `Nat` term for an index: a literal index is written as a numeral. -/
 def natOf (idx : Expr) (term : String) : String :=
@@ -488,6 +508,28 @@ partial def compileExpr (fc : FCtx) : Expr → CM CE
     pure { cr with lines := ls.foldl (· ++ ·) [] ++ cr.lines }
   | .unreachable ty => pure { term := s!"(default : {tyStr fc.env ty})" }
 
+/-- Evaluate a place's index expressions (root first) with their bounds checks. Returns the
+lines, the Lean root variable, and the path (index terms frozen into temps). -/
+partial def compilePlace (fc : FCtx) : Place → CM (List DoS × String × List Step)
+  | .var _ n _ => pure ([], fc.local n, [])
+  | .const _ n => pure ([], fc.env.gname n, [])
+  | .index _ _ base idx checked => do
+    let (bl, root, path) ← compilePlace fc base
+    let len ← match base.ty with
+      | .array _ n => pure n
+      | t => throw s!"LeanModel: indexing a non-array place of type {t}"
+    let ci ← compileExpr fc idx
+    -- the index is used after later evaluations (the assigned value, other arguments)
+    let (il, iterm) ← if ci.stable then pure (ci.lines, ci.term) else do
+      let t ← fresh
+      pure (ci.lines ++ [.line s!"let {t} := {ci.term}" true], t)
+    let nat := natOf idx iterm
+    let chk := if checked then [DoS.line s!"chkIdx {nat} {len}"] else []
+    pure (bl ++ il ++ chk, root, path ++ [.idx nat len])
+  | .field _ base r f _ => do
+    let (bl, root, path) ← compilePlace fc base
+    pure (bl, root, path ++ [.fld r f])
+
 partial def compileCall (fc : FCtx) (ty : Ty) (callee : String) (args : List CallArg) :
     CM CE := do
   let some sig := fc.env.sig? callee | throw s!"LeanModel: unknown function `{callee}`"
@@ -509,9 +551,19 @@ partial def compileCall (fc : FCtx) (ty : Ty) (callee : String) (args : List Cal
 partial def compileStmt (fc : FCtx) : Stmt → CM (List DoS)
   | .let _ n ty _ init => do
     let c ← compileExpr fc init
-    pure (c.lines ++ [.line s!"let {fc.local n} : {tyStr fc.env ty} := {c.term}" true])
-  | .assign .. => throw "LeanModel: assignment is not supported yet"
-  | .forRange .. => throw "LeanModel: `for` loops are not supported yet"
+    let kw := if fc.assigned.contains n then "let mut" else "let"
+    pure (c.lines ++ [.line s!"{kw} {fc.local n} : {tyStr fc.env ty} := {c.term}" true])
+  | .assign _ p v => do
+    let (pl, root, path) ← compilePlace fc p
+    let cv ← compileExpr fc v
+    pure (pl ++ cv.lines ++ [.line s!"{root} := {setPath fc.env root path cv.term}"])
+  | .forRange _ v w lo hi body => do
+    let clo ← compileExpr fc lo
+    let chi ← compileExpr fc hi
+    let (lines, ts) ← seqCEs [clo, chi]
+    let (l, h, _) := pair2 ts
+    let bs ← body.mapM (compileStmt fc)
+    pure (lines ++ [.loop (fc.local v) s!"(Range{w.bits}.mk {l} {h})" (bs.foldl (· ++ ·) [])])
   | .ret _ v => do
     let c ← compileExpr fc v
     pure (c.lines ++ [.line s!"return {retTuple fc c.term}" false true])
@@ -635,12 +687,14 @@ def emitFunc (env : Env) (f : Func) : Except String String := do
     let (ce, _) ← (compileExpr fc body).run 0
     let bs := binderStr env locals f.params
     let header := s!"def {sig.lname}{if bs.isEmpty then "" else " " ++ bs} : {monTy} :="
-    if ce.lines.isEmpty && !sig.mayTrap then
+    let prologue := f.params.filter (s.assigned.contains ·.name) |>.map fun p =>
+      DoS.line s!"let mut {fc.local p.name} := {fc.local p.name}" true
+    if ce.lines.isEmpty && prologue.isEmpty && !sig.mayTrap then
       return doc ++ header ++ "\n  " ++ retTuple fc ce.term ++ "\n"
     -- peephole: `…; let t ← act; pure t` ⇒ `…; act` (and a lone action needs no `do`)
     let bindPfx := s!"let {ce.term} ← "
     let tailBind? : Option (List DoS × String) :=
-      if !sig.mayTrap || f.ret.isUnit then none
+      if !sig.mayTrap || !prologue.isEmpty || f.ret.isUnit then none
       else match ce.lines.getLast? with
         | some (.line t true false) =>
           if t.startsWith bindPfx then some (ce.lines.dropLast, (t.drop bindPfx.length).toString)
@@ -651,11 +705,11 @@ def emitFunc (env : Env) (f : Func) : Except String String := do
       return doc ++ header ++ " do\n" ++ renderBody "  " (pre ++ [.line act]) ++ "\n"
     let final := if diverges ce.lines then [] else [DoS.line s!"pure {retTuple fc ce.term}"]
     if !sig.mayTrap then
-      if let some t := toPureTerm "  " (ce.lines ++ final) then
+      if let some t := toPureTerm "  " (prologue ++ ce.lines ++ final) then
         return doc ++ header ++ "\n" ++ "\n".intercalate t ++ "\n"
     let opener := if sig.mayTrap then "do" else "Id.run do"
     return doc ++ header ++ " " ++ opener ++ "\n" ++
-      renderBody "  " (ce.lines ++ final) ++ "\n"
+      renderBody "  " (prologue ++ ce.lines ++ final) ++ "\n"
 
 /-! ## Prelude -/
 
@@ -692,6 +746,23 @@ instance {α : Type} {n : Nat} [Render α] : Render (Vector α n) :=
 /-- Checked array read. -/
 @[simp] def idxC {α : Type} {n : Nat} (v : Vector α n) (i : Nat) : Except Trap α :=
   if h : i < n then .ok v[i] else .error .outOfBounds
+
+/-- Bounds check of a place index. -/
+@[simp] def chkIdx (i n : Nat) : Except Trap Unit :=
+  if i < n then .ok () else .error .outOfBounds
+
+/-- Array write (no-op out of range; only used after a check or on proved indices). -/
+@[simp] def vset {α : Type} {n : Nat} (v : Vector α n) (i : Nat) (x : α) : Vector α n :=
+  if h : i < n then v.set i x h else v
+
+/-- `fuel` iterations of a `for` body starting at index `i`; structural on `fuel`. -/
+def loopNat {m : Type u → Type v} {β : Type u} [Monad m] (i : Nat) :
+    (fuel : Nat) → β → (Nat → β → m (ForInStep β)) → m β
+  | 0, b, _ => pure b
+  | n + 1, b, f => do
+    match ← f i b with
+    | .done b => pure b
+    | .yield b => loopNat (i + 1) n b f
 "
 
 /-- Prelude helpers for one width. -/
@@ -702,6 +773,7 @@ def preludeWidth (w : Width) : String :=
   let T := if big then "BitVec 128" else s!"UInt{n}"
   let bv (x : String) := if big then x else s!"{x}.toBitVec"
   let ofBv (x : String) := if big then x else s!"UInt{n}.ofBitVec ({x})"
+  let ofNat (x : String) := if big then s!"BitVec.ofNat 128 {x}" else s!"UInt{n}.ofNat {x}"
   let wide := match w.double? with
     | some d =>
       let D := if d == Width.w128 then "BitVec 128" else s!"UInt{d.bits}"
@@ -737,6 +809,17 @@ def preludeWidth (w : Width) : String :=
   let s := k % {n}
   (x >>> s) ||| (x <<< (({n} - s) % {n}))
 {wide}end {ns}
+
+/-- `for (i in lo until hi)` over `U{n}`. -/
+structure Range{n} where
+  lo : {T}
+  hi : {T}
+
+def Range{n}.forIn \{m : Type u → Type v} \{β : Type u} [Monad m] (r : Range{n}) (b : β)
+    (f : {T} → β → m (ForInStep β)) : m β :=
+  loopNat r.lo.toNat (r.hi.toNat - r.lo.toNat) b (fun i b => f ({ofNat "i"}) b)
+
+instance [Monad m] : ForIn m Range{n} ({T}) := ⟨Range{n}.forIn⟩
 "
 
 def prelude : String :=
