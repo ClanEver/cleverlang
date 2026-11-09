@@ -1,0 +1,54 @@
+>>> idxBeforeValue 4 18446744073709551615
+trap: index out of bounds
+>>> idxBeforeValue 1 18446744073709551615
+trap: overflow
+>>> idxBeforeValue 0 5
+6
+>>> idxBeforeValue 4 0
+trap: index out of bounds
+>>> leftFirst 0 0
+trap: division by zero
+>>> leftFirst 10 2
+14
+>>> leftFirst 0 5
+trap: overflow
+>>> argsOrder 0 0
+trap: overflow
+>>> argsOrder 5 0
+trap: division by zero
+>>> argsOrder 6 2
+8
+>>> shiftThenMul 9223372036854775808 64
+trap: shift amount out of range
+>>> shiftThenMul 9223372036854775808 1
+trap: overflow
+>>> shiftThenMul 3 2
+21
+>>> arrayElemOrder 0 5
+trap: overflow
+>>> arrayElemOrder 2 7
+3
+>>> nestedIdx 2 5
+trap: index out of bounds
+>>> nestedIdx 1 1
+5
+>>> nestedIdx 0 2
+trap: index out of bounds
+>>> nestedIdx 0 0
+1
+>>> outerFirst 2 0
+trap: index out of bounds
+>>> outerFirst 0 0
+trap: division by zero
+>>> outerFirst 0 1
+7
+>>> outerFirst 1 2
+1
+>>> outerFirst 0 2
+1
+>>> argIndex 2 0
+trap: index out of bounds
+>>> argIndex 1 0
+trap: division by zero
+>>> argIndex 1 3
+9

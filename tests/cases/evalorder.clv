@@ -1,0 +1,39 @@
+// Strict left-to-right evaluation decides which trap is reported when several could fire:
+// binary operands left first, call arguments left to right, array literal elements in
+// order, and in `a[i] = e` the place (and its bounds check) before the value.
+
+fun pair(x: U64, y: U64): U64 = x +% y
+
+export fun idxBeforeValue(i: U32, x: U64): U64 {
+  var a = [0u64; 4]
+  a[i] = x + 1
+  a[0]
+}
+
+export fun leftFirst(a: U64, b: U64): U64 = (a / b) + (a - 1)
+export fun argsOrder(a: U64, b: U64): U64 = pair(a - 1, a / b)
+export fun shiftThenMul(a: U64, k: U64): U64 = (a << k) + (a * a)
+
+export fun arrayElemOrder(a: U8, b: U8): U8 {
+  val arr = [a - 1, b / a]
+  arr[1]
+}
+
+export fun nestedIdx(i: U32, j: U32): U8 {
+  var m = [[1u8; 2]; 2]
+  m[i][j] = 5
+  m[1][1]
+}
+
+// The outer index is checked before the inner index expression is evaluated.
+export fun outerFirst(i: U32, d: U32): U8 {
+  var m = [[1u8; 2]; 2]
+  m[i][1 / d] = 7
+  m[0][1]
+}
+
+// Arguments: an out-of-bounds read in the first argument beats a division in the second.
+export fun argIndex(i: U32, d: U64): U64 {
+  val a: Array<U64, 2> = [5, 6]
+  pair(a[i], 10 / d)
+}

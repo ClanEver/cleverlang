@@ -1,0 +1,63 @@
+// `return`: early returns from nested ifs and loops, functions whose every path returns,
+// a bare `return` in a Unit function, and `return` inside an `if` used as a value.
+
+export fun early(x: U32): U32 {
+  if (x == 0) {
+    return 100
+  }
+  if (x < 10) {
+    if (x == 5) {
+      return 55
+    }
+    return x * 2
+  }
+  x
+}
+
+export fun allPathsReturn(x: U32): U32 {
+  if (x > 5) {
+    return 1
+  } else {
+    return 0
+  }
+}
+
+export fun returnInLoop(n: U32): U32 {
+  var s = 0u32
+  for (i in 0u32 until 100u32) {
+    s = s + i
+    if (s >= n) {
+      return i
+    }
+  }
+  999
+}
+
+fun unitEarly(x: &mut U32) {
+  if (x > 10) {
+    return
+  }
+  x = x * 2
+}
+
+export fun callUnitEarly(v: U32): U32 {
+  var x = v
+  unitEarly(x)
+  x
+}
+
+export fun divergingBranch(x: U32): U32 {
+  val y = if (x == 0) { return 7 } else { x + 1 }
+  y * 2
+}
+
+export fun returnValue(x: U64): U64 {
+  return x * 3
+}
+
+// Unit function with a scalar parameter: returns `()` (or traps).
+export fun checkSmall(x: U32) {
+  if (x > 10) {
+    val z = x - 100
+  }
+}

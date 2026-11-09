@@ -694,6 +694,81 @@ CASE["consts"] = [
     ("copyConst", copy_const, [[0], [3], [4]]),
 ]
 
+# ---- returns ----
+def r_early(x):
+    if x == 0:
+        return 100
+    if x < 10:
+        if x == 5:
+            return 55
+        return mul(32, x, 2)
+    return x
+
+
+def r_loop(n):
+    s = 0
+    for i in range(100):
+        s = add(32, s, i)
+        if s >= n:
+            return i
+    return 999
+
+
+def r_unit_early(x):
+    return Out(None, ("x", x if x > 10 else mul(32, x, 2)))
+
+
+def r_check_small(x):
+    if x > 10:
+        sub(32, x, 100)
+    return None
+
+
+CASE["returns"] = [
+    ("early", r_early, [[0], [5], [3], [50]]),
+    ("allPathsReturn", lambda x: 1 if x > 5 else 0, [[6], [2]]),
+    ("returnInLoop", r_loop, [[10], [0], [1000000]]),
+    ("unitEarly", r_unit_early, [[20], [3], [2**31]]),
+    ("callUnitEarly", lambda v: v if v > 10 else mul(32, v, 2), [[20], [3]]),
+    ("divergingBranch", lambda x: 7 if x == 0 else mul(32, add(32, x, 1), 2), [[0], [4], [M32]]),
+    ("returnValue", lambda x: mul(64, x, 3), [[5], [M64]]),
+    ("checkSmall", r_check_small, [[5], [100], [50]]),
+]
+
+# ---- evalorder ----
+def e_idx_before_value(i, x):
+    chkidx(4, i)
+    add(64, x, 1)
+    return add(64, x, 1) if i == 0 else 0
+
+
+def e_outer_first(i, d):
+    chkidx(2, i)
+    j = div(1, d)
+    chkidx(2, j)
+    m = [[1, 1], [1, 1]]
+    m[i][j] = 7
+    return m[0][1]
+
+
+def e_nested_idx(i, j):
+    chkidx(2, i)
+    chkidx(2, j)
+    return 5 if (i, j) == (1, 1) else 1
+
+
+CASE["evalorder"] = [
+    ("idxBeforeValue", e_idx_before_value, [[4, M64], [1, M64], [0, 5], [4, 0]]),
+    ("leftFirst", lambda a, b: add(64, div(a, b), sub(64, a, 1)), [[0, 0], [10, 2], [0, 5]]),
+    ("argsOrder", lambda a, b: wadd(64, sub(64, a, 1), div(a, b)), [[0, 0], [5, 0], [6, 2]]),
+    ("shiftThenMul", lambda a, k: add(64, shl(64, a, k), mul(64, a, a)),
+     [[2**63, 64], [2**63, 1], [3, 2]]),
+    ("arrayElemOrder", lambda a, b: [sub(8, a, 1), div(b, a)][1], [[0, 5], [2, 7]]),
+    ("nestedIdx", e_nested_idx, [[2, 5], [1, 1], [0, 2], [0, 0]]),
+    ("outerFirst", e_outer_first, [[2, 0], [0, 0], [0, 1], [1, 2], [0, 2]]),
+    ("argIndex", lambda i, d: wadd(64, idx([5, 6], i), div(10, d)), [[2, 0], [1, 0], [1, 3]]),
+]
+
 
 def expect_text(name):
     out = []

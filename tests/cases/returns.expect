@@ -1,0 +1,47 @@
+>>> early 0
+100
+>>> early 5
+55
+>>> early 3
+6
+>>> early 50
+50
+>>> allPathsReturn 6
+1
+>>> allPathsReturn 2
+0
+>>> returnInLoop 10
+4
+>>> returnInLoop 0
+0
+>>> returnInLoop 1000000
+999
+>>> unitEarly 20
+()
+x = 20
+>>> unitEarly 3
+()
+x = 6
+>>> unitEarly 2147483648
+()
+x = 2147483648
+>>> callUnitEarly 20
+20
+>>> callUnitEarly 3
+6
+>>> divergingBranch 0
+7
+>>> divergingBranch 4
+10
+>>> divergingBranch 4294967295
+trap: overflow
+>>> returnValue 5
+15
+>>> returnValue 18446744073709551615
+trap: overflow
+>>> checkSmall 5
+()
+>>> checkSmall 100
+()
+>>> checkSmall 50
+trap: overflow
