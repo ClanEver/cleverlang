@@ -50,7 +50,7 @@ Comments `//` and `/* */`. Kotlin-style: no semicolons needed (newline ends a st
 ## Pipeline (module ownership — each file has ONE owner component)
 
 ```
-.clv ──Lexer/Parser──▶ AST ──Elab/Check──▶ Core (typed) ──Lower──▶ Flow IR ──Legalize(target)──▶ Flow
+.clv ──Lexer/Parser──▶ AST ──Elab/Check──▶ Core (typed) ──Lower──▶ Flow IR ──Optimize──▶ Flow ──Legalize(target)──▶ Flow
                                     │                                   │
                                     └──LeanModel──▶ .lean (defs + law theorems)   ├─▶ C printer
                                                                                     ├─▶ Wasm binary emitter
@@ -66,6 +66,10 @@ Comments `//` and `/* */`. Kotlin-style: no semicolons needed (newline ends a st
   arrays/records (`alloca`, `load`, `store` with explicit index). Legalize per target: wasm has no
   i128 → split to i64 pairs; C keeps `unsigned __int128`.
 - `Clever/Backend/{C,Wasm,LeanModel,WGSL}.lean`
+- `Clever/Flow/Optimize.lean` — bounded helper inlining, interval/constant propagation,
+  fixed-buffer scalar replacement, and dead scalar definitions. C expands small constant
+  loops; Wasm preserves loops and folds again after legalization. These passes are tested,
+  not yet formally proved. `--no-opt` restores the original C/Wasm compilation path.
 - `Main.lean` → `clever` CLI: `clever check F`, `clever run F fn args...` (interpreter),
   `clever c F -o out.c`, `clever wasm F -o out.wasm`, `clever lean F -o Model.lean`.
 
