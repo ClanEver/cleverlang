@@ -113,7 +113,20 @@ and buffer-free helpers with `&mut` / `&` array parameters and early returns (th
 shape the inliner takes), a buffer of the right type declared to lend to them, dead
 bindings, and guarded accesses `if (x < n) { b[x] = .. }` with `x` immutable and `n` near
 the buffer length (comparisons `== != < <= > >=`, sometimes `&&` / `||` of two), which
-Optimize's branch refinement may use to drop the bounds check.
+Optimize's branch refinement may use to drop the bounds check (often on `val x = i`, an
+immutable copy of a loop variable, so every value up to the bound is tried), masked
+values pushed exactly to an edge, `(e & m) op k` with `m + k` = 2^b - 1, 2^b or 2^b + 1,
+also truncated from a wider type and compared with 0, 1 or the maximum (the limits of
+the add / sub / trunc interval rules), and merges `var v = k; if (c) { v = e }
+[else { .. }]; val y = v op ..` (facts known before a branch, read after it).
+
+Mutation check (scratch copy of the compiler, 200 seeds each, before the last two
+shapes were added): dropping `ite` conditions from the liveness used by DCE (removes
+traps), keeping facts across loops or blocks, an inlined `return` that falls through
+and a wrong `lshr` interval are all found; an off-by-one in `refine` for `<=`,
+edge-of-width errors in the `add` and `trunc` rules and forgetting only the then-branch
+writes after an `if` were not, which is what the last shapes are for. The overlap test
+of buffer promotion cannot be reached from source (each buffer has one element type).
 
 ## Reducing
 

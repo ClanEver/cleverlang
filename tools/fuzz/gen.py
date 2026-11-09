@@ -506,8 +506,29 @@ class Gen:
         self.frozen = saved
         return args
 
+    def boundary(self, t, d):
+        """`(e & m) op k` with `m + k` at 2^b - 1, 2^b or 2^b + 1 (b <= width): the exact
+        edge where Optimize's interval rules for add / sub / or / trunc must give up, with
+        a truncation to `t` from a wider type when the edge is t's own width."""
+        w = t[1]
+        wider = [x for x in (16, 32, 64, 128) if x > w]
+        if wider and self.p_(0.4):
+            st, b = U(self.ch(wider)), w
+        else:
+            st, b = t, self.r.randint(1, w)
+        sw = st[1]
+        m = (1 << self.r.randint(0, b)) - 1
+        k = min(mask(sw), max(0, (1 << b) - m + self.ch([-1, 0, 0, 1])))
+        x = Bin("&", self.ex(st, d - 1), Lit(st, m, "hex", True), st)
+        e = Bin(self.ch(["+%", "+", "-%", "|", "^", "+%"]), x, Lit(st, k, "dec", True), st)
+        if st != t:
+            e = Cast("trunc", e, t)
+        return e
+
     def ex_u(self, t, d):
         w = t[1]
+        if self.opt and d > 0 and self.p_(0.1):
+            return self.boundary(t, d)
         k = self.wch([("arith", 6), ("wrap", 4), ("divrem", 2), ("bit", 4), ("shift", 3),
                       ("un", 1.5), ("cast", 3), ("intr", 3), ("branch", 1.5), ("call", 1.5),
                       ("read", 2)])
@@ -570,6 +591,11 @@ class Gen:
                       ("call", 1), ("read", 1.5)])
         if k == "cmp":
             ct = U(self.width())
+            if self.opt and self.p_(0.25):
+                # compare a boundary value with 0, 1 or the edge itself
+                e = self.boundary(ct, d)
+                v = self.ch([0, 1, mask(ct[1]), self.interesting(ct[1])])
+                return Bin(self.ch(CMPS), e, self.lit(ct, v), t)
             if self.p_(0.1):
                 return Bin(self.ch(["==", "!="]), self.ex(BOOL, d - 1), self.ex(BOOL, d - 1), t)
             return Bin(self.ch(CMPS), self.ex(ct, d - 1), self.ex(ct, d - 1), t)
@@ -665,7 +691,8 @@ class Gen:
         if self.opt:
             k = self.wch([("val", 4), ("var", 4), ("assign", 4), ("compound", 4),
                           ("for", 4 if self.loop < 2 and not self.inl else 0), ("if", 2.5),
-                          ("when", 1), ("call", 3), ("dead", 1.5), ("guard", 3)])
+                          ("when", 1), ("call", 3), ("dead", 1.5), ("guard", 3),
+                          ("phi", 0 if self.inl else 1.5)])
         else:
             k = self.wch([("val", 5), ("var", 3), ("assign", 4), ("compound", 3),
                           ("for", 2.5 if self.loop < 2 else 0), ("if", 2), ("when", 1),
@@ -682,6 +709,8 @@ class Gen:
             if g is not None:
                 return g
             k = "val"
+        if k == "phi":
+            return self.phi_stmt(d)
         if k in ("val", "var", "dead"):
             if self.inl:
                 t = self.scalar_ty()
@@ -780,10 +809,23 @@ class Gen:
         bufs += [ConstRef(n, t) for n, t, _ in self.p.consts if t[0] == "arr"]
         if not xs or not bufs:
             return None
-        x = self.ch(xs)
         b = self.ch(bufs)
         name, bty = (b.name, b.ty)
         n, et = bty[2], bty[1]
+        pre = []
+        fors = [f for f in self.visible() if f.kind == "for"]
+        if fors and self.p_(0.6):
+            # an immutable copy of a sweeping loop variable: every value up to the bound
+            # is tried, so an off-by-one in the refined interval shows up as a lost trap
+            f = self.ch(fors)
+            y = self.local_name("x")
+            init = Var(f.name, f.ty) if self.p_(0.6) else \
+                Bin(self.ch(["+", "-%"]), Var(f.name, f.ty), Lit(f.ty, 1, "dec", True), f.ty)
+            pre = [Let(y, False, self.p_(0.3), f.ty, init)]
+            self.bind(y, f.ty, "val")
+            x = Bind(y, f.ty, "val")
+        else:
+            x = self.ch(xs)
         xv = Var(x.name, x.ty)
 
         def bound():
@@ -813,7 +855,30 @@ class Gen:
             self.push()
             e = access()
             self.pop()
-        return [IfS(cond, t, e)]
+        return pre + [IfS(cond, t, e)]
+
+    def phi_stmt(self, d):
+        """`var v = k; if (c) { v = e } [else { v = e' }]; val y = v op ..`: a variable with
+        a known value before a branch that may change it, read after the merge."""
+        t = U(self.width())
+        v = self.local_name("v")
+        out = [Let(v, True, self.p_(0.4), t, self.lit(t))]
+        self.bind(v, t, "var")
+        pl = Place(v, t, [], t)
+        then = [Assign(pl, None, self.ex(t, d - 1))]
+        els = None
+        kk = self.r.random()
+        if kk < 0.4:
+            els = [Assign(Place(v, t, [], t), None, self.ex(t, d - 1))]
+        elif kk < 0.7:
+            then, els = [], then
+        out.append(IfS(self.ex(BOOL, d - 1), then, els))
+        y = self.local_name("x")
+        use = Bin(self.ch(["+%", "^", "-%", ">>"]) , Var(v, t),
+                  self.lit(t, self.r.randint(0, min(3, t[1] - 1))), t)
+        out.append(Let(y, False, self.p_(0.3), t, use))
+        self.bind(y, t, "val")
+        return out
 
     def stmt_if_only(self, d):
         els = self.sub_stmts(d) if self.p_(0.5) else None
