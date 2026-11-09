@@ -77,6 +77,7 @@ def isErr : Except String α → Bool
 #guard isErr (emitWasm (wasmMod [mkFn "f" [(0, i64t)] [i32t] [] [.ret [lo 0]]]))  -- type
 #guard isErr (emitWasm (wasmMod [mkFn "memory" [] [] [] []]))                  -- export clash
 #guard isErr (emitWasm (wasmMod [mkFn "f" [] [] [] [], mkFn "f" [] [] [] []]))
+#guard isErr (emitWasm (wasmMod [mkFn "f" [] [] [(1, i32t)] [.dataAddr 1 "nope"]]))
 #guard isErr (emitWasm (wasmMod [mkFn "f" [(0, i32t)] [] [(1, i32t)]
   [.bin 1 .add .w8 (lo 0) (lo 0)]]))
 
@@ -242,6 +243,23 @@ def memDatas : List DataSeg :=
 def p0 : Addr := { base := lo 0 }
 
 def memModule : Module := wasmMod (datas := memDatas) [
+  -- data segments, indexed loads (i64 index, i32 index, immediate index)
+  mkFn "tblGet" [(0, i64t)] [i64t] [(1, .ptr), (2, i64t)]
+    [.dataAddr 1 "tbl", .load 2 .w64 { base := lo 1, index := some (lo 0), scale := 8 },
+     .ret [lo 2]],
+  mkFn "tblImm" [] [i64t] [(1, .ptr), (2, i64t)]
+    [.dataAddr 1 "tbl", .load 2 .w64 { base := lo 1, index := some (c32 2), scale := 8 },
+     .ret [lo 2]],
+  mkFn "tbl2Get" [(0, i32t)] [i32t] [(1, .ptr), (2, i32t)]
+    [.dataAddr 1 "tbl2", .load 2 .w32 { base := lo 1, index := some (lo 0), scale := 4 },
+     .ret [lo 2]],
+  mkFn "bytesGet" [(0, i32t)] [i32t] [(1, .ptr), (2, i32t)]
+    [.dataAddr 1 "bytes", .load 2 .w8 { base := lo 1, index := some (lo 0), scale := 1 },
+     .ret [lo 2]],
+  mkFn "addrOf" [] [i32t, i32t, i32t] [(1, .ptr), (2, .ptr), (3, .ptr)]
+    [.dataAddr 1 "tbl", .dataAddr 2 "bytes",
+     .addr 3 { base := lo 1, index := some (c32 3), scale := 8, offset := 1 },
+     .ret [lo 1, lo 2, lo 3]],
   -- pointer parameter (&mut): add 1 to four u64 at p
   mkFn "incAll" [(0, .ptr)] [] [(1, i32t), (2, i32t), (3, i64t)]
     [.mov 1 (c32 0),
@@ -261,7 +279,11 @@ def memModule : Module := wasmMod (datas := memDatas) [
      .ret [lo 2]] ]
 
 def memCalls : List (String × List String) :=
-  [("incAll heap --write heap:u64:1,2,3,18446744073709551615 --read heap:u64:4",
+  [("tblGet 0", ["10"]), ("tblGet 3", [toString (2 ^ 64 - 1)]), ("tblImm", ["30"]),
+   ("tbl2Get 0", ["7"]), ("tbl2Get 1", ["4294967295"]),
+   ("bytesGet 0", ["1"]), ("bytesGet 2", ["3"]),
+   ("addrOf", ["1024", "1056", toString (1024 + 25)]),
+   ("incAll heap --write heap:u64:1,2,3,18446744073709551615 --read heap:u64:4",
      ["[2, 3, 4, 0]"]),
    ("mkPair heap+16 41 --read heap+16:u64:2", ["[41, 42]"]),
    ("strideGet heap 2 --write heap:u64:0,1,2,3,4,5,6,7,8,9", ["7"])]

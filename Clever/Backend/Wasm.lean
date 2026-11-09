@@ -431,6 +431,10 @@ partial def emitInst : Inst → M Unit
   | .mov dst src => do
     let (di, dt) ← localInfo dst
     emitOperand dt src; localSet di
+  | .dataAddr dst seg => do
+    let some a := (← read).mod.layout.dataAddrs.lookup seg
+      | fail s!"unknown data segment `{seg}`"
+    i32Const a; setDst dst .i32
   | .addr dst a => do
     emitAddrFull a; setDst dst .i32
   | .load dst w a => do
@@ -555,6 +559,8 @@ def emitWasmWith (opts : Options) (m : Flow.Module) : Except String ByteArray :=
   let lay := computeLayout opts m.datas
   if let some d := firstDup? (m.funcs.map (·.name)) then
     throw s!"Wasm backend: duplicate function name `{d}`"
+  if let some d := firstDup? (m.datas.map (·.name)) then
+    throw s!"Wasm backend: duplicate data segment `{d}`"
   let conv (who : String) (ts : List VTy) : Except String (List ValTy) :=
     ts.mapM fun t => match valTyOf? t with
       | some v => pure v
@@ -589,8 +595,13 @@ def emitWasmWith (opts : Options) (m : Flow.Module) : Except String ByteArray :=
     Enc.byte ValTy.i32.code ++ Enc.byte 0x00 ++ Enc.i32ConstExpr lay.dataEnd])
   let exportSec := Enc.section_ 7 (Enc.vec exportEntries)
   let codeSec := Enc.section_ 10 (Enc.vec codes.toList)
+  let segs := (m.datas.zip lay.dataAddrs).filter fun (d, _) => d.bytes.size > 0
+  let dataSec := if segs.isEmpty then ByteArray.empty else
+    Enc.section_ 11 (Enc.vec (segs.map fun (d, (_, a)) =>
+      Enc.byte 0x00 ++ Enc.i32ConstExpr a ++ Enc.uleb d.bytes.size ++ ⟨d.bytes⟩))
   let header : ByteArray := ⟨#[0x00, 0x61, 0x73, 0x6D, 0x01, 0x00, 0x00, 0x00]⟩
-  pure (header ++ typeSec ++ funcSec ++ memSec ++ globalSec ++ exportSec ++ codeSec)
+  pure (header ++ typeSec ++ funcSec ++ memSec ++ globalSec ++ exportSec ++ codeSec
+    ++ dataSec)
 
 /-- Encode a module legalized for `Target.wasm` as a wasm 1.0 binary (+ multi-value).
 
