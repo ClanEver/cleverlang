@@ -8,6 +8,10 @@ before and after rebasing `track/perf` onto `main` `caef766`. "Closing the direc
 describes the `perf/direct-wasm` compiler changes that put the direct backend ahead of the
 LLVM route; the conclusions about LLVM above predate them.
 
+before and after rebasing `track/perf` onto `main` `caef766`. The last section, "The LLVM
+route as a backend", covers `clever wasm --via-c`, which replaces the hand-built LLVM builds
+used here and is faster than Rust on both sources (0.81x-0.86x in the quietest runs).
+
 Measured locally on Apple M5 Max, Node v24.14.1, Rust 1.98.1, Clang -O3. All builds
 compute the same 100,000 chained Poseidon2 permutations from [0..11]. Seven warmed Wasm
 samples alternate build order within one Node process; module instantiation is outside
@@ -248,3 +252,113 @@ permutations; load average 17-26). Raw medians:
   final build makes no measurable difference (-2% to +0.5%). V8 apparently schedules the two
   expansions equally well once everything else is in place; it is kept because it is fewer
   instructions and smaller code, not because of a measured speedup.
+
+## The LLVM route as a backend: `clever wasm --via-c`
+
+The LLVM numbers above came from compiling `clever c` output (which uses `unsigned __int128`)
+with clang for wasm32 and linking Rust's compiler-builtins archive for `__multi3`.
+`clever wasm --via-c` is the same idea as a real backend, with no outside runtime:
+
+1. Flow is lowered as for C (small literal loops expanded), optimized, and legalized for
+   wasm by `Legalize.legalizeWasmC`. That is the direct backend's legalization, except that it
+   keeps `mulhiU 64` as one instruction. U128 still becomes `(lo, hi)` pairs, and 128-bit
+   division still uses the Flow helper.
+2. The C backend's `wasm32` dialect prints this as freestanding C. It has no `__int128`.
+   Exports and imports are attributes, so the wasm names need not be C identifiers. It also
+   defines its own `memcpy`/`memmove`/`memset`, because wasm MVP has no bulk memory.
+3. clang links it with `-mcpu=mvp -mmultivalue` and the experimental-mv ABI, so the module
+   has the direct backend's ABI and feature set. A U128 result is two `i64` results. The
+   exports are the functions plus `memory`, `__heap_base` and `__data_end`.
+
+The default optimization flags are plain `-O3`. `CLEVER_WASM_CFLAGS` replaces them.
+
+### Why it is faster than the `__int128` route
+
+The old route pays for one `__multi3` call per 64x64->128 multiply, and so does Rust: its
+fixture module calls `__multi3` from 9 sites. LLVM has no wasm32 instruction for the high half
+of a multiply. Worse, it recognizes the textbook expansion of the high half (four 32x32
+multiplies) and folds it back into an `i128` multiply, which becomes a `__multi3` call again.
+
+The `wasm32` dialect prints `mulhiU 64` as `clv_mulhi64`, the same four multiplies with an
+empty `asm` on one input half. LLVM cannot see through the `asm`, so the multiplies stay
+inline, straight-line `i64` code. The new modules contain no `__multi3` call. The old route's
+modules have 16 call sites, which run on every field multiplication.
+
+A `__multi3` defined over 64-bit halves in the prelude still covers the `i128` multiplies
+LLVM introduces on its own. The case seen is the closed form of a summation loop in
+`tests/cases/loops.clv`. The linker removes it when it is unused.
+
+### Pitfalls found on the way
+
+* `wasm-opt`: when Binaryen is on `PATH`, clang runs `wasm-opt -O3` after linking. That made
+  the output depend on the machine. It also marked the module as using sign-ext and
+  mutable-globals, and the earlier `__int128` numbers in this file were built with it.
+  It did not help this route (lazy it100: 2,229.8 ns without it vs 2,236.0 ns with it, same
+  run), so the route passes `--no-wasm-opt`.
+* Loop expansion: lowering with C's small-loop expansion instead of keeping loops rolled, as
+  the direct backend does, made `-O3` 7-11% faster on canonical and 8-20% faster on
+  noncanonical Poseidon2 in two exploratory runs (load average about 18). It also makes the
+  module 1.7x-1.9x larger. With the inlining threshold the canonical result was mixed
+  (+1% and -4%).
+* Inlining threshold: `-O3 -mllvm -inline-threshold=100` was the best setting for the
+  `__int128` route. It is not the best here. In the three 100k runs below it is 9-13% slower
+  on canonical Poseidon2 and ties on the noncanonical one (-1.2% to +0.4%), at the same size.
+  So the default is plain `-O3`.
+
+### Measurements
+
+`python3 tools/bench_wasm_backends.py`: Node v24.14.1, Homebrew clang 23.1.4, rustc 1.98.1.
+Every module is timed in one Node process with alternating order, after all 12 lanes of every
+module are checked against Rust at chain lengths 0-1000. The values are medians.
+
+The machine was shared: the 1-minute load average was 63, 38 and 24 at the start of the
+three 100k runs, and 14 and 35 for the 1M runs. Rust's own median moved from 1,938 to
+3,469 ns between runs. Only ratios within one run are meaningful. 100k #2 and #3 are the
+quietest runs. Raw data: [rerun/wasm-llvm-backend.json](rerun/wasm-llvm-backend.json).
+
+| Build | Bytes | 100k #1 | 100k #2 | 100k #3 | 1M #1 | 1M #2 |
+|---|---:|---:|---:|---:|---:|---:|
+| Rust wasm, default fixture build (ns) | 27,615 | 2,999.5 | 1,937.6 | 1,945.7 | 3,276.5 | 3,469.0 |
+| poseidon2, direct `--no-opt` | 8,765 | 2.508x | 3.012x | 2.999x | 2.273x | 2.347x |
+| poseidon2, direct | 10,570 | 2.401x | 2.939x | 2.931x | 2.197x | 2.375x |
+| poseidon2, old `__int128` C route, it100 | 16,405 | 1.115x | 1.192x | 1.172x | 1.079x | 1.172x |
+| poseidon2, `--via-c` -O3 it100 | 24,329 | 0.909x | 0.941x | 0.940x | 0.869x | 0.910x |
+| **poseidon2, `--via-c` (-O3)** | 24,203 | **0.832x** | **0.855x** | **0.835x** | **0.776x** | **0.882x** |
+| poseidon2_lazy, direct `--no-opt` | 6,315 | 1.386x | 1.469x | 1.463x | 1.263x | 1.409x |
+| poseidon2_lazy, direct | 7,803 | 1.318x | 1.374x | 1.368x | 1.162x | 1.326x |
+| poseidon2_lazy, old `__int128` C route, it100 | 13,811 | 0.987x | 1.040x | 1.040x | 0.980x | 1.096x |
+| poseidon2_lazy, `--via-c` -O3 it100 | 10,846 | 0.802x | 0.814x | 0.817x | 0.738x | 0.830x |
+| **poseidon2_lazy, `--via-c` (-O3)** | 10,840 | **0.812x** | **0.814x** | **0.814x** | **0.722x** | **0.865x** |
+
+In the quiet runs, `--via-c` on the noncanonical source is 1,577.9 / 1,583.2 ns against Rust's
+1,937.6 / 1,945.7 ns (0.814x). On the canonical source it is 1,655.8 / 1,625.0 ns
+(0.855x / 0.835x). Unlike every earlier Clever build, the canonical source is now faster than
+Rust. The two noisier 1M runs agree in direction: 0.72x-0.88x, with Clever ahead in all ten
+`--via-c` cells.
+
+The old `__int128` route without `wasm-opt` is 1.04x Rust on the lazy source in the quiet
+runs. The 0.98x reported in LAZY-FIELD-EXPERIMENT.md was measured with clang's implicit
+`wasm-opt`.
+
+Caveats:
+* One kernel, a dependent chain of scalar permutations.
+* One engine (V8 in Node) and one machine.
+* Rust is its default `wasm32-unknown-unknown` release build. A Rust build that avoids
+  `__multi3` (for example by hand-writing the same split multiply) was not tried, and would
+  likely close much of the gap: the win comes from the multiply lowering, not from anything
+  Rust could not express.
+* The `--via-c` module of the canonical source is 2.3x the size of the direct backend's
+  output, though smaller than Rust's.
+* The direct backend is still 2.9x (canonical) and 1.37x (lazy) behind Rust. Its own
+  `mulhiU` expansion is the same four multiplies, so the remaining gap there is in code
+  generation, not in the multiply algorithm.
+
+Correctness:
+* `tests/run.sh`, with and without `--no-opt`: 63/63 programs pass on interp, C, wasm,
+  wasm-llvm and the Lean model. Every wasm-llvm module also passes `wasm-validate` with
+  everything but multi-value disabled.
+* `tools/difftest.py poseidon2 --targets wasm-llvm --oracle-perms 1,3,100,5000,100000,1000000`
+  passes in both modes, against the Rust oracle up to 1,000,000 permutations for both sources.
+* The fuzzer (`tools/fuzz/fuzz.py --count 2000 --jobs 8`, with wasm-llvm in the default
+  targets next to interp, C -O0/-O2, C with ASan+UBSan and direct wasm) ran 2,000 programs
+  and 24,282 calls, 11,461 of them trapping, with 0 failures.
