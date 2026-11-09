@@ -28,6 +28,7 @@ is mapped to that form for comparison.
 """
 import json
 import os
+import signal
 import subprocess
 import sys
 
@@ -57,12 +58,28 @@ EXACT = ("lean", "iopt", "iwopt")
 
 
 def sh(cmd, inp=None, timeout=60):
+    """Run cmd in its own process group. The C harness forks one child per call, so on a
+    timeout the whole group is killed: killing only the harness would leave a child that
+    never terminates (a miscompiled loop) running after the campaign."""
+    p = subprocess.Popen(cmd, stdin=subprocess.PIPE if inp is not None else None,
+                         stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, cwd=ROOT,
+                         start_new_session=True)
     try:
-        p = subprocess.run(cmd, input=inp, capture_output=True, text=True, timeout=timeout,
-                           cwd=ROOT)
-        return p.returncode, p.stdout, p.stderr
+        so, se = p.communicate(inp, timeout=timeout)
+        return p.returncode, so, se
     except subprocess.TimeoutExpired:
+        try:
+            os.killpg(p.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        p.communicate()
         return -999, "", f"timeout after {timeout}s: {' '.join(cmd)}"
+    finally:
+        # a forked call still running after its harness returned (never expected)
+        try:
+            os.killpg(p.pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            pass
 
 
 def short(s, n=400):
