@@ -54,8 +54,10 @@ end <moduleName>
 * **`Expr.unreachable ty`** is `(default : ty)` (dead code).
 * **Laws** become `theorem name (params) : claim = true` when the claim cannot trap, and
   `theorem name (params) : (show Except Trap Bool from do …) = Except.ok true` otherwise —
-  exactly "the claim evaluates to `true`". `name.check params : Bool` evaluates the claim
-  (`false` on a trap) for `#guard`. Every theorem is stated `by sorry` for now.
+  exactly "the claim evaluates to `true`". The proof is `by` + the captured proof text
+  (re-indented); laws without a proof get `by sorry` and are listed in the header comment and
+  in `unprovedLaws`. `name.check params : Bool` evaluates the claim (`false` on a trap) for
+  `#guard`.
 * **Externs** are `opaque` (uninterpreted in proofs; `#eval` reports `trap: unreachable`).
 
 Unsupported (reported as errors): recursive functions (they would need a termination proof).
@@ -763,8 +765,30 @@ def emitFunc (env : Env) (f : Func) : Except String String := do
     return doc ++ header ++ " " ++ opener ++ "\n" ++
       renderBody "  " (prologue ++ ce.lines ++ final) ++ "\n"
 
-/-- Emit one law: theorem + `.check`. -/
-def emitLaw (env : Env) (l : Law) : Except String String := do
+/-- Re-indent captured proof text: the first line is already trimmed; continuation lines keep
+their indentation relative to the least-indented one. -/
+def proofLines (text : String) : List String :=
+  let ls := text.splitOn "\n"
+  let blank (l : String) := l.toList.all (·.isWhitespace)
+  let indentOf (l : String) := (l.toList.takeWhile (fun c => c == ' ' || c == '\t')).length
+  let trimR (cs : List Char) := String.ofList (cs.reverse.dropWhile (·.isWhitespace)).reverse
+  match ls with
+  | [] => ["sorry"]
+  | first :: rest =>
+    let m := rest.foldl (fun m l => if blank l then m else min m (indentOf l)) 1000000
+    let out := trimR (first.toList.dropWhile (·.isWhitespace)) ::
+      rest.map fun l => if blank l then "" else trimR (l.toList.drop m)
+    let out := (out.reverse.dropWhile (· == "")).reverse
+    if out.all (· == "") then ["sorry"] else out
+
+/-- A law is unproved when it has no proof text (or only whitespace). -/
+def lawUnproved (l : Law) : Bool :=
+  match l.proof with
+  | none => true
+  | some t => t.toList.all (·.isWhitespace)
+
+/-- Emit one law: theorem + `.check`. Returns the text and whether it is unproved. -/
+def emitLaw (env : Env) (l : Law) : Except String (String × Bool) := do
   let s := sumExpr {} l.claim
   let lname := env.gname l.name
   let locals := localNames env (l.params.map (·.name) ++ s.binders)
@@ -780,8 +804,13 @@ def emitLaw (env : Env) (l : Law) : Except String String := do
     else match toPureTerm "      " (ce.lines ++ [.line s!"pure {ce.term}"]) with
       | some t => s!"\n    (\n{"\n".intercalate t}) = true"
       | none => s!"\n    (Id.run do\n{body "      "}) = true"
-  let thm := s!"/-- Clever law `{l.name}`. -/\n" ++
-    s!"theorem {lname}{bs} :{stmt} := by\n  sorry\n"
+  let unproved := lawUnproved l
+  let proof := match l.proof with
+    | some t => if unproved then ["sorry"] else proofLines t
+    | none => ["sorry"]
+  let proofStr := "\n".intercalate (proof.map ("  " ++ ·))
+  let thm := s!"/-- Clever law `{l.name}`{if unproved then " (unproved)" else ""}. -/\n" ++
+    s!"theorem {lname}{bs} :{stmt} := by\n{proofStr}\n"
   let checkBody :=
     if traps then
       s!"  match (show Except Trap Bool from do\n{body "      "}) with\n  | .ok b => b\n  | .error _ => false"
@@ -791,7 +820,7 @@ def emitLaw (env : Env) (l : Law) : Except String String := do
       | none => s!"  Id.run do\n{body "    "}"
   let check := s!"/-- Evaluate the claim of law `{l.name}` (`false` if it traps). -/\n" ++
     s!"def {lname}.check{bs} : Bool :=\n{checkBody}\n"
-  return thm ++ "\n" ++ check
+  return (thm ++ "\n" ++ check, unproved)
 
 /-! ## Prelude -/
 
@@ -947,6 +976,17 @@ def buildEnv (p : Program) (moduleName : String) : Except String (Env × List Fu
   let funcs := order.filterMap p.findFunc?
   return ({ prog := p, gnames, fnames, sigs }, funcs)
 
+/-- Names of the laws emitted with `by sorry`. -/
+def unprovedLaws (p : Program) : List String :=
+  (p.laws.filter lawUnproved).map (·.name)
+
+/-- `PROOF_STATUS.md`-style summary of the laws of `p`. -/
+def proofStatus (p : Program) (moduleName : String) : String :=
+  let row (l : Law) :=
+    s!"| `{l.name}` | {if lawUnproved l then "**sorry**" else "proof given"} |"
+  s!"# Proof status: `{moduleName}`\n\n| law | status |\n|---|---|\n" ++
+    String.join (p.laws.map (row · ++ "\n"))
+
 def emitRecord (env : Env) (d : DataDef) : String :=
   let rn := env.rname d.name
   let fields := d.fields.map fun f => s!"  {env.fname d.name f.name} : {tyStr env f.ty}\n"
@@ -969,10 +1009,12 @@ def emitLeanModel (p : Core.Program) (moduleName : String) : Except String Strin
     s!"/-- Clever: `const {c.name}: {c.ty}` -/\ndef {env.gname c.name} : {tyStr env c.ty} :=\n  {valueTerm env c.value}\n"
   let fs ← funcs.mapM (emitFunc env)
   let laws ← p.laws.mapM (emitLaw env)
+  let unproved := unprovedLaws p
+  let unprovedList := if unproved.isEmpty then "none" else ", ".intercalate unproved
   let header := s!"/-
   Lean model of a Clever program, generated by `clever lean` (Clever.Backend.LeanModel).
   Do not edit. Its meaning matches the reference interpreter (Clever/Flow/Interp.lean).
-  Functions: {p.funcs.length}, laws: {p.laws.length}
+  Functions: {p.funcs.length}, laws: {p.laws.length}, unproved laws (by sorry): {unprovedList}
 -/
 import Std.Tactic.BVDecide
 
@@ -989,7 +1031,7 @@ namespace {modName}
     if xs.isEmpty then "" else s!"/-! ## {title} -/\n\n" ++ "\n".intercalate xs ++ "\n"
   return header ++ "/-! ## Prelude -/\n\n" ++ prelude ++ "\n" ++
     sec "Records" records ++ sec "Constants" consts ++ sec "Functions" fs ++
-    sec "Laws" laws ++
+    sec "Laws" (laws.map (·.1)) ++
     s!"end {modName}\n"
 
 end Clever.Backend.LeanModel
