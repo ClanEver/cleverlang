@@ -95,7 +95,10 @@ def reservedNames : List String :=
    "pure", "default", "decide", "Id", "Except", "Vector", "BitVec", "UInt8", "UInt16",
    "UInt32", "UInt64", "Bool", "Unit", "Nat", "String", "true", "false", "toString", "IO",
    "List", "ForInStep", "Std", "Inhabited", "Monad", "ForIn", "ite", "dite", "id", "not",
-   "and", "or", "xor", "bne", "max", "min", "throw", "Repr", "BEq", "DecidableEq"]
+   "and", "or", "xor", "bne", "max", "min", "throw", "Repr", "BEq", "DecidableEq",
+   -- suffixes of generated helpers (`f.run`, `law.check`, `Range64.mk`/`.forIn`): inside
+   -- `def f.run` the name `run` resolves to `f.run` itself, so a user `run` must be renamed
+   "run", "check", "mk", "forIn"]
 
 /-- Field names that clash with auto-generated structure declarations. -/
 def reservedFields : List String :=

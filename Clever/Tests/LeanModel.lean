@@ -501,10 +501,53 @@ def recCalls : List (String × List Value × String) := [
   ("callNoop", [uintV .w64 3], "3")
 ]
 
+/-! ## Program 4: helper-suffix names (`run`, `check`, `mk`) and `intro` proofs
+
+User functions named like the generated helpers (`f.run`, `law.check`) must be renamed:
+inside `def run.run` the name `run` resolves to `run.run` itself. Law theorems state their
+parameters after the colon (`∀ x, …`), so proof text may start with `intro`. -/
+
+def nRun := func "run" [param "x" u64] u64 (var "x")
+def nCheck := func "check" [param "x" u64] u64 (bin .addWrap (var "x") (lit 1))
+def nMk := func "mk" [param "run" u64, param "check" u64] u64 (bin .bxor (var "run") (var "check"))
+
+def namesProg : Program := {
+  funcs := [nRun, nCheck, nMk]
+  laws := [
+    law "xor_self" [param "x" u64] (bin .eq (bin .bxor (var "x") (var "x")) (lit 0))
+      (some "intro x; simp"),
+    law "xor_self_bv" [param "x" u64] (bin .eq (bin .bxor (var "x") (var "x")) (lit 0))
+      (some "bv_decide"),
+    law "xor_self_simp" [param "x" u64] (bin .eq (bin .bxor (var "x") (var "x")) (lit 0))
+      (some "simp"),
+    law "check_succ" [param "x" u64]
+      (bin .eq (call u64 "check" [.val (var "x")]) (bin .addWrap (call u64 "run" [.val (var "x")]) (lit 1)))
+      (some "intro y\n  simp [u_check, u_run]"),
+    law "mk_self" [param "a" u64, param "b" u64]
+      (bin .eq (call u64 "mk" [.val (var "a"), .val (var "a")]) (bin .bxor (var "b") (var "b")))
+      (some "intro a b\n  simp [u_mk]"),
+    law "run_example" [] (bin .eq (call u64 "run" [.val (lit 4)]) (lit 4)) (some "decide")
+  ]
+}
+
+def namesCalls : List (String × List Value × String) := [
+  ("run", [uintV .w64 7], "7"),
+  ("check", [uintV .w64 maxU64], "0"),
+  ("mk", [uintV .w64 6, uintV .w64 3], "5")
+]
+
 /-! ## Emission and checks -/
 
 def models : List (String × Program × List (String × List Value × String)) :=
-  [("Gold", goldProg, goldCalls), ("Arrays", arrProg, arrCalls), ("Records", recProg, recCalls)]
+  [("Gold", goldProg, goldCalls), ("Arrays", arrProg, arrCalls), ("Records", recProg, recCalls),
+   ("Names", namesProg, namesCalls)]
+
+/-- Extra `#guard`s on `<law>.check` helpers (Lean names as emitted). -/
+def lawGuards : String → List String
+  | "Names" => ["#guard Names.check_succ.check 5", "#guard Names.check_succ.check 18446744073709551615",
+                "#guard Names.mk_self.check 3 9", "#guard Names.xor_self.check 42",
+                "#guard Names.run_example.check"]
+  | _ => []
 
 /-- The emitted model followed by the `#guard`s for its calls and its law checks. -/
 def modelWithTests (name : String) (p : Program) (calls : List (String × List Value × String)) :
@@ -513,7 +556,7 @@ def modelWithTests (name : String) (p : Program) (calls : List (String × List V
   let guards ← calls.mapM fun (fn, args, exp) => emitGuardCall p name fn args exp
   let evals ← (calls.take 2).mapM fun (fn, args, _) => emitEvalCall p name fn args
   return src ++ "\n-- Tests appended by Clever/Tests/LeanModel.lean\n" ++
-    "\n".intercalate (guards ++ evals) ++ "\n"
+    "\n".intercalate (guards ++ evals ++ lawGuards name) ++ "\n"
 
 def isOk : Except String α → Bool
   | .ok _ => true
@@ -545,6 +588,19 @@ def contains (s pat : String) : Bool := (s.splitOn pat).length > 1
   | .ok s => contains s "def u_max " && contains s "«end» : (Vector Pair 2)" &&
              contains s "f_mk : UInt8" && contains s "(l_pure : UInt64)" &&
              contains s "opaque host (x : UInt64) : Except Trap UInt64"
+  | .error _ => false
+
+-- helper suffixes are reserved; law binders are after the colon
+#guard match emitLeanModel namesProg "Names" with
+  | .ok s => contains s "def u_run (x : UInt64) : UInt64 :=" &&
+             contains s "def u_run.run (x : UInt64) : String :=" &&
+             contains s "def u_check.run (x : UInt64) : String :=" &&
+             contains s "def u_mk (l_run : UInt64) (l_check : UInt64) : UInt64 :=" &&
+             contains s "theorem xor_self : ∀ (x : UInt64), " &&
+             contains s "theorem mk_self : ∀ (a : UInt64) (b : UInt64), " &&
+             contains s "theorem run_example : " &&
+             contains s "def xor_self.check (x : UInt64) : Bool :=" &&
+             !contains s "def run " && !contains s "def check "
   | .error _ => false
 
 -- recursion is rejected
