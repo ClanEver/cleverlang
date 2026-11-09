@@ -6,14 +6,14 @@ import Std.Data.HashMap
 Bounded, target-independent Flow optimizations, implemented in Lean.
 
 Small pointer helpers are inlined to expose fixed stack-buffer accesses. Forward unsigned
-interval analysis and constant folding simplify arithmetic and branches; loops and unknown
-values are treated conservatively. Scalar definitions left dead by folding are removed.
-The reference interpreter path stays unoptimized, allowing differential tests to compare
-the two independently. These passes are tested, not yet proved semantics-preserving.
-They never treat a source law as an assumption.
+interval analysis and constant folding simplify arithmetic and branches. Non-escaping,
+fixed-offset stack buffers are promoted to mutable scalar locals. The reference interpreter
+path stays unoptimized, allowing differential tests to compare the two independently.
+
+These passes are tested, not yet proved semantics-preserving. They never treat a source law
+as an assumption. Unknown aliases, mixed-width overlapping accesses and loops are conservative.
 -/
 namespace Clever.Flow.Optimize
-
 partial def cost (xs : List Inst) : Nat := xs.foldl (fun n i => n + match i with
   | .block _ b | .loop _ b => 1 + cost b
   | .ite _ t e => 1 + cost t + cost e
@@ -331,9 +331,75 @@ def prune (f : Func) : Func := Id.run do
     body := pruneBody live body
   return { f with body }
 
+/-- Reject any use except exact fixed-offset scalar loads/stores into this buffer. -/
+partial def accesses (id size : Nat) (xs : List Inst) : Option (List (Nat × W)) := do
+  let mut out := []
+  for i in xs do
+    match i with
+    | .alloca d .. => if d == id then pure ()
+    | .load _ w a | .store w a _ =>
+      if addrMentions id a then
+        unless a.base == .local id && a.index.isNone &&
+            a.offset % w.bytes == 0 && a.offset + w.bytes ≤ size do none
+        out := (a.offset, w) :: out
+      if let .store _ _ v := i then
+        if mentions id v then none
+    | .block _ b | .loop _ b => out := out ++ (← accesses id size b)
+    | .ite c t e =>
+      if mentions id c then none
+      out := out ++ (← accesses id size t) ++ (← accesses id size e)
+    | .bin _ _ _ a b => if mentions id a || mentions id b then none
+    | .not _ _ a | .zext _ _ _ a | .trunc _ _ _ a | .mov _ a =>
+      if mentions id a then none
+    | .addr _ a | .memset a .. => if addrMentions id a then none
+    | .memcpy a b _ => if addrMentions id a || addrMentions id b then none
+    | .call _ _ _ vs | .ret vs => if vs.any (mentions id) then none
+    | .select _ _ c a b => if [c, a, b].any (mentions id) then none
+    | .brIf c _ => if mentions id c then none
+    | _ => pure ()
+  return out.eraseDups
+
+partial def promoteBody (id : LocalId) (slots : List (Nat × W × LocalId))
+    (xs : List Inst) : List Inst := xs.flatMap fun i => match i with
+  | .alloca d .. => if d == id then
+      slots.map (fun (_, w, s) => Inst.mov s (.imm w 0)) else [i]
+  | .load d w a => if a.base == .local id then
+      match slots.find? (fun (o, v, _) => o == a.offset && v == w) with
+      | some (_, _, s) => [.mov d (.local s)]
+      | none => [i]
+    else [i]
+  | .store w a v => if a.base == .local id then
+      match slots.find? (fun (o, t, _) => o == a.offset && t == w) with
+      | some (_, _, s) => [.mov s v]
+      | none => [i]
+    else [i]
+  | .block l b => [.block l (promoteBody id slots b)]
+  | .loop l b => [.loop l (promoteBody id slots b)]
+  | .ite c t e => [.ite c (promoteBody id slots t) (promoteBody id slots e)]
+  | _ => [i]
+
+def promote (f : Func) : Func := Id.run do
+  let mut f := f
+  -- Lower puts stack allocations in the prologue. Do not promote nested allocations.
+  for i in f.body do
+    if let .alloca id size _ := i then
+      if size == 0 || size > 256 then continue
+      let some fields := accesses id size f.body | continue
+      -- Different widths or partially overlapping accesses must stay in memory.
+      if fields.any (fun (a, w) => fields.any fun (b, v) =>
+          (a != b || w != v) && a < b + v.bytes && b < a + w.bytes) then continue
+      let start := f.nextLocalId
+      let slots := fields.zipIdx |>.map fun ((off, w), k) => (off, w, start + k)
+      let locals := slots.map fun (off, w, id) =>
+        ({ id, name := s!"scalar_{off}", ty := .bv w, mutable := true } : Local)
+      f := { f with locals := f.locals ++ locals, body := promoteBody id slots f.body }
+  return f
+
 def optimizeFunc (m : Module) (f : Func) : Func := Id.run do
   let (body, st) := (inlineBody m 2 f.body).run ⟨f.locals, f.nextLocalId, 4000⟩
   let f := { f with body, locals := st.locals }
+  let f := { f with body := ((foldBody f f.body).run {}).1 }
+  let f := promote (prune f)
   return prune { f with body := ((foldBody f f.body).run {}).1 }
 
 def optimize (m : Module) : Except String Module := do
