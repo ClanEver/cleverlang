@@ -3,16 +3,19 @@ import Clever.Core.Core
 /-!
 # Clever.Backend.LeanModel — typed Core → Lean 4 model
 
-Owner: Lean-model component. The emitted file builds with core Lean 4.34 only (no Mathlib).
+Owner: Lean-model component. The emitted file builds with core Lean 4.34 only (no Mathlib;
+it imports `Std.Tactic.BVDecide`, which ships with Lean, so laws can use `bv_decide`).
 
 ## Shape of the emitted file
 
 ```
+import Std.Tactic.BVDecide
 namespace <moduleName>
   -- prelude: Trap, Render, checked-op helpers per width, index helpers, loop ranges
   -- records    (structure, topologically ordered)
   -- consts     (def, from the folded `Const.value`)
   -- functions  (def / opaque for externs, topologically ordered by calls)
+  -- laws       (theorem, then `<law>.check`)
 end <moduleName>
 ```
 
@@ -49,6 +52,10 @@ end <moduleName>
   call site the place passed is read, and the returned value is written back to it.
   `&` parameters take the pointee value.
 * **`Expr.unreachable ty`** is `(default : ty)` (dead code).
+* **Laws** become `theorem name (params) : claim = true` when the claim cannot trap, and
+  `theorem name (params) : (show Except Trap Bool from do …) = Except.ok true` otherwise —
+  exactly "the claim evaluates to `true`". `name.check params : Bool` evaluates the claim
+  (`false` on a trap) for `#guard`. Every theorem is stated `by sorry` for now.
 * **Externs** are `opaque` (uninterpreted in proofs; `#eval` reports `trap: unreachable`).
 
 Unsupported (reported as errors): recursive functions (they would need a termination proof).
@@ -756,6 +763,36 @@ def emitFunc (env : Env) (f : Func) : Except String String := do
     return doc ++ header ++ " " ++ opener ++ "\n" ++
       renderBody "  " (prologue ++ ce.lines ++ final) ++ "\n"
 
+/-- Emit one law: theorem + `.check`. -/
+def emitLaw (env : Env) (l : Law) : Except String String := do
+  let s := sumExpr {} l.claim
+  let lname := env.gname l.name
+  let locals := localNames env (l.params.map (·.name) ++ s.binders)
+  let fc : FCtx := { env, locals, assigned := s.assigned, mutParams := [], retTy := .bool }
+  let (ce, _) ← (compileExpr fc l.claim).run 0
+  let traps := s.traps || s.calls.any fun c => (env.sig? c).map (·.mayTrap) |>.getD true
+  let bs := binderStr env locals l.params
+  let bs := if bs.isEmpty then "" else " " ++ bs
+  let body (ind : String) := renderBody ind (ce.lines ++ [.line s!"pure {ce.term}"])
+  let stmt :=
+    if traps then s!"\n    (show Except Trap Bool from do\n{body "      "}) = Except.ok true"
+    else if ce.lines.isEmpty then s!" {ce.term} = true"
+    else match toPureTerm "      " (ce.lines ++ [.line s!"pure {ce.term}"]) with
+      | some t => s!"\n    (\n{"\n".intercalate t}) = true"
+      | none => s!"\n    (Id.run do\n{body "      "}) = true"
+  let thm := s!"/-- Clever law `{l.name}`. -/\n" ++
+    s!"theorem {lname}{bs} :{stmt} := by\n  sorry\n"
+  let checkBody :=
+    if traps then
+      s!"  match (show Except Trap Bool from do\n{body "      "}) with\n  | .ok b => b\n  | .error _ => false"
+    else if ce.lines.isEmpty then s!"  {ce.term}"
+    else match toPureTerm "    " (ce.lines ++ [.line s!"pure {ce.term}"]) with
+      | some t => "\n".intercalate t
+      | none => s!"  Id.run do\n{body "    "}"
+  let check := s!"/-- Evaluate the claim of law `{l.name}` (`false` if it traps). -/\n" ++
+    s!"def {lname}.check{bs} : Bool :=\n{checkBody}\n"
+  return thm ++ "\n" ++ check
+
 /-! ## Prelude -/
 
 def preludeCommon : String := "/-- Why a computation trapped (mirrors `Clever.Flow.TrapReason`). -/
@@ -769,6 +806,9 @@ def Trap.toString : Trap → String
   | .unreachable => \"unreachable\"
 
 instance : ToString Trap := ⟨Trap.toString⟩
+
+-- Lets `decide` settle claims about trapping computations on concrete inputs.
+deriving instance DecidableEq for Except
 
 /-- `clever run`-style rendering of values. -/
 class Render (α : Type) where
@@ -799,6 +839,20 @@ instance {α : Type} {n : Nat} [Render α] : Render (Vector α n) :=
 /-- Array write (no-op out of range; only used after a check or on proved indices). -/
 @[simp] def vset {α : Type} {n : Nat} (v : Vector α n) (i : Nat) (x : α) : Vector α n :=
   if h : i < n then v.set i x h else v
+
+/-! Simp lemmas that make `simp [f]` normalise the `do` blocks of the model. -/
+@[simp] theorem except_pure_ok {ε α} (a : α) : (pure a : Except ε α) = .ok a := rfl
+@[simp] theorem except_ok_bind {ε α β} (a : α) (f : α → Except ε β) :
+    ((Except.ok a : Except ε α) >>= f) = f a := rfl
+@[simp] theorem except_error_bind {ε α β} (e : ε) (f : α → Except ε β) :
+    ((Except.error e : Except ε α) >>= f) = .error e := rfl
+@[simp] theorem except_ite_bind {ε α β} (c : Prop) [Decidable c] (x y : Except ε α)
+    (f : α → Except ε β) : ((if c then x else y) >>= f) = if c then x >>= f else y >>= f := by
+  split <;> rfl
+@[simp] theorem except_cond_bind {ε α β} (c : Bool) (x y : Except ε α) (f : α → Except ε β) :
+    ((bif c then x else y) >>= f) = bif c then x >>= f else y >>= f := by
+  cases c <;> rfl
+@[simp] theorem id_run_pure' {α} (x : α) : Id.run (pure x : Id α) = x := rfl
 
 /-- `fuel` iterations of a `for` body starting at index `i`; structural on `fuel`. -/
 def loopNat {m : Type u → Type v} {β : Type u} [Monad m] (i : Nat) :
@@ -914,15 +968,19 @@ def emitLeanModel (p : Core.Program) (moduleName : String) : Except String Strin
   let consts := p.consts.map fun c =>
     s!"/-- Clever: `const {c.name}: {c.ty}` -/\ndef {env.gname c.name} : {tyStr env c.ty} :=\n  {valueTerm env c.value}\n"
   let fs ← funcs.mapM (emitFunc env)
-  unless p.laws.isEmpty do throw "LeanModel: laws are not supported yet"
+  let laws ← p.laws.mapM (emitLaw env)
   let header := s!"/-
   Lean model of a Clever program, generated by `clever lean` (Clever.Backend.LeanModel).
   Do not edit. Its meaning matches the reference interpreter (Clever/Flow/Interp.lean).
   Functions: {p.funcs.length}, laws: {p.laws.length}
 -/
+import Std.Tactic.BVDecide
 
 set_option linter.unusedVariables false
+set_option linter.unusedSimpArgs false
 set_option autoImplicit true
+-- the kernel needs headroom for `simp` proofs over 64-bit literals
+set_option maxRecDepth 100000
 
 namespace {modName}
 
@@ -931,6 +989,7 @@ namespace {modName}
     if xs.isEmpty then "" else s!"/-! ## {title} -/\n\n" ++ "\n".intercalate xs ++ "\n"
   return header ++ "/-! ## Prelude -/\n\n" ++ prelude ++ "\n" ++
     sec "Records" records ++ sec "Constants" consts ++ sec "Functions" fs ++
+    sec "Laws" laws ++
     s!"end {modName}\n"
 
 end Clever.Backend.LeanModel
