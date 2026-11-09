@@ -499,16 +499,150 @@ def promote (f : Func) : Func := Id.run do
       f := { f with locals := f.locals ++ locals, body := promoteBody id slots f.body }
   return f
 
+/-! ## If-conversion (wasm)
+
+Canonical field code branches on carries and borrows (`if (s < a) { s + EPSILON } else
+{ canon(s) }`). On random data those branches mispredict; LLVM if-converts them, while the
+direct wasm backend emitted each one as a wasm `if`. Here a two-armed `ite` whose arms are
+small and *speculatable* becomes straight-line code ending in one `select` per written slot.
+
+An arm is speculatable if every instruction is one of
+* a pure scalar instruction that cannot trap or violate a backend precondition on any input
+  (`bin` except `udiv`/`urem`, `shl`/`lshr` only by an immediate below the width; `not`,
+  `zext`, `trunc`, `select`, `mov`), or
+* a guard `ite g [trap r] []` (e.g. a checked add's overflow test).
+
+Both arms are then executed: writes to slots go to fresh temps (later reads in the same arm
+see them), temps are fresh already (each is read only inside its own arm), and each guard is
+re-guarded by its arm's condition, `ite (armCond ∧ g) [trap r] []`, so it fires exactly when
+it fired before. Finally every slot written by either arm gets
+`select slot c thenValue elseValue`. The two arms' guards cannot both be active, and real
+targets do not distinguish trap reasons, so the observable behaviour is unchanged. -/
+
+def speculatable : Inst → Bool
+  | .bin _ op w _ b => match op with
+    | .udiv | .urem => false
+    | .shl | .lshr => match b with
+      | .imm _ n => n < w.bits
+      | _ => false
+    | _ => true
+  | .not .. | .zext .. | .trunc .. | .select .. | .mov .. => true
+  | _ => false
+
+def setDst (d : LocalId) : Inst → Inst
+  | .bin _ k w a b => .bin d k w a b
+  | .not _ w a => .not d w a
+  | .zext _ x y a => .zext d x y a
+  | .trunc _ x y a => .trunc d x y a
+  | .select _ ty c a b => .select d ty c a b
+  | .mov _ a => .mov d a
+  | i => i
+
+def dstOf? : Inst → Option LocalId
+  | .bin d .. | .not d .. | .zext d .. | .trunc d .. | .select d .. | .mov d .. => some d
+  | _ => none
+
+/-- Largest arm (in instructions) that is executed unconditionally. -/
+def ifConvertLimit : Nat := 12
+
+structure ConvSt where
+  locals : Array Local
+  next : Nat
+
+def freshConv (ty : VTy) (name : String := "ifc") : StateM ConvSt LocalId := do
+  let s ← get
+  set { s with locals := s.locals.push { id := s.next, name, ty }, next := s.next + 1 }
+  return s.next
+
+def tyOf (st : ConvSt) (id : LocalId) : Option Local := st.locals.find? (·.id == id)
+
+/-- Speculate one arm under `armCond`: rewritten code and the final value of each slot it
+writes, or `none` if the arm is not speculatable. -/
+def specArm (armCond : Operand) (xs : List Inst) :
+    StateM ConvSt (Option (List Inst × List (LocalId × Operand))) := do
+  let mut out : Array Inst := #[]
+  let mut slots : List (LocalId × Operand) := []
+  for i in xs do
+    let sub : Operand → Operand := fun o => match o with
+      | .local id => ((slots.find? (·.1 == id)).map (·.2)).getD o
+      | _ => o
+    let i : Inst := match i with
+      | .bin d k w a b => .bin d k w (sub a) (sub b)
+      | .not d w a => .not d w (sub a)
+      | .zext d x y a => .zext d x y (sub a)
+      | .trunc d x y a => .trunc d x y (sub a)
+      | .select d ty c a b => .select d ty (sub c) (sub a) (sub b)
+      | .mov d a => .mov d (sub a)
+      | .ite g t e => .ite (sub g) t e
+      | i => i
+    match i with
+    | .ite g [.trap r] [] =>
+      let gc ← freshConv (.bv .w1) "ifc_guard"
+      out := out.push (.bin gc .and .w1 armCond g) |>.push (.ite (.local gc) [.trap r] [])
+    | _ =>
+      unless speculatable i do return none
+      let some d := dstOf? i | return none
+      let some l := tyOf (← get) d | return none
+      if l.mutable then
+        let t ← freshConv l.ty "ifc_slot"
+        out := out.push (setDst t i)
+        slots := (d, .local t) :: slots.filter (·.1 != d)
+      else out := out.push i
+  return some (out.toList, slots)
+
+partial def ifConvertBody (xs : List Inst) : StateM ConvSt (List Inst) := do
+  let mut out : Array Inst := #[]
+  for i in xs do
+    match i with
+    | .block l b => out := out.push (.block l (← ifConvertBody b))
+    | .loop l b => out := out.push (.loop l (← ifConvertBody b))
+    | .ite c t e =>
+      let t ← ifConvertBody t
+      let e ← ifConvertBody e
+      let keep := Inst.ite c t e
+      let guardOnly := match t, e with
+        | [.trap _], [] => true
+        | _, _ => false
+      if guardOnly || cost t > ifConvertLimit || cost e > ifConvertLimit then
+        out := out.push keep; continue
+      let saved ← get
+      -- The arms may overwrite a slot used as the condition: snapshot it.
+      let c' ← freshConv (.bv .w1) "ifc_cond"
+      let nc ← freshConv (.bv .w1) "ifc_ncond"
+      let some (t', ts) ← specArm (.local c') t | set saved; out := out.push keep; continue
+      let some (e', es) ← specArm (.local nc) e | set saved; out := out.push keep; continue
+      let st ← get
+      let written := ((ts.map (·.1)) ++ (es.map (·.1))).eraseDups.mergeSort (· ≤ ·)
+      let mut sels : Array Inst := #[]
+      let mut ok := true
+      for sl in written do
+        let some l := tyOf st sl | ok := false; break
+        let vt := ((ts.find? (·.1 == sl)).map (·.2)).getD (.local sl)
+        let ve := ((es.find? (·.1 == sl)).map (·.2)).getD (.local sl)
+        sels := sels.push (.select sl l.ty (.local c') vt ve)
+      unless ok do set saved; out := out.push keep; continue
+      out := out.push (.mov c' c) |>.push (.bin nc .xor .w1 (.local c') (.imm .w1 1))
+      out := out ++ t'.toArray ++ e'.toArray ++ sels
+    | _ => out := out.push i
+  return out.toList
+
+def ifConvert (f : Func) : Func :=
+  let (body, st) := (ifConvertBody f.body).run ⟨f.locals.toArray, f.nextLocalId⟩
+  { f with body, locals := st.locals.toList }
+
 def optimizeFunc (m : Module) (wasm : Bool) (f : Func) : Func := Id.run do
   let facts : Facts := { boolSelect := wasm }
   let (body, st) := (inlineBody m 2 f.body).run ⟨f.locals, f.nextLocalId, 4000⟩
   let f := { f with body, locals := st.locals }
   let f := { f with body := ((foldBody f f.body).run facts).1 }
   let f := promote (prune f)
+  let f := prune { f with body := ((foldBody f f.body).run facts).1 }
+  if !wasm then return f
+  let f := ifConvert f
   return prune { f with body := ((foldBody f f.body).run facts).1 }
 
-/-- `wasm` enables the wasm-only steps: flattening small scalar helpers (`inlineScalars`)
-and rewriting boolean-times-value products to selects. -/
+/-- `wasm` enables the wasm-only steps: flattening small scalar helpers (`inlineScalars`),
+rewriting boolean-times-value products to selects and if-conversion (`ifConvert`). -/
 def optimize (m : Module) (wasm : Bool := false) : Except String Module := do
   let m := if wasm then inlineScalars m else m
   let m := { m with funcs := m.funcs.map (optimizeFunc m wasm) }
