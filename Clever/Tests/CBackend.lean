@@ -374,6 +374,19 @@ def recBump : Func := fn "rec_bump" [0] []
    .bin 3 .add .w128 (lc 2) (.imm .w128 (2 ^ 100 + 5)), .store .w128 (at_ 0 32) (lc 3),
    .not 4 .w1 (lc 1), .store .w1 (at_ 0 16) (lc 4)]
 
+def tblValue (k : Nat) : Nat := (k * k * 257 + 3) % 65536
+
+def tblSeg : DataSeg :=
+  { name := "tbl", align := 2,
+    bytes := ((List.range 16).flatMap fun k => [UInt8.ofNat (tblValue k % 256),
+                                                 UInt8.ofNat (tblValue k / 256)]).toArray }
+
+/-- Checked lookup into a data segment (`outOfBounds` trap). -/
+def tableLookup : Func := fn "table_lookup" [0] [.bv .w16]
+  [mkLocal 0 "i" u32, mkLocal 1 "inb" bool_, mkLocal 2 "p" .ptr, mkLocal 3 "v" (.bv .w16)]
+  [.bin 1 .ult .w32 (lc 0) (i32 16), .ite (lc 1) [] [.trap .outOfBounds],
+   .dataAddr 2 "tbl", .load 3 .w16 (atIx 2 (lc 0) 2), .ret [lc 3]]
+
 def boolEqv : Func := fn "bool_eqv" [0, 1] [bool_]
   [mkLocal 0 "a" bool_, mkLocal 1 "b" bool_, mkLocal 2 "x" bool_, mkLocal 3 "n" bool_]
   [.bin 2 .xor .w1 (lc 0) (lc 1), .not 3 .w1 (lc 2), .ret [lc 3]]
@@ -433,9 +446,10 @@ def deadStatic : Func := fn "dead" [0] []
 
 /-- Hand-built Flow functions for `tests/c/progs_harness.c`. -/
 def progsModule : Module := {
-  funcs := [glAdd, glMul, sumSq, countPairs, revSum, makeArr, recSum, recBump, boolEqv, isEven,
-            shiftBytes, checkedAdd, shlChecked, pick, alwaysTrap, u128Mix, noBackEdge, relaxed,
-            deadStatic]
+  funcs := [glAdd, glMul, sumSq, countPairs, revSum, makeArr, recSum, recBump, tableLookup,
+            boolEqv, isEven, shiftBytes, checkedAdd, shlChecked, pick, alwaysTrap, u128Mix,
+            noBackEdge, relaxed, deadStatic]
+  datas := [tblSeg, { name := "unused_seg", bytes := #[1, 2, 3] }]
   target := some .c }
 
 /-! ## `#guard` checks -/
@@ -468,7 +482,10 @@ open Clever.Core in
 -- shapes of the output
 #guard contains (outOf progsModule) "uint64_t gl_add(uint64_t v0_a, uint64_t v1_b)"
 #guard contains (outOf progsModule) "void make_arr(uint8_t *v0_sret, uint64_t v1_seed)"
+#guard contains (outOf progsModule) "__builtin_trap(); /* index out of bounds */"
 #guard contains (outOf progsModule) "__builtin_trap(); /* unreachable: fell off the end */"
+#guard contains (outOf progsModule) "static _Alignas(2) const uint8_t clv_d0_tbl[32]"
+#guard !contains (outOf progsModule) "unused_seg"     -- unreferenced data is not printed
 #guard contains (outOf progsModule) "(uint64_t)(((clv_u128)v0_a * v1_b) >> 64)"
 #guard contains (outOf progsModule) "(((clv_u128)UINT64_C(0x1000000000) << 64) | UINT64_C(0x5))"
 #guard !contains (outOf progsModule) "v2_unused"      -- unreferenced locals are not declared

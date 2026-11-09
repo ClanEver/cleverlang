@@ -117,6 +117,8 @@ structure FCtx where
 structure MCtx where
   /-- Flow function name ↦ (C symbol, function). -/
   funcs   : Std.HashMap String (String × Func)
+  /-- Data segment name ↦ C name. -/
+  datas   : Std.HashMap String String
 
 structure PState where
   out       : Array String := #[]
@@ -339,6 +341,11 @@ partial def inst (mc : MCtx) (fc : FCtx) (ind : String) (encl : List String) : I
                   stackDecl := st.stackDecl.push s!"  _Alignas({al}) uint8_t {buf}[{max size 1}];" }
     if size > 0 then emit s!"{ind}__builtin_memset({buf}, 0, {size});"
     emit s!"{ind}{d} = {buf};"
+  | .dataAddr dst seg => do
+    let d ← expectDst fc dst .ptr "dataAddr"
+    match mc.datas.get? seg with
+    | some n => emit s!"{ind}{d} = (uint8_t *){n};"
+    | none => fail s!"C backend: function {fc.fname}: unknown data segment {seg}"
   | .addr dst a => do
     let d ← expectDst fc dst .ptr "addr"
     emit s!"{ind}{d} = {← addrExpr fc a};"
@@ -553,6 +560,30 @@ def runtimePrelude : List String := [
   "static inline __attribute__((unused)) void clv_st128(uint8_t *p, clv_u128 v) { __builtin_memcpy(p, &v, 16); }",
   ""]
 
+/-- Data segment as a `static const` array. -/
+def emitData (cname : String) (d : DataSeg) : List String :=
+  let al := nextPow2 (max d.align 1)
+  let bytes := d.bytes.toList
+  let rec chunks (bs : List UInt8) (fuel : Nat) : List String :=
+    match fuel with
+    | 0 => []
+    | fuel + 1 =>
+      if bs.isEmpty then [] else
+      ("  " ++ ", ".intercalate ((bs.take 16).map fun b => hexNat b.toNat) ++ ",") ::
+        chunks (bs.drop 16) fuel
+  let body := if bytes.isEmpty then ["  0"] else chunks bytes bytes.length
+  [s!"/* data segment {commentSafe d.name} ({bytes.length} bytes) */",
+   s!"static _Alignas({al}) const uint8_t {cname}[{max bytes.length 1}] = \{"] ++ body ++
+   ["};", ""]
+
+partial def dataRefs : List Inst → List String
+  | [] => []
+  | i :: is => (match i with
+      | .dataAddr _ s => [s]
+      | .block _ b | .loop _ b => dataRefs b
+      | .ite _ t e => dataRefs t ++ dataRefs e
+      | _ => []) ++ dataRefs is
+
 /-- Print a module legalized for `Target.c` as one self-contained C11 translation unit
 (compiles with `clang -std=c11 -O2 -c`).
 
@@ -574,7 +605,11 @@ def emitC (m : Flow.Module) : Except String String := do
       throw s!"C backend: function {f.name}: multiple results are not supported yet"
     let cname := f.export_.getD s!"clv_f{k}_{sanitize f.name}"
     funcs := funcs.insert f.name (cname, f)
-  let mc : MCtx := { funcs }
+  let mut datas : Std.HashMap String String := {}
+  for (d, k) in m.datas.zipIdx do
+    if datas.contains d.name then throw s!"C backend: duplicate data segment `{d.name}`"
+    datas := datas.insert d.name s!"clv_d{k}_{sanitize d.name}"
+  let mc : MCtx := { funcs, datas }
   -- prototypes
   let mut protos : List String := []
   for f in m.funcs do
@@ -585,6 +620,10 @@ def emitC (m : Flow.Module) : Except String String := do
     | some _ =>
       protos := protos ++ [sig ++ ";"]
     | none => protos := protos ++ ["static " ++ sig ++ " __attribute__((unused));"]
+  -- data segments (only referenced ones, to stay warning-free)
+  let refs := m.funcs.flatMap (dataRefs ·.body)
+  let dataLines := m.datas.zipIdx.flatMap fun (d, k) =>
+    if refs.contains d.name then emitData s!"clv_d{k}_{sanitize d.name}" d else []
   -- bodies
   let mut bodies : List String := []
   for f in m.funcs do
@@ -592,7 +631,7 @@ def emitC (m : Flow.Module) : Except String String := do
     bodies := bodies ++ (← emitFunc mc cname f)
   let lines := runtimePrelude ++
     (if protos.isEmpty then [] else protos ++ [""]) ++
-    bodies
+    dataLines ++ bodies
   return "\n".intercalate lines
 
 end Clever.Backend.C

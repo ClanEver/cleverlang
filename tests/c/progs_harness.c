@@ -27,6 +27,7 @@ extern uint64_t rev_sum(const uint64_t *, uint64_t *);
 extern void make_arr(uint64_t *sret, uint64_t seed);
 extern uint64_t rec_sum(struct R *copy);
 extern void rec_bump(struct R *r);
+extern uint16_t table_lookup(uint32_t);
 extern bool bool_eqv(bool, bool);
 extern bool is_even(uint64_t);
 extern void shift_bytes(uint8_t *);
@@ -74,6 +75,8 @@ static int run_traps(const char *mode, const char *name) {
   int trap = strcmp(mode, "trap") == 0;
   volatile uint64_t sink = 0;
   if (!strcmp(name, "checked_add")) sink = checked_add(trap ? UINT64_MAX : 5, 1);
+  else if (!strcmp(name, "table_lookup")) sink = table_lookup(trap ? 16 : 15);
+  else if (!strcmp(name, "table_lookup_big")) sink = table_lookup(trap ? 0xffffffffu : 0);
   else if (!strcmp(name, "shl_checked")) sink = shl_checked(1, trap ? 64 : 63);
   else if (!strcmp(name, "always_trap")) { if (trap) sink = always_trap(); }
   else { printf("unknown trap test %s\n", name); return 2; }
@@ -126,6 +129,8 @@ int main(int argc, char **argv) {
     rec_bump(&r);
     CHECK(r.c == true, "rec_bump twice");
   }
+  for (uint32_t i = 0; i < 16; i++)
+    CHECK(table_lookup(i) == (uint16_t)(i * i * 257 + 3), "table_lookup %u", i);
   {
     uint8_t b[9] = {1, 2, 3, 4, 5, 6, 7, 8, 9};
     shift_bytes(b);
