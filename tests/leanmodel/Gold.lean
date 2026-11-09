@@ -352,7 +352,7 @@ def sel (c : Bool) (x : UInt16) : UInt16 :=
 /-! ## Laws -/
 
 /-- Clever law `canonical_lt`. -/
-theorem canonical_lt (x : UInt64) : (decide ((canonical x) < P)) = true := by
+theorem canonical_lt : ∀ (x : UInt64), (decide ((canonical x) < P)) = true := by
   simp [canonical, P]
   bv_decide
 
@@ -361,7 +361,7 @@ def canonical_lt.check (x : UInt64) : Bool :=
   (decide ((canonical x) < P))
 
 /-- Clever law `addMod_comm`. -/
-theorem addMod_comm (a : UInt64) (b : UInt64) : ((addMod a b) == (addMod b a)) = true := by
+theorem addMod_comm : ∀ (a : UInt64) (b : UInt64), ((addMod a b) == (addMod b a)) = true := by
   simp [addMod, canonical, P]
   bv_decide
 
@@ -378,10 +378,11 @@ def addMod_example.check : Bool :=
   ((addMod (18446744069414584320 : UInt64) (5 : UInt64)) == (4 : UInt64))
 
 /-- Clever law `addChk_ge`. -/
-theorem addChk_ge (a : UInt32) (b : UInt32) :
+theorem addChk_ge : ∀ (a : UInt32) (b : UInt32),
     (show Except Trap Bool from do
       let _t0 ← (addChk a.toUInt64 b.toUInt64)
       pure (decide (_t0 ≥ a.toUInt64))) = Except.ok true := by
+  intro a b
   simp [addChk]
   split <;> simp <;> bv_decide
 
@@ -394,7 +395,8 @@ def addChk_ge.check (a : UInt32) (b : UInt32) : Bool :=
   | .error _ => false
 
 /-- Clever law `zext_lt`. -/
-theorem zext_lt (x : UInt32) : (decide (x.toUInt64 < (4294967296 : UInt64))) = true := by
+theorem zext_lt : ∀ (x : UInt32), (decide (x.toUInt64 < (4294967296 : UInt64))) = true := by
+  intro x
   simp only [decide_eq_true_eq, UInt64.lt_iff_toNat_lt, UInt32.toNat_toUInt64]
   have := x.toNat_lt
   simp only [UInt64.reduceToNat]
@@ -405,7 +407,7 @@ def zext_lt.check (x : UInt32) : Bool :=
   (decide (x.toUInt64 < (4294967296 : UInt64)))
 
 /-- Clever law `safeDiv_zero`. -/
-theorem safeDiv_zero (a : UInt64) :
+theorem safeDiv_zero : ∀ (a : UInt64),
     (show Except Trap Bool from do
       let _t0 ← (safeDiv a (0 : UInt64))
       pure (_t0 == false)) = Except.ok true := by
@@ -420,7 +422,7 @@ def safeDiv_zero.check (a : UInt64) : Bool :=
   | .error _ => false
 
 /-- Clever law `rot_zero`. -/
-theorem rot_zero (x : UInt32) : ((rot x (0 : UInt32)) == (0 : UInt32)) = true := by
+theorem rot_zero : ∀ (x : UInt32), ((rot x (0 : UInt32)) == (0 : UInt32)) = true := by
   simp only [rot, U32.rotl, U32.rotr]
   bv_decide
 
@@ -429,7 +431,7 @@ def rot_zero.check (x : UInt32) : Bool :=
   ((rot x (0 : UInt32)) == (0 : UInt32))
 
 /-- Clever law `mulParts_one`. -/
-theorem mulParts_one (a : UInt64) : ((mulParts a (1 : UInt64)) == a) = true := by
+theorem mulParts_one : ∀ (a : UInt64), ((mulParts a (1 : UInt64)) == a) = true := by
   simp only [mulParts, U64.mulHi]
   bv_decide
 
@@ -438,7 +440,7 @@ def mulParts_one.check (a : UInt64) : Bool :=
   ((mulParts a (1 : UInt64)) == a)
 
 /-- Clever law `unproved_assoc` (unproved). -/
-theorem unproved_assoc (a : UInt64) (b : UInt64) (c : UInt64) : ((addMod (addMod a b) c) == (addMod a (addMod b c))) = true := by
+theorem unproved_assoc : ∀ (a : UInt64) (b : UInt64) (c : UInt64), ((addMod (addMod a b) c) == (addMod a (addMod b c))) = true := by
   sorry
 
 /-- Evaluate the claim of law `unproved_assoc` (`false` if it traps). -/

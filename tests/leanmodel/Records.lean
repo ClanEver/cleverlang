@@ -376,7 +376,7 @@ def callNoop (x : UInt64) : UInt64 :=
 /-! ## Laws -/
 
 /-- Clever law `split_join`. -/
-theorem split_join (x : (BitVec 128)) : ((join (split x)) == x) = true := by
+theorem split_join : ∀ (x : (BitVec 128)), ((join (split x)) == x) = true := by
   simp only [join, split]
   bv_decide
 
@@ -385,7 +385,7 @@ def split_join.check (x : (BitVec 128)) : Bool :=
   ((join (split x)) == x)
 
 /-- Clever law `setHi_lo`. -/
-theorem setHi_lo (p : Pair) : ((Pair.lo (setHi p)) == (Pair.lo p)) = true := by
+theorem setHi_lo : ∀ (p : Pair), ((Pair.lo (setHi p)) == (Pair.lo p)) = true := by
   simp [setHi]
 
 /-- Evaluate the claim of law `setHi_lo` (`false` if it traps). -/

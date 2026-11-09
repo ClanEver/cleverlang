@@ -53,9 +53,10 @@ end <moduleName>
   call site the place passed is read, and the returned value is written back to it.
   `&` parameters take the pointee value.
 * **`Expr.unreachable ty`** is `(default : ty)` (dead code).
-* **Laws** become `theorem name (params) : claim = true` when the claim cannot trap, and
-  `theorem name (params) : (show Except Trap Bool from do …) = Except.ok true` otherwise —
-  exactly "the claim evaluates to `true`". The proof is `by` + the captured proof text
+* **Laws** become `theorem name : ∀ (params), claim = true` when the claim cannot trap, and
+  `theorem name : ∀ (params), (show Except Trap Bool from do …) = Except.ok true` otherwise —
+  exactly "the claim evaluates to `true`" (`Core.Law`'s `∀ params, claim = true`; the binders
+  are after the colon so proofs may start with `intro`). The proof is `by` + the captured proof text
   (re-indented); laws without a proof get `by sorry` and are listed in the header comment and
   in `unprovedLaws`. `name.check params : Bool` evaluates the claim (`false` on a trap) for
   `#guard`.
@@ -814,8 +815,11 @@ def emitLaw (env : Env) (l : Law) : Except String (String × Bool) := do
     | some t => if unproved then ["sorry"] else proofLines t
     | none => ["sorry"]
   let proofStr := "\n".intercalate (proof.map ("  " ++ ·))
+  -- `Core.Law` is `∀ params, claim = true`: the binders go after the colon so proof text
+  -- written for that shape (`intro x; simp`) works; `simp`/`bv_decide`/`omega` still do.
+  let allBs := if l.params.isEmpty then "" else s!" ∀{bs},"
   let thm := s!"/-- Clever law `{l.name}`{if unproved then " (unproved)" else ""}. -/\n" ++
-    s!"theorem {lname}{bs} :{stmt} := by\n{proofStr}\n"
+    s!"theorem {lname} :{allBs}{stmt} := by\n{proofStr}\n"
   let checkBody :=
     if traps then
       s!"  match (show Except Trap Bool from do\n{body "      "}) with\n  | .ok b => b\n  | .error _ => false"

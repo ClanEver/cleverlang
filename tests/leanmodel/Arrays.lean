@@ -446,7 +446,7 @@ def countUp_example.check : Bool :=
   ((countUp (6 : UInt64)) == (12 : UInt64))
 
 /-- Clever law `rep_example`. -/
-theorem rep_example (x : UInt8) : ((idxU (rep x) 2) == (x + (1 : UInt8))) = true := by
+theorem rep_example : ∀ (x : UInt8), ((idxU (rep x) 2) == (x + (1 : UInt8))) = true := by
   simp [rep]
 
 /-- Evaluate the claim of law `rep_example` (`false` if it traps). -/
@@ -454,7 +454,7 @@ def rep_example.check (x : UInt8) : Bool :=
   ((idxU (rep x) 2) == (x + (1 : UInt8)))
 
 /-- Clever law `block_claim`. -/
-theorem block_claim (x : UInt64) :
+theorem block_claim : ∀ (x : UInt64),
     (
       let y : UInt64 := (x + (1 : UInt64))
       ((y - (1 : UInt64)) == x)) = true := by

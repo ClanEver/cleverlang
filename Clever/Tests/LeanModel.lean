@@ -150,10 +150,10 @@ def goldProg : Program := {
     law "addChk_ge" [param "a" u32, param "b" u32]
       (bin .uge (call u64 "addChk" [.val (cast u64 .zext (var "a" u32)), .val (cast u64 .zext (var "b" u32))])
                 (cast u64 .zext (var "a" u32)))
-      (some "simp [addChk]\n  split <;> simp <;> bv_decide"),
+      (some "intro a b\n  simp [addChk]\n  split <;> simp <;> bv_decide"),
     law "zext_lt" [param "x" u32]
       (bin .ult (cast u64 .zext (var "x" u32)) (lit 4294967296))
-      (some "simp only [decide_eq_true_eq, UInt64.lt_iff_toNat_lt, UInt32.toNat_toUInt64]\n  have := x.toNat_lt\n  simp only [UInt64.reduceToNat]\n  omega"),
+      (some "intro x\n  simp only [decide_eq_true_eq, UInt64.lt_iff_toNat_lt, UInt32.toNat_toUInt64]\n  have := x.toNat_lt\n  simp only [UInt64.reduceToNat]\n  omega"),
     law "safeDiv_zero" [param "a" u64]
       (bin .eq (call .bool "safeDiv" [.val (var "a"), .val (lit 0)]) (.boolLit .bool false))
       (some "simp [safeDiv]"),
@@ -529,7 +529,7 @@ def contains (s pat : String) : Bool := (s.splitOn pat).length > 1
   | .ok s => contains s "def canonical (x : UInt64) : UInt64 :=" &&
              contains s "def addChk (a : UInt64) (b : UInt64) : Except Trap UInt64 :=" &&
              contains s "def safeDiv (a : UInt64) (b : UInt64) : Except Trap Bool :=" &&
-             contains s "theorem canonical_lt (x : UInt64) : (decide ((canonical x) < P)) = true := by" &&
+             contains s "theorem canonical_lt : ∀ (x : UInt64), (decide ((canonical x) < P)) = true := by" &&
              contains s "theorem unproved_assoc" && contains s "  sorry" &&
              contains s "def unprovedLaws : List String := [\"unproved_assoc\"]"
   | .error _ => false
