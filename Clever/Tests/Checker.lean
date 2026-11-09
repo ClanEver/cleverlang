@@ -224,6 +224,56 @@ end
 def opsOf (ds : List SD) (f : String) : List Core.BinOp := ((funcBody ds f).map opsE).getD []
 def idxOf (ds : List SD) (f : String) : List Bool := ((funcBody ds f).map idxE).getD []
 
+/-! ## Goldilocks field (end-to-end: consts, mulHi, wrapping ops, ifs, expression bodies) -/
+
+def P : Nat := 0xFFFFFFFF00000001
+def EPS : Nat := 0xFFFFFFFF
+
+def goldilocks : List SD := [
+  const_ "P" tU64 (n P),
+  const_ "EPSILON" tU64 (n EPS),
+  -- fun add(a: U64, b: U64): U64 { val s = a +% b; val c = s < a;
+  --   var r = s; if (c) { r = r +% EPSILON }; if (r >= P) { r = r -% P }; r }
+  fn "add" [own "a" tU64, own "b" tU64] (some tU64) [
+    val_ "s" (addW (v "a") (v "b")),
+    var_ "r" (v "s"),
+    ex (.ifE p0 (lt (v "s") (v "a")) (blk [set "r" (addW (v "r") (v "EPSILON"))]) none),
+    ex (.ifE p0 (ge (v "r") (v "P")) (blk [set "r" (subW (v "r") (v "P"))]) none),
+    ex (v "r")],
+  fn "sub" [own "a" tU64, own "b" tU64] (some tU64) [
+    ex (ite (ge (v "a") (v "b")) (blk [ex (sub (v "a") (v "b"))])
+      (blk [ex (subW (subW (v "a") (v "b")) (v "EPSILON"))]))],
+  fn "reduce" [own "lo" tU64, own "hi" tU64] (some tU64) [
+    val_ "hh" (shr (v "hi") (n 32)),
+    val_ "hl" (band (v "hi") (n EPS)),
+    var_ "t0" (subW (v "lo") (v "hh")),
+    ex (.ifE p0 (lt (v "lo") (v "hh")) (blk [cset .subWrap "t0" (v "EPSILON")]) none),
+    val_ "t1" (mulW (v "hl") (v "EPSILON")),
+    var_ "r" (addW (v "t0") (v "t1")),
+    ex (.ifE p0 (lt (v "r") (v "t1")) (blk [cset .addWrap "r" (v "EPSILON")]) none),
+    ex (.ifE p0 (ge (v "r") (v "P")) (blk [cset .subWrap "r" (v "P")]) none),
+    ret (v "r")],
+  -- expression body, return type inferred, uses `reduce` declared earlier and `mulHi`
+  fnE "mul" [own "a" tU64, own "b" tU64] none
+    (call "reduce" [mulW (v "a") (v "b"), call "mulHi" [v "a", v "b"]]),
+  -- `square` is declared before `mul2` but calls a later function with an inferred type
+  fnE "square" [own "a" tU64] (some tU64) (call "mul2" [v "a", v "a"]),
+  fnE "mul2" [own "a" tU64, own "b" tU64] none (call "mul" [v "a", v "b"])
+]
+
+#guard ok goldilocks
+
+def gl (f : String) (a b : Nat) : String := run goldilocks f [U64 a, U64 b]
+
+def samples : List Nat :=
+  [0, 1, 2, 3, EPS, EPS + 1, P - 1, P - 2, 0x123456789ABCDEF0 % P, 0xDEADBEEFCAFEBABE % P,
+   2 ^ 63, 2 ^ 32, 0x8000000080000000]
+
+#guard samples.all fun a => samples.all fun b => gl "add" a b == s!"{(a + b) % P}"
+#guard samples.all fun a => samples.all fun b => gl "sub" a b == s!"{(a + P - b) % P}"
+#guard samples.all fun a => samples.all fun b => gl "mul" a b == s!"{(a * b) % P}"
+#guard run goldilocks "square" [U64 (P - 1)] == "1"
+
 /-! ## Literal typing -/
 
 #guard ok [fn "f" [] (some tU8) [valT "x" tU8 (n 255), ex (v "x")]]
@@ -780,6 +830,45 @@ def lawsP : List SD := [
 #guard errOf [fn "f" [] none [.varDecl p0 "a" none (u64 1),
     .assign ⟨7, 2⟩ (.var ⟨7, 2⟩ "b") none (n 1)]] == "7:2: unknown variable `b`"
 #guard (errOf [fn "f" [] none [.expr p0 (.call ⟨9, 4⟩ "nope" [])]]).startsWith "9:4: unknown function"
+
+/-! ## A Poseidon2-shaped kernel: nested loops over a `&mut` state with a const table -/
+
+def rc : List Nat := (List.range 12).map fun i => (i * 0x9E3779B97F4A7C15) % P
+def kernel : List SD := goldilocks ++ [
+  const_ "W" tU64 (n 12),
+  const_ "RC" (tArrN tU64 "W") (arr (rc.map n)),
+  fn "sbox" [own "x" tU64] (some tU64) [
+    val_ "x2" (call "mul" [v "x", v "x"]),
+    val_ "x4" (call "mul" [v "x2", v "x2"]),
+    val_ "x3" (call "mul" [v "x", v "x2"]),
+    ex (call "mul" [v "x3", v "x4"])],
+  fn "round" [mutR "s" (tArrN tU64 "W")] none [
+    for_ "i" (n 0) (v "W") [setI "s" (v "i") (call "sbox" [call "add" [idx (v "s") (v "i"), idx (v "RC") (v "i")]])],
+    var_ "sum" (u64 0),
+    for_ "i" (n 0) (v "W") [set "sum" (call "add" [v "sum", idx (v "s") (v "i")])],
+    for_ "i" (n 0) (v "W") [setI "s" (v "i") (call "add" [idx (v "s") (v "i"), v "sum"])]],
+  export_ "permute" [mutR "s" (tArrN tU64 "W")] [
+    for_ "r" (u32 0) (u32 3) [ex (call "round" [v "s"])]]
+]
+where export_ (name : String) (ps : List Syntax.Param) (body : List SS) : SD :=
+  .func { pos := p0, name, params := ps, ret := none, body := .block p0 body, isExport := true }
+
+def glAdd (a b : Nat) : Nat := (a + b) % P
+def glMul (a b : Nat) : Nat := (a * b) % P
+def sboxN (x : Nat) : Nat := glMul (glMul x (glMul x x)) (glMul (glMul x x) (glMul x x))
+def roundN (s : List Nat) : List Nat :=
+  let s := (s.zip rc).map fun (x, c) => sboxN (glAdd x c)
+  let sum := s.foldl glAdd 0
+  s.map (glAdd · sum)
+def permuteN (s : List Nat) : List Nat := roundN (roundN (roundN s))
+
+#guard ok kernel
+#guard run kernel "permute" [.array .u64 ((List.range 12).map U64)] ==
+  "() [" ++ ", ".intercalate ((permuteN (List.range 12)).map toString) ++ "]"
+-- every index in the kernel loops is provably in bounds (i < W = 12)
+#guard (idxOf kernel "round").all (· == false)
+#guard (match elabP kernel with
+  | .ok p => (p.findFunc? "permute").map (·.isExport) == some true | .error _ => false)
 
 #eval s!"checker tests done"
 
