@@ -9,22 +9,34 @@ Owner: Lean-model component. The emitted file builds with core Lean 4.34 only (n
 
 ```
 namespace <moduleName>
-  -- prelude: Render (`clever run`-style value printing)
+  -- prelude: Render, scalar helpers per width (rotations, wide multiply)
   -- records    (structure, topologically ordered)
   -- consts     (def, from the folded `Const.value`)
+  -- functions  (def, topologically ordered by calls)
 end <moduleName>
 ```
 
 ## Modelling decisions (chosen to keep proofs easy)
 
-* **Scalars.** `Bool ↦ Bool`, `Unit ↦ Unit`, `U8…U64 ↦ UInt8…UInt64`, `U128 ↦ BitVec 128`
-  (all `bv_decide`-able); `UIntN` literals are written `(n : UIntN)`, `U128` literals
+* **Scalars.** `Bool ↦ Bool`, `Unit ↦ Unit`, `U8…U64 ↦ UInt8…UInt64`, `U128 ↦ BitVec 128`.
+  Wrapping ops are Lean's `+ - * &&& ||| ^^^ ~~~`, comparisons `decide (a < b)`, `==`, `!=`.
+  All of them are `bv_decide`-able; `UIntN` literals are written `(n : UIntN)`, `U128` literals
   `(n#128)`.
+* **Functions** are total Lean functions returning `α` directly, emitted callees first.
+  Elided ops (`addWrap`, `udivNZ`, `shlInRange`, …) are the plain Lean operators (Elab proved
+  the precondition, so they agree with the checked forms). Intrinsics are `@[simp]` helpers
+  `U<w>.rotl rotr mulHi mulWide`.
 * **Arrays** are `Vector α n` (size in the type).
 * **Records** are `structure`s with the same field order (`deriving Repr, BEq, DecidableEq,
   Inhabited`).
+* **Statements** use Lean `do` notation: `val` ↦ `let`, `return` ↦ `return`,
+  `if` ↦ `if … then … else`.
+* **`Expr.unreachable ty`** is `(default : ty)` (dead code).
 
-Not modelled yet (reported as errors): functions and laws.
+Unsupported (reported as errors): recursive functions (they would need a termination proof).
+Not modelled yet (also errors): checked (trapping) operators, externs, array and record
+expressions (indexing, field reads, literals), `var` / assignment, `for` loops, `&` / `&mut`
+parameters and borrowed call arguments.
 -/
 
 namespace Clever.Backend.LeanModel
@@ -78,7 +90,99 @@ def quoteIdent (s : String) : String :=
 partial def freshName (used : List String) (base : String) : String :=
   if used.contains base then freshName used (base ++ "_") else base
 
+/-! ## Summaries of Core code (calls, assigned roots, binders) -/
+
+structure Summary where
+  calls    : List String := []
+  /-- Roots of assignments and `&mut` borrows. -/
+  assigned : List String := []
+  /-- Names bound by `let` / `for`. -/
+  binders  : List String := []
+  deriving Inhabited
+
+mutual
+partial def sumExpr (s : Summary) : Expr → Summary
+  | .lit .. | .boolLit .. | .unit _ | .var .. | .const .. | .unreachable _ => s
+  | .unary _ _ a => sumExpr s a
+  | .binary _ _ _ l r => sumExpr (sumExpr s l) r
+  | .cast _ _ a => sumExpr s a
+  | .intrinsic _ _ args => args.foldl sumExpr s
+  | .call _ _ callee args =>
+    let s := args.foldl sumArg s
+    { s with calls := if s.calls.contains callee then s.calls else s.calls ++ [callee] }
+  | .field _ r _ _ _ => sumExpr s r
+  | .index _ _ a i _ => sumExpr (sumExpr s a) i
+  | .record _ _ fs => fs.foldl sumExpr s
+  | .arrayLit _ es => es.foldl sumExpr s
+  | .arrayRepeat _ e _ => sumExpr s e
+  | .ite _ c t e => sumExpr (sumExpr (sumExpr s c) t) e
+  | .block _ ss r => sumExpr (ss.foldl sumStmt s) r
+
+partial def sumArg (s : Summary) : CallArg → Summary
+  | .val e | .refTemp e => sumExpr s e
+  | .ref p => sumPlace s p
+  | .refMut p => let s := sumPlace s p; { s with assigned := s.assigned ++ [p.root] }
+
+partial def sumPlace (s : Summary) : Place → Summary
+  | .var .. | .const .. => s
+  | .index _ _ b i _ => sumExpr (sumPlace s b) i
+  | .field _ b _ _ _ => sumPlace s b
+
+partial def sumStmt (s : Summary) : Stmt → Summary
+  | .let _ n _ _ init => let s := sumExpr s init; { s with binders := s.binders ++ [n] }
+  | .assign _ p v =>
+    let s := sumExpr (sumPlace s p) v
+    { s with assigned := s.assigned ++ [p.root] }
+  | .forRange _ v _ lo hi body =>
+    let s := sumExpr (sumExpr s lo) hi
+    body.foldl sumStmt { s with binders := s.binders ++ [v] }
+  | .ret _ v => sumExpr s v
+  | .expr _ e => sumExpr s e
+end
+
+/-! ## Do-notation fragments -/
+
+/-- A `do` element of the emitted code. -/
+inductive DoS where
+  /-- One line. `isLet`: a `let` (cannot end a sequence). `isRet`: a `return`. -/
+  | line (text : String) (isLet : Bool := false) (isRet : Bool := false)
+  | ite (cond : String) (thenB elseB : List DoS)
+  deriving Inhabited
+
+/-- Does control never fall off the end of this sequence? -/
+partial def diverges (b : List DoS) : Bool :=
+  match b.getLast? with
+  | some (.line _ _ true) => true
+  | some (.ite _ t e) => diverges t && diverges e
+  | _ => false
+
+/-- Make `b` a valid non-final `do` sequence (non-empty, not ending in a `let`). -/
+def fixSeq (b : List DoS) : List DoS :=
+  match b.getLast? with
+  | none => [.line "pure ()"]
+  | some (.line _ true _) => b ++ [.line "pure ()"]
+  | _ => b
+
+mutual
+partial def renderDoS (ind : String) : DoS → List String
+  | .line t _ _ => [ind ++ t]
+  | .ite c t e =>
+    [ind ++ s!"if {c} then"] ++ renderSeq (ind ++ "  ") (fixSeq t) ++
+      (if e.isEmpty then [] else [ind ++ "else"] ++ renderSeq (ind ++ "  ") (fixSeq e))
+
+partial def renderSeq (ind : String) (b : List DoS) : List String :=
+  b.foldl (fun acc d => acc ++ renderDoS ind d) []
+end
+
 /-! ## Environment -/
+
+/-- What the emitter knows about a function. -/
+structure FnSig where
+  name     : String
+  lname    : String
+  params   : List Param
+  ret      : Ty
+  deriving Inhabited
 
 structure Env where
   prog   : Program
@@ -86,6 +190,7 @@ structure Env where
   gnames : List (String × String)
   /-- (record, field) ↦ Lean field name. -/
   fnames : List ((String × String) × String)
+  sigs   : List FnSig
   deriving Inhabited
 
 def Env.gname (env : Env) (n : String) : String :=
@@ -98,6 +203,8 @@ def Env.fname (env : Env) (r f : String) : String :=
   | some l => l
   | none => quoteIdent f
 
+def Env.sig? (env : Env) (n : String) : Option FnSig := env.sigs.find? (·.name == n)
+
 /-- The record name as a Lean name (for `R.mk`, `R.f`). -/
 def Env.rname (env : Env) (r : String) : String := env.gname r
 
@@ -105,6 +212,8 @@ def Env.rname (env : Env) (r : String) : String := env.gname r
 def Env.accessor (env : Env) (r f : String) : String := s!"{env.rname r}.{env.fname r f}"
 
 /-! ## Types and literals -/
+
+def wNs (w : Width) : String := s!"U{w.bits}"
 
 partial def tyStr (env : Env) : Ty → String
   | .bool => "Bool"
@@ -128,6 +237,219 @@ partial def valueTerm (env : Env) : Value → String
   | .record r fs =>
     if fs.isEmpty then env.rname r ++ ".mk"
     else s!"({env.rname r}.mk {" ".intercalate (fs.map (valueTerm env))})"
+
+/-! ## Expression compilation (A-normal form in `do` notation) -/
+
+abbrev CM := StateT Nat (Except String)
+
+def fresh : CM String := do
+  let n ← get
+  set (n + 1)
+  pure s!"_t{n}"
+
+/-- A compiled expression: `lines` to run first, then the pure Lean `term`. `stable`: the
+term's value cannot be changed by later lines (it mentions no mutable variable). -/
+structure CE where
+  lines  : List DoS := []
+  term   : String
+  stable : Bool := true
+  deriving Inhabited
+
+/-- Per-function context. -/
+structure FCtx where
+  env       : Env
+  locals    : List (String × String)
+  assigned  : List String
+  retTy     : Ty
+
+def FCtx.local (fc : FCtx) (n : String) : String :=
+  match fc.locals.lookup n with
+  | some l => l
+  | none => quoteIdent n
+
+/-- Bind a term to a fresh temp. -/
+def freeze (c : CE) : CM (List DoS × CE) := do
+  if c.stable then return ([], c)
+  let t ← fresh
+  return ([.line s!"let {t} := {c.term}" true], { term := t })
+
+/-- Sequence already-compiled operands, left to right: before the lines of operand `k`,
+freeze every earlier operand whose term those lines could change. -/
+def seqCEs (cs : List CE) : CM (List DoS × List CE) := do
+  let mut lines : List DoS := []
+  let mut done : Array CE := #[]
+  for c in cs do
+    if !c.lines.isEmpty then
+      let mut done' : Array CE := #[]
+      for d in done do
+        let (fl, d') ← freeze d
+        lines := lines ++ fl
+        done' := done'.push d'
+      done := done'
+      lines := lines ++ c.lines
+    done := done.push { c with lines := [] }
+  return (lines, done.toList)
+
+def widthOf (t : Ty) : CM Width :=
+  match t with
+  | .uint w => pure w
+  | _ => throw s!"LeanModel: expected an integer type, got {t}"
+
+/-- If `ls` are only immutable, effect-free `let`s, wrap them around `t` as a term. -/
+def letsTerm? (ls : List DoS) (t : String) : Option String := do
+  let texts ← ls.mapM fun
+    | .line x true false =>
+      if x.startsWith "let " && !x.startsWith "let mut " && !(x.splitOn " ← ").length > 1
+      then some x else none
+    | _ => none
+  if texts.isEmpty then some t else some ("(" ++ "; ".intercalate texts ++ "; " ++ t ++ ")")
+
+/-- Term of a (non-short-circuit) binary op; `none` for checked ops, which are effects. -/
+def binTerm (op : BinOp) (isBool : Bool) (a b : String) : Option String :=
+  if isBool then
+    match op with
+    | .band => some s!"({a} && {b})"
+    | .bor => some s!"({a} || {b})"
+    | .bxor => some s!"({a} ^^ {b})"
+    | .eq => some s!"({a} == {b})"
+    | .ne => some s!"({a} != {b})"
+    | _ => none
+  else
+    match op with
+    | .addWrap => some s!"({a} + {b})"
+    | .subWrap => some s!"({a} - {b})"
+    | .mulWrap => some s!"({a} * {b})"
+    | .udivNZ => some s!"({a} / {b})"
+    | .uremNZ => some s!"({a} % {b})"
+    | .band => some s!"({a} &&& {b})"
+    | .bor => some s!"({a} ||| {b})"
+    | .bxor => some s!"({a} ^^^ {b})"
+    | .shlInRange => some s!"({a} <<< {b})"
+    | .lshrInRange => some s!"({a} >>> {b})"
+    | .eq => some s!"({a} == {b})"
+    | .ne => some s!"({a} != {b})"
+    | .ult => some s!"(decide ({a} < {b}))"
+    | .ule => some s!"(decide ({a} ≤ {b}))"
+    | .ugt => some s!"(decide ({a} > {b}))"
+    | .uge => some s!"(decide ({a} ≥ {b}))"
+    | _ => none
+
+def castTerm (k : CastKind) (src dst : Ty) (a : String) : CM String := do
+  match k with
+  | .boolToUInt =>
+    let w ← widthOf dst
+    pure s!"(if {a} then {litStr w 1} else {litStr w 0})"
+  | .zext | .trunc =>
+    let ws ← widthOf src
+    let wd ← widthOf dst
+    if ws == wd then pure a
+    else if wd == Width.w128 then pure s!"({a}.toBitVec.setWidth 128)"
+    else if ws == Width.w128 then pure s!"(UInt{wd.bits}.ofBitVec ({a}.setWidth {wd.bits}))"
+    else pure s!"{a}.toUInt{wd.bits}"
+
+def pair2 (ts : List CE) : String × String × Bool :=
+  match ts with
+  | [x, y] => (x.term, y.term, x.stable && y.stable)
+  | _ => ("", "", true)
+
+/-- The function result for value term `v` (`()` when the result is `Unit`). -/
+def retTuple (fc : FCtx) (v : String) : String :=
+  if fc.retTy.isUnit then "()" else v
+
+mutual
+partial def compileExpr (fc : FCtx) : Expr → CM CE
+  | .lit ty n => do
+    let w ← widthOf ty
+    pure { term := litStr w n }
+  | .boolLit _ b => pure { term := if b then "true" else "false" }
+  | .unit _ => pure { term := "()" }
+  | .var _ n _ => pure { term := fc.local n, stable := !fc.assigned.contains n }
+  | .const _ n => pure { term := fc.env.gname n }
+  | .unary _ op a => do
+    let c ← compileExpr fc a
+    pure { c with term := match op with
+      | .bnot => s!"(~~~{c.term})"
+      | .not => s!"(!{c.term})" }
+  | .binary ty _ op l r => do
+    match op with
+    | .and => compileExpr fc (.ite ty l r Expr.ff)
+    | .or => compileExpr fc (.ite ty l Expr.tt r)
+    | _ =>
+      let cl ← compileExpr fc l
+      let cr ← compileExpr fc r
+      let (lines, ts) ← seqCEs [cl, cr]
+      let (a, b, st) := pair2 ts
+      let isBool := l.ty.isBool
+      match binTerm op isBool a b with
+      | some t => pure { lines, term := t, stable := st }
+      | none => throw s!"LeanModel: operator `{op.toString}` not supported on {l.ty}"
+  | .cast ty k a => do
+    let c ← compileExpr fc a
+    let t ← castTerm k a.ty ty c.term
+    pure { c with term := t }
+  | .intrinsic _ op args => do
+    let cs ← args.mapM (compileExpr fc)
+    let (lines, ts) ← seqCEs cs
+    let w ← match args.head? with
+      | some a => widthOf a.ty
+      | none => throw s!"LeanModel: intrinsic {op.name} without arguments"
+    let argStr := " ".intercalate (ts.map (·.term))
+    pure { lines, term := s!"({wNs w}.{op.name} {argStr})", stable := ts.all (·.stable) }
+  | .call ty _ callee args => compileCall fc ty callee args
+  | .field .. | .index .. | .record .. | .arrayLit .. | .arrayRepeat .. =>
+    throw "LeanModel: array and record expressions are not supported yet"
+  | .ite ty c t e => do
+    let cc ← compileExpr fc c
+    let ct ← compileExpr fc t
+    let ce ← compileExpr fc e
+    if let (some tt, some te) := (letsTerm? ct.lines ct.term, letsTerm? ce.lines ce.term) then
+      -- inlined branch `let`s may read mutable variables: then the term is not stable
+      pure { lines := cc.lines, term := s!"(if {cc.term} then {tt} else {te})",
+             stable := cc.stable && ct.stable && ce.stable && ct.lines.isEmpty &&
+               ce.lines.isEmpty }
+    else if ty.isUnit then
+      pure { lines := cc.lines ++ [.ite cc.term ct.lines ce.lines], term := "()" }
+    else
+      let tmp ← fresh
+      let assign (b : CE) : List DoS :=
+        if diverges b.lines then b.lines else b.lines ++ [.line s!"{tmp} := {b.term}"]
+      pure { lines := cc.lines ++
+                [.line s!"let mut {tmp} : {tyStr fc.env ty} := default" true,
+                 .ite cc.term (assign ct) (assign ce)],
+             term := tmp }
+  | .block _ ss r => do
+    let ls ← ss.mapM (compileStmt fc)
+    let cr ← compileExpr fc r
+    pure { cr with lines := ls.foldl (· ++ ·) [] ++ cr.lines }
+  | .unreachable ty => pure { term := s!"(default : {tyStr fc.env ty})" }
+
+partial def compileCall (fc : FCtx) (ty : Ty) (callee : String) (args : List CallArg) :
+    CM CE := do
+  let some sig := fc.env.sig? callee | throw s!"LeanModel: unknown function `{callee}`"
+  let mut ces : Array CE := #[]
+  for a in args do
+    match a with
+    | .val e => ces := ces.push (← compileExpr fc e)
+    | _ => throw s!"LeanModel: borrowed arguments are not supported yet (call of `{callee}`)"
+  let (lines, ts) ← seqCEs ces.toList
+  let callTerm := if ts.isEmpty then sig.lname
+    else s!"({sig.lname} {" ".intercalate (ts.map (·.term))})"
+  if ty.isUnit then return { lines, term := "()" }
+  return { lines, term := callTerm, stable := ts.all (·.stable) }
+
+partial def compileStmt (fc : FCtx) : Stmt → CM (List DoS)
+  | .let _ n ty _ init => do
+    let c ← compileExpr fc init
+    pure (c.lines ++ [.line s!"let {fc.local n} : {tyStr fc.env ty} := {c.term}" true])
+  | .assign .. => throw "LeanModel: assignment is not supported yet"
+  | .forRange .. => throw "LeanModel: `for` loops are not supported yet"
+  | .ret _ v => do
+    let c ← compileExpr fc v
+    pure (c.lines ++ [.line s!"return {retTuple fc c.term}" false true])
+  | .expr _ e => do
+    let c ← compileExpr fc e
+    pure c.lines
+end
 
 /-! ## Declarations -/
 
@@ -176,6 +498,76 @@ def buildNames (p : Program) (moduleName : String) :
       fn := fn ++ [((d.name, f.name), quoteIdent l)]
   return (gn, fn)
 
+/-- Lean names for a function's locals (parameters, `let`s, `for` variables). -/
+def localNames (env : Env) (names : List String) : List (String × String) := Id.run do
+  let mut used : List String := reservedNames ++ env.gnames.map (·.2) ++ env.gnames.map (·.1)
+  let mut out : List (String × String) := []
+  for n in names do
+    if (out.lookup n).isSome then continue
+    let base := if n.startsWith "_" || used.contains n then "l_" ++ n else n
+    let l := freshName used base
+    used := l :: used
+    out := out ++ [(n, quoteIdent l)]
+  return out
+
+def binderStr (env : Env) (locals : List (String × String)) (ps : List Param) : String :=
+  " ".intercalate (ps.map fun p =>
+    s!"({(locals.lookup p.name).getD (quoteIdent p.name)} : {tyStr env p.ty})")
+
+def docSig (f : Func) : String :=
+  let ps := ", ".intercalate (f.params.map fun p => s!"{p.name}: {p.mode.toString}{p.ty}")
+  let kw := if f.isExtern then "extern fun" else if f.isExport then "export fun" else "fun"
+  s!"{kw} {f.name}({ps}): {f.ret}"
+
+def renderBody (ind : String) (lines : List DoS) : String :=
+  "\n".intercalate (renderSeq ind lines)
+
+/-- Render a pure (`Id`) `do` sequence as a plain Lean term when it only uses immutable
+`let`s, `if`s and `return`s (no loops, no mutation): `return v` / the final `pure v` become
+`v`, and the code after an `if` with a returning branch moves into the other branch. Plain
+terms keep `simp [f]` proofs free of `Id.run`. `none` if the sequence needs `do`. -/
+partial def toPureTerm (ind : String) : List DoS → Option (List String)
+  | [] => none
+  | [.line t _ true] => if t.startsWith "return " then some [ind ++ (t.drop 7).toString] else none
+  | [.line t false false] =>
+    if t.startsWith "pure " then some [ind ++ (t.drop 5).toString] else none
+  | .line t true false :: rest =>
+    if t.startsWith "let " && !t.startsWith "let mut " then
+      (toPureTerm ind rest).map ([ind ++ t] ++ ·)
+    else none
+  | .ite c th el :: rest => do
+    let (th', el') ←
+      if diverges th then some (th, el ++ rest)
+      else if diverges el then some (th ++ rest, el)
+      else none
+    let a ← toPureTerm (ind ++ "  ") th'
+    let b ← toPureTerm (ind ++ "  ") el'
+    some ([ind ++ s!"if {c} then"] ++ a ++ [ind ++ "else"] ++ b)
+  | _ => none
+
+/-- Emit one function. -/
+def emitFunc (env : Env) (f : Func) : Except String String := do
+  let some sig := env.sig? f.name | throw s!"LeanModel: internal error ({f.name})"
+  if f.params.any (·.mode != .own) then
+    throw s!"LeanModel: borrowed parameters are not supported yet (`{f.name}`)"
+  let resTy := tyStr env f.ret
+  let doc := s!"/-- Clever: `{docSig f}` -/\n"
+  match f.body with
+  | none => throw s!"LeanModel: extern functions are not supported yet (`{f.name}`)"
+  | some body =>
+    let s := sumExpr {} body
+    let locals := localNames env (f.params.map (·.name) ++ s.binders)
+    let fc : FCtx := { env, locals, assigned := s.assigned, retTy := f.ret }
+    let (ce, _) ← (compileExpr fc body).run 0
+    let bs := binderStr env locals f.params
+    let header := s!"def {sig.lname}{if bs.isEmpty then "" else " " ++ bs} : {resTy} :="
+    if ce.lines.isEmpty then
+      return doc ++ header ++ "\n  " ++ retTuple fc ce.term ++ "\n"
+    let final := if diverges ce.lines then [] else [DoS.line s!"pure {retTuple fc ce.term}"]
+    if let some t := toPureTerm "  " (ce.lines ++ final) then
+      return doc ++ header ++ "\n" ++ "\n".intercalate t ++ "\n"
+    return doc ++ header ++ " Id.run do\n" ++ renderBody "  " (ce.lines ++ final) ++ "\n"
+
 /-! ## Prelude -/
 
 def preludeCommon : String := "/-- `clever run`-style rendering of values. -/
@@ -193,14 +585,59 @@ instance {α : Type} {n : Nat} [Render α] : Render (Vector α n) :=
   ⟨fun v => \"[\" ++ \", \".intercalate (v.toList.map Render.render) ++ \"]\"⟩
 "
 
-def prelude : String := preludeCommon
+/-- Prelude helpers for one width. -/
+def preludeWidth (w : Width) : String :=
+  let n := w.bits
+  let ns := wNs w
+  let big := w == Width.w128
+  let T := if big then "BitVec 128" else s!"UInt{n}"
+  let bv (x : String) := if big then x else s!"{x}.toBitVec"
+  let ofBv (x : String) := if big then x else s!"UInt{n}.ofBitVec ({x})"
+  let wide := match w.double? with
+    | some d =>
+      let D := if d == Width.w128 then "BitVec 128" else s!"UInt{d.bits}"
+      let ofBvD (x : String) := if d == Width.w128 then x else s!"UInt{d.bits}.ofBitVec ({x})"
+      let prod := s!"{bv "a"}.setWidth {d.bits} * {bv "b"}.setWidth {d.bits}"
+      s!"/-- High {n} bits of the exact product. -/
+@[simp] def mulHi (a b : {T}) : {T} := {ofBv s!"({prod}).extractLsb' {n} {n}"}
+/-- Exact product. -/
+@[simp] def mulWide (a b : {T}) : {D} := {ofBvD prod}
+"
+    | none => ""
+  s!"namespace {ns}
+/-- Rotate left by `k mod {n}`. -/
+@[simp] def rotl (x k : {T}) : {T} :=
+  let s := k % {n}
+  (x <<< s) ||| (x >>> (({n} - s) % {n}))
+/-- Rotate right by `k mod {n}`. -/
+@[simp] def rotr (x k : {T}) : {T} :=
+  let s := k % {n}
+  (x >>> s) ||| (x <<< (({n} - s) % {n}))
+{wide}end {ns}
+"
+
+def prelude : String :=
+  preludeCommon ++ "\n" ++ "\n".intercalate (Width.all.map preludeWidth)
 
 /-! ## Entry points -/
 
-/-- Build the environment (Lean names for globals and record fields). -/
-def buildEnv (p : Program) (moduleName : String) : Except String Env := do
+/-- Build the environment (names, function signatures) and the functions in dependency
+order. -/
+def buildEnv (p : Program) (moduleName : String) : Except String (Env × List Func) := do
   let (gnames, fnames) := buildNames p moduleName
-  return { prog := p, gnames, fnames }
+  let sums := p.funcs.map fun f => (f.name, (f.body.map (sumExpr {})).getD {})
+  let deps (n : String) := ((sums.lookup n).map (·.calls)).getD []
+  for (fn, s) in sums do
+    for c in s.calls do
+      unless (p.findFunc? c).isSome do throw s!"LeanModel: `{fn}` calls unknown function `{c}`"
+  let order ← topoSort (p.funcs.map (·.name)) deps "function"
+  let mut sigs : List FnSig := []
+  for n in order do
+    let some f := p.findFunc? n | throw s!"LeanModel: internal error ({n})"
+    sigs := sigs ++ [{ name := n, lname := (gnames.lookup n).getD (quoteIdent n),
+                       params := f.params, ret := f.ret }]
+  let funcs := order.filterMap p.findFunc?
+  return ({ prog := p, gnames, fnames, sigs }, funcs)
 
 def emitRecord (env : Env) (d : DataDef) : String :=
   let rn := env.rname d.name
@@ -216,13 +653,13 @@ def emitRecord (env : Env) (d : DataDef) : String :=
 documentation for the encoding. -/
 def emitLeanModel (p : Core.Program) (moduleName : String) : Except String String := do
   let modName := quoteIdent moduleName
-  let env ← buildEnv p moduleName
+  let (env, funcs) ← buildEnv p moduleName
   let recOrder ← topoSort (p.datas.map (·.name))
     (fun r => ((p.findData? r).map (·.fields.flatMap (tyRecords ·.ty))).getD []) "record"
   let records := recOrder.filterMap p.findData? |>.map (emitRecord env)
   let consts := p.consts.map fun c =>
     s!"/-- Clever: `const {c.name}: {c.ty}` -/\ndef {env.gname c.name} : {tyStr env c.ty} :=\n  {valueTerm env c.value}\n"
-  unless p.funcs.isEmpty do throw "LeanModel: functions are not supported yet"
+  let fs ← funcs.mapM (emitFunc env)
   unless p.laws.isEmpty do throw "LeanModel: laws are not supported yet"
   let header := s!"/-
   Lean model of a Clever program, generated by `clever lean` (Clever.Backend.LeanModel).
@@ -239,7 +676,7 @@ namespace {modName}
   let sec (title : String) (xs : List String) : String :=
     if xs.isEmpty then "" else s!"/-! ## {title} -/\n\n" ++ "\n".intercalate xs ++ "\n"
   return header ++ "/-! ## Prelude -/\n\n" ++ prelude ++ "\n" ++
-    sec "Records" records ++ sec "Constants" consts ++
+    sec "Records" records ++ sec "Constants" consts ++ sec "Functions" fs ++
     s!"end {modName}\n"
 
 end Clever.Backend.LeanModel
