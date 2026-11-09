@@ -102,6 +102,36 @@ def lexPos (src : String) : List (Nat × Nat × Nat × Nat) :=
 -- columns count code points
 #guard lexPos "/* é */ x" == [(1, 9, 1, 10), (1, 10, 1, 10)]
 
+-- proof text
+#guard lexToks "law l(x: U64): x == x proof by simp" ==
+  [.kw .law, .ident "l", .lparen, .ident "x", .colon, .ident "U64", .rparen, .colon,
+   .ident "x", .eqEq, .ident "x", .proofText "simp", .eof]
+#guard lexToks "law l: true\n  proof by\n    intro x\n\n    simp [foo]  \n      <;> omega\nfun f() = 1" ==
+  [.kw .law, .ident "l", .colon, .kw .true, .newline,
+   .proofText "intro x\n\nsimp [foo]\n  <;> omega", .newline,
+   .kw .fun, .ident "f", .lparen, .rparen, .assign, .intLit 1 none "1", .eof]
+-- trailing blank lines are not part of the block; the block ends at a dedent
+#guard lexToks "law l: true\n  proof by decide\n\n\nlaw m: false" ==
+  [.kw .law, .ident "l", .colon, .kw .true, .newline, .proofText "decide", .newline,
+   .kw .law, .ident "m", .colon, .kw .false, .eof]
+-- rest of line plus an indented continuation
+#guard lexToks "law l: true\n  proof by simp\n    omega" ==
+  [.kw .law, .ident "l", .colon, .kw .true, .newline, .proofText "simp\nomega", .eof]
+-- `proof` outside a law, or not followed by `by`, is an identifier
+#guard lexToks "fun f(proof: U64) = proof" ==
+  [.kw .fun, .ident "f", .lparen, .ident "proof", .colon, .ident "U64", .rparen, .assign,
+   .ident "proof", .eof]
+#guard (lexToks "law l(proof: Bool): proof").contains (.ident "proof")
+#guard lexToks "fun f() = proof by" ==
+  [.kw .fun, .ident "f", .lparen, .rparen, .assign, .ident "proof", .ident "by", .eof]
+#guard (lexToks "law l: true proof byx").contains (.ident "byx")
+-- proof text keeps Lean syntax verbatim (`--` comments, `//`, braces)
+#guard lexToks "law l: true proof by simp -- done {x} // y" ==
+  [.kw .law, .ident "l", .colon, .kw .true, .proofText "simp -- done {x} // y", .eof]
+#guard lexPos "law l: true\n  proof by rfl\nx" ==
+  [(1, 1, 1, 4), (1, 5, 1, 6), (1, 6, 1, 7), (1, 8, 1, 12), (1, 12, 2, 1), (2, 3, 2, 15),
+   (2, 15, 3, 1), (3, 1, 3, 2), (3, 2, 3, 2)]
+
 /-! ## Scale: long inputs must not overflow the stack -/
 
 #guard (match Lexer.tokenize (String.join (List.replicate 20000 "a /* c */ +% 0x1u8 // x\n")) with

@@ -14,6 +14,14 @@ Implementation notes (refinements of the contract):
   split into an optional base prefix (`0x`/`0X`, `0b`/`0B`), digits (with `_` only *between*
   digits) and a suffix that must be exactly `u8 u16 u32 u64 u128`. Anything else is an error
   ("invalid digit", "invalid suffix", ...). So `0xFFu8` is fine but `12abc` is rejected.
+* Law proofs: `proof` followed (on the same line) by the word `by` is lexed as `Tok.proofText`
+  only while inside a `law` declaration, i.e. after the keyword `law` and before the next
+  `const`/`data`/`fun`/`export`/`extern`/`law` keyword. The payload is the rest of the line
+  after `by`, plus the following lines indented strictly more than the line containing
+  `proof`. The continuation lines are dedented by their common minimum indentation, trailing
+  whitespace on every line is dropped, interior blank lines are kept (as empty lines) and the
+  whole payload is trimmed. The text is otherwise verbatim (comments are not stripped: it is
+  Lean text). The token's `pos` is the position of `proof`.
 -/
 
 namespace Clever.Syntax.Lexer
@@ -25,6 +33,8 @@ structure LState where
   line  : Nat := 1
   col   : Nat := 1
   toks  : Array Token := #[]
+  /-- Inside a `law` declaration (so `proof by` starts a proof text). -/
+  inLaw : Bool := false
 
 namespace LState
 
@@ -128,15 +138,102 @@ def lexNumber (s : LState) : Except String LState := do
   let s := s.advTo j
   return s.push (.intLit v suf text) p
 
+/-- Index of the first character of the line containing index `k`. -/
+partial def lineStart (src : Array Char) (k : Nat) : Nat :=
+  if k == 0 then 0 else
+  match src[k - 1]? with
+  | some '\n' => k
+  | _ => lineStart src (k - 1)
+
+/-- Number of spaces/tabs starting at index `k`. -/
+partial def countIndent (src : Array Char) (k n : Nat) : Nat :=
+  match src[k]? with
+  | some c => if c == ' ' || c == '\t' then countIndent src (k + 1) (n + 1) else n
+  | none => n
+
+/-- Index of the next `\n` at or after `j` (or the end of the source). -/
+partial def lineEnd (src : Array Char) (j : Nat) : Nat :=
+  match src[j]? with
+  | some '\n' => j
+  | some _ => lineEnd src (j + 1)
+  | none => j
+
+/-- Leading spaces/tabs of a line. -/
+def indentOf (l : String) : Nat :=
+  (l.toList.takeWhile (fun c => c == ' ' || c == '\t')).length
+
+def isBlank (l : String) : Bool := l.toList.all (fun c => c == ' ' || c == '\t' || c == '\r')
+
+def rtrim (l : String) : String :=
+  String.ofList (l.toList.reverse.dropWhile Char.isWhitespace).reverse
+
+def trimStr (l : String) : String :=
+  rtrim (String.ofList (l.toList.dropWhile Char.isWhitespace))
+
+/-- Collect the continuation lines of a proof block. `k` is the index of the `\n` ending
+the current line. `acc`: included lines (reversed). `pend`: blank lines seen since the last
+included line (reversed). `endIdx`: index where lexing resumes (the `\n` ending the last
+included line). -/
+partial def proofBlock (src : Array Char) (base : Nat) (k : Nat) (acc pend : List String)
+    (endIdx : Nat) : List String × Nat :=
+  if k ≥ src.size then (acc.reverse, endIdx) else
+  let a := k + 1
+  let e := lineEnd src a
+  let l := sliceStr src a e
+  if isBlank l then proofBlock src base e acc ("" :: pend) endIdx
+  else if indentOf l > base then proofBlock src base e (l :: (pend ++ acc)) [] e
+  else (acc.reverse, endIdx)
+
+/-- Skip spaces and tabs starting at `k`. -/
+partial def skipH (src : Array Char) (k : Nat) : Nat :=
+  match src[k]? with
+  | some c => if c == ' ' || c == '\t' then skipH src (k + 1) else k
+  | none => k
+
+/-- If the identifier `proof` at index `i` is followed on the same line by the word `by`,
+return the index just past `by`. -/
+def proofByEnd? (src : Array Char) (i : Nat) : Option Nat :=
+  let k := skipH src (i + 5)
+  if k == i + 5 then none  -- need whitespace between `proof` and `by`
+  else if src[k]? == some 'b' && src[k + 1]? == some 'y' &&
+      !((src[k + 2]?).map isIdentChar).getD false then
+    some (k + 2)
+  else none
+
+/-- Lex a `proof by ...` block starting at the identifier `proof` (index `s.i`). -/
+def lexProof (s : LState) (afterBy : Nat) : LState :=
+  let p := s.pos
+  let src := s.src
+  let base := countIndent src (lineStart src s.i) 0
+  let e := lineEnd src afterBy
+  let first := trimStr (sliceStr src afterBy e)
+  let (cont, endIdx) := proofBlock src base e [] [] e
+  let minInd := (cont.filter (!isBlank ·)).foldl (fun m l => min m (indentOf l)) 1000000000
+  let cont := cont.map fun l => rtrim (String.ofList (l.toList.drop minInd))
+  let lines := (if first.isEmpty then [] else [first]) ++ cont
+  let text := trimStr ("\n".intercalate lines)
+  let s := s.advTo endIdx
+  { s.push (.proofText text) p with inLaw := false }
+
 /-- Lex an identifier or keyword. -/
 def lexWord (s : LState) : LState :=
   let p := s.pos
   let j := wordEnd s.src s.i
   let w := sliceStr s.src s.i j
-  let s' := s.advTo j
-  match Keyword.ofString? w with
-  | some k => s'.push (.kw k) p
-  | none => s'.push (.ident w) p
+  if w == "proof" && s.inLaw then
+    match proofByEnd? s.src s.i with
+    | some k => lexProof s k
+    | none => (s.advTo j).push (.ident w) p
+  else
+    let s' := s.advTo j
+    match Keyword.ofString? w with
+    | some k =>
+      let s' := s'.push (.kw k) p
+      match k with
+      | .law => { s' with inLaw := true }
+      | .const | .data | .fun | .export | .extern => { s' with inLaw := false }
+      | _ => s'
+    | none => s'.push (.ident w) p
 
 /-- Operators and punctuation, longest first. -/
 def operators : List (String × Tok) :=
