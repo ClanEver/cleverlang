@@ -56,9 +56,17 @@ What is not done, and what comes next (per [docs/ROADMAP.md](docs/ROADMAP.md)):
   elaborator's interval analysis proves it unnecessary (constant ranges,
   masks, loop bounds). The emitted C for Poseidon2 still has 41 trap sites,
   and the wasm has 61 `unreachable`s.
-- **The wasm path is not optimized.** It does no inlining, keeps its checks,
-  and computes addresses explicitly. That is most of the gap to Rust on wasm
-  (see the table below and [docs/BENCH.md](docs/BENCH.md)).
+- **The wasm path is barely optimized.** `clever c` and `clever wasm` run a
+  first Flow optimizer (bounded helper inlining, interval and constant
+  propagation, scalar replacement of fixed stack buffers, dead code removal;
+  `--no-opt` turns it off, see [docs/OPTIMIZER.md](docs/OPTIMIZER.md)). It
+  takes 0.86x-0.89x of the native time but only 0.96x-0.98x on wasm, where
+  the 64x64 multiply legalization, helper calls and explicit addresses keep
+  most of the gap to Rust (see [docs/BENCH.md](docs/BENCH.md) and
+  [docs/WASM-PERFORMANCE.md](docs/WASM-PERFORMANCE.md)). A noncanonical
+  Poseidon2 compiled as generated C through LLVM is about 2% faster than
+  Rust on wasm and ties it natively
+  ([docs/LAZY-FIELD-EXPERIMENT.md](docs/LAZY-FIELD-EXPERIMENT.md)).
 - **WGSL** is wired into the CLI (`clever wgsl`) but not implemented.
 - **Week 2**: add `Bytes`, enums, `Option` / `Result` and a `Storage`
   interface. Then port the quantus transfer core and reach parity on the
@@ -176,7 +184,8 @@ method and an instruction-count comparison of the two wasm modules.
 
 ## Results (measured)
 
-These numbers were measured on 2026-11-09 at `main` caef766.
+These numbers were measured on 2026-11-09 at `main` caef766, before the Flow
+optimizer; [docs/BENCH.md](docs/BENCH.md) has a run with it.
 
 - **Machine**: Apple M5 Max (18 cores), macOS 27.3 (26C5035r).
 - **Toolchains**: Lean 4.34.0, Apple clang 21.0.0 (Clever C at `-O3`),
@@ -215,11 +224,11 @@ measured 680 ns/perm.
 ```
 Clever/Syntax/   lexer, parser, AST
 Clever/Core/     typed Core, elaborator, ownership checker
-Clever/Flow/     Flow IR, Lower, Legalize, reference interpreter
+Clever/Flow/     Flow IR, Lower, Optimize, Legalize, reference interpreter
 Clever/Backend/  C, Wasm, LeanModel (WGSL stub)
 Clever/Tests/    unit tests (lake env lean ...)
 Main.lean        clever CLI
-examples/        goldilocks, goldilocks_laws, poseidon2, u128 (+ .expect)
+examples/        goldilocks, goldilocks_laws, poseidon2, poseidon2_lazy, u128 (+ .expect)
 tests/           differential runner, cases, fuzz regressions, backend tests
 proofs/          proof check workflow; status in PROOF_STATUS.md
 tools/           test drivers, Python reference models, fuzzer, Rust baseline
