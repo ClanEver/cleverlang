@@ -1,0 +1,78 @@
+// Chunk loops (SPEC-v1 §3.3): one, two and three sources, lengths that are not a
+// multiple of the chunk size, empty sources, unequal counts (trap), `&mut` and read-only
+// chunks. The only check is the comparison of the counts.
+
+const BLOCK: U64 = 4
+
+fun word(c: &Array<U8, 4>): U32 =
+  c[0].toU32() | (c[1].toU32() << 8) | (c[2].toU32() << 16) | (c[3].toU32() << 24)
+
+// one read-only source
+export fun xorWords(msg: &Bytes): U32 {
+  var acc = 0u32
+  for (i, c in msg.chunksExact(4)) { acc = acc ^ word(c) }
+  acc
+}
+
+// the index variable
+export fun weighted(msg: &Bytes): U64 {
+  var acc = 0u64
+  for (i, c in msg.chunksExact(BLOCK)) { acc = acc + (i + 1) * c[0].toU64() }
+  acc
+}
+
+// one writable source
+export fun reverseEach(buf: &mut Bytes) {
+  for (i, c in buf.chunksExact(3)) {
+    val t = c[0]
+    c[0] = c[2]
+    c[2] = t
+  }
+}
+
+// two sources: a `&mut` chunk written, a read-only one
+export fun pack(out: &mut Slice<U32>, msg: &Bytes) {
+  for (i, o in out.chunksExact(1), c in msg.chunksExact(4)) { o[0] = word(c) }
+}
+
+// three sources
+export fun addInto(out: &mut Slice<U16>, a: &Slice<U16>, b: &Slice<U16>): U64 {
+  var n = 0u64
+  for (i, o in out.chunksExact(2), x in a.chunksExact(2), y in b.chunksExact(2)) {
+    o[0] = x[0] +% y[0]
+    o[1] = x[1] +% y[1]
+    n = n + 1
+  }
+  n
+}
+
+// an array source, and an early return from the body
+export fun findWord(needle: U32): U64 {
+  val table: Array<U8, 12> = [1, 0, 0, 0, 2, 0, 0, 0, 3, 0, 0, 0]
+  for (i, c in table.chunksExact(4)) {
+    if (word(c) == needle) { return i }
+  }
+  99
+}
+
+// a `&mut` chunk passed on as `&mut`, and an early return after writing it
+fun setAll(c: &mut Array<U8, 2>, v: U8) { c[0] = v; c[1] = v }
+export fun paint(buf: &mut Bytes, stop: U64): U64 {
+  for (i, c in buf.chunksExact(2)) {
+    setAll(c, (i + 1).truncU8())
+    if (i == stop) { return i }
+  }
+  1000
+}
+
+// a sub as a source
+export fun tailWords(msg: &Bytes, skip: U64): U32 {
+  var acc = 0u32
+  for (i, c in msg.sub(skip, msg.len - skip).chunksExact(4)) { acc = acc +% word(c) }
+  acc
+}
+
+// a trap inside the body
+export fun divEach(buf: &mut Slice<U32>, d: &Slice<U32>) {
+  for (i, o in buf.chunksExact(1), x in d.chunksExact(1)) { o[0] = o[0] / x[0] }
+}

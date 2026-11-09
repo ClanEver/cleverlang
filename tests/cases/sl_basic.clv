@@ -1,0 +1,103 @@
+// Slices (SPEC-v1 §3): indexing, `len`, `sub`, array-to-slice conversion, `copyFrom`,
+// `fill`, `&mut` results visible to the caller, an array `const` as `&Slice`.
+
+const TABLE: Array<U32, 5> = [10, 20, 30, 40, 50]
+
+export fun len8(b: &Bytes): U64 = b.len
+export fun len32(s: &Slice<U32>): U64 = s.len
+
+export fun at8(b: &Bytes, i: U64): U8 = b[i]
+export fun at16(s: &Slice<U16>, i: U64): U16 = s[i]
+export fun at32(s: &Slice<U32>, i: U32): U32 = s[i]
+export fun at64(s: &Slice<U64>, i: U8): U64 = s[i]
+
+export fun sum32(xs: &Slice<U32>): U64 {
+  var t = 0u64
+  for (i in 0u64 until xs.len) { t = t + xs[i].toU64() }
+  t
+}
+
+// an array constant viewed as a slice
+export fun sumTable(): U64 = sum32(TABLE)
+export fun tableLen(): U64 = len32(TABLE)
+
+// a local array viewed as a slice, and its `len`
+export fun sumLocal(x: U32): U64 {
+  val a: Array<U32, 3> = [x, x +% 1, x +% 2]
+  sum32(a) + a.len
+}
+
+export fun set8(b: &mut Bytes, i: U64, v: U8) { b[i] = v }
+export fun bump16(s: &mut Slice<U16>, i: U64): U16 {
+  s[i] += 1
+  s[i]
+}
+
+fun sum8(xs: &Bytes): U64 {
+  var t = 0u64
+  for (i in 0u64 until xs.len) { t = t + xs[i].toU64() }
+  t
+}
+
+// sub: (off, n) at the boundaries
+export fun subSum(b: &Bytes, off: U64, n: U64): U64 = sum8(b.sub(off, n))
+export fun subLen(b: &Bytes, off: U64, n: U64): U64 = b.sub(off, n).len
+export fun subAt(b: &Bytes, off: U64, n: U64, i: U64): U8 = b.sub(off, n)[i]
+
+// nested sub
+export fun subSub(b: &Bytes, o1: U64, n1: U64, o2: U64, n2: U64): U64 =
+  sum8(b.sub(o1, n1).sub(o2, n2))
+
+fun first4(x: &Array<U8, 4>): U32 =
+  x[0].toU32() | (x[1].toU32() << 8) | (x[2].toU32() << 16) | (x[3].toU32() << 24)
+
+// a sub of constant length passed as an array borrow
+export fun word(b: &Bytes, off: U64): U32 = first4(b.sub(off, 4))
+
+fun inc4(x: &mut Array<U8, 4>) {
+  for (i in 0u32 until 4) { x[i] = x[i] +% 1 }
+}
+
+export fun incWord(b: &mut Bytes, off: U64) { inc4(b.sub(off, 4)) }
+
+// sub of an array: the check folds when the range is constant
+export fun arrSub(i: U64): U64 {
+  var a: Array<U8, 8> = [1, 2, 3, 4, 5, 6, 7, 8]
+  inc4(a.sub(4, 4))
+  sum8(a.sub(2, 6)) + sum8(a.sub(i, 2))
+}
+
+export fun copyAll(dst: &mut Bytes, src: &Bytes) { dst.copyFrom(src) }
+export fun copy32(dst: &mut Slice<U32>, src: &Slice<U32>) { dst.copyFrom(src) }
+export fun copyPart(dst: &mut Bytes, src: &Bytes, off: U64, n: U64) {
+  dst.sub(off, n).copyFrom(src.sub(0, n))
+}
+
+export fun copyArr(x: U8): U64 {
+  var a: Array<U8, 4> = [0; 4]
+  val b: Array<U8, 4> = [x, 2, 3, 4]
+  a.copyFrom(b)
+  sum8(a)
+}
+
+export fun fill8(dst: &mut Bytes, v: U8) { dst.fill(v) }
+export fun fill64(dst: &mut Slice<U64>, v: U64) { dst.fill(v) }
+export fun fillPart(dst: &mut Slice<U16>, off: U64, n: U64, v: U16) { dst.sub(off, n).fill(v) }
+
+// evaluation order: the place (with its check) before the value
+export fun orderStore(b: &mut Bytes, i: U64, x: U8) { b[i] = x + 1 }
+
+// two read-only borrows of one buffer are fine
+fun dot(a: &Bytes, b: &Bytes): U64 {
+  var t = 0u64
+  for (i in 0u64 until a.len) { t = t + a[i].toU64() * b[i].toU64() }
+  t
+}
+export fun selfDot(b: &Bytes): U64 = dot(b, b)
+
+// a slice passed on, and a `&mut` slice re-borrowed read-only
+fun total(b: &mut Bytes): U64 = sum8(b)
+export fun reborrow(b: &mut Bytes): U64 {
+  b[0] = 9
+  total(b)
+}

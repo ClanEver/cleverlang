@@ -1,0 +1,5 @@
+fun two(): (U64, U64) = (1, 2)
+fun f(): U64 {
+  val (a, b, c) = two()
+  a
+}

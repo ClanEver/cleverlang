@@ -1,0 +1,5 @@
+fun g(b: &mut Bytes) { b[0] = 1 }
+fun f() {
+  val a: Array<U8, 4> = [0; 4]
+  g(a)
+}

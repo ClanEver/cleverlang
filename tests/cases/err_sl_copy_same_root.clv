@@ -1,0 +1,1 @@
+fun f(b: &mut Bytes) { b.sub(0, 2).copyFrom(b.sub(2, 2)) }

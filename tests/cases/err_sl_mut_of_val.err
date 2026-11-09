@@ -1,0 +1,1 @@
+cannot pass `a` as `&mut` to `g`: it is a `val`

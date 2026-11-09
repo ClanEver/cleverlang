@@ -1,0 +1,1 @@
+fun f(b: &Bytes): Slice<U8> = b

@@ -1,0 +1,223 @@
+>>> len8 []
+0
+>>> len8 [1,2,3,4,5]
+5
+>>> len32 []
+0
+>>> len32 [1,2,3,4000000000]
+4
+>>> at8 [1,2,3,4,5] 0
+1
+>>> at8 [1,2,3,4,5] 4
+5
+>>> at8 [1,2,3,4,5] 5
+trap: index out of bounds
+>>> at8 [1,2,3,4,5] 6
+trap: index out of bounds
+>>> at8 [1,2,3,4,5] 18446744073709551615
+trap: index out of bounds
+>>> at8 [] 0
+trap: index out of bounds
+>>> at16 [1,65535] 1
+65535
+>>> at16 [1,65535] 2
+trap: index out of bounds
+>>> at32 [1,2,3,4000000000] 3
+4000000000
+>>> at32 [1,2,3,4000000000] 4
+trap: index out of bounds
+>>> at32 [1,2,3,4000000000] 4294967295
+trap: index out of bounds
+>>> at64 [18446744073709551615,7] 0
+18446744073709551615
+>>> at64 [18446744073709551615,7] 1
+7
+>>> at64 [18446744073709551615,7] 2
+trap: index out of bounds
+>>> at64 [18446744073709551615,7] 255
+trap: index out of bounds
+>>> sum32 []
+0
+>>> sum32 [1,2,3,4000000000]
+4000000006
+>>> sum32 [4294967295,4294967295,4294967295]
+12884901885
+>>> sumTable
+150
+>>> tableLen
+5
+>>> sumLocal 0
+6
+>>> sumLocal 4294967295
+4294967299
+>>> set8 [1,2,3,4,5] 0 99
+()
+b = [99, 2, 3, 4, 5]
+>>> set8 [1,2,3,4,5] 4 99
+()
+b = [1, 2, 3, 4, 99]
+>>> set8 [1,2,3,4,5] 5 99
+trap: index out of bounds
+>>> set8 [] 0 1
+trap: index out of bounds
+>>> bump16 [1,2] 1
+3
+s = [1, 3]
+>>> bump16 [1,65535] 1
+trap: overflow
+>>> bump16 [1,2] 2
+trap: index out of bounds
+>>> subSum [1,2,3,4,5] 0 5
+15
+>>> subSum [1,2,3,4,5] 0 0
+0
+>>> subSum [1,2,3,4,5] 5 0
+0
+>>> subSum [1,2,3,4,5] 4 1
+5
+>>> subSum [1,2,3,4,5] 4 2
+trap: index out of bounds
+>>> subSum [1,2,3,4,5] 5 1
+trap: index out of bounds
+>>> subSum [1,2,3,4,5] 6 0
+trap: index out of bounds
+>>> subSum [1,2,3,4,5] 18446744073709551615 0
+trap: index out of bounds
+>>> subSum [1,2,3,4,5] 0 18446744073709551615
+trap: index out of bounds
+>>> subSum [1,2,3,4,5] 1 18446744073709551615
+trap: index out of bounds
+>>> subSum [1,2,3,4,5] 18446744073709551615 18446744073709551615
+trap: index out of bounds
+>>> subSum [] 0 0
+0
+>>> subSum [] 0 1
+trap: index out of bounds
+>>> subLen [1,2,3,4,5] 1 3
+3
+>>> subLen [1,2,3,4,5] 5 0
+0
+>>> subLen [1,2,3,4,5] 3 3
+trap: index out of bounds
+>>> subAt [1,2,3,4,5] 1 3 0
+2
+>>> subAt [1,2,3,4,5] 1 3 2
+4
+>>> subAt [1,2,3,4,5] 1 3 3
+trap: index out of bounds
+>>> subAt [1,2,3,4,5] 1 5 0
+trap: index out of bounds
+>>> subAt [1,2,3,4,5] 2 0 0
+trap: index out of bounds
+>>> subSub [10,20,30,40,50,60,70,80] 1 6 2 3
+150
+>>> subSub [10,20,30,40,50,60,70,80] 1 6 0 6
+270
+>>> subSub [10,20,30,40,50,60,70,80] 1 6 6 0
+0
+>>> subSub [10,20,30,40,50,60,70,80] 1 6 4 3
+trap: index out of bounds
+>>> subSub [10,20,30,40,50,60,70,80] 4 5 0 0
+trap: index out of bounds
+>>> word [10,20,30,40,50,60,70,80] 0
+673059850
+>>> word [10,20,30,40,50,60,70,80] 4
+1346780210
+>>> word [10,20,30,40,50,60,70,80] 5
+trap: index out of bounds
+>>> word [10,20,30,40,50,60,70,80] 8
+trap: index out of bounds
+>>> word [10,20,30,40,50,60,70,80] 18446744073709551615
+trap: index out of bounds
+>>> word [1,2,3] 0
+trap: index out of bounds
+>>> incWord [10,20,30,40,50,60,70,80] 0
+()
+b = [11, 21, 31, 41, 50, 60, 70, 80]
+>>> incWord [10,20,30,40,50,60,70,80] 4
+()
+b = [10, 20, 30, 40, 51, 61, 71, 81]
+>>> incWord [10,20,30,40,50,60,70,80] 5
+trap: index out of bounds
+>>> incWord [255,0,255,0] 0
+()
+b = [0, 1, 0, 1]
+>>> arrSub 0
+40
+>>> arrSub 6
+54
+>>> arrSub 7
+trap: index out of bounds
+>>> arrSub 8
+trap: index out of bounds
+>>> arrSub 18446744073709551615
+trap: index out of bounds
+>>> copyAll [1,2,3,4,5] [9,8,7,6,5]
+()
+dst = [9, 8, 7, 6, 5]
+>>> copyAll [1,2,3,4,5] [1,2]
+trap: index out of bounds
+>>> copyAll [] []
+()
+dst = []
+>>> copyAll [] [1]
+trap: index out of bounds
+>>> copy32 [1,2,3,4000000000] [4,3,2,1]
+()
+dst = [4, 3, 2, 1]
+>>> copy32 [1,2,3,4000000000] [1,2,3]
+trap: index out of bounds
+>>> copyPart [10,20,30,40,50,60,70,80] [1,2,3,4,5] 2 3
+()
+dst = [10, 20, 1, 2, 3, 60, 70, 80]
+>>> copyPart [10,20,30,40,50,60,70,80] [1,2,3,4,5] 8 0
+()
+dst = [10, 20, 30, 40, 50, 60, 70, 80]
+>>> copyPart [10,20,30,40,50,60,70,80] [1,2,3,4,5] 4 5
+trap: index out of bounds
+>>> copyPart [10,20,30,40,50,60,70,80] [1,2,3,4,5] 0 6
+trap: index out of bounds
+>>> copyPart [10,20,30,40,50,60,70,80] [1,2,3,4,5] 9 0
+trap: index out of bounds
+>>> copyArr 1
+10
+>>> copyArr 255
+264
+>>> fill8 [1,2,3,4,5] 7
+()
+dst = [7, 7, 7, 7, 7]
+>>> fill8 [] 7
+()
+dst = []
+>>> fill64 [1,2,3] 18446744073709551615
+()
+dst = [18446744073709551615, 18446744073709551615, 18446744073709551615]
+>>> fill64 [] 1
+()
+dst = []
+>>> fillPart [1,2,3,4] 1 2 9
+()
+dst = [1, 9, 9, 4]
+>>> fillPart [1,2,3,4] 4 0 9
+()
+dst = [1, 2, 3, 4]
+>>> fillPart [1,2,3,4] 3 2 9
+trap: index out of bounds
+>>> orderStore [1,2,3,4,5] 1 5
+()
+b = [1, 6, 3, 4, 5]
+>>> orderStore [1,2,3,4,5] 5 255
+trap: index out of bounds
+>>> orderStore [1,2,3,4,5] 1 255
+trap: overflow
+>>> selfDot [1,2,3,4,5]
+55
+>>> selfDot []
+0
+>>> selfDot [255,255,255,255]
+260100
+>>> reborrow [1,2,3,4,5]
+23
+b = [9, 2, 3, 4, 5]
+>>> reborrow []
+trap: index out of bounds

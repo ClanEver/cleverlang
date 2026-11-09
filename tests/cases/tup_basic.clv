@@ -1,0 +1,72 @@
+// Tuples and multiple results (SPEC-v1 §4): two to eight components of mixed widths,
+// tuples through `if`, `when`, blocks and early `return`, `_` patterns, evaluation order.
+
+fun divMod(a: U64, b: U64): (U64, U64) = (a / b, a % b)
+
+fun split(x: U64): (U32, U32) = (x.truncU32(), (x >> 32).truncU32())
+
+export fun useDivMod(x: U64, y: U64): U64 {
+  val (q, r) = divMod(x, y)
+  q *% 1000 +% r
+}
+
+// a tuple-returning export: a struct in C, multi-value results in wasm
+export fun pair(a: U64, b: U64): (U64, U64) = divMod(a, b)
+
+export fun discard(x: U64): U64 {
+  val (lo, _) = split(x)
+  val (_, hi) = split(x)
+  lo.toU64() + hi.toU64()
+}
+
+export fun mixed(a: U8, b: U16, c: U32, d: U64, e: U128, f: Bool)
+    : (Bool, U8, U16, U32, U64, U128, Bool, U8) =
+  (!f, a +% 1, b +% 2, c +% 3, d +% 4, e +% 5, f, a)
+
+export fun wide(x: U128, y: U128): (U128, Bool, U128) = (x +% y, x < y, x ^ y)
+
+export fun viaIf(c: Bool, x: U64): (U64, Bool) =
+  if (c) { (x + 1, true) } else { (x, false) }
+
+export fun viaWhen(k: U32): (U32, U32) = when {
+  k < 10 -> (k, 0)
+  k < 20 -> (k - 10, 1)
+  else -> (100 / (k - 20), 2)
+}
+
+export fun early(x: U64): (U64, U64) {
+  if (x == 0) { return (1, 2) }
+  val (q, r) = divMod(100, x)
+  (r, q)
+}
+
+// components are evaluated left to right: the overflow of the first wins over the
+// division by zero of the second
+export fun order(a: U64, b: U64): (U64, U64) = (a + 1, a / b)
+
+export fun secondTraps(a: U64, b: U64): (U64, U64) = (a, a / b)
+
+export fun nested(x: U64): U64 {
+  val (a, b) = viaIf(x > 5, x)
+  val (c, d) = {
+    val (p, q) = divMod(a, 3)
+    (p + q, b)
+  }
+  if (d) { c } else { c + 100 }
+}
+
+export fun eight(x: U64): (U64, U64, U64, U64, U64, U64, U64, U64) =
+  (x, x +% 1, x +% 2, x +% 3, x +% 4, x +% 5, x +% 6, x +% 7)
+
+fun sumEight(x: U64): U64 {
+  val (a, b, c, d, e, f, g, h) = eight(x)
+  a +% b +% c +% d +% e +% f +% g +% h
+}
+
+export fun useEight(x: U64): U64 = sumEight(x)
+
+// a tuple built from a mutable variable that a later component changes
+export fun snapshot(x: U64): (U64, U64) {
+  var v = x
+  (v, { v = v +% 1; v })
+}

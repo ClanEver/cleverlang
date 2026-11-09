@@ -1,0 +1,2 @@
+fun g(dst: &mut Bytes, src: &Bytes) { dst[0] = src[0] }
+fun f(b: &mut Bytes) { g(b.sub(0, 4), b.sub(4, 4)) }

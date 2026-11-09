@@ -1,0 +1,33 @@
+// The twelve load / store helpers (SPEC-v1 §3.1, §3.3) on byte slices and byte arrays.
+
+export fun ldLe16(b: &Bytes, off: U64): U16 = b.loadLe16(off)
+export fun ldLe32(b: &Bytes, off: U64): U32 = b.loadLe32(off)
+export fun ldLe64(b: &Bytes, off: U64): U64 = b.loadLe64(off)
+export fun ldBe16(b: &Bytes, off: U64): U16 = b.loadBe16(off)
+export fun ldBe32(b: &Bytes, off: U64): U32 = b.loadBe32(off)
+export fun ldBe64(b: &Bytes, off: U64): U64 = b.loadBe64(off)
+
+export fun stLe16(b: &mut Bytes, off: U64, v: U16) { b.storeLe16(off, v) }
+export fun stLe32(b: &mut Bytes, off: U64, v: U32) { b.storeLe32(off, v) }
+export fun stLe64(b: &mut Bytes, off: U64, v: U64) { b.storeLe64(off, v) }
+export fun stBe16(b: &mut Bytes, off: U64, v: U16) { b.storeBe16(off, v) }
+export fun stBe32(b: &mut Bytes, off: U64, v: U32) { b.storeBe32(off, v) }
+export fun stBe64(b: &mut Bytes, off: U64, v: U64) { b.storeBe64(off, v) }
+
+// on a fixed array: constant offsets need no check, a variable one does
+export fun arrLoads(a: &Array<U8, 16>, off: U64): U64 =
+  a.loadLe64(0) ^ a.loadBe64(8) ^ a.loadLe32(off).toU64() ^ a.loadBe16(14).toU64()
+
+export fun arrStores(off: U64, v: U32): Array<U8, 12> {
+  var a: Array<U8, 12> = [0; 12]
+  a.storeBe32(0, v)
+  a.storeLe16(4, 0xBEEF)
+  a.storeLe32(off, v)
+  a
+}
+
+// operands are evaluated `off`, then `v`, then the check
+export fun stOrder(b: &mut Bytes, off: U64, v: U32) { b.storeLe32(off + 1, v + 1) }
+
+// through a sub
+export fun subLoad(b: &Bytes, at: U64, off: U64): U32 = b.sub(at, 6).loadBe32(off)

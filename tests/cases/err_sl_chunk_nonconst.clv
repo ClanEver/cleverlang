@@ -1,0 +1,5 @@
+fun f(b: &Bytes, k: U64): U64 {
+  var n = 0u64
+  for (i, c in b.chunksExact(k)) { n = n + 1 }
+  n
+}
