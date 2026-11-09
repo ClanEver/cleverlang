@@ -32,7 +32,8 @@ Produced by `Elab.elabProgram`, checked by `Ownership.checkProgram`, consumed by
    * `if` without `else` (statement form) ⇒ `ite unit c t (block unit [] unit)`.
    * Expression-bodied functions `fun f(..): T = e` ⇒ `body = some e`.
 7. **Check elision.** Every runtime check has exactly one representation, and Elab is the
-   only pass that decides to drop one. A trapping op (`BinOp.canTrap`) or an
+   only pass that decides to drop one in Core. Flow optimizations may subsequently prove
+   explicit guard branches unreachable; they must preserve every reachable trap. A trapping op (`BinOp.canTrap`) or an
    `index`/`Place.index` with `checked = true` traps at runtime on failure. Elab may replace a
    trapping op by its non-trapping form `BinOp.elide op` (`addChecked ↦ addWrap`,
    `subChecked ↦ subWrap`, `mulChecked ↦ mulWrap`, `udivChecked ↦ udivNZ`,

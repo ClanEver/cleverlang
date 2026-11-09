@@ -5,9 +5,9 @@ import Std.Data.HashMap
 /-!
 Bounded, target-independent Flow optimizations, implemented in Lean.
 
-Small pointer helpers (no stack allocations, no loops) are inlined into their callers,
-exposing their memory accesses to later passes. Depth, callee size and total expansion
-are bounded.
+Small pointer helpers are inlined to expose fixed stack-buffer accesses. Forward unsigned
+interval analysis and constant folding simplify arithmetic and branches; loops and unknown
+values are treated conservatively.
 The reference interpreter path stays unoptimized, allowing differential tests to compare
 the two independently. These passes are tested, not yet proved semantics-preserving.
 They never treat a source law as an assumption.
@@ -18,6 +18,14 @@ partial def cost (xs : List Inst) : Nat := xs.foldl (fun n i => n + match i with
   | .block _ b | .loop _ b => 1 + cost b
   | .ite _ t e => 1 + cost t + cost e
   | _ => 1) 0
+
+partial def writes (xs : List Inst) : List LocalId := xs.flatMap fun i => match i with
+  | .bin d .. | .not d .. | .zext d .. | .trunc d .. | .select d .. | .mov d ..
+  | .alloca d .. | .dataAddr d .. | .addr d .. | .load d .. => [d]
+  | .call _ ds .. => ds
+  | .block _ b | .loop _ b => writes b
+  | .ite _ t e => writes t ++ writes e
+  | _ => []
 
 def mapAddr (op : Operand → Operand) (a : Addr) : Addr :=
   { a with base := op a.base, index := a.index.map op }
@@ -97,9 +105,195 @@ partial def inlineBody (m : Module) (depth : Nat) (xs : List Inst) :
     | _ => out := out ++ [i]
   return out
 
+structure Range where
+  lo : Nat := 0
+  hi : Nat
+  deriving Repr, BEq
+
+def full (w : W) : Range := ⟨0, w.mask⟩
+def exact (n : Nat) : Range := ⟨n, n⟩
+
+structure Facts where
+  values : Std.HashMap LocalId Operand := {}
+  ranges : Std.HashMap LocalId Range := {}
+  comparisons : Std.HashMap LocalId (BinOp × W × Operand × Operand) := {}
+
+def resolve (s : Facts) (o : Operand) : Operand := match o with
+  | .local id => (s.values.get? id).getD o
+  | _ => o
+
+def range (s : Facts) (w : W) (o : Operand) : Range := match resolve s o with
+  | .imm _ n => exact n
+  | .local id => (s.ranges.get? id).getD (full w)
+
+def forget (s : Facts) (ids : List LocalId) : Facts :=
+  ids.foldl (fun s id => { s with values := s.values.erase id, ranges := s.ranges.erase id, comparisons := s.comparisons.erase id }) s
+
+/-- Only immutable operands may occur in saved comparisons: a later assignment must not
+make an earlier comparison describe a new value. Intervals are never refined on memory. -/
+def refine (s : Facts) (c : Operand) (truth : Bool) : Facts := Id.run do
+  let .local id := c | return s
+  let some (k, w, .local x, .imm _ n) := s.comparisons.get? id | return s
+  let r := range s w (.local x)
+  let r' := match k, truth with
+    | .ult, true | .uge, false => if n == 0 then r else ⟨r.lo, min r.hi (n - 1)⟩
+    | .ule, true | .ugt, false => ⟨r.lo, min r.hi n⟩
+    | .ugt, true | .ule, false => ⟨max r.lo (n + 1), r.hi⟩
+    | .uge, true | .ult, false => ⟨max r.lo n, r.hi⟩
+    | .eq, true | .ne, false => ⟨max r.lo n, min r.hi n⟩
+    | .ne, true | .eq, false => if n == 0 then ⟨max r.lo 1, r.hi⟩ else r
+    | _, _ => r
+  if r'.lo ≤ r'.hi then return { s with ranges := s.ranges.insert x r' }
+  return s
+
+def resultRange (op : BinOp) (w : W) (a b : Range) : Range :=
+  let truth (yes no : Bool) : Range := if yes then exact 1 else if no then exact 0 else ⟨0, 1⟩
+  match op with
+  | .add => if a.hi + b.hi ≤ w.mask then ⟨a.lo + b.lo, a.hi + b.hi⟩ else full w
+  | .sub => if b.hi ≤ a.lo then ⟨a.lo - b.hi, a.hi - b.lo⟩ else full w
+  | .mul => if a.hi * b.hi ≤ w.mask then ⟨a.lo * b.lo, a.hi * b.hi⟩ else full w
+  | .mulhiU => ⟨a.lo * b.lo / w.modulus, a.hi * b.hi / w.modulus⟩
+  | .and => ⟨0, min a.hi b.hi⟩
+  | .lshr => ⟨a.lo >>> b.hi, a.hi >>> b.lo⟩
+  | .shl => if b.hi < w.bits && a.hi <<< b.hi ≤ w.mask then
+      ⟨a.lo <<< b.lo, a.hi <<< b.hi⟩ else full w
+  | .udiv => if b.lo > 0 then ⟨a.lo / b.hi, a.hi / b.lo⟩ else full w
+  | .urem => if b.lo > 0 then ⟨0, min a.hi (b.hi - 1)⟩ else full w
+  | .ult => truth (a.hi < b.lo) (a.lo ≥ b.hi)
+  | .ule => truth (a.hi ≤ b.lo) (a.lo > b.hi)
+  | .ugt => truth (a.lo > b.hi) (a.hi ≤ b.lo)
+  | .uge => truth (a.lo ≥ b.hi) (a.hi < b.lo)
+  | .eq => truth (a.lo == a.hi && b.lo == b.hi && a.lo == b.lo)
+      (a.hi < b.lo || b.hi < a.lo)
+  | .ne => truth (a.hi < b.lo || b.hi < a.lo)
+      (a.lo == a.hi && b.lo == b.hi && a.lo == b.lo)
+  | _ => full w
+
+def foldAddr (s : Facts) (a : Addr) : Addr :=
+  let a := mapAddr (resolve s) a
+  match a.index with
+  | some (.imm _ n) => { a with index := none, offset := a.offset + n * a.scale }
+  | _ => a
+
+def known (f : Func) (s : Facts) (d : LocalId) (v : Operand) (r : Option Range := none) : Facts := Id.run do
+  let mut s := forget s [d]
+  let stable : Bool := match v with
+    | .imm .. => true
+    | .local id => !(f.findLocal? id).any (·.mutable)
+  if stable then s := { s with values := s.values.insert d v }
+  if let some r := r then s := { s with ranges := s.ranges.insert d r }
+  return s
+
+partial def foldBody (f : Func) (xs : List Inst) : StateM Facts (List Inst) := do
+  let mut out := []
+  for i in xs do
+    let s ← get
+    let op := resolve s
+    let ad := foldAddr s
+    let mut emitted := [i]
+    match i with
+    | .bin d k w a b =>
+      let a := op a
+      let b := op b
+      let r := resultRange k w (range s w a) (range s w b)
+      let rw := if k.isComparison then
+          match (f.findLocal? d).map (·.ty) with
+          | some (.bv dw) => dw
+          | _ => W.w1
+        else w
+      let v := match a, b with
+        | .imm _ x, .imm _ y => some (Operand.imm rw (Interp.binNat k w x y))
+        | _, _ => if r.lo == r.hi then some (.imm rw r.lo) else none
+      if let some v := v then
+        emitted := [.mov d v]
+        set (known f s d v (some (match v with | .imm _ n => exact n | _ => r)))
+      else
+        emitted := [.bin d k w a b]
+        set { (forget s [d]) with ranges := s.ranges.insert d r }
+        let stable : Operand → Bool := fun
+          | .imm .. => true
+          | .local id => !(f.findLocal? id).any (·.mutable)
+        if k.isComparison && stable a && stable b then
+          modify fun s => { s with comparisons := s.comparisons.insert d (k, w, a, b) }
+    | .mov d a =>
+      let a := op a
+      let r := match (f.findLocal? d).map (·.ty) with
+        | some (.bv w) => some (range s w a)
+        | _ => none
+      emitted := [.mov d a]
+      set (known f s d a r)
+    | .zext d fw tw a | .trunc d fw tw a =>
+      let a := op a
+      let r := range s fw a
+      let r := if r.hi ≤ tw.mask then r else full tw
+      let v := if r.lo == r.hi then some (Operand.imm tw r.lo) else none
+      if let some v := v then
+        emitted := [.mov d v]
+        set (known f s d v (some r))
+      else
+        emitted := [match i with | .zext .. => .zext d fw tw a | _ => .trunc d fw tw a]
+        set { (forget s [d]) with ranges := s.ranges.insert d r }
+    | .not d w a =>
+      let a := op a
+      match a with
+      | .imm _ n =>
+        let v := Operand.imm w (Interp.notNat w n)
+        emitted := [.mov d v]
+        set (known f s d v (some (exact (Interp.notNat w n))))
+      | _ => emitted := [.not d w a]; set (forget s [d])
+    | .addr d a =>
+      let a := ad a
+      if a.index.isNone && a.offset == 0 then
+        emitted := [.mov d a.base]
+        set (known f s d a.base)
+      else emitted := [.addr d a]; set (forget s [d])
+    | .load d w a => emitted := [.load d w (ad a)]; set (forget s [d])
+    | .store w a v => emitted := [.store w (ad a) (op v)]
+    | .memcpy a b n => emitted := [.memcpy (ad a) (ad b) n]
+    | .memset a b n => emitted := [.memset (ad a) b n]
+    | .select d ty c a b =>
+      let c := op c
+      if let .imm _ n := c then
+        let v := op (if n == 0 then b else a)
+        emitted := [.mov d v]; set (known f s d v)
+      else emitted := [.select d ty c (op a) (op b)]; set (forget s [d])
+    | .call k ds name args =>
+      emitted := [.call k ds name (args.map op)]
+      set (forget s ds)
+    | .ite c t e =>
+      let c := op c
+      if let .imm _ n := c then
+        emitted ← foldBody f (if n == 0 then e else t)
+      else
+        let (t', _) := (foldBody f t).run (refine s c true)
+        let (e', _) := (foldBody f e).run (refine s c false)
+        emitted := [.ite c t' e']
+        set (forget s (writes t ++ writes e))
+    | .loop l b =>
+      let s := forget s (writes b)
+      let (b', _) := (foldBody f b).run s
+      emitted := [.loop l b']
+      set s
+    | .block l b =>
+      -- Branches can skip writes, so facts from the lexical tail do not escape a block.
+      let (b', _) := (foldBody f b).run s
+      emitted := [.block l b']
+      set (forget s (writes b))
+    | .brIf c l =>
+      match op c with
+      | .imm _ 0 => emitted := []
+      | .imm _ _ => emitted := [.br l]
+      | c => emitted := [.brIf c l]
+    | .ret vs => emitted := [.ret (vs.map op)]
+    | .alloca d .. | .dataAddr d .. => set (forget s [d])
+    | _ => pure ()
+    out := out ++ emitted
+  return out
+
 def optimizeFunc (m : Module) (f : Func) : Func := Id.run do
   let (body, st) := (inlineBody m 2 f.body).run ⟨f.locals, f.nextLocalId, 4000⟩
-  return { f with body, locals := st.locals }
+  let f := { f with body, locals := st.locals }
+  return { f with body := ((foldBody f f.body).run {}).1 }
 
 def optimize (m : Module) : Except String Module := do
   let m := { m with funcs := m.funcs.map (optimizeFunc m) }
