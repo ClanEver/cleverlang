@@ -246,10 +246,41 @@ class Gen:
         return roots
 
     def read_of(self, t, d):
+        if d > 0 and self.p_(0.12):
+            e = self.read_of_temp(t, d)
+            if e is not None:
+                return e
         ps = self.paths(t, self.readable_roots())
         if not ps:
             return None
         return self.build_path(self.ch(ps), d)
+
+    def read_of_temp(self, t, d):
+        """Index / field paths into a temporary aggregate: a call result or a literal
+        (`h(x)[i].f`, `[a, b][i]`, `R(..).f`), which Lower keeps outside named places."""
+        aggs = [f.ret for f in self.p.funcs.values()
+                if f.ret[0] in ("arr", "rec") and all(m != "&mut" for _, m, _ in f.params)]
+        aggs += [ARR(t, self.r.randint(1, 4))]
+        aggs += [REC(r) for r in self.p.rec_order]
+        self.r.shuffle(aggs)
+        for at in aggs:
+            ps = self.paths(t, [("root", at)])
+            ps = [p for p in ps if p != "root"]
+            if not ps:
+                continue
+            p = self.ch(ps)
+            root = self.call_to(at, d) if self.p_(0.6) else None
+            if root is None:
+                root = self.ex_arr(at, d - 1) if at[0] == "arr" else self.ex_rec(at, d - 1)
+
+            def subst(pe):
+                if pe == "root":
+                    return root
+                if pe[0] == "idx":
+                    return ("idx", subst(pe[1]), pe[2])
+                return ("fld", subst(pe[1]), pe[2], pe[3])
+            return self.build_path(subst(p), d - 1)
+        return None
 
     # ------------------------------------------------------------ expressions
     def small(self, t, bound, d):
@@ -520,7 +551,10 @@ class Gen:
 
     def ex_rec(self, t, d):
         fs = self.p.records[t[1]]
-        k = self.wch([("pos", 2), ("named", 2), ("copy", 2), ("read", 3), ("call", 1)])
+        k = self.wch([("pos", 2), ("named", 2), ("copy", 2), ("read", 3), ("call", 1),
+                      ("branch", 0.6)])
+        if k == "branch":
+            return self.branchy(t, d)
         if k == "pos":
             return RecLit(t[1], [(f, self.ex(ft, d - 1)) for f, ft in fs], False)
         if k == "named":
