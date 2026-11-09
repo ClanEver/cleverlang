@@ -399,6 +399,8 @@ def callModule : Module := wasmMod
        .load 5 .w64 { base := lo 1 }, .bin 6 .mul .w64 (lo 5) (lo 4), .ret [lo 6]],
     -- frame address (16-aligned alloca): equal before and after other calls ⇒ sp restored
     mkFn "spProbe" [] [i32t] [(0, .ptr)] [.alloca 0 16 16, .ret [lo 0]],
+    mkFn "bigAlign" [] [i32t] [(0, .ptr), (1, .ptr), (2, i32t)]
+      [.alloca 0 4 4, .alloca 1 8 64, .bin 2 .and .w32 (lo 1) (c32 63), .ret [lo 2]],
     mkFn "inner" [(0, i32t)] [i32t] [(1, i32t)]
       [.bin 1 .mul .w32 (lo 0) (c32 3), .ret [lo 1]] (exported := false),
     mkFn "outer" [(0, i32t)] [i32t] [(1, i32t)]
@@ -418,6 +420,7 @@ def callCalls (lay : Layout) : List (String × List String) :=
    ("fact 0", ["1"]), ("fact 5", ["120"]), ("fact 20", [toString (fact 20)]),
    ("fact 30", [toString (fact 30 % 2 ^ 64)]),
    ("spProbe", [probe]),
+   ("bigAlign", ["0"]),
    ("outer 14", ["42"]),
    ("callHost 20", ["41"]),
    ("callHost 9223372036854775808", ["1"]),

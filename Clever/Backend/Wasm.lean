@@ -229,6 +229,7 @@ structure Frame where
   fpIdx    : Nat
   offsets  : Std.HashMap LocalId Nat
   size     : Nat
+  align    : Nat
 
 structure FnCtx where
   mod     : ModCtx
@@ -638,6 +639,8 @@ def emitPrologue : M Unit := do
   let some fr := ctx.frame | return
   emitB Op.globalGet; emitU 0; localTee fr.savedIdx
   i32Const fr.size; emitB Op.i32Sub
+  if fr.align > 16 then
+    i32Const (2 ^ 32 - fr.align); emitB Op.i32And
   localTee fr.fpIdx; emitB Op.globalSet; emitU 0
 
 /-- Every `alloca` in a body: `(dst, size, align)`. -/
@@ -707,14 +710,14 @@ def emitFunc (mc : ModCtx) (f : Func) : Except String ByteArray := do
   let allocas := collectAllocas f.body
   let mut frame : Option Frame := none
   if !allocas.isEmpty then
-    if allocas.any (·.2.2 > 16) then
-      err "alloca aligned to more than 16 bytes (not implemented)"
-    let (offs, end_) := allocas.foldl (fun (offs, cur) (d, sz, a) =>
-      let o := alignUp cur (max a 1)
-      (if offs.contains d then offs else offs.insert d o, o + sz))
-      (({} : Std.HashMap LocalId Nat), 0)
+    let (offs, end_, al) := allocas.foldl (fun (offs, cur, al) (d, sz, a) =>
+      let a := max a 1
+      let o := alignUp cur a
+      (if offs.contains d then offs else offs.insert d o, o + sz, max al a))
+      (({} : Std.HashMap LocalId Nat), 0, 16)
+    let al := if isPow2 al then al else 2 ^ (al.log2 + 1)
     frame := some { savedIdx := idx, fpIdx := idx + 1, offsets := offs,
-                    size := alignUp end_ 16 }
+                    size := alignUp end_ 16, align := al }
     declared := (declared.push .i32).push .i32
     idx := idx + 2
   let ctx : FnCtx := { mod := mc, name := f.name, locals := map, results, frame }
