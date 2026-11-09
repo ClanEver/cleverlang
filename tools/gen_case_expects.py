@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 """Expected outputs for tests/cases/*.clv, from Python models of each test function.
 
+The v0 cases are modelled here; the v1 cases live in `tools/expects/{core,vector,safety}.py`,
+one module per owner (SPEC-v1 §2 F5), and are registered into `CASE` when this file loads.
+
 Each model mirrors the Clever source operation by operation, in Clever's evaluation order
 (left to right; place before value; arguments left to right), raising `Trap(reason)` where
 the Clever program traps. Outputs follow `Interp.RunResult.render`: the value, then
@@ -99,11 +102,17 @@ def chkidx(n, i):
     return i
 
 
+class Tup(tuple):
+    """A Clever tuple result (SPEC-v1 §4): Tup((1, True)) renders `(1, true)`."""
+
+
 def render(v):
     if isinstance(v, bool):
         return "true" if v else "false"
     if v is None:
         return "()"
+    if isinstance(v, Tup):
+        return "(" + ", ".join(render(x) for x in v) + ")"
     if isinstance(v, list):
         return "[" + ", ".join(render(x) for x in v) + "]"
     if isinstance(v, tuple):  # record: (name, fields...)
@@ -1120,6 +1129,26 @@ CASE["wasm_speculation"] = [
     ("shiftArm", lambda x, k: shl(64, x, k) if k < 64 else 0, [[1, 63], [1, 64], [3, M64]]),
     ("indexArm", lambda i: [5, 6, 7][i] if i < 3 else 9, [[0], [2], [3], [M32]]),
 ]
+
+
+# ---- v1 cases: one module per owner under tools/expects/ (SPEC-v1 §2 F5) ----
+# Each module defines `register(m)`, which adds its cases to `m.CASE` using the helpers of
+# this module (`m.add`, `m.Trap`, `m.Out`, `m.Tup`, ...).
+
+def load_owner_cases():
+    import importlib.util
+    here = os.path.dirname(os.path.abspath(__file__))
+    for owner in ("core", "vector", "safety"):
+        path = os.path.join(here, "expects", owner + ".py")
+        if not os.path.exists(path):
+            continue
+        spec = importlib.util.spec_from_file_location("expects_" + owner, path)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        mod.register(sys.modules[__name__])
+
+
+load_owner_cases()
 
 
 def expect_text(name):

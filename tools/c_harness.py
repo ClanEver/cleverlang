@@ -1,17 +1,28 @@
-"""Generate a C driver that calls the scalar exports of a program compiled by `clever c`.
+"""Generate a C driver that calls the exports of a program compiled by `clever c`.
 
 The driver is a separate translation unit linked with the emitted C (so header names in
 the driver cannot clash with Clever names). It reads calls from stdin, one per line:
 `fn arg1 arg2 ...` (integers in decimal / 0x hex / 0b binary with `_` separators and an
-optional u8..u128 suffix, or true/false). Each call runs in a forked child, so a trap
-(`__builtin_trap()`, a fatal signal) only ends that call. Output, one line per call:
-`R <value>`, `TRAP` (child killed by a signal) or `ERROR <message>`.
+optional u8..u128 suffix, true/false, and `[1,2,3]` for an array or a slice, nested for
+arrays of arrays, without spaces). Each call runs in a forked child, so a trap only ends
+that call. Output, one line per call:
+
+  `R <value>[ ; name = <value>]...`  the result as `clever run` prints it, then every
+                                     `&mut` parameter, joined by ` ; ` instead of newlines
+  `TRAP`                             the child died of the signal `__builtin_trap()` raises
+                                     on this target (SIGTRAP on arm64, SIGILL on x86-64)
+  `ERROR <message>`                  anything else: a bad argument, any other signal
+                                     (SIGSEGV, SIGBUS, SIGABRT from a sanitizer), a nonzero
+                                     exit. Never counted as a trap (SPEC-v1 §1.2, §2 F6).
 
 With `bench=True` the driver instead takes `fn args...` on the command line, runs the call
 once to warm up and `reps` more times, and prints `R <value>` and `TIME <best ms>`.
 
 C types follow `Clever/Backend/C.lean`: Bool -> uint8_t (0/1), U8..U64 -> uintN_t,
-U128 -> unsigned __int128, Unit result -> void.
+U128 -> unsigned __int128, Unit result -> void; an array is a pointer to its elements, a
+slice a pointer and a `uint64_t` element count, a tuple result a struct of its components,
+an array result a hidden first pointer parameter. Buffers are `malloc`ed with their exact
+size, so a sanitizer build sees any access outside them.
 """
 
 CTYPE = {"Bool": "uint8_t", "U8": "uint8_t", "U16": "uint16_t", "U32": "uint32_t",
@@ -24,6 +35,7 @@ PRELUDE = r"""
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include <signal.h>
 #include <unistd.h>
 #include <sys/types.h>
 #include <sys/wait.h>
@@ -87,30 +99,157 @@ def bits_of(ty):
     return 1 if ty == "Bool" else int(ty[1:])
 
 
-def call_expr(sig, argv):
-    args = ", ".join(f"({CTYPE[t]})clvh_a[{i}]" for i, (_, _, t) in enumerate(sig.params))
-    return f"{sig.name}({args})"
+def bytes_of(ty):
+    return 1 if ty == "Bool" else int(ty[1:]) // 8
 
 
-def result_code(sig):
-    """C statements computing the rendered result into `clvh_out` from a call."""
-    call = call_expr(sig, "clvh_a")
-    if sig.ret == "Unit":
-        return f"{call}; strcpy(clvh_out, \"()\");"
-    if sig.ret == "Bool":
-        return (f"uint8_t clvh_r = (uint8_t){call}; "
-                f"if (clvh_r == 1) strcpy(clvh_out, \"true\"); "
-                f"else if (clvh_r == 0) strcpy(clvh_out, \"false\"); "
-                f"else sprintf(clvh_out, \"badbool(%u)\", (unsigned)clvh_r);")
-    return f"clvh_u128 clvh_r = (clvh_u128){call}; clvh_fmt(clvh_r, clvh_out);"
+LISTS = r"""
+/* Parse `[a,b,[c,d]]`: every integer (or true/false) in order, each stored little-endian
+   in `bits/8` bytes (a Bool in one byte). The buffer has exactly the size of its elements. */
+static int clvh_parse_list(const char *s, int bits, uint8_t **out, size_t *count) {
+  size_t eb = bits == 1 ? 1 : (size_t)bits / 8, n = 0, cap = 16;
+  uint8_t *buf = malloc(cap * eb);
+  if (!buf || *s != '[') return 0;
+  const char *p = s;
+  while (*p) {
+    if (*p == '[' || *p == ']' || *p == ',') { p++; continue; }
+    char tok[128];
+    size_t k = 0;
+    while (*p && *p != ',' && *p != ']' && *p != '[' && k + 1 < sizeof tok) tok[k++] = *p++;
+    tok[k] = 0;
+    clvh_u128 v;
+    if (!clvh_parse(tok, bits, &v)) { free(buf); return 0; }
+    if (n == cap) { cap *= 2; buf = realloc(buf, cap * eb); if (!buf) return 0; }
+    for (size_t j = 0; j < eb; j++) buf[n * eb + j] = (uint8_t)(v >> (8 * j));
+    n++;
+  }
+  uint8_t *exact = malloc(n * eb ? n * eb : 1);
+  if (!exact) return 0;
+  memcpy(exact, buf, n * eb);
+  free(buf);
+  *out = exact;
+  *count = n;
+  return 1;
+}
+
+static char *clvh_render_val(char *o, const uint8_t *p, int bits) {
+  if (bits == 1) return o + sprintf(o, "%s", *p == 1 ? "true" : *p == 0 ? "false" : "badbool");
+  clvh_u128 v = 0;
+  for (int j = bits / 8 - 1; j >= 0; j--) v = (v << 8) | p[j];
+  clvh_fmt(v, o);
+  return o + strlen(o);
+}
+
+/* Render the array at `p` with dimensions `dims[0..nd)` like `clever run`: `[1, 2]`. */
+static char *clvh_render_arr(char *o, const uint8_t *p, int bits, const size_t *dims, int nd) {
+  if (nd == 0) return clvh_render_val(o, p, bits);
+  size_t stride = bits == 1 ? 1 : (size_t)bits / 8;
+  for (int k = 1; k < nd; k++) stride *= dims[k];
+  *o++ = '[';
+  for (size_t i = 0; i < dims[0]; i++) {
+    if (i) { *o++ = ','; *o++ = ' '; }
+    o = clvh_render_arr(o, p + i * stride, bits, dims + 1, nd - 1);
+  }
+  *o++ = ']';
+  *o = 0;
+  return o;
+}
+
+#if defined(__x86_64__) || defined(__i386__)
+#define CLVH_TRAP_SIGNAL SIGILL
+#else
+#define CLVH_TRAP_SIGNAL SIGTRAP
+#endif
+"""
+
+
+def _clvsig():
+    import clvsig
+    return clvsig
+
+
+def proto(s):
+    """C prototype of export `s` (a native signature), and the struct for a tuple result."""
+    pre = ""
+    ps = []
+    if s.rtype[0] == "array":
+        ps.append("uint8_t *")
+    for (_, mode, _), ty in zip(s.params, s.ptypes):
+        if ty[0] == "scalar":
+            ps.append(CTYPE[ty[1]])
+        else:
+            ps.append("const uint8_t *" if mode == "&" else "uint8_t *")
+            if ty[0] == "slice":
+                ps.append("uint64_t")
+    if s.rtype[0] == "scalar":
+        ret = CTYPE[s.rtype[1]]
+    elif s.rtype[0] == "tuple":
+        fields = " ".join(f"{CTYPE[e[1]]} r{k};" for k, e in enumerate(s.rtype[1]))
+        pre = f"struct clvh_ret_{s.name} {{ {fields} }};\n"
+        ret = f"struct clvh_ret_{s.name}"
+    else:
+        ret = "void"
+    return pre + f"{ret} {s.name}({', '.join(ps) or 'void'});"
+
+
+def call_code(s):
+    """C statements of `clvh_call_<name>`: parse the arguments, call, render into `clvh_out`."""
+    sig = _clvsig()
+    out, args, after = [], [], []
+    if s.rtype[0] == "array":
+        elem, total = sig.elem_of(s.rtype)
+        out.append(f"    uint8_t *clvh_sret = calloc(1, {max(1, total * bytes_of(elem))});")
+        args.append("clvh_sret")
+    for i, ((name, mode, _), ty) in enumerate(zip(s.params, s.ptypes)):
+        bad = f"{{ sprintf(clvh_out, \"bad argument %s\", argv[{i}]); return 0; }}"
+        if ty[0] == "scalar":
+            out.append(f"    clvh_u128 a{i}; if (!clvh_parse(argv[{i}], {bits_of(ty[1])}, &a{i})) {bad}")
+            args.append(f"({CTYPE[ty[1]]})a{i}")
+            continue
+        elem, total = sig.elem_of(ty)
+        out.append(f"    uint8_t *p{i}; size_t n{i}; "
+                   f"if (!clvh_parse_list(argv[{i}], {bits_of(elem)}, &p{i}, &n{i})) {bad}")
+        if ty[0] == "array":
+            out.append(f"    if (n{i} != {total}) {bad}")
+            args.append(f"p{i}")
+            dims = sig.dims_of(ty)
+            dimdecl = f"static const size_t d{i}[] = {{{', '.join(map(str, dims))}}};"
+            render = f"clvh_render_arr(o, p{i}, {bits_of(elem)}, d{i}, {len(dims)})"
+        else:
+            args += [f"p{i}", f"(uint64_t)n{i}"]
+            dimdecl = f"size_t d{i}[1]; d{i}[0] = n{i};"
+            render = f"clvh_render_arr(o, p{i}, {bits_of(elem)}, d{i}, 1)"
+        if mode == "&mut":
+            after.append(f"    {{ {dimdecl} o += sprintf(o, \" ; {name} = \"); o = {render}; }}")
+    call = f"{s.name}({', '.join(args)})"
+    out.append("    char *o = clvh_out;")
+    if s.rtype[0] == "unit":
+        out.append(f"    {call}; o += sprintf(o, \"()\");")
+    elif s.rtype[0] == "scalar":
+        b = bits_of(s.rtype[1])
+        out.append(f"    {{ clvh_u128 r = (clvh_u128){call}; uint8_t rb[16]; "
+                   f"for (int j = 0; j < 16; j++) rb[j] = (uint8_t)(r >> (8 * j)); "
+                   f"o = clvh_render_val(o, rb, {b}); }}")
+    elif s.rtype[0] == "tuple":
+        out.append(f"    {{ struct clvh_ret_{s.name} r = {call}; uint8_t rb[16]; clvh_u128 v; *o++ = '(';")
+        for k, e in enumerate(s.rtype[1]):
+            sep = "*o++ = ','; *o++ = ' '; " if k else ""
+            out.append(f"      {sep}v = (clvh_u128)r.r{k}; for (int j = 0; j < 16; j++) "
+                       f"rb[j] = (uint8_t)(v >> (8 * j)); o = clvh_render_val(o, rb, {bits_of(e[1])});")
+        out.append("      *o++ = ')'; *o = 0; }")
+    else:
+        elem, _ = sig.elem_of(s.rtype)
+        dims = sig.dims_of(s.rtype)
+        out.append(f"    {{ static const size_t dr[] = {{{', '.join(map(str, dims))}}}; {call}; "
+                   f"o = clvh_render_arr(o, clvh_sret, {bits_of(elem)}, dr, {len(dims)}); }}")
+    return out + after
 
 
 def generate(exports, externs, bench=False):
-    """exports: scalar export Sigs to make callable; externs: extern Sigs to stub."""
-    out = [PRELUDE]
+    """exports: native export Sigs to make callable; externs: extern Sigs to stub."""
+    out = [PRELUDE, LISTS]
     for s in exports:
-        ps = ", ".join(CTYPE[t] for _, _, t in s.params) or "void"
-        out.append(f"{CTYPE[s.ret]} {s.name}({ps});")
+        out.append(proto(s))
     for s in externs:
         if not s.scalar:
             out.append(f"/* extern {s.name}: non-scalar signature, not stubbed */")
@@ -120,16 +259,13 @@ def generate(exports, externs, bench=False):
         out.append(f"{CTYPE[s.ret]} {s.name}({ps}) {{ {body} "
                    f"fprintf(stdout, \"ERROR extern {s.name} called\\n\"); fflush(stdout); _exit(4); }}")
     # dispatch
+    out.append("static char clvh_buf[1 << 20];")
     out.append("static int clvh_dispatch(const char *fn, int argc, char **argv, char *clvh_out) {")
-    out.append("  clvh_u128 clvh_a[16];")
     for s in exports:
         n = len(s.params)
         out.append(f"  if (strcmp(fn, \"{s.name}\") == 0) {{")
         out.append(f"    if (argc != {n}) {{ sprintf(clvh_out, \"wrong argument count\"); return 0; }}")
-        for i, (_, _, t) in enumerate(s.params):
-            out.append(f"    if (!clvh_parse(argv[{i}], {bits_of(t)}, &clvh_a[{i}])) "
-                       f"{{ sprintf(clvh_out, \"bad argument %s\", argv[{i}]); return 0; }}")
-        out.append(f"    {result_code(s)}")
+        out += call_code(s)
         out.append("    return 1;")
         out.append("  }")
     out.append("  sprintf(clvh_out, \"no export %s\", fn);")
@@ -138,7 +274,7 @@ def generate(exports, externs, bench=False):
     if bench:
         out.append(r"""
 int main(int argc, char **argv) {
-  char res[256];
+  char *res = clvh_buf;
   if (argc < 3) { fprintf(stderr, "usage: %s REPS fn args...\n", argv[0]); return 2; }
   int reps = atoi(argv[1]);
   if (!clvh_dispatch(argv[2], argc - 3, argv + 3, res)) { printf("ERROR %s\n", res); return 1; }
@@ -156,7 +292,7 @@ int main(int argc, char **argv) {
     else:
         out.append(r"""
 int main(void) {
-  char line[8192];
+  static char line[1 << 20];
   while (fgets(line, sizeof line, stdin)) {
     char *argv[64];
     int argc = 0;
@@ -167,7 +303,7 @@ int main(void) {
     pid_t pid = fork();
     if (pid < 0) { printf("ERROR fork failed\n"); continue; }
     if (pid == 0) {
-      char res[256];
+      char *res = clvh_buf;
       if (clvh_dispatch(argv[0], argc - 1, argv + 1, res)) printf("R %s\n", res);
       else printf("ERROR %s\n", res);
       fflush(stdout);
@@ -175,7 +311,11 @@ int main(void) {
     }
     int st = 0;
     waitpid(pid, &st, 0);
-    if (WIFSIGNALED(st)) printf("TRAP\n");
+    /* only the signal of __builtin_trap() is a trap; any other death is a compiler bug */
+    if (WIFSIGNALED(st)) {
+      if (WTERMSIG(st) == CLVH_TRAP_SIGNAL) printf("TRAP\n");
+      else printf("ERROR signal %d\n", WTERMSIG(st));
+    }
     else if (WEXITSTATUS(st) != 0 && WEXITSTATUS(st) != 4) printf("ERROR exit %d\n", WEXITSTATUS(st));
     fflush(stdout);
   }

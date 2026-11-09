@@ -3,17 +3,24 @@
 //   node tools/wasm_run.mjs SPEC.json
 //
 // SPEC = { "wasm": "out/x.wasm",
-//          "sigs": { "fn": { "params": ["U64", "Bool", ...], "ret": "U32" }, ... },
-//          "calls": [["fn", ["1", "0xFF", "true"]], ...],
+//          "sigs": { "fn": { "params": [{ "mode": "", "ty": ["scalar", "U64"] }, ...],
+//                            "names": ["x", ...], "ret": ["scalar", "U32"] }, ... },
+//          "calls": [["fn", ["1", "0xFF", "true", "[1,2,3]"]], ...],
 //          "bench": false }
+// A type is ["scalar", name] | ["array", elem, n] | ["slice", elem] | ["tuple", [..]] |
+// ["unit"] (tools/clvsig.py).
 //
 // ABI (Flow calling convention after Legalize .wasm): U8/U16/U32/Bool are i32 (JS Number),
 // U64 is i64 (JS BigInt), U128 is a (lo, hi) pair of i64 in parameters and a two-value
-// (multi-value) result [lo, hi]; Unit results return nothing.
+// (multi-value) result [lo, hi]; Unit results return nothing. An array is an i32 pointer to
+// its elements, a slice (ptr: i32, len: i64), a tuple result one value per component (two
+// for a U128), an array result a hidden first pointer parameter. Buffers are written into
+// the exported memory above `__heap_base` (SPEC-v1 §3.5).
 //
-// Prints one line per call: `R <value>` (rendered like `clever run`), `TRAP` (a wasm trap,
-// i.e. `unreachable`), or `ERROR <message>`. Each call gets a fresh instance, so a trap
-// cannot leave stale state (e.g. the stack pointer global) behind.
+// Prints one line per call: `R <value>[ ; name = <value>]...` (the result rendered like
+// `clever run`, then every `&mut` parameter), `TRAP` (only a wasm `unreachable`), or
+// `ERROR <message>` (anything else, e.g. a memory fault: never counted as a trap, SPEC-v1
+// §2 F6). Each call gets a fresh instance, so a trap cannot leave stale state behind.
 //
 // With "bench": true, the single call is timed instead: prints `R <value>` then
 // `TIME <milliseconds>` (best of "reps" runs, default 5, after one warm-up run).
@@ -33,40 +40,76 @@ function parseNat(s) {
   return BigInt(t.replace(/^0X/, "0x").replace(/^0B/, "0b"));
 }
 
-const BITS = { U8: 8, U16: 16, U32: 32, U64: 64, U128: 128 };
+const BITS = { Bool: 1, U8: 8, U16: 16, U32: 32, U64: 64, U128: 128 };
+const bytesOf = (name) => (name === "Bool" ? 1 : BITS[name] / 8);
 
-function toWasmArgs(ty, s) {
-  if (ty === "Bool") {
-    if (s === "true") return [1];
-    if (s === "false") return [0];
+// The value of a scalar argument as a BigInt (a Bool as 0n / 1n).
+function scalarValue(name, s) {
+  if (name === "Bool") {
+    if (s === "true") return 1n;
+    if (s === "false") return 0n;
     throw new Error(`bad Bool ${s}`);
   }
   const n = parseNat(s);
-  const bits = BITS[ty];
-  if (bits === undefined) throw new Error(`unsupported parameter type ${ty}`);
-  if (n >> BigInt(bits) !== 0n) throw new Error(`${s} does not fit in ${ty}`);
-  if (bits <= 32) return [Number(n)];
-  if (bits === 64) return [n];
-  return [n & M64, n >> 64n];
+  const bits = BITS[name];
+  if (bits === undefined) throw new Error(`unsupported parameter type ${name}`);
+  if (n >> BigInt(bits) !== 0n) throw new Error(`${s} does not fit in ${name}`);
+  return n;
 }
 
-function render(ty, r) {
-  switch (ty) {
-    case "Unit":
-      return r === undefined ? "()" : `badunit(${r})`;
-    case "Bool":
-      return r === 1 ? "true" : r === 0 ? "false" : `badbool(${r})`;
-    case "U8": case "U16": case "U32":
-      return String(r >>> 0);
-    case "U64":
-      return BigInt.asUintN(64, r).toString();
-    case "U128": {
-      if (!Array.isArray(r) || r.length !== 2) return `badu128(${r})`;
-      return ((BigInt.asUintN(64, r[1]) << 64n) | BigInt.asUintN(64, r[0])).toString();
-    }
-    default:
-      throw new Error(`unsupported result type ${ty}`);
-  }
+function scalarArgs(name, v) {
+  const bits = BITS[name];
+  if (bits <= 32) return [Number(v)];
+  if (bits === 64) return [v];
+  return [v & M64, v >> 64n];
+}
+
+// Element type name and element count of an array / slice type.
+function elemOf(ty) {
+  let n = 1;
+  while (ty[0] === "array") { n *= ty[2]; ty = ty[1]; }
+  if (ty[0] === "slice") ty = ty[1];
+  return [ty[1], n];
+}
+
+function dimsOf(ty) {
+  const d = [];
+  while (ty[0] === "array") { d.push(ty[2]); ty = ty[1]; }
+  return d;
+}
+
+// Every scalar of `[a,b,[c,d]]`, in order.
+function listValues(name, s) {
+  if (!s.startsWith("[")) throw new Error(`bad list ${s}`);
+  return s.split(/[\[\],]/).filter((t) => t !== "").map((t) => scalarValue(name, t));
+}
+
+function renderScalar(name, v) {
+  if (name === "Bool") return v === 1n ? "true" : v === 0n ? "false" : `badbool(${v})`;
+  return v.toString();
+}
+
+function readScalar(view, off, name) {
+  let v = 0n;
+  for (let j = bytesOf(name) - 1; j >= 0; j--) v = (v << 8n) | BigInt(view.getUint8(off + j));
+  return v;
+}
+
+function renderArr(view, off, name, dims) {
+  if (dims.length === 0) return renderScalar(name, readScalar(view, off, name));
+  const stride = dims.slice(1).reduce((a, b) => a * b, bytesOf(name));
+  const parts = [];
+  for (let i = 0; i < dims[0]; i++) parts.push(renderArr(view, off + i * stride, name, dims.slice(1)));
+  return `[${parts.join(", ")}]`;
+}
+
+// One component of a result from the flat list of wasm results.
+function takeScalar(name, vals) {
+  const bits = BITS[name];
+  if (bits <= 32) return BigInt(vals.shift() >>> 0);
+  if (bits === 64) return BigInt.asUintN(64, vals.shift());
+  const lo = BigInt.asUintN(64, vals.shift());
+  return (BigInt.asUintN(64, vals.shift()) << 64n) | lo;
 }
 
 const module = new WebAssembly.Module(bytes);
@@ -84,39 +127,84 @@ function makeImports() {
   return imports;
 }
 
-function prepare(fn, args) {
+// Instantiate, place the buffers, call, and render the result line.
+function callOnce(fn, args) {
   const sig = spec.sigs[fn];
   if (!sig) throw new Error(`no signature for ${fn}`);
   if (sig.params.length !== args.length) throw new Error(`${fn}: wrong argument count`);
-  return [sig, sig.params.flatMap((ty, i) => toWasmArgs(ty, args[i]))];
-}
-
-function callOnce(fn, wargs) {
   const inst = new WebAssembly.Instance(module, makeImports());
   const f = inst.exports[fn];
   if (typeof f !== "function") throw new Error(`no export ${fn}`);
-  return f(...wargs);
+  const memory = inst.exports.memory;
+  let top = 0;
+  const alloc = (size, align) => {
+    if (top === 0) {
+      const hb = inst.exports.__heap_base;
+      if (hb === undefined) throw new Error("module does not export __heap_base");
+      top = Number(hb.value);
+    }
+    top = Math.ceil(top / align) * align;
+    const at = top;
+    top += size;
+    const need = Math.ceil(top / 65536) - memory.buffer.byteLength / 65536;
+    if (need > 0) memory.grow(need);
+    return at;
+  };
+  const wargs = [];
+  const outs = []; // [name, offset, elem, dims]
+  let sret = null;
+  if (sig.ret && sig.ret[0] === "array") {
+    const [elem, n] = elemOf(sig.ret);
+    sret = alloc(Math.max(1, n * bytesOf(elem)), 16);
+    wargs.push(sret);
+  }
+  sig.params.forEach((p, i) => {
+    const ty = p.ty;
+    if (ty[0] === "scalar") { wargs.push(...scalarArgs(ty[1], scalarValue(ty[1], args[i]))); return; }
+    const [elem, total] = elemOf(ty);
+    const vals = listValues(elem, args[i]);
+    if (ty[0] === "array" && vals.length !== total) throw new Error(`bad argument ${args[i]}`);
+    const eb = bytesOf(elem);
+    const at = alloc(Math.max(1, vals.length * eb), Math.min(eb, 16));
+    const view = new DataView(memory.buffer);
+    vals.forEach((v, k) => {
+      for (let j = 0; j < eb; j++) view.setUint8(at + k * eb + j, Number((v >> BigInt(8 * j)) & 0xffn));
+    });
+    wargs.push(at);
+    if (ty[0] === "slice") wargs.push(BigInt(vals.length));
+    if (p.mode === "&mut") outs.push([sig.names[i], at, elem, ty[0] === "slice" ? [vals.length] : dimsOf(ty)]);
+  });
+  const r = f(...wargs);
+  const view = new DataView(memory.buffer);
+  const flat = r === undefined ? [] : Array.isArray(r) ? [...r] : [r];
+  let text;
+  const ret = sig.ret;
+  if (ret[0] === "unit") text = flat.length === 0 ? "()" : `badunit(${flat})`;
+  else if (ret[0] === "scalar") text = renderScalar(ret[1], takeScalar(ret[1], flat));
+  else if (ret[0] === "tuple") text = `(${ret[1].map((e) => renderScalar(e[1], takeScalar(e[1], flat))).join(", ")})`;
+  else text = renderArr(view, sret, elemOf(ret)[0], dimsOf(ret));
+  for (const [name, at, elem, dims] of outs) text += ` ; ${name} = ${renderArr(view, at, elem, dims)}`;
+  return text;
 }
 
 const out = [];
 if (spec.bench) {
   const [fn, args] = spec.calls[0];
-  const [sig, wargs] = prepare(fn, args);
-  let r = callOnce(fn, wargs);
+  let r = callOnce(fn, args);
   let best = Infinity;
   for (let k = 0; k < (spec.reps ?? 5); k++) {
     const t0 = performance.now();
-    r = callOnce(fn, wargs);
+    r = callOnce(fn, args);
     best = Math.min(best, performance.now() - t0);
   }
-  out.push(`R ${render(sig.ret, r)}`, `TIME ${best.toFixed(3)}`);
+  out.push(`R ${r}`, `TIME ${best.toFixed(3)}`);
 } else {
   for (const [fn, args] of spec.calls) {
     try {
-      const [sig, wargs] = prepare(fn, args);
-      out.push(`R ${render(sig.ret, callOnce(fn, wargs))}`);
+      out.push(`R ${callOnce(fn, args)}`);
     } catch (e) {
-      if (e instanceof WebAssembly.RuntimeError) out.push("TRAP");
+      // only `unreachable` is a trap; a memory fault or anything else is a compiler bug
+      if (e instanceof WebAssembly.RuntimeError && e.message === "unreachable") out.push("TRAP");
       else out.push(`ERROR ${String(e.message ?? e).replaceAll("\n", " ")}`);
     }
   }

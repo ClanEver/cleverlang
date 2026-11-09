@@ -6,9 +6,11 @@ the open regressions listed in tests/fuzz/regressions/OPEN, whose bug is not fix
   * NAME.err present: `clever check` must fail and its stderr must contain the .err text;
   * otherwise `clever check` must succeed, and every `>>> fn args` call in NAME.expect is run
       - interp: `clever run NAME.clv fn args` must print exactly the expected block;
-      - c:      `clever c` + clang + a generated driver (tools/c_harness.py), scalar exports only;
+      - c:      `clever c` + clang + a generated driver (tools/c_harness.py): exports whose
+                parameters are scalars, arrays of scalars or slices and whose result is a
+                scalar, Unit, a tuple or an array (records stay interpreter-only);
       - wasm:   `clever wasm` (the default LLVM route: wasm32 C linked by clang) + Node
-                (tools/wasm_run.mjs), scalar exports only;
+                (tools/wasm_run.mjs), the same exports;
       - wasm-direct: `clever wasm --direct` (the reference emitter) + Node, the same
                 harness and ABI as wasm;
     both wasm modules are first checked with `wasm-validate` (WABT) restricted to MVP plus
@@ -17,7 +19,12 @@ the open regressions listed in tests/fuzz/regressions/OPEN, whose bug is not fix
                 proved, `sorry` only on the laws it reports as unproved, no other
                 diagnostics) and its `#eval` of every call must print exactly the expected
                 block, trap reasons included;
-    on c / wasm / wasm-direct an expected `trap: ...` only has to trap (the reason is interpreter-only).
+    on c / wasm / wasm-direct an expected `trap: ...` only has to trap (the reason is
+    interpreter-only), and only the signal of `__builtin_trap()` / a wasm `unreachable`
+    counts: any other crash is an ERROR. Programs that take buffers are also built with
+    ASan + UBSan, and programs with assumptions with `-DCLEVER_CHECK_ASSUMES`; a
+    wasm-direct build that fails with "not supported by the reference wasm emitter" is a
+    skip (SPEC-v1 §2 F6).
 c and both wasm routes are compiled with the Flow optimizer (the default); `--no-opt` passes
 `--no-opt` to `clever c` / `clever wasm` instead, so both pipelines can be checked against the same
 unoptimized interpreter. The interpreter and the Lean model are never optimized.
@@ -88,8 +95,16 @@ def parse_expect_lines(lines):
 
 
 def native_expect(text):
-    """What a C / wasm harness line must be for an expected `clever run` block."""
-    return "TRAP" if text.startswith("trap:") else "R " + text
+    """What a C / wasm harness line must be for an expected `clever run` block: the lines
+    of the block (the result, then each `&mut` parameter) joined by ` ; `."""
+    return "TRAP" if text.startswith("trap:") else "R " + text.replace("\n", " ; ")
+
+
+# Programs also built with ASan + UBSan (SPEC-v1 §2 F6): the features that take buffers.
+SANITIZED = ("sl_", "vec_", "req_", "par_", "tup_", "carry_")
+SANITIZE = ["-fsanitize=address,undefined", "-fno-sanitize-recover=all"]
+# A target that fails to compile with this text is skipped, not failed (SPEC-v1 §2 F6).
+REFERENCE_ONLY = "not supported by the reference wasm emitter"
 
 
 class Cell:
@@ -166,7 +181,7 @@ class Runner:
         code, so, se = sh([self.o.cc, "-std=c11", "-O2", "-c", cfile, "-o", obj])
         if code != 0:
             return cell.err(f"clang (emitted C): {short(se)}")
-        exports = [s for s in sigs.values() if s.kind == "export" and s.scalar]
+        exports = [s for s in sigs.values() if s.kind == "export" and s.native]
         externs = [s for s in sigs.values() if s.kind == "extern"]
         hfile = os.path.join(self.out, name + "_harness.c")
         open(hfile, "w").write(c_harness.generate(exports, externs))
@@ -174,15 +189,33 @@ class Runner:
         code, so, se = sh([self.o.cc, "-std=c11", "-O2", "-w", hfile, obj, "-o", exe])
         if code != 0:
             return cell.err(f"clang (harness): {short(se)}")
+        # Extra builds of the same C that must give the same results: every assumption
+        # turned into a check (SPEC-v1 §6.4), and ASan + UBSan for the programs that pass
+        # buffers (§2 F6). A sanitizer report is an `ERROR` line, never a trap.
+        builds = [("", exe)]
+        variants = []
+        if "CLV_ASSUME(" in open(cfile).read():
+            variants.append(("assumes checked", ["-DCLEVER_CHECK_ASSUMES"], "_c_chk"))
+        if os.path.basename(src).startswith(SANITIZED) or "examples" in src.split(os.sep):
+            variants.append(("ASan+UBSan", SANITIZE, "_c_san"))
+        for label, flags, suffix in variants:
+            vexe = os.path.join(self.out, name + suffix)
+            code, so, se = sh([self.o.cc, "-std=c11", "-O1", "-w", *flags, hfile, cfile, "-o", vexe])
+            if code != 0:
+                return cell.err(f"clang ({label}): {short(se)}")
+            builds.append((label, vexe))
         if not calls:
             return
-        code, so, se = sh([exe], inp="".join(f"{fn} {' '.join(a)}\n" for fn, a, _ in calls),
-                          timeout=self.o.timeout * max(1, len(calls) // 10))
-        lines = so.splitlines()
-        for i, (fn, args, want) in enumerate(calls):
-            got = lines[i] if i < len(lines) else f"<missing> {short(se, 200)}"
-            w = native_expect(want)
-            cell.add(got == w, f"{fn} {' '.join(args)}: want {short(w, 120)!r}, got {short(got, 120)!r}")
+        for label, bexe in builds:
+            code, so, se = sh([bexe], inp="".join(f"{fn} {' '.join(a)}\n" for fn, a, _ in calls),
+                              timeout=self.o.timeout * max(1, len(calls) // 10))
+            lines = so.splitlines()
+            tag = f" [{label}]" if label else ""
+            for i, (fn, args, want) in enumerate(calls):
+                got = lines[i] if i < len(lines) else f"<missing> {short(se, 200)}"
+                w = native_expect(want)
+                cell.add(got == w, f"{fn} {' '.join(args)}{tag}: want {short(w, 120)!r}, "
+                                   f"got {short(got, 120)!r}")
 
     # -- wasm (the default LLVM route, or the reference emitter with direct)
     def wasm(self, name, src, sigs, calls, cell, direct=False):
@@ -190,6 +223,8 @@ class Runner:
         wfile = os.path.join(self.out, name + tag + ".wasm")
         extra = ["--direct"] if direct else []
         code, so, se = sh([self.o.clever, "wasm", src, *self.flags, *extra, "-o", wfile])
+        if code == 1 and direct and REFERENCE_ONLY in se:
+            return cell.skip(short(se))
         if code != 0:
             return cell.err(f"clever wasm{' --direct' if direct else ''}: {short(se or so)}")
         if self.wasm_validate:
@@ -424,7 +459,7 @@ def main(argv):
         except ValueError as e:
             sigs = {}
             cells["check"].add(False, f"signature parse: {e}")
-        native = [c for c in calls if c[0] in sigs and sigs[c[0]].kind == "export" and sigs[c[0]].scalar]
+        native = [c for c in calls if c[0] in sigs and sigs[c[0]].kind == "export" and sigs[c[0]].native]
         exported = {n for n, s in sigs.items() if s.kind == "export"}
         extra = poseidon_calls(name, o, exported) if name in POSEIDON_PROGRAMS else []
         if code != 0:
@@ -508,6 +543,10 @@ def main(argv):
                 print(f"[{label} / {c}] ... {len(cell.fails) - limit} more (use -v)")
     if open_regs:
         print(f"not run, listed in tests/fuzz/regressions/OPEN: {', '.join(open_regs)}")
+    skips = sum(1 for _, kind, cells in rows if kind == "run" and cells["wasm-direct"].status == "skip"
+                and "wasm-direct" in targets and REFERENCE_ONLY in cells["wasm-direct"].note)
+    if skips:
+        print(f"{skips} program(s) skipped on wasm-direct: not supported by the reference wasm emitter")
     total = len(rows)
     print(f"{total - nfail}/{total} programs passed on all targets "
           f"({', '.join(targets)}) in {time.time() - t_start:.1f}s")
