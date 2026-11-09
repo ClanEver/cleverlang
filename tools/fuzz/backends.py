@@ -8,6 +8,8 @@ Targets (all compared with the reference interpreter, which is compared with the
   csan    the same at -O1 with -fsanitize=address,undefined (UB or a memory error in the
           emitted C shows up as `ERROR exit N`, not as a trap)
   wasm    `clever wasm` + Node (tools/wasm_run.mjs)
+  wasm-llvm  `clever wasm --via-c` (wasm32 C linked by clang, the LLVM route) + Node, the
+          same harness
   lean    (optional, not in the default set: ~2 s per program) `clever lean --calls` +
           `lake env lean`; the Lean model is emitted from Core, so it is independent of
           Lower / Legalize. Compared exactly with the interpreter, like `interp`.
@@ -44,8 +46,13 @@ CLEVER = os.environ.get("CLEVER", os.path.join(ROOT, ".lake", "build", "bin", "c
 CC = os.environ.get("CC", "clang")
 NODE = os.environ.get("NODE", "node")
 LAKE = os.environ.get("LAKE", os.path.join(os.path.expanduser("~"), ".elan", "bin", "lake"))
-ALL_TARGETS = ("interp", "c0", "c2", "csan", "wasm")
+ALL_TARGETS = ("interp", "c0", "c2", "csan", "wasm", "wasm-llvm")
 OPT_TARGETS = ("interp", "iopt", "iwopt", "c0", "c2", "csan", "wasm", "c0n", "c2n", "wasmn")
+# wasm targets: name -> extra `clever wasm` flags
+WASM_TARGETS = {"wasm": [], "wasmn": ["--no-opt"], "wasm-llvm": ["--via-c"]}
+# the stage name a failing `clever wasm` is reported under, per wasm target
+WASM_STAGE = {"wasm": "clever wasm", "wasmn": "clever wasm --no-opt",
+              "wasm-llvm": "clever wasm-llvm"}
 C_FLAGS = {"c0": ["-O0"], "c2": ["-O2"],
            "csan": ["-O1", "-fsanitize=address,undefined", "-fno-sanitize-recover=all",
                     "-fno-omit-frame-pointer"],
@@ -53,7 +60,7 @@ C_FLAGS = {"c0": ["-O0"], "c2": ["-O2"],
 NO_OPT = {"c0n", "c2n", "wasmn"}
 # `clever run --target T` targets: the interpreter on the optimized Flow of target T.
 FLOW_INTERP = {"iopt": "c", "iwopt": "wasm"}
-NATIVE = ("c0", "c2", "csan", "wasm", "c0n", "c2n", "wasmn")
+NATIVE = ("c0", "c2", "csan", "wasm", "wasm-llvm", "c0n", "c2n", "wasmn")
 EXACT = ("lean", "iopt", "iwopt")
 
 
@@ -157,15 +164,13 @@ def run_all(src_path, calls, targets=ALL_TARGETS, work=None, timeout=60):
                           for i in range(len(calls))]
             if t == "csan" and ("runtime error" in se or "AddressSanitizer" in se):
                 res.errors["sanitizer"] = short(se, 600)
-    for t in ("wasm", "wasmn"):
+    for t, flags in WASM_TARGETS.items():
         if t not in targets:
             continue
-        opt = t not in NO_OPT
         wfile = os.path.join(work, f"p_{t}.wasm")
-        code, so, se = sh([CLEVER, "wasm", src_path, "-o", wfile] +
-                          ([] if opt else ["--no-opt"]), timeout=timeout)
+        code, so, se = sh([CLEVER, "wasm", src_path, *flags, "-o", wfile], timeout=timeout)
         if code != 0:
-            res.errors["clever wasm" + ("" if opt else " --no-opt")] = short(se or so)
+            res.errors[WASM_STAGE[t]] = short(se or so)
         else:
             spec = {"wasm": wfile, "sigs": {n: s.json() for n, s in sigs.items()},
                     "calls": [[fn, list(a)] for fn, a in calls]}

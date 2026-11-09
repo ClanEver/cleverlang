@@ -5,10 +5,10 @@
     python3 tools/fuzz/fuzz.py --count 5000 --targets opt --profile opt   # Flow.Optimize
 
 Per seed: `gen.generate(seed)` writes out/fuzz/work/<seed>/p.clv, then backends.run_all
-runs the interpreter, C (-O0, -O2, -O1 with sanitizers) and wasm, and backends.compare
-checks interp == model and every backend == interp. A failing seed is kept under
-out/fuzz/fail/<seed>/ (p.clv, calls.txt, report.json, and
-case.pkl, the AST that tools/fuzz/reduce.py shrinks); passing work dirs are deleted.
+runs the interpreter, C (-O0, -O2, -O1 with sanitizers) and wasm (direct and via LLVM), and
+backends.compare checks interp == model and every backend == interp. A failing seed is
+kept under out/fuzz/fail/<seed>/ (p.clv, calls.txt, report.json, and case.pkl, the AST
+that tools/fuzz/reduce.py shrinks); passing work dirs are deleted.
 A summary (counts per mismatch kind, trap / value mix) is printed and written to
 out/fuzz/summary.json. Exit status 1 if any seed failed.
 """

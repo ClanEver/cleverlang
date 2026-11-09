@@ -4,7 +4,7 @@ Generates random **well-typed** v0 programs, runs them on every target and repor
 disagreement. Python 3.9+, clang, Node 24 (and Lean for the optional `lean` target).
 
 ```
-python3 tools/fuzz/fuzz.py --count 5000 [--start 0] [--jobs 16] [--targets interp,c0,c2,csan,wasm]
+python3 tools/fuzz/fuzz.py --count 5000 [--start 0] [--jobs 16] [--targets interp,c0,c2,csan,wasm,wasm-llvm]
 python3 tools/fuzz/fuzz.py --count 5000 --targets opt --profile opt  # Flow.Optimize campaign
 python3 tools/fuzz/reduce.py SEED KIND [--call I] [-o repro.clv]     # minimise a failure
 python3 tools/fuzz/regress.py [NAME ...]                              # tests/fuzz/regressions
@@ -29,6 +29,7 @@ Every call is run on
 * `csan`: the same at `-O1 -fsanitize=address,undefined -fno-sanitize-recover=all`
   (undefined behaviour or a memory error in the emitted C is reported, not hidden);
 * `wasm`: `clever wasm` + Node (`tools/wasm_run.mjs`);
+* `wasm-llvm`: `clever wasm --via-c` (the LLVM route) + the same Node harness;
 * `lean` (opt-in, ~2 s per program): `clever lean --calls` + `lake env lean`.
 
 `c0`, `c2`, `csan` and `wasm` compile with `Flow.Optimize` on (the compiler's default).
@@ -55,9 +56,9 @@ and checked against
   (`<target>-vs-interp`); the Lean model must print exactly the interpreter's text.
 
 A compile or tool failure is reported as `error:<stage>` (`check`, `clever c`,
-`clang c2`, `clever wasm`, `node`, `lean`, `sanitizer`, ...). Every generated program is
-well-typed and inside v0, so `error:check` is either a generator bug or a front-end
-bug that rejects a valid program.
+`clang c2`, `clever wasm`, `node`, `clever wasm-llvm`, `node wasm-llvm`, `lean`,
+`sanitizer`, ...). Every generated program is well-typed and inside v0, so `error:check`
+is either a generator bug or a front-end bug that rejects a valid program.
 
 ## The generator
 

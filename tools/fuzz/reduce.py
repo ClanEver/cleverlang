@@ -118,6 +118,8 @@ class Reducer:
                 return ("wasm",)
             if stage == "clever wasm --no-opt" or stage == "node wasmn":
                 return ("wasmn",)
+            if stage == "clever wasm-llvm" or stage == "node wasm-llvm":
+                return ("wasm-llvm",)
             if stage == "clever c":
                 return ("c2",)
             if stage == "clever c --no-opt":
