@@ -49,6 +49,7 @@ def lexPos (src : String) : List (Nat × Nat × Nat × Nat) :=
   [.intLit (2^128) none "340282366920938463463374607431768211456", .eof]
 #guard lexToks "0xb" == [.intLit 11 none "0xb", .eof]
 #guard lexToks "007" == [.intLit 7 none "007", .eof]
+#guard lexErr "x = 12abc" == "1:5: invalid suffix `abc` on integer literal `12abc` (expected u8, u16, u32, u64 or u128)"
 #guard lexErr "1u7" == "1:1: invalid suffix `u7` on integer literal `1u7` (expected u8, u16, u32, u64 or u128)"
 #guard lexErr "0x" == "1:1: expected digits after `0x` in integer literal `0x`"
 #guard lexErr "0xu8" == "1:1: expected digits after `0x` in integer literal `0xu8`"
@@ -63,6 +64,20 @@ def lexPos (src : String) : List (Nat × Nat × Nat × Nat) :=
   [.kw .fun, .kw .val, .kw .var, .kw .mut, .ident "by", .ident "copy", .ident "U64",
    .ident "Array", .ident "proof", .eof]
 
+-- operators, maximal munch
+#guard lexToks "+ +% += +%= - -% -= -%= -> * *% *= *%= / /= % %=" ==
+  [.plus, .plusWrap, .plusEq, .plusWrapEq, .minus, .minusWrap, .minusEq, .minusWrapEq, .arrow,
+   .star, .starWrap, .starEq, .starWrapEq, .slash, .slashEq, .percent, .percentEq, .eof]
+#guard lexToks "& && &= | || |= ^ ^= ~ << <<= >> >>= < <= > >= == != ! =" ==
+  [.amp, .andAnd, .ampEq, .pipe, .orOr, .pipeEq, .caret, .caretEq, .tilde, .shl, .shlEq,
+   .shr, .shrEq, .lt, .le, .gt, .ge, .eqEq, .bangEq, .bang, .assign, .eof]
+#guard lexToks "(){}[],:;." ==
+  [.lparen, .rparen, .lbrace, .rbrace, .lbracket, .rbracket, .comma, .colon, .semi, .dot, .eof]
+#guard lexToks "a+%b" == [.ident "a", .plusWrap, .ident "b", .eof]
+#guard lexToks "x.toU64()" == [.ident "x", .dot, .ident "toU64", .lparen, .rparen, .eof]
+#guard lexToks "1.toU64()" ==
+  [.intLit 1 none "1", .dot, .ident "toU64", .lparen, .rparen, .eof]
+
 -- comments and newlines
 #guard lexToks "a // comment\nb" == [.ident "a", .newline, .ident "b", .eof]
 #guard lexToks "a\n\n\n  \n b" == [.ident "a", .newline, .ident "b", .eof]
@@ -75,11 +90,22 @@ def lexPos (src : String) : List (Nat × Nat × Nat × Nat) :=
 #guard lexToks "a // trailing" == [.ident "a", .eof]
 #guard lexErr "a /* never closed" == "1:3: unterminated block comment"
 #guard lexErr "a /* /* */" == "1:3: unterminated block comment"
+#guard lexErr "val s = \"str\"" == "1:9: unexpected character `\"`"
 #guard lexErr "a\n  @" == "2:3: unexpected character `@`"
 #guard lexErr "a\tb\x01" == "1:4: unexpected character `U+1`"
 
 -- positions: (line, col, stopLine, stopCol)
+#guard lexPos "val x = 0xFF\n  y" ==
+  [(1, 1, 1, 4), (1, 5, 1, 6), (1, 7, 1, 8), (1, 9, 1, 13), (1, 13, 2, 1), (2, 3, 2, 4),
+   (2, 4, 2, 4)]
+#guard lexPos "a +%= b" == [(1, 1, 1, 2), (1, 3, 1, 6), (1, 7, 1, 8), (1, 8, 1, 8)]
 -- columns count code points
 #guard lexPos "/* é */ x" == [(1, 9, 1, 10), (1, 10, 1, 10)]
+
+/-! ## Scale: long inputs must not overflow the stack -/
+
+#guard (match Lexer.tokenize (String.join (List.replicate 20000 "a /* c */ +% 0x1u8 // x\n")) with
+  | .ok ts => ts.size == 20000 * 4 + 1
+  | _ => false)
 
 end Clever.Tests.Parser

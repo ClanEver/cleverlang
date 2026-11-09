@@ -138,6 +138,25 @@ def lexWord (s : LState) : LState :=
   | some k => s'.push (.kw k) p
   | none => s'.push (.ident w) p
 
+/-- Operators and punctuation, longest first. -/
+def operators : List (String × Tok) :=
+  [ ("+%=", .plusWrapEq), ("-%=", .minusWrapEq), ("*%=", .starWrapEq),
+    ("<<=", .shlEq), (">>=", .shrEq),
+    ("+%", .plusWrap), ("-%", .minusWrap), ("*%", .starWrap),
+    ("+=", .plusEq), ("-=", .minusEq), ("*=", .starEq), ("/=", .slashEq), ("%=", .percentEq),
+    ("&=", .ampEq), ("|=", .pipeEq), ("^=", .caretEq),
+    ("<<", .shl), (">>", .shr), ("<=", .le), (">=", .ge), ("==", .eqEq), ("!=", .bangEq),
+    ("&&", .andAnd), ("||", .orOr), ("->", .arrow),
+    ("+", .plus), ("-", .minus), ("*", .star), ("/", .slash), ("%", .percent),
+    ("&", .amp), ("|", .pipe), ("^", .caret), ("~", .tilde),
+    ("<", .lt), (">", .gt), ("=", .assign), ("!", .bang),
+    ("(", .lparen), (")", .rparen), ("{", .lbrace), ("}", .rbrace),
+    ("[", .lbracket), ("]", .rbracket),
+    (",", .comma), (":", .colon), (";", .semi), (".", .dot) ]
+
+def matchesAt (src : Array Char) (i : Nat) (op : String) : Bool :=
+  (op.toList.zipIdx).all fun (c, k) => src[i + k]? == some c
+
 /-- Skip the body of a (nestable) block comment; `s` is just past an opening `/*`. -/
 partial def skipBlockBody (p : Pos) (s : LState) (depth : Nat) (nl : Bool) :
     Except String (LState × Bool) :=
@@ -177,8 +196,13 @@ partial def go (s : LState) : Except String (Array Token) :=
       | .error e => .error e
     else if isIdentStart c then go (lexWord s)
     else
-      let shown := if c.toNat < 32 || c.toNat == 127 then s!"U+{c.toNat}" else c.toString
-      .error (s.pos.errorAt s!"unexpected character `{shown}`")
+      match operators.find? (fun (op, _) => matchesAt s.src s.i op) with
+      | some (op, t) =>
+        let p := s.pos
+        go ((s.advN op.length).push t p)
+      | none =>
+        let shown := if c.toNat < 32 || c.toNat == 127 then s!"U+{c.toNat}" else c.toString
+        .error (s.pos.errorAt s!"unexpected character `{shown}`")
 
 /-- Tokenize a whole `.clv` source file.
 
