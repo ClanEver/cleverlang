@@ -11,7 +11,8 @@ lake env lean Clever/Tests/Interp.lean
 
 (each `#eval` throws on a failed expectation, so the command fails). Covers:
 * the fast `UInt64` op paths against the `Nat` specification `binNat`/`notNat` (all ops, all
-  widths, edge and pseudo-random operands).
+  widths, edge and pseudo-random operands);
+* the static checks of hand-built Flow modules (typing rules, labels, single-definition temps).
 -/
 
 namespace Clever.Tests.Interp
@@ -29,6 +30,17 @@ def expect (name got want : String) : IO Unit := do
 def expectHas (name got sub : String) : IO Unit := do
   unless strContains got sub do
     throw (IO.userError s!"FAIL {name}:\n  got:  {got}\n  want substring: {sub}")
+
+def lc (id : Nat) (ty : VTy) (mutable := false) : Local :=
+  { id, name := s!"v{id}", ty, mutable }
+
+def o (id : Nat) : Operand := .local id
+def k64 (n : Nat) : Operand := .imm .w64 n
+def k32 (n : Nat) : Operand := .imm .w32 n
+
+def mkFn (name : String) (params : List LocalId) (results : List VTy) (locals : List Local)
+    (body : List Inst) (sret := false) : Func :=
+  { name, params, results, locals, body, sret }
 
 /-! ## Ops agree with the specification -/
 
@@ -84,5 +96,29 @@ def opMismatches : List String := Id.run do
   expect "rotr mod w" (toString (binNat .rotr .w8 0x81 9)) "192"
   expect "mulhi64" (toString (binNat .mulhiU .w64 (2^64-1) (2^64-1))) (toString (2^64 - 2))
   IO.println "ops: ok"
+
+/-! ## Static checks -/
+
+def illFormed (f : Func) : String :=
+  match compileModule {} { funcs := [f] } .empty with
+  | .ok _ => "ok"
+  | .error e => e
+
+#eval show IO Unit from do
+  expectHas "width mismatch" (illFormed (mkFn "f" [0] [] [lc 0 .i32, lc 1 .i64]
+    [.bin 1 .add .w64 (o 0) (k64 1)])) "ill-formed"
+  expectHas "temp written twice" (illFormed (mkFn "f" [] [] [lc 0 .i64]
+    [.mov 0 (k64 1), .mov 0 (k64 2)])) "written 2 times"
+  expectHas "unknown label" (illFormed (mkFn "f" [] [] [] [.block "a" [.br "b"]]))
+    "not an enclosing label"
+  expectHas "duplicate label" (illFormed (mkFn "f" [] [] [] [.block "a" [], .block "a" []]))
+    "duplicate label"
+  expectHas "mulhiU w128" (illFormed (mkFn "f" [] [] [lc 0 (.bv .w128)]
+    [.bin 0 .mulhiU .w128 (.imm .w128 1) (.imm .w128 1)])) "not valid at i128"
+  expectHas "immediate range" (illFormed (mkFn "f" [] [] [lc 0 .i32]
+    [.mov 0 (k32 (2^32))])) "does not fit"
+  expectHas "ret arity" (illFormed (mkFn "f" [] [.i64] [] [.ret []])) "ret of 0 values"
+  expectHas "unknown local" (illFormed (mkFn "f" [] [] [] [.mov 3 (k64 0)])) "unknown local 3"
+  IO.println "static checks: ok"
 
 end Clever.Tests.Interp

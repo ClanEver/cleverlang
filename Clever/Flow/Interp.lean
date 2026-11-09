@@ -55,6 +55,11 @@ instance : ToString Outcome := ⟨fun
   | .returned vs => s!"returned {vs}"
   | .trapped r => s!"trap: {r}"⟩
 
+/-- Interpreter configuration. -/
+structure Config where
+  /-- Maximum number of executed instructions. -/
+  fuel     : Nat := 100000000
+
 /-! ## Specification of the ops (SMT-LIB `QF_BV` on naturals)
 
 Operands are assumed `< 2^w`. These definitions are normative; the fast machine below must
@@ -214,6 +219,222 @@ def bin128 (op : BinOp) (alo ahi blo bhi : UInt64) : RV :=
   match w with
   | .w128 => .v lo hi
   | _ => .v (lo &&& maskU w) 0
+
+/-! ## Compiled form -/
+
+/-- Compiled operand: a local index or a preconverted immediate. -/
+inductive COp where
+  | loc (i : Nat)
+  | imm (v : RV)
+  deriving Inhabited
+
+/-- Compiled instructions (see the module doc). Branch targets are depths: `br 0` targets the
+innermost enclosing `block`/`loop`. -/
+inductive CInst where
+  | bin (dst : Nat) (op : BinOp) (w : W) (a b : COp)
+  | not (dst : Nat) (w : W) (a : COp)
+  | trunc (dst : Nat) (w : W) (a : COp)
+  | mov (dst : Nat) (a : COp)
+  | select (dst : Nat) (c a b : COp)
+  | trap (r : TrapReason)
+  | block (body : Array CInst)
+  | loop (body : Array CInst)
+  | ite (c : COp) (t e : Array CInst)
+  | br (k : Nat)
+  | brIf (c : COp) (k : Nat)
+  | ret (vals : Array COp)
+  deriving Inhabited
+
+structure CFunc where
+  name     : String
+  nLocals  : Nat
+  params   : Array Nat
+  paramTys : Array VTy
+  results  : Array VTy
+  body     : Array CInst
+  /-- Debug names, indexed by local id (for error messages). -/
+  names    : Array String
+  deriving Inhabited
+
+/-- A compiled module plus the run-time configuration. -/
+structure Prog where
+  funcs    : Array CFunc
+  fuel0    : Nat
+
+/-! ## Static check and compilation -/
+
+private structure CSt where
+  writes : Array Nat
+  labels : List String := []
+
+private abbrev CM := StateT CSt (Except String)
+
+private structure CEnv where
+  fn      : Func
+  locals  : Array (Option Local)
+
+private def cerr (e : CEnv) (msg : String) : CM α :=
+  throw s!"Interp: ill-formed Flow: function `{e.fn.name}`: {msg}"
+
+private def localTy (e : CEnv) (id : LocalId) : CM VTy :=
+  match e.locals[id]? with
+  | some (some l) => pure l.ty
+  | _ => cerr e s!"unknown local {id}"
+
+/-- Compile an operand and return its type. -/
+private def cop (e : CEnv) : Operand → CM (COp × VTy)
+  | .local id => do pure (.loc id, ← localTy e id)
+  | .imm w n => do
+    unless n < w.modulus do cerr e s!"immediate {n} does not fit {w}"
+    pure (.imm (RV.ofNat n), .bv w)
+
+/-- Register a write to local `id`; returns its type. -/
+private def defLocal (e : CEnv) (id : LocalId) : CM VTy := do
+  let t ← localTy e id
+  modify fun s => { s with writes := s.writes.modify id (· + 1) }
+  pure t
+
+private def expectBv (e : CEnv) (what : String) : VTy → CM W
+  | .bv w => pure w
+  | .ptr => cerr e s!"{what}: expected a bitvector, got ptr"
+
+private def expectTy (e : CEnv) (what : String) (want got : VTy) : CM Unit := do
+  unless want == got do cerr e s!"{what}: expected {want}, got {got}"
+
+private def findIdx (xs : List String) (x : String) : Option Nat :=
+  go xs 0
+where
+  go : List String → Nat → Option Nat
+    | [], _ => none
+    | y :: ys, i => if y == x then some i else go ys (i + 1)
+
+mutual
+private partial def cinst (e : CEnv) (labels : List String) : Inst → CM CInst
+  | .bin dst op w a b => do
+    unless op.validAt w do cerr e s!"{op.mnemonic} is not valid at {w}"
+    let (ca, ta) ← cop e a
+    let (cb, tb) ← cop e b
+    expectTy e s!"{op.mnemonic} operand" (.bv w) ta
+    expectTy e s!"{op.mnemonic} operand" (.bv w) tb
+    let td ← defLocal e dst
+    if op.isComparison then
+      let _ ← expectBv e s!"{op.mnemonic} result" td
+    else expectTy e s!"{op.mnemonic} result" (.bv w) td
+    pure (.bin dst op w ca cb)
+  | .not dst w a => do
+    let (ca, ta) ← cop e a
+    expectTy e "not operand" (.bv w) ta
+    expectTy e "not result" (.bv w) (← defLocal e dst)
+    pure (.not dst w ca)
+  | .zext dst fw tw a => do
+    unless fw.bits ≤ tw.bits do cerr e s!"zext from {fw} to narrower {tw}"
+    let (ca, ta) ← cop e a
+    expectTy e "zext operand" (.bv fw) ta
+    expectTy e "zext result" (.bv tw) (← defLocal e dst)
+    pure (.mov dst ca)
+  | .trunc dst fw tw a => do
+    unless tw.bits ≤ fw.bits do cerr e s!"trunc from {fw} to wider {tw}"
+    let (ca, ta) ← cop e a
+    expectTy e "trunc operand" (.bv fw) ta
+    expectTy e "trunc result" (.bv tw) (← defLocal e dst)
+    pure (.trunc dst tw ca)
+  | .select dst ty c a b => do
+    let (cc, tc) ← cop e c
+    let _ ← expectBv e "select condition" tc
+    let (ca, ta) ← cop e a
+    let (cb, tb) ← cop e b
+    expectTy e "select operand" ty ta
+    expectTy e "select operand" ty tb
+    expectTy e "select result" ty (← defLocal e dst)
+    pure (.select dst cc ca cb)
+  | .mov dst src => do
+    let (cs, ts) ← cop e src
+    expectTy e "mov" ts (← defLocal e dst)
+    pure (.mov dst cs)
+  | .trap r => pure (.trap r)
+  | .block l body => do
+    newLabel e l
+    pure (.block (← cbody e (l :: labels) body))
+  | .loop l body => do
+    newLabel e l
+    pure (.loop (← cbody e (l :: labels) body))
+  | .ite c t f => do
+    let (cc, tc) ← cop e c
+    let _ ← expectBv e "ite condition" tc
+    pure (.ite cc (← cbody e labels t) (← cbody e labels f))
+  | .br l => do
+    let some k := findIdx labels l | cerr e s!"br to `{l}`, which is not an enclosing label"
+    pure (.br k)
+  | .brIf c l => do
+    let (cc, tc) ← cop e c
+    let _ ← expectBv e "brIf condition" tc
+    let some k := findIdx labels l | cerr e s!"brIf to `{l}`, which is not an enclosing label"
+    pure (.brIf cc k)
+  | .ret vals => do
+    let rts := e.fn.results
+    unless rts.length == vals.length do
+      cerr e s!"ret of {vals.length} values, function has {rts.length} results"
+    let cs ← (vals.zip rts).mapM fun (v, t) => do
+      let (cv, tv) ← cop e v
+      expectTy e "returned value" t tv
+      pure cv
+    pure (.ret cs.toArray)
+  | _ => throw s!"Interp: function `{e.fn.name}`: memory and call instructions are not \
+      implemented yet"
+
+private partial def newLabel (e : CEnv) (l : String) : CM Unit := do
+  if (← get).labels.contains l then cerr e s!"duplicate label `{l}`"
+  modify fun s => { s with labels := l :: s.labels }
+
+private partial def cbody (e : CEnv) (labels : List String) (is : List Inst) :
+    CM (Array CInst) := do
+  let mut out := Array.mkEmpty is.length
+  for i in is do
+    out := out.push (← cinst e labels i)
+  pure out
+end
+
+private def compileFunc (f : Func) : Except String CFunc := do
+  let n := f.nextLocalId
+  let mut locals : Array (Option Local) := Array.replicate n none
+  for l in f.locals do
+    if locals[l.id]!.isSome then
+      throw s!"Interp: ill-formed Flow: function `{f.name}`: duplicate local {l.id}"
+    locals := locals.set! l.id (some l)
+  let e : CEnv := { fn := f, locals }
+  let mut writes := Array.replicate n 0
+  let mut ptys := #[]
+  for p in f.params do
+    match locals[p]? with
+    | some (some l) => ptys := ptys.push l.ty
+    | _ => throw s!"Interp: ill-formed Flow: function `{f.name}`: unknown parameter local {p}"
+    writes := writes.modify p (· + 1)
+  let (body, st) ← (cbody e [] f.body).run { writes }
+  for l in f.locals do
+    if !l.mutable && st.writes[l.id]! > 1 then
+      throw s!"Interp: ill-formed Flow: function `{f.name}`: temp {l.name}#{l.id} is written \
+        {st.writes[l.id]!} times (temps must have a single defining instruction)"
+  pure { name := f.name, nLocals := n, params := f.params.toArray, paramTys := ptys
+         results := f.results.toArray, body
+         names := (locals.map fun l? => (l?.map (·.name)).getD "?") }
+
+/-! ## Entry points -/
+
+/-- Check and compile a module whose stack is placed above `mem`. Returns the compiled program,
+its initial memory and stack pointer. -/
+def compileModule (cfg : Config) (m : Module) (mem : ByteArray) :
+    Except String (Prog × ByteArray × Nat) := do
+  let funcs := m.funcs.toArray
+  for h : i in [0:funcs.size] do
+    if (funcs.extract 0 i).any (·.name == funcs[i].name) then
+      throw s!"Interp: ill-formed Flow: duplicate function `{funcs[i].name}`"
+  let cfuncs ← funcs.mapM compileFunc
+  let sp := Core.alignUp mem.size 16
+  let M := Id.run do
+    let mut M := mem
+    for _ in [M.size:sp] do M := M.push 0
+    M
+  pure ({ funcs := cfuncs, fuel0 := cfg.fuel }, M, sp)
 
 /-- Run `fn` of module `m` on raw Flow arguments, with `mem` as the initial memory contents
 (`mem` holds caller-allocated buffers that pointer arguments refer to; data segments and the
