@@ -36,10 +36,26 @@ trap: index out of bounds
 trap: index out of bounds
 >>> perm_chain_xor 0
 0
+>>> perm_chain_xor_fast 0
+0
 >>> perm_chain_xor 1
+4431999780350215413
+>>> perm_chain_xor_fast 1
 4431999780350215413
 >>> perm_chain_xor 2
 13659549149761438599
+>>> perm_chain_xor_fast 2
+13659549149761438599
+>>> perm_chain_out_fast 0 3
+3
+>>> perm_chain_out_fast 1 0
+4333971550798780260
+>>> perm_chain_out_fast 1 11
+11373458130283987664
+>>> perm_chain_out_fast 2 7
+5773522811243992193
+>>> perm_chain_out_fast 1 12
+trap: index out of bounds
 >>> perm_seed_out 0 0
 4333971550798780260
 >>> perm_seed_out 5 3

@@ -106,6 +106,10 @@ def expect():
         for v in chain(n):
             x ^= v
         call(f"perm_chain_xor {n}", str(x))
+        call(f"perm_chain_xor_fast {n}", str(x))
+    for n, i in [(0, 3), (1, 0), (1, 11), (2, 7)]:
+        call(f"perm_chain_out_fast {n} {i}", str(chain(n)[i]))
+    call("perm_chain_out_fast 1 12", "trap: index out of bounds")
     for seed, i in [(0, 0), (5, 3), (P - 1, 0), (P - 1, 11), (2**64 - 1, 7)]:
         x = seed % P
         call(f"perm_seed_out {seed} {i}", str(permute([(x + j) % P for j in range(12)])[i]))

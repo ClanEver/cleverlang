@@ -14,6 +14,8 @@
 //   perm_chain_out(n, i)  start from [0, 1, ..., 11], apply n permutations, return element i
 //   perm_chain_xor(n)     same, return the xor of all 12 elements
 //   perm_seed_out(x, i)   one permutation of [x, x+1, ..., x+11] (mod p), return element i
+//   perm_chain_out_fast, perm_chain_xor_fast: the same with `permuteFast` (linear layers
+//                         accumulated in U128, one reduction per output)
 
 // BEGIN FIELD
 // GENERATED: copied from examples/goldilocks.clv by tools/gen_poseidon2_consts.py. Do not edit.
@@ -204,6 +206,76 @@ fun permuted(s: Array<U64, 12>): Array<U64, 12> {
   t
 }
 
+// ---- the same permutation with lazily reduced linear layers ----
+// The linear layers only add (and, internally, multiply-add) canonical elements, so they
+// can accumulate exactly in U128 and reduce once per output instead of after every
+// addition. Bounds (inputs < 2^64): mat4 outputs < 7 * 2^64, external outputs < 28 * 2^64;
+// internal: s[i] * DIAG[i] + sum < (2^64 - 1)^2 + 2^64 < 2^128. No U128 operation below can
+// overflow, so the wrapping forms are exact. Results are bit-identical to `permute`.
+
+fun reduceW(v: U128): U64 = reduce128(v.truncU64(), (v >> 64).truncU64())
+
+fun mat4w(w: &mut Array<U128, 12>, o: U32) {
+  val x0 = w[o]
+  val x1 = w[o + 1]
+  val x2 = w[o + 2]
+  val x3 = w[o + 3]
+  val t01 = x0 +% x1
+  val t23 = x2 +% x3
+  val t0123 = t01 +% t23
+  val t01123 = t0123 +% x1
+  val t01233 = t0123 +% x3
+  w[o] = t01123 +% t01
+  w[o + 1] = t01123 +% x2 +% x2
+  w[o + 2] = t01233 +% t23
+  w[o + 3] = t01233 +% x0 +% x0
+}
+
+fun extLinearFast(s: &mut Array<U64, 12>) {
+  var w = [0u128; 12]
+  for (i in 0u32 until 12u32) {
+    w[i] = s[i].toU128()
+  }
+  mat4w(w, 0u32)
+  mat4w(w, 4u32)
+  mat4w(w, 8u32)
+  val sums = [w[0] +% w[4] +% w[8], w[1] +% w[5] +% w[9], w[2] +% w[6] +% w[10], w[3] +% w[7] +% w[11]]
+  for (i in 0u32 until 12u32) {
+    s[i] = reduceW(w[i] +% sums[i % 4])
+  }
+}
+
+fun intLinearFast(s: &mut Array<U64, 12>) {
+  var acc = 0u128
+  for (i in 0u32 until 12u32) {
+    acc = acc +% s[i].toU128()
+  }
+  val sum = reduceW(acc).toU128()
+  for (i in 0u32 until 12u32) {
+    s[i] = reduceW(mulWide(s[i], DIAG[i]) +% sum)
+  }
+}
+
+fun permuteFast(s: &mut Array<U64, 12>) {
+  extLinearFast(s)
+  for (r in 0u32 until 4u32) {
+    for (i in 0u32 until 12u32) {
+      s[i] = exp7(add(s[i], INITIAL_RC[r * 12 + i]))
+    }
+    extLinearFast(s)
+  }
+  for (r in 0u32 until 22u32) {
+    s[0] = exp7(add(s[0], INTERNAL_RC[r]))
+    intLinearFast(s)
+  }
+  for (r in 0u32 until 4u32) {
+    for (i in 0u32 until 12u32) {
+      s[i] = exp7(add(s[i], TERMINAL_RC[r * 12 + i]))
+    }
+    extLinearFast(s)
+  }
+}
+
 // ---- state setup and chaining ----
 
 // [0, 1, ..., 11]
@@ -232,6 +304,26 @@ export fun perm_chain_out(n: U32, i: U32): U64 {
 export fun perm_chain_xor(n: U32): U64 {
   var s = initState()
   chain(s, n)
+  var x = 0u64
+  for (i in 0u32 until 12u32) {
+    x = x ^ s[i]
+  }
+  x
+}
+
+export fun perm_chain_out_fast(n: U32, i: U32): U64 {
+  var s = initState()
+  for (k in 0u32 until n) {
+    permuteFast(s)
+  }
+  s[i]
+}
+
+export fun perm_chain_xor_fast(n: U32): U64 {
+  var s = initState()
+  for (k in 0u32 until n) {
+    permuteFast(s)
+  }
   var x = 0u64
   for (i in 0u32 until 12u32) {
     x = x ^ s[i]
