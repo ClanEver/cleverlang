@@ -17,14 +17,16 @@ Owner: legalization component. Each rewrite must preserve the interpreter semant
     mask; `mulhiU` is `mul` + `lshr`. Loads/stores of narrow widths use the relaxed forms.
   - **native** `bv 32/64` stay, except `mulhiU` (64: four 32×32→64 multiplies on halves;
     32: via a 64-bit product).
-  - **pairs**: `bv 128` becomes `(lo, hi) : bv 64` (params and results: lo first). `add sub`
-    with carry/borrow, `mul` = `lo·lo` (+ `mulhiU 64` expansion) + cross terms, bitwise per
-    limb, shifts by `n = amount.lo` with `n = 0 / n < 64 / n ≥ 64` cases, rotates as a half
-    swap plus a sub-64 rotation, comparisons lexicographic, `udiv urem` via the helper
-    function `__clever_udivmod128` (restoring shift-subtract, 128 iterations, with a 64-bit
-    fast path; for divisor 0 it yields `q = 2^128-1, r = a`, matching the interpreter).
+  - **pairs**: `bv 128` becomes `(lo, hi) : bv 64` (params, results, call args, imports: lo
+    first). `add sub` with carry/borrow, `mul` = `lo·lo` (+ `mulhiU 64` expansion) + cross
+    terms, bitwise per limb, shifts by `n = amount.lo` with `n = 0 / n < 64 / n ≥ 64` cases,
+    rotates as a half swap plus a sub-64 rotation, comparisons lexicographic, `udiv urem` via
+    the helper function `__clever_udivmod128` (restoring shift-subtract, 128 iterations, with a
+    64-bit fast path; for divisor 0 it yields `q = 2^128-1, r = a`, matching the interpreter).
+    128-bit loads/stores become two 64-bit accesses (lo at +0, hi at +8).
   - comparisons write `bv 32` (relaxed form) and every condition is a `bv 32`;
-  - not implemented yet: memory instructions and calls.
+  - the `index` of every `Addr` is a `bv 32` (wider indices are truncated: Lower only uses
+    bounds-checked indices, which are < the array length, hence < 2^32).
 * `wgsl` — not implemented yet.
 
 Shift amounts keep their precondition (`amount < w`, guaranteed by Lower's checks); the
@@ -613,6 +615,22 @@ def writeBool (dst : LocalId) (b : Operand) : LM Unit := do
     emitL (.mov hi (imm c.limb 0))
   | .ptr _ => lfail "boolean written to a pointer"
 
+def legAddr (a : Addr) : LM Addr := do
+  let c ← read
+  let base ← match ← rd a.base with
+    | .ptr p => pure p
+    | _ => lfail "address base is not a pointer"
+  let index ← match a.index with
+    | none => pure none
+    | some i =>
+      match ← rd i with
+      | .one x w =>
+        if c.target == .wasm && w != .w32 then some <$> truncL w .w32 x else pure (some x)
+      | .two x _ =>
+        if c.target == .wasm then some <$> truncL c.limb .w32 x else pure (some x)
+      | .ptr _ => lfail "pointer used as an address index"
+  pure { a with base, index }
+
 /-- Comparison of two rewritten operands at original width `w`; returns a `boolW` value. -/
 def cmpLV (op : BinOp) (_w : W) (A B : LV) : LM Operand := do
   match A, B with
@@ -741,8 +759,45 @@ partial def legInst (i : Inst) : LM Unit := do
       emitL (.mov d0 x0)
       emitL (.mov d1 x1)
     | _, _ => lfail "mov: shapes"
-  | .alloca .. | .dataAddr .. | .addr .. | .load .. | .store .. | .memcpy .. | .memset ..
-  | .call .. => lfail "memory and call instructions are not implemented"
+  | .alloca dst size al =>
+    let .ptr d ← repOf dst | lfail "alloca: dst"
+    emitL (.alloca d size al)
+  | .dataAddr dst seg =>
+    let .ptr d ← repOf dst | lfail "dataAddr: dst"
+    emitL (.dataAddr d seg)
+  | .addr dst a =>
+    let .ptr d ← repOf dst | lfail "addr: dst"
+    emitL (.addr d (← legAddr a))
+  | .load dst w a =>
+    let a' ← legAddr a
+    match ← repOf dst with
+    | .one d p =>
+      if w.bits ≤ p.bits then emitL (.load d w a') else lfail "load: dst too narrow"
+    | .two lo hi =>
+      if w == c.wide then
+        emitL (.load lo c.limb a')
+        emitL (.load hi c.limb { a' with offset := a'.offset + c.limb.bytes })
+      else if w.bits ≤ c.limb.bits then
+        emitL (.load lo w a')
+        emitL (.mov hi (imm c.limb 0))
+      else lfail "load: width"
+    | .ptr _ => lfail "load into a pointer"
+  | .store w a v =>
+    let a' ← legAddr a
+    match ← rd v with
+    | .one x _ => emitL (.store w a' x)
+    | .two x0 x1 =>
+      if w == c.wide then
+        emitL (.store c.limb a' x0)
+        emitL (.store c.limb { a' with offset := a'.offset + c.limb.bytes } x1)
+      else emitL (.store w a' x0)
+    | .ptr _ => lfail "store of a pointer"
+  | .memcpy d s n => emitL (.memcpy (← legAddr d) (← legAddr s) n)
+  | .memset d b n => emitL (.memset (← legAddr d) b n)
+  | .call kind dsts callee args =>
+    let args' ← args.mapM fun a => do pure (← rd a).flat
+    let dsts' ← dsts.mapM fun d => do pure (← repOf d).flat
+    emitL (.call kind dsts'.flatten callee args'.flatten)
   | .trap r => emitL (.trap r)
   | .block l body =>
     let (_, b) ← collectL (body.forM legInst)
@@ -867,6 +922,13 @@ def divHelper (c : Cfg) : Except String Func := do
   pure { name := divName c, params := ps, results := List.replicate 4 (.bv c.limb),
          locals := st.locals.toList, body := st.code.toList }
 
+def legImport (c : Cfg) (i : Import) : Except String Import := do
+  let act : LM Import := do
+    pure { i with params := (← i.params.mapM flatTy).flatten,
+                  results := (← i.results.mapM flatTy).flatten }
+  let (r, _) ← (act.run { c with fname := s!"import {i.name}" }).run {}
+  pure r
+
 def legalizeWith (c : Cfg) (m : Module) : Except String Module := do
   let mut fs : Array Func := #[]
   let mut needDiv := false
@@ -878,7 +940,8 @@ def legalizeWith (c : Cfg) (m : Module) : Except String Module := do
     if (m.findFunc? (divName c)).isSome then
       throw s!"Legalize ({c.target}): function name {divName c} is reserved"
     fs := fs.push (← divHelper c)
-  pure { m with funcs := fs.toList, target := some c.target }
+  let imports ← m.imports.mapM (legImport c)
+  pure { m with funcs := fs.toList, imports, target := some c.target }
 
 /-- `mulhiU` must not occur at 128 bits in any module. -/
 partial def checkMulhi (m : Module) : Except String Unit := do

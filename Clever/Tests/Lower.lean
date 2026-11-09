@@ -422,7 +422,7 @@ def legalizeTests : Except String (List String) := do
           let m : Module := { funcs := [mkFunc "f" [.bv f] [.bv t'] [tmp 1 (.bv t')]
             [.trunc 1 f t' (.local 0), .ret [.local 1]]] }
           total := total + (← diffOn tg m "f" args)
-  -- memory: store / load through an indexed address, index of every width
+  -- memory (wasm): store / load through an indexed address, index of every width
   for w in allW do
     for iw in [W.w8, .w16, .w32, .w64, .w128] do
       let m : Module := { funcs := [mkFunc "f" [.bv w, .bv iw] [.bv w]
@@ -439,7 +439,7 @@ def legalizeTests : Except String (List String) := do
           .ret [.local 3] ] ] }
       let m := { m with funcs := m.funcs.map fun f =>
         { f with locals := f.locals.map fun l => if l.id == 3 then { l with mutable := true } else l } }
-      total := total + (← diffOn .interp m "f" ((values w.bits 12 10).flatMap fun v => [[v, 0], [v, 1]]))
+      total := total + (← diffOn .wasm m "f" ((values w.bits 12 10).flatMap fun v => [[v, 0], [v, 1]]))
   -- calls with split parameters and results; a loop with slots at 128 bits
   let g := mkFunc "g" [.bv .w128, .bv .w8, .bv .w1] [.bv .w128] [tmp 3 (.bv .w128), tmp 4 (.bv .w128)]
     [ .zext 3 .w8 .w128 (.local 1), .bin 4 .add .w128 (.local 0) (.local 3),
@@ -455,7 +455,7 @@ def legalizeTests : Except String (List String) := do
         .bin 3 .add .w128 (.local 3) (.imm .w128 1), .br "l"]],
       .bin 6 .ult .w128 (.local 4) (.local 2),
       .ite (.local 6) [.ret [.local 2]] [.ret [.local 4]] ]
-  total := total + (← diffOn .interp { funcs := [g, f] } "f"
+  total := total + (← diffOn .wasm { funcs := [g, f] } "f"
     ((values 128 21 20).zip (values 8 3 20) |>.map fun (a, b) => [a, b]))
   -- the same at 64 bits for wgsl
   let g64 := mkFunc "g" [.bv .w64, .bv .w8] [.bv .w64] [tmp 2 (.bv .w64), tmp 3 (.bv .w64)]
@@ -463,7 +463,7 @@ def legalizeTests : Except String (List String) := do
   let f64 := mkFunc "f" [.bv .w64, .bv .w8] [.bv .w64] [tmp 2 (.bv .w64), tmp 3 (.bv .w64)]
     [ .call .direct [2] "g" [.local 0, .local 1], .bin 3 .mulhiU .w64 (.local 2) (.local 0),
       .ret [.local 3] ]
-  for t in [Target.interp] do
+  for t in [Target.wasm] do
     total := total + (← diffOn t { funcs := [g64, f64] } "f"
       ((values 64 9 20).zip (values 8 4 20) |>.map fun (a, b) => [a, b]))
   log := log.push s!"legalize: {total} differential runs agree"
