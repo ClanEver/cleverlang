@@ -111,6 +111,32 @@ def commaList {α : Type} (close : Tok) (item : P α) : P (List α) := do
   bump_
   return acc.toList
 
+def binOpOf : Tok → Option BinOp
+  | .plus => some .add | .minus => some .sub | .star => some .mul
+  | .plusWrap => some .addWrap | .minusWrap => some .subWrap | .starWrap => some .mulWrap
+  | .slash => some .div | .percent => some .rem
+  | .amp => some .band | .pipe => some .bor | .caret => some .bxor
+  | .shl => some .shl | .shr => some .shr
+  | .eqEq => some .eq | .bangEq => some .ne
+  | .lt => some .lt | .le => some .le | .gt => some .gt | .ge => some .ge
+  | .andAnd => some .and | .orOr => some .or
+  | _ => none
+
+/-- The next binary operator and its token index, looking past newlines when the operator
+cannot start an expression (all but `-`). -/
+def peekBinOp : P (Option (BinOp × Nat)) := do
+  let t ← peek
+  let s ← get
+  match binOpOf t.tok with
+  | some op => return some (op, s.i)
+  | none =>
+    if t.tok == .newline then
+      let j := skipNlFrom s s.i
+      match binOpOf (tokAt s j).tok with
+      | some op => return (if op == .sub then none else some (op, j))
+      | none => return none
+    else return none
+
 /-! ## Types and parameters -/
 
 def parseArrayLen : P ArrayLen := do
@@ -161,7 +187,33 @@ def parseParams : P (List Param) := do
 
 mutual
 
-partial def parseExpr : P Expr := parsePrimary
+partial def parseExpr : P Expr := parseBin 1
+
+/-- Precedence climbing: parse operators with `prec ≥ minPrec` (all left-associative). -/
+partial def parseBin (minPrec : Nat) : P Expr := do
+  let start := (← peek).pos
+  let mut lhs ← parseUnary
+  repeat
+    match ← peekBinOp with
+    | some (op, j) =>
+      if op.prec < minPrec then break
+      jumpTo (j + 1)
+      skipNls
+      let rhs ← parseBin (op.prec + 1)
+      lhs := .binary start op lhs rhs
+    | none => break
+  return lhs
+
+partial def parseUnary : P Expr := do
+  let t ← peek
+  let op? : Option UnOp := match t.tok with
+    | .minus => some .neg | .bang => some .not | .tilde => some .bnot | _ => none
+  match op? with
+  | some op =>
+    bump_
+    let a ← parseUnary
+    return .unary t.pos op a
+  | none => parsePrimary
 
 partial def parsePrimary : P Expr := do
   let t ← peek
