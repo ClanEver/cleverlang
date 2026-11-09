@@ -157,8 +157,11 @@ def i64Store16 : UInt8 := 0x3D
 def i64Store32 : UInt8 := 0x3E
 def i32Const : UInt8 := 0x41
 def i64Const : UInt8 := 0x42
+def i32Eqz : UInt8 := 0x45
+def i32LtU : UInt8 := 0x49
 def i64Ne : UInt8 := 0x52
 def i32Add : UInt8 := 0x6A
+def i32Sub : UInt8 := 0x6B
 def i32Mul : UInt8 := 0x6C
 def i32And : UInt8 := 0x71
 def i32Xor : UInt8 := 0x73
@@ -215,6 +218,8 @@ structure ModCtx where
   layout    : Layout
   funcs     : Std.HashMap String Callee
   imports   : Std.HashMap String Callee
+  memmove?  : Option Nat
+  memset?   : Option Nat
 
 structure FnCtx where
   mod     : ModCtx
@@ -393,6 +398,10 @@ def chunks (size : Nat) : List (Nat × Nat) :=
 /-- `n` copies of byte `b`, as a little-endian number. -/
 def bytePattern (b n : Nat) : Nat := (List.range n).foldl (fun acc _ => acc * 256 + b) 0
 
+def callHelper (h? : Option Nat) (what : String) : M Unit := do
+  let some h := h? | fail s!"internal: {what} helper not emitted"
+  emitB Op.call; emitU h
+
 /-- Fill `size` bytes at `a` with `byte`. -/
 def emitMemset (a : Addr) (byte size : Nat) : M Unit := do
   if size == 0 then return
@@ -402,7 +411,9 @@ def emitMemset (a : Addr) (byte size : Nat) : M Unit := do
     let (t, off) ← addrInLocal a 0
     for (o, n) in chunks size do
       localGet t; i64Const (bytePattern b n); emitB (Op.store64 n); memarg 0 (off + o)
-  else fail s!"memset of {size} bytes needs the memset helper (not implemented)"
+  else
+    emitAddrFull a; i32Const b; i32Const size
+    callHelper ctx.mod.memset? "memset"
 
 /-- Copy `size` bytes from `s` to `d` (memmove semantics). -/
 def emitMemcpy (d s : Addr) (size : Nat) : M Unit := do
@@ -422,7 +433,9 @@ def emitMemcpy (d s : Addr) (size : Nat) : M Unit := do
       let v ← scratch .i64 k
       localGet td; localGet v; emitB (Op.store64 n); memarg 0 (dOff + o)
       k := k + 1
-  else fail s!"memcpy of {size} bytes needs the memmove helper (not implemented)"
+  else
+    emitAddrFull d; emitAddrFull s; i32Const size
+    callHelper ctx.mod.memmove? "memmove"
 
 /-- Push the high 64 bits of the 128-bit product of two `i64` operands. -/
 def emitMulhi64 (a b : Operand) : M Unit := do
@@ -597,6 +610,21 @@ partial def emitInst : Inst → M Unit
   | i => fail s!"instruction not implemented yet: {(repr i).pretty}"
 end
 
+/-- Does a body need the memmove / memset helpers? -/
+partial def scanMem (lim : Nat) (is : List Inst) : Bool × Bool :=
+  is.foldl (fun (mv, ms) i =>
+    let (a, b) := match i with
+      | .memcpy _ _ n => (decide (n > lim), false)
+      | .memset _ _ n => (false, decide (n > lim))
+      | .block _ b => scanMem lim b
+      | .loop _ b => scanMem lim b
+      | .ite _ t e =>
+        let (a1, b1) := scanMem lim t
+        let (a2, b2) := scanMem lim e
+        (a1 || a2, b1 || b2)
+      | _ => (false, false)
+    (mv || a, ms || b)) (false, false)
+
 /-- Run-length encoded local declarations. -/
 def encodeLocals (ts : List ValTy) : ByteArray :=
   let groups := ts.foldl (fun (acc : List (Nat × ValTy)) t =>
@@ -643,7 +671,69 @@ def emitFunc (mc : ModCtx) (f : Func) : Except String ByteArray := do
   let ((), st) ← (prog.run ctx).run { nextLocal := idx }
   pure (codeEntry (declared.toList ++ st.extra.toList) st.code)
 
+/-! ## Internal helpers (plain wasm, no Flow source) -/
+
+def helperCtx (mc : ModCtx) (name : String) : FnCtx :=
+  { mod := mc, name, locals := {}, results := [] }
+
+def bump (i k : Nat) (add : Bool) : M Unit := do
+  localGet i; i32Const k; emitB (if add then Op.i32Add else Op.i32Sub); localSet i
+
+/-- `block { loop { if cond then exit; body; continue } }`. -/
+def loopUntil (cond body : M Unit) : M Unit := do
+  beginBlock Op.block; beginBlock Op.loop
+  cond; brIfTo 1
+  body; brTo 0
+  emitB Op.end_; emitB Op.end_
+
+/-- `__clever_memmove(dst, src, n)`: forward copy if `dst < src`, else backward; 8-byte
+chunks, then bytes. -/
+def helperMemmove : M Unit := do
+  let nLt8 : M Unit := do localGet 2; i32Const 8; emitB Op.i32LtU
+  let nZero : M Unit := do localGet 2; emitB Op.i32Eqz
+  localGet 0; localGet 1; emitB Op.i32LtU
+  beginBlock Op.if_
+  loopUntil nLt8 do
+    localGet 0; localGet 1; emitB Op.i64Load; memarg 0 0; emitB Op.i64Store; memarg 0 0
+    bump 0 8 true; bump 1 8 true; bump 2 8 false
+  loopUntil nZero do
+    localGet 0; localGet 1; emitB Op.i32Load8u; memarg 0 0; emitB Op.i32Store8; memarg 0 0
+    bump 0 1 true; bump 1 1 true; bump 2 1 false
+  emitB Op.else_
+  loopUntil nLt8 do
+    bump 2 8 false
+    localGet 0; localGet 2; emitB Op.i32Add
+    localGet 1; localGet 2; emitB Op.i32Add
+    emitB Op.i64Load; memarg 0 0; emitB Op.i64Store; memarg 0 0
+  loopUntil nZero do
+    bump 2 1 false
+    localGet 0; localGet 2; emitB Op.i32Add
+    localGet 1; localGet 2; emitB Op.i32Add
+    emitB Op.i32Load8u; memarg 0 0; emitB Op.i32Store8; memarg 0 0
+  emitB Op.end_
+  emitB Op.end_
+
+/-- `__clever_memset(dst, byte, n)`. -/
+def helperMemset : M Unit := do
+  let p ← newLocal .i64
+  localGet 1; i32Const 255; emitB Op.i32And; emitB Op.i64ExtendI32U
+  i64Const 0x0101010101010101; emitB Op.i64Mul; localSet p
+  loopUntil (do localGet 2; i32Const 8; emitB Op.i32LtU) do
+    localGet 0; localGet p; emitB Op.i64Store; memarg 0 0
+    bump 0 8 true; bump 2 8 false
+  loopUntil (do localGet 2; emitB Op.i32Eqz) do
+    localGet 0; localGet 1; emitB Op.i32Store8; memarg 0 0
+    bump 0 1 true; bump 2 1 false
+  emitB Op.end_
+
+def emitHelper (mc : ModCtx) (name : String) (body : M Unit) : Except String ByteArray := do
+  let ((), st) ← (body.run (helperCtx mc name)).run { nextLocal := 3 }
+  pure (codeEntry st.extra.toList st.code)
+
 /-! ## Module assembly -/
+
+def memmoveName : String := "__clever_memmove"
+def memsetName : String := "__clever_memset"
 
 /-- The first name occurring twice, if any. -/
 def firstDup? (xs : List String) : Option String :=
@@ -672,7 +762,16 @@ def emitWasmWith (opts : Options) (m : Flow.Module) : Except String ByteArray :=
   let funSigs ← m.funcs.mapM fun f => do
     pure (← conv f.name f.paramTys, ← conv f.name f.results)
   let nImp := m.imports.length
-  let allSigs := impSigs ++ funSigs
+  let nFun := m.funcs.length
+  let (needMove, needSet) := m.funcs.foldl (fun (a, b) f =>
+    let (x, y) := scanMem opts.inlineMemLimit f.body
+    (a || x, b || y)) (false, false)
+  let helpers : List (String × (List ValTy × List ValTy)) :=
+    (if needMove then [(memmoveName, ([.i32, .i32, .i32], []))] else []) ++
+    (if needSet then [(memsetName, ([.i32, .i32, .i32], []))] else [])
+  let helperIdx (n : String) : Option Nat :=
+    (helpers.findIdx? (·.1 == n)).map (nImp + nFun + ·)
+  let allSigs := impSigs ++ funSigs ++ helpers.map (·.2)
   let types := allSigs.foldl (fun (acc : Array (List ValTy × List ValTy)) s =>
     if acc.contains s then acc else acc.push s) #[]
   let typeIdx (s : List ValTy × List ValTy) : Nat := (types.findIdx? (· == s)).getD 0
@@ -684,10 +783,13 @@ def emitWasmWith (opts : Options) (m : Flow.Module) : Except String ByteArray :=
   for (f, k) in m.funcs.zipIdx do
     let (ps, rs) := funSigs[k]!
     funcs := funcs.insert f.name { idx := nImp + k, params := ps, results := rs }
-  let mc : ModCtx := { opts, layout := lay, funcs, imports }
+  let mc : ModCtx := { opts, layout := lay, funcs, imports,
+                       memmove? := helperIdx memmoveName, memset? := helperIdx memsetName }
   -- code
   let mut codes : Array ByteArray := #[]
   for f in m.funcs do codes := codes.push (← emitFunc mc f)
+  if needMove then codes := codes.push (← emitHelper mc memmoveName helperMemmove)
+  if needSet then codes := codes.push (← emitHelper mc memsetName helperMemset)
   -- exports
   let fnExports := m.funcs.zipIdx.filterMap fun (f, k) => f.export_.map (·, nImp + k)
   let allExportNames := fnExports.map (·.1) ++ ["memory", "__heap_base", "__data_end"]
@@ -702,7 +804,8 @@ def emitWasmWith (opts : Options) (m : Flow.Module) : Except String ByteArray :=
   let importSec := if m.imports.isEmpty then ByteArray.empty else
     Enc.section_ 2 (Enc.vec (m.imports.zipIdx.map fun (i, k) =>
       Enc.name i.module ++ Enc.name i.name ++ Enc.byte 0x00 ++ Enc.uleb (typeIdx impSigs[k]!)))
-  let funcSec := Enc.section_ 3 (Enc.vec (funSigs.map fun s => Enc.uleb (typeIdx s)))
+  let funcSec := Enc.section_ 3 (Enc.vec ((funSigs ++ helpers.map (·.2)).map fun s =>
+    Enc.uleb (typeIdx s)))
   let memSec := Enc.section_ 5 (Enc.vec [Enc.byte 0x00 ++ Enc.uleb lay.pages])
   let globalSec := Enc.section_ 6 (Enc.vec [
     Enc.byte ValTy.i32.code ++ Enc.byte 0x01 ++ Enc.i32ConstExpr lay.stackTop,
@@ -714,7 +817,7 @@ def emitWasmWith (opts : Options) (m : Flow.Module) : Except String ByteArray :=
   let dataSec := if segs.isEmpty then ByteArray.empty else
     Enc.section_ 11 (Enc.vec (segs.map fun (d, (_, a)) =>
       Enc.byte 0x00 ++ Enc.i32ConstExpr a ++ Enc.uleb d.bytes.size ++ ⟨d.bytes⟩))
-  let fnNames := m.imports.map (·.name) ++ m.funcs.map (·.name)
+  let fnNames := m.imports.map (·.name) ++ m.funcs.map (·.name) ++ helpers.map (·.1)
   let nameSec := if !opts.names then ByteArray.empty else
     let sub := Enc.vec (fnNames.zipIdx.map fun (n, k) => Enc.uleb k ++ Enc.name n)
     Enc.section_ 0 (Enc.name "name" ++ Enc.byte 0x01 ++ Enc.uleb sub.size ++ sub)

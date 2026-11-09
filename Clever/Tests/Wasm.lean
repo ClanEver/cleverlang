@@ -280,12 +280,17 @@ def memModule : Module := wasmMod (datas := memDatas) [
       [.store .w64 p0 (lo 1), .bin 2 .add .w64 (lo 1) (c64 1),
        .store .w64 { p0 with offset := 8 } (lo 2), .ret []] with sret := true },
   -- memmove / memset, inline and via helpers, with overlap in both directions
+  mkFn "mmBack" [(0, .ptr)] [] [] [.memcpy { p0 with offset := 1 } p0 100],
+  mkFn "mmFwd" [(0, .ptr)] [] [] [.memcpy p0 { p0 with offset := 1 } 100],
   mkFn "mmSmallBack" [(0, .ptr)] [] [] [.memcpy { p0 with offset := 1 } p0 23],
   mkFn "mmSmallFwd" [(0, .ptr)] [] [] [.memcpy p0 { p0 with offset := 3 } 23],
   mkFn "mmIdx" [(0, .ptr), (1, i32t)] [] []
     [.memcpy { base := lo 0, index := some (lo 1), scale := 8, offset := 2 } p0 13],
   mkFn "mmFar" [(0, .ptr)] [] [] [.memcpy { p0 with offset := 60 } p0 50],
+  mkFn "msBig" [(0, .ptr)] [] [] [.memset { p0 with offset := 3 } 0xAB 77],
   mkFn "msSmall" [(0, .ptr)] [] [] [.memset { p0 with offset := 1 } 0x15A 13],
+  mkFn "msIdx" [(0, .ptr), (1, i32t)] [] []
+    [.memset { base := lo 0, index := some (lo 1), scale := 4, offset := 1 } 0xCC 70],
   -- non-power-of-two stride with an i64 index (e.g. an array of 24-byte records)
   mkFn "strideGet" [(0, .ptr), (1, i64t)] [i64t] [(2, i64t)]
     [.load 2 .w64 { base := lo 0, index := some (lo 1), scale := 24, offset := 8 },
@@ -311,11 +316,15 @@ def memCalls : List (String × List String) :=
    ("incAll heap --write heap:u64:1,2,3,18446744073709551615 --read heap:u64:4",
      ["[2, 3, 4, 0]"]),
    ("mkPair heap+16 41 --read heap+16:u64:2", ["[41, 42]"]),
+   memCall "mmBack" "" (memmoveRef memInit 1 0 100),
+   memCall "mmFwd" "" (memmoveRef memInit 0 1 100),
    memCall "mmSmallBack" "" (memmoveRef memInit 1 0 23),
    memCall "mmSmallFwd" "" (memmoveRef memInit 0 3 23),
    memCall "mmIdx" " 3" (memmoveRef memInit 26 0 13),
    memCall "mmFar" "" (memmoveRef memInit 60 0 50),
+   memCall "msBig" "" (memsetRef memInit 3 0xAB 77),
    memCall "msSmall" "" (memsetRef memInit 1 0x5A 13),
+   memCall "msIdx" " 5" (memsetRef memInit 21 0xCC 70),
    ("strideGet heap 2 --write heap:u64:0,1,2,3,4,5,6,7,8,9", ["7"])]
 
 -- data-segment layout used above
