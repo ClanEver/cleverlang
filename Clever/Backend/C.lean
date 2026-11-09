@@ -487,6 +487,12 @@ def emitFunc (mc : MCtx) (cname : String) (f : Func) : Except String (List Strin
       throw s!"C backend: function {f.name}: parameter {p} is not a declared local"
   if f.params.eraseDups.length != f.params.length then
     throw s!"C backend: function {f.name}: duplicate parameter"
+  if f.sret then
+    match f.params.head?.bind locals.get?, f.results with
+    | some l, [] =>
+      if l.ty != .ptr then throw s!"C backend: function {f.name}: sret parameter is not a pointer"
+    | _, _ =>
+      throw s!"C backend: function {f.name}: sret function needs a pointer first parameter and no results"
   let (defs, uses) := collectLabels f.body
   let mut labels : Std.HashMap String String := {}
   for (l, k) in defs.zipIdx do
@@ -515,7 +521,7 @@ def emitFunc (mc : MCtx) (cname : String) (f : Func) : Except String (List Strin
   for p in f.params do
     unless readSet.contains p do
       if let some l := locals.get? p then voids := voids.push s!"  (void){lname l};"
-  let hdr := s!"/* Flow function {commentSafe f.name} */"
+  let hdr := s!"/* Flow function {commentSafe f.name}{if f.sret then " (sret)" else ""} */"
   return [hdr, sig ++ " {"] ++ decls.toList ++ st.stackDecl.toList ++ voids.toList ++
     st.out.toList ++ ["}", ""]
 

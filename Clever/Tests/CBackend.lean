@@ -498,6 +498,9 @@ def dupLabel : Func := fn "f" [] [] [] [.block "a" [], .block "a" []]
 def badRet : Func := fn "f" [] [u64] [] [.ret []]
 #guard contains (errOf (one badRet)) "ret with 0 values"
 
+def badSret : Func := fn "f" [0] [u64] [mkLocal 0 "p" .ptr] [.ret [i64 0]] (sret := true)
+#guard contains (errOf (one badSret)) "sret"
+
 /-! ## Write the C files -/
 
 def writeAll : IO Unit := do
