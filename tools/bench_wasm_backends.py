@@ -2,15 +2,19 @@
 """Compare Clever's wasm routes on both Poseidon2 sources against the Rust fixture.
 
 For examples/poseidon2.clv (canonical field) and examples/poseidon2_lazy.clv (noncanonical),
-builds the direct backend (`clever wasm`, optimized and `--no-opt`) and the LLVM route
-(`clever c` + clang --target=wasm32, -O3 and -O3 -mllvm -inline-threshold=100), plus the
-default Rust build of tests/perf/poseidon-rust. All modules are timed in one Node process,
-alternating order per sample (tools/bench_kernel_wasm.mjs), after it checks all 12 output
-lanes of every module against the first at several chain lengths. Build first with
-`lake build`. Output: out/wasm-backends/results.json.
+builds the direct backend (`clever wasm`, optimized and `--no-opt`), the LLVM route
+(`clever wasm --via-c`, with its default -O3 and with -O3 -mllvm -inline-threshold=100), and,
+for reference, the older route this replaced (`clever c` with `unsigned __int128` + clang
+--target=wasm32 -O3 -mllvm -inline-threshold=100, linked with Rust's compiler-builtins for
+`__multi3`; Binaryen off, like the LLVM route), plus the default Rust build of
+tests/perf/poseidon-rust. All modules are timed in one Node process, alternating order per
+sample (tools/bench_kernel_wasm.mjs), after it checks all 12 output lanes of every module
+against the first at several chain lengths. Build first with `lake build`. Output:
+out/wasm-backends/results.json.
 """
 import argparse
 import json
+import os
 from pathlib import Path
 import subprocess
 
@@ -46,13 +50,19 @@ def main():
         clv = ROOT / "examples" / f"{src}.clv"
         run([compiler, "wasm", clv, "--no-opt", "-o", out / f"{src}.direct-noopt.wasm"])
         run([compiler, "wasm", clv, "-o", out / f"{src}.direct.wasm"])
+        for name, flags in [("llvm", None), ("llvm-it100", "-O3 -mllvm -inline-threshold=100")]:
+            env = dict(os.environ, CLEVER_CC=opts.wasm_cc)
+            if flags is not None:
+                env["CLEVER_WASM_CFLAGS"] = flags
+            subprocess.check_call([str(compiler), "wasm", str(clv), "--via-c", "-o",
+                                   str(out / f"{src}.{name}.wasm")], cwd=ROOT, env=env)
         run([compiler, "c", clv, "-o", out / f"{src}.c"])
-        for name, flags in [("llvm-o3", ["-O3"]), ("llvm-it100", ["-O3", "-mllvm", "-inline-threshold=100"])]:
-            run([opts.wasm_cc, "--target=wasm32", *flags, "-ffreestanding", "-nostdlib",
-                 "-Wl,--no-entry", *[f"-Wl,--export={e}" for e in EXPORTS],
-                 out / f"{src}.c", builtins, "-o", out / f"{src}.{name}.wasm"])
+        run([opts.wasm_cc, "--target=wasm32", "-O3", "-mllvm", "-inline-threshold=100",
+             "--no-wasm-opt", "-ffreestanding", "-nostdlib", "-Wl,--no-entry",
+             *[f"-Wl,--export={e}" for e in EXPORTS],
+             out / f"{src}.c", builtins, "-o", out / f"{src}.c-int128-it100.wasm"])
         cases += [(f"{src}.{v}", out / f"{src}.{v}.wasm")
-                  for v in ["direct-noopt", "direct", "llvm-o3", "llvm-it100"]]
+                  for v in ["direct-noopt", "direct", "llvm", "llvm-it100", "c-int128-it100"]]
     spec = out / "spec.json"
     spec.write_text(json.dumps(dict(n=opts.n, samples=opts.samples,
                                     cases=[dict(name=n, file=str(f)) for n, f in cases])))
