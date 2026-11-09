@@ -403,6 +403,19 @@ def mix : Func := fn "mix" [0, 1] [u64]
   [mkLocal 0 "a" u64, mkLocal 1 "b" u32, mkLocal 2 "h" u64, mkLocal 3 "r" u64]
   [.call .extern [2] "host_mix" [lc 0, lc 1], .bin 3 .xor .w64 (lc 2) (i64 1), .ret [lc 3]]
 
+/-- Two results (struct return), exported and also called internally. -/
+def divmod2 : Func := fn "divmod2" [0, 1] [u64, u64]
+  [mkLocal 0 "a" u64, mkLocal 1 "b" u64, mkLocal 2 "z" bool_, mkLocal 3 "q" u64,
+   mkLocal 4 "r" u64]
+  [.bin 2 .eq .w64 (lc 1) (i64 0), .ite (lc 2) [.trap .divByZero] [],
+   .bin 3 .udiv .w64 (lc 0) (lc 1), .bin 4 .urem .w64 (lc 0) (lc 1), .ret [lc 3, lc 4]]
+
+def useDivmod : Func := fn "use_divmod" [0, 1] [u64]
+  [mkLocal 0 "a" u64, mkLocal 1 "b" u64, mkLocal 2 "q" u64, mkLocal 3 "r" u64,
+   mkLocal 4 "m" u64, mkLocal 5 "s" u64]
+  [.call .direct [2, 3] "divmod2" [lc 0, lc 1], .bin 4 .mul .w64 (lc 2) (i64 1000),
+   .bin 5 .add .w64 (lc 4) (lc 3), .ret [lc 5]]
+
 def boolEqv : Func := fn "bool_eqv" [0, 1] [bool_]
   [mkLocal 0 "a" bool_, mkLocal 1 "b" bool_, mkLocal 2 "x" bool_, mkLocal 3 "n" bool_]
   [.bin 2 .xor .w1 (lc 0) (lc 1), .not 3 .w1 (lc 2), .ret [lc 3]]
@@ -463,8 +476,8 @@ def deadStatic : Func := fn "dead" [0] []
 /-- Hand-built Flow functions for `tests/c/progs_harness.c`. -/
 def progsModule : Module := {
   funcs := [glAdd, glMul, sumSq, countPairs, revSum, makeArr, recSum, recBump, tableLookup, sq,
-            sumSq2, mix, boolEqv, isEven, shiftBytes, checkedAdd, shlChecked, pick, alwaysTrap,
-            u128Mix, noBackEdge, relaxed, deadStatic]
+            sumSq2, mix, divmod2, useDivmod, boolEqv, isEven, shiftBytes, checkedAdd, shlChecked,
+            pick, alwaysTrap, u128Mix, noBackEdge, relaxed, deadStatic]
   imports := [{ name := "host_mix", params := [u64, u32], results := [u64] }]
   datas := [tblSeg, { name := "unused_seg", bytes := #[1, 2, 3] }]
   target := some .c }
@@ -500,6 +513,7 @@ open Clever.Core in
 #guard contains (outOf progsModule) "uint64_t gl_add(uint64_t v0_a, uint64_t v1_b)"
 #guard contains (outOf progsModule) "static uint64_t clv_f9_sq_1(uint64_t v0_x)"
 #guard contains (outOf progsModule) "void make_arr(uint8_t *v0_sret, uint64_t v1_seed)"
+#guard contains (outOf progsModule) "struct clv_ret_u64_u64 divmod2("
 #guard contains (outOf progsModule) "extern uint64_t host_mix(uint64_t a0, uint32_t a1);"
 #guard contains (outOf progsModule) "__builtin_trap(); /* index out of bounds */"
 #guard contains (outOf progsModule) "__builtin_trap(); /* unreachable: fell off the end */"

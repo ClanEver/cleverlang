@@ -35,7 +35,7 @@ for cfg in "${configs[@]}"; do
   $CC $STD $cfg "$OUT/progs.c" tests/c/progs_harness.c -o "$OUT/progs_test"
   "$OUT/ops_test" || fail=1
   "$OUT/progs_test" || fail=1
-  for t in checked_add table_lookup table_lookup_big shl_checked always_trap; do
+  for t in checked_add divmod2 use_divmod table_lookup table_lookup_big shl_checked always_trap; do
     if ! "$OUT/progs_test" notrap "$t" >/dev/null; then
       echo "FAIL: $t trapped on good input"; fail=1
     fi

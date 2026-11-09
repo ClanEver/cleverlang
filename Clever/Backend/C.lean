@@ -401,7 +401,11 @@ partial def inst (mc : MCtx) (fc : FCtx) (ind : String) (encl : List String) : I
     match ds with
     | [] => emit s!"{ind}{cname}({as_});"
     | [d] => emit s!"{ind}{d} = {cname}({as_});"
-    | _ => fail s!"C backend: function {fc.fname}: call to {callee}: multiple results are not supported yet"
+    | ds =>
+      emit s!"{ind}\{ {retTyName rs} clv_r = {cname}({as_});"
+      for (d, k) in ds.zipIdx do
+        emit s!"{ind}  {d} = clv_r.r{k};"
+      emit s!"{ind}}"
   | .trap r => emit s!"{ind}__builtin_trap(); /* {r} */"
   | .block lab body => do
     let some cl := fc.labels.get? lab
@@ -446,7 +450,7 @@ partial def inst (mc : MCtx) (fc : FCtx) (ind : String) (encl : List String) : I
     match vs with
     | [] => emit s!"{ind}return;"
     | [v] => emit s!"{ind}return {v};"
-    | _ => fail s!"C backend: function {fc.fname}: multiple results are not supported yet"
+    | many => emit s!"{ind}return ({retTyName fc.results})\{ {", ".intercalate many} };"
 end
 
 /-! ## Functions and module -/
@@ -627,14 +631,10 @@ def emitC (m : Flow.Module) : Except String String := do
   if m.target != some .c then throw "C backend: module not legalized for target c"
   let mut imports : Std.HashMap String Import := {}
   for im in m.imports do
-    if im.results.length ≥ 2 then
-      throw s!"C backend: import {im.name}: multiple results are not supported yet"
     imports := imports.insert im.name im
   let mut funcs : Std.HashMap String (String × Func) := {}
   for (f, k) in m.funcs.zipIdx do
     if funcs.contains f.name then throw s!"C backend: duplicate function `{f.name}`"
-    if f.results.length ≥ 2 then
-      throw s!"C backend: function {f.name}: multiple results are not supported yet"
     let cname := f.export_.getD s!"clv_f{k}_{sanitize f.name}"
     funcs := funcs.insert f.name (cname, f)
   let mut datas : Std.HashMap String String := {}
@@ -642,6 +642,16 @@ def emitC (m : Flow.Module) : Except String String := do
     if datas.contains d.name then throw s!"C backend: duplicate data segment `{d.name}`"
     datas := datas.insert d.name s!"clv_d{k}_{sanitize d.name}"
   let mc : MCtx := { funcs, imports, datas }
+  -- structs for multi-result functions / imports
+  let multi := (m.funcs.map (·.results) ++ m.imports.map (·.results)).filter (·.length ≥ 2)
+  let mut structNames : List String := []
+  let mut structs : List String := []
+  for rs in multi do
+    let n := retTyName rs
+    unless structNames.contains n do
+      structNames := structNames ++ [n]
+      let fields := rs.zipIdx.map fun (t, k) => declare t s!"r{k}" ++ ";"
+      structs := structs ++ [n ++ " { " ++ " ".intercalate fields ++ " };"]
   -- prototypes
   let mut protos : List String := []
   for f in m.funcs do
@@ -666,6 +676,7 @@ def emitC (m : Flow.Module) : Except String String := do
     let some (cname, _) := funcs.get? f.name | throw "C backend: internal error"
     bodies := bodies ++ (← emitFunc mc cname f)
   let lines := runtimePrelude ++
+    (if structs.isEmpty then [] else structs ++ [""]) ++
     (if importSigs.isEmpty then [] else importSigs.map (s!"extern " ++ · ++ ";") ++ [""]) ++
     (if protos.isEmpty then [] else protos ++ [""]) ++
     dataLines ++ bodies

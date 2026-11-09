@@ -14,6 +14,8 @@
 
 __extension__ typedef unsigned __int128 u128;
 
+struct ret2 { uint64_t r0; uint64_t r1; };   /* = struct clv_ret_u64_u64 */
+
 /* Record R(a: U8, b: U64, c: Bool, d: U128): C layout = Core.Ty layout (0, 8, 16, 32; 48). */
 struct R { uint8_t a; uint64_t b; bool c; u128 d; };
 _Static_assert(sizeof(struct R) == 48, "R size");
@@ -30,6 +32,8 @@ extern void rec_bump(struct R *r);
 extern uint16_t table_lookup(uint32_t);
 extern uint64_t sum_sq2(uint64_t, uint64_t);
 extern uint64_t mix(uint64_t, uint32_t);
+extern struct ret2 divmod2(uint64_t, uint64_t);
+extern uint64_t use_divmod(uint64_t, uint64_t);
 extern bool bool_eqv(bool, bool);
 extern bool is_even(uint64_t);
 extern void shift_bytes(uint8_t *);
@@ -80,6 +84,8 @@ static int run_traps(const char *mode, const char *name) {
   int trap = strcmp(mode, "trap") == 0;
   volatile uint64_t sink = 0;
   if (!strcmp(name, "checked_add")) sink = checked_add(trap ? UINT64_MAX : 5, 1);
+  else if (!strcmp(name, "divmod2")) sink = divmod2(7, trap ? 0 : 2).r0;
+  else if (!strcmp(name, "use_divmod")) sink = use_divmod(7, trap ? 0 : 2);
   else if (!strcmp(name, "table_lookup")) sink = table_lookup(trap ? 16 : 15);
   else if (!strcmp(name, "table_lookup_big")) sink = table_lookup(trap ? 0xffffffffu : 0);
   else if (!strcmp(name, "shl_checked")) sink = shl_checked(1, trap ? 64 : 63);
@@ -149,6 +155,10 @@ int main(int argc, char **argv) {
     uint32_t c = (uint32_t)next();
     CHECK(sum_sq2(a, b) == a * a + b * b, "sum_sq2");
     CHECK(mix(a, c) == ((a * 31 + c) ^ 1), "mix");
+    uint64_t d = b >> (k % 64); if (d == 0) d = 1;
+    struct ret2 qr = divmod2(a, d);
+    CHECK(qr.r0 == a / d && qr.r1 == a % d, "divmod2");
+    CHECK(use_divmod(a, d) == (a / d) * 1000 + a % d, "use_divmod");
     u128 x = ((u128)a << 64) | b, y = ((u128)next() << 64) | next();
     if (k & 1) y >>= 70;
     CHECK(u128_mix(x, y) == rotl128((x * y) / (y | 1), 77), "u128_mix");
