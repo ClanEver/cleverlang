@@ -35,7 +35,8 @@ compares optimized code against an unoptimized oracle.
   scalar helpers are flattened callee first (`inlineScalars`, at most 48 Flow instructions),
   `zext(c) * y` becomes `select c y 0`, and small speculatable `ite`s are if-converted with
   their trap guards re-guarded (`ifConvert`). See
-  [WASM-PERFORMANCE.md](WASM-PERFORMANCE.md#closing-the-direct-backend-gap-perfdirect-wasm).
+  [PERF.md](PERF.md#the-two-wasm-routes). These steps serve the direct emitter
+  (`clever wasm --direct`), the reference path; the default `clever wasm` goes through LLVM.
 
 Wasm originally kept every loop rolled: on the original branch, aggressive expansion grew
 the Poseidon2 module from 8,765 to 27,231 bytes for little speed. On `perf/direct-wasm`,
@@ -52,6 +53,10 @@ A check is removed only where the analysis decides its guard: e.g. in
 `guardedOffByOne` (`if (i <= 4) a[i]`) keeps it. No trap is disabled by a flag.
 
 ## Measurements
+
+These are the optimizer's own before/after runs on the canonical source and the direct wasm
+emitter, taken before the wasm-only steps and the LLVM wasm route. Current numbers against
+Rust are in [PERF.md](PERF.md).
 
 Apple M5 Max, Clang -O3, Node v24.14.1 wasm, 100,000 chained permutations of
 `examples/poseidon2.clv` per sample, seven samples in alternating order with a warmup per
@@ -79,8 +84,8 @@ The later runs are 5-10% slower in absolute terms, Rust included (shared machine
 ratios reproduce: optimized C takes 0.86x-0.89x of baseline (recorded 0.876x) and 1.09x-1.13x
 Rust's time (recorded 1.097x); optimized direct wasm takes 0.96x-0.98x (recorded 0.968x). The
 optimizer closes about half to two thirds of the native gap to Rust and little of the wasm gap.
-Raw samples: [optimizer-benchmark.json](optimizer-benchmark.json) (recorded) and
-[rerun/optimizer-benchmark.json](rerun/optimizer-benchmark.json) (pre- and post-rebase; these
+Raw samples: [perf/history/optimizer-benchmark-recorded.json](perf/history/optimizer-benchmark-recorded.json) (recorded) and
+[perf/history/optimizer-benchmark.json](perf/history/optimizer-benchmark.json) (pre- and post-rebase; these
 runs also alternate the Rust oracle with the other builds).
 
 Code size: the generated C grows from 41,321 to 117,255 bytes and wasm from 8,765 to 10,570

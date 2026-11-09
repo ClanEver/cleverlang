@@ -35,12 +35,12 @@ What works end to end today:
   backend must match bit for bit.
 - **Backends**:
   - C, compiled with clang. Traps become `__builtin_trap()`.
-  - A direct wasm binary emitter (MVP plus multi-value, no clang or LLVM).
-    Node runs its output.
-  - The LLVM wasm route (`clever wasm --via-c`): the wasm-legalized Flow is
-    printed as freestanding C (no `__int128`, no runtime library) and linked by
-    clang for wasm32. It has the same exports, imports, ABI and feature set as
-    the direct emitter, and is 1.7x-3.5x faster than it on Poseidon2.
+  - wasm through LLVM, the default of `clever wasm` and the fast path: the
+    wasm-legalized Flow is printed as freestanding C (no `__int128`, no
+    runtime library) and linked by clang for wasm32 (MVP plus multi-value).
+  - A direct wasm binary emitter (`clever wasm --direct`, no clang or LLVM).
+    It is the reference path: same exports, imports, ABI and feature set,
+    tested on every program, and not where tuning effort goes.
   - A Lean 4 model. Every function becomes a `def`, every law becomes a
     `theorem`, and checked operations become `Except` with trap reasons.
 - **Bit-exact programs**: Goldilocks field arithmetic, U128 arithmetic, and
@@ -50,8 +50,8 @@ What works end to end today:
   (`canon`, `add`, `sub`, `mulHi`, `reduce128`, `mul`) are proven in the
   generated Lean model. None uses `sorry`, and the only axioms are `propext`,
   `Classical.choice` and `Quot.sound`. See [PROOF_STATUS.md](PROOF_STATUS.md).
-- **Testing**: a differential runner (interpreter = C = wasm = wasm via LLVM =
-  Lean model),
+- **Testing**: a differential runner (interpreter = C = wasm via LLVM =
+  direct wasm = Lean model),
   backend unit tests, and a differential fuzzer that checks every backend
   against an independent Python model of the semantics.
 
@@ -66,16 +66,13 @@ What is not done, and what comes next (per [docs/ROADMAP.md](docs/ROADMAP.md)):
   scalar replacement of fixed stack buffers, dead code removal; for wasm also
   scalar helper flattening, innermost loop expansion, boolean selects and
   if-conversion; `--no-opt` turns it off, see [docs/OPTIMIZER.md](docs/OPTIMIZER.md)).
-  Natively it takes 0.86x-0.89x of the unoptimized time. Clever's own wasm
-  emitter, with no LLVM, now runs the noncanonical Poseidon2 at 0.77x-0.86x
-  of Rust's wasm time and ties it on the canonical source (0.95x-1.02x), on
-  one machine under load
-  ([docs/WASM-PERFORMANCE.md](docs/WASM-PERFORMANCE.md#closing-the-direct-backend-gap-perfdirect-wasm)).
-  The LLVM route `clever wasm --via-c` takes 0.81x of Rust's wasm time on the
-  noncanonical Poseidon2 and 0.84x-0.86x on the canonical one, in the quietest
-  runs on a shared machine; most of that comes from keeping the 64x64 high
-  multiply inline, where Rust calls `__multi3`. Native C still ties or trails Rust
-  ([docs/LAZY-FIELD-EXPERIMENT.md](docs/LAZY-FIELD-EXPERIMENT.md)).
+  Natively it takes 0.86x-0.89x of the unoptimized time.
+- **Performance is a wasm win and a native tie, on one kernel.** On Poseidon2,
+  `clever wasm` takes about 0.81x-0.87x of the time of Rust's default wasm
+  build; most of that comes from keeping the 64x64 high multiply inline, where
+  Rust calls `__multi3`. Native C ties Rust on the noncanonical source and is
+  about 10% slower on the canonical one. No proven law removes a check yet.
+  [docs/PERF.md](docs/PERF.md) is the single source for these numbers.
 - **WGSL** is wired into the CLI (`clever wgsl`) but not implemented.
 - **Week 2**: add `Bytes`, enums, `Option` / `Result` and a `Storage`
   interface. Then port the quantus transfer core and reach parity on the
@@ -94,10 +91,10 @@ Requirements:
 
 - Lean 4.34.0 through elan (`lean-toolchain` pins it). The build uses core
   Lean only, with no Mathlib.
-- clang (Apple clang or Homebrew LLVM). `clever wasm --via-c` and the
-  `wasm-llvm` test target need a clang with the wasm32 target and `wasm-ld`
-  (Homebrew `llvm` and `lld`; tested with clang 23.1.4), found automatically or
-  given by `CLEVER_CC`.
+- clang (Apple clang or Homebrew LLVM). `clever wasm` and the `wasm` test
+  target need a clang with the wasm32 target and `wasm-ld` (Homebrew `llvm`
+  and `lld`; tested with clang 23.1.4), found automatically or given by
+  `CLEVER_CC`. `clever wasm --direct` needs no clang.
 - Node 24, to run wasm.
 - Python 3.9+, for the test tools.
 - Optional: wabt (`wasm-validate`, `wasm-objdump`) for the wasm unit tests,
@@ -115,9 +112,9 @@ lake build                     # library + .lake/build/bin/clever
 clever check F.clv                         # parse, elaborate, ownership check
 clever run F.clv fn args...                # run in the reference interpreter
 clever c F.clv -o out.c                    # C (build with clang -std=c11 -O3)
-clever wasm F.clv -o out.wasm              # wasm binary (direct emitter)
-clever wasm F.clv -o out.wasm --via-c      # wasm through wasm32 C + clang (CLEVER_CC)
-clever wasm-c F.clv -o out.c               # the wasm32 C of --via-c
+clever wasm F.clv -o out.wasm              # wasm through wasm32 C + clang (CLEVER_CC)
+clever wasm F.clv -o out.wasm --direct     # wasm by the reference emitter, no clang
+clever wasm-c F.clv -o out.c               # the wasm32 C that `clever wasm` links
 clever lean F.clv -o Model.lean [--calls CALLS]   # Lean model with laws as theorems
 clever ast F.clv | clever core F.clv | clever flow F.clv [--target c|wasm|wgsl|interp]
 ```
@@ -172,7 +169,7 @@ in the field code break them.
 tests/run.sh                  # differential: interp, C, wasm, wasm via LLVM, Lean model (~35 s)
 tests/c/run.sh                # C backend unit tests (-O0, -O2, ASan+UBSan, -Werror)
 lake env lean Clever/Tests/Wasm.lean     # wasm emitter unit tests (wasm-validate + node)
-lake env lean Clever/Tests/WasmC.lean    # wasm32 C dialect / --via-c checks
+lake env lean Clever/Tests/WasmC.lean    # wasm32 C dialect / LLVM wasm route checks
 tests/leanmodel/check.sh      # Lean-model backend unit tests
 lake env lean Clever/Tests/{Parser,Checker,Interp,Lower}.lean
 proofs/check.sh               # laws: model check, axiom audit, mutants (~20 s)
@@ -188,51 +185,45 @@ python3 tools/fuzz/regress.py                        # minimised fuzzer finds
 ## Benchmark
 
 ```
-tools/rust-baseline/bench.sh          # Clever C/wasm vs Rust native/wasm, N = 100000
-tests/bench.sh                        # Clever C/wasm vs the Rust oracle only
+python3 tools/bench_perf.py --samples 25   # Clever C / wasm / wasm --direct vs Rust
 ```
 
-Every run is a fresh process with one untimed warm-up call. The script
-interleaves rounds across targets, reports the median, and fails unless
-every result is bit-identical. [docs/BENCH.md](docs/BENCH.md) has the
-method and an instruction-count comparison of the two wasm modules.
+The script builds both Poseidon2 sources and the Rust fixture
+(`tests/perf/poseidon-rust`), times them in one alternating run after a
+warmup, and fails unless every result is bit-identical.
+[docs/PERF.md](docs/PERF.md) has the method, the raw data and the verdicts.
 
 ## Results (measured)
 
-These numbers were measured on 2026-11-09 at `main` caef766, before the Flow
-optimizer; [docs/BENCH.md](docs/BENCH.md) has a run with it.
+Measured on 2026-11-10 on an Apple M5 Max shared with other jobs (load
+average 15 to 40), so the run is noisy. Toolchains: Lean 4.34.0, Apple clang
+21.0.0, Homebrew clang 23.1.4 (wasm32), Node v24.14.1, rustc 1.98.1.
 
-- **Machine**: Apple M5 Max (18 cores), macOS 27.3 (26C5035r).
-- **Toolchains**: Lean 4.34.0, Apple clang 21.0.0 (Clever C at `-O3`),
-  Node v24.14.1 (runs both wasm modules), and rustc 1.98.1 (`opt-level = 3`,
-  fat LTO, `codegen-units = 1`).
-- **Load**: other jobs were running during the runs (load average 8 to 11).
-  [docs/BENCH.md](docs/BENCH.md) puts run-to-run noise at about ±10%.
+**Workload.** Poseidon2, width 12 over Goldilocks, 100000 chained
+permutations from the state `[0..11]`, 25 samples per build. Rust is
+`qp-poseidon-core 3.1.0`, default release build. All results are
+bit-identical (xor 4139566418512165789).
 
-**Workload.** Poseidon2, width 12 over Goldilocks. Each run applies N = 100000
-chained permutations from the state `[0..11]` and takes the median of 5
-fresh processes. All 7 results are bit-identical
-(xor 4139566418512165789), and they equal the Rust oracle's.
+| Target | Clever | Rust | Median ratio | Fastest-sample ratio | Verdict |
+|---|---:|---:|---:|---:|---|
+| wasm, `clever wasm`, noncanonical source | 2142 ns/perm | 2323 ns/perm | 0.92x | 0.81x | win |
+| wasm, `clever wasm`, canonical source | 2133 ns/perm | 2323 ns/perm | 0.92x | 0.83x | win |
+| wasm, `clever wasm --direct`, noncanonical | 2332 ns/perm | 2323 ns/perm | 1.00x | 0.82x | win to tie |
+| wasm, `clever wasm --direct`, canonical | 2575 ns/perm | 2323 ns/perm | 1.11x | 1.01x | tie to loss |
+| native, clang -O3, noncanonical source | 707 ns/perm | 713 ns/perm | 0.99x | 1.01x | tie |
+| native, clang -O3, canonical source | 786 ns/perm | 713 ns/perm | 1.10x | 1.08x | loss |
 
-| Target | Clever | Rust | Clever / Rust |
-|---|---:|---:|---:|
-| native: Clever C (clang -O3) vs Rust | 851 ns/perm | 678 ns/perm | 1.25x |
-| wasm (Node 24): `clever wasm` vs Rust `wasm32-unknown-unknown` | 5822 ns/perm | 2247 ns/perm | 2.59x |
-| native, reference-shaped `permute` (loops, not unrolled) | 2488 ns/perm | 678 ns/perm | 3.67x |
-| wasm, reference-shaped `permute` | 8088 ns/perm | 2247 ns/perm | 3.60x |
-
-The Clever rows use `permuteFast` from `examples/poseidon2.clv`, which
-unrolls the linear layers. The Rust side is `qp-poseidon-core 3.1.0`
-`permute_mut` (`tools/rust-baseline`). The standalone Rust oracle binary
-measured 680 ns/perm.
+The wasm win comes from one lowering (the 64x64 high multiply stays inline
+where Rust calls `__multi3`), native code does not beat Rust, and this is one
+kernel on one machine. See [docs/PERF.md](docs/PERF.md) before quoting any of
+it.
 
 | Check | Result |
 |---|---|
-| `tests/run.sh` | 59 / 59 programs pass on all targets: 36 run programs, 23 compile-error cases. 3762 call comparisons: 911 interp, 970 C, 970 wasm, 911 Lean model. Includes 48 + 14 Poseidon2 rows against `ref/` vectors and the Rust oracle |
-| Backend unit tests | C: 11952 op checks over 423 functions plus 45519 program checks, at -O0, -O2, ASan+UBSan and -Werror, 0 failures. Wasm: 5 modules, 8191 calls. Lean model, parser, checker, interp, lower: all pass |
-| Fuzzer (`tools/fuzz/fuzz.py --count 3000 --jobs 8`) | 3000 random well-typed programs (165092 lines) and 36144 calls, 16789 of them trapping. Targets: interp, C -O0, C -O2, C with ASan+UBSan, wasm, all against an independent model. 0 failures. 4 / 4 earlier finds fixed, 0 open |
-| Proofs (`proofs/check.sh`) | 10 / 10 Goldilocks laws proven, 0 `sorry`. Axiom audit clean. 4 / 4 planted mutants caught |
-| Runtime checks left | Poseidon2: 41 trap sites in the emitted C, 61 `unreachable` in the wasm |
+| `tests/run.sh` and `tests/run.sh --no-opt` | 65 / 65 programs pass on all targets (interp, C, wasm, wasm-direct, Lean model), including the Poseidon2 reference vectors and the Rust oracle for both sources |
+| Backend unit tests | `Clever/Tests/*.lean`, `tests/c/run.sh`, `tests/leanmodel/check.sh`: all pass |
+| Fuzz regressions (`tools/fuzz/regress.py`) | 4 / 4 pass on interp, C -O0 / -O2 / sanitizers, both wasm routes with and without the optimizer, and Lean; 0 open |
+| Proofs (`proofs/check.sh`) | Goldilocks and noncanonical-field laws proven, 0 `sorry`. Axiom audit clean. 5 / 5 planted mutants caught |
 
 ## Layout
 
