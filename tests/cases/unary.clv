@@ -1,0 +1,11 @@
+// Unary operators: `-e` is `0 - e` (checked: traps unless e == 0, integers are unsigned),
+// `~e` bitwise complement, `!e` logical not.
+
+export fun neg8(x: U8): U8 = -x
+export fun neg64(x: U64): U64 = -x
+export fun negWrap(x: U32): U32 = 0 -% x
+export fun bnot8(x: U8): U8 = ~x
+export fun bnotTwice(x: U64): U64 = ~~x
+export fun lnot(b: Bool): Bool = !b
+export fun lnotTwice(b: Bool): Bool = !!b
+export fun negZeroExpr(x: U32): U32 = -(x - x)

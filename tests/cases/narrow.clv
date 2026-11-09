@@ -1,0 +1,56 @@
+// U8 / U16 / Bool values that wasm keeps in i32 locals: wrapped results must be masked,
+// carries detected at the narrow width, and narrow loads/stores of arrays kept narrow.
+
+export fun u8chain(a: U8, b: U8): U8 {
+  val c = a +% b
+  val d = c *% 3
+  val e = d -% a
+  (e ^ 0xAA) >> 1
+}
+
+export fun u16carry(a: U16, b: U16): Bool = (a +% b) < a
+export fun u8widen(a: U8): U32 = (a.toU16() * 257).toU32() + 1
+export fun u16not(a: U16): U16 = ~a
+export fun u8shl(a: U8): U8 = a << 4
+
+export fun u8sum(n: U32): U8 {
+  var s = 0u8
+  for (i in 0u32 until n) {
+    s = s +% i.truncU8()
+  }
+  s
+}
+
+// A byte array updated in place: stores must not clobber neighbours.
+export fun bytes(k: U32): U32 {
+  var b = [0u8; 8]
+  for (i in 0u32 until 8u32) {
+    b[i] = (i * 37 + k).truncU8()
+  }
+  b[3] = b[3] +% 250
+  var s = 0u32
+  for (i in 0u32 until 8u32) {
+    s = s * 3 +% b[i].toU32()
+  }
+  s
+}
+
+export fun boolArray(n: U32): U32 {
+  var f = [false; 10]
+  for (i in 0u32 until n) {
+    f[i % 10] = !f[i % 10]
+  }
+  var c = 0u32
+  for (i in 0u32 until 10u32) {
+    c = c + f[i].toU32() * (i + 1)
+  }
+  c
+}
+
+export fun u16array(x: U16): U16 {
+  var a = [x; 4]
+  a[1] = a[0] +% 1
+  a[2] = a[1] *% 2
+  a[3] = a[2] -% 3
+  a[0] ^ a[1] ^ a[2] ^ a[3]
+}

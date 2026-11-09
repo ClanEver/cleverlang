@@ -1,0 +1,29 @@
+// Function calls: helpers declared before and after use, recursion, mutual recursion,
+// expression-bodied and block-bodied functions, Bool and U8/U16 parameters.
+
+export fun gcd(a: U64, b: U64): U64 = if (b == 0) { a } else { gcd(b, a % b) }
+
+export fun fact(n: U64): U64 = if (n == 0) { 1u64 } else { n * fact(n - 1) }
+
+export fun isEven(n: U32): Bool = if (n == 0) { true } else { isOdd(n - 1) }
+export fun isOdd(n: U32): Bool = if (n == 0) { false } else { isEven(n - 1) }
+
+export fun ackermann(m: U32, n: U32): U32 {
+  if (m == 0) {
+    return n + 1
+  }
+  if (n == 0) {
+    return ackermann(m - 1, 1)
+  }
+  ackermann(m - 1, ackermann(m, n - 1))
+}
+
+export fun useLater(x: U16): U16 = helper(x, true) + helper(x, false)
+
+fun helper(x: U16, twice: Bool): U16 = if (twice) { x * 2 } else { x }
+
+export fun select8(c: Bool, a: U8, b: U8): U8 = if (c) { a } else { b }
+
+// Six parameters of mixed widths.
+export fun many(a: U8, b: U16, c: U32, d: U64, e: Bool, f: U128): U128 =
+  a.toU128() + b.toU128() + c.toU128() + d.toU128() + e.toU128() + f

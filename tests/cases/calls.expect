@@ -1,0 +1,40 @@
+>>> gcd 48 18
+6
+>>> gcd 18446744073709551615 3
+3
+>>> gcd 0 7
+7
+>>> gcd 7 0
+7
+>>> fact 0
+1
+>>> fact 20
+2432902008176640000
+>>> fact 21
+trap: overflow
+>>> isEven 10
+true
+>>> isEven 1001
+false
+>>> isOdd 7
+true
+>>> isOdd 0
+false
+>>> ackermann 2 3
+9
+>>> ackermann 3 3
+61
+>>> useLater 100
+300
+>>> useLater 21845
+65535
+>>> useLater 32768
+trap: overflow
+>>> select8 true 1 2
+1
+>>> select8 false 1 2
+2
+>>> many 1 2 3 4 true 5
+16
+>>> many 255 65535 4294967295 18446744073709551615 true 340282366920938463444927863353763626753
+340282366920938463463374607431768211454

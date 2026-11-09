@@ -769,6 +769,112 @@ CASE["evalorder"] = [
     ("argIndex", lambda i, d: wadd(64, idx([5, 6], i), div(10, d)), [[2, 0], [1, 0], [1, 3]]),
 ]
 
+# ---- unary ----
+CASE["unary"] = [
+    ("neg8", lambda x: sub(8, 0, x), [[0], [1]]),
+    ("neg64", lambda x: sub(64, 0, x), [[0], [M64]]),
+    ("negWrap", lambda x: wsub(32, 0, x), [[1], [0]]),
+    ("bnot8", lambda x: bnot(8, x), [[0x0F]]),
+    ("bnotTwice", lambda x: x, [[X64]]),
+    ("lnot", lambda b: not b, [[True]]),
+    ("lnotTwice", lambda b: b, [[True], [False]]),
+    ("negZeroExpr", lambda x: 0, [[12345]]),
+]
+
+# ---- calls ----
+def gcd(a, b):
+    while b:
+        a, b = b, a % b
+    return a
+
+
+def fact(n):
+    r = 1
+    for k in range(1, n + 1):
+        r = mul(64, r, k)
+    return r
+
+
+def ack(m, n):
+    if m == 0:
+        return add(32, n, 1)
+    if n == 0:
+        return ack(m - 1, 1)
+    return ack(m - 1, ack(m, n - 1))
+
+
+def helper(x, twice):
+    return mul(16, x, 2) if twice else x
+
+
+CASE["calls"] = [
+    ("gcd", gcd, [[48, 18], [M64, 3], [0, 7], [7, 0]]),
+    ("fact", fact, [[0], [20], [21]]),
+    ("isEven", lambda n: n % 2 == 0, [[10], [1001]]),
+    ("isOdd", lambda n: n % 2 == 1, [[7], [0]]),
+    ("ackermann", ack, [[2, 3], [3, 3]]),
+    ("useLater", lambda x: add(16, helper(x, True), helper(x, False)), [[100], [21845], [32768]]),
+    ("select8", lambda c, a, b: a if c else b, [[True, 1, 2], [False, 1, 2]]),
+    ("many", lambda a, b, c, d, e, f: add(128, a + b + c + d + int(e), f),
+     [[1, 2, 3, 4, True, 5], [255, 65535, M32, M64, True, M128 - 2**64 - 2**32 - 65790]]),
+]
+
+# ---- narrow ----
+def u8chain(a, b):
+    c = wadd(8, a, b)
+    d = wmul(8, c, 3)
+    e = wsub(8, d, a)
+    return (e ^ 0xAA) >> 1
+
+
+def u8sum(n):
+    s = 0
+    for i in range(n):
+        s = wadd(8, s, i & 0xFF)
+    return s
+
+
+def n_bytes(k):
+    b = [0] * 8
+    for i in range(8):
+        b[i] = add(32, mul(32, i, 37), k) & 0xFF
+    b[3] = wadd(8, b[3], 250)
+    s = 0
+    for i in range(8):
+        s = wadd(32, mul(32, s, 3), b[i])
+    return s
+
+
+def bool_array(n):
+    f = [False] * 10
+    for i in range(n):
+        f[i % 10] = not f[i % 10]
+    c = 0
+    for i in range(10):
+        c = add(32, c, mul(32, int(f[i]), i + 1))
+    return c
+
+
+def u16array(x):
+    a = [x] * 4
+    a[1] = wadd(16, a[0], 1)
+    a[2] = wmul(16, a[1], 2)
+    a[3] = wsub(16, a[2], 3)
+    return a[0] ^ a[1] ^ a[2] ^ a[3]
+
+
+CASE["narrow"] = [
+    ("u8chain", u8chain, [[200, 100], [0, 0], [255, 255]]),
+    ("u16carry", lambda a, b: wadd(16, a, b) < a, [[65535, 1], [1, 2]]),
+    ("u8widen", lambda a: add(32, mul(16, a, 257), 1), [[255], [0]]),
+    ("u16not", lambda a: bnot(16, a), [[0]]),
+    ("u8shl", lambda a: shl(8, a, 4), [[0xAB]]),
+    ("u8sum", u8sum, [[0], [10], [1000]]),
+    ("bytes", n_bytes, [[0], [200], [M32 - 300]]),
+    ("boolArray", bool_array, [[0], [3], [25]]),
+    ("u16array", u16array, [[0], [65535], [12345]]),
+]
+
 
 def expect_text(name):
     out = []

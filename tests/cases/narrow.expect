@@ -1,0 +1,42 @@
+>>> u8chain 200 100
+11
+>>> u8chain 0 0
+85
+>>> u8chain 255 255
+40
+>>> u16carry 65535 1
+true
+>>> u16carry 1 2
+false
+>>> u8widen 255
+65536
+>>> u8widen 0
+1
+>>> u16not 0
+65535
+>>> u8shl 171
+176
+>>> u8sum 0
+0
+>>> u8sum 10
+45
+>>> u8sum 1000
+44
+>>> bytes 0
+59790
+>>> bytes 200
+622862
+>>> bytes 4294966995
+658942
+>>> boolArray 0
+0
+>>> boolArray 3
+6
+>>> boolArray 25
+15
+>>> u16array 0
+65532
+>>> u16array 65535
+2
+>>> u16array 12345
+6

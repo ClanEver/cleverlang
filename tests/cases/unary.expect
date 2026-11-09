@@ -1,0 +1,24 @@
+>>> neg8 0
+0
+>>> neg8 1
+trap: overflow
+>>> neg64 0
+0
+>>> neg64 18446744073709551615
+trap: overflow
+>>> negWrap 1
+4294967295
+>>> negWrap 0
+0
+>>> bnot8 15
+240
+>>> bnotTwice 81985529216486895
+81985529216486895
+>>> lnot true
+false
+>>> lnotTwice true
+true
+>>> lnotTwice false
+false
+>>> negZeroExpr 12345
+0
