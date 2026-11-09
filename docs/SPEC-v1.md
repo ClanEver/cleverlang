@@ -1530,6 +1530,37 @@ the text: if a rule turns out wrong or unimplementable, amend first, then implem
 - 2026-11-10: first version.
 - 2026-11-10: revised after the soundness and performance reviews; every change and every
   rejection is recorded in Appendix A.
+- 2026-11-10 (Core, while implementing §2–§6, §11.4, §12). What the implementation does
+  where it differs from the text above:
+  - §1.2 rule 7: a fourth deliberate change to the C of v0 programs. The fact set (§6.5)
+    also folds guards in v0 code (a loop test, a repeated divisor check); Poseidon2 goes
+    from 74 to 72 trap sites. Shown in the commit that adds `Flow/Facts.lean`.
+  - §5.2: **wasm-c** expands `addCarry` / `subBorrow` / `byteSwap` / `select` with `expand?`
+    before legalization, like wasm-direct, instead of printing the builtins. wasm has no
+    carry flag, and one path is tested instead of two.
+  - §5.2: C prints `select` as `__builtin_unpredictable(c) ? a : b` under clang, so that a
+    group of selects on one condition stays `csel` (it became a branch in the final
+    subtraction of a 6-limb Montgomery multiplication). A hint, not a §9 guarantee.
+  - §5.3: `tests/asm/mont.toml` allows up to 12 `cset` in `mont6` (measured: 11, with 72
+    `mul`, 72 `umulh`, 103 `adcs`, 6 `csel`, no branch). "No `cset` in a row" is not what
+    Apple clang 21 emits: the carry that leaves a row's low chain is materialized while
+    the high chain runs.
+  - §6.3: the checking wrapper of an `extern` with `requires` is the Flow function
+    `f$checked`; the import keeps the name `f`.
+  - §6.4 item 2: `f$impl` assumes only the *usable* `requires` conjuncts (the rule of item
+    3), so that an assumption never contains a call, a load or a trap site.
+  - §11.4: a key hashes **all** records, constants and functions of the model, not only
+    those the statement depends on. Coarser (any change to the program invalidates every
+    key), never more permissive. `--timeout` is not implemented.
+  - §11.5, §12: `clever trust` has no `--json` and no `--lines` yet; discharged
+    preconditions are listed per function with their justification, not per call site.
+  - Not done in the Core part: §4.6 (small arrays by value: no measurement was made, so
+    nothing was merged), `tests/asm/restrict.toml`, the unit-test modules
+    `Clever/Tests/{Slices,Tuples,Carry,Contracts,Facts,Inline}.lean` (the differential
+    cases cover the features; the `emitLean` and `expand?` forms of the scalar primitives
+    are checked against the Python models through the lean and wasm targets of
+    `carry_basic`), and the fuzzer generator. `par for` is rejected by Elab ("not
+    implemented yet") until `ParOutline` exists.
 
 ---
 
