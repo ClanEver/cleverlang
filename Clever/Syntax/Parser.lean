@@ -462,6 +462,7 @@ partial def parseStmt : P Stmt := do
   match t.tok with
   | .kw .val => parseBinding false
   | .kw .var => parseBinding true
+  | .kw .for => parseFor
   | .kw .return =>
     bump_
     if canStartExpr (← peekTok) then
@@ -491,6 +492,24 @@ partial def parseBinding (mutable : Bool) : P Stmt := do
   skipNls
   let init ← parseExpr
   return if mutable then .varDecl t.pos name ty init else .valDecl t.pos name ty init
+
+/-- `for (i[: T] in lo until hi) body`. -/
+partial def parseFor : P Stmt := do
+  let t ← bump
+  expect_ .lparen "`(` after `for`"
+  let (v, ty, lo, hi) ← withNl true do
+    let (_, v) ← expectIdent "a loop variable name"
+    let ty ← if (← peekTok) == .colon then bump_; some <$> parseType else pure none
+    expect_ (.kw .in) "`in`"
+    let lo ← parseExpr
+    expect_ (.kw .until) "`until` (loops are written `for (i in lo until hi)`)"
+    let hi ← parseExpr
+    expect_ .rparen "`)` to close the `for` header"
+    pure (v, ty, lo, hi)
+  skipNls
+  let body ← if (← peekTok) == .lbrace then (·.2) <$> parseBlock
+    else do let st ← parseStmt; pure [st]
+  return .forRange t.pos v ty lo hi body
 
 end
 

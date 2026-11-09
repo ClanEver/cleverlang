@@ -367,6 +367,14 @@ def firstDecl (src : String) : Option Decl :=
 #guard pstmts "x +%= 1\nx -%= 1\nx *%= 2\nx &= m\nx |= m\nx ^= m\nx <<= 1\nx >>= 1" ==
   "(+%= x 1) | (-%= x 1) | (*%= x 2) | (&= x m) | (|= x m) | (^= x m) | (<<= x 1) | (>>= x 1)"
 #guard pstmts "x =\n  y" == "(= x y)"
+#guard pstmts "for (i in 0 until 12) {\n  s[i] = s[i] +% rc[i]\n}" ==
+  "(for i 0 12 {(= (idx s i) (+% (idx s i) (idx rc i)))})"
+#guard pstmts "for (i: U32 in 0u32 until n) { }" == "(for i: U32 0:u32 n {})"
+#guard pstmts "for (\n  i in a + 1 until b * 2\n)\n{\n  f(i)\n}" ==
+  "(for i (+ a 1) (* b 2) {(call f i)})"
+#guard pstmts "for (i in 0 until n) acc = acc + i" == "(for i 0 n {(= acc (+ acc i))})"
+#guard pstmts "for (i in 0 until 4) {\n  for (j in 0 until 4) {\n    m[i][j] = 0\n  }\n}" ==
+  "(for i 0 4 {(for j 0 4 {(= (idx (idx m i) j) 0)})})"
 #guard pstmts "return" == "(return)"
 #guard pstmts "return x + 1" == "(return (+ x 1))"
 #guard pstmts "return\nx" == "(return) | x"
@@ -443,6 +451,9 @@ def funBodyStmts (src : String) : List Stmt :=
   | some (.func { body := .expr (.whenE p [arm] (some e)), .. }) =>
     p == ⟨1, 11⟩ && arm.pos == ⟨2, 3⟩ && arm.body.pos == ⟨2, 8⟩ && e.pos == ⟨3, 11⟩
   | _ => false)
+#guard (match funBodyStmts "fun f() {\n  for (i in 0 until 4) { }\n}" with
+  | [.forRange p _ _ lo hi _] => p == ⟨2, 3⟩ && lo.pos == ⟨2, 13⟩ && hi.pos == ⟨2, 21⟩
+  | _ => false)
 #guard (match firstDecl "fun f() = [1, 2]" with
   | some (.func { body := .expr (.arrayLit p [e1, e2]), .. }) =>
     p == ⟨1, 11⟩ && e1.pos == ⟨1, 12⟩ && e2.pos == ⟨1, 15⟩
@@ -461,6 +472,9 @@ def funBodyStmts (src : String) : List Stmt :=
 #guard perr "fun f() {\n  a b\n}" == "2:5: expected a newline, `;` or `}` after the statement, got identifier `b`"
 #guard perr "fun f() {\n  1 = 2\n}" == "2:3: invalid assignment target (expected a variable, `a[i]` or `r.f`)"
 #guard perr "fun f() {\n  f(x) = 2\n}" == "2:3: invalid assignment target (expected a variable, `a[i]` or `r.f`)"
+#guard perr "fun f() {\n  for (i in 0..n) {}\n}" == "2:15: `..` ranges are not supported; write `lo until hi`"
+#guard perr "fun f() {\n  for (i in 0 to n) {}\n}" == "2:15: expected `until` (loops are written `for (i in lo until hi)`), got identifier `to`"
+#guard perr "fun f() {\n  for i in 0 until n {}\n}" == "2:7: expected `(` after `for`, got identifier `i`"
 #guard perr "fun f() = if c 1 else 2" == "1:14: expected `(` after `if`, got identifier `c`"
 #guard perr "fun f() = when (x) { 1 -> 2 }" == "1:16: `when` with a subject (`when (x) { ... }`) is not supported in v0; write `when { cond -> ... }`"
 #guard perr "fun f() = when { a 1 }" == "1:20: expected `->` after the `when` condition, got integer `1`"
