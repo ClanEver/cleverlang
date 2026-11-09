@@ -7,6 +7,34 @@ import Clever.Syntax.Lexer
 
 Owner: lexer/parser component. Recursive descent with precedence climbing (`BinOp.prec`);
 newline handling as documented on `Clever.Syntax.Tok`.
+
+## Newlines (Kotlin style)
+The parser keeps a flag "newlines are insignificant". It is set inside `(...)`, `[...]` and
+`Array<...>`, and cleared again inside `{...}` (blocks and `when` bodies), so a block nested in
+a call argument is newline-sensitive again. Where newlines are significant they terminate a
+statement / declaration, except:
+* after a binary operator, `=`, compound assignment, `->`, `,` and an opening bracket;
+* before a binary operator that cannot start an expression (every binary operator except
+  `-`, so `a\n- b` is two statements, as in Kotlin, while `a\n+% b` and `a\n&& b` continue);
+* before `.` (method / field chains), before `else` (unless it is a `when` arm `else ->`) and
+  before `proof by` of a law;
+* between `)` and the body of `if`/`for`/`fun`, and between `when` and `{`.
+`;` may also separate statements and declarations.
+
+## Positions
+Every node gets the `Pos` of its first token: binary/postfix nodes take the position of their
+left operand, `ifE` the position of `if`, a declaration the position of its first keyword
+(`export`/`extern` included), `Stmt.assign` the position of its target. A parenthesised
+expression is returned as the inner node (no extra node), so `(a)` itself has the position
+of `a`, but `(a) + b` has the position of `(`.
+
+## Accepted sugar beyond BRIEF.md
+* `if`/`for`/`when`-arm bodies may be a single statement instead of a block (`if (c) return x`);
+  non-expression statements are wrapped in a one-statement `Expr.block`.
+* Trailing commas in parameter, field, argument and array lists; `[]` (empty array literal).
+* `law name: claim` (no parameter list) means `law name(): claim`.
+* `when` arms may be separated by newlines, `;` or just juxtaposed (`when { a -> 1  else -> 2 }`).
+* `data` fields may be declared `var` (sets `FieldDecl.mutable`; Elab rejects it in v0).
 -/
 
 namespace Clever.Syntax.Parser
