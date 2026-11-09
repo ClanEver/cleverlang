@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Regenerate the Lean models of the files with laws and check their proofs:
 #   examples/goldilocks_laws.clv  (canonical Goldilocks field, copied from goldilocks.clv)
+#   examples/poseidon2_lazy.clv   (noncanonical field ops and linear layers; laws in the source)
 #
 #   proofs/check.sh               # build, drift check, model check, axiom audit, mutants
 #   proofs/check.sh --no-mutants  # skip the mutation sanity check
@@ -147,5 +148,14 @@ mutants=(
   "reduce128 drops 2^96 term|  var t0 = lo -% hiHi|  var t0 = lo"
 )
 check_model examples/goldilocks_laws.clv GoldilocksLaws
+
+mutants=(
+  "canon keeps p itself|fun canon(x: U64): U64 = if (x >= P) { x - P } else { x }|fun canon(x: U64): U64 = if (x > P) { x - P } else { x }"
+  "addRaw drops 2nd carry|  t +% ((t < s).toU64() *% EPSILON)|  t"
+  "reduceRaw drops borrow fix|  val t = t0 -% ((lo < hiHi).toU64() *% EPSILON)|  val t = t0"
+  "reduceRaw drops 2^96 term|  val t0 = lo -% hiHi|  val t0 = lo"
+  "exp7Raw computes x^6|  mulRaw(x3, x4)|  mulRaw(x2, x4)"
+)
+check_model examples/poseidon2_lazy.clv Poseidon2Lazy
 
 echo "ALL OK"

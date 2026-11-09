@@ -31,6 +31,279 @@ fun exp7Raw(x: U64): U64 {
   mulRaw(x3, x4)
 }
 
+// ---- laws: every word operation is congruent mod p to the exact result, for all inputs ----
+// The proofs run against the model `clever lean` emits for this file (proofs/check.sh).
+// A standalone Nat version of the same facts is in Clever/Tests/LazyFieldProofs.lean.
+
+// canon is the canonical representative: x mod p for every word (2^64 < 2p), no trap.
+law canon_spec(x: U64): canon(x).toU128() == x.toU128() % P.toU128()
+  proof by
+    intro x
+    have hP : P.toNat = 18446744069414584321 := rfl
+    have hx := x.toNat_lt
+    have hxN : (x.toBitVec.setWidth 128).toNat = x.toNat := by
+      rw [BitVec.toNat_setWidth, UInt64.toNat_toBitVec]; exact Nat.mod_eq_of_lt (by omega)
+    have hpN : (P.toBitVec.setWidth 128).toNat = 18446744069414584321 := by
+      rw [BitVec.toNat_setWidth, UInt64.toNat_toBitVec, hP]
+    unfold canon U64.subC
+    by_cases h : x ≥ P
+    · have h' : ¬ x < P := by simp only [UInt64.le_iff_toNat_le, UInt64.lt_iff_toNat_lt, hP] at *; omega
+      simp only [h, h', decide_true, ite_true, ite_false, except_ok_bind, except_pure_ok, Except.ok.injEq,
+        beq_iff_eq, ← BitVec.toNat_inj, BitVec.toNat_umod, hxN, hpN, BitVec.toNat_setWidth, UInt64.toNat_toBitVec,
+        UInt64.toNat_sub_of_le _ _ h, hP]
+      simp only [UInt64.le_iff_toNat_le, hP] at h
+      omega
+    · simp only [h, decide_false, ite_false, Bool.false_eq_true, except_ok_bind, except_pure_ok, Except.ok.injEq,
+        beq_iff_eq, ← BitVec.toNat_inj, BitVec.toNat_umod, hxN, hpN]
+      simp only [UInt64.le_iff_toNat_le, hP] at h
+      omega
+
+// addRaw is a + b mod p for every pair of words (canonical or not).
+law addRaw_spec(a: U64, b: U64): addRaw(a, b).toU128() % P.toU128() == (a.toU128() + b.toU128()) % P.toU128()
+  proof by
+    intro a b
+    have hP : P.toNat = 18446744069414584321 := rfl
+    have hE : EPSILON.toNat = 4294967295 := rfl
+    have ha := a.toNat_lt
+    have hb := b.toNat_lt
+    have fin : ∀ R X k : Nat, R + 18446744069414584321 * k = X →
+        R % 18446744069414584321 = X % 18446744069414584321 :=
+      fun R X k h => by rw [← h, Nat.add_mul_mod_self_left]
+    have hR := (addRaw a b).toNat_lt
+    rw [beq_iff_eq, ← BitVec.toNat_inj, BitVec.toNat_umod, BitVec.toNat_umod, BitVec.toNat_add,
+      BitVec.toNat_setWidth, BitVec.toNat_setWidth, BitVec.toNat_setWidth, BitVec.toNat_setWidth]
+    simp only [UInt64.toNat_toBitVec, hP]
+    rw [Nat.mod_eq_of_lt (a := a.toNat) (by omega), Nat.mod_eq_of_lt (a := b.toNat) (by omega),
+      Nat.mod_eq_of_lt (a := a.toNat + b.toNat) (by omega), Nat.mod_eq_of_lt (a := (addRaw a b).toNat) (by omega),
+      Nat.mod_eq_of_lt (a := 18446744069414584321) (by omega)]
+    clear hR
+    unfold addRaw
+    dsimp only
+    have fixN : ∀ (x : UInt64) (c : Prop) [Decidable c],
+        (x + (if decide c = true then 1 else 0) * EPSILON).toNat
+          = (x.toNat + if c then 4294967295 else 0) % 18446744073709551616 := by
+      intro x c _
+      by_cases h : c <;> simp [h, UInt64.toNat_add, hE]
+    simp only [fixN, UInt64.lt_iff_toNat_lt, UInt64.toNat_add]
+    generalize a.toNat = A at *
+    generalize b.toNat = B at *
+    simp only [Nat.reducePow] at *
+    split <;> split
+    all_goals first
+      | exact fin _ _ 0 (by omega)
+      | exact fin _ _ 1 (by omega)
+      | exact fin _ _ 2 (by omega)
+
+// addRoundConstant is a + b mod p for any word a and canonical b (every round constant is < p:
+// Clever/Tests/LazyFieldConstants.lean).
+law addRoundConstant_spec(a: U64, b: U64): b >= P || addRoundConstant(a, b).toU128() % P.toU128() == (a.toU128() + b.toU128()) % P.toU128()
+  proof by
+    intro a b
+    have hP : P.toNat = 18446744069414584321 := rfl
+    have hE : EPSILON.toNat = 4294967295 := rfl
+    have ha := a.toNat_lt
+    have hb := b.toNat_lt
+    have fin : ∀ R X k : Nat, R + 18446744069414584321 * k = X →
+        R % 18446744069414584321 = X % 18446744069414584321 :=
+      fun R X k h => by rw [← h, Nat.add_mul_mod_self_left]
+    by_cases hbP : b ≥ P
+    · simp [hbP]
+    simp only [hbP, decide_false, ite_false, Bool.false_eq_true]
+    simp only [UInt64.le_iff_toNat_le, hP, Nat.not_le] at hbP
+    have hR := (addRoundConstant a b).toNat_lt
+    rw [beq_iff_eq, ← BitVec.toNat_inj, BitVec.toNat_umod, BitVec.toNat_umod, BitVec.toNat_add,
+      BitVec.toNat_setWidth, BitVec.toNat_setWidth, BitVec.toNat_setWidth, BitVec.toNat_setWidth]
+    simp only [UInt64.toNat_toBitVec, hP]
+    rw [Nat.mod_eq_of_lt (a := a.toNat) (by omega), Nat.mod_eq_of_lt (a := b.toNat) (by omega),
+      Nat.mod_eq_of_lt (a := a.toNat + b.toNat) (by omega),
+      Nat.mod_eq_of_lt (a := (addRoundConstant a b).toNat) (by omega),
+      Nat.mod_eq_of_lt (a := 18446744069414584321) (by omega)]
+    clear hR
+    have addFix : ∀ (x : UInt64) (c : Prop) [Decidable c],
+        (x + (if decide c = true then 1 else 0) * EPSILON).toNat
+          = (x.toNat + if c then 4294967295 else 0) % 18446744073709551616 := by
+      intro x c _
+      by_cases h : c <;> simp [h, UInt64.toNat_add, hE]
+    unfold addRoundConstant
+    simp only [addFix, UInt64.lt_iff_toNat_lt, UInt64.toNat_add]
+    generalize a.toNat = A at *
+    generalize b.toNat = B at *
+    simp only [Nat.reducePow] at *
+    split
+    all_goals first
+      | exact fin _ _ 0 (by omega)
+      | exact fin _ _ 1 (by omega)
+
+// reduceRaw folds any 128-bit value hi:lo to a word congruent to it mod p.
+law reduceRaw_spec(lo: U64, hi: U64): reduceRaw(lo, hi).toU128() % P.toU128() == ((hi.toU128() << 64) | lo.toU128()) % P.toU128()
+  proof by
+    intro lo hi
+    have hP : P.toNat = 18446744069414584321 := rfl
+    have hE : EPSILON.toNat = 4294967295 := rfl
+    have hl := lo.toNat_lt
+    have hh := hi.toNat_lt
+    have fin : ∀ R X k : Nat, R + 18446744069414584321 * k = X →
+        R % 18446744069414584321 = X % 18446744069414584321 :=
+      fun R X k h => by rw [← h, Nat.add_mul_mod_self_left]
+    -- the 128-bit value hi:lo as a number
+    have hc : (((hi.toBitVec.setWidth 128) <<< (64#128)) ||| (lo.toBitVec.setWidth 128)).toNat
+        = hi.toNat * 18446744073709551616 + lo.toNat := by
+      rw [BitVec.toNat_or, BitVec.shiftLeft_eq', BitVec.toNat_shiftLeft, BitVec.toNat_setWidth,
+        BitVec.toNat_setWidth, UInt64.toNat_toBitVec, UInt64.toNat_toBitVec, BitVec.toNat_ofNat]
+      simp only [Nat.reducePow, Nat.reduceMod]
+      rw [Nat.mod_eq_of_lt (a := hi.toNat) (by omega), Nat.mod_eq_of_lt (a := lo.toNat) (by omega),
+        Nat.shiftLeft_eq, Nat.mod_eq_of_lt (by simp only [Nat.reducePow]; omega)]
+      rw [← Nat.shiftLeft_eq, Nat.shiftLeft_add_eq_or_of_lt hl, Nat.shiftLeft_eq]
+    have hR := (reduceRaw lo hi).toNat_lt
+    rw [beq_iff_eq, ← BitVec.toNat_inj, BitVec.toNat_umod, BitVec.toNat_umod, hc,
+      BitVec.toNat_setWidth, BitVec.toNat_setWidth]
+    simp only [UInt64.toNat_toBitVec, hP]
+    rw [Nat.mod_eq_of_lt (a := (reduceRaw lo hi).toNat) (by omega),
+      Nat.mod_eq_of_lt (a := 18446744069414584321) (by omega)]
+    clear hR hc
+    have addFix : ∀ (x : UInt64) (c : Prop) [Decidable c],
+        (x + (if decide c = true then 1 else 0) * EPSILON).toNat
+          = (x.toNat + if c then 4294967295 else 0) % 18446744073709551616 := by
+      intro x c _
+      by_cases h : c <;> simp [h, UInt64.toNat_add, hE]
+    have subFix : ∀ (x : UInt64) (c : Prop) [Decidable c],
+        (x - (if decide c = true then 1 else 0) * EPSILON).toNat
+          = (x.toNat + if c then 18446744069414584321 else 0) % 18446744073709551616 := by
+      intro x c _
+      have := x.toNat_lt
+      by_cases h : c <;> simp [h, UInt64.toNat_sub, hE] <;> omega
+    have hShr : (hi >>> (32 : UInt64)).toNat = hi.toNat / 4294967296 := by
+      rw [UInt64.toNat_shiftRight]; simp [Nat.shiftRight_eq_div_pow]
+    have hAnd : (hi &&& EPSILON).toNat = hi.toNat % 4294967296 := by
+      rw [UInt64.toNat_and, hE]; exact Nat.and_two_pow_sub_one_eq_mod _ 32
+    unfold reduceRaw
+    simp only [addFix, subFix, UInt64.lt_iff_toNat_lt, UInt64.toNat_add, UInt64.toNat_sub, UInt64.toNat_mul,
+      hShr, hAnd, hE]
+    have hd := Nat.div_add_mod hi.toNat 4294967296
+    have hr : hi.toNat % 4294967296 < 4294967296 := Nat.mod_lt _ (by decide)
+    clear hShr hAnd addFix subFix
+    generalize hi.toNat / 4294967296 = q at *
+    generalize hi.toNat % 4294967296 = r at *
+    rw [← hd]
+    generalize lo.toNat = L at *
+    simp only [Nat.reducePow] at *
+    have hq : q < 4294967296 := by omega
+    have ht1 : r * 4294967295 % 18446744073709551616 = r * 4294967295 := Nat.mod_eq_of_lt (by omega)
+    rw [ht1]
+    clear hd hh ht1
+    split <;> split
+    all_goals first
+      | exact fin _ _ (q * 4294967297 + r) (by omega)
+      | exact fin _ _ (q * 4294967297 + r - 1) (by omega)
+      | exact fin _ _ (q * 4294967297 + r + 1) (by omega)
+
+// mulRaw is a * b mod p for every pair of words.
+law mulRaw_spec(a: U64, b: U64): mulRaw(a, b).toU128() % P.toU128() == (a.toU128() * b.toU128()) % P.toU128()
+  proof by
+    intro a b
+    have hP : P.toNat = 18446744069414584321 := rfl
+    have ha := a.toNat_lt
+    have hb := b.toNat_lt
+    have hab : a.toNat * b.toNat < 340282366920938463463374607431768211456 :=
+      Nat.mul_lt_mul'' ha hb
+    have h := reduceRaw_spec (a * b) (U64.mulHi a b)
+    unfold mulRaw
+    revert h
+    generalize reduceRaw (a * b) (U64.mulHi a b) = R
+    intro h
+    have hR := R.toNat_lt
+    -- the claim and the lemma, over Nat
+    have hc : (((U64.mulHi a b).toBitVec.setWidth 128 <<< (64#128)) ||| ((a * b).toBitVec.setWidth 128))
+        = a.toBitVec.setWidth 128 * b.toBitVec.setWidth 128 := by
+      apply BitVec.eq_of_toNat_eq
+      have hlo : (a * b).toNat < 18446744073709551616 := (a * b).toNat_lt
+      rw [BitVec.toNat_or, BitVec.shiftLeft_eq', BitVec.toNat_shiftLeft, BitVec.toNat_setWidth,
+        BitVec.toNat_setWidth, UInt64.toNat_toBitVec, UInt64.toNat_toBitVec, BitVec.toNat_ofNat,
+        BitVec.toNat_mul, BitVec.toNat_setWidth, BitVec.toNat_setWidth, UInt64.toNat_toBitVec,
+        UInt64.toNat_toBitVec]
+      simp only [U64.mulHi, UInt64.toNat_ofBitVec, BitVec.extractLsb'_toNat, BitVec.toNat_mul,
+        BitVec.toNat_setWidth, UInt64.toNat_toBitVec, UInt64.toNat_mul, Nat.reducePow, Nat.reduceMod]
+      rw [Nat.mod_eq_of_lt (a := a.toNat) (by omega), Nat.mod_eq_of_lt (a := b.toNat) (by omega)]
+      rw [Nat.mod_eq_of_lt (a := a.toNat * b.toNat) hab, Nat.shiftRight_eq_div_pow]
+      simp only [Nat.reducePow] at *
+      generalize a.toNat * b.toNat = n at *
+      have e1 : n / 18446744073709551616 % 18446744073709551616 = n / 18446744073709551616 :=
+        Nat.mod_eq_of_lt (by omega)
+      have e2 : n / 18446744073709551616 % 340282366920938463463374607431768211456 = n / 18446744073709551616 :=
+        Nat.mod_eq_of_lt (by omega)
+      have e3 : n % 18446744073709551616 % 340282366920938463463374607431768211456 = n % 18446744073709551616 :=
+        Nat.mod_eq_of_lt (by omega)
+      have e4 : ((n / 18446744073709551616) <<< 64) % 340282366920938463463374607431768211456
+          = (n / 18446744073709551616) <<< 64 := by
+        rw [Nat.shiftLeft_eq]; exact Nat.mod_eq_of_lt (by simp only [Nat.reducePow]; omega)
+      rw [e1, e2, e3, e4, ← Nat.shiftLeft_add_eq_or_of_lt (Nat.mod_lt _ (by decide)), Nat.shiftLeft_eq]
+      simp only [Nat.reducePow]
+      omega
+    rw [hc] at h
+    exact h
+
+// exp7Raw is x^7 mod p for every word: the right side multiplies x in seven times, reducing
+// mod p after each exact product (no U128 product can wrap: each left factor is < p).
+law exp7Raw_spec(x: U64): exp7Raw(x).toU128() % P.toU128() == (((((x.toU128() * x.toU128() % P.toU128()) * x.toU128() % P.toU128()) * x.toU128() % P.toU128()) * x.toU128() % P.toU128()) * x.toU128() % P.toU128()) * x.toU128() % P.toU128()
+  proof by
+    intro x
+    have hP : P.toNat = 18446744069414584321 := rfl
+    -- mulRaw_spec over Nat
+    have mN : ∀ u v : UInt64, (mulRaw u v).toNat % 18446744069414584321
+        = u.toNat * v.toNat % 18446744069414584321 := by
+      intro u v
+      have h := mulRaw_spec u v
+      have hu := u.toNat_lt
+      have hv := v.toNat_lt
+      have hr := (mulRaw u v).toNat_lt
+      rw [beq_iff_eq, ← BitVec.toNat_inj, BitVec.toNat_umod, BitVec.toNat_umod, BitVec.toNat_mul,
+        BitVec.toNat_setWidth, BitVec.toNat_setWidth, BitVec.toNat_setWidth, BitVec.toNat_setWidth] at h
+      simp only [UInt64.toNat_toBitVec, hP] at h
+      rwa [Nat.mod_eq_of_lt (a := u.toNat) (by omega), Nat.mod_eq_of_lt (a := v.toNat) (by omega),
+        Nat.mod_eq_of_lt (a := (mulRaw u v).toNat) (by omega),
+        Nat.mod_eq_of_lt (a := 18446744069414584321) (by omega),
+        Nat.mod_eq_of_lt (a := u.toNat * v.toNat) (Nat.mul_lt_mul'' hu hv)] at h
+    have hX := x.toNat_lt
+    have hX := x.toNat_lt
+    have hyN : (x.toBitVec.setWidth 128).toNat = x.toNat := by
+      rw [BitVec.toNat_setWidth, UInt64.toNat_toBitVec]; exact Nat.mod_eq_of_lt (by omega)
+    have hpN : (P.toBitVec.setWidth 128).toNat = 18446744069414584321 := by
+      rw [BitVec.toNat_setWidth, UInt64.toNat_toBitVec, hP]
+    have hR := (exp7Raw x).toNat_lt
+    have hrN : ((exp7Raw x).toBitVec.setWidth 128).toNat = (exp7Raw x).toNat := by
+      rw [BitVec.toNat_setWidth, UInt64.toNat_toBitVec]; exact Nat.mod_eq_of_lt (by omega)
+    generalize x.toBitVec.setWidth 128 = y at *
+    generalize P.toBitVec.setWidth 128 = p at *
+    generalize (exp7Raw x).toBitVec.setWidth 128 = e at *
+    have step : ∀ v : BitVec 128, v.toNat < 18446744073709551616 →
+        (v * y % p).toNat = v.toNat * x.toNat % 18446744069414584321 := by
+      intro v hv
+      rw [BitVec.toNat_umod, BitVec.toNat_mul, hyN, hpN,
+        Nat.mod_eq_of_lt (Nat.mul_lt_mul'' hv hX)]
+    have lt : ∀ v : BitVec 128, (v * y % p).toNat < 18446744073709551616 := by
+      intro v
+      rw [BitVec.toNat_umod, hpN]
+      exact Nat.lt_trans (Nat.mod_lt _ (by decide)) (by decide)
+    rw [beq_iff_eq, ← BitVec.toNat_inj, BitVec.toNat_umod, hrN, hpN]
+    rw [step _ (lt _), step _ (lt _), step _ (lt _), step _ (lt _), step _ (lt _), step _ (by omega), hyN]
+    clear step lt hyN hpN hrN
+    -- left: exp7Raw = mulRaw x3 x4 with x3 = mulRaw x2 x, x4 = mulRaw x2 x2, x2 = mulRaw x x
+    unfold exp7Raw
+    dsimp only
+    have mm : ∀ a b : Nat, a % 18446744069414584321 * b % 18446744069414584321
+        = a * b % 18446744069414584321 := fun a b => Nat.mod_mul_mod a b _
+    have e2 := mN x x
+    have e3 : (mulRaw (mulRaw x x) x).toNat % 18446744069414584321
+        = x.toNat * x.toNat * x.toNat % 18446744069414584321 := by
+      rw [mN, ← mm, e2, mm]
+    have e4 : (mulRaw (mulRaw x x) (mulRaw x x)).toNat % 18446744069414584321
+        = (x.toNat * x.toNat) * (x.toNat * x.toNat) % 18446744069414584321 := by
+      rw [mN, Nat.mul_mod, e2, ← Nat.mul_mod]
+    rw [mN, Nat.mul_mod, e3, e4, ← Nat.mul_mod]
+    simp only [mm]
+    generalize x.toNat = X
+    simp only [Nat.mul_assoc]
+
 // BEGIN CONSTANTS
 // GENERATED by tools/gen_poseidon2_consts.py from ref/poseidon2_constants.json
 // (qp-poseidon-core 3.1.0). Do not edit.

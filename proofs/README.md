@@ -5,9 +5,15 @@ Laws are claims written next to Clever code; `clever lean` turns each one into a
 This directory holds the workflow for checking them. The status of every law is in
 `../PROOF_STATUS.md`.
 
-Current target: `examples/goldilocks_laws.clv` — ten laws about the Goldilocks field code
-(`canon`, `add`, `sub`, `mulHi`, `reduce128`, `mul`), all proven, no `sorry`, every proof
-checked by the Lean kernel using only `propext`, `Classical.choice` and `Quot.sound`.
+Current targets, all proven with no `sorry`, every proof checked by the Lean kernel using only
+`propext`, `Classical.choice` and `Quot.sound`:
+
+* `examples/goldilocks_laws.clv` — ten laws about the canonical Goldilocks field code
+  (`canon`, `add`, `sub`, `mulHi`, `reduce128`, `mul`);
+* `examples/poseidon2_lazy.clv` — laws written in the kernel's own source: every
+  noncanonical word operation (`canon`, `addRaw`, `addRoundConstant`, `reduceRaw`, `mulRaw`,
+  `exp7Raw`) is congruent mod p to the exact result for all inputs. No copy, so no drift
+  check is needed.
 
 ## Check
 

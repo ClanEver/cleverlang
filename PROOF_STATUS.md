@@ -49,6 +49,33 @@ Notes on what is and is not claimed:
   through all targets), not proven.
 * `exp7` and `pow` have no laws yet.
 
+## `examples/poseidon2_lazy.clv` (noncanonical Goldilocks Poseidon2; laws in the source)
+
+The kernel keeps any U64 as a representative of its residue mod p and canonicalizes only at the
+exports. These laws are stated next to the code that ships (no copy) and proved against the
+model `clever lean` emits for the file. "≡" below means equal mod p, stated in the law as
+`f(..).toU128() % P.toU128() == exact % P.toU128()`, where the exact side cannot wrap in U128.
+
+| law | status | statement | method |
+|---|---|---|---|
+| `canon_spec` | proven | every word x: `canon(x) == x mod p` (so canonical), no trap | split + `omega` |
+| `addRaw_spec` | proven | every a, b: `addRaw(a, b) ≡ a + b` | carry cases to Nat, `omega` with an explicit multiple of p |
+| `addRoundConstant_spec` | proven | every a, canonical b: `addRoundConstant(a, b) ≡ a + b` | as `addRaw` (one carry fix suffices because b < p) |
+| `reduceRaw_spec` | proven | every lo, hi: `reduceRaw(lo, hi) ≡ hi · 2^64 + lo` | split hi = 2^32·q + r, borrow/carry cases, `omega` with witness q·(2^32+1) + r ± 1 |
+| `mulRaw_spec` | proven | every a, b: `mulRaw(a, b) ≡ a · b` | `reduceRaw_spec` + hi:lo of the exact product |
+| `exp7Raw_spec` | proven | every x: `exp7Raw(x) ≡ x^7`, the right side computed as seven exact products each reduced mod p | `mulRaw_spec` + `Nat.mul_mod` |
+
+None uses `sorry`; all depend only on `propext`, `Classical.choice`, `Quot.sound`. Five mutants
+(canon with `>`, addRaw without its second carry, reduceRaw without its borrow fix or its
+2^96 term, exp7Raw computing x^6) each break a proof (`proofs/check.sh`).
+`Clever/Tests/LazyFieldProofs.lean` proves the same contracts on hand-written Nat models
+(including `exp7Raw_correct : exp7Raw x ≡ x^7`), and `Clever/Tests/LazyFieldConstants.lean`
+proves every round constant is < p (the precondition of `addRoundConstant_spec`).
+
+Not proven (tested only): that the permutation as a whole equals the canonical Poseidon2
+(`tests/run.sh` checks the canonicalized outputs against the reference vectors and
+`tools/check_lazy_field.mjs`/the Rust oracle), and compiler/backend correctness.
+
 ## Other laws in the repository (not part of this track)
 
 | law | file | status | why |
