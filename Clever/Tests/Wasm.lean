@@ -106,7 +106,7 @@ def refBin (op : BinOp) (bits a b : Nat) : Nat :=
   | .uge => bool (a ≥ b)
 
 def allOps : List BinOp :=
-  [.add, .sub, .mul, .udiv, .urem, .and, .or, .xor, .shl, .lshr, .rotl, .rotr,
+  [.add, .sub, .mul, .mulhiU, .udiv, .urem, .and, .or, .xor, .shl, .lshr, .rotl, .rotr,
    .eq, .ne, .ult, .ule, .ugt, .uge]
 
 def vals64 : List Nat :=

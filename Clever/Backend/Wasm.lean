@@ -128,12 +128,16 @@ def end_ : UInt8 := 0x0B
 def return_ : UInt8 := 0x0F
 def localGet : UInt8 := 0x20
 def localSet : UInt8 := 0x21
+def localTee : UInt8 := 0x22
 def i32Const : UInt8 := 0x41
 def i64Const : UInt8 := 0x42
 def i32And : UInt8 := 0x71
 def i32Xor : UInt8 := 0x73
+def i64Add : UInt8 := 0x7C
+def i64Mul : UInt8 := 0x7E
 def i64And : UInt8 := 0x83
 def i64Xor : UInt8 := 0x85
+def i64ShrU : UInt8 := 0x88
 def i32WrapI64 : UInt8 := 0xA7
 def i64ExtendI32U : UInt8 := 0xAD
 
@@ -172,6 +176,11 @@ structure FnCtx where
 
 structure St where
   code       : ByteArray := .empty
+  nextLocal  : Nat
+  /-- Locals added by the emitter, declared after the Flow locals. -/
+  extra      : Array ValTy := #[]
+  pool32     : Array Nat := #[]
+  pool64     : Array Nat := #[]
 
 abbrev M := ReaderT FnCtx (StateT St (Except String))
 
@@ -193,6 +202,29 @@ def constOf (t : ValTy) (n : Nat) : M Unit :=
 
 def localGet (i : Nat) : M Unit := do emitB Op.localGet; emitU i
 def localSet (i : Nat) : M Unit := do emitB Op.localSet; emitU i
+def localTee (i : Nat) : M Unit := do emitB Op.localTee; emitU i
+
+/-- A fresh wasm local (declared after the Flow locals). -/
+def newLocal (t : ValTy) : M Nat := do
+  let s ← get
+  set { s with nextLocal := s.nextLocal + 1, extra := s.extra.push t }
+  pure s.nextLocal
+
+def poolOf (s : St) : ValTy → Array Nat
+  | .i32 => s.pool32
+  | .i64 => s.pool64
+
+/-- Scratch local number `k` of type `t`. Scratch locals are shared by all instructions of a
+function: an instruction's expansion uses distinct `k`s and never keeps a value in a scratch
+local beyond the instruction. -/
+def scratch (t : ValTy) (k : Nat) : M Nat := do
+  let have_ := (poolOf (← get) t).size
+  for _ in [have_ : k + 1] do
+    let i ← newLocal t
+    modify fun s => match t with
+      | .i32 => { s with pool32 := s.pool32.push i }
+      | .i64 => { s with pool64 := s.pool64.push i }
+  pure ((poolOf (← get) t)[k]!)
 
 def localInfo (id : LocalId) : M (Nat × ValTy) := do
   match (← read).locals[id]? with
@@ -227,6 +259,34 @@ def emitOperand (t : ValTy) (o : Operand) : M Unit :=
     if w.bits > t.bits then fail s!"immediate {n} of width {w} used as {t}"
     constOf t n
 
+/-- Push the high 64 bits of the 128-bit product of two `i64` operands. -/
+def emitMulhi64 (a b : Operand) : M Unit := do
+  let a0 ← scratch .i64 0
+  let a1 ← scratch .i64 1
+  let b0 ← scratch .i64 2
+  let b1 ← scratch .i64 3
+  let p01 ← scratch .i64 4
+  let p10 ← scratch .i64 5
+  let shr32 : M Unit := do i64Const 32; emitB Op.i64ShrU
+  let lo32 : M Unit := do i64Const 0xFFFFFFFF; emitB Op.i64And
+  let split (o : Operand) (lo hi : Nat) : M Unit := do
+    emitOperand .i64 o; localTee lo; shr32; localSet hi
+    localGet lo; lo32; localSet lo
+  split a a0 a1
+  split b b0 b1
+  localGet a0; localGet b1; emitB Op.i64Mul; localSet p01
+  localGet a1; localGet b0; emitB Op.i64Mul; localSet p10
+  -- mid := (a0·b0 >> 32) + lo32(p01) + lo32(p10)   (< 2^34; kept in a0)
+  localGet a0; localGet b0; emitB Op.i64Mul; shr32
+  localGet p01; lo32; emitB Op.i64Add
+  localGet p10; lo32; emitB Op.i64Add
+  localSet a0
+  -- hi := a1·b1 + (p01 >> 32) + (p10 >> 32) + (mid >> 32)
+  localGet a1; localGet b1; emitB Op.i64Mul
+  localGet p01; shr32; emitB Op.i64Add
+  localGet p10; shr32; emitB Op.i64Add
+  localGet a0; shr32; emitB Op.i64Add
+
 def setDst (dst : LocalId) (t : ValTy) : M Unit := do
   let (di, dt) ← localInfo dst
   expectTy s!"destination local {dst}" dt t
@@ -238,13 +298,22 @@ partial def emitBody (is : List Inst) : M Unit := is.forM emitInst
 partial def emitInst : Inst → M Unit
   | .bin dst op w a b => do
     let t ← wTy w
-    let some opc := Op.bin op t | fail s!"no wasm opcode for {op.mnemonic}"
-    emitOperand t a; emitOperand t b; emitB opc
-    if op.isComparison then
-      let (di, dt) ← localInfo dst
-      if dt == .i64 then emitB Op.i64ExtendI32U
-      localSet di
-    else setDst dst t
+    if op == .mulhiU then
+      match t with
+      | .i32 =>
+        emitOperand .i32 a; emitB Op.i64ExtendI32U
+        emitOperand .i32 b; emitB Op.i64ExtendI32U
+        emitB Op.i64Mul; i64Const 32; emitB Op.i64ShrU; emitB Op.i32WrapI64
+      | .i64 => emitMulhi64 a b
+      setDst dst t
+    else
+      let some opc := Op.bin op t | fail s!"no wasm opcode for {op.mnemonic}"
+      emitOperand t a; emitOperand t b; emitB opc
+      if op.isComparison then
+        let (di, dt) ← localInfo dst
+        if dt == .i64 then emitB Op.i64ExtendI32U
+        localSet di
+      else setDst dst t
   | .not dst w a => do
     let t ← wTy w
     emitOperand t a; constOf t (2 ^ t.bits - 1)
@@ -322,8 +391,8 @@ def emitFunc (mc : ModCtx) (f : Func) : Except String ByteArray := do
     emitBody f.body
     if !results.isEmpty then emitB Op.unreachable
     emitB Op.end_
-  let ((), st) ← (prog.run ctx).run {}
-  pure (codeEntry declared.toList st.code)
+  let ((), st) ← (prog.run ctx).run { nextLocal := idx }
+  pure (codeEntry (declared.toList ++ st.extra.toList) st.code)
 
 /-! ## Module assembly -/
 
