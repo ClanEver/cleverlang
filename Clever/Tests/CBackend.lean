@@ -105,7 +105,7 @@ def mkLocal (id : Nat) (name : String) (ty : VTy) (mutable : Bool := false) : Lo
 def allW : List W := [.w1, .w8, .w16, .w32, .w64, .w128]
 
 def allOps : List BinOp :=
-  [.add, .sub, .mul, .udiv, .urem, .and, .or, .xor]
+  [.add, .sub, .mul, .udiv, .urem, .and, .or, .xor, .shl, .lshr, .rotl, .rotr]
 
 /-- Binary-op function; `form` 0 = both params, 1 = `b` immediate, 2 = `a` immediate. -/
 def binTest (op : BinOp) (w : W) (form : Nat) (seed : Nat) : Func × OpTest :=

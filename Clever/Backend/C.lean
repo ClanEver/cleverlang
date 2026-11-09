@@ -177,10 +177,14 @@ def expectDst (fc : FCtx) (id : LocalId) (t : VTy) (what : String) : M String :=
 
 /-! ## Instructions -/
 
+/-- Shift amount masked to `w - 1` (Flow guarantees `amount < w`; the mask only rules out UB). -/
+def shiftAmt (w : W) (b : String) : String := s!"((unsigned)({b}) & {w.bits - 1}u)"
+
 /-- Expression for a non-comparison binary op, truncated to width `w`. -/
 def binExpr (fc : FCtx) (op : BinOp) (w : W) (a b : Operand) : M String := do
   let x ← opnd fc w a "left operand"
   let y ← opnd fc w b "right operand"
+  let bits := w.bits
   match op with
   | .add => return wrapTo w s!"{x} + {y}"
   | .sub => return wrapTo w s!"{x} - {y}"
@@ -190,6 +194,14 @@ def binExpr (fc : FCtx) (op : BinOp) (w : W) (a b : Operand) : M String := do
   | .and => return wrapTo w s!"{x} & {y}"
   | .or => return wrapTo w s!"{x} | {y}"
   | .xor => return wrapTo w s!"{x} ^ {y}"
+  -- at `w1` the mask is `0u`: the amount is 0 and the result is `x` (as Flow requires)
+  | .shl => return wrapTo w s!"{x} << {shiftAmt w y}"
+  | .lshr => return wrapTo w s!"{x} >> {shiftAmt w y}"
+  | .rotl | .rotr =>
+    let k := shiftAmt w y
+    let back := s!"((0u - {k}) & {bits - 1}u)"
+    let (l, r) := if op == .rotl then ("<<", ">>") else (">>", "<<")
+    return wrapTo w s!"({x} {l} {k}) | ({x} {r} {back})"
   | _ => fail s!"C backend: function {fc.fname}: {op.mnemonic} is not supported yet"
 
 /-- C return type for a result list. -/
