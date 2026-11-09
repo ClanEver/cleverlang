@@ -102,11 +102,22 @@ def emitC (p : ScalarPrim) (_wasm : Bool) (dsts args : List String) : Except Str
       else (s!"__builtin_{op}c", "unsigned int")
     .ok [s!"\{ {ty} clv_co; {s} = {fn}({a}, {b}, {c}, &clv_co); {co} = clv_co != 0; }"]
   | .byteSwap w, [d], [a] => .ok [s!"{d} = __builtin_bswap{w.bits}({a});"]
-  | .select _, [d], [c, a, b] => .ok [s!"{d} = {c} ? {a} : {b};"]
+  | .select _, [d], [c, a, b] => .ok [s!"{d} = CLV_SELECT({c}, {a}, {b});"]
   | _, _, _ => .error s!"C backend: primitive {p.name}: wrong number of operands"
 
-/-- C definitions the emitted statements need (none). -/
-def cPrelude (_wasm : Bool) (_used : List ScalarPrim) : List String := []
+/-- C definitions the emitted statements need. `select` is a conditional move the programmer
+asked for (the branching form is `if`): the condition is marked unpredictable so that clang
+keeps it a `csel` instead of turning a group of selects on one condition into a branch (the
+final subtraction of a Montgomery multiplication). This is a hint, not a constant-time
+guarantee; secret conditions go through `ctSelect` (SPEC-v1 §9.5). -/
+def cPrelude (_wasm : Bool) (used : List ScalarPrim) : List String :=
+  if used.any (· matches .select _) then
+    ["#if defined(__clang__)",
+     "#define CLV_SELECT(c, a, b) (__builtin_unpredictable(c) ? (a) : (b))",
+     "#else",
+     "#define CLV_SELECT(c, a, b) ((c) ? (a) : (b))",
+     "#endif"]
+  else []
 
 private def leanU (w : W) : String := s!"UInt{w.bits}"
 
