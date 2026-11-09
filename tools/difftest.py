@@ -13,6 +13,9 @@ the open regressions listed in tests/fuzz/regressions/OPEN, whose bug is not fix
                 diagnostics) and its `#eval` of every call must print exactly the expected
                 block, trap reasons included;
     on c / wasm an expected `trap: ...` only has to trap (the reason is interpreter-only).
+c and wasm are compiled with the Flow optimizer (the default); `--no-opt` passes `--no-opt` to
+`clever c` / `clever wasm` instead, so both pipelines can be checked against the same
+unoptimized interpreter. The interpreter and the Lean model are never optimized.
 examples/poseidon2.clv is also checked against ref/poseidon2_perm_vectors.txt and the Rust
 oracle (`quantus-oracle perm N`) for chained permutations.
 
@@ -123,7 +126,8 @@ class Cell:
 class Runner:
     def __init__(self, opts):
         self.o = opts
-        self.out = os.path.join(ROOT, "out", "difftest")
+        self.out = os.path.join(ROOT, "out", "difftest-noopt" if opts.no_opt else "difftest")
+        self.flags = ["--no-opt"] if opts.no_opt else []
         os.makedirs(self.out, exist_ok=True)
 
     # -- interp
@@ -144,7 +148,7 @@ class Runner:
     # -- C
     def c(self, name, src, sigs, calls, cell):
         cfile = os.path.join(self.out, name + ".c")
-        code, so, se = sh([self.o.clever, "c", src, "-o", cfile])
+        code, so, se = sh([self.o.clever, "c", src, *self.flags, "-o", cfile])
         if code != 0:
             return cell.err(f"clever c: {short(se or so)}")
         obj = os.path.join(self.out, name + ".o")
@@ -172,7 +176,7 @@ class Runner:
     # -- wasm
     def wasm(self, name, src, sigs, calls, cell):
         wfile = os.path.join(self.out, name + ".wasm")
-        code, so, se = sh([self.o.clever, "wasm", src, "-o", wfile])
+        code, so, se = sh([self.o.clever, "wasm", src, *self.flags, "-o", wfile])
         if code != 0:
             return cell.err(f"clever wasm: {short(se or so)}")
         if not calls:
@@ -342,6 +346,8 @@ def main(argv):
                     default=[1, 3, 100, 5000])
     ap.add_argument("--oracle", default=ORACLE, help="Rust oracle binary (`ORACLE perm N`)")
     ap.add_argument("--no-oracle", action="store_true")
+    ap.add_argument("--no-opt", action="store_true",
+                    help="compile c / wasm with `--no-opt` (unoptimized Flow)")
     ap.add_argument("-v", "--verbose", action="store_true", help="list every failing call")
     o = ap.parse_args(argv)
     targets = [t for t in o.targets.split(",") if t]

@@ -10,11 +10,12 @@
 #   tests/run.sh goldilocks u128      # only programs whose name contains these
 #   tests/run.sh --targets interp     # one target (interp,c,wasm,lean)
 #   tests/run.sh -v                   # list every failing call
+#   tests/run.sh --no-opt             # c / wasm without the Flow optimizer
 #   tests/run.sh --interp-max-perms 10 --oracle-perms 1,3,100,100000
 #
 # Environment: CC (default clang), NODE (default node), LAKE (default lake),
 # SKIP_BUILD=1 to reuse the binary.
-# Generated files go to out/difftest/.
+# Generated files go to out/difftest/ (out/difftest-noopt/ with --no-opt).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 export PATH="$HOME/.elan/bin:$PATH"

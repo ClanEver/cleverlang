@@ -69,6 +69,11 @@ call. Traps compare only as "trapped" on C and wasm (the reason is interpreter-o
 Poseidon2 chained permutations run in the interpreter and the Lean model only up to
 `--interp-max-perms` (default 2). Generated files go to `out/` (git-ignored).
 
+C and wasm are compiled with the Flow optimizer (`Clever/Flow/Optimize.lean`), the default.
+`tests/run.sh --no-opt` checks the unoptimized pipeline instead (`clever c/wasm --no-opt`,
+output under `out/difftest-noopt/`). The interpreter and the Lean model are never optimized,
+so both runs compare against the same reference.
+
 ## Bit-exact reference programs
 
 - `examples/goldilocks.clv`, `examples/u128.clv`: small hand-checked vectors in `cases/`.
