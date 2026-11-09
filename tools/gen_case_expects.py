@@ -381,6 +381,132 @@ CASE["literals"] = [
     ("falseLit", lambda: False, [[]]),
 ]
 
+# ---- bindings ----
+def compound(x):
+    a = x
+    a = add(32, a, 10)
+    a = mul(32, a, 3)
+    a = sub(32, a, 4)
+    a = a // 2
+    a = a % 1000
+    a = shl(32, a, 2)
+    a = shr(32, a, 1)
+    a &= 0xFFF
+    a |= 0x1000
+    a ^= 0x3
+    a = wadd(32, a, 0xFFFFFFFF)
+    a = wsub(32, a, 2)
+    a = wmul(32, a, 3)
+    return a
+
+
+def shadow(x):
+    y = add(64, x, 1)
+    r = y
+    if x > 10:
+        y2 = mul(64, x, 2)
+        r = add(64, r, y2)
+    return add(64, r, y)
+
+
+def collatz(n):
+    x, steps = n, 0
+    for _ in range(1000):
+        if x != 1:
+            if x % 2 == 0:
+                x //= 2
+            else:
+                x = add(64, mul(64, 3, x), 1)
+            steps = add(32, steps, 1)
+    return steps
+
+
+CASE["bindings"] = [
+    ("compound", compound, [[5], [0], [4294967290], [1431655760]]),
+    ("shadow", shadow, [[5], [20], [M64]]),
+    ("annotated", lambda: 300 + (200 + 100) % 256, [[]]),
+    ("swapVars", lambda a, b: add(32, mul(32, b, 1000), a), [[1, 2], [7, 4294968]]),
+    ("collatzSteps", collatz, [[1], [6], [27], [0], [M64]]),
+]
+
+# ---- control ----
+def if_stmt(x):
+    r = x
+    if x > 100:
+        r = 100
+    if r % 2 == 0:
+        r = r // 2
+    else:
+        r = add(64, mul(64, r, 3), 1)
+    return r
+
+
+def when_order(x):
+    if x < 5:
+        return x
+    if x < 10:
+        return mul(64, x, 2)
+    if sub(64, x, 5) > 100:
+        return 1
+    return 0
+
+
+CASE["control"] = [
+    ("sign", lambda a, b: 0 if a < b else (1 if a == b else 2), [[1, 2], [2, 2], [3, 2]]),
+    ("classify", lambda x: 100 if x == 0 else 200 if x < 10 else 300 if x < 100 else 400,
+     [[0], [9], [99], [100]]),
+    ("ifStmt", if_stmt, [[7], [8], [1000], [M64]]),
+    ("whenStmt", lambda x: 1 if x > 5 else (2 if x > 2 else 3), [[6], [3], [0]]),
+    ("nestedIf", lambda a, b: 2 * int(a) + int(b),
+     [[True, True], [True, False], [False, True], [False, False]]),
+    ("lazyBranch", lambda x: 0 if x == 0 else 100 // x, [[0], [7]]),
+    ("whenOrder", when_order, [[3], [7], [200], [50]]),
+    ("ifValue", lambda c, x: add(32, 10, x if c else mul(32, x, 2)),
+     [[True, 5], [False, 5], [False, 2**31]]),
+]
+
+# ---- loops ----
+def triangle(n):
+    c = 0
+    for i in range(n):
+        for _ in range(i, n):
+            c = add(32, c, 1)
+    return c
+
+
+def first_divisor(n):
+    for d in range(2, n):
+        if n % d == 0:
+            return d
+    return n
+
+
+def pow2(n):
+    p = 1
+    for _ in range(n):
+        p = mul(64, p, 2)
+    return p
+
+
+def window(a, w):
+    hi = add(32, a, w)
+    s = 0
+    for i in range(a, hi):
+        s ^= i
+    return s
+
+
+CASE["loops"] = [
+    ("sumRange", lambda lo, hi: sum(range(lo, hi)), [[0, 10], [10, 5], [0, 100000], [7, 7]]),
+    ("sumRange64", lambda lo, hi: sum(range(lo, hi)) % 2**64,
+     [[M64 - 5, M64], [0, 0], [3, 4]]),
+    ("triangle", triangle, [[0], [1], [10]]),
+    ("firstDivisor", first_divisor, [[91], [97], [2], [0], [1]]),
+    ("pow2", pow2, [[0], [63], [64]]),
+    ("boundsOnce", lambda n: n * 1000 + n, [[5], [0]]),
+    ("window", window, [[10, 4], [M32 - 2, 2], [M32, 1]]),
+]
+
 
 def expect_text(name):
     out = []

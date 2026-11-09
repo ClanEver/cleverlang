@@ -1,0 +1,67 @@
+// `for (i in lo until hi)`: U32 and U64 counters, empty ranges, nested loops, bounds that
+// are evaluated once, early return from inside a loop, an annotated loop variable.
+
+export fun sumRange(lo: U32, hi: U32): U64 {
+  var s = 0u64
+  for (i in lo until hi) {
+    s = s + i.toU64()
+  }
+  s
+}
+
+export fun sumRange64(lo: U64, hi: U64): U64 {
+  var s = 0u64
+  for (i in lo until hi) {
+    s = s +% i
+  }
+  s
+}
+
+// Pairs (i, j) with i <= j < n.
+export fun triangle(n: U32): U32 {
+  var c = 0u32
+  for (i in 0u32 until n) {
+    for (j in i until n) {
+      c = c + 1
+    }
+  }
+  c
+}
+
+// Smallest divisor >= 2 (n itself if prime; loop body is empty for n <= 2).
+export fun firstDivisor(n: U64): U64 {
+  for (d in 2u64 until n) {
+    if (n % d == 0) {
+      return d
+    }
+  }
+  n
+}
+
+export fun pow2(n: U64): U64 {
+  var p = 1u64
+  for (i: U64 in 0 until n) {
+    p = p * 2
+  }
+  p
+}
+
+// `hi` is evaluated once, before the first iteration.
+export fun boundsOnce(n: U32): U32 {
+  var m = n
+  var c = 0u32
+  for (i in 0u32 until m) {
+    m = m + 1
+    c = c + 1
+  }
+  c * 1000 + (m - n)
+}
+
+// Loop counter read after arithmetic in the bounds.
+export fun window(a: U32, w: U32): U32 {
+  var s = 0u32
+  for (i in a until a + w) {
+    s = s ^ i
+  }
+  s
+}

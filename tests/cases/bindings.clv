@@ -1,0 +1,63 @@
+// `val` / `var` bindings (with and without type annotations), reassignment, shadowing in an
+// inner block, and every compound assignment operator.
+
+export fun compound(x: U32): U32 {
+  var a = x
+  a += 10
+  a *= 3
+  a -= 4
+  a /= 2
+  a %= 1000
+  a <<= 2
+  a >>= 1
+  a &= 0xFFF
+  a |= 0x1000
+  a ^= 0x3
+  a +%= 0xFFFF_FFFF
+  a -%= 2
+  a *%= 3
+  a
+}
+
+export fun shadow(x: U64): U64 {
+  val y = x + 1
+  var r = y
+  if (x > 10) {
+    val y = x * 2
+    r = r + y
+  }
+  r + y
+}
+
+export fun annotated(): U32 {
+  val a: U16 = 300
+  var b: U8 = 200
+  b = b +% 100
+  a.toU32() + b.toU32()
+}
+
+export fun swapVars(a: U32, b: U32): U32 {
+  var x = a
+  var y = b
+  val t = x
+  x = y
+  y = t
+  x * 1000 + y
+}
+
+// A `var` that only changes on some paths.
+export fun collatzSteps(n: U64): U32 {
+  var x = n
+  var steps = 0u32
+  for (i in 0u32 until 1000u32) {
+    if (x != 1) {
+      if (x % 2 == 0) {
+        x = x / 2
+      } else {
+        x = 3 * x + 1
+      }
+      steps += 1
+    }
+  }
+  steps
+}

@@ -1,0 +1,46 @@
+>>> sumRange 0 10
+45
+>>> sumRange 10 5
+0
+>>> sumRange 0 100000
+4999950000
+>>> sumRange 7 7
+0
+>>> sumRange64 18446744073709551610 18446744073709551615
+18446744073709551596
+>>> sumRange64 0 0
+0
+>>> sumRange64 3 4
+3
+>>> triangle 0
+0
+>>> triangle 1
+1
+>>> triangle 10
+55
+>>> firstDivisor 91
+7
+>>> firstDivisor 97
+97
+>>> firstDivisor 2
+2
+>>> firstDivisor 0
+0
+>>> firstDivisor 1
+1
+>>> pow2 0
+1
+>>> pow2 63
+9223372036854775808
+>>> pow2 64
+trap: overflow
+>>> boundsOnce 5
+5005
+>>> boundsOnce 0
+0
+>>> window 10 4
+0
+>>> window 4294967293 2
+3
+>>> window 4294967295 1
+trap: overflow

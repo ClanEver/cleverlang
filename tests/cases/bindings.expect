@@ -1,0 +1,30 @@
+>>> compound 5
+12408
+>>> compound 0
+12354
+>>> compound 4294967290
+trap: overflow
+>>> compound 1431655760
+trap: overflow
+>>> shadow 5
+12
+>>> shadow 20
+82
+>>> shadow 18446744073709551615
+trap: overflow
+>>> annotated
+344
+>>> swapVars 1 2
+2001
+>>> swapVars 7 4294968
+trap: overflow
+>>> collatzSteps 1
+0
+>>> collatzSteps 6
+8
+>>> collatzSteps 27
+111
+>>> collatzSteps 0
+1000
+>>> collatzSteps 18446744073709551615
+trap: overflow
