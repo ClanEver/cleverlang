@@ -12,7 +12,7 @@ it fails on reads of undefined locals, operands wider than the instruction width
 do not fit their destination, out-of-frame memory accesses and non-0/1 booleans in memory.
 
 1. **Legalize**: hand-built Flow functions for every op × width, compared on edge and random
-   inputs between the original module and its wasm legalization.
+   inputs between the original module and its wasm / wgsl legalization.
 -/
 
 namespace Clever.Tests.LowerTest
@@ -376,7 +376,7 @@ def argsFor (op : BinOp) (w : W) (seed : Nat) : List (List Nat) :=
     | _ => ys
   (pairsOf xs ys).map fun (a, b) => [a, b]
 
-def targetsFor (_w : W) : List Target := [.wasm]
+def targetsFor (w : W) : List Target := if w == .w128 then [.wasm] else [.wasm, .wgsl]
 
 def legalizeTests : Except String (List String) := do
   let mut log : Array String := #[]
@@ -412,7 +412,7 @@ def legalizeTests : Except String (List String) := do
   -- zext / trunc between every pair of widths
   for f in allW do
     for t' in allW do
-      for tg in [Target.wasm] do
+      for tg in (if f == .w128 || t' == .w128 then [Target.wasm] else [.wasm, .wgsl]) do
         let args := (values f.bits 8 16).map ([·])
         if f.bits ≤ t'.bits then
           let m : Module := { funcs := [mkFunc "f" [.bv f] [.bv t'] [tmp 1 (.bv t')]
@@ -463,10 +463,18 @@ def legalizeTests : Except String (List String) := do
   let f64 := mkFunc "f" [.bv .w64, .bv .w8] [.bv .w64] [tmp 2 (.bv .w64), tmp 3 (.bv .w64)]
     [ .call .direct [2] "g" [.local 0, .local 1], .bin 3 .mulhiU .w64 (.local 2) (.local 0),
       .ret [.local 3] ]
-  for t in [Target.wasm] do
+  for t in [Target.wasm, .wgsl] do
     total := total + (← diffOn t { funcs := [g64, f64] } "f"
       ((values 64 9 20).zip (values 8 4 20) |>.map fun (a, b) => [a, b]))
   log := log.push s!"legalize: {total} differential runs agree"
+  -- wgsl rejections
+  let mPtr : Module := { funcs := [mkFunc "f" [] [] [tmp 0 .ptr] [.alloca 0 8 8, .ret []]] }
+  match Legalize.legalize .wgsl mPtr with
+  | .ok _ => throw "wgsl accepted a pointer"
+  | .error e => log := log.push s!"wgsl rejects memory: {e}"
+  match Legalize.legalize .wgsl (binFunc .add .w128) with
+  | .ok _ => throw "wgsl accepted 128-bit values"
+  | .error e => log := log.push s!"wgsl rejects i128: {e}"
   match Legalize.legalize .c (binFunc .mulhiU .w128) with
   | .ok _ => throw "c accepted mulhiU at 128"
   | .error e => log := log.push s!"c rejects mulhiU 128: {e}"

@@ -27,12 +27,22 @@ Owner: legalization component. Each rewrite must preserve the interpreter semant
   - comparisons write `bv 32` (relaxed form) and every condition is a `bv 32`;
   - the `index` of every `Addr` is a `bv 32` (wider indices are truncated: Lower only uses
     bounds-checked indices, which are < the array length, hence < 2^32).
-* `wgsl` — not implemented yet.
+* `wgsl` (partial) — values are `bv 32` and `bv 1` (`bool`):
+  - `bv 8/16` are widened to `bv 32` as for wasm; `bv 1` stays a native boolean (arithmetic
+    on `bv 1` is rewritten to `xor`/`and`/constants, orderings to `not`/`and`/`or`);
+  - `bv 64` becomes `(lo, hi) : bv 32` pairs with the same algorithms as wasm's 128-bit pairs
+    (including `mulhiU 64`, as the high half of a 4-limb product, and `udiv urem` via
+    `__clever_udivmod64`); `mulhiU 32` uses 16-bit halves; `rotl/rotr 32` are expanded;
+  - conditions and comparison results are `bv 1`;
+  - **not supported** (error): `bv 128` values, pointers and every memory instruction
+    (`alloca load store memcpy memset addr dataAddr`), i.e. any aggregate or borrow. The
+    helper `__clever_udivmod64` returns 4 values; the WGSL printer must map multi-result
+    functions to a struct (or reject them).
 
 Shift amounts keep their precondition (`amount < w`, guaranteed by Lower's checks); the
 legalized shift code relies on it (for a pair it only reads `amount.lo`).
 
-After a wasm rewrite the result is checked with `validate`.
+After a wasm/wgsl rewrite the result is checked with `validate`.
 -/
 
 namespace Clever.Flow.Legalize
@@ -252,6 +262,10 @@ def wasmCfg : Cfg :=
   { target := .wasm, limb := .w64, wide := .w128, boolW := .w32,
     narrow := [.w1, .w8, .w16], native := [.w32, .w64] }
 
+def wgslCfg : Cfg :=
+  { target := .wgsl, limb := .w32, wide := .w64, boolW := .w1,
+    narrow := [.w8, .w16], native := [.w1, .w32] }
+
 inductive Cat where
   | narrow | native | pair
   deriving BEq, Inhabited
@@ -467,6 +481,42 @@ def pairMul (a b : Pair) : LM Pair := do
   let hi ← bn .add L s y
   pure (lo, hi)
 
+/-- High pair of the 4-limb product (used for `mulhiU` at the split width on wgsl). -/
+def pairMulHi (a b : Pair) : LM Pair := do
+  let L := (← read).limb
+  let (a0, a1) := a
+  let (b0, b1) := b
+  let p00h ← mulhiLimb a0 b0
+  let p01l ← bn .mul L a0 b1
+  let p01h ← mulhiLimb a0 b1
+  let p10l ← bn .mul L a1 b0
+  let p10h ← mulhiLimb a1 b0
+  let p11l ← bn .mul L a1 b1
+  let p11h ← mulhiLimb a1 b1
+  -- limb 1 (only its carries matter)
+  let t1 ← bn .add L p00h p01l
+  let k1 ← bn .ult L t1 p00h
+  let t1b ← bn .add L t1 p10l
+  let k1b ← bn .ult L t1b t1
+  let c1a ← boolToLimb k1
+  let c1b ← boolToLimb k1b
+  let c1 ← bn .add L c1a c1b
+  -- limb 2
+  let t2 ← bn .add L p11l p01h
+  let k2 ← bn .ult L t2 p11l
+  let t2b ← bn .add L t2 p10h
+  let k2b ← bn .ult L t2b t2
+  let t2c ← bn .add L t2b c1
+  let k2c ← bn .ult L t2c t2b
+  -- limb 3
+  let c2a ← boolToLimb k2
+  let c2b ← boolToLimb k2b
+  let c2c ← boolToLimb k2c
+  let s0 ← bn .add L p11h c2a
+  let s1 ← bn .add L s0 c2b
+  let hi ← bn .add L s1 c2c
+  pure (t2c, hi)
+
 /-- Boolean `and` / `or` at `boolW`. -/
 def band (a b : Operand) : LM Operand := do bn .and (← read).boolW a b
 def bor (a b : Operand) : LM Operand := do bn .or (← read).boolW a b
@@ -632,11 +682,18 @@ def legAddr (a : Addr) : LM Addr := do
   pure { a with base, index }
 
 /-- Comparison of two rewritten operands at original width `w`; returns a `boolW` value. -/
-def cmpLV (op : BinOp) (_w : W) (A B : LV) : LM Operand := do
+def cmpLV (op : BinOp) (w : W) (A B : LV) : LM Operand := do
+  let c ← read
   match A, B with
   | .two a0 a1, .two b0 b1 => pairCmp op (a0, a1) (b0, b1)
   | .one x p, .one y _ =>
-    bn op p x y
+    if c.target == .wgsl && w == .w1 && op != .eq && op != .ne then
+      match op with
+      | .ult => do band (← notL .w1 x) y
+      | .ule => do bor (← notL .w1 x) y
+      | .ugt => do band x (← notL .w1 y)
+      | _ => do bor x (← notL .w1 y)
+    else bn op p x y
   | _, _ => lfail s!"{op.mnemonic}: operand shapes differ"
 
 def nativeBin (d : LocalId) (op : BinOp) (w : W) (x y : Operand) : LM Unit := do
@@ -650,7 +707,18 @@ def nativeBin (d : LocalId) (op : BinOp) (w : W) (x y : Operand) : LM Unit := do
       let p ← bn .mul .w64 zx zy
       let h ← bn .lshr .w64 p (imm .w64 32)
       emitL (.trunc d .w64 .w32 h)
+    else if w == .w1 then emitL (.mov d (imm .w1 0))
     else lfail s!"mulhiU at {w}"
+  else if c.target == .wgsl && w == .w1 then
+    match op with
+    | .add | .sub | .xor => emitL (.bin d .xor .w1 x y)
+    | .mul | .and => emitL (.bin d .and .w1 x y)
+    | .or => emitL (.bin d .or .w1 x y)
+    | .udiv | .shl | .lshr | .rotl | .rotr => emitL (.mov d x)
+    | .urem => emitL (.mov d (imm .w1 0))
+    | _ => lfail s!"{op.mnemonic} on bv1"
+  else if c.target == .wgsl && (op == .rotl || op == .rotr) then
+    emitL (.mov d (← rotSingle (op == .rotl) w w x y))
   else emitL (.bin d op w x y)
 
 def narrowBin (d : LocalId) (op : BinOp) (w : W) (x y : Operand) : LM Unit := do
@@ -673,6 +741,9 @@ def pairBin (op : BinOp) (a b : Pair) : LM Pair := do
   | .add => pairAdd a b
   | .sub => pairSub a b
   | .mul => pairMul a b
+  | .mulhiU =>
+    if c.target == .wgsl then pairMulHi a b
+    else lfail s!"mulhiU at {c.wide} is ill-formed"
   | .udiv => do pure (← pairDivMod a b).1
   | .urem => do pure (← pairDivMod a b).2
   | .and | .or | .xor => do pure (← bn op L a.1 b.1, ← bn op L a.2 b.2)
@@ -966,6 +1037,7 @@ notes in `IR.lean`), and set `target := some t`.
   `(lo, hi)` pairs of `bv 64` (params/results/imports included, lo first); expand 64-bit
   `mulhiU` and 128-bit ops (helper functions may be added to the module).
 * `.wgsl`: split 64/128-bit values into 32-bit limbs; reject what WGSL cannot express.
+  (v0: 64-bit split; 128-bit values and all memory/pointers are rejected — see module doc.)
 
 Errors are plain messages naming the function and the unsupported construct. -/
 def legalize (t : Target) (m : Module) : Except String Module :=
@@ -978,6 +1050,9 @@ def legalize (t : Target) (m : Module) : Except String Module :=
     let m' ← legalizeWith wasmCfg m
     validate (some .wasm) m'
     pure m'
-  | _ => .error s!"Legalize: not implemented for target {t}"
+  | .wgsl => do
+    let m' ← legalizeWith wgslCfg m
+    validate (some .wgsl) m'
+    pure m'
 
 end Clever.Flow.Legalize
