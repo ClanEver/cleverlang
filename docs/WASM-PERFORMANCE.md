@@ -3,7 +3,8 @@
 Sections up to "How to pursue a win over Rust" are the investigation recorded on the original
 `perf/scalar-range` branch for the canonical `examples/poseidon2.clv`; its diagnostic builds
 were made by hand and were not re-run. "Re-run on track/perf" at the end adds fresh numbers
-from a committed script, including the noncanonical `examples/poseidon2_lazy.clv`.
+from a committed script, including the noncanonical `examples/poseidon2_lazy.clv`, measured
+before and after rebasing `track/perf` onto `main` `caef766`.
 
 Measured locally on Apple M5 Max, Node v24.14.1, Rust 1.98.1, Clang -O3. All builds
 compute the same 100,000 chained Poseidon2 permutations from [0..11]. Seven warmed Wasm
@@ -106,31 +107,33 @@ Clever's potential advantage is automating them with proofs, not an inherent Lea
 `python3 tools/bench_wasm_backends.py` (Node v24.14.1, Homebrew clang 23.1.4 for wasm32,
 Rust 1.98.1; 100,000 chained permutations, nine samples alternating in one Node process;
 medians; all 12 lanes of every module checked against Rust first). Raw data:
-[rerun/wasm-backends.json](rerun/wasm-backends.json). Sizes are unstripped module bytes.
+[rerun/wasm-backends.json](rerun/wasm-backends.json). Sizes are unstripped module bytes and
+are identical in all three runs. Post-rebase #1 ran at load average about 8, #2 at about 3.
 
-| Build | Median | vs Rust | Bytes |
-|---|---:|---:|---:|
-| Rust Wasm, default fixture build | 1,927.6 ns | 1.000x | 27,615 |
-| poseidon2, direct, `--no-opt` | 5,699.4 ns | 2.957x | 8,765 |
-| poseidon2, direct, optimized | 5,522.8 ns | 2.865x | 10,570 |
-| poseidon2, C -> LLVM -O3 | 2,151.0 ns | 1.116x | 15,530 |
-| poseidon2, C -> LLVM -O3, inline-threshold=100 | 2,150.2 ns | 1.115x | 15,530 |
-| poseidon2_lazy, direct, `--no-opt` | 2,799.1 ns | 1.452x | 6,315 |
-| poseidon2_lazy, direct, optimized | 2,604.3 ns | 1.351x | 7,803 |
-| poseidon2_lazy, C -> LLVM -O3 | 1,992.9 ns | 1.034x | 44,951 |
-| poseidon2_lazy, C -> LLVM -O3, inline-threshold=100 | 1,865.0 ns | 0.968x | 12,967 |
+| Build | Pre-rebase | vs Rust | Post-rebase #1 | vs Rust | Post-rebase #2 | vs Rust | Bytes |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Rust Wasm, default fixture build | 1,927.6 ns | 1.000x | 2,006.5 ns | 1.000x | 1,926.5 ns | 1.000x | 27,615 |
+| poseidon2, direct, `--no-opt` | 5,699.4 ns | 2.957x | 5,879.4 ns | 2.930x | 5,789.1 ns | 3.005x | 8,765 |
+| poseidon2, direct, optimized | 5,522.8 ns | 2.865x | 5,743.6 ns | 2.862x | 5,656.4 ns | 2.936x | 10,570 |
+| poseidon2, C -> LLVM -O3 | 2,151.0 ns | 1.116x | 2,203.8 ns | 1.098x | 2,199.4 ns | 1.142x | 15,530 |
+| poseidon2, C -> LLVM -O3, inline-threshold=100 | 2,150.2 ns | 1.115x | 2,200.8 ns | 1.097x | 2,200.2 ns | 1.142x | 15,530 |
+| poseidon2_lazy, direct, `--no-opt` | 2,799.1 ns | 1.452x | 2,985.5 ns | 1.488x | 2,849.6 ns | 1.479x | 6,315 |
+| poseidon2_lazy, direct, optimized | 2,604.3 ns | 1.351x | 2,693.3 ns | 1.342x | 2,661.1 ns | 1.381x | 7,803 |
+| poseidon2_lazy, C -> LLVM -O3 | 1,992.9 ns | 1.034x | 2,046.4 ns | 1.020x | 2,026.7 ns | 1.052x | 44,951 |
+| poseidon2_lazy, C -> LLVM -O3, inline-threshold=100 | 1,865.0 ns | 0.968x | 1,906.6 ns | 0.950x | 1,899.7 ns | 0.986x | 12,967 |
 
-The recorded ratios for the canonical source reproduce: direct wasm 2.87x Rust (recorded
-5,355.8 / 1,871.8 = 2.86x), LLVM wasm 1.12x (recorded 2,078.0 / 1,871.8 = 1.11x). Absolute times
-are about 3% higher on a shared machine. Two ad-hoc repeats of the same builds earlier in the
-session gave the same ordering within 2%.
+The recorded ratios for the canonical source reproduce: direct wasm 2.86x-2.94x Rust
+(recorded 5,355.8 / 1,871.8 = 2.86x), LLVM wasm 1.10x-1.14x (recorded 2,078.0 / 1,871.8 =
+1.11x). Absolute times are 3-7% higher on a shared machine. The ordering is the same in all
+three runs; the only Clever module ahead of Rust is the lazy source through LLVM with the
+inlining threshold (0.950x-0.986x).
 
 New finding: the field formulation matters much more for the direct backend than for LLVM.
-Switching to the noncanonical source makes direct wasm **2.1x faster** (5,522.8 -> 2,604.3 ns),
-versus 1.08x-1.15x through LLVM. A likely cause, not yet profiled: the canonical field code
-is branchy (`if` on carries and borrows, `canon` after every operation), which LLVM can
-if-convert, whereas the direct backend emits Flow branches as wasm `if`s; the noncanonical code
-computes carries arithmetically. The
-direct backend stays 1.35x behind Rust on the lazy source; the remaining gap is the 64x64
-multiply legalization and helper-call overhead described above, which the Flow optimizer
-does not address (it gains about 7% here).
+Switching to the noncanonical source makes direct wasm **2.1x faster** (5,522.8 -> 2,604.3 ns
+pre-rebase, 5,656.4 -> 2,661.1 ns post-rebase #2), versus 1.08x-1.16x through LLVM. A likely
+cause, not yet profiled: the canonical field code is branchy (`if` on carries and borrows,
+`canon` after every operation), which LLVM can if-convert, whereas the direct backend emits
+Flow branches as wasm `if`s; the noncanonical code computes carries arithmetically. The direct
+backend stays 1.34x-1.38x behind Rust on the lazy source; the remaining gap is the 64x64
+multiply legalization and helper-call overhead described above, which the Flow optimizer does
+not address (7-10% less time here).
