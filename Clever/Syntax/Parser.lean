@@ -213,7 +213,61 @@ partial def parseUnary : P Expr := do
     bump_
     let a ← parseUnary
     return .unary t.pos op a
-  | none => parsePrimary
+  | none => parsePostfix
+
+partial def parsePostfix : P Expr := do
+  let start := (← peek).pos
+  let mut e ← parsePrimary
+  repeat
+    let t ← peek
+    match t.tok with
+    | .dot => bump_; e ← parseMember start e
+    | .lbracket =>
+      bump_
+      let idx ← withNl true do
+        let x ← parseExpr
+        expect_ .rbracket "`]` to close the index"
+        pure x
+      e := .index start e idx
+    | .newline =>
+      let (t2, j) ← peekPastNl
+      if t2.tok == .dot then
+        jumpTo (j + 1)
+        e ← parseMember start e
+      else break
+    | _ => break
+  return e
+
+/-- After `recv.`: a field read or a method call (`start` = first token of `recv`). -/
+partial def parseMember (start : Pos) (recv : Expr) : P Expr := do
+  let t ← peek
+  if t.tok == .dot then
+    failAt t.pos "`..` ranges are not supported; write `lo until hi`"
+  let (_, name) ← expectIdent "a field or method name after `.`"
+  if (← peekTok) == .lparen then
+    let args ← parseArgs
+    return .methodCall start recv name args
+  return .field start recv name
+
+partial def parseArgs : P (List Arg) := do
+  expect_ .lparen "`(`"
+  withNl true (commaList .rparen parseArg)
+
+partial def parseArg : P Arg := do
+  let t ← peek
+  let s ← get
+  match t.tok with
+  | .ident n =>
+    let j := skipNlFrom s (s.i + 1)
+    if (tokAt s j).tok == .assign then
+      jumpTo (j + 1)
+      let v ← parseExpr
+      return .mk t.pos (some n) v
+    let v ← parseExpr
+    return .mk t.pos none v
+  | _ =>
+    let v ← parseExpr
+    return .mk t.pos none v
 
 partial def parsePrimary : P Expr := do
   let t ← peek
@@ -221,7 +275,12 @@ partial def parsePrimary : P Expr := do
   | .intLit v suf _ => bump_; return .intLit t.pos v suf
   | .kw .true => bump_; return .boolLit t.pos true
   | .kw .false => bump_; return .boolLit t.pos false
-  | .ident n => bump_; return .ident t.pos n
+  | .ident n =>
+    bump_
+    if (← peekTok) == .lparen then
+      let args ← parseArgs
+      return .call t.pos n args
+    return .ident t.pos n
   | .lparen =>
     bump_
     withNl true do

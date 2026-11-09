@@ -273,20 +273,41 @@ def firstDecl (src : String) : Option Decl :=
 #guard pexpr "-a * b" == "(* (neg a) b)"
 #guard pexpr "!a && ~b == c" == "(&& (! a) (== (~ b) c))"
 #guard pexpr "- -x" == "(neg (neg x))"
+#guard pexpr "-x.toU64()" == "(neg (.toU64 x))"
 #guard pexpr "(a + b) * c" == "(* (+ a b) c)"
 #guard pexpr "((a))" == "a"
 #guard pexpr "()" == "()"
 #guard pexpr "true && false" == "(&& true false)"
 #guard pexpr "0xFFu8 +% 1u8" == "(+% 255:u8 1:u8)"
 
+/-! ## Expressions: postfix, calls, literals -/
+
+#guard pexpr "f()" == "(call f)"
+#guard pexpr "mulHi(a, b)" == "(call mulHi a b)"
+#guard pexpr "R(f1 = a, f2 = b + 1)" == "(call R f1=a f2=(+ b 1))"
+#guard pexpr "R(1, x = 2,)" == "(call R 1 x=2)"
+#guard pexpr "f(a == b)" == "(call f (== a b))"
+#guard pexpr "x.toU64()" == "(.toU64 x)"
+#guard pexpr "x.truncU32().toU128()" == "(.toU128 (.truncU32 x))"
+#guard pexpr "r.copy(f2 = b)" == "(.copy r f2=b)"
+#guard pexpr "r.f.g" == "(. (. r f) g)"
+#guard pexpr "a[i][j + 1]" == "(idx (idx a i) (+ j 1))"
+#guard pexpr "s[i].x.toU64()" == "(.toU64 (. (idx s i) x))"
+#guard pexpr "f(x)[0].y" == "(. (idx (call f x) 0) y)"
+#guard pexpr "(1).toU64()" == "(.toU64 1)"
+#guard pexpr "rotl(x, 3u32) ^ rotr(x, 5u32)" == "(^ (call rotl x 3:u32) (call rotr x 5:u32))"
+
 /-! ## Newlines inside brackets and after operators -/
 
+#guard pexpr "f(\n  a,\n  b\n)" == "(call f a b)"
 #guard pexpr "(a\n + b)" == "(+ a b)"
 #guard pexpr "(a\n - b)" == "(- a b)"
 #guard pexpr "a +\n  b" == "(+ a b)"
 #guard pexpr "a &&\n\n b" == "(&& a b)"
 #guard pexpr "a\n  && b\n  || c" == "(|| (&& a b) c)"
 #guard pexpr "a\n  +% b" == "(+% a b)"
+#guard pexpr "x\n  .toU64()\n  .truncU32()" == "(.truncU32 (.toU64 x))"
+#guard pexpr "R(\n  f1 =\n    a,\n  f2 = b)" == "(call R f1=a f2=b)"
 #guard pexpr "\n  42" == "42"
 
 /-! ## Declarations -/
@@ -305,12 +326,23 @@ def firstDecl (src : String) : Option Decl :=
 #guard (match firstDecl "fun f() = (a) + b" with
   | some (.func { body := .expr (.binary p _ (.ident pa _) _), .. }) => p == ⟨1, 11⟩ && pa == ⟨1, 12⟩
   | _ => false)
+#guard (match firstDecl "fun f() = (a + b).toU64()" with
+  | some (.func { body := .expr (.methodCall p (.binary pb _ _ _) _ _), .. }) =>
+    p == ⟨1, 11⟩ && pb == ⟨1, 12⟩
+  | _ => false)
+#guard (match firstDecl "fun f() = -x.y" with
+  | some (.func { body := .expr (.unary p _ (.field pf _ _)), .. }) => p == ⟨1, 11⟩ && pf == ⟨1, 12⟩
+  | _ => false)
 #guard (match firstDecl "fun f(a: U64,\n      b: &mut U8) = a" with
   | some (.func d) => d.params.map (fun p => (p.pos, p.ty.pos)) == [(⟨1, 7⟩, ⟨1, 10⟩), (⟨2, 7⟩, ⟨2, 15⟩)]
   | _ => false)
 #guard (match firstDecl "fun f() = a +\n b * c" with
   | some (.func { body := .expr (.binary p .add (.ident pa _) (.binary pm .mul (.ident pb _) _)), .. }) =>
     p == ⟨1, 11⟩ && pa == ⟨1, 11⟩ && pm == ⟨2, 2⟩ && pb == ⟨2, 2⟩
+  | _ => false)
+#guard (match firstDecl "fun f() = R(a = 1,\n  b = 2)" with
+  | some (.func { body := .expr (.call p _ [a1, a2]), .. }) =>
+    p == ⟨1, 11⟩ && a1.pos == ⟨1, 13⟩ && a2.pos == ⟨2, 3⟩ && a2.value.pos == ⟨2, 7⟩
   | _ => false)
 
 /-! ## Errors -/
@@ -326,10 +358,13 @@ def firstDecl (src : String) : Option Decl :=
 #guard perr "fun f(a: Array) = a" == "1:15: expected `<` after `Array` (write `Array<T, N>`), got `)`"
 #guard perr "fun f(a: &&U64) = a" == "1:10: `&&`: a parameter cannot borrow a borrow"
 #guard perr "fun f(a: 3) = a" == "1:10: expected a type, got integer `3`"
+#guard perr "fun f() = x.3" == "1:13: expected a field or method name after `.`, got integer `3`"
+#guard perr "fun f() = a[1" == "1:14: expected `]` to close the index, got end of file"
 #guard perr "fun f() = 1 +% \n\n" == "3:1: expected an expression, got end of file"
 #guard perr "fun f() = 12abc" == "1:11: invalid suffix `abc` on integer literal `12abc` (expected u8, u16, u32, u64 or u128)"
 #guard perr "fun f() = a ++ b" == "1:14: expected an expression, got `+`"
 #guard pexpr "a -% -b" == "(-% a (neg b))"
+#guard perr "fun f() = f(a, b" == "1:17: expected `,` or `)`, got end of file"
 
 /-! ## Scale: long inputs must not overflow the stack -/
 
