@@ -250,8 +250,8 @@ def read_vectors():
     return out
 
 
-def oracle_perm(n):
-    code, so, _ = sh([ORACLE, "perm", str(n)], timeout=600)
+def oracle_perm(oracle, n):
+    code, so, _ = sh([oracle, "perm", str(n)], timeout=600)
     if code != 0:
         return None
     vals = [int(l) for l in so.split() if l.isdigit()]
@@ -259,19 +259,29 @@ def oracle_perm(n):
 
 
 def poseidon_calls(source_name, opts):
-    """Extra rows for poseidon2: [(row label, calls, interp_ok)]."""
+    """Extra rows for poseidon2: [(row label, calls, interpreter / Lean subset, problem)].
+
+    `problem` is None, ("skip", why) when the Rust oracle is disabled or not installed, or
+    ("ERR", why) when it fails for some N; those rows show the reason instead of silently
+    disappearing (a missing oracle is not a failure: the reference vectors still run)."""
     rows = []
     vec = read_vectors()
     calls = [(fn, [str(n), str(i)], str(v))
              for fn in ("perm_chain_out", "perm_chain_out_fast")
              for n, vals in sorted(vec.items()) for i, v in enumerate(vals)]
     small = [c for c in calls if int(c[1][0]) <= opts.interp_max_perms]
-    rows.append(("poseidon2 vs ref vectors", calls, small))
-    if os.path.exists(ORACLE) and not opts.no_oracle:
-        ocalls = []
+    rows.append(("poseidon2 vs ref vectors", calls, small, None))
+    label = "poseidon2 vs Rust oracle"
+    if opts.no_oracle:
+        rows.append((label, [], [], ("skip", "--no-oracle")))
+    elif not os.path.exists(opts.oracle):
+        rows.append((label, [], [], ("skip", f"Rust oracle not found: {opts.oracle}")))
+    else:
+        ocalls, failed = [], []
         for n in opts.oracle_perms:
-            vals = oracle_perm(n)
+            vals = oracle_perm(opts.oracle, n)
             if vals is None:
+                failed.append(n)
                 continue
             ocalls += [("perm_chain_out", [str(n), str(i)], str(v)) for i, v in enumerate(vals)]
             x = 0
@@ -280,7 +290,8 @@ def poseidon_calls(source_name, opts):
             ocalls.append(("perm_chain_xor", [str(n)], str(x)))
             ocalls.append(("perm_chain_xor_fast", [str(n)], str(x)))
         osmall = [c for c in ocalls if int(c[1][0]) <= opts.interp_max_perms]
-        rows.append(("poseidon2 vs Rust oracle", ocalls, osmall))
+        problem = ("ERR", f"`{opts.oracle} perm N` failed for N in {failed}") if failed else None
+        rows.append((label, ocalls, osmall, problem))
     return rows
 
 
@@ -309,6 +320,7 @@ def main(argv):
                          "and the Lean model")
     ap.add_argument("--oracle-perms", type=lambda s: [int(x) for x in s.split(",")],
                     default=[1, 3, 100, 5000])
+    ap.add_argument("--oracle", default=ORACLE, help="Rust oracle binary (`ORACLE perm N`)")
     ap.add_argument("--no-oracle", action="store_true")
     ap.add_argument("-v", "--verbose", action="store_true", help="list every failing call")
     o = ap.parse_args(argv)
@@ -332,6 +344,7 @@ def main(argv):
     # targets run, and wait for all of them before printing the table.
     lean_pool = cf.ThreadPoolExecutor(max(1, o.jobs // 2))
     lean_jobs = []
+    notes = []  # row-level reasons (skipped or failed reference checks), printed once
     for src in collect(o):
         name = os.path.splitext(os.path.basename(src))[0]
         stem = os.path.splitext(src)[0]
@@ -364,7 +377,7 @@ def main(argv):
             for t in TARGETS:
                 cells[t].err("check failed") if t in targets else cells[t].skip()
             rows.append((rel, "run", cells))
-            for label, ecalls, _ in extra:
+            for label, *_ in extra:
                 ec = {k: Cell() for k in ["check"] + TARGETS}
                 for t in TARGETS:
                     ec[t].err("check failed") if t in targets else ec[t].skip()
@@ -384,9 +397,16 @@ def main(argv):
         else:
             cells["lean"].skip()
         rows.append((rel, "run", cells))
-        for label, ecalls, esmall in extra:
+        for label, ecalls, esmall, problem in extra:
             ec = {k: Cell() for k in ["check"] + TARGETS}
             ec["check"].skip()
+            if problem is not None:
+                kind, why = problem
+                for t in TARGETS:
+                    ec[t].err(why) if kind == "ERR" and t in targets else ec[t].skip(why)
+                notes.append(f"[{label}] {'ERR' if kind == 'ERR' else 'skipped'}: {why}")
+                rows.append((label, "run", ec))
+                continue
             if "interp" in targets:
                 r.interp(rel, esmall, ec["interp"])
             else:
@@ -418,10 +438,13 @@ def main(argv):
     print("-" * (w + 2 + 14 * len(cols)))
     # ---- details
     shown = 0
+    for n in notes:
+        print(n)
+    noted = {n[1:].split("]", 1)[0] for n in notes}
     for label, _, cells in rows:
         for c in cols:
             cell = cells[c]
-            if cell.status == "ERR" and cell.note != "check failed":
+            if cell.status == "ERR" and cell.note != "check failed" and label not in noted:
                 print(f"[{label} / {c}] ERR: {cell.note}")
             limit = len(cell.fails) if o.verbose else 3
             for f in cell.fails[:limit]:
