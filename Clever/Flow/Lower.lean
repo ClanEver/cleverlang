@@ -85,8 +85,11 @@ structure Ctx where
   consts : Std.HashMap String Core.Const
   sret   : Option Operand := none
   fname  : String := ""
+  /-- Expand small literal loops to expose fixed array accesses to Optimize. -/
+  unroll : Bool := false
 
 structure St where
+  unrollLeft : Nat := 128
   locals   : Array Local := #[]
   prologue : Array Inst := #[]
   code     : Array Inst := #[]
@@ -704,6 +707,17 @@ partial def stmt (s : Core.Stmt) : M Unit := do
     let lv ← if pureE hi then pure lv else stabilize lv
     let hv ← need (← scalar hi)
     let hv ← stabilize hv
+    if (← read).unroll then
+      if let .imm _ a := lv then
+        if let .imm _ b := hv then
+          -- The bounds were evaluated above, exactly once and left-to-right.
+          -- Every iteration gets fresh temps; return/trap retain their original order.
+          if b - a ≤ 16 && b - a ≤ (← get).unrollLeft then
+            modify fun s => { s with unrollLeft := s.unrollLeft - (b - a) }
+            for k in [a:b] do
+              bindVar var (.val (some (.imm fw k)))
+              body.forM stmt
+            return
     let i ← fresh (.bv fw) var true
     emit (.mov i lv)
     let exit ← newLabel "for_end"
@@ -822,10 +836,10 @@ Contract (see `Clever/Flow/IR.lean` for the IR rules):
 * names (functions, imports, data segments) are preserved; locals get fresh ids.
 
 Laws are not lowered. Errors (only for unsupported constructs) are plain messages. -/
-def lowerProgram (p : Core.Program) : Except String Module := do
+def lowerProgram (p : Core.Program) (unroll : Bool := false) : Except String Module := do
   let env := p.recordEnv
   let ctx : Ctx := {
-    env
+    env, unroll
     funcs := p.funcs.foldl (fun m f => m.insert f.name f) {}
     consts := p.consts.foldl (fun m c => m.insert c.name c) {} }
   let mut fs : Array Func := #[]
