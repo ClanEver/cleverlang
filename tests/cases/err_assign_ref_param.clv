@@ -1,0 +1,4 @@
+// assigning through a read-only `&` parameter
+fun f(a: &U64) {
+  a = 1u64
+}

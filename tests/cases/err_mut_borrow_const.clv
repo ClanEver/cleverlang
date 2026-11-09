@@ -1,0 +1,8 @@
+// a `const` cannot be passed as `&mut`
+const T: Array<U64, 2> = [1, 2]
+fun g(a: &mut Array<U64, 2>) {
+  a[0] = 5u64
+}
+fun f() {
+  g(T)
+}

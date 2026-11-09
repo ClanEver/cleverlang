@@ -1,0 +1,6 @@
+// assigning to a `val` binding
+fun f(): U32 {
+  val x = 1u32
+  x = 2u32
+  x
+}

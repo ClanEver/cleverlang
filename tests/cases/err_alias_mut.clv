@@ -1,0 +1,9 @@
+// the same variable passed as `&mut` and as another argument
+fun two(a: &mut U64, b: &mut U64) {
+  a = b
+}
+fun f(): U64 {
+  var x = 1u64
+  two(x, x)
+  x
+}

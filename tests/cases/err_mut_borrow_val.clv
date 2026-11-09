@@ -1,0 +1,9 @@
+// a `val` cannot be passed as `&mut`
+fun inc(x: &mut U64) {
+  x = x + 1u64
+}
+fun f(): U64 {
+  val y = 1u64
+  inc(y)
+  y
+}

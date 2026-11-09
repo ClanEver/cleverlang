@@ -1,0 +1,6 @@
+// the `for` variable is immutable
+fun f(): U32 {
+  var s = 0u32
+  for (i in 0u32 until 3u32) { i = 5u32 }
+  s
+}
