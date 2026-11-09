@@ -10,10 +10,18 @@ Owner: legalization component. Each rewrite must preserve the interpreter semant
 ## Targets
 * `interp` — identity.
 * `c` — identity (C has `unsigned __int128`); the module is checked for `mulhiU` at 128 bits.
-* `wasm`, `wgsl` — not implemented yet.
+* `wasm` — values are `bv 32`, `bv 64` or `ptr`:
+  - **narrow** `bv 1/8/16` live in `bv 32` locals holding the zero-extended value (so a widened
+    boolean is 0 or 1). Ops are done at 32 bits and re-masked where the result could exceed the
+    width (`add sub mul shl not`, rotates); `udiv urem and or xor lshr` and comparisons need no
+    mask; `mulhiU` is `mul` + `lshr`. Loads/stores of narrow widths use the relaxed forms.
+  - **native** `bv 32/64` stay, except `mulhiU` (64: four 32×32→64 multiplies on halves;
+    32: via a 64-bit product).
+  - comparisons write `bv 32` (relaxed form) and every condition is a `bv 32`;
+  - not implemented yet: `bv 128` values, memory instructions and calls.
+* `wgsl` — not implemented yet.
 
-Every rewrite is meant to be checked with `validate`, which encodes the typing rules of
-`IR.lean`: exact forms for Lower's output (and C), relaxed forms for widened targets.
+After a wasm rewrite the result is checked with `validate`.
 -/
 
 namespace Clever.Flow.Legalize
@@ -212,6 +220,370 @@ def validate (t : Option Target) (m : Module) : Except String Unit := do
 
 end Validate
 
+/-! ## Rewriting machinery -/
+
+/-- Per-target configuration of the wasm/wgsl rewrite. -/
+structure Cfg where
+  target : Target
+  /-- Width of one limb of a split pair. -/
+  limb   : W
+  /-- The width that is split into a `(lo, hi)` pair of limbs. -/
+  wide   : W
+  /-- Width of booleans (comparison results, conditions). -/
+  boolW  : W
+  /-- Widths stored widened (zero-extended) in `bv 32`. -/
+  narrow : List W
+  /-- Widths kept as they are. -/
+  native : List W
+  fname  : String := ""
+
+def wasmCfg : Cfg :=
+  { target := .wasm, limb := .w64, wide := .w128, boolW := .w32,
+    narrow := [.w1, .w8, .w16], native := [.w32, .w64] }
+
+inductive Cat where
+  | narrow | native
+  deriving BEq, Inhabited
+
+/-- How an original local is represented after the rewrite. -/
+inductive Rep where
+  /-- One local of (physical) width `w`. -/
+  | one (id : LocalId) (w : W)
+  | ptr (id : LocalId)
+  deriving Inhabited
+
+/-- A rewritten operand. -/
+inductive LV where
+  | one (o : Operand) (w : W)
+  | ptr (o : Operand)
+  deriving Inhabited
+
+structure LSt where
+  locals  : Array Local := #[]
+  next    : Nat := 0
+  code    : Array Inst := #[]
+  reps    : Std.HashMap LocalId Rep := {}
+
+abbrev LM := ReaderT Cfg (StateT LSt (Except String))
+
+instance {α : Type} : Inhabited (LM α) := ⟨throw "Legalize: internal error"⟩
+
+def lfail {α : Type} (msg : String) : LM α := do
+  let c ← read
+  throw s!"Legalize ({c.target}): in function `{c.fname}`: {msg}"
+
+def catOf (w : W) : LM Cat := do
+  let c ← read
+  if c.narrow.contains w then pure .narrow
+  else if c.native.contains w then pure .native
+  else lfail s!"{w} values are not supported on {c.target}"
+
+def physOf (w : W) : LM W := do
+  match ← catOf w with
+  | .narrow => pure .w32
+  | .native => pure w
+
+def freshL (ty : VTy) (name : String := "lg") (mutable : Bool := false) : LM LocalId := do
+  let s ← get
+  set { s with next := s.next + 1, locals := s.locals.push { id := s.next, name, ty, mutable } }
+  pure s.next
+
+def emitL (i : Inst) : LM Unit := modify fun s => { s with code := s.code.push i }
+
+def collectL {α : Type} (k : LM α) : LM (α × List Inst) := do
+  let saved := (← get).code
+  modify fun s => { s with code := #[] }
+  let r ← k
+  let body := (← get).code
+  modify fun s => { s with code := saved }
+  pure (r, body.toList)
+
+def imm (w : W) (n : Nat) : Operand := .imm w (n % w.modulus)
+
+/-- `a op_w b` into a fresh temp (comparisons: a `boolW` temp). -/
+def bn (op : BinOp) (w : W) (a b : Operand) : LM Operand := do
+  let c ← read
+  let d ← freshL (if op.isComparison then .bv c.boolW else .bv w)
+  emitL (.bin d op w a b)
+  pure (.local d)
+
+def notL (w : W) (a : Operand) : LM Operand := do
+  let d ← freshL (.bv w)
+  emitL (.not d w a)
+  pure (.local d)
+
+def zextL (f t : W) (a : Operand) : LM Operand := do
+  if f == t then pure a
+  else
+    let d ← freshL (.bv t)
+    emitL (.zext d f t a)
+    pure (.local d)
+
+def truncL (f t : W) (a : Operand) : LM Operand := do
+  if f == t then pure a
+  else
+    let d ← freshL (.bv t)
+    emitL (.trunc d f t a)
+    pure (.local d)
+
+def selL (ty : VTy) (c a b : Operand) : LM Operand := do
+  let d ← freshL ty
+  emitL (.select d ty c a b)
+  pure (.local d)
+
+def repOf (id : LocalId) : LM Rep := do
+  match (← get).reps[id]? with
+  | some r => pure r
+  | none => lfail s!"unknown local {id}"
+
+def rd (o : Operand) : LM LV := do
+  match o with
+  | .imm w n =>
+    match ← catOf w with
+    | .narrow => pure (.one (.imm .w32 n) .w32)
+    | .native => pure (.one (.imm w n) w)
+  | .local id =>
+    match ← repOf id with
+    | .one i w => pure (.one (.local i) w)
+    | .ptr i => pure (.ptr (.local i))
+
+def rdOne (o : Operand) : LM (Operand × W) := do
+  match ← rd o with
+  | .one x w => pure (x, w)
+  | _ => lfail s!"expected a single value for {repr o}"
+
+/-- Flatten a rewritten operand into call arguments / return values. -/
+def LV.flat : LV → List Operand
+  | .one x _ => [x]
+  | .ptr x => [x]
+
+def Rep.flat : Rep → List LocalId
+  | .one i _ => [i]
+  | .ptr i => [i]
+
+def flatTy (t : VTy) : LM (List VTy) := do
+  match t with
+  | .ptr =>
+    unless (← read).target.supports .ptr do lfail "pointers are not supported"
+    pure [.ptr]
+  | .bv w =>
+    match ← catOf w with
+    | .narrow => pure [.bv .w32]
+    | .native => pure [.bv w]
+
+/-- Turn any value into a target condition (`boolW`, true iff nonzero). -/
+def cond (o : Operand) : LM Operand := do
+  let c ← read
+  match ← rd o with
+  | .one x w => if w == c.boolW then pure x else bn .ne w x (.imm w 0)
+  | .ptr _ => lfail "pointer used as a condition"
+
+/-! ## Limb arithmetic -/
+
+/-- High half of the `2L`-bit product at the limb width, from four multiplies on `L/2`-bit
+halves (each product fits in `L` bits; the middle sum is `< 3·2^(L/2)`). -/
+def mulhiLimb (a b : Operand) : LM Operand := do
+  let L := (← read).limb
+  let h := L.bits / 2
+  let m := imm L (2 ^ h - 1)
+  let sh := imm L h
+  let al ← bn .and L a m
+  let ah ← bn .lshr L a sh
+  let bl ← bn .and L b m
+  let bh ← bn .lshr L b sh
+  let ll ← bn .mul L al bl
+  let lh ← bn .mul L al bh
+  let hl ← bn .mul L ah bl
+  let hh ← bn .mul L ah bh
+  let llh ← bn .lshr L ll sh
+  let lhl ← bn .and L lh m
+  let hll ← bn .and L hl m
+  let mid0 ← bn .add L llh lhl
+  let mid ← bn .add L mid0 hll
+  let lhh ← bn .lshr L lh sh
+  let hlh ← bn .lshr L hl sh
+  let midh ← bn .lshr L mid sh
+  let r0 ← bn .add L hh lhh
+  let r1 ← bn .add L r0 hlh
+  bn .add L r1 midh
+
+/-- `(x << k) | (x >> s)` rotation on a single value of width `w` held in a `p`-bit local
+(`p = w` or a widened narrow value), rotate amount `k mod w`, result masked to `w` bits. -/
+def rotSingle (left : Bool) (w p : W) (x k : Operand) : LM Operand := do
+  if w == .w1 then pure x
+  else
+    let k' ← bn .and p k (imm p (w.bits - 1))
+    let s0 ← bn .sub p (imm p w.bits) k'
+    let s ← bn .and p s0 (imm p (w.bits - 1))
+    let (u, v) ← if left then do pure (← bn .shl p x k', ← bn .lshr p x s)
+                 else do pure (← bn .lshr p x k', ← bn .shl p x s)
+    let o ← bn .or p u v
+    if w == p then pure o else bn .and p o (imm p w.mask)
+
+/-! ## Instruction rewrite -/
+
+def writeOne (dst : LocalId) (v : Operand) : LM Unit := do
+  match ← repOf dst with
+  | .one d _ => emitL (.mov d v)
+  | .ptr d => emitL (.mov d v)
+
+/-- Write a boolean (`boolW`, 0/1) into `dst`, whatever its representation. -/
+def writeBool (dst : LocalId) (b : Operand) : LM Unit := do
+  let c ← read
+  match ← repOf dst with
+  | .one d w =>
+    if w == c.boolW then emitL (.mov d b)
+    else if w.bits > c.boolW.bits then emitL (.zext d c.boolW w b)
+    else
+      -- boolean into a narrower local (wasm 0/1 i32 into a native bv1: not reachable)
+      emitL (.trunc d c.boolW w b)
+  | .ptr _ => lfail "boolean written to a pointer"
+
+/-- Comparison of two rewritten operands at original width `w`; returns a `boolW` value. -/
+def cmpLV (op : BinOp) (_w : W) (A B : LV) : LM Operand := do
+  match A, B with
+  | .one x p, .one y _ =>
+    bn op p x y
+  | _, _ => lfail s!"{op.mnemonic}: operand shapes differ"
+
+def nativeBin (d : LocalId) (op : BinOp) (w : W) (x y : Operand) : LM Unit := do
+  let c ← read
+  if op == .mulhiU then
+    if w == c.limb then emitL (.mov d (← mulhiLimb x y))
+    else if w == .w32 then
+      -- wasm: through a 64-bit product
+      let zx ← zextL .w32 .w64 x
+      let zy ← zextL .w32 .w64 y
+      let p ← bn .mul .w64 zx zy
+      let h ← bn .lshr .w64 p (imm .w64 32)
+      emitL (.trunc d .w64 .w32 h)
+    else lfail s!"mulhiU at {w}"
+  else emitL (.bin d op w x y)
+
+def narrowBin (d : LocalId) (op : BinOp) (w : W) (x y : Operand) : LM Unit := do
+  let p := W.w32
+  match op with
+  | .add | .sub | .mul | .shl =>
+    let t ← bn op p x y
+    emitL (.bin d .and p t (imm p w.mask))
+  | .mulhiU =>
+    let t ← bn .mul p x y
+    emitL (.bin d .lshr p t (imm p w.bits))
+  | .udiv | .urem | .and | .or | .xor | .lshr => emitL (.bin d op p x y)
+  | .rotl | .rotr => emitL (.mov d (← rotSingle (op == .rotl) w p x y))
+  | _ => lfail s!"narrowBin: {op.mnemonic}"
+
+partial def legInst (i : Inst) : LM Unit := do
+  match i with
+  | .bin dst op w a b =>
+    unless op.validAt w do lfail s!"{op.mnemonic} at width {w} is ill-formed"
+    let A ← rd a
+    let B ← rd b
+    if op.isComparison then writeBool dst (← cmpLV op w A B)
+    else
+      match ← catOf w, A, B with
+      | .narrow, .one x _, .one y _ =>
+        let .one d _ ← repOf dst | lfail "bin: dst shape"
+        narrowBin d op w x y
+      | .native, .one x _, .one y _ =>
+        let .one d _ ← repOf dst | lfail "bin: dst shape"
+        nativeBin d op w x y
+      | _, _, _ => lfail s!"{op.mnemonic}: operand shapes"
+  | .not dst w a =>
+    match ← catOf w, ← rd a, ← repOf dst with
+    | .narrow, .one x _, .one d _ => emitL (.bin d .xor .w32 x (imm .w32 w.mask))
+    | .native, .one x _, .one d _ => emitL (.not d w x)
+    | _, _, _ => lfail "not: shapes"
+  | .zext dst _ _ a =>
+    match ← repOf dst, ← rd a with
+    | .one d p', .one x p =>
+      if p == p' then emitL (.mov d x)
+      else if p.bits < p'.bits then emitL (.zext d p p' x)
+      else lfail "zext: physical widths"
+    | _, _ => lfail "zext: shapes"
+  | .trunc dst f t a =>
+    match ← repOf dst, ← rd a with
+    | .one d p', A =>
+      let (x, p) ← match A with
+        | .one x p => pure (x, p)
+        | .ptr _ => lfail "trunc of a pointer"
+      let needMask := t.bits < p'.bits && t.bits < f.bits
+      if p.bits > p'.bits then
+        if needMask then
+          let y ← truncL p p' x
+          emitL (.bin d .and p' y (imm p' t.mask))
+        else emitL (.trunc d p p' x)
+      else if p == p' then
+        if needMask then emitL (.bin d .and p' x (imm p' t.mask))
+        else emitL (.mov d x)
+      else lfail "trunc: physical widths"
+    | _, _ => lfail "trunc: shapes"
+  | .select dst ty cnd a b =>
+    let cv ← cond cnd
+    match ← repOf dst, ← rd a, ← rd b with
+    | .one d p, .one x _, .one y _ => emitL (.select d (.bv p) cv x y)
+    | .ptr d, .ptr x, .ptr y => emitL (.select d .ptr cv x y)
+    | _, _, _ => lfail s!"select ({ty}): shapes"
+  | .mov dst src =>
+    match ← repOf dst, ← rd src with
+    | .one d _, .one x _ => emitL (.mov d x)
+    | .ptr d, .ptr x => emitL (.mov d x)
+    | _, _ => lfail "mov: shapes"
+  | .alloca .. | .dataAddr .. | .addr .. | .load .. | .store .. | .memcpy .. | .memset ..
+  | .call .. => lfail "memory and call instructions are not implemented"
+  | .trap r => emitL (.trap r)
+  | .block l body =>
+    let (_, b) ← collectL (body.forM legInst)
+    emitL (.block l b)
+  | .loop l body =>
+    let (_, b) ← collectL (body.forM legInst)
+    emitL (.loop l b)
+  | .ite cnd t e =>
+    let cv ← cond cnd
+    let (_, t') ← collectL (t.forM legInst)
+    let (_, e') ← collectL (e.forM legInst)
+    emitL (.ite cv t' e')
+  | .br l => emitL (.br l)
+  | .brIf cnd l =>
+    let cv ← cond cnd
+    emitL (.brIf cv l)
+  | .ret vs =>
+    let vs' ← vs.mapM fun v => do pure (← rd v).flat
+    emitL (.ret vs'.flatten)
+
+def legFunc (f : Func) : LM Func := do
+  let c ← read
+  modify fun s => { s with next := f.nextLocalId }
+  -- representation of every original local (the lo limb keeps the original id)
+  for l in f.locals do
+    let push (ty : VTy) (name : String) : LM Unit :=
+      modify fun s => { s with locals := s.locals.push { l with ty, name } }
+    match l.ty with
+    | .ptr =>
+      unless c.target.supports .ptr do lfail "pointers (aggregates, borrows) are not supported"
+      push .ptr l.name
+      modify fun s => { s with reps := s.reps.insert l.id (.ptr l.id) }
+    | .bv w =>
+      match ← catOf w with
+      | .narrow =>
+        push (.bv .w32) l.name
+        modify fun s => { s with reps := s.reps.insert l.id (.one l.id .w32) }
+      | .native =>
+        push (.bv w) l.name
+        modify fun s => { s with reps := s.reps.insert l.id (.one l.id w) }
+  let params ← f.params.mapM fun p => do pure (← repOf p).flat
+  let results ← f.results.mapM flatTy
+  let (_, body) ← collectL (f.body.forM legInst)
+  pure { f with params := params.flatten, results := results.flatten,
+                locals := (← get).locals.toList, body }
+
+def legalizeWith (c : Cfg) (m : Module) : Except String Module := do
+  let mut fs : Array Func := #[]
+  for f in m.funcs do
+    let (f', _) ← ((legFunc f).run { c with fname := f.name }).run {}
+    fs := fs.push f'
+  pure { m with funcs := fs.toList, target := some c.target }
+
 /-- `mulhiU` must not occur at 128 bits in any module. -/
 partial def checkMulhi (m : Module) : Except String Unit := do
   for f in m.funcs do go f.name f.body
@@ -243,6 +615,10 @@ def legalize (t : Target) (m : Module) : Except String Module :=
   | .c => do
     checkMulhi m
     pure { m with target := some .c }
+  | .wasm => do
+    let m' ← legalizeWith wasmCfg m
+    validate (some .wasm) m'
+    pure m'
   | _ => .error s!"Legalize: not implemented for target {t}"
 
 end Clever.Flow.Legalize

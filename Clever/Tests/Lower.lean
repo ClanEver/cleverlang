@@ -12,7 +12,7 @@ it fails on reads of undefined locals, operands wider than the instruction width
 do not fit their destination, out-of-frame memory accesses and non-0/1 booleans in memory.
 
 1. **Legalize**: hand-built Flow functions for every op × width, compared on edge and random
-   inputs between the original module and its legalization (interp / C so far).
+   inputs between the original module and its wasm legalization.
 -/
 
 namespace Clever.Tests.LowerTest
@@ -376,7 +376,7 @@ def argsFor (op : BinOp) (w : W) (seed : Nat) : List (List Nat) :=
     | _ => ys
   (pairsOf xs ys).map fun (a, b) => [a, b]
 
-def targetsFor (_w : W) : List Target := [.interp, .c]
+def targetsFor (w : W) : List Target := if w == .w128 then [] else [.wasm]
 
 def legalizeTests : Except String (List String) := do
   let mut log : Array String := #[]
@@ -403,10 +403,16 @@ def legalizeTests : Except String (List String) := do
       let mNot : Module := { funcs := [mkFunc "f" [.bv w] [.bv w] [tmp 1 (.bv w)]
         [.not 1 w (.local 0), .ret [.local 1]]] }
       total := total + (← diffOn t mNot "f" ((values w.bits 3 20).map ([·])))
+      -- select whose condition is a value of width w (relaxed condition form)
+      let mSel : Module := { funcs := [mkFunc "f" [.bv w, .bv .w64, .bv .w64] [.bv .w64]
+        [tmp 3 (.bv .w64)] [.select 3 (.bv .w64) (.local 0) (.local 1) (.local 2),
+                            .ret [.local 3]]] }
+      if t == .wasm then
+        total := total + (← diffOn t mSel "f" ((values w.bits 4 12).map ([·, 11, 22])))
   -- zext / trunc between every pair of widths
   for f in allW do
     for t' in allW do
-      for tg in [Target.interp] do
+      for tg in (if f == .w128 || t' == .w128 then [] else [Target.wasm]) do
         let args := (values f.bits 8 16).map ([·])
         if f.bits ≤ t'.bits then
           let m : Module := { funcs := [mkFunc "f" [.bv f] [.bv t'] [tmp 1 (.bv t')]
