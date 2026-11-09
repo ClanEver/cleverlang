@@ -19,10 +19,14 @@ Owner: legalization component. Each rewrite must preserve the interpreter semant
     32: via a 64-bit product).
   - **pairs**: `bv 128` becomes `(lo, hi) : bv 64` (params and results: lo first). `add sub`
     with carry/borrow, `mul` = `lo·lo` (+ `mulhiU 64` expansion) + cross terms, bitwise per
-    limb, comparisons lexicographic.
+    limb, shifts by `n = amount.lo` with `n = 0 / n < 64 / n ≥ 64` cases, rotates as a half
+    swap plus a sub-64 rotation, comparisons lexicographic.
   - comparisons write `bv 32` (relaxed form) and every condition is a `bv 32`;
-  - not implemented yet: 128-bit shifts, rotates and division, memory instructions and calls.
+  - not implemented yet: 128-bit division, memory instructions and calls.
 * `wgsl` — not implemented yet.
+
+Shift amounts keep their precondition (`amount < w`, guaranteed by Lower's checks); the
+legalized shift code relies on it (for a pair it only reads `amount.lo`).
 
 After a wasm rewrite the result is checked with `validate`.
 -/
@@ -483,6 +487,73 @@ where
     let ll ← bn op L a.1 b.1
     bor hl (← band he ll)
 
+def slotL (name : String) : LM LocalId := do
+  let c ← read
+  freshL (.bv c.limb) name true
+
+/-- `a << n` / `a >> n` for a pair, `n < 2L` (the shift precondition). -/
+def pairShift (left : Bool) (a : Pair) (n : Operand) : LM Pair := do
+  let L := (← read).limb
+  let Lb := L.bits
+  let r0 ← slotL "sh_lo"
+  let r1 ← slotL "sh_hi"
+  let z ← bn .eq L n (imm L 0)
+  let (_, zb) ← collectL do
+    emitL (.mov r0 a.1)
+    emitL (.mov r1 a.2)
+  let (_, sb) ← collectL do
+    let s ← bn .sub L (imm L Lb) n
+    if left then
+      let h1 ← bn .shl L a.2 n
+      let h2 ← bn .lshr L a.1 s
+      emitL (.bin r1 .or L h1 h2)
+      emitL (.bin r0 .shl L a.1 n)
+    else
+      let l1 ← bn .lshr L a.1 n
+      let l2 ← bn .shl L a.2 s
+      emitL (.bin r0 .or L l1 l2)
+      emitL (.bin r1 .lshr L a.2 n)
+  let (_, bb) ← collectL do
+    let s ← bn .sub L n (imm L Lb)
+    if left then
+      emitL (.bin r1 .shl L a.1 s)
+      emitL (.mov r0 (imm L 0))
+    else
+      emitL (.bin r0 .lshr L a.2 s)
+      emitL (.mov r1 (imm L 0))
+  let (_, nzb) ← collectL do
+    let small ← bn .ult L n (imm L Lb)
+    emitL (.ite small sb bb)
+  emitL (.ite z zb nzb)
+  pure (.local r0, .local r1)
+
+/-- Rotate a pair left by `k mod 2L` (`k` = low limb of the amount; `2L` divides `2^L`). -/
+def pairRotl (a : Pair) (k : Operand) : LM Pair := do
+  let L := (← read).limb
+  let Lb := L.bits
+  let k' ← bn .and L k (imm L (2 * Lb - 1))
+  let hb ← bn .and L k' (imm L Lb)
+  let sw ← bn .ne L hb (imm L 0)
+  let x0 ← selL (.bv L) sw a.2 a.1
+  let x1 ← selL (.bv L) sw a.1 a.2
+  let m ← bn .and L k' (imm L (Lb - 1))
+  let r0 ← slotL "rot_lo"
+  let r1 ← slotL "rot_hi"
+  let z ← bn .eq L m (imm L 0)
+  let (_, zb) ← collectL do
+    emitL (.mov r0 x0)
+    emitL (.mov r1 x1)
+  let (_, nzb) ← collectL do
+    let s ← bn .sub L (imm L Lb) m
+    let t1 ← bn .shl L x0 m
+    let t2 ← bn .lshr L x1 s
+    emitL (.bin r0 .or L t1 t2)
+    let t3 ← bn .shl L x1 m
+    let t4 ← bn .lshr L x0 s
+    emitL (.bin r1 .or L t3 t4)
+  emitL (.ite z zb nzb)
+  pure (.local r0, .local r1)
+
 /-- `(x << k) | (x >> s)` rotation on a single value of width `w` held in a `p`-bit local
 (`p = w` or a widened narrow value), rotate amount `k mod w`, result masked to `w` bits. -/
 def rotSingle (left : Bool) (w p : W) (x k : Operand) : LM Operand := do
@@ -569,6 +640,10 @@ def pairBin (op : BinOp) (a b : Pair) : LM Pair := do
   | .sub => pairSub a b
   | .mul => pairMul a b
   | .and | .or | .xor => do pure (← bn op L a.1 b.1, ← bn op L a.2 b.2)
+  | .shl => pairShift true a b.1
+  | .lshr => pairShift false a b.1
+  | .rotl => pairRotl a b.1
+  | .rotr => do pairRotl a (← bn .sub L (imm L 0) b.1)
   | _ => lfail s!"pairBin: {op.mnemonic}"
 
 partial def legInst (i : Inst) : LM Unit := do

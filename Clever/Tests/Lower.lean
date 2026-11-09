@@ -384,7 +384,7 @@ def legalizeTests : Except String (List String) := do
   -- binary ops (local and immediate second operand)
   for w in allW do
     for op in arithOps ++ cmpOps do
-      if op.validAt w && !(w == .w128 && [BinOp.shl, .lshr, .rotl, .rotr, .udiv, .urem].contains op) then
+      if op.validAt w && !(w == .w128 && [BinOp.udiv, .urem].contains op) then
         for t in targetsFor w do
           let argss := argsFor op w (w.bits * 31 + op.mnemonic.length)
           total := total + (← diffOn t (binFunc op w) "f" argss)
