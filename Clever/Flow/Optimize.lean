@@ -83,6 +83,60 @@ structure InlineState where
   locals : List Local
   next : Nat
   budget : Nat := 4000
+  /-- Stack buffers of inlined callees, hoisted to the caller's prologue (`inlineAlways`). -/
+  hoisted : List Inst := []
+
+/-- Replace every `alloca` of an inlined body by a `memset` of the same bytes and collect the
+allocations, which move to the caller's prologue. An `alloca` is zero-filled where it
+executes; the hoisted buffer is zeroed at the same point, so the meaning is unchanged and
+stack use stays static even when the call site is in a loop. -/
+partial def hoistAllocas (xs : List Inst) : List Inst × List Inst :=
+  xs.foldl (fun (out, hs) i => match i with
+    | .alloca d size al =>
+      (out ++ (if size > 0 then [Inst.memset { base := .local d } 0 size] else []),
+       hs ++ [.alloca d size al])
+    | .block l b => let (b', h) := hoistAllocas b; (out ++ [.block l b'], hs ++ h)
+    | .loop l b => let (b', h) := hoistAllocas b; (out ++ [.loop l b'], hs ++ h)
+    | .ite c t e =>
+      let (t', h1) := hoistAllocas t
+      let (e', h2) := hoistAllocas e
+      (out ++ [.ite c t' e'], hs ++ h1 ++ h2)
+    | i => (out ++ [i], hs)) ([], [])
+
+/-- Replace every call of a function marked `inline_` by its body (SPEC-v1 §4.7, §6.4):
+`inline fun`s and the checking wrappers of functions with `requires`. No size budget;
+bodies with loops and stack slots included. It runs before interval and fact analysis, so
+constant arguments and the caller's facts reach the body's checks, and a wrapper's
+`requires` guards sit in the caller. Functions are total (no recursion), so this ends;
+`depth` only bounds a malformed module. -/
+partial def inlineAlways (m : Module) (depth : Nat) (xs : List Inst) :
+    StateM InlineState (List Inst) := do
+  let mut out := []
+  for i in xs do
+    match i with
+    | .call .direct ds name args =>
+      if let some f := m.findFunc? name then
+        if f.inline_ && depth > 0 then
+          let st : InlineState ← get
+          let base := st.next
+          let newLocals := f.locals.map fun l => { l with id := base + l.id }
+          let locals := st.locals.map fun l =>
+            if ds.contains l.id then { l with mutable := true } else l
+          set ({ st with locals := locals ++ newLocals, next := base + f.nextLocalId } : InlineState)
+          let exit := s!"inl_{base}_exit"
+          let body := rename (base + ·) (fun l => s!"inl_{base}_{l}") f.body
+          let (body, hs) := hoistAllocas (inlineReturns ds exit body)
+          modify fun s => { s with hoisted := s.hoisted ++ hs }
+          let init := (f.params.zip args).map fun (p, a) => Inst.mov (base + p) a
+          let body ← inlineAlways m (depth - 1) body
+          out := out ++ init ++ [.block exit body]
+          continue
+      out := out ++ [i]
+    | .block l b => out := out ++ [.block l (← inlineAlways m depth b)]
+    | .loop l b => out := out ++ [.loop l (← inlineAlways m depth b)]
+    | .ite c t e => out := out ++ [.ite c (← inlineAlways m depth t) (← inlineAlways m depth e)]
+    | _ => out := out ++ [i]
+  return out
 
 partial def inlineBody (m : Module) (depth : Nat) (xs : List Inst) :
     StateM InlineState (List Inst) := do
@@ -185,7 +239,7 @@ partial def flattenFunc (m : Module) (visiting : List String) (name : String) :
   for c in (directCallees f.body).eraseDups do flattenFunc m (name :: visiting) c
   let done ← get
   let (body, st) := (inlineScalarBody done.get? scalarLimit f.body).run
-    ⟨f.locals, f.nextLocalId, 2000⟩
+    ⟨f.locals, f.nextLocalId, 2000, []⟩
   modify (·.insert name { f with body, locals := st.locals })
 
 def inlineScalars (m : Module) : Module :=
@@ -493,7 +547,11 @@ partial def accesses (id size : Nat) (xs : List Inst) : Option (List (Nat × W))
     | .bin _ _ _ a b => if mentions id a || mentions id b then none
     | .not _ _ a | .zext _ _ _ a | .trunc _ _ _ a | .mov _ a =>
       if mentions id a then none
-    | .addr _ a | .memset a .. | .vload _ _ _ a => if addrMentions id a then none
+    | .memset a b n =>
+      -- re-zeroing the whole buffer (a hoisted `alloca` of an inlined callee) is fine
+      if addrMentions id a then
+        unless a.base == .local id && a.index.isNone && a.offset == 0 && b == 0 && n == size do none
+    | .addr _ a | .vload _ _ _ a => if addrMentions id a then none
     | .vstore _ _ a v => if addrMentions id a || mentions id v then none
     | .memcpy a b _ => if addrMentions id a || addrMentions id b then none
     | .copyBytes a b n =>
@@ -510,6 +568,8 @@ partial def accesses (id size : Nat) (xs : List Inst) : Option (List (Nat × W))
 partial def promoteBody (id : LocalId) (slots : List (Nat × W × LocalId))
     (xs : List Inst) : List Inst := xs.flatMap fun i => match i with
   | .alloca d .. => if d == id then
+      slots.map (fun (_, w, s) => Inst.mov s (.imm w 0)) else [i]
+  | .memset a .. => if a.base == .local id then
       slots.map (fun (_, w, s) => Inst.mov s (.imm w 0)) else [i]
   | .load d w a => if a.base == .local id then
       match slots.find? (fun (o, v, _) => o == a.offset && v == w) with
@@ -676,7 +736,10 @@ def ifConvert (f : Func) : Func :=
 
 def optimizeFunc (m : Module) (wasm : Bool) (f : Func) : Func := Id.run do
   let facts : Facts := { boolSelect := wasm }
-  let (body, st) := (inlineBody m 2 f.body).run ⟨f.locals, f.nextLocalId, 4000⟩
+  -- `inline fun`s and `requires` wrappers first, so that everything below sees their bodies
+  let (body, st) := (inlineAlways m 64 f.body).run { locals := f.locals, next := f.nextLocalId }
+  let f := { f with body := st.hoisted ++ body, locals := st.locals }
+  let (body, st) := (inlineBody m 2 f.body).run ⟨f.locals, f.nextLocalId, 4000, []⟩
   let f := { f with body, locals := st.locals }
   let f := { f with body := ((foldBody f f.body).run facts).1 }
   let f := promote (prune f)

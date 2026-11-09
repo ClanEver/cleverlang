@@ -1124,7 +1124,9 @@ def lowerFunc (ctx : Ctx) (f : Core.Func) (name : String) (part : Part) (exporte
     locals := st.locals.toList
     body := st.prologue.toList ++ st.code.toList
     export_ := if exported then some f.name else none
-    inline_ := f.isInline
+    -- an `inline fun`, and the checking wrapper of a function with `requires`, whose
+    -- guards the optimized pipeline moves into the callers (v1 §4.7, §6.4)
+    inline_ := f.isInline || (part matches .wrapper ..)
     sret }
 
 /-- An `extern` function. An aggregate result uses the same hidden first `ptr` parameter as
