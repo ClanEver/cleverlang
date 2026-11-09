@@ -156,6 +156,23 @@ def funcBody (ds : List SD) (f : String) : Option Core.Expr :=
   | .ok p => (p.findFunc? f).bind (·.body)
   | .error _ => none
 
+mutual
+/-- All binder names (lets and for variables). -/
+partial def bindersE : Core.Expr → List String
+  | .block _ ss r => ss.flatMap bindersS ++ bindersE r
+  | .ite _ c a b => bindersE c ++ bindersE a ++ bindersE b
+  | .binary _ _ _ a b => bindersE a ++ bindersE b
+  | .call _ _ _ args => args.flatMap fun a => match a with
+    | .val e | .refTemp e => bindersE e
+    | _ => []
+  | .record _ _ es | .arrayLit _ es => es.flatMap bindersE
+  | _ => []
+partial def bindersS : Core.Stmt → List String
+  | .let _ x _ _ e => x :: bindersE e
+  | .forRange _ x _ lo hi body => x :: (bindersE lo ++ bindersE hi ++ body.flatMap bindersS)
+  | .ret _ e | .expr _ e | .assign _ _ e => bindersE e
+end
+
 /-! ## Literal typing -/
 
 #guard ok [fn "f" [] (some tU8) [valT "x" tU8 (n 255), ex (v "x")]]
@@ -174,6 +191,12 @@ def funcBody (ds : List SD) (f : String) : Option Core.Expr :=
 -- `1 << 70` at U64: literal shift amount ≥ width is a runtime trap (checked shift kept)
 #guard run [fn "f" [] (some tU64) [ex (shl (n 1) (n 70))]] "f" [] == "trap: badShift"
 #guard run [fn "f" [] (some tU64) [ex (shl (n 1) (n 63))]] "f" [] == s!"{2^63}"
+-- array literal element type from the typed element
+#guard run [fn "f" [] (some tU8) [val_ "a" (arr [n 1, u8 2, n 3]), ex (idx (v "a") (n 2))]]
+  "f" [] == "3"
+#guard hasErr [fn "f" [] none [val_ "a" (arr [n 1, n 2])]] "cannot infer the type"
+#guard hasErr [fn "f" [] (some tU64) [ex (idx (arr [u64 1, u64 2]) (n 0))], fn "g" [] none [val_ "a" (arr [])]]
+  "empty array literal"
 
 /-! ## Arithmetic semantics, traps -/
 
@@ -242,6 +265,21 @@ def bools : List SD := [
 
 /-! ## Unique binder names, shadowing -/
 
+def shadow : List SD := [
+  fn "f" [own "x" tU64] (some tU64) [
+    val_ "y" (blk [val_ "x" (add (v "x") (n 1)), ex (v "x")]),  -- inner x = outer x + 1
+    val_ "z" (blk [val_ "x" (mul (v "x") (n 10)), ex (v "x")]),  -- uses outer (param) x
+    for_ "i" (n 0) (n 2) [val_ "y" (v "i")],
+    for_ "i" (n 0) (n 2) [val_ "y" (v "i")],
+    ex (add (add (v "x") (v "y")) (v "z"))]
+]
+#guard run shadow "f" [U64 1] == "13"
+#guard (match funcBody shadow "f" with
+  | some b => let bs := "x" :: bindersE b; bs.eraseDups.length == bs.length
+  | _ => false)
+#guard (match funcBody shadow "f" with
+  | some b => bindersE b == ["y", "x'1", "z", "x'2", "i", "y'3", "i'4", "y'5"]
+  | _ => false)
 #guard hasErr [fn "f" [] none [val_ "x" (u64 1), val_ "x" (u64 2)]] "`x` is already declared in this scope"
 #guard hasErr [fn "f" [own "x" tU64, own "x" tU64] none []] "duplicate parameter `x`"
 #guard hasErr [fn "f" [] none [ex (v "nope")]] "unknown name `nope`"

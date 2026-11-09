@@ -14,7 +14,10 @@ Owner: elaborator component. Establishes every invariant listed in `Clever/Core/
   (`elabFunc`).
 * Expressions are elaborated against an optional expected type (`elabExpr e exp`). Unsuffixed
   integer literals take their type from the expected type, or from the other operand of a
-  binary operator; otherwise they are an error ("cannot infer the type of integer literal").
+  binary operator / the other elements of an array literal; otherwise they are an error
+  ("cannot infer the type of integer literal"). Two deliberate defaults: array indices
+  (`a[3]`) and `for` bounds that are both unsuffixed literals (`for (i in 0 until 12)`) are
+  typed `U64`.
 * An expected type of `Unit` means "value discarded" for blocks: they may end in an
   expression of any type (statement position).
 * Unique binder names: the first binder named `x` in a function keeps `x`; later ones become
@@ -607,11 +610,26 @@ partial def elabExpr (e : Syntax.Expr) (exp : Option Ty) : ElabM Expr := do
   | .call p f args => elabCall p f args exp
   | .methodCall p _ m _ => throwAt p s!"method `{m}`: methods are not implemented yet"
   | .field p _ n => throwAt p s!"field `{n}`: record field access is not implemented yet"
-  | .index p .. => throwAt p "array indexing is not implemented yet"
+  | .index p a i => do
+    let a' ← elabExpr a none
+    let some (et, _) := a'.ty.array? | throwAt p s!"cannot index a value of type {a'.ty}"
+    let i' ← elabIndex i
+    expectTy p exp et
+    pure (.index et p a' i' true)
   | .ifE p .. => throwAt p "`if` is not implemented yet"
   | .whenE p .. => throwAt p "`when` is not implemented yet"
   | .block p ss => elabBlock p ss exp
-  | .arrayLit p _ | .arrayRepeat p .. => throwAt p "array literals are not implemented yet"
+  | .arrayLit p es => elabArrayLit p es exp
+  | .arrayRepeat p el cnt => do
+    let n ← resolveLen cnt
+    let et ← match exp with
+      | some (.array et m) =>
+        if m == n then pure (some et)
+        else throwAt p s!"type mismatch: expected {Ty.array et m}, found an array of length {n}"
+      | some t => throwAt p s!"type mismatch: expected {t}, found an array"
+      | none => pure none
+    let el' ← elabExpr el et
+    pure (.arrayRepeat (.array el'.ty n) el' n)
 
 partial def elabIntLit (p : Pos) (v : Nat) (suf : Option Syntax.IntSuffix) (exp : Option Ty) :
     ElabM Expr := do
@@ -717,11 +735,42 @@ partial def elabBinary (p : Pos) (op : Syntax.BinOp) (l r : Syntax.Expr) (exp : 
     | t => throwAt p s!"`{op.toString}` needs unsigned integers, found {t}"
     mkBinary p (arithOp op) l' r'
 
+partial def elabIndex (i : Syntax.Expr) : ElabM Expr := do
+  let i' ← if needsContext i then elabExpr i (some .u64) else elabExpr i none
+  unless i'.ty.isUInt do throwAt i.pos s!"array index must be an unsigned integer, found {i'.ty}"
+  pure i'
+
 /-- An expression in statement position: blocks discard their values. -/
 partial def elabStmtExpr (e : Syntax.Expr) : ElabM Expr :=
   match e with
   | .block .. => elabExpr e (some .unit)
   | _ => elabExpr e none
+
+/-- Branches (or elements) that must share one type. Without an expected type, the first
+branch whose type does not depend on context fixes it. -/
+partial def elabBranches (bs : List Syntax.Expr) (exp : Option Ty) :
+    ElabM (List Expr × Ty) := do
+  match exp with
+  | some t =>
+    let es ← bs.mapM (elabExpr · (some t))
+    pure (es, t)
+  | none =>
+    let idx := List.range bs.length
+    let order := idx.filter (fun i => !needsContext (bs.getD i default)) ++
+      idx.filter (fun i => needsContext (bs.getD i default))
+    let mut known : Option Ty := none
+    let mut done : List (Nat × Expr) := []
+    for i in order do
+      let e ← elabExpr (bs.getD i default) known
+      if known.isNone then known := some e.ty
+      done := (i, e) :: done
+    let ty := known.getD ((done.lookup (order.headD 0)).map (·.ty) |>.getD .unit)
+    let mut out : List Expr := []
+    for i in idx do
+      let e := (done.lookup i).getD default
+      if e.ty == ty then out := out ++ [e]
+      else throwAt (bs.getD i default).pos s!"branches have different types: expected {ty}, found {e.ty}"
+    pure (out, ty)
 
 partial def elabBlock (p : Pos) (ss : List Syntax.Stmt) (exp : Option Ty) : ElabM Expr := do
   pushScope
@@ -744,6 +793,20 @@ partial def elabBlock (p : Pos) (ss : List Syntax.Stmt) (exp : Option Ty) : Elab
         else throwAt p s!"this block must produce a value of type {t} (missing final expression)"
   popScope
   pure r
+
+partial def elabArrayLit (p : Pos) (es : List Syntax.Expr) (exp : Option Ty) : ElabM Expr := do
+  match exp with
+  | some (.array et n) =>
+    if es.length != n then
+      throwAt p s!"type mismatch: expected {Ty.array et n}, found an array literal with {es.length} elements"
+    let es' ← es.mapM (elabExpr · (some et))
+    pure (.arrayLit (.array et n) es')
+  | some t => throwAt p s!"type mismatch: expected {t}, found an array literal"
+  | none =>
+    if es.isEmpty then
+      throwAt p "cannot infer the element type of an empty array literal; add a type annotation"
+    let (es', et) ← elabBranches es none
+    pure (.arrayLit (.array et es.length) es')
 
 -- ### Calls
 
@@ -808,7 +871,30 @@ partial def elabStmt (s : Syntax.Stmt) : ElabM (List Stmt) := do
   | .valDecl p n ty init => elabLet p n ty init false
   | .varDecl p n ty init => elabLet p n ty init true
   | .assign p .. => throwAt p "assignment is not implemented yet"
-  | .forRange p .. => throwAt p "`for` loops are not implemented yet"
+  | .forRange p n ty lo hi body =>
+    let t? ← ty.mapM resolveTy
+    let (lo', hi') ← match t? with
+      | some t =>
+        let lo' ← elabExpr lo (some t)
+        let hi' ← elabExpr hi (some t)
+        pure (lo', hi')
+      | none =>
+        if needsContext lo && needsContext hi then
+          let lo' ← elabExpr lo (some .u64)
+          let hi' ← elabExpr hi (some .u64)
+          pure (lo', hi')
+        else elabPair lo hi none
+    let w ← match lo'.ty with
+      | .uint .w32 => pure Width.w32
+      | .uint .w64 => pure Width.w64
+      | t => throwAt p s!"`for` range bounds must be U32 or U64, found {t}"
+    pushScope
+    let l ← bindLocal p n lo'.ty .forVar
+    pushScope
+    let body' ← elabStmtList body
+    popScope
+    popScope
+    pure [.forRange p l.uname w lo' hi' body']
   | .ret p _ => throwAt p "`return` is not implemented yet"
   | .expr p e => pure [.expr p (← elabStmtExpr e)]
 
