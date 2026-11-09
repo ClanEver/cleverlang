@@ -17,6 +17,11 @@ Owner: elaborator component. Establishes every invariant listed in `Clever/Core/
   expression of any type (statement position).
 * Unique binder names: the first binder named `x` in a function keeps `x`; later ones become
   `x'N`. (`'` cannot appear in surface identifiers.)
+
+## Constant evaluation
+`Eval` is a small big-step evaluator for Core (same semantics as the Flow interpreter, with
+copy-in/copy-out for `&mut`, which is equivalent because the ownership checker forbids
+aliasing). Tests use it to run whole programs.
 -/
 
 namespace Clever.Core.Elab
@@ -28,6 +33,303 @@ open Clever (Pos)
 /-- Strip Elab's renaming suffix (`x'2` ↦ `x`) for messages. -/
 def displayName (n : String) : String :=
   (n.splitOn "'").headD n
+
+/-! ## Core evaluator -/
+
+namespace Eval
+
+/-- Abnormal outcomes: a runtime trap, a `return` (with the variables at that point, needed
+for `&mut` write-back), or an evaluation error (ill-formed Core, a failed *elided* check,
+calls in a const, step limit). -/
+inductive Signal where
+  | trap (reason : String)
+  | ret (v : Value) (vars : List (String × Value))
+  | err (msg : String)
+  deriving Inhabited
+
+structure Ctx where
+  consts   : List (String × Value) := []
+  funcs    : List Func := []
+  maxSteps : Nat := 50000000
+
+structure St where
+  vars  : List (String × Value) := []
+  steps : Nat := 0
+
+abbrev M := ReaderT Ctx (StateT St (Except Signal))
+
+instance {α} : Inhabited (M α) := ⟨throw (.err "internal")⟩
+
+def fail {α} (msg : String) : M α := throw (.err msg)
+def trap {α} (reason : String) : M α := throw (.trap reason)
+
+def tick : M Unit := do
+  let s ← get
+  if s.steps ≥ (← read).maxSteps then fail "evaluation step limit exceeded"
+  set { s with steps := s.steps + 1 }
+
+def getVar (n : String) : M Value := do
+  match (← get).vars.lookup n with
+  | some v => pure v
+  | none => fail s!"unbound variable `{n}`"
+
+def setVar (n : String) (v : Value) : M Unit :=
+  modify fun s => { s with vars := (n, v) :: s.vars.filter (·.1 != n) }
+
+def getConst (n : String) : M Value := do
+  match (← read).consts.lookup n with
+  | some v => pure v
+  | none => fail s!"unknown constant `{n}`"
+
+def asUInt : Value → M (Width × Nat)
+  | .uint w n => pure (w, n)
+  | v => fail s!"expected an integer, got {v}"
+
+def asBool : Value → M Bool
+  | .bool b => pure b
+  | v => fail s!"expected a Bool, got {v}"
+
+def evalBin (op : BinOp) (a b : Value) : M Value := do
+  match a, b with
+  | .uint w x, .uint w' y =>
+    if w != w' then fail "operand widths differ"
+    let m := w.modulus
+    let u (n : Nat) : M Value := pure (.uint w n)
+    let bo (c : Bool) : M Value := pure (.bool c)
+    match op with
+    | .addChecked => if x + y < m then u (x + y) else trap "overflow"
+    | .subChecked => if y ≤ x then u (x - y) else trap "overflow"
+    | .mulChecked => if x * y < m then u (x * y) else trap "overflow"
+    | .addWrap => u ((x + y) % m)
+    | .subWrap => u ((x + m - y) % m)
+    | .mulWrap => u ((x * y) % m)
+    | .udivChecked => if y == 0 then trap "divByZero" else u (x / y)
+    | .uremChecked => if y == 0 then trap "divByZero" else u (x % y)
+    | .udivNZ => if y == 0 then fail "elided division by zero" else u (x / y)
+    | .uremNZ => if y == 0 then fail "elided division by zero" else u (x % y)
+    | .band => u (x &&& y)
+    | .bor => u (x ||| y)
+    | .bxor => u (x ^^^ y)
+    | .shlChecked => if y < w.bits then u ((x <<< y) % m) else trap "badShift"
+    | .lshrChecked => if y < w.bits then u (x >>> y) else trap "badShift"
+    | .shlInRange => if y < w.bits then u ((x <<< y) % m) else fail "elided shift out of range"
+    | .lshrInRange => if y < w.bits then u (x >>> y) else fail "elided shift out of range"
+    | .eq => bo (x == y)
+    | .ne => bo (x != y)
+    | .ult => bo (x < y)
+    | .ule => bo (x ≤ y)
+    | .ugt => bo (x > y)
+    | .uge => bo (x ≥ y)
+    | .and | .or => fail "logical operator on integers"
+  | .bool x, .bool y =>
+    match op with
+    | .band | .and => pure (.bool (x && y))
+    | .bor | .or => pure (.bool (x || y))
+    | .bxor | .ne => pure (.bool (x != y))
+    | .eq => pure (.bool (x == y))
+    | _ => fail s!"operator {op.toString} on Bool"
+  | _, _ => fail s!"bad operands for {op.toString}"
+
+/-- A resolved path inside a root variable. -/
+inductive Step where
+  | idx (i : Nat)
+  | fld (i : Nat)
+
+partial def setAt (v : Value) (path : List Step) (nv : Value) : M Value :=
+  match path with
+  | [] => pure nv
+  | .idx i :: rest => match v with
+    | .array t xs => match xs[i]? with
+      | some x => do pure (.array t (xs.set i (← setAt x rest nv)))
+      | none => fail "path out of range"
+    | _ => fail "index into a non-array"
+  | .fld i :: rest => match v with
+    | .record n fs => match fs[i]? with
+      | some x => do pure (.record n (fs.set i (← setAt x rest nv)))
+      | none => fail "bad field"
+    | _ => fail "field of a non-record"
+
+def rotl (w : Width) (x k : Nat) : Nat :=
+  let k := k % w.bits
+  if k == 0 then x else ((x <<< k) % w.modulus) ||| (x >>> (w.bits - k))
+
+mutual
+partial def evalE (e : Expr) : M Value := do
+  tick
+  match e with
+  | .lit (.uint w) n => pure (.uint w n)
+  | .lit t _ => fail s!"integer literal of type {t}"
+  | .boolLit _ b => pure (.bool b)
+  | .unit _ => pure .unit
+  | .var _ n _ => getVar n
+  | .const _ n => getConst n
+  | .unary _ .bnot a => do
+    let (w, x) ← asUInt (← evalE a)
+    pure (.uint w (w.maxVal - x))
+  | .unary _ .not a => do pure (.bool !(← asBool (← evalE a)))
+  | .binary _ _ .and a b => do
+    if ← asBool (← evalE a) then pure (.bool (← asBool (← evalE b))) else pure (.bool false)
+  | .binary _ _ .or a b => do
+    if ← asBool (← evalE a) then pure (.bool true) else pure (.bool (← asBool (← evalE b)))
+  | .binary _ _ op a b => do
+    let x ← evalE a
+    let y ← evalE b
+    evalBin op x y
+  | .cast t k a => do
+    let v ← evalE a
+    let some w := t.width? | fail "cast to a non-integer"
+    match k, v with
+    | .zext, .uint _ n => pure (.uint w n)
+    | .trunc, .uint _ n => pure (.uint w (w.wrap n))
+    | .boolToUInt, .bool b => pure (.uint w (if b then 1 else 0))
+    | _, _ => fail "bad cast"
+  | .intrinsic t op args => do
+    let vs ← args.mapM evalE
+    match op, vs with
+    | .mulHi, [.uint w x, .uint _ y] => pure (.uint w ((x * y) >>> w.bits))
+    | .mulWide, [.uint _ x, .uint _ y] =>
+      let some w := t.width? | fail "mulWide type"
+      pure (.uint w (x * y))
+    | .rotl, [.uint w x, .uint _ k] => pure (.uint w (rotl w x k))
+    | .rotr, [.uint w x, .uint _ k] => pure (.uint w (rotl w x (w.bits - k % w.bits)))
+    | _, _ => fail s!"bad intrinsic call {op.name}"
+  | .call _ _ f args => callFn f args
+  | .field _ r _ _ i => do
+    match ← evalE r with
+    | .record _ fs => match fs[i]? with
+      | some v => pure v
+      | none => fail "bad field index"
+    | _ => fail "field of a non-record"
+  | .index _ _ a i checked => do
+    let av ← evalE a
+    let (_, k) ← asUInt (← evalE i)
+    match av with
+    | .array _ xs => match xs[k]? with
+      | some v => pure v
+      | none => if checked then trap "outOfBounds" else fail "elided bounds check failed"
+    | _ => fail "index into a non-array"
+  | .record _ n fs => do pure (.record n (← fs.mapM evalE))
+  | .arrayLit t es => do
+    let some (et, _) := t.array? | fail "array literal type"
+    pure (.array et (← es.mapM evalE))
+  | .arrayRepeat t el n => do
+    let some (et, _) := t.array? | fail "array repeat type"
+    let v ← evalE el
+    pure (.array et (List.replicate n v))
+  | .ite _ c a b => do
+    if ← asBool (← evalE c) then evalE a else evalE b
+  | .block _ ss r => do
+    for s in ss do execS s
+    evalE r
+  | .unreachable _ => fail "reached `unreachable`"
+
+/-- Resolve a place: its current value, root name, whether the root is a const, and path. -/
+partial def resolve : Place → M (Value × String × Bool × List Step)
+  | .var _ n _ => do pure (← getVar n, n, false, [])
+  | .const _ n => do pure (← getConst n, n, true, [])
+  | .index _ _ b i checked => do
+    let (v, r, c, path) ← resolve b
+    let (_, k) ← asUInt (← evalE i)
+    match v with
+    | .array _ xs => match xs[k]? with
+      | some x => pure (x, r, c, path ++ [.idx k])
+      | none => if checked then trap "outOfBounds" else fail "elided bounds check failed"
+    | _ => fail "index into a non-array"
+  | .field _ b _ _ k => do
+    let (v, r, c, path) ← resolve b
+    match v with
+    | .record _ fs => match fs[k]? with
+      | some x => pure (x, r, c, path ++ [.fld k])
+      | none => fail "bad field"
+    | _ => fail "field of a non-record"
+
+partial def store (root : String) (path : List Step) (v : Value) : M Unit := do
+  let rv ← getVar root
+  setVar root (← setAt rv path v)
+
+partial def loopFor (n : String) (w : Width) (k hi : Nat) (body : List Stmt) : M Unit := do
+  if k < hi then
+    tick
+    setVar n (.uint w k)
+    for s in body do execS s
+    loopFor n w (k + 1) hi body
+
+partial def execS : Stmt → M Unit
+  | .let _ n _ _ init => do setVar n (← evalE init)
+  | .assign _ p v => do
+    let (_, root, isConst, path) ← resolve p
+    if isConst then fail "assignment to a constant"
+    let x ← evalE v
+    store root path x
+  | .forRange _ n w lo hi body => do
+    let (_, l) ← asUInt (← evalE lo)
+    let (_, h) ← asUInt (← evalE hi)
+    loopFor n w l h body
+  | .ret _ v => do
+    let x ← evalE v
+    throw (.ret x (← get).vars)
+  | .expr _ e => do let _ ← evalE e
+
+partial def callFn (f : String) (args : List CallArg) : M Value := do
+  let some fn := (← read).funcs.find? (·.name == f)
+    | fail s!"cannot evaluate a call to `{f}` here"
+  let some body := fn.body | fail s!"cannot evaluate extern function `{f}`"
+  if fn.params.length != args.length then fail s!"arity mismatch calling `{f}`"
+  let mut binds : List (String × Value) := []
+  let mut wbs : List (String × String × List Step) := []
+  for (p, a) in fn.params.zip args do
+    match a with
+    | .val e | .refTemp e => binds := (p.name, ← evalE e) :: binds
+    | .ref pl =>
+      let (v, _, _, _) ← resolve pl
+      binds := (p.name, v) :: binds
+    | .refMut pl =>
+      let (v, r, c, path) ← resolve pl
+      if c then fail "`&mut` borrow of a constant"
+      binds := (p.name, v) :: binds
+      wbs := wbs ++ [(p.name, r, path)]
+  let saved := (← get).vars
+  modify fun s => { s with vars := binds }
+  let (res, final) ← tryCatch (do let r ← evalE body; pure (r, (← get).vars))
+    (fun sig => match sig with
+      | .ret v vs => pure (v, vs)
+      | s => throw s)
+  modify fun s => { s with vars := saved }
+  for (pn, r, path) in wbs do
+    let some v := final.lookup pn | fail "lost &mut parameter"
+    store r path v
+  pure res
+end
+
+def signalMsg : Signal → String
+  | .trap r => s!"trap: {r}"
+  | .ret _ _ => "`return` outside a function"
+  | .err m => m
+
+/-- Run function `fn` of an elaborated program on argument values (borrowed parameters take
+the pointee value). Returns the result and the final values of the `&mut` parameters, or
+`"trap: <reason>"` / an evaluation error. -/
+def runFunction (p : Program) (fn : String) (args : List Value) (maxSteps := 50000000) :
+    Except String (Value × List Value) :=
+  let consts := p.consts.map fun c => (c.name, c.value)
+  match p.findFunc? fn with
+  | none => .error s!"no function `{fn}`"
+  | some f =>
+    let names := f.params.map (·.name)
+    let act : M (Value × List Value) := do
+      let some body := f.body | fail "extern"
+      modify fun s => { s with vars := names.zip args }
+      let (r, vs) ← tryCatch (do let r ← evalE body; pure (r, (← get).vars))
+        (fun sig => match sig with
+          | .ret v vs => pure (v, vs)
+          | s => throw s)
+      let outs := (f.params.filter (·.mode == .refMut)).filterMap (vs.lookup ·.name)
+      pure (r, outs)
+    match (act.run { consts, funcs := p.funcs, maxSteps }).run' {} with
+    | .ok v => .ok v
+    | .error s => .error (signalMsg s)
+
+end Eval
 
 /-! ## Elaboration state -/
 

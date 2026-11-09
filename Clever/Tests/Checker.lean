@@ -9,7 +9,9 @@ Not imported by the pipeline. Run with
 apart from the `#eval` summaries).
 
 The parser is written concurrently, so programs are built as ASTs with the small DSL below,
-elaborated and ownership-checked. Core shapes are inspected directly.
+elaborated, ownership-checked, and then *executed* with `Elab.Eval.runFunction` (a Core
+evaluator) to check the semantics of the desugarings. Core shapes (elision, renaming,
+borrow arguments) are inspected directly.
 -/
 
 namespace Clever.Tests.Checker
@@ -137,6 +139,18 @@ def hasErr (ds : List SD) (sub : String) : Bool := contains (errOf ds) sub
 
 def ok (ds : List SD) : Bool := errOf ds == "ok"
 
+def U (w : Width) (x : Nat) : Value := .uint w x
+def U64 (x : Nat) : Value := .uint .w64 x
+
+/-- Run `f` and render the result (plus final `&mut` parameter values). -/
+def run (ds : List SD) (f : String) (args : List Value) : String :=
+  match elabP ds with
+  | .error e => "error: " ++ e
+  | .ok p => match Core.Elab.Eval.runFunction p f args with
+    | .ok (r, []) => r.render
+    | .ok (r, outs) => r.render ++ " " ++ " ".intercalate (outs.map (·.render))
+    | .error e => e
+
 def funcBody (ds : List SD) (f : String) : Option Core.Expr :=
   match elabP ds with
   | .ok p => (p.findFunc? f).bind (·.body)
@@ -149,6 +163,7 @@ def funcBody (ds : List SD) (f : String) : Option Core.Expr :=
   "integer literal 256 does not fit in U8 (max 255)"
 #guard hasErr [fn "f" [] none [val_ "x" (n 5)]] "cannot infer the type of integer literal `5`"
 #guard hasErr [fn "f" [] none [val_ "x" (add (n 1) (n 2))]] "cannot infer the type"
+#guard run [fn "f" [] (some tU32) [val_ "x" (u32 7), ex (add (n 1) (v "x"))]] "f" [] == "8"
 -- literal on the left gets its type from the right operand
 #guard (match funcBody [fn "f" [own "x" tU16] (some tBool) [ex (lt (n 3) (v "x"))]] "f" with
   | some (.block _ [] (.binary .bool _ .ult (.lit (.uint .w16) 3) _)) => true | _ => false)
@@ -156,6 +171,9 @@ def funcBody (ds : List SD) (f : String) : Option Core.Expr :=
   "type mismatch: expected U32, found U64"
 #guard hasErr [fn "f" [] (some tU64) [ex (u32 3)]] "type mismatch: expected U64, found U32"
 #guard hasErr [fn "f" [] (some tBool) [ex (n 1)]] "expected Bool, found an integer literal"
+-- `1 << 70` at U64: literal shift amount ≥ width is a runtime trap (checked shift kept)
+#guard run [fn "f" [] (some tU64) [ex (shl (n 1) (n 70))]] "f" [] == "trap: badShift"
+#guard run [fn "f" [] (some tU64) [ex (shl (n 1) (n 63))]] "f" [] == s!"{2^63}"
 
 /-! ## Arithmetic semantics, traps -/
 
@@ -175,6 +193,25 @@ def arith : List SD := [
   fnE "u128" [own "a" tU128, own "b" tU128] (some tU128) (mul (v "a") (v "b"))
 ]
 #guard ok arith
+#guard run arith "add" [U64 (2^64 - 1), U64 1] == "trap: overflow"
+#guard run arith "add" [U64 (2^64 - 2), U64 1] == s!"{2^64 - 1}"
+#guard run arith "sub8" [U .w8 3, U .w8 4] == "trap: overflow"
+#guard run arith "sub8" [U .w8 4, U .w8 4] == "0"
+#guard run arith "mul" [U64 (2^32), U64 (2^32)] == "trap: overflow"
+#guard run arith "div" [U64 7, U64 0] == "trap: divByZero"
+#guard run arith "rem" [U64 7, U64 3] == "1"
+#guard run arith "shl" [U64 1, U .w8 64] == "trap: badShift"
+#guard run arith "shl" [U64 3, U .w8 2] == "12"
+#guard run arith "shr" [U .w32 0x80000000, U .w32 31] == "1"
+#guard run arith "shr" [U .w32 1, U .w32 32] == "trap: badShift"
+#guard run arith "neg" [U64 0] == "0"
+#guard run arith "neg" [U64 1] == "trap: overflow"
+#guard run arith "bnot" [U .w8 0x0F] == "240"
+#guard run arith "wrap" [U .w8 200, U .w8 100] == "44"
+#guard run arith "wsub" [U .w8 1, U .w8 2] == "255"
+#guard run arith "wmul" [U .w8 16, U .w8 17] == "16"
+#guard run arith "u128" [U .w128 (2^64), U .w128 (2^63)] == s!"{2^127}"
+#guard run arith "u128" [U .w128 (2^64), U .w128 (2^64)] == "trap: overflow"
 -- shift amount of a narrower type is zero-extended in Core
 #guard (match funcBody arith "shl" with
   | some (.binary _ _ .shlChecked _ (.cast (.uint .w64) .zext _)) => true | _ => false)
@@ -196,6 +233,12 @@ def bools : List SD := [
   fnE "nsc" [own "z" tU64] (some tBool) (band ff (eq (dv (u64 1) (v "z")) (n 0)))
 ]
 #guard ok bools
+#guard run bools "f" [.bool true, .bool false] == "true"
+#guard run bools "f" [.bool false, .bool true] == "false"
+#guard run bools "f" [.bool true, .bool true] == "true"
+#guard run bools "sc" [U64 0] == "false"
+#guard run bools "sc2" [U64 0] == "true"
+#guard run bools "nsc" [U64 0] == "trap: divByZero"
 
 /-! ## Unique binder names, shadowing -/
 
