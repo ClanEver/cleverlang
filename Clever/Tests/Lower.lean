@@ -699,6 +699,33 @@ def progShort : Program := { funcs := [
   fn "pick" [prm "c" .bool, prm "a" U64] U64
     (.ite U64 (V .bool "c") (Bin U64 .addChecked (V U64 "a") (L64 1)) (L64 0))] }
 
+def progMisc : Program := { funcs := [
+  fn "mh" [prm "a" U64, prm "b" U64] U64 (.intrinsic U64 .mulHi [V U64 "a", V U64 "b"]),
+  fn "mw" [prm "a" U64, prm "b" U64] U128 (.intrinsic U128 .mulWide [V U64 "a", V U64 "b"]),
+  fn "mw8" [prm "a" (tU .w8), prm "b" (tU .w8)] (tU .w16) (.intrinsic (tU .w16) .mulWide [V (tU .w8) "a", V (tU .w8) "b"]),
+  fn "rl" [prm "a" U64, prm "k" U64] U64 (.intrinsic U64 .rotl [V U64 "a", V U64 "k"]),
+  fn "rr" [prm "a" (tU .w16), prm "k" (tU .w16)] (tU .w16) (.intrinsic (tU .w16) .rotr [V (tU .w16) "a", V (tU .w16) "k"]),
+  fn "rl128" [prm "a" U128, prm "k" U128] U128 (.intrinsic U128 .rotl [V U128 "a", V U128 "k"]),
+  fn "cz" [prm "a" U32] U128 (.cast U128 .zext (V U32 "a")),
+  fn "ct" [prm "a" U128] (tU .w8) (.cast (tU .w8) .trunc (V U128 "a")),
+  fn "cb" [prm "b" .bool] (tU .w8) (.cast (tU .w8) .boolToUInt (V .bool "b")),
+  fn "nt" [prm "a" (tU .w8)] (tU .w8) (.unary (tU .w8) .bnot (V (tU .w8) "a")),
+  fn "ur" [prm "c" .bool] U64 (blk U64
+    [.expr {} (.ite .unit (V .bool "c") (blk .unit [ret (L64 1)] unitE) (blk .unit [ret (L64 2)] unitE))]
+    (.unreachable U64)),
+  fn "nothing" [prm "x" U64, prm "u" .unit] .unit (blk .unit [letv "z" .unit unitE, .expr {} (V U64 "x")] unitE),
+  fn "neg" [prm "a" U64] U64 (Bin U64 .subChecked (L64 0) (V U64 "a")),
+  fn "m128" [prm "a" U128, prm "b" U128] U128 (Bin U128 .mulChecked (V U128 "a") (V U128 "b")),
+  fn "d128" [prm "a" U128, prm "b" U128] U128 (Bin U128 .udivChecked (V U128 "a") (V U128 "b")),
+  fn "r128" [prm "a" U128, prm "b" U128] U128 (Bin U128 .uremChecked (V U128 "a") (V U128 "b")),
+  fn "s128" [prm "a" U128, prm "k" U128] U128 (Bin U128 .shlChecked (V U128 "a") (V U128 "k")),
+  -- goldilocks-style reduction with mulHi and a 128-bit accumulation loop
+  fn "acc" [prm "n" U64, prm "x" U128] U128 (blk U128
+    [letm "s" U128 (.lit U128 0),
+     .forRange {} "i" .w64 (L64 0) (V U64 "n")
+       [setv "s" U128 (Bin U128 .addWrap (Bin U128 .mulWrap (V U128 "s") (V U128 "x")) (.cast U128 .zext (V U64 "i")))]]
+    (V U128 "s"))] }
+
 end Programs
 
 open Clever.Core (Program) in
@@ -712,7 +739,27 @@ def lowerTests : Except String (List String) := do
        ("sc", [u64 2, u64 5], "false"), ("so", [u64 0, u64 5], "true"),
        ("so", [u64 5, u64 5], "false"), ("notb", [vb true, vb true], "true"),
        ("notb", [vb false, vb true], "true"), ("notb", [vb true, vb false], "false"),
-       ("pick", [vb true, u64 M64], "trap: overflow"), ("pick", [vb false, u64 M64], "0")])]
+       ("pick", [vb true, u64 M64], "trap: overflow"), ("pick", [vb false, u64 M64], "0")]),
+    ("misc", progMisc, [("mh", [u64 M64, u64 M64], s!"{M64 - 1}"),
+       ("mw", [u64 M64, u64 M64], s!"{M64 * M64}"), ("mw8", [u .w8 255, u .w8 255], "65025"),
+       ("rl", [u64 0x8000000000000001, u64 65], "3"), ("rr", [u .w16 1, u .w16 17], "32768"),
+       ("rl128", [u .w128 (2 ^ 127 + 1), u .w128 (128 * 5 + 1)], "3"),
+       ("cz", [u .w32 0xffffffff], "4294967295"), ("ct", [u .w128 (2 ^ 100 + 0x1ff)], "255"),
+       ("cb", [vb true], "1"), ("nt", [u .w8 0x0f], "240"),
+       ("ur", [vb true], "1"), ("ur", [vb false], "2"), ("nothing", [u64 3, .unit], "()"),
+       ("neg", [u64 0], "0"), ("neg", [u64 1], "trap: overflow"),
+       ("m128", [u .w128 (2 ^ 64), u .w128 (2 ^ 64)], "trap: overflow"),
+       ("m128", [u .w128 (2 ^ 64), u .w128 (2 ^ 64 - 1)], s!"{2 ^ 128 - 2 ^ 64}"),
+       ("m128", [u .w128 0, u .w128 (2 ^ 127)], "0"),
+       ("m128", [u .w128 3, u .w128 (2 ^ 127)], "trap: overflow"),
+       ("d128", [u .w128 (2 ^ 128 - 1), u .w128 (2 ^ 64 + 3)], s!"{(2 ^ 128 - 1) / (2 ^ 64 + 3)}"),
+       ("d128", [u .w128 5, u .w128 0], "trap: division by zero"),
+       ("r128", [u .w128 (2 ^ 128 - 1), u .w128 (2 ^ 64 + 3)], s!"{(2 ^ 128 - 1) % (2 ^ 64 + 3)}"),
+       ("r128", [u .w128 (2 ^ 127 + 12345), u .w128 (2 ^ 127)], "12345"),
+       ("s128", [u .w128 3, u .w128 127], s!"{2 ^ 127}"),
+       ("s128", [u .w128 3, u .w128 128], "trap: shift amount out of range"),
+       ("acc", [u64 5, u .w128 (2 ^ 40 + 7)],
+         s!"{(List.range 5).foldl (fun s i => (s * (2 ^ 40 + 7) + i) % 2 ^ 128) 0}")])]
   for (name, core, calls) in progs do
     let (n, wgsl) ← checkProgram name core calls
     log := log.push s!"{name}: {n} runs ok{if wgsl then " (incl. wgsl)" else ""}"

@@ -154,6 +154,32 @@ partial def scalar (e : Core.Expr) : M (Option Operand) := do
     emit (.not d w v)
     pure (some (.local d))
   | .binary _ _ op l r => binary op l r
+  | .cast t k a =>
+    let v ← need (← scalar a)
+    let tw ← wOfTy t
+    let fw ← wOfTy a.ty
+    if fw == tw then pure (some v)
+    else
+      let d ← fresh (.bv tw)
+      match k with
+      | .zext | .boolToUInt => emit (.zext d fw tw v)
+      | .trunc => emit (.trunc d fw tw v)
+      pure (some (.local d))
+  | .intrinsic t op args =>
+    let vs ← (← scalars args).mapM need
+    let tw ← wOfTy t
+    match op, vs with
+    | .mulHi, [a, b] =>
+      if tw.bits > 64 then fail "mulHi at 128 bits is not supported"
+      some <$> bin .mulhiU tw a b
+    | .mulWide, [a, b] =>
+      let aw ← wOfTy (args.headD default).ty
+      let za ← fresh (.bv tw); emit (.zext za aw tw a)
+      let zb ← fresh (.bv tw); emit (.zext zb aw tw b)
+      some <$> bin .mul tw (.local za) (.local zb)
+    | .rotl, [x, k] => some <$> bin .rotl tw x k
+    | .rotr, [x, k] => some <$> bin .rotr tw x k
+    | _, _ => fail s!"intrinsic {op.name}: wrong number of arguments"
   | .ite t c th el =>
     let cv ← need (← scalar c)
     if t.isUnit then
@@ -177,6 +203,15 @@ partial def scalar (e : Core.Expr) : M (Option Operand) := do
   | .record .. | .arrayLit .. | .arrayRepeat .. =>
     fail "aggregate expression in scalar position"
   | _ => fail "expression not implemented"
+
+/-- Evaluate scalar expressions left to right, snapshotting slot reads that a later operand
+could overwrite. -/
+partial def scalars (es : List Core.Expr) : M (List (Option Operand)) := do
+  match es with
+  | [] => pure []
+  | e :: rest =>
+    let v ← scalar e
+    pure (v :: (← scalars rest))
 
 partial def binary (op : Core.BinOp) (l r : Core.Expr) : M (Option Operand) := do
   match op with
