@@ -197,6 +197,10 @@ structure Facts where
   values : Std.HashMap LocalId Operand := {}
   ranges : Std.HashMap LocalId Range := {}
   comparisons : Std.HashMap LocalId (BinOp × W × Operand × Operand) := {}
+  /-- `d ↦ c` for an immutable `d := zext_{1→w} c` with an immutable or constant `c`. -/
+  bools : Std.HashMap LocalId Operand := {}
+  /-- Rewrite `zext(c) * y` to a select (wasm; C leaves this to LLVM). -/
+  boolSelect : Bool := false
 
 def resolve (s : Facts) (o : Operand) : Operand := match o with
   | .local id => (s.values.get? id).getD o
@@ -207,7 +211,9 @@ def range (s : Facts) (w : W) (o : Operand) : Range := match resolve s o with
   | .local id => (s.ranges.get? id).getD (full w)
 
 def forget (s : Facts) (ids : List LocalId) : Facts :=
-  ids.foldl (fun s id => { s with values := s.values.erase id, ranges := s.ranges.erase id, comparisons := s.comparisons.erase id }) s
+  ids.foldl (fun s id => { s with
+    values := s.values.erase id, ranges := s.ranges.erase id,
+    comparisons := s.comparisons.erase id, bools := s.bools.erase id }) s
 
 /-- Only immutable operands may occur in saved comparisons: a later assignment must not
 make an earlier comparison describe a new value. Intervals are never refined on memory. -/
@@ -284,7 +290,20 @@ partial def foldBody (f : Func) (xs : List Inst) : StateM Facts (List Inst) := d
       let v := match a, b with
         | .imm _ x, .imm _ y => some (Operand.imm rw (Interp.binNat k w x y))
         | _, _ => if r.lo == r.hi then some (.imm rw r.lo) else none
-      if let some v := v then
+      -- `zext(c) * y` is `c ? y : 0`: a branch-free select instead of a multiply on the
+      -- carry fixups of field arithmetic (`(s < a).toU64() *% EPSILON`).
+      let boolOf : Operand → Option Operand := fun
+        | .local x => s.bools.get? x
+        | _ => none
+      let sel := if !s.boolSelect || k != .mul || v.isSome then none else
+        match boolOf a, boolOf b with
+        | some c, _ => some (c, b)
+        | none, some c => some (c, a)
+        | none, none => none
+      if let some (c, y) := sel then
+        emitted := [.select d (.bv w) c y (.imm w 0)]
+        set { (forget s [d]) with ranges := s.ranges.insert d ⟨0, (range s w y).hi⟩ }
+      else if let some v := v then
         emitted := [.mov d v]
         set (known f s d v (some (match v with | .imm _ n => exact n | _ => r)))
       else
@@ -313,6 +332,11 @@ partial def foldBody (f : Func) (xs : List Inst) : StateM Facts (List Inst) := d
       else
         emitted := [match i with | .zext .. => .zext d fw tw a | _ => .trunc d fw tw a]
         set { (forget s [d]) with ranges := s.ranges.insert d r }
+        let stable : Operand → Bool := fun
+          | .imm .. => true
+          | .local id => !(f.findLocal? id).any (·.mutable)
+        if fw == .w1 && (i matches .zext ..) && stable a && stable (.local d) then
+          modify fun s => { s with bools := s.bools.insert d a }
     | .not d w a =>
       let a := op a
       match a with
@@ -475,17 +499,19 @@ def promote (f : Func) : Func := Id.run do
       f := { f with locals := f.locals ++ locals, body := promoteBody id slots f.body }
   return f
 
-def optimizeFunc (m : Module) (f : Func) : Func := Id.run do
+def optimizeFunc (m : Module) (wasm : Bool) (f : Func) : Func := Id.run do
+  let facts : Facts := { boolSelect := wasm }
   let (body, st) := (inlineBody m 2 f.body).run ⟨f.locals, f.nextLocalId, 4000⟩
   let f := { f with body, locals := st.locals }
-  let f := { f with body := ((foldBody f f.body).run {}).1 }
+  let f := { f with body := ((foldBody f f.body).run facts).1 }
   let f := promote (prune f)
-  return prune { f with body := ((foldBody f f.body).run {}).1 }
+  return prune { f with body := ((foldBody f f.body).run facts).1 }
 
-/-- `scalarInline` (wasm only) first flattens small scalar helpers, see `inlineScalars`. -/
-def optimize (m : Module) (scalarInline : Bool := false) : Except String Module := do
-  let m := if scalarInline then inlineScalars m else m
-  let m := { m with funcs := m.funcs.map (optimizeFunc m) }
+/-- `wasm` enables the wasm-only steps: flattening small scalar helpers (`inlineScalars`)
+and rewriting boolean-times-value products to selects. -/
+def optimize (m : Module) (wasm : Bool := false) : Except String Module := do
+  let m := if wasm then inlineScalars m else m
+  let m := { m with funcs := m.funcs.map (optimizeFunc m wasm) }
   Legalize.validate none m
   return m
 
