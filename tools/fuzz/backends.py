@@ -12,6 +12,17 @@ Targets (all compared with the reference interpreter, which is compared with the
           `lake env lean`; the Lean model is emitted from Core, so it is independent of
           Lower / Legalize. Compared exactly with the interpreter, like `interp`.
 
+Optimizer targets (OPT_TARGETS, `fuzz.py --targets opt`): c0, c2, csan and wasm above
+compile with Flow.Optimize on (the default); these add the unoptimized builds and the
+optimized Flow itself:
+
+  c0n c2n wasmn  the same as c0 / c2 / wasm with `--no-opt`
+  iopt    `clever run --target c`: the interpreter runs the Flow the C backend prints
+          (loops expanded, optimized). Compared exactly with `interp`, trap reasons
+          included, so a trap the optimizer drops, adds or reorders shows up by name.
+  iwopt   `clever run --target wasm`: the same for the wasm Flow (optimized, legalized
+          to i32/i64, folded again).
+
 A native outcome is `R <value>` or `TRAP`; the interpreter's `<value>` / `trap: <reason>`
 is mapped to that form for comparison.
 """
@@ -33,9 +44,16 @@ CC = os.environ.get("CC", "clang")
 NODE = os.environ.get("NODE", "node")
 LAKE = os.environ.get("LAKE", os.path.join(os.path.expanduser("~"), ".elan", "bin", "lake"))
 ALL_TARGETS = ("interp", "c0", "c2", "csan", "wasm")
+OPT_TARGETS = ("interp", "iopt", "iwopt", "c0", "c2", "csan", "wasm", "c0n", "c2n", "wasmn")
 C_FLAGS = {"c0": ["-O0"], "c2": ["-O2"],
            "csan": ["-O1", "-fsanitize=address,undefined", "-fno-sanitize-recover=all",
-                    "-fno-omit-frame-pointer"]}
+                    "-fno-omit-frame-pointer"],
+           "c0n": ["-O0"], "c2n": ["-O2"]}
+NO_OPT = {"c0n", "c2n", "wasmn"}
+# `clever run --target T` targets: the interpreter on the optimized Flow of target T.
+FLOW_INTERP = {"iopt": "c", "iwopt": "wasm"}
+NATIVE = ("c0", "c2", "csan", "wasm", "c0n", "c2n", "wasmn")
+EXACT = ("lean", "iopt", "iwopt")
 
 
 def sh(cmd, inp=None, timeout=60):
@@ -75,60 +93,76 @@ def run_all(src_path, calls, targets=ALL_TARGETS, work=None, timeout=60):
         return res
     src = open(src_path).read()
     sigs = clvsig.signatures(src)
-    if "interp" in targets:
+    for t in ("interp",) + tuple(FLOW_INTERP):
+        if t not in targets:
+            continue
+        extra = ["--target", FLOW_INTERP[t]] if t in FLOW_INTERP else []
         outs = []
         for fn, args in calls:
-            code, so, se = sh([CLEVER, "run", src_path, fn] + list(args), timeout=timeout)
+            code, so, se = sh([CLEVER, "run", src_path, fn] + list(args) + extra,
+                              timeout=timeout)
             got = so.rstrip("\n")
             if code not in (0, 3) or (code == 3) != got.startswith("trap:"):
                 got = f"ERROR exit {code}: {short(se or so, 200)}"
             outs.append(got)
-        res.out["interp"] = outs
+        res.out[t] = outs
     ctargets = [t for t in targets if t in C_FLAGS]
-    if ctargets:
-        cfile = os.path.join(work, "p.c")
-        code, so, se = sh([CLEVER, "c", src_path, "-o", cfile], timeout=timeout)
+    cfiles = {}
+    for opt in (True, False):
+        if not any((t in NO_OPT) != opt for t in ctargets):
+            continue
+        cfile = os.path.join(work, "p.c" if opt else "p_noopt.c")
+        code, so, se = sh([CLEVER, "c", src_path, "-o", cfile] + ([] if opt else ["--no-opt"]),
+                          timeout=timeout)
         if code != 0:
-            res.errors["clever c"] = short(se or so)
+            res.errors["clever c" + ("" if opt else " --no-opt")] = short(se or so)
         else:
-            exports = [s for s in sigs.values() if s.kind == "export" and s.scalar]
-            hfile = os.path.join(work, "harness.c")
-            with open(hfile, "w") as fh:
-                fh.write(c_harness.generate(exports, []))
-            inp = "".join(f"{fn} {' '.join(a)}\n" for fn, a in calls)
-            for t in ctargets:
-                exe = os.path.join(work, f"p_{t}")
-                code, so, se = sh([CC, "-std=c11", "-w"] + C_FLAGS[t] +
-                                  [hfile, cfile, "-o", exe], timeout=timeout * 3)
-                if code != 0:
-                    res.errors[f"clang {t}"] = short(se)
-                    continue
-                env_extra = {}
-                code, so, se = sh([exe], inp=inp, timeout=timeout * 3)
-                lines = so.splitlines()
-                res.out[t] = [lines[i] if i < len(lines) else f"ERROR missing ({short(se, 200)})"
-                              for i in range(len(calls))]
-                if t == "csan" and ("runtime error" in se or "AddressSanitizer" in se):
-                    res.errors["sanitizer"] = short(se, 600)
-    if "wasm" in targets:
-        wfile = os.path.join(work, "p.wasm")
-        code, so, se = sh([CLEVER, "wasm", src_path, "-o", wfile], timeout=timeout)
+            cfiles[opt] = cfile
+    if cfiles:
+        exports = [s for s in sigs.values() if s.kind == "export" and s.scalar]
+        hfile = os.path.join(work, "harness.c")
+        with open(hfile, "w") as fh:
+            fh.write(c_harness.generate(exports, []))
+        inp = "".join(f"{fn} {' '.join(a)}\n" for fn, a in calls)
+        for t in ctargets:
+            cfile = cfiles.get(t not in NO_OPT)
+            if cfile is None:
+                continue
+            exe = os.path.join(work, f"p_{t}")
+            code, so, se = sh([CC, "-std=c11", "-w"] + C_FLAGS[t] +
+                              [hfile, cfile, "-o", exe], timeout=timeout * 3)
+            if code != 0:
+                res.errors[f"clang {t}"] = short(se)
+                continue
+            code, so, se = sh([exe], inp=inp, timeout=timeout * 3)
+            lines = so.splitlines()
+            res.out[t] = [lines[i] if i < len(lines) else f"ERROR missing ({short(se, 200)})"
+                          for i in range(len(calls))]
+            if t == "csan" and ("runtime error" in se or "AddressSanitizer" in se):
+                res.errors["sanitizer"] = short(se, 600)
+    for t in ("wasm", "wasmn"):
+        if t not in targets:
+            continue
+        opt = t not in NO_OPT
+        wfile = os.path.join(work, f"p_{t}.wasm")
+        code, so, se = sh([CLEVER, "wasm", src_path, "-o", wfile] +
+                          ([] if opt else ["--no-opt"]), timeout=timeout)
         if code != 0:
-            res.errors["clever wasm"] = short(se or so)
+            res.errors["clever wasm" + ("" if opt else " --no-opt")] = short(se or so)
         else:
             spec = {"wasm": wfile, "sigs": {n: s.json() for n, s in sigs.items()},
                     "calls": [[fn, list(a)] for fn, a in calls]}
-            sfile = os.path.join(work, "wasm.json")
+            sfile = os.path.join(work, f"{t}.json")
             with open(sfile, "w") as fh:
                 json.dump(spec, fh)
             code, so, se = sh([NODE, os.path.join(TOOLS, "wasm_run.mjs"), sfile],
                               timeout=timeout * 3)
             if code != 0 and not so:
-                res.errors["node"] = short(se)
+                res.errors["node " + t] = short(se)
             else:
                 lines = so.splitlines()
-                res.out["wasm"] = [lines[i] if i < len(lines) else "ERROR missing"
-                                   for i in range(len(calls))]
+                res.out[t] = [lines[i] if i < len(lines) else "ERROR missing"
+                              for i in range(len(calls))]
     if "lean" in targets:
         run_lean(src_path, calls, work, res, timeout)
     return res
@@ -185,14 +219,15 @@ def compare(calls, expected, res):
     for i, (fn, args) in enumerate(calls):
         if interp is not None and expected is not None and interp[i] != expected[i]:
             mm.append(("interp-vs-model", i, expected[i], interp[i]))
-        lean = res.out.get("lean")
-        if lean is not None and interp is not None and lean[i] != interp[i]:
-            mm.append(("lean-vs-interp", i, interp[i], lean[i]))
+        for t in EXACT:
+            outs = res.out.get(t)
+            if outs is not None and interp is not None and outs[i] != interp[i]:
+                mm.append((f"{t}-vs-interp", i, interp[i], outs[i]))
         ref = interp[i] if interp is not None else (expected[i] if expected else None)
         if ref is None or ref.startswith("ERROR"):
             continue
         want = native(ref)
-        for t in ("c0", "c2", "csan", "wasm"):
+        for t in NATIVE:
             outs = res.out.get(t)
             if outs is not None and outs[i] != want:
                 mm.append((f"{t}-vs-interp", i, want, outs[i]))

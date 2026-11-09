@@ -5,8 +5,9 @@
 
 Each NAME.clv has a NAME.expect in the tests/cases format (`>>> fn args` + the expected
 `clever run` output). A regression passes when the program builds on every target, the
-interpreter and the Lean model print the expected blocks, and C (-O0, -O2, sanitizers)
-and wasm agree with them (trap / value). The header comment of each file records what
+interpreter, the Lean model and the interpreter on the optimized C / wasm Flow print the
+expected blocks, and C (-O0, -O2, sanitizers) and wasm, optimized and `--no-opt`, agree
+with them (trap / value). The header comment of each file records what
 the compiler did when the regression was found. Prints one line per file; exit 1 if
 any fails, except the open ones listed in tests/fuzz/regressions/OPEN (bug not fixed yet),
 which are reported as `open`. An open one that passes also fails the run, so that OPEN
@@ -52,7 +53,7 @@ def main(argv):
         exp = parse_expect(os.path.join(DIR, n + ".expect"))
         calls = [(fn, args) for fn, args, _ in exp]
         work = tempfile.mkdtemp(prefix="clvregress")
-        res = backends.run_all(src, calls, backends.ALL_TARGETS + ("lean",), work)
+        res = backends.run_all(src, calls, backends.OPT_TARGETS + ("lean",), work)
         mm = backends.compare(calls, [w for _, _, w in exp], res)
         if mm:
             bad += n not in opened

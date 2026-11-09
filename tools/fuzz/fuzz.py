@@ -2,6 +2,7 @@
 """Differential fuzzer driver: generate programs, run every target, report mismatches.
 
     python3 tools/fuzz/fuzz.py --count 5000 [--start 0] [--jobs 16] [--targets ...]
+    python3 tools/fuzz/fuzz.py --count 5000 --targets opt --profile opt   # Flow.Optimize
 
 Per seed: `gen.generate(seed)` writes out/fuzz/work/<seed>/p.clv, then backends.run_all
 runs the interpreter, C (-O0, -O2, -O1 with sanitizers) and wasm, and backends.compare
@@ -30,11 +31,12 @@ import gen  # noqa: E402
 OUT = os.path.join(backends.ROOT, "out", "fuzz")
 
 
-def one(seed, targets, keep, avoid=()):
+def one(seed, targets, keep, avoid=(), profile=None):
     work = os.path.join(OUT, "work", str(seed))
     os.makedirs(work, exist_ok=True)
     t0 = time.time()
-    case = gen.generate(seed, parens="all" if seed % 7 == 3 else "min", avoid=avoid)
+    case = gen.generate(seed, parens="all" if seed % 7 == 3 else "min", avoid=avoid,
+                        profile=profile)
     src = os.path.join(work, "p.clv")
     with open(src, "w") as fh:
         fh.write(case.src)
@@ -55,7 +57,7 @@ def one(seed, targets, keep, avoid=()):
             for (fn, args), want in zip(calls, expected):
                 fh.write(f"{fn} {' '.join(args)}\t{want.splitlines()[0]}\n")
         with open(os.path.join(fail, "report.json"), "w") as fh:
-            json.dump({"seed": seed, "mismatches": mm, "outputs": res.out,
+            json.dump({"seed": seed, "profile": profile, "mismatches": mm, "outputs": res.out,
                        "errors": res.errors, "expected": expected}, fh, indent=1)
     if not keep:
         shutil.rmtree(work, ignore_errors=True)
@@ -67,13 +69,16 @@ def main(argv):
     ap.add_argument("--count", type=int, default=100)
     ap.add_argument("--start", type=int, default=0)
     ap.add_argument("--jobs", type=int, default=max(1, (os.cpu_count() or 2) - 2))
-    ap.add_argument("--targets", default=",".join(backends.ALL_TARGETS))
+    ap.add_argument("--targets", default=",".join(backends.ALL_TARGETS),
+                    help="comma-separated, or `opt` for backends.OPT_TARGETS")
+    ap.add_argument("--profile", default=None, choices=sorted(gen.PROFILE_BY_NAME),
+                    help="generate every seed with this profile (default: by seed)")
     ap.add_argument("--keep", action="store_true", help="keep the work dirs of passing seeds")
     ap.add_argument("--avoid-known", action="store_true",
                     help="do not generate names that hit an already-reported bug")
     ap.add_argument("-q", "--quiet", action="store_true")
     o = ap.parse_args(argv)
-    targets = tuple(o.targets.split(","))
+    targets = backends.OPT_TARGETS if o.targets == "opt" else tuple(o.targets.split(","))
     kinds = collections.Counter()
     seeds_by_kind = collections.defaultdict(list)
     tot = collections.Counter()
@@ -81,7 +86,7 @@ def main(argv):
     t0 = time.time()
     with cf.ProcessPoolExecutor(o.jobs) as ex:
         avoid = tuple(gen.KNOWN_BAD_NAMES) if o.avoid_known else ()
-        futs = [ex.submit(one, s, targets, o.keep, avoid)
+        futs = [ex.submit(one, s, targets, o.keep, avoid, o.profile)
                 for s in range(o.start, o.start + o.count)]
         for n, fu in enumerate(cf.as_completed(futs), 1):
             seed, mm, st = fu.result()
@@ -96,7 +101,8 @@ def main(argv):
                     print(f"seed {seed}: {', '.join(ks)}", flush=True)
             if n % 250 == 0:
                 print(f"[{n}/{o.count}] {failed} failing, {time.time() - t0:.0f}s", flush=True)
-    summary = {"programs": o.count, "start": o.start, "failing": failed,
+    summary = {"programs": o.count, "start": o.start, "profile": o.profile,
+               "targets": list(targets), "failing": failed,
                "calls": tot["calls"], "trapping_calls": tot["traps"],
                "source_lines": tot["lines"], "secs": round(time.time() - t0, 1),
                "kinds": dict(kinds),

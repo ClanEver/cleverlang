@@ -5,9 +5,10 @@ disagreement. Python 3.9+, clang, Node 24 (and Lean for the optional `lean` targ
 
 ```
 python3 tools/fuzz/fuzz.py --count 5000 [--start 0] [--jobs 16] [--targets interp,c0,c2,csan,wasm]
+python3 tools/fuzz/fuzz.py --count 5000 --targets opt --profile opt  # Flow.Optimize campaign
 python3 tools/fuzz/reduce.py SEED KIND [--call I] [-o repro.clv]     # minimise a failure
 python3 tools/fuzz/regress.py [NAME ...]                              # tests/fuzz/regressions
-python3 tools/fuzz/gen.py SEED                                         # print one program
+python3 tools/fuzz/gen.py SEED [PROFILE]                               # print one program
 ```
 
 | file | what |
@@ -29,6 +30,19 @@ Every call is run on
   (undefined behaviour or a memory error in the emitted C is reported, not hidden);
 * `wasm`: `clever wasm` + Node (`tools/wasm_run.mjs`);
 * `lean` (opt-in, ~2 s per program): `clever lean --calls` + `lake env lean`.
+
+`c0`, `c2`, `csan` and `wasm` compile with `Flow.Optimize` on (the compiler's default).
+`--targets opt` (`backends.OPT_TARGETS`) adds, to check the optimizer:
+
+* `c0n`, `c2n`, `wasmn`: the same builds with `--no-opt`;
+* `iopt`: `clever run --target c`, the interpreter running the Flow module the C backend
+  prints (small literal loops expanded, helpers inlined, folded, buffers promoted);
+* `iwopt`: `clever run --target wasm`, the same for the wasm Flow (optimized, legalized to
+  i32 / i64, folded again).
+
+`iopt` and `iwopt` must print exactly the interpreter's text, trap reason included, so
+a trap the optimizer removes, adds or moves past another one is reported by name, not
+only as a value / `TRAP` difference.
 
 and checked against
 
@@ -89,6 +103,15 @@ operand or the operator (regression `elab_diverging_if_left_operand`, fixed;
 `tests/cases/diverging.clv` covers every operator position), but where nothing gives it a
 type (`val x = <it>`, an array made of it) it stays `Unit`, and `LitFixer` does not model
 which positions are which.
+
+`--profile opt` (`gen.OPT_PROFILE`, never picked by seed) aims at what `Flow.Optimize`
+touches: `for` loops with literal bounds around the C expansion limit of 16 iterations,
+`var` buffers of scalars written and read at constant, loop-variable and `i + k` /
+`i - k` / `i * 2` indices (out of range or underflowing on the last iterations of an
+expanded loop), shift amounts `i * s` that reach the width inside a loop, short loop-
+and buffer-free helpers with `&mut` / `&` array parameters and early returns (the
+shape the inliner takes), a buffer of the right type declared to lend to them, and dead
+bindings.
 
 ## Reducing
 

@@ -111,10 +111,14 @@ class Reducer:
             stage = kind[6:]
             if stage.startswith("clang"):
                 return (stage.split()[1],)
-            if stage == "clever wasm" or stage == "node":
+            if stage == "clever wasm" or stage == "node" or stage == "node wasm":
                 return ("wasm",)
+            if stage == "clever wasm --no-opt" or stage == "node wasmn":
+                return ("wasmn",)
             if stage == "clever c":
                 return ("c2",)
+            if stage == "clever c --no-opt":
+                return ("c2n",)
             if stage == "sanitizer":
                 return ("interp", "csan")
             return ()
@@ -314,7 +318,7 @@ def main(argv):
     path = os.path.join(r.tmp, "p.clv")
     with open(path, "w") as fh:
         fh.write(src)
-    res = backends.run_all(path, [(r.fn, argt.split())], backends.ALL_TARGETS, r.tmp)
+    res = backends.run_all(path, [(r.fn, argt.split())], backends.OPT_TARGETS, r.tmp)
     try:
         model = A.Model(prog).run_export(r.fn, args)
     except Exception as e:  # noqa: BLE001
