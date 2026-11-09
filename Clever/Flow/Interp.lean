@@ -276,6 +276,9 @@ structure CFunc where
 /-- A compiled module plus the run-time configuration. -/
 structure Prog where
   funcs    : Array CFunc
+  /-- Read-only (data segment) address range `[roLo, roHi)`. -/
+  roLo     : Nat
+  roHi     : Nat
   maxDepth : Nat
   fuel0    : Nat
 
@@ -291,6 +294,7 @@ private structure CEnv where
   fn      : Func
   locals  : Array (Option Local)
   funcs   : Array Func
+  datas   : List (String × Nat)
 
 private def cerr (e : CEnv) (msg : String) : CM α :=
   throw s!"Interp: ill-formed Flow: function `{e.fn.name}`: {msg}"
@@ -386,6 +390,10 @@ private partial def cinst (e : CEnv) (labels : List String) : Inst → CM CInst
   | .alloca dst size align => do
     expectTy e "alloca result" .ptr (← defLocal e dst)
     pure (.alloca dst size (max align 1))
+  | .dataAddr dst seg => do
+    let some a := e.datas.lookup seg | cerr e s!"unknown data segment `{seg}`"
+    expectTy e "dataAddr result" .ptr (← defLocal e dst)
+    pure (.mov dst (.imm (RV.ofNat a)))
   | .addr dst a => do
     let ca ← caddr e a
     expectTy e "addr result" .ptr (← defLocal e dst)
@@ -454,8 +462,6 @@ private partial def cinst (e : CEnv) (labels : List String) : Inst → CM CInst
       expectTy e "returned value" t tv
       pure cv
     pure (.ret cs.toArray)
-  | _ => throw s!"Interp: function `{e.fn.name}`: data segment instructions are not \
-      implemented yet"
 
 private partial def newLabel (e : CEnv) (l : String) : CM Unit := do
   if (← get).labels.contains l then cerr e s!"duplicate label `{l}`"
@@ -469,14 +475,15 @@ private partial def cbody (e : CEnv) (labels : List String) (is : List Inst) :
   pure out
 end
 
-private def compileFunc (funcs : Array Func) (f : Func) : Except String CFunc := do
+private def compileFunc (funcs : Array Func) (datas : List (String × Nat)) (f : Func) :
+    Except String CFunc := do
   let n := f.nextLocalId
   let mut locals : Array (Option Local) := Array.replicate n none
   for l in f.locals do
     if locals[l.id]!.isSome then
       throw s!"Interp: ill-formed Flow: function `{f.name}`: duplicate local {l.id}"
     locals := locals.set! l.id (some l)
-  let e : CEnv := { fn := f, locals, funcs }
+  let e : CEnv := { fn := f, locals, funcs, datas }
   let mut writes := Array.replicate n 0
   let mut ptys := #[]
   for p in f.params do
@@ -496,6 +503,21 @@ private def compileFunc (funcs : Array Func) (f : Func) : Except String CFunc :=
   pure { name := f.name, nLocals := n, params := f.params.toArray, paramTys := ptys
          results := f.results.toArray, body
          names := (locals.map fun l? => (l?.map (·.name)).getD "?") }
+
+/-- Place the data segments above `base`. Returns the memory (grown, with the segments copied
+in), the segment addresses and the read-only range. -/
+private def placeDatas (mem : ByteArray) (datas : List DataSeg) :
+    ByteArray × List (String × Nat) × Nat × Nat := Id.run do
+  let mut m := mem
+  let mut addrs := []
+  let lo := Core.alignUp mem.size 16
+  for _ in [m.size:lo] do m := m.push 0
+  for d in datas do
+    let a := Core.alignUp m.size (max d.align 1)
+    for _ in [m.size:a] do m := m.push 0
+    for b in d.bytes do m := m.push b
+    addrs := (d.name, a) :: addrs
+  (m, addrs.reverse, lo, m.size)
 
 /-! ## The machine -/
 
@@ -647,7 +669,7 @@ partial def exec (P : Prog) (f : CFunc) (depth : Nat) (body : Array CInst) (i : 
       match evalAddr L a, rd L v with
       | some x, .v lo hi =>
         let n := w.bytes
-        if x + n ≤ sp && x % n == 0 then
+        if x + n ≤ sp && x % n == 0 && (x + n ≤ P.roLo || P.roHi ≤ x) then
           match w with
           | .w128 =>
             exec P f depth body (i + 1) L (storeLE (storeLE M x lo 8) (x + 8) hi 8) sp fuel
@@ -659,7 +681,7 @@ partial def exec (P : Prog) (f : CFunc) (depth : Nat) (body : Array CInst) (i : 
       match evalAddr L d, evalAddr L s with
       | some xd, some xs =>
         if n == 0 then exec P f depth body (i + 1) L M sp fuel
-        else if xs + n ≤ sp && xd + n ≤ sp then
+        else if xs + n ≤ sp && xd + n ≤ sp && (xd + n ≤ P.roLo || P.roHi ≤ xd) then
           let tmp := M.extract xs (xs + n)
           exec P f depth body (i + 1) L (tmp.copySlice 0 M xd n) sp fuel
         else errR (memErr f "memcpy" xd n sp) L M sp fuel
@@ -668,7 +690,7 @@ partial def exec (P : Prog) (f : CFunc) (depth : Nat) (body : Array CInst) (i : 
       match evalAddr L d with
       | some xd =>
         if n == 0 then exec P f depth body (i + 1) L M sp fuel
-        else if xd + n ≤ sp then
+        else if xd + n ≤ sp && (xd + n ≤ P.roLo || P.roHi ≤ xd) then
           exec P f depth body (i + 1) L (fill M b xd n) sp fuel
         else errR (memErr f "memset" xd n sp) L M sp fuel
       | none => errR (undefMsg f L (addrOps d)) L M sp fuel
@@ -745,21 +767,22 @@ end
 
 /-! ## Entry points -/
 
-/-- Check and compile a module whose stack is placed above `mem`. Returns the compiled program,
-its initial memory and stack pointer. -/
+/-- Check and compile a module whose data segments are placed above `mem`. Returns the
+compiled program, its initial memory and stack pointer. -/
 def compileModule (cfg : Config) (m : Module) (mem : ByteArray) :
     Except String (Prog × ByteArray × Nat) := do
   let funcs := m.funcs.toArray
   for h : i in [0:funcs.size] do
     if (funcs.extract 0 i).any (·.name == funcs[i].name) then
       throw s!"Interp: ill-formed Flow: duplicate function `{funcs[i].name}`"
-  let cfuncs ← funcs.mapM (compileFunc funcs)
-  let sp := Core.alignUp mem.size 16
+  let (M, addrs, roLo, roHi) := placeDatas mem m.datas
+  let cfuncs ← funcs.mapM (compileFunc funcs addrs)
+  let sp := Core.alignUp roHi 16
   let M := Id.run do
-    let mut M := mem
+    let mut M := M
     for _ in [M.size:sp] do M := M.push 0
     M
-  pure ({ funcs := cfuncs, maxDepth := cfg.maxDepth, fuel0 := cfg.fuel }, M, sp)
+  pure ({ funcs := cfuncs, roLo, roHi, maxDepth := cfg.maxDepth, fuel0 := cfg.fuel }, M, sp)
 
 /-- Full result of `callFuncWith`. -/
 structure CallResult where

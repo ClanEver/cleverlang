@@ -14,8 +14,8 @@ lake env lean Clever/Tests/Interp.lean
   widths, edge and pseudo-random operands);
 * hand-built Flow modules: checked arithmetic and traps, loops/blocks/branches, memory (alloca
   zero-fill, little-endian loads/stores, memmove, memset, 128-bit accesses, freed frames,
-  alignment), calls with sret and multiple results, fuel, relaxed (legalized) forms, static
-  checks and run-time errors.
+  alignment), calls with sret and multiple results, data segments (read-only), fuel, relaxed
+  (legalized) forms, static checks and run-time errors.
 -/
 
 namespace Clever.Tests.Interp
@@ -182,6 +182,15 @@ def fUseMk : Func :=
 def leBytes (n bytes : Nat) : List UInt8 :=
   (List.range bytes).map fun i => ((n >>> (8 * i)) % 256).toUInt8
 
+def segK : DataSeg := { name := "K", bytes := (leBytes 10 8 ++ leBytes 20 8 ++ leBytes 30 8).toArray, align := 8 }
+
+def fKget : Func :=
+  mkFn "kget" [0] [.i64] [lc 0 .i64, lc 1 .ptr, lc 2 .i64]
+    [.dataAddr 1 "K", .load 2 .w64 { base := o 1, index := some (o 0), scale := 8 }, .ret [o 2]]
+
+def fKset : Func :=
+  mkFn "kset" [] [] [lc 0 .ptr] [.dataAddr 0 "K", .store .w64 (at_ 0 8) (k64 1)]
+
 def fForever : Func :=
   mkFn "forever" [] [] [] [.loop "l" [.br "l"]]
 
@@ -202,7 +211,8 @@ def fRelaxed : Func :=
 
 def baseModule : Module :=
   { funcs := [fAddc, fSum, fMem, fDirty, fZero, fLeak, fUseLeak, fMk, fPair, fUseMk,
-              fForever, fRelaxed] }
+              fKget, fKset, fForever, fRelaxed]
+    datas := [segK] }
 
 #eval show IO Unit from do
   let m := baseModule
@@ -215,6 +225,8 @@ def baseModule : Module :=
   expect "alloca zero-fills" (showCall m "zf" []) "returned [0:i64, 0:i64]"
   expectHas "freed frame" (showCall m "useleak" []) "invalid memory load"
   expect "sret + multiple results" (showCall m "usemk" [bv64 5]) "returned [5:i64, 12:i64, 6:i64]"
+  expect "data segment" (showCall m "kget" [bv64 2]) "returned [30:i64]"
+  expectHas "data segment is read-only" (showCall m "kset" []) "invalid memory store"
   expectHas "fuel" (showCall m "forever" [] (fuel := 10000)) "out of fuel"
   expect "fuel exact" (showCall m "sum" [bv64 3] (fuel := 31)) "returned [3:i64]"
   expectHas "fuel exact - 1" (showCall m "sum" [bv64 3] (fuel := 30)) "out of fuel"
@@ -276,6 +288,8 @@ def illFormed (f : Func) (fn : String := f.name) (args : List Val := []) : Strin
     [.alloca 0 16 16, .load 1 .w64 (at_ 0 16)])) "invalid memory load"
   expectHas "i1 byte" (illFormed (mkFn "f" [] [] [lc 0 .ptr, lc 1 .i1]
     [.alloca 0 16 16, .store .w8 (at_ 0) (.imm .w8 2), .load 1 .w1 (at_ 0)])) "not 0/1"
+  expectHas "unknown data" (illFormed (mkFn "f" [] [] [lc 0 .ptr] [.dataAddr 0 "Q"]))
+    "unknown data segment"
   expectHas "unknown local" (illFormed (mkFn "f" [] [] [] [.mov 3 (k64 0)])) "unknown local 3"
   expectHas "depth limit" (illFormed (mkFn "f" [] [] [] [.call .direct [] "f" []]))
     "call depth limit"
