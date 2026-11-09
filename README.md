@@ -56,16 +56,17 @@ What is not done, and what comes next (per [docs/ROADMAP.md](docs/ROADMAP.md)):
   elaborator's interval analysis proves it unnecessary (constant ranges,
   masks, loop bounds). The emitted C for Poseidon2 still has 41 trap sites,
   and the wasm has 61 `unreachable`s.
-- **The wasm path is barely optimized.** `clever c` and `clever wasm` run a
-  first Flow optimizer (bounded helper inlining, interval and constant
-  propagation, scalar replacement of fixed stack buffers, dead code removal;
-  `--no-opt` turns it off, see [docs/OPTIMIZER.md](docs/OPTIMIZER.md)). It
-  takes 0.86x-0.89x of the native time but only 0.96x-0.98x on wasm, where
-  the 64x64 multiply legalization, helper calls and explicit addresses keep
-  most of the gap to Rust (see [docs/BENCH.md](docs/BENCH.md) and
-  [docs/WASM-PERFORMANCE.md](docs/WASM-PERFORMANCE.md)). A noncanonical
-  Poseidon2 compiled as generated C through LLVM is about 2% faster than
-  Rust on wasm and ties it natively
+- **The optimizer is tested, not proved.** `clever c` and `clever wasm` run a
+  Flow optimizer (bounded helper inlining, interval and constant propagation,
+  scalar replacement of fixed stack buffers, dead code removal; for wasm also
+  scalar helper flattening, innermost loop expansion, boolean selects and
+  if-conversion; `--no-opt` turns it off, see [docs/OPTIMIZER.md](docs/OPTIMIZER.md)).
+  Natively it takes 0.86x-0.89x of the unoptimized time. Clever's own wasm
+  emitter, with no LLVM, now runs the noncanonical Poseidon2 at 0.77x-0.86x
+  of Rust's wasm time and ties it on the canonical source (0.95x-1.02x), on
+  one machine under load
+  ([docs/WASM-PERFORMANCE.md](docs/WASM-PERFORMANCE.md#closing-the-direct-backend-gap-perfdirect-wasm)).
+  Native C still ties or trails Rust
   ([docs/LAZY-FIELD-EXPERIMENT.md](docs/LAZY-FIELD-EXPERIMENT.md)).
 - **WGSL** is wired into the CLI (`clever wgsl`) but not implemented.
 - **Week 2**: add `Bytes`, enums, `Option` / `Result` and a `Storage`

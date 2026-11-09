@@ -68,7 +68,9 @@ Comments `//` and `/* */`. Kotlin-style: no semicolons needed (newline ends a st
 - `Clever/Backend/{C,Wasm,LeanModel,WGSL}.lean`
 - `Clever/Flow/Optimize.lean` — bounded helper inlining, interval/constant propagation,
   fixed-buffer scalar replacement, and dead scalar definitions. C expands small constant
-  loops; Wasm preserves loops and folds again after legalization. These passes are tested,
+  loops; Wasm expands only innermost ones, flattens small scalar helpers, turns boolean
+  products into selects, if-converts small arms and folds again after legalization.
+  These passes are tested,
   not yet formally proved. `--no-opt` restores the original C/Wasm compilation path.
 - `Main.lean` → `clever` CLI: `clever check F`, `clever run F fn args...` (interpreter),
   `clever c F -o out.c`, `clever wasm F -o out.wasm`, `clever lean F -o Model.lean`.

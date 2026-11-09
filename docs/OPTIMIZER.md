@@ -12,9 +12,10 @@ Pipeline: `Lower ─▶ Optimize ─▶ Legalize(t) ─▶ [wasm: cleanup] ─�
 `clever lean` (built from Core) are never optimized, so the differential suite always
 compares optimized code against an unoptimized oracle.
 
-- **Loop expansion** (Lower, C only): literal loops of at most 16 iterations are expanded,
+- **Loop expansion** (Lower): literal loops of at most 16 iterations are expanded,
   within a budget of 128 expanded iterations per function. Bounds keep left-to-right,
-  once-only evaluation; each iteration gets fresh temporaries.
+  once-only evaluation; each iteration gets fresh temporaries. Wasm expands only innermost
+  loops.
 - **Helper inlining**: direct calls to small helpers that take a pointer and have no stack
   allocation or loop. Local ids, labels and early returns are remapped. Depth 2, callee cost
   180 and a per-function budget of 4000 bound the growth.
@@ -30,10 +31,16 @@ compares optimized code against an unoptimized oracle.
   control flow are kept).
 - **Wasm post-legalization folding** (`Optimize.cleanup`): constant limbs and the generated
   128-bit shift cases are folded again after splitting.
+- **Wasm only** (`optimize m (wasm := true)`; LLVM does its own equivalents for C): small
+  scalar helpers are flattened callee first (`inlineScalars`, at most 48 Flow instructions),
+  `zext(c) * y` becomes `select c y 0`, and small speculatable `ite`s are if-converted with
+  their trap guards re-guarded (`ifConvert`). See
+  [WASM-PERFORMANCE.md](WASM-PERFORMANCE.md#closing-the-direct-backend-gap-perfdirect-wasm).
 
-Wasm keeps loops rolled: on the original branch, aggressive expansion grew the Poseidon2
-module from 8,765 to 27,231 bytes for little speed (not re-measured). The selected profile is
-10,570 bytes.
+Wasm originally kept every loop rolled: on the original branch, aggressive expansion grew
+the Poseidon2 module from 8,765 to 27,231 bytes for little speed. On `perf/direct-wasm`,
+with helper flattening in place, expanding only innermost loops is worth 15-20% and gives
+19.5 KB (noncanonical) and 46.7 KB (canonical) modules; the numbers below predate it.
 
 `--no-opt` restores the original compilation path. The C text and wasm bytes of `--no-opt`
 were compared with `main`'s compiler for every non-error program in `tests/cases/`,
