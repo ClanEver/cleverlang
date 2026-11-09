@@ -1,4 +1,5 @@
 import Clever.Backend.C
+import Clever.Core.Types
 
 /-!
 # Tests for the C backend (`Clever.Backend.C`)
@@ -261,6 +262,9 @@ def bool_ : VTy := .bv .w1
 def lc (id : Nat) : Operand := .local id
 def i64 (n : Nat) : Operand := .imm .w64 n
 def i32 (n : Nat) : Operand := .imm .w32 n
+def at_ (base : Nat) (off : Nat := 0) : Addr := { base := .local base, offset := off }
+def atIx (base : Nat) (ix : Operand) (scale : Nat) (off : Nat := 0) : Addr :=
+  { base := .local base, index := some ix, scale, offset := off }
 
 def P : Nat := 2 ^ 64 - 2 ^ 32 + 1
 def EPS : Nat := 2 ^ 32 - 1
@@ -326,6 +330,39 @@ def countPairs : Func := fn "count_pairs" [0] [u32]
      .bin 11 .add .w32 (lc 1) (i32 1), .mov 1 (lc 11), .br "o.top"]],
    .ret [lc 3]]
 
+/-- `out[7-i] = p[i]`, returns the (wrapping) sum: indexed loads/stores through pointers. -/
+def revSum : Func := fn "rev_sum" [0, 1] [u64]
+  [mkLocal 0 "p" .ptr, mkLocal 1 "out" .ptr, mkLocal 2 "i" u64 true, mkLocal 3 "acc" u64 true,
+   mkLocal 4 "c" bool_, mkLocal 5 "v" u64, mkLocal 6 "ri" u64, mkLocal 7 "acc2" u64,
+   mkLocal 8 "i2" u64]
+  [.mov 2 (i64 0), .mov 3 (i64 0),
+   .block "e" [.loop "t" [
+     .bin 4 .uge .w64 (lc 2) (i64 8), .brIf (lc 4) "e",
+     .load 5 .w64 (atIx 0 (lc 2) 8), .bin 6 .sub .w64 (i64 7) (lc 2),
+     .store .w64 (atIx 1 (lc 6) 8) (lc 5),
+     .bin 7 .add .w64 (lc 3) (lc 5), .mov 3 (lc 7),
+     .bin 8 .add .w64 (lc 2) (i64 1), .mov 2 (lc 8), .br "t"]],
+   .ret [lc 3]]
+
+/-- Record `R(a: U8, b: U64, c: Bool, d: U128)` (offsets 0, 8, 16, 32; size 48) by value:
+returns `a + b + c + lo(d)` and scribbles on its own copy. -/
+def recSum : Func := fn "rec_sum" [0] [u64]
+  [mkLocal 0 "r" .ptr, mkLocal 1 "a" (.bv .w8), mkLocal 2 "b" u64, mkLocal 3 "c" bool_,
+   mkLocal 4 "d" u128, mkLocal 5 "a64" u64, mkLocal 6 "c64" u64, mkLocal 7 "dlo" u64,
+   mkLocal 8 "s1" u64, mkLocal 9 "s2" u64, mkLocal 10 "s3" u64]
+  [.load 1 .w8 (at_ 0 0), .load 2 .w64 (at_ 0 8), .load 3 .w1 (at_ 0 16),
+   .load 4 .w128 (at_ 0 32), .zext 5 .w8 .w64 (lc 1), .zext 6 .w1 .w64 (lc 3),
+   .trunc 7 .w128 .w64 (lc 4), .bin 8 .add .w64 (lc 5) (lc 2), .bin 9 .add .w64 (lc 8) (lc 6),
+   .bin 10 .add .w64 (lc 9) (lc 7), .store .w8 (at_ 0 0) (.imm .w8 0xEE), .ret [lc 10]]
+
+/-- `&mut R`: `d += 2^100 + 5`, `c = !c`. -/
+def recBump : Func := fn "rec_bump" [0] []
+  [mkLocal 0 "r" .ptr, mkLocal 1 "c" bool_, mkLocal 2 "d" u128, mkLocal 3 "d2" u128,
+   mkLocal 4 "c2" bool_]
+  [.load 1 .w1 (at_ 0 16), .load 2 .w128 (at_ 0 32),
+   .bin 3 .add .w128 (lc 2) (.imm .w128 (2 ^ 100 + 5)), .store .w128 (at_ 0 32) (lc 3),
+   .not 4 .w1 (lc 1), .store .w1 (at_ 0 16) (lc 4)]
+
 def boolEqv : Func := fn "bool_eqv" [0, 1] [bool_]
   [mkLocal 0 "a" bool_, mkLocal 1 "b" bool_, mkLocal 2 "x" bool_, mkLocal 3 "n" bool_]
   [.bin 2 .xor .w1 (lc 0) (lc 1), .not 3 .w1 (lc 2), .ret [lc 3]]
@@ -333,6 +370,10 @@ def boolEqv : Func := fn "bool_eqv" [0, 1] [bool_]
 def isEven : Func := fn "is_even" [0] [bool_]
   [mkLocal 0 "x" u64, mkLocal 1 "t" bool_, mkLocal 2 "r" bool_]
   [.trunc 1 .w64 .w1 (lc 0), .not 2 .w1 (lc 1), .ret [lc 2]]
+
+/-- Overlapping `memcpy` (memmove semantics): `p[1..8] = p[0..7]`. -/
+def shiftBytes : Func := fn "shift_bytes" [0] []
+  [mkLocal 0 "p" .ptr] [.memcpy (at_ 0 1) (at_ 0 0) 7]
 
 def checkedAdd : Func := fn "checked_add" [0, 1] [u64]
   [mkLocal 0 "a" u64, mkLocal 1 "b" u64, mkLocal 2 "s" u64, mkLocal 3 "ov" bool_]
@@ -364,13 +405,25 @@ def noBackEdge : Func := fn "no_back_edge" [0] [u64]
   [mkLocal 0 "x" u64, mkLocal 1 "y" u64, mkLocal 2 "unused" u64]
   [.loop "l" [.bin 1 .add .w64 (lc 0) (i64 1)], .block "b" [], .ret [lc 1]]
 
+/-- Relaxed forms (`IR.lean`, *Typing rules*): a comparison into a `bv 32`, a `bv 32`
+condition, a narrow load into a `bv 32`, narrow stores of `bv 32` values (truncating; `w1`
+stores the boolean held in a `bv 32`). -/
+def relaxed : Func := fn "relaxed" [0, 1] [u32]
+  [mkLocal 0 "p" .ptr, mkLocal 1 "x" u32, mkLocal 2 "c32" u32, mkLocal 3 "v" u32,
+   mkLocal 4 "r" u32 true, mkLocal 5 "r2" u32 true, mkLocal 6 "b" u32]
+  [.bin 2 .ult .w32 (lc 1) (i32 10), .load 3 .w8 (at_ 0 0), .store .w8 (at_ 0 1) (lc 1),
+   .store .w1 (at_ 0 2) (lc 2), .load 6 .w1 (at_ 0 2), .store .w16 (at_ 0 4) (lc 1),
+   .bin 5 .add .w32 (lc 3) (lc 6), .mov 4 (lc 5),
+   .ite (lc 2) [.bin 5 .add .w32 (lc 4) (i32 1000), .mov 4 (lc 5)] [],
+   .block "b" [.brIf (lc 2) "b", .mov 4 (i32 7)], .ret [lc 4]]
+
 def deadStatic : Func := fn "dead" [0] []
   [mkLocal 0 "x" u64, mkLocal 1 "y" u64] [.bin 1 .add .w64 (lc 0) (i64 1)] (export_ := false)
 
 /-- Hand-built Flow functions for `tests/c/progs_harness.c`. -/
 def progsModule : Module := {
-  funcs := [glAdd, glMul, sumSq, countPairs, boolEqv, isEven, checkedAdd, shlChecked, pick,
-            alwaysTrap, u128Mix, noBackEdge, deadStatic]
+  funcs := [glAdd, glMul, sumSq, countPairs, revSum, recSum, recBump, boolEqv, isEven, shiftBytes,
+            checkedAdd, shlChecked, pick, alwaysTrap, u128Mix, noBackEdge, relaxed, deadStatic]
   target := some .c }
 
 /-! ## `#guard` checks -/
@@ -389,6 +442,13 @@ def one (f : Func) : Module := { funcs := [f], target := some .c }
 #guard isOk opsModule
 #guard isOk progsModule
 
+-- the record layout used by `rec_sum` agrees with `Core.Ty.sizeOf` / `fieldOffsets`
+open Clever.Core in
+#guard
+  let d : DataDef := { name := "R", fields := [⟨"a", .u8⟩, ⟨"b", .u64⟩, ⟨"c", .bool⟩, ⟨"d", .u128⟩] }
+  fieldOffsets [d] d == [0, 8, 16, 32] && Ty.sizeOf [d] (.record "R") == 48 &&
+  Ty.alignOf [d] (.record "R") == 16
+
 -- target check
 #guard contains (errOf { opsModule with target := none }) "not legalized"
 #guard contains (errOf { opsModule with target := some .wasm }) "not legalized"
@@ -397,6 +457,7 @@ def one (f : Func) : Module := { funcs := [f], target := some .c }
 #guard contains (outOf progsModule) "uint64_t gl_add(uint64_t v0_a, uint64_t v1_b)"
 #guard contains (outOf progsModule) "__builtin_trap(); /* unreachable: fell off the end */"
 #guard contains (outOf progsModule) "(uint64_t)(((clv_u128)v0_a * v1_b) >> 64)"
+#guard contains (outOf progsModule) "(((clv_u128)UINT64_C(0x1000000000) << 64) | UINT64_C(0x5))"
 #guard !contains (outOf progsModule) "v2_unused"      -- unreferenced locals are not declared
 #guard contains (outOf progsModule) "/* loop l (no back edge) */"
 

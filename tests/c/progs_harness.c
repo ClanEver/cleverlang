@@ -14,18 +14,28 @@
 
 __extension__ typedef unsigned __int128 u128;
 
+/* Record R(a: U8, b: U64, c: Bool, d: U128): C layout = Core.Ty layout (0, 8, 16, 32; 48). */
+struct R { uint8_t a; uint64_t b; bool c; u128 d; };
+_Static_assert(sizeof(struct R) == 48, "R size");
+_Static_assert(__builtin_offsetof(struct R, d) == 32, "R.d offset");
+
 extern uint64_t gl_add(uint64_t, uint64_t);
 extern uint64_t gl_mul(uint64_t, uint64_t);
 extern uint64_t sum_sq(uint64_t, uint64_t);
 extern uint32_t count_pairs(uint32_t);
+extern uint64_t rev_sum(const uint64_t *, uint64_t *);
+extern uint64_t rec_sum(struct R *copy);
+extern void rec_bump(struct R *r);
 extern bool bool_eqv(bool, bool);
 extern bool is_even(uint64_t);
+extern void shift_bytes(uint8_t *);
 extern uint64_t checked_add(uint64_t, uint64_t);
 extern uint64_t shl_checked(uint64_t, uint64_t);
 extern uint64_t pick(uint64_t);
 extern uint64_t always_trap(void);
 extern u128 u128_mix(u128, u128);
 extern uint64_t no_back_edge(uint64_t);
+extern uint32_t relaxed(uint8_t *, uint32_t);
 
 static const uint64_t P = 0xffffffff00000001ull;
 static long checks = 0, fails = 0;
@@ -91,6 +101,31 @@ int main(int argc, char **argv) {
   for (uint32_t n = 0; n < 80; n++)
     CHECK(count_pairs(n) == ref_count_pairs(n), "count_pairs %u: %u vs %u", n, count_pairs(n), ref_count_pairs(n));
 
+  /* pointers */
+  {
+    uint64_t in[8], out[8], s = 0;
+    for (int i = 0; i < 8; i++) { in[i] = next(); s += in[i]; out[i] = 0; }
+    CHECK(rev_sum(in, out) == s, "rev_sum sum");
+    for (int i = 0; i < 8; i++) CHECK(out[7 - i] == in[i], "rev_sum out[%d]", 7 - i);
+  }
+  {
+    struct R r; memset(&r, 0, sizeof r);
+    r.a = 200; r.b = 0xFFFFFFFFFFFFFF00ull; r.c = true; r.d = ((u128)7 << 64) | 50;
+    struct R copy = r;
+    CHECK(rec_sum(&copy) == (uint64_t)(200 + 0xFFFFFFFFFFFFFF00ull + 1 + 50), "rec_sum");
+    rec_bump(&r);
+    CHECK(r.c == false && r.d == ((u128)7 << 64 | 50) + (((u128)1 << 100) + 5) && r.a == 200 &&
+          r.b == 0xFFFFFFFFFFFFFF00ull, "rec_bump");
+    rec_bump(&r);
+    CHECK(r.c == true, "rec_bump twice");
+  }
+  {
+    uint8_t b[9] = {1, 2, 3, 4, 5, 6, 7, 8, 9};
+    shift_bytes(b);
+    const uint8_t want[9] = {1, 1, 2, 3, 4, 5, 6, 7, 9};
+    CHECK(memcmp(b, want, 9) == 0, "shift_bytes");
+  }
+
   /* calls */
   for (int k = 0; k < 1000; k++) {
     uint64_t a = next(), b = next();
@@ -109,6 +144,14 @@ int main(int argc, char **argv) {
   CHECK(checked_add(1, 2) == 3, "checked_add");
   CHECK(shl_checked(3, 63) == (3ull << 63), "shl_checked");
   CHECK(no_back_edge(41) == 42, "no_back_edge");
+  {
+    _Alignas(8) uint8_t m[8] = {200, 9, 9, 9, 9, 9, 9, 9};
+    CHECK(relaxed(m, 0x12345) == 7 && m[1] == 0x45 && m[2] == 0 && m[4] == 0x45 && m[5] == 0x23 &&
+          m[3] == 9, "relaxed (x >= 10)");
+    m[0] = 200;
+    CHECK(relaxed(m, 3) == 200 + 1 + 1000 && m[1] == 3 && m[2] == 1 && m[4] == 3 && m[5] == 0,
+          "relaxed (x < 10): %u", relaxed(m, 3));
+  }
 
   printf("progs: %ld checks, %ld failures\n", checks, fails);
   return fails != 0;

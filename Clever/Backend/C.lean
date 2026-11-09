@@ -185,6 +185,35 @@ def expectDst (fc : FCtx) (id : LocalId) (t : VTy) (what : String) : M String :=
     fail s!"C backend: function {fc.fname}: {what}: destination {lname l} has type {l.ty}, expected {t}"
   return lname l
 
+/-- Address expression `base + (index*scale + offset)`. -/
+def addrExpr (fc : FCtx) (a : Addr) : M String := do
+  let base ← match a.base with
+    | .local id => do
+      let l ← localOf fc id
+      unless l.ty == .ptr do
+        fail s!"C backend: function {fc.fname}: address base {lname l} is not a pointer"
+      pure (lname l)
+    | .imm .. => fail s!"C backend: function {fc.fname}: address base is an immediate"
+  let mut terms : List String := []
+  let mut off := a.offset
+  match a.index with
+  | none => pure ()
+  | some ix =>
+    match ← opndTy fc ix with
+    | .ptr => fail s!"C backend: function {fc.fname}: pointer used as an address index"
+    | .bv _ => pure ()
+    if a.scale != 0 then
+      match ix with
+      | .imm _ n => off := off + n * a.scale
+      | .local _ =>
+        let i ← plain fc ix
+        terms := terms ++ [if a.scale == 1 then s!"(size_t){i}" else s!"(size_t){i} * {a.scale}u"]
+  if off != 0 then terms := terms ++ [s!"{off}u"]
+  match terms with
+  | [] => return base
+  | [t] => return s!"{base} + {t}"
+  | ts => return s!"{base} + ({" + ".intercalate ts})"
+
 /-! ## Instructions -/
 
 /-- Shift amount masked to `w - 1` (Flow guarantees `amount < w`; the mask only rules out UB). -/
@@ -292,6 +321,34 @@ partial def inst (mc : MCtx) (fc : FCtx) (ind : String) (encl : List String) : I
     unless t == l.ty do
       fail s!"C backend: function {fc.fname}: mov of {t} into {lname l} : {l.ty}"
     emit s!"{ind}{lname l} = {← plain fc src};"
+  | .addr dst a => do
+    let d ← expectDst fc dst .ptr "addr"
+    emit s!"{ind}{d} = {← addrExpr fc a};"
+  | .load dst w a => do
+    let l ← localOf fc dst
+    match l.ty with
+    | .bv dw =>
+      unless w.bits ≤ dw.bits do
+        fail s!"C backend: function {fc.fname}: load {w} into narrower {lname l} : {l.ty}"
+      emit s!"{ind}{lname l} = clv_ld{w.bits}({← addrExpr fc a});"
+    | .ptr => fail s!"C backend: function {fc.fname}: load into pointer {lname l}"
+  | .store w a v => do
+    match ← opndTy fc v with
+    | .bv vw =>
+      unless w.bits ≤ vw.bits do
+        fail s!"C backend: function {fc.fname}: store {w} of narrower value {VTy.bv vw}"
+      let x ← plain fc v
+      let x := if w == .w1 && vw != .w1 then s!"(bool)({x} & 1u)" else x
+      emit s!"{ind}clv_st{w.bits}({← addrExpr fc a}, {x});"
+    | .ptr => fail s!"C backend: function {fc.fname}: store of a pointer"
+  | .memcpy dst src size => do
+    let d ← addrExpr fc dst
+    let s ← addrExpr fc src
+    if size > 0 then emit s!"{ind}__builtin_memmove({d}, {s}, {size});"
+  | .memset dst byte size => do
+    unless byte < 256 do fail s!"C backend: function {fc.fname}: memset byte {byte} > 255"
+    let d ← addrExpr fc dst
+    if size > 0 then emit s!"{ind}__builtin_memset({d}, {byte}, {size});"
   | .trap r => emit s!"{ind}__builtin_trap(); /* {r} */"
   | .block lab body => do
     let some cl := fc.labels.get? lab
@@ -456,6 +513,19 @@ def runtimePrelude : List String := [
   "#endif",
   "",
   "__extension__ typedef unsigned __int128 clv_u128;",
+  "",
+  "static inline __attribute__((unused)) bool clv_ld1(const uint8_t *p) { return *p != 0; }",
+  "static inline __attribute__((unused)) uint8_t clv_ld8(const uint8_t *p) { return *p; }",
+  "static inline __attribute__((unused)) uint16_t clv_ld16(const uint8_t *p) { uint16_t v; __builtin_memcpy(&v, p, 2); return v; }",
+  "static inline __attribute__((unused)) uint32_t clv_ld32(const uint8_t *p) { uint32_t v; __builtin_memcpy(&v, p, 4); return v; }",
+  "static inline __attribute__((unused)) uint64_t clv_ld64(const uint8_t *p) { uint64_t v; __builtin_memcpy(&v, p, 8); return v; }",
+  "static inline __attribute__((unused)) clv_u128 clv_ld128(const uint8_t *p) { clv_u128 v; __builtin_memcpy(&v, p, 16); return v; }",
+  "static inline __attribute__((unused)) void clv_st1(uint8_t *p, bool v) { *p = (uint8_t)v; }",
+  "static inline __attribute__((unused)) void clv_st8(uint8_t *p, uint8_t v) { *p = v; }",
+  "static inline __attribute__((unused)) void clv_st16(uint8_t *p, uint16_t v) { __builtin_memcpy(p, &v, 2); }",
+  "static inline __attribute__((unused)) void clv_st32(uint8_t *p, uint32_t v) { __builtin_memcpy(p, &v, 4); }",
+  "static inline __attribute__((unused)) void clv_st64(uint8_t *p, uint64_t v) { __builtin_memcpy(p, &v, 8); }",
+  "static inline __attribute__((unused)) void clv_st128(uint8_t *p, clv_u128 v) { __builtin_memcpy(p, &v, 16); }",
   ""]
 
 /-- Print a module legalized for `Target.c` as one self-contained C11 translation unit
