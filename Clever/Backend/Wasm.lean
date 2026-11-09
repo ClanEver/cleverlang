@@ -633,12 +633,15 @@ partial def emitInst : Inst → M Unit
     emitB Op.return_
 end
 
-/-- Prologue of a function with a frame: save the stack pointer, allocate the frame. -/
+/-- Prologue of a function with a frame: check for stack overflow, allocate the frame. -/
 def emitPrologue : M Unit := do
   let ctx ← read
   let some fr := ctx.frame | return
+  let need := fr.size + (fr.align - 16)
   emitB Op.globalGet; emitU 0; localTee fr.savedIdx
-  i32Const fr.size; emitB Op.i32Sub
+  i32Const (ctx.mod.layout.dataEnd + need); emitB Op.i32LtU
+  beginBlock Op.if_; emitB Op.unreachable; emitB Op.end_
+  localGet fr.savedIdx; i32Const fr.size; emitB Op.i32Sub
   if fr.align > 16 then
     i32Const (2 ^ 32 - fr.align); emitB Op.i32And
   localTee fr.fpIdx; emitB Op.globalSet; emitU 0

@@ -426,6 +426,20 @@ def callCalls (lay : Layout) : List (String × List String) :=
    ("callHost 9223372036854775808", ["1"]),
    ("callPair 5", ["10"])]
 
+/-! ## Stack overflow (small stack) -/
+
+def stackOpts : Options := { stackSize := 1024 }
+
+def stackModule : Module := wasmMod [
+  mkFn "rec" [(0, i64t)] [i64t] [(1, .ptr), (2, i32t), (3, i64t), (4, i64t), (5, i64t)]
+    [.alloca 1 64 8, .bin 2 .eq .w64 (lo 0) (c64 0), .ite (lo 2) [.ret [c64 0]] [],
+     .bin 3 .sub .w64 (lo 0) (c64 1), .call .direct [4] "rec" [lo 3],
+     .bin 5 .add .w64 (lo 4) (c64 1), .ret [lo 5]] ]
+
+-- 1024-byte stack, 64-byte frames: 16 frames fit (rec 15), 17 do not (rec 16).
+def stackCalls : List (String × List String) :=
+  [("rec 0", ["0"]), ("rec 15", ["15"]), ("rec 15", ["15"]), ("rec 16", ["trap: unreachable"])]
+
 /-! ## Harness -/
 
 def outDir : System.FilePath := "tests/wasm/out"
@@ -489,7 +503,8 @@ def cases : List Case :=
    { name := "control", mod := controlModule, calls := controlCalls },
    { name := "memory", mod := memModule, calls := memCalls },
    { name := "calls", mod := callModule, calls := callCalls (layoutOf callModule),
-     imports := ["--imports", "tests/wasm/test_imports.mjs"] }]
+     imports := ["--imports", "tests/wasm/test_imports.mjs"] },
+   { name := "stack", mod := stackModule, opts := stackOpts, calls := stackCalls }]
 
 def main : IO Unit := do
   let mut n := 0
