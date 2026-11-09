@@ -699,6 +699,31 @@ def progShort : Program := { funcs := [
   fn "pick" [prm "c" .bool, prm "a" U64] U64
     (.ite U64 (V .bool "c") (Bin U64 .addChecked (V U64 "a") (L64 1)) (L64 0))] }
 
+def A4 : Ty := arrT U64 4
+def progArr : Program := { funcs := [
+  fn "arr" [prm "i" U64] U64 (blk U64
+    [letm "a" A4 (.arrayLit A4 [L64 1, L64 2, L64 3, L64 4]),
+     .assign {} (pidx U64 (.var A4 "a" .own) (V U64 "i"))
+       (Bin U64 .addChecked (idx U64 (V A4 "a") (V U64 "i")) (L64 10))]
+    (Bin U64 .addChecked (idx U64 (V A4 "a") (L64 0)) (idx U64 (V A4 "a") (V U64 "i")))),
+  -- evaluation order: the place (and its bounds check) before the value
+  fn "eo" [prm "i" U64, prm "x" U64] U64 (blk U64
+    [letm "a" A4 (.arrayRepeat A4 (L64 0) 4),
+     .assign {} (pidx U64 (.var A4 "a" .own) (V U64 "i")) (Bin U64 .addChecked (V U64 "x") (L64 1))]
+    (idx U64 (V A4 "a") (L64 0))),
+  -- index of a narrow type into a long array (no check needed) and a U8 index with a check
+  fn "rep" [prm "x" U32, prm "i" (tU .w8)] U32 (blk U32
+    [letv "a" (arrT U32 300) (.arrayRepeat (arrT U32 300) (V U32 "x") 300),
+     letv "b" (arrT U32 20) (.arrayRepeat (arrT U32 20) (Bin U32 .addChecked (V U32 "x") (L .w32 1)) 20)]
+    (Bin U32 .addChecked (idx U32 (V (arrT U32 300) "a") (V (tU .w8) "i"))
+      (idx U32 (V (arrT U32 20) "b") (V (tU .w8) "i")))),
+  -- nested arrays and assignment through two indices
+  fn "nest" [prm "i" U64, prm "j" U64] U32 (blk U32
+    [letm "m" (arrT (arrT U32 2) 3) (.arrayRepeat (arrT (arrT U32 2) 3) (.arrayRepeat (arrT U32 2) (L .w32 7) 2) 3),
+     .assign {} (pidx U32 (pidx (arrT U32 2) (.var (arrT (arrT U32 2) 3) "m" .own) (V U64 "i")) (V U64 "j")) (L .w32 5)]
+    (Bin U32 .addChecked (idx U32 (idx (arrT U32 2) (V (arrT (arrT U32 2) 3) "m") (V U64 "i")) (V U64 "j"))
+      (idx U32 (idx (arrT U32 2) (V (arrT (arrT U32 2) 3) "m") (L64 0)) (L64 0))))] }
+
 def progMisc : Program := { funcs := [
   fn "mh" [prm "a" U64, prm "b" U64] U64 (.intrinsic U64 .mulHi [V U64 "a", V U64 "b"]),
   fn "mw" [prm "a" U64, prm "b" U64] U128 (.intrinsic U128 .mulWide [V U64 "a", V U64 "b"]),
@@ -740,6 +765,15 @@ def lowerTests : Except String (List String) := do
        ("so", [u64 5, u64 5], "false"), ("notb", [vb true, vb true], "true"),
        ("notb", [vb false, vb true], "true"), ("notb", [vb true, vb false], "false"),
        ("pick", [vb true, u64 M64], "trap: overflow"), ("pick", [vb false, u64 M64], "0")]),
+    ("arr", progArr, [("arr", [u64 0], "22"), ("arr", [u64 2], "14"),
+       ("arr", [u64 4], "trap: index out of bounds"),
+       ("eo", [u64 7, u64 M64], "trap: index out of bounds"),
+       ("eo", [u64 0, u64 M64], "trap: overflow"), ("eo", [u64 0, u64 4], "5"),
+       ("rep", [u .w32 7, u .w8 3], "15"), ("rep", [u .w32 7, u .w8 19], "15"),
+       ("rep", [u .w32 7, u .w8 20], "trap: index out of bounds"),
+       ("nest", [u64 2, u64 1], "12"), ("nest", [u64 0, u64 0], "10"),
+       ("nest", [u64 3, u64 0], "trap: index out of bounds"),
+       ("nest", [u64 0, u64 2], "trap: index out of bounds")]),
     ("misc", progMisc, [("mh", [u64 M64, u64 M64], s!"{M64 - 1}"),
        ("mw", [u64 M64, u64 M64], s!"{M64 * M64}"), ("mw8", [u .w8 255, u .w8 255], "65025"),
        ("rl", [u64 0x8000000000000001, u64 65], "3"), ("rr", [u .w16 1, u .w16 17], "32768"),

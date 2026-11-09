@@ -11,7 +11,14 @@ and has `Module.target = none`. Only the **exact** typing forms of `IR.lean` are
 ## Storage of Core bindings
 * own scalar parameters and immutable scalar `val`s: plain operands (a temp or an immediate);
 * `var` scalars: a *slot* (mutable local);
+* aggregates (`let` of an array): memory, addressed by a `ptr` local;
 * `Unit` values do not exist at all (no local, no parameter, no result), whatever their mode.
+
+## Memory
+All `alloca`s are hoisted into a prologue at the start of the function body (one per static
+program point, zero-filled once per call). A temporary is dead by the time its program point
+executes again, so re-use across loop iterations is safe. Layouts come from `Core.Ty.sizeOf`
+and `alignOf`.
 
 ## Checks (Core invariant 7: Lower never decides elision)
 * `+` : `r = add a b; trap overflow if r <u a`
@@ -20,6 +27,8 @@ and has `Module.target = none`. Only the **exact** typing forms of `IR.lean` are
   (w = 128): `r = mul a b; if a ≠ 0 { trap overflow if udiv r a ≠ b }` (no `mulhiU w128`)
 * `/ %`: `trap divByZero if b = 0`
 * `<< >>`: `trap badShift if b ≥u w`
+* checked index `i` into `Array<_, n>`: `trap outOfBounds if i ≥u n` (omitted when `n ≥ 2^width(i)`,
+  where it can never fail)
 A trap is emitted as `ite c [trap r] []`.
 -/
 
@@ -43,20 +52,25 @@ inductive Binding where
   | val (op : Option Operand)
   /-- `var` scalar in a slot. -/
   | slot (id : LocalId) (w : W)
+  /-- In memory at this pointer (aggregates, borrowed parameters). -/
+  | mem (ptr : Operand)
   deriving Inhabited
 
 /-- Result of evaluating a `Core.Place`. -/
 inductive Loc where
   | val (op : Option Operand)
   | slot (id : LocalId) (w : W)
+  | mem (a : Addr)
   deriving Inhabited
 
 structure Ctx where
+  env    : RecordEnv
   consts : Std.HashMap String Core.Const
   fname  : String := ""
 
 structure St where
   locals   : Array Local := #[]
+  prologue : Array Inst := #[]
   code     : Array Inst := #[]
   labels   : Nat := 0
   vars     : Std.HashMap String Binding := {}
@@ -111,6 +125,32 @@ def bin (op : BinOp) (w : W) (a b : Operand) (name : String := "t") : M Operand 
 
 def trapIf (c : Operand) (r : TrapReason) : M Unit := emit (.ite c [.trap r] [])
 
+def sizeOf (t : Ty) : M Nat := do pure (Core.Ty.sizeOf (← read).env t)
+def alignOf (t : Ty) : M Nat := do pure (max 1 (Core.Ty.alignOf (← read).env t))
+
+/-- Fresh zero-filled stack memory for a value of type `t` (hoisted to the prologue). -/
+def allocaTy (t : Ty) (name : String := "tmp") : M Operand := do
+  let size ← sizeOf t
+  let al ← alignOf t
+  let d ← fresh .ptr name
+  modify fun s => { s with prologue := s.prologue.push (.alloca d size al) }
+  pure (.local d)
+
+def materialize (a : Addr) : M Operand := do
+  if a.index.isNone && a.offset == 0 then pure a.base
+  else
+    let d ← fresh .ptr "p"
+    emit (.addr d a)
+    pure (.local d)
+
+def addOffset (a : Addr) (k : Nat) : Addr := { a with offset := a.offset + k }
+
+def indexAddr (a : Addr) (i : Operand) (scale : Nat) : M Addr := do
+  if a.index.isNone then pure { a with index := some i, scale }
+  else
+    let p ← materialize a
+    pure { base := p, index := some i, scale }
+
 def valueOperand : Value → Option Operand
   | .bool b => some (.imm .w1 (if b then 1 else 0))
   | .uint w n => some (.imm (wOf w) n)
@@ -124,6 +164,26 @@ def constOperand (n : String) : M (Option Operand) := do
     else match valueOperand c.value with
       | some o => pure (some o)
       | none => fail s!"const {n} is not a scalar"
+
+def loadTy (t : Ty) (a : Addr) : M (Option Operand) := do
+  match scalarW? t with
+  | some w =>
+    let d ← fresh (.bv w) "ld"
+    emit (.load d w a)
+    pure (some (.local d))
+  | none => if t.isUnit then pure none else fail s!"load of aggregate type {t}"
+
+def storeTy (t : Ty) (a : Addr) (v : Option Operand) : M Unit := do
+  match scalarW? t, v with
+  | some w, some v => emit (.store w a v)
+  | some _, none => fail "store of a missing value"
+  | none, _ => if t.isUnit then pure () else fail s!"store of aggregate type {t}"
+
+def boundsCheck (i : Operand) (iw : W) (len : Nat) : M Unit := do
+  if len ≥ iw.modulus then pure ()
+  else
+    let c ← bin .uge iw i (.imm iw len) "oob"
+    trapIf c .outOfBounds
 
 /-- Dummy value for a point that was just made unreachable by a `trap`. -/
 def dummy (t : Ty) : M (Option Operand) := do
@@ -139,10 +199,11 @@ partial def scalar (e : Core.Expr) : M (Option Operand) := do
   | .lit t n => pure (some (.imm (← wOfTy t) n))
   | .boolLit _ b => pure (some (.imm .w1 (if b then 1 else 0)))
   | .unit _ => pure none
-  | .var _ n _ =>
+  | .var t n _ =>
     match (← get).vars[n]? with
     | some (.val o) => pure o
     | some (.slot id _) => pure (some (.local id))
+    | some (.mem p) => loadTy t { base := p }
     | none => fail s!"unbound variable {n}"
   | .const _ n => constOperand n
   | .unary t op a =>
@@ -180,6 +241,9 @@ partial def scalar (e : Core.Expr) : M (Option Operand) := do
     | .rotl, [x, k] => some <$> bin .rotl tw x k
     | .rotr, [x, k] => some <$> bin .rotr tw x k
     | _, _ => fail s!"intrinsic {op.name}: wrong number of arguments"
+  | .index t _ arr idx chk =>
+    let a ← elemAddr arr idx chk
+    loadTy t a
   | .ite t c th el =>
     let cv ← need (← scalar c)
     if t.isUnit then
@@ -278,9 +342,104 @@ partial def binary (op : Core.BinOp) (l r : Core.Expr) : M (Option Operand) := d
       | .and | .or => fail "unreachable: short-circuit op"
     pure (some res)
 
+/-- Address of `arr[idx]` (with its bounds check). -/
+partial def elemAddr (arr idx : Core.Expr) (chk : Bool) : M Addr := do
+  let some (et, len) := arr.ty.array? | fail s!"indexing a non-array of type {arr.ty}"
+  let a ← aggPtr arr
+  let i ← need (← scalar idx)
+  let iw ← wOfTy idx.ty
+  if chk then boundsCheck i iw len
+  indexAddr a i (← sizeOf et)
+
+/-- A fresh copy of an aggregate value. -/
+partial def aggCopy (e : Core.Expr) : M Addr := do
+  let tmp ← allocaTy e.ty "cpy"
+  aggInto e { base := tmp } true
+  pure { base := tmp }
+
+/-- Address of memory holding the value of aggregate `e` (may alias a variable: use it before
+anything else can write that variable). -/
+partial def aggPtr (e : Core.Expr) : M Addr := do
+  match e with
+  | .var _ n _ =>
+    match (← get).vars[n]? with
+    | some (.mem p) => pure { base := p }
+    | _ => fail s!"aggregate variable {n} is not in memory"
+  | .index _ _ arr idx chk => elemAddr arr idx chk
+  | .block _ ss r =>
+    ss.forM stmt
+    aggPtr r
+  | .unreachable t =>
+    emit (.trap .unreachable)
+    pure { base := ← allocaTy t "dead" }
+  | _ => aggCopy e
+
+/-- Evaluate aggregate `e` into memory at `dst`. `fresh`: nothing else can read `dst` (so it
+may be built in place, e.g. passed as a callee's `sret`). -/
+partial def aggInto (e : Core.Expr) (dst : Addr) (isFresh : Bool) : M Unit := do
+  match e with
+  | .var .. | .index .. =>
+    let src ← aggPtr e
+    let n ← sizeOf e.ty
+    if n > 0 then emit (.memcpy dst src n)
+  | .arrayLit t elems =>
+    let some (et, _) := t.array? | fail "array literal of non-array type"
+    let sz ← sizeOf et
+    let mut k := 0
+    for fe in elems do
+      elemInto fe (addOffset dst (k * sz)) isFresh
+      k := k + 1
+  | .arrayRepeat _ elem n => repeatInto elem n dst isFresh
+  | .ite _ c th el =>
+    let cv ← need (← scalar c)
+    let (_, tb) ← collect (aggInto th dst isFresh)
+    let (_, eb) ← collect (aggInto el dst isFresh)
+    emit (.ite cv tb eb)
+  | .block _ ss r =>
+    ss.forM stmt
+    aggInto r dst isFresh
+  | .unreachable _ => emit (.trap .unreachable)
+  | .record .. | .call .. | .const .. | .field .. => fail "not implemented in aggregate position"
+  | _ => fail "scalar expression in aggregate position"
+
+partial def elemInto (e : Core.Expr) (a : Addr) (isFresh : Bool) : M Unit := do
+  if e.ty.isAggregate then aggInto e a isFresh
+  else storeTy e.ty a (← scalar e)
+
+/-- `[elem; n]`: evaluate `elem` once into element 0, then copy it to the others (unrolled up
+to 16 copies, a loop beyond). -/
+partial def repeatInto (elem : Core.Expr) (n : Nat) (dst : Addr) (isFresh : Bool) : M Unit := do
+  if n == 0 then effect elem
+  else
+    let sz ← sizeOf elem.ty
+    let agg := elem.ty.isAggregate
+    let v ← if agg then do aggInto elem dst isFresh; pure none
+            else do let v ← scalar elem; storeTy elem.ty dst v; pure v
+    if sz == 0 || n == 1 then pure ()
+    else if n ≤ 17 then
+      for k in [1:n] do
+        if agg then emit (.memcpy (addOffset dst (k * sz)) dst sz)
+        else storeTy elem.ty (addOffset dst (k * sz)) v
+    else
+      let base ← materialize dst
+      let iw : W := if n < 2 ^ 32 then .w32 else .w64
+      let i ← fresh (.bv iw) "rep" true
+      emit (.mov i (.imm iw 1))
+      let exit ← newLabel "rep_end"
+      let lp ← newLabel "rep"
+      let (_, body) ← collect do
+        let c ← bin .uge iw (.local i) (.imm iw n)
+        emit (.brIf c exit)
+        let at_ : Addr := { base, index := some (.local i), scale := sz }
+        if agg then emit (.memcpy at_ { base } sz) else storeTy elem.ty at_ v
+        emit (.bin i .add iw (.local i) (.imm iw 1))
+        emit (.br lp)
+      emit (.block exit [.loop lp body])
+
 /-- Evaluate for effects only. -/
 partial def effect (e : Core.Expr) : M Unit := do
-  let _ ← scalar e
+  if e.ty.isAggregate then let _ ← aggPtr e
+  else let _ ← scalar e
 
 /-- Evaluate a place: index expressions and bounds checks, root first. -/
 partial def placeLoc (p : Core.Place) : M Loc := do
@@ -289,8 +448,16 @@ partial def placeLoc (p : Core.Place) : M Loc := do
     match (← get).vars[n]? with
     | some (.val o) => pure (.val o)
     | some (.slot id w) => pure (.slot id w)
+    | some (.mem ptr) => pure (.mem { base := ptr })
     | none => fail s!"unbound variable {n}"
   | .const _ n => pure (.val (← constOperand n))
+  | .index _ _ base idx chk =>
+    let .mem a ← placeLoc base | fail "indexing a place that is not in memory"
+    let some (et, len) := base.ty.array? | fail s!"indexing a non-array of type {base.ty}"
+    let i ← need (← scalar idx)
+    let iw ← wOfTy idx.ty
+    if chk then boundsCheck i iw len
+    pure (.mem (← indexAddr a i (← sizeOf et)))
   | _ => fail "place not implemented"
 
 partial def assign (p : Core.Place) (v : Core.Expr) : M Unit := do
@@ -299,6 +466,12 @@ partial def assign (p : Core.Place) (v : Core.Expr) : M Unit := do
   else match loc with
     | .slot id _ => emit (.mov id (← need (← scalar v)))
     | .val _ => fail "assignment to an immutable binding"
+    | .mem a =>
+      if v.ty.isAggregate then
+        let n ← sizeOf v.ty
+        let tmp ← aggCopy v
+        if n > 0 then emit (.memcpy a tmp n)
+      else storeTy v.ty a (← scalar v)
 
 partial def retE (v : Core.Expr) : M Unit := do
   if v.ty.isUnit then
@@ -312,6 +485,10 @@ partial def stmt (s : Core.Stmt) : M Unit := do
     if ty.isUnit then
       effect init
       bindVar name (.val none)
+    else if ty.isAggregate then
+      let p ← allocaTy ty name
+      aggInto init { base := p } true
+      bindVar name (.mem p)
     else
       let v ← need (← scalar init)
       if mutable then
@@ -378,7 +555,7 @@ def lowerFunc (ctx : Ctx) (f : Core.Func) (body : Core.Expr) : Except String Fun
     params := ps
     results := resultVTys f.ret
     locals := st.locals.toList
-    body := st.code.toList }
+    body := st.prologue.toList ++ st.code.toList }
 
 /-- Lower an elaborated, ownership-checked program to Flow.
 
@@ -407,7 +584,9 @@ Contract (see `Clever/Flow/IR.lean` for the IR rules):
 
 Laws are not lowered. Errors (only for unsupported constructs) are plain messages. -/
 def lowerProgram (p : Core.Program) : Except String Module := do
+  let env := p.recordEnv
   let ctx : Ctx := {
+    env
     consts := p.consts.foldl (fun m c => m.insert c.name c) {} }
   let mut fs : Array Func := #[]
   for f in p.funcs do
