@@ -1,0 +1,57 @@
+// Regression cases for the wasm-only optimizer steps: scalar helper flattening, selects for
+// boolean-times-value products, and if-conversion of small arms (traps stay guarded).
+const K: U64 = 0xFFFF_FFFF
+
+// A chain of scalar helpers, one with a checked add (the trap must survive inlining).
+fun h1(x: U64): U64 = x + 1
+fun h2(x: U64): U64 = h1(x) *% 3
+fun h3(x: U64, y: U64): U64 = h2(x) ^ h1(y)
+export fun chain(x: U64, y: U64): U64 = h3(x, y) +% h3(y, x)
+
+// A helper whose result is a branch, inlined twice.
+fun pick(c: Bool, a: U64, b: U64): U64 = if (c) { a } else { b }
+export fun picks(x: U64): U64 = pick(x < 10, x, 99) +% pick(x > 5, 1, 2)
+
+// Boolean times value, both operand orders, wrapping and checked.
+export fun carry(a: U64, b: U64): U64 {
+  val s = a +% b
+  val t = s +% ((s < a).toU64() *% K)
+  t +% (K *% (t < s).toU64())
+}
+export fun boolMulChecked(a: U64, b: U64): U64 = (a < b).toU64() * b
+
+// The checked add in the taken arm traps only when that arm is taken.
+export fun armTrap(a: U64, b: U64): U64 {
+  val s = a +% b
+  if (s < a) { s + K } else { s }
+}
+
+// Nested arms, both with guards, writing a slot several times.
+export fun nestedArms(x: U64, y: U64): U64 {
+  var t = x
+  if (x < y) {
+    t = t + 1
+    t = t *% 5
+  } else {
+    if (y == 0u64) { t = t - 1 } else { t = t + y }
+  }
+  t
+}
+
+// The condition variable is overwritten inside an arm.
+export fun condSlot(x: U64): U64 {
+  var c = x < 5u64
+  var r = 0u64
+  if (c) { c = false
+           r = x + 10 } else { r = x }
+  if (c) { r + 1000 } else { r }
+}
+
+// Arms that must stay branches: division by a value that is zero on the other path,
+// a variable shift, and an array index.
+export fun divArm(x: U64, y: U64): U64 = if (y != 0u64) { x / y } else { 7u64 }
+export fun shiftArm(x: U64, k: U64): U64 = if (k < 64u64) { x << k } else { 0u64 }
+export fun indexArm(i: U32): U64 {
+  val a = [5u64, 6u64, 7u64]
+  if (i < 3u32) { a[i] } else { 9u64 }
+}

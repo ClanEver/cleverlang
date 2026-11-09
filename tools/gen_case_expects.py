@@ -1074,6 +1074,54 @@ CASE["optimizer"] = [
 ]
 
 
+# ---- wasm_speculation (wasm-only inlining, selects and if-conversion) ----
+
+def ws_h3(x, y): return wmul(64, add(64, x, 1), 3) ^ add(64, y, 1)
+
+
+def ws_carry(a, b):
+    s = wadd(64, a, b)
+    t = wadd(64, s, wmul(64, int(s < a), M32))
+    return wadd(64, t, wmul(64, M32, int(t < s)))
+
+
+def ws_arm_trap(a, b):
+    s = wadd(64, a, b)
+    return add(64, s, M32) if s < a else s
+
+
+def ws_nested(x, y):
+    t = x
+    if x < y:
+        t = add(64, t, 1)
+        t = wmul(64, t, 5)
+    elif y == 0:
+        t = sub(64, t, 1)
+    else:
+        t = add(64, t, y)
+    return t
+
+
+def ws_cond_slot(x):
+    r = add(64, x, 10) if x < 5 else x
+    return r
+
+
+CASE["wasm_speculation"] = [
+    ("chain", lambda x, y: wadd(64, ws_h3(x, y), ws_h3(y, x)),
+     [[1, 2], [M64 - 1, 0], [M64, 0], [0, M64]]),
+    ("picks", lambda x: wadd(64, x if x < 10 else 99, 1 if x > 5 else 2), [[0], [6], [10]]),
+    ("carry", ws_carry, [[0, 0], [M64, 1], [M64, M64], [1 << 63, 1 << 63], [5, M64 - 4]]),
+    ("boolMulChecked", lambda a, b: mul(64, int(a < b), b), [[1, M64], [M64, 1], [3, 3]]),
+    ("armTrap", ws_arm_trap, [[1, 2], [M64, 1], [M64, M64], [M64 - M32, M64]]),
+    ("nestedArms", ws_nested, [[1, 2], [M64 - 1, M64], [0, 0], [5, 0], [M64, 1], [M64, 0]]),
+    ("condSlot", ws_cond_slot, [[0], [4], [5], [M64]]),
+    ("divArm", lambda x, y: div(x, y) if y != 0 else 7, [[10, 0], [10, 3], [M64, 1]]),
+    ("shiftArm", lambda x, k: shl(64, x, k) if k < 64 else 0, [[1, 63], [1, 64], [3, M64]]),
+    ("indexArm", lambda i: [5, 6, 7][i] if i < 3 else 9, [[0], [2], [3], [M32]]),
+]
+
+
 def expect_text(name):
     out = []
     for fn, f, arglists in CASE[name]:
