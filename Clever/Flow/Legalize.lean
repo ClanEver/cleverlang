@@ -15,8 +15,8 @@ Owner: legalization component. Each rewrite must preserve the interpreter semant
     boolean is 0 or 1). Ops are done at 32 bits and re-masked where the result could exceed the
     width (`add sub mul shl not`, rotates); `udiv urem and or xor lshr` and comparisons need no
     mask; `mulhiU` is `mul` + `lshr`. Loads/stores of narrow widths use the relaxed forms.
-  - **native** `bv 32/64` stay, except `mulhiU` (64: four 32×32→64 multiplies on halves;
-    32: via a 64-bit product).
+  - **native** `bv 32/64` stay, except `mulhiU` (64: four 32×32→64 multiplies on halves,
+    three for a square; 32: via a 64-bit product).
   - **pairs**: `bv 128` becomes `(lo, hi) : bv 64` (params, results, call args, imports: lo
     first). `add sub` with carry/borrow, `mul` = `lo·lo` (+ `mulhiU 64` expansion) + cross
     terms, bitwise per limb, shifts by `n = amount.lo` with `n = 0 / n < 64 / n ≥ 64` cases,
@@ -425,31 +425,33 @@ def cond (o : Operand) : LM Operand := do
 /-! ## Limb arithmetic -/
 
 /-- High half of the `2L`-bit product at the limb width, from four multiplies on `L/2`-bit
-halves (each product fits in `L` bits; the middle sum is `< 3·2^(L/2)`). -/
+halves `a = ah·2^h + al`, `b = bh·2^h + bl` (three for a square, where `al·bh = ah·bl`).
+The middle column is accumulated in two steps that cannot overflow `L` bits, each at most
+`(2^h-1)^2 + (2^h-1) < 2^L`:
+`t = ah·bl + (al·bl >> h)`, `u = al·bh + (t & (2^h-1))`, `hi = ah·bh + (t >> h) + (u >> h)`.
+This needs 3 masks/shifts fewer than summing all four partial halves. -/
 def mulhiLimb (a b : Operand) : LM Operand := do
   let L := (← read).limb
   let h := L.bits / 2
   let m := imm L (2 ^ h - 1)
   let sh := imm L h
+  let sq := a == b
   let al ← bn .and L a m
   let ah ← bn .lshr L a sh
-  let bl ← bn .and L b m
-  let bh ← bn .lshr L b sh
+  let bl ← if sq then pure al else bn .and L b m
+  let bh ← if sq then pure ah else bn .lshr L b sh
   let ll ← bn .mul L al bl
   let lh ← bn .mul L al bh
-  let hl ← bn .mul L ah bl
+  let hl ← if sq then pure lh else bn .mul L ah bl
   let hh ← bn .mul L ah bh
   let llh ← bn .lshr L ll sh
-  let lhl ← bn .and L lh m
-  let hll ← bn .and L hl m
-  let mid0 ← bn .add L llh lhl
-  let mid ← bn .add L mid0 hll
-  let lhh ← bn .lshr L lh sh
-  let hlh ← bn .lshr L hl sh
-  let midh ← bn .lshr L mid sh
-  let r0 ← bn .add L hh lhh
-  let r1 ← bn .add L r0 hlh
-  bn .add L r1 midh
+  let t ← bn .add L hl llh
+  let tl ← bn .and L t m
+  let th ← bn .lshr L t sh
+  let u ← bn .add L lh tl
+  let uh ← bn .lshr L u sh
+  let r ← bn .add L hh th
+  bn .add L r uh
 
 abbrev Pair := Operand × Operand
 
