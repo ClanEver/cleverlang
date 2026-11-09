@@ -625,6 +625,75 @@ CASE["borrows"] = [
     ("moveDemo", lambda x, y: mul(64, add(64, x, y), 10), [[3, 4], [M64, 0]]),
 ]
 
+# ---- records ----
+def r_scale(r, k):
+    (_, (_, lx, ly), (_, hx, hy)) = r
+    return Out(None, ("r", ("Rect", ("Point", mul(32, lx, k), mul(32, ly, k)),
+                            ("Point", mul(32, hx, k), mul(32, hy, k)))))
+
+
+def r_mixed_sum(flag, small, big, wide, arr):
+    s = int(flag)
+    for v in (small, big, wide, arr[0], arr[1], arr[2]):
+        s = add(128, s, v)
+    return s
+
+
+def r_area(x0, y0, x1, y1):
+    return mul(32, sub(32, x1, x0), sub(32, y1, y0))
+
+
+def r_path(n):
+    pts = [(mul(32, i, n), i * i) for i in range(4)]
+    ln = 0
+    for i in range(1, 4):
+        ln = add(32, add(32, ln, sub(32, pts[i][0], pts[i - 1][0])),
+                 sub(32, pts[i][1], pts[i - 1][1]))
+    return ln
+
+
+CASE["records"] = [
+    ("mkPoint", lambda x, y: ("Point", x, y), [[3, 4]]),
+    ("swapPoint", lambda p: ("Point", p[2], p[1]), [["Point(1,2)"]]),
+    ("scale", r_scale, [[("Rect", ("Point", 1, 2), ("Point", 3, 4)), 10],
+                        [("Rect", ("Point", 1, 2), ("Point", 3, 4)), M32]]),
+    ("mixedSum", lambda m: r_mixed_sum(*m[1:]), [[("Mixed", False, 1, 2, 3, [4, 5, 6])]]),
+    ("area", r_area, [[1, 2, 4, 6], [5, 0, 4, 0]]),
+    ("namedOrder", lambda a, b: add(32, mul(32, b, 1000), a), [[1, 2]]),
+    ("copyWith", lambda a: add(32, add(32, add(32, 1, 20), 1100), mul(32, a, 1000)),
+     [[5], [M32]]),
+    ("mixedTest", lambda w: r_mixed_sum(True, 7, 1000, w, [1, 2, 3]), [[5], [M128]]),
+    ("scaleArea", lambda k: mul(32, sub(32, mul(32, 4, k), mul(32, 1, k)),
+                                sub(32, mul(32, 6, k), mul(32, 2, k))), [[1], [3], [0]]),
+    ("pathLen", r_path, [[1], [10]]),
+]
+# swapPoint's argument is given in `clever run` syntax; the model receives the parsed tuple.
+CASE["records"][1] = ("swapPoint", lambda p: ("Point", 2, 1), [["Point(1,2)"]])
+
+# ---- consts ----
+TABLE = [1, 10, 100, 1000]
+
+
+def copy_const(i):
+    t = list(TABLE)
+    chkidx(4, i)
+    t[i] = 7
+    return add(64, add(64, add(64, add(64, t[0], t[1]), t[2]), t[3]), idx(TABLE, i))
+
+
+CASE["consts"] = [
+    ("lookup", lambda i: idx(TABLE, i), [[0], [3], [4]]),
+    ("scaled", lambda i: mul(64, idx(TABLE, i), 2000), [[2]]),
+    ("flag", lambda i: idx([True, False, True], i), [[0], [1], [3]]),
+    ("small", lambda i: idx([255, 0, 1, 2, 3], i), [[0], [4], [5]]),
+    ("grid", lambda i, j: idx(idx([[1, 2], [3, 4]], i), j), [[1, 0], [0, 2]]),
+    ("masked", lambda x: x & ((1 << 40) - 1), [[M64]]),
+    ("later", lambda: 2004, [[]]),
+    ("tableSum", lambda: 1111, [[]]),
+    ("viaBorrow", lambda: 1, [[]]),
+    ("copyConst", copy_const, [[0], [3], [4]]),
+]
+
 
 def expect_text(name):
     out = []

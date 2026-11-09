@@ -1,0 +1,40 @@
+// Top-level `const`s: scalars, folded expressions (including other consts), arrays (data
+// segments), an array length given by a const, consts used before their definition, and an
+// array const borrowed as `&`.
+
+const N: U32 = 4
+const BASE: U64 = 1000
+const DOUBLE: U64 = BASE * 2
+const MASK: U64 = (1u64 << 40) - 1
+const TABLE: Array<U64, N> = [1, 10, 100, 1000]
+const FLAGS: Array<Bool, 3> = [true, false, true]
+const SMALL: Array<U8, 5> = [0xFF, 0, 1, 2, 3]
+const GRID: Array<Array<U16, 2>, 2> = [[1, 2], [3, 4]]
+
+export fun lookup(i: U32): U64 = TABLE[i]
+export fun scaled(i: U32): U64 = TABLE[i] * DOUBLE
+export fun flag(i: U32): Bool = FLAGS[i]
+export fun small(i: U32): U8 = SMALL[i]
+export fun grid(i: U32, j: U32): U16 = GRID[i][j]
+export fun masked(x: U64): U64 = x & MASK
+export fun later(): U64 = LATER + 1
+
+export fun tableSum(): U64 {
+  var s = 0u64
+  for (i in 0u32 until N) {
+    s = s + TABLE[i]
+  }
+  s
+}
+
+fun firstOf(a: &Array<U64, N>): U64 = a[0]
+export fun viaBorrow(): U64 = firstOf(TABLE)
+
+// A local copy of a const array can be modified; the const stays the same.
+export fun copyConst(i: U32): U64 {
+  var t = TABLE
+  t[i] = 7
+  t[0] + t[1] + t[2] + t[3] + TABLE[i]
+}
+
+const LATER: U64 = DOUBLE + 3

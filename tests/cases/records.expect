@@ -1,0 +1,35 @@
+>>> mkPoint 3 4
+Point(3, 4)
+>>> swapPoint Point(1,2)
+Point(2, 1)
+>>> scale Rect(Point(1,2),Point(3,4)) 10
+()
+r = Rect(Point(10, 20), Point(30, 40))
+>>> scale Rect(Point(1,2),Point(3,4)) 4294967295
+trap: overflow
+>>> mixedSum Mixed(false,1,2,3,[4,5,6])
+21
+>>> area 1 2 4 6
+12
+>>> area 5 0 4 0
+trap: overflow
+>>> namedOrder 1 2
+2001
+>>> copyWith 5
+6121
+>>> copyWith 4294967295
+trap: overflow
+>>> mixedTest 5
+1019
+>>> mixedTest 340282366920938463463374607431768211455
+trap: overflow
+>>> scaleArea 1
+12
+>>> scaleArea 3
+108
+>>> scaleArea 0
+0
+>>> pathLen 1
+12
+>>> pathLen 10
+39

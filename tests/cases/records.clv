@@ -1,0 +1,60 @@
+// `data` records: positional and named construction (any order), field reads (nested),
+// `copy(f = v)`, records as parameters, results and `&mut` targets, and a record whose
+// layout needs padding (Bool, U8, U64, U128, Array<U16, 3>).
+
+data Point(val x: U32, val y: U32)
+data Rect(val lo: Point, val hi: Point)
+data Mixed(val flag: Bool, val small: U8, val big: U64, val wide: U128, val arr: Array<U16, 3>)
+
+fun mkPoint(x: U32, y: U32): Point = Point(x, y)
+
+fun swapPoint(p: Point): Point = Point(p.y, p.x)
+
+fun scale(r: &mut Rect, k: U32) {
+  r = Rect(Point(r.lo.x * k, r.lo.y * k), Point(r.hi.x * k, r.hi.y * k))
+}
+
+fun mixedSum(m: Mixed): U128 =
+  m.flag.toU128() + m.small.toU128() + m.big.toU128() + m.wide +
+    m.arr[0].toU128() + m.arr[1].toU128() + m.arr[2].toU128()
+
+export fun area(x0: U32, y0: U32, x1: U32, y1: U32): U32 {
+  val r = Rect(lo = Point(x0, y0), hi = Point(x = x1, y = y1))
+  (r.hi.x - r.lo.x) * (r.hi.y - r.lo.y)
+}
+
+export fun namedOrder(a: U32, b: U32): U32 {
+  val p = Point(y = a, x = b)
+  p.x * 1000 + p.y
+}
+
+export fun copyWith(a: U32): U32 {
+  val p = Point(1u32, 2u32)
+  val q = p.copy(y = a)
+  val r = q.copy(x = q.x + 10)
+  p.x + p.y * 10 + r.x * 100 + r.y * 1000
+}
+
+export fun mixedTest(w: U128): U128 {
+  val m = Mixed(true, 7u8, 1000u64, w, [1u16, 2, 3])
+  mixedSum(m)
+}
+
+export fun scaleArea(k: U32): U32 {
+  var r = Rect(Point(1, 2), Point(4, 6))
+  scale(r, k)
+  (r.hi.x - r.lo.x) * (r.hi.y - r.lo.y)
+}
+
+// Records in an array.
+export fun pathLen(n: U32): U32 {
+  var pts = [Point(0, 0); 4]
+  for (i in 0u32 until 4u32) {
+    pts[i] = Point(i * n, i * i)
+  }
+  var len = 0u32
+  for (i in 1u32 until 4u32) {
+    len = len + (pts[i].x - pts[i - 1].x) + (pts[i].y - pts[i - 1].y)
+  }
+  len
+}

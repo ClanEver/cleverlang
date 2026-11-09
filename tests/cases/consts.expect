@@ -1,0 +1,38 @@
+>>> lookup 0
+1
+>>> lookup 3
+1000
+>>> lookup 4
+trap: index out of bounds
+>>> scaled 2
+200000
+>>> flag 0
+true
+>>> flag 1
+false
+>>> flag 3
+trap: index out of bounds
+>>> small 0
+255
+>>> small 4
+3
+>>> small 5
+trap: index out of bounds
+>>> grid 1 0
+3
+>>> grid 0 2
+trap: index out of bounds
+>>> masked 18446744073709551615
+1099511627775
+>>> later
+2004
+>>> tableSum
+1111
+>>> viaBorrow
+1
+>>> copyConst 0
+1118
+>>> copyConst 3
+1118
+>>> copyConst 4
+trap: index out of bounds
