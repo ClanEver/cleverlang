@@ -1,0 +1,2 @@
+// unresolved name
+fun f(x: U32): U32 = x + y

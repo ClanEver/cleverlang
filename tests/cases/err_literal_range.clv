@@ -1,0 +1,2 @@
+// literal out of range for its type
+fun f(): U8 = 256u8

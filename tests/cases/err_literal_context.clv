@@ -1,0 +1,2 @@
+// unsuffixed literal out of range for the type it gets from context
+fun f(x: U8): U8 = x + 300

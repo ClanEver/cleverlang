@@ -1,0 +1,2 @@
+// a shift amount wider than the shifted value is a type error
+fun f(a: U32, k: U64): U32 = a << k

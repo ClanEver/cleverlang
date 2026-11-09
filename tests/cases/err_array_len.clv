@@ -1,0 +1,5 @@
+// array literal length must match the declared type
+fun f(): U64 {
+  val a: Array<U64, 3> = [1u64, 2u64]
+  a[0]
+}

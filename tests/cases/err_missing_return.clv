@@ -1,0 +1,2 @@
+// a non-Unit function must produce a value on every path
+fun f(x: U32): U32 { if (x > 1u32) { return 1u32 } }

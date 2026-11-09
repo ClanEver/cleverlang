@@ -1,0 +1,2 @@
+// mulHi has no U128 form (it would need a 256-bit product)
+fun f(a: U128): U128 = mulHi(a, a)

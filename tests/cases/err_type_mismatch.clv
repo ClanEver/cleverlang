@@ -1,0 +1,2 @@
+// no implicit widening: U32 + U64 is a type error
+fun f(a: U32, b: U64): U64 = a + b

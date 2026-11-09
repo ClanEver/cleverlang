@@ -1,0 +1,3 @@
+// wrong number of arguments
+fun g(a: U32, b: U32): U32 = a + b
+fun f(): U32 = g(1u32)

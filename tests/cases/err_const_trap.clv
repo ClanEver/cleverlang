@@ -1,0 +1,2 @@
+// folding a constant must not trap
+const X: U8 = 200u8 + 100u8
