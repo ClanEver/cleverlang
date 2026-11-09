@@ -807,16 +807,28 @@ class Gen:
               is_u(b.ty)]
         bufs = [b for b in self.visible() if b.ty[0] == "arr" and is_scalar(b.ty[1])]
         bufs += [ConstRef(n, t) for n, t, _ in self.p.consts if t[0] == "arr"]
-        if not xs or not bufs:
+        if not bufs or not (xs or any(f.kind == "for" for f in self.visible())):
             return None
         b = self.ch(bufs)
         name, bty = (b.name, b.ty)
         n, et = bty[2], bty[1]
         pre = []
         fors = [f for f in self.visible() if f.kind == "for"]
-        if fors and self.p_(0.6):
-            # an immutable copy of a sweeping loop variable: every value up to the bound
-            # is tried, so an off-by-one in the refined interval shows up as a lost trap
+        mods = [b for b in xs if b.kind != "for" and mask(b.ty[1]) >= n + 2]
+        if mods and self.p_(0.45):
+            # `val x = p % (n + 2)`: immutable (Optimize refines only immutable values),
+            # and equal to the edge value n on about one call in n + 2, where an
+            # off-by-one in the refined interval shows up as a lost bounds trap
+            src = self.ch(mods)
+            y = self.local_name("x")
+            pre = [Let(y, False, self.p_(0.3), src.ty,
+                       Bin("%", Var(src.name, src.ty), Lit(src.ty, n + 2, "dec", True),
+                           src.ty))]
+            self.bind(y, src.ty, "val")
+            x = Bind(y, src.ty, "val")
+        elif fors and self.p_(0.4):
+            # a copy of a sweeping loop variable (Lower keeps it an alias of the counter
+            # in a rolled loop; expanded loops make it a constant per iteration)
             f = self.ch(fors)
             y = self.local_name("x")
             init = Var(f.name, f.ty) if self.p_(0.6) else \
@@ -825,6 +837,8 @@ class Gen:
             self.bind(y, f.ty, "val")
             x = Bind(y, f.ty, "val")
         else:
+            if not xs:
+                return None
             x = self.ch(xs)
         xv = Var(x.name, x.ty)
 
