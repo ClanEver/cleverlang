@@ -14,12 +14,12 @@ Owner: elaborator component. Establishes every invariant listed in `Clever/Core/
   (`elabFunc`).
 * Expressions are elaborated against an optional expected type (`elabExpr e exp`). Unsuffixed
   integer literals take their type from the expected type, or from the other operand of a
-  binary operator / the other elements of an array literal; otherwise they are an error
-  ("cannot infer the type of integer literal"). Two deliberate defaults: array indices
-  (`a[3]`) and `for` bounds that are both unsuffixed literals (`for (i in 0 until 12)`) are
-  typed `U64`.
-* An expected type of `Unit` means "value discarded" for blocks: they may end in an
-  expression of any type (statement position).
+  binary operator / the other branches of an `if`/`when` / the other elements of an array
+  literal; otherwise they are an error ("cannot infer the type of integer literal"). Two
+  deliberate defaults: array indices (`a[3]`) and `for` bounds that are both unsuffixed
+  literals (`for (i in 0 until 12)`) are typed `U64`.
+* An expected type of `Unit` means "value discarded" for blocks, `if` and `when`: their
+  branches may end in an expression of any type (statement position).
 * Unique binder names: the first binder named `x` in a function keeps `x`; later ones become
   `x'N`. Elab temporaries are `tmp'N`. (`'` cannot appear in surface identifiers.)
 * Recursion (direct or mutual) is rejected: v0 functions are total.
@@ -40,6 +40,40 @@ open Clever (Pos)
 def displayName (n : String) : String :=
   (n.splitOn "'").headD n
 
+mutual
+/-- Does every control path through the expression execute `Stmt.ret` (or reach
+`unreachable`)? -/
+partial def divE : Expr → Bool
+  | .unary _ _ a | .cast _ _ a => divE a
+  | .binary _ _ op l r => divE l || (!op.isShortCircuit && divE r)
+  | .intrinsic _ _ as => as.any divE
+  | .call _ _ _ args => args.any divA
+  | .field _ r .. => divE r
+  | .index _ _ a i _ => divE a || divE i
+  | .record _ _ fs | .arrayLit _ fs => fs.any divE
+  | .arrayRepeat _ e _ => divE e
+  | .ite _ c a b => divE c || (divE a && divE b)
+  | .block _ ss r => ss.any divS || divE r
+  | .unreachable _ => true
+  | _ => false
+
+partial def divS : Stmt → Bool
+  | .let _ _ _ _ e => divE e
+  | .assign _ p v => divP p || divE v
+  | .forRange _ _ _ lo hi _ => divE lo || divE hi
+  | .ret .. => true
+  | .expr _ e => divE e
+
+partial def divP : Place → Bool
+  | .index _ _ b i _ => divP b || divE i
+  | .field _ b .. => divP b
+  | _ => false
+
+partial def divA : CallArg → Bool
+  | .val e | .refTemp e => divE e
+  | .ref p | .refMut p => divP p
+end
+
 /-- No calls and no blocks (so no effects other than traps): safe to evaluate twice. -/
 partial def isPure : Expr → Bool
   | .lit .. | .boolLit .. | .unit _ | .var .. | .const .. => true
@@ -59,6 +93,22 @@ partial def placeExpr : Place → Expr
   | .const t n => .const t n
   | .index t p b i c => .index t p (placeExpr b) i c
   | .field t b r n k => .field t (placeExpr b) r n k
+
+/-- Give a diverging expression the type `t` (invariant 8). Identity if it already has it. -/
+partial def retype (e : Expr) (t : Ty) : Expr :=
+  if e.ty == t then e else
+  match e with
+  | .block _ ss r =>
+    if ss.any divS then .block t ss (.unreachable t) else .block t ss (retype r t)
+  | .ite _ c a b =>
+    if divE c then .block t [.expr {} e] (.unreachable t)
+    else .ite t c (retype a t) (retype b t)
+  | .unreachable _ => .unreachable t
+  | _ => .block t [.expr {} e] (.unreachable t)
+
+def nestIte (ty : Ty) : List Expr → List Expr → Expr → Expr
+  | c :: cs, b :: bs, el => .ite ty c b (nestIte ty cs bs el)
+  | _, _, el => el
 
 /-! ## Core evaluator -/
 
@@ -379,6 +429,7 @@ structure FState where
   scopes  : List (List (String × Local)) := [[]]
   used    : List String := []
   counter : Nat := 0
+  ret     : Option Ty := none
   calls   : List (String × Pos) := []
   deriving Inhabited
 
@@ -470,9 +521,11 @@ partial def needsContext : Syntax.Expr → Bool
     | .shl | .shr => needsContext l
     | .eq | .ne | .lt | .le | .gt | .ge | .and | .or => false
     | _ => needsContext l && needsContext r
+  | .ifE _ _ t (some e) => needsContext t && needsContext e
   | .block _ ss => match ss.getLast? with
     | some (.expr _ e) => needsContext e
     | _ => false
+  | .whenE _ arms (some e) => arms.all (fun a => needsContext a.body) && needsContext e
   | _ => false
 
 def suffixWidth : Syntax.IntSuffix → Width
@@ -607,14 +660,20 @@ partial def elabFunc (d : Syntax.FunDecl) : ElabM Unit := do
       modify fun s => { s with sigs := (d.name, { params, ret := r }) :: s.sigs }
   if d.isExtern || d.isExport then
     throwAt d.pos s!"function `{d.name}`: `extern`/`export` functions are not implemented yet"
-  let (body, ret, calls) ← withFState {} do
+  let (body, ret, calls) ← withFState { ret := retAnn } do
     for q in params do
       let _ ← bindLocal q.pos q.name q.ty (.param q.mode)
     match d.body with
     | .none => throwAt d.pos s!"function `{d.name}` needs a body"
     | .expr e =>
       let b ← elabExpr e retAnn
-      pure (some b, retAnn.getD b.ty, (← get).f.calls)
+      let r := retAnn.getD b.ty
+      -- a body whose every path returns ends in `unreachable` (invariant 8)
+      let b := match b with
+        | .unreachable _ => b
+        | .block _ _ (.unreachable _) => b
+        | _ => if divE b then .block r [.expr e.pos b] (.unreachable r) else b
+      pure (some b, r, (← get).f.calls)
     | .block p ss =>
       let r := retAnn.getD .unit
       let b ← elabBlock p ss (some r)
@@ -645,8 +704,8 @@ partial def elabExpr (e : Syntax.Expr) (exp : Option Ty) : ElabM Expr := do
     let i' ← elabIndex i
     expectTy p exp et
     pure (.index et p a' i' true)
-  | .ifE p .. => throwAt p "`if` is not implemented yet"
-  | .whenE p .. => throwAt p "`when` is not implemented yet"
+  | .ifE p c t el => elabIf p c t el exp
+  | .whenE p arms el => elabWhen p arms el exp
   | .block p ss => elabBlock p ss exp
   | .arrayLit p es => elabArrayLit p es exp
   | .arrayRepeat p el cnt => do
@@ -769,20 +828,27 @@ partial def elabIndex (i : Syntax.Expr) : ElabM Expr := do
   unless i'.ty.isUInt do throwAt i.pos s!"array index must be an unsigned integer, found {i'.ty}"
   pure i'
 
-/-- An expression in statement position: blocks discard their values. -/
+/-- An expression in statement position: `if`/`when`/blocks discard their branch values. -/
 partial def elabStmtExpr (e : Syntax.Expr) : ElabM Expr :=
   match e with
-  | .block .. => elabExpr e (some .unit)
+  | .ifE .. | .whenE .. | .block .. => elabExpr e (some .unit)
   | _ => elabExpr e none
 
+/-- One branch of an `if`/`when`; expected `Unit` means the value is discarded. -/
+partial def elabBranch (b : Syntax.Expr) (exp : Option Ty) : ElabM Expr := do
+  if exp == some .unit then
+    let e ← elabStmtExpr b
+    if e.ty == .unit then pure e else pure (.block .unit [.expr b.pos e] (.unit .unit))
+  else elabExpr b exp
+
 /-- Branches (or elements) that must share one type. Without an expected type, the first
-branch whose type does not depend on context fixes it. -/
+branch whose type does not depend on context fixes it; diverging branches are retyped. -/
 partial def elabBranches (bs : List Syntax.Expr) (exp : Option Ty) :
     ElabM (List Expr × Ty) := do
   match exp with
   | some t =>
-    let es ← bs.mapM (elabExpr · (some t))
-    pure (es, t)
+    let es ← bs.mapM (elabBranch · (some t))
+    pure (es.map (retype · t), t)
   | none =>
     let idx := List.range bs.length
     let order := idx.filter (fun i => !needsContext (bs.getD i default)) ++
@@ -791,15 +857,44 @@ partial def elabBranches (bs : List Syntax.Expr) (exp : Option Ty) :
     let mut done : List (Nat × Expr) := []
     for i in order do
       let e ← elabExpr (bs.getD i default) known
-      if known.isNone then known := some e.ty
+      if known.isNone && !divE e then known := some e.ty
       done := (i, e) :: done
     let ty := known.getD ((done.lookup (order.headD 0)).map (·.ty) |>.getD .unit)
     let mut out : List Expr := []
     for i in idx do
       let e := (done.lookup i).getD default
       if e.ty == ty then out := out ++ [e]
+      else if divE e then out := out ++ [retype e ty]
       else throwAt (bs.getD i default).pos s!"branches have different types: expected {ty}, found {e.ty}"
     pure (out, ty)
+
+partial def elabIf (p : Pos) (c t : Syntax.Expr) (el : Option Syntax.Expr) (exp : Option Ty) :
+    ElabM Expr := do
+  let c' ← elabExpr c (some .bool)
+  match el with
+  | none =>
+    if exp == some .unit then
+      let t' ← elabBranch t (some .unit)
+      pure (.ite .unit c' t' (.block .unit [] (.unit .unit)))
+    else throwAt p "`if` without `else` has no value; add an `else` branch"
+  | some e =>
+    let (bs, ty) ← elabBranches [t, e] exp
+    match bs with
+    | [t', e'] => pure (.ite ty c' t' e')
+    | _ => throwAt p "internal error: if branches"
+
+partial def elabWhen (p : Pos) (arms : List Syntax.WhenArm) (el : Option Syntax.Expr)
+    (exp : Option Ty) : ElabM Expr := do
+  let conds ← arms.mapM fun a => elabExpr a.cond (some .bool)
+  match el with
+  | none =>
+    if exp != some .unit then
+      throwAt p "`when` without `else` has no value; add an `else ->` branch"
+    let bodies ← arms.mapM fun a => elabBranch a.body (some .unit)
+    pure (nestIte .unit conds bodies (.block .unit [] (.unit .unit)))
+  | some e =>
+    let (bs, ty) ← elabBranches (arms.map (·.body) ++ [e]) exp
+    pure (nestIte ty conds bs.dropLast (bs.getLastD default))
 
 partial def elabBlock (p : Pos) (ss : List Syntax.Stmt) (exp : Option Ty) : ElabM Expr := do
   pushScope
@@ -807,19 +902,30 @@ partial def elabBlock (p : Pos) (ss : List Syntax.Stmt) (exp : Option Ty) : Elab
   let (init, tail) : List Syntax.Stmt × Option Syntax.Expr :=
     if discard then (ss, none) else
     match ss.getLast? with
+    -- an `if`/`when` without `else` is a statement, never the block's value
+    | some (.expr _ (.ifE _ _ _ none)) | some (.expr _ (.whenE _ _ none)) => (ss, none)
     | some (.expr _ e) => (ss.dropLast, some e)
     | _ => (ss, none)
   let stmts ← elabStmtList init
+  let dead := stmts.any divS
   let r ← match tail with
     | some e =>
       let e' ← elabExpr e exp
-      pure (.block e'.ty stmts e')
+      if dead then
+        let t := exp.getD e'.ty
+        pure (Expr.block t stmts (.unreachable t))
+      else if divE e' && !(e' matches .unreachable _) then
+        -- a diverging tail (e.g. `if (c) { return 1 } else { return 2 }`) becomes a
+        -- statement followed by `unreachable` (invariant 8)
+        pure (.block e'.ty (stmts ++ [.expr e.pos e']) (.unreachable e'.ty))
+      else pure (.block e'.ty stmts e')
     | none =>
       match exp with
       | none => pure (.block .unit stmts (.unit .unit))
       | some t =>
         if t == .unit then pure (.block .unit stmts (.unit .unit))
-        else throwAt p s!"this block must produce a value of type {t} (missing final expression)"
+        else if dead then pure (.block t stmts (.unreachable t))
+        else throwAt p s!"this block must produce a value of type {t} (missing final expression or `return`)"
   popScope
   pure r
 
@@ -884,8 +990,12 @@ partial def elabCallArg (fname : String) (prm : Param) (a : Syntax.Arg) : ElabM 
 
 partial def elabStmtList (ss : List Syntax.Stmt) : ElabM (List Stmt) := do
   let mut out : List Stmt := []
+  let mut dead := false
   for s in ss do
-    out := out ++ (← elabStmt s)
+    let cs ← elabStmt s
+    unless dead do
+      out := out ++ cs
+      if cs.any divS then dead := true
   pure out
 
 partial def elabLet (p : Pos) (n : String) (tyE : Option Syntax.TypeExpr) (init : Syntax.Expr)
@@ -986,7 +1096,16 @@ partial def elabStmt (s : Syntax.Stmt) : ElabM (List Stmt) := do
     popScope
     popScope
     pure [.forRange p l.uname w lo' hi' body']
-  | .ret p _ => throwAt p "`return` is not implemented yet"
+  | .ret p v =>
+    let f := (← get).f
+    let some rt := f.ret
+      | throwAt p "`return` needs a declared return type; annotate the function: `fun f(...): T = ...`"
+    let v' ← match v with
+      | some e => elabExpr e (some rt)
+      | none =>
+        if rt == .unit then pure (.unit .unit)
+        else throwAt p s!"`return` without a value in a function returning {rt}"
+    pure [.ret p v']
   | .expr p e => pure [.expr p (← elabStmtExpr e)]
 
 end

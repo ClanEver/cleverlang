@@ -284,6 +284,59 @@ def shadow : List SD := [
 #guard hasErr [fn "f" [own "x" tU64, own "x" tU64] none []] "duplicate parameter `x`"
 #guard hasErr [fn "f" [] none [ex (v "nope")]] "unknown name `nope`"
 
+/-! ## Control flow: if / when / return / divergence -/
+
+def ctl : List SD := [
+  fn "sign" [own "x" tU64] (some tU64) [
+    ex (whenE [(eq (v "x") (n 0), n 0), (lt (v "x") (n 10), n 1)] (some (n 2)))],
+  fn "early" [own "x" tU64] (some tU64) [
+    ex (.ifE p0 (eq (v "x") (n 0)) (blk [ret (n 100)]) none),
+    val_ "y" (ite (gt (v "x") (n 5)) (blk [ret (n 5)]) (blk [ex (v "x")])),
+    ex (add (v "y") (n 1))],
+  fn "both" [own "x" tU64] (some tU64) [
+    ex (ite (eq (v "x") (n 0)) (blk [ret (n 1)]) (blk [ret (n 2)]))],
+  fn "loopret" [own "x" tU64] (some tU64) [
+    for_ "i" (n 0) (n 10) [ex (.ifE p0 (eq (v "i") (v "x")) (blk [ret (mul (v "i") (n 2))]) none)],
+    ret (n 999)],
+  fn "stmtIf" [own "x" tU64] (some tU64) [
+    var_ "r" (u64 0),
+    ex (ite (gt (v "x") (n 1)) (blk [set "r" (n 1), ex (v "x")]) (blk [ex (call "sign" [v "x"])])),
+    ex (whenE [(eq (v "x") (n 3), blk [set "r" (n 3)])] none),
+    ex (v "r")]
+]
+#guard ok ctl
+#guard [0, 1, 9, 10, 1000].map (fun x => run ctl "sign" [U64 x]) == ["0", "1", "1", "2", "2"]
+#guard [0, 3, 6].map (fun x => run ctl "early" [U64 x]) == ["100", "4", "5"]
+#guard [0, 1].map (fun x => run ctl "both" [U64 x]) == ["1", "2"]
+#guard (match funcBody [fnE "g" [own "x" tU64] (some tU64) (ite (eq (v "x") (n 0)) (blk [ret (n 1)]) (blk [ret (n 2)]))] "g" with
+  | some (.block _ [.expr _ (.ite ..)] (.unreachable (.uint .w64))) => true | _ => false)
+#guard run [fnE "g" [own "x" tU64] (some tU64) (ite (eq (v "x") (n 0)) (blk [ret (n 1)]) (blk [ret (n 2)]))] "g" [U64 3] == "2"
+#guard [0, 4, 20].map (fun x => run ctl "loopret" [U64 x]) == ["0", "8", "999"]
+#guard [0, 2, 3].map (fun x => run ctl "stmtIf" [U64 x]) == ["0", "1", "3"]
+-- `both` ends in `unreachable U64` (invariant 8)
+#guard (match funcBody ctl "both" with
+  | some (.block _ [_] (.unreachable (.uint .w64))) => true | _ => false)
+-- the diverging `then` branch of `early` is retyped with an unreachable tail
+#guard (match funcBody ctl "early" with
+  | some (.block _ [_, .let _ _ _ _ (.ite _ _ (.block (.uint .w64) [.ret ..] (.unreachable _)) _)] _) => true
+  | _ => false)
+#guard hasErr [fn "f" [own "x" tU64] (some tU64) [ex (.ifE p0 (eq (v "x") (n 0)) (blk [ret (n 1)]) none)]]
+  "this block must produce a value of type U64"
+#guard hasErr [fn "f" [own "x" tU64] (some tU64) [val_ "y" (.ifE p0 tt (v "x") none), ex (v "y")]]
+  "`if` without `else` has no value"
+#guard hasErr [fnE "f" [own "x" tU64] none (blk [ret (v "x")])] "`return` needs a declared return type"
+#guard hasErr [fn "f" [] none [ret (u64 1)]] "type mismatch: expected Unit, found U64"
+#guard hasErr [fn "f" [] (some tU64) [.ret p0 none]] "`return` without a value"
+#guard hasErr [fn "f" [own "x" tU64] (some tU64) [ex (ite tt (v "x") (blk [ex tt]))]]
+  "expected U64, found Bool"
+#guard hasErr [fn "f" [own "x" tU64] none [val_ "y" (ite tt (v "x") (blk [ex tt]))]]
+  "expected U64, found Bool"
+-- Unit function: last expression value is discarded
+#guard run [fnE "g" [] (some tU64) (u64 4), fn "f" [] none [ex (call "g" [])]] "f" [] == "()"
+-- statements after a `return` are dropped
+#guard run [fn "f" [] (some tU64) [ret (u64 1), ex (call "f2" [])], fnE "f2" [] (some tU64) (u64 2)]
+  "f" [] == "1"
+
 /-! ## Assignment, compound assignment -/
 
 def asg : List SD := [
