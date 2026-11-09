@@ -44,11 +44,14 @@ end <moduleName>
   `for (i in lo until hi)` ↦ `for i in Range64.mk lo hi do` where `Range<w>` has a
   `ForIn` instance implemented by **structural recursion** on the iteration count
   (`loopNat`, fuel = `hi - lo`), so `decide`/`rfl`/`simp` can unfold loops on concrete bounds.
+* **`&mut` parameters** are state passing: the function returns `(result, m₁, …, mₖ)` (the
+  result is dropped when it is `Unit`; a single component is not wrapped in a tuple). At a
+  call site the place passed is read, and the returned value is written back to it.
+  `&` parameters take the pointee value.
 * **`Expr.unreachable ty`** is `(default : ty)` (dead code).
 * **Externs** are `opaque` (uninterpreted in proofs; `#eval` reports `trap: unreachable`).
 
 Unsupported (reported as errors): recursive functions (they would need a termination proof).
-Not modelled yet (also errors): `&` / `&mut` parameters and borrowed call arguments.
 -/
 
 namespace Clever.Backend.LeanModel
@@ -262,6 +265,28 @@ partial def valueTerm (env : Env) : Value → String
     if fs.isEmpty then env.rname r ++ ".mk"
     else s!"({env.rname r}.mk {" ".intercalate (fs.map (valueTerm env))})"
 
+/-- Components of a function result: the return type unless `Unit`, then every `&mut`
+parameter. -/
+def resultTys (ret : Ty) (params : List Param) : List Ty :=
+  (if ret.isUnit then [] else [ret]) ++ (params.filter (·.mode == .refMut)).map (·.ty)
+
+def tupleTy (env : Env) : List Ty → String
+  | [] => "Unit"
+  | [t] => tyStr env t
+  | ts => "(" ++ " × ".intercalate (ts.map (tyStr env)) ++ ")"
+
+def tupleTerm : List String → String
+  | [] => "()"
+  | [t] => t
+  | ts => "(" ++ ", ".intercalate ts ++ ")"
+
+/-- Projection of component `k` of an `n`-tuple term `t` (right-nested pairs). -/
+def proj (t : String) (k n : Nat) : String :=
+  if n ≤ 1 then t
+  else
+    let seconds := String.join (List.replicate k ".2")
+    if k + 1 == n then t ++ seconds else t ++ seconds ++ ".1"
+
 /-! ## Expression compilation (A-normal form in `do` notation) -/
 
 abbrev CM := StateT Nat (Except String)
@@ -284,6 +309,7 @@ structure FCtx where
   env       : Env
   locals    : List (String × String)
   assigned  : List String
+  mutParams : List Param
   retTy     : Ty
 
 def FCtx.local (fc : FCtx) (n : String) : String :=
@@ -331,6 +357,11 @@ inductive Step where
   /-- Field `f` of record `r`. -/
   | fld (r f : String)
   deriving Inhabited
+
+def getPath (env : Env) (root : String) (path : List Step) : String :=
+  path.foldl (fun acc s => match s with
+    | .idx i _ => s!"(idxU {acc} {i})"
+    | .fld r f => s!"({env.accessor r f} {acc})") root
 
 partial def setPath (env : Env) (cur : String) (path : List Step) (v : String) : String :=
   match path with
@@ -410,9 +441,10 @@ def pair2 (ts : List CE) : String × String × Bool :=
   | [x, y] => (x.term, y.term, x.stable && y.stable)
   | _ => ("", "", true)
 
-/-- The function result for value term `v` (`()` when the result is `Unit`). -/
+/-- The function result for value term `v`: `v` (unless the result is `Unit`) and the current
+values of the `&mut` parameters. -/
 def retTuple (fc : FCtx) (v : String) : String :=
-  if fc.retTy.isUnit then "()" else v
+  tupleTerm ((if fc.retTy.isUnit then [] else [v]) ++ fc.mutParams.map (fc.local ·.name))
 
 mutual
 partial def compileExpr (fc : FCtx) : Expr → CM CE
@@ -534,19 +566,32 @@ partial def compileCall (fc : FCtx) (ty : Ty) (callee : String) (args : List Cal
     CM CE := do
   let some sig := fc.env.sig? callee | throw s!"LeanModel: unknown function `{callee}`"
   let mut ces : Array CE := #[]
+  let mut muts : Array (String × List Step) := #[]
   for a in args do
     match a with
-    | .val e => ces := ces.push (← compileExpr fc e)
-    | _ => throw s!"LeanModel: borrowed arguments are not supported yet (call of `{callee}`)"
+    | .val e | .refTemp e => ces := ces.push (← compileExpr fc e)
+    | .ref p | .refMut p =>
+      let (pl, root, path) ← compilePlace fc p
+      let rootStable := !fc.assigned.contains p.root
+      ces := ces.push { lines := pl, term := getPath fc.env root path, stable := rootStable }
+      if a matches .refMut _ then muts := muts.push (root, path)
   let (lines, ts) ← seqCEs ces.toList
   let callTerm := if ts.isEmpty then sig.lname
     else s!"({sig.lname} {" ".intercalate (ts.map (·.term))})"
-  if ty.isUnit then
+  let comps := resultTys ty sig.params
+  let n := comps.length
+  if n == 0 then
     if sig.mayTrap then return { lines := lines ++ [.line callTerm], term := "()" }
     else return { lines, term := "()" }
-  if !sig.mayTrap then
+  if muts.isEmpty && !sig.mayTrap then
     return { lines, term := callTerm, stable := ts.all (·.stable) }
-  effect lines callTerm
+  let t ← fresh
+  let bind := if sig.mayTrap then s!"let {t} ← {callTerm}" else s!"let {t} := {callTerm}"
+  let base := if ty.isUnit then 0 else 1
+  let wb := muts.toList.zipIdx.map fun ((root, path), k) =>
+    DoS.line s!"{root} := {setPath fc.env root path (proj t (base + k) n)}"
+  return { lines := lines ++ [.line bind true] ++ wb,
+           term := if ty.isUnit then "()" else proj t 0 n }
 
 partial def compileStmt (fc : FCtx) : Stmt → CM (List DoS)
   | .let _ n ty _ init => do
@@ -669,9 +714,8 @@ partial def toPureTerm (ind : String) : List DoS → Option (List String)
 /-- Emit one function. -/
 def emitFunc (env : Env) (f : Func) : Except String String := do
   let some sig := env.sig? f.name | throw s!"LeanModel: internal error ({f.name})"
-  if f.params.any (·.mode != .own) then
-    throw s!"LeanModel: borrowed parameters are not supported yet (`{f.name}`)"
-  let resTy := tyStr env f.ret
+  let comps := resultTys f.ret f.params
+  let resTy := tupleTy env comps
   let monTy := if sig.mayTrap then s!"Except Trap {resTy}" else resTy
   let doc := s!"/-- Clever: `{docSig f}` -/\n"
   match f.body with
@@ -683,7 +727,8 @@ def emitFunc (env : Env) (f : Func) : Except String String := do
   | some body =>
     let s := sumExpr {} body
     let locals := localNames env (f.params.map (·.name) ++ s.binders)
-    let fc : FCtx := { env, locals, assigned := s.assigned, retTy := f.ret }
+    let fc : FCtx := { env, locals, assigned := s.assigned,
+                       mutParams := f.params.filter (·.mode == .refMut), retTy := f.ret }
     let (ce, _) ← (compileExpr fc body).run 0
     let bs := binderStr env locals f.params
     let header := s!"def {sig.lname}{if bs.isEmpty then "" else " " ++ bs} : {monTy} :="
@@ -694,7 +739,7 @@ def emitFunc (env : Env) (f : Func) : Except String String := do
     -- peephole: `…; let t ← act; pure t` ⇒ `…; act` (and a lone action needs no `do`)
     let bindPfx := s!"let {ce.term} ← "
     let tailBind? : Option (List DoS × String) :=
-      if !sig.mayTrap || !prologue.isEmpty || f.ret.isUnit then none
+      if !sig.mayTrap || !prologue.isEmpty || !fc.mutParams.isEmpty || f.ret.isUnit then none
       else match ce.lines.getLast? with
         | some (.line t true false) =>
           if t.startsWith bindPfx then some (ce.lines.dropLast, (t.drop bindPfx.length).toString)
