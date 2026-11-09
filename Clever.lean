@@ -17,6 +17,7 @@ import Clever.Core.ParOutline
 import Clever.Flow.IR
 import Clever.Flow.Lower
 import Clever.Flow.Legalize
+import Clever.Flow.Facts
 import Clever.Flow.Optimize
 import Clever.Flow.Interp
 import Clever.Backend.C
@@ -25,6 +26,10 @@ import Clever.Backend.LeanKeywords
 import Clever.Backend.LeanModel
 import Clever.Backend.WGSL
 import Clever.Driver
+import Clever.Proof.Sha256
+import Clever.Proof.Key
+import Clever.Proof.Prove
+import Clever.Cli.Core
 import Clever.Cli.Vector
 import Clever.Cli.Safety
 
