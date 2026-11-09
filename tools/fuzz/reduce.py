@@ -82,8 +82,9 @@ def mentions(prog, name):
 # ------------------------------------------------------------------ predicate
 
 class Reducer:
-    def __init__(self, seed, kind, call_idx):
-        pkl = os.path.join(backends.ROOT, "out", "fuzz", "fail", str(seed), "case.pkl")
+    def __init__(self, seed, kind, call_idx, fails=None):
+        fails = fails or os.path.join(backends.ROOT, "out", "fuzz", "fail")
+        pkl = os.path.join(fails, str(seed), "case.pkl")
         if os.path.exists(pkl):
             import pickle
             with open(pkl, "rb") as fh:
@@ -304,14 +305,16 @@ def main(argv):
     ap.add_argument("--call", type=int, default=None,
                     help="call index (default: the first call showing KIND)")
     ap.add_argument("-o", "--out")
+    ap.add_argument("--fails", default=os.path.join(backends.ROOT, "out", "fuzz", "fail"),
+                    help="the campaign's fail directory (fuzz.py --out DIR: DIR/fail)")
     o = ap.parse_args(argv)
     call = o.call
     if call is None:
-        rep = os.path.join(backends.ROOT, "out", "fuzz", "fail", str(o.seed), "report.json")
+        rep = os.path.join(o.fails, str(o.seed), "report.json")
         mm = json.load(open(rep))["mismatches"]
         idx = [i for k, i, *_ in mm if k == o.kind]
         call = idx[0] if idx and idx[0] is not None else 0
-    r = Reducer(o.seed, o.kind, call)
+    r = Reducer(o.seed, o.kind, call, o.fails)
     prog, args = r.run()
     src = A.emit_program(copy.deepcopy(prog))
     argt = " ".join(gen.fmt_arg(a) for a in args)

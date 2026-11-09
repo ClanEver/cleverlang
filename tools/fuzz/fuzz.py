@@ -31,8 +31,15 @@ import gen  # noqa: E402
 OUT = os.path.join(backends.ROOT, "out", "fuzz")
 
 
-def one(seed, targets, keep, avoid=(), profile=None):
-    work = os.path.join(OUT, "work", str(seed))
+def one(seed, targets, keep, avoid=(), profile=None, out=OUT, timeout=60):
+    try:
+        return one_(seed, targets, keep, avoid, profile, out, timeout)
+    except Exception as e:  # noqa: BLE001 - a driver crash is a finding, not the end
+        return seed, [("error:driver", None, "", f"{type(e).__name__}: {e}")], {}
+
+
+def one_(seed, targets, keep, avoid, profile, out, timeout):
+    work = os.path.join(out, "work", str(seed))
     os.makedirs(work, exist_ok=True)
     t0 = time.time()
     case = gen.generate(seed, parens="all" if seed % 7 == 3 else "min", avoid=avoid,
@@ -42,12 +49,12 @@ def one(seed, targets, keep, avoid=(), profile=None):
         fh.write(case.src)
     calls = [(fn, args) for fn, args, _ in case.calls]
     expected = [want for _, _, want in case.calls]
-    res = backends.run_all(src, calls, targets, work)
+    res = backends.run_all(src, calls, targets, work, timeout=timeout)
     mm = backends.compare(calls, expected, res)
     stats = {"calls": len(calls), "traps": sum(w.startswith("trap:") for w in expected),
              "lines": case.src.count("\n"), "secs": round(time.time() - t0, 2)}
     if mm:
-        fail = os.path.join(OUT, "fail", str(seed))
+        fail = os.path.join(out, "fail", str(seed))
         shutil.rmtree(fail, ignore_errors=True)
         os.makedirs(fail)
         shutil.copy(src, os.path.join(fail, "p.clv"))
@@ -76,6 +83,11 @@ def main(argv):
     ap.add_argument("--keep", action="store_true", help="keep the work dirs of passing seeds")
     ap.add_argument("--avoid-known", action="store_true",
                     help="do not generate names that hit an already-reported bug")
+    ap.add_argument("--out", default=OUT,
+                    help="work / fail / summary directory (default out/fuzz); give each "
+                    "concurrent campaign its own")
+    ap.add_argument("--timeout", type=int, default=60,
+                    help="seconds per compiler call (native and wasm runs get 3x)")
     ap.add_argument("-q", "--quiet", action="store_true")
     o = ap.parse_args(argv)
     targets = backends.OPT_TARGETS if o.targets == "opt" else tuple(o.targets.split(","))
@@ -86,7 +98,7 @@ def main(argv):
     t0 = time.time()
     with cf.ProcessPoolExecutor(o.jobs) as ex:
         avoid = tuple(gen.KNOWN_BAD_NAMES) if o.avoid_known else ()
-        futs = [ex.submit(one, s, targets, o.keep, avoid, o.profile)
+        futs = [ex.submit(one, s, targets, o.keep, avoid, o.profile, o.out, o.timeout)
                 for s in range(o.start, o.start + o.count)]
         for n, fu in enumerate(cf.as_completed(futs), 1):
             seed, mm, st = fu.result()
@@ -107,8 +119,8 @@ def main(argv):
                "source_lines": tot["lines"], "secs": round(time.time() - t0, 1),
                "kinds": dict(kinds),
                "seeds": {k: sorted(v)[:50] for k, v in seeds_by_kind.items()}}
-    os.makedirs(OUT, exist_ok=True)
-    with open(os.path.join(OUT, "summary.json"), "w") as fh:
+    os.makedirs(o.out, exist_ok=True)
+    with open(os.path.join(o.out, "summary.json"), "w") as fh:
         json.dump(summary, fh, indent=1)
     print(json.dumps({k: v for k, v in summary.items() if k != "seeds"}, indent=1))
     return 1 if failed else 0
