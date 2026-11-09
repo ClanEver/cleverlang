@@ -1,5 +1,6 @@
 import Clever.Syntax.Token
 import Clever.Core.Types
+import Clever.Prim
 
 /-!
 # Clever.Core.Core — typed Core IR
@@ -57,6 +58,26 @@ Produced by `Elab.elabProgram`, checked by `Ownership.checkProgram`, consumed by
    For a `refMut` parameter the argument must be a place whose root is a `var` local or a
    `&mut` parameter (`CallArg.refMut p`). No argument hoisting is needed: every argument kind
    is evaluated in its own position (see Evaluation order).
+
+## v1 additions (SPEC-v1 §3–§6)
+10. **Slices.** A slice is a borrow `(ptr, len)`; it exists only as a *place*: a `Place.var`
+    of type `Ty.slice e` (a slice parameter) or a `Place.sub`. An array place is accepted
+    wherever a slice place is expected (its length is the constant `N`); Core has no
+    conversion node for that. A slice place appears only as a `CallArg.ref` / `refMut`
+    (for a parameter of type `slice e`, or of type `array e n` when the place is a `sub`
+    typed `array e n`), under `Expr.sliceOp`, as the base of `Place.index` / `Place.sub`, or
+    as a chunk-loop source. Reading an element is `Expr.ofPlace t (Place.index ..)`.
+11. **Tuples.** `Ty.tuple` is the type of `Expr.tuple`, of a call or primitive with several
+    results, and of an `ite` / `block` whose results are such expressions. A tuple-typed
+    expression occurs only as the initializer of `Stmt.letTuple`, the operand of `Stmt.ret`
+    or the result of a function body.
+12. **Contracts.** `Func.requires` are checked at every call, in order, before the body
+    (`trap contract`); `Func.ensures` are laws and have no run-time effect. Their clauses
+    are expressions over the parameters; in an `ensures` clause a `&mut` parameter is its
+    value at exit, `old.p` (a variable named so) its value at entry, and `result` /
+    `result.k` the returned value or its `k`-th component.
+13. **Chunk loops** bind each chunk as a variable of type `array e n` with the borrow mode
+    of `ChunkBind` (like a `ref` / `refMut` parameter).
 
 ## Evaluation order
 Strict, left to right: operands of `binary` (except `and`/`or`, which short-circuit), call
@@ -190,6 +211,28 @@ def Intrinsic.ofName? : String → Option Intrinsic
   | "rotl" => some .rotl | "rotr" => some .rotr
   | _ => none
 
+/-- Operations on slice places (v1 §3). `places` and `args` of `Expr.sliceOp` are listed
+per constructor; `off` is a `U64` offset. All traps are `outOfBounds`, and happen after the
+places and arguments are evaluated, left to right (places first). -/
+inductive SliceOp where
+  /-- `p.len : U64`. Places `[p]`. Never traps. -/
+  | len
+  /-- `b.loadLe<w>(off)` / `loadBe`: places `[b]` (a byte place), args `[off]`.
+  Traps iff `off > b.len || w/8 > b.len - off`. -/
+  | load (w : Width) (bigEndian : Bool)
+  /-- `b.storeLe<w>(off, v)` / `storeBe`: places `[b]`, args `[off, v]`. Same trap. -/
+  | store (w : Width) (bigEndian : Bool)
+  /-- `dst.copyFrom(src)`: places `[dst, src]`. Traps iff the lengths differ. -/
+  | copyFrom
+  /-- `dst.fill(v)`: places `[dst]`, args `[v]`. Never traps. -/
+  | fill
+  deriving Repr, BEq, Inhabited
+
+/-- Does the operation write its first place? -/
+def SliceOp.writes : SliceOp → Bool
+  | .store .. | .copyFrom | .fill => true
+  | _ => false
+
 mutual
 /-- Typed expressions. The first argument of every constructor is the expression's type. -/
 inductive Expr where
@@ -232,6 +275,19 @@ inductive Expr where
   /-- A point Elab proved unreachable (invariant 8), typed `ty` so that it can stand where a
   value of `ty` is required. Lower: `trap .unreachable`. -/
   | unreachable (ty : Ty)
+  /-- Application of a primitive (`Clever/Prim.lean`): pure, total, never traps. `args` are
+  the run-time arguments (constant arguments are part of `p`). `ty` is a `tuple` for a
+  primitive with several results. -/
+  | prim (ty : Ty) (p : Prim) (args : List Expr)
+  /-- `(e1, ..., en)` (`ty = tuple [..]`), components evaluated left to right. -/
+  | tuple (ty : Ty) (elems : List Expr)
+  /-- The value stored at a place whose path goes through a slice (`s[i]`, `s.sub(..)[i]`):
+  evaluate the place (indices and checks, root first), then load. -/
+  | ofPlace (ty : Ty) (p : Place)
+  /-- A slice operation (v1 §3; see `SliceOp` for `places`, `args` and the trap). `checked =
+  false` when Elab proved the check cannot fail. `ty` is `u64`, `uint w` or `unit`. -/
+  | sliceOp (ty : Ty) (pos : Pos) (op : SliceOp) (places : List Place) (args : List Expr)
+      (checked : Bool)
 
 /-- A call argument, matching the callee parameter's `BorrowMode`. -/
 inductive CallArg where
@@ -261,6 +317,11 @@ inductive Place where
   /-- `base.name` (field number `index` of `record`). Not assignable in v0 (fields are `val`)
   but may appear in borrows (`&r.f`). -/
   | field (ty : Ty) (base : Place) (record : String) (name : String) (index : Nat)
+  /-- `base.sub(off, n)` (v1 §3): `n` elements of the slice (or array) place `base` starting
+  at `off` (both `U64`). `ty` is `slice e`, or `array e k` when `n` is the constant `k` and
+  the place is borrowed as an array. Traps (`outOfBounds`, if `checked`) iff
+  `off > base.len || n > base.len - off`, after `off` and `n` are evaluated. -/
+  | sub (ty : Ty) (pos : Pos) (base : Place) (off n : Expr) (checked : Bool)
 
 /-- Statements. -/
 inductive Stmt where
@@ -277,50 +338,88 @@ inductive Stmt where
   | ret (pos : Pos) (value : Expr)
   /-- Expression evaluated for its effects (calls, traps, nested assignments). -/
   | expr (pos : Pos) (e : Expr)
+  /-- `val (a, _, c) = init` (v1 §4): `init` is tuple-typed and evaluated once; each named
+  component is bound like a `val` (`none` discards it). -/
+  | letTuple (pos : Pos) (names : List (Option String × Ty)) (init : Expr)
+  /-- `for (idx, c1 in X1.chunksExact(n1), ...) body` (v1 §3.3). Evaluate the source places
+  left to right; `count_j = X_j.len / n_j`; trap `outOfBounds` unless all counts are equal;
+  then for `idx = 0 .. count-1` (`U64`) bind every chunk and run `body`. No check per
+  iteration. `par`: written `par for` (v1 §10); the meaning is the same loop. -/
+  | forChunks (pos : Pos) (par : Bool) (idx : String) (srcs : List ChunkBind) (body : List Stmt)
+
+/-- One source of a chunk loop: `name` is bound, per iteration, to elements
+`idx*n .. idx*n + n - 1` of the slice place `src` as a variable of type `array elem n` with
+borrow mode `mode` (`refMut` iff the source's root is writable). -/
+inductive ChunkBind where
+  | mk (name : String) (src : Place) (elem : Ty) (n : Nat) (mode : BorrowMode)
 end
 
-deriving instance Repr for Expr, CallArg, Place, Stmt
-deriving instance BEq for Expr, CallArg, Place, Stmt
+deriving instance Repr for Expr, CallArg, Place, Stmt, ChunkBind
+deriving instance BEq for Expr, CallArg, Place, Stmt, ChunkBind
 
 instance : Inhabited Expr := ⟨.unit .unit⟩
 instance : Inhabited CallArg := ⟨.val default⟩
 instance : Inhabited Place := ⟨.var .unit "" .own⟩
 instance : Inhabited Stmt := ⟨.expr {} default⟩
+instance : Inhabited ChunkBind := ⟨.mk "" default .unit 0 .ref⟩
+
+def ChunkBind.name : ChunkBind → String | .mk n .. => n
+def ChunkBind.src : ChunkBind → Place | .mk _ s .. => s
+def ChunkBind.elem : ChunkBind → Ty | .mk _ _ e .. => e
+def ChunkBind.n : ChunkBind → Nat | .mk _ _ _ n _ => n
+def ChunkBind.mode : ChunkBind → BorrowMode | .mk _ _ _ _ m => m
 
 /-- The type of an expression. -/
 def Expr.ty : Expr → Ty
   | .lit t .. | .boolLit t .. | .unit t | .var t .. | .const t .. | .unary t .. | .binary t ..
   | .cast t .. | .intrinsic t .. | .call t .. | .field t .. | .index t .. | .record t ..
-  | .arrayLit t .. | .arrayRepeat t .. | .ite t .. | .block t .. | .unreachable t => t
+  | .arrayLit t .. | .arrayRepeat t .. | .ite t .. | .block t .. | .unreachable t
+  | .prim t .. | .tuple t .. | .ofPlace t .. | .sliceOp t .. => t
 
 /-- The type stored at a place. -/
 def Place.ty : Place → Ty
-  | .var t .. | .const t .. | .index t .. | .field t .. => t
+  | .var t .. | .const t .. | .index t .. | .field t .. | .sub t .. => t
 
 /-- The variable (or `const`) at the root of a place (`a` in `a[i][j]`). -/
 def Place.root : Place → String
   | .var _ n _ => n
   | .const _ n => n
-  | .index _ _ b _ _ | .field _ b _ _ _ => b.root
+  | .index _ _ b _ _ | .field _ b _ _ _ | .sub _ _ b _ _ _ => b.root
 
 /-- Borrow mode of the root: the binder's mode for a variable, `ref` (read-only) for a
 `const`. -/
 def Place.rootMode : Place → BorrowMode
   | .var _ _ m => m
   | .const .. => .ref
-  | .index _ _ b _ _ | .field _ b _ _ _ => b.rootMode
+  | .index _ _ b _ _ | .field _ b _ _ _ | .sub _ _ b _ _ _ => b.rootMode
 
 /-- Whether the root is a top-level `const` (such a place is never assignable). -/
 def Place.isConstRoot : Place → Bool
   | .var .. => false
   | .const .. => true
-  | .index _ _ b _ _ | .field _ b _ _ _ => b.isConstRoot
+  | .index _ _ b _ _ | .field _ b _ _ _ | .sub _ _ b _ _ _ => b.isConstRoot
+
+/-- Element type of a slice place (an array place counts as a slice of its elements). -/
+def Place.elemTy? (p : Place) : Option Ty :=
+  match p.ty with
+  | .slice e => some e
+  | .array e _ => some e
+  | _ => none
+
+/-- Does the place's path go through a slice (a slice variable or a `sub`)? Such a place
+has no `Expr` form other than `Expr.ofPlace`. -/
+def Place.viaSlice : Place → Bool
+  | .var t .. => t.isSlice
+  | .const .. => false
+  | .sub .. => true
+  | .index _ _ b _ _ | .field _ b _ _ _ => b.viaSlice
 
 def CallArg.mode : CallArg → BorrowMode
   | .val _ => .own | .ref _ => .ref | .refMut _ => .refMut | .refTemp _ => .ref
 
 def Stmt.pos : Stmt → Pos
-  | .let p .. | .assign p .. | .forRange p .. | .ret p .. | .expr p .. => p
+  | .let p .. | .assign p .. | .forRange p .. | .ret p .. | .expr p .. | .letTuple p ..
+  | .forChunks p .. => p
 
 /-- Convenience constructors. -/
 def Expr.u64 (n : Nat) : Expr := .lit Ty.u64 n
@@ -337,6 +436,27 @@ structure Param where
   name : String
   ty   : Ty
   mode : BorrowMode := .own
+  /-- Declared secrecy labels (`Secret<..>` in the parameter type, v1 §9.5). -/
+  labels : Labels := .pub
+  deriving Repr, BEq, Inhabited
+
+/-- One `requires` clause (after splitting at top-level `&&`, v1 §6.1): a `Bool` expression
+over the parameters. `text` is the clause as written, for reports. -/
+structure Requires where
+  pos    : Pos := {}
+  clause : Expr
+  text   : String := ""
+  deriving Repr, BEq, Inhabited
+
+/-- One `ensures` clause (never split): the law `f.ensures.k`. In `claim`, a `&mut`
+parameter is its value at exit, the variable `old.p` its value at entry and `result` /
+`result.k` the returned value (invariant 12). -/
+structure Ensures where
+  pos      : Pos := {}
+  claim    : Expr
+  text     : String := ""
+  proof    : Option String := none
+  proofPos : Pos := {}
   deriving Repr, BEq, Inhabited
 
 /-- A function. `body = none` iff `isExtern`. Every control path either reaches the end of
@@ -352,7 +472,24 @@ structure Func where
   isExport : Bool := false
   /-- `extern fun`: imported (C `extern`, wasm import from module `"env"`). -/
   isExtern : Bool := false
+  /-- `inline fun` (v1 §4.7): an ordinary call in the reference semantics. -/
+  isInline : Bool := false
+  /-- Checked at every call, in order, before the body (v1 §6.2). -/
+  requires : List Requires := []
+  /-- Laws about the function; no run-time effect (v1 §6.2). -/
+  ensures  : List Ensures := []
+  /-- Declared secrecy labels of the result (v1 §9.5). -/
+  retLabels : Labels := .pub
+  /-- Declared secrecy labels of annotated `val` / `var` bindings, by (unique) binder name. -/
+  bindLabels : List (String × Labels) := []
   deriving Repr, BEq, Inhabited
+
+/-- Name of the Flow function holding the body of a function with `requires` clauses; the
+function's own name is then the checking wrapper (v1 §6.3). -/
+def implName (f : String) : String := f ++ "$impl"
+
+/-- Name of the law of the `k`-th `ensures` clause of `f`. -/
+def ensuresName (f : String) (k : Nat) : String := s!"{f}.ensures.{k}"
 
 /-- A law: `∀ params, claim = true`. Parameters are all `own`. `proof` is raw Lean tactic text
 (emitted verbatim after `by` in the Lean model); `none` means the law is stated without a

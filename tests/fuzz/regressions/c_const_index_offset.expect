@@ -2,7 +2,7 @@
 trap: index out of bounds
 >>> store
 trap: index out of bounds
->>> subBorrow
+>>> subBorrowed
 trap: index out of bounds
 >>> load128
 trap: index out of bounds

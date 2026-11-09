@@ -35,10 +35,17 @@ in `Param.mode`, not here. -/
 inductive TypeExpr where
   | named (pos : Pos) (name : String)
   | array (pos : Pos) (elem : TypeExpr) (len : ArrayLen)
+  /-- `Name<arg, ...>` other than `Array` (v1): `Slice<T>`, `Vec<T, N>`, `Secret<T>`. An
+  integer argument is an `intArg`; a constant name is a `named` argument (Elab decides). -/
+  | app (pos : Pos) (name : String) (args : List TypeExpr)
+  /-- An integer literal in a type-argument position (`Vec<U32, 4>`). Not a type. -/
+  | intArg (pos : Pos) (value : Nat)
+  /-- `(T1, ..., Tn)`: a tuple, only as a result type (v1 §4). -/
+  | tuple (pos : Pos) (elems : List TypeExpr)
   deriving Repr, BEq, Inhabited
 
 def TypeExpr.pos : TypeExpr → Pos
-  | .named p _ | .array p _ _ => p
+  | .named p _ | .array p _ _ | .app p _ _ | .intArg p _ | .tuple p _ => p
 
 /-- Unary operators: `-e` (negation), `!e` (logical not), `~e` (bitwise not). -/
 inductive UnOp where
@@ -118,6 +125,13 @@ inductive Expr where
   | arrayLit (pos : Pos) (elems : List Expr)
   /-- `[e; N]` — N copies of `e`. -/
   | arrayRepeat (pos : Pos) (elem : Expr) (count : ArrayLen)
+  /-- `(e1, e2, ...)` with at least two components (v1 §4). -/
+  | tuple (pos : Pos) (elems : List Expr)
+  /-- `recv.k` with an integer `k`: only `result.k` inside `ensures` (v1 §6). -/
+  | tupleField (pos : Pos) (recv : Expr) (index : Nat)
+  /-- `Vec<T, N>(args)` (`method = none`) and `Vec<T, N>.method(args)` (v1 §7). -/
+  | vecCons (pos : Pos) (lane : TypeExpr) (lanes : TypeExpr) (method : Option String)
+      (args : List Arg)
 
 /-- A call argument: positional (`name = none`) or named (`f = e`). -/
 inductive Arg where
@@ -126,6 +140,11 @@ inductive Arg where
 /-- One `cond -> body` arm of a `when`. -/
 inductive WhenArm where
   | mk (pos : Pos) (cond : Expr) (body : Expr)
+
+/-- One source of a chunk loop: `name in src.chunksExact(size)` (v1 §3.3), or the single
+`name in src.chunks(size)` of a `par for` (`exact = false`, v1 §10). -/
+inductive ChunkSrc where
+  | mk (pos : Pos) (name : String) (src : Expr) (size : Expr) (exact : Bool)
 
 /-- Assignment targets: `x`, `a[i]`, `a[i][j]`, `r.f` (Elab rejects field assignment in v0
 since record fields are `val`). -/
@@ -148,21 +167,27 @@ inductive Stmt where
   | ret (pos : Pos) (value : Option Expr)
   /-- Expression statement (also `if`/`when` used as statements, and a block's tail value). -/
   | expr (pos : Pos) (e : Expr)
+  /-- `val (a, _, c) = e` (v1 §4): `none` is the pattern `_`. -/
+  | valTuple (pos : Pos) (pats : List (Option String)) (init : Expr)
+  /-- `[par] for (idx, c1 in X1.chunksExact(N1), ...) body` (v1 §3.3, §10). -/
+  | forChunks (pos : Pos) (par : Bool) (idx : String) (srcs : List ChunkSrc) (body : List Stmt)
 end
 
-deriving instance Repr for Expr, Arg, WhenArm, LValue, Stmt
-deriving instance BEq for Expr, Arg, WhenArm, LValue, Stmt
+deriving instance Repr for Expr, Arg, WhenArm, ChunkSrc, LValue, Stmt
+deriving instance BEq for Expr, Arg, WhenArm, ChunkSrc, LValue, Stmt
 
 instance : Inhabited Expr := ⟨.unitLit {}⟩
 instance : Inhabited Arg := ⟨.mk {} none default⟩
 instance : Inhabited WhenArm := ⟨.mk {} default default⟩
+instance : Inhabited ChunkSrc := ⟨.mk {} "" default default true⟩
 instance : Inhabited LValue := ⟨.var {} ""⟩
 instance : Inhabited Stmt := ⟨.expr {} default⟩
 
 def Expr.pos : Expr → Pos
   | .intLit p .. | .boolLit p .. | .unitLit p | .ident p .. | .unary p .. | .binary p ..
   | .call p .. | .methodCall p .. | .field p .. | .index p .. | .ifE p .. | .whenE p ..
-  | .block p .. | .arrayLit p .. | .arrayRepeat p .. => p
+  | .block p .. | .arrayLit p .. | .arrayRepeat p .. | .tuple p .. | .tupleField p ..
+  | .vecCons p .. => p
 
 def Arg.pos : Arg → Pos | .mk p _ _ => p
 def Arg.name : Arg → Option String | .mk _ n _ => n
@@ -181,7 +206,14 @@ def LValue.root : LValue → String
   | .index _ b _ | .field _ b _ => b.root
 
 def Stmt.pos : Stmt → Pos
-  | .valDecl p .. | .varDecl p .. | .assign p .. | .forRange p .. | .ret p .. | .expr p .. => p
+  | .valDecl p .. | .varDecl p .. | .assign p .. | .forRange p .. | .ret p .. | .expr p ..
+  | .valTuple p .. | .forChunks p .. => p
+
+def ChunkSrc.pos : ChunkSrc → Pos | .mk p .. => p
+def ChunkSrc.name : ChunkSrc → String | .mk _ n .. => n
+def ChunkSrc.src : ChunkSrc → Expr | .mk _ _ s .. => s
+def ChunkSrc.size : ChunkSrc → Expr | .mk _ _ _ z _ => z
+def ChunkSrc.exact : ChunkSrc → Bool | .mk _ _ _ _ e => e
 
 /-- A function parameter: `name: T`, `name: &T`, `name: &mut T`. -/
 structure Param where
@@ -209,8 +241,16 @@ inductive FunBody where
   | none
   deriving Repr, BEq, Inhabited
 
-/-- `[export|extern] fun name(params): ret body`. `ret = none` means `Unit` for block bodies;
-for expression bodies Elab may infer it from the expression. -/
+/-- `ensures claim [proof by <lean text>]` (v1 §6): one law about the function. -/
+structure EnsuresDecl where
+  pos      : Pos
+  claim    : Expr
+  proof    : Option String := none
+  proofPos : Pos := {}
+  deriving Repr, BEq, Inhabited
+
+/-- `[export|extern|inline] fun name(params): ret contract* body`. `ret = none` means `Unit`
+for block bodies; for expression bodies Elab may infer it from the expression. -/
 structure FunDecl where
   pos      : Pos
   name     : String
@@ -219,6 +259,11 @@ structure FunDecl where
   body     : FunBody
   isExport : Bool := false
   isExtern : Bool := false
+  /-- `inline fun` (v1 §4.7). -/
+  isInline : Bool := false
+  /-- `requires` clauses in source order, each with the position of its keyword (v1 §6). -/
+  requires : List (Pos × Expr) := []
+  ensures  : List EnsuresDecl := []
   deriving Repr, BEq, Inhabited
 
 /-- `law name(params): claim  proof by <tactics>`. `claim` must elaborate to `Bool`.

@@ -180,6 +180,7 @@ partial def opsS : Core.Stmt → List Core.BinOp
   | .let _ _ _ _ e | .ret _ e | .expr _ e => opsE e
   | .assign _ p e => opsP p ++ opsE e
   | .forRange _ _ _ lo hi body => opsE lo ++ opsE hi ++ body.flatMap opsS
+  | _ => []
 end
 
 mutual
@@ -203,6 +204,7 @@ partial def idxS : Core.Stmt → List Bool
   | .let _ _ _ _ e | .ret _ e | .expr _ e => idxE e
   | .assign _ p e => idxP p ++ idxE e
   | .forRange _ _ _ lo hi body => idxE lo ++ idxE hi ++ body.flatMap idxS
+  | _ => []
 end
 
 mutual
@@ -220,6 +222,7 @@ partial def bindersS : Core.Stmt → List String
   | .let _ x _ _ e => x :: bindersE e
   | .forRange _ x _ lo hi body => x :: (bindersE lo ++ bindersE hi ++ body.flatMap bindersS)
   | .ret _ e | .expr _ e | .assign _ _ e => bindersE e
+  | _ => []
 end
 
 def opsOf (ds : List SD) (f : String) : List Core.BinOp := ((funcBody ds f).map opsE).getD []

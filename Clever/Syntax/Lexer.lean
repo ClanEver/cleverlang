@@ -16,7 +16,8 @@ Implementation notes (refinements of the contract):
   ("invalid digit", "invalid suffix", ...). So `0xFFu8` is fine but `12abc` is rejected.
 * Law proofs: `proof` followed (on the same line) by the word `by` is lexed as `Tok.proofText`
   only while inside a `law` declaration, i.e. after the keyword `law` and before the next
-  `const`/`data`/`fun`/`export`/`extern`/`law` keyword. The payload is the rest of the line
+  `const`/`data`/`fun`/`export`/`extern`/`law` keyword, or after the word `ensures` (a
+  contract clause of a function, v1 §6) until the proof text it enables has been read. The payload is the rest of the line
   after `by`, plus the following lines indented strictly more than the line containing
   `proof`. The continuation lines are dedented by their common minimum indentation, trailing
   whitespace on every line is dropped, interior blank lines are kept (as empty lines) and the
@@ -233,7 +234,8 @@ def lexWord (s : LState) : LState :=
       | .law => { s' with inLaw := true }
       | .const | .data | .fun | .export | .extern => { s' with inLaw := false }
       | _ => s'
-    | none => s'.push (.ident w) p
+    -- `ensures` is a contextual keyword (v1 §6): its clause may carry a `proof by` block
+    | none => { s'.push (.ident w) p with inLaw := s'.inLaw || w == "ensures" }
 
 /-- Operators and punctuation, longest first. -/
 def operators : List (String × Tok) :=

@@ -151,6 +151,12 @@ partial def sumExpr (s : Summary) : Expr → Summary
   | .arrayRepeat _ e _ => sumExpr s e
   | .ite _ c t e => sumExpr (sumExpr (sumExpr s c) t) e
   | .block _ ss r => sumExpr (ss.foldl sumStmt s) r
+  | .prim _ _ args | .tuple _ args => args.foldl sumExpr s
+  | .ofPlace _ p => sumPlace s p
+  | .sliceOp _ _ op ps args checked =>
+    let s := args.foldl sumExpr (ps.foldl sumPlace s)
+    let s := if checked then { s with traps := true } else s
+    if op.writes then { s with assigned := s.assigned ++ (ps.head?.map (·.root)).toList } else s
 
 partial def sumArg (s : Summary) : CallArg → Summary
   | .val e | .refTemp e => sumExpr s e
@@ -163,6 +169,9 @@ partial def sumPlace (s : Summary) : Place → Summary
     let s := sumExpr (sumPlace s b) i
     if checked then { s with traps := true } else s
   | .field _ b _ _ _ => sumPlace s b
+  | .sub _ _ b o n checked =>
+    let s := sumExpr (sumExpr (sumPlace s b) o) n
+    if checked then { s with traps := true } else s
 
 partial def sumStmt (s : Summary) : Stmt → Summary
   | .let _ n _ _ init => let s := sumExpr s init; { s with binders := s.binders ++ [n] }
@@ -174,7 +183,47 @@ partial def sumStmt (s : Summary) : Stmt → Summary
     body.foldl sumStmt { s with binders := s.binders ++ [v] }
   | .ret _ v => sumExpr s v
   | .expr _ e => sumExpr s e
+  | .letTuple _ names init =>
+    let s := sumExpr s init
+    { s with binders := s.binders ++ names.filterMap (·.1) }
+  | .forChunks _ _ idx srcs body =>
+    let s := srcs.foldl (fun s c => sumPlace s c.src) s
+    -- the count comparison can trap; a `&mut` chunk is written back to its source's root
+    let s := { s with traps := s.traps || srcs.length > 1
+                      binders := s.binders ++ [idx] ++ srcs.map (·.name)
+                      assigned := s.assigned ++
+                        (srcs.filter (·.mode == .refMut)).map (·.src.root) }
+    body.foldl sumStmt s
 end
+
+/-- Every primitive applied in an expression (for the model prelude). -/
+partial def primsOf : Expr → List Prim
+  | .prim _ p args => p :: args.flatMap primsOf
+  | .unary _ _ a | .cast _ _ a | .field _ a .. | .arrayRepeat _ a _ => primsOf a
+  | .binary _ _ _ a b | .index _ _ a b _ => primsOf a ++ primsOf b
+  | .intrinsic _ _ as | .record _ _ as | .arrayLit _ as | .tuple _ as => as.flatMap primsOf
+  | .call _ _ _ args => args.flatMap fun
+    | .val e | .refTemp e => primsOf e
+    | .ref p | .refMut p => primsOfPlace p
+  | .ite _ c t e => primsOf c ++ primsOf t ++ primsOf e
+  | .block _ ss r => ss.flatMap primsOfStmt ++ primsOf r
+  | .ofPlace _ p => primsOfPlace p
+  | .sliceOp _ _ op ps as _ =>
+    (match op with
+      | .load w true | .store w true => [Prim.scalar (.byteSwap (Prim.wOf w))]
+      | _ => []) ++ ps.flatMap primsOfPlace ++ as.flatMap primsOf
+  | _ => []
+where
+  primsOfPlace : Place → List Prim
+    | .index _ _ b i _ => primsOfPlace b ++ primsOf i
+    | .field _ b .. => primsOfPlace b
+    | .sub _ _ b o n _ => primsOfPlace b ++ primsOf o ++ primsOf n
+    | _ => []
+  primsOfStmt : Stmt → List Prim
+    | .let _ _ _ _ e | .letTuple _ _ e | .ret _ e | .expr _ e => primsOf e
+    | .assign _ p v => primsOfPlace p ++ primsOf v
+    | .forRange _ _ _ lo hi b => primsOf lo ++ primsOf hi ++ b.flatMap primsOfStmt
+    | .forChunks _ _ _ srcs b => srcs.flatMap (fun c => primsOfPlace c.src) ++ b.flatMap primsOfStmt
 
 /-! ## Do-notation fragments -/
 
@@ -344,6 +393,9 @@ structure FCtx where
   assigned  : List String
   mutParams : List Param
   retTy     : Ty
+  /-- Lines to run before every `return`: the write-back of the `&mut` chunks of the
+  enclosing chunk loops (the model copies a chunk out and back in). -/
+  pending   : List DoS := []
 
 def FCtx.local (fc : FCtx) (n : String) : String :=
   match fc.locals.lookup n with
@@ -389,20 +441,54 @@ inductive Step where
   | idx (nat : String) (len : Nat)
   /-- Field `f` of record `r`. -/
   | fld (r f : String)
+  /-- Index (a `Nat`-valued term) into a slice (a Lean `Array`). -/
+  | aidx (nat : String)
+  /-- `sub(off, n)` (`Nat`-valued terms). `ofVec`: the base is an array (a `Vector`), viewed
+  as a slice. `asVec = some k`: the result is borrowed as `Array<T, k>` (a `Vector`). -/
+  | sub (off n : String) (ofVec : Bool) (asVec : Option Nat)
   deriving Inhabited
 
+/-- The value of step `s` applied to the term `acc`. -/
+def stepGet (env : Env) (acc : String) : Step → String
+  | .idx i _ => s!"(idxU {acc} {i})"
+  | .fld r f => s!"({env.accessor r f} {acc})"
+  | .aidx i => s!"(aidxU {acc} {i})"
+  | .sub o n ofVec asVec =>
+    let arr := if ofVec then s!"{acc}.toArray" else acc
+    let s := s!"(asub {arr} {o} {n})"
+    match asVec with
+    | some k => s!"(toVec {k} {s})"
+    | none => s
+
 def getPath (env : Env) (root : String) (path : List Step) : String :=
-  path.foldl (fun acc s => match s with
-    | .idx i _ => s!"(idxU {acc} {i})"
-    | .fld r f => s!"({env.accessor r f} {acc})") root
+  path.foldl (stepGet env) root
 
 partial def setPath (env : Env) (cur : String) (path : List Step) (v : String) : String :=
   match path with
   | [] => v
-  | .idx i _ :: rest => s!"(vset {cur} {i} {setPath env s!"(idxU {cur} {i})" rest v})"
+  | .idx i n :: rest => s!"(vset {cur} {i} {setPath env (stepGet env cur (.idx i n)) rest v})"
   | .fld r f :: rest =>
     "{ " ++ cur ++ " with " ++ env.fname r f ++ " := " ++
       setPath env s!"({env.accessor r f} {cur})" rest v ++ " }"
+  | .aidx i :: rest => s!"(aset {cur} {i} {setPath env (stepGet env cur (.aidx i)) rest v})"
+  | .sub o n ofVec asVec :: rest =>
+    let inner := setPath env (stepGet env cur (.sub o n ofVec asVec)) rest v
+    let innerArr := if asVec.isSome then s!"{inner}.toArray" else inner
+    if ofVec then s!"(vsplice {cur} {o} {innerArr})" else s!"(asplice {cur} {o} {innerArr})"
+
+/-- Convert a term between the two models of a run of elements: a slice is an `Array`, an
+`Array<T, n>` a `Vector _ n`. -/
+def convTerm (src dst : Ty) (t : String) : String :=
+  match src, dst with
+  | .array .., .slice _ => s!"{t}.toArray"
+  | .slice _, .array _ n => s!"(toVec {n} {t})"
+  | _, _ => t
+
+/-- Element count of a slice place of type `ty` whose value is the term `t` (a `Nat`). -/
+def sizeTerm (ty : Ty) (t : String) : String :=
+  match ty with
+  | .array _ n => toString n
+  | _ => s!"{t}.size"
 
 /-- `Nat` term for an index: a literal index is written as a numeral. -/
 def natOf (idx : Expr) (term : String) : String :=
@@ -572,6 +658,65 @@ partial def compileExpr (fc : FCtx) : Expr → CM CE
     let cr ← compileExpr fc r
     pure { cr with lines := ls.foldl (· ++ ·) [] ++ cr.lines }
   | .unreachable ty => pure { term := s!"(default : {tyStr fc.env ty})" }
+  | .prim _ p args => do
+    let cs ← args.mapM (compileExpr fc)
+    let (lines, ts) ← seqCEs cs
+    pure { lines, term := p.emitLean (ts.map (·.term)), stable := ts.all (·.stable) }
+  | .tuple _ es => do
+    let cs ← es.mapM (compileExpr fc)
+    let (lines, ts) ← seqCEs cs
+    pure { lines, term := tupleTerm (ts.map (·.term)), stable := ts.all (·.stable) }
+  | .ofPlace _ p => do
+    let (pl, root, path) ← compilePlace fc p
+    pure { lines := pl, term := getPath fc.env root path, stable := !fc.assigned.contains p.root }
+  | .sliceOp ty _ op places args checked => do
+    match op, places, args with
+    | .len, [p], [] =>
+      let (pl, root, path) ← compilePlace fc p
+      pure { lines := pl, term := s!"(UInt64.ofNat {sizeTerm p.ty (getPath fc.env root path)})",
+             stable := !fc.assigned.contains p.root }
+    | .load w be, [p], [off] =>
+      let (pl, root, path) ← compilePlace fc p
+      let co ← compileExpr fc off
+      let o ← fresh
+      let arr := convTerm p.ty (.slice .u8) (getPath fc.env root path)
+      let chk := if checked then [DoS.line s!"chkRange {o} {w.bytes} {arr}.size"] else []
+      pure { lines := pl ++ co.lines ++ [.line s!"let {o} := {natOf off co.term}" true] ++ chk,
+             term := s!"({if be then "loadBe" else "loadLe"}{w.bits} {arr} {o})",
+             stable := !fc.assigned.contains p.root }
+    | .store w be, [p], [off, v] =>
+      let (pl, root, path) ← compilePlace fc p
+      let co ← compileExpr fc off
+      let o ← fresh
+      let cv ← compileExpr fc v
+      let cur := getPath fc.env root path
+      let arr := convTerm p.ty (.slice .u8) cur
+      let chk := if checked then [DoS.line s!"chkRange {o} {w.bytes} {arr}.size"] else []
+      let stored := s!"({if be then "storeBe" else "storeLe"}{w.bits} {arr} {o} {cv.term})"
+      pure { lines := pl ++ co.lines ++ [.line s!"let {o} := {natOf off co.term}" true] ++
+               cv.lines ++ chk ++
+               [.line s!"{root} := {setPath fc.env root path (convTerm (.slice .u8) p.ty stored)}"],
+             term := "()" }
+    | .copyFrom, [dst, src], [] =>
+      let (dl, droot, dpath) ← compilePlace fc dst
+      let (sl, sroot, spath) ← compilePlace fc src
+      let dcur := getPath fc.env droot dpath
+      let scur := getPath fc.env sroot spath
+      let chk := if checked then
+          [DoS.line s!"chkTrue ({sizeTerm dst.ty dcur} == {sizeTerm src.ty scur})"] else []
+      pure { lines := dl ++ sl ++ chk ++
+               [.line s!"{droot} := {setPath fc.env droot dpath (convTerm src.ty dst.ty scur)}"],
+             term := "()" }
+    | .fill, [dst], [v] =>
+      let (dl, droot, dpath) ← compilePlace fc dst
+      let cv ← compileExpr fc v
+      let dcur := getPath fc.env droot dpath
+      let filled := match dst.ty with
+        | .array _ n => s!"(Vector.replicate {n} {cv.term})"
+        | _ => s!"(Array.replicate {dcur}.size {cv.term})"
+      pure { lines := dl ++ cv.lines ++ [.line s!"{droot} := {setPath fc.env droot dpath filled}"],
+             term := "()" }
+    | _, _, _ => throw s!"LeanModel: malformed slice operation of type {ty}"
 
 /-- Evaluate a place's index expressions (root first) with their bounds checks. Returns the
 lines, the Lean root variable, and the path (index terms frozen into temps). -/
@@ -580,17 +725,36 @@ partial def compilePlace (fc : FCtx) : Place → CM (List DoS × String × List 
   | .const _ n => pure ([], fc.env.gname n, [])
   | .index _ _ base idx checked => do
     let (bl, root, path) ← compilePlace fc base
-    let len ← match base.ty with
-      | .array _ n => pure n
-      | t => throw s!"LeanModel: indexing a non-array place of type {t}"
     let ci ← compileExpr fc idx
     -- the index is used after later evaluations (the assigned value, other arguments)
     let (il, iterm) ← if ci.stable then pure (ci.lines, ci.term) else do
       let t ← fresh
       pure (ci.lines ++ [.line s!"let {t} := {ci.term}" true], t)
     let nat := natOf idx iterm
-    let chk := if checked then [DoS.line s!"chkIdx {nat} {len}"] else []
-    pure (bl ++ il ++ chk, root, path ++ [.idx nat len])
+    match base.ty with
+    | .array _ len =>
+      let chk := if checked then [DoS.line s!"chkIdx {nat} {len}"] else []
+      pure (bl ++ il ++ chk, root, path ++ [.idx nat len])
+    | .slice _ =>
+      let chk := if checked then [DoS.line s!"chkIdx {nat} {getPath fc.env root path}.size"] else []
+      pure (bl ++ il ++ chk, root, path ++ [.aidx nat])
+    | t => throw s!"LeanModel: indexing a non-array place of type {t}"
+  | .sub ty _ base off n checked => do
+    let (bl, root, path) ← compilePlace fc base
+    let co ← compileExpr fc off
+    let cn ← compileExpr fc n
+    let (lines, ts) ← seqCEs [co, cn]
+    let (ot, nt, _) := pair2 ts
+    -- both are used after later evaluations: freeze them as `Nat`s
+    let o ← fresh
+    let k ← fresh
+    let lets := [DoS.line s!"let {o} := {natOf off ot}" true, .line s!"let {k} := {natOf n nt}" true]
+    let chk := if checked then
+        [DoS.line s!"chkRange {o} {k} {sizeTerm base.ty (getPath fc.env root path)}"] else []
+    let asVec := match ty with
+      | .array _ len => some len
+      | _ => none
+    pure (bl ++ lines ++ lets ++ chk, root, path ++ [.sub o k (base.ty.array?.isSome) asVec])
   | .field _ base r f _ => do
     let (bl, root, path) ← compilePlace fc base
     pure (bl, root, path ++ [.fld r f])
@@ -599,15 +763,18 @@ partial def compileCall (fc : FCtx) (ty : Ty) (callee : String) (args : List Cal
     CM CE := do
   let some sig := fc.env.sig? callee | throw s!"LeanModel: unknown function `{callee}`"
   let mut ces : Array CE := #[]
-  let mut muts : Array (String × List Step) := #[]
-  for a in args do
+  -- `&mut` arguments: root, path, and the (place type, parameter type) to convert back
+  let mut muts : Array (String × List Step × Ty × Ty) := #[]
+  for (a, prm) in args.zip sig.params do
     match a with
     | .val e | .refTemp e => ces := ces.push (← compileExpr fc e)
     | .ref p | .refMut p =>
       let (pl, root, path) ← compilePlace fc p
       let rootStable := !fc.assigned.contains p.root
-      ces := ces.push { lines := pl, term := getPath fc.env root path, stable := rootStable }
-      if a matches .refMut _ then muts := muts.push (root, path)
+      -- an array place passed for a slice parameter is converted (and back, for `&mut`)
+      ces := ces.push { lines := pl, term := convTerm p.ty prm.ty (getPath fc.env root path),
+                        stable := rootStable }
+      if a matches .refMut _ then muts := muts.push (root, path, p.ty, prm.ty)
   let (lines, ts) ← seqCEs ces.toList
   let callTerm := if ts.isEmpty then sig.lname
     else s!"({sig.lname} {" ".intercalate (ts.map (·.term))})"
@@ -621,8 +788,8 @@ partial def compileCall (fc : FCtx) (ty : Ty) (callee : String) (args : List Cal
   let t ← fresh
   let bind := if sig.mayTrap then s!"let {t} ← {callTerm}" else s!"let {t} := {callTerm}"
   let base := if ty.isUnit then 0 else 1
-  let wb := muts.toList.zipIdx.map fun ((root, path), k) =>
-    DoS.line s!"{root} := {setPath fc.env root path (proj t (base + k) n)}"
+  let wb := muts.toList.zipIdx.map fun ((root, path, pty, prmTy), k) =>
+    DoS.line s!"{root} := {setPath fc.env root path (convTerm prmTy pty (proj t (base + k) n))}"
   return { lines := lines ++ [.line bind true] ++ wb,
            term := if ty.isUnit then "()" else proj t 0 n }
 
@@ -644,10 +811,49 @@ partial def compileStmt (fc : FCtx) : Stmt → CM (List DoS)
     pure (lines ++ [.loop (fc.local v) s!"(Range{w.bits}.mk {l} {h})" (bs.foldl (· ++ ·) [])])
   | .ret _ v => do
     let c ← compileExpr fc v
-    pure (c.lines ++ [.line s!"return {retTuple fc c.term}" false true])
+    -- the returned term may read what the pending write-backs change: bind it first
+    let (fl, c') ← if fc.pending.isEmpty then pure ([], c) else do
+      let t ← fresh
+      pure ([DoS.line s!"let {t} := {c.term}" true], { c with term := t })
+    pure (c.lines ++ fl ++ fc.pending ++ [.line s!"return {retTuple fc c'.term}" false true])
   | .expr _ e => do
     let c ← compileExpr fc e
     pure c.lines
+  | .letTuple _ names init => do
+    let c ← compileExpr fc init
+    let pats := names.map fun
+      | (some n, _) => fc.local n
+      | (none, _) => "_"
+    pure (c.lines ++ [.line s!"let {tupleTerm pats} := {c.term}" true])
+  | .forChunks _ _ idx srcs body => do
+    -- places first, then the count comparison; each iteration copies its chunks out of
+    -- the sources and writes the `&mut` ones back (also before a `return` in the body)
+    let mut lines : List DoS := []
+    let mut infos : List (ChunkBind × String × List Step) := []
+    let mut counts : List String := []
+    for s in srcs do
+      let (pl, root, path) ← compilePlace fc s.src
+      let cnt ← fresh
+      let size := sizeTerm s.src.ty (getPath fc.env root path)
+      lines := lines ++ pl ++ [.line s!"let {cnt} := {size} / {s.n}" true]
+      infos := infos ++ [(s, root, path)]
+      counts := counts ++ [cnt]
+    let c0 := counts.headD "0"
+    for c in counts.drop 1 do
+      lines := lines ++ [.line s!"chkTrue ({c0} == {c})"]
+    let i := fc.local idx
+    let chunkStep (s : ChunkBind) : Step :=
+      .sub s!"({i}.toNat * {s.n})" (toString s.n) (s.src.ty.array?.isSome) (some s.n)
+    let binds := infos.map fun (s, root, path) =>
+      let kw := if s.mode == .refMut || fc.assigned.contains s.name then "let mut" else "let"
+      DoS.line s!"{kw} {fc.local s.name} := {getPath fc.env root (path ++ [chunkStep s])}" true
+    let backs := (infos.filter (·.1.mode == .refMut)).map fun (s, root, path) =>
+      DoS.line s!"{root} := {setPath fc.env root (path ++ [chunkStep s]) (fc.local s.name)}"
+    let fc' := { fc with pending := backs ++ fc.pending }
+    let bs ← body.mapM (compileStmt fc')
+    let bodyLines := binds ++ bs.foldl (· ++ ·) []
+    let bodyLines := if diverges bodyLines then bodyLines else bodyLines ++ backs
+    pure (lines ++ [.loop i s!"(Range64.mk 0 (UInt64.ofNat {c0}))" bodyLines])
 end
 
 /-! ## Declarations -/
@@ -673,7 +879,7 @@ partial def topoSort (names : List String) (deps : String → List String) (what
 
 partial def tyRecords : Ty → List String
   | .record r => [r]
-  | .array e _ => tyRecords e
+  | .array e _ | .slice e => tyRecords e
   | _ => []
 
 /-- Lean names for all globals and record fields. -/
@@ -758,11 +964,19 @@ def emitFunc (env : Env) (f : Func) : Except String String := do
     let bs := if bs.isEmpty then "" else " " ++ bs
     return doc ++ s!"opaque {sig.lname}{bs} : {monTy} := .error .unreachable\n"
   | some body =>
-    let s := sumExpr {} body
+    let s := f.requires.foldl (fun s r => sumExpr s r.clause) (sumExpr {} body)
     let locals := localNames env (f.params.map (·.name) ++ s.binders)
     let fc : FCtx := { env, locals, assigned := s.assigned,
                        mutParams := f.params.filter (·.mode == .refMut), retTy := f.ret }
-    let (ce, _) ← (compileExpr fc body).run 0
+    -- the `requires` clauses first, in order: a false one traps `contract` (v1 §6.3)
+    let act : CM CE := do
+      let mut req : List DoS := []
+      for r in f.requires do
+        let c ← compileExpr fc r.clause
+        req := req ++ c.lines ++ [.line s!"chkReq {c.term}"]
+      let ce ← compileExpr fc body
+      pure { ce with lines := req ++ ce.lines }
+    let (ce, _) ← act.run 0
     let ce := { ce with lines := cutDead ce.lines }
     let bs := binderStr env locals f.params
     let header := s!"def {sig.lname}{if bs.isEmpty then "" else " " ++ bs} : {monTy} :="
@@ -850,6 +1064,70 @@ def emitLaw (env : Env) (l : Law) : Except String (String × Bool) := do
     s!"def {lname}.check{bs} : Bool :=\n{checkBody}\n"
   return (thm ++ "\n" ++ check, unproved)
 
+/-- Lean name of the theorem for the `k`-th `ensures` clause of `f` (the law
+`f.ensures.k`; a numeral is not a Lean name component). -/
+def ensuresLean (env : Env) (f : String) (k : Nat) : String :=
+  s!"{env.gname f}.ensures_{k}"
+
+def ensuresUnproved (e : Ensures) : Bool :=
+  match e.proof with
+  | none => true
+  | some t => t.toList.all (·.isWhitespace)
+
+/-- The law of the `k`-th `ensures` clause of `f` (v1 §6.2, §6.3): for all arguments, if the
+call returns, the clause is true of the arguments, the result and the final values of the
+`&mut` parameters. Returns the text and whether it is unproved. -/
+def emitEnsures (env : Env) (f : Func) (k : Nat) (e : Ensures) : Except String (String × Bool) := do
+  let some sig := env.sig? f.name | throw s!"LeanModel: internal error ({f.name})"
+  let s := sumExpr {} e.claim
+  let comps := resultTys f.ret f.params
+  let n := comps.length
+  let base := if f.ret.isUnit then 0 else 1
+  let names := localNames env (f.params.map (·.name) ++ s.binders ++ ["_r"])
+  let binder (p : String) := (names.lookup p).getD (quoteIdent p)
+  let call := if f.params.isEmpty then sig.lname
+    else s!"({sig.lname} {" ".intercalate (f.params.map (binder ·.name))})"
+  -- the value of the call: a bound `r` when the function can trap, the call itself otherwise
+  let r := if sig.mayTrap then binder "_r" else call
+  let muts := f.params.filter (·.mode == .refMut)
+  let resTerm := proj r 0 n
+  let locals : List (String × String) :=
+    (f.params.map fun p =>
+      match muts.findIdx? (·.name == p.name) with
+      | some j => (p.name, proj r (base + j) n)
+      | none => (p.name, binder p.name)) ++
+    muts.map (fun p => (s!"old.{p.name}", binder p.name)) ++
+    (match f.ret with
+      | .tuple ts => (List.range ts.length).map fun j =>
+          (s!"result.{j}", proj (if n ≤ 1 then resTerm else s!"({resTerm})") j ts.length)
+      | _ => [("result", resTerm)]) ++
+    names.filter (fun (x, _) => s.binders.contains x)
+  let fc : FCtx := { env, locals, assigned := s.assigned, mutParams := [], retTy := .bool }
+  let (ce, _) ← (compileExpr fc e.claim).run 0
+  let traps := s.traps || s.calls.any fun c => (env.sig? c).map (·.mayTrap) |>.getD true
+  let body (ind : String) := renderBody ind (ce.lines ++ [.line s!"pure {ce.term}"])
+  let claim :=
+    if traps then s!"\n    (show Except Trap Bool from do\n{body "      "}) = Except.ok true"
+    else if ce.lines.isEmpty then s!" {ce.term} = true"
+    else match toPureTerm "      " (ce.lines ++ [.line s!"pure {ce.term}"]) with
+      | some t => s!"\n    (\n{"\n".intercalate t}) = true"
+      | none => s!"\n    (Id.run do\n{body "      "}) = true"
+  let bs := binderStr env names f.params
+  let resTy := tupleTy env comps
+  let allBs :=
+    if sig.mayTrap then
+      s!" ∀{if bs.isEmpty then "" else " " ++ bs} ({binder "_r"} : {resTy}), {call} = .ok {binder "_r"} →"
+    else if f.params.isEmpty then "" else s!" ∀ {bs},"
+  let unproved := ensuresUnproved e
+  let proof := match e.proof with
+    | some t => if unproved then ["sorry"] else proofLines t
+    | none => ["sorry"]
+  let proofStr := "\n".intercalate (proof.map ("  " ++ ·))
+  let thm := s!"/-- Clever law `{ensuresName f.name k}`: `{f.name}` ensures `{e.text}`" ++
+    s!"{if unproved then " (unproved)" else ""}. -/\n" ++
+    s!"theorem {ensuresLean env f.name k} :{allBs}{claim} := by\n{proofStr}\n"
+  return (thm, unproved)
+
 /-- `f.run`: render a call like `clever run`. -/
 def emitRun (env : Env) (f : Func) : String :=
   match env.sig? f.name with
@@ -876,13 +1154,13 @@ def emitRun (env : Env) (f : Func) : String :=
 
 def preludeCommon : String := "/-- Why a computation trapped (mirrors `Clever.Flow.TrapReason`). -/
 inductive Trap where
-  | overflow | divByZero | outOfBounds | badShift | unreachable
+  | overflow | divByZero | outOfBounds | badShift | unreachable | contract
   deriving Repr, BEq, DecidableEq, Inhabited
 
 def Trap.toString : Trap → String
   | .overflow => \"overflow\" | .divByZero => \"division by zero\"
   | .outOfBounds => \"index out of bounds\" | .badShift => \"shift amount out of range\"
-  | .unreachable => \"unreachable\"
+  | .unreachable => \"unreachable\" | .contract => \"precondition failed\"
 
 instance : ToString Trap := ⟨Trap.toString⟩
 
@@ -1003,13 +1281,136 @@ instance [Monad m] : ForIn m Range{n} ({T}) := ⟨Range{n}.forIn⟩
 def prelude : String :=
   preludeCommon ++ "\n" ++ "\n".intercalate (Width.all.map preludeWidth)
 
+/-- Prelude for tuples (v1 §4): a tuple renders as `(a, b, c)`. -/
+def preludeTuples : String := "/-- The components of a (right-nested) tuple, rendered. -/
+class RenderParts (α : Type) where
+  parts : α → List String
+
+instance (priority := low) {α : Type} [Render α] : RenderParts α := ⟨fun a => [Render.render a]⟩
+instance {α β : Type} [Render α] [RenderParts β] : RenderParts (α × β) :=
+  ⟨fun p => Render.render p.1 :: RenderParts.parts p.2⟩
+instance {α β : Type} [Render α] [RenderParts β] : Render (α × β) :=
+  ⟨fun p => \"(\" ++ \", \".intercalate (RenderParts.parts p) ++ \")\"⟩
+"
+
+/-- Prelude for contracts (v1 §6): the check of a `requires` clause. -/
+def preludeContracts : String := "/-- A `requires` clause: `false` traps `precondition failed`. -/
+@[simp] def chkReq (b : Bool) : Except Trap Unit :=
+  if b then .ok () else .error .contract
+"
+
+/-- Prelude for slices (v1 §3): a slice is an `Array`; `sub` extracts and splices. -/
+def preludeSlices : String := "instance {α : Type} [Render α] : Render (Array α) :=
+  ⟨fun v => \"[\" ++ \", \".intercalate (v.toList.map Render.render) ++ \"]\"⟩
+
+/-- A failed slice check traps `index out of bounds`. -/
+@[simp] def chkTrue (b : Bool) : Except Trap Unit :=
+  if b then .ok () else .error .outOfBounds
+
+/-- `off > len || n > len - off` traps (the check of `sub` and of the load/store helpers). -/
+@[simp] def chkRange (off n len : Nat) : Except Trap Unit :=
+  if off ≤ len ∧ n ≤ len - off then .ok () else .error .outOfBounds
+
+/-- Slice element read (`default` out of range: only used after a check). -/
+@[simp] def aidxU {α : Type} [Inhabited α] (a : Array α) (i : Nat) : α := a.getD i default
+
+/-- Slice element write (no-op out of range). -/
+@[simp] def aset {α : Type} (a : Array α) (i : Nat) (x : α) : Array α := a.setIfInBounds i x
+
+/-- `a.sub(off, n)`. -/
+@[simp] def asub {α : Type} (a : Array α) (off n : Nat) : Array α := a.extract off (off + n)
+
+/-- A slice of exactly `n` elements as an `Array<T, n>`. -/
+def toVec {α : Type} [Inhabited α] (n : Nat) (a : Array α) : Vector α n :=
+  Vector.ofFn fun i => a.getD i.val default
+
+/-- `cur` with the elements from `off` on replaced by `v` (the write-back of a `sub`). -/
+def asplice {α : Type} [Inhabited α] (cur : Array α) (off : Nat) (v : Array α) : Array α :=
+  Array.ofFn (n := cur.size) fun i =>
+    if off ≤ i.val ∧ i.val < off + v.size then v.getD (i.val - off) default else cur[i]
+
+/-- `asplice` on an array (`Vector`). -/
+def vsplice {α : Type} {n : Nat} [Inhabited α] (cur : Vector α n) (off : Nat) (v : Array α) :
+    Vector α n :=
+  Vector.ofFn fun i =>
+    if off ≤ i.val ∧ i.val < off + v.size then v.getD (i.val - off) default else cur[i]
+" ++ String.join ([Width.w16, .w32, .w64].map fun w =>
+  let n := w.bits
+  let k := w.bytes
+  let le := " ||| ".intercalate ((List.range k).map fun j =>
+    s!"((a.getD (off + {j}) 0).toUInt{n} <<< {8 * j})")
+  let be := " ||| ".intercalate ((List.range k).map fun j =>
+    s!"((a.getD (off + {j}) 0).toUInt{n} <<< {8 * (k - 1 - j)})")
+  let stLe := (List.range k).foldl (fun acc j =>
+    s!"({acc}.setIfInBounds (off + {j}) (x >>> {8 * j}).toUInt8)") "a"
+  let stBe := (List.range k).foldl (fun acc j =>
+    s!"({acc}.setIfInBounds (off + {j}) (x >>> {8 * (k - 1 - j)}).toUInt8)") "a"
+  s!"
+def loadLe{n} (a : Array UInt8) (off : Nat) : UInt{n} :=
+  {le}
+def loadBe{n} (a : Array UInt8) (off : Nat) : UInt{n} :=
+  {be}
+def storeLe{n} (a : Array UInt8) (off : Nat) (x : UInt{n}) : Array UInt8 :=
+  {stLe}
+def storeBe{n} (a : Array UInt8) (off : Nat) (x : UInt{n}) : Array UInt8 :=
+  {stBe}
+")
+
+/-- Which optional prelude parts a program needs. v0 programs need none, so their model is
+the same text as before v1. -/
+structure Features where
+  slices    : Bool := false
+  tuples    : Bool := false
+  contracts : Bool := false
+  prims     : List Prim := []
+
+partial def tyHas (f : Ty → Bool) (t : Ty) : Bool :=
+  f t || match t with
+    | .array e _ | .slice e => tyHas f e
+    | .tuple ts => ts.any (tyHas f)
+    | _ => false
+
+mutual
+/-- Does the code use a slice operation, a `sub`, or a chunk loop? -/
+partial def usesSliceE : Expr → Bool
+  | .sliceOp .. | .ofPlace .. => true
+  | .unary _ _ a | .cast _ _ a | .field _ a .. | .arrayRepeat _ a _ => usesSliceE a
+  | .binary _ _ _ a b | .index _ _ a b _ => usesSliceE a || usesSliceE b
+  | .intrinsic _ _ as | .record _ _ as | .arrayLit _ as | .tuple _ as | .prim _ _ as =>
+    as.any usesSliceE
+  | .call _ _ _ args => args.any fun
+    | .val e | .refTemp e => usesSliceE e
+    | .ref p | .refMut p => p.viaSlice
+  | .ite _ c t e => usesSliceE c || usesSliceE t || usesSliceE e
+  | .block _ ss r => ss.any usesSliceS || usesSliceE r
+  | _ => false
+
+partial def usesSliceS : Stmt → Bool
+  | .forChunks .. => true
+  | .let _ _ _ _ e | .letTuple _ _ e | .ret _ e | .expr _ e => usesSliceE e
+  | .assign _ p v => p.viaSlice || usesSliceE v
+  | .forRange _ _ _ lo hi b => usesSliceE lo || usesSliceE hi || b.any usesSliceS
+end
+
+def features (p : Program) : Features :=
+  let exprs := p.funcs.flatMap (fun f => f.body.toList ++ f.requires.map (·.clause) ++
+    f.ensures.map (·.claim)) ++ p.laws.map (·.claim) ++ p.consts.map (·.init)
+  let tys := p.funcs.flatMap fun f => f.ret :: f.params.map (·.ty)
+  { slices := tys.any (tyHas (·.isSlice)) || exprs.any usesSliceE
+    -- only a tuple *result* is rendered
+    tuples := tys.any (tyHas (·.isTuple))
+    contracts := p.funcs.any (!·.requires.isEmpty)
+    prims := (exprs.flatMap primsOf).eraseDups }
+
 /-! ## Entry points -/
 
 /-- Build the environment (names, function signatures with trap analysis) and the functions
 in dependency order. -/
 def buildEnv (p : Program) (moduleName : String) : Except String (Env × List Func) := do
   let (gnames, fnames) := buildNames p moduleName
-  let sums := p.funcs.map fun f => (f.name, (f.body.map (sumExpr {})).getD {})
+  -- the `requires` clauses are part of the function (checked at entry); `ensures` are not
+  let sums := p.funcs.map fun f =>
+    (f.name, f.requires.foldl (fun s r => sumExpr s r.clause) ((f.body.map (sumExpr {})).getD {}))
   let deps (n : String) := ((sums.lookup n).map (·.calls)).getD []
   for (fn, s) in sums do
     for c in s.calls do
@@ -1019,16 +1420,18 @@ def buildEnv (p : Program) (moduleName : String) : Except String (Env × List Fu
   for n in order do
     let some f := p.findFunc? n | throw s!"LeanModel: internal error ({n})"
     let s := (sums.lookup n).getD {}
-    let mayTrap := f.isExtern || s.traps ||
+    let mayTrap := f.isExtern || s.traps || !f.requires.isEmpty ||
       s.calls.any fun c => ((sigs.find? (·.name == c)).map (·.mayTrap)).getD true
     sigs := sigs ++ [{ name := n, lname := (gnames.lookup n).getD (quoteIdent n),
                        params := f.params, ret := f.ret, mayTrap, isExtern := f.isExtern }]
   let funcs := order.filterMap p.findFunc?
   return ({ prog := p, gnames, fnames, sigs }, funcs)
 
-/-- Names of the laws emitted with `by sorry`. -/
+/-- Names of the laws emitted with `by sorry` (`f.ensures.k` for an `ensures` clause). -/
 def unprovedLaws (p : Program) : List String :=
-  (p.laws.filter lawUnproved).map (·.name)
+  (p.laws.filter lawUnproved).map (·.name) ++
+  p.funcs.flatMap fun f => f.ensures.zipIdx.filterMap fun (e, k) =>
+    if ensuresUnproved e then some (ensuresName f.name k) else none
 
 /-- `PROOF_STATUS.md`-style summary of the laws of `p`. -/
 def proofStatus (p : Program) (moduleName : String) : String :=
@@ -1059,10 +1462,24 @@ def emitLeanModel (p : Core.Program) (moduleName : String) : Except String Strin
     s!"/-- Clever: `const {c.name}: {c.ty}` -/\ndef {env.gname c.name} : {tyStr env c.ty} :=\n  {valueTerm env c.value}\n"
   let fs ← funcs.mapM (emitFunc env)
   let laws ← p.laws.mapM (emitLaw env)
+  let ens ← p.funcs.flatMapM fun f => f.ensures.zipIdx.mapM fun (e, k) => emitEnsures env f k e
+  let laws := laws ++ ens
   let runs := (funcs.filter (!·.isExtern)).map (emitRun env)
   let unproved := unprovedLaws p
   let unprovedStr := "[" ++ ", ".intercalate (unproved.map fun n => s!"\"{n}\"") ++ "]"
-  let unprovedList := if unproved.isEmpty then "none" else ", ".intercalate unproved
+  -- the header names the theorems as they are declared (the test runner matches them with
+  -- the `sorry` warnings): an `ensures` law by its Lean name
+  let unprovedDecls := (p.laws.filter lawUnproved).map (·.name) ++
+    p.funcs.flatMap fun f => f.ensures.zipIdx.filterMap fun (e, k) =>
+      if ensuresUnproved e then some (ensuresLean env f.name k) else none
+  let unprovedList := if unprovedDecls.isEmpty then "none" else ", ".intercalate unprovedDecls
+  let feat := features p
+  let primPrelude := Prim.leanPrelude feat.prims
+  let prelude := prelude ++
+    (if feat.contracts then "\n" ++ preludeContracts else "") ++
+    (if feat.tuples then "\n" ++ preludeTuples else "") ++
+    (if feat.slices then "\n" ++ preludeSlices else "") ++
+    (if primPrelude.isEmpty then "" else "\n" ++ "\n".intercalate primPrelude ++ "\n")
   let header := s!"/-
   Lean model of a Clever program, generated by `clever lean` (Clever.Backend.LeanModel).
   Do not edit. Its meaning matches the reference interpreter (Clever/Flow/Interp.lean).

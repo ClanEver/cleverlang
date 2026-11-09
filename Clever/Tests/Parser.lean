@@ -21,6 +21,9 @@ def showTy : TypeExpr → String
   | .named _ n => n
   | .array _ e (.lit n) => s!"Array<{showTy e}, {n}>"
   | .array _ e (.name _ n) => s!"Array<{showTy e}, {n}>"
+  | .app _ n args => s!"{n}<{", ".intercalate (args.map showTy)}>"
+  | .intArg _ v => toString v
+  | .tuple _ ts => s!"({", ".intercalate (ts.map showTy)})"
 
 def showLen : ArrayLen → String
   | .lit n => toString n
@@ -51,6 +54,10 @@ partial def showExpr : Expr → String
   | .block _ ss => "{" ++ "; ".intercalate (ss.map showStmt) ++ "}"
   | .arrayLit _ es => "[" ++ ", ".intercalate (es.map showExpr) ++ "]"
   | .arrayRepeat _ e n => s!"[{showExpr e}; {showLen n}]"
+  | .tuple _ es => "(tuple " ++ " ".intercalate (es.map showExpr) ++ ")"
+  | .tupleField _ r k => s!"(.{k} {showExpr r})"
+  | .vecCons _ l n m args =>
+    s!"(Vec<{showTy l}, {showTy n}>{(m.map ("." ++ ·)).getD ""}{showArgs args})"
 
 partial def showArgs (args : List Arg) : String :=
   String.join <| args.map fun a =>
@@ -73,6 +80,13 @@ partial def showStmt : Stmt → String
       "; ".intercalate (body.map showStmt) ++ "})"
   | .ret _ none => "(return)"
   | .ret _ (some e) => s!"(return {showExpr e})"
+  | .valTuple _ pats e =>
+    s!"(val ({", ".intercalate (pats.map (·.getD "_"))}) {showExpr e})"
+  | .forChunks _ par idx srcs body =>
+    let ss := srcs.map fun s =>
+      s!"{s.name} in {showExpr s.src}.{if s.exact then "chunksExact" else "chunks"}({showExpr s.size})"
+    s!"({if par then "par " else ""}for {idx}, {", ".intercalate ss} " ++ "{" ++
+      "; ".intercalate (body.map showStmt) ++ "})"
   | .expr _ e => showExpr e
 
 partial def showOptTy : Option TypeExpr → String
@@ -491,7 +505,7 @@ def funBodyStmts (src : String) : List Stmt :=
 
 #guard perr "fun f(a: U64 b: U64) = a" == "1:14: expected `,` or `)`, got identifier `b`"
 #guard perr "fun f(a U64) = a" == "1:9: expected `:` and a type after parameter `a`, got identifier `U64`"
-#guard perr "fun f() = (1, 2)" == "1:13: expected `)` to close the `(` at 1:11, got `,`"
+#guard perr "fun f() = (1 2)" == "1:14: expected `)` to close the `(` at 1:11, got integer `2`"
 #guard perr "fun f(a: U64): U64 {\n  val x = (a + 1\n  return x\n}" == "3:3: expected `)` to close the `(` at 2:11, got `return`"
 #guard perr "fun f() = 1 +" == "1:14: expected an expression, got end of file"
 #guard perr "fun f() {\n  val x = 1" == "2:12: expected `}` to close the block opened at 1:9, got end of file"
@@ -526,7 +540,7 @@ def funBodyStmts (src : String) : List Stmt :=
 #guard perr "fun f(a: &&U64) = a" == "1:10: `&&`: a parameter cannot borrow a borrow"
 #guard perr "fun f() {\n  val x: &U64 = y\n}" == "2:10: borrow types (`&T`, `&mut T`) are only allowed on function parameters"
 #guard perr "fun f(a: 3) = a" == "1:10: expected a type, got integer `3`"
-#guard perr "fun f() = x.3" == "1:13: expected a field or method name after `.`, got integer `3`"
+#guard perr "fun f() = x.+" == "1:13: expected a field or method name after `.`, got `+`"
 #guard perr "fun f() = [1, 2; 3]" == "1:16: expected `,` or `]` in array literal, got `;`"
 #guard perr "fun f() = [0; x + 1]" == "1:17: expected `]` to close `[e; N]`, got `+`"
 #guard perr "fun f() = a[1" == "1:14: expected `]` to close the index, got end of file"

@@ -32,7 +32,7 @@ export fun store(): U64 {
   a[0]
 }
 
-export fun subBorrow(): U64 {
+export fun subBorrowed(): U64 {
   var a = [7u64; 4]
   inc(a[0x2000_0000_0000_0000u64])
   a[0]

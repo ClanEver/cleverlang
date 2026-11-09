@@ -210,9 +210,25 @@ def parseArrayLen : P ArrayLen := do
   | .ident n => bump_; return .name t.pos n
   | _ => expected "an array length (an integer literal or a constant name)"
 
+mutual
+/-- One argument of `Name<...>`: an integer literal or a type (a bare name may also be a
+constant; Elab decides by position). -/
+partial def parseTypeArg : P TypeExpr := do
+  let t ← peek
+  match t.tok with
+  | .intLit v _ _ => bump_; return .intArg t.pos v
+  | _ => parseType
+
 partial def parseType : P TypeExpr := do
   let t ← peek
   match t.tok with
+  | .lparen =>
+    -- `(T1, ..., Tn)`: a tuple type (v1 §4)
+    bump_
+    let elems ← withNl true (commaList .rparen parseType)
+    if elems.length < 2 then
+      failAt t.pos "a tuple type needs at least two components: `(T1, T2)`"
+    return .tuple t.pos elems
   | .ident "Array" =>
     bump_
     let lt ← peek
@@ -225,10 +241,22 @@ partial def parseType : P TypeExpr := do
       let len ← parseArrayLen
       expectCloseAngle "`>` to close `Array<T, N>`"
       return .array t.pos elem len
-  | .ident n => bump_; return .named t.pos n
+  | .ident n =>
+    bump_
+    if (← peekTok) != .lt then return .named t.pos n
+    -- `Slice<T>`, `Vec<T, N>`, `Secret<T>` (v1)
+    bump_
+    withNl true do
+      let mut args : Array TypeExpr := #[← parseTypeArg]
+      while (← peekTok) == .comma do
+        bump_
+        args := args.push (← parseTypeArg)
+      expectCloseAngle s!"`>` to close `{n}<...>`"
+      return .app t.pos n args.toList
   | .amp | .andAnd =>
     failAt t.pos "borrow types (`&T`, `&mut T`) are only allowed on function parameters"
   | _ => expected "a type"
+end
 
 def parseParam : P Param := do
   let (p, name) ← expectIdent "a parameter name"
@@ -307,6 +335,10 @@ partial def parseMember (start : Pos) (recv : Expr) : P Expr := do
   let t ← peek
   if t.tok == .dot then
     failAt t.pos "`..` ranges are not supported; write `lo until hi`"
+  if let .intLit k none _ := t.tok then
+    -- `result.0`: a tuple component (only inside `ensures`, v1 §6)
+    bump_
+    return .tupleField start recv k
   let (_, name) ← expectIdent "a field or method name after `.`"
   if (← peekTok) == .lparen then
     let args ← parseArgs
@@ -341,6 +373,20 @@ partial def parsePrimary : P Expr := do
   | .kw .false => bump_; return .boolLit t.pos false
   | .ident n =>
     bump_
+    if n == "Vec" && (← peekTok) == .lt then
+      -- `Vec<T, N>(lanes)` / `Vec<T, N>.method(args)` (v1 §7); `Vec` is a reserved type name
+      bump_
+      let (lane, lanes) ← withNl true do
+        let lane ← parseType
+        expect_ .comma "`,` and the lane count in `Vec<T, N>`"
+        let lanes ← parseTypeArg
+        expectCloseAngle "`>` to close `Vec<T, N>`"
+        pure (lane, lanes)
+      if (← peekTok) == .dot then
+        bump_
+        let (_, m) ← expectIdent "a method name after `Vec<T, N>.`"
+        return .vecCons t.pos lane lanes (some m) (← parseArgs)
+      return .vecCons t.pos lane lanes none (← parseArgs)
     if (← peekTok) == .lparen then
       let args ← parseArgs
       return .call t.pos n args
@@ -352,6 +398,16 @@ partial def parsePrimary : P Expr := do
         bump_
         return .unitLit t.pos
       let e ← parseExpr
+      if (← peekTok) == .comma then
+        -- `(e1, e2, ...)`: a tuple (v1 §4)
+        let mut elems := #[e]
+        while (← peekTok) == .comma do
+          bump_
+          if (← peekTok) == .rparen then break
+          elems := elems.push (← parseExpr)
+        expect_ .rparen s!"`)` to close the tuple opened at {t.pos}"
+        if elems.size < 2 then failAt t.pos "a tuple needs at least two components"
+        return .tuple t.pos elems.toList
       expect_ .rparen s!"`)` to close the `(` at {t.pos}"
       return e
   | .lbracket =>
@@ -490,30 +546,54 @@ partial def parseStmt : P Stmt := do
   match t.tok with
   | .kw .val => parseBinding false
   | .kw .var => parseBinding true
-  | .kw .for => parseFor
+  | .kw .for => parseFor false
+  | .ident "par" =>
+    -- `par for (...)` (v1 §10); `par` is otherwise an ordinary identifier
+    let s ← get
+    if (tokAt s (s.i + 1)).tok == .kw .for then
+      bump_
+      parseFor true
+    else parseExprStmt
   | .kw .return =>
     bump_
     if canStartExpr (← peekTok) then
       let e ← parseExpr
       return .ret t.pos (some e)
     return .ret t.pos none
-  | _ =>
-    let e ← parseExpr
-    let n ← peek
-    match assignOpOf n.tok with
-    | some op =>
-      let some lv := toLValue e
-        | failAt e.pos "invalid assignment target (expected a variable, `a[i]` or `r.f`)"
-      bump_
-      skipNls
-      let v ← parseExpr
-      return .assign t.pos lv op v
-    | none => return .expr t.pos e
+  | _ => parseExprStmt
 
-/-- `val x[: T] = e` / `var x[: T] = e`. -/
+/-- An expression statement or an assignment. -/
+partial def parseExprStmt : P Stmt := do
+  let t ← peek
+  let e ← parseExpr
+  let n ← peek
+  match assignOpOf n.tok with
+  | some op =>
+    let some lv := toLValue e
+      | failAt e.pos "invalid assignment target (expected a variable, `a[i]` or `r.f`)"
+    bump_
+    skipNls
+    let v ← parseExpr
+    return .assign t.pos lv op v
+  | none => return .expr t.pos e
+
+/-- `val x[: T] = e` / `var x[: T] = e` / `val (a, _, c) = e`. -/
 partial def parseBinding (mutable : Bool) : P Stmt := do
   let t ← bump
   let kw := if mutable then "var" else "val"
+  if (← peekTok) == .lparen then
+    if mutable then
+      failAt t.pos "tuple patterns bind immutable names: write `val (a, b) = ...`"
+    bump_
+    let pat : P (Option String) := do
+      let (_, n) ← expectIdent "a name or `_` in the tuple pattern"
+      pure (if n == "_" then none else some n)
+    let pats ← withNl true (commaList .rparen pat)
+    if pats.length < 2 then failAt t.pos "a tuple pattern needs at least two names"
+    expect_ .assign "`=` and a tuple-valued expression"
+    skipNls
+    let init ← parseExpr
+    return .valTuple t.pos pats init
   let (_, name) ← expectIdent s!"a variable name after `{kw}`"
   let ty ← if (← peekTok) == .colon then bump_; some <$> parseType else pure none
   expect_ .assign s!"`=` and an initial value for `{name}`"
@@ -521,10 +601,37 @@ partial def parseBinding (mutable : Bool) : P Stmt := do
   let init ← parseExpr
   return if mutable then .varDecl t.pos name ty init else .valDecl t.pos name ty init
 
-/-- `for (i[: T] in lo until hi) body`. -/
-partial def parseFor : P Stmt := do
+/-- The sources of a chunk loop after `for (idx,`: `c in X.chunksExact(N), ...` up to `)`. -/
+partial def parseChunkSrcs : P (List ChunkSrc) := do
+  let one : P ChunkSrc := do
+    let (p, c) ← expectIdent "a chunk variable name"
+    expect_ (.kw .in) s!"`in` after chunk variable `{c}`"
+    let e ← parseExpr
+    match e with
+    | .methodCall _ recv "chunksExact" [a] => pure (.mk p c recv a.value true)
+    | .methodCall _ recv "chunks" [a] => pure (.mk p c recv a.value false)
+    | _ => failAt e.pos "a chunk loop source is written `X.chunksExact(N)` (or `X.chunks(n)` \
+        after `par for`)"
+  commaList .rparen one
+
+/-- `for (i[: T] in lo until hi) body`, or the chunk loop
+`[par] for (i, c in X.chunksExact(N), ...) body` (v1 §3.3, §10). -/
+partial def parseFor (par : Bool) : P Stmt := do
   let t ← bump
   expect_ .lparen "`(` after `for`"
+  let s ← get
+  let s := { s with i := skipNlFrom s s.i }
+  if (tokAt s (skipNlFrom s (s.i + 1))).tok == .comma then
+    let (idx, srcs) ← withNl true do
+      let (_, idx) ← expectIdent "the chunk index variable"
+      expect_ .comma "`,`"
+      pure (idx, ← parseChunkSrcs)
+    skipNls
+    let body ← if (← peekTok) == .lbrace then (·.2) <$> parseBlock
+      else do let st ← parseStmt; pure [st]
+    return .forChunks t.pos par idx srcs body
+  if par then
+    failAt t.pos "`par for` needs a chunk loop: `par for (i, c in X.chunksExact(N)) { ... }`"
   let (v, ty, lo, hi) ← withNl true do
     let (_, v) ← expectIdent "a loop variable name"
     let ty ← if (← peekTok) == .colon then bump_; some <$> parseType else pure none
@@ -573,18 +680,46 @@ def parseData : P DataDecl := do
   let fields ← withNl true (commaList .rparen parseField)
   return { pos := t.pos, name, fields }
 
-/-- `fun name(params)[: T] body` (`fun` not yet consumed; `start` = first keyword). -/
-def parseFun (start : Pos) (isExport isExtern : Bool) : P FunDecl := do
-  let after := if isExport then "after `export`" else if isExtern then "after `extern`" else ""
+/-- `fun name(params)[: T] contract* body` (`fun` not yet consumed; `start` = first keyword).
+Contract clauses (`requires e`, `ensures e [proof by ...]`, v1 §6) sit between the signature
+and the body, one per line. -/
+def parseFun (start : Pos) (isExport isExtern : Bool) (isInline : Bool := false) : P FunDecl := do
+  let after := if isExport then "after `export`" else if isExtern then "after `extern`"
+    else if isInline then "after `inline`" else ""
   expect_ (.kw .fun) s!"`fun` {after}"
   let (_, name) ← expectIdent "a function name"
   let params ← parseParams
-  let ret ← if (← peekTok) == .colon then bump_; some <$> parseType else pure none
+  -- the result type may start the next line (`fun f(...)\n    : (U64, Bool) {`)
+  let (rt, rk) ← peekPastNl
+  let ret ← if rt.tok == .colon then do jumpTo (rk + 1); some <$> parseType else pure none
+  let mut reqs : Array (Pos × Expr) := #[]
+  let mut enss : Array EnsuresDecl := #[]
+  repeat
+    let (c, k) ← peekPastNl
+    match c.tok with
+    | .ident "requires" =>
+      jumpTo (k + 1)
+      skipNls
+      reqs := reqs.push (c.pos, ← parseExpr)
+    | .ident "ensures" =>
+      jumpTo (k + 1)
+      skipNls
+      let claim ← parseExpr
+      let (pt, kp) ← peekPastNl
+      match pt.tok with
+      | .proofText txt =>
+        jumpTo (kp + 1)
+        if txt.isEmpty then failAt pt.pos "expected Lean tactics after `proof by`"
+        enss := enss.push { pos := c.pos, claim, proof := some txt, proofPos := pt.pos }
+      | _ => enss := enss.push { pos := c.pos, claim }
+    | _ => break
+  let requires := reqs.toList
+  let ensures := enss.toList
   let (n, j) ← peekPastNl
   if isExtern then
     if n.tok == .lbrace || n.tok == .assign then
       failAt n.pos s!"`extern fun {name}` cannot have a body"
-    return { pos := start, name, params, ret, body := .none, isExport, isExtern }
+    return { pos := start, name, params, ret, body := .none, isExport, isExtern, requires, ensures }
   let body ← match n.tok with
     | .assign =>
       jumpTo (j + 1)
@@ -597,7 +732,7 @@ def parseFun (start : Pos) (isExport isExtern : Bool) : P FunDecl := do
       pure (FunBody.block p ss)
     | _ => failAt n.pos s!"expected `=` or `{"{"}` to start the body of `{name}`, got \
         {n.tok.describe}"
-  return { pos := start, name, params, ret, body, isExport, isExtern }
+  return { pos := start, name, params, ret, body, isExport, isExtern, isInline, requires, ensures }
 
 def parseLaw : P LawDecl := do
   let t ← bump
@@ -623,6 +758,13 @@ def parseDecl : P Decl := do
   | .kw .export => bump_; return .func (← parseFun t.pos true false)
   | .kw .extern => bump_; return .func (← parseFun t.pos false true)
   | .kw .law => return .law (← parseLaw)
+  | .ident "inline" =>
+    -- `inline fun` (v1 §4.7); `inline` is otherwise an ordinary identifier
+    bump_
+    let n ← peek
+    if n.tok == .kw .export || n.tok == .kw .extern then
+      failAt n.pos "`inline` cannot be combined with `export` or `extern`"
+    return .func (← parseFun t.pos false false true)
   | .kw .val | .kw .var =>
     failAt t.pos "top-level `val`/`var` is not supported; use `const NAME: T = value`"
   | .proofText _ => failAt t.pos "`proof by` must directly follow the claim of a `law`"

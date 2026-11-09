@@ -62,14 +62,22 @@ def scalarW? : Ty → Option W
   | .uint w => some (wOf w)
   | _ => none
 
+/-- Flow type of a Core value that lives in a local: `Bool`, `U*`, `Vec`. -/
+def valTy? : Ty → Option VTy
+  | .vec l n => some (.vec (wOf l) n)
+  | t => (scalarW? t).map VTy.bv
+
 /-- How a Core binding is stored. -/
 inductive Binding where
   /-- Immutable scalar value (`none` for `Unit`). -/
   | val (op : Option Operand)
-  /-- `var` scalar in a slot. -/
+  /-- `var` scalar (or `Vec`) in a slot. `w` is the width of a scalar; it is unused for a
+  `Vec`, which can never be borrowed. -/
   | slot (id : LocalId) (w : W)
   /-- In memory at this pointer (aggregates, borrowed parameters). -/
   | mem (ptr : Operand)
+  /-- A slice parameter: pointer to the first element and element count (`bv 64`). -/
+  | slice (ptr len : Operand)
   deriving Inhabited
 
 /-- Result of evaluating a `Core.Place`. -/
@@ -94,15 +102,18 @@ structure Ctx where
 mutual
 /-- Does any statement (or nested expression block) contain a `for` loop? -/
 partial def stmtsHaveLoop (ss : List Core.Stmt) : Bool := ss.any fun
-  | .forRange .. => true
-  | .let _ _ _ _ e | .assign _ _ e | .ret _ e | .expr _ e => exprHasLoop e
+  | .forRange .. | .forChunks .. => true
+  | .let _ _ _ _ e | .assign _ _ e | .ret _ e | .expr _ e | .letTuple _ _ e => exprHasLoop e
 
 partial def exprHasLoop : Core.Expr → Bool
   | .block _ ss r => stmtsHaveLoop ss || exprHasLoop r
   | .ite _ c t e => exprHasLoop c || exprHasLoop t || exprHasLoop e
   | .unary _ _ a | .cast _ _ a | .field _ a .. | .arrayRepeat _ a _ => exprHasLoop a
   | .binary _ _ _ a b | .index _ _ a b _ => exprHasLoop a || exprHasLoop b
-  | .intrinsic _ _ es | .record _ _ es | .arrayLit _ es => es.any exprHasLoop
+  | .intrinsic _ _ es | .record _ _ es | .arrayLit _ es | .prim _ _ es | .tuple _ es =>
+    es.any exprHasLoop
+  -- `fill` of a wide element type is a loop
+  | .sliceOp _ _ op _ es _ => op == .fill || es.any exprHasLoop
   | .call _ _ _ args => args.any fun
     | .val e | .refTemp e => exprHasLoop e
     | _ => false
@@ -160,6 +171,22 @@ def wOfTy (t : Ty) : M W :=
   match scalarW? t with
   | some w => pure w
   | none => fail s!"expected a scalar type, got {t}"
+
+/-- Flow type of a value type (`Bool`, `U*`, `Vec`). -/
+def vtyOf (t : Ty) : M VTy :=
+  match valTy? t with
+  | some v => pure v
+  | none => fail s!"expected a scalar or Vec type, got {t}"
+
+/-- Zero-extend an index of width `w` to `bv 64` (for comparisons with a slice length). -/
+def zext64 (o : Operand) (w : W) : M Operand := do
+  if w == .w64 then pure o
+  else match o with
+    | .imm _ n => pure (.imm .w64 n)
+    | _ =>
+      let d ← fresh (.bv .w64) "ix"
+      emit (.zext d w .w64 o)
+      pure (.local d)
 
 def need (o : Option Operand) : M Operand :=
   match o with
@@ -246,18 +273,23 @@ def fieldOff (rname : String) (idx : Nat) : M Nat := do
   pure ((← fieldOffs rname).getD idx 0)
 
 def loadTy (t : Ty) (a : Addr) : M (Option Operand) := do
-  match scalarW? t with
-  | some w =>
+  match valTy? t with
+  | some (.bv w) =>
     let d ← fresh (.bv w) "ld"
     emit (.load d w a)
     pure (some (.local d))
-  | none => if t.isUnit then pure none else fail s!"load of aggregate type {t}"
+  | some (.vec l n) =>
+    let d ← fresh (.vec l n) "vld"
+    emit (.vload d l n a)
+    pure (some (.local d))
+  | _ => if t.isUnit then pure none else fail s!"load of aggregate type {t}"
 
 def storeTy (t : Ty) (a : Addr) (v : Option Operand) : M Unit := do
-  match scalarW? t, v with
-  | some w, some v => emit (.store w a v)
+  match valTy? t, v with
+  | some (.bv w), some v => emit (.store w a v)
+  | some (.vec l n), some v => emit (.vstore l n a v)
   | some _, none => fail "store of a missing value"
-  | none, _ => if t.isUnit then pure () else fail s!"store of aggregate type {t}"
+  | _, _ => if t.isUnit then pure () else fail s!"store of aggregate type {t}"
 
 def boundsCheck (i : Operand) (iw : W) (len : Nat) : M Unit := do
   if len ≥ iw.modulus then pure ()
@@ -267,10 +299,13 @@ def boundsCheck (i : Operand) (iw : W) (len : Nat) : M Unit := do
 
 /-- Dummy value for a point that was just made unreachable by a `trap`. -/
 def dummy (t : Ty) : M (Option Operand) := do
-  match scalarW? t with
-  | some w => pure (some (.imm w 0))
+  match valTy? t with
+  | some (.bv w) => pure (some (.imm w 0))
+  -- there is no vector immediate: a temp that is never written (the point is unreachable)
+  | some vt => do pure (some (.local (← fresh vt "dead")))
   | none => if t.isUnit then pure none else fail s!"dummy of aggregate type {t}"
 
+mutual
 /-- Can evaluating `e` write a local slot? (`false` is conservative: calls and blocks.) -/
 partial def pureE : Core.Expr → Bool
   | .lit .. | .boolLit .. | .unit _ | .var .. | .const .. | .unreachable _ => true
@@ -280,12 +315,17 @@ partial def pureE : Core.Expr → Bool
   | .arrayRepeat _ e _ => pureE e
   | .index _ _ a i _ => pureE a && pureE i
   | .ite _ c a b => pureE c && pureE a && pureE b
+  | .prim _ _ as | .tuple _ as => as.all pureE
+  | .ofPlace _ p => placePure p
+  | .sliceOp _ _ op ps as _ => !op.writes && ps.all placePure && as.all pureE
   | .call .. | .block .. => false
 
 partial def placePure : Core.Place → Bool
   | .var .. | .const .. => true
   | .index _ _ b i _ => placePure b && pureE i
   | .field _ b _ _ _ => placePure b
+  | .sub _ _ b o n _ => placePure b && pureE o && pureE n
+end
 
 def argPure : Core.CallArg → Bool
   | .val e | .refTemp e => pureE e
@@ -297,6 +337,11 @@ partial def isPlaceRead : Core.Expr → Bool
   | .field _ r _ _ _ => isPlaceRead r
   | .index _ _ a i _ => isPlaceRead a && pureE i
   | _ => false
+
+/-- How a call of `f` is emitted. A function with `requires` clauses is called through its
+checking wrapper, which is a Flow function even for an `extern` (v1 §6.3). -/
+def callKind (f : Core.Func) : CallKind :=
+  if f.isExtern && f.requires.isEmpty then .extern else .direct
 
 mutual
 
@@ -311,6 +356,7 @@ partial def scalar (e : Core.Expr) : M (Option Operand) := do
     | some (.val o) => pure o
     | some (.slot id _) => pure (some (.local id))
     | some (.mem p) => loadTy t { base := p }
+    | some (.slice ..) => fail s!"slice {n} used as a value"
     | none => fail s!"unbound variable {n}"
   | .const _ n => constOperand n
   | .unary t op a =>
@@ -363,8 +409,7 @@ partial def scalar (e : Core.Expr) : M (Option Operand) := do
       emit (.ite cv tb eb)
       pure none
     else
-      let w ← wOfTy t
-      let s ← fresh (.bv w) "ite" true
+      let s ← fresh (← vtyOf t) "ite" true
       let (_, tb) ← collect (do emit (.mov s (← need (← scalar th))))
       let (_, eb) ← collect (do emit (.mov s (← need (← scalar el))))
       emit (.ite cv tb eb)
@@ -377,6 +422,170 @@ partial def scalar (e : Core.Expr) : M (Option Operand) := do
     dummy t
   | .record .. | .arrayLit .. | .arrayRepeat .. =>
     fail "aggregate expression in scalar position"
+  | .prim t p args =>
+    let rs ← primE p args
+    if t.isUnit then pure none
+    else match rs with
+      | [r] => pure (some r)
+      | _ => fail s!"primitive {p.name} with {rs.length} results in scalar position"
+  | .tuple .. => fail "tuple expression in scalar position"
+  | .ofPlace t p =>
+    match ← placeLoc p with
+    | .mem a => loadTy t a
+    | .val o => pure o
+    | .slot id _ => pure (some (.local id))
+  | .sliceOp _ _ op places args chk => sliceOp op places args chk
+
+/-- Apply a primitive: one fresh temp per result. -/
+partial def primE (p : Prim) (args : List Core.Expr) : M (List Operand) := do
+  let vs ← (← scalars args).mapM need
+  let sig := p.flowSig
+  let ds ← sig.results.mapM fun t => fresh t "pr"
+  emit (.prim ds p vs)
+  pure (ds.map Operand.local)
+
+/-- Evaluate a tuple-typed (or any value-typed) expression to its component operands,
+left to right (v1 §4.3). A non-tuple gives one operand, `Unit` none. -/
+partial def multi (e : Core.Expr) : M (List Operand) := do
+  match e.ty with
+  | .tuple ts =>
+    match e with
+    | .tuple _ es => (← scalars es).mapM need
+    | .call _ _ callee args => callMulti ts callee args
+    | .prim _ p args => primE p args
+    | .ite _ c th el =>
+      let cv ← need (← scalar c)
+      let slots ← ts.mapM fun t => do fresh (← vtyOf t) "ite" true
+      let arm (x : Core.Expr) : M Unit := do
+        let vs ← multi x
+        for (s, v) in slots.zip vs do emit (.mov s v)
+      let (_, tb) ← collect (arm th)
+      let (_, eb) ← collect (arm el)
+      emit (.ite cv tb eb)
+      pure (slots.map Operand.local)
+    | .block _ ss r =>
+      ss.forM stmt
+      multi r
+    | .unreachable _ =>
+      emit (.trap .unreachable)
+      (← ts.mapM dummy).mapM need
+    | _ => fail "unsupported tuple-typed expression"
+  | _ => do pure (← scalar e).toList
+
+/-- Call a function with a tuple result: one destination per component. -/
+partial def callMulti (ts : List Ty) (callee : String) (args : List Core.CallArg) :
+    M (List Operand) := do
+  let some f := (← read).funcs[callee]? | fail s!"unknown function {callee}"
+  if f.params.length != args.length then
+    fail s!"call of {callee}: expected {f.params.length} arguments, got {args.length}"
+  let (ops, post) ← callArgs (f.params.zip args)
+  let ds ← ts.mapM fun t => do fresh (← vtyOf t) "call"
+  emit (.call (callKind f) ds callee ops)
+  post.forM emit
+  pure (ds.map Operand.local)
+
+/-- Evaluate a slice place (v1 §3.3): address of its first element and its element count
+(`bv 64`). An array place is a slice of its `N` elements. Checks of `sub` and of index
+expressions happen here, root first. -/
+partial def slicePlace (p : Core.Place) : M (Addr × Operand) := do
+  match p with
+  | .sub _ _ base off n chk =>
+    let (a, len) ← slicePlace base
+    let some et := base.elemTy? | fail s!"`sub` of a non-slice of type {base.ty}"
+    let o ← need (← scalar off)
+    let o ← if pureE n then pure o else stabilize o
+    let k ← need (← scalar n)
+    let k ← stabilize k
+    if chk then
+      -- off > len || n > len - off, written so that nothing overflows
+      let c1 ← bin .ugt .w64 o len "oob"
+      trapIf c1 .outOfBounds
+      let room ← bin .sub .w64 len o "room"
+      let c2 ← bin .ugt .w64 k room "oob"
+      trapIf c2 .outOfBounds
+    pure (← indexAddr a o (← sizeOf et), k)
+  | _ =>
+    match p.ty with
+    | .slice _ =>
+      match p with
+      | .var _ n _ =>
+        match (← get).vars[n]? with
+        | some (.slice ptr len) => pure ({ base := ptr }, len)
+        | _ => fail s!"slice variable {n} is not bound to a slice"
+      | _ => fail "slice place that is neither a parameter nor a `sub`"
+    | .array _ len =>
+      let .mem a ← placeLoc p | fail "array place that is not in memory"
+      pure (a, .imm .w64 len)
+    | t => fail s!"slice place of type {t}"
+
+/-- The slice operations of v1 §3 (`Core.SliceOp`). -/
+partial def sliceOp (op : Core.SliceOp) (places : List Core.Place) (args : List Core.Expr)
+    (chk : Bool) : M (Option Operand) := do
+  -- off > len || bytes > len - off
+  let rangeCheck (off len : Operand) (bytes : Nat) : M Unit := do
+    let c1 ← bin .ugt .w64 off len "oob"
+    trapIf c1 .outOfBounds
+    let room ← bin .sub .w64 len off "room"
+    let c2 ← bin .ult .w64 room (.imm .w64 bytes) "oob"
+    trapIf c2 .outOfBounds
+  let swap (w : W) (v : Operand) : M Operand := do
+    let d ← fresh (.bv w) "bsw"
+    emit (.prim [d] (.scalar (.byteSwap w)) [v])
+    pure (.local d)
+  match op, places, args with
+  | .len, [p], [] => do pure (some (← slicePlace p).2)
+  | .load w be, [p], [off] =>
+    let (a, len) ← slicePlace p
+    let o ← need (← scalar off)
+    if chk then rangeCheck o len w.bytes
+    let fw := wOf w
+    let d ← fresh (.bv fw) "ld"
+    emit (.load d fw (← indexAddr a o 1))
+    if be then some <$> swap fw (.local d) else pure (some (.local d))
+  | .store w be, [p], [off, v] =>
+    let (a, len) ← slicePlace p
+    let o ← need (← scalar off)
+    let o ← if pureE v then pure o else stabilize o
+    let x ← need (← scalar v)
+    if chk then rangeCheck o len w.bytes
+    let fw := wOf w
+    let x ← if be then swap fw x else pure x
+    emit (.store fw (← indexAddr a o 1) x)
+    pure none
+  | .copyFrom, [dst, src], [] =>
+    let (da, dlen) ← slicePlace dst
+    let dp ← materialize da
+    let (sa, slen) ← slicePlace src
+    if chk then
+      let c ← bin .ne .w64 dlen slen "oob"
+      trapIf c .outOfBounds
+    let some et := dst.elemTy? | fail "copyFrom: destination is not a slice"
+    let sz ← sizeOf et
+    let bytes ← if sz == 1 then pure dlen else bin .mul .w64 dlen (.imm .w64 sz) "nbytes"
+    emit (.copyBytes { base := dp } sa bytes)
+    pure none
+  | .fill, [dst], [v] =>
+    let (da, dlen) ← slicePlace dst
+    let dp ← materialize da
+    let x ← need (← scalar v)
+    let x ← stabilize x
+    let some et := dst.elemTy? | fail "fill: destination is not a slice"
+    let sz ← sizeOf et
+    if sz == 1 then emit (.fillBytes { base := dp } x dlen)
+    else
+      let i ← fresh (.bv .w64) "fill" true
+      emit (.mov i (.imm .w64 0))
+      let exit ← newLabel "fill_end"
+      let lp ← newLabel "fill"
+      let (_, body) ← collect do
+        let c ← bin .uge .w64 (.local i) dlen
+        emit (.brIf c exit)
+        storeTy et { base := dp, index := some (.local i), scale := sz } (some x)
+        emit (.bin i .add .w64 (.local i) (.imm .w64 1))
+        emit (.br lp)
+      emit (.block exit [.loop lp body])
+    pure none
+  | _, _, _ => fail "malformed slice operation"
 
 /-- Evaluate scalar expressions left to right, snapshotting slot reads that a later operand
 could overwrite. -/
@@ -567,6 +776,7 @@ partial def repeatInto (elem : Core.Expr) (n : Nat) (dst : Addr) (isFresh : Bool
 /-- Evaluate for effects only. -/
 partial def effect (e : Core.Expr) : M Unit := do
   if e.ty.isAggregate then let _ ← aggPtr e
+  else if e.ty.isTuple then let _ ← multi e
   else let _ ← scalar e
 
 /-- Call `callee`. For an aggregate result, `dst` (if given) receives it in place and the
@@ -577,7 +787,7 @@ partial def callE (t : Ty) (callee : String) (args : List Core.CallArg) (dst : O
   if f.params.length != args.length then
     fail s!"call of {callee}: expected {f.params.length} arguments, got {args.length}"
   let (ops, post) ← callArgs (f.params.zip args)
-  let kind : CallKind := if f.isExtern then .extern else .direct
+  let kind := callKind f
   if t.isAggregate then
     let p ← match dst with
       | some d => materialize d
@@ -590,8 +800,7 @@ partial def callE (t : Ty) (callee : String) (args : List Core.CallArg) (dst : O
     post.forM emit
     pure none
   else
-    let w ← wOfTy t
-    let d ← fresh (.bv w) "call"
+    let d ← fresh (← vtyOf t) "call"
     emit (.call kind [d] callee ops)
     post.forM emit
     pure (some (.local d))
@@ -612,10 +821,16 @@ partial def callArgs : List (Core.Param × Core.CallArg) → M (List Operand × 
           let v ← need (← scalar e)
           let v ← if restPure then pure v else stabilize v
           pure ([v], [])
-      | .ref pl => do
-        let o ← refPtr pl
-        pure (o.toList, [])
-      | .refMut pl => refMutPtr pl
+      | .ref pl | .refMut pl =>
+        if p.ty.isSlice then do
+          -- a slice argument is `(ptr, len)`; an array place is a slice of its elements
+          let (sa, len) ← slicePlace pl
+          pure ([← materialize sa, len], [])
+        else match a with
+          | .refMut _ => refMutPtr pl
+          | _ => do
+            let o ← refPtr pl
+            pure (o.toList, [])
       | .refTemp e =>
         if e.ty.isUnit then do effect e; pure ([], [])
         else do
@@ -657,11 +872,23 @@ partial def placeLoc (p : Core.Place) : M Loc := do
     | some (.val o) => pure (.val o)
     | some (.slot id w) => pure (.slot id w)
     | some (.mem ptr) => pure (.mem { base := ptr })
+    | some (.slice ..) => fail s!"slice {n} used where a single location is expected"
     | none => fail s!"unbound variable {n}"
   | .const t n =>
     if t.isAggregate then pure (.mem { base := ← dataPtr n })
     else pure (.val (← constOperand n))
   | .index _ _ base idx chk =>
+    if let .slice et := base.ty then
+      -- an element of a slice: the length is a run-time value
+      let (a, len) ← slicePlace base
+      let i ← need (← scalar idx)
+      let i ← stabilize i
+      let iw ← wOfTy idx.ty
+      if chk then
+        let c ← bin .uge .w64 (← zext64 i iw) len "oob"
+        trapIf c .outOfBounds
+      pure (.mem (← indexAddr a i (← sizeOf et)))
+    else
     let .mem a ← placeLoc base | fail "indexing a place that is not in memory"
     let some (et, len) := base.ty.array? | fail s!"indexing a non-array of type {base.ty}"
     let i ← need (← scalar idx)
@@ -669,6 +896,10 @@ partial def placeLoc (p : Core.Place) : M Loc := do
     let iw ← wOfTy idx.ty
     if chk then boundsCheck i iw len
     pure (.mem (← indexAddr a i (← sizeOf et)))
+  | .sub t .. =>
+    -- `X.sub(off, N)` borrowed as `Array<T, N>`: the address of its first element
+    unless t.array?.isSome do fail "a slice-typed `sub` is not a single location"
+    pure (.mem (← slicePlace p).1)
   | .field _ base rname _ idx =>
     let .mem a ← placeLoc base | fail "field of a place that is not in memory"
     pure (.mem (addOffset a (← fieldOff rname idx)))
@@ -699,7 +930,7 @@ partial def retE (v : Core.Expr) : M Unit := do
     if v.ty.isUnit then
       effect v
       emit (.ret [])
-    else emit (.ret [← need (← scalar v)])
+    else emit (.ret (← multi v))
 
 partial def stmt (s : Core.Stmt) : M Unit := do
   match s with
@@ -714,13 +945,50 @@ partial def stmt (s : Core.Stmt) : M Unit := do
     else
       let v ← need (← scalar init)
       if mutable then
-        let w ← wOfTy ty
-        let sl ← fresh (.bv w) name true
+        let vt ← vtyOf ty
+        let sl ← fresh vt name true
         emit (.mov sl v)
         modify fun s => { s with varSlots := s.varSlots.insert sl }
-        bindVar name (.slot sl w)
+        bindVar name (.slot sl (match vt with | .bv w => w | _ => .w1))
       else
         bindVar name (.val (some (← stabilize v)))
+  | .letTuple _ names init =>
+    let vs ← multi init
+    for ((n?, _), v) in names.zip vs do
+      if let some n := n? then bindVar n (.val (some (← stabilize v)))
+  | .forChunks _ _ idx srcs body =>
+    -- the places, left to right; then one comparison of the chunk counts; no check per
+    -- iteration (v1 §3.3)
+    let mut bases : List (Core.ChunkBind × Operand × Nat) := []
+    let mut count : Option Operand := none
+    let mut checks : List Operand := []
+    for s in srcs do
+      let (a, len) ← slicePlace s.src
+      let base ← materialize a
+      let cnt ← if s.n == 1 then pure len else bin .udiv .w64 len (.imm .w64 s.n) "chunks"
+      match count with
+      | none => count := some cnt
+      | some c0 => checks := checks ++ [← bin .ne .w64 c0 cnt "oob"]
+      bases := bases ++ [(s, base, s.n * (← sizeOf s.elem))]
+    for c in checks do trapIf c .outOfBounds
+    let some hv := count | fail "chunk loop without a source"
+    let i ← fresh (.bv .w64) idx true
+    emit (.mov i (.imm .w64 0))
+    let exit ← newLabel "chunk_end"
+    let lp ← newLabel "chunk"
+    let (_, b) ← collect do
+      let c ← bin .uge .w64 (.local i) hv
+      emit (.brIf c exit)
+      bindVar idx (.val (some (.local i)))
+      for (s, base, stride) in bases do
+        let p ← fresh .ptr s.name
+        emit (.addr p { base, index := some (.local i), scale := stride })
+        bindVar s.name (.mem (.local p))
+      body.forM stmt
+      -- cannot wrap: i < count ≤ 2^64 - 1
+      emit (.bin i .add .w64 (.local i) (.imm .w64 1))
+      emit (.br lp)
+    emit (.block exit [.loop lp b])
   | .assign _ p v => assign p v
   | .forRange _ var w lo hi body =>
     let fw := wOf w
@@ -760,60 +1028,110 @@ end
 
 /-! ## Functions, imports, data -/
 
-/-- Flow parameter type of a Core parameter (`none` for `Unit`). -/
-def paramVTy (p : Core.Param) : Option VTy :=
-  if p.ty.isUnit then none
-  else if p.mode == .own && p.ty.isScalar then (scalarW? p.ty).map VTy.bv
-  else some .ptr
+/-- Flow parameter types of a Core parameter: none for `Unit`, `(ptr, len)` for a slice. -/
+def paramVTys (p : Core.Param) : List VTy :=
+  if p.ty.isUnit then []
+  else if p.ty.isSlice then [.ptr, .bv .w64]
+  else if p.mode == .own then
+    match valTy? p.ty with
+    | some t => [t]
+    | none => [.ptr]
+  else [.ptr]
 
 def resultVTys (t : Ty) : List VTy :=
-  match scalarW? t with
-  | some w => [.bv w]
-  | none => []
+  t.components.filterMap valTy?
 
-def lowerFunc (ctx : Ctx) (f : Core.Func) (body : Core.Expr) : Except String Func := do
+/-- The clause `c` negated, as a guard condition: a comparison is emitted as its opposite
+(one instruction, the form the fact engine of `Optimize` reads), anything else as `not c`. -/
+def negated (c : Core.Expr) : M Operand := do
+  let neg? : Option BinOp := match c with
+    | .binary _ _ op _ _ => match op with
+      | .eq => some .ne | .ne => some .eq | .ult => some .uge | .ule => some .ugt
+      | .ugt => some .ule | .uge => some .ult
+      | _ => none
+    | _ => none
+  match c, neg? with
+  | .binary _ _ _ l r, some op =>
+    if l.ty.isBool then
+      let v ← need (← scalar c)
+      let d ← fresh (.bv .w1) "nreq"
+      emit (.not d .w1 v)
+      pure (.local d)
+    else
+      let lv ← need (← scalar l)
+      let lv ← if pureE r then pure lv else stabilize lv
+      let rv ← need (← scalar r)
+      bin op (← wOfTy l.ty) lv rv "nreq"
+  | _, _ =>
+    let v ← need (← scalar c)
+    let d ← fresh (.bv .w1) "nreq"
+    emit (.not d .w1 v)
+    pure (.local d)
+
+/-- What a Flow function for `f` contains. -/
+inductive Part where
+  /-- The body (a function without `requires`, or the `$impl` of one with). -/
+  | body (e : Core.Expr)
+  /-- The checking wrapper of a function with `requires` (v1 §6.3): evaluate the clauses in
+  order, trap `contract` on a false one, then call `target` with the same arguments. -/
+  | wrapper (target : String) (kind : CallKind)
+
+def lowerFunc (ctx : Ctx) (f : Core.Func) (name : String) (part : Part) (exported : Bool) :
+    Except String Func := do
   let sret := f.ret.isAggregate
   -- the sret pointer, if any, is the first local allocated (id 0)
-  let ctx := { ctx with sret := if sret then some (.local 0) else none, fname := f.name }
-  let act : M (List LocalId) := do
+  let ctx := { ctx with sret := if sret then some (.local 0) else none, fname := name }
+  let act : M (List LocalId × List LocalId) := do
     let mut ps : Array LocalId := #[]
+    let mut ro : Array LocalId := #[]
     if sret then ps := ps.push (← fresh .ptr "sret")
     for p in f.params do
-      match paramVTy p with
-      | none => bindVar p.name (.val none)
-      | some .ptr =>
+      match paramVTys p with
+      | [] => bindVar p.name (.val none)
+      | [.ptr, .bv .w64] =>
+        let id ← fresh .ptr p.name
+        let ln ← fresh (.bv .w64) (p.name ++ "_len")
+        bindVar p.name (.slice (.local id) (.local ln))
+        ps := (ps.push id).push ln
+        if p.mode == .ref then ro := ro.push id
+      | [.ptr] =>
         let id ← fresh .ptr p.name
         bindVar p.name (.mem (.local id))
         ps := ps.push id
-      | some ty =>
+        -- `&` parameters are never written through (the C printer declares them `const`)
+        if p.mode == .ref then ro := ro.push id
+      | [ty] =>
         let id ← fresh ty p.name
         bindVar p.name (.val (some (.local id)))
         ps := ps.push id
-    retE body
-    pure ps.toList
-  let (ps, st) ← (act.run ctx).run {}
-  -- `&` parameters are never written through (the C printer declares them `const`)
-  let readOnly := (f.params.filterMap fun p =>
-    if p.mode == .ref then
-      match st.vars[p.name]? with
-      | some (Binding.mem (.local id)) => some id
-      | _ => none
-    else none)
+      | _ => fail s!"parameter {p.name}: unsupported type {p.ty}"
+    match part with
+    | .body b => retE b
+    | .wrapper target kind =>
+      for r in f.requires do
+        let c ← negated r.clause
+        trapIf c .contract
+      let rs ← (resultVTys f.ret).mapM fun t => fresh t "ret"
+      emit (.call kind (if sret then [] else rs) target (ps.toList.map Operand.local))
+      emit (.ret (if sret then [] else rs.map Operand.local))
+    pure (ps.toList, ro.toList)
+  let ((ps, readOnly), st) ← (act.run ctx).run {}
   pure {
-    name := f.name
+    name
     readOnly
     params := ps
     results := if sret then [] else resultVTys f.ret
     locals := st.locals.toList
     body := st.prologue.toList ++ st.code.toList
-    export_ := if f.isExport then some f.name else none
+    export_ := if exported then some f.name else none
+    inline_ := f.isInline
     sret }
 
 /-- An `extern` function. An aggregate result uses the same hidden first `ptr` parameter as
 `Func.sret` (the `Import` record has no flag for it; see `notes/lower.md`). -/
 def lowerImport (f : Core.Func) : Import :=
   { name := f.name
-    params := (if f.ret.isAggregate then [VTy.ptr] else []) ++ f.params.filterMap paramVTy
+    params := (if f.ret.isAggregate then [VTy.ptr] else []) ++ f.params.flatMap paramVTys
     results := resultVTys f.ret }
 
 /-- Serialize a folded value with the layout of `Types.lean`. -/
@@ -878,9 +1196,22 @@ def lowerProgram (p : Core.Program) (unroll : Bool := false) (unrollInnermost : 
   let mut fs : Array Func := #[]
   let mut imps : Array Import := #[]
   for f in p.funcs do
-    if f.isExtern then imps := imps.push (lowerImport f)
+    if f.isExtern then
+      imps := imps.push (lowerImport f)
+      -- an extern with `requires` is called through a wrapper that checks them
+      unless f.requires.isEmpty do
+        fs := fs.push (← lowerFunc ctx f f.name (.wrapper f.name .extern) false)
     else match f.body with
-      | some b => fs := fs.push (← lowerFunc ctx f b)
+      | some b =>
+        if f.requires.isEmpty then fs := fs.push (← lowerFunc ctx f f.name (.body b) f.isExport)
+        else
+          -- v1 §6.3: `f` checks the clauses and calls `f$impl`, the body; `f` keeps the
+          -- export name
+          let impl := Core.implName f.name
+          if (p.findFunc? impl).isSome then
+            throw s!"Lower: function name `{impl}` is reserved for the body of `{f.name}`"
+          fs := fs.push (← lowerFunc ctx f f.name (.wrapper impl .direct) f.isExport)
+          fs := fs.push (← lowerFunc ctx f impl (.body b) false)
       | none => throw s!"Lower: function `{f.name}` has no body"
   let datas := p.consts.filterMap fun c =>
     if c.ty.isAggregate then some (constSeg env c) else none

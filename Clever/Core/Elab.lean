@@ -67,18 +67,23 @@ partial def divE : Expr → Bool
   | .ite _ c a b => divE c || (divE a && divE b)
   | .block _ ss r => ss.any divS || divE r
   | .unreachable _ => true
+  | .prim _ _ as | .tuple _ as => as.any divE
+  | .ofPlace _ p => divP p
+  | .sliceOp _ _ _ ps as _ => ps.any divP || as.any divE
   | _ => false
 
 partial def divS : Stmt → Bool
-  | .let _ _ _ _ e => divE e
+  | .let _ _ _ _ e | .letTuple _ _ e => divE e
   | .assign _ p v => divP p || divE v
   | .forRange _ _ _ lo hi _ => divE lo || divE hi
+  | .forChunks _ _ _ srcs _ => srcs.any fun s => divP s.src
   | .ret .. => true
   | .expr _ e => divE e
 
 partial def divP : Place → Bool
   | .index _ _ b i _ => divP b || divE i
   | .field _ b .. => divP b
+  | .sub _ _ b o n _ => divP b || divE o || divE n
   | _ => false
 
 partial def divA : CallArg → Bool
@@ -97,14 +102,82 @@ partial def isPure : Expr → Bool
   | .record _ _ fs | .arrayLit _ fs => fs.all isPure
   | .arrayRepeat _ e _ => isPure e
   | .ite _ c a b => isPure c && isPure a && isPure b
+  | .prim _ _ as | .tuple _ as => as.all isPure
   | _ => false
 
-/-- The expression reading a place. -/
-partial def placeExpr : Place → Expr
+/-- The expression reading a place. A place whose path goes through a slice has no other
+expression form than `ofPlace` (Core invariant 10). -/
+partial def placeExpr (pl : Place) : Expr :=
+  if pl.viaSlice then .ofPlace pl.ty pl else
+  match pl with
   | .var t n m => .var t n m
   | .const t n => .const t n
   | .index t p b i c => .index t p (placeExpr b) i c
   | .field t b r n k => .field t (placeExpr b) r n k
+  | .sub t .. => .ofPlace t pl
+
+/-- Surface text of an expression, for messages and reports (contract clauses). -/
+partial def exprText : Syntax.Expr → String
+  | .intLit _ v suf => s!"{v}" ++ (suf.map toString).getD ""
+  | .boolLit _ b => if b then "true" else "false"
+  | .unitLit _ => "()"
+  | .ident _ n => n
+  | .unary _ op a => (match op with | .neg => "-" | .not => "!" | .bnot => "~") ++ exprText a
+  | .binary _ op l r =>
+    let par (e : Syntax.Expr) : String := match e with
+      | .binary _ o .. => if o.prec < op.prec || (o.prec == op.prec && o != op) then s!"({exprText e})" else exprText e
+      | _ => exprText e
+    s!"{par l} {op.toString} {par r}"
+  | .call _ f args => s!"{f}({", ".intercalate (args.map fun a => exprText a.value)})"
+  | .methodCall _ r m args =>
+    s!"{exprText r}.{m}({", ".intercalate (args.map fun a => exprText a.value)})"
+  | .field _ r n => s!"{exprText r}.{n}"
+  | .tupleField _ r k => s!"{exprText r}.{k}"
+  | .index _ a i => s!"{exprText a}[{exprText i}]"
+  | .tuple _ es => "(" ++ ", ".intercalate (es.map exprText) ++ ")"
+  | .ifE .. => "if (..) .."
+  | .whenE .. => "when { .. }"
+  | .block .. => "{ .. }"
+  | .arrayLit _ es => "[" ++ ", ".intercalate (es.map exprText) ++ "]"
+  | .arrayRepeat _ e _ => s!"[{exprText e}; ..]"
+  | .vecCons .. => "Vec<..>(..)"
+
+/-- The conjuncts of a top-level `&&` chain, left to right (`requires a && b` is two
+clauses, SPEC-v1 §6.1). -/
+partial def splitAnd : Syntax.Expr → List Syntax.Expr
+  | .binary _ .and l r => splitAnd l ++ splitAnd r
+  | e => [e]
+
+mutual
+/-- Does the expression write anything (an assignment, a `&mut` argument, a store)? A
+contract clause must not. -/
+partial def writesAnyE : Expr → Bool
+  | .unary _ _ a | .cast _ _ a | .field _ a .. | .arrayRepeat _ a _ => writesAnyE a
+  | .binary _ _ _ a b | .index _ _ a b _ => writesAnyE a || writesAnyE b
+  | .intrinsic _ _ as | .record _ _ as | .arrayLit _ as | .prim _ _ as | .tuple _ as =>
+    as.any writesAnyE
+  | .call _ _ _ args => args.any fun
+    | .val e | .refTemp e => writesAnyE e
+    | .ref p => writesAnyP p
+    | .refMut _ => true
+  | .ite _ c a b => writesAnyE c || writesAnyE a || writesAnyE b
+  | .block _ ss r => ss.any writesAnyS || writesAnyE r
+  | .ofPlace _ p => writesAnyP p
+  | .sliceOp _ _ op ps as _ => op.writes || ps.any writesAnyP || as.any writesAnyE
+  | _ => false
+
+partial def writesAnyP : Place → Bool
+  | .index _ _ b i _ => writesAnyP b || writesAnyE i
+  | .field _ b .. => writesAnyP b
+  | .sub _ _ b o n _ => writesAnyP b || writesAnyE o || writesAnyE n
+  | _ => false
+
+partial def writesAnyS : Stmt → Bool
+  | .assign .. => true
+  | .let _ _ _ _ e | .letTuple _ _ e | .ret _ e | .expr _ e => writesAnyE e
+  | .forRange _ _ _ lo hi b => writesAnyE lo || writesAnyE hi || b.any writesAnyS
+  | .forChunks _ _ _ srcs b => srcs.any (fun s => writesAnyP s.src) || b.any writesAnyS
+end
 
 /-- Give a diverging expression the type `t` (invariant 8). Identity if it already has it. -/
 partial def retype (e : Expr) (t : Ty) : Expr :=
@@ -393,6 +466,26 @@ partial def evalE (e : Expr) : M Value := do
     for s in ss do execS s
     evalE r
   | .unreachable _ => fail "reached `unreachable`"
+  | .prim t p args => do
+    let vs ← args.mapM evalE
+    let pvs ← vs.mapM fun
+      | .bool b => pure (PVal.bv .w1 (if b then 1 else 0))
+      | .uint w n => pure (PVal.bv (Prim.wOf w) n)
+      | v => fail s!"primitive {p.name}: unsupported argument {v}"
+    let rs := p.eval pvs
+    let back (t : Ty) (r : PVal) : M Value := match t, r with
+      | .bool, .bv _ n => pure (.bool (n != 0))
+      | .uint w, .bv _ n => pure (.uint w n)
+      | _, _ => fail s!"primitive {p.name}: unsupported result"
+    match t, rs with
+    | .tuple ts, rs =>
+      if ts.length != rs.length then fail s!"primitive {p.name}: result count"
+      pure (.tuple (← (ts.zip rs).mapM fun (t, r) => back t r))
+    | t, [r] => back t r
+    | _, _ => fail s!"primitive {p.name}: result count"
+  | .tuple _ es => do pure (.tuple (← es.mapM evalE))
+  | .ofPlace _ p => do pure (← resolve p).1
+  | .sliceOp .. => fail "slice operations are not supported by the Core evaluator"
 
 /-- Resolve a place: its current value, root name, whether the root is a const, and path. -/
 partial def resolve : Place → M (Value × String × Bool × List Step)
@@ -413,6 +506,7 @@ partial def resolve : Place → M (Value × String × Bool × List Step)
       | some x => pure (x, r, c, path ++ [.fld k])
       | none => fail "bad field"
     | _ => fail "field of a non-record"
+  | .sub .. => fail "slice places are not supported by the Core evaluator"
 
 partial def store (root : String) (path : List Step) (v : Value) : M Unit := do
   let rv ← getVar root
@@ -440,6 +534,13 @@ partial def execS : Stmt → M Unit
     let x ← evalE v
     throw (.ret x (← get).vars)
   | .expr _ e => do let _ ← evalE e
+  | .letTuple _ names init => do
+    match ← evalE init with
+    | .tuple vs =>
+      for ((n?, _), v) in names.zip vs do
+        if let some n := n? then setVar n v
+    | v => fail s!"expected a tuple, got {v}"
+  | .forChunks .. => fail "chunk loops are not supported by the Core evaluator"
 
 partial def callFn (f : String) (args : List CallArg) : M Value := do
   let some fn := (← read).funcs.find? (·.name == f)
@@ -532,7 +633,34 @@ def Local.mode (l : Local) : BorrowMode :=
 /-- What is being elaborated (controls `return` and calls). -/
 inductive Ctxt where
   | constInit | func | law
+  /-- A `requires` or `ensures` clause (v1 §6). -/
+  | contract
   deriving Repr, BEq, Inhabited
+
+/-- Where a type is written; decides whether slices, tuples and vectors are allowed there
+(v1 §3.2, §4.2, §7.2). `host`: the function is `export` or `extern`. -/
+inductive TyUse where
+  | paramOwn (host : Bool) | paramRef (host : Bool) | result (host : Bool)
+  | localVal | localVar | field | constTy | lawParam
+  deriving Repr, BEq, Inhabited
+
+def sliceMsg : String := "slices are borrows: pass it to a function instead of storing it"
+def vecMsg : String := "Vec values live in locals; store them with .storeLe / .store"
+def tupleUseMsg : String :=
+  "a tuple can only be destructured (`val (a, b) = ...`), returned, or be the result of a function body"
+
+/-- `loadLe32` ↦ `(false, false, w32)`, `storeBe64` ↦ `(true, true, w64)`. -/
+def sliceLoadStore? (m : String) : Option (Bool × Bool × Width) :=
+  [Width.w16, .w32, .w64].findSome? fun w =>
+    [(false, false, "loadLe"), (false, true, "loadBe"), (true, false, "storeLe"),
+     (true, true, "storeBe")].findSome? fun (st, be, pre) =>
+      if m == s!"{pre}{w.bits}" then some (st, be, w) else none
+
+/-- Is `t` a legal slice element type (`U8`..`U64`)? -/
+def sliceElem (t : Ty) : Bool :=
+  match t with
+  | .uint w => w != .w128
+  | _ => false
 
 /-- Per-declaration state (saved/restored around on-demand elaboration of other decls). -/
 structure FState where
@@ -543,6 +671,12 @@ structure FState where
   ret     : Option Ty := none
   ctx     : Ctxt := .func
   calls   : List (String × Pos) := []
+  /-- The expression being elaborated may be tuple-typed (v1 §4.2). -/
+  tupleOk : Bool := false
+  /-- Elaborating an `ensures` clause: `result`, `result.k` and `old(p)` exist. -/
+  inEnsures : Bool := false
+  /-- Declared labels of annotated bindings (`Func.bindLabels`). -/
+  bindLabels : List (String × Labels) := []
   deriving Inhabited
 
 structure FunSig where
@@ -628,6 +762,51 @@ def setRangeOf (n : String) (e : Expr) : ElabM Unit := do
 
 def needCheck (idx : Expr) (len : Nat) : ElabM Bool := do
   return !((← rangeE idx).hi < len)
+
+/-- Run `act` with the tuple permission set to `ok`. -/
+def withTupleOk {α} (ok : Bool) (act : ElabM α) : ElabM α := do
+  let old := (← get).f.tupleOk
+  modifyF fun f => { f with tupleOk := ok }
+  let r ← act
+  modifyF fun f => { f with tupleOk := old }
+  pure r
+
+/-- Value of an elaborated integer expression that is a compile-time constant: built from
+literals and `const`s only (no variables, no calls). -/
+def constNat? (e : Expr) : ElabM (Option Nat) := do
+  let cvals := (← get).consts.map fun c => (c.name, c.value)
+  match Eval.evalClosed cvals e with
+  | .ok (.uint _ v) => pure (some v)
+  | _ => pure none
+
+partial def tyHasVec : Ty → Bool
+  | .vec .. => true
+  | .array e _ | .slice e => tyHasVec e
+  | .tuple ts => ts.any tyHasVec
+  | _ => false
+
+/-- Reject a type where the language does not allow it (see `TyUse`). -/
+def checkTyUse (p : Pos) (u : TyUse) (t : Ty) : ElabM Unit := do
+  match t with
+  | .slice _ =>
+    match u with
+    | .paramRef _ => pure ()
+    | .paramOwn _ => throwAt p "a slice parameter is a borrow: write `&Slice<T>` or `&mut Slice<T>`"
+    | _ => throwAt p sliceMsg
+  | .tuple ts =>
+    match u with
+    | .result host => if host && ts.any tyHasVec then throwAt p vecMsg
+    | .paramOwn _ | .paramRef _ | .lawParam =>
+      throwAt p "a tuple type is only allowed as a function result; pass the components as separate parameters"
+    | _ => throwAt p "a tuple type is only allowed as a function result; destructure with `val (a, b) = ...`"
+  | .vec .. =>
+    match u with
+    | .paramOwn false | .result false | .localVal | .localVar => pure ()
+    | _ => throwAt p vecMsg
+  | .array e _ =>
+    if tyHasVec e then
+      unless u == .localVar && e.isVec do throwAt p vecMsg
+  | _ => pure ()
 
 def expectTy (p : Pos) (exp : Option Ty) (t : Ty) : ElabM Unit :=
   match exp with
@@ -728,21 +907,77 @@ def describeKind : Option LocalKind → String
 
 mutual
 
-partial def resolveTy : Syntax.TypeExpr → ElabM Ty
+/-- Resolve a type with its secrecy labels: `Secret<T>` is erased to `T` and recorded in
+the `Labels` (v1 §9.5). Rules that hold everywhere are checked here; where a slice, tuple
+or vector may be written is `checkTyUse`. -/
+partial def resolveTyL : Syntax.TypeExpr → ElabM (Ty × Labels)
   | .named p n => do
     match Ty.builtin? n with
-    | some t => pure t
+    | some t => pure (t, .pub)
     | none =>
+      if n == "Bytes" then return (.slice .u8, .pub)
       match ← findDecl? n with
-      | some (.data _) => pure (.record n)
+      | some (.data _) => pure (.record n, .pub)
       | some _ => throwAt p s!"`{n}` is not a type"
       | none =>
         if n == "Array" then throwAt p "`Array` needs an element type and a length: `Array<T, N>`"
+        else if n == "Slice" || n == "Secret" then throwAt p s!"`{n}` needs a type argument: `{n}<T>`"
+        else if n == "Vec" then throwAt p "`Vec` needs a lane type and a lane count: `Vec<T, N>`"
         else throwAt p s!"unknown type `{n}`"
   | .array _ el len => do
-    let t ← resolveTy el
+    let (t, l) ← resolveTyL el
+    if t.isSlice then throwAt el.pos sliceMsg
+    if t.isTuple then throwAt el.pos "an array element cannot be a tuple"
     let n ← resolveLen len
-    pure (.array t n)
+    pure (.array t n, if l == .pub then .pub else .elems l)
+  | .app p "Slice" [a] => do
+    let (t, l) ← resolveTyL a
+    unless sliceElem t do
+      throwAt p s!"`Slice<T>` needs T in U8, U16, U32 or U64, found {t}"
+    pure (.slice t, if l == .pub then .pub else .elems l)
+  | .app p "Vec" [a, n] => do
+    let (t, _) ← resolveTyL a
+    let k ← match n with
+      | .intArg _ v => pure v
+      | .named q c => resolveLen (.name q c)
+      | _ => throwAt n.pos "the lane count of `Vec<T, N>` must be an integer"
+    match t with
+    | .uint w =>
+      let total := k * w.bits
+      unless w != .w128 && k > 0 && (total == 128 || total == 256 || total == 512) do
+        throwAt p s!"`Vec<{t}, {k}>`: the lane type must be U8..U64 and the vector 128, 256 or 512 bits wide"
+      pure (.vec w k, .pub)
+    | _ => throwAt p s!"`Vec<T, N>` needs T in U8, U16, U32 or U64, found {t}"
+  | .app p "Secret" [a] => do
+    let (t, l) ← resolveTyL a
+    if l != .pub then throwAt p "`Secret<Secret<T>>`: a type is labelled once"
+    unless t.isBool || t.isUInt || t.isVec do
+      throwAt p s!"`Secret<..>` labels a scalar or a Vec, not {t}; label the elements instead"
+    pure (t, .leaf true)
+  | .app p n args =>
+    if n == "Slice" || n == "Secret" then throwAt p s!"`{n}` takes one type argument: `{n}<T>`"
+    else if n == "Vec" then throwAt p "`Vec` takes a lane type and a lane count: `Vec<T, N>`"
+    else throwAt p s!"`{n}` does not take type arguments ({args.length} given)"
+  | .intArg p _ => throwAt p "expected a type, found an integer"
+  | .tuple p ts => do
+    if ts.length > 8 then throwAt p s!"a tuple has at most 8 components, found {ts.length}"
+    let mut tys : List Ty := []
+    let mut ls : List Labels := []
+    for te in ts do
+      let (t, l) ← resolveTyL te
+      unless t.isBool || t.isUInt || t.isVec do
+        throwAt te.pos s!"tuple components must be scalars or Vec values (no nesting, no aggregates), found {t}"
+      tys := tys ++ [t]
+      ls := ls ++ [l]
+    pure (.tuple tys, if ls.all (· == .pub) then .pub else .tuple ls)
+
+partial def resolveTy (te : Syntax.TypeExpr) : ElabM Ty := do pure (← resolveTyL te).1
+
+/-- Resolve a type written at use `u` (`checkTyUse`). -/
+partial def resolveTyAt (u : TyUse) (te : Syntax.TypeExpr) : ElabM (Ty × Labels) := do
+  let (t, l) ← resolveTyL te
+  checkTyUse te.pos u t
+  pure (t, l)
 
 partial def resolveLen : Syntax.ArrayLen → ElabM Nat
   | .lit n => pure n
@@ -761,7 +996,7 @@ partial def getConst (p : Pos) (n : String) : ElabM Const := do
   if s.constBusy.contains n then throwAt p s!"constant `{n}` is defined in terms of itself"
   let some (.const d) ← findDecl? n | throwAt p s!"unknown constant `{n}`"
   modify fun s => { s with constBusy := n :: s.constBusy }
-  let ty ← resolveTy d.ty
+  let (ty, _) ← resolveTyAt .constTy d.ty
   let init ← withFState { ctx := .constInit } (elabExpr d.value (some ty))
   let cvals := (← get).consts.map fun c => (c.name, c.value)
   let value ← match Eval.evalClosed cvals init with
@@ -782,20 +1017,24 @@ partial def getData (p : Pos) (n : String) : ElabM DataDef := do
     if fields.any (·.name == f.name) then throwAt f.pos s!"duplicate field `{f.name}` in `{n}`"
     if f.mutable then
       throwAt f.pos s!"field `{f.name}`: `var` fields are not supported in v0 (fields are `val`)"
-    let t ← resolveTy f.ty
-    fields := fields ++ [{ name := f.name, ty := t }]
+    let (t, labels) ← resolveTyAt .field f.ty
+    fields := fields ++ [{ name := f.name, ty := t, labels }]
   let dd : DataDef := { name := n, fields }
   modify fun s => { s with datas := s.datas ++ [dd], dataBusy := s.dataBusy.erase n }
   return dd
 
-partial def resolveParams (ps : List Syntax.Param) : ElabM (List Param) := do
+/-- `host`: the parameters of an `export` / `extern` function; `law`: of a law. -/
+partial def resolveParams (ps : List Syntax.Param) (host : Bool := false) (law : Bool := false) :
+    ElabM (List Param) := do
   let mut out : List Param := []
   for q in ps do
     if out.any (·.name == q.name) then throwAt q.pos s!"duplicate parameter `{q.name}`"
-    let t ← resolveTy q.ty
     let mode : BorrowMode := match q.mode with
       | .own => .own | .ref => .ref | .refMut => .refMut
-    out := out ++ [{ pos := q.pos, name := q.name, ty := t, mode }]
+    let use : TyUse := if law then .lawParam else if mode == .own then .paramOwn host
+      else .paramRef host
+    let (t, labels) ← resolveTyAt use q.ty
+    out := out ++ [{ pos := q.pos, name := q.name, ty := t, mode, labels }]
   pure out
 
 partial def getSig (p : Pos) (d : Syntax.FunDecl) : ElabM FunSig := do
@@ -809,9 +1048,10 @@ partial def getSig (p : Pos) (d : Syntax.FunDecl) : ElabM FunSig := do
     | some sg => return sg
     | none => throwAt p s!"internal error: no signature for `{d.name}`"
   | _, _ =>
-    let params ← resolveParams d.params
+    let host := d.isExport || d.isExtern
+    let params ← resolveParams d.params host
     let ret ← match d.ret with
-      | some t => resolveTy t
+      | some t => (·.1) <$> resolveTyAt (.result host) t
       | none => pure .unit
     let sg : FunSig := { params, ret }
     modify fun s => { s with sigs := (d.name, sg) :: s.sigs }
@@ -820,12 +1060,19 @@ partial def getSig (p : Pos) (d : Syntax.FunDecl) : ElabM FunSig := do
 partial def elabFunc (d : Syntax.FunDecl) : ElabM Unit := do
   if (← get).funcs.any (·.name == d.name) then return
   modify fun s => { s with funBusy := d.name :: s.funBusy }
-  let params ← resolveParams d.params
-  let retAnn ← match d.ret with
-    | some t => some <$> resolveTy t
+  let host := d.isExport || d.isExtern
+  let params ← resolveParams d.params host
+  let retAnnL ← match d.ret with
+    | some t => some <$> resolveTyAt (.result host) t
     | none => match d.body with
       | .expr _ => pure none
-      | _ => pure (some .unit)
+      | _ => pure (some (Ty.unit, Labels.pub))
+  let retAnn := retAnnL.map (·.1)
+  if d.isInline && host then
+    throwAt d.pos s!"function `{d.name}`: `inline` cannot be combined with `export` or `extern`"
+  if d.isExtern && !d.ensures.isEmpty then
+    throwAt (d.ensures.headD default).pos
+      s!"`ensures` on `extern fun {d.name}`: nothing could justify it (only `requires` is allowed on an extern)"
   if let some r := retAnn then
     if ((← get).sigs.lookup d.name).isNone then
       modify fun s => { s with sigs := (d.name, { params, ret := r }) :: s.sigs }
@@ -834,34 +1081,69 @@ partial def elabFunc (d : Syntax.FunDecl) : ElabM Unit := do
   | _ => if d.isExtern then throwAt d.pos s!"extern function `{d.name}` cannot have a body"
   if d.isExtern && d.isExport then
     throwAt d.pos s!"function `{d.name}` cannot be both `extern` and `export`"
-  let (body, ret, calls) ← withFState { ctx := .func, ret := retAnn } do
+  let (body, ret, calls, bindLabels) ← withFState { ctx := .func, ret := retAnn } do
     for q in params do
       let _ ← bindLocal q.pos q.name q.ty (.param q.mode)
     match d.body with
-    | .none => pure (none, retAnn.getD .unit, [])
+    | .none => pure (none, retAnn.getD .unit, [], [])
     | .expr e =>
-      let b ← elabExpr e retAnn
+      let b ← withTupleOk true (elabExpr e retAnn)
       let r := retAnn.getD b.ty
       -- a body whose every path returns ends in `unreachable` (invariant 8)
       let b := match b with
         | .unreachable _ => b
         | .block _ _ (.unreachable _) => b
         | _ => if divE b then .block r [.expr e.pos b] (.unreachable r) else b
-      pure (some b, r, (← get).f.calls)
+      pure (some b, r, (← get).f.calls, (← get).f.bindLabels)
     | .block p ss =>
       let r := retAnn.getD .unit
-      let b ← elabBlock p ss (some r)
-      pure (some b, r, (← get).f.calls)
+      let b ← withTupleOk true (elabBlock p ss (some r))
+      pure (some b, r, (← get).f.calls, (← get).f.bindLabels)
+  -- an inferred result type is subject to the same rules as a written one
+  if retAnn.isNone then checkTyUse d.pos (.result host) ret
+  -- contracts (v1 §6): clauses over the parameters, elaborated in a scope of their own
+  let (requires, ensures, ccalls) ← withFState { ctx := .contract } do
+    for q in params do
+      let _ ← bindLocal q.pos q.name q.ty (.param q.mode)
+    let mut reqs : List Requires := []
+    for (rp, clause) in d.requires do
+      for c in splitAnd clause do
+        let ce ← elabExpr c (some .bool)
+        if writesAnyE ce then throwAt c.pos "a contract clause cannot assign or pass `&mut` arguments"
+        reqs := reqs ++ [{ pos := if c.pos.isNone then rp else c.pos, clause := ce, text := exprText c }]
+    -- `ensures`: `result` (or `result.k`) and `old(p)` are in scope
+    let mut enss : List Ensures := []
+    unless d.ensures.isEmpty do
+      if params.any (·.name == "result") then
+        throwAt d.pos s!"function `{d.name}`: a parameter named `result` hides the result in `ensures`; rename it"
+      let extra : List (String × Local) :=
+        (match ret with
+          | .tuple ts => ts.zipIdx.map fun (t, k) =>
+              (s!"result.{k}", { uname := s!"result.{k}", ty := t, kind := .val })
+          | .unit => []
+          | t => [("result", { uname := "result", ty := t, kind := .val })]) ++
+        (params.filter (·.mode == .refMut)).map fun q =>
+          (s!"old.{q.name}", { uname := s!"old.{q.name}", ty := q.ty, kind := .param .ref })
+      modifyF fun f => { f with inEnsures := true, scopes := extra :: f.scopes }
+      for e in d.ensures do
+        let ce ← elabExpr e.claim (some .bool)
+        if writesAnyE ce then
+          throwAt e.claim.pos "a contract clause cannot assign or pass `&mut` arguments"
+        enss := enss ++ [{ pos := e.pos, claim := ce, text := exprText e.claim, proof := e.proof,
+                           proofPos := e.proofPos }]
+    pure (reqs, enss, (← get).f.calls)
   let fn : Func := { pos := d.pos, name := d.name, params, ret, body,
-                     isExport := d.isExport, isExtern := d.isExtern }
+                     isExport := d.isExport, isExtern := d.isExtern, isInline := d.isInline,
+                     requires, ensures, bindLabels,
+                     retLabels := (retAnnL.map (·.2)).getD .pub }
   modify fun s => { s with
     sigs := (d.name, { params, ret }) :: s.sigs.filter (·.1 != d.name)
     funcs := s.funcs ++ [fn]
-    callGraph := (d.name, calls.reverse) :: s.callGraph
+    callGraph := (d.name, (ccalls ++ calls).reverse) :: s.callGraph
     funBusy := s.funBusy.erase d.name }
 
 partial def elabLaw (d : Syntax.LawDecl) : ElabM Law := do
-  let params ← resolveParams d.params
+  let params ← resolveParams d.params false true
   for q in params do
     if q.mode != .own then throwAt q.pos s!"law parameter `{q.name}` must be passed by value"
   let claim ← withFState { ctx := .law } do
@@ -872,7 +1154,19 @@ partial def elabLaw (d : Syntax.LawDecl) : ElabM Law := do
 
 -- ### Expressions
 
+/-- Elaborate `e` against the expected type `exp`. A tuple-typed result is accepted only in
+a tuple position (`FState.tupleOk`, v1 §4.2); `if`, `when` and blocks pass the permission on
+to their branches and tails, every other construct clears it for its operands. -/
 partial def elabExpr (e : Syntax.Expr) (exp : Option Ty) : ElabM Expr := do
+  let allowed := (← get).f.tupleOk
+  let transparent := match e with
+    | .ifE .. | .whenE .. | .block .. => true
+    | _ => false
+  let r ← if transparent then elabExprCore e exp else withTupleOk false (elabExprCore e exp)
+  if r.ty.isTuple && !allowed then throwAt e.pos tupleUseMsg
+  pure r
+
+partial def elabExprCore (e : Syntax.Expr) (exp : Option Ty) : ElabM Expr := do
   match e with
   | .intLit p v suf => elabIntLit p v suf exp
   | .boolLit p b => do expectTy p exp .bool; pure (.boolLit .bool b)
@@ -882,7 +1176,41 @@ partial def elabExpr (e : Syntax.Expr) (exp : Option Ty) : ElabM Expr := do
   | .binary p op l r => elabBinary p op l r exp
   | .call p f args => elabCall p f args exp
   | .methodCall p r m args => elabMethod p r m args exp
+  | .tuple p es => do
+    let exps : List (Option Ty) ← match exp with
+      | some (.tuple ts) =>
+        if ts.length != es.length then
+          throwAt p s!"type mismatch: expected {Ty.tuple ts}, found a tuple with {es.length} components"
+        pure (ts.map some)
+      | some t => throwAt p s!"type mismatch: expected {t}, found a tuple"
+      | none => pure (es.map fun _ => none)
+    if es.length > 8 then throwAt p s!"a tuple has at most 8 components, found {es.length}"
+    let es' ← (es.zip exps).mapM fun (x, t) => elabExpr x t
+    for (x, x') in es.zip es' do
+      unless x'.ty.isBool || x'.ty.isUInt || x'.ty.isVec do
+        throwAt x.pos s!"tuple components must be scalars or Vec values (no nesting, no aggregates), found {x'.ty}"
+    pure (.tuple (.tuple (es'.map (·.ty))) es')
+  | .tupleField p r k => do
+    let .ident _ "result" := r
+      | throwAt p s!"`.{k}` selects a tuple component, which exists only as `result.{k}` inside `ensures`; destructure with `val (a, b) = ...`"
+    match ← lookupLocal? s!"result.{k}" with
+    | some l => expectTy p exp l.ty; pure (.var l.ty l.uname .own)
+    | none =>
+      if (← get).f.inEnsures then throwAt p s!"`result.{k}`: the function's result has no component {k}"
+      else throwAt p s!"`result.{k}` is only available inside `ensures`"
+  | .vecCons p lane lanes m args => do
+    let (lt, _) ← resolveTyL lane
+    let n ← match lanes with
+      | .intArg _ v => pure v
+      | .named q c => resolveLen (.name q c)
+      | _ => throwAt lanes.pos "the lane count of `Vec<T, N>` must be an integer"
+    let (_, _) ← resolveTyL (.app p "Vec" [lane, lanes])
+    let .uint w := lt | throwAt p s!"`Vec<T, N>` needs T in U8, U16, U32 or U64, found {lt}"
+    elabPrim p (m.getD "") (.vecStatic w n) (args.map (·.value)) exp
+      (if m.isSome then s!"`Vec<{lt}, {n}>.{m.getD ""}`" else s!"`Vec<{lt}, {n}>(..)`")
   | .field p r n => do
+    if n == "len" then
+      if let some e ← elabLen p r exp then return e
     let r' ← elabExpr r none
     if untypedDiv r' then return retype r' (exp.getD .unit)
     let .record rn := r'.ty | throwAt p s!"cannot read field `{n}` of a value of type {r'.ty}"
@@ -891,6 +1219,11 @@ partial def elabExpr (e : Syntax.Expr) (exp : Option Ty) : ElabM Expr := do
     expectTy p exp ft
     pure (.field ft r' rn n i)
   | .index p a i => do
+    if ← viaSliceSyntax a then
+      -- an element of a slice place: evaluate the place, then load (Core invariant 10)
+      let (pl, _) ← elabPlaceExpr e
+      expectTy p exp pl.ty
+      return .ofPlace pl.ty pl
     let a' ← elabExpr a none
     if untypedDiv a' then
       let _ ← elabIndex i
@@ -931,6 +1264,7 @@ partial def elabIntLit (p : Pos) (v : Nat) (suf : Option Syntax.IntSuffix) (exp 
 partial def elabIdent (p : Pos) (n : String) (exp : Option Ty) : ElabM Expr := do
   match ← lookupLocal? n with
   | some l =>
+    if l.ty.isSlice then throwAt p sliceMsg
     expectTy p exp l.ty
     pure (.var l.ty l.uname l.mode)
   | none =>
@@ -942,7 +1276,12 @@ partial def elabIdent (p : Pos) (n : String) (exp : Option Ty) : ElabM Expr := d
     | some (.func _) => throwAt p s!"function `{n}` cannot be used as a value; call it: `{n}(...)`"
     | some (.data _) => throwAt p s!"record type `{n}` cannot be used as a value; construct it: `{n}(...)`"
     | some (.law _) => throwAt p s!"law `{n}` cannot be used as a value"
-    | none => throwAt p s!"unknown name `{n}`"
+    | none =>
+      if n == "result" then
+        if (← get).f.inEnsures then
+          throwAt p "`result` has no value here: the function returns Unit or a tuple (use `result.0`, `result.1`, ...)"
+        else throwAt p "`result` is only available inside `ensures`"
+      throwAt p s!"unknown name `{n}`"
 
 partial def elabUnary (p : Pos) (op : Syntax.UnOp) (a : Syntax.Expr) (exp : Option Ty) :
     ElabM Expr := do
@@ -955,6 +1294,7 @@ partial def elabUnary (p : Pos) (op : Syntax.UnOp) (a : Syntax.Expr) (exp : Opti
   | .bnot =>
     let a' ← elabExpr a exp
     if untypedDiv a' then return a'
+    if a'.ty.isVec then return ← elabPrimOn p "~" [a'] exp
     unless a'.ty.isUInt do throwAt p s!"`~` needs an unsigned integer, found {a'.ty} (use `!` for Bool)"
     pure (.unary a'.ty .bnot a')
   | .not =>
@@ -1018,12 +1358,15 @@ partial def elabBinary (p : Pos) (op : Syntax.BinOp) (l r : Syntax.Expr) (exp : 
     if untypedDiv v then
       let _ ← elabExpr r none
       return v
+    -- vectors: the operator is a primitive of the registry (constant amount)
+    if v.ty.isVec then return ← elabPrimMixed p op.toString .call [.inr v, .inl r] exp
     unless v.ty.isUInt do throwAt p s!"`{op.toString}` needs an unsigned integer, found {v.ty}"
     let amt ← elabAmount r v.ty
     mkBinary p (arithOp op) v amt
   | _ =>
     let (l', r') ← elabPair l r exp
     if untypedDiv l' && untypedDiv r' then return l'
+    if l'.ty.isVec || r'.ty.isVec then return ← elabPrimOn p op.toString [l', r'] exp
     let bitwise := op == .band || op == .bor || op == .bxor
     match l'.ty with
     | .uint _ => pure ()
@@ -1158,7 +1501,17 @@ partial def elabArrayLit (p : Pos) (es : List Syntax.Expr) (exp : Option Ty) : E
 partial def elabCall (p : Pos) (f : String) (args : List Syntax.Arg) (exp : Option Ty) :
     ElabM Expr := do
   if (← lookupLocal? f).isSome then throwAt p s!"`{f}` is a variable, not a function"
+  if f == "old" && (← findDecl? f).isNone then
+    -- `old(p)`: the value a `&mut` parameter had at entry (only in `ensures`, v1 §6.1)
+    unless (← get).f.inEnsures do throwAt p "`old(..)` is only available inside `ensures`"
+    let (pl, _) ← elabOld p args
+    if pl.ty.isSlice then throwAt p sliceMsg
+    expectTy p exp pl.ty
+    return placeExpr pl
   if let some op := Intrinsic.ofName? f then return ← elabIntrinsic p op args exp
+  if Prim.names.contains f then
+    if args.any (·.name.isSome) then throwAt p s!"`{f}` takes positional arguments"
+    return ← elabPrim p f .call (args.map (·.value)) exp s!"`{f}`"
   match ← findDecl? f with
   | some (.func d) => elabFunCall p d args exp
   | some (.data d) => elabRecordCons p d.name args exp
@@ -1203,15 +1556,16 @@ partial def elabCallArg (fname : String) (prm : Param) (a : Syntax.Arg) : ElabM 
   | .own => pure (.val (← elabExpr v (some prm.ty)))
   | .ref =>
     if ← isPlaceSyntax v then
-      let (pl, _) ← elabPlaceExpr v
-      unless pl.ty == prm.ty do throwAt v.pos s!"type mismatch: expected {prm.ty}, found {pl.ty}"
+      let (pl, _) ← elabBorrow v prm.ty
       pure (.ref pl)
-    else pure (.refTemp (← elabExpr v (some prm.ty)))
+    else
+      if prm.ty.isSlice then
+        throwAt v.pos s!"argument for slice parameter `{prm.name}` of `{fname}` must be a place (a variable, a parameter, or `X.sub(..)`)"
+      pure (.refTemp (← elabExpr v (some prm.ty)))
   | .refMut =>
     unless ← isPlaceSyntax v do
       throwAt v.pos s!"argument for `&mut` parameter `{prm.name}` of `{fname}` must be a `var` (or an element of one)"
-    let (pl, k) ← elabPlaceExpr v
-    unless pl.ty == prm.ty do throwAt v.pos s!"type mismatch: expected {prm.ty}, found {pl.ty}"
+    let (pl, k) ← elabBorrow v prm.ty
     match k with
     | some .var | some (.param .refMut) => pure (.refMut pl)
     | k => throwAt v.pos s!"cannot pass `{syntaxRoot v}` as `&mut` to `{fname}`: it is {describeKind k}"
@@ -1222,8 +1576,98 @@ partial def isPlaceSyntax : Syntax.Expr → ElabM Bool
     match ← findDecl? n with
     | some (.const _) => pure true
     | _ => pure false
-  | .index _ b _ | .field _ b _ => isPlaceSyntax b
+  | .index _ b _ => isPlaceSyntax b
+  | .field _ b f => do
+    unless ← isPlaceSyntax b do return false
+    if f != "len" then return true
+    -- `X.len` of a slice or array place is a value, not a place
+    let bt ← tryCatch (do pure (some (← elabPlaceExpr b).1.ty)) (fun _ => pure none)
+    pure (match bt with
+      | some (.slice _) | some (.array ..) => false
+      | _ => true)
+  | .methodCall _ r "sub" _ => isPlaceSyntax r
+  | .call _ "old" [a] => do
+    pure ((← get).f.inEnsures && (← findDecl? "old").isNone && (← isPlaceSyntax a.value))
   | _ => pure false
+
+/-- Does the syntactic place go through a slice (a slice parameter or a `sub`)? -/
+partial def viaSliceSyntax : Syntax.Expr → ElabM Bool
+  | .ident _ n => do pure ((← lookupLocal? n).any (·.ty.isSlice))
+  | .index _ b _ | .field _ b _ => viaSliceSyntax b
+  | .methodCall _ r "sub" _ => isPlaceSyntax r
+  | .call _ "old" [a] => do
+    if (← get).f.inEnsures && (← findDecl? "old").isNone then viaSliceSyntax a.value
+    else pure false
+  | _ => pure false
+
+/-- `old(p)` in an `ensures` clause: the entry value of the `&mut` parameter `p`. -/
+partial def elabOld (p : Pos) (args : List Syntax.Arg) : ElabM (Place × Option LocalKind) := do
+  let [a] := args | throwAt p "`old` takes one argument: `old(p)`"
+  let .ident q n := a.value
+    | throwAt a.pos "`old(..)` takes the name of a `&mut` parameter"
+  match ← lookupLocal? n with
+  | some l =>
+    match l.kind with
+    | .param .refMut =>
+      let some o ← lookupLocal? s!"old.{n}" | throwAt q s!"internal error: no `old.{n}`"
+      pure (.var o.ty o.uname .ref, some (.param .ref))
+    | k => throwAt q s!"`old({n})`: `{n}` is {describeKind (some k)}; `old` applies to `&mut` parameters, whose value can change"
+  | none => throwAt q s!"`old({n})`: unknown parameter `{n}`"
+
+/-- `X.len` for a slice or array place `X` (`none`: not one, so `len` is a record field). -/
+partial def elabLen (p : Pos) (r : Syntax.Expr) (exp : Option Ty) : ElabM (Option Expr) := do
+  unless ← isPlaceSyntax r do return none
+  let (pl, _) ← elabPlaceExpr r
+  match pl.ty with
+  | .slice _ =>
+    expectTy p exp .u64
+    pure (some (.sliceOp .u64 p .len [pl] [] false))
+  | .array _ n =>
+    expectTy p exp .u64
+    -- the length is a constant; keep the place only for the traps of its index expressions
+    let rd := placeExpr pl
+    if isPure rd && !pl.viaSlice then pure (some (.lit .u64 n))
+    else pure (some (.block .u64 [.expr p (.sliceOp .u64 p .len [pl] [] false)] (.lit .u64 n)))
+  | _ => pure none
+
+/-- `X.sub(off, n)`. With `asArray = some (e, k)` the place is borrowed as `Array<e, k>`, so
+`n` must be the constant `k`. -/
+partial def elabSub (p : Pos) (r : Syntax.Expr) (args : List Syntax.Arg)
+    (asArray : Option (Ty × Nat)) : ElabM (Place × Option LocalKind) := do
+  let [o, n] := args.map (·.value) | throwAt p "`sub` takes 2 arguments: `X.sub(offset, count)`"
+  let (b, k) ← elabPlaceExpr r
+  let some et := b.elemTy? | throwAt p s!"`sub` needs a slice or an array, found {b.ty}"
+  unless sliceElem et do
+    throwAt p s!"`sub` needs elements of type U8, U16, U32 or U64, found {et}"
+  let o' ← elabExpr o (some .u64)
+  let n' ← elabExpr n (some .u64)
+  let checked ← match b.ty with
+    | .array _ len => do pure !((← rangeE o').hi + (← rangeE n').hi ≤ len)
+    | _ => pure true
+  let ty ← match asArray with
+    | none => pure (Ty.slice et)
+    | some (e, len) =>
+      unless e == et do throwAt p s!"type mismatch: expected {Ty.array e len}, found a slice of {et}"
+      match ← constNat? n' with
+      | some v =>
+        if v != len then
+          throwAt n.pos s!"type mismatch: expected {Ty.array e len}, found `sub` of {v} elements"
+        pure (Ty.array e len)
+      | none =>
+        throwAt n.pos s!"`sub` passed as {Ty.array e len} needs a constant count (a literal or an integer `const` equal to {len})"
+  pure (.sub ty p b o' n' checked, k)
+
+/-- A place borrowed for a parameter of type `want`: an array place is accepted for a slice
+parameter, and `X.sub(off, N)` for an `Array<T, N>` parameter (v1 §3.2). -/
+partial def elabBorrow (v : Syntax.Expr) (want : Ty) : ElabM (Place × Option LocalKind) := do
+  let (pl, k) ← match v, want with
+    | .methodCall p r "sub" args, .array e n => elabSub p r args (some (e, n))
+    | _, _ => elabPlaceExpr v
+  let ok := pl.ty == want || match want, pl.ty with
+    | .slice e, .array e' _ => e == e'
+    | _, _ => false
+  unless ok do throwAt v.pos s!"type mismatch: expected {want}, found {pl.ty}"
+  pure (pl, k)
 
 /-- A syntactic place used as a borrow; also returns the root's kind (`none` = const). -/
 partial def elabPlaceExpr : Syntax.Expr → ElabM (Place × Option LocalKind)
@@ -1235,9 +1679,17 @@ partial def elabPlaceExpr : Syntax.Expr → ElabM (Place × Option LocalKind)
       pure (.const c.ty n, none)
   | .index p b i => do
     let (b', k) ← elabPlaceExpr b
-    let some (et, len) := b'.ty.array? | throwAt p s!"cannot index a value of type {b'.ty}"
-    let i' ← elabIndex i
-    pure (.index et p b' i' (← needCheck i' len), k)
+    match b'.ty with
+    | .array et len =>
+      let i' ← elabIndex i
+      pure (.index et p b' i' (← needCheck i' len), k)
+    | .slice et =>
+      -- the length is a run-time value: always checked here (Flow removes what it can prove)
+      let i' ← elabIndex i
+      pure (.index et p b' i' true, k)
+    | t => throwAt p s!"cannot index a value of type {t}"
+  | .methodCall p r "sub" args => elabSub p r args none
+  | .call p "old" args => elabOld p args
   | .field p b f => do
     let (b', k) ← elabPlaceExpr b
     let .record rn := b'.ty | throwAt p s!"cannot read field `{f}` of a value of type {b'.ty}"
@@ -1310,8 +1762,9 @@ partial def elabIntrinsic (p : Pos) (op : Intrinsic) (args : List Syntax.Arg) (e
         | none => throwAt p "type mismatch: `mulWide` cannot produce U8"
       | .mulWide, some t => throwAt p s!"type mismatch: expected {t}, found the result of `mulWide`"
       | _, e => pure e
-    let (a', b') ← elabPair a b opExp
+    let (a', b') ← elabPair a b (if opExp.any (·.isVec) then none else opExp)
     if untypedDiv a' && untypedDiv b' then return a'
+    if a'.ty.isVec || b'.ty.isVec then return ← elabPrimOn p op.name [a', b'] exp
     let some w := a'.ty.width? | throwAt p s!"`{op.name}` needs unsigned integers, found {a'.ty}"
     let some w2 := w.double? | throwAt p s!"`{op.name}` is not supported on U128"
     let rt := if op == .mulHi then a'.ty else .uint w2
@@ -1322,13 +1775,127 @@ partial def elabIntrinsic (p : Pos) (op : Intrinsic) (args : List Syntax.Arg) (e
     if untypedDiv x then
       let _ ← elabExpr b none
       return x
+    if x.ty.isVec then return ← elabPrimMixed p op.name .call [.inr x, .inl b] exp
     unless x.ty.isUInt do throwAt p s!"`{op.name}` needs an unsigned integer, found {x.ty}"
     let k ← elabAmount b x.ty
     pure (.intrinsic x.ty op [x, k])
 
+/-- Apply the registry primitive `name` (`Clever/Prim.lean`). An argument is either source
+(`inl`: an expression that takes its type from context is typed by the primitive) or already
+elaborated (`inr`). Arguments the primitive declares constant are folded into it. -/
+partial def elabPrimMixed (p : Pos) (name : String) (form : Prim.Form)
+    (args : List (Sum Syntax.Expr Expr)) (exp : Option Ty) (what : String := "")
+    (unknown : String := "") : ElabM Expr := do
+  let what := if what.isEmpty then s!"`{name}`" else what
+  let pre : List (Option Expr × Option Nat) ← args.mapM fun
+    | .inr e => do pure (some e, ← constNat? e)
+    | .inl s => do
+      if needsContext s then
+        pure (none, match s with | .intLit _ v _ => some v | _ => none)
+      else
+        let e ← elabExpr s none
+        pure (some e, ← constNat? e)
+  let infos := pre.map fun (e?, c) => ({ ty := e?.map (·.ty), const := c } : Prim.ArgInfo)
+  match Prim.typeOf name form infos with
+  | none =>
+    unless unknown.isEmpty do throwAt p unknown
+    let tys := ", ".intercalate (infos.map fun i => (i.ty.map toString).getD "an integer literal")
+    throwAt p s!"{what} is not defined for these operands ({tys})"
+  | some (.error m) => throwAt p m
+  | some (.ok t) =>
+    unless t.argTys.length == args.length && t.constArgs.length == args.length do
+      throwAt p s!"internal error: primitive {t.prim.name} typed {t.argTys.length} of {args.length} arguments"
+    let mut run : List Expr := []
+    for ((a, (e?, _)), (ty, isConst)) in (args.zip pre).zip (t.argTys.zip t.constArgs) do
+      if isConst then continue
+      let e ← match e?, a with
+        | some e, .inl s =>
+          unless e.ty == ty do throwAt s.pos s!"type mismatch: expected {ty}, found {e.ty}"
+          pure e
+        | some e, .inr _ =>
+          unless e.ty == ty do throwAt p s!"type mismatch in {what}: expected {ty}, found {e.ty}"
+          pure e
+        | none, .inl s => elabExpr s (some ty)
+        | none, .inr e => pure e
+      run := run ++ [e]
+    expectTy p exp t.ret
+    pure (.prim t.ret t.prim run)
+
+partial def elabPrim (p : Pos) (name : String) (form : Prim.Form) (args : List Syntax.Expr)
+    (exp : Option Ty) (what : String := "") : ElabM Expr :=
+  elabPrimMixed p name form (args.map .inl) exp what
+
+partial def elabPrimOn (p : Pos) (name : String) (args : List Expr) (exp : Option Ty) :
+    ElabM Expr :=
+  elabPrimMixed p name .call (args.map .inr) exp
+
+/-- The slice methods of v1 §3.1 (`none`: `m` is not one of them). -/
+partial def elabSliceMethod (p : Pos) (recv : Syntax.Expr) (m : String)
+    (args : List Syntax.Arg) (exp : Option Ty) : ElabM (Option Expr) := do
+  let ls := sliceLoadStore? m
+  unless ls.isSome || m == "copyFrom" || m == "fill" || m == "sub" do return none
+  unless ← isPlaceSyntax recv do
+    throwAt p s!"`{m}` needs a slice or array place (a variable, a parameter, or `X.sub(..)`)"
+  if m == "sub" then throwAt p sliceMsg
+  let (pl, k) ← elabPlaceExpr recv
+  let some et := pl.elemTy? | throwAt p s!"`{m}` needs a slice or an array, found {pl.ty}"
+  unless sliceElem et do
+    throwAt p s!"`{m}` needs elements of type U8, U16, U32 or U64, found {et}"
+  let needWritable : ElabM Unit :=
+    match k with
+    | some .var | some (.param .refMut) => pure ()
+    | k => throwAt p s!"cannot write through `{syntaxRoot recv}` with `{m}`: it is {describeKind k}"
+  let vals := args.map (·.value)
+  -- a load or store of `w` bits at `off` needs a check unless the place is an array whose
+  -- length the offset's interval stays within
+  let lsChecked (off : Expr) (w : Width) : ElabM Bool := do
+    match pl.ty with
+    | .array _ len => pure !((← rangeE off).hi + w.bytes ≤ len)
+    | _ => pure true
+  match ls with
+  | some (isStore, be, w) =>
+    unless et == .u8 do
+      throwAt p s!"`{m}` needs a byte place (elements of type U8), found elements of type {et}"
+    if isStore then
+      needWritable
+      let [o, v] := vals | throwAt p s!"`{m}` takes 2 arguments: `b.{m}(offset, value)`"
+      let o' ← elabExpr o (some .u64)
+      let v' ← elabExpr v (some (.uint w))
+      expectTy p exp .unit
+      pure (some (.sliceOp .unit p (.store w be) [pl] [o', v'] (← lsChecked o' w)))
+    else
+      let [o] := vals | throwAt p s!"`{m}` takes 1 argument: `b.{m}(offset)`"
+      let o' ← elabExpr o (some .u64)
+      expectTy p exp (.uint w)
+      pure (some (.sliceOp (.uint w) p (.load w be) [pl] [o'] (← lsChecked o' w)))
+  | none =>
+    needWritable
+    expectTy p exp .unit
+    if m == "fill" then
+      let [v] := vals | throwAt p "`fill` takes 1 argument: `dst.fill(value)`"
+      let v' ← elabExpr v (some et)
+      pure (some (.sliceOp .unit p .fill [pl] [v'] false))
+    else
+      let [s] := vals | throwAt p "`copyFrom` takes 1 argument: `dst.copyFrom(src)`"
+      unless ← isPlaceSyntax s do
+        throwAt s.pos "`copyFrom` needs a slice or array place as its source"
+      let (sp, _) ← elabPlaceExpr s
+      let some st := sp.elemTy? | throwAt s.pos s!"`copyFrom` needs a slice or an array, found {sp.ty}"
+      unless st == et do
+        throwAt s.pos s!"type mismatch: `copyFrom` copies elements of type {et}, the source has {st}"
+      if pl.root == sp.root then
+        throwAt p s!"`copyFrom`: source and destination are both `{displayName pl.root}`; they must be different variables"
+      let checked ← match pl.ty, sp.ty with
+        | .array _ a, .array _ b =>
+          if a != b then throwAt p s!"`copyFrom`: the lengths differ ({a} and {b})"
+          pure false
+        | _, _ => pure true
+      pure (some (.sliceOp .unit p .copyFrom [pl, sp] [] checked))
+
 partial def elabMethod (p : Pos) (recv : Syntax.Expr) (m : String) (args : List Syntax.Arg)
     (exp : Option Ty) : ElabM Expr := do
   if m == "copy" then return ← elabCopy p recv args exp
+  if let some e ← elabSliceMethod p recv m args exp then return e
   match castTarget? m with
   | some (isTrunc, w) =>
     unless args.isEmpty do throwAt p s!"`{m}` takes no arguments"
@@ -1351,7 +1918,11 @@ partial def elabMethod (p : Pos) (recv : Syntax.Expr) (m : String) (args : List 
       if isTrunc then throwAt p s!"`{m}()` needs an unsigned integer; use `.to{t}()` for Bool"
       else pure (.cast t .boolToUInt r)
     | rt => throwAt p s!"cannot convert a value of type {rt} with `{m}()`"
-  | none => throwAt p s!"unknown method `{m}`"
+  | none =>
+    -- a method of the primitive registry (`x.lane(i)`, `v.storeLe(b, off)`, ...)
+    if args.any (·.name.isSome) then throwAt p s!"unknown method `{m}`"
+    elabPrimMixed p m .method (.inl recv :: args.map (.inl ·.value)) exp s!"method `{m}`"
+      s!"unknown method `{m}`"
 
 -- ### Statements
 
@@ -1367,9 +1938,14 @@ partial def elabStmtList (ss : List Syntax.Stmt) : ElabM (List Stmt) := do
 
 partial def elabLet (p : Pos) (n : String) (tyE : Option Syntax.TypeExpr) (init : Syntax.Expr)
     (mutable : Bool) : ElabM (List Stmt) := do
-  let t? ← tyE.mapM resolveTy
-  let init' ← elabExpr init t?
+  let use : TyUse := if mutable then .localVar else .localVal
+  let tl? ← tyE.mapM (resolveTyAt use)
+  let init' ← elabExpr init (tl?.map (·.1))
+  checkTyUse p use init'.ty
   let l ← bindLocal p n init'.ty (if mutable then .var else .val)
+  if let some (_, labels) := tl? then
+    if labels != .pub then
+      modifyF fun f => { f with bindLabels := f.bindLabels ++ [(l.uname, labels)] }
   if !mutable then setRangeOf l.uname init'
   pure [.let p l.uname init'.ty mutable init']
 
@@ -1389,9 +1965,14 @@ partial def elabLValue : Syntax.LValue → ElabM Place
       | none => throwAt p s!"unknown variable `{n}`"
   | .index p b i => do
     let b' ← elabLValue b
-    let some (et, len) := b'.ty.array? | throwAt p s!"cannot index a value of type {b'.ty}"
-    let i' ← elabIndex i
-    pure (.index et p b' i' (← needCheck i' len))
+    match b'.ty with
+    | .array et len =>
+      let i' ← elabIndex i
+      pure (.index et p b' i' (← needCheck i' len))
+    | .slice et =>
+      let i' ← elabIndex i
+      pure (.index et p b' i' true)
+    | t => throwAt p s!"cannot index a value of type {t}"
   | .field p _ f =>
     throwAt p s!"cannot assign to field `{f}`: record fields are immutable; build a new record with `.copy({f} = ...)`"
 
@@ -1428,8 +2009,56 @@ partial def elabCompound (p : Pos) (op : Syntax.BinOp) (cur : Expr) (v : Syntax.
     let v' ← elabExpr v (some cur.ty)
     mkBinary p (arithOp op) cur v'
 
-partial def elabStmt (s : Syntax.Stmt) : ElabM (List Stmt) := do
+partial def elabStmt (s : Syntax.Stmt) : ElabM (List Stmt) := withTupleOk false do
   match s with
+  | .valTuple p pats init =>
+    let init' ← withTupleOk true (elabExpr init none)
+    let .tuple ts := init'.ty
+      | throwAt p s!"`val (..) = e` needs a tuple-valued expression, found {init'.ty}"
+    if ts.length != pats.length then
+      throwAt p s!"the pattern has {pats.length} names but the value has {ts.length} components"
+    let mut names : List (Option String × Ty) := []
+    for (n?, t) in pats.zip ts do
+      match n? with
+      | some n =>
+        let l ← bindLocal p n t .val
+        names := names ++ [(some l.uname, t)]
+      | none => names := names ++ [(none, t)]
+    pure [.letTuple p names init']
+  | .forChunks p par idx srcs body =>
+    if par then throwAt p "not implemented yet: par for"
+    if srcs.isEmpty || srcs.length > 3 then
+      throwAt p s!"a chunk loop takes one to three sources, found {srcs.length}"
+    let mut binds : List (Pos × String × Place × Ty × Nat × BorrowMode) := []
+    for s in srcs do
+      unless s.exact do
+        throwAt s.pos "`chunks(n)` is only available after `par for`; a sequential chunk loop uses `chunksExact(N)`"
+      unless ← isPlaceSyntax s.src do
+        throwAt s.src.pos "a chunk loop source must be a slice or array place"
+      let (pl, k) ← elabPlaceExpr s.src
+      let some et := pl.elemTy?
+        | throwAt s.src.pos s!"`chunksExact` needs a slice or an array, found {pl.ty}"
+      unless sliceElem et do
+        throwAt s.src.pos s!"`chunksExact` needs elements of type U8, U16, U32 or U64, found {et}"
+      let ne ← elabExpr s.size (some .u64)
+      let some n ← constNat? ne
+        | throwAt s.size.pos "the chunk size must be a literal or an integer `const`"
+      if n == 0 then throwAt s.size.pos "the chunk size must be at least 1"
+      let mode : BorrowMode := match k with
+        | some .var | some (.param .refMut) => .refMut
+        | _ => .ref
+      binds := binds ++ [(s.pos, s.name, pl, et, n, mode)]
+    pushScope
+    let il ← bindLocal p idx .u64 .forVar
+    let mut cbs : List ChunkBind := []
+    for (cp, name, pl, et, n, mode) in binds do
+      let l ← bindLocal cp name (.array et n) (.param mode)
+      cbs := cbs ++ [.mk l.uname pl et n mode]
+    pushScope
+    let body' ← elabStmtList body
+    popScope
+    popScope
+    pure [.forChunks p false il.uname cbs body']
   | .valDecl p n ty init => elabLet p n ty init false
   | .varDecl p n ty init => elabLet p n ty init true
   | .assign p lv none v =>
@@ -1478,7 +2107,7 @@ partial def elabStmt (s : Syntax.Stmt) : ElabM (List Stmt) := do
     let some rt := f.ret
       | throwAt p "`return` needs a declared return type; annotate the function: `fun f(...): T = ...`"
     let v' ← match v with
-      | some e => elabExpr e (some rt)
+      | some e => withTupleOk true (elabExpr e (some rt))
       | none =>
         if rt == .unit then pure (.unit .unit)
         else throwAt p s!"`return` without a value in a function returning {rt}"
@@ -1548,7 +2177,8 @@ def checkRecursion (graph : List (String × List (String × Pos))) : ElabM Unit 
   let shown := " → ".intercalate ((fromF ++ [f]).map fun n => s!"`{n}`")
   throwAt p s!"call from `{f}` to `{c}` is part of a recursive cycle ({shown}); recursion is not supported in v0 (functions must be total)"
 
-def reservedNames : List String := ["Bool", "U8", "U16", "U32", "U64", "U128", "Unit", "Array"]
+def reservedNames : List String :=
+  ["Bool", "U8", "U16", "U32", "U64", "U128", "Unit", "Array", "Slice", "Bytes", "Vec", "Secret"]
 
 /-- Elaborate and type-check a parsed program.
 
@@ -1573,7 +2203,7 @@ def elabProgram (prog : Syntax.Program) : Except String Program := do
         throwAt d.pos s!"duplicate declaration `{d.name}` (first declared at {q})"
       if reservedNames.contains d.name then
         throwAt d.pos s!"`{d.name}` is a built-in type name and cannot be redeclared"
-      if (Intrinsic.ofName? d.name).isSome then
+      if (Intrinsic.ofName? d.name).isSome || Prim.names.contains d.name then
         throwAt d.pos s!"`{d.name}` is a built-in intrinsic and cannot be redeclared"
       if d.name == "copy" || (castTarget? d.name).isSome then
         throwAt d.pos s!"`{d.name}` is a built-in method name and cannot be redeclared"

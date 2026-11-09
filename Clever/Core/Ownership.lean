@@ -87,6 +87,9 @@ partial def mentionsE (r : String) : Expr → Bool
   | .arrayRepeat _ e _ => mentionsE r e
   | .ite _ c a b => mentionsE r c || mentionsE r a || mentionsE r b
   | .block _ ss res => ss.any (mentionsS r) || mentionsE r res
+  | .prim _ _ as | .tuple _ as => as.any (mentionsE r)
+  | .ofPlace _ p => mentionsP r p
+  | .sliceOp _ _ _ ps as _ => ps.any (mentionsP r) || as.any (mentionsE r)
   | _ => false
 
 partial def mentionsP (r : String) : Place → Bool
@@ -94,15 +97,18 @@ partial def mentionsP (r : String) : Place → Bool
   | .const _ n => n == r
   | .index _ _ b i _ => mentionsP r b || mentionsE r i
   | .field _ b .. => mentionsP r b
+  | .sub _ _ b o n _ => mentionsP r b || mentionsE r o || mentionsE r n
 
 partial def mentionsA (r : String) : CallArg → Bool
   | .val e | .refTemp e => mentionsE r e
   | .ref p | .refMut p => mentionsP r p
 
 partial def mentionsS (r : String) : Stmt → Bool
-  | .let _ _ _ _ e => mentionsE r e
+  | .let _ _ _ _ e | .letTuple _ _ e => mentionsE r e
   | .assign _ p v => mentionsP r p || mentionsE r v
   | .forRange _ _ _ lo hi body => mentionsE r lo || mentionsE r hi || body.any (mentionsS r)
+  | .forChunks _ _ _ srcs body =>
+    srcs.any (fun s => mentionsP r s.src) || body.any (mentionsS r)
   | .ret _ v => mentionsE r v
   | .expr _ e => mentionsE r e
 end
@@ -123,6 +129,11 @@ partial def writesE (r : String) : Expr → Bool
   | .arrayRepeat _ e _ => writesE r e
   | .ite _ c a b => writesE r c || writesE r a || writesE r b
   | .block _ ss res => ss.any (writesS r) || writesE r res
+  | .prim _ _ as | .tuple _ as => as.any (writesE r)
+  | .ofPlace _ p => writesP r p
+  | .sliceOp _ _ op ps as _ =>
+    (op.writes && (ps.head?.map (·.root == r)).getD false) ||
+      ps.any (writesP r) || as.any (writesE r)
   | _ => false
 
 /-- May evaluating the place (its index expressions) write variable `r`? -/
@@ -130,6 +141,7 @@ partial def writesP (r : String) : Place → Bool
   | .var .. | .const .. => false
   | .index _ _ b i _ => writesP r b || writesE r i
   | .field _ b .. => writesP r b
+  | .sub _ _ b o n _ => writesP r b || writesE r o || writesE r n
 
 partial def writesA (r : String) : CallArg → Bool
   | .val e | .refTemp e => writesE r e
@@ -137,9 +149,13 @@ partial def writesA (r : String) : CallArg → Bool
   | .refMut p => p.root == r || writesP r p
 
 partial def writesS (r : String) : Stmt → Bool
-  | .let _ _ _ _ e => writesE r e
+  | .let _ _ _ _ e | .letTuple _ _ e => writesE r e
   | .assign _ p v => p.root == r || writesP r p || writesE r v
   | .forRange _ _ _ lo hi body => writesE r lo || writesE r hi || body.any (writesS r)
+  -- a write to a `&mut` chunk is a write to its source's root
+  | .forChunks _ _ _ srcs body =>
+    srcs.any (fun s => writesP r s.src) || body.any (writesS r) ||
+      srcs.any fun s => s.mode == .refMut && s.src.root == r && body.any (writesS s.name)
   | .ret _ v => writesE r v
   | .expr _ e => writesE r e
 end
@@ -158,12 +174,25 @@ partial def chkE (p : Pos) : Expr → OwnM Unit
   | .arrayRepeat _ e _ => chkE p e
   | .ite _ c a b => do chkE p c; chkE p a; chkE p b
   | .block _ ss r => do ss.forM (chkS p); chkE p r
+  | .prim _ _ as | .tuple _ as => as.forM (chkE p)
+  | .ofPlace _ pl => chkPlace p pl
+  | .sliceOp _ q op ps as _ => do
+    let q := pick q p
+    ps.forM (chkPlace q)
+    as.forM (chkE q)
+    if op.writes then
+      if let some dst := ps.head? then checkMutRoot q "cannot write through" dst
+    -- `copyFrom`: the two ranges must not overlap, so the roots differ (v1 §3.2)
+    if let [dst, src] := ps then
+      if dst.root == src.root then
+        err q s!"`copyFrom`: source and destination are both `{displayName dst.root}`; they must be different variables"
 
 partial def chkPlace (p : Pos) : Place → OwnM Unit
   | .var _ n m => checkVarMode p n m
   | .const _ _ => pure ()
   | .index _ q b i _ => do chkPlace (pick q p) b; chkE (pick q p) i
   | .field _ b .. => chkPlace p b
+  | .sub _ q b o n _ => do chkPlace (pick q p) b; chkE (pick q p) o; chkE (pick q p) n
 
 partial def chkS (p : Pos) (s : Stmt) : OwnM Unit := do
   let q := pick s.pos p
@@ -184,6 +213,33 @@ partial def chkS (p : Pos) (s : Stmt) : OwnM Unit := do
     body.forM (chkS q)
   | .ret _ v => chkE q v
   | .expr _ e => chkE q e
+  | .letTuple _ names init =>
+    chkE q init
+    for (n?, _) in names do
+      if let some n := n? then
+        if (← binder? n).isSome then err q s!"binder `{n}` is declared twice"
+        bind n .val
+  | .forChunks _ _ idx srcs body =>
+    for s in srcs do
+      chkPlace q s.src
+      if s.mode == .refMut then checkMutRoot q "cannot take `&mut` chunks of" s.src
+    -- a writable source's root differs from every other source's root (v1 §3.3)
+    let indexed := (List.range srcs.length).zip srcs
+    for (i, a) in indexed do
+      if a.mode == .refMut then
+        for (j, b) in indexed do
+          if i != j && a.src.root == b.src.root then
+            err q s!"`{displayName a.src.root}` is a writable source of this chunk loop and also another source; the sources must be different variables"
+    -- inside the body the roots of the sources may not be named
+    for s in srcs do
+      if body.any (mentionsS s.src.root) then
+        err q s!"`{displayName s.src.root}` is a source of this chunk loop and cannot be used inside its body (use the chunk variable)"
+    if (← binder? idx).isSome then err q s!"binder `{idx}` is declared twice"
+    bind idx .forVar
+    for s in srcs do
+      if (← binder? s.name).isSome then err q s!"binder `{s.name}` is declared twice"
+      bind s.name (.param s.mode)
+    body.forM (chkS q)
 
 partial def chkCall (p : Pos) (f : String) (args : List CallArg) : OwnM Unit := do
   -- the callee's parameter modes must match the argument kinds
@@ -249,9 +305,20 @@ def checkProgram (p : Program) : Except String Unit := do
     for q in f.params do
       if seen.contains q.name then .error (f.pos.errorAt s!"duplicate parameter `{q.name}` of `{f.name}`")
       seen := q.name :: seen
+    let init := f.params.reverse.map fun q => (q.name, Binder.param q.mode)
     if let some b := f.body then
-      let init := f.params.reverse.map fun q => (q.name, Binder.param q.mode)
       ((chkE f.pos b).run (ctx s!"function `{f.name}`")).run' init
+    -- contract clauses (v1 §6): over the parameters; `ensures` also sees the result and the
+    -- entry values of the `&mut` parameters
+    for r in f.requires do
+      ((chkE r.pos r.clause).run (ctx s!"`requires` of `{f.name}`")).run' init
+    let extra : List (String × Binder) :=
+      (match f.ret with
+        | .tuple ts => (List.range ts.length).map fun k => (s!"result.{k}", Binder.val)
+        | _ => [("result", Binder.val)]) ++
+      (f.params.filter (·.mode == .refMut)).map fun q => (s!"old.{q.name}", Binder.param .ref)
+    for e in f.ensures do
+      ((chkE e.pos e.claim).run (ctx s!"`ensures` of `{f.name}`")).run' (extra ++ init)
   for l in p.laws do
     for q in l.params do
       if q.mode != .own then

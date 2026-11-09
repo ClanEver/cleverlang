@@ -1063,7 +1063,7 @@ partial def encode (env : RecordEnv) (t : Ty) (v : Value) (M : ByteArray) (off :
   | .bool, .bool b => pure (M.set! off (if b then 1 else 0))
   | .uint w, .uint _ n => pure (storeBytes M off n w.bytes)
   | .unit, .unit => pure M
-  | .array e _, .array _ xs => do
+  | .array e _, .array _ xs | .slice e, .slice _ xs => do
     let stride := Ty.sizeOf env e
     let mut M := M
     let mut i := 0
@@ -1186,6 +1186,14 @@ def runFunctionWith (cfg : Config) (core : Core.Program) (m : Module) (fn : Stri
       | .bool b => logical := logical ++ [.bv .w1 (if b then 1 else 0)]
       | .uint w n => logical := logical ++ [.bv (coreW w) n]
       | _ => pure ()
+    else if let (.slice e, .slice _ xs) := (p.ty, v) then
+      -- a slice argument: its elements in a buffer of their own, passed as `(ptr, len)`.
+      -- A `&mut` slice is read back as an array of the same length.
+      off := Core.alignUp off (Core.Ty.alignOf env e)
+      bufs := bufs ++ [(p.ty, v, off)]
+      if p.mode == .refMut then mutOffs := mutOffs ++ [(p.name, .array e xs.length, off)]
+      logical := logical ++ [.ptr off, .bv .w64 xs.length]
+      off := off + xs.length * Core.Ty.sizeOf env e
     else
       off := Core.alignUp off (Core.Ty.alignOf env p.ty)
       bufs := bufs ++ [(p.ty, v, off)]
@@ -1203,15 +1211,22 @@ def runFunctionWith (cfg : Config) (core : Core.Program) (m : Module) (fn : Stri
     let value ← if retAgg then
         if vals.isEmpty then decode env cf.ret r.mem sretOff
         else throw s!"Interp: sret function `{fn}` returned values {vals}"
-      else match scalarW? cf.ret with
-        | none =>
-          if vals.isEmpty then pure Core.Value.unit
-          else throw s!"Interp: Unit function `{fn}` returned values {vals}"
-        | some w =>
-          match ← combineResults fn [w] vals, cf.ret with
-          | [n], .bool => pure (Core.Value.bool (n == 1))
-          | [n], .uint cw => pure (Core.Value.uint cw n)
-          | _, _ => throw s!"Interp: bad results {vals} of `{fn}`"
+      else
+        -- one logical result per component (a tuple has several, `Unit` none)
+        let comps := cf.ret.components
+        let ws ← comps.mapM fun t => match scalarW? t with
+          | some w => pure w
+          | none => throw s!"Interp: `{fn}`: a result of type {t} cannot be read by the host"
+        let ns ← combineResults fn ws vals
+        let vs ← (comps.zip ns).mapM fun (t, n) => match t with
+          | .bool => pure (Core.Value.bool (n == 1))
+          | .uint cw => pure (Core.Value.uint cw n)
+          | t => throw s!"Interp: bad result type {t} of `{fn}`"
+        match cf.ret, vs with
+        | .tuple _, vs => pure (Core.Value.tuple vs)
+        | .unit, [] => pure Core.Value.unit
+        | _, [v] => pure v
+        | _, _ => throw s!"Interp: bad results {vals} of `{fn}`"
     let mutated ← mutOffs.mapM fun (n, t, o) => do pure (n, ← decode env t r.mem o)
     pure { outcome := .ok value, mutated }
 

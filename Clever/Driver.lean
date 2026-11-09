@@ -197,6 +197,8 @@ partial def treeToValue (env : RecordEnv) : Ty → ArgTree → Except String Val
   | .array e n, .list xs => do
     if xs.length != n then .error s!"expected {n} array elements, got {xs.length}"
     pure (.array e (← xs.mapM (treeToValue env e)))
+  -- a slice argument is written like an array, of any length (SPEC-v1 §3.4)
+  | .slice e, .list xs => do pure (.slice e (← xs.mapM (treeToValue env e)))
   | .record r, .ctor name xs => do
     if name != "" && name != r then .error s!"expected a {r}, got {name}(..)"
     let some d := env.find? r | .error s!"unknown record {r}"
