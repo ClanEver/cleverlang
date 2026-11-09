@@ -56,6 +56,50 @@ immediates.
 
 namespace Clever.Backend.C
 
+open Clever.Flow
+
+/-! ## Names and literals -/
+
+/-- C type of a bitvector width. -/
+def wTy : W → String
+  | .w1 => "bool" | .w8 => "uint8_t" | .w16 => "uint16_t" | .w32 => "uint32_t"
+  | .w64 => "uint64_t" | .w128 => "clv_u128"
+
+/-- C type of a Flow value type. -/
+def vTy : VTy → String
+  | .bv w => wTy w
+  | .ptr => "uint8_t *"
+
+/-- `ty name` (no space after `*`). -/
+def declare (t : VTy) (name : String) : String :=
+  match t with
+  | .ptr => "uint8_t *" ++ name
+  | .bv w => wTy w ++ " " ++ name
+
+/-- Short tag used in generated struct names. -/
+def tyTag : VTy → String
+  | .bv .w1 => "b" | .bv w => s!"u{w.bits}" | .ptr => "p"
+
+/-- Keep `[A-Za-z0-9_]`, map everything else to `_`. -/
+def sanitize (s : String) : String :=
+  String.ofList (s.toList.map fun c => if c.isAlphanum || c == '_' then c else '_')
+
+/-- Text safe inside a C block comment. -/
+def commentSafe (s : String) : String := sanitize s
+
+def hexNat (n : Nat) : String := "0x" ++ String.ofList (Nat.toDigits 16 n)
+
+def litNum (n : Nat) : String := if n < 65536 then toString n else hexNat n
+
+/-- A C constant of the operation type for width `w` (value assumed `< 2^w`). -/
+def lit (w : W) (n : Nat) : String :=
+  match w with
+  | .w1 | .w8 | .w16 | .w32 => litNum n ++ "u"
+  | .w64 => s!"UINT64_C({litNum n})"
+  | .w128 =>
+    if n < 2 ^ 64 then s!"((clv_u128)UINT64_C({litNum n}))"
+    else s!"(((clv_u128)UINT64_C({hexNat (n / 2 ^ 64)}) << 64) | UINT64_C({hexNat (n % 2 ^ 64)}))"
+
 /-- Print a module legalized for `Target.c` as one self-contained C11 translation unit
 (compiles with `clang -std=c11 -O2 -c`).
 
