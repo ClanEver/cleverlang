@@ -1,0 +1,179 @@
+// Montgomery multiplication over the BLS12-381 fields (SPEC-v1 §5.1): four limbs for the
+// scalar field Fr (255 bits) and six for the base field Fq (381 bits).
+//
+// `montN(r, a, b)` sets r = a * b / 2^(64 N) mod p for a, b < p (CIOS, one row per limb of
+// b). Every multiply-accumulate row is written as two carry chains, the low products
+// `x *% y` through one `addCarry` chain and the high products `mulHi(x, y)` through a
+// second, so that the chains compile to `adcs` runs with no carry materialized
+// (tools/check_asm.py, tests/asm/mont.toml).
+//
+// Both moduli have their top bit clear (p < 2^(64 N - 1)). Then the running sum t stays
+// below 2p < 2^(64 N) after every row and t + a*b_i + m*p fits N + 1 limbs, so no carry
+// ever leaves limb N: the code keeps N limbs and one extra word per row and needs no
+// overflow word. For a modulus with the top bit set this code would be wrong.
+//
+// The row and the final subtraction are `inline fun`s: the optimized pipeline replaces
+// every call by the body, the fixed loops are expanded and the buffers become scalars, so
+// `montN` compiles to straight-line code.
+//
+// Expected values: Python big integers (tools/expects/core.py), a * b * R^-1 mod p.
+
+// Fr: r = 0x73eda753299d7d483339d80809a1d80553bda402fffe5bfeffffffff00000001
+const P4: Array<U64, 4> =
+  [0xffffffff00000001, 0x53bda402fffe5bfe, 0x3339d80809a1d805, 0x73eda753299d7d48]
+const INV4: U64 = 0xfffffffeffffffff          // -r^-1 mod 2^64
+
+// Fq: p = 0x1a0111ea397fe69a4b1ba7b6434bacd764774b84f38512bf6730d2a0f6b0f6241eabfffeb153ffffb9feffffffffaaab
+const P6: Array<U64, 6> =
+  [0xb9feffffffffaaab, 0x1eabfffeb153ffff, 0x6730d2a0f6b0f624,
+   0x64774b84f38512bf, 0x4b1ba7b6434bacd7, 0x1a0111ea397fe69a]
+const INV6: U64 = 0x89f3fffcfffcfffd          // -p^-1 mod 2^64
+
+// One row: t = (t + a * bi + m * p) / 2^64, with m chosen so that the division is exact.
+inline fun row4(t: &mut Array<U64, 4>, a: &Array<U64, 4>, bi: U64) {
+  // t += a * bi. The low halves go through one carry chain and the high halves, one limb
+  // up, through a second; `tn` is limb 4 of the sum.
+  var c = false
+  for (j in 0u32 until 4) {
+    val (s, co) = addCarry(t[j], a[j] *% bi, c)
+    t[j] = s
+    c = co
+  }
+  val (tn0, _) = addCarry(mulHi(a[3], bi), 0, c)
+  var d = false
+  for (j in 0u32 until 3) {
+    val (s, co) = addCarry(t[j + 1], mulHi(a[j], bi), d)
+    t[j + 1] = s
+    d = co
+  }
+  val (tn, _) = addCarry(tn0, 0, d)
+  // add m * p and drop limb 0, which is zero by the choice of m
+  val m = t[0] *% INV4
+  val (_, e0) = addCarry(t[0], m *% P4[0], false)
+  var e = e0
+  for (j in 1u32 until 4) {
+    val (s, co) = addCarry(t[j], m *% P4[j], e)
+    t[j - 1] = s
+    e = co
+  }
+  val (top, _) = addCarry(tn, 0, e)
+  var f = false
+  for (j in 0u32 until 3) {
+    val (s, co) = addCarry(t[j], mulHi(m, P4[j]), f)
+    t[j] = s
+    f = co
+  }
+  val (last, _) = addCarry(top, mulHi(m, P4[3]), f)
+  t[3] = last
+}
+
+// r = t - p if t >= p, else t (for t < 2p).
+inline fun reduce4(r: &mut Array<U64, 4>, t: &Array<U64, 4>) {
+  var u: Array<U64, 4> = [0; 4]
+  var bw = false
+  for (j in 0u32 until 4) {
+    val (dj, bo) = subBorrow(t[j], P4[j], bw)
+    u[j] = dj
+    bw = bo
+  }
+  for (j in 0u32 until 4) { r[j] = select(bw, t[j], u[j]) }
+}
+
+export fun mont4(r: &mut Array<U64, 4>, a: &Array<U64, 4>, b: &Array<U64, 4>) {
+  var t: Array<U64, 4> = [0; 4]
+  for (i in 0u32 until 4) { row4(t, a, b[i]) }
+  reduce4(r, t)
+}
+
+// One row: t = (t + a * bi + m * p) / 2^64, with m chosen so that the division is exact.
+inline fun row6(t: &mut Array<U64, 6>, a: &Array<U64, 6>, bi: U64) {
+  // t += a * bi. The low halves go through one carry chain and the high halves, one limb
+  // up, through a second; `tn` is limb 6 of the sum.
+  var c = false
+  for (j in 0u32 until 6) {
+    val (s, co) = addCarry(t[j], a[j] *% bi, c)
+    t[j] = s
+    c = co
+  }
+  val (tn0, _) = addCarry(mulHi(a[5], bi), 0, c)
+  var d = false
+  for (j in 0u32 until 5) {
+    val (s, co) = addCarry(t[j + 1], mulHi(a[j], bi), d)
+    t[j + 1] = s
+    d = co
+  }
+  val (tn, _) = addCarry(tn0, 0, d)
+  // add m * p and drop limb 0, which is zero by the choice of m
+  val m = t[0] *% INV6
+  val (_, e0) = addCarry(t[0], m *% P6[0], false)
+  var e = e0
+  for (j in 1u32 until 6) {
+    val (s, co) = addCarry(t[j], m *% P6[j], e)
+    t[j - 1] = s
+    e = co
+  }
+  val (top, _) = addCarry(tn, 0, e)
+  var f = false
+  for (j in 0u32 until 5) {
+    val (s, co) = addCarry(t[j], mulHi(m, P6[j]), f)
+    t[j] = s
+    f = co
+  }
+  val (last, _) = addCarry(top, mulHi(m, P6[5]), f)
+  t[5] = last
+}
+
+// r = t - p if t >= p, else t (for t < 2p).
+inline fun reduce6(r: &mut Array<U64, 6>, t: &Array<U64, 6>) {
+  var u: Array<U64, 6> = [0; 6]
+  var bw = false
+  for (j in 0u32 until 6) {
+    val (dj, bo) = subBorrow(t[j], P6[j], bw)
+    u[j] = dj
+    bw = bo
+  }
+  for (j in 0u32 until 6) { r[j] = select(bw, t[j], u[j]) }
+}
+
+export fun mont6(r: &mut Array<U64, 6>, a: &Array<U64, 6>, b: &Array<U64, 6>) {
+  var t: Array<U64, 6> = [0; 6]
+  for (i in 0u32 until 6) { row6(t, a, b[i]) }
+  reduce6(r, t)
+}
+
+// Modular add and sub on reduced inputs, as carry chains with a masked correction.
+export fun add4(r: &mut Array<U64, 4>, a: &Array<U64, 4>, b: &Array<U64, 4>) {
+  var s: Array<U64, 4> = [0; 4]
+  var c = false
+  for (j in 0u32 until 4) {
+    val (sj, co) = addCarry(a[j], b[j], c)
+    s[j] = sj
+    c = co
+  }
+  var u: Array<U64, 4> = [0; 4]
+  var bw = false
+  for (j in 0u32 until 4) {
+    val (dj, bo) = subBorrow(s[j], P4[j], bw)
+    u[j] = dj
+    bw = bo
+  }
+  // a + b < 2p < 2^256, so no carry out; keep s when the subtraction borrowed
+  for (j in 0u32 until 4) { r[j] = select(bw, s[j], u[j]) }
+}
+
+export fun sub4(r: &mut Array<U64, 4>, a: &Array<U64, 4>, b: &Array<U64, 4>) {
+  var d: Array<U64, 4> = [0; 4]
+  var bw = false
+  for (j in 0u32 until 4) {
+    val (dj, bo) = subBorrow(a[j], b[j], bw)
+    d[j] = dj
+    bw = bo
+  }
+  // add p back when a < b
+  var c = false
+  for (j in 0u32 until 4) {
+    val (sj, co) = addCarry(d[j], select(bw, P4[j], 0), c)
+    r[j] = sj
+    c = co
+  }
+}

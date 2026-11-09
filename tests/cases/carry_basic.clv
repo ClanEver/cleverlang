@@ -1,0 +1,75 @@
+// Carry arithmetic and scalar builtins (SPEC-v1 §5): addCarry, subBorrow, select,
+// byteSwap; multi-limb add and sub written as carry chains.
+
+export fun ac64(a: U64, b: U64, c: Bool): (U64, Bool) = addCarry(a, b, c)
+export fun sb64(a: U64, b: U64, c: Bool): (U64, Bool) = subBorrow(a, b, c)
+export fun ac32(a: U32, b: U32, c: Bool): (U32, Bool) = addCarry(a, b, c)
+export fun sb32(a: U32, b: U32, c: Bool): (U32, Bool) = subBorrow(a, b, c)
+
+export fun bs16(x: U16): U16 = byteSwap(x)
+export fun bs32(x: U32): U32 = byteSwap(x)
+export fun bs64(x: U64): U64 = byteSwap(x)
+
+export fun sel64(c: Bool, x: U64, y: U64): U64 = select(c, x, y)
+export fun sel8(c: Bool, x: U8, y: U8): U8 = select(c, x, y)
+export fun sel128(c: Bool, x: U128, y: U128): U128 = select(c, x, y)
+export fun selBool(c: Bool, x: Bool, y: Bool): Bool = select(c, x, y)
+
+// both operands are evaluated, in order, before the choice: the unselected one can trap
+export fun selTrap(c: Bool, x: U64, y: U64): U64 = select(c, x + 1, y / x)
+
+// literals take their type from the other operands
+export fun lits(a: U64): (U64, Bool) = addCarry(a, 1, true)
+export fun folded(): (U32, Bool) = subBorrow(5u32, 7, true)
+
+export fun add4(r: &mut Array<U64, 4>, a: &Array<U64, 4>, b: &Array<U64, 4>): Bool {
+  val (s0, c0) = addCarry(a[0], b[0], false)
+  val (s1, c1) = addCarry(a[1], b[1], c0)
+  val (s2, c2) = addCarry(a[2], b[2], c1)
+  val (s3, c3) = addCarry(a[3], b[3], c2)
+  r[0] = s0; r[1] = s1; r[2] = s2; r[3] = s3
+  c3
+}
+
+export fun sub4(r: &mut Array<U64, 4>, a: &Array<U64, 4>, b: &Array<U64, 4>): Bool {
+  val (d0, b0) = subBorrow(a[0], b[0], false)
+  val (d1, b1) = subBorrow(a[1], b[1], b0)
+  val (d2, b2) = subBorrow(a[2], b[2], b1)
+  val (d3, b3) = subBorrow(a[3], b[3], b2)
+  r[0] = d0; r[1] = d1; r[2] = d2; r[3] = d3
+  b3
+}
+
+// the same chains as loops over six limbs
+export fun add6(r: &mut Array<U64, 6>, a: &Array<U64, 6>, b: &Array<U64, 6>): Bool {
+  var c = false
+  for (i in 0u32 until 6) {
+    val (s, co) = addCarry(a[i], b[i], c)
+    r[i] = s
+    c = co
+  }
+  c
+}
+
+export fun sub6(r: &mut Array<U64, 6>, a: &Array<U64, 6>, b: &Array<U64, 6>): Bool {
+  var c = false
+  for (i in 0u32 until 6) {
+    val (d, bo) = subBorrow(a[i], b[i], c)
+    r[i] = d
+    c = bo
+  }
+  c
+}
+
+// 32-bit limbs through a slice of any length
+export fun addN(r: &mut Slice<U32>, a: &Slice<U32>, b: &Slice<U32>): Bool
+  requires a.len == r.len && b.len == r.len
+{
+  var c = false
+  for (i in 0u64 until r.len) {
+    val (s, co) = addCarry(a[i], b[i], c)
+    r[i] = s
+    c = co
+  }
+  c
+}

@@ -378,3 +378,92 @@ def register(m):
         ("divEach", div_each, [[[100, 200, 300], [1, 2, 3]], [[100, 200, 300], [1, 0, 3]],
                                [[100, 200], [1, 2, 3]], [[], []]]),
     ]
+
+    # ------------------------------------------------------------------ carries (§5)
+    import random
+
+    def add_carry(w, a, b, c):
+        t = a + b + int(c)
+        return Tup((t % (1 << w), t >= (1 << w)))
+
+    def sub_borrow(w, a, b, c):
+        return Tup(((a - b - int(c)) % (1 << w), a < b + int(c)))
+
+    def bswap(w, x):
+        return int.from_bytes(x.to_bytes(w // 8, "little"), "big")
+
+    def grid(w):
+        """The edge grid of SPEC-v1 §5.3 and 200 fixed random triples."""
+        edges = [0, 1, (1 << w) - 2, (1 << w) - 1, 1 << (w - 1)]
+        out = [[a, b, c] for a in edges for b in edges for c in (False, True)]
+        rng = random.Random(0xC1E7E5 + w)
+        out += [[rng.getrandbits(w), rng.getrandbits(w), bool(rng.getrandbits(1))] for _ in range(200)]
+        return out
+
+    def limbs(x, n, w=64):
+        return [(x >> (w * i)) & ((1 << w) - 1) for i in range(n)]
+
+    def value(ls, w=64):
+        return sum(v << (w * i) for i, v in enumerate(ls))
+
+    def add_n(n, w=64):
+        def f(r, a, b):
+            t = value(a, w) + value(b, w)
+            return Out(t >> (w * n) != 0, ("r", limbs(t, n, w)))
+        return f
+
+    def sub_n(n, w=64):
+        def f(r, a, b):
+            t = value(a, w) - value(b, w)
+            return Out(t < 0, ("r", limbs(t % (1 << (w * n)), n, w)))
+        return f
+
+    def sel_trap(c, x, y):
+        first = add(64, x, 1)
+        second = div(y, x)
+        return first if c else second
+
+    def add_slices(r, a, b):
+        if not (len(a) == len(r)):
+            raise Trap("precondition failed")
+        if not (len(b) == len(r)):
+            raise Trap("precondition failed")
+        return add_n(len(r), 32)(r, a, b)
+
+    rng = random.Random(0xADD)
+    def rand_limbs(n):
+        return [rng.getrandbits(64) for _ in range(n)]
+    F4 = [M64] * 4
+    F6 = [M64] * 6
+    lim4 = [[[0] * 4, F4, [1, 0, 0, 0]], [[0] * 4, F4, F4], [[0] * 4, [0] * 4, [0] * 4],
+            [[0] * 4, [M64, M64, 0, 0], [1, 0, 0, 0]], [[0] * 4, [0, 0, 0, 1 << 63], [0, 0, 0, 1 << 63]],
+            [[0] * 4, [0] * 4, [1, 0, 0, 0]], [[0] * 4, [0, 1, 0, 0], [1, 0, 0, 0]]] + \
+           [[[0] * 4, rand_limbs(4), rand_limbs(4)] for _ in range(12)]
+    lim6 = [[[0] * 6, F6, [1, 0, 0, 0, 0, 0]], [[0] * 6, F6, F6], [[0] * 6, [0] * 6, [1] + [0] * 5],
+            [[0] * 6, [0] * 5 + [1], [1] + [0] * 5]] + \
+           [[[0] * 6, rand_limbs(6), rand_limbs(6)] for _ in range(12)]
+    CASE["carry_basic"] = [
+        ("ac64", lambda a, b, c: add_carry(64, a, b, c), grid(64)),
+        ("sb64", lambda a, b, c: sub_borrow(64, a, b, c), grid(64)),
+        ("ac32", lambda a, b, c: add_carry(32, a, b, c), grid(32)),
+        ("sb32", lambda a, b, c: sub_borrow(32, a, b, c), grid(32)),
+        ("bs16", lambda x: bswap(16, x), [[0], [1], [0x1234], [0xFF00], [M16]]),
+        ("bs32", lambda x: bswap(32, x), [[0], [1], [0x12345678], [0xFF000000], [M32]]),
+        ("bs64", lambda x: bswap(64, x), [[0], [1], [0x0102030405060708], [1 << 63], [M64]]),
+        ("sel64", lambda c, x, y: x if c else y, [[True, 1, 2], [False, 1, 2], [True, M64, 0]]),
+        ("sel8", lambda c, x, y: x if c else y, [[True, 255, 0], [False, 255, 0]]),
+        ("sel128", lambda c, x, y: x if c else y, [[True, M128, 1], [False, M128, 1 << 100]]),
+        ("selBool", lambda c, x, y: x if c else y,
+         [[True, True, False], [False, True, False], [True, False, True]]),
+        ("selTrap", sel_trap, [[True, 4, 20], [False, 4, 20], [True, 0, 20], [False, 0, 20],
+                               [False, M64, 20], [True, M64, 20]]),
+        ("lits", lambda a: add_carry(64, a, 1, True), [[0], [M64 - 1], [M64]]),
+        ("folded", lambda: sub_borrow(32, 5, 7, True), [[]]),
+        ("add4", add_n(4), lim4),
+        ("sub4", sub_n(4), lim4),
+        ("add6", add_n(6), lim6),
+        ("sub6", sub_n(6), lim6),
+        ("addN", add_slices, [[[0, 0, 0], [M32, M32, 1], [1, 0, 0]], [[0], [M32], [1]], [[], [], []],
+                              [[0, 0], [1, 2, 3], [1, 2]], [[0, 0], [1, 2], [1]],
+                              [[0] * 5, [M32] * 5, [M32] * 5]]),
+    ]
