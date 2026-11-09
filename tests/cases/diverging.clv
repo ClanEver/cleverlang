@@ -1,0 +1,52 @@
+// Operands whose every path returns (`if`/`when` with all-`return` branches) in every
+// operator position. Such an operand has no type of its own: it takes the type of the other
+// operand or of what the operator needs (Elab `untypedDiv`), and the operation itself is
+// never reached, so each call returns the value of the branch taken.
+
+data R(val a: U32, val b: U32)
+
+// the other operand gives the type, on either side
+export fun cmpLeft(c: Bool, x: U32): Bool = (if (c) { return true } else { return false }) < x
+export fun cmpRight(c: Bool, x: U32): Bool = x > (if (c) { return true } else { return false })
+export fun addLeft(c: Bool, x: U32): U32 {
+  val y = (if (c) { return 1u32 } else { return 2u32 }) + x
+  y
+}
+export fun whenLeft(c: Bool, x: U32): Bool =
+  (when { c -> { return true } else -> { return false } }) >= x
+export fun nested(c: Bool, x: U32): U32 = ((if (c) { return 3u32 } else { return 4u32 }) * 3u32) + x
+export fun fieldRight(c: Bool): U32 =
+  (if (c) { return 5u32 } else { return 6u32 }) + R(a = 1u32, b = 2u32).a
+export fun mulHiLeft(c: Bool, x: U64): U64 = mulHi(if (c) { return 7u64 } else { return 8u64 }, x)
+export fun mulWideLeft(c: Bool, x: U64): U64 =
+  mulWide(if (c) { return 9u64 } else { return 10u64 }, x).truncU64()
+
+// the operator gives the type: shift and rotate amounts, casts, indices, `for` bounds
+export fun shiftAmount(c: Bool, x: U64): U64 = x << (if (c) { return 11u64 } else { return 12u64 })
+export fun rotAmount(c: Bool, x: U64): U64 = rotl(x, if (c) { return 13u64 } else { return 14u64 })
+export fun castRecv(c: Bool): U64 = (if (c) { return 15u64 } else { return 16u64 }).toU64()
+export fun truncRecv(c: Bool): U32 = (if (c) { return 17u32 } else { return 18u32 }).truncU32()
+export fun indexDiv(c: Bool): U64 {
+  val a = [1u64, 2u64, 3u64]
+  a[if (c) { return 19u64 } else { return 20u64 }]
+}
+export fun forLow(c: Bool): U32 {
+  var s = 0u32
+  for (i in (if (c) { return 21u32 } else { return 22u32 }) until 5u32) {
+    s = s + i
+  }
+  s
+}
+
+// nothing gives a type: the whole operation diverges with the operand
+export fun cmpBoth(c: Bool): Bool =
+  (if (c) { return true } else { return false }) == (if (c) { return false } else { return true })
+export fun addBoth(c: Bool): U32 =
+  (if (c) { return 23u32 } else { return 24u32 }) + (if (c) { return 25u32 } else { return 26u32 })
+export fun shiftValue(c: Bool, x: U64): U64 = x + ((if (c) { return 27u64 } else { return 28u64 }) >> 3u64)
+export fun negOperand(c: Bool, x: U32): U32 = -(if (c) { return 29u32 } else { return 30u32 }) + x
+export fun forBoth(c: Bool): U32 {
+  for (i in (if (c) { return 31u32 } else { return 32u32 }) until (if (c) { return 0u32 } else { return 1u32 })) {
+  }
+  0u32
+}

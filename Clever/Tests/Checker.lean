@@ -493,6 +493,48 @@ def ctl : List SD := [
   "expected U64, found Bool"
 #guard hasErr [fn "f" [own "x" tU64] none [val_ "y" (ite tt (v "x") (blk [ex tt]))]]
   "expected U64, found Bool"
+-- an operand that diverges with no type of its own (an all-`return` `if`) takes its type
+-- from the other operand, whichever side it is on (fuzz regression
+-- elab_diverging_if_left_operand); if nothing gives it one, the operation diverges untyped
+def allRet (a b : SE) : SE := ite (v "c") (blk [ret a]) (blk [ret b])
+def dvg : List SD := [
+  fnE "cmpLeft" [own "c" tBool, own "x" tU32] (some tBool) (lt (allRet tt ff) (v "x")),
+  fnE "cmpRight" [own "c" tBool, own "x" tU32] (some tBool) (gt (v "x") (allRet tt ff)),
+  fn "addLeft" [own "c" tBool, own "x" tU32] (some tU32)
+    [val_ "y" (add (allRet (n 1) (n 2)) (v "x")), ex (v "y")],
+  fnE "cmpBoth" [own "c" tBool] (some tBool) (eq (allRet tt ff) (allRet ff tt)),
+  fnE "addBoth" [own "c" tBool] (some tU32) (add (allRet (n 1) (n 2)) (allRet (n 3) (n 4))),
+  fnE "amount" [own "c" tBool, own "x" tU64] (some tU64) (shl (v "x") (allRet (n 5) (n 6))),
+  fnE "cast" [own "c" tBool] (some tU64) (meth (allRet (n 7) (n 8)) "toU64"),
+  fnE "index" [own "c" tBool, own "a" (tArr tU64 2)] (some tU64) (idx (v "a") (allRet (n 9) (n 1))),
+  fnE "negUntyped" [own "c" tBool, own "x" tU32] (some tU32) (add (neg (allRet (n 1) (n 2))) (v "x")),
+  fn "bounds" [own "c" tBool] (some tU32)
+    [for_ "i" (allRet (n 3) (n 4)) (allRet (n 5) (n 6)) [], ex (u32 0)]]
+#guard ok dvg
+#guard [true, false].map (fun b => run dvg "cmpLeft" [.bool b, U .w32 4]) == ["true", "false"]
+#guard [true, false].map (fun b => run dvg "addLeft" [.bool b, U .w32 4]) == ["1", "2"]
+#guard [true, false].map (fun b => run dvg "addBoth" [.bool b]) == ["1", "2"]
+#guard run dvg "cmpBoth" [.bool true] == "true"
+#guard run dvg "amount" [.bool false, U64 1] == "6"
+#guard run dvg "cast" [.bool true] == "7"
+#guard run dvg "index" [.bool true, .array .u64 [U64 0, U64 0]] == "9"
+#guard run dvg "negUntyped" [.bool false, U .w32 0] == "2"
+#guard run dvg "bounds" [.bool true] == "3"
+-- the diverging left operand is retyped to U32 (invariant 8), like a diverging branch
+#guard (match funcBody dvg "cmpLeft" with
+  | some (.block _ [.expr _ (.binary .bool _ .ult (.ite (.uint .w32) ..) (.var (.uint .w32) ..))] _) => true
+  | _ => false)
+-- an untyped field / index receiver takes the expected type of the read
+#guard run [data_ "P" [("a", tU32)], fn "f" [own "c" tBool, own "x" tU32] (some tU32)
+    [valT "y" tU32 (fld (allRet (n 1) (n 2)) "a"), ex (add (v "y") (v "x"))]] "f" [.bool false, U .w32 0] == "2"
+-- a non-diverging Unit operand is still rejected next to an untyped one
+#guard hasErr [fn "u" [] none [], fnE "f" [own "c" tBool] (some tBool) (eq (allRet tt ff) (call "u" []))]
+  "cannot compare values of type Unit"
+-- an untyped operand never supplies a literal's type
+#guard hasErr [fnE "f" [own "c" tBool] (some tBool) (lt (allRet tt ff) (n 4))]
+  "cannot infer the type of integer literal `4`"
+#guard hasErr [fnE "f" [own "c" tBool] (some tBool) (lt (n 4) (allRet tt ff))]
+  "cannot infer the type of integer literal `4`"
 -- Unit function: last expression value is discarded
 #guard run [fnE "g" [] (some tU64) (u64 4), fn "f" [] none [ex (call "g" [])]] "f" [] == "()"
 -- statements after a `return` are dropped

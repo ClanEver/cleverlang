@@ -11,6 +11,10 @@
 // Expected: `clever check` succeeds; `cmpLeft true 4` and `addLeft true 4` return from
 // the taken branch (`true` and `1`), like their mirrored forms.
 // Actual: `clever check` fails at `cmpLeft` and, with `cmpLeft` removed, at `addLeft`.
+//
+// Fixed: an operand that diverges with no type of its own (`Elab.untypedDiv`) no longer
+// fixes the pair's type; the other operand does and the `if` is retyped (invariant 8).
+// The Lean model also drops the dead `do` steps after such an operand.
 
 export fun cmpRight(c: Bool, x: U32): Bool = x > (if (c) { return true } else { return false })
 

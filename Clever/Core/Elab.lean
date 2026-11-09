@@ -118,6 +118,15 @@ partial def retype (e : Expr) (t : Ty) : Expr :=
   | .unreachable _ => .unreachable t
   | _ => .block t [.expr {} e] (.unreachable t)
 
+/-- A diverging expression with no type of its own: every path returns and nothing gave it a
+type, so it has the placeholder type `Unit` (e.g. `if (c) { return 1 } else { return 2 }`
+elaborated with no expected type). Like a diverging branch (invariant 8), it takes whatever
+type its context needs: an operand like this never fixes the type of an operator, the other
+operand or the operator does, and if nothing does, the operation is untyped and diverging
+too (its result is retyped once something expects a type). `Unit` is never a valid operand
+where this is used, so it cannot make an ill-typed program well typed. -/
+def untypedDiv (e : Expr) : Bool := e.ty == .unit && divE e
+
 def nestIte (ty : Ty) : List Expr → List Expr → Expr → Expr
   | c :: cs, b :: bs, el => .ite ty c b (nestIte ty cs bs el)
   | _, _, el => el
@@ -875,6 +884,7 @@ partial def elabExpr (e : Syntax.Expr) (exp : Option Ty) : ElabM Expr := do
   | .methodCall p r m args => elabMethod p r m args exp
   | .field p r n => do
     let r' ← elabExpr r none
+    if untypedDiv r' then return retype r' (exp.getD .unit)
     let .record rn := r'.ty | throwAt p s!"cannot read field `{n}` of a value of type {r'.ty}"
     let dd ← getData p rn
     let some (i, ft) := dd.field? n | throwAt p s!"record `{rn}` has no field `{n}`"
@@ -882,6 +892,9 @@ partial def elabExpr (e : Syntax.Expr) (exp : Option Ty) : ElabM Expr := do
     pure (.field ft r' rn n i)
   | .index p a i => do
     let a' ← elabExpr a none
+    if untypedDiv a' then
+      let _ ← elabIndex i
+      return retype a' (exp.getD .unit)
     let some (et, len) := a'.ty.array? | throwAt p s!"cannot index a value of type {a'.ty}"
     let i' ← elabIndex i
     expectTy p exp et
@@ -936,10 +949,12 @@ partial def elabUnary (p : Pos) (op : Syntax.UnOp) (a : Syntax.Expr) (exp : Opti
   match op with
   | .neg =>
     let a' ← elabExpr a exp
+    if untypedDiv a' then return a'
     let some w := a'.ty.width? | throwAt p s!"unary `-` needs an unsigned integer, found {a'.ty}"
     mkBinary p .subChecked (.lit (.uint w) 0) a'
   | .bnot =>
     let a' ← elabExpr a exp
+    if untypedDiv a' then return a'
     unless a'.ty.isUInt do throwAt p s!"`~` needs an unsigned integer, found {a'.ty} (use `!` for Bool)"
     pure (.unary a'.ty .bnot a')
   | .not =>
@@ -947,7 +962,11 @@ partial def elabUnary (p : Pos) (op : Syntax.UnOp) (a : Syntax.Expr) (exp : Opti
     let a' ← elabExpr a (some .bool)
     pure (.unary .bool .not a')
 
-/-- Elaborate two operands that must have the same type. -/
+/-- Elaborate two operands that must have the same type. Without an expected type, the left
+operand fixes it, or the right one if only the left needs context. An operand that diverges
+with no type of its own (`untypedDiv`) fixes nothing: the other operand is elaborated
+without an expected type and the diverging one is retyped to it (invariant 8). If both are
+like that, both stay untyped; the caller then has an operation that is never reached. -/
 partial def elabPair (l r : Syntax.Expr) (exp : Option Ty) : ElabM (Expr × Expr) := do
   match exp with
   | some t =>
@@ -955,19 +974,18 @@ partial def elabPair (l r : Syntax.Expr) (exp : Option Ty) : ElabM (Expr × Expr
     let r' ← elabExpr r (some t)
     pure (l', r')
   | none =>
-    if needsContext l && !needsContext r then
-      let r' ← elabExpr r none
-      let l' ← elabExpr l (some r'.ty)
-      pure (l', r')
-    else
-      let l' ← elabExpr l none
-      let r' ← elabExpr r (some l'.ty)
-      pure (l', r')
+    let leftFirst := !(needsContext l && !needsContext r)
+    let (a, b) := if leftFirst then (l, r) else (r, l)
+    let a' ← elabExpr a none
+    let b' ← elabExpr b (if untypedDiv a' then none else some a'.ty)
+    let a' := if untypedDiv a' then retype a' b'.ty else a'
+    pure (if leftFirst then (a', b') else (b', a'))
 
 /-- A shift / rotate amount for a value of type `t`: same type, narrower ones zero-extended. -/
 partial def elabAmount (r : Syntax.Expr) (t : Ty) : ElabM Expr := do
   if needsContext r then return ← elabExpr r (some t)
   let a ← elabExpr r none
+  if untypedDiv a then return retype a t
   match a.ty, t with
   | .uint wa, .uint w =>
     if wa == w then pure a
@@ -986,6 +1004,8 @@ partial def elabBinary (p : Pos) (op : Syntax.BinOp) (l r : Syntax.Expr) (exp : 
   | .eq | .ne | .lt | .le | .gt | .ge =>
     expectTy p exp .bool
     let (l', r') ← elabPair l r none
+    -- both operands diverge untyped: the comparison is never reached
+    if untypedDiv l' && untypedDiv r' then return retype l' .bool
     let ordering := !(op == .eq || op == .ne)
     match l'.ty with
     | .uint _ => pure ()
@@ -995,11 +1015,15 @@ partial def elabBinary (p : Pos) (op : Syntax.BinOp) (l r : Syntax.Expr) (exp : 
     mkBinary p (arithOp op) l' r'
   | .shl | .shr =>
     let v ← elabExpr l exp
+    if untypedDiv v then
+      let _ ← elabExpr r none
+      return v
     unless v.ty.isUInt do throwAt p s!"`{op.toString}` needs an unsigned integer, found {v.ty}"
     let amt ← elabAmount r v.ty
     mkBinary p (arithOp op) v amt
   | _ =>
     let (l', r') ← elabPair l r exp
+    if untypedDiv l' && untypedDiv r' then return l'
     let bitwise := op == .band || op == .bor || op == .bxor
     match l'.ty with
     | .uint _ => pure ()
@@ -1010,6 +1034,7 @@ partial def elabBinary (p : Pos) (op : Syntax.BinOp) (l r : Syntax.Expr) (exp : 
 
 partial def elabIndex (i : Syntax.Expr) : ElabM Expr := do
   let i' ← if needsContext i then elabExpr i (some .u64) else elabExpr i none
+  if untypedDiv i' then return retype i' .u64
   unless i'.ty.isUInt do throwAt i.pos s!"array index must be an unsigned integer, found {i'.ty}"
   pure i'
 
@@ -1286,6 +1311,7 @@ partial def elabIntrinsic (p : Pos) (op : Intrinsic) (args : List Syntax.Arg) (e
       | .mulWide, some t => throwAt p s!"type mismatch: expected {t}, found the result of `mulWide`"
       | _, e => pure e
     let (a', b') ← elabPair a b opExp
+    if untypedDiv a' && untypedDiv b' then return a'
     let some w := a'.ty.width? | throwAt p s!"`{op.name}` needs unsigned integers, found {a'.ty}"
     let some w2 := w.double? | throwAt p s!"`{op.name}` is not supported on U128"
     let rt := if op == .mulHi then a'.ty else .uint w2
@@ -1293,6 +1319,9 @@ partial def elabIntrinsic (p : Pos) (op : Intrinsic) (args : List Syntax.Arg) (e
     pure (.intrinsic rt op [a', b'])
   | .rotl | .rotr =>
     let x ← elabExpr a exp
+    if untypedDiv x then
+      let _ ← elabExpr b none
+      return x
     unless x.ty.isUInt do throwAt p s!"`{op.name}` needs an unsigned integer, found {x.ty}"
     let k ← elabAmount b x.ty
     pure (.intrinsic x.ty op [x, k])
@@ -1307,6 +1336,7 @@ partial def elabMethod (p : Pos) (recv : Syntax.Expr) (m : String) (args : List 
     expectTy p exp t
     if !isTrunc && needsContext recv then return ← elabExpr recv (some t)
     let r ← elabExpr recv none
+    if untypedDiv r then return retype r t
     match r.ty with
     | .uint wr =>
       if isTrunc then
@@ -1423,7 +1453,11 @@ partial def elabStmt (s : Syntax.Stmt) : ElabM (List Stmt) := do
           let lo' ← elabExpr lo (some .u64)
           let hi' ← elabExpr hi (some .u64)
           pure (lo', hi')
-        else elabPair lo hi none
+        else do
+          let (lo', hi') ← elabPair lo hi none
+          -- both bounds diverge untyped: the loop is never reached; any width will do
+          if untypedDiv lo' && untypedDiv hi' then pure (retype lo' .u64, retype hi' .u64)
+          else pure (lo', hi')
     let w ← match lo'.ty with
       | .uint .w32 => pure Width.w32
       | .uint .w64 => pure Width.w64

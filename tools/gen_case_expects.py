@@ -736,6 +736,34 @@ CASE["returns"] = [
     ("checkSmall", r_check_small, [[5], [100], [50]]),
 ]
 
+# ---- diverging: an all-`return` operand returns the taken branch's value ----
+def taken(a, b):
+    return lambda c, *_: a if c else b
+
+
+CASE["diverging"] = [
+    ("cmpLeft", taken(True, False), [[True, 4], [False, 4]]),
+    ("cmpRight", taken(True, False), [[True, 4], [False, 4]]),
+    ("addLeft", taken(1, 2), [[True, 4], [False, M32]]),
+    ("whenLeft", taken(True, False), [[True, 4], [False, 0]]),
+    ("nested", taken(3, 4), [[True, M32], [False, 0]]),
+    ("fieldRight", taken(5, 6), [[True], [False]]),
+    ("mulHiLeft", taken(7, 8), [[True, M64], [False, 2]]),
+    ("mulWideLeft", taken(9, 10), [[True, M64], [False, 2]]),
+    ("shiftAmount", taken(11, 12), [[True, 1], [False, M64]]),
+    ("rotAmount", taken(13, 14), [[True, 1], [False, 3]]),
+    ("castRecv", taken(15, 16), [[True], [False]]),
+    ("truncRecv", taken(17, 18), [[True], [False]]),
+    ("indexDiv", taken(19, 20), [[True], [False]]),
+    ("forLow", taken(21, 22), [[True], [False]]),
+    ("cmpBoth", taken(True, False), [[True], [False]]),
+    ("addBoth", taken(23, 24), [[True], [False]]),
+    ("shiftValue", taken(27, 28), [[True, M64], [False, 0]]),
+    ("negOperand", taken(29, 30), [[True, 0], [False, M32]]),
+    ("forBoth", taken(31, 32), [[True], [False]]),
+]
+
+
 # ---- evalorder ----
 def e_idx_before_value(i, x):
     chkidx(4, i)

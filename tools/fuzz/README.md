@@ -81,8 +81,11 @@ Unsuffixed literals are printed only where Elab gives them a type from context
 else they get a suffix.
 
 **ALL_DIVERGE**: an `if` / `when` expression whose branches all `return` is not
-generated, because Elab types it `Unit` when it is the left operand of a binary
-operator (regression `elab_diverging_if_left_operand`).
+generated. Such an expression has no type of its own: Elab now types it from the other
+operand or the operator (regression `elab_diverging_if_left_operand`, fixed;
+`tests/cases/diverging.clv` covers every operator position), but where nothing gives it a
+type (`val x = <it>`, an array made of it) it stays `Unit`, and `LitFixer` does not model
+which positions are which.
 
 ## Reducing
 

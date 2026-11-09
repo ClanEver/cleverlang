@@ -1,0 +1,76 @@
+>>> cmpLeft true 4
+true
+>>> cmpLeft false 4
+false
+>>> cmpRight true 4
+true
+>>> cmpRight false 4
+false
+>>> addLeft true 4
+1
+>>> addLeft false 4294967295
+2
+>>> whenLeft true 4
+true
+>>> whenLeft false 0
+false
+>>> nested true 4294967295
+3
+>>> nested false 0
+4
+>>> fieldRight true
+5
+>>> fieldRight false
+6
+>>> mulHiLeft true 18446744073709551615
+7
+>>> mulHiLeft false 2
+8
+>>> mulWideLeft true 18446744073709551615
+9
+>>> mulWideLeft false 2
+10
+>>> shiftAmount true 1
+11
+>>> shiftAmount false 18446744073709551615
+12
+>>> rotAmount true 1
+13
+>>> rotAmount false 3
+14
+>>> castRecv true
+15
+>>> castRecv false
+16
+>>> truncRecv true
+17
+>>> truncRecv false
+18
+>>> indexDiv true
+19
+>>> indexDiv false
+20
+>>> forLow true
+21
+>>> forLow false
+22
+>>> cmpBoth true
+true
+>>> cmpBoth false
+false
+>>> addBoth true
+23
+>>> addBoth false
+24
+>>> shiftValue true 18446744073709551615
+27
+>>> shiftValue false 0
+28
+>>> negOperand true 0
+29
+>>> negOperand false 4294967295
+30
+>>> forBoth true
+31
+>>> forBoth false
+32
