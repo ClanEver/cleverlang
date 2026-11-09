@@ -1,4 +1,5 @@
 import Std.Data.HashMap
+import Std.Data.HashSet
 import Clever.Core.Core
 import Clever.Flow.IR
 
@@ -10,7 +11,9 @@ and has `Module.target = none`. Only the **exact** typing forms of `IR.lean` are
 
 ## Storage of Core bindings
 * own scalar parameters and immutable scalar `val`s: plain operands (a temp or an immediate);
-* `var` scalars: a *slot* (mutable local);
+* `var` scalars: a *slot* (mutable local). Reading one yields the slot itself; wherever a later
+  evaluation step could overwrite it before the value is used (a later operand containing a
+  call or a block), the value is first copied into a temp ("snapshot");
 * aggregates (`let` of an array/record, any by-value aggregate parameter) and every `&`/`&mut`
   parameter: memory, addressed by a `ptr` local;
 * `Unit` values do not exist at all (no local, no parameter, no result), whatever their mode.
@@ -89,6 +92,7 @@ structure St where
   code     : Array Inst := #[]
   labels   : Nat := 0
   vars     : Std.HashMap String Binding := {}
+  varSlots : Std.HashSet LocalId := {}
   dataPtrs : Std.HashMap String LocalId := {}
 
 abbrev M := ReaderT Ctx (StateT St (Except String))
@@ -122,6 +126,11 @@ def newLabel (pfx : String) : M String := do
 
 def bindVar (n : String) (b : Binding) : M Unit :=
   modify fun s => { s with vars := s.vars.insert n b }
+
+def localTy (id : LocalId) : M VTy := do
+  match (← get).locals[id]? with
+  | some l => pure l.ty
+  | none => fail s!"unknown local {id}"
 
 def wOfTy (t : Ty) : M W :=
   match scalarW? t with
@@ -177,6 +186,18 @@ def indexAddr (a : Addr) (i : Operand) (scale : Nat) : M Addr := do
     let p ← materialize a
     pure { base := p, index := some i, scale }
 
+/-- Copy a `var` slot into a temp so that later writes to the slot do not affect it. -/
+def stabilize (o : Operand) : M Operand := do
+  match o with
+  | .local id =>
+    if (← get).varSlots.contains id then
+      let ty ← localTy id
+      let d ← fresh ty "snap"
+      emit (.mov d o)
+      pure (.local d)
+    else pure o
+  | _ => pure o
+
 def valueOperand : Value → Option Operand
   | .bool b => some (.imm .w1 (if b then 1 else 0))
   | .uint w n => some (.imm (wOf w) n)
@@ -225,6 +246,33 @@ def dummy (t : Ty) : M (Option Operand) := do
   match scalarW? t with
   | some w => pure (some (.imm w 0))
   | none => if t.isUnit then pure none else fail s!"dummy of aggregate type {t}"
+
+/-- Can evaluating `e` write a local slot? (`false` is conservative: calls and blocks.) -/
+partial def pureE : Core.Expr → Bool
+  | .lit .. | .boolLit .. | .unit _ | .var .. | .const .. | .unreachable _ => true
+  | .unary _ _ a | .cast _ _ a | .field _ a _ _ _ => pureE a
+  | .binary _ _ _ a b => pureE a && pureE b
+  | .intrinsic _ _ as | .record _ _ as | .arrayLit _ as => as.all pureE
+  | .arrayRepeat _ e _ => pureE e
+  | .index _ _ a i _ => pureE a && pureE i
+  | .ite _ c a b => pureE c && pureE a && pureE b
+  | .call .. | .block .. => false
+
+partial def placePure : Core.Place → Bool
+  | .var .. | .const .. => true
+  | .index _ _ b i _ => placePure b && pureE i
+  | .field _ b _ _ _ => placePure b
+
+def argPure : Core.CallArg → Bool
+  | .val e | .refTemp e => pureE e
+  | .ref p | .refMut p => placePure p
+
+/-- Reads of memory places whose value can be copied straight into another place. -/
+partial def isPlaceRead : Core.Expr → Bool
+  | .var .. | .const .. => true
+  | .field _ r _ _ _ => isPlaceRead r
+  | .index _ _ a i _ => isPlaceRead a && pureE i
+  | _ => false
 
 mutual
 
@@ -313,6 +361,7 @@ partial def scalars (es : List Core.Expr) : M (List (Option Operand)) := do
   | [] => pure []
   | e :: rest =>
     let v ← scalar e
+    let v ← if rest.all pureE then pure v else v.mapM stabilize
     pure (v :: (← scalars rest))
 
 partial def binary (op : Core.BinOp) (l r : Core.Expr) : M (Option Operand) := do
@@ -326,6 +375,7 @@ partial def binary (op : Core.BinOp) (l r : Core.Expr) : M (Option Operand) := d
     pure (some (.local s))
   | _ =>
     let lv ← need (← scalar l)
+    let lv ← if pureE r then pure lv else stabilize lv
     let rv ← need (← scalar r)
     let w ← wOfTy l.ty
     let res ← match op with
@@ -383,7 +433,8 @@ partial def binary (op : Core.BinOp) (l r : Core.Expr) : M (Option Operand) := d
 /-- Address of `arr[idx]` (with its bounds check). -/
 partial def elemAddr (arr idx : Core.Expr) (chk : Bool) : M Addr := do
   let some (et, len) := arr.ty.array? | fail s!"indexing a non-array of type {arr.ty}"
-  let a ← aggPtr arr
+  -- the array is evaluated before the index; copy it if the index could modify it
+  let a ← if pureE idx then aggPtr arr else aggCopy arr
   let i ← need (← scalar idx)
   let iw ← wOfTy idx.ty
   if chk then boundsCheck i iw len
@@ -526,6 +577,7 @@ instructions to run after the call (copy-back of `&mut` scalar slots). -/
 partial def callArgs : List (Core.Param × Core.CallArg) → M (List Operand × List Inst)
   | [] => pure ([], [])
   | (p, a) :: rest => do
+    let restPure := rest.all fun (_, a) => argPure a
     let (here, post) ← match a with
       | .val e =>
         if p.ty.isUnit || e.ty.isUnit then do effect e; pure ([], [])
@@ -534,6 +586,7 @@ partial def callArgs : List (Core.Param × Core.CallArg) → M (List Operand × 
           pure ([c.base], [])
         else do
           let v ← need (← scalar e)
+          let v ← if restPure then pure v else stabilize v
           pure ([v], [])
       | .ref pl => do
         let o ← refPtr pl
@@ -588,6 +641,7 @@ partial def placeLoc (p : Core.Place) : M Loc := do
     let .mem a ← placeLoc base | fail "indexing a place that is not in memory"
     let some (et, len) := base.ty.array? | fail s!"indexing a non-array of type {base.ty}"
     let i ← need (← scalar idx)
+    let i ← stabilize i
     let iw ← wOfTy idx.ty
     if chk then boundsCheck i iw len
     pure (.mem (← indexAddr a i (← sizeOf et)))
@@ -604,8 +658,12 @@ partial def assign (p : Core.Place) (v : Core.Expr) : M Unit := do
     | .mem a =>
       if v.ty.isAggregate then
         let n ← sizeOf v.ty
-        let tmp ← aggCopy v
-        if n > 0 then emit (.memcpy a tmp n)
+        if isPlaceRead v then
+          let src ← aggPtr v
+          if n > 0 then emit (.memcpy a src n)
+        else
+          let tmp ← aggCopy v
+          if n > 0 then emit (.memcpy a tmp n)
       else storeTy v.ty a (← scalar v)
 
 partial def retE (v : Core.Expr) : M Unit := do
@@ -635,14 +693,17 @@ partial def stmt (s : Core.Stmt) : M Unit := do
         let w ← wOfTy ty
         let sl ← fresh (.bv w) name true
         emit (.mov sl v)
+        modify fun s => { s with varSlots := s.varSlots.insert sl }
         bindVar name (.slot sl w)
       else
-        bindVar name (.val (some v))
+        bindVar name (.val (some (← stabilize v)))
   | .assign _ p v => assign p v
   | .forRange _ var w lo hi body =>
     let fw := wOf w
     let lv ← need (← scalar lo)
+    let lv ← if pureE hi then pure lv else stabilize lv
     let hv ← need (← scalar hi)
+    let hv ← stabilize hv
     let i ← fresh (.bv fw) var true
     emit (.mov i lv)
     let exit ← newLabel "for_end"

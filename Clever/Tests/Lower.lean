@@ -690,7 +690,14 @@ def progSum : Program := { funcs := [
      .forRange {} "i" .w32 (L .w32 0) (V U32 "n")
        [.forRange {} "j" .w32 (L .w32 0) (V U32 "i")
          [setv "c" U32 (Bin U32 .addChecked (V U32 "c") (L .w32 1))]]]
-    (V U32 "c"))] }
+    (V U32 "c")),
+  -- the bound is evaluated once even if the body changes the variable it came from
+  fn "bound" [prm "n" U64] U64 (blk U64
+    [letm "hi" U64 (V U64 "n"), letm "k" U64 (L64 0),
+     .forRange {} "i" .w64 (L64 0) (V U64 "hi")
+       [setv "hi" U64 (Bin U64 .addChecked (V U64 "hi") (L64 1)),
+        setv "k" U64 (Bin U64 .addChecked (V U64 "k") (L64 1))]]
+    (Bin U64 .addChecked (Bin U64 .mulChecked (V U64 "k") (L64 1000)) (V U64 "hi")))] }
 
 def progShort : Program := { funcs := [
   fn "sc" [prm "a" U64, prm "b" U64] .bool
@@ -795,6 +802,13 @@ def progBorrow : Program := {
      .expr {} (callE .unit "bumpv" [.refMut (.var U64 "v" .own)])]
     (V U64 "v")),
   fn "rt" [prm "a" U64, prm "b" U64] U64 (callE U64 "rd" [.refTemp (Bin U64 .addChecked (V U64 "a") (V U64 "b"))]),
+  -- a slot read must be snapshotted before a later operand mutates it
+  fn "bumpRet" [prm "x" U64 .refMut] U64 (blk U64
+    [setv "x" U64 (Bin U64 .addChecked (V U64 "x" .refMut) (L64 10)) .refMut] (L64 0)),
+  fn "hz" [] U64 (blk U64
+    [letm "x" U64 (L64 1),
+     letv "y" U64 (Bin U64 .addChecked (V U64 "x") (callE U64 "bumpRet" [.refMut (.var U64 "x" .own)]))]
+    (Bin U64 .addChecked (Bin U64 .mulChecked (V U64 "y") (L64 100)) (V U64 "x"))),
   -- &mut of an element of a &mut parameter, bounds-checked at the call
   fn "incAt" [prm "a" A3 .refMut, prm "i" U64] .unit (blk .unit
     [.expr {} (callE .unit "bumpv" [.refMut (pidx U64 (.var A3 "a" .refMut) (V U64 "i"))])] unitE)] }
@@ -838,7 +852,8 @@ def lowerTests : Except String (List String) := do
   let ops ← opsTest
   log := log.push s!"core ops: {ops} runs agree with the reference"
   let progs : List (String × Program × List (String × List Value × String)) := [
-    ("sum", progSum, [("sum", [u64 10], "45"), ("sum", [u64 0], "0"), ("tri", [u .w32 6], "15")]),
+    ("sum", progSum, [("sum", [u64 10], "45"), ("sum", [u64 0], "0"), ("tri", [u .w32 6], "15"),
+                      ("bound", [u64 4], "4008")]),
     ("short", progShort, [("sc", [u64 0, u64 5], "false"), ("sc", [u64 2, u64 4], "true"),
        ("sc", [u64 2, u64 5], "false"), ("so", [u64 0, u64 5], "true"),
        ("so", [u64 5, u64 5], "false"), ("notb", [vb true, vb true], "true"),
@@ -868,7 +883,7 @@ def lowerTests : Except String (List String) := do
        ("inc", [.array U64 [u64 1, u64 2, u64 3], u64 2], "()\na = [1, 2, 4]"),
        ("inc", [.array U64 [u64 1, u64 2, u64 3], u64 3], "trap: index out of bounds"),
        ("k", [u64 3], "45"), ("kref", [], "80"), ("sref", [], "5"), ("twice", [], "3"),
-       ("bumpv", [u64 41], "()\nx = 42"), ("rt", [u64 4, u64 5], "9"),
+       ("bumpv", [u64 41], "()\nx = 42"), ("rt", [u64 4, u64 5], "9"), ("hz", [], "111"),
        ("incAt", [.array U64 [u64 1, u64 2, u64 3], u64 1], "()\na = [1, 3, 3]"),
        ("incAt", [.array U64 [u64 1, u64 2, u64 3], u64 5], "trap: index out of bounds")]),
     ("misc", progMisc, [("mh", [u64 M64, u64 M64], s!"{M64 - 1}"),
