@@ -943,6 +943,48 @@ where
     | 0, acc => acc
     | k + 1, acc => readBytes off k (acc * 256 + (M.get! (off + k)).toNat)
 
+/-- Map logical (Lower-convention) arguments onto the actual Flow parameter types of a
+possibly legalized function: a `bv w` value goes into one wider-or-equal `bv v` parameter
+(widened booleans / small ints), or is split into `w / v` narrower `bv v` limbs, low first
+(wasm `i128 → (lo, hi)`, wgsl 32-bit limbs). -/
+partial def adaptArgs (fn : String) : List Val → List VTy → Except String (List Val)
+  | [], [] => pure []
+  | .ptr a :: ls, .ptr :: ts => do pure (.ptr a :: (← adaptArgs fn ls ts))
+  | .bv w n :: ls, .bv v :: ts => do
+    if w.bits ≤ v.bits then pure (.bv v n :: (← adaptArgs fn ls ts))
+    else if w.bits % v.bits == 0 then
+      let k := w.bits / v.bits
+      let more := ts.take (k - 1)
+      unless more.length == k - 1 && more.all (· == .bv v) do
+        throw s!"Interp: cannot split a {w} argument of `{fn}` into {v} parameters"
+      let limbs := (List.range k).map fun j => Val.bv v ((n >>> (j * v.bits)) % v.modulus)
+      pure (limbs ++ (← adaptArgs fn ls (ts.drop (k - 1))))
+    else throw s!"Interp: cannot pass a {w} argument of `{fn}` as {v}"
+  | ls, ts => throw s!"Interp: Flow parameters {ts} of `{fn}` do not match the Core \
+      signature (remaining logical arguments {ls})"
+
+/-- Inverse of `adaptArgs` for a function's results: rebuild the logical scalar results of
+widths `ws` from the actual Flow results. -/
+partial def combineResults (fn : String) : List W → List Val → Except String (List Nat)
+  | [], [] => pure []
+  | w :: ws, .bv v n :: rs => do
+    if w.bits ≤ v.bits then
+      unless n < w.modulus do
+        throw s!"Interp: result {n} of `{fn}` does not fit its Core type width {w}"
+      pure (n :: (← combineResults fn ws rs))
+    else if w.bits % v.bits == 0 then
+      let k := w.bits / v.bits
+      let limbs := (Val.bv v n :: rs).take k
+      unless limbs.length == k && limbs.all (fun l => l.hasTy (.bv v)) do
+        throw s!"Interp: missing or ill-typed result limbs of `{fn}`"
+      let n := limbs.foldr (fun l acc => match l with
+        | .bv _ x => (acc <<< v.bits) + x
+        | .ptr _ => acc) 0
+      pure (n :: (← combineResults fn ws (rs.drop (k - 1))))
+    else throw s!"Interp: cannot read a {w} result of `{fn}` from {v}"
+  | ws, rs => throw s!"Interp: Flow results {rs} of `{fn}` do not match the Core result \
+      widths {ws}"
+
 end Marshal
 
 open Marshal in
@@ -988,7 +1030,8 @@ def runFunctionWith (cfg : Config) (core : Core.Program) (m : Module) (fn : Stri
   let mut M := ByteArray.mk (Array.replicate (Core.alignUp off 16) 0)
   for (t, v, o) in bufs do
     M ← encode env t v M o
-  let r ← callFuncWith cfg m fn logical M
+  let flowArgs ← adaptArgs fn logical ff.paramTys
+  let r ← callFuncWith cfg m fn flowArgs M
   match r.outcome with
   | .trapped reason => pure { outcome := .error reason }
   | .returned vals =>
@@ -999,10 +1042,10 @@ def runFunctionWith (cfg : Config) (core : Core.Program) (m : Module) (fn : Stri
         | none =>
           if vals.isEmpty then pure Core.Value.unit
           else throw s!"Interp: Unit function `{fn}` returned values {vals}"
-        | some _ =>
-          match vals, cf.ret with
-          | [.bv _ n], .bool => pure (Core.Value.bool (n == 1))
-          | [.bv _ n], .uint cw => pure (Core.Value.uint cw n)
+        | some w =>
+          match ← combineResults fn [w] vals, cf.ret with
+          | [n], .bool => pure (Core.Value.bool (n == 1))
+          | [n], .uint cw => pure (Core.Value.uint cw n)
           | _, _ => throw s!"Interp: bad results {vals} of `{fn}`"
     let mutated ← mutOffs.mapM fun (n, t, o) => do pure (n, ← decode env t r.mem o)
     pure { outcome := .ok value, mutated }

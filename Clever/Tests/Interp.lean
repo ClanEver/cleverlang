@@ -16,7 +16,8 @@ lake env lean Clever/Tests/Interp.lean
   zero-fill, little-endian loads/stores, memmove, memset, 128-bit accesses, freed frames,
   alignment), calls with sret and multiple results, data segments (read-only), externs
   (default error and a host handler), fuel, relaxed (legalized) forms, static checks;
-* `runFunction` marshalling (scalars, `&`, `&mut` arrays, records, sret).
+* `runFunction` marshalling (scalars, `&`, `&mut` arrays, records, sret, Bool/U128 through
+  wasm-style legalized signatures).
 -/
 
 namespace Clever.Tests.Interp
@@ -394,6 +395,35 @@ def fKeep : Func := mkFn "keep" [0, 1, 2] [] [lc 0 .ptr, lc 1 .ptr, lc 2 .ptr] [
 def coreFlow : Module :=
   { funcs := [fAddc, fBump, fTwist, fGet, fIsz, fAdd128, fKeep] }
 
+/-- The same functions as a wasm legalizer would produce them: `Bool` as `bv 32`
+(comparison results and xor in i32), `U128` split into `(lo, hi)` `bv 64` pairs. -/
+def fIszW : Func :=
+  mkFn "isz" [0, 1] [.i32] [lc 0 .i64, lc 1 .i32, lc 2 .i32, lc 3 .i32]
+    [.bin 2 .eq .w64 (o 0) (k64 0), .bin 3 .xor .w32 (o 2) (o 1), .ret [o 3]]
+
+def fAdd128W : Func :=
+  mkFn "add128" [0, 1, 2, 3] [.i64, .i64]
+    [lc 0 .i64, lc 1 .i64, lc 2 .i64, lc 3 .i64, lc 4 .i64, lc 5 .i32, lc 6 .i64, lc 7 .i64,
+     lc 8 .i32, lc 9 .i64, lc 10 .i32, lc 11 .i32]
+    [.bin 4 .add .w64 (o 0) (o 2), .bin 5 .ult .w64 (o 4) (o 0), .zext 6 .w32 .w64 (o 5),
+     .bin 7 .add .w64 (o 1) (o 3), .bin 8 .ult .w64 (o 7) (o 1),
+     .bin 9 .add .w64 (o 7) (o 6), .bin 10 .ult .w64 (o 9) (o 7),
+     .bin 11 .or .w32 (o 8) (o 10),
+     .ite (o 11) [.trap .overflow] [], .ret [o 4, o 9]]
+
+def fTwistW : Func :=
+  mkFn "twist" [0, 1] []
+    [lc 0 .ptr, lc 1 .ptr, lc 2 .i32, lc 3 .i64, lc 4 .i32, lc 5 .i32, lc 6 .i32, lc 7 .i64,
+     lc 8 .i32]
+    [.load 2 .w8 (at_ 1 0), .load 3 .w64 (at_ 1 8), .load 4 .w1 (at_ 1 16),
+     .bin 5 .add .w32 (o 2) (k32 1), .bin 6 .and .w32 (o 5) (k32 0xFF),
+     .bin 7 .mul .w64 (o 3) (k64 2), .bin 8 .xor .w32 (o 4) (k32 1),
+     .store .w8 (at_ 0 0) (o 6), .store .w64 (at_ 0 8) (o 7), .store .w1 (at_ 0 16) (o 8)]
+    (sret := true)
+
+def coreFlowWasm : Module :=
+  { funcs := [fAddc, fBump, fTwistW, fGet, fIszW, fAdd128W, fKeep], target := some .wasm }
+
 open Clever.Core in
 def showRun (m : Module) (fn : String) (args : List Value) : String :=
   match runFunction coreProg m fn args with
@@ -405,7 +435,7 @@ open Clever.Core in
   let u64 (n : Nat) : Value := .uint .w64 n
   let u128 (n : Nat) : Value := .uint .w128 n
   let pv (a b : Nat) (c : Bool) : Value := .record "P" [.uint .w8 a, .uint .w64 b, .bool c]
-  for (tgt, m) in [("interp", coreFlow)] do
+  for (tgt, m) in [("interp", coreFlow), ("wasm", coreFlowWasm)] do
     let t (s : String) := s!"{s} [{tgt}]"
     expect (t "run addc") (showRun m "addc" [u64 2, u64 40]) "42"
     expect (t "run addc trap") (showRun m "addc" [u64 (2^64-1), u64 1]) "trap: overflow"
@@ -430,6 +460,6 @@ open Clever.Core in
     expectHas (t "run ill-typed") (showRun m "addc" [u64 1, .bool true]) "does not have type"
     expectHas (t "run arity") (showRun m "addc" [u64 1]) "takes 2 arguments"
     expectHas (t "run unknown") (showRun m "zzz" []) "no function named"
-  IO.println "runFunction: ok"
+  IO.println "runFunction: ok (interp and wasm-style signatures)"
 
 end Clever.Tests.Interp
