@@ -56,11 +56,12 @@ the table):
 3. **C**: `clever c NAME.clv -o out/difftest/NAME.c`, compile with a generated harness
    (`clang -std=c11 -O2`), run each call; a trap must abort (fatal signal), otherwise the
    printed value must match.
-4. **wasm**: `clever wasm NAME.clv -o out/difftest/NAME.wasm`, check it with `wasm-validate`
+4. **wasm**: `clever wasm NAME.clv -o out/difftest/NAME.wasm` (the default LLVM route:
+   wasm32 C linked by clang; `CLEVER_CC` picks the clang), check it with `wasm-validate`
    restricted to MVP + multi-value (if WABT is installed), run each call with Node 24 (fresh
    instance per call, `unreachable` ⇒ trap), compare.
-5. **wasm-llvm**: the same for `clever wasm NAME.clv --via-c -o out/difftest/NAME.llvm.wasm`
-   (the LLVM route: wasm32 C linked by clang; `CLEVER_CC` picks the clang).
+5. **wasm-direct**: the same for `clever wasm NAME.clv --direct -o
+   out/difftest/NAME.direct.wasm` (the reference emitter, no clang).
 6. **lean**: `clever lean NAME.clv -o out/difftest/lean/NAME.lean --calls CALLS` and
    `lake env lean` it. The model must check with no diagnostics except a `sorry` warning on
    each law it lists as unproved (laws without a proof), and its `#eval` of every call must

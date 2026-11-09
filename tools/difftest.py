@@ -7,18 +7,19 @@ the open regressions listed in tests/fuzz/regressions/OPEN, whose bug is not fix
   * otherwise `clever check` must succeed, and every `>>> fn args` call in NAME.expect is run
       - interp: `clever run NAME.clv fn args` must print exactly the expected block;
       - c:      `clever c` + clang + a generated driver (tools/c_harness.py), scalar exports only;
-      - wasm:   `clever wasm` + Node (tools/wasm_run.mjs), scalar exports only;
-      - wasm-llvm: `clever wasm --via-c` (wasm32 C linked by clang, the LLVM route) + Node,
-                the same harness and ABI as wasm;
+      - wasm:   `clever wasm` (the default LLVM route: wasm32 C linked by clang) + Node
+                (tools/wasm_run.mjs), scalar exports only;
+      - wasm-direct: `clever wasm --direct` (the reference emitter) + Node, the same
+                harness and ABI as wasm;
     both wasm modules are first checked with `wasm-validate` (WABT) restricted to MVP plus
     multi-value, when it is installed;
       - lean:   `clever lean --calls` + `lake env lean`: the Lean model must check (laws
                 proved, `sorry` only on the laws it reports as unproved, no other
                 diagnostics) and its `#eval` of every call must print exactly the expected
                 block, trap reasons included;
-    on c / wasm / wasm-llvm an expected `trap: ...` only has to trap (the reason is interpreter-only).
-c and wasm are compiled with the Flow optimizer (the default); `--no-opt` passes `--no-opt` to
-`clever c` / `clever wasm` instead, so both pipelines can be checked against the same
+    on c / wasm / wasm-direct an expected `trap: ...` only has to trap (the reason is interpreter-only).
+c and both wasm routes are compiled with the Flow optimizer (the default); `--no-opt` passes
+`--no-opt` to `clever c` / `clever wasm` instead, so both pipelines can be checked against the same
 unoptimized interpreter. The interpreter and the Lean model are never optimized.
 examples/poseidon2.clv and the noncanonical variant examples/poseidon2_lazy.clv are also
 checked against ref/poseidon2_perm_vectors.txt and the Rust oracle (`quantus-oracle perm N`)
@@ -47,7 +48,7 @@ ORACLE = os.path.expanduser("~/.cache/quantus-m5/oracle-target/release/quantus-o
 MVP_MULTIVALUE = ["--disable-bulk-memory", "--disable-sign-extension", "--disable-mutable-globals",
                   "--disable-saturating-float-to-int", "--disable-reference-types",
                   "--disable-simd", "--disable-tail-call"]
-TARGETS = ["interp", "c", "wasm", "wasm-llvm", "lean"]
+TARGETS = ["interp", "c", "wasm", "wasm-direct", "lean"]
 
 
 # ---------------------------------------------------------------- helpers
@@ -183,14 +184,14 @@ class Runner:
             w = native_expect(want)
             cell.add(got == w, f"{fn} {' '.join(args)}: want {short(w, 120)!r}, got {short(got, 120)!r}")
 
-    # -- wasm (direct emitter, or the LLVM route with via_c)
-    def wasm(self, name, src, sigs, calls, cell, via_c=False):
-        tag = ".llvm" if via_c else ""
+    # -- wasm (the default LLVM route, or the reference emitter with direct)
+    def wasm(self, name, src, sigs, calls, cell, direct=False):
+        tag = ".direct" if direct else ""
         wfile = os.path.join(self.out, name + tag + ".wasm")
-        extra = ["--via-c"] if via_c else []
+        extra = ["--direct"] if direct else []
         code, so, se = sh([self.o.clever, "wasm", src, *self.flags, *extra, "-o", wfile])
         if code != 0:
-            return cell.err(f"clever wasm{' --via-c' if via_c else ''}: {short(se or so)}")
+            return cell.err(f"clever wasm{' --direct' if direct else ''}: {short(se or so)}")
         if self.wasm_validate:
             code, so, se = sh([self.wasm_validate, *MVP_MULTIVALUE, wfile])
             if code != 0:
@@ -215,8 +216,8 @@ class Runner:
             w = native_expect(want)
             cell.add(got == w, f"{fn} {' '.join(args)}: want {short(w, 120)!r}, got {short(got, 120)!r}")
 
-    def wasm_llvm(self, name, src, sigs, calls, cell):
-        return self.wasm(name, src, sigs, calls, cell, via_c=True)
+    def wasm_direct(self, name, src, sigs, calls, cell):
+        return self.wasm(name, src, sigs, calls, cell, direct=True)
 
     # -- Lean model
     def lean(self, name, src, calls, cell):
@@ -371,7 +372,7 @@ def main(argv):
     ap.add_argument("--oracle", default=ORACLE, help="Rust oracle binary (`ORACLE perm N`)")
     ap.add_argument("--no-oracle", action="store_true")
     ap.add_argument("--no-opt", action="store_true",
-                    help="compile c / wasm / wasm-llvm with `--no-opt` (unoptimized Flow)")
+                    help="compile c / wasm / wasm-direct with `--no-opt` (unoptimized Flow)")
     ap.add_argument("-v", "--verbose", action="store_true", help="list every failing call")
     o = ap.parse_args(argv)
     targets = [t for t in o.targets.split(",") if t]
@@ -381,7 +382,7 @@ def main(argv):
     if not os.path.exists(o.clever):
         print(f"clever binary not found: {o.clever} (run `lake build` first)")
         return 2
-    missing = [t for t, tool in (("c", o.cc), ("wasm", o.node), ("wasm-llvm", o.node),
+    missing = [t for t, tool in (("c", o.cc), ("wasm", o.node), ("wasm-direct", o.node),
                                  ("lean", o.lake))
                if t in targets and not shutil.which(tool)]
     if missing:
@@ -440,7 +441,7 @@ def main(argv):
             r.interp(rel, calls, cells["interp"])
         else:
             cells["interp"].skip()
-        for t, fn in (("c", r.c), ("wasm", r.wasm), ("wasm-llvm", r.wasm_llvm)):
+        for t, fn in (("c", r.c), ("wasm", r.wasm), ("wasm-direct", r.wasm_direct)):
             if t in targets:
                 fn(name, rel, sigs, native, cells[t])
             else:
@@ -464,7 +465,7 @@ def main(argv):
                 r.interp(rel, esmall, ec["interp"])
             else:
                 ec["interp"].skip()
-            for t, fn in (("c", r.c), ("wasm", r.wasm), ("wasm-llvm", r.wasm_llvm)):
+            for t, fn in (("c", r.c), ("wasm", r.wasm), ("wasm-direct", r.wasm_direct)):
                 if t in targets:
                     fn(name + "_extra", rel, sigs, ecalls, ec[t])
                 else:

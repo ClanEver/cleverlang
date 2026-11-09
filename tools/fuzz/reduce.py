@@ -114,12 +114,9 @@ class Reducer:
             stage = kind[6:]
             if stage.startswith("clang"):
                 return (stage.split()[1],)
-            if stage == "clever wasm" or stage == "node" or stage == "node wasm":
-                return ("wasm",)
-            if stage == "clever wasm --no-opt" or stage == "node wasmn":
-                return ("wasmn",)
-            if stage == "clever wasm-llvm" or stage == "node wasm-llvm":
-                return ("wasm-llvm",)
+            for t, name in backends.WASM_STAGE.items():
+                if stage == name or stage == "node " + t:
+                    return (t,)
             if stage == "clever c":
                 return ("c2",)
             if stage == "clever c --no-opt":

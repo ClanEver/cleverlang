@@ -2,20 +2,21 @@
 # Differential tests: every tests/cases/*.clv, examples/*.clv and fixed fuzz regression
 # (tests/fuzz/regressions/*.clv not listed in its OPEN file) through the interpreter
 # (`clever run`), the C path (`clever c` + clang + generated driver), the wasm path
-# (`clever wasm` + Node), the LLVM wasm route (`clever wasm --via-c` + Node) and the Lean
+# (`clever wasm`, the LLVM route, + Node), the reference wasm emitter
+# (`clever wasm --direct` + Node) and the Lean
 # model (`clever lean --calls` + `lake env lean`),
 # compared with the .expect / .err files, the Poseidon2 reference vectors and the Rust
 # oracle. Prints a table; exits nonzero on any mismatch.
 #
 #   tests/run.sh                      # everything
 #   tests/run.sh goldilocks u128      # only programs whose name contains these
-#   tests/run.sh --targets interp     # one target (interp,c,wasm,wasm-llvm,lean)
+#   tests/run.sh --targets interp     # one target (interp,c,wasm,wasm-direct,lean)
 #   tests/run.sh -v                   # list every failing call
-#   tests/run.sh --no-opt             # c / wasm / wasm-llvm without the Flow optimizer
+#   tests/run.sh --no-opt             # c / wasm / wasm-direct without the Flow optimizer
 #   tests/run.sh --interp-max-perms 10 --oracle-perms 1,3,100,100000
 #
 # Environment: CC (default clang), NODE (default node), LAKE (default lake), CLEVER_CC
-# (clang with wasm32 for wasm-llvm; default: Homebrew LLVM),
+# (clang with wasm32 for wasm; default: Homebrew LLVM),
 # SKIP_BUILD=1 to reuse the binary.
 # Generated files go to out/difftest/ (out/difftest-noopt/ with --no-opt).
 set -euo pipefail

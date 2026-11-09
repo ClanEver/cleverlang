@@ -4,7 +4,7 @@ Generates random **well-typed** v0 programs, runs them on every target and repor
 disagreement. Python 3.9+, clang, Node 24 (and Lean for the optional `lean` target).
 
 ```
-python3 tools/fuzz/fuzz.py --count 5000 [--start 0] [--jobs 16] [--targets interp,c0,c2,csan,wasm,wasm-llvm]
+python3 tools/fuzz/fuzz.py --count 5000 [--start 0] [--jobs 16] [--targets interp,c0,c2,csan,wasm,wasm-direct]
 python3 tools/fuzz/fuzz.py --count 5000 --targets opt --profile opt  # Flow.Optimize campaign
 python3 tools/fuzz/reduce.py SEED KIND [--call I] [-o repro.clv]     # minimise a failure
 python3 tools/fuzz/regress.py [NAME ...]                              # tests/fuzz/regressions
@@ -28,17 +28,17 @@ Every call is run on
 * `c0`, `c2`: `clever c` + clang `-O0` / `-O2` + the `tools/c_harness.py` driver;
 * `csan`: the same at `-O1 -fsanitize=address,undefined -fno-sanitize-recover=all`
   (undefined behaviour or a memory error in the emitted C is reported, not hidden);
-* `wasm`: `clever wasm` + Node (`tools/wasm_run.mjs`);
-* `wasm-llvm`: `clever wasm --via-c` (the LLVM route) + the same Node harness;
+* `wasm`: `clever wasm` (the default LLVM route) + Node (`tools/wasm_run.mjs`);
+* `wasm-direct`: `clever wasm --direct` (the reference emitter) + the same Node harness;
 * `lean` (opt-in, ~2 s per program): `clever lean --calls` + `lake env lean`.
 
-`c0`, `c2`, `csan` and `wasm` compile with `Flow.Optimize` on (the compiler's default).
+`c0`, `c2`, `csan`, `wasm` and `wasm-direct` compile with `Flow.Optimize` on (the compiler's default).
 `--targets opt` (`backends.OPT_TARGETS`) adds, to check the optimizer:
 
-* `c0n`, `c2n`, `wasmn`: the same builds with `--no-opt`;
+* `c0n`, `c2n`, `wasmn`, `wasm-directn`: the same builds with `--no-opt`;
 * `iopt`: `clever run --target c`, the interpreter running the Flow module the C backend
   prints (small literal loops expanded, helpers inlined, folded, buffers promoted);
-* `iwopt`: `clever run --target wasm`, the same for the wasm Flow (optimized, legalized to
+* `iwopt`: `clever run --target wasm`, the same for the direct emitter's wasm Flow (optimized, legalized to
   i32 / i64, folded again).
 
 `iopt` and `iwopt` must print exactly the interpreter's text, trap reason included, so
@@ -56,7 +56,7 @@ and checked against
   (`<target>-vs-interp`); the Lean model must print exactly the interpreter's text.
 
 A compile or tool failure is reported as `error:<stage>` (`check`, `clever c`,
-`clang c2`, `clever wasm`, `node`, `clever wasm-llvm`, `node wasm-llvm`, `lean`,
+`clang c2`, `clever wasm`, `node wasm`, `clever wasm --direct`, `node wasm-direct`, `lean`,
 `sanitizer`, ...). Every generated program is well-typed and inside v0, so `error:check`
 is either a generator bug or a front-end bug that rejects a valid program.
 

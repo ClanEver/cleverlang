@@ -6,7 +6,8 @@
 Each NAME.clv has a NAME.expect in the tests/cases format (`>>> fn args` + the expected
 `clever run` output). A regression passes when the program builds on every target, the
 interpreter, the Lean model and the interpreter on the optimized C / wasm Flow print the
-expected blocks, and C (-O0, -O2, sanitizers) and wasm, optimized and `--no-opt`, agree
+expected blocks, and C (-O0, -O2, sanitizers) and both wasm routes (`clever wasm` and
+`clever wasm --direct`), optimized and `--no-opt`, agree
 with them (trap / value). The header comment of each file records what
 the compiler did when the regression was found. Prints one line per file; exit 1 if
 any fails, except the open ones listed in tests/fuzz/regressions/OPEN (bug not fixed yet),
