@@ -389,10 +389,122 @@ def arrCalls : List (String × List Value × String) := [
   ("firstOver", [arrV u64 [maxU64, 1, 0, 0], uintV .w64 maxU64], "trap: overflow")
 ]
 
+/-! ## Program 3: records, U128, intrinsics, externs, names that need mangling -/
+
+def pairTy := Ty.record "Pair"
+def boxTy := Ty.record "Box"
+
+/-- `fun split(x: U128): Pair = Pair(x.truncU64(), (x >> 64).truncU64())` -/
+def rSplit : Func :=
+  func "split" [param "x" u128] pairTy
+    (.record pairTy "Pair" [cast u64 .trunc (var "x" u128),
+      cast u64 .trunc (bin .lshrInRange (var "x" u128) (lit 64 u128))])
+
+/-- `fun join(p: Pair): U128 = (p.hi.toU128() << 64) | p.lo.toU128()` -/
+def rJoin : Func :=
+  func "join" [param "p" pairTy] u128
+    (bin .bor (bin .shlInRange (cast u128 .zext (.field u64 (var "p" pairTy) "Pair" "hi" 1)) (lit 64 u128))
+      (cast u128 .zext (.field u64 (var "p" pairTy) "Pair" "lo" 0)))
+
+/-- `fun wide(a: U64, b: U64): U128 = mulWide(a, b) + 1` (checked at 128 bits) -/
+def rWide : Func :=
+  func "wide" [param "a" u64, param "b" u64] u128
+    (bin .addChecked (.intrinsic u128 .mulWide [var "a", var "b"]) (lit 1 u128))
+
+/-- `fun mul128(a: U128, b: U128): U128 = a * b` -/
+def rMul128 : Func := func "mul128" [param "a" u128, param "b" u128] u128 (bin .mulChecked (var "a" u128) (var "b" u128))
+
+/-- `fun shr128(a: U128, k: U128): U128 = a >> k` -/
+def rShr128 : Func := func "shr128" [param "a" u128, param "k" u128] u128 (bin .lshrChecked (var "a" u128) (var "k" u128))
+
+/-- `fun setHi(p: Pair): Pair = p.copy(hi = 0)` ⇒ `{ val tmp = p; Pair(tmp.lo, 0) }` -/
+def rSetHi : Func :=
+  func "setHi" [param "p" pairTy] pairTy
+    (block pairTy [letS "tmp" pairTy (var "p" pairTy)]
+      (.record pairTy "Pair" [.field u64 (var "tmp" pairTy) "Pair" "lo" 0, lit 0]))
+
+/-- `data Box(val end: Array<Pair, 2>, val mk: U8)` (field names that need mangling).
+`fun touch(b: &mut Box, i: U64, pure: U64) { b.end[i] = Pair(pure, pure) }` -/
+def rTouch : Func :=
+  let bp := pvar "b" boxTy .refMut
+  let ends : Place := .field (arr pairTy 2) bp "Box" "end" 0
+  func "touch" [param "b" boxTy .refMut, param "i" u64, param "pure" u64] .unit
+    (block .unit [assign (pidx ends (var "i")) (.record pairTy "Pair" [var "pure", var "pure"])] (.unit .unit))
+
+/-- `fun max(b: Box): U64 { val x = when { b.mk > 3 -> { val y = b.end[0].lo; y +% 1 } else -> b.end[1].hi }; x }` -/
+def rMax : Func :=
+  let ends : Expr := .field (arr pairTy 2) (var "b" boxTy) "Box" "end" 0
+  func "max" [param "b" boxTy] u64
+    (block u64 [
+      letS "x" u64 (ite u64 (bin .ugt (.field u8 (var "b" boxTy) "Box" "mk" 1) (lit 3 u8))
+        (block u64 [letS "y" u64 (.field u64 (idx ends (lit 0) false) "Pair" "lo" 0)] (bin .addWrap (var "y") (lit 1)))
+        (.field u64 (idx ends (lit 1) false) "Pair" "hi" 1))
+    ] (var "x"))
+
+/-- `fun pick(c: Bool, a: U64): U64 = if (c) { a + 1 } else { a }` (trapping branch ⇒ mutable temp). -/
+def rPick : Func :=
+  func "pick" [param "c" .bool, param "a" u64] u64
+    (ite u64 (var "c" .bool) (bin .addChecked (var "a") (lit 1)) (var "a"))
+
+/-- `extern fun host(x: U64): U64` and `fun viaHost(x: U64): U64 = host(x)` -/
+def rHost : Func := { name := "host", params := [param "x" u64], ret := u64, body := none, isExtern := true }
+def rViaHost : Func := func "viaHost" [param "x" u64] u64 (call u64 "host" [.val (var "x")])
+
+/-- `fun noop(x: U64) { }` and `fun callNoop(x: U64): U64 { noop(x); x }` -/
+def rNoop : Func := func "noop" [param "x" u64] .unit (block .unit [] (.unit .unit))
+def rCallNoop : Func :=
+  func "callNoop" [param "x" u64] u64 (block u64 [exprS (call .unit "noop" [.val (var "x")])] (var "x"))
+
+/-- `const ORIGIN: Pair = Pair(1, 2)`, `const TABLE: Array<U8, 3> = [7, 8, 9]` -/
+def recProg : Program := {
+  consts := [
+    { name := "ORIGIN", ty := pairTy, init := .unit .unit, value := .record "Pair" [uintV .w64 1, uintV .w64 2] },
+    { name := "TABLE", ty := arr u8 3, init := .unit .unit, value := .array u8 [uintV .w8 7, uintV .w8 8, uintV .w8 9] }]
+  datas := [
+    { name := "Box", fields := [{ name := "end", ty := arr pairTy 2 }, { name := "mk", ty := u8 }] },
+    { name := "Pair", fields := [{ name := "lo", ty := u64 }, { name := "hi", ty := u64 }] }]
+  funcs := [rSplit, rJoin, rWide, rMul128, rShr128, rSetHi, rTouch, rMax, rPick, rHost, rViaHost,
+            rNoop, rCallNoop]
+  laws := [
+    law "split_join" [param "x" u128]
+      (bin .eq (call u128 "join" [.val (call pairTy "split" [.val (var "x" u128)])]) (var "x" u128))
+      (some "simp only [join, split]\n  bv_decide"),
+    law "setHi_lo" [param "p" pairTy]
+      (bin .eq (.field u64 (call pairTy "setHi" [.val (var "p" pairTy)]) "Pair" "lo" 0) (.field u64 (var "p" pairTy) "Pair" "lo" 0))
+      (some "simp [setHi]"),
+    law "origin_join" [] (bin .eq (call u128 "join" [.ref (.const pairTy "ORIGIN")]) (lit (2 * 2 ^ 64 + 1) u128))
+      (some "decide"),
+    law "table_sum" [] (bin .eq (bin .addChecked (idx (.const (arr u8 3) "TABLE") (lit 0) false) (idx (.const (arr u8 3) "TABLE") (lit 2) false)) (lit 16 u8))
+      (some "decide")
+  ]
+}
+
+def pairV (lo hi : Nat) : Value := .record "Pair" [uintV .w64 lo, uintV .w64 hi]
+def boxV (a b c d : Nat) (mk : Nat) : Value :=
+  .record "Box" [.array pairTy [pairV a b, pairV c d], uintV .w8 mk]
+
+def recCalls : List (String × List Value × String) := [
+  ("split", [uintV .w128 (5 * 2 ^ 64 + 7)], "Pair(7, 5)"),
+  ("join", [pairV 7 5], toString (5 * 2 ^ 64 + 7)),
+  ("wide", [uintV .w64 maxU64, uintV .w64 maxU64], toString (maxU64 * maxU64 + 1)),
+  ("mul128", [uintV .w128 (2 ^ 64), uintV .w128 (2 ^ 64)], "trap: overflow"),
+  ("mul128", [uintV .w128 (2 ^ 64), uintV .w128 (2 ^ 63)], toString (2 ^ 127)),
+  ("shr128", [uintV .w128 (2 ^ 127), uintV .w128 127], "1"),
+  ("shr128", [uintV .w128 (2 ^ 127), uintV .w128 128], "trap: shift amount out of range"),
+  ("setHi", [pairV 3 4], "Pair(3, 0)"),
+  ("touch", [boxV 1 2 3 4 5, uintV .w64 1, uintV .w64 9], "()\nb = Box([Pair(1, 2), Pair(9, 9)], 5)"),
+  ("touch", [boxV 1 2 3 4 5, uintV .w64 2, uintV .w64 9], "trap: index out of bounds"),
+  ("max", [boxV 1 2 3 4 5], "2"),
+  ("max", [boxV 1 2 3 4 3], "4"),
+  ("pick", [.bool true, uintV .w64 maxU64], "trap: overflow"),
+  ("pick", [.bool false, uintV .w64 maxU64], toString maxU64),
+  ("callNoop", [uintV .w64 3], "3")
+]
+
 /-! ## Emission and checks -/
 
 def models : List (String × Program × List (String × List Value × String)) :=
-  [("Gold", goldProg, goldCalls), ("Arrays", arrProg, arrCalls)]
+  [("Gold", goldProg, goldCalls), ("Arrays", arrProg, arrCalls), ("Records", recProg, recCalls)]
 
 /-- The emitted model followed by the `#guard`s for its calls and its law checks. -/
 def modelWithTests (name : String) (p : Program) (calls : List (String × List Value × String)) :
@@ -428,6 +540,13 @@ def contains (s pat : String) : Bool := (s.splitOn pat).length > 1
              contains s "def swapSum (p : (Vector UInt64 2)) (q : (Vector UInt64 2)) : Except Trap (UInt64 × (Vector UInt64 2) × (Vector UInt64 2)) :="
   | .error _ => false
 
+-- mangling: reserved / keyword / constructor-clashing names
+#guard match emitLeanModel recProg "Records" with
+  | .ok s => contains s "def u_max " && contains s "«end» : (Vector Pair 2)" &&
+             contains s "f_mk : UInt8" && contains s "(l_pure : UInt64)" &&
+             contains s "opaque host (x : UInt64) : Except Trap UInt64"
+  | .error _ => false
+
 -- recursion is rejected
 #guard !isOk (emitLeanModel { funcs := [func "f" [param "x" u64] u64 (call u64 "f" [.val (var "x")])] } "M")
 #guard !isOk (emitLeanModel { funcs := [func "f" [] u64 (call u64 "g" [])] } "M")
@@ -450,6 +569,9 @@ def contains (s pat : String) : Bool := (s.splitOn pat).length > 1
 -- call helpers
 #guard (emitGuardCall goldProg "Gold" "addChk" [uintV .w64 1, uintV .w64 2] "3").toOption ==
   some "open Gold in\n#guard (Gold.addChk.run (1 : UInt64) (2 : UInt64)) == \"3\""
+#guard (emitEvalCall recProg "Records" "setHi" [pairV 1 2]).toOption ==
+  some "open Records in\n#eval IO.println (Records.setHi.run (Pair.mk (1 : UInt64) (2 : UInt64)))"
+#guard !isOk (emitGuardCall recProg "Records" "host" [uintV .w64 1] "")
 
 /-- Write `tests/leanmodel/<Name>.lean` for every model (run from the repo root). -/
 def writeModels : IO Unit := do

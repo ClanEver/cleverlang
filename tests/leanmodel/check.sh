@@ -15,7 +15,7 @@ out=$(lake env lean Clever/Tests/LeanModel.lean 2>&1) || { echo "$out"; exit 1; 
 if grep -q "error" <<<"$out"; then echo "$out"; exit 1; fi
 
 status=0
-for m in Gold Arrays; do
+for m in Gold Arrays Records; do
   echo "== tests/leanmodel/$m.lean"
   if out=$(lake env lean "tests/leanmodel/$m.lean" 2>&1); then
     if grep -q "error" <<<"$out"; then status=1; fi
