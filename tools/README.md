@@ -4,7 +4,7 @@ Test and benchmark tooling for Clever Zero. Python 3.9+, Node 24, clang.
 
 | file | what |
 |---|---|
-| `difftest.py` | differential runner behind `tests/run.sh`: `clever check` / `run` / `c` / `wasm` for every `tests/cases/*.clv` and `examples/*.clv`, compared with `.expect` / `.err`, the Poseidon2 vectors and the Rust oracle; prints a table, exit 1 on any mismatch |
+| `difftest.py` | differential runner behind `tests/run.sh`: `clever check` / `run` / `c` / `wasm` / `lean --calls` for every `tests/cases/*.clv` and `examples/*.clv`, compared with `.expect` / `.err`, the Poseidon2 vectors and the Rust oracle; prints a table, exit 1 on any mismatch |
 | `bench.py` | Poseidon2 benchmark behind `tests/bench.sh` (C -O3, wasm/Node, Rust oracle) |
 | `c_harness.py` | generates the C driver that calls scalar exports of a `clever c` output (fork per call; trap = fatal signal) |
 | `wasm_run.mjs` | Node driver for `clever wasm` output (fresh instance per call; trap = `WebAssembly.RuntimeError`) |
@@ -19,7 +19,8 @@ Test and benchmark tooling for Clever Zero. Python 3.9+, Node 24, clang.
 
 * `NAME.expect`: `>>> fn arg1 arg2` header lines (arguments in `clever run` syntax, one
   whitespace-free word each, e.g. `[1,2,3]`, `Point(1,2)`), each followed by the exact
-  stdout of `clever run NAME.clv fn args` (`Interp.RunResult.render`).
+  stdout of `clever run NAME.clv fn args` (`Interp.RunResult.render`). The Lean model must
+  print the same blocks (`clever lean --calls`).
 * `NAME.err`: the program must fail `clever check` with exit 1 and stderr containing the
   file's text. The texts are `NAME.clv:LINE:` (the line of the offending construct), so they
   do not depend on the exact wording of messages.

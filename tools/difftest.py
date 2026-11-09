@@ -7,6 +7,10 @@ For every tests/cases/NAME.clv and examples/NAME.clv:
       - interp: `clever run NAME.clv fn args` must print exactly the expected block;
       - c:      `clever c` + clang + a generated driver (tools/c_harness.py), scalar exports only;
       - wasm:   `clever wasm` + Node (tools/wasm_run.mjs), scalar exports only;
+      - lean:   `clever lean --calls` + `lake env lean`: the Lean model must check (laws
+                proved, `sorry` only on the laws it reports as unproved, no other
+                diagnostics) and its `#eval` of every call must print exactly the expected
+                block, trap reasons included;
     on c / wasm an expected `trap: ...` only has to trap (the reason is interpreter-only).
 examples/poseidon2.clv is also checked against ref/poseidon2_perm_vectors.txt and the Rust
 oracle (`quantus-oracle perm N`) for chained permutations.
@@ -30,7 +34,7 @@ import c_harness  # noqa: E402
 import clvsig  # noqa: E402
 
 ORACLE = os.path.expanduser("~/.cache/quantus-m5/oracle-target/release/quantus-oracle")
-TARGETS = ["interp", "c", "wasm"]
+TARGETS = ["interp", "c", "wasm", "lean"]
 
 
 # ---------------------------------------------------------------- helpers
@@ -53,8 +57,13 @@ def short(s, n=300):
 
 def parse_expect(path):
     """[(fn, [args], expected_text)] from a .expect file."""
+    return parse_expect_lines(open(path).read().splitlines())
+
+
+def parse_expect_lines(lines):
+    """[(fn, [args], text)] from lines in the .expect format."""
     calls, cur = [], None
-    for line in open(path).read().splitlines():
+    for line in lines:
         if line.startswith(">>>"):
             words = line[3:].split()
             cur = [words[0], words[1:], []]
@@ -185,6 +194,49 @@ class Runner:
             w = native_expect(want)
             cell.add(got == w, f"{fn} {' '.join(args)}: want {short(w, 120)!r}, got {short(got, 120)!r}")
 
+    # -- Lean model
+    def lean(self, name, src, calls, cell):
+        d = os.path.join(self.out, "lean")
+        os.makedirs(d, exist_ok=True)
+        cfile = os.path.join(d, name + ".calls")
+        lfile = os.path.join(d, name + ".lean")  # the model's namespace is the file stem
+        open(cfile, "w").write("".join(f"{fn} {' '.join(a)}\n" for fn, a, _ in calls))
+        code, so, se = sh([self.o.clever, "lean", src, "-o", lfile, "--calls", cfile])
+        if code != 0:
+            return cell.err(f"clever lean: {short(se or so)}")
+        code, so, se = sh([self.o.lake, "env", "lean", lfile],
+                          timeout=max(600, self.o.timeout * max(1, len(calls) // 10)))
+        lines = open(lfile).read().splitlines()
+        header = next((l for l in lines[:8] if "unproved laws (by sorry):" in l), "")
+        listed = header.split("unproved laws (by sorry):", 1)[-1].strip()
+        unproved = set() if listed in ("", "none") else {x.strip() for x in listed.split(",")}
+        # Diagnostics are `FILE:LINE:COL: severity: message` (continuation lines indented);
+        # everything else is #eval output.
+        prefix = lfile + ":"
+        out, diags, sorried = [], [], set()
+        for line in so.splitlines():
+            if line.startswith(prefix):
+                loc, _, msg = line[len(prefix):].partition(": ")
+                if msg == "warning: declaration uses `sorry`":
+                    decl = lines[int(loc.split(":")[0]) - 1].split()
+                    sorried.add(decl[1] if len(decl) > 1 and decl[0] == "theorem" else "?" + loc)
+                else:
+                    diags.append(line[len(prefix):])
+            elif diags and line.startswith(" "):
+                diags[-1] += " | " + line.strip()
+            else:
+                out.append(line)
+        if code != 0 or diags or se.strip():
+            return cell.err(f"lean (exit {code}): {short(' || '.join(diags) or se or so)}")
+        if sorried != unproved:
+            return cell.err(f"lean: `sorry` on {sorted(sorried)}, but the model lists "
+                            f"{sorted(unproved)} as its unproved laws")
+        blocks = parse_expect_lines(out)
+        for i, (fn, args, want) in enumerate(calls):
+            gfn, gargs, gtext = blocks[i] if i < len(blocks) else (None, None, "<missing>")
+            good = (gfn, gargs) == (fn, args) and gtext == want
+            cell.add(good, f"{fn} {' '.join(args)}: want {short(want, 120)!r}, got {short(gtext, 120)!r}")
+
 
 # ---------------------------------------------------------------- poseidon2 vectors
 
@@ -248,11 +300,13 @@ def main(argv):
     ap.add_argument("--clever", default=os.path.join(ROOT, ".lake", "build", "bin", "clever"))
     ap.add_argument("--cc", default=os.environ.get("CC", "clang"))
     ap.add_argument("--node", default=os.environ.get("NODE", "node"))
+    ap.add_argument("--lake", default=os.environ.get("LAKE", "lake"))
     ap.add_argument("--targets", default=",".join(TARGETS))
     ap.add_argument("--jobs", type=int, default=os.cpu_count() or 4)
     ap.add_argument("--timeout", type=int, default=120, help="seconds per interpreter call")
     ap.add_argument("--interp-max-perms", type=int, default=2,
-                    help="largest chained-permutation count run in the interpreter")
+                    help="largest chained-permutation count run in the interpreter "
+                         "and the Lean model")
     ap.add_argument("--oracle-perms", type=lambda s: [int(x) for x in s.split(",")],
                     default=[1, 3, 100, 5000])
     ap.add_argument("--no-oracle", action="store_true")
@@ -265,7 +319,8 @@ def main(argv):
     if not os.path.exists(o.clever):
         print(f"clever binary not found: {o.clever} (run `lake build` first)")
         return 2
-    missing = [t for t, tool in (("c", o.cc), ("wasm", o.node)) if t in targets and not shutil.which(tool)]
+    missing = [t for t, tool in (("c", o.cc), ("wasm", o.node), ("lean", o.lake))
+               if t in targets and not shutil.which(tool)]
     if missing:
         print(f"missing tools for targets {missing}")
         return 2
@@ -273,6 +328,10 @@ def main(argv):
     r = Runner(o)
     rows = []  # (label, kind, {"check": Cell, target: Cell})
     t_start = time.time()
+    # Lean models take a second or more each: check them in the background while the other
+    # targets run, and wait for all of them before printing the table.
+    lean_pool = cf.ThreadPoolExecutor(max(1, o.jobs // 2))
+    lean_jobs = []
     for src in collect(o):
         name = os.path.splitext(os.path.basename(src))[0]
         stem = os.path.splitext(src)[0]
@@ -320,6 +379,10 @@ def main(argv):
                 fn(name, rel, sigs, native, cells[t])
             else:
                 cells[t].skip()
+        if "lean" in targets:
+            lean_jobs.append(lean_pool.submit(r.lean, name, rel, calls, cells["lean"]))
+        else:
+            cells["lean"].skip()
         rows.append((rel, "run", cells))
         for label, ecalls, esmall in extra:
             ec = {k: Cell() for k in ["check"] + TARGETS}
@@ -333,7 +396,15 @@ def main(argv):
                     fn(name + "_extra", rel, sigs, ecalls, ec[t])
                 else:
                     ec[t].skip()
+            if "lean" in targets:
+                lean_jobs.append(lean_pool.submit(
+                    r.lean, name + "_extra" + str(len(rows)), rel, esmall, ec["lean"]))
+            else:
+                ec["lean"].skip()
             rows.append((label, "run", ec))
+    for j in lean_jobs:
+        j.result()
+    lean_pool.shutdown()
 
     # ---- table
     w = max([len(l) for l, _, _ in rows] + [8])

@@ -13,7 +13,8 @@ Component files: `Clever/Backend/LeanModel.lean`, `Clever/Tests/LeanModel.lean`,
   `PROOF_STATUS.md`-style table). Laws with no proof (or a blank one) are emitted `by sorry`.
 
 ## Requests (optional, nothing is blocked)
-1. **tests/run.sh, step 5 (lean)**: for each `>>> fn args` line, parse the args with
+1. **tests/run.sh, step 5 (lean)** (done: `clever lean --calls`, the runner's `lean`
+   target): for each `>>> fn args` line, parse the args with
    `Driver.parseValue` (types come from the Core params), append
    `LeanModel.emitEvalCall core "Model" fn vals` lines to `out/NAME/Model.lean`, run
    `lake env lean out/NAME/Model.lean` and compare its stdout with the `.expect` blocks.

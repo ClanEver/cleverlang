@@ -65,14 +65,11 @@ same call as `&mut x` is rejected (Ownership doc: "neither borrowed nor read by 
 * Imports from `"env"` are satisfied with stubs that throw; an imported memory would also
   be provided, but the contract says memory is exported.
 
-## Suggested update to tests/README.md (owned by the integrator)
+## tests/README.md
 
-The "planned" runner now exists: `tests/run.sh` (wrapper) → `tools/difftest.py`. It covers
-steps 1–4 of the README (check, interp, C, wasm) plus the Poseidon2 vectors / Rust oracle;
-step 5 (Lean model) is not implemented in the runner. Generated files go to
-`out/difftest/` and `out/bench/`. `.expect` files are generated from Python models by
-`tools/gen_case_expects.py` (and `tools/*_ref.py` for the examples); run.sh verifies they
-are up to date.
+The integrator folded the suggested update into tests/README.md: `tests/run.sh` (wrapper)
+→ `tools/difftest.py` covers all five README steps (check, interp, C, wasm and the Lean
+model) plus the Poseidon2 vectors / Rust oracle.
 
 ## Cross-checks done without the compiler
 
