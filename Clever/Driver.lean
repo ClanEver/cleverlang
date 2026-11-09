@@ -64,6 +64,43 @@ def compileC (src : String) (optimize : Bool := true) : Except String String := 
   let core ← frontend src
   Backend.C.emitC (← toFlow core .c optimize)
 
+/-- Core → Flow for the LLVM wasm route (`clever wasm --via-c`): lowered like the C path
+(small literal loops expanded, since clang schedules straight-line code well), optimized,
+legalized for `.wasm` keeping `mulhiU 64` (`Legalize.legalizeWasmC`: no 128-bit values,
+128-bit division by the Flow helper) and folded again, as on the direct wasm path. -/
+def toFlowWasmC (core : Core.Program) (optimize : Bool := true) : Except String Flow.Module := do
+  let m ← Flow.Lower.lowerProgram core optimize
+  let m ← if optimize then Flow.Optimize.optimize m else pure m
+  let m ← Flow.Legalize.legalizeWasmC m
+  if optimize then Flow.Optimize.cleanup m else pure m
+
+/-- Freestanding wasm32 C for the LLVM wasm route (`Backend.C.emitCWith .wasm32`). -/
+def compileWasmC (src : String) (optimize : Bool := true) : Except String String := do
+  let core ← frontend src
+  Backend.C.emitCWith .wasm32 (← toFlowWasmC core optimize)
+
+/-- clang flags of the LLVM wasm route, except the optimization flags (`wasmCOptFlags`) and
+the input / output. The target is wasm MVP plus multi-value results, the feature set of the
+direct backend; the experimental-mv ABI returns a `U128` (`struct clv_ret_u64_u64`) as two
+`i64` results, as the direct backend does. Memory: a 64 KiB shadow stack first (an overflow
+wraps below address 0 and traps), then the data, then `__heap_base` with at least 64 KiB of
+host area in the initial memory. `--no-wasm-opt`: clang would otherwise run Binaryen's
+`wasm-opt -O3` when it is on `PATH`, which makes the output depend on the machine, may use
+features beyond the set above (it enables sign-ext), and did not help on Poseidon2. -/
+def wasmCFlags : List String :=
+  ["--target=wasm32", "-mcpu=mvp", "-mmultivalue",
+   "-Xclang", "-target-abi", "-Xclang", "experimental-mv",
+   "-std=c11", "-ffreestanding", "-nostdlib", "--no-wasm-opt",
+   "-Wl,--no-entry", "-Wl,--stack-first", "-Wl,-z,stack-size=65536",
+   "-Wl,--initial-heap=65536",
+   "-Wl,--export=__heap_base", "-Wl,--export=__data_end"]
+
+/-- Default optimization flags of the LLVM wasm route (`CLEVER_WASM_CFLAGS` replaces them).
+The `__int128` C route was fastest with `-O3 -mllvm -inline-threshold=100`; on this route
+plain `-O3` is as fast on noncanonical Poseidon2 and about 7% faster on canonical Poseidon2,
+at the same size (docs/WASM-PERFORMANCE.md). -/
+def wasmCOptFlags : List String := ["-O3"]
+
 def compileWasm (src : String) (optimize : Bool := true) : Except String ByteArray := do
   let core ← frontend src
   Backend.Wasm.emitWasm (← toFlow core .wasm optimize)
