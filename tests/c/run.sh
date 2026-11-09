@@ -21,7 +21,7 @@ STD="-std=c11"
 WARN="-Wall -Wextra -pedantic -Werror"
 
 echo "== warnings (generated files, $WARN)"
-for f in ops; do
+for f in ops progs; do
   $CC $STD $WARN -O2 -c "$OUT/$f.c" -o "$OUT/$f.o"
 done
 echo "ok"
@@ -31,7 +31,10 @@ for cfg in "${configs[@]}"; do
   echo "== $CC $cfg"
   # shellcheck disable=SC2086
   $CC $STD $cfg "$OUT/ops.c" "$OUT/ops_harness.c" -o "$OUT/ops_test"
+  # shellcheck disable=SC2086
+  $CC $STD $cfg "$OUT/progs.c" tests/c/progs_harness.c -o "$OUT/progs_test"
   "$OUT/ops_test" || fail=1
+  "$OUT/progs_test" || fail=1
 done
 
 if [ "$fail" -ne 0 ]; then echo "C BACKEND TESTS FAILED"; exit 1; fi

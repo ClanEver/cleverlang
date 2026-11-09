@@ -16,6 +16,9 @@ Elaborating this file
    — and `tests/c/out/ops_harness.c`, a C driver containing input vectors and the expected
    results computed by the small reference semantics `Ref` below (a transcription of the
    op semantics documented in `Clever/Flow/IR.lean`, independent of the printer);
+3. writes `tests/c/out/progs.c` — a hand-built module exercising control flow, memory,
+   calls, sret, data segments, multi-results and traps — driven by the hand-written
+   `tests/c/progs_harness.c`.
 -/
 
 namespace Clever.Tests.CBackend
@@ -249,6 +252,8 @@ def opsHarness (ts : List OpTest) : String := Id.run do
     "  return fails != 0;\n}\n"
   return s
 
+/-! ## Hand-built program module -/
+
 def u64 : VTy := .bv .w64
 def u32 : VTy := .bv .w32
 def u128 : VTy := .bv .w128
@@ -257,9 +262,44 @@ def lc (id : Nat) : Operand := .local id
 def i64 (n : Nat) : Operand := .imm .w64 n
 def i32 (n : Nat) : Operand := .imm .w32 n
 
+def P : Nat := 2 ^ 64 - 2 ^ 32 + 1
+def EPS : Nat := 2 ^ 32 - 1
+
 def fn (name : String) (params : List Nat) (results : List VTy) (locals : List Local)
     (body : List Inst) (export_ : Bool := true) (sret := false) : Func :=
   { name, params, results, locals, body, export_ := if export_ then some name else none, sret }
+
+/-- Goldilocks addition through `u128` (zext, add, uge, sub, select, trunc). -/
+def glAdd : Func := fn "gl_add" [0, 1] [u64]
+  [mkLocal 0 "a" u64, mkLocal 1 "b" u64, mkLocal 2 "wa" u128, mkLocal 3 "wb" u128,
+   mkLocal 4 "s" u128, mkLocal 5 "ge" bool_, mkLocal 6 "s2" u128, mkLocal 7 "r128" u128,
+   mkLocal 8 "r" u64]
+  [.zext 2 .w64 .w128 (lc 0), .zext 3 .w64 .w128 (lc 1), .bin 4 .add .w128 (lc 2) (lc 3),
+   .bin 5 .uge .w128 (lc 4) (.imm .w128 P), .bin 6 .sub .w128 (lc 4) (.imm .w128 P),
+   .select 7 u128 (lc 5) (lc 6) (lc 4), .trunc 8 .w128 .w64 (lc 7), .ret [lc 8]]
+
+def boolEqv : Func := fn "bool_eqv" [0, 1] [bool_]
+  [mkLocal 0 "a" bool_, mkLocal 1 "b" bool_, mkLocal 2 "x" bool_, mkLocal 3 "n" bool_]
+  [.bin 2 .xor .w1 (lc 0) (lc 1), .not 3 .w1 (lc 2), .ret [lc 3]]
+
+def isEven : Func := fn "is_even" [0] [bool_]
+  [mkLocal 0 "x" u64, mkLocal 1 "t" bool_, mkLocal 2 "r" bool_]
+  [.trunc 1 .w64 .w1 (lc 0), .not 2 .w1 (lc 1), .ret [lc 2]]
+
+/-- 128-bit arithmetic: `rotl((a*b) / (b|1), 77)`. -/
+def u128Mix : Func := fn "u128_mix" [0, 1] [u128]
+  [mkLocal 0 "a" u128, mkLocal 1 "b" u128, mkLocal 2 "m" u128, mkLocal 3 "d" u128,
+   mkLocal 4 "q" u128, mkLocal 5 "r" u128]
+  [.bin 2 .mul .w128 (lc 0) (lc 1), .bin 3 .or .w128 (lc 1) (.imm .w128 1),
+   .bin 4 .udiv .w128 (lc 2) (lc 3), .bin 5 .rotl .w128 (lc 4) (.imm .w128 77), .ret [lc 5]]
+
+def deadStatic : Func := fn "dead" [0] []
+  [mkLocal 0 "x" u64, mkLocal 1 "y" u64] [.bin 1 .add .w64 (lc 0) (i64 1)] (export_ := false)
+
+/-- Hand-built Flow functions for `tests/c/progs_harness.c`. -/
+def progsModule : Module := {
+  funcs := [glAdd, boolEqv, isEven, u128Mix, deadStatic]
+  target := some .c }
 
 /-! ## `#guard` checks -/
 
@@ -275,10 +315,14 @@ def one (f : Func) : Module := { funcs := [f], target := some .c }
 
 -- the generated modules print
 #guard isOk opsModule
+#guard isOk progsModule
 
 -- target check
 #guard contains (errOf { opsModule with target := none }) "not legalized"
 #guard contains (errOf { opsModule with target := some .wasm }) "not legalized"
+
+-- shapes of the output
+#guard contains (outOf progsModule) "uint64_t gl_add(uint64_t v0_a, uint64_t v1_b)"
 
 -- error handling
 def badLocal : Func := fn "f" [0] [u64] [mkLocal 0 "a" u64] [.ret [lc 7]]
@@ -306,8 +350,11 @@ def writeAll : IO Unit := do
   | .ok s => IO.FS.writeFile "tests/c/out/ops.c" s
   | .error e => throw (IO.userError e)
   IO.FS.writeFile "tests/c/out/ops_harness.c" (opsHarness (opTests.map (·.2)))
+  match emitC progsModule with
+  | .ok s => IO.FS.writeFile "tests/c/out/progs.c" s
+  | .error e => throw (IO.userError e)
   let rows := (opTests.map (·.2.rows.length)).foldl (· + ·) 0
-  IO.println s!"wrote tests/c/out/(ops.c, ops_harness.c): {opTests.length} op functions, {rows} vectors"
+  IO.println s!"wrote tests/c/out/(ops.c, ops_harness.c, progs.c): {opTests.length} op functions, {rows} vectors"
 
 #eval writeAll
 
