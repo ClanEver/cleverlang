@@ -443,6 +443,10 @@ partial def callFn (f : String) (args : List CallArg) : M Value := do
     match a with
     | .val e | .refTemp e => binds := (p.name, ← evalE e) :: binds
     | .ref pl =>
+      -- Copies the value at the argument position, while backends pass a pointer that the
+      -- callee reads after all arguments. The two agree on checked programs only because
+      -- `Ownership.checkProgram` rejects a later argument that writes this root (and any
+      -- `&mut` aliasing it), and the callee cannot write through `&`.
       let (v, _, _, _) ← resolve pl
       binds := (p.name, v) :: binds
     | .refMut pl =>

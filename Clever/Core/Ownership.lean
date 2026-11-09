@@ -9,8 +9,9 @@ The checker walks every function body, law claim and constant initializer, keepi
 table of binders (Core binder names are unique per function, invariant 2) with their kind:
 by-value / `&` / `&mut` parameter, `val`, `var`, or `for` variable. It re-checks the rules Elab
 already enforces with friendlier messages (assignability, `&mut` roots) so that hand-built or
-transformed Core is also checked, and adds the one rule Elab does not check: no aliasing of a
-`&mut` argument within one call.
+transformed Core is also checked, and adds the rules Elab does not check: no aliasing of a
+`&mut` argument within one call, and no write by a later argument to the root of a `&`
+argument of the same call.
 -/
 
 namespace Clever.Core.Ownership
@@ -107,6 +108,43 @@ partial def mentionsS (r : String) : Stmt → Bool
 end
 
 mutual
+/-- May evaluating the expression write (any part of) variable `r`? True when it contains an
+assignment to a place rooted at `r`, or a call that passes a place rooted at `r` as `&mut`.
+(Core has no other way to write a variable: constants are immutable and a callee can only
+write the caller's variables through its `&mut` parameters.) -/
+partial def writesE (r : String) : Expr → Bool
+  | .unary _ _ a | .cast _ _ a => writesE r a
+  | .binary _ _ _ a b => writesE r a || writesE r b
+  | .intrinsic _ _ as => as.any (writesE r)
+  | .call _ _ _ args => args.any (writesA r)
+  | .field _ x .. => writesE r x
+  | .index _ _ a i _ => writesE r a || writesE r i
+  | .record _ _ fs | .arrayLit _ fs => fs.any (writesE r)
+  | .arrayRepeat _ e _ => writesE r e
+  | .ite _ c a b => writesE r c || writesE r a || writesE r b
+  | .block _ ss res => ss.any (writesS r) || writesE r res
+  | _ => false
+
+/-- May evaluating the place (its index expressions) write variable `r`? -/
+partial def writesP (r : String) : Place → Bool
+  | .var .. | .const .. => false
+  | .index _ _ b i _ => writesP r b || writesE r i
+  | .field _ b .. => writesP r b
+
+partial def writesA (r : String) : CallArg → Bool
+  | .val e | .refTemp e => writesE r e
+  | .ref p => writesP r p
+  | .refMut p => p.root == r || writesP r p
+
+partial def writesS (r : String) : Stmt → Bool
+  | .let _ _ _ _ e => writesE r e
+  | .assign _ p v => p.root == r || writesP r p || writesE r v
+  | .forRange _ _ _ lo hi body => writesE r lo || writesE r hi || body.any (writesS r)
+  | .ret _ v => writesE r v
+  | .expr _ e => writesE r e
+end
+
+mutual
 partial def chkE (p : Pos) : Expr → OwnM Unit
   | .var _ n m => checkVarMode p n m
   | .lit .. | .boolLit .. | .unit _ | .const .. | .unreachable _ => pure ()
@@ -177,12 +215,26 @@ partial def chkCall (p : Pos) (f : String) (args : List CallArg) : OwnM Unit := 
             | .ref _ | .refTemp _ => "also borrowed"
             | .val _ => "also read"
           err p s!"`{displayName r}` is passed as `&mut` to `{f}` and {how} in another argument of the same call"
+  -- a `&` argument is a pointer taken at its position and read by the callee only after all
+  -- arguments are evaluated, so no *later* argument may write its root (otherwise pointer
+  -- backends would see the write and a by-value model would not)
+  for (i, a) in indexed do
+    if let .ref pl := a then
+      let r := pl.root
+      for (j, b) in indexed do
+        if i < j && writesA r b then
+          err p s!"`{displayName r}` is borrowed by `{f}` and modified by a later argument of the same call"
 end
 
 /-- Check the v0 ownership rules on an elaborated program:
 
 * in one call, a variable passed as `&mut` (any place rooted at it) must not appear in any
   other argument of the same call (neither borrowed nor read by value);
+* in one call, a variable borrowed as `&` (any place rooted at it) must not be written by a
+  later argument of the same call (an assignment in a block, or a nested call passing it as
+  `&mut`). Together with the previous rule this makes every borrow observe exactly the value
+  at its argument position, so pointer semantics (Interp, C, wasm) and a copy-at-position
+  model (`Elab.Eval`, the Lean model) agree;
 * `&mut` arguments must be places rooted at a `var` local or a `&mut` parameter
   (not a `val`, a `&` parameter, a `for` variable or a `const`);
 * assignments must target places rooted at a `var` local or a `&mut` parameter;

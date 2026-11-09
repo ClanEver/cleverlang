@@ -706,6 +706,46 @@ def borrows : List SD := [
     ex (call "inc" [idx (v "a") (idx (v "a") (n 0))]),
     ex (call "swap" [idx (v "a") (n 0), idx (v "b") (n 0)])]])
 
+-- a `&` argument whose root is written by a later argument of the same call
+def refLater : List SD := [
+  fnE "f" [ref "x" (tArr tU64 2), own "y" tU64] (some tU64) (idx (v "x") (n 0)),
+  fnE "fr" [own "y" tU64, ref "x" (tArr tU64 2)] (some tU64) (idx (v "x") (n 0)),
+  fnE "f2" [ref "x" (tArr tU64 2), ref "z" (tArr tU64 2)] (some tU64) (idx (v "x") (n 0)),
+  fn "h" [mutR "x" (tArr tU64 2)] (some tU64) [setI "x" (n 0) (u64 9), ex (u64 0)],
+  fn "rd" [ref "x" (tArr tU64 2)] (some tU64) [ex (idx (v "x") (n 1))]]
+-- (1) assignment inside a block argument
+#guard hasErr (refLater ++ [fn "bad" [] (some tU64) [var_ "a" (arr [u64 1, u64 2]),
+    ex (call "f" [v "a", blk [setI "a" (n 0) (u64 9), ex (u64 0)]])]])
+  "`a` is borrowed by `f` and modified by a later argument of the same call"
+-- (2) nested call passing the root as `&mut`
+#guard hasErr (refLater ++ [fn "bad" [] (some tU64) [var_ "a" (arr [u64 1, u64 2]),
+    ex (call "f" [v "a", call "h" [v "a"]])]])
+  "`a` is borrowed by `f` and modified by a later argument"
+-- nested deeper (inside an `if` and a binary op)
+#guard hasErr (refLater ++ [fn "bad" [own "c" tBool] (some tU64) [var_ "a" (arr [u64 1, u64 2]),
+    var_ "b" (arr [u64 1, u64 2]),
+    ex (call "f" [v "a", add (n 1) (ite (v "c") (call "h" [v "b"]) (call "h" [v "a"]))])]])
+  "`a` is borrowed by `f` and modified"
+-- a write inside a `for` loop of a block argument
+#guard hasErr (refLater ++ [fn "bad" [] (some tU64) [var_ "a" (arr [u64 1, u64 2]),
+    ex (call "f" [v "a", blk [for_ "i" (n 0) (n 2) [setI "a" (v "i") (u64 9)], ex (u64 0)]])]])
+  "`a` is borrowed by `f`"
+-- an earlier write is fine (evaluated before the borrow is taken): result sees it
+#guard ok (refLater ++ [fn "m" [] (some tU64) [var_ "a" (arr [u64 1, u64 2]),
+    ex (call "fr" [call "h" [v "a"], v "a"])]])
+#guard run (refLater ++ [fn "m" [] (some tU64) [var_ "a" (arr [u64 1, u64 2]),
+    ex (call "fr" [call "h" [v "a"], v "a"])]]) "m" [] == "9"
+#guard run (refLater ++ [fn "m" [] (some tU64) [var_ "a" (arr [u64 1, u64 2]),
+    ex (call "fr" [blk [setI "a" (n 0) (u64 7), ex (u64 0)], v "a"])]]) "m" [] == "7"
+-- later arguments that only read the root (by value, `&`, or a nested `&` call) are fine
+#guard ok (refLater ++ [fn "m" [] (some tU64) [var_ "a" (arr [u64 1, u64 2]),
+    ex (add (call "f" [v "a", idx (v "a") (n 1)])
+      (add (call "f2" [v "a", v "a"]) (call "f" [v "a", call "rd" [v "a"]])))]])
+-- writing a different variable in a later argument is fine
+#guard run (refLater ++ [fn "m" [] (some tU64) [var_ "a" (arr [u64 1, u64 2]),
+    var_ "b" (arr [u64 1, u64 2]),
+    ex (call "f" [v "a", call "h" [v "b"]])]]) "m" [] == "1"
+
 /-! ## Ownership on hand-built Core (bypassing Elab) -/
 
 open Core in
@@ -751,6 +791,26 @@ open Core in
 #guard errS (handCore (.block .unit [.let {} "v" .u64 true (.var .u64 "p" .ref),
     .expr {} (.call .unit {} "two" [.refMut (.var .u64 "v" .own), .ref (.var .u64 "p" .ref)])]
     (.unit .unit))) == "ok"
+
+-- hand-built Core: `&` argument, then a later block argument that assigns its root
+open Core in
+#guard contains (errS (handCore (.block .unit [.let {} "v" .u64 true (.u64 1),
+    .expr {} (.call .unit ⟨7, 2⟩ "rv" [.ref (.var .u64 "v" .own),
+      .val (.block .u64 [.assign {} (.var .u64 "v" .own) (.u64 9)] (.u64 0))])] (.unit .unit))
+    [{ name := "rv", params := [{ name := "x", ty := .u64, mode := .ref },
+                                { name := "y", ty := .u64, mode := .own }], ret := .u64,
+       body := some (.var .u64 "x" .ref) }]))
+  "7:2: `v` is borrowed by `rv` and modified by a later argument of the same call"
+-- ... and a later `refTemp` argument whose expression calls `inc(v)`
+open Core in
+#guard contains (errS (handCore (.block .unit [.let {} "v" .u64 true (.u64 1),
+    .expr {} (.call .unit {} "rr" [.ref (.var .u64 "v" .own),
+      .refTemp (.block .u64 [.expr {} (.call .unit {} "inc" [.refMut (.var .u64 "v" .own)])]
+        (.u64 0))])] (.unit .unit))
+    [{ name := "rr", params := [{ name := "x", ty := .u64, mode := .ref },
+                                { name := "y", ty := .u64, mode := .ref }], ret := .u64,
+       body := some (.var .u64 "x" .ref) }]))
+  "`v` is borrowed by `rr` and modified"
 
 /-! ## Named arguments to functions -/
 
