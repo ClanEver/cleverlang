@@ -17,13 +17,13 @@ namespace Arrays
 
 /-- Why a computation trapped (mirrors `Clever.Flow.TrapReason`). -/
 inductive Trap where
-  | overflow | divByZero | outOfBounds | badShift | unreachable
+  | overflow | divByZero | outOfBounds | badShift | unreachable | contract
   deriving Repr, BEq, DecidableEq, Inhabited
 
 def Trap.toString : Trap → String
   | .overflow => "overflow" | .divByZero => "division by zero"
   | .outOfBounds => "index out of bounds" | .badShift => "shift amount out of range"
-  | .unreachable => "unreachable"
+  | .unreachable => "unreachable" | .contract => "precondition failed"
 
 instance : ToString Trap := ⟨Trap.toString⟩
 
