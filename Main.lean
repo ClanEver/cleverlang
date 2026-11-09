@@ -10,6 +10,12 @@ clever run F fn args... --target c|wasm [--no-opt]
                                interpret the Flow that target's backend prints instead
 clever c F [-o out.c]          emit C (stdout if no -o)
 clever wasm F -o out.wasm      emit a wasm binary (-o required)
+clever wasm F -o out.wasm --via-c
+                               the LLVM route: emit wasm32 C (`wasm-c`) and link it with clang
+                               (`CLEVER_CC`, else the first clang found with the wasm32 target);
+                               `CLEVER_WASM_CFLAGS` replaces the default `-O3`. Same exports,
+                               imports, ABI and wasm feature set as the direct backend.
+clever wasm-c F [-o out.c]     emit the freestanding wasm32 C of the LLVM route
 clever lean F [-o Model.lean] [--calls CALLS]
                                emit the Lean model (namespace = output file stem, or Model);
                                with --calls, append an `#eval` per line `fn args...` of CALLS
@@ -17,10 +23,11 @@ clever lean F [-o Model.lean] [--calls CALLS]
 clever wgsl F [-o out.wgsl]    emit WGSL
 clever ast F | core F | flow F [--target T]   debug dumps (Repr)
 ```
-`c`, `wasm`, `wgsl` and `flow` run `Flow.Optimize` unless `--no-opt` is given; `--no-opt`
-restores the unoptimized lowering. `run` (the reference interpreter) and `lean` never
+`c`, `wasm`, `wasm-c`, `wgsl` and `flow` run `Flow.Optimize` unless `--no-opt` is given;
+`--no-opt` restores the unoptimized lowering. `run` (the reference interpreter) and `lean` never
 optimize; `run --target c|wasm` interprets the optimized Flow of that target, as a check.
-Exit codes: 0 success; 1 compile error; 2 usage / IO error; 3 `run` trapped
+Exit codes: 0 success; 1 compile error; 2 usage / IO error (including a failing clang);
+3 `run` trapped
 (the trap line is still printed on stdout).
 -/
 
@@ -31,7 +38,8 @@ def usage : String :=
   clever check F
   clever run F fn args... [--target c|wasm [--no-opt]]
   clever c F [-o out.c] [--no-opt]
-  clever wasm F -o out.wasm [--no-opt]
+  clever wasm F -o out.wasm [--no-opt] [--via-c]
+  clever wasm-c F [-o out.c] [--no-opt]
   clever lean F [-o Model.lean] [--calls CALLS]
   clever wgsl F [-o out.wgsl] [--no-opt]
   clever ast F | clever core F | clever flow F [--target c|wasm|wgsl|interp] [--no-opt]"
@@ -43,9 +51,11 @@ structure Opts where
   calls : Option String := none
   /-- Run `Flow.Optimize` for the C, wasm and WGSL paths (`--no-opt` clears it). -/
   optimize : Bool := true
+  /-- `clever wasm` through wasm32 C and clang instead of the direct emitter. -/
+  viaC : Bool := false
 
-/-- Split `-o path` / `--target t` / `--calls file` / `--no-opt` options from positional
-arguments. -/
+/-- Split `-o path` / `--target t` / `--calls file` / `--no-opt` / `--via-c` options from
+positional arguments. -/
 def parseOpts (args : List String) : List String × Opts :=
   go args [] {}
 where
@@ -54,6 +64,7 @@ where
     | "--target" :: t :: rest, pos, o => go rest pos { o with target := some t }
     | "--calls" :: f :: rest, pos, o => go rest pos { o with calls := some f }
     | "--no-opt" :: rest, pos, o => go rest pos { o with optimize := false }
+    | "--via-c" :: rest, pos, o => go rest pos { o with viaC := true }
     | a :: rest, pos, o => go rest (pos ++ [a]) o
     | [], pos, o => (pos, o)
 
@@ -123,6 +134,54 @@ def cmdWasm (file : String) (out : Option String) (optimize : Bool) : IO UInt32 
     | .ok bytes => IO.FS.writeBinFile p bytes; return 0
     | .error e => reportError file e
 
+/-- Does `cc --print-targets` list wasm32? -/
+def hasWasm32 (cc : String) : IO Bool := do
+  try
+    let o ← IO.Process.output { cmd := cc, args := #["--print-targets"] }
+    return o.exitCode == 0 && (o.stdout.splitOn "wasm32").length > 1
+  catch _ => return false
+
+/-- clang for the LLVM wasm route: `CLEVER_CC` if set, else the first candidate whose
+`--print-targets` lists wasm32 (Homebrew's LLVM first, which ships wasm-ld). -/
+def findWasmCC : IO (Option String) := do
+  if let some cc ← IO.getEnv "CLEVER_CC" then
+    if cc != "" then return some cc
+  for cc in ["/opt/homebrew/opt/llvm/bin/clang", "/usr/local/opt/llvm/bin/clang", "clang"] do
+    if ← hasWasm32 cc then return some cc
+  return none
+
+/-- `clever wasm --via-c`: wasm32 C (`Driver.compileWasmC`) written to a temporary file and
+linked by clang with `Driver.wasmCFlags`. -/
+def cmdWasmViaC (file : String) (out : Option String) (optimize : Bool) : IO UInt32 :=
+  withSource file fun src => do
+    let some p := out
+      | IO.eprintln "clever wasm: -o out.wasm is required"; return 2
+    match Driver.compileWasmC src optimize with
+    | .error e => reportError file e
+    | .ok csrc =>
+      let some cc ← findWasmCC
+        | IO.eprintln "clever wasm --via-c: no clang with the wasm32 target found; set CLEVER_CC"
+          return 2
+      let opt := match ← IO.getEnv "CLEVER_WASM_CFLAGS" with
+        | some s => (s.splitOn " ").filter (· != "")
+        | none => Driver.wasmCOptFlags
+      let (h, tmp) ← IO.FS.createTempFile
+      try
+        h.putStr csrc
+        h.flush
+        let args := Driver.wasmCFlags ++ opt ++ ["-x", "c", tmp.toString, "-o", p]
+        let r ← IO.Process.output { cmd := cc, args := args.toArray }
+        unless r.stderr.isEmpty do IO.eprint r.stderr
+        if r.exitCode != 0 then
+          IO.eprintln s!"clever wasm --via-c: {cc} failed (exit {r.exitCode})"
+          return 2
+        return 0
+      catch e =>
+        IO.eprintln s!"clever wasm --via-c: cannot run {cc}: {e}"
+        return 2
+      finally
+        try IO.FS.removeFile tmp catch _ => pure ()
+
 def cmdLean (file : String) (out calls : Option String) : IO UInt32 := do
   let name := leanModuleName out
   match calls with
@@ -132,12 +191,13 @@ def cmdLean (file : String) (out calls : Option String) : IO UInt32 := do
     emitWith file out (Driver.compileLeanWithCalls · name (text.splitOn "\n"))
 
 def main (argv : List String) : IO UInt32 := do
-  let (pos, { out, target, calls, optimize }) := parseOpts argv
+  let (pos, { out, target, calls, optimize, viaC }) := parseOpts argv
   match pos with
   | ["check", file] => cmdCheck file
   | "run" :: file :: fnName :: args => cmdRun file fnName args target optimize
   | ["c", file] => emitWith file out (Driver.compileC · optimize)
-  | ["wasm", file] => cmdWasm file out optimize
+  | ["wasm", file] => if viaC then cmdWasmViaC file out optimize else cmdWasm file out optimize
+  | ["wasm-c", file] => emitWith file out (Driver.compileWasmC · optimize)
   | ["lean", file] => cmdLean file out calls
   | ["wgsl", file] => emitWith file out (Driver.compileWGSL · optimize)
   | ["ast", file] => emitWith file out fun src => do
