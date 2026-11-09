@@ -97,10 +97,115 @@ def withNl {α : Type} (ignore : Bool) (x : P α) : P α := do
   modify fun s => { s with ignoreNl := old }
   return r
 
+/-- Parse `item, item, ... close` (the opener already consumed; trailing comma allowed).
+Run it with newlines insignificant. -/
+def commaList {α : Type} (close : Tok) (item : P α) : P (List α) := do
+  let mut acc : Array α := #[]
+  repeat
+    if (← peekTok) == close then break
+    acc := acc.push (← item)
+    let t ← peek
+    if t.tok == .comma then bump_
+    else if t.tok == close then break
+    else failAt t.pos s!"expected `,` or {close.describe}, got {t.tok.describe}"
+  bump_
+  return acc.toList
+
+/-! ## Types and parameters -/
+
+def parseArrayLen : P ArrayLen := do
+  let t ← peek
+  match t.tok with
+  | .intLit v _ _ => bump_; return .lit v
+  | .ident n => bump_; return .name t.pos n
+  | _ => expected "an array length (an integer literal or a constant name)"
+
+partial def parseType : P TypeExpr := do
+  let t ← peek
+  match t.tok with
+  | .ident "Array" =>
+    bump_
+    let lt ← peek
+    if lt.tok != .lt then
+      failAt lt.pos s!"expected `<` after `Array` (write `Array<T, N>`), got {lt.tok.describe}"
+    bump_
+    withNl true do
+      let elem ← parseType
+      expect_ .comma "`,` and the length in `Array<T, N>`"
+      let len ← parseArrayLen
+      expect_ .gt "`>` to close `Array<T, N>`"
+      return .array t.pos elem len
+  | .ident n => bump_; return .named t.pos n
+  | .amp | .andAnd =>
+    failAt t.pos "borrow types (`&T`, `&mut T`) are only allowed on function parameters"
+  | _ => expected "a type"
+
+def parseParam : P Param := do
+  let (p, name) ← expectIdent "a parameter name"
+  expect_ .colon s!"`:` and a type after parameter `{name}`"
+  let t ← peek
+  let mode : BorrowKind ← match t.tok with
+    | .amp =>
+      bump_
+      if (← peekTok) == .kw .mut then bump_; pure .refMut else pure .ref
+    | .andAnd => failAt t.pos "`&&`: a parameter cannot borrow a borrow"
+    | _ => pure .own
+  let ty ← parseType
+  return { pos := p, name, mode, ty }
+
+def parseParams : P (List Param) := do
+  expect_ .lparen "`(` and the parameter list"
+  withNl true (commaList .rparen parseParam)
+
+/-! ## Expressions -/
+
+mutual
+
+partial def parseExpr : P Expr := parsePrimary
+
+partial def parsePrimary : P Expr := do
+  let t ← peek
+  match t.tok with
+  | .intLit v suf _ => bump_; return .intLit t.pos v suf
+  | .kw .true => bump_; return .boolLit t.pos true
+  | .kw .false => bump_; return .boolLit t.pos false
+  | .ident n => bump_; return .ident t.pos n
+  | .lparen =>
+    bump_
+    withNl true do
+      if (← peekTok) == .rparen then
+        bump_
+        return .unitLit t.pos
+      let e ← parseExpr
+      expect_ .rparen s!"`)` to close the `(` at {t.pos}"
+      return e
+  | _ => expected "an expression"
+
+end
+
 /-! ## Declarations -/
 
-def parseDecl : P Decl :=
-  expected "a declaration (`const`, `data`, `fun`, `export fun`, `extern fun` or `law`)"
+/-- `fun name(params)[: T] = expr` (`fun` not yet consumed; `start` = first keyword). -/
+def parseFun (start : Pos) : P FunDecl := do
+  expect_ (.kw .fun) "`fun`"
+  let (_, name) ← expectIdent "a function name"
+  let params ← parseParams
+  let ret ← if (← peekTok) == .colon then bump_; some <$> parseType else pure none
+  let (n, j) ← peekPastNl
+  let body ← match n.tok with
+    | .assign =>
+      jumpTo (j + 1)
+      skipNls
+      let e ← parseExpr
+      pure (FunBody.expr e)
+    | _ => failAt n.pos s!"expected `=` to start the body of `{name}`, got {n.tok.describe}"
+  return { pos := start, name, params, ret, body }
+
+def parseDecl : P Decl := do
+  let t ← peek
+  match t.tok with
+  | .kw .fun => return .func (← parseFun t.pos)
+  | _ => expected "a declaration (`const`, `data`, `fun`, `export fun`, `extern fun` or `law`)"
 
 def parseProgramP : P Program := do
   let mut ds : Array Decl := #[]

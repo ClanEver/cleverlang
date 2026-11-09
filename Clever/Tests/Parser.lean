@@ -254,14 +254,43 @@ def firstDecl (src : String) : Option Decl :=
   [(1, 1, 1, 4), (1, 5, 1, 6), (1, 6, 1, 7), (1, 8, 1, 12), (1, 12, 2, 1), (2, 3, 2, 15),
    (2, 15, 3, 1), (3, 1, 3, 2), (3, 2, 3, 2)]
 
+/-! ## Expressions: precedence and associativity -/
+
+#guard pexpr "((a))" == "a"
+#guard pexpr "()" == "()"
+
+/-! ## Newlines inside brackets and after operators -/
+
+#guard pexpr "\n  42" == "42"
+
 /-! ## Declarations -/
 
+#guard prog "fun f(x: U64) = x" == "(fun f(x: U64) = x)"
+#guard prog "fun f(): U64 =\n  1" == "(fun f(): U64 = 1)"
+#guard prog "fun f(\n  a: U64,\n  b: U64,\n): U64 = a" == "(fun f(a: U64, b: U64): U64 = a)"
 #guard prog "" == ""
 #guard prog "\n// only a comment\n" == ""
 
+/-! ## Positions -/
+
+#guard (firstDecl "\n  fun f() = 1").map Decl.pos == some ⟨2, 3⟩
+#guard (match firstDecl "fun f(a: U64,\n      b: &mut U8) = a" with
+  | some (.func d) => d.params.map (fun p => (p.pos, p.ty.pos)) == [(⟨1, 7⟩, ⟨1, 10⟩), (⟨2, 7⟩, ⟨2, 15⟩)]
+  | _ => false)
+
 /-! ## Errors -/
 
+#guard perr "fun f(a: U64 b: U64) = a" == "1:14: expected `,` or `)`, got identifier `b`"
+#guard perr "fun f(a U64) = a" == "1:9: expected `:` and a type after parameter `a`, got identifier `U64`"
+#guard perr "fun f() = (1, 2)" == "1:13: expected `)` to close the `(` at 1:11, got `,`"
+#guard perr "fun f() = 1 2" == "1:13: expected a newline after the declaration, got integer `2`"
 #guard perr "x = 1" == "1:1: expected a declaration (`const`, `data`, `fun`, `export fun`, `extern fun` or `law`), got identifier `x`"
+#guard perr "fun f(a: Array<U64>) = a" == "1:19: expected `,` and the length in `Array<T, N>`, got `>`"
+#guard perr "fun f(a: Array<U64, 3) = a" == "1:22: expected `>` to close `Array<T, N>`, got `)`"
+#guard perr "fun f(a: Array) = a" == "1:15: expected `<` after `Array` (write `Array<T, N>`), got `)`"
+#guard perr "fun f(a: &&U64) = a" == "1:10: `&&`: a parameter cannot borrow a borrow"
+#guard perr "fun f(a: 3) = a" == "1:10: expected a type, got integer `3`"
+#guard perr "fun f() = 12abc" == "1:11: invalid suffix `abc` on integer literal `12abc` (expected u8, u16, u32, u64 or u128)"
 
 /-! ## Scale: long inputs must not overflow the stack -/
 
