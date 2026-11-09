@@ -418,6 +418,150 @@ private def compileFunc (f : Func) : Except String CFunc := do
          results := f.results.toArray, body
          names := (locals.map fun l? => (l?.map (·.name)).getD "?") }
 
+/-! ## The machine -/
+
+/-- How execution of an instruction sequence ended. -/
+inductive Sig where
+  /-- Fell off the end. -/
+  | next
+  /-- Branching to the enclosing label at this depth. -/
+  | br (k : Nat)
+  | ret (vals : Array RV)
+  | trap (r : TrapReason)
+  | err (msg : String)
+  deriving Inhabited
+
+/-- Machine state after executing a sequence. -/
+structure Res where
+  sig  : Sig
+  L    : Array RV
+  M    : ByteArray
+  sp   : Nat
+  fuel : Nat
+  deriving Inhabited
+
+@[inline] private def rd (L : Array RV) : COp → RV
+  | .loc i => L[i]!
+  | .imm v => v
+
+private def opName (f : CFunc) : COp → String
+  | .loc i => s!"local {f.names[i]!}#{i}"
+  | .imm _ => "immediate"
+
+private def undefMsg (f : CFunc) (L : Array RV) (ops : List COp) : String :=
+  let bad := ops.find? fun o => rd L o matches .undef
+  s!"Interp: in `{f.name}`: read of uninitialized {(bad.map (opName f)).getD "operand"}"
+
+private def setDsts (L : Array RV) (dsts : Array Nat) (vals : Array RV) : Array RV := Id.run do
+  let mut L := L
+  for h : j in [0:dsts.size] do
+    L := L.set! dsts[j] vals[j]!
+  L
+
+private def evalOps (L : Array RV) (ops : Array COp) : Option (Array RV) := Id.run do
+  let mut out := Array.mkEmpty ops.size
+  for o in ops do
+    match rd L o with
+    | .undef => return none
+    | r => out := out.push r
+  some out
+
+private def outOfFuel (P : Prog) (f : CFunc) : String :=
+  s!"Interp: out of fuel (step budget of {P.fuel0} instructions exhausted, in `{f.name}`)"
+
+@[inline] private def errR (msg : String) (L : Array RV) (M : ByteArray) (sp fuel : Nat) : Res :=
+  ⟨.err msg, L, M, sp, fuel⟩
+
+mutual
+/-- Execute `body` from instruction `i`. -/
+partial def exec (P : Prog) (f : CFunc) (depth : Nat) (body : Array CInst) (i : Nat)
+    (L : Array RV) (M : ByteArray) (sp fuel : Nat) : Res :=
+  if h : i < body.size then
+    if fuel == 0 then ⟨.err (outOfFuel P f), L, M, sp, 0⟩ else
+    let fuel := fuel - 1
+    match body[i] with
+    | .bin dst op w a b =>
+      match rd L a, rd L b with
+      | .v alo ahi, .v blo bhi =>
+        exec P f depth body (i + 1) (L.set! dst (binRV op w alo ahi blo bhi)) M sp fuel
+      | _, _ => errR (undefMsg f L [a, b]) L M sp fuel
+    | .not dst w a =>
+      match rd L a with
+      | .v lo hi => exec P f depth body (i + 1) (L.set! dst (notRV w lo hi)) M sp fuel
+      | _ => errR (undefMsg f L [a]) L M sp fuel
+    | .trunc dst w a =>
+      match rd L a with
+      | .v lo hi => exec P f depth body (i + 1) (L.set! dst (truncRV w lo hi)) M sp fuel
+      | _ => errR (undefMsg f L [a]) L M sp fuel
+    | .mov dst a =>
+      match rd L a with
+      | .undef => errR (undefMsg f L [a]) L M sp fuel
+      | r => exec P f depth body (i + 1) (L.set! dst r) M sp fuel
+    | .select dst c a b =>
+      match rd L c, rd L a, rd L b with
+      | .undef, _, _ | _, .undef, _ | _, _, .undef => errR (undefMsg f L [c, a, b]) L M sp fuel
+      | rc, ra, rb =>
+        exec P f depth body (i + 1) (L.set! dst (if rc.isTrue then ra else rb)) M sp fuel
+    | .trap r => ⟨.trap r, L, M, sp, fuel⟩
+    | .block b =>
+      let r := exec P f depth b 0 L M sp fuel
+      match r.sig with
+      | .next | .br 0 => exec P f depth body (i + 1) r.L r.M r.sp r.fuel
+      | .br (k + 1) => { r with sig := .br k }
+      | _ => r
+    | .loop b =>
+      let r := runLoop P f depth b L M sp fuel
+      match r.sig with
+      | .next => exec P f depth body (i + 1) r.L r.M r.sp r.fuel
+      | _ => r
+    | .ite c t e =>
+      match rd L c with
+      | .undef => errR (undefMsg f L [c]) L M sp fuel
+      | rc =>
+        let r := exec P f depth (if rc.isTrue then t else e) 0 L M sp fuel
+        match r.sig with
+        | .next => exec P f depth body (i + 1) r.L r.M r.sp r.fuel
+        | _ => r
+    | .br k => ⟨.br k, L, M, sp, fuel⟩
+    | .brIf c k =>
+      match rd L c with
+      | .undef => errR (undefMsg f L [c]) L M sp fuel
+      | rc => if rc.isTrue then ⟨.br k, L, M, sp, fuel⟩
+              else exec P f depth body (i + 1) L M sp fuel
+    | .ret vals =>
+      match evalOps L vals with
+      | some rv => ⟨.ret rv, L, M, sp, fuel⟩
+      | none => errR (undefMsg f L vals.toList) L M sp fuel
+  else ⟨.next, L, M, sp, fuel⟩
+
+/-- Run a loop body until it falls off the end (exit) or branches outward. A branch to the
+loop itself restarts it (costing one unit of fuel). Returns `next` when the loop exits. -/
+partial def runLoop (P : Prog) (f : CFunc) (depth : Nat) (b : Array CInst)
+    (L : Array RV) (M : ByteArray) (sp fuel : Nat) : Res :=
+  let r := exec P f depth b 0 L M sp fuel
+  match r.sig with
+  | .br 0 =>
+    if r.fuel == 0 then { r with sig := .err (outOfFuel P f) }
+    else runLoop P f depth b r.L r.M r.sp (r.fuel - 1)
+  | .br (k + 1) => { r with sig := .br k }
+  | _ => r
+
+/-- Call function number `fi` with argument values `args` (already type-checked). The
+result's `sig` is `ret`, `trap` or `err`; its `sp` is the caller's. -/
+partial def callF (P : Prog) (fi : Nat) (args : Array RV) (M : ByteArray) (sp fuel depth : Nat) :
+    Res :=
+  let f := P.funcs[fi]!
+  let L := setDsts (Array.replicate f.nLocals RV.undef) f.params args
+  let r := exec P f depth f.body 0 L M sp fuel
+  match r.sig with
+  | .next =>
+    if f.results.isEmpty then ⟨.ret #[], #[], r.M, sp, r.fuel⟩
+    else ⟨.err s!"Interp: control fell off the end of `{f.name}`, which has results",
+      #[], r.M, sp, r.fuel⟩
+  | .br _ => ⟨.err s!"Interp: internal error: branch escaped `{f.name}`", #[], r.M, sp, r.fuel⟩
+  | sig => ⟨sig, #[], r.M, sp, r.fuel⟩
+end
+
 /-! ## Entry points -/
 
 /-- Check and compile a module whose stack is placed above `mem`. Returns the compiled program,
@@ -436,14 +580,45 @@ def compileModule (cfg : Config) (m : Module) (mem : ByteArray) :
     M
   pure ({ funcs := cfuncs, fuel0 := cfg.fuel }, M, sp)
 
+/-- Full result of `callFuncWith`. -/
+structure CallResult where
+  outcome : Outcome
+  /-- The first `mem.size` bytes of the final memory (the caller's buffers). -/
+  mem     : ByteArray
+  /-- Number of fuel units used. -/
+  steps   : Nat
+
+/-- `callFunc` with an explicit configuration (fuel). -/
+def callFuncWith (cfg : Config) (m : Module) (fn : String) (args : List Val) (mem : ByteArray) :
+    Except String CallResult := do
+  let (P, M, sp) ← compileModule cfg m mem
+  let some fi := P.funcs.findIdx? (·.name == fn)
+    | throw s!"Interp: no Flow function named `{fn}`"
+  let f := P.funcs[fi]!
+  unless args.length == f.paramTys.size do
+    throw s!"Interp: `{fn}` takes {f.paramTys.size} arguments, got {args.length}"
+  for (a, t) in args.zip f.paramTys.toList do
+    unless a.hasTy t do throw s!"Interp: argument {a} of `{fn}` does not have type {t}"
+  let r := callF P fi (args.map RV.ofVal).toArray M sp cfg.fuel 0
+  let outcome ← match r.sig with
+    | .ret vals => pure (.returned ((f.results.toList.zip vals.toList).map fun (t, v) => v.toVal t))
+    | .trap reason => pure (.trapped reason)
+    | .err msg => throw msg
+    | _ => throw "Interp: internal error: bad call result"
+  pure { outcome, mem := r.M.extract 0 mem.size, steps := cfg.fuel - r.fuel }
+
 /-- Run `fn` of module `m` on raw Flow arguments, with `mem` as the initial memory contents
 (`mem` holds caller-allocated buffers that pointer arguments refer to; data segments and the
 stack are placed above `mem.size` by the interpreter). Returns the outcome and the final
-memory. `fuel` bounds the number of executed instructions; running out is an error (not a
-trap). Calling an `Import` is an error (no host functions in v0). -/
-def callFunc (_m : Module) (_fn : String) (_args : List Val) (_mem : ByteArray)
-    (_fuel : Nat := 100000000) : Except String (Outcome × ByteArray) :=
-  .error "Interp: not implemented"
+memory (its first `mem.size` bytes, i.e. the caller's buffers). `fuel` bounds the number of
+executed instructions; running out is an error (not a trap). Calling an `Import` is an error
+(no host functions in v0). -/
+def callFunc (m : Module) (fn : String) (args : List Val) (mem : ByteArray)
+    (fuel : Nat := 100000000) : Except String (Outcome × ByteArray) := do
+  let r ← callFuncWith { fuel } m fn args mem
+  pure (r.outcome, r.mem)
+
+/-! ## Host interface: Core values -/
 
 /-- Result of `runFunction`, at the level of Core values. -/
 structure RunResult where

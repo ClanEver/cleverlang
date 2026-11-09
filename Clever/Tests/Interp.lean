@@ -12,7 +12,8 @@ lake env lean Clever/Tests/Interp.lean
 (each `#eval` throws on a failed expectation, so the command fails). Covers:
 * the fast `UInt64` op paths against the `Nat` specification `binNat`/`notNat` (all ops, all
   widths, edge and pseudo-random operands);
-* the static checks of hand-built Flow modules (typing rules, labels, single-definition temps).
+* hand-built Flow modules: checked arithmetic and traps, loops/blocks/branches, fuel, static
+  checks and run-time errors.
 -/
 
 namespace Clever.Tests.Interp
@@ -41,6 +42,14 @@ def k32 (n : Nat) : Operand := .imm .w32 n
 def mkFn (name : String) (params : List LocalId) (results : List VTy) (locals : List Local)
     (body : List Inst) (sret := false) : Func :=
   { name, params, results, locals, body, sret }
+
+def showCall (m : Module) (fn : String) (args : List Val) (mem := ByteArray.empty)
+    (fuel := 1000000) : String :=
+  match callFunc m fn args mem fuel with
+  | .ok (out, _) => toString out
+  | .error e => s!"error: {e}"
+
+def bv64 (n : Nat) : Val := .bv .w64 n
 
 /-! ## Ops agree with the specification -/
 
@@ -97,12 +106,51 @@ def opMismatches : List String := Id.run do
   expect "mulhi64" (toString (binNat .mulhiU .w64 (2^64-1) (2^64-1))) (toString (2^64 - 2))
   IO.println "ops: ok"
 
-/-! ## Static checks -/
+/-! ## Basic functions -/
 
-def illFormed (f : Func) : String :=
-  match compileModule {} { funcs := [f] } .empty with
-  | .ok _ => "ok"
-  | .error e => e
+/-- `addc(a, b)`: checked 64-bit add. -/
+def fAddc : Func :=
+  mkFn "addc" [0, 1] [.i64] [lc 0 .i64, lc 1 .i64, lc 2 .i64, lc 3 .i1]
+    [.bin 2 .add .w64 (o 0) (o 1), .bin 3 .ult .w64 (o 2) (o 0),
+     .ite (o 3) [.trap .overflow] [], .ret [o 2]]
+
+/-- `sum(n) = 0 + 1 + … + (n-1)` with a block/loop/brIf. -/
+def fSum : Func :=
+  mkFn "sum" [0] [.i64]
+    [lc 0 .i64, lc 1 .i64 true, lc 2 .i64 true, lc 3 .i1, lc 4 .i64, lc 5 .i64]
+    [.mov 1 (k64 0), .mov 2 (k64 0),
+     .block "exit" [.loop "top" [
+        .bin 3 .uge .w64 (o 1) (o 0), .brIf (o 3) "exit",
+        .bin 4 .add .w64 (o 2) (o 1), .mov 2 (o 4),
+        .bin 5 .add .w64 (o 1) (k64 1), .mov 1 (o 5), .br "top"]],
+     .ret [o 2]]
+
+def fForever : Func :=
+  mkFn "forever" [] [] [] [.loop "l" [.br "l"]]
+
+def baseModule : Module :=
+  { funcs := [fAddc, fSum, fForever] }
+
+#eval show IO Unit from do
+  let m := baseModule
+  expect "addc" (showCall m "addc" [bv64 1, bv64 2]) "returned [3:i64]"
+  expect "addc overflow" (showCall m "addc" [bv64 (2^64 - 1), bv64 1]) "trap: overflow"
+  expect "sum 10" (showCall m "sum" [bv64 10]) "returned [45:i64]"
+  expect "sum 0" (showCall m "sum" [bv64 0]) "returned [0:i64]"
+  expectHas "fuel" (showCall m "forever" [] (fuel := 10000)) "out of fuel"
+  expect "fuel exact" (showCall m "sum" [bv64 3] (fuel := 31)) "returned [3:i64]"
+  expectHas "fuel exact - 1" (showCall m "sum" [bv64 3] (fuel := 30)) "out of fuel"
+  expectHas "bad arg type" (showCall m "addc" [.bv .w32 1, bv64 2]) "does not have type"
+  expectHas "bad arg range" (showCall m "addc" [.bv .w64 (2^64), bv64 2]) "does not have type"
+  expectHas "unknown fn" (showCall m "nope" []) "no Flow function"
+  match callFuncWith {} m "sum" [bv64 1000] .empty with
+  | .ok r => expect "steps" (toString r.steps) (toString (3 + 1000 * 8 + 3 + 1))
+  | .error e => throw (IO.userError e)
+
+/-! ## Static checks and run-time errors -/
+
+def illFormed (f : Func) (fn : String := f.name) (args : List Val := []) : String :=
+  showCall { funcs := [f] } fn args
 
 #eval show IO Unit from do
   expectHas "width mismatch" (illFormed (mkFn "f" [0] [] [lc 0 .i32, lc 1 .i64]
@@ -118,7 +166,21 @@ def illFormed (f : Func) : String :=
   expectHas "immediate range" (illFormed (mkFn "f" [] [] [lc 0 .i32]
     [.mov 0 (k32 (2^32))])) "does not fit"
   expectHas "ret arity" (illFormed (mkFn "f" [] [.i64] [] [.ret []])) "ret of 0 values"
+  expectHas "uninitialized read" (illFormed (mkFn "f" [] [.i64] [lc 0 .i64] [.ret [o 0]]))
+    "read of uninitialized local v0#0"
+  expectHas "fell off the end" (illFormed (mkFn "f" [] [.i64] [] [])) "fell off the end"
   expectHas "unknown local" (illFormed (mkFn "f" [] [] [] [.mov 3 (k64 0)])) "unknown local 3"
-  IO.println "static checks: ok"
+  expect "trap reason" (illFormed (mkFn "f" [] [] [] [.trap .outOfBounds])) "trap: index out of bounds"
+  expect "unreachable" (illFormed (mkFn "f" [] [.i64] [] [.trap .unreachable, .ret [k64 1]]))
+    "trap: unreachable"
+  -- 128-bit: wraparound add, udiv by zero (SMT-LIB), shifts
+  expect "i128 ops" (illFormed (mkFn "f" [] [.bv .w128, .bv .w128, .bv .w128, .i64]
+      [lc 0 (.bv .w128), lc 1 (.bv .w128), lc 2 (.bv .w128), lc 3 (.bv .w128), lc 4 .i64]
+      [.bin 0 .add .w128 (.imm .w128 (2^128 - 1)) (.imm .w128 2),
+       .bin 1 .udiv .w128 (.imm .w128 5) (.imm .w128 0),
+       .bin 2 .shl .w128 (.imm .w128 3) (.imm .w128 100),
+       .trunc 4 .w128 .w64 (o 2),
+       .ret [o 0, o 1, o 2, o 4]]))
+    s!"returned [1:i128, {2^128 - 1}:i128, {3 * 2^100 % 2^128}:i128, 0:i64]"
 
 end Clever.Tests.Interp
