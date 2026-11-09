@@ -475,9 +475,9 @@ def deadStatic : Func := fn "dead" [0] []
 
 /-- Hand-built Flow functions for `tests/c/progs_harness.c`. -/
 def progsModule : Module := {
-  funcs := [glAdd, glMul, sumSq, countPairs, revSum, makeArr, recSum, recBump, tableLookup, sq,
-            sumSq2, mix, divmod2, useDivmod, boolEqv, isEven, shiftBytes, checkedAdd, shlChecked,
-            pick, alwaysTrap, u128Mix, noBackEdge, relaxed, deadStatic]
+  funcs := [glAdd, glMul, sumSq, countPairs, revSum, makeArr, recSum, recBump, tableLookup,
+            sq, sumSq2, mix, divmod2, useDivmod, boolEqv, isEven, shiftBytes, checkedAdd,
+            shlChecked, pick, alwaysTrap, u128Mix, noBackEdge, relaxed, deadStatic]
   imports := [{ name := "host_mix", params := [u64, u32], results := [u64] }]
   datas := [tblSeg, { name := "unused_seg", bytes := #[1, 2, 3] }]
   target := some .c }
