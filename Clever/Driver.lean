@@ -49,13 +49,14 @@ def frontend (src : String) : Except String Core.Program := do
 /-- Core → Flow, optimized unless `optimize = false`, then legalized for target `t`.
 The interpreter target is never optimized: it stays the reference the optimized C and wasm
 paths are compared against. Native C additionally expands small literal loops during
-lowering; wasm keeps loops rolled to stay compact. -/
+lowering; wasm keeps loops rolled to stay compact and folds once more after legalization. -/
 def toFlow (core : Core.Program) (t : Target) (optimize : Bool := true) :
     Except String Flow.Module := do
   let enabled := optimize && t != .interp
   let m ← Flow.Lower.lowerProgram core (enabled && t == .c)
   let m ← if enabled then Flow.Optimize.optimize m else pure m
-  Flow.Legalize.legalize t m
+  let m ← Flow.Legalize.legalize t m
+  if enabled && t == .wasm then Flow.Optimize.cleanup m else pure m
 
 def compileC (src : String) (optimize : Bool := true) : Except String String := do
   let core ← frontend src

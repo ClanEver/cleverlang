@@ -14,6 +14,7 @@ These passes are tested, not yet proved semantics-preserving. They never treat a
 as an assumption. Unknown aliases, mixed-width overlapping accesses and loops are conservative.
 -/
 namespace Clever.Flow.Optimize
+
 partial def cost (xs : List Inst) : Nat := xs.foldl (fun n i => n + match i with
   | .block _ b | .loop _ b => 1 + cost b
   | .ite _ t e => 1 + cost t + cost e
@@ -405,6 +406,14 @@ def optimizeFunc (m : Module) (f : Func) : Func := Id.run do
 def optimize (m : Module) : Except String Module := do
   let m := { m with funcs := m.funcs.map (optimizeFunc m) }
   Legalize.validate none m
+  return m
+
+/-- Legalization introduces constant limbs and shift cases. Fold those after splitting,
+without re-running inlining or memory promotion on the target's relaxed instruction forms. -/
+def cleanup (m : Module) : Except String Module := do
+  let fs := m.funcs.map fun f => prune { f with body := ((foldBody f f.body).run {}).1 }
+  let m := { m with funcs := fs }
+  Legalize.validate m.target m
   return m
 
 end Clever.Flow.Optimize
