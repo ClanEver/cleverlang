@@ -15,7 +15,8 @@ lake env lean Clever/Tests/Interp.lean
 * hand-built Flow modules: checked arithmetic and traps, loops/blocks/branches, memory (alloca
   zero-fill, little-endian loads/stores, memmove, memset, 128-bit accesses, freed frames,
   alignment), calls with sret and multiple results, data segments (read-only), externs
-  (default error and a host handler), fuel, relaxed (legalized) forms, static checks.
+  (default error and a host handler), fuel, relaxed (legalized) forms, static checks;
+* `runFunction` marshalling (scalars, `&`, `&mut` arrays, records, sret).
 -/
 
 namespace Clever.Tests.Interp
@@ -327,5 +328,108 @@ def illFormed (f : Func) (fn : String := f.name) (args : List Val := []) : Strin
        .trunc 4 .w128 .w64 (o 2),
        .ret [o 0, o 1, o 2, o 4]]))
     s!"returned [1:i128, {2^128 - 1}:i128, {3 * 2^100 % 2^128}:i128, 0:i64]"
+
+/-! ## `runFunction`: Core-level marshalling -/
+
+open Clever.Core in
+def coreFn (name : String) (params : List Param) (ret : Ty) : Core.Func :=
+  { name, params, ret, body := some (.unit .unit) }
+
+open Clever.Core in
+def recP : DataDef :=
+  { name := "P", fields := [{ name := "a", ty := Ty.u8 }, { name := "b", ty := Ty.u64 },
+                            { name := "c", ty := .bool }] }
+
+open Clever.Core in
+def coreProg : Core.Program :=
+  { datas := [recP]
+    funcs := [
+      coreFn "addc" [{ name := "a", ty := Ty.u64 }, { name := "b", ty := Ty.u64 }] Ty.u64,
+      coreFn "bump" [{ name := "s", ty := .array Ty.u64 3, mode := .refMut },
+                     { name := "k", ty := Ty.u64 }] .unit,
+      coreFn "twist" [{ name := "p", ty := .record "P" }] (.record "P"),
+      coreFn "get" [{ name := "x", ty := Ty.u64, mode := .ref }] Ty.u64,
+      coreFn "isz" [{ name := "x", ty := Ty.u64 }, { name := "f", ty := .bool }] .bool,
+      coreFn "add128" [{ name := "a", ty := Ty.u128 }, { name := "b", ty := Ty.u128 }] Ty.u128,
+      coreFn "keep" [{ name := "ps", ty := .array (.record "P") 2, mode := .refMut },
+                     { name := "bs", ty := .array .bool 3, mode := .refMut },
+                     { name := "w", ty := .array Ty.u128 1, mode := .refMut }] .unit] }
+
+/-- `bump(s: &mut Array<U64, 3>, k: U64)`: `s[j] +%= k`. -/
+def fBump : Func :=
+  mkFn "bump" [0, 1] []
+    [lc 0 .ptr, lc 1 .i64, lc 2 .i64 true, lc 3 .i1, lc 4 .i64, lc 5 .i64, lc 6 .i64]
+    [.mov 2 (k64 0),
+     .block "x" [.loop "l" [
+       .bin 3 .uge .w64 (o 2) (k64 3), .brIf (o 3) "x",
+       .load 4 .w64 { base := o 0, index := some (o 2), scale := 8 },
+       .bin 5 .add .w64 (o 4) (o 1),
+       .store .w64 { base := o 0, index := some (o 2), scale := 8 } (o 5),
+       .bin 6 .add .w64 (o 2) (k64 1), .mov 2 (o 6), .br "l"]]]
+
+/-- `twist(p: P): P = P(p.a +% 1, p.b *% 2, !p.c)` (sret; `P` = `a@0 b@8 c@16`, size 24). -/
+def fTwist : Func :=
+  mkFn "twist" [0, 1] []
+    [lc 0 .ptr, lc 1 .ptr, lc 2 (.bv .w8), lc 3 .i64, lc 4 .i1, lc 5 (.bv .w8), lc 6 .i64,
+     lc 7 .i1]
+    [.load 2 .w8 (at_ 1 0), .load 3 .w64 (at_ 1 8), .load 4 .w1 (at_ 1 16),
+     .bin 5 .add .w8 (o 2) (.imm .w8 1), .bin 6 .mul .w64 (o 3) (k64 2), .not 7 .w1 (o 4),
+     .store .w8 (at_ 0 0) (o 5), .store .w64 (at_ 0 8) (o 6), .store .w1 (at_ 0 16) (o 7)]
+    (sret := true)
+
+def fGet : Func :=
+  mkFn "get" [0] [.i64] [lc 0 .ptr, lc 1 .i64] [.load 1 .w64 (at_ 0), .ret [o 1]]
+
+def fIsz : Func :=
+  mkFn "isz" [0, 1] [.i1] [lc 0 .i64, lc 1 .i1, lc 2 .i1, lc 3 .i1]
+    [.bin 2 .eq .w64 (o 0) (k64 0), .bin 3 .xor .w1 (o 2) (o 1), .ret [o 3]]
+
+def fAdd128 : Func :=
+  mkFn "add128" [0, 1] [.bv .w128] [lc 0 (.bv .w128), lc 1 (.bv .w128), lc 2 (.bv .w128), lc 3 .i1]
+    [.bin 2 .add .w128 (o 0) (o 1), .bin 3 .ult .w128 (o 2) (o 0),
+     .ite (o 3) [.trap .overflow] [], .ret [o 2]]
+
+def fKeep : Func := mkFn "keep" [0, 1, 2] [] [lc 0 .ptr, lc 1 .ptr, lc 2 .ptr] []
+
+def coreFlow : Module :=
+  { funcs := [fAddc, fBump, fTwist, fGet, fIsz, fAdd128, fKeep] }
+
+open Clever.Core in
+def showRun (m : Module) (fn : String) (args : List Value) : String :=
+  match runFunction coreProg m fn args with
+  | .ok r => r.render
+  | .error e => s!"error: {e}"
+
+open Clever.Core in
+#eval show IO Unit from do
+  let u64 (n : Nat) : Value := .uint .w64 n
+  let u128 (n : Nat) : Value := .uint .w128 n
+  let pv (a b : Nat) (c : Bool) : Value := .record "P" [.uint .w8 a, .uint .w64 b, .bool c]
+  for (tgt, m) in [("interp", coreFlow)] do
+    let t (s : String) := s!"{s} [{tgt}]"
+    expect (t "run addc") (showRun m "addc" [u64 2, u64 40]) "42"
+    expect (t "run addc trap") (showRun m "addc" [u64 (2^64-1), u64 1]) "trap: overflow"
+    expect (t "run bump") (showRun m "bump" [.array Ty.u64 [u64 1, u64 2, u64 (2^64-1)], u64 10])
+      "()\ns = [11, 12, 9]"
+    expect (t "run twist") (showRun m "twist" [pv 255 (2^63 + 5) false]) "P(0, 10, true)"
+    expect (t "run get") (showRun m "get" [u64 7]) "7"
+    expect (t "run isz") (showRun m "isz" [u64 0, .bool false]) "true"
+    expect (t "run isz 2") (showRun m "isz" [u64 3, .bool false]) "false"
+    expect (t "run isz 3") (showRun m "isz" [u64 3, .bool true]) "true"
+    expect (t "run add128") (showRun m "add128" [u128 (2^64 - 1), u128 (2^64 + 1)])
+      (toString (2^65))
+    expect (t "run add128 big") (showRun m "add128" [u128 (2^127 + 3), u128 (2^126 + 2^64 - 1)])
+      (toString (2^127 + 2^126 + 2^64 + 2))
+    expect (t "run add128 trap") (showRun m "add128" [u128 (2^127), u128 (2^127)])
+      "trap: overflow"
+    expect (t "run keep (layout roundtrip)") (showRun m "keep"
+        [.array (.record "P") [pv 1 2 true, pv 3 (2^64-1) false],
+         .array .bool [.bool true, .bool false, .bool true],
+         .array Ty.u128 [u128 (2^128 - 2)]])
+      s!"()\nps = [P(1, 2, true), P(3, {2^64-1}, false)]\nbs = [true, false, true]\nw = [{2^128-2}]"
+    expectHas (t "run ill-typed") (showRun m "addc" [u64 1, .bool true]) "does not have type"
+    expectHas (t "run arity") (showRun m "addc" [u64 1]) "takes 2 arguments"
+    expectHas (t "run unknown") (showRun m "zzz" []) "no function named"
+  IO.println "runFunction: ok"
 
 end Clever.Tests.Interp

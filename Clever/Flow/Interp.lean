@@ -879,6 +879,137 @@ def RunResult.render (r : RunResult) : String :=
   | .error reason => s!"trap: {reason}"
   | .ok v => "\n".intercalate (v.render :: r.mutated.map fun (n, x) => s!"{n} = {x.render}")
 
+namespace Marshal
+
+open Clever.Core (Value Ty RecordEnv)
+
+def coreW : Core.Width → W
+  | .w8 => .w8 | .w16 => .w16 | .w32 => .w32 | .w64 => .w64 | .w128 => .w128
+
+/-- Flow width of a scalar Core type (`Unit` has none). -/
+def scalarW? : Ty → Option W
+  | .bool => some .w1
+  | .uint w => some (coreW w)
+  | _ => none
+
+/-- Write `v : t` at `off` (layout from `Core.Ty.sizeOf`/`alignOf`/`fieldOffsets`). -/
+partial def encode (env : RecordEnv) (t : Ty) (v : Value) (M : ByteArray) (off : Nat) :
+    Except String ByteArray :=
+  match t, v with
+  | .bool, .bool b => pure (M.set! off (if b then 1 else 0))
+  | .uint w, .uint _ n => pure (storeBytes M off n w.bytes)
+  | .unit, .unit => pure M
+  | .array e _, .array _ xs => do
+    let stride := Ty.sizeOf env e
+    let mut M := M
+    let mut i := 0
+    for x in xs do
+      M ← encode env e x M (off + i * stride)
+      i := i + 1
+    pure M
+  | .record r, .record _ fs => do
+    let some d := env.find? r | throw s!"Interp: unknown record `{r}`"
+    let offs := Core.fieldOffsets env d
+    let mut M := M
+    for ((fd, x), o) in (d.fields.zip fs).zip offs do
+      M ← encode env fd.ty x M (off + o)
+    pure M
+  | t, v => throw s!"Interp: cannot store {v.render} as {t}"
+where
+  storeBytes (M : ByteArray) (off n : Nat) : Nat → ByteArray
+    | 0 => M
+    | k + 1 => storeBytes (M.set! off (n % 256).toUInt8) (off + 1) (n / 256) k
+
+/-- Read a value of type `t` at `off`. -/
+partial def decode (env : RecordEnv) (t : Ty) (M : ByteArray) (off : Nat) :
+    Except String Value :=
+  match t with
+  | .bool =>
+    match M.get! off with
+    | 0 => pure (.bool false)
+    | 1 => pure (.bool true)
+    | b => throw s!"Interp: Bool in memory at {off} holds byte {b} (not 0/1)"
+  | .uint w => pure (.uint w (readBytes off w.bytes 0))
+  | .unit => pure .unit
+  | .array e n => do
+    let stride := Ty.sizeOf env e
+    pure (.array e (← (List.range n).mapM fun i => decode env e M (off + i * stride)))
+  | .record r => do
+    let some d := env.find? r | throw s!"Interp: unknown record `{r}`"
+    let offs := Core.fieldOffsets env d
+    pure (.record r (← (d.fields.zip offs).mapM fun (fd, o) => decode env fd.ty M (off + o)))
+where
+  readBytes (off : Nat) : Nat → Nat → Nat
+    | 0, acc => acc
+    | k + 1, acc => readBytes off k (acc * 256 + (M.get! (off + k)).toNat)
+
+end Marshal
+
+open Marshal in
+/-- `runFunction` with an explicit configuration (fuel, host functions, depth limit). -/
+def runFunctionWith (cfg : Config) (core : Core.Program) (m : Module) (fn : String)
+    (args : List Core.Value) : Except String RunResult := do
+  let env := core.recordEnv
+  let some cf := core.findFunc? fn | throw s!"no function named `{fn}`"
+  if cf.isExtern then throw s!"`{fn}` is extern; cannot run it"
+  unless args.length == cf.params.length do
+    throw s!"`{fn}` takes {cf.params.length} arguments, got {args.length}"
+  for (p, v) in cf.params.zip args do
+    unless v.hasType env p.ty do
+      throw s!"argument `{p.name}` of `{fn}`: {v.render} does not have type {p.ty}"
+  let some ff := m.findFunc? fn | throw s!"Interp: no Flow function named `{fn}`"
+  let retAgg := cf.ret.isAggregate
+  unless ff.sret == retAgg do
+    throw s!"Interp: `{fn}`: Flow sret flag ({ff.sret}) does not match Core result type {cf.ret}"
+  -- Lay out the caller's buffers: sret destination first, then every aggregate or borrowed
+  -- parameter, each aligned to its type.
+  let mut off := 0
+  let mut bufs : List (Core.Ty × Core.Value × Nat) := []
+  let mut logical : List Val := []
+  let mut sretOff := 0
+  if retAgg then
+    off := Core.alignUp off (Core.Ty.alignOf env cf.ret)
+    sretOff := off
+    off := off + Core.Ty.sizeOf env cf.ret
+    logical := logical ++ [.ptr sretOff]
+  let mut mutOffs : List (String × Core.Ty × Nat) := []
+  for (p, v) in cf.params.zip args do
+    if p.mode == .own && p.ty.isScalar then
+      match v with
+      | .bool b => logical := logical ++ [.bv .w1 (if b then 1 else 0)]
+      | .uint w n => logical := logical ++ [.bv (coreW w) n]
+      | _ => pure ()
+    else
+      off := Core.alignUp off (Core.Ty.alignOf env p.ty)
+      bufs := bufs ++ [(p.ty, v, off)]
+      if p.mode == .refMut then mutOffs := mutOffs ++ [(p.name, p.ty, off)]
+      logical := logical ++ [.ptr off]
+      off := off + Core.Ty.sizeOf env p.ty
+  let mut M := ByteArray.mk (Array.replicate (Core.alignUp off 16) 0)
+  for (t, v, o) in bufs do
+    M ← encode env t v M o
+  let r ← callFuncWith cfg m fn logical M
+  match r.outcome with
+  | .trapped reason => pure { outcome := .error reason }
+  | .returned vals =>
+    let value ← if retAgg then
+        if vals.isEmpty then decode env cf.ret r.mem sretOff
+        else throw s!"Interp: sret function `{fn}` returned values {vals}"
+      else match scalarW? cf.ret with
+        | none =>
+          if vals.isEmpty then pure Core.Value.unit
+          else throw s!"Interp: Unit function `{fn}` returned values {vals}"
+        | some _ =>
+          match vals, cf.ret with
+          | [.bv _ n], .bool => pure (Core.Value.bool (n == 1))
+          | [.bv _ n], .uint cw => pure (Core.Value.uint cw n)
+          | _, _ => throw s!"Interp: bad results {vals} of `{fn}`"
+    let mutated ← mutOffs.mapM fun (n, t, o) => do pure (n, ← decode env t r.mem o)
+    pure { outcome := .ok value, mutated }
+
+/-- Default instruction budget of `runFunction` (10^9). -/
+def runFuel : Nat := 1000000000
+
 /-- Call function `fn` with Core-level arguments.
 
 * `core` is the program `m` was lowered from (for parameter types, borrow modes and record
@@ -886,9 +1017,12 @@ def RunResult.render (r : RunResult) : String :=
 * `args` must match the Core parameters in number and type (`Value.hasType`); `&`/`&mut`
   arguments are passed as their (pointee) values and copied into fresh memory.
 * Errors (unknown function, ill-typed arguments, out of fuel, import called) are plain
-  messages; traps are *not* errors, they are `RunResult.outcome = .error reason`. -/
-def runFunction (_core : Core.Program) (_m : Module) (_fn : String) (_args : List Core.Value) :
+  messages; traps are *not* errors, they are `RunResult.outcome = .error reason`.
+
+The budget is `runFuel` instructions; use `runFunctionWith` for another budget or for host
+functions. -/
+def runFunction (core : Core.Program) (m : Module) (fn : String) (args : List Core.Value) :
     Except String RunResult :=
-  .error "Interp: not implemented"
+  runFunctionWith { fuel := runFuel } core m fn args
 
 end Clever.Flow.Interp
