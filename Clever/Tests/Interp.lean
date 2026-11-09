@@ -14,8 +14,8 @@ lake env lean Clever/Tests/Interp.lean
   widths, edge and pseudo-random operands);
 * hand-built Flow modules: checked arithmetic and traps, loops/blocks/branches, memory (alloca
   zero-fill, little-endian loads/stores, memmove, memset, 128-bit accesses, freed frames,
-  alignment), calls with sret and multiple results, data segments (read-only), fuel, relaxed
-  (legalized) forms, static checks and run-time errors.
+  alignment), calls with sret and multiple results, data segments (read-only), externs
+  (default error and a host handler), fuel, relaxed (legalized) forms, static checks.
 -/
 
 namespace Clever.Tests.Interp
@@ -191,6 +191,12 @@ def fKget : Func :=
 def fKset : Func :=
   mkFn "kset" [] [] [lc 0 .ptr] [.dataAddr 0 "K", .store .w64 (at_ 0 8) (k64 1)]
 
+def impExt : Import := { name := "ext", params := [.i64], results := [.i64] }
+
+def fCallExt : Func :=
+  mkFn "callext" [0] [.i64] [lc 0 .i64, lc 1 .i64, lc 2 .i64]
+    [.call .extern [1] "ext" [o 0], .bin 2 .add .w64 (o 1) (k64 1), .ret [o 2]]
+
 def fForever : Func :=
   mkFn "forever" [] [] [] [.loop "l" [.br "l"]]
 
@@ -210,9 +216,9 @@ def fRelaxed : Func :=
      .ret [o 2, o 4, o 5, o 6]]
 
 def baseModule : Module :=
-  { funcs := [fAddc, fSum, fMem, fDirty, fZero, fLeak, fUseLeak, fMk, fPair, fUseMk,
-              fKget, fKset, fForever, fRelaxed]
-    datas := [segK] }
+  { funcs := [fAddc, fSum, fMem, fDirty, fZero, fLeak, fUseLeak, fMk, fPair, fUseMk, fKget,
+              fKset, fCallExt, fForever, fRelaxed]
+    imports := [impExt], datas := [segK] }
 
 #eval show IO Unit from do
   let m := baseModule
@@ -227,6 +233,22 @@ def baseModule : Module :=
   expect "sret + multiple results" (showCall m "usemk" [bv64 5]) "returned [5:i64, 12:i64, 6:i64]"
   expect "data segment" (showCall m "kget" [bv64 2]) "returned [30:i64]"
   expectHas "data segment is read-only" (showCall m "kset" []) "invalid memory store"
+  expectHas "extern: default host" (showCall m "callext" [bv64 4]) "no host function"
+  let host : ExternFn := fun n args mem =>
+    match n, args with
+    | "ext", [.bv .w64 x] => .ok (.returned [.bv .w64 (x * 3 % 2^64)], mem)
+    | _, _ => .error "bad extern"
+  match callFuncWith { host } m "callext" [bv64 4] .empty with
+  | .ok r => expect "extern: host" (toString r.outcome) "returned [13:i64]"
+  | .error e => throw (IO.userError e)
+  let trapHost : ExternFn := fun _ _ mem => .ok (.trapped .divByZero, mem)
+  match callFuncWith { host := trapHost } m "callext" [bv64 4] .empty with
+  | .ok r => expect "extern: host trap" (toString r.outcome) "trap: division by zero"
+  | .error e => throw (IO.userError e)
+  let badHost : ExternFn := fun _ _ mem => .ok (.returned [.bv .w32 1], mem)
+  expectHas "extern: ill-typed host result"
+    (match callFuncWith { host := badHost } m "callext" [bv64 4] .empty with
+     | .ok r => toString r.outcome | .error e => e) "expected types"
   expectHas "fuel" (showCall m "forever" [] (fuel := 10000)) "out of fuel"
   expect "fuel exact" (showCall m "sum" [bv64 3] (fuel := 31)) "returned [3:i64]"
   expectHas "fuel exact - 1" (showCall m "sum" [bv64 3] (fuel := 30)) "out of fuel"

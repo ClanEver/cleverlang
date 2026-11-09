@@ -55,10 +55,21 @@ instance : ToString Outcome := ⟨fun
   | .returned vs => s!"returned {vs}"
   | .trapped r => s!"trap: {r}"⟩
 
+/-- A host implementation of imports: called with the import's name, its arguments (typed
+per the `Import`'s `params`) and the whole current memory; returns the outcome (results typed
+per `results`, or a trap) and the new memory (same size). -/
+abbrev ExternFn := String → List Val → ByteArray → Except String (Outcome × ByteArray)
+
+/-- The default host: every import call is an error. -/
+def noHost : ExternFn := fun n _ _ =>
+  .error s!"Interp: call of extern `{n}` (no host function provided)"
+
 /-- Interpreter configuration. -/
 structure Config where
   /-- Maximum number of executed instructions. -/
   fuel     : Nat := 100000000
+  /-- Implementation of imports. -/
+  host     : ExternFn := noHost
   /-- Maximum call depth (nested Flow calls). -/
   maxDepth : Nat := 1000
 
@@ -253,6 +264,7 @@ inductive CInst where
   | memcpy (dst src : CAddr) (size : Nat)
   | memset (dst : CAddr) (byte : UInt8) (size : Nat)
   | call (dsts : Array Nat) (fi : Nat) (args : Array COp)
+  | callExt (dsts : Array Nat) (ii : Nat) (args : Array COp)
   | trap (r : TrapReason)
   | block (body : Array CInst)
   | loop (body : Array CInst)
@@ -276,6 +288,8 @@ structure CFunc where
 /-- A compiled module plus the run-time configuration. -/
 structure Prog where
   funcs    : Array CFunc
+  imports  : Array Import
+  host     : ExternFn
   /-- Read-only (data segment) address range `[roLo, roHi)`. -/
   roLo     : Nat
   roHi     : Nat
@@ -294,6 +308,7 @@ private structure CEnv where
   fn      : Func
   locals  : Array (Option Local)
   funcs   : Array Func
+  imports : Array Import
   datas   : List (String × Nat)
 
 private def cerr (e : CEnv) (msg : String) : CM α :=
@@ -421,8 +436,10 @@ private partial def cinst (e : CEnv) (labels : List String) : Inst → CM CInst
                     pure (g.paramTys, g.results, fun ds as => CInst.call ds i as)
         | none => cerr e s!"call of unknown function `{callee}`"
       | .extern =>
-        throw s!"Interp: function `{e.fn.name}`: call of extern `{callee}`: extern calls are \
-          not implemented yet"
+        match e.imports.findIdx? (·.name == callee) with
+        | some i => let g := e.imports[i]!
+                    pure (g.params, g.results, fun ds as => CInst.callExt ds i as)
+        | none => cerr e s!"call of unknown import `{callee}`"
     unless pts.length == args.length do
       cerr e s!"call of `{callee}`: {args.length} arguments, expected {pts.length}"
     unless rts.length == dsts.length do
@@ -475,15 +492,15 @@ private partial def cbody (e : CEnv) (labels : List String) (is : List Inst) :
   pure out
 end
 
-private def compileFunc (funcs : Array Func) (datas : List (String × Nat)) (f : Func) :
-    Except String CFunc := do
+private def compileFunc (funcs : Array Func) (imports : Array Import)
+    (datas : List (String × Nat)) (f : Func) : Except String CFunc := do
   let n := f.nextLocalId
   let mut locals : Array (Option Local) := Array.replicate n none
   for l in f.locals do
     if locals[l.id]!.isSome then
       throw s!"Interp: ill-formed Flow: function `{f.name}`: duplicate local {l.id}"
     locals := locals.set! l.id (some l)
-  let e : CEnv := { fn := f, locals, funcs, datas }
+  let e : CEnv := { fn := f, locals, funcs, imports, datas }
   let mut writes := Array.replicate n 0
   let mut ptys := #[]
   for p in f.params do
@@ -702,6 +719,24 @@ partial def exec (P : Prog) (f : CFunc) (depth : Nat) (body : Array CInst) (i : 
         match r.sig with
         | .ret rv => exec P f depth body (i + 1) (setDsts L dsts rv) r.M sp r.fuel
         | sig => ⟨sig, L, r.M, sp, r.fuel⟩
+    | .callExt dsts ii args =>
+      match evalOps L args with
+      | none => errR (undefMsg f L args.toList) L M sp fuel
+      | some vals =>
+        let imp := P.imports[ii]!
+        let size := M.size
+        let vs := (imp.params.zip vals.toList).map fun (t, r) => r.toVal t
+        match P.host imp.name vs M with
+        | .error msg => ⟨.err msg, L, .empty, sp, fuel⟩
+        | .ok (.trapped r, M') => ⟨.trap r, L, M', sp, fuel⟩
+        | .ok (.returned rs, M') =>
+          if M'.size != size then
+            ⟨.err s!"Interp: extern `{imp.name}` changed the memory size", L, M', sp, fuel⟩
+          else if rs.length != imp.results.length ||
+              !(rs.zip imp.results).all (fun (v, t) => v.hasTy t) then
+            ⟨.err s!"Interp: extern `{imp.name}` returned {rs}, expected types {imp.results}",
+              L, M', sp, fuel⟩
+          else exec P f depth body (i + 1) (setDsts L dsts (rs.map RV.ofVal).toArray) M' sp fuel
     | .trap r => ⟨.trap r, L, M, sp, fuel⟩
     | .block b =>
       let r := exec P f depth b 0 L M sp fuel
@@ -772,17 +807,19 @@ compiled program, its initial memory and stack pointer. -/
 def compileModule (cfg : Config) (m : Module) (mem : ByteArray) :
     Except String (Prog × ByteArray × Nat) := do
   let funcs := m.funcs.toArray
+  let imports := m.imports.toArray
   for h : i in [0:funcs.size] do
     if (funcs.extract 0 i).any (·.name == funcs[i].name) then
       throw s!"Interp: ill-formed Flow: duplicate function `{funcs[i].name}`"
   let (M, addrs, roLo, roHi) := placeDatas mem m.datas
-  let cfuncs ← funcs.mapM (compileFunc funcs addrs)
+  let cfuncs ← funcs.mapM (compileFunc funcs imports addrs)
   let sp := Core.alignUp roHi 16
   let M := Id.run do
     let mut M := M
     for _ in [M.size:sp] do M := M.push 0
     M
-  pure ({ funcs := cfuncs, roLo, roHi, maxDepth := cfg.maxDepth, fuel0 := cfg.fuel }, M, sp)
+  pure ({ funcs := cfuncs, imports, host := cfg.host, roLo, roHi, maxDepth := cfg.maxDepth,
+          fuel0 := cfg.fuel }, M, sp)
 
 /-- Full result of `callFuncWith`. -/
 structure CallResult where
@@ -792,7 +829,7 @@ structure CallResult where
   /-- Number of fuel units used. -/
   steps   : Nat
 
-/-- `callFunc` with an explicit configuration (fuel, depth limit). -/
+/-- `callFunc` with an explicit configuration (fuel, host functions, depth limit). -/
 def callFuncWith (cfg : Config) (m : Module) (fn : String) (args : List Val) (mem : ByteArray) :
     Except String CallResult := do
   let (P, M, sp) ← compileModule cfg m mem
@@ -816,7 +853,7 @@ def callFuncWith (cfg : Config) (m : Module) (fn : String) (args : List Val) (me
 stack are placed above `mem.size` by the interpreter). Returns the outcome and the final
 memory (its first `mem.size` bytes, i.e. the caller's buffers). `fuel` bounds the number of
 executed instructions; running out is an error (not a trap). Calling an `Import` is an error
-(no host functions in v0). -/
+(no host functions by default; see `callFuncWith`/`Config.host`). -/
 def callFunc (m : Module) (fn : String) (args : List Val) (mem : ByteArray)
     (fuel : Nat := 100000000) : Except String (Outcome × ByteArray) := do
   let r ← callFuncWith { fuel } m fn args mem
