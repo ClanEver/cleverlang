@@ -317,6 +317,70 @@ CASE["logic"] = [
     ("findFirst", find_first, [[8, 1], [8, 5], [8, 9], [1, 1], [0, 3], [8, 3]]),
 ]
 
+# ---- casts ----
+def byte_sum(x):
+    s = 0
+    for i in range(8):
+        s = add(32, s, (x >> (i * 8)) & 0xFF)
+    return s
+
+
+def bswap32(x):
+    b = [(x >> (8 * k)) & 0xFF for k in range(4)]
+    return (b[0] << 24) | (b[1] << 16) | (b[2] << 8) | b[3]
+
+
+CASE["casts"] = [
+    ("zext8to64", lambda x: x, [[255]]),
+    ("zext16to32", lambda x: x, [[65535]]),
+    ("zext32to128", lambda x: x, [[M32]]),
+    ("same32", lambda x: x, [[123]]),
+    ("trunc64to8", lambda x: x & M8, [[0x1234], [M64]]),
+    ("trunc64to16", lambda x: x & M16, [[0x123456]]),
+    ("trunc64to32", lambda x: x & M32, [[0x1_0000_0005]]),
+    ("trunc32to8", lambda x: x & M8, [[256], [511]]),
+    ("trunc128to64", lambda x: x & M64, [[2**64 + 9], [M128]]),
+    ("boolToU8", lambda b: int(b), [[True], [False]]),
+    ("boolToU64", lambda b: int(b), [[True]]),
+    ("combine", lambda h, l: (h << 32) | l, [[1, 2], [M32, M32]]),
+    ("byteSum", byte_sum, [[0], [M64], [0x0102030405060708]]),
+    ("bswap32", bswap32, [[0x12345678], [0xFF]]),
+    ("addWide", lambda a, b: a + b, [[255, 255]]),
+]
+
+# ---- intrinsics ----
+CASE["intrinsics"] = [
+    ("mulhi64", lambda a, b: (a * b) >> 64, [[M64, M64], [2**32, 2**32], [3, 5], [X64, Y64]]),
+    ("mulhi32", lambda a, b: (a * b) >> 32, [[M32, M32], [2**16, 2**16]]),
+    ("mulhi8", lambda a, b: (a * b) >> 8, [[255, 255], [16, 16], [15, 15]]),
+    ("mulwide8", lambda a, b: a * b, [[255, 255]]),
+    ("mulwide16", lambda a, b: a * b, [[65535, 65535]]),
+    ("mulwide32", lambda a, b: a * b, [[M32, M32]]),
+    ("mulwide64", lambda a, b: a * b, [[M64, M64], [X64, Y64]]),
+    ("mulhiMax", lambda a: (a * M64) >> 64, [[2], [M64]]),
+    ("recombine", lambda a, b: True, [[M64, M64], [X64, Y64], [0, 5]]),
+    ("rotl16", lambda x, k: rotl(16, x, k), [[0x8001, 1], [1, 17]]),
+    ("rotr16", lambda x, k: rotr(16, x, k), [[1, 1], [0x1234, 4]]),
+    ("rotl64", lambda x, k: rotl(64, x, k), [[2**63, 1], [X64, 68]]),
+    ("rotr64", lambda x, k: rotr(64, x, k), [[1, 1], [X64, 64]]),
+    ("rotl64by8", lambda x, k: rotl(64, x, k), [[1, 255], [X64, 8]]),
+]
+
+# ---- literals ----
+CASE["literals"] = [
+    ("lits", lambda: 1_000_000 + 255 + 0b10101010, [[]]),
+    ("forms", lambda: 0x10 + 0x20 + 0b11 + 10 + 0b10, [[]]),
+    ("suffixed", lambda: 65535, [[]]),
+    ("maxU128", lambda: M128, [[]]),
+    ("maxU64", lambda: M64, [[]]),
+    ("beef", lambda: 0xBEEF, [[]]),
+    ("fromContext", lambda x: add(8, x, 1), [[254], [255]]),
+    ("hexMixedCase", lambda: 0xDEADBEEF, [[]]),
+    ("zero", lambda: 0, [[]]),
+    ("trueLit", lambda: True, [[]]),
+    ("falseLit", lambda: False, [[]]),
+]
+
 
 def expect_text(name):
     out = []

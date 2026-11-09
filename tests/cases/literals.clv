@@ -1,0 +1,20 @@
+// Integer literals: decimal, hex (0x / 0X), binary (0b), `_` separators, width suffixes,
+// and unsuffixed literals typed from context.
+
+const A: U64 = 1_000_000
+const B: U8 = 0xFF
+const C: U32 = 0b1010_1010
+const D: U128 = 0xFFFF_FFFF_FFFF_FFFF_FFFF_FFFF_FFFF_FFFFu128
+const E: U16 = 0Xbeef
+
+export fun lits(): U64 = A + B.toU64() + C.toU64()
+export fun forms(): U64 = 0x10 + 0X20 + 0b11 + 1_0 + 0b1_0
+export fun suffixed(): U16 = 65535u16
+export fun maxU128(): U128 = D
+export fun maxU64(): U64 = 18_446_744_073_709_551_615
+export fun beef(): U16 = E
+export fun fromContext(x: U8): U8 = x + 1
+export fun hexMixedCase(): U32 = 0xDeadBeef
+export fun zero(): U8 = 0u8
+export fun trueLit(): Bool = true
+export fun falseLit(): Bool = false

@@ -1,0 +1,37 @@
+// Explicit conversions: `toUN()` zero-extends (same width = identity), `truncUN()` keeps the
+// low N bits, `Bool.toUN()` maps false/true to 0/1. No implicit conversions exist.
+
+export fun zext8to64(x: U8): U64 = x.toU64()
+export fun zext16to32(x: U16): U32 = x.toU32()
+export fun zext32to128(x: U32): U128 = x.toU128()
+export fun same32(x: U32): U32 = x.toU32()
+export fun trunc64to8(x: U64): U8 = x.truncU8()
+export fun trunc64to16(x: U64): U16 = x.truncU16()
+export fun trunc64to32(x: U64): U32 = x.truncU32()
+export fun trunc32to8(x: U32): U8 = x.truncU8()
+export fun trunc128to64(x: U128): U64 = x.truncU64()
+export fun boolToU8(b: Bool): U8 = b.toU8()
+export fun boolToU64(b: Bool): U64 = b.toU64()
+
+export fun combine(hi: U32, lo: U32): U64 = (hi.toU64() << 32) | lo.toU64()
+
+// Sum of the 8 bytes of x.
+export fun byteSum(x: U64): U32 {
+  var s = 0u32
+  for (i in 0u32 until 8u32) {
+    s = s + (x >> (i * 8)).truncU8().toU32()
+  }
+  s
+}
+
+// Byte swap via truncation and extension.
+export fun bswap32(x: U32): U32 {
+  val b0 = x.truncU8().toU32()
+  val b1 = (x >> 8).truncU8().toU32()
+  val b2 = (x >> 16).truncU8().toU32()
+  val b3 = (x >> 24).truncU8().toU32()
+  (b0 << 24) | (b1 << 16) | (b2 << 8) | b3
+}
+
+// Widening keeps checked arithmetic from trapping: 255 + 255 fits in U16.
+export fun addWide(a: U8, b: U8): U16 = a.toU16() + b.toU16()

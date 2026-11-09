@@ -1,0 +1,25 @@
+// Intrinsics: mulHi (high half of the double-width product), mulWide (exact product in the
+// double width), rotl / rotr.
+
+export fun mulhi64(a: U64, b: U64): U64 = mulHi(a, b)
+export fun mulhi32(a: U32, b: U32): U32 = mulHi(a, b)
+export fun mulhi8(a: U8, b: U8): U8 = mulHi(a, b)
+export fun mulwide8(a: U8, b: U8): U16 = mulWide(a, b)
+export fun mulwide16(a: U16, b: U16): U32 = mulWide(a, b)
+export fun mulwide32(a: U32, b: U32): U64 = mulWide(a, b)
+export fun mulwide64(a: U64, b: U64): U128 = mulWide(a, b)
+
+// Literal argument typed from the other operand.
+export fun mulhiMax(a: U64): U64 = mulHi(a, 0xFFFF_FFFF_FFFF_FFFF)
+
+// mulHi and the wrapping product recombine to mulWide.
+export fun recombine(a: U64, b: U64): Bool =
+  (mulHi(a, b).toU128() << 64) + (a *% b).toU128() == mulWide(a, b)
+
+export fun rotl16(x: U16, k: U16): U16 = rotl(x, k)
+export fun rotr16(x: U16, k: U16): U16 = rotr(x, k)
+export fun rotl64(x: U64, k: U64): U64 = rotl(x, k)
+export fun rotr64(x: U64, k: U64): U64 = rotr(x, k)
+
+// A narrower rotate amount is zero-extended.
+export fun rotl64by8(x: U64, k: U8): U64 = rotl(x, k)
