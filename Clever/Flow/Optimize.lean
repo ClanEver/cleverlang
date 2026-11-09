@@ -7,7 +7,7 @@ Bounded, target-independent Flow optimizations, implemented in Lean.
 
 Small pointer helpers are inlined to expose fixed stack-buffer accesses. Forward unsigned
 interval analysis and constant folding simplify arithmetic and branches; loops and unknown
-values are treated conservatively.
+values are treated conservatively. Scalar definitions left dead by folding are removed.
 The reference interpreter path stays unoptimized, allowing differential tests to compare
 the two independently. These passes are tested, not yet proved semantics-preserving.
 They never treat a source law as an assumption.
@@ -290,10 +290,51 @@ partial def foldBody (f : Func) (xs : List Inst) : StateM Facts (List Inst) := d
     out := out ++ emitted
   return out
 
+def mentions (id : LocalId) (o : Operand) : Bool := o == .local id
+def addrMentions (id : LocalId) (a : Addr) : Bool :=
+  mentions id a.base || a.index.any (mentions id)
+
+def addrReads (a : Addr) : List Operand := a.base :: a.index.toList
+
+partial def reads (xs : List Inst) : List LocalId := xs.flatMap fun i =>
+  let os := match i with
+    | .bin _ _ _ a b => [a, b]
+    | .not _ _ a | .zext _ _ _ a | .trunc _ _ _ a | .mov _ a => [a]
+    | .select _ _ c a b => [c, a, b]
+    | .addr _ a | .load _ _ a | .memset a .. => addrReads a
+    | .store _ a v => v :: addrReads a
+    | .memcpy a b _ => addrReads a ++ addrReads b
+    | .call _ _ _ vs | .ret vs => vs
+    | .ite c .. | .brIf c _ => [c]
+    | _ => []
+  let here := os.filterMap fun | .local id => some id | _ => none
+  here ++ match i with
+    | .block _ b | .loop _ b => reads b
+    | .ite _ t e => reads t ++ reads e
+    | _ => []
+
+partial def pruneBody (live : Std.HashSet LocalId) (xs : List Inst) : List Inst :=
+  xs.filterMap fun i => match i with
+  | .bin d .. | .not d .. | .zext d .. | .trunc d .. | .mov d ..
+  | .select d .. | .addr d .. | .dataAddr d .. =>
+    if live.contains d then some i else none
+  | .block l b => some (.block l (pruneBody live b))
+  | .loop l b => some (.loop l (pruneBody live b))
+  | .ite c t e => some (.ite c (pruneBody live t) (pruneBody live e))
+  | _ => some i
+
+/-- Remove dead scalar definitions, including pointer snapshots left by inlining. -/
+def prune (f : Func) : Func := Id.run do
+  let mut body := f.body
+  for _ in [:8] do
+    let live := (reads body).foldl (fun s id => s.insert id) ({} : Std.HashSet LocalId)
+    body := pruneBody live body
+  return { f with body }
+
 def optimizeFunc (m : Module) (f : Func) : Func := Id.run do
   let (body, st) := (inlineBody m 2 f.body).run ⟨f.locals, f.nextLocalId, 4000⟩
   let f := { f with body, locals := st.locals }
-  return { f with body := ((foldBody f f.body).run {}).1 }
+  return prune { f with body := ((foldBody f f.body).run {}).1 }
 
 def optimize (m : Module) : Except String Module := do
   let m := { m with funcs := m.funcs.map (optimizeFunc m) }
