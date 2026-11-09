@@ -165,19 +165,43 @@ def parseValue (env : RecordEnv) (ty : Ty) (s : String) : Except String Value :=
     .error s!"trailing characters in argument `{s}`"
   treeToValue env ty t
 
-/-- `clever run`: compile `src` for the interpreter and call `fn` with the given arguments. -/
-def run (src : String) (fn : String) (args : List String) :
-    Except String Flow.Interp.RunResult := do
-  let core ← frontend src
+/-- Check a `clever run` call of `fn` and parse its arguments against the parameter types. -/
+def parseCall (core : Core.Program) (fn : String) (args : List String) :
+    Except String (List Value) := do
   let some f := core.findFunc? fn | .error s!"no function named `{fn}`"
   if f.isExtern then .error s!"`{fn}` is extern; cannot run it"
   if args.length != f.params.length then
     .error s!"`{fn}` takes {f.params.length} arguments, got {args.length}"
-  let vals ← (f.params.zip args).mapM fun (p, a) =>
+  (f.params.zip args).mapM fun (p, a) =>
     match parseValue core.recordEnv p.ty a with
     | .ok v => .ok v
     | .error e => .error s!"parameter `{p.name}`: {e}"
+
+/-- `clever run`: compile `src` for the interpreter and call `fn` with the given arguments. -/
+def run (src : String) (fn : String) (args : List String) :
+    Except String Flow.Interp.RunResult := do
+  let core ← frontend src
+  let vals ← parseCall core fn args
   let m ← toFlow core .interp
   Flow.Interp.runFunction core m fn vals
+
+/-- `clever lean F --calls CALLS`: the Lean model followed by one `#eval` pair per call line
+`fn arg...` of `calls` (blank lines skipped): the first prints `>>> fn arg...`, the second
+the call's `clever run` output computed by the model. So `lean` prints the calls in the
+`.expect` format (after any diagnostics, e.g. `sorry` warnings for unproved laws). -/
+def compileLeanWithCalls (src : String) (moduleName : String) (calls : List String) :
+    Except String String := do
+  let core ← frontend src
+  let model ← Backend.LeanModel.emitLeanModel core moduleName
+  let evals ← calls.filterMapM fun line => do
+    let words := (line.split Char.isWhitespace).toList.map (·.toString) |>.filter (· != "")
+    match words with
+    | [] => pure none
+    | fn :: args =>
+      let vals ← parseCall core fn args
+      let call ← Backend.LeanModel.emitEvalCall core moduleName fn vals
+      let header := ">>> " ++ " ".intercalate words
+      pure (some s!"#eval IO.println {repr header}\n{call}\n")
+  pure (model ++ "\n/-! ## Calls (`clever lean --calls`) -/\n\n" ++ "\n".intercalate evals)
 
 end Clever.Driver

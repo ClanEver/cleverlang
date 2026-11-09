@@ -8,7 +8,10 @@ clever check F                 parse + elaborate + ownership check; prints `ok`
 clever run F fn args...        run `fn` in the reference interpreter (args: see Driver)
 clever c F [-o out.c]          emit C (stdout if no -o)
 clever wasm F -o out.wasm      emit a wasm binary (-o required)
-clever lean F [-o Model.lean]  emit the Lean model (namespace = output file stem, or Model)
+clever lean F [-o Model.lean] [--calls CALLS]
+                               emit the Lean model (namespace = output file stem, or Model);
+                               with --calls, append an `#eval` per line `fn args...` of CALLS
+                               that prints `>>> fn args...` and the call's `clever run` output
 clever wgsl F [-o out.wgsl]    emit WGSL
 clever ast F | core F | flow F [--target T]   debug dumps (Repr)
 ```
@@ -24,20 +27,26 @@ def usage : String :=
   clever run F fn args...
   clever c F [-o out.c]
   clever wasm F -o out.wasm
-  clever lean F [-o Model.lean]
+  clever lean F [-o Model.lean] [--calls CALLS]
   clever wgsl F [-o out.wgsl]
   clever ast F | clever core F | clever flow F [--target c|wasm|wgsl|interp]"
 
-/-- Split `-o path` / `--target t` options from positional arguments. -/
-def parseOpts (args : List String) : List String × Option String × Option String :=
-  go args [] none none
+/-- Options given anywhere on the command line. -/
+structure Opts where
+  out : Option String := none
+  target : Option String := none
+  calls : Option String := none
+
+/-- Split `-o path` / `--target t` / `--calls file` options from positional arguments. -/
+def parseOpts (args : List String) : List String × Opts :=
+  go args [] {}
 where
-  go : List String → List String → Option String → Option String →
-      List String × Option String × Option String
-    | "-o" :: p :: rest, pos, _, t => go rest pos (some p) t
-    | "--target" :: t :: rest, pos, o, _ => go rest pos o (some t)
-    | a :: rest, pos, o, t => go rest (pos ++ [a]) o t
-    | [], pos, o, t => (pos, o, t)
+  go : List String → List String → Opts → List String × Opts
+    | "-o" :: p :: rest, pos, o => go rest pos { o with out := some p }
+    | "--target" :: t :: rest, pos, o => go rest pos { o with target := some t }
+    | "--calls" :: f :: rest, pos, o => go rest pos { o with calls := some f }
+    | a :: rest, pos, o => go rest (pos ++ [a]) o
+    | [], pos, o => (pos, o)
 
 def readSource (file : String) : IO (Option String) := do
   try
@@ -99,14 +108,22 @@ def cmdWasm (file : String) (out : Option String) : IO UInt32 :=
     | .ok bytes => IO.FS.writeBinFile p bytes; return 0
     | .error e => reportError file e
 
+def cmdLean (file : String) (out calls : Option String) : IO UInt32 := do
+  let name := leanModuleName out
+  match calls with
+  | none => emitWith file out (Driver.compileLean · name)
+  | some cf =>
+    let some text ← readSource cf | return 2
+    emitWith file out (Driver.compileLeanWithCalls · name (text.splitOn "\n"))
+
 def main (argv : List String) : IO UInt32 := do
-  let (pos, out, target) := parseOpts argv
+  let (pos, { out, target, calls }) := parseOpts argv
   match pos with
   | ["check", file] => cmdCheck file
   | "run" :: file :: fnName :: args => cmdRun file fnName args
   | ["c", file] => emitWith file out Driver.compileC
   | ["wasm", file] => cmdWasm file out
-  | ["lean", file] => emitWith file out (Driver.compileLean · (leanModuleName out))
+  | ["lean", file] => cmdLean file out calls
   | ["wgsl", file] => emitWith file out Driver.compileWGSL
   | ["ast", file] => emitWith file out fun src => do
       return s!"{repr (← Driver.parse src)}\n"
