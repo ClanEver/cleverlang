@@ -10,6 +10,10 @@ Implementation notes (refinements of the contract):
   so CRLF files lex like LF files.
 * No two `newline` tokens are ever adjacent: line breaks separated only by whitespace and
   comments collapse into one token (positioned at the first line break).
+* Integer literal: the maximal run of `[0-9A-Za-z_]` starting at a digit is one literal. It is
+  split into an optional base prefix (`0x`/`0X`, `0b`/`0B`), digits (with `_` only *between*
+  digits) and a suffix that must be exactly `u8 u16 u32 u64 u128`. Anything else is an error
+  ("invalid digit", "invalid suffix", ...). So `0xFFu8` is fine but `12abc` is rejected.
 -/
 
 namespace Clever.Syntax.Lexer
@@ -64,14 +68,65 @@ def isIdentStart (c : Char) : Bool := c.isAlpha || c == '_'
 def isIdentChar (c : Char) : Bool := c.isAlphanum || c == '_'
 def isHSpace (c : Char) : Bool := c == ' ' || c == '\t' || c == '\r'
 
+def hexVal? (c : Char) : Option Nat :=
+  if c.isDigit then some (c.toNat - '0'.toNat)
+  else if 'a' ≤ c && c ≤ 'f' then some (c.toNat - 'a'.toNat + 10)
+  else if 'A' ≤ c && c ≤ 'F' then some (c.toNat - 'A'.toNat + 10)
+  else none
+
 /-- Index one past the end of the identifier-character run starting at `j`. -/
 partial def wordEnd (src : Array Char) (j : Nat) : Nat :=
   match src[j]? with
   | some c => if isIdentChar c then wordEnd src (j + 1) else j
   | none => j
 
+def suffixOf? : String → Option IntSuffix
+  | "u8" => some .u8 | "u16" => some .u16 | "u32" => some .u32 | "u64" => some .u64
+  | "u128" => some .u128 | _ => none
+
+/-- Decode an integer literal's text (the whole `[0-9A-Za-z_]` run). -/
+def decodeInt (p : Pos) (text : String) : Except String (Nat × Option IntSuffix) := do
+  let cs := text.toList
+  let (base, body, prefixStr) : Nat × List Char × String :=
+    match cs with
+    | '0' :: 'x' :: r => (16, r, "0x") | '0' :: 'X' :: r => (16, r, "0X")
+    | '0' :: 'b' :: r => (2, r, "0b") | '0' :: 'B' :: r => (2, r, "0B")
+    | r => (10, r, "")
+  -- digit run: hex digits for base 16, decimal digits otherwise (binary is validated below
+  -- so `0b102` reports a bad digit instead of a bad suffix)
+  let isRunChar (c : Char) : Bool :=
+    c == '_' || (if base == 16 then (hexVal? c).isSome else c.isDigit)
+  let digits := body.takeWhile isRunChar
+  let rest := String.ofList (body.drop digits.length)
+  if digits.all (· == '_') then
+    Pos.throwAt p s!"expected digits after `{prefixStr}` in integer literal `{text}`"
+  if digits.head? == some '_' || digits.getLast? == some '_' then
+    Pos.throwAt p s!"`_` in integer literal `{text}` must be between digits"
+  let mut v := 0
+  for c in digits do
+    if c != '_' then
+      let d := (hexVal? c).getD 0
+      if d ≥ base then
+        Pos.throwAt p s!"invalid digit `{c}` in binary literal `{text}`"
+      v := v * base + d
+  if rest.isEmpty then return (v, none)
+  match suffixOf? rest with
+  | some suf => return (v, some suf)
+  | none =>
+    Pos.throwAt p
+      s!"invalid suffix `{rest}` on integer literal `{text}` (expected u8, u16, u32, u64 or u128)"
+
 def sliceStr (src : Array Char) (a b : Nat) : String :=
   String.ofList (src.extract a b).toList
+
+/-- Lex an integer literal starting at the current position (a digit). -/
+def lexNumber (s : LState) : Except String LState := do
+  let p := s.pos
+  let j := wordEnd s.src s.i
+  let text := sliceStr s.src s.i j
+  let (v, suf) ← decodeInt p text
+  let s := s.advTo j
+  return s.push (.intLit v suf text) p
 
 /-- Lex an identifier or keyword. -/
 def lexWord (s : LState) : LState :=
@@ -115,6 +170,10 @@ partial def go (s : LState) : Except String (Array Token) :=
       let p := s.pos
       match skipBlockBody p (s.advN 2) 1 false with
       | .ok (s', nl) => go (if nl then s'.pushNewline p s'.pos else s')
+      | .error e => .error e
+    else if c.isDigit then
+      match lexNumber s with
+      | .ok s' => go s'
       | .error e => .error e
     else if isIdentStart c then go (lexWord s)
     else
