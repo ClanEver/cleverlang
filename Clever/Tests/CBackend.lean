@@ -133,6 +133,47 @@ def binTest (op : BinOp) (w : W) (form : Nat) (seed : Nat) : Func × OpTest :=
     ((if form == 2 then [] else [a]) ++ (if form == 1 then [] else [b]), Ref.bin op w a b)
   (f, { name, params := params.map fun _ => w, result := rw, rows })
 
+def notTest (w : W) : Func × OpTest :=
+  let name := s!"t_not_{w.bits}"
+  let f : Func := {
+    name, params := [0], results := [.bv w],
+    locals := [mkLocal 0 "a" (.bv w), mkLocal 1 "r" (.bv w)],
+    body := [.not 1 w (.local 0), .ret [.local 1]], export_ := some name }
+  (f, { name, params := [w], result := w,
+        rows := (values w 99 16).map fun a => ([a], w.mask - a) })
+
+def zextTest (fw tw : W) : Func × OpTest :=
+  let name := s!"t_zext_{fw.bits}_{tw.bits}"
+  let f : Func := {
+    name, params := [0], results := [.bv tw],
+    locals := [mkLocal 0 "a" (.bv fw), mkLocal 1 "r" (.bv tw)],
+    body := [.zext 1 fw tw (.local 0), .ret [.local 1]], export_ := some name }
+  (f, { name, params := [fw], result := tw, rows := (values fw 5 12).map fun a => ([a], a) })
+
+def truncTest (fw tw : W) : Func × OpTest :=
+  let name := s!"t_trunc_{fw.bits}_{tw.bits}"
+  let f : Func := {
+    name, params := [0], results := [.bv tw],
+    locals := [mkLocal 0 "a" (.bv fw), mkLocal 1 "r" (.bv tw)],
+    body := [.trunc 1 fw tw (.local 0), .ret [.local 1]], export_ := some name }
+  (f, { name, params := [fw], result := tw,
+        rows := (values fw 11 12).map fun a => ([a], a % tw.modulus) })
+
+/-- `select` with a condition of width `cw` (exact `bv 1` and relaxed wider conditions). -/
+def selectTest (cw w : W) : Func × OpTest :=
+  let name := s!"t_select_{cw.bits}_{w.bits}"
+  let f : Func := {
+    name, params := [0, 1, 2], results := [.bv w],
+    locals := [mkLocal 0 "c" (.bv cw), mkLocal 1 "a" (.bv w), mkLocal 2 "b" (.bv w),
+               mkLocal 3 "r" (.bv w)],
+    body := [.select 3 (.bv w) (.local 0) (.local 1) (.local 2), .ret [.local 3]],
+    export_ := some name }
+  let cs := values cw 3 6
+  let as_ := values w 4 6
+  let bs := values w 8 6
+  let rows := (cs.zip (as_.zip bs)).map fun (c, a, b) => ([c, a, b], if c != 0 then a else b)
+  (f, { name, params := [cw, w, w], result := w, rows })
+
 /-- Immediate of every width written to a result: exercises `lit` (128-bit hi/lo form). -/
 def immTest (w : W) (n : Nat) (k : Nat) : Func × OpTest :=
   let name := s!"t_imm_{w.bits}_{k}"
@@ -150,6 +191,11 @@ def opTests : List (Func × OpTest) := Id.run do
         for form in [0, 1, 2] do
           out := out ++ [binTest op w form seed]
           seed := seed + 13
+    out := out ++ [notTest w]
+    for w2 in allW do
+      if w.bits ≤ w2.bits then out := out ++ [zextTest w w2]
+      if w2.bits ≤ w.bits then out := out ++ [truncTest w w2]
+    out := out ++ [selectTest .w1 w, selectTest .w64 w]
     for (n, k) in [(0, 0), (1, 1), (w.mask, 2), (w.modulus / 2 + 0x1234 % w.modulus, 3)] do
       out := out ++ [immTest w (n % w.modulus) k]
   return out

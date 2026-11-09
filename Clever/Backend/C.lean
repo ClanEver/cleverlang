@@ -169,6 +169,12 @@ def wrapTo (w : W) (e : String) : String :=
   | .w16 => s!"(uint16_t)({e})"
   | _ => e
 
+/-- A condition (true iff ≠ 0); any `bv` width. -/
+def cond (fc : FCtx) (o : Operand) : M String := do
+  match ← opndTy fc o with
+  | .bv _ => plain fc o
+  | .ptr => fail s!"C backend: function {fc.fname}: pointer used as a condition"
+
 def expectDst (fc : FCtx) (id : LocalId) (t : VTy) (what : String) : M String := do
   let l ← localOf fc id
   unless l.ty == t do
@@ -244,6 +250,38 @@ partial def inst (mc : MCtx) (fc : FCtx) (ind : String) (encl : List String) : I
     else
       let d ← expectDst fc dst (.bv w) op.mnemonic
       emit s!"{ind}{d} = {← binExpr fc op w a b};"
+  | .not dst w a => do
+    let d ← expectDst fc dst (.bv w) "not"
+    let x ← opnd fc w a
+    let e := match w with
+      | .w1 => s!"!{x}"
+      | .w8 | .w16 => wrapTo w s!"~{x}"
+      | _ => s!"~{x}"
+    emit s!"{ind}{d} = {e};"
+  | .zext dst fromW toW a => do
+    unless fromW.bits ≤ toW.bits do
+      fail s!"C backend: function {fc.fname}: zext from {fromW} to narrower {toW}"
+    let d ← expectDst fc dst (.bv toW) "zext"
+    let t ← opndTy fc a
+    unless t == .bv fromW do
+      fail s!"C backend: function {fc.fname}: zext operand has type {t}, expected {VTy.bv fromW}"
+    emit s!"{ind}{d} = ({wTy toW}){← plain fc a};"
+  | .trunc dst fromW toW a => do
+    unless toW.bits ≤ fromW.bits do
+      fail s!"C backend: function {fc.fname}: trunc from {fromW} to wider {toW}"
+    let d ← expectDst fc dst (.bv toW) "trunc"
+    let t ← opndTy fc a
+    unless t == .bv fromW do
+      fail s!"C backend: function {fc.fname}: trunc operand has type {t}, expected {VTy.bv fromW}"
+    let x ← plain fc a
+    let e := if toW == .w1 then s!"(bool)({x} & 1u)" else s!"({wTy toW}){x}"
+    emit s!"{ind}{d} = {e};"
+  | .select dst ty c a b => do
+    let d ← expectDst fc dst ty "select"
+    let ta ← opndTy fc a; let tb ← opndTy fc b
+    unless ta == ty && tb == ty do
+      fail s!"C backend: function {fc.fname}: select operands have types {ta}, {tb}, expected {ty}"
+    emit s!"{ind}{d} = {← cond fc c} ? {← plain fc a} : {← plain fc b};"
   | .mov dst src => do
     let l ← localOf fc dst
     let t ← opndTy fc src
