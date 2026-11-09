@@ -16,8 +16,9 @@ the open regressions listed in tests/fuzz/regressions/OPEN, whose bug is not fix
 c and wasm are compiled with the Flow optimizer (the default); `--no-opt` passes `--no-opt` to
 `clever c` / `clever wasm` instead, so both pipelines can be checked against the same
 unoptimized interpreter. The interpreter and the Lean model are never optimized.
-examples/poseidon2.clv is also checked against ref/poseidon2_perm_vectors.txt and the Rust
-oracle (`quantus-oracle perm N`) for chained permutations.
+examples/poseidon2.clv and the noncanonical variant examples/poseidon2_lazy.clv are also
+checked against ref/poseidon2_perm_vectors.txt and the Rust oracle (`quantus-oracle perm N`)
+for chained permutations (each through the `perm_chain_*` functions it exports).
 
 Prints a table (one row per program, one column per target) and exits 1 on any failure.
 """
@@ -263,8 +264,12 @@ def oracle_perm(oracle, n):
     return vals if len(vals) == 12 else None
 
 
-def poseidon_calls(source_name, opts):
-    """Extra rows for poseidon2: [(row label, calls, interpreter / Lean subset, problem)].
+POSEIDON_PROGRAMS = ("poseidon2", "poseidon2_lazy")
+
+
+def poseidon_calls(source_name, opts, exported):
+    """Extra rows for a Poseidon2 program: [(row label, calls, interpreter / Lean subset,
+    problem)], restricted to the `perm_chain_*` functions in `exported`.
 
     `problem` is None, ("skip", why) when the Rust oracle is disabled or not installed, or
     ("ERR", why) when it fails for some N; those rows show the reason instead of silently
@@ -272,11 +277,11 @@ def poseidon_calls(source_name, opts):
     rows = []
     vec = read_vectors()
     calls = [(fn, [str(n), str(i)], str(v))
-             for fn in ("perm_chain_out", "perm_chain_out_fast")
+             for fn in ("perm_chain_out", "perm_chain_out_fast") if fn in exported
              for n, vals in sorted(vec.items()) for i, v in enumerate(vals)]
     small = [c for c in calls if int(c[1][0]) <= opts.interp_max_perms]
-    rows.append(("poseidon2 vs ref vectors", calls, small, None))
-    label = "poseidon2 vs Rust oracle"
+    rows.append((f"{source_name} vs ref vectors", calls, small, None))
+    label = f"{source_name} vs Rust oracle"
     if opts.no_oracle:
         rows.append((label, [], [], ("skip", "--no-oracle")))
     elif not os.path.exists(opts.oracle):
@@ -288,12 +293,13 @@ def poseidon_calls(source_name, opts):
             if vals is None:
                 failed.append(n)
                 continue
-            ocalls += [("perm_chain_out", [str(n), str(i)], str(v)) for i, v in enumerate(vals)]
+            out_fn = "perm_chain_out" if "perm_chain_out" in exported else "perm_chain_out_fast"
+            ocalls += [(out_fn, [str(n), str(i)], str(v)) for i, v in enumerate(vals)]
             x = 0
             for v in vals:
                 x ^= v
-            ocalls.append(("perm_chain_xor", [str(n)], str(x)))
-            ocalls.append(("perm_chain_xor_fast", [str(n)], str(x)))
+            ocalls += [(fn, [str(n)], str(x))
+                       for fn in ("perm_chain_xor", "perm_chain_xor_fast") if fn in exported]
         osmall = [c for c in ocalls if int(c[1][0]) <= opts.interp_max_perms]
         problem = ("ERR", f"`{opts.oracle} perm N` failed for N in {failed}") if failed else None
         rows.append((label, ocalls, osmall, problem))
@@ -399,7 +405,8 @@ def main(argv):
             sigs = {}
             cells["check"].add(False, f"signature parse: {e}")
         native = [c for c in calls if c[0] in sigs and sigs[c[0]].kind == "export" and sigs[c[0]].scalar]
-        extra = poseidon_calls(name, o) if name == "poseidon2" else []
+        exported = {n for n, s in sigs.items() if s.kind == "export"}
+        extra = poseidon_calls(name, o, exported) if name in POSEIDON_PROGRAMS else []
         if code != 0:
             for t in TARGETS:
                 cells[t].err("check failed") if t in targets else cells[t].skip()
