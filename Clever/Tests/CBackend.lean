@@ -6,10 +6,16 @@ import Clever.Backend.C
 Not part of the main pipeline (nothing imports this file). Run from the repo root:
 
 ```
-lake build && lake env lean Clever/Tests/CBackend.lean      # #guard checks
+lake build && lake env lean Clever/Tests/CBackend.lean      # #guard checks + writes tests/c/out/
+tests/c/run.sh                                              # does the above, then clang + run
 ```
 
-Elaborating this file checks the printer's output and error handling with `#guard`.
+Elaborating this file
+1. checks the printer's error handling and a few output shapes with `#guard`;
+2. writes `tests/c/out/ops.c` — one exported C function per (op, width, operand form) of Flow
+   — and `tests/c/out/ops_harness.c`, a C driver containing input vectors and the expected
+   results computed by the small reference semantics `Ref` below (a transcription of the
+   op semantics documented in `Clever/Flow/IR.lean`, independent of the printer);
 -/
 
 namespace Clever.Tests.CBackend
@@ -17,8 +23,184 @@ namespace Clever.Tests.CBackend
 open Clever.Flow
 open Clever.Backend.C
 
+/-! ## Reference semantics of Flow ops (from `IR.lean`) -/
+
+namespace Ref
+
+def bin (op : BinOp) (w : W) (a b : Nat) : Nat :=
+  let m := w.modulus
+  let n := w.bits
+  match op with
+  | .add => (a + b) % m
+  | .sub => (a + m - b) % m
+  | .mul => (a * b) % m
+  | .mulhiU => (a * b) / m
+  | .udiv => if b == 0 then m - 1 else a / b
+  | .urem => if b == 0 then a else a % b
+  | .and => a &&& b
+  | .or => a ||| b
+  | .xor => a ^^^ b
+  | .shl => if b ≥ n then 0 else (a <<< b) % m
+  | .lshr => if b ≥ n then 0 else a >>> b
+  | .rotl => let k := b % n; ((a <<< k) ||| (a >>> (n - k))) % m
+  | .rotr => let k := b % n; ((a >>> k) ||| (a <<< (n - k))) % m
+  | .eq => if a == b then 1 else 0
+  | .ne => if a != b then 1 else 0
+  | .ult => if a < b then 1 else 0
+  | .ule => if a ≤ b then 1 else 0
+  | .ugt => if a > b then 1 else 0
+  | .uge => if a ≥ b then 1 else 0
+
+end Ref
+
+/-! ## Deterministic test vectors -/
+
+def lcg (s : Nat) : Nat := (s * 6364136223846793005 + 1442695040888963407) % 2 ^ 64
+
+/-- `count` pseudo-random values below `2^w`, plus edge values first. -/
+def values (w : W) (seed count : Nat) : List Nat := Id.run do
+  let m := w.modulus
+  let edges := [0, 1, 2, m - 1, m - 2, m / 2, m / 2 - 1, 0x5555555555555555555555555555555 % m]
+  let mut s := seed
+  let mut out : List Nat := edges.filter (· < m)
+  for _ in [0:count] do
+    s := lcg s
+    let hi := s
+    s := lcg s
+    let lo := s
+    let x := (hi * 2 ^ 64 + lo)
+    -- vary magnitude: sometimes small values
+    let x := if lo % 5 == 0 then x % 1000 else x
+    out := out ++ [x % m]
+  return out
+
+/-- Does op `op` at width `w` accept second operand `b` (backend precondition)? -/
+def precondOk (op : BinOp) (w : W) (b : Nat) : Bool :=
+  match op with
+  | .udiv | .urem => b != 0
+  | .shl | .lshr => b < w.bits
+  | _ => true
+
+/-- Second operands: shift amounts are reduced below the width; divisors made nonzero. -/
+def fixB (op : BinOp) (w : W) (b : Nat) : Nat :=
+  match op with
+  | .shl | .lshr => b % w.bits
+  | .rotl | .rotr => b % (2 * w.bits + 3)     -- also exercise amounts ≥ w (mod semantics)
+  | .udiv | .urem => if b == 0 then 1 else b
+  | _ => b
+
+/-! ## Generated op tests -/
+
+/-- One generated test function: name, parameter widths, result width, rows of
+(arguments, expected). -/
+structure OpTest where
+  name   : String
+  params : List W
+  result : W
+  rows   : List (List Nat × Nat)
+
 def mkLocal (id : Nat) (name : String) (ty : VTy) (mutable : Bool := false) : Local :=
   { id, name, ty, mutable }
+
+def allW : List W := [.w1, .w8, .w16, .w32, .w64, .w128]
+
+def allOps : List BinOp :=
+  [.add, .sub, .mul, .udiv, .urem, .and, .or, .xor]
+
+/-- Binary-op function; `form` 0 = both params, 1 = `b` immediate, 2 = `a` immediate. -/
+def binTest (op : BinOp) (w : W) (form : Nat) (seed : Nat) : Func × OpTest :=
+  let name := s!"t_{op.mnemonic}_{w.bits}" ++ (if form == 1 then "_bi" else if form == 2 then "_ai" else "")
+  let rw := if op.isComparison then W.w1 else w
+  let as_ := values w seed 24
+  let bs := (values w (seed + 7) 24).map (fixB op w)
+  let pairs := (as_.zip (bs.reverse)).filter fun (_, b) => precondOk op w b ||
+    (op == .rotl || op == .rotr)
+  let fixedB := (bs.filter (fun b => precondOk op w b)).getD 9 1
+  let fixedA := as_.getD 3 0
+  let pairs := match form with
+    | 1 => as_.map (·, fixedB)
+    | 2 => (bs.filter (precondOk op w)).map (fixedA, ·)
+    | _ => pairs
+  let opA := if form == 2 then Operand.imm w fixedA else .local 0
+  let opB := if form == 1 then Operand.imm w fixedB else .local 1
+  let params := (if form == 2 then [] else [0]) ++ (if form == 1 then [] else [1])
+  let f : Func := {
+    name, params, results := [.bv rw],
+    locals := [mkLocal 0 "a" (.bv w), mkLocal 1 "b" (.bv w), mkLocal 2 "r" (.bv rw)],
+    body := [.bin 2 op w opA opB, .ret [.local 2]], export_ := some name }
+  let rows := pairs.map fun (a, b) =>
+    ((if form == 2 then [] else [a]) ++ (if form == 1 then [] else [b]), Ref.bin op w a b)
+  (f, { name, params := params.map fun _ => w, result := rw, rows })
+
+/-- Immediate of every width written to a result: exercises `lit` (128-bit hi/lo form). -/
+def immTest (w : W) (n : Nat) (k : Nat) : Func × OpTest :=
+  let name := s!"t_imm_{w.bits}_{k}"
+  let f : Func := {
+    name, params := [], results := [.bv w], locals := [],
+    body := [.ret [.imm w n]], export_ := some name }
+  (f, { name, params := [], result := w, rows := [([], n)] })
+
+def opTests : List (Func × OpTest) := Id.run do
+  let mut out := []
+  let mut seed := 1
+  for w in allW do
+    for op in allOps do
+      if op.validAt w then
+        for form in [0, 1, 2] do
+          out := out ++ [binTest op w form seed]
+          seed := seed + 13
+    for (n, k) in [(0, 0), (1, 1), (w.mask, 2), (w.modulus / 2 + 0x1234 % w.modulus, 3)] do
+      out := out ++ [immTest w (n % w.modulus) k]
+  return out
+
+def opsModule : Module :=
+  { funcs := opTests.map (·.1), target := some .c }
+
+/-! ### C harness for the op tests (independent type mapping) -/
+
+def hTy : W → String
+  | .w1 => "bool" | .w8 => "uint8_t" | .w16 => "uint16_t" | .w32 => "uint32_t"
+  | .w64 => "uint64_t" | .w128 => "u128"
+
+def hex64 (n : Nat) : String := s!"0x{String.ofList (Nat.toDigits 16 n)}ull"
+
+def opsHarness (ts : List OpTest) : String := Id.run do
+  let mut s := "/* Generated by Clever/Tests/CBackend.lean: drives tests/c/out/ops.c. */\n" ++
+    "#include <stdint.h>\n#include <stdbool.h>\n#include <stdio.h>\n#include <stddef.h>\n" ++
+    "__extension__ typedef unsigned __int128 u128;\n" ++
+    "#define MK(lo, hi) ((((u128)(hi)) << 64) | (u128)(lo))\n" ++
+    "static long checks = 0, fails = 0;\n" ++
+    "static void check(const char *name, size_t i, u128 got, u128 exp) {\n" ++
+    "  checks++;\n" ++
+    "  if (got != exp) {\n" ++
+    "    fails++;\n" ++
+    "    if (fails < 50) printf(\"FAIL %s row %zu: got %016llx%016llx expected %016llx%016llx\\n\", name, i,\n" ++
+    "      (unsigned long long)(uint64_t)(got >> 64), (unsigned long long)(uint64_t)got,\n" ++
+    "      (unsigned long long)(uint64_t)(exp >> 64), (unsigned long long)(uint64_t)exp);\n" ++
+    "  }\n}\n\n"
+  for t in ts do
+    let ps := if t.params.isEmpty then "void" else ", ".intercalate (t.params.map hTy)
+    s := s ++ s!"extern {hTy t.result} {t.name}({ps});\n"
+  s := s ++ "\n"
+  for t in ts do
+    let ncol := 2 * (t.params.length + 1)
+    s := s ++ s!"static const uint64_t V_{t.name}[][{ncol}] = \{\n"
+    for (args, e) in t.rows do
+      let cols := (args ++ [e]).flatMap fun n => [hex64 (n % 2 ^ 64), hex64 (n / 2 ^ 64)]
+      s := s ++ "  {" ++ ", ".intercalate cols ++ "},\n"
+    s := s ++ "};\n"
+  s := s ++ "\nint main(void) {\n"
+  for t in ts do
+    let k := t.params.length
+    let args := (List.range k).map fun j =>
+      s!"({hTy (t.params.getD j .w64)})MK(v[{2*j}], v[{2*j+1}])"
+    s := s ++ s!"  for (size_t i = 0; i < sizeof V_{t.name} / sizeof V_{t.name}[0]; i++) \{\n" ++
+      s!"    const uint64_t *v = V_{t.name}[i];\n" ++
+      s!"    check(\"{t.name}\", i, (u128){t.name}({", ".intercalate args}), MK(v[{2*k}], v[{2*k+1}]));\n" ++
+      "  }\n"
+  s := s ++ s!"  printf(\"ops: %ld checks over {ts.length} functions, %ld failures\\n\", checks, fails);\n" ++
+    "  return fails != 0;\n}\n"
+  return s
 
 def u64 : VTy := .bv .w64
 def u32 : VTy := .bv .w32
@@ -44,6 +226,13 @@ def contains (s sub : String) : Bool := (s.splitOn sub).length > 1
 
 def one (f : Func) : Module := { funcs := [f], target := some .c }
 
+-- the generated modules print
+#guard isOk opsModule
+
+-- target check
+#guard contains (errOf { opsModule with target := none }) "not legalized"
+#guard contains (errOf { opsModule with target := some .wasm }) "not legalized"
+
 -- error handling
 def badLocal : Func := fn "f" [0] [u64] [mkLocal 0 "a" u64] [.ret [lc 7]]
 #guard contains (errOf (one badLocal)) "unknown local 7"
@@ -57,5 +246,18 @@ def badImm : Func := fn "f" [] [.bv .w8] [] [.ret [.imm .w8 256]]
 
 def badRet : Func := fn "f" [] [u64] [] [.ret []]
 #guard contains (errOf (one badRet)) "ret with 0 values"
+
+/-! ## Write the C files -/
+
+def writeAll : IO Unit := do
+  IO.FS.createDirAll "tests/c/out"
+  match emitC opsModule with
+  | .ok s => IO.FS.writeFile "tests/c/out/ops.c" s
+  | .error e => throw (IO.userError e)
+  IO.FS.writeFile "tests/c/out/ops_harness.c" (opsHarness (opTests.map (·.2)))
+  let rows := (opTests.map (·.2.rows.length)).foldl (· + ·) 0
+  IO.println s!"wrote tests/c/out/(ops.c, ops_harness.c): {opTests.length} op functions, {rows} vectors"
+
+#eval writeAll
 
 end Clever.Tests.CBackend
