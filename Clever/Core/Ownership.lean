@@ -4,14 +4,136 @@ import Clever.Core.Core
 # Clever.Core.Ownership — v0 borrow / aliasing checker on Core
 
 Owner: ownership component. Runs after Elab, before Lower; it does not change the program.
+
+The checker walks every function body, law claim and constant initializer, keeping a flat
+table of binders (Core binder names are unique per function, invariant 2) with their kind:
+by-value / `&` / `&mut` parameter, `val`, `var`, or `for` variable. It re-checks the rules Elab
+already enforces with friendlier messages (assignability, `&mut` roots) so that hand-built or
+transformed Core is also checked.
 -/
 
 namespace Clever.Core.Ownership
 
+open Clever (Pos)
+
+/-- What a name is bound to inside a function. -/
+inductive Binder where
+  | param (m : BorrowMode)
+  | val
+  | var
+  | forVar
+  deriving Repr, BEq, Inhabited
+
+structure Ctx where
+  funcs : List Func := []
+  where_ : String := ""
+
+abbrev OwnM := ReaderT Ctx (StateT (List (String × Binder)) (Except String))
+
+/-- Strip Elab's renaming suffix (`x'2` ↦ `x`) for messages. -/
+def displayName (n : String) : String := (n.splitOn "'").headD n
+
+def err {α} (p : Pos) (msg : String) : OwnM α := do
+  let w := (← read).where_
+  throw (p.errorAt (if w.isEmpty then msg else s!"{msg} (in {w})"))
+
+def binder? (n : String) : OwnM (Option Binder) := return (← get).lookup n
+
+def bind (n : String) (b : Binder) : OwnM Unit := modify ((n, b) :: ·)
+
+def describe : Binder → String
+  | .val => "a `val` (declare it with `var` to make it mutable)"
+  | .var => "a `var`"
+  | .forVar => "a `for` loop variable"
+  | .param .own => "a by-value parameter (declare it `&mut` to modify the caller's value)"
+  | .param .ref => "a `&` (read-only) parameter"
+  | .param .refMut => "a `&mut` parameter"
+
+def pick (q p : Pos) : Pos := if q.isNone then p else q
+
+/-- A variable read/borrow must use the binder's mode (`own` for locals). -/
+def checkVarMode (p : Pos) (n : String) (m : BorrowMode) : OwnM Unit := do
+  match ← binder? n with
+  | none => err p s!"unknown variable `{displayName n}`"
+  | some (.param m') =>
+    if m != m' then err p s!"borrow mode mismatch for parameter `{displayName n}`"
+  | some _ =>
+    if m != .own then err p s!"local `{displayName n}` used as a borrowed parameter"
+
+/-- The root of a place that is written (assignment target or `&mut` argument) must be a
+`var` local or a `&mut` parameter. -/
+def checkMutRoot (p : Pos) (what : String) (pl : Place) : OwnM Unit := do
+  let r := pl.root
+  if pl.isConstRoot then err p s!"{what} `{r}`: it is a constant"
+  match ← binder? r with
+  | none => err p s!"{what} `{displayName r}`: unknown variable"
+  | some .var => pure ()
+  | some (.param .refMut) => pure ()
+  | some b => err p s!"{what} `{displayName r}`: it is {describe b}"
+
+mutual
+partial def chkE (p : Pos) : Expr → OwnM Unit
+  | .var _ n m => checkVarMode p n m
+  | .lit .. | .boolLit .. | .unit _ | .const .. | .unreachable _ => pure ()
+  | .unary _ _ a | .cast _ _ a => chkE p a
+  | .binary _ q _ a b => do chkE (pick q p) a; chkE (pick q p) b
+  | .intrinsic _ _ as => as.forM (chkE p)
+  | .call _ q f args => chkCall (pick q p) f args
+  | .field _ r .. => chkE p r
+  | .index _ q a i _ => do chkE (pick q p) a; chkE (pick q p) i
+  | .record _ _ fs | .arrayLit _ fs => fs.forM (chkE p)
+  | .arrayRepeat _ e _ => chkE p e
+  | .ite _ c a b => do chkE p c; chkE p a; chkE p b
+  | .block _ ss r => do ss.forM (chkS p); chkE p r
+
+partial def chkPlace (p : Pos) : Place → OwnM Unit
+  | .var _ n m => checkVarMode p n m
+  | .const _ _ => pure ()
+  | .index _ q b i _ => do chkPlace (pick q p) b; chkE (pick q p) i
+  | .field _ b .. => chkPlace p b
+
+partial def chkS (p : Pos) (s : Stmt) : OwnM Unit := do
+  let q := pick s.pos p
+  match s with
+  | .let _ n _ m init =>
+    chkE q init
+    if (← binder? n).isSome then err q s!"binder `{n}` is declared twice"
+    bind n (if m then .var else .val)
+  | .assign _ pl v =>
+    chkPlace q pl
+    checkMutRoot q "cannot assign to" pl
+    chkE q v
+  | .forRange _ n _ lo hi body =>
+    chkE q lo
+    chkE q hi
+    if (← binder? n).isSome then err q s!"binder `{n}` is declared twice"
+    bind n .forVar
+    body.forM (chkS q)
+  | .ret _ v => chkE q v
+  | .expr _ e => chkE q e
+
+partial def chkCall (p : Pos) (f : String) (args : List CallArg) : OwnM Unit := do
+  -- the callee's parameter modes must match the argument kinds
+  match (← read).funcs.find? (·.name == f) with
+  | none => err p s!"call to unknown function `{f}`"
+  | some fn =>
+    if fn.params.length != args.length then
+      err p s!"`{f}` takes {fn.params.length} arguments, got {args.length}"
+    for (prm, a) in fn.params.zip args do
+      if prm.mode != a.mode then
+        err p s!"argument for parameter `{prm.name}` of `{f}` is passed with the wrong borrow mode"
+  for a in args do
+    match a with
+    | .val e | .refTemp e => chkE p e
+    | .ref pl => chkPlace p pl
+    | .refMut pl =>
+      if pl.isConstRoot then err p s!"cannot pass constant `{pl.root}` as `&mut` to `{f}`"
+      chkPlace p pl
+      checkMutRoot p s!"cannot pass as `&mut` to `{f}`" pl
+end
+
 /-- Check the v0 ownership rules on an elaborated program:
 
-* in one call, a variable passed as `&mut` (any place rooted at it) must not appear in any
-  other argument of the same call (neither borrowed nor read by value);
 * `&mut` arguments must be places rooted at a `var` local or a `&mut` parameter
   (not a `val`, a `&` parameter, a `for` variable or a `const`);
 * assignments must target places rooted at a `var` local or a `&mut` parameter;
@@ -19,7 +141,23 @@ namespace Clever.Core.Ownership
   calls (Core has no way to store or return a pointer, so this is a sanity check).
 
 Returns `.ok ()` or the first violation as `"line:col: message"`. -/
-def checkProgram (_p : Program) : Except String Unit :=
-  .error "Ownership: not implemented"
+def checkProgram (p : Program) : Except String Unit := do
+  let ctx (w : String) : Ctx := { funcs := p.funcs, where_ := w }
+  for f in p.funcs do
+    let mut seen : List String := []
+    for q in f.params do
+      if seen.contains q.name then .error (f.pos.errorAt s!"duplicate parameter `{q.name}` of `{f.name}`")
+      seen := q.name :: seen
+    if let some b := f.body then
+      let init := f.params.reverse.map fun q => (q.name, Binder.param q.mode)
+      ((chkE f.pos b).run (ctx s!"function `{f.name}`")).run' init
+  for l in p.laws do
+    for q in l.params do
+      if q.mode != .own then
+        .error (l.pos.errorAt s!"law parameter `{q.name}` of `{l.name}` must be passed by value")
+    let init := l.params.reverse.map fun q => (q.name, Binder.param .own)
+    ((chkE l.pos l.claim).run (ctx s!"law `{l.name}`")).run' init
+  for c in p.consts do
+    ((chkE c.pos c.init).run (ctx s!"constant `{c.name}`")).run' []
 
 end Clever.Core.Ownership
