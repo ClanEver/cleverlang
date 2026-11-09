@@ -3,6 +3,7 @@ import Clever.Core.Elab
 import Clever.Core.Ownership
 import Clever.Flow.Lower
 import Clever.Flow.Legalize
+import Clever.Flow.Optimize
 import Clever.Flow.Interp
 import Clever.Backend.C
 import Clever.Backend.Wasm
@@ -13,7 +14,7 @@ import Clever.Backend.WGSL
 # Clever.Driver — pipeline wiring
 
 ```
-src ─parse─▶ AST ─elab─▶ Core ─ownership─▶ Core ─lower─▶ Flow ─legalize t─▶ Flow_t ─▶ backend
+src ─parse─▶ AST ─elab─▶ Core ─ownership─▶ Core ─lower─▶ Flow ─optimize─▶ Flow ─legalize t─▶ Flow_t ─▶ backend
                            └──────────────────────────────▶ LeanModel
 ```
 Every stage returns `Except String`; stage errors are `"line:col: message"` or a plain
@@ -45,22 +46,28 @@ def frontend (src : String) : Except String Core.Program := do
   Core.Ownership.checkProgram core
   pure core
 
-/-- Core → Flow legalized for target `t`. -/
-def toFlow (core : Core.Program) (t : Target) : Except String Flow.Module := do
-  let m ← Flow.Lower.lowerProgram core
+/-- Core → Flow, optimized unless `optimize = false`, then legalized for target `t`.
+The interpreter target is never optimized: it stays the reference the optimized C and wasm
+paths are compared against. Native C additionally expands small literal loops during
+lowering; wasm keeps loops rolled to stay compact. -/
+def toFlow (core : Core.Program) (t : Target) (optimize : Bool := true) :
+    Except String Flow.Module := do
+  let enabled := optimize && t != .interp
+  let m ← Flow.Lower.lowerProgram core (enabled && t == .c)
+  let m ← if enabled then Flow.Optimize.optimize m else pure m
   Flow.Legalize.legalize t m
 
-def compileC (src : String) : Except String String := do
+def compileC (src : String) (optimize : Bool := true) : Except String String := do
   let core ← frontend src
-  Backend.C.emitC (← toFlow core .c)
+  Backend.C.emitC (← toFlow core .c optimize)
 
-def compileWasm (src : String) : Except String ByteArray := do
+def compileWasm (src : String) (optimize : Bool := true) : Except String ByteArray := do
   let core ← frontend src
-  Backend.Wasm.emitWasm (← toFlow core .wasm)
+  Backend.Wasm.emitWasm (← toFlow core .wasm optimize)
 
-def compileWGSL (src : String) : Except String String := do
+def compileWGSL (src : String) (optimize : Bool := true) : Except String String := do
   let core ← frontend src
-  Backend.WGSL.emitWGSL (← toFlow core .wgsl)
+  Backend.WGSL.emitWGSL (← toFlow core .wgsl optimize)
 
 def compileLean (src : String) (moduleName : String) : Except String String := do
   let core ← frontend src
