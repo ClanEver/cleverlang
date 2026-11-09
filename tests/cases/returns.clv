@@ -1,5 +1,6 @@
 // `return`: early returns from nested ifs and loops, functions whose every path returns,
-// a bare `return` in a Unit function, and `return` inside an `if` used as a value.
+// a bare `return` in a Unit function, `return` inside an `if` used as a value, and an
+// operand whose every path returns.
 
 export fun early(x: U32): U32 {
   if (x == 0) {
@@ -49,6 +50,13 @@ export fun callUnitEarly(v: U32): U32 {
 export fun divergingBranch(x: U32): U32 {
   val y = if (x == 0) { return 7 } else { x + 1 }
   y * 2
+}
+
+// An operand whose every path returns: the rest of the expression (here the checked `+`,
+// which would overflow for x = 2^32 - 1) is never evaluated.
+export fun divergingOperand(c: Bool, x: U32): U32 {
+  val y = x + (if (c) { return 1u32 } else { return 2u32 })
+  y
 }
 
 export fun returnValue(x: U64): U64 {

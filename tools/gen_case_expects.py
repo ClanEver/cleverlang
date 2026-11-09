@@ -731,6 +731,7 @@ CASE["returns"] = [
     ("unitEarly", r_unit_early, [[20], [3], [2**31]]),
     ("callUnitEarly", lambda v: v if v > 10 else mul(32, v, 2), [[20], [3]]),
     ("divergingBranch", lambda x: 7 if x == 0 else mul(32, add(32, x, 1), 2), [[0], [4], [M32]]),
+    ("divergingOperand", lambda c, x: 1 if c else 2, [[True, 4], [False, M32]]),
     ("returnValue", lambda x: mul(64, x, 3), [[5], [M64]]),
     ("checkSmall", r_check_small, [[5], [100], [50]]),
 ]

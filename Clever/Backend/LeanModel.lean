@@ -198,6 +198,21 @@ partial def diverges (b : List DoS) : Bool :=
   | some (.ite _ t e) => diverges t && diverges e
   | _ => false
 
+/-- Drop the dead code after an element that never falls through (a `return`, or an `if`
+whose branches both diverge), in every nested sequence. Such code arises inside one
+expression whose operand diverges, e.g. `x + (if (c) { return 1 } else { return 2 })`: the
+`addC` after the operand is never reached. Lean rejects nothing there, but reports
+"This `do` element and its control-flow region are dead code", and a model must check
+without diagnostics. -/
+partial def cutDead : List DoS → List DoS
+  | [] => []
+  | d :: rest =>
+    let d := match d with
+      | .ite c t e => .ite c (cutDead t) (cutDead e)
+      | .loop v r b => .loop v r (cutDead b)
+      | l => l
+    if diverges [d] then [d] else d :: cutDead rest
+
 /-- Make `b` a valid non-final `do` sequence (non-empty, not ending in a `let`). -/
 def fixSeq (b : List DoS) : List DoS :=
   match b.getLast? with
@@ -748,6 +763,7 @@ def emitFunc (env : Env) (f : Func) : Except String String := do
     let fc : FCtx := { env, locals, assigned := s.assigned,
                        mutParams := f.params.filter (·.mode == .refMut), retTy := f.ret }
     let (ce, _) ← (compileExpr fc body).run 0
+    let ce := { ce with lines := cutDead ce.lines }
     let bs := binderStr env locals f.params
     let header := s!"def {sig.lname}{if bs.isEmpty then "" else " " ++ bs} : {monTy} :="
     let prologue := f.params.filter (s.assigned.contains ·.name) |>.map fun p =>

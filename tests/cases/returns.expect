@@ -35,6 +35,10 @@ x = 2147483648
 10
 >>> divergingBranch 4294967295
 trap: overflow
+>>> divergingOperand true 4
+1
+>>> divergingOperand false 4294967295
+2
 >>> returnValue 5
 15
 >>> returnValue 18446744073709551615
