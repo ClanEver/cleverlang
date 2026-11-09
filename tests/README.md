@@ -14,6 +14,8 @@ tests/
     NAME.expect          expected `clever run` output, one block per call (see below)
     NAME.err             (instead of .expect) expected compile error: a substring of
                          `clever check` stderr; the test passes if compilation fails with it
+  fuzz/regressions/      minimised fuzzer finds (tools/fuzz), same NAME.clv / NAME.expect
+                         format; OPEN lists the ones whose bug is not fixed yet
   run.sh                 differential runner (wrapper around tools/difftest.py)
   bench.sh               Poseidon2 benchmark: C, wasm, Rust oracle (tools/bench.py)
   c/ wasm/ leanmodel/    backend unit tests on hand-built modules (see each run script)
@@ -43,7 +45,9 @@ Output lines follow `Interp.RunResult.render`: the return value, then `name = va
 
 ## Differential runner (`tests/run.sh`)
 
-For every `cases/NAME.clv` and `examples/NAME.clv`:
+For every `cases/NAME.clv`, `examples/NAME.clv` and `fuzz/regressions/NAME.clv` (except
+the names listed in `fuzz/regressions/OPEN`, whose bug is still open; they are named under
+the table):
 
 1. `clever check` must succeed (or, for `.err` cases, fail with exit 1 and the expected
    message).

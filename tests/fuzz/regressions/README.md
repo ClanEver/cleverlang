@@ -11,8 +11,11 @@ python3 tools/fuzz/regress.py            # all of them, on interp / C -O0 -O2 / 
 python3 tools/fuzz/regress.py NAME       # one
 ```
 
-A regression passes once the bug is fixed. These are compiler bugs, so they are
-expected to fail until the owning component fixes them.
+A regression passes once the bug is fixed. `OPEN` lists the ones whose bug is not fixed
+yet: `regress.py` reports them as `open` instead of failing, and `tests/run.sh` (which
+runs every other regression on interp / C / wasm / Lean, like `tests/cases`) leaves them
+out. The commit that fixes a bug removes its name from `OPEN`, which enables the
+regression in `tests/run.sh`; `regress.py` fails if a name in `OPEN` passes.
 
 | file | component | symptom |
 |---|---|---|

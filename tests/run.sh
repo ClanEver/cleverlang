@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Differential tests: every tests/cases/*.clv and examples/*.clv through the interpreter
+# Differential tests: every tests/cases/*.clv, examples/*.clv and fixed fuzz regression
+# (tests/fuzz/regressions/*.clv not listed in its OPEN file) through the interpreter
 # (`clever run`), the C path (`clever c` + clang + generated driver), the wasm path
 # (`clever wasm` + Node) and the Lean model (`clever lean --calls` + `lake env lean`),
 # compared with the .expect / .err files, the Poseidon2 reference vectors and the Rust

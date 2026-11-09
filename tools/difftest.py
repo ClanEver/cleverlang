@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Differential test runner for Clever Zero (driven by tests/run.sh).
 
-For every tests/cases/NAME.clv and examples/NAME.clv:
+For every tests/cases/NAME.clv, examples/NAME.clv and tests/fuzz/regressions/NAME.clv (except
+the open regressions listed in tests/fuzz/regressions/OPEN, whose bug is not fixed yet):
   * NAME.err present: `clever check` must fail and its stderr must contain the .err text;
   * otherwise `clever check` must succeed, and every `>>> fn args` call in NAME.expect is run
       - interp: `clever run NAME.clv fn args` must print exactly the expected block;
@@ -297,12 +298,31 @@ def poseidon_calls(source_name, opts):
 
 # ---------------------------------------------------------------- main
 
+REGRESSIONS = os.path.join(ROOT, "tests", "fuzz", "regressions")
+
+
+def open_regressions():
+    """Names listed in tests/fuzz/regressions/OPEN (one per line, `#` comments): fuzz
+    regressions whose compiler bug is not fixed yet, so they are not run here."""
+    path = os.path.join(REGRESSIONS, "OPEN")
+    if not os.path.exists(path):
+        return set()
+    return {line.split("#", 1)[0].strip() for line in open(path)} - {""}
+
+
 def collect(opts):
+    """(programs to run, open fuzz regressions left out)."""
     progs = sorted(glob.glob(os.path.join(ROOT, "tests", "cases", "*.clv")))
     progs += sorted(glob.glob(os.path.join(ROOT, "examples", "*.clv")))
+    opened = open_regressions()
+    regs = sorted(glob.glob(os.path.join(REGRESSIONS, "*.clv")))
+    progs += [p for p in regs if os.path.basename(p)[:-4] not in opened]
+    left = [os.path.basename(p)[:-4] for p in regs if os.path.basename(p)[:-4] in opened]
     if opts.filter:
-        progs = [p for p in progs if any(f in os.path.basename(p) for f in opts.filter)]
-    return progs
+        keep = lambda p: any(f in os.path.basename(p) for f in opts.filter)  # noqa: E731
+        progs = [p for p in progs if keep(p)]
+        left = [p for p in left if keep(p)]
+    return progs, left
 
 
 def main(argv):
@@ -345,7 +365,8 @@ def main(argv):
     lean_pool = cf.ThreadPoolExecutor(max(1, o.jobs // 2))
     lean_jobs = []
     notes = []  # row-level reasons (skipped or failed reference checks), printed once
-    for src in collect(o):
+    progs, open_regs = collect(o)
+    for src in progs:
         name = os.path.splitext(os.path.basename(src))[0]
         stem = os.path.splitext(src)[0]
         rel = os.path.relpath(src, ROOT)
@@ -452,6 +473,8 @@ def main(argv):
                 shown += 1
             if len(cell.fails) > limit:
                 print(f"[{label} / {c}] ... {len(cell.fails) - limit} more (use -v)")
+    if open_regs:
+        print(f"not run, listed in tests/fuzz/regressions/OPEN: {', '.join(open_regs)}")
     total = len(rows)
     print(f"{total - nfail}/{total} programs passed on all targets "
           f"({', '.join(targets)}) in {time.time() - t_start:.1f}s")

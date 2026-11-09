@@ -8,7 +8,9 @@ Each NAME.clv has a NAME.expect in the tests/cases format (`>>> fn args` + the e
 interpreter and the Lean model print the expected blocks, and C (-O0, -O2, sanitizers)
 and wasm agree with them (trap / value). The header comment of each file records what
 the compiler did when the regression was found. Prints one line per file; exit 1 if
-any fails.
+any fails, except the open ones listed in tests/fuzz/regressions/OPEN (bug not fixed yet),
+which are reported as `open`. An open one that passes also fails the run, so that OPEN
+stays accurate (remove its name once the bug is fixed).
 """
 import os
 import sys
@@ -34,8 +36,16 @@ def parse_expect(path):
     return [(fn, args, "\n".join(out)) for fn, args, out in calls]
 
 
+def open_names():
+    path = os.path.join(DIR, "OPEN")
+    if not os.path.exists(path):
+        return set()
+    return {line.split("#", 1)[0].strip() for line in open(path)} - {""}
+
+
 def main(argv):
     names = argv or sorted(f[:-4] for f in os.listdir(DIR) if f.endswith(".clv"))
+    opened = open_names()
     bad = 0
     for n in names:
         src = os.path.join(DIR, n + ".clv")
@@ -45,12 +55,15 @@ def main(argv):
         res = backends.run_all(src, calls, backends.ALL_TARGETS + ("lean",), work)
         mm = backends.compare(calls, [w for _, _, w in exp], res)
         if mm:
-            bad += 1
+            bad += n not in opened
             kinds = sorted({k for k, *_ in mm})
-            print(f"FAIL {n}: {', '.join(kinds)}")
+            print(f"{'open' if n in opened else 'FAIL'} {n}: {', '.join(kinds)}")
             for k, i, want, got in mm[:6]:
                 where = "" if i is None else f" [{calls[i][0]} {' '.join(calls[i][1])}]"
                 print(f"     {k}{where}: want {want!r} got {backends.short(got, 160)!r}")
+        elif n in opened:
+            bad += 1
+            print(f"FAIL {n}: passes but is listed in OPEN (remove it there)")
         else:
             print(f"ok   {n}")
     return 1 if bad else 0
