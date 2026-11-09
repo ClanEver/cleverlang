@@ -1,0 +1,40 @@
+// Fuzz regression (tools/fuzz; first seen as seeds 23, 491, 534, 551, 707 ...).
+// Class: C backend, constant out-of-range index whose byte offset needs more than 64 bits.
+//
+// Expected (BRIEF: an out-of-bounds index traps at run time; interpreter agrees): the
+// program compiles on every target and each call traps with `index out of bounds`.
+//
+// Actual: `clever c` folds `index * elemSize` into the address and prints it as a C
+// literal after the (always taken) bounds trap, e.g.
+//     __builtin_trap(); /* index out of bounds */  ...
+//     v2_ld = clv_ld64(v0_a + 18446744073709551616u);
+// clang rejects the file ("integer literal is too large to be represented in any integer
+// type"), so the C target (-O0 and -O2) does not build at all. Loads, stores and `&mut`
+// sub-borrows are affected, with U64 and U128 indices. wasm and the interpreter are fine
+// for these four functions.
+
+fun inc(x: &mut U64) {
+  x = x + 1
+}
+
+export fun load(): U64 {
+  val a = [7u64; 4]
+  a[0x2000_0000_0000_0000u64]
+}
+
+export fun store(): U64 {
+  var a = [7u64; 4]
+  a[0x2000_0000_0000_0000u64] = 1
+  a[0]
+}
+
+export fun subBorrow(): U64 {
+  var a = [7u64; 4]
+  inc(a[0x2000_0000_0000_0000u64])
+  a[0]
+}
+
+export fun load128(): U64 {
+  val a = [7u64; 4]
+  a[0x1_0000_0000_0000_0000u128]
+}
