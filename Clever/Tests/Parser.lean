@@ -294,12 +294,19 @@ def firstDecl (src : String) : Option Decl :=
 #guard pexpr "a[i][j + 1]" == "(idx (idx a i) (+ j 1))"
 #guard pexpr "s[i].x.toU64()" == "(.toU64 (. (idx s i) x))"
 #guard pexpr "f(x)[0].y" == "(. (idx (call f x) 0) y)"
+#guard pexpr "[1, 2, 3]" == "[1, 2, 3]"
+#guard pexpr "[1, 2, 3,]" == "[1, 2, 3]"
+#guard pexpr "[]" == "[]"
+#guard pexpr "[0u64; 12]" == "[0:u64; 12]"
+#guard pexpr "[[0; 4]; N]" == "[[0; 4]; N]"
+#guard pexpr "[a + 1; WIDTH]" == "[(+ a 1); WIDTH]"
 #guard pexpr "(1).toU64()" == "(.toU64 1)"
 #guard pexpr "rotl(x, 3u32) ^ rotr(x, 5u32)" == "(^ (call rotl x 3:u32) (call rotr x 5:u32))"
 
 /-! ## Newlines inside brackets and after operators -/
 
 #guard pexpr "f(\n  a,\n  b\n)" == "(call f a b)"
+#guard pexpr "[\n 1,\n 2,\n]" == "[1, 2]"
 #guard pexpr "(a\n + b)" == "(+ a b)"
 #guard pexpr "(a\n - b)" == "(- a b)"
 #guard pexpr "a +\n  b" == "(+ a b)"
@@ -344,6 +351,10 @@ def firstDecl (src : String) : Option Decl :=
   | some (.func { body := .expr (.call p _ [a1, a2]), .. }) =>
     p == ⟨1, 11⟩ && a1.pos == ⟨1, 13⟩ && a2.pos == ⟨2, 3⟩ && a2.value.pos == ⟨2, 7⟩
   | _ => false)
+#guard (match firstDecl "fun f() = [1, 2]" with
+  | some (.func { body := .expr (.arrayLit p [e1, e2]), .. }) =>
+    p == ⟨1, 11⟩ && e1.pos == ⟨1, 12⟩ && e2.pos == ⟨1, 15⟩
+  | _ => false)
 
 /-! ## Errors -/
 
@@ -359,6 +370,8 @@ def firstDecl (src : String) : Option Decl :=
 #guard perr "fun f(a: &&U64) = a" == "1:10: `&&`: a parameter cannot borrow a borrow"
 #guard perr "fun f(a: 3) = a" == "1:10: expected a type, got integer `3`"
 #guard perr "fun f() = x.3" == "1:13: expected a field or method name after `.`, got integer `3`"
+#guard perr "fun f() = [1, 2; 3]" == "1:16: expected `,` or `]` in array literal, got `;`"
+#guard perr "fun f() = [0; x + 1]" == "1:17: expected `]` to close `[e; N]`, got `+`"
 #guard perr "fun f() = a[1" == "1:14: expected `]` to close the index, got end of file"
 #guard perr "fun f() = 1 +% \n\n" == "3:1: expected an expression, got end of file"
 #guard perr "fun f() = 12abc" == "1:11: invalid suffix `abc` on integer literal `12abc` (expected u8, u16, u32, u64 or u128)"

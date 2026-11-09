@@ -290,7 +290,35 @@ partial def parsePrimary : P Expr := do
       let e ← parseExpr
       expect_ .rparen s!"`)` to close the `(` at {t.pos}"
       return e
+  | .lbracket =>
+    bump_
+    withNl true (parseArrayRest t.pos)
   | _ => expected "an expression"
+
+/-- After `[`: `]`, `e; N]` or `e1, e2, ...]`. -/
+partial def parseArrayRest (p : Pos) : P Expr := do
+  if (← peekTok) == .rbracket then
+    bump_
+    return .arrayLit p []
+  let first ← parseExpr
+  if (← peekTok) == .semi then
+    bump_
+    let n ← parseArrayLen
+    expect_ .rbracket "`]` to close `[e; N]`"
+    return .arrayRepeat p first n
+  let mut elems := #[first]
+  repeat
+    let t ← peek
+    match t.tok with
+    | .comma =>
+      bump_
+      if (← peekTok) == .rbracket then
+        bump_
+        break
+      elems := elems.push (← parseExpr)
+    | .rbracket => bump_; break
+    | _ => failAt t.pos s!"expected `,` or `]` in array literal, got {t.tok.describe}"
+  return .arrayLit p elems.toList
 
 end
 
