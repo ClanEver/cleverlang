@@ -792,8 +792,13 @@ class Gen:
             if m == "&mut":
                 cands = [p for p in self.places(pt) if p[0].name not in roots]
                 if not cands and self.opt and not self.inl:
-                    # declare a buffer of the parameter's type to lend
-                    name = self.local_name("b")
+                    # declare a buffer of the parameter's type to lend; a name of its
+                    # own (local_name may shadow, and may pick the `val` bind's name)
+                    while True:
+                        name = self.fresh("b", nasty=False)
+                        if not self.lookup(name) and name not in self.gnames:
+                            break
+                    self.lnames.add(name)
                     pre.append(Let(name, True, self.p_(0.4), pt, self.ex(pt, d - 1)))
                     self.bind(name, pt, "var")
                     cands = [p for p in self.places(pt) if p[0].name == name and p[1] == 0]
