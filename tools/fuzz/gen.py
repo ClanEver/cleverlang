@@ -76,6 +76,17 @@ PROFILES = [
     {"name": "mem", "widths": [(8, 3), (16, 2), (32, 3), (64, 3), (128, 2)], "scalar": 0.45,
      "records": [(1, 2), (2, 2), (3, 1)], "depth": (2, 3), "litleaf": 0.25, "helpers": 1.5},
 ]
+# Aimed at Clever/Flow/Optimize.lean (`--profile opt`; not in the seed rotation, so the
+# seeds of the three profiles above keep their programs): small literal `for` loops around
+# the C expansion limit (16 iterations), fixed `var` buffers of scalars indexed by
+# constants, loop variables and `i + k` / `i - k` (traps on the last iterations of an
+# expanded loop), short loop- and buffer-free helpers taking `&mut` / `&` arrays (the
+# inliner only takes pointer helpers without loops or stack buffers) with early returns,
+# shift amounts from loop variables, and dead bindings.
+OPT_PROFILE = {"name": "opt", "widths": [(8, 3), (16, 2), (32, 4), (64, 5), (128, 2)],
+               "scalar": 0.55, "records": [(0, 4), (1, 1)], "depth": (2, 3), "litleaf": 0.3,
+               "helpers": 1.6, "opt": True}
+PROFILE_BY_NAME = {p["name"]: p for p in PROFILES + [OPT_PROFILE]}
 
 
 class Bind:
@@ -94,7 +105,13 @@ class Gen:
     def __init__(self, seed, profile=None, avoid=()):
         self.r = random.Random(seed)
         self.avoid = set(avoid)
-        self.prof = PROFILES[profile if profile is not None else seed % len(PROFILES)]
+        if isinstance(profile, str):
+            self.prof = PROFILE_BY_NAME[profile]
+        else:
+            self.prof = PROFILES[profile if profile is not None else seed % len(PROFILES)]
+        self.opt = self.prof.get("opt", False)
+        # inside a helper meant to be inlined: no loops, no aggregate locals
+        self.inl = False
         self.p = Program()
         self.gnames = set()
         self.lnames = set()
@@ -332,6 +349,15 @@ class Gen:
             return self.lit(t, self.r.randint(0, min(n - 1, mask(t[1]))))
         if k < 0.6:
             return self.small(t, n, d)
+        if self.opt and fors and k < 0.62:
+            b = self.ch(fors)
+            if self.p_(0.5):
+                return Var(b.name, b.ty)
+            # i + k / i - k / i * 2: in range for some iterations, out of range (or an
+            # underflow trap) for others, which an expanded loop must keep in order
+            op = self.wch([("+", 3), ("-", 2), ("*", 1), ("+%", 1), ("&", 1)])
+            kk = self.r.randint(0, 3) if op != "&" else self.r.randint(0, n)
+            return Bin(op, Var(b.name, b.ty), Lit(b.ty, kk, "dec", self.p_(0.5)), b.ty)
         if k < 0.72 and fors:
             b = self.ch(fors)
             return Var(b.name, b.ty)
@@ -355,6 +381,14 @@ class Gen:
         aw = self.ch([w for w in (8, 16, 32, 64, 128) if w <= t[1]])
         at = U(aw)
         k = self.r.random()
+        fors = [b for b in self.visible() if b.kind == "for" and b.ty[1] <= t[1]]
+        if self.opt and fors and self.p_(0.3):
+            b = self.ch(fors)
+            # a loop variable scaled toward the width: trap once `i * s >= width`
+            s = self.ch([1, t[1] // 8, t[1] // 4, t[1] // 2])
+            if s <= 1:
+                return Var(b.name, b.ty)
+            return Bin("*", Var(b.name, b.ty), Lit(b.ty, s, "dec", True), b.ty)
         if k < 0.8:
             return self.small(at, min(t[1], 1 << aw), d)
         if k < 0.84:
@@ -622,17 +656,32 @@ class Gen:
             if self.stmt_budget <= 0:
                 break
             out += self.stmt(d)
-        if tail and self.fn is not None and self.p_(0.12):
+        if tail and self.fn is not None and self.p_(0.3 if self.opt else 0.12):
             out.append(self.ret_stmt(d))
         return out
 
     def stmt(self, d, tail=True):
         self.stmt_budget -= 1
-        k = self.wch([("val", 5), ("var", 3), ("assign", 4), ("compound", 3),
-                      ("for", 2.5 if self.loop < 2 else 0), ("if", 2), ("when", 1),
-                      ("call", 2), ("dead", 1)])
+        if self.opt:
+            k = self.wch([("val", 4), ("var", 4), ("assign", 4), ("compound", 4),
+                          ("for", 4 if self.loop < 2 and not self.inl else 0), ("if", 2.5),
+                          ("when", 1), ("call", 3), ("dead", 1.5)])
+        else:
+            k = self.wch([("val", 5), ("var", 3), ("assign", 4), ("compound", 3),
+                          ("for", 2.5 if self.loop < 2 else 0), ("if", 2), ("when", 1),
+                          ("call", 2), ("dead", 1)])
+        if self.opt and k == "var" and not self.inl and self.p_(0.45):
+            # a fixed buffer of scalars: a stack slot Optimize may turn into scalars
+            t = ARR(self.scalar_ty(), self.r.choice([1, 2, 3, 4, 4, 6, 8, 12, 16, 33]))
+            name = self.local_name("b")
+            s = Let(name, True, self.p_(0.4), t, self.ex(t, d))
+            self.bind(name, t, "var")
+            return [s]
         if k in ("val", "var", "dead"):
-            t = self.any_ty() if self.p_(0.3) else self.scalar_ty()
+            if self.inl:
+                t = self.scalar_ty()
+            else:
+                t = self.any_ty() if self.p_(0.3) else self.scalar_ty()
             name = self.local_name("x" if k != "var" else "v")
             mut = k == "var"
             if is_u(t) and not mut and self.p_(0.35):
@@ -650,6 +699,8 @@ class Gen:
                 [p for p in self.places() if is_u(p[2]) or p[2] == BOOL]
             if not ps:
                 return self.stmt(d, tail)
+            if self.opt and self.p_(0.6):
+                ps = [p for p in ps if p[1] > 0] or ps
             b, depth, ty = self.ch(ps)
             pl = self.mkplace(b, depth, d - 1)
             if k == "assign":
@@ -670,7 +721,14 @@ class Gen:
             t = U(self.ch([32, 64]))
             name = self.local_name("i")
             kk = self.r.random()
-            if kk < 0.4:
+            if self.opt and kk < 0.7:
+                # literal bounds around the expansion limit (16) of the C lowering
+                a = self.r.randint(0, 3)
+                lo = self.lit(t, a)
+                hi = self.lit(t, a + self.wch([(self.r.randint(0, 6), 5),
+                                               (self.r.randint(7, 15), 2),
+                                               (self.r.randint(16, 18), 2)]))
+            elif kk < 0.4:
                 lo = self.lit(t, self.r.randint(0, 2))
                 hi = self.lit(t, self.r.randint(0, 6))
             elif kk < 0.75:
@@ -729,12 +787,18 @@ class Gen:
             if not fs:
                 return []
         f = self.ch(fs)
-        roots, plan = set(), []
+        roots, plan, pre = set(), [], []
         for pn, m, pt in f.params:
             if m == "&mut":
                 cands = [p for p in self.places(pt) if p[0].name not in roots]
+                if not cands and self.opt and not self.inl:
+                    # declare a buffer of the parameter's type to lend
+                    name = self.local_name("b")
+                    pre.append(Let(name, True, self.p_(0.4), pt, self.ex(pt, d - 1)))
+                    self.bind(name, pt, "var")
+                    cands = [p for p in self.places(pt) if p[0].name == name and p[1] == 0]
                 if not cands:
-                    return []
+                    return pre
                 b, depth, _ = self.ch(cands)
                 roots.add(b.name)
                 plan.append((b, depth))
@@ -749,8 +813,8 @@ class Gen:
             name, mut = bind
             s = Let(name, mut, self.p_(0.4), f.ret, call)
             self.bind(name, f.ret, "var" if mut else "val")
-            return [s]
-        return [ExprS(call)]
+            return pre + [s]
+        return pre + [ExprS(call)]
 
     # ------------------------------------------------------------ declarations
     def gen_records(self):
@@ -815,6 +879,12 @@ class Gen:
             self.lnames.add(pn)
             if export:
                 params.append((pn, "", self.scalar_ty(bool_w=1.5)))
+            elif self.opt:
+                # by-value aggregates are copied into a stack buffer: not inlined
+                m = self.wch([("", 3), ("&", 2), ("&mut", 4)])
+                pt = ARR(self.scalar_ty(), self.r.choice([1, 2, 3, 4, 4, 6, 8, 12, 16])) \
+                    if m and self.p_(0.75) else self.any_ty() if m else self.scalar_ty()
+                params.append((pn, m, pt))
             else:
                 m = self.wch([("", 5), ("&", 1.5), ("&mut", 2)])
                 params.append((pn, m, self.any_ty()))
@@ -823,16 +893,20 @@ class Gen:
         else:
             ret = UNIT if (any(m == "&mut" for _, m, _ in params) and self.p_(0.5)) \
                 else self.any_ty()
+        if self.opt and not export and self.p_(0.6):
+            ret = UNIT if self.p_(0.4) else self.scalar_ty()
         f = Func(name, params, ret, None, export)
         self.fn = f
+        # most opt-profile helpers stay small and free of loops and buffers: inlinable
+        self.inl = self.opt and not export and self.p_(0.7)
         self.scopes = [{}]
         for pn, m, pt in params:
             self.bind(pn, pt, {"": "param", "&": "ref", "&mut": "mut"}[m])
         d = self.r.randint(*self.prof["depth"])
-        if ret != UNIT and self.p_(0.15):
+        if ret != UNIT and self.p_(0.04 if self.opt else 0.15):
             f.ebody = self.ex(ret, d)
         else:
-            self.stmt_budget = self.r.randint(3, 14)
+            self.stmt_budget = self.r.randint(3, 8 if self.inl else 14)
             self.push()
             ss = self.stmts(self.r.randint(1, 6), d, tail=False)
             if ret == UNIT:
@@ -847,6 +921,7 @@ class Gen:
             self.pop()
             f.body = Block(ss, res, ret)
         self.fn = None
+        self.inl = False
         self.p.funcs[name] = f
         return f
 
@@ -896,9 +971,10 @@ def model_calls(prog, calls):
 KNOWN_BAD_NAMES = []
 
 
-def generate(seed, ncalls=6, parens="min", avoid=()):
+def generate(seed, ncalls=6, parens="min", avoid=(), profile=None):
+    """`profile`: None (by seed among PROFILES) or a name from PROFILE_BY_NAME."""
     for attempt in range(20):
-        g = Gen(seed * 1000 + attempt, avoid=avoid)
+        g = Gen(seed * 1000 + attempt, profile=profile, avoid=avoid)
         try:
             calls = g.program(ncalls)
             src = emit_program(g.p, parens)
@@ -911,7 +987,8 @@ def generate(seed, ncalls=6, parens="min", avoid=()):
 
 if __name__ == "__main__":
     import sys
-    c = generate(int(sys.argv[1]) if len(sys.argv) > 1 else 0)
+    c = generate(int(sys.argv[1]) if len(sys.argv) > 1 else 0,
+                 profile=sys.argv[2] if len(sys.argv) > 2 else None)
     print(c.src)
     for fn, args, want in c.calls:
         print(f"// >>> {fn} {' '.join(args)}\n//     {want}")
