@@ -11,8 +11,15 @@ and has `Module.target = none`. Only the **exact** typing forms of `IR.lean` are
 ## Storage of Core bindings
 * own scalar parameters and immutable scalar `val`s: plain operands (a temp or an immediate);
 * `var` scalars: a *slot* (mutable local);
-* aggregates (`let` of an array): memory, addressed by a `ptr` local;
+* aggregates (`let` of an array/record, any by-value aggregate parameter) and every `&`/`&mut`
+  parameter: memory, addressed by a `ptr` local;
 * `Unit` values do not exist at all (no local, no parameter, no result), whatever their mode.
+
+## Calling convention (see `IR.lean`)
+* aggregate by-value argument: the caller `alloca`s a fresh copy and passes its address;
+* aggregate results: hidden first parameter (`sret`). The destination passed by a caller never
+  aliases anything the callee can read (fresh `let` storage or a temp), so callees build their
+  result in place.
 
 ## Memory
 All `alloca`s are hoisted into a prologue at the start of the function body (one per static
@@ -65,7 +72,9 @@ inductive Loc where
 
 structure Ctx where
   env    : RecordEnv
+  funcs  : Std.HashMap String Core.Func
   consts : Std.HashMap String Core.Const
+  sret   : Option Operand := none
   fname  : String := ""
 
 structure St where
@@ -241,6 +250,7 @@ partial def scalar (e : Core.Expr) : M (Option Operand) := do
     | .rotl, [x, k] => some <$> bin .rotl tw x k
     | .rotr, [x, k] => some <$> bin .rotr tw x k
     | _, _ => fail s!"intrinsic {op.name}: wrong number of arguments"
+  | .call t _ callee args => callE t callee args none
   | .index t _ arr idx chk =>
     let a ← elemAddr arr idx chk
     loadTy t a
@@ -390,6 +400,14 @@ partial def aggInto (e : Core.Expr) (dst : Addr) (isFresh : Bool) : M Unit := do
       elemInto fe (addOffset dst (k * sz)) isFresh
       k := k + 1
   | .arrayRepeat _ elem n => repeatInto elem n dst isFresh
+  | .call t _ callee args =>
+    if isFresh then
+      let _ ← callE t callee args (some dst)
+    else
+      let tmp ← allocaTy t "ret"
+      let _ ← callE t callee args (some { base := tmp })
+      let n ← sizeOf t
+      if n > 0 then emit (.memcpy dst { base := tmp } n)
   | .ite _ c th el =>
     let cv ← need (← scalar c)
     let (_, tb) ← collect (aggInto th dst isFresh)
@@ -399,7 +417,7 @@ partial def aggInto (e : Core.Expr) (dst : Addr) (isFresh : Bool) : M Unit := do
     ss.forM stmt
     aggInto r dst isFresh
   | .unreachable _ => emit (.trap .unreachable)
-  | .record .. | .call .. | .const .. | .field .. => fail "not implemented in aggregate position"
+  | .record .. | .const .. | .field .. => fail "not implemented in aggregate position"
   | _ => fail "scalar expression in aggregate position"
 
 partial def elemInto (e : Core.Expr) (a : Addr) (isFresh : Bool) : M Unit := do
@@ -441,6 +459,50 @@ partial def effect (e : Core.Expr) : M Unit := do
   if e.ty.isAggregate then let _ ← aggPtr e
   else let _ ← scalar e
 
+/-- Call `callee`. For an aggregate result, `dst` (if given) receives it in place and the
+returned operand is the destination pointer. -/
+partial def callE (t : Ty) (callee : String) (args : List Core.CallArg) (dst : Option Addr) :
+    M (Option Operand) := do
+  let some f := (← read).funcs[callee]? | fail s!"unknown function {callee}"
+  if f.params.length != args.length then
+    fail s!"call of {callee}: expected {f.params.length} arguments, got {args.length}"
+  let (ops, post) ← callArgs (f.params.zip args)
+  if t.isAggregate then
+    let p ← match dst with
+      | some d => materialize d
+      | none => allocaTy t "ret"
+    emit (.call .direct [] callee (p :: ops))
+    post.forM emit
+    pure (some p)
+  else if t.isUnit then
+    emit (.call .direct [] callee ops)
+    post.forM emit
+    pure none
+  else
+    let w ← wOfTy t
+    let d ← fresh (.bv w) "call"
+    emit (.call .direct [d] callee ops)
+    post.forM emit
+    pure (some (.local d))
+
+/-- Arguments, each fully evaluated in its position. Returns the operands and the
+instructions to run after the call (copy-back of `&mut` scalar slots). -/
+partial def callArgs : List (Core.Param × Core.CallArg) → M (List Operand × List Inst)
+  | [] => pure ([], [])
+  | (p, a) :: rest => do
+    let (here, post) ← match a with
+      | .val e =>
+        if p.ty.isUnit || e.ty.isUnit then do effect e; pure ([], [])
+        else if e.ty.isAggregate then do
+          let c ← aggCopy e
+          pure ([c.base], [])
+        else do
+          let v ← need (← scalar e)
+          pure ([v], [])
+      | .ref _ | .refMut _ | .refTemp _ => fail "borrowed arguments are not implemented"
+    let (ops, post') ← callArgs rest
+    pure (here ++ ops, post ++ post')
+
 /-- Evaluate a place: index expressions and bounds checks, root first. -/
 partial def placeLoc (p : Core.Place) : M Loc := do
   match p with
@@ -474,10 +536,15 @@ partial def assign (p : Core.Place) (v : Core.Expr) : M Unit := do
       else storeTy v.ty a (← scalar v)
 
 partial def retE (v : Core.Expr) : M Unit := do
-  if v.ty.isUnit then
-    effect v
+  match (← read).sret with
+  | some p =>
+    aggInto v { base := p } true
     emit (.ret [])
-  else emit (.ret [← need (← scalar v)])
+  | none =>
+    if v.ty.isUnit then
+      effect v
+      emit (.ret [])
+    else emit (.ret [← need (← scalar v)])
 
 partial def stmt (s : Core.Stmt) : M Unit := do
   match s with
@@ -535,14 +602,19 @@ def resultVTys (t : Ty) : List VTy :=
   | none => []
 
 def lowerFunc (ctx : Ctx) (f : Core.Func) (body : Core.Expr) : Except String Func := do
-  let ctx := { ctx with fname := f.name }
+  let sret := f.ret.isAggregate
+  -- the sret pointer, if any, is the first local allocated (id 0)
+  let ctx := { ctx with sret := if sret then some (.local 0) else none, fname := f.name }
   let act : M (List LocalId) := do
     let mut ps : Array LocalId := #[]
+    if sret then ps := ps.push (← fresh .ptr "sret")
     for p in f.params do
       match paramVTy p with
       | none => bindVar p.name (.val none)
       | some .ptr =>
-        fail s!"parameter `{p.name}`: aggregate and borrowed parameters are not implemented"
+        let id ← fresh .ptr p.name
+        bindVar p.name (.mem (.local id))
+        ps := ps.push id
       | some ty =>
         let id ← fresh ty p.name
         bindVar p.name (.val (some (.local id)))
@@ -553,9 +625,10 @@ def lowerFunc (ctx : Ctx) (f : Core.Func) (body : Core.Expr) : Except String Fun
   pure {
     name := f.name
     params := ps
-    results := resultVTys f.ret
+    results := if sret then [] else resultVTys f.ret
     locals := st.locals.toList
-    body := st.prologue.toList ++ st.code.toList }
+    body := st.prologue.toList ++ st.code.toList
+    sret }
 
 /-- Lower an elaborated, ownership-checked program to Flow.
 
@@ -587,6 +660,7 @@ def lowerProgram (p : Core.Program) : Except String Module := do
   let env := p.recordEnv
   let ctx : Ctx := {
     env
+    funcs := p.funcs.foldl (fun m f => m.insert f.name f) {}
     consts := p.consts.foldl (fun m c => m.insert c.name c) {} }
   let mut fs : Array Func := #[]
   for f in p.funcs do

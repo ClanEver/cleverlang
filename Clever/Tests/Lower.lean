@@ -722,7 +722,21 @@ def progArr : Program := { funcs := [
     [letm "m" (arrT (arrT U32 2) 3) (.arrayRepeat (arrT (arrT U32 2) 3) (.arrayRepeat (arrT U32 2) (L .w32 7) 2) 3),
      .assign {} (pidx U32 (pidx (arrT U32 2) (.var (arrT (arrT U32 2) 3) "m" .own) (V U64 "i")) (V U64 "j")) (L .w32 5)]
     (Bin U32 .addChecked (idx U32 (idx (arrT U32 2) (V (arrT (arrT U32 2) 3) "m") (V U64 "i")) (V U64 "j"))
-      (idx U32 (idx (arrT U32 2) (V (arrT (arrT U32 2) 3) "m") (L64 0)) (L64 0))))] }
+      (idx U32 (idx (arrT U32 2) (V (arrT (arrT U32 2) 3) "m") (L64 0)) (L64 0)))),
+  -- by-value aggregate argument is a copy
+  fn "first" [prm "a" (arrT U64 2)] U64 (idx U64 (V (arrT U64 2) "a") (L64 0)),
+  fn "byval" [] U64 (blk U64
+    [letm "a" (arrT U64 2) (.arrayLit (arrT U64 2) [L64 1, L64 2]),
+     letv "r" U64 (callE U64 "first" [.val (V (arrT U64 2) "a")]),
+     .assign {} (pidx U64 (.var (arrT U64 2) "a" .own) (L64 0)) (L64 9)]
+    (Bin U64 .addChecked (V U64 "r") (idx U64 (V (arrT U64 2) "a") (L64 0)))),
+  -- whole-array assignment (copy) and an array of Bools
+  fn "copyArr" [prm "a" (arrT .bool 3)] (arrT .bool 3) (blk (arrT .bool 3)
+    [letm "b" (arrT .bool 3) (.arrayRepeat (arrT .bool 3) (.boolLit .bool false) 3),
+     setv "b" (arrT .bool 3) (V (arrT .bool 3) "a"),
+     .assign {} (pidx .bool (.var (arrT .bool 3) "b" .own) (L64 1))
+       (.unary .bool .not (idx .bool (V (arrT .bool 3) "b") (L64 1)))]
+    (V (arrT .bool 3) "b"))] }
 
 def progMisc : Program := { funcs := [
   fn "mh" [prm "a" U64, prm "b" U64] U64 (.intrinsic U64 .mulHi [V U64 "a", V U64 "b"]),
@@ -773,7 +787,9 @@ def lowerTests : Except String (List String) := do
        ("rep", [u .w32 7, u .w8 20], "trap: index out of bounds"),
        ("nest", [u64 2, u64 1], "12"), ("nest", [u64 0, u64 0], "10"),
        ("nest", [u64 3, u64 0], "trap: index out of bounds"),
-       ("nest", [u64 0, u64 2], "trap: index out of bounds")]),
+       ("nest", [u64 0, u64 2], "trap: index out of bounds"),
+       ("byval", [], "10"),
+       ("copyArr", [.array .bool [vb true, vb false, vb true]], "[true, true, true]")]),
     ("misc", progMisc, [("mh", [u64 M64, u64 M64], s!"{M64 - 1}"),
        ("mw", [u64 M64, u64 M64], s!"{M64 * M64}"), ("mw8", [u .w8 255, u .w8 255], "65025"),
        ("rl", [u64 0x8000000000000001, u64 65], "3"), ("rr", [u .w16 1, u .w16 17], "32768"),
