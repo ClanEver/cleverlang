@@ -9,6 +9,7 @@ import Clever.Core.Ownership
 import Clever.Flow.IR
 import Clever.Flow.Lower
 import Clever.Flow.Legalize
+import Clever.Flow.Optimize
 import Clever.Flow.Interp
 import Clever.Backend.C
 import Clever.Backend.Wasm
