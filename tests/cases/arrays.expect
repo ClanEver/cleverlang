@@ -1,0 +1,80 @@
+>>> arrLit 0
+10
+>>> arrLit 3
+40
+>>> arrLit 4
+trap: index out of bounds
+>>> arrLit 4294967295
+trap: index out of bounds
+>>> arrRepeat 2
+9
+>>> arrRepeat 4
+7
+>>> arrRepeat 5
+trap: index out of bounds
+>>> arrWrite 1 7
+7
+>>> arrWrite 2 18446744073709551615
+18446744073709551615
+>>> arrWrite 3 7
+trap: index out of bounds
+>>> matrix 0
+0
+>>> matrix 1
+4
+>>> matrix 6
+9
+>>> matrix 15
+15
+>>> matrix 4294967295
+15
+>>> matrixOob 1 2
+5
+>>> matrixOob 0 0
+1
+>>> matrixOob 2 0
+trap: index out of bounds
+>>> matrixOob 0 3
+trap: index out of bounds
+>>> copySemantics 1
+107
+>>> copySemantics 0
+104
+>>> index64 2
+300
+>>> index64 3
+trap: index out of bounds
+>>> index64 18446744073709551615
+trap: index out of bounds
+>>> boolArr 0
+true
+>>> boolArr 1
+false
+>>> boolArr 3
+true
+>>> boolArr 4
+trap: index out of bounds
+>>> wideArr 0
+0
+>>> wideArr 1
+340282366920938463463374607431768211455
+>>> wideArr 2
+18446744073709551616
+>>> wideArr 3
+trap: index out of bounds
+>>> sumArr [1,2,3,4]
+10
+>>> sumArr [18446744073709551615,1,0,0]
+trap: overflow
+>>> reverse [1,2,3,4,5]
+[5, 4, 3, 2, 1]
+>>> get2 [[1,2],[3,4]] 1 0
+3
+>>> get2 [[1,2],[3,4]] 0 2
+trap: index out of bounds
+>>> iota
+[0, 1, 4, 9, 16, 25]
+>>> iotaAt 5
+25
+>>> iotaAt 6
+trap: index out of bounds

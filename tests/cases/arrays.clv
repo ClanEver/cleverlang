@@ -1,0 +1,94 @@
+// Fixed-size arrays: literals, `[e; N]`, indexing (bounds-checked), element assignment on
+// `var` arrays, nested arrays, value semantics (assignment and by-value passing copy),
+// arrays as parameters and results.
+
+export fun arrLit(i: U32): U64 {
+  val a: Array<U64, 4> = [10, 20, 30, 40]
+  a[i]
+}
+
+export fun arrRepeat(i: U32): U8 {
+  var a = [7u8; 5]
+  a[2] = 9
+  a[i]
+}
+
+export fun arrWrite(i: U32, v: U64): U64 {
+  var a: Array<U64, 3> = [0; 3]
+  a[i] = v
+  a[0] + a[1] + a[2]
+}
+
+// m[i][j] = 4 i + j, read back transposed.
+export fun matrix(n: U32): U32 {
+  var m = [[0u32; 4]; 4]
+  for (i in 0u32 until 4u32) {
+    for (j in 0u32 until 4u32) {
+      m[i][j] = i * 4 + j
+    }
+  }
+  m[n % 4][(n / 4) % 4]
+}
+
+export fun matrixOob(i: U32, j: U32): U32 {
+  var m = [[1u32; 3]; 2]
+  m[i][j] = 5
+  m[1][2]
+}
+
+// By-value parameter: the callee changes its own copy.
+fun bump(a: Array<U64, 4>): U64 {
+  var b = a
+  b[0] = 99
+  b[0] + a[0]
+}
+
+export fun copySemantics(x: U64): U64 {
+  var a = [x, x, x, x]
+  val r = bump(a)
+  val c = a
+  a[1] = 5
+  r + a[0] + a[1] + c[1]
+}
+
+// U64 index into a small array.
+export fun index64(i: U64): U16 {
+  val a: Array<U16, 3> = [100, 200, 300]
+  a[i]
+}
+
+// Bool and U128 elements (layout: 1 and 16 bytes per element).
+export fun boolArr(i: U32): Bool {
+  val a = [true, false, false, true]
+  a[i]
+}
+
+export fun wideArr(i: U32): U128 {
+  var a = [0u128; 3]
+  a[1] = 0xFFFF_FFFF_FFFF_FFFF_FFFF_FFFF_FFFF_FFFF
+  a[2] = 1u128 << 64
+  a[i]
+}
+
+// Not exported (aggregate parameters / results): interpreter only.
+fun sumArr(a: Array<U64, 4>): U64 = a[0] + a[1] + a[2] + a[3]
+
+fun reverse(a: Array<U8, 5>): Array<U8, 5> {
+  var r = a
+  for (i in 0u32 until 5u32) {
+    r[i] = a[4 - i]
+  }
+  r
+}
+
+fun get2(a: Array<Array<U8, 2>, 2>, i: U32, j: U32): U8 = a[i][j]
+
+fun iota(): Array<U32, 6> {
+  var r = [0u32; 6]
+  for (i in 0u32 until 6u32) {
+    r[i] = i * i
+  }
+  r
+}
+
+export fun iotaAt(i: U32): U32 = iota()[i]

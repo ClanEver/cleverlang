@@ -1,0 +1,59 @@
+>>> inc 41
+()
+x = 42
+>>> inc 18446744073709551615
+trap: overflow
+>>> swap [1,2,3,4] 0 2
+()
+a = [3, 2, 1, 4]
+>>> swap [1,2,3,4] 3 3
+()
+a = [1, 2, 3, 4]
+>>> swap [1,2,3,4] 0 4
+trap: index out of bounds
+>>> swap [1,2,3,4] 4 0
+trap: index out of bounds
+>>> sum [1,2,3,4]
+10
+>>> fill [0,0,0,0] 7
+()
+a = [7, 8, 9, 10]
+>>> fill [9,9,9,9] 18446744073709551615
+trap: overflow
+>>> incAll [1,2,3,4]
+()
+a = [2, 3, 4, 5]
+>>> incAll [18446744073709551615,0,0,0]
+trap: overflow
+>>> twice [1,2,3,4]
+()
+a = [3, 4, 5, 6]
+>>> addInto [1,1,1,1] [1,2,3,4]
+()
+dst = [2, 3, 4, 5]
+>>> addInto [18446744073709551615,0,0,0] [1,0,0,0]
+trap: overflow
+>>> demo 1
+1817
+>>> demo 0
+1416
+>>> demo 18446744073709551605
+trap: overflow
+>>> sumTemp 5
+16
+>>> sumTemp 18446744073709551615
+trap: overflow
+>>> sumConst
+10
+>>> accumulate 0
+0
+>>> accumulate 3
+30
+>>> move2 3 4
+()
+a = 7
+b = 0
+>>> moveDemo 3 4
+70
+>>> moveDemo 18446744073709551615 0
+trap: overflow

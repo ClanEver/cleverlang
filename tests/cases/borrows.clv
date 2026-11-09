@@ -1,0 +1,77 @@
+// `&T` (read-only) and `&mut T` (exclusive) parameters. Call sites borrow implicitly:
+// a `var` (or an element of one) passed to `&mut` is updated in place; `&` accepts
+// places, constants and temporaries. `clever run` prints the final `&mut` arguments.
+
+const TABLE: Array<U64, 4> = [1, 2, 3, 4]
+
+fun inc(x: &mut U64) {
+  x = x + 1
+}
+
+fun swap(a: &mut Array<U64, 4>, i: U32, j: U32) {
+  val t = a[i]
+  a[i] = a[j]
+  a[j] = t
+}
+
+fun sum(a: &Array<U64, 4>): U64 = a[0] + a[1] + a[2] + a[3]
+
+fun fill(a: &mut Array<U64, 4>, v: U64) {
+  for (i in 0u32 until 4u32) {
+    a[i] = v + i.toU64()
+  }
+}
+
+// Sub-borrow: each element of a `&mut` array passed on as `&mut U64`.
+fun incAll(a: &mut Array<U64, 4>) {
+  for (i in 0u32 until 4u32) {
+    inc(a[i])
+  }
+}
+
+// Re-borrow: a `&mut` parameter passed on to another `&mut` parameter.
+fun twice(a: &mut Array<U64, 4>) {
+  incAll(a)
+  incAll(a)
+}
+
+// Read through `&`, write through `&mut` (different variables).
+fun addInto(dst: &mut Array<U64, 4>, src: &Array<U64, 4>) {
+  for (i in 0u32 until 4u32) {
+    dst[i] = dst[i] + src[i]
+  }
+}
+
+export fun demo(v: U64): U64 {
+  var arr = [0u64; 4]
+  fill(arr, v)
+  swap(arr, 0u32, 3u32)
+  twice(arr)
+  var n = 10u64
+  inc(n)
+  sum(arr) * 100 + n + arr[0]
+}
+
+export fun sumTemp(x: U64): U64 = sum([x, x, x, 1])
+export fun sumConst(): U64 = sum(TABLE)
+
+export fun accumulate(k: U32): U64 {
+  var acc = [0u64; 4]
+  for (i in 0u32 until k) {
+    addInto(acc, TABLE)
+  }
+  sum(acc)
+}
+
+// Two `&mut` arguments rooted at different variables are fine.
+fun move2(a: &mut U64, b: &mut U64) {
+  a = a + b
+  b = 0
+}
+
+export fun moveDemo(x: U64, y: U64): U64 {
+  var a = x
+  var b = y
+  move2(a, b)
+  a * 10 + b
+}

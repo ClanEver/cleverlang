@@ -507,6 +507,124 @@ CASE["loops"] = [
     ("window", window, [[10, 4], [M32 - 2, 2], [M32, 1]]),
 ]
 
+# ---- arrays ----
+def arr_write(i, v):
+    a = [0, 0, 0]
+    chkidx(3, i)
+    a[i] = v
+    return add(64, add(64, a[0], a[1]), a[2])
+
+
+def matrix_oob(i, j):
+    m = [[1] * 3 for _ in range(2)]
+    chkidx(2, i)
+    chkidx(3, j)
+    m[i][j] = 5
+    return m[1][2]
+
+
+def wide_arr(i):
+    return idx([0, M128, 1 << 64], i)
+
+
+def reverse(a):
+    r = list(a)
+    for i in range(5):
+        r[i] = a[4 - i]
+    return r
+
+
+CASE["arrays"] = [
+    ("arrLit", lambda i: idx([10, 20, 30, 40], i), [[0], [3], [4], [M32]]),
+    ("arrRepeat", lambda i: idx([7, 7, 9, 7, 7], i), [[2], [4], [5]]),
+    ("arrWrite", arr_write, [[1, 7], [2, M64], [3, 7]]),
+    ("matrix", lambda n: (n % 4) * 4 + (n // 4) % 4, [[0], [1], [6], [15], [M32]]),
+    ("matrixOob", matrix_oob, [[1, 2], [0, 0], [2, 0], [0, 3]]),
+    ("copySemantics", lambda x: add(64, add(64, add(64, add(64, 99, x), x), 5), x),
+     [[1], [0]]),
+    ("index64", lambda i: idx([100, 200, 300], i), [[2], [3], [M64]]),
+    ("boolArr", lambda i: idx([True, False, False, True], i), [[0], [1], [3], [4]]),
+    ("wideArr", wide_arr, [[0], [1], [2], [3]]),
+    ("sumArr", lambda a: add(64, add(64, add(64, a[0], a[1]), a[2]), a[3]),
+     [[[1, 2, 3, 4]], [[M64, 1, 0, 0]]]),
+    ("reverse", reverse, [[[1, 2, 3, 4, 5]]]),
+    ("get2", lambda a, i, j: idx(idx(a, i), j), [[[[1, 2], [3, 4]], 1, 0], [[[1, 2], [3, 4]], 0, 2]]),
+    ("iota", lambda: [i * i for i in range(6)], [[]]),
+    ("iotaAt", lambda i: idx([k * k for k in range(6)], i), [[5], [6]]),
+]
+
+# ---- borrows ----
+def b_inc(x):
+    return Out(None, ("x", add(64, x, 1)))
+
+
+def b_swap(a, i, j):
+    a = list(a)
+    t = idx(a, i)
+    chkidx(4, i)
+    v = idx(a, j)
+    a[i] = v
+    chkidx(4, j)
+    a[j] = t
+    return Out(None, ("a", a))
+
+
+def b_fill(a, v):
+    return Out(None, ("a", [add(64, v, i) for i in range(4)]))
+
+
+def b_inc_all(a):
+    return Out(None, ("a", [add(64, x, 1) for x in a]))
+
+
+def b_twice(a):
+    return Out(None, ("a", [add(64, add(64, x, 1), 1) for x in a]))
+
+
+def b_sum(a):
+    return add(64, add(64, add(64, a[0], a[1]), a[2]), a[3])
+
+
+def b_add_into(dst, src):
+    return Out(None, ("dst", [add(64, d, s) for d, s in zip(dst, src)]))
+
+
+def b_demo(v):
+    arr = [add(64, v, i) for i in range(4)]
+    arr[0], arr[3] = arr[3], arr[0]
+    arr = [add(64, add(64, x, 1), 1) for x in arr]
+    n = 11
+    return add(64, add(64, mul(64, b_sum(arr), 100), n), arr[0])
+
+
+def b_accumulate(k):
+    acc = [0, 0, 0, 0]
+    for _ in range(k):
+        acc = [add(64, a, t) for a, t in zip(acc, [1, 2, 3, 4])]
+    return b_sum(acc)
+
+
+def b_move2(a, b):
+    return Out(None, ("a", add(64, a, b)), ("b", 0))
+
+
+CASE["borrows"] = [
+    ("inc", b_inc, [[41], [M64]]),
+    ("swap", b_swap, [[[1, 2, 3, 4], 0, 2], [[1, 2, 3, 4], 3, 3], [[1, 2, 3, 4], 0, 4],
+                      [[1, 2, 3, 4], 4, 0]]),
+    ("sum", b_sum, [[[1, 2, 3, 4]]]),
+    ("fill", b_fill, [[[0, 0, 0, 0], 7], [[9, 9, 9, 9], M64]]),
+    ("incAll", b_inc_all, [[[1, 2, 3, 4]], [[M64, 0, 0, 0]]]),
+    ("twice", b_twice, [[[1, 2, 3, 4]]]),
+    ("addInto", b_add_into, [[[1, 1, 1, 1], [1, 2, 3, 4]], [[M64, 0, 0, 0], [1, 0, 0, 0]]]),
+    ("demo", b_demo, [[1], [0], [M64 - 10]]),
+    ("sumTemp", lambda x: add(64, mul(64, x, 3), 1), [[5], [M64]]),
+    ("sumConst", lambda: 10, [[]]),
+    ("accumulate", b_accumulate, [[0], [3]]),
+    ("move2", b_move2, [[3, 4]]),
+    ("moveDemo", lambda x, y: mul(64, add(64, x, y), 10), [[3, 4], [M64, 0]]),
+]
+
 
 def expect_text(name):
     out = []
