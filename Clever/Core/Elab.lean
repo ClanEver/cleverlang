@@ -518,7 +518,7 @@ def Local.mode (l : Local) : BorrowMode :=
 
 /-- What is being elaborated (controls `return` and calls). -/
 inductive Ctxt where
-  | constInit | func
+  | constInit | func | law
   deriving Repr, BEq, Inhabited
 
 /-- Per-declaration state (saved/restored around on-demand elaboration of other decls). -/
@@ -816,13 +816,16 @@ partial def elabFunc (d : Syntax.FunDecl) : ElabM Unit := do
   if let some r := retAnn then
     if ((← get).sigs.lookup d.name).isNone then
       modify fun s => { s with sigs := (d.name, { params, ret := r }) :: s.sigs }
-  if d.isExtern || d.isExport then
-    throwAt d.pos s!"function `{d.name}`: `extern`/`export` functions are not implemented yet"
+  match d.body with
+  | .none => if !d.isExtern then throwAt d.pos s!"function `{d.name}` needs a body"
+  | _ => if d.isExtern then throwAt d.pos s!"extern function `{d.name}` cannot have a body"
+  if d.isExtern && d.isExport then
+    throwAt d.pos s!"function `{d.name}` cannot be both `extern` and `export`"
   let (body, ret, calls) ← withFState { ctx := .func, ret := retAnn } do
     for q in params do
       let _ ← bindLocal q.pos q.name q.ty (.param q.mode)
     match d.body with
-    | .none => throwAt d.pos s!"function `{d.name}` needs a body"
+    | .none => pure (none, retAnn.getD .unit, [])
     | .expr e =>
       let b ← elabExpr e retAnn
       let r := retAnn.getD b.ty
@@ -836,12 +839,23 @@ partial def elabFunc (d : Syntax.FunDecl) : ElabM Unit := do
       let r := retAnn.getD .unit
       let b ← elabBlock p ss (some r)
       pure (some b, r, (← get).f.calls)
-  let fn : Func := { pos := d.pos, name := d.name, params, ret, body }
+  let fn : Func := { pos := d.pos, name := d.name, params, ret, body,
+                     isExport := d.isExport, isExtern := d.isExtern }
   modify fun s => { s with
     sigs := (d.name, { params, ret }) :: s.sigs.filter (·.1 != d.name)
     funcs := s.funcs ++ [fn]
     callGraph := (d.name, calls.reverse) :: s.callGraph
     funBusy := s.funBusy.erase d.name }
+
+partial def elabLaw (d : Syntax.LawDecl) : ElabM Law := do
+  let params ← resolveParams d.params
+  for q in params do
+    if q.mode != .own then throwAt q.pos s!"law parameter `{q.name}` must be passed by value"
+  let claim ← withFState { ctx := .law } do
+    for q in params do
+      let _ ← bindLocal q.pos q.name q.ty (.param .own)
+    elabExpr d.claim (some .bool)
+  pure { pos := d.pos, name := d.name, params, claim, proof := d.proof, proofPos := d.proofPos }
 
 -- ### Expressions
 
@@ -1514,8 +1528,9 @@ def elabProgram (prog : Syntax.Program) : Except String Program := do
       if let .const c := d then let _ ← getConst c.pos c.name
     for d in prog.decls do
       if let .func f := d then elabFunc f
+    let mut laws : List Law := []
     for d in prog.decls do
-      if let .law l := d then throwAt l.pos s!"law `{l.name}`: laws are not implemented yet"
+      if let .law l := d then laws := laws ++ [← elabLaw l]
     checkRecursion (← get).callGraph
     let s ← get
     pure {
@@ -1524,7 +1539,8 @@ def elabProgram (prog : Syntax.Program) : Except String Program := do
       datas := prog.decls.flatMap fun d => match d with
         | .data dd => (s.datas.find? (·.name == dd.name)).toList | _ => []
       funcs := prog.decls.flatMap fun d => match d with
-        | .func f => (s.funcs.find? (·.name == f.name)).toList | _ => [] }
+        | .func f => (s.funcs.find? (·.name == f.name)).toList | _ => []
+      laws }
   act.run' { decls := prog.decls }
 
 end Clever.Core.Elab

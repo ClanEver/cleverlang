@@ -748,7 +748,7 @@ def consts2 : List SD := consts.map fun d => match d with
 #guard hasErr [fn "f" [own "a" (tArrN tU64 "B")] none [], const_ "B" tBool tt]
   "array length `B` must be an integer constant"
 
-/-! ## Recursion, duplicates -/
+/-! ## Recursion, duplicates, laws, externs -/
 
 #guard hasErr [fnE "f" [own "x" tU64] (some tU64) (call "f" [v "x"])] "`f` calls itself"
 #guard hasErr [fnE "f" [own "x" tU64] (some tU64) (call "g" [v "x"]),
@@ -757,6 +757,21 @@ def consts2 : List SD := consts.map fun d => match d with
                fnE "g" [own "x" tU64] none (call "f" [v "x"])] "cannot infer the return type"
 #guard hasErr [fnE "f" [] (some tU64) (u64 1), const_ "f" tU64 (n 1)] "duplicate declaration `f`"
 #guard hasErr [data_ "U64" [("x", tU8)]] "built-in type name"
+
+def lawsP : List SD := [
+  fnE "add" [own "a" tU64, own "b" tU64] (some tU64) (addW (v "a") (v "b")),
+  law_ "comm" [own "x" tU64, own "y" tU64] (eq (call "add" [v "x", v "y"]) (call "add" [v "y", v "x"])),
+  externFn "ext" [own "x" tU64, mutR "o" tU64] (some tU64),
+  fn "useExt" [] (some tU64) [var_ "o" (u64 0), ex (call "ext" [n 1, v "o"])]
+]
+#guard ok lawsP
+#guard (match elabP lawsP with
+  | .ok p => p.laws.length == 1 && (p.laws.head?.map (·.proof)) == some (some "decide") &&
+      (p.findFunc? "ext").map (fun f => f.isExtern && f.body.isNone) == some true
+  | .error _ => false)
+#guard hasErr [law_ "l" [own "x" tU64] (v "x")] "type mismatch: expected Bool, found U64"
+#guard hasErr [law_ "l" [ref "x" tU64] tt] "must be passed by value"
+#guard hasErr [law_ "l" [own "x" tU64] (blk [ret tt])] "`return` is only allowed inside a function body"
 
 /-! ## Error positions -/
 
