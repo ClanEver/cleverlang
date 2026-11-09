@@ -8,8 +8,8 @@ Owner: lexer/parser component. Contract: the lexing rules documented on `Clever.
 Implementation notes (refinements of the contract):
 * Columns count Unicode code points; a tab counts as one column. `\r` is ordinary whitespace,
   so CRLF files lex like LF files.
-* No two `newline` tokens are ever adjacent: line breaks separated only by whitespace
-  collapse into one token (positioned at the first line break).
+* No two `newline` tokens are ever adjacent: line breaks separated only by whitespace and
+  comments collapse into one token (positioned at the first line break).
 -/
 
 namespace Clever.Syntax.Lexer
@@ -34,6 +34,11 @@ namespace LState
   | some '\n' => { s with i := s.i + 1, line := s.line + 1, col := 1 }
   | some _ => { s with i := s.i + 1, col := s.col + 1 }
   | none => s
+
+/-- Consume `n` characters. -/
+def advN (s : LState) : Nat → LState
+  | 0 => s
+  | n + 1 => (s.adv).advN n
 
 /-- Consume characters until index `j` (exclusive). -/
 partial def advTo (s : LState) (j : Nat) : LState :=
@@ -78,6 +83,23 @@ def lexWord (s : LState) : LState :=
   | some k => s'.push (.kw k) p
   | none => s'.push (.ident w) p
 
+/-- Skip the body of a (nestable) block comment; `s` is just past an opening `/*`. -/
+partial def skipBlockBody (p : Pos) (s : LState) (depth : Nat) (nl : Bool) :
+    Except String (LState × Bool) :=
+  match s.peek with
+  | none => Pos.throwAt p "unterminated block comment"
+  | some c =>
+    if c == '*' && s.peek 1 == some '/' then
+      if depth ≤ 1 then .ok (s.advN 2, nl) else skipBlockBody p (s.advN 2) (depth - 1) nl
+    else if c == '/' && s.peek 1 == some '*' then skipBlockBody p (s.advN 2) (depth + 1) nl
+    else skipBlockBody p s.adv depth (nl || c == '\n')
+
+/-- Skip to the end of the current line (not consuming the `\n`). -/
+partial def skipLineComment (s : LState) : LState :=
+  match s.peek with
+  | some '\n' | none => s
+  | some _ => skipLineComment s.adv
+
 /-- Main loop. Tail-recursive so long files do not grow the stack. -/
 partial def go (s : LState) : Except String (Array Token) :=
   match s.peek with
@@ -88,6 +110,12 @@ partial def go (s : LState) : Except String (Array Token) :=
       let s' := s.adv
       go (s'.pushNewline p s'.pos)
     else if isHSpace c then go s.adv
+    else if c == '/' && s.peek 1 == some '/' then go (skipLineComment s)
+    else if c == '/' && s.peek 1 == some '*' then
+      let p := s.pos
+      match skipBlockBody p (s.advN 2) 1 false with
+      | .ok (s', nl) => go (if nl then s'.pushNewline p s'.pos else s')
+      | .error e => .error e
     else if isIdentStart c then go (lexWord s)
     else
       let shown := if c.toNat < 32 || c.toNat == 127 then s!"U+{c.toNat}" else c.toString
