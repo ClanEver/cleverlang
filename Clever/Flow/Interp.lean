@@ -19,6 +19,8 @@ Two layers:
 
 namespace Clever.Flow.Interp
 
+/-! ## Public values -/
+
 /-- Runtime values of the Flow machine. -/
 inductive Val where
   /-- Bitvector of width `w`; invariant `n < 2^w`. -/
@@ -27,11 +29,31 @@ inductive Val where
   | ptr (addr : Nat)
   deriving Repr, BEq, Inhabited
 
+namespace Val
+
+/-- Does the value have Flow type `t` (and is it in range)? -/
+def hasTy : Val → VTy → Bool
+  | .bv w n, .bv w' => w == w' && n < w.modulus
+  | .ptr _, .ptr => true
+  | _, _ => false
+
+def toString : Val → String
+  | .bv w n => s!"{n}:{w}"
+  | .ptr a => s!"ptr {a}"
+
+instance : ToString Val := ⟨Val.toString⟩
+
+end Val
+
 /-- Result of executing a Flow function. -/
 inductive Outcome where
   | returned (vals : List Val)
   | trapped (reason : TrapReason)
   deriving Repr, BEq, Inhabited
+
+instance : ToString Outcome := ⟨fun
+  | .returned vs => s!"returned {vs}"
+  | .trapped r => s!"trap: {r}"⟩
 
 /-- Run `fn` of module `m` on raw Flow arguments, with `mem` as the initial memory contents
 (`mem` holds caller-allocated buffers that pointer arguments refer to; data segments and the
