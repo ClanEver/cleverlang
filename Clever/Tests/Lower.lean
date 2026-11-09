@@ -376,7 +376,7 @@ def argsFor (op : BinOp) (w : W) (seed : Nat) : List (List Nat) :=
     | _ => ys
   (pairsOf xs ys).map fun (a, b) => [a, b]
 
-def targetsFor (_w : W) : List Target := [.interp]
+def targetsFor (_w : W) : List Target := [.interp, .c]
 
 def legalizeTests : Except String (List String) := do
   let mut log : Array String := #[]
@@ -461,6 +461,9 @@ def legalizeTests : Except String (List String) := do
     total := total + (← diffOn t { funcs := [g64, f64] } "f"
       ((values 64 9 20).zip (values 8 4 20) |>.map fun (a, b) => [a, b]))
   log := log.push s!"legalize: {total} differential runs agree"
+  match Legalize.legalize .c (binFunc .mulhiU .w128) with
+  | .ok _ => throw "c accepted mulhiU at 128"
+  | .error e => log := log.push s!"c rejects mulhiU 128: {e}"
   pure log.toList
 
 #eval show IO Unit from do

@@ -9,7 +9,8 @@ Owner: legalization component. Each rewrite must preserve the interpreter semant
 
 ## Targets
 * `interp` — identity.
-* `c`, `wasm`, `wgsl` — not implemented yet.
+* `c` — identity (C has `unsigned __int128`); the module is checked for `mulhiU` at 128 bits.
+* `wasm`, `wgsl` — not implemented yet.
 
 Every rewrite is meant to be checked with `validate`, which encodes the typing rules of
 `IR.lean`: exact forms for Lower's output (and C), relaxed forms for widened targets.
@@ -211,6 +212,18 @@ def validate (t : Option Target) (m : Module) : Except String Unit := do
 
 end Validate
 
+/-- `mulhiU` must not occur at 128 bits in any module. -/
+partial def checkMulhi (m : Module) : Except String Unit := do
+  for f in m.funcs do go f.name f.body
+where
+  go (fn : String) (is : List Inst) : Except String Unit :=
+    is.forM fun i => match i with
+      | .bin _ op w _ _ =>
+        if op.validAt w then pure () else throw s!"Legalize: in `{fn}`: {op.mnemonic} at {w}"
+      | .block _ b | .loop _ b => go fn b
+      | .ite _ t e => do go fn t; go fn e
+      | _ => pure ()
+
 /-- Rewrite `m` so that it only uses what `t` supports (`Target.supports` plus the per-target
 notes in `IR.lean`), and set `target := some t`.
 
@@ -227,6 +240,9 @@ Errors are plain messages naming the function and the unsupported construct. -/
 def legalize (t : Target) (m : Module) : Except String Module :=
   match t with
   | .interp => .ok { m with target := some .interp }
+  | .c => do
+    checkMulhi m
+    pure { m with target := some .c }
   | _ => .error s!"Legalize: not implemented for target {t}"
 
 end Clever.Flow.Legalize
