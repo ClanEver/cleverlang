@@ -8,11 +8,15 @@ the open regressions listed in tests/fuzz/regressions/OPEN, whose bug is not fix
       - interp: `clever run NAME.clv fn args` must print exactly the expected block;
       - c:      `clever c` + clang + a generated driver (tools/c_harness.py), scalar exports only;
       - wasm:   `clever wasm` + Node (tools/wasm_run.mjs), scalar exports only;
+      - wasm-llvm: `clever wasm --via-c` (wasm32 C linked by clang, the LLVM route) + Node,
+                the same harness and ABI as wasm;
+    both wasm modules are first checked with `wasm-validate` (WABT) restricted to MVP plus
+    multi-value, when it is installed;
       - lean:   `clever lean --calls` + `lake env lean`: the Lean model must check (laws
                 proved, `sorry` only on the laws it reports as unproved, no other
                 diagnostics) and its `#eval` of every call must print exactly the expected
                 block, trap reasons included;
-    on c / wasm an expected `trap: ...` only has to trap (the reason is interpreter-only).
+    on c / wasm / wasm-llvm an expected `trap: ...` only has to trap (the reason is interpreter-only).
 c and wasm are compiled with the Flow optimizer (the default); `--no-opt` passes `--no-opt` to
 `clever c` / `clever wasm` instead, so both pipelines can be checked against the same
 unoptimized interpreter. The interpreter and the Lean model are never optimized.
@@ -39,7 +43,11 @@ import c_harness  # noqa: E402
 import clvsig  # noqa: E402
 
 ORACLE = os.path.expanduser("~/.cache/quantus-m5/oracle-target/release/quantus-oracle")
-TARGETS = ["interp", "c", "wasm", "lean"]
+# wasm-validate flags for the feature set both wasm routes promise: MVP plus multi-value.
+MVP_MULTIVALUE = ["--disable-bulk-memory", "--disable-sign-extension", "--disable-mutable-globals",
+                  "--disable-saturating-float-to-int", "--disable-reference-types",
+                  "--disable-simd", "--disable-tail-call"]
+TARGETS = ["interp", "c", "wasm", "wasm-llvm", "lean"]
 
 
 # ---------------------------------------------------------------- helpers
@@ -129,6 +137,7 @@ class Runner:
         self.o = opts
         self.out = os.path.join(ROOT, "out", "difftest-noopt" if opts.no_opt else "difftest")
         self.flags = ["--no-opt"] if opts.no_opt else []
+        self.wasm_validate = shutil.which("wasm-validate")
         os.makedirs(self.out, exist_ok=True)
 
     # -- interp
@@ -174,12 +183,18 @@ class Runner:
             w = native_expect(want)
             cell.add(got == w, f"{fn} {' '.join(args)}: want {short(w, 120)!r}, got {short(got, 120)!r}")
 
-    # -- wasm
-    def wasm(self, name, src, sigs, calls, cell):
-        wfile = os.path.join(self.out, name + ".wasm")
-        code, so, se = sh([self.o.clever, "wasm", src, *self.flags, "-o", wfile])
+    # -- wasm (direct emitter, or the LLVM route with via_c)
+    def wasm(self, name, src, sigs, calls, cell, via_c=False):
+        tag = ".llvm" if via_c else ""
+        wfile = os.path.join(self.out, name + tag + ".wasm")
+        extra = ["--via-c"] if via_c else []
+        code, so, se = sh([self.o.clever, "wasm", src, *self.flags, *extra, "-o", wfile])
         if code != 0:
-            return cell.err(f"clever wasm: {short(se or so)}")
+            return cell.err(f"clever wasm{' --via-c' if via_c else ''}: {short(se or so)}")
+        if self.wasm_validate:
+            code, so, se = sh([self.wasm_validate, *MVP_MULTIVALUE, wfile])
+            if code != 0:
+                return cell.err(f"wasm-validate (MVP + multi-value): {short(se or so)}")
         if not calls:
             code, so, se = sh([self.o.node, "-e",
                                f"new WebAssembly.Module(require('fs').readFileSync({json.dumps(wfile)}))"])
@@ -188,7 +203,7 @@ class Runner:
             return
         spec = {"wasm": wfile, "sigs": {n: s.json() for n, s in sigs.items()},
                 "calls": [[fn, a] for fn, a, _ in calls]}
-        sfile = os.path.join(self.out, name + "_wasm.json")
+        sfile = os.path.join(self.out, name + tag + "_wasm.json")
         json.dump(spec, open(sfile, "w"))
         code, so, se = sh([self.o.node, os.path.join(TOOLS, "wasm_run.mjs"), sfile],
                           timeout=self.o.timeout * max(1, len(calls) // 10))
@@ -199,6 +214,9 @@ class Runner:
             got = lines[i] if i < len(lines) else f"<missing> {short(se, 200)}"
             w = native_expect(want)
             cell.add(got == w, f"{fn} {' '.join(args)}: want {short(w, 120)!r}, got {short(got, 120)!r}")
+
+    def wasm_llvm(self, name, src, sigs, calls, cell):
+        return self.wasm(name, src, sigs, calls, cell, via_c=True)
 
     # -- Lean model
     def lean(self, name, src, calls, cell):
@@ -353,7 +371,7 @@ def main(argv):
     ap.add_argument("--oracle", default=ORACLE, help="Rust oracle binary (`ORACLE perm N`)")
     ap.add_argument("--no-oracle", action="store_true")
     ap.add_argument("--no-opt", action="store_true",
-                    help="compile c / wasm with `--no-opt` (unoptimized Flow)")
+                    help="compile c / wasm / wasm-llvm with `--no-opt` (unoptimized Flow)")
     ap.add_argument("-v", "--verbose", action="store_true", help="list every failing call")
     o = ap.parse_args(argv)
     targets = [t for t in o.targets.split(",") if t]
@@ -363,7 +381,8 @@ def main(argv):
     if not os.path.exists(o.clever):
         print(f"clever binary not found: {o.clever} (run `lake build` first)")
         return 2
-    missing = [t for t, tool in (("c", o.cc), ("wasm", o.node), ("lean", o.lake))
+    missing = [t for t, tool in (("c", o.cc), ("wasm", o.node), ("wasm-llvm", o.node),
+                                 ("lean", o.lake))
                if t in targets and not shutil.which(tool)]
     if missing:
         print(f"missing tools for targets {missing}")
@@ -421,7 +440,7 @@ def main(argv):
             r.interp(rel, calls, cells["interp"])
         else:
             cells["interp"].skip()
-        for t, fn in (("c", r.c), ("wasm", r.wasm)):
+        for t, fn in (("c", r.c), ("wasm", r.wasm), ("wasm-llvm", r.wasm_llvm)):
             if t in targets:
                 fn(name, rel, sigs, native, cells[t])
             else:
@@ -445,7 +464,7 @@ def main(argv):
                 r.interp(rel, esmall, ec["interp"])
             else:
                 ec["interp"].skip()
-            for t, fn in (("c", r.c), ("wasm", r.wasm)):
+            for t, fn in (("c", r.c), ("wasm", r.wasm), ("wasm-llvm", r.wasm_llvm)):
                 if t in targets:
                     fn(name + "_extra", rel, sigs, ecalls, ec[t])
                 else:
