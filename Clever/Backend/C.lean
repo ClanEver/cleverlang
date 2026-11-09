@@ -1,3 +1,4 @@
+import Std.Data.HashMap
 import Clever.Flow.IR
 
 /-!
@@ -100,20 +101,266 @@ def lit (w : W) (n : Nat) : String :=
     if n < 2 ^ 64 then s!"((clv_u128)UINT64_C({litNum n}))"
     else s!"(((clv_u128)UINT64_C({hexNat (n / 2 ^ 64)}) << 64) | UINT64_C({hexNat (n % 2 ^ 64)}))"
 
+/-! ## Printer state -/
+
+/-- Per-function context. -/
+structure FCtx where
+  fname   : String
+  locals  : Std.HashMap LocalId Local
+  results : List VTy
+
+/-- Module-level context. -/
+structure MCtx where
+  /-- Flow function name ↦ (C symbol, function). -/
+  funcs   : Std.HashMap String (String × Func)
+
+structure PState where
+  out       : Array String := #[]
+
+abbrev M := StateT PState (Except String)
+
+def emit (line : String) : M Unit := modify fun s => { s with out := s.out.push line }
+
+def fail {α} (msg : String) : M α := throw msg
+
+/-! ## Operands -/
+
+def localOf (fc : FCtx) (id : LocalId) : M Local :=
+  match fc.locals.get? id with
+  | some l => pure l
+  | none => fail s!"C backend: function {fc.fname}: unknown local {id}"
+
+/-- C name of a local: `v<id>_<sanitized debug name>` (unique since ids are). -/
+def lname (l : Local) : String :=
+  let s := sanitize l.name
+  if s.isEmpty then s!"v{l.id}" else s!"v{l.id}_{s}"
+
+def checkImm (fc : FCtx) (w : W) (n : Nat) : M Unit :=
+  unless n < w.modulus do
+    fail s!"C backend: function {fc.fname}: immediate {n} does not fit in {w}"
+
+/-- Type of an operand. -/
+def opndTy (fc : FCtx) : Operand → M VTy
+  | .local id => return (← localOf fc id).ty
+  | .imm w n => do checkImm fc w n; return .bv w
+
+/-- Plain rendering (assignment / argument / condition context). -/
+def plain (fc : FCtx) : Operand → M String
+  | .local id => return lname (← localOf fc id)
+  | .imm w n => do checkImm fc w n; return lit w n
+
+/-- Operand of an op of width `w`, rendered in the op type (`uint32_t` for `w ≤ 32`,
+`uint64_t`, `clv_u128`); checks it is a `bv w`. -/
+def opnd (fc : FCtx) (w : W) (o : Operand) (what : String := "operand") : M String := do
+  let t ← opndTy fc o
+  unless t == .bv w do
+    fail s!"C backend: function {fc.fname}: {what} has type {t}, expected {VTy.bv w}"
+  match o with
+  | .local id =>
+    let n := lname (← localOf fc id)
+    return if w.bits < 32 then s!"(uint32_t){n}" else n
+  | .imm w n => return lit w n
+
+/-- Truncate an expression of the op type of `w` to width `w`. -/
+def wrapTo (w : W) (e : String) : String :=
+  match w with
+  | .w1 => s!"(bool)(({e}) & 1u)"
+  | .w8 => s!"(uint8_t)({e})"
+  | .w16 => s!"(uint16_t)({e})"
+  | _ => e
+
+def expectDst (fc : FCtx) (id : LocalId) (t : VTy) (what : String) : M String := do
+  let l ← localOf fc id
+  unless l.ty == t do
+    fail s!"C backend: function {fc.fname}: {what}: destination {lname l} has type {l.ty}, expected {t}"
+  return lname l
+
+/-! ## Instructions -/
+
+/-- Expression for a non-comparison binary op, truncated to width `w`. -/
+def binExpr (fc : FCtx) (op : BinOp) (w : W) (a b : Operand) : M String := do
+  let x ← opnd fc w a "left operand"
+  let y ← opnd fc w b "right operand"
+  match op with
+  | .add => return wrapTo w s!"{x} + {y}"
+  | .sub => return wrapTo w s!"{x} - {y}"
+  | .mul => return wrapTo w s!"{x} * {y}"
+  | .udiv => return wrapTo w s!"{x} / {y}"
+  | .urem => return wrapTo w s!"{x} % {y}"
+  | .and => return wrapTo w s!"{x} & {y}"
+  | .or => return wrapTo w s!"{x} | {y}"
+  | .xor => return wrapTo w s!"{x} ^ {y}"
+  | _ => fail s!"C backend: function {fc.fname}: {op.mnemonic} is not supported yet"
+
+/-- C return type for a result list. -/
+def retTyName (rs : List VTy) : String :=
+  match rs with
+  | [] => "void"
+  | [t] => vTy t
+  | ts => "struct clv_ret_" ++ "_".intercalate (ts.map tyTag)
+
+mutual
+partial def insts (mc : MCtx) (fc : FCtx) (ind : String) (encl : List String) (is : List Inst) :
+    M Unit :=
+  is.forM fun i => inst mc fc ind encl i
+
+partial def inst (mc : MCtx) (fc : FCtx) (ind : String) (encl : List String) : Inst → M Unit
+  | .bin dst op w a b => do
+    if op.isComparison then
+      fail s!"C backend: function {fc.fname}: {op.mnemonic}: comparisons are not supported yet"
+    let d ← expectDst fc dst (.bv w) op.mnemonic
+    emit s!"{ind}{d} = {← binExpr fc op w a b};"
+  | .mov dst src => do
+    let l ← localOf fc dst
+    let t ← opndTy fc src
+    unless t == l.ty do
+      fail s!"C backend: function {fc.fname}: mov of {t} into {lname l} : {l.ty}"
+    emit s!"{ind}{lname l} = {← plain fc src};"
+  | .ret vals => do
+    unless vals.length == fc.results.length do
+      fail s!"C backend: function {fc.fname}: ret with {vals.length} values, function returns {fc.results.length}"
+    let mut vs : List String := []
+    for (v, t) in vals.zip fc.results do
+      let vt ← opndTy fc v
+      unless vt == t do
+        fail s!"C backend: function {fc.fname}: ret value of type {vt}, expected {t}"
+      vs := vs ++ [← plain fc v]
+    match vs with
+    | [] => emit s!"{ind}return;"
+    | [v] => emit s!"{ind}return {v};"
+    | _ => fail s!"C backend: function {fc.fname}: multiple results are not supported yet"
+  | _ => fail s!"C backend: function {fc.fname}: instruction not supported yet"
+end
+
+/-! ## Functions and module -/
+
+def opLocals : Operand → List LocalId
+  | .local id => [id]
+  | .imm .. => []
+
+def addrLocals (a : Addr) : List LocalId :=
+  opLocals a.base ++ (a.index.map opLocals).getD []
+
+/-- (locals read, locals written) by a list of instructions. -/
+partial def usesDefs : List Inst → List LocalId × List LocalId
+  | [] => ([], [])
+  | i :: is =>
+    let (r, w) := usesDefs is
+    let (r', w') : List LocalId × List LocalId := match i with
+      | .bin d _ _ a b => (opLocals a ++ opLocals b, [d])
+      | .not d _ a | .zext d _ _ a | .trunc d _ _ a => (opLocals a, [d])
+      | .select d _ c a b => (opLocals c ++ opLocals a ++ opLocals b, [d])
+      | .mov d s => (opLocals s, [d])
+      | .alloca d _ _ | .dataAddr d _ => ([], [d])
+      | .addr d a | .load d _ a => (addrLocals a, [d])
+      | .store _ a v => (addrLocals a ++ opLocals v, [])
+      | .memcpy d s _ => (addrLocals d ++ addrLocals s, [])
+      | .memset d _ _ => (addrLocals d, [])
+      | .call _ ds _ as_ => (as_.flatMap opLocals, ds)
+      | .block _ b | .loop _ b => usesDefs b
+      | .ite c t e => let (r1, w1) := usesDefs t; let (r2, w2) := usesDefs e
+                      (opLocals c ++ r1 ++ r2, w1 ++ w2)
+      | .brIf c _ => (opLocals c, [])
+      | .ret vs => (vs.flatMap opLocals, [])
+      | .trap _ | .br _ => ([], [])
+    (r' ++ r, w' ++ w)
+
+/-- C prototype of a function. -/
+def signature (cname : String) (f : Func) (locals : Std.HashMap LocalId Local) :
+    Except String String := do
+  let ps ← f.params.mapM fun id => match locals.get? id with
+    | some l => .ok (declare l.ty (lname l))
+    | none => .error s!"C backend: function {f.name}: parameter {id} is not a declared local"
+  let ps := if ps.isEmpty then "void" else ", ".intercalate ps
+  return s!"{retTyName f.results} {cname}({ps})"
+
+def emitFunc (mc : MCtx) (cname : String) (f : Func) : Except String (List String) := do
+  let mut locals : Std.HashMap LocalId Local := {}
+  for l in f.locals do
+    if locals.contains l.id then throw s!"C backend: function {f.name}: duplicate local id {l.id}"
+    locals := locals.insert l.id l
+  for p in f.params do
+    unless locals.contains p do
+      throw s!"C backend: function {f.name}: parameter {p} is not a declared local"
+  if f.params.eraseDups.length != f.params.length then
+    throw s!"C backend: function {f.name}: duplicate parameter"
+  let fc : FCtx := { fname := f.name, locals, results := f.results }
+  let body : M Unit := insts mc fc "  " [] f.body
+  let ((), st) ← body.run {}
+  let sig ← signature cname f locals
+  let (reads, writes) := usesDefs f.body
+  let readSet : Std.HashMap LocalId Unit := reads.foldl (fun m i => m.insert i ()) {}
+  let writeSet : Std.HashMap LocalId Unit := writes.foldl (fun m i => m.insert i ()) {}
+  let mut declared : Std.HashMap LocalId Unit := f.params.foldl (fun m i => m.insert i ()) {}
+  let mut decls : Array String := #[]
+  let mut voids : Array String := #[]
+  for l in f.locals do
+    if declared.contains l.id then continue
+    if readSet.contains l.id || writeSet.contains l.id then
+      declared := declared.insert l.id ()
+      decls := decls.push s!"  {declare l.ty (lname l)} = 0;"
+      unless readSet.contains l.id do voids := voids.push s!"  (void){lname l};"
+  for p in f.params do
+    unless readSet.contains p do
+      if let some l := locals.get? p then voids := voids.push s!"  (void){lname l};"
+  let hdr := s!"/* Flow function {commentSafe f.name} */"
+  return [hdr, sig ++ " {"] ++ decls.toList ++ voids.toList ++ st.out.toList ++ ["}", ""]
+
+def runtimePrelude : List String := [
+  "#include <stdint.h>",
+  "#include <stdbool.h>",
+  "#include <stddef.h>",
+  "",
+  "#if !defined(__SIZEOF_INT128__)",
+  "#error \"Clever C backend: the C compiler must support unsigned __int128\"",
+  "#endif",
+  "#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ != __ORDER_LITTLE_ENDIAN__",
+  "#error \"Clever C backend: little-endian target required\"",
+  "#endif",
+  "",
+  "__extension__ typedef unsigned __int128 clv_u128;",
+  ""]
+
 /-- Print a module legalized for `Target.c` as one self-contained C11 translation unit
 (compiles with `clang -std=c11 -O2 -c`).
 
-* includes `<stdint.h>` / `<string.h>`; `bv 1/8/16/32/64` ↦ `uint8_t … uint64_t`
-  (`bv 1` as `uint8_t` holding 0/1), `bv 128` ↦ `unsigned __int128`, `ptr` ↦ `void*`
-  (memory accesses go through `memcpy` or casts of `uint8_t*` arithmetic);
-* `trap` ↦ `__builtin_trap()`; structured control ↦ `goto`/labels or nested loops;
+* includes `<stdint.h>` / `<stdbool.h>` / `<stddef.h>`; `bv 1` ↦ `bool`, `bv 8/16/32/64` ↦
+  `uint8_t … uint64_t`, `bv 128` ↦ `unsigned __int128`, `ptr` ↦ `uint8_t *` (memory accesses go
+  through `__builtin_memcpy` helpers);
+* `trap` ↦ `__builtin_trap()`; structured control ↦ `goto`/labels;
 * exported functions are external symbols named by `export_`; all other functions are
   `static`; imports become `extern` prototypes; data segments become `static const` arrays;
 * identifiers are mangled to valid, collision-free C names.
 
-Errors if the module was not legalized for `.c`. -/
-def emitC (m : Flow.Module) : Except String String :=
-  if m.target != some .c then .error "C backend: module not legalized for target c"
-  else .error "C backend: not implemented"
+Errors if the module was not legalized for `.c`, or is ill-formed (see the module doc). -/
+def emitC (m : Flow.Module) : Except String String := do
+  if m.target != some .c then throw "C backend: module not legalized for target c"
+  let mut funcs : Std.HashMap String (String × Func) := {}
+  for (f, k) in m.funcs.zipIdx do
+    if funcs.contains f.name then throw s!"C backend: duplicate function `{f.name}`"
+    if f.results.length ≥ 2 then
+      throw s!"C backend: function {f.name}: multiple results are not supported yet"
+    let cname := f.export_.getD s!"clv_f{k}_{sanitize f.name}"
+    funcs := funcs.insert f.name (cname, f)
+  let mc : MCtx := { funcs }
+  -- prototypes
+  let mut protos : List String := []
+  for f in m.funcs do
+    let some (cname, _) := funcs.get? f.name | throw "C backend: internal error"
+    let locals : Std.HashMap LocalId Local := f.locals.foldl (fun h l => h.insert l.id l) {}
+    let sig ← signature cname f locals
+    match f.export_ with
+    | some _ =>
+      protos := protos ++ [sig ++ ";"]
+    | none => protos := protos ++ ["static " ++ sig ++ " __attribute__((unused));"]
+  -- bodies
+  let mut bodies : List String := []
+  for f in m.funcs do
+    let some (cname, _) := funcs.get? f.name | throw "C backend: internal error"
+    bodies := bodies ++ (← emitFunc mc cname f)
+  let lines := runtimePrelude ++
+    (if protos.isEmpty then [] else protos ++ [""]) ++
+    bodies
+  return "\n".intercalate lines
 
 end Clever.Backend.C
