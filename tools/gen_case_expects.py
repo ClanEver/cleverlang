@@ -875,6 +875,19 @@ CASE["narrow"] = [
     ("u16array", u16array, [[0], [65535], [12345]]),
 ]
 
+# ---- laws ----
+CASE["laws"] = [
+    ("twice", lambda x: wadd(32, x, x), [[5], [M32]]),
+    ("xorSelf", lambda x: 0, [[X64]]),
+    ("double", lambda x: wadd(32, x, x), [[2**31]]),
+]
+
+# ---- extern ----
+CASE["extern"] = [
+    ("noHost", lambda x: add(64, x, 1), [[1], [M64]]),
+    ("noHostFlag", lambda x: True, [[4]]),
+]
+
 
 def expect_text(name):
     out = []

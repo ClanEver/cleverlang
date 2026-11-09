@@ -1,0 +1,6 @@
+>>> noHost 1
+2
+>>> noHost 18446744073709551615
+trap: overflow
+>>> noHostFlag 4
+true

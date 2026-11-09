@@ -1,0 +1,20 @@
+// `law` declarations next to the code they describe: one-line and indented-block proofs,
+// and a law without a proof. Laws do not change what the functions compute.
+
+fun double(x: U32): U32 = x +% x
+
+law double_is_add(x: U32): double(x) == x +% x
+  proof by simp [double]
+
+law xor_self(x: U64): (x ^ x) == 0
+  proof by
+    intro x
+    simp
+
+law and_comm(a: U64, b: U64): (a & b) == (b & a)
+  proof by bv_decide
+
+law wrap_add_comm(a: U8, b: U8): a +% b == b +% a
+
+export fun twice(x: U32): U32 = double(x)
+export fun xorSelf(x: U64): U64 = x ^ x
