@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Fill the GENERATED sections of examples/poseidon2.clv.
+"""Fill the GENERATED sections of examples/poseidon2.clv (and the CONSTANTS section of the
+noncanonical variant examples/poseidon2_lazy.clv, which has its own field code).
 
 * `// BEGIN FIELD` .. `// END FIELD`: copied verbatim from examples/goldilocks.clv (v0 has
   no imports, so the field code is inlined);
@@ -7,8 +8,8 @@
   of qp-poseidon-core 3.1.0 (ref/poseidon2_constants.json, reduced mod p) as Clever `const`
   arrays.
 
-  python3 tools/gen_poseidon2_consts.py           # rewrite examples/poseidon2.clv in place
-  python3 tools/gen_poseidon2_consts.py --check   # exit 1 if the file is out of date
+  python3 tools/gen_poseidon2_consts.py           # rewrite the files in place
+  python3 tools/gen_poseidon2_consts.py --check   # exit 1 if a file is out of date
 """
 import json
 import os
@@ -53,28 +54,37 @@ def constants():
     ])
 
 
-def generate():
-    gold = open(os.path.join(ROOT, "examples", "goldilocks.clv")).read()
-    field = ("// GENERATED: copied from examples/goldilocks.clv by "
-             "tools/gen_poseidon2_consts.py. Do not edit.\n" + section(gold, "FIELD").group(1))
-    path = os.path.join(ROOT, "examples", "poseidon2.clv")
+def fill(path, sections):
     text = open(path).read()
-    for name, body in (("FIELD", field), ("CONSTANTS", constants())):
+    for name, body in sections:
         m = section(text, name)
         text = text[:m.start(1)] + body + text[m.end(1):]
     return path, text
 
 
+def generate():
+    """[(path, expected text)] for every file with generated sections."""
+    gold = open(os.path.join(ROOT, "examples", "goldilocks.clv")).read()
+    field = ("// GENERATED: copied from examples/goldilocks.clv by "
+             "tools/gen_poseidon2_consts.py. Do not edit.\n" + section(gold, "FIELD").group(1))
+    consts = constants()
+    return [fill(os.path.join(ROOT, "examples", "poseidon2.clv"),
+                 [("FIELD", field), ("CONSTANTS", consts)]),
+            fill(os.path.join(ROOT, "examples", "poseidon2_lazy.clv"), [("CONSTANTS", consts)])]
+
+
 def main(argv):
-    path, text = generate()
+    files = generate()
     if argv == ["--check"]:
-        if open(path).read() != text:
+        bad = [path for path, text in files if open(path).read() != text]
+        for path in bad:
             print(f"{path} is out of date; run tools/gen_poseidon2_consts.py")
-            return 1
-        print("up to date")
-        return 0
-    open(path, "w").write(text)
-    print(f"wrote {path}")
+        if not bad:
+            print("up to date")
+        return 1 if bad else 0
+    for path, text in files:
+        open(path, "w").write(text)
+        print(f"wrote {path}")
     return 0
 
 

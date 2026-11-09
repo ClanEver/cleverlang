@@ -1,0 +1,78 @@
+>>> perm_chain_out_fast 0 0
+0
+>>> perm_chain_out_fast 0 1
+1
+>>> perm_chain_out_fast 0 2
+2
+>>> perm_chain_out_fast 0 3
+3
+>>> perm_chain_out_fast 0 4
+4
+>>> perm_chain_out_fast 0 5
+5
+>>> perm_chain_out_fast 0 6
+6
+>>> perm_chain_out_fast 0 7
+7
+>>> perm_chain_out_fast 0 8
+8
+>>> perm_chain_out_fast 0 9
+9
+>>> perm_chain_out_fast 0 10
+10
+>>> perm_chain_out_fast 0 11
+11
+>>> perm_chain_xor_fast 0
+0
+>>> perm_chain_out_fast 1 0
+4333971550798780260
+>>> perm_chain_out_fast 1 1
+4343912356876106939
+>>> perm_chain_out_fast 1 2
+17115757882242342856
+>>> perm_chain_out_fast 1 3
+4276487485430212926
+>>> perm_chain_out_fast 1 4
+690947045340157916
+>>> perm_chain_out_fast 1 5
+5505935522611477982
+>>> perm_chain_out_fast 1 6
+3035994788064156078
+>>> perm_chain_out_fast 1 7
+12303914168821288516
+>>> perm_chain_out_fast 1 8
+13162905902738862703
+>>> perm_chain_out_fast 1 9
+2819410787490863007
+>>> perm_chain_out_fast 1 10
+2483110045556491028
+>>> perm_chain_out_fast 1 11
+11373458130283987664
+>>> perm_chain_xor_fast 1
+4431999780350215413
+>>> perm_chain_out_fast 3 0
+8031443560545489632
+>>> perm_chain_out_fast 3 1
+11353294356604017710
+>>> perm_chain_out_fast 3 2
+4121388045256537062
+>>> perm_chain_out_fast 3 3
+6019743752505788738
+>>> perm_chain_out_fast 3 4
+4408517665510251912
+>>> perm_chain_out_fast 3 5
+15896731972191541051
+>>> perm_chain_out_fast 3 6
+2994033998530767745
+>>> perm_chain_out_fast 3 7
+6512643339718388227
+>>> perm_chain_out_fast 3 8
+5864114262179307317
+>>> perm_chain_out_fast 3 9
+3562487263775596104
+>>> perm_chain_out_fast 3 10
+468318676568770004
+>>> perm_chain_out_fast 3 11
+12520763867519032234
+>>> perm_chain_xor_fast 3
+13957036896277569624
