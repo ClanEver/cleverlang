@@ -1,4 +1,5 @@
 import Clever.Flow.IR
+import Std.Data.HashMap
 
 /-!
 # Clever.Backend.Wasm — Flow (legalized for `.wasm`) → wasm binary
@@ -119,6 +120,190 @@ def i32ConstExpr (n : Nat) : ByteArray :=
 
 end Enc
 
+/-! ## Opcodes (wasm MVP) -/
+
+namespace Op
+def unreachable : UInt8 := 0x00
+def end_ : UInt8 := 0x0B
+def return_ : UInt8 := 0x0F
+def localGet : UInt8 := 0x20
+def localSet : UInt8 := 0x21
+def i32Const : UInt8 := 0x41
+def i64Const : UInt8 := 0x42
+end Op
+
+/-! ## Function-body emitter -/
+
+structure ModCtx where
+  opts      : Options
+  layout    : Layout
+
+structure FnCtx where
+  mod     : ModCtx
+  name    : String
+  locals  : Std.HashMap LocalId (Nat × ValTy)
+  results : List ValTy
+
+structure St where
+  code       : ByteArray := .empty
+
+abbrev M := ReaderT FnCtx (StateT St (Except String))
+
+def fail (msg : String) : M α := do
+  throw s!"Wasm backend: function `{(← read).name}`: {msg}"
+
+def emitB (b : UInt8) : M Unit := modify fun s => { s with code := s.code.push b }
+def emitBytes (bs : ByteArray) : M Unit := modify fun s => { s with code := s.code ++ bs }
+def emitU (n : Nat) : M Unit := emitBytes (Enc.uleb n)
+
+def i32Const (n : Nat) : M Unit := do
+  emitB Op.i32Const; emitBytes (Enc.sleb (Enc.toSigned 32 n))
+def i64Const (n : Nat) : M Unit := do
+  emitB Op.i64Const; emitBytes (Enc.sleb (Enc.toSigned 64 n))
+def constOf (t : ValTy) (n : Nat) : M Unit :=
+  match t with
+  | .i32 => i32Const n
+  | .i64 => i64Const n
+
+def localGet (i : Nat) : M Unit := do emitB Op.localGet; emitU i
+def localSet (i : Nat) : M Unit := do emitB Op.localSet; emitU i
+
+def localInfo (id : LocalId) : M (Nat × ValTy) := do
+  match (← read).locals[id]? with
+  | some x => pure x
+  | none => fail s!"unknown local {id}"
+
+def expectTy (what : String) (actual expected : ValTy) : M Unit := do
+  if actual != expected then fail s!"{what} has type {actual}, expected {expected}"
+
+/-- Push operand `o` as a value of type `t`. -/
+def emitOperand (t : ValTy) (o : Operand) : M Unit :=
+  match o with
+  | .local id => do
+    let (i, lt) ← localInfo id
+    expectTy s!"local {id}" lt t
+    localGet i
+  | .imm w n => do
+    if w.bits > t.bits then fail s!"immediate {n} of width {w} used as {t}"
+    constOf t n
+
+mutual
+partial def emitBody (is : List Inst) : M Unit := is.forM emitInst
+
+partial def emitInst : Inst → M Unit
+  | .mov dst src => do
+    let (di, dt) ← localInfo dst
+    emitOperand dt src; localSet di
+  | .trap _ => emitB Op.unreachable
+  | .ret vals => do
+    let rs := (← read).results
+    if vals.length != rs.length then
+      fail s!"ret with {vals.length} values, function has {rs.length} results"
+    for (v, t) in vals.zip rs do emitOperand t v
+    emitB Op.return_
+  | i => fail s!"instruction not implemented yet: {(repr i).pretty}"
+end
+
+/-- Run-length encoded local declarations. -/
+def encodeLocals (ts : List ValTy) : ByteArray :=
+  let groups := ts.foldl (fun (acc : List (Nat × ValTy)) t =>
+    match acc with
+    | (n, t') :: rest => if t == t' then (n + 1, t) :: rest else (1, t) :: acc
+    | [] => [(1, t)]) []
+  Enc.vec (groups.reverse.map fun (n, t) => (Enc.uleb n).push t.code)
+
+/-- Assemble one code-section entry (size-prefixed). -/
+def codeEntry (localTys : List ValTy) (body : ByteArray) : ByteArray :=
+  let content := encodeLocals localTys ++ body
+  Enc.uleb content.size ++ content
+
+/-- Encode one Flow function as a code-section entry. -/
+def emitFunc (mc : ModCtx) (f : Func) : Except String ByteArray := do
+  let err {α : Type} (msg : String) : Except String α :=
+    .error s!"Wasm backend: function `{f.name}`: {msg}"
+  let tyOf (l : Local) : Except String ValTy :=
+    match valTyOf? l.ty with
+    | some t => pure t
+    | none => err s!"local {l.name}#{l.id} has type {l.ty}, unsupported on wasm (not legalized?)"
+  let mut map : Std.HashMap LocalId (Nat × ValTy) := {}
+  let mut idx := 0
+  for p in f.params do
+    let some l := f.findLocal? p | err s!"parameter {p} is not declared in locals"
+    if map.contains p then err s!"parameter {p} listed twice"
+    map := map.insert p (idx, ← tyOf l)
+    idx := idx + 1
+  let mut declared : Array ValTy := #[]
+  for l in f.locals do
+    unless map.contains l.id do
+      let t ← tyOf l
+      map := map.insert l.id (idx, t)
+      declared := declared.push t
+      idx := idx + 1
+  let results ← f.results.mapM fun r => match valTyOf? r with
+    | some t => pure t
+    | none => err s!"result type {r} unsupported on wasm (not legalized?)"
+  let ctx : FnCtx := { mod := mc, name := f.name, locals := map, results }
+  let prog : M Unit := do
+    emitBody f.body
+    if !results.isEmpty then emitB Op.unreachable
+    emitB Op.end_
+  let ((), st) ← (prog.run ctx).run {}
+  pure (codeEntry declared.toList st.code)
+
+/-! ## Module assembly -/
+
+/-- The first name occurring twice, if any. -/
+def firstDup? (xs : List String) : Option String :=
+  go xs []
+where
+  go : List String → List String → Option String
+    | [], _ => none
+    | x :: rest, seen => if seen.contains x then some x else go rest (x :: seen)
+
+/-- Encode a module legalized for `Target.wasm` as a wasm binary (MVP + multi-value), with
+explicit options. -/
+def emitWasmWith (opts : Options) (m : Flow.Module) : Except String ByteArray := do
+  if m.target != some .wasm then throw "Wasm backend: module not legalized for target wasm"
+  let lay := computeLayout opts m.datas
+  if let some d := firstDup? (m.funcs.map (·.name)) then
+    throw s!"Wasm backend: duplicate function name `{d}`"
+  let conv (who : String) (ts : List VTy) : Except String (List ValTy) :=
+    ts.mapM fun t => match valTyOf? t with
+      | some v => pure v
+      | none => throw s!"Wasm backend: `{who}`: type {t} unsupported on wasm (not legalized?)"
+  -- signatures
+  let funSigs ← m.funcs.mapM fun f => do
+    pure (← conv f.name f.paramTys, ← conv f.name f.results)
+  let allSigs := funSigs
+  let types := allSigs.foldl (fun (acc : Array (List ValTy × List ValTy)) s =>
+    if acc.contains s then acc else acc.push s) #[]
+  let typeIdx (s : List ValTy × List ValTy) : Nat := (types.findIdx? (· == s)).getD 0
+  let mc : ModCtx := { opts, layout := lay }
+  -- code
+  let mut codes : Array ByteArray := #[]
+  for f in m.funcs do codes := codes.push (← emitFunc mc f)
+  -- exports
+  let fnExports := m.funcs.zipIdx.filterMap fun (f, k) => f.export_.map (·, k)
+  let allExportNames := fnExports.map (·.1) ++ ["memory", "__heap_base", "__data_end"]
+  if let some d := firstDup? allExportNames then throw s!"Wasm backend: duplicate export `{d}`"
+  let exportEntries :=
+    fnExports.map (fun (n, k) => Enc.name n ++ Enc.byte 0x00 ++ Enc.uleb k) ++
+    [Enc.name "memory" ++ Enc.byte 0x02 ++ Enc.uleb 0,
+     Enc.name "__heap_base" ++ Enc.byte 0x03 ++ Enc.uleb 1,
+     Enc.name "__data_end" ++ Enc.byte 0x03 ++ Enc.uleb 2]
+  -- sections
+  let typeSec := Enc.section_ 1 (Enc.vec (types.toList.map fun (ps, rs) => Enc.funcType ps rs))
+  let funcSec := Enc.section_ 3 (Enc.vec (funSigs.map fun s => Enc.uleb (typeIdx s)))
+  let memSec := Enc.section_ 5 (Enc.vec [Enc.byte 0x00 ++ Enc.uleb lay.pages])
+  let globalSec := Enc.section_ 6 (Enc.vec [
+    Enc.byte ValTy.i32.code ++ Enc.byte 0x01 ++ Enc.i32ConstExpr lay.stackTop,
+    Enc.byte ValTy.i32.code ++ Enc.byte 0x00 ++ Enc.i32ConstExpr lay.heapBase,
+    Enc.byte ValTy.i32.code ++ Enc.byte 0x00 ++ Enc.i32ConstExpr lay.dataEnd])
+  let exportSec := Enc.section_ 7 (Enc.vec exportEntries)
+  let codeSec := Enc.section_ 10 (Enc.vec codes.toList)
+  let header : ByteArray := ⟨#[0x00, 0x61, 0x73, 0x6D, 0x01, 0x00, 0x00, 0x00]⟩
+  pure (header ++ typeSec ++ funcSec ++ memSec ++ globalSec ++ exportSec ++ codeSec)
+
 /-- Encode a module legalized for `Target.wasm` as a wasm 1.0 binary (+ multi-value).
 
 * `bv 32` ↦ `i32`, `bv 64` ↦ `i64`, `ptr` ↦ `i32` (linear memory address);
@@ -130,8 +315,7 @@ end Enc
 
 Errors if the module was not legalized for `.wasm`. -/
 def emitWasm (m : Flow.Module) : Except String ByteArray :=
-  if m.target != some .wasm then .error "Wasm backend: module not legalized for target wasm"
-  else .error "Wasm backend: not implemented"
+  emitWasmWith {} m
 
 /-- Memory layout `emitWasm` uses for `m` (for hosts and tests). -/
 def layoutOf (m : Flow.Module) (opts : Options := {}) : Layout :=
