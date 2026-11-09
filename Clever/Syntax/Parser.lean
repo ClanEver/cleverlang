@@ -147,7 +147,7 @@ def assignOpOf : Tok → Option (Option BinOp)
   | _ => none
 
 def canStartExpr : Tok → Bool
-  | .ident _ | .intLit .. | .kw .true | .kw .false
+  | .ident _ | .intLit .. | .kw .true | .kw .false | .kw .if | .kw .when
   | .lparen | .lbracket | .lbrace | .minus | .bang | .tilde => true
   | _ => false
 
@@ -329,6 +329,8 @@ partial def parsePrimary : P Expr := do
   | .lbracket =>
     bump_
     withNl true (parseArrayRest t.pos)
+  | .kw .if => parseIf
+  | .kw .when => parseWhen
   | .lbrace =>
     let (p, ss) ← parseBlock
     return .block p ss
@@ -358,6 +360,81 @@ partial def parseArrayRest (p : Pos) : P Expr := do
     | .rbracket => bump_; break
     | _ => failAt t.pos s!"expected `,` or `]` in array literal, got {t.tok.describe}"
   return .arrayLit p elems.toList
+
+/-- `( expr )` after `if`. -/
+partial def parseCond (what : String) : P Expr := do
+  expect_ .lparen s!"`(` after `{what}`"
+  withNl true do
+    let c ← parseExpr
+    expect_ .rparen s!"`)` to close the `{what}` condition"
+    pure c
+
+/-- Is the next token an `else` that belongs to an `if` (not a `when` arm `else ->`)?
+Consumes it if so. -/
+partial def atElse : P Bool := do
+  let t ← peek
+  let s ← get
+  let j := if t.tok == .newline then skipNlFrom s s.i else s.i
+  if (tokAt s j).tok == .kw .else && (tokAt s (skipNlFrom s (j + 1))).tok != .arrow then
+    jumpTo (j + 1)
+    return true
+  return false
+
+partial def parseIf : P Expr := do
+  let t ← bump
+  let c ← parseCond "if"
+  skipNls
+  let thenB ← parseBranch
+  if ← atElse then
+    skipNls
+    let elseB ← parseBranch
+    return .ifE t.pos c thenB (some elseB)
+  return .ifE t.pos c thenB none
+
+/-- A branch body: a block, or a single statement (an expression statement yields the
+expression itself; any other statement is wrapped in a one-statement block). -/
+partial def parseBranch : P Expr := do
+  if (← peekTok) == .lbrace then
+    let (p, ss) ← parseBlock
+    return .block p ss
+  let st ← parseStmt
+  match st with
+  | .expr _ e => return e
+  | st => return .block st.pos [st]
+
+partial def parseWhen : P Expr := do
+  let t ← bump
+  let n ← peek
+  if n.tok == .lparen then
+    failAt n.pos "`when` with a subject (`when (x) { ... }`) is not supported in v0; \
+      write `when { cond -> ... }`"
+  skipNls
+  let ob ← expect .lbrace "`{` after `when`"
+  withNl false do
+    let mut arms : Array WhenArm := #[]
+    let mut elseB : Option Expr := none
+    repeat
+      skipSeps
+      let a ← peek
+      if a.tok == .rbrace then
+        bump_
+        break
+      if a.tok == .eof then
+        failAt a.pos s!"expected `}` to close the `when` opened at {ob.pos}, got end of file"
+      if a.tok == .kw .else then
+        if elseB.isSome then failAt a.pos "duplicate `else` arm in `when`"
+        bump_
+        expect_ .arrow "`->` after `else`"
+        skipNls
+        elseB := some (← parseBranch)
+      else
+        if elseB.isSome then failAt a.pos "the `else` arm must be the last arm of `when`"
+        let c ← parseExpr
+        expect_ .arrow "`->` after the `when` condition"
+        skipNls
+        let b ← parseBranch
+        arms := arms.push (.mk a.pos c b)
+    return .whenE t.pos arms.toList elseB
 
 /-- `{ stmts }`. Returns the position of `{` and the statements. -/
 partial def parseBlock : P (Pos × List Stmt) := do

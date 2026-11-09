@@ -321,7 +321,37 @@ def firstDecl (src : String) : Option Decl :=
 #guard pstmts "val x = a\n- b" == "(val x a) | (neg b)"
 #guard pstmts "val x = a\n[0]" == "(val x a) | [0]"
 -- blocks inside parens are newline-sensitive again
+#guard pexpr "f(when {\n  a -> 1\n  else -> 2\n})" == "(call f (when (a -> 1) (else -> 2)))"
 #guard pexpr "f({\n val y = 1\n y\n})" == "(call f {(val y 1); y})"
+
+/-! ## if / when -/
+
+#guard pexpr "if (c) a else b" == "(if c a b)"
+#guard pexpr "if (c) { a } else { b }" == "(if c {a} {b})"
+#guard pexpr "if (a) 1 else if (b) 2 else 3" == "(if a 1 (if b 2 3))"
+#guard pexpr "if (c) {\n  a\n}\nelse {\n  b\n}" == "(if c {a} {b})"
+#guard pexpr "if (c)\n  a\nelse\n  b" == "(if c a b)"
+#guard pexpr "if (c) a else b + 1" == "(if c a (+ b 1))"
+#guard pexpr "if (\n  c\n) a else b" == "(if c a b)"
+#guard pstmts "if (c) { x = 1 }" == "(if c {(= x 1)})"
+#guard pstmts "if (c) return 1\nfoo()" == "(if c {(return 1)}) | (call foo)"
+#guard pstmts "if (c) x = 1 else x = 2" == "(if c {(= x 1)} {(= x 2)})"
+#guard pexpr "when { a -> 1  b -> 2  else -> 3 }" == "(when (a -> 1) (b -> 2) (else -> 3))"
+#guard pexpr "when {\n  x < 5 -> a\n  x == 5 -> {\n    val t = a\n    t\n  }\n  else -> b\n}" ==
+  "(when ((< x 5) -> a) ((== x 5) -> {(val t a); t}) (else -> b))"
+#guard pexpr "when { a -> 1; b -> 2 }" == "(when (a -> 1) (b -> 2))"
+#guard pexpr "when {\n}" == "(when)"
+#guard pexpr "when\n{ a ->\n 1 }" == "(when (a -> 1))"
+-- `else ->` after an if inside a when arm belongs to the when
+#guard pexpr "when {\n  a -> if (b) 1 else 2\n  c -> if (d) 3\n  else -> 4\n}" ==
+  "(when (a -> (if b 1 2)) (c -> (if d 3)) (else -> 4))"
+#guard pexpr "when { a -> if (b) 1 else -> 2 }" == "(when (a -> (if b 1)) (else -> 2))"
+#guard pexpr "when { a -> return 1 }" == "(when (a -> {(return 1)}))"
+-- inside parentheses, `else` may follow on a later line too
+#guard pexpr "f(if (c) { 1 }\n  else { 2 })" == "(call f (if c {1} {2}))"
+#guard pexpr "f(\n  if (c) 1\n  else 2,\n  3)" == "(call f (if c 1 2) 3)"
+-- `if` without `else`, then a new statement
+#guard pstmts "if (c) { a }\nb" == "(if c {a}) | b"
 
 /-! ## Statements -/
 
@@ -401,9 +431,17 @@ def funBodyStmts (src : String) : List Stmt :=
     s1.pos == ⟨2, 3⟩ && s2.pos == ⟨3, 5⟩ && pl == ⟨3, 5⟩ && pv == ⟨3, 5⟩ && pm == ⟨3, 13⟩ &&
     s3.pos == ⟨4, 3⟩
   | _ => false)
+#guard (match funBodyStmts "fun f() {\n  if (c) { a } else { b }\n}" with
+  | [.expr p (.ifE pi _ (.block pt _) (some (.block pe _)))] =>
+    p == ⟨2, 3⟩ && pi == ⟨2, 3⟩ && pt == ⟨2, 10⟩ && pe == ⟨2, 21⟩
+  | _ => false)
 #guard (match firstDecl "fun f() = R(a = 1,\n  b = 2)" with
   | some (.func { body := .expr (.call p _ [a1, a2]), .. }) =>
     p == ⟨1, 11⟩ && a1.pos == ⟨1, 13⟩ && a2.pos == ⟨2, 3⟩ && a2.value.pos == ⟨2, 7⟩
+  | _ => false)
+#guard (match firstDecl "fun f() = when {\n  a -> 1\n  else -> 2\n}" with
+  | some (.func { body := .expr (.whenE p [arm] (some e)), .. }) =>
+    p == ⟨1, 11⟩ && arm.pos == ⟨2, 3⟩ && arm.body.pos == ⟨2, 8⟩ && e.pos == ⟨3, 11⟩
   | _ => false)
 #guard (match firstDecl "fun f() = [1, 2]" with
   | some (.func { body := .expr (.arrayLit p [e1, e2]), .. }) =>
@@ -423,6 +461,12 @@ def funBodyStmts (src : String) : List Stmt :=
 #guard perr "fun f() {\n  a b\n}" == "2:5: expected a newline, `;` or `}` after the statement, got identifier `b`"
 #guard perr "fun f() {\n  1 = 2\n}" == "2:3: invalid assignment target (expected a variable, `a[i]` or `r.f`)"
 #guard perr "fun f() {\n  f(x) = 2\n}" == "2:3: invalid assignment target (expected a variable, `a[i]` or `r.f`)"
+#guard perr "fun f() = if c 1 else 2" == "1:14: expected `(` after `if`, got identifier `c`"
+#guard perr "fun f() = when (x) { 1 -> 2 }" == "1:16: `when` with a subject (`when (x) { ... }`) is not supported in v0; write `when { cond -> ... }`"
+#guard perr "fun f() = when { a 1 }" == "1:20: expected `->` after the `when` condition, got integer `1`"
+#guard perr "fun f() = when { else -> 1\n a -> 2 }" == "2:2: the `else` arm must be the last arm of `when`"
+#guard perr "fun f() = when { else -> 1\n else -> 2 }" == "2:2: duplicate `else` arm in `when`"
+#guard perr "fun f() = when {\n a -> 1" == "2:8: expected `}` to close the `when` opened at 1:16, got end of file"
 #guard perr "fun f(): U64" == "1:13: expected `=` or `{` to start the body of `f`, got end of file"
 #guard perr "fun f() = 1 2" == "1:13: expected a newline after the declaration, got integer `2`"
 #guard perr "x = 1" == "1:1: expected a declaration (`const`, `data`, `fun`, `export fun`, `extern fun` or `law`), got identifier `x`"
@@ -440,6 +484,7 @@ def funBodyStmts (src : String) : List Stmt :=
 #guard perr "fun f() = 12abc" == "1:11: invalid suffix `abc` on integer literal `12abc` (expected u8, u16, u32, u64 or u128)"
 #guard perr "fun f() = a ++ b" == "1:14: expected an expression, got `+`"
 #guard pexpr "a -% -b" == "(-% a (neg b))"
+#guard perr "fun f() {\n  if (x = 1) {}\n}" == "2:9: expected `)` to close the `if` condition, got `=`"
 #guard perr "fun f() = f(a, b" == "1:17: expected `,` or `)`, got end of file"
 
 /-! ## Scale: long inputs must not overflow the stack -/
