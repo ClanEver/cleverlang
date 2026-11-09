@@ -1,0 +1,50 @@
+>>> safeDiv 10 0
+false
+>>> safeDiv 10 3
+true
+>>> safeDiv 10 6
+false
+>>> orGuard 10 0
+true
+>>> orGuard 10 6
+false
+>>> strictAnd 10 0
+trap: division by zero
+>>> strictAnd 10 3
+true
+>>> strictOr 10 0
+trap: division by zero
+>>> strictOr 10 6
+false
+>>> notB true
+false
+>>> notB false
+true
+>>> notCmp 9
+false
+>>> notCmp 10
+true
+>>> range 1
+false
+>>> range 5
+true
+>>> range 10
+false
+>>> range 100
+true
+>>> xorB true true
+false
+>>> xorB true false
+true
+>>> findFirst 8 1
+1
+>>> findFirst 8 5
+4
+>>> findFirst 8 9
+5
+>>> findFirst 1 1
+5
+>>> findFirst 0 3
+5
+>>> findFirst 8 3
+0

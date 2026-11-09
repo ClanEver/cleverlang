@@ -1,0 +1,34 @@
+// `& | ^ ~` on integers and booleans, and Clever's precedence: bitwise binds tighter than
+// comparison (`x & m == 0` is `(x & m) == 0`), `&` > `^` > `|`, and `+` > `<<`.
+
+export fun and64(a: U64, b: U64): U64 = a & b
+export fun or64(a: U64, b: U64): U64 = a | b
+export fun xor64(a: U64, b: U64): U64 = a ^ b
+export fun not8(a: U8): U8 = ~a
+export fun not16(a: U16): U16 = ~a
+export fun not32(a: U32): U32 = ~a
+export fun not64(a: U64): U64 = ~a
+
+export fun maskZero(x: U64, m: U64): Bool = x & m == 0
+export fun prec1(a: U32, b: U32, c: U32): U32 = a | b & c
+export fun prec2(a: U32, b: U32, c: U32): U32 = a ^ b | c
+export fun prec3(a: U32, b: U32): U32 = a + b << 1
+export fun prec4(a: U32, b: U32, c: U32): U32 = a & b ^ c
+export fun prec5(a: U32, b: U32, c: U32): U32 = a * b + c
+
+// Non-short-circuit boolean operators, packed into bits: and, or, xor.
+export fun boolOps(a: Bool, b: Bool): U8 =
+  (a & b).toU8() + ((a | b).toU8() << 1) + ((a ^ b).toU8() << 2)
+
+// Count set bits with the x & (x - 1) trick (x - 1 only runs when x != 0).
+export fun popcount(x: U64): U32 {
+  var n = 0u32
+  var y = x
+  for (i in 0u32 until 64u32) {
+    if (y != 0) {
+      y = y & (y - 1)
+      n = n + 1
+    }
+  }
+  n
+}

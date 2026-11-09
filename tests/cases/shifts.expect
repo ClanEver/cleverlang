@@ -1,0 +1,82 @@
+>>> shl8 1 7
+128
+>>> shl8 255 1
+254
+>>> shl8 1 8
+trap: shift amount out of range
+>>> shl8 1 255
+trap: shift amount out of range
+>>> shr8 128 7
+1
+>>> shr8 1 8
+trap: shift amount out of range
+>>> shl16 3 15
+32768
+>>> shl16 1 16
+trap: shift amount out of range
+>>> shl32 1 31
+2147483648
+>>> shl32 1 32
+trap: shift amount out of range
+>>> shl32 4294967295 4
+4294967280
+>>> shr32 4294967295 31
+1
+>>> shr32 4294967295 32
+trap: shift amount out of range
+>>> shl64 1 63
+9223372036854775808
+>>> shl64 1 64
+trap: shift amount out of range
+>>> shl64 81985529216486895 8
+2541551405711093504
+>>> shr64 18446744073709551615 63
+1
+>>> shr64 18446744073709551615 64
+trap: shift amount out of range
+>>> shr64 18446744073709551615 18446744073709551615
+trap: shift amount out of range
+>>> shl64by8 1 63
+9223372036854775808
+>>> shl64by8 1 64
+trap: shift amount out of range
+>>> shl64by8 1 255
+trap: shift amount out of range
+>>> shr16by8 32768 15
+1
+>>> shr16by8 32768 16
+trap: shift amount out of range
+>>> shlConst 3
+9223372036854775808
+>>> shrConst 4294967295
+1
+>>> rotl8 129 1
+3
+>>> rotl8 1 9
+2
+>>> rotl8 1 255
+128
+>>> rotr8 1 1
+128
+>>> rotr8 1 9
+128
+>>> rotl32 2147483649 1
+3
+>>> rotl32 1 33
+2
+>>> rotl32 305419896 0
+305419896
+>>> rotr32 1 1
+2147483648
+>>> rotr32 305419896 8
+2014458966
+>>> rotl64 9223372036854775808 1
+1
+>>> rotl64 81985529216486895 64
+81985529216486895
+>>> rotl64 81985529216486895 4
+1311768467463790320
+>>> rotr64 1 1
+9223372036854775808
+>>> rotr64 81985529216486895 18446744073709551615
+163971058432973790

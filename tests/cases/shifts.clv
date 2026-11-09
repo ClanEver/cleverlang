@@ -1,0 +1,25 @@
+// `<< >>` trap when the amount is >= the width (bits shifted out are not an overflow);
+// rotl / rotr rotate by the amount modulo the width and never trap.
+
+export fun shl8(a: U8, k: U8): U8 = a << k
+export fun shr8(a: U8, k: U8): U8 = a >> k
+export fun shl16(a: U16, k: U16): U16 = a << k
+export fun shl32(a: U32, k: U32): U32 = a << k
+export fun shr32(a: U32, k: U32): U32 = a >> k
+export fun shl64(a: U64, k: U64): U64 = a << k
+export fun shr64(a: U64, k: U64): U64 = a >> k
+
+// A narrower amount is zero-extended to the shifted type.
+export fun shl64by8(a: U64, k: U8): U64 = a << k
+export fun shr16by8(a: U16, k: U8): U16 = a >> k
+
+// Literal amounts below the width need no check.
+export fun shlConst(a: U64): U64 = a << 63
+export fun shrConst(a: U32): U32 = a >> 31
+
+export fun rotl8(x: U8, k: U8): U8 = rotl(x, k)
+export fun rotr8(x: U8, k: U8): U8 = rotr(x, k)
+export fun rotl32(x: U32, k: U32): U32 = rotl(x, k)
+export fun rotr32(x: U32, k: U32): U32 = rotr(x, k)
+export fun rotl64(x: U64, k: U64): U64 = rotl(x, k)
+export fun rotr64(x: U64, k: U64): U64 = rotr(x, k)

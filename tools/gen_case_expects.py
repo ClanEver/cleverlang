@@ -217,6 +217,106 @@ CASE["divrem"] = [
     ("digitSum", digit_sum, [[0], [12345], [M64]]),
 ]
 
+# ---- bitwise ----
+def popcount(x):
+    n, y = 0, x
+    for _ in range(64):
+        if y != 0:
+            y = y & sub(64, y, 1)
+            n = add(32, n, 1)
+    return n
+
+
+X64 = 0x0123456789ABCDEF
+Y64 = 0xFF00FF00F0F0F0F0
+CASE["bitwise"] = [
+    ("and64", lambda a, b: a & b, [[X64, Y64]]),
+    ("or64", lambda a, b: a | b, [[X64, Y64]]),
+    ("xor64", lambda a, b: a ^ b, [[X64, Y64], [M64, M64]]),
+    ("not8", lambda a: bnot(8, a), [[0], [0x5A]]),
+    ("not16", lambda a: bnot(16, a), [[1]]),
+    ("not32", lambda a: bnot(32, a), [[0]]),
+    ("not64", lambda a: bnot(64, a), [[X64]]),
+    ("maskZero", lambda x, m: (x & m) == 0, [[0xF0, 0x0F], [0xF0, 0x10]]),
+    ("prec1", lambda a, b, c: a | (b & c), [[1, 6, 3]]),
+    ("prec2", lambda a, b, c: (a ^ b) | c, [[5, 3, 8]]),
+    ("prec3", lambda a, b: shl(32, add(32, a, b), 1), [[3, 4], [2**31, 0]]),
+    ("prec4", lambda a, b, c: (a & b) ^ c, [[12, 10, 1]]),
+    ("prec5", lambda a, b, c: add(32, mul(32, a, b), c), [[3, 4, 5]]),
+    ("boolOps", lambda a, b: int(a and b) + (int(a or b) << 1) + (int(a != b) << 2),
+     [[False, False], [True, False], [False, True], [True, True]]),
+    ("popcount", popcount, [[0], [M64], [X64]]),
+]
+
+# ---- shifts ----
+CASE["shifts"] = [
+    ("shl8", lambda a, k: shl(8, a, k), [[1, 7], [255, 1], [1, 8], [1, 255]]),
+    ("shr8", lambda a, k: shr(8, a, k), [[128, 7], [1, 8]]),
+    ("shl16", lambda a, k: shl(16, a, k), [[3, 15], [1, 16]]),
+    ("shl32", lambda a, k: shl(32, a, k), [[1, 31], [1, 32], [M32, 4]]),
+    ("shr32", lambda a, k: shr(32, a, k), [[M32, 31], [M32, 32]]),
+    ("shl64", lambda a, k: shl(64, a, k), [[1, 63], [1, 64], [X64, 8]]),
+    ("shr64", lambda a, k: shr(64, a, k), [[M64, 63], [M64, 64], [M64, M64]]),
+    ("shl64by8", lambda a, k: shl(64, a, k), [[1, 63], [1, 64], [1, 255]]),
+    ("shr16by8", lambda a, k: shr(16, a, k), [[0x8000, 15], [0x8000, 16]]),
+    ("shlConst", lambda a: shl(64, a, 63), [[3]]),
+    ("shrConst", lambda a: shr(32, a, 31), [[M32]]),
+    ("rotl8", lambda x, k: rotl(8, x, k), [[0x81, 1], [1, 9], [1, 255]]),
+    ("rotr8", lambda x, k: rotr(8, x, k), [[1, 1], [1, 9]]),
+    ("rotl32", lambda x, k: rotl(32, x, k), [[0x80000001, 1], [1, 33], [0x12345678, 0]]),
+    ("rotr32", lambda x, k: rotr(32, x, k), [[1, 1], [0x12345678, 8]]),
+    ("rotl64", lambda x, k: rotl(64, x, k), [[2**63, 1], [X64, 64], [X64, 4]]),
+    ("rotr64", lambda x, k: rotr(64, x, k), [[1, 1], [X64, M64]]),
+]
+
+# ---- compare ----
+def max3(a, b, c):
+    m = a
+    if b > m:
+        m = b
+    if c > m:
+        m = c
+    return m
+
+
+CASE["compare"] = [
+    ("lt64", lambda a, b: a < b, [[1, 2], [2, 1], [M64, M64], [0, M64]]),
+    ("le64", lambda a, b: a <= b, [[2, 2], [3, 2]]),
+    ("gt64", lambda a, b: a > b, [[M64, 2**63], [0, 0]]),
+    ("ge64", lambda a, b: a >= b, [[5, 5], [4, 5]]),
+    ("eq64", lambda a, b: a == b, [[M64, M64], [0, 1]]),
+    ("ne64", lambda a, b: a != b, [[0, 1], [7, 7]]),
+    ("lt8", lambda a, b: a < b, [[127, 128], [255, 0]]),
+    ("ge16", lambda a, b: a >= b, [[65535, 32768], [1, 2]]),
+    ("eq32", lambda a, b: a == b, [[M32, M32]]),
+    ("eqBool", lambda a, b: a == b, [[True, True], [True, False], [False, False]]),
+    ("neBool", lambda a, b: a != b, [[True, False], [False, False]]),
+    ("absDiff", lambda a, b: b - a if a < b else a - b, [[3, 10], [10, 3], [0, M32]]),
+    ("max3", max3, [[1, 2, 3], [3, 2, 1], [2, M64, 0]]),
+]
+
+# ---- logic ----
+def find_first(limit, target):
+    table = [3, 1, 4, 1, 5]
+    found = 5
+    for i in range(8):
+        if found == 5 and i < limit and i < 5 and table[i] == target:
+            found = i
+    return found
+
+
+CASE["logic"] = [
+    ("safeDiv", lambda a, b: b != 0 and div(a, b) > 1, [[10, 0], [10, 3], [10, 6]]),
+    ("orGuard", lambda a, b: b == 0 or div(a, b) > 1, [[10, 0], [10, 6]]),
+    ("strictAnd", lambda a, b: (b != 0) & (div(a, b) > 1), [[10, 0], [10, 3]]),
+    ("strictOr", lambda a, b: (b == 0) | (div(a, b) > 1), [[10, 0], [10, 6]]),
+    ("notB", lambda a: not a, [[True], [False]]),
+    ("notCmp", lambda a: not (a < 10), [[9], [10]]),
+    ("range", lambda a: (a > 1 and a < 10) or a == 100, [[1], [5], [10], [100]]),
+    ("xorB", lambda a, b: a != b, [[True, True], [True, False]]),
+    ("findFirst", find_first, [[8, 1], [8, 5], [8, 9], [1, 1], [0, 3], [8, 3]]),
+]
+
 
 def expect_text(name):
     out = []

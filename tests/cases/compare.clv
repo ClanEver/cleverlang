@@ -1,0 +1,27 @@
+// Comparisons (unsigned ordering) at several widths, and `== !=` on Bool.
+
+export fun lt64(a: U64, b: U64): Bool = a < b
+export fun le64(a: U64, b: U64): Bool = a <= b
+export fun gt64(a: U64, b: U64): Bool = a > b
+export fun ge64(a: U64, b: U64): Bool = a >= b
+export fun eq64(a: U64, b: U64): Bool = a == b
+export fun ne64(a: U64, b: U64): Bool = a != b
+export fun lt8(a: U8, b: U8): Bool = a < b
+export fun ge16(a: U16, b: U16): Bool = a >= b
+export fun eq32(a: U32, b: U32): Bool = a == b
+export fun eqBool(a: Bool, b: Bool): Bool = a == b
+export fun neBool(a: Bool, b: Bool): Bool = a != b
+
+// |a - b| (the checked `-` is only reached on the side where it cannot trap).
+export fun absDiff(a: U32, b: U32): U32 = if (a < b) { b - a } else { a - b }
+
+export fun max3(a: U64, b: U64, c: U64): U64 {
+  var m = a
+  if (b > m) {
+    m = b
+  }
+  if (c > m) {
+    m = c
+  }
+  m
+}

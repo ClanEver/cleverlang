@@ -1,0 +1,23 @@
+// `&& ||` short-circuit (the right operand is not evaluated, so it cannot trap);
+// `& |` on Bool evaluate both sides; `!` negates. `&&` binds tighter than `||`.
+
+export fun safeDiv(a: U64, b: U64): Bool = b != 0 && a / b > 1
+export fun orGuard(a: U64, b: U64): Bool = b == 0 || a / b > 1
+export fun strictAnd(a: U64, b: U64): Bool = (b != 0) & (a / b > 1)
+export fun strictOr(a: U64, b: U64): Bool = (b == 0) | (a / b > 1)
+export fun notB(a: Bool): Bool = !a
+export fun notCmp(a: U32): Bool = !(a < 10)
+export fun range(a: U32): Bool = a > 1 && a < 10 || a == 100
+export fun xorB(a: Bool, b: Bool): Bool = a != b
+
+// A loop whose guard relies on short-circuiting to avoid an out-of-bounds read.
+export fun findFirst(limit: U32, target: U64): U32 {
+  val table: Array<U64, 5> = [3, 1, 4, 1, 5]
+  var found = 5u32
+  for (i in 0u32 until 8u32) {
+    if (found == 5 && i < limit && i < 5 && table[i] == target) {
+      found = i
+    }
+  }
+  found
+}
