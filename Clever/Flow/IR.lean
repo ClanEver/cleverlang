@@ -236,7 +236,8 @@ its always-taken check (`a[1 << 61]`: Elab only elides checks that cannot fail, 
 dead access after the `trap` stays). Backends therefore must not assume that an `imm` index
 times `scale`, plus `offset`, fits their address encoding; they must emit valid code for
 any value (C: the folded constant is taken modulo 2^64, as `size_t` index arithmetic
-computes it at run time). -/
+computes it at run time; wasm: a constant offset ≥ 2^32 cannot be a memarg, and the access
+always traps there, so it is emitted as `unreachable`). -/
 structure Addr where
   base   : Operand
   index  : Option Operand := none

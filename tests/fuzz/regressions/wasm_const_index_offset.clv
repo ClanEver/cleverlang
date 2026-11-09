@@ -10,6 +10,9 @@
 // The constant U32 index is folded into the load/store `offset` immediate even though the
 // access sits behind an always-taken bounds trap. Constant indices reach this path
 // directly, through a `val` and through a `const`. (The C target builds and traps.)
+//
+// Fixed: an access whose constant offset is >= 2^32 always traps in wasm (its effective
+// address is past any 32-bit memory), so the emitter writes `unreachable` for it.
 
 const K: U32 = 0x2000_0000
 

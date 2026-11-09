@@ -4,4 +4,3 @@
 # The commit that fixes a bug removes its name from this list.
 elab_diverging_if_left_operand
 lean_keyword_identifiers
-wasm_const_index_offset

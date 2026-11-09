@@ -328,7 +328,16 @@ def memModule : Module := wasmMod (datas := memDatas) [
   -- non-power-of-two stride with an i64 index (e.g. an array of 24-byte records)
   mkFn "strideGet" [(0, .ptr), (1, i64t)] [i64t] [(2, i64t)]
     [.load 2 .w64 { base := lo 0, index := some (lo 1), scale := 24, offset := 8 },
-     .ret [lo 2]] ]
+     .ret [lo 2]],
+  -- constant offsets ≥ 2^32 (a constant index past the end, as behind an always-taken
+  -- bounds check): no memarg can hold them and the access always traps, so it is emitted
+  -- as `unreachable` (load; store with a field offset; an inline memcpy's stores)
+  mkFn "farLoad" [(0, .ptr)] [i64t] [(1, i64t)]
+    [.load 1 .w64 { base := lo 0, index := some (c32 (2 ^ 29)), scale := 8 }, .ret [lo 1]],
+  mkFn "farStore" [(0, .ptr)] [] []
+    [.store .w64 { base := lo 0, index := some (c32 (2 ^ 31)), scale := 4, offset := 8 } (c64 1)],
+  mkFn "farCopy" [(0, .ptr)] [] []
+    [.memcpy { base := lo 0, index := some (c32 (2 ^ 32 - 1)), scale := 1, offset := 4 } p0 16] ]
 
 def memInit : List Nat := (List.range 120).map fun k => (k * 7 + 3) % 256
 
@@ -364,7 +373,9 @@ def memCalls : List (String × List String) :=
    memCall "msBig" "" (memsetRef memInit 3 0xAB 77),
    memCall "msSmall" "" (memsetRef memInit 1 0x5A 13),
    memCall "msIdx" " 5" (memsetRef memInit 21 0xCC 70),
-   ("strideGet heap 2 --write heap:u64:0,1,2,3,4,5,6,7,8,9", ["7"])]
+   ("strideGet heap 2 --write heap:u64:0,1,2,3,4,5,6,7,8,9", ["7"]),
+   ("farLoad heap", ["trap: unreachable"]), ("farStore heap", ["trap: unreachable"]),
+   ("farCopy heap", ["trap: unreachable"])]
 
 -- data-segment layout used above
 #guard (layoutOf memModule).dataAddrs ==

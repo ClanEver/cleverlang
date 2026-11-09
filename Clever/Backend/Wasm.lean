@@ -69,7 +69,9 @@ guarantees nonzero divisors and in-range shift amounts; wasm `div_u` would trap 
 * `load`/`store` of 1/8/16/32 bits use the zero-extending narrow forms (`i32.load8_u`,
   `i64.load32_u`, `i32.store8`, …); `store w1` stores `v & 1`. Addresses: `base + index·scale`
   is computed in `i32` (an `i64` index is wrapped), the constant offset (plus `imm index ·
-  scale`) goes into the memarg offset. Alignment hints are the natural alignment.
+  scale`) goes into the memarg offset; an access whose constant offset is ≥ 2^32 always
+  traps and is emitted as `unreachable` (it only occurs behind an always-taken bounds
+  check, see `Flow.Addr`). Alignment hints are the natural alignment.
 * `mulhiU` at 32 bits uses one `i64.mul`; at 64 bits it is expanded inline into four
   32×32→64-bit multiplies (in case Legalize kept it).
 * `memcpy`/`memset` and alloca zero-fills of at most `Options.inlineMemLimit` bytes are
@@ -348,6 +350,17 @@ def memarg (alignLog off : Nat) : M Unit := do
   if off ≥ 2 ^ 32 then fail s!"memory offset {off} does not fit in 32 bits"
   emitU alignLog; emitU off
 
+/-- A load or store `opc` (address and value already pushed) at constant offset `off`. The
+effective address `base + off` is computed without wrapping, so an offset ≥ 2^32 is past the
+end of any 32-bit memory and the access always traps. Such an access (a constant index past
+the end of its array, behind an always-taken bounds check; see `Flow.Addr`) is emitted as
+`unreachable`, which traps the same way and leaves the stack polymorphic. -/
+def memAccess (opc : UInt8) (alignLog off : Nat) : M Unit := do
+  if off ≥ 2 ^ 32 then
+    emitB Op.unreachable
+  else
+    emitB opc; memarg alignLog off
+
 /-- A fresh wasm local (declared after the Flow locals). -/
 def newLocal (t : ValTy) : M Nat := do
   let s ← get
@@ -492,7 +505,7 @@ def emitMemset (a : Addr) (byte size : Nat) : M Unit := do
   if size ≤ ctx.mod.opts.inlineMemLimit then
     let (t, off) ← addrInLocal a 0
     for (o, n) in chunks size do
-      localGet t; i64Const (bytePattern b n); emitB (Op.store64 n); memarg 0 (off + o)
+      localGet t; i64Const (bytePattern b n); memAccess (Op.store64 n) 0 (off + o)
   else
     emitAddrFull a; i32Const b; i32Const size
     callHelper ctx.mod.memset? "memset"
@@ -508,12 +521,12 @@ def emitMemcpy (d s : Addr) (size : Nat) : M Unit := do
     let mut k := 0
     for (o, n) in cs do
       let v ← scratch .i64 k
-      localGet ts; emitB (Op.load64 n); memarg 0 (sOff + o); localSet v
+      localGet ts; memAccess (Op.load64 n) 0 (sOff + o); localSet v
       k := k + 1
     k := 0
     for (o, n) in cs do
       let v ← scratch .i64 k
-      localGet td; localGet v; emitB (Op.store64 n); memarg 0 (dOff + o)
+      localGet td; localGet v; memAccess (Op.store64 n) 0 (dOff + o)
       k := k + 1
   else
     emitAddrFull d; emitAddrFull s; i32Const size
@@ -642,7 +655,7 @@ partial def emitInst : Inst → M Unit
       | .i64, .w32 => pure (Op.i64Load32u, 2)
       | .i64, .w64 => pure (Op.i64Load, 3)
       | _, _ => fail s!"load of width {w} into a local of type {dt}"
-    emitB opc; memarg al off; localSet di
+    memAccess opc al off; localSet di
   | .store w a v => do
     let vt ← match v with
       | .local _ => operandTy v
@@ -663,7 +676,7 @@ partial def emitInst : Inst → M Unit
       | .i64, .w32 => pure (Op.i64Store32, 2)
       | .i64, .w64 => pure (Op.i64Store, 3)
       | _, _ => fail s!"store of width {w} from a value of type {vt}"
-    emitB opc; memarg al off
+    memAccess opc al off
   | .memcpy d s size => emitMemcpy d s size
   | .memset d byte size => emitMemset d byte size
   | .call kind dsts callee args => do
