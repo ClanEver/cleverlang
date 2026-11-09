@@ -1,0 +1,124 @@
+# Proofs
+
+Laws are claims written next to Clever code; `clever lean` turns each one into a Lean
+`theorem` about the generated model of the program, with the `proof by` text as its proof.
+This directory holds the workflow for checking them. The status of every law is in
+`../PROOF_STATUS.md`.
+
+Current target: `examples/goldilocks_laws.clv` — ten laws about the Goldilocks field code
+(`canon`, `add`, `sub`, `mulHi`, `reduce128`, `mul`), all proven, no `sorry`, every proof
+checked by the Lean kernel using only `propext`, `Classical.choice` and `Quot.sound`.
+
+## Check
+
+```
+proofs/check.sh               # ~20 s: build, drift check, model check, axiom audit, mutants
+proofs/check.sh --no-mutants  # ~6 s
+SKIP_BUILD=1 proofs/check.sh  # reuse .lake/build/bin/clever
+```
+
+What it does (generated files go to `out/proofs/`, git-ignored):
+
+1. **Drift check.** v0 has no imports, so `examples/goldilocks_laws.clv` carries a copy of
+   the `// BEGIN FIELD` … `// END FIELD` block of `examples/goldilocks.clv`. The script
+   fails unless the two blocks are byte-identical, so the laws are about the code that
+   ships (and that `examples/poseidon2.clv` copies).
+2. **Model.** `clever lean examples/goldilocks_laws.clv -o out/proofs/GoldilocksLaws.lean`,
+   then `lake env lean` on it: no errors allowed. The laws the model proves by `sorry` (its
+   header lists them) must be exactly the rows marked **sorry** in the
+   `examples/goldilocks_laws.clv` table of `PROOF_STATUS.md`, and every law needs a row.
+3. **Axiom audit.** `#print axioms` for every law. Anything beyond `propext`,
+   `Classical.choice`, `Quot.sound` fails the check: that rules out `sorryAx` hidden in a
+   proof and the per-call axioms `bv_decide` adds when it uses its native-code SAT
+   checker. (`bv_decide` is fine where its preprocessing closes the goal, as in
+   `mulHi_spec`.)
+4. **Mutants.** Four one-token bugs are planted in copies of the field code (`canon` with
+   `>` instead of `>=`, an off-by-one in the carry of `add` and the borrow of `sub`,
+   `reduce128` without the `- hiHi` term). Each copy's model must fail to check; the script
+   prints which law caught it. This guards against laws that are vacuous or proofs that
+   do not depend on the code.
+
+The same file also runs through `tests/run.sh` (interpreter and Lean model on every call in
+`examples/goldilocks_laws.expect`; its `.expect` values come from plain `% p` arithmetic,
+not from the code), so a model that checked but computed something else would show up there.
+
+## Writing a law
+
+```
+law add_spec(a: U64, b: U64): a >= P || b >= P || add(a, b).toU128() == (a.toU128() + b.toU128()) % P.toU128()
+  proof by
+    intro a b
+    ...
+```
+
+* The claim is a Clever `Bool` expression over the law's parameters. Preconditions are
+  written `!pre || claim` (or `x >= P || …`): `||` short-circuits, so the claim — including
+  "this call does not trap" — is only required where the precondition holds.
+* Nat statements are written in U128 when no operand can wrap there; the proof translates to
+  `Nat` with `BitVec.toNat`.
+* The proof text is the rest of the `proof by` line plus the lines indented deeper than
+  `law`, verbatim Lean (`--` comments are fine). Laws are emitted in source order, so a
+  proof can use earlier laws as lemmas (`have h := reduce128_spec lo hi`).
+* To see the goal, generate the model and look at the `theorem`:
+  `clever lean examples/goldilocks_laws.clv -o out/proofs/GoldilocksLaws.lean`. Iterate on
+  the generated file (add `trace_state`), then copy the proof back into the `.clv`.
+
+### Shape of the model
+
+A function that can trap returns `Except Trap α` and is a `do` block; checked operations
+are `U64.addC` / `U64.subC` (`if overflow then .error .overflow else .ok r`). A law over
+trapping code is `(do … pure claim) = Except.ok true`. Constants are plain `def`s
+(`def P : UInt64 := 18446744069414584321`).
+
+### Recipe used for the field laws
+
+```
+intro a b
+have hP : P.toNat = 18446744069414584321 := rfl        -- facts about constants, by rfl
+have ha := a.toNat_lt
+unfold add canon U64.subC U64.addC                      -- expose every branch
+dsimp only                                              -- drop the do-notation `have`s
+repeat' (first | split | rw [except_ok_bind] | rw [except_error_bind] | rw [except_pure_ok])
+all_goals simp only [Except.ok.injEq, reduceCtorEq, beq_iff_eq, ← BitVec.toNat_inj,
+  decide_eq_true_eq, UInt64.lt_iff_toNat_lt, UInt64.toNat_add, UInt64.toNat_sub, hP,
+  BitVec.toNat_setWidth, BitVec.toNat_umod, BitVec.toNat_add, Nat.reducePow, …] at *
+all_goals
+  -- resolve every `% 2^64` with the branch facts, then close with omega
+  try simp (disch := omega) only [hm1, hm2, hm3]
+  first | omega | exact hfin _ 0 (by omega) (by omega) | exact hfin _ 1 (by omega) (by omega)
+```
+
+Each leaf is one path through the code: trap leaves (`.error … = .ok true`) must be
+contradictory, value leaves become linear Nat (in)equalities with `% 2^64` wraps and one
+`% p`.
+
+### Pitfalls met (and the workaround in the proofs)
+
+* **`omega` is incomplete with huge coefficients.** It gave "possible counterexample"s
+  for true goals mixing `% 2^64` wraps and `% p`. Two fixes: (1) rewrite each
+  `x % 2^64` to `x` or `x - 2^64` in the *goal* using the branch hypotheses
+  (`simp (disch := omega) only [hm1, hm2, hm3]`; doing it `at *` loses the facts that
+  justify it); (2) never ask omega to find the quotient of a `% p`: `hfin` takes the
+  quotient `m` as an explicit witness and the proof tries `m = 0, 1, …`. In
+  `reduce128_spec` the identity `hi·2^64 + lo + p = (lo + hiLo·ε + p − hiHi) +
+  p·(hiHi·(2^32+1) + hiLo)` (2^96 ≡ −1) is given to omega the same way, and `hiLo·ε` is
+  generalized to one variable.
+* **Kernel time-outs from `simp` on 128-bit terms containing `P`.** `simp only
+  [BitVec.toNat_umod]` (or `toNat_add`) on a term like `setWidth 128 (P - b).toBitVec % Q`
+  elaborates instantly but makes the kernel run for minutes (`(kernel) deterministic
+  timeout`); with a variable or a small literal in place of `P` it is instant, and
+  `generalize P = p` does not help. The same rewrite with `rw` is instant, so `sub_spec`
+  converts the 128-bit `==`, `%` and `+` with `rw [← BitVec.toNat_inj, BitVec.toNat_umod,
+  BitVec.toNat_add]` before the big `simp`. Use `set_option maxHeartbeats N in` before the
+  `theorem` in the generated file to turn a hang into an error while bisecting.
+* **`simp [canon, P]`** (unfolding `P` under an `if`) produced a goal that was not
+  type-correct (`x.decLt P : Decidable (x < 18446…)`). Keep `P` folded and use
+  `P.toNat = … := rfl` facts instead.
+* **`simp only [except_ok_bind, …]` on the whole of `reduce128`** did not finish (elaboration
+  or kernel time-outs);
+  the `repeat' (first | split | rw …)` loop keeps terms small. `rw [except_pure_ok]` can fail
+  when the first `pure` it finds is under a binder; for tiny functions `simp only
+  [except_pure_ok, except_ok_bind, except_error_bind]` inside the loop is fine.
+* **`bv_decide`** proves the 64-bit canonicity facts in a second, but adds a native-code
+  axiom per call; the first version of these laws used it, the current one uses `omega`
+  so that the axiom audit passes with kernel-only proofs.
