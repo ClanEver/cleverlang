@@ -1,3 +1,4 @@
+import Clever.Core.Elab
 import Clever.Core.Ownership
 
 /-!
@@ -6,15 +7,140 @@ import Clever.Core.Ownership
 Not imported by the pipeline. Run with
 `lake env lean Clever/Tests/Checker.lean` (every `#guard` must hold; no output means success
 apart from the `#eval` summaries).
+
+The parser is written concurrently, so programs are built as ASTs with the small DSL below,
+elaborated and ownership-checked.
 -/
 
 namespace Clever.Tests.Checker
 
 open Clever
+open Clever.Core (Ty Value Width)
+
+abbrev SE := Syntax.Expr
+abbrev SS := Syntax.Stmt
+abbrev SD := Syntax.Decl
+abbrev ST := Syntax.TypeExpr
+
+/-! ## AST DSL -/
+
+def p0 : Pos := ⟨1, 1⟩
+def at_ (l c : Nat) : Pos := ⟨l, c⟩
+
+def n (v : Nat) : SE := .intLit p0 v none
+def u8 (v : Nat) : SE := .intLit p0 v (some .u8)
+def u32 (v : Nat) : SE := .intLit p0 v (some .u32)
+def u64 (v : Nat) : SE := .intLit p0 v (some .u64)
+def u128 (v : Nat) : SE := .intLit p0 v (some .u128)
+def v (x : String) : SE := .ident p0 x
+def tt : SE := .boolLit p0 true
+def ff : SE := .boolLit p0 false
+def bin (op : Syntax.BinOp) (a b : SE) : SE := .binary p0 op a b
+def add := bin .add
+def sub := bin .sub
+def mul := bin .mul
+def addW := bin .addWrap
+def subW := bin .subWrap
+def mulW := bin .mulWrap
+def dv := bin .div
+def rm := bin .rem
+def band := bin .band
+def bor := bin .bor
+def bxor := bin .bxor
+def shl := bin .shl
+def shr := bin .shr
+def eq := bin .eq
+def ne := bin .ne
+def lt := bin .lt
+def le := bin .le
+def gt := bin .gt
+def ge := bin .ge
+def land := bin .and
+def lor := bin .or
+def neg (a : SE) : SE := .unary p0 .neg a
+def lnot (a : SE) : SE := .unary p0 .not a
+def bnot (a : SE) : SE := .unary p0 .bnot a
+def call (f : String) (args : List SE) : SE := .call p0 f (args.map (.mk p0 none ·))
+def callN (f : String) (args : List (String × SE)) : SE :=
+  .call p0 f (args.map fun (k, e) => .mk p0 (some k) e)
+def meth (r : SE) (m : String) (args : List SE := []) : SE :=
+  .methodCall p0 r m (args.map (.mk p0 none ·))
+def copyE (r : SE) (args : List (String × SE)) : SE :=
+  .methodCall p0 r "copy" (args.map fun (k, e) => .mk p0 (some k) e)
+def fld (r : SE) (f : String) : SE := .field p0 r f
+def idx (a i : SE) : SE := .index p0 a i
+def ite (c t e : SE) : SE := .ifE p0 c t (some e)
+def blk (ss : List SS) : SE := .block p0 ss
+def arr (es : List SE) : SE := .arrayLit p0 es
+def rep (e : SE) (k : Nat) : SE := .arrayRepeat p0 e (.lit k)
+def whenE (arms : List (SE × SE)) (el : Option SE) : SE :=
+  .whenE p0 (arms.map fun (c, b) => .mk p0 c b) el
+
+def ty (s : String) : ST := .named p0 s
+def tU8 := ty "U8"
+def tU16 := ty "U16"
+def tU32 := ty "U32"
+def tU64 := ty "U64"
+def tU128 := ty "U128"
+def tBool := ty "Bool"
+def tArr (t : ST) (k : Nat) : ST := .array p0 t (.lit k)
+def tArrN (t : ST) (k : String) : ST := .array p0 t (.name p0 k)
+
+def val_ (x : String) (e : SE) : SS := .valDecl p0 x none e
+def valT (x : String) (t : ST) (e : SE) : SS := .valDecl p0 x (some t) e
+def var_ (x : String) (e : SE) : SS := .varDecl p0 x none e
+def varT (x : String) (t : ST) (e : SE) : SS := .varDecl p0 x (some t) e
+def set (x : String) (e : SE) : SS := .assign p0 (.var p0 x) none e
+def setI (x : String) (i e : SE) : SS := .assign p0 (.index p0 (.var p0 x) i) none e
+def cset (op : Syntax.BinOp) (x : String) (e : SE) : SS := .assign p0 (.var p0 x) (some op) e
+def csetI (op : Syntax.BinOp) (x : String) (i e : SE) : SS :=
+  .assign p0 (.index p0 (.var p0 x) i) (some op) e
+def for_ (i : String) (lo hi : SE) (body : List SS) : SS := .forRange p0 i none lo hi body
+def forT (i : String) (t : ST) (lo hi : SE) (body : List SS) : SS :=
+  .forRange p0 i (some t) lo hi body
+def ret (e : SE) : SS := .ret p0 (some e)
+def ex (e : SE) : SS := .expr p0 e
+
+def own (x : String) (t : ST) : Syntax.Param := { pos := p0, name := x, ty := t }
+def ref (x : String) (t : ST) : Syntax.Param := { pos := p0, name := x, ty := t, mode := .ref }
+def mutR (x : String) (t : ST) : Syntax.Param :=
+  { pos := p0, name := x, ty := t, mode := .refMut }
+
+def fn (name : String) (ps : List Syntax.Param) (r : Option ST) (body : List SS) : SD :=
+  .func { pos := p0, name, params := ps, ret := r, body := .block p0 body }
+def fnE (name : String) (ps : List Syntax.Param) (r : Option ST) (e : SE) : SD :=
+  .func { pos := p0, name, params := ps, ret := r, body := .expr e }
+def externFn (name : String) (ps : List Syntax.Param) (r : Option ST) : SD :=
+  .func { pos := p0, name, params := ps, ret := r, body := .none, isExtern := true }
+def const_ (name : String) (t : ST) (e : SE) : SD :=
+  .const { pos := p0, name, ty := t, value := e }
+def data_ (name : String) (fs : List (String × ST)) : SD :=
+  .data { pos := p0, name, fields := fs.map fun (f, t) => { pos := p0, name := f, ty := t } }
+def law_ (name : String) (ps : List Syntax.Param) (claim : SE) : SD :=
+  .law { pos := p0, name, params := ps, claim, proof := some "decide" }
 
 /-! ## Harness -/
 
+def elabP (ds : List SD) : Except String Core.Program := do
+  let p ← Core.Elab.elabProgram { decls := ds }
+  Core.Ownership.checkProgram p
+  pure p
+
+def errOf (ds : List SD) : String :=
+  match elabP ds with
+  | .error e => e
+  | .ok _ => "ok"
+
 def contains (s sub : String) : Bool := (s.splitOn sub).length > 1
+
+def hasErr (ds : List SD) (sub : String) : Bool := contains (errOf ds) sub
+
+def ok (ds : List SD) : Bool := errOf ds == "ok"
+
+/-! ## Records -/
+
+#guard hasErr [data_ "A" [("b", ty "B")], data_ "B" [("a", tArr (ty "A") 2)]] "contains itself"
+#guard hasErr [data_ "A" [("x", tU64), ("x", tU8)]] "duplicate field `x`"
 
 /-! ## Ownership on hand-built Core (bypassing Elab) -/
 
@@ -61,6 +187,11 @@ open Core in
 #guard errS (handCore (.block .unit [.let {} "v" .u64 true (.var .u64 "p" .ref),
     .expr {} (.call .unit {} "two" [.refMut (.var .u64 "v" .own), .ref (.var .u64 "p" .ref)])]
     (.unit .unit))) == "ok"
+
+/-! ## Duplicates -/
+
+#guard hasErr [fnE "f" [] (some tU64) (u64 1), const_ "f" tU64 (n 1)] "duplicate declaration `f`"
+#guard hasErr [data_ "U64" [("x", tU8)]] "built-in type name"
 
 #eval s!"checker tests done"
 
