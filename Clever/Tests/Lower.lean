@@ -673,12 +673,49 @@ def opsTest : Except String Nat := do
     total := total + n
   pure total
 
+def progSum : Program := { funcs := [
+  fn "sum" [prm "n" U64] U64 (blk U64
+    [letm "s" U64 (L64 0),
+     .forRange {} "i" .w64 (L64 0) (V U64 "n")
+       [setv "s" U64 (Bin U64 .addChecked (V U64 "s") (V U64 "i"))]]
+    (V U64 "s")),
+  -- nested loops over U32: Σ_{i<n} Σ_{j<i} 1
+  fn "tri" [prm "n" U32] U32 (blk U32
+    [letm "c" U32 (L .w32 0),
+     .forRange {} "i" .w32 (L .w32 0) (V U32 "n")
+       [.forRange {} "j" .w32 (L .w32 0) (V U32 "i")
+         [setv "c" U32 (Bin U32 .addChecked (V U32 "c") (L .w32 1))]]]
+    (V U32 "c"))] }
+
+def progShort : Program := { funcs := [
+  fn "sc" [prm "a" U64, prm "b" U64] .bool
+    (Bin .bool .and (Bin .bool .ne (V U64 "a") (L64 0))
+      (Bin .bool .ugt (Bin U64 .udivChecked (L64 10) (V U64 "a")) (V U64 "b"))),
+  fn "so" [prm "a" U64, prm "b" U64] .bool
+    (Bin .bool .or (Bin .bool .eq (V U64 "a") (L64 0))
+      (Bin .bool .ugt (Bin U64 .udivChecked (L64 10) (V U64 "a")) (V U64 "b"))),
+  fn "notb" [prm "a" .bool, prm "b" .bool] .bool
+    (Bin .bool .bxor (.unary .bool .not (V .bool "a")) (Bin .bool .eq (V .bool "a") (V .bool "b"))),
+  fn "pick" [prm "c" .bool, prm "a" U64] U64
+    (.ite U64 (V .bool "c") (Bin U64 .addChecked (V U64 "a") (L64 1)) (L64 0))] }
+
 end Programs
 
+open Clever.Core (Program) in
 def lowerTests : Except String (List String) := do
   let mut log : Array String := #[]
   let ops ← opsTest
   log := log.push s!"core ops: {ops} runs agree with the reference"
+  let progs : List (String × Program × List (String × List Value × String)) := [
+    ("sum", progSum, [("sum", [u64 10], "45"), ("sum", [u64 0], "0"), ("tri", [u .w32 6], "15")]),
+    ("short", progShort, [("sc", [u64 0, u64 5], "false"), ("sc", [u64 2, u64 4], "true"),
+       ("sc", [u64 2, u64 5], "false"), ("so", [u64 0, u64 5], "true"),
+       ("so", [u64 5, u64 5], "false"), ("notb", [vb true, vb true], "true"),
+       ("notb", [vb false, vb true], "true"), ("notb", [vb true, vb false], "false"),
+       ("pick", [vb true, u64 M64], "trap: overflow"), ("pick", [vb false, u64 M64], "0")])]
+  for (name, core, calls) in progs do
+    let (n, wgsl) ← checkProgram name core calls
+    log := log.push s!"{name}: {n} runs ok{if wgsl then " (incl. wgsl)" else ""}"
   pure log.toList
 
 #eval show IO Unit from do

@@ -10,6 +10,7 @@ and has `Module.target = none`. Only the **exact** typing forms of `IR.lean` are
 
 ## Storage of Core bindings
 * own scalar parameters and immutable scalar `val`s: plain operands (a temp or an immediate);
+* `var` scalars: a *slot* (mutable local);
 * `Unit` values do not exist at all (no local, no parameter, no result), whatever their mode.
 
 ## Checks (Core invariant 7: Lower never decides elision)
@@ -40,6 +41,14 @@ def scalarW? : Ty → Option W
 inductive Binding where
   /-- Immutable scalar value (`none` for `Unit`). -/
   | val (op : Option Operand)
+  /-- `var` scalar in a slot. -/
+  | slot (id : LocalId) (w : W)
+  deriving Inhabited
+
+/-- Result of evaluating a `Core.Place`. -/
+inductive Loc where
+  | val (op : Option Operand)
+  | slot (id : LocalId) (w : W)
   deriving Inhabited
 
 structure Ctx where
@@ -49,6 +58,7 @@ structure Ctx where
 structure St where
   locals   : Array Local := #[]
   code     : Array Inst := #[]
+  labels   : Nat := 0
   vars     : Std.HashMap String Binding := {}
 
 abbrev M := ReaderT Ctx (StateT St (Except String))
@@ -74,6 +84,11 @@ def collect {α : Type} (k : M α) : M (α × List Inst) := do
   let body := (← get).code
   modify fun s => { s with code := saved }
   pure (r, body.toList)
+
+def newLabel (pfx : String) : M String := do
+  let s ← get
+  set { s with labels := s.labels + 1 }
+  pure s!"{pfx}{s.labels}"
 
 def bindVar (n : String) (b : Binding) : M Unit :=
   modify fun s => { s with vars := s.vars.insert n b }
@@ -110,6 +125,12 @@ def constOperand (n : String) : M (Option Operand) := do
       | some o => pure (some o)
       | none => fail s!"const {n} is not a scalar"
 
+/-- Dummy value for a point that was just made unreachable by a `trap`. -/
+def dummy (t : Ty) : M (Option Operand) := do
+  match scalarW? t with
+  | some w => pure (some (.imm w 0))
+  | none => if t.isUnit then pure none else fail s!"dummy of aggregate type {t}"
+
 mutual
 
 /-- Evaluate a scalar (or `Unit`) expression. -/
@@ -121,16 +142,51 @@ partial def scalar (e : Core.Expr) : M (Option Operand) := do
   | .var _ n _ =>
     match (← get).vars[n]? with
     | some (.val o) => pure o
+    | some (.slot id _) => pure (some (.local id))
     | none => fail s!"unbound variable {n}"
   | .const _ n => constOperand n
+  | .unary t op a =>
+    let v ← need (← scalar a)
+    let w ← match op with
+      | .bnot => wOfTy t
+      | .not => pure .w1
+    let d ← fresh (.bv w)
+    emit (.not d w v)
+    pure (some (.local d))
   | .binary _ _ op l r => binary op l r
+  | .ite t c th el =>
+    let cv ← need (← scalar c)
+    if t.isUnit then
+      let (_, tb) ← collect (do let _ ← scalar th)
+      let (_, eb) ← collect (do let _ ← scalar el)
+      emit (.ite cv tb eb)
+      pure none
+    else
+      let w ← wOfTy t
+      let s ← fresh (.bv w) "ite" true
+      let (_, tb) ← collect (do emit (.mov s (← need (← scalar th))))
+      let (_, eb) ← collect (do emit (.mov s (← need (← scalar el))))
+      emit (.ite cv tb eb)
+      pure (some (.local s))
+  | .block _ ss r =>
+    ss.forM stmt
+    scalar r
+  | .unreachable t =>
+    emit (.trap .unreachable)
+    dummy t
   | .record .. | .arrayLit .. | .arrayRepeat .. =>
     fail "aggregate expression in scalar position"
   | _ => fail "expression not implemented"
 
 partial def binary (op : Core.BinOp) (l r : Core.Expr) : M (Option Operand) := do
   match op with
-  | .and | .or => fail "short-circuit operators are not implemented"
+  | .and | .or =>
+    let lv ← need (← scalar l)
+    let s ← fresh (.bv .w1) (if op == .and then "and" else "or") true
+    let (_, rb) ← collect (do emit (.mov s (← need (← scalar r))))
+    if op == .and then emit (.ite lv rb [.mov s .false_])
+    else emit (.ite lv [.mov s .true_] rb)
+    pure (some (.local s))
   | _ =>
     let lv ← need (← scalar l)
     let rv ← need (← scalar r)
@@ -191,11 +247,65 @@ partial def binary (op : Core.BinOp) (l r : Core.Expr) : M (Option Operand) := d
 partial def effect (e : Core.Expr) : M Unit := do
   let _ ← scalar e
 
+/-- Evaluate a place: index expressions and bounds checks, root first. -/
+partial def placeLoc (p : Core.Place) : M Loc := do
+  match p with
+  | .var _ n _ =>
+    match (← get).vars[n]? with
+    | some (.val o) => pure (.val o)
+    | some (.slot id w) => pure (.slot id w)
+    | none => fail s!"unbound variable {n}"
+  | .const _ n => pure (.val (← constOperand n))
+  | _ => fail "place not implemented"
+
+partial def assign (p : Core.Place) (v : Core.Expr) : M Unit := do
+  let loc ← placeLoc p
+  if p.ty.isUnit then effect v
+  else match loc with
+    | .slot id _ => emit (.mov id (← need (← scalar v)))
+    | .val _ => fail "assignment to an immutable binding"
+
 partial def retE (v : Core.Expr) : M Unit := do
   if v.ty.isUnit then
     effect v
     emit (.ret [])
   else emit (.ret [← need (← scalar v)])
+
+partial def stmt (s : Core.Stmt) : M Unit := do
+  match s with
+  | .let _ name ty mutable init =>
+    if ty.isUnit then
+      effect init
+      bindVar name (.val none)
+    else
+      let v ← need (← scalar init)
+      if mutable then
+        let w ← wOfTy ty
+        let sl ← fresh (.bv w) name true
+        emit (.mov sl v)
+        bindVar name (.slot sl w)
+      else
+        bindVar name (.val (some v))
+  | .assign _ p v => assign p v
+  | .forRange _ var w lo hi body =>
+    let fw := wOf w
+    let lv ← need (← scalar lo)
+    let hv ← need (← scalar hi)
+    let i ← fresh (.bv fw) var true
+    emit (.mov i lv)
+    let exit ← newLabel "for_end"
+    let lp ← newLabel "for"
+    let (_, b) ← collect do
+      let c ← bin .uge fw (.local i) hv
+      emit (.brIf c exit)
+      bindVar var (.val (some (.local i)))
+      body.forM stmt
+      -- cannot wrap: i < hi ≤ 2^w - 1
+      emit (.bin i .add fw (.local i) (.imm fw 1))
+      emit (.br lp)
+    emit (.block exit [.loop lp b])
+  | .ret _ v => retE v
+  | .expr _ e => effect e
 
 end
 
