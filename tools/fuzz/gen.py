@@ -19,7 +19,9 @@ elision is exercised on purpose: indices and shift amounts are often masked (`& 
 uses to drop checks.
 """
 import copy
+import os
 import random
+import re
 
 from clvast import (WIDTHS, BOOL, UNIT, U, ARR, REC, is_u, is_scalar, mask, ARITH, CMPS,
                     Lit, BLit, Var, ConstRef, Un, Bin, Cast, Intr, Index, Field, RecLit, Copy,
@@ -45,6 +47,22 @@ NASTY = ["int", "char", "long", "short", "double", "float", "signed", "unsigned"
 # Names Clever itself reserves (types, intrinsics, methods): never generated.
 RESERVED = {"Bool", "U8", "U16", "U32", "U64", "U128", "Unit", "Array", "mulHi", "mulWide",
             "rotl", "rotr", "copy", "true", "false"}
+# Clever keywords (Clever/Syntax/Token.lean `Keyword`): not identifiers.
+CLEVER_KEYWORDS = {"const", "data", "fun", "export", "extern", "law", "val", "var", "if",
+                   "else", "when", "for", "in", "until", "return", "true", "false", "mut"}
+
+
+def lean_token_words():
+    """Every word Lean's tokenizer reads as a keyword in an emitted model
+    (Clever/Backend/LeanKeywords.lean, generated from Lean's token table) that is an
+    ordinary identifier in Clever: the Lean model must quote each of them."""
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "Clever",
+                        "Backend", "LeanKeywords.lean")
+    text = open(path).read().split("def leanTokenWords", 1)[1]
+    return sorted(set(re.findall(r'"([^"]+)"', text)) - CLEVER_KEYWORDS - RESERVED - {"_"})
+
+
+LEAN_WORDS = lean_token_words()
 
 
 # Generation profiles, picked by seed: a general mix, an arithmetic-heavy one (deep scalar
@@ -107,7 +125,7 @@ class Gen:
     def fresh(self, prefix, nasty=True):
         self.cnt += 1
         if nasty and self.p_(0.12):
-            n = self.ch(NASTY)
+            n = self.ch(NASTY if self.p_(0.5) else LEAN_WORDS)
             if n not in self.gnames and n not in RESERVED and n not in self.avoid and \
                     not self.lookup(n):
                 return n
@@ -872,9 +890,10 @@ def model_calls(prog, calls):
     return out
 
 
-# Names that hit an already-reported bug (tests/fuzz/regressions); `fuzz.py --avoid-known`
-# leaves them out so that a campaign can look past it.
-KNOWN_BAD_NAMES = ["while", "repeat", "using", "hiding", "renaming", "nonrec", "generalizing"]
+# Names that hit an already-reported, still open bug (tests/fuzz/regressions/OPEN);
+# `fuzz.py --avoid-known` leaves them out so that a campaign can look past it. None now:
+# the Lean-keyword names of lean_keyword_identifiers are fixed.
+KNOWN_BAD_NAMES = []
 
 
 def generate(seed, ncalls=6, parens="min", avoid=()):

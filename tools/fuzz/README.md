@@ -64,7 +64,10 @@ shadowing in inner blocks), every compound assignment, array literals and `[e; n
 (positional / named construction, field paths, `copy`), calls in expressions and as
 statements, `&mut` sub-borrows of array elements, and every trap kind. Names are
 sometimes C / wasm / Lean keywords or names the backends generate (`int`, `main`, `v1`,
-`clv_t`, `while`, ...), which must be renamed by each backend.
+`clv_t`, `while`, ...), which must be renamed by each backend; half of those are drawn
+from every word of Lean's token table that Clever allows as a name
+(`Clever/Backend/LeanKeywords.lean`, e.g. `using`, `elab_rules`), which the Lean model
+must quote.
 
 Check elision is targeted on purpose: indices and shift amounts are often `& m`, `% n`
 or `>> k` expressions, sometimes bound to a `val` or a `for` variable, which Elab's
