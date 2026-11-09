@@ -502,21 +502,22 @@ partial def callE (t : Ty) (callee : String) (args : List Core.CallArg) (dst : O
   if f.params.length != args.length then
     fail s!"call of {callee}: expected {f.params.length} arguments, got {args.length}"
   let (ops, post) ← callArgs (f.params.zip args)
+  let kind : CallKind := if f.isExtern then .extern else .direct
   if t.isAggregate then
     let p ← match dst with
       | some d => materialize d
       | none => allocaTy t "ret"
-    emit (.call .direct [] callee (p :: ops))
+    emit (.call kind [] callee (p :: ops))
     post.forM emit
     pure (some p)
   else if t.isUnit then
-    emit (.call .direct [] callee ops)
+    emit (.call kind [] callee ops)
     post.forM emit
     pure none
   else
     let w ← wOfTy t
     let d ← fresh (.bv w) "call"
-    emit (.call .direct [d] callee ops)
+    emit (.call kind [d] callee ops)
     post.forM emit
     pure (some (.local d))
 
@@ -700,7 +701,15 @@ def lowerFunc (ctx : Ctx) (f : Core.Func) (body : Core.Expr) : Except String Fun
     results := if sret then [] else resultVTys f.ret
     locals := st.locals.toList
     body := st.prologue.toList ++ st.code.toList
+    export_ := if f.isExport then some f.name else none
     sret }
+
+/-- An `extern` function. An aggregate result uses the same hidden first `ptr` parameter as
+`Func.sret` (the `Import` record has no flag for it). -/
+def lowerImport (f : Core.Func) : Import :=
+  { name := f.name
+    params := (if f.ret.isAggregate then [VTy.ptr] else []) ++ f.params.filterMap paramVTy
+    results := resultVTys f.ret }
 
 /-- Serialize a folded value with the layout of `Types.lean`. -/
 partial def writeValue (env : RecordEnv) (buf : Array UInt8) (off : Nat) (v : Value) :
@@ -759,12 +768,14 @@ def lowerProgram (p : Core.Program) : Except String Module := do
     funcs := p.funcs.foldl (fun m f => m.insert f.name f) {}
     consts := p.consts.foldl (fun m c => m.insert c.name c) {} }
   let mut fs : Array Func := #[]
+  let mut imps : Array Import := #[]
   for f in p.funcs do
-    match f.body with
-    | some b => fs := fs.push (← lowerFunc ctx f b)
-    | none => throw s!"Lower: function `{f.name}` has no body (extern functions are not implemented)"
+    if f.isExtern then imps := imps.push (lowerImport f)
+    else match f.body with
+      | some b => fs := fs.push (← lowerFunc ctx f b)
+      | none => throw s!"Lower: function `{f.name}` has no body"
   let datas := p.consts.filterMap fun c =>
     if c.ty.isAggregate then some (constSeg env c) else none
-  pure { funcs := fs.toList, datas }
+  pure { funcs := fs.toList, imports := imps.toList, datas }
 
 end Clever.Flow.Lower

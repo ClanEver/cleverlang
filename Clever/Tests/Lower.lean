@@ -826,6 +826,10 @@ def progMisc : Program := { funcs := [
        [setv "s" U128 (Bin U128 .addWrap (Bin U128 .mulWrap (V U128 "s") (V U128 "x")) (.cast U128 .zext (V U64 "i")))]]
     (V U128 "s"))] }
 
+def progExt : Program := { funcs := [
+  { name := "ext", params := [prm "a" U64, prm "r" A4 .ref], ret := A3, body := none, isExtern := true },
+  fn "callsExt" [prm "a" U64] U64 (idx U64 (callE A3 "ext" [.val (V U64 "a"), .refTemp (.arrayRepeat A4 (L64 1) 4)]) (L64 0)) true] }
+
 end Programs
 
 open Clever.Core (Program) in
@@ -890,7 +894,17 @@ def lowerTests : Except String (List String) := do
   for (name, core, calls) in progs do
     let (n, wgsl) ← checkProgram name core calls
     log := log.push s!"{name}: {n} runs ok{if wgsl then " (incl. wgsl)" else ""}"
-  -- structure: data segments, sret
+  -- structure: imports, exports, data segments, sret
+  let m ← Flow.Lower.lowerProgram progExt
+  Legalize.validate none m
+  let some imp := m.findImport? "ext" | throw "ext not an import"
+  unless imp.params == [.ptr, .bv .w64, .ptr] && imp.results == [] do
+    throw s!"ext import signature {repr imp}"
+  let some ce := m.findFunc? "callsExt" | throw "no callsExt"
+  unless ce.export_ == some "callsExt" do throw "callsExt not exported"
+  let mw ← Legalize.legalize .wasm m
+  unless (mw.findImport? "ext").map (·.params) == some [.ptr, .bv .w64, .ptr] do
+    throw "wasm import signature"
   let mb ← Flow.Lower.lowerProgram progBorrow
   let some seg := mb.findData? "K" | throw "no data segment K"
   unless seg.bytes.size == 32 && seg.bytes[8]! == 20 && seg.align == 8 do
@@ -898,7 +912,7 @@ def lowerTests : Except String (List String) := do
   let mr ← Flow.Lower.lowerProgram progRec
   unless (mr.findFunc? "mk").map (fun f => (f.sret, f.results, f.params.length)) == some (true, [], 3) do
     throw "mk should be sret with 3 params"
-  log := log.push "structure (data segments, sret): ok"
+  log := log.push "structure (imports, exports, data segments, sret): ok"
   pure log.toList
 
 #eval show IO Unit from do
