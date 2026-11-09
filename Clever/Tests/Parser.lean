@@ -539,7 +539,90 @@ def funBodyStmts (src : String) : List Stmt :=
 #guard perr "fun f() {\n  if (x = 1) {}\n}" == "2:9: expected `)` to close the `if` condition, got `=`"
 #guard perr "fun f() = f(a, b" == "1:17: expected `,` or `)`, got end of file"
 
+/-! ## A realistic program -/
+
+def goldilocks : String := "
+// Goldilocks field: p = 2^64 - 2^32 + 1
+const P: U64 = 0xFFFF_FFFF_0000_0001u64
+const EPS: U64 = 0xFFFF_FFFFu64   /* 2^32 - 1 */
+
+data Pair(val lo: U64, val hi: U64)
+
+fun reduce128(lo: U64, hi: U64): U64 {
+  val hiHi = hi >> 32
+  val hiLo = hi & EPS
+  var t0 = lo -% hiHi
+  if (hiHi > lo) {
+    t0 = t0 -% EPS
+  }
+  val t1 = hiLo *% EPS
+  var t2 = t0 +% t1
+  if (t2 < t1) { t2 = t2 +% EPS }
+  return t2
+}
+
+export fun add(a: U64, b: U64): U64 {
+  val s = a +% b
+  val c = s < a
+  var r = s +% (c.toU64() *% EPS)
+  if (r >= P) r = r -% P
+  return r
+}
+
+export fun mul(a: U64, b: U64): U64 = reduce128(a *% b, mulHi(a, b))
+
+fun canonical(x: U64): U64 = when {
+  x >= P -> x - P
+  else -> x
+}
+
+fun sbox(s: &mut Array<U64, 12>) {
+  for (i in 0 until 12) {
+    val x = s[i]
+    val x2 = mul(x, x)
+    s[i] = mul(mul(x2, x2), mul(x2, x))
+  }
+}
+
+law add_comm(a: U64, b: U64): add(a, b) == add(b, a)
+  proof by
+    unfold add
+    simp [Nat.add_comm]
+
+law mul_one(a: U64): canonical(mul(a, 1)) == canonical(a)
+"
+
+#guard prog goldilocks ==
+"(const P: U64 18446744069414584321:u64)
+(const EPS: U64 4294967295:u64)
+(data Pair(val lo: U64, val hi: U64))
+(fun reduce128(lo: U64, hi: U64): U64 {(val hiHi (>> hi 32)); (val hiLo (& hi EPS)); (var t0 (-% lo hiHi)); (if (> hiHi lo) {(= t0 (-% t0 EPS))}); (val t1 (*% hiLo EPS)); (var t2 (+% t0 t1)); (if (< t2 t1) {(= t2 (+% t2 EPS))}); (return t2)})
+(export fun add(a: U64, b: U64): U64 {(val s (+% a b)); (val c (< s a)); (var r (+% s (*% (.toU64 c) EPS))); (if (>= r P) {(= r (-% r P))}); (return r)})
+(export fun mul(a: U64, b: U64): U64 = (call reduce128 (*% a b) (call mulHi a b)))
+(fun canonical(x: U64): U64 = (when ((>= x P) -> (- x P)) (else -> x)))
+(fun sbox(s: &mut Array<U64, 12>) {(for i 0 12 {(val x (idx s i)); (val x2 (call mul x x)); (= (idx s i) (call mul (call mul x2 x2) (call mul x2 x)))})})
+(law add_comm(a: U64, b: U64): (== (call add a b) (call add b a)) proof[unfold add
+simp [Nat.add_comm]])
+(law mul_one(a: U64): (== (call canonical (call mul a 1)) (call canonical a)))"
+
 /-! ## Scale: long inputs must not overflow the stack -/
+
+def bigArray (n : Nat) : String :=
+  "const RC: Array<U64, " ++ toString n ++ "> = [\n" ++
+    String.join ((List.range n).map fun i => s!"  0x{i}u64,\n") ++ "]\n"
+
+#guard (match Parser.parseProgram (bigArray 5000) with
+  | .ok ⟨[.const { value := .arrayLit _ es, .. }]⟩ => es.length == 5000
+  | _ => false)
+
+def manyStmts (n : Nat) : String :=
+  "fun f(): U64 {\n  var x = 0u64\n" ++
+    String.join ((List.range n).map fun i => s!"  x = x +% {i}u64 *% rotl(x, 3u32)\n") ++
+    "  return x\n}\n"
+
+#guard (match Parser.parseProgram (manyStmts 5000) with
+  | .ok ⟨[.func { body := .block _ ss, .. }]⟩ => ss.length == 5002
+  | _ => false)
 
 #guard (match Lexer.tokenize (String.join (List.replicate 20000 "a /* c */ +% 0x1u8 // x\n")) with
   | .ok ts => ts.size == 20000 * 4 + 1
