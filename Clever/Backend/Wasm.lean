@@ -20,6 +20,8 @@ structure Options where
   stackSize : Nat := 65536
   /-- Bytes above `__heap_base` that the initial memory must cover. -/
   heapReserve : Nat := 65536
+  /-- Emit the `name` custom section. -/
+  names : Bool := true
   deriving Repr, Inhabited
 
 def pageSize : Nat := 65536
@@ -636,9 +638,13 @@ def emitWasmWith (opts : Options) (m : Flow.Module) : Except String ByteArray :=
   let dataSec := if segs.isEmpty then ByteArray.empty else
     Enc.section_ 11 (Enc.vec (segs.map fun (d, (_, a)) =>
       Enc.byte 0x00 ++ Enc.i32ConstExpr a ++ Enc.uleb d.bytes.size ++ ⟨d.bytes⟩))
+  let fnNames := m.imports.map (·.name) ++ m.funcs.map (·.name)
+  let nameSec := if !opts.names then ByteArray.empty else
+    let sub := Enc.vec (fnNames.zipIdx.map fun (n, k) => Enc.uleb k ++ Enc.name n)
+    Enc.section_ 0 (Enc.name "name" ++ Enc.byte 0x01 ++ Enc.uleb sub.size ++ sub)
   let header : ByteArray := ⟨#[0x00, 0x61, 0x73, 0x6D, 0x01, 0x00, 0x00, 0x00]⟩
   pure (header ++ typeSec ++ importSec ++ funcSec ++ memSec ++ globalSec ++ exportSec
-    ++ codeSec ++ dataSec)
+    ++ codeSec ++ dataSec ++ nameSec)
 
 /-- Encode a module legalized for `Target.wasm` as a wasm 1.0 binary (+ multi-value).
 
