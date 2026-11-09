@@ -1,0 +1,183 @@
+import Clever.Syntax.Parser
+import Clever.Core.Elab
+import Clever.Core.Ownership
+import Clever.Flow.Lower
+import Clever.Flow.Legalize
+import Clever.Flow.Interp
+import Clever.Backend.C
+import Clever.Backend.Wasm
+import Clever.Backend.LeanModel
+import Clever.Backend.WGSL
+
+/-!
+# Clever.Driver — pipeline wiring
+
+```
+src ─parse─▶ AST ─elab─▶ Core ─ownership─▶ Core ─lower─▶ Flow ─legalize t─▶ Flow_t ─▶ backend
+                           └──────────────────────────────▶ LeanModel
+```
+Every stage returns `Except String`; stage errors are `"line:col: message"` or a plain
+message. `Driver.formatError` prefixes the file name. Also parses `clever run` arguments
+(`parseValue`).
+
+Owner: integrator.
+-/
+
+namespace Clever.Driver
+
+open Clever.Core (Value Ty Width RecordEnv)
+open Clever.Flow (Target)
+
+/-- `file:line:col: msg` for positioned errors, `file: msg` otherwise. -/
+def formatError (file : String) (e : String) : String :=
+  match e.toList.head? with
+  | some c => if c.isDigit then s!"{file}:{e}" else s!"{file}: {e}"
+  | none => s!"{file}: error"
+
+/-- Source → surface AST. -/
+def parse (src : String) : Except String Syntax.Program :=
+  Syntax.Parser.parseProgram src
+
+/-- Source → checked Core (parse, elaborate, ownership check). -/
+def frontend (src : String) : Except String Core.Program := do
+  let ast ← parse src
+  let core ← Core.Elab.elabProgram ast
+  Core.Ownership.checkProgram core
+  pure core
+
+/-- Core → Flow legalized for target `t`. -/
+def toFlow (core : Core.Program) (t : Target) : Except String Flow.Module := do
+  let m ← Flow.Lower.lowerProgram core
+  Flow.Legalize.legalize t m
+
+def compileC (src : String) : Except String String := do
+  let core ← frontend src
+  Backend.C.emitC (← toFlow core .c)
+
+def compileWasm (src : String) : Except String ByteArray := do
+  let core ← frontend src
+  Backend.Wasm.emitWasm (← toFlow core .wasm)
+
+def compileWGSL (src : String) : Except String String := do
+  let core ← frontend src
+  Backend.WGSL.emitWGSL (← toFlow core .wgsl)
+
+def compileLean (src : String) (moduleName : String) : Except String String := do
+  let core ← frontend src
+  Backend.LeanModel.emitLeanModel core moduleName
+
+/-! ## `clever run` argument syntax
+
+Arguments are written like Clever literals: `42`, `0xFF`, `1_000` (typed by the parameter),
+`true`/`false`, `()`, arrays `[1, 2, 3]` (nested allowed), records `R(1, [2, 3])` (positional,
+or just `(1, [2, 3])`). Borrowed parameters take the pointee value. No spaces are required;
+the whole argument must be one shell word (quote it). -/
+
+/-- Untyped argument tree. -/
+inductive ArgTree where
+  | atom (s : String)
+  | list (xs : List ArgTree)
+  | ctor (name : String) (xs : List ArgTree)
+  deriving Repr, Inhabited
+
+private def isAtomChar (c : Char) : Bool := c.isAlphanum || c == '_'
+
+mutual
+private partial def parseTree (cs : List Char) : Except String (ArgTree × List Char) :=
+  match cs.dropWhile (·.isWhitespace) with
+  | '[' :: rest => do
+    let (xs, rest) ← parseSeq rest ']'
+    pure (.list xs, rest)
+  | '(' :: rest => do
+    let (xs, rest) ← parseSeq rest ')'
+    pure (.ctor "" xs, rest)
+  | cs =>
+    let tok := cs.takeWhile isAtomChar
+    if tok.isEmpty then .error s!"bad argument near `{String.ofList (cs.take 10)}`"
+    else
+      let rest := cs.drop tok.length
+      match rest with
+      | '(' :: rest' => do
+        let (xs, rest'') ← parseSeq rest' ')'
+        pure (.ctor (String.ofList tok) xs, rest'')
+      | _ => pure (.atom (String.ofList tok), rest)
+
+private partial def parseSeq (cs : List Char) (close : Char) :
+    Except String (List ArgTree × List Char) :=
+  match cs.dropWhile (·.isWhitespace) with
+  | c :: rest => if c == close then pure ([], rest) else go (c :: rest) []
+  | [] => .error s!"missing `{close}` in argument"
+where
+  go (cs : List Char) (acc : List ArgTree) : Except String (List ArgTree × List Char) := do
+    let (t, rest) ← parseTree cs
+    match rest.dropWhile (·.isWhitespace) with
+    | ',' :: rest' => go rest' (acc ++ [t])
+    | c :: rest' => if c == close then pure (acc ++ [t], rest')
+                    else .error s!"expected `,` or `{close}` in argument, got `{c}`"
+    | [] => .error s!"missing `{close}` in argument"
+end
+
+/-- Parse a natural-number literal: decimal, `0x` hex or `0b` binary, `_` separators,
+optional `u8`…`u128` suffix (ignored; the parameter type decides). -/
+def parseNat? (s : String) : Option Nat :=
+  let s := s.replace "_" ""
+  let s := ["u128", "u64", "u32", "u16", "u8"].foldl
+    (fun s suf => if s.endsWith suf then (s.dropEnd suf.length).toString
+                  else s) s
+  let digits (base : Nat) (cs : List Char) : Option Nat :=
+    if cs.isEmpty then none else
+    cs.foldl (fun acc c => acc.bind fun a =>
+      let d? := if c.isDigit then some (c.toNat - '0'.toNat)
+        else if 'a' ≤ c && c ≤ 'f' then some (c.toNat - 'a'.toNat + 10)
+        else if 'A' ≤ c && c ≤ 'F' then some (c.toNat - 'A'.toNat + 10)
+        else none
+      d?.bind fun d => if d < base then some (a * base + d) else none) (some 0)
+  match s.toList with
+  | '0' :: 'x' :: cs | '0' :: 'X' :: cs => digits 16 cs
+  | '0' :: 'b' :: cs | '0' :: 'B' :: cs => digits 2 cs
+  | cs => digits 10 cs
+
+/-- Check an argument tree against a Core type. -/
+partial def treeToValue (env : RecordEnv) : Ty → ArgTree → Except String Value
+  | .bool, .atom "true" => pure (.bool true)
+  | .bool, .atom "false" => pure (.bool false)
+  | .unit, .ctor "" [] => pure .unit
+  | .uint w, .atom s =>
+    match parseNat? s with
+    | some n => if w.fits n then pure (.uint w n)
+                else .error s!"argument {s} does not fit in {w.typeName}"
+    | none => .error s!"bad integer argument `{s}`"
+  | .array e n, .list xs => do
+    if xs.length != n then .error s!"expected {n} array elements, got {xs.length}"
+    pure (.array e (← xs.mapM (treeToValue env e)))
+  | .record r, .ctor name xs => do
+    if name != "" && name != r then .error s!"expected a {r}, got {name}(..)"
+    let some d := env.find? r | .error s!"unknown record {r}"
+    if xs.length != d.fields.length then
+      .error s!"{r} has {d.fields.length} fields, got {xs.length}"
+    pure (.record r (← (d.fields.zip xs).mapM fun (f, x) => treeToValue env f.ty x))
+  | t, x => .error s!"argument {repr x} does not match type {t}"
+
+/-- Parse one `clever run` argument for a parameter of type `ty`. -/
+def parseValue (env : RecordEnv) (ty : Ty) (s : String) : Except String Value := do
+  let (t, rest) ← parseTree s.toList
+  unless rest.all (·.isWhitespace) do
+    .error s!"trailing characters in argument `{s}`"
+  treeToValue env ty t
+
+/-- `clever run`: compile `src` for the interpreter and call `fn` with the given arguments. -/
+def run (src : String) (fn : String) (args : List String) :
+    Except String Flow.Interp.RunResult := do
+  let core ← frontend src
+  let some f := core.findFunc? fn | .error s!"no function named `{fn}`"
+  if f.isExtern then .error s!"`{fn}` is extern; cannot run it"
+  if args.length != f.params.length then
+    .error s!"`{fn}` takes {f.params.length} arguments, got {args.length}"
+  let vals ← (f.params.zip args).mapM fun (p, a) =>
+    match parseValue core.recordEnv p.ty a with
+    | .ok v => .ok v
+    | .error e => .error s!"parameter `{p.name}`: {e}"
+  let m ← toFlow core .interp
+  Flow.Interp.runFunction core m fn vals
+
+end Clever.Driver

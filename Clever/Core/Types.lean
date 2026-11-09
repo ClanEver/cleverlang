@@ -1,0 +1,281 @@
+/-!
+# Clever.Core.Types — semantic types of Clever v0
+
+Shared by Elab, Ownership, Lower, LeanModel and the interpreter's marshalling.
+
+* `Width` — the unsigned integer widths (`U8 … U128`).
+* `Ty` — resolved types. There is **no reference type**: borrows (`&T`, `&mut T`) are a
+  property of a parameter (`Core.BorrowMode`), never of a value. A borrowed parameter's `Ty`
+  is the pointee type.
+* `DataDef` / `RecordEnv` — record definitions, needed to compute layouts.
+* Memory layout (`Ty.sizeOf`, `Ty.alignOf`, `fieldOffset`) — the single source of truth for
+  how arrays and records are laid out in memory. Lower, the interpreter, the C printer and the
+  wasm emitter must all use these functions so data passed across the C/wasm ABI agrees.
+* `Value` — compile-time values (folded `const`s; interpreter inputs and outputs).
+-/
+
+namespace Clever.Core
+
+/-- Unsigned integer widths. -/
+inductive Width where
+  | w8 | w16 | w32 | w64 | w128
+  deriving Repr, BEq, Inhabited, DecidableEq, Hashable, Ord
+
+namespace Width
+
+def bits : Width → Nat
+  | .w8 => 8 | .w16 => 16 | .w32 => 32 | .w64 => 64 | .w128 => 128
+
+def bytes (w : Width) : Nat := w.bits / 8
+
+def ofBits? : Nat → Option Width
+  | 8 => some .w8 | 16 => some .w16 | 32 => some .w32 | 64 => some .w64 | 128 => some .w128
+  | _ => none
+
+def all : List Width := [.w8, .w16, .w32, .w64, .w128]
+
+/-- `2^bits`. -/
+def modulus (w : Width) : Nat := 2 ^ w.bits
+
+/-- Largest representable value, `2^bits - 1`. -/
+def maxVal (w : Width) : Nat := w.modulus - 1
+
+/-- Does the natural number `n` fit in this width? -/
+def fits (w : Width) (n : Nat) : Bool := n < w.modulus
+
+/-- Reduce modulo `2^bits` (wrapping semantics). -/
+def wrap (w : Width) (n : Nat) : Nat := n % w.modulus
+
+/-- The width with twice as many bits (used by `mulWide`); `none` for `w128`. -/
+def double? : Width → Option Width
+  | .w8 => some .w16 | .w16 => some .w32 | .w32 => some .w64 | .w64 => some .w128
+  | .w128 => none
+
+/-- Surface type name: `U8`, …, `U128`. -/
+def typeName (w : Width) : String := s!"U{w.bits}"
+
+/-- Is `a` strictly narrower than `b`? -/
+def lt (a b : Width) : Bool := a.bits < b.bits
+
+def le (a b : Width) : Bool := a.bits ≤ b.bits
+
+instance : ToString Width := ⟨typeName⟩
+
+end Width
+
+/-- Resolved Clever types. All v0 types are value types (copied on assignment / by-value pass). -/
+inductive Ty where
+  | bool
+  | uint (w : Width)
+  | unit
+  /-- `Array<elem, len>`: fixed length, `len` already resolved to a number. -/
+  | array (elem : Ty) (len : Nat)
+  /-- A record declared with `data name(...)`; look its fields up in the `RecordEnv`. -/
+  | record (name : String)
+  deriving Repr, BEq, Inhabited, Hashable
+
+namespace Ty
+
+def u8 : Ty := .uint .w8
+def u16 : Ty := .uint .w16
+def u32 : Ty := .uint .w32
+def u64 : Ty := .uint .w64
+def u128 : Ty := .uint .w128
+
+/-- The integer width, if this is an unsigned integer type. -/
+def width? : Ty → Option Width
+  | .uint w => some w
+  | _ => none
+
+def isUInt : Ty → Bool
+  | .uint _ => true
+  | _ => false
+
+def isBool : Ty → Bool
+  | .bool => true
+  | _ => false
+
+def isUnit : Ty → Bool
+  | .unit => true
+  | _ => false
+
+/-- Scalars are passed in registers / SSA values: `Bool`, `U*`, `Unit`. -/
+def isScalar : Ty → Bool
+  | .bool | .uint _ | .unit => true
+  | _ => false
+
+/-- Aggregates live in memory in Flow: arrays and records. -/
+def isAggregate (t : Ty) : Bool := !t.isScalar
+
+/-- Element type and length, if this is an array type. -/
+def array? : Ty → Option (Ty × Nat)
+  | .array e n => some (e, n)
+  | _ => none
+
+/-- Surface syntax for the type, for error messages and the Lean model. -/
+partial def toString : Ty → String
+  | .bool => "Bool"
+  | .uint w => w.typeName
+  | .unit => "Unit"
+  | .array e n => s!"Array<{toString e}, {n}>"
+  | .record n => n
+
+instance : ToString Ty := ⟨toString⟩
+
+/-- Parse a built-in scalar type name (`Bool`, `U8`…`U128`, `Unit`). Record names and
+`Array<…>` are resolved by Elab. -/
+def builtin? : String → Option Ty
+  | "Bool" => some .bool
+  | "U8" => some u8 | "U16" => some u16 | "U32" => some u32 | "U64" => some u64
+  | "U128" => some u128
+  | "Unit" => some .unit
+  | _ => none
+
+end Ty
+
+/-- One field of a record definition. -/
+structure FieldDef where
+  name : String
+  ty   : Ty
+  deriving Repr, BEq, Inhabited
+
+/-- A resolved `data` declaration. Field order is declaration order (also the memory order
+and the positional-construction order). -/
+structure DataDef where
+  name   : String
+  fields : List FieldDef
+  deriving Repr, BEq, Inhabited
+
+namespace DataDef
+
+/-- Index and type of a field by name. -/
+def field? (d : DataDef) (f : String) : Option (Nat × Ty) :=
+  go d.fields 0
+where
+  go : List FieldDef → Nat → Option (Nat × Ty)
+    | [], _ => none
+    | x :: xs, i => if x.name == f then some (i, x.ty) else go xs (i + 1)
+
+end DataDef
+
+/-- All record definitions of a program, looked up by name. Elab guarantees that records are
+not (directly or indirectly) recursive, so layout computations terminate. -/
+abbrev RecordEnv := List DataDef
+
+def RecordEnv.find? (env : RecordEnv) (name : String) : Option DataDef :=
+  List.find? (·.name == name) env
+
+/-! ## Memory layout
+
+Scalars: `Bool` = 1 byte (0 or 1), `U8..U128` = `bits/8` bytes, little-endian, naturally
+aligned (U128 aligned to 16). `Unit` = 0 bytes, alignment 1.
+Arrays: `len` consecutive elements, stride = `sizeOf elem` (always a multiple of its alignment).
+Records: fields in declaration order, each at the next offset aligned to its alignment; the
+total size is rounded up to the record's alignment (= max field alignment, at least 1).
+This matches C struct layout for the corresponding `uintN_t` / `unsigned __int128` fields. -/
+
+/-- Round `n` up to a multiple of `a` (`a > 0`). -/
+def alignUp (n a : Nat) : Nat := if a == 0 then n else (n + a - 1) / a * a
+
+mutual
+/-- Byte size of a value of type `t` in memory. Unknown record names have size 0
+(Elab never produces them). -/
+partial def Ty.sizeOf (env : RecordEnv) : Ty → Nat
+  | .bool => 1
+  | .uint w => w.bytes
+  | .unit => 0
+  | .array e n => n * Ty.sizeOf env e
+  | .record r =>
+    match env.find? r with
+    | none => 0
+    | some d =>
+      let (end_, al) := d.fields.foldl (fun (off, al) f =>
+        let fa := Ty.alignOf env f.ty
+        (alignUp off fa + Ty.sizeOf env f.ty, max al fa)) (0, 1)
+      alignUp end_ al
+
+/-- Alignment (bytes) of type `t`. -/
+partial def Ty.alignOf (env : RecordEnv) : Ty → Nat
+  | .bool => 1
+  | .uint w => w.bytes
+  | .unit => 1
+  | .array e _ => Ty.alignOf env e
+  | .record r =>
+    match env.find? r with
+    | none => 1
+    | some d => d.fields.foldl (fun al f => max al (Ty.alignOf env f.ty)) 1
+end
+
+/-- Byte offsets of every field of record `d`, in declaration order. -/
+def fieldOffsets (env : RecordEnv) (d : DataDef) : List Nat :=
+  let (_, offs) := d.fields.foldl (fun (off, acc) f =>
+    let o := alignUp off (Ty.alignOf env f.ty)
+    (o + Ty.sizeOf env f.ty, acc ++ [o])) (0, [])
+  offs
+
+/-- Byte offset of field number `idx` of record `d` (0 if out of range). -/
+def fieldOffset (env : RecordEnv) (d : DataDef) (idx : Nat) : Nat :=
+  (fieldOffsets env d).getD idx 0
+
+/-! ## Values -/
+
+/-- Fully evaluated values: folded constants, interpreter arguments and results.
+Invariant (checked by `Value.hasType`): `uint w n` has `n < 2^w.bits`. -/
+inductive Value where
+  | bool (b : Bool)
+  | uint (w : Width) (n : Nat)
+  | unit
+  /-- Array value; `elemTy` is kept so empty arrays are still typed. -/
+  | array (elemTy : Ty) (elems : List Value)
+  /-- Record value; fields in declaration order. -/
+  | record (name : String) (fields : List Value)
+  deriving Repr, BEq, Inhabited
+
+namespace Value
+
+/-- The type of a value. -/
+def ty : Value → Ty
+  | .bool _ => .bool
+  | .uint w _ => .uint w
+  | .unit => .unit
+  | .array e xs => .array e xs.length
+  | .record n _ => .record n
+
+/-- Does the value fit the type (widths in range, array lengths, record field types)? -/
+partial def hasType (env : RecordEnv) : Value → Ty → Bool
+  | .bool _, .bool => true
+  | .uint w n, .uint w' => w == w' && w.fits n
+  | .unit, .unit => true
+  | .array e xs, .array e' n => e == e' && xs.length == n && xs.all (hasType env · e)
+  | .record r fs, .record r' =>
+    r == r' && match env.find? r with
+      | none => false
+      | some d => fs.length == d.fields.length &&
+          (fs.zip d.fields).all (fun (v, f) => hasType env v f.ty)
+  | _, _ => false
+
+/-- The zero value of a type (`false`, `0`, `()`, arrays/records of zeros). -/
+partial def zero (env : RecordEnv) : Ty → Value
+  | .bool => .bool false
+  | .uint w => .uint w 0
+  | .unit => .unit
+  | .array e n => .array e (List.replicate n (zero env e))
+  | .record r =>
+    match env.find? r with
+    | none => .record r []
+    | some d => .record r (d.fields.map (zero env ·.ty))
+
+/-- Surface-like rendering: `true`, `42`, `()`, `[1, 2]`, `R(1, 2)`. Used by `clever run`
+output and test expectations, so keep it stable. -/
+partial def render : Value → String
+  | .bool b => if b then "true" else "false"
+  | .uint _ n => s!"{n}"
+  | .unit => "()"
+  | .array _ xs => "[" ++ ", ".intercalate (xs.map render) ++ "]"
+  | .record n fs => n ++ "(" ++ ", ".intercalate (fs.map render) ++ ")"
+
+instance : ToString Value := ⟨render⟩
+
+end Value
+
+end Clever.Core

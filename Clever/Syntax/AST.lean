@@ -1,0 +1,269 @@
+import Clever.Syntax.Token
+
+/-!
+# Clever.Syntax.AST — surface syntax tree for Clever v0
+
+Produced by `Parser.parseProgram`, consumed by `Core.Elab`. The AST is *untyped* and close to
+the source text: names are unresolved strings, literals keep their optional suffix, and
+constructs that need type information to disambiguate are kept generic:
+
+* `Name(args)` is always `Expr.call`; Elab decides whether `Name` is a function, an intrinsic
+  (`mulHi`, `mulWide`, `rotl`, `rotr`) or a record constructor (`data Name(...)`).
+* `e.m(args)` is always `Expr.methodCall`; Elab resolves casts (`toU8`..`toU128`,
+  `truncU8`..`truncU64`, Bool `toU8`..`toU128`), and `copy(field = v, ...)` on records.
+* A block's value is its last statement when that statement is `Stmt.expr`; otherwise `Unit`.
+
+Every node carries the `Pos` of its first token. Use `Expr.pos` / `Stmt.pos` to get it.
+-/
+
+namespace Clever.Syntax
+
+/-- How a parameter is passed. `own` = by value (copied), `ref` = `&T`, `refMut` = `&mut T`. -/
+inductive BorrowKind where
+  | own | ref | refMut
+  deriving Repr, BEq, Inhabited, DecidableEq
+
+/-- Length of an `Array<T, N>`: a literal or the name of a top-level `const` of integer type. -/
+inductive ArrayLen where
+  | lit (n : Nat)
+  | name (pos : Pos) (n : String)
+  deriving Repr, BEq, Inhabited
+
+/-- Surface types. Built-in names (`Bool U8 U16 U32 U64 U128 Unit`) and record names are both
+`named`; Elab resolves them. Borrows (`&T`, `&mut T`) only appear on parameters and are stored
+in `Param.mode`, not here. -/
+inductive TypeExpr where
+  | named (pos : Pos) (name : String)
+  | array (pos : Pos) (elem : TypeExpr) (len : ArrayLen)
+  deriving Repr, BEq, Inhabited
+
+def TypeExpr.pos : TypeExpr → Pos
+  | .named p _ | .array p _ _ => p
+
+/-- Unary operators: `-e` (negation), `!e` (logical not), `~e` (bitwise not). -/
+inductive UnOp where
+  | neg | not | bnot
+  deriving Repr, BEq, Inhabited, DecidableEq
+
+/-- Binary operators, exactly as written. Precedence (high → low), all left-associative:
+1. `* / % *%`
+2. `+ - +% -%`
+3. `<< >>`
+4. `&`
+5. `^`
+6. `|`
+7. `< <= > >=`
+8. `== !=`
+9. `&&`
+10. `||`
+(Bitwise ops bind tighter than comparisons, unlike C; this is deliberate: `x & m == 0` means
+`(x & m) == 0`.) -/
+inductive BinOp where
+  | add | sub | mul                   -- checked: trap on overflow
+  | addWrap | subWrap | mulWrap       -- `+% -% *%`: modular
+  | div | rem                         -- trap on zero divisor
+  | band | bor | bxor                 -- `& | ^`
+  | shl | shr                         -- trap if amount >= width; `>>` is logical (unsigned)
+  | eq | ne | lt | le | gt | ge
+  | and | or                          -- short-circuit `&& ||`
+  deriving Repr, BEq, Inhabited, DecidableEq
+
+def BinOp.toString : BinOp → String
+  | .add => "+" | .sub => "-" | .mul => "*" | .addWrap => "+%" | .subWrap => "-%"
+  | .mulWrap => "*%" | .div => "/" | .rem => "%" | .band => "&" | .bor => "|" | .bxor => "^"
+  | .shl => "<<" | .shr => ">>" | .eq => "==" | .ne => "!=" | .lt => "<" | .le => "<="
+  | .gt => ">" | .ge => ">=" | .and => "&&" | .or => "||"
+
+/-- Binding power for the precedence-climbing parser (higher binds tighter). -/
+def BinOp.prec : BinOp → Nat
+  | .mul | .div | .rem | .mulWrap => 10
+  | .add | .sub | .addWrap | .subWrap => 9
+  | .shl | .shr => 8
+  | .band => 7
+  | .bxor => 6
+  | .bor => 5
+  | .lt | .le | .gt | .ge => 4
+  | .eq | .ne => 3
+  | .and => 2
+  | .or => 1
+
+mutual
+/-- Surface expressions. -/
+inductive Expr where
+  /-- `123`, `0xFFu8`, `1_000u64`. `value` is exact; Elab range-checks against the type. -/
+  | intLit (pos : Pos) (value : Nat) (suffix : Option IntSuffix)
+  | boolLit (pos : Pos) (value : Bool)
+  /-- `()` -/
+  | unitLit (pos : Pos)
+  /-- A variable, parameter or constant reference. -/
+  | ident (pos : Pos) (name : String)
+  | unary (pos : Pos) (op : UnOp) (arg : Expr)
+  | binary (pos : Pos) (op : BinOp) (lhs rhs : Expr)
+  /-- `f(a, b)`, `mulHi(a, b)`, `R(a, b)`, `R(f1 = a, f2 = b)`. -/
+  | call (pos : Pos) (callee : String) (args : List Arg)
+  /-- `recv.method(args)`: `x.toU64()`, `x.truncU32()`, `r.copy(f2 = b)`. -/
+  | methodCall (pos : Pos) (recv : Expr) (method : String) (args : List Arg)
+  /-- `recv.name` (record field read). -/
+  | field (pos : Pos) (recv : Expr) (name : String)
+  /-- `arr[idx]` -/
+  | index (pos : Pos) (arr : Expr) (idx : Expr)
+  /-- `if (cond) thenB else elseB`. Branches are usually `Expr.block`. `else if` chains nest an
+  `ifE` in `elseB`. `elseB = none` is only valid when the `if` is used as a statement. -/
+  | ifE (pos : Pos) (cond : Expr) (thenB : Expr) (elseB : Option Expr)
+  /-- `when { c1 -> e1  c2 -> e2  else -> e3 }` (subject-less). -/
+  | whenE (pos : Pos) (arms : List WhenArm) (elseB : Option Expr)
+  /-- `{ stmts }`; value = last statement if it is `Stmt.expr`, else `Unit`. -/
+  | block (pos : Pos) (stmts : List Stmt)
+  /-- `[e1, e2, ...]` -/
+  | arrayLit (pos : Pos) (elems : List Expr)
+  /-- `[e; N]` — N copies of `e`. -/
+  | arrayRepeat (pos : Pos) (elem : Expr) (count : ArrayLen)
+
+/-- A call argument: positional (`name = none`) or named (`f = e`). -/
+inductive Arg where
+  | mk (pos : Pos) (name : Option String) (value : Expr)
+
+/-- One `cond -> body` arm of a `when`. -/
+inductive WhenArm where
+  | mk (pos : Pos) (cond : Expr) (body : Expr)
+
+/-- Assignment targets: `x`, `a[i]`, `a[i][j]`, `r.f` (Elab rejects field assignment in v0
+since record fields are `val`). -/
+inductive LValue where
+  | var (pos : Pos) (name : String)
+  | index (pos : Pos) (base : LValue) (idx : Expr)
+  | field (pos : Pos) (base : LValue) (name : String)
+
+/-- Statements. -/
+inductive Stmt where
+  /-- `val x = e` / `val x: T = e` (immutable binding). -/
+  | valDecl (pos : Pos) (name : String) (ty : Option TypeExpr) (init : Expr)
+  /-- `var x = e` / `var x: T = e` (mutable binding). -/
+  | varDecl (pos : Pos) (name : String) (ty : Option TypeExpr) (init : Expr)
+  /-- `target = value`, or with `op = some o` the compound form `target o= value`. -/
+  | assign (pos : Pos) (target : LValue) (op : Option BinOp) (value : Expr)
+  /-- `for (i in lo until hi) { body }` with optional `i: T` annotation (`T` is U32 or U64). -/
+  | forRange (pos : Pos) (var : String) (ty : Option TypeExpr) (lo hi : Expr) (body : List Stmt)
+  /-- `return` / `return e` -/
+  | ret (pos : Pos) (value : Option Expr)
+  /-- Expression statement (also `if`/`when` used as statements, and a block's tail value). -/
+  | expr (pos : Pos) (e : Expr)
+end
+
+deriving instance Repr for Expr, Arg, WhenArm, LValue, Stmt
+deriving instance BEq for Expr, Arg, WhenArm, LValue, Stmt
+
+instance : Inhabited Expr := ⟨.unitLit {}⟩
+instance : Inhabited Arg := ⟨.mk {} none default⟩
+instance : Inhabited WhenArm := ⟨.mk {} default default⟩
+instance : Inhabited LValue := ⟨.var {} ""⟩
+instance : Inhabited Stmt := ⟨.expr {} default⟩
+
+def Expr.pos : Expr → Pos
+  | .intLit p .. | .boolLit p .. | .unitLit p | .ident p .. | .unary p .. | .binary p ..
+  | .call p .. | .methodCall p .. | .field p .. | .index p .. | .ifE p .. | .whenE p ..
+  | .block p .. | .arrayLit p .. | .arrayRepeat p .. => p
+
+def Arg.pos : Arg → Pos | .mk p _ _ => p
+def Arg.name : Arg → Option String | .mk _ n _ => n
+def Arg.value : Arg → Expr | .mk _ _ v => v
+
+def WhenArm.pos : WhenArm → Pos | .mk p _ _ => p
+def WhenArm.cond : WhenArm → Expr | .mk _ c _ => c
+def WhenArm.body : WhenArm → Expr | .mk _ _ b => b
+
+def LValue.pos : LValue → Pos
+  | .var p _ | .index p _ _ | .field p _ _ => p
+
+/-- The variable at the root of an lvalue (`a` in `a[i][j]`). -/
+def LValue.root : LValue → String
+  | .var _ n => n
+  | .index _ b _ | .field _ b _ => b.root
+
+def Stmt.pos : Stmt → Pos
+  | .valDecl p .. | .varDecl p .. | .assign p .. | .forRange p .. | .ret p .. | .expr p .. => p
+
+/-- A function parameter: `name: T`, `name: &T`, `name: &mut T`. -/
+structure Param where
+  pos  : Pos
+  name : String
+  mode : BorrowKind := .own
+  ty   : TypeExpr
+  deriving Repr, BEq, Inhabited
+
+/-- A record field: `val name: T` (v0 only has `val` fields; `mutable` is reserved for `var`). -/
+structure FieldDecl where
+  pos     : Pos
+  name    : String
+  ty      : TypeExpr
+  mutable : Bool := false
+  deriving Repr, BEq, Inhabited
+
+/-- Function body forms. -/
+inductive FunBody where
+  /-- `fun f(...): T = expr` -/
+  | expr (e : Expr)
+  /-- `fun f(...): T { stmts }` -/
+  | block (pos : Pos) (stmts : List Stmt)
+  /-- `extern fun f(...): T` (no body). -/
+  | none
+  deriving Repr, BEq, Inhabited
+
+/-- `[export|extern] fun name(params): ret body`. `ret = none` means `Unit` for block bodies;
+for expression bodies Elab may infer it from the expression. -/
+structure FunDecl where
+  pos      : Pos
+  name     : String
+  params   : List Param
+  ret      : Option TypeExpr
+  body     : FunBody
+  isExport : Bool := false
+  isExtern : Bool := false
+  deriving Repr, BEq, Inhabited
+
+/-- `law name(params): claim  proof by <tactics>`. `claim` must elaborate to `Bool`.
+`proof` is the raw Lean tactic text (from `Tok.proofText`), `none` if absent. -/
+structure LawDecl where
+  pos      : Pos
+  name     : String
+  params   : List Param
+  claim    : Expr
+  proof    : Option String := none
+  proofPos : Pos := {}
+  deriving Repr, BEq, Inhabited
+
+/-- `const NAME: T = expr` -/
+structure ConstDecl where
+  pos   : Pos
+  name  : String
+  ty    : TypeExpr
+  value : Expr
+  deriving Repr, BEq, Inhabited
+
+/-- `data Name(val f1: T1, val f2: T2)` -/
+structure DataDecl where
+  pos    : Pos
+  name   : String
+  fields : List FieldDecl
+  deriving Repr, BEq, Inhabited
+
+/-- A top-level declaration. -/
+inductive Decl where
+  | const (d : ConstDecl)
+  | data (d : DataDecl)
+  | func (d : FunDecl)
+  | law (d : LawDecl)
+  deriving Repr, BEq, Inhabited
+
+def Decl.name : Decl → String
+  | .const d => d.name | .data d => d.name | .func d => d.name | .law d => d.name
+
+def Decl.pos : Decl → Pos
+  | .const d => d.pos | .data d => d.pos | .func d => d.pos | .law d => d.pos
+
+/-- A parsed `.clv` file: declarations in source order (declarations may refer to later ones). -/
+structure Program where
+  decls : List Decl
+  deriving Repr, BEq, Inhabited
+
+end Clever.Syntax

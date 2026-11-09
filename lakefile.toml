@@ -1,0 +1,10 @@
+name = "clever"
+version = "0.1.0"
+defaultTargets = ["Clever", "clever"]
+
+[[lean_lib]]
+name = "Clever"
+
+[[lean_exe]]
+name = "clever"
+root = "Main"
