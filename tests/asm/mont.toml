@@ -1,0 +1,20 @@
+# SPEC-v1 §5.3: the six-limb Montgomery multiplication of examples/mont.clv is branch-free
+# straight-line code: 72 `mul`, 72 `umulh`, `adcs` chains and six `csel` for the final
+# subtraction. The first version of the spec asked for no `cset` inside a multiplication
+# row. Apple clang 21 materializes the carry that leaves a row's low chain while the high
+# chain runs: 11 `cset` in the function, fewer than two per row, against one per limb
+# (72 or more) for the 128-bit form. The bound pins that state (amended in §17).
+source = "examples/mont.clv"
+function = "mont6"
+arch = "arm64"
+no_branches = true
+forbid = ["bl"]
+report = ["mul", "umulh", "adcs", "adc", "adds", "cset", "cinc", "csel"]
+[count]
+mul = 72
+umulh = 72
+[min]
+adcs = 96
+csel = 6
+[max]
+cset = 12

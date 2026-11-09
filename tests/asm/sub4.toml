@@ -1,0 +1,11 @@
+# SPEC-v1 §5.3: a four-limb subtract written with subBorrow is one `subs` and three `sbcs`.
+source = "tests/cases/carry_basic.clv"
+function = "sub4"
+arch = "arm64"
+sequence = ["subs", "sbcs", "sbcs", "sbcs"]
+nothing_between = ["cset", "sbc", "cinc"]
+no_branches = true
+[count]
+subs = 1
+sbcs = 3
+cset = 1
