@@ -15,6 +15,39 @@ Two layers:
 * the host interface (`runFunction`): calls a function with Core-level `Value` arguments,
   marshalling aggregates into memory per the Lower calling convention, and converting results
   back. This is what `clever run` and the differential test runner use.
+
+## How it works
+`callFunc` first **checks and compiles** the whole module (`compileModule`): every local,
+label, callee, data segment and operand type is resolved and checked against the typing rules
+of `IR.lean` (exact and relaxed forms), and every temp (`mutable = false`) must have at most
+one defining instruction. An ill-formed module is an error (`"Interp: ill-formed Flow: …"`),
+never a trap. The compiled form (`CInst`: labels → branch depths, callees → indices, operands
+→ local indices or preconverted immediates, `zext`/`dataAddr` → `mov`) is then executed by a
+tree-walking machine whose locals are an `Array RV` and whose memory is one `ByteArray`.
+
+## Values
+Bitvectors of width `w ≤ 64` are held in one `UInt64` (`RV.v lo 0`), `w = 128` in two limbs
+(`RV.v lo hi`); pointers are byte addresses in `lo`. Every value written into a `bv w` local is
+`< 2^w` (ops mask their result; parameters, immediates, loads and host results are checked),
+so ops can assume in-range operands. A local that was never written holds `RV.undef`; reading
+it is an error (it means Lower/Legalize broke the dominance rule). The readable `Nat`
+definitions `binNat` / `notNat` are the specification of every op (SMT-LIB `QF_BV`); the fast
+`UInt64` paths are tested against them (`Clever/Tests/Interp.lean`).
+
+## Memory model
+One flat little-endian byte memory: `[0, mem.size)` holds the caller's buffers (the `mem`
+argument of `callFunc`), then the data segments (each aligned to its `align`, read-only), then
+the stack (16-aligned). `alloca` bumps the stack pointer (aligned to its `align`) and
+zero-fills; the stack pointer is restored when the function returns. Every access must lie
+below the current stack pointer (so freed frames are inaccessible), must not write a data
+segment, and `load`/`store` of `w` must be aligned to `w.bytes` (Lower only emits naturally
+aligned accesses, see `IR.lean`); violations are errors. Loading a `w1` requires the byte to be
+0 or 1; storing a `w1` stores `v mod 2`.
+
+## Budget, externs, depth
+Every executed instruction (and every loop back edge) costs one unit of fuel; running out is
+the error `"Interp: out of fuel …"`. Calls to imports go to `Config.host` (default: error).
+The call depth is bounded by `Config.maxDepth` (error when exceeded).
 -/
 
 namespace Clever.Flow.Interp
