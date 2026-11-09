@@ -1,0 +1,60 @@
+>>> add8 200 55
+255
+>>> add8 200 56
+trap: overflow
+>>> sub8 4 3
+1
+>>> sub8 3 4
+trap: overflow
+>>> mul8 15 17
+255
+>>> mul8 16 16
+trap: overflow
+>>> add16 65535 0
+65535
+>>> add16 65535 1
+trap: overflow
+>>> sub16 0 1
+trap: overflow
+>>> mul16 256 255
+65280
+>>> mul16 256 256
+trap: overflow
+>>> add32 4294967295 1
+trap: overflow
+>>> add32 2147483648 2147483647
+4294967295
+>>> sub32 0 0
+0
+>>> sub32 1 4294967295
+trap: overflow
+>>> mul32 65536 65535
+4294901760
+>>> mul32 65536 65536
+trap: overflow
+>>> add64 18446744073709551614 1
+18446744073709551615
+>>> add64 18446744073709551615 1
+trap: overflow
+>>> sub64 0 1
+trap: overflow
+>>> sub64 18446744073709551615 18446744073709551615
+0
+>>> mul64 4294967296 4294967295
+18446744069414584320
+>>> mul64 4294967296 4294967296
+trap: overflow
+>>> mul64 0 18446744073709551615
+0
+>>> constFold
+22
+>>> chain8 100
+205
+>>> chain8 122
+249
+>>> chain8 123
+trap: overflow
+>>> chain8 128
+trap: overflow
+>>> chain8 0
+5

@@ -1,0 +1,37 @@
+// Unsigned `/ %`: trap on a zero divisor; a nonzero literal divisor needs no check.
+
+export fun div8(a: U8, b: U8): U8 = a / b
+export fun rem8(a: U8, b: U8): U8 = a % b
+export fun div16(a: U16, b: U16): U16 = a / b
+export fun rem16(a: U16, b: U16): U16 = a % b
+export fun div32(a: U32, b: U32): U32 = a / b
+export fun rem32(a: U32, b: U32): U32 = a % b
+export fun div64(a: U64, b: U64): U64 = a / b
+export fun rem64(a: U64, b: U64): U64 = a % b
+
+export fun div10(a: U64): U64 = a / 10
+export fun mod7(a: U32): U32 = a % 7
+
+// Number of decimal digits of x.
+export fun digits(x: U64): U32 {
+  var n = 1u32
+  var y = x
+  for (i in 0u32 until 20u32) {
+    if (y >= 10) {
+      y = y / 10
+      n = n + 1
+    }
+  }
+  n
+}
+
+// Sum of decimal digits.
+export fun digitSum(x: U64): U64 {
+  var s = 0u64
+  var y = x
+  for (i in 0u32 until 20u32) {
+    s = s + y % 10
+    y = y / 10
+  }
+  s
+}

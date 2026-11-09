@@ -1,0 +1,256 @@
+#!/usr/bin/env python3
+"""Expected outputs for tests/cases/*.clv, from Python models of each test function.
+
+Each model mirrors the Clever source operation by operation, in Clever's evaluation order
+(left to right; place before value; arguments left to right), raising `Trap(reason)` where
+the Clever program traps. Outputs follow `Interp.RunResult.render`: the value, then
+`name = value` for every `&mut` parameter, or `trap: <reason>`.
+
+  python3 tools/gen_case_expects.py            # (re)write every tests/cases/NAME.expect
+  python3 tools/gen_case_expects.py --check    # exit 1 if any .expect file differs
+  python3 tools/gen_case_expects.py NAME...    # print the expectations of some cases
+"""
+import os
+import sys
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+CASES = os.path.join(ROOT, "tests", "cases")
+
+OVF = "overflow"
+DIV0 = "division by zero"
+OOB = "index out of bounds"
+SHIFT = "shift amount out of range"
+M8, M16, M32, M64, M128 = (2**w - 1 for w in (8, 16, 32, 64, 128))
+
+
+class Trap(Exception):
+    pass
+
+
+class Out:
+    """A rendered result with `&mut` outputs: Out(ret, ("name", value), ...)."""
+
+    def __init__(self, ret, *muts):
+        self.ret = ret
+        self.muts = muts
+
+
+# ---- checked primitives (w = width in bits) ----
+
+def ck(w, v):
+    if v < 0 or v >= 1 << w:
+        raise Trap(OVF)
+    return v
+
+
+def add(w, a, b): return ck(w, a + b)
+def sub(w, a, b): return ck(w, a - b)
+def mul(w, a, b): return ck(w, a * b)
+def wadd(w, a, b): return (a + b) % (1 << w)
+def wsub(w, a, b): return (a - b) % (1 << w)
+def wmul(w, a, b): return (a * b) % (1 << w)
+
+
+def div(a, b):
+    if b == 0:
+        raise Trap(DIV0)
+    return a // b
+
+
+def rem(a, b):
+    if b == 0:
+        raise Trap(DIV0)
+    return a % b
+
+
+def shl(w, a, k):
+    if k >= w:
+        raise Trap(SHIFT)
+    return (a << k) % (1 << w)
+
+
+def shr(w, a, k):
+    if k >= w:
+        raise Trap(SHIFT)
+    return a >> k
+
+
+def rotl(w, x, k):
+    k %= w
+    return ((x << k) | (x >> (w - k))) % (1 << w) if k else x
+
+
+def rotr(w, x, k):
+    return rotl(w, x, (w - k % w) % w)
+
+
+def bnot(w, x): return x ^ ((1 << w) - 1)
+
+
+def idx(a, i):
+    if i >= len(a):
+        raise Trap(OOB)
+    return a[i]
+
+
+def chkidx(n, i):
+    if i >= n:
+        raise Trap(OOB)
+    return i
+
+
+def render(v):
+    if isinstance(v, bool):
+        return "true" if v else "false"
+    if v is None:
+        return "()"
+    if isinstance(v, list):
+        return "[" + ", ".join(render(x) for x in v) + "]"
+    if isinstance(v, tuple):  # record: (name, fields...)
+        return v[0] + "(" + ", ".join(render(x) for x in v[1:]) + ")"
+    return str(v)
+
+
+def run(f, args):
+    try:
+        r = f(*args)
+    except Trap as t:
+        return f"trap: {t}"
+    if isinstance(r, Out):
+        return "\n".join([render(r.ret)] + [f"{n} = {render(v)}" for n, v in r.muts])
+    return render(r)
+
+
+def arg(a):
+    if isinstance(a, str):
+        return a  # already in `clever run` syntax
+    return render(a).replace(" ", "")
+
+
+# =====================================================================================
+# Models, one dict per case: name -> (function, [arg lists])
+# =====================================================================================
+
+CASE = {}
+
+# ---- arith_checked ----
+CASE["arith_checked"] = [
+    ("add8", lambda a, b: add(8, a, b), [[200, 55], [200, 56]]),
+    ("sub8", lambda a, b: sub(8, a, b), [[4, 3], [3, 4]]),
+    ("mul8", lambda a, b: mul(8, a, b), [[15, 17], [16, 16]]),
+    ("add16", lambda a, b: add(16, a, b), [[65535, 0], [65535, 1]]),
+    ("sub16", lambda a, b: sub(16, a, b), [[0, 1]]),
+    ("mul16", lambda a, b: mul(16, a, b), [[256, 255], [256, 256]]),
+    ("add32", lambda a, b: add(32, a, b), [[M32, 1], [2**31, 2**31 - 1]]),
+    ("sub32", lambda a, b: sub(32, a, b), [[0, 0], [1, M32]]),
+    ("mul32", lambda a, b: mul(32, a, b), [[65536, 65535], [65536, 65536]]),
+    ("add64", lambda a, b: add(64, a, b), [[M64 - 1, 1], [M64, 1]]),
+    ("sub64", lambda a, b: sub(64, a, b), [[0, 1], [M64, M64]]),
+    ("mul64", lambda a, b: mul(64, a, b), [[2**32, 2**32 - 1], [2**32, 2**32], [0, M64]]),
+    ("constFold", lambda: 22, [[]]),
+    ("chain8", lambda a: sub(8, add(8, mul(8, a, 2), 10), 5), [[100], [122], [123], [128], [0]]),
+]
+
+# ---- arith_wrap ----
+def fnv32(n):
+    h = 0x811C9DC5
+    for i in range(n):
+        h = wmul(32, h ^ (i & 0xFF), 0x01000193)
+    return h
+
+
+def mix8(n):
+    h = 7
+    for i in range(n):
+        h = wadd(8, wmul(8, h, 31), i % 256)
+    return h
+
+
+CASE["arith_wrap"] = [
+    ("add8", lambda a, b: wadd(8, a, b), [[200, 100], [255, 255]]),
+    ("sub8", lambda a, b: wsub(8, a, b), [[3, 4], [0, 255]]),
+    ("mul8", lambda a, b: wmul(8, a, b), [[16, 16], [255, 255], [15, 17]]),
+    ("add16", lambda a, b: wadd(16, a, b), [[65535, 2]]),
+    ("sub16", lambda a, b: wsub(16, a, b), [[0, 1]]),
+    ("mul16", lambda a, b: wmul(16, a, b), [[65535, 65535], [300, 300]]),
+    ("add32", lambda a, b: wadd(32, a, b), [[M32, M32]]),
+    ("sub32", lambda a, b: wsub(32, a, b), [[1, 2]]),
+    ("mul32", lambda a, b: wmul(32, a, b), [[M32, M32], [123456789, 987654321]]),
+    ("add64", lambda a, b: wadd(64, a, b), [[M64, 1]]),
+    ("sub64", lambda a, b: wsub(64, a, b), [[0, 1]]),
+    ("mul64", lambda a, b: wmul(64, a, b),
+     [[2**32, 2**32], [M64, M64], [0x123456789ABCDEF, 0xFEDCBA987654321]]),
+    ("fnv32", fnv32, [[0], [1], [10], [1000]]),
+    ("mix8", mix8, [[0], [1], [5], [300]]),
+]
+
+# ---- divrem ----
+def digits(x):
+    n, y = 1, x
+    for _ in range(20):
+        if y >= 10:
+            y = div(y, 10)
+            n = add(32, n, 1)
+    return n
+
+
+def digit_sum(x):
+    s, y = 0, x
+    for _ in range(20):
+        s = add(64, s, y % 10)
+        y //= 10
+    return s
+
+
+CASE["divrem"] = [
+    ("div8", div, [[255, 16], [1, 0], [0, 255]]),
+    ("rem8", rem, [[255, 16], [0, 0]]),
+    ("div16", div, [[65535, 256]]),
+    ("rem16", rem, [[65535, 256], [7, 0]]),
+    ("div32", div, [[100, 7], [M32, 1]]),
+    ("rem32", rem, [[100, 7], [7, 0]]),
+    ("div64", div, [[M64, 3], [5, 0], [3, M64]]),
+    ("rem64", rem, [[M64, 10], [M64, M64], [1, 0]]),
+    ("div10", lambda a: a // 10, [[12345], [9], [M64]]),
+    ("mod7", lambda a: a % 7, [[M32], [49]]),
+    ("digits", digits, [[0], [9], [10], [12345], [M64]]),
+    ("digitSum", digit_sum, [[0], [12345], [M64]]),
+]
+
+
+def expect_text(name):
+    out = []
+    for fn, f, arglists in CASE[name]:
+        for args in arglists:
+            out.append(">>> " + " ".join([fn] + [arg(a) for a in args]))
+            out.append(run(f, args))
+    return "\n".join(out) + "\n"
+
+
+def main(argv):
+    if argv and argv[0] != "--check":
+        for name in argv:
+            sys.stdout.write(expect_text(name))
+        return 0
+    bad = 0
+    for name in sorted(CASE):
+        path = os.path.join(CASES, name + ".expect")
+        if not os.path.exists(os.path.join(CASES, name + ".clv")):
+            print(f"missing {name}.clv")
+            bad += 1
+            continue
+        text = expect_text(name)
+        if argv == ["--check"]:
+            cur = open(path).read() if os.path.exists(path) else None
+            if cur != text:
+                print(f"{name}.expect is out of date")
+                bad += 1
+        else:
+            open(path, "w").write(text)
+    if argv != ["--check"]:
+        print(f"wrote {len(CASE)} .expect files")
+    return 1 if bad else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

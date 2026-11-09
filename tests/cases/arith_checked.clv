@@ -1,0 +1,20 @@
+// Checked `+ - *` at every width below 128: trap on overflow (and on `-` going below zero).
+
+export fun add8(a: U8, b: U8): U8 = a + b
+export fun sub8(a: U8, b: U8): U8 = a - b
+export fun mul8(a: U8, b: U8): U8 = a * b
+export fun add16(a: U16, b: U16): U16 = a + b
+export fun sub16(a: U16, b: U16): U16 = a - b
+export fun mul16(a: U16, b: U16): U16 = a * b
+export fun add32(a: U32, b: U32): U32 = a + b
+export fun sub32(a: U32, b: U32): U32 = a - b
+export fun mul32(a: U32, b: U32): U32 = a * b
+export fun add64(a: U64, b: U64): U64 = a + b
+export fun sub64(a: U64, b: U64): U64 = a - b
+export fun mul64(a: U64, b: U64): U64 = a * b
+
+// Constant operands: Elab may elide the check (it cannot fail).
+export fun constFold(): U64 = 3u64 * 7 + 1
+
+// A chain where the overflow happens in the middle.
+export fun chain8(a: U8): U8 = a * 2 + 10 - 5
