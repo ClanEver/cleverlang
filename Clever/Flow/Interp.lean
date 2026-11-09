@@ -59,6 +59,8 @@ instance : ToString Outcome := ⟨fun
 structure Config where
   /-- Maximum number of executed instructions. -/
   fuel     : Nat := 100000000
+  /-- Maximum call depth (nested Flow calls). -/
+  maxDepth : Nat := 1000
 
 /-! ## Specification of the ops (SMT-LIB `QF_BV` on naturals)
 
@@ -250,6 +252,7 @@ inductive CInst where
   | store (w : W) (a : CAddr) (v : COp)
   | memcpy (dst src : CAddr) (size : Nat)
   | memset (dst : CAddr) (byte : UInt8) (size : Nat)
+  | call (dsts : Array Nat) (fi : Nat) (args : Array COp)
   | trap (r : TrapReason)
   | block (body : Array CInst)
   | loop (body : Array CInst)
@@ -273,6 +276,7 @@ structure CFunc where
 /-- A compiled module plus the run-time configuration. -/
 structure Prog where
   funcs    : Array CFunc
+  maxDepth : Nat
   fuel0    : Nat
 
 /-! ## Static check and compilation -/
@@ -286,6 +290,7 @@ private abbrev CM := StateT CSt (Except String)
 private structure CEnv where
   fn      : Func
   locals  : Array (Option Local)
+  funcs   : Array Func
 
 private def cerr (e : CEnv) (msg : String) : CM α :=
   throw s!"Interp: ill-formed Flow: function `{e.fn.name}`: {msg}"
@@ -400,6 +405,27 @@ private partial def cinst (e : CEnv) (labels : List String) : Inst → CM CInst
   | .memset d b n => do
     unless b < 256 do cerr e s!"memset byte {b} out of range"
     pure (.memset (← caddr e d) b.toUInt8 n)
+  | .call kind dsts callee args => do
+    let (pts, rts, mk) ← match kind with
+      | .direct =>
+        match e.funcs.findIdx? (·.name == callee) with
+        | some i => let g := e.funcs[i]!
+                    pure (g.paramTys, g.results, fun ds as => CInst.call ds i as)
+        | none => cerr e s!"call of unknown function `{callee}`"
+      | .extern =>
+        throw s!"Interp: function `{e.fn.name}`: call of extern `{callee}`: extern calls are \
+          not implemented yet"
+    unless pts.length == args.length do
+      cerr e s!"call of `{callee}`: {args.length} arguments, expected {pts.length}"
+    unless rts.length == dsts.length do
+      cerr e s!"call of `{callee}`: {dsts.length} results, expected {rts.length}"
+    let cargs ← (args.zip pts).mapM fun (a, t) => do
+      let (ca, ta) ← cop e a
+      expectTy e s!"argument of `{callee}`" t ta
+      pure ca
+    for (d, t) in dsts.zip rts do
+      expectTy e s!"result of `{callee}`" t (← defLocal e d)
+    pure (mk dsts.toArray cargs.toArray)
   | .trap r => pure (.trap r)
   | .block l body => do
     newLabel e l
@@ -428,8 +454,8 @@ private partial def cinst (e : CEnv) (labels : List String) : Inst → CM CInst
       expectTy e "returned value" t tv
       pure cv
     pure (.ret cs.toArray)
-  | _ => throw s!"Interp: function `{e.fn.name}`: data segment and call instructions \
-      are not implemented yet"
+  | _ => throw s!"Interp: function `{e.fn.name}`: data segment instructions are not \
+      implemented yet"
 
 private partial def newLabel (e : CEnv) (l : String) : CM Unit := do
   if (← get).labels.contains l then cerr e s!"duplicate label `{l}`"
@@ -443,14 +469,14 @@ private partial def cbody (e : CEnv) (labels : List String) (is : List Inst) :
   pure out
 end
 
-private def compileFunc (f : Func) : Except String CFunc := do
+private def compileFunc (funcs : Array Func) (f : Func) : Except String CFunc := do
   let n := f.nextLocalId
   let mut locals : Array (Option Local) := Array.replicate n none
   for l in f.locals do
     if locals[l.id]!.isSome then
       throw s!"Interp: ill-formed Flow: function `{f.name}`: duplicate local {l.id}"
     locals := locals.set! l.id (some l)
-  let e : CEnv := { fn := f, locals }
+  let e : CEnv := { fn := f, locals, funcs }
   let mut writes := Array.replicate n 0
   let mut ptys := #[]
   for p in f.params do
@@ -463,6 +489,10 @@ private def compileFunc (f : Func) : Except String CFunc := do
     if !l.mutable && st.writes[l.id]! > 1 then
       throw s!"Interp: ill-formed Flow: function `{f.name}`: temp {l.name}#{l.id} is written \
         {st.writes[l.id]!} times (temps must have a single defining instruction)"
+  if f.sret then
+    match ptys[0]? with
+    | some .ptr => pure ()
+    | _ => throw s!"Interp: ill-formed Flow: function `{f.name}`: sret without a ptr first parameter"
   pure { name := f.name, nLocals := n, params := f.params.toArray, paramTys := ptys
          results := f.results.toArray, body
          names := (locals.map fun l? => (l?.map (·.name)).getD "?") }
@@ -642,6 +672,14 @@ partial def exec (P : Prog) (f : CFunc) (depth : Nat) (body : Array CInst) (i : 
           exec P f depth body (i + 1) L (fill M b xd n) sp fuel
         else errR (memErr f "memset" xd n sp) L M sp fuel
       | none => errR (undefMsg f L (addrOps d)) L M sp fuel
+    | .call dsts fi args =>
+      match evalOps L args with
+      | none => errR (undefMsg f L args.toList) L M sp fuel
+      | some vals =>
+        let r := callF P fi vals M sp fuel (depth + 1)
+        match r.sig with
+        | .ret rv => exec P f depth body (i + 1) (setDsts L dsts rv) r.M sp r.fuel
+        | sig => ⟨sig, L, r.M, sp, r.fuel⟩
     | .trap r => ⟨.trap r, L, M, sp, fuel⟩
     | .block b =>
       let r := exec P f depth b 0 L M sp fuel
@@ -691,6 +729,9 @@ result's `sig` is `ret`, `trap` or `err`; its `sp` is the caller's. -/
 partial def callF (P : Prog) (fi : Nat) (args : Array RV) (M : ByteArray) (sp fuel depth : Nat) :
     Res :=
   let f := P.funcs[fi]!
+  if depth > P.maxDepth then
+    ⟨.err s!"Interp: call depth limit ({P.maxDepth}) exceeded calling `{f.name}`", #[], M, sp, fuel⟩
+  else
   let L := setDsts (Array.replicate f.nLocals RV.undef) f.params args
   let r := exec P f depth f.body 0 L M sp fuel
   match r.sig with
@@ -712,13 +753,13 @@ def compileModule (cfg : Config) (m : Module) (mem : ByteArray) :
   for h : i in [0:funcs.size] do
     if (funcs.extract 0 i).any (·.name == funcs[i].name) then
       throw s!"Interp: ill-formed Flow: duplicate function `{funcs[i].name}`"
-  let cfuncs ← funcs.mapM compileFunc
+  let cfuncs ← funcs.mapM (compileFunc funcs)
   let sp := Core.alignUp mem.size 16
   let M := Id.run do
     let mut M := mem
     for _ in [M.size:sp] do M := M.push 0
     M
-  pure ({ funcs := cfuncs, fuel0 := cfg.fuel }, M, sp)
+  pure ({ funcs := cfuncs, maxDepth := cfg.maxDepth, fuel0 := cfg.fuel }, M, sp)
 
 /-- Full result of `callFuncWith`. -/
 structure CallResult where
@@ -728,7 +769,7 @@ structure CallResult where
   /-- Number of fuel units used. -/
   steps   : Nat
 
-/-- `callFunc` with an explicit configuration (fuel). -/
+/-- `callFunc` with an explicit configuration (fuel, depth limit). -/
 def callFuncWith (cfg : Config) (m : Module) (fn : String) (args : List Val) (mem : ByteArray) :
     Except String CallResult := do
   let (P, M, sp) ← compileModule cfg m mem

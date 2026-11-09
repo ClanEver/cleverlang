@@ -12,9 +12,10 @@ lake env lean Clever/Tests/Interp.lean
 (each `#eval` throws on a failed expectation, so the command fails). Covers:
 * the fast `UInt64` op paths against the `Nat` specification `binNat`/`notNat` (all ops, all
   widths, edge and pseudo-random operands);
-* hand-built Flow modules: checked arithmetic and traps, loops/blocks/branches, memory (alloca,
-  little-endian loads/stores, memmove, memset, 128-bit accesses, alignment, caller buffers), fuel, relaxed (legalized) forms,
-  static checks and run-time errors.
+* hand-built Flow modules: checked arithmetic and traps, loops/blocks/branches, memory (alloca
+  zero-fill, little-endian loads/stores, memmove, memset, 128-bit accesses, freed frames,
+  alignment), calls with sret and multiple results, fuel, relaxed (legalized) forms, static
+  checks and run-time errors.
 -/
 
 namespace Clever.Tests.Interp
@@ -141,6 +142,43 @@ def fMem : Func :=
      .load 3 .w128 (at_ 0 16),
      .ret [o 1, o 2, o 3]]
 
+/-- Writes garbage into its frame. -/
+def fDirty : Func :=
+  mkFn "dirty" [] [] [lc 0 .ptr]
+    [.alloca 0 32 16, .memset (at_ 0) 0xFF 32]
+
+/-- `alloca` after a call that dirtied the same stack bytes must be zero-filled. -/
+def fZero : Func :=
+  mkFn "zf" [] [.i64, .i64] [lc 0 .ptr, lc 1 .i64, lc 2 .i64]
+    [.call .direct [] "dirty" [], .alloca 0 32 16, .load 1 .w64 (at_ 0 0),
+     .load 2 .w64 (at_ 0 24), .ret [o 1, o 2]]
+
+/-- Returns a pointer into its own (freed) frame. -/
+def fLeak : Func :=
+  mkFn "leak" [] [.ptr] [lc 0 .ptr] [.alloca 0 16 16, .ret [o 0]]
+
+def fUseLeak : Func :=
+  mkFn "useleak" [] [.i64] [lc 0 .ptr, lc 1 .i64]
+    [.call .direct [0] "leak" [], .load 1 .w64 (at_ 0), .ret [o 1]]
+
+/-- sret callee: writes `(x, x+1)` to `dst`. -/
+def fMk : Func :=
+  mkFn "mk" [0, 1] [] [lc 0 .ptr, lc 1 .i64, lc 2 .i64]
+    [.store .w64 (at_ 0 0) (o 1), .bin 2 .add .w64 (o 1) (k64 1),
+     .store .w64 (at_ 0 8) (o 2), .ret []] (sret := true)
+
+/-- Multiple results. -/
+def fPair : Func :=
+  mkFn "pair" [0] [.i64, .i64] [lc 0 .i64, lc 1 .i64]
+    [.bin 1 .mul .w64 (o 0) (k64 2), .ret [o 1, o 0]]
+
+def fUseMk : Func :=
+  mkFn "usemk" [0] [.i64, .i64, .i64]
+    [lc 0 .i64, lc 1 .ptr, lc 2 .i64, lc 3 .i64, lc 4 .i64, lc 5 .i64]
+    [.alloca 1 16 8, .call .direct [] "mk" [o 1, o 0],
+     .load 2 .w64 (at_ 1 0), .load 3 .w64 (at_ 1 8),
+     .call .direct [4, 5] "pair" [o 3], .ret [o 2, o 4, o 5]]
+
 def leBytes (n bytes : Nat) : List UInt8 :=
   (List.range bytes).map fun i => ((n >>> (8 * i)) % 256).toUInt8
 
@@ -163,7 +201,8 @@ def fRelaxed : Func :=
      .ret [o 2, o 4, o 5, o 6]]
 
 def baseModule : Module :=
-  { funcs := [fAddc, fSum, fMem, fForever, fRelaxed] }
+  { funcs := [fAddc, fSum, fMem, fDirty, fZero, fLeak, fUseLeak, fMk, fPair, fUseMk,
+              fForever, fRelaxed] }
 
 #eval show IO Unit from do
   let m := baseModule
@@ -173,6 +212,9 @@ def baseModule : Module :=
   expect "sum 0" (showCall m "sum" [bv64 0]) "returned [0:i64]"
   expect "memt" (showCall m "memt" [])
     s!"returned [2:i8, {0x0605040302010201}:i64, {(2^128 - 1) / 255 * 0xAB}:i128]"
+  expect "alloca zero-fills" (showCall m "zf" []) "returned [0:i64, 0:i64]"
+  expectHas "freed frame" (showCall m "useleak" []) "invalid memory load"
+  expect "sret + multiple results" (showCall m "usemk" [bv64 5]) "returned [5:i64, 12:i64, 6:i64]"
   expectHas "fuel" (showCall m "forever" [] (fuel := 10000)) "out of fuel"
   expect "fuel exact" (showCall m "sum" [bv64 3] (fuel := 31)) "returned [3:i64]"
   expectHas "fuel exact - 1" (showCall m "sum" [bv64 3] (fuel := 30)) "out of fuel"
@@ -220,6 +262,8 @@ def illFormed (f : Func) (fn : String := f.name) (args : List Val := []) : Strin
     [.bin 0 .mulhiU .w128 (.imm .w128 1) (.imm .w128 1)])) "not valid at i128"
   expectHas "immediate range" (illFormed (mkFn "f" [] [] [lc 0 .i32]
     [.mov 0 (k32 (2^32))])) "does not fit"
+  expectHas "call arity" (illFormed (mkFn "f" [] [] [] [.call .direct [] "f" [k64 1]]))
+    "1 arguments, expected 0"
   expectHas "ret arity" (illFormed (mkFn "f" [] [.i64] [] [.ret []])) "ret of 0 values"
   expectHas "load too narrow" (illFormed (mkFn "f" [] [] [lc 0 .ptr, lc 1 .i32]
     [.alloca 0 8 8, .load 1 .w64 (at_ 0)])) "narrower"
@@ -233,6 +277,8 @@ def illFormed (f : Func) (fn : String := f.name) (args : List Val := []) : Strin
   expectHas "i1 byte" (illFormed (mkFn "f" [] [] [lc 0 .ptr, lc 1 .i1]
     [.alloca 0 16 16, .store .w8 (at_ 0) (.imm .w8 2), .load 1 .w1 (at_ 0)])) "not 0/1"
   expectHas "unknown local" (illFormed (mkFn "f" [] [] [] [.mov 3 (k64 0)])) "unknown local 3"
+  expectHas "depth limit" (illFormed (mkFn "f" [] [] [] [.call .direct [] "f" []]))
+    "call depth limit"
   expect "trap reason" (illFormed (mkFn "f" [] [] [] [.trap .outOfBounds])) "trap: index out of bounds"
   expect "unreachable" (illFormed (mkFn "f" [] [.i64] [] [.trap .unreachable, .ret [k64 1]]))
     "trap: unreachable"
