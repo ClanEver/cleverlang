@@ -132,6 +132,7 @@ def end_ : UInt8 := 0x0B
 def br : UInt8 := 0x0C
 def brIf : UInt8 := 0x0D
 def return_ : UInt8 := 0x0F
+def call : UInt8 := 0x10
 def select : UInt8 := 0x1B
 def localGet : UInt8 := 0x20
 def localSet : UInt8 := 0x21
@@ -190,9 +191,18 @@ end Op
 
 /-! ## Function-body emitter -/
 
+/-- Signature and index of a callable function (import, Flow function or helper). -/
+structure Callee where
+  idx     : Nat
+  params  : List ValTy
+  results : List ValTy
+  deriving Inhabited
+
 structure ModCtx where
   opts      : Options
   layout    : Layout
+  funcs     : Std.HashMap String Callee
+  imports   : Std.HashMap String Callee
 
 structure FnCtx where
   mod     : ModCtx
@@ -471,6 +481,19 @@ partial def emitInst : Inst → M Unit
       | .i64, .w64 => pure (Op.i64Store, 3)
       | _, _ => fail s!"store of width {w} from a value of type {vt}"
     emitB opc; memarg al off
+  | .call kind dsts callee args => do
+    let ctx ← read
+    let (c?, kname) := match kind with
+      | .direct => (ctx.mod.funcs[callee]?, "function")
+      | .extern => (ctx.mod.imports[callee]?, "import")
+    let some c := c? | fail s!"call to unknown {kname} `{callee}`"
+    if args.length != c.params.length then
+      fail s!"call to `{callee}` with {args.length} arguments, expected {c.params.length}"
+    if dsts.length != c.results.length then
+      fail s!"call to `{callee}` with {dsts.length} results, expected {c.results.length}"
+    for (a, t) in args.zip c.params do emitOperand t a
+    emitB Op.call; emitU c.idx
+    for (d, t) in (dsts.zip c.results).reverse do setDst d t
   | .trap _ => emitB Op.unreachable
   | .block l body => do
     beginBlock Op.block; withLabel (some l) (emitBody body); emitB Op.end_
@@ -557,7 +580,7 @@ explicit options. -/
 def emitWasmWith (opts : Options) (m : Flow.Module) : Except String ByteArray := do
   if m.target != some .wasm then throw "Wasm backend: module not legalized for target wasm"
   let lay := computeLayout opts m.datas
-  if let some d := firstDup? (m.funcs.map (·.name)) then
+  if let some d := firstDup? (m.funcs.map (·.name) ++ m.imports.map (·.name)) then
     throw s!"Wasm backend: duplicate function name `{d}`"
   if let some d := firstDup? (m.datas.map (·.name)) then
     throw s!"Wasm backend: duplicate data segment `{d}`"
@@ -566,18 +589,29 @@ def emitWasmWith (opts : Options) (m : Flow.Module) : Except String ByteArray :=
       | some v => pure v
       | none => throw s!"Wasm backend: `{who}`: type {t} unsupported on wasm (not legalized?)"
   -- signatures
+  let impSigs ← m.imports.mapM fun i => do
+    pure (← conv i.name i.params, ← conv i.name i.results)
   let funSigs ← m.funcs.mapM fun f => do
     pure (← conv f.name f.paramTys, ← conv f.name f.results)
-  let allSigs := funSigs
+  let nImp := m.imports.length
+  let allSigs := impSigs ++ funSigs
   let types := allSigs.foldl (fun (acc : Array (List ValTy × List ValTy)) s =>
     if acc.contains s then acc else acc.push s) #[]
   let typeIdx (s : List ValTy × List ValTy) : Nat := (types.findIdx? (· == s)).getD 0
-  let mc : ModCtx := { opts, layout := lay }
+  let mut imports : Std.HashMap String Callee := {}
+  for (i, k) in m.imports.zipIdx do
+    let (ps, rs) := impSigs[k]!
+    imports := imports.insert i.name { idx := k, params := ps, results := rs }
+  let mut funcs : Std.HashMap String Callee := {}
+  for (f, k) in m.funcs.zipIdx do
+    let (ps, rs) := funSigs[k]!
+    funcs := funcs.insert f.name { idx := nImp + k, params := ps, results := rs }
+  let mc : ModCtx := { opts, layout := lay, funcs, imports }
   -- code
   let mut codes : Array ByteArray := #[]
   for f in m.funcs do codes := codes.push (← emitFunc mc f)
   -- exports
-  let fnExports := m.funcs.zipIdx.filterMap fun (f, k) => f.export_.map (·, k)
+  let fnExports := m.funcs.zipIdx.filterMap fun (f, k) => f.export_.map (·, nImp + k)
   let allExportNames := fnExports.map (·.1) ++ ["memory", "__heap_base", "__data_end"]
   if let some d := firstDup? allExportNames then throw s!"Wasm backend: duplicate export `{d}`"
   let exportEntries :=
@@ -587,6 +621,9 @@ def emitWasmWith (opts : Options) (m : Flow.Module) : Except String ByteArray :=
      Enc.name "__data_end" ++ Enc.byte 0x03 ++ Enc.uleb 2]
   -- sections
   let typeSec := Enc.section_ 1 (Enc.vec (types.toList.map fun (ps, rs) => Enc.funcType ps rs))
+  let importSec := if m.imports.isEmpty then ByteArray.empty else
+    Enc.section_ 2 (Enc.vec (m.imports.zipIdx.map fun (i, k) =>
+      Enc.name i.module ++ Enc.name i.name ++ Enc.byte 0x00 ++ Enc.uleb (typeIdx impSigs[k]!)))
   let funcSec := Enc.section_ 3 (Enc.vec (funSigs.map fun s => Enc.uleb (typeIdx s)))
   let memSec := Enc.section_ 5 (Enc.vec [Enc.byte 0x00 ++ Enc.uleb lay.pages])
   let globalSec := Enc.section_ 6 (Enc.vec [
@@ -600,8 +637,8 @@ def emitWasmWith (opts : Options) (m : Flow.Module) : Except String ByteArray :=
     Enc.section_ 11 (Enc.vec (segs.map fun (d, (_, a)) =>
       Enc.byte 0x00 ++ Enc.i32ConstExpr a ++ Enc.uleb d.bytes.size ++ ⟨d.bytes⟩))
   let header : ByteArray := ⟨#[0x00, 0x61, 0x73, 0x6D, 0x01, 0x00, 0x00, 0x00]⟩
-  pure (header ++ typeSec ++ funcSec ++ memSec ++ globalSec ++ exportSec ++ codeSec
-    ++ dataSec)
+  pure (header ++ typeSec ++ importSec ++ funcSec ++ memSec ++ globalSec ++ exportSec
+    ++ codeSec ++ dataSec)
 
 /-- Encode a module legalized for `Target.wasm` as a wasm 1.0 binary (+ multi-value).
 

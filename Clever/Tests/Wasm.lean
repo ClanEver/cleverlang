@@ -77,6 +77,7 @@ def isErr : Except String α → Bool
 #guard isErr (emitWasm (wasmMod [mkFn "f" [(0, i64t)] [i32t] [] [.ret [lo 0]]]))  -- type
 #guard isErr (emitWasm (wasmMod [mkFn "memory" [] [] [] []]))                  -- export clash
 #guard isErr (emitWasm (wasmMod [mkFn "f" [] [] [] [], mkFn "f" [] [] [] []]))
+#guard isErr (emitWasm (wasmMod [mkFn "f" [] [] [] [.call .direct [] "g" []]]))
 #guard isErr (emitWasm (wasmMod [mkFn "f" [] [] [(1, i32t)] [.dataAddr 1 "nope"]]))
 #guard isErr (emitWasm (wasmMod [mkFn "f" [(0, i32t)] [] [(1, i32t)]
   [.bin 1 .add .w8 (lo 0) (lo 0)]]))
@@ -294,6 +295,39 @@ def memCalls : List (String × List String) :=
 #guard (layoutOf memModule).dataEnd == 1072
 #guard (layoutOf memModule).heapBase == 1072 + 65536
 
+/-! ## Calls, multi-value, frames, imports -/
+
+def callModule : Module := wasmMod
+  (imports := [{ name := "hostDouble", params := [i64t], results := [i64t] },
+               { name := "hostPair", params := [i32t], results := [i32t, i32t] }])
+  [ -- i128 split into (lo, hi): multi-value params and results
+    mkFn "add128" [(0, i64t), (1, i64t), (2, i64t), (3, i64t)] [i64t, i64t]
+      [(4, i64t), (5, i32t), (6, i64t), (7, i64t), (8, i64t)]
+      [.bin 4 .add .w64 (lo 0) (lo 2), .bin 5 .ult .w64 (lo 4) (lo 0),
+       .zext 6 .w32 .w64 (lo 5), .bin 7 .add .w64 (lo 1) (lo 3), .bin 8 .add .w64 (lo 7) (lo 6),
+       .ret [lo 4, lo 8]],
+    mkFn "add128swap" [(0, i64t), (1, i64t), (2, i64t), (3, i64t)] [i64t, i64t]
+      [(4, i64t), (5, i64t)]
+      [.call .direct [4, 5] "add128" [lo 0, lo 1, lo 2, lo 3], .ret [lo 5, lo 4]],
+    mkFn "inner" [(0, i32t)] [i32t] [(1, i32t)]
+      [.bin 1 .mul .w32 (lo 0) (c32 3), .ret [lo 1]] (exported := false),
+    mkFn "outer" [(0, i32t)] [i32t] [(1, i32t)]
+      [.call .direct [1] "inner" [lo 0], .ret [lo 1]],
+    mkFn "callHost" [(0, i64t)] [i64t] [(1, i64t), (2, i64t)]
+      [.call .extern [1] "hostDouble" [lo 0], .bin 2 .add .w64 (lo 1) (c64 1), .ret [lo 2]],
+    mkFn "callPair" [(0, i32t)] [i32t] [(1, i32t), (2, i32t), (3, i32t)]
+      [.call .extern [1, 2] "hostPair" [lo 0], .bin 3 .sub .w32 (lo 2) (lo 1), .ret [lo 3]] ]
+
+def callCalls : List (String × List String) :=
+  [("add128 18446744073709551615 0 1 0", ["0", "1"]),
+   ("add128 5 7 6 8", ["11", "15"]),
+   ("add128swap 18446744073709551615 18446744073709551615 1 0", ["0", "0"]),
+   ("add128swap 1 2 3 4", ["6", "4"]),
+   ("outer 14", ["42"]),
+   ("callHost 20", ["41"]),
+   ("callHost 9223372036854775808", ["1"]),
+   ("callPair 5", ["10"])]
+
 /-! ## Harness -/
 
 def outDir : System.FilePath := "tests/wasm/out"
@@ -314,6 +348,7 @@ structure Case where
   mod     : Module
   opts    : Options := {}
   calls   : List (String × List String)
+  imports : List String := []
 
 def firstDiff (got want : String) : String :=
   let g := got.splitOn "\n"
@@ -343,7 +378,7 @@ def runCase (c : Case) : IO Nat := do
     s!">>> {l}\n" ++ String.join (outs.map (· ++ "\n")))
   IO.FS.writeFile (outDir / s!"{c.name}.expect") want
   let (code, got, err) ← runCmd "node"
-    ["tests/wasm/run.mjs", wasm.toString, "--batch", callsFile.toString]
+    (["tests/wasm/run.mjs", wasm.toString, "--batch", callsFile.toString] ++ c.imports)
   if code != 0 then throw (IO.userError s!"{c.name}: node failed ({code}):\n{err}")
   IO.FS.writeFile (outDir / s!"{c.name}.out") got
   if got != want then
@@ -354,7 +389,9 @@ def runCase (c : Case) : IO Nat := do
 def cases : List Case :=
   [{ name := "arith", mod := arithModule, calls := arithCalls },
    { name := "control", mod := controlModule, calls := controlCalls },
-   { name := "memory", mod := memModule, calls := memCalls }]
+   { name := "memory", mod := memModule, calls := memCalls },
+   { name := "calls", mod := callModule, calls := callCalls,
+     imports := ["--imports", "tests/wasm/test_imports.mjs"] }]
 
 def main : IO Unit := do
   let mut n := 0
