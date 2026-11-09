@@ -1,5 +1,6 @@
 import Clever.Flow.Interp
 import Clever.Flow.Legalize
+import Clever.Flow.Facts
 import Std.Data.HashMap
 
 /-!
@@ -262,6 +263,15 @@ structure Facts where
   bools : Std.HashMap LocalId Operand := {}
   /-- Rewrite `zext(c) * y` to a select (wasm; C leaves this to LLVM). -/
   boolSelect : Bool := false
+  /-- The fact set (SPEC-v1 §6.5, `Flow/Facts.lean`). -/
+  fs : FactSet := {}
+  /-- `d ↦ (op, a, b)` for every comparison `d := op a b` whose operands still hold the
+  values compared (removed when one of them is written). -/
+  cmps : Std.HashMap LocalId (BinOp × Operand × Operand) := {}
+  /-- Why a comparison result was folded to a constant: `range` or the origins of facts. -/
+  why : Std.HashMap LocalId String := {}
+  /-- Trap sites removed so far in this function (`Elision.func` is filled in later). -/
+  log : Array (TrapReason × String) := #[]
 
 def resolve (s : Facts) (o : Operand) : Operand := match o with
   | .local id => (s.values.get? id).getD o
@@ -272,9 +282,26 @@ def range (s : Facts) (w : W) (o : Operand) : Range := match resolve s o with
   | .local id => (s.ranges.get? id).getD (full w)
 
 def forget (s : Facts) (ids : List LocalId) : Facts :=
-  ids.foldl (fun s id => { s with
+  if ids.isEmpty then s else
+  let s := ids.foldl (fun s id => { s with
     values := s.values.erase id, ranges := s.ranges.erase id,
-    comparisons := s.comparisons.erase id, bools := s.bools.erase id }) s
+    comparisons := s.comparisons.erase id, bools := s.bools.erase id,
+    cmps := s.cmps.erase id, why := s.why.erase id }) s
+  -- a written local invalidates the facts and the remembered comparisons that name it
+  let hit (o : Operand) : Bool := match o with
+    | .local id => ids.contains id
+    | _ => false
+  let stale := s.cmps.fold (fun acc d (_, a, b) => if hit a || hit b then d :: acc else acc) []
+  { s with fs := s.fs.kill ids, cmps := stale.foldl (fun m d => m.erase d) s.cmps }
+
+/-- Add the fact "condition `c` is `truth`", when `c` is a remembered comparison. -/
+def addFact (s : Facts) (c : Operand) (truth : Bool) (origin : String) : Facts :=
+  match c with
+  | .local id =>
+    match s.cmps.get? id with
+    | some (op, a, b) => { s with fs := s.fs.add op a b truth origin }
+    | none => s
+  | _ => s
 
 /-- Only immutable operands may occur in saved comparisons: a later assignment must not
 make an earlier comparison describe a new value. Intervals are never refined on memory. -/
@@ -351,6 +378,15 @@ partial def foldBody (f : Func) (xs : List Inst) : StateM Facts (List Inst) := d
       let v := match a, b with
         | .imm _ x, .imm _ y => some (Operand.imm rw (Interp.binNat k w x y))
         | _, _ => if r.lo == r.hi then some (.imm rw r.lo) else none
+      -- a comparison the intervals do not settle may follow from the fact set (§6.5)
+      let byFact := if k.isComparison then s.fs.decide k a b else none
+      let v := match v, byFact with
+        | some v, _ => some v
+        | none, some (t, _) => some (Operand.imm rw (if t then 1 else 0))
+        | none, none => none
+      let just := match byFact with
+        | some (_, o) => o
+        | none => "range"
       -- `zext(c) * y` is `c ? y : 0`: a branch-free select instead of a multiply on the
       -- carry fixups of field arithmetic (`(s < a).toU64() *% EPSILON`).
       let boolOf : Operand → Option Operand := fun
@@ -367,6 +403,7 @@ partial def foldBody (f : Func) (xs : List Inst) : StateM Facts (List Inst) := d
       else if let some v := v then
         emitted := [.mov d v]
         set (known f s d v (some (match v with | .imm _ n => exact n | _ => r)))
+        if k.isComparison then modify fun s => { s with why := s.why.insert d just }
       else
         emitted := [.bin d k w a b]
         set { (forget s [d]) with ranges := s.ranges.insert d r }
@@ -375,6 +412,8 @@ partial def foldBody (f : Func) (xs : List Inst) : StateM Facts (List Inst) := d
           | .local id => !(f.findLocal? id).any (·.mutable)
         if k.isComparison && stable a && stable b then
           modify fun s => { s with comparisons := s.comparisons.insert d (k, w, a, b) }
+        if k.isComparison && a != .local d && b != .local d then
+          modify fun s => { s with cmps := s.cmps.insert d (k, a, b) }
     | .mov d a =>
       let a := op a
       let r := match (f.findLocal? d).map (·.ty) with
@@ -382,6 +421,8 @@ partial def foldBody (f : Func) (xs : List Inst) : StateM Facts (List Inst) := d
         | _ => none
       emitted := [.mov d a]
       set (known f s d a r)
+      -- what is known about the source now also holds of the copy
+      modify fun s => { s with fs := s.fs.copy a (.local d) }
     | .zext d fw tw a | .trunc d fw tw a =>
       let a := op a
       let r := range s fw a
@@ -438,7 +479,10 @@ partial def foldBody (f : Func) (xs : List Inst) : StateM Facts (List Inst) := d
     | .assume c o =>
       match op c with
       | .imm _ n => emitted := if n == 0 then [i] else []
-      | c => emitted := [.assume c o]
+      | c =>
+        emitted := [.assume c o]
+        -- the condition holds from here to the end of this sequence
+        set (addFact (refine s c true) c true o)
     | .par g c n => emitted := [.par g (op c) (op n)]
     | .copyBytes a b n => emitted := [.copyBytes (ad a) (ad b) (op n)]
     | .fillBytes a b n => emitted := [.fillBytes (ad a) (op b) (op n)]
@@ -451,30 +495,50 @@ partial def foldBody (f : Func) (xs : List Inst) : StateM Facts (List Inst) := d
     | .call k ds name args =>
       emitted := [.call k ds name (args.map op)]
       set (forget s ds)
-    | .ite c t e =>
-      let c := op c
+    | .ite c0 t e =>
+      let c := op c0
       if let .imm _ n := c then
+        -- a guard whose condition is known false is a removed check: log it (§6.4, §12)
+        if n == 0 then
+          if let ([.trap r], []) := (t, e) then
+            let just := match c0 with
+              | .local id => (s.why.get? id).getD "range"
+              | _ => "range"
+            set { s with log := s.log.push (r, just) }
         emitted ← foldBody f (if n == 0 then e else t)
       else
-        let (t', _) := (foldBody f t).run (refine s c true)
-        let (e', _) := (foldBody f e).run (refine s c false)
+        let (t', st) := (foldBody f t).run (addFact (refine s c true) c true "branch")
+        let (e', se) := (foldBody f e).run
+          (addFact (refine { s with log := st.log } c false) c false "branch")
         emitted := [.ite c t' e']
-        set (forget s (writes t ++ writes e))
+        let s' := { (forget s (writes t ++ writes e)) with log := se.log }
+        -- §6.5: what was added inside an arm is dropped, except that when one arm ends in
+        -- `trap` or `ret` on every path the facts at the end of the other arm survive
+        -- (the guard `if (!c) trap` leaves `c`)
+        if endsInTrapOrRet t' then
+          set { (refine s' c false) with fs := se.fs }
+        else if endsInTrapOrRet e' then
+          set { (refine s' c true) with fs := (st.fs.kill (writes e)) }
+        else set s'
     | .loop l b =>
+      -- before the test: every fact naming a slot assigned in the body is killed
       let s := forget s (writes b)
-      let (b', _) := (foldBody f b).run s
+      let (b', sb) := (foldBody f b).run s
       emitted := [.loop l b']
-      set s
+      set { s with log := sb.log }
     | .block l b =>
       -- Branches can skip writes, so facts from the lexical tail do not escape a block.
-      let (b', _) := (foldBody f b).run s
+      let (b', sb) := (foldBody f b).run s
       emitted := [.block l b']
-      set (forget s (writes b))
+      set { (forget s (writes b)) with log := sb.log }
     | .brIf c l =>
       match op c with
       | .imm _ 0 => emitted := []
       | .imm _ _ => emitted := [.br l]
-      | c => emitted := [.brIf c l]
+      | c =>
+        emitted := [.brIf c l]
+        -- falling through means the condition was false (the test of a `for` loop)
+        set (addFact s c false "loop")
     | .ret vs => emitted := [.ret (vs.map op)]
     | .alloca d .. | .dataAddr d .. => set (forget s [d])
     | _ => pure ()
@@ -734,34 +798,54 @@ def ifConvert (f : Func) : Func :=
   let (body, st) := (ifConvertBody f.body).run ⟨f.locals.toArray, f.nextLocalId⟩
   { f with body, locals := st.locals.toList }
 
-def optimizeFunc (m : Module) (wasm : Bool) (f : Func) : Func := Id.run do
+/-- One folding pass over `f`; returns the function and the trap sites it removed. -/
+def foldFunc (facts : Facts) (f : Func) : Func × List Elision :=
+  let (body, st) := (foldBody f f.body).run facts
+  ({ f with body }, st.log.toList.map fun (r, by_) => { func := f.name, reason := r, by_ })
+
+def optimizeFunc (m : Module) (wasm : Bool) (f : Func) : Func × List Elision := Id.run do
   let facts : Facts := { boolSelect := wasm }
   -- `inline fun`s and `requires` wrappers first, so that everything below sees their bodies
   let (body, st) := (inlineAlways m 64 f.body).run { locals := f.locals, next := f.nextLocalId }
   let f := { f with body := st.hoisted ++ body, locals := st.locals }
   let (body, st) := (inlineBody m 2 f.body).run ⟨f.locals, f.nextLocalId, 4000, []⟩
   let f := { f with body, locals := st.locals }
-  let f := { f with body := ((foldBody f f.body).run facts).1 }
+  let (f, l1) := foldFunc facts f
   let f := promote (prune f)
-  let f := prune { f with body := ((foldBody f f.body).run facts).1 }
-  if !wasm then return f
+  let (f, l2) := foldFunc facts f
+  let f := prune f
+  if !wasm then return (f, l1 ++ l2)
   let f := ifConvert f
-  return prune { f with body := ((foldBody f f.body).run facts).1 }
+  let (f, l3) := foldFunc facts f
+  return (prune f, l1 ++ l2 ++ l3)
+
+/-- `optimize` with the elision log (SPEC-v1 §12): every trap site the optimizer removed,
+with the function it was in and the justification. -/
+def optimizeWithLog (m : Module) (wasm : Bool := false) : Except String (Module × List Elision) := do
+  let m := if wasm then inlineScalars m else m
+  let rs := m.funcs.map (optimizeFunc m wasm)
+  let m := { m with funcs := rs.map (·.1) }
+  Legalize.validate none m
+  return (m, rs.flatMap (·.2))
 
 /-- `wasm` enables the wasm-only steps: flattening small scalar helpers (`inlineScalars`),
 rewriting boolean-times-value products to selects and if-conversion (`ifConvert`). -/
 def optimize (m : Module) (wasm : Bool := false) : Except String Module := do
-  let m := if wasm then inlineScalars m else m
-  let m := { m with funcs := m.funcs.map (optimizeFunc m wasm) }
-  Legalize.validate none m
-  return m
+  pure (← optimizeWithLog m wasm).1
 
 /-- Legalization introduces constant limbs and shift cases. Fold those after splitting,
 without re-running inlining or memory promotion on the target's relaxed instruction forms. -/
 def cleanup (m : Module) : Except String Module := do
-  let fs := m.funcs.map fun f => prune { f with body := ((foldBody f f.body).run {}).1 }
+  let fs := m.funcs.map fun f => prune (foldFunc {} f).1
   let m := { m with funcs := fs }
   Legalize.validate m.target m
   return m
+
+/-- Number of `trap` instructions left in a function, by reason (SPEC-v1 §12). -/
+partial def trapSites (xs : List Inst) : List TrapReason := xs.flatMap fun i => match i with
+  | .trap r => [r]
+  | .block _ b | .loop _ b => trapSites b
+  | .ite _ t e => trapSites t ++ trapSites e
+  | _ => []
 
 end Clever.Flow.Optimize
