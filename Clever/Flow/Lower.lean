@@ -28,10 +28,10 @@ and has `Module.target = none`. Only the **exact** typing forms of `IR.lean` are
   result in place.
 
 ## Memory
-All `alloca`s are hoisted into a prologue at the start of the function body (one per static
-program point, zero-filled once per call). A temporary is dead by the time its program point
-executes again, so re-use across loop iterations is safe. Layouts come from `Core.Ty.sizeOf`
-and `alignOf`.
+All `alloca`s and the `dataAddr`s of aggregate `const`s are hoisted into a prologue at the start
+of the function body (one per static program point, zero-filled once per call). A temporary is
+dead by the time its program point executes again, so re-use across loop iterations is safe.
+Layouts come from `Core.Ty.sizeOf` / `alignOf` / `fieldOffsets`.
 
 ## Checks (Core invariant 7: Lower never decides elision)
 * `+` : `r = add a b; trap overflow if r <u a`
@@ -89,6 +89,7 @@ structure St where
   code     : Array Inst := #[]
   labels   : Nat := 0
   vars     : Std.HashMap String Binding := {}
+  dataPtrs : Std.HashMap String LocalId := {}
 
 abbrev M := ReaderT Ctx (StateT St (Except String))
 
@@ -150,6 +151,16 @@ def allocaTy (t : Ty) (name : String := "tmp") : M Operand := do
   let d ← fresh .ptr name
   modify fun s => { s with prologue := s.prologue.push (.alloca d size al) }
   pure (.local d)
+
+/-- Address of an aggregate `const`'s data segment (one `dataAddr` per function). -/
+def dataPtr (name : String) : M Operand := do
+  match (← get).dataPtrs[name]? with
+  | some id => pure (.local id)
+  | none =>
+    let d ← fresh .ptr name
+    modify fun s => { s with prologue := s.prologue.push (.dataAddr d name),
+                             dataPtrs := s.dataPtrs.insert name d }
+    pure (.local d)
 
 def materialize (a : Addr) : M Operand := do
   if a.index.isNone && a.offset == 0 then pure a.base
@@ -392,6 +403,7 @@ partial def aggPtr (e : Core.Expr) : M Addr := do
     match (← get).vars[n]? with
     | some (.mem p) => pure { base := p }
     | _ => fail s!"aggregate variable {n} is not in memory"
+  | .const _ n => pure { base := ← dataPtr n }
   | .field _ recv rname _ idx =>
     let a ← aggPtr recv
     pure (addOffset a (← fieldOff rname idx))
@@ -408,7 +420,7 @@ partial def aggPtr (e : Core.Expr) : M Addr := do
 may be built in place, e.g. passed as a callee's `sret`). -/
 partial def aggInto (e : Core.Expr) (dst : Addr) (isFresh : Bool) : M Unit := do
   match e with
-  | .var .. | .field .. | .index .. =>
+  | .var .. | .const .. | .field .. | .index .. =>
     let src ← aggPtr e
     let n ← sizeOf e.ty
     if n > 0 then emit (.memcpy dst src n)
@@ -441,7 +453,6 @@ partial def aggInto (e : Core.Expr) (dst : Addr) (isFresh : Bool) : M Unit := do
     ss.forM stmt
     aggInto r dst isFresh
   | .unreachable _ => emit (.trap .unreachable)
-  | .const .. => fail "not implemented in aggregate position"
   | _ => fail "scalar expression in aggregate position"
 
 partial def elemInto (e : Core.Expr) (a : Addr) (isFresh : Bool) : M Unit := do
@@ -569,7 +580,9 @@ partial def placeLoc (p : Core.Place) : M Loc := do
     | some (.slot id w) => pure (.slot id w)
     | some (.mem ptr) => pure (.mem { base := ptr })
     | none => fail s!"unbound variable {n}"
-  | .const _ n => pure (.val (← constOperand n))
+  | .const t n =>
+    if t.isAggregate then pure (.mem { base := ← dataPtr n })
+    else pure (.val (← constOperand n))
   | .index _ _ base idx chk =>
     let .mem a ← placeLoc base | fail "indexing a place that is not in memory"
     let some (et, len) := base.ty.array? | fail s!"indexing a non-array of type {base.ty}"
@@ -689,6 +702,30 @@ def lowerFunc (ctx : Ctx) (f : Core.Func) (body : Core.Expr) : Except String Fun
     body := st.prologue.toList ++ st.code.toList
     sret }
 
+/-- Serialize a folded value with the layout of `Types.lean`. -/
+partial def writeValue (env : RecordEnv) (buf : Array UInt8) (off : Nat) (v : Value) :
+    Array UInt8 :=
+  match v with
+  | .bool b => buf.set! off (if b then 1 else 0)
+  | .uint w n =>
+    (List.range w.bytes).foldl (fun b k => b.set! (off + k) (UInt8.ofNat ((n >>> (8 * k)) % 256)))
+      buf
+  | .unit => buf
+  | .array et xs =>
+    let sz := Core.Ty.sizeOf env et
+    (xs.foldl (fun (b, k) x => (writeValue env b (off + k * sz) x, k + 1)) (buf, 0)).1
+  | .record r fs =>
+    match env.find? r with
+    | none => buf
+    | some d =>
+      (fs.zip (Core.fieldOffsets env d)).foldl (fun b (x, o) => writeValue env b (off + o) x) buf
+
+def constSeg (env : RecordEnv) (c : Core.Const) : DataSeg :=
+  let size := Core.Ty.sizeOf env c.ty
+  { name := c.name
+    bytes := writeValue env (Array.replicate size 0) 0 c.value
+    align := max 1 (Core.Ty.alignOf env c.ty) }
+
 /-- Lower an elaborated, ownership-checked program to Flow.
 
 Contract (see `Clever/Flow/IR.lean` for the IR rules):
@@ -726,6 +763,8 @@ def lowerProgram (p : Core.Program) : Except String Module := do
     match f.body with
     | some b => fs := fs.push (← lowerFunc ctx f b)
     | none => throw s!"Lower: function `{f.name}` has no body (extern functions are not implemented)"
-  pure { funcs := fs.toList }
+  let datas := p.consts.filterMap fun c =>
+    if c.ty.isAggregate then some (constSeg env c) else none
+  pure { funcs := fs.toList, datas }
 
 end Clever.Flow.Lower

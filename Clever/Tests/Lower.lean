@@ -768,6 +768,10 @@ def progRec : Program := { datas := [dataP], funcs := [
 
 def A3 : Ty := arrT U64 3
 def progBorrow : Program := {
+  consts := [
+    { name := "K", ty := A4, init := .arrayLit A4 [L64 10, L64 20, L64 30, L64 40],
+      value := .array U64 [u64 10, u64 20, u64 30, u64 40] },
+    { name := "S", ty := U64, init := L64 5, value := u64 5 }],
   funcs := [
   fn "inc" [prm "a" A3 .refMut, prm "i" U64] .unit (blk .unit
     [.assign {} (pidx U64 (.var A3 "a" .refMut) (V U64 "i"))
@@ -777,7 +781,12 @@ def progBorrow : Program := {
      .expr {} (callE .unit "inc" [.refMut (.var A3 "a" .own), .val (L64 1)]),
      .expr {} (callE .unit "inc" [.refMut (.var A3 "a" .own), .val (L64 1)])]
     (idx U64 (V A3 "a") (L64 1))),
+  fn "k" [prm "i" U64] U64 (Bin U64 .addChecked (idx U64 (.const A4 "K") (V U64 "i")) (.const U64 "S")),
+  fn "ksum" [prm "a" A4 .ref] U64 (Bin U64 .addChecked (idx U64 (V A4 "a" .ref) (L64 0)) (idx U64 (V A4 "a" .ref) (L64 3))),
   fn "rd" [prm "x" U64 .ref] U64 (V U64 "x" .ref),
+  fn "kref" [] U64 (Bin U64 .addChecked (callE U64 "ksum" [.ref (.const A4 "K")])
+    (callE U64 "rd" [.ref (pidx U64 (.const A4 "K") (L64 2))])),
+  fn "sref" [] U64 (callE U64 "rd" [.ref (.const U64 "S")]),
   fn "bumpv" [prm "x" U64 .refMut] .unit (blk .unit
     [setv "x" U64 (Bin U64 .addChecked (V U64 "x" .refMut) (L64 1)) .refMut] unitE),
   fn "twice" [] U64 (blk U64
@@ -854,7 +863,7 @@ def lowerTests : Except String (List String) := do
     ("borrow", progBorrow, [("caller", [], "8"),
        ("inc", [.array U64 [u64 1, u64 2, u64 3], u64 2], "()\na = [1, 2, 4]"),
        ("inc", [.array U64 [u64 1, u64 2, u64 3], u64 3], "trap: index out of bounds"),
-       ("twice", [], "3"),
+       ("k", [u64 3], "45"), ("kref", [], "80"), ("sref", [], "5"), ("twice", [], "3"),
        ("bumpv", [u64 41], "()\nx = 42"), ("rt", [u64 4, u64 5], "9"),
        ("incAt", [.array U64 [u64 1, u64 2, u64 3], u64 1], "()\na = [1, 3, 3]"),
        ("incAt", [.array U64 [u64 1, u64 2, u64 3], u64 5], "trap: index out of bounds")]),
@@ -881,11 +890,15 @@ def lowerTests : Except String (List String) := do
   for (name, core, calls) in progs do
     let (n, wgsl) ← checkProgram name core calls
     log := log.push s!"{name}: {n} runs ok{if wgsl then " (incl. wgsl)" else ""}"
-  -- structure: sret
+  -- structure: data segments, sret
+  let mb ← Flow.Lower.lowerProgram progBorrow
+  let some seg := mb.findData? "K" | throw "no data segment K"
+  unless seg.bytes.size == 32 && seg.bytes[8]! == 20 && seg.align == 8 do
+    throw s!"data segment K: {repr seg}"
   let mr ← Flow.Lower.lowerProgram progRec
   unless (mr.findFunc? "mk").map (fun f => (f.sret, f.results, f.params.length)) == some (true, [], 3) do
     throw "mk should be sret with 3 params"
-  log := log.push "structure (sret): ok"
+  log := log.push "structure (data segments, sret): ok"
   pure log.toList
 
 #eval show IO Unit from do
