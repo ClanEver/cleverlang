@@ -397,6 +397,13 @@ def firstDecl (src : String) : Option Decl :=
 
 /-! ## Declarations -/
 
+#guard prog "const P: U64 = 0xFFFF_FFFF_0000_0001u64" == "(const P: U64 18446744069414584321:u64)"
+#guard prog "const RC: Array<U64, 3> = [\n  1,\n  2,\n  3,\n]" == "(const RC: Array<U64, 3> [1, 2, 3])"
+#guard prog "data Pt(val x: U64, val y: U64)" == "(data Pt(val x: U64, val y: U64))"
+#guard prog "data S(\n  val a: Array<U64, 12>,\n  val b: Bool,\n)" ==
+  "(data S(val a: Array<U64, 12>, val b: Bool))"
+#guard prog "data E()" == "(data E())"
+#guard prog "data M(var x: U8)" == "(data M(var x: U8))"
 #guard prog "fun add(a: U64, b: U64): U64 = a + b" == "(fun add(a: U64, b: U64): U64 = (+ a b))"
 #guard prog "fun f(x: U64) = x" == "(fun f(x: U64) = x)"
 #guard prog "fun f(p: U64, q: &Array<U64, 12>, r: &mut Array<U64, 12>): U64 { return p }" ==
@@ -405,6 +412,7 @@ def firstDecl (src : String) : Option Decl :=
 #guard prog "fun f()\n{\n}" == "(fun f() {})"
 #guard prog "fun f(): U64 =\n  1" == "(fun f(): U64 = 1)"
 #guard prog "fun f(\n  a: U64,\n  b: U64,\n): U64 = a" == "(fun f(a: U64, b: U64): U64 = a)"
+#guard prog "const A: U8 = 1; const B: U8 = 2" == "(const A: U8 1)\n(const B: U8 2)"
 #guard prog "" == ""
 #guard prog "\n// only a comment\n" == ""
 
@@ -458,6 +466,9 @@ def funBodyStmts (src : String) : List Stmt :=
   | some (.func { body := .expr (.arrayLit p [e1, e2]), .. }) =>
     p == ⟨1, 11⟩ && e1.pos == ⟨1, 12⟩ && e2.pos == ⟨1, 15⟩
   | _ => false)
+#guard (match firstDecl "data P(val x: U64,\n val y: U8)" with
+  | some (.data d) => d.fields.map (·.pos) == [⟨1, 8⟩, ⟨2, 2⟩]
+  | _ => false)
 
 /-! ## Errors -/
 
@@ -483,7 +494,12 @@ def funBodyStmts (src : String) : List Stmt :=
 #guard perr "fun f() = when {\n a -> 1" == "2:8: expected `}` to close the `when` opened at 1:16, got end of file"
 #guard perr "fun f(): U64" == "1:13: expected `=` or `{` to start the body of `f`, got end of file"
 #guard perr "fun f() = 1 2" == "1:13: expected a newline after the declaration, got integer `2`"
+#guard perr "val x = 1" == "1:1: top-level `val`/`var` is not supported; use `const NAME: T = value`"
 #guard perr "x = 1" == "1:1: expected a declaration (`const`, `data`, `fun`, `export fun`, `extern fun` or `law`), got identifier `x`"
+#guard perr "const N = 1" == "1:9: expected `:` and a type after `const N` (constants need a type), got `=`"
+#guard perr "const N: U64" == "1:13: expected `=` and a value for `const N`, got end of file"
+#guard perr "data P(x: U64)" == "1:8: expected `val` before record field `x` (write `val x: T`)"
+#guard perr "data P val x: U64" == "1:8: expected `(` and the field list (`data P(val f: T, ...)`), got `val`"
 #guard perr "fun f(a: Array<U64>) = a" == "1:19: expected `,` and the length in `Array<T, N>`, got `>`"
 #guard perr "fun f(a: Array<U64, 3) = a" == "1:22: expected `>` to close `Array<T, N>`, got `)`"
 #guard perr "fun f(a: Array) = a" == "1:15: expected `<` after `Array` (write `Array<T, N>`), got `)`"

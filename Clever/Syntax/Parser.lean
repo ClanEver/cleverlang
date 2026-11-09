@@ -515,6 +515,36 @@ end
 
 /-! ## Declarations -/
 
+def parseConst : P ConstDecl := do
+  let t ← bump
+  let (_, name) ← expectIdent "a constant name"
+  expect_ .colon s!"`:` and a type after `const {name}` (constants need a type)"
+  let ty ← parseType
+  expect_ .assign s!"`=` and a value for `const {name}`"
+  skipNls
+  let value ← parseExpr
+  return { pos := t.pos, name, ty, value }
+
+def parseField : P FieldDecl := do
+  let t ← peek
+  let mutable ← match t.tok with
+    | .kw .val => pure false
+    | .kw .var => pure true
+    | .ident n => failAt t.pos s!"expected `val` before record field `{n}` (write `val {n}: T`)"
+    | _ => expected "a record field (`val name: T`)"
+  bump_
+  let (_, name) ← expectIdent "a field name"
+  expect_ .colon s!"`:` and a type after field `{name}`"
+  let ty ← parseType
+  return { pos := t.pos, name, ty, mutable }
+
+def parseData : P DataDecl := do
+  let t ← bump
+  let (_, name) ← expectIdent "a record name after `data`"
+  expect_ .lparen s!"`(` and the field list (`data {name}(val f: T, ...)`)"
+  let fields ← withNl true (commaList .rparen parseField)
+  return { pos := t.pos, name, fields }
+
 /-- `fun name(params)[: T] body` (`fun` not yet consumed; `start` = first keyword). -/
 def parseFun (start : Pos) : P FunDecl := do
   expect_ (.kw .fun) "`fun`"
@@ -539,7 +569,11 @@ def parseFun (start : Pos) : P FunDecl := do
 def parseDecl : P Decl := do
   let t ← peek
   match t.tok with
+  | .kw .const => return .const (← parseConst)
+  | .kw .data => return .data (← parseData)
   | .kw .fun => return .func (← parseFun t.pos)
+  | .kw .val | .kw .var =>
+    failAt t.pos "top-level `val`/`var` is not supported; use `const NAME: T = value`"
   | _ => expected "a declaration (`const`, `data`, `fun`, `export fun`, `extern fun` or `law`)"
 
 def parseProgramP : P Program := do
