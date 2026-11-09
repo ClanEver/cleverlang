@@ -1,0 +1,12 @@
+>>> cmpRight true 4
+true
+>>> cmpRight false 4
+false
+>>> cmpLeft true 4
+true
+>>> cmpLeft false 4
+false
+>>> addLeft true 4
+1
+>>> addLeft false 4
+2

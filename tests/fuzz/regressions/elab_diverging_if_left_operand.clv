@@ -1,0 +1,22 @@
+// Fuzz regression (tools/fuzz; seen as seeds 560 and 750 of an early generator version,
+// which now avoids the construct, see tools/fuzz/README.md "ALL_DIVERGE").
+// Class: front end (Elab) rejects a well-typed program depending on operand order.
+//
+// An `if` whose branches all `return` has no value of its own (Elab retypes diverging
+// branches to whatever type is expected, invariant 8). As the RIGHT operand of a binary
+// operator it is accepted (`x > (if ...)`, `x + (if ...)`); as the LEFT operand with no
+// expected type from outside, Elab types it `Unit` and then rejects the other operand:
+//     type mismatch: expected Unit, found U32
+//
+// Expected: `clever check` succeeds; `cmpLeft true 4` and `addLeft true 4` return from
+// the taken branch (`true` and `1`), like their mirrored forms.
+// Actual: `clever check` fails at `cmpLeft` and, with `cmpLeft` removed, at `addLeft`.
+
+export fun cmpRight(c: Bool, x: U32): Bool = x > (if (c) { return true } else { return false })
+
+export fun cmpLeft(c: Bool, x: U32): Bool = (if (c) { return true } else { return false }) < x
+
+export fun addLeft(c: Bool, x: U32): U32 {
+  val y = (if (c) { return 1u32 } else { return 2u32 }) + x
+  y
+}
