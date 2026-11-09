@@ -29,7 +29,10 @@ All of it is in BRIEF.md or the AST/Core contracts; listed because each is easy 
 * `mulHi` / `mulWide` at U8/U16/U32 as well as U64 (Core says Elab accepts 8..64).
 * Shift / rotate amounts narrower than the value (`U64 << U8`, `U128 << U32`).
 * Shadowing a `val` in an inner block (bindings.clv `shadow`).
-* Recursion and mutual recursion (calls.clv: `gcd`, `fact`, `isEven`/`isOdd`, `ackermann`).
+* No recursion: v0 functions are total, so Elab rejects direct and mutual recursion
+  (err_recursion.clv); calls.clv writes `gcd`, `fact` and `ackermann` with bounded loops.
+  An expression-bodied function with an inferred result type used before its declaration
+  (calls.clv `lowBit`).
 * `extern fun` declared but not called on the tested paths (extern.clv).
 
 Compile-error cases (`tests/cases/err_*.clv`) expect `clever check` to fail with exit 1 and

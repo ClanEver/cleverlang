@@ -6,11 +6,15 @@
 7
 >>> gcd 7 0
 7
+>>> gcd 12200160415121876738 7540113804746346429
+1
 >>> fact 0
 1
 >>> fact 20
 2432902008176640000
 >>> fact 21
+trap: overflow
+>>> fact 18446744073709551615
 trap: overflow
 >>> isEven 10
 true
@@ -20,10 +24,30 @@ false
 true
 >>> isOdd 0
 false
+>>> ackermann 0 0
+1
 >>> ackermann 2 3
 9
 >>> ackermann 3 3
 61
+>>> ackermann 0 4294967295
+trap: overflow
+>>> gcdFact 5 7
+120
+>>> gcdFact 20 21
+trap: overflow
+>>> gcdFact 21 0
+trap: overflow
+>>> lcm 4 6
+12
+>>> lcm 0 5
+0
+>>> lcm 7 0
+0
+>>> lcm 4294967296 6442450944
+12884901888
+>>> lcm 18446744073709551615 18446744073709551614
+trap: overflow
 >>> useLater 100
 300
 >>> useLater 21845

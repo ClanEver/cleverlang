@@ -783,36 +783,64 @@ CASE["unary"] = [
 
 # ---- calls ----
 def gcd(a, b):
-    while b:
-        a, b = b, a % b
-    return a
+    x, y = a, b
+    for _ in range(100):
+        if y == 0:
+            return x
+        r = rem(x, y)
+        x, y = y, r
+    return x
 
 
 def fact(n):
     r = 1
-    for k in range(1, n + 1):
+    for k in range(1, add(64, n, 1)):
         r = mul(64, r, k)
     return r
 
 
 def ack(m, n):
-    if m == 0:
-        return add(32, n, 1)
-    if n == 0:
-        return ack(m - 1, 1)
-    return ack(m - 1, ack(m, n - 1))
+    stack = [0] * 256
+    stack[chkidx(256, 0)] = m
+    sp, v = 1, n
+    for _ in range(1000000):
+        if sp == 0:
+            return v
+        sp = sub(32, sp, 1)
+        top = idx(stack, sp)
+        if top == 0:
+            v = add(32, v, 1)
+        elif v == 0:
+            stack[chkidx(256, sp)] = sub(32, top, 1)
+            sp = add(32, sp, 1)
+            v = 1
+        else:
+            stack[chkidx(256, sp)] = sub(32, top, 1)
+            stack[chkidx(256, add(32, sp, 1))] = top
+            sp = add(32, sp, 2)
+            v = sub(32, v, 1)
+    return v
 
 
 def helper(x, twice):
     return mul(16, x, 2) if twice else x
 
 
+def lcm(a, b):
+    if a == 0 or b == 0:
+        return 0
+    return mul(64, div(a, gcd(a, b)), b)
+
+
 CASE["calls"] = [
-    ("gcd", gcd, [[48, 18], [M64, 3], [0, 7], [7, 0]]),
-    ("fact", fact, [[0], [20], [21]]),
-    ("isEven", lambda n: n % 2 == 0, [[10], [1001]]),
-    ("isOdd", lambda n: n % 2 == 1, [[7], [0]]),
-    ("ackermann", ack, [[2, 3], [3, 3]]),
+    ("gcd", gcd, [[48, 18], [M64, 3], [0, 7], [7, 0],
+                  [12200160415121876738, 7540113804746346429]]),
+    ("fact", fact, [[0], [20], [21], [M64]]),
+    ("isEven", lambda n: n & 1 != 1, [[10], [1001]]),
+    ("isOdd", lambda n: n & 1 == 1, [[7], [0]]),
+    ("ackermann", ack, [[0, 0], [2, 3], [3, 3], [0, M32]]),
+    ("gcdFact", lambda a, b: gcd(fact(a), fact(b)), [[5, 7], [20, 21], [21, 0]]),
+    ("lcm", lcm, [[4, 6], [0, 5], [7, 0], [2**32, 2**31 * 3], [M64, M64 - 1]]),
     ("useLater", lambda x: add(16, helper(x, True), helper(x, False)), [[100], [21845], [32768]]),
     ("select8", lambda c, a, b: a if c else b, [[True, 1, 2], [False, 1, 2]]),
     ("many", lambda a, b, c, d, e, f: add(128, a + b + c + d + int(e), f),

@@ -1,0 +1,2 @@
+// v0 functions are total: a function may not call itself (calls.clv has the loop form).
+export fun fact(n: U64): U64 = if (n == 0) { 1u64 } else { n * fact(n - 1) }
