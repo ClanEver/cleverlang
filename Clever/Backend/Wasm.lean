@@ -4,7 +4,78 @@ import Std.Data.HashMap
 /-!
 # Clever.Backend.Wasm — Flow (legalized for `.wasm`) → wasm binary
 
-Owner: wasm backend component. A direct binary emitter (no clang), intended to be provable.
+Owner: wasm backend component. A direct binary emitter (no clang, no LLVM), small enough to be
+audited and, later, proved. Input: a Flow module legalized for `Target.wasm`; output: a wasm
+1.0 (MVP) binary that additionally uses **multi-value function results** and nothing else
+beyond MVP: no SIMD, no bulk memory, no sign-extension ops, no tail calls, no reference types,
+no mutable-global imports/exports, no saturating conversions, no `data count` section. This is
+the feature set accepted by Substrate's wasm executor. Check with
+`wasm-validate --disable-bulk-memory --disable-sign-extension --disable-mutable-globals
+ --disable-saturating-float-to-int --disable-reference-types --disable-simd --disable-tail-call`.
+
+## Wasm ABI of a Clever module
+
+**Value types.** `bv 32` ↦ `i32`, `bv 64` ↦ `i64`, `ptr` ↦ `i32` (linear-memory address).
+Legalize has already mapped the source types, so at the wasm boundary:
+
+| Clever type          | wasm                                                            |
+|----------------------|-----------------------------------------------------------------|
+| `Bool`               | `i32` holding 0 or 1                                            |
+| `U8` / `U16` / `U32` | `i32` (zero-extended; callers must pass in-range values)        |
+| `U64`                | `i64` (JS: `BigInt`; the bits are read as unsigned)             |
+| `U128`               | two `i64` params `(lo, hi)`; a `U128` result is two `i64` results `(lo, hi)` (multi-value) |
+| `Unit`               | nothing                                                         |
+| aggregate by value, `&T`, `&mut T` | `i32` pointer into the exported memory            |
+| aggregate result     | hidden *first* `i32` param (`sret`): destination buffer; no results |
+
+Aggregate layouts are `Core.Ty.sizeOf/alignOf/fieldOffsets` (little-endian, natural alignment,
+i.e. the C layout).
+
+**Imports**: each `Flow.Import` becomes a function import `module.name` (module `"env"` by
+default). Imports come first in the function index space, then the Flow functions in module
+order, then the internal helpers.
+
+**Exports**: every function with `export_ = some n` is exported as `n`; additionally
+* `"memory"` — the single linear memory (initial size `Layout.pages`, no maximum);
+* `"__heap_base"` — immutable `i32` global: the first address free for the host (argument
+  buffers, sret destinations, a host allocator). Memory below it belongs to the module;
+* `"__data_end"` — immutable `i32` global: end of the data segments = lowest stack address.
+
+**Memory layout** (bytes; every boundary 16-aligned):
+```
+0 ........... dataBase     reserved: never touched by the module
+dataBase .... dataEnd      data segments (Module.datas in order, each aligned to its `align`)
+dataEnd ..... stackTop     shadow stack (Options.stackSize bytes), grows downwards
+stackTop = __heap_base ..  host area; the initial memory covers ≥ Options.heapReserve bytes
+```
+**Stack.** A mutable `i32` global (index 0, *not* exported) is the stack pointer, initialised
+to `stackTop`. A function with `alloca`s gets one static frame in which every `alloca` has a
+fixed offset (Lower emits allocas only at function start, so this is exactly the per-call
+storage). The prologue saves the stack pointer in a local, traps (`unreachable`) if the frame
+would extend below `__data_end`, and lowers the stack pointer; every `ret` and the fall-through
+end restore it. Each executed `alloca` zero-fills its bytes. Functions without allocas never
+touch the stack pointer. A trap does not restore the stack pointer: the host must discard the
+instance after a trap (Substrate does) or accept that each trapped call leaks its frames.
+
+**Traps** (`Inst.trap`) are `unreachable`. Division and shifts are emitted raw (Flow
+guarantees nonzero divisors and in-range shift amounts; wasm `div_u` would trap anyway).
+
+## Lowering summary
+* `block`/`loop`/`ite` ↦ wasm `block`/`loop`/`if` with the empty block type; Flow labels are
+  resolved to relative depths. Bodies of functions with results end in `unreachable` (Flow
+  never falls off such a function), which keeps validation trivial.
+* Comparisons produce `i32` (then `i64.extend_i32_u` if the dst is an `i64` local);
+  conditions held in `i64` locals are tested with `i64.ne 0`.
+* `load`/`store` of 1/8/16/32 bits use the zero-extending narrow forms (`i32.load8_u`,
+  `i64.load32_u`, `i32.store8`, …); `store w1` stores `v & 1`. Addresses: `base + index·scale`
+  is computed in `i32` (an `i64` index is wrapped), the constant offset (plus `imm index ·
+  scale`) goes into the memarg offset. Alignment hints are the natural alignment.
+* `mulhiU` at 32 bits uses one `i64.mul`; at 64 bits it is expanded inline into four
+  32×32→64-bit multiplies (in case Legalize kept it).
+* `memcpy`/`memset` and alloca zero-fills of at most `Options.inlineMemLimit` bytes are
+  unrolled (memcpy loads all chunks into locals before storing, so overlap is fine); bigger
+  ones call internal helpers `__clever_memmove` / `__clever_memset` (emitted only if used).
+* A `name` custom section carries function names (ignored by executors; `Options.names`).
 -/
 
 namespace Clever.Backend.Wasm
@@ -805,7 +876,7 @@ where
     | x :: rest, seen => if seen.contains x then some x else go rest (x :: seen)
 
 /-- Encode a module legalized for `Target.wasm` as a wasm binary (MVP + multi-value), with
-explicit options. -/
+explicit options. See the module documentation for the ABI. -/
 def emitWasmWith (opts : Options) (m : Flow.Module) : Except String ByteArray := do
   if m.target != some .wasm then throw "Wasm backend: module not legalized for target wasm"
   let lay := computeLayout opts m.datas
@@ -886,13 +957,13 @@ def emitWasmWith (opts : Options) (m : Flow.Module) : Except String ByteArray :=
   pure (header ++ typeSec ++ importSec ++ funcSec ++ memSec ++ globalSec ++ exportSec
     ++ codeSec ++ dataSec ++ nameSec)
 
-/-- Encode a module legalized for `Target.wasm` as a wasm 1.0 binary (+ multi-value).
+/-- Encode a module legalized for `Target.wasm` as a wasm 1.0 binary (+ multi-value results)
+with the default `Options`. See the module documentation for the ABI:
 
 * `bv 32` ↦ `i32`, `bv 64` ↦ `i64`, `ptr` ↦ `i32` (linear memory address);
-* one linear memory, exported as `"memory"`; data segments at addresses chosen by the
-  emitter; a mutable global stack pointer implements `alloca` (zero-filled), saved and
-  restored per call;
-* exported functions exported under `export_`; imports from module `"env"`;
+* one linear memory, exported as `"memory"`; data segments from `Options.dataBase`; a mutable
+  global stack pointer implements `alloca` (zero-filled), saved and restored per call;
+* exported functions exported under `export_`; imports from their module (`"env"`);
 * `trap` ↦ `unreachable`; `block`/`loop`/`br`/`brIf` map directly (labels ↦ depths).
 
 Errors if the module was not legalized for `.wasm`. -/
