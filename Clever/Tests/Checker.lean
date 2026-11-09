@@ -374,6 +374,7 @@ def asg : List SD := [
 #guard hasErr [fn "f" [own "p" tU64] none [set "p" (n 2)]] "cannot assign to `p`: it is a by-value parameter"
 #guard hasErr [fn "f" [ref "p" tU64] none [set "p" (n 2)]] "cannot assign to `p`: it is a `&` (read-only) parameter"
 #guard hasErr [fn "f" [] none [for_ "i" (n 0) (n 2) [set "i" (n 0)]]] "cannot assign to `i`: it is a `for` loop variable"
+#guard hasErr [const_ "C" tU64 (n 1), fn "f" [] none [set "C" (n 0)]] "cannot assign to constant `C`"
 #guard hasErr [fn "f" [] none [val_ "a" (arr [u64 1]), setI "a" (n 0) (n 2)]] "cannot assign to `a`: it is a `val`"
 #guard hasErr [data_ "R" [("x", tU64)], fn "f" [] none [var_ "r" (call "R" [n 1]),
   .assign p0 (.field p0 (.var p0 "r") "x") none (n 2)]] "record fields are immutable"
@@ -517,6 +518,36 @@ def namedFn : List SD := [
 #guard run namedFn "k" [] == "6"
 #guard hasErr (namedFn ++ [fnE "q" [] (some tU64) (call "f" [n 1])]) "missing argument(s) for `f`: `b`"
 #guard hasErr (namedFn ++ [fnE "q" [] (some tU64) (call "f" [n 1, n 2, n 3])]) "too many arguments"
+
+/-! ## Constants, array lengths -/
+
+def consts : List SD := [
+  fn "f" [own "a" (tArrN tU64 "N")] (some tU64) [ex (idx (v "a") (v "LAST"))],
+  const_ "LAST" tU64 (sub (v "N") (n 1)),
+  const_ "N" tU32 (n 4),
+  const_ "T" (tArrN tU64 "N") (arr [n 1, n 2, n 3, shl (n 1) (n 40)]),
+  const_ "R" (tArr tU8 3) (rep (band (n 0xF7) (n 0x3F)) 3),
+  const_ "B" tBool (land (lt (v "N") (n 5)) (ne (idx (v "T") (n 3)) (n 0))),
+  fn "g" [] (some tU64) [ex (add (idx (v "T") (n 3)) (meth (idx (v "R") (n 0)) "toU64"))]
+]
+#guard hasErr consts "type mismatch: expected U64, found U32"
+def consts2 : List SD := consts.map fun d => match d with
+  | .const c => if c.name == "LAST" then const_ "LAST" tU64 (sub (meth (v "N") "toU64") (n 1)) else d
+  | d => d
+#guard ok consts2
+#guard run consts2 "g" [] == s!"{2^40 + 0x37}"
+#guard run consts2 "f" [.array .u64 [U64 5, U64 6, U64 7, U64 8]] == "8"
+#guard (match elabP consts2 with
+  | .ok p => (p.consts.map (·.name)) == ["LAST", "N", "T", "R", "B"] &&
+      (p.findConst? "B").map (·.value) == some (.bool true) &&
+      (p.findConst? "LAST").map (·.value) == some (U64 3)
+  | .error _ => false)
+#guard hasErr [const_ "X" tU8 (add (n 255) (n 1))] "cannot evaluate constant `X` at compile time: trap: overflow"
+#guard hasErr [const_ "X" tU64 (v "Y"), const_ "Y" tU64 (v "X")] "defined in terms of itself"
+#guard hasErr [fnE "f" [] (some tU64) (u64 1), const_ "X" tU64 (call "f" [])]
+  "function calls are not allowed in constant initializers"
+#guard hasErr [fn "f" [own "a" (tArrN tU64 "B")] none [], const_ "B" tBool tt]
+  "array length `B` must be an integer constant"
 
 /-! ## Recursion, duplicates -/
 

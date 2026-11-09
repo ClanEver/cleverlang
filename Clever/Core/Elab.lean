@@ -9,9 +9,9 @@ Owner: elaborator component. Establishes every invariant listed in `Clever/Core/
 
 ## Overview
 * `elabProgram` resolves declarations on demand (declarations may be used before they are
-  defined): records (`getData`), function signatures (`getSig`; an expression-bodied
-  function without a return annotation is elaborated on demand to infer it) and functions
-  (`elabFunc`).
+  defined): records (`getData`), constants (`getConst`, folded with `Eval`), function
+  signatures (`getSig`; an expression-bodied function without a return annotation is
+  elaborated on demand to infer it) and functions (`elabFunc`).
 * Expressions are elaborated against an optional expected type (`elabExpr e exp`). Unsuffixed
   integer literals take their type from the expected type, or from the other operand of a
   binary operator / the other branches of an `if`/`when` / the other elements of an array
@@ -27,7 +27,8 @@ Owner: elaborator component. Establishes every invariant listed in `Clever/Core/
 ## Constant evaluation
 `Eval` is a small big-step evaluator for Core (same semantics as the Flow interpreter, with
 copy-in/copy-out for `&mut`, which is equivalent because the ownership checker forbids
-aliasing). Tests use it to run whole programs.
+aliasing). Elab uses it to fold `const` initializers (which may not call functions); tests use
+it to run whole programs.
 -/
 
 namespace Clever.Core.Elab
@@ -382,6 +383,12 @@ def signalMsg : Signal → String
   | .ret _ _ => "`return` outside a function"
   | .err m => m
 
+/-- Evaluate a closed expression (a `const` initializer): no calls, no free variables. -/
+def evalClosed (consts : List (String × Value)) (e : Expr) : Except String Value :=
+  match ((evalE e).run { consts }).run' {} with
+  | .ok v => .ok v
+  | .error s => .error (signalMsg s)
+
 /-- Run function `fn` of an elaborated program on argument values (borrowed parameters take
 the pointee value). Returns the result and the final values of the `&mut` parameters, or
 `"trap: <reason>"` / an evaluation error. -/
@@ -424,12 +431,18 @@ def Local.mode (l : Local) : BorrowMode :=
   | .param m => m
   | _ => .own
 
+/-- What is being elaborated (controls `return` and calls). -/
+inductive Ctxt where
+  | constInit | func
+  deriving Repr, BEq, Inhabited
+
 /-- Per-declaration state (saved/restored around on-demand elaboration of other decls). -/
 structure FState where
   scopes  : List (List (String × Local)) := [[]]
   used    : List String := []
   counter : Nat := 0
   ret     : Option Ty := none
+  ctx     : Ctxt := .func
   calls   : List (String × Pos) := []
   deriving Inhabited
 
@@ -440,6 +453,8 @@ structure FunSig where
 
 structure St where
   decls     : List Syntax.Decl
+  consts    : List Const := []
+  constBusy : List String := []
   datas     : List DataDef := []
   dataBusy  : List String := []
   sigs      : List (String × FunSig) := []
@@ -609,7 +624,30 @@ partial def resolveTy : Syntax.TypeExpr → ElabM Ty
 
 partial def resolveLen : Syntax.ArrayLen → ElabM Nat
   | .lit n => pure n
-  | .name p n => throwAt p s!"array length `{n}`: named lengths are not implemented yet"
+  | .name p n => do
+    match ← findDecl? n with
+    | some (.const _) =>
+      let c ← getConst p n
+      match c.value with
+      | .uint _ v => pure v
+      | _ => throwAt p s!"array length `{n}` must be an integer constant, but it has type {c.ty}"
+    | _ => throwAt p s!"array length `{n}` is not a constant"
+
+partial def getConst (p : Pos) (n : String) : ElabM Const := do
+  let s ← get
+  if let some c := s.consts.find? (·.name == n) then return c
+  if s.constBusy.contains n then throwAt p s!"constant `{n}` is defined in terms of itself"
+  let some (.const d) ← findDecl? n | throwAt p s!"unknown constant `{n}`"
+  modify fun s => { s with constBusy := n :: s.constBusy }
+  let ty ← resolveTy d.ty
+  let init ← withFState { ctx := .constInit } (elabExpr d.value (some ty))
+  let cvals := (← get).consts.map fun c => (c.name, c.value)
+  let value ← match Eval.evalClosed cvals init with
+    | .ok v => pure v
+    | .error e => throwAt d.pos s!"cannot evaluate constant `{n}` at compile time: {e}"
+  let c : Const := { pos := d.pos, name := n, ty, init, value }
+  modify fun s => { s with consts := s.consts ++ [c], constBusy := s.constBusy.erase n }
+  return c
 
 partial def getData (p : Pos) (n : String) : ElabM DataDef := do
   let s ← get
@@ -671,7 +709,7 @@ partial def elabFunc (d : Syntax.FunDecl) : ElabM Unit := do
       modify fun s => { s with sigs := (d.name, { params, ret := r }) :: s.sigs }
   if d.isExtern || d.isExport then
     throwAt d.pos s!"function `{d.name}`: `extern`/`export` functions are not implemented yet"
-  let (body, ret, calls) ← withFState { ret := retAnn } do
+  let (body, ret, calls) ← withFState { ctx := .func, ret := retAnn } do
     for q in params do
       let _ ← bindLocal q.pos q.name q.ty (.param q.mode)
     match d.body with
@@ -757,7 +795,10 @@ partial def elabIdent (p : Pos) (n : String) (exp : Option Ty) : ElabM Expr := d
     pure (.var l.ty l.uname l.mode)
   | none =>
     match ← findDecl? n with
-    | some (.const _) => throwAt p s!"constant `{n}`: constants are not implemented yet"
+    | some (.const _) =>
+      let c ← getConst p n
+      expectTy p exp c.ty
+      pure (.const c.ty n)
     | some (.func _) => throwAt p s!"function `{n}` cannot be used as a value; call it: `{n}(...)`"
     | some (.data _) => throwAt p s!"record type `{n}` cannot be used as a value; construct it: `{n}(...)`"
     | some (.law _) => throwAt p s!"law `{n}` cannot be used as a value"
@@ -977,6 +1018,8 @@ partial def elabCall (p : Pos) (f : String) (args : List Syntax.Arg) (exp : Opti
 
 partial def elabFunCall (p : Pos) (d : Syntax.FunDecl) (args : List Syntax.Arg)
     (exp : Option Ty) : ElabM Expr := do
+  if (← get).f.ctx == .constInit then
+    throwAt p s!"function calls are not allowed in constant initializers (call to `{d.name}`)"
   let sg ← getSig p d
   modifyF fun f => { f with calls := (d.name, p) :: f.calls }
   let names := sg.params.map (·.name)
@@ -1218,6 +1261,7 @@ partial def elabStmt (s : Syntax.Stmt) : ElabM (List Stmt) := do
     pure [.forRange p l.uname w lo' hi' body']
   | .ret p v =>
     let f := (← get).f
+    if f.ctx != .func then throwAt p "`return` is only allowed inside a function body"
     let some rt := f.ret
       | throwAt p "`return` needs a declared return type; annotate the function: `fun f(...): T = ...`"
     let v' ← match v with
@@ -1306,7 +1350,7 @@ def elabProgram (prog : Syntax.Program) : Except String Program := do
     let posTable := seen
     checkRecordCycles (← get).datas fun n => (posTable.lookup n).getD {}
     for d in prog.decls do
-      if let .const c := d then throwAt c.pos s!"constant `{c.name}`: constants are not implemented yet"
+      if let .const c := d then let _ ← getConst c.pos c.name
     for d in prog.decls do
       if let .func f := d then elabFunc f
     for d in prog.decls do
@@ -1314,6 +1358,8 @@ def elabProgram (prog : Syntax.Program) : Except String Program := do
     checkRecursion (← get).callGraph
     let s ← get
     pure {
+      consts := prog.decls.flatMap fun d => match d with
+        | .const c => (s.consts.find? (·.name == c.name)).toList | _ => []
       datas := prog.decls.flatMap fun d => match d with
         | .data dd => (s.datas.find? (·.name == dd.name)).toList | _ => []
       funcs := prog.decls.flatMap fun d => match d with
