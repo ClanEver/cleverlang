@@ -1,6 +1,8 @@
 import Clever.Syntax.Parser
 import Clever.Core.Elab
 import Clever.Core.Ownership
+import Clever.Core.Secrecy
+import Clever.Core.ParOutline
 import Clever.Flow.Lower
 import Clever.Flow.Legalize
 import Clever.Flow.Optimize
@@ -39,10 +41,13 @@ def formatError (file : String) (e : String) : String :=
 def parse (src : String) : Except String Syntax.Program :=
   Syntax.Parser.parseProgram src
 
-/-- Source → checked Core (parse, elaborate, ownership check). -/
+/-- Source → checked Core: parse, elaborate, `Secrecy.check` (SPEC-v1 §9), `ParOutline.run`
+(§10), ownership check, in that order (§2 F5). -/
 def frontend (src : String) : Except String Core.Program := do
   let ast ← parse src
   let core ← Core.Elab.elabProgram ast
+  let core ← Core.Secrecy.check core
+  let core ← Core.ParOutline.run core
   Core.Ownership.checkProgram core
   pure core
 

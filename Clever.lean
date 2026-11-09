@@ -1,3 +1,9 @@
+import Clever.Flow.Base
+import Clever.Prim.Base
+import Clever.Prim.Scalar
+import Clever.Prim.Vec
+import Clever.Prim.Ct
+import Clever.Prim
 import Clever.Syntax.Token
 import Clever.Syntax.AST
 import Clever.Syntax.Lexer
@@ -6,6 +12,8 @@ import Clever.Core.Types
 import Clever.Core.Core
 import Clever.Core.Elab
 import Clever.Core.Ownership
+import Clever.Core.Secrecy
+import Clever.Core.ParOutline
 import Clever.Flow.IR
 import Clever.Flow.Lower
 import Clever.Flow.Legalize
@@ -17,5 +25,7 @@ import Clever.Backend.LeanKeywords
 import Clever.Backend.LeanModel
 import Clever.Backend.WGSL
 import Clever.Driver
+import Clever.Cli.Vector
+import Clever.Cli.Safety
 
 /-! # Clever Zero compiler — library root (imports every module). -/

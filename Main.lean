@@ -220,5 +220,13 @@ def main (argv : List String) : IO UInt32 := do
     emitWith file out fun src => do
       return s!"{repr (← Driver.toFlow (← Driver.frontend src) t optimize)}\n"
   | _ =>
-    IO.eprintln usage
-    return 2
+    -- commands of the other implementers (SPEC-v1 §2 F5): they see the raw arguments
+    match Cli.Vector.dispatch argv with
+    | some act => act
+    | none =>
+      match Cli.Safety.dispatch argv with
+      | some act => act
+      | none =>
+        IO.eprintln usage
+        for l in Cli.Vector.usage ++ Cli.Safety.usage do IO.eprintln ("  " ++ l)
+        return 2
