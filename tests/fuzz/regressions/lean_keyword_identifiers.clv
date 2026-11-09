@@ -1,0 +1,34 @@
+// Fuzz regression (tools/fuzz with the optional `lean` target; first seen as seed 900029).
+// Class: Lean model backend, identifiers that are Lean keywords but not Clever keywords.
+//
+// `quoteIdent` (Clever/Backend/LeanModel.lean) quotes a name with «» only when it is in
+// `leanKeywords`; that list misses `while`, `repeat`, `using`, `hiding`, `renaming`,
+// `nonrec`, `generalizing`, `elab_rules`, `declare_syntax_cat`, `binder_predicate`
+// (all found by probing; each is an ordinary identifier in Clever).
+//
+// Expected: the model checks and prints the interpreter's results (`>>> f 41` -> 42,
+// `>>> g 1 2` -> 7).
+// Actual: `lake env lean` on the model fails, e.g.
+//     error: unexpected token 'while'; expected '(', ':=', 'rec', '|' or term
+// and every `#eval` aborts because the definitions depend on `sorry`. The interpreter,
+// C and wasm are fine.
+
+data renaming(val using: U32, val hiding: U32)
+
+fun nonrec(generalizing: U32): U32 = generalizing + 1
+
+export fun f(p: U32): U32 {
+  val while = p
+  var repeat = 0u32
+  for (elab_rules in 0u32 until 1u32) {
+    repeat = repeat + nonrec(while)
+  }
+  repeat
+}
+
+export fun g(a: U32, b: U32): U32 {
+  val r = renaming(using = a, hiding = b)
+  val declare_syntax_cat = r.using + r.hiding
+  val binder_predicate = declare_syntax_cat + 4
+  binder_predicate
+}
