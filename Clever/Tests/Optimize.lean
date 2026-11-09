@@ -88,8 +88,53 @@ private def pipelineTests : IO Unit := do
   let .ok c := Clever.Driver.compileC src false | throw (IO.userError "--no-opt failed")
   check (c.contains 'f') "baseline C missing"
 
+private partial def ites (xs : List Inst) : List (List Inst × List Inst) := xs.flatMap fun
+  | .ite _ t e => (t, e) :: (ites t ++ ites e)
+  | .block _ b | .loop _ b => ites b
+  | _ => []
+
+private partial def hasCall (xs : List Inst) : Bool := xs.any fun
+  | .call .. => true
+  | .block _ b | .loop _ b => hasCall b
+  | .ite _ t e => hasCall t || hasCall e
+  | _ => false
+
+/-- The wasm-only steps (scalar flattening, bool selects, if-conversion) on unlegalized Flow,
+compared with the unoptimized module in the interpreter. -/
+private def wasmStepTests : IO Unit := do
+  let src := "const K: U64 = 0xFFFF_FFFF\n" ++
+    "fun inc(x: U64): U64 = x + 1\n" ++
+    "fun twice(x: U64): U64 = inc(inc(x))\n" ++
+    "export fun arm(a: U64, b: U64): U64 { val s = a +% b\n" ++
+    "  if (s < a) { inc(s) + K } else { (s < b).toU64() *% K } }\n" ++
+    "export fun chain(x: U64): U64 = twice(x) *% 3\n" ++
+    "export fun divs(x: U64, y: U64): U64 = if (y != 0u64) { x / y } else { 7u64 }"
+  let .ok core := Clever.Driver.frontend src | throw (IO.userError "frontend failed")
+  let .ok raw := Lower.lowerProgram core | throw (IO.userError "raw lowering failed")
+  let .ok opt := Optimize.optimize raw true | throw (IO.userError "wasm optimization failed")
+  let some arm := opt.findFunc? "arm" | throw (IO.userError "arm missing")
+  check (!hasCall arm.body) "scalar helpers were not flattened"
+  check ((opt.findFunc? "chain").any fun f => !hasCall f.body) "nested helpers were not flattened"
+  check ((ites arm.body).all fun (t, e) => (t matches [.trap _]) && e.isEmpty)
+    "if-conversion left a branch that is not a trap guard"
+  let some divs := opt.findFunc? "divs" | throw (IO.userError "divs missing")
+  check ((ites divs.body).any fun (t, _) => !(t matches [.trap _]))
+    "a division arm was speculated"
+  let edge := [0, 1, 2, 2^32, 2^63, 2^64 - 2^32, 2^64 - 2, 2^64 - 1]
+  for f in ["arm", "divs", "chain"] do
+    for x in edge do
+      for y in edge do
+        let args := if f == "chain" then [Interp.Val.bv .w64 x] else [.bv .w64 x, .bv .w64 y]
+        check (same (Interp.callFunc raw f args ByteArray.empty)
+          (Interp.callFunc opt f args ByteArray.empty)) s!"wasm steps changed {f} {x} {y}"
+  let .ok copt := Optimize.optimize raw | throw (IO.userError "C optimization failed")
+  check ((copt.findFunc? "arm").any fun f => !(ites f.body).isEmpty && hasCall f.body)
+    "the wasm-only steps ran without the wasm flag"
+  IO.println "wasm optimizer steps: ok"
+
 def main : IO Unit := do
   memoryTests
   intervalTests
   pipelineTests
+  wasmStepTests
   IO.println "optimizer tests: ALL OK"
