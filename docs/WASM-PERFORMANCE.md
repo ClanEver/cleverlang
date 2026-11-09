@@ -4,7 +4,9 @@ Sections up to "How to pursue a win over Rust" are the investigation recorded on
 `perf/scalar-range` branch for the canonical `examples/poseidon2.clv`; its diagnostic builds
 were made by hand and were not re-run. "Re-run on track/perf" at the end adds fresh numbers
 from a committed script, including the noncanonical `examples/poseidon2_lazy.clv`, measured
-before and after rebasing `track/perf` onto `main` `caef766`.
+before and after rebasing `track/perf` onto `main` `caef766`. "Closing the direct-backend gap" at the end
+describes the `perf/direct-wasm` compiler changes that put the direct backend ahead of the
+LLVM route; the conclusions about LLVM above predate them.
 
 Measured locally on Apple M5 Max, Node v24.14.1, Rust 1.98.1, Clang -O3. All builds
 compute the same 100,000 chained Poseidon2 permutations from [0..11]. Seven warmed Wasm
@@ -137,3 +139,112 @@ Flow branches as wasm `if`s; the noncanonical code computes carries arithmetical
 backend stays 1.34x-1.38x behind Rust on the lazy source; the remaining gap is the 64x64
 multiply legalization and helper-call overhead described above, which the Flow optimizer does
 not address (7-10% less time here).
+
+## Closing the direct-backend gap (perf/direct-wasm)
+
+Five compiler changes, all in Lean and all wasm-only (the C output is byte-identical, and
+`--no-opt` output, C and wasm, is byte-identical to `track/perf`'s compiler for all 37
+non-error programs). No check is disabled and no generated code is patched; the only checks
+that disappear are those the existing interval folder decides once constant indices are
+visible.
+
+1. **Scalar helper flattening** (`Optimize.inlineScalars`). V8 inlines wasm calls only
+   within a budget of about twice the caller's size, so most `mulRaw`/`reduceRaw` calls stayed
+   calls (`node --trace-wasm-inlining` shows "not enough inlining budget"). Helpers without
+   pointer parameters, stack memory or loops whose single `ret` ends the body are now
+   inlined callee first as straight-line code, up to 48 Flow instructions after their own
+   flattening (so `exp7Raw` stays one call per S-box and the module stays small).
+2. **Innermost loop expansion for wasm** (`Lower`, `unrollInnermost`). Literal loops of at
+   most 16 iterations are expanded, as on C, but only innermost ones. This exposes the
+   linear layers' 12-lane `U128` buffer to scalar replacement and makes lane indices
+   constant. Expanding the nested round loops too (C's policy) gave a 144 KB module.
+3. **Shorter 64x64 high product** (`Legalize.mulhiLimb`). The middle column is accumulated
+   in two non-overflowing steps (`t = ah*bl + (ll >> 32)`, `u = al*bh + (t & M)`,
+   `hi = ah*bh + (t >> 32) + (u >> 32)`): 4 mul, 3 and, 5 shr, 4 add instead of 4/4/6/5,
+   and three multiplies for a square. `--no-opt` keeps the old expansion.
+4. **Selects for boolean products** (`foldBody`). `zext(c) * y` becomes `select c y 0`,
+   which removes a multiply from every carry fixup of the noncanonical field
+   (`(s < a).toU64() *% EPSILON`).
+5. **If-conversion** (`Optimize.ifConvert`). An `ite` whose arms are at most 12 pure,
+   non-trapping instructions plus trap guards runs both arms and ends in one `select` per
+   written slot; each guard is re-guarded by its arm's condition, so it traps exactly when it
+   did before. Arms with `udiv`/`urem`, variable shifts, memory or calls keep their branch.
+
+`tests/cases/wasm_speculation.clv` (with a Python model) and `Clever/Tests/Optimize.lean`
+cover these shapes, including arms that must not be speculated.
+
+### Result
+
+`python3 tools/bench_wasm_backends.py` at the final commit, run twice back to back (load
+average 31-51 from other jobs, so absolute times are 1.7-2x the quiet-machine numbers above;
+ratios are from the same alternating run). Raw data:
+[rerun/direct-wasm-backends-1.json](rerun/direct-wasm-backends-1.json),
+[rerun/direct-wasm-backends-2.json](rerun/direct-wasm-backends-2.json).
+
+| Build | Run 1 | vs Rust | Run 2 | vs Rust | Bytes |
+|---|---:|---:|---:|---:|---:|
+| Rust Wasm, default fixture build | 3,175.8 ns | 1.000x | 3,971.8 ns | 1.000x | 27,615 |
+| poseidon2, direct, `--no-opt` | 7,694.5 ns | 2.423x | 9,884.1 ns | 2.489x | 8,765 |
+| poseidon2, direct, optimized | 3,225.3 ns | **1.016x** | 3,949.6 ns | **0.994x** | 46,719 |
+| poseidon2, C -> LLVM -O3 | 3,441.2 ns | 1.084x | 4,477.8 ns | 1.127x | 15,530 |
+| poseidon2, C -> LLVM -O3, inline-threshold=100 | 3,440.9 ns | 1.083x | 4,272.0 ns | 1.076x | 15,530 |
+| poseidon2_lazy, direct, `--no-opt` | 4,605.8 ns | 1.450x | 5,313.1 ns | 1.338x | 6,315 |
+| poseidon2_lazy, direct, optimized | 2,585.6 ns | **0.814x** | 3,060.3 ns | **0.770x** | 19,466 |
+| poseidon2_lazy, C -> LLVM -O3 | 3,418.2 ns | 1.076x | 4,333.3 ns | 1.091x | 44,951 |
+| poseidon2_lazy, C -> LLVM -O3, inline-threshold=100 | 3,253.8 ns | 1.025x | 3,884.7 ns | 0.978x | 12,967 |
+
+Before these changes the optimized direct builds were 1.34x-1.38x (lazy) and 2.86x-2.94x
+(canonical) Rust. Now the direct backend is the fastest Clever wasm route for both sources:
+
+- **Noncanonical source: 0.77x-0.81x Rust**, ahead of Rust and of the LLVM route in every run
+  (four more runs before the last commit, which changed only `--no-opt`, gave
+  0.772x-0.862x).
+- **Canonical source: a tie with Rust**, 1.016x and 0.994x here; 0.949x-1.009x in four
+  earlier runs of the same optimized module. It is 5-10% ahead of the canonical LLVM route.
+- `tools/rust-baseline/bench.sh` (canonical, fresh process per sample, load average 49)
+  agrees: `perm_chain_xor_fast` 3,517.2 ns vs Rust 3,990.7 ns (0.88x).
+
+The modules are larger: the canonical one is 46.7 KB (Rust 27.6 KB) because helpers with
+if-converted arms are flattened into callers; the noncanonical one is 19.5 KB.
+
+Caveats: one kernel (Poseidon2, dependent chain), one engine (V8 in Node 24), one machine
+(Apple M5 Max), measured on a loaded machine. The LLVM route does not get changes 1-5
+(they are wasm-only; LLVM has its own equivalents) and is unchanged from `track/perf`.
+
+### Effect of each change
+
+`k*` are direct-wasm modules built at each commit in order; `lo-*` is the final compiler with
+one change reverted. Same alternating Node run per source and run (9 samples, 100,000
+permutations; load average 17-26). Raw medians:
+[rerun/direct-wasm-ablation.json](rerun/direct-wasm-ablation.json).
+
+| Build | lazy run 3 | lazy run 4 | canonical run 3 | canonical run 4 |
+|---|---:|---:|---:|---:|
+| Rust Wasm | 1.000x | 1.000x | 1.000x | 1.000x |
+| LLVM, inline-threshold=100 | 0.990x | 0.942x | 1.086x | 1.026x |
+| k0: `track/perf` | 1.384x | 1.291x | 2.395x | 2.193x |
+| k1: + scalar flattening | 1.257x | 1.269x | 2.082x | 1.890x |
+| k2: + innermost expansion | 1.148x | 1.125x | 1.857x | 1.741x |
+| k3: + shorter mulhi | 1.131x | 1.045x | 1.812x | 1.735x |
+| k4: + boolean selects | 0.824x | 0.769x | 1.833x | 1.723x |
+| k5: + if-conversion (final) | 0.862x | 0.774x | 1.009x | 0.989x |
+| final without scalar flattening | 1.232x | 1.107x | 1.529x | 1.413x |
+| final without innermost expansion | 0.999x | 0.926x | 1.204x | 1.167x |
+| final without shorter mulhi | 0.866x | 0.755x | 1.008x | 0.989x |
+| final without boolean selects | 1.188x | 0.962x | 1.020x | 1.074x |
+| final without if-conversion | 0.843x | 0.752x | 1.823x | 1.744x |
+
+- Scalar flattening is worth 25-45% when removed from the final build; added first it gave
+  only 2-13%, because V8 had already inlined part of it.
+- Innermost expansion is worth 15-20% on both sources. Expanding loops *without* flattening
+  first was a loss (1.37x -> 1.43x Rust in an earlier run): the bigger callers exhausted
+  V8's inlining budget.
+- Boolean selects are the largest single gain on the noncanonical source (k3 -> k4: 27%,
+  26%) and do nothing for the canonical one, which has no such products.
+- If-conversion is the largest gain on the canonical source (k4 -> k5: 45%, 43%). On the
+  noncanonical source it is neutral to slightly negative (k4 -> k5 and the leave-one-out row
+  are within 0.5-4% in its disfavour), within this machine's noise but consistently so.
+- The shorter mulhi expansion helped by 1-7% when added (k2 -> k3) but removing it from the
+  final build makes no measurable difference (-2% to +0.5%). V8 apparently schedules the two
+  expansions equally well once everything else is in place; it is kept because it is fewer
+  instructions and smaller code, not because of a measured speedup.

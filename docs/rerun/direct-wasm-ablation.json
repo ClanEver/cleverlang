@@ -1,0 +1,274 @@
+{
+  "note": "medians (ns per permutation) of 9 alternating samples of 100,000 chained permutations in one Node process, from tools/bench_kernel_wasm.mjs; k* = direct wasm built at each commit, lo-* = final compiler with one change reverted; ratios against the first row (Rust)",
+  "node": "v24.14.1",
+  "runs": {
+    "lazy3": [
+      {
+        "name": "rust",
+        "median_ns": 2054.8,
+        "vs_rust": 1.0
+      },
+      {
+        "name": "llvm-it100",
+        "median_ns": 2035.0,
+        "vs_rust": 0.99
+      },
+      {
+        "name": "k0-base",
+        "median_ns": 2844.7,
+        "vs_rust": 1.384
+      },
+      {
+        "name": "k1-inline",
+        "median_ns": 2583.3,
+        "vs_rust": 1.257
+      },
+      {
+        "name": "k2-unroll",
+        "median_ns": 2358.3,
+        "vs_rust": 1.148
+      },
+      {
+        "name": "k3-mulhi",
+        "median_ns": 2324.0,
+        "vs_rust": 1.131
+      },
+      {
+        "name": "k4-select",
+        "median_ns": 1693.3,
+        "vs_rust": 0.824
+      },
+      {
+        "name": "k5-ifconv",
+        "median_ns": 1772.1,
+        "vs_rust": 0.862
+      },
+      {
+        "name": "lo-inline",
+        "median_ns": 2532.0,
+        "vs_rust": 1.232
+      },
+      {
+        "name": "lo-unroll",
+        "median_ns": 2052.4,
+        "vs_rust": 0.999
+      },
+      {
+        "name": "lo-mulhi",
+        "median_ns": 1779.4,
+        "vs_rust": 0.866
+      },
+      {
+        "name": "lo-select",
+        "median_ns": 2440.1,
+        "vs_rust": 1.188
+      },
+      {
+        "name": "lo-ifconv",
+        "median_ns": 1733.2,
+        "vs_rust": 0.843
+      }
+    ],
+    "canon3": [
+      {
+        "name": "rust",
+        "median_ns": 2816.6,
+        "vs_rust": 1.0
+      },
+      {
+        "name": "llvm-it100",
+        "median_ns": 3058.3,
+        "vs_rust": 1.086
+      },
+      {
+        "name": "k0-base",
+        "median_ns": 6745.5,
+        "vs_rust": 2.395
+      },
+      {
+        "name": "k1-inline",
+        "median_ns": 5865.6,
+        "vs_rust": 2.082
+      },
+      {
+        "name": "k2-unroll",
+        "median_ns": 5230.2,
+        "vs_rust": 1.857
+      },
+      {
+        "name": "k3-mulhi",
+        "median_ns": 5102.6,
+        "vs_rust": 1.812
+      },
+      {
+        "name": "k4-select",
+        "median_ns": 5162.2,
+        "vs_rust": 1.833
+      },
+      {
+        "name": "k5-ifconv",
+        "median_ns": 2842.0,
+        "vs_rust": 1.009
+      },
+      {
+        "name": "lo-inline",
+        "median_ns": 4307.2,
+        "vs_rust": 1.529
+      },
+      {
+        "name": "lo-unroll",
+        "median_ns": 3392.5,
+        "vs_rust": 1.204
+      },
+      {
+        "name": "lo-mulhi",
+        "median_ns": 2839.3,
+        "vs_rust": 1.008
+      },
+      {
+        "name": "lo-select",
+        "median_ns": 2873.1,
+        "vs_rust": 1.02
+      },
+      {
+        "name": "lo-ifconv",
+        "median_ns": 5134.3,
+        "vs_rust": 1.823
+      }
+    ],
+    "lazy4": [
+      {
+        "name": "rust",
+        "median_ns": 3016.4,
+        "vs_rust": 1.0
+      },
+      {
+        "name": "llvm-it100",
+        "median_ns": 2841.2,
+        "vs_rust": 0.942
+      },
+      {
+        "name": "k0-base",
+        "median_ns": 3895.3,
+        "vs_rust": 1.291
+      },
+      {
+        "name": "k1-inline",
+        "median_ns": 3828.7,
+        "vs_rust": 1.269
+      },
+      {
+        "name": "k2-unroll",
+        "median_ns": 3392.6,
+        "vs_rust": 1.125
+      },
+      {
+        "name": "k3-mulhi",
+        "median_ns": 3151.9,
+        "vs_rust": 1.045
+      },
+      {
+        "name": "k4-select",
+        "median_ns": 2320.0,
+        "vs_rust": 0.769
+      },
+      {
+        "name": "k5-ifconv",
+        "median_ns": 2336.1,
+        "vs_rust": 0.774
+      },
+      {
+        "name": "lo-inline",
+        "median_ns": 3340.6,
+        "vs_rust": 1.107
+      },
+      {
+        "name": "lo-unroll",
+        "median_ns": 2791.9,
+        "vs_rust": 0.926
+      },
+      {
+        "name": "lo-mulhi",
+        "median_ns": 2277.8,
+        "vs_rust": 0.755
+      },
+      {
+        "name": "lo-select",
+        "median_ns": 2900.3,
+        "vs_rust": 0.962
+      },
+      {
+        "name": "lo-ifconv",
+        "median_ns": 2267.6,
+        "vs_rust": 0.752
+      }
+    ],
+    "canon4": [
+      {
+        "name": "rust",
+        "median_ns": 3201.1,
+        "vs_rust": 1.0
+      },
+      {
+        "name": "llvm-it100",
+        "median_ns": 3285.3,
+        "vs_rust": 1.026
+      },
+      {
+        "name": "k0-base",
+        "median_ns": 7018.4,
+        "vs_rust": 2.193
+      },
+      {
+        "name": "k1-inline",
+        "median_ns": 6050.5,
+        "vs_rust": 1.89
+      },
+      {
+        "name": "k2-unroll",
+        "median_ns": 5572.1,
+        "vs_rust": 1.741
+      },
+      {
+        "name": "k3-mulhi",
+        "median_ns": 5554.5,
+        "vs_rust": 1.735
+      },
+      {
+        "name": "k4-select",
+        "median_ns": 5514.3,
+        "vs_rust": 1.723
+      },
+      {
+        "name": "k5-ifconv",
+        "median_ns": 3166.9,
+        "vs_rust": 0.989
+      },
+      {
+        "name": "lo-inline",
+        "median_ns": 4521.8,
+        "vs_rust": 1.413
+      },
+      {
+        "name": "lo-unroll",
+        "median_ns": 3736.1,
+        "vs_rust": 1.167
+      },
+      {
+        "name": "lo-mulhi",
+        "median_ns": 3164.5,
+        "vs_rust": 0.989
+      },
+      {
+        "name": "lo-select",
+        "median_ns": 3438.7,
+        "vs_rust": 1.074
+      },
+      {
+        "name": "lo-ifconv",
+        "median_ns": 5583.0,
+        "vs_rust": 1.744
+      }
+    ]
+  }
+}
