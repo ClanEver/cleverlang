@@ -98,6 +98,13 @@ structure Ctx where
   /-- With `unroll`, expand only innermost loops (wasm: outer round loops stay rolled, so
   the module does not grow by the product of the trip counts). -/
   unrollInnermost : Bool := false
+  /-- Emit `Inst.assume` (the optimized pipeline, SPEC-v1 §6.4): the usable `requires`
+  conjuncts at the start of an `f$impl`, and after a call the usable conjuncts of the
+  callee's `ensures` clauses listed in `proven`. Never set on the reference path. -/
+  assumes : Bool := false
+  /-- `(function, k, key)` for every `ensures` clause accepted as proven (`--use-proofs`:
+  a manifest entry with `status: proven` whose key matches the code being compiled). -/
+  proven : List (String × Nat × String) := []
 
 mutual
 /-- Does any statement (or nested expression block) contain a `for` loop? -/
@@ -129,6 +136,10 @@ structure St where
   vars     : Std.HashMap String Binding := {}
   varSlots : Std.HashSet LocalId := {}
   dataPtrs : Std.HashMap String LocalId := {}
+  /-- Origins of the assumptions emitted (for the trust report). -/
+  assumed  : Array String := #[]
+  /-- `(law, reason)` for proven `ensures` conjuncts that are not usable as assumptions. -/
+  notUsed  : Array (String × String) := #[]
 
 abbrev M := ReaderT Ctx (StateT St (Except String))
 
@@ -338,10 +349,132 @@ partial def isPlaceRead : Core.Expr → Bool
   | .index _ _ a i _ => isPlaceRead a && pureE i
   | _ => false
 
+/-- Flow parameter types of a Core parameter: none for `Unit`, `(ptr, len)` for a slice. -/
+def paramVTys (p : Core.Param) : List VTy :=
+  if p.ty.isUnit then []
+  else if p.ty.isSlice then [.ptr, .bv .w64]
+  else if p.mode == .own then
+    match valTy? p.ty with
+    | some t => [t]
+    | none => [.ptr]
+  else [.ptr]
+
+/-- The conjuncts of a top-level `&&` chain. -/
+partial def conjuncts : Core.Expr → List Core.Expr
+  | .binary _ _ .and l r => conjuncts l ++ conjuncts r
+  | e => [e]
+
+mutual
+/-- Why a conjunct cannot be an assumption (SPEC-v1 §6.4: only a single comparison over
+by-value scalar parameters, `p.len`, the scalar result, literals and constants is usable). -/
+partial def unusableWhy (e : Core.Expr) : String :=
+  if mentionsOld e then "old" else if hasCall e then "a call" else if hasLoad e then "an index"
+  else "not a single comparison of parameters, results and constants"
+
+partial def mentionsOld : Core.Expr → Bool
+  | .var _ n _ => n.startsWith "old."
+  | .unary _ _ a | .cast _ _ a | .field _ a .. => mentionsOld a
+  | .binary _ _ _ a b | .index _ _ a b _ => mentionsOld a || mentionsOld b
+  | .intrinsic _ _ as | .prim _ _ as | .tuple _ as => as.any mentionsOld
+  | .ofPlace _ p | .sliceOp _ _ _ [p] _ _ => p.root.startsWith "old."
+  | .ite _ c a b => mentionsOld c || mentionsOld a || mentionsOld b
+  | _ => false
+
+partial def hasCall : Core.Expr → Bool
+  | .call .. => true
+  | .unary _ _ a | .cast _ _ a | .field _ a .. => hasCall a
+  | .binary _ _ _ a b | .index _ _ a b _ => hasCall a || hasCall b
+  | .intrinsic _ _ as | .prim _ _ as | .tuple _ as => as.any hasCall
+  | .ite _ c a b => hasCall c || hasCall a || hasCall b
+  | .block .. => true
+  | _ => false
+
+partial def hasLoad : Core.Expr → Bool
+  | .index .. | .ofPlace .. => true
+  | .sliceOp _ _ op .. => op != .len
+  | .unary _ _ a | .cast _ _ a | .field _ a .. => hasLoad a
+  | .binary _ _ _ a b => hasLoad a || hasLoad b
+  | .intrinsic _ _ as | .prim _ _ as | .tuple _ as => as.any hasLoad
+  | _ => false
+end
+
 /-- How a call of `f` is emitted. A function with `requires` clauses is called through its
 checking wrapper, which is a Flow function even for an `extern` (v1 §6.3). -/
 def callKind (f : Core.Func) : CallKind :=
   if f.isExtern && f.requires.isEmpty then .extern else .direct
+
+/-- The Flow function a call of `f` goes to: `f`, or for an `extern` with `requires` its
+checking wrapper `f$checked` (the import itself keeps the name `f`). -/
+def callTarget (f : Core.Func) : String :=
+  if f.isExtern && !f.requires.isEmpty then f.name ++ "$checked" else f.name
+
+/-- The operand of a usable conjunct's side: a literal, a scalar constant, or a name that
+`var` resolves (a by-value scalar parameter, the result) or whose length `len` resolves (a
+slice parameter). `none`: not usable. Emits nothing. -/
+def assumeOperand (var len : String → Option Operand) (e : Core.Expr) : M (Option Operand) := do
+  match e with
+  | .lit t n => do pure (some (.imm (← wOfTy t) n))
+  | .const t n => if t.isUInt then constOperand n else pure none
+  | .var t n .own => pure (if t.isUInt then var n else none)
+  | .sliceOp _ _ .len [.var _ n _] [] _ => pure (len n)
+  | _ => pure none
+
+/-- Emit `assume c` for the conjunct `c` if it is usable: one unsigned comparison whose
+sides `assumeOperand` accepts. It has no call, no load and no trap site, so an assumption
+never adds code the reference lacks. Returns whether it was emitted. -/
+def assumeConjunct (var len : String → Option Operand) (c : Core.Expr) (origin : String) :
+    M Bool := do
+  let .binary _ _ op l r := c | pure false
+  let fop? : Option BinOp := match op with
+    | .eq => some .eq | .ne => some .ne | .ult => some .ult | .ule => some .ule
+    | .ugt => some .ugt | .uge => some .uge
+    | _ => none
+  let some fop := fop? | pure false
+  unless l.ty.isUInt do return false
+  let some a ← assumeOperand var len l | pure false
+  let some b ← assumeOperand var len r | pure false
+  let d ← bin fop (← wOfTy l.ty) a b "asm"
+  emit (.assume d origin)
+  modify fun s => { s with assumed := s.assumed.push origin }
+  pure true
+
+/-- After a call of `f` (optimized pipeline with `--use-proofs`): assume the usable
+conjuncts of its proven `ensures` clauses (SPEC-v1 §6.4 item 3). `ops` are the argument
+operands in Flow parameter order (without `sret`), `results` the call's destinations. A
+parameter or result with a secret label is never used (§9.2). -/
+def assumeEnsures (f : Core.Func) (ops : List Operand) (results : List Operand) : M Unit := do
+  let ctx ← read
+  unless ctx.assumes do return
+  let proven := ctx.proven.filter (·.1 == f.name)
+  if proven.isEmpty then return
+  -- the operands of the by-value scalar parameters and the lengths of the slice parameters
+  let mut vars : List (String × Operand) := []
+  let mut lens : List (String × Operand) := []
+  let mut rest := ops
+  for p in f.params do
+    let n := (paramVTys p).length
+    let here := rest.take n
+    rest := rest.drop n
+    if p.labels != .pub then continue
+    match here with
+    | [o] => if p.mode == .own && p.ty.isUInt then vars := vars ++ [(p.name, o)]
+    | [_, l] => lens := lens ++ [(p.name, l)]
+    | _ => pure ()
+  if f.retLabels == .pub then
+    match f.ret, results with
+    | .tuple ts, rs =>
+      for ((t, r), k) in (ts.zip rs).zipIdx do
+        if t.isUInt then vars := vars ++ [(s!"result.{k}", r)]
+    | t, [r] => if t.isUInt then vars := vars ++ [("result", r)]
+    | _, _ => pure ()
+  for (_, k, key) in proven do
+    let some e := f.ensures[k]? | continue
+    let law := Core.ensuresName f.name k
+    for c in conjuncts e.claim do
+      let used ← assumeConjunct (fun n => vars.lookup n) (fun n => lens.lookup n) c
+        s!"ensures {law} [{key}]"
+      unless used do
+        modify fun s => { s with notUsed := s.notUsed.push (law, unusableWhy c) }
 
 mutual
 
@@ -480,8 +613,9 @@ partial def callMulti (ts : List Ty) (callee : String) (args : List Core.CallArg
     fail s!"call of {callee}: expected {f.params.length} arguments, got {args.length}"
   let (ops, post) ← callArgs (f.params.zip args)
   let ds ← ts.mapM fun t => do fresh (← vtyOf t) "call"
-  emit (.call (callKind f) ds callee ops)
+  emit (.call (callKind f) ds (callTarget f) ops)
   post.forM emit
+  assumeEnsures f ops (ds.map Operand.local)
   pure (ds.map Operand.local)
 
 /-- Evaluate a slice place (v1 §3.3): address of its first element and its element count
@@ -792,17 +926,20 @@ partial def callE (t : Ty) (callee : String) (args : List Core.CallArg) (dst : O
     let p ← match dst with
       | some d => materialize d
       | none => allocaTy t "ret"
-    emit (.call kind [] callee (p :: ops))
+    emit (.call kind [] (callTarget f) (p :: ops))
     post.forM emit
+    assumeEnsures f ops []
     pure (some p)
   else if t.isUnit then
-    emit (.call kind [] callee ops)
+    emit (.call kind [] (callTarget f) ops)
     post.forM emit
+    assumeEnsures f ops []
     pure none
   else
     let d ← fresh (← vtyOf t) "call"
-    emit (.call kind [d] callee ops)
+    emit (.call kind [d] (callTarget f) ops)
     post.forM emit
+    assumeEnsures f ops [.local d]
     pure (some (.local d))
 
 /-- Arguments, each fully evaluated in its position. Returns the operands and the
@@ -1028,16 +1165,6 @@ end
 
 /-! ## Functions, imports, data -/
 
-/-- Flow parameter types of a Core parameter: none for `Unit`, `(ptr, len)` for a slice. -/
-def paramVTys (p : Core.Param) : List VTy :=
-  if p.ty.isUnit then []
-  else if p.ty.isSlice then [.ptr, .bv .w64]
-  else if p.mode == .own then
-    match valTy? p.ty with
-    | some t => [t]
-    | none => [.ptr]
-  else [.ptr]
-
 def resultVTys (t : Ty) : List VTy :=
   t.components.filterMap valTy?
 
@@ -1076,8 +1203,16 @@ inductive Part where
   order, trap `contract` on a false one, then call `target` with the same arguments. -/
   | wrapper (target : String) (kind : CallKind)
 
+/-- What Lower reports beside the module (SPEC-v1 §12): the assumptions it emitted, as
+`(function, origin)`, and the proven `ensures` conjuncts it could not use, as
+`(law, reason)`. -/
+structure Notes where
+  assumed : List (String × String) := []
+  notUsed : List (String × String) := []
+  deriving Repr, Inhabited
+
 def lowerFunc (ctx : Ctx) (f : Core.Func) (name : String) (part : Part) (exported : Bool) :
-    Except String Func := do
+    Except String (Func × Notes) := do
   let sret := f.ret.isAggregate
   -- the sret pointer, if any, is the first local allocated (id 0)
   let ctx := { ctx with sret := if sret then some (.local 0) else none, fname := name }
@@ -1106,7 +1241,20 @@ def lowerFunc (ctx : Ctx) (f : Core.Func) (name : String) (part : Part) (exporte
         ps := ps.push id
       | _ => fail s!"parameter {p.name}: unsupported type {p.ty}"
     match part with
-    | .body b => retE b
+    | .body b =>
+      -- §6.4 item 2: every path into `f$impl` passed the checks (or a discharged copy), so
+      -- the body may assume the usable `requires` conjuncts. Sound without any proof.
+      if (← read).assumes then
+        let st ← get
+        let var (n : String) : Option Operand := match st.vars[n]? with
+          | some (.val o) => o
+          | _ => none
+        let len (n : String) : Option Operand := match st.vars[n]? with
+          | some (.slice _ l) => some l
+          | _ => none
+        for r in f.requires do
+          let _ ← assumeConjunct var len r.clause s!"requires {r.text}"
+      retE b
     | .wrapper target kind =>
       for r in f.requires do
         let c ← negated r.clause
@@ -1116,7 +1264,7 @@ def lowerFunc (ctx : Ctx) (f : Core.Func) (name : String) (part : Part) (exporte
       emit (.ret (if sret then [] else rs.map Operand.local))
     pure (ps.toList, ro.toList)
   let ((ps, readOnly), st) ← (act.run ctx).run {}
-  pure {
+  pure ({
     name
     readOnly
     params := ps
@@ -1127,7 +1275,7 @@ def lowerFunc (ctx : Ctx) (f : Core.Func) (name : String) (part : Part) (exporte
     -- an `inline fun`, and the checking wrapper of a function with `requires`, whose
     -- guards the optimized pipeline moves into the callers (v1 §4.7, §6.4)
     inline_ := f.isInline || (part matches .wrapper ..)
-    sret }
+    sret }, { assumed := st.assumed.toList.map (name, ·), notUsed := st.notUsed.toList })
 
 /-- An `extern` function. An aggregate result uses the same hidden first `ptr` parameter as
 `Func.sret` (the `Import` record has no flag for it; see `notes/lower.md`). -/
@@ -1188,21 +1336,22 @@ Contract (see `Clever/Flow/IR.lean` for the IR rules):
 * names (functions, imports, data segments) are preserved; locals get fresh ids.
 
 Laws are not lowered. Errors (only for unsupported constructs) are plain messages. -/
-def lowerProgram (p : Core.Program) (unroll : Bool := false) (unrollInnermost : Bool := false) :
-    Except String Module := do
+def lowerProgramWith (p : Core.Program) (unroll : Bool := false) (unrollInnermost : Bool := false)
+    (assumes : Bool := false) (proven : List (String × Nat × String) := []) :
+    Except String (Module × Notes) := do
   let env := p.recordEnv
   let ctx : Ctx := {
-    env, unroll, unrollInnermost
+    env, unroll, unrollInnermost, assumes, proven
     funcs := p.funcs.foldl (fun m f => m.insert f.name f) {}
     consts := p.consts.foldl (fun m c => m.insert c.name c) {} }
-  let mut fs : Array Func := #[]
+  let mut fs : Array (Func × Notes) := #[]
   let mut imps : Array Import := #[]
   for f in p.funcs do
     if f.isExtern then
       imps := imps.push (lowerImport f)
       -- an extern with `requires` is called through a wrapper that checks them
       unless f.requires.isEmpty do
-        fs := fs.push (← lowerFunc ctx f f.name (.wrapper f.name .extern) false)
+        fs := fs.push (← lowerFunc ctx f (callTarget f) (.wrapper f.name .extern) false)
     else match f.body with
       | some b =>
         if f.requires.isEmpty then fs := fs.push (← lowerFunc ctx f f.name (.body b) f.isExport)
@@ -1217,6 +1366,13 @@ def lowerProgram (p : Core.Program) (unroll : Bool := false) (unrollInnermost : 
       | none => throw s!"Lower: function `{f.name}` has no body"
   let datas := p.consts.filterMap fun c =>
     if c.ty.isAggregate then some (constSeg env c) else none
-  pure { funcs := fs.toList, imports := imps.toList, datas }
+  pure ({ funcs := fs.map (·.1) |>.toList, imports := imps.toList, datas },
+        { assumed := fs.toList.flatMap (·.2.assumed)
+          notUsed := (fs.toList.flatMap (·.2.notUsed)).eraseDups })
+
+/-- `lowerProgramWith` on the reference path: no assumptions (`Core.lean` invariants only). -/
+def lowerProgram (p : Core.Program) (unroll : Bool := false) (unrollInnermost : Bool := false) :
+    Except String Module := do
+  pure (← lowerProgramWith p unroll unrollInnermost).1
 
 end Clever.Flow.Lower
