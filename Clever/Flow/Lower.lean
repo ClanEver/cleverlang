@@ -766,7 +766,7 @@ def lowerFunc (ctx : Ctx) (f : Core.Func) (body : Core.Expr) : Except String Fun
     sret }
 
 /-- An `extern` function. An aggregate result uses the same hidden first `ptr` parameter as
-`Func.sret` (the `Import` record has no flag for it). -/
+`Func.sret` (the `Import` record has no flag for it; see `notes/lower.md`). -/
 def lowerImport (f : Core.Func) : Import :=
   { name := f.name
     params := (if f.ret.isAggregate then [VTy.ptr] else []) ++ f.params.filterMap paramVTy
