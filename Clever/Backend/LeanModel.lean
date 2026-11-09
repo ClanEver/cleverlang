@@ -9,7 +9,7 @@ Owner: Lean-model component. The emitted file builds with core Lean 4.34 only (n
 
 ```
 namespace <moduleName>
-  -- prelude: Trap, Render, checked-op helpers per width
+  -- prelude: Trap, Render, checked-op helpers per width, index helpers
   -- records    (structure, topologically ordered)
   -- consts     (def, from the folded `Const.value`)
   -- functions  (def / opaque for externs, topologically ordered by calls)
@@ -34,18 +34,19 @@ end <moduleName>
   effect (checked op, trapping call, bounds check) is its own `let _tN ← …` line, emitted in
   Core's evaluation order, so the first trap is the interpreter's. Operand terms whose value a
   later effect could change are frozen into `let _tN := …` first.
-* **Arrays** are `Vector α n` (size in the type).
+* **Arrays** are `Vector α n` (size in the type). Reads `idxU v i` (unchecked, `default` out
+  of range — never happens, Elab proved it) / `idxC v i` (checked, `Trap.outOfBounds`).
+  `#v[…]` literals, `Vector.replicate`.
 * **Records** are `structure`s with the same field order (`deriving Repr, BEq, DecidableEq,
-  Inhabited`).
+  Inhabited`); construction is `R.mk …`, field read `R.f r`.
 * **Statements** use Lean `do` notation: `val` ↦ `let`, `return` ↦ `return`,
   `if` ↦ `if … then … else`.
 * **`Expr.unreachable ty`** is `(default : ty)` (dead code).
 * **Externs** are `opaque` (uninterpreted in proofs; `#eval` reports `trap: unreachable`).
 
 Unsupported (reported as errors): recursive functions (they would need a termination proof).
-Not modelled yet (also errors): array and record expressions (indexing, field reads,
-literals), `var` / assignment, `for` loops, `&` / `&mut` parameters and borrowed call
-arguments.
+Not modelled yet (also errors): `var` / assignment, `for` loops, `&` / `&mut` parameters and
+borrowed call arguments.
 -/
 
 namespace Clever.Backend.LeanModel
@@ -319,6 +320,12 @@ def widthOf (t : Ty) : CM Width :=
   | .uint w => pure w
   | _ => throw s!"LeanModel: expected an integer type, got {t}"
 
+/-- `Nat` term for an index: a literal index is written as a numeral. -/
+def natOf (idx : Expr) (term : String) : String :=
+  match idx with
+  | .lit _ n => toString n
+  | _ => s!"{term}.toNat"
+
 /-- If `ls` are only immutable, effect-free `let`s, wrap them around `t` as a term. -/
 def letsTerm? (ls : List DoS) (t : String) : Option String := do
   let texts ← ls.mapM fun
@@ -432,8 +439,30 @@ partial def compileExpr (fc : FCtx) : Expr → CM CE
     let argStr := " ".intercalate (ts.map (·.term))
     pure { lines, term := s!"({wNs w}.{op.name} {argStr})", stable := ts.all (·.stable) }
   | .call ty _ callee args => compileCall fc ty callee args
-  | .field .. | .index .. | .record .. | .arrayLit .. | .arrayRepeat .. =>
-    throw "LeanModel: array and record expressions are not supported yet"
+  | .field _ recv r f _ => do
+    let c ← compileExpr fc recv
+    pure { c with term := s!"({fc.env.accessor r f} {c.term})" }
+  | .index _ _ arr idx checked => do
+    let ca ← compileExpr fc arr
+    let ci ← compileExpr fc idx
+    let (lines, ts) ← seqCEs [ca, ci]
+    let (a, i, st) := pair2 ts
+    if checked then effect lines s!"idxC {a} {natOf idx i}"
+    else pure { lines, term := s!"(idxU {a} {natOf idx i})", stable := st }
+  | .record _ r fs => do
+    let cs ← fs.mapM (compileExpr fc)
+    let (lines, ts) ← seqCEs cs
+    let term := if ts.isEmpty then s!"{fc.env.rname r}.mk"
+      else s!"({fc.env.rname r}.mk {" ".intercalate (ts.map (·.term))})"
+    pure { lines, term, stable := ts.all (·.stable) }
+  | .arrayLit ty es => do
+    let cs ← es.mapM (compileExpr fc)
+    let (lines, ts) ← seqCEs cs
+    pure { lines, term := s!"(#v[{", ".intercalate (ts.map (·.term))}] : {tyStr fc.env ty})",
+           stable := ts.all (·.stable) }
+  | .arrayRepeat ty e n => do
+    let c ← compileExpr fc e
+    pure { c with term := s!"(Vector.replicate {n} {c.term} : {tyStr fc.env ty})" }
   | .ite ty c t e => do
     let cc ← compileExpr fc c
     let ct ← compileExpr fc t
@@ -655,6 +684,14 @@ instance : Render UInt64 := ⟨fun x => toString x.toNat⟩
 instance : Render (BitVec n) := ⟨fun x => toString x.toNat⟩
 instance {α : Type} {n : Nat} [Render α] : Render (Vector α n) :=
   ⟨fun v => \"[\" ++ \", \".intercalate (v.toList.map Render.render) ++ \"]\"⟩
+
+/-- Unchecked array read (Elab proved `i < n`; `default` otherwise). -/
+@[simp] def idxU {α : Type} {n : Nat} [Inhabited α] (v : Vector α n) (i : Nat) : α :=
+  if h : i < n then v[i] else default
+
+/-- Checked array read. -/
+@[simp] def idxC {α : Type} {n : Nat} (v : Vector α n) (i : Nat) : Except Trap α :=
+  if h : i < n then .ok v[i] else .error .outOfBounds
 "
 
 /-- Prelude helpers for one width. -/
