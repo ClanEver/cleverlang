@@ -248,6 +248,8 @@ inductive CInst where
   | addr (dst : Nat) (a : CAddr)
   | load (dst : Nat) (w : W) (a : CAddr)
   | store (w : W) (a : CAddr) (v : COp)
+  | memcpy (dst src : CAddr) (size : Nat)
+  | memset (dst : CAddr) (byte : UInt8) (size : Nat)
   | trap (r : TrapReason)
   | block (body : Array CInst)
   | loop (body : Array CInst)
@@ -394,6 +396,10 @@ private partial def cinst (e : CEnv) (labels : List String) : Inst → CM CInst
     let u ← expectBv e "stored value" tv
     unless wideEnough w u do cerr e s!"store {w} of a narrower {u} value"
     pure (.store w ca cv)
+  | .memcpy d s n => do pure (.memcpy (← caddr e d) (← caddr e s) n)
+  | .memset d b n => do
+    unless b < 256 do cerr e s!"memset byte {b} out of range"
+    pure (.memset (← caddr e d) b.toUInt8 n)
   | .trap r => pure (.trap r)
   | .block l body => do
     newLabel e l
@@ -422,8 +428,8 @@ private partial def cinst (e : CEnv) (labels : List String) : Inst → CM CInst
       expectTy e "returned value" t tv
       pure cv
     pure (.ret cs.toArray)
-  | _ => throw s!"Interp: function `{e.fn.name}`: bulk memory, data segment and call \
-      instructions are not implemented yet"
+  | _ => throw s!"Interp: function `{e.fn.name}`: data segment and call instructions \
+      are not implemented yet"
 
 private partial def newLabel (e : CEnv) (l : String) : CM Unit := do
   if (← get).labels.contains l then cerr e s!"duplicate label `{l}`"
@@ -619,6 +625,23 @@ partial def exec (P : Prog) (f : CFunc) (depth : Nat) (body : Array CInst) (i : 
           | _ => exec P f depth body (i + 1) L (storeLE M x lo n) sp fuel
         else errR (memErr f "store" x n sp) L M sp fuel
       | _, _ => errR (undefMsg f L (v :: addrOps a)) L M sp fuel
+    | .memcpy d s n =>
+      match evalAddr L d, evalAddr L s with
+      | some xd, some xs =>
+        if n == 0 then exec P f depth body (i + 1) L M sp fuel
+        else if xs + n ≤ sp && xd + n ≤ sp then
+          let tmp := M.extract xs (xs + n)
+          exec P f depth body (i + 1) L (tmp.copySlice 0 M xd n) sp fuel
+        else errR (memErr f "memcpy" xd n sp) L M sp fuel
+      | _, _ => errR (undefMsg f L (addrOps d ++ addrOps s)) L M sp fuel
+    | .memset d b n =>
+      match evalAddr L d with
+      | some xd =>
+        if n == 0 then exec P f depth body (i + 1) L M sp fuel
+        else if xd + n ≤ sp then
+          exec P f depth body (i + 1) L (fill M b xd n) sp fuel
+        else errR (memErr f "memset" xd n sp) L M sp fuel
+      | none => errR (undefMsg f L (addrOps d)) L M sp fuel
     | .trap r => ⟨.trap r, L, M, sp, fuel⟩
     | .block b =>
       let r := exec P f depth b 0 L M sp fuel

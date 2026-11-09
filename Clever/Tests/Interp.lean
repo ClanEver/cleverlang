@@ -13,7 +13,7 @@ lake env lean Clever/Tests/Interp.lean
 * the fast `UInt64` op paths against the `Nat` specification `binNat`/`notNat` (all ops, all
   widths, edge and pseudo-random operands);
 * hand-built Flow modules: checked arithmetic and traps, loops/blocks/branches, memory (alloca,
-  little-endian loads/stores, alignment, caller buffers), fuel, relaxed (legalized) forms,
+  little-endian loads/stores, memmove, memset, 128-bit accesses, alignment, caller buffers), fuel, relaxed (legalized) forms,
   static checks and run-time errors.
 -/
 
@@ -127,6 +127,20 @@ def fSum : Func :=
         .bin 5 .add .w64 (o 1) (k64 1), .mov 1 (o 5), .br "top"]],
      .ret [o 2]]
 
+/-- Memory: LE layout, memmove overlap, memset, 128-bit load; three results. -/
+def fMem : Func :=
+  mkFn "memt" [] [.bv .w8, .i64, .bv .w128]
+    [lc 0 .ptr, lc 1 (.bv .w8), lc 2 .i64, lc 3 (.bv .w128)]
+    [.alloca 0 64 16,
+     .store .w64 (at_ 0) (k64 0x0807060504030201),
+     .load 1 .w8 (at_ 0 1),
+     .store .w16 (at_ 0 8) (.imm .w16 0xBEEF),
+     .memcpy (at_ 0 2) (at_ 0 0) 8,
+     .load 2 .w64 (at_ 0 0),
+     .memset (at_ 0 16) 0xAB 16,
+     .load 3 .w128 (at_ 0 16),
+     .ret [o 1, o 2, o 3]]
+
 def leBytes (n bytes : Nat) : List UInt8 :=
   (List.range bytes).map fun i => ((n >>> (8 * i)) % 256).toUInt8
 
@@ -149,7 +163,7 @@ def fRelaxed : Func :=
      .ret [o 2, o 4, o 5, o 6]]
 
 def baseModule : Module :=
-  { funcs := [fAddc, fSum, fForever, fRelaxed] }
+  { funcs := [fAddc, fSum, fMem, fForever, fRelaxed] }
 
 #eval show IO Unit from do
   let m := baseModule
@@ -157,6 +171,8 @@ def baseModule : Module :=
   expect "addc overflow" (showCall m "addc" [bv64 (2^64 - 1), bv64 1]) "trap: overflow"
   expect "sum 10" (showCall m "sum" [bv64 10]) "returned [45:i64]"
   expect "sum 0" (showCall m "sum" [bv64 0]) "returned [0:i64]"
+  expect "memt" (showCall m "memt" [])
+    s!"returned [2:i8, {0x0605040302010201}:i64, {(2^128 - 1) / 255 * 0xAB}:i128]"
   expectHas "fuel" (showCall m "forever" [] (fuel := 10000)) "out of fuel"
   expect "fuel exact" (showCall m "sum" [bv64 3] (fuel := 31)) "returned [3:i64]"
   expectHas "fuel exact - 1" (showCall m "sum" [bv64 3] (fuel := 30)) "out of fuel"
