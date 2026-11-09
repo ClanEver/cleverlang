@@ -316,17 +316,62 @@ def firstDecl (src : String) : Option Decl :=
 #guard pexpr "x\n  .toU64()\n  .truncU32()" == "(.truncU32 (.toU64 x))"
 #guard pexpr "R(\n  f1 =\n    a,\n  f2 = b)" == "(call R f1=a f2=b)"
 #guard pexpr "\n  42" == "42"
+-- a call's `(` must be on the same line; `-` on a new line starts a new statement
+#guard pstmts "val x = a\n(b)" == "(val x a) | b"
+#guard pstmts "val x = a\n- b" == "(val x a) | (neg b)"
+#guard pstmts "val x = a\n[0]" == "(val x a) | [0]"
+-- blocks inside parens are newline-sensitive again
+#guard pexpr "f({\n val y = 1\n y\n})" == "(call f {(val y 1); y})"
+
+/-! ## Statements -/
+
+#guard pstmts "val x = 1" == "(val x 1)"
+#guard pstmts "val x: U64 = 1\nvar y: Array<U8, 4> = [0; 4]" ==
+  "(val x: U64 1) | (var y: Array<U8, 4> [0; 4])"
+#guard pstmts "val x =\n  1 + 2" == "(val x (+ 1 2))"
+#guard pstmts "x = 1; y = 2;; z = 3" == "(= x 1) | (= y 2) | (= z 3)"
+#guard pstmts "a[i] = e\na[i][j] = e\nr.f = e\ns[0].g = e" ==
+  "(= (idx a i) e) | (= (idx (idx a i) j) e) | (= (. r f) e) | (= (. (idx s 0) g) e)"
+#guard pstmts "x += 1\nx -= 1\nx *= 2\nx /= 2\nx %= 3" ==
+  "(+= x 1) | (-= x 1) | (*= x 2) | (/= x 2) | (%= x 3)"
+#guard pstmts "x +%= 1\nx -%= 1\nx *%= 2\nx &= m\nx |= m\nx ^= m\nx <<= 1\nx >>= 1" ==
+  "(+%= x 1) | (-%= x 1) | (*%= x 2) | (&= x m) | (|= x m) | (^= x m) | (<<= x 1) | (>>= x 1)"
+#guard pstmts "x =\n  y" == "(= x y)"
+#guard pstmts "return" == "(return)"
+#guard pstmts "return x + 1" == "(return (+ x 1))"
+#guard pstmts "return\nx" == "(return) | x"
+#guard pstmts "return -x" == "(return (neg x))"
+#guard pstmts "{\n  val y = 1\n}\ny" == "{(val y 1)} | y"
+#guard pstmts "" == ""
+#guard pstmts "\n\n;\n" == ""
+#guard pstmts "f(x)\ng(y)" == "(call f x) | (call g y)"
+#guard pstmts "val x = a\n  .toU64()" == "(val x (.toU64 a))"
+
+/-! ## Types -/
+
+#guard pstmts "val a: Array<Array<U8, 4>, 4> = x" == "(val a: Array<Array<U8, 4>, 4> x)"
+#guard pstmts "val a: Array<Array<U8, 4>, N> = x" == "(val a: Array<Array<U8, 4>, N> x)"
+#guard pstmts "val a: Array<\n  U64,\n  12\n> = x" == "(val a: Array<U64, 12> x)"
 
 /-! ## Declarations -/
 
 #guard prog "fun add(a: U64, b: U64): U64 = a + b" == "(fun add(a: U64, b: U64): U64 = (+ a b))"
 #guard prog "fun f(x: U64) = x" == "(fun f(x: U64) = x)"
+#guard prog "fun f(p: U64, q: &Array<U64, 12>, r: &mut Array<U64, 12>): U64 { return p }" ==
+  "(fun f(p: U64, q: &Array<U64, 12>, r: &mut Array<U64, 12>): U64 {(return p)})"
+#guard prog "fun f() {}" == "(fun f() {})"
+#guard prog "fun f()\n{\n}" == "(fun f() {})"
 #guard prog "fun f(): U64 =\n  1" == "(fun f(): U64 = 1)"
 #guard prog "fun f(\n  a: U64,\n  b: U64,\n): U64 = a" == "(fun f(a: U64, b: U64): U64 = a)"
 #guard prog "" == ""
 #guard prog "\n// only a comment\n" == ""
 
 /-! ## Positions -/
+
+def funBodyStmts (src : String) : List Stmt :=
+  match firstDecl src with
+  | some (.func { body := .block _ ss, .. }) => ss
+  | _ => []
 
 #guard (firstDecl "\n  fun f() = 1").map Decl.pos == some ⟨2, 3⟩
 -- binary / postfix nodes start at their first token, even a parenthesised left operand
@@ -347,6 +392,11 @@ def firstDecl (src : String) : Option Decl :=
   | some (.func { body := .expr (.binary p .add (.ident pa _) (.binary pm .mul (.ident pb _) _)), .. }) =>
     p == ⟨1, 11⟩ && pa == ⟨1, 11⟩ && pm == ⟨2, 2⟩ && pb == ⟨2, 2⟩
   | _ => false)
+#guard (match funBodyStmts "fun f() {\n  val x = 1\n    y[i] += x.toU64()\n  return\n}" with
+  | [s1, s2@(.assign _ (.index pl (.var pv _) _) _ (.methodCall pm _ _ _)), s3] =>
+    s1.pos == ⟨2, 3⟩ && s2.pos == ⟨3, 5⟩ && pl == ⟨3, 5⟩ && pv == ⟨3, 5⟩ && pm == ⟨3, 13⟩ &&
+    s3.pos == ⟨4, 3⟩
+  | _ => false)
 #guard (match firstDecl "fun f() = R(a = 1,\n  b = 2)" with
   | some (.func { body := .expr (.call p _ [a1, a2]), .. }) =>
     p == ⟨1, 11⟩ && a1.pos == ⟨1, 13⟩ && a2.pos == ⟨2, 3⟩ && a2.value.pos == ⟨2, 7⟩
@@ -361,13 +411,22 @@ def firstDecl (src : String) : Option Decl :=
 #guard perr "fun f(a: U64 b: U64) = a" == "1:14: expected `,` or `)`, got identifier `b`"
 #guard perr "fun f(a U64) = a" == "1:9: expected `:` and a type after parameter `a`, got identifier `U64`"
 #guard perr "fun f() = (1, 2)" == "1:13: expected `)` to close the `(` at 1:11, got `,`"
+#guard perr "fun f(a: U64): U64 {\n  val x = (a + 1\n  return x\n}" == "3:3: expected `)` to close the `(` at 2:11, got `return`"
 #guard perr "fun f() = 1 +" == "1:14: expected an expression, got end of file"
+#guard perr "fun f() {\n  val x = 1" == "2:12: expected `}` to close the block opened at 1:9, got end of file"
+#guard perr "fun f() {\n  val x 1\n}" == "2:9: expected `=` and an initial value for `x`, got integer `1`"
+#guard perr "fun f() {\n  val = 1\n}" == "2:7: expected a variable name after `val`, got `=`"
+#guard perr "fun f() {\n  a b\n}" == "2:5: expected a newline, `;` or `}` after the statement, got identifier `b`"
+#guard perr "fun f() {\n  1 = 2\n}" == "2:3: invalid assignment target (expected a variable, `a[i]` or `r.f`)"
+#guard perr "fun f() {\n  f(x) = 2\n}" == "2:3: invalid assignment target (expected a variable, `a[i]` or `r.f`)"
+#guard perr "fun f(): U64" == "1:13: expected `=` or `{` to start the body of `f`, got end of file"
 #guard perr "fun f() = 1 2" == "1:13: expected a newline after the declaration, got integer `2`"
 #guard perr "x = 1" == "1:1: expected a declaration (`const`, `data`, `fun`, `export fun`, `extern fun` or `law`), got identifier `x`"
 #guard perr "fun f(a: Array<U64>) = a" == "1:19: expected `,` and the length in `Array<T, N>`, got `>`"
 #guard perr "fun f(a: Array<U64, 3) = a" == "1:22: expected `>` to close `Array<T, N>`, got `)`"
 #guard perr "fun f(a: Array) = a" == "1:15: expected `<` after `Array` (write `Array<T, N>`), got `)`"
 #guard perr "fun f(a: &&U64) = a" == "1:10: `&&`: a parameter cannot borrow a borrow"
+#guard perr "fun f() {\n  val x: &U64 = y\n}" == "2:10: borrow types (`&T`, `&mut T`) are only allowed on function parameters"
 #guard perr "fun f(a: 3) = a" == "1:10: expected a type, got integer `3`"
 #guard perr "fun f() = x.3" == "1:13: expected a field or method name after `.`, got integer `3`"
 #guard perr "fun f() = [1, 2; 3]" == "1:16: expected `,` or `]` in array literal, got `;`"

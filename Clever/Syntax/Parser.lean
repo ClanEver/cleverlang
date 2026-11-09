@@ -122,6 +122,22 @@ def binOpOf : Tok → Option BinOp
   | .andAnd => some .and | .orOr => some .or
   | _ => none
 
+/-- Assignment operators: `=` gives `some none`, `op=` gives `some (some op)`. -/
+def assignOpOf : Tok → Option (Option BinOp)
+  | .assign => some none
+  | .plusEq => some (some .add) | .minusEq => some (some .sub) | .starEq => some (some .mul)
+  | .slashEq => some (some .div) | .percentEq => some (some .rem)
+  | .plusWrapEq => some (some .addWrap) | .minusWrapEq => some (some .subWrap)
+  | .starWrapEq => some (some .mulWrap)
+  | .ampEq => some (some .band) | .pipeEq => some (some .bor) | .caretEq => some (some .bxor)
+  | .shlEq => some (some .shl) | .shrEq => some (some .shr)
+  | _ => none
+
+def canStartExpr : Tok → Bool
+  | .ident _ | .intLit .. | .kw .true | .kw .false
+  | .lparen | .lbracket | .lbrace | .minus | .bang | .tilde => true
+  | _ => false
+
 /-- The next binary operator and its token index, looking past newlines when the operator
 cannot start an expression (all but `-`). -/
 def peekBinOp : P (Option (BinOp × Nat)) := do
@@ -136,6 +152,13 @@ def peekBinOp : P (Option (BinOp × Nat)) := do
       | some op => return (if op == .sub then none else some (op, j))
       | none => return none
     else return none
+
+/-- Convert a parsed expression to an assignment target. -/
+def toLValue : Expr → Option LValue
+  | .ident p n => some (.var p n)
+  | .index p a i => (toLValue a).map (.index p · i)
+  | .field p r n => (toLValue r).map (.field p · n)
+  | _ => none
 
 /-! ## Types and parameters -/
 
@@ -183,7 +206,7 @@ def parseParams : P (List Param) := do
   expect_ .lparen "`(` and the parameter list"
   withNl true (commaList .rparen parseParam)
 
-/-! ## Expressions -/
+/-! ## Expressions and statements -/
 
 mutual
 
@@ -293,6 +316,9 @@ partial def parsePrimary : P Expr := do
   | .lbracket =>
     bump_
     withNl true (parseArrayRest t.pos)
+  | .lbrace =>
+    let (p, ss) ← parseBlock
+    return .block p ss
   | _ => expected "an expression"
 
 /-- After `[`: `]`, `e; N]` or `e1, e2, ...]`. -/
@@ -320,11 +346,67 @@ partial def parseArrayRest (p : Pos) : P Expr := do
     | _ => failAt t.pos s!"expected `,` or `]` in array literal, got {t.tok.describe}"
   return .arrayLit p elems.toList
 
+/-- `{ stmts }`. Returns the position of `{` and the statements. -/
+partial def parseBlock : P (Pos × List Stmt) := do
+  let ob ← expect .lbrace "`{`"
+  withNl false do
+    let mut ss : Array Stmt := #[]
+    repeat
+      skipSeps
+      let t ← peek
+      if t.tok == .rbrace then
+        bump_
+        break
+      if t.tok == .eof then
+        failAt t.pos s!"expected `}` to close the block opened at {ob.pos}, got end of file"
+      ss := ss.push (← parseStmt)
+      let n ← peek
+      match n.tok with
+      | .newline | .semi | .rbrace | .eof => pure ()
+      | _ => failAt n.pos s!"expected a newline, `;` or `}` after the statement, got \
+          {n.tok.describe}"
+    return (ob.pos, ss.toList)
+
+partial def parseStmt : P Stmt := do
+  let t ← peek
+  match t.tok with
+  | .kw .val => parseBinding false
+  | .kw .var => parseBinding true
+  | .kw .return =>
+    bump_
+    if canStartExpr (← peekTok) then
+      let e ← parseExpr
+      return .ret t.pos (some e)
+    return .ret t.pos none
+  | _ =>
+    let e ← parseExpr
+    let n ← peek
+    match assignOpOf n.tok with
+    | some op =>
+      let some lv := toLValue e
+        | failAt e.pos "invalid assignment target (expected a variable, `a[i]` or `r.f`)"
+      bump_
+      skipNls
+      let v ← parseExpr
+      return .assign t.pos lv op v
+    | none => return .expr t.pos e
+
+/-- `val x[: T] = e` / `var x[: T] = e`. -/
+partial def parseBinding (mutable : Bool) : P Stmt := do
+  let t ← bump
+  let kw := if mutable then "var" else "val"
+  let (_, name) ← expectIdent s!"a variable name after `{kw}`"
+  let ty ← if (← peekTok) == .colon then bump_; some <$> parseType else pure none
+  expect_ .assign s!"`=` and an initial value for `{name}`"
+  skipNls
+  let init ← parseExpr
+  return if mutable then .varDecl t.pos name ty init else .valDecl t.pos name ty init
+
 end
 
 /-! ## Declarations -/
 
-/-- `fun name(params)[: T] = expr` (`fun` not yet consumed; `start` = first keyword). -/
+/-- `fun name(params)[: T] body` (`fun` not yet consumed; `start` = first keyword). -/
 def parseFun (start : Pos) : P FunDecl := do
   expect_ (.kw .fun) "`fun`"
   let (_, name) ← expectIdent "a function name"
@@ -337,7 +419,12 @@ def parseFun (start : Pos) : P FunDecl := do
       skipNls
       let e ← parseExpr
       pure (FunBody.expr e)
-    | _ => failAt n.pos s!"expected `=` to start the body of `{name}`, got {n.tok.describe}"
+    | .lbrace =>
+      jumpTo j
+      let (p, ss) ← parseBlock
+      pure (FunBody.block p ss)
+    | _ => failAt n.pos s!"expected `=` or `{"{"}` to start the body of `{name}`, got \
+        {n.tok.describe}"
   return { pos := start, name, params, ret, body }
 
 def parseDecl : P Decl := do
