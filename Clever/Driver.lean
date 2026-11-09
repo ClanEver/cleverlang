@@ -57,7 +57,7 @@ def toFlow (core : Core.Program) (t : Target) (optimize : Bool := true) :
   let enabled := optimize && t != .interp
   let m ← Flow.Lower.lowerProgram core (enabled && (t == .c || t == .wasm)) (t == .wasm)
   let m ← if enabled then Flow.Optimize.optimize m (t == .wasm) else pure m
-  let m ← Flow.Legalize.legalize t m
+  let m ← Flow.Legalize.legalize t m optimize
   if enabled && t == .wasm then Flow.Optimize.cleanup m else pure m
 
 def compileC (src : String) (optimize : Bool := true) : Except String String := do

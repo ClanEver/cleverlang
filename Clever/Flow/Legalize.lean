@@ -257,6 +257,9 @@ structure Cfg where
   /-- Widths kept as they are. -/
   native : List W
   fname  : String := ""
+  /-- Use the two-step middle column for the high limb product (`mulhiLimb`). `--no-opt`
+  turns it off and gets the original four-sum expansion, byte for byte. -/
+  shortMulhi : Bool := true
 
 def wasmCfg : Cfg :=
   { target := .wasm, limb := .w64, wide := .w128, boolW := .w32,
@@ -424,6 +427,33 @@ def cond (o : Operand) : LM Operand := do
 
 /-! ## Limb arithmetic -/
 
+/-- The original expansion: all four partial-product halves summed separately (kept for
+`--no-opt`, whose output must stay identical to the unoptimized compiler). -/
+def mulhiLimbSum (a b : Operand) : LM Operand := do
+  let L := (← read).limb
+  let h := L.bits / 2
+  let m := imm L (2 ^ h - 1)
+  let sh := imm L h
+  let al ← bn .and L a m
+  let ah ← bn .lshr L a sh
+  let bl ← bn .and L b m
+  let bh ← bn .lshr L b sh
+  let ll ← bn .mul L al bl
+  let lh ← bn .mul L al bh
+  let hl ← bn .mul L ah bl
+  let hh ← bn .mul L ah bh
+  let llh ← bn .lshr L ll sh
+  let lhl ← bn .and L lh m
+  let hll ← bn .and L hl m
+  let mid0 ← bn .add L llh lhl
+  let mid ← bn .add L mid0 hll
+  let lhh ← bn .lshr L lh sh
+  let hlh ← bn .lshr L hl sh
+  let midh ← bn .lshr L mid sh
+  let r0 ← bn .add L hh lhh
+  let r1 ← bn .add L r0 hlh
+  bn .add L r1 midh
+
 /-- High half of the `2L`-bit product at the limb width, from four multiplies on `L/2`-bit
 halves `a = ah·2^h + al`, `b = bh·2^h + bl` (three for a square, where `al·bh = ah·bl`).
 The middle column is accumulated in two steps that cannot overflow `L` bits, each at most
@@ -431,6 +461,7 @@ The middle column is accumulated in two steps that cannot overflow `L` bits, eac
 `t = ah·bl + (al·bl >> h)`, `u = al·bh + (t & (2^h-1))`, `hi = ah·bh + (t >> h) + (u >> h)`.
 This needs 3 masks/shifts fewer than summing all four partial halves. -/
 def mulhiLimb (a b : Operand) : LM Operand := do
+  unless (← read).shortMulhi do return ← mulhiLimbSum a b
   let L := (← read).limb
   let h := L.bits / 2
   let m := imm L (2 ^ h - 1)
@@ -1042,18 +1073,18 @@ notes in `IR.lean`), and set `target := some t`.
   (v0: 64-bit split; 128-bit values and all memory/pointers are rejected — see module doc.)
 
 Errors are plain messages naming the function and the unsupported construct. -/
-def legalize (t : Target) (m : Module) : Except String Module :=
+def legalize (t : Target) (m : Module) (shortMulhi : Bool := true) : Except String Module :=
   match t with
   | .interp => .ok { m with target := some .interp }
   | .c => do
     checkMulhi m
     pure { m with target := some .c }
   | .wasm => do
-    let m' ← legalizeWith wasmCfg m
+    let m' ← legalizeWith { wasmCfg with shortMulhi } m
     validate (some .wasm) m'
     pure m'
   | .wgsl => do
-    let m' ← legalizeWith wgslCfg m
+    let m' ← legalizeWith { wgslCfg with shortMulhi } m
     validate (some .wgsl) m'
     pure m'
 
