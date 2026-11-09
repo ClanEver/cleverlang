@@ -284,6 +284,46 @@ def shadow : List SD := [
 #guard hasErr [fn "f" [own "x" tU64, own "x" tU64] none []] "duplicate parameter `x`"
 #guard hasErr [fn "f" [] none [ex (v "nope")]] "unknown name `nope`"
 
+/-! ## Assignment, compound assignment -/
+
+def asg : List SD := [
+  fn "f" [own "x" tU64] (some tU64) [
+    var_ "a" (v "x"),
+    cset .add "a" (n 2),
+    cset .shl "a" (u8 1),
+    cset .bxor "a" (n 1),
+    cset .subWrap "a" (n 100),
+    ex (v "a")],
+  fn "arr" [] (some (tArr tU64 4)) [
+    var_ "a" (rep (u64 0) 4),
+    for_ "i" (n 0) (n 4) [setI "a" (v "i") (mul (v "i") (v "i"))],
+    csetI .add "a" (n 1) (n 10),
+    -- index with effects (a call) is hoisted into a temporary
+    csetI .mul "a" (call "pick" [n 3]) (n 2),
+    ex (v "a")],
+  fnE "pick" [own "k" tU64] (some tU64) (v "k"),
+  fn "oob" [own "i" tU64] none [
+    var_ "a" (rep (u64 0) 4),
+    -- place is evaluated (and bounds-checked) before the value: OOB wins over overflow
+    setI "a" (v "i") (add (u64 (2^64 - 1)) (v "i"))]
+]
+#guard ok asg
+#guard run asg "f" [U64 5] == s!"{(((5 + 2) * 2) ^^^ 1) + 2^64 - 100}"
+#guard run asg "arr" [] == "[0, 11, 4, 18]"
+#guard run asg "oob" [U64 4] == "trap: outOfBounds"
+#guard run asg "oob" [U64 1] == "trap: overflow"
+#guard (match funcBody asg "arr" with
+  | some (.block _ ss _) => ss.any fun s => match s with
+    | .let _ t _ _ (.call ..) => (t.splitOn "'").headD "" == "tmp" | _ => false
+  | _ => false)
+#guard hasErr [fn "f" [] none [val_ "a" (u64 1), set "a" (n 2)]]
+  "cannot assign to `a`: it is a `val`"
+#guard hasErr [fn "f" [own "p" tU64] none [set "p" (n 2)]] "cannot assign to `p`: it is a by-value parameter"
+#guard hasErr [fn "f" [ref "p" tU64] none [set "p" (n 2)]] "cannot assign to `p`: it is a `&` (read-only) parameter"
+#guard hasErr [fn "f" [] none [for_ "i" (n 0) (n 2) [set "i" (n 0)]]] "cannot assign to `i`: it is a `for` loop variable"
+#guard hasErr [fn "f" [] none [val_ "a" (arr [u64 1]), setI "a" (n 0) (n 2)]] "cannot assign to `a`: it is a `val`"
+#guard hasErr [fn "f" [] none [var_ "a" (u64 1), cset .add "a" tt]] "type mismatch: expected U64, found Bool"
+
 /-! ## Records -/
 
 #guard hasErr [data_ "A" [("b", ty "B")], data_ "B" [("a", tArr (ty "A") 2)]] "contains itself"
@@ -364,6 +404,8 @@ def namedFn : List SD := [
 
 #guard errOf [fn "f" [] none [.valDecl ⟨3, 5⟩ "x" none (.intLit ⟨3, 13⟩ 7 none)]] ==
   "3:13: cannot infer the type of integer literal `7`; add a suffix (e.g. `7u64`) or a type annotation"
+#guard errOf [fn "f" [] none [.varDecl p0 "a" none (u64 1),
+    .assign ⟨7, 2⟩ (.var ⟨7, 2⟩ "b") none (n 1)]] == "7:2: unknown variable `b`"
 #guard (errOf [fn "f" [] none [.expr p0 (.call ⟨9, 4⟩ "nope" [])]]).startsWith "9:4: unknown function"
 
 #eval s!"checker tests done"

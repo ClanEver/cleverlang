@@ -40,6 +40,26 @@ open Clever (Pos)
 def displayName (n : String) : String :=
   (n.splitOn "'").headD n
 
+/-- No calls and no blocks (so no effects other than traps): safe to evaluate twice. -/
+partial def isPure : Expr → Bool
+  | .lit .. | .boolLit .. | .unit _ | .var .. | .const .. => true
+  | .unary _ _ a | .cast _ _ a => isPure a
+  | .binary _ _ _ a b => isPure a && isPure b
+  | .intrinsic _ _ as => as.all isPure
+  | .field _ r .. => isPure r
+  | .index _ _ a i _ => isPure a && isPure i
+  | .record _ _ fs | .arrayLit _ fs => fs.all isPure
+  | .arrayRepeat _ e _ => isPure e
+  | .ite _ c a b => isPure c && isPure a && isPure b
+  | _ => false
+
+/-- The expression reading a place. -/
+partial def placeExpr : Place → Expr
+  | .var t n m => .var t n m
+  | .const t n => .const t n
+  | .index t p b i c => .index t p (placeExpr b) i c
+  | .field t b r n k => .field t (placeExpr b) r n k
+
 /-! ## Core evaluator -/
 
 namespace Eval
@@ -494,6 +514,15 @@ def matchArgs (p : Pos) (what : String) (names : List String) (args : List Synta
     throwAt p s!"missing argument(s) for {what}: {", ".intercalate missing}"
   pure out
 
+def describeKind : Option LocalKind → String
+  | some .val => "a `val` (declare it with `var` to make it mutable)"
+  | some .var => "a `var`"
+  | some .forVar => "a `for` loop variable"
+  | some (.param .own) => "a by-value parameter (declare it `&mut` to modify the caller's value)"
+  | some (.param .ref) => "a `&` (read-only) parameter"
+  | some (.param .refMut) => "a `&mut` parameter"
+  | none => "a constant"
+
 /-! ## Elaboration -/
 
 mutual
@@ -866,11 +895,73 @@ partial def elabLet (p : Pos) (n : String) (tyE : Option Syntax.TypeExpr) (init 
   let l ← bindLocal p n init'.ty (if mutable then .var else .val)
   pure [.let p l.uname init'.ty mutable init']
 
+/-- An assignment target. Only `var` locals and `&mut` parameters (and their elements) are
+assignable. -/
+partial def elabLValue : Syntax.LValue → ElabM Place
+  | .var p n => do
+    match ← lookupLocal? n with
+    | some l =>
+      match l.kind with
+      | .var | .param .refMut => pure (.var l.ty l.uname l.mode)
+      | k => throwAt p s!"cannot assign to `{n}`: it is {describeKind (some k)}"
+    | none =>
+      match ← findDecl? n with
+      | some (.const _) => throwAt p s!"cannot assign to constant `{n}`"
+      | some _ => throwAt p s!"cannot assign to `{n}`: it is not a variable"
+      | none => throwAt p s!"unknown variable `{n}`"
+  | .index p b i => do
+    let b' ← elabLValue b
+    let some (et, _) := b'.ty.array? | throwAt p s!"cannot index a value of type {b'.ty}"
+    let i' ← elabIndex i
+    pure (.index et p b' i' true)
+  | .field p _ f =>
+    throwAt p s!"cannot assign to field `{f}`: record fields are immutable; build a new record with `.copy({f} = ...)`"
+
+/-- Bind index expressions with effects to temporaries (root first), for compound assignment. -/
+partial def hoistPlace (pl : Place) : ElabM (List Stmt × Place) := do
+  match pl with
+  | .index t p b i c =>
+    let (pre, b') ← hoistPlace b
+    if isPure i then pure (pre, .index t p b' i c)
+    else
+      let n ← freshTemp
+      pure (pre ++ [.let p n i.ty false i], .index t p b' (.var i.ty n .own) c)
+  | .field t b r n k =>
+    let (pre, b') ← hoistPlace b
+    pure (pre, .field t b' r n k)
+  | _ => pure ([], pl)
+
+partial def elabCompound (p : Pos) (op : Syntax.BinOp) (cur : Expr) (v : Syntax.Expr) :
+    ElabM Expr := do
+  match op with
+  | .shl | .shr =>
+    unless cur.ty.isUInt do throwAt p s!"`{op.toString}=` needs an unsigned integer, found {cur.ty}"
+    let amt ← elabAmount v cur.ty
+    mkBinary p (arithOp op) cur amt
+  | .and | .or | .eq | .ne | .lt | .le | .gt | .ge =>
+    throwAt p s!"`{op.toString}` cannot be used in a compound assignment"
+  | _ =>
+    let bitwise := op == .band || op == .bor || op == .bxor
+    match cur.ty with
+    | .uint _ => pure ()
+    | .bool => if !bitwise then throwAt p s!"`{op.toString}=` needs unsigned integers, found Bool"
+    | t => throwAt p s!"`{op.toString}=` needs unsigned integers, found {t}"
+    let v' ← elabExpr v (some cur.ty)
+    mkBinary p (arithOp op) cur v'
+
 partial def elabStmt (s : Syntax.Stmt) : ElabM (List Stmt) := do
   match s with
   | .valDecl p n ty init => elabLet p n ty init false
   | .varDecl p n ty init => elabLet p n ty init true
-  | .assign p .. => throwAt p "assignment is not implemented yet"
+  | .assign p lv none v =>
+    let pl ← elabLValue lv
+    let v' ← elabExpr v (some pl.ty)
+    pure [.assign p pl v']
+  | .assign p lv (some op) v =>
+    let pl ← elabLValue lv
+    let (pre, pl) ← hoistPlace pl
+    let rhs ← elabCompound p op (placeExpr pl) v
+    pure (pre ++ [.assign p pl rhs])
   | .forRange p n ty lo hi body =>
     let t? ← ty.mapM resolveTy
     let (lo', hi') ← match t? with
