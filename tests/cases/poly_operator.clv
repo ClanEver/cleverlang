@@ -14,7 +14,8 @@ operator fun M61.times(this, o: M61): M61 =
   M61(((this.v.toU128() * o.v.toU128()) % P61.toU128()).truncU64())
 operator fun M61.unaryMinus(this): M61 = M61((P61 - this.v) % P61)
 
-operator fun Gl.plus(this, o: Gl): Gl = Gl(((this.v.toU128() + o.v.toU128()) % PGL.toU128()).truncU64())
+operator fun Gl.plus(this, o: Gl): Gl =
+  Gl(((this.v.toU128() + o.v.toU128()) % PGL.toU128()).truncU64())
 operator fun Gl.times(this, o: Gl): Gl =
   Gl(((this.v.toU128() * o.v.toU128()) % PGL.toU128()).truncU64())
 
@@ -52,4 +53,5 @@ export fun m61Ops(a: U64, b: U64): U64 {
 export fun m61Pow(a: U64, e: U64): U64 = pow(M61(a % P61), e).v
 export fun glPow(a: U64, e: U64): U64 = pow(Gl(a % PGL), e).v
 // Fermat: x^(p-1) = 1 for x != 0
-export fun fermat(a: U64): Bool = pow(M61(a % P61), P61 - 1u64).v == 1u64 && pow(Gl(a % PGL), PGL - 1u64).v == 1u64
+export fun fermat(a: U64): Bool =
+  pow(M61(a % P61), P61 - 1u64).v == 1u64 && pow(Gl(a % PGL), PGL - 1u64).v == 1u64

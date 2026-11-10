@@ -69,17 +69,17 @@ private fun canon(x: U64): U64
       all_goals simp only [decide_eq_true_eq, ge_iff_le, UInt64.lt_iff_toNat_lt,
         UInt64.le_iff_toNat_le, UInt64.toNat_sub, hP, Nat.reducePow, Nat.not_le] at *
       all_goals omega
-= if (x >= P) { x -% P } else { x }
+  = if (x >= P) { x -% P } else { x }
 
 // (a + b) - c without a check between the calls once `add.ensures.0` is proven
 export fun addSub(a: U64, b: U64, c: U64): U64
   requires a < P && b < P && c < P
-= sub(add(a, b), c)
+  = sub(add(a, b), c)
 
 // a chain of additions on canonical values
 export fun sum4(a: U64, b: U64, c: U64, d: U64): U64
   requires a < P && b < P && c < P && d < P
-= add(add(a, b), add(c, d))
+  = add(add(a, b), add(c, d))
 
 // `canon` makes any input acceptable
 export fun addAny(x: U64, y: U64): U64 = add(canon(x), canon(y))

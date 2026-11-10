@@ -19,4 +19,5 @@ export fun hi(a: I64, b: I64): I64 = mulHi(a, b)
 export fun wide(a: I64, b: I64): I128 = mulWide(a, b)
 
 // literals: the extremes, written both ways
-export fun lits(): (I64, I64, I64, I64) = (-9223372036854775808i64, 9223372036854775807i64, -1, -0x1i64)
+export fun lits(): (I64, I64, I64, I64) =
+  (-9223372036854775808i64, 9223372036854775807i64, -1, -0x1i64)

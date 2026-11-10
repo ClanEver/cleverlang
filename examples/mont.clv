@@ -28,7 +28,7 @@ const INV4: U64 = 0xfffffffeffffffff          // -r^-1 mod 2^64
 // Fq: p = 0x1a0111ea397fe69a4b1ba7b6434bacd764774b84f38512bf6730d2a0f6b0f6241eabfffeb153ffffb9feffffffffaaab
 const P6: Array<U64, 6> =
   [0xb9feffffffffaaab, 0x1eabfffeb153ffff, 0x6730d2a0f6b0f624,
-   0x64774b84f38512bf, 0x4b1ba7b6434bacd7, 0x1a0111ea397fe69a]
+    0x64774b84f38512bf, 0x4b1ba7b6434bacd7, 0x1a0111ea397fe69a]
 const INV6: U64 = 0x89f3fffcfffcfffd          // -p^-1 mod 2^64
 
 // One row: t = (t + a * bi + m * p) / 2^64, with m chosen so that the division is exact.

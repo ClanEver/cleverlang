@@ -17,7 +17,7 @@ fun total(s: &Slice<U64>): U64 {
 }
 
 fun run(out: &mut Slice<U64>, n: U64, w: U128, flag: Bool, p: Pair,
-        key: &Array<U64, 4>, extra: &Slice<U64>, acc: &mut Array<U64, 2>) {
+  key: &Array<U64, 4>, extra: &Slice<U64>, acc: &mut Array<U64, 2>) {
   val v = SALT ^ n
   var r = 7u64
   r = r *% 3
@@ -34,6 +34,6 @@ fun run(out: &mut Slice<U64>, n: U64, w: U128, flag: Bool, p: Pair,
 }
 
 export fun everything(out: &mut Slice<U64>, n: U64, w: U128, flag: Bool, a: U64, b: U64,
-                      key: &Array<U64, 4>, extra: &Slice<U64>, acc: &mut Array<U64, 2>) {
+  key: &Array<U64, 4>, extra: &Slice<U64>, acc: &mut Array<U64, 2>) {
   run(out, n, w, flag, Pair(a, b), key, extra, acc)
 }

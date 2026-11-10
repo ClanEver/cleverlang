@@ -29,4 +29,5 @@ fun <T> lastSome(xs: &Array<T?, 4>, i: U64, acc: T?): T? decreases (4u64 -% i) {
   val v = xs[i]
   lastSome(xs, i + 1u64, if (v != null) v else acc)
 }
-export fun lastFound(a: U32, b: U32, c: U32, d: U32): U32 = lastSome([find(a), find(b), find(c), find(d)], 0u64, null) ?: 99u32
+export fun lastFound(a: U32, b: U32, c: U32, d: U32): U32 =
+  lastSome([find(a), find(b), find(c), find(d)], 0u64, null) ?: 99u32

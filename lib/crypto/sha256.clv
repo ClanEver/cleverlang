@@ -118,8 +118,19 @@ private inline fun smallSigma1(x: U32): U32 = rotr(x, 17) ^ rotr(x, 19) ^ (x >> 
 // One round with the working variables left in place: only two of the eight change.
 // Returns (d + T1, T1 + T2), the values the standard assigns to e and a; the caller
 // renames instead of shifting the other six.
-private inline fun round(a: U32, b: U32, c: U32, d: U32, e: U32, f: U32, g: U32, h: U32, kw: U32): (U32, U32)
-  ensures result.0 == d +% specT1(e, f, g, h, kw) && result.1 == specT1(e, f, g, h, kw) +% specT2(a, b, c)
+private inline fun round(
+  a: U32,
+  b: U32,
+  c: U32,
+  d: U32,
+  e: U32,
+  f: U32,
+  g: U32,
+  h: U32,
+  kw: U32
+): (U32, U32)
+  ensures result.0 == d +% specT1(e, f, g, h, kw) &&
+  result.1 == specT1(e, f, g, h, kw) +% specT2(a, b, c)
     proof by
       intro a b c d e f g h kw
       have hc : ∀ x y z, ch x y z = specCh x y z := fun x y z => eq_of_beq (ch_spec x y z)
@@ -399,7 +410,8 @@ private law smallSigma1_spec(x: U32): smallSigma1(x) == specSmallSigma1(x)
     simp only [beq_iff_eq]
     rfl
 
-private law schedule_spec(w2: U32, w7: U32, w15: U32, w16: U32): schedule(w2, w7, w15, w16) == specSchedule(w2, w7, w15, w16)
+private law schedule_spec(w2: U32, w7: U32, w15: U32, w16: U32): schedule(w2, w7, w15, w16) ==
+  specSchedule(w2, w7, w15, w16)
   proof by
     intro w2 w7 w15 w16
     have s0 : ∀ x, smallSigma0 x = specSmallSigma0 x := fun x => eq_of_beq (smallSigma0_spec x)
@@ -421,7 +433,11 @@ private fun specCompressWord(st: Array<U32, 8>, blk: &Array<U8, 64>, i: U32): U3
   s[i & 7]
 }
 
-private law compress_spec(st: Array<U32, 8>, blk: Array<U8, 64>, i: U32): compressWord(st, blk, i) == specCompressWord(st, blk, i)
+private law compress_spec(
+  st: Array<U32, 8>,
+  blk: Array<U8, 64>,
+  i: U32
+): compressWord(st, blk, i) == specCompressWord(st, blk, i)
 
 // The hardware path computes the same function (tested: through the intrinsics' reference
 // bodies by `clever test`, and with the instructions on every vector by tests/crypto).
@@ -431,4 +447,8 @@ private fun compressHwWord(st: Array<U32, 8>, blk: &Array<U8, 64>, i: U32): U32 
   s[i & 7]
 }
 
-private law compressHw_spec(st: Array<U32, 8>, blk: Array<U8, 64>, i: U32): compressHwWord(st, blk, i) == compressWord(st, blk, i)
+private law compressHw_spec(
+  st: Array<U32, 8>,
+  blk: Array<U8, 64>,
+  i: U32
+): compressHwWord(st, blk, i) == compressWord(st, blk, i)

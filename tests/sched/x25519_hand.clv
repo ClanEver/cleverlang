@@ -175,7 +175,12 @@ fun feCanon(a: Array<U64, 4>): Array<U64, 4> {
   val (t2, j2) = addCarry(r2, 0, j1)
   val (t3, _) = addCarry(r3, 0, j2)
   val ge = (t3 >> 63) == 1u64
-  [select(ge, t0, r0), select(ge, t1, r1), select(ge, t2, r2), select(ge, t3 & 0x7FFFFFFFFFFFFFFF, r3)]
+  [
+    select(ge, t0, r0),
+    select(ge, t1, r1),
+    select(ge, t2, r2),
+    select(ge, t3 & 0x7FFFFFFFFFFFFFFF, r3)
+  ]
 }
 
 // The canonical encoding, little endian.
@@ -200,7 +205,7 @@ fun feToBytes(out: &mut Array<U8, 32>, a: Array<U64, 4>) {
 
 const M62: I64 = 0x3FFFFFFFFFFFFFFF
 const P62: Array<I64, 5> = [0x3FFFFFFFFFFFFFED, 0x3FFFFFFFFFFFFFFF, 0x3FFFFFFFFFFFFFFF,
-                            0x3FFFFFFFFFFFFFFF, 0x7F]
+  0x3FFFFFFFFFFFFFFF, 0x7F]
 const P_INV62: I64 = 0x39435E50D79435E5                    // p^-1 mod 2^62
 
 // 59 divsteps on the low words f0, g0 (f0 odd), from the state zeta (= -(delta + 1/2)).
@@ -310,7 +315,7 @@ fun gcdNormalize(x: &Array<I64, 5>, s: I64): Array<U64, 4> {
   }
   // now every limb is in [0, 2^62) (r[4] in [0, 2^8)): repack into 4 x 64 bits
   [(r[0] | (r[1] << 62)).truncU64(), ((r[1] >> 2) | (r[2] << 60)).truncU64(),
-   ((r[2] >> 4) | (r[3] << 58)).truncU64(), ((r[3] >> 6) | (r[4] << 56)).truncU64()]
+    ((r[2] >> 4) | (r[3] << 58)).truncU64(), ((r[3] >> 6) | (r[4] << 56)).truncU64()]
 }
 
 // 1 / z mod p (0 for z = 0), constant time.
@@ -318,8 +323,8 @@ fun feInvert(z: Array<U64, 4>): Array<U64, 4> {
   val c = feCanon(z)
   var f: Array<I64, 5> = [P62[0], P62[1], P62[2], P62[3], P62[4]]
   var g: Array<I64, 5> = [c[0].truncI64() & M62, ((c[0] >> 62) | (c[1] << 2)).truncI64() & M62,
-                          ((c[1] >> 60) | (c[2] << 4)).truncI64() & M62,
-                          ((c[2] >> 58) | (c[3] << 6)).truncI64() & M62, (c[3] >> 56).truncI64()]
+    ((c[1] >> 60) | (c[2] << 4)).truncI64() & M62,
+    ((c[2] >> 58) | (c[3] << 6)).truncI64() & M62, (c[3] >> 56).truncI64()]
   var d: Array<I64, 5> = [0; 5]
   var e: Array<I64, 5> = [1, 0, 0, 0, 0]
   var zeta = -1i64
@@ -404,7 +409,7 @@ export fun x25519(out: &mut Array<U8, 32>, k: &Array<U8, 32>, u: &Array<U8, 32>)
 // out = X25519(k, 9): the public key for the secret key k.
 export fun x25519_base(out: &mut Array<U8, 32>, k: &Array<U8, 32>) {
   val base: Array<U8, 32> = [9, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-                             0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
   x25519(out, k, base)
 }
 
@@ -412,7 +417,7 @@ export fun x25519_base(out: &mut Array<U8, 32>, k: &Array<U8, 32>) {
 // n times; out = k. The RFC publishes k after 1, 1000 and 1000000 iterations.
 export fun x25519_iter(out: &mut Array<U8, 32>, n: U32) {
   var k: Array<U8, 32> = [9, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-                          0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
   var u = k
   for (i in 0u32 until n) {
     var r = [0u8; 32]

@@ -19,14 +19,14 @@ export fun viaInternal(a: U64, b: U64): U64 = add(a, b)
 // an export with clauses: the host's call is checked too
 export fun direct(a: U64, b: U64): U64
   requires a < P && b < P
-= add(a, b)
+  = add(a, b)
 
 // order: the first false clause wins; a clause that traps reports its own reason
 export fun order(a: U64, b: U64): U64
   requires 10 / a > 0
   requires b + 1 > a
   requires a != 3
-= a + b
+  = a + b
 
 // the arguments are evaluated before any clause
 export fun argsFirst(a: U64, b: U64): U64 = add(a + 1, b - 1)
@@ -36,14 +36,14 @@ fun small(x: U64): Bool = x < 100
 export fun table(t: &Array<U64, 4>, i: U64): U64
   requires i < 4
   requires small(t[0]) && t[3] != 0
-= t[i] / t[3]
+  = t[i] / t[3]
 
 // `ensures` with `result`, `result.k` and `old`: no run-time effect, even when false
 export fun divMod(a: U64, b: U64): (U64, U64)
   requires b != 0
   ensures result.0 * b + result.1 == a
   ensures result.1 < b
-= (a / b, a % b)
+  = (a / b, a % b)
 
 export fun bump(x: &mut Array<U64, 2>, d: U64)
   requires d < 16
@@ -52,7 +52,7 @@ export fun bump(x: &mut Array<U64, 2>, d: U64)
 
 export fun wrongEnsures(x: U64): U64
   ensures result > x
-= x
+  = x
 
 // a contract on a slice length, and a loop its fact covers
 export fun dot(a: &Slice<U32>, b: &Slice<U32>): U64
@@ -66,7 +66,7 @@ export fun dot(a: &Slice<U32>, b: &Slice<U32>): U64
 // a function with clauses returning an aggregate and Unit
 fun pairOf(a: U64): Array<U64, 2>
   requires a != 0
-= [a, a +% 1]
+  = [a, a +% 1]
 export fun aggregate(a: U64): U64 {
   val p = pairOf(a)
   p[0] +% p[1]

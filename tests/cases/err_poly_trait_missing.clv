@@ -3,4 +3,4 @@ trait Size {
   fun size(&this): U64
 }
 data P(val x: U64)
-impl Size for P { }
+impl Size for P {}

@@ -45,19 +45,24 @@ impl Monoid for Stats {
     Stats(a.n +% b.n, a.sum +% b.sum, if (a.hi < b.hi) { b.hi } else { a.hi }, a.odd != b.odd)
 }
 
-export fun maxGpu(xs: &Slice<U64>): U64 = (par(gpu) reduce for (i, x in xs.elements()) { MaxU64(x) }).v
+export fun maxGpu(xs: &Slice<U64>): U64 =
+  (par(gpu) reduce for (i, x in xs.elements()) { MaxU64(x) }).v
 export fun maxCpu(xs: &Slice<U64>): U64 = (par reduce for (i, x in xs.elements()) { MaxU64(x) }).v
 export fun minGpu1(xs: &Slice<U32>): U32 =
   (par(gpu) reduce(grain = 1) for (i, x in xs.elements()) { MinU32(x) }).v
 export fun xorGpu2(xs: &Slice<U32>): U32 =
   (par(gpu) reduce(grain = 2) for (i, x in xs.elements()) { XorU32(x ^ i.truncU32()) }).v
 export fun sumGpu(xs: &Slice<U64>): U64 = par(gpu) reduce for (i, x in xs.elements()) { x *% x }
-export fun sumCpu4(xs: &Slice<U64>): U64 = par reduce(grain = 4) for (i, x in xs.elements()) { x *% x }
+export fun sumCpu4(xs: &Slice<U64>): U64 =
+  par reduce(grain = 4) for (i, x in xs.elements()) { x *% x }
 
-export fun linGpu1(xs: &Slice<U64>): U64 = (par(gpu) reduce(grain = 1) for (i, x in xs.elements()) { Lin(x) }).v
-export fun linGpu2(xs: &Slice<U64>): U64 = (par(gpu) reduce(grain = 2) for (i, x in xs.elements()) { Lin(x) }).v
+export fun linGpu1(xs: &Slice<U64>): U64 =
+  (par(gpu) reduce(grain = 1) for (i, x in xs.elements()) { Lin(x) }).v
+export fun linGpu2(xs: &Slice<U64>): U64 =
+  (par(gpu) reduce(grain = 2) for (i, x in xs.elements()) { Lin(x) }).v
 export fun linGpu(xs: &Slice<U64>): U64 = (par(gpu) reduce for (i, x in xs.elements()) { Lin(x) }).v
-export fun linCpu2(xs: &Slice<U64>): U64 = (par reduce(grain = 2) for (i, x in xs.elements()) { Lin(x) }).v
+export fun linCpu2(xs: &Slice<U64>): U64 =
+  (par reduce(grain = 2) for (i, x in xs.elements()) { Lin(x) }).v
 
 export fun statsGpu(xs: &Slice<U32>, k: U32): (U64, U64, U32, Bool) {
   val s = par(gpu) reduce(grain = 8) for (i, x in xs.elements()) {

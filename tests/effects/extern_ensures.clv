@@ -11,4 +11,4 @@ export fun viaHost(x: U64): U64
     proof by
       intro x r h
       exact «extern».bump.ensures_0 x r h
-= bump(x)
+  = bump(x)

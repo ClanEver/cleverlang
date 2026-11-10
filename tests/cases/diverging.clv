@@ -43,7 +43,8 @@ export fun cmpBoth(c: Bool): Bool =
   (if (c) { return true } else { return false }) == (if (c) { return false } else { return true })
 export fun addBoth(c: Bool): U32 =
   (if (c) { return 23u32 } else { return 24u32 }) + (if (c) { return 25u32 } else { return 26u32 })
-export fun shiftValue(c: Bool, x: U64): U64 = x + ((if (c) { return 27u64 } else { return 28u64 }) >> 3u64)
+export fun shiftValue(c: Bool, x: U64): U64 =
+  x + ((if (c) { return 27u64 } else { return 28u64 }) >> 3u64)
 export fun negOperand(c: Bool, x: U32): U32 = -(if (c) { return 29u32 } else { return 30u32 }) + x
 export fun forBoth(c: Bool): U32 {
   for (i in (if (c) { return 31u32 } else { return 32u32 }) until (if (c) { return 0u32 } else { return 1u32 })) {

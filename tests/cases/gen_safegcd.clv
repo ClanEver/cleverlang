@@ -4,7 +4,7 @@
 import crypto.Safegcd
 
 instance I25519 = Safegcd([0xFFFFFFFFFFFFFFED, 0xFFFFFFFFFFFFFFFF, 0xFFFFFFFFFFFFFFFF,
-                           0x7FFFFFFFFFFFFFFF])
+  0x7FFFFFFFFFFFFFFF])
 instance IQ = Safegcd([0x8C46EB2100000001, 0x224698FC0994A8DD, 0, 0x4000000000000000])
 instance ISmall = Safegcd([0xFFFFFFFFFFFFFFFF, 0x7FFFFFFFFFFFFFFF, 0, 0])   // 2^127 - 1
 
@@ -14,4 +14,5 @@ export fun invsmall(a: Array<U64, 4>): Array<U64, 4> = ISmall.inv(a)
 // [m^-1 mod 2^62, the five signed62 limbs of m] of each instance
 export fun consts25519(): Array<I64, 6> =
   [I25519.P_INV62, I25519.P62[0], I25519.P62[1], I25519.P62[2], I25519.P62[3], I25519.P62[4]]
-export fun constsq(): Array<I64, 6> = [IQ.P_INV62, IQ.P62[0], IQ.P62[1], IQ.P62[2], IQ.P62[3], IQ.P62[4]]
+export fun constsq(): Array<I64, 6> =
+  [IQ.P_INV62, IQ.P62[0], IQ.P62[1], IQ.P62[2], IQ.P62[3], IQ.P62[4]]

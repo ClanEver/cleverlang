@@ -20,7 +20,7 @@ fun parse(b: &Array<U8, 8>, n: U32): Result<U32, ParseError> {
 
 fun digits(x: U32, y: U32): Array<U8, 8> =
   [x.truncU8(), (x >> 8u32).truncU8(), (x >> 16u32).truncU8(), (x >> 24u32).truncU8(),
-   y.truncU8(), (y >> 8u32).truncU8(), (y >> 16u32).truncU8(), (y >> 24u32).truncU8()]
+    y.truncU8(), (y >> 8u32).truncU8(), (y >> 16u32).truncU8(), (y >> 24u32).truncU8()]
 
 fun errCode(e: ParseError): U32 = when (e) {
   ParseError.Empty -> 1u32

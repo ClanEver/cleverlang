@@ -20,7 +20,7 @@ export fun discard(x: U64): U64 {
 }
 
 export fun mixed(a: U8, b: U16, c: U32, d: U64, e: U128, f: Bool)
-    : (Bool, U8, U16, U32, U64, U128, Bool, U8) =
+  : (Bool, U8, U16, U32, U64, U128, Bool, U8) =
   (!f, a +% 1, b +% 2, c +% 3, d +% 4, e +% 5, f, a)
 
 export fun wide(x: U128, y: U128): (U128, Bool, U128) = (x +% y, x < y, x ^ y)

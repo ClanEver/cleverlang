@@ -5,7 +5,11 @@
 
 enum DecodeError { Short, NonCanonical, BadTag(val tag: U8) }
 
-enum Shape { Dot, Circle(val r: U32), Rect(val w: U32, val h: U32), Tri(val a: U16, val b: U64, val c: Bool) }
+enum Shape { Dot, Circle(val r: U32), Rect(val w: U32, val h: U32), Tri(
+  val a: U16,
+  val b: U64,
+  val c: Bool
+) }
 
 enum Pallet: U8 { System = 0, Balances = 2, Utility = 9, Max = 255 }
 
@@ -60,7 +64,7 @@ export fun stmtWhen(k: U32, x: U32): U32 {
   when (s) {
     Shape.Dot, is Shape.Rect -> acc = acc + 1u32
     is Shape.Circle -> { acc = acc + s.r }
-    else -> { }
+    else -> {}
   }
   acc
 }
@@ -70,7 +74,7 @@ export fun isTests(k: U32, x: U32): U32 {
   val s = mkShape(k, x)
   var r = 0u32
   if (s is Shape.Rect) { r = r + s.h }
-  if (s !is Shape.Circle) { return r + 1000u32 }
+  if (s! is Shape.Circle) { return r + 1000u32 }
   val b = s is Shape.Circle
   r + s.r + (if (b) 1u32 else 0u32)
 }

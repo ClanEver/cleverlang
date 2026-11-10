@@ -162,9 +162,20 @@ module PastaField(M: Array<U64, 4>) {
   inline fun mulPlain(out: &mut Array<U64, 4>, a: &Array<U64, 4>, b: &Array<U64, 4>) {
     out = fromMont(mul(toMont(ld(a)), toMont(ld(b))))
   }
-  inline fun sqPlain(out: &mut Array<U64, 4>, a: &Array<U64, 4>) { out = fromMont(sq(toMont(ld(a)))) }
-  inline fun addPlain(out: &mut Array<U64, 4>, a: &Array<U64, 4>, b: &Array<U64, 4>) { out = add(ld(a), ld(b)) }
-  inline fun subPlain(out: &mut Array<U64, 4>, a: &Array<U64, 4>, b: &Array<U64, 4>) { out = sub(ld(a), ld(b)) }
+  inline fun sqPlain(
+    out: &mut Array<U64, 4>,
+    a: &Array<U64, 4>
+  ) { out = fromMont(sq(toMont(ld(a)))) }
+  inline fun addPlain(
+    out: &mut Array<U64, 4>,
+    a: &Array<U64, 4>,
+    b: &Array<U64, 4>
+  ) { out = add(ld(a), ld(b)) }
+  inline fun subPlain(
+    out: &mut Array<U64, 4>,
+    a: &Array<U64, 4>,
+    b: &Array<U64, 4>
+  ) { out = sub(ld(a), ld(b)) }
 
   // and on Montgomery-form values: x <- x * y, n times (latency), the same for squaring, and
   // four independent chains of n multiplies each (throughput).
@@ -180,7 +191,8 @@ module PastaField(M: Array<U64, 4>) {
     x = a
   }
   inline fun mulTput(x: &mut Array<U64, 16>, y: &Array<U64, 4>, n: U32) {
-    var a: Array<Array<U64, 4>, 4> = [ld(x.sub(0, 4)), ld(x.sub(4, 4)), ld(x.sub(8, 4)), ld(x.sub(12, 4))]
+    var a: Array<Array<U64, 4>, 4> =
+      [ld(x.sub(0, 4)), ld(x.sub(4, 4)), ld(x.sub(8, 4)), ld(x.sub(12, 4))]
     val m = ld(y)
     for (i in 0u32 until n) {
       lanes for (l in 0u64 until 4) { a[l] = mul(a[l], m) }
@@ -198,7 +210,7 @@ instance Fq = PastaField([0x8C46EB2100000001, 0x224698FC0994A8DD, 0, 0x400000000
 // The rounds rely on the shape [m0, m1, 0, 2^62] of the modulus (and on m being odd).
 const fun pastaShape(m: Array<U64, 4>): Bool
   requires m[0] & 1 == 1 && m[2] == 0 && m[3] == 0x4000000000000000
-= true
+  = true
 
 // -m0^-1 mod 2^64 for odd m0: Newton's iteration doubles the correct low bits of the
 // inverse (1, 2, 4, ..., 64), then negate.
@@ -235,18 +247,42 @@ const fun pow2Mod(k: U32, m: Array<U64, 4>): Array<U64, 4> {
 
 inline fun ld(a: &Array<U64, 4>): Array<U64, 4> = [a[0], a[1], a[2], a[3]]
 
-export fun fp_mul(out: &mut Array<U64, 4>, a: &Array<U64, 4>, b: &Array<U64, 4>) { Fp.mulPlain(out, a, b) }
+export fun fp_mul(
+  out: &mut Array<U64, 4>,
+  a: &Array<U64, 4>,
+  b: &Array<U64, 4>
+) { Fp.mulPlain(out, a, b) }
 export fun fp_sq(out: &mut Array<U64, 4>, a: &Array<U64, 4>) { Fp.sqPlain(out, a) }
-export fun fp_add(out: &mut Array<U64, 4>, a: &Array<U64, 4>, b: &Array<U64, 4>) { Fp.addPlain(out, a, b) }
-export fun fp_sub(out: &mut Array<U64, 4>, a: &Array<U64, 4>, b: &Array<U64, 4>) { Fp.subPlain(out, a, b) }
+export fun fp_add(
+  out: &mut Array<U64, 4>,
+  a: &Array<U64, 4>,
+  b: &Array<U64, 4>
+) { Fp.addPlain(out, a, b) }
+export fun fp_sub(
+  out: &mut Array<U64, 4>,
+  a: &Array<U64, 4>,
+  b: &Array<U64, 4>
+) { Fp.subPlain(out, a, b) }
 export fun fp_mul_chain(x: &mut Array<U64, 4>, y: &Array<U64, 4>, n: U32) { Fp.mulChain(x, y, n) }
 export fun fp_sq_chain(x: &mut Array<U64, 4>, n: U32) { Fp.sqChain(x, n) }
 export fun fp_mul_tput(x: &mut Array<U64, 16>, y: &Array<U64, 4>, n: U32) { Fp.mulTput(x, y, n) }
 
-export fun fq_mul(out: &mut Array<U64, 4>, a: &Array<U64, 4>, b: &Array<U64, 4>) { Fq.mulPlain(out, a, b) }
+export fun fq_mul(
+  out: &mut Array<U64, 4>,
+  a: &Array<U64, 4>,
+  b: &Array<U64, 4>
+) { Fq.mulPlain(out, a, b) }
 export fun fq_sq(out: &mut Array<U64, 4>, a: &Array<U64, 4>) { Fq.sqPlain(out, a) }
-export fun fq_add(out: &mut Array<U64, 4>, a: &Array<U64, 4>, b: &Array<U64, 4>) { Fq.addPlain(out, a, b) }
-export fun fq_sub(out: &mut Array<U64, 4>, a: &Array<U64, 4>, b: &Array<U64, 4>) { Fq.subPlain(out, a, b) }
+export fun fq_add(
+  out: &mut Array<U64, 4>,
+  a: &Array<U64, 4>,
+  b: &Array<U64, 4>
+) { Fq.addPlain(out, a, b) }
+export fun fq_sub(
+  out: &mut Array<U64, 4>,
+  a: &Array<U64, 4>,
+  b: &Array<U64, 4>
+) { Fq.subPlain(out, a, b) }
 export fun fq_mul_chain(x: &mut Array<U64, 4>, y: &Array<U64, 4>, n: U32) { Fq.mulChain(x, y, n) }
 export fun fq_sq_chain(x: &mut Array<U64, 4>, n: U32) { Fq.sqChain(x, n) }
 export fun fq_mul_tput(x: &mut Array<U64, 16>, y: &Array<U64, 4>, n: U32) { Fq.mulTput(x, y, n) }

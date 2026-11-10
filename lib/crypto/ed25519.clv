@@ -42,11 +42,16 @@ private fun feMul(a: Array<U64, 5>, b: Array<U64, 5>): Array<U64, 5> {
   val b2 = b[2] *% 19
   val b3 = b[3] *% 19
   val b4 = b[4] *% 19
-  val c0 = mulWide(a[0], b[0]) +% mulWide(a[4], b1) +% mulWide(a[3], b2) +% mulWide(a[2], b3) +% mulWide(a[1], b4)
-  val c1 = mulWide(a[1], b[0]) +% mulWide(a[0], b[1]) +% mulWide(a[4], b2) +% mulWide(a[3], b3) +% mulWide(a[2], b4)
-  val c2 = mulWide(a[2], b[0]) +% mulWide(a[1], b[1]) +% mulWide(a[0], b[2]) +% mulWide(a[4], b3) +% mulWide(a[3], b4)
-  val c3 = mulWide(a[3], b[0]) +% mulWide(a[2], b[1]) +% mulWide(a[1], b[2]) +% mulWide(a[0], b[3]) +% mulWide(a[4], b4)
-  val c4 = mulWide(a[4], b[0]) +% mulWide(a[3], b[1]) +% mulWide(a[2], b[2]) +% mulWide(a[1], b[3]) +% mulWide(a[0], b[4])
+  val c0 = mulWide(a[0], b[0]) +% mulWide(a[4], b1) +% mulWide(a[3], b2) +% mulWide(a[2], b3) +%
+    mulWide(a[1], b4)
+  val c1 = mulWide(a[1], b[0]) +% mulWide(a[0], b[1]) +% mulWide(a[4], b2) +% mulWide(a[3], b3) +%
+    mulWide(a[2], b4)
+  val c2 = mulWide(a[2], b[0]) +% mulWide(a[1], b[1]) +% mulWide(a[0], b[2]) +% mulWide(a[4], b3) +%
+    mulWide(a[3], b4)
+  val c3 = mulWide(a[3], b[0]) +% mulWide(a[2], b[1]) +% mulWide(a[1], b[2]) +%
+    mulWide(a[0], b[3]) +% mulWide(a[4], b4)
+  val c4 = mulWide(a[4], b[0]) +% mulWide(a[3], b[1]) +% mulWide(a[2], b[2]) +%
+    mulWide(a[1], b[3]) +% mulWide(a[0], b[4])
   feCarryWide(c0, c1, c2, c3, c4)
 }
 
@@ -72,10 +77,10 @@ fun feSqN(a: Array<U64, 5>, n: U32): Array<U64, 5> {
 // One carry pass: limbs below 2^64 in, limbs below 2^52 out, same value mod p.
 inline fun feWeak(a: Array<U64, 5>): Array<U64, 5> =
   [(a[0] & MASK51) +% (a[4] >> 51) *% 19,
-   (a[1] & MASK51) +% (a[0] >> 51),
-   (a[2] & MASK51) +% (a[1] >> 51),
-   (a[3] & MASK51) +% (a[2] >> 51),
-   (a[4] & MASK51) +% (a[3] >> 51)]
+    (a[1] & MASK51) +% (a[0] >> 51),
+    (a[2] & MASK51) +% (a[1] >> 51),
+    (a[3] & MASK51) +% (a[2] >> 51),
+    (a[4] & MASK51) +% (a[3] >> 51)]
 
 // a + b without carrying: limbs add.
 private inline fun feAdd(a: Array<U64, 5>, b: Array<U64, 5>): Array<U64, 5> =
@@ -85,10 +90,10 @@ private inline fun feAdd(a: Array<U64, 5>, b: Array<U64, 5>): Array<U64, 5> =
 // 2^55; result limbs below 2^52.
 private inline fun feSub(a: Array<U64, 5>, b: Array<U64, 5>): Array<U64, 5> =
   feWeak([(a[0] +% 0x7FFFFFFFFFFED0) -% b[0],
-          (a[1] +% 0x7FFFFFFFFFFFF0) -% b[1],
-          (a[2] +% 0x7FFFFFFFFFFFF0) -% b[2],
-          (a[3] +% 0x7FFFFFFFFFFFF0) -% b[3],
-          (a[4] +% 0x7FFFFFFFFFFFF0) -% b[4]])
+    (a[1] +% 0x7FFFFFFFFFFFF0) -% b[1],
+    (a[2] +% 0x7FFFFFFFFFFFF0) -% b[2],
+    (a[3] +% 0x7FFFFFFFFFFFF0) -% b[3],
+    (a[4] +% 0x7FFFFFFFFFFFF0) -% b[4]])
 
 // a - b as a + 2 p - b with no carry pass. Needs b tight (limbs below 2^51 + 2^13, as feMul,
 // feSq and feFromBytes return them) and limbs of a below 2^53: 2 p has limbs 2^52 - 38 and
@@ -96,10 +101,10 @@ private inline fun feSub(a: Array<U64, 5>, b: Array<U64, 5>): Array<U64, 5> =
 // feSq accept (below 2^53 when a is tight too).
 inline fun feSubLazy(a: Array<U64, 5>, b: Array<U64, 5>): Array<U64, 5> =
   [(a[0] +% 0xFFFFFFFFFFFDA) -% b[0],
-   (a[1] +% 0xFFFFFFFFFFFFE) -% b[1],
-   (a[2] +% 0xFFFFFFFFFFFFE) -% b[2],
-   (a[3] +% 0xFFFFFFFFFFFFE) -% b[3],
-   (a[4] +% 0xFFFFFFFFFFFFE) -% b[4]]
+    (a[1] +% 0xFFFFFFFFFFFFE) -% b[1],
+    (a[2] +% 0xFFFFFFFFFFFFE) -% b[2],
+    (a[3] +% 0xFFFFFFFFFFFFE) -% b[3],
+    (a[4] +% 0xFFFFFFFFFFFFE) -% b[4]]
 
 // 1 / z mod p (0 for z = 0), as z^(p - 2) = z^(2^255 - 21): 254 squarings, 11 multiplies.
 private fun feInvert(z: Array<U64, 5>): Array<U64, 5> {
@@ -124,10 +129,10 @@ private fun feFromBytes(b: &Array<U8, 32>): Array<U64, 5> {
   val w2 = b.loadLe64(16)
   val w3 = b.loadLe64(24)
   [w0 & MASK51,
-   ((w0 >> 51) | (w1 << 13)) & MASK51,
-   ((w1 >> 38) | (w2 << 26)) & MASK51,
-   ((w2 >> 25) | (w3 << 39)) & MASK51,
-   (w3 >> 12) & MASK51]
+    ((w0 >> 51) | (w1 << 13)) & MASK51,
+    ((w1 >> 38) | (w2 << 26)) & MASK51,
+    ((w2 >> 25) | (w3 << 39)) & MASK51,
+    (w3 >> 12) & MASK51]
 }
 
 // The canonical encoding: the unique representative below p, little endian.
@@ -159,36 +164,41 @@ private fun feToBytes(out: &mut Array<U8, 32>, a: Array<U64, 5>) {
 // SHA-512 initial hash value and round constants (FIPS 180-4 §5.3.5, §4.2.3)
 const SHA512_IV: Array<U64, 8> =
   [0x6a09e667f3bcc908, 0xbb67ae8584caa73b, 0x3c6ef372fe94f82b, 0xa54ff53a5f1d36f1,
-   0x510e527fade682d1, 0x9b05688c2b3e6c1f, 0x1f83d9abfb41bd6b, 0x5be0cd19137e2179]
+    0x510e527fade682d1, 0x9b05688c2b3e6c1f, 0x1f83d9abfb41bd6b, 0x5be0cd19137e2179]
 const SHA512_K: Array<U64, 80> =
   [0x428a2f98d728ae22, 0x7137449123ef65cd, 0xb5c0fbcfec4d3b2f, 0xe9b5dba58189dbbc,
-   0x3956c25bf348b538, 0x59f111f1b605d019, 0x923f82a4af194f9b, 0xab1c5ed5da6d8118,
-   0xd807aa98a3030242, 0x12835b0145706fbe, 0x243185be4ee4b28c, 0x550c7dc3d5ffb4e2,
-   0x72be5d74f27b896f, 0x80deb1fe3b1696b1, 0x9bdc06a725c71235, 0xc19bf174cf692694,
-   0xe49b69c19ef14ad2, 0xefbe4786384f25e3, 0x0fc19dc68b8cd5b5, 0x240ca1cc77ac9c65,
-   0x2de92c6f592b0275, 0x4a7484aa6ea6e483, 0x5cb0a9dcbd41fbd4, 0x76f988da831153b5,
-   0x983e5152ee66dfab, 0xa831c66d2db43210, 0xb00327c898fb213f, 0xbf597fc7beef0ee4,
-   0xc6e00bf33da88fc2, 0xd5a79147930aa725, 0x06ca6351e003826f, 0x142929670a0e6e70,
-   0x27b70a8546d22ffc, 0x2e1b21385c26c926, 0x4d2c6dfc5ac42aed, 0x53380d139d95b3df,
-   0x650a73548baf63de, 0x766a0abb3c77b2a8, 0x81c2c92e47edaee6, 0x92722c851482353b,
-   0xa2bfe8a14cf10364, 0xa81a664bbc423001, 0xc24b8b70d0f89791, 0xc76c51a30654be30,
-   0xd192e819d6ef5218, 0xd69906245565a910, 0xf40e35855771202a, 0x106aa07032bbd1b8,
-   0x19a4c116b8d2d0c8, 0x1e376c085141ab53, 0x2748774cdf8eeb99, 0x34b0bcb5e19b48a8,
-   0x391c0cb3c5c95a63, 0x4ed8aa4ae3418acb, 0x5b9cca4f7763e373, 0x682e6ff3d6b2b8a3,
-   0x748f82ee5defb2fc, 0x78a5636f43172f60, 0x84c87814a1f0ab72, 0x8cc702081a6439ec,
-   0x90befffa23631e28, 0xa4506cebde82bde9, 0xbef9a3f7b2c67915, 0xc67178f2e372532b,
-   0xca273eceea26619c, 0xd186b8c721c0c207, 0xeada7dd6cde0eb1e, 0xf57d4f7fee6ed178,
-   0x06f067aa72176fba, 0x0a637dc5a2c898a6, 0x113f9804bef90dae, 0x1b710b35131c471b,
-   0x28db77f523047d84, 0x32caab7b40c72493, 0x3c9ebe0a15c9bebc, 0x431d67c49c100d4c,
-   0x4cc5d4becb3e42b6, 0x597f299cfc657e2a, 0x5fcb6fab3ad6faec, 0x6c44198c4a475817]
+    0x3956c25bf348b538, 0x59f111f1b605d019, 0x923f82a4af194f9b, 0xab1c5ed5da6d8118,
+    0xd807aa98a3030242, 0x12835b0145706fbe, 0x243185be4ee4b28c, 0x550c7dc3d5ffb4e2,
+    0x72be5d74f27b896f, 0x80deb1fe3b1696b1, 0x9bdc06a725c71235, 0xc19bf174cf692694,
+    0xe49b69c19ef14ad2, 0xefbe4786384f25e3, 0x0fc19dc68b8cd5b5, 0x240ca1cc77ac9c65,
+    0x2de92c6f592b0275, 0x4a7484aa6ea6e483, 0x5cb0a9dcbd41fbd4, 0x76f988da831153b5,
+    0x983e5152ee66dfab, 0xa831c66d2db43210, 0xb00327c898fb213f, 0xbf597fc7beef0ee4,
+    0xc6e00bf33da88fc2, 0xd5a79147930aa725, 0x06ca6351e003826f, 0x142929670a0e6e70,
+    0x27b70a8546d22ffc, 0x2e1b21385c26c926, 0x4d2c6dfc5ac42aed, 0x53380d139d95b3df,
+    0x650a73548baf63de, 0x766a0abb3c77b2a8, 0x81c2c92e47edaee6, 0x92722c851482353b,
+    0xa2bfe8a14cf10364, 0xa81a664bbc423001, 0xc24b8b70d0f89791, 0xc76c51a30654be30,
+    0xd192e819d6ef5218, 0xd69906245565a910, 0xf40e35855771202a, 0x106aa07032bbd1b8,
+    0x19a4c116b8d2d0c8, 0x1e376c085141ab53, 0x2748774cdf8eeb99, 0x34b0bcb5e19b48a8,
+    0x391c0cb3c5c95a63, 0x4ed8aa4ae3418acb, 0x5b9cca4f7763e373, 0x682e6ff3d6b2b8a3,
+    0x748f82ee5defb2fc, 0x78a5636f43172f60, 0x84c87814a1f0ab72, 0x8cc702081a6439ec,
+    0x90befffa23631e28, 0xa4506cebde82bde9, 0xbef9a3f7b2c67915, 0xc67178f2e372532b,
+    0xca273eceea26619c, 0xd186b8c721c0c207, 0xeada7dd6cde0eb1e, 0xf57d4f7fee6ed178,
+    0x06f067aa72176fba, 0x0a637dc5a2c898a6, 0x113f9804bef90dae, 0x1b710b35131c471b,
+    0x28db77f523047d84, 0x32caab7b40c72493, 0x3c9ebe0a15c9bebc, 0x431d67c49c100d4c,
+    0x4cc5d4becb3e42b6, 0x597f299cfc657e2a, 0x5fcb6fab3ad6faec, 0x6c44198c4a475817]
 // L = 2^252 + 27742317777372353535851937790883648493, the order of the base point,
 // and 2 L, as 64-bit limbs; L - 2^252 is the low two limbs of L
-const SC_L: Array<U64, 4> = [0x5812631a5cf5d3ed, 0x14def9dea2f79cd6, 0x0000000000000000, 0x1000000000000000]
-const SC_2L: Array<U64, 4> = [0xb024c634b9eba7da, 0x29bdf3bd45ef39ac, 0x0000000000000000, 0x2000000000000000]
+const SC_L: Array<U64, 4> =
+  [0x5812631a5cf5d3ed, 0x14def9dea2f79cd6, 0x0000000000000000, 0x1000000000000000]
+const SC_2L: Array<U64, 4> =
+  [0xb024c634b9eba7da, 0x29bdf3bd45ef39ac, 0x0000000000000000, 0x2000000000000000]
 // d = -121665 / 121666, 2 d, and sqrt(-1) = 2^((p - 1) / 4), as 51-bit limbs
-const ED_D: Array<U64, 5> = [0x34dca135978a3, 0x1a8283b156ebd, 0x5e7a26001c029, 0x739c663a03cbb, 0x52036cee2b6ff]
-const ED_2D: Array<U64, 5> = [0x69b9426b2f159, 0x35050762add7a, 0x3cf44c0038052, 0x6738cc7407977, 0x2406d9dc56dff]
-const SQRT_M1: Array<U64, 5> = [0x61b274a0ea0b0, 0xd5a5fc8f189d, 0x7ef5e9cbd0c60, 0x78595a6804c9e, 0x2b8324804fc1d]
+const ED_D: Array<U64, 5> =
+  [0x34dca135978a3, 0x1a8283b156ebd, 0x5e7a26001c029, 0x739c663a03cbb, 0x52036cee2b6ff]
+const ED_2D: Array<U64, 5> =
+  [0x69b9426b2f159, 0x35050762add7a, 0x3cf44c0038052, 0x6738cc7407977, 0x2406d9dc56dff]
+const SQRT_M1: Array<U64, 5> =
+  [0x61b274a0ea0b0, 0xd5a5fc8f189d, 0x7ef5e9cbd0c60, 0x78595a6804c9e, 0x2b8324804fc1d]
 // i B for odd i = 1, 3, ..., 127 as 15 limbs each: y + x, y - x, 2 d x y (affine)
 const B_ODD: Array<U64, 960> = [
   0x493c6f58c3b85, 0xdf7181c325f7, 0xf50b0b3e4cb7, 0x5329385a44c32, 0x7cf9d3a33d4b,
@@ -444,7 +454,8 @@ fun sha512Block(st: &mut Array<U64, 8>, blk: &Array<U8, 128>) {
   var g = st[6]
   var h = st[7]
   for (t in 0u32 until 80) {
-    val t1 = h +% (rotr(e, 14) ^ rotr(e, 18) ^ rotr(e, 41)) +% ((e & f) ^ (~e & g)) +% SHA512_K[t] +% w[t]
+    val t1 =
+      h +% (rotr(e, 14) ^ rotr(e, 18) ^ rotr(e, 41)) +% ((e & f) ^ (~e & g)) +% SHA512_K[t] +% w[t]
     val t2 = (rotr(a, 28) ^ rotr(a, 34) ^ rotr(a, 39)) +% ((a & b) ^ (a & c) ^ (b & c))
     h = g
     g = f
@@ -468,7 +479,7 @@ fun sha512Block(st: &mut Array<U64, 8>, blk: &Array<U8, 128>) {
 // Padding and output (FIPS 180-4 §5.1.2): buf[0 .. used) is the unhashed tail of a message
 // of `total` bytes, used < 128 (anything else traps on the first store).
 fun sha512Finish(out: &mut Array<U8, 64>, st: &mut Array<U64, 8>, buf: &mut Array<U8, 128>,
-                 used: U64, total: U64) {
+  used: U64, total: U64) {
   buf[used] = 0x80
   for (i in used + 1 until 128) { buf[i] = 0 }
   if (used >= 112) {
@@ -547,7 +558,7 @@ fun scLo(x: Array<U64, 8>): Array<U64, 4> = [x[0], x[1], x[2], x[3] & 0x0FFFFFFF
 
 fun scHi(x: Array<U64, 8>): Array<U64, 5> =
   [(x[3] >> 60) | (x[4] << 4), (x[4] >> 60) | (x[5] << 4), (x[5] >> 60) | (x[6] << 4),
-   (x[6] >> 60) | (x[7] << 4), x[7] >> 60]
+    (x[6] >> 60) | (x[7] << 4), x[7] >> 60]
 
 // h * (L - 2^252), exactly: at most 448 - 3 bits, so limb 7 is zero. Each step adds a
 // 64 x 64 product, a limb and a carry, which cannot exceed 2^128 - 1.
@@ -588,7 +599,7 @@ fun scReduce(x: Array<U64, 8>): Array<U64, 4> {
 // out = x mod L for a 64-byte little-endian x.
 export fun sc_reduce(out: &mut Array<U8, 32>, x: &Array<U8, 64>) {
   val r = scReduce([x.loadLe64(0), x.loadLe64(8), x.loadLe64(16), x.loadLe64(24),
-                    x.loadLe64(32), x.loadLe64(40), x.loadLe64(48), x.loadLe64(56)])
+    x.loadLe64(32), x.loadLe64(40), x.loadLe64(48), x.loadLe64(56)])
   out.storeLe64(0, r[0])
   out.storeLe64(8, r[1])
   out.storeLe64(16, r[2])
@@ -608,7 +619,8 @@ inline fun scNaf(naf: &mut Array<U8, 256>, k: Array<U64, 4>, w: U32) {
     if (pos == next) {
       val idx = pos >> 6
       val bit = pos & 63
-      val bits = if (bit < 64 - w) { x[idx] >> bit } else { (x[idx] >> bit) | (x[idx + 1] << (64 - bit)) }
+      val bits =
+        if (bit < 64 - w) { x[idx] >> bit } else { (x[idx] >> bit) | (x[idx + 1] << (64 - bit)) }
       val win = carry + (bits & (window - 1))
       if ((win & 1) == 0) {
         next = pos + 1
@@ -637,14 +649,20 @@ inline fun scNaf(naf: &mut Array<U8, 256>, k: Array<U64, 4>, w: U32) {
 data P2(val x: Array<U64, 5>, val y: Array<U64, 5>, val z: Array<U64, 5>)
 data P3(val x: Array<U64, 5>, val y: Array<U64, 5>, val z: Array<U64, 5>, val t: Array<U64, 5>)
 data P1(val x: Array<U64, 5>, val y: Array<U64, 5>, val z: Array<U64, 5>, val t: Array<U64, 5>)
-data PN(val ypx: Array<U64, 5>, val ymx: Array<U64, 5>, val z: Array<U64, 5>, val t2d: Array<U64, 5>)
+data PN(
+  val ypx: Array<U64, 5>,
+  val ymx: Array<U64, 5>,
+  val z: Array<U64, 5>,
+  val t2d: Array<U64, 5>
+)
 
 // Limb bounds: P2, P3 and PN coordinates are tight (products), except PN.ypx, a sum of
 // two tight values. P1 coordinates are below 2^54, which feMul accepts.
 
 inline fun edToP2(c: P1): P2 = P2(feMul(c.x, c.t), feMul(c.y, c.z), feMul(c.z, c.t))
 
-inline fun edToP3(c: P1): P3 = P3(feMul(c.x, c.t), feMul(c.y, c.z), feMul(c.z, c.t), feMul(c.x, c.y))
+inline fun edToP3(c: P1): P3 =
+  P3(feMul(c.x, c.t), feMul(c.y, c.z), feMul(c.z, c.t), feMul(c.x, c.y))
 
 inline fun edToPN(p: P3): PN = PN(feAdd(p.y, p.x), feSub(p.y, p.x), p.z, feMul(p.t, ED_2D))
 
@@ -794,7 +812,7 @@ export fun ed25519_verify(pk: &Array<U8, 32>, sig: &Array<U8, 64>, msg: &Bytes):
   var h = [0u8; 64]
   sha512Ram(h, sig, pk, msg)
   val k = scReduce([h.loadLe64(0), h.loadLe64(8), h.loadLe64(16), h.loadLe64(24),
-                    h.loadLe64(32), h.loadLe64(40), h.loadLe64(48), h.loadLe64(56)])
+    h.loadLe64(32), h.loadLe64(40), h.loadLe64(48), h.loadLe64(56)])
   // [s]B - [k]A = [k](-A) + [s]B
   val nx = feNeg(a.x)
   val r = edDoubleScalarMul(k, P3(nx, a.y, FE_ONE, feMul(nx, a.y)), s)

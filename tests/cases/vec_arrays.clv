@@ -1,17 +1,17 @@
 // Local vector arrays and vectors in functions, tuples and control flow (SPEC-v1 §7.2).
 
 fun quarter(a: Vec<U32, 4>, b: Vec<U32, 4>, c: Vec<U32, 4>, d: Vec<U32, 4>)
-    : (Vec<U32, 4>, Vec<U32, 4>, Vec<U32, 4>, Vec<U32, 4>) {
-  val a1 = a +% b
-  val d1 = rotl(d ^ a1, 16)
-  val c1 = c +% d1
-  val b1 = rotl(b ^ c1, 12)
-  val a2 = a1 +% b1
-  val d2 = rotl(d1 ^ a2, 8)
-  val c2 = c1 +% d2
-  val b2 = rotl(b1 ^ c2, 7)
-  (a2, b2, c2, d2)
-}
+  : (Vec<U32, 4>, Vec<U32, 4>, Vec<U32, 4>, Vec<U32, 4>) {
+    val a1 = a +% b
+    val d1 = rotl(d ^ a1, 16)
+    val c1 = c +% d1
+    val b1 = rotl(b ^ c1, 12)
+    val a2 = a1 +% b1
+    val d2 = rotl(d1 ^ a2, 8)
+    val c2 = c1 +% d2
+    val b2 = rotl(b1 ^ c2, 7)
+    (a2, b2, c2, d2)
+  }
 
 export fun quarters(out: &mut Bytes, inp: &Bytes, rounds: U32) {
   var a = Vec<U32, 4>.loadLe(inp, 0)

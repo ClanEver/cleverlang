@@ -12,7 +12,7 @@ fun scale(x: U64): U64 = x * 4
 fun clampTo(x: U64, hi: U64): U64
   requires hi > 0
   ensures result <= hi
-= if (x > hi) hi else x
+  = if (x > hi) hi else x
 
 fun mixed(x: U64): U64 = ext_mix(x % 1000)
 

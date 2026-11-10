@@ -40,7 +40,7 @@ export fun add_edge(p: U32): U128 {
 // loops: facts at loop entry must forget what the body assigns (mutation: `i = 1` was
 // kept, the exit test folded to false and the loop never ended).
 export fun loop_exit(): U16 {
-  for (i: U32 in 1u32 until 829) { }
+  for (i: U32 in 1u32 until 829) {}
   0u16
 }
 
@@ -84,7 +84,7 @@ export fun lshr_range(p: U32): U16 {
 // branch; v = 1 was assumed after the else branch set it to 0, and 0 - 1 trapped).
 export fun merge_else(): U128 {
   var v = 1u64
-  if (false == (KW[0u32] >= 1u128)) { } else {
+  if (false == (KW[0u32] >= 1u128)) {} else {
     v = 0u64
   }
   val x = v

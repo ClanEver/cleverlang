@@ -241,7 +241,8 @@ fun extLinearFast(s: &mut Array<U64, 12>) {
   mat4w(w, 0u32)
   mat4w(w, 4u32)
   mat4w(w, 8u32)
-  val sums = [w[0] +% w[4] +% w[8], w[1] +% w[5] +% w[9], w[2] +% w[6] +% w[10], w[3] +% w[7] +% w[11]]
+  val sums =
+    [w[0] +% w[4] +% w[8], w[1] +% w[5] +% w[9], w[2] +% w[6] +% w[10], w[3] +% w[7] +% w[11]]
   for (i in 0u32 until 12u32) {
     s[i] = reduceW(w[i] +% sums[i % 4])
   }

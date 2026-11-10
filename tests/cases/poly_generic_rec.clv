@@ -31,7 +31,8 @@ export fun nthU32(a: U32, i: U64, k: U64): U32 {
   val xs = [a, a +% 1u32, a +% 2u32, a +% 3u32, a +% 4u32, a +% 5u32, a +% 6u32, a +% 7u32]
   nth(xs, i, k)
 }
-export fun nthBool(i: U64, k: U64): Bool = nth([true, false, false, true, true, true, false, true], i, k)
+export fun nthBool(i: U64, k: U64): Bool =
+  nth([true, false, false, true, true, true, false, true], i, k)
 export fun pp(a: U8, b: U16, n: U32, m: U32): U16 = ping(a, b, n, m)
 export fun filledU8(v: U8, w: U8): Array<U8, 6> = filled(v, w)
 export fun stuckU64(x: U64, n: U8): U64 = stuck(x, n)

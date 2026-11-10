@@ -23,9 +23,8 @@ package crypto
 // Points: affine (x, y) as the record Point, Fq in Montgomery form; Jacobian (X, Y, Z) as
 // twelve limbs, x = X / Z^2, y = Y / Z^3, Z = 0 for the identity.
 
-
 const Q_ZETA: Array<U64, 4> = [0x7C541A8480111122, 0x40630B9C56ED29DA, 0x02C275FB135B2B29,
-                               0x121D29F888245B10]                    // zeta R mod q, zeta^3 = 1
+  0x121D29F888245B10]                                                 // zeta R mod q, zeta^3 = 1
 
 // GLV basis of {(a, b) : a + b lambda = 0 mod p} for Vesta (lambda = Fp's zeta):
 // v1 = (V1A, -V1B_NEG), v2 = (V2A, V2B); G1 = round(2^384 V2B / p), G2 = round(2^384 V1B_NEG / p).
@@ -34,9 +33,9 @@ const V1B_NEG: U128 = 0x49E69D1640A899538CB1279300000001
 const V2A: U128 = 0x49E69D1640A899538CB1279300000001
 const V2B: U128 = 0x93CD3A2C8198E2690C7C095A00000001
 const G1: Array<U64, 5> = [0x841D8D62296E1563, 0xC35FBD4D0AFE9926, 0x31F0256800000002,
-                           0x4F34E8B2066389A4, 0x2]
+  0x4F34E8B2066389A4, 0x2]
 const G2: Array<U64, 5> = [0x841414C24BF99A83, 0x61AFDEA685CC1578, 0x32C49E4C00000003,
-                           0x279A745902A2654E, 0x1]
+  0x279A745902A2654E, 0x1]
 
 // Inversion in Fq by safegcd (lib/crypto/safegcd.clv): on the integer a R mod q it gives
 // a^-1 R^-1, and a Montgomery product with R^3 turns that into a^-1 R (0 for a = 0).
@@ -290,13 +289,18 @@ fun boothDigit(h: Half, c: U64, start: U64): Array<U64, 2> {
 inline fun min64(a: U64, b: U64): U64 = select(a < b, a, b)
 inline fun bucketsOf(c: U64): U64 = 1u64 << (c - 1)
 inline fun windowsOf(c: U64): U64 = 127 / c + 1
-inline fun bucketCap(n: U64, c: U64): U64 = min64(windowsOf(c), (n + 1) >> 1) * min64(2 * n, bucketsOf(c))
+inline fun bucketCap(n: U64, c: U64): U64 =
+  min64(windowsOf(c), (n + 1) >> 1) * min64(2 * n, bucketsOf(c))
 // windows whose bucket trees are reduced together, one inversion per level for all of them:
 // at most W, n / 8 and TREE_POINTS points (8,192 points: 512 KiB of points per level; 16
 // windows at 256 terms, 2 at 2,048), and at least one
 const TREE_POINTS: U64 = 8192
 inline fun treeCap(n: U64, c: U64): U64 =
-  select(2 * n >= TREE_POINTS || n < 16, 1u64, min64(min64(windowsOf(c), n >> 3), TREE_POINTS / (2 * n)))
+  select(
+    2 * n >= TREE_POINTS || n < 16,
+    1u64,
+    min64(min64(windowsOf(c), n >> 3), TREE_POINTS / (2 * n))
+  )
 inline fun scratchLen(n: U64, c: U64): U64 =
   22 * n + 2 * (treeCap(n, c) * bucketsOf(c) + 1) + 47 * n * treeCap(n, c) + 13 +
   9 * bucketCap(n, c) + 10 * (n + 1)
@@ -306,7 +310,7 @@ export fun vesta_msm_scratch_len(n: U64, c: U64): U64 = scratchLen(n, c)
 // (zeta x, y). A base (0, 0) is the identity (not a curve point: 0 = 0^3 + 5 fails): its
 // halves are zero, so it gives no digits.
 fun prepare(bases: &Slice<Point>, scalars: &Slice<U64>, halves: &mut Slice<Half>,
-            terms: &mut Slice<Point>, n: U64)
+  terms: &mut Slice<Point>, n: U64)
   requires n <= bases.len && 4 * n <= scalars.len && 2 * n <= halves.len && 2 * n <= terms.len
 {
   for (i in 0u64 until n) {
@@ -331,7 +335,7 @@ inline fun fwdStep(pend: &mut Slice<Pending>, i: U64, acc: Array<U64, 4>): Array
 // One backward step: inv is 1 / (product of the lane's denominators up to i), so the
 // scaled numerator times inv is num_i / den_i, the slope; multiply den_i back in.
 inline fun backStep(pend: &Slice<Pending>, nxt: &mut Slice<Point>, i: U64,
-                    inv: Array<U64, 4>): Array<U64, 4> {
+  inv: Array<U64, 4>): Array<U64, 4> {
   val r = pend[i]
   val left = nxt[r.out]
   val slope = Fq.mul(r.num, inv)
@@ -406,7 +410,7 @@ inline fun queueAdd(pend: &mut Slice<Pending>, m: U64, out: U64, p1: Point, p2: 
 // pts[cnt[b] .. cnt[b + 1]]) into the next level's points, nxt[pos[b] .. pos[b + 1]], and
 // finish the additions. A pair that cancels is dropped.
 fun pairLevel(cnt: &Slice<U64>, pos: &mut Slice<U64>, pts: &Slice<Point>, nxt: &mut Slice<Point>,
-              pend: &mut Slice<Pending>, nb: U64)
+  pend: &mut Slice<Pending>, nb: U64)
   requires nb < cnt.len && nb < pos.len
 {
   var out = 0u64
@@ -469,13 +473,13 @@ fun anyPair(cnt: &Slice<U64>, nb: U64): Bool
 // next level's points. Returns the offset of the points left (pts or nxt): afterwards bucket
 // b is empty if cnt[b + 1] = cnt[b] and is the point at index cnt[b] otherwise.
 fun reduceBuckets(s: &mut Slice<U64>, cnt: U64, pos: U64, pts0: U64, nxt0: U64, pend: U64, np: U64,
-                  nb: U64): U64 {
+  nb: U64): U64 {
   var pts = pts0
   var nxt = nxt0
   for (level in 0u32 until 40) {
     if (!anyPair(s.sub(cnt, nb + 1), nb)) { break }
     pairLevel(s.sub(cnt, nb + 1), s.sub(pos, nb + 1), s.records<Point>(pts, np),
-              s.records<Point>(nxt, np), s.records<Pending>(pend, np >> 1), nb)
+      s.records<Point>(nxt, np), s.records<Pending>(pend, np >> 1), nb)
     s.sub(cnt, nb + 1).copyFrom(s.sub(pos, nb + 1))
     val tmp = pts
     pts = nxt
@@ -499,7 +503,7 @@ fun windowDigits(halves: &Slice<Half>, dig: &mut Slice<U64>, c: U64, w: U64, fir
 // Place one window's terms into their buckets (fill positions pos), negated if the digit
 // says so.
 fun placeWindow(dig: &Slice<U64>, pos: &mut Slice<U64>, pts: &mut Slice<Point>,
-                terms: &Slice<Point>)
+  terms: &Slice<Point>)
   requires dig.len <= terms.len
 {
   for (t in 0u64 until dig.len) {
@@ -536,7 +540,7 @@ fun roundBuckets(s: &mut Slice<U64>, n: U64, c: U64, top: U64, nw: U64): U64
   sortBuckets(s.sub(dig, np), s.sub(cnt, nw * nb + 1), s.sub(pos, nw * nb + 1), np, nw * nb)
   for (j in 0u64 until nw) {
     placeWindow(s.sub(dig + 2 * n * j, 2 * n), s.sub(pos, nw * nb + 1), s.records<Point>(pts, np),
-                s.records<Point>(6 * n, 2 * n))
+      s.records<Point>(6 * n, 2 * n))
   }
   reduceBuckets(s, cnt, pos, pts, nxt, pend, np, nw * nb)
 }
@@ -555,8 +559,8 @@ data Chain(val cur: U64, val run: U64, val sum: U64)
 // k0 .. k0 + g - 1 of the window (group i: buckets i L .. i L + L - 1, L = 2^lg) to start one
 // past their group's last entry, with no running point and no partial sum.
 fun collectBuckets(cnt: &Slice<U64>, pts: &Slice<Point>, bid: &mut Slice<U64>,
-                   bpt: &mut Slice<Point>, chn: &mut Slice<Chain>, first: U64, k0: U64, nb: U64,
-                   lg: U64)
+  bpt: &mut Slice<Point>, chn: &mut Slice<Chain>, first: U64, k0: U64, nb: U64,
+  lg: U64)
   requires nb < cnt.len
 {
   var e = first
@@ -577,8 +581,8 @@ fun collectBuckets(cnt: &Slice<U64>, pts: &Slice<Point>, bid: &mut Slice<U64>,
 // additions share one inversion (finishLevel). After L + 1 steps chain k holds
 // R = sum_j bucket_{iL + j} and S = sum_j (j + 1) bucket_{iL + j} (j = 0 .. L - 1).
 fun runningSums(bid: &Slice<U64>, bpt: &Slice<Point>, chn: &mut Slice<Chain>,
-                acc: &mut Slice<Point>, pend: &mut Slice<Pending>, nw: U64, lgg: U64, lg: U64,
-                kw: U64)
+  acc: &mut Slice<Point>, pend: &mut Slice<Pending>, nw: U64, lgg: U64, lg: U64,
+  kw: U64)
   requires 2 * (nw << lgg) <= pend.len
 {
   val chains = nw << lgg
@@ -596,7 +600,13 @@ fun runningSums(bid: &Slice<U64>, bpt: &Slice<Point>, chn: &mut Slice<Chain>,
           acc[2 * k + 1] = acc[2 * k]
           sum = 1
         } else {
-          if (queueAdd(pend, m, 2 * k + 1, acc[2 * k + 1], acc[2 * k])) { m = m + 1 } else { sum = 0 }
+          if (queueAdd(
+            pend,
+            m,
+            2 * k + 1,
+            acc[2 * k + 1],
+            acc[2 * k]
+          )) { m = m + 1 } else { sum = 0 }
         }
       }
       // the running point takes this step's bucket
@@ -623,7 +633,13 @@ fun runningSums(bid: &Slice<U64>, bpt: &Slice<Point>, chn: &mut Slice<Chain>,
 // One window's total sum_b (b + 1) bucket_b from its 2^lgg chains k0 ..: with L = 2^lg,
 // sum_i (S_i + i L R_i) = sum_i S_i + L sum_i i R_i, the second sum by a running sum over
 // the groups (Jacobian).
-fun windowTotal(chn: &Slice<Chain>, acc: &Slice<Point>, k0: U64, lgg: U64, lg: U64): Array<U64, 12> {
+fun windowTotal(
+  chn: &Slice<Chain>,
+  acc: &Slice<Point>,
+  k0: U64,
+  lgg: U64,
+  lg: U64
+): Array<U64, 12> {
   val g = 1u64 << lgg
   var run = J_ID
   var tot = J_ID
@@ -644,13 +660,13 @@ fun windowTotal(chn: &Slice<Chain>, acc: &Slice<Point>, k0: U64, lgg: U64, lg: U
 // sum of window w's buckets weighted by their digits), Jacobian. vesta_msm takes all
 // windows; vesta_msm_par splits them (and the terms) between threads.
 fun msmWindows(bases: &Slice<U64>, scalars: &Slice<U64>, s: &mut Slice<U64>, n: U64, c: U64,
-               wlo: U64, whi: U64, prepared: Bool): Array<U64, 12>
+  wlo: U64, whi: U64, prepared: Bool): Array<U64, 12>
   requires 2 <= c && c <= 16 && scratchLen(n, c) <= s.len && 8 * n <= bases.len &&
-           4 * n <= scalars.len && wlo < whi && whi <= windowsOf(c) && 1 <= n
+  4 * n <= scalars.len && wlo < whi && whi <= windowsOf(c) && 1 <= n
 {
   if (!prepared) {
     prepare(bases.records<Point>(0, n), scalars, s.records<Half>(0, 2 * n),
-            s.records<Point>(6 * n, 2 * n), n)
+      s.records<Point>(6 * n, 2 * n), n)
   }
   val nb = bucketsOf(c)
   val windows = windowsOf(c)
@@ -686,18 +702,18 @@ fun msmWindows(bases: &Slice<U64>, scalars: &Slice<U64>, s: &mut Slice<U64>, n: 
       val pts = roundBuckets(s, n, c, whi - 1 - done - q, nt)
       for (j in 0u64 until nt) {
         collectBuckets(s.sub(cnt + j * nb, nb + 1), s.records<Point>(pts, 2 * n * nt),
-                       s.sub(bid, h * kw), s.records<Point>(bpt, h * kw),
-                       s.records<Chain>(chn, h << lgg), (q + j) * kw, (q + j) << lgg, nb, lg)
+          s.sub(bid, h * kw), s.records<Point>(bpt, h * kw),
+          s.records<Chain>(chn, h << lgg), (q + j) * kw, (q + j) << lgg, nb, lg)
       }
       q = q + nt
     }
     runningSums(s.sub(bid, h * kw), s.records<Point>(bpt, h * kw), s.records<Chain>(chn, h << lgg),
-                s.records<Point>(acc, 2 * (h << lgg)), s.records<Pending>(pend, n + 1), nw, lgg,
-                lg, kw)
+      s.records<Point>(acc, 2 * (h << lgg)), s.records<Pending>(pend, n + 1), nw, lgg,
+      lg, kw)
     for (j in 0u64 until nw) {
       if (done + j != 0) { for (k in 0u64 until c) { total = jDbl(total) } }
       total = jAdd(total, windowTotal(s.records<Chain>(chn, h << lgg),
-                                      s.records<Point>(acc, 2 * (h << lgg)), j << lgg, lgg, lg))
+        s.records<Point>(acc, 2 * (h << lgg)), j << lgg, lgg, lg))
     }
     done = done + nw
   }
@@ -724,9 +740,9 @@ private fun finish(out: &mut Array<U64, 8>, total: Array<U64, 12>): Bool {
 // identity (not a curve point: 0 = 0^3 + 5 fails); scalars: n canonical Fp values. Returns
 // true (out untouched) if the sum is the identity; otherwise out is the affine sum, canonical (not Montgomery). c: the window, 2 .. 16.
 export fun vesta_msm(out: &mut Array<U64, 8>, bases: &Slice<U64>, scalars: &Slice<U64>,
-                     s: &mut Slice<U64>, n: U64, c: U64): Bool
+  s: &mut Slice<U64>, n: U64, c: U64): Bool
   requires 2 <= c && c <= 16 && scratchLen(n, c) <= s.len && 8 * n <= bases.len &&
-           4 * n <= scalars.len
+  4 * n <= scalars.len
 {
   if (n == 0) { return true }
   finish(out, msmWindows(bases, scalars, s, n, c, 0, windowsOf(c), false))
@@ -754,16 +770,16 @@ inline fun rangeLo(windows: U64, wp: U64, r: U64): U64 = windows * r / wp
 // The same result as vesta_msm, from tp wp jobs on several threads. pre: 22 n words
 // (vesta_msm_par_pre_len), s: vesta_msm_par_scratch_len words. 1 <= wp <= W.
 export fun vesta_msm_par(out: &mut Array<U64, 8>, bases: &Slice<U64>, scalars: &Slice<U64>,
-                         pre: &mut Slice<U64>, s: &mut Slice<U64>, n: U64, c: U64, tp: U64,
-                         wp: U64): Bool
+  pre: &mut Slice<U64>, s: &mut Slice<U64>, n: U64, c: U64, tp: U64,
+  wp: U64): Bool
   requires 2 <= c && c <= 16 && 1 <= tp && tp <= 1024 && 1 <= wp && wp <= windowsOf(c) &&
-           n <= 0xFFFFFFFF && tp * wp * parPiece(n, c, tp) <= s.len && 22 * n <= pre.len &&
-           8 * n <= bases.len && 4 * n <= scalars.len
+  n <= 0xFFFFFFFF && tp * wp * parPiece(n, c, tp) <= s.len && 22 * n <= pre.len &&
+  8 * n <= bases.len && 4 * n <= scalars.len
 {
   if (n == 0) { return true }
   par for (i, x in pre.sub(0, 22 * n).chunksExact(22)) {
     prepare(bases.records<Point>(8 * i, 1), scalars.sub(4 * i, 4), x.records<Half>(0, 2),
-            x.records<Point>(6, 2), 1)
+      x.records<Point>(6, 2), 1)
   }
   val piece = parPiece(n, c, tp)
   val per = (n + tp - 1) / tp
@@ -778,8 +794,11 @@ export fun vesta_msm_par(out: &mut Array<U64, 8>, bases: &Slice<U64>, scalars: &
         sc.sub(12 + 6 * j, 6).copyFrom(pre.sub(22 * (lo + j), 6))
         sc.sub(12 + 6 * m + 16 * j, 16).copyFrom(pre.sub(22 * (lo + j) + 6, 16))
       }
-      part = msmWindows(bases.sub(8 * lo, 8 * m), scalars.sub(4 * lo, 4 * m), sc.sub(12, piece - 12), m, c,
-                        rangeLo(windows, wp, r), rangeLo(windows, wp, r + 1), true)
+      part = msmWindows(bases.sub(
+        8 * lo,
+        8 * m
+      ), scalars.sub(4 * lo, 4 * m), sc.sub(12, piece - 12), m, c,
+        rangeLo(windows, wp, r), rangeLo(windows, wp, r + 1), true)
     }
     for (k in 0u64 until 12) { sc[k] = part[k] }
   }
@@ -787,12 +806,16 @@ export fun vesta_msm_par(out: &mut Array<U64, 8>, bases: &Slice<U64>, scalars: &
   for (j in 0u64 until wp) {
     val r = wp - 1 - j
     if (j != 0) {
-      for (k in 0u64 until c * (rangeLo(windows, wp, r + 1) - rangeLo(windows, wp, r))) { total = jDbl(total) }
+      for (k in 0u64 until c * (rangeLo(
+        windows,
+        wp,
+        r + 1
+      ) - rangeLo(windows, wp, r))) { total = jDbl(total) }
     }
     for (t in 0u64 until tp) {
       val at = (t * wp + r) * piece
       total = jAdd(total, [s[at], s[at + 1], s[at + 2], s[at + 3], s[at + 4], s[at + 5], s[at + 6],
-                           s[at + 7], s[at + 8], s[at + 9], s[at + 10], s[at + 11]])
+        s[at + 7], s[at + 8], s[at + 9], s[at + 10], s[at + 11]])
     }
   }
   finish(out, total)
@@ -827,7 +850,7 @@ export fun vesta_fixed_scratch_len(n: U64, c: U64): U64 = fixedScratchLen(n, c)
 // Jacobian; Z = 0 for the identity, whose entries are zero): Montgomery's trick over the
 // nonzero Z, one inversion for all of them.
 fun prepareWindow(tab: &mut Slice<Entry>, js: &Slice<Jac>, pref: &mut Slice<Fe>, n: U64,
-                  windows: U64, w: U64)
+  windows: U64, w: U64)
   requires n <= js.len && n <= pref.len && w < windows
 {
   var a = Fq.ONE
@@ -853,7 +876,7 @@ fun prepareWindow(tab: &mut Slice<Entry>, js: &Slice<Jac>, pref: &mut Slice<Fe>,
 }
 
 fun prepareAll(tab: &mut Slice<Entry>, js: &mut Slice<Jac>, pref: &mut Slice<Fe>,
-               bases: &Slice<Point>, n: U64, c: U64, windows: U64)
+  bases: &Slice<Point>, n: U64, c: U64, windows: U64)
   requires n <= js.len && n <= pref.len && n <= bases.len
 {
   for (i in 0u64 until n) {
@@ -877,13 +900,13 @@ fun prepareAll(tab: &mut Slice<Entry>, js: &mut Slice<Jac>, pref: &mut Slice<Fe>
 // (0, 0) for the identity, whose entries are all zero). Per window, c Jacobian doublings of
 // every point, then one inversion normalizes all of them.
 export fun vesta_prepare(table: &mut Slice<U64>, bases: &Slice<U64>, s: &mut Slice<U64>, n: U64,
-                         c: U64)
+  c: U64)
   requires 2 <= c && c <= 16 && fixedTableLen(n, c) <= table.len && 8 * n <= bases.len &&
-           fixedScratchLen(n, c) <= s.len
+  fixedScratchLen(n, c) <= s.len
 {
   val windows = windowsOf(c)
   prepareAll(table.records<Entry>(0, n * windows), s.records<Jac>(0, n),
-             s.records<Fe>(12 * n, n), bases.records<Point>(0, n), n, c, windows)
+    s.records<Fe>(12 * n, n), bases.records<Point>(0, n), n, c, windows)
 }
 
 // The digits of base i, windows 0 .. W - 1 and both halves:
@@ -901,7 +924,7 @@ fun baseDigits(halves: &Slice<Half>, dig: &mut Slice<U64>, i: U64, c: U64, windo
 
 // The halves of every scalar (zero for an identity base, which then has no digits).
 fun fixedHalves(tab: &Slice<Entry>, scalars: &Slice<U64>, halves: &mut Slice<Half>, n: U64,
-                windows: U64)
+  windows: U64)
   requires 4 * n <= scalars.len && 2 * n <= halves.len
 {
   for (i in 0u64 until n) {
@@ -915,7 +938,7 @@ fun fixedHalves(tab: &Slice<Entry>, scalars: &Slice<U64>, halves: &mut Slice<Hal
 
 // Place the np table points with nonzero digits into their buckets (fill positions pos).
 fun placeFixed(tab: &Slice<Entry>, dig: &Slice<U64>, pos: &mut Slice<U64>, pts: &mut Slice<Point>,
-               np: U64)
+  np: U64)
   requires np <= dig.len
 {
   for (t in 0u64 until np) {
@@ -926,7 +949,7 @@ fun placeFixed(tab: &Slice<Entry>, dig: &Slice<U64>, pos: &mut Slice<U64>, pts: 
       pos[b] = at + 1
       val e = tab[t >> 1]
       pts[at] = Point(select4((t & 1) == 0u64, e.x, e.zx),
-                      select4((packed & 1) == 1u64, Fq.neg(e.y), e.y))
+        select4((packed & 1) == 1u64, Fq.neg(e.y), e.y))
     }
   }
 }
@@ -934,9 +957,9 @@ fun placeFixed(tab: &Slice<Entry>, dig: &Slice<U64>, pos: &mut Slice<U64>, pts: 
 // sum_i k_i P_i (Jacobian) for the n bases of a table made by vesta_prepare with the same n
 // and c; vesta_msm_fixed and vesta_msm_fixed_par below.
 fun fixedSum(table: &Slice<U64>, scalars: &Slice<U64>, s: &mut Slice<U64>, n: U64,
-             c: U64): Array<U64, 12>
+  c: U64): Array<U64, 12>
   requires 2 <= c && c <= 16 && fixedTableLen(n, c) <= table.len && 4 * n <= scalars.len &&
-           fixedScratchLen(n, c) <= s.len && 1 <= n
+  fixedScratchLen(n, c) <= s.len && 1 <= n
 {
   val windows = windowsOf(c)
   val nb = bucketsOf(c)
@@ -960,7 +983,7 @@ fun fixedSum(table: &Slice<U64>, scalars: &Slice<U64>, s: &mut Slice<U64>, n: U6
   }
   sortBuckets(s.sub(dig, np), s.sub(cnt, nb + 1), s.sub(pos, nb + 1), np, nb)
   placeFixed(table.records<Entry>(0, n * windows), s.sub(dig, np), s.sub(pos, nb + 1),
-             s.records<Point>(pts, np), np)
+    s.records<Point>(pts, np), np)
   val left = reduceBuckets(s, cnt, pos, pts, nxt, pend, np, nb)
   // one running sum over the buckets, in 2^lgg groups: up to FIXED_GROUPS, at most the
   // buckets, and two additions per group within the n W + 1 pending ones
@@ -971,20 +994,20 @@ fun fixedSum(table: &Slice<U64>, scalars: &Slice<U64>, s: &mut Slice<U64>, n: U6
   }
   val lg = c - 1 - lgg
   collectBuckets(s.sub(cnt, nb + 1), s.records<Point>(left, np), s.sub(bid, kw),
-                 s.records<Point>(bpt, kw), s.records<Chain>(chn, 1u64 << lgg), 0, 0, nb, lg)
+    s.records<Point>(bpt, kw), s.records<Chain>(chn, 1u64 << lgg), 0, 0, nb, lg)
   runningSums(s.sub(bid, kw), s.records<Point>(bpt, kw), s.records<Chain>(chn, 1u64 << lgg),
-              s.records<Point>(acc, 2u64 << lgg), s.records<Pending>(pend, np / 2 + 1), 1, lgg,
-              lg, kw)
+    s.records<Point>(acc, 2u64 << lgg), s.records<Pending>(pend, np / 2 + 1), 1, lgg,
+    lg, kw)
   windowTotal(s.records<Chain>(chn, 1u64 << lgg), s.records<Point>(acc, 2u64 << lgg),
-                          0, lgg, lg)
+    0, lgg, lg)
 }
 
 // out = sum_i k_i P_i for the bases of a table made by vesta_prepare with the same n and c;
 // scalars and the result as for vesta_msm.
 export fun vesta_msm_fixed(out: &mut Array<U64, 8>, table: &Slice<U64>, scalars: &Slice<U64>,
-                           s: &mut Slice<U64>, n: U64, c: U64): Bool
+  s: &mut Slice<U64>, n: U64, c: U64): Bool
   requires 2 <= c && c <= 16 && fixedTableLen(n, c) <= table.len && 4 * n <= scalars.len &&
-           fixedScratchLen(n, c) <= s.len
+  fixedScratchLen(n, c) <= s.len
 {
   if (n == 0) { return true }
   finish(out, fixedSum(table, scalars, s, n, c))
@@ -998,10 +1021,10 @@ inline fun fixedPiece(n: U64, c: U64, tp: U64): U64 = 12 + fixedScratchLen((n + 
 export fun vesta_msm_fixed_par_scratch_len(n: U64, c: U64, tp: U64): U64 = tp * fixedPiece(n, c, tp)
 
 export fun vesta_msm_fixed_par(out: &mut Array<U64, 8>, table: &Slice<U64>, scalars: &Slice<U64>,
-                               s: &mut Slice<U64>, n: U64, c: U64, tp: U64): Bool
+  s: &mut Slice<U64>, n: U64, c: U64, tp: U64): Bool
   requires 2 <= c && c <= 16 && 1 <= tp && tp <= 1024 && n <= 0xFFFFFFFF &&
-           fixedTableLen(n, c) <= table.len && 4 * n <= scalars.len &&
-           tp * fixedPiece(n, c, tp) <= s.len
+  fixedTableLen(n, c) <= table.len && 4 * n <= scalars.len &&
+  tp * fixedPiece(n, c, tp) <= s.len
 {
   if (n == 0) { return true }
   val piece = fixedPiece(n, c, tp)
@@ -1012,8 +1035,9 @@ export fun vesta_msm_fixed_par(out: &mut Array<U64, 8>, table: &Slice<U64>, scal
     var part = J_ID
     if (lo < n) {
       val m = min64(per, n - lo)
-      part = fixedSum(table.sub(rows * lo, rows * m), scalars.sub(4 * lo, 4 * m), sc.sub(12, piece - 12),
-                      m, c)
+      part =
+        fixedSum(table.sub(rows * lo, rows * m), scalars.sub(4 * lo, 4 * m), sc.sub(12, piece - 12),
+          m, c)
     }
     for (k in 0u64 until 12) { sc[k] = part[k] }
   }
@@ -1021,7 +1045,7 @@ export fun vesta_msm_fixed_par(out: &mut Array<U64, 8>, table: &Slice<U64>, scal
   for (t in 0u64 until tp) {
     val at = t * piece
     total = jAdd(total, [s[at], s[at + 1], s[at + 2], s[at + 3], s[at + 4], s[at + 5], s[at + 6],
-                         s[at + 7], s[at + 8], s[at + 9], s[at + 10], s[at + 11]])
+      s[at + 7], s[at + 8], s[at + 9], s[at + 10], s[at + 11]])
   }
   finish(out, total)
 }
@@ -1039,7 +1063,7 @@ fun toMont(pts: &mut Slice<Point>) {
 
 // For tests: at most 16 terms, scratch at most 4096 words, bases canonical, memory local.
 export fun vesta_msm_canon(out: &mut Array<U64, 8>, bases: &Slice<U64>, scalars: &Slice<U64>,
-                           n: U64, c: U64): Bool {
+  n: U64, c: U64): Bool {
   var pts: Array<U64, 128> = [0; 128]
   for (i in 0u64 until 8 * n) { pts[i] = bases[i] }
   vesta_to_mont(pts, n)
@@ -1050,7 +1074,7 @@ export fun vesta_msm_canon(out: &mut Array<U64, 8>, bases: &Slice<U64>, scalars:
 // For tests: vesta_prepare then vesta_msm_fixed, table at most 1024 words, scratch at most
 // 5120, bases canonical, memory local.
 export fun vesta_msm_fixed_canon(out: &mut Array<U64, 8>, bases: &Slice<U64>,
-                                 scalars: &Slice<U64>, n: U64, c: U64): Bool {
+  scalars: &Slice<U64>, n: U64, c: U64): Bool {
   var pts: Array<U64, 64> = [0; 64]
   for (i in 0u64 until 8 * n) { pts[i] = bases[i] }
   vesta_to_mont(pts, n)
@@ -1063,7 +1087,7 @@ export fun vesta_msm_fixed_canon(out: &mut Array<U64, 8>, bases: &Slice<U64>,
 // For tests: vesta_msm_par on canonical bases, at most 16 terms, scratch at most 6144
 // words, memory local.
 export fun vesta_msm_par_canon(out: &mut Array<U64, 8>, bases: &Slice<U64>, scalars: &Slice<U64>,
-                               n: U64, c: U64, tp: U64, wp: U64): Bool {
+  n: U64, c: U64, tp: U64, wp: U64): Bool {
   var pts: Array<U64, 128> = [0; 128]
   for (i in 0u64 until 8 * n) { pts[i] = bases[i] }
   vesta_to_mont(pts, n)
@@ -1075,7 +1099,7 @@ export fun vesta_msm_par_canon(out: &mut Array<U64, 8>, bases: &Slice<U64>, scal
 // For tests: vesta_prepare then vesta_msm_fixed_par, table at most 1024 words, scratch at
 // most 6144, bases canonical, memory local.
 export fun vesta_msm_fixed_par_canon(out: &mut Array<U64, 8>, bases: &Slice<U64>,
-                                     scalars: &Slice<U64>, n: U64, c: U64, tp: U64): Bool {
+  scalars: &Slice<U64>, n: U64, c: U64, tp: U64): Bool {
   var pts: Array<U64, 64> = [0; 64]
   for (i in 0u64 until 8 * n) { pts[i] = bases[i] }
   vesta_to_mont(pts, n)

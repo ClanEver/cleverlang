@@ -61,7 +61,8 @@ law canon_spec(x: U64): canon(x).toU128() == x.toU128() % P.toU128()
       omega
 
 // addRaw is a + b mod p for every pair of words (canonical or not).
-law addRaw_spec(a: U64, b: U64): addRaw(a, b).toU128() % P.toU128() == (a.toU128() + b.toU128()) % P.toU128()
+law addRaw_spec(a: U64, b: U64): addRaw(a, b).toU128() % P.toU128() ==
+  (a.toU128() + b.toU128()) % P.toU128()
   proof by
     intro a b
     have hP : P.toNat = 18446744069414584321 := rfl
@@ -98,7 +99,8 @@ law addRaw_spec(a: U64, b: U64): addRaw(a, b).toU128() % P.toU128() == (a.toU128
 
 // addRoundConstant is a + b mod p for any word a and canonical b (every round constant is < p:
 // Clever/Tests/LazyFieldConstants.lean).
-law addRoundConstant_spec(a: U64, b: U64): b >= P || addRoundConstant(a, b).toU128() % P.toU128() == (a.toU128() + b.toU128()) % P.toU128()
+law addRoundConstant_spec(a: U64, b: U64): b >= P ||
+  addRoundConstant(a, b).toU128() % P.toU128() == (a.toU128() + b.toU128()) % P.toU128()
   proof by
     intro a b
     have hP : P.toNat = 18446744069414584321 := rfl
@@ -137,7 +139,8 @@ law addRoundConstant_spec(a: U64, b: U64): b >= P || addRoundConstant(a, b).toU1
       | exact fin _ _ 1 (by omega)
 
 // reduceRaw folds any 128-bit value hi:lo to a word congruent to it mod p.
-law reduceRaw_spec(lo: U64, hi: U64): reduceRaw(lo, hi).toU128() % P.toU128() == ((hi.toU128() << 64) | lo.toU128()) % P.toU128()
+law reduceRaw_spec(lo: U64, hi: U64): reduceRaw(lo, hi).toU128() % P.toU128() ==
+  ((hi.toU128() << 64) | lo.toU128()) % P.toU128()
   proof by
     intro lo hi
     have hP : P.toNat = 18446744069414584321 := rfl
@@ -200,7 +203,8 @@ law reduceRaw_spec(lo: U64, hi: U64): reduceRaw(lo, hi).toU128() % P.toU128() ==
       | exact fin _ _ (q * 4294967297 + r + 1) (by omega)
 
 // mulRaw is a * b mod p for every pair of words.
-law mulRaw_spec(a: U64, b: U64): mulRaw(a, b).toU128() % P.toU128() == (a.toU128() * b.toU128()) % P.toU128()
+law mulRaw_spec(a: U64, b: U64): mulRaw(a, b).toU128() % P.toU128() ==
+  (a.toU128() * b.toU128()) % P.toU128()
   proof by
     intro a b
     have hP : P.toNat = 18446744069414584321 := rfl
@@ -246,7 +250,9 @@ law mulRaw_spec(a: U64, b: U64): mulRaw(a, b).toU128() % P.toU128() == (a.toU128
 
 // exp7Raw is x^7 mod p for every word: the right side multiplies x in seven times, reducing
 // mod p after each exact product (no U128 product can wrap: each left factor is < p).
-law exp7Raw_spec(x: U64): exp7Raw(x).toU128() % P.toU128() == (((((x.toU128() * x.toU128() % P.toU128()) * x.toU128() % P.toU128()) * x.toU128() % P.toU128()) * x.toU128() % P.toU128()) * x.toU128() % P.toU128()) * x.toU128() % P.toU128()
+law exp7Raw_spec(x: U64): exp7Raw(x).toU128() % P.toU128() ==
+  (((((x.toU128() * x.toU128() % P.toU128()) * x.toU128() % P.toU128()) * x.toU128() % P.toU128()) * x.toU128() % P.toU128()) * x.toU128() % P.toU128()) *
+  x.toU128() % P.toU128()
   proof by
     intro x
     have hP : P.toNat = 18446744069414584321 := rfl
@@ -374,7 +380,8 @@ fun reduceSmall(lo: U64, hi: U64): U64 {
 fun reduceWS(v: U128): U64 = reduceSmall(v.truncU64(), (v >> 64).truncU64())
 
 // reduceSmall folds hi:lo to a word congruent to it mod p when hi < 2^32.
-law reduceSmall_spec(lo: U64, hi: U64): hi >= 0x1_0000_0000u64 || reduceSmall(lo, hi).toU128() % P.toU128() == ((hi.toU128() << 64) | lo.toU128()) % P.toU128()
+law reduceSmall_spec(lo: U64, hi: U64): hi >= 0x1_0000_0000u64 ||
+  reduceSmall(lo, hi).toU128() % P.toU128() == ((hi.toU128() << 64) | lo.toU128()) % P.toU128()
   proof by
     intro lo hi
     have hP : P.toNat = 18446744069414584321 := rfl
@@ -422,7 +429,8 @@ law reduceSmall_spec(lo: U64, hi: U64): hi >= 0x1_0000_0000u64 || reduceSmall(lo
       | exact fin _ _ (H + 1) (by omega)
 
 // reduceWS folds a 128-bit value below 2^96 to a congruent word.
-law reduceWS_spec(v: U128): v >= 0x1_0000_0000_0000_0000_0000_0000u128 || reduceWS(v).toU128() % P.toU128() == v % P.toU128()
+law reduceWS_spec(v: U128): v >= 0x1_0000_0000_0000_0000_0000_0000u128 ||
+  reduceWS(v).toU128() % P.toU128() == v % P.toU128()
   proof by
     intro v
     by_cases hbig : v ≥ 79228162514264337593543950336#128
@@ -503,7 +511,23 @@ private fun mat4(x0: U64, x1: U64, x2: U64, x3: U64): Quad {
 }
 
 // Accumulation bound: every output of mat4 is at most 7 * (2^64 - 1), for all inputs.
-law mat4_bound(x0: U64, x1: U64, x2: U64, x3: U64): mat4(x0, x1, x2, x3).y0 <= 0x6_FFFF_FFFF_FFFF_FFF9u128 && mat4(x0, x1, x2, x3).y1 <= 0x6_FFFF_FFFF_FFFF_FFF9u128 && mat4(x0, x1, x2, x3).y2 <= 0x6_FFFF_FFFF_FFFF_FFF9u128 && mat4(x0, x1, x2, x3).y3 <= 0x6_FFFF_FFFF_FFFF_FFF9u128
+law mat4_bound(
+  x0: U64,
+  x1: U64,
+  x2: U64,
+  x3: U64
+): mat4(
+  x0,
+  x1,
+  x2,
+  x3
+).y0 <= 0x6_FFFF_FFFF_FFFF_FFF9u128 && mat4(
+  x0,
+  x1,
+  x2,
+  x3
+).y1 <= 0x6_FFFF_FFFF_FFFF_FFF9u128 && mat4(x0, x1, x2, x3).y2 <= 0x6_FFFF_FFFF_FFFF_FFF9u128 &&
+  mat4(x0, x1, x2, x3).y3 <= 0x6_FFFF_FFFF_FFFF_FFF9u128
   proof by
     intro x0 x1 x2 x3
     have h0 := x0.toNat_lt
@@ -524,7 +548,16 @@ fun extLane(y: U128, c: U128, a: U64): U64 = reduceWS(y +% c +% a.toU128())
 
 // extLane reduces the exact sum y + c + a once: for y, c < 2^70 the sum does not wrap (it is
 // below 2^96, which is all reduceWS needs) and the result is congruent to it mod p.
-law extLane_spec(y: U128, c: U128, a: U64): y >= 0x40_0000_0000_0000_0000u128 || c >= 0x40_0000_0000_0000_0000u128 || ((y +% c +% a.toU128()) >= y && extLane(y, c, a).toU128() % P.toU128() == (y +% c +% a.toU128()) % P.toU128())
+law extLane_spec(
+  y: U128,
+  c: U128,
+  a: U64
+): y >= 0x40_0000_0000_0000_0000u128 || c >= 0x40_0000_0000_0000_0000u128 ||
+  ((y +% c +% a.toU128()) >= y && extLane(
+    y,
+    c,
+    a
+  ).toU128() % P.toU128() == (y +% c +% a.toU128()) % P.toU128())
   proof by
     intro y c a
     have ha := a.toNat_lt
@@ -575,23 +608,24 @@ fun extLinearAdd(s: &mut Array<U64, 12>, a: &Array<U64, 12>) {
 // ---- specification of the external layer and its law ----
 // M4 of the Poseidon2 paper, row-major, and M_E = [[2 M4, M4, M4], [M4, 2 M4, M4], [M4, M4, 2 M4]].
 const M4: Array<U8, 16> = [2, 3, 1, 1, 1, 2, 3, 1, 1, 1, 2, 3, 3, 1, 1, 2]
-fun meCoef(i: U32, j: U32): U128 = (if (i / 4u32 == j / 4u32) { 2u128 } else { 1u128 }) *% M4[(i % 4u32) * 4u32 + j % 4u32].toU128()
+fun meCoef(i: U32, j: U32): U128 =
+  (if (i / 4u32 == j / 4u32) { 2u128 } else { 1u128 }) *% M4[(i % 4u32) * 4u32 + j % 4u32].toU128()
 // Lane i of M_E s + a. Every coefficient is at most 6 and a row sums to 28, so the sum is
 // below 29 * 2^64 and the wrapping operators never wrap.
 fun extRef(s: &Array<U64, 12>, a: &Array<U64, 12>, i: U32): U128 =
-    meCoef(i, 0u32) *% s[0].toU128() +%
-    meCoef(i, 1u32) *% s[1].toU128() +%
-    meCoef(i, 2u32) *% s[2].toU128() +%
-    meCoef(i, 3u32) *% s[3].toU128() +%
-    meCoef(i, 4u32) *% s[4].toU128() +%
-    meCoef(i, 5u32) *% s[5].toU128() +%
-    meCoef(i, 6u32) *% s[6].toU128() +%
-    meCoef(i, 7u32) *% s[7].toU128() +%
-    meCoef(i, 8u32) *% s[8].toU128() +%
-    meCoef(i, 9u32) *% s[9].toU128() +%
-    meCoef(i, 10u32) *% s[10].toU128() +%
-    meCoef(i, 11u32) *% s[11].toU128() +%
-    a[i].toU128()
+  meCoef(i, 0u32) *% s[0].toU128() +%
+  meCoef(i, 1u32) *% s[1].toU128() +%
+  meCoef(i, 2u32) *% s[2].toU128() +%
+  meCoef(i, 3u32) *% s[3].toU128() +%
+  meCoef(i, 4u32) *% s[4].toU128() +%
+  meCoef(i, 5u32) *% s[5].toU128() +%
+  meCoef(i, 6u32) *% s[6].toU128() +%
+  meCoef(i, 7u32) *% s[7].toU128() +%
+  meCoef(i, 8u32) *% s[8].toU128() +%
+  meCoef(i, 9u32) *% s[9].toU128() +%
+  meCoef(i, 10u32) *% s[10].toU128() +%
+  meCoef(i, 11u32) *% s[11].toU128() +%
+  a[i].toU128()
 fun extApply(s: Array<U64, 12>, a: &Array<U64, 12>): Array<U64, 12> {
   var t = s
   extLinearAdd(t, a)
@@ -599,7 +633,8 @@ fun extApply(s: Array<U64, 12>, a: &Array<U64, 12>): Array<U64, 12> {
 }
 
 // Every lane of extLinearAdd is lane i of M_E s + a mod p, for every state and every a.
-law extLinearAdd_spec(s: Array<U64, 12>, a: Array<U64, 12>, i: U32): i >= 12u32 || extApply(s, a)[i].toU128() % P.toU128() == extRef(s, a, i) % P.toU128()
+law extLinearAdd_spec(s: Array<U64, 12>, a: Array<U64, 12>, i: U32): i >= 12u32 ||
+  extApply(s, a)[i].toU128() % P.toU128() == extRef(s, a, i) % P.toU128()
   proof by
     intro s a i
     by_cases hi : i ≥ 12
@@ -684,7 +719,15 @@ fun intLane(x: U64, d: U64, base: U128): U64 = reduceW(mulWide(x, d) +% base)
 
 // intLane reduces the exact value d * x + base once: for d < p and base < 2^70 the U128 sum
 // does not wrap (it is at least base), and the result is congruent to it mod p.
-law intLane_spec(x: U64, d: U64, base: U128): d >= P || base >= 0x40_0000_0000_0000_0000u128 || ((mulWide(x, d) +% base) >= base && intLane(x, d, base).toU128() % P.toU128() == (mulWide(x, d) +% base) % P.toU128())
+law intLane_spec(
+  x: U64,
+  d: U64,
+  base: U128
+): d >= P || base >= 0x40_0000_0000_0000_0000u128 || ((mulWide(x, d) +% base) >= base && intLane(
+  x,
+  d,
+  base
+).toU128() % P.toU128() == (mulWide(x, d) +% base) % P.toU128())
   proof by
     intro x d base
     have hP : P.toNat = 18446744069414584321 := rfl
@@ -713,11 +756,21 @@ law intLane_spec(x: U64, d: U64, base: U128): d >= P || base >= 0x40_0000_0000_0
 // Lane 0 of the internal layer: (DIAG[0] + 1) * y + rest + rc. rest cannot be added unreduced
 // to a product of two arbitrary words, so rest + rc (< 2^96) is reduced first, off the
 // critical path, and added as one word.
-fun intLane0(y: U64, rest: U128, rc: U64): U64 = reduceW(mulWide(y, D0P1) +% reduceWS(rest +% rc.toU128()).toU128())
+fun intLane0(y: U64, rest: U128, rc: U64): U64 =
+  reduceW(mulWide(y, D0P1) +% reduceWS(rest +% rc.toU128()).toU128())
 
 // intLane0 is (DIAG[0] + 1) * y + rest + rc mod p for rest < 2^70, and that sum does not wrap
 // in U128 (it is at least rest + rc).
-law intLane0_spec(y: U64, rest: U128, rc: U64): rest >= 0x40_0000_0000_0000_0000u128 || ((mulWide(y, D0P1) +% (rest +% rc.toU128())) >= (rest +% rc.toU128()) && intLane0(y, rest, rc).toU128() % P.toU128() == (mulWide(y, D0P1) +% (rest +% rc.toU128())) % P.toU128())
+law intLane0_spec(
+  y: U64,
+  rest: U128,
+  rc: U64
+): rest >= 0x40_0000_0000_0000_0000u128 ||
+  ((mulWide(y, D0P1) +% (rest +% rc.toU128())) >= (rest +% rc.toU128()) && intLane0(
+    y,
+    rest,
+    rc
+  ).toU128() % P.toU128() == (mulWide(y, D0P1) +% (rest +% rc.toU128())) % P.toU128())
   proof by
     intro y rest rc
     have hP : P.toNat = 18446744069414584321 := rfl
@@ -768,9 +821,10 @@ law intLane0_spec(y: U64, rest: U128, rc: U64): rest >= 0x40_0000_0000_0000_0000
     rw [BitVec.toNat_umod, BitVec.toNat_umod, hV, hMT, hpN, Nat.add_mod, hr', ← Nat.add_mod]
 
 // The exact sum of lanes 1..11 (< 11 * 2^64).
-fun restSum(s: &Array<U64, 12>): U128 = ((s[1].toU128() +% s[2].toU128()) +% (s[3].toU128() +% s[4].toU128())) +%
-    ((s[5].toU128() +% s[6].toU128()) +% (s[7].toU128() +% s[8].toU128())) +%
-    ((s[9].toU128() +% s[10].toU128()) +% s[11].toU128())
+fun restSum(s: &Array<U64, 12>): U128 =
+  ((s[1].toU128() +% s[2].toU128()) +% (s[3].toU128() +% s[4].toU128())) +%
+  ((s[5].toU128() +% s[6].toU128()) +% (s[7].toU128() +% s[8].toU128())) +%
+  ((s[9].toU128() +% s[10].toU128()) +% s[11].toU128())
 
 // One internal round on a state whose lane 0 already includes this round's constant, given
 // y = s0^7 (the caller passes exp7Raw(s[0])): s0 = (DIAG[0] + 1) y + rest + rc and
@@ -799,8 +853,16 @@ private fun intRound(s: &mut Array<U64, 12>, y: U64, rc: U64) {
 // t = (y, s_1, ..., s_11), lane i is DIAG[i] * t_i + (t_0 + ... + t_11), and lane 0 then adds
 // rc. The sum of the t is exact (at most 12 words); intRound_spec proves that the product and
 // the tail do not wrap either.
-fun intSum(s: &Array<U64, 12>, y: U64): U128 = y.toU128() +% s[1].toU128() +% s[2].toU128() +% s[3].toU128() +% s[4].toU128() +% s[5].toU128() +% s[6].toU128() +% s[7].toU128() +% s[8].toU128() +% s[9].toU128() +% s[10].toU128() +% s[11].toU128()
-fun intTail(s: &Array<U64, 12>, y: U64, rc: U64, i: U32): U128 = if (i == 0u32) { intSum(s, y) +% rc.toU128() } else { intSum(s, y) }
+fun intSum(
+  s: &Array<U64, 12>,
+  y: U64
+): U128 =
+  y.toU128() +%
+  s[1].toU128() +%
+  s[2].toU128() +% s[3].toU128() +% s[4].toU128() +% s[5].toU128() +% s[6].toU128() +%
+  s[7].toU128() +% s[8].toU128() +% s[9].toU128() +% s[10].toU128() +% s[11].toU128()
+fun intTail(s: &Array<U64, 12>, y: U64, rc: U64, i: U32): U128 =
+  if (i == 0u32) { intSum(s, y) +% rc.toU128() } else { intSum(s, y) }
 fun intRef(s: &Array<U64, 12>, y: U64, rc: U64, i: U32): U128 =
   mulWide(if (i == 0u32) { y } else { s[i] }, DIAG[i]) +% intTail(s, y, rc, i)
 fun intApply(s: Array<U64, 12>, y: U64, rc: U64): Array<U64, 12> {
@@ -813,9 +875,14 @@ fun intApply(s: Array<U64, 12>, y: U64, rc: U64): Array<U64, 12> {
 // intLane of s[i] with that sum plus y. (Only the shape of intRound; the arithmetic is in the
 // lane laws.)
 fun intLaneRef(s: &Array<U64, 12>, y: U64, rc: U64, i: U32): U64 =
-  if (i == 0u32) { intLane0(y, restSum(s), rc) } else { intLane(s[i], DIAG[i], restSum(s) +% y.toU128()) }
+  if (i == 0u32) { intLane0(y, restSum(s), rc) } else { intLane(
+    s[i],
+    DIAG[i],
+    restSum(s) +% y.toU128()
+  ) }
 
-law intRound_lanes(s: Array<U64, 12>, y: U64, rc: U64, i: U32): i >= 12u32 || intApply(s, y, rc)[i] == intLaneRef(s, y, rc, i)
+law intRound_lanes(s: Array<U64, 12>, y: U64, rc: U64, i: U32): i >= 12u32 ||
+  intApply(s, y, rc)[i] == intLaneRef(s, y, rc, i)
   proof by
     intro s y rc i
     by_cases hi : i ≥ 12
@@ -844,7 +911,8 @@ law intRound_lanes(s: Array<U64, 12>, y: U64, rc: U64, i: U32): i >= 12u32 || in
 
 // The two sums of the internal layer are exact: rest is below 11 * 2^64 and the sum of
 // all twelve terms is rest + y.
-law restSum_spec(s: Array<U64, 12>, y: U64): restSum(s) <= 0xA_FFFF_FFFF_FFFF_FFF5u128 && intSum(s, y) == restSum(s) +% y.toU128()
+law restSum_spec(s: Array<U64, 12>, y: U64): restSum(s) <= 0xA_FFFF_FFFF_FFFF_FFF5u128 &&
+  intSum(s, y) == restSum(s) +% y.toU128()
   proof by
     intro s y
     have w128 : ∀ x : UInt64, (x.toBitVec.setWidth 128).toNat = x.toNat := fun x => by
@@ -918,7 +986,18 @@ law diag_lt(i: U32): i >= 12u32 || DIAG[i] < P
 // Every lane of intRound is lane i of the internal round mod p, and the reference value is
 // exact (adding the product to the tail does not wrap), for every state s, every S-box output
 // y and every rc. With exp7Raw_spec (y = s0^7 mod p) this is one internal round of Poseidon2.
-law intRound_spec(s: Array<U64, 12>, y: U64, rc: U64, i: U32): i >= 12u32 || (intRef(s, y, rc, i) >= intTail(s, y, rc, i) && intApply(s, y, rc)[i].toU128() % P.toU128() == intRef(s, y, rc, i) % P.toU128())
+law intRound_spec(
+  s: Array<U64, 12>,
+  y: U64,
+  rc: U64,
+  i: U32
+): i >= 12u32 || (intRef(
+  s,
+  y,
+  rc,
+  i
+) >= intTail(s, y, rc, i) &&
+    intApply(s, y, rc)[i].toU128() % P.toU128() == intRef(s, y, rc, i) % P.toU128())
   proof by
     intro s y rc i
     by_cases hi : i ≥ 12

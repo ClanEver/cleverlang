@@ -36,7 +36,8 @@ export fun elvisBreak(a: U64, b: U64, c: U64): U32 {
 }
 
 // chained `?:`: the right operand is evaluated only when the left is null
-export fun elvisChain(x: U64, y: U64): U32 = find(table(), x) ?: find(table(), y) ?: 4000000000u32 + 300000000u32
+export fun elvisChain(x: U64, y: U64): U32 =
+  find(table(), x) ?: find(table(), y) ?: 4000000000u32 + 300000000u32
 
 fun outer(k: U32): Outer? = when (k % 3u32) {
   0u32 -> null
@@ -106,7 +107,8 @@ export fun methods(x: U64, d: U32): U32 {
 
 // an optional record, and Option<Option<T>>
 export fun nested(k: U32): U32 {
-  val oo: Option<Option<U32>> = if (k == 0u32) null else if (k == 1u32) Some(null) else Some(Some(k))
+  val oo: Option<Option<U32>> =
+    if (k == 0u32) null else if (k == 1u32) Some(null) else Some(Some(k))
   when (oo) {
     null -> 1u32
     is Some -> oo.value ?: 2u32

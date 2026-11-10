@@ -24,12 +24,12 @@ kernel fun fqMulChain4(x: &mut Array<U64, 4>, y: &Array<U64, 4>, n: U32) {
 // Bucket k of the bucket method: the Jacobian sum of the affine points (Montgomery x, y,
 // eight words each) pts[idx[j]] for off[k] <= j < off[k + 1].
 kernel fun bucketSum(acc: &mut Array<U64, 12>, k: U64, pts: &Slice<U64>, idx: &Slice<U64>,
-                     off: &Slice<U64>) {
+  off: &Slice<U64>) {
   var p = J_ID
   for (j in off[k] until off[k + 1]) {
     val e = 8 * idx[j]
     p = jAddAffine(p, [pts[e], pts[e + 1], pts[e + 2], pts[e + 3]],
-                      [pts[e + 4], pts[e + 5], pts[e + 6], pts[e + 7]])
+      [pts[e + 4], pts[e + 5], pts[e + 6], pts[e + 7]])
   }
   acc = p
 }
@@ -59,11 +59,21 @@ export fun bucketSums(out: &mut Slice<U64>, pts: &Slice<U64>, idx: &Slice<U64>, 
   par(gpu) for (k, acc in out.chunksExact(12)) { bucketSum(acc, k, pts, idx, off) }
 }
 
-export fun bucketSumsCpu(out: &mut Slice<U64>, pts: &Slice<U64>, idx: &Slice<U64>, off: &Slice<U64>) {
+export fun bucketSumsCpu(
+  out: &mut Slice<U64>,
+  pts: &Slice<U64>,
+  idx: &Slice<U64>,
+  off: &Slice<U64>
+) {
   par for (k, acc in out.chunksExact(12)) { bucketSum(acc, k, pts, idx, off) }
 }
 
-export fun bucketSumsSeq(out: &mut Slice<U64>, pts: &Slice<U64>, idx: &Slice<U64>, off: &Slice<U64>) {
+export fun bucketSumsSeq(
+  out: &mut Slice<U64>,
+  pts: &Slice<U64>,
+  idx: &Slice<U64>,
+  off: &Slice<U64>
+) {
   for (k, acc in out.chunksExact(12)) { bucketSum(acc, k, pts, idx, off) }
 }
 

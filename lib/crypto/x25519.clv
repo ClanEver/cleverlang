@@ -19,7 +19,6 @@ package crypto
 // which is worth about 12% (tests/sched/bench.py compares it with the hand-interleaved
 // order); the inversion is Bernstein-Yang safegcd instead of a 254-squaring exponentiation.
 
-
 // r + c * 2^256 mod p for small c (below 2^59), with a result below 2^255 + 2^64: split at
 // bit 255 (2^255 = 19 mod p), so h = 2 c + bit 255 and r' = (r mod 2^255) + 19 h, which is
 // below 2^256 and needs no further carry.
@@ -170,7 +169,12 @@ fun feCanon(a: Array<U64, 4>): Array<U64, 4> {
   val (t2, j2) = addCarry(r2, 0, j1)
   val (t3, _) = addCarry(r3, 0, j2)
   val ge = (t3 >> 63) == 1u64
-  [select(ge, t0, r0), select(ge, t1, r1), select(ge, t2, r2), select(ge, t3 & 0x7FFFFFFFFFFFFFFF, r3)]
+  [
+    select(ge, t0, r0),
+    select(ge, t1, r1),
+    select(ge, t2, r2),
+    select(ge, t3 & 0x7FFFFFFFFFFFFFFF, r3)
+  ]
 }
 
 // The canonical encoding, little endian.
@@ -184,7 +188,7 @@ private fun feToBytes(out: &mut Array<U8, 32>, a: Array<U64, 4>) {
 
 // Inversion by Bernstein-Yang "safegcd", constant time (lib/crypto/safegcd.clv).
 instance Inv = Safegcd([0xFFFFFFFFFFFFFFED, 0xFFFFFFFFFFFFFFFF, 0xFFFFFFFFFFFFFFFF,
-                        0x7FFFFFFFFFFFFFFF])
+  0x7FFFFFFFFFFFFFFF])
 
 // 1 / z mod p (0 for z = 0).
 private fun feInvert(z: Array<U64, 4>): Array<U64, 4> = Inv.inv(feCanon(z))
@@ -256,7 +260,7 @@ export fun x25519(out: &mut Array<U8, 32>, k: &Array<U8, 32>, u: &Array<U8, 32>)
 // out = X25519(k, 9): the public key for the secret key k.
 export fun x25519_base(out: &mut Array<U8, 32>, k: &Array<U8, 32>) {
   val base: Array<U8, 32> = [9, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-                             0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
   x25519(out, k, base)
 }
 
@@ -264,7 +268,7 @@ export fun x25519_base(out: &mut Array<U8, 32>, k: &Array<U8, 32>) {
 // n times; out = k. The RFC publishes k after 1, 1000 and 1000000 iterations.
 export fun x25519_iter(out: &mut Array<U8, 32>, n: U32) {
   var k: Array<U8, 32> = [9, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-                          0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
   var u = k
   for (i in 0u32 until n) {
     var r = [0u8; 32]

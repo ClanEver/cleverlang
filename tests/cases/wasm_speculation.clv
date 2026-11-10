@@ -43,7 +43,7 @@ export fun condSlot(x: U64): U64 {
   var c = x < 5u64
   var r = 0u64
   if (c) { c = false
-           r = x + 10 } else { r = x }
+    r = x + 10 } else { r = x }
   if (c) { r + 1000 } else { r }
 }
 

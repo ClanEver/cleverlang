@@ -318,7 +318,7 @@ def consts():
 
     def words(vals, per):
         rows = [", ".join(f"0x{v:016x}" for v in vals[i:i + per]) for i in range(0, len(vals), per)]
-        return "[" + ",\n   ".join(rows) + "]"
+        return "[" + ",\n    ".join(rows) + "]"
 
     # FIPS 180-4 §5.3.5 and §4.2.3: the first 64 fractional bits of the square roots of the
     # first 8 primes and of the cube roots of the first 80 primes
@@ -330,12 +330,12 @@ def consts():
            f"const SHA512_K: Array<U64, 80> =\n  {words(ks, 4)}",
            "// L = 2^252 + 27742317777372353535851937790883648493, the order of the base point,",
            "// and 2 L, as 64-bit limbs; L - 2^252 is the low two limbs of L",
-           f"const SC_L: Array<U64, 4> = {words([(L >> (64 * i)) & (2**64 - 1) for i in range(4)], 4)}",
-           f"const SC_2L: Array<U64, 4> = {words([(2 * L >> (64 * i)) & (2**64 - 1) for i in range(4)], 4)}",
+           f"const SC_L: Array<U64, 4> =\n  {words([(L >> (64 * i)) & (2**64 - 1) for i in range(4)], 4)}",
+           f"const SC_2L: Array<U64, 4> =\n  {words([(2 * L >> (64 * i)) & (2**64 - 1) for i in range(4)], 4)}",
            "// d = -121665 / 121666, 2 d, and sqrt(-1) = 2^((p - 1) / 4), as 51-bit limbs",
-           f"const ED_D: Array<U64, 5> = {fe(d)}",
-           f"const ED_2D: Array<U64, 5> = {fe(2 * d)}",
-           f"const SQRT_M1: Array<U64, 5> = {fe(SQRT_M1)}",
+           f"const ED_D: Array<U64, 5> =\n  {fe(d)}",
+           f"const ED_2D: Array<U64, 5> =\n  {fe(2 * d)}",
+           f"const SQRT_M1: Array<U64, 5> =\n  {fe(SQRT_M1)}",
            "// i B for odd i = 1, 3, ..., 127 as 15 limbs each: y + x, y - x, 2 d x y (affine)",
            "const B_ODD: Array<U64, 960> = ["]
     B2 = point_add(G, G)

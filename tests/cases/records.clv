@@ -16,7 +16,7 @@ fun scale(r: &mut Rect, k: U32) {
 
 fun mixedSum(m: Mixed): U128 =
   m.flag.toU128() + m.small.toU128() + m.big.toU128() + m.wide +
-    m.arr[0].toU128() + m.arr[1].toU128() + m.arr[2].toU128()
+  m.arr[0].toU128() + m.arr[1].toU128() + m.arr[2].toU128()
 
 export fun area(x0: U32, y0: U32, x1: U32, y1: U32): U32 {
   val r = Rect(lo = Point(x0, y0), hi = Point(x = x1, y = y1))

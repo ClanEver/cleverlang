@@ -19,8 +19,8 @@ const M62: I64 = 0x3FFFFFFFFFFFFFFF
 // a < 2^256 (four 64-bit limbs) as signed62.
 const fun signed62(a: Array<U64, 4>): Array<I64, 5> =
   [a[0].truncI64() & M62, ((a[0] >> 62) | (a[1] << 2)).truncI64() & M62,
-   ((a[1] >> 60) | (a[2] << 4)).truncI64() & M62, ((a[2] >> 58) | (a[3] << 6)).truncI64() & M62,
-   (a[3] >> 56).truncI64()]
+    ((a[1] >> 60) | (a[2] << 4)).truncI64() & M62, ((a[2] >> 58) | (a[3] << 6)).truncI64() & M62,
+    (a[3] >> 56).truncI64()]
 
 // m0^-1 mod 2^62 for odd m0: Newton's iteration doubles the correct low bits (1, 2, .., 64).
 const fun inv62(m0: U64): I64 {
@@ -140,7 +140,7 @@ module Safegcd(M: Array<U64, 4>) {
     }
     // now every limb is in [0, 2^62) (r[4] in [0, 2^8)): repack into 4 x 64 bits
     [(r[0] | (r[1] << 62)).truncU64(), ((r[1] >> 2) | (r[2] << 60)).truncU64(),
-     ((r[2] >> 4) | (r[3] << 58)).truncU64(), ((r[3] >> 6) | (r[4] << 56)).truncU64()]
+      ((r[2] >> 4) | (r[3] << 58)).truncU64(), ((r[3] >> 6) | (r[4] << 56)).truncU64()]
   }
 
   // 1 / a mod m for 0 <= a < m, in [0, m) (0 for a = 0), constant time.
