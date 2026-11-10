@@ -1,5 +1,6 @@
 import Std.Data.HashMap
 import Clever.Flow.IR
+import Clever.Flow.LegalizeLimb
 
 /-!
 # Clever.Flow.Legalize — per-target rewrites of Flow
@@ -466,94 +467,59 @@ def cond (o : Operand) : LM Operand := do
 
 /-! ## Limb arithmetic -/
 
-/-- The original expansion: all four partial-product halves summed separately (kept for
-`--no-opt`, whose output must stay identical to the unoptimized compiler). -/
-def mulhiLimbSum (a b : Operand) : LM Operand := do
-  let L := (← read).limb
-  let h := L.bits / 2
-  let m := imm L (2 ^ h - 1)
-  let sh := imm L h
-  let al ← bn .and L a m
-  let ah ← bn .lshr L a sh
-  let bl ← bn .and L b m
-  let bh ← bn .lshr L b sh
-  let ll ← bn .mul L al bl
-  let lh ← bn .mul L al bh
-  let hl ← bn .mul L ah bl
-  let hh ← bn .mul L ah bh
-  let llh ← bn .lshr L ll sh
-  let lhl ← bn .and L lh m
-  let hll ← bn .and L hl m
-  let mid0 ← bn .add L llh lhl
-  let mid ← bn .add L mid0 hll
-  let lhh ← bn .lshr L lh sh
-  let hlh ← bn .lshr L hl sh
-  let midh ← bn .lshr L mid sh
-  let r0 ← bn .add L hh lhh
-  let r1 ← bn .add L r0 hlh
-  bn .add L r1 midh
+/-- Boolean `and` / `or` at `boolW`. -/
+def band (a b : Operand) : LM Operand := do bn .and (← read).boolW a b
+def bor (a b : Operand) : LM Operand := do bn .or (← read).boolW a b
 
-/-- High half of the `2L`-bit product at the limb width, from four multiplies on `L/2`-bit
-halves `a = ah·2^h + al`, `b = bh·2^h + bl` (three for a square, where `al·bh = ah·bl`).
-The middle column is accumulated in two steps that cannot overflow `L` bits, each at most
-`(2^h-1)^2 + (2^h-1) < 2^L`:
-`t = ah·bl + (al·bl >> h)`, `u = al·bh + (t & (2^h-1))`, `hi = ah·bh + (t >> h) + (u >> h)`.
-This needs 3 masks/shifts fewer than summing all four partial halves. A configuration
-with `keepMulhi` gets a single `mulhiU L` instead. -/
+def slotL (name : String) : LM LocalId := do
+  let c ← read
+  freshL (.bv c.limb) name true
+
+/-- `if c then t else e` on pairs: two mutable slots written at the end of each arm. -/
+def ite2L (c : Operand) (t e : LM (Operand × Operand)) : LM (Operand × Operand) := do
+  let r0 ← slotL "sel_lo"
+  let r1 ← slotL "sel_hi"
+  let arm (k : LM (Operand × Operand)) : LM (List Inst) := do
+    let (_, body) ← collectL do
+      let p ← k
+      emitL (.mov r0 p.1)
+      emitL (.mov r1 p.2)
+    pure body
+  let tb ← arm t
+  let eb ← arm e
+  emitL (.ite c tb eb)
+  pure (.local r0, .local r1)
+
+/-- The limb operations of `Clever/Flow/LegalizeLimb.lean` as emitted Flow: each operation
+is one instruction at the limb width into a fresh temp (comparisons: a `boolW` temp). The
+pair rewrites below are those generic definitions run with these operations, and
+`Clever/Flow/LegalizeProofs.lean` proves the same definitions correct when each operation
+means what the interpreter says the instruction computes. -/
+def limbOps : LM (LimbOps LM Operand Operand) := do
+  let L := (← read).limb
+  pure {
+    bits := L.bits, const := imm L, same := fun a b => a == b
+    add := bn .add L, sub := bn .sub L, mul := bn .mul L
+    and := bn .and L, or := bn .or L, shl := bn .shl L, lshr := bn .lshr L
+    eq := bn .eq L, ne := bn .ne L, ult := bn .ult L, ule := bn .ule L
+    band := band, bor := bor, ofBool := boolToLimb, ite2 := ite2L }
+
+/-- High half of the `2L`-bit product at the limb width: `Limb.mulhiShort` (four multiplies
+on half limbs, three for a square), or `Limb.mulhiSum` for `--no-opt`, whose output must
+stay identical to the unoptimized compiler. A configuration with `keepMulhi` gets a single
+`mulhiU L` instead. -/
 def mulhiLimb (a b : Operand) : LM Operand := do
   if (← read).keepMulhi then return ← bn .mulhiU (← read).limb a b
-  unless (← read).shortMulhi do return ← mulhiLimbSum a b
-  let L := (← read).limb
-  let h := L.bits / 2
-  let m := imm L (2 ^ h - 1)
-  let sh := imm L h
-  let sq := a == b
-  let al ← bn .and L a m
-  let ah ← bn .lshr L a sh
-  let bl ← if sq then pure al else bn .and L b m
-  let bh ← if sq then pure ah else bn .lshr L b sh
-  let ll ← bn .mul L al bl
-  let lh ← bn .mul L al bh
-  let hl ← if sq then pure lh else bn .mul L ah bl
-  let hh ← bn .mul L ah bh
-  let llh ← bn .lshr L ll sh
-  let t ← bn .add L hl llh
-  let tl ← bn .and L t m
-  let th ← bn .lshr L t sh
-  let u ← bn .add L lh tl
-  let uh ← bn .lshr L u sh
-  let r ← bn .add L hh th
-  bn .add L r uh
+  if (← read).shortMulhi then Limb.mulhiShort (← limbOps) a b
+  else Limb.mulhiSum (← limbOps) a b
 
 abbrev Pair := Operand × Operand
 
-def pairAdd (a b : Pair) : LM Pair := do
-  let L := (← read).limb
-  let lo ← bn .add L a.1 b.1
-  let c ← bn .ult L lo a.1
-  let cz ← boolToLimb c
-  let h ← bn .add L a.2 b.2
-  let hi ← bn .add L h cz
-  pure (lo, hi)
+def pairAdd (a b : Pair) : LM Pair := do Limb.pairAdd (← limbOps) a b
 
-def pairSub (a b : Pair) : LM Pair := do
-  let L := (← read).limb
-  let lo ← bn .sub L a.1 b.1
-  let bw ← bn .ult L a.1 b.1
-  let bz ← boolToLimb bw
-  let h ← bn .sub L a.2 b.2
-  let hi ← bn .sub L h bz
-  pure (lo, hi)
+def pairSub (a b : Pair) : LM Pair := do Limb.pairSub (← limbOps) a b
 
-def pairMul (a b : Pair) : LM Pair := do
-  let L := (← read).limb
-  let lo ← bn .mul L a.1 b.1
-  let h ← mulhiLimb a.1 b.1
-  let x ← bn .mul L a.1 b.2
-  let y ← bn .mul L a.2 b.1
-  let s ← bn .add L h x
-  let hi ← bn .add L s y
-  pure (lo, hi)
+def pairMul (a b : Pair) : LM Pair := do Limb.pairMul (← limbOps) mulhiLimb a b
 
 /-- High pair of the 4-limb product (used for `mulhiU` at the split width on wgsl). -/
 def pairMulHi (a b : Pair) : LM Pair := do
@@ -591,70 +557,18 @@ def pairMulHi (a b : Pair) : LM Pair := do
   let hi ← bn .add L s1 c2c
   pure (t2c, hi)
 
-/-- Boolean `and` / `or` at `boolW`. -/
-def band (a b : Operand) : LM Operand := do bn .and (← read).boolW a b
-def bor (a b : Operand) : LM Operand := do bn .or (← read).boolW a b
+def Cmp.ofBinOp? : BinOp → Option Cmp
+  | .eq => some .eq | .ne => some .ne | .ult => some .ult | .ule => some .ule
+  | .ugt => some .ugt | .uge => some .uge | _ => none
 
 def pairCmp (op : BinOp) (a b : Pair) : LM Operand := do
-  let L := (← read).limb
-  match op with
-  | .eq => do band (← bn .eq L a.1 b.1) (← bn .eq L a.2 b.2)
-  | .ne => do bor (← bn .ne L a.1 b.1) (← bn .ne L a.2 b.2)
-  | .ult | .ule =>
-    let hl ← bn .ult L a.2 b.2
-    let he ← bn .eq L a.2 b.2
-    let ll ← bn op L a.1 b.1
-    bor hl (← band he ll)
-  | .ugt => pairCmp' .ult b a
-  | .uge => pairCmp' .ule b a
-  | _ => lfail s!"pairCmp: {op.mnemonic} is not a comparison"
-where
-  pairCmp' (op : BinOp) (a b : Pair) : LM Operand := do
-    let L := (← read).limb
-    let hl ← bn .ult L a.2 b.2
-    let he ← bn .eq L a.2 b.2
-    let ll ← bn op L a.1 b.1
-    bor hl (← band he ll)
-
-def slotL (name : String) : LM LocalId := do
-  let c ← read
-  freshL (.bv c.limb) name true
+  match Cmp.ofBinOp? op with
+  | some k => Limb.pairCmp (← limbOps) k a b
+  | none => lfail s!"pairCmp: {op.mnemonic} is not a comparison"
 
 /-- `a << n` / `a >> n` for a pair, `n < 2L` (the shift precondition). -/
 def pairShift (left : Bool) (a : Pair) (n : Operand) : LM Pair := do
-  let L := (← read).limb
-  let Lb := L.bits
-  let r0 ← slotL "sh_lo"
-  let r1 ← slotL "sh_hi"
-  let z ← bn .eq L n (imm L 0)
-  let (_, zb) ← collectL do
-    emitL (.mov r0 a.1)
-    emitL (.mov r1 a.2)
-  let (_, sb) ← collectL do
-    let s ← bn .sub L (imm L Lb) n
-    if left then
-      let h1 ← bn .shl L a.2 n
-      let h2 ← bn .lshr L a.1 s
-      emitL (.bin r1 .or L h1 h2)
-      emitL (.bin r0 .shl L a.1 n)
-    else
-      let l1 ← bn .lshr L a.1 n
-      let l2 ← bn .shl L a.2 s
-      emitL (.bin r0 .or L l1 l2)
-      emitL (.bin r1 .lshr L a.2 n)
-  let (_, bb) ← collectL do
-    let s ← bn .sub L n (imm L Lb)
-    if left then
-      emitL (.bin r1 .shl L a.1 s)
-      emitL (.mov r0 (imm L 0))
-    else
-      emitL (.bin r0 .lshr L a.2 s)
-      emitL (.mov r1 (imm L 0))
-  let (_, nzb) ← collectL do
-    let small ← bn .ult L n (imm L Lb)
-    emitL (.ite small sb bb)
-  emitL (.ite z zb nzb)
-  pure (.local r0, .local r1)
+  Limb.pairShift (← limbOps) left a n
 
 /-- Rotate a pair left by `k mod 2L` (`k` = low limb of the amount; `2L` divides `2^L`). -/
 def pairRotl (a : Pair) (k : Operand) : LM Pair := do
