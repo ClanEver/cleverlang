@@ -81,7 +81,7 @@ def limbs(x):
 def scratch_len(n, c):
     nb, w = 1 << (c - 1), 127 // c + 1
     t = 1 if 2 * n >= 8192 or n < 16 else min(w, n >> 3, 8192 // (2 * n))
-    return (10 * n + 2 * (t * nb + 1) + 47 * n * t + 13
+    return (22 * n + 2 * (t * nb + 1) + 47 * n * t + 13
             + 9 * min(w, (n + 1) // 2) * min(2 * n, nb) + 10 * (n + 1))
 
 
