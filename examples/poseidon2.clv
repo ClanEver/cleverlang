@@ -185,7 +185,7 @@ fun intRound(s: &mut Array<U64, 12>, r: U32) {
 }
 
 // The Poseidon2 permutation (state elements must be canonical).
-fun permute(s: &mut Array<U64, 12>) {
+kernel fun permute(s: &mut Array<U64, 12>) {
   extLinear(s)
   for (r in 0u32 until 4u32) {
     extRound(s, INITIAL_RC, r)
@@ -256,7 +256,7 @@ fun intLinearFast(s: &mut Array<U64, 12>) {
   }
 }
 
-fun permuteFast(s: &mut Array<U64, 12>) {
+kernel fun permuteFast(s: &mut Array<U64, 12>) {
   extLinearFast(s)
   for (r in 0u32 until 4u32) {
     for (i in 0u32 until 12u32) {

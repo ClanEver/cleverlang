@@ -137,3 +137,225 @@ def register(m):
         ("cpuElems", cpu_elems, [[[1, 2, 3], 5], [U1000, M64], [[], 3]]),
     ]
 
+    # ------------------------------------------------------------------ gpu_poseidon2
+
+    import importlib.util
+    import os
+    here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    spec = importlib.util.spec_from_file_location("poseidon2_ref", os.path.join(here, "poseidon2_ref.py"))
+    p2 = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(p2)
+    P = p2.P
+
+    def perm_states(states, rounds=1):
+        out = list(states)
+        for i in range(len(out) // 12):
+            s = out[12 * i:12 * i + 12]
+            for _ in range(rounds):
+                s = p2.permute(s)
+            out[12 * i:12 * i + 12] = s
+        return out
+
+    def perm_batch(states):
+        return Out(None, ("states", perm_states(states)))
+
+    def perm_chain_batch(states, rounds):
+        return Out(None, ("states", perm_states(states, rounds)))
+
+    # canonical states: the first is [0..11], then pseudo-random ones and edge values
+    ST = list(range(12)) + [(i * 0x9E3779B97F4A7C15 + 12345) % P for i in range(12 * 40)]
+    EDGE = [P - 1] * 12 + [0] * 12 + [P - 1 - i for i in range(12)]
+    p2_inputs = [[ST[:12]], [ST], [EDGE], [ST[:12 * 3 + 5]], [[]], [ST[:7]]]
+
+    CASE["gpu_poseidon2"] = [
+        ("permBatch", perm_batch, p2_inputs),
+        ("permBatchFast", perm_batch, p2_inputs),
+        ("permBatchCpu", perm_batch, p2_inputs),
+        ("permBatchSeq", perm_batch, p2_inputs),
+        ("permChainBatch", perm_chain_batch, [[ST[:12 * 5], 3], [EDGE, 2], [ST[:12], 0], [[], 4]]),
+        ("permChainBatchCpu", perm_chain_batch, [[ST[:12 * 5], 3], [EDGE, 2], [ST[:12], 0], [[], 4]]),
+    ]
+
+    # ------------------------------------------------------------------ gpu_msm
+
+    # textbook Vesta (y^2 = x^3 + 5 over GF(q)) in affine coordinates, as in
+    # tests/crypto/vesta_ref.py (which runs its generator on import, so it is not loaded)
+    class vr:
+        Q = 0x40000000000000000000000000000000224698fc0994a8dd8c46eb2100000001
+
+        @staticmethod
+        def sqrt(a):
+            Q = vr.Q
+            s, t = 0, Q - 1
+            while t % 2 == 0:
+                s, t = s + 1, t // 2
+            z = 2
+            while pow(z, (Q - 1) // 2, Q) != Q - 1:
+                z += 1
+            mm, c, r, u = s, pow(z, t, Q), pow(a, (t + 1) // 2, Q), pow(a, t, Q)
+            while u != 1:
+                i, uu = 0, u
+                while uu != 1:
+                    uu, i = uu * uu % Q, i + 1
+                b = pow(c, 1 << (mm - i - 1), Q)
+                mm, c, r, u = i, b * b % Q, r * b % Q, u * b * b % Q
+            return r
+
+        @staticmethod
+        def lift(x):
+            Q = vr.Q
+            while pow((x**3 + 5) % Q, (Q - 1) // 2, Q) != 1:
+                x += 1
+            y = vr.sqrt((x**3 + 5) % Q)
+            assert (y * y - x**3 - 5) % Q == 0
+            return (x, y)
+
+        @staticmethod
+        def add(a, b):
+            Q = vr.Q
+            if a is None:
+                return b
+            if b is None:
+                return a
+            if a[0] == b[0]:
+                if (a[1] + b[1]) % Q == 0:
+                    return None
+                lam = 3 * a[0] * a[0] * pow(2 * a[1], -1, Q) % Q
+            else:
+                lam = (b[1] - a[1]) * pow(b[0] - a[0], -1, Q) % Q
+            x = (lam * lam - a[0] - b[0]) % Q
+            return (x, (lam * (a[0] - x) - a[1]) % Q)
+
+    Q = vr.Q
+    R = 2**256 % Q
+    RINV = pow(2**256, -1, Q)
+    ONE = R
+
+    def limbs(x):
+        return [(x >> (64 * i)) & M64 for i in range(4)]
+
+    def unlimbs(ws):
+        return sum(w << (64 * i) for i, w in enumerate(ws))
+
+    def mmul(a, b):
+        return a * b * RINV % Q
+
+    def fq_mul_batch(out, a, b):
+        out = list(out)
+        n = count(len(out) // 4, len(a) // 4, len(b) // 4)
+        for i in range(n):
+            out[4 * i:4 * i + 4] = limbs(mmul(unlimbs(a[4 * i:4 * i + 4]), unlimbs(b[4 * i:4 * i + 4])))
+        return Out(None, ("out", out))
+
+    def fq_mul_chain_batch(xs, y, n):
+        xs = list(xs)
+        yv = unlimbs(y)
+        for i in range(len(xs) // 4):
+            a = unlimbs(xs[4 * i:4 * i + 4])
+            for _ in range(n):
+                a = mmul(a, yv)
+            xs[4 * i:4 * i + 4] = limbs(a)
+        return Out(None, ("xs", xs))
+
+    # Jacobian arithmetic of lib/crypto/vesta.clv on Montgomery representatives
+    def jdbl(p):
+        x, y, z = p
+        a = mmul(x, x)
+        b = mmul(y, y)
+        c = mmul(b, b)
+        xb = (x + b) % Q
+        d = 2 * ((mmul(xb, xb) - a - c) % Q) % Q
+        e = 3 * a % Q
+        f = mmul(e, e)
+        x3 = (f - 2 * d) % Q
+        y3 = (mmul(e, (d - x3) % Q) - 8 * c) % Q
+        z3 = 2 * mmul(y, z) % Q
+        return (x3, y3, z3)
+
+    def jadd_affine(p, x2, y2):
+        x1, y1, z1 = p
+        if z1 == 0:
+            return (x2, y2, ONE)
+        z1z1 = mmul(z1, z1)
+        u2 = mmul(x2, z1z1)
+        s2 = mmul(y2, mmul(z1, z1z1))
+        h = (u2 - x1) % Q
+        r = 2 * ((s2 - y1) % Q) % Q
+        if h == 0:
+            return jdbl(p) if r == 0 else (0, 0, 0)
+        hh = mmul(h, h)
+        i = 4 * hh % Q
+        j = mmul(h, i)
+        v = mmul(x1, i)
+        x3 = (mmul(r, r) - j - 2 * v) % Q
+        y3 = (mmul(r, (v - x3) % Q) - 2 * mmul(y1, j)) % Q
+        zh = (z1 + h) % Q
+        z3 = (mmul(zh, zh) - z1z1 - hh) % Q
+        return (x3, y3, z3)
+
+    def affine_of(p):
+        """The affine point of a Jacobian triple of Montgomery representatives, or None."""
+        x, y, z = (c * RINV % Q for c in p)
+        if z == 0:
+            return None
+        zi = pow(z, -1, Q)
+        return (x * zi * zi % Q, y * zi * zi * zi % Q)
+
+    def bucket(k, pts, idx, off):
+        p = (0, 0, 0)
+        want = None
+        for j in range(idx_(off, k), idx_(off, k + 1)):
+            e = idx_(idx, j)
+            e = m.mul(64, 8, e)
+            w = [idx_(pts, e + t) for t in range(8)]
+            x2, y2 = unlimbs(w[:4]), unlimbs(w[4:])
+            p = jadd_affine(p, x2, y2)
+            want = vr.add(want, (x2 * RINV % Q, y2 * RINV % Q))
+        # the independent check: the Jacobian sum is the textbook affine sum
+        assert affine_of(p) == want, (k, p, want)
+        return limbs(p[0]) + limbs(p[1]) + limbs(p[2])
+
+    def idx_(a, i):
+        if i >= len(a):
+            raise Trap(OOB)
+        return a[i]
+
+    def bucket_sums(out, pts, idx, off):
+        out = list(out)
+        for k in range(len(out) // 12):
+            out[12 * k:12 * k + 12] = bucket(k, pts, idx, off)
+        return Out(None, ("out", out))
+
+    def bucket_one(pts, idx, off, k):
+        return bucket(k, pts, idx, off)
+
+    rnd = __import__("random").Random(5)
+    FE = [rnd.randrange(Q) for _ in range(40)] + [Q - 1, 0, 1, R, Q - 2, 2**254]
+    FA = [w for x in FE[:23] for w in limbs(x)]
+    FB = [w for x in FE[23:46] for w in limbs(x)]
+    fq_in = [[[0] * 4, [1, 0, 0, 0], [1, 0, 0, 0]], [[0] * len(FA), FA, FB],
+             [[0] * 8, FA[:8], FB[:12]], [[], [], []], [[0] * 4, limbs(Q - 1), limbs(Q - 1)]]
+    PTS = [vr.lift(x) for x in (2, 7, 11, 19)]
+    PTS = PTS + [(PTS[3][0], (Q - PTS[3][1]) % Q)] + [vr.lift(x) for x in (23, 29, 31)]
+    PT = [w for (x, y) in PTS for w in limbs(x * R % Q) + limbs(y * R % Q)]
+    LISTS = [[], [0], [1, 2], [0, 0], [3, 4], [3, 4, 1], [0, 1, 2, 3, 5, 6, 7]]
+    IDX = [i for l in LISTS for i in l]
+    OFF = [0]
+    for l in LISTS:
+        OFF.append(OFF[-1] + len(l))
+    NB = len(LISTS)
+    bucket_in = [[[0] * (12 * NB), PT, IDX, OFF], [[0] * 12, PT, [0], [0, 1]],
+                 [[0] * 24, PT, [1, 99], [0, 1, 2]], [[0] * 36, PT, IDX, OFF[:3]],
+                 [[], PT, IDX, OFF], [[0] * 24, PT, [5, 5, 5, 5], [0, 4, 6]]]
+
+    CASE["gpu_msm"] = [
+        ("fqMulBatch", fq_mul_batch, fq_in),
+        ("fqMulBatchCpu", fq_mul_batch, fq_in),
+        ("fqMulChainBatch", fq_mul_chain_batch, [[FA, limbs(FE[30]), 5], [FA[:4], limbs(R), 3],
+                                                 [FA[:8], limbs(0), 2], [[], limbs(1), 9]]),
+        ("fqMulChainBatchCpu", fq_mul_chain_batch, [[FA, limbs(FE[30]), 5], [FA[:4], limbs(R), 3]]),
+        ("bucketSums", bucket_sums, bucket_in),
+        ("bucketSumsCpu", bucket_sums, bucket_in),
+        ("bucketSumsSeq", bucket_sums, bucket_in),
+        ("bucketOne", bucket_one, [[PT, IDX, OFF, 6], [PT, IDX, OFF, 0], [PT, IDX, OFF, 7]]),
+    ]

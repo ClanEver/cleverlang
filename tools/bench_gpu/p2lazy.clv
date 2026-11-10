@@ -1,0 +1,19 @@
+// Benchmark only (tools/bench_gpu/run.sh): the noncanonical Poseidon2 of
+// examples/poseidon2_lazy.clv, batched like tests/cases/gpu_poseidon2.clv. Each state is
+// permuted `rounds` times and canonicalized, so the result equals the canonical kernel's.
+
+import "../../examples/poseidon2_lazy.clv"
+
+export fun permChainBatch(states: &mut Slice<U64>, rounds: U32) {
+  par(gpu) for (i, s in states.chunksExact(12)) {
+    for (r in 0u32 until rounds) { permuteFast(s) }
+    for (j in 0u32 until 12u32) { s[j] = canon(s[j]) }
+  }
+}
+
+export fun permChainBatchCpu(states: &mut Slice<U64>, rounds: U32) {
+  par for (i, s in states.chunksExact(12)) {
+    for (r in 0u32 until rounds) { permuteFast(s) }
+    for (j in 0u32 until 12u32) { s[j] = canon(s[j]) }
+  }
+}

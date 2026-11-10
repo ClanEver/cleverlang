@@ -1894,10 +1894,30 @@ compiled; `kernel fun` adds nothing it has to support), and on Metal on the host
 - Tests: `gpu_elements` (elements of written and read-only sources, slice, array-parameter,
   record and local-array captures, a constant table, chunk sizes 1, 3, 64, counts 33, 100
   and 1,000, one trapping thread by an index and by an overflow, a `kernel fun` called from
-  CPU code, `I64` elements, `elements()` in a CPU `par for`); `err_gpu_kernel_{extern,rec,heap,alloc,partial}`,
+  CPU code, `I64` elements, `elements()` in a CPU `par for`), `gpu_poseidon2` (the
+  Poseidon2 permutations of `examples/poseidon2.clv`, now `kernel fun`s, batched one state
+  per thread) and `gpu_msm` (Pasta Fq Montgomery products and Vesta MSM bucket sums, one
+  bucket per thread, over captured point tables and bucket lists; the Python model's
+  Jacobian sums are checked against textbook affine addition); `err_gpu_kernel_{extern,rec,heap,alloc,partial}`,
   `err_gpu_capture_{array,slice,borrow}` (the first two replace the v1 tests that capture
   was refused: capture is allowed, writing is not), `err_gpu_source_named`,
   `err_gpu_elements_seq`. Expected values: `tools/expects/gpu.py`.
+
+**Measured** (host, Apple M5 Max, `tools/bench_gpu/run.sh` and `run_msm.sh`; C and MSL
+generated in the VM; GPU and CPU variants alternate in one process and must agree; the
+CPU side is the same Clever source as a `par for`, `clang -O3 -mcpu=native`, on
+`CLEVER_THREADS` threads; 2026-11-11, load average 4-7):
+
+| Workload | GPU | CPU, 18 threads | CPU, 1 thread | GPU vs 18 threads |
+|---|---:|---:|---:|---:|
+| Poseidon2, 262,144 states x 4 chained perms, lazy kernel | 9.6 ns/perm | 51.1 ns/perm | 596 ns/perm | 5.3x faster |
+| the same, canonical kernel | 12.7 ns/perm | 64.0 ns/perm | 748 ns/perm | 5.0x faster |
+| Fq Montgomery product, 262,144 elements x 64 chained | 0.18 ns/mul | 0.75 ns/mul | 10.1 ns/mul | 4.1x faster |
+| Vesta bucket sums, 65,536 points x 32 windows x 256 buckets | 15.1 ms | 16.8 ms | 207 ms | 1.11x faster |
+
+Medians; the GPU time includes wrapping the shared buffers, the launch and the wait (the
+kernel is compiled in a warm-up call). The bucket kernel has only 8,192 threads (one per
+bucket) of unequal length, so the GPU is underoccupied: splitting buckets is future work.
 
 **Not built yet**: G2 (AOT metallib), G3 (reductions, CPU `par reduce`), G4 (floats,
 `@consensus`, `@fast`); `kernel fun` inside generic code is checked per instance only.
