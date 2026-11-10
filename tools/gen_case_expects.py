@@ -2,7 +2,7 @@
 """Expected outputs for tests/cases/*.clv, from Python models of each test function.
 
 The v0 cases are modelled here; the v1 cases live in `tools/expects/{core,vector,safety}.py`
-and the v2 ones in `tools/expects/signed.py`, one module per owner (SPEC-v1 §2 F5), and are
+and the v2 ones in `tools/expects/{views,signed}.py`, one module per owner (SPEC-v1 §2 F5), and are
 registered into `CASE` when this file loads.
 
 Each model mirrors the Clever source operation by operation, in Clever's evaluation order
