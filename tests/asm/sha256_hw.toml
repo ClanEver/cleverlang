@@ -1,0 +1,16 @@
+# SPEC-v1 §8: one block of lib/crypto/sha256.clv's `compressHw` on an arm64 CPU with the
+# SHA2 extension is the instruction sequence of the Arm SHA-256 kernels: 16 SHA256H and 16
+# SHA256H2 (four rounds each), 12 SHA256SU0 and 12 SHA256SU1 (four schedule words each),
+# straight-line, with no call and no branch.
+source = "tests/hw/sha256_kernel.clv"
+function = "sha256_block"
+arch = "arm64"
+flags = ["-O3", "-march=armv8.2-a+sha2+sha3"]
+no_branches = true
+forbid = ["bl"]
+report = ["sha256h", "sha256h2", "sha256su0", "sha256su1", "ldr", "ldp", "ld1", "add"]
+[count]
+sha256h = 16
+sha256h2 = 16
+sha256su0 = 12
+sha256su1 = 12

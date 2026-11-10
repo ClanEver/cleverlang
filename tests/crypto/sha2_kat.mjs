@@ -56,6 +56,9 @@ for (const line of readFileSync(vecPath, "utf8").split("\n")) {
     mem().fill(0x5a, OUT, OUT + DLEN);
     ex[alg + "_spec"](OUT, MSG, BigInt(msg.length));
     if (!same(OUT, want)) fail("specification-style", msg.length);
+    mem().fill(0x5a, OUT, OUT + DLEN);
+    ex[alg + "_portable"](OUT, MSG, BigInt(msg.length));
+    if (!same(OUT, want)) fail("portable", msg.length);
     for (let how = 0; how < 5; how++) if (!stream(msg.length, want, how)) fail("streaming", msg.length);
     nmsg++;
   } else if (f[0] === "C") {

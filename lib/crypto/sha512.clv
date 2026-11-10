@@ -1,4 +1,4 @@
-// SHA-512 (FIPS 180-4), scalar. One-shot and streaming over byte slices.
+// SHA-512 (FIPS 180-4). One-shot and streaming over byte slices.
 //
 //   sha512(out, msg)                          one call
 //   sha512_init(ctx); sha512_update(ctx, msg) any number of times; sha512_final(ctx, out)
@@ -7,12 +7,14 @@
 // agreement with the host: bytes 0..63 the chaining value (eight little-endian words),
 // 64..191 the partial block, 192..199 the number of message bytes so far (little-endian).
 //
-// The file has two implementations of the compression function. `specCompress` follows
+// The file has three implementations of the compression function. `specCompress` follows
 // FIPS 180-4 §6.4.2 line by line (an 80-word schedule, eight working variables that shift
-// every round, Ch / Maj / Σ / σ exactly as printed in §4.1.3). `compress` is the one that
-// ships: a 16-word rolling schedule, working variables that are renamed instead of moved,
-// and cheaper forms of Ch and Maj. The laws at the end tie each optimized piece to its
-// specification-style definition; PROOF_STATUS.md says which are proven.
+// every round, Ch / Maj / Σ / σ exactly as printed in §4.1.3). `compress` is the portable
+// scalar one: a 16-word rolling schedule, working variables that are renamed instead of
+// moved, and cheaper forms of Ch and Maj. `compressHw`, the one the exports use, is built
+// from the SHA-512 intrinsics (SPEC-v1 §8): the Arm SHA512 instructions where the C target
+// has them, their reference bodies everywhere else. The laws at the end tie each optimized
+// piece to its specification-style definition; PROOF_STATUS.md says which are proven.
 //
 // Traps: `sha512_update` traps `overflow` if the byte count passes 2^64. Nothing else can
 // trap: the standard's limit of 2^128 bits cannot be reached with a 64-bit byte count.
@@ -199,24 +201,89 @@ fun compress(st: &mut Array<U64, 8>, blk: &Array<U8, 128>) {
   st[7] = st[7] +% h
 }
 
-// Padding (§5.1.2) and the last one or two blocks. `tail` holds the `n < 128` message
-// bytes after the last whole block; `total` is the whole message length in bytes. The
-// length field is 128 bits: `total * 8` as the two words `total >> 61` and `total << 3`.
-fun finish(st: &mut Array<U64, 8>, tail: &Bytes, total: U64) {
-  var last: Array<U8, 256> = [0; 256]
+// ---- the hardware path (SPEC-v1 §8) --------------------------------------------------
+
+// `compress` with the SHA-512 intrinsics of the compiler's prelude (Clever/Prelude/hw.clv):
+// two rounds per `sha512Rounds2`, two schedule words per `sha512Sched2`, the state in four
+// vectors (a, b), (c, d), (e, f), (g, h). On a C target with the Arm SHA512 extension each
+// intrinsic is a few instructions (SHA512H / SHA512H2, SHA512SU0 / SHA512SU1); everywhere
+// else, and in the interpreter and the Lean model, it is its reference body, plain
+// FIPS 180-4 rounds. The exports use this one; `sha512_portable` keeps `compress`, and
+// tests/crypto checks that both give every expected digest.
+fun compressHw(st: &mut Array<U64, 8>, blk: &Array<U8, 128>) {
+  val ab0 = Vec<U64, 2>.load(st, 0)
+  val cd0 = Vec<U64, 2>.load(st, 2)
+  val ef0 = Vec<U64, 2>.load(st, 4)
+  val gh0 = Vec<U64, 2>.load(st, 6)
+  var ab = ab0
+  var cd = cd0
+  var ef = ef0
+  var gh = gh0
+  // W[2i .. 2i+1] of the current sixteen rounds
+  var w0 = Vec<U64, 2>.loadBe(blk, 0)
+  var w1 = Vec<U64, 2>.loadBe(blk, 16)
+  var w2 = Vec<U64, 2>.loadBe(blk, 32)
+  var w3 = Vec<U64, 2>.loadBe(blk, 48)
+  var w4 = Vec<U64, 2>.loadBe(blk, 64)
+  var w5 = Vec<U64, 2>.loadBe(blk, 80)
+  var w6 = Vec<U64, 2>.loadBe(blk, 96)
+  var w7 = Vec<U64, 2>.loadBe(blk, 112)
+  for (i in 0u64 until 5) {
+    val t = 16 * i
+    val (ab1, cd1, ef1, gh1) = sha512Rounds2(ab, cd, ef, gh, w0 +% Vec<U64, 2>.load(K, t))
+    val (ab2, cd2, ef2, gh2) = sha512Rounds2(ab1, cd1, ef1, gh1, w1 +% Vec<U64, 2>.load(K, t + 2))
+    val (ab3, cd3, ef3, gh3) = sha512Rounds2(ab2, cd2, ef2, gh2, w2 +% Vec<U64, 2>.load(K, t + 4))
+    val (ab4, cd4, ef4, gh4) = sha512Rounds2(ab3, cd3, ef3, gh3, w3 +% Vec<U64, 2>.load(K, t + 6))
+    val (ab5, cd5, ef5, gh5) = sha512Rounds2(ab4, cd4, ef4, gh4, w4 +% Vec<U64, 2>.load(K, t + 8))
+    val (ab6, cd6, ef6, gh6) = sha512Rounds2(ab5, cd5, ef5, gh5, w5 +% Vec<U64, 2>.load(K, t + 10))
+    val (ab7, cd7, ef7, gh7) = sha512Rounds2(ab6, cd6, ef6, gh6, w6 +% Vec<U64, 2>.load(K, t + 12))
+    val (ab8, cd8, ef8, gh8) = sha512Rounds2(ab7, cd7, ef7, gh7, w7 +% Vec<U64, 2>.load(K, t + 14))
+    ab = ab8
+    cd = cd8
+    ef = ef8
+    gh = gh8
+    if (i < 4) {
+      w0 = sha512Sched2(w0, w1, w4, w5, w7)
+      w1 = sha512Sched2(w1, w2, w5, w6, w0)
+      w2 = sha512Sched2(w2, w3, w6, w7, w1)
+      w3 = sha512Sched2(w3, w4, w7, w0, w2)
+      w4 = sha512Sched2(w4, w5, w0, w1, w3)
+      w5 = sha512Sched2(w5, w6, w1, w2, w4)
+      w6 = sha512Sched2(w6, w7, w2, w3, w5)
+      w7 = sha512Sched2(w7, w0, w3, w4, w6)
+    }
+  }
+  (ab0 +% ab).store(st, 0)
+  (cd0 +% cd).store(st, 2)
+  (ef0 +% ef).store(st, 4)
+  (gh0 +% gh).store(st, 6)
+}
+
+// Padding (§5.1.2). `tail` holds the `n < 128` message bytes after the last whole block;
+// `total` is the whole message length in bytes. The length field is 128 bits: `total * 8`
+// as the two words `total >> 61` and `total << 3`. Writes the last one or two blocks to
+// `last` (zero on entry) and returns how many there are.
+fun pad(last: &mut Array<U8, 256>, tail: &Bytes, total: U64): U64 {
   val n = tail.len % 128
   last.sub(0, n).copyFrom(tail.sub(0, n))
   last[n] = 0x80
   if (n < 112) {
     last.storeBe64(112, total >> 61)
     last.storeBe64(120, total << 3)
-    compress(st, last.sub(0, 128))
+    1
   } else {
     last.storeBe64(240, total >> 61)
     last.storeBe64(248, total << 3)
-    compress(st, last.sub(0, 128))
-    compress(st, last.sub(128, 128))
+    2
   }
+}
+
+// The last one or two blocks.
+fun finish(st: &mut Array<U64, 8>, tail: &Bytes, total: U64) {
+  var last: Array<U8, 256> = [0; 256]
+  val blocks = pad(last, tail, total)
+  compressHw(st, last.sub(0, 128))
+  if (blocks == 2) { compressHw(st, last.sub(128, 128)) }
 }
 
 inline fun writeDigest(out: &mut Array<U8, 64>, st: &Array<U64, 8>) {
@@ -226,9 +293,21 @@ inline fun writeDigest(out: &mut Array<U8, 64>, st: &Array<U64, 8>) {
 // out = SHA-512(msg).
 export fun sha512(out: &mut Array<U8, 64>, msg: &Bytes) {
   var st = IV
-  for (i, blk in msg.chunksExact(128)) { compress(st, blk) }
+  for (i, blk in msg.chunksExact(128)) { compressHw(st, blk) }
   val n = msg.len % 128
   finish(st, msg.sub(msg.len - n, n), msg.len)
+  writeDigest(out, st)
+}
+
+// The same through the portable `compress` (tests only: the hardware path's reference).
+export fun sha512_portable(out: &mut Array<U8, 64>, msg: &Bytes) {
+  var st = IV
+  for (i, blk in msg.chunksExact(128)) { compress(st, blk) }
+  val n = msg.len % 128
+  var last: Array<U8, 256> = [0; 256]
+  val blocks = pad(last, msg.sub(msg.len - n, n), msg.len)
+  compress(st, last.sub(0, 128))
+  if (blocks == 2) { compress(st, last.sub(128, 128)) }
   writeDigest(out, st)
 }
 
@@ -275,11 +354,11 @@ export fun sha512_update(ctx: &mut Array<U8, 200>, msg: &Bytes) {
     var off = 0u64
     if (have != 0) {
       ctx.sub(64 + have, room).copyFrom(msg.sub(0, room))
-      compress(st, ctx.sub(64, 128))
+      compressHw(st, ctx.sub(64, 128))
       off = room
     }
     val rest = msg.len - off
-    for (i, blk in msg.sub(off, rest).chunksExact(128)) { compress(st, blk) }
+    for (i, blk in msg.sub(off, rest).chunksExact(128)) { compressHw(st, blk) }
     val n = rest % 128
     ctx.sub(64, n).copyFrom(msg.sub(msg.len - n, n))
     for (i in 0u64 until 8) { ctx.storeLe64(8 * i, st[i]) }
@@ -376,3 +455,13 @@ fun specCompressWord(st: Array<U64, 8>, blk: &Array<U8, 128>, i: U64): U64 {
 }
 
 law compress_spec(st: Array<U64, 8>, blk: Array<U8, 128>, i: U64): compressWord(st, blk, i) == specCompressWord(st, blk, i)
+
+// The hardware path computes the same function (tested: through the intrinsics' reference
+// bodies by `clever test`, and with the instructions on every vector by tests/crypto).
+fun compressHwWord(st: Array<U64, 8>, blk: &Array<U8, 128>, i: U64): U64 {
+  var s = st
+  compressHw(s, blk)
+  s[i & 7]
+}
+
+law compressHw_spec(st: Array<U64, 8>, blk: Array<U8, 128>, i: U64): compressHwWord(st, blk, i) == compressWord(st, blk, i)

@@ -1,0 +1,5 @@
+// One block of lib/crypto/sha256.clv's hardware path (`compressHw`) as an export, so that
+// tools/check_asm.py can pin its instructions (tests/asm/sha256_hw.toml).
+import "../../lib/crypto/sha256.clv"
+
+export fun sha256_block(st: &mut Array<U32, 8>, blk: &Array<U8, 64>) { compressHw(st, blk) }

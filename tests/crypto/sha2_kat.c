@@ -1,11 +1,11 @@
 /* Known-answer driver for lib/crypto/sha256.clv and sha512.clv on the C path
    (tests/crypto/sha2_kat.py builds it with -DDLEN=32|64 -DCTXLEN=104|200 and the export
-   names -DONESHOT, -DSPEC, -DINIT, -DUPDATE, -DFINAL, and feeds it the vectors on stdin).
+   names -DONESHOT, -DSPEC, -DPORTABLE, -DINIT, -DUPDATE, -DFINAL, and feeds it the vectors on stdin).
 
    Input lines:
-     M <hex message or '-'> <hex digest>     one-shot, specification-style and streaming
-                                             (five ways of cutting the message) must all
-                                             give the digest
+     M <hex message or '-'> <hex digest>     one-shot, specification-style, portable and
+                                             streaming (five ways of cutting the message)
+                                             must all give the digest
      C <hex seed> <hex digest> x 100         NIST SHAVS Monte Carlo test: 100 checkpoints
                                              of 1000 chained hashes each
    Prints `ok <messages> <monte checkpoints>` or the first mismatch, exit 1. */
@@ -16,6 +16,7 @@
 
 void ONESHOT(uint8_t *out, const uint8_t *msg, uint64_t len);
 void SPEC(uint8_t *out, const uint8_t *msg, uint64_t len);
+void PORTABLE(uint8_t *out, const uint8_t *msg, uint64_t len);
 void INIT(uint8_t *ctx);
 void UPDATE(uint8_t *ctx, const uint8_t *msg, uint64_t len);
 void FINAL(const uint8_t *ctx, uint8_t *out);
@@ -79,6 +80,9 @@ int main(void) {
       memset(out, 0x5A, DLEN);
       SPEC(out, msg, len);
       if (memcmp(out, want, DLEN)) return fail("specification-style", len);
+      memset(out, 0x5A, DLEN);
+      PORTABLE(out, msg, len);
+      if (memcmp(out, want, DLEN)) return fail("portable", len);
       for (int how = 0; how < 5; how++)
         if (stream(msg, len, want, how)) return fail("streaming", len);
       nmsg++;

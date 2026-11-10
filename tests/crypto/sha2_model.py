@@ -192,17 +192,20 @@ def expect_lines(alg):
     picked = short + [long_[0], long_[1], long_[len(long_) // 2], long_[-1]]
     for m, md in picked:
         call(name, [zero, arr(m)], "()", f"out = {shown(md)}")
-    # the specification-style function on the block-boundary lengths and one long message
+    # the specification-style function and the portable one (the reference of the
+    # hardware path) on the block-boundary lengths and one long message
     B = alg.block
     edge = [0, 1, B - 2 * alg.w // 8 - 1, B - 2 * alg.w // 8, B - 1, B, B + 1, 2 * B - 1, 2 * B]
     for n in edge:
         m = bytes((7 * i + n) & 0xFF for i in range(n))
         md = alg.hashlib(m).digest()
         call(name + "_spec", [zero, arr(m)], "()", f"out = {shown(md)}")
+        call(name + "_portable", [zero, arr(m)], "()", f"out = {shown(md)}")
         if n > len(short[-1][0]):
             call(name, [zero, arr(m)], "()", f"out = {shown(md)}")
     m, md = long_[1]
     call(name + "_spec", [zero, arr(m)], "()", f"out = {shown(md)}")
+    call(name + "_portable", [zero, arr(m)], "()", f"out = {shown(md)}")
     # a digest buffer that is not zero on entry is overwritten completely
     call(name, [arr(bytes([0xAA]) * dl), arr(b"abc")], "()", f"out = {shown(alg.hashlib(b'abc').digest())}")
 
@@ -264,13 +267,14 @@ def check_consts(alg):
 
 def native_lines(alg):
     """Calls for C and wasm only: every length from 0 to two blocks and one byte through
-    the one-shot export, each against hashlib."""
+    the one-shot export and the portable one, each against hashlib."""
     zero = arr(bytes(alg.dlen))
     out = []
     for n in range(2 * alg.block + 2):
         m = bytes((i * 167 + n * 13 + 5) & 0xFF for i in range(n))
-        out.append(f">>> {alg.name} {zero} {arr(m)}")
-        out.extend(["()", f"out = {shown(alg.hashlib(m).digest())}"])
+        for fn in (alg.name, alg.name + "_portable"):
+            out.append(f">>> {fn} {zero} {arr(m)}")
+            out.extend(["()", f"out = {shown(alg.hashlib(m).digest())}"])
     return out
 
 

@@ -82,8 +82,14 @@ Each file has the compression function twice: `specCompress`, written from FIPS 
 printed (64- or 80-word schedule, working variables that shift, `specCh` / `specMaj` /
 `specBigSigma*` / `specSmallSigma*` with rotations spelled as two shifts), and `compress`,
 the one that ships (16-word rolling schedule, renamed variables, cheaper `ch` / `maj`,
-`rotr`). The laws tie each optimized piece to its specification-style definition for all
-inputs. The same nine laws exist in both files (32-bit words in one, 64-bit in the other).
+`rotr`), plus `compressHw`, the one the exports use since the hardware intrinsics landed
+(SPEC-v1 §8: the same compression function built from `sha256Rounds4` / `sha256Sched4` or
+`sha512Rounds2` / `sha512Sched2`, which are the Arm SHA2 / SHA512 instructions on a C target
+that has them and their reference bodies in `Clever/Prelude/hw.clv` everywhere else; the
+scalar `compress` stays as the portable reference, exported as `sha256_portable` /
+`sha512_portable`). The laws tie each optimized piece to its specification-style
+definition for all inputs. The same ten laws exist in both files (32-bit words in one,
+64-bit in the other).
 
 | law | status | statement | method |
 |---|---|---|---|
@@ -94,6 +100,7 @@ inputs. The same nine laws exist in both files (32-bit words in one, 64-bit in t
 | `schedule_spec` | proven | the rolling-window schedule word equals `σ1(W[t-2]) + W[t-7] + σ0(W[t-15]) + W[t-16]` | the two σ laws, then `ac_rfl` |
 | `round.ensures.0` | proven | `round(a..h, kw)` returns `(d + T1, T1 + T2)` with `T1`, `T2` of §6.2.2 / §6.4.2 step 3 built from the `spec*` functions: the two values the standard assigns to `e` and `a` | the `ch`, `maj`, Σ laws, then rewriting |
 | `compress_spec` | **sorry** | every output word of `compress(st, blk)` equals that of `specCompress(st, blk)`, for every state and block | no proof text: tested only (below) |
+| `compressHw_spec` | **sorry** | every output word of `compressHw(st, blk)` equals that of `compress(st, blk)` | no proof text: tested only (below) |
 
 Sixteen laws are proven, none uses `sorry`, and they depend only on `propext`,
 `Classical.choice` and `Quot.sound` (`clever prove`'s audit; no `bv_decide`, no native
@@ -114,6 +121,14 @@ What is and is not claimed:
   window indexed mod 16 holds the same words as the 64- or 80-word array. This is tested:
   `sha256_spec` / `sha512_spec` run `specCompress` on every NIST vector next to the
   optimized function (tests/crypto), on every backend.
+* **Not proven: the hardware path** (`compressHw_spec`). Tested three ways: `clever test`
+  runs the law on random states and blocks through the intrinsics' reference bodies; the
+  NIST vectors run through `sha256` / `sha512` (the hardware path) next to `*_portable` and
+  `*_spec` on every backend, and on arm64 C once with the instructions and once with
+  `-DCLEVER_NO_HW` (tests/crypto/sha2_kat.py); and each intrinsic's instruction is compared
+  with its reference body and an independent Python model on 10,000 random inputs
+  (tests/hw/check.py). That the instruction computes the reference is **assumed** and
+  listed by `clever trust` (SPEC-v1 §8.4).
 * **Not proven: that the specification-style code is FIPS 180-4.** It is written to be read
   against the standard, and it is tested against the NIST CAVP vectors (ShortMsg, LongMsg,
   Monte Carlo) and Python's hashlib. The `K` and `IV` tables are checked against values

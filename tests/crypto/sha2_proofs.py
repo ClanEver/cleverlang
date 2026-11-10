@@ -26,8 +26,8 @@ CLEVER = os.path.join(ROOT, ".lake", "build", "bin", "clever")
 PIECES = ["ch_spec", "maj_spec", "bigSigma0_spec", "bigSigma1_spec", "smallSigma0_spec",
           "smallSigma1_spec", "schedule_spec", "round.ensures.0"]
 EXPECTED = {
-    "sha256": {**{n: "proven" for n in PIECES}, "compress_spec": "unproven"},
-    "sha512": {**{n: "proven" for n in PIECES}, "compress_spec": "unproven"},
+    "sha256": {**{n: "proven" for n in PIECES}, "compress_spec": "unproven", "compressHw_spec": "unproven"},
+    "sha512": {**{n: "proven" for n in PIECES}, "compress_spec": "unproven", "compressHw_spec": "unproven"},
 }
 # (text in the source, replacement): each must occur exactly once and break a proof
 MUTANTS = {
