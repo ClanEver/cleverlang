@@ -45,6 +45,8 @@ python3 tools/mont_ref.py | diff -q - examples/mont.expect >/dev/null \
   || { echo "examples/mont.expect is out of date (tools/mont_ref.py)"; exit 1; }
 python3 tools/contracts_ref.py | diff -q - examples/goldilocks_contracts.expect >/dev/null \
   || { echo "examples/goldilocks_contracts.expect is out of date (tools/contracts_ref.py)"; exit 1; }
+python3 tools/par_hash_ref.py | diff -q - examples/par_hash.expect >/dev/null \
+  || { echo "examples/par_hash.expect is out of date (tools/par_hash_ref.py)"; exit 1; }
 
 for ref in tests/crypto/*_ref.py; do
   name=$(basename "$ref" _ref.py)
