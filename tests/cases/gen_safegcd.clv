@@ -1,7 +1,7 @@
 // SPEC-v2 §3: one module, lib/crypto/safegcd.clv's `Safegcd`, instantiated from another file
 // for three moduli (2^255 - 19, Pasta's q and 2^127 - 1), with the constants it derives
 // at compile time.
-import "../../lib/crypto/safegcd.clv"
+import crypto.Safegcd
 
 instance I25519 = Safegcd([0xFFFFFFFFFFFFFFED, 0xFFFFFFFFFFFFFFFF, 0xFFFFFFFFFFFFFFFF,
                            0x7FFFFFFFFFFFFFFF])

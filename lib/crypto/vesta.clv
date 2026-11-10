@@ -1,3 +1,5 @@
+package crypto
+
 // The Vesta curve y^2 = x^3 + 5 over Fq, and multi-scalar multiplication (MSM) on it:
 // the inner-product-argument commitments of Halo 2 (Orchard's proofs) are Vesta points with
 // scalars in Fp.
@@ -21,8 +23,6 @@
 // Points: affine (x, y) as the record Point, Fq in Montgomery form; Jacobian (X, Y, Z) as
 // twelve limbs, x = X / Z^2, y = Y / Z^3, Z = 0 for the identity.
 
-import "pasta.clv"
-import "safegcd.clv"
 
 const Q_ZETA: Array<U64, 4> = [0x7C541A8480111122, 0x40630B9C56ED29DA, 0x02C275FB135B2B29,
                                0x121D29F888245B10]                    // zeta R mod q, zeta^3 = 1
@@ -706,7 +706,7 @@ fun msmWindows(bases: &Slice<U64>, scalars: &Slice<U64>, s: &mut Slice<U64>, n: 
 
 // Affine and canonical: out = (x, y) of the Jacobian sum, false; or true (out untouched) for
 // the identity.
-fun finish(out: &mut Array<U64, 8>, total: Array<U64, 12>): Bool {
+private fun finish(out: &mut Array<U64, 8>, total: Array<U64, 12>): Bool {
   val z = jZ(total)
   if (Fq.isZero(z)) { return true }
   val zi = fqInv(z)

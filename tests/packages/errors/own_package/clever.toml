@@ -1,0 +1,5 @@
+[package]
+name = "e.own"
+[deps]
+geom = { path = "../../ws/geom" }
+"util.num" = { path = "../../ws/util/num" }

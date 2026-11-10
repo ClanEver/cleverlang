@@ -4,7 +4,7 @@
 // the tree and not the sequential fold. Expected values: the Python tree model of
 // tools/expects/gpu.py.
 
-import "../../lib/std/algebra.clv"
+import std.Monoid
 
 data MaxU64(val v: U64)
 impl Monoid for MaxU64 {

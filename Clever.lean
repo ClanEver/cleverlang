@@ -9,6 +9,10 @@ import Clever.Syntax.Token
 import Clever.Syntax.AST
 import Clever.Syntax.Lexer
 import Clever.Syntax.Parser
+import Clever.Syntax.Parse.Packages
+import Clever.Pkg.Manifest
+import Clever.Pkg.Resolve
+import Clever.Pkg.Load
 import Clever.Core.Types
 import Clever.Core.Core
 import Clever.Core.Elab

@@ -1,4 +1,5 @@
 import Clever.Syntax.Parser
+import Clever.Pkg.Load
 import Clever.Core.Elab
 import Clever.Core.Effects
 import Clever.Core.Caps
@@ -39,60 +40,21 @@ open Clever.Flow (Target)
 
 /-- `file:line:col: msg` for positioned errors, `file: msg` otherwise. -/
 def formatError (file : String) (e : String) : String :=
+  -- an error inside another file of a package build already names it (`Pkg.relocate`)
+  if ((e.splitOn " ").headD "").splitOn ".clv:" |>.length |> (· > 1) then e else
   match e.toList.head? with
   | some c => if c.isDigit then s!"{file}:{e}" else s!"{file}: {e}"
   | none => s!"{file}: error"
 
-/-! ## `import "file.clv"`
+/-! ## Packages (SPEC-v3 §8.1)
 
-A line of the form `import "path"` (nothing else on the line but an optional `//` comment)
-includes another source file: `path` is relative to the directory of the importing file.
-The mechanism is textual and lives in front of the parser. The import line becomes an empty
-line, so positions in the main file are unchanged, and the text of every imported file is
-appended after the main file once (a file reached twice is included once; a cycle is
-therefore harmless), each under a `// ---- import: path ----` marker. Declarations do not
-depend on their order, so appending is equivalent to including in place. Everything an
-imported file declares, including its `export`s and laws, becomes part of the program.
-A position reported inside an imported file counts lines from the start of the combined
-text; `clever expand F` prints that text. -/
+`loadSource` reads a program: the file itself, or, when it starts with `package` or
+`import` lines, the combined source of its build (`Pkg.Load`), which `parse` resolves into
+one program (`Pkg.Resolve`). The textual `import "file.clv"` of SPEC-v1 is an error that
+names the package import to write. -/
 
-/-- The path named by an import line, if `line` is one. -/
-def importOf (line : String) : Option String :=
-  let t := line.trimAscii.toString
-  if !t.startsWith "import \"" then none else
-  match (t.drop 8).toString.splitOn "\"" with
-  | path :: rest :: [] =>
-    let tail := rest.trimAscii.toString
-    if path != "" && (tail == "" || tail.startsWith "//") then some path else none
-  | _ => none
-
-/-- Read `file` and expand its imports (see above). Throws on an unreadable file. -/
-partial def loadSource (file : String) : IO String := do
-  let rec go (path : System.FilePath) (seen : List System.FilePath) :
-      IO (String × String × List System.FilePath) := do
-    -- returns (own text with import lines blanked, appended imports, files seen)
-    let text ← IO.FS.readFile path
-    let dir := path.parent.getD "."
-    let mut own : Array String := #[]
-    let mut tail := ""
-    let mut seen := seen
-    for line in text.splitOn "\n" do
-      match importOf line with
-      | none => own := own.push line
-      | some rel =>
-        own := own.push ""
-        let target := dir / rel
-        let real ← try IO.FS.realPath target catch _ => pure target
-        unless seen.contains real do
-          seen := real :: seen
-          let (t, more, seen') ← go target seen
-          seen := seen'
-          tail := tail ++ s!"\n// ---- import: {rel} ----\n" ++ t ++ more
-    pure ("\n".intercalate own.toList, tail, seen)
-  let main : System.FilePath := file
-  let real ← try IO.FS.realPath main catch _ => pure main
-  let (own, tail, _) ← go main [real]
-  pure (own ++ tail)
+/-- Read `file` as a program (see above). Throws on an unreadable file or a bad package. -/
+def loadSource (file : String) : IO String := Pkg.loadSource file
 
 /-! ## The intrinsic prelude (SPEC-v1 §8.1)
 
@@ -140,14 +102,21 @@ def withPrelude (prog : Syntax.Program) (src : String) : Except String Syntax.Pr
   if taken.isEmpty then return prog
   return ⟨prog.decls ++ (decls.filter fun (d, _) => taken.contains d.name).map (·.1)⟩
 
-/-- Source → surface AST, with the prelude declarations the program uses. -/
-def parse (src : String) : Except String Syntax.Program := do
-  let prog ← Syntax.Parser.parseProgram src
+/-- A resolved package build (`Pkg.resolve`) as a surface AST with the prelude
+declarations it uses, checked for `@hw` outside the prelude. -/
+def finishParse (prog : Syntax.Program) (src : String) : Except String Syntax.Program := do
   for d in prog.decls do
     if let .func f := d then
       if f.hw.isSome then
         throw (f.pos.errorAt "`@hw` is reserved for the compiler's intrinsic prelude (Clever/Prelude/hw.clv)")
   withPrelude prog src
+
+/-- Source → surface AST, with the prelude declarations the program uses. A combined
+package source (SPEC-v3 §8.1) is resolved by `Pkg.resolve` first. -/
+def parse (src : String) : Except String Syntax.Program := do
+  let prog ← if Pkg.isCombined src then pure (← Pkg.resolve src).prog
+    else Syntax.Parser.parseProgram src
+  finishParse prog src
 
 /-- The Metal build of a checked program (SPEC-v1 §10.5): the host module, in which every
 `par(gpu) for` is a call of its launch stub, and each kernel with its MSL text. The host
@@ -170,12 +139,8 @@ def buildMetal (core : Core.Program) (optimize : Bool := true)
     pure (k, ← Backend.Metal.emitMSL k km)
   pure (host, ks)
 
-/-- Source → checked Core: parse, elaborate, `Secrecy.check` (SPEC-v1 §9), `ParOutline.run`
-(§10), ownership check, in that order (§2 F5). A program with a `par(gpu) for` must also
-compile for Metal, on every target: a body outside the kernel profile is a compile error
-(§10.5), not something only `clever metal` finds. -/
-def frontend (src : String) : Except String Core.Program := do
-  let ast ← parse src
+/-- The checks of `frontend` after parsing: surface AST → checked Core. -/
+def checkAst (ast : Syntax.Program) : Except String Core.Program := do
   let core ← Core.Elab.elabProgram ast
   Core.Kernel.check core
   let core ← Core.Caps.run core
@@ -198,6 +163,13 @@ def frontend (src : String) : Except String Core.Program := do
     for f in core.funcs do
       if f.isKernel then Backend.Metal.checkKernelFun m f
   pure core
+
+/-- Source → checked Core: parse, elaborate, `Secrecy.check` (SPEC-v1 §9), `ParOutline.run`
+(§10), ownership check, in that order (§2 F5). A program with a `par(gpu) for` must also
+compile for Metal, on every target: a body outside the kernel profile is a compile error
+(§10.5), not something only `clever metal` finds. -/
+def frontend (src : String) : Except String Core.Program :=
+  (do checkAst (← parse src)).mapError (Pkg.relocate src)
 
 /-- A compiled module with what the trust report needs (SPEC-v1 §12): the assumptions
 Lower emitted, the proven `ensures` conjuncts it could not use, and every trap site the

@@ -1,0 +1,4 @@
+# The example programs as one package (SPEC-v3 §8.1), so that tests can import them
+# (`import examples.permute`). Names that repeat across files are `private`.
+[package]
+name = "examples"

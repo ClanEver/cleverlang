@@ -1,0 +1,1 @@
+the file says `package e.other` but tests/packages/errors/header_mismatch/clever.toml is package `e.hdr`

@@ -1,0 +1,4 @@
+[package]
+name = "e.depname"
+[deps]
+shapes = { path = "../../ws/geom" }

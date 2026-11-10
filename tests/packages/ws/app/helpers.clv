@@ -1,0 +1,9 @@
+package app
+
+// The second file of package `app`. Its `private` `local` is not main.clv's.
+
+internal fun shared(x: U64): U64 = x + 100
+
+private fun local(x: U64): U64 = x * 1000
+
+fun viaLocal(x: U64): U64 = local(x)

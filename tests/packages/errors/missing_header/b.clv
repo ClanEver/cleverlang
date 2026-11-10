@@ -1,0 +1,2 @@
+// no header
+fun g(x: U64): U64 = x

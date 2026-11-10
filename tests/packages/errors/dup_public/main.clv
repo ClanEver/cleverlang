@@ -1,0 +1,5 @@
+package e.dup
+
+export fun f(x: U64): U64 = twin(x)
+
+fun twin(x: U64): U64 = x

@@ -570,6 +570,10 @@ partial def zero (env : RecordEnv) : Ty → Value
   | .buf e => .buf e []
   | .tvar _ => .unit
 
+/-- The source name of a declaration: another package's `pkg::Name` (SPEC-v3 §8.1) renders
+as `Name`. -/
+def srcName (n : String) : String := (n.splitOn "::").getLastD n
+
 /-- Surface-like rendering: `true`, `42`, `()`, `[1, 2]`, `R(1, 2)`. Used by `clever run`
 output and test expectations, so keep it stable. -/
 partial def render : Value → String
@@ -578,14 +582,14 @@ partial def render : Value → String
   | .sint w n => s!"{w.sval n}"
   | .unit => "()"
   | .array _ xs => "[" ++ ", ".intercalate (xs.map render) ++ "]"
-  | .record n fs => n ++ "(" ++ ", ".intercalate (fs.map render) ++ ")"
+  | .record n fs => srcName n ++ "(" ++ ", ".intercalate (fs.map render) ++ ")"
   | .slice _ xs => "[" ++ ", ".intercalate (xs.map render) ++ "]"
   | .tuple xs => "(" ++ ", ".intercalate (xs.map render) ++ ")"
   | .variant t v fs =>
     -- SPEC-v3 §0.8 F7: `E.V`, `E.V(a, b)`; `Some(x)`, `None`, `Ok(x)`, `Err(e)` unprefixed
     let pre := match t with
       | .adt "Option" _ | .adt "Result" _ => v
-      | .adt n _ => n ++ "." ++ v
+      | .adt n _ => srcName n ++ "." ++ v
       | _ => v
     if fs.isEmpty then pre else pre ++ "(" ++ ", ".intercalate (fs.map render) ++ ")"
   -- SPEC-v3 §0.8 F7: `Bytes` as `x"0a0b"`, any other `Buf` as `Buf[a, b]`

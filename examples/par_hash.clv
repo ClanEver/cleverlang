@@ -1,3 +1,5 @@
+package examples
+
 // One SHA-256 per 64-byte leaf, on every core (SPEC-v1 §10.1): the leaf hashing of a Merkle
 // tree. `hashLeaves` writes the digest of leaf i into bytes 32i .. 32i+31 of `out`.
 //

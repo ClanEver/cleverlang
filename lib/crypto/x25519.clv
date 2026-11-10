@@ -1,3 +1,5 @@
+package crypto
+
 // X25519 (RFC 7748): the Diffie-Hellman function on Curve25519.
 //
 // Field elements mod p = 2^255 - 19 are four 64-bit limbs, value = sum l[i] * 2^(64 i).
@@ -17,7 +19,6 @@
 // which is worth about 12% (tests/sched/bench.py compares it with the hand-interleaved
 // order); the inversion is Bernstein-Yang safegcd instead of a 254-squaring exponentiation.
 
-import "safegcd.clv"
 
 // r + c * 2^256 mod p for small c (below 2^59), with a result below 2^255 + 2^64: split at
 // bit 255 (2^255 = 19 mod p), so h = 2 c + bit 255 and r' = (r mod 2^255) + 19 h, which is
@@ -66,14 +67,14 @@ inline fun feRow(t: &mut Array<U64, 8>, a: &Array<U64, 4>, bi: U64, i: U32) {
 }
 
 // a * b mod p, loose in and out.
-inline fun feMul(a: Array<U64, 4>, b: Array<U64, 4>): Array<U64, 4> {
+private inline fun feMul(a: Array<U64, 4>, b: Array<U64, 4>): Array<U64, 4> {
   var t: Array<U64, 8> = [0; 8]
   for (i in 0u32 until 4) { feRow(t, a, b[i], i) }
   feReduce(t)
 }
 
 // a * a mod p, loose in and out: the six cross products once, doubled, plus the squares.
-inline fun feSq(a: Array<U64, 4>): Array<U64, 4> {
+private inline fun feSq(a: Array<U64, 4>): Array<U64, 4> {
   // cross products a[i] * a[j], i < j, at limb i + j
   val p01 = mulWide(a[0], a[1])
   val p02 = mulWide(a[0], a[2])
@@ -118,7 +119,7 @@ inline fun feSq(a: Array<U64, 4>): Array<U64, 4> {
 }
 
 // a + b mod p, loose.
-inline fun feAdd(a: Array<U64, 4>, b: Array<U64, 4>): Array<U64, 4> {
+private inline fun feAdd(a: Array<U64, 4>, b: Array<U64, 4>): Array<U64, 4> {
   val (s0, c0) = addCarry(a[0], b[0], false)
   val (s1, c1) = addCarry(a[1], b[1], c0)
   val (s2, c2) = addCarry(a[2], b[2], c1)
@@ -130,7 +131,7 @@ inline fun feAdd(a: Array<U64, 4>, b: Array<U64, 4>): Array<U64, 4> {
 // feFold is below 2^255 + 2^64). A borrow out of limb 3 means the difference wrapped by
 // 2^256 = 38 (mod p), so subtract 38; then a - b + 2^256 >= 2^256 - b > 38, so that
 // subtraction cannot borrow again. The result is below 2^256.
-inline fun feSub(a: Array<U64, 4>, b: Array<U64, 4>): Array<U64, 4> {
+private inline fun feSub(a: Array<U64, 4>, b: Array<U64, 4>): Array<U64, 4> {
   val (s0, c0) = subBorrow(a[0], b[0], false)
   val (s1, c1) = subBorrow(a[1], b[1], c0)
   val (s2, c2) = subBorrow(a[2], b[2], c1)
@@ -152,7 +153,7 @@ inline fun feMul121666(a: Array<U64, 4>): Array<U64, 4> {
 }
 
 // The little-endian 32 bytes as a field element; bit 255 is ignored (RFC 7748 §5).
-fun feFromBytes(b: &Array<U8, 32>): Array<U64, 4> =
+private fun feFromBytes(b: &Array<U8, 32>): Array<U64, 4> =
   [b.loadLe64(0), b.loadLe64(8), b.loadLe64(16), b.loadLe64(24) & 0x7FFFFFFFFFFFFFFF]
 
 // The unique representative below p of a loose element.
@@ -173,7 +174,7 @@ fun feCanon(a: Array<U64, 4>): Array<U64, 4> {
 }
 
 // The canonical encoding, little endian.
-fun feToBytes(out: &mut Array<U8, 32>, a: Array<U64, 4>) {
+private fun feToBytes(out: &mut Array<U8, 32>, a: Array<U64, 4>) {
   val c = feCanon(a)
   out.storeLe64(0, c[0])
   out.storeLe64(8, c[1])
@@ -186,7 +187,7 @@ instance Inv = Safegcd([0xFFFFFFFFFFFFFFED, 0xFFFFFFFFFFFFFFFF, 0xFFFFFFFFFFFFFF
                         0x7FFFFFFFFFFFFFFF])
 
 // 1 / z mod p (0 for z = 0).
-fun feInvert(z: Array<U64, 4>): Array<U64, 4> = Inv.inv(feCanon(z))
+private fun feInvert(z: Array<U64, 4>): Array<U64, 4> = Inv.inv(feCanon(z))
 
 // Limbwise choice: x if c else y (no branch on c).
 inline fun feSelect(c: Bool, x: Array<U64, 4>, y: Array<U64, 4>): Array<U64, 4> =

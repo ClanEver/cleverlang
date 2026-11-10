@@ -1,3 +1,5 @@
+package crypto
+
 // Ed25519 signature verification (RFC 8032 §5.1.7), with SHA-512 (FIPS 180-4).
 //
 // ed25519_verify(pk, sig, msg) is true iff
@@ -35,7 +37,7 @@ inline fun feCarryWide(c0: U128, c1: U128, c2: U128, c3: U128, c4: U128): Array<
 }
 
 // a * b mod p. Limbs of a and b below 2^54; the result is tight.
-fun feMul(a: Array<U64, 5>, b: Array<U64, 5>): Array<U64, 5> {
+private fun feMul(a: Array<U64, 5>, b: Array<U64, 5>): Array<U64, 5> {
   val b1 = b[1] *% 19
   val b2 = b[2] *% 19
   val b3 = b[3] *% 19
@@ -49,7 +51,7 @@ fun feMul(a: Array<U64, 5>, b: Array<U64, 5>): Array<U64, 5> {
 }
 
 // a * a mod p. Limbs of a below 2^54; the result is tight.
-fun feSq(a: Array<U64, 5>): Array<U64, 5> {
+private fun feSq(a: Array<U64, 5>): Array<U64, 5> {
   val a3 = a[3] *% 19
   val a4 = a[4] *% 19
   val c0 = mulWide(a[0], a[0]) +% ((mulWide(a[1], a4) +% mulWide(a[2], a3)) << 1)
@@ -76,12 +78,12 @@ inline fun feWeak(a: Array<U64, 5>): Array<U64, 5> =
    (a[4] & MASK51) +% (a[3] >> 51)]
 
 // a + b without carrying: limbs add.
-inline fun feAdd(a: Array<U64, 5>, b: Array<U64, 5>): Array<U64, 5> =
+private inline fun feAdd(a: Array<U64, 5>, b: Array<U64, 5>): Array<U64, 5> =
   [a[0] +% b[0], a[1] +% b[1], a[2] +% b[2], a[3] +% b[3], a[4] +% b[4]]
 
 // a - b mod p as a + 16 p - b, then one carry pass. Limbs of a below 2^63, of b below
 // 2^55; result limbs below 2^52.
-inline fun feSub(a: Array<U64, 5>, b: Array<U64, 5>): Array<U64, 5> =
+private inline fun feSub(a: Array<U64, 5>, b: Array<U64, 5>): Array<U64, 5> =
   feWeak([(a[0] +% 0x7FFFFFFFFFFED0) -% b[0],
           (a[1] +% 0x7FFFFFFFFFFFF0) -% b[1],
           (a[2] +% 0x7FFFFFFFFFFFF0) -% b[2],
@@ -100,7 +102,7 @@ inline fun feSubLazy(a: Array<U64, 5>, b: Array<U64, 5>): Array<U64, 5> =
    (a[4] +% 0xFFFFFFFFFFFFE) -% b[4]]
 
 // 1 / z mod p (0 for z = 0), as z^(p - 2) = z^(2^255 - 21): 254 squarings, 11 multiplies.
-fun feInvert(z: Array<U64, 5>): Array<U64, 5> {
+private fun feInvert(z: Array<U64, 5>): Array<U64, 5> {
   val z2 = feSq(z)
   val z9 = feMul(z, feSqN(z2, 2))
   val z11 = feMul(z2, z9)
@@ -116,7 +118,7 @@ fun feInvert(z: Array<U64, 5>): Array<U64, 5> {
 }
 
 // The little-endian 32 bytes as a field element; bit 255 is ignored (RFC 7748 §5).
-fun feFromBytes(b: &Array<U8, 32>): Array<U64, 5> {
+private fun feFromBytes(b: &Array<U8, 32>): Array<U64, 5> {
   val w0 = b.loadLe64(0)
   val w1 = b.loadLe64(8)
   val w2 = b.loadLe64(16)
@@ -129,7 +131,7 @@ fun feFromBytes(b: &Array<U8, 32>): Array<U64, 5> {
 }
 
 // The canonical encoding: the unique representative below p, little endian.
-fun feToBytes(out: &mut Array<U8, 32>, a: Array<U64, 5>) {
+private fun feToBytes(out: &mut Array<U8, 32>, a: Array<U64, 5>) {
   val t = feWeak(a)
   // q = 1 iff t >= p, computed as the carry out of t + 19
   var q = (t[0] +% 19) >> 51
@@ -480,7 +482,7 @@ fun sha512Finish(out: &mut Array<U8, 64>, st: &mut Array<U64, 8>, buf: &mut Arra
 }
 
 // out = SHA-512(msg).
-export fun sha512(out: &mut Array<U8, 64>, msg: &Bytes) {
+private export fun sha512(out: &mut Array<U8, 64>, msg: &Bytes) {
   var st = SHA512_IV
   var buf = [0u8; 128]
   for (i, blk in msg.chunksExact(128)) { sha512Block(st, blk) }

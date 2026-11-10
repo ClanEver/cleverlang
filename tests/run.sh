@@ -100,6 +100,9 @@ python3 tests/crypto/sha2_kat.py ${kat_flags[@]+"${kat_flags[@]}"}
 echo "== effect inference: \`clever check --effects\` (SPEC-v3 §4.3)"
 tests/effects/check.sh
 
+echo "== packages (SPEC-v3 §8)"
+tests/packages/run.sh
+
 echo "== pinned performance expectations: static trap sites, check counts (SPEC-v2 §7.5)"
 python3 tools/perf_expect.py --kinds static,count
 

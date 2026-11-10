@@ -1,0 +1,7 @@
+package e.modimpl
+
+import geom.Point
+
+private fun Point.twice(&this): U64 = this.x
+
+export fun f(x: U64): U64 = x

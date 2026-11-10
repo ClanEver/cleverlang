@@ -10,35 +10,30 @@ its records: the harnesses see `("rslice", R, size)` and a byte list, and `nativ
 """
 import os
 import re
+import subprocess
 
 SCALARS = {"Bool", "U8", "U16", "U32", "U64", "U128", "I8", "I16", "I32", "I64", "I128"}
 
 
-IMPORT = re.compile(r'^\s*import\s+"([^"]+)"\s*(//.*)?$')
+CLEVER = os.environ.get("CLEVER") or os.path.join(
+    os.path.dirname(os.path.dirname(os.path.abspath(__file__))), ".lake", "build", "bin", "clever")
+HEADER_LINE = re.compile(r"\s*(?://[^\n]*\n\s*)*(package|import)\b")
 
 
 def load_source(path):
-    """The text of a `.clv` file with its `import "file.clv"` lines expanded the way
-    `Clever.Driver.loadSource` does it: each import line becomes an empty line and the
-    imported files (each once) are appended."""
-    seen = {os.path.realpath(path)}
-
-    def go(p):
-        own, tail = [], ""
-        for line in open(p).read().split("\n"):
-            m = IMPORT.match(line)
-            if not m:
-                own.append(line)
-                continue
-            own.append("")
-            target = os.path.join(os.path.dirname(p), m.group(1))
-            real = os.path.realpath(target)
-            if real not in seen:
-                seen.add(real)
-                tail += f"\n// ---- import: {m.group(1)} ----\n" + go(target)
-        return "\n".join(own) + tail
-
-    return go(path)
+    """The text of a `.clv` program. A file that starts with `package` or `import` lines is
+    read with `clever expand` (SPEC-v3 §8.1): the entry file, then every other file of its
+    build after a `// ---- clever ...` marker. Only the entry file's `export`s are exports of
+    the program, so the other files' `export` keywords are dropped here; their `data`,
+    `const` and `extern` declarations stay visible to the signature reader."""
+    text = open(path).read()
+    if not HEADER_LINE.match(text):
+        return text
+    out = subprocess.run([CLEVER, "expand", path], capture_output=True, text=True, check=True).stdout
+    i = out.find("\n// ---- clever ")
+    if i < 0:
+        return out
+    return out[:i] + re.sub(r"\bexport\s+", "", out[i:])
 
 
 def strip_comments(src):

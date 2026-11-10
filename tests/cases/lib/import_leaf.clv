@@ -1,2 +1,0 @@
-// Reached twice (from import_basic.clv and from import_lib.clv): included once.
-fun leafInc(x: U64): U64 = x + 1

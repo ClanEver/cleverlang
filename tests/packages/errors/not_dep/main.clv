@@ -1,0 +1,5 @@
+package e.notdep
+
+import crypto.sha256
+
+export fun f(x: U64): U64 = x

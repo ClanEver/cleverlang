@@ -424,6 +424,9 @@ def collect(opts):
     progs += sorted(glob.glob(os.path.join(ROOT, "examples", "*.clv")))
     progs += sorted(glob.glob(os.path.join(ROOT, "lib", "crypto", "*.clv")))
     progs += sorted(glob.glob(os.path.join(ROOT, "tests", "sched", "*.clv")))
+    # package programs (SPEC-v3 §8): an entry file with its .expect next to it
+    progs += sorted(p for p in glob.glob(os.path.join(ROOT, "tests", "packages", "**", "*.clv"), recursive=True)
+                    if os.path.exists(p[:-4] + ".expect"))
     opened = open_regressions()
     regs = sorted(glob.glob(os.path.join(REGRESSIONS, "*.clv")))
     progs += [p for p in regs if os.path.basename(p)[:-4] not in opened]
@@ -456,6 +459,7 @@ def main(argv):
                     help="compile c / wasm / wasm-direct with `--no-opt` (unoptimized Flow)")
     ap.add_argument("-v", "--verbose", action="store_true", help="list every failing call")
     o = ap.parse_args(argv)
+    clvsig.CLEVER = o.clever
     targets = [t for t in o.targets.split(",") if t]
     for t in targets:
         if t not in TARGETS:

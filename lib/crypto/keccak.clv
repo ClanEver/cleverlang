@@ -1,3 +1,5 @@
+package crypto
+
 // Keccak-f[1600] and the FIPS 202 functions built on it: SHA3-256, SHA3-512, SHAKE128 and
 // SHAKE256, plus the absorb-once / squeeze-blocks form that ML-KEM (FIPS 203) needs.
 //

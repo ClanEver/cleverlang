@@ -1,0 +1,8 @@
+package e.clash
+
+import geom.*
+import util.num.*
+
+// `LIMIT` is only in util.num: fine; `area` is in both
+export fun ok(): U64 = LIMIT
+export fun f(x: U64): U64 = area(x, x)

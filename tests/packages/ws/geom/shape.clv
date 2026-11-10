@@ -1,0 +1,38 @@
+package geom
+
+// Package `geom` (tests/packages, SPEC-v3 §8.1): a record, an enum, a trait with an impl,
+// an operator and an extension function, used from package `app`; an `internal` helper
+// (visible in `geom` only) and a `private` one (this file only).
+
+data Point(val x: U64, val y: U64)
+
+enum Shape {
+  Square(val side: U64),
+  Rect(val w: U64, val h: U64),
+}
+
+const ORIGIN_X: U64 = 3
+
+fun area(s: Shape): U64 = when (s) {
+  is Shape.Square -> sq(s.side)
+  is Shape.Rect -> s.w * s.h
+}
+
+fun perimeter(s: Shape): U64 = when (s) {
+  is Shape.Square -> twice(twice(s.side))
+  is Shape.Rect -> twice(s.w + s.h)
+}
+
+internal fun sq(x: U64): U64 = x * x
+
+private fun twice(x: U64): U64 = x + x
+
+trait Measure {
+  fun measure(&this): U64
+}
+
+impl Measure for Point {
+  fun measure(&this): U64 = this.x + this.y
+}
+
+operator fun Point.plus(this, o: Point): Point = Point(this.x + o.x, this.y + o.y)

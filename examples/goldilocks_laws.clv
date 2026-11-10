@@ -1,3 +1,5 @@
+package examples
+
 // Goldilocks field laws: machine-checked claims about the field arithmetic of
 // examples/goldilocks.clv, proved in the generated Lean model (`clever lean`).
 //
@@ -14,15 +16,15 @@
 //   (a + b, a + (p - b) and a * b are all < 2^128), so the U128 value is the Nat value.
 
 // BEGIN FIELD
-const P: U64 = 0xFFFF_FFFF_0000_0001
+private const P: U64 = 0xFFFF_FFFF_0000_0001
 // 2^64 mod p = 2^32 - 1
-const EPSILON: U64 = 0xFFFF_FFFF
+private const EPSILON: U64 = 0xFFFF_FFFF
 
 // Canonical representative of any U64 (x < 2^64 < 2p, so one subtraction suffices).
-fun canon(x: U64): U64 = if (x >= P) { x - P } else { x }
+private fun canon(x: U64): U64 = if (x >= P) { x - P } else { x }
 
 // a + b mod p for canonical a, b.
-fun add(a: U64, b: U64): U64 {
+private fun add(a: U64, b: U64): U64 {
   val s = a +% b
   if (s < a) {
     // carried out of 64 bits: a + b = s + 2^64 = s + EPSILON (mod p), and s + EPSILON < p
@@ -33,7 +35,7 @@ fun add(a: U64, b: U64): U64 {
 }
 
 // a - b mod p for canonical a, b.
-fun sub(a: U64, b: U64): U64 {
+private fun sub(a: U64, b: U64): U64 {
   val d = a -% b
   if (a < b) {
     // borrowed: d = a - b + 2^64, and a - b + p = d - EPSILON (no underflow: d > EPSILON)
@@ -44,7 +46,7 @@ fun sub(a: U64, b: U64): U64 {
 }
 
 // (hi * 2^64 + lo) mod p, using 2^64 = EPSILON and 2^96 = -1 (mod p).
-fun reduce128(lo: U64, hi: U64): U64 {
+private fun reduce128(lo: U64, hi: U64): U64 {
   val hiHi = hi >> 32
   val hiLo = hi & EPSILON
   var t0 = lo -% hiHi
@@ -61,9 +63,9 @@ fun reduce128(lo: U64, hi: U64): U64 {
 }
 
 // a * b mod p (any U64 inputs).
-fun mul(a: U64, b: U64): U64 = reduce128(a *% b, mulHi(a, b))
+private fun mul(a: U64, b: U64): U64 = reduce128(a *% b, mulHi(a, b))
 
-fun exp7(x: U64): U64 {
+private fun exp7(x: U64): U64 {
   val x2 = mul(x, x)
   val x3 = mul(x2, x)
   val x4 = mul(x2, x2)
@@ -74,7 +76,7 @@ fun exp7(x: U64): U64 {
 // ---- laws ----
 
 // canon: always canonical, and the identity on canonical values (so idempotent).
-law canon_lt(x: U64): canon(x) < P
+private law canon_lt(x: U64): canon(x) < P
   proof by
     intro x
     have hP : P.toNat = 18446744069414584321 := rfl

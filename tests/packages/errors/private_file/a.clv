@@ -1,0 +1,3 @@
+package e.privfile
+
+private fun hidden(x: U64): U64 = x

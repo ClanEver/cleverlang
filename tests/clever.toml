@@ -1,0 +1,6 @@
+# Workspace manifest (SPEC-v3 §8.1): the test programs that import a package (for example
+# tests/cases/gen_safegcd.clv and tests/hw/*_kernel.clv) find their dependencies here.
+[deps]
+crypto = { path = "../lib/crypto" }
+examples = { path = "../examples" }
+std = { path = "../lib/std" }

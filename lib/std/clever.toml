@@ -1,0 +1,4 @@
+# The standard library as package `std` (SPEC-v3 §8.1). Its public names keep their source
+# names in every program (`Monoid` is what `par reduce` looks up).
+[package]
+name = "std"

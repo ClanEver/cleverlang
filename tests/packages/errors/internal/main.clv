@@ -1,0 +1,5 @@
+package e.internal
+
+import geom.*
+
+export fun f(x: U64): U64 = sq(x)

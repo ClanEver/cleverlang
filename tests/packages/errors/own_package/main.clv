@@ -1,0 +1,5 @@
+package e.own
+
+import e.own.*
+
+export fun f(x: U64): U64 = x

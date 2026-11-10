@@ -1,4 +1,4 @@
 // SPEC-v3 §5.4: the body's type needs an `impl Monoid`.
-import "../../lib/std/algebra.clv"
+import std.Monoid
 data Sum(val v: U64)
 export fun total(xs: &Slice<U64>): U64 = (par reduce for (i, x in xs.elements()) { Sum(x) }).v

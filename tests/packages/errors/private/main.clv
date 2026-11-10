@@ -1,0 +1,5 @@
+package e.priv
+
+import geom.twice
+
+export fun f(x: U64): U64 = twice(x)

@@ -1,3 +1,5 @@
+package examples
+
 // 128-bit unsigned arithmetic. C keeps `unsigned __int128`; wasm has no i128, so Legalize
 // splits every U128 value, parameter and result into a (lo, hi) pair of i64 — these entry
 // points exercise that path (all exported functions have scalar signatures).

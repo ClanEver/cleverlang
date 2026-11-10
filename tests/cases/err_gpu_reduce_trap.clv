@@ -1,5 +1,5 @@
 // SPEC-v3 §5.4: a reduction's `combine` must not trap.
-import "../../lib/std/algebra.clv"
+import std.Monoid
 data Sum(val v: U64)
 impl Monoid for Sum {
   fun empty(): Sum = Sum(0u64)

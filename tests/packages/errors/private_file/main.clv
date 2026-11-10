@@ -1,0 +1,4 @@
+package e.privfile
+
+// a `private` declaration of another file of the same package
+export fun f(x: U64): U64 = hidden(x)

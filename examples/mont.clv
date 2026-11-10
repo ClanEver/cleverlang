@@ -1,3 +1,5 @@
+package examples
+
 // Montgomery multiplication over the BLS12-381 fields (SPEC-v1 §5.1): four limbs for the
 // scalar field Fr (255 bits) and six for the base field Fq (381 bits).
 //

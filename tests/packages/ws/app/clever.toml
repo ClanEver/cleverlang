@@ -1,0 +1,6 @@
+[package]
+name = "app"
+[deps]
+geom = { path = "../geom" }
+"util.num" = { path = "../util/num" }
+crypto = { path = "../../../../lib/crypto" }

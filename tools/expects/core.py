@@ -599,23 +599,6 @@ def register(m):
         q = mul(64, x, x)
         return add(64, add(64, q, q), 1)
 
-    # ---- import_basic: `import "file.clv"` (Clever.Driver.loadSource) ----
-    def lib_scale(x):
-        return mul(64, add(64, x, 1), 7)
-
-    def lib_sum(xs):
-        t = 0
-        for x in xs:
-            t = add(64, t, lib_scale(x))
-        return t
-
-    CASE["import_basic"] = [
-        ("scaled", lambda x: add(64, lib_scale(x), 7), [[0], [5]]),
-        ("viaLeaf", lambda x: add(64, add(64, x, 1), 1), [[40]]),
-        ("big", lib_scale, [[M64], [2635249153387078802], [2635249153387078801]]),
-        ("libSum", lib_sum, [[[1, 2, 3]], [[]]]),
-    ]
-
     CASE["inl_basic"] = [
         ("sumSq", sum_sq, [[3, 4], [2**32, 1], [2**31, 2**32 - 1], [M32, M32], [2**32 - 1, 2**32]]),
         ("sumSqPlain", sum_sq, [[3, 4], [2**32, 1], [M32, M32]]),

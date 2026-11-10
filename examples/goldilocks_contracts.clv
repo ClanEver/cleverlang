@@ -1,3 +1,5 @@
+package examples
+
 // Goldilocks field arithmetic with contracts (SPEC-v1 §6): p = 2^64 - 2^32 + 1.
 //
 // Every operation requires canonical inputs and ensures a canonical result. The `ensures`
@@ -5,10 +7,10 @@
 // (`--use-proofs`) the compiler assumes `result < P` after each call, so a chain such as
 // `mul(add(a, b), c)` needs no check between the calls: the proof removes it.
 
-const P: U64 = 0xFFFF_FFFF_0000_0001
-const EPSILON: U64 = 0xFFFF_FFFF            // 2^64 mod p
+private const P: U64 = 0xFFFF_FFFF_0000_0001
+private const EPSILON: U64 = 0xFFFF_FFFF            // 2^64 mod p
 
-fun add(a: U64, b: U64): U64
+private fun add(a: U64, b: U64): U64
   requires a < P
   requires b < P
   ensures result < P
@@ -32,7 +34,7 @@ fun add(a: U64, b: U64): U64
   if (s < a || s >= P) { s -% P } else { s }
 }
 
-fun sub(a: U64, b: U64): U64
+private fun sub(a: U64, b: U64): U64
   requires a < P
   requires b < P
   ensures result < P
@@ -56,7 +58,7 @@ fun sub(a: U64, b: U64): U64
 }
 
 // x mod p for any x < 2^64 (one conditional subtraction, since 2p > 2^64)
-fun canon(x: U64): U64
+private fun canon(x: U64): U64
   ensures result < P
     proof by
       intro x

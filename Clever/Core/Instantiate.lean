@@ -234,7 +234,8 @@ def paramTyOk : TypeExpr → Bool
   | _ => false
 
 def isCapitalized (n : String) : Bool :=
-  match n.toList with
+  -- a declaration of another package is `pkg::Name` (SPEC-v3 §8.1): the source name counts
+  match ((n.splitOn "::").getLastD n).toList with
   | c :: _ => c.isUpper
   | [] => false
 

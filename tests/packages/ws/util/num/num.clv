@@ -1,0 +1,27 @@
+package util.num
+
+import geom.Point
+
+// Package `util.num` (a dotted name, in util/num) depends on `geom`. Its `area` has the
+// same name as geom's: a program that imports both packages with `.*` may not use `area`
+// unqualified (tests/packages/errors/wildcard_clash).
+
+const LIMIT: U64 = 1000
+
+data Pair(val a: U64, val b: U64)
+
+fun clamp(x: U64, hi: U64): U64 = if (x > hi) hi else x
+
+fun sumPair(p: Pair): U64 = p.a + p.b
+
+fun area(w: U64, h: U64): U64 = w * h
+
+fun manhattan(p: Point): U64 = p.x + p.y
+
+module Scaled(K: U64) {
+  fun apply(x: U64): U64 = x * K + bias()
+}
+
+instance Times3 = Scaled(3)
+
+internal fun bias(): U64 = 1

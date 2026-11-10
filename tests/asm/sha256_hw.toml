@@ -1,4 +1,4 @@
-# SPEC-v1 §8: one block of lib/crypto/sha256.clv's `compressHw` on an arm64 CPU with the
+# SPEC-v1 §8: one block of lib/crypto/sha256.clv's `sha256CompressHw` on an arm64 CPU with the
 # SHA2 extension is the instruction sequence of the Arm SHA-256 kernels: 16 SHA256H and 16
 # SHA256H2 (four rounds each), 12 SHA256SU0 and 12 SHA256SU1 (four schedule words each),
 # straight-line, with no call and no branch.

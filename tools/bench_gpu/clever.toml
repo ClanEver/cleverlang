@@ -1,0 +1,3 @@
+# Workspace manifest (SPEC-v3 §8.1) for the benchmark programs that import a package.
+[deps]
+examples = { path = "../../examples" }

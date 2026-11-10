@@ -1,0 +1,7 @@
+package e.conflict
+
+import geom.area
+
+fun area(x: U64): U64 = x
+
+export fun f(x: U64): U64 = area(x)

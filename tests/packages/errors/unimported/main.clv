@@ -1,0 +1,6 @@
+package e.unimported
+
+import geom.*
+
+// `clamp` is util.num's, which this file does not import
+export fun f(x: U64): U64 = clamp(x, 3u64)

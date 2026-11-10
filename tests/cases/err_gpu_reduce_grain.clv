@@ -1,5 +1,5 @@
 // SPEC-v3 §5.4: the grain is a compile-time power of two.
-import "../../lib/std/algebra.clv"
+import std.Monoid
 impl Monoid for U64 {
   fun empty(): U64 = 0u64
   fun combine(a: U64, b: U64): U64 = a +% b

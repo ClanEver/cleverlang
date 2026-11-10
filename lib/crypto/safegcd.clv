@@ -1,3 +1,5 @@
+package crypto
+
 // Modular inversion by Bernstein-Yang "safegcd" (https://eprint.iacr.org/2019/266), in the
 // constant-time form of libsecp256k1's modinv64, for any odd modulus m below 2^255:
 // `module Safegcd(M)` with M the four little-endian 64-bit limbs of m. lib/crypto/x25519.clv

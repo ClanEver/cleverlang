@@ -1,3 +1,5 @@
+package crypto
+
 // ML-KEM-768 (FIPS 203): key generation, encapsulation and decapsulation.
 //
 //   mlkem768Keygen(ek, dk, d, z)     ML-KEM.KeyGen_internal (Algorithm 16)
@@ -37,7 +39,6 @@
 // Expected values: tests/crypto/mlkem768_ref.py, a textbook Python model checked against
 // the NIST ACVP vectors for ML-KEM-768 (key generation, encapsulation, decapsulation
 // with valid and modified ciphertexts, key checks).
-import "keccak.clv"
 
 const MLKEM_Q: U16 = 3329
 const MLKEM_2Q: U16 = 6658

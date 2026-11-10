@@ -26,7 +26,8 @@ clever lean F [-o Model.lean] [--calls CALLS]
                                that prints `>>> fn args...` and the call's `clever run` output
 clever wgsl F [-o out.wgsl]    emit WGSL
 clever ast F | core F | flow F [--target T]   debug dumps (Repr)
-clever expand F                the source with every `import "file.clv"` expanded
+clever expand F                the program's source: for a file of a package (SPEC-v3 §8.1), the
+                               entry file and every other file of its build after a marker line
 ```
 `c`, `wasm`, `wasm-c`, `wgsl` and `flow` run `Flow.Optimize` unless `--no-opt` is given;
 `--no-opt` restores the unoptimized lowering. `--opt-off P1,P2,...` turns off optimizer phases

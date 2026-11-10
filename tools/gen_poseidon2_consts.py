@@ -30,7 +30,8 @@ def section(text, name):
 
 
 def const_array(name, vals, comment):
-    lines = [f"// {comment}", f"const {name}: Array<U64, {len(vals)}> = ["]
+    # `private`: examples/ is one package (SPEC-v3 §8.1) and both Poseidon2 files have them
+    lines = [f"// {comment}", f"private const {name}: Array<U64, {len(vals)}> = ["]
     for k in range(0, len(vals), 4):
         chunk = vals[k:k + 4]
         sep = "," if k + 4 < len(vals) else ""

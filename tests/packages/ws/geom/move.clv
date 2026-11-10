@@ -1,0 +1,10 @@
+package geom
+
+// The second file of package `geom`: it uses the package's `internal` `sq` without an
+// import, and has its own `private` `twice` (a different function from shape.clv's).
+
+fun Point.shift(&this, d: U64): Point = Point(this.x + twice(d), this.y + d)
+
+fun normSq(p: Point): U64 = sq(p.x) + sq(p.y)
+
+private fun twice(x: U64): U64 = x * 2 + 1

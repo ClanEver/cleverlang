@@ -6,7 +6,7 @@
 // Jacobian sums by the library's formulas, each checked there against textbook affine
 // addition).
 
-import "../../lib/crypto/vesta.clv"
+import crypto.*
 
 // o = a b / R mod q (Montgomery product of canonical elements)
 kernel fun fqMul4(o: &mut Array<U64, 4>, a: &Array<U64, 4>, b: &Array<U64, 4>) {

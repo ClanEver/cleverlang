@@ -1,0 +1,3 @@
+package e.dup
+
+fun twin(x: U64): U64 = x + 1

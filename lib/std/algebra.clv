@@ -1,3 +1,5 @@
+package std
+
 // Algebraic traits of the standard library (SPEC-v3 §5.4).
 //
 // A `Monoid` gives `par reduce for` its meaning: the values of the body are combined by a
