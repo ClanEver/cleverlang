@@ -12,9 +12,10 @@
 // the inversion runs a fixed number of steps. (SPEC-v1 §9 `Secret<..>` types are not used
 // yet; when they are, the compiler checks this claim instead of the reader.)
 //
-// Performance notes (Apple M5 Max, docs/perf): the ladder step is written in the order that
-// keeps both multipliers busy, which by itself is worth about 15%; the inversion is
-// Bernstein-Yang safegcd instead of a 254-squaring exponentiation.
+// Performance notes (docs/perf/X25519.md): the ladder step is written in the RFC's order and
+// the scheduling pass of `clever c` (SPEC-v2 §6) interleaves its independent multiplies,
+// which is worth about 12% (tests/sched/bench.py compares it with the hand-interleaved
+// order); the inversion is Bernstein-Yang safegcd instead of a 254-squaring exponentiation.
 
 import "safegcd.clv"
 
@@ -222,26 +223,23 @@ export fun x25519(out: &mut Array<U8, 32>, k: &Array<U8, 32>, u: &Array<U8, 32>)
     val bit = ((k[t >> 3] >> (t & 7).truncU8()) & 1) == 1u8
     val pickM = bit != prev
     prev = bit
-    // the step, in an order that keeps the multipliers busy (adding and doubling interleaved)
+    // the step in RFC 7748's order: doubling (A, AA, B, BB, E), then adding (DA, CB); the
+    // scheduling pass (SPEC-v2 §6) interleaves the two for the multipliers
+    val sm = feAdd(xm, zm)
     val dm = feSub(xm, zm)
     val sn = feAdd(xn, zn)
     val dn = feSub(xn, zn)
-    val sm = feAdd(xm, zm)
-    val dmsn = feMul(dm, sn)                       // adding: (dm sn + dn sm)^2, ...
-    val d = feSelect(pickM, dm, dn)                // doubling input: x - z, x + z
     val s = feSelect(pickM, sm, sn)
-    val dnsm = feMul(dn, sm)
-    val dd = feSq(d)
-    val dif = feSub(dmsn, dnsm)
+    val d = feSelect(pickM, dm, dn)
     val ss = feSq(s)
-    val sum = feAdd(dmsn, dnsm)
-    val dif2 = feSq(dif)
+    val dd = feSq(d)
     val p = feSub(ss, dd)                          // 4 x z
-    xm = feSq(sum)
-    val e = feAdd(dd, feMul121666(p))
+    val dmsn = feMul(dm, sn)
+    val dnsm = feMul(dn, sm)
+    xm = feSq(feAdd(dmsn, dnsm))
+    zm = feMul(feSq(feSub(dmsn, dnsm)), x1)
     xn = feMul(ss, dd)
-    zm = feMul(dif2, x1)
-    zn = feMul(p, e)
+    zn = feMul(p, feAdd(dd, feMul121666(p)))
   }
   // k' P is m after a 1 bit, n after a 0 bit; the last three bits are 0: double it thrice
   var x = feSelect(prev, xm, xn)

@@ -1,11 +1,11 @@
-// X25519 with the ladder step in RFC 7748's textbook order (SPEC-v2 §6, §10 `sched`).
+// X25519 with the ladder step interleaved by hand (SPEC-v2 §6, §10 `sched`).
 //
-// A copy of lib/crypto/x25519.clv except for the body of the ladder loop, which follows
-// the order of the RFC (and of this file before commit d42398d): the four sums and
-// differences, the doubling, then the adding. The hand-ordered library interleaves the two
-// halves, which was worth about 20% before the scheduler existed; with the scheduler
-// (`clever c`, SPEC-v2 §6.1) this order should run as fast. Expectations are the library's
-// (tests/sched/x25519_textbook.expect links to tests/crypto/x25519.expect).
+// A copy of lib/crypto/x25519.clv as it was before the library took RFC 7748's textbook
+// order (with the inversion inline instead of lib/crypto/safegcd.clv): adding and doubling
+// interleaved by hand, which was worth about 20% before the scheduler existed (commit
+// d42398d). tests/sched/bench.py checks that the textbook-order library, scheduled by
+// `clever c` (SPEC-v2 §6.1), runs as fast as this. Expectations are the library's
+// (tests/sched/x25519_hand.expect links to tests/crypto/x25519.expect).
 
 // X25519 (RFC 7748): the Diffie-Hellman function on Curve25519.
 //
@@ -21,6 +21,9 @@
 // the inversion runs a fixed number of steps. (SPEC-v1 §9 `Secret<..>` types are not used
 // yet; when they are, the compiler checks this claim instead of the reader.)
 //
+// Performance notes (Apple M5 Max, docs/perf): the ladder step is written in the order that
+// keeps both multipliers busy, which by itself is worth about 15%; the inversion is
+// Bernstein-Yang safegcd instead of a 254-squaring exponentiation.
 
 // r + c * 2^256 mod p for small c (below 2^59), with a result below 2^255 + 2^64: split at
 // bit 255 (2^255 = 19 mod p), so h = 2 c + bit 255 and r' = (r mod 2^255) + 19 h, which is
@@ -366,22 +369,26 @@ export fun x25519(out: &mut Array<U8, 32>, k: &Array<U8, 32>, u: &Array<U8, 32>)
     val bit = ((k[t >> 3] >> (t & 7).truncU8()) & 1) == 1u8
     val pickM = bit != prev
     prev = bit
-    // the step in RFC 7748's order: doubling (A, AA, B, BB, E), then adding (DA, CB)
-    val sm = feAdd(xm, zm)
+    // the step, in an order that keeps the multipliers busy (adding and doubling interleaved)
     val dm = feSub(xm, zm)
     val sn = feAdd(xn, zn)
     val dn = feSub(xn, zn)
+    val sm = feAdd(xm, zm)
+    val dmsn = feMul(dm, sn)                       // adding: (dm sn + dn sm)^2, ...
+    val d = feSelect(pickM, dm, dn)                // doubling input: x - z, x + z
     val s = feSelect(pickM, sm, sn)
-    val d = feSelect(pickM, dm, dn)
-    val ss = feSq(s)
-    val dd = feSq(d)
-    val p = feSub(ss, dd)
-    val dmsn = feMul(dm, sn)
     val dnsm = feMul(dn, sm)
-    xm = feSq(feAdd(dmsn, dnsm))
-    zm = feMul(feSq(feSub(dmsn, dnsm)), x1)
+    val dd = feSq(d)
+    val dif = feSub(dmsn, dnsm)
+    val ss = feSq(s)
+    val sum = feAdd(dmsn, dnsm)
+    val dif2 = feSq(dif)
+    val p = feSub(ss, dd)                          // 4 x z
+    xm = feSq(sum)
+    val e = feAdd(dd, feMul121666(p))
     xn = feMul(ss, dd)
-    zn = feMul(p, feAdd(dd, feMul121666(p)))
+    zm = feMul(dif2, x1)
+    zn = feMul(p, e)
   }
   // k' P is m after a 1 bit, n after a 0 bit; the last three bits are 0: double it thrice
   var x = feSelect(prev, xm, xn)
