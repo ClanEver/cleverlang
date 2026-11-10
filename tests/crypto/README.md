@@ -17,6 +17,7 @@ files; it refuses to write them unless the model reproduces every published vect
 | `x25519_ref.py` | RFC 7748 §5.2 (two function vectors, the iteration after 1 and 1000 steps) and §6.1 (the Diffie-Hellman example); the model is the RFC's pseudocode |
 | `vectors/rfc8032_ed25519.json` | RFC 8032 §7.1, the five Ed25519 vectors, extracted from https://www.rfc-editor.org/rfc/rfc8032.txt |
 | `pasta_ref.py` | Python integers modulo the two Pasta primes: multiply, square, add and subtract on edge values and seeded random values (no published vectors exist for bare field arithmetic) |
+| `vesta_ref.py` | The Vesta curve in affine coordinates on Python integers (chord-and-tangent, double-and-add), independent of the GLV, Booth and bucket structure under test; points lifted from small x |
 | `ed25519_ref.py` | The RFC 8032 and Wycheproof vectors above; FIPS 180-4 SHA-512 examples and Python's `hashlib`; the model is the reference code of RFC 8032 §6. It also prints the constant tables of `lib/crypto/ed25519.clv` (`consts`) |
 
 Wycheproof's Ed25519 set has 210 cases. Twelve have a signature that is not 64 bytes long

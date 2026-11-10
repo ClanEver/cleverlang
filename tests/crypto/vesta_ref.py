@@ -1,0 +1,119 @@
+#!/usr/bin/env python3
+"""Expected values for lib/crypto/vesta.clv (SPEC-v1 §1.2 rule 5: never from Clever).
+
+The model is the Vesta curve y^2 = x^3 + 5 over GF(q) in affine coordinates on Python
+integers (textbook chord-and-tangent addition, double-and-add), independent of the GLV,
+Booth and bucket structure of the code under test. Points are lifted from small x by a
+Tonelli-Shanks square root. Cases: single terms with scalars 0, 1, 2, p - 1 and 2^254 + k,
+repeated points (the bucket tree then doubles), a point and its negation (they cancel),
+an all-zero result, and seeded random MSMs, at several window widths.
+
+  python3 tests/crypto/vesta_ref.py expect   # tests/crypto/vesta.expect (all targets)
+  python3 tests/crypto/vesta_ref.py native   # tests/crypto/vesta.native.expect (C, wasm)
+"""
+import random
+import sys
+
+Q = 0x40000000000000000000000000000000224698fc0994a8dd8c46eb2100000001  # base field
+P = 0x40000000000000000000000000000000224698fc094cf91b992d30ed00000001  # group order
+
+
+def sqrt(a):
+    if a == 0:
+        return 0
+    assert pow(a, (Q - 1) // 2, Q) == 1
+    s, t = 0, Q - 1
+    while t % 2 == 0:
+        s, t = s + 1, t // 2
+    z = 2
+    while pow(z, (Q - 1) // 2, Q) != Q - 1:
+        z += 1
+    m, c, r, u = s, pow(z, t, Q), pow(a, (t + 1) // 2, Q), pow(a, t, Q)
+    while u != 1:
+        i, uu = 0, u
+        while uu != 1:
+            uu, i = uu * uu % Q, i + 1
+        b = pow(c, 1 << (m - i - 1), Q)
+        m, c, r, u = i, b * b % Q, r * b % Q, u * b * b % Q
+    return r
+
+
+def lift(x):
+    while pow((x**3 + 5) % Q, (Q - 1) // 2, Q) != 1:
+        x += 1
+    y = sqrt((x**3 + 5) % Q)
+    assert (y * y - x**3 - 5) % Q == 0
+    return (x, y)
+
+
+def add(a, b):
+    if a is None:
+        return b
+    if b is None:
+        return a
+    if a[0] == b[0]:
+        if (a[1] + b[1]) % Q == 0:
+            return None
+        lam = 3 * a[0] * a[0] * pow(2 * a[1], -1, Q) % Q
+    else:
+        lam = (b[1] - a[1]) * pow(b[0] - a[0], -1, Q) % Q
+    x = (lam * lam - a[0] - b[0]) % Q
+    return (x, (lam * (a[0] - x) - a[1]) % Q)
+
+
+def mul(k, pt):
+    r = None
+    for bit in bin(k % P)[2:]:
+        r = add(r, r)
+        if bit == "1":
+            r = add(r, pt)
+    return r
+
+
+def limbs(x):
+    return [(x >> (64 * i)) & (2**64 - 1) for i in range(4)]
+
+
+def scratch_len(n, c):
+    return 61 * n + 3 * (1 << (c - 1)) + 8
+
+
+def case(points, scalars, c):
+    n = len(points)
+    total = None
+    for pt, k in zip(points, scalars):
+        total = add(total, mul(k, pt))
+    bases = [v for pt in points for v in limbs(pt[0]) + limbs(pt[1])]
+    sc = [v for k in scalars for v in limbs(k)]
+    assert n <= 16 and c <= 9 and scratch_len(n, c) <= 1760
+    call = (f">>> vesta_msm_canon [0,0,0,0,0,0,0,0] [{','.join(map(str, bases))}] "
+            f"[{','.join(map(str, sc))}] {n} {c}")
+    if total is None:
+        return f"{call}\ntrue\nout = [0, 0, 0, 0, 0, 0, 0, 0]"
+    out = limbs(total[0]) + limbs(total[1])
+    return f"{call}\nfalse\nout = [{', '.join(map(str, out))}]"
+
+
+def main():
+    mode = sys.argv[1] if len(sys.argv) > 1 else "expect"
+    g = [lift(x) for x in (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12)]
+    neg = (g[0][0], Q - g[0][1])
+    lines = []
+    if mode == "expect":
+        for k in (0, 1, 2, P - 1, 2**254 + 12345):
+            lines.append(case([g[0]], [k], 4))
+        lines.append(case([g[0], g[0], g[0]], [5, 5, 7], 3))          # one bucket, doubling
+        lines.append(case([g[0], neg], [9, 9], 4))                     # cancels
+        lines.append(case(g[:4], [3, P - 3, 2**200 + 1, 1], 5))
+    else:
+        rng = random.Random("vesta-msm")
+        for n, c in ((5, 2), (8, 3), (12, 4), (12, 6), (12, 9)):
+            for _ in range(3):
+                pts = [rng.choice(g) for _ in range(n)]
+                lines.append(case(pts, [rng.randrange(P) for _ in range(n)], c))
+        lines.append(case(g[:8], [P - 1] * 8, 5))
+        lines.append(case([g[1]] * 12, [rng.randrange(P) for _ in range(12)], 4))
+    print("\n".join(lines))
+
+
+main()
