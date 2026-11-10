@@ -16,7 +16,9 @@ import Clever.Core.Secrecy
 import Clever.Core.ParOutline
 import Clever.Flow.IR
 import Clever.Flow.Lower
+import Clever.Flow.LegalizeLimb
 import Clever.Flow.Legalize
+import Clever.Flow.LegalizeProofs
 import Clever.Flow.Facts
 import Clever.Flow.Optimize
 import Clever.Flow.Interp

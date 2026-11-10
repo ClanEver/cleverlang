@@ -158,4 +158,55 @@ mutants=(
 )
 check_model examples/poseidon2_lazy.clv Poseidon2Lazy
 
+# ---- compiler proofs: the U128 -> U64-pair rewrites of Clever/Flow/Legalize.lean ----
+echo "== lake build Clever.Flow.LegalizeProofs"
+lake build Clever.Flow.LegalizeProofs 2>&1 | tail -n 1
+echo "== axiom audit (proofs/legalize_audit.lean)"
+if ! aout=$(lake env lean --run proofs/legalize_audit.lean 2>&1); then
+  echo "$aout"; echo "FAIL: a legalization theorem is missing or depends on an unexpected axiom"; exit 1
+fi
+grep -E '_correct|theorems$' <<<"$aout"
+echo "ok"
+if [[ $MUTANTS -eq 1 ]]; then
+  echo "== mutants of Clever/Flow/LegalizeLimb.lean (each must break a proof)"
+  # The proofs are checked against a mutated copy of the definitions the compiler runs:
+  # one file = the mutated LegalizeLimb.lean followed by LegalizeProofs.lean.
+  lmutants=(
+    "pairAdd carry is <=|  let c ← o.ult lo a.1|  let c ← o.ule lo a.1"
+    "pairSub borrow reversed|  let bw ← o.ult a.1 b.1|  let bw ← o.ult b.1 a.1"
+    "pairMul drops a cross term|  let hi ← o.add s y|  let hi ← o.add s x"
+    "mulhiShort adds unmasked t|  let u ← o.add lh tl|  let u ← o.add lh t"
+    "mulhiSum drops a high half|  let r1 ← o.add r0 hlh|  let r1 ← o.add r0 lhh"
+    "pairShift shifts by n|          let h2 ← o.lshr a.1 s|          let h2 ← o.lshr a.1 n"
+    "pairLess uses and|  o.bor hl (← o.band he ll)|  o.band hl (← o.band he ll)"
+  )
+  mfail=0
+  i=0
+  for m in "${lmutants[@]}"; do
+    i=$((i + 1))
+    IFS='|' read -r desc from to <<<"$m"
+    mfile=$OUT/LegalizeMutant$i.lean
+    python3 - "$mfile" "$from" "$to" <<'EOF'
+import sys
+dst, old, new = sys.argv[1:]
+limb = open("Clever/Flow/LegalizeLimb.lean").read()
+proofs = open("Clever/Flow/LegalizeProofs.lean").read()
+if limb.count(old + "\n") != 1:
+    sys.exit(f"mutant pattern not found exactly once: {old!r}")
+limb = limb.replace(old + "\n", new + "\n")
+body = "\n".join(l for l in proofs.split("\n") if not l.startswith("import "))
+open(dst, "w").write("import Clever.Flow.Interp\n" + limb + "\n" + body)
+EOF
+    if mout=$(lake env lean "$mfile" 2>&1) && ! grep -q 'error' <<<"$mout"; then
+      printf '  %-28s SURVIVED (no theorem caught it)\n' "$desc"; mfail=1
+    else
+      broke=$(grep -oE "LegalizeMutant$i.lean:[0-9]+:[0-9]+: error" <<<"$mout" | head -1 | cut -d: -f2)
+      thm=$(awk -v n="${broke:-0}" 'NR<=n && /^theorem /{t=$2} END{print t}' "$mfile")
+      printf '  %-28s killed (first failing theorem: %s)\n' "$desc" "${thm:-?}"
+    fi
+  done
+  [[ $mfail -eq 0 ]] || { echo "FAIL: a mutant survived"; exit 1; }
+  echo "ok"
+fi
+
 echo "ALL OK"
