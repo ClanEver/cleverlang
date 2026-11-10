@@ -1,0 +1,1 @@
+const C: Vec<U32, 4> = Vec<U32, 4>.splat(1)

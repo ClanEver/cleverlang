@@ -1,0 +1,1 @@
+fun f(x: U32): U32 = Vec<Bool, 16>.splat(true).lane(0)

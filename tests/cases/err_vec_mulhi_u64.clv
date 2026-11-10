@@ -1,0 +1,1 @@
+fun f(a: Vec<U64, 2>): Vec<U64, 2> = mulHi(a, a)

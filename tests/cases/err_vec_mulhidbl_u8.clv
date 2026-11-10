@@ -1,0 +1,1 @@
+fun f(a: Vec<U8, 16>): Vec<U8, 16> = mulHiDbl(a, a)

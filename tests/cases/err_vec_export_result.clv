@@ -1,0 +1,1 @@
+export fun f(x: U32): Vec<U32, 4> = Vec<U32, 4>.splat(x)

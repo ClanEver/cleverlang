@@ -1,0 +1,1 @@
+`mulHiDbl` needs U16 or U32 lanes, found Vec<U8, 16>

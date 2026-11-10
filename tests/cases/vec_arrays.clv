@@ -1,0 +1,71 @@
+// Local vector arrays and vectors in functions, tuples and control flow (SPEC-v1 §7.2).
+
+fun quarter(a: Vec<U32, 4>, b: Vec<U32, 4>, c: Vec<U32, 4>, d: Vec<U32, 4>)
+    : (Vec<U32, 4>, Vec<U32, 4>, Vec<U32, 4>, Vec<U32, 4>) {
+  val a1 = a +% b
+  val d1 = rotl(d ^ a1, 16)
+  val c1 = c +% d1
+  val b1 = rotl(b ^ c1, 12)
+  val a2 = a1 +% b1
+  val d2 = rotl(d1 ^ a2, 8)
+  val c2 = c1 +% d2
+  val b2 = rotl(b1 ^ c2, 7)
+  (a2, b2, c2, d2)
+}
+
+export fun quarters(out: &mut Bytes, inp: &Bytes, rounds: U32) {
+  var a = Vec<U32, 4>.loadLe(inp, 0)
+  var b = Vec<U32, 4>.loadLe(inp, 16)
+  var c = Vec<U32, 4>.loadLe(inp, 32)
+  var d = Vec<U32, 4>.loadLe(inp, 48)
+  for (i in 0u32 until rounds) {
+    val (a1, b1, c1, d1) = quarter(a, b, c, d)
+    a = a1
+    b = b1
+    c = c1
+    d = d1
+  }
+  a.storeLe(out, 0)
+  b.storeLe(out, 16)
+  c.storeLe(out, 32)
+  d.storeLe(out, 48)
+}
+
+// constant and variable indices into a local vector array
+export fun state(out: &mut Bytes, inp: &Bytes, i: U64, j: U64) {
+  var st: Array<Vec<U32, 4>, 4> = [Vec<U32, 4>.splat(0); 4]
+  for (k in 0u64 until 4) {
+    st[k] = Vec<U32, 4>.loadLe(inp, k * 16)
+  }
+  st[0] = st[0] +% st[1]
+  st[i] = st[i] ^ st[j]
+  val t = st[3]
+  st[3] = st[2]
+  st[2] = t
+  for (k in 0u64 until 4) {
+    st[k].storeLe(out, k * 16)
+  }
+}
+
+export fun sumLanes(inp: &Bytes, i: U64): U64 {
+  var m: Array<Vec<U64, 2>, 3> = [Vec<U64, 2>.splat(0); 3]
+  m[0] = Vec<U64, 2>.loadLe(inp, 0)
+  m[1] = Vec<U64, 2>.loadLe(inp, 16)
+  m[2] = m[0] +% m[1]
+  val v = m[i]
+  v.lane(0) +% v.lane(1)
+}
+
+// vectors through `if`, `when` and a `var`
+export fun pick(out: &mut Bytes, inp: &Bytes, k: U32) {
+  val a = Vec<U16, 8>.loadLe(inp, 0)
+  val b = Vec<U16, 8>.loadLe(inp, 16)
+  var r = if (k < 2) { a +% b } else { a -% b }
+  r = when {
+    k == 0 -> r
+    k == 1 -> r ^ a
+    k == 2 -> ~r
+    else -> select(k == 3, a, b)
+  }
+  r.storeLe(out, 0)
+}

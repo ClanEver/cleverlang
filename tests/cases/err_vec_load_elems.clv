@@ -1,0 +1,1 @@
+export fun f(s: &Bytes): U32 = Vec<U32, 4>.load(s, 0).lane(0)

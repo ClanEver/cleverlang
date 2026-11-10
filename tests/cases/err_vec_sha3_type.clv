@@ -1,0 +1,1 @@
+fun f(a: Vec<U32, 4>): Vec<U32, 4> = eor3(a, a, a)

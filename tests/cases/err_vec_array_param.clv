@@ -1,0 +1,1 @@
+fun f(a: Array<Vec<U32, 4>, 2>): U32 = 0

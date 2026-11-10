@@ -1,0 +1,1 @@
+export fun f(v: Vec<U32, 4>): U32 = v.lane(0)

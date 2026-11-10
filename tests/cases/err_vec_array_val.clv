@@ -1,0 +1,4 @@
+fun f(x: U32): U32 {
+  val a: Array<Vec<U32, 4>, 2> = [Vec<U32, 4>.splat(x); 2]
+  a[0].lane(0)
+}

@@ -1,0 +1,86 @@
+// Vector loads and stores (SPEC-v1 §7.1, §7.3): little- and big-endian byte forms at every
+// alignment and at the last valid offset, the element forms, fixed arrays (checks elided
+// where the offset is known), `sub` places, traps, and the evaluation order of a store.
+
+export fun load32(inp: &Bytes, off: U64): U32 {
+  val v = Vec<U32, 4>.loadLe(inp, off)
+  v.lane(0) ^ rotl(v.lane(1), 8) ^ rotl(v.lane(2), 16) ^ rotl(v.lane(3), 24)
+}
+
+export fun copyLe(out: &mut Bytes, inp: &Bytes, off: U64) {
+  Vec<U8, 16>.loadLe(inp, off).storeLe(out, off)
+}
+
+export fun swap16(out: &mut Bytes, inp: &Bytes, off: U64) {
+  Vec<U16, 8>.loadBe(inp, off).storeLe(out, off)
+}
+
+export fun swap32(out: &mut Bytes, inp: &Bytes, off: U64) {
+  Vec<U32, 4>.loadLe(inp, off).storeBe(out, off)
+}
+
+export fun swap64(out: &mut Bytes, inp: &Bytes, o1: U64, o2: U64) {
+  Vec<U64, 2>.loadBe(inp, o1).storeLe(out, o2)
+}
+
+export fun be8(out: &mut Bytes, inp: &Bytes) {
+  Vec<U8, 16>.loadBe(inp, 0).storeBe(out, 0)
+}
+
+export fun be256(out: &mut Bytes, inp: &Bytes, off: U64) {
+  Vec<U64, 4>.loadBe(inp, off).storeLe(out, 0)
+  Vec<U32, 8>.loadLe(inp, off).storeBe(out, 32)
+}
+
+export fun elems32(out: &mut Slice<U32>, s: &Slice<U32>, i: U64, j: U64) {
+  val v = Vec<U32, 4>.load(s, i)
+  (v +% Vec<U32, 4>.splat(1)).store(out, j)
+}
+
+export fun elems64(out: &mut Slice<U64>, s: &Slice<U64>, i: U64) {
+  Vec<U64, 4>.load(s, i).shuffle(3, 2, 1, 0).store(out, i)
+}
+
+export fun elems8(out: &mut Bytes, s: &Bytes, i: U64) {
+  Vec<U8, 16>.load(s, i).store(out, i)
+}
+
+// a fixed array: constant offsets need no check; a variable offset is checked
+export fun fixed(x: U32, off: U64): U32 {
+  var buf: Array<U8, 40> = [0u8; 40]
+  Vec<U32, 4>.splat(x).storeLe(buf, 0)
+  Vec<U32, 4>(1, 2, 3, 4).storeLe(buf, 24)
+  Vec<U32, 4>.loadLe(buf, 0).storeBe(buf, off)
+  val v = Vec<U32, 4>.loadLe(buf, 24)
+  val w = Vec<U32, 4>.loadLe(buf, 8)
+  v.lane(0) +% v.lane(3) +% w.lane(0) +% w.lane(2)
+}
+
+export fun fixedWords(x: U64, i: U64): U64 {
+  var ws: Array<U64, 6> = [1, 2, 3, 4, 5, 6]
+  val v = Vec<U64, 2>.load(ws, i)
+  (v +% Vec<U64, 2>.splat(x)).store(ws, 4)
+  ws[4] ^ ws[5] ^ ws[0]
+}
+
+// through a `sub` place: the sub is checked first, then the access inside it
+export fun viaSub(out: &mut Bytes, inp: &Bytes, o: U64, n: U64, off: U64) {
+  Vec<U8, 16>.loadLe(inp.sub(o, n), off).storeLe(out.sub(o, n), off)
+}
+
+fun bump(c: &mut U64): U64 {
+  c = c + 1
+  c
+}
+
+// the vector is evaluated first, then the offset (which changes `c` and may trap)
+export fun order(out: &mut Bytes, start: U64): U64 {
+  var c = start
+  Vec<U64, 2>(bump(c), bump(c)).storeLe(out, bump(c))
+  c
+}
+
+// a trapping offset expression traps before the bounds check
+export fun offTraps(out: &mut Bytes, a: U64, b: U64) {
+  Vec<U8, 16>.splat(1).storeLe(out, a + b)
+}

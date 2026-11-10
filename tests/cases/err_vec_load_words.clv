@@ -1,0 +1,1 @@
+export fun f(s: &Slice<U32>): U32 = Vec<U32, 4>.loadLe(s, 0).lane(0)

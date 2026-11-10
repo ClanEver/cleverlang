@@ -1,0 +1,1 @@
+`shuffle` on Vec<U32, 4> takes 4 indices, got 3

@@ -1,0 +1,532 @@
+"""Expected outputs of the Vector cases of SPEC-v1 (§7 vectors, §8 hardware intrinsics).
+Loaded by tools/gen_case_expects.py, which calls `register`.
+
+The lane models at the top of this file are the Python reference of every vector primitive.
+They are written from the table of §7.1, lane by lane over Python integers, and share no
+code with the compiler (`Clever/Prim/Vec.lean`). `tests/vec/gen.py` uses the same models
+for its generated per-type programs. Nothing here is derived from `clever run`.
+"""
+
+
+def mask(b):
+    return (1 << b) - 1
+
+
+def sgn(b, x):
+    """The two's-complement value of a `b`-bit lane."""
+    return x - (1 << b) if x >> (b - 1) else x
+
+
+def rotl(b, x, k):
+    k %= b
+    return ((x << k) | (x >> (b - k))) & mask(b)
+
+
+def sat(b, v):
+    return max(-(1 << (b - 1)), min((1 << (b - 1)) - 1, v))
+
+
+# lane functions: (bits, x, y) -> lane
+BIN = {
+    "+%": lambda b, x, y: (x + y) & mask(b),
+    "-%": lambda b, x, y: (x - y) & mask(b),
+    "*%": lambda b, x, y: (x * y) & mask(b),
+    "&": lambda b, x, y: x & y,
+    "|": lambda b, x, y: x | y,
+    "^": lambda b, x, y: x ^ y,
+    "eq": lambda b, x, y: mask(b) if x == y else 0,
+    "lt": lambda b, x, y: mask(b) if x < y else 0,
+    "mulHi": lambda b, x, y: (x * y) >> b,
+    "mulHiDbl": lambda b, x, y: sat(b, (2 * sgn(b, x) * sgn(b, y)) >> b) & mask(b),
+    "mulHiDblRound":
+        lambda b, x, y: sat(b, (2 * sgn(b, x) * sgn(b, y) + (1 << (b - 1))) >> b) & mask(b),
+}
+
+# constant shifts: (bits, x, k) -> lane
+SHIFT = {
+    "<<": lambda b, x, k: (x << k) & mask(b),
+    ">>": lambda b, x, k: x >> k,
+    "sar": lambda b, x, k: (sgn(b, x) >> k) & mask(b),
+    "rotl": rotl,
+    "rotr": lambda b, x, k: rotl(b, x, b - k % b),
+}
+
+
+def vbin(op, b, a, c):
+    return [BIN[op](b, x, y) for x, y in zip(a, c)]
+
+
+def vshift(op, b, a, k):
+    return [SHIFT[op](b, x, k) for x in a]
+
+
+def vnot(b, a):
+    return [x ^ mask(b) for x in a]
+
+
+def vmulwide(a, c, hi):
+    h = len(a) // 2
+    base = h if hi else 0
+    return [a[base + i] * c[base + i] for i in range(h)]
+
+
+def shuffle(a, idx):
+    return [a[i] for i in idx]
+
+
+def shuffle2(a, c, idx):
+    n = len(a)
+    return [a[i] if i < n else c[i - n] for i in idx]
+
+
+def to_bytes(b, v, be=False):
+    out = []
+    for x in v:
+        out += list(x.to_bytes(b // 8, "big" if be else "little"))
+    return out
+
+
+def of_bytes(b, bs, be=False):
+    k = b // 8
+    return [int.from_bytes(bytes(bs[i:i + k]), "big" if be else "little")
+            for i in range(0, len(bs), k)]
+
+
+def vfrom(b1, a, b2):
+    """`Vec<b2, M>.from(a)`: reinterpret the little-endian byte image."""
+    return of_bytes(b2, to_bytes(b1, a))
+
+
+def eor3(a, b, c):
+    return [x ^ y ^ z for x, y, z in zip(a, b, c)]
+
+
+def rax1(a, b):
+    return [x ^ rotl(64, y, 1) for x, y in zip(a, b)]
+
+
+def xar(a, b, k):
+    return [rotl(64, x ^ y, 64 - k % 64) for x, y in zip(a, b)]
+
+
+def bcax(a, b, c):
+    return [x ^ (y & (z ^ mask(64))) for x, y, z in zip(a, b, c)]
+
+
+def lcg_bytes(seed, n):
+    """`n` deterministic pseudo-random bytes (a 64-bit LCG, high byte of each step)."""
+    out, s = [], (seed * 0x9E3779B97F4A7C15 + 0x1234567) & mask(64)
+    for _ in range(n):
+        s = (s * 6364136223846793005 + 1442695040888963407) & mask(64)
+        out.append(s >> 56)
+    return out
+
+
+def edges(b):
+    """The edge lanes of SPEC-v1 §7.6: 0, 1, 2^b - 1, 2^(b-1) and its two neighbours."""
+    h = 1 << (b - 1)
+    return [0, 1, mask(b), h, h - 1, h + 1]
+
+
+def edge_vec(b, n, r):
+    e = edges(b)
+    return [e[(r + i) % len(e)] for i in range(n)]
+
+
+def register(m):
+    Trap, Out, OOB, OVF = m.Trap, m.Out, m.OOB, m.OVF
+    add, mul = m.add, m.mul
+    CASE = m.CASE
+    M32, M64 = mask(32), mask(64)
+
+    def ld(buf, off, b, n, be=False):
+        k = b // 8
+        if off > len(buf) or n * k > len(buf) - off:
+            raise Trap(OOB)
+        return of_bytes(b, buf[off:off + n * k], be)
+
+    def st(buf, off, b, v, be=False):
+        k = b // 8
+        if off > len(buf) or len(v) * k > len(buf) - off:
+            raise Trap(OOB)
+        buf[off:off + len(v) * k] = to_bytes(b, v, be)
+
+    def lde(s, i, n):
+        if i > len(s) or n > len(s) - i:
+            raise Trap(OOB)
+        return list(s[i:i + n])
+
+    def ste(s, i, v):
+        if i > len(s) or len(v) > len(s) - i:
+            raise Trap(OOB)
+        s[i:i + len(v)] = v
+
+    # ------------------------------------------------------------------ vec_ops
+
+    def cons32(out, x, y):
+        out = list(out)
+        st(out, 0, 32, [x, y, 7, (x + y) & M32])
+        st(out, 16, 32, [y] * 4)
+        return Out(None, ("out", out))
+
+    def table(b, n, ops):
+        """A function `(out, inp)`: load `a`, `b` (n lanes of b bits) from `inp` and store
+        `f(a, b)` for every `(f, bits)` of `ops` at consecutive offsets of the result size."""
+        def f(out, inp):
+            out = list(out)
+            size = b * n // 8
+            a = ld(inp, 0, b, n)
+            c = ld(inp, size, b, n)
+            off = 0
+            for g, rb in ops:
+                r = g(a, c)
+                st(out, off, rb, r)
+                off += len(r) * rb // 8
+            return Out(None, ("out", out))
+        return f
+
+    def B(op, b):
+        return (lambda a, c: vbin(op, b, a, c), b)
+
+    def S(op, b, k):
+        return (lambda a, c: vshift(op, b, a, k), b)
+
+    arith32 = table(32, 4, [B("+%", 32), B("-%", 32), B("*%", 32)])
+    bits32 = table(32, 4, [B("&", 32), B("|", 32), B("^", 32), (lambda a, c: vnot(32, a), 32)])
+    cmp32 = table(32, 4, [B("eq", 32), B("lt", 32)])
+    mul32 = table(32, 4, [B("mulHi", 32), (lambda a, c: vmulwide(a, c, False), 64),
+                          (lambda a, c: vmulwide(a, c, True), 64),
+                          B("mulHiDbl", 32), B("mulHiDblRound", 32)])
+    shuf32 = table(32, 4, [(lambda a, c: shuffle(a, [3, 3, 0, 1]), 32),
+                           (lambda a, c: shuffle2(a, c, [0, 4, 1, 5]), 32),
+                           (lambda a, c: shuffle2(a, c, [7, 7, 2, 2]), 32),
+                           (lambda a, c: shuffle(a, [0, 1, 2, 3]), 32)])
+
+    def shift32(out, inp):
+        out = list(out)
+        a = ld(inp, 0, 32, 4)
+        for off, (op, k) in enumerate([("<<", 5), (">>", 9), ("rotl", 7), ("rotr", 13),
+                                       ("sar", 4), ("<<", 0), ("sar", 31), ("rotl", 16),
+                                       ("rotr", 0), (">>", 31)]):
+            st(out, 16 * off, 32, vshift(op, 32, a, k))
+        return Out(None, ("out", out))
+
+    def lane32(inp, x):
+        a = ld(inp, 0, 32, 4)
+        w = list(a)
+        w[1] = x
+        return (a[3] + w[1] * 3 + a[0]) & M32
+
+    def with_lane32(out, inp, x):
+        out = list(out)
+        a = ld(inp, 0, 32, 4)
+        a[0] = x
+        a[3] = 9
+        st(out, 0, 32, a)
+        return Out(None, ("out", out))
+
+    def sel32(out, inp, c):
+        out = list(out)
+        a = ld(inp, 0, 32, 4)
+        b = ld(inp, 16, 32, 4)
+        st(out, 0, 32, a if c else b)
+        st(out, 16, 32, a if a[0] < b[0] else b)
+        return Out(None, ("out", out))
+
+    def sha3(out, inp):
+        out = list(out)
+        a, b, c = ld(inp, 0, 64, 2), ld(inp, 16, 64, 2), ld(inp, 32, 64, 2)
+        for i, r in enumerate([eor3(a, b, c), rax1(a, b), xar(a, b, 0), xar(a, b, 1),
+                               xar(a, b, 63), bcax(a, b, c)]):
+            st(out, 16 * i, 64, r)
+        return Out(None, ("out", out))
+
+    ops8 = table(8, 16, [B("+%", 8), B("-%", 8), B("*%", 8), S("<<", 8, 3), S(">>", 8, 3),
+                         S("rotl", 8, 1), S("rotr", 8, 3), S("sar", 8, 7), B("eq", 8),
+                         B("lt", 8), B("mulHi", 8), (lambda a, c: vmulwide(a, c, False), 16),
+                         (lambda a, c: vmulwide(a, c, True), 16),
+                         (lambda a, c: vnot(8, a), 8)])
+    ops16 = table(16, 8, [B("+%", 16), B("-%", 16), B("*%", 16), S("<<", 16, 9),
+                          S(">>", 16, 15), S("rotl", 16, 8), S("sar", 16, 1), B("eq", 16),
+                          B("lt", 16), B("mulHi", 16),
+                          (lambda a, c: vmulwide(a, c, False), 32),
+                          (lambda a, c: vmulwide(a, c, True), 32),
+                          B("mulHiDbl", 16), B("mulHiDblRound", 16)])
+    ops64 = table(64, 2, [B("+%", 64), B("-%", 64), B("*%", 64), S("<<", 64, 63),
+                          S(">>", 64, 33), S("rotl", 64, 45), S("sar", 64, 63), B("eq", 64),
+                          B("lt", 64), (lambda a, c: shuffle(a, [1, 0]), 64),
+                          (lambda a, c: shuffle2(a, c, [3, 0]), 64),
+                          (lambda a, c: [a[1], c[0]], 64)])
+    wide256 = table(32, 8, [B("+%", 32),
+                            (lambda a, c: vshift("rotl", 32, vbin("^", 32, a, c), 12), 32),
+                            (lambda a, c: vmulwide(a, c, False), 64),
+                            (lambda a, c: vmulwide(a, c, True), 64),
+                            (lambda a, c: shuffle(a, [7, 6, 5, 4, 3, 2, 1, 0]), 32),
+                            B("mulHiDblRound", 32), B("mulHi", 32),
+                            (lambda a, c: shuffle2(a, c, [0, 8, 1, 9, 2, 10, 3, 11]), 32)])
+    wide512 = table(64, 8, [B("+%", 64), B("*%", 64), S("rotr", 64, 19), B("lt", 64),
+                            (lambda a, c: vbin("mulHiDbl", 16, vfrom(64, a, 16),
+                                               vfrom(64, c, 16)), 16),
+                            (lambda a, c: shuffle(vfrom(64, a, 8), list(range(63, -1, -1))), 8)])
+
+    def pairs(b, n, seeds, nedge=6):
+        """Input buffers holding two vectors: random ones, then the edge lanes in every
+        position of both operands."""
+        size = b * n // 8
+        out = [lcg_bytes(s, 2 * size) for s in seeds]
+        for i in range(nedge):
+            for j in range(nedge):
+                out.append(to_bytes(b, edge_vec(b, n, i)) + to_bytes(b, edge_vec(b, n, j)))
+        return out
+
+    def calls(outlen, inputs):
+        return [[[0] * outlen, inp] for inp in inputs]
+
+    p32 = pairs(32, 4, [1, 2, 3])
+    CASE["vec_ops"] = [
+        ("cons32", cons32, [[[0] * 32, 1, 2], [[0] * 32, M32, M32], [[9] * 40, 0x80000000, 5],
+                            [[0] * 31, 1, 2], [[0] * 15, 1, 2]]),
+        ("arith32", arith32, calls(48, p32) + [[[0] * 47, p32[0]], [[0] * 48, p32[0][:31]]]),
+        ("bits32", bits32, calls(64, p32[:8])),
+        ("shift32", shift32, calls(160, p32[:9])),
+        ("cmp32", cmp32, calls(32, p32)),
+        ("mul32", mul32, calls(80, p32)),
+        ("lane32", lane32, [[p32[0], 5], [p32[1], M32], [p32[4], 0x55555556]]),
+        ("withLane32", with_lane32, [[[0] * 16, p32[0], 5], [[0] * 16, p32[1], M32]]),
+        ("shuf32", shuf32, calls(64, p32[:4])),
+        ("sel32", sel32, [[[0] * 32, p32[0], True], [[0] * 32, p32[0], False],
+                          [[0] * 32, p32[2], True], [[0] * 32, p32[5], False]]),
+        ("sha3", sha3, calls(96, [lcg_bytes(s, 48) for s in (11, 12, 13)] +
+                             [[0xFF] * 48, [0] * 16 + [0xFF] * 16 + [0x80] * 16])),
+        ("ops8", ops8, calls(224, pairs(8, 16, [21, 22]))),
+        ("ops16", ops16, calls(224, pairs(16, 8, [31, 32]))),
+        ("ops64", ops64, calls(192, pairs(64, 2, [41, 42]))),
+        ("wide256", wide256, calls(256, pairs(32, 8, [51, 52], 3))),
+        ("wide512", wide512, calls(384, pairs(64, 8, [61, 62], 3))),
+    ]
+
+    # ------------------------------------------------------------------ vec_mem
+
+    def load32(inp, off):
+        v = ld(inp, off, 32, 4)
+        return v[0] ^ rotl(32, v[1], 8) ^ rotl(32, v[2], 16) ^ rotl(32, v[3], 24)
+
+    def copy_le(out, inp, off):
+        out = list(out)
+        st(out, off, 8, ld(inp, off, 8, 16))
+        return Out(None, ("out", out))
+
+    def swap16(out, inp, off):
+        out = list(out)
+        st(out, off, 16, ld(inp, off, 16, 8, True))
+        return Out(None, ("out", out))
+
+    def swap32(out, inp, off):
+        out = list(out)
+        st(out, off, 32, ld(inp, off, 32, 4), True)
+        return Out(None, ("out", out))
+
+    def swap64(out, inp, o1, o2):
+        out = list(out)
+        st(out, o2, 64, ld(inp, o1, 64, 2, True))
+        return Out(None, ("out", out))
+
+    def be8(out, inp):
+        out = list(out)
+        st(out, 0, 8, ld(inp, 0, 8, 16, True), True)
+        return Out(None, ("out", out))
+
+    def be256(out, inp, off):
+        out = list(out)
+        st(out, 0, 64, ld(inp, off, 64, 4, True))
+        st(out, 32, 32, ld(inp, off, 32, 8), True)
+        return Out(None, ("out", out))
+
+    def elems32(out, s, i, j):
+        out = list(out)
+        v = lde(s, i, 4)
+        ste(out, j, [(x + 1) & M32 for x in v])
+        return Out(None, ("out", out))
+
+    def elems64(out, s, i):
+        out = list(out)
+        ste(out, i, shuffle(lde(s, i, 4), [3, 2, 1, 0]))
+        return Out(None, ("out", out))
+
+    def elems8(out, s, i):
+        out = list(out)
+        ste(out, i, lde(s, i, 16))
+        return Out(None, ("out", out))
+
+    def fixed(x, off):
+        buf = [0] * 40
+        st(buf, 0, 32, [x] * 4)
+        st(buf, 24, 32, [1, 2, 3, 4])
+        st(buf, off, 32, ld(buf, 0, 32, 4), True)
+        v = ld(buf, 24, 32, 4)
+        w = ld(buf, 8, 32, 4)
+        return (v[0] + v[3] + w[0] + w[2]) & M32
+
+    def fixed_words(x, i):
+        ws = [1, 2, 3, 4, 5, 6]
+        v = lde(ws, i, 2)
+        ste(ws, 4, [(y + x) & M64 for y in v])
+        return ws[4] ^ ws[5] ^ ws[0]
+
+    def sub(buf, o, n):
+        if o > len(buf) or n > len(buf) - o:
+            raise Trap(OOB)
+        return buf[o:o + n]
+
+    def via_sub(out, inp, o, n, off):
+        out = list(out)
+        v = ld(sub(inp, o, n), off, 8, 16)
+        window = sub(out, o, n)
+        st(window, off, 8, v)
+        out[o:o + n] = window
+        return Out(None, ("out", out))
+
+    def order(out, start):
+        out = list(out)
+        c = add(64, start, 1)
+        v0 = c
+        c = add(64, c, 1)
+        v1 = c
+        c = add(64, c, 1)
+        st(out, c, 64, [v0, v1])
+        return Out(c, ("out", out))
+
+    def off_traps(out, a, b):
+        out = list(out)
+        st(out, add(64, a, b), 8, [1] * 16)
+        return Out(None, ("out", out))
+
+    R40 = lcg_bytes(71, 40)
+    R80 = lcg_bytes(72, 80)
+    W8 = [1, 0xFFFFFFFF, 3, 0x80000000, 5, 6, 7, 8]
+    Q6 = [1, M64, 3, 1 << 63, 5, 6]
+    offs = [0, 1, 2, 3, 24]
+    CASE["vec_mem"] = [
+        ("load32", load32, [[R40, o] for o in offs + [25, 40, 41, M64]] + [[[], 0], [R40[:15], 0]]),
+        ("copyLe", copy_le, [[[0] * 40, R40, o] for o in offs + [25, M64]] +
+                            [[[0] * 20, R40, 3], [[0] * 20, R40, 4], [[0] * 20, R40, 5]]),
+        ("swap16", swap16, [[[0] * 40, R40, o] for o in offs + [25]]),
+        ("swap32", swap32, [[[0] * 40, R40, o] for o in offs + [25]]),
+        ("swap64", swap64, [[[0] * 40, R40, 0, 24], [[7] * 40, R40, 24, 1], [[0] * 40, R40, 3, 2],
+                            [[0] * 40, R40, 25, 0], [[0] * 40, R40, 0, 25]]),
+        ("be8", be8, [[[0] * 16, R40]]),
+        ("be256", be256, [[[0] * 64, R80, o] for o in [0, 1, 2, 3, 48, 49]] + [[[0] * 63, R80, 0]]),
+        ("elems32", elems32, [[[0] * 8, W8, 0, 0], [[0] * 8, W8, 4, 4], [[0] * 8, W8, 1, 3],
+                              [[0] * 8, W8, 5, 0], [[0] * 8, W8, 0, 5], [[0] * 8, W8, M64, 0],
+                              [[0] * 3, W8, 0, 0], [[0] * 8, W8, 8, 0]]),
+        ("elems64", elems64, [[[0] * 6, Q6, 0], [[0] * 6, Q6, 2], [[0] * 6, Q6, 3]]),
+        ("elems8", elems8, [[[0] * 40, R40, 0], [[0] * 40, R40, 24], [[0] * 40, R40, 25]]),
+        ("fixed", fixed, [[5, 0], [0xDEADBEEF, 8], [7, 12], [7, 24], [7, 25], [7, M64]]),
+        ("fixedWords", fixed_words, [[10, 0], [M64, 3], [1, 4], [1, 5], [1, M64]]),
+        ("viaSub", via_sub, [[[0] * 40, R40, 0, 40, 0], [[0] * 40, R40, 4, 20, 4],
+                             [[0] * 40, R40, 4, 20, 5], [[0] * 40, R40, 30, 11, 0],
+                             [[0] * 40, R40, 24, 16, 0], [[0] * 30, R40, 20, 16, 0],
+                             [[0] * 40, R40, 41, 0, 0]]),
+        ("order", order, [[[0] * 40, 0], [[0] * 40, 21], [[0] * 40, 22], [[0] * 40, M64 - 2],
+                          [[0] * 40, M64 - 1], [[0] * 40, M64]]),
+        ("offTraps", off_traps, [[[0] * 20, 1, 3], [[0] * 20, 2, 3], [[0] * 20, M64, 1]]),
+    ]
+
+    # ------------------------------------------------------------------ vec_arrays
+
+    def quarter(a, b, c, d):
+        a = vbin("+%", 32, a, b)
+        d = vshift("rotl", 32, vbin("^", 32, d, a), 16)
+        c = vbin("+%", 32, c, d)
+        b = vshift("rotl", 32, vbin("^", 32, b, c), 12)
+        a = vbin("+%", 32, a, b)
+        d = vshift("rotl", 32, vbin("^", 32, d, a), 8)
+        c = vbin("+%", 32, c, d)
+        b = vshift("rotl", 32, vbin("^", 32, b, c), 7)
+        return a, b, c, d
+
+    def quarters(out, inp, rounds):
+        out = list(out)
+        s = [ld(inp, 16 * i, 32, 4) for i in range(4)]
+        for _ in range(rounds):
+            s = quarter(*s)
+        for i in range(4):
+            st(out, 16 * i, 32, s[i])
+        return Out(None, ("out", out))
+
+    def state(out, inp, i, j):
+        out = list(out)
+        s = [ld(inp, 16 * k, 32, 4) for k in range(4)]
+        s[0] = vbin("+%", 32, s[0], s[1])
+        if i >= 4 or j >= 4:
+            raise Trap(OOB)
+        s[i] = vbin("^", 32, s[i], s[j])
+        s[2], s[3] = s[3], s[2]
+        for k in range(4):
+            st(out, 16 * k, 32, s[k])
+        return Out(None, ("out", out))
+
+    def sum_lanes(inp, i):
+        mm = [ld(inp, 0, 64, 2), ld(inp, 16, 64, 2)]
+        mm.append(vbin("+%", 64, mm[0], mm[1]))
+        if i >= 3:
+            raise Trap(OOB)
+        return (mm[i][0] + mm[i][1]) & M64
+
+    def pick(out, inp, k):
+        out = list(out)
+        a, b = ld(inp, 0, 16, 8), ld(inp, 16, 16, 8)
+        r = vbin("+%", 16, a, b) if k < 2 else vbin("-%", 16, a, b)
+        if k == 0:
+            pass
+        elif k == 1:
+            r = vbin("^", 16, r, a)
+        elif k == 2:
+            r = vnot(16, r)
+        else:
+            r = a if k == 3 else b
+        st(out, 0, 16, r)
+        return Out(None, ("out", out))
+
+    R64 = lcg_bytes(81, 64)
+    CASE["vec_arrays"] = [
+        ("quarters", quarters, [[[0] * 64, R64, r] for r in (0, 1, 2, 20)] +
+                               [[[0] * 64, R64[:63], 1], [[0] * 63, R64, 1]]),
+        ("state", state, [[[0] * 64, R64, i, j] for i, j in
+                          [(0, 0), (1, 2), (3, 0), (2, 3), (4, 0), (0, 4), (M64, 0)]]),
+        ("sumLanes", sum_lanes, [[R64, i] for i in (0, 1, 2, 3, M64)]),
+        ("pick", pick, [[[0] * 16, R64, k] for k in (0, 1, 2, 3, 4, M32)]),
+    ]
+
+    # ------------------------------------------------------------------ vec_from
+
+    def from_fn(b1, b2):
+        def f(out, s):
+            out = list(out)
+            ste(out, 0, vfrom(b1, lde(s, 0, 128 // b1), b2))
+            return Out(None, ("out", out))
+        return f
+
+    def wide(out, s):
+        out = list(out)
+        ste(out, 0, vfrom(16, lde(s, 0, 16), 64))
+        ste(out, 4, vfrom(16, lde(s, 0, 32), 64))
+        return Out(None, ("out", out))
+
+    def lanes(b, seed, n):
+        return of_bytes(b, lcg_bytes(seed, n * b // 8))
+
+    cs = []
+    for b1 in (8, 16, 32, 64):
+        for b2 in (8, 16, 32, 64):
+            if b1 != b2:
+                n1, n2 = 128 // b1, 128 // b2
+                cs.append((f"from{b1}to{b2}", from_fn(b1, b2),
+                           [[[0] * n2, lanes(b1, 90 + b1 + b2, n1)],
+                            [[0] * n2, edge_vec(b1, n1, 1)],
+                            [[0] * n2, list(range(1, n1 + 1))],
+                            [[0] * (n2 - 1), list(range(1, n1 + 1))],
+                            [[0] * n2, list(range(1, n1))]]))
+    cs.append(("wide", wide, [[[0] * 12, lanes(16, 99, 32)], [[0] * 12, lanes(16, 98, 31)],
+                              [[0] * 11, lanes(16, 97, 32)]]))
+    CASE["vec_from"] = cs

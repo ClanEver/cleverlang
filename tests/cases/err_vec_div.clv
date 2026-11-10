@@ -1,0 +1,1 @@
+fun f(a: Vec<U32, 4>, b: Vec<U32, 4>): Vec<U32, 4> = a / b

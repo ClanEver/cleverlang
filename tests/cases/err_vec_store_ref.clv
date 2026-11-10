@@ -1,0 +1,1 @@
+export fun f(b: &Bytes) { Vec<U8, 16>.splat(1).storeLe(b, 0) }

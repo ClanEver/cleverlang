@@ -1,0 +1,55 @@
+// `Vec<U, M>.from(a)` between every pair of lane widths (SPEC-v1 §7.1): a reinterpretation
+// of the little-endian byte image. The input is built from lanes, so the lane order is visible.
+
+export fun from8to16(out: &mut Slice<U16>, s: &Slice<U8>) {
+  Vec<U16, 8>.from(Vec<U8, 16>.load(s, 0)).store(out, 0)
+}
+
+export fun from8to32(out: &mut Slice<U32>, s: &Slice<U8>) {
+  Vec<U32, 4>.from(Vec<U8, 16>.load(s, 0)).store(out, 0)
+}
+
+export fun from8to64(out: &mut Slice<U64>, s: &Slice<U8>) {
+  Vec<U64, 2>.from(Vec<U8, 16>.load(s, 0)).store(out, 0)
+}
+
+export fun from16to8(out: &mut Slice<U8>, s: &Slice<U16>) {
+  Vec<U8, 16>.from(Vec<U16, 8>.load(s, 0)).store(out, 0)
+}
+
+export fun from16to32(out: &mut Slice<U32>, s: &Slice<U16>) {
+  Vec<U32, 4>.from(Vec<U16, 8>.load(s, 0)).store(out, 0)
+}
+
+export fun from16to64(out: &mut Slice<U64>, s: &Slice<U16>) {
+  Vec<U64, 2>.from(Vec<U16, 8>.load(s, 0)).store(out, 0)
+}
+
+export fun from32to8(out: &mut Slice<U8>, s: &Slice<U32>) {
+  Vec<U8, 16>.from(Vec<U32, 4>.load(s, 0)).store(out, 0)
+}
+
+export fun from32to16(out: &mut Slice<U16>, s: &Slice<U32>) {
+  Vec<U16, 8>.from(Vec<U32, 4>.load(s, 0)).store(out, 0)
+}
+
+export fun from32to64(out: &mut Slice<U64>, s: &Slice<U32>) {
+  Vec<U64, 2>.from(Vec<U32, 4>.load(s, 0)).store(out, 0)
+}
+
+export fun from64to8(out: &mut Slice<U8>, s: &Slice<U64>) {
+  Vec<U8, 16>.from(Vec<U64, 2>.load(s, 0)).store(out, 0)
+}
+
+export fun from64to16(out: &mut Slice<U16>, s: &Slice<U64>) {
+  Vec<U16, 8>.from(Vec<U64, 2>.load(s, 0)).store(out, 0)
+}
+
+export fun from64to32(out: &mut Slice<U32>, s: &Slice<U64>) {
+  Vec<U32, 4>.from(Vec<U64, 2>.load(s, 0)).store(out, 0)
+}
+
+export fun wide(out: &mut Slice<U64>, s: &Slice<U16>) {
+  Vec<U64, 4>.from(Vec<U16, 16>.load(s, 0)).store(out, 0)
+  Vec<U64, 8>.from(Vec<U8, 64>.from(Vec<U32, 16>.from(Vec<U16, 32>.load(s, 0)))).store(out, 4)
+}

@@ -1,0 +1,187 @@
+// Vector operations (SPEC-v1 §7.1): every row of the table on Vec<U32, 4>, and the rows
+// whose meaning depends on the lane width on U8, U16 and U64 lanes and on 256- and 512-bit
+// vectors. Operands come from a byte buffer; results go to one.
+
+const K13: U32 = 13
+
+fun a32(inp: &Bytes): Vec<U32, 4> = Vec<U32, 4>.loadLe(inp, 0)
+fun b32(inp: &Bytes): Vec<U32, 4> = Vec<U32, 4>.loadLe(inp, 16)
+
+export fun cons32(out: &mut Bytes, x: U32, y: U32) {
+  Vec<U32, 4>(x, y, 7, x +% y).storeLe(out, 0)
+  Vec<U32, 4>.splat(y).storeLe(out, 16)
+}
+
+export fun arith32(out: &mut Bytes, inp: &Bytes) {
+  val a = a32(inp)
+  val b = b32(inp)
+  (a +% b).storeLe(out, 0)
+  (a -% b).storeLe(out, 16)
+  (a *% b).storeLe(out, 32)
+}
+
+export fun bits32(out: &mut Bytes, inp: &Bytes) {
+  val a = a32(inp)
+  val b = b32(inp)
+  (a & b).storeLe(out, 0)
+  (a | b).storeLe(out, 16)
+  (a ^ b).storeLe(out, 32)
+  (~a).storeLe(out, 48)
+}
+
+export fun shift32(out: &mut Bytes, inp: &Bytes) {
+  val a = a32(inp)
+  (a << 5).storeLe(out, 0)
+  (a >> 9).storeLe(out, 16)
+  rotl(a, 7).storeLe(out, 32)
+  rotr(a, K13).storeLe(out, 48)
+  sar(a, 4).storeLe(out, 64)
+  (a << 0).storeLe(out, 80)
+  sar(a, 31).storeLe(out, 96)
+  rotl(a, 16).storeLe(out, 112)
+  rotr(a, 0).storeLe(out, 128)
+  (a >> 31).storeLe(out, 144)
+}
+
+export fun cmp32(out: &mut Bytes, inp: &Bytes) {
+  val a = a32(inp)
+  val b = b32(inp)
+  a.eq(b).storeLe(out, 0)
+  a.lt(b).storeLe(out, 16)
+}
+
+export fun mul32(out: &mut Bytes, inp: &Bytes) {
+  val a = a32(inp)
+  val b = b32(inp)
+  mulHi(a, b).storeLe(out, 0)
+  mulWideLo(a, b).storeLe(out, 16)
+  mulWideHi(a, b).storeLe(out, 32)
+  mulHiDbl(a, b).storeLe(out, 48)
+  mulHiDblRound(a, b).storeLe(out, 64)
+}
+
+export fun lane32(inp: &Bytes, x: U32): U32 {
+  val a = a32(inp)
+  a.lane(3) +% a.withLane(1, x).lane(1) *% 3 +% a.lane(0)
+}
+
+export fun withLane32(out: &mut Bytes, inp: &Bytes, x: U32) {
+  a32(inp).withLane(0, x).withLane(3, 9).storeLe(out, 0)
+}
+
+export fun shuf32(out: &mut Bytes, inp: &Bytes) {
+  val a = a32(inp)
+  val b = b32(inp)
+  a.shuffle(3, 3, 0, 1).storeLe(out, 0)
+  shuffle2(a, b, 0, 4, 1, 5).storeLe(out, 16)
+  shuffle2(a, b, 7, 7, 2, 2).storeLe(out, 32)
+  a.shuffle(0, 1, 2, 3).storeLe(out, 48)
+}
+
+export fun sel32(out: &mut Bytes, inp: &Bytes, c: Bool) {
+  val a = a32(inp)
+  val b = b32(inp)
+  select(c, a, b).storeLe(out, 0)
+  select(a.lane(0) < b.lane(0), a, b).storeLe(out, 16)
+}
+
+export fun sha3(out: &mut Bytes, inp: &Bytes) {
+  val a = Vec<U64, 2>.loadLe(inp, 0)
+  val b = Vec<U64, 2>.loadLe(inp, 16)
+  val c = Vec<U64, 2>.loadLe(inp, 32)
+  eor3(a, b, c).storeLe(out, 0)
+  rax1(a, b).storeLe(out, 16)
+  xar(a, b, 0).storeLe(out, 32)
+  xar(a, b, 1).storeLe(out, 48)
+  xar(a, b, 63).storeLe(out, 64)
+  bcax(a, b, c).storeLe(out, 80)
+}
+
+// U8 lanes
+export fun ops8(out: &mut Bytes, inp: &Bytes) {
+  val a = Vec<U8, 16>.loadLe(inp, 0)
+  val b = Vec<U8, 16>.loadLe(inp, 16)
+  (a +% b).storeLe(out, 0)
+  (a -% b).storeLe(out, 16)
+  (a *% b).storeLe(out, 32)
+  (a << 3).storeLe(out, 48)
+  (a >> 3).storeLe(out, 64)
+  rotl(a, 1).storeLe(out, 80)
+  rotr(a, 3).storeLe(out, 96)
+  sar(a, 7).storeLe(out, 112)
+  a.eq(b).storeLe(out, 128)
+  a.lt(b).storeLe(out, 144)
+  mulHi(a, b).storeLe(out, 160)
+  mulWideLo(a, b).storeLe(out, 176)
+  mulWideHi(a, b).storeLe(out, 192)
+  (~a).storeLe(out, 208)
+}
+
+// U16 lanes
+export fun ops16(out: &mut Bytes, inp: &Bytes) {
+  val a = Vec<U16, 8>.loadLe(inp, 0)
+  val b = Vec<U16, 8>.loadLe(inp, 16)
+  (a +% b).storeLe(out, 0)
+  (a -% b).storeLe(out, 16)
+  (a *% b).storeLe(out, 32)
+  (a << 9).storeLe(out, 48)
+  (a >> 15).storeLe(out, 64)
+  rotl(a, 8).storeLe(out, 80)
+  sar(a, 1).storeLe(out, 96)
+  a.eq(b).storeLe(out, 112)
+  a.lt(b).storeLe(out, 128)
+  mulHi(a, b).storeLe(out, 144)
+  mulWideLo(a, b).storeLe(out, 160)
+  mulWideHi(a, b).storeLe(out, 176)
+  mulHiDbl(a, b).storeLe(out, 192)
+  mulHiDblRound(a, b).storeLe(out, 208)
+}
+
+// U64 lanes
+export fun ops64(out: &mut Bytes, inp: &Bytes) {
+  val a = Vec<U64, 2>.loadLe(inp, 0)
+  val b = Vec<U64, 2>.loadLe(inp, 16)
+  (a +% b).storeLe(out, 0)
+  (a -% b).storeLe(out, 16)
+  (a *% b).storeLe(out, 32)
+  (a << 63).storeLe(out, 48)
+  (a >> 33).storeLe(out, 64)
+  rotl(a, 45).storeLe(out, 80)
+  sar(a, 63).storeLe(out, 96)
+  a.eq(b).storeLe(out, 112)
+  a.lt(b).storeLe(out, 128)
+  a.shuffle(1, 0).storeLe(out, 144)
+  shuffle2(a, b, 3, 0).storeLe(out, 160)
+  Vec<U64, 2>(a.lane(1), b.lane(0)).storeLe(out, 176)
+}
+
+// 256-bit vectors
+export fun wide256(out: &mut Bytes, inp: &Bytes) {
+  val a = Vec<U32, 8>.loadLe(inp, 0)
+  val b = Vec<U32, 8>.loadLe(inp, 32)
+  (a +% b).storeLe(out, 0)
+  rotl(a ^ b, 12).storeLe(out, 32)
+  mulWideLo(a, b).storeLe(out, 64)
+  mulWideHi(a, b).storeLe(out, 96)
+  a.shuffle(7, 6, 5, 4, 3, 2, 1, 0).storeLe(out, 128)
+  mulHiDblRound(a, b).storeLe(out, 160)
+  mulHi(a, b).storeLe(out, 192)
+  shuffle2(a, b, 0, 8, 1, 9, 2, 10, 3, 11).storeLe(out, 224)
+}
+
+// 512-bit vectors
+export fun wide512(out: &mut Bytes, inp: &Bytes) {
+  val a = Vec<U64, 8>.loadLe(inp, 0)
+  val b = Vec<U64, 8>.loadLe(inp, 64)
+  (a +% b).storeLe(out, 0)
+  (a *% b).storeLe(out, 64)
+  rotr(a, 19).storeLe(out, 128)
+  a.lt(b).storeLe(out, 192)
+  val c = Vec<U16, 32>.from(a)
+  val d = Vec<U16, 32>.from(b)
+  mulHiDbl(c, d).storeLe(out, 256)
+  Vec<U8, 64>.from(a).shuffle(63, 62, 61, 60, 59, 58, 57, 56, 55, 54, 53, 52, 51, 50, 49, 48,
+    47, 46, 45, 44, 43, 42, 41, 40, 39, 38, 37, 36, 35, 34, 33, 32,
+    31, 30, 29, 28, 27, 26, 25, 24, 23, 22, 21, 20, 19, 18, 17, 16,
+    15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0).storeLe(out, 320)
+}
