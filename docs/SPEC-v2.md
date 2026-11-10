@@ -1111,7 +1111,7 @@ the ghost `requires` code depends on it); `fold` every folding pass (constant an
 folding, guard removal by intervals and the fact set); `facts` only the fact-set decisions
 inside folding (SPEC-v1 §6.5); `linear` the §1 engine; `promote` stack-slot promotion;
 `expand` the unrolling of small literal loops in Lower (C and both wasm routes); `sched`
-the §6 pass, which reads `opts.on "sched"` (accepted, and without effect, until §6 lands).
+the §6 scheduler on the C path (`Options.sched`).
 `ablate.py` times the region (else the whole process), adds an instruction-count ratio
 where counters exist, prints each build's static trap sites, and fails when a build prints a
 different result than the baseline.
@@ -1186,7 +1186,7 @@ Optional fields: `metric` (`static`: `trap-sites` (default), `asm:CLASS`, `bytes
 
 A value worse than `value` by more than the tolerance fails (exit 1) and names the entry. A
 value better by more than the tolerance passes and prints `improved: re-pin <name>`.
-`tests/run.sh` runs the `static` and `count` kinds.
+`tests/run.sh` runs the `static` and `count` kinds (not yet: see §11, `tools`).
 
 ### 7.6 Proven, tested
 
@@ -1427,17 +1427,24 @@ a dated line here, as in SPEC-v1 §17.
   wasm-c stays unscheduled (§6.4: not measured).
 - 2026-11-10 (`tools`): §7 implemented: `--opt-off`, `--count-checks`, `clever profile`,
   `clever asm`, `tools/{measure,perf_expect,ablate}.py`, `runtime/clever_prof.{c,h}`,
-  `tests/tools/profile.sh`; `tests/run.sh` evaluates the `static` and `count` pins. Changed
-  while implementing: `clever profile` and `clever asm` are thin Lean commands that run
-  `tools/measure.py` (§7.1); `check_asm.py` has no instruction classes, so §7.4 now names
-  them; §7.2 says what each phase name turns off (`inline` leaves `inline fun`s and
-  `requires` wrappers inlined; `sched` is accepted before §6 lands); §7.3 places the counter
-  before the guard's `if` and adds `clv_counts_reset` / `clv_counts_freeze`; §7.5 gains
-  `setup`, `stdout`, `metric`, `fn`, `better` and states which tolerances are relative. The
-  vesta count pin moved from `msm_census.py` to the counting build (same value, 1,149,577),
-  and `tests/perf/expect/vesta.toml` pins the §10 per-function numbers. Measured in the
-  OrbStack Linux VM on the M5 Max: there `perf_event_open` gives `ENOENT` for instructions
-  and cycles, so `instructions` pins are skipped; `task-clock` works.
+  `tests/tools/profile.sh`. Changed while implementing: `clever profile` and `clever asm`
+  are thin Lean commands that run `tools/measure.py` (§7.1); `check_asm.py` has no
+  instruction classes, so §7.4 now names them; §7.2 says what each phase name turns off
+  (`inline` leaves `inline fun`s and `requires` wrappers inlined; `sched` folds into the
+  `Options.sched` flag of §6); §7.3 places the counter before the guard's `if` and adds
+  `clv_counts_reset` / `clv_counts_freeze`; §7.5 gains `setup`, `stdout`, `metric`, `fn`,
+  `better` and states which tolerances are relative. The vesta count pin moved from
+  `msm_census.py` to the counting build (same value, 1,149,577), and
+  `tests/perf/expect/vesta.toml` pins the §10 per-function numbers. Measured in the OrbStack
+  Linux VM on the M5 Max: there `perf_event_open` gives `ENOENT` for instructions and
+  cycles, so `instructions` pins are skipped; `task-clock` works. Not done: `tests/run.sh`
+  does not run the pins yet. When `tools` landed, two `checks.toml` pins failed: static trap
+  sites of `pasta.clv` 10 → 13 and of `vesta.clv` 118 → 121, the three `requires` guards of
+  `const fun pastaShape`, which `generics` (`d1c6d50`) emits as an ordinary function that
+  nothing calls at run time (the check runs at compile time); every count pin is unchanged.
+  The pins are not re-pinned to the worse values by `tools`: the owner of the change decides
+  (drop uncalled `const fun` bodies, or re-pin with the reason). Then `python3
+  tools/perf_expect.py --kinds static,count` goes into `tests/run.sh`.
 
 ---
 

@@ -44,9 +44,9 @@ value worse than `value` by more than the tolerance fails (exit 1) and names the
 better by more than the tolerance passes and prints `improved: re-pin <name>`. `better =
 "exact"` fails on any difference beyond the tolerance.
 
-Without --kinds, every kind but time-ratio runs (time-ratio needs --timed). tests/run.sh
-runs `--kinds static,count`. `--opt-off P` adds `--opt-off P` to every build: the self-test
-plants a regression with it (tests/tools/perf_expect.sh).
+Without --kinds, every kind but time-ratio runs (time-ratio needs --timed). Meant for
+`--kinds static,count` in tests/run.sh; not there yet (SPEC-v2 §11, `tools`). `--opt-off P`
+adds `--opt-off P` to every build: tests/tools/profile.sh plants a regression with it.
 """
 import glob
 import json

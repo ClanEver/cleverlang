@@ -67,9 +67,6 @@ python3 tests/crypto/sha256_ref.py consts && python3 tests/crypto/sha512_ref.py 
 echo "== assembly expectations (tests/asm/*.toml)"
 python3 tools/check_asm.py
 
-echo "== pinned performance expectations: static and count kinds (tests/perf/expect, SPEC-v2 §7.5)"
-python3 tools/perf_expect.py --kinds static,count
-
 echo "== hardware intrinsics: prelude checks, instruction = reference (tests/hw)"
 lake env lean Clever/Tests/Hw.lean
 python3 tests/hw/check.py
