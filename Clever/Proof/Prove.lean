@@ -280,7 +280,10 @@ def cmdTrust (file : String) (manifest : Option String) (target : Option String)
       g == f.name || g == Core.implName f.name).map (·.2)
     let notUsed := built.notes.notUsed.filter fun (l, _) =>
       (List.range f.ensures.length).any fun k => l == Core.ensuresName f.name k
-    if f.ensures.isEmpty && remaining.isEmpty && removed.isEmpty && assumed.isEmpty then continue
+    let sched := built.sched.filter fun l =>
+      (l.func == f.name || l.func == Core.implName f.name) && l.regions + l.skipped > 0
+    if f.ensures.isEmpty && remaining.isEmpty && removed.isEmpty && assumed.isEmpty &&
+      sched.isEmpty then continue
     IO.println s!"function {f.name}  ({file}:{f.pos.line})"
     for (e, k) in f.ensures.zipIdx do
       let name := Core.ensuresName f.name k
@@ -294,6 +297,9 @@ def cmdTrust (file : String) (manifest : Option String) (target : Option String)
       IO.println s!"  assumptions emitted        {"; ".intercalate assumed.eraseDups}"
     for (l, why) in notUsed do
       IO.println s!"              not used       {l}  proven, not used: {why}"
+    for l in sched do
+      IO.println (s!"  schedule    reordered      {l.regions} regions ({l.items} items), validated" ++
+        (if l.skipped > 0 then s!"; {l.skipped} over {Flow.Sched.maxRegion} items left as written" else ""))
   IO.println ""
   for f in core.funcs.filter (·.isExtern) do
     IO.println (s!"assumed     extern {f.name}: its implementation and its result" ++
@@ -305,6 +311,9 @@ def cmdTrust (file : String) (manifest : Option String) (target : Option String)
   for f in core.funcs.filter (fun f => f.isExport && f.params.any (·.mode != .own)) do
     IO.println s!"assumed     host of export {f.name}: valid, non-overlapping buffers; discard `&mut` memory (and the wasm instance) after a trap"
   IO.println "noalias     ownership checker (tested), host (assumed)"
+  unless built.sched.isEmpty do
+    IO.println ("checked     scheduled order (SPEC-v2 §6): every reordered region validated against " ++
+      "the dependency table at compile time (tested validator; pure scalar reordering proven)")
   match manifest with
   | some m => IO.println s!"manifest    {m}: not re-verified (run `clever prove --verify {m}`)"
   | none => pure ()

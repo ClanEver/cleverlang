@@ -37,6 +37,11 @@ compares optimized code against an unoptimized oracle.
   their trap guards re-guarded (`ifConvert`). See
   [PERF.md](PERF.md#the-two-wasm-routes). These steps serve the direct emitter
   (`clever wasm --direct`), the reference path; the default `clever wasm` goes through LLVM.
+- **C only: scheduling** (`Flow/Sched.lean`, SPEC-v2 §6, after `Optimize` and before
+  `Legalize`): list scheduling of each straight-line region by latency height, interleaving
+  independent chains; inlined calls move whole. Every reordered function is checked by an
+  independent translation validator (`Flow/SchedCheck.lean`) before the C is printed.
+  `--opt-off sched` turns it off; `tests/sched/bench.py` measures it on X25519.
 
 Wasm originally kept every loop rolled: on the original branch, aggressive expansion grew
 the Poseidon2 module from 8,765 to 27,231 bytes for little speed. On `perf/direct-wasm`,
