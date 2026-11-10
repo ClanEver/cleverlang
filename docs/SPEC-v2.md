@@ -1058,7 +1058,8 @@ Owner: `tools`.
 ### 7.1 `clever profile`
 
 ```
-clever profile F.clv --driver D.c [--samples N] [--hz 1000] [--json] [-- driver args]
+clever profile F.clv --driver D.c [--samples N] [--hz 1000] [--json] [--opt-off P1,P2]
+               [--cc-flags "-O3 ..."] [-- driver args]
 ```
 
 Builds `clever c F.clv` and the driver with clang `-O3` plus `runtime/clever_prof.c`, runs
@@ -1083,7 +1084,17 @@ the program `N` times as fresh processes (default 5) and prints per run and medi
 
 The driver calls exports through their C signatures (as `bench/crypto/pasta/msm.c` does).
 The driver can bracket the region of interest with `clv_prof_begin()` /
-`clv_prof_end()`; counters and samples then cover only that region.
+`clv_prof_end()` (`runtime/clever_prof.h`); counters, samples and a region wall time then
+cover only that region, while wall, CPU and RSS stay whole-process numbers from the parent.
+
+Implementation: `clever profile` (and `clever asm`, §7.4) run `tools/measure.py` from the
+checkout (`$CLEVER_HOME`, else three directories above the binary) with `$CLEVER` naming the
+binary; process handling, rusage and disassembly are simpler there than in Lean. The runtime
+is active only when `CLEVER_PROF_OUT` names its report file; it writes the counters (each a
+value or the reason it is missing), the sorted program counters, and for each distinct
+counter the object `dladdr` names, so samples in shared libraries are attributed to the
+library, and the runtime address of `clv_prof_begin`, from which the tool computes the
+ASLR slide against the binary's `nm` table.
 
 ### 7.2 Phase ablation
 
@@ -1094,6 +1105,17 @@ that the phase would have removed; it never disables a check. `tools/ablate.py F
 them alternating in one session with `clever profile`, and prints each phase's effect as a
 paired median ratio with the load average.
 
+What each name turns off (`Flow.Optimize.Options.off`; `run --target c|wasm` takes it too):
+`inline` the heuristic inliner (`inline fun`s and `requires` wrappers are still inlined:
+the ghost `requires` code depends on it); `fold` every folding pass (constant and interval
+folding, guard removal by intervals and the fact set); `facts` only the fact-set decisions
+inside folding (SPEC-v1 §6.5); `linear` the §1 engine; `promote` stack-slot promotion;
+`expand` the unrolling of small literal loops in Lower (C and both wasm routes); `sched`
+the §6 pass, which reads `opts.on "sched"` (accepted, and without effect, until §6 lands).
+`ablate.py` times the region (else the whole process), adds an instruction-count ratio
+where counters exist, prints each build's static trap sites, and fails when a build prints a
+different result than the baseline.
+
 ### 7.3 Counting build
 
 `clever c --count-checks` adds, before every surviving guard, an increment of a per-site
@@ -1102,6 +1124,15 @@ reason, count). It also counts function entries. The counts are deterministic (t
 macOS and in the VM for the same inputs) and are what `clever checks --counts` reads. A
 counting build is never used for timing.
 
+Precisely: a guard is an `ite` with a `trap` directly in a branch; the increments of its
+sites come right before the `if`, so a count is the number of times the condition was
+evaluated (an unguarded `trap` ends the process and is not counted). The file is
+`$CLEVER_COUNTS` if set; it holds `{"sites": [{site, line, col, reason, text, func,
+inlinedFrom, count}], "functions": [{name, entries}]}`, site ids being those of `clever
+checks --json` for the same build. The build exports `clv_counts_reset()` and
+`clv_counts_freeze()`; `clv_prof_begin` / `clv_prof_end` call them, so one driver brackets
+its region for both a profile and a count. Only `clever c` has a counting build.
+
 ### 7.4 Assembly diff
 
 ```
@@ -1109,9 +1140,12 @@ clever asm F.clv --fn NAME [--cc-flags ...] [--against OBJ_OR_LIB:SYMBOL] [--ful
 ```
 
 Compiles with clang, disassembles with `llvm-objdump` (both systems), and prints for the
-function an instruction histogram in the classes of `tools/check_asm.py` (multiplies,
-`umulh`/`smulh`, add/sub with carry, loads, stores, branches, `csel`/`cset`, total) and its
-size. With `--against`, the same for a baseline symbol in an object file or static library
+function an instruction histogram in the classes `mul` (low multiplies), `mulhi`
+(`umulh`/`smulh`), `carry` (add/sub with carry), `load`, `store`, `branch`, `select`
+(`csel`/`cset` family), `simd` and `total`, and its size in bytes. (`tools/check_asm.py`
+counts mnemonics and has no classes; the classes are defined in `tools/measure.py`, for
+aarch64 and, roughly, x86-64.) `NAME` is the Clever name; a static function that clang
+inlined everywhere has no symbol, and the tool says so. With `--against`, the same for a baseline symbol in an object file or static library
 (for example a Rust crate's `.a`), side by side with differences; `--full` adds an aligned
 listing. Used to compare against AWS-LC, s2n-bignum or Zakura code paths.
 
@@ -1124,11 +1158,21 @@ listing. Used to compare against AWS-LC, s2n-bignum or Zakura code paths.
 name   = "vesta msm 2048 c=9 check executions"
 kind   = "count"                          # static | count | instructions | time-ratio
 build  = "clever c --count-checks lib/crypto/vesta.clv"
-driver = "tests/perf/drivers/msm_counts.c"
-args   = ["2048", "9"]
-value  = 4668802
+driver = "tests/perf/drivers/vesta_msm.c"
+setup  = "python3 bench/crypto/pasta/msm_census.py --data-only --n 2048"
+args   = ["{setup}", "2048", "9"]         # {setup}: the last line the setup command prints
+stdout = "{setup}.expect"                 # the driver's output must equal the model's
+value  = 1149577
 tolerance = 0                             # counts are exact
 ```
+
+Optional fields: `metric` (`static`: `trap-sites` (default), `asm:CLASS`, `bytes`;
+`count`: `executions` (default), `entries`), `fn` (one Clever function), `cc_flags`,
+`better` (`lower` (default), `higher`, `exact`), `arch` (asm metrics), and for `time-ratio`
+`samples`, `baseline_build`, `baseline_driver`, `baseline_args`, `baseline_cc_flags` or
+`baseline_cmd`. `tolerance` is absolute for `static` and `count`, relative for
+`instructions` (default 0.01) and `time-ratio` (default and minimum 0.05). The header of
+`tools/perf_expect.py` is the reference.
 
 `tools/perf_expect.py [--timed] [FILES]` evaluates them. Kinds:
 
@@ -1149,7 +1193,9 @@ value better by more than the tolerance passes and prints `improved: re-pin <nam
 Tools; tested. Their own tests: `tests/tools/profile.sh` (a driver with a known hot function
 gets most samples; RSS of a driver that touches 64 MiB is at least that), `count` builds of
 `tests/cases/chk_*` against hand-counted values, `perf_expect.py` failing on a planted
-regression (`--opt-off linear` raises the vesta count).
+regression (`--opt-off linear` raises the vesta count). `tests/tools/profile.sh` runs all of
+them, plus `clever asm` on `add4` and an `ablate.py` run; it is not part of `tests/run.sh`
+(it times things), which runs only the `static` and `count` pins.
 
 ---
 
@@ -1194,7 +1240,7 @@ compiles to `not implemented yet: <construct>`.
 | `views` | `tests/cases/{view,err_view}_*`, `tools/expects/views.py`, `Clever/Tests/ViewsProofs.lean` |
 | `loops` | `Clever/Tests/LoopsProofs.lean`, `tests/cases/{loop,err_loop}_*`, `tools/expects/loops.py` |
 | `sched` | `Clever/Flow/{Sched,SchedCheck,SchedProofs}.lean`, `Clever/Tests/Sched.lean`, `tests/cases/{lanes,err_lanes}_*`, `tests/sched/x25519_textbook.clv` |
-| `tools` | `Clever/Cli/Measure.lean` (`profile`, `asm`), `runtime/clever_prof.{c,h}`, `tools/{ablate,perf_expect}.py`, `tests/perf/drivers/`, `tests/tools/profile.sh` |
+| `tools` | `Clever/Cli/Measure.lean` (`profile`, `asm`), `runtime/clever_prof.{c,h}`, `tools/{measure,ablate,perf_expect}.py`, `tests/perf/drivers/`, `tests/tools/profile.{sh,py}`, `tests/tools/cases/{prof_hot,counts_*}` |
 
 ### 9.2 Shared files
 
@@ -1379,6 +1425,19 @@ a dated line here, as in SPEC-v1 §17.
   with and without the pass: 1.021 (tie; load average 36). Not done: the batch inversion
   of `vesta.clv` is not rewritten with `lanes for` (its owner streams are editing it), and
   wasm-c stays unscheduled (§6.4: not measured).
+- 2026-11-10 (`tools`): §7 implemented: `--opt-off`, `--count-checks`, `clever profile`,
+  `clever asm`, `tools/{measure,perf_expect,ablate}.py`, `runtime/clever_prof.{c,h}`,
+  `tests/tools/profile.sh`; `tests/run.sh` evaluates the `static` and `count` pins. Changed
+  while implementing: `clever profile` and `clever asm` are thin Lean commands that run
+  `tools/measure.py` (§7.1); `check_asm.py` has no instruction classes, so §7.4 now names
+  them; §7.2 says what each phase name turns off (`inline` leaves `inline fun`s and
+  `requires` wrappers inlined; `sched` is accepted before §6 lands); §7.3 places the counter
+  before the guard's `if` and adds `clv_counts_reset` / `clv_counts_freeze`; §7.5 gains
+  `setup`, `stdout`, `metric`, `fn`, `better` and states which tolerances are relative. The
+  vesta count pin moved from `msm_census.py` to the counting build (same value, 1,149,577),
+  and `tests/perf/expect/vesta.toml` pins the §10 per-function numbers. Measured in the
+  OrbStack Linux VM on the M5 Max: there `perf_event_open` gives `ENOENT` for instructions
+  and cycles, so `instructions` pins are skipped; `task-clock` works.
 
 ---
 
