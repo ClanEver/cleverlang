@@ -1,0 +1,5 @@
+// the source of `chunks(n)` may not contain a call: it is evaluated for every chunk
+fun half(s: &Slice<U64>): U64 = s.len / 2
+export fun f(buf: &mut Slice<U64>, n: U64) {
+  par for (i, c in buf.sub(0, half(buf)).chunks(n)) { c[0] = i }
+}

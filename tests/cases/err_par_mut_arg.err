@@ -1,0 +1,1 @@
+`t` is declared outside the `par for` body: the body may read it, but not assign it, write through it or borrow it as `&mut`

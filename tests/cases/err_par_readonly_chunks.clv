@@ -1,0 +1,5 @@
+// the source of `chunks(n)` must be writable (SPEC-v1 §10.1)
+export fun f(msg: &Bytes, n: U64): U64 {
+  par for (i, c in msg.chunks(n)) { val x = c[0] }
+  0
+}

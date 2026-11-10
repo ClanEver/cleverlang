@@ -1,0 +1,1 @@
+call of the extern function `log` in a `par for` body: a host function would see concurrent calls in any order

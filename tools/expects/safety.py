@@ -198,3 +198,173 @@ def register(m):
         ("pick", lambda k1, k2, which: k1 if which else k2, [[1, 2, True], [1, 2, False],
                                                              [M64, 0, True], [M64, 0, False]]),
     ]
+
+    # ------------------------------------------------------------------ par_ (§10)
+    # `par for` means the sequential loop of §10.3. For `X.chunks(n)`: X, then n, then
+    # count = len / n + (len % n != 0) (n == 0 traps), then chunk i is
+    # X[i * n : i * n + min(n, len - i * n)].
+
+    def par_chunks(xs, n):
+        count = div(len(xs), n) + (1 if len(xs) % n != 0 else 0)
+        return [(i, i * n, min(n, len(xs) - i * n)) for i in range(count)]
+
+    def mixw(x, i):
+        return wmul(64, x ^ wmul(64, i, GOLD), 0xBF58476D1CE4E5B9)
+
+    def par_tag(buf, n):
+        buf = list(buf)
+        for i, off, ln in par_chunks(buf, n):
+            for j in range(ln):
+                buf[off + j] = wadd(64, mixw(buf[off + j], i), j)
+        return Out(None, ("buf", buf))
+
+    def par_lens(buf, n):
+        buf = list(buf)
+        for i, off, ln in par_chunks(buf, n):
+            buf[off] = ln & M32
+            if ln > 1:
+                buf[off + 1] = i & M32
+        return Out(None, ("buf", buf))
+
+    def par_bump(buf, n):
+        buf = list(buf)
+        for i, off, ln in par_chunks(buf, n):
+            for j in range(ln):
+                buf[off + j] = add(8, buf[off + j], 1)
+        return Out(None, ("buf", buf))
+
+    def par_trap_at(buf, bad):
+        buf = list(buf)
+        for i, off, ln in par_chunks(buf, 2):
+            d = 0 if i == bad else 3
+            buf[off] = div(buf[off], d)
+            if ln < 2:
+                raise Trap(OOB)
+            buf[off + 1] = wadd(16, buf[off + 1], buf[off])
+        return Out(None, ("buf", buf))
+
+    def par_on_array(x, n):
+        a = [x] * 10
+        for i, off, ln in par_chunks(a, n):
+            for j in range(ln):
+                a[off + j] = wadd(32, wmul(32, a[off + j], add(32, i & M32, 1)), j & M32)
+        acc = 0
+        for v in a:
+            acc = wadd(32, wmul(32, acc, 31), v)
+        return acc
+
+    def par_tail(buf, skip, n):
+        buf = list(buf)
+        rest = sub(64, len(buf), skip)
+        view = buf[skip:skip + rest]
+        for i, off, ln in par_chunks(view, n):
+            buf[skip + off] = wadd(64, i, 100)
+        return Out(None, ("buf", buf))
+
+    P13 = [rng.getrandbits(64) for _ in range(13)]
+    B16 = [rng.getrandbits(8) for _ in range(16)]
+    W16 = [rng.getrandbits(16) for _ in range(16)]
+    CASE["par_chunks"] = [
+        ("tag", par_tag, [[P13, 1], [P13, 13], [P13[:12], 3], [P13, 3], [P13, 4], [P13, 12],
+                          [P13, 14], [P13, 1000], [P13[:5], M64], [P13[:5], M64 - 1],
+                          [[], 1], [[], M64], [P13, 0], [[], 0]]),
+        ("lens", par_lens, [[[0] * 10, 3], [[0] * 10, 5], [[0] * 10, 10], [[0] * 10, 11],
+                            [[0] * 10, 1], [[0] * 7, 2], [[0] * 5, M64], [[], 4], [[0] * 3, 0]]),
+        ("bump", par_bump, [[B16, 5], [[1, 2, 3, 4, 5, 6, 7, 8], 3], [[0, 1, 2, 255, 4], 2],
+                            [[0] * 8, 8], [[], 2], [[7], 0]]),
+        ("trapAt", par_trap_at, [[W16, 99], [W16, 3], [W16, 0], [W16, 7], [W16, 8],
+                                 [W16[:15], 99], [W16[:15], 3], [[], 0]]),
+        ("onArray", par_on_array, [[5, 1], [5, 3], [7, 4], [M32, 10], [9, 11], [9, M64], [1, 0]]),
+        ("tail", par_tail, [[P13[:6], 0, 2], [P13[:6], 1, 2], [P13[:6], 2, 3], [P13[:6], 6, 2],
+                            [P13[:6], 7, 2], [P13[:6], 1, 0], [P13[:6], 3, M64]]),
+    ]
+
+    def ex_chunks(xs, n):
+        return [xs[i * n:(i + 1) * n] for i in range(len(xs) // n)]
+
+    def same_count(*counts):
+        if any(c != counts[0] for c in counts):
+            raise Trap(OOB)
+        return counts[0]
+
+    def word4(c):
+        return c[0] | (c[1] << 8) | (c[2] << 16) | (c[3] << 24)
+
+    def par_reverse_each(buf):
+        buf = list(buf)
+        for i in range(len(buf) // 3):
+            buf[3 * i], buf[3 * i + 2] = buf[3 * i + 2], buf[3 * i]
+        return Out(None, ("buf", buf))
+
+    def par_pack(out, msg):
+        out = list(out)
+        for i in range(same_count(len(out), len(msg) // 4)):
+            out[i] = word4(msg[4 * i:4 * i + 4]) ^ (i & M32)
+        return Out(None, ("out", out))
+
+    def par_add_into(out, a, b):
+        out = list(out)
+        for i in range(same_count(len(out) // 2, len(a) // 2, len(b) // 2)):
+            out[2 * i] = add(16, a[2 * i], b[2 * i])
+            out[2 * i + 1] = wadd(16, a[2 * i + 1], b[2 * i + 1])
+        return Out(None, ("out", out))
+
+    CASE["par_exact"] = [
+        ("reverseEach", par_reverse_each, [[B16], [B16[:15]], [B16[:2]], [[]], [B16[:3]]]),
+        ("pack", par_pack, [[[0] * 4, B16], [[0] * 3, B16[:15]], [[0] * 4, B16[:15]], [[], []],
+                            [[], B16[:3]], [[7], []], [[0] * 3, B16]]),
+        ("addInto", par_add_into, [[[0] * 8, W16[:8], W16[8:]], [[0] * 9, W16[:9], W16[:9]],
+                                   [[0] * 8, W16[:8], W16[:6]], [[0] * 2, [65535, 1], [1, 65535]],
+                                   [[0] * 2, [65534, 1], [1, 65535]], [[], [], []],
+                                   [[9], [8], [7]]]),
+    ]
+
+    SALT = 0x0123456789ABCDEF
+    TABLE = [3, 5, 7, 11]
+
+    def par_everything(out, n, w, flag, pa, pb, key, extra, acc):
+        out, acc = list(out), list(acc)
+        v = SALT ^ n
+        r = wmul(64, 7, 3)
+        local = [n, wadd(64, n, 1), wadd(64, n, 2)]
+        for i, off, ln in par_chunks(out, n):
+            x = v
+            for t in (r, w >> 64, w & M64, TABLE[i & 3], key[i & 3]):
+                x = wadd(64, x, t)
+            if flag:
+                s = 0
+                for e in extra:
+                    s = wadd(64, s, e)
+                x ^= s
+            for t in (acc[0], acc[1], local[i % 3], pa, (pb << 1) & M64, pa):
+                x = wadd(64, x, t)
+            for j in range(ln):
+                out[off + j] = wadd(64, x, j)
+        acc[0] = wadd(64, acc[0], 1)
+        return Out(None, ("out", out), ("acc", acc))
+
+    K4 = [rng.getrandbits(64) for _ in range(4)]
+    E5 = [rng.getrandbits(64) for _ in range(5)]
+    W128 = rng.getrandbits(128)
+    CASE["par_capture"] = [
+        ("everything", par_everything, [
+            [[0] * 9, 2, W128, True, 1, 2, K4, E5, [10, 20]],
+            [[0] * 9, 4, W128, False, M64, M64, K4, E5, [M64, 1]],
+            [[0] * 9, 9, 0, True, 0, 1 << 63, K4, [], [0, 0]],
+            [[0] * 9, 1, M128, True, 5, 6, [0] * 4, E5, [1, 2]],
+            [[], 3, W128, True, 1, 2, K4, E5, [M64, M64]],
+            [[0] * 3, 0, W128, True, 1, 2, K4, E5, [10, 20]]]),
+    ]
+
+    def par_spread(out, x, y):
+        out = list(out)
+        v = [x, y, x ^ y, wadd(32, x, y)]
+        for i in range(len(out) // 16):
+            for k in range(4):
+                out[16 * i + 4 * k:16 * i + 4 * k + 4] = list(wadd(32, v[k], i & M32).to_bytes(4, "little"))
+        return Out(None, ("out", out))
+
+    CASE["par_vec"] = [
+        ("spread", par_spread, [[[0] * 64, 1, 2], [[0] * 70, M32, 5], [[0] * 15, 1, 1], [[], 0, 0],
+                                [[0] * 16, 0x80000000, 0x7FFFFFFF]]),
+    ]

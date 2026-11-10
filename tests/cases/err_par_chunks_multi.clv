@@ -1,0 +1,4 @@
+// `chunks(n)` is the only source of its `par for` (SPEC-v1 §10.1)
+export fun f(out: &mut Bytes, msg: &Bytes, n: U64) {
+  par for (i, o in out.chunks(n), m in msg.chunksExact(4)) { o[0] = m[0] }
+}

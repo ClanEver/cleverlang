@@ -1,0 +1,4 @@
+// a `&mut` parameter is read-only inside the body (SPEC-v1 §10.2)
+export fun f(buf: &mut Bytes, acc: &mut Array<U64, 2>) {
+  par for (i, c in buf.chunksExact(4)) { acc[0] = i }
+}

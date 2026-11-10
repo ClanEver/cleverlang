@@ -1,0 +1,9 @@
+// A `Vec` captured by value by a `par for` body (SPEC-v1 §10.4: a context slot of the
+// vector's size), and a vector built and stored inside the body.
+
+export fun spread(out: &mut Bytes, x: U32, y: U32) {
+  val v = Vec<U32, 4>(x, y, x ^ y, x +% y)
+  par for (i, c in out.chunksExact(16)) {
+    (v +% Vec<U32, 4>.splat(i.truncU32())).storeLe(c, 0)
+  }
+}

@@ -1,0 +1,4 @@
+// a source of a `par for` may not be named in its body (SPEC-v1 §10.2)
+export fun f(buf: &mut Slice<U64>, n: U64) {
+  par for (i, c in buf.chunks(n)) { c[0] = buf.len }
+}

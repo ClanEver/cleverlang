@@ -1,0 +1,6 @@
+// the body may read an outer `var` but not assign it (SPEC-v1 §10.2)
+export fun f(buf: &mut Slice<U64>, n: U64): U64 {
+  var count = 0u64
+  par for (i, c in buf.chunks(n)) { count = count + 1 }
+  count
+}

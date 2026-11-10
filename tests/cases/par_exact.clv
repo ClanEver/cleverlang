@@ -1,0 +1,27 @@
+// `par for` over `chunksExact` (SPEC-v1 §10.1, §10.7): one source, two sources, unequal
+// chunk counts (trap before any chunk runs), a short tail that no chunk covers.
+
+fun word(c: &Array<U8, 4>): U32 =
+  c[0].toU32() | (c[1].toU32() << 8) | (c[2].toU32() << 16) | (c[3].toU32() << 24)
+
+// one writable source
+export fun reverseEach(buf: &mut Bytes) {
+  par for (i, c in buf.chunksExact(3)) {
+    val t = c[0]
+    c[0] = c[2]
+    c[2] = t
+  }
+}
+
+// two sources: a written chunk and a read-only one; the counts must be equal
+export fun pack(out: &mut Slice<U32>, msg: &Bytes) {
+  par for (i, o in out.chunksExact(1), m in msg.chunksExact(4)) { o[0] = word(m) ^ i.truncU32() }
+}
+
+// three sources, a checked addition in the body
+export fun addInto(out: &mut Slice<U16>, a: &Slice<U16>, b: &Slice<U16>) {
+  par for (i, o in out.chunksExact(2), x in a.chunksExact(2), y in b.chunksExact(2)) {
+    o[0] = x[0] + y[0]
+    o[1] = x[1] +% y[1]
+  }
+}

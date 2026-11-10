@@ -1,0 +1,7 @@
+// an outer place may not be passed as `&mut` from the body (SPEC-v1 §10.2)
+fun bump(x: &mut U64) { x = x +% 1 }
+export fun f(buf: &mut Slice<U64>, n: U64): U64 {
+  var t = 0u64
+  par for (i, c in buf.chunks(n)) { bump(t) }
+  t
+}

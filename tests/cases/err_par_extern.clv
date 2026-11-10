@@ -1,0 +1,5 @@
+// no `extern` call in a `par for` body (SPEC-v1 §10.2)
+extern fun log(x: U64)
+export fun f(buf: &mut Slice<U64>, n: U64) {
+  par for (i, c in buf.chunks(n)) { log(i) }
+}

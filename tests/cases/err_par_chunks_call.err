@@ -1,0 +1,1 @@
+the source of `chunks(n)` is evaluated for every chunk: it may not contain a call; bind the offsets to `val`s first

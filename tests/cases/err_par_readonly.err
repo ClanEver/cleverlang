@@ -1,0 +1,1 @@
+the first source of a `par for` must be writable (a `var` or a `&mut` parameter)

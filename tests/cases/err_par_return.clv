@@ -1,0 +1,7 @@
+// no `return` inside a `par for` body (SPEC-v1 §10.2)
+export fun f(buf: &mut Slice<U64>, n: U64): U64 {
+  par for (i, c in buf.chunks(n)) {
+    if (i == 3) { return 1 }
+  }
+  0
+}

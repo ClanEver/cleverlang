@@ -1,0 +1,4 @@
+// the first source of a `par for` must be writable (SPEC-v1 §10.1)
+export fun f(out: &mut Slice<U32>, msg: &Bytes) {
+  par for (i, m in msg.chunksExact(4), o in out.chunksExact(1)) { o[0] = m[0].toU32() }
+}

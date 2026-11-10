@@ -1,0 +1,56 @@
+// `par for` over `X.chunks(n)` (SPEC-v1 §10.1, §10.3, §10.7): chunk sizes that divide the
+// length and that do not, n > len, n = len + 1, n = 2^64 - 1, len = 0, n = 0 (trap), a body
+// that traps in chunk 3 of 8, sources that are a local array and a sub-place. The meaning
+// is the sequential loop; native C runs it on the thread runtime.
+
+const GOLD: U64 = 0x9E3779B97F4A7C15
+
+fun mixw(x: U64, i: U64): U64 = (x ^ (i *% GOLD)) *% 0xBF58476D1CE4E5B9
+
+// every element becomes a function of its value, its chunk number and its offset
+export fun tag(buf: &mut Slice<U64>, n: U64) {
+  par for (i, c in buf.chunks(n)) {
+    for (j in 0u64 until c.len) { c[j] = mixw(c[j], i) +% j }
+  }
+}
+
+// the first element of each chunk gets the chunk's length, the second the chunk number
+export fun lens(buf: &mut Slice<U32>, n: U64) {
+  par for (i, c in buf.chunks(n)) {
+    c[0] = c.len.truncU32()
+    if (c.len > 1) { c[1] = i.truncU32() }
+  }
+}
+
+// checked arithmetic in the body: a byte of 255 overflows
+export fun bump(buf: &mut Bytes, n: U64) {
+  par for (i, c in buf.chunks(n)) {
+    for (j in 0u64 until c.len) { c[j] = c[j] + 1u8 }
+  }
+}
+
+// chunks of two; chunk `bad` divides by zero
+export fun trapAt(buf: &mut Slice<U16>, bad: U64) {
+  par for (i, c in buf.chunks(2)) {
+    val d = if (i == bad) { 0u16 } else { 3u16 }
+    c[0] = c[0] / d
+    c[1] = c[1] +% c[0]
+  }
+}
+
+// a local array as the source; its contents folded afterwards
+export fun onArray(x: U32, n: U64): U32 {
+  var a: Array<U32, 10> = [x; 10]
+  par for (i, c in a.chunks(n)) {
+    for (j in 0u64 until c.len) { c[j] = c[j] *% (i.truncU32() + 1) +% j.truncU32() }
+  }
+  var acc = 0u32
+  for (k in 0u32 until 10) { acc = acc *% 31 +% a[k] }
+  acc
+}
+
+// a sub-place source: the offsets are `val`s
+export fun tail(buf: &mut Slice<U64>, skip: U64, n: U64) {
+  val rest = buf.len - skip
+  par for (i, c in buf.sub(skip, rest).chunks(n)) { c[0] = i +% 100 }
+}
