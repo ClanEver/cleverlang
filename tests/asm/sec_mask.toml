@@ -1,0 +1,10 @@
+# SPEC-v1 §9.6: a hand-written mask select, `m = 0 -% (x < y).toU64(); b ^ ((a ^ b) & m)`.
+# The cast of the secret Bool goes through the value barrier, so clang cannot recognize
+# the mask as a select: no branch and no `csel`.
+source = "tests/cases/sec_basic.clv"
+function = "maskSel"
+arch = "arm64"
+no_branches = true
+forbid = ["bl", "csel", "csinc", "csinv", "csneg"]
+[count]
+neg = 1

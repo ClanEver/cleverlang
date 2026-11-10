@@ -1,0 +1,47 @@
+#!/usr/bin/env bash
+# Secret data: what the differential suite cannot see (SPEC-v1 §9.6).
+#
+#   1. Labels do not change the code: tests/sec/labels.clv and its copy with every `U64`
+#      type labelled `Secret<U64>` compile to byte-identical C (native and wasm dialect).
+#   2. Clever/Tests/Secrecy.lean: the wasm expansion and the model term of `ctSelect`
+#      against its reference semantics for every mask word; checker unit tests.
+#   3. tests/sec/check_ct.py: no conditional branch (beyond the listed public ones) and
+#      the expected number of value barriers in the arm64 assembly at -O1, -O2, -O3, -Os,
+#      and no `if` / `br_if` in the wasm from the LLVM route.
+#
+# The error cases (tests/cases/err_sec_*) and the value tests (tests/cases/sec_*) run in
+# tests/run.sh.
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+export PATH="$HOME/.elan/bin:$PATH"
+[[ "${SKIP_BUILD:-0}" == 1 ]] || lake build clever 2>&1 | tail -n 1
+CLEVER=.lake/build/bin/clever
+OUT=out/sec
+mkdir -p "$OUT"
+
+echo "== labels do not change the generated code"
+# every type position: `U64` as a word (`toU64`, `truncU64` and the suffix `u64` are not)
+perl -pe 's/\bU64\b/Secret<U64>/g unless m{^\s*//}' tests/sec/labels.clv > "$OUT/labels_secret.clv"
+grep -q 'Secret<U64>' "$OUT/labels_secret.clv"
+"$CLEVER" check "$OUT/labels_secret.clv" > /dev/null
+for cmd in c wasm-c; do
+  "$CLEVER" $cmd tests/sec/labels.clv -o "$OUT/labels_public.$cmd.c"
+  "$CLEVER" $cmd "$OUT/labels_secret.clv" -o "$OUT/labels_secret.$cmd.c"
+  if cmp -s "$OUT/labels_public.$cmd.c" "$OUT/labels_secret.$cmd.c"; then
+    echo "ok   clever $cmd: byte-identical ($(wc -c < "$OUT/labels_public.$cmd.c" | tr -d ' ') bytes)"
+  else
+    echo "FAIL clever $cmd: the secret-labelled copy compiles to different C"
+    diff "$OUT/labels_public.$cmd.c" "$OUT/labels_secret.$cmd.c" | head -20
+    exit 1
+  fi
+done
+
+echo "== primitives against their reference semantics; checker unit tests"
+lake env lean Clever/Tests/Secrecy.lean
+lake env lean --run Clever/Tests/Secrecy.lean > "$OUT/CtModel.lean"
+lake env lean "$OUT/CtModel.lean"
+echo "ok   expand? and emitLean of ctBool / ctSelect agree with eval ($(grep -c '^#guard' "$OUT/CtModel.lean") model guards)"
+
+echo "== branches and barriers in the generated code"
+python3 tests/sec/check_ct.py
+echo "tests/sec: all checks passed"

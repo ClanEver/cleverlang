@@ -1,0 +1,9 @@
+# SPEC-v1 §9.6: the 5-limb conditional swap on a secret condition has no conditional branch
+# (the loop is unrolled, so not even a back edge) and no conditional select: the masked
+# form survives because the condition went through the value barrier.
+source = "tests/cases/sec_basic.clv"
+function = "cswap"
+arch = "arm64"
+no_branches = true
+forbid = ["bl", "csel", "csinc", "csinv", "csneg"]
+report = ["eor", "and", "neg", "bic", "csel", "ldp", "stp"]
