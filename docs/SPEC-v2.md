@@ -101,6 +101,13 @@ In addition:
    a call site (only from its signature's widths), and §6 treats a call to it as a full
    scheduling barrier: no instruction moves across it in either direction. Its own body is
    optimized like any function (SPEC-v1 §8.1 already requires it to have no trap site).
+7. **Direct wasm is frozen.** The reference wasm emitter (`clever wasm --direct`) gets no
+   new work: no performance work, and no v2 feature is required to support it. A program
+   using a feature the emitter does not handle fails there with "not supported by the
+   reference wasm emitter", which `tools/difftest.py` records as a skip (SPEC-v1 §2 F6).
+   What it already compiles must keep compiling and passing. Wasm speed comes from the
+   wasm-c route (generated C through clang/LLVM). The rows for wasm-direct in this
+   document's lowering tables are optional.
 
 ### 0.4 Owner keys
 
@@ -1217,6 +1224,9 @@ a dated line here, as in SPEC-v1 §17.
   check executions 4,693,379 → 4,349,333, static trap sites 296 → 295, time a tie (paired
   median new/old 0.992 at `c = 9`, 0.980 at `c = 10`, load average 5–7). No `checks` pin
   exists yet to compare against.
+- 2026-11-10: §0.3 rule 7: the direct wasm emitter is frozen (the project owner's decision).
+  New features may leave it unsupported, and the result is a skip, not a failure.
+
 ---
 
 ## Appendix A. Review
