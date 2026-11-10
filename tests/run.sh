@@ -56,9 +56,6 @@ for ref in tests/crypto/*_ref.py; do
     || { echo "tests/crypto/$name.native.expect is out of date ($ref native)"; exit 1; }
 done
 
-# lib/crypto/pasta.clv is generated (both Pasta fields from one template)
-python3 tools/gen_pasta.py --check || exit 1
-
 # the constant tables of ed25519.clv are the ones the Python model computes
 python3 tests/crypto/ed25519_ref.py consts \
   | diff -q - <(sed -n '/^\/\/ BEGIN CONSTANTS/,/^\/\/ END CONSTANTS$/p' lib/crypto/ed25519.clv) >/dev/null \

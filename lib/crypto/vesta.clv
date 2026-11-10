@@ -36,14 +36,6 @@ const G2: Array<U64, 5> = [0x841414C24BF99A83, 0x61AFDEA685CC1578, 0x32C49E4C000
                            0x279A745902A2654E, 0x1]
 
 // ---------------------------------------------------------------------------------------
-// Fq helpers
-
-inline fun fqIsZero(a: Array<U64, 4>): Bool = (a[0] | a[1] | a[2] | a[3]) == 0u64
-inline fun fqEq(a: Array<U64, 4>, b: Array<U64, 4>): Bool =
-  ((a[0] ^ b[0]) | (a[1] ^ b[1]) | (a[2] ^ b[2]) | (a[3] ^ b[3])) == 0u64
-inline fun fqNeg(a: Array<U64, 4>): Array<U64, 4> = fqSub([0, 0, 0, 0], a)
-inline fun fqDbl(a: Array<U64, 4>): Array<U64, 4> = fqAdd(a, a)
-
 // Inversion by safegcd (the code of lib/crypto/x25519.clv's feInvert, with q's constants).
 const M62: U64 = 0x3FFFFFFFFFFFFFFF
 const Q62: Array<U64, 5> = [0x0C46EB2100000001, 0x091A63F02652A376, 0x0000000000000002,
@@ -188,7 +180,7 @@ fun fqInv(a: Array<U64, 4>): Array<U64, 4> {
     qGcdUpdateDe(d, e, t)
     qGcdUpdateFg(f, g, t)
   }
-  fqMul(qGcdNormalize(d, f[4]), Q_R3)
+  Fq.mul(qGcdNormalize(d, f[4]), Q_R3)
 }
 
 inline fun ld4a(a: &Array<U64, 4>): Array<U64, 4> = [a[0], a[1], a[2], a[3]]
@@ -224,41 +216,41 @@ fun jDbl(p: Array<U64, 12>): Array<U64, 12> {
   val x = jX(p)
   val y = jY(p)
   val z = jZ(p)
-  val a = fqSq(x)
-  val b = fqSq(y)
-  val c = fqSq(b)
-  val d = fqDbl(fqSub(fqSub(fqSq(fqAdd(x, b)), a), c))
-  val e = fqAdd(fqDbl(a), a)
-  val f = fqSq(e)
-  val x3 = fqSub(f, fqDbl(d))
-  val c8 = fqDbl(fqDbl(fqDbl(c)))
-  val y3 = fqSub(fqMul(e, fqSub(d, x3)), c8)
-  val z3 = fqDbl(fqMul(y, z))
+  val a = Fq.sq(x)
+  val b = Fq.sq(y)
+  val c = Fq.sq(b)
+  val d = Fq.dbl(Fq.sub(Fq.sub(Fq.sq(Fq.add(x, b)), a), c))
+  val e = Fq.add(Fq.dbl(a), a)
+  val f = Fq.sq(e)
+  val x3 = Fq.sub(f, Fq.dbl(d))
+  val c8 = Fq.dbl(Fq.dbl(Fq.dbl(c)))
+  val y3 = Fq.sub(Fq.mul(e, Fq.sub(d, x3)), c8)
+  val z3 = Fq.dbl(Fq.mul(y, z))
   jac(x3, y3, z3)
 }
 
 // P + (x2, y2) for an affine, non-identity second point (madd-2007-bl: 7M + 4S).
 fun jAddAffine(p: Array<U64, 12>, x2: Array<U64, 4>, y2: Array<U64, 4>): Array<U64, 12> {
   val z1 = jZ(p)
-  if (fqIsZero(z1)) { return jac(x2, y2, Q_ONE) }
+  if (Fq.isZero(z1)) { return jac(x2, y2, Q_ONE) }
   val x1 = jX(p)
   val y1 = jY(p)
-  val z1z1 = fqSq(z1)
-  val u2 = fqMul(x2, z1z1)
-  val s2 = fqMul(y2, fqMul(z1, z1z1))
-  val h = fqSub(u2, x1)
-  val r = fqDbl(fqSub(s2, y1))
-  if (fqIsZero(h)) {
-    if (fqIsZero(r)) { return jDbl(p) }
+  val z1z1 = Fq.sq(z1)
+  val u2 = Fq.mul(x2, z1z1)
+  val s2 = Fq.mul(y2, Fq.mul(z1, z1z1))
+  val h = Fq.sub(u2, x1)
+  val r = Fq.dbl(Fq.sub(s2, y1))
+  if (Fq.isZero(h)) {
+    if (Fq.isZero(r)) { return jDbl(p) }
     return J_ID
   }
-  val hh = fqSq(h)
-  val i = fqDbl(fqDbl(hh))
-  val j = fqMul(h, i)
-  val v = fqMul(x1, i)
-  val x3 = fqSub(fqSub(fqSq(r), j), fqDbl(v))
-  val y3 = fqSub(fqMul(r, fqSub(v, x3)), fqDbl(fqMul(y1, j)))
-  val z3 = fqSub(fqSub(fqSq(fqAdd(z1, h)), z1z1), hh)
+  val hh = Fq.sq(h)
+  val i = Fq.dbl(Fq.dbl(hh))
+  val j = Fq.mul(h, i)
+  val v = Fq.mul(x1, i)
+  val x3 = Fq.sub(Fq.sub(Fq.sq(r), j), Fq.dbl(v))
+  val y3 = Fq.sub(Fq.mul(r, Fq.sub(v, x3)), Fq.dbl(Fq.mul(y1, j)))
+  val z3 = Fq.sub(Fq.sub(Fq.sq(Fq.add(z1, h)), z1z1), hh)
   jac(x3, y3, z3)
 }
 
@@ -266,26 +258,26 @@ fun jAddAffine(p: Array<U64, 12>, x2: Array<U64, 4>, y2: Array<U64, 4>): Array<U
 fun jAdd(p: Array<U64, 12>, q: Array<U64, 12>): Array<U64, 12> {
   val z1 = jZ(p)
   val z2 = jZ(q)
-  if (fqIsZero(z1)) { return q }
-  if (fqIsZero(z2)) { return p }
-  val z1z1 = fqSq(z1)
-  val z2z2 = fqSq(z2)
-  val u1 = fqMul(jX(p), z2z2)
-  val u2 = fqMul(jX(q), z1z1)
-  val s1 = fqMul(jY(p), fqMul(z2, z2z2))
-  val s2 = fqMul(jY(q), fqMul(z1, z1z1))
-  val h = fqSub(u2, u1)
-  val r = fqDbl(fqSub(s2, s1))
-  if (fqIsZero(h)) {
-    if (fqIsZero(r)) { return jDbl(p) }
+  if (Fq.isZero(z1)) { return q }
+  if (Fq.isZero(z2)) { return p }
+  val z1z1 = Fq.sq(z1)
+  val z2z2 = Fq.sq(z2)
+  val u1 = Fq.mul(jX(p), z2z2)
+  val u2 = Fq.mul(jX(q), z1z1)
+  val s1 = Fq.mul(jY(p), Fq.mul(z2, z2z2))
+  val s2 = Fq.mul(jY(q), Fq.mul(z1, z1z1))
+  val h = Fq.sub(u2, u1)
+  val r = Fq.dbl(Fq.sub(s2, s1))
+  if (Fq.isZero(h)) {
+    if (Fq.isZero(r)) { return jDbl(p) }
     return J_ID
   }
-  val i = fqSq(fqDbl(h))
-  val j = fqMul(h, i)
-  val v = fqMul(u1, i)
-  val x3 = fqSub(fqSub(fqSq(r), j), fqDbl(v))
-  val y3 = fqSub(fqMul(r, fqSub(v, x3)), fqDbl(fqMul(s1, j)))
-  val z3 = fqMul(fqSub(fqSub(fqSq(fqAdd(z1, z2)), z1z1), z2z2), h)
+  val i = Fq.sq(Fq.dbl(h))
+  val j = Fq.mul(h, i)
+  val v = Fq.mul(u1, i)
+  val x3 = Fq.sub(Fq.sub(Fq.sq(r), j), Fq.dbl(v))
+  val y3 = Fq.sub(Fq.mul(r, Fq.sub(v, x3)), Fq.dbl(Fq.mul(s1, j)))
+  val z3 = Fq.mul(Fq.sub(Fq.sub(Fq.sq(Fq.add(z1, z2)), z1z1), z2z2), h)
   jac(x3, y3, z3)
 }
 
@@ -390,8 +382,8 @@ export fun vesta_msm_scratch_len(n: U64, c: U64): U64 = scratchLen(n, c)
 // the earlier denominators (so the backward pass gets the slope with one multiply), then
 // multiply its denominator in.
 inline fun fwdStep(pend: &mut Slice<Pending>, i: U64, acc: Array<U64, 4>): Array<U64, 4> {
-  pend[i].num = fqMul(pend[i].num, acc)
-  fqMul(acc, pend[i].den)
+  pend[i].num = Fq.mul(pend[i].num, acc)
+  Fq.mul(acc, pend[i].den)
 }
 
 // One backward step: inv is 1 / (product of the lane's denominators up to i), so the
@@ -400,10 +392,10 @@ inline fun backStep(pend: &Slice<Pending>, nxt: &mut Slice<Point>, i: U64,
                     inv: Array<U64, 4>): Array<U64, 4> {
   val r = pend[i]
   val left = nxt[r.out]
-  val slope = fqMul(r.num, inv)
-  val x3 = fqSub(fqSq(slope), r.xs)
-  nxt[r.out] = Point(x3, fqSub(fqMul(slope, fqSub(left.x, x3)), left.y))
-  fqMul(inv, r.den)
+  val slope = Fq.mul(r.num, inv)
+  val x3 = Fq.sub(Fq.sq(slope), r.xs)
+  nxt[r.out] = Point(x3, Fq.sub(Fq.mul(slope, Fq.sub(left.x, x3)), left.y))
+  Fq.mul(inv, r.den)
 }
 
 // Montgomery's batch inversion of the denominators of pending additions 0 .. m-1, then
@@ -428,15 +420,15 @@ fun finishLevel(pend: &mut Slice<Pending>, nxt: &mut Slice<Point>, m: U64)
     if (i + 2 < m) { a2 = fwdStep(pend, i + 2, a2) }
     if (i + 3 < m) { a3 = fwdStep(pend, i + 3, a3) }
   }
-  val t01 = fqMul(a0, a1)
-  val t23 = fqMul(a2, a3)
-  val inv = fqInv(fqMul(t01, t23))
-  val i01 = fqMul(inv, t23)
-  val i23 = fqMul(inv, t01)
-  var v0 = fqMul(i01, a1)
-  var v1 = fqMul(i01, a0)
-  var v2 = fqMul(i23, a3)
-  var v3 = fqMul(i23, a2)
+  val t01 = Fq.mul(a0, a1)
+  val t23 = Fq.mul(a2, a3)
+  val inv = fqInv(Fq.mul(t01, t23))
+  val i01 = Fq.mul(inv, t23)
+  val i23 = Fq.mul(inv, t01)
+  var v0 = Fq.mul(i01, a1)
+  var v1 = Fq.mul(i01, a0)
+  var v2 = Fq.mul(i23, a3)
+  var v3 = Fq.mul(i23, a2)
   for (k in 0u64 until groups) {
     val i = 4 * (groups - 1 - k)
     if (i + 3 < m) { v3 = backStep(pend, nxt, i + 3, v3) }
@@ -463,23 +455,23 @@ fun pairLevel(cnt: &Slice<U64>, pos: &mut Slice<U64>, pts: &Slice<Point>, nxt: &
     for (k in 0u64 until (hi - lo) >> 1) {
       val p1 = pts[i]
       val p2 = pts[i + 1]
-      val dx = fqSub(p2.x, p1.x)
-      val dy = fqSub(p2.y, p1.y)
+      val dx = Fq.sub(p2.x, p1.x)
+      val dy = Fq.sub(p2.y, p1.y)
       var keep = true
       var num = dy
       var den = dx
-      if (fqIsZero(dx)) {
-        if (!fqIsZero(dy) || fqIsZero(p1.y)) {
+      if (Fq.isZero(dx)) {
+        if (!Fq.isZero(dy) || Fq.isZero(p1.y)) {
           keep = false                                 // P + (-P): the identity, dropped
         } else {
-          val xx = fqSq(p1.x)
-          num = fqAdd(fqDbl(xx), xx)                    // doubling: 3 x^2 / 2 y
-          den = fqDbl(p1.y)
+          val xx = Fq.sq(p1.x)
+          num = Fq.add(Fq.dbl(xx), xx)                    // doubling: 3 x^2 / 2 y
+          den = Fq.dbl(p1.y)
         }
       }
       if (keep) {
         nxt[out] = p1
-        pend[m] = Pending(out, fqAdd(p1.x, p2.x), num, den)
+        pend[m] = Pending(out, Fq.add(p1.x, p2.x), num, den)
         m = m + 1
         out = out + 1
       }
@@ -536,7 +528,7 @@ fun msmWindow(s: &mut Slice<U64>, bases: &Slice<U64>, n: U64, c: U64, w: U64): A
       val base = t >> 1
       val x = if ((t & 1) == 0u64) { ld4(bases, 8 * base) } else { ld4(s, ex + 4 * base) }
       val y = ld4(bases, 8 * base + 4)
-      val yy = select4(d[1] == 1u64, fqNeg(y), y)
+      val yy = select4(d[1] == 1u64, Fq.neg(y), y)
       st4(s, pts + 8 * at, x)
       st4(s, pts + 8 * at + 4, yy)
     }
@@ -582,7 +574,7 @@ export fun vesta_msm(out: &mut Array<U64, 8>, bases: &Slice<U64>, scalars: &Slic
 {
   for (i in 0u64 until n) {
     decompose(s, 6 * i, scalars.sub(4 * i, 4))
-    val ex = fqMul(ld4(bases, 8 * i), Q_ZETA)
+    val ex = Fq.mul(ld4(bases, 8 * i), Q_ZETA)
     st4(s, 6 * n + 4 * i, ex)
   }
   val windows = 127 / c + 1
@@ -593,11 +585,11 @@ export fun vesta_msm(out: &mut Array<U64, 8>, bases: &Slice<U64>, scalars: &Slic
     acc = jAdd(acc, msmWindow(s, bases, n, c, w))
   }
   val z = jZ(acc)
-  if (fqIsZero(z)) { return true }
+  if (Fq.isZero(z)) { return true }
   val zi = fqInv(z)
-  val zi2 = fqSq(zi)
-  val x = fqFromMont(fqMul(jX(acc), zi2))
-  val y = fqFromMont(fqMul(jY(acc), fqMul(zi2, zi)))
+  val zi2 = Fq.sq(zi)
+  val x = Fq.fromMont(Fq.mul(jX(acc), zi2))
+  val y = Fq.fromMont(Fq.mul(jY(acc), Fq.mul(zi2, zi)))
   for (i in 0u32 until 4) {
     out[i] = x[i]
     out[i + 4] = y[i]
@@ -609,7 +601,7 @@ export fun vesta_msm(out: &mut Array<U64, 8>, bases: &Slice<U64>, scalars: &Slic
 export fun vesta_to_mont(pts: &mut Slice<U64>, n: U64)
   requires 8 * n <= pts.len
 {
-  for (i in 0u64 until 2 * n) { st4(pts, 4 * i, fqToMont(ld4(pts, 4 * i))) }
+  for (i in 0u64 until 2 * n) { st4(pts, 4 * i, Fq.toMont(ld4(pts, 4 * i))) }
 }
 
 // For tests: at most 16 terms, scratch at most 4096 words, bases canonical, memory local.
