@@ -1,0 +1,22 @@
+[package]
+name = "sha2-baseline"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Rust SHA-256 / SHA-512 baselines (RustCrypto sha2) for bench/crypto/sha2"
+
+# The crate is its own workspace so it never joins a parent one.
+[workspace]
+
+[lib]
+crate-type = ["staticlib", "cdylib"]
+
+[dependencies]
+sha2 = { version = "=0.11.1", default-features = false }
+
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+panic = "abort"
