@@ -299,10 +299,14 @@ def mainCompiler (argv : List String) : IO UInt32 := do
     | none =>
       match Cli.Safety.dispatch argv with
       | some act => act
-      | none => do
-        IO.eprintln usage
-        for l in Cli.Core.usage ++ Cli.Checks.usage ++ Cli.Measure.usage ++ Cli.Tools.usage ++ Cli.Vector.usage ++ Cli.Safety.usage do IO.eprintln ("  " ++ l)
-        return 2
+      | none =>
+        match Cli.Metal.dispatch argv with
+        | some act => act
+        | none => do
+          IO.eprintln usage
+          for l in Cli.Core.usage ++ Cli.Checks.usage ++ Cli.Measure.usage ++ Cli.Tools.usage ++ Cli.Vector.usage ++ Cli.Safety.usage ++ Cli.Metal.usage do
+            IO.eprintln ("  " ++ l)
+          return 2
 
 def main (argv : List String) : IO UInt32 :=
   -- `clever prove` / `clever trust` (SPEC-v1 §11.4, §11.5) and the law tools (§11.1–§11.3)

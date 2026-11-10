@@ -12,6 +12,7 @@ import Clever.Backend.C
 import Clever.Backend.Wasm
 import Clever.Backend.LeanModel
 import Clever.Backend.WGSL
+import Clever.Backend.Metal
 
 /-!
 # Clever.Driver — pipeline wiring
@@ -144,14 +145,37 @@ def parse (src : String) : Except String Syntax.Program := do
         throw (f.pos.errorAt "`@hw` is reserved for the compiler's intrinsic prelude (Clever/Prelude/hw.clv)")
   withPrelude prog src
 
+/-- The Metal build of a checked program (SPEC-v1 §10.5): the host module, in which every
+`par(gpu) for` is a call of its launch stub, and each kernel with its MSL text. The host
+module is lowered, optimized and legalized like the C path; each kernel module is optimized
+the same way and legalized by `Legalize.legalizeWasmC` (64-bit values, `U128` split). -/
+def buildMetal (core : Core.Program) (optimize : Bool := true)
+    (proven : List (String × Nat × String) := []) :
+    Except String (Flow.Module × List (Flow.GpuKernel.Kernel × String)) := do
+  let (m, notes) ← Flow.Lower.lowerProgramWith core optimize false optimize
+    (if optimize then proven else [])
+  let r ← Flow.GpuKernel.extract m notes.gpuLoops
+  let host ← if optimize then Flow.Optimize.optimize r.host else pure r.host
+  let host ← Flow.Legalize.legalize .c host optimize
+  let ks ← r.kernels.mapM fun k => do
+    let km ← if optimize then Flow.Optimize.optimize k.module else pure k.module
+    let km ← Flow.Legalize.legalizeWasmC km
+    let km ← if optimize then Flow.Optimize.cleanup km else pure km
+    pure (k, ← Backend.Metal.emitMSL k km)
+  pure (host, ks)
+
 /-- Source → checked Core: parse, elaborate, `Secrecy.check` (SPEC-v1 §9), `ParOutline.run`
-(§10), ownership check, in that order (§2 F5). -/
+(§10), ownership check, in that order (§2 F5). A program with a `par(gpu) for` must also
+compile for Metal, on every target: a body outside the kernel profile is a compile error
+(§10.5), not something only `clever metal` finds. -/
 def frontend (src : String) : Except String Core.Program := do
   let ast ← parse src
   let core ← Core.Elab.elabProgram ast
   let core ← Core.Secrecy.check core
   let core ← Core.ParOutline.run core
   Core.Ownership.checkProgram core
+  if Flow.GpuKernel.programHasGpu core then
+    let _ ← buildMetal core
   pure core
 
 /-- A compiled module with what the trust report needs (SPEC-v1 §12): the assumptions
@@ -254,6 +278,22 @@ def compileWasm (src : String) (optimize : Bool := true)
     Except String ByteArray := do
   let core ← frontend src
   Backend.Wasm.emitWasm (← toFlow core .wasm optimize proven opts)
+
+/-- `clever metal`: the host C with the launch stubs appended. Link it with
+`runtime/clever_metal.m` (`-fobjc-arc -framework Metal -framework Foundation`). -/
+def compileMetal (src : String) (optimize : Bool := true)
+    (proven : List (String × Nat × String) := []) : Except String String := do
+  let core ← frontend src
+  let (host, ks) ← buildMetal core optimize proven
+  let c ← Backend.C.emitC host
+  pure (if ks.isEmpty then c else c ++ Backend.Metal.emitStubs ks ++ "\n")
+
+/-- `clever metal --msl`: the MSL text of every kernel, in source order. -/
+def compileMSL (src : String) (optimize : Bool := true)
+    (proven : List (String × Nat × String) := []) : Except String String := do
+  let core ← frontend src
+  let (_, ks) ← buildMetal core optimize proven
+  pure ("\n".intercalate (ks.map (·.2)))
 
 def compileWGSL (src : String) (optimize : Bool := true) : Except String String := do
   let core ← frontend src

@@ -21,6 +21,7 @@ import Clever.Flow.ParThunk
 import Clever.Flow.Lower
 import Clever.Flow.Scalarize
 import Clever.Flow.LegalizeLimb
+import Clever.Flow.GpuKernel
 import Clever.Flow.Legalize
 import Clever.Flow.LegalizeProofs
 import Clever.Flow.Facts
@@ -34,6 +35,7 @@ import Clever.Backend.Wasm
 import Clever.Backend.LeanKeywords
 import Clever.Backend.LeanModel
 import Clever.Backend.WGSL
+import Clever.Backend.Metal
 import Clever.Driver
 import Clever.Proof.Sha256
 import Clever.Proof.Key
@@ -57,5 +59,6 @@ import Clever.Flow.Linear.Query
 import Clever.Flow.Checks
 import Clever.Cli.Checks
 import Clever.Cli.Measure
+import Clever.Cli.Metal
 
 /-! # Clever Zero compiler — library root (imports every module). -/
