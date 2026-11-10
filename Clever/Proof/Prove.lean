@@ -195,7 +195,7 @@ def describe (e : Entry) : String :=
 /-- `clever prove F.clv [-o M] [--cache DIR] [--verify M]`. Exit 0 if no law failed, 4 if
 one did (and, with `--verify`, if the manifest differs from what Lean says). -/
 def cmdProve (file : String) (out cache verifyAgainst : Option String) : IO UInt32 := do
-  let src ← IO.FS.readFile file
+  let src ← Driver.loadSource file
   let core ← match Driver.frontend src with
     | .ok c => pure c
     | .error e => IO.eprintln (Driver.formatError file e); return 1
@@ -237,7 +237,7 @@ def countBy (xs : List String) : String :=
 
 /-- `clever trust F.clv [--use-proofs M] [--target c|wasm]`: the trust report (§12). -/
 def cmdTrust (file : String) (manifest : Option String) (target : Option String) : IO UInt32 := do
-  let src ← IO.FS.readFile file
+  let src ← Driver.loadSource file
   let core ← match Driver.frontend src with
     | .ok c => pure c
     | .error e => IO.eprintln (Driver.formatError file e); return 1

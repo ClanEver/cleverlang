@@ -5,9 +5,37 @@ and wasm harnesses can call it: scalars (Bool, U8..U128) by value, arrays of sca
 value or borrowed, slices borrowed, and a scalar, Unit, tuple or array result (SPEC-v1 §2
 F6). Everything else (records, borrowed scalars) runs in the interpreter and the model only.
 """
+import os
 import re
 
 SCALARS = {"Bool", "U8", "U16", "U32", "U64", "U128"}
+
+
+IMPORT = re.compile(r'^\s*import\s+"([^"]+)"\s*(//.*)?$')
+
+
+def load_source(path):
+    """The text of a `.clv` file with its `import "file.clv"` lines expanded the way
+    `Clever.Driver.loadSource` does it: each import line becomes an empty line and the
+    imported files (each once) are appended."""
+    seen = {os.path.realpath(path)}
+
+    def go(p):
+        own, tail = [], ""
+        for line in open(p).read().split("\n"):
+            m = IMPORT.match(line)
+            if not m:
+                own.append(line)
+                continue
+            own.append("")
+            target = os.path.join(os.path.dirname(p), m.group(1))
+            real = os.path.realpath(target)
+            if real not in seen:
+                seen.add(real)
+                tail += f"\n// ---- import: {m.group(1)} ----\n" + go(target)
+        return "\n".join(own) + tail
+
+    return go(path)
 
 
 def strip_comments(src):

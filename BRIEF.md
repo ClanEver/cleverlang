@@ -21,7 +21,11 @@ export fun name(...)                       // exported (C symbol / wasm export)
 extern fun name(...): T                    // imported (C extern / wasm import "env")
 law name(x: U64, y: U64): <bool expr>      // a claim; emitted to the Lean model as a theorem
   proof by <lean tactic text until end of line or indented block>
+import "dir/file.clv"                      // on a line of its own: include another source file
 ```
+`import` is textual and resolved before parsing (`Driver.loadSource`): the path is relative
+to the importing file, every file is included once, and everything it declares (exports and
+laws too) becomes part of the program. `clever expand F` prints the combined source.
 Types: `Bool`, `U8`, `U16`, `U32`, `U64`, `U128`, `Unit`, `Array<T, N>` (fixed size N, value
 type), records from `data`. (Bytes, enums, Option come in week 2.)
 

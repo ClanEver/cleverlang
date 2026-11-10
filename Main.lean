@@ -23,6 +23,7 @@ clever lean F [-o Model.lean] [--calls CALLS]
                                that prints `>>> fn args...` and the call's `clever run` output
 clever wgsl F [-o out.wgsl]    emit WGSL
 clever ast F | core F | flow F [--target T]   debug dumps (Repr)
+clever expand F                the source with every `import "file.clv"` expanded
 ```
 `c`, `wasm`, `wasm-c`, `wgsl` and `flow` run `Flow.Optimize` unless `--no-opt` is given;
 `--no-opt` restores the unoptimized lowering. `run` (the reference interpreter) and `lean` never
@@ -43,7 +44,8 @@ def usage : String :=
   clever wasm-c F [-o out.c] [--no-opt]
   clever lean F [-o Model.lean] [--calls CALLS]
   clever wgsl F [-o out.wgsl] [--no-opt]
-  clever ast F | clever core F | clever flow F [--target c|wasm|wgsl|interp] [--no-opt]"
+  clever ast F | clever core F | clever flow F [--target c|wasm|wgsl|interp] [--no-opt]
+  clever expand F"
 
 /-- Options given anywhere on the command line. -/
 structure Opts where
@@ -78,7 +80,7 @@ where
 
 def readSource (file : String) : IO (Option String) := do
   try
-    return some (← IO.FS.readFile file)
+    return some (← Driver.loadSource file)
   catch e =>
     IO.eprintln s!"clever: cannot read {file}: {e}"
     return none
@@ -252,6 +254,7 @@ def mainCompiler (argv : List String) : IO UInt32 := do
       Driver.compileWasmC src optimize proven
   | ["lean", file] => cmdLean file out calls
   | ["wgsl", file] => emitWith file out (Driver.compileWGSL · optimize)
+  | ["expand", file] => emitWith file out fun src => pure src
   | ["ast", file] => emitWith file out fun src => do
       return s!"{repr (← Driver.parse src)}\n"
   | ["core", file] => emitWith file out fun src => do

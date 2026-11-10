@@ -468,7 +468,7 @@ def main(argv):
             continue
         calls = parse_expect(stem + ".expect")
         try:
-            sigs = clvsig.signatures(open(src).read())
+            sigs = clvsig.signatures(clvsig.load_source(src))
         except ValueError as e:
             sigs = {}
             cells["check"].add(False, f"signature parse: {e}")

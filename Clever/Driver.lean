@@ -37,6 +37,57 @@ def formatError (file : String) (e : String) : String :=
   | some c => if c.isDigit then s!"{file}:{e}" else s!"{file}: {e}"
   | none => s!"{file}: error"
 
+/-! ## `import "file.clv"`
+
+A line of the form `import "path"` (nothing else on the line but an optional `//` comment)
+includes another source file: `path` is relative to the directory of the importing file.
+The mechanism is textual and lives in front of the parser. The import line becomes an empty
+line, so positions in the main file are unchanged, and the text of every imported file is
+appended after the main file once (a file reached twice is included once; a cycle is
+therefore harmless), each under a `// ---- import: path ----` marker. Declarations do not
+depend on their order, so appending is equivalent to including in place. Everything an
+imported file declares, including its `export`s and laws, becomes part of the program.
+A position reported inside an imported file counts lines from the start of the combined
+text; `clever expand F` prints that text. -/
+
+/-- The path named by an import line, if `line` is one. -/
+def importOf (line : String) : Option String :=
+  let t := line.trimAscii.toString
+  if !t.startsWith "import \"" then none else
+  match (t.drop 8).toString.splitOn "\"" with
+  | path :: rest :: [] =>
+    let tail := rest.trimAscii.toString
+    if path != "" && (tail == "" || tail.startsWith "//") then some path else none
+  | _ => none
+
+/-- Read `file` and expand its imports (see above). Throws on an unreadable file. -/
+partial def loadSource (file : String) : IO String := do
+  let rec go (path : System.FilePath) (seen : List System.FilePath) :
+      IO (String × String × List System.FilePath) := do
+    -- returns (own text with import lines blanked, appended imports, files seen)
+    let text ← IO.FS.readFile path
+    let dir := path.parent.getD "."
+    let mut own : Array String := #[]
+    let mut tail := ""
+    let mut seen := seen
+    for line in text.splitOn "\n" do
+      match importOf line with
+      | none => own := own.push line
+      | some rel =>
+        own := own.push ""
+        let target := dir / rel
+        let real ← try IO.FS.realPath target catch _ => pure target
+        unless seen.contains real do
+          seen := real :: seen
+          let (t, more, seen') ← go target seen
+          seen := seen'
+          tail := tail ++ s!"\n// ---- import: {rel} ----\n" ++ t ++ more
+    pure ("\n".intercalate own.toList, tail, seen)
+  let main : System.FilePath := file
+  let real ← try IO.FS.realPath main catch _ => pure main
+  let (own, tail, _) ← go main [real]
+  pure (own ++ tail)
+
 /-- Source → surface AST. -/
 def parse (src : String) : Except String Syntax.Program :=
   Syntax.Parser.parseProgram src

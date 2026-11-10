@@ -1,0 +1,13 @@
+// Imported by tests/cases/import_basic.clv (not a test program by itself).
+import "import_leaf.clv"
+import "../import_basic.clv"     // a cycle back to the importer: included once
+
+const LIB_K: U64 = 7
+
+fun libScale(x: U64): U64 = leafInc(x) * LIB_K
+
+export fun libSum(xs: &Slice<U64>): U64 {
+  var t = 0u64
+  for (i in 0u64 until xs.len) { t = t + libScale(xs[i]) }
+  t
+}
