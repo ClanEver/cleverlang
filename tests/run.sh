@@ -54,12 +54,7 @@ for ref in tests/crypto/*_ref.py; do
     || { echo "tests/crypto/$name.native.expect is out of date ($ref native)"; exit 1; }
 done
 
-# the field code of ed25519.clv is the code whose laws are in x25519.clv, and its constant
-# tables are the ones the Python model computes
-fieldblock() { sed -n '/^\/\/ BEGIN FIELD$/,/^\/\/ END FIELD$/p' "$1"; }
-[[ -n "$(fieldblock lib/crypto/x25519.clv)" ]] \
-  && diff -q <(fieldblock lib/crypto/x25519.clv) <(fieldblock lib/crypto/ed25519.clv) >/dev/null \
-  || { echo "the FIELD blocks of lib/crypto/x25519.clv and lib/crypto/ed25519.clv differ"; exit 1; }
+# the constant tables of ed25519.clv are the ones the Python model computes
 python3 tests/crypto/ed25519_ref.py consts \
   | diff -q - <(sed -n '/^\/\/ BEGIN CONSTANTS/,/^\/\/ END CONSTANTS$/p' lib/crypto/ed25519.clv) >/dev/null \
   || { echo "the CONSTANTS block of lib/crypto/ed25519.clv is out of date (tests/crypto/ed25519_ref.py consts)"; exit 1; }

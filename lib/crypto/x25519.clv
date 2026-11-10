@@ -1,205 +1,406 @@
 // X25519 (RFC 7748): the Diffie-Hellman function on Curve25519.
 //
-// Field elements mod p = 2^255 - 19 are five 51-bit limbs, value = sum l[i] * 2^(51 i).
-// Limbs may exceed 51 bits between operations: feMul and feSq accept limbs below 2^54 and
-// return "tight" limbs (below 2^51 + 2^13). Every operation uses wrapping arithmetic (`+%`, `*%`),
-// so nothing in this file can trap on a secret; that the wrapping operations never actually
-// wrap for in-range inputs is part of the field laws (PROOF_STATUS.md).
+// Field elements mod p = 2^255 - 19 are four 64-bit limbs, value = sum l[i] * 2^(64 i).
+// Every operation accepts any four limbs ("loose", value below 2^256) and returns a loose
+// result congruent mod p; only feCanon reduces fully. 2^256 = 38 and 2^255 = 19 (mod p).
+// Products are written as two carry chains per row (low halves `x *% y` in one `addCarry`
+// chain, high halves `mulHi(x, y)` in a second), the form SPEC-v1 §5.1 recommends so that
+// LLVM keeps the carries in flags.
 //
-// The scalar and the shared secret are secret data. The ladder is constant time on the
-// reference semantics: no branch, index or trap depends on the scalar or on a field element.
-// (SPEC-v1 §9 `Secret<..>` types have not landed; when they do, `k`, the limbs and `out`
-// take the label and the compiler checks this claim instead of the reader.)
+// The scalar and the shared secret are secret data. Nothing here branches, indexes memory
+// or traps on a secret: arithmetic is wrapping or carry arithmetic, choices are `select`,
+// the inversion runs a fixed number of steps. (SPEC-v1 §9 `Secret<..>` types are not used
+// yet; when they are, the compiler checks this claim instead of the reader.)
+//
+// Performance notes (Apple M5 Max, docs/perf): the ladder step is written in the order that
+// keeps both multipliers busy, which by itself is worth about 15%; the inversion is
+// Bernstein-Yang safegcd instead of a 254-squaring exponentiation.
 
-// BEGIN FIELD
-const MASK51: U64 = 0x7FFFFFFFFFFFF
-
-// Carry five 128-bit column sums into limbs: limb 1 below 2^51 + 2^13, the others below
-// 2^51 ("tight"). Needs c0..c3 below 2^115 and c4 below 2^110.9 (so that 19 * (c4 >> 51)
-// stays below 2^64); feMul and feSq meet that for limbs below 2^54.
-inline fun feCarryWide(c0: U128, c1: U128, c2: U128, c3: U128, c4: U128): Array<U64, 5> {
-  val d1 = c1 +% (c0 >> 51)
-  val d2 = c2 +% (d1 >> 51)
-  val d3 = c3 +% (d2 >> 51)
-  val d4 = c4 +% (d3 >> 51)
-  val top = (d4 >> 51).truncU64()
-  val r0 = (c0.truncU64() & MASK51) +% top *% 19
-  val r1 = (d1.truncU64() & MASK51) +% (r0 >> 51)
-  [r0 & MASK51, r1, d2.truncU64() & MASK51, d3.truncU64() & MASK51, d4.truncU64() & MASK51]
+// r + c * 2^256 mod p for small c (below 2^59), with a result below 2^255 + 2^64: split at
+// bit 255 (2^255 = 19 mod p), so h = 2 c + bit 255 and r' = (r mod 2^255) + 19 h, which is
+// below 2^256 and needs no further carry.
+inline fun feFold(r0: U64, r1: U64, r2: U64, r3: U64, c: U64): Array<U64, 4> {
+  val h = (c << 1) | (r3 >> 63)
+  val (s0, k0) = addCarry(r0, h *% 19, false)
+  val (s1, k1) = addCarry(r1, 0, k0)
+  val (s2, k2) = addCarry(r2, 0, k1)
+  val (s3, _) = addCarry(r3 & 0x7FFFFFFFFFFFFFFF, 0, k2)
+  [s0, s1, s2, s3]
 }
 
-// a * b mod p. Limbs of a and b below 2^54; the result is tight.
-fun feMul(a: Array<U64, 5>, b: Array<U64, 5>): Array<U64, 5> {
-  val b1 = b[1] *% 19
-  val b2 = b[2] *% 19
-  val b3 = b[3] *% 19
-  val b4 = b[4] *% 19
-  val c0 = mulWide(a[0], b[0]) +% mulWide(a[4], b1) +% mulWide(a[3], b2) +% mulWide(a[2], b3) +% mulWide(a[1], b4)
-  val c1 = mulWide(a[1], b[0]) +% mulWide(a[0], b[1]) +% mulWide(a[4], b2) +% mulWide(a[3], b3) +% mulWide(a[2], b4)
-  val c2 = mulWide(a[2], b[0]) +% mulWide(a[1], b[1]) +% mulWide(a[0], b[2]) +% mulWide(a[4], b3) +% mulWide(a[3], b4)
-  val c3 = mulWide(a[3], b[0]) +% mulWide(a[2], b[1]) +% mulWide(a[1], b[2]) +% mulWide(a[0], b[3]) +% mulWide(a[4], b4)
-  val c4 = mulWide(a[4], b[0]) +% mulWide(a[3], b[1]) +% mulWide(a[2], b[2]) +% mulWide(a[1], b[3]) +% mulWide(a[0], b[4])
-  feCarryWide(c0, c1, c2, c3, c4)
+// Reduce an eight-limb product t (t < 2^512) to four loose limbs: t_lo + 38 * t_hi.
+inline fun feReduce(t: &Array<U64, 8>): Array<U64, 4> {
+  // low halves of 38 * t_hi through one chain, high halves (below 38) through a second
+  val (a0, c0) = addCarry(t[0], t[4] *% 38, false)
+  val (a1, c1) = addCarry(t[1], t[5] *% 38, c0)
+  val (a2, c2) = addCarry(t[2], t[6] *% 38, c1)
+  val (a3, c3) = addCarry(t[3], t[7] *% 38, c2)
+  val (b1, d1) = addCarry(a1, mulHi(t[4], 38), false)
+  val (b2, d2) = addCarry(a2, mulHi(t[5], 38), d1)
+  val (b3, d3) = addCarry(a3, mulHi(t[6], 38), d2)
+  // the top word: carries plus the high half of 38 * t[7]; below 40
+  val top = mulHi(t[7], 38) +% select(c3, 1u64, 0u64) +% select(d3, 1u64, 0u64)
+  feFold(a0, b1, b2, b3, top)
 }
 
-// a * a mod p. Limbs of a below 2^54; the result is tight.
-fun feSq(a: Array<U64, 5>): Array<U64, 5> {
-  val a3 = a[3] *% 19
-  val a4 = a[4] *% 19
-  val c0 = mulWide(a[0], a[0]) +% ((mulWide(a[1], a4) +% mulWide(a[2], a3)) << 1)
-  val c1 = mulWide(a[3], a3) +% ((mulWide(a[0], a[1]) +% mulWide(a[2], a4)) << 1)
-  val c2 = mulWide(a[1], a[1]) +% ((mulWide(a[0], a[2]) +% mulWide(a[4], a3)) << 1)
-  val c3 = mulWide(a[4], a4) +% ((mulWide(a[0], a[3]) +% mulWide(a[1], a[2])) << 1)
-  val c4 = mulWide(a[2], a[2]) +% ((mulWide(a[0], a[4]) +% mulWide(a[1], a[3])) << 1)
-  feCarryWide(c0, c1, c2, c3, c4)
+// t[i..i+4] += a * bi, where t[i+4] is zero on entry.
+inline fun feRow(t: &mut Array<U64, 8>, a: &Array<U64, 4>, bi: U64, i: U32) {
+  var c = false
+  for (j in 0u32 until 4) {
+    val (s, co) = addCarry(t[i + j], a[j] *% bi, c)
+    t[i + j] = s
+    c = co
+  }
+  val (hi0, _) = addCarry(mulHi(a[3], bi), 0, c)
+  var d = false
+  for (j in 0u32 until 3) {
+    val (s, co) = addCarry(t[i + j + 1], mulHi(a[j], bi), d)
+    t[i + j + 1] = s
+    d = co
+  }
+  val (hi, _) = addCarry(hi0, 0, d)
+  t[i + 4] = hi
 }
 
-// a^(2^n) for n >= 1.
-fun feSqN(a: Array<U64, 5>, n: U32): Array<U64, 5> {
-  var r = feSq(a)
-  for (i in 1u32 until n) { r = feSq(r) }
-  r
+// a * b mod p, loose in and out.
+inline fun feMul(a: Array<U64, 4>, b: Array<U64, 4>): Array<U64, 4> {
+  var t: Array<U64, 8> = [0; 8]
+  for (i in 0u32 until 4) { feRow(t, a, b[i], i) }
+  feReduce(t)
 }
 
-// One carry pass: limbs below 2^64 in, limbs below 2^52 out, same value mod p.
-inline fun feWeak(a: Array<U64, 5>): Array<U64, 5> =
-  [(a[0] & MASK51) +% (a[4] >> 51) *% 19,
-   (a[1] & MASK51) +% (a[0] >> 51),
-   (a[2] & MASK51) +% (a[1] >> 51),
-   (a[3] & MASK51) +% (a[2] >> 51),
-   (a[4] & MASK51) +% (a[3] >> 51)]
+// a * a mod p, loose in and out: the six cross products once, doubled, plus the squares.
+inline fun feSq(a: Array<U64, 4>): Array<U64, 4> {
+  // cross products a[i] * a[j], i < j, at limb i + j
+  val p01 = mulWide(a[0], a[1])
+  val p02 = mulWide(a[0], a[2])
+  val p03 = mulWide(a[0], a[3])
+  val p12 = mulWide(a[1], a[2])
+  val p13 = mulWide(a[1], a[3])
+  val p23 = mulWide(a[2], a[3])
+  // x = sum of cross products, limbs 1..6 (limb 7 is the final carry)
+  val (x1, _) = addCarry(p01.truncU64(), 0, false)
+  val (x2, e2) = addCarry((p01 >> 64).truncU64(), p02.truncU64(), false)
+  val (x3, e3) = addCarry((p02 >> 64).truncU64(), p03.truncU64(), e2)
+  val (x4, e4) = addCarry((p03 >> 64).truncU64(), p13.truncU64(), e3)
+  val (x5, e5) = addCarry((p13 >> 64).truncU64(), p23.truncU64(), e4)
+  val (x6, e6) = addCarry((p23 >> 64).truncU64(), 0, e5)
+  val (y3, f3) = addCarry(x3, p12.truncU64(), false)
+  val (y4, f4) = addCarry(x4, (p12 >> 64).truncU64(), f3)
+  val (y5, f5) = addCarry(x5, 0, f4)
+  val (y6, f6) = addCarry(x6, 0, f5)
+  val x7 = select(e6, 1u64, 0u64) +% select(f6, 1u64, 0u64)
+  // double: shift the six limbs left by one
+  val z1 = x1 << 1
+  val z2 = (x2 << 1) | (x1 >> 63)
+  val z3 = (y3 << 1) | (x2 >> 63)
+  val z4 = (y4 << 1) | (y3 >> 63)
+  val z5 = (y5 << 1) | (y4 >> 63)
+  val z6 = (y6 << 1) | (y5 >> 63)
+  val z7 = (x7 << 1) | (y6 >> 63)
+  // add the squares a[i]^2 at limb 2 i
+  val s0 = mulWide(a[0], a[0])
+  val s1 = mulWide(a[1], a[1])
+  val s2 = mulWide(a[2], a[2])
+  val s3 = mulWide(a[3], a[3])
+  val (t1, g1) = addCarry(z1, (s0 >> 64).truncU64(), false)
+  val (t2, g2) = addCarry(z2, s1.truncU64(), g1)
+  val (t3, g3) = addCarry(z3, (s1 >> 64).truncU64(), g2)
+  val (t4, g4) = addCarry(z4, s2.truncU64(), g3)
+  val (t5, g5) = addCarry(z5, (s2 >> 64).truncU64(), g4)
+  val (t6, g6) = addCarry(z6, s3.truncU64(), g5)
+  val (t7, _) = addCarry(z7, (s3 >> 64).truncU64(), g6)
+  val t: Array<U64, 8> = [s0.truncU64(), t1, t2, t3, t4, t5, t6, t7]
+  feReduce(t)
+}
 
-// a + b without carrying: limbs add.
-inline fun feAdd(a: Array<U64, 5>, b: Array<U64, 5>): Array<U64, 5> =
-  [a[0] +% b[0], a[1] +% b[1], a[2] +% b[2], a[3] +% b[3], a[4] +% b[4]]
+// a + b mod p, loose.
+inline fun feAdd(a: Array<U64, 4>, b: Array<U64, 4>): Array<U64, 4> {
+  val (s0, c0) = addCarry(a[0], b[0], false)
+  val (s1, c1) = addCarry(a[1], b[1], c0)
+  val (s2, c2) = addCarry(a[2], b[2], c1)
+  val (s3, c3) = addCarry(a[3], b[3], c2)
+  feFold(s0, s1, s2, s3, select(c3, 1u64, 0u64))
+}
 
-// a - b mod p as a + 16 p - b, then one carry pass. Limbs of a below 2^63, of b below
-// 2^55; result limbs below 2^52.
-inline fun feSub(a: Array<U64, 5>, b: Array<U64, 5>): Array<U64, 5> =
-  feWeak([(a[0] +% 0x7FFFFFFFFFFED0) -% b[0],
-          (a[1] +% 0x7FFFFFFFFFFFF0) -% b[1],
-          (a[2] +% 0x7FFFFFFFFFFFF0) -% b[2],
-          (a[3] +% 0x7FFFFFFFFFFFF0) -% b[3],
-          (a[4] +% 0x7FFFFFFFFFFFF0) -% b[4]])
+// a - b mod p. Needs b below 2^256 - 38 (every result of feMul, feSq, feAdd and
+// feFold is below 2^255 + 2^64). A borrow out of limb 3 means the difference wrapped by
+// 2^256 = 38 (mod p), so subtract 38; then a - b + 2^256 >= 2^256 - b > 38, so that
+// subtraction cannot borrow again. The result is below 2^256.
+inline fun feSub(a: Array<U64, 4>, b: Array<U64, 4>): Array<U64, 4> {
+  val (s0, c0) = subBorrow(a[0], b[0], false)
+  val (s1, c1) = subBorrow(a[1], b[1], c0)
+  val (s2, c2) = subBorrow(a[2], b[2], c1)
+  val (s3, c3) = subBorrow(a[3], b[3], c2)
+  val (u0, k0) = subBorrow(s0, select(c3, 38u64, 0u64), false)
+  val (u1, k1) = subBorrow(s1, 0, k0)
+  val (u2, k2) = subBorrow(s2, 0, k1)
+  val (u3, _) = subBorrow(s3, 0, k2)
+  [u0, u1, u2, u3]
+}
 
-// a - b as a + 2 p - b with no carry pass. Needs b tight (limbs below 2^51 + 2^13, as feMul,
-// feSq and feFromBytes return them) and limbs of a below 2^53: 2 p has limbs 2^52 - 38 and
-// 2^52 - 2, so no limb goes negative, and the result limbs are below 2^54, which feMul and
-// feSq accept (below 2^53 when a is tight too).
-inline fun feSubLazy(a: Array<U64, 5>, b: Array<U64, 5>): Array<U64, 5> =
-  [(a[0] +% 0xFFFFFFFFFFFDA) -% b[0],
-   (a[1] +% 0xFFFFFFFFFFFFE) -% b[1],
-   (a[2] +% 0xFFFFFFFFFFFFE) -% b[2],
-   (a[3] +% 0xFFFFFFFFFFFFE) -% b[3],
-   (a[4] +% 0xFFFFFFFFFFFFE) -% b[4]]
-
-// 1 / z mod p (0 for z = 0), as z^(p - 2) = z^(2^255 - 21): 254 squarings, 11 multiplies.
-fun feInvert(z: Array<U64, 5>): Array<U64, 5> {
-  val z2 = feSq(z)
-  val z9 = feMul(z, feSqN(z2, 2))
-  val z11 = feMul(z2, z9)
-  val e5 = feMul(z9, feSq(z11))                  // z^(2^5 - 1)
-  val e10 = feMul(feSqN(e5, 5), e5)              // z^(2^10 - 1)
-  val e20 = feMul(feSqN(e10, 10), e10)
-  val e40 = feMul(feSqN(e20, 20), e20)
-  val e50 = feMul(feSqN(e40, 10), e10)
-  val e100 = feMul(feSqN(e50, 50), e50)
-  val e200 = feMul(feSqN(e100, 100), e100)
-  val e250 = feMul(feSqN(e200, 50), e50)         // z^(2^250 - 1)
-  feMul(feSqN(e250, 5), z11)
+// a * 121666 mod p, loose.
+inline fun feMul121666(a: Array<U64, 4>): Array<U64, 4> {
+  val (s1, c1) = addCarry(mulHi(a[0], 121666), a[1] *% 121666, false)
+  val (s2, c2) = addCarry(mulHi(a[1], 121666), a[2] *% 121666, c1)
+  val (s3, c3) = addCarry(mulHi(a[2], 121666), a[3] *% 121666, c2)
+  val top = mulHi(a[3], 121666) +% select(c3, 1u64, 0u64)
+  feFold(a[0] *% 121666, s1, s2, s3, top)
 }
 
 // The little-endian 32 bytes as a field element; bit 255 is ignored (RFC 7748 §5).
-fun feFromBytes(b: &Array<U8, 32>): Array<U64, 5> {
-  val w0 = b.loadLe64(0)
-  val w1 = b.loadLe64(8)
-  val w2 = b.loadLe64(16)
-  val w3 = b.loadLe64(24)
-  [w0 & MASK51,
-   ((w0 >> 51) | (w1 << 13)) & MASK51,
-   ((w1 >> 38) | (w2 << 26)) & MASK51,
-   ((w2 >> 25) | (w3 << 39)) & MASK51,
-   (w3 >> 12) & MASK51]
+fun feFromBytes(b: &Array<U8, 32>): Array<U64, 4> =
+  [b.loadLe64(0), b.loadLe64(8), b.loadLe64(16), b.loadLe64(24) & 0x7FFFFFFFFFFFFFFF]
+
+// The unique representative below p of a loose element.
+fun feCanon(a: Array<U64, 4>): Array<U64, 4> {
+  // fold bit 255 (2^255 = 19 mod p): r < 2^255 + 19 < 2 p
+  val q = a[3] >> 63
+  val (r0, k0) = addCarry(a[0], q *% 19, false)
+  val (r1, k1) = addCarry(a[1], 0, k0)
+  val (r2, k2) = addCarry(a[2], 0, k1)
+  val (r3, _) = addCarry(a[3] & 0x7FFFFFFFFFFFFFFF, 0, k2)
+  // subtract p iff r >= p, i.e. iff r + 19 has bit 255 set
+  val (t0, j0) = addCarry(r0, 19, false)
+  val (t1, j1) = addCarry(r1, 0, j0)
+  val (t2, j2) = addCarry(r2, 0, j1)
+  val (t3, _) = addCarry(r3, 0, j2)
+  val ge = (t3 >> 63) == 1u64
+  [select(ge, t0, r0), select(ge, t1, r1), select(ge, t2, r2), select(ge, t3 & 0x7FFFFFFFFFFFFFFF, r3)]
 }
 
-// The canonical encoding: the unique representative below p, little endian.
-fun feToBytes(out: &mut Array<U8, 32>, a: Array<U64, 5>) {
-  val t = feWeak(a)
-  // q = 1 iff t >= p, computed as the carry out of t + 19
-  var q = (t[0] +% 19) >> 51
-  q = (t[1] +% q) >> 51
-  q = (t[2] +% q) >> 51
-  q = (t[3] +% q) >> 51
-  q = (t[4] +% q) >> 51
-  val l0 = t[0] +% 19 *% q
-  val l1 = t[1] +% (l0 >> 51)
-  val l2 = t[2] +% (l1 >> 51)
-  val l3 = t[3] +% (l2 >> 51)
-  val l4 = (t[4] +% (l3 >> 51)) & MASK51        // the carry out of limb 4 is 2^255: dropped
-  val m0 = l0 & MASK51
-  val m1 = l1 & MASK51
-  val m2 = l2 & MASK51
-  val m3 = l3 & MASK51
-  out.storeLe64(0, m0 | (m1 << 51))
-  out.storeLe64(8, (m1 >> 13) | (m2 << 38))
-  out.storeLe64(16, (m2 >> 26) | (m3 << 25))
-  out.storeLe64(24, (m3 >> 39) | (l4 << 12))
+// The canonical encoding, little endian.
+fun feToBytes(out: &mut Array<U8, 32>, a: Array<U64, 4>) {
+  val c = feCanon(a)
+  out.storeLe64(0, c[0])
+  out.storeLe64(8, c[1])
+  out.storeLe64(16, c[2])
+  out.storeLe64(24, c[3])
 }
-// END FIELD
 
-// a * 121666 mod p ((A + 2) / 4 for A = 486662). Limbs of a below 2^64.
-inline fun feMul121666(a: Array<U64, 5>): Array<U64, 5> =
-  feCarryWide(mulWide(a[0], 121666), mulWide(a[1], 121666), mulWide(a[2], 121666),
-              mulWide(a[3], 121666), mulWide(a[4], 121666))
+// ---------------------------------------------------------------------------------------
+// Inversion by Bernstein-Yang "safegcd" (https://eprint.iacr.org/2019/266), in the
+// constant-time form of libsecp256k1's modinv64: 10 batches of 59 divsteps on the low
+// word of (f, g), each batch giving a 2x2 matrix that is then applied to the full-width
+// (f, g) and (d, e). 590 divsteps suffice for 256-bit inputs, so the loop counts are fixed
+// and nothing branches on the input.
+//
+// Numbers here are signed. Clever's integers are unsigned, so signed values are U64 / U128
+// words read in two's complement: +%, -% and *% are already right for that reading, and the
+// three helpers below supply what is not (sign extension and arithmetic shifts).
+// Full-width values are "signed62": five limbs, limbs 0..3 in [0, 2^62), limb 4 signed,
+// value = sum l[i] * 2^(62 i).
 
-// Swap a and b iff bit = 1, without branching on it.
-inline fun feCswap(bit: U64, a: &mut Array<U64, 5>, b: &mut Array<U64, 5>) {
-  val m = 0u64 -% bit
-  for (i in 0u32 until 5) {
-    val t = m & (a[i] ^ b[i])
-    a[i] = a[i] ^ t
-    b[i] = b[i] ^ t
+const M62: U64 = 0x3FFFFFFFFFFFFFFF
+const P62: Array<U64, 5> = [0x3FFFFFFFFFFFFFED, 0x3FFFFFFFFFFFFFFF, 0x3FFFFFFFFFFFFFFF,
+                            0x3FFFFFFFFFFFFFFF, 0x7F]
+const P_INV62: U64 = 0x39435E50D79435E5                    // p^-1 mod 2^62
+
+// the full product of the signed U64 words a and b, as a signed U128: the unsigned product
+// minus 2^64 b if a < 0 and minus 2^64 a if b < 0 (one multiply, no 128-bit multiply)
+inline fun smulWide(a: U64, b: U64): U128 =
+  mulWide(a, b) -% ((((0u64 -% (a >> 63)) & b) +% ((0u64 -% (b >> 63)) & a)).toU128() << 64)
+
+// arithmetic shift right by 62, of a signed U128 and of a signed U64
+inline fun sar62(x: U128): U128 =
+  (x >> 62) | select((x >> 127) == 1u128, 0xFFFFFFFFFFFFFFFC0000000000000000u128, 0u128)
+inline fun sar62w(x: U64): U64 = (x >> 62) | select((x >> 63) == 1u64, 0xFFFFFFFFFFFFFFFCu64, 0u64)
+
+// 59 divsteps on the low words f0, g0 (f0 odd), from the state zeta (= -(delta + 1/2)).
+// Returns [zeta', u, v, q, r]: the transition matrix scaled by 2^62, so that
+// (u f + v g) / 2^62 and (q f + r g) / 2^62 are exact (libsecp256k1 modinv64_divsteps_59).
+fun gcdSteps(zeta0: U64, f0: U64, g0: U64): Array<U64, 5> {
+  var zeta = zeta0
+  var f = f0
+  var g = g0
+  var u = 8u64
+  var v = 0u64
+  var q = 0u64
+  var r = 8u64
+  for (i in 0u32 until 59) {
+    // if zeta < 0 and g odd: (f, g) <- (g, (g - f) / 2), else g <- (g + (g odd) f) / 2
+    var m1 = 0u64 -% (zeta >> 63)                          // all ones iff zeta < 0
+    val m2 = 0u64 -% (g & 1)                               // all ones iff g odd
+    val x = (f ^ m1) -% m1
+    val y = (u ^ m1) -% m1
+    val z = (v ^ m1) -% m1
+    g = g +% (x & m2)
+    q = q +% (y & m2)
+    r = r +% (z & m2)
+    m1 = m1 & m2
+    zeta = (zeta ^ m1) -% 1
+    f = f +% (g & m1)
+    u = u +% (q & m1)
+    v = v +% (r & m1)
+    g = g >> 1
+    u = u << 1
+    v = v << 1
   }
+  [zeta, u, v, q, r]
 }
 
-// out = X25519(k, u) (RFC 7748 §5): clamp k, run the Montgomery ladder on the u-coordinate,
-// encode x2 / z2. Works for every u, including the points of small order (the result is
-// then all zero; the caller decides what to do with that, RFC 7748 §6.1).
+// (f, g) <- ((u f + v g) / 2^62, (q f + r g) / 2^62).
+fun gcdUpdateFg(f: &mut Array<U64, 5>, g: &mut Array<U64, 5>, t: &Array<U64, 5>) {
+  val u = t[1]
+  val v = t[2]
+  val q = t[3]
+  val r = t[4]
+  var cf = smulWide(u, f[0]) +% smulWide(v, g[0])
+  var cg = smulWide(q, f[0]) +% smulWide(r, g[0])
+  cf = sar62(cf)                                          // the low 62 bits are zero
+  cg = sar62(cg)
+  for (i in 1u32 until 5) {
+    cf = cf +% smulWide(u, f[i]) +% smulWide(v, g[i])
+    cg = cg +% smulWide(q, f[i]) +% smulWide(r, g[i])
+    f[i - 1] = cf.truncU64() & M62
+    g[i - 1] = cg.truncU64() & M62
+    cf = sar62(cf)
+    cg = sar62(cg)
+  }
+  f[4] = cf.truncU64()
+  g[4] = cg.truncU64()
+}
+
+// (d, e) <- ((u d + v e) / 2^62, (q d + r e) / 2^62) mod p, keeping d and e in (-2 p, p):
+// a multiple of p is added first so that the divisions are exact.
+fun gcdUpdateDe(d: &mut Array<U64, 5>, e: &mut Array<U64, 5>, t: &Array<U64, 5>) {
+  val sd = 0u64 -% (d[4] >> 63)
+  val se = 0u64 -% (e[4] >> 63)
+  var md = (t[1] & sd) +% (t[2] & se)
+  var me = (t[3] & sd) +% (t[4] & se)
+  val u = t[1]
+  val v = t[2]
+  val q = t[3]
+  val r = t[4]
+  var cd = smulWide(u, d[0]) +% smulWide(v, e[0])
+  var ce = smulWide(q, d[0]) +% smulWide(r, e[0])
+  md = md -% ((P_INV62 *% cd.truncU64() +% md) & M62)
+  me = me -% ((P_INV62 *% ce.truncU64() +% me) & M62)
+  cd = sar62(cd +% smulWide(P62[0], md))
+  ce = sar62(ce +% smulWide(P62[0], me))
+  for (i in 1u32 until 5) {
+    cd = cd +% smulWide(u, d[i]) +% smulWide(v, e[i]) +% smulWide(P62[i], md)
+    ce = ce +% smulWide(q, d[i]) +% smulWide(r, e[i]) +% smulWide(P62[i], me)
+    d[i - 1] = cd.truncU64() & M62
+    e[i - 1] = ce.truncU64() & M62
+    cd = sar62(cd)
+    ce = sar62(ce)
+  }
+  d[4] = cd.truncU64()
+  e[4] = ce.truncU64()
+}
+
+// x in (-2 p, p), signed62, times the sign of s (s = +-1 as a signed word) -> [0, p), 4x64.
+fun gcdNormalize(x: &Array<U64, 5>, s: U64): Array<U64, 4> {
+  var r: Array<U64, 5> = [x[0], x[1], x[2], x[3], x[4]]
+  // add p if negative
+  val add1 = 0u64 -% (r[4] >> 63)
+  for (i in 0u32 until 5) { r[i] = r[i] +% (P62[i] & add1) }
+  // negate if s < 0
+  val neg = 0u64 -% (s >> 63)
+  for (i in 0u32 until 5) { r[i] = (r[i] ^ neg) -% neg }
+  // carry so that limbs 0..3 are in [0, 2^62) again
+  for (i in 0u32 until 4) {
+    r[i + 1] = r[i + 1] +% sar62w(r[i])
+    r[i] = r[i] & M62
+  }
+  // add p if still negative, and carry again
+  val add2 = 0u64 -% (r[4] >> 63)
+  for (i in 0u32 until 5) { r[i] = r[i] +% (P62[i] & add2) }
+  for (i in 0u32 until 4) {
+    r[i + 1] = r[i + 1] +% sar62w(r[i])
+    r[i] = r[i] & M62
+  }
+  [r[0] | (r[1] << 62), (r[1] >> 2) | (r[2] << 60), (r[2] >> 4) | (r[3] << 58),
+   (r[3] >> 6) | (r[4] << 56)]
+}
+
+// 1 / z mod p (0 for z = 0), constant time.
+fun feInvert(z: Array<U64, 4>): Array<U64, 4> {
+  val c = feCanon(z)
+  var f: Array<U64, 5> = [P62[0], P62[1], P62[2], P62[3], P62[4]]
+  var g: Array<U64, 5> = [c[0] & M62, ((c[0] >> 62) | (c[1] << 2)) & M62,
+                          ((c[1] >> 60) | (c[2] << 4)) & M62, ((c[2] >> 58) | (c[3] << 6)) & M62,
+                          c[3] >> 56]
+  var d: Array<U64, 5> = [0; 5]
+  var e: Array<U64, 5> = [1, 0, 0, 0, 0]
+  var zeta = 0xFFFFFFFFFFFFFFFFu64                          // -1
+  for (i in 0u32 until 10) {
+    val t = gcdSteps(zeta, f[0], g[0])
+    zeta = t[0]
+    gcdUpdateDe(d, e, t)
+    gcdUpdateFg(f, g, t)
+  }
+  // now g = 0 and f = +-1 (gcd(p, z) = 1, or z = 0 and f = +-p, d = 0: result 0)
+  gcdNormalize(d, f[4])
+}
+// ---------------------------------------------------------------------------------------
+
+// Limbwise choice: x if c else y (no branch on c).
+inline fun feSelect(c: Bool, x: Array<U64, 4>, y: Array<U64, 4>): Array<U64, 4> =
+  [select(c, x[0], y[0]), select(c, x[1], y[1]), select(c, x[2], y[2]), select(c, x[3], y[3])]
+
+// Doubling on the u-line: (x : z) -> (s^2 d^2 : p (d^2 + 121666 p)) with s = x + z,
+// d = x - z, p = s^2 - d^2 = 4 x z.
+inline fun feDbl(s: Array<U64, 4>, d: Array<U64, 4>): Array<Array<U64, 4>, 2> {
+  val ss = feSq(s)
+  val dd = feSq(d)
+  val p = feSub(ss, dd)
+  [feMul(ss, dd), feMul(p, feAdd(dd, feMul121666(p)))]
+}
+
+// The ladder keeps a pair (m, n) of projective points whose difference is always +-u:
+// every step replaces m by m + n and n by 2 m or 2 n. Which point to double follows from
+// the scalar: with k_i the clamped bits from 254 down, the multiple k' = k >> i is n after
+// a 0 bit and m after a 1 bit, and the step must double k' P (bit 0) or (k' + 1) P (bit 1),
+// i.e. double m exactly when the bit differs from the previous one. The addition is
+// symmetric in m and n, so only the doubling's inputs are chosen; nothing is swapped.
+// Bit 254 is always 1 (start: m = P, n = 2 P) and bits 2..0 are always 0 (finish: pick
+// k P and double three times).
 export fun x25519(out: &mut Array<U8, 32>, k: &Array<U8, 32>, u: &Array<U8, 32>) {
   val x1 = feFromBytes(u)
-  var x2: Array<U64, 5> = [1, 0, 0, 0, 0]
-  var z2: Array<U64, 5> = [0, 0, 0, 0, 0]
-  var x3 = x1
-  var z3: Array<U64, 5> = [1, 0, 0, 0, 0]
-  var swap = 0u64
-  for (i in 0u32 until 255) {
-    val t = 254 - i
-    // clamped scalar bit t: bits 0..2 cleared, bit 254 set (bit 255 is never read)
-    val raw = ((k[t >> 3] >> (t & 7).truncU8()) & 1).toU64()
-    val bit = if (t < 3) { 0u64 } else { if (t == 254) { 1u64 } else { raw } }
-    swap = swap ^ bit
-    feCswap(swap, x2, x3)
-    feCswap(swap, z2, z3)
-    swap = bit
-    // every feSubLazy below takes two tight values (x1, or results of feMul / feSq) and
-    // feeds feMul, feSq or feMul121666, which accept its limbs (below 2^53)
-    val a = feAdd(x2, z2)
-    val b = feSubLazy(x2, z2)
-    val c = feAdd(x3, z3)
-    val d = feSubLazy(x3, z3)
-    val aa = feSq(a)
-    val bb = feSq(b)
-    val e = feSubLazy(aa, bb)
-    val da = feMul(d, a)
-    val cb = feMul(c, b)
-    x3 = feSq(feAdd(da, cb))
-    z3 = feMul(x1, feSq(feSubLazy(da, cb)))
-    x2 = feMul(aa, bb)
-    z2 = feMul(e, feAdd(bb, feMul121666(e)))
+  val one: Array<U64, 4> = [1, 0, 0, 0]
+  var xm = x1
+  var zm = one
+  val first = feDbl(feAdd(x1, one), feSub(x1, one))
+  var xn = first[0]
+  var zn = first[1]
+  var prev = true
+  for (j in 0u32 until 251) {
+    val t = 253 - j
+    val bit = ((k[t >> 3] >> (t & 7).truncU8()) & 1) == 1u8
+    val pickM = bit != prev
+    prev = bit
+    // the step, in an order that keeps the multipliers busy (adding and doubling interleaved)
+    val dm = feSub(xm, zm)
+    val sn = feAdd(xn, zn)
+    val dn = feSub(xn, zn)
+    val sm = feAdd(xm, zm)
+    val dmsn = feMul(dm, sn)                       // adding: (dm sn + dn sm)^2, ...
+    val d = feSelect(pickM, dm, dn)                // doubling input: x - z, x + z
+    val s = feSelect(pickM, sm, sn)
+    val dnsm = feMul(dn, sm)
+    val dd = feSq(d)
+    val dif = feSub(dmsn, dnsm)
+    val ss = feSq(s)
+    val sum = feAdd(dmsn, dnsm)
+    val dif2 = feSq(dif)
+    val p = feSub(ss, dd)                          // 4 x z
+    xm = feSq(sum)
+    val e = feAdd(dd, feMul121666(p))
+    xn = feMul(ss, dd)
+    zm = feMul(dif2, x1)
+    zn = feMul(p, e)
   }
-  feCswap(swap, x2, x3)
-  feCswap(swap, z2, z3)
-  feToBytes(out, feMul(x2, feInvert(z2)))
+  // k' P is m after a 1 bit, n after a 0 bit; the last three bits are 0: double it thrice
+  var x = feSelect(prev, xm, xn)
+  var z = feSelect(prev, zm, zn)
+  for (j in 0u32 until 3) {
+    val r = feDbl(feAdd(x, z), feSub(x, z))
+    x = r[0]
+    z = r[1]
+  }
+  feToBytes(out, feMul(x, feInvert(z)))
 }
 
 // out = X25519(k, 9): the public key for the secret key k.

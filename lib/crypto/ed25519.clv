@@ -14,8 +14,8 @@
 // multiplication is variable time on purpose: sliding windows over non-adjacent forms, as
 // in curve25519-dalek. Do not reuse edDoubleScalarMul with a secret scalar.
 //
-// The field arithmetic between BEGIN FIELD and END FIELD is byte-identical to the block
-// in lib/crypto/x25519.clv (tests/run.sh checks it); its laws live there.
+// The field arithmetic uses five 51-bit limbs (lib/crypto/x25519.clv, which needs only a
+// multiply, a square and an inversion, has moved to four 64-bit limbs).
 
 // BEGIN FIELD
 const MASK51: U64 = 0x7FFFFFFFFFFFF
