@@ -16,7 +16,9 @@ module PastaField(M: Array<U64, 4>) {
   const M1: U64 = M[1]
   const M3: U64 = M[3]
   const PINV: U64 = negInv64(M[0])                  // -m^-1 mod 2^64
+  const ONE: Array<U64, 4> = pow2Mod(256, M)        // R mod m: 1 in Montgomery form
   const R2: Array<U64, 4> = pow2Mod(512, M)         // R^2 mod m
+  const R3: Array<U64, 4> = pow2Mod(768, M)         // R^3 mod m
 
   // t[i..i+4] += a * bi, where t[i+4] is zero on entry.
   inline fun row(t: &mut Array<U64, 8>, a: &Array<U64, 4>, bi: U64, i: U32) {
@@ -153,6 +155,36 @@ module PastaField(M: Array<U64, 4>) {
     ((a[0] ^ b[0]) | (a[1] ^ b[1]) | (a[2] ^ b[2]) | (a[3] ^ b[3])) == 0u64
   inline fun neg(a: Array<U64, 4>): Array<U64, 4> = sub([0, 0, 0, 0], a)
   inline fun dbl(a: Array<U64, 4>): Array<U64, 4> = add(a, a)
+
+  // For tests and benchmarks: the operations on plain (canonical, not Montgomery) integers,
+  inline fun mulPlain(out: &mut Array<U64, 4>, a: &Array<U64, 4>, b: &Array<U64, 4>) {
+    out = fromMont(mul(toMont(ld(a)), toMont(ld(b))))
+  }
+  inline fun sqPlain(out: &mut Array<U64, 4>, a: &Array<U64, 4>) { out = fromMont(sq(toMont(ld(a)))) }
+  inline fun addPlain(out: &mut Array<U64, 4>, a: &Array<U64, 4>, b: &Array<U64, 4>) { out = add(ld(a), ld(b)) }
+  inline fun subPlain(out: &mut Array<U64, 4>, a: &Array<U64, 4>, b: &Array<U64, 4>) { out = sub(ld(a), ld(b)) }
+
+  // and on Montgomery-form values: x <- x * y, n times (latency), the same for squaring, and
+  // four independent chains of n multiplies each (throughput).
+  inline fun mulChain(x: &mut Array<U64, 4>, y: &Array<U64, 4>, n: U32) {
+    var a = ld(x)
+    val b = ld(y)
+    for (i in 0u32 until n) { a = mul(a, b) }
+    x = a
+  }
+  inline fun sqChain(x: &mut Array<U64, 4>, n: U32) {
+    var a = ld(x)
+    for (i in 0u32 until n) { a = sq(a) }
+    x = a
+  }
+  inline fun mulTput(x: &mut Array<U64, 16>, y: &Array<U64, 4>, n: U32) {
+    var a: Array<Array<U64, 4>, 4> = [ld(x.sub(0, 4)), ld(x.sub(4, 4)), ld(x.sub(8, 4)), ld(x.sub(12, 4))]
+    val m = ld(y)
+    for (i in 0u32 until n) {
+      lanes for (l in 0u64 until 4) { a[l] = mul(a[l], m) }
+    }
+    for (l in 0u64 until 4) { x.sub(4 * l, 4).copyFrom(a[l]) }
+  }
 }
 
 instance Fp = PastaField([0x992D30ED00000001, 0x224698FC094CF91B, 0, 0x4000000000000000])
@@ -197,117 +229,25 @@ const fun pow2Mod(k: U32, m: Array<U64, 4>): Array<U64, 4> {
 }
 
 // ---------------------------------------------------------------------------------------
-// Exports for tests and benchmarks (plain integers in, plain integers out).
+// Exports for tests and benchmarks (bench/crypto/pasta/field.c)
 
-export fun fp_mul(out: &mut Array<U64, 4>, a: &Array<U64, 4>, b: &Array<U64, 4>) {
-  val r = Fp.fromMont(Fp.mul(Fp.toMont([a[0], a[1], a[2], a[3]]), Fp.toMont([b[0], b[1], b[2], b[3]])))
-  for (i in 0u32 until 4) { out[i] = r[i] }
-}
+inline fun ld(a: &Array<U64, 4>): Array<U64, 4> = [a[0], a[1], a[2], a[3]]
 
-export fun fp_sq(out: &mut Array<U64, 4>, a: &Array<U64, 4>) {
-  val r = Fp.fromMont(Fp.sq(Fp.toMont([a[0], a[1], a[2], a[3]])))
-  for (i in 0u32 until 4) { out[i] = r[i] }
-}
+export fun fp_mul(out: &mut Array<U64, 4>, a: &Array<U64, 4>, b: &Array<U64, 4>) { Fp.mulPlain(out, a, b) }
+export fun fp_sq(out: &mut Array<U64, 4>, a: &Array<U64, 4>) { Fp.sqPlain(out, a) }
+export fun fp_add(out: &mut Array<U64, 4>, a: &Array<U64, 4>, b: &Array<U64, 4>) { Fp.addPlain(out, a, b) }
+export fun fp_sub(out: &mut Array<U64, 4>, a: &Array<U64, 4>, b: &Array<U64, 4>) { Fp.subPlain(out, a, b) }
+export fun fp_mul_chain(x: &mut Array<U64, 4>, y: &Array<U64, 4>, n: U32) { Fp.mulChain(x, y, n) }
+export fun fp_sq_chain(x: &mut Array<U64, 4>, n: U32) { Fp.sqChain(x, n) }
+export fun fp_mul_tput(x: &mut Array<U64, 16>, y: &Array<U64, 4>, n: U32) { Fp.mulTput(x, y, n) }
 
-export fun fp_add(out: &mut Array<U64, 4>, a: &Array<U64, 4>, b: &Array<U64, 4>) {
-  val r = Fp.add([a[0], a[1], a[2], a[3]], [b[0], b[1], b[2], b[3]])
-  for (i in 0u32 until 4) { out[i] = r[i] }
-}
-
-export fun fp_sub(out: &mut Array<U64, 4>, a: &Array<U64, 4>, b: &Array<U64, 4>) {
-  val r = Fp.sub([a[0], a[1], a[2], a[3]], [b[0], b[1], b[2], b[3]])
-  for (i in 0u32 until 4) { out[i] = r[i] }
-}
-
-// Benchmarks on Montgomery-form values: x <- x * y, n times (latency), and four
-// independent chains of n multiplies each (throughput); the same for squaring.
-export fun fp_mul_chain(x: &mut Array<U64, 4>, y: &Array<U64, 4>, n: U32) {
-  var a: Array<U64, 4> = [x[0], x[1], x[2], x[3]]
-  val b: Array<U64, 4> = [y[0], y[1], y[2], y[3]]
-  for (i in 0u32 until n) { a = Fp.mul(a, b) }
-  for (i in 0u32 until 4) { x[i] = a[i] }
-}
-
-export fun fp_sq_chain(x: &mut Array<U64, 4>, n: U32) {
-  var a: Array<U64, 4> = [x[0], x[1], x[2], x[3]]
-  for (i in 0u32 until n) { a = Fp.sq(a) }
-  for (i in 0u32 until 4) { x[i] = a[i] }
-}
-
-export fun fp_mul_tput(x: &mut Array<U64, 16>, y: &Array<U64, 4>, n: U32) {
-  var a: Array<U64, 4> = [x[0], x[1], x[2], x[3]]
-  var b: Array<U64, 4> = [x[4], x[5], x[6], x[7]]
-  var c: Array<U64, 4> = [x[8], x[9], x[10], x[11]]
-  var d: Array<U64, 4> = [x[12], x[13], x[14], x[15]]
-  val m: Array<U64, 4> = [y[0], y[1], y[2], y[3]]
-  for (i in 0u32 until n) {
-    a = Fp.mul(a, m)
-    b = Fp.mul(b, m)
-    c = Fp.mul(c, m)
-    d = Fp.mul(d, m)
-  }
-  for (i in 0u32 until 4) {
-    x[i] = a[i]
-    x[i + 4] = b[i]
-    x[i + 8] = c[i]
-    x[i + 12] = d[i]
-  }
-}
-
-export fun fq_mul(out: &mut Array<U64, 4>, a: &Array<U64, 4>, b: &Array<U64, 4>) {
-  val r = Fq.fromMont(Fq.mul(Fq.toMont([a[0], a[1], a[2], a[3]]), Fq.toMont([b[0], b[1], b[2], b[3]])))
-  for (i in 0u32 until 4) { out[i] = r[i] }
-}
-
-export fun fq_sq(out: &mut Array<U64, 4>, a: &Array<U64, 4>) {
-  val r = Fq.fromMont(Fq.sq(Fq.toMont([a[0], a[1], a[2], a[3]])))
-  for (i in 0u32 until 4) { out[i] = r[i] }
-}
-
-export fun fq_add(out: &mut Array<U64, 4>, a: &Array<U64, 4>, b: &Array<U64, 4>) {
-  val r = Fq.add([a[0], a[1], a[2], a[3]], [b[0], b[1], b[2], b[3]])
-  for (i in 0u32 until 4) { out[i] = r[i] }
-}
-
-export fun fq_sub(out: &mut Array<U64, 4>, a: &Array<U64, 4>, b: &Array<U64, 4>) {
-  val r = Fq.sub([a[0], a[1], a[2], a[3]], [b[0], b[1], b[2], b[3]])
-  for (i in 0u32 until 4) { out[i] = r[i] }
-}
-
-// Benchmarks on Montgomery-form values: x <- x * y, n times (latency), and four
-// independent chains of n multiplies each (throughput); the same for squaring.
-export fun fq_mul_chain(x: &mut Array<U64, 4>, y: &Array<U64, 4>, n: U32) {
-  var a: Array<U64, 4> = [x[0], x[1], x[2], x[3]]
-  val b: Array<U64, 4> = [y[0], y[1], y[2], y[3]]
-  for (i in 0u32 until n) { a = Fq.mul(a, b) }
-  for (i in 0u32 until 4) { x[i] = a[i] }
-}
-
-export fun fq_sq_chain(x: &mut Array<U64, 4>, n: U32) {
-  var a: Array<U64, 4> = [x[0], x[1], x[2], x[3]]
-  for (i in 0u32 until n) { a = Fq.sq(a) }
-  for (i in 0u32 until 4) { x[i] = a[i] }
-}
-
-export fun fq_mul_tput(x: &mut Array<U64, 16>, y: &Array<U64, 4>, n: U32) {
-  var a: Array<U64, 4> = [x[0], x[1], x[2], x[3]]
-  var b: Array<U64, 4> = [x[4], x[5], x[6], x[7]]
-  var c: Array<U64, 4> = [x[8], x[9], x[10], x[11]]
-  var d: Array<U64, 4> = [x[12], x[13], x[14], x[15]]
-  val m: Array<U64, 4> = [y[0], y[1], y[2], y[3]]
-  for (i in 0u32 until n) {
-    a = Fq.mul(a, m)
-    b = Fq.mul(b, m)
-    c = Fq.mul(c, m)
-    d = Fq.mul(d, m)
-  }
-  for (i in 0u32 until 4) {
-    x[i] = a[i]
-    x[i + 4] = b[i]
-    x[i + 8] = c[i]
-    x[i + 12] = d[i]
-  }
-}
+export fun fq_mul(out: &mut Array<U64, 4>, a: &Array<U64, 4>, b: &Array<U64, 4>) { Fq.mulPlain(out, a, b) }
+export fun fq_sq(out: &mut Array<U64, 4>, a: &Array<U64, 4>) { Fq.sqPlain(out, a) }
+export fun fq_add(out: &mut Array<U64, 4>, a: &Array<U64, 4>, b: &Array<U64, 4>) { Fq.addPlain(out, a, b) }
+export fun fq_sub(out: &mut Array<U64, 4>, a: &Array<U64, 4>, b: &Array<U64, 4>) { Fq.subPlain(out, a, b) }
+export fun fq_mul_chain(x: &mut Array<U64, 4>, y: &Array<U64, 4>, n: U32) { Fq.mulChain(x, y, n) }
+export fun fq_sq_chain(x: &mut Array<U64, 4>, n: U32) { Fq.sqChain(x, n) }
+export fun fq_mul_tput(x: &mut Array<U64, 16>, y: &Array<U64, 4>, n: U32) { Fq.mulTput(x, y, n) }
 
 // The compile-time constants, for tests/crypto/pasta_ref.py: [-m^-1 mod 2^64, R^2 mod m].
 export fun fp_consts(): Array<U64, 5> = [Fp.PINV, Fp.R2[0], Fp.R2[1], Fp.R2[2], Fp.R2[3]]
