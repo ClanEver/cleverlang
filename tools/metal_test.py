@@ -5,7 +5,8 @@ For every program that contains `par(gpu) for` (tests/cases/gpu_*.clv and the ex
 use it), and for the optimized and the `--no-opt` build of each:
 
   clever metal F -> C with the launch stubs -> clang, linked with runtime/clever_metal.m
-  and the generated driver of tools/c_harness.py
+  and the generated driver of tools/c_harness.py; the kernels compiled ahead of time (the
+  default, SPEC-v3 §5.3), from source at run time (--msl-source) and unoptimized (--no-opt)
 
 Every call of the program's .expect file then runs on the GPU and must give
   * the expected block of the .expect file (written by an independent Python model, and
@@ -60,6 +61,11 @@ def build(o, src, tag, flags):
     code, so, se = sh([o.clever, "metal", src, *flags, "-o", cfile])
     if code != 0:
         return None, f"clever metal: {short(se or so)}"
+    # SPEC-v3 §5.3: kernels are compiled ahead of time unless --msl-source is given
+    aot = "_lib[] = {" in open(cfile).read()
+    if aot == ("--msl-source" in flags):
+        return None, "clever metal: " + ("embedded a metallib with --msl-source" if aot
+                                         else "no ahead-of-time metallib embedded")
     sigs = clvsig.signatures(open(src).read())
     exports = [s for s in sigs.values() if s.kind == "export" and s.native]
     externs = [s for s in sigs.values() if s.kind == "extern"]
@@ -124,9 +130,11 @@ def main(argv):
         calls = parse_expect(src[:-4] + ".expect")
         sigs = clvsig.signatures(open(src).read())
         row = [os.path.relpath(src, ROOT)]
-        for tag, flags in (("", []), ("_noopt", ["--no-opt"])):
+        # AOT metallib (the default), the same compiled from source at run time, and
+        # unoptimized kernels: each call must give the expected and the interpreter's output
+        for tag, flags in (("", []), ("_src", ["--msl-source"]), ("_noopt", ["--no-opt"])):
             exe, err = build(o, src, tag, flags)
-            label = "opt" if not tag else "no-opt"
+            label = {"": "opt", "_src": "msl-source", "_noopt": "no-opt"}[tag]
             if err:
                 failures.append(f"{row[0]} [{label}]: {err}")
                 row.append("ERROR")
@@ -181,10 +189,10 @@ def main(argv):
         failures.append("examples/goldilocks.clv: `clever metal` differs from `clever c`")
 
     w = max([len(r[0]) for r in rows] + [10])
-    print(f"{'program':<{w}}  {'gpu':<12} {'no device':<10} {'gpu --no-opt':<12}")
+    print(f"{'program':<{w}}  {'gpu (AOT)':<12} {'no device':<10} {'--msl-source':<12} {'--no-opt':<12}")
     for r in rows:
-        cells = r[1:] + [""] * 3
-        print(f"{r[0]:<{w}}  {cells[0]:<12} {cells[1]:<10} {cells[2]:<12}")
+        cells = r[1:] + [""] * 4
+        print(f"{r[0]:<{w}}  {cells[0]:<12} {cells[1]:<10} {cells[2]:<12} {cells[3]:<12}")
     for f in failures if o.verbose else failures[:20]:
         print("  FAIL " + f)
     if len(failures) > 20 and not o.verbose:

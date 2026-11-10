@@ -1919,7 +1919,19 @@ Medians; the GPU time includes wrapping the shared buffers, the launch and the w
 kernel is compiled in a warm-up call). The bucket kernel has only 8,192 threads (one per
 bucket) of unequal length, so the GPU is underoccupied: splitting buckets is future work.
 
-**Not built yet**: G2 (AOT metallib), G3 (reductions, CPU `par reduce`), G4 (floats,
+**G2 is built**: `clever metal` compiles every kernel ahead of time with
+`xcrun -sdk macosx metal -fno-fast-math -fmetal-math-mode=safe -ffp-contract=off` and
+`xcrun -sdk macosx metallib` and embeds the `.metallib` bytes next to the MSL source in the
+launch stub (`clv_metal_kernel.lib`, `lib_len`); the runtime loads them with
+`newLibraryWithData`. Without the toolchain `clever metal` fails and names
+`--msl-source`, which embeds the source only; the runtime then compiles it with
+`mathMode = MTLMathModeSafe` (`fastMathEnabled = NO` before macOS 15).
+`tests/metal/run.sh` builds every program three ways (AOT, `--msl-source`, `--no-opt`),
+checks that the AOT build embeds a metallib and the source build does not, and requires
+every call of each to equal the expected output and the interpreter. The trust-report line
+`runtime MSL compilation` is not written yet (no build-mode field in `clever trust`).
+
+**Not built yet**: G3 (reductions, CPU `par reduce`), G4 (floats,
 `@consensus`, `@fast`); `kernel fun` inside generic code is checked per instance only.
 
 ---
@@ -2868,6 +2880,10 @@ in the commit.
   is defined by its desugaring; captures are parameters and local aggregates of the
   enclosing function (a pointer derived before the loop is an error); naming a source's
   root in a `par(gpu)` body is an error, as for `par for`.
+- 2026-11-11: §5.3, §5.7 (stream `gpu`, G2): the host's Metal toolchain 27.1
+  (metalfe-32023.921.6) accepts all three of `-fno-fast-math`, `-fmetal-math-mode=safe`
+  and `-ffp-contract=off`; the AOT route passes all three. The stub embeds the MSL source
+  as well as the metallib (for reading; the runtime ignores it when a metallib is present).
 - 2026-11-11: §3.4, §3.11 (stream `poly`, P3 core): the representation of trait methods
   and impls as generic functions and their instances, the Lean class shape (every field
   `Except Trap`), and the status of §3 written down.

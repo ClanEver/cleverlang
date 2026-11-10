@@ -796,23 +796,44 @@ def cTy : W → String
   | .w1 => "bool" | .w8 => "uint8_t" | .w16 => "uint16_t" | .w32 => "uint32_t"
   | .w64 => "uint64_t" | .w128 => "unsigned __int128"
 
+/-- The bytes of a compiled `.metallib` as the lines of a C array initializer. -/
+def byteLines (b : ByteArray) : List String :=
+  let xs := b.toList.map (fun x => toString x.toNat)
+  let rec go (xs : List String) (fuel : Nat) (acc : Array String) : Array String :=
+    match fuel with
+    | 0 => acc
+    | fuel + 1 =>
+      if xs.isEmpty then acc else go (xs.drop 24) fuel (acc.push ("  " ++ ",".intercalate (xs.take 24) ++ ","))
+  (go xs (xs.length / 24 + 1) #[]).toList
+
 /-- The C launch stubs of the kernels, to append to the host C (`Backend.C.emitC` of the
-host module, which declares each stub as an import). `msl` is the kernel's MSL text. -/
-def emitStubs (ks : List (Kernel × String)) : String := Id.run do
+host module, which declares each stub as an import). `msl` is the kernel's MSL text,
+embedded as its source; `libs`, when given (one per kernel, SPEC-v3 §5.3), are the
+kernels compiled ahead of time to `.metallib` bytes, which the runtime loads with
+`newLibraryWithData` instead of compiling the source. -/
+def emitStubs (ks : List (Kernel × String)) (libs : List ByteArray := []) : String := Id.run do
   let mut out : List String := [
     "", "/* ---- Metal launch stubs (clever metal, SPEC-v1 §10.5) ----",
     "   Each stub replaces one `par(gpu) for`: it hands the chunk buffers and the captured",
     "   scalars to runtime/clever_metal.m, which runs the embedded MSL kernel with one GPU",
     "   thread per chunk and traps if any thread trapped. */",
-    "typedef struct { const char *name; const char *source; void *state; } clv_metal_kernel;",
+    "typedef struct { const char *name; const char *source; void *state;",
+    "                 const unsigned char *lib; uint64_t lib_len; } clv_metal_kernel;",
     "typedef struct { void *ptr; uint64_t stride; int writable; uint64_t bytes; } clv_metal_buf;",
     "extern void clv_metal_launch(clv_metal_kernel *k, uint64_t count,",
     "                             const clv_metal_buf *bufs, uint32_t nbufs,",
     "                             uint64_t *caps, uint32_t ncaps);", ""]
-  for (k, msl) in ks do
+  for ((k, msl), j) in ks.zipIdx do
     out := out ++ [s!"static const char {k.name}_src[] ="]
     out := out ++ ((msl.splitOn "\n").filter (· != "")).map fun l => "  " ++ cString (l ++ "\n")
-    out := out ++ ["  ;", s!"static clv_metal_kernel {k.name}_k = \{ \"{k.name}\", {k.name}_src, 0 };"]
+    out := out ++ ["  ;"]
+    match libs[j]? with
+    | some b =>
+      out := out ++ [s!"/* {k.name}_src compiled ahead of time (xcrun metal, metallib): {b.size} bytes */",
+        s!"static const unsigned char {k.name}_lib[] = \{"] ++ byteLines b ++ ["};",
+        s!"static clv_metal_kernel {k.name}_k = \{ \"{k.name}\", {k.name}_src, 0, {k.name}_lib, sizeof {k.name}_lib };"]
+    | none =>
+      out := out ++ [s!"static clv_metal_kernel {k.name}_k = \{ \"{k.name}\", {k.name}_src, 0, 0, 0 };"]
     let nc := k.strides.length
     let nb := nc + k.capBufs.length
     let ps := ["uint64_t count"] ++ (List.range nc).map (fun i => s!"uint8_t *b{i}") ++

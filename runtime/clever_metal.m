@@ -98,11 +98,27 @@ static id<MTLComputePipelineState> pipeline_locked(clv_metal_kernel *k) {
   if (k->state) return (__bridge id<MTLComputePipelineState>)k->state;
   double t0 = now_s();
   NSError *err = nil;
-  MTLCompileOptions *opts = [MTLCompileOptions new];
-  /* integer code only: nothing here depends on the floating-point mode */
-  id<MTLLibrary> lib = [g_dev newLibraryWithSource:[NSString stringWithUTF8String:k->source]
-                                           options:opts
-                                             error:&err];
+  id<MTLLibrary> lib;
+  if (k->lib_len > 0) {
+    /* compiled ahead of time by `clever metal` (SPEC-v3 §5.3) */
+    dispatch_data_t d = dispatch_data_create(k->lib, (size_t)k->lib_len, NULL,
+                                             DISPATCH_DATA_DESTRUCTOR_DEFAULT);
+    lib = [g_dev newLibraryWithData:d error:&err];
+  } else {
+    /* `clever metal --msl-source`: compiled here, with fast math off (SPEC-v3 §5.7) */
+    MTLCompileOptions *opts = [MTLCompileOptions new];
+    if (@available(macOS 15.0, *)) {
+      opts.mathMode = MTLMathModeSafe;
+    } else {
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+      opts.fastMathEnabled = NO;
+#pragma clang diagnostic pop
+    }
+    lib = [g_dev newLibraryWithSource:[NSString stringWithUTF8String:k->source]
+                              options:opts
+                                error:&err];
+  }
   if (!lib) die("kernel %s does not compile (a compiler bug): %s", k->name,
                 err ? err.localizedDescription.UTF8String : "unknown error");
   id<MTLFunction> fn = [lib newFunctionWithName:[NSString stringWithUTF8String:k->name]];

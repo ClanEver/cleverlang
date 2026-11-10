@@ -17,9 +17,14 @@
 extern "C" {
 #endif
 
-/* One kernel: the name of its MSL `kernel` function, its source, and the runtime's cache
- * (the compiled pipeline; 0 until the first launch). */
-typedef struct { const char *name; const char *source; void *state; } clv_metal_kernel;
+/* One kernel: the name of its MSL `kernel` function, its source, the runtime's cache
+ * (the compiled pipeline; 0 until the first launch) and, from `clever metal` without
+ * --msl-source, the kernel compiled ahead of time (`lib_len` bytes of .metallib; then the
+ * source is not compiled). */
+typedef struct {
+  const char *name; const char *source; void *state;
+  const unsigned char *lib; uint64_t lib_len;
+} clv_metal_kernel;
 
 /* One chunk source: `count * stride` bytes at `ptr`; `writable` if the kernel may write.
  * With `stride == 0`, captured read-only memory (SPEC-v3 §5.3): `bytes` bytes at `ptr`,

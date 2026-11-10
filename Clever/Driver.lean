@@ -303,6 +303,16 @@ def compileMetal (src : String) (optimize : Bool := true)
   let c ← Backend.C.emitC host
   pure (if ks.isEmpty then c else c ++ Backend.Metal.emitStubs ks ++ "\n")
 
+/-- `clever metal` in parts (SPEC-v3 §5.3): the host C without the launch stubs, and each
+kernel with its MSL text, for the CLI to compile the kernels ahead of time
+(`Backend.Metal.emitStubs` with the `.metallib` bytes). -/
+def compileMetalParts (src : String) (optimize : Bool := true)
+    (proven : List (String × Nat × String) := []) :
+    Except String (String × List (Flow.GpuKernel.Kernel × String)) := do
+  let core ← frontend src
+  let (host, ks) ← buildMetal core optimize proven
+  pure (← Backend.C.emitC host, ks)
+
 /-- `clever metal --msl`: the MSL text of every kernel, in source order. -/
 def compileMSL (src : String) (optimize : Bool := true)
     (proven : List (String × Nat × String) := []) : Except String String := do
