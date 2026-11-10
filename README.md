@@ -16,6 +16,10 @@ where it matters, and runs faster.
 - [docs/SPEC-v2.md](docs/SPEC-v2.md): the v2 contract (proof-based check elimination, signed
   integers, constant-parameter modules, range-aware aliasing and record views, `while`/`break`,
   scheduling and lanes, measurement tools); not implemented yet
+- [docs/SPEC-v3.md](docs/SPEC-v3.md): the v3 contract for everything DESIGN.md promises that is
+  not built yet (sum types, heap and collections, polymorphism, effects and capabilities,
+  Metal, trust, script mode, packages, Gate 1 kernel, concurrency, JS), split into streams;
+  not implemented yet
 - [docs/DESIGN.md](docs/DESIGN.md): the target language
 - [docs/PITCH.md](docs/PITCH.md): the claim, the evidence for it, and where Rust stays better
 - [docs/ROADMAP.md](docs/ROADMAP.md): staged plan, gates and kill criteria

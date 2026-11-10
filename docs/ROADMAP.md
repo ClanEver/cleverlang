@@ -99,8 +99,9 @@ components where Clever wins (e.g. hashing) and say so publicly.
 
 ## Gate 3 — Breadth
 
-- Proven compiler passes (erasure, legalization, direct wasm emitter).
-- GPU backends (Metal, CUDA, WGSL) under the `kernel fun` profile.
+- Proven compiler passes (erasure, legalization); translation validation of the wasm-c
+  output (the direct wasm emitter is frozen, see `DESIGN.md` §5 and `SPEC-v3.md` §0.4).
+- GPU backends under the `kernel fun` profile: Metal first; CUDA and WGSL later.
 - CleverScript.
 - Package system with trust-surface lockfiles.
 
@@ -115,5 +116,5 @@ No fixed date. Order chosen by what the second real port needs.
 | Soundness of extensions (acceleration, fragments, permissions) | One unsound rule invalidates every proof | Gate 0; metatheory in Lean; small kernel recheck |
 | Proven passes are the long pole | Until proven, printers and passes are trusted | Trust report states it; prove legalization first (each rewrite is a `bv_decide` lemma) |
 | Scope | The design is large | Gates; Clever Zero is deliberately narrow; ports drive features |
-| Direct wasm optimiser starts behind LLVM | Consensus builds avoid clang and may be slower | Proofs remove checks; target-specialised lowering; measure, don't assume |
+| Consensus wasm goes through clang/LLVM (direct emitter frozen) | LLVM is in the consensus trusted base | Trust report lists it; translation validation behind a feasibility gate (`SPEC-v3.md` §6.8) |
 | `bv_decide` puts the Lean compiler in the TCB | Weakens "proven" | Report it; move to kernel-checked certificates where feasible |

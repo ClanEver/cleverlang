@@ -15,8 +15,8 @@ checks them. The compiler is written in Lean 4. Programs are split into a **logi
 (total, visible to proofs) and a **program fragment** (partial, effectful, opaque to proofs except
 through contracts). Machine integers and byte strings are *defined in the logic* and
 *accelerated* in the implementation, so the kernel's consistency proof does not change. One
-source compiles to C/LLVM, wasm, Metal, CUDA, WGSL and JS through a stack of IRs whose rewrites
-are individually proven, and every build ships a trust report that says exactly what was proven,
+source compiles to C/LLVM, wasm (through LLVM), Metal and JS, with CUDA and WGSL as later
+targets, through a stack of IRs whose rewrites are individually proven, and every build ships a trust report that says exactly what was proven,
 what was assumed, and what was trusted.
 
 ---
@@ -79,7 +79,8 @@ Clever is the result of two large ports into Bend 2 and a list of walls they hit
 - Lean's kernel (for metatheory and, in v0, for laws).
 - `bv_decide` relies on `Lean.ofReduceBool`, which puts the **Lean compiler** in the TCB.
   Clever wants a kernel-evaluated certificate checker where feasible to remove this.
-- Target printers (C/LLVM, MSL, PTX, WGSL, JS) and the downstream toolchains they feed.
+- Target printers (C/LLVM, MSL, JS; later PTX, WGSL) and the downstream toolchains they feed,
+  including clang/LLVM for consensus wasm builds (§5).
 - Declared contracts of foreign code.
 
 All of these appear in the per-build trust report (§12).
@@ -143,8 +144,15 @@ Surface ──elab──▶ Core ──erase/mono──▶ Mono ──lower─�
 | **Mono** | Types/proofs erased, monomorphised, ownership explicit | Erasure proven correct |
 | **Flow** | Structured SSA over SMT-LIB bitvector ops; explicit memory spaces (heap, arena, stack, device, threadgroup); RC ops only for shared values; `par` / `launch` / `copy` / `sync` | Reference semantics (`Flow/Interp.lean` in v0) |
 | **Legalize** | Per-target rewrites to what the target has | Each rewrite is a `bv_decide` lemma |
-| **Printers** | C/LLVM, MSL, PTX, WGSL, JS | Small and **trusted** |
-| **Direct wasm emitter** | Binary wasm without clang | Intended to be **provable**; used for consensus builds |
+| **Printers** | C/LLVM, MSL, JS (later PTX, WGSL) | Small and **trusted** |
+| **Direct wasm emitter** | Binary wasm without clang | **Frozen** reference and differential oracle (SPEC-v2 §0.3 rule 7); not the consensus route |
+
+**Consensus builds** (decided in `SPEC-v3.md` §0.4) go through the wasm-c route: the
+wasm-legalized Flow printed as freestanding C and compiled by clang/LLVM. clang, LLVM and
+wasm-ld are in the trusted base of such a build and the trust report says so; the path to
+remove them is translation validation of the linked wasm against the legalized Flow, per
+function, behind a feasibility gate. Proving the direct emitter is withdrawn from the plan;
+reopening it is a user decision.
 
 Legalization example — `mul.hi u64` (high 64 bits of a 64×64 product):
 
@@ -202,12 +210,14 @@ What this gives up: no stored references, so intrusive and reference-heavy struc
   `launch` is provably equivalent to a sequential loop and proofs about the loop carry over.
 - **Data-parallel first.** Atomics are allowed only on operations proven to form a commutative
   monoid (order-independence is then a theorem, not a hope).
-- **Kernels are AOT-compiled**; no runtime JIT.
-- **WebGPU / WGSL is a first-class target**:
-  - `u64` legalized to `u32` pairs (WGSL has no 64-bit integers);
+- **Kernels are AOT-compiled**; no runtime JIT (Metal: `metallib` built by `xcrun metal`).
+- **Metal first** (user decision): Metal is the GPU target built now (`SPEC-v3.md` §5).
+- **WebGPU / WGSL and CUDA are later targets**, specified but not built yet (no wgpu):
+  - `u64` legalized to `u32` pairs (WGSL has no 64-bit integers), sharing the 32-bit limb
+    legalization of the JS target;
   - uniformity checked statically;
   - async readback compiled to CPS state machines;
-  - via wgpu / Dawn the same output runs natively, reaching AMD, Intel and Windows GPUs.
+  - via Dawn the same output could run natively on AMD, Intel and Windows GPUs.
 - CPU parallelism: `par` blocks and parallel `let` (from Bend).
 
 ---
@@ -330,5 +340,6 @@ The report is diffable; the lockfile (§11) pins it per dependency.
 - Whether accelerate-with-agreement-proof can be stated once per type or must be per operation.
 - How much of `bv_decide` can be replaced by kernel-checked certificates without a large slowdown.
 - Yield-accessor design for lending without lifetimes: expressiveness limits are not yet known.
-- Direct wasm emitter vs LLVM: how far behind it starts, and how much proven optimisation closes
-  the gap.
+- Translation validation of clang's wasm output: whether it is feasible at useful coverage
+  (`SPEC-v3.md` §6.8). (The earlier question, direct emitter vs LLVM, is settled: the direct
+  emitter is frozen and consensus builds use LLVM, §5.)
