@@ -45,7 +45,7 @@ better by more than the tolerance passes and prints `improved: re-pin <name>`. `
 "exact"` fails on any difference beyond the tolerance.
 
 Without --kinds, every kind but time-ratio runs (time-ratio needs --timed). Meant for
-`--kinds static,count` in tests/run.sh; not there yet (SPEC-v2 §11, `tools`). `--opt-off P`
+`--kinds static,count` in tests/run.sh. `--opt-off P`
 adds `--opt-off P` to every build: tests/tools/profile.sh plants a regression with it.
 """
 import glob

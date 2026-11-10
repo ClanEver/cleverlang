@@ -1201,7 +1201,7 @@ Optional fields: `metric` (`static`: `trap-sites` (default), `asm:CLASS`, `bytes
 
 A value worse than `value` by more than the tolerance fails (exit 1) and names the entry. A
 value better by more than the tolerance passes and prints `improved: re-pin <name>`.
-`tests/run.sh` runs the `static` and `count` kinds (not yet: see §11, `tools`).
+`tests/run.sh` runs the `static` and `count` kinds.
 
 ### 7.6 Proven, tested
 
@@ -1460,6 +1460,16 @@ a dated line here, as in SPEC-v1 §17.
   The pins are not re-pinned to the worse values by `tools`: the owner of the change decides
   (drop uncalled `const fun` bodies, or re-pin with the reason). Then `python3
   tools/perf_expect.py --kinds static,count` goes into `tests/run.sh`.
+- 2026-11-10 (`assurance`): the pins are meaningful again and `tests/run.sh` runs
+  `perf_expect.py --kinds static,count`. `clever c` (both dialects) now prints only the
+  functions an export reaches (`Backend/C.dropUnreachable`; the interpreter keeps the whole
+  module, `clever run` may call any function), so `const fun pastaShape` and the stand-alone
+  bodies of `inline fun`s no longer count: pasta 13 -> 0, x25519 5 -> 0, vesta finishLevel
+  10 -> 9. The vesta total is re-pinned 118 -> 432 because the source grew (batched running
+  sums, the fixed-base MSM, the records rewrite): the same compiler gives 77 on the vesta.clv
+  the 118 was pinned with, 276 / 451 / 432 after each of those commits; roundBuckets (37) and
+  every count pin are unchanged. No `instructions` pin is added: `tests/run.sh` runs in the
+  OrbStack VM, which has no counters, so such a pin would always be skipped there.
 
 ---
 

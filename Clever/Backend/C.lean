@@ -1027,6 +1027,34 @@ partial def dataRefs : List Inst → List String
       | .ite _ t e => dataRefs t ++ dataRefs e
       | _ => []) ++ dataRefs is
 
+/-- Functions named by a `call` or `par` in `xs`. -/
+partial def callees (xs : List Inst) : List String := xs.flatMap fun
+  | .call _ _ c _ | .par c .. => [c]
+  | .block _ b | .loop _ b => callees b
+  | .ite _ t e => callees t ++ callees e
+  | _ => []
+
+/-- `m` keeping only the functions an export reaches through `call` / `par`, in their
+order. A printed translation unit is entered through its exports alone, so the others are
+dead code there: e.g. a `const fun` used only in a constant initializer (v2 §3.2), whose
+`requires` already ran at compile time. The interpreter keeps the whole module, since
+`clever run` may call any function. -/
+def dropUnreachable (m : Flow.Module) : Flow.Module := Id.run do
+  let byName : Std.HashMap String Func := m.funcs.foldl (fun h f => h.insert f.name f) {}
+  let mut live : Std.HashMap String Unit := {}
+  let mut todo := m.exports.map (·.2.name)
+  -- each function enters `todo`'s head at most once per call site, and is expanded once
+  for _ in [0:m.funcs.length + (m.funcs.map (callees ·.body |>.length)).sum + 1] do
+    match todo with
+    | [] => break
+    | n :: rest =>
+      todo := rest
+      if live.contains n then continue
+      if let some f := byName.get? n then
+        live := live.insert n ()
+        todo := callees f.body ++ todo
+  return { m with funcs := m.funcs.filter (live.contains ·.name) }
+
 /-- Is `s` printable inside a C string literal as is (non-empty, printable ASCII, no `"` or
 `\`)? Used for wasm export / import names, which need not be C identifiers. -/
 def plainString (s : String) : Bool :=
@@ -1041,7 +1069,8 @@ def plainString (s : String) : Bool :=
   through `__builtin_memcpy` helpers);
 * `trap` ↦ `__builtin_trap()`; structured control ↦ `goto`/labels;
 * exported functions are external symbols named by `export_`; all other functions are
-  `static`; imports become `extern` prototypes; data segments become `static const` arrays;
+  `static`, and those no export reaches are left out (`dropUnreachable`); imports become
+  `extern` prototypes; data segments become `static const` arrays;
 * identifiers are mangled to valid, collision-free C names.
 
 `.wasm32`: the module must be legalized for `Target.wasm` (only `bv 32`, `bv 64`, `ptr`; no
@@ -1060,6 +1089,8 @@ def emitCWith (dialect : Dialect) (m : Flow.Module) (count : Bool := false) :
   if wasm then
     if m.target != some .wasm then throw "C backend (wasm32): module not legalized for target wasm"
   else if m.target != some .c then throw "C backend: module not legalized for target c"
+  -- only what an export reaches: the unit is entered through its exports alone
+  let m := dropUnreachable m
   let mut globals : Std.HashMap String Unit := {}
   let mut imports : Std.HashMap String (String × Import) := {}
   for (im, k) in m.imports.zipIdx do

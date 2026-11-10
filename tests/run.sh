@@ -92,5 +92,8 @@ kat_flags=()
 for arg in "$@"; do [[ $arg == --no-opt ]] && kat_flags+=(--no-opt); done
 python3 tests/crypto/sha2_kat.py ${kat_flags[@]+"${kat_flags[@]}"}
 
+echo "== pinned performance expectations: static trap sites, check counts (SPEC-v2 §7.5)"
+python3 tools/perf_expect.py --kinds static,count
+
 echo "== differential run"
 exec python3 tools/difftest.py "$@"

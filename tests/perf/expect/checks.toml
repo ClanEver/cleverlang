@@ -2,26 +2,37 @@
 # sites in `clever c` output; the count entry is the counting build (§7.3) of one 2,048-term
 # MSM at c = 9 (the same number bench/crypto/pasta/msm_census.py reports). Evaluated by
 # tools/perf_expect.py.
+#
+# Static counts are of the code an export reaches: `clever c` leaves out functions no export
+# calls (Backend/C.dropUnreachable), e.g. the `const fun pastaShape`, whose `requires` runs at
+# compile time, and the stand-alone bodies of `inline fun`s (pasta's `row`, x25519's
+# `feRow`). Re-pinned 2026-11-10 (assurance) with that change:
+# - vesta 118 -> 432: the source grew, the compiler did not regress. The same compiler on
+#   vesta.clv as of each step: 41e0b06 (when 118 was pinned) 77; 49b6be2 (batched running
+#   sums) 276; 8274e07 (fixed-base MSM, + vesta_msm_fixed*, vesta_prepare, placeFixed, ...)
+#   451; 0b9773c (records, safegcd) 432. The per-function pins below and in vesta.toml
+#   (roundBuckets 37, finishLevel 9) and every count pin are unchanged or lower.
+# - pasta 10 -> 0, x25519 5 -> 0: every remaining site was in a function no export reaches.
 
 [[expect]]
 name  = "vesta static trap sites"
 kind  = "static"
 build = "clever c lib/crypto/vesta.clv"
-value = 118
+value = 432
 tolerance = 0
 
 [[expect]]
 name  = "x25519 static trap sites"
 kind  = "static"
 build = "clever c lib/crypto/x25519.clv"
-value = 5
+value = 0
 tolerance = 0
 
 [[expect]]
 name  = "pasta static trap sites"
 kind  = "static"
 build = "clever c lib/crypto/pasta.clv"
-value = 10
+value = 0
 tolerance = 0
 
 [[expect]]

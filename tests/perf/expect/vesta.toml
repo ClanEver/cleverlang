@@ -16,7 +16,7 @@ name  = "vesta finishLevel static trap sites"   # §10 checks row
 kind  = "static"
 build = "clever c lib/crypto/vesta.clv"
 fn    = "finishLevel"
-value = 10
+value = 9
 tolerance = 0
 
 # §10 loops row: pairLevel runs once per level with work. Since the batched running sum
