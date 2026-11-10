@@ -18,6 +18,8 @@ files; it refuses to write them unless the model reproduces every published vect
 | `vectors/rfc8032_ed25519.json` | RFC 8032 §7.1, the five Ed25519 vectors, extracted from https://www.rfc-editor.org/rfc/rfc8032.txt |
 | `pasta_ref.py` | Python integers modulo the two Pasta primes: multiply, square, add and subtract on edge values and seeded random values (no published vectors exist for bare field arithmetic) |
 | `vesta_ref.py` | The Vesta curve in affine coordinates on Python integers (chord-and-tangent, double-and-add), independent of the GLV, Booth and bucket structure under test; points lifted from small x |
+| `ref/nist-sha/` | NIST CAVP, the byte-oriented SHA-256 and SHA-512 response files (`shabytetestvectors.zip`: ShortMsg, LongMsg, Monte), unmodified; the LongMsg files gzipped |
+| `sha256_ref.py`, `sha512_ref.py` | Both through `sha2_model.py`: every ShortMsg vector and four LongMsg ones (checked against hashlib), block-boundary lengths, and streaming sequences whose context bytes come from a FIPS 180-4 model checked against hashlib. `sha2_kat.py` runs the complete NIST files, every length up to three blocks and the 100,000-hash Monte Carlo test on C (also under ASan and UBSan) and wasm |
 | `ed25519_ref.py` | The RFC 8032 and Wycheproof vectors above; FIPS 180-4 SHA-512 examples and Python's `hashlib`; the model is the reference code of RFC 8032 §6. It also prints the constant tables of `lib/crypto/ed25519.clv` (`consts`) |
 
 Wycheproof's Ed25519 set has 210 cases. Twelve have a signature that is not 64 bytes long
