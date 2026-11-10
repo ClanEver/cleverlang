@@ -1,0 +1,213 @@
+/* Clever Metal runtime: see clever_metal.h and docs/SPEC-v1.md §10.5.
+ *
+ * One command queue for the process; one compiled pipeline per kernel, created on the
+ * first launch under a lock. A launch wraps or copies the chunk buffers, encodes one
+ * `dispatchThreads` per batch of at most CLV_BATCH indices (the grid is 32-bit), commits
+ * and waits. Environment: CLEVER_METAL_VERBOSE=1 prints one line per launch on stderr.
+ */
+#import <Foundation/Foundation.h>
+#import <Metal/Metal.h>
+#include <mach/mach_time.h>
+#include <os/lock.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/mman.h>
+#include <unistd.h>
+#include "clever_metal.h"
+
+#define CLV_BATCH (UINT64_C(1) << 30)
+
+static id<MTLDevice> g_dev;
+static id<MTLCommandQueue> g_queue;
+static os_unfair_lock g_lock = OS_UNFAIR_LOCK_INIT;
+static clv_metal_stats g_stats;
+static int g_verbose;
+static size_t g_page;
+
+static double now_s(void) {
+  static mach_timebase_info_data_t tb;
+  if (tb.denom == 0) mach_timebase_info(&tb);
+  return (double)mach_absolute_time() * (double)tb.numer / (double)tb.denom * 1e-9;
+}
+
+__attribute__((noreturn, format(printf, 1, 2)))
+static void die(const char *fmt, ...) {
+  va_list ap;
+  va_start(ap, fmt);
+  fputs("clever: par(gpu): ", stderr);
+  vfprintf(stderr, fmt, ap);
+  fputc('\n', stderr);
+  va_end(ap);
+  abort();
+}
+
+/* The device, or nil. Called with g_lock held. */
+static id<MTLDevice> device_locked(void) {
+  static int tried;
+  if (!tried) {
+    tried = 1;
+    g_page = (size_t)getpagesize();
+    const char *v = getenv("CLEVER_METAL_VERBOSE");
+    g_verbose = v && *v && strcmp(v, "0") != 0;
+    const char *off = getenv("CLEVER_METAL_DISABLE");   /* for testing the no-device path */
+    if (!(off && *off && strcmp(off, "0") != 0)) {
+      g_dev = MTLCreateSystemDefaultDevice();
+      if (g_dev) g_queue = [g_dev newCommandQueue];
+    }
+  }
+  return g_dev;
+}
+
+int clv_metal_available(void) {
+  os_unfair_lock_lock(&g_lock);
+  int ok = device_locked() != nil;
+  os_unfair_lock_unlock(&g_lock);
+  return ok;
+}
+
+void *clv_metal_alloc(size_t bytes) {
+  size_t page = (size_t)getpagesize();
+  size_t n = (bytes + page - 1) / page * page;
+  if (n == 0) n = page;
+  void *p = mmap(NULL, n, PROT_READ | PROT_WRITE, MAP_ANON | MAP_PRIVATE, -1, 0);
+  return p == MAP_FAILED ? NULL : p;
+}
+
+void clv_metal_free(void *p, size_t bytes) {
+  size_t page = (size_t)getpagesize();
+  size_t n = (bytes + page - 1) / page * page;
+  if (n == 0) n = page;
+  if (p) munmap(p, n);
+}
+
+void clv_metal_get_stats(clv_metal_stats *out) {
+  os_unfair_lock_lock(&g_lock);
+  *out = g_stats;
+  os_unfair_lock_unlock(&g_lock);
+}
+
+void clv_metal_reset_stats(void) {
+  os_unfair_lock_lock(&g_lock);
+  memset(&g_stats, 0, sizeof g_stats);
+  os_unfair_lock_unlock(&g_lock);
+}
+
+/* The compiled pipeline of `k` (cached in k->state). Called with g_lock held. */
+static id<MTLComputePipelineState> pipeline_locked(clv_metal_kernel *k) {
+  if (k->state) return (__bridge id<MTLComputePipelineState>)k->state;
+  double t0 = now_s();
+  NSError *err = nil;
+  MTLCompileOptions *opts = [MTLCompileOptions new];
+  /* integer code only: nothing here depends on the floating-point mode */
+  id<MTLLibrary> lib = [g_dev newLibraryWithSource:[NSString stringWithUTF8String:k->source]
+                                           options:opts
+                                             error:&err];
+  if (!lib) die("kernel %s does not compile (a compiler bug): %s", k->name,
+                err ? err.localizedDescription.UTF8String : "unknown error");
+  id<MTLFunction> fn = [lib newFunctionWithName:[NSString stringWithUTF8String:k->name]];
+  if (!fn) die("kernel %s is missing from its library (a compiler bug)", k->name);
+  id<MTLComputePipelineState> ps = [g_dev newComputePipelineStateWithFunction:fn error:&err];
+  if (!ps) die("no pipeline for kernel %s: %s", k->name,
+               err ? err.localizedDescription.UTF8String : "unknown error");
+  k->state = (void *)CFBridgingRetain(ps);
+  double dt = now_s() - t0;
+  g_stats.compile_s += dt;
+  if (g_verbose) fprintf(stderr, "clever metal: compiled %s in %.1f ms\n", k->name, dt * 1e3);
+  return ps;
+}
+
+void clv_metal_launch(clv_metal_kernel *k, uint64_t count,
+                      const clv_metal_buf *bufs, uint32_t nbufs,
+                      uint64_t *caps, uint32_t ncaps) {
+  if (count == 0) return;
+  @autoreleasepool {
+    os_unfair_lock_lock(&g_lock);
+    if (!device_locked()) {
+      os_unfair_lock_unlock(&g_lock);
+      die("no Metal device on this machine (kernel %s); there is no CPU fallback for "
+          "`par(gpu) for` in a `clever metal` build", k->name);
+    }
+    id<MTLComputePipelineState> ps = pipeline_locked(k);
+    os_unfair_lock_unlock(&g_lock);
+
+    double t0 = now_s();
+    uint64_t copied = 0, shared = 0;
+    id<MTLBuffer> mb[nbufs > 0 ? nbufs : 1];
+    int is_copy[nbufs > 0 ? nbufs : 1];
+    for (uint32_t j = 0; j < nbufs; j++) {
+      uint64_t len;
+      if (__builtin_mul_overflow(count, bufs[j].stride, &len))
+        die("kernel %s: buffer %u is larger than the address space", k->name, j);
+      if (len == 0) len = 1;
+      if (((uintptr_t)bufs[j].ptr & (g_page - 1)) == 0) {
+        size_t whole = (len + g_page - 1) / g_page * g_page;
+        mb[j] = [g_dev newBufferWithBytesNoCopy:bufs[j].ptr
+                                         length:whole
+                                        options:MTLResourceStorageModeShared
+                                    deallocator:nil];
+        is_copy[j] = 0;
+        shared += len;
+      } else {
+        mb[j] = nil;
+      }
+      if (!mb[j]) {
+        mb[j] = [g_dev newBufferWithBytes:bufs[j].ptr
+                                   length:len
+                                  options:MTLResourceStorageModeShared];
+        is_copy[j] = 1;
+        copied += len;
+      }
+      if (!mb[j]) die("kernel %s: cannot create a %llu-byte buffer", k->name,
+                      (unsigned long long)len);
+    }
+    id<MTLBuffer> trap = [g_dev newBufferWithLength:16 options:MTLResourceStorageModeShared];
+    if (!trap) die("kernel %s: cannot create the trap buffer", k->name);
+    memset(trap.contents, 0, 16);
+
+    id<MTLCommandBuffer> cb = [g_queue commandBuffer];
+    id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
+    [enc setComputePipelineState:ps];
+    for (uint32_t j = 0; j < nbufs; j++) [enc setBuffer:mb[j] offset:0 atIndex:j];
+    [enc setBuffer:trap offset:0 atIndex:nbufs + 1];
+    NSUInteger width = ps.threadExecutionWidth;
+    for (uint64_t lo = 0; lo < count; lo += CLV_BATCH) {
+      uint64_t n = count - lo < CLV_BATCH ? count - lo : CLV_BATCH;
+      caps[0] = lo;
+      [enc setBytes:caps length:(NSUInteger)ncaps * 8 atIndex:nbufs];
+      [enc dispatchThreads:MTLSizeMake((NSUInteger)n, 1, 1)
+          threadsPerThreadgroup:MTLSizeMake(n < width ? (NSUInteger)n : width, 1, 1)];
+    }
+    [enc endEncoding];
+    double t1 = now_s();
+    [cb commit];
+    [cb waitUntilCompleted];
+    double t2 = now_s();
+    if (cb.status != MTLCommandBufferStatusCompleted)
+      die("kernel %s failed on the GPU: %s", k->name,
+          cb.error ? cb.error.localizedDescription.UTF8String : "unknown error");
+    int trapped = *(uint32_t *)trap.contents != 0;
+    if (!trapped)
+      for (uint32_t j = 0; j < nbufs; j++)
+        if (is_copy[j] && bufs[j].writable)
+          memcpy(bufs[j].ptr, mb[j].contents, (size_t)(count * bufs[j].stride));
+    double t3 = now_s();
+
+    os_unfair_lock_lock(&g_lock);
+    g_stats.launches += 1;
+    g_stats.copied_bytes += copied;
+    g_stats.shared_bytes += shared;
+    g_stats.wrap_s += t1 - t0;
+    g_stats.gpu_s += t2 - t1;
+    g_stats.copyback_s += t3 - t2;
+    os_unfair_lock_unlock(&g_lock);
+    if (g_verbose)
+      fprintf(stderr, "clever metal: %s count=%llu shared=%lluB copied=%lluB "
+              "setup=%.3fms gpu=%.3fms copyback=%.3fms%s\n", k->name,
+              (unsigned long long)count, (unsigned long long)shared,
+              (unsigned long long)copied, (t1 - t0) * 1e3, (t2 - t1) * 1e3, (t3 - t2) * 1e3,
+              trapped ? " TRAP" : "");
+    /* a Clever trap: the same signal as __builtin_trap() anywhere else */
+    if (trapped) __builtin_trap();
+  }
+}
