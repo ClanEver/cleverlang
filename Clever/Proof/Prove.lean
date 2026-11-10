@@ -236,6 +236,15 @@ def countBy (xs : List String) : String :=
   if names.isEmpty then "none"
   else ", ".intercalate (names.map fun n => s!"{n} {(xs.filter (· == n)).length}")
 
+/-- Does Flow code use a signed op (SPEC-v2 §2.4)? Its C relies on clang's two's-complement
+conversions and arithmetic `>>`, which the trust report then lists. -/
+partial def usesSigned (xs : List Flow.Inst) : Bool := xs.any fun
+  | .bin _ op _ _ _ => op.isSigned
+  | .sext .. => true
+  | .block _ b | .loop _ b => usesSigned b
+  | .ite _ t e => usesSigned t || usesSigned e
+  | _ => false
+
 /-- `clever trust F.clv [--use-proofs M] [--target c|wasm]`: the trust report (§12). -/
 def cmdTrust (file : String) (manifest : Option String) (target : Option String) : IO UInt32 := do
   let src ← Driver.loadSource file
@@ -298,8 +307,10 @@ def cmdTrust (file : String) (manifest : Option String) (target : Option String)
   match manifest with
   | some m => IO.println s!"manifest    {m}: not re-verified (run `clever prove --verify {m}`)"
   | none => pure ()
+  let signedC := if t == .c && built.module.funcs.any (usesSigned ·.body) then
+      "; clang: signed conversion and `>>` are two's complement" else ""
   IO.println ("trusted     Lean's kernel; the Lean model means the same as the interpreter (tested); " ++
-    "every compiler pass and printer (tested); clang/LLVM and the linker; the CPU")
+    "every compiler pass and printer (tested); clang/LLVM and the linker; the CPU" ++ signedC)
   return 0
 
 end Clever.Proof

@@ -61,7 +61,7 @@ def wOf : Width → W
 /-- Flow width of a scalar non-`Unit` Core type (`Bool` ↦ `w1`). -/
 def scalarW? : Ty → Option W
   | .bool => some .w1
-  | .uint w => some (wOf w)
+  | .uint w | .sint w => some (wOf w)
   | _ => none
 
 /-- Flow type of a Core value that lives in a local: `Bool`, `U*`, `Vec`. -/
@@ -290,7 +290,7 @@ def stabilize (o : Operand) : M Operand := do
 
 def valueOperand : Value → Option Operand
   | .bool b => some (.imm .w1 (if b then 1 else 0))
-  | .uint w n => some (.imm (wOf w) n)
+  | .uint w n | .sint w n => some (.imm (wOf w) n)
   | _ => none
 
 def constOperand (n : String) : M (Option Operand) := do
@@ -627,12 +627,42 @@ partial def scalar (e : Core.Expr) : M (Option Operand) := do
     let v ← need (← scalar a)
     let tw ← wOfTy t
     let fw ← wOfTy a.ty
+    if k == .checked then
+      -- `x.checkedT()` (SPEC-v2 §2.3): overflow iff the number is outside `T`, decided at
+      -- the source width, then the bits are converted
+      let ss := a.ty.isSInt
+      let ts := t.isSInt
+      let cs : List Operand ← if ss then do
+          let neg ← bin .slt fw v (.imm fw 0) "ovf"
+          if ts then
+            if tw.bits < fw.bits then
+              let lo ← bin .slt fw v (.imm fw (fw.ofInt (-(tw.minBits : Int)))) "ovf"
+              let hi ← bin .sgt fw v (.imm fw (tw.minBits - 1)) "ovf"
+              pure [lo, hi]
+            else pure []
+          else
+            if tw.bits < fw.bits then
+              pure [neg, ← bin .ugt fw v (.imm fw tw.mask) "ovf"]
+            else pure [neg]
+        else
+          -- an unsigned source: one upper bound, if the target's maximum is below the source's
+          let mx := if ts then tw.minBits - 1 else tw.mask
+          if mx < fw.mask then pure [← bin .ugt fw v (.imm fw mx) "ovf"] else pure []
+      for c in cs do trapIf c .overflow
+      if fw == tw then return some v
+      let d ← fresh (.bv tw)
+      if tw.bits < fw.bits then emit (.trunc d fw tw v)
+      else if ss then emit (.sext d fw tw v)
+      else emit (.zext d fw tw v)
+      return some (.local d)
     if fw == tw then pure (some v)
     else
       let d ← fresh (.bv tw)
       match k with
       | .zext | .boolToUInt => emit (.zext d fw tw v)
       | .trunc => emit (.trunc d fw tw v)
+      | .sext => emit (.sext d fw tw v)
+      | .checked => pure ()
       pure (some (.local d))
   | .intrinsic t op args =>
     let vs ← (← scalars args).mapM need
@@ -648,6 +678,20 @@ partial def scalar (e : Core.Expr) : M (Option Operand) := do
       some <$> bin .mul tw (.local za) (.local zb)
     | .rotl, [x, k] => some <$> bin .rotl tw x k
     | .rotr, [x, k] => some <$> bin .rotr tw x k
+    | .smulHi, [a, b] =>
+      if tw.bits > 64 then fail "mulHi at 128 bits is not supported"
+      some <$> bin .mulhiS tw a b
+    | .smulWide, [a, b] =>
+      let aw ← wOfTy (args.headD default).ty
+      let sa ← fresh (.bv tw); emit (.sext sa aw tw a)
+      let sb ← fresh (.bv tw); emit (.sext sb aw tw b)
+      some <$> bin .mul tw (.local sa) (.local sb)
+    | .uabs, [x] =>
+      -- branch-free (the masked form, also for a secret `x`): `m = x >> (w-1)` is all ones
+      -- iff `x < 0`, and `(x ^ m) - m` negates exactly then
+      let m ← bin .ashr tw x (.imm tw (tw.bits - 1))
+      let t ← bin .xor tw x m
+      some <$> bin .sub tw t m
     | _, _ => fail s!"intrinsic {op.name}: wrong number of arguments"
   | .call t pos callee args => atSite pos (exprText 4 e) (callE t callee args none)
   | .field t recv rname _ idx =>
@@ -989,6 +1033,82 @@ partial def binary (op : Core.BinOp) (l r : Core.Expr) : M (Option Operand) := d
       | .ule => bin .ule w lv rv
       | .ugt => bin .ugt w lv rv
       | .uge => bin .uge w lv rv
+      -- signed (SPEC-v2 §2.3): the trap first, then the result
+      | .saddChecked =>
+        let s ← bin .add w lv rv
+        let x ← bin .xor w lv s
+        let y ← bin .xor w rv s
+        let a ← bin .and w x y
+        let c ← bin .slt w a (.imm w 0) "ovf"
+        trapIf c .overflow
+        pure s
+      | .ssubChecked =>
+        let s ← bin .sub w lv rv
+        let x ← bin .xor w lv rv
+        let y ← bin .xor w lv s
+        let a ← bin .and w x y
+        let c ← bin .slt w a (.imm w 0) "ovf"
+        trapIf c .overflow
+        pure s
+      | .smulChecked =>
+        if w.bits ≤ 32 then
+          let sa ← fresh (.bv .w64); emit (.sext sa w .w64 lv)
+          let sb ← fresh (.bv .w64); emit (.sext sb w .w64 rv)
+          let p ← bin .mul .w64 (.local sa) (.local sb)
+          let t ← fresh (.bv w); emit (.trunc t .w64 w p)
+          let st ← fresh (.bv .w64); emit (.sext st w .w64 (.local t))
+          let c ← bin .ne .w64 p (.local st) "ovf"
+          trapIf c .overflow
+          pure (.local t)
+        else if w == .w64 then
+          let r ← bin .mul w lv rv
+          let h ← bin .mulhiS w lv rv
+          let s ← bin .ashr w r (.imm w 63)
+          let c ← bin .ne w h s "ovf"
+          trapIf c .overflow
+          pure r
+        else
+          -- 128 bits: the checked unsigned product of the magnitudes, then the signed bound
+          let mag (x : Operand) : M Operand := do
+            let n ← bin .slt w x (.imm w 0) "neg"
+            let m ← bin .sub w (.imm w 0) x
+            let d ← fresh (.bv w)
+            emit (.select d (.bv w) n m x)
+            pure (.local d)
+          let ua ← mag lv
+          let ub ← mag rv
+          let p ← bin .mul w ua ub
+          let nz ← bin .ne w ua (.imm w 0)
+          let (_, chk) ← collect do
+            let q ← bin .udiv w p ua
+            let c ← bin .ne w q ub "ovf"
+            trapIf c .overflow
+          emit (.ite nz chk [])
+          let na ← bin .slt w lv (.imm w 0)
+          let nb ← bin .slt w rv (.imm w 0)
+          let ng ← bin .xor .w1 na nb
+          let ngw ← fresh (.bv w); emit (.zext ngw .w1 w ng)
+          let lim ← bin .add w (.imm w (w.minBits - 1)) (.local ngw)
+          let c ← bin .ugt w p lim "ovf"
+          trapIf c .overflow
+          bin .mul w lv rv
+      | .sdivChecked | .sremChecked =>
+        let c ← bin .eq w rv (.imm w 0) "dz"
+        trapIf c .divByZero
+        let m ← bin .eq w lv (.imm w w.minBits)
+        let n1 ← bin .eq w rv (.imm w w.mask)
+        let c2 ← bin .and .w1 m n1 "ovf"
+        trapIf c2 .overflow
+        bin (if op == .sdivChecked then .sdiv else .srem) w lv rv
+      | .ashrChecked =>
+        let c ← bin .uge w rv (.imm w w.bits) "bs"
+        trapIf c .badShift
+        bin .ashr w lv rv
+      | .ashrInRange => bin .ashr w lv rv
+      | .slt => bin .slt w lv rv
+      | .sle => bin .sle w lv rv
+      | .sgt => bin .sgt w lv rv
+      | .sge => bin .sge w lv rv
       | .and | .or => fail "unreachable: short-circuit op"
     pure (some res)
 
@@ -1520,7 +1640,7 @@ partial def writeValue (env : RecordEnv) (buf : Array UInt8) (off : Nat) (v : Va
     Array UInt8 :=
   match v with
   | .bool b => buf.set! off (if b then 1 else 0)
-  | .uint w n =>
+  | .uint w n | .sint w n =>
     (List.range w.bytes).foldl (fun b k => b.set! (off + k) (UInt8.ofNat ((n >>> (8 * k)) % 256)))
       buf
   | .unit => buf

@@ -185,8 +185,8 @@ def firstDecl (src : String) : Option Decl :=
   [.intLit (2^128) none "340282366920938463463374607431768211456", .eof]
 #guard lexToks "0xb" == [.intLit 11 none "0xb", .eof]
 #guard lexToks "007" == [.intLit 7 none "007", .eof]
-#guard lexErr "x = 12abc" == "1:5: invalid suffix `abc` on integer literal `12abc` (expected u8, u16, u32, u64 or u128)"
-#guard lexErr "1u7" == "1:1: invalid suffix `u7` on integer literal `1u7` (expected u8, u16, u32, u64 or u128)"
+#guard lexErr "x = 12abc" == "1:5: invalid suffix `abc` on integer literal `12abc` (expected u8 .. u128 or i8 .. i128)"
+#guard lexErr "1u7" == "1:1: invalid suffix `u7` on integer literal `1u7` (expected u8 .. u128 or i8 .. i128)"
 #guard lexErr "0x" == "1:1: expected digits after `0x` in integer literal `0x`"
 #guard lexErr "0xu8" == "1:1: expected digits after `0x` in integer literal `0xu8`"
 #guard lexErr "0b102" == "1:1: invalid digit `2` in binary literal `0b102`"
@@ -547,7 +547,7 @@ def funBodyStmts (src : String) : List Stmt :=
 #guard perr "law l(x: U64) x == x" == "1:15: expected `:` and the claim (`law l(params): <Bool expression>`), got identifier `x`"
 #guard perr "law l: true proof by\nfun f() = 1" == "1:13: expected Lean tactics after `proof by`"
 #guard perr "fun f() = 1 +% \n\n" == "3:1: expected an expression, got end of file"
-#guard perr "fun f() = 12abc" == "1:11: invalid suffix `abc` on integer literal `12abc` (expected u8, u16, u32, u64 or u128)"
+#guard perr "fun f() = 12abc" == "1:11: invalid suffix `abc` on integer literal `12abc` (expected u8 .. u128 or i8 .. i128)"
 #guard perr "fun f() = a ++ b" == "1:14: expected an expression, got `+`"
 #guard pexpr "a -% -b" == "(-% a (neg b))"
 #guard perr "fun f() {\n  if (x = 1) {}\n}" == "2:9: expected `)` to close the `if` condition, got `=`"

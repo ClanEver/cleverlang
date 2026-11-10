@@ -24,6 +24,8 @@ Produced by `Elab.elabProgram`, checked by `Ownership.checkProgram`, consumed by
 6. **Desugaring done by Elab:**
    * `when { c1 -> e1 … else -> e }` ⇒ nested `ite`.
    * `-e` ⇒ `binary (subChecked) (lit 0) e` (traps unless `e = 0`; v0 integers are unsigned).
+     On a signed `e` it is `binary ssubChecked (lit 0) e` (traps iff `e = MIN`, SPEC-v2 §2.1),
+     and `-` applied to an integer literal of a signed type is folded into the literal.
    * Compound assignment `x op= e` ⇒ `assign x (binary op x e)` (the place is a variable or an
      index whose index expression Elab first binds to a temporary if it has effects).
    * `r.copy(f = v)` ⇒ `block [let tmp = r] (record R [tmp.f1, v, …])`.
@@ -151,19 +153,41 @@ inductive BinOp where
   | eq | ne | ult | ule | ugt | uge
   /-- `&& ||` on `bool`, short-circuit. -/
   | and | or
+  /-- Signed (SPEC-v2 §2.1), on `sint w` operands. `+ - *`: trap (`overflow`) iff the exact
+  result is outside `[-2^(w-1), 2^(w-1))` (the wrapping forms are the unsigned ones, which
+  agree bit for bit). `/ %`: truncating; trap `divByZero` iff the divisor is 0, else
+  `overflow` iff `MIN / -1`. `>>`: arithmetic; trap `badShift` iff the amount ≥ w
+  (`ashrInRange`: Elab proved it `< w`). Comparisons: signed order. (`<<`, `& | ^`, `== !=`
+  and the wrapping ops are shared with the unsigned types.) -/
+  | saddChecked | ssubChecked | smulChecked
+  | sdivChecked | sremChecked
+  | ashrChecked | ashrInRange
+  | slt | sle | sgt | sge
   deriving Repr, BEq, Inhabited, DecidableEq
 
 namespace BinOp
 
 def isComparison : BinOp → Bool
   | .eq | .ne | .ult | .ule | .ugt | .uge => true
+  | .slt | .sle | .sgt | .sge => true
   | _ => false
 
 /-- Ops that can trap at runtime. -/
 def canTrap : BinOp → Bool
   | .addChecked | .subChecked | .mulChecked | .udivChecked | .uremChecked
   | .shlChecked | .lshrChecked => true
+  | .saddChecked | .ssubChecked | .smulChecked | .sdivChecked | .sremChecked
+  | .ashrChecked => true
   | _ => false
+
+/-- The signed op for an unsigned surface op (`addChecked ↦ saddChecked`, `ult ↦ slt`,
+`lshrChecked ↦ ashrChecked`, ...); identity on sign-agnostic ops (`+% & << ==`). -/
+def toSigned : BinOp → BinOp
+  | .addChecked => .saddChecked | .subChecked => .ssubChecked | .mulChecked => .smulChecked
+  | .udivChecked => .sdivChecked | .uremChecked => .sremChecked
+  | .lshrChecked => .ashrChecked | .lshrInRange => .ashrInRange
+  | .ult => .slt | .ule => .sle | .ugt => .sgt | .uge => .sge
+  | op => op
 
 def isShortCircuit : BinOp → Bool
   | .and | .or => true
@@ -175,6 +199,8 @@ def elide : BinOp → BinOp
   | .addChecked => .addWrap | .subChecked => .subWrap | .mulChecked => .mulWrap
   | .udivChecked => .udivNZ | .uremChecked => .uremNZ
   | .shlChecked => .shlInRange | .lshrChecked => .lshrInRange
+  | .saddChecked => .addWrap | .ssubChecked => .subWrap | .smulChecked => .mulWrap
+  | .ashrChecked => .ashrInRange
   | op => op
 
 /-- Surface spelling. -/
@@ -188,6 +214,10 @@ def toString : BinOp → String
   | .shlInRange => "<<" | .lshrInRange => ">>"
   | .eq => "==" | .ne => "!=" | .ult => "<" | .ule => "<=" | .ugt => ">" | .uge => ">="
   | .and => "&&" | .or => "||"
+  | .saddChecked => "+" | .ssubChecked => "-" | .smulChecked => "*"
+  | .sdivChecked => "/" | .sremChecked => "%"
+  | .ashrChecked | .ashrInRange => ">>"
+  | .slt => "<" | .sle => "<=" | .sgt => ">" | .sge => ">="
 
 end BinOp
 
@@ -207,6 +237,13 @@ inductive CastKind where
   | trunc
   /-- `b.toUN()` for `b : Bool`: `false ↦ 0`, `true ↦ 1`. -/
   | boolToUInt
+  /-- `x.toIN()` for a signed `x` of width ≤ N: sign extension (SPEC-v2 §2.1). (An unsigned
+  `x` converted to a wider signed type is a `zext`; `truncT` between equal widths is a
+  `trunc` that keeps every bit, i.e. reinterprets.) -/
+  | sext
+  /-- `x.checkedT()`: the same number in the node's type; traps `overflow` iff it does not
+  fit. Source and target may each be signed or unsigned, of any width. -/
+  | checked
   deriving Repr, BEq, Inhabited, DecidableEq
 
 /-- Built-in operations with fixed semantics (never trap). For width `w`:
@@ -217,14 +254,21 @@ inductive CastKind where
 * `rotl x k`, `rotr x k : uint w` — rotation by `k mod w` (no trap). -/
 inductive Intrinsic where
   | mulHi | mulWide | rotl | rotr
+  /-- Signed (SPEC-v2 §2.1): `smulHi a b : sint w` (`w ≤ 64`) the high half and
+  `smulWide a b : sint (2w)` (`w ≤ 64`) the whole of the exact signed product; `uabs x :
+  uint w` for `x : sint w` is `|x|` (`uabs(MIN) = 2^(w-1)`). Surface names `mulHi`,
+  `mulWide`, `uabs`. -/
+  | smulHi | smulWide | uabs
   deriving Repr, BEq, Inhabited, DecidableEq
 
 def Intrinsic.name : Intrinsic → String
   | .mulHi => "mulHi" | .mulWide => "mulWide" | .rotl => "rotl" | .rotr => "rotr"
+  | .smulHi => "mulHi" | .smulWide => "mulWide" | .uabs => "uabs"
 
 def Intrinsic.ofName? : String → Option Intrinsic
   | "mulHi" => some .mulHi | "mulWide" => some .mulWide
   | "rotl" => some .rotl | "rotr" => some .rotr
+  | "uabs" => some .uabs
   | _ => none
 
 /-- Operations on slice places (v1 §3). `places` and `args` of `Expr.sliceOp` are listed

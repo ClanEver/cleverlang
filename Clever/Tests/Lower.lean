@@ -98,6 +98,19 @@ def evalBin (op : BinOp) (w : W) (a b : Nat) : Except String Nat := do
   | .ule => pure (bool (a ≤ b))
   | .ugt => pure (bool (a > b))
   | .uge => pure (bool (a ≥ b))
+  -- signed (SPEC-v2 §2.3), on the two's-complement values; the preconditions are Lower's
+  | .sdiv | .srem | .ashr | .slt | .sle | .sgt | .sge | .mulhiS =>
+    let sv (x : Nat) : Int := if x < m / 2 then x else (x : Int) - m
+    let bits (i : Int) : Nat := (i % (m : Int)).toNat
+    match op with
+    | .sdiv => if b == 0 then throw "sdiv by 0" else pure (bits ((sv a).tdiv (sv b)))
+    | .srem => if b == 0 then throw "srem by 0" else pure (bits ((sv a).tmod (sv b)))
+    | .ashr => if b ≥ n then throw "ashr amount" else pure (bits ((sv a) / (2 ^ b : Int)))
+    | .slt => pure (bool (sv a < sv b))
+    | .sle => pure (bool (sv a ≤ sv b))
+    | .sgt => pure (bool (sv a > sv b))
+    | .sge => pure (bool (sv a ≥ sv b))
+    | _ => if n > 64 then throw "mulhiS at 128" else pure (bits ((sv a * sv b) / (m : Int)))
 
 structure FInfo where
   tys : Std.HashMap LocalId VTy
@@ -650,7 +663,8 @@ def refOp (op : Core.BinOp) (w : Width) (a b : Nat) : String :=
   | .lshrInRange => ok (a >>> b)
   | .eq => bool (a == b) | .ne => bool (a != b) | .ult => bool (a < b)
   | .ule => bool (a ≤ b) | .ugt => bool (a > b) | .uge => bool (a ≥ b)
-  | .and | .or => "n/a"
+  -- short-circuit ops, and the signed ops (tested by tests/cases/sgn_*)
+  | _ => "n/a"
 
 def coreOps : List Core.BinOp :=
   [.addChecked, .subChecked, .mulChecked, .addWrap, .subWrap, .mulWrap, .udivChecked,

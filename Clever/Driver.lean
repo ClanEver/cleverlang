@@ -251,7 +251,8 @@ def compileLean (src : String) (moduleName : String) : Except String String := d
 
 /-! ## `clever run` argument syntax
 
-Arguments are written like Clever literals: `42`, `0xFF`, `1_000` (typed by the parameter),
+Arguments are written like Clever literals: `42`, `0xFF`, `1_000`, `-5` for a signed
+parameter (typed by the parameter),
 `true`/`false`, `()`, arrays `[1, 2, 3]` (nested allowed), records `R(1, [2, 3])` (positional,
 or just `(1, [2, 3])`). Borrowed parameters take the pointee value. No spaces are required;
 the whole argument must be one shell word (quote it). -/
@@ -275,7 +276,15 @@ private partial def parseTree (cs : List Char) : Except String (ArgTree × List 
     let (xs, rest) ← parseSeq rest ')'
     pure (.ctor "" xs, rest)
   | cs =>
-    let tok := cs.takeWhile isAtomChar
+    -- a leading `-` belongs to a negative integer atom
+    let (sign, cs') := match cs with
+      | '-' :: r => ("-", r)
+      | r => ("", r)
+    let tok := cs'.takeWhile isAtomChar
+    if !sign.isEmpty then
+      if tok.isEmpty then .error s!"bad argument near `{String.ofList (cs.take 10)}`"
+      else pure (.atom (sign ++ String.ofList tok), cs'.drop tok.length)
+    else
     if tok.isEmpty then .error s!"bad argument near `{String.ofList (cs.take 10)}`"
     else
       let rest := cs.drop tok.length
@@ -304,7 +313,7 @@ end
 optional `u8`…`u128` suffix (ignored; the parameter type decides). -/
 def parseNat? (s : String) : Option Nat :=
   let s := s.replace "_" ""
-  let s := ["u128", "u64", "u32", "u16", "u8"].foldl
+  let s := ["u128", "u64", "u32", "u16", "u8", "i128", "i64", "i32", "i16", "i8"].foldl
     (fun s suf => if s.endsWith suf then (s.dropEnd suf.length).toString
                   else s) s
   let digits (base : Nat) (cs : List Char) : Option Nat :=
@@ -329,6 +338,14 @@ partial def treeToValue (env : RecordEnv) : Ty → ArgTree → Except String Val
     match parseNat? s with
     | some n => if w.fits n then pure (.uint w n)
                 else .error s!"argument {s} does not fit in {w.typeName}"
+    | none => .error s!"bad integer argument `{s}`"
+  | .sint w, .atom s =>
+    let (neg, body) := if s.startsWith "-" then (true, (s.drop 1).toString) else (false, s)
+    match parseNat? body with
+    | some n =>
+      let i : Int := if neg then -(n : Int) else n
+      if w.sfits i then pure (.sint w (w.ofInt i))
+      else .error s!"argument {s} does not fit in {w.sTypeName}"
     | none => .error s!"bad integer argument `{s}`"
   | .array e n, .list xs => do
     if xs.length != n then .error s!"expected {n} array elements, got {xs.length}"

@@ -45,16 +45,23 @@ structure Span where
 
 namespace Syntax
 
-/-- Integer literal suffix: `123u8`, `0xFFu64`, ... -/
+/-- Integer literal suffix: `123u8`, `0xFFu64`, `-1i64` (SPEC-v2 §2.1), ... -/
 inductive IntSuffix where
   | u8 | u16 | u32 | u64 | u128
+  | i8 | i16 | i32 | i64 | i128
   deriving Repr, BEq, Inhabited, DecidableEq, Hashable
 
 def IntSuffix.bits : IntSuffix → Nat
   | .u8 => 8 | .u16 => 16 | .u32 => 32 | .u64 => 64 | .u128 => 128
+  | .i8 => 8 | .i16 => 16 | .i32 => 32 | .i64 => 64 | .i128 => 128
+
+def IntSuffix.signed : IntSuffix → Bool
+  | .i8 | .i16 | .i32 | .i64 | .i128 => true
+  | _ => false
 
 def IntSuffix.toString : IntSuffix → String
   | .u8 => "u8" | .u16 => "u16" | .u32 => "u32" | .u64 => "u64" | .u128 => "u128"
+  | .i8 => "i8" | .i16 => "i16" | .i32 => "i32" | .i64 => "i64" | .i128 => "i128"
 
 instance : ToString IntSuffix := ⟨IntSuffix.toString⟩
 

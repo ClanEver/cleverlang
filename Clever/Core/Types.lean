@@ -54,6 +54,22 @@ def double? : Width → Option Width
 /-- Surface type name: `U8`, …, `U128`. -/
 def typeName (w : Width) : String := s!"U{w.bits}"
 
+/-- Signed surface type name: `I8`, …, `I128` (SPEC-v2 §2). -/
+def sTypeName (w : Width) : String := s!"I{w.bits}"
+
+/-- `2^(bits-1)`: the bits of the most negative signed value. -/
+def minBits (w : Width) : Nat := 2 ^ (w.bits - 1)
+
+/-- The two's-complement value of the bits `n < 2^bits`. -/
+def sval (w : Width) (n : Nat) : Int :=
+  if n < w.minBits then (n : Int) else (n : Int) - (w.modulus : Int)
+
+/-- The bits of `i` modulo `2^bits`. -/
+def ofInt (w : Width) (i : Int) : Nat := (i % (w.modulus : Int)).toNat
+
+/-- Is the integer `i` in the signed range `[-2^(bits-1), 2^(bits-1))`? -/
+def sfits (w : Width) (i : Int) : Bool := -(w.minBits : Int) ≤ i && i < (w.minBits : Int)
+
 /-- Is `a` strictly narrower than `b`? -/
 def lt (a b : Width) : Bool := a.bits < b.bits
 
@@ -67,6 +83,8 @@ end Width
 inductive Ty where
   | bool
   | uint (w : Width)
+  /-- `I8`..`I128` (SPEC-v2 §2): two's complement of width `w`. -/
+  | sint (w : Width)
   | unit
   /-- `Array<elem, len>`: fixed length, `len` already resolved to a number. -/
   | array (elem : Ty) (len : Nat)
@@ -98,6 +116,21 @@ def isUInt : Ty → Bool
   | .uint _ => true
   | _ => false
 
+def isSInt : Ty → Bool
+  | .sint _ => true
+  | _ => false
+
+/-- An integer type, signed or unsigned: `(signed, width)`. -/
+def int? : Ty → Option (Bool × Width)
+  | .uint w => some (false, w)
+  | .sint w => some (true, w)
+  | _ => none
+
+def isInt (t : Ty) : Bool := t.int?.isSome
+
+/-- The integer width of an integer type of either signedness. -/
+def intWidth? (t : Ty) : Option Width := t.int?.map (·.2)
+
 def isBool : Ty → Bool
   | .bool => true
   | _ => false
@@ -108,7 +141,7 @@ def isUnit : Ty → Bool
 
 /-- Scalars are passed in registers / SSA values: `Bool`, `U*`, `Unit`. -/
 def isScalar : Ty → Bool
-  | .bool | .uint _ | .unit => true
+  | .bool | .uint _ | .sint _ | .unit => true
   | _ => false
 
 /-- Aggregates live in memory in Flow: arrays and records. -/
@@ -149,6 +182,7 @@ def array? : Ty → Option (Ty × Nat)
 partial def toString : Ty → String
   | .bool => "Bool"
   | .uint w => w.typeName
+  | .sint w => w.sTypeName
   | .unit => "Unit"
   | .array e n => s!"Array<{toString e}, {n}>"
   | .record n => n
@@ -164,6 +198,8 @@ def builtin? : String → Option Ty
   | "Bool" => some .bool
   | "U8" => some u8 | "U16" => some u16 | "U32" => some u32 | "U64" => some u64
   | "U128" => some u128
+  | "I8" => some (.sint .w8) | "I16" => some (.sint .w16) | "I32" => some (.sint .w32)
+  | "I64" => some (.sint .w64) | "I128" => some (.sint .w128)
   | "Unit" => some .unit
   | _ => none
 
@@ -234,7 +270,7 @@ mutual
 (Elab never produces them). -/
 partial def Ty.sizeOf (env : RecordEnv) : Ty → Nat
   | .bool => 1
-  | .uint w => w.bytes
+  | .uint w | .sint w => w.bytes
   | .unit => 0
   | .array e n => n * Ty.sizeOf env e
   | .vec l n => n * l.bytes
@@ -251,7 +287,7 @@ partial def Ty.sizeOf (env : RecordEnv) : Ty → Nat
 /-- Alignment (bytes) of type `t`. -/
 partial def Ty.alignOf (env : RecordEnv) : Ty → Nat
   | .bool => 1
-  | .uint w => w.bytes
+  | .uint w | .sint w => w.bytes
   | .unit => 1
   | .array e _ => Ty.alignOf env e
   | .vec l _ => l.bytes
@@ -280,6 +316,8 @@ Invariant (checked by `Value.hasType`): `uint w n` has `n < 2^w.bits`. -/
 inductive Value where
   | bool (b : Bool)
   | uint (w : Width) (n : Nat)
+  /-- A signed value, as its two's-complement bits `n < 2^bits` (SPEC-v2 §2). -/
+  | sint (w : Width) (n : Nat)
   | unit
   /-- Array value; `elemTy` is kept so empty arrays are still typed. -/
   | array (elemTy : Ty) (elems : List Value)
@@ -298,6 +336,7 @@ namespace Value
 def ty : Value → Ty
   | .bool _ => .bool
   | .uint w _ => .uint w
+  | .sint w _ => .sint w
   | .unit => .unit
   | .array e xs => .array e xs.length
   | .record n _ => .record n
@@ -308,6 +347,7 @@ def ty : Value → Ty
 partial def hasType (env : RecordEnv) : Value → Ty → Bool
   | .bool _, .bool => true
   | .uint w n, .uint w' => w == w' && w.fits n
+  | .sint w n, .sint w' => w == w' && w.fits n
   | .unit, .unit => true
   | .array e xs, .array e' n => e == e' && xs.length == n && xs.all (hasType env · e)
   | .record r fs, .record r' =>
@@ -323,6 +363,7 @@ partial def hasType (env : RecordEnv) : Value → Ty → Bool
 partial def zero (env : RecordEnv) : Ty → Value
   | .bool => .bool false
   | .uint w => .uint w 0
+  | .sint w => .sint w 0
   | .unit => .unit
   | .array e n => .array e (List.replicate n (zero env e))
   | .record r =>
@@ -338,6 +379,7 @@ output and test expectations, so keep it stable. -/
 partial def render : Value → String
   | .bool b => if b then "true" else "false"
   | .uint _ n => s!"{n}"
+  | .sint w n => s!"{w.sval n}"
   | .unit => "()"
   | .array _ xs => "[" ++ ", ".intercalate (xs.map render) ++ "]"
   | .record n fs => n ++ "(" ++ ", ".intercalate (fs.map render) ++ ")"

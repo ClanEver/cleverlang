@@ -198,11 +198,11 @@ partial def exprCore (e : Expr) : M (Expr × Labels) := do
     let l := join la lb
     if sec l then
       match op with
-      | .addChecked | .subChecked | .mulChecked =>
+      | .addChecked | .subChecked | .mulChecked | .saddChecked | .ssubChecked | .smulChecked =>
         reject "no secret traps" s!"checked `{opName op}` with a secret operand; write `{opName op}%`"
-      | .udivChecked | .uremChecked | .udivNZ | .uremNZ =>
+      | .udivChecked | .uremChecked | .udivNZ | .uremNZ | .sdivChecked | .sremChecked =>
         reject "no secret traps" s!"`{opName op}` with a secret operand (it traps on zero and its time depends on the operands)"
-      | .shlChecked | .lshrChecked | .shlInRange | .lshrInRange =>
+      | .shlChecked | .lshrChecked | .shlInRange | .lshrInRange | .ashrChecked | .ashrInRange =>
         if sec lb then
           reject "no secret traps" s!"`{opName op}` by a secret amount"
       | .and | .or =>
@@ -211,6 +211,8 @@ partial def exprCore (e : Expr) : M (Expr × Labels) := do
     pure (.binary t p op a' b', norm t l)
   | .cast t k a =>
     let (a', l) ← expr a
+    if k == .checked && sec l then
+      reject "no secret traps" "`.checked..()` of a secret (it traps when the value does not fit); use `.trunc..()`"
     if k == .boolToUInt && sec l && !(← read).lenient then
       -- (c) of §9.5: the bit leaves the barrier as a U64 and never becomes a `Bool` again
       let m ← maskExpr a'

@@ -84,7 +84,7 @@ def GenEnv.edges (g : GenEnv) (w : Width) : Array Nat :=
 
 /-- Can the tools make a value of this type? (`Vec` and tuples never are parameters.) -/
 partial def GenEnv.canGen (g : GenEnv) : Ty → Bool
-  | .bool | .uint _ | .unit => true
+  | .bool | .uint _ | .sint _ | .unit => true
   | .array e _ | .slice e => g.canGen e
   | .record r => match g.env.find? r with
     | some d => d.fields.all (g.canGen ·.ty)
@@ -101,6 +101,11 @@ partial def GenEnv.random (g : GenEnv) : Ty → GenM Value
       pure (.uint w es[(← randBelow es.size)]!)
     else if k == 2 then pure (.uint w ((← randBelow 16) % w.modulus))
     else pure (.uint w (← randBits w.bits))
+  | .sint w => do
+    -- the same bit patterns: the edges include MIN, MIN+1, -2, -1, 0, 1, 2, MAX
+    match ← g.random (.uint w) with
+    | .uint _ n => pure (.sint w n)
+    | v => pure v
   | .unit => pure .unit
   | .array e n => do
     let mut xs := #[]
@@ -123,6 +128,7 @@ uniform fills `0`, `1`, `max`; for a slice also the empty one. -/
 partial def GenEnv.edgeCands (g : GenEnv) : Ty → Array Value
   | .bool => #[.bool false, .bool true]
   | .uint w => (g.edges w).map (.uint w ·)
+  | .sint w => (g.edges w).map (.sint w ·)
   | .unit => #[.unit]
   | .array e n => ((g.edgeCands e).extract 0 3).map fun v => .array e (List.replicate n v)
   | .slice e =>
@@ -169,7 +175,7 @@ def GenEnv.inputs (g : GenEnv) (tys : List Ty) (n : Nat) (seed : Nat) : List (Li
 /-- The scalars of a value, in order. -/
 partial def leaves : Value → List Nat
   | .bool b => [if b then 1 else 0]
-  | .uint _ n => [n]
+  | .uint _ n | .sint _ n => [n]
   | .unit => []
   | .array _ xs | .slice _ xs | .tuple xs | .record _ xs => xs.flatMap leaves
 
@@ -177,6 +183,7 @@ partial def leaves : Value → List Nat
 partial def rebuild : Value → List Nat → Value × List Nat
   | .bool b, ns => (.bool (ns.headD (if b then 1 else 0) != 0), ns.drop 1)
   | .uint w n, ns => (.uint w (ns.headD n), ns.drop 1)
+  | .sint w n, ns => (.sint w (ns.headD n), ns.drop 1)
   | .unit, ns => (.unit, ns)
   | .array e xs, ns => let (ys, r) := go xs ns; (.array e ys, r)
   | .slice e xs, ns => let (ys, r) := go xs ns; (.slice e ys, r)

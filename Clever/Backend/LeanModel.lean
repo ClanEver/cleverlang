@@ -24,7 +24,10 @@ end <moduleName>
 
 ## Modelling decisions (chosen to keep proofs easy)
 
-* **Scalars.** `Bool ↦ Bool`, `Unit ↦ Unit`, `U8…U64 ↦ UInt8…UInt64`, `U128 ↦ BitVec 128`.
+* **Scalars.** `Bool ↦ Bool`, `Unit ↦ Unit`, `U8…U64 ↦ UInt8…UInt64`, `U128 ↦ BitVec 128`,
+  `I8…I128 ↦ BitVec 8…BitVec 128` (SPEC-v2 §2.4: `BitVec.sdiv srem sshiftRight slt sle
+  signExtend`; checked ops `I<w>.addC …` via `BitVec.saddOverflow` / `ssubOverflow` /
+  `smulOverflow`; a signed value renders as `toInt`, chosen from its Core type).
   Wrapping ops are Lean's `+ - * &&& ||| ^^^ ~~~`, comparisons `decide (a < b)`, `==`, `!=`.
   All of them are `bv_decide`-able; `UIntN` literals are written `(n : UIntN)`, `U128` literals
   `(n#128)`.
@@ -138,7 +141,9 @@ partial def sumExpr (s : Summary) : Expr → Summary
   | .binary _ _ op l r =>
     let s := sumExpr (sumExpr s l) r
     if op.canTrap then { s with traps := true } else s
-  | .cast _ _ a => sumExpr s a
+  | .cast _ k a =>
+    let s := sumExpr s a
+    if k == .checked then { s with traps := true } else s
   | .intrinsic _ _ args => args.foldl sumExpr s
   | .call _ _ callee args =>
     let s := args.foldl sumArg s
@@ -324,10 +329,22 @@ def Env.accessor (env : Env) (r f : String) : String := s!"{env.rname r}.{env.fn
 
 def wNs (w : Width) : String := s!"U{w.bits}"
 
+/-- Namespace of the helpers of an integer type: `U64`, `I64`. -/
+def tyNs (t : Ty) (w : Width) : String := if t.isSInt then s!"I{w.bits}" else wNs w
+
+/-- Does a value of this type contain a signed integer (so `Render` cannot render it: an
+`I128` and a `U128` are both `BitVec 128`)? -/
+partial def hasSInt : Ty → Bool
+  | .sint _ => true
+  | .array e _ | .slice e => hasSInt e
+  | .tuple ts => ts.any hasSInt
+  | _ => false
+
 partial def tyStr (env : Env) : Ty → String
   | .bool => "Bool"
   | .uint .w128 => "(BitVec 128)"
   | .uint w => s!"UInt{w.bits}"
+  | .sint w => s!"(BitVec {w.bits})"
   | .unit => "Unit"
   | .array e n => s!"(Vector {tyStr env e} {n})"
   | .record r => env.rname r
@@ -343,6 +360,7 @@ def litStr : Width → Nat → String
 partial def valueTerm (env : Env) : Value → String
   | .bool b => if b then "true" else "false"
   | .uint w n => litStr w n
+  | .sint w n => s!"({n}#{w.bits})"
   | .unit => "()"
   | .array e xs =>
     s!"(#v[{", ".intercalate (xs.map (valueTerm env))}] : Vector {tyStr env e} {xs.length})"
@@ -437,8 +455,27 @@ def effect (lines : List DoS) (action : String) : CM CE := do
 
 def widthOf (t : Ty) : CM Width :=
   match t with
-  | .uint w => pure w
+  | .uint w | .sint w => pure w
   | _ => throw s!"LeanModel: expected an integer type, got {t}"
+
+/-- A literal of integer type `t` (bits `n`). -/
+def litOf (t : Ty) (n : Nat) : CM String := do
+  let w ← widthOf t
+  pure (if t.isSInt then s!"({n}#{w.bits})" else litStr w n)
+
+/-- Lean term rendering the value `x` of Core type `t` like `clever run`. -/
+partial def renderFor (t : Ty) (x : String) : String :=
+  if !hasSInt t then s!"Render.render {x}" else
+  match t with
+  | .sint _ => s!"(renderI {x})"
+  | .array e _ =>
+    s!"(\"[\" ++ \", \".intercalate ({x}.toList.map (fun _y => {renderFor e "_y"})) ++ \"]\")"
+  | .slice e =>
+    s!"(\"[\" ++ \", \".intercalate ({x}.toList.map (fun _y => {renderFor e "_y"})) ++ \"]\")"
+  | .tuple ts =>
+    let parts := ts.zipIdx.map fun (c, k) => renderFor c (proj x k ts.length)
+    s!"(\"(\" ++ \", \".intercalate [{", ".intercalate parts}] ++ \")\")"
+  | _ => s!"Render.render {x}"
 
 /-- One step of a place path, from the root outwards. -/
 inductive Step where
@@ -525,6 +562,26 @@ def letsTerm? (ls : List DoS) (t : String) : Option String := do
     | _ => none
   if texts.isEmpty then some t else some ("(" ++ "; ".intercalate texts ++ "; " ++ t ++ ")")
 
+/-- Term of a (non-short-circuit) binary op on signed operands (`BitVec`; a shift amount is
+the unsigned model type of the same width). -/
+def sBinTerm (op : BinOp) (a b : String) : Option String :=
+  match op with
+  | .addWrap => some s!"({a} + {b})"
+  | .subWrap => some s!"({a} - {b})"
+  | .mulWrap => some s!"({a} * {b})"
+  | .band => some s!"({a} &&& {b})"
+  | .bor => some s!"({a} ||| {b})"
+  | .bxor => some s!"({a} ^^^ {b})"
+  | .shlInRange => some s!"({a} <<< {b}.toNat)"
+  | .ashrInRange => some s!"({a}.sshiftRight {b}.toNat)"
+  | .eq => some s!"({a} == {b})"
+  | .ne => some s!"({a} != {b})"
+  | .slt => some s!"(BitVec.slt {a} {b})"
+  | .sle => some s!"(BitVec.sle {a} {b})"
+  | .sgt => some s!"(BitVec.slt {b} {a})"
+  | .sge => some s!"(BitVec.sle {b} {a})"
+  | _ => none
+
 /-- Term of a (non-short-circuit) binary op; `none` for checked ops, which are effects. -/
 def binTerm (op : BinOp) (isBool : Bool) (a b : String) : Option String :=
   if isBool then
@@ -560,6 +617,8 @@ def checkedHelper : BinOp → Option String
   | .addChecked => some "addC" | .subChecked => some "subC" | .mulChecked => some "mulC"
   | .udivChecked => some "divC" | .uremChecked => some "remC"
   | .shlChecked => some "shlC" | .lshrChecked => some "shrC"
+  | .saddChecked => some "addC" | .ssubChecked => some "subC" | .smulChecked => some "mulC"
+  | .sdivChecked => some "divC" | .sremChecked => some "remC" | .ashrChecked => some "shrC"
   | _ => none
 
 def castTerm (k : CastKind) (src dst : Ty) (a : String) : CM String := do
@@ -567,13 +626,23 @@ def castTerm (k : CastKind) (src dst : Ty) (a : String) : CM String := do
   | .boolToUInt =>
     let w ← widthOf dst
     pure s!"(if {a} then {litStr w 1} else {litStr w 0})"
-  | .zext | .trunc =>
+  | .zext | .trunc | .sext | .checked =>
     let ws ← widthOf src
     let wd ← widthOf dst
-    if ws == wd then pure a
-    else if wd == Width.w128 then pure s!"({a}.toBitVec.setWidth 128)"
-    else if ws == Width.w128 then pure s!"(UInt{wd.bits}.ofBitVec ({a}.setWidth {wd.bits}))"
-    else pure s!"{a}.toUInt{wd.bits}"
+    if !src.isSInt && !dst.isSInt then
+      if ws == wd then pure a
+      else if wd == Width.w128 then pure s!"({a}.toBitVec.setWidth 128)"
+      else if ws == Width.w128 then pure s!"(UInt{wd.bits}.ofBitVec ({a}.setWidth {wd.bits}))"
+      else pure s!"{a}.toUInt{wd.bits}"
+    else
+      -- through `BitVec` (SPEC-v2 §2.4): the source's bits, extended or cut to `wd`, as `dst`
+      let bits := if src.isSInt || ws == Width.w128 then a else s!"{a}.toBitVec"
+      let resized := if ws == wd then bits
+        else if wd.bits < ws.bits then s!"({bits}.setWidth {wd.bits})"
+        else if src.isSInt then s!"({bits}.signExtend {wd.bits})"
+        else s!"({bits}.setWidth {wd.bits})"
+      if dst.isSInt || wd == Width.w128 then pure resized
+      else pure s!"(UInt{wd.bits}.ofBitVec {resized})"
 
 def pair2 (ts : List CE) : String × String × Bool :=
   match ts with
@@ -588,8 +657,7 @@ def retTuple (fc : FCtx) (v : String) : String :=
 mutual
 partial def compileExpr (fc : FCtx) : Expr → CM CE
   | .lit ty n => do
-    let w ← widthOf ty
-    pure { term := litStr w n }
+    pure { term := ← litOf ty n }
   | .boolLit _ b => pure { term := if b then "true" else "false" }
   | .unit _ => pure { term := "()" }
   | .var _ n _ => pure { term := fc.local n, stable := !fc.assigned.contains n }
@@ -609,26 +677,36 @@ partial def compileExpr (fc : FCtx) : Expr → CM CE
       let (lines, ts) ← seqCEs [cl, cr]
       let (a, b, st) := pair2 ts
       let isBool := l.ty.isBool
-      match binTerm op isBool a b with
+      let term := if l.ty.isSInt then sBinTerm op a b else binTerm op isBool a b
+      match term with
       | some t => pure { lines, term := t, stable := st }
       | none =>
         match checkedHelper op with
         | some h =>
           let w ← widthOf l.ty
-          effect lines s!"{wNs w}.{h} {a} {b}"
+          effect lines s!"{tyNs l.ty w}.{h} {a} {b}"
         | none => throw s!"LeanModel: operator `{op.toString}` not supported on {l.ty}"
   | .cast ty k a => do
     let c ← compileExpr fc a
+    if k == .checked then
+      -- `x.checkedT()`: the number must lie in `T`'s range, then the bits are converted
+      let (lines, x) ← freeze c
+      let (sgn, wd) := ty.int?.getD (false, .w64)
+      let num := if a.ty.isSInt then s!"{x.term}.toInt" else s!"({x.term}.toNat : Int)"
+      let (lo, hi) : Int × Int := if sgn then (-(wd.minBits : Int), wd.minBits - 1)
+        else (0, wd.maxVal)
+      let t ← castTerm k a.ty ty x.term
+      return ← effect (c.lines ++ lines) s!"chkConv {num} ({lo}) ({hi}) {t}"
     let t ← castTerm k a.ty ty c.term
     pure { c with term := t }
   | .intrinsic _ op args => do
     let cs ← args.mapM (compileExpr fc)
     let (lines, ts) ← seqCEs cs
-    let w ← match args.head? with
-      | some a => widthOf a.ty
+    let (w, at_) ← match args.head? with
+      | some a => do pure (← widthOf a.ty, a.ty)
       | none => throw s!"LeanModel: intrinsic {op.name} without arguments"
     let argStr := " ".intercalate (ts.map (·.term))
-    pure { lines, term := s!"({wNs w}.{op.name} {argStr})", stable := ts.all (·.stable) }
+    pure { lines, term := s!"({tyNs at_ w}.{op.name} {argStr})", stable := ts.all (·.stable) }
   | .call ty _ callee args => compileCall fc ty callee args
   | .field _ recv r f _ => do
     let c ← compileExpr fc recv
@@ -678,10 +756,19 @@ partial def compileExpr (fc : FCtx) : Expr → CM CE
     let cr ← compileExpr fc r
     pure { cr with lines := ls.foldl (· ++ ·) [] ++ cr.lines }
   | .unreachable ty => pure { term := s!"(default : {tyStr fc.env ty})" }
-  | .prim _ p args => do
+  | .prim t p args => do
     let cs ← args.mapM (compileExpr fc)
     let (lines, ts) ← seqCEs cs
-    pure { lines, term := p.emitLean (ts.map (·.term)), stable := ts.all (·.stable) }
+    -- the primitives' model definitions take `UInt<w>`: a signed operand (a `BitVec`) goes
+    -- in as the unsigned word of the same bits and the result comes back as a `BitVec`
+    let u (ty : Ty) (x : String) : String := match ty with
+      | .sint w => if w == .w128 then x else s!"(UInt{w.bits}.ofBitVec {x})"
+      | _ => x
+    let term := p.emitLean ((args.zip ts).map fun (a, c) => u a.ty c.term)
+    let term := match t with
+      | .sint w => if w == .w128 then term else s!"({term}).toBitVec"
+      | _ => term
+    pure { lines, term, stable := ts.all (·.stable) }
   | .tuple _ es => do
     let cs ← es.mapM (compileExpr fc)
     let (lines, ts) ← seqCEs cs
@@ -1254,9 +1341,9 @@ def emitRun (env : Env) (f : Func) : String :=
     let n := (resultTys f.ret f.params).length
     let muts := f.params.filter (·.mode == .refMut)
     let base := if f.ret.isUnit then 0 else 1
-    let valPart := if f.ret.isUnit then "\"()\"" else s!"Render.render {proj "_r" 0 n}"
+    let valPart := if f.ret.isUnit then "\"()\"" else renderFor f.ret (proj "_r" 0 n)
     let mutParts := muts.zipIdx.map fun (p, k) =>
-      s!" ++ \"\\n{p.name} = \" ++ Render.render {proj "_r" (base + k) n}"
+      s!" ++ \"\\n{p.name} = \" ++ {renderFor p.ty (proj "_r" (base + k) n)}"
     let render := valPart ++ String.join mutParts
     let call := if f.params.isEmpty then sig.lname
       else s!"{sig.lname} {" ".intercalate (f.params.map fun p => (locals.lookup p.name).getD p.name)}"
@@ -1396,8 +1483,57 @@ def Range{n}.forIn \{m : Type u → Type v} \{β : Type u} [Monad m] (r : Range{
 instance [Monad m] : ForIn m Range{n} ({T}) := ⟨Range{n}.forIn⟩
 "
 
+/-- Prelude helpers for one signed width (SPEC-v2 §2.4): `I<w>.addC …`, `mulHi`, `mulWide`,
+`uabs`. A shift amount has the unsigned model type of the width. -/
+def preludeSWidth (w : Width) : String :=
+  let n := w.bits
+  let T := s!"BitVec {n}"
+  let A := if w == Width.w128 then "BitVec 128" else s!"UInt{n}"
+  let ofBvU (x : String) := if w == Width.w128 then x else s!"UInt{n}.ofBitVec ({x})"
+  let wide := match w.double? with
+    | some d =>
+      let prod := s!"a.signExtend {d.bits} * b.signExtend {d.bits}"
+      s!"/-- High {n} bits of the exact signed product. -/
+@[simp] def mulHi (a b : {T}) : {T} := ({prod}).extractLsb' {n} {n}
+/-- Exact signed product. -/
+@[simp] def mulWide (a b : {T}) : BitVec {d.bits} := {prod}
+"
+    | none => ""
+  s!"namespace I{n}
+@[simp] def addC (a b : {T}) : Except Trap ({T}) :=
+  if BitVec.saddOverflow a b then .error .overflow else .ok (a + b)
+@[simp] def subC (a b : {T}) : Except Trap ({T}) :=
+  if BitVec.ssubOverflow a b then .error .overflow else .ok (a - b)
+@[simp] def mulC (a b : {T}) : Except Trap ({T}) :=
+  if BitVec.smulOverflow a b then .error .overflow else .ok (a * b)
+@[simp] def divC (a b : {T}) : Except Trap ({T}) :=
+  if b = 0 then .error .divByZero
+  else if a = BitVec.intMin {n} ∧ b = -1 then .error .overflow else .ok (a.sdiv b)
+@[simp] def remC (a b : {T}) : Except Trap ({T}) :=
+  if b = 0 then .error .divByZero
+  else if a = BitVec.intMin {n} ∧ b = -1 then .error .overflow else .ok (a.srem b)
+@[simp] def shlC (a : {T}) (b : {A}) : Except Trap ({T}) :=
+  if b < {n} then .ok (a <<< b.toNat) else .error .badShift
+@[simp] def shrC (a : {T}) (b : {A}) : Except Trap ({T}) :=
+  if b < {n} then .ok (a.sshiftRight b.toNat) else .error .badShift
+/-- `|a|` as the unsigned type (`uabs(MIN) = 2^{n - 1}`). -/
+@[simp] def uabs (a : {T}) : {A} := {ofBvU s!"if a.slt 0 then -a else a"}
+{wide}end I{n}
+"
+
 def prelude : String :=
   preludeCommon ++ "\n" ++ "\n".intercalate (Width.all.map preludeWidth)
+
+/-- Prelude for signed integers and checked conversions (SPEC-v2 §2), emitted only for a
+program that uses them. -/
+def preludeSigned : String := "/-- A signed value (`I8`..`I128`, a `BitVec`) renders as a signed decimal. -/
+def renderI {n : Nat} (x : BitVec n) : String := toString x.toInt
+
+/-- `x.checkedT()`: the number `x` must lie in `[lo, hi]`; `r` is the converted value. -/
+@[simp] def chkConv {α : Type} (x lo hi : Int) (r : α) : Except Trap α :=
+  if lo ≤ x ∧ x ≤ hi then .ok r else .error .overflow
+
+" ++ "\n".intercalate (Width.all.map preludeSWidth)
 
 /-- Prelude for tuples (v1 §4): a tuple renders as `(a, b, c)`. -/
 def preludeTuples : String := "/-- The components of a (right-nested) tuple, rendered. -/
@@ -1511,6 +1647,8 @@ structure Features where
   records   : Bool := false
   tuples    : Bool := false
   contracts : Bool := false
+  /-- Signed types or checked conversions (SPEC-v2 §2). -/
+  signed    : Bool := false
   prims     : List Prim := []
 
 partial def tyHas (f : Ty → Bool) (t : Ty) : Bool :=
@@ -1551,6 +1689,10 @@ def features (p : Program) : Features :=
     contracts := p.funcs.any (!·.requires.isEmpty)
     records := tys.any (tyHas fun t => t matches .slice (.record _)) ||
       exprs.any (foldExpr (fun b e => b || exprRecords e) false)
+    signed := tys.any (tyHas (·.isSInt)) ||
+      p.datas.any (·.fields.any fun f => tyHas (·.isSInt) f.ty) ||
+      exprs.any (foldExpr (fun b e => b || tyHas (·.isSInt) e.ty ||
+        (match e with | .cast _ .checked _ => true | _ => false)) false)
     prims := (exprs.flatMap primsOf).eraseDups }
 where
   placeRecords : Place → Bool
@@ -1606,7 +1748,7 @@ def proofStatus (p : Program) (moduleName : String) : String :=
 def emitRecord (env : Env) (d : DataDef) : String :=
   let rn := env.rname d.name
   let fields := d.fields.map fun f => s!"  {env.fname d.name f.name} : {tyStr env f.ty}\n"
-  let renders := d.fields.map fun f => s!"Render.render ({env.accessor d.name f.name} r)"
+  let renders := d.fields.map fun f => renderFor f.ty s!"({env.accessor d.name f.name} r)"
   let renderBody := if d.fields.isEmpty then s!"\"{d.name}()\""
     else s!"\"{d.name}(\" ++ \", \".intercalate [{", ".intercalate renders}] ++ \")\""
   s!"/-- Clever: `data {d.name}(…)` -/\nstructure {rn} where\n" ++ String.join fields ++
@@ -1709,6 +1851,7 @@ def modelParts (p : Core.Program) (moduleName : String) : Except String ModelPar
   let primPrelude := Prim.leanPrelude feat.prims
   let prelude := prelude ++
     (if feat.contracts then "\n" ++ preludeContracts else "") ++
+    (if feat.signed then "\n" ++ preludeSigned else "") ++
     (if feat.tuples then "\n" ++ preludeTuples else "") ++
     (if feat.slices then "\n" ++ preludeSlices else "") ++
     (if feat.records then "\n" ++ preludeRecords else "") ++

@@ -267,9 +267,10 @@ partial def rangeOf (vr : List (String × Range)) (cv : List (String × Value)) 
         | some (.uint _ v) => .exact v
         | _ => .full w
       | .var _ n .own => (vr.lookup n).getD (.full w)
-      | .cast _ .zext a => rangeOf vr cv a
+      -- only an unsigned source's interval says anything about the converted value
+      | .cast _ .zext a => if a.ty.isUInt then rangeOf vr cv a else .full w
       | .cast _ .trunc a =>
-        let r := rangeOf vr cv a
+        let r := if a.ty.isUInt then rangeOf vr cv a else .full w
         if r.hi ≤ w.maxVal then r else .full w
       | .cast _ .boolToUInt a => match a with
         | .boolLit _ b => .exact (if b then 1 else 0)
@@ -370,6 +371,47 @@ def evalBin (op : BinOp) (a b : Value) : M Value := do
     | .ugt => bo (x > y)
     | .uge => bo (x ≥ y)
     | .and | .or => fail "logical operator on integers"
+    | _ => fail s!"signed operator {op.toString} on unsigned operands"
+  | .sint w x, .sint w' y =>
+    if w != w' then fail "operand widths differ"
+    let m := w.modulus
+    let sx := w.sval x
+    let sy := w.sval y
+    let u (n : Nat) : M Value := pure (.sint w (n % m))
+    let s (i : Int) : M Value := if w.sfits i then pure (.sint w (w.ofInt i)) else trap "overflow"
+    let bo (c : Bool) : M Value := pure (.bool c)
+    match op with
+    | .saddChecked => s (sx + sy)
+    | .ssubChecked => s (sx - sy)
+    | .smulChecked => s (sx * sy)
+    | .addWrap => u (x + y)
+    | .subWrap => u (x + m - y)
+    | .mulWrap => u (x * y)
+    | .sdivChecked => if y == 0 then trap "divByZero" else s (sx.tdiv sy)
+    | .sremChecked =>
+      if y == 0 then trap "divByZero"
+      else if sx == -(w.minBits : Int) && sy == -1 then trap "overflow"
+      else s (sx.tmod sy)
+    | .band => u (x &&& y)
+    | .bor => u (x ||| y)
+    | .bxor => u (x ^^^ y)
+    | .eq => bo (x == y)
+    | .ne => bo (x != y)
+    | .slt => bo (sx < sy)
+    | .sle => bo (sx ≤ sy)
+    | .sgt => bo (sx > sy)
+    | .sge => bo (sx ≥ sy)
+    | _ => fail s!"operator {op.toString} on signed operands"
+  | .sint w x, .uint _ k =>
+    -- shifts of a signed value by an unsigned amount (SPEC-v2 §2.1)
+    let ok (r : Nat) : M Value := pure (.sint w (r % w.modulus))
+    match op with
+    | .shlChecked => if k < w.bits then ok (x <<< k) else trap "badShift"
+    | .shlInRange => if k < w.bits then ok (x <<< k) else fail "elided shift out of range"
+    | .ashrChecked => if k < w.bits then ok (w.ofInt (w.sval x >>> k)) else trap "badShift"
+    | .ashrInRange =>
+      if k < w.bits then ok (w.ofInt (w.sval x >>> k)) else fail "elided shift out of range"
+    | _ => fail s!"bad operands for {op.toString}"
   | .bool x, .bool y =>
     match op with
     | .band | .and => pure (.bool (x && y))
@@ -407,14 +449,16 @@ partial def evalE (e : Expr) : M Value := do
   tick
   match e with
   | .lit (.uint w) n => pure (.uint w n)
+  | .lit (.sint w) n => pure (.sint w n)
   | .lit t _ => fail s!"integer literal of type {t}"
   | .boolLit _ b => pure (.bool b)
   | .unit _ => pure .unit
   | .var _ n _ => getVar n
   | .const _ n => getConst n
   | .unary _ .bnot a => do
-    let (w, x) ← asUInt (← evalE a)
-    pure (.uint w (w.maxVal - x))
+    match ← evalE a with
+    | .sint w x => pure (.sint w (w.maxVal - x))
+    | v => let (w, x) ← asUInt v; pure (.uint w (w.maxVal - x))
   | .unary _ .not a => do pure (.bool !(← asBool (← evalE a)))
   | .binary _ _ .and a b => do
     if ← asBool (← evalE a) then pure (.bool (← asBool (← evalE b))) else pure (.bool false)
@@ -426,12 +470,22 @@ partial def evalE (e : Expr) : M Value := do
     evalBin op x y
   | .cast t k a => do
     let v ← evalE a
-    let some w := t.width? | fail "cast to a non-integer"
-    match k, v with
-    | .zext, .uint _ n => pure (.uint w n)
-    | .trunc, .uint _ n => pure (.uint w (w.wrap n))
-    | .boolToUInt, .bool b => pure (.uint w (if b then 1 else 0))
-    | _, _ => fail "bad cast"
+    let some (sgn, w) := t.int? | fail "cast to a non-integer"
+    let mk (n : Nat) : Value := if sgn then .sint w n else .uint w n
+    -- the source as (bits, number)
+    let src : Option (Nat × Int) := match v with
+      | .uint _ n => some (n, n)
+      | .sint ws n => some (n, ws.sval n)
+      | _ => none
+    match k, v, src with
+    | .boolToUInt, .bool b, _ => pure (mk (if b then 1 else 0))
+    | .zext, _, some (n, _) => pure (mk n)
+    | .trunc, _, some (n, _) => pure (mk (w.wrap n))
+    | .sext, _, some (_, i) => pure (mk (w.ofInt i))
+    | .checked, _, some (_, i) =>
+      let fits := if sgn then w.sfits i else 0 ≤ i && i < (w.modulus : Int)
+      if fits then pure (mk (w.ofInt i)) else trap "overflow"
+    | _, _, _ => fail "bad cast"
   | .intrinsic t op args => do
     let vs ← args.mapM evalE
     match op, vs with
@@ -441,6 +495,12 @@ partial def evalE (e : Expr) : M Value := do
       pure (.uint w (x * y))
     | .rotl, [.uint w x, .uint _ k] => pure (.uint w (rotl w x k))
     | .rotr, [.uint w x, .uint _ k] => pure (.uint w (rotl w x (w.bits - k % w.bits)))
+    | .smulHi, [.sint w x, .sint _ y] =>
+      pure (.sint w (w.ofInt ((w.sval x * w.sval y) >>> w.bits)))
+    | .smulWide, [.sint w x, .sint _ y] =>
+      let some w2 := t.intWidth? | fail "mulWide type"
+      pure (.sint w2 (w2.ofInt (w.sval x * w.sval y)))
+    | .uabs, [.sint w x] => pure (.uint w (w.sval x).natAbs)
     | _, _ => fail s!"bad intrinsic call {op.name}"
   | .call _ _ f args => callFn f args
   | .field _ r _ _ i => do
@@ -475,12 +535,13 @@ partial def evalE (e : Expr) : M Value := do
     let vs ← args.mapM evalE
     let pvs ← vs.mapM fun
       | .bool b => pure (PVal.bv .w1 (if b then 1 else 0))
-      | .uint w n => pure (PVal.bv (Prim.wOf w) n)
+      | .uint w n | .sint w n => pure (PVal.bv (Prim.wOf w) n)
       | v => fail s!"primitive {p.name}: unsupported argument {v}"
     let rs := p.eval pvs
     let back (t : Ty) (r : PVal) : M Value := match t, r with
       | .bool, .bv _ n => pure (.bool (n != 0))
       | .uint w, .bv _ n => pure (.uint w n)
+      | .sint w, .bv _ n => pure (.sint w n)
       | _, _ => fail s!"primitive {p.name}: unsupported result"
     match t, rs with
     | .tuple ts, rs =>
@@ -661,10 +722,10 @@ def sliceLoadStore? (m : String) : Option (Bool × Bool × Width) :=
      (true, true, "storeBe")].findSome? fun (st, be, pre) =>
       if m == s!"{pre}{w.bits}" then some (st, be, w) else none
 
-/-- Is `t` a legal slice element type (`U8`..`U64`)? -/
+/-- Is `t` a legal slice element type (`U8`..`U64`, `I8`..`I64`)? -/
 def sliceElem (t : Ty) : Bool :=
   match t with
-  | .uint w => w != .w128
+  | .uint w | .sint w => w != .w128
   | _ => false
 
 /-- Per-declaration state (saved/restored around on-demand elaboration of other decls). -/
@@ -968,6 +1029,13 @@ def mkBinary (p : Pos) (op : BinOp) (l r : Expr) : ElabM Expr := do
     if op.canTrap then
       if canElide w op (← rangeE l) (← rangeE r) then
         return .binary ty p op.elide l r
+  if let .sint w := l.ty then
+    -- signed operands select the signed op (SPEC-v2 §2.1); the only check proved here is
+    -- a shift amount, which is unsigned
+    let op := op.toSigned
+    if (op == .shlChecked || op == .ashrChecked) && (← rangeE r).hi < w.bits then
+      return .binary ty p op.elide l r
+    return .binary ty p op l r
   pure (.binary ty p op l r)
 
 /-- Does the expression's type come only from context (unsuffixed literal arithmetic)? -/
@@ -987,18 +1055,42 @@ partial def needsContext : Syntax.Expr → Bool
   | _ => false
 
 def suffixWidth : Syntax.IntSuffix → Width
-  | .u8 => .w8 | .u16 => .w16 | .u32 => .w32 | .u64 => .w64 | .u128 => .w128
+  | .u8 | .i8 => .w8 | .u16 | .i16 => .w16 | .u32 | .i32 => .w32 | .u64 | .i64 => .w64
+  | .u128 | .i128 => .w128
+
+/-- The type a literal suffix names. -/
+def suffixTy (s : Syntax.IntSuffix) : Ty :=
+  if s.signed then .sint (suffixWidth s) else .uint (suffixWidth s)
 
 def widthHalf? : Width → Option Width
   | .w16 => some .w8 | .w32 => some .w16 | .w64 => some .w32 | .w128 => some .w64
   | .w8 => none
 
-/-- `toU64` ↦ `(false, w64)`, `truncU32` ↦ `(true, w32)`. -/
-def castTarget? (m : String) : Option (Bool × Width) :=
+/-- The three conversion families (SPEC-v2 §2.1). -/
+inductive Conv where
+  /-- `x.toT()`: lossless, a compile error unless every value of `x`'s type fits `T`. -/
+  | to
+  /-- `x.truncT()`: the low bits of the two's-complement representation. -/
+  | trunc
+  /-- `x.checkedT()`: the same number; traps `overflow` iff it does not fit. -/
+  | checked
+  deriving BEq
+
+/-- `toU64` ↦ `(to, U64)`, `truncI32` ↦ `(trunc, I32)`, `checkedU8` ↦ `(checked, U8)`. -/
+def convTarget? (m : String) : Option (Conv × Ty) :=
   Width.all.findSome? fun w =>
-    if m == s!"toU{w.bits}" then some (false, w)
-    else if m == s!"truncU{w.bits}" then some (true, w)
-    else none
+    [(Conv.to, "to"), (.trunc, "trunc"), (.checked, "checked")].findSome? fun (c, pre) =>
+      if m == s!"{pre}U{w.bits}" then some (c, Ty.uint w)
+      else if m == s!"{pre}I{w.bits}" then some (c, Ty.sint w)
+      else none
+
+/-- Does every value of integer type `s` fit integer type `t`? -/
+def intFits (s t : Bool × Width) : Bool :=
+  match s, t with
+  | (false, ws), (false, wt) => ws.le wt
+  | (false, ws), (true, wt) => ws.lt wt
+  | (true, ws), (true, wt) => ws.le wt
+  | (true, _), (false, _) => false
 
 def arithOp : Syntax.BinOp → BinOp
   | .add => .addChecked | .sub => .subChecked | .mul => .mulChecked
@@ -1104,7 +1196,7 @@ partial def resolveTyL : Syntax.TypeExpr → ElabM (Ty × Labels)
   | .app p "Secret" [a] => do
     let (t, l) ← resolveTyL a
     if l != .pub then throwAt p "`Secret<Secret<T>>`: a type is labelled once"
-    unless t.isBool || t.isUInt || t.isVec do
+    unless t.isBool || t.isInt || t.isVec do
       throwAt p s!"`Secret<..>` labels a scalar or a Vec, not {t}; label the elements instead"
     pure (t, .leaf true)
   | .app p n args =>
@@ -1118,7 +1210,7 @@ partial def resolveTyL : Syntax.TypeExpr → ElabM (Ty × Labels)
     let mut ls : List Labels := []
     for te in ts do
       let (t, l) ← resolveTyL te
-      unless t.isBool || t.isUInt || t.isVec do
+      unless t.isBool || t.isInt || t.isVec do
         throwAt te.pos s!"tuple components must be scalars or Vec values (no nesting, no aggregates), found {t}"
       tys := tys ++ [t]
       ls := ls ++ [l]
@@ -1342,7 +1434,7 @@ partial def elabExprCore (e : Syntax.Expr) (exp : Option Ty) : ElabM Expr := do
     if es.length > 8 then throwAt p s!"a tuple has at most 8 components, found {es.length}"
     let es' ← (es.zip exps).mapM fun (x, t) => elabExpr x t
     for (x, x') in es.zip es' do
-      unless x'.ty.isBool || x'.ty.isUInt || x'.ty.isVec do
+      unless x'.ty.isBool || x'.ty.isInt || x'.ty.isVec do
         throwAt x.pos s!"tuple components must be scalars or Vec values (no nesting, no aggregates), found {x'.ty}"
     pure (.tuple (.tuple (es'.map (·.ty))) es')
   | .tupleField p r k => do
@@ -1420,17 +1512,24 @@ partial def elabExprCore (e : Syntax.Expr) (exp : Option Ty) : ElabM Expr := do
 
 partial def elabIntLit (p : Pos) (v : Nat) (suf : Option Syntax.IntSuffix) (exp : Option Ty) :
     ElabM Expr := do
-  let w ← match suf with
+  let t ← match suf with
     | some s =>
-      let w := suffixWidth s
-      expectTy p exp (.uint w)
-      pure w
+      expectTy p exp (suffixTy s)
+      pure (suffixTy s)
     | none => match exp with
-      | some (.uint w) => pure w
+      | some (.uint w) => pure (.uint w)
+      | some (.sint w) => pure (.sint w)
       | some t => throwAt p s!"type mismatch: expected {t}, found an integer literal"
       | none => throwAt p s!"cannot infer the type of integer literal `{v}`; add a suffix (e.g. `{v}u64`) or a type annotation"
-  if !w.fits v then throwAt p s!"integer literal {v} does not fit in {w} (max {w.maxVal})"
-  pure (.lit (.uint w) v)
+  match t with
+  | .sint w =>
+    if v ≥ w.minBits then
+      throwAt p s!"integer literal {v} does not fit in {t} (max {w.minBits - 1})"
+    pure (.lit t v)
+  | _ =>
+    let w := (t.width?).getD .w64
+    if !w.fits v then throwAt p s!"integer literal {v} does not fit in {w} (max {w.maxVal})"
+    pure (.lit t v)
 
 partial def elabIdent (p : Pos) (n : String) (exp : Option Ty) : ElabM Expr := do
   match ← lookupLocal? n with
@@ -1458,15 +1557,29 @@ partial def elabUnary (p : Pos) (op : Syntax.UnOp) (a : Syntax.Expr) (exp : Opti
     ElabM Expr := do
   match op with
   | .neg =>
+    -- `-5`, `-1i64`, `-0x80i8`: a negative literal of a signed type (SPEC-v2 §2.1)
+    if let .intLit q v suf := a then
+      let t? : Option Ty := match suf, exp with
+        | some s, _ => if s.signed then some (suffixTy s) else none
+        | none, some (.sint w) => some (.sint w)
+        | none, _ => none
+      if let some t := t? then
+        let .sint w := t | throwAt q "internal: signed literal type"
+        expectTy p exp t
+        if v > w.minBits then
+          throwAt p s!"integer literal -{v} does not fit in {t} (min -{w.minBits})"
+        return .lit t (w.ofInt (-(v : Int)))
     let a' ← elabExpr a exp
     if untypedDiv a' then return a'
-    let some w := a'.ty.width? | throwAt p s!"unary `-` needs an unsigned integer, found {a'.ty}"
-    mkBinary p .subChecked (.lit (.uint w) 0) a'
+    match a'.ty with
+    | .uint w => mkBinary p .subChecked (.lit (.uint w) 0) a'
+    | .sint w => mkBinary p .subChecked (.lit (.sint w) 0) a'
+    | t => throwAt p s!"unary `-` needs an integer, found {t}"
   | .bnot =>
     let a' ← elabExpr a exp
     if untypedDiv a' then return a'
     if a'.ty.isVec then return ← elabPrimOn p "~" [a'] exp
-    unless a'.ty.isUInt do throwAt p s!"`~` needs an unsigned integer, found {a'.ty} (use `!` for Bool)"
+    unless a'.ty.isInt do throwAt p s!"`~` needs an integer, found {a'.ty} (use `!` for Bool)"
     pure (.unary a'.ty .bnot a')
   | .not =>
     expectTy p exp .bool
@@ -1494,6 +1607,10 @@ partial def elabPair (l r : Syntax.Expr) (exp : Option Ty) : ElabM (Expr × Expr
 
 /-- A shift / rotate amount for a value of type `t`: same type, narrower ones zero-extended. -/
 partial def elabAmount (r : Syntax.Expr) (t : Ty) : ElabM Expr := do
+  -- the amount of a signed value is unsigned, of the same width (SPEC-v2 §2.1)
+  let t := match t with
+    | .sint w => Ty.uint w
+    | t => t
   if needsContext r then return ← elabExpr r (some t)
   let a ← elabExpr r none
   if untypedDiv a then return retype a t
@@ -1519,9 +1636,9 @@ partial def elabBinary (p : Pos) (op : Syntax.BinOp) (l r : Syntax.Expr) (exp : 
     if untypedDiv l' && untypedDiv r' then return retype l' .bool
     let ordering := !(op == .eq || op == .ne)
     match l'.ty with
-    | .uint _ => pure ()
+    | .uint _ | .sint _ => pure ()
     | .bool =>
-      if ordering then throwAt p s!"`{op.toString}` needs unsigned integers, found Bool"
+      if ordering then throwAt p s!"`{op.toString}` needs integers, found Bool"
     | .vec .. =>
       throwAt p s!"cannot compare Vec values with `{op.toString}`; use the lane masks `a.eq(b)` / `a.lt(b)`"
     | t => throwAt p s!"cannot compare values of type {t} with `{op.toString}`"
@@ -1533,7 +1650,7 @@ partial def elabBinary (p : Pos) (op : Syntax.BinOp) (l r : Syntax.Expr) (exp : 
       return v
     -- vectors: the operator is a primitive of the registry (constant amount)
     if v.ty.isVec then return ← elabPrimMixed p op.toString .call [.inr v, .inl r] exp
-    unless v.ty.isUInt do throwAt p s!"`{op.toString}` needs an unsigned integer, found {v.ty}"
+    unless v.ty.isInt do throwAt p s!"`{op.toString}` needs an integer, found {v.ty}"
     let amt ← elabAmount r v.ty
     mkBinary p (arithOp op) v amt
   | _ =>
@@ -1542,10 +1659,10 @@ partial def elabBinary (p : Pos) (op : Syntax.BinOp) (l r : Syntax.Expr) (exp : 
     if l'.ty.isVec || r'.ty.isVec then return ← elabPrimOn p op.toString [l', r'] exp
     let bitwise := op == .band || op == .bor || op == .bxor
     match l'.ty with
-    | .uint _ => pure ()
+    | .uint _ | .sint _ => pure ()
     | .bool =>
-      if !bitwise then throwAt p s!"`{op.toString}` needs unsigned integers, found Bool"
-    | t => throwAt p s!"`{op.toString}` needs unsigned integers, found {t}"
+      if !bitwise then throwAt p s!"`{op.toString}` needs integers, found Bool"
+    | t => throwAt p s!"`{op.toString}` needs integers, found {t}"
     mkBinary p (arithOp op) l' r'
 
 partial def elabIndex (i : Syntax.Expr) : ElabM Expr := do
@@ -1691,7 +1808,7 @@ partial def elabCall (p : Pos) (f : String) (args : List Syntax.Arg) (exp : Opti
   | some (.const _) => throwAt p s!"constant `{f}` is not a function"
   | some (.law _) => throwAt p s!"law `{f}` cannot be called"
   | none =>
-    if (castTarget? f).isSome then throwAt p s!"`{f}` is a method: write `x.{f}()`"
+    if (convTarget? f).isSome then throwAt p s!"`{f}` is a method: write `x.{f}()`"
     else throwAt p s!"unknown function `{f}`"
 
 partial def elabFunCall (p : Pos) (d : Syntax.FunDecl) (args : List Syntax.Arg)
@@ -1987,6 +2104,13 @@ partial def elabCopy (p : Pos) (recv : Syntax.Expr) (args : List Syntax.Arg) (ex
 partial def elabIntrinsic (p : Pos) (op : Intrinsic) (args : List Syntax.Arg) (exp : Option Ty) :
     ElabM Expr := do
   if args.any (·.name.isSome) then throwAt p s!"`{op.name}` takes positional arguments"
+  if op == .uabs then
+    -- `uabs(x)`: `|x|` of a signed `x` as the unsigned type of its width (SPEC-v2 §2.1)
+    let [a] := args.map (·.value) | throwAt p s!"`uabs` takes 1 argument, got {args.length}"
+    let a' ← elabExpr a none
+    let .sint w := a'.ty | throwAt p s!"`uabs` needs a signed integer, found {a'.ty}"
+    expectTy p exp (.uint w)
+    return .intrinsic (.uint w) .uabs [a']
   let [a, b] := args.map (·.value) | throwAt p s!"`{op.name}` takes 2 arguments, got {args.length}"
   match op with
   | .mulHi | .mulWide =>
@@ -1994,12 +2118,20 @@ partial def elabIntrinsic (p : Pos) (op : Intrinsic) (args : List Syntax.Arg) (e
       | .mulWide, some (.uint w) => match widthHalf? w with
         | some h => pure (some (Ty.uint h))
         | none => throwAt p "type mismatch: `mulWide` cannot produce U8"
+      | .mulWide, some (.sint w) => match widthHalf? w with
+        | some h => pure (some (Ty.sint h))
+        | none => throwAt p "type mismatch: `mulWide` cannot produce I8"
       | .mulWide, some t => throwAt p s!"type mismatch: expected {t}, found the result of `mulWide`"
       | _, e => pure e
     let (a', b') ← elabPair a b (if opExp.any (·.isVec) then none else opExp)
     if untypedDiv a' && untypedDiv b' then return a'
     if a'.ty.isVec || b'.ty.isVec then return ← elabPrimOn p op.name [a', b'] exp
-    let some w := a'.ty.width? | throwAt p s!"`{op.name}` needs unsigned integers, found {a'.ty}"
+    if let .sint w := a'.ty then
+      let some w2 := w.double? | throwAt p s!"`{op.name}` is not supported on I128"
+      let (op', rt) := if op == .mulHi then (Intrinsic.smulHi, a'.ty) else (.smulWide, .sint w2)
+      expectTy p exp rt
+      return .intrinsic rt op' [a', b']
+    let some w := a'.ty.width? | throwAt p s!"`{op.name}` needs integers, found {a'.ty}"
     let some w2 := w.double? | throwAt p s!"`{op.name}` is not supported on U128"
     let rt := if op == .mulHi then a'.ty else .uint w2
     expectTy p exp rt
@@ -2013,6 +2145,7 @@ partial def elabIntrinsic (p : Pos) (op : Intrinsic) (args : List Syntax.Arg) (e
     unless x.ty.isUInt do throwAt p s!"`{op.name}` needs an unsigned integer, found {x.ty}"
     let k ← elabAmount b x.ty
     pure (.intrinsic x.ty op [x, k])
+  | .smulHi | .smulWide | .uabs => throwAt p s!"internal: `{op.name}` by name"
 
 /-- Apply the registry primitive `name` (`Clever/Prim.lean`). An argument is either source
 (`inl`: an expression that takes its type from context is typed by the primitive) or already
@@ -2190,26 +2323,43 @@ partial def elabMethod (p : Pos) (recv : Syntax.Expr) (m : String) (args : List 
     (exp : Option Ty) : ElabM Expr := do
   if m == "copy" then return ← elabCopy p recv args exp
   if let some e ← elabSliceMethod p recv m args exp then return e
-  match castTarget? m with
-  | some (isTrunc, w) =>
+  match convTarget? m with
+  | some (conv, t) =>
     unless args.isEmpty do throwAt p s!"`{m}` takes no arguments"
-    let t := Ty.uint w
+    let some (ts, w) := t.int? | throwAt p "internal: conversion target"
     expectTy p exp t
-    if !isTrunc && needsContext recv then return ← elabExpr recv (some t)
+    if conv == .to && needsContext recv then return ← elabExpr recv (some t)
     let r ← elabExpr recv none
     if untypedDiv r then return retype r t
+    -- the lossless conversion from `(rs, wr)` to `t` (`none`: there is none)
+    let lossless (rs : Bool) (wr : Width) : Option Expr :=
+      if !intFits (rs, wr) (ts, w) then none
+      else if r.ty == t then some r
+      else if rs then some (.cast t .sext r)
+      else some (.cast t .zext r)
     match r.ty with
-    | .uint wr =>
-      if isTrunc then
-        if w == wr then pure r
-        else if w.lt wr then pure (.cast t .trunc r)
+    | .uint wr | .sint wr =>
+      let rs := r.ty.isSInt
+      match conv with
+      | .trunc =>
+        if r.ty == t then pure r
+        else if w.le wr then pure (.cast t .trunc r)
         else throwAt p s!"`{m}()` cannot widen {r.ty} to {t}; use `.to{t}()`"
-      else
-        if w == wr then pure r
-        else if wr.lt w then pure (.cast t .zext r)
-        else throwAt p s!"`{m}()` would narrow {r.ty} to {t}; use `.trunc{t}()` to truncate explicitly"
+      | .to =>
+        match lossless rs wr with
+        | some e => pure e
+        | none =>
+          if rs && !ts then
+            let tr := if w.le wr then s!" or `.trunc{t}()`" else ""
+            throwAt p s!"`{m}()` would lose the sign of {r.ty}; use `.checked{t}()`{tr}"
+          else
+            throwAt p s!"`{m}()` would narrow {r.ty} to {t}; use `.trunc{t}()` to truncate explicitly or `.checked{t}()`"
+      | .checked =>
+        match lossless rs wr with
+        | some e => pure e
+        | none => pure (.cast t .checked r)
     | .bool =>
-      if isTrunc then throwAt p s!"`{m}()` needs an unsigned integer; use `.to{t}()` for Bool"
+      if conv != .to || ts then throwAt p s!"`{m}()` needs an integer; use `.toU{w.bits}()` for Bool"
       else pure (.cast t .boolToUInt r)
     | rt => throwAt p s!"cannot convert a value of type {rt} with `{m}()`"
   | none =>
@@ -2299,7 +2449,7 @@ partial def elabCompound (p : Pos) (op : Syntax.BinOp) (cur : Expr) (v : Syntax.
     ElabM Expr := do
   match op with
   | .shl | .shr =>
-    unless cur.ty.isUInt do throwAt p s!"`{op.toString}=` needs an unsigned integer, found {cur.ty}"
+    unless cur.ty.isInt do throwAt p s!"`{op.toString}=` needs an integer, found {cur.ty}"
     let amt ← elabAmount v cur.ty
     mkBinary p (arithOp op) cur amt
   | .and | .or | .eq | .ne | .lt | .le | .gt | .ge =>
@@ -2307,9 +2457,9 @@ partial def elabCompound (p : Pos) (op : Syntax.BinOp) (cur : Expr) (v : Syntax.
   | _ =>
     let bitwise := op == .band || op == .bor || op == .bxor
     match cur.ty with
-    | .uint _ => pure ()
-    | .bool => if !bitwise then throwAt p s!"`{op.toString}=` needs unsigned integers, found Bool"
-    | t => throwAt p s!"`{op.toString}=` needs unsigned integers, found {t}"
+    | .uint _ | .sint _ => pure ()
+    | .bool => if !bitwise then throwAt p s!"`{op.toString}=` needs integers, found Bool"
+    | t => throwAt p s!"`{op.toString}=` needs integers, found {t}"
     let v' ← elabExpr v (some cur.ty)
     mkBinary p (arithOp op) cur v'
 
@@ -2507,7 +2657,8 @@ def checkRecursion (graph : List (String × List (String × Pos))) : ElabM Unit 
   throwAt p s!"call from `{f}` to `{c}` is part of a recursive cycle ({shown}); recursion is not supported in v0 (functions must be total)"
 
 def reservedNames : List String :=
-  ["Bool", "U8", "U16", "U32", "U64", "U128", "Unit", "Array", "Slice", "Bytes", "Vec", "Secret"]
+  ["Bool", "U8", "U16", "U32", "U64", "U128", "I8", "I16", "I32", "I64", "I128", "Unit", "Array",
+   "Slice", "Bytes", "Vec", "Secret"]
 
 /-- Elaborate and type-check a parsed program.
 
@@ -2534,7 +2685,7 @@ def elabProgram (prog : Syntax.Program) : Except String Program := do
         throwAt d.pos s!"`{d.name}` is a built-in type name and cannot be redeclared"
       if (Intrinsic.ofName? d.name).isSome || Prim.names.contains d.name then
         throwAt d.pos s!"`{d.name}` is a built-in intrinsic and cannot be redeclared"
-      if d.name == "copy" || (castTarget? d.name).isSome then
+      if d.name == "copy" || (convTarget? d.name).isSome then
         throwAt d.pos s!"`{d.name}` is a built-in method name and cannot be redeclared"
       seen := seen ++ [(d.name, d.pos)]
     for d in prog.decls do

@@ -130,7 +130,7 @@ def interestingNats (p : Program) : List Nat :=
     p.laws.map (·.claim)
   let lits := es.flatMap Expr.literals
   let consts := p.consts.filterMap fun c => match c.value with
-    | .uint _ n => some n
+    | .uint _ n | .sint _ n => some n
     | _ => none
   (consts ++ lits).eraseDups
 

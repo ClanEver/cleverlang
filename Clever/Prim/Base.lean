@@ -35,7 +35,7 @@ def wOf : Core.Width → W
 /-- Flow type of a Core type a primitive can take or return (`Bool`, `U8`..`U128`, `Vec`). -/
 def vtyOf? : Core.Ty → Option VTy
   | .bool => some (.bv .w1)
-  | .uint w => some (.bv (wOf w))
+  | .uint w | .sint w => some (.bv (wOf w))
   | .vec l n => some (.vec (wOf l) n)
   | _ => none
 

@@ -346,9 +346,9 @@ def arith : List SD := [
 #guard hasErr [fnE "f" [own "a" tU32, own "k" tU64] (some tU32) (shl (v "a") (v "k"))]
   "shift amount of type U64 is wider"
 #guard hasErr [fnE "f" [own "a" tBool, own "b" tBool] (some tBool) (add (v "a") (v "b"))]
-  "`+` needs unsigned integers, found Bool"
+  "`+` needs integers, found Bool"
 #guard hasErr [fnE "f" [own "a" tBool, own "b" tBool] (some tBool) (lt (v "a") (v "b"))]
-  "`<` needs unsigned integers"
+  "`<` needs integers"
 
 /-! ## Bool ops -/
 

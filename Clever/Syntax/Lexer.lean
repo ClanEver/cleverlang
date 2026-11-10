@@ -12,7 +12,7 @@ Implementation notes (refinements of the contract):
   comments collapse into one token (positioned at the first line break).
 * Integer literal: the maximal run of `[0-9A-Za-z_]` starting at a digit is one literal. It is
   split into an optional base prefix (`0x`/`0X`, `0b`/`0B`), digits (with `_` only *between*
-  digits) and a suffix that must be exactly `u8 u16 u32 u64 u128`. Anything else is an error
+  digits) and a suffix that must be exactly `u8 .. u128` or `i8 .. i128`. Anything else is an error
   ("invalid digit", "invalid suffix", ...). So `0xFFu8` is fine but `12abc` is rejected.
 * Law proofs: `proof` followed (on the same line) by the word `by` is lexed as `Tok.proofText`
   only while inside a `law` declaration, i.e. after the keyword `law` and before the next
@@ -93,7 +93,9 @@ partial def wordEnd (src : Array Char) (j : Nat) : Nat :=
 
 def suffixOf? : String → Option IntSuffix
   | "u8" => some .u8 | "u16" => some .u16 | "u32" => some .u32 | "u64" => some .u64
-  | "u128" => some .u128 | _ => none
+  | "u128" => some .u128
+  | "i8" => some .i8 | "i16" => some .i16 | "i32" => some .i32 | "i64" => some .i64
+  | "i128" => some .i128 | _ => none
 
 /-- Decode an integer literal's text (the whole `[0-9A-Za-z_]` run). -/
 def decodeInt (p : Pos) (text : String) : Except String (Nat × Option IntSuffix) := do
@@ -125,7 +127,7 @@ def decodeInt (p : Pos) (text : String) : Except String (Nat × Option IntSuffix
   | some suf => return (v, some suf)
   | none =>
     Pos.throwAt p
-      s!"invalid suffix `{rest}` on integer literal `{text}` (expected u8, u16, u32, u64 or u128)"
+      s!"invalid suffix `{rest}` on integer literal `{text}` (expected u8 .. u128 or i8 .. i128)"
 
 def sliceStr (src : Array Char) (a b : Nat) : String :=
   String.ofList (src.extract a b).toList
