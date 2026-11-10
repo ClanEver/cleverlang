@@ -404,8 +404,9 @@ writable in source.
   in `E`, used as `E.V`. A payload variant is also a type, `E.V`, which only a smart cast
   produces; its fields are read as `x.f`. An enum with all unit variants may declare a
   repr type (`U8`..`U32`) and explicit discriminants (all or none; distinct; each fits the
-  repr; default 0, 1, 2, ...). `e.discriminant` (repr type) and `E.fromDiscriminant(n): E?`
-  exist for such enums. `data` (records) stay as they are: one variant, fields `val`.
+  repr; default 0, 1, 2, ...; explicit discriminants need the repr type). `e.discriminant`
+  and `E.fromDiscriminant(n): E?` exist for every enum whose variants all have no fields;
+  their type is the repr type, else the tag type of §1.3 (`U8` or `U16`). `data` (records) stay as they are: one variant, fields `val`.
 - **`when (s) { arms }`.** The subject is evaluated once. Arms are tried in order; the
   first match runs and no other arm body is evaluated (lazy arms). Patterns: a unit variant
   `E.V`; `is E.V` for a payload variant; integer, `Bool` or enum-constant literals. The
@@ -427,8 +428,12 @@ writable in source.
   `null` is elaborated after the other branches, whose type is then the expected one);
   with no expected type it is an error.
   `Some(x)`/`None` are the same values. `T??` is an error; `Option<Option<T>>` is allowed.
+  An expression of type `T` where a `T?` is expected is `Some(e)` (so `return i` in a
+  function returning `U32?`); this is the only implicit conversion, and it applies only
+  where the expected type is exactly `T?`.
   `x?.f` is `when (x) { null -> null; is Some -> Some(x.value.f) }`, likewise `x?.m(args)`
-  (args evaluated only when `x` is not null). `?.` is defined only on `T?`; on a `Result`
+  (args evaluated only when `x` is not null); when `x.value.f` is itself optional, the arm
+  is `x.value.f`, not `Some(..)` of it, so a chain `a?.b?.c` stays `C?`. `?.` is defined only on `T?`; on a `Result`
   it is the error `?. needs an optional value; to propagate the error and then read the
   field, write (e?).f` (the common decoder idiom is `(T.decode(b, off)?).value`).
   `x ?: e` is `x`'s value when not null, else
@@ -439,7 +444,13 @@ writable in source.
   `e : T?` inside a function returning `U?` it is the value or `return null`. Any other
   context is an error naming the required result type. `r!!` on a `Result` traps `unwrap` on
   `Err`. Methods from the prelude: `isOk`, `isErr`, `ok(): T?`, `mapErr { }` (needs poly
-  templates), `unwrapOr(d)`; `isSome`, `isNull`, `unwrapOr(d)` on `T?`.
+  templates), `unwrapOr(d)`; `isSome`, `isNull`, `unwrapOr(d)` on `T?`. `unwrapOr(d)` is a
+  method call: `d` is evaluated (after the receiver) whether or not it is used; `x ?: d`
+  is the lazy form.
+- **`when` on `Bool` and integers.** A subject of type `Bool`, `U*` or `I*` takes literal
+  patterns (and names of constants); a `when` on `Bool` is exhaustive when both values are
+  covered, on an integer only with `else`. A pattern equal to an earlier one, and an `else`
+  after full coverage, are unreachable-arm errors.
 - **Malformed input is rejected, not trapped.** Every standard decoding API (§2.2
   `getLe32`, `fromUtf8`, `E.fromDiscriminant`, derived decoders §3.6) returns `T?` or
   `Result`; none traps on its input. `clever checks --input` (this stream) lists every trap
@@ -520,13 +531,13 @@ of the expressions involved.
 
 | Stage | Lowering |
 |---|---|
-| Core | `Expr.construct ty variant args`, `Expr.tag e`, `Expr.match scrut arms default` (each arm: pattern, optional smart-cast binder, body), `Expr.variantField e variant i` (unchecked; only under a smart cast). `?.`, `?:`, `?`, `!!`, defaults, named arguments and extension calls are desugared by Elab into these and ordinary calls; Core has no Kotlin sugar |
+| Core | `Expr.construct ty variant args`, `Expr.cases ty scrut arms default` (each arm: the variant numbers it matches and its body; `match` is a Lean keyword, and a tag test is a `cases` with two arms, so there is no separate `Expr.tag`), `Expr.variantField ty e variant i` (unchecked; only under a smart cast, on the smart-cast name itself, so no binder is needed), `Expr.unwrapFail ty pos` (the trap `unwrap`). `?.`, `?:`, `?`, `!!`, `is`, `==` on enums, defaults, named arguments and extension calls are desugared by Elab into these and ordinary calls; Core has no Kotlin sugar |
 | Flow | An enum value lives in memory (`alloca`), like a record; construct = `memset 0` + tag store + field stores; `match` = tag load + `ite` chain in arm order (a `switch` instruction is not added; the optimizer may turn dense chains into a jump table later); field read = load at the variant's offset. By-value enum parameters and results use the record ABI (pointer / `sret`) |
 | interp | nothing new (Flow loads, stores, branches) |
 | C | as records; tag as `uint8_t`/`uint16_t`/repr type |
 | wasm-c | as records |
 | wasm-direct | skip (frozen); whatever compiles through its record path may pass |
-| lean | `enum E` ↦ `inductive E` with the same constructors and field names, `deriving Repr, DecidableEq, Inhabited`, plus `BEq` derived **only** when `==` is the structural (derived or builtin) one; with a user `impl Eq` the model's `BEq` instance is that impl's method (§3.8); payload variant `E.V` as smart-cast type ↦ the constructor's fields bound by `match`; `Option` ↦ Lean `Option`; `Result` ↦ `Clever.Result ε α` (`ok`/`err`, defined in the model prelude; Lean's `Except` stays reserved for traps); `when` ↦ `match` with arms in order; value class ↦ one-field `structure`; repr enums get `E.discriminant : E → UIntN` and `E.fromDiscriminant`; `unwrap` trap ↦ `throw Trap.unwrap` |
+| lean | `enum E` ↦ `inductive E` with the same constructors (variants with fields first: Lean's runtime limits the tag of a constructor with fields to 244; the order means nothing else), `deriving Repr, DecidableEq, Inhabited`, plus `BEq` derived **only** when `==` is the structural (derived or builtin) one; with a user `impl Eq` the model's `BEq` instance is that impl's method (§3.8); `variantField` ↦ `match x with \| C _ f _ => f \| _ => default`; `Option` ↦ Lean `Option`; `Result` ↦ `Result ε α` (`ok`/`err`, defined in the model prelude, inside the model's namespace; Lean's `Except` stays reserved for traps); `when` ↦ an `if` chain in arm order whose conditions are `match` tests of the frozen subject; value class ↦ one-field `structure`; `discriminant`, `fromDiscriminant` and `==` are desugared by Elab, so the model needs nothing for them; `unwrap` trap ↦ `throw Trap.unwrap` |
 
 ### 1.5 Proven, tested, trusted
 
@@ -2634,6 +2645,16 @@ in the commit.
 
 - 2026-11-10: first version (stream `spec3`). DESIGN.md §0, §2.3, §5, §8, §14 and ROADMAP.md
   (Gate 3, risks) updated for §0.4 and the Metal-first decision.
+- 2026-11-10 (`data`): §1 as built in D1–D2: `T` → `T?` where `T?` is expected; `?.`
+  flattens an optional member; `when` on Bool/integers; `unwrapOr` is eager;
+  `discriminant`/`fromDiscriminant` for every field-less enum; the Core nodes are
+  `construct`/`cases`/`variantField`/`unwrapFail` (no `Expr.tag`, no binder); the Lean
+  encoding of §1.4. Not built yet: F0, F3, F3b (the hook files; the data code sits in
+  `Elab.lean`/`Lower.lean` like the v2 features), F2 for the other streams' types, F4
+  except `TrapReason.unwrap`, F6 (enums at export/extern boundaries are rejected with
+  `not implemented yet` until the harness and the boundary validation exist), D3, D4, the
+  `refAssert` before `variantField` (§1.5), and the 65,537-variant error test (the
+  parser takes 35 s on such a file).
 - 2026-11-10: revision after two adversarial reviews (soundness and buildability; stream
   `spec3fix`); every accepted defect is fixed in place and Appendix C logs each one,
   with a one-line rationale for each rejection. ROADMAP.md week 4 now targets Metal.
