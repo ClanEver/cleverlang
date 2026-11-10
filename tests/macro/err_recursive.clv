@@ -1,0 +1,9 @@
+// SPEC-v3 §7.4: an expansion may not contain `generate` (macros do not recurse).
+macro fun again(name: &Bytes): Bytes {
+  var out = Bytes()
+  val text = b"generate again(b\"Fp\")\n"
+  out.append(text)
+  out
+}
+
+generate again(b"Fp")

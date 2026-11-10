@@ -109,6 +109,9 @@ tests/laws/run.sh
 echo "== CleverScript: clever script, --test, promote (SPEC-v3 §7.1)"
 tests/script/run.sh
 
+echo "== macros: generate, F.gen.clv, clever gen --update (SPEC-v3 §7.4)"
+tests/macro/run.sh
+
 echo "== effect inference: \`clever check --effects\` (SPEC-v3 §4.3)"
 tests/effects/check.sh
 

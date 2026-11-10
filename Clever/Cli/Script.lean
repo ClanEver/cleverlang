@@ -9,6 +9,8 @@ import Clever.Script.Run
 
     clever fmt [--check | --stdout] F...   the canonical layout (§7.5)
     clever lsp                             a Language Server on stdin/stdout (§7.6)
+    clever gen [--update] F.clv            the `generate` expansions; --update writes
+                                           F.gen.clv (§7.4)
     clever const F NAME                    the value of constant NAME, computed at compile
                                            time (§7.3), rendered like `clever run`
     clever laws F --explain|--vacuity|--cex   law-quality tools (§7.7)
@@ -22,8 +24,21 @@ namespace Clever.Cli.Script
 
 def usage : List String :=
   ["clever fmt [--check | --stdout] F...", "clever lsp", "clever const F NAME",
+   "clever gen [--update] F.clv",
    "clever laws F (--explain | --vacuity | --cex) [-n N] [--seed S]",
    "clever script [--test] F.clvs", "clever promote F.clvs [-o F.clv]"]
+
+/-- `clever gen [--update] F.clv` (SPEC-v3 §7.4): print the expansions of the `generate`
+lines of F.clv, or write them to F.gen.clv. -/
+def cmdGen (file : String) (update : Bool) : IO UInt32 := do
+  let text ← try IO.FS.readFile file catch e =>
+    IO.eprintln s!"clever: cannot read {file}: {e}"; return 2
+  match Macro.expand text "" with
+  | .error e => IO.eprintln (Driver.formatError file e); return 1
+  | .ok (_, gen) =>
+    if update then IO.FS.writeFile (Driver.genFileOf file) gen
+    else IO.print gen
+    return 0
 
 /-- `clever const F NAME`: the value of a constant (SPEC-v3 §7.3). -/
 def cmdConst (file name : String) : IO UInt32 := do
@@ -68,6 +83,8 @@ def dispatch (argv : List String) : Option (IO UInt32) :=
   | "fmt" :: rest => some (cmdFmt rest)
   | ["lsp"] => some Lsp.main
   | ["const", file, name] => some (cmdConst file name)
+  | ["gen", file] => some (cmdGen file false)
+  | ["gen", "--update", file] | ["gen", file, "--update"] => some (cmdGen file true)
   | "laws" :: file :: rest => some (Tools.Laws.cmdLaws file rest)
   | ["script", file] => some (Script.cmdRun file)
   | "script" :: "--test" :: file :: rest =>

@@ -342,6 +342,9 @@ structure FunDecl where
   array sizes, module arguments and other comptime functions call it); no backend and no
   Lean model sees it. -/
   isComptime : Bool := false
+  /-- `macro fun` (SPEC-v3 §7.4): a comptime function returning Clever source, run by
+  `generate`. -/
+  isMacro : Bool := false
   /-- `@noabort` (SPEC-v3 §4.3): an obligation that no trap site remains. -/
   noabort  : Bool := false
   /-- `@noabort(strict)`: also no allocation, check point or host call (SPEC-v3 §4.3). -/

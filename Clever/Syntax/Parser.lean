@@ -1356,6 +1356,13 @@ partial def parseDecl : P Decl := do
     -- `comptime fun` / `comptime partial fun` (SPEC-v3 §7.3; owner `script`)
     bump_
     Parse.Script.markComptime t.pos (← parseDecl)
+  | .ident "macro" =>
+    -- `macro fun` (SPEC-v3 §7.4; owner `script`)
+    let s ← get
+    if (tokAt s (s.i + 1)).tok == .kw .fun then
+      bump_
+      Parse.Script.markMacro t.pos (← parseDecl)
+    else expected "a declaration (`macro` must be followed by `fun`)"
   | .ident "partial" =>
     -- `partial fun` (SPEC-v3 §4.2); `partial` is contextual here
     let s ← get
@@ -1399,7 +1406,7 @@ def startsDecl : P Bool := do
   | .attr .. => true
   | .ident "module" | .ident "instance" | .ident "trait" | .ident "impl" => (n matches .ident _)
   | .ident "partial" | .ident "inline" | .ident "pure" | .ident "comptime"
-  | .ident "operator" => n == .kw .fun || n == .kw .extern || n == .ident "partial"
+  | .ident "operator" | .ident "macro" => n == .kw .fun || n == .kw .extern || n == .ident "partial"
   | _ => false
 
 /-- Script mode (SPEC-v3 §7.1, owner `script`): declarations and top-level statements may

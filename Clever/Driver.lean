@@ -1,5 +1,6 @@
 import Clever.Syntax.Parser
 import Clever.Pkg.Load
+import Clever.Macro
 import Clever.Pkg.Lock
 import Clever.Core.Elab
 import Clever.Core.Effects
@@ -54,8 +55,27 @@ def formatError (file : String) (e : String) : String :=
 one program (`Pkg.Resolve`). The textual `import "file.clv"` of SPEC-v1 is an error that
 names the package import to write. -/
 
-/-- Read `file` as a program (see above). Throws on an unreadable file or a bad package. -/
-def loadSource (file : String) : IO String := Pkg.loadSource file
+/-- `F.gen.clv` for `F.clv`: the materialised `generate` expansions (SPEC-v3 §7.4). -/
+def genFileOf (file : String) : String :=
+  (if file.endsWith ".clv" then (file.dropEnd 4).toString else file) ++ ".gen.clv"
+
+/-- Read `file` as a program (see above). Throws on an unreadable file or a bad package.
+A single-file program with `generate` lines (SPEC-v3 §7.4) gets its expansions appended,
+after checking that they equal the checked-in `F.gen.clv`. -/
+def loadSource (file : String) : IO String := do
+  let src ← Pkg.loadSource file
+  if Pkg.isCombined src then
+    -- package builds do not run macros yet (SPEC-v3 §7.9)
+    return src
+  match Macro.expand src "" with
+  | .error e => throw (IO.userError e)
+  | .ok (_, "") => return src
+  | .ok (blanked, gen) =>
+    let genPath := genFileOf file
+    let onDisk ← try IO.FS.readFile genPath catch _ => pure ""
+    if onDisk != gen then
+      throw (IO.userError s!"{genPath} is out of date with the `generate` lines of {file}; run `clever gen --update {file}`")
+    return blanked ++ s!"\n// ---- generated: {genPath} ----\n" ++ gen
 
 /-! ## The intrinsic prelude (SPEC-v1 §8.1)
 

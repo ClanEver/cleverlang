@@ -4360,4 +4360,19 @@ def elabProgramWith (prog : Syntax.Program) (index : Bool)
 def elabProgram (prog : Syntax.Program) : Except String Program :=
   (·.1) <$> elabProgramWith prog false
 
+/-- Run the macro call `e` of a `generate` (SPEC-v3 §7.4) at compile time: elaborate it as
+the initializer of a constant of type `Bytes` and evaluate it like one (§7.3). Only the
+functions the call reaches are elaborated. -/
+def evalMacroCall (prog : Syntax.Program) (e : Syntax.Expr) : Except String Value := do
+  let prog ← Instantiate.run prog
+  let prog ← Caps.desugar prog
+  let (prog, traitInfos, implInfos) ← Traits.desugar prog
+  let act : ElabM Value := do
+    let ty : Ty := .buf .u8
+    let (init, calls) ← withFState { ctx := .constInit } do
+      let x ← elabExpr e (some ty)
+      pure (x, (← get).f.calls)
+    evalAtCompileTime "generate" e.pos ty init (calls.map (·.1))
+  act.run' { decls := prog.decls, traits := traitInfos, impls := implInfos }
+
 end Clever.Core.Elab

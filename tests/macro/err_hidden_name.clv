@@ -1,0 +1,10 @@
+// SPEC-v3 §7.4: a declaration an expansion introduces must start with a name given in the
+// arguments (no hidden names).
+macro fun sneaky(name: &Bytes): Bytes {
+  var out = Bytes()
+  val text = b"fun helper(): U64 = 1u64\n"
+  out.append(text)
+  out
+}
+
+generate sneaky(b"Fp")

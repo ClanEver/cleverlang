@@ -75,6 +75,7 @@ import Clever.Cli.Metal
 import Clever.Cli.Effects
 import Clever.Fmt.Format
 import Clever.Comptime
+import Clever.Macro
 import Clever.Core.Index
 import Clever.Syntax.Parse.Script
 import Clever.Lsp.Server

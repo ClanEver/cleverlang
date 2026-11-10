@@ -1,4 +1,5 @@
-"""Expected outputs of the `script` cases of SPEC-v3 §7 (tests/cases/comptime_*.clv).
+"""Expected outputs of the `script` cases of SPEC-v3 §7 (tests/cases/comptime_*.clv and
+macro_fields.clv).
 Loaded by tools/gen_case_expects.py, which calls `register`.
 
 The constants are computed here by plain Python (trial division, the Fibonacci
@@ -33,6 +34,12 @@ def register(m):
 
     def cube(x):
         return mul(64, mul(64, x, x), x)
+
+    PF, PM = 2**64 - 2**32 + 1, 2**61 - 1
+    CASE["macro_fields"] = [
+        ("addP", lambda a, b: (a + b) % PF, [[1, 2], [PF - 1, 1], [2**64 - 1, 2**64 - 1], [0, 0]]),
+        ("addM", lambda a, b: (a + b) % PM, [[PM - 1, 5], [2**64 - 1, 0], [2**63, 2**63]]),
+    ]
 
     CASE["comptime_table"] = [
         ("prime", prime, [[0], [5], [15], [16], [2**64 - 1]]),

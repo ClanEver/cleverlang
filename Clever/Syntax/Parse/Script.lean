@@ -21,4 +21,14 @@ def markComptime {m : Type → Type} [Monad m] [MonadExcept String m] (p : Pos) 
     else pure (.func { f with isComptime := true })
   | _ => throw (p.errorAt "`comptime` must be followed by `fun` or `partial fun`")
 
+/-- Mark the declaration after `macro` (SPEC-v3 §7.4): a plain function, which becomes a
+comptime function that `generate` may run. -/
+def markMacro {m : Type → Type} [Monad m] [MonadExcept String m] (p : Pos) :
+    Decl → m Decl
+  | .func f =>
+    if f.isExport || f.isExtern || f.isConst || f.capOf.isSome || f.hw.isSome || f.isPartial then
+      throw (p.errorAt "`macro` applies to a plain `fun` only")
+    else pure (.func { f with isComptime := true, isMacro := true })
+  | _ => throw (p.errorAt "`macro` must be followed by `fun`")
+
 end Clever.Syntax.Parse.Script

@@ -2297,6 +2297,15 @@ generate field("Fp", FP_MODULUS)
 - The expansion is parsed and elaborated like any source (the kernel and the checker see
   it); a declaration it introduces must start with a name given in the arguments (no
   hidden names). Macros may not invoke `generate` (no recursion).
+- As built (S4, `Clever/Macro.lean`): `String` and templates are not built yet (bytes B3),
+  so a macro returns `Bytes` holding the UTF-8 source text (built with `b".."` literals,
+  `append` and `push`); when `String` lands, `macro fun .. : String` is the same with a
+  different result type. `macro` marks a plain `fun` (it becomes a comptime function, §7.3).
+  `generate m(args)` must be on a line of its own at top level of a single-file program
+  (package builds do not run macros yet); the name rule takes the byte-string literal
+  arguments as the allowed name prefixes. `Driver.loadSource` re-expands on every command
+  that reads the program and fails with "F.gen.clv is out of date ... run `clever gen
+  --update F.clv`"; `clever gen F.clv` prints the expansions.
 
 ### 7.5 `clever fmt`
 
