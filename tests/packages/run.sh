@@ -19,7 +19,9 @@
 #      (when `unshare -rn` works), an empty environment and with unrelated variables set,
 #      gives byte-identical locks, C and objects;
 #   7. lib/crypto as a dependency: the surface of ws/app lists the crypto definitions it
-#      uses (sha256 and what it calls, with its hardware intrinsics) and nothing else.
+#      uses (sha256 and what it calls, with its hardware intrinsics) and nothing else;
+#   8. opacity/check.sh: the Lean module system hides a body from every tactic (PK2's
+#      feasibility test).
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 C=${CLEVER:-.lake/build/bin/clever}
@@ -149,5 +151,8 @@ for absent in 'crypto::sha512' 'crypto::x25519' 'crypto::blake2b' 'util/num::are
   if grep -q "$absent" "$T/ws.lock"; then echo "FAIL crypto surface: unused $absent is listed"; fail=1; fi
 done
 echo "crypto surface: $(grep -c '^  def crypto::' "$T/ws.lock") crypto definitions used by ws/app"
+
+# 8. opacity
+tests/packages/opacity/check.sh || fail=1
 
 exit $fail

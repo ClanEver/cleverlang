@@ -1,0 +1,16 @@
+f   rfl                          rejected
+f   decide                       rejected
+f   unfold f; rfl                rejected
+f   delta f; rfl                 rejected
+f   simp [f]                     rejected
+f   simp [f.eq_1]                rejected
+f   rw [f.eq_def]                rejected
+f   with_unfolding_all rfl       rejected
+f   with_unfolding_all decide    rejected
+f   unseal f in rfl              rejected
+f   show 2 + 1 = 3; rfl          rejected
+f   native_decide                accepted
+f   exact f_spec 2               accepted
+f   simp only [f_spec]           accepted
+g   unfold g; rfl                accepted
+g   decide                       accepted
