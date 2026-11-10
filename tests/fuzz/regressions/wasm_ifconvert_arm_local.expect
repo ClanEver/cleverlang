@@ -1,0 +1,16 @@
+>>> armLocal 1 7
+7
+>>> armLocal 1 2
+3
+>>> armLocal 9 2
+2
+>>> armLocal 0 18446744073709551615
+18446744073709551615
+>>> inLoop 0 5
+11
+>>> inLoop 2 5
+8
+>>> inLoop 9 5
+5
+>>> inLoop 0 98
+101

@@ -108,7 +108,11 @@ private def wasmStepTests : IO Unit := do
     "export fun arm(a: U64, b: U64): U64 { val s = a +% b\n" ++
     "  if (s < a) { inc(s) + K } else { (s < b).toU64() *% K } }\n" ++
     "export fun chain(x: U64): U64 = twice(x) *% 3\n" ++
-    "export fun divs(x: U64, y: U64): U64 = if (y != 0u64) { x / y } else { 7u64 }"
+    "export fun divs(x: U64, y: U64): U64 = if (y != 0u64) { x / y } else { 7u64 }\n" ++
+    -- `t` lives only in the outer then-arm: if-conversion must not `select` its old value
+    -- on the else path, where it was never written (audit finding: read of uninitialized local)
+    "export fun armLocal(c: U64, x: U64): U64 { var y = x\n" ++
+    "  if (c < 5u64) {\n    var t = x\n    if (x < 3u64) { t = t +% 1u64 }\n    y = t\n  }\n  y }"
   let .ok core := Clever.Driver.frontend src | throw (IO.userError "frontend failed")
   let .ok raw := Lower.lowerProgram core | throw (IO.userError "raw lowering failed")
   let .ok opt := Optimize.optimize raw true | throw (IO.userError "wasm optimization failed")
@@ -120,8 +124,10 @@ private def wasmStepTests : IO Unit := do
   let some divs := opt.findFunc? "divs" | throw (IO.userError "divs missing")
   check ((ites divs.body).any fun (t, _) => !(t matches [.trap ..]))
     "a division arm was speculated"
+  let some armLocal := opt.findFunc? "armLocal" | throw (IO.userError "armLocal missing")
+  check (ites armLocal.body).isEmpty "the arm-local slot stopped if-conversion"
   let edge := [0, 1, 2, 2^32, 2^63, 2^64 - 2^32, 2^64 - 2, 2^64 - 1]
-  for f in ["arm", "divs", "chain"] do
+  for f in ["arm", "divs", "chain", "armLocal"] do
     for x in edge do
       for y in edge do
         let args := if f == "chain" then [Interp.Val.bv .w64 x] else [.bv .w64 x, .bv .w64 y]

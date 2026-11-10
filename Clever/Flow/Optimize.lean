@@ -729,7 +729,14 @@ see them), temps are fresh already (each is read only inside its own arm), and e
 re-guarded by its arm's condition, `ite (armCond ∧ g) [trap r] []`, so it fires exactly when
 it fired before. Finally every slot written by either arm gets
 `select slot c thenValue elseValue`. The two arms' guards cannot both be active, and real
-targets do not distinguish trap reasons, so the observable behaviour is unchanged. -/
+targets do not distinguish trap reasons, so the observable behaviour is unchanged.
+
+A slot written by one arm only keeps its old value on the other path, so the `select`
+reads it there. That is only allowed if the slot is definitely assigned before the `ite`
+(threaded through the pass as `da`, an under-approximation). Otherwise the slot must be
+local to the arm (every mention of it in the function is inside this arm, and the arm
+writes it before reading it): its value after the `ite` is never read, so it gets no
+`select` at all. In every other case the `ite` is kept. -/
 
 def speculatable : Inst → Bool
   | .bin _ op w _ b => match op with
@@ -804,15 +811,45 @@ def specArm (armCond : Operand) (xs : List Inst) :
       else out := out.push i
   return some (out.toList, slots)
 
-partial def ifConvertBody (xs : List Inst) : StateM ConvSt (List Inst) := do
+/-- Does `xs` contain a branch (`br` / `brIf`) anywhere? -/
+partial def hasBranch (xs : List Inst) : Bool := xs.any fun
+  | .br _ | .brIf .. => true
+  | .block _ b | .loop _ b => hasBranch b
+  | .ite _ t e => hasBranch t || hasBranch e
+  | _ => false
+
+/-- How often each local is read or written in `xs` (once per mention). -/
+def mentionCounts (xs : List Inst) : Std.HashMap LocalId Nat :=
+  (reads xs ++ writes xs).foldl (fun m id => m.insert id (m.getD id 0 + 1)) {}
+
+/-- Is the first instruction of the straight-line `xs` that mentions `id` a write of it
+that does not also read it? -/
+def firstIsWrite (id : LocalId) (xs : List Inst) : Bool :=
+  match xs.find? fun i => (reads [i]).contains id || (writes [i]).contains id with
+  | some i => !(reads [i]).contains id
+  | none => false
+
+/-- If-convert `xs`. `da` is a set of slots definitely assigned on entry to `xs`; the
+result carries the code and a set definitely assigned at its end (when it falls through).
+`occ` counts every mention of each local in the original function. -/
+partial def ifConvertBody (occ : Std.HashMap LocalId Nat) (da : Std.HashSet LocalId)
+    (xs : List Inst) : StateM ConvSt (List Inst × Std.HashSet LocalId) := do
   let mut out : Array Inst := #[]
+  let mut da := da
   for i in xs do
     match i with
-    | .block l b => out := out.push (.block l (← ifConvertBody b))
-    | .loop l b => out := out.push (.loop l (← ifConvertBody b))
-    | .ite c t e =>
-      let t ← ifConvertBody t
-      let e ← ifConvertBody e
+    | .block l b =>
+      let (b', db) ← ifConvertBody occ da b
+      out := out.push (.block l b')
+      if !hasBranch b then da := db
+    | .loop l b =>
+      let (b', _) ← ifConvertBody occ da b
+      out := out.push (.loop l b')
+    | .ite c t0 e0 =>
+      let (t, dt) ← ifConvertBody occ da t0
+      let (e, de) ← ifConvertBody occ da e0
+      let daIn := da
+      da := dt.fold (fun s x => if de.contains x then s.insert x else s) da
       let keep := Inst.ite c t e
       let guardOnly := match t, e with
         | [.trap ..], [] => true
@@ -831,17 +868,31 @@ partial def ifConvertBody (xs : List Inst) : StateM ConvSt (List Inst) := do
       let mut ok := true
       for sl in written do
         let some l := tyOf st sl | ok := false; break
-        let vt := ((ts.find? (·.1 == sl)).map (·.2)).getD (.local sl)
-        let ve := ((es.find? (·.1 == sl)).map (·.2)).getD (.local sl)
-        sels := sels.push (.select sl l.ty (.local c') vt ve)
+        let vt? := (ts.find? (·.1 == sl)).map (·.2)
+        let ve? := (es.find? (·.1 == sl)).map (·.2)
+        match vt?, ve? with
+        | some vt, some ve => sels := sels.push (.select sl l.ty (.local c') vt ve)
+        | _, _ =>
+          -- one arm keeps the old value: it must exist, or nobody may read it afterwards
+          if daIn.contains sl then
+            sels := sels.push
+              (.select sl l.ty (.local c') (vt?.getD (.local sl)) (ve?.getD (.local sl)))
+          else
+            let (arm0, arm) := if vt?.isSome then (t0, t) else (e0, e)
+            let local_ := occ.getD sl 0 == (mentionCounts arm0).getD sl 0
+            unless local_ && firstIsWrite sl arm do ok := false; break
       unless ok do set saved; out := out.push keep; continue
       out := out.push (.mov c' c) |>.push (.bin nc .xor .w1 (.local c') (.imm .w1 1))
       out := out ++ t'.toArray ++ e'.toArray ++ sels
-    | _ => out := out.push i
-  return out.toList
+    | _ =>
+      out := out.push i
+      for w in writes [i] do da := da.insert w
+  return (out.toList, da)
 
 def ifConvert (f : Func) : Func :=
-  let (body, st) := (ifConvertBody f.body).run ⟨f.locals.toArray, f.nextLocalId⟩
+  let da := f.params.foldl (fun s p => s.insert p) ({} : Std.HashSet LocalId)
+  let ((body, _), st) := (ifConvertBody (mentionCounts f.body) da f.body).run
+    ⟨f.locals.toArray, f.nextLocalId⟩
   { f with body, locals := st.locals.toList }
 
 /-- Is `l` the label of a ghost block (a `requires` clause lowered for the fact engine)? -/

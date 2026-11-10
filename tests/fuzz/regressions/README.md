@@ -22,4 +22,5 @@ regression in `tests/run.sh`; `regress.py` fails if a name in `OPEN` passes.
 | `c_const_index_offset` | C backend | constant out-of-range index: byte offset printed as a C literal ≥ 2^64, clang rejects the file |
 | `wasm_const_index_offset` | wasm backend | constant out-of-range U32 index: offset ≥ 2^32, `clever wasm` fails for the module |
 | `elab_diverging_if_left_operand` | Elab | an all-`return` `if` as the left operand is typed `Unit`; valid program rejected |
+| `wasm_ifconvert_arm_local` | wasm Flow optimizer | if-conversion `select`s the old value of a slot declared inside one arm; `clever run --target wasm` reads an uninitialized local |
 | `lean_keyword_identifiers` | Lean model | `while`, `repeat`, `using`, ... not quoted; the model does not check |

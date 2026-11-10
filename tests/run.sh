@@ -71,6 +71,9 @@ echo "== hardware intrinsics: prelude checks, instruction = reference (tests/hw)
 lake env lean Clever/Tests/Hw.lean
 python3 tests/hw/check.py
 
+echo "== Flow optimizer: interval samples, promotion, the wasm steps (docs/OPTIMIZER.md)"
+lake env lean --run Clever/Tests/Optimize.lean | tail -n 1
+
 echo "== linear fact engine: certificates, fact rules, removals (SPEC-v2 §1.12)"
 lake env lean --run Clever/Tests/Linear.lean | tail -n 1
 

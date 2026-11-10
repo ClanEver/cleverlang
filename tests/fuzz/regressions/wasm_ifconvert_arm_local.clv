@@ -1,0 +1,37 @@
+// Audit finding (soundness audit, item 3; found by reading Optimize.ifConvert).
+// Class: wasm Flow optimizer, if-conversion of a slot that one arm never writes.
+//
+// Expected (BRIEF; values by hand): armLocal(c, x) is x + 1 when c < 5 and x < 3, else x.
+//
+// Actual: `clever run --target wasm` (the interpreter on the optimized wasm Flow) stops with
+//     Interp: in `armLocal`: read of uninitialized local t#4
+// `ifConvert` speculated the outer then-arm and ended it with `select t c t' t`; on the
+// else path `t` (declared inside the arm) was never written. Real wasm zero-initialises
+// locals, so only the interpreter noticed; through C the same select would read an
+// uninitialised variable.
+//
+// Fixed: a slot written by one arm only gets a `select` if it is definitely assigned before
+// the `ite`; a slot that lives only inside the arm (written before read there) gets none;
+// otherwise the `ite` stays.
+
+export fun armLocal(c: U64, x: U64): U64 {
+  var y = x
+  if (c < 5u64) {
+    var t = x
+    if (x < 3u64) { t = t +% 1u64 }
+    y = t
+  }
+  y
+}
+
+export fun inLoop(n: U64, x: U64): U64 {
+  var y = x
+  for (i in 0u64 until 4u64) {
+    if (n < i) {
+      var t = y
+      if (t < 100u64) { t = t +% i }
+      y = t
+    }
+  }
+  y
+}
