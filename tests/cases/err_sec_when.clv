@@ -1,0 +1,5 @@
+// SPEC-v1 §9.2: rejected at compile time.
+export fun f(x: Secret<U64>): U64 = when {
+  x == 0 -> 1
+  else -> 2
+}

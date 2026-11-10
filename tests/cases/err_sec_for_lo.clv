@@ -1,0 +1,6 @@
+// SPEC-v1 §9.2: rejected at compile time.
+export fun f(n: Secret<U64>): U64 {
+  var t = 0u64
+  for (i in n until 10u64) { t = t +% 1 }
+  t
+}

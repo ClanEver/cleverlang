@@ -1,0 +1,1 @@
+no secret in `requires`: the clause `x < 10` mentions a secret value

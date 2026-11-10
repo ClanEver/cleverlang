@@ -1,0 +1,4 @@
+// SPEC-v1 §9.2: rejected at compile time.
+export fun f(x: Secret<U64>, out: &mut Array<U64, 1>) {
+  if (x > 3) { out[0] = 1 }
+}

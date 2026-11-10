@@ -1,0 +1,3 @@
+// SPEC-v1 §9.2: rejected at compile time.
+fun g(x: U64): U64 = x +% 1
+export fun f(x: Secret<U64>): U64 = g(x)

@@ -1,0 +1,2 @@
+// SPEC-v1 §9.2: rejected at compile time.
+export fun f(x: Secret<U32>): Secret<U32> = x * 3

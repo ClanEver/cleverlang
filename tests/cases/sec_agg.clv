@@ -1,0 +1,86 @@
+// Secret data in aggregates and at every coercion point (SPEC-v1 §9.1, §9.6): a public
+// value is accepted wherever a secret one is expected (argument, field, array element,
+// `&` borrow, annotated binding, result); secret arrays, slices, records and tuples.
+
+data Key(val k: Secret<U64>, val id: U32)
+
+fun mix(k: Secret<U64>, t: U64): Secret<U64> = (k ^ t) *% 0x9E3779B97F4A7C15
+
+// a public argument for a secret parameter
+export fun pubArg(x: U64, t: U64): U64 = declassify(mix(x, t))
+
+// a public value for a secret field; the public field stays public
+export fun recordField(k: U64, id: U32): U64 {
+  val key = Key(k, id)
+  var out = declassify(mix(key.k, 5))
+  if (key.id > 3) { out = out +% 1 }
+  out
+}
+
+// public initializers for a secret array; reads and writes of secret elements
+export fun localArray(x: U64): U64 {
+  var a: Array<Secret<U64>, 4> = [x, 1, 2, 3]
+  a[1] = a[0] *% 3
+  a[2] = mix(a[1], x)
+  declassify(a[1] ^ a[2] ^ a[3])
+}
+
+// an unannotated array literal with a secret element is a secret array
+export fun inferred(x: Secret<U64>, i: U32): Secret<U64> {
+  val a = [x, x +% 1, 7]
+  a[i]
+}
+
+fun sumSecret(xs: &Slice<Secret<U32>>): Secret<U32> {
+  var t: Secret<U32> = 0
+  for (i in 0u64 until xs.len) { t = t +% xs[i] }
+  t
+}
+
+// a secret slice parameter
+export fun sum(xs: &Slice<Secret<U32>>): U32 = declassify(sumSecret(xs))
+
+// a public slice borrowed as `&Slice<Secret<..>>`
+export fun pubSlice(xs: &Slice<U32>): U32 = declassify(sumSecret(xs))
+
+// writes into secret memory through `&mut`: element store, fill, copyFrom, storeLe
+export fun xorInto(dst: &mut Slice<Secret<U8>>, src: &Bytes) {
+  for (i in 0u64 until src.len) { dst[i] = dst[i] ^ src[i] }
+}
+export fun fillKey(dst: &mut Slice<Secret<U8>>, v: Secret<U8>) { dst.fill(v) }
+export fun copyKey(dst: &mut Slice<Secret<U8>>, src: &Bytes) { dst.copyFrom(src) }
+export fun words(buf: &mut Slice<Secret<U8>>, off: U64): U64 {
+  val w = buf.loadLe64(off)
+  buf.storeBe64(off, w *% 3)
+  declassify(w)
+}
+
+// a tuple with one secret and one public component
+fun split(a: Secret<U64>, b: U64): (Secret<U64>, U64) = (a +% b, b >> 1)
+export fun useTuple(a: U64, b: U64): U64 {
+  val (s, p) = split(a, b)
+  if (p == 0) { declassify(s) } else { declassify(s) ^ p }
+}
+
+// chunk loops over secret memory; the chunk is a secret array
+export fun foldBlocks(key: &Slice<Secret<U8>>): U8 {
+  var acc: Secret<U8> = 0
+  for (i, c in key.chunksExact(4)) { acc = acc ^ c[0] ^ c[1] ^ c[2] ^ c[3] }
+  declassify(acc)
+}
+
+// a secret record field selected in constant time
+export fun pick(k1: U64, k2: U64, which: Secret<Bool>): U64 {
+  val a = Key(k1, 1)
+  val b = Key(k2, 2)
+  declassify(select(which, a.k, b.k))
+}
+
+// conditional swap of two secret buffers of run-time length: one barrier, before the loop
+export fun cswapN(swap: Secret<Bool>, x: &mut Slice<Secret<U64>>, y: &mut Slice<Secret<U64>>) {
+  for (i, a in x.chunksExact(1), b in y.chunksExact(1)) {
+    val t = a[0]
+    a[0] = select(swap, b[0], t)
+    b[0] = select(swap, t, b[0])
+  }
+}

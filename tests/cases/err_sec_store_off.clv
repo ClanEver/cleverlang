@@ -1,0 +1,4 @@
+// SPEC-v1 §9.2: rejected at compile time.
+export fun f(b: &mut Slice<Secret<U8>>, off: Secret<U64>) {
+  b.storeLe32(off, 7)
+}

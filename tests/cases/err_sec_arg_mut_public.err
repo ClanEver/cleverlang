@@ -1,0 +1,1 @@
+no leak by typing: public memory borrowed as the `&mut` parameter `b` of `g`, which is declared secret

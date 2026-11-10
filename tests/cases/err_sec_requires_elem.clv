@@ -1,0 +1,6 @@
+// SPEC-v1 §9.2: rejected at compile time.
+export fun f(k: &Array<Secret<U8>, 4>): Secret<U8>
+  requires k[0] != 0
+{
+  k[0]
+}

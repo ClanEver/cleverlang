@@ -1,0 +1,2 @@
+// SPEC-v1 §9.2: rejected at compile time.
+export fun f(t: &Bytes, i: Secret<U64>): Secret<U8> = t[i]

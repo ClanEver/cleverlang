@@ -1,0 +1,2 @@
+// SPEC-v1 §9.2: rejected at compile time.
+export fun f(x: U64, k: Secret<U64>): Secret<U64> = rotl(x, k)

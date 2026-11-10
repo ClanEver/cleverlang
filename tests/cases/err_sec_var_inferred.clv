@@ -1,0 +1,6 @@
+// SPEC-v1 §9.2: rejected at compile time.
+export fun f(x: Secret<U8>): U64 {
+  var acc = 0u8
+  acc = acc | x
+  1
+}

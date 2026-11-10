@@ -1,0 +1,5 @@
+// SPEC-v1 §9.2: rejected at compile time.
+export fun f(x: &Array<Secret<U8>, 4>): U8 {
+  val y = declassify(x)
+  1
+}

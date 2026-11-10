@@ -1,0 +1,3 @@
+// SPEC-v1 §9.2: rejected at compile time.
+fun g(b: &mut Slice<Secret<U8>>, v: Secret<U8>) { b.fill(v) }
+export fun f(out: &mut Bytes, v: Secret<U8>) { g(out, v) }

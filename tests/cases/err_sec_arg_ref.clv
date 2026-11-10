@@ -1,0 +1,3 @@
+// SPEC-v1 §9.2: rejected at compile time.
+fun g(b: &Bytes): U64 = b.len
+export fun f(k: &Slice<Secret<U8>>): U64 = g(k)

@@ -1,0 +1,4 @@
+// SPEC-v1 §9.2: rejected at compile time.
+export fun f(b: &mut Bytes, k: &Slice<Secret<U8>>) {
+  b.copyFrom(k)
+}

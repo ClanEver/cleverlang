@@ -1,0 +1,2 @@
+// SPEC-v1 §9.2: rejected at compile time.
+export fun f(x: &Secret<Array<U8, 4>>): U64 = 1

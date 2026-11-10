@@ -1,0 +1,4 @@
+// SPEC-v1 §9.2: rejected at compile time.
+export fun f(t: &mut Array<Secret<U8>, 16>, i: Secret<U32>) {
+  t[i & 15] = 1
+}
