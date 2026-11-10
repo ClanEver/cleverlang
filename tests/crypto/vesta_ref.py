@@ -6,7 +6,8 @@ integers (textbook chord-and-tangent addition, double-and-add), independent of t
 Booth and bucket structure of the code under test. Points are lifted from small x by a
 Tonelli-Shanks square root. Cases: single terms with scalars 0, 1, 2, p - 1 and 2^254 + k,
 repeated points (the bucket tree then doubles), a point and its negation (they cancel),
-an all-zero result, and seeded random MSMs, at several window widths.
+an all-zero result, seeded random MSMs at several window widths, and one point repeated
+2 .. 16 times (odd and even numbers of additions per tree level).
 
   python3 tests/crypto/vesta_ref.py expect   # tests/crypto/vesta.expect (all targets)
   python3 tests/crypto/vesta_ref.py native   # tests/crypto/vesta.native.expect (C, wasm)
@@ -113,6 +114,14 @@ def main():
                 lines.append(case(pts, [rng.randrange(P) for _ in range(n)], c))
         lines.append(case(g[:8], [P - 1] * 8, 5))
         lines.append(case([g[1]] * 12, [rng.randrange(P) for _ in range(12)], 4))
+        # one point and one scalar n times: every window has two buckets of n points, so the
+        # tree levels have odd and even numbers of additions (partial lane groups)
+        for n in (2, 3, 5, 7, 9, 13, 16):
+            lines.append(case([g[2]] * n, [rng.randrange(P)] * n, 4))
+        # P and -P alternating in one bucket: equal and opposite points meet in the tree
+        neg3 = (g[3][0], Q - g[3][1])
+        k = rng.randrange(P)
+        lines.append(case([g[3], neg3, g[3], g[3], neg3, g[3], g[3]], [k] * 7, 3))
     print("\n".join(lines))
 
 

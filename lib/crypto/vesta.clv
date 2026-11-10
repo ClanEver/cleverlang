@@ -183,6 +183,95 @@ fun fqInv(a: Array<U64, 4>): Array<U64, 4> {
   Fq.mul(qGcdNormalize(d, f[4]), Q_R3)
 }
 
+// ---------------------------------------------------------------------------------------
+// Variable-time inversion, for the MSM only. The MSM's inputs are public (a verifier's
+// commitments and challenges) and it is variable time throughout, so its batch inversions
+// may take a data-dependent path; everything else in this file (fqInv above, the field
+// arithmetic) stays constant time. This is libsecp256k1's modinv64_var with a fixed length
+// of five signed62 words: divsteps in the original form (eta = -delta, starting at -1),
+// several at a time (all trailing zeros of g at once, then a step that clears up to 4 or 6
+// low bits of g), and a stop as soon as g = 0.
+
+// the number of trailing zeros of a nonzero word (de Bruijn multiplication)
+const CTZ_DEBRUIJN: Array<U8, 64> = [0, 1, 2, 53, 3, 7, 54, 27, 4, 38, 41, 8, 34, 55, 48, 28,
+                                      62, 5, 39, 46, 44, 42, 22, 9, 24, 35, 59, 56, 49, 18, 29, 11,
+                                      63, 52, 6, 26, 37, 40, 33, 47, 61, 45, 43, 21, 23, 58, 17, 10,
+                                      51, 25, 36, 32, 60, 20, 57, 16, 50, 31, 19, 15, 30, 14, 13, 12]
+inline fun ctz64(x: U64): U64 = CTZ_DEBRUIJN[((x & (0u64 -% x)) *% 0x022FDD63CC95386Du64) >> 58].toU64()
+
+// 62 divsteps on the low words f0, g0 (f0 odd), from eta. Returns [eta', u, v, q, r], the
+// transition matrix scaled by 2^62 as for qGcdSteps (libsecp256k1 modinv64_divsteps_62_var).
+fun qGcdStepsVar(eta0: U64, f0: U64, g0: U64): Array<U64, 5> {
+  var eta = eta0                                           // signed
+  var f = f0
+  var g = g0
+  var u = 1u64
+  var v = 0u64
+  var q = 0u64
+  var r = 1u64
+  var i = 62u64                                            // divsteps left
+  // every pass but the first removes at least one zero bit (g is even after a pass), so 63
+  // passes reach i = 0
+  for (pass in 0u32 until 64) {
+    // all trailing zeros of g at once (at most i of them)
+    val z = ctz64(g | (0xFFFFFFFFFFFFFFFFu64 << i))
+    g = g >> z
+    u = u << z
+    v = v << z
+    eta = eta -% z
+    i = i - z
+    if (i == 0) { break }
+    // g is odd: if eta < 0, (f, g) <- (g, -f) and the matrix rows likewise; then add the
+    // multiple w f to g that clears its low min(eta + 1, i, 6) or (.., 4) bits
+    var w = 0u64
+    if ((eta >> 63) == 1u64) {
+      eta = 0u64 -% eta
+      val x = f
+      f = g
+      g = 0u64 -% x
+      val y = u
+      u = q
+      q = 0u64 -% y
+      val z2 = v
+      v = r
+      r = 0u64 -% z2
+      val limit = select(eta + 1 > i, i, eta + 1)
+      val mask = (0xFFFFFFFFFFFFFFFFu64 >> (64 - limit)) & 63
+      w = (f *% g *% (f *% f -% 2)) & mask                  // -g / f mod 2^6
+    } else {
+      val limit = select(eta + 1 > i, i, eta + 1)
+      val mask = (0xFFFFFFFFFFFFFFFFu64 >> (64 - limit)) & 15
+      val fi = f +% (((f +% 1) & 4) << 1)                    // 1 / f mod 2^4
+      w = ((0u64 -% fi) *% g) & mask
+    }
+    g = g +% f *% w
+    q = q +% u *% w
+    r = r +% v *% w
+  }
+  [eta, u, v, q, r]
+}
+
+// 1 / a in Montgomery form (0 for a = 0), variable time; for the MSM only (see above).
+// At most 738 divsteps reach g = 0 for a modulus below 2^255 (Bernstein and Yang's bound,
+// (49 d + 57) / 17 for d = 255), so 12 batches of 62 suffice.
+fun fqInvVar(a: Array<U64, 4>): Array<U64, 4> {
+  var f: Array<U64, 5> = [Q62[0], Q62[1], Q62[2], Q62[3], Q62[4]]
+  var g: Array<U64, 5> = [a[0] & M62, ((a[0] >> 62) | (a[1] << 2)) & M62,
+                          ((a[1] >> 60) | (a[2] << 4)) & M62, ((a[2] >> 58) | (a[3] << 6)) & M62,
+                          a[3] >> 56]
+  var d: Array<U64, 5> = [0; 5]
+  var e: Array<U64, 5> = [1, 0, 0, 0, 0]
+  var eta = 0xFFFFFFFFFFFFFFFFu64
+  for (i in 0u32 until 12) {
+    if ((g[0] | g[1] | g[2] | g[3] | g[4]) == 0u64) { break }
+    val t = qGcdStepsVar(eta, f[0], g[0])
+    eta = t[0]
+    qGcdUpdateDe(d, e, t)
+    qGcdUpdateFg(f, g, t)
+  }
+  Fq.mul(qGcdNormalize(d, f[4]), Q_R3)
+}
+
 inline fun ld4a(a: &Array<U64, 4>): Array<U64, 4> = [a[0], a[1], a[2], a[3]]
 inline fun ld4(s: &Slice<U64>, off: U64): Array<U64, 4> = ld4a(s.sub(off, 4))
 inline fun st4a(a: &mut Array<U64, 4>, v: Array<U64, 4>) {
@@ -400,41 +489,54 @@ inline fun backStep(pend: &Slice<Pending>, nxt: &mut Slice<Point>, i: U64,
 
 // Montgomery's batch inversion of the denominators of pending additions 0 .. m-1, then
 // finish them (slope = num / den, x3 = slope^2 - (x1 + x2), y3 = slope (x1 - x3) - y1, with
-// (x1, y1) at the output slot of the next-level points). The products run in four lanes
-// (addition i in lane i mod 4) so that the multiplier sees four chains; one inversion
-// serves all four. As in zakura-pasta-curves, each numerator is pre-scaled in the forward
-// pass, which keeps the slope one multiply from the lane's running inverse.
+// (x1, y1) at the output slot of the next-level points). The products run in two lanes,
+// even and odd additions, written statement by statement side by side so that the core
+// overlaps the two dependency chains (as Zakura's batch_invert_and_add does); one inversion
+// serves both. Each lane starts from its first denominator. As in zakura-pasta-curves, each
+// numerator is pre-scaled in the forward pass, which keeps the slope one multiply from the
+// lane's running inverse. An odd last addition joins lane 0 outside the loops.
 fun finishLevel(pend: &mut Slice<Pending>, nxt: &mut Slice<Point>, m: U64)
   requires m <= pend.len
 {
   if (m == 0) { return }
-  var a0 = Q_ONE
-  var a1 = Q_ONE
-  var a2 = Q_ONE
-  var a3 = Q_ONE
-  val groups = (m + 3) >> 2
-  for (j in 0u64 until groups) {
-    val i = 4 * j
-    a0 = fwdStep(pend, i, a0)
-    if (i + 1 < m) { a1 = fwdStep(pend, i + 1, a1) }
-    if (i + 2 < m) { a2 = fwdStep(pend, i + 2, a2) }
-    if (i + 3 < m) { a3 = fwdStep(pend, i + 3, a3) }
+  if (m == 1) {
+    backStep(pend, nxt, 0, fqInvVar(pend[0].den))
+    return
   }
-  val t01 = Fq.mul(a0, a1)
-  val t23 = Fq.mul(a2, a3)
-  val inv = fqInv(Fq.mul(t01, t23))
-  val i01 = Fq.mul(inv, t23)
-  val i23 = Fq.mul(inv, t01)
-  var v0 = Fq.mul(i01, a1)
-  var v1 = Fq.mul(i01, a0)
-  var v2 = Fq.mul(i23, a3)
-  var v3 = Fq.mul(i23, a2)
-  for (k in 0u64 until groups) {
-    val i = 4 * (groups - 1 - k)
-    if (i + 3 < m) { v3 = backStep(pend, nxt, i + 3, v3) }
-    if (i + 2 < m) { v2 = backStep(pend, nxt, i + 2, v2) }
-    if (i + 1 < m) { v1 = backStep(pend, nxt, i + 1, v1) }
-    v0 = backStep(pend, nxt, i, v0)
+  val pairs = m >> 1
+  var a0 = pend[0].den
+  var a1 = pend[1].den
+  for (j in 1u64 until pairs) {
+    val i = 2 * j
+    val d0 = pend[i].den
+    val d1 = pend[i + 1].den
+    pend[i].num = Fq.mul(pend[i].num, a0)
+    pend[i + 1].num = Fq.mul(pend[i + 1].num, a1)
+    a0 = Fq.mul(a0, d0)
+    a1 = Fq.mul(a1, d1)
+  }
+  val t = 2 * pairs
+  if (t < m) { a0 = fwdStep(pend, t, a0) }
+  val inv = fqInvVar(Fq.mul(a0, a1))
+  var v0 = Fq.mul(inv, a1)
+  var v1 = Fq.mul(inv, a0)
+  if (t < m) { v0 = backStep(pend, nxt, t, v0) }
+  for (k in 0u64 until pairs) {
+    val i = 2 * (pairs - 1 - k)
+    val r0 = pend[i]
+    val r1 = pend[i + 1]
+    val s0 = Fq.mul(r0.num, v0)
+    val s1 = Fq.mul(r1.num, v1)
+    v0 = Fq.mul(v0, r0.den)
+    v1 = Fq.mul(v1, r1.den)
+    val l0 = nxt[r0.out]
+    val l1 = nxt[r1.out]
+    val x0 = Fq.sub(Fq.sq(s0), r0.xs)
+    val x1 = Fq.sub(Fq.sq(s1), r1.xs)
+    val y0 = Fq.sub(Fq.mul(s0, Fq.sub(l0.x, x0)), l0.y)
+    val y1 = Fq.sub(Fq.mul(s1, Fq.sub(l1.x, x1)), l1.y)
+    nxt[r0.out] = Point(x0, y0)
+    nxt[r1.out] = Point(x1, y1)
   }
 }
 
