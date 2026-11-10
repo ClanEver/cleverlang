@@ -919,9 +919,10 @@ Owner: `sched`.
   `select`, `mov`, `prim`, `addr`, `dataAddr`, `load`, `store`, `vload`, `vstore`, `memcpy`,
   `memset`, `copyBytes`, `fillBytes`, `assume`, `call`); a **guard**, an `ite` with one arm
   a single `trap` and the other empty; or a
-  **unit**: a `block` whose body contains no `loop`, `ret`, `par` or `br` other than to its
-  own label (an inlined call). `loop`, other `ite`s, `br`, `brIf`, `ret`, `par`, `alloca` and
-  `trap` end a region.
+  **unit**: a `block` whose body contains no `loop`, `ret`, `par` or `alloca`, and whose
+  `br`/`brIf`s target only labels bound inside it (its own, or a nested block's): an
+  inlined call. `loop`, other `ite`s, other `block`s, `br`, `brIf`, `ret`, `par`, `alloca`
+  and `trap` end a region.
 
 A unit has every dependency kind of any instruction inside it (a unit that contains a
 guard is a guard for ordering, one that contains a load is a load, and so on). The pass
@@ -937,12 +938,15 @@ schedules every region, including the regions inside units, independently.
 | `A` or `B` is a call to an `extern` or to a `Func.hw` function, or an `assume` | barrier |
 | `A` or `B` is a call (any) and the other accesses memory | calls |
 
-Two memory accesses **do not overlap** when they use different roots that are distinct
-`restrict` parameters or distinct `alloca`s, when one of them reads a data segment (never
-written), or
+Two memory accesses **do not overlap** when their roots are different and each is a
+`restrict` pointer parameter or an `alloca` (a root is followed through `addr` and `mov`
+of a local written once), when one of them reads a data segment (never written), or
 when their addresses are `base + e₁` and `base + e₂` with the same base, the same
-non-constant part, and constant parts at least the access size apart. Anything else may
-overlap. No query to §1 is made; the rule is decided syntactically after constant folding.
+non-constant part (`index · scale`), and disjoint constant byte ranges `[c, c + size)`;
+the base and the index must be temps or parameters, whose one value is the same at every
+read in a region (a slot can change between the two accesses). Anything else may overlap,
+including a `copyBytes`/`fillBytes` (run-time length) at the same root. No query to §1 is
+made; the rule is decided syntactically after constant folding.
 
 Trap order is preserved exactly, so the first trap of any run is the same trap as before
 the pass, with the same reason; the interpreter on scheduled Flow therefore reports the same
@@ -972,13 +976,20 @@ compared by identity; a unit is identified by its tag, and its body is validated
 of its own) and (b) for every pair `A` before `B` in the
 input with a dependency by the table of §6.1, `A` is before `B` in the output. The compiler
 runs it on **every** scheduled region; a rejection is an internal compiler error, so a
-scheduler bug fails the build and never reaches generated code. The validator is O(n·d) per
-region with `d` the number of dependency edges.
+scheduler bug fails the build and never reaches generated code. The validator shares only the
+table with the scheduler (the scheduler builds a reduced edge set whose transitive closure
+contains the table; the validator evaluates the table itself on every pair whose order the
+output inverts), so its cost is O(n²) comparisons plus one table evaluation per inverted
+pair; an unchanged region costs one equality test.
 
 `Clever/Flow/SchedProofs.lean` proves, for straight-line pure scalar instructions (`bin`,
 `not`, `zext`, `trunc`, `sext`, `select`, `mov`, `prim`) over a local store, that any
 permutation preserving the data dependencies of the table yields the same final store as
-the input. Memory, guards and units are covered by tests.
+the input. The instructions are modelled as writes of one local from a function of the
+locals they read (`PInst`, with that footprint as a hypothesis), and the permutation is
+described front to back as the list scheduler builds it (`Respects`: the next output item
+is independent of every input item it passes). Memory, guards and units are covered by
+tests.
 
 ### 6.3 `lanes for`
 
@@ -993,18 +1004,20 @@ for (j in 0u64 until m / 4) {
 for (i in m / 4 * 4 until m) { acc[0] = fwdRec(recs, i, acc[0]) }   // the tail
 ```
 
-- `lanes for (l in a until b) { body }` with `a`, `b` literals or integer `const`s,
-  `1 ≤ b − a ≤ 16`. Inside, `l` is a compile-time constant in each copy (constant indices
+- `lanes for (l in a until b) { body }` with `a`, `b` literals or integer `const`s of
+  type `U32` or `U64`, `1 ≤ b − a ≤ 16`. Inside, `l` is a compile-time constant in each copy (constant indices
   fold, so `acc[l]` becomes a scalar after memory promotion).
-- The body may not contain `break` (to this loop), `return`, `par for` or another `lanes
-  for`.
-- **Semantics: exactly the sequential `for` loop.** The interpreter and the Lean model run
-  it as one.
-- **Lowering:** in the optimized pipeline Lower always expands it fully, regardless of the
-  literal-loop budget of `docs/OPTIMIZER.md`. The copies are consecutive, so where they
-  are straight-line they form one region and §6.1 interleaves them; control flow inside a
-  copy ends the region there. Nothing about independence is assumed: if the copies depend
-  on each other, the scheduler simply cannot interleave them.
+- The body may not contain `break` (to this loop; a `break` of a loop inside the body is
+  fine), `return`, `par for` or another `lanes for`.
+- **Semantics: exactly the sequential `for` loop.**
+- **Expansion:** Elab writes it as `b − a` consecutive copies of the body, copy `k` with
+  `l` bound to the constant `a + k` (a `val`, so `l` stays immutable and each copy's
+  bindings are its own). Since the loop has constant bounds, no `break` and no `return`,
+  the copies are the sequential loop, so every backend and the interpreter and the Lean
+  model run the copies; no budget applies. The copies are consecutive, so where they are
+  straight-line they form one region and §6.1 interleaves them; control flow inside a copy
+  ends the region there. Nothing about independence is assumed: if the copies depend on
+  each other, the scheduler simply cannot interleave them.
 
 ### 6.4 Backends
 
@@ -1020,7 +1033,8 @@ for (i in m / 4 * 4 until m) { acc[0] = fwdRec(recs, i, acc[0]) }   // the tail
 |---|---|
 | Output is a dependency-respecting permutation | checked by the validator at compile time (tested validator) |
 | Such a permutation preserves pure scalar computation | proven (`SchedProofs.lean`) |
-| It preserves memory and trap behavior | tested |
+| It preserves memory and trap behavior | tested (`Clever/Tests/Sched.lean`, the suite on the C target) |
+| `lanes for` is the sequential loop | by construction (Elab expands it), tested against Python models |
 | The scheduled order is faster | measured (§10), never assumed |
 
 ### 6.6 Required tests
@@ -1341,6 +1355,30 @@ a dated line here, as in SPEC-v1 §17.
   widths (the `mulhiS` rewrite and magnitude division only at 8 bits). The `vesta.clv`
   half of the §10 `signed` row (its `qSmulWide`, `qSar62`, `qSar62w`) is not done yet;
   `x25519.clv` is.
+- 2026-11-10 (`sched`): §6 implemented (`Clever/Flow/{Sched,SchedCheck,SchedProofs}.lean`,
+  `Clever/Tests/Sched.lean`, `tests/cases/{lanes,err_lanes}_*`, `tests/sched/`), and
+  `--opt-off sched` ahead of §7.2. Amended to what was built: a unit may branch to any
+  label bound inside it and may not hold an `alloca`; roots follow `addr`/`mov` of a
+  local written once, an `alloca` and a parameter are distinct roots, and the same-base
+  rule needs temps or parameters for base and index (a slot can change between the two
+  accesses) and compares constant byte ranges; the validator evaluates the table on every
+  inverted pair (O(n²) comparisons, not O(n·d)) while the scheduler uses a reduced edge
+  set; `SchedProofs` proves the pure scalar claim over a footprint model of the
+  instructions; `lanes for` is expanded by Elab, not Lower, so every backend, the
+  interpreter and the Lean model run the copies (the same sequential loop) and no budget
+  applies, and a `break` of a loop inside the body is allowed. `clever trust` prints the
+  reordered regions per function. The C of 67 of the 75 compiled programs in
+  `tests/cases`, `examples` and `lib/crypto` changes order; compile time does not move
+  (vesta 2.66 s against 2.70 s). §10 `sched`, OrbStack Linux VM on the M5 Max, clang
+  23.1.4, `tests/sched/bench.py`, 15 alternating samples, load average 4.6: hand-ordered
+  12,945 ns with the pass and 12,980 ns without (0.995, tie: it does not get slower);
+  textbook order 14,573 ns without the pass (1.121 against hand: the ordering effect is
+  reproduced) and 12,961 ns with it (1.000 against hand with the pass, 0.997 against hand
+  without: within 5%, accepted); all four give the RFC 7748 1,000-iteration value, and the
+  textbook file passes the RFC and Wycheproof vectors on every target. Ed25519 verification
+  with and without the pass: 1.021 (tie; load average 36). Not done: the batch inversion
+  of `vesta.clv` is not rewritten with `lanes for` (its owner streams are editing it), and
+  wasm-c stays unscheduled (§6.4: not measured).
 
 ---
 
