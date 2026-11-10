@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Differential tests: every tests/cases/*.clv, examples/*.clv and fixed fuzz regression
+# Differential tests: every tests/cases/*.clv, examples/*.clv, lib/crypto/*.clv (known
+# answers in tests/crypto/, see tests/crypto/README.md) and fixed fuzz regression
 # (tests/fuzz/regressions/*.clv not listed in its OPEN file) through the interpreter
 # (`clever run`), the C path (`clever c` + clang + generated driver), the wasm path
 # (`clever wasm`, the LLVM route, + Node), the reference wasm emitter
@@ -44,6 +45,14 @@ python3 tools/mont_ref.py | diff -q - examples/mont.expect >/dev/null \
   || { echo "examples/mont.expect is out of date (tools/mont_ref.py)"; exit 1; }
 python3 tools/contracts_ref.py | diff -q - examples/goldilocks_contracts.expect >/dev/null \
   || { echo "examples/goldilocks_contracts.expect is out of date (tools/contracts_ref.py)"; exit 1; }
+
+for ref in tests/crypto/*_ref.py; do
+  name=$(basename "$ref" _ref.py)
+  python3 "$ref" expect | diff -q - "tests/crypto/$name.expect" >/dev/null \
+    || { echo "tests/crypto/$name.expect is out of date ($ref expect)"; exit 1; }
+  python3 "$ref" native | diff -q - "tests/crypto/$name.native.expect" >/dev/null \
+    || { echo "tests/crypto/$name.native.expect is out of date ($ref native)"; exit 1; }
+done
 
 echo "== assembly expectations (tests/asm/*.toml)"
 python3 tools/check_asm.py

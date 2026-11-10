@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Differential test runner for Clever Zero (driven by tests/run.sh).
 
-For every tests/cases/NAME.clv, examples/NAME.clv and tests/fuzz/regressions/NAME.clv (except
+For every tests/cases/NAME.clv, examples/NAME.clv, lib/crypto/NAME.clv (whose expectations
+are tests/crypto/NAME.expect, plus tests/crypto/NAME.native.expect for calls that only the
+compiled targets run) and tests/fuzz/regressions/NAME.clv (except
 the open regressions listed in tests/fuzz/regressions/OPEN, whose bug is not fixed yet):
   * NAME.err present: `clever check` must fail and its stderr must contain the .err text;
   * otherwise `clever check` must succeed, and every `>>> fn args` call in NAME.expect is run
@@ -196,7 +198,8 @@ class Runner:
         variants = []
         if "CLV_ASSUME(" in open(cfile).read():
             variants.append(("assumes checked", ["-DCLEVER_CHECK_ASSUMES"], "_c_chk"))
-        if os.path.basename(src).startswith(SANITIZED) or "examples" in src.split(os.sep):
+        if (os.path.basename(src).startswith(SANITIZED) or "examples" in src.split(os.sep)
+                or "lib" in src.split(os.sep)):
             variants.append(("ASan+UBSan", SANITIZE, "_c_san"))
         for label, flags, suffix in variants:
             vexe = os.path.join(self.out, name + suffix)
@@ -374,10 +377,20 @@ def open_regressions():
     return {line.split("#", 1)[0].strip() for line in open(path)} - {""}
 
 
+def expect_stem(src):
+    """Path without extension of a program's .expect / .err files: next to the source,
+    except for lib/crypto/NAME.clv, whose expectations live in tests/crypto/."""
+    stem = os.path.splitext(src)[0]
+    if os.path.dirname(src) == os.path.join(ROOT, "lib", "crypto"):
+        return os.path.join(ROOT, "tests", "crypto", os.path.basename(stem))
+    return stem
+
+
 def collect(opts):
     """(programs to run, open fuzz regressions left out)."""
     progs = sorted(glob.glob(os.path.join(ROOT, "tests", "cases", "*.clv")))
     progs += sorted(glob.glob(os.path.join(ROOT, "examples", "*.clv")))
+    progs += sorted(glob.glob(os.path.join(ROOT, "lib", "crypto", "*.clv")))
     opened = open_regressions()
     regs = sorted(glob.glob(os.path.join(REGRESSIONS, "*.clv")))
     progs += [p for p in regs if os.path.basename(p)[:-4] not in opened]
@@ -435,7 +448,7 @@ def main(argv):
     progs, open_regs = collect(o)
     for src in progs:
         name = os.path.splitext(os.path.basename(src))[0]
-        stem = os.path.splitext(src)[0]
+        stem = expect_stem(src)
         rel = os.path.relpath(src, ROOT)
         cells = {k: Cell() for k in ["check"] + TARGETS}
         code, so, se = sh([o.clever, "check", rel])
@@ -460,6 +473,13 @@ def main(argv):
             sigs = {}
             cells["check"].add(False, f"signature parse: {e}")
         native = [c for c in calls if c[0] in sigs and sigs[c[0]].kind == "export" and sigs[c[0]].native]
+        if os.path.exists(stem + ".native.expect"):
+            # calls too many or too long for the interpreter and the Lean model
+            more = parse_expect(stem + ".native.expect")
+            bad = [c[0] for c in more if c not in native and not (
+                c[0] in sigs and sigs[c[0]].kind == "export" and sigs[c[0]].native)]
+            cells["check"].add(not bad, f".native.expect calls non-exports: {sorted(set(bad))}")
+            native = native + [c for c in more if c[0] not in bad]
         exported = {n for n, s in sigs.items() if s.kind == "export"}
         extra = poseidon_calls(name, o, exported) if name in POSEIDON_PROGRAMS else []
         if code != 0:
