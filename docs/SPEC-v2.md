@@ -240,7 +240,8 @@ nested guards of an overlap check, §4.2) is handled the same way. The path fact
 
 The query is proven when the facts of every path are refuted (§1.6). Before refutation the
 facts are **sliced**: only facts connected through shared atoms to the atoms of the arm
-condition that leads to the `trap`, at most 48 of them, nearest first. Each function gets at
+condition that leads to the `trap`, nearest first, tried with at most 32, then 48, then 96
+of them (a smaller slice keeps elimination small; a weaker duplicate of a fact is dropped). Each function gets at
 most 2,000 queries; the rest answer *unknown (budget)*.
 
 ### 1.5 Loop head facts
@@ -274,14 +275,15 @@ After a `for` loop, a T2 invariant with `i = hi` gives `x ≤ x₀ + k·(hi − 
 The engine refutes a set of facts `H`: the path facts at a `trap`, or `H ∪ {¬g}` when an
 exactness or invariant query asks for a goal `g` (over the integers `¬(e ≤ d)` is
 `−e ≤ −d − 1`). The **search** is untrusted: Fourier–Motzkin elimination over the sliced
-facts with integer tightening, at most 12 atoms eliminated and 4,096 intermediate rows; on
+facts with integer tightening, at most 64 atoms eliminated and 4,096 intermediate rows; on
 exhaustion the answer is *unknown (budget)*. A refutation is returned as a
 **certificate**, a list of steps:
 
 - `hyp k`: fact `k` of the input;
 - `comb a s b t`: `a·row(s) + b·row(t)` for integers `a, b ≥ 0`;
-- `tighten s`: if `g = gcd` of the coefficients of `row(s)` is `> 1`, divide them by `g` and
-  replace the bound `d` by `⌊d / g⌋` (valid over the integers);
+- `tighten s g`: if the integer `g > 0` divides every coefficient of `row(s)`, divide them
+  by `g` and replace the bound `d` by `⌊d / g⌋` (valid over the integers; the step names
+  `g`, so a forged divisor is something the checker rejects);
 - the last row must have all coefficients zero and a negative bound (`0 ≤ d < 0`).
 
 `Clever/Flow/Linear/Cert.lean` defines `check : List Fact → Cert → Bool` with exact
@@ -1118,8 +1120,9 @@ compiles to `not implemented yet: <construct>`.
 
 - **F1. Trap sites.** `Inst.trap (reason) (site : Nat)` and `Module.sites : Array Site`
   with `Site = { pos, text, reason, inlinedAt : List Pos }`. Lower creates a site for every
-  check it emits (the statement's position and the checked expression's text, from Elab's
-  `exprText`); the inliner gives each copy a new site with the call position appended.
+  check it emits (the position of the checked expression, else of its statement, and the
+  expression's text, printed from Core); the inliner gives each copy a new site with the
+  callee's name appended (Flow calls carry no position, so `inlinedAt : List String`).
   `clever trust` keeps its per-function counts; `clever checks` (§1.9) and the counting
   build (§7.3) read the table. Ordinary C and wasm output does not change (site ids are
   printed only by the counting build).
@@ -1238,6 +1241,36 @@ a dated line here, as in SPEC-v1 §17.
   check executions 4,693,379 → 4,349,333, static trap sites 296 → 295, time a tie (paired
   median new/old 0.992 at `c = 9`, 0.980 at `c = 10`, load average 5–7). No `checks` pin
   exists yet to compare against.
+- 2026-11-10 (`checks`): §8 F1 and §1 implemented (`Clever/Flow/Linear/`, `clever checks`,
+  `--check-elisions`, `Clever/Tests/Linear.lean`, `tests/cases/chk_*`). Changed while
+  implementing: F1's inlining chain names functions, not call positions; `tighten` carries
+  its divisor; the search eliminates up to 64 atoms (12 left 81 of `msmWindow`'s guards at
+  the limit) and slices are tried at 32/48/96 facts. Path facts are collected by one forward
+  walk that keeps up to 8 paths and, past 8, keeps the facts common to all of them (sound,
+  and more than *unknown (join)*); loop heads get fresh atoms, so pre-loop facts stay valid
+  without a kill rule. `requires` conjuncts are lowered as ghost blocks in `f$impl` (their
+  guards turned into assumptions) that the optimizer reads and deletes. Rules added, each
+  with a lemma in `Linear/Lemmas.lean`: a constant shifted by an amount bounded on the path
+  (`k·2^lo ≤ k << e ≤ k·2^hi`), and T2 also proposes `x ≥ x₀` and `i ≤ hi` for the counter.
+  The engine runs as its own pass after the second fold of `optimizeFunc`, not inside
+  `foldBody`. An exactness query whose slice holds no path fact is not run. A `--check-
+  elisions` removal is `ite c [assume false]`. Not done: `tests/perf/expect/checks.toml` is
+  not evaluated until `tools` lands `perf_expect.py`; the fuzzer does not yet generate
+  `requires` or slices; the `Func.hw` unit test.
+- 2026-11-10 (`checks`): the §10 `checks` rewrite of `vesta.clv`: `requires` on
+  `msmWindow`, `vesta_msm` (`2 <= c && c <= 16 && scratchLen(n, c) <= s.len && 8 * n <=
+  bases.len`), `finishLevel` (`m <= pend.len`), `pairLevel` and `vesta_to_mont`;
+  `scratchLen` is the `inline fun` the contracts and the export share; `boothDigit` takes
+  the window's start bit (`w * c` once per window). Measured in the OrbStack Linux VM on the
+  M5 Max with bench/crypto/pasta/msm_census.py (2,048 terms, `c = 9`, deterministic counts;
+  instructions by ptrace single-stepping, the VM has no PMU), main `993f5e3` against this
+  series: static trap sites 296 → 118; check executions 4,319,128 → 1,149,577 (the §10
+  target was 1,800,000 together with `loops`); instructions per MSM 98.38M → 97.11M
+  (−1.3%: a tie, well short of Appendix B's 4M estimate; clang had already made most of
+  these guards cheap). Of the remaining executions `clever checks --counts` classifies
+  1,016,890 as `memory` and 132,150 as `missing` (the `out`/`m` counters of `pairLevel`,
+  incremented in a nested loop). X25519: static sites 36 → 5, instructions per scalar
+  multiplication 268,525 → 268,525 (identical).
 - 2026-11-10: §0.3 rule 7: the direct wasm emitter is frozen (the project owner's decision).
   New features may leave it unsupported, and the result is a skip, not a failure.
 - 2026-11-10 (`signed`): §2 implemented on every backend. Amended to what was built: C exports
