@@ -1,0 +1,40 @@
+// Fixtures for `clever test` (SPEC-v1 §11.1, §11.6). Each law or `ensures` below has one
+// expected verdict, checked by tests/tools/run.py.
+
+// passes: a body trap (x = 2^64 - 1) discards the input, it is not a counterexample
+fun inc(x: U64): U64
+  ensures result > x
+{ x + 1 }
+
+// fails: evaluating the clause traps (result = 0)
+fun divides(x: U64): U64
+  ensures 10 / result > 0
+{ x }
+
+// passes (clause 0) and fails (clause 1); `old` and the value at exit
+fun bump(x: &mut U64, d: U64): U64
+  requires d < 16
+  ensures x == old(x) +% d
+  ensures result == d + 1
+{
+  x = x +% d
+  d
+}
+
+// untested: almost no generated input satisfies the precondition
+fun narrow(x: U64): U64
+  requires x *% 3 == 370370367369
+  ensures result == x
+{ x }
+
+// fails: a law that traps is false
+law sum_no_overflow(a: U8, b: U8): a + b >= a
+
+// passes: no parameters, one input
+law two(): 1u64 + 1 == 2
+
+// passes: arrays are filled per element
+law first_is_first(a: Array<U32, 4>): a[0] == a[0]
+
+// fails only for a == 0xDEADBEEF: found through the literal's edge values
+law not_magic(a: U64): a != 0xDEAD_BEEF
