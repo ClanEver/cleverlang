@@ -4,10 +4,10 @@
 # the MSM alone). The total check executions are pinned in checks.toml.
 
 [[expect]]
-name  = "vesta msmWindow static trap sites"     # §10 checks row
+name  = "vesta roundBuckets static trap sites"     # §10 checks row
 kind  = "static"
 build = "clever c lib/crypto/vesta.clv"
-fn    = "msmWindow"
+fn    = "roundBuckets"
 value = 37
 tolerance = 0
 
@@ -19,19 +19,20 @@ fn    = "finishLevel"
 value = 10
 tolerance = 0
 
-# §10 loops row: the level loop runs 40 times per window; pairLevel runs once per level with
-# work. Windows x 40 against these is the scan that `break` removes (Appendix B).
+# §10 loops row: pairLevel runs once per level with work. Since the batched running sum
+# (docs/perf/VESTA-GAP.md, step 2) the bucket trees of two windows at a time (2,048 terms)
+# are reduced together, one inversion per level for both: 8 tree rounds for 15 windows.
 [[expect]]
-name   = "vesta msm 2048 c=9 windows"
+name   = "vesta msm 2048 c=9 tree rounds"
 kind   = "count"
 metric = "entries"
-fn     = "msmWindow"
+fn     = "roundBuckets"
 build  = "clever c --count-checks lib/crypto/vesta.clv"
 driver = "tests/perf/drivers/vesta_msm.c"
 setup  = "python3 bench/crypto/pasta/msm_census.py --data-only --n 2048"
 args   = ["{setup}", "2048", "9"]
 stdout = "{setup}.expect"
-value  = 15
+value  = 8
 better = "exact"
 tolerance = 0
 
@@ -45,20 +46,20 @@ driver = "tests/perf/drivers/vesta_msm.c"
 setup  = "python3 bench/crypto/pasta/msm_census.py --data-only --n 2048"
 args   = ["{setup}", "2048", "9"]
 stdout = "{setup}.expect"
-value  = 81
+value  = 46
 better = "exact"
 tolerance = 0
 
 [[expect]]
-name   = "vesta msm 2048 c=9 check executions in msmWindow"
+name   = "vesta msm 2048 c=9 check executions in roundBuckets"
 kind   = "count"
-fn     = "msmWindow"
+fn     = "roundBuckets"
 build  = "clever c --count-checks lib/crypto/vesta.clv"
 driver = "tests/perf/drivers/vesta_msm.c"
 setup  = "python3 bench/crypto/pasta/msm_census.py --data-only --n 2048"
 args   = ["{setup}", "2048", "9"]
 stdout = "{setup}.expect"
-value  = 616314
+value  = 363
 tolerance = 0
 
 # Hardware counters: skipped in the OrbStack VM (no PMU). Not pinned until measured on a

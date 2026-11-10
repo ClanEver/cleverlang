@@ -10,8 +10,12 @@
 //   3. per window the +-points are counting-sorted into 2^(c-1) buckets and every bucket is
 //      summed as a tree, one level at a time, all additions of a level sharing one field
 //      inversion (affine chord additions, Montgomery's batch-inversion trick);
-//   4. the buckets are combined by the running-sum trick in Jacobian coordinates, and the
-//      windows by c doublings each (Horner).
+//   4. the buckets are combined by the running-sum trick, here in affine coordinates and
+//      batched like step 3: every window's buckets are cut into g groups whose running sums
+//      advance in lockstep, all windows together, one shared inversion per step; the group
+//      totals are combined in Jacobian coordinates, and the windows by c doublings each
+//      (Horner). Zakura runs this step in Jacobian coordinates per window; the batched
+//      form costs fewer multiplications and is what makes a window one bit wider pay off.
 // Variable time: an MSM in verification has public inputs only.
 //
 // Points: affine (x, y) as eight limbs, Fq in Montgomery form; Jacobian (X, Y, Z) as twelve,
@@ -286,6 +290,8 @@ inline fun st4(s: &mut Slice<U64>, off: U64, v: Array<U64, 4>) { st4a(s.sub(off,
 // `s.records<Point>(off, n)` views n points of it, one bounds check for the view and one per
 // record index.
 data Point(val x: Array<U64, 4>, val y: Array<U64, 4>)
+// a field element, for views of arrays of them
+data Fe(val v: Array<U64, 4>)
 // a pending addition: its output slot, x1 + x2, the slope's numerator and denominator
 data Pending(val out: U64, val xs: Array<U64, 4>, val num: Array<U64, 4>, val den: Array<U64, 4>)
 
@@ -452,19 +458,35 @@ fun boothDigit(s: &Slice<U64>, off: U64, c: U64, start: U64): Array<U64, 2> {
 // ---------------------------------------------------------------------------------------
 // The MSM
 //
-// Scratch layout (U64 indices), for n terms and B = 2^(c-1) buckets:
-//   COMP  = 0          6 n   the two halves of every scalar: [neg, lo, hi] x 2
-//   EX    = 6 n        4 n   zeta x of every base (Montgomery)
-//   CNT   = 10 n       B + 1 bucket offsets
-//   POS   = CNT+B+1    B     fill positions, then next-level offsets (B + 1)
-//   PTS   = POS+B+1    16 n  points of the current level (x, y)
-//   NXT   = PTS+16n    16 n  points of the next level
-//   PEND  = NXT+16n    13 n  pending additions: output, x1 + x2, numerator, denominator
-//   PREF  = PEND+13n   4 n   prefix products of the denominators
-//   DIG   = PREF+4n    2 n   this window's digits, (magnitude << 1) | negate
+// Scratch layout (U64 indices), for n terms, B = 2^(c-1) buckets, W = 127 / c + 1 windows,
+// T = treeCap(n, c) windows per tree round, H = min(W, (n + 1) / 2), K = min(2 n, B):
+//   COMP  = 0          6 n          the two halves of every scalar: [neg, lo, hi] x 2
+//   EX    = 6 n        4 n          zeta x of every base (Montgomery)
+//   CNT   = 10 n       T B + 1      bucket offsets (T windows' buckets one after the other)
+//   POS   = CNT+..     T B + 1      fill positions, then next-level offsets
+//   PTS   = POS+..     16 n T       points of the current level (x, y)
+//   NXT   = PTS+..     16 n T       points of the next level
+//   PEND  = NXT+..     13 (n T + 1) pending additions: output, x1 + x2, numerator, denominator
+//   DIG   = PEND+..    2 n T        the digits, (bucket << 1) | negate
+//   BID   = DIG+..     H K          the bucket sums of up to H windows: bucket index,
+//   BPT   = BID+HK     8 H K        and point (K per window, nonempty buckets only)
+//   CHN   = BPT+8HK    2 (n + 1)    running-sum chains: cursor and flags (see Chain)
+//   ACC   = CHN+..     8 (n + 1)    running-sum chains: running and partial sum points
 // scratchLen(n, c) gives the total; the MSM functions require it.
 
-inline fun scratchLen(n: U64, c: U64): U64 = 61 * n + 3 * (1u64 << (c - 1)) + 8
+inline fun min64(a: U64, b: U64): U64 = select(a < b, a, b)
+inline fun bucketsOf(c: U64): U64 = 1u64 << (c - 1)
+inline fun windowsOf(c: U64): U64 = 127 / c + 1
+inline fun bucketCap(n: U64, c: U64): U64 = min64(windowsOf(c), (n + 1) >> 1) * min64(2 * n, bucketsOf(c))
+// windows whose bucket trees are reduced together, one inversion per level for all of them:
+// at most W, n / 8 and TREE_POINTS points (8,192 points: 512 KiB of points per level; 16
+// windows at 256 terms, 2 at 2,048), and at least one
+const TREE_POINTS: U64 = 8192
+inline fun treeCap(n: U64, c: U64): U64 =
+  select(2 * n >= TREE_POINTS || n < 16, 1u64, min64(min64(windowsOf(c), n >> 3), TREE_POINTS / (2 * n)))
+inline fun scratchLen(n: U64, c: U64): U64 =
+  10 * n + 2 * (treeCap(n, c) * bucketsOf(c) + 1) + 47 * n * treeCap(n, c) + 13 +
+  9 * bucketCap(n, c) + 10 * (n + 1)
 export fun vesta_msm_scratch_len(n: U64, c: U64): U64 = scratchLen(n, c)
 
 // One forward step in a lane on addition i: scale its numerator by the lane's product of
@@ -540,9 +562,27 @@ fun finishLevel(pend: &mut Slice<Pending>, nxt: &mut Slice<Point>, m: U64)
   }
 }
 
+// Queue the affine addition p1 + p2 as pend[m], into slot `out` of the output points, which
+// must hold p1 when the additions are finished. Returns false, queueing nothing, when the
+// sum is the identity (p2 = -p1); equal points are doubled (slope 3 x^2 / 2 y).
+inline fun queueAdd(pend: &mut Slice<Pending>, m: U64, out: U64, p1: Point, p2: Point): Bool {
+  val dx = Fq.sub(p2.x, p1.x)
+  val dy = Fq.sub(p2.y, p1.y)
+  var num = dy
+  var den = dx
+  if (Fq.isZero(dx)) {
+    if (!Fq.isZero(dy) || Fq.isZero(p1.y)) { return false }
+    val xx = Fq.sq(p1.x)
+    num = Fq.add(Fq.dbl(xx), xx)
+    den = Fq.dbl(p1.y)
+  }
+  pend[m] = Pending(out, Fq.add(p1.x, p2.x), num, den)
+  true
+}
+
 // One level of the bucket trees: pair up consecutive points of each bucket (bucket b is
 // pts[cnt[b] .. cnt[b + 1]]) into the next level's points, nxt[pos[b] .. pos[b + 1]], and
-// finish the additions.
+// finish the additions. A pair that cancels is dropped.
 fun pairLevel(cnt: &Slice<U64>, pos: &mut Slice<U64>, pts: &Slice<Point>, nxt: &mut Slice<Point>,
               pend: &mut Slice<Pending>, nb: U64)
   requires nb < cnt.len && nb < pos.len
@@ -556,24 +596,8 @@ fun pairLevel(cnt: &Slice<U64>, pos: &mut Slice<U64>, pts: &Slice<Point>, nxt: &
     var i = lo
     for (k in 0u64 until (hi - lo) >> 1) {
       val p1 = pts[i]
-      val p2 = pts[i + 1]
-      val dx = Fq.sub(p2.x, p1.x)
-      val dy = Fq.sub(p2.y, p1.y)
-      var keep = true
-      var num = dy
-      var den = dx
-      if (Fq.isZero(dx)) {
-        if (!Fq.isZero(dy) || Fq.isZero(p1.y)) {
-          keep = false                                 // P + (-P): the identity, dropped
-        } else {
-          val xx = Fq.sq(p1.x)
-          num = Fq.add(Fq.dbl(xx), xx)                    // doubling: 3 x^2 / 2 y
-          den = Fq.dbl(p1.y)
-        }
-      }
-      if (keep) {
+      if (queueAdd(pend, m, out, p1, pts[i + 1])) {
         nxt[out] = p1
-        pend[m] = Pending(out, Fq.add(p1.x, p2.x), num, den)
         m = m + 1
         out = out + 1
       }
@@ -588,109 +612,279 @@ fun pairLevel(cnt: &Slice<U64>, pos: &mut Slice<U64>, pts: &Slice<Point>, nxt: &
   finishLevel(pend, nxt, m)
 }
 
-// One window: sort the +-points into buckets, reduce every bucket to one point by levels of
-// batched affine additions, and return sum_b (b + 1) bucket_b (Jacobian).
-fun msmWindow(s: &mut Slice<U64>, bases: &Slice<U64>, n: U64, c: U64, w: U64): Array<U64, 12>
-  requires 2 <= c && c <= 16 && scratchLen(n, c) <= s.len && 8 * n <= bases.len
+// Bucket offsets from the digits dig[0 .. np) ((magnitude << 1) | negate; magnitude 0: no
+// point): bucket b (magnitude b + 1) will be pts[cnt[b] .. cnt[b + 1]]; pos[b] = cnt[b] are
+// the fill positions.
+fun sortBuckets(dig: &Slice<U64>, cnt: &mut Slice<U64>, pos: &mut Slice<U64>, np: U64, nb: U64)
+  requires np <= dig.len && nb < cnt.len && nb < pos.len
 {
-  val nb = 1u64 << (c - 1)
-  val ex = 6 * n
-  val cnt = 10 * n
-  val pos = cnt + nb + 1
-  var pts = pos + nb + 1
-  var nxt = pts + 16 * n
-  val pend = nxt + 16 * n
-  val pref = pend + 13 * n
-  // counts
-  val dig = pref + 4 * n
-  for (b in 0u64 until nb + 1) { s[cnt + b] = 0 }
-  val start = w * c
-  for (t in 0u64 until 2 * n) {
-    val d = boothDigit(s, 3 * t, c, start)
-    s[dig + t] = (d[0] << 1) | d[1]
-    if (d[0] != 0) { s[cnt + d[0]] = s[cnt + d[0]] + 1 }
+  for (b in 0u64 until nb + 1) { cnt[b] = 0 }
+  for (t in 0u64 until np) {
+    val m = dig[t] >> 1
+    if (m != 0) { cnt[m] = cnt[m] + 1 }
   }
-  // offsets: cnt[b] = start of bucket b (b = magnitude - 1), cnt[nb] = total
   var run = 0u64
   for (b in 0u64 until nb) {
-    val k = s[cnt + b + 1]
-    s[cnt + b] = run
-    s[pos + b] = run
+    val k = cnt[b + 1]
+    cnt[b] = run
+    pos[b] = run
     run = run + k
   }
-  s[cnt + nb] = run
-  // place the points
-  for (t in 0u64 until 2 * n) {
-    val packed = s[dig + t]
-    val d: Array<U64, 2> = [packed >> 1, packed & 1]
-    if (d[0] != 0) {
-      val b = d[0] - 1
-      val at = s[pos + b]
-      s[pos + b] = at + 1
-      val base = t >> 1
-      val x = if ((t & 1) == 0u64) { ld4(bases, 8 * base) } else { ld4(s, ex + 4 * base) }
-      val y = ld4(bases, 8 * base + 4)
-      val yy = select4(d[1] == 1u64, Fq.neg(y), y)
-      st4(s, pts + 8 * at, x)
-      st4(s, pts + 8 * at + 4, yy)
-    }
-  }
-  // levels: pair up consecutive points of each bucket until no bucket has two left;
-  // s[cnt ..] holds this level's offsets and s[pos ..] receives the next level's
+  cnt[nb] = run
+}
+
+// Reduce every bucket (points at s[pts ..], offsets at s[cnt ..], at most np points) to one
+// point by levels of batched affine additions, pairing up consecutive points of each bucket
+// until no bucket has two left; s[pos ..] receives the next level's offsets, and NXT the
+// next level's points. Returns the offset of the points left (pts or nxt): afterwards bucket
+// b is empty if cnt[b + 1] = cnt[b] and is the point at index cnt[b] otherwise.
+fun reduceBuckets(s: &mut Slice<U64>, cnt: U64, pos: U64, pts0: U64, nxt0: U64, pend: U64, np: U64,
+                  nb: U64): U64 {
+  var pts = pts0
+  var nxt = nxt0
   for (level in 0u32 until 40) {
     var any = false
     for (b in 0u64 until nb) { if (s[cnt + b + 1] - s[cnt + b] > 1) { any = true; break } }
     if (!any) { break }
-    pairLevel(s.sub(cnt, nb + 1), s.sub(pos, nb + 1), s.records<Point>(pts, 2 * n),
-              s.records<Point>(nxt, 2 * n), s.records<Pending>(pend, n), nb)
+    pairLevel(s.sub(cnt, nb + 1), s.sub(pos, nb + 1), s.records<Point>(pts, np),
+              s.records<Point>(nxt, np), s.records<Pending>(pend, np >> 1), nb)
     for (b in 0u64 until nb + 1) { s[cnt + b] = s[pos + b] }
     val tmp = pts
     pts = nxt
     nxt = tmp
   }
-  // running sum over the buckets, from the largest magnitude down
-  var running = J_ID
-  var sum = J_ID
-  for (j in 0u64 until nb) {
-    val b = nb - 1 - j
-    if (s[cnt + b + 1] > s[cnt + b]) {
-      val at = s[cnt + b]
-      running = jAddAffine(running, ld4(s, pts + 8 * at), ld4(s, pts + 8 * at + 4))
-    }
-    sum = jAdd(sum, running)
+  pts
+}
+
+// The digits of window w of the 2 n halves stored in comp (decompose) into dig:
+// (bucket << 1) | negate with bucket first + magnitude - 1, or 0 for no point.
+fun windowDigits(comp: &Slice<U64>, dig: &mut Slice<U64>, n: U64, c: U64, w: U64, first: U64)
+  requires 6 * n <= comp.len && 2 * n <= dig.len && 2 <= c && c <= 16
+{
+  val start = w * c
+  for (t in 0u64 until 2 * n) {
+    val d = boothDigit(comp, 3 * t, c, start)
+    dig[t] = select(d[0] == 0, 0u64, ((first + d[0]) << 1) | d[1])
   }
-  sum
+}
+
+// Place one window's points into their buckets (fill positions pos): point t is half t mod 2
+// of base t / 2, P (even t) or phi(P) = (zeta x, y), negated if its digit says so.
+fun placeWindow(dig: &Slice<U64>, pos: &mut Slice<U64>, pts: &mut Slice<Point>,
+                bases: &Slice<Point>, ex: &Slice<Fe>, n: U64)
+  requires 2 * n <= dig.len && n <= bases.len && n <= ex.len
+{
+  for (t in 0u64 until 2 * n) {
+    val packed = dig[t]
+    if ((packed >> 1) != 0) {
+      val b = (packed >> 1) - 1
+      val at = pos[b]
+      pos[b] = at + 1
+      val p = bases[t >> 1]
+      val x = select4((t & 1) == 0u64, p.x, ex[t >> 1].v)
+      pts[at] = Point(x, select4((packed & 1) == 1u64, Fq.neg(p.y), p.y))
+    }
+  }
+}
+
+// The buckets of nw windows at once (windows top, top - 1, ..), as nw B buckets (window j's
+// bucket b is bucket j B + b), reduced together so that each tree level of all of them
+// shares one inversion. Returns the offset of the bucket points (reduceBuckets).
+fun roundBuckets(s: &mut Slice<U64>, bases: &Slice<U64>, n: U64, c: U64, top: U64, nw: U64): U64
+  requires 2 <= c && c <= 16 && scratchLen(n, c) <= s.len && 8 * n <= bases.len
+{
+  val nb = bucketsOf(c)
+  val h = treeCap(n, c)
+  val cnt = 10 * n
+  val pos = cnt + h * nb + 1
+  val pts = pos + h * nb + 1
+  val nxt = pts + 16 * n * h
+  val pend = nxt + 16 * n * h
+  val dig = pend + 13 * (n * h + 1)
+  val np = 2 * n * nw
+  // window j (= window top - j) has buckets j B .. j B + B - 1 and digits dig + 2 n j ..
+  for (j in 0u64 until nw) {
+    windowDigits(s.sub(0, 6 * n), s.sub(dig + 2 * n * j, 2 * n), n, c, top - j, j * nb)
+  }
+  sortBuckets(s.sub(dig, np), s.sub(cnt, nw * nb + 1), s.sub(pos, nw * nb + 1), np, nw * nb)
+  for (j in 0u64 until nw) {
+    placeWindow(s.sub(dig + 2 * n * j, 2 * n), s.sub(pos, nw * nb + 1), s.records<Point>(pts, np),
+                bases.records<Point>(0, n), s.records<Fe>(6 * n, n), n)
+  }
+  reduceBuckets(s, cnt, pos, pts, nxt, pend, np, nw * nb)
 }
 
 inline fun select4(c: Bool, a: Array<U64, 4>, b: Array<U64, 4>): Array<U64, 4> =
   [select(c, a[0], b[0]), select(c, a[1], b[1]), select(c, a[2], b[2]), select(c, a[3], b[3])]
 
-// out = sum_i k_i P_i. bases: n affine points (x, y), Fq Montgomery, none the identity;
-// scalars: n canonical Fp values. Returns true (out untouched) if the sum is the identity;
-// otherwise out is the affine sum, canonical (not Montgomery). c: the window, 2 .. 16.
+// A running-sum chain: one group of L consecutive buckets of one window, walked from its
+// largest bucket down. run and sum (0 or 1) say whether the chain's running point (the sum
+// of the buckets passed so far) and its partial sum (the sum of the running points so far)
+// exist; cur is one past the next bucket entry to look at, counting down.
+data Chain(val cur: U64, val run: U64, val sum: U64)
+
+// Copy the bucket sums left by bucketWindow (offsets cnt, points pts) into the entry list
+// bid / bpt from index `first` on, nonempty buckets only, in ascending order; set the chains
+// k0 .. k0 + g - 1 of the window (group i: buckets i L .. i L + L - 1, L = 2^lg) to start one
+// past their group's last entry, with no running point and no partial sum.
+fun collectBuckets(cnt: &Slice<U64>, pts: &Slice<Point>, bid: &mut Slice<U64>,
+                   bpt: &mut Slice<Point>, chn: &mut Slice<Chain>, first: U64, k0: U64, nb: U64,
+                   lg: U64)
+  requires nb < cnt.len
+{
+  var e = first
+  for (b in 0u64 until nb) {
+    if (cnt[b + 1] > cnt[b]) {
+      bid[e] = b
+      bpt[e] = pts[cnt[b]]
+      e = e + 1
+    }
+    if (((b + 1) & ((1u64 << lg) - 1)) == 0u64) { chn[k0 + (b >> lg)] = Chain(e, 0, 0) }
+  }
+}
+
+// The running sums of nw windows at once, 2^lgg chains per window (chain k: window k >> lgg,
+// whose entries start at (k >> lgg) kw; group i = k mod 2^lgg), all chains in lockstep. At
+// step t every chain adds its running point (acc[2 k]) into its partial sum (acc[2 k + 1])
+// and bucket iL + L - 1 - t, if it is not empty, into its running point, and all of these
+// additions share one inversion (finishLevel). After L + 1 steps chain k holds
+// R = sum_j bucket_{iL + j} and S = sum_j (j + 1) bucket_{iL + j} (j = 0 .. L - 1).
+fun runningSums(bid: &Slice<U64>, bpt: &Slice<Point>, chn: &mut Slice<Chain>,
+                acc: &mut Slice<Point>, pend: &mut Slice<Pending>, nw: U64, lgg: U64, lg: U64,
+                kw: U64)
+  requires 2 * (nw << lgg) <= pend.len
+{
+  val chains = nw << lgg
+  val len = 1u64 << lg
+  for (t in 0u64 until len + 1) {
+    var m = 0u64
+    for (k in 0u64 until chains) {
+      val ch = chn[k]
+      var cur = ch.cur
+      var run = ch.run
+      var sum = ch.sum
+      // the partial sum takes the running point of the previous step
+      if (run == 1u64) {
+        if (sum == 0u64) {
+          acc[2 * k + 1] = acc[2 * k]
+          sum = 1
+        } else {
+          if (queueAdd(pend, m, 2 * k + 1, acc[2 * k + 1], acc[2 * k])) { m = m + 1 } else { sum = 0 }
+        }
+      }
+      // the running point takes this step's bucket
+      if (t < len) {
+        val b = (((k & ((1u64 << lgg) - 1)) + 1) << lg) - 1 - t
+        if (cur > (k >> lgg) * kw) {
+          if (bid[cur - 1] == b) {
+            cur = cur - 1
+            if (run == 0u64) {
+              acc[2 * k] = bpt[cur]
+              run = 1
+            } else {
+              if (queueAdd(pend, m, 2 * k, acc[2 * k], bpt[cur])) { m = m + 1 } else { run = 0 }
+            }
+          }
+        }
+      }
+      chn[k] = Chain(cur, run, sum)
+    }
+    finishLevel(pend, acc, m)
+  }
+}
+
+// One window's total sum_b (b + 1) bucket_b from its 2^lgg chains k0 ..: with L = 2^lg,
+// sum_i (S_i + i L R_i) = sum_i S_i + L sum_i i R_i, the second sum by a running sum over
+// the groups (Jacobian).
+fun windowTotal(chn: &Slice<Chain>, acc: &Slice<Point>, k0: U64, lgg: U64, lg: U64): Array<U64, 12> {
+  val g = 1u64 << lgg
+  var run = J_ID
+  var tot = J_ID
+  for (j in 1u64 until g) {
+    val k = k0 + g - j
+    if (chn[k].run == 1u64) { run = jAddAffine(run, acc[2 * k].x, acc[2 * k].y) }
+    tot = jAdd(tot, run)
+  }
+  for (j in 0u64 until lg) { tot = jDbl(tot) }
+  for (i in 0u64 until g) {
+    val k = k0 + i
+    if (chn[k].sum == 1u64) { tot = jAddAffine(tot, acc[2 * k + 1].x, acc[2 * k + 1].y) }
+  }
+  tot
+}
+
+// out = sum_i k_i P_i. bases: n affine points (x, y), Fq Montgomery, (0, 0) for the
+// identity (not a curve point: 0 = 0^3 + 5 fails); scalars: n canonical Fp values. Returns
+// true (out untouched) if the sum is the identity; otherwise out is the affine sum, canonical (not Montgomery). c: the window, 2 .. 16.
 export fun vesta_msm(out: &mut Array<U64, 8>, bases: &Slice<U64>, scalars: &Slice<U64>,
                      s: &mut Slice<U64>, n: U64, c: U64): Bool
   requires 2 <= c && c <= 16 && scratchLen(n, c) <= s.len && 8 * n <= bases.len &&
            4 * n <= scalars.len
 {
+  if (n == 0) { return true }
   for (i in 0u64 until n) {
-    decompose(s, 6 * i, scalars.sub(4 * i, 4))
-    val ex = Fq.mul(ld4(bases, 8 * i), Q_ZETA)
-    st4(s, 6 * n + 4 * i, ex)
+    val x = ld4(bases, 8 * i)
+    if (Fq.isZero(x) && Fq.isZero(ld4(bases, 8 * i + 4))) {
+      for (j in 0u64 until 6) { s[6 * i + j] = 0 }        // the identity: no digits
+    } else {
+      decompose(s, 6 * i, scalars.sub(4 * i, 4))
+    }
+    st4(s, 6 * n + 4 * i, Fq.mul(x, Q_ZETA))
   }
-  val windows = 127 / c + 1
-  var acc = J_ID
-  for (j in 0u64 until windows) {
-    val w = windows - 1 - j
-    if (j != 0) { for (k in 0u64 until c) { acc = jDbl(acc) } }
-    acc = jAdd(acc, msmWindow(s, bases, n, c, w))
+  val nb = bucketsOf(c)
+  val windows = windowsOf(c)
+  // 2^lgg running-sum groups per window: up to 8 below 1,024 terms and 16 from there
+  // (measured: 8 is 4% faster at 256 terms, 16 and 8 tie at 2,048, 32 and 16 tie at
+  // 16,384), at most the number of buckets, and few enough that two windows' chains fit
+  // the n + 1 pending additions
+  var lgg = 0u64
+  for (i in 0u32 until 4) {
+    if ((2u64 << lgg) <= select(n < 1024, 8u64, 16u64) && (2u64 << lgg) <= nb &&
+        (8u64 << lgg) <= n + 1) { lgg = lgg + 1 }
   }
-  val z = jZ(acc)
+  val lg = c - 1 - lgg                                     // L = 2^lg buckets per group
+  val ht = treeCap(n, c)                                   // windows per tree round
+  val h = min64(windows, (n + 1) >> (lgg + 1))             // windows per running-sum round
+  val kw = min64(2 * n, nb)                                // entries per window
+  val cnt = 10 * n
+  val pend = cnt + 2 * (ht * nb + 1) + 32 * n * ht
+  val bid = pend + 13 * (n * ht + 1) + 2 * n * ht
+  val bpt = bid + h * kw
+  val chn = bpt + 8 * h * kw
+  val acc = chn + 2 * (n + 1)
+  // rounds of up to h windows, from the most significant: the buckets (trees of up to ht
+  // windows at a time), then the running sums of the round, then Horner
+  var total = J_ID
+  var done = 0u64
+  for (r in 0u64 until (windows + h - 1) / h) {
+    val nw = min64(h, windows - done)
+    var q = 0u64
+    for (tr in 0u64 until (nw + ht - 1) / ht) {
+      val nt = min64(ht, nw - q)
+      val pts = roundBuckets(s, bases, n, c, windows - 1 - done - q, nt)
+      for (j in 0u64 until nt) {
+        collectBuckets(s.sub(cnt + j * nb, nb + 1), s.records<Point>(pts, 2 * n * nt),
+                       s.sub(bid, h * kw), s.records<Point>(bpt, h * kw),
+                       s.records<Chain>(chn, h << lgg), (q + j) * kw, (q + j) << lgg, nb, lg)
+      }
+      q = q + nt
+    }
+    runningSums(s.sub(bid, h * kw), s.records<Point>(bpt, h * kw), s.records<Chain>(chn, h << lgg),
+                s.records<Point>(acc, 2 * (h << lgg)), s.records<Pending>(pend, n + 1), nw, lgg,
+                lg, kw)
+    for (j in 0u64 until nw) {
+      if (done + j != 0) { for (k in 0u64 until c) { total = jDbl(total) } }
+      total = jAdd(total, windowTotal(s.records<Chain>(chn, h << lgg),
+                                      s.records<Point>(acc, 2 * (h << lgg)), j << lgg, lgg, lg))
+    }
+    done = done + nw
+  }
+  val z = jZ(total)
   if (Fq.isZero(z)) { return true }
   val zi = fqInv(z)
   val zi2 = Fq.sq(zi)
-  val x = Fq.fromMont(Fq.mul(jX(acc), zi2))
-  val y = Fq.fromMont(Fq.mul(jY(acc), Fq.mul(zi2, zi)))
+  val x = Fq.fromMont(Fq.mul(jX(total), zi2))
+  val y = Fq.fromMont(Fq.mul(jY(total), Fq.mul(zi2, zi)))
   for (i in 0u32 until 4) {
     out[i] = x[i]
     out[i + 4] = y[i]

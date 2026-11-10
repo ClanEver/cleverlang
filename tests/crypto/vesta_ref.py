@@ -6,8 +6,10 @@ integers (textbook chord-and-tangent addition, double-and-add), independent of t
 Booth and bucket structure of the code under test. Points are lifted from small x by a
 Tonelli-Shanks square root. Cases: single terms with scalars 0, 1, 2, p - 1 and 2^254 + k,
 repeated points (the bucket tree then doubles), a point and its negation (they cancel),
-an all-zero result, seeded random MSMs at several window widths, and one point repeated
-2 .. 16 times (odd and even numbers of additions per tree level).
+an all-zero result, seeded random MSMs at several window widths, one point repeated
+2 .. 16 times (odd and even numbers of additions per tree level), small scalars that make
+equal and opposite points meet in the running sum over the buckets, and the identity (0, 0)
+as a base.
 
   python3 tests/crypto/vesta_ref.py expect   # tests/crypto/vesta.expect (all targets)
   python3 tests/crypto/vesta_ref.py native   # tests/crypto/vesta.native.expect (C, wasm)
@@ -76,7 +78,10 @@ def limbs(x):
 
 
 def scratch_len(n, c):
-    return 61 * n + 3 * (1 << (c - 1)) + 8
+    nb, w = 1 << (c - 1), 127 // c + 1
+    t = 1 if 2 * n >= 8192 or n < 16 else min(w, n >> 3, 8192 // (2 * n))
+    return (10 * n + 2 * (t * nb + 1) + 47 * n * t + 13
+            + 9 * min(w, (n + 1) // 2) * min(2 * n, nb) + 10 * (n + 1))
 
 
 def case(points, scalars, c):
@@ -84,7 +89,7 @@ def case(points, scalars, c):
     total = None
     for pt, k in zip(points, scalars):
         total = add(total, mul(k, pt))
-    bases = [v for pt in points for v in limbs(pt[0]) + limbs(pt[1])]
+    bases = [v for pt in points for v in (limbs(pt[0]) + limbs(pt[1]) if pt else [0] * 8)]
     sc = [v for k in scalars for v in limbs(k)]
     assert n <= 16 and scratch_len(n, c) <= 4096
     call = (f">>> vesta_msm_canon [0,0,0,0,0,0,0,0] [{','.join(map(str, bases))}] "
@@ -122,6 +127,25 @@ def main():
         neg3 = (g[3][0], Q - g[3][1])
         k = rng.randrange(P)
         lines.append(case([g[3], neg3, g[3], g[3], neg3, g[3], g[3]], [k] * 7, 3))
+        # scalars below 2^(c-1) put each point alone in bucket k of the lowest window, so the
+        # running sum over the buckets (from the largest down) meets chosen points:
+        p, q = g[4], g[5]
+        mp, m2p = (p[0], Q - p[1]), mul(P - 2, p)
+        lines.append(case([p, mp, q], [7, 5, 2], 4))       # running + bucket = identity
+        lines.append(case([p, p, q], [7, 5, 2], 4))        # running + bucket = 2 running
+        lines.append(case([p, m2p, q], [7, 6, 1], 4))      # partial sum + running = identity
+        lines.append(case([p, m2p, mp, p], [7, 6, 4, 3], 4))   # both, then more buckets
+        lines.append(case([p, mp], [1, 1], 2))             # one bucket, cancels
+        # the identity as a base, written (0, 0)
+        lines.append(case([None], [5], 4))
+        lines.append(case([p, None, q], [3, 9, 2**200 + 7], 5))
+        # 16 terms: the bucket trees of two windows at a time
+        for c in (3, 4, 5):
+            pts = [rng.choice(g) for _ in range(16)]
+            lines.append(case(pts, [rng.randrange(P) for _ in range(16)], c))
+        # the same with 16 terms (two groups of four buckets per window at c = 4)
+        lines.append(case([p, mp, p, p, m2p, q, mp, p, g[6], g[7], g[8], g[9], p, mp, q, q],
+                          [8, 7, 6, 5, 4, 3, 2, 1, 8, 1, 7, 2, 3, 3, 6, 6], 4))
     print("\n".join(lines))
 
 

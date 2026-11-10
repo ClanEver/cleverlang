@@ -1,7 +1,7 @@
 /* Vesta MSM: lib/crypto/vesta.clv (Clever) against zakura-pasta-curves 4.0.0's
    try_multiexp_vartime (the GLV path halo2's best_multiexp takes first), on the same
    points ([s]G for seeded s) and seeded scalars. For each size: the Clever result must equal
-   Zakura's at every window width c = 5..12; then the best width's time (best of 5) against
+   Zakura's at every window width c = 5..14; then the best width's time (best of 5) against
    Zakura's (best of 5). Single thread: run with RAYON_NUM_THREADS=1 (run.sh does). */
 #include <stdint.h>
 #include <stdio.h>
@@ -21,7 +21,7 @@ int main(int argc,char**argv){
     uint64_t x=88172645463325252ull^n;for(size_t i=0;i<4*n;i++){x^=x<<13;x^=x>>7;x^=x<<17;s[i]=x;} for(size_t i=0;i<n;i++)s[4*i+3]&=0x3fffffffffffffffull;
     rs_vesta_msm(o1,p,s,n);
     int okall=1; double bestc=1e18; int bestw=0;
-    for(uint64_t c=5;c<=12;c++){ size_t L=vesta_msm_scratch_len(n,c); uint64_t*sc=malloc(8*L);
+    for(uint64_t c=5;c<=14;c++){ size_t L=vesta_msm_scratch_len(n,c); uint64_t*sc=malloc(8*L);
       memset(o2,0,64); vesta_msm(o2,pm,8*n,s,4*n,sc,L,n,c); int ok=!memcmp(o1,o2,64); okall&=ok;
       double b=1e18; for(int r=0;r<5;r++){double t=now();for(int q=0;q<(n<4096?10:2);q++)vesta_msm(o2,pm,8*n,s,4*n,sc,L,n,c);t=(now()-t)/(n<4096?10:2);if(t<b)b=t;}
       if(b<bestc){bestc=b;bestw=c;} if(!ok)printf("  c=%llu WRONG\n",(unsigned long long)c); free(sc);}
