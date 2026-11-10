@@ -380,7 +380,7 @@ also lists the mutants only a vector caught, the likely equivalent ones and the 
 ones. Exit 5 if a mutant survived the laws and the vectors. -/
 def cmdMutate (file : String) (only : Option String) (max n seed fuel : Nat)
     (vectorFile : Option String) (noVectors all_ : Bool) (out : Option String) : IO UInt32 := do
-  let src ← try IO.FS.readFile file catch e => IO.eprintln s!"clever: cannot read {file}: {e}"; return 2
+  let src ← try Driver.loadSource file catch e => IO.eprintln s!"clever: cannot read {file}: {e}"; return 2
   let ast ← match Driver.parse src with
     | .ok a => pure a
     | .error e => IO.eprintln (Driver.formatError file e); return 1

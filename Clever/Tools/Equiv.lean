@@ -108,7 +108,7 @@ private def agree (a b : Flow.Interp.RunResult) : Bool :=
 
 /-- `clever equiv F.clv f g [--n 10000] [--seed S] [--timeout 60]`. -/
 def cmdEquiv (file fName gName : String) (n seed timeout : Nat) : IO UInt32 := do
-  let src ← try IO.FS.readFile file catch e => IO.eprintln s!"clever: cannot read {file}: {e}"; return 2
+  let src ← try Driver.loadSource file catch e => IO.eprintln s!"clever: cannot read {file}: {e}"; return 2
   let core ← match Driver.frontend src with
     | .ok c => pure c
     | .error e => IO.eprintln (Driver.formatError file e); return 1

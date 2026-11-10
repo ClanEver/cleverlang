@@ -222,7 +222,7 @@ def LawResult.json (r : LawResult) : String :=
 /-- `clever test F.clv [--law NAME] [--n 1000] [--seed S] [--json]`. Exit 0 if no law
 fails, 4 if one does, 2 if a law could not be run at all. -/
 def cmdTest (file : String) (law : Option String) (n seed : Nat) (json : Bool) : IO UInt32 := do
-  let src ← try IO.FS.readFile file catch e => IO.eprintln s!"clever: cannot read {file}: {e}"; return 2
+  let src ← try Driver.loadSource file catch e => IO.eprintln s!"clever: cannot read {file}: {e}"; return 2
   let h ← match Driver.frontend src >>= (Harness.build ·) with
     | .ok h => pure h
     | .error e => IO.eprintln (Driver.formatError file e); return 1

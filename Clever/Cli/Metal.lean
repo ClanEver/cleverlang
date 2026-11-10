@@ -38,7 +38,7 @@ def parse : List String → List String → Opts → List String × Opts
   | [], pos, o => (pos, o)
 
 def run (file : String) (o : Opts) : IO UInt32 := do
-  let src ← try IO.FS.readFile file catch e =>
+  let src ← try Driver.loadSource file catch e =>
     IO.eprintln s!"clever: cannot read {file}: {e}"
     return 2
   let proven ← match o.useProofs with

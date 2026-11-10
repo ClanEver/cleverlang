@@ -19,7 +19,7 @@ open Clever.Core
 
 /-- `clever secrets F.clv`. Exit code 1 on a compile error. -/
 def cmdSecrets (file : String) : IO UInt32 := do
-  let src ← try IO.FS.readFile file catch e => IO.eprintln s!"{file}: {e}"; return 2
+  let src ← try Driver.loadSource file catch e => IO.eprintln s!"{file}: {e}"; return 2
   let res : Except String (List Secrecy.FuncReport) := do
     let ast ← Driver.parse src
     let core ← Elab.elabProgram ast

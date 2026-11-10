@@ -48,7 +48,8 @@ PLANTED = [
 
 def section_test():
     print("== clever test")
-    for src in (LAWS, LAZY, "examples/goldilocks_contracts.clv"):
+    # mlkem768.clv imports keccak.clv: `clever test` expands imports like `clever run`
+    for src in (LAWS, LAZY, "examples/goldilocks_contracts.clv", "lib/crypto/mlkem768.clv"):
         code, out, err = sh([CLEVER, "test", src])
         check(f"{src}: every law passes", code == 0 and "FAIL" not in out and "untested law" not in out,
               out[-300:] + err)
