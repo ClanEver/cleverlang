@@ -858,6 +858,8 @@ structure Options where
   checkElisions : Bool := false
   /-- Run the linear fact engine (SPEC-v2 §1). -/
   linear : Bool := true
+  /-- Schedule straight-line regions on the C path (SPEC-v2 §6; `--opt-off sched`). -/
+  sched : Bool := true
 
 /-- One folding pass over `f`; returns the function and the trap sites it removed. -/
 def foldFunc (facts : Facts) (f : Func) : Func × List Elision :=

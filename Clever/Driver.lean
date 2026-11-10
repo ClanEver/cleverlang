@@ -6,6 +6,7 @@ import Clever.Core.ParOutline
 import Clever.Flow.Lower
 import Clever.Flow.Legalize
 import Clever.Flow.Optimize
+import Clever.Flow.Sched
 import Clever.Flow.Interp
 import Clever.Backend.C
 import Clever.Backend.Wasm
@@ -162,6 +163,8 @@ structure Built where
   elisions : List Flow.Elision := []
   /-- Why the linear engine kept each guard it saw (SPEC-v2 §1.9). -/
   linear   : Flow.Optimize.LinearLog := {}
+  /-- What the scheduler reordered, per function (SPEC-v2 §6.1, §0.3 rule 2). -/
+  sched    : List Flow.Sched.FuncLog := []
 
 /-- Core → Flow, optimized unless `optimize = false`, then legalized for target `t`.
 The interpreter target is never optimized: it stays the reference the optimized C and wasm
@@ -181,9 +184,12 @@ def buildFlow (core : Core.Program) (t : Target) (optimize : Bool := true)
     (t == .wasm) enabled (if enabled then proven else [])
   let (m, elisions, linear) ← if enabled then Flow.Optimize.optimizeFull m (t == .wasm) opts
     else pure (m, [], {})
+  -- SPEC-v2 §6: the C path only, after `Optimize` and before `Legalize`
+  let (m, sched) ← if enabled && t == .c && opts.sched then Flow.Sched.run m
+    else pure (m, [])
   let m ← Flow.Legalize.legalize t m optimize
   let m ← if enabled && t == .wasm then Flow.Optimize.cleanup m else pure m
-  pure { module := m, notes, elisions, linear }
+  pure { module := m, notes, elisions, linear, sched }
 
 def toFlow (core : Core.Program) (t : Target) (optimize : Bool := true)
     (proven : List (String × Nat × String) := []) (opts : Flow.Optimize.Options := {}) :

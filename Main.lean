@@ -64,6 +64,8 @@ structure Opts where
   /-- `--check-elisions` (SPEC-v2 §1.7): keep every guard the linear engine removes as an
   assumption that a test build checks. -/
   checkElisions : Bool := false
+  /-- `--opt-off sched` (SPEC-v2 §6.1, §7.2): no scheduling on the C path. -/
+  sched : Bool := true
 
 /-- Split `-o path` / `--target t` / `--calls file` / `--no-opt` / `--via-c` / `--direct` options from
 positional arguments. -/
@@ -79,6 +81,7 @@ where
     | "--direct" :: rest, pos, o => go rest pos { o with direct := true }
     | "--use-proofs" :: m :: rest, pos, o => go rest pos { o with useProofs := some m }
     | "--check-elisions" :: rest, pos, o => go rest pos { o with checkElisions := true }
+    | "--opt-off" :: "sched" :: rest, pos, o => go rest pos { o with sched := false }
     | a :: rest, pos, o => go rest (pos ++ [a]) o
     | [], pos, o => (pos, o)
 
@@ -244,9 +247,9 @@ def cmdLean (file : String) (out calls : Option String) : IO UInt32 := do
     emitWith file out (Driver.compileLeanWithCalls · name (text.splitOn "\n"))
 
 def mainCompiler (argv : List String) : IO UInt32 := do
-  let (pos, { out, target, calls, optimize, viaC, direct, useProofs, checkElisions }) :=
+  let (pos, { out, target, calls, optimize, viaC, direct, useProofs, checkElisions, sched }) :=
     parseOpts argv
-  let opts : Flow.Optimize.Options := { checkElisions }
+  let opts : Flow.Optimize.Options := { checkElisions, sched }
   match pos with
   | ["check", file] => cmdCheck file
   | "run" :: file :: fnName :: args => cmdRun file fnName args target optimize useProofs opts
