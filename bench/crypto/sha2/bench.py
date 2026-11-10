@@ -29,7 +29,8 @@ not be compared.
 
 `--variant label=F.clv` adds another Clever source for the same algorithm (the export name
 is taken from the algorithm) so that two versions of the code can be compared in one run;
-the file name must contain the algorithm name.
+the file name must contain the algorithm name. `--checkout label=DIR` adds the clever row
+built from another checkout: its compiler (DIR/.lake/build/bin/clever) and its sources.
 """
 import argparse
 import json
@@ -74,6 +75,7 @@ def main(argv):
     ap.add_argument("--clever", default=os.path.join(ROOT, ".lake", "build", "bin", "clever"))
     ap.add_argument("--cc", default=os.environ.get("CC", "clang"))
     ap.add_argument("--variant", action="append", default=[], metavar="LABEL=F.clv")
+    ap.add_argument("--checkout", action="append", default=[], metavar="LABEL=DIR")
     ap.add_argument("--openssl", default="/opt/homebrew/opt/openssl@3")
     ap.add_argument("--no-rust", action="store_true")
     ap.add_argument("--json", default=None)
@@ -88,19 +90,24 @@ def main(argv):
     # ---- build: one object or library per implementation, one executable per algorithm
     impls = []  # (label, {algo: (symbol, [link inputs])})
     base_flags = ["-O3"] + DEFAULT_ARCH
-    clever = [("clever", None, base_flags), ("clever native", None, ["-O3", "-mcpu=native"])]
+    clever = [("clever", None, base_flags, o.clever, ROOT),
+              ("clever native", None, ["-O3", "-mcpu=native"], o.clever, ROOT)]
     for v in o.variant:
         label, path = v.split("=", 1)
-        clever.append((label, path, base_flags))
-    for label, path, cflags in clever:
+        clever.append((label, path, base_flags, o.clever, ROOT))
+    for v in o.checkout:
+        label, tree = v.split("=", 1)
+        tree = os.path.abspath(tree)
+        clever.append((label, None, base_flags, os.path.join(tree, ".lake", "build", "bin", "clever"), tree))
+    for label, path, cflags, compiler, tree in clever:
         per = {}
         for a in algos:
             if path is not None and a not in os.path.basename(path):
                 continue
-            src = path or os.path.join(ROOT, "lib", "crypto", a + ".clv")
+            src = path or os.path.join(tree, "lib", "crypto", a + ".clv")
             tag = label.replace(" ", "_")
             cfile = os.path.join(OUT, f"{a}_{tag}.c")
-            sh([o.clever, "c", src, "-o", cfile])
+            sh([compiler, "c", src, "-o", cfile])
             obj = os.path.join(OUT, f"{a}_{tag}.o")
             sh([o.cc, "-std=c11", *cflags, "-c", cfile, "-o", obj])
             per[a] = (a, [obj])

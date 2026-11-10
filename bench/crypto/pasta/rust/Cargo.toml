@@ -11,6 +11,7 @@ crate-type = ["staticlib"]
 pasta_curves = { version = "=4.0.0", package = "zakura-pasta-curves", default-features = false, features = ["default", "deferred", "glv", "multicore", "aarch64-asm"] }
 ff = { version = "0.14", default-features = false }
 group = { version = "0.14", default-features = false }
+rayon = "1.12"
 
 [features]
 portable = []

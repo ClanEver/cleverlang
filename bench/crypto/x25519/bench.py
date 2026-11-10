@@ -23,7 +23,12 @@ faster in at least two thirds of the rounds, loss above 1.05, tie otherwise. The
 shared: the load average at the start is printed, and numbers from different runs are not
 comparable.
 
+`--checkout LABEL=DIR` adds the same Clever builds made from another checkout (its compiler
+DIR/.lake/build/bin/clever and its copy of the source), labelled LABEL and LABEL native, to
+compare two versions of the code and compiler in one alternating run.
+
   python3 bench/crypto/x25519/bench.py [--samples 15] [--only x25519] [--json out.json]
+                                       [--checkout pre-v2=../cleverlang-base]
 """
 import argparse
 import json
@@ -93,6 +98,8 @@ def main(argv):
     ap.add_argument("--cc", default=os.environ.get("CC", "clang"))
     ap.add_argument("--no-awslc", action="store_true", help="leave the assembly reference out")
     ap.add_argument("--json", default=None)
+    ap.add_argument("--checkout", action="append", default=[], metavar="LABEL=DIR",
+                    help="also build the Clever rows from another checkout (repeatable)")
     o = ap.parse_args(argv)
     if o.samples < 7:
         ap.error("at least 7 samples")
@@ -111,15 +118,29 @@ def main(argv):
     if any(w[0] == "ed25519" for w in work):
         write_ed25519_vectors(os.path.join(OUT, "ed25519_vectors.h"))
     exes = {}
-    for key, _, source, driver, sym, _ in work:
-        cfile = os.path.join(OUT, key + ".c")
-        sh([o.clever, "c", os.path.join(ROOT, source), "-o", cfile])
+    # (row label suffix, compiler, checkout root)
+    trees = [("", o.clever, ROOT)]
+    for spec in o.checkout:
+        label, _, tree = spec.partition("=")
+        tree = os.path.abspath(tree)
+        trees.append((label, os.path.join(tree, ".lake", "build", "bin", "clever"), tree))
+    clever_rows = []
+    for tlabel, _, _ in trees:
         for label, flags in CLEVER_BUILDS:
-            obj = os.path.join(OUT, f"{key}-{slug(label)}.o")
-            sh([o.cc, "-std=c11", "-O3", *flags, "-c", cfile, "-o", obj])
-            exe = os.path.join(OUT, f"{key}-{slug(label)}")
-            sh([o.cc, "-O2", f"-I{OUT}", f"-DFN={sym}", os.path.join(DIR, driver), obj, "-o", exe])
-            exes[(key, label)] = exe
+            row = label if not tlabel else (tlabel + label[len("Clever"):])
+            clever_rows.append((row, flags, tlabel))
+    for key, _, source, driver, sym, _ in work:
+        for tlabel, clever, tree in trees:
+            cfile = os.path.join(OUT, f"{key}{'-' + slug(tlabel) if tlabel else ''}.c")
+            sh([clever, "c", os.path.join(tree, source), "-o", cfile])
+            for row, flags, rt in clever_rows:
+                if rt != tlabel:
+                    continue
+                obj = os.path.join(OUT, f"{key}-{slug(row)}.o")
+                sh([o.cc, "-std=c11", "-O3", *flags, "-c", cfile, "-o", obj])
+                exe = os.path.join(OUT, f"{key}-{slug(row)}")
+                sh([o.cc, "-O2", f"-I{OUT}", f"-DFN={sym}", os.path.join(DIR, driver), obj, "-o", exe])
+                exes[(key, row)] = exe
         for label, _, _, _, prefix in builds:
             exe = os.path.join(OUT, f"{key}-{slug(label)}")
             sh([o.cc, "-O2", f"-I{OUT}", f"-DFN={prefix}_{sym}", os.path.join(DIR, driver), libs[label], "-o", exe])
@@ -129,7 +150,7 @@ def main(argv):
     print(f"load average at start: {load[0]:.1f} {load[1]:.1f} {load[2]:.1f} (shared machine: noisy)")
     print(f"toolchains: {sh([o.cc, '--version']).splitlines()[0]}; {sh(['rustc', '--version'], cwd=os.path.join(DIR, 'rust')).strip()}")
     report = {"load": load, "samples": o.samples, "rows": []}
-    names = [n for n, _ in CLEVER_BUILDS] + [b[0] for b in builds]
+    names = [r for r, _, _ in clever_rows] + [b[0] for b in builds]
     for key, title, _, _, _, iters in work:
         iters = o.iters or iters
         times = {n: [] for n in names}
@@ -147,19 +168,20 @@ def main(argv):
             sys.exit(f"{title}: results differ: {sums}")
         print(f"\n{title}: {iters} calls per sample, {o.samples} samples, checksum {sums[names[0]][:16]}")
         med = {n: statistics.median(times[n]) for n in names}
-        print(f"  {'implementation':<14} {'median ns':>10} {'fastest ns':>11}")
+        print(f"  {'implementation':<20} {'median ns':>10} {'fastest ns':>11}")
         for n in names:
-            print(f"  {n:<14} {med[n]:>10.0f} {min(times[n]):>11.0f}")
-        print(f"  {'Clever build':<14} {'baseline':<13} {'paired ratio':>12} {'fastest ratio':>14} {'rounds won':>11}   verdict")
-        for cn, _ in CLEVER_BUILDS:
-            for bn in [b[0] for b in builds]:
+            print(f"  {n:<20} {med[n]:>10.0f} {min(times[n]):>11.0f}")
+        print(f"  {'Clever build':<14} {'baseline':<20} {'paired ratio':>12} {'fastest ratio':>14} {'rounds won':>11}   verdict")
+        others = [r for r, _, t in clever_rows if t]
+        for cn in [r for r, _, t in clever_rows if not t]:
+            for bn in others + [b[0] for b in builds]:
                 ratios = [c / b for c, b in zip(times[cn], times[bn])]
                 pm = statistics.median(ratios)
                 won = sum(1 for r in ratios if r < 1)
                 verdict = ("win" if pm < 0.95 and won * 3 >= len(ratios) * 2 else
                            "loss" if pm > 1.05 else "tie")
                 fr = min(times[cn]) / min(times[bn])
-                print(f"  {cn:<14} {bn:<13} {pm:>11.3f}x {fr:>13.3f}x {won:>8}/{len(ratios):<2}   {verdict}")
+                print(f"  {cn:<14} {bn:<20} {pm:>11.3f}x {fr:>13.3f}x {won:>8}/{len(ratios):<2}   {verdict}")
                 report["rows"].append({"workload": key, "clever": cn, "baseline": bn,
                                        "clever_ns": med[cn], "baseline_ns": med[bn],
                                        "paired_ratio": pm, "fastest_ratio": fr, "won": won,

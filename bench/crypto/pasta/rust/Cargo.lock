@@ -200,6 +200,7 @@ version = "0.1.0"
 dependencies = [
  "ff",
  "group",
+ "rayon",
  "zakura-pasta-curves",
 ]
 

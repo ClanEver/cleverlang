@@ -139,3 +139,36 @@ pub extern "C" fn rs_vesta_prepared_bench(out: *mut u64, points: *const u64, sca
     }
     ns
 }
+
+/// One MSM between two calls of `mark` (bench/crypto/pasta/one.c raises SIGUSR1 there, so
+/// bench/crypto/pasta/icount.c counts only the MSM). Inputs are converted before the first
+/// mark, and preparation (`prepared` != 0: Zakura's fixed-base path) too. The MSM runs in a
+/// one-thread rayon pool that uses the calling thread, so a tracer of that thread sees all
+/// of its instructions. Returns 1 if the sum is the identity.
+#[no_mangle]
+pub extern "C" fn rs_vesta_msm_marked(out: *mut u64, points: *const u64, scalars: *const u64,
+                                      n: usize, prepared: u32, mark: extern "C" fn()) -> u32 {
+    let bases: Vec<vesta::Affine> = (0..n).map(|i| load_point(unsafe { points.add(8 * i) })).collect();
+    let coeffs: Vec<Fp> = (0..n).map(|i| load_p(unsafe { scalars.add(4 * i) })).collect();
+    let pool = rayon::ThreadPoolBuilder::new().num_threads(1).use_current_thread().build()
+        .expect("one-thread pool");
+    let r = pool.install(|| {
+        if prepared != 0 {
+            let prep = vesta::Point::try_prepare_zero_check(&bases).expect("prepared path");
+            mark();
+            let r = prep.multiexp_with_terms_vartime(&coeffs, &[]);
+            mark();
+            r
+        } else {
+            mark();
+            let r = vesta::Point::try_multiexp_vartime(&coeffs, &bases).expect("GLV path");
+            mark();
+            r
+        }
+    });
+    if bool::from(r.is_identity()) { return 1; }
+    let c = r.to_affine().coordinates().unwrap();
+    store_q(out, *c.x());
+    store_q(unsafe { out.add(4) }, *c.y());
+    0
+}
