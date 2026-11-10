@@ -4,8 +4,25 @@ This file is the single source of truth for Clever's performance claims. It repl
 `BENCH.md`, `WASM-PERFORMANCE.md` and `LAZY-FIELD-EXPERIMENT.md`; what those found is
 summarized under [History](#history), and their raw data is in `docs/perf/history/`.
 
-**Vesta MSM:** see [docs/perf/VESTA-GAP.md](perf/VESTA-GAP.md) for where the gap to Zakura is and
-the plan; measure on the macOS host, not in the Linux VM (its `-mcpu=native` is `generic`).
+**Crypto after SPEC-v2** ([docs/perf/SOTA.md](perf/SOTA.md), OrbStack Linux VM on M5 Max,
+2026-11-10, one alternating run per workload, before/after in the same session):
+
+| Workload | Against | Result |
+|---|---|---|
+| Vesta MSM, 256 / 2,048 / 16,384 terms | Zakura generic GLV multiexp | 0.79x / 0.82x / 0.79x: **win** (pre-v2 code: 1.18x / 1.09x / 1.01x) |
+| Vesta MSM, generic | Zakura's prepared fixed-base path (a different, better algorithm) | 1.41x / 1.24x: loss; Clever's own fixed-base MSM 0.95x / 0.94x |
+| Pasta field multiply / square latency | Zakura aarch64 assembly | tie / 0.94x win |
+| Pasta field multiply throughput | Zakura aarch64 assembly | 1.13x **loss** (the scheduling pass; 1.01x without it) |
+| X25519 | dalek, AWS-LC asm | 0.64x, 0.84x: **win** |
+| Ed25519 verify | dalek, AWS-LC asm | 1.08x **loss**, 0.84x win |
+| SHA-256 / SHA-512, 1 MiB | Rust sha2 hw, OpenSSL | tie / tie (SHA-512 3-4% behind in every round) |
+
+The SPEC-v2 rewrite made vesta.clv, pasta.clv and x25519.clv shorter (1,117 -> 941, 314 ->
+254 and 415 -> 275 lines, plus a shared 161-line safegcd module) without slowing them. The VM
+compiles `-mcpu=native` for the generic aarch64 target and has no cycle counter; for the
+Vesta MSM on the M5 itself see [docs/perf/VESTA-GAP.md](perf/VESTA-GAP.md) (host numbers).
+
+The verdict below is the original Poseidon2 study.
 
 ## Verdict
 

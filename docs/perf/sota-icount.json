@@ -1,0 +1,14 @@
+{
+ "machine": "OrbStack Linux VM (aarch64)",
+ "n": 2048,
+ "c": 10,
+ "instructions": {
+  "Clever": 97074117,
+  "main-before": 98246496,
+  "pre-v2": 100732545,
+  "-linear": 94116098,
+  "-sched": 81790829,
+  "Zakura": 79568926,
+  "Zakura prepared": 50948775
+ }
+}
