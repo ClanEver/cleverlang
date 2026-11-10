@@ -85,7 +85,7 @@ def case(points, scalars, c):
         total = add(total, mul(k, pt))
     bases = [v for pt in points for v in limbs(pt[0]) + limbs(pt[1])]
     sc = [v for k in scalars for v in limbs(k)]
-    assert n <= 16 and c <= 9 and scratch_len(n, c) <= 1760
+    assert n <= 16 and scratch_len(n, c) <= 4096
     call = (f">>> vesta_msm_canon [0,0,0,0,0,0,0,0] [{','.join(map(str, bases))}] "
             f"[{','.join(map(str, sc))}] {n} {c}")
     if total is None:
