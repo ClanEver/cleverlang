@@ -1,0 +1,4 @@
+// SPEC-v3 §3.7: a measure is defined before the recursion is, so it cannot call a member
+// of its own recursive group (in v3 it calls no function at all).
+export fun f(n: U64): U64 decreases (g(n)) = if (n == 0u64) 0u64 else g(n - 1u64)
+export fun g(n: U64): U64 decreases (n) = if (n == 0u64) 0u64 else f(n - 1u64)

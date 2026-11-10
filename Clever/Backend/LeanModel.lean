@@ -71,7 +71,12 @@ end <moduleName>
   call with Core `Value` arguments.
 * **Externs** are `opaque` (uninterpreted in proofs; `#eval` reports `trap: unreachable`).
 
-Unsupported (reported as errors): recursive functions (they would need a termination proof).
+* **Recursion** (SPEC-v3 §3.7): a recursive group is emitted after its measures
+  `f.measure params : Nat` (lexicographic components packed into one number); every call
+  into the group is `if _hrec : g.measure args < f.measure params then g args else throw
+  Trap.recMeasure`, the definitions end with `termination_by f.measure params` and
+  `decreasing_by all_goals assumption`, so Lean checks termination from the same guard the
+  interpreter runs; a group of several functions is a `mutual` block.
 -/
 
 namespace Clever.Backend.LeanModel
@@ -429,6 +434,11 @@ structure FCtx where
   /-- Lines to run before a `break`: the write-back of the innermost loop's `&mut` chunks
   when it is a chunk loop (SPEC-v2 §5.3). -/
   brk       : List DoS := []
+  /-- The recursive group of the function (`Func.recGroup`, SPEC-v3 §3.7): a call to a
+  member is guarded by the measure comparison that Lean's `decreasing_by` uses. -/
+  recGroup  : List String := []
+  /-- The function's own measure applied to its parameters (`f.measure p1 .. pn`). -/
+  selfMeasure : String := ""
 
 def FCtx.local (fc : FCtx) (n : String) : String :=
   match fc.locals.lookup n with
@@ -948,6 +958,12 @@ partial def compileCall (fc : FCtx) (ty : Ty) (callee : String) (args : List Cal
   let (lines, ts) ← seqCEs ces.toList
   let callTerm := if ts.isEmpty then sig.lname
     else s!"({sig.lname} {" ".intercalate (ts.map (·.term))})"
+  -- SPEC-v3 §3.7: a call into the recursive group runs only when the callee's measure on
+  -- the arguments is below the caller's; `_hrec` is what `decreasing_by` uses
+  let callTerm := if !fc.recGroup.contains callee then callTerm else
+    let m := if ts.isEmpty then s!"{sig.lname}.measure"
+      else s!"({sig.lname}.measure {" ".intercalate (ts.map (·.term))})"
+    s!"(if _hrec : {m} < {fc.selfMeasure} then {callTerm} else throw Trap.recMeasure)"
   let comps := resultTys ty sig.params
   let n := comps.length
   if n == 0 then
@@ -1146,8 +1162,8 @@ partial def toPureTerm (ind : String) : List DoS → Option (List String)
     some ([ind ++ s!"if {c} then"] ++ a ++ [ind ++ "else"] ++ b)
   | _ => none
 
-/-- Emit one function. -/
-def emitFunc (env : Env) (f : Func) : Except String String := do
+/-- Emit one function (without its termination clauses). -/
+def emitFuncBody (env : Env) (f : Func) : Except String String := do
   let some sig := env.sig? f.name | throw s!"LeanModel: internal error ({f.name})"
   let comps := resultTys f.ret f.params
   let resTy := tupleTy env comps
@@ -1177,8 +1193,12 @@ def emitFunc (env : Env) (f : Func) : Except String String := do
   | some body =>
     let s := f.requires.foldl (fun s r => sumExpr s r.clause) (sumExpr {} body)
     let locals := localNames env (f.params.map (·.name) ++ s.binders)
+    let selfArgs := " ".intercalate (f.params.map fun p => (locals.lookup p.name).getD p.name)
+    let selfMeasure := if f.params.isEmpty then s!"{sig.lname}.measure"
+      else s!"({sig.lname}.measure {selfArgs})"
     let fc : FCtx := { env, locals, assigned := s.assigned,
-                       mutParams := f.params.filter (·.mode == .refMut), retTy := f.ret }
+                       mutParams := f.params.filter (·.mode == .refMut), retTy := f.ret,
+                       recGroup := f.recGroup, selfMeasure }
     -- the `requires` clauses first, in order: a false one traps `contract` (v1 §6.3)
     let act : CM CE := do
       let mut req : List DoS := []
@@ -1214,6 +1234,42 @@ def emitFunc (env : Env) (f : Func) : Except String String := do
     let opener := if sig.mayTrap then "do" else "Id.run do"
     return doc ++ header ++ " " ++ opener ++ "\n" ++
       renderBody "  " (prologue ++ ce.lines ++ final) ++ "\n"
+
+/-- SPEC-v3 §3.7: `f.measure params : Nat`, the lexicographic `decreases (m1, .., mk)`
+of a recursive function as one number, `m1 * 2^(w2+..+wk) + .. + mk` (each component is
+below `2^wi`, so the numeric order is the lexicographic one). A measure cannot trap
+(`Recursion.measureProblem`), so it is a plain term. -/
+def emitMeasure (env : Env) (f : Func) : Except String String := do
+  let some sig := env.sig? f.name | throw s!"LeanModel: internal error ({f.name})"
+  let s := f.decreases.foldl (fun s m => sumExpr s m) {}
+  let locals := localNames env (f.params.map (·.name) ++ s.binders)
+  let fc : FCtx := { env, locals, assigned := [], mutParams := [], retTy := f.ret }
+  let comps ← f.decreases.mapM fun m => do
+    let (c, _) ← (compileExpr fc m).run 0
+    let some t := letsTerm? c.lines c.term
+      | throw s!"LeanModel: the measure of `{f.name}` is not a pure term"
+    pure (t, (m.ty.width?.map (·.bits)).getD 64)
+  let rec weigh : List (String × Nat) → List String
+    | [] => []
+    | (t, _) :: rest =>
+      let sh := rest.foldl (fun a (_, w) => a + w) 0
+      (if sh == 0 then s!"({t}).toNat" else s!"({t}).toNat * 2 ^ {sh}") :: weigh rest
+  let body := if comps.isEmpty then "0" else " + ".intercalate (weigh comps)
+  let bs := binderStr env locals f.params
+  pure s!"/-- The `decreases` measure of `{f.name}` (SPEC-v3 §3.7). -/\n\
+    def {sig.lname}.measure{if bs.isEmpty then "" else " " ++ bs} : Nat :=\n  {body}\n"
+
+/-- Emit one function; a recursive one ends with its termination proof (SPEC-v3 §3.7):
+`termination_by` its measure, `decreasing_by` the `_hrec` hypothesis of each guarded call. -/
+def emitFunc (env : Env) (f : Func) : Except String String := do
+  let body ← emitFuncBody env f
+  if f.recGroup.isEmpty || f.body.isNone then return body
+  let some sig := env.sig? f.name | throw s!"LeanModel: internal error ({f.name})"
+  let s := f.requires.foldl (fun s r => sumExpr s r.clause) ((f.body.map (sumExpr {})).getD {})
+  let locals := localNames env (f.params.map (·.name) ++ s.binders)
+  let args := " ".intercalate (f.params.map fun p => (locals.lookup p.name).getD p.name)
+  pure (body ++ s!"termination_by {sig.lname}.measure{if args.isEmpty then "" else " " ++ args}\n" ++
+    "decreasing_by all_goals assumption\n")
 
 /-- Re-indent captured proof text: the first line is already trimmed; continuation lines keep
 their indentation relative to the least-indented one. -/
@@ -1797,12 +1853,23 @@ def buildEnv (p : Program) (moduleName : String) : Except String (Env × List Fu
   for (fn, s) in sums do
     for c in s.calls do
       unless (p.findFunc? c).isSome do throw s!"LeanModel: `{fn}` calls unknown function `{c}`"
-  let order ← topoSort (p.funcs.map (·.name)) deps "function"
+  -- a recursive group (SPEC-v3 §3.7) is one node, named by its first member
+  let groupOf (n : String) : List String :=
+    match p.findFunc? n with
+    | some f => if f.recGroup.isEmpty then [n] else f.recGroup
+    | none => [n]
+  let repOf (n : String) : String := (groupOf n).headD n
+  let reps := (p.funcs.map (repOf ·.name)).eraseDups
+  let repDeps (r : String) : List String :=
+    ((groupOf r).flatMap deps |>.map repOf).filter (· != r)
+  let repOrder ← topoSort reps repDeps "function"
+  let order := repOrder.flatMap groupOf
   let mut sigs : List FnSig := []
   for n in order do
     let some f := p.findFunc? n | throw s!"LeanModel: internal error ({n})"
     let s := (sums.lookup n).getD {}
-    let mayTrap := f.isExtern || s.traps || !f.requires.isEmpty ||
+    -- a recursive function traps when a measure does not decrease
+    let mayTrap := f.isExtern || s.traps || !f.requires.isEmpty || !f.recGroup.isEmpty ||
       s.calls.any fun c => ((sigs.find? (·.name == c)).map (·.mayTrap)).getD true
     sigs := sigs ++ [{ name := n, lname := (gnames.lookup n).getD (quoteIdent n),
                        params := f.params, ret := f.ret, mayTrap, isExtern := f.isExtern }]
@@ -1917,7 +1984,21 @@ def modelParts (p : Core.Program) (moduleName : String) : Except String ModelPar
 " ++ emitCodec env d else "")
   let consts := p.consts.map fun c =>
     s!"/-- Clever: `const {c.name}: {c.ty}` -/\ndef {env.gname c.name} : {tyStr env c.ty} :=\n  {valueTerm env c.value}\n"
-  let fs ← funcs.mapM (emitFunc env)
+  -- a recursive group: the measures first, then the members (in a `mutual` block when
+  -- there are several)
+  let mut fs : List String := []
+  let mut done : List String := []
+  for f in funcs do
+    if done.contains f.name then continue
+    if f.recGroup.isEmpty then
+      fs := fs ++ [← emitFunc env f]
+      continue
+    let members := f.recGroup.filterMap fun n => funcs.find? (·.name == n)
+    done := done ++ f.recGroup
+    let ms ← members.mapM (emitMeasure env)
+    let bodies ← members.mapM (emitFunc env)
+    if members.length == 1 then fs := fs ++ ms ++ bodies
+    else fs := fs ++ ms ++ ["mutual\n" ++ "\n".intercalate bodies ++ "end\n"]
   let laws ← p.laws.mapM (emitLaw env)
   let ens ← p.funcs.flatMapM fun f => f.ensures.zipIdx.mapM fun (e, k) => emitEnsures env f k e
   let laws := laws ++ ens
@@ -1936,6 +2017,12 @@ def modelParts (p : Core.Program) (moduleName : String) : Except String ModelPar
   let unprovedDecls := (laws.filter (·.unproved)).map (·.lean)
   let unprovedList := if unprovedDecls.isEmpty then "none" else ", ".intercalate unprovedDecls
   let primPrelude := Prim.leanPrelude feat.prims
+  -- SPEC-v3 §3.7: `Trap.recMeasure` only in models of recursive programs, so the prelude
+  -- of every other program is unchanged
+  let prelude := if !p.funcs.any (!·.recGroup.isEmpty) then prelude else
+    (prelude.replace "| overlap | measure\n  deriving" "| overlap | measure | recMeasure\n  deriving").replace
+      ".measure => \"loop measure did not decrease\"\n"
+      ".measure => \"loop measure did not decrease\"\n  | .recMeasure => \"recursion measure did not decrease\"\n"
   let prelude := prelude ++
     (if feat.contracts then "\n" ++ preludeContracts else "") ++
     (if feat.signed then "\n" ++ preludeSigned else "") ++

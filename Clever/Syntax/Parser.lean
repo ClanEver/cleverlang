@@ -759,9 +759,23 @@ def parseFun (start : Pos) (isExport isExtern : Bool) (isInline : Bool := false)
   let ret ← if rt.tok == .colon then do jumpTo (rk + 1); some <$> parseType else pure none
   let mut reqs : Array (Pos × Expr) := #[]
   let mut enss : Array EnsuresDecl := #[]
+  let mut dec : List Expr := []
+  let mut decPos : Pos := {}
   repeat
     let (c, k) ← peekPastNl
     match c.tok with
+    | .ident "decreases" =>
+      -- SPEC-v3 §3.7: `decreases (m)` or `decreases (m1, m2)` (lexicographic)
+      if !dec.isEmpty then failAt c.pos s!"`{name}` has two `decreases` clauses"
+      jumpTo (k + 1)
+      let lp ← peek
+      unless lp.tok == .lparen do
+        failAt lp.pos "expected `(` after `decreases`: `decreases (m)` or `decreases (m1, m2)`"
+      let m ← parseExpr
+      dec := match m with
+        | .tuple _ es => es
+        | e => [e]
+      decPos := c.pos
     | .ident "requires" =>
       jumpTo (k + 1)
       skipNls
@@ -784,7 +798,8 @@ def parseFun (start : Pos) (isExport isExtern : Bool) (isInline : Bool := false)
   if isExtern then
     if n.tok == .lbrace || n.tok == .assign then
       failAt n.pos s!"`extern fun {name}` cannot have a body"
-    return { pos := start, name, params, ret, body := .none, isExport, isExtern, requires, ensures }
+    return { pos := start, name, params, ret, body := .none, isExport, isExtern, requires, ensures,
+             decreases := dec, decreasesPos := decPos }
   let body ← match n.tok with
     | .assign =>
       jumpTo (j + 1)
@@ -797,7 +812,8 @@ def parseFun (start : Pos) (isExport isExtern : Bool) (isInline : Bool := false)
       pure (FunBody.block p ss)
     | _ => failAt n.pos s!"expected `=` or `{"{"}` to start the body of `{name}`, got \
         {n.tok.describe}"
-  return { pos := start, name, params, ret, body, isExport, isExtern, isInline, requires, ensures }
+  return { pos := start, name, params, ret, body, isExport, isExtern, isInline, requires, ensures,
+           decreases := dec, decreasesPos := decPos }
 
 def parseLaw : P LawDecl := do
   let t ← bump

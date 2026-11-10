@@ -277,6 +277,11 @@ structure FunDecl where
   hw       : Option String := none
   /-- `const fun` (v2 §3.1): may also be evaluated at compile time. -/
   isConst  : Bool := false
+  /-- `decreases (m)` / `decreases (m1, m2)` (SPEC-v3 §3.7): the termination measure of a
+  recursive function, lexicographic over the components; `[]` when absent. -/
+  decreases : List Expr := []
+  /-- Position of the `decreases` keyword. -/
+  decreasesPos : Pos := {}
   deriving Repr, BEq, Inhabited
 
 /-- `law name(params): claim  proof by <tactics>`. `claim` must elaborate to `Bool`.

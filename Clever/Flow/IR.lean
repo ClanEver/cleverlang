@@ -1,6 +1,7 @@
 import Clever.Flow.Base
 import Clever.Prim
 import Clever.Syntax.Token
+import Std.Data.HashMap
 
 /-!
 # Clever.Flow.IR — Flow, the structured low-level IR
@@ -152,6 +153,8 @@ inductive TrapReason where
   | overlap
   /-- A `while` measure did not decrease (v2 §5.2). -/
   | measure
+  /-- A recursive call's `decreases` measure did not decrease (SPEC-v3 §3.7). -/
+  | recMeasure
   deriving Repr, BEq, Inhabited, DecidableEq
 
 def TrapReason.toString : TrapReason → String
@@ -161,6 +164,7 @@ def TrapReason.toString : TrapReason → String
   | .contract => "precondition failed"
   | .overlap => "overlapping borrows"
   | .measure => "loop measure did not decrease"
+  | .recMeasure => "recursion measure did not decrease"
 
 instance : ToString TrapReason := ⟨TrapReason.toString⟩
 
@@ -397,6 +401,39 @@ partial def siteIds (xs : List Inst) : List Nat := xs.flatMap fun i => match i w
   | .block _ b | .loop _ b => siteIds b
   | .ite _ t e => siteIds t ++ siteIds e
   | _ => []
+
+/-- The callees named in `xs`, in order. -/
+partial def callees (xs : List Inst) : List String := xs.flatMap fun i => match i with
+  | .call _ _ c _ => [c]
+  | .block _ b | .loop _ b => callees b
+  | .ite _ t e => callees t ++ callees e
+  | _ => []
+
+/-- A function of `m` that can call itself (directly or through others), if any: recursion
+(SPEC-v3 §3.7), which the frozen reference wasm emitter does not support. -/
+partial def Module.recursiveFunc? (m : Module) : Option String := Id.run do
+  let names := m.funcs.map (·.name)
+  let succ : Std.HashMap String (List String) :=
+    m.funcs.foldl (fun h f => h.insert f.name ((callees f.body).filter names.contains)) {}
+  -- depth-first search with colours: 1 = on the stack, 2 = finished; a back edge is a cycle
+  let mut colour : Std.HashMap String Nat := {}
+  for root in names do
+    if colour.contains root then continue
+    let mut stack : List (String × List String) := [(root, succ.getD root [])]
+    colour := colour.insert root 1
+    while true do
+      match stack with
+      | [] => break
+      | (v, []) :: rest => colour := colour.insert v 2; stack := rest
+      | (v, w :: ws) :: rest =>
+        stack := (v, ws) :: rest
+        match colour.get? w with
+        | some 1 => return some w
+        | some _ => pure ()
+        | none =>
+          colour := colour.insert w 1
+          stack := (w, succ.getD w []) :: stack
+  return none
 
 /-- An expansion instruction (`Prim.expand?`) as the Flow instruction it stands for. -/
 def xinst : Prim.XInst → Inst

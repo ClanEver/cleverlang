@@ -388,7 +388,8 @@ def signatures(src):
         if rm and rm.group(1).strip() in ("requires", "ensures"):
             rm = None
         if rm:
-            ret = rm.group(1).strip()
+            # `: T decreases (m) = ..` (SPEC-v3 §3.7): the clause is not part of the type
+            ret = re.split(r"\s+(?:decreases|requires|ensures)\b", rm.group(1).strip())[0]
         else:
             em = re.match(r"\s*(=|\{|\n|$)", rest)
             # block body (or extern without result): Unit; expression body: inferred (unknown)

@@ -1,0 +1,3 @@
+// SPEC-v3 §3.7: a `decreases` measure on a function that is not recursive would never be
+// checked; it is an error rather than silently ignored.
+export fun twice(n: U64): U64 decreases (n) = n + n

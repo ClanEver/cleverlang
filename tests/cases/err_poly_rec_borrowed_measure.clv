@@ -1,0 +1,2 @@
+// SPEC-v3 §3.7: a measure reads by-value scalar parameters only.
+export fun f(n: &U64): U64 decreases (n) = 0u64

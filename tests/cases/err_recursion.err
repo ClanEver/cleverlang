@@ -1,1 +1,1 @@
-err_recursion.clv:2:
+err_recursion.clv:3:64: `fact` calls itself

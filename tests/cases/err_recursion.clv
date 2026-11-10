@@ -1,2 +1,3 @@
-// v0 functions are total: a function may not call itself (calls.clv has the loop form).
+// SPEC-v3 §3.7: recursion needs a structural argument or `decreases (..)` (poly_rec_measure.clv
+// has the justified form; calls.clv the loop form).
 export fun fact(n: U64): U64 = if (n == 0) { 1u64 } else { n * fact(n - 1) }

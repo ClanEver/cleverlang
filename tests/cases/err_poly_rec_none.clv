@@ -1,0 +1,2 @@
+// SPEC-v3 §3.7: a recursive function needs a structural argument or `decreases (..)`.
+export fun fact(n: U64): U64 = if (n == 0u64) 1u64 else n * fact(n - 1u64)

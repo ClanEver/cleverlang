@@ -231,6 +231,7 @@ def reasonName : Flow.TrapReason → String
   | .badShift => "shift" | .unreachable => "unreachable" | .contract => "precondition"
   | .overlap => "overlap"
   | .measure => "measure"
+  | .recMeasure => "recursion measure"
 
 def countBy (xs : List String) : String :=
   let names := xs.eraseDups

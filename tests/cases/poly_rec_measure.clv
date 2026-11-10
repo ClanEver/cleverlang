@@ -1,0 +1,45 @@
+// Recursion justified by a measure (SPEC-v3 §3.7): `decreases (m)` after the signature.
+// At every recursive call the callee's measure on the new arguments must be strictly
+// below the caller's measure on its own parameters, or the call traps
+// `recursion measure did not decrease`. The check runs after the arguments are evaluated
+// and before the call.
+
+// Euclid: the measure is the second argument
+export fun gcd(a: U64, b: U64): U64 decreases (b) = if (b == 0u64) a else gcd(b, a % b)
+
+// factorial with a checked product: overflow traps before the next call returns
+export fun fact(n: U64): U64 decreases (n) = if (n == 0u64) 1u64 else n * fact(n - 1u64)
+
+// declared before its helper: declaration order never matters
+export fun sumTo(n: U32): U64 decreases (n) {
+  if (n == 0u32) { return 0u64 }
+  n.toU64() + sumTo(n - 1u32)
+}
+
+// mutual recursion: both functions carry a measure of the same shape
+export fun isEven(n: U32): Bool decreases (n) = if (n == 0u32) true else isOdd(n - 1u32)
+export fun isOdd(n: U32): Bool decreases (n) = if (n == 0u32) false else isEven(n - 1u32)
+
+// lexicographic measure (Ackermann): the first component decreases, or stays equal while
+// the second decreases
+export fun ack(m: U64, n: U64): U64 decreases (m, n) {
+  if (m == 0u64) { return n + 1u64 }
+  if (n == 0u64) { return ack(m - 1u64, 1u64) }
+  ack(m - 1u64, ack(m, n - 1u64))
+}
+
+// a measure that does not decrease when `step` is 0: trap at the first recursive call
+export fun down(n: U64, step: U64): U64 decreases (n) {
+  if (n < step || step == 0u64 && n == 0u64) { return n }
+  1u64 + down(n - step, step)
+}
+
+// a wrapping measure: `n -% k` jumps up once `k` passes `n`
+export fun climb(n: U8, k: U8): U8 decreases (n -% k) = if (k == n) k else climb(n, k +% 2u8)
+
+// recursion through a helper that is not recursive itself
+fun half(x: U64): U64 = x / 2u64
+export fun bits(x: U64): U32 decreases (x) = if (x == 0u64) 0u32 else 1u32 + bits(half(x))
+
+// deep recursion: 10^4 frames
+export fun count(n: U64): U64 decreases (n) = if (n == 0u64) 0u64 else count(n - 1u64) + 1u64

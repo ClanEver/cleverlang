@@ -1,0 +1,4 @@
+// SPEC-v3 §3.7: measures of one recursive group are compared with each other, so they
+// need the same components.
+export fun f(a: U64, b: U64): U64 decreases (a, b) = if (a == 0u64) b else g(a - 1u64, b)
+export fun g(a: U64, b: U64): U64 decreases (a) = if (a == 0u64) b else f(a - 1u64, b)

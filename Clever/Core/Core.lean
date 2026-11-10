@@ -589,6 +589,13 @@ structure Func where
   retLabels : Labels := .pub
   /-- Declared secrecy labels of annotated `val` / `var` bindings, by (unique) binder name. -/
   bindLabels : List (String × Labels) := []
+  /-- `decreases (m1, ..., mk)` (SPEC-v3 §3.7): unsigned, trap-free expressions over the
+  by-value scalar parameters; lexicographic. `[]` for a function that is not recursive. -/
+  decreases : List Expr := []
+  /-- The functions of this function's recursive strongly connected component (itself
+  included), set by `Core.Recursion.check`; `[]` when it is not recursive. Every call from
+  this function to a member is guarded by the measure check (`recMeasure`). -/
+  recGroup : List String := []
   deriving Repr, BEq, Inhabited
 
 /-- Name of the Flow function holding the body of a function with `requires` clauses; the

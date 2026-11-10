@@ -1,0 +1,4 @@
+// SPEC-v3 §3.7: the measure is given on every function of the recursive group; `isOdd`
+// has none, so the call from it into the cycle is the error.
+export fun isEven(n: U32): Bool decreases (n) = if (n == 0u32) true else isOdd(n - 1u32)
+export fun isOdd(n: U32): Bool = if (n == 0u32) false else isEven(n - 1u32)

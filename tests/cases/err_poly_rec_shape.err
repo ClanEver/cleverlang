@@ -1,0 +1,1 @@
+err_poly_rec_shape.clv:4:1: `decreases` of `g` has type (U64) but `f`, in the same recursive group, has (U64, U64)

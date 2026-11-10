@@ -934,6 +934,8 @@ where
 explicit options. See the module documentation for the ABI. -/
 def emitWasmWith (opts : Options) (m : Flow.Module) : Except String ByteArray := do
   if m.target != some .wasm then throw "Wasm backend: module not legalized for target wasm"
+  if let some f := m.recursiveFunc? then
+    throw (notInReference s!"recursion (`{f}`)")
   let lay := computeLayout opts m.datas
   if let some d := firstDup? (m.funcs.map (·.name) ++ m.imports.map (·.name)) then
     throw s!"Wasm backend: duplicate function name `{d}`"

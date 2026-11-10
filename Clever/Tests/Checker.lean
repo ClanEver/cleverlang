@@ -1137,7 +1137,7 @@ law add_comm(x: U64, y: U64): add(x, y) == add(y, x)
 -- which only calls into the cycle and is elaborated last, and not on `isOdd`, which is
 -- elaborated first (on demand, to infer its result type)
 #guard skipOr (srcErr "fun isEven(n: U32): U32 = if (n == 0) { 1u32 } else { isOdd(n - 1) }\nfun isOdd(n: U32) = if (n == 0) { 0u32 } else { isEven(n - 1) }\nfun main(n: U32): U32 = isEven(n)\n")
-  "1:55: call from `isEven` to `isOdd` is part of a recursive cycle (`isEven` → `isOdd` → `isEven`); recursion is not supported in v0 (functions must be total)"
+  "1:55: call from `isEven` to `isOdd` is part of a recursive cycle (`isEven` → `isOdd` → `isEven`); a recursive function needs a structural argument or `decreases (..)`, or must be a `partial fun` (SPEC-v3 §3.7)"
 #guard hasErr [fnE "a" [own "x" tU64] (some tU64) (call "b" [v "x"]),
                fnE "b" [own "x" tU64] (some tU64) (add (call "c" [v "x"]) (call "d" [v "x"])),
                fnE "c" [own "x" tU64] (some tU64) (v "x"),

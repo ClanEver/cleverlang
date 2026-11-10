@@ -1,0 +1,96 @@
+>>> gcd 12 18
+6
+>>> gcd 18 12
+6
+>>> gcd 0 0
+0
+>>> gcd 7 0
+7
+>>> gcd 0 7
+7
+>>> gcd 18446744073709551615 18446744073709551614
+1
+>>> gcd 1071 462
+21
+>>> gcd 9223372036854775808 6917529027641081856
+2305843009213693952
+>>> fact 0
+1
+>>> fact 1
+1
+>>> fact 5
+120
+>>> fact 20
+2432902008176640000
+>>> fact 21
+trap: overflow
+>>> sumTo 0
+0
+>>> sumTo 1
+1
+>>> sumTo 100
+5050
+>>> sumTo 5000
+12502500
+>>> isEven 0
+true
+>>> isEven 7
+false
+>>> isEven 1000
+true
+>>> isEven 3001
+false
+>>> isOdd 0
+false
+>>> isOdd 7
+true
+>>> isOdd 1000
+false
+>>> ack 0 0
+1
+>>> ack 1 2
+4
+>>> ack 2 3
+9
+>>> ack 3 3
+61
+>>> ack 0 18446744073709551615
+trap: overflow
+>>> down 10 3
+4
+>>> down 9 3
+3
+>>> down 5 0
+trap: recursion measure did not decrease
+>>> down 0 0
+0
+>>> down 18446744073709551615 4611686018427387904
+4611686018427387906
+>>> down 3 5
+3
+>>> climb 10 2
+10
+>>> climb 9 2
+trap: recursion measure did not decrease
+>>> climb 0 0
+0
+>>> climb 255 1
+255
+>>> climb 7 7
+7
+>>> bits 0
+0
+>>> bits 1
+1
+>>> bits 255
+8
+>>> bits 256
+9
+>>> bits 18446744073709551615
+64
+>>> count 0
+0
+>>> count 1
+1
+>>> count 10000
+10000

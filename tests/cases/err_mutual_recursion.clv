@@ -1,5 +1,5 @@
-// Mutual recursion is rejected too. The error is on the cycle `isEven` -> `isOdd`, at the call
-// made by its member declared first, not on `parity`, which only calls into the cycle.
+// Mutual recursion without measures (SPEC-v3 §3.7). The error is on the cycle `isEven` -> `isOdd`,
+// at the call made by its member declared first, not on `parity`, which only calls into it.
 export fun isEven(n: U32): Bool = if (n == 0) { true } else { isOdd(n - 1) }
 export fun isOdd(n: U32): Bool = if (n == 0) { false } else { isEven(n - 1) }
 export fun parity(n: U32): Bool = isOdd(n)

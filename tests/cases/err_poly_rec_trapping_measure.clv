@@ -1,0 +1,3 @@
+// SPEC-v3 §3.7 (amended in §15): a measure must not trap; it is evaluated at every
+// recursive call and is the termination measure of the Lean model.
+export fun f(n: U64): U64 decreases (n - 1u64) = if (n <= 1u64) 0u64 else f(n - 1u64)

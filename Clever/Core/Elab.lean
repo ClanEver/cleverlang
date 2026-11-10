@@ -3,6 +3,7 @@ import Clever.Core.Types
 import Clever.Core.Core
 import Clever.Core.Ownership
 import Clever.Core.Instantiate
+import Clever.Core.Recursion
 import Clever.Flow.Lower
 import Clever.Flow.Legalize
 import Clever.Flow.Interp
@@ -1438,7 +1439,7 @@ partial def getSig (p : Pos) (d : Syntax.FunDecl) : ElabM FunSig := do
   match d.ret, d.body with
   | none, .expr _ =>
     if (← get).funBusy.contains d.name then
-      throwAt p s!"cannot infer the return type of `{d.name}`: it is recursive (recursion is not supported in v0)"
+      throwAt p s!"cannot infer the return type of `{d.name}`: it is recursive; declare it (`fun {d.name}(...): T`)"
     elabFunc d
     match (← get).sigs.lookup d.name with
     | some sg => return sg
@@ -1540,9 +1541,22 @@ partial def elabFunc (d : Syntax.FunDecl) : ElabM Unit := do
         enss := enss ++ [{ pos := e.pos, claim := ce, text := exprText e.claim, proof := e.proof,
                            proofPos := e.proofPos }]
     pure (reqs, enss, (← get).f.calls)
+  -- `decreases (m1, ..)` (SPEC-v3 §3.7): over the parameters, like a contract clause
+  let decreases ← withFState { ctx := .contract } do
+    for q in params do
+      let _ ← bindLocal q.pos q.name q.ty (.param q.mode)
+    d.decreases.mapM fun m => do
+      let m' ← elabExpr m (if needsContext m then some .u64 else none)
+      unless m'.ty.isUInt do
+        throwAt m.pos s!"a `decreases` measure must be an unsigned integer, found {m'.ty}"
+      if let some why := Recursion.measureProblem params m' then
+        throwAt m.pos s!"invalid `decreases` measure: {why}"
+      pure m'
+  if d.isExtern && !decreases.isEmpty then
+    throwAt d.decreasesPos s!"`extern fun {d.name}` cannot have a `decreases` measure"
   let fn : Func := { pos := d.pos, name := d.name, params, ret, body,
                      isExport := d.isExport, isExtern := d.isExtern, isInline := d.isInline,
-                     hw := d.hw, requires, ensures, bindLabels,
+                     hw := d.hw, requires, ensures, bindLabels, decreases,
                      retLabels := (retAnnL.map (·.2)).getD .pub }
   modify fun s => { s with
     sigs := (d.name, { params, ret }) :: s.sigs.filter (·.1 != d.name)
@@ -2846,47 +2860,6 @@ partial def visitRecord (datas : List DataDef) (posOf : String → Pos) (path : 
 def checkRecordCycles (datas : List DataDef) (posOf : String → Pos) : ElabM Unit := do
   for d in datas do visitRecord datas posOf [] d.name
 
-partial def pruneGraph (g : List (String × List (String × Pos))) :
-    List (String × List (String × Pos)) :=
-  let names := g.map (·.1)
-  let g' := g.filter fun (_, calls) => calls.any (fun (c, _) => names.contains c)
-  if g'.length == g.length then g else pruneGraph g'
-
-/-- Reject (mutual) recursion: v0 functions are total.
-
-`graph` lists every function with its calls (callee, call position), in source order.
-`pruneGraph` drops functions that call nothing left in the graph, so every remaining
-function calls a remaining one; but a remaining function may only call *into* a cycle
-without being on it. Following each function's first remaining callee from the first
-remaining function therefore closes a cycle within `left.length` steps. The error names
-that cycle and points at the call made by its member declared first. -/
-def checkRecursion (graph : List (String × List (String × Pos))) : ElabM Unit := do
-  let left := pruneGraph graph
-  let names := left.map (·.1)
-  let some (start, _) := left.head? | return
-  let succ (f : String) : Option (String × Pos) :=
-    (left.lookup f).bind (·.find? fun (c, _) => names.contains c)
-  -- the walk so far, most recent first
-  let mut path : List String := [start]
-  let mut cycle : List String := []
-  for _ in names do
-    let some (c, _) := succ path.head! | break
-    if path.contains c then
-      cycle := c :: (path.takeWhile (· != c)).reverse
-      break
-    path := c :: path
-  -- unreachable (see above), but never accept a program with recursive functions left
-  let some f := names.find? cycle.contains
-    | throwAt ((succ start).map (·.2) |>.getD {})
-        s!"recursion is not supported in v0 (functions must be total): {names}"
-  let some (c, p) := succ f
-    | throwAt {} s!"recursion is not supported in v0 (functions must be total): {names}"
-  if c == f then
-    throwAt p s!"`{f}` calls itself; recursion is not supported in v0 (functions must be total)"
-  let fromF := cycle.dropWhile (· != f) ++ cycle.takeWhile (· != f)
-  let shown := " → ".intercalate ((fromF ++ [f]).map fun n => s!"`{n}`")
-  throwAt p s!"call from `{f}` to `{c}` is part of a recursive cycle ({shown}); recursion is not supported in v0 (functions must be total)"
-
 def reservedNames : List String :=
   ["Bool", "U8", "U16", "U32", "U64", "U128", "I8", "I16", "I32", "I64", "I128", "Unit", "Array",
    "Slice", "Bytes", "Vec", "Secret"]
@@ -2931,10 +2904,15 @@ def elabProgram (prog : Syntax.Program) : Except String Program := do
     let mut laws : List Law := []
     for d in prog.decls do
       if let .law l := d then laws := laws ++ [← elabLaw l]
-    let graph := (← get).callGraph
-    checkRecursion <| prog.decls.filterMap fun d => match d with
-      | .func f => (graph.lookup f.name).map (f.name, ·)
+    -- recursion (SPEC-v3 §3.7): every recursive group is justified; `recGroup` is set
+    let st ← get
+    let ordered := prog.decls.filterMap fun d => match d with
+      | .func f => st.funcs.find? (·.name == f.name)
       | _ => none
+    let checked ← match Recursion.check ordered with
+      | .ok fs => pure fs
+      | .error e => throw e
+    modify fun s => { s with funcs := s.funcs.map fun f => (checked.find? (·.name == f.name)).getD f }
     let s ← get
     pure {
       consts := prog.decls.flatMap fun d => match d with

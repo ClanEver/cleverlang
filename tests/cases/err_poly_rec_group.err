@@ -1,0 +1,1 @@
+err_poly_rec_group.clv:4:60: call from `isOdd` to `isEven` is part of a recursive cycle

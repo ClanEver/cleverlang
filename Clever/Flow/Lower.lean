@@ -110,6 +110,12 @@ structure Ctx where
   proven : List (String × Nat × String) := []
   /-- The label a `break` branches to: the exit of the innermost loop (SPEC-v2 §5.3). -/
   brk : Option String := none
+  /-- The recursive group of the function being lowered (`Core.Func.recGroup`, SPEC-v3
+  §3.7): a call to a member is guarded by the measure check. -/
+  recGroup : List String := []
+  /-- The function's own `decreases` measure, evaluated once on entry (its parameters are
+  immutable), with each component's width. -/
+  measure : List (Operand × W) := []
 
 mutual
 /-- Does a `break` in these statements (or their expression blocks) leave the loop whose body
@@ -1297,6 +1303,7 @@ partial def callE (t : Ty) (callee : String) (args : List Core.CallArg) (dst : O
   if f.params.length != args.length then
     fail s!"call of {callee}: expected {f.params.length} arguments, got {args.length}"
   let (ops, post) ← callArgs (f.params.zip args)
+  if (← read).recGroup.contains callee then recCheck f ops
   let kind := callKind f
   if t.isAggregate then
     let p ← match dst with
@@ -1317,6 +1324,41 @@ partial def callE (t : Ty) (callee : String) (args : List Core.CallArg) (dst : O
     post.forM emit
     assumeEnsures f ops [.local d]
     pure (some (.local d))
+
+/-- SPEC-v3 §3.7: before a call of `f`, a member of the caller's recursive group, with
+argument operands `ops` (Flow parameter order, no `sret`): evaluate `f`'s measure on them
+and trap `recMeasure` unless it is lexicographically below the caller's. A measure reads
+only by-value scalar parameters (`Recursion.measureProblem`), each one operand. -/
+partial def recCheck (f : Core.Func) (ops : List Operand) : M Unit := do
+  let mine := (← read).measure
+  if f.decreases.length != mine.length then
+    fail s!"call of `{f.name}`: its measure has {f.decreases.length} components, the caller's {mine.length}"
+  let saved := (← get).vars
+  let mut rest := ops
+  for p in f.params do
+    let vts := paramVTys p
+    let here := rest.take vts.length
+    rest := rest.drop vts.length
+    match here with
+    | [] => bindVar p.name (.val none)
+    | [o] => bindVar p.name (.val (some o))
+    | _ => pure ()
+  let news ← f.decreases.mapM fun m => do need (← scalar m)
+  modify fun s => { s with vars := saved }
+  -- lexicographic `<`, from the last component: lt_i = n_i < o_i ∨ (n_i = o_i ∧ lt_{i+1})
+  let mut acc : Option Operand := none
+  for (n, (o, w)) in (news.zip mine).reverse do
+    let lt ← bin .ult w n o "rlt"
+    acc ← match acc with
+      | none => pure (some lt)
+      | some a => do
+        let eq ← bin .eq w n o "req"
+        let both ← bin .and .w1 eq a "rand"
+        some <$> bin .or .w1 lt both "rlex"
+  let some ok := acc | fail s!"call of `{f.name}`: empty measure"
+  let bad ← fresh (.bv .w1) "rbad"
+  emit (.not bad .w1 ok)
+  trapIf (.local bad) .recMeasure
 
 /-- Arguments, each fully evaluated in its position. Returns the operands and the
 instructions to run after the call (copy-back of `&mut` scalar slots). -/
@@ -1729,7 +1771,13 @@ def lowerFunc (ctx : Ctx) (f : Core.Func) (name : String) (part : Part) (exporte
               modify fun s => { s with ghost := false }
               if let some v := v then emit (.assume v s!"ghost requires {r.text}")
             emit (.block lbl code)
-      retE b
+      if f.recGroup.isEmpty then retE b
+      else
+        -- SPEC-v3 §3.7: the caller's measure, compared at every call into the group
+        let ms ← f.decreases.mapM fun m => do
+          let v ← need (← scalar m)
+          pure (← stabilize v, ← wOfTy m.ty)
+        withReader ({ · with recGroup := f.recGroup, measure := ms }) (retE b)
     | .wrapper target kind =>
       for r in f.requires do
         atSite (if r.pos.isNone then f.pos else r.pos) s!"requires {r.text}" do

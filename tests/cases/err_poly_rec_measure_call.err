@@ -1,0 +1,1 @@
+err_poly_rec_measure_call.clv:3:38: invalid `decreases` measure: a measure cannot call a function (`g`)

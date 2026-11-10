@@ -1141,11 +1141,18 @@ check with `clever checks`.
      syntactically.
   2. **Measure**: `decreases (m)` after the signature, `m` an unsigned integer expression
      or a tuple `(m1, m2)` (lexicographic) over the parameters, given on every function of
-     the SCC. A measure may call only logic functions outside the SCC (no member of its
-     own SCC, nothing `partial`), so it is well defined before the recursion is. At each recursive call Lower evaluates the callee's measure on the new
+     the SCC with the same component types. A measure reads only literals, constants and
+     by-value public scalar parameters through operations that cannot trap (`+% -% *%`,
+     bitwise, comparisons, unchecked conversions, `if`), and calls no function (amended,
+     §15: it is then well defined before the recursion is, and the Lean model's
+     termination measure is a plain term). A `decreases` on a function in no cycle is an
+     error. At each recursive call, after the arguments are evaluated and before the call
+     (so before the callee's `requires`), Lower evaluates the callee's measure on the new
      arguments and traps `recMeasure` unless it is strictly smaller (lexicographically) than
-     the caller's. The check is a trap site like any other and leaves only by proof (the
-     v2 `checks` engine handles it like a `while` measure).
+     the caller's measure on its own parameters. The check is a trap site like any other and
+     leaves only by proof (the v2 `checks` engine removes it like a `while` measure).
+     A recursive function may not be `inline` or `@hw`, a recursive call may not be inside
+     a `par for` body, and a `requires` clause may not call a member of its own group.
 - Without either: error `recursive function needs a structural argument or decreases (..);
   or make it partial fun` (§4.2).
 - The stack limit applies (§2.5): recursive functions are check points.
@@ -2635,6 +2642,11 @@ in the commit.
   (affine capabilities, export ABI in model mode, guarded externs, Substrate adapters),
   §5.4 (fixed-tree reductions), §5.7 (Metal floats), §6.1, §6.5, §8.1, §9.2, §10.2, §12.
 
+- 2026-11-10: §3.7 (stream `poly`): a `decreases` measure cannot trap and calls no function
+  (it was "may call logic functions outside the SCC"); the measure check runs before the
+  callee's `requires`; recursion restrictions (`inline`, `@hw`, `par for`, `requires`)
+  written down. The Lean model packs a lexicographic measure into one `Nat`
+  (`m1 * 2^(w2+..+wk) + .. + mk`), which orders exactly like the tuple.
 ---
 
 ## Appendix A. Decisions

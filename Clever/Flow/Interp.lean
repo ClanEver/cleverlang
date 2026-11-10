@@ -109,7 +109,7 @@ structure Config where
   /-- Implementation of imports. -/
   host     : ExternFn := noHost
   /-- Maximum call depth (nested Flow calls). -/
-  maxDepth : Nat := 1000
+  maxDepth : Nat := 100000
 
 /-! ## Specification of the ops (SMT-LIB `QF_BV` on naturals)
 
