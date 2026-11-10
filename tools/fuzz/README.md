@@ -141,6 +141,45 @@ The last five were first missed (0 seeds) and are found since the edge, merge an
 each buffer has one element type. One reduced seed per caught mutation is kept in
 `tests/cases/opt_mutants.clv`, so `tests/run.sh` alone fails on each of them.
 
+## The `v2` profile (`gen_v2.py`)
+
+```
+python3 tools/fuzz/fuzz.py --profile v2 --targets v2 --count 300 --jobs 4
+python3 tools/fuzz/gen.py SEED v2          # print one program with its expected outputs
+```
+
+`gen.py`'s generator and `clvast.Model` are v0. `--profile v2` instead builds each program
+from 2–4 entry points, each drawn from a family of shapes aimed at the SPEC-v2 checks and
+the linear fact engine, with a Python model per shape written from the spec (no code shared
+with the compiler; the expected text is `clever run`'s):
+
+| shape | what it exercises |
+|---|---|
+| `derived` | a term computed on some paths only from a form exact only there (`if (p <= K) { t = (K - p) % C }`), for `%`, `/`, `>>`, `&`, `|`, `mulHi`, `addCarry`, `subBorrow`, then a check after the merge: an index by `p`, `q`, `t` or `t +% q`, a store, an overflow, a `sub` view, a loop measure (the class of 748e518) |
+| `contract` | a helper with `requires` (one clause or several, unsigned or `I16`..`I64`) whose facts remove checks in its body, called with arguments that break each clause; an `ensures` |
+| `loop` | `while (i < m) decreases (m - i)` with `break`, a step that may be 0 (measure trap), an index that may leave the array |
+| `signed` | checked and wrapping `I8`..`I128` arithmetic, `/ %` (zero, `MIN / -1`), unary `-`, `>>`, `uabs`, `if` expressions, `checkedT` conversions, a converted index |
+| `views` | two `sub` views of one buffer passed to one call (bounds, overlap), guarded or not by `.len`; a `records<Pt>` view of a buffer, guarded or not |
+| `lanes` | a `lanes for` reading `x[l + off]`, guarded or not |
+| `parfor` | a `par for` over `chunksExact(k)` reading `c[j]`, guarded or not |
+
+`--targets v2` (`backends.V2_TARGETS`) runs interp, iopt, iwopt, c0, c2, csan, wasm,
+wasm-direct and two checking targets: `ielide` / `iwelide` are `clever run --target c|wasm
+--check-elisions`, so every guard the optimizer removed stays as an assumption the
+interpreter checks (SPEC-v2 §1.7), and a removal that a call refutes shows up as an
+interpreter error naming it. `reduce.py` does not handle v2 cases (their AST is not kept):
+cut a failing `p.clv` by hand.
+
+Shapes include near misses: a second `if` after the merge with the same test or one off by
+one (`derived`, `guard2`), a `requires` one too weak for its body, `<=` instead of `<` in a
+`.len` guard, a `lanes for` guard one too large. Arrays are often longer than the `derived`
+bound K, so a fact leaked from the arm would remove `a[p]` on the path that skipped it.
+
+Campaigns at the commit that added the profile (VM, `--jobs 4`, each under 2 minutes):
+seeds 1000–1109, 2000–2109 and 3000–3079, 300 programs, 5,370 calls (2,331 trapping):
+no mismatch on any target. About one function in five has a `linear` or `requires`
+removal checked as an assumption by `ielide` / `iwelide`.
+
 ## Reducing
 
 `reduce.py SEED KIND` loads `out/fuzz/fail/SEED/case.pkl` (the AST saved by the

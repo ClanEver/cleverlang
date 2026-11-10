@@ -25,6 +25,11 @@ optimized Flow itself:
   iwopt   `clever run --target wasm`: the same for the wasm Flow of the direct emitter
           (optimized, legalized to i32/i64, folded again).
 
+V2 targets (V2_TARGETS, `fuzz.py --targets v2`) add `ielide` / `iwelide`: `clever run
+--target c|wasm --check-elisions`, every guard the optimizer removed kept as an assumption
+that the interpreter checks (SPEC-v2 §1.7); a violated one is an interpreter error, so it
+shows up as a mismatch with `interp` naming the removal.
+
 A native outcome is `R <value>` or `TRAP`; the interpreter's `<value>` / `trap: <reason>`
 is mapped to that form for comparison.
 """
@@ -42,6 +47,7 @@ sys.path.insert(0, TOOLS)
 import c_harness  # noqa: E402
 import clvsig  # noqa: E402
 
+RUNTIME = os.path.join(ROOT, "runtime", "clever_rt.c")
 CLEVER = os.environ.get("CLEVER", os.path.join(ROOT, ".lake", "build", "bin", "clever"))
 CC = os.environ.get("CC", "clang")
 NODE = os.environ.get("NODE", "node")
@@ -60,9 +66,14 @@ C_FLAGS = {"c0": ["-O0"], "c2": ["-O2"],
            "c0n": ["-O0"], "c2n": ["-O2"]}
 NO_OPT = {"c0n", "c2n", "wasmn", "wasm-directn"}
 # `clever run --target T` targets: the interpreter on the optimized Flow of target T.
-FLOW_INTERP = {"iopt": "c", "iwopt": "wasm"}
+FLOW_INTERP = {"iopt": ["--target", "c"], "iwopt": ["--target", "wasm"],
+               "ielide": ["--target", "c", "--check-elisions"],
+               "iwelide": ["--target", "wasm", "--check-elisions"]}
+# `fuzz.py --targets v2` (with `--profile v2`): the optimizer's removals checked as assumptions
+V2_TARGETS = ("interp", "iopt", "iwopt", "ielide", "iwelide", "c0", "c2", "csan", "wasm",
+              "wasm-direct")
 NATIVE = ("c0", "c2", "csan", "c0n", "c2n") + tuple(WASM_TARGETS)
-EXACT = ("lean", "iopt", "iwopt")
+EXACT = ("lean", "iopt", "iwopt", "ielide", "iwelide")
 
 
 def sh(cmd, inp=None, timeout=60):
@@ -121,7 +132,7 @@ def run_all(src_path, calls, targets=ALL_TARGETS, work=None, timeout=60):
     for t in ("interp",) + tuple(FLOW_INTERP):
         if t not in targets:
             continue
-        extra = ["--target", FLOW_INTERP[t]] if t in FLOW_INTERP else []
+        extra = FLOW_INTERP.get(t, [])
         outs = []
         for fn, args in calls:
             code, so, se = sh([CLEVER, "run", src_path, fn] + list(args) + extra,
@@ -154,8 +165,10 @@ def run_all(src_path, calls, targets=ALL_TARGETS, work=None, timeout=60):
             if cfile is None:
                 continue
             exe = os.path.join(work, f"p_{t}")
+            # `par for` loops run through the thread runtime (SPEC-v1 §10.4)
+            rt = [RUNTIME] if "clv_par_for(" in open(cfile).read() else []
             code, so, se = sh([CC, "-std=c11", "-w"] + C_FLAGS[t] +
-                              [hfile, cfile, "-o", exe], timeout=timeout * 3)
+                              [hfile, cfile, *rt, "-o", exe], timeout=timeout * 3)
             if code != 0:
                 res.errors[f"clang {t}"] = short(se)
                 continue

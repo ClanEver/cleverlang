@@ -87,6 +87,8 @@ OPT_PROFILE = {"name": "opt", "widths": [(8, 3), (16, 2), (32, 4), (64, 5), (128
                "scalar": 0.55, "records": [(0, 4), (1, 1)], "depth": (2, 3), "litleaf": 0.3,
                "helpers": 1.6, "opt": True}
 PROFILE_BY_NAME = {p["name"]: p for p in PROFILES + [OPT_PROFILE]}
+# `v2` (tools/fuzz/gen_v2.py, never picked by seed): SPEC-v2 shapes with their own models.
+PROFILE_BY_NAME["v2"] = {"name": "v2"}
 
 
 class Bind:
@@ -1112,6 +1114,10 @@ KNOWN_BAD_NAMES = []
 
 def generate(seed, ncalls=6, parens="min", avoid=(), profile=None):
     """`profile`: None (by seed among PROFILES) or a name from PROFILE_BY_NAME."""
+    if profile == "v2":
+        import gen_v2
+        src, calls = gen_v2.generate(seed, ncalls)
+        return Case(seed, None, src, calls)
     for attempt in range(20):
         g = Gen(seed * 1000 + attempt, profile=profile, avoid=avoid)
         try:

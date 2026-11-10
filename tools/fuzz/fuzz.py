@@ -77,7 +77,8 @@ def main(argv):
     ap.add_argument("--start", type=int, default=0)
     ap.add_argument("--jobs", type=int, default=max(1, (os.cpu_count() or 2) - 2))
     ap.add_argument("--targets", default=",".join(backends.ALL_TARGETS),
-                    help="comma-separated, or `opt` for backends.OPT_TARGETS")
+                    help="comma-separated, `opt` for backends.OPT_TARGETS or `v2` for "
+                    "backends.V2_TARGETS")
     ap.add_argument("--profile", default=None, choices=sorted(gen.PROFILE_BY_NAME),
                     help="generate every seed with this profile (default: by seed)")
     ap.add_argument("--keep", action="store_true", help="keep the work dirs of passing seeds")
@@ -90,7 +91,8 @@ def main(argv):
                     help="seconds per compiler call (native and wasm runs get 3x)")
     ap.add_argument("-q", "--quiet", action="store_true")
     o = ap.parse_args(argv)
-    targets = backends.OPT_TARGETS if o.targets == "opt" else tuple(o.targets.split(","))
+    targets = {"opt": backends.OPT_TARGETS, "v2": backends.V2_TARGETS}.get(
+        o.targets, tuple(o.targets.split(",")))
     kinds = collections.Counter()
     seeds_by_kind = collections.defaultdict(list)
     tot = collections.Counter()
