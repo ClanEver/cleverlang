@@ -13,6 +13,9 @@ where it matters, and runs faster.
 - [docs/THESIS.md](docs/THESIS.md): why Clever exists, its north-star metric, what it refuses
 - [docs/SPEC-v1.md](docs/SPEC-v1.md): the v1 contract (slices, tuples, carries, contracts, vectors,
   hardware intrinsics, secret data, parallelism, tooling); not implemented yet
+- [docs/SPEC-v2.md](docs/SPEC-v2.md): the v2 contract (proof-based check elimination, signed
+  integers, constant-parameter modules, range-aware aliasing and record views, `while`/`break`,
+  scheduling and lanes, measurement tools); not implemented yet
 - [docs/DESIGN.md](docs/DESIGN.md): the target language
 - [docs/PITCH.md](docs/PITCH.md): the claim, the evidence for it, and where Rust stays better
 - [docs/ROADMAP.md](docs/ROADMAP.md): staged plan, gates and kill criteria
