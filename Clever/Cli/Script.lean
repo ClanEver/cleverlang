@@ -1,6 +1,7 @@
 import Clever.Driver
 import Clever.Fmt.Format
 import Clever.Lsp.Server
+import Clever.Tools.Laws
 
 /-!
 # Clever.Cli.Script — the commands of the `script` stream (SPEC-v3 §7)
@@ -9,6 +10,7 @@ import Clever.Lsp.Server
     clever lsp                             a Language Server on stdin/stdout (§7.6)
     clever const F NAME                    the value of constant NAME, computed at compile
                                            time (§7.3), rendered like `clever run`
+    clever laws F --explain|--vacuity|--cex   law-quality tools (§7.7)
 
 Owner: `script`.
 -/
@@ -16,7 +18,8 @@ Owner: `script`.
 namespace Clever.Cli.Script
 
 def usage : List String :=
-  ["clever fmt [--check | --stdout] F...", "clever lsp", "clever const F NAME"]
+  ["clever fmt [--check | --stdout] F...", "clever lsp", "clever const F NAME",
+   "clever laws F (--explain | --vacuity | --cex) [-n N] [--seed S]"]
 
 /-- `clever const F NAME`: the value of a constant (SPEC-v3 §7.3). -/
 def cmdConst (file name : String) : IO UInt32 := do
@@ -61,6 +64,7 @@ def dispatch (argv : List String) : Option (IO UInt32) :=
   | "fmt" :: rest => some (cmdFmt rest)
   | ["lsp"] => some Lsp.main
   | ["const", file, name] => some (cmdConst file name)
+  | "laws" :: file :: rest => some (Tools.Laws.cmdLaws file rest)
   | _ => none
 
 end Clever.Cli.Script

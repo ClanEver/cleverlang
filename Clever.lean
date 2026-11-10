@@ -78,6 +78,7 @@ import Clever.Comptime
 import Clever.Core.Index
 import Clever.Syntax.Parse.Script
 import Clever.Lsp.Server
+import Clever.Tools.Laws
 import Clever.Cli.Script
 
 /-! # Clever Zero compiler — library root (imports every module). -/

@@ -103,6 +103,9 @@ tests/fmt/run.sh
 echo "== clever lsp: a scripted JSON-RPC session (SPEC-v3 §7.6)"
 tests/lsp/run.sh
 
+echo "== law-quality tools: clever laws --explain/--vacuity/--cex (SPEC-v3 §7.7)"
+tests/laws/run.sh
+
 echo "== effect inference: \`clever check --effects\` (SPEC-v3 §4.3)"
 tests/effects/check.sh
 

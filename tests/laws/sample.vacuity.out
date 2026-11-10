@@ -1,0 +1,5 @@
+ok law add_spec: guard true on 127, false on 329 of 456 inputs
+VACUOUS law vacuous: the guard is never false (guard true on 218, false on 0 of 218 inputs); the conclusion was never checked
+ok law half_double: guard true on 157, false on 58 of 215 inputs
+law half_le: no guard (not of the form `G || C`)
+exit 4

@@ -2284,6 +2284,13 @@ expression types, name uses and binding positions (`Core.Index`); it is off unle
   ("for all a, b of type U64: if a < P and b < P, then add(a, b) as a 128-bit number equals
   (a + b) mod P"). Template-based, no language model; golden-tested (regression goldens,
   not oracles).
+- As built (S6, `Clever/Tools/Laws.lean`): `--explain` renders `G1 || .. || Gk || C` as
+  "if not G1 and .., then C" with negated comparisons turned around, and a comparison of
+  widened terms as "x equals y (as 128-bit numbers)"; `--vacuity` evaluates the guard
+  `G1 || .. || Gk` in the reference interpreter on `clever test`'s edge grid and random
+  inputs and reports a guard that is never false as vacuous (exit 4); `--cex` is
+  `clever test`'s search (exit 4 on a counterexample). The `bv_decide` halves of
+  `--vacuity` and `--cex` are not built.
 
 ### 7.8 Required tests and stages
 

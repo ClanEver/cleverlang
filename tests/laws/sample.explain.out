@@ -1,0 +1,5 @@
+law add_spec: for all a, b of type U64: if a is less than P and b is less than P, then add(a, b) equals (a + b) mod P (as 128-bit numbers)
+law vacuous: for all x of type U64: if x is greater than 0xffffffffffffffff, then half(x.truncU32()) equals 7
+law half_double: for all x of type U32: if x is less than 1000, then half(x) + half(x) equals x
+law half_le: for all x of type U32: half(x) is at most x
+exit 0
