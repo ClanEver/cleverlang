@@ -5,12 +5,18 @@ import Clever.Flow.SchedCheck
 
 Runs on the C path after `Optimize` and before `Legalize`. Inside every region (a maximal
 run of items: straight-line instructions, guards and units, see `SchedCheck`) it reorders
-the items, top down, highest first, where an item's priority is its height: the longest
-latency path from it to the end of the region (`mul`/`mulhiU`/`mulhiS` 3, `load`/`vload` 4,
-a unit its internal critical path, everything else 1). Ties go to the item whose data
-component was scheduled least recently, then to input order; that interleaves independent
-chains of equal height. Nothing else changes, and every scheduled function is checked by
-the independent validator `SchedCheck.checkFunc` before it is used.
+the items, top down, against a simple issue model: items issue in order, `issueWidth`
+instructions a cycle, and an item starts once its predecessors have finished (latency
+`mul`/`mulhiU`/`mulhiS` 3, `load`/`vload` 4, a unit its internal critical path, everything
+else 1). The next item is the first one **in input order** that can start without waiting;
+if every ready item would wait, the one that can start soonest (then the highest: the
+longest latency path to the end of the region, then input order). So code whose order
+already keeps the machine busy stays as written, and a stall is filled with independent
+work. The bodies of units that have a unit of another data component beside them (lanes:
+`lanes for` copies, independent field operations) keep their own order: the C compiler
+interleaves such units itself, and reordering inside them costs registers (SPEC-v2 §6.1).
+Nothing else changes, and every scheduled function is checked by the independent validator
+`SchedCheck.checkFunc` before it is used.
 
 Dependencies are built from the table of `SchedCheck.depends` with the usual reductions
 (last writer, reads since the last write, the chain of guards and calls, barriers, calls
@@ -22,6 +28,11 @@ namespace Clever.Flow.Sched
 
 /-- Regions larger than this are left as they are (SPEC-v2 §6.1). -/
 def maxRegion : Nat := 20000
+
+/-- Instructions the issue model starts per cycle (SPEC-v2 §6.1). Measured on the M5 with
+2, 3, 4, 6 and 8 (docs/perf/VESTA-GAP.md): 2 leaves the X25519 ladder unscheduled, 3 to 8
+tie on the Vesta MSM, 4 is the best on the ladder. -/
+def issueWidth : Nat := 4
 
 /-- What the pass did to one function. -/
 structure FuncLog where
@@ -50,14 +61,14 @@ private partial def find (parent : Array Nat) (x : Nat) : Nat :=
   let p := parent[x]!
   if p == x then x else find parent p
 
-/-- The scheduled order of one region (a permutation of `0..n`) and its critical path. -/
-def scheduleRegion (env : Env) (items : Array Inst) (lats : Array Nat) : Array Nat × Nat :=
+/-- The scheduled order of one region (a permutation of `0..n`) and its critical path.
+`lats` are the items' latencies, `sizes` their instruction counts. -/
+def scheduleRegion (env : Env) (items : Array Inst) (lats sizes : Array Nat) : Array Nat × Nat :=
   Id.run do
   let n := items.size
   let infos := items.map (info env)
   let mut succs : Array (Array Nat) := Array.replicate n #[]
   let mut npreds : Array Nat := Array.replicate n 0
-  let mut parent : Array Nat := Array.range n
   -- state for the reduced dependency edges
   let mut lastWrite : Std.HashMap LocalId Nat := {}
   let mut readsSince : Std.HashMap LocalId (Array Nat) := {}
@@ -99,11 +110,6 @@ def scheduleRegion (env : Env) (items : Array Inst) (lats : Array Nat) : Array N
       for (a, y) in cands do
         if a != b && (x.write || y.write) && env.mayOverlap x y then preds := preds.push a
     -- record the edges
-    for a in dataPreds do
-      if a != b then
-        let ra := find parent a
-        let rb := find parent b
-        if ra != rb then parent := parent.set! ra rb
     for a in preds ++ dataPreds do
       if a != b then
         succs := succs.modify a (·.push b)
@@ -136,27 +142,34 @@ def scheduleRegion (env : Env) (items : Array Inst) (lats : Array Nat) : Array N
     let below := succs[i]!.foldl (fun m s => max m height[s]!) 0
     height := height.set! i (lats[i]! + below)
   let crit := height.foldl max 0
-  let comp := (Array.range n).map (find parent)
-  -- list scheduling, top down
-  let mut lastTime : Array Int := Array.replicate n (-1)
+  let mut preds : Array (Array Nat) := Array.replicate n #[]
+  for a in [0:n] do
+    for b in succs[a]! do preds := preds.modify b (·.push a)
+  -- list scheduling, top down, against the issue model (times in 1/issueWidth cycles)
+  let w := issueWidth
+  let mut fin : Array Nat := Array.replicate n 0
+  let mut cursor := 0
   let mut ready : Array Nat := (Array.range n).filter (npreds[·]! == 0)
   let mut order : Array Nat := Array.mkEmpty n
-  let mut time : Int := 0
   while !ready.isEmpty do
     let mut best := 0
-    for k in [1:ready.size] do
+    let mut bestStart := 0
+    for k in [0:ready.size] do
       let x := ready[k]!
-      let y := ready[best]!
-      let hx := height[x]!
-      let hy := height[y]!
-      let tx := lastTime[comp[x]!]!
-      let ty := lastTime[comp[y]!]!
-      if hx > hy || (hx == hy && (tx < ty || (tx == ty && x < y))) then best := k
+      let start := max cursor (preds[x]!.foldl (fun m q => max m fin[q]!) 0)
+      let better := k == 0 || (
+        let y := ready[best]!
+        if start ≤ cursor && bestStart ≤ cursor then x < y
+        else start < bestStart ||
+          (start == bestStart && (height[x]! > height[y]! || (height[x]! == height[y]! && x < y))))
+      if better then
+        best := k
+        bestStart := start
     let x := ready[best]!
     ready := ready.swapAt! best ready.back! |>.2 |>.pop
     order := order.push x
-    lastTime := lastTime.set! comp[x]! time
-    time := time + 1
+    fin := fin.set! x (bestStart + lats[x]! * w)
+    cursor := bestStart + sizes[x]!
     for s in succs[x]! do
       npreds := npreds.modify s (· - 1)
       if npreds[s]! == 0 then ready := ready.push s
@@ -164,49 +177,94 @@ def scheduleRegion (env : Env) (items : Array Inst) (lats : Array Nat) : Array N
   if order.size != n then return (Array.range n, crit)
   return (order, crit)
 
+/-- The instructions of `i`, recursively: what a unit occupies in the issue model. -/
+partial def instCount : Inst → Nat
+  | .block _ b | .loop _ b => b.foldl (fun n j => n + instCount j) 0
+  | .ite _ t e => 1 + (t ++ e).foldl (fun n j => n + instCount j) 0
+  | _ => 1
+
+/-- The data components of a region: classes of items connected by data dependencies. -/
+def dataComps (env : Env) (items : Array Inst) : Array Nat := Id.run do
+  let n := items.size
+  let mut parent : Array Nat := Array.range n
+  let mut lastWrite : Std.HashMap LocalId Nat := {}
+  let mut readsSince : Std.HashMap LocalId (Array Nat) := {}
+  for b in [0:n] do
+    let ib := info env items[b]!
+    let mut ps : Array Nat := #[]
+    for r in ib.reads do
+      if let some a := lastWrite.get? r then ps := ps.push a
+    for w in ib.writes do
+      if let some a := lastWrite.get? w then ps := ps.push a
+      ps := ps ++ readsSince.getD w #[]
+    for a in ps do
+      if a != b then
+        let ra := find parent a
+        let rb := find parent b
+        if ra != rb then parent := parent.set! ra rb
+    for w in ib.writes do
+      lastWrite := lastWrite.insert w b
+      readsSince := readsSince.insert w #[]
+    for r in ib.reads do
+      readsSince := readsSince.insert r ((readsSince.getD r #[]).push b)
+  return (Array.range n).map (find parent)
+
 mutual
 /-- Schedule every region of `xs`; returns the new list and its critical path. -/
-partial def schedList (env : Env) (xs : List Inst) : StateM FuncLog (List Inst × Nat) := do
+partial def schedList (env : Env) (xs : List Inst) (keep : Bool := false) :
+    StateM FuncLog (List Inst × Nat) := do
   let mut out : Array Inst := #[]
   let mut crit := 0
   for s in segments xs do
     match s with
     | .other i =>
-      let (i, c) ← schedOther env i
+      let (i, c) ← schedOther env i keep
       out := out.push i
       crit := crit + c
     | .region items =>
-      -- units first: their bodies are regions of their own
+      -- units first: their bodies are regions of their own, left in their order when a
+      -- unit of another data component is beside them (lanes)
+      let comps := dataComps env items
+      let unitComps := (List.range items.size).filter (fun k => match items[k]! with
+        | .block .. => true | _ => false) |>.map (comps[·]!)
       let mut items' : Array Inst := #[]
       let mut lats : Array Nat := #[]
-      for i in items do
+      let mut sizes : Array Nat := #[]
+      for k in [0:items.size] do
+        let i := items[k]!
         match i with
         | .block l b =>
-          let (b, c) ← schedList env b
+          let lane := unitComps.any (· != comps[k]!)
+          let (b, c) ← schedList env b (keep || lane)
           items' := items'.push (.block l b)
           lats := lats.push (latencyOf i c)
+          sizes := sizes.push (instCount i)
         | _ =>
           items' := items'.push i
           lats := lats.push (latencyOf i 0)
-      if items'.size > maxRegion then
+          sizes := sizes.push 1
+      if keep then
+        out := out ++ items'
+        crit := crit + items'.size
+      else if items'.size > maxRegion then
         modify fun g => { g with skipped := g.skipped + 1 }
         out := out ++ items'
         crit := crit + items'.size
       else
-        let (order, c) := scheduleRegion env items' lats
+        let (order, c) := scheduleRegion env items' lats sizes
         if order != Array.range items'.size then
           modify fun g => { g with regions := g.regions + 1, items := g.items + items'.size }
         out := out ++ order.map (items'[·]!)
         crit := crit + c
   return (out.toList, crit)
 
-partial def schedOther (env : Env) (i : Inst) : StateM FuncLog (Inst × Nat) := do
+partial def schedOther (env : Env) (i : Inst) (keep : Bool) : StateM FuncLog (Inst × Nat) := do
   match i with
-  | .block l b => let (b, c) ← schedList env b; return (.block l b, c)
-  | .loop l b => let (b, c) ← schedList env b; return (.loop l b, c)
+  | .block l b => let (b, c) ← schedList env b keep; return (.block l b, c)
+  | .loop l b => let (b, c) ← schedList env b keep; return (.loop l b, c)
   | .ite c t e =>
-    let (t, ct) ← schedList env t
-    let (e, ce) ← schedList env e
+    let (t, ct) ← schedList env t keep
+    let (e, ce) ← schedList env e keep
     return (.ite c t e, 1 + max ct ce)
   | _ => return (i, 1)
 end

@@ -970,15 +970,25 @@ because pure operations never trap and have no backend precondition (`udiv` and 
 excluded above). Memory written before a trap may differ, which SPEC-v1 §1.2 rule 1 already
 allows.
 
-**Priority.** List scheduling, top down. An item's latency is the length of the longest
-dependency path through it measured with the table: `mul`, `mulhiU`, `mulhiS` 3; `load` and
-`vload` 4; a unit: its internal critical path; everything else 1. Its priority is the
-longest latency path from it to the end of the region (its height). Among ready items the
-highest priority goes first; ties go to the item whose **dependency component** (connected
-component of the region's dependency graph restricted to data edges) was scheduled least
-recently, then to input order. The tie rule is what interleaves independent chains of equal
-height, which is the shape of `lanes` (§6.3) and of the X25519 ladder's adding and doubling
-halves.
+**Priority.** List scheduling, top down, against a simple issue model: items issue in
+order, 4 instructions a cycle (a unit occupies as many slots as it has instructions), and
+an item starts once every item it depends on has finished. An item's latency is the length
+of the longest dependency path through it measured with the table: `mul`, `mulhiU`,
+`mulhiS` 3; `load` and `vload` 4; a unit: its internal critical path; everything else 1;
+its height is the longest latency path from it to the end of the region. The next item is
+the **first in input order** among the ready items that can start without waiting; if every
+ready item would wait, the one that can start soonest, then the highest, then input order.
+Code whose order already keeps the machine busy therefore stays as written (the
+hand-interleaved X25519 ladder of `tests/sched`), and a wait is filled with independent work
+(the textbook-order ladder). **Lanes:** the body of a unit that has a unit of another data
+component (connected component of the region's data dependencies) beside it in its region
+keeps its own order; the C compiler interleaves such units itself, and reordering inside them
+cost registers (the Pasta multiply-throughput kernel: 224 against 175 instructions per
+multiply). (2026-11-10, `perf`: replaces "highest first, ties to the least recently
+scheduled component", which measured up to 10% slower than `--opt-off sched` on the
+hand-ordered ladder and the throughput kernels; docs/perf/VESTA-GAP.md. A register-pressure
+limit in the old priority was tried first and did not help: spills are cheap on the M5,
+interleaving is not.)
 
 Regions with more than 20,000 items are left unchanged (logged). `--opt-off sched`
 (§7.2) disables the pass.

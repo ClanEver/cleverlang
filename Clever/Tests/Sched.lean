@@ -138,13 +138,19 @@ def schedulerTests : IO Unit := do
     s!"chains not interleaved: {repr out}"
   let f := mkFunc (chainA ++ chainB)
   check (checkFunc (modOf f) f { f with body := out }).isOk "own output rejected"
-  -- the higher chain goes first: a pure op below a guard rises, a load does not
-  let body := [grd 40, ld 5 100, .bin 6 .mul .w64 (l 0) (l 0), .bin 7 .mul .w64 (l 6) (l 6),
-    .bin 8 .mul .w64 (l 7) (l 7)]
+  -- an order without stalls stays as written
+  let flat := [Inst.bin 1 .mul .w64 (l 0) (l 0), .bin 11 .mul .w64 (l 10) (l 10),
+    .bin 2 .mul .w64 (l 1) (l 1), .bin 12 .mul .w64 (l 11) (l 11)]
+  check (schedBody flat == flat) s!"an interleaved order was changed: {repr (schedBody flat)}"
+  -- a stall is filled: the multiply waiting on its operand lets a pure op below a guard
+  -- rise, but a load does not rise above its guard
+  let body := [.bin 6 .mul .w64 (l 0) (l 0), .bin 7 .mul .w64 (l 6) (l 6), grd 40, ld 5 100,
+    .bin 8 .add .w64 (l 1) (l 1)]
   let out := schedBody body
-  check (out.head? == some (.bin 6 .mul .w64 (l 0) (l 0))) s!"pure op not hoisted: {repr out}"
+  check (out.idxOf (.bin 8 .add .w64 (l 1) (l 1)) < out.idxOf (.bin 7 .mul .w64 (l 6) (l 6)))
+    s!"pure op not hoisted into the stall: {repr out}"
   check (out.idxOf (grd 40) < out.idxOf (ld 5 100)) "load moved above its guard"
-  IO.println "scheduler: chains interleave, guards respected"
+  IO.println "scheduler: chains interleave, stalls filled, guards respected"
 
 /-! ## 3. Interpreter agreement on hand-built functions -/
 
