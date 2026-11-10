@@ -150,6 +150,20 @@ partial def exprHasLoop : Core.Expr → Bool
   | _ => false
 end
 
+/-- A lowered `par(gpu) for` (SPEC-v1 §10.5). Lower emits it as the sequential chunk loop
+`block exit [loop loop [...]]` of §3.3, which is its meaning on every target; this record
+lets `Flow.GpuKernel` find that loop again and outline its body for the Metal path. -/
+structure GpuLoop where
+  /-- The Flow function that contains the loop. -/
+  func : String := ""
+  /-- Label of the `block` around the loop, and of the `loop`. -/
+  exit : String
+  loop : String
+  pos  : Clever.Pos
+  /-- Per source, in order: is the chunk a `&mut` borrow? -/
+  writable : List Bool
+  deriving Repr, Inhabited
+
 structure St where
   unrollLeft : Nat := 128
   locals   : Array Local := #[]
@@ -173,6 +187,8 @@ structure St where
   /-- Lowering a `requires` clause as ghost code (SPEC-v2 §1.3): its guards become
   assumptions, since the checking wrapper already trapped on any of them. -/
   ghost    : Bool := false
+  /-- The `par(gpu) for` loops lowered so far (`GpuLoop.func` is filled in by `lowerFunc`). -/
+  gpuLoops : Array GpuLoop := #[]
 
 abbrev M := ReaderT Ctx (StateT St (Except String))
 
@@ -1467,7 +1483,7 @@ partial def stmt1 (s : Core.Stmt) : M Unit := do
     let vs ← multi init
     for ((n?, _), v) in names.zip vs do
       if let some n := n? then bindVar n (.val (some (← stabilize v)))
-  | .forChunks _ par idx srcs body =>
+  | .forChunks pos par idx srcs body =>
     -- the places, left to right; then one comparison of the chunk counts; no check per
     -- iteration (v1 §3.3)
     let mut bases : List (Core.ChunkBind × Operand × Nat) := []
@@ -1497,6 +1513,9 @@ partial def stmt1 (s : Core.Stmt) : M Unit := do
     emit (.mov i (.imm .w64 0))
     let exit ← newLabel "chunk_end"
     let lp ← newLabel "chunk"
+    if par == .gpu then
+      let g : GpuLoop := { exit, loop := lp, pos, writable := srcs.map (·.mode == .refMut) }
+      modify fun st => { st with gpuLoops := st.gpuLoops.push g }
     let (_, b) ← collect do
       let c ← bin .uge .w64 (.local i) hv
       emit (.brIf c exit)
@@ -1652,6 +1671,8 @@ inductive Part where
 structure Notes where
   assumed : List (String × String) := []
   notUsed : List (String × String) := []
+  /-- Every `par(gpu) for` of the module, for `Flow.GpuKernel` (§10.5). -/
+  gpuLoops : List GpuLoop := []
   deriving Repr, Inhabited
 
 def lowerFunc (ctx : Ctx) (f : Core.Func) (name : String) (part : Part) (exported : Bool) :
@@ -1731,7 +1752,8 @@ def lowerFunc (ctx : Ctx) (f : Core.Func) (name : String) (part : Part) (exporte
     -- guards the optimized pipeline moves into the callers (v1 §4.7, §6.4)
     inline_ := f.isInline || (part matches .wrapper ..)
     hw := f.hw
-    sret }, { assumed := st.assumed.toList.map (name, ·), notUsed := st.notUsed.toList },
+    sret }, { assumed := st.assumed.toList.map (name, ·), notUsed := st.notUsed.toList
+              gpuLoops := st.gpuLoops.toList.map ({ · with func := name }) },
     st.thunks.toList, st.sites)
 
 /-- An `extern` function. An aggregate result uses the same hidden first `ptr` parameter as
@@ -1835,7 +1857,8 @@ def lowerProgramWith (p : Core.Program) (unroll : Bool := false) (unrollInnermos
     if c.ty.isAggregate then some (constSeg env c) else none
   pure ({ funcs := fs.map (·.1) |>.toList, imports := imps.toList, datas, sites },
         { assumed := fs.toList.flatMap (·.2.assumed)
-          notUsed := (fs.toList.flatMap (·.2.notUsed)).eraseDups })
+          notUsed := (fs.toList.flatMap (·.2.notUsed)).eraseDups
+          gpuLoops := fs.toList.flatMap (·.2.gpuLoops) })
 
 /-- `lowerProgramWith` on the reference path: no assumptions (`Core.lean` invariants only). -/
 def lowerProgram (p : Core.Program) (unroll : Bool := false) (unrollInnermost : Bool := false) :
