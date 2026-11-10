@@ -147,7 +147,7 @@ def parse (src : String) : Except String Syntax.Program := do
 
 /-- The Metal build of a checked program (SPEC-v1 §10.5): the host module, in which every
 `par(gpu) for` is a call of its launch stub, and each kernel with its MSL text. The host
-module is lowered, optimized and legalized like the C path; each kernel module is optimized
+module is lowered, optimized, scheduled and legalized like the C path; each kernel module is optimized
 the same way and legalized by `Legalize.legalizeWasmC` (64-bit values, `U128` split). -/
 def buildMetal (core : Core.Program) (optimize : Bool := true)
     (proven : List (String × Nat × String) := []) :
@@ -156,6 +156,8 @@ def buildMetal (core : Core.Program) (optimize : Bool := true)
     (if optimize then proven else [])
   let r ← Flow.GpuKernel.extract m notes.gpuLoops
   let host ← if optimize then Flow.Optimize.optimize r.host else pure r.host
+  -- scheduled like the C path (SPEC-v2 §6), so that a program without a kernel is `clever c`
+  let host ← if optimize then pure (← Flow.Sched.run host).1 else pure host
   let host ← Flow.Legalize.legalize .c host optimize
   let ks ← r.kernels.mapM fun k => do
     let km ← if optimize then Flow.Optimize.optimize k.module else pure k.module
