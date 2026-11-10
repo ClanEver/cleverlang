@@ -59,7 +59,8 @@ partial def foldStmt {σ : Type} (f : σ → Expr → σ) (s : σ) : Stmt → σ
   | .forRange _ _ _ lo hi body => body.foldl (foldStmt f) (foldExpr f (foldExpr f s lo) hi)
   | .forChunks _ _ _ srcs body =>
     body.foldl (foldStmt f) (srcs.foldl (fun s c => foldPlace f s c.src) s)
-  | .while _ c m body => body.foldl (foldStmt f) (foldExpr f (foldExpr f s c) m)
+  | .while _ c m body =>
+    body.foldl (foldStmt f) (m.elim (foldExpr f s c) (foldExpr f (foldExpr f s c)))
   | .brk _ => s
 end
 

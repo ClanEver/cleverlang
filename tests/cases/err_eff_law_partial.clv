@@ -1,0 +1,9 @@
+// SPEC-v3 §4.2: laws are logic and cannot mention the program fragment
+partial fun spin(n: U64): U64 {
+  var x = n
+  while (x != 0) { x = x / 2 }
+  x
+}
+
+law spinZero(n: U64): spin(n) == 0
+  proof by simp

@@ -94,7 +94,7 @@ partial def movesS (r : String) : Stmt → Bool
   | .assign _ p v => movesP r p || movesE r v
   | .forRange _ _ _ lo hi body => movesE r lo || movesE r hi || body.any (movesS r)
   | .forChunks _ _ _ srcs body => srcs.any (fun s => movesP r s.src) || body.any (movesS r)
-  | .while _ c m body => movesE r c || movesE r m || body.any (movesS r)
+  | .while _ c m body => movesE r c || m.any (movesE r) || body.any (movesS r)
   | .brk _ => false
 end
 
@@ -252,7 +252,7 @@ partial def stmt (p : Pos) (s : Stmt) : MM Unit := do
   | .while _ c m body => do
     loop do
       expr q c
-      expr q m
+      if let some m := m then expr q m
       body.forM (stmt q)
   | .forChunks _ _ _ srcs body => do
     for s in srcs do place q s.src

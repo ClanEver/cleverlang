@@ -498,8 +498,9 @@ inductive Stmt where
   /-- `while (cond) decreases (measure) body` (SPEC-v2 §5.2): `cond : bool`, `measure : uint w`
   (`w ≤ 64`). Each iteration evaluates `cond` (exit if false), then `measure`, then traps
   `measure` unless this is the first iteration or the value is below the previous
-  iteration's; then runs `body`. -/
-  | «while» (pos : Pos) (cond : Expr) (measure : Expr) (body : List Stmt)
+  iteration's; then runs `body`. `measure = none` (only in a `partial fun`, SPEC-v3 §4.2):
+  no measure, the loop may run forever. -/
+  | «while» (pos : Pos) (cond : Expr) (measure : Option Expr) (body : List Stmt)
   /-- `break` (SPEC-v2 §5.1): leave the innermost enclosing `forRange`, `forChunks` or
   `while`. Never in a `par` chunk loop's body unless inside a loop nested in it. -/
   | brk (pos : Pos)
@@ -631,6 +632,26 @@ structure Ensures where
   proofPos : Pos := {}
   deriving Repr, BEq, Inhabited
 
+/-- The effects of a function (SPEC-v3 §4.3): `partial` (may diverge: the program fragment),
+`suspend` (may suspend, §10) and `abort` (may trap). Inferred bottom-up over the call graph by
+`Core.Effects.infer`; until then every function is `{abort}`. -/
+structure Eff where
+  «partial» : Bool := false
+  suspend   : Bool := false
+  abort     : Bool := true
+  deriving Repr, BEq, Inhabited, DecidableEq
+
+/-- The set as written by `clever check --effects`: `{}`, `{abort}`, `{partial, abort}`. -/
+def Eff.render (e : Eff) : String :=
+  let xs := (if e.partial then ["partial"] else []) ++ (if e.suspend then ["suspend"] else []) ++
+    (if e.abort then ["abort"] else [])
+  "{" ++ ", ".intercalate xs ++ "}"
+
+/-- Union of two effect sets. -/
+def Eff.join (a b : Eff) : Eff :=
+  { «partial» := a.partial || b.partial, suspend := a.suspend || b.suspend,
+    abort := a.abort || b.abort }
+
 /-- A function. `body = none` iff `isExtern`. Every control path either reaches the end of
 `body` (whose value is the result) or executes `Stmt.ret`; a body whose every path returns
 ends in `Expr.unreachable ret` (invariant 8). -/
@@ -663,6 +684,20 @@ structure Func where
   included), set by `Core.Recursion.check`; `[]` when it is not recursive. Every call from
   this function to a member is guarded by the measure check (`recMeasure`). -/
   recGroup : List String := []
+  /-- Effects (SPEC-v3 §4.3). `eff.partial` is set by the declaration (`partial fun`) and
+  by inference; the declaration bounds the inferred set. -/
+  eff      : Eff := {}
+  /-- `partial fun` as declared (the program fragment, SPEC-v3 §4.2). -/
+  isPartial : Bool := false
+  /-- `@noabort` (SPEC-v3 §4.3): checked by `clever prove` / `clever trust`. -/
+  noabort  : Bool := false
+  /-- `@noabort(strict)` (SPEC-v3 §4.3). -/
+  noabortStrict : Bool := false
+  /-- `pure extern fun` (SPEC-v3 §4.5): deterministic, no side effects. -/
+  isPure   : Bool := false
+  /-- `pure extern fun f(..) models g` (SPEC-v3 §4.7): in model mode (the default) every
+  call of `f` is a call of `g` (`Core.Effects.run`); in host mode the foreign symbol. -/
+  models   : Option String := none
   deriving Repr, BEq, Inhabited
 
 /-- Name of the Flow function holding the body of a function with `requires` clauses; the
@@ -708,6 +743,9 @@ structure Program where
   ctFuncs : List (String × Func) := []
   /-- The heap limit of `@limits(heap = ..)` in bytes (SPEC-v3 §2.5); `none`: the default. -/
   heapLimit : Option Nat := none
+  /-- Capability classes and their models, `(C, M)` (SPEC-v3 §4.4); `Core.Caps.run`
+  substitutes the models (model mode). -/
+  caps : List (String × String) := []
   deriving Repr, BEq, Inhabited
 
 namespace Program

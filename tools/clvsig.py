@@ -313,6 +313,14 @@ class Sig:
         self.kind = kind      # "export" | "extern"
         self.recs = recs or {}
         self.ptypes = [owned_bytes(t, m) or parse_type(t, consts, self.recs) for _, m, t in params]
+        # a borrowed plain record (SPEC-v3 §4.6: a capability parameter in model mode is its
+        # model value) is passed by pointer to its bytes: the harnesses see a byte array
+        self.rrefs = {}
+        for k, (_, mode, t) in enumerate(params):
+            t = t.strip()
+            if mode in ("&", "&mut") and t in self.recs:
+                self.rrefs[k] = t
+                self.ptypes[k] = ("array", ("scalar", "U8"), lay_size(("rec", t), self.recs))
         self.rtype = None if ret is None else (("unit",) if ret == "Unit" else
                                                owned_bytes(ret, "") or parse_type(ret, consts))
 
@@ -342,8 +350,11 @@ class Sig:
     def native_args(self, args):
         """The harness form of the `clever run` arguments: a record slice as its bytes."""
         out = []
-        for a, ty in zip(args, self.ptypes):
-            if ty and ty[0] == "rslice":
+        for k, (a, ty) in enumerate(zip(args, self.ptypes)):
+            if k in self.rrefs:
+                bs = encode_value(parse_value(a), ("rec", self.rrefs[k]), self.recs)
+                a = "[" + ",".join(map(str, bs)) + "]"
+            elif ty and ty[0] == "rslice":
                 v = parse_value(a)
                 bs = [b for r in v for b in encode_value(r, ("rec", ty[1]), self.recs)]
                 a = "[" + ",".join(map(str, bs)) + "]"
@@ -355,9 +366,12 @@ class Sig:
         if not got.startswith("R "):
             return got
         parts = got.split(" ; ")
-        muts = [(n, ty) for (n, m, _), ty in zip(self.params, self.ptypes) if m == "&mut"]
-        for k, (n, ty) in enumerate(muts, 1):
-            if ty and ty[0] == "rslice" and k < len(parts) and parts[k].startswith(n + " = "):
+        muts = [(n, ty, j) for j, ((n, m, _), ty) in enumerate(zip(self.params, self.ptypes)) if m == "&mut"]
+        for k, (n, ty, j) in enumerate(muts, 1):
+            if j in self.rrefs and k < len(parts) and parts[k].startswith(n + " = "):
+                bs = parse_value(parts[k][len(n) + 3:])
+                parts[k] = f"{n} = " + decode_value(bs, ("rec", self.rrefs[j]), self.recs)[0]
+            elif ty and ty[0] == "rslice" and k < len(parts) and parts[k].startswith(n + " = "):
                 bs = parse_value(parts[k][len(n) + 3:])
                 size = ty[2]
                 recs = [decode_value(bs[i:i + size], ("rec", ty[1]), self.recs)[0]
@@ -370,13 +384,15 @@ class Sig:
                 "names": [n for n, _, _ in self.params], "ret": self.rtype}
 
 
-HEADER = re.compile(r"\b(export|extern)\s+fun\s+(\w+)\s*\(")
+HEADER = re.compile(r"\b(export|extern)\s+(?:partial\s+)?fun\s+(\w+)\s*\(")
 
 
 def signatures(src):
     src = strip_comments(src)
     consts = {m.group(1): int(m.group(2).replace("_", ""), 0) for m in CONST.finditer(src)}
     recs = records_of(src, consts)
+    # a capability parameter is passed as its model value (SPEC-v3 §4.5, model mode)
+    caps = dict(re.findall(r"\bcap\s+class\s+(\w+)\s+models\s+(\w+)", src))
     sigs = {}
     for m in HEADER.finditer(src):
         kind, name = m.group(1), m.group(2)
@@ -389,13 +405,18 @@ def signatures(src):
                 depth -= 1
             i += 1
         params = []
+        # a member of a `cap class` (SPEC-v3 §4.4) has the receiver `this` and is not callable
+        # by the harness: in model mode it is its model function
+        if re.match(r"\s*(&\s*(mut\s+)?)?this\b", src[m.end():i - 1]):
+            continue
         for p in split_top(src[m.end():i - 1]):
             pm = re.match(r"(\w+)\s*:\s*(&\s*mut\s+|&\s*)?(.+)$", p, re.S)
             if not pm:
                 raise ValueError(f"cannot parse parameter `{p}` of {name}")
             mode = re.sub(r"\s+", "", pm.group(2) or "")
             mode = "&mut" if mode == "&mut" else mode
-            params.append((pm.group(1), mode, re.sub(r"\s+", " ", pm.group(3).strip())))
+            pt = re.sub(r"\s+", " ", pm.group(3).strip())
+            params.append((pm.group(1), mode, caps.get(pt, pt)))
         rest = src[i:]
         rm = re.match(r"\s*:\s*([^={\n]+?)\s*(=|\{|\n|$)", rest)
         if rm and rm.group(1).strip() in ("requires", "ensures"):

@@ -116,7 +116,7 @@ partial def mentionsS (r : String) : Stmt → Bool
   | .forRange _ _ _ lo hi body => mentionsE r lo || mentionsE r hi || body.any (mentionsS r)
   | .forChunks _ _ _ srcs body =>
     srcs.any (fun s => mentionsP r s.src) || body.any (mentionsS r)
-  | .while _ c m body => mentionsE r c || mentionsE r m || body.any (mentionsS r)
+  | .while _ c m body => mentionsE r c || m.any (mentionsE r) || body.any (mentionsS r)
   | .brk _ => false
   | .ret _ v => mentionsE r v
   | .expr _ e => mentionsE r e
@@ -166,7 +166,7 @@ partial def writesS (r : String) : Stmt → Bool
   | .forChunks _ _ _ srcs body =>
     srcs.any (fun s => writesP r s.src) || body.any (writesS r) ||
       srcs.any fun s => s.mode == .refMut && s.src.root == r && body.any (writesS s.name)
-  | .while _ c m body => writesE r c || writesE r m || body.any (writesS r)
+  | .while _ c m body => writesE r c || m.any (writesE r) || body.any (writesS r)
   | .brk _ => false
   | .ret _ v => writesE r v
   | .expr _ e => writesE r e
@@ -266,7 +266,7 @@ partial def chkS (p : Pos) (s : Stmt) : OwnM Unit := do
     withReader ({ · with loop := some false }) (body.forM (chkS q))
   | .while _ c m body =>
     chkE q c
-    chkE q m
+    if let some m := m then chkE q m
     withReader ({ · with loop := some false }) (body.forM (chkS q))
   | .brk _ =>
     match (← read).loop with

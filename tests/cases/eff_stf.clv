@@ -1,0 +1,65 @@
+// SPEC-v3 §4.4, §4.6: a tiny state transition function over `&mut Storage`, a capability
+// whose model is the plain record `Ledger`. In model mode (every target here) the
+// capability is its model and each member is its model function, so the conservation law
+// below is a theorem about the STF itself, proven in the Lean model (`clever prove`).
+
+// the model: four balances
+data Ledger(val bal: Array<U64, 4>)
+
+// the members' meaning: an absent account reads 0, a write to it is dropped
+fun Ledger.get(&this, k: U64): U64 = if (k < 4) { this.bal[k] } else { 0 }
+fun Ledger.set(&mut this, k: U64, v: U64) {
+  if (k < 4) {
+    var b = this.bal
+    b[k] = v
+    this = Ledger(b)
+  }
+}
+
+// the deployed storage: the host's, refined by the model
+cap class Storage models Ledger {
+  extern fun get(&this, k: U64): U64
+  extern fun set(&mut this, k: U64, v: U64)
+}
+
+// the total supply, as U128 so that it cannot overflow
+fun total(l: &Ledger): U128 =
+  l.bal[0].toU128() + l.bal[1].toU128() + l.bal[2].toU128() + l.bal[3].toU128()
+
+// move `amount` from one account to another; false (and no change) when it cannot
+export fun transfer(s: &mut Storage, from: U64, to: U64, amount: U64): Bool
+  ensures total(s) == total(old(s))
+    proof by
+      intro s f t a r h
+      rcases s with ⟨⟨⟨l⟩, hl⟩⟩
+      match l, hl with
+      | [x0, x1, x2, x3], hsz =>
+        have cases4 (u : UInt64) : u = 0 ∨ u = 1 ∨ u = 2 ∨ u = 3 ∨ 4 ≤ u := by
+          rw [UInt64.le_iff_toNat_le]; simp only [← UInt64.toNat_inj]; simp; omega
+        -- `delta`, not `simp [f]`: no equation lemmas (a proof may not add declarations)
+        delta transfer «Ledger$get» «Ledger$set» at h
+        delta total
+        rcases cases4 f with rfl | rfl | rfl | rfl | hf <;>
+          rcases cases4 t with rfl | rfl | rfl | rfl | ht <;>
+          simp_all <;>
+          (repeat' split at h) <;> (try simp_all) <;> subst h <;>
+          simp [UInt64.le_iff_toBitVec_le, UInt64.lt_iff_toBitVec_lt] at * <;>
+          clear cases4 hsz hl <;> bv_omega
+{
+  if (from >= 4 || to >= 4 || from == to) { return false }
+  val fb = s.get(from)
+  val tb = s.get(to)
+  val nt = tb +% amount
+  if (fb < amount || nt < tb) { return false }
+  s.set(from, fb - amount)
+  s.set(to, nt)
+  true
+}
+
+// a batch of two transfers through the same capability
+export fun twoTransfers(s: &mut Storage, a: U64, b: U64, x: U64, y: U64): U64 {
+  var n = 0u64
+  if (transfer(s, a, b, x)) { n = n + 1 }
+  if (transfer(s, b, a, y)) { n = n + 1 }
+  n
+}

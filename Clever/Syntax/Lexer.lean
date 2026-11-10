@@ -297,7 +297,12 @@ def lexAttr (s : LState) : Except String LState :=
     -- `@limits(heap = 64 MiB)` (SPEC-v3 §2.1): its arguments are ordinary tokens
     if name == "limits" then .ok ((s.advTo j).push (.attr name none) p) else
     if src[j]? == some '(' then
-      if src[j + 1]? != some '"' then .error (p.errorAt s!"`@{name}(`: expected a string literal")
+      -- `@name(word)` (`@noabort(strict)`, SPEC-v3 §4.3): the argument is the bare word
+      if ((src[j + 1]?).map isIdentStart).getD false then
+        let k := wordEnd src (j + 1)
+        if src[k]? == some ')' then .ok ((s.advTo (k + 1)).push (.attr name (some (sliceStr src (j + 1) k))) p)
+        else .error (p.errorAt s!"`@{name}(`: expected `)` after the argument")
+      else if src[j + 1]? != some '"' then .error (p.errorAt s!"`@{name}(`: expected a string literal")
       else
         let rec close (k : Nat) (fuel : Nat) : Option Nat :=
           match fuel, src[k]? with

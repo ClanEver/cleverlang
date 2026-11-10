@@ -132,7 +132,7 @@ partial def stmtsBreak (ss : List Core.Stmt) : Bool := ss.any fun
   | .brk _ => true
   | .forRange _ _ _ lo hi _ => exprBreaks lo || exprBreaks hi
   | .forChunks _ _ _ srcs _ => srcs.any fun s => Core.foldPlace blockBreaks false s.src
-  | .while _ c m _ => exprBreaks c || exprBreaks m
+  | .while _ c m _ => exprBreaks c || m.any exprBreaks
   | .let _ _ _ _ e | .assign _ _ e | .ret _ e | .expr _ e | .letTuple _ _ e => exprBreaks e
 
 partial def blockBreaks (b : Bool) : Core.Expr → Bool
@@ -1874,7 +1874,9 @@ partial def stmt (s : Core.Stmt) : M Unit := do
     | .ret _ v => s!"return {exprText 3 v}"
     | .expr _ e => exprText 3 e
     | .forRange _ v _ lo hi _ => s!"for ({v} in {exprText 3 lo} until {exprText 3 hi})"
-    | .while _ c m _ => s!"while ({exprText 3 c}) decreases ({exprText 3 m})"
+    | .while _ c m _ => match m with
+      | some m => s!"while ({exprText 3 c}) decreases ({exprText 3 m})"
+      | none => s!"while ({exprText 3 c})"
     | _ => ""
   atSite s.pos text (stmt1 s)
 
@@ -2007,7 +2009,19 @@ partial def stmt1 (s : Core.Stmt) : M Unit := do
     -- the heap scopes inside the loop body end here (SPEC-v3 §2.3)
     dropScopes ((← get).heapScopes.length - (← read).brkScopes)
     emit (.br l)
-  | .while _ c m body =>
+  | .while _ c none body =>
+    -- an unmeasured loop of a `partial fun` (SPEC-v3 §4.2): condition, body
+    let exit ← newLabel "while_end"
+    let lp ← newLabel "while"
+    let (_, b) ← collect do
+      let cv ← need (← scalar c)
+      let nc ← fresh (.bv .w1) "stop"
+      emit (.not nc .w1 cv)
+      emit (.brIf (.local nc) exit)
+      withReader ({ · with brk := some exit }) (body.forM stmt)
+      emit (.br lp)
+    emit (.block exit [.loop lp b])
+  | .while _ c (some m) body =>
     -- SPEC-v2 §5.3: condition, measure, the measure check (not on the first iteration),
     -- body. `break` is `br exit`.
     let mw ← wOfTy m.ty

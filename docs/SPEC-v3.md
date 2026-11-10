@@ -1572,6 +1572,44 @@ rule), `Clever/Core/Caps.lean`, `Clever/Backend/LeanModel/Effects.lean`,
 | E3 | `cap class` with models, affinity, attenuation, model/host modes, export capability parameters and their model-mode ABI, `@raw` imports and the Substrate adapter (needs data D2, bytes B3) |
 | E4 | `clever header`, `clever rust`, `tests/interop` |
 
+### 4.13 Status (stream `effects`)
+
+Landed (interp, C, wasm-c, Lean model; wasm-direct passes too):
+
+- **E1.** `partial fun` and `export partial fun`; the unmeasured `while (c)` (only in the
+  program fragment; Lean `Lean.Loop`, Flow `loop` without the measure check); effect
+  inference (`Core/Effects.lean`, least fixpoint over the call graph) and the fragment rule
+  for bodies, `requires`, `ensures`, laws and constant initializers; `ensures` on a
+  `partial fun` refused; Lean `partial def`; `clever check --effects`; `@noabort` and
+  `@noabort(strict)` checked by `clever prove` (exit 4 on a failure) and reported by
+  `clever trust` (`Flow/NoAbort.lean`: reachability over the optimized Flow module);
+  `clever c --require-noabort` fails the build on a failed obligation.
+- **E2 (part).** `pure extern fun`, with `models g` (model mode: every call of `f` is a call
+  of `g`; signature and fragment checked) and with `ensures` (Lean: the guarded axiom
+  `extern.f.ensures_k`; a law that uses it is `proven (assuming extern.f.ensures_k)`).
+  An extern outside a `cap class` that is not `pure` is refused (§4.5 rule 3); the v1
+  tests that declared plain externs now declare `pure extern`.
+- **E3 (part).** `cap class C models M { extern fun m(&this | &mut this, ..) }` with a plain
+  `data` model; extension functions `fun M.m(&this, ..)` as the members' meaning (and as
+  methods on `M`); construction, field reads, `copy`, locals, results, array elements and
+  record fields of a capability refused; at most one parameter per cap class on an export;
+  model mode on every target (`Core/Caps.lean` substitutes `M` for `C` and `M$m` for the
+  member, so the Lean model is state passing); contracts see a capability parameter as its
+  model (§4.6); export capability parameters are passed as the model value and the final
+  value comes back like any `&mut` argument. The end-to-end example
+  `tests/cases/eff_stf.clv` is a transfer STF over `&mut Storage` whose conservation law
+  (`ensures total(s) == total(old(s))`) `clever prove` proves (`tests/effects/check.sh`).
+
+Not built yet, in order of dependence: `exists by` on extern `ensures` (opaque subtype, no
+axiom); `Post<..>` / `.after.p` in laws (laws use `ensures` with `old(..)` meanwhile);
+capabilities passed by value (moves), attenuations and `withUnder`; the member host symbol
+(`= "sym"`) and `--caps=host` with `tests/caps/` (C hash-map storage, 1,000 random
+sequences); `main(io: Io)`, `lib/std/cap.clv`, `runtime/clever_io.{c,h}` and the
+interpreter's `Io` (need `bytes` strings and `Buf`); `@raw` imports and the Substrate
+adapter (needs bytes B3 `Map`/`Bytes`); templates with `partial` lambdas (needs poly P4);
+`suspend` (concurrency); E4 `clever header` / `clever rust` / `tests/interop`. The capability model is a plain record until `bytes` lands
+`Map<Bytes, Bytes>`; then `MapStorage` of §4.1 is an ordinary model.
+
 ---
 
 ## 5. gpu: Metal first
@@ -2711,6 +2749,14 @@ in the commit.
   (moves, COW at view creation, arenas, header, iterative drops, trap reset), §4.4–§4.8
   (affine capabilities, export ABI in model mode, guarded externs, Substrate adapters),
   §5.4 (fixed-tree reductions), §5.7 (Metal floats), §6.1, §6.5, §8.1, §9.2, §10.2, §12.
+- 2026-11-10: `effects` (§4.13 status). Amended: the guarded axiom of an extern `ensures`
+  is `∀ args r, f args = .ok r → P` (§4.7): a result exists only when the extern's
+  `requires` held (its model checks them first), so it is guarded as specified and is
+  satisfiable whatever `P` is (`f` always trapping is a model), hence never a source of
+  inconsistency; `@noabort(strict)` is a bare-word attribute argument (the lexer accepts
+  `@name(word)`); extension functions and capability members are the Core functions
+  `R$m` / `C$m`; contracts see capability parameters as their model, which is how
+  `ensures` states STF laws until `Post<..>` lands.
 
 - 2026-11-10: §3.7 (stream `poly`): a `decreases` measure cannot trap and calls no function
   (it was "may call logic functions outside the SCC"); the measure check runs before the

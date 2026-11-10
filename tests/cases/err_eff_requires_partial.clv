@@ -1,0 +1,12 @@
+// SPEC-v3 §4.2: contracts are logic, also on a partial fun
+partial fun spin(n: U64): U64 {
+  var x = n
+  while (x != 0) { x = x / 2 }
+  x
+}
+
+export partial fun g(n: U64): U64
+  requires spin(n) == 0
+{
+  n
+}

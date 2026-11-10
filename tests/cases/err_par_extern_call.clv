@@ -1,5 +1,5 @@
 // no `extern` call reached through a function the body calls (SPEC-v1 §10.2, transitive)
-extern fun log(x: U64)
+pure extern fun log(x: U64)
 fun note(x: U64): U64 {
   log(x)
   x

@@ -1,5 +1,7 @@
 import Clever.Syntax.Parser
 import Clever.Core.Elab
+import Clever.Core.Effects
+import Clever.Core.Caps
 import Clever.Core.Ownership
 import Clever.Core.Moves
 import Clever.Core.Secrecy
@@ -174,6 +176,8 @@ compile for Metal, on every target: a body outside the kernel profile is a compi
 def frontend (src : String) : Except String Core.Program := do
   let ast ← parse src
   let core ← Core.Elab.elabProgram ast
+  let core ← Core.Caps.run core
+  let core ← Core.Effects.run core
   let core ← Core.Secrecy.check core
   let core ← Core.ParOutline.run core
   Core.Ownership.checkProgram core

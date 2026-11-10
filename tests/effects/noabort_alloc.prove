@@ -1,0 +1,3 @@
+exit 4
+noabort     plainOk: noabort (excluding resource, boundary and host traps): proven (allocates: yes, check points: 0, host calls: 0)
+noabort     strictFails: FAILED (strict: allocates: yes, check points: 0, host calls: 0)

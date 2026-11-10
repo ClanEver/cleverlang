@@ -515,7 +515,9 @@ partial def stmt (s : Stmt) : M (List Stmt) := do
     pure [.forChunks p par idx srcs' (← stmts body)]
   | .while p c m body =>
     let (c', lc) ← expr c
-    let (m', lm) ← expr m
+    let (m', lm) ← match m with
+      | some m => do let (m', lm) ← expr m; pure (some m', lm)
+      | none => pure (none, Labels.pub)
     setPos p
     if sec lc then reject "no secret control flow" "secret `while` condition"
     if sec lm then reject "no secret traps" "secret `decreases` measure (the measure check traps when it does not decrease)"

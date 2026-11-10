@@ -300,6 +300,28 @@ def parseParams : P (List Param) := do
   expect_ .lparen "`(` and the parameter list"
   withNl true (commaList .rparen parseParam)
 
+/-- `(this | &this | &mut this [, params])`: the parameters of an extension function or a
+capability member over type `recv` (SPEC-v3 §4.4). -/
+def parseRecvParams (p : Pos) (recv : String) : P (List Param) := do
+  expect_ .lparen "`(` and the parameter list"
+  withNl true do
+    let t ← peek
+    let mode : BorrowKind ← match t.tok with
+      | .amp =>
+        bump_
+        if (← peekTok) == .kw .mut then bump_; pure .refMut else pure .ref
+      | _ => pure .own
+    let (tp, n) ← expectIdent "the receiver `this`, `&this` or `&mut this`"
+    unless n == "this" do failAt tp "the first parameter of a member is the receiver `this`, `&this` or `&mut this`"
+    let this : Param := { pos := tp, name := "this", mode, ty := .named p recv }
+    let t ← peek
+    if t.tok == .comma then
+      bump_
+      pure (this :: (← commaList .rparen parseParam))
+    else
+      expect_ .rparen "`)` or `,` after the receiver"
+      pure [this]
+
 /-! ## Expressions and statements -/
 
 mutual
@@ -811,8 +833,9 @@ partial def parseFor (par : ParMode) : P Stmt := do
     else do let st ← parseStmt; pure [st]
   return .forRange t.pos v ty lo hi body
 
-/-- `while (c) decreases (m) body` (SPEC-v2 §5.1); `decreases` is a contextual keyword and
-the clause is mandatory. -/
+/-- `while (c) decreases (m) body` (SPEC-v2 §5.1); `decreases` is a contextual keyword. Without
+the clause the loop is unmeasured (`measure = none`), which Elab accepts only in a
+`partial fun` (SPEC-v3 §4.2). -/
 partial def parseWhile : P Stmt := do
   let t ← bump
   expect_ .lparen "`(` after `while`"
@@ -822,15 +845,16 @@ partial def parseWhile : P Stmt := do
     pure c
   skipNls
   let n ← peek
-  unless n.tok == .ident "decreases" do
-    failAt n.pos "a `while` loop needs a termination measure: `while (c) decreases (m) { ... }`, where `m` is an unsigned integer that every iteration makes smaller"
-  bump_
-  expect_ .lparen "`(` after `decreases`"
-  let m ← withNl true do
-    let m ← parseExpr
-    expect_ .rparen "`)` to close the `decreases` measure"
-    pure m
-  skipNls
+  let m ← if n.tok == .ident "decreases" then do
+      bump_
+      expect_ .lparen "`(` after `decreases`"
+      let m ← withNl true do
+        let m ← parseExpr
+        expect_ .rparen "`)` to close the `decreases` measure"
+        pure m
+      skipNls
+      pure (some m)
+    else pure none
   let body ← if (← peekTok) == .lbrace then (·.2) <$> parseBlock
     else do let st ← parseStmt; pure [st]
   return .whileLoop t.pos c m body
@@ -905,15 +929,31 @@ def parseEnum : P EnumDecl := do
 /-- `fun name(params)[: T] contract* body` (`fun` not yet consumed; `start` = first keyword).
 Contract clauses (`requires e`, `ensures e [proof by ...]`, v1 §6) sit between the signature
 and the body, one per line. -/
-def parseFun (start : Pos) (isExport isExtern : Bool) (isInline : Bool := false) : P FunDecl := do
+def parseFun (start : Pos) (isExport isExtern : Bool) (isInline : Bool := false)
+    (recv : Option String := none) : P FunDecl := do
   let after := if isExport then "after `export`" else if isExtern then "after `extern`"
     else if isInline then "after `inline`" else ""
   expect_ (.kw .fun) s!"`fun` {after}"
-  let (_, name) ← expectIdent "a function name"
-  let params ← parseParams
+  let (np, name) ← expectIdent "a function name"
+  -- an extension function `fun R.m(&this, ...)` (SPEC-v3 §4.4: the meaning of a capability
+  -- member) is the function `R$m` whose first parameter is `this: R`
+  let (name, params) ← if (← peekTok) == .dot then do
+      bump_
+      let (_, m) ← expectIdent s!"a member name after `{name}.`"
+      pure (name ++ "$" ++ m, ← parseRecvParams np name)
+    else match recv with
+      | some r => pure (name, ← parseRecvParams np r)
+      | none => pure (name, ← parseParams)
   -- the result type may start the next line (`fun f(...)\n    : (U64, Bool) {`)
   let (rt, rk) ← peekPastNl
   let ret ← if rt.tok == .colon then do jumpTo (rk + 1); some <$> parseType else pure none
+  -- `models g` (SPEC-v3 §4.7), only on a `pure extern` (checked by Elab)
+  let (mt, mk) ← peekPastNl
+  let models ← if mt.tok == .ident "models" then do
+      jumpTo (mk + 1)
+      let (gp, g) ← expectIdent "the name of the model function after `models`"
+      pure (some (gp, g))
+    else pure none
   let mut reqs : Array (Pos × Expr) := #[]
   let mut enss : Array EnsuresDecl := #[]
   let mut dec : List Expr := []
@@ -956,7 +996,8 @@ def parseFun (start : Pos) (isExport isExtern : Bool) (isInline : Bool := false)
     if n.tok == .lbrace || n.tok == .assign then
       failAt n.pos s!"`extern fun {name}` cannot have a body"
     return { pos := start, name, params, ret, body := .none, isExport, isExtern, requires, ensures,
-             decreases := dec, decreasesPos := decPos }
+             decreases := dec, decreasesPos := decPos, models }
+  if let some (gp, _) := models then failAt gp "`models` is only allowed on a `pure extern fun`"
   let body ← match n.tok with
     | .assign =>
       jumpTo (j + 1)
@@ -1040,7 +1081,14 @@ partial def parseDecl : P Decl := do
   | .kw .data => return .data (← parseData)
   | .kw .enum => return .enum (← parseEnum)
   | .kw .fun => return .func (← parseFun t.pos false false)
-  | .kw .export => bump_; return .func (← parseFun t.pos true false)
+  | .kw .export =>
+    bump_
+    -- `export partial fun` (SPEC-v3 §4.2)
+    let s ← get
+    if (tokAt s s.i).tok == .ident "partial" && (tokAt s (s.i + 1)).tok == .kw .fun then
+      bump_
+      return .func { (← parseFun t.pos true false) with isPartial := true }
+    return .func (← parseFun t.pos true false)
   | .kw .extern => bump_; return .func (← parseFun t.pos false true)
   | .kw .law => return .law (← parseLaw)
   | .attr "hw" arg =>
@@ -1074,6 +1122,61 @@ partial def parseDecl : P Decl := do
       if (← peekTok) == .comma then bump_ else break
     expect_ .rparen "`)` to close `@limits(..)`"
     return .limits t.pos heap stack
+  | .attr "noabort" arg =>
+    -- `@noabort` / `@noabort(strict)` on the next function declaration (SPEC-v3 §4.3)
+    bump_
+    let strict ← match arg with
+      | none => pure false
+      | some "strict" => pure true
+      | some a => failAt t.pos s!"`@noabort({a})`: the only argument is `strict`"
+    skipNls
+    match ← parseDecl with
+    | .func f => return .func { f with noabort := true, noabortStrict := strict }
+    | d => failAt d.pos "`@noabort` must be followed by a function declaration"
+  | .ident "cap" =>
+    -- `cap class C models M { extern fun m(&this, ...): T ... }` (SPEC-v3 §4.4)
+    let s ← get
+    unless (tokAt s (s.i + 1)).tok == .ident "class" do
+      expected "a declaration (`cap` must be followed by `class`)"
+    bump_; bump_
+    let (_, name) ← expectIdent "a capability class name after `cap class`"
+    let mt ← peek
+    unless mt.tok == .ident "models" do
+      failAt mt.pos s!"`cap class {name}` needs its model: `cap class {name} models M {"{"} ... }`"
+    bump_
+    let (mp, model) ← expectIdent "the model type after `models`"
+    skipNls
+    expect_ .lbrace s!"`{"{"}` and the members of `cap class {name}`"
+    let mut ms : Array FunDecl := #[]
+    repeat
+      skipSeps
+      let n ← peek
+      if n.tok == .rbrace then bump_; break
+      if n.tok == .eof then failAt n.pos s!"expected `{"}"}` to close `cap class {name}`"
+      unless n.tok == .kw .extern do
+        failAt n.pos s!"a member of `cap class {name}` is `extern fun m(&this, ...)` (attenuations are not implemented yet)"
+      bump_
+      let f ← parseFun n.pos false true false (some name)
+      let ok := match f.params.head? with
+        | some q => q.name == "this"
+        | none => false
+      unless ok do failAt f.pos s!"member `{f.name}` of `cap class {name}` needs the receiver `this`, `&this` or `&mut this` first"
+      ms := ms.push { f with capOf := some name }
+    return .data { pos := t.pos, name, fields := [], capModel := some (mp, model), capMembers := ms.toList }
+  | .ident "pure" =>
+    -- `pure extern fun` (SPEC-v3 §4.5); `pure` is contextual here
+    let s ← get
+    if (tokAt s (s.i + 1)).tok == .kw .extern then
+      bump_; bump_
+      return .func { (← parseFun t.pos false true) with isPure := true }
+    expected "a declaration (`pure` must be followed by `extern fun`)"
+  | .ident "partial" =>
+    -- `partial fun` (SPEC-v3 §4.2); `partial` is contextual here
+    let s ← get
+    if (tokAt s (s.i + 1)).tok == .kw .fun then
+      bump_
+      return .func { (← parseFun t.pos false false) with isPartial := true }
+    expected "a declaration (`partial` must be followed by `fun`)"
   | .attr n _ => failAt t.pos s!"unknown attribute `@{n}`"
   | .ident "inline" =>
     -- `inline fun` (v1 §4.7); `inline` is otherwise an ordinary identifier

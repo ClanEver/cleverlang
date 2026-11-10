@@ -1,0 +1,11 @@
+// SPEC-v3 §4.3: `partial` is inferred through calls; a logic caller of a partial fun's
+// caller is rejected at its own call
+partial fun spin(n: U64): U64 {
+  var x = n
+  while (x != 0) { x = x / 2 }
+  x
+}
+
+partial fun wrap(n: U64): U64 = spin(n)
+
+fun top(n: U64): U64 = wrap(n)

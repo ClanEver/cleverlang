@@ -1,0 +1,19 @@
+// SPEC-v3 §4.3: `@noabort` obligations that hold. `clever prove` reports each as proven.
+
+fun mix(a: U64, b: U64): U64 = (a +% b) ^ (a >> 3)
+
+// every index is in range by the loop bound; the callee has no trap site
+@noabort
+export fun fold(a: &Array<U64, 4>): U64 {
+  var t = 0u64
+  for (i in 0u64 until 4u64) { t = mix(t, a[i]) }
+  t
+}
+
+// the guard makes the index check provably dead (the linear engine removes it)
+@noabort
+export fun pick(a: &Array<U64, 8>, i: U64): U64 = if (i < 8) { a[i] } else { 0 }
+
+// strict: no allocation, no check point, no host call
+@noabort(strict)
+export fun spread(x: U32): U64 = x.toU64() * 4294967297u64

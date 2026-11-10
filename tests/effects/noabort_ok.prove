@@ -1,0 +1,4 @@
+exit 0
+noabort     fold: noabort (excluding resource, boundary and host traps): proven (allocates: no, check points: 0, host calls: 0)
+noabort     pick: noabort (excluding resource, boundary and host traps): proven (allocates: no, check points: 0, host calls: 0)
+noabort     spread: noabort: proven

@@ -1,0 +1,10 @@
+// SPEC-v3 §4.4: reading an oracle consumes an answer, so it cannot go through `&this`
+data Readings(val readings: Array<U64, 4>, val next: U64)
+fun Readings.now(&mut this): U64 {
+  val r = this.readings[this.next]
+  this = Readings(this.readings, this.next + 1)
+  r
+}
+cap class Clock models Readings {
+  extern fun now(&this): U64
+}

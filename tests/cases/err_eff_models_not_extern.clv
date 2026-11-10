@@ -1,0 +1,3 @@
+// `models` belongs to a pure extern
+fun ref(x: U64): U64 = x
+fun f(x: U64): U64 models ref = x

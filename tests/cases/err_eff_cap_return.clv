@@ -1,0 +1,16 @@
+// SPEC-v3 §4.4: a capability cannot be returned (it would be copied)
+data Ledger(val bal: Array<U64, 4>)
+fun Ledger.get(&this, k: U64): U64 = if (k < 4) { this.bal[k] } else { 0 }
+fun Ledger.set(&mut this, k: U64, v: U64) {
+  if (k < 4) {
+    var b = this.bal
+    b[k] = v
+    this = Ledger(b)
+  }
+}
+cap class Storage models Ledger {
+  extern fun get(&this, k: U64): U64
+  extern fun set(&mut this, k: U64, v: U64)
+}
+
+fun f(s: &Storage): Storage = s

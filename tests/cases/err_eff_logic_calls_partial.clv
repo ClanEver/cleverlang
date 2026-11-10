@@ -1,0 +1,8 @@
+// SPEC-v3 §4.2: logic never calls program
+partial fun spin(n: U64): U64 {
+  var x = n
+  while (x != 0) { x = x / 2 }
+  x
+}
+
+export fun f(n: U64): U64 = spin(n) + 1

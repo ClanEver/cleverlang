@@ -1,0 +1,163 @@
+import Clever.Core.Core
+
+/-!
+# Clever.Core.Effects — effect inference and the fragment rule (SPEC-v3 §4.2, §4.3)
+
+Runs on elaborated Core, after `Elab` and before every other pass (`Driver.frontend`).
+
+* **Inference.** For every function the set `Eff = {partial, suspend, abort}` is computed
+  bottom-up over the call graph, all functions of a strongly connected component together
+  (a least fixpoint, so recursion, once `poly` admits it, needs nothing new): `abort` if a
+  trap site remains in the function's Core (a checked operation, checked cast or index, a
+  checked slice operation, a `while` measure check, the count check of a multi-source chunk
+  loop, a `requires` clause) or a callee has `abort`; externs always have `abort`;
+  `partial` from the declaration (`partial fun`) and from callees. `suspend` stays false
+  until `concurrency` adds `suspend fun`.
+* **The fragment rule.** Logic never calls program: a function not declared `partial`, every
+  `requires` / `ensures` clause and every law is logic, and a call from logic to a function
+  whose set has `partial` is an error at the call. The declared form bounds the inferred
+  one, so for a logic function the rule is exactly "`partial` is not inferred".
+
+`clever check --effects F.clv` prints the inferred sets (`render`).
+
+Owner: `effects`.
+-/
+
+namespace Clever.Core.Effects
+
+/-- What one piece of Core code contributes: whether a trap site remains in it, and its
+direct calls with the position of each. -/
+structure Local where
+  traps : Bool := false
+  calls : List (String × Pos) := []
+  deriving Inhabited
+
+mutual
+partial def sumE (s : Local) : Expr → Local
+  | .lit .. | .boolLit .. | .unit _ | .var .. | .const .. | .unreachable _ => s
+  | .unary _ _ a | .field _ a _ _ _ | .arrayRepeat _ a _ => sumE s a
+  | .binary _ _ op l r =>
+    let s := sumE (sumE s l) r
+    if op.canTrap then { s with traps := true } else s
+  | .cast _ k a =>
+    let s := sumE s a
+    if k == .checked then { s with traps := true } else s
+  | .intrinsic _ _ as | .record _ _ as | .arrayLit _ as | .prim _ _ as | .tuple _ as =>
+    as.foldl sumE s
+  | .call _ p callee args =>
+    let s := args.foldl sumA s
+    { s with calls := s.calls ++ [(callee, p)] }
+  | .index _ _ a i checked =>
+    let s := sumE (sumE s a) i
+    if checked then { s with traps := true } else s
+  | .ite _ c t e => sumE (sumE (sumE s c) t) e
+  | .block _ ss r => sumE (ss.foldl sumS s) r
+  | .ofPlace _ p => sumP s p
+  | .sliceOp _ _ _ ps as checked =>
+    let s := as.foldl sumE (ps.foldl sumP s)
+    if checked then { s with traps := true } else s
+  | .construct _ _ as => as.foldl sumE s
+  | .cases _ sc arms d =>
+    let s := arms.foldl (fun s (a : CaseArm) => match a with | .mk _ b => sumE s b) (sumE s sc)
+    (d.map (sumE s)).getD s
+  | .variantField _ e _ _ => sumE s e
+  | .unwrapFail _ _ => { s with traps := true }
+
+partial def sumA (s : Local) : CallArg → Local
+  | .val e | .refTemp e => sumE s e
+  | .ref p | .refMut p => sumP s p
+
+partial def sumP (s : Local) : Place → Local
+  | .var .. | .const .. => s
+  | .index _ _ b i checked =>
+    let s := sumE (sumP s b) i
+    if checked then { s with traps := true } else s
+  | .field _ b _ _ _ => sumP s b
+  | .sub _ _ b o n checked | .records _ _ b o n checked =>
+    let s := sumE (sumE (sumP s b) o) n
+    if checked then { s with traps := true } else s
+
+partial def sumS (s : Local) : Stmt → Local
+  | .let _ _ _ _ e | .ret _ e | .expr _ e | .letTuple _ _ e => sumE s e
+  | .assign _ p v => sumE (sumP s p) v
+  | .forRange _ _ _ lo hi body => body.foldl sumS (sumE (sumE s lo) hi)
+  | .forChunks _ _ _ srcs body =>
+    let s := srcs.foldl (fun s c => sumP s c.src) s
+    body.foldl sumS (if srcs.length > 1 then { s with traps := true } else s)
+  | .while _ c m body =>
+    let s := sumE s c
+    let s := match m with
+      | some m => { sumE s m with traps := true }
+      | none => s
+    body.foldl sumS s
+  | .brk _ => s
+end
+
+/-- The function's own contribution: its body, its `requires` clauses (checked at entry) and,
+for a recursive function, the measure check of its recursive calls; `ensures` clauses have
+no run-time effect. -/
+def localOf (f : Func) : Local :=
+  let s := (f.body.map (sumE {})).getD {}
+  let s := f.requires.foldl (fun s r => sumE s r.clause) s
+  -- a recursive call is guarded by the measure check (`recMeasure`, SPEC-v3 §3.7)
+  { s with traps := s.traps || f.isExtern || !f.requires.isEmpty || !f.decreases.isEmpty }
+
+/-- The inferred effect set of every function, by name: the least fixpoint of the rules
+above (iterating to a fixpoint handles strongly connected components together). -/
+def infer (p : Program) : List (String × Eff) := Id.run do
+  let locals := p.funcs.map fun f => (f.name, f, localOf f)
+  let mut cur : List (String × Eff) := locals.map fun (n, f, l) =>
+    (n, { «partial» := f.isPartial, suspend := false, abort := l.traps })
+  let mut changed := true
+  let mut fuel := p.funcs.length + 1
+  while changed && fuel > 0 do
+    changed := false
+    fuel := fuel - 1
+    let mut next : List (String × Eff) := []
+    for (n, _, l) in locals do
+      let base := (cur.lookup n).getD {}
+      let e := l.calls.foldl (fun (e : Eff) (c, _) => match cur.lookup c with
+        | some ce => e.join ce
+        | none => e) base
+      if e != base then changed := true
+      next := next ++ [(n, e)]
+    cur := next
+  return cur
+
+/-- `msg` at `p` in the usual `line:col: message` form. -/
+private def errAt (p : Pos) (msg : String) : String := p.errorAt msg
+
+/-- The fragment rule over a logic context (`what` names it in the message). -/
+private def checkLogicCalls (eff : List (String × Eff)) (what : String) (calls : List (String × Pos)) :
+    Except String Unit := do
+  for (c, p) in calls do
+    if ((eff.lookup c).map (·.partial)).getD false then
+      throw (errAt p s!"{what} is logic and cannot call partial fun {c}")
+
+/-- Infer every function's effects, store them in `Func.eff`, and check the fragment rule. -/
+def run (p : Program) : Except String Program := do
+  let eff := infer p
+  for f in p.funcs do
+    -- the body of a logic function
+    unless f.isPartial do
+      let l := (f.body.map (sumE {})).getD {}
+      checkLogicCalls eff s!"fun {f.name}" l.calls
+    -- contracts are logic, also on a `partial fun`
+    for r in f.requires do
+      checkLogicCalls eff s!"the `requires` clause of {f.name}" (sumE {} r.clause).calls
+    for e in f.ensures do
+      checkLogicCalls eff s!"the `ensures` clause of {f.name}" (sumE {} e.claim).calls
+  for l in p.laws do
+    checkLogicCalls eff s!"law {l.name}" (sumE {} l.claim).calls
+  for (n, f) in p.ctFuncs do
+    let l := (f.body.map (sumE {})).getD {}
+    checkLogicCalls eff s!"the initializer of const {n}" l.calls
+  pure { p with funcs := p.funcs.map fun f => { f with eff := (eff.lookup f.name).getD f.eff } }
+
+/-- `clever check --effects`: one line per function, `name: {partial, abort}`. -/
+def render (p : Program) : String :=
+  String.join (p.funcs.map fun f =>
+    let kw := if f.isPartial then "partial fun" else if f.isExtern then "extern fun" else "fun"
+    s!"{kw} {f.name}: {f.eff.render}\n")
+
+end Clever.Core.Effects

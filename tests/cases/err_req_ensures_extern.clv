@@ -1,2 +1,4 @@
+// SPEC-v3 §4.5 rule 3: an extern outside a `cap class` must be `pure extern` (v1 refused its
+// `ensures`; v3 allows `ensures` on a `pure extern`, §4.7)
 extern fun h(x: U64): U64
   ensures result > x

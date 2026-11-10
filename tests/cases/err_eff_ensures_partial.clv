@@ -1,0 +1,8 @@
+// SPEC-v3 §4.2: an `ensures` on a partial fun could neither be proven nor checked
+export partial fun g(n: U64): U64
+  ensures result >= n
+{
+  var x = n
+  while (x < 10) { x = x + 1 }
+  x
+}

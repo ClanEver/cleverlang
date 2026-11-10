@@ -17,6 +17,8 @@ import Clever.Core.Moves
 import Clever.Core.Secrecy
 import Clever.Core.ParOutline
 import Clever.Core.Walk
+import Clever.Core.Effects
+import Clever.Core.Caps
 import Clever.Flow.IR
 import Clever.Flow.ParThunk
 import Clever.Flow.Heap
@@ -28,6 +30,7 @@ import Clever.Flow.Legalize
 import Clever.Flow.LegalizeProofs
 import Clever.Flow.Facts
 import Clever.Flow.Optimize
+import Clever.Flow.NoAbort
 import Clever.Flow.SchedCheck
 import Clever.Flow.Sched
 import Clever.Flow.SchedProofs
@@ -63,5 +66,6 @@ import Clever.Flow.Checks
 import Clever.Cli.Checks
 import Clever.Cli.Measure
 import Clever.Cli.Metal
+import Clever.Cli.Effects
 
 /-! # Clever Zero compiler — library root (imports every module). -/

@@ -4,6 +4,7 @@ import Clever.Core.Core
 import Clever.Core.Ownership
 import Clever.Core.Instantiate
 import Clever.Core.Recursion
+import Clever.Core.Caps
 import Clever.Flow.Lower
 import Clever.Flow.Legalize
 import Clever.Flow.Interp
@@ -209,7 +210,7 @@ partial def writesAnyS : Stmt → Bool
   | .let _ _ _ _ e | .letTuple _ _ e | .ret _ e | .expr _ e => writesAnyE e
   | .forRange _ _ _ lo hi b => writesAnyE lo || writesAnyE hi || b.any writesAnyS
   | .forChunks _ _ _ srcs b => srcs.any (fun s => writesAnyP s.src) || b.any writesAnyS
-  | .while _ c m b => writesAnyE c || writesAnyE m || b.any writesAnyS
+  | .while _ c m b => writesAnyE c || m.any writesAnyE || b.any writesAnyS
   | .brk _ => false
 end
 
@@ -627,15 +628,20 @@ partial def loopFor (n : String) (w : Width) (k hi : Nat) (body : List Stmt) : M
     loopFor n w (k + 1) hi body
 
 /-- `while` (SPEC-v2 §5.2); `prev` is the measure of the previous iteration. -/
-partial def loopWhile (c m : Expr) (prev : Option Nat) (body : List Stmt) : M Unit := do
+partial def loopWhile (c : Expr) (m : Option Expr) (prev : Option Nat) (body : List Stmt) :
+    M Unit := do
   tick
   let .bool go ← evalE c | fail "`while` condition is not a Bool"
   if !go then return
-  let (_, cur) ← asUInt (← evalE m)
-  if let some p := prev then
-    unless cur < p do trap "measure"
+  let cur ← match m with
+    | some m => do
+      let (_, cur) ← asUInt (← evalE m)
+      if let some p := prev then
+        unless cur < p do trap "measure"
+      pure (some cur)
+    | none => pure none
   if ← execBody body then return
-  loopWhile c m (some cur) body
+  loopWhile c m cur body
 
 partial def execS : Stmt → M Unit
   | .let _ n _ _ init => do setVar n (← evalE init)
@@ -824,6 +830,8 @@ structure FState where
   inConstFun : Bool := false
   /-- Smart casts in force, by unique name (SPEC-v3 §1.2). -/
   narrow : List (String × Narrow) := []
+  /-- Elaborating the body of a `partial fun` (SPEC-v3 §4.2): unmeasured `while` allowed. -/
+  inPartial : Bool := false
   deriving Inhabited
 
 structure FunSig where
@@ -871,6 +879,24 @@ def inInstance {α} (n : String) (act : ElabM α) : ElabM α :=
 
 def findDecl? (n : String) : ElabM (Option Syntax.Decl) := do
   return (← get).decls.find? (·.name == n)
+
+/-- The model of capability class `n` (SPEC-v3 §4.4), if `n` is one. -/
+def capModelOf? (n : String) : ElabM (Option String) := do
+  match ← findDecl? n with
+  | some (.data d) => pure (d.capModel.map (·.2))
+  | _ => pure none
+
+/-- A capability's fields are its model's, and nobody reads them (SPEC-v3 §4.4). -/
+def noCapFields (p : Pos) (rn : String) (f : String) : ElabM Unit := do
+  if (← capModelOf? rn).isSome then
+    throwAt p s!"cannot read field `{f}` of capability `{rn}`: a capability is used only through its members"
+
+/-- The model view of a type (SPEC-v3 §4.6): a capability type is its model. Contracts are
+specifications about the model, so they see capability parameters this way. -/
+def modelView (t : Ty) : ElabM Ty := do
+  match t with
+  | .record n => pure (match ← capModelOf? n with | some m => .record m | none => t)
+  | t => pure t
 
 def lookupLocal? (n : String) : ElabM (Option Local) := do
   return (← get).f.scopes.findSome? (·.lookup n)
@@ -1108,8 +1134,26 @@ partial def tyHasAdt : Ty → Bool
   | .tuple ts => ts.any tyHasAdt
   | _ => false
 
+/-- The capability class a type is or contains (arrays, slices, tuples), if any. -/
+partial def capInTy? : Ty → ElabM (Option String)
+  | .record n => do pure (if (← capModelOf? n).isSome then some n else none)
+  | .array e _ | .slice e => capInTy? e
+  | .tuple ts | .adt _ ts => ts.findSomeM? capInTy?
+  | _ => pure none
+
 /-- Reject a type where the language does not allow it (see `TyUse`). -/
 def checkTyUse (p : Pos) (u : TyUse) (t : Ty) : ElabM Unit := do
+  -- a capability is only ever a borrowed parameter (SPEC-v3 §4.4: affine, never an element
+  -- or a field, never stored or returned; owned parameters are refused by `elabFunc`)
+  if let some c ← capInTy? t then
+    let top := match t with | .record _ => true | _ => false
+    match u with
+    | .paramRef _ | .paramOwn _ =>
+      unless top do throwAt p s!"capability `{c}` cannot be an element of an array, a slice, a tuple or an enum (SPEC-v3 §4.4)"
+    | .field => throwAt p s!"capability `{c}` cannot be a field of a record (SPEC-v3 §4.4)"
+    | .result _ => throwAt p s!"capability `{c}` cannot be returned: a capability is affine (SPEC-v3 §4.4)"
+    | .lawParam => throwAt p s!"a law over a capability is stated over its model: use the model type instead of `{c}` (SPEC-v3 §4.6)"
+    | _ => throwAt p s!"capability `{c}` cannot be stored in a local: a capability is affine, borrow it (SPEC-v3 §4.4)"
   if tyHasAdt t then
     match u with
     | .paramOwn true | .paramRef true | .result true =>
@@ -1287,7 +1331,7 @@ partial def lanesForbidden (inLoop : Bool) (ss : List Syntax.Stmt) : Option (Pos
   | .forChunks q .gpu .. => some (q, "`par(gpu) for`")
   | .lanesFor q .. => some (q, "a nested `lanes for`")
   | .forRange _ _ _ _ _ b | .forChunks _ _ _ _ b => lanesForbidden true b
-  | .whileLoop _ c m b => lanesForbiddenE inLoop c <|> lanesForbiddenE inLoop m <|>
+  | .whileLoop _ c m b => lanesForbiddenE inLoop c <|> m.bind (lanesForbiddenE inLoop) <|>
     lanesForbidden true b
   | .expr _ e | .valDecl _ _ _ e | .varDecl _ _ _ e | .valTuple _ _ e | .assign _ _ _ e =>
     lanesForbiddenE inLoop e
@@ -1559,6 +1603,16 @@ partial def elabFunc (d : Syntax.FunDecl) : ElabM Unit := do
       throwAt d.pos s!"`const fun {d.name}` cannot take or return `Secret` values"
   let host := d.isExport || d.isExtern
   let params ← resolveParams d.params host
+  -- capabilities are borrowed, and an export takes at most one per class (SPEC-v3 §4.4, §4.5)
+  let mut capsSeen : List String := []
+  for q in params do
+    if let .record n := q.ty then
+      if (← capModelOf? n).isSome then
+        if q.mode == .own then
+          throwAt q.pos s!"capability parameter `{q.name}` must be borrowed (`&{n}` or `&mut {n}`): capabilities passed by value are not implemented yet"
+        if d.isExport && capsSeen.contains n then
+          throwAt q.pos s!"export `{d.name}` takes two parameters of cap class {n}: at most one per cap class (they would be one host resource behind two model values, SPEC-v3 §4.5)"
+        capsSeen := capsSeen ++ [n]
   let retAnnL ← match d.ret with
     | some t => some <$> resolveTyAt (.result host) t
     | none => match d.body with
@@ -1569,7 +1623,13 @@ partial def elabFunc (d : Syntax.FunDecl) : ElabM Unit := do
     throwAt d.pos s!"function `{d.name}`: `inline` cannot be combined with `export` or `extern`"
   if d.hw.isSome && (host || d.isInline || !d.requires.isEmpty || !d.ensures.isEmpty) then
     throwAt d.pos s!"`@hw fun {d.name}`: an intrinsic is a plain `fun` (no `export`, `extern`, `inline`, `requires` or `ensures`)"
-  if d.isExtern && !d.ensures.isEmpty then
+  if d.isPartial && !d.ensures.isEmpty then
+    throwAt (d.ensures.headD default).pos
+      s!"`ensures` on `partial fun {d.name}`: ensures on a partial fun can be neither proven nor checked (SPEC-v3 §4.2)"
+  -- no ambient authority (SPEC-v3 §4.5 rule 3): an extern outside a `cap class` is pure
+  if d.isExtern && !d.isPure && d.capOf.isNone then
+    throwAt d.pos s!"extern fun {d.name} has effects only a capability can grant; declare it in a cap class, or pure extern with a model"
+  if d.isExtern && !d.isPure && !d.ensures.isEmpty then
     throwAt (d.ensures.headD default).pos
       s!"`ensures` on `extern fun {d.name}`: nothing could justify it (only `requires` is allowed on an extern)"
   if let some r := retAnn then
@@ -1580,7 +1640,8 @@ partial def elabFunc (d : Syntax.FunDecl) : ElabM Unit := do
   | _ => if d.isExtern then throwAt d.pos s!"extern function `{d.name}` cannot have a body"
   if d.isExtern && d.isExport then
     throwAt d.pos s!"function `{d.name}` cannot be both `extern` and `export`"
-  let (body, ret, calls, bindLabels) ← withFState { ctx := .func, ret := retAnn, inConstFun := d.isConst } do
+  let (body, ret, calls, bindLabels) ← withFState
+      { ctx := .func, ret := retAnn, inConstFun := d.isConst, inPartial := d.isPartial } do
     for q in params do
       let _ ← bindLocal q.pos q.name q.ty (.param q.mode)
     match d.body with
@@ -1602,8 +1663,9 @@ partial def elabFunc (d : Syntax.FunDecl) : ElabM Unit := do
   if retAnn.isNone then checkTyUse d.pos (.result host) ret
   -- contracts (v1 §6): clauses over the parameters, elaborated in a scope of their own
   let (requires, ensures, ccalls) ← withFState { ctx := .contract } do
+    -- a capability parameter is seen as its model (SPEC-v3 §4.6)
     for q in params do
-      let _ ← bindLocal q.pos q.name q.ty (.param q.mode)
+      let _ ← bindLocal q.pos q.name (← modelView q.ty) (.param q.mode)
     let mut reqs : List Requires := []
     for (rp, clause) in d.requires do
       for c in splitAnd clause do
@@ -1623,6 +1685,7 @@ partial def elabFunc (d : Syntax.FunDecl) : ElabM Unit := do
           | t => [("result", { uname := "result", ty := t, kind := .val })]) ++
         (params.filter (·.mode == .refMut)).map fun q =>
           (s!"old.{q.name}", { uname := s!"old.{q.name}", ty := q.ty, kind := .param .ref })
+      let extra ← extra.mapM fun (n, l) => do pure (n, { l with ty := ← modelView l.ty })
       modifyF fun f => { f with inEnsures := true, scopes := extra :: f.scopes }
       for e in d.ensures do
         let ce ← elabExpr e.claim (some .bool)
@@ -1647,6 +1710,9 @@ partial def elabFunc (d : Syntax.FunDecl) : ElabM Unit := do
   let fn : Func := { pos := d.pos, name := d.name, params, ret, body,
                      isExport := d.isExport, isExtern := d.isExtern, isInline := d.isInline,
                      hw := d.hw, requires, ensures, bindLabels, decreases,
+                     isPartial := d.isPartial, noabort := d.noabort, noabortStrict := d.noabortStrict,
+                     isPure := d.isPure, models := d.models.map (·.2),
+                     eff := { «partial» := d.isPartial },
                      retLabels := (retAnnL.map (·.2)).getD .pub }
   modify fun s => { s with
     sigs := (d.name, { params, ret }) :: s.sigs.filter (·.1 != d.name)
@@ -1753,6 +1819,7 @@ partial def elabExprCore (e : Syntax.Expr) (exp : Option Ty) : ElabM Expr := do
     if untypedDiv r' then return retype r' (exp.getD .unit)
     if r'.ty.isAdt then return ← elabAdtField p r r' n exp
     let .record rn := r'.ty | throwAt p s!"cannot read field `{n}` of a value of type {r'.ty}"
+    noCapFields p rn n
     let dd ← getData p rn
     let some (i, ft) := dd.field? n | throwAt p s!"record `{rn}` has no field `{n}`"
     expectTy p exp ft
@@ -2397,6 +2464,7 @@ partial def elabPlaceExpr : Syntax.Expr → ElabM (Place × Option LocalKind)
   | .field p b f => do
     let (b', k) ← elabPlaceExpr b
     let .record rn := b'.ty | throwAt p s!"cannot read field `{f}` of a value of type {b'.ty}"
+    noCapFields p rn f
     let dd ← getData p rn
     let some (idx, ft) := dd.field? f | throwAt p s!"record `{rn}` has no field `{f}`"
     pure (.field ft b' rn f idx, k)
@@ -2404,6 +2472,8 @@ partial def elabPlaceExpr : Syntax.Expr → ElabM (Place × Option LocalKind)
 
 partial def elabRecordCons (p : Pos) (rn : String) (args : List Syntax.Arg) (exp : Option Ty) :
     ElabM Expr := do
+  if (← capModelOf? rn).isSome then
+    throwAt p s!"cannot construct capability `{rn}`: a capability enters a program only as a parameter of `main` or of an `export` (SPEC-v3 §4.4)"
   let dd ← getData p rn
   let t := Ty.record rn
   expectTy p exp t
@@ -2428,6 +2498,8 @@ partial def elabCopy (p : Pos) (recv : Syntax.Expr) (args : List Syntax.Arg) (ex
     ElabM Expr := do
   let r ← elabExpr recv none
   let .record rn := r.ty | throwAt p s!"`copy` needs a record, found {r.ty}"
+  if (← capModelOf? rn).isSome then
+    throwAt p s!"cannot copy capability `{rn}`: a capability is affine (SPEC-v3 §4.4)"
   let dd ← getData p rn
   expectTy p exp r.ty
   let mut idxs : List Nat := []
@@ -2774,8 +2846,27 @@ partial def elabVecStore (p : Pos) (recv : Syntax.Expr) (m : String) (args : Lis
   expectTy p exp .unit
   pure (.sliceOp .unit p (.vstore w n (m == "storeBe") elems) [pl] [v, o'] checked)
 
+/-- `recv.m(args)` on a record `R` whose extension function `R.m` exists (`R$m`), or on a
+capability whose member `m` exists (SPEC-v3 §4.4): the call `R$m(recv, args)`. -/
+partial def elabExtMethod? (p : Pos) (recv : Syntax.Expr) (m : String) (args : List Syntax.Arg)
+    (exp : Option Ty) : ElabM (Option Expr) := do
+  -- only when some extension function or member is called `m` (so builtin methods cost nothing)
+  unless (← get).decls.any (·.name.endsWith ("$" ++ m)) do return none
+  -- the receiver's type, without keeping this elaboration
+  let st ← get
+  let rt ← tryCatch (do let r ← elabExpr recv none; pure (some r.ty)) (fun _ => pure none)
+  set st
+  let some (.record rn) := rt | return none
+  match ← findDecl? (rn ++ "$" ++ m) with
+  | some (.func d) => some <$> elabFunCall p d (Syntax.Arg.mk recv.pos none recv :: args) exp
+  | _ =>
+    if (← capModelOf? rn).isSome then
+      throwAt p s!"capability `{rn}` has no member `{m}`"
+    return none
+
 partial def elabMethod (p : Pos) (recv : Syntax.Expr) (m : String) (args : List Syntax.Arg)
     (exp : Option Ty) : ElabM Expr := do
+  if let some e ← elabExtMethod? p recv m args exp then return e
   if m == "copy" then return ← elabCopy p recv args exp
   if let .ident _ "Bytes" := recv then
     if (← lookupLocal? "Bytes").isNone && (← findDecl? "Bytes").isNone then
@@ -3595,7 +3686,16 @@ partial def elabStmt (s : Syntax.Stmt) : ElabM (List Stmt) := withTupleOk false 
     popScope
     popScope
     pure [.forRange p l.uname w lo' hi' body']
-  | .whileLoop p c m body =>
+  | .whileLoop p c none body =>
+    -- an unmeasured loop: only in the program fragment (SPEC-v3 §4.2)
+    unless (← get).f.inPartial do
+      throwAt p "a `while` loop needs a termination measure: `while (c) decreases (m) { ... }`, where `m` is an unsigned integer that every iteration makes smaller (or declare the function `partial fun`, which may diverge)"
+    let c' ← elabExpr c (some .bool)
+    pushScope
+    let body' ← inLoop .seq (elabStmtList body)
+    popScope
+    pure [.while p c' none body']
+  | .whileLoop p c (some m) body =>
     let c' ← elabExpr c (some .bool)
     let m' ← elabExpr m (if needsContext m then some .u64 else none)
     -- a measure that diverges untyped is never evaluated; any width will do
@@ -3608,7 +3708,7 @@ partial def elabStmt (s : Syntax.Stmt) : ElabM (List Stmt) := withTupleOk false 
     pushScope
     let body' ← inLoop .seq (elabStmtList body)
     popScope
-    pure [.while p c' m' body']
+    pure [.while p c' (some m') body']
   | .brk p =>
     match (← get).f.loops with
     | [] => throwAt p "`break` outside a loop"
@@ -3674,6 +3774,7 @@ Responsibilities:
 Errors are `"line:col: message"`. -/
 def elabProgram (prog : Syntax.Program) : Except String Program := do
   let prog ← Instantiate.run prog
+  let prog ← Caps.desugar prog
   let act : ElabM Program := do
     let mut seen : List (String × Pos) := []
     for d in prog.decls do
@@ -3728,7 +3829,9 @@ def elabProgram (prog : Syntax.Program) : Except String Program := do
       funcs := prog.decls.flatMap fun d => match d with
         | .func f => (s.funcs.find? (·.name == f.name)).toList | _ => []
       laws
-      ctFuncs := s.ctFuncs }
+      ctFuncs := s.ctFuncs
+      caps := prog.decls.filterMap fun d => match d with
+        | .data dd => dd.capModel.map fun (_, m) => (dd.name, m) | _ => none }
   act.run' { decls := prog.decls }
 
 end Clever.Core.Elab

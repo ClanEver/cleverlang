@@ -1,0 +1,45 @@
+// SPEC-v3 §4.4: a state capability and an oracle capability used together. The oracle's
+// model is the sequence of answers the outside world will give (`readings`) and how many
+// were consumed (`next`): reading the clock consumes one, so its member takes `&mut this`.
+// Code that uses an oracle is deterministic given the oracle.
+
+data Log(val last: U64, val count: U64, val sum: U64)
+fun Log.append(&mut this, v: U64) {
+  this = Log(v, this.count + 1, this.sum +% v)
+}
+fun Log.count(&this): U64 = this.count
+
+data Readings(val readings: Array<U64, 4>, val next: U64)
+// past the last reading the clock stands still
+fun Readings.now(&mut this): U64 {
+  if (this.next >= 4) { return this.readings[3] }
+  val r = this.readings[this.next]
+  this = Readings(this.readings, this.next + 1)
+  r
+}
+
+cap class Out models Log {
+  extern fun append(&mut this, v: U64)
+  extern fun count(&this): U64
+}
+
+cap class Clock models Readings {
+  extern fun now(&mut this): U64
+}
+
+// a helper that receives both capabilities (borrowed) from its caller
+fun stamp(out: &mut Out, clock: &mut Clock, tag: U64) {
+  val t = clock.now()
+  out.append(t * 16 + tag)
+}
+
+// stamp `n` events; the elapsed time between the first and the last reading
+export fun events(out: &mut Out, clock: &mut Clock, n: U64): U64 {
+  val start = clock.now()
+  for (i in 0u64 until n) { stamp(out, clock, i % 16) }
+  val stop = clock.now()
+  stop - start
+}
+
+// only reads: `&Out` suffices for a member whose model function does not change the model
+export fun seen(out: &Out): U64 = out.count()

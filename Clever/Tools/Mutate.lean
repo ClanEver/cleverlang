@@ -188,7 +188,7 @@ partial def mutStmt : Stmt → List (Change × Stmt)
     (mutStmts body).map fun (c, b') => (c, .forChunks p par idx srcs b')
   | .whileLoop p c m body =>
     (mutExpr c).map (fun (x, c') => (x, Stmt.whileLoop p c' m body)) ++
-    (mutExpr m).map (fun (x, m') => (x, Stmt.whileLoop p c m' body)) ++
+    ((m.map mutExpr).getD []).map (fun (x, m') => (x, Stmt.whileLoop p c (some m') body)) ++
     (mutStmts body).map fun (x, b') => (x, .whileLoop p c m b')
   | .brk _ => []
   | .lanesFor p fp x t lo hi body =>

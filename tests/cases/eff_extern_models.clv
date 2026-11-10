@@ -1,0 +1,20 @@
+// SPEC-v3 §4.7: `pure extern fun f(..) models g`. In model mode (every target here) each
+// call of `f` is a call of `g`, so the program runs and is tested everywhere; a
+// `--caps=host` build would call the foreign symbol, assumed equal to `g`.
+
+// the reference: population count, bit by bit
+fun popcountRef(x: U64): U64 {
+  var n = 0u64
+  for (i in 0u64 until 64u64) { n = n + ((x >> i) & 1) }
+  n
+}
+
+// the C accelerator it models (a foreign symbol in a host build)
+pure extern fun hw_popcount(x: U64): U64 models popcountRef
+
+// a model with borrowed arguments
+fun sumRef(a: &Array<U64, 4>): U64 = a[0] +% a[1] +% a[2] +% a[3]
+pure extern fun hw_sum4(a: &Array<U64, 4>): U64 models sumRef
+
+export fun weight(x: U64, y: U64): U64 = hw_popcount(x) + hw_popcount(y)
+export fun total(a: &Array<U64, 4>): U64 = hw_sum4(a) ^ hw_popcount(a[0])

@@ -1,5 +1,6 @@
 import Clever.Driver
 import Clever.Proof.Key
+import Clever.Flow.NoAbort
 
 /-!
 # Clever.Proof.Prove — `clever prove` and `clever trust` (SPEC-v1 §11.4, §11.5, §12)
@@ -20,9 +21,22 @@ open Clever.Backend.LeanModel (ModelParts LawPart modelParts)
 def kernelAxioms : List String := ["propext", "Classical.choice", "Quot.sound"]
 def nativeAxioms : List String := ["Lean.ofReduceBool", "Lean.trustCompiler"]
 
-/-- Status of a law from the audit's axiom list (§11.4). -/
+/-- The guarded axioms of `pure extern` contracts (SPEC-v3 §4.7), allowed by name:
+`<Model>.extern.<f>.ensures_<k>`. -/
+def isExternAxiom (a : String) : Bool :=
+  match a.splitOn ".extern." with
+  | [_, rest] => (rest.splitOn ".ensures_").length == 2
+  | _ => false
+
+/-- Status of a law from the audit's axiom list (§11.4). A law that rests on extern
+contracts is `proven (assuming extern.f.ensures_k, ...)`, never plain `proven`. -/
 def statusOf (axioms : List String) : String :=
-  if axioms.contains "sorryAx" then "failed"
+  let ext := axioms.filter isExternAxiom
+  if !ext.isEmpty && !axioms.contains "sorryAx" &&
+      (axioms.filter (!isExternAxiom ·)).all kernelAxioms.contains then
+    let names := ext.map fun a => "extern." ++ ((a.splitOn ".extern.").getLast!)
+    s!"proven (assuming {", ".intercalate names})"
+  else if axioms.contains "sorryAx" then "failed"
   else if axioms.all kernelAxioms.contains then "proven"
   else if axioms.all (fun a => kernelAxioms.contains a || nativeAxioms.contains a) then "proven-native"
   else "failed"
@@ -190,7 +204,10 @@ def describe (e : Entry) : String :=
   | "proven-native" =>
     s!"proven-native  {e.name}  {key}; axioms: {", ".intercalate e.axioms}] (Lean compiler trusted; licenses no assumption)"
   | "unproven" => s!"unproven       {e.name}"
-  | _ => s!"FAILED         {e.name}  {e.message}"
+  | st =>
+    if st.startsWith "proven (assuming" then
+      s!"{st}  {e.name}  {key}; axioms: {", ".intercalate e.axioms}]"
+    else s!"FAILED         {e.name}  {e.message}"
 
 /-- `clever prove F.clv [-o M] [--cache DIR] [--verify M]`. Exit 0 if no law failed, 4 if
 one did (and, with `--verify`, if the manifest differs from what Lean says). -/
@@ -205,6 +222,16 @@ def cmdProve (file : String) (out cache verifyAgainst : Option String) : IO UInt
     catch e => IO.eprintln s!"clever prove: {e}"; return 1
   for e in entries do IO.println (describe e)
   IO.println s!"{entries.length} laws; Lean {ver} {if ranLean then "ran" else "was not started (all keys cached)"}"
+  -- `@noabort` obligations (SPEC-v3 §4.3), on the C pipeline with the laws just proven
+  let mut noabortOk := true
+  if core.funcs.any (·.noabort) then
+    let proven := (accepted core (manifestText ver file entries)).toOption.getD []
+    match Driver.buildFlow core .c true proven with
+    | .error e => IO.eprintln (Driver.formatError file e); return 1
+    | .ok built =>
+      let (lines, ok) := Flow.NoAbort.report core built.module
+      for l in lines do IO.println l
+      noabortOk := ok
   match verifyAgainst with
   | some m =>
     let (mver, mes) := parseManifest (← IO.FS.readFile m)
@@ -216,7 +243,7 @@ def cmdProve (file : String) (out cache verifyAgainst : Option String) : IO UInt
     let path := out.getD ((file.dropEnd 4).toString ++ ".proofs.json")
     IO.FS.writeFile path (manifestText ver file entries)
     IO.println s!"wrote {path}"
-  return (if entries.any (·.status == "failed") then 4 else 0)
+  return (if entries.any (·.status == "failed") || !noabortOk then 4 else 0)
 
 /-- The `ensures` clauses of `core` a manifest file proves (`Proof.accepted`). -/
 def loadProven (core : Core.Program) (manifest : String) :
@@ -304,6 +331,8 @@ def cmdTrust (file : String) (manifest : Option String) (target : Option String)
       IO.println (s!"  schedule    reordered      {l.regions} regions ({l.items} items), validated" ++
         (if l.skipped > 0 then s!"; {l.skipped} over {Flow.Sched.maxRegion} items left as written" else ""))
   IO.println ""
+  -- `@noabort` obligations (SPEC-v3 §4.3)
+  for l in (Flow.NoAbort.report core built.module).1 do IO.println l
   for f in core.funcs.filter (·.isExtern) do
     IO.println (s!"assumed     extern {f.name}: its implementation and its result" ++
       (if f.requires.isEmpty then "" else s!" (requires checked at each call: {"; ".intercalate (f.requires.map (·.text))})"))

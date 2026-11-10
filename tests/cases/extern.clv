@@ -1,9 +1,10 @@
-// `extern fun` declarations (C extern / wasm import "env"). They are only declared here;
+// `pure extern fun` declarations (C extern / wasm import "env"; SPEC-v3 §4.5: an extern outside a
+// `cap class` is pure). They are only declared here;
 // the functions under test never call them (the interpreter has no host functions), but
 // every backend must still emit the import.
 
-extern fun host_log(x: U64): U64
-extern fun host_flag(b: Bool, w: U32): Bool
+pure extern fun host_log(x: U64): U64
+pure extern fun host_flag(b: Bool, w: U32): Bool
 
 fun maybeLog(x: U64, really: Bool): U64 = if (really) { host_log(x) } else { x }
 

@@ -46,7 +46,7 @@ export fun hi(a: U64, b: U64): U64 = mulHi(a, b)
 export fun wide(a: U64, b: U64): U128 = mulWide(a, b)
 export fun sq(a: U128): U128 = a *% a
 export fun quot(a: U128, b: U128): U128 = if (b == 0u128) { 0u128 } else { a / b }
-extern fun host(x: U64): U64
+pure extern fun host(x: U64): U64
 export fun callHost(x: U64): U64 = host(x) +% 1
 "
 

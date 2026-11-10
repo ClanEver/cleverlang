@@ -1,0 +1,7 @@
+// SPEC-v3 §4.4: every member needs its model function
+data Ledger(val bal: Array<U64, 4>)
+fun Ledger.get(&this, k: U64): U64 = 0
+cap class Storage models Ledger {
+  extern fun get(&this, k: U64): U64
+  extern fun set(&mut this, k: U64, v: U64)
+}

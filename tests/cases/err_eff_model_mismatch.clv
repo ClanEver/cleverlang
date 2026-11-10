@@ -1,0 +1,6 @@
+// SPEC-v3 §4.4: the model function has the member's signature
+data Ledger(val bal: Array<U64, 4>)
+fun Ledger.get(&this, k: U32): U64 = 0
+cap class Storage models Ledger {
+  extern fun get(&this, k: U64): U64
+}

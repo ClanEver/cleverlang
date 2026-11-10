@@ -1,0 +1,17 @@
+fun wrapOnly: {}
+fun checked: {abort}
+fun callsWrap: {}
+fun callsChecked: {abort}
+fun guarded: {abort}
+fun indexed: {abort}
+fun bounded: {}
+fun measured: {abort}
+partial fun spin: {partial}
+partial fun spinChecked: {partial, abort}
+partial fun callsLogic: {partial}
+fun isEven: {abort}
+fun isOdd: {abort}
+partial fun evenSpin: {partial, abort}
+fun e1: {abort}
+fun e3: {abort}
+partial fun e2: {partial}

@@ -1,0 +1,3 @@
+// SPEC-v3 §4.7: the model of a pure extern has its signature
+fun ref(x: U32): U64 = x.toU64()
+pure extern fun hw_f(x: U64): U64 models ref

@@ -1,0 +1,2 @@
+// SPEC-v3 §4.5 rule 3: an effectful extern outside a cap class
+extern fun send(x: U64): U64

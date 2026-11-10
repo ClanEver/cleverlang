@@ -108,7 +108,7 @@ partial def evS (ss : List Stmt) : List Ev := ss.flatMap fun
   | .forChunks _ par idx srcs body =>
     (if par.isPar then [Ev.par] else []) ++ srcs.flatMap (fun c => evP c.src) ++
     [.bind idx] ++ srcs.map (fun c => Ev.bind c.name) ++ evS body
-  | .while _ c m body => evE c ++ evE m ++ evS body
+  | .while _ c m body => evE c ++ (m.map evE).getD [] ++ evS body
   | .brk _ => []
 end
 
@@ -240,7 +240,7 @@ partial def rwS (ss : List Stmt) : M (List Stmt) := do
         let srcs' ← srcs.mapM fun c => do
           pure (ChunkBind.mk c.name (← rwP c.src) c.elem c.n c.mode)
         out := out ++ [.forChunks p par idx srcs' (← rwS body)]
-    | .while p c m body => out := out ++ [.while p (← rwE c) (← rwE m) (← rwS body)]
+    | .while p c m body => out := out ++ [.while p (← rwE c) (← m.mapM rwE) (← rwS body)]
     | .brk p => out := out ++ [.brk p]
   pure out
 

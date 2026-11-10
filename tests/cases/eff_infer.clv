@@ -1,0 +1,42 @@
+// SPEC-v3 §4.3: effect inference. `clever check --effects` prints every function's set;
+// tests/effects/eff_infer.effects holds the sets derived by hand from the rules:
+// `abort` when a trap site remains in the Core or a callee aborts, `partial` from the
+// declaration and from callees.
+
+fun wrapOnly(x: U64): U64 = x +% 1                 // wrapping: no trap site
+fun checked(x: U64): U64 = x + 1                   // checked add: abort
+fun callsWrap(x: U64): U64 = wrapOnly(x) ^ 3       // pure calls pure
+fun callsChecked(x: U64): U64 = wrapOnly(checked(x))
+fun guarded(x: U64): U64
+  requires x < 10                                  // a requires clause traps
+{
+  x
+}
+fun indexed(a: &Array<U64, 4>, i: U64): U64 = a[i]   // checked index: abort
+fun bounded(a: &Array<U64, 4>): U64 {
+  var t = 0u64
+  for (i in 0u64 until 4u64) { t = t ^ a[i] }      // index proven in range by the loop
+  t
+}
+fun measured(n: U64): U64 {
+  var i = 0u64
+  while (i < n) decreases (n -% i) { i = i +% 1 }  // the measure check traps
+  i
+}
+partial fun spin(n: U64): U64 {
+  var x = n
+  while (x != 0) { x = x >> 1 }                   // diverges in principle; no trap site
+  x
+}
+partial fun spinChecked(n: U64): U64 = spin(n) + 1
+partial fun callsLogic(x: U64): U64 = wrapOnly(x)  // declared partial, so partial
+
+// a strongly connected component (SPEC-v3 §3.7 recursion): inferred together; the
+// measure check at each recursive call is a trap site
+fun isEven(n: U32): Bool decreases (n) = if (n == 0u32) true else isOdd(n - 1u32)
+fun isOdd(n: U32): Bool decreases (n) = if (n == 0u32) false else isEven(n - 1u32)
+partial fun evenSpin(n: U32): Bool = isEven(n) && spin(n.toU64()) == 0u64
+
+export fun e1(x: U64): U64 = callsChecked(x)
+export fun e3(n: U32): Bool = isOdd(n)
+export partial fun e2(x: U64): U64 = spin(x)

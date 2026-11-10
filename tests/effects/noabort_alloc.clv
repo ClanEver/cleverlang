@@ -1,0 +1,14 @@
+// SPEC-v3 §4.3: an allocation (its `out of memory` trap) is outside the plain obligation,
+// but `@noabort(strict)` requires none.
+
+fun two(): U64 {
+  var b = Bytes()
+  b.push(7u8)
+  b.len
+}
+
+@noabort
+export fun plainOk(): U64 = two() +% 1
+
+@noabort(strict)
+export fun strictFails(): U64 = two() +% 1

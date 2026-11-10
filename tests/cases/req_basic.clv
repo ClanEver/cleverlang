@@ -77,6 +77,6 @@ export fun unitResult(buf: &mut Bytes, i: U64)
 { buf[i] = 7 }
 
 // an extern with `requires`: the check runs before the host would be called
-extern fun hostLog(x: U64): U64
+pure extern fun hostLog(x: U64): U64
   requires x < 5
 export fun callHost(x: U64): U64 = if (x >= 5) { hostLog(x) } else { x }

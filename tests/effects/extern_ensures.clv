@@ -1,0 +1,14 @@
+// SPEC-v3 §4.7: a `pure extern` with `requires` and `ensures` and no satisfiability proof.
+// The Lean model declares the guarded axiom `extern.bump.ensures_0`; the law of `viaHost`
+// rests on it, so `clever prove` reports it `proven (assuming extern.bump.ensures_0)`.
+
+pure extern fun bump(x: U64): U64
+  requires x < 1000
+  ensures result > x
+
+export fun viaHost(x: U64): U64
+  ensures result > x
+    proof by
+      intro x r h
+      exact «extern».bump.ensures_0 x r h
+= bump(x)

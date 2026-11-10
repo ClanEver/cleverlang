@@ -77,7 +77,7 @@ mutual
 partial def stmtsHaveGpu (ss : List Core.Stmt) : Bool := ss.any fun
   | .forChunks _ par _ _ body => par == .gpu || stmtsHaveGpu body
   | .forRange _ _ _ lo hi body => exprHasGpu lo || exprHasGpu hi || stmtsHaveGpu body
-  | .while _ c m body => exprHasGpu c || exprHasGpu m || stmtsHaveGpu body
+  | .while _ c m body => exprHasGpu c || m.any exprHasGpu || stmtsHaveGpu body
   | .brk _ => false
   | .let _ _ _ _ e | .assign _ _ e | .ret _ e | .expr _ e | .letTuple _ _ e => exprHasGpu e
 

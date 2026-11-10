@@ -1,0 +1,9 @@
+// SPEC-v3 §4.3: a host call is outside the plain obligation but fails `@noabort(strict)`.
+
+pure extern fun host_mix(x: U64): U64
+
+@noabort
+export fun plainOk(x: U64): U64 = host_mix(x) ^ x
+
+@noabort(strict)
+export fun strictFails(x: U64): U64 = host_mix(x) ^ x

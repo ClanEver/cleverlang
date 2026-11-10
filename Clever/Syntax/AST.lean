@@ -205,8 +205,9 @@ inductive Stmt where
   | valTuple (pos : Pos) (pats : List (Option String)) (init : Expr)
   /-- `[par | par(gpu)] for (idx, c1 in X1.chunksExact(N1), ...) body` (v1 §3.3, §10). -/
   | forChunks (pos : Pos) (par : ParMode) (idx : String) (srcs : List ChunkSrc) (body : List Stmt)
-  /-- `while (cond) decreases (measure) { body }` (SPEC-v2 §5.1). -/
-  | whileLoop (pos : Pos) (cond : Expr) (measure : Expr) (body : List Stmt)
+  /-- `while (cond) decreases (measure) { body }` (SPEC-v2 §5.1); `measure = none` is the
+  unmeasured `while (cond) { body }` of a `partial fun` (SPEC-v3 §4.2). -/
+  | whileLoop (pos : Pos) (cond : Expr) (measure : Option Expr) (body : List Stmt)
   /-- `break` (SPEC-v2 §5.1): leaves the innermost enclosing loop. -/
   | brk (pos : Pos)
   /-- `lanes for (l in a until b) { body }` (SPEC-v2 §6.3): `pos` is the `lanes` keyword,
@@ -324,6 +325,19 @@ structure FunDecl where
   decreases : List Expr := []
   /-- Position of the `decreases` keyword. -/
   decreasesPos : Pos := {}
+  /-- `partial fun` (SPEC-v3 §4.2): the program fragment; may diverge. -/
+  isPartial : Bool := false
+  /-- `@noabort` (SPEC-v3 §4.3): an obligation that no trap site remains. -/
+  noabort  : Bool := false
+  /-- `@noabort(strict)`: also no allocation, check point or host call (SPEC-v3 §4.3). -/
+  noabortStrict : Bool := false
+  /-- `pure extern fun` (SPEC-v3 §4.5, §4.7): deterministic, no side effects. -/
+  isPure   : Bool := false
+  /-- `models g` on a `pure extern` (SPEC-v3 §4.7): `g` is its meaning. -/
+  models   : Option (Pos × String) := none
+  /-- A member of `cap class C` (SPEC-v3 §4.4): `some C`. Its first parameter is the
+  receiver `this`. -/
+  capOf    : Option String := none
   deriving Repr, BEq, Inhabited
 
 /-- `law name(params): claim  proof by <tactics>`. `claim` must elaborate to `Bool`.
@@ -350,6 +364,12 @@ structure DataDecl where
   pos    : Pos
   name   : String
   fields : List FieldDecl
+  /-- `cap class Name models M { members }` (SPEC-v3 §4.4): the model type `M`. The parser
+  leaves `fields` empty and the members in `capMembers`; `Core.Caps.desugar` copies `M`'s
+  fields (so the capability has its model's layout) and lifts the members to top-level
+  functions named `Name$member`. -/
+  capModel : Option (Pos × String) := none
+  capMembers : List FunDecl := []
   deriving Repr, BEq, Inhabited
 
 /-- One variant of an `enum`: `Name`, `Name(val f: T, ...)`, `Name = 3`. -/

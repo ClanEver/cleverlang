@@ -160,7 +160,7 @@ partial def renameS (env : Env) : Stmt → M (Stmt × List String)
     return (.lanesFor p fp v (← t.mapM (renameTy env)) (← renameE env lo) (← renameE env hi)
       (← renameSs (env.bind [v]) body), [])
   | .whileLoop p c m body =>
-    return (.whileLoop p (← renameE env c) (← renameE env m) (← renameSs env body), [])
+    return (.whileLoop p (← renameE env c) (← m.mapM (renameE env)) (← renameSs env body), [])
   | .brk p => pure (.brk p, [])
   | .ret p v => return (.ret p (← v.mapM (renameE env)), [])
   | .expr p e => return (.expr p (← renameE env e), [])

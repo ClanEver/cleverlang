@@ -1,0 +1,6 @@
+// SPEC-v3 §4.3: `@noabort` with a remaining trap site in a callee: `clever prove` fails.
+
+fun bump(x: U64): U64 = x + 1          // checked add: may overflow
+
+@noabort
+export fun twice(x: U64): U64 = bump(x) +% bump(x)

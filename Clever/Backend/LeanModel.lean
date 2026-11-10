@@ -206,7 +206,10 @@ partial def sumStmt (s : Summary) : Stmt → Summary
   | .expr _ e => sumExpr s e
   -- the measure check traps (and the model's fuel branch is `Trap.unreachable`)
   | .while _ c m body =>
-    body.foldl sumStmt { sumExpr (sumExpr s c) m with traps := true }
+    match m with
+    | some m => body.foldl sumStmt { sumExpr (sumExpr s c) m with traps := true }
+    -- an unmeasured loop (`partial fun`, SPEC-v3 §4.2) runs under `Loop`: no fuel, no trap
+    | none => body.foldl sumStmt (sumExpr s c)
   | .brk _ => s
   | .letTuple _ names init =>
     let s := sumExpr s init
@@ -256,7 +259,7 @@ where
     | .assign _ p v => primsOfPlace p ++ primsOf v
     | .forRange _ _ _ lo hi b => primsOf lo ++ primsOf hi ++ b.flatMap primsOfStmt
     | .forChunks _ _ _ srcs b => srcs.flatMap (fun c => primsOfPlace c.src) ++ b.flatMap primsOfStmt
-    | .while _ c m b => primsOf c ++ primsOf m ++ b.flatMap primsOfStmt
+    | .while _ c m b => primsOf c ++ (m.map primsOf).getD [] ++ b.flatMap primsOfStmt
     | .brk _ => []
 
 /-! ## Do-notation fragments -/
@@ -1159,7 +1162,14 @@ partial def compileStmt (fc : FCtx) : Stmt → CM (List DoS)
     let (l, h, _) := pair2 ts
     let bs ← body.mapM (compileStmt { fc with brk := [] })
     pure (lines ++ [.loop (fc.local v) s!"(Range{w.bits}.mk {l} {h})" (bs.foldl (· ++ ·) [])])
-  | .while _ c m body => do
+  | .while _ c none body => do
+    -- an unmeasured loop of a `partial fun` (SPEC-v3 §4.2): Lean's `Loop` (a `partial`
+    -- `ForIn`), opaque to proofs like the function itself
+    let cc ← compileExpr fc c
+    let bs ← body.mapM (compileStmt { fc with brk := [] })
+    let head := cc.lines ++ [.ite s!"!({cc.term})" [.line "break" false true] []]
+    pure [.loop "_" "Lean.Loop.mk" (head ++ bs.foldl (· ++ ·) [])]
+  | .while _ c (some m) body => do
     -- SPEC-v2 §5.3: condition, measure, measure check, body; at most 2^w + 1 iterations
     let w ← widthOf m.ty
     let first ← fresh
@@ -1376,7 +1386,9 @@ def emitFuncBody (env : Env) (f : Func) : Except String String := do
     let (ce, _) ← act.run 0
     let ce := { ce with lines := cutDead ce.lines }
     let bs := binderStr env locals f.params
-    let header := s!"def {sig.lname}{if bs.isEmpty then "" else " " ++ bs} : {monTy} :="
+    -- the program fragment (SPEC-v3 §4.2) is a `partial def`: executable, opaque to proofs
+    let kw := if f.isPartial then "partial def" else "def"
+    let header := s!"{kw} {sig.lname}{if bs.isEmpty then "" else " " ++ bs} : {monTy} :="
     let prologue := f.params.filter (s.assigned.contains ·.name) |>.map fun p =>
       DoS.line s!"let mut {fc.local p.name} := {fc.local p.name}" true
     if ce.lines.isEmpty && prologue.isEmpty && !sig.mayTrap then
@@ -1529,6 +1541,10 @@ def emitLaw (env : Env) (l : Law) : Except String LawPart := do
 `f.ensures.k`; a numeral is not a Lean name component). -/
 def ensuresLean (env : Env) (f : String) (k : Nat) : String :=
   s!"{env.gname f}.ensures_{k}"
+
+/-- Lean name of the guarded axiom of the `k`-th `ensures` of extern `f` (SPEC-v3 §4.7). -/
+def externAxiomLean (env : Env) (f : String) (k : Nat) : String :=
+  s!"«extern».{env.gname f}.ensures_{k}"
 
 def ensuresUnproved (e : Ensures) : Bool :=
   match e.proof with
@@ -2005,7 +2021,7 @@ partial def usesSliceS : Stmt → Bool
   | .let _ _ _ _ e | .letTuple _ _ e | .ret _ e | .expr _ e => usesSliceE e
   | .assign _ p v => p.viaSlice || usesSliceE v
   | .forRange _ _ _ lo hi b => usesSliceE lo || usesSliceE hi || b.any usesSliceS
-  | .while _ c m b => usesSliceE c || usesSliceE m || b.any usesSliceS
+  | .while _ c m b => usesSliceE c || m.any usesSliceE || b.any usesSliceS
   | .brk _ => false
 end
 
@@ -2092,7 +2108,7 @@ def buildEnv (p : Program) (moduleName : String) : Except String (Env × List Fu
 /-- Names of the laws emitted with `by sorry` (`f.ensures.k` for an `ensures` clause). -/
 def unprovedLaws (p : Program) : List String :=
   (p.laws.filter lawUnproved).map (·.name) ++
-  p.funcs.flatMap fun f => f.ensures.zipIdx.filterMap fun (e, k) =>
+  (p.funcs.filter (!·.isExtern)).flatMap fun f => f.ensures.zipIdx.filterMap fun (e, k) =>
     if ensuresUnproved e then some (ensuresName f.name k) else none
 
 /-- `PROOF_STATUS.md`-style summary of the laws of `p`. -/
@@ -2237,8 +2253,21 @@ def modelParts (p : Core.Program) (moduleName : String) : Except String ModelPar
     if members.length == 1 then fs := fs ++ ms ++ bodies
     else fs := fs ++ ms ++ ["mutual\n" ++ "\n".intercalate bodies ++ "end\n"]
   let laws ← p.laws.mapM (emitLaw env)
-  let ens ← p.funcs.flatMapM fun f => f.ensures.zipIdx.mapM fun (e, k) => emitEnsures env f k e
+  let ens ← (p.funcs.filter (!·.isExtern)).flatMapM fun f =>
+    f.ensures.zipIdx.mapM fun (e, k) => emitEnsures env f k e
   let laws := laws ++ ens
+  -- the `ensures` of a `pure extern` (SPEC-v3 §4.7): an assumption, the guarded axiom
+  -- `extern.f.ensures_k : ∀ args r, f args = .ok r → P` (a result only exists when the
+  -- extern's `requires` held, which its model checks first). It is consistent whatever P
+  -- is (`f := fun _ => .error _` is a model of it); every law whose proof uses it is
+  -- reported `proven (assuming extern.f.ensures_k)` by `clever prove`.
+  let externAx ← (p.funcs.filter (·.isExtern)).flatMapM fun f =>
+    f.ensures.zipIdx.mapM fun (e, k) => do
+      let part ← emitEnsures env f k e
+      let ax := externAxiomLean env f.name k
+      let stmt := (part.stmt.replace "Clever law" "Clever extern contract").replace " (unproved)" ""
+      pure (stmt ++ s!"/-- Assumed (SPEC-v3 §4.7): the extern `{f.name}` meets `ensures {e.text}`. -/\n" ++
+        s!"axiom {ax} : {part.lean}.stmt\n")
   let runs := (funcs.filter (!·.isExtern)).map (emitRun env)
   -- each constant computed by a `const fun` equals the model's evaluation of its
   -- initializer (tested, not proven: SPEC-v2 §3.4)
@@ -2297,7 +2326,8 @@ namespace {modName}
   let unprovedDef :=
     s!"/-- Laws stated with `by sorry`. -/\ndef unprovedLaws : List String := {unprovedStr}\n"
   return { header, prelude, laws
-           decls := sec "Records" records ++ sec "Constants" consts ++ sec "Functions" fs
+           decls := sec "Records" records ++ sec "Constants" consts ++ sec "Functions" fs ++
+             sec "Extern contracts (assumed)" externAx
            tail := sec "Evaluation helpers" (runs ++ [unprovedDef]) ++
              sec "Constants computed at compile time" guards ++ s!"end {modName}\n" }
 

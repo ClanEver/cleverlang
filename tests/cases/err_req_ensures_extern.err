@@ -1,1 +1,1 @@
-`ensures` on `extern fun h`
+extern fun h has effects only a capability can grant; declare it in a cap class, or pure extern with a model

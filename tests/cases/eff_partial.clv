@@ -1,0 +1,49 @@
+// SPEC-v3 §4.2: the program fragment. A `partial fun` may run an unmeasured `while`
+// (`while (c)` without `decreases`, and `while (true)` left by `break`) and may call logic;
+// it runs on every target, and the Lean model makes it a `partial def`.
+
+fun sq(x: U64): U64 = x * x
+
+// the number of Collatz steps from n to 1 (no known measure)
+partial fun collatz(n: U64): U64 {
+  var x = n
+  var k = 0u64
+  while (x != 1) {
+    if (x % 2 == 0) { x = x / 2 } else { x = 3 * x + 1 }
+    k = k + 1
+  }
+  k
+}
+
+// the least i with i * i >= lim: `while (true)` left by `break`
+partial fun isqrtUp(lim: U64): U64 {
+  var i = 0u64
+  while (true) {
+    if (sq(i) >= lim) { break }
+    i = i + 1
+  }
+  i
+}
+
+export partial fun steps(n: U64): U64 = collatz(n)
+export partial fun root(lim: U64): U64 = isqrtUp(lim)
+
+// a partial fun with `&mut` state and an early `return` from the loop
+export partial fun drain(a: &mut Array<U64, 4>, budget: U64): U64 {
+  var left = budget
+  var i = 0u64
+  while (true) {
+    if (i == 4) { return left }
+    if (a[i] > left) {
+      a[i] = a[i] - left
+      return 0
+    }
+    left = left - a[i]
+    a[i] = 0
+    i = i + 1
+  }
+  left
+}
+
+// logic calling logic, called from the program fragment
+export fun plain(x: U64): U64 = sq(x) +% 1

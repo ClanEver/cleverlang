@@ -1,0 +1,24 @@
+>>> events Log(0,0,0) Readings([100,105,107,120],0) 2
+20
+out = Log(1713, 2, 3393)
+clock = Readings([100, 105, 107, 120], 4)
+>>> events Log(0,0,0) Readings([100,105,107,120],0) 0
+5
+out = Log(0, 0, 0)
+clock = Readings([100, 105, 107, 120], 2)
+>>> events Log(0,0,0) Readings([100,105,107,120],0) 5
+20
+out = Log(1924, 5, 9162)
+clock = Readings([100, 105, 107, 120], 4)
+>>> events Log(9,3,50) Readings([1,2,3,4],2) 1
+1
+out = Log(64, 4, 114)
+clock = Readings([1, 2, 3, 4], 4)
+>>> events Log(0,0,0) Readings([1,2,3,0],0) 2
+trap: overflow
+>>> events Log(0,0,0) Readings([0,18446744073709551615,0,0],0) 1
+trap: overflow
+>>> seen Log(0,0,0)
+0
+>>> seen Log(1,7,2)
+7
