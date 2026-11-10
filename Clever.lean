@@ -19,6 +19,7 @@ import Clever.Core.Walk
 import Clever.Flow.IR
 import Clever.Flow.ParThunk
 import Clever.Flow.Lower
+import Clever.Flow.Scalarize
 import Clever.Flow.LegalizeLimb
 import Clever.Flow.Legalize
 import Clever.Flow.LegalizeProofs

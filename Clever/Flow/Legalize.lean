@@ -1,6 +1,7 @@
 import Std.Data.HashMap
 import Clever.Flow.IR
 import Clever.Flow.LegalizeLimb
+import Clever.Flow.Scalarize
 
 /-!
 # Clever.Flow.Legalize — per-target rewrites of Flow
@@ -1137,7 +1138,8 @@ def legalize (t : Target) (m : Module) (shortMulhi : Bool := true) : Except Stri
     checkMulhi m
     pure { m with target := some .c }
   | .wasm => do
-    let m' ← legalizeWith { wasmCfg with shortMulhi } m
+    -- the reference emitter has no SIMD: vectors become lanes first (`Scalarize`)
+    let m' ← legalizeWith { wasmCfg with shortMulhi } (← Scalarize.run m)
     validate (some .wasm) m'
     pure m'
   | .wgsl => do

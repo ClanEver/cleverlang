@@ -1,0 +1,320 @@
+import Std.Data.HashMap
+import Clever.Flow.IR
+
+/-!
+# Clever.Flow.Scalarize — vectors as lanes, for the reference wasm emitter
+
+The reference wasm emitter (`clever wasm --direct`) has no SIMD. Before its legalization,
+this pass rewrites every `Vec` value into one scalar local per lane (SPEC-v1 §7.4, "later,
+optional: scalarize every lane in Legalize"), so programs that use vectors, among them every
+program that uses a hardware intrinsic of the prelude (§8.1), run there through the same
+reference bodies as in the interpreter:
+
+* a local of type `vec l n` becomes `n` locals of type `bv l` (lane 0 first), with the
+  vector's mutability; a parameter or result becomes `n` parameters or results; call
+  arguments, call results and returned values are flattened the same way;
+* `vload` / `vstore` become one `load` / `store` per lane at `offset + i * l.bytes`
+  (Lower has already checked the whole range);
+* `mov` and `select` of a vector act lane by lane;
+* each vector primitive becomes scalar instructions computing `VecPrim.eval` lane by lane
+  (`sar` from logical shifts; `from` by shifting and masking the little-endian image;
+  `mulHiDbl` / `mulHiDblRound` at twice the lane width, as the portable C does).
+
+The scalar instructions are at the lane width; the wasm legalizer then widens `bv 8/16`
+as for any scalar. Every rewrite reads all source lanes before writing a destination lane
+(copies are taken first when a destination is also a source), so `x = f(x)` is safe.
+
+Owner: Vector.
+-/
+
+namespace Clever.Flow.Scalarize
+
+structure St where
+  locals : Array Local := #[]
+  next   : Nat := 0
+  /-- Lanes of every vector local: lane width and the scalar locals, lane 0 first. -/
+  lanes  : Std.HashMap LocalId (W × List LocalId) := {}
+  out    : Array Inst := #[]
+
+abbrev SM := StateT St (Except String)
+
+def fresh (ty : VTy) (name : String) (mutable : Bool := false) : SM LocalId := do
+  let s ← get
+  set { s with locals := s.locals.push { id := s.next, name, ty, mutable }, next := s.next + 1 }
+  pure s.next
+
+def emit (i : Inst) : SM Unit := modify fun s => { s with out := s.out.push i }
+
+def isVec (id : LocalId) : SM Bool := return (← get).lanes.contains id
+
+/-- The lanes of a vector operand. -/
+def lanesOf (o : Operand) : SM (List Operand) := do
+  match o with
+  | .local id =>
+    match (← get).lanes.get? id with
+    | some (_, ls) => pure (ls.map .local)
+    | none => throw s!"Scalarize: local {id} is not a vector"
+  | .imm .. => throw "Scalarize: an immediate is not a vector"
+
+def dstLanes (d : LocalId) : SM (List LocalId) := do
+  match (← get).lanes.get? d with
+  | some (_, ls) => pure ls
+  | none => throw s!"Scalarize: local {d} is not a vector"
+
+/-- Call arguments / returned values with every vector operand replaced by its lanes. -/
+def flatOps (os : List Operand) : SM (List Operand) := do
+  let mut r := #[]
+  for o in os do
+    match o with
+    | .local id => if ← isVec id then r := r ++ (← lanesOf o).toArray else r := r.push o
+    | _ => r := r.push o
+  pure r.toList
+
+def flatIds (ds : List LocalId) : SM (List LocalId) := do
+  let mut r := #[]
+  for d in ds do
+    if ← isVec d then r := r ++ (← dstLanes d).toArray else r := r.push d
+  pure r.toList
+
+/-- `dst := op_w a b` into a fresh temp. -/
+def bin (op : BinOp) (w : W) (a b : Operand) : SM Operand := do
+  let d ← fresh (.bv (if op.isComparison then .w1 else w)) "lane"
+  emit (.bin d op w a b)
+  pure (.local d)
+
+def imm (w : W) (n : Nat) : Operand := .imm w (n % w.modulus)
+
+/-- The lanes of the vector operands of a primitive; copies when the primitive writes one
+of the vectors it reads, so that every lane is read before any is written. -/
+def readArgs (ds : List LocalId) (args : List Operand) : SM (List (List Operand)) := do
+  args.mapM fun a => do
+    match a with
+    | .local id =>
+      if !(← isVec id) then return [a]
+      let ls ← lanesOf a
+      if !ds.contains id then return ls
+      let (l, _) := ((← get).lanes.get? id).getD (.w8, [])
+      ls.mapM fun x => do
+        let t ← fresh (.bv l) "lane_copy"
+        emit (.mov t x)
+        pure (.local t)
+    | _ => pure [a]
+
+def scalarOf (xs : List Operand) : SM Operand := do
+  match xs with
+  | [x] => pure x
+  | _ => throw "Scalarize: expected a scalar operand"
+
+/-- `mulHiDbl` / `mulHiDblRound` on one lane (`l` is `w16` or `w32`), as the portable C
+computes it: the lanes sign-extended to twice the width, `2ab (+ 2^(bits-1))` there, its
+upper half; the one product that overflows (`a = b = -2^(bits-1)`) gives `-2^(bits-1)`,
+and flipping every bit of it gives the saturated `2^(bits-1) - 1`. -/
+def mulHiDbl (round : Bool) (l : W) (a b : Operand) : SM Operand := do
+  let w := VecPrim.dbl l
+  let top := 2 ^ (l.bits - 1)
+  let sext (x : Operand) : SM Operand := do
+    let z ← fresh (.bv w) "lane"
+    emit (.zext z l w x)
+    bin .sub w (← bin .xor w (.local z) (imm w top)) (imm w top)
+  let prod ← bin .mul w (← sext a) (← sext b)
+  let t ← bin .add w prod prod
+  let t ← if round then bin .add w t (imm w top) else pure t
+  let r ← fresh (.bv l) "lane"
+  emit (.trunc r w l (← bin .lshr w t (imm w l.bits)))
+  let both ← bin .and .w1 (← bin .eq l a (imm l top)) (← bin .eq l b (imm l top))
+  let m ← fresh (.bv l) "lane"
+  emit (.select m (.bv l) both (imm l (l.modulus - 1)) (imm l 0))
+  bin .xor l (.local r) (.local m)
+
+/-- One vector primitive as scalar instructions. -/
+def prim (ds : List LocalId) (p : VecPrim) (args : List Operand) : SM Unit := do
+  let as ← readArgs ds args
+  let lane (k i : Nat) : Operand := (as[k]?.bind (·[i]?)).getD (.imm .w8 0)
+  let outs ← ds.mapM fun d => do if ← isVec d then dstLanes d else pure [d]
+  let out := outs.headD []
+  let set (i : Nat) (v : Operand) : SM Unit := do
+    let some d := out[i]? | throw s!"Scalarize: primitive `{p.name}`: no result lane {i}"
+    emit (.mov d v)
+  match p with
+  | .cons _ n => for i in List.range n do set i (← scalarOf (as[i]?.getD []))
+  | .splat _ n => let x ← scalarOf (as[0]?.getD []); for i in List.range n do set i x
+  | .bin op l n =>
+    for i in List.range n do
+      let (a, b) := (lane 0 i, lane 1 i)
+      let r ← match op with
+        | .add => bin .add l a b
+        | .sub => bin .sub l a b
+        | .mul => bin .mul l a b
+        | .and => bin .and l a b
+        | .or => bin .or l a b
+        | .xor => bin .xor l a b
+        | .mulHi => bin .mulhiU l a b
+        | .eq | .lt =>
+          let c ← bin (if op == .eq then .eq else .ult) l a b
+          let d ← fresh (.bv l) "lane"
+          emit (.select d (.bv l) c (imm l (l.modulus - 1)) (imm l 0))
+          pure (.local d)
+        | .mulHiDbl | .mulHiDblRound => mulHiDbl (op == .mulHiDblRound) l a b
+      set i r
+  | .not l n =>
+    for i in List.range n do
+      let d ← fresh (.bv l) "lane"
+      emit (.not d l (lane 0 i))
+      set i (.local d)
+  | .shift op l n k =>
+    for i in List.range n do
+      let a := lane 0 i
+      let r ← match op with
+        | .shl => bin .shl l a (imm l k)
+        | .shr => bin .lshr l a (imm l k)
+        | .rotl => bin .rotl l a (imm l k)
+        | .rotr => bin .rotr l a (imm l k)
+        | .sar =>
+          -- the logical shift, with the copies of the sign bit or-ed in above it
+          if k == 0 then pure a else do
+          let s ← bin .lshr l a (imm l (l.bits - 1))
+          let m ← bin .sub l (imm l 0) s
+          let hi ← bin .shl l m (imm l (l.bits - k))
+          let lo ← bin .lshr l a (imm l k)
+          bin .or l lo hi
+      set i r
+  | .mulWide hi l n =>
+    let w := VecPrim.dbl l
+    for j in List.range (n / 2) do
+      let i := (if hi then n / 2 else 0) + j
+      let za ← fresh (.bv w) "lane"
+      emit (.zext za l w (lane 0 i))
+      let zb ← fresh (.bv w) "lane"
+      emit (.zext zb l w (lane 1 i))
+      set j (← bin .mul w (.local za) (.local zb))
+  | .lane _ _ i =>
+    let some d := ds.head? | throw "Scalarize: `lane` without a result"
+    emit (.mov d (lane 0 i))
+  | .withLane _ n i =>
+    let x ← scalarOf (as[1]?.getD [])
+    for j in List.range n do set j (if j == i then x else lane 0 j)
+  | .shuffle _ _ idx => for (k, j) in idx.zipIdx do set j (lane 0 k)
+  | .shuffle2 _ n idx =>
+    for (k, j) in idx.zipIdx do set j (if k < n then lane 0 k else lane 1 (k - n))
+  | .cast l n l2 n2 =>
+    if l == l2 then
+      for i in List.range n do set i (lane 0 i)
+    else if l2.bits < l.bits then
+      -- each source lane holds `r` result lanes, lowest first
+      let r := l.bits / l2.bits
+      for j in List.range n2 do
+        let src := lane 0 (j / r)
+        let sh := (j % r) * l2.bits
+        let v ← if sh == 0 then pure src else bin .lshr l src (imm l sh)
+        let d ← fresh (.bv l2) "lane"
+        emit (.trunc d l l2 v)
+        set j (.local d)
+    else
+      -- each result lane is `r` source lanes, the lowest in the low bits
+      let r := l2.bits / l.bits
+      for j in List.range n2 do
+        let mut acc : Option Operand := none
+        for k in List.range r do
+          let z ← fresh (.bv l2) "lane"
+          emit (.zext z l l2 (lane 0 (j * r + k)))
+          let part ← if k == 0 then pure (.local z) else bin .shl l2 (.local z) (imm l2 (k * l.bits))
+          acc := some (← match acc with
+            | none => pure part
+            | some a => bin .or l2 a part)
+        set j (acc.getD (imm l2 0))
+  | .eor3 =>
+    for i in List.range 2 do
+      set i (← bin .xor .w64 (← bin .xor .w64 (lane 0 i) (lane 1 i)) (lane 2 i))
+  | .rax1 =>
+    for i in List.range 2 do
+      set i (← bin .xor .w64 (lane 0 i) (← bin .rotl .w64 (lane 1 i) (imm .w64 1)))
+  | .xar k =>
+    for i in List.range 2 do
+      set i (← bin .rotr .w64 (← bin .xor .w64 (lane 0 i) (lane 1 i)) (imm .w64 (k % 64)))
+  | .bcax =>
+    for i in List.range 2 do
+      let nc ← fresh (.bv .w64) "lane"
+      emit (.not nc .w64 (lane 2 i))
+      set i (← bin .xor .w64 (lane 0 i) (← bin .and .w64 (lane 1 i) (.local nc)))
+
+def laneAddr (a : Addr) (l : W) (i : Nat) : Addr := { a with offset := a.offset + i * l.bytes }
+
+/-- A primitive of another family at a vector type (`select`, `ctSelect`, `declassify`):
+the same primitive at the lane type, once per lane; scalar operands go to every lane. -/
+def laneWise (ds : List LocalId) (p : VTy → Prim) (l : W) (args : List Operand) : SM Unit := do
+  let as ← readArgs ds args
+  let some d := ds.head? | throw "Scalarize: primitive without a result"
+  for (dl, k) in (← dstLanes d).zipIdx do
+    let xs := as.map fun a => match a with
+      | [x] => x
+      | ls => ls[k]?.getD (imm l 0)
+    emit (.prim [dl] (p (.bv l)) xs)
+
+partial def inst (i : Inst) : SM Unit := do
+  match i with
+  | .prim ds (.vec p) args => prim ds p args
+  | .prim ds (.scalar (.select (.vec l _))) args => laneWise ds (.scalar ∘ .select) l args
+  | .prim ds (.ct (.ctSelect (.vec l _))) args => laneWise ds (.ct ∘ .ctSelect) l args
+  | .prim ds (.ct (.declassify (.vec l _))) args => laneWise ds (.ct ∘ .declassify) l args
+  | .prim ds p args =>
+    if (← ds.anyM isVec) || (← args.anyM fun | .local id => isVec id | _ => pure false) then
+      throw (notInReference s!"primitive `{p.name}` on a vector")
+    emit i
+  | .mov d s =>
+    if ← isVec d then
+      let src ← readArgs [d] [s]
+      for (dl, sl) in (← dstLanes d).zip (src.headD []) do emit (.mov dl sl)
+    else emit i
+  | .select d (.vec l _) c a b =>
+    let src ← readArgs [d] [a, b]
+    let ls ← dstLanes d
+    for (dl, k) in ls.zipIdx do
+      emit (.select dl (.bv l) c ((src[0]?.bind (·[k]?)).getD (imm l 0))
+        ((src[1]?.bind (·[k]?)).getD (imm l 0)))
+  | .vload d l _ a =>
+    for (dl, k) in (← dstLanes d).zipIdx do emit (.load dl l (laneAddr a l k))
+  | .vstore l _ a v =>
+    for (x, k) in (← lanesOf v).zipIdx do emit (.store l (laneAddr a l k) x)
+  | .call kind ds callee args => emit (.call kind (← flatIds ds) callee (← flatOps args))
+  | .ret vs => emit (.ret (← flatOps vs))
+  | .block l b => emit (.block l (← body b))
+  | .loop l b => emit (.loop l (← body b))
+  | .ite c t e =>
+    let t' ← body t
+    emit (.ite c t' (← body e))
+  | _ => emit i
+where
+  body (xs : List Inst) : SM (List Inst) := do
+    let saved := (← get).out
+    modify fun s => { s with out := #[] }
+    for x in xs do inst x
+    let r := (← get).out
+    modify fun s => { s with out := saved }
+    pure r.toList
+
+def hasVec (f : Func) : Bool := f.locals.any (·.ty matches .vec ..)
+
+def func (f : Func) : Except String Func := do
+  if !hasVec f then return f
+  let act : SM Func := do
+    for l in f.locals do
+      match l.ty with
+      | .vec lw n =>
+        let ls ← (List.range n).mapM fun k => fresh (.bv lw) s!"{l.name}_{k}" l.mutable
+        modify fun s => { s with lanes := s.lanes.insert l.id (lw, ls) }
+      | _ => modify fun s => { s with locals := s.locals.push l }
+    let params ← flatIds f.params
+    let results := f.results.flatMap fun
+      | .vec lw n => List.replicate n (VTy.bv lw)
+      | t => [t]
+    for x in f.body do inst x
+    let s ← get
+    pure { f with params, results, locals := s.locals.toList, body := s.out.toList }
+  let (g, _) ← act.run { next := f.nextLocalId }
+  pure g
+
+/-- Every function of `m` with its vectors as lanes (identity for a module without any). -/
+def run (m : Module) : Except String Module := do
+  pure { m with funcs := ← m.funcs.mapM func }
+
+end Clever.Flow.Scalarize
