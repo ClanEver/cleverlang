@@ -51,6 +51,7 @@ import Clever.Tools.Equiv
 import Clever.Cli.Tools
 import Clever.Flow.Linear.Cert
 import Clever.Flow.Linear.CertProofs
+import Clever.Flow.BitEval
 import Clever.Flow.Linear.Fact
 import Clever.Flow.Linear.Lemmas
 import Clever.Flow.Linear.Search

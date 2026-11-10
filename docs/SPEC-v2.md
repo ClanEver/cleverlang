@@ -1460,6 +1460,16 @@ a dated line here, as in SPEC-v1 §17.
   The pins are not re-pinned to the worse values by `tools`: the owner of the change decides
   (drop uncalled `const fun` bodies, or re-pin with the reason). Then `python3
   tools/perf_expect.py --kinds static,count` goes into `tests/run.sh`.
+- 2026-11-10 (`assurance`): `Clever/Tests/SignedProofs.lean` and `ViewsProofs.lean` are
+  tied to the compiler: `Clever/Flow/BitEval.lean` captures the code Lower (and
+  `desugarSigned`) emits while the file is checked (`lowered%`) and evaluates it on bit
+  vectors, and the new theorems say that code traps exactly as specified and otherwise
+  returns the specified value (every checked signed op and conversion at 8–64 bits, `uabs`,
+  the desugared comparisons, `ashr` and `sext`; `sdiv`/`srem`/`mulhiS` desugared at 8 bits;
+  two `sub` views' bounds and overlap checks; a `records` bound). Trusted: `BitEval.binV`
+  equals `Interp.binNat` (`#guard` on an edge grid). `Linear/Lemmas.lean` states the carry
+  axioms on `ScalarPrim.eval` (`addCarry_eval`, `subBorrow_eval`) and adds `trunc_wrap`,
+  `trunc_exact` (on `Interp.truncRV`) and `zext_exact`.
 - 2026-11-10 (`assurance`): the pins are meaningful again and `tests/run.sh` runs
   `perf_expect.py --kinds static,count`. `clever c` (both dialects) now prints only the
   functions an export reaches (`Backend/C.dropUnreachable`; the interpreter keeps the whole

@@ -1,3 +1,5 @@
+import Clever.Flow.BitEval
+
 /-!
 # Clever.Tests.ViewsProofs — the overlap check of range views (SPEC-v2 §4.2)
 
@@ -16,7 +18,19 @@ proven (SPEC-v2 §4.6); these lemmas cover the check itself:
 * `records_check_iff`: the bounds check of `X.records<R>(off, n)` written without the
   product (`n > (len - off) / k`) is the check `n · k > len - off` (§4.4).
 
-Build with `lake build Clever.Tests.ViewsProofs`.
+`flowOverlap` above is written by hand to look like Lower's guard. The last section states
+the same facts about the code Lower actually emits (`Clever/Flow/BitEval.lean`: `lowered%`
+captures it while this file is checked, `runN` evaluates it on bit vectors):
+
+* `twoViews_tie`: for a call taking `s.sub(a₁, n₁)` and `s.sub(a₂, n₂)`, the emitted code
+  traps `index out of bounds` exactly when a view leaves `s`, else `overlapping borrows`
+  exactly when `ovl` holds; `ovl_iff`: `ovl` is `¬ Disjoint` on the numbers, so
+  `twoViews_overlap_iff`: once the bounds checks pass, the code traps on overlap exactly
+  when the views share an element.
+* `recView_tie`, `recView_ok_iff`: `s.records<R>(off, n)` with a two-word `R` traps
+  exactly unless `off ≤ len` and `n · 2 ≤ len − off`.
+
+Checked by `tests/run.sh` (`lake env lean Clever/Tests/ViewsProofs.lean`).
 -/
 
 namespace Clever.Tests.ViewsProofs
@@ -82,5 +96,72 @@ record, written without the product: `n ≤ (len - off) / k ↔ n · k ≤ len -
 theorem records_check_iff (len off n k : Nat) (hk : 0 < k) :
     n ≤ (len - off) / k ↔ n * k ≤ len - off :=
   Nat.le_div_iff_mul_le hk
+
+/-! ## Tied to the compiler -/
+
+section Tie
+open Clever.Flow Clever.Flow.BitEval
+
+lowered% twoViews "fun g(a: &mut Slice<U64>, b: &Slice<U64>): U64 = 0u64\nexport fun f(s: &mut Slice<U64>, a1: U64, n1: U64, a2: U64, n2: U64): U64 = g(s.sub(a1, n1), s.sub(a2, n2))"
+
+/-- The exact overlap condition on 65-bit sums. -/
+def ovl (a₁ n₁ a₂ n₂ : BitVec 64) : Bool :=
+  !(n₁ == 0) && !(n₂ == 0) && (a₂.setWidth 65).ult (a₁.setWidth 65 + n₁.setWidth 65) &&
+    (a₁.setWidth 65).ult (a₂.setWidth 65 + n₂.setWidth 65)
+
+theorem twoViews_tie (len a₁ n₁ a₂ n₂ : BitVec 64) :
+    (runN twoViews [0, up len, up a₁, up n₁, up a₂, up n₂]).trap =
+      if len.ult a₁ || (len - a₁).ult n₁ || len.ult a₂ || (len - a₂).ult n₂ then 3
+      else if ovl a₁ n₁ a₂ n₂ then 7 else 0 := by
+  simp [bne_iff_ne, runN, exec, step, St.opv, St.set, binV, up, b2v, code, wb, twoViews, ovl]
+  bv_decide
+
+theorem ovl_iff (a₁ n₁ a₂ n₂ : BitVec 64) :
+    ovl a₁ n₁ a₂ n₂ = true ↔ ¬ Disjoint a₁.toNat n₁.toNat a₂.toNat n₂.toNat := by
+  have w (x : BitVec 64) : (x.setWidth 65).toNat = x.toNat := by
+    simp only [BitVec.toNat_setWidth]; have := x.isLt; omega
+  have := a₁.isLt; have := n₁.isLt; have := a₂.isLt; have := n₂.isLt
+  simp only [ovl, Disjoint, Bool.and_eq_true, Bool.not_eq_true', beq_eq_false_iff_ne, ne_eq,
+    BitVec.ult, decide_eq_true_eq, BitVec.toNat_add, w, ← BitVec.toNat_inj]
+  have z : (0 : BitVec 64).toNat = 0 := rfl
+  omega
+
+lowered% recView "data R(val x: U64, val y: U64)\nfun g(v: &Slice<R>): U64 = 0u64\nexport fun f(s: &Slice<U64>, off: U64, n: U64): U64 = g(s.records<R>(off, n))"
+
+theorem recView_tie (len off n : BitVec 64) :
+    (runN recView [0, up len, up off, up n]).trap =
+      if len.ult off || ((len - off) / 2).ult n then 3 else 0 := by
+  simp [runN, exec, step, St.opv, St.set, binV, up, b2v, code, wb, recView]
+  bv_decide
+
+theorem twoViews_overlap_iff (len a₁ n₁ a₂ n₂ : BitVec 64)
+    (hb : (len.ult a₁ || (len - a₁).ult n₁ || len.ult a₂ || (len - a₂).ult n₂) = false) :
+    (runN twoViews [0, up len, up a₁, up n₁, up a₂, up n₂]).trap = 7 ↔
+      ¬ Disjoint a₁.toNat n₁.toNat a₂.toNat n₂.toNat := by
+  rw [twoViews_tie, hb, ← ovl_iff]
+  cases ovl a₁ n₁ a₂ n₂ <;> decide
+
+theorem recView_ok_iff (len off n : BitVec 64) :
+    (runN recView [0, up len, up off, up n]).trap = 0 ↔
+      off.toNat ≤ len.toNat ∧ n.toNat * 2 ≤ len.toNat - off.toNat := by
+  rw [recView_tie]
+  have := len.isLt; have := off.isLt; have := n.isLt
+  by_cases h : off.toNat ≤ len.toNat
+  · have hs : (len - off).toNat = len.toNat - off.toNat := by
+      rw [BitVec.toNat_sub]; omega
+    simp only [BitVec.ult, BitVec.toNat_udiv, hs, Bool.or_eq_true, decide_eq_true_eq]
+    have : (2 : BitVec 64).toNat = 2 := rfl
+    rw [this]
+    constructor
+    · intro e; split at e
+      · simp at e
+      · omega
+    · intro ⟨_, e⟩; split <;> first | rfl | (exfalso; omega)
+  · simp only [BitVec.ult, Bool.or_eq_true, decide_eq_true_eq]
+    split
+    · simp; omega
+    · exfalso; omega
+
+end Tie
 
 end Clever.Tests.ViewsProofs

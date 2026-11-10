@@ -4,15 +4,17 @@ import Clever.Flow.Interp
 # Clever.Flow.Linear.Lemmas — the fact rules of SPEC-v2 §1.3 are true
 
 One lemma per rule of the table in §1.3, stated about the interpreter's own arithmetic
-(`Interp.binNat`, the normative semantics of `Inst.bin`) on operands below `2^w`. The fact
-engine (`Linear/Query.lean`) produces exactly these facts; each refutation it uses is
-checked by `Cert.check` (`CertProofs.check_sound`). Core Lean and `omega` only, no `sorry`.
+(`Interp.binNat`, the normative semantics of `Inst.bin`; `ScalarPrim.eval` for the carries;
+`Interp.truncRV` for `trunc`) on operands below `2^w`. The fact engine
+(`Linear/Query.lean`) produces exactly these facts; each refutation it uses is checked by
+`Cert.check` (`CertProofs.check_sound`). Core Lean and `omega` only, no `sorry`.
 -/
 
 namespace Clever.Flow.Linear.Lemmas
 
 open Clever.Flow (W BinOp)
 open Clever.Flow.Interp (binNat)
+open Clever (ScalarPrim)
 
 variable (w : W)
 
@@ -123,6 +125,53 @@ theorem subBorrow_eq (m a b c : Nat) (ha : a < m) (hb : b < m) (hc : c ≤ 1) :
       rw [Nat.mod_eq_sub_mod (by omega), Nat.mod_eq_sub_mod (by omega),
         Nat.mod_eq_of_lt (by omega)]; omega
     rw [if_neg h, e]; omega
+
+/-- `addCarry_eq` on the primitive's own reference semantics (`ScalarPrim.eval`, what the
+interpreter runs): the sum and carry it returns satisfy the engine's axiom
+`s + 2^w·co = a + b + ci` (`Query.lean`, `carryDef`), and the carry is a bit. -/
+theorem addCarry_eval (w w₁ w₂ w₃ : W) (a b c : Nat) (ha : a < w.modulus) (hb : b < w.modulus)
+    (hc : c ≤ 1) :
+    ∃ s co, ScalarPrim.eval (.addCarry w) [.bv w₁ a, .bv w₂ b, .bv w₃ c] = [.bv w s, .bv .w1 co] ∧
+      s + w.modulus * co = a + b + c ∧ co ≤ 1 :=
+  ⟨_, _, rfl, addCarry_eq w.modulus a b c ha hb hc, by split <;> omega⟩
+
+/-- `subBorrow_eq` on `ScalarPrim.eval`: `s − 2^w·bo = a − b − bi` (the engine's axiom). -/
+theorem subBorrow_eval (w w₁ w₂ w₃ : W) (a b c : Nat) (ha : a < w.modulus) (hb : b < w.modulus)
+    (hc : c ≤ 1) :
+    ∃ s bo, ScalarPrim.eval (.subBorrow w) [.bv w₁ a, .bv w₂ b, .bv w₃ c] = [.bv w s, .bv .w1 bo] ∧
+      (s : Int) - w.modulus * bo = (a : Int) - b - c ∧ bo ≤ 1 := by
+  refine ⟨_, _, rfl, ?_, by split <;> omega⟩
+  have h := subBorrow_eq w.modulus a b c ha hb hc
+  rw [show ((if a < b + c then 1 else 0 : Nat) : Int) = (if a < b + c then 1 else 0 : Int) by
+    split <;> rfl]
+  exact h
+
+open Clever.Flow.Interp in
+/-- `trunc` as the interpreter computes it (`truncRV`, on the limbs of a value): the value
+modulo `2^w`. This is the engine's `trunc` term (wrapping). -/
+theorem trunc_wrap (w : W) (lo hi : UInt64) :
+    (truncRV w lo hi).toNat = (RV.v lo hi).toNat % w.modulus := by
+  have hl := lo.toNat_lt
+  have hh := hi.toNat_lt
+  have m (k : Nat) : lo.toNat &&& (2 ^ k - 1) = lo.toNat % 2 ^ k :=
+    Nat.and_two_pow_sub_one_eq_mod _ k
+  have m1 := m 1; have m8 := m 8; have m16 := m 16; have m32 := m 32; have m64 := m 64
+  simp only [Nat.reducePow, Nat.reduceSub] at m1 m8 m16 m32 m64
+  cases w <;> simp [truncRV, RV.toNat, maskU, W.modulus, W.bits, UInt64.toNat_and,
+    Nat.shiftLeft_eq, m1, m8, m16, m32, m64] <;> omega
+
+open Clever.Flow.Interp in
+/-- `trunc` of a value already below `2^w` is that value: the engine's exact `trunc` (`d`
+gets `a`'s form when `a ≤ 2^w − 1` is proved). -/
+theorem trunc_exact (w : W) (lo hi : UInt64) (h : (RV.v lo hi).toNat < w.modulus) :
+    (truncRV w lo hi).toNat = (RV.v lo hi).toNat := by
+  rw [trunc_wrap, Nat.mod_eq_of_lt h]
+
+/-- `zext` (the interpreter runs it as `mov`: the value is unchanged): the engine gives `d`
+the form of `a` with the source width's range, which is inside the target's. -/
+theorem zext_exact (fw tw : W) (h : fw.bits ≤ tw.bits) (a : Nat) (ha : a < fw.modulus) :
+    a < tw.modulus :=
+  Nat.lt_of_lt_of_le ha (Nat.pow_le_pow_right (by decide) h)
 
 /-- Comparisons are their unsigned relations (the facts of a branch or a passed guard). -/
 theorem ult_iff (a b : Nat) : binNat .ult w a b = 1 ↔ a < b := by

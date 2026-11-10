@@ -1,4 +1,5 @@
 import Std.Tactic.BVDecide
+import Clever.Flow.BitEval
 
 /-!
 # Clever.Tests.SignedProofs — the signed lowerings are correct (SPEC-v2 §2.5)
@@ -27,6 +28,17 @@ the 128-bit forms (tested); `desugarSigned`'s `mulhiS` rewrite and its magnitude
 quarter of an hour or more for at 16 bits (tested: wasm runs the `mulhiS` rewrite on every
 `mulhiS` and the division at 16 and 128 bits); the agreement of `Interp.binNat` with the `BitVec` operations (tested on the edge grids of
 `tests/cases/sgn_*`), and the C and wasm printers.
+
+The statements above are about expressions written by hand to look like what Lower and
+`desugarSigned` emit. The last section, *Tied to the compiler*, states them about the code
+they actually emit: `lowered% x "src"` (`Clever/Flow/BitEval.lean`) captures the body Lower
+produces for `src` while this file is checked, `run` evaluates it on bit vectors, and each
+theorem says the captured code traps (with the right reason) exactly when the
+specification says so and otherwise returns the specified value: every checked operation
+and conversion at 8 to 64 bits, `uabs`, and the `desugarSigned` comparisons, `ashr` and
+`sext` at every width, its `sdiv`, `srem` and `mulhiS` at 8 bits. The 64-bit products go
+through the hand-written `mul_ovf` / `mul_res` above. Trusted there: `BitEval.binV`
+agrees with `Interp.binNat` (checked by `#guard` on an edge grid).
 -/
 
 set_option maxHeartbeats 0
@@ -426,5 +438,961 @@ theorem sext_64_128 (a : BitVec 64) :
   bv_decide
 
 end W64
+
+
+/-! ## Tied to the compiler
+
+Each `lowered%` line defines the body Lower emits for its source (with `desugar`, after
+`desugarSigned` with no native signed op); `#guard straight` checks that `run` evaluates
+all of it. Trap codes (`BitEval.code`): 1 overflow, 2 division by zero, 4 shift amount. -/
+
+namespace Tie
+
+open Clever.Flow Clever.Flow.BitEval
+
+set_option linter.unusedSimpArgs false
+
+/-! ### 8 bits -/
+
+lowered% add8 "export fun f(a: I8, b: I8): I8 = a + b"
+#guard straight add8
+theorem add_tie_8 (a b : BitVec 8) :
+    (run add8 [up a, up b]).trap = (if BitVec.saddOverflow a b then 1 else 0) ∧
+    ((run add8 [up a, up b]).trap = 0 → retOf add8 (run add8 [up a, up b]) = up (a + b)) := by
+  simp [bne_iff_ne, run, step, St.opv, St.set, binV, up, b2v, code, wb, W.bits, dbl, W.minBits, W.mask, W.modulus, retOf, add8]
+  bv_decide
+
+lowered% sub8 "export fun f(a: I8, b: I8): I8 = a - b"
+#guard straight sub8
+theorem sub_tie_8 (a b : BitVec 8) :
+    (run sub8 [up a, up b]).trap = (if BitVec.ssubOverflow a b then 1 else 0) ∧
+    ((run sub8 [up a, up b]).trap = 0 → retOf sub8 (run sub8 [up a, up b]) = up (a - b)) := by
+  simp [bne_iff_ne, run, step, St.opv, St.set, binV, up, b2v, code, wb, W.bits, dbl, W.minBits, W.mask, W.modulus, retOf, sub8]
+  bv_decide
+
+lowered% mul8 "export fun f(a: I8, b: I8): I8 = a * b"
+#guard straight mul8
+theorem mul_tie_8 (a b : BitVec 8) :
+    (run mul8 [up a, up b]).trap = (if BitVec.smulOverflow a b then 1 else 0) ∧
+    ((run mul8 [up a, up b]).trap = 0 → retOf mul8 (run mul8 [up a, up b]) = up (a * b)) := by
+  simp [run, step, St.opv, St.set, binV, up, b2v, code, wb, W.bits, dbl, W.minBits, W.mask, W.modulus, retOf, mul8]
+  have h := W8.mul_ovf a b
+  rw [Bool.eq_iff_iff, bne_iff_ne] at h
+  refine ⟨?_, fun _ => by bv_decide⟩
+  split
+  · next hc =>
+    have : ¬ (BitVec.smulOverflow a b = true) := fun e => h.mpr e hc
+    simp [this]
+  · next hc => simp [h.mp hc]
+
+lowered% neg8 "export fun f(a: I8): I8 = -a"
+#guard straight neg8
+theorem neg_tie_8 (a : BitVec 8) :
+    (run neg8 [up a]).trap = (if a = BitVec.intMin 8 then 1 else 0) ∧
+    ((run neg8 [up a]).trap = 0 → retOf neg8 (run neg8 [up a]) = up (0 - a)) := by
+  simp [bne_iff_ne, run, step, St.opv, St.set, binV, up, b2v, code, wb, W.bits, dbl, W.minBits, W.mask, W.modulus, retOf, neg8]
+  bv_decide
+
+lowered% div8 "export fun f(a: I8, b: I8): I8 = a / b"
+#guard straight div8
+theorem div_tie_8 (a b : BitVec 8) :
+    (run div8 [up a, up b]).trap = (if b = 0 then 2 else if BitVec.sdivOverflow a b then 1 else 0) ∧
+    ((run div8 [up a, up b]).trap = 0 → retOf div8 (run div8 [up a, up b]) = up (a.sdiv b)) := by
+  simp [bne_iff_ne, run, step, St.opv, St.set, binV, up, b2v, code, wb, W.bits, dbl, W.minBits, W.mask, W.modulus, retOf, div8]
+  bv_decide
+
+lowered% rem8 "export fun f(a: I8, b: I8): I8 = a % b"
+#guard straight rem8
+theorem rem_tie_8 (a b : BitVec 8) :
+    (run rem8 [up a, up b]).trap = (if b = 0 then 2 else if BitVec.sdivOverflow a b then 1 else 0) ∧
+    ((run rem8 [up a, up b]).trap = 0 → retOf rem8 (run rem8 [up a, up b]) = up (a.srem b)) := by
+  simp [bne_iff_ne, run, step, St.opv, St.set, binV, up, b2v, code, wb, W.bits, dbl, W.minBits, W.mask, W.modulus, retOf, rem8]
+  bv_decide
+
+lowered% uabs8 "export fun f(a: I8): U8 = uabs(a)"
+#guard straight uabs8
+theorem uabs_tie_8 (a : BitVec 8) :
+    (run uabs8 [up a]).trap = 0 ∧
+    ((run uabs8 [up a]).trap = 0 → retOf uabs8 (run uabs8 [up a]) = up (if a.slt 0 then -a else a)) := by
+  simp [bne_iff_ne, run, step, St.opv, St.set, binV, up, b2v, code, wb, W.bits, dbl, W.minBits, W.mask, W.modulus, retOf, uabs8]
+  bv_decide
+
+lowered% conv_I8_U8 "export fun f(a: I8): U8 = a.checkedU8()"
+#guard straight conv_I8_U8
+theorem conv_tie_I8_U8 (a : BitVec 8) :
+    (run conv_I8_U8 [up a]).trap = (if (BitVec.sle (0#128) (a.signExtend 128) && BitVec.sle (a.signExtend 128) (255#128)) then 0 else 1) ∧
+    ((run conv_I8_U8 [up a]).trap = 0 → (BitVec.setWidth 128 ((retOf conv_I8_U8 (run conv_I8_U8 [up a])).setWidth 8)) = (a.signExtend 128)) := by
+  simp [bne_iff_ne, run, step, St.opv, St.set, binV, up, b2v, code, wb, W.bits, dbl, W.minBits, W.mask, W.modulus, retOf, conv_I8_U8]
+  bv_decide
+
+lowered% conv_I8_I16 "export fun f(a: I8): I16 = a.checkedI16()"
+#guard straight conv_I8_I16
+theorem conv_tie_I8_I16 (a : BitVec 8) :
+    (run conv_I8_I16 [up a]).trap = (if (BitVec.sle (-32768#128) (a.signExtend 128) && BitVec.sle (a.signExtend 128) (32767#128)) then 0 else 1) ∧
+    ((run conv_I8_I16 [up a]).trap = 0 → (BitVec.signExtend 128 ((retOf conv_I8_I16 (run conv_I8_I16 [up a])).setWidth 16)) = (a.signExtend 128)) := by
+  simp [bne_iff_ne, run, step, St.opv, St.set, binV, up, b2v, code, wb, W.bits, dbl, W.minBits, W.mask, W.modulus, retOf, conv_I8_I16]
+  bv_decide
+
+lowered% conv_I8_U16 "export fun f(a: I8): U16 = a.checkedU16()"
+#guard straight conv_I8_U16
+theorem conv_tie_I8_U16 (a : BitVec 8) :
+    (run conv_I8_U16 [up a]).trap = (if (BitVec.sle (0#128) (a.signExtend 128) && BitVec.sle (a.signExtend 128) (65535#128)) then 0 else 1) ∧
+    ((run conv_I8_U16 [up a]).trap = 0 → (BitVec.setWidth 128 ((retOf conv_I8_U16 (run conv_I8_U16 [up a])).setWidth 16)) = (a.signExtend 128)) := by
+  simp [bne_iff_ne, run, step, St.opv, St.set, binV, up, b2v, code, wb, W.bits, dbl, W.minBits, W.mask, W.modulus, retOf, conv_I8_U16]
+  bv_decide
+
+lowered% conv_I8_I32 "export fun f(a: I8): I32 = a.checkedI32()"
+#guard straight conv_I8_I32
+theorem conv_tie_I8_I32 (a : BitVec 8) :
+    (run conv_I8_I32 [up a]).trap = (if (BitVec.sle (-2147483648#128) (a.signExtend 128) && BitVec.sle (a.signExtend 128) (2147483647#128)) then 0 else 1) ∧
+    ((run conv_I8_I32 [up a]).trap = 0 → (BitVec.signExtend 128 ((retOf conv_I8_I32 (run conv_I8_I32 [up a])).setWidth 32)) = (a.signExtend 128)) := by
+  simp [bne_iff_ne, run, step, St.opv, St.set, binV, up, b2v, code, wb, W.bits, dbl, W.minBits, W.mask, W.modulus, retOf, conv_I8_I32]
+  bv_decide
+
+lowered% conv_I8_U32 "export fun f(a: I8): U32 = a.checkedU32()"
+#guard straight conv_I8_U32
+theorem conv_tie_I8_U32 (a : BitVec 8) :
+    (run conv_I8_U32 [up a]).trap = (if (BitVec.sle (0#128) (a.signExtend 128) && BitVec.sle (a.signExtend 128) (4294967295#128)) then 0 else 1) ∧
+    ((run conv_I8_U32 [up a]).trap = 0 → (BitVec.setWidth 128 ((retOf conv_I8_U32 (run conv_I8_U32 [up a])).setWidth 32)) = (a.signExtend 128)) := by
+  simp [bne_iff_ne, run, step, St.opv, St.set, binV, up, b2v, code, wb, W.bits, dbl, W.minBits, W.mask, W.modulus, retOf, conv_I8_U32]
+  bv_decide
+
+lowered% conv_I8_I64 "export fun f(a: I8): I64 = a.checkedI64()"
+#guard straight conv_I8_I64
+theorem conv_tie_I8_I64 (a : BitVec 8) :
+    (run conv_I8_I64 [up a]).trap = (if (BitVec.sle (-9223372036854775808#128) (a.signExtend 128) && BitVec.sle (a.signExtend 128) (9223372036854775807#128)) then 0 else 1) ∧
+    ((run conv_I8_I64 [up a]).trap = 0 → (BitVec.signExtend 128 ((retOf conv_I8_I64 (run conv_I8_I64 [up a])).setWidth 64)) = (a.signExtend 128)) := by
+  simp [bne_iff_ne, run, step, St.opv, St.set, binV, up, b2v, code, wb, W.bits, dbl, W.minBits, W.mask, W.modulus, retOf, conv_I8_I64]
+  bv_decide
+
+lowered% conv_I8_U64 "export fun f(a: I8): U64 = a.checkedU64()"
+#guard straight conv_I8_U64
+theorem conv_tie_I8_U64 (a : BitVec 8) :
+    (run conv_I8_U64 [up a]).trap = (if (BitVec.sle (0#128) (a.signExtend 128) && BitVec.sle (a.signExtend 128) (18446744073709551615#128)) then 0 else 1) ∧
+    ((run conv_I8_U64 [up a]).trap = 0 → (BitVec.setWidth 128 ((retOf conv_I8_U64 (run conv_I8_U64 [up a])).setWidth 64)) = (a.signExtend 128)) := by
+  simp [bne_iff_ne, run, step, St.opv, St.set, binV, up, b2v, code, wb, W.bits, dbl, W.minBits, W.mask, W.modulus, retOf, conv_I8_U64]
+  bv_decide
+
+lowered% conv_U8_I8 "export fun f(a: U8): I8 = a.checkedI8()"
+#guard straight conv_U8_I8
+theorem conv_tie_U8_I8 (a : BitVec 8) :
+    (run conv_U8_I8 [up a]).trap = (if (BitVec.sle (-128#128) (a.setWidth 128) && BitVec.sle (a.setWidth 128) (127#128)) then 0 else 1) ∧
+    ((run conv_U8_I8 [up a]).trap = 0 → (BitVec.signExtend 128 ((retOf conv_U8_I8 (run conv_U8_I8 [up a])).setWidth 8)) = (a.setWidth 128)) := by
+  simp [bne_iff_ne, run, step, St.opv, St.set, binV, up, b2v, code, wb, W.bits, dbl, W.minBits, W.mask, W.modulus, retOf, conv_U8_I8]
+  bv_decide
+
+lowered% conv_U8_I16 "export fun f(a: U8): I16 = a.checkedI16()"
+#guard straight conv_U8_I16
+theorem conv_tie_U8_I16 (a : BitVec 8) :
+    (run conv_U8_I16 [up a]).trap = (if (BitVec.sle (-32768#128) (a.setWidth 128) && BitVec.sle (a.setWidth 128) (32767#128)) then 0 else 1) ∧
+    ((run conv_U8_I16 [up a]).trap = 0 → (BitVec.signExtend 128 ((retOf conv_U8_I16 (run conv_U8_I16 [up a])).setWidth 16)) = (a.setWidth 128)) := by
+  simp [bne_iff_ne, run, step, St.opv, St.set, binV, up, b2v, code, wb, W.bits, dbl, W.minBits, W.mask, W.modulus, retOf, conv_U8_I16]
+  bv_decide
+
+lowered% conv_U8_U16 "export fun f(a: U8): U16 = a.checkedU16()"
+#guard straight conv_U8_U16
+theorem conv_tie_U8_U16 (a : BitVec 8) :
+    (run conv_U8_U16 [up a]).trap = (if (BitVec.sle (0#128) (a.setWidth 128) && BitVec.sle (a.setWidth 128) (65535#128)) then 0 else 1) ∧
+    ((run conv_U8_U16 [up a]).trap = 0 → (BitVec.setWidth 128 ((retOf conv_U8_U16 (run conv_U8_U16 [up a])).setWidth 16)) = (a.setWidth 128)) := by
+  simp [bne_iff_ne, run, step, St.opv, St.set, binV, up, b2v, code, wb, W.bits, dbl, W.minBits, W.mask, W.modulus, retOf, conv_U8_U16]
+  bv_decide
+
+lowered% conv_U8_I32 "export fun f(a: U8): I32 = a.checkedI32()"
+#guard straight conv_U8_I32
+theorem conv_tie_U8_I32 (a : BitVec 8) :
+    (run conv_U8_I32 [up a]).trap = (if (BitVec.sle (-2147483648#128) (a.setWidth 128) && BitVec.sle (a.setWidth 128) (2147483647#128)) then 0 else 1) ∧
+    ((run conv_U8_I32 [up a]).trap = 0 → (BitVec.signExtend 128 ((retOf conv_U8_I32 (run conv_U8_I32 [up a])).setWidth 32)) = (a.setWidth 128)) := by
+  simp [bne_iff_ne, run, step, St.opv, St.set, binV, up, b2v, code, wb, W.bits, dbl, W.minBits, W.mask, W.modulus, retOf, conv_U8_I32]
+  bv_decide
+
+lowered% conv_U8_U32 "export fun f(a: U8): U32 = a.checkedU32()"
+#guard straight conv_U8_U32
+theorem conv_tie_U8_U32 (a : BitVec 8) :
+    (run conv_U8_U32 [up a]).trap = (if (BitVec.sle (0#128) (a.setWidth 128) && BitVec.sle (a.setWidth 128) (4294967295#128)) then 0 else 1) ∧
+    ((run conv_U8_U32 [up a]).trap = 0 → (BitVec.setWidth 128 ((retOf conv_U8_U32 (run conv_U8_U32 [up a])).setWidth 32)) = (a.setWidth 128)) := by
+  simp [bne_iff_ne, run, step, St.opv, St.set, binV, up, b2v, code, wb, W.bits, dbl, W.minBits, W.mask, W.modulus, retOf, conv_U8_U32]
+  bv_decide
+
+lowered% conv_U8_I64 "export fun f(a: U8): I64 = a.checkedI64()"
+#guard straight conv_U8_I64
+theorem conv_tie_U8_I64 (a : BitVec 8) :
+    (run conv_U8_I64 [up a]).trap = (if (BitVec.sle (-9223372036854775808#128) (a.setWidth 128) && BitVec.sle (a.setWidth 128) (9223372036854775807#128)) then 0 else 1) ∧
+    ((run conv_U8_I64 [up a]).trap = 0 → (BitVec.signExtend 128 ((retOf conv_U8_I64 (run conv_U8_I64 [up a])).setWidth 64)) = (a.setWidth 128)) := by
+  simp [bne_iff_ne, run, step, St.opv, St.set, binV, up, b2v, code, wb, W.bits, dbl, W.minBits, W.mask, W.modulus, retOf, conv_U8_I64]
+  bv_decide
+
+lowered% conv_U8_U64 "export fun f(a: U8): U64 = a.checkedU64()"
+#guard straight conv_U8_U64
+theorem conv_tie_U8_U64 (a : BitVec 8) :
+    (run conv_U8_U64 [up a]).trap = (if (BitVec.sle (0#128) (a.setWidth 128) && BitVec.sle (a.setWidth 128) (18446744073709551615#128)) then 0 else 1) ∧
+    ((run conv_U8_U64 [up a]).trap = 0 → (BitVec.setWidth 128 ((retOf conv_U8_U64 (run conv_U8_U64 [up a])).setWidth 64)) = (a.setWidth 128)) := by
+  simp [bne_iff_ne, run, step, St.opv, St.set, binV, up, b2v, code, wb, W.bits, dbl, W.minBits, W.mask, W.modulus, retOf, conv_U8_U64]
+  bv_decide
+
+lowered% dslt8 desugar "export fun f(a: I8, b: I8): Bool = a < b"
+#guard straight dslt8
+theorem slt_desugar_tie_8 (a b : BitVec 8) :
+    (run dslt8 [up a, up b]).trap = 0 ∧
+    ((run dslt8 [up a, up b]).trap = 0 → retOf dslt8 (run dslt8 [up a, up b]) = (if a.slt b then 1 else 0)) := by
+  simp [bne_iff_ne, run, step, St.opv, St.set, binV, up, b2v, code, wb, W.bits, dbl, W.minBits, W.mask, W.modulus, retOf, dslt8]
+  bv_decide
+
+lowered% dsle8 desugar "export fun f(a: I8, b: I8): Bool = a <= b"
+#guard straight dsle8
+theorem sle_desugar_tie_8 (a b : BitVec 8) :
+    (run dsle8 [up a, up b]).trap = 0 ∧
+    ((run dsle8 [up a, up b]).trap = 0 → retOf dsle8 (run dsle8 [up a, up b]) = (if a.sle b then 1 else 0)) := by
+  simp [bne_iff_ne, run, step, St.opv, St.set, binV, up, b2v, code, wb, W.bits, dbl, W.minBits, W.mask, W.modulus, retOf, dsle8]
+  bv_decide
+
+lowered% dsgt8 desugar "export fun f(a: I8, b: I8): Bool = a > b"
+#guard straight dsgt8
+theorem sgt_desugar_tie_8 (a b : BitVec 8) :
+    (run dsgt8 [up a, up b]).trap = 0 ∧
+    ((run dsgt8 [up a, up b]).trap = 0 → retOf dsgt8 (run dsgt8 [up a, up b]) = (if b.slt a then 1 else 0)) := by
+  simp [bne_iff_ne, run, step, St.opv, St.set, binV, up, b2v, code, wb, W.bits, dbl, W.minBits, W.mask, W.modulus, retOf, dsgt8]
+  bv_decide
+
+lowered% dsge8 desugar "export fun f(a: I8, b: I8): Bool = a >= b"
+#guard straight dsge8
+theorem sge_desugar_tie_8 (a b : BitVec 8) :
+    (run dsge8 [up a, up b]).trap = 0 ∧
+    ((run dsge8 [up a, up b]).trap = 0 → retOf dsge8 (run dsge8 [up a, up b]) = (if b.sle a then 1 else 0)) := by
+  simp [bne_iff_ne, run, step, St.opv, St.set, binV, up, b2v, code, wb, W.bits, dbl, W.minBits, W.mask, W.modulus, retOf, dsge8]
+  bv_decide
+
+lowered% dashr8 desugar "export fun f(a: I8, k: U8): I8 = a >> k"
+#guard straight dashr8
+theorem ashr_desugar_tie_8 (a k : BitVec 8) :
+    (run dashr8 [up a, up k]).trap = (if BitVec.ule (8#8) k then 4 else 0) ∧
+    ((run dashr8 [up a, up k]).trap = 0 → retOf dashr8 (run dashr8 [up a, up k]) = up (a.sshiftRight' k)) := by
+  simp [bne_iff_ne, run, step, St.opv, St.set, binV, up, b2v, code, wb, W.bits, dbl, W.minBits, W.mask, W.modulus, retOf, dashr8]
+  bv_decide
+
+lowered% dsext8_16 desugar "export fun f(a: I8): I16 = a.checkedI16()"
+#guard straight dsext8_16
+theorem sext_desugar_tie_8_16 (a : BitVec 8) :
+    (run dsext8_16 [up a]).trap = 0 ∧
+    ((run dsext8_16 [up a]).trap = 0 → retOf dsext8_16 (run dsext8_16 [up a]) = up (a.signExtend 16)) := by
+  simp [bne_iff_ne, run, step, St.opv, St.set, binV, up, b2v, code, wb, W.bits, dbl, W.minBits, W.mask, W.modulus, retOf, dsext8_16]
+  bv_decide
+
+lowered% dsext8_32 desugar "export fun f(a: I8): I32 = a.checkedI32()"
+#guard straight dsext8_32
+theorem sext_desugar_tie_8_32 (a : BitVec 8) :
+    (run dsext8_32 [up a]).trap = 0 ∧
+    ((run dsext8_32 [up a]).trap = 0 → retOf dsext8_32 (run dsext8_32 [up a]) = up (a.signExtend 32)) := by
+  simp [bne_iff_ne, run, step, St.opv, St.set, binV, up, b2v, code, wb, W.bits, dbl, W.minBits, W.mask, W.modulus, retOf, dsext8_32]
+  bv_decide
+
+lowered% dsext8_64 desugar "export fun f(a: I8): I64 = a.checkedI64()"
+#guard straight dsext8_64
+theorem sext_desugar_tie_8_64 (a : BitVec 8) :
+    (run dsext8_64 [up a]).trap = 0 ∧
+    ((run dsext8_64 [up a]).trap = 0 → retOf dsext8_64 (run dsext8_64 [up a]) = up (a.signExtend 64)) := by
+  simp [bne_iff_ne, run, step, St.opv, St.set, binV, up, b2v, code, wb, W.bits, dbl, W.minBits, W.mask, W.modulus, retOf, dsext8_64]
+  bv_decide
+
+lowered% ddiv8 desugar "export fun f(a: I8, b: I8): I8 = a / b"
+#guard straight ddiv8
+theorem div_desugar_tie_8 (a b : BitVec 8) :
+    (run ddiv8 [up a, up b]).trap = (if b = 0 then 2 else if BitVec.sdivOverflow a b then 1 else 0) ∧
+    ((run ddiv8 [up a, up b]).trap = 0 → retOf ddiv8 (run ddiv8 [up a, up b]) = up (a.sdiv b)) := by
+  simp [bne_iff_ne, run, step, St.opv, St.set, binV, up, b2v, code, wb, W.bits, dbl, W.minBits, W.mask, W.modulus, retOf, ddiv8]
+  bv_decide
+
+lowered% drem8 desugar "export fun f(a: I8, b: I8): I8 = a % b"
+#guard straight drem8
+theorem rem_desugar_tie_8 (a b : BitVec 8) :
+    (run drem8 [up a, up b]).trap = (if b = 0 then 2 else if BitVec.sdivOverflow a b then 1 else 0) ∧
+    ((run drem8 [up a, up b]).trap = 0 → retOf drem8 (run drem8 [up a, up b]) = up (a.srem b)) := by
+  simp [bne_iff_ne, run, step, St.opv, St.set, binV, up, b2v, code, wb, W.bits, dbl, W.minBits, W.mask, W.modulus, retOf, drem8]
+  bv_decide
+
+lowered% dmulhi8 desugar "export fun f(a: I8, b: I8): I8 = mulHi(a, b)"
+#guard straight dmulhi8
+theorem mulhi_desugar_tie_8 (a b : BitVec 8) :
+    (run dmulhi8 [up a, up b]).trap = 0 ∧
+    ((run dmulhi8 [up a, up b]).trap = 0 → retOf dmulhi8 (run dmulhi8 [up a, up b]) = up ((a.signExtend 16 * b.signExtend 16).extractLsb' 8 8)) := by
+  simp [bne_iff_ne, run, step, St.opv, St.set, binV, up, b2v, code, wb, W.bits, dbl, W.minBits, W.mask, W.modulus, retOf, dmulhi8]
+  bv_decide
+
+/-! ### 16 bits -/
+
+lowered% add16 "export fun f(a: I16, b: I16): I16 = a + b"
+#guard straight add16
+theorem add_tie_16 (a b : BitVec 16) :
+    (run add16 [up a, up b]).trap = (if BitVec.saddOverflow a b then 1 else 0) ∧
+    ((run add16 [up a, up b]).trap = 0 → retOf add16 (run add16 [up a, up b]) = up (a + b)) := by
+  simp [bne_iff_ne, run, step, St.opv, St.set, binV, up, b2v, code, wb, W.bits, dbl, W.minBits, W.mask, W.modulus, retOf, add16]
+  bv_decide
+
+lowered% sub16 "export fun f(a: I16, b: I16): I16 = a - b"
+#guard straight sub16
+theorem sub_tie_16 (a b : BitVec 16) :
+    (run sub16 [up a, up b]).trap = (if BitVec.ssubOverflow a b then 1 else 0) ∧
+    ((run sub16 [up a, up b]).trap = 0 → retOf sub16 (run sub16 [up a, up b]) = up (a - b)) := by
+  simp [bne_iff_ne, run, step, St.opv, St.set, binV, up, b2v, code, wb, W.bits, dbl, W.minBits, W.mask, W.modulus, retOf, sub16]
+  bv_decide
+
+lowered% mul16 "export fun f(a: I16, b: I16): I16 = a * b"
+#guard straight mul16
+theorem mul_tie_16 (a b : BitVec 16) :
+    (run mul16 [up a, up b]).trap = (if BitVec.smulOverflow a b then 1 else 0) ∧
+    ((run mul16 [up a, up b]).trap = 0 → retOf mul16 (run mul16 [up a, up b]) = up (a * b)) := by
+  simp [run, step, St.opv, St.set, binV, up, b2v, code, wb, W.bits, dbl, W.minBits, W.mask, W.modulus, retOf, mul16]
+  have h := W16.mul_ovf a b
+  rw [Bool.eq_iff_iff, bne_iff_ne] at h
+  refine ⟨?_, fun _ => by bv_decide⟩
+  split
+  · next hc =>
+    have : ¬ (BitVec.smulOverflow a b = true) := fun e => h.mpr e hc
+    simp [this]
+  · next hc => simp [h.mp hc]
+
+lowered% neg16 "export fun f(a: I16): I16 = -a"
+#guard straight neg16
+theorem neg_tie_16 (a : BitVec 16) :
+    (run neg16 [up a]).trap = (if a = BitVec.intMin 16 then 1 else 0) ∧
+    ((run neg16 [up a]).trap = 0 → retOf neg16 (run neg16 [up a]) = up (0 - a)) := by
+  simp [bne_iff_ne, run, step, St.opv, St.set, binV, up, b2v, code, wb, W.bits, dbl, W.minBits, W.mask, W.modulus, retOf, neg16]
+  bv_decide
+
+lowered% div16 "export fun f(a: I16, b: I16): I16 = a / b"
+#guard straight div16
+theorem div_tie_16 (a b : BitVec 16) :
+    (run div16 [up a, up b]).trap = (if b = 0 then 2 else if BitVec.sdivOverflow a b then 1 else 0) ∧
+    ((run div16 [up a, up b]).trap = 0 → retOf div16 (run div16 [up a, up b]) = up (a.sdiv b)) := by
+  simp [bne_iff_ne, run, step, St.opv, St.set, binV, up, b2v, code, wb, W.bits, dbl, W.minBits, W.mask, W.modulus, retOf, div16]
+  bv_decide
+
+lowered% rem16 "export fun f(a: I16, b: I16): I16 = a % b"
+#guard straight rem16
+theorem rem_tie_16 (a b : BitVec 16) :
+    (run rem16 [up a, up b]).trap = (if b = 0 then 2 else if BitVec.sdivOverflow a b then 1 else 0) ∧
+    ((run rem16 [up a, up b]).trap = 0 → retOf rem16 (run rem16 [up a, up b]) = up (a.srem b)) := by
+  simp [bne_iff_ne, run, step, St.opv, St.set, binV, up, b2v, code, wb, W.bits, dbl, W.minBits, W.mask, W.modulus, retOf, rem16]
+  bv_decide
+
+lowered% uabs16 "export fun f(a: I16): U16 = uabs(a)"
+#guard straight uabs16
+theorem uabs_tie_16 (a : BitVec 16) :
+    (run uabs16 [up a]).trap = 0 ∧
+    ((run uabs16 [up a]).trap = 0 → retOf uabs16 (run uabs16 [up a]) = up (if a.slt 0 then -a else a)) := by
+  simp [bne_iff_ne, run, step, St.opv, St.set, binV, up, b2v, code, wb, W.bits, dbl, W.minBits, W.mask, W.modulus, retOf, uabs16]
+  bv_decide
+
+lowered% conv_I16_I8 "export fun f(a: I16): I8 = a.checkedI8()"
+#guard straight conv_I16_I8
+theorem conv_tie_I16_I8 (a : BitVec 16) :
+    (run conv_I16_I8 [up a]).trap = (if (BitVec.sle (-128#128) (a.signExtend 128) && BitVec.sle (a.signExtend 128) (127#128)) then 0 else 1) ∧
+    ((run conv_I16_I8 [up a]).trap = 0 → (BitVec.signExtend 128 ((retOf conv_I16_I8 (run conv_I16_I8 [up a])).setWidth 8)) = (a.signExtend 128)) := by
+  simp [bne_iff_ne, run, step, St.opv, St.set, binV, up, b2v, code, wb, W.bits, dbl, W.minBits, W.mask, W.modulus, retOf, conv_I16_I8]
+  bv_decide
+
+lowered% conv_I16_U8 "export fun f(a: I16): U8 = a.checkedU8()"
+#guard straight conv_I16_U8
+theorem conv_tie_I16_U8 (a : BitVec 16) :
+    (run conv_I16_U8 [up a]).trap = (if (BitVec.sle (0#128) (a.signExtend 128) && BitVec.sle (a.signExtend 128) (255#128)) then 0 else 1) ∧
+    ((run conv_I16_U8 [up a]).trap = 0 → (BitVec.setWidth 128 ((retOf conv_I16_U8 (run conv_I16_U8 [up a])).setWidth 8)) = (a.signExtend 128)) := by
+  simp [bne_iff_ne, run, step, St.opv, St.set, binV, up, b2v, code, wb, W.bits, dbl, W.minBits, W.mask, W.modulus, retOf, conv_I16_U8]
+  bv_decide
+
+lowered% conv_I16_U16 "export fun f(a: I16): U16 = a.checkedU16()"
+#guard straight conv_I16_U16
+theorem conv_tie_I16_U16 (a : BitVec 16) :
+    (run conv_I16_U16 [up a]).trap = (if (BitVec.sle (0#128) (a.signExtend 128) && BitVec.sle (a.signExtend 128) (65535#128)) then 0 else 1) ∧
+    ((run conv_I16_U16 [up a]).trap = 0 → (BitVec.setWidth 128 ((retOf conv_I16_U16 (run conv_I16_U16 [up a])).setWidth 16)) = (a.signExtend 128)) := by
+  simp [bne_iff_ne, run, step, St.opv, St.set, binV, up, b2v, code, wb, W.bits, dbl, W.minBits, W.mask, W.modulus, retOf, conv_I16_U16]
+  bv_decide
+
+lowered% conv_I16_I32 "export fun f(a: I16): I32 = a.checkedI32()"
+#guard straight conv_I16_I32
+theorem conv_tie_I16_I32 (a : BitVec 16) :
+    (run conv_I16_I32 [up a]).trap = (if (BitVec.sle (-2147483648#128) (a.signExtend 128) && BitVec.sle (a.signExtend 128) (2147483647#128)) then 0 else 1) ∧
+    ((run conv_I16_I32 [up a]).trap = 0 → (BitVec.signExtend 128 ((retOf conv_I16_I32 (run conv_I16_I32 [up a])).setWidth 32)) = (a.signExtend 128)) := by
+  simp [bne_iff_ne, run, step, St.opv, St.set, binV, up, b2v, code, wb, W.bits, dbl, W.minBits, W.mask, W.modulus, retOf, conv_I16_I32]
+  bv_decide
+
+lowered% conv_I16_U32 "export fun f(a: I16): U32 = a.checkedU32()"
+#guard straight conv_I16_U32
+theorem conv_tie_I16_U32 (a : BitVec 16) :
+    (run conv_I16_U32 [up a]).trap = (if (BitVec.sle (0#128) (a.signExtend 128) && BitVec.sle (a.signExtend 128) (4294967295#128)) then 0 else 1) ∧
+    ((run conv_I16_U32 [up a]).trap = 0 → (BitVec.setWidth 128 ((retOf conv_I16_U32 (run conv_I16_U32 [up a])).setWidth 32)) = (a.signExtend 128)) := by
+  simp [bne_iff_ne, run, step, St.opv, St.set, binV, up, b2v, code, wb, W.bits, dbl, W.minBits, W.mask, W.modulus, retOf, conv_I16_U32]
+  bv_decide
+
+lowered% conv_I16_I64 "export fun f(a: I16): I64 = a.checkedI64()"
+#guard straight conv_I16_I64
+theorem conv_tie_I16_I64 (a : BitVec 16) :
+    (run conv_I16_I64 [up a]).trap = (if (BitVec.sle (-9223372036854775808#128) (a.signExtend 128) && BitVec.sle (a.signExtend 128) (9223372036854775807#128)) then 0 else 1) ∧
+    ((run conv_I16_I64 [up a]).trap = 0 → (BitVec.signExtend 128 ((retOf conv_I16_I64 (run conv_I16_I64 [up a])).setWidth 64)) = (a.signExtend 128)) := by
+  simp [bne_iff_ne, run, step, St.opv, St.set, binV, up, b2v, code, wb, W.bits, dbl, W.minBits, W.mask, W.modulus, retOf, conv_I16_I64]
+  bv_decide
+
+lowered% conv_I16_U64 "export fun f(a: I16): U64 = a.checkedU64()"
+#guard straight conv_I16_U64
+theorem conv_tie_I16_U64 (a : BitVec 16) :
+    (run conv_I16_U64 [up a]).trap = (if (BitVec.sle (0#128) (a.signExtend 128) && BitVec.sle (a.signExtend 128) (18446744073709551615#128)) then 0 else 1) ∧
+    ((run conv_I16_U64 [up a]).trap = 0 → (BitVec.setWidth 128 ((retOf conv_I16_U64 (run conv_I16_U64 [up a])).setWidth 64)) = (a.signExtend 128)) := by
+  simp [bne_iff_ne, run, step, St.opv, St.set, binV, up, b2v, code, wb, W.bits, dbl, W.minBits, W.mask, W.modulus, retOf, conv_I16_U64]
+  bv_decide
+
+lowered% conv_U16_I8 "export fun f(a: U16): I8 = a.checkedI8()"
+#guard straight conv_U16_I8
+theorem conv_tie_U16_I8 (a : BitVec 16) :
+    (run conv_U16_I8 [up a]).trap = (if (BitVec.sle (-128#128) (a.setWidth 128) && BitVec.sle (a.setWidth 128) (127#128)) then 0 else 1) ∧
+    ((run conv_U16_I8 [up a]).trap = 0 → (BitVec.signExtend 128 ((retOf conv_U16_I8 (run conv_U16_I8 [up a])).setWidth 8)) = (a.setWidth 128)) := by
+  simp [bne_iff_ne, run, step, St.opv, St.set, binV, up, b2v, code, wb, W.bits, dbl, W.minBits, W.mask, W.modulus, retOf, conv_U16_I8]
+  bv_decide
+
+lowered% conv_U16_U8 "export fun f(a: U16): U8 = a.checkedU8()"
+#guard straight conv_U16_U8
+theorem conv_tie_U16_U8 (a : BitVec 16) :
+    (run conv_U16_U8 [up a]).trap = (if (BitVec.sle (0#128) (a.setWidth 128) && BitVec.sle (a.setWidth 128) (255#128)) then 0 else 1) ∧
+    ((run conv_U16_U8 [up a]).trap = 0 → (BitVec.setWidth 128 ((retOf conv_U16_U8 (run conv_U16_U8 [up a])).setWidth 8)) = (a.setWidth 128)) := by
+  simp [bne_iff_ne, run, step, St.opv, St.set, binV, up, b2v, code, wb, W.bits, dbl, W.minBits, W.mask, W.modulus, retOf, conv_U16_U8]
+  bv_decide
+
+lowered% conv_U16_I16 "export fun f(a: U16): I16 = a.checkedI16()"
+#guard straight conv_U16_I16
+theorem conv_tie_U16_I16 (a : BitVec 16) :
+    (run conv_U16_I16 [up a]).trap = (if (BitVec.sle (-32768#128) (a.setWidth 128) && BitVec.sle (a.setWidth 128) (32767#128)) then 0 else 1) ∧
+    ((run conv_U16_I16 [up a]).trap = 0 → (BitVec.signExtend 128 ((retOf conv_U16_I16 (run conv_U16_I16 [up a])).setWidth 16)) = (a.setWidth 128)) := by
+  simp [bne_iff_ne, run, step, St.opv, St.set, binV, up, b2v, code, wb, W.bits, dbl, W.minBits, W.mask, W.modulus, retOf, conv_U16_I16]
+  bv_decide
+
+lowered% conv_U16_I32 "export fun f(a: U16): I32 = a.checkedI32()"
+#guard straight conv_U16_I32
+theorem conv_tie_U16_I32 (a : BitVec 16) :
+    (run conv_U16_I32 [up a]).trap = (if (BitVec.sle (-2147483648#128) (a.setWidth 128) && BitVec.sle (a.setWidth 128) (2147483647#128)) then 0 else 1) ∧
+    ((run conv_U16_I32 [up a]).trap = 0 → (BitVec.signExtend 128 ((retOf conv_U16_I32 (run conv_U16_I32 [up a])).setWidth 32)) = (a.setWidth 128)) := by
+  simp [bne_iff_ne, run, step, St.opv, St.set, binV, up, b2v, code, wb, W.bits, dbl, W.minBits, W.mask, W.modulus, retOf, conv_U16_I32]
+  bv_decide
+
+lowered% conv_U16_U32 "export fun f(a: U16): U32 = a.checkedU32()"
+#guard straight conv_U16_U32
+theorem conv_tie_U16_U32 (a : BitVec 16) :
+    (run conv_U16_U32 [up a]).trap = (if (BitVec.sle (0#128) (a.setWidth 128) && BitVec.sle (a.setWidth 128) (4294967295#128)) then 0 else 1) ∧
+    ((run conv_U16_U32 [up a]).trap = 0 → (BitVec.setWidth 128 ((retOf conv_U16_U32 (run conv_U16_U32 [up a])).setWidth 32)) = (a.setWidth 128)) := by
+  simp [bne_iff_ne, run, step, St.opv, St.set, binV, up, b2v, code, wb, W.bits, dbl, W.minBits, W.mask, W.modulus, retOf, conv_U16_U32]
+  bv_decide
+
+lowered% conv_U16_I64 "export fun f(a: U16): I64 = a.checkedI64()"
+#guard straight conv_U16_I64
+theorem conv_tie_U16_I64 (a : BitVec 16) :
+    (run conv_U16_I64 [up a]).trap = (if (BitVec.sle (-9223372036854775808#128) (a.setWidth 128) && BitVec.sle (a.setWidth 128) (9223372036854775807#128)) then 0 else 1) ∧
+    ((run conv_U16_I64 [up a]).trap = 0 → (BitVec.signExtend 128 ((retOf conv_U16_I64 (run conv_U16_I64 [up a])).setWidth 64)) = (a.setWidth 128)) := by
+  simp [bne_iff_ne, run, step, St.opv, St.set, binV, up, b2v, code, wb, W.bits, dbl, W.minBits, W.mask, W.modulus, retOf, conv_U16_I64]
+  bv_decide
+
+lowered% conv_U16_U64 "export fun f(a: U16): U64 = a.checkedU64()"
+#guard straight conv_U16_U64
+theorem conv_tie_U16_U64 (a : BitVec 16) :
+    (run conv_U16_U64 [up a]).trap = (if (BitVec.sle (0#128) (a.setWidth 128) && BitVec.sle (a.setWidth 128) (18446744073709551615#128)) then 0 else 1) ∧
+    ((run conv_U16_U64 [up a]).trap = 0 → (BitVec.setWidth 128 ((retOf conv_U16_U64 (run conv_U16_U64 [up a])).setWidth 64)) = (a.setWidth 128)) := by
+  simp [bne_iff_ne, run, step, St.opv, St.set, binV, up, b2v, code, wb, W.bits, dbl, W.minBits, W.mask, W.modulus, retOf, conv_U16_U64]
+  bv_decide
+
+lowered% dslt16 desugar "export fun f(a: I16, b: I16): Bool = a < b"
+#guard straight dslt16
+theorem slt_desugar_tie_16 (a b : BitVec 16) :
+    (run dslt16 [up a, up b]).trap = 0 ∧
+    ((run dslt16 [up a, up b]).trap = 0 → retOf dslt16 (run dslt16 [up a, up b]) = (if a.slt b then 1 else 0)) := by
+  simp [bne_iff_ne, run, step, St.opv, St.set, binV, up, b2v, code, wb, W.bits, dbl, W.minBits, W.mask, W.modulus, retOf, dslt16]
+  bv_decide
+
+lowered% dsle16 desugar "export fun f(a: I16, b: I16): Bool = a <= b"
+#guard straight dsle16
+theorem sle_desugar_tie_16 (a b : BitVec 16) :
+    (run dsle16 [up a, up b]).trap = 0 ∧
+    ((run dsle16 [up a, up b]).trap = 0 → retOf dsle16 (run dsle16 [up a, up b]) = (if a.sle b then 1 else 0)) := by
+  simp [bne_iff_ne, run, step, St.opv, St.set, binV, up, b2v, code, wb, W.bits, dbl, W.minBits, W.mask, W.modulus, retOf, dsle16]
+  bv_decide
+
+lowered% dsgt16 desugar "export fun f(a: I16, b: I16): Bool = a > b"
+#guard straight dsgt16
+theorem sgt_desugar_tie_16 (a b : BitVec 16) :
+    (run dsgt16 [up a, up b]).trap = 0 ∧
+    ((run dsgt16 [up a, up b]).trap = 0 → retOf dsgt16 (run dsgt16 [up a, up b]) = (if b.slt a then 1 else 0)) := by
+  simp [bne_iff_ne, run, step, St.opv, St.set, binV, up, b2v, code, wb, W.bits, dbl, W.minBits, W.mask, W.modulus, retOf, dsgt16]
+  bv_decide
+
+lowered% dsge16 desugar "export fun f(a: I16, b: I16): Bool = a >= b"
+#guard straight dsge16
+theorem sge_desugar_tie_16 (a b : BitVec 16) :
+    (run dsge16 [up a, up b]).trap = 0 ∧
+    ((run dsge16 [up a, up b]).trap = 0 → retOf dsge16 (run dsge16 [up a, up b]) = (if b.sle a then 1 else 0)) := by
+  simp [bne_iff_ne, run, step, St.opv, St.set, binV, up, b2v, code, wb, W.bits, dbl, W.minBits, W.mask, W.modulus, retOf, dsge16]
+  bv_decide
+
+lowered% dashr16 desugar "export fun f(a: I16, k: U16): I16 = a >> k"
+#guard straight dashr16
+theorem ashr_desugar_tie_16 (a k : BitVec 16) :
+    (run dashr16 [up a, up k]).trap = (if BitVec.ule (16#16) k then 4 else 0) ∧
+    ((run dashr16 [up a, up k]).trap = 0 → retOf dashr16 (run dashr16 [up a, up k]) = up (a.sshiftRight' k)) := by
+  simp [bne_iff_ne, run, step, St.opv, St.set, binV, up, b2v, code, wb, W.bits, dbl, W.minBits, W.mask, W.modulus, retOf, dashr16]
+  bv_decide
+
+lowered% dsext16_32 desugar "export fun f(a: I16): I32 = a.checkedI32()"
+#guard straight dsext16_32
+theorem sext_desugar_tie_16_32 (a : BitVec 16) :
+    (run dsext16_32 [up a]).trap = 0 ∧
+    ((run dsext16_32 [up a]).trap = 0 → retOf dsext16_32 (run dsext16_32 [up a]) = up (a.signExtend 32)) := by
+  simp [bne_iff_ne, run, step, St.opv, St.set, binV, up, b2v, code, wb, W.bits, dbl, W.minBits, W.mask, W.modulus, retOf, dsext16_32]
+  bv_decide
+
+lowered% dsext16_64 desugar "export fun f(a: I16): I64 = a.checkedI64()"
+#guard straight dsext16_64
+theorem sext_desugar_tie_16_64 (a : BitVec 16) :
+    (run dsext16_64 [up a]).trap = 0 ∧
+    ((run dsext16_64 [up a]).trap = 0 → retOf dsext16_64 (run dsext16_64 [up a]) = up (a.signExtend 64)) := by
+  simp [bne_iff_ne, run, step, St.opv, St.set, binV, up, b2v, code, wb, W.bits, dbl, W.minBits, W.mask, W.modulus, retOf, dsext16_64]
+  bv_decide
+
+/-! ### 32 bits -/
+
+lowered% add32 "export fun f(a: I32, b: I32): I32 = a + b"
+#guard straight add32
+theorem add_tie_32 (a b : BitVec 32) :
+    (run add32 [up a, up b]).trap = (if BitVec.saddOverflow a b then 1 else 0) ∧
+    ((run add32 [up a, up b]).trap = 0 → retOf add32 (run add32 [up a, up b]) = up (a + b)) := by
+  simp [bne_iff_ne, run, step, St.opv, St.set, binV, up, b2v, code, wb, W.bits, dbl, W.minBits, W.mask, W.modulus, retOf, add32]
+  bv_decide
+
+lowered% sub32 "export fun f(a: I32, b: I32): I32 = a - b"
+#guard straight sub32
+theorem sub_tie_32 (a b : BitVec 32) :
+    (run sub32 [up a, up b]).trap = (if BitVec.ssubOverflow a b then 1 else 0) ∧
+    ((run sub32 [up a, up b]).trap = 0 → retOf sub32 (run sub32 [up a, up b]) = up (a - b)) := by
+  simp [bne_iff_ne, run, step, St.opv, St.set, binV, up, b2v, code, wb, W.bits, dbl, W.minBits, W.mask, W.modulus, retOf, sub32]
+  bv_decide
+
+lowered% mul32 "export fun f(a: I32, b: I32): I32 = a * b"
+#guard straight mul32
+theorem mul_tie_32 (a b : BitVec 32) :
+    (run mul32 [up a, up b]).trap = (if BitVec.smulOverflow a b then 1 else 0) ∧
+    ((run mul32 [up a, up b]).trap = 0 → retOf mul32 (run mul32 [up a, up b]) = up (a * b)) := by
+  simp [run, step, St.opv, St.set, binV, up, b2v, code, wb, W.bits, dbl, W.minBits, W.mask, W.modulus, retOf, mul32]
+  have h := W32.mul_ovf a b
+  rw [Bool.eq_iff_iff, bne_iff_ne] at h
+  refine ⟨?_, fun _ => by bv_decide⟩
+  split
+  · next hc =>
+    have : ¬ (BitVec.smulOverflow a b = true) := fun e => h.mpr e hc
+    simp [this]
+  · next hc => simp [h.mp hc]
+
+lowered% neg32 "export fun f(a: I32): I32 = -a"
+#guard straight neg32
+theorem neg_tie_32 (a : BitVec 32) :
+    (run neg32 [up a]).trap = (if a = BitVec.intMin 32 then 1 else 0) ∧
+    ((run neg32 [up a]).trap = 0 → retOf neg32 (run neg32 [up a]) = up (0 - a)) := by
+  simp [bne_iff_ne, run, step, St.opv, St.set, binV, up, b2v, code, wb, W.bits, dbl, W.minBits, W.mask, W.modulus, retOf, neg32]
+  bv_decide
+
+lowered% div32 "export fun f(a: I32, b: I32): I32 = a / b"
+#guard straight div32
+theorem div_tie_32 (a b : BitVec 32) :
+    (run div32 [up a, up b]).trap = (if b = 0 then 2 else if BitVec.sdivOverflow a b then 1 else 0) ∧
+    ((run div32 [up a, up b]).trap = 0 → retOf div32 (run div32 [up a, up b]) = up (a.sdiv b)) := by
+  simp [bne_iff_ne, run, step, St.opv, St.set, binV, up, b2v, code, wb, W.bits, dbl, W.minBits, W.mask, W.modulus, retOf, div32]
+  bv_decide
+
+lowered% rem32 "export fun f(a: I32, b: I32): I32 = a % b"
+#guard straight rem32
+theorem rem_tie_32 (a b : BitVec 32) :
+    (run rem32 [up a, up b]).trap = (if b = 0 then 2 else if BitVec.sdivOverflow a b then 1 else 0) ∧
+    ((run rem32 [up a, up b]).trap = 0 → retOf rem32 (run rem32 [up a, up b]) = up (a.srem b)) := by
+  simp [bne_iff_ne, run, step, St.opv, St.set, binV, up, b2v, code, wb, W.bits, dbl, W.minBits, W.mask, W.modulus, retOf, rem32]
+  bv_decide
+
+lowered% uabs32 "export fun f(a: I32): U32 = uabs(a)"
+#guard straight uabs32
+theorem uabs_tie_32 (a : BitVec 32) :
+    (run uabs32 [up a]).trap = 0 ∧
+    ((run uabs32 [up a]).trap = 0 → retOf uabs32 (run uabs32 [up a]) = up (if a.slt 0 then -a else a)) := by
+  simp [bne_iff_ne, run, step, St.opv, St.set, binV, up, b2v, code, wb, W.bits, dbl, W.minBits, W.mask, W.modulus, retOf, uabs32]
+  bv_decide
+
+lowered% conv_I32_I8 "export fun f(a: I32): I8 = a.checkedI8()"
+#guard straight conv_I32_I8
+theorem conv_tie_I32_I8 (a : BitVec 32) :
+    (run conv_I32_I8 [up a]).trap = (if (BitVec.sle (-128#128) (a.signExtend 128) && BitVec.sle (a.signExtend 128) (127#128)) then 0 else 1) ∧
+    ((run conv_I32_I8 [up a]).trap = 0 → (BitVec.signExtend 128 ((retOf conv_I32_I8 (run conv_I32_I8 [up a])).setWidth 8)) = (a.signExtend 128)) := by
+  simp [bne_iff_ne, run, step, St.opv, St.set, binV, up, b2v, code, wb, W.bits, dbl, W.minBits, W.mask, W.modulus, retOf, conv_I32_I8]
+  bv_decide
+
+lowered% conv_I32_U8 "export fun f(a: I32): U8 = a.checkedU8()"
+#guard straight conv_I32_U8
+theorem conv_tie_I32_U8 (a : BitVec 32) :
+    (run conv_I32_U8 [up a]).trap = (if (BitVec.sle (0#128) (a.signExtend 128) && BitVec.sle (a.signExtend 128) (255#128)) then 0 else 1) ∧
+    ((run conv_I32_U8 [up a]).trap = 0 → (BitVec.setWidth 128 ((retOf conv_I32_U8 (run conv_I32_U8 [up a])).setWidth 8)) = (a.signExtend 128)) := by
+  simp [bne_iff_ne, run, step, St.opv, St.set, binV, up, b2v, code, wb, W.bits, dbl, W.minBits, W.mask, W.modulus, retOf, conv_I32_U8]
+  bv_decide
+
+lowered% conv_I32_I16 "export fun f(a: I32): I16 = a.checkedI16()"
+#guard straight conv_I32_I16
+theorem conv_tie_I32_I16 (a : BitVec 32) :
+    (run conv_I32_I16 [up a]).trap = (if (BitVec.sle (-32768#128) (a.signExtend 128) && BitVec.sle (a.signExtend 128) (32767#128)) then 0 else 1) ∧
+    ((run conv_I32_I16 [up a]).trap = 0 → (BitVec.signExtend 128 ((retOf conv_I32_I16 (run conv_I32_I16 [up a])).setWidth 16)) = (a.signExtend 128)) := by
+  simp [bne_iff_ne, run, step, St.opv, St.set, binV, up, b2v, code, wb, W.bits, dbl, W.minBits, W.mask, W.modulus, retOf, conv_I32_I16]
+  bv_decide
+
+lowered% conv_I32_U16 "export fun f(a: I32): U16 = a.checkedU16()"
+#guard straight conv_I32_U16
+theorem conv_tie_I32_U16 (a : BitVec 32) :
+    (run conv_I32_U16 [up a]).trap = (if (BitVec.sle (0#128) (a.signExtend 128) && BitVec.sle (a.signExtend 128) (65535#128)) then 0 else 1) ∧
+    ((run conv_I32_U16 [up a]).trap = 0 → (BitVec.setWidth 128 ((retOf conv_I32_U16 (run conv_I32_U16 [up a])).setWidth 16)) = (a.signExtend 128)) := by
+  simp [bne_iff_ne, run, step, St.opv, St.set, binV, up, b2v, code, wb, W.bits, dbl, W.minBits, W.mask, W.modulus, retOf, conv_I32_U16]
+  bv_decide
+
+lowered% conv_I32_U32 "export fun f(a: I32): U32 = a.checkedU32()"
+#guard straight conv_I32_U32
+theorem conv_tie_I32_U32 (a : BitVec 32) :
+    (run conv_I32_U32 [up a]).trap = (if (BitVec.sle (0#128) (a.signExtend 128) && BitVec.sle (a.signExtend 128) (4294967295#128)) then 0 else 1) ∧
+    ((run conv_I32_U32 [up a]).trap = 0 → (BitVec.setWidth 128 ((retOf conv_I32_U32 (run conv_I32_U32 [up a])).setWidth 32)) = (a.signExtend 128)) := by
+  simp [bne_iff_ne, run, step, St.opv, St.set, binV, up, b2v, code, wb, W.bits, dbl, W.minBits, W.mask, W.modulus, retOf, conv_I32_U32]
+  bv_decide
+
+lowered% conv_I32_I64 "export fun f(a: I32): I64 = a.checkedI64()"
+#guard straight conv_I32_I64
+theorem conv_tie_I32_I64 (a : BitVec 32) :
+    (run conv_I32_I64 [up a]).trap = (if (BitVec.sle (-9223372036854775808#128) (a.signExtend 128) && BitVec.sle (a.signExtend 128) (9223372036854775807#128)) then 0 else 1) ∧
+    ((run conv_I32_I64 [up a]).trap = 0 → (BitVec.signExtend 128 ((retOf conv_I32_I64 (run conv_I32_I64 [up a])).setWidth 64)) = (a.signExtend 128)) := by
+  simp [bne_iff_ne, run, step, St.opv, St.set, binV, up, b2v, code, wb, W.bits, dbl, W.minBits, W.mask, W.modulus, retOf, conv_I32_I64]
+  bv_decide
+
+lowered% conv_I32_U64 "export fun f(a: I32): U64 = a.checkedU64()"
+#guard straight conv_I32_U64
+theorem conv_tie_I32_U64 (a : BitVec 32) :
+    (run conv_I32_U64 [up a]).trap = (if (BitVec.sle (0#128) (a.signExtend 128) && BitVec.sle (a.signExtend 128) (18446744073709551615#128)) then 0 else 1) ∧
+    ((run conv_I32_U64 [up a]).trap = 0 → (BitVec.setWidth 128 ((retOf conv_I32_U64 (run conv_I32_U64 [up a])).setWidth 64)) = (a.signExtend 128)) := by
+  simp [bne_iff_ne, run, step, St.opv, St.set, binV, up, b2v, code, wb, W.bits, dbl, W.minBits, W.mask, W.modulus, retOf, conv_I32_U64]
+  bv_decide
+
+lowered% conv_U32_I8 "export fun f(a: U32): I8 = a.checkedI8()"
+#guard straight conv_U32_I8
+theorem conv_tie_U32_I8 (a : BitVec 32) :
+    (run conv_U32_I8 [up a]).trap = (if (BitVec.sle (-128#128) (a.setWidth 128) && BitVec.sle (a.setWidth 128) (127#128)) then 0 else 1) ∧
+    ((run conv_U32_I8 [up a]).trap = 0 → (BitVec.signExtend 128 ((retOf conv_U32_I8 (run conv_U32_I8 [up a])).setWidth 8)) = (a.setWidth 128)) := by
+  simp [bne_iff_ne, run, step, St.opv, St.set, binV, up, b2v, code, wb, W.bits, dbl, W.minBits, W.mask, W.modulus, retOf, conv_U32_I8]
+  bv_decide
+
+lowered% conv_U32_U8 "export fun f(a: U32): U8 = a.checkedU8()"
+#guard straight conv_U32_U8
+theorem conv_tie_U32_U8 (a : BitVec 32) :
+    (run conv_U32_U8 [up a]).trap = (if (BitVec.sle (0#128) (a.setWidth 128) && BitVec.sle (a.setWidth 128) (255#128)) then 0 else 1) ∧
+    ((run conv_U32_U8 [up a]).trap = 0 → (BitVec.setWidth 128 ((retOf conv_U32_U8 (run conv_U32_U8 [up a])).setWidth 8)) = (a.setWidth 128)) := by
+  simp [bne_iff_ne, run, step, St.opv, St.set, binV, up, b2v, code, wb, W.bits, dbl, W.minBits, W.mask, W.modulus, retOf, conv_U32_U8]
+  bv_decide
+
+lowered% conv_U32_I16 "export fun f(a: U32): I16 = a.checkedI16()"
+#guard straight conv_U32_I16
+theorem conv_tie_U32_I16 (a : BitVec 32) :
+    (run conv_U32_I16 [up a]).trap = (if (BitVec.sle (-32768#128) (a.setWidth 128) && BitVec.sle (a.setWidth 128) (32767#128)) then 0 else 1) ∧
+    ((run conv_U32_I16 [up a]).trap = 0 → (BitVec.signExtend 128 ((retOf conv_U32_I16 (run conv_U32_I16 [up a])).setWidth 16)) = (a.setWidth 128)) := by
+  simp [bne_iff_ne, run, step, St.opv, St.set, binV, up, b2v, code, wb, W.bits, dbl, W.minBits, W.mask, W.modulus, retOf, conv_U32_I16]
+  bv_decide
+
+lowered% conv_U32_U16 "export fun f(a: U32): U16 = a.checkedU16()"
+#guard straight conv_U32_U16
+theorem conv_tie_U32_U16 (a : BitVec 32) :
+    (run conv_U32_U16 [up a]).trap = (if (BitVec.sle (0#128) (a.setWidth 128) && BitVec.sle (a.setWidth 128) (65535#128)) then 0 else 1) ∧
+    ((run conv_U32_U16 [up a]).trap = 0 → (BitVec.setWidth 128 ((retOf conv_U32_U16 (run conv_U32_U16 [up a])).setWidth 16)) = (a.setWidth 128)) := by
+  simp [bne_iff_ne, run, step, St.opv, St.set, binV, up, b2v, code, wb, W.bits, dbl, W.minBits, W.mask, W.modulus, retOf, conv_U32_U16]
+  bv_decide
+
+lowered% conv_U32_I32 "export fun f(a: U32): I32 = a.checkedI32()"
+#guard straight conv_U32_I32
+theorem conv_tie_U32_I32 (a : BitVec 32) :
+    (run conv_U32_I32 [up a]).trap = (if (BitVec.sle (-2147483648#128) (a.setWidth 128) && BitVec.sle (a.setWidth 128) (2147483647#128)) then 0 else 1) ∧
+    ((run conv_U32_I32 [up a]).trap = 0 → (BitVec.signExtend 128 ((retOf conv_U32_I32 (run conv_U32_I32 [up a])).setWidth 32)) = (a.setWidth 128)) := by
+  simp [bne_iff_ne, run, step, St.opv, St.set, binV, up, b2v, code, wb, W.bits, dbl, W.minBits, W.mask, W.modulus, retOf, conv_U32_I32]
+  bv_decide
+
+lowered% conv_U32_I64 "export fun f(a: U32): I64 = a.checkedI64()"
+#guard straight conv_U32_I64
+theorem conv_tie_U32_I64 (a : BitVec 32) :
+    (run conv_U32_I64 [up a]).trap = (if (BitVec.sle (-9223372036854775808#128) (a.setWidth 128) && BitVec.sle (a.setWidth 128) (9223372036854775807#128)) then 0 else 1) ∧
+    ((run conv_U32_I64 [up a]).trap = 0 → (BitVec.signExtend 128 ((retOf conv_U32_I64 (run conv_U32_I64 [up a])).setWidth 64)) = (a.setWidth 128)) := by
+  simp [bne_iff_ne, run, step, St.opv, St.set, binV, up, b2v, code, wb, W.bits, dbl, W.minBits, W.mask, W.modulus, retOf, conv_U32_I64]
+  bv_decide
+
+lowered% conv_U32_U64 "export fun f(a: U32): U64 = a.checkedU64()"
+#guard straight conv_U32_U64
+theorem conv_tie_U32_U64 (a : BitVec 32) :
+    (run conv_U32_U64 [up a]).trap = (if (BitVec.sle (0#128) (a.setWidth 128) && BitVec.sle (a.setWidth 128) (18446744073709551615#128)) then 0 else 1) ∧
+    ((run conv_U32_U64 [up a]).trap = 0 → (BitVec.setWidth 128 ((retOf conv_U32_U64 (run conv_U32_U64 [up a])).setWidth 64)) = (a.setWidth 128)) := by
+  simp [bne_iff_ne, run, step, St.opv, St.set, binV, up, b2v, code, wb, W.bits, dbl, W.minBits, W.mask, W.modulus, retOf, conv_U32_U64]
+  bv_decide
+
+lowered% dslt32 desugar "export fun f(a: I32, b: I32): Bool = a < b"
+#guard straight dslt32
+theorem slt_desugar_tie_32 (a b : BitVec 32) :
+    (run dslt32 [up a, up b]).trap = 0 ∧
+    ((run dslt32 [up a, up b]).trap = 0 → retOf dslt32 (run dslt32 [up a, up b]) = (if a.slt b then 1 else 0)) := by
+  simp [bne_iff_ne, run, step, St.opv, St.set, binV, up, b2v, code, wb, W.bits, dbl, W.minBits, W.mask, W.modulus, retOf, dslt32]
+  bv_decide
+
+lowered% dsle32 desugar "export fun f(a: I32, b: I32): Bool = a <= b"
+#guard straight dsle32
+theorem sle_desugar_tie_32 (a b : BitVec 32) :
+    (run dsle32 [up a, up b]).trap = 0 ∧
+    ((run dsle32 [up a, up b]).trap = 0 → retOf dsle32 (run dsle32 [up a, up b]) = (if a.sle b then 1 else 0)) := by
+  simp [bne_iff_ne, run, step, St.opv, St.set, binV, up, b2v, code, wb, W.bits, dbl, W.minBits, W.mask, W.modulus, retOf, dsle32]
+  bv_decide
+
+lowered% dsgt32 desugar "export fun f(a: I32, b: I32): Bool = a > b"
+#guard straight dsgt32
+theorem sgt_desugar_tie_32 (a b : BitVec 32) :
+    (run dsgt32 [up a, up b]).trap = 0 ∧
+    ((run dsgt32 [up a, up b]).trap = 0 → retOf dsgt32 (run dsgt32 [up a, up b]) = (if b.slt a then 1 else 0)) := by
+  simp [bne_iff_ne, run, step, St.opv, St.set, binV, up, b2v, code, wb, W.bits, dbl, W.minBits, W.mask, W.modulus, retOf, dsgt32]
+  bv_decide
+
+lowered% dsge32 desugar "export fun f(a: I32, b: I32): Bool = a >= b"
+#guard straight dsge32
+theorem sge_desugar_tie_32 (a b : BitVec 32) :
+    (run dsge32 [up a, up b]).trap = 0 ∧
+    ((run dsge32 [up a, up b]).trap = 0 → retOf dsge32 (run dsge32 [up a, up b]) = (if b.sle a then 1 else 0)) := by
+  simp [bne_iff_ne, run, step, St.opv, St.set, binV, up, b2v, code, wb, W.bits, dbl, W.minBits, W.mask, W.modulus, retOf, dsge32]
+  bv_decide
+
+lowered% dashr32 desugar "export fun f(a: I32, k: U32): I32 = a >> k"
+#guard straight dashr32
+theorem ashr_desugar_tie_32 (a k : BitVec 32) :
+    (run dashr32 [up a, up k]).trap = (if BitVec.ule (32#32) k then 4 else 0) ∧
+    ((run dashr32 [up a, up k]).trap = 0 → retOf dashr32 (run dashr32 [up a, up k]) = up (a.sshiftRight' k)) := by
+  simp [bne_iff_ne, run, step, St.opv, St.set, binV, up, b2v, code, wb, W.bits, dbl, W.minBits, W.mask, W.modulus, retOf, dashr32]
+  bv_decide
+
+lowered% dsext32_64 desugar "export fun f(a: I32): I64 = a.checkedI64()"
+#guard straight dsext32_64
+theorem sext_desugar_tie_32_64 (a : BitVec 32) :
+    (run dsext32_64 [up a]).trap = 0 ∧
+    ((run dsext32_64 [up a]).trap = 0 → retOf dsext32_64 (run dsext32_64 [up a]) = up (a.signExtend 64)) := by
+  simp [bne_iff_ne, run, step, St.opv, St.set, binV, up, b2v, code, wb, W.bits, dbl, W.minBits, W.mask, W.modulus, retOf, dsext32_64]
+  bv_decide
+
+/-! ### 64 bits -/
+
+lowered% add64 "export fun f(a: I64, b: I64): I64 = a + b"
+#guard straight add64
+theorem add_tie_64 (a b : BitVec 64) :
+    (run add64 [up a, up b]).trap = (if BitVec.saddOverflow a b then 1 else 0) ∧
+    ((run add64 [up a, up b]).trap = 0 → retOf add64 (run add64 [up a, up b]) = up (a + b)) := by
+  simp [bne_iff_ne, run, step, St.opv, St.set, binV, up, b2v, code, wb, W.bits, dbl, W.minBits, W.mask, W.modulus, retOf, add64]
+  bv_decide
+
+lowered% sub64 "export fun f(a: I64, b: I64): I64 = a - b"
+#guard straight sub64
+theorem sub_tie_64 (a b : BitVec 64) :
+    (run sub64 [up a, up b]).trap = (if BitVec.ssubOverflow a b then 1 else 0) ∧
+    ((run sub64 [up a, up b]).trap = 0 → retOf sub64 (run sub64 [up a, up b]) = up (a - b)) := by
+  simp [bne_iff_ne, run, step, St.opv, St.set, binV, up, b2v, code, wb, W.bits, dbl, W.minBits, W.mask, W.modulus, retOf, sub64]
+  bv_decide
+
+lowered% mul64 "export fun f(a: I64, b: I64): I64 = a * b"
+#guard straight mul64
+theorem mul_tie_64 (a b : BitVec 64) :
+    (run mul64 [up a, up b]).trap = (if BitVec.smulOverflow a b then 1 else 0) ∧
+    ((run mul64 [up a, up b]).trap = 0 → retOf mul64 (run mul64 [up a, up b]) = up (a * b)) := by
+  simp [run, step, St.opv, St.set, binV, up, b2v, code, wb, W.bits, dbl, W.minBits, W.mask, W.modulus, retOf, mul64]
+  have h := W64.mul_ovf a b
+  unfold W64.mulhiS at h
+  rw [Bool.eq_iff_iff, bne_iff_ne] at h
+  split
+  · next hc =>
+    have : ¬ (BitVec.smulOverflow a b = true) := fun e => h.mpr e hc
+    simp [this]
+  · next hc => simp [h.mp hc]
+
+lowered% neg64 "export fun f(a: I64): I64 = -a"
+#guard straight neg64
+theorem neg_tie_64 (a : BitVec 64) :
+    (run neg64 [up a]).trap = (if a = BitVec.intMin 64 then 1 else 0) ∧
+    ((run neg64 [up a]).trap = 0 → retOf neg64 (run neg64 [up a]) = up (0 - a)) := by
+  simp [bne_iff_ne, run, step, St.opv, St.set, binV, up, b2v, code, wb, W.bits, dbl, W.minBits, W.mask, W.modulus, retOf, neg64]
+  bv_decide
+
+lowered% div64 "export fun f(a: I64, b: I64): I64 = a / b"
+#guard straight div64
+theorem div_tie_64 (a b : BitVec 64) :
+    (run div64 [up a, up b]).trap = (if b = 0 then 2 else if BitVec.sdivOverflow a b then 1 else 0) ∧
+    ((run div64 [up a, up b]).trap = 0 → retOf div64 (run div64 [up a, up b]) = up (a.sdiv b)) := by
+  simp [bne_iff_ne, run, step, St.opv, St.set, binV, up, b2v, code, wb, W.bits, dbl, W.minBits, W.mask, W.modulus, retOf, div64]
+  bv_decide
+
+lowered% rem64 "export fun f(a: I64, b: I64): I64 = a % b"
+#guard straight rem64
+theorem rem_tie_64 (a b : BitVec 64) :
+    (run rem64 [up a, up b]).trap = (if b = 0 then 2 else if BitVec.sdivOverflow a b then 1 else 0) ∧
+    ((run rem64 [up a, up b]).trap = 0 → retOf rem64 (run rem64 [up a, up b]) = up (a.srem b)) := by
+  simp [bne_iff_ne, run, step, St.opv, St.set, binV, up, b2v, code, wb, W.bits, dbl, W.minBits, W.mask, W.modulus, retOf, rem64]
+  bv_decide
+
+lowered% uabs64 "export fun f(a: I64): U64 = uabs(a)"
+#guard straight uabs64
+theorem uabs_tie_64 (a : BitVec 64) :
+    (run uabs64 [up a]).trap = 0 ∧
+    ((run uabs64 [up a]).trap = 0 → retOf uabs64 (run uabs64 [up a]) = up (if a.slt 0 then -a else a)) := by
+  simp [bne_iff_ne, run, step, St.opv, St.set, binV, up, b2v, code, wb, W.bits, dbl, W.minBits, W.mask, W.modulus, retOf, uabs64]
+  bv_decide
+
+lowered% conv_I64_I8 "export fun f(a: I64): I8 = a.checkedI8()"
+#guard straight conv_I64_I8
+theorem conv_tie_I64_I8 (a : BitVec 64) :
+    (run conv_I64_I8 [up a]).trap = (if (BitVec.sle (-128#128) (a.signExtend 128) && BitVec.sle (a.signExtend 128) (127#128)) then 0 else 1) ∧
+    ((run conv_I64_I8 [up a]).trap = 0 → (BitVec.signExtend 128 ((retOf conv_I64_I8 (run conv_I64_I8 [up a])).setWidth 8)) = (a.signExtend 128)) := by
+  simp [bne_iff_ne, run, step, St.opv, St.set, binV, up, b2v, code, wb, W.bits, dbl, W.minBits, W.mask, W.modulus, retOf, conv_I64_I8]
+  bv_decide
+
+lowered% conv_I64_U8 "export fun f(a: I64): U8 = a.checkedU8()"
+#guard straight conv_I64_U8
+theorem conv_tie_I64_U8 (a : BitVec 64) :
+    (run conv_I64_U8 [up a]).trap = (if (BitVec.sle (0#128) (a.signExtend 128) && BitVec.sle (a.signExtend 128) (255#128)) then 0 else 1) ∧
+    ((run conv_I64_U8 [up a]).trap = 0 → (BitVec.setWidth 128 ((retOf conv_I64_U8 (run conv_I64_U8 [up a])).setWidth 8)) = (a.signExtend 128)) := by
+  simp [bne_iff_ne, run, step, St.opv, St.set, binV, up, b2v, code, wb, W.bits, dbl, W.minBits, W.mask, W.modulus, retOf, conv_I64_U8]
+  bv_decide
+
+lowered% conv_I64_I16 "export fun f(a: I64): I16 = a.checkedI16()"
+#guard straight conv_I64_I16
+theorem conv_tie_I64_I16 (a : BitVec 64) :
+    (run conv_I64_I16 [up a]).trap = (if (BitVec.sle (-32768#128) (a.signExtend 128) && BitVec.sle (a.signExtend 128) (32767#128)) then 0 else 1) ∧
+    ((run conv_I64_I16 [up a]).trap = 0 → (BitVec.signExtend 128 ((retOf conv_I64_I16 (run conv_I64_I16 [up a])).setWidth 16)) = (a.signExtend 128)) := by
+  simp [bne_iff_ne, run, step, St.opv, St.set, binV, up, b2v, code, wb, W.bits, dbl, W.minBits, W.mask, W.modulus, retOf, conv_I64_I16]
+  bv_decide
+
+lowered% conv_I64_U16 "export fun f(a: I64): U16 = a.checkedU16()"
+#guard straight conv_I64_U16
+theorem conv_tie_I64_U16 (a : BitVec 64) :
+    (run conv_I64_U16 [up a]).trap = (if (BitVec.sle (0#128) (a.signExtend 128) && BitVec.sle (a.signExtend 128) (65535#128)) then 0 else 1) ∧
+    ((run conv_I64_U16 [up a]).trap = 0 → (BitVec.setWidth 128 ((retOf conv_I64_U16 (run conv_I64_U16 [up a])).setWidth 16)) = (a.signExtend 128)) := by
+  simp [bne_iff_ne, run, step, St.opv, St.set, binV, up, b2v, code, wb, W.bits, dbl, W.minBits, W.mask, W.modulus, retOf, conv_I64_U16]
+  bv_decide
+
+lowered% conv_I64_I32 "export fun f(a: I64): I32 = a.checkedI32()"
+#guard straight conv_I64_I32
+theorem conv_tie_I64_I32 (a : BitVec 64) :
+    (run conv_I64_I32 [up a]).trap = (if (BitVec.sle (-2147483648#128) (a.signExtend 128) && BitVec.sle (a.signExtend 128) (2147483647#128)) then 0 else 1) ∧
+    ((run conv_I64_I32 [up a]).trap = 0 → (BitVec.signExtend 128 ((retOf conv_I64_I32 (run conv_I64_I32 [up a])).setWidth 32)) = (a.signExtend 128)) := by
+  simp [bne_iff_ne, run, step, St.opv, St.set, binV, up, b2v, code, wb, W.bits, dbl, W.minBits, W.mask, W.modulus, retOf, conv_I64_I32]
+  bv_decide
+
+lowered% conv_I64_U32 "export fun f(a: I64): U32 = a.checkedU32()"
+#guard straight conv_I64_U32
+theorem conv_tie_I64_U32 (a : BitVec 64) :
+    (run conv_I64_U32 [up a]).trap = (if (BitVec.sle (0#128) (a.signExtend 128) && BitVec.sle (a.signExtend 128) (4294967295#128)) then 0 else 1) ∧
+    ((run conv_I64_U32 [up a]).trap = 0 → (BitVec.setWidth 128 ((retOf conv_I64_U32 (run conv_I64_U32 [up a])).setWidth 32)) = (a.signExtend 128)) := by
+  simp [bne_iff_ne, run, step, St.opv, St.set, binV, up, b2v, code, wb, W.bits, dbl, W.minBits, W.mask, W.modulus, retOf, conv_I64_U32]
+  bv_decide
+
+lowered% conv_I64_U64 "export fun f(a: I64): U64 = a.checkedU64()"
+#guard straight conv_I64_U64
+theorem conv_tie_I64_U64 (a : BitVec 64) :
+    (run conv_I64_U64 [up a]).trap = (if (BitVec.sle (0#128) (a.signExtend 128) && BitVec.sle (a.signExtend 128) (18446744073709551615#128)) then 0 else 1) ∧
+    ((run conv_I64_U64 [up a]).trap = 0 → (BitVec.setWidth 128 ((retOf conv_I64_U64 (run conv_I64_U64 [up a])).setWidth 64)) = (a.signExtend 128)) := by
+  simp [bne_iff_ne, run, step, St.opv, St.set, binV, up, b2v, code, wb, W.bits, dbl, W.minBits, W.mask, W.modulus, retOf, conv_I64_U64]
+  bv_decide
+
+lowered% conv_U64_I8 "export fun f(a: U64): I8 = a.checkedI8()"
+#guard straight conv_U64_I8
+theorem conv_tie_U64_I8 (a : BitVec 64) :
+    (run conv_U64_I8 [up a]).trap = (if (BitVec.sle (-128#128) (a.setWidth 128) && BitVec.sle (a.setWidth 128) (127#128)) then 0 else 1) ∧
+    ((run conv_U64_I8 [up a]).trap = 0 → (BitVec.signExtend 128 ((retOf conv_U64_I8 (run conv_U64_I8 [up a])).setWidth 8)) = (a.setWidth 128)) := by
+  simp [bne_iff_ne, run, step, St.opv, St.set, binV, up, b2v, code, wb, W.bits, dbl, W.minBits, W.mask, W.modulus, retOf, conv_U64_I8]
+  bv_decide
+
+lowered% conv_U64_U8 "export fun f(a: U64): U8 = a.checkedU8()"
+#guard straight conv_U64_U8
+theorem conv_tie_U64_U8 (a : BitVec 64) :
+    (run conv_U64_U8 [up a]).trap = (if (BitVec.sle (0#128) (a.setWidth 128) && BitVec.sle (a.setWidth 128) (255#128)) then 0 else 1) ∧
+    ((run conv_U64_U8 [up a]).trap = 0 → (BitVec.setWidth 128 ((retOf conv_U64_U8 (run conv_U64_U8 [up a])).setWidth 8)) = (a.setWidth 128)) := by
+  simp [bne_iff_ne, run, step, St.opv, St.set, binV, up, b2v, code, wb, W.bits, dbl, W.minBits, W.mask, W.modulus, retOf, conv_U64_U8]
+  bv_decide
+
+lowered% conv_U64_I16 "export fun f(a: U64): I16 = a.checkedI16()"
+#guard straight conv_U64_I16
+theorem conv_tie_U64_I16 (a : BitVec 64) :
+    (run conv_U64_I16 [up a]).trap = (if (BitVec.sle (-32768#128) (a.setWidth 128) && BitVec.sle (a.setWidth 128) (32767#128)) then 0 else 1) ∧
+    ((run conv_U64_I16 [up a]).trap = 0 → (BitVec.signExtend 128 ((retOf conv_U64_I16 (run conv_U64_I16 [up a])).setWidth 16)) = (a.setWidth 128)) := by
+  simp [bne_iff_ne, run, step, St.opv, St.set, binV, up, b2v, code, wb, W.bits, dbl, W.minBits, W.mask, W.modulus, retOf, conv_U64_I16]
+  bv_decide
+
+lowered% conv_U64_U16 "export fun f(a: U64): U16 = a.checkedU16()"
+#guard straight conv_U64_U16
+theorem conv_tie_U64_U16 (a : BitVec 64) :
+    (run conv_U64_U16 [up a]).trap = (if (BitVec.sle (0#128) (a.setWidth 128) && BitVec.sle (a.setWidth 128) (65535#128)) then 0 else 1) ∧
+    ((run conv_U64_U16 [up a]).trap = 0 → (BitVec.setWidth 128 ((retOf conv_U64_U16 (run conv_U64_U16 [up a])).setWidth 16)) = (a.setWidth 128)) := by
+  simp [bne_iff_ne, run, step, St.opv, St.set, binV, up, b2v, code, wb, W.bits, dbl, W.minBits, W.mask, W.modulus, retOf, conv_U64_U16]
+  bv_decide
+
+lowered% conv_U64_I32 "export fun f(a: U64): I32 = a.checkedI32()"
+#guard straight conv_U64_I32
+theorem conv_tie_U64_I32 (a : BitVec 64) :
+    (run conv_U64_I32 [up a]).trap = (if (BitVec.sle (-2147483648#128) (a.setWidth 128) && BitVec.sle (a.setWidth 128) (2147483647#128)) then 0 else 1) ∧
+    ((run conv_U64_I32 [up a]).trap = 0 → (BitVec.signExtend 128 ((retOf conv_U64_I32 (run conv_U64_I32 [up a])).setWidth 32)) = (a.setWidth 128)) := by
+  simp [bne_iff_ne, run, step, St.opv, St.set, binV, up, b2v, code, wb, W.bits, dbl, W.minBits, W.mask, W.modulus, retOf, conv_U64_I32]
+  bv_decide
+
+lowered% conv_U64_U32 "export fun f(a: U64): U32 = a.checkedU32()"
+#guard straight conv_U64_U32
+theorem conv_tie_U64_U32 (a : BitVec 64) :
+    (run conv_U64_U32 [up a]).trap = (if (BitVec.sle (0#128) (a.setWidth 128) && BitVec.sle (a.setWidth 128) (4294967295#128)) then 0 else 1) ∧
+    ((run conv_U64_U32 [up a]).trap = 0 → (BitVec.setWidth 128 ((retOf conv_U64_U32 (run conv_U64_U32 [up a])).setWidth 32)) = (a.setWidth 128)) := by
+  simp [bne_iff_ne, run, step, St.opv, St.set, binV, up, b2v, code, wb, W.bits, dbl, W.minBits, W.mask, W.modulus, retOf, conv_U64_U32]
+  bv_decide
+
+lowered% conv_U64_I64 "export fun f(a: U64): I64 = a.checkedI64()"
+#guard straight conv_U64_I64
+theorem conv_tie_U64_I64 (a : BitVec 64) :
+    (run conv_U64_I64 [up a]).trap = (if (BitVec.sle (-9223372036854775808#128) (a.setWidth 128) && BitVec.sle (a.setWidth 128) (9223372036854775807#128)) then 0 else 1) ∧
+    ((run conv_U64_I64 [up a]).trap = 0 → (BitVec.signExtend 128 ((retOf conv_U64_I64 (run conv_U64_I64 [up a])).setWidth 64)) = (a.setWidth 128)) := by
+  simp [bne_iff_ne, run, step, St.opv, St.set, binV, up, b2v, code, wb, W.bits, dbl, W.minBits, W.mask, W.modulus, retOf, conv_U64_I64]
+  bv_decide
+
+lowered% dslt64 desugar "export fun f(a: I64, b: I64): Bool = a < b"
+#guard straight dslt64
+theorem slt_desugar_tie_64 (a b : BitVec 64) :
+    (run dslt64 [up a, up b]).trap = 0 ∧
+    ((run dslt64 [up a, up b]).trap = 0 → retOf dslt64 (run dslt64 [up a, up b]) = (if a.slt b then 1 else 0)) := by
+  simp [bne_iff_ne, run, step, St.opv, St.set, binV, up, b2v, code, wb, W.bits, dbl, W.minBits, W.mask, W.modulus, retOf, dslt64]
+  bv_decide
+
+lowered% dsle64 desugar "export fun f(a: I64, b: I64): Bool = a <= b"
+#guard straight dsle64
+theorem sle_desugar_tie_64 (a b : BitVec 64) :
+    (run dsle64 [up a, up b]).trap = 0 ∧
+    ((run dsle64 [up a, up b]).trap = 0 → retOf dsle64 (run dsle64 [up a, up b]) = (if a.sle b then 1 else 0)) := by
+  simp [bne_iff_ne, run, step, St.opv, St.set, binV, up, b2v, code, wb, W.bits, dbl, W.minBits, W.mask, W.modulus, retOf, dsle64]
+  bv_decide
+
+lowered% dsgt64 desugar "export fun f(a: I64, b: I64): Bool = a > b"
+#guard straight dsgt64
+theorem sgt_desugar_tie_64 (a b : BitVec 64) :
+    (run dsgt64 [up a, up b]).trap = 0 ∧
+    ((run dsgt64 [up a, up b]).trap = 0 → retOf dsgt64 (run dsgt64 [up a, up b]) = (if b.slt a then 1 else 0)) := by
+  simp [bne_iff_ne, run, step, St.opv, St.set, binV, up, b2v, code, wb, W.bits, dbl, W.minBits, W.mask, W.modulus, retOf, dsgt64]
+  bv_decide
+
+lowered% dsge64 desugar "export fun f(a: I64, b: I64): Bool = a >= b"
+#guard straight dsge64
+theorem sge_desugar_tie_64 (a b : BitVec 64) :
+    (run dsge64 [up a, up b]).trap = 0 ∧
+    ((run dsge64 [up a, up b]).trap = 0 → retOf dsge64 (run dsge64 [up a, up b]) = (if b.sle a then 1 else 0)) := by
+  simp [bne_iff_ne, run, step, St.opv, St.set, binV, up, b2v, code, wb, W.bits, dbl, W.minBits, W.mask, W.modulus, retOf, dsge64]
+  bv_decide
+
+lowered% dashr64 desugar "export fun f(a: I64, k: U64): I64 = a >> k"
+#guard straight dashr64
+theorem ashr_desugar_tie_64 (a k : BitVec 64) :
+    (run dashr64 [up a, up k]).trap = (if BitVec.ule (64#64) k then 4 else 0) ∧
+    ((run dashr64 [up a, up k]).trap = 0 → retOf dashr64 (run dashr64 [up a, up k]) = up (a.sshiftRight' k)) := by
+  simp [bne_iff_ne, run, step, St.opv, St.set, binV, up, b2v, code, wb, W.bits, dbl, W.minBits, W.mask, W.modulus, retOf, dashr64]
+  bv_decide
+
+
+end Tie
 
 end Clever.Tests.SignedProofs
