@@ -37,8 +37,9 @@ structure LawCase where
   name    : String
   /-- `law` or `ensures`. -/
   kind    : String
-  /-- The function an `ensures` law is about. -/
+  /-- The function an `ensures` law is about, and the clause's index. -/
   func    : Option Func := none
+  index   : Nat := 0
   /-- The synthesized Core function that evaluates the claim. -/
   checker : String
   /-- The parameters inputs are generated for (the law's, or the function's). -/
@@ -75,7 +76,7 @@ def lawCases (p : Program) : List LawCase :=
     { name := l.name, kind := "law", checker := lawCheckerName l.name, params := l.params,
       pos := l.pos }) ++
   p.funcs.flatMap fun f => f.ensures.zipIdx.map fun (e, k) =>
-    { name := Core.ensuresName f.name k, kind := "ensures", func := some f,
+    { name := Core.ensuresName f.name k, kind := "ensures", func := some f, index := k,
       checker := ensuresCheckerName f.name k, params := f.params, pos := e.pos }
 
 /-- A program with its law checkers, lowered for the reference interpreter. -/

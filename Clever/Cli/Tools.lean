@@ -1,9 +1,12 @@
 import Clever.Tools.Test
+import Clever.Tools.Mutate
 
 /-!
 # Clever.Cli.Tools — the law tools (SPEC-v1 §11.1–§11.3)
 
     clever test F.clv [--law NAME] [--n 1000] [--seed S] [--json]
+    clever spec-mutate F.clv [--fn NAME] [--max 200] [--n 300] [--seed S] [--fuel N]
+                             [--vectors F.expect | --no-vectors] [--all] [-o R.json]
 
 `Main.lean` asks `dispatch` about a command line before the compiler commands.
 Exit codes (§11): 0 success; 1 compile error; 2 usage or I/O error; 4 counterexample;
@@ -15,7 +18,8 @@ Owner: tooling.
 namespace Clever.Cli.Tools
 
 def usage : List String :=
-  ["clever test F [--law NAME] [--n 1000] [--seed S] [--json]"]
+  ["clever test F [--law NAME] [--n 1000] [--seed S] [--json]",
+   "clever spec-mutate F [--fn NAME] [--max 200] [--n 300] [--seed S] [--fuel N] [--vectors E | --no-vectors] [--all] [-o R.json]"]
 
 /-- Options of a tool command: `--name value` pairs, `--flag`s and positional arguments. -/
 structure Args where
@@ -59,6 +63,16 @@ def dispatch (argv : List String) : Option (IO UInt32) :=
       | [file], some n, some seed => Tools.cmdTest file (a.opt "--law") n seed (a.flag "--json")
       | _, _, _ => usageError (usage.headD "")
     | none => usageError (usage.headD "")
+  | "spec-mutate" :: rest => some <|
+    match parseArgs ["--fn", "--max", "--n", "--seed", "--fuel", "--vectors", "-o"]
+        ["--no-vectors", "--all"] rest with
+    | some a =>
+      match a.pos, a.nat "--max" 200, a.nat "--n" 300, a.nat "--seed" 1, a.nat "--fuel" 2000000 with
+      | [file], some max, some n, some seed, some fuel =>
+        Tools.cmdMutate file (a.opt "--fn") max n seed fuel (a.opt "--vectors")
+          (a.flag "--no-vectors") (a.flag "--all") (a.opt "-o")
+      | _, _, _, _, _ => usageError usage[1]!
+    | none => usageError usage[1]!
   | _ => none
 
 end Clever.Cli.Tools
