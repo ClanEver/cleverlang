@@ -1,0 +1,5 @@
+// LSP test program: one type error (a Bool where a U64 is expected).
+export fun f(x: U64): U64 {
+  val b = x == 1u64
+  b + 1u64
+}

@@ -1,0 +1,4 @@
+package lsppkg
+
+// one more than x
+fun util(x: U64): U64 = x + 1u64

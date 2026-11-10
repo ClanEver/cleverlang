@@ -1,6 +1,7 @@
 import Clever.Syntax.AST
 import Clever.Core.Types
 import Clever.Comptime
+import Clever.Core.Index
 import Clever.Core.Core
 import Clever.Core.Ownership
 import Clever.Core.Instantiate
@@ -755,6 +756,8 @@ structure Local where
   uname : String
   ty    : Ty
   kind  : LocalKind
+  /-- Where it is declared (for the position index, SPEC-v3 §7.6). -/
+  pos   : Pos := {}
   deriving Repr, Inhabited
 
 def Local.mode (l : Local) : BorrowMode :=
@@ -878,9 +881,18 @@ structure St where
   impls     : List Traits.ImplInfo := []
   /-- `par reduce` sites and their `combine` functions (`Program.reduces`). -/
   reduces   : List (Pos × String) := []
+  /-- The position index (SPEC-v3 §7.6, `Core.Index`): `none` (off) unless `clever lsp`
+  asks for it. -/
+  index     : Option (Array Index.Entry) := none
   deriving Inhabited
 
 abbrev ElabM := StateT St (Except String)
+
+/-- Record a position-index entry when the index is on. -/
+@[inline] def recordIx (e : Index.Entry) : ElabM Unit :=
+  modify fun s => match s.index with
+    | some a => { s with index := some (a.push e) }
+    | none => s
 
 instance {α} : Inhabited (ElabM α) := ⟨throw "internal error"⟩
 
@@ -961,7 +973,7 @@ def bindLocal (p : Pos) (n : String) (ty : Ty) (kind : LocalKind) : ElabM Local 
   let cur := scopes.headD []
   if (cur.lookup n).isSome then throwAt p s!"`{n}` is already declared in this scope"
   let u ← freshName n
-  let l : Local := { uname := u, ty, kind }
+  let l : Local := { uname := u, ty, kind, pos := p }
   modifyF fun f => { f with scopes := ((n, l) :: cur) :: f.scopes.tail }
   pure l
 
@@ -1816,6 +1828,7 @@ partial def elabExpr (e : Syntax.Expr) (exp : Option Ty) : ElabM Expr := do
         if divE v then pure (retype v ot) else pure (.construct ot 1 [v])
     | _ => core exp
   if r.ty.isTuple && !allowed then throwAt e.pos tupleUseMsg
+  recordIx { pos := e.pos, ty := some (toString r.ty) }
   pure r
 
 partial def elabExprCore (e : Syntax.Expr) (exp : Option Ty) : ElabM Expr := do
@@ -1969,6 +1982,7 @@ partial def elabIntLit (p : Pos) (v : Nat) (suf : Option Syntax.IntSuffix) (exp 
 partial def elabIdent (p : Pos) (n : String) (exp : Option Ty) : ElabM Expr := do
   match ← lookupLocal? n with
   | some l =>
+    recordIx { pos := p, defPos := some l.pos, what := "local", name := n }
     if l.ty.isSlice then throwAt p sliceMsg
     if l.ty.isHeap then
       -- reading a heap variable as a value moves it (SPEC-v3 §2.3)
@@ -1986,8 +2000,9 @@ partial def elabIdent (p : Pos) (n : String) (exp : Option Ty) : ElabM Expr := d
     pure (.var l.ty l.uname l.mode)
   | none =>
     match ← findDecl? n with
-    | some (.const _) =>
+    | some (.const cd) =>
       let c ← getConst p n
+      recordIx { pos := p, defPos := some cd.pos, what := "const", name := n }
       expectTy p exp c.ty
       pure (.const c.ty n)
     | some (.func _) => throwAt p s!"function `{n}` cannot be used as a value; call it: `{n}(...)`"
@@ -2311,6 +2326,7 @@ partial def elabFunCall (p : Pos) (d : Syntax.FunDecl) (args : List Syntax.Arg)
   if (← get).f.inConstFun && !d.isConst then
     throwAt p s!"a `const fun` may call only `const fun`s and builtins (call to `{d.name}`)"
   let sg ← getSig p d
+  recordIx { pos := p, defPos := some d.pos, what := "fun", name := d.name }
   modifyF fun f => { f with calls := (d.name, p) :: f.calls }
   if !sg.tparams.isEmpty then return ← elabGenericCall p d sg args exp tyArgs
   if tyArgs.isSome then
@@ -4223,7 +4239,8 @@ Responsibilities:
 * perform the desugarings and check elisions described in `Core.lean`.
 
 Errors are `"line:col: message"`. -/
-def elabProgram (prog : Syntax.Program) : Except String Program := do
+def elabProgramWith (prog : Syntax.Program) (index : Bool) :
+    Except String (Program × Array Index.Entry) := do
   let prog ← Instantiate.run prog
   let prog ← Caps.desugar prog
   -- traits and impls become functions (SPEC-v3 §3.4)
@@ -4313,6 +4330,11 @@ def elabProgram (prog : Syntax.Program) : Except String Program := do
       | .ok fs => pure fs
       | .error e => throw e
     pure { p1 with funcs }
-  act.run' { decls := prog.decls, traits := traitInfos, impls := implInfos }
+  let (p, s) ← act.run { decls := prog.decls, traits := traitInfos, impls := implInfos,
+                         index := if index then some #[] else none }
+  pure (p, s.index.getD #[])
+
+def elabProgram (prog : Syntax.Program) : Except String Program :=
+  (·.1) <$> elabProgramWith prog false
 
 end Clever.Core.Elab

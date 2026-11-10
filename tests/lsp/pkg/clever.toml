@@ -1,0 +1,3 @@
+# A package for the LSP test (tests/lsp/run.sh): `definition` across its files.
+[package]
+name = "lsppkg"

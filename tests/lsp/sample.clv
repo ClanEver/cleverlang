@@ -1,0 +1,13 @@
+// LSP test program (tests/lsp/run.sh): hover, definition and symbols.
+const P: U64 = 0xFFFF_FFFF_0000_0001
+
+fun add(a: U64, b: U64): U64
+  requires a < P && b < P
+  = if (a >= P - b) { a - (P - b) } else { a + b }
+
+export fun twice(x: U64): U64 {
+  val y = x % P
+  add(y, y)
+}
+
+law add_comm(a: U64, b: U64): a >= P || b >= P || add(a, b) == add(b, a)

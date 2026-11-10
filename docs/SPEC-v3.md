@@ -2259,6 +2259,17 @@ a flag, at no cost when off. Tested by a scripted LSP session (`tests/lsp/`, JSO
 transcripts; the transcripts are Clever's own output, so they are regression goldens,
 with the diagnostics' positions and types checked by hand when first recorded).
 
+As built (S5, `Clever/Lsp/Server.lean`): full document sync; diagnostics are the
+compiler's first error (it stops at the first), on the range of the token it names;
+hover on a name gives its Core type (locals and parameters as `val x: T`, constants), on a
+function (call or declaration name) the signature, the source lines of its contract
+clauses, the inferred effect set and, for each law that calls it and each of its `ensures`
+laws, the status in `F.proofs.json` (or "no manifest"); on any other expression start the
+Core type of the expression; definition goes to the declaration's first token, also in
+another file of a package build (§8.1); symbols are the top-level declarations. The index records
+expression types, name uses and binding positions (`Core.Index`); it is off unless
+`Driver.frontendWith src true` asks.
+
 ### 7.7 Law-quality tools
 
 `clever laws F.clv` (mutation testing already exists as `clever spec-mutate`):

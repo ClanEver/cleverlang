@@ -100,6 +100,9 @@ python3 tests/crypto/sha2_kat.py ${kat_flags[@]+"${kat_flags[@]}"}
 echo "== canonical layout: \`clever fmt --check\`, goldens, perturbations (SPEC-v3 §7.5)"
 tests/fmt/run.sh
 
+echo "== clever lsp: a scripted JSON-RPC session (SPEC-v3 §7.6)"
+tests/lsp/run.sh
+
 echo "== effect inference: \`clever check --effects\` (SPEC-v3 §4.3)"
 tests/effects/check.sh
 

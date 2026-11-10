@@ -1,0 +1,4 @@
+package lsppkg
+
+// LSP test program: a definition in another file of the same package.
+export fun f(x: U64): U64 = util(x) * 2u64

@@ -1,10 +1,12 @@
 import Clever.Driver
 import Clever.Fmt.Format
+import Clever.Lsp.Server
 
 /-!
 # Clever.Cli.Script — the commands of the `script` stream (SPEC-v3 §7)
 
     clever fmt [--check | --stdout] F...   the canonical layout (§7.5)
+    clever lsp                             a Language Server on stdin/stdout (§7.6)
     clever const F NAME                    the value of constant NAME, computed at compile
                                            time (§7.3), rendered like `clever run`
 
@@ -14,7 +16,7 @@ Owner: `script`.
 namespace Clever.Cli.Script
 
 def usage : List String :=
-  ["clever fmt [--check | --stdout] F...", "clever const F NAME"]
+  ["clever fmt [--check | --stdout] F...", "clever lsp", "clever const F NAME"]
 
 /-- `clever const F NAME`: the value of a constant (SPEC-v3 §7.3). -/
 def cmdConst (file name : String) : IO UInt32 := do
@@ -57,6 +59,7 @@ def cmdFmt (args : List String) : IO UInt32 := do
 def dispatch (argv : List String) : Option (IO UInt32) :=
   match argv with
   | "fmt" :: rest => some (cmdFmt rest)
+  | ["lsp"] => some Lsp.main
   | ["const", file, name] => some (cmdConst file name)
   | _ => none
 

@@ -140,10 +140,11 @@ def buildMetal (core : Core.Program) (optimize : Bool := true)
     pure (k, ← Backend.Metal.emitMSL k km)
   pure (host, ks)
 
-/-- The checks of `frontend` after parsing: surface AST → checked Core. Comptime functions
-(SPEC-v3 §7.3) are removed at the end. -/
-def checkAst (ast : Syntax.Program) : Except String Core.Program := do
-  let core ← Core.Elab.elabProgram ast
+/-- The checks of `frontend` after parsing: surface AST → checked Core. `index` turns on the
+position index (SPEC-v3 §7.6). Comptime functions (§7.3) are removed at the end. -/
+def checkAstWith (ast : Syntax.Program) (index : Bool) :
+    Except String (Core.Program × Array Core.Index.Entry) := do
+  let (core, ix) ← Core.Elab.elabProgramWith ast index
   Core.Kernel.check core
   let core ← Core.Caps.run core
   let core ← Core.Effects.run core
@@ -165,7 +166,17 @@ def checkAst (ast : Syntax.Program) : Except String Core.Program := do
     for f in core.funcs do
       if f.isKernel then Backend.Metal.checkKernelFun m f
   -- comptime functions (SPEC-v3 §7.3) have been checked and run; nothing after this sees them
-  pure { core with funcs := core.funcs.filter (!·.comptime) }
+  pure ({ core with funcs := core.funcs.filter (!·.comptime) }, ix)
+
+/-- The checks of `frontend` after parsing: surface AST → checked Core. -/
+def checkAst (ast : Syntax.Program) : Except String Core.Program :=
+  (·.1) <$> checkAstWith ast false
+
+/-- `frontend`, also returning the position index of the elaboration when `index` is set
+(SPEC-v3 §7.6; `clever lsp`). -/
+def frontendWith (src : String) (index : Bool) :
+    Except String (Core.Program × Array Core.Index.Entry) :=
+  (do checkAstWith (← parse src) index).mapError (Pkg.relocate src)
 
 /-- SPEC-v3 §8.1 opacity: in a package build, the functions of other packages that are not
 `transparent fun` are `sealed`, so the Lean model hides their bodies from this program's
