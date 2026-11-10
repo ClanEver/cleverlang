@@ -1,0 +1,106 @@
+// SPEC-v2 §1.2, §1.3: the definition axioms of a term (`%`, `/`, `>>`, `&`, `mulHi` and
+// carries by constants) relate it to the forms of its operands, and those forms may be
+// exact only on the paths where the term is computed: here `7 - p` is exact only under
+// `p <= 7`. The axioms hold on those paths and nowhere else, so every check after the
+// `if` stays: on the other path `p` is unbounded. (A soundness audit found these: the
+// axioms used to be added to every query, which proved `p <= 7` everywhere.)
+
+export fun rem(a: &Array<U64, 16>, p: U64): U64 {
+  var t = 0u64
+  if (p <= 7u64) { t = (7u64 - p) % 4u64 }
+  t +% a[p]
+}
+
+export fun band(a: &Array<U64, 16>, p: U64): U64 {
+  var t = 0u64
+  if (p <= 7u64) { t = (7u64 - p) & 5u64 }
+  t +% a[p]
+}
+
+export fun quot(a: &Array<U64, 16>, p: U64): U64 {
+  var t = 0u64
+  if (p <= 7u64) { t = (7u64 - p) / 2u64 }
+  t +% a[p]
+}
+
+export fun shr(a: &Array<U64, 16>, p: U64): U64 {
+  var t = 0u64
+  if (p <= 7u64) { t = (7u64 - p) >> 1u64 }
+  t +% a[p]
+}
+
+export fun hi(a: &Array<U64, 16>, p: U64): U64 {
+  var t = 0u64
+  if (p <= 7u64) { t = mulHi(7u64 - p, 3u64) }
+  t +% a[p]
+}
+
+export fun carry(a: &Array<U64, 16>, p: U64): U64 {
+  var t = 0u64
+  if (p <= 7u64) {
+    val (s, _) = addCarry(7u64 - p, 0u64, false)
+    t = s
+  }
+  t +% a[p]
+}
+
+export fun borrow(a: &Array<U64, 16>, p: U64): U64 {
+  var t = 0u64
+  if (p <= 7u64) {
+    val (s, _) = subBorrow(7u64 - p, 0u64, false)
+    t = s
+  }
+  t +% a[p]
+}
+
+// a store's bounds check
+export fun store(a: &mut Array<U64, 16>, p: U64): U64 {
+  var t = 0u64
+  if (p <= 7u64) { t = (7u64 - p) % 4u64 }
+  a[p] = 99
+  t
+}
+
+// an overflow check
+export fun ovf(p: U64): U64 {
+  var t = 0u64
+  if (p <= 7u64) { t = (7u64 - p) % 4u64 }
+  t +% (p + 1u64)
+}
+
+// a loop measure: `p` does not decrease, so the loop must trap
+export fun spin(p: U64): U64 {
+  var t = 0u64
+  if (p <= 7u64) { t = (7u64 - p) % 4u64 }
+  if (p > 7u64) {
+    while (t < 10u64) decreases (p) { t = t +% 1 }
+  }
+  t
+}
+
+// an overlap check: two `&mut` views of one element
+fun both(x: &mut Slice<U64>, y: &mut Slice<U64>): U64 {
+  x[0] = 1
+  y[0] = 2
+  x[0]
+}
+
+export fun alias(s: &mut Slice<U64>, p: U64): U64 {
+  var t = 0u64
+  if (p <= 7u64) { t = (7u64 - p) % 4u64 }
+  if (p >= 8u64) { t = t +% both(s.sub(p, 1), s.sub(8, 1)) }
+  t
+}
+
+// an arm that always traps (`p + 16 > 7`): the forms built on it are exact on no path,
+// and their axioms must not reach the loop (found by fuzzing with `--check-elisions`)
+export fun deadArm(s: &Slice<U64>, p: U64, n: U64, r0: U64): U64 {
+  var t = 0u64
+  if ((r0 < 15u64) || (n <= p)) {
+    if ((n -% (4u64 - p)) < 15u64) { return ((7u64 - (p + 16u64)) % 4u64) }
+  }
+  for (i in 0u64 until n) {
+    t = t +% s.sub(p + i, 1u64)[0u64]
+  }
+  t
+}

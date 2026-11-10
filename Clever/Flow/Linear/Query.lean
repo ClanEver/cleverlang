@@ -13,8 +13,14 @@ facts are about atoms, and a write gives the local a new form (§1.2's versions)
 * Exact arithmetic (§1.3) maps the result to a linear form; an operation the engine cannot
   prove exact gives a fresh **term** atom, hash-consed on the operation and its operands'
   forms, so equal expressions are one atom (value numbering, P2). Loads and call results
-  are fresh atoms. Atoms carry their range axiom and the axioms of their definition
-  (`lshr`, `udiv`, `urem`, `and`, `or`, `mulhiU` by a constant, carries).
+  are fresh atoms. Atoms carry their range axiom. The axioms of a definition (`lshr`,
+  `udiv`, `urem`, `and`, `or`, `mulhiU` by a constant, carries) are written over the
+  operands' forms, and a form may be exact only on the current paths (`7 - p` under
+  `p <= 7`). So they belong to the atom, and reach every query, only when every operand
+  form lies in its range by the atom ranges alone; otherwise they are facts of the current
+  paths (`setTerm`). Why the first case is sound: on a path that never computes the term,
+  the atom is unconstrained except by these axioms, and for every value of in-range
+  operands some value of the atom satisfies them (SPEC-v2 §1.3).
 * Comparisons record their operands; a branch, a passed guard, a `brIf` or an `assume`
   adds the comparison (or its negation) to every path.
 * An `ite` whose arms write slots is joined by splitting: each written slot gets a fresh
@@ -82,6 +88,9 @@ structure Env where
   taints  : Array UInt8 := #[]
   axioms  : Array (List LFact) := #[]
   terms   : Std.HashMap TermKey Nat := {}
+  /-- Definition axioms added to paths (`addAxioms`): a slice takes them without counting
+  them against its cap, as the atom's own axioms were. -/
+  axFacts : Std.HashSet LFact := {}
   /-- `y ↦ xs`: the atoms `xs` whose definition axioms mention `y`. -/
   axUsers : Std.HashMap Nat (List Nat) := {}
   cmpOf   : Std.HashMap Nat (BinOp × Lin × Lin) := {}
@@ -179,9 +188,9 @@ def bounds (e : Env) (l : Lin) : Int × Int :=
 
 /-! ## Queries -/
 
-/-- The facts of `path` connected to the atoms of `goal` (nearest first, at most
-`sliceFacts`), the definition axioms of their atoms, and range axioms; and how many path
-facts it took. -/
+/-- The facts of `path` connected to the atoms of `goal` (nearest first, at most `cap`,
+plus up to `cap` path definition axioms), the definition axioms of their atoms, and range
+axioms; and how many path facts it took. -/
 def slice (path : List LFact) (goal : List LFact) (cap : Nat) : WM (Array LFact × Nat) := do
   let ctx ← read
   let e ← get
@@ -213,16 +222,18 @@ def slice (path : List LFact) (goal : List LFact) (cap : Nat) : WM (Array LFact 
         for u in e.axUsers.getD x [] do
           unless atoms.contains u do pending := pending.push u
     for h : i in [0:window.size] do
-      if chosen.size ≥ cap then break
+      if chosen.size ≥ cap && axs.size ≥ cap then break
       if taken[i]! then continue
       let f := window[i]
       if f.atoms.any atoms.contains then
+        let ax := e.axFacts.contains f
+        if (if ax then axs.size ≥ cap else chosen.size ≥ cap) then continue
         taken := taken.set! i true
         -- `lin ≤ 0`: a larger constant is a stronger fact
         if let some k := best.get? f.lin.terms then
           if k ≥ f.lin.const then continue
         best := best.insert f.lin.terms f.lin.const
-        chosen := chosen.push f
+        if ax then axs := axs.push f else chosen := chosen.push f
         changed := true
         for y in f.atoms do
           unless atoms.contains y do pending := pending.push y
@@ -377,10 +388,43 @@ def fresh (s : S) (d : LocalId) (k : AKind) (ax : Nat → List LFact := fun _ =>
   let x ← newAtom w k ax
   pure { s with cur := s.cur.insert d (Lin.atom x) }
 
+/-- Definition axioms that hold on the current paths only: added to them like any fact. -/
+def addAxioms (s : S) (fs : List LFact) : WM S := do
+  modify fun e => { e with axFacts := fs.foldl (·.insert ·) e.axFacts }
+  pure (addFacts s fs)
+
+/-- Does form `l` lie in `[0, 2^w)` by the atom ranges alone, so on every path? -/
+def inRange (e : Env) (l : Lin) (w : Nat) : Bool :=
+  let (lo, hi) := bounds e l
+  lo ≥ 0 && hi ≤ maxOf w
+
+/-- `d := op(args)` as a term atom with definition axioms `ax`. They are the atom's own
+(added to every query that meets it) only when every operand form is in range on every
+path; otherwise only the current paths get them, since a form like `7 - p` is exact here
+but may be negative on another path, and the axioms would then prove `p <= 7` there. A
+hash-consed atom met again gets path axioms again on its new paths. -/
 def setTerm (s : S) (d : LocalId) (op : String) (w : Nat) (args : List Lin) (k : AKind)
     (ax : Nat → List LFact := fun _ => []) : WM S := do
-  let x ← termAtom op w args k ax
-  pure { s with cur := s.cur.insert d (Lin.atom x) }
+  let e ← get
+  if args.all (inRange e · w) then
+    let x ← termAtom op w args k ax
+    pure { s with cur := s.cur.insert d (Lin.atom x) }
+  else
+    let x ← termAtom op w args k
+    addAxioms { s with cur := s.cur.insert d (Lin.atom x) } (ax x)
+
+/-- `sd, cd := addCarry/subBorrow(..)` with carry atom `co` and sum axioms `ax`: the sum
+atom's own when every operand is in range on every path, else facts of the current paths
+(as in `setTerm`). -/
+def carryDef (s : S) (sd cd : LocalId) (co w : Nat) (ops : List (Lin × Nat))
+    (ax : Nat → List LFact) : WM S := do
+  let e ← get
+  if ops.all fun (l, v) => inRange e l v then
+    let sx ← newAtom w .derived ax
+    pure { s with cur := (s.cur.insert sd (Lin.atom sx)).insert cd (Lin.atom co) }
+  else
+    let sx ← newAtom w .derived
+    addAxioms { s with cur := (s.cur.insert sd (Lin.atom sx)).insert cd (Lin.atom co) } (ax sx)
 
 /-- Bounds of a form on one path: atom ranges, tightened by the path's single-atom facts
 (`c·x + k ≤ 0`) among its nearest `scanFacts`. -/
@@ -613,19 +657,19 @@ partial def step (i : Inst) (s : S) : WM (List Inst × S) := do
       let lb ← opLinOr s b w.bits
       let lc ← opLinOr s ci 1
       let co ← newAtom 1 .derived
-      let sx ← newAtom w.bits .derived fun x =>
-        -- s + 2^w co = a + b + ci
+      -- s + 2^w co = a + b + ci
+      let ax (x : Nat) :=
         eqFacts ((Lin.atom x) + (Lin.atom co).scale ((2 ^ w.bits : Nat) : Int)) (la + lb + lc)
-      pure ([i], { s with cur := (s.cur.insert sd (Lin.atom sx)).insert cd (Lin.atom co) })
+      pure ([i], ← carryDef s sd cd co w.bits [(la, w.bits), (lb, w.bits), (lc, 1)] ax)
     | .scalar (.subBorrow w), [sd, bd], [a, b, bi] =>
       let la ← opLinOr s a w.bits
       let lb ← opLinOr s b w.bits
       let lc ← opLinOr s bi 1
       let bo ← newAtom 1 .derived
-      let sx ← newAtom w.bits .derived fun x =>
-        -- s - 2^w bo = a - b - bi
+      -- s - 2^w bo = a - b - bi
+      let ax (x : Nat) :=
         eqFacts ((Lin.atom x) - (Lin.atom bo).scale ((2 ^ w.bits : Nat) : Int)) (la - lb - lc)
-      pure ([i], { s with cur := (s.cur.insert sd (Lin.atom sx)).insert bd (Lin.atom bo) })
+      pure ([i], ← carryDef s sd bd bo w.bits [(la, w.bits), (lb, w.bits), (lc, 1)] ax)
     | _, _, _ =>
       let s ← ds.foldlM (fun s d => fresh s d .opaque) s
       pure ([i], s)

@@ -178,6 +178,13 @@ def programTests : IO Unit := do
     -- a fact from inside an arm is not a fact after it
     "export fun afterArm(a: &Array<U64, 8>, n: U64): U64 {\n" ++
     "  var t = 0u64\n  if (n < 8) { t = 1 }\n  a[n] +% t\n}\n" ++
+    -- nor are the definition axioms of a term over a form exact only in the arm: `7 - p`
+    -- (an audit found `x <= 7 - p, x >= 0` proving `p <= 7` after the `if`)
+    "export fun axiomArm(a: &Array<U64, 8>, p: U64): U64 {\n" ++
+    "  var t = 0u64\n  if (p <= 7) { t = (7 - p) % 4 }\n  t +% a[p]\n}\n" ++
+    "export fun carryArm(a: &Array<U64, 8>, p: U64): U64 {\n" ++
+    "  var t = 0u64\n  if (p <= 7) { val (x, _) = addCarry(7 - p, 0, false)\n t = x }\n" ++
+    "  t +% a[p]\n}\n" ++
     -- paths: three joins (8 paths) keep k ≤ 7; four (16) are weakened
     "export fun paths8(a: &Array<U64, 64>, c0: Bool, c1: Bool, c2: Bool): U64 {\n" ++
     "  var k = 0u64\n  if (c0) { k = k + 1 }\n  if (c1) { k = k + 2 }\n  if (c2) { k = k + 4 }\n" ++
@@ -212,7 +219,8 @@ def programTests : IO Unit := do
     ((built.module.findFunc? name).map fun f => (Optimize.trapSites f.body).length).getD 999
   let expect : List (String × Option Nat) := [
     ("scaleAll$impl", some 0), ("scaleOver$impl", none), ("upTo$impl", some 0),
-    ("upToOver$impl", none), ("afterLoop", none), ("afterArm", none), ("paths8", some 0),
+    ("upToOver$impl", none), ("afterLoop", none), ("afterArm", none), ("axiomArm", none),
+    ("carryArm", none), ("paths8", some 0),
     ("paths16", none), ("evens$impl", some 0), ("twice$impl", none), ("halves", some 0),
     ("grows", none), ("wrapReq$impl", none), ("exactReq$impl", some 0)]
   for (f, e) in expect do
@@ -237,6 +245,8 @@ def programTests : IO Unit := do
   let runs : List (String × List Interp.Val) :=
     [("afterLoop", [u 7]), ("afterLoop", [u 8]), ("afterLoop", [u 3]),
      ("afterArm", [u 7]), ("afterArm", [u 8]), ("afterArm", [u 100]),
+     ("axiomArm", [u 3]), ("axiomArm", [u 8]), ("axiomArm", [u 1000]),
+     ("carryArm", [u 3]), ("carryArm", [u 8]), ("carryArm", [u 1000]),
      ("paths8", [bo 1, bo 1, bo 1]), ("paths8", [bo 0, bo 1, bo 0]),
      ("paths16", [bo 1, bo 0, bo 1, bo 1]), ("paths16", [bo 1, bo 1, bo 1, bo 1]),
      ("halves", [u 5, u 9]), ("halves", [u 7, u 0]), ("halves", [u 9, u 3]),

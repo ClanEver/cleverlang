@@ -211,6 +211,20 @@ one; exactness is itself established by a fact or a query (depth at most 2).
 The **slot rule** of v1 (a fact dies when a slot among its operands is written) becomes
 automatic: facts name versions, and a later read of the slot names a newer version.
 
+**Where a definition's facts hold.** The "always" rows for `lshr`, `udiv`, `urem`, `and`,
+`or`, `mulhiU` by a constant and the carries are written over the operands' *forms*, and a
+form can be exact on some paths only: in `if (p <= 7) { t = (7 - p) % 4 }` the form `7 − p`
+is exact in the arm and nowhere else. So these facts are path facts of the point after the
+instruction, joined like any other (§1.4). They belong to the result atom itself, and reach
+every query that meets it, only when every operand form lies in its range by the atom
+ranges alone (`0 ≤ a ≤ 2^w − 1`, as for a parameter or a load): on an execution that never
+computes the term the atom is otherwise unconstrained, and for every value of in-range
+operands some value of the atom satisfies the facts (`d = 0` for `urem` and `and`,
+`2^w − 1` for `or`, the true quotient for `udiv`, `lshr` and `mulhiU`, the true sum and
+carry for the carries). An audit found the old rule, which attached them to the atom
+always, letting the arm's `urem` prove `p ≤ 7` after the `if`
+(`tests/cases/chk_axioms.clv`).
+
 ### 1.4 Queries and paths
 
 The optimizer asks one **query** per `trap` instruction: are the **path facts** at the
@@ -396,7 +410,8 @@ are opaque atoms (§0.3 rule 6).
   a loop body or an arm used after it; a value reloaded after a call; a path split with 8 and
   with 9 paths; T1 and T2 invariants that hold and ones that fail consecution
   (`x := x + 2` twice on one path); a `requires` with a wrapping operation (no fact);
-  a `Func.hw` callee (no fact from its body).
+  a `Func.hw` callee (no fact from its body); a `urem` and an `addCarry` over a form exact
+  only in an arm (their facts do not hold after it).
 - `tests/cases/chk_*.clv` with Python models, run on every target and with
   `--check-elisions`; `tests/cases/err_chk_*` is not needed (no syntax).
 - Fuzz: the generator of `tools/fuzz` gains `requires`, loops over slices and offset

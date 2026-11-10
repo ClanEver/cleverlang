@@ -140,3 +140,74 @@ def register(m):
         ("grows", grows, [[A8, 5, 3], [A8, 5, 4], [A8, 0, 8], [A8, 7, 0]]),
         ("wrapped", wrapped, [[A8, 3], [A8, 7], [A8, 8], [A8, M64]]),
     ]
+
+    # ---------------------------------------------------------------- chk_axioms
+    # every check after the `if` must stay: on the path that skips it `p` is unbounded
+    Out = m.Out
+    sub, wsub = m.sub, m.wsub
+    MEASURE = "loop measure did not decrease"
+    OVL = "overlapping borrows"
+
+    def guarded(a, p, op):
+        t = op(sub(64, 7, p)) if p <= 7 else 0
+        return wadd(64, t, at(a, p))
+
+    def store(a, p):
+        a = list(a)
+        t = sub(64, 7, p) % 4 if p <= 7 else 0
+        if p >= len(a):
+            raise Trap(OOB)
+        a[p] = 99
+        return Out(t, ("a", a))
+
+    def ovf(p):
+        t = sub(64, 7, p) % 4 if p <= 7 else 0
+        return wadd(64, t, add(64, p, 1))
+
+    def spin(p):
+        t = sub(64, 7, p) % 4 if p <= 7 else 0
+        if p > 7 and t < 10:
+            # the body runs once; then the measure `p` has not decreased
+            raise Trap(MEASURE)
+        return t
+
+    def alias(s, p):
+        s = list(s)
+        t = sub(64, 7, p) % 4 if p <= 7 else 0
+        if p >= 8:
+            view(s, p, 1)
+            view(s, 8, 1)
+            if p == 8:
+                raise Trap(OVL)
+            s[p] = 1
+            s[8] = 2
+            t = wadd(64, t, s[p])
+        return Out(t, ("s", s))
+
+    def dead_arm(s, p, n, r0):
+        if r0 < 15 or n <= p:
+            if wsub(64, n, sub(64, 4, p)) < 15:
+                return sub(64, 7, add(64, p, 16)) % 4
+        t = 0
+        for i in range(n):
+            t = wadd(64, t, view(s, add(64, p, i), 1)[0])
+        return t
+
+    PS = [0, 3, 7, 8, 15, 16, 1000, M64]
+    S20 = [10 + i for i in range(20)]
+    CASE["chk_axioms"] = [
+        ("rem", lambda a, p: guarded(a, p, lambda x: x % 4), [[A16, p] for p in PS]),
+        ("band", lambda a, p: guarded(a, p, lambda x: x & 5), [[A16, p] for p in PS]),
+        ("quot", lambda a, p: guarded(a, p, lambda x: x // 2), [[A16, p] for p in PS]),
+        ("shr", lambda a, p: guarded(a, p, lambda x: x >> 1), [[A16, p] for p in PS]),
+        ("hi", lambda a, p: guarded(a, p, lambda x: (x * 3) >> 64), [[A16, p] for p in PS]),
+        ("carry", lambda a, p: guarded(a, p, lambda x: x), [[A16, p] for p in PS]),
+        ("borrow", lambda a, p: guarded(a, p, lambda x: x), [[A16, p] for p in PS]),
+        ("store", store, [[A16, 3], [A16, 15], [A16, 16], [A16, 20]]),
+        ("ovf", ovf, [[3], [8], [M64 - 1], [M64]]),
+        ("spin", spin, [[3], [7], [8], [9], [M64]]),
+        ("alias", alias, [[S20, 3], [S20, 8], [S20, 9], [S20, 19], [S20, 20]]),
+        ("deadArm", dead_arm, [[S20, 0, 20, 20], [S20, 3, 15, 20], [S20, 3, 20, 20],
+                               [S20, 5, 20, 20], [S20, 18, 20, 20], [S20, 3, 3, 20],
+                               [S20, 0, 3, 3], [S20, M64, 20, 20]]),
+    ]

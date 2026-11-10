@@ -206,7 +206,11 @@ the static sites; most are once-per-call overflow checks on the scratch-layout a
 from pre-v2; time did not follow: `-linear` is 3% slower (a tie), with 3% fewer
 instructions.
 
-`tests/perf/expect/checks.toml`'s count pin is re-pinned to 923,087. The static pins
+`tests/perf/expect/checks.toml`'s count pin is re-pinned to 923,087, and then to 923,090
+by the fix that keeps definition axioms on their own paths (SPEC-v2 §1.3): vesta_msm,
+already short of query budget, spends it differently: three bounds checks of
+`collectBuckets`'s arguments are now kept for budget and two checks in vesta_msm_fixed go
+(static sites 555 to 556 on C), 3 more executions per MSM. The static pins
 (vesta.clv 118, roundBuckets 37, pasta.clv 10) already fail on main-before (584, 55, 13)
 and are left as they are (SPEC-v2 §11 records why pasta's moved).
 
