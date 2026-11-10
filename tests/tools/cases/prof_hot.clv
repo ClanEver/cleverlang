@@ -1,0 +1,16 @@
+// tests/tools/profile.sh: `hot` does about 50 times the work of `cold`, so the profile must
+// give it most of the samples.
+
+fun mix(x: U64): U64 = (x ^ (x >> 29)) *% 0xbf58476d1ce4e5b9u64
+
+export fun hot(seed: U64, n: U64): U64 {
+  var x = seed
+  for (i in 0u64 until n) { x = mix(x +% i) }
+  x
+}
+
+export fun cold(seed: U64, n: U64): U64 {
+  var x = seed
+  for (i in 0u64 until n) { x = mix(x ^ i) }
+  x
+}

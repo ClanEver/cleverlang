@@ -56,5 +56,6 @@ import Clever.Flow.Linear.Invariant
 import Clever.Flow.Linear.Query
 import Clever.Flow.Checks
 import Clever.Cli.Checks
+import Clever.Cli.Measure
 
 /-! # Clever Zero compiler — library root (imports every module). -/
