@@ -379,6 +379,10 @@ target as skipped when the compiler fails with this text (SPEC-v1 §2 F6). -/
 def notInReference (what : String) : String :=
   s!"{what} is not supported by the reference wasm emitter (use clever wasm)"
 
+/-- The origin of the `assume` that ends a `while` loop's measure probe (SPEC-v2 §5.3,
+`Lower` and `Linear.Query`). -/
+def measureProbe : String := "measure probe"
+
 /-- Renumber the trap sites of `xs` by `f`. -/
 partial def mapSites (f : Nat → Nat) (xs : List Inst) : List Inst := xs.map fun i => match i with
   | .trap r k => .trap r (f k)

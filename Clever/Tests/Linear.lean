@@ -248,9 +248,81 @@ def programTests : IO Unit := do
     n := n + 1
   IO.println s!"engine programs: {expect.length} functions as expected, {n} runs agree"
 
+/-- SPEC-v2 §5.3/§5.5: the measure check of a `while` whose measure provably decreases at
+the back edge goes; the others stay. -/
+def whileTests : IO Unit := do
+  let src :=
+    -- the counting loop: no trap site at all (`n - i` and `i + 1` under `i < n`, the
+    -- measure through the probe)
+    "export fun up(n: U64): U64 {\n  var i = 0u64\n" ++
+    "  while (i < n) decreases (n - i) { i = i + 1 }\n  i\n}\n" ++
+    -- `n - i'` is exact only under the next condition `i' < n`: the measure check goes, the
+    -- overflow check of `i + 5` stays
+    "export fun up5(n: U64): U64 {\n  var i = 0u64\n" ++
+    "  while (i < n) decreases (n - i) { i = i + 5 }\n  i\n}\n" ++
+    -- a step that may be 0: the measure check stays
+    "export fun stuck(n: U64, step: U64): U64 {\n  var i = 0u64\n" ++
+    "  while (i < n) decreases (n - i) { i = i + step }\n  i\n}\n" ++
+    -- halving: x / 2 < x when x > 0
+    "export fun halve(x0: U64): U64 {\n  var x = x0\n  var k = 0u64\n" ++
+    "  while (x > 0) decreases (x) { x = x / 2; k = k +% 1 }\n  k\n}\n" ++
+    -- a break and a decrease on one path only: the other path keeps the check
+    "export fun onePath(n: U64, c: Bool): U64 {\n  var i = 0u64\n" ++
+    "  while (i < n) decreases (n - i) { if (c) { i = i + 1 } }\n  i\n}\n" ++
+    "export fun brk(n: U64, stop: U64): U64 {\n  var i = 0u64\n" ++
+    "  while (i < n) decreases (n - i) { if (i == stop) { break }; i = i + 1 }\n  i\n}\n" ++
+    -- a measure read from memory is not probed: the check stays
+    "export fun mem(a: &Array<U64, 4>, n: U64): U64 {\n  var i = 0u64\n" ++
+    "  while (i < n) decreases (a[0] -% i) { i = i + 1 }\n  i\n}\n"
+  let .ok core := Clever.Driver.frontend src | throw (IO.userError "frontend failed")
+  let .ok built := Clever.Driver.buildFlow core .c | throw (IO.userError "C pipeline failed")
+  let sites (name : String) : List TrapReason :=
+    ((built.module.findFunc? name).map fun f => Optimize.trapSites f.body).getD []
+  let measures (name : String) : Nat := ((sites name).filter (· == .measure)).length
+  check ((sites "up").length == 0) s!"up: {(sites "up").length} trap sites left, expected none"
+  check (measures "up5" == 0 && (sites "up5").length == 1) "up5: only `i + 5` may stay"
+  check (measures "stuck" == 1) "stuck: the measure check must stay"
+  check (measures "halve" == 0) "halve: the measure check must go"
+  check (measures "onePath" == 1) "onePath: the measure check must stay"
+  check (measures "brk" == 0) "brk: the measure check must go"
+  check (measures "mem" == 1) "mem: a measure with a load is not probed"
+  check built.linear.errors.isEmpty "internal errors"
+  -- no probe survives into the optimized code
+  let rec probes : List Inst → Nat
+    | [] => 0
+    | i :: is => probes is + match i with
+      | .block l b => (if Linear.isMeasureProbe l then 1 else 0) + probes b
+      | .loop _ b => probes b
+      | .ite _ t e => probes t + probes e
+      | _ => 0
+  check (built.module.funcs.all fun f => probes f.body == 0) "a measure probe was left"
+  -- the removals change no result: the optimized module against the reference one
+  let .ok raw := Lower.lowerProgram core | throw (IO.userError "raw lowering failed")
+  let mem := ByteArray.mk (Array.replicate 64 (0 : UInt8)) |>.set! 0 10
+  let same (a b : Except String (Interp.Outcome × ByteArray)) : Bool := match a, b with
+    | .ok (.returned x, _), .ok (.returned y, _) => x == y
+    | .ok (.trapped r, _), .ok (.trapped r', _) => r == r'
+    | _, _ => false
+  let u (v : Nat) : Interp.Val := .bv .w64 v
+  let bo (v : Nat) : Interp.Val := .bv .w1 v
+  let max := 2 ^ 64 - 1
+  let runs : List (String × List Interp.Val) :=
+    [("up", [u 0]), ("up", [u 7]), ("up5", [u 12]), ("up5", [u 0]),
+     ("stuck", [u 9, u 2]), ("stuck", [u 9, u 0]), ("halve", [u 0]), ("halve", [u max]),
+     ("onePath", [u 3, bo 1]), ("onePath", [u 3, bo 0]), ("brk", [u 9, u 4]),
+     ("brk", [u 9, u 99]), ("mem", [u 3]), ("mem", [u 30])]
+  let mut n := 0
+  for (f, args) in runs do
+    let vals : List Interp.Val := if f == "mem" then .ptr 0 :: args else args
+    check (same (Interp.callFunc raw f vals mem) (Interp.callFunc built.module f vals mem))
+      s!"{f} {repr args}: optimized result differs"
+    n := n + 1
+  IO.println s!"while loops: measure checks as expected, {n} runs agree"
+
 def main : IO Unit := do
   certTests
   ruleTests
   fragmentTests
   programTests
+  whileTests
   IO.println "linear engine tests: ALL OK"

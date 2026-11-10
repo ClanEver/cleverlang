@@ -502,6 +502,11 @@ partial def hasLoad : Core.Expr → Bool
   | _ => false
 end
 
+/-- A `while` condition or measure the probe may evaluate again (SPEC-v2 §5.3): no call,
+no block, no load. -/
+def probeable (e : Core.Expr) : Bool := pureE e && !hasCall e && !hasLoad e
+
+
 mutual
 /-- Source-like text of a Core expression, for trap sites (`clever checks`). Bounded: deep
 subterms are elided as `..`. -/
@@ -1570,7 +1575,9 @@ partial def stmt1 (s : Core.Stmt) : M Unit := do
       let nc ← fresh (.bv .w1) "stop"
       emit (.not nc .w1 cv)
       emit (.brIf (.local nc) exit)
-      let cur ← need (← scalar m)
+      let curT ← fresh (.bv mw) "cur"
+      emit (.mov curT (← need (← scalar m)))
+      let cur : Operand := .local curT
       let (_, chk) ← collect do
         let bad ← bin .uge mw cur (.local prev) "bad"
         trapIf bad .measure
@@ -1578,6 +1585,22 @@ partial def stmt1 (s : Core.Stmt) : M Unit := do
       emit (.mov prev cur)
       emit (.mov first (.imm .w1 0))
       withReader ({ · with brk := some exit }) (body.forM stmt)
+      -- the optimized pipeline: a probe for removing the measure check (SPEC-v2 §5.3), the
+      -- condition and the measure again as ghost code at the back edge, which the fact
+      -- engine reads and the optimizer deletes
+      if (← read).assumes && probeable c && probeable m then
+        let lbl ← newLabel "ghost$measure"
+        let (_, code) ← collect do
+          modify fun s => { s with ghost := true }
+          let c' ← need (← scalar c)
+          let nc' ← fresh (.bv .w1) "stop"
+          emit (.not nc' .w1 c')
+          emit (.brIf (.local nc') lbl)
+          let m' ← need (← scalar m)
+          modify fun s => { s with ghost := false }
+          let dec ← bin .ult mw m' cur "dec"
+          emit (.assume dec measureProbe)
+        emit (.block lbl code)
       emit (.br lp)
     emit (.block exit [.loop lp b])
 

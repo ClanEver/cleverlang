@@ -295,6 +295,25 @@ def register(m):
         while_loop(lambda: nxt() and st["k"] < n, lambda: sub(32, n, st["k"]), body)
         return add(32, mul(32, st["k"], 1000), rem(st["st"], 1000))
 
+    def reset(n, lim):
+        st = {"i": 0, "k": 0}
+
+        def body():
+            st["i"] = add(64, st["i"], 1)
+            if st["i"] == lim:
+                st["i"] = 0
+            st["k"] = add(64, st["k"], 1)
+        while_loop(lambda: st["i"] < n, lambda: sub(64, n, st["i"]), body)
+        return st["k"]
+
+    def up(n):
+        st = {"i": 0}
+
+        def body():
+            st["i"] = add(32, st["i"], 1)
+        while_loop(lambda: st["i"] < n, lambda: sub(32, n, st["i"]), body)
+        return st["i"]
+
     SORTED = [2, 3, 5, 7, 11, 13, 17]
     CASE["loop_while"] = [
         ("count", count, [
@@ -330,4 +349,6 @@ def register(m):
         ]),
         ("halvings", halvings, [[0], [1], [2], [3], [1024], [M16]]),
         ("runs", runs, [[1, 100], [7, 3], [42, 0], [0, M32], [123456789, 20]]),
+        ("reset", reset, [[5, 9], [5, 5], [5, 3], [5, 1], [0, 0]]),
+        ("up", up, [[0], [1], [1000], [M32 % 100000]]),
     ]

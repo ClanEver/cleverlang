@@ -59,6 +59,9 @@ structure TermKey where
   args : List Lin
   deriving BEq, Hashable
 
+/-- Is `l` the label of a measure probe (`Lower` names them `ghost$measure<k>`)? -/
+def isMeasureProbe (l : String) : Bool := (l.splitOn "ghost$measure").length > 1
+
 /-- A program point: a disjunction of paths (`[]`: unreachable) and the form of each local. -/
 structure S where
   paths  : List (List LFact) := [[]]
@@ -91,6 +94,9 @@ structure Env where
   kept    : Std.HashMap Nat Kept := {}
   errors  : Array String := #[]
   trace   : Array String := #[]
+  /-- Measure probes (SPEC-v2 §5.3), by block label: whether every query of the probe
+  succeeded, and the largest certificate. -/
+  probes  : Std.HashMap String (Bool × Nat) := {}
   deriving Inhabited
 
 structure Ctx where
@@ -108,6 +114,8 @@ structure Ctx where
   dry : Bool := false
   /-- Sites whose queries are traced into `Env.trace` (debugging). -/
   traceSites : List Nat := []
+  /-- Inside the measure probe with this label (SPEC-v2 §5.3). -/
+  probe : Option String := none
 
 abbrev WM := ReaderT Ctx (StateM Env)
 
@@ -621,7 +629,21 @@ partial def step (i : Inst) (s : S) : WM (List Inst × S) := do
     | _, _, _ =>
       let s ← ds.foldlM (fun s d => fresh s d .opaque) s
       pure ([i], s)
-  | .assume c _ => pure ([i], ← knowCond s c true)
+  | .assume c o =>
+    match (← read).probe with
+    | some l =>
+      if o == measureProbe then
+        -- SPEC-v2 §5.3: prove `c` (the measure decreased) on every path; a fact for nothing
+        unless (← read).dry do
+          let ok ← match ← condFacts s c false with
+            | some fs => query s fs
+            | none => pure none
+          modify fun e =>
+            let (ok0, n0) := (e.probes.get? l).getD (true, 0)
+            { e with probes := e.probes.insert l (ok0 && ok.isSome, max n0 (ok.getD 0)) }
+        pure ([i], s)
+      else pure ([i], ← knowCond s c true)
+    | none => pure ([i], ← knowCond s c true)
   | .ite c [.trap r k] [] => guard i c true r k s
   | .ite c [] [.trap r k] => guard i c false r k s
   | .ite c t e =>
@@ -638,6 +660,12 @@ partial def step (i : Inst) (s : S) : WM (List Inst × S) := do
       else join [st, se] ws
     pure ([.ite c t' e'], s')
   | .block l b =>
+    if isMeasureProbe l then
+      -- SPEC-v2 §5.3: the probe's own facts (its ghost guards, its condition) are about the
+      -- next iteration's head, so none of them leaves the block
+      let (b', _) ← withReader (fun c => { c with ghost := true, probe := some l }) (walk b s)
+      modify fun e => { e with exits := e.exits.erase l }
+      return ([.block l b'], s)
     modify fun e => { e with exits := e.exits.erase l }
     let g := (l.splitOn "ghost$").length > 1
     let (b', se) ← withReader (fun c => { c with ghost := c.ghost || g }) (walk b s)
@@ -787,6 +815,83 @@ partial def loopStep (l : String) (b : List Inst) (s : S) : WM (List Inst × S) 
 
 end
 
+/-! ## Measure checks (SPEC-v2 §5.3)
+
+Lower gives a `while` whose condition and measure are pure a *probe* before its back edge:
+a ghost block that evaluates the condition and the measure again on the state at the back
+edge (their guards as assumptions: a guard that would fail traps at the next head, before
+the measure check) and ends in `assume (m' < cur)` with origin `measureProbe`. The walk
+queries that comparison instead of assuming it. When it holds on every path of every walk
+of the probe, the next iteration's measure check cannot fire: nothing runs between the
+probe and the head but `br`, the condition and the measure are pure, so `m` at the head is
+`m'`, and the check compares it with `prev = cur`. The check is then removed here. -/
+
+/-- The trap guards of reason `measure` in `xs`, outside nested loops, removed (or, with
+`checkElisions`, turned into `assume false`). Returns their sites. -/
+partial def dropMeasure (ce : Bool) (xs : List Inst) : List Inst × List Nat := Id.run do
+  let mut out : Array Inst := #[]
+  let mut ks : List Nat := []
+  for i in xs do
+    match i with
+    | .ite c [.trap .measure k] [] =>
+      ks := ks ++ [k]
+      if ce then out := out.push (.ite c [.assume (.imm .w1 0) s!"elided: site {k}"] [])
+    | .ite c t e =>
+      let (t', kt) := dropMeasure ce t
+      let (e', ke) := dropMeasure ce e
+      ks := ks ++ kt ++ ke
+      out := out.push (.ite c t' e')
+    | .block l b =>
+      let (b', kb) := dropMeasure ce b
+      ks := ks ++ kb
+      out := out.push (.block l b')
+    | i => out := out.push i
+  return (out.toList, ks)
+
+/-- Branches to `l` anywhere in `xs`. -/
+partial def branchesTo (l : String) (xs : List Inst) : Nat := xs.foldl (fun n i => n + match i with
+  | .br l' | .brIf _ l' => if l' == l then 1 else 0
+  | .block _ b | .loop _ b => branchesTo l b
+  | .ite _ t e => branchesTo l t + branchesTo l e
+  | _ => 0) 0
+
+/-- Remove the measure check of every loop whose probe was proven. The probe must be the
+last instruction before the loop's only back edge. Returns `(site, certificate size)`. -/
+partial def measurePass (probes : Std.HashMap String (Bool × Nat)) (ce : Bool)
+    (xs : List Inst) : List Inst × List (Nat × Nat) := Id.run do
+  let mut out : Array Inst := #[]
+  let mut done : List (Nat × Nat) := []
+  for i in xs do
+    match i with
+    | .loop l b =>
+      let (b, d) := measurePass probes ce b
+      done := done ++ d
+      let proven : Option Nat := match b.reverse with
+        | .br l' :: .block pl _ :: _ =>
+          if l' == l && isMeasureProbe pl && branchesTo l b == 1 then
+            match probes.get? pl with
+            | some (true, n) => some n
+            | _ => none
+          else none
+        | _ => none
+      match proven with
+      | some n =>
+        let (b', ks) := dropMeasure ce b
+        done := done ++ ks.map (·, n)
+        out := out.push (.loop l b')
+      | none => out := out.push (.loop l b)
+    | .block l b =>
+      let (b, d) := measurePass probes ce b
+      done := done ++ d
+      out := out.push (.block l b)
+    | .ite c t e =>
+      let (t, dt) := measurePass probes ce t
+      let (e, de) := measurePass probes ce e
+      done := done ++ dt ++ de
+      out := out.push (.ite c t e)
+    | i => out := out.push i
+  return (out.toList, done)
+
 /-- Result of the engine on one function. -/
 structure Result where
   func    : Func
@@ -812,7 +917,10 @@ def runFunc (f : Func) (checkElisions : Bool := false) (traceSites : List Nat :=
       | _ => pure ()
     pure (← walk f.body s).1
   let (body, e) := (act.run ctx).run {}
-  return { func := { f with body }, queries := e.queries, removed := e.removed.toList
-           kept := e.kept.toList, errors := e.errors.toList, trace := e.trace.toList }
+  let (body, measured) := measurePass e.probes checkElisions body
+  let removed := e.removed.toList ++ measured.map fun (k, n) => (k, TrapReason.measure, n)
+  let kept := measured.foldl (fun m (k, _) => m.erase k) e.kept
+  return { func := { f with body }, queries := e.queries, removed
+           kept := kept.toList, errors := e.errors.toList, trace := e.trace.toList }
 
 end Clever.Flow.Linear

@@ -91,3 +91,23 @@ export fun runs(seed: U32, n: U32): U32 {
   while (next(st) && k < n) decreases (n - k) { k = k + 1 }
   k * 1000 + st % 1000
 }
+
+// the measure decreases on one path and jumps back up on the other: the check must stay
+// in the optimized build (SPEC-v2 §5.3) and trap where the reference traps
+export fun reset(n: U64, lim: U64): U64 {
+  var i = 0u64
+  var k = 0u64
+  while (i < n) decreases (n - i) {
+    i = i + 1
+    if (i == lim) { i = 0 }
+    k = k + 1
+  }
+  k
+}
+
+// the counting loop with a pure condition and measure: every check of it can be removed
+export fun up(n: U32): U32 {
+  var i = 0u32
+  while (i < n) decreases (n - i) { i = i + 1 }
+  i
+}

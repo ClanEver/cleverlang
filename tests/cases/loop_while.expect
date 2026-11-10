@@ -107,3 +107,21 @@ s = [0, 0]
 345
 >>> runs 123456789 20
 3577
+>>> reset 5 9
+5
+>>> reset 5 5
+trap: loop measure did not decrease
+>>> reset 5 3
+trap: loop measure did not decrease
+>>> reset 5 1
+trap: loop measure did not decrease
+>>> reset 0 0
+0
+>>> up 0
+0
+>>> up 1
+1
+>>> up 1000
+1000
+>>> up 67295
+67295
