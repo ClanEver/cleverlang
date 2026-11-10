@@ -599,7 +599,9 @@ partial def inst (mc : MCtx) (fc : FCtx) (ind : String) (encl : List String) : I
     emit s!"{ind}}"
   | .ite c t e => do
     if mc.count.isSome then
-      for k in guardSites t ++ guardSites e do emit s!"{ind}clv_cnt[{k}]++;"
+      -- atomic: guards inside `par for` bodies run on several threads
+      for k in guardSites t ++ guardSites e do
+        emit s!"{ind}__atomic_fetch_add(&clv_cnt[{k}], 1, __ATOMIC_RELAXED);"
     emit s!"{ind}if ({← cond fc c}) \{"
     insts mc fc (ind ++ "  ") encl t
     if e.isEmpty then emit s!"{ind}}"
@@ -724,7 +726,7 @@ def emitFunc (mc : MCtx) (cname : String) (f : Func) : Except String (List Strin
   let fc : FCtx := { fname := f.name, locals, results := f.results, labels, used, wasm := mc.wasm,
                      readOnly := f.readOnly }
   let body : M Unit := do
-    if let some k := mc.count.bind (·.get? f.name) then emit s!"  clv_fcnt[{k}]++;"
+    if let some k := mc.count.bind (·.get? f.name) then emit s!"  __atomic_fetch_add(&clv_fcnt[{k}], 1, __ATOMIC_RELAXED);"
     insts mc fc "  " [] f.body
     if !f.results.isEmpty && mayFallOff f.body then
       emit "  __builtin_trap(); /* unreachable: fell off the end */"
