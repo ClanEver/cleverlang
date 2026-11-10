@@ -368,6 +368,22 @@ inductive Expr where
   false` when Elab proved the check cannot fail. `ty` is `u64`, `uint w` or `unit`. -/
   | sliceOp (ty : Ty) (pos : Pos) (op : SliceOp) (places : List Place) (args : List Expr)
       (checked : Bool)
+  /-- Variant number `variant` of the sum type `ty` (SPEC-v3 §1.4), its fields evaluated left
+  to right in declaration order. -/
+  | construct (ty : Ty) (variant : Nat) (args : List Expr)
+  /-- `when (scrut) { .. }` on a sum type (SPEC-v3 §1.4): evaluate `scrut` once, then the first
+  arm one of whose variant numbers is the scrutinee's variant runs; `default` (the `else`
+  arm) when none matches. Without `default` the arms are exhaustive. -/
+  | cases (ty : Ty) (scrut : Expr) (arms : List CaseArm) (default : Option Expr)
+  /-- Field `field` of variant `variant` of `e : adt ..` (unchecked: Elab emits it only under
+  a smart cast, where `e`'s variant is `variant`). -/
+  | variantField (ty : Ty) (e : Expr) (variant : Nat) (field : Nat)
+  /-- The trap `unwrap` (`x!!` on `null` or `Err`, SPEC-v3 §0.3 rule 7), typed `ty`. -/
+  | unwrapFail (ty : Ty) (pos : Pos)
+
+/-- An arm of `Expr.cases`: the variant numbers it matches, and its body. -/
+inductive CaseArm where
+  | mk (variants : List Nat) (body : Expr)
 
 /-- A call argument, matching the callee parameter's `BorrowMode`. -/
 inductive CallArg where
@@ -449,11 +465,14 @@ inductive ChunkBind where
   | mk (name : String) (src : Place) (elem : Ty) (n : Nat) (mode : BorrowMode)
 end
 
-deriving instance Repr for Expr, CallArg, Place, Stmt, ChunkBind
-deriving instance BEq for Expr, CallArg, Place, Stmt, ChunkBind
+deriving instance Repr for Expr, CaseArm, CallArg, Place, Stmt, ChunkBind
+deriving instance BEq for Expr, CaseArm, CallArg, Place, Stmt, ChunkBind
 
 instance : Inhabited Expr := ⟨.unit .unit⟩
 instance : Inhabited CallArg := ⟨.val default⟩
+instance : Inhabited CaseArm := ⟨.mk [] default⟩
+def CaseArm.variants : CaseArm → List Nat | .mk vs _ => vs
+def CaseArm.body : CaseArm → Expr | .mk _ b => b
 instance : Inhabited Place := ⟨.var .unit "" .own⟩
 instance : Inhabited Stmt := ⟨.expr {} default⟩
 instance : Inhabited ChunkBind := ⟨.mk "" default .unit 0 .ref⟩
@@ -469,7 +488,8 @@ def Expr.ty : Expr → Ty
   | .lit t .. | .boolLit t .. | .unit t | .var t .. | .const t .. | .unary t .. | .binary t ..
   | .cast t .. | .intrinsic t .. | .call t .. | .field t .. | .index t .. | .record t ..
   | .arrayLit t .. | .arrayRepeat t .. | .ite t .. | .block t .. | .unreachable t
-  | .prim t .. | .tuple t .. | .ofPlace t .. | .sliceOp t .. => t
+  | .prim t .. | .tuple t .. | .ofPlace t .. | .sliceOp t .. | .construct t .. | .cases t ..
+  | .variantField t .. | .unwrapFail t .. => t
 
 /-- The type stored at a place. -/
 def Place.ty : Place → Ty

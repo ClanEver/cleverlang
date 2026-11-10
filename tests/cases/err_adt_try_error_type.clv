@@ -1,0 +1,7 @@
+// `?` needs the function's error type to be the same (SPEC-v3 §1.2).
+fun g(k: U32): Result<U32, U8> = if (k == 0u32) Err(1u8) else Ok(k)
+
+fun f(k: U32): Result<U32, U16> {
+  val v = g(k)?
+  return Ok(v)
+}

@@ -1,0 +1,114 @@
+>>> findOr 5
+0
+>>> findOr 8
+3
+>>> findOr 1
+99
+>>> findOr 18446744073709551615
+99
+>>> findBang 7
+2
+>>> findBang 1
+trap: unwrapped an empty value
+>>> elvisReturn 1
+1000
+>>> elvisReturn 8
+4
+>>> elvisBreak 5 6 7
+6
+>>> elvisBreak 5 6 9
+3
+>>> elvisBreak 9 6 7
+0
+>>> elvisBreak 8 1 8
+4
+>>> elvisChain 6 1
+1
+>>> elvisChain 1 6
+1
+>>> elvisChain 1 2
+trap: overflow
+>>> elvisChain 8 2
+3
+>>> chain 0
+7
+>>> chain 1
+7
+>>> chain 2
+4
+>>> chain 5
+10
+>>> chain 2147483648
+trap: overflow
+>>> chain 2147483650
+7
+>>> chainA 3
+7
+>>> chainA 4
+4
+>>> chainA 5
+5
+>>> safeMethod 3
+false
+>>> safeMethod 11
+true
+>>> twoFindsOr 6 7
+12
+>>> twoFindsOr 1 7
+77
+>>> twoFindsOr 6 1
+77
+>>> twoFindsOr 8 8
+33
+>>> castNotNull 6
+2
+>>> castNotNull 1
+9
+>>> castElse 6
+101
+>>> castElse 1
+1000
+>>> castAfterReturn 8
+203
+>>> castAfterReturn 0
+1000
+>>> castWhen 8
+303
+>>> castWhen 1
+5000
+>>> castParam 5
+1
+>>> castParam 4
+0
+>>> methods 5 3
+1
+>>> methods 9 3
+310
+>>> methods 9 42949673
+trap: overflow
+>>> nested 0
+1
+>>> nested 1
+2
+>>> nested 5
+5
+>>> eqOpt 5 5
+true
+>>> eqOpt 5 6
+false
+>>> eqOpt 1 2
+true
+>>> eqOpt 1 6
+false
+>>> eqOpt 6 1
+false
+>>> showFind 7
+Some(2)
+>>> showFind 1
+None
+>>> showOuter 0
+None
+>>> showOuter 1
+Some(Outer(1, None))
+>>> showOuter 2
+Some(Outer(2, Some(Inner(4))))

@@ -1,0 +1,121 @@
+// Optional values `T?` (SPEC-v3 §1.2): `null`, a `T` where a `T?` is expected, `?:` with a
+// value, `return` and `break`, `!!` (trap `unwrap`), `?.` on fields and methods with a null
+// in the middle of a chain, `?` in a function returning `U?`, smart casts after
+// `x != null`, inside `if (x == null) .. else ..`, after `if (x == null) return`, in a
+// `when` with `null` / `is Some`, and the prelude methods `isSome`, `isNull`, `unwrapOr`.
+
+data Inner(val v: U32)
+data Outer(val a: U32, val inner: Inner?)
+
+fun find(xs: &Array<U64, 4>, x: U64): U32? {
+  for (i in 0u32 until 4u32) { if (xs[i] == x) return i }
+  return null
+}
+
+fun table(): Array<U64, 4> = [5u64, 6u64, 7u64, 8u64]
+
+export fun findOr(x: U64): U32 = find(table(), x) ?: 99u32
+
+export fun findBang(x: U64): U32 = find(table(), x)!!
+
+// `?:` with `return`
+export fun elvisReturn(x: U64): U32 {
+  val i = find(table(), x) ?: return 1000u32
+  i + 1u32
+}
+
+// `?:` with `break`: sum indices until the first value that is not found
+export fun elvisBreak(a: U64, b: U64, c: U64): U32 {
+  val ks = [a, b, c]
+  var sum = 0u32
+  for (j in 0u32 until 3u32) {
+    val i = find(table(), ks[j]) ?: break
+    sum = sum + i + 1u32
+  }
+  sum
+}
+
+// chained `?:`: the right operand is evaluated only when the left is null
+export fun elvisChain(x: U64, y: U64): U32 = find(table(), x) ?: find(table(), y) ?: 4000000000u32 + 300000000u32
+
+fun outer(k: U32): Outer? = when (k % 3u32) {
+  0u32 -> null
+  1u32 -> Outer(k, null)
+  else -> Outer(k, Inner(k * 2u32))
+}
+
+// `?.` chains: `outer(k)?.inner?.v`
+export fun chain(k: U32): U32 = outer(k)?.inner?.v ?: 7u32
+
+export fun chainA(k: U32): U32 = outer(k)?.a ?: 7u32
+
+// `?.` with a method call (an extension-free call: a prelude method of the payload)
+export fun safeMethod(k: U32): Bool {
+  val o: Inner? = if (k > 10u32) Inner(k) else null
+  val r = o?.v
+  r.isSome()
+}
+
+// `?` on an optional value
+fun twoFinds(x: U64, y: U64): U32? {
+  val i = find(table(), x)?
+  val j = find(table(), y)?
+  return i * 10u32 + j
+}
+
+export fun twoFindsOr(x: U64, y: U64): U32 = twoFinds(x, y) ?: 77u32
+
+// smart casts
+export fun castNotNull(x: U64): U32 {
+  val o = find(table(), x)
+  if (o != null) { return o * 2u32 }
+  9u32
+}
+
+export fun castElse(x: U64): U32 {
+  val o = find(table(), x)
+  if (o == null) 1000u32 else o + 100u32
+}
+
+export fun castAfterReturn(x: U64): U32 {
+  val o = find(table(), x)
+  if (o == null) return 1000u32
+  o + 200u32
+}
+
+export fun castWhen(x: U64): U32 {
+  val o = find(table(), x)
+  when (o) {
+    null -> 5000u32
+    is Some -> o.value + 300u32
+  }
+}
+
+// a parameter can be smart-cast too
+fun plusOne(o: U32?): U32 = if (o != null) o + 1u32 else 0u32
+
+export fun castParam(x: U64): U32 = plusOne(find(table(), x))
+
+// prelude methods
+export fun methods(x: U64, d: U32): U32 {
+  val o = find(table(), x)
+  val a = if (o.isSome()) 1u32 else 0u32
+  val b = if (o.isNull()) 10u32 else 0u32
+  a + b + o.unwrapOr(d) * 100u32
+}
+
+// an optional record, and Option<Option<T>>
+export fun nested(k: U32): U32 {
+  val oo: Option<Option<U32>> = if (k == 0u32) null else if (k == 1u32) Some(null) else Some(Some(k))
+  when (oo) {
+    null -> 1u32
+    is Some -> oo.value ?: 2u32
+  }
+}
+
+// equality with null and between optionals
+export fun eqOpt(x: U64, y: U64): Bool = find(table(), x) == find(table(), y)
+
+// rendering
+fun showFind(x: U64): U32? = find(table(), x)
+fun showOuter(k: U32): Outer? = outer(k)

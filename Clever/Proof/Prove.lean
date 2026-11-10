@@ -232,6 +232,7 @@ def reasonName : Flow.TrapReason → String
   | .overlap => "overlap"
   | .measure => "measure"
   | .recMeasure => "recursion measure"
+  | .unwrap => "unwrap"
 
 def countBy (xs : List String) : String :=
   let names := xs.eraseDups

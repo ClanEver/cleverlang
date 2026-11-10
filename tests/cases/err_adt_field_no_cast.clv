@@ -1,0 +1,4 @@
+// A variant field is read only under a smart cast (SPEC-v3 §1.2).
+enum E { A, B(val x: U32) }
+
+fun f(e: E): U32 = e.x

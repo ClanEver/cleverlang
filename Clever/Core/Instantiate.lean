@@ -81,6 +81,13 @@ partial def renameTy (env : Env) : TypeExpr → M TypeExpr
   | .app p n as => return .app p n (← as.mapM (renameTy env))
   | .intArg p v => pure (.intArg p v)
   | .tuple p ts => return .tuple p (← ts.mapM (renameTy env))
+  | .optional p t => return .optional p (← renameTy env t)
+
+/-- A qualified variant name `E.V` in a pattern: the enum name is qualified (SPEC-v3 §1). -/
+def renameQual (env : Env) (q : String) : String :=
+  match q.splitOn "." with
+  | [e, v] => s!"{env.qualify e}.{v}"
+  | _ => q
 
 mutual
 partial def renameE (env : Env) : Expr → M Expr
@@ -109,6 +116,20 @@ partial def renameE (env : Env) : Expr → M Expr
   | .tupleField p r k => return .tupleField p (← renameE env r) k
   | .vecCons p l n m as =>
     return .vecCons p (← renameTy env l) (← renameTy env n) m (← as.mapM (renameA env))
+  | .safeMember p r n as =>
+    return .safeMember p (← renameE env r) n (← as.mapM (·.mapM (renameA env)))
+  | .elvis p a b => return .elvis p (← renameE env a) (← renameE env b)
+  | .tryE p e => return .tryE p (← renameE env e)
+  | .unwrap p e => return .unwrap p (← renameE env e)
+  | .isE p e neg q => return .isE p (← renameE env e) neg (renameQual env q)
+  | .whenS p subj arms el => do
+    let pat : WhenPat → M WhenPat
+      | .name q n => pure (.name q (renameQual env n))
+      | .isV q n => pure (.isV q (renameQual env n))
+      | .lit e => return .lit (← renameE env e)
+    let arms' ← arms.mapM fun (.mk q ps b) => do
+      return WhenSArm.mk q (← ps.mapM pat) (← renameE env b)
+    return .whenS p (← renameE env subj) arms' (← el.mapM (renameE env))
   | e => pure e
 
 partial def renameA (env : Env) : Arg → M Arg
@@ -169,6 +190,11 @@ def renameDecl (env : Env) : Decl → M Decl
       let ty ← renameTy env f.ty
       return { f with ty }
     return .data { d with name := env.pfx ++ d.name, fields }
+  | .enum d => do
+    let variants ← d.variants.mapM fun v => do
+      let fields ← v.fields.mapM fun f => do return { f with ty := ← renameTy env f.ty }
+      return { v with fields }
+    return .enum { d with name := env.pfx ++ d.name, variants }
   | .func d => do
     let inner := env.bind (d.params.map (·.name))
     -- `result` and `old` are bound in `ensures` (v1 §6.1)

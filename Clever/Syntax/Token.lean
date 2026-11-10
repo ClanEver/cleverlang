@@ -84,6 +84,8 @@ inductive Keyword where
   | «true» | «false» | «mut»
   /-- `while (c) decreases (m) { .. }` and `break` (SPEC-v2 §5). -/
   | «while» | «break»
+  /-- Sum types (SPEC-v3 §1): `enum E { .. }`, `null`, `x is E.V`. -/
+  | «enum» | «null» | «is»
   deriving Repr, BEq, Inhabited, DecidableEq
 
 def Keyword.toString : Keyword → String
@@ -92,11 +94,12 @@ def Keyword.toString : Keyword → String
   | .else => "else" | .when => "when" | .for => "for" | .in => "in" | .until => "until"
   | .return => "return" | .true => "true" | .false => "false" | .mut => "mut"
   | .while => "while" | .break => "break"
+  | .enum => "enum" | .null => "null" | .is => "is"
 
 /-- All keywords, for the lexer's identifier/keyword table. -/
 def Keyword.all : List Keyword :=
   [.const, .data, .fun, .export, .extern, .law, .val, .var, .if, .else, .when, .for, .in,
-   .until, .return, .true, .false, .mut, .while, .break]
+   .until, .return, .true, .false, .mut, .while, .break, .enum, .null, .is]
 
 def Keyword.ofString? (s : String) : Option Keyword :=
   Keyword.all.find? (·.toString == s)
@@ -147,6 +150,8 @@ inductive Tok where
   | eqEq | bangEq | lt | le | gt | ge             -- `== != < <= > >=`
   -- logical
   | andAnd | orOr | bang                          -- `&& || !`
+  -- optionals (SPEC-v3 §1): `?` `?.` `?:` (`!!` is two `bang`s, parsed in postfix position)
+  | question | questionDot | elvis
   -- compound assignment (optional sugar; `x op= e` means `x = x op e`)
   | plusEq | minusEq | starEq | slashEq | percentEq
   | plusWrapEq | minusWrapEq | starWrapEq
@@ -174,6 +179,7 @@ def Tok.describe : Tok → String
   | .eqEq => "`==`" | .bangEq => "`!=`" | .lt => "`<`" | .le => "`<=`" | .gt => "`>`"
   | .ge => "`>=`"
   | .andAnd => "`&&`" | .orOr => "`||`" | .bang => "`!`"
+  | .question => "`?`" | .questionDot => "`?.`" | .elvis => "`?:`"
   | .plusEq => "`+=`" | .minusEq => "`-=`" | .starEq => "`*=`" | .slashEq => "`/=`"
   | .percentEq => "`%=`" | .plusWrapEq => "`+%=`" | .minusWrapEq => "`-%=`"
   | .starWrapEq => "`*%=`" | .ampEq => "`&=`" | .pipeEq => "`|=`" | .caretEq => "`^=`"

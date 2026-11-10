@@ -1,0 +1,2 @@
+// Every discriminant must fit the repr type (SPEC-v3 §1.2).
+enum P: U8 { A = 0, B = 256 }

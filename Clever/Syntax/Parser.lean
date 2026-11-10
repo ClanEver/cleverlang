@@ -177,7 +177,7 @@ def assignOpOf : Tok → Option (Option BinOp)
 
 def canStartExpr : Tok → Bool
   | .ident _ | .intLit .. | .kw .true | .kw .false | .kw .if | .kw .when
-  | .lparen | .lbracket | .lbrace | .minus | .bang | .tilde => true
+  | .lparen | .lbracket | .lbrace | .minus | .bang | .tilde | .kw .null => true
   | _ => false
 
 /-- The next binary operator and its token index, looking past newlines when the operator
@@ -229,6 +229,16 @@ partial def parseTypeArg : P TypeExpr := do
   | _ => parseType
 
 partial def parseType : P TypeExpr := do
+  let t ← peek
+  let base ← parseTypeBase
+  -- `T?` is `Option<T>` (SPEC-v3 §1.2); `T??` is parsed and rejected by Elab
+  let mut ty := base
+  while (← peekTok) == .question do
+    bump_
+    ty := .optional t.pos ty
+  return ty
+
+partial def parseTypeBase : P TypeExpr := do
   let t ← peek
   match t.tok with
   | .lparen =>
@@ -301,6 +311,26 @@ partial def parseBin (minPrec : Nat) : P Expr := do
   let start := (← peek).pos
   let mut lhs ← parseUnary
   repeat
+    -- `?:`, `is` and `!is` (SPEC-v3 §1.1) bind like comparisons (precedence 4)
+    let s ← get
+    let t := tokAt s s.i
+    let j := if t.tok == .newline then skipNlFrom s s.i else s.i
+    let tj := (tokAt s j).tok
+    if tj == .elvis && minPrec ≤ 4 then
+      jumpTo (j + 1)
+      skipNls
+      -- right-associative: `a ?: b ?: c` is `a ?: (b ?: c)`
+      let rhs ← parseBin 4
+      lhs := .elvis start lhs rhs
+      continue
+    if t.tok == .kw .is && minPrec ≤ 4 then
+      bump_
+      lhs := .isE start lhs false (← parseQual)
+      continue
+    if t.tok == .bang && (tokAt s (s.i + 1)).tok == .kw .is && minPrec ≤ 4 then
+      bump_; bump_
+      lhs := .isE start lhs true (← parseQual)
+      continue
     match ← peekBinOp with
     | some (op, j) =>
       if op.prec < minPrec then break
@@ -310,6 +340,16 @@ partial def parseBin (minPrec : Nat) : P Expr := do
       lhs := .binary start op lhs rhs
     | none => break
   return lhs
+
+/-- A qualified variant name: `Name` or `Name.Variant`. -/
+partial def parseQual : P String := do
+  let (_, n) ← expectIdent "a variant name"
+  if (← peekTok) == .dot then
+    let s ← get
+    if let .ident m := (tokAt s (s.i + 1)).tok then
+      bump_; bump_
+      return s!"{n}.{m}"
+  return n
 
 partial def parseUnary : P Expr := do
   let t ← peek
@@ -341,9 +381,29 @@ partial def parsePostfix : P Expr := do
       if t2.tok == .dot then
         jumpTo (j + 1)
         e ← parseMember start e
+      else if t2.tok == .questionDot then
+        jumpTo (j + 1)
+        e ← parseSafeMember start e
+      else break
+    | .questionDot => bump_; e ← parseSafeMember start e
+    | .question => bump_; e := .tryE start e
+    | .bang =>
+      -- postfix `!!` (two `!` tokens; `!!x` in prefix position stays a double negation)
+      let s ← get
+      if (tokAt s (s.i + 1)).tok == .bang then
+        bump_; bump_
+        e := .unwrap start e
       else break
     | _ => break
   return e
+
+/-- After `recv?.`: `name` or `name(args)`. -/
+partial def parseSafeMember (start : Pos) (recv : Expr) : P Expr := do
+  let (_, name) ← expectIdent "a field or method name after `?.`"
+  if (← peekTok) == .lparen then
+    let args ← parseArgs
+    return .safeMember start recv name (some args)
+  return .safeMember start recv name none
 
 /-- After `recv.`: a field read or a method call (`start` = first token of `recv`). -/
 partial def parseMember (start : Pos) (recv : Expr) : P Expr := do
@@ -395,6 +455,15 @@ partial def parsePrimary : P Expr := do
   | .intLit v suf _ => bump_; return .intLit t.pos v suf
   | .kw .true => bump_; return .boolLit t.pos true
   | .kw .false => bump_; return .boolLit t.pos false
+  | .kw .null => bump_; return .null t.pos
+  | .kw .return =>
+    -- `return` in expression position (`x ?: return e`, SPEC-v3 §1.1): a block that diverges
+    bump_
+    if canStartExpr (← peekTok) then
+      let e ← parseExpr
+      return .block t.pos [.ret t.pos (some e)]
+    return .block t.pos [.ret t.pos none]
+  | .kw .break => bump_; return .block t.pos [.brk t.pos]
   | .ident n =>
     bump_
     if n == "Vec" && (← peekTok) == .lt then
@@ -513,9 +582,7 @@ partial def parseBranch : P Expr := do
 partial def parseWhen : P Expr := do
   let t ← bump
   let n ← peek
-  if n.tok == .lparen then
-    failAt n.pos "`when` with a subject (`when (x) { ... }`) is not supported in v0; \
-      write `when { cond -> ... }`"
+  if n.tok == .lparen then return ← parseWhenSubject t.pos
   skipNls
   let ob ← expect .lbrace "`{` after `when`"
   withNl false do
@@ -543,6 +610,50 @@ partial def parseWhen : P Expr := do
         let b ← parseBranch
         arms := arms.push (.mk a.pos c b)
     return .whenE t.pos arms.toList elseB
+
+/-- One pattern of a `when` with a subject: `is Q`, `null`, a literal, or a name `Q`. -/
+partial def parseWhenPat : P WhenPat := do
+  let t ← peek
+  match t.tok with
+  | .kw .is => bump_; return .isV t.pos (← parseQual)
+  | .kw .null => bump_; return .name t.pos "null"
+  | .ident _ => return .name t.pos (← parseQual)
+  | _ => return .lit (← parseUnary)
+
+/-- `when (subj) { p1, p2 -> body ... else -> e }` (SPEC-v3 §1.1), after `when`. -/
+partial def parseWhenSubject (p : Pos) : P Expr := do
+  let subj ← parseCond "when"
+  skipNls
+  let ob ← expect .lbrace "`{` after `when (...)`"
+  withNl false do
+    let mut arms : Array WhenSArm := #[]
+    let mut elseB : Option Expr := none
+    repeat
+      skipSeps
+      let a ← peek
+      if a.tok == .rbrace then
+        bump_
+        break
+      if a.tok == .eof then
+        failAt a.pos s!"expected `}` to close the `when` opened at {ob.pos}, got end of file"
+      if a.tok == .kw .else then
+        if elseB.isSome then failAt a.pos "duplicate `else` arm in `when`"
+        bump_
+        expect_ .arrow "`->` after `else`"
+        skipNls
+        elseB := some (← parseBranch)
+      else
+        if elseB.isSome then failAt a.pos "the `else` arm must be the last arm of `when`"
+        let mut pats : Array WhenPat := #[← parseWhenPat]
+        while (← peekTok) == .comma do
+          bump_
+          skipNls
+          pats := pats.push (← parseWhenPat)
+        expect_ .arrow "`->` after the `when` pattern"
+        skipNls
+        let b ← parseBranch
+        arms := arms.push (.mk a.pos pats.toList b)
+    return .whenS p subj arms.toList elseB
 
 /-- `{ stmts }`. Returns the position of `{` and the statements. -/
 partial def parseBlock : P (Pos × List Stmt) := do
@@ -745,6 +856,39 @@ def parseData : P DataDecl := do
   let fields ← withNl true (commaList .rparen parseField)
   return { pos := t.pos, name, fields }
 
+/-- `enum Name[: Repr] { V1, V2(val f: T), V3 = 4, ... }` (SPEC-v3 §1.1). -/
+def parseEnum : P EnumDecl := do
+  let t ← bump
+  let (_, name) ← expectIdent "an enum name after `enum`"
+  let repr ← if (← peekTok) == .colon then bump_; some <$> parseType else pure none
+  skipNls
+  let ob ← expect .lbrace s!"`{"{"}` and the variants of `enum {name}`"
+  withNl true do
+    let mut vs : Array VariantDecl := #[]
+    repeat
+      let n ← peek
+      if n.tok == .rbrace then bump_; break
+      if n.tok == .eof then
+        failAt n.pos s!"expected `{"}"}` to close the enum opened at {ob.pos}, got end of file"
+      let (vp, vn) ← expectIdent "a variant name"
+      let fields ← if (← peekTok) == .lparen then
+          bump_; commaList .rparen parseField
+        else pure []
+      let discr ← if (← peekTok) == .assign then do
+          bump_
+          let d ← peek
+          match d.tok with
+          | .intLit v _ _ => bump_; pure (some v)
+          | _ => expected "an integer discriminant"
+        else pure none
+      vs := vs.push { pos := vp, name := vn, fields, discr }
+      let c ← peek
+      if c.tok == .comma then bump_
+      else if c.tok == .rbrace then bump_; break
+      else failAt c.pos s!"expected `,` or `{"}"}` after variant `{vn}`, got {c.tok.describe}"
+    if vs.isEmpty then failAt t.pos s!"`enum {name}` needs at least one variant"
+    return { pos := t.pos, name, repr, variants := vs.toList }
+
 /-- `fun name(params)[: T] contract* body` (`fun` not yet consumed; `start` = first keyword).
 Contract clauses (`requires e`, `ensures e [proof by ...]`, v1 §6) sit between the signature
 and the body, one per line. -/
@@ -881,6 +1025,7 @@ partial def parseDecl : P Decl := do
     return .module t.pos name params ds.toList
   | .ident "instance" => return .inst (← parseInstance)
   | .kw .data => return .data (← parseData)
+  | .kw .enum => return .enum (← parseEnum)
   | .kw .fun => return .func (← parseFun t.pos false false)
   | .kw .export => bump_; return .func (← parseFun t.pos true false)
   | .kw .extern => bump_; return .func (← parseFun t.pos false true)

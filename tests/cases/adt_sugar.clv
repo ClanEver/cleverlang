@@ -1,0 +1,68 @@
+// The Kotlin sugar of SPEC-v3 §1.2 equals its definition: each `sugar*` function and its
+// `hand*` twin (the `when` the sugar is defined as) must give the same output for every
+// input, including the traps, on every target.
+
+data P(val x: U32, val y: U32)
+
+fun opt(k: U32): U32? = if (k % 2u32 == 0u32) null else k * 3u32
+fun optP(k: U32): P? = if (k % 3u32 == 0u32) null else P(k, k + 1u32)
+fun res(k: U32): Result<U32, U8> = if (k > 100u32) Err((k - 100u32).truncU8()) else Ok(k + 1u32)
+
+// `a ?: b`
+export fun sugarElvis(k: U32, d: U32): U32 = opt(k) ?: d * 2u32
+export fun handElvis(k: U32, d: U32): U32 {
+  val o = opt(k)
+  when (o) {
+    is Some -> o.value
+    null -> d * 2u32
+  }
+}
+
+// `x?.f`
+fun sugarSafe(k: U32): U32? = optP(k)?.y
+fun handSafe(k: U32): U32? {
+  val o = optP(k)
+  when (o) {
+    null -> null
+    is Some -> Some(o.value.y)
+  }
+}
+export fun sugarSafeOr(k: U32): U32 = sugarSafe(k) ?: 0u32
+export fun handSafeOr(k: U32): U32 = handSafe(k) ?: 0u32
+
+// `e?` on a Result
+fun sugarTry(k: U32, j: U32): Result<U32, U8> {
+  val a = res(k)?
+  val b = res(j)?
+  return Ok(a * b)
+}
+fun handTry(k: U32, j: U32): Result<U32, U8> {
+  val ra = res(k)
+  val a = when (ra) {
+    is Ok -> ra.value
+    is Err -> return Err(ra.error)
+  }
+  val rb = res(j)
+  val b = when (rb) {
+    is Ok -> rb.value
+    is Err -> return Err(rb.error)
+  }
+  return Ok(a * b)
+}
+fun flat(r: Result<U32, U8>): U32 = when (r) {
+  is Ok -> r.value
+  is Err -> 1000000u32 + r.error.toU32()
+}
+export fun sugarTryF(k: U32, j: U32): U32 = flat(sugarTry(k, j))
+export fun handTryF(k: U32, j: U32): U32 = flat(handTry(k, j))
+
+// `e!!` (its trap is `unwrap`, which no hand-written `when` can produce: compared with the
+// value only)
+export fun sugarBang(k: U32): U32 = opt(k)!!
+export fun handBang(k: U32): U32 {
+  val o = opt(k)
+  when (o) {
+    is Some -> o.value
+    null -> 0u32
+  }
+}

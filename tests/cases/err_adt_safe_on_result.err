@@ -1,0 +1,1 @@
+err_adt_safe_on_result.clv:7:11: ?. needs an optional value; to propagate the error and then read the field, write (e?).f

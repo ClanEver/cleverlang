@@ -155,6 +155,8 @@ inductive TrapReason where
   | measure
   /-- A recursive call's `decreases` measure did not decrease (SPEC-v3 §3.7). -/
   | recMeasure
+  /-- `x!!` on `null` or on an `Err` (SPEC-v3 §0.3 rule 7, §1.2). -/
+  | unwrap
   deriving Repr, BEq, Inhabited, DecidableEq
 
 def TrapReason.toString : TrapReason → String
@@ -165,6 +167,7 @@ def TrapReason.toString : TrapReason → String
   | .overlap => "overlapping borrows"
   | .measure => "loop measure did not decrease"
   | .recMeasure => "recursion measure did not decrease"
+  | .unwrap => "unwrapped an empty value"
 
 instance : ToString TrapReason := ⟨TrapReason.toString⟩
 

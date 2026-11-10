@@ -1,0 +1,123 @@
+// Enums (SPEC-v3 §1): unit, payload and repr variants, every pattern kind, exhaustive
+// `when` as an expression and as a statement, lazy arms, smart casts in `when` and `if`,
+// `is` / `!is`, structural `==`, `discriminant` / `fromDiscriminant`, enums inside records
+// and arrays, and enum results rendered by `clever run`.
+
+enum DecodeError { Short, NonCanonical, BadTag(val tag: U8) }
+
+enum Shape { Dot, Circle(val r: U32), Rect(val w: U32, val h: U32), Tri(val a: U16, val b: U64, val c: Bool) }
+
+enum Pallet: U8 { System = 0, Balances = 2, Utility = 9, Max = 255 }
+
+enum Wide: U32 { Lo = 1, Hi = 4000000000 }
+
+data Tagged(val k: U8, val s: Shape)
+
+fun code(e: DecodeError): U32 = when (e) {
+  DecodeError.Short -> 1u32
+  DecodeError.NonCanonical -> 2u32
+  is DecodeError.BadTag -> 100u32 + e.tag.toU32()
+}
+
+fun mkErr(k: U32): DecodeError = when (k) {
+  0u32 -> DecodeError.Short
+  1u32 -> DecodeError.NonCanonical
+  else -> DecodeError.BadTag(k.truncU8())
+}
+
+export fun codeOf(k: U32): U32 = code(mkErr(k))
+
+fun mkShape(k: U32, x: U32): Shape = when (k % 4u32) {
+  0u32 -> Shape.Dot
+  1u32 -> Shape.Circle(x)
+  2u32 -> Shape.Rect(h = x + 1u32, w = x)
+  else -> Shape.Tri(x.truncU16(), x.toU64() * 3u64, x % 2u32 == 0u32)
+}
+
+// expression `when` with checked arithmetic in the arms
+fun area(s: Shape): U64 = when (s) {
+  Shape.Dot -> 0u64
+  is Shape.Circle -> 3u64 * s.r.toU64() * s.r.toU64()
+  is Shape.Rect -> s.w.toU64() * s.h.toU64()
+  is Shape.Tri -> if (s.c) s.a.toU64() + s.b else s.b - s.a.toU64()
+}
+
+export fun areaOf(k: U32, x: U32): U64 = area(mkShape(k, x))
+
+// lazy arms: the arm that would trap is not taken
+export fun lazy(k: U32, x: U32): U32 {
+  val s = mkShape(k, x)
+  when (s) {
+    is Shape.Circle -> s.r + 4294967295u32
+    else -> 7u32
+  }
+}
+
+// statement `when` with an `else` arm and several patterns in one arm
+export fun stmtWhen(k: U32, x: U32): U32 {
+  var acc = 10u32
+  val s = mkShape(k, x)
+  when (s) {
+    Shape.Dot, is Shape.Rect -> acc = acc + 1u32
+    is Shape.Circle -> { acc = acc + s.r }
+    else -> { }
+  }
+  acc
+}
+
+// smart casts by `if (x is ..)`, `!is` followed by a diverging branch, and `is` as a value
+export fun isTests(k: U32, x: U32): U32 {
+  val s = mkShape(k, x)
+  var r = 0u32
+  if (s is Shape.Rect) { r = r + s.h }
+  if (s !is Shape.Circle) { return r + 1000u32 }
+  val b = s is Shape.Circle
+  r + s.r + (if (b) 1u32 else 0u32)
+}
+
+// `when` on Bool and on integers (literal patterns), as expressions
+export fun boolWhen(b: Bool, x: U8): U8 = when (b) {
+  true -> when (x) { 0u8, 1u8 -> 10u8; 255u8 -> 20u8; else -> x }
+  false -> 30u8
+}
+
+// structural equality
+export fun eqShapes(k1: U32, x1: U32, k2: U32, x2: U32): Bool =
+  mkShape(k1, x1) == mkShape(k2, x2)
+
+export fun neErr(a: U32, b: U32): Bool = mkErr(a) != mkErr(b)
+
+export fun isShort(a: U32): Bool = mkErr(a) == DecodeError.Short
+
+// repr enums: discriminants and the checked inverse
+fun pallet(n: U8): Pallet? = Pallet.fromDiscriminant(n)
+
+export fun palletCode(n: U8): U32 {
+  val p = pallet(n)
+  if (p == null) return 1000u32
+  when (p) {
+    Pallet.System -> 1u32
+    Pallet.Balances -> 2u32
+    Pallet.Utility -> 3u32
+    Pallet.Max -> 4u32
+  } * 100u32 + p.discriminant.toU32()
+}
+
+export fun wideRound(n: U32): U32 {
+  val w = Wide.fromDiscriminant(n) ?: return 0u32
+  w.discriminant
+}
+
+// enums in records and arrays
+export fun tagged(k: U32, x: U32): U64 {
+  val t = Tagged(k.truncU8(), mkShape(k, x))
+  val arr = [mkShape(0u32, 0u32), t.s, Shape.Circle(2u32)]
+  var sum = 0u64
+  for (i in 0u32 until 3u32) { sum = sum + area(arr[i]) }
+  sum + t.k.toU64()
+}
+
+// rendering of enum values (interpreter and Lean model)
+fun showShape(k: U32, x: U32): Shape = mkShape(k, x)
+fun showErr(k: U32): DecodeError = mkErr(k)
+fun showPallet(n: U8): Pallet? = pallet(n)

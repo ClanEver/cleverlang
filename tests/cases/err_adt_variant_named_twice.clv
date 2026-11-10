@@ -1,0 +1,4 @@
+// A named argument is given at most once (SPEC-v3 §1.2).
+enum E { R(val w: U32, val h: U32) }
+
+fun f(): E = E.R(w = 1u32, w = 2u32)

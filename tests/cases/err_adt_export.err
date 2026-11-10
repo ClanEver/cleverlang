@@ -1,0 +1,1 @@
+err_adt_export.clv:5:17: not implemented yet: enums, Option and Result at an export or extern boundary (their tags are validated there, SPEC-v3 §1.3)

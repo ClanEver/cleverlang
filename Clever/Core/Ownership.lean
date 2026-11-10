@@ -206,7 +206,13 @@ partial def chkE (p : Pos) (e : Expr) : OwnM Unit := do
 
 partial def chkE' (pairs : List (Place × Place)) (p : Pos) : Expr → OwnM Unit
   | .var _ n m => checkVarMode p n m
-  | .lit .. | .boolLit .. | .unit _ | .const .. | .unreachable _ => pure ()
+  | .lit .. | .boolLit .. | .unit _ | .const .. | .unreachable _ | .unwrapFail .. => pure ()
+  | .construct _ _ as => as.forM (chkE p)
+  | .cases _ s arms d => do
+    chkE p s
+    arms.forM (chkE p ·.body)
+    d.forM (chkE p)
+  | .variantField _ x _ _ => chkE p x
   | .unary _ _ a | .cast _ _ a => chkE p a
   | .binary _ q _ a b => do chkE (pick q p) a; chkE (pick q p) b
   | .intrinsic _ _ as => as.forM (chkE p)

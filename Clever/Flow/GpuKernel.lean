@@ -89,6 +89,9 @@ partial def exprHasGpu : Core.Expr → Bool
   | .intrinsic _ _ es | .record _ _ es | .arrayLit _ es | .prim _ _ es | .tuple _ es =>
     es.any exprHasGpu
   | .sliceOp _ _ _ _ es _ => es.any exprHasGpu
+  | .construct _ _ es => es.any exprHasGpu
+  | .cases _ s arms d => exprHasGpu s || arms.any (exprHasGpu ·.body) || (d.map exprHasGpu).getD false
+  | .variantField _ x _ _ => exprHasGpu x
   | .call _ _ _ args => args.any fun
     | .val e | .refTemp e => exprHasGpu e
     | _ => false

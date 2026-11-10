@@ -101,6 +101,7 @@ def reservedNames : List String :=
    "UInt32", "UInt64", "Bool", "Unit", "Nat", "String", "true", "false", "toString", "IO",
    "List", "ForInStep", "Std", "Inhabited", "Monad", "ForIn", "ite", "dite", "id", "not",
    "and", "or", "xor", "bne", "max", "min", "throw", "Repr", "BEq", "DecidableEq",
+   "Option", "Result",
    -- suffixes of generated helpers (`f.run`, `law.check`, `Range64.mk`/`.forIn`): inside
    -- `def f.run` the name `run` resolves to `f.run` itself, so a user `run` must be renamed
    "run", "check", "mk", "forIn"]
@@ -143,6 +144,14 @@ structure Summary where
 mutual
 partial def sumExpr (s : Summary) : Expr → Summary
   | .lit .. | .boolLit .. | .unit _ | .var .. | .const .. | .unreachable _ => s
+  | .construct _ _ as => as.foldl sumExpr s
+  | .cases _ sc arms d =>
+    let s := arms.foldl (fun s a => sumExpr s a.body) (sumExpr s sc)
+    match d with
+    | some d => sumExpr s d
+    | none => s
+  | .variantField _ x _ _ => sumExpr s x
+  | .unwrapFail .. => { s with traps := true }
   | .unary _ _ a => sumExpr s a
   | .binary _ _ op l r =>
     let s := sumExpr (sumExpr s l) r
@@ -231,6 +240,9 @@ partial def primsOf : Expr → List Prim
       -- primitive so that `VecPrim.leanPrelude` is emitted
       | .vload w n .. | .vstore w n .. => [Prim.vec (.cast (Prim.wOf w) n (Prim.wOf w) n)]
       | _ => []) ++ ps.flatMap primsOfPlace ++ as.flatMap primsOf
+  | .construct _ _ as => as.flatMap primsOf
+  | .cases _ sc arms d => primsOf sc ++ arms.flatMap (primsOf ·.body) ++ (d.map primsOf).getD []
+  | .variantField _ x _ _ => primsOf x
   | _ => []
 where
   primsOfPlace : Place → List Prim
@@ -337,6 +349,37 @@ def Env.rname (env : Env) (r : String) : String := env.gname r
 /-- `R.f` accessor. -/
 def Env.accessor (env : Env) (r f : String) : String := s!"{env.rname r}.{env.fname r f}"
 
+/-- The Lean constructor name of a variant (SPEC-v3 §1.4): `Option.some`, `Result.err`,
+`E.V` (a variant named like a generated declaration is renamed). -/
+def variantLean (vn : String) : String :=
+  quoteIdent (if reservedFields.contains vn || vn == "rec" then "v_" ++ vn else vn)
+
+/-- Constructor of variant number `v` of the sum type `t`, and its number of fields. -/
+def Env.ctor (env : Env) (t : Ty) (v : Nat) : String × Nat :=
+  match t with
+  | .adt "Option" _ => if v == 0 then ("Option.none", 0) else ("Option.some", 1)
+  | .adt "Result" _ => if v == 0 then ("Result.ok", 1) else ("Result.err", 1)
+  | .adt n _ =>
+    match RecordEnv.enumDef? env.prog.datas t with
+    | some d =>
+      let vd := d.variants.getD v default
+      (s!"{env.rname n}.{variantLean vd.name}", vd.fields.length)
+    | none => (s!"{env.rname n}.«?»", 0)
+  | _ => ("«?»", 0)
+
+/-- Number of variants of a sum type. -/
+def Env.variantCount (env : Env) (t : Ty) : Nat :=
+  ((RecordEnv.enumDef? env.prog.datas t).map (·.variants.length)).getD 0
+
+/-- The pattern `C _ .. _` of variant `v` (field `k` bound to `x`, if given). -/
+def Env.ctorPat (env : Env) (t : Ty) (v : Nat) (bind : Option (Nat × String) := none) :
+    String :=
+  let (c, n) := env.ctor t v
+  let args := (List.range n).map fun i => match bind with
+    | some (k, x) => if i == k then x else "_"
+    | none => "_"
+  if args.isEmpty then c else c ++ " " ++ " ".intercalate args
+
 /-! ## Types and literals -/
 
 def wNs (w : Width) : String := s!"U{w.bits}"
@@ -350,6 +393,9 @@ partial def hasSInt : Ty → Bool
   | .sint _ => true
   | .array e _ | .slice e => hasSInt e
   | .tuple ts => ts.any hasSInt
+  -- a user enum renders its own fields (`Render` instance); Option/Result through the
+  -- generic instances, which need the payload rendered here
+  | .adt "Option" as | .adt "Result" as => as.any hasSInt
   | _ => false
 
 partial def tyStr (env : Env) : Ty → String
@@ -363,6 +409,9 @@ partial def tyStr (env : Env) : Ty → String
   | .vec l n => s!"(Vector UInt{l.bits} {n})"
   | .slice e => s!"(Array {tyStr env e})"
   | .tuple ts => "(" ++ " × ".intercalate (ts.map (tyStr env)) ++ ")"
+  | .adt "Option" [t] => s!"(Option {tyStr env t})"
+  | .adt "Result" [t, e] => s!"(Result {tyStr env e} {tyStr env t})"
+  | .adt n _ => env.rname n
 
 def litStr : Width → Nat → String
   | .w128, n => s!"({n}#128)"
@@ -381,6 +430,11 @@ partial def valueTerm (env : Env) : Value → String
     else s!"({env.rname r}.mk {" ".intercalate (fs.map (valueTerm env))})"
   | .slice e xs => s!"(#[{", ".intercalate (xs.map (valueTerm env))}] : Array {tyStr env e})"
   | .tuple xs => "(" ++ ", ".intercalate (xs.map (valueTerm env)) ++ ")"
+  | .variant t vn fs =>
+    let v := ((RecordEnv.enumDef? env.prog.datas t).bind (·.variant? vn)).map (·.1) |>.getD 0
+    let (c, _) := env.ctor t v
+    let inner := if fs.isEmpty then c else s!"{c} {" ".intercalate (fs.map (valueTerm env))}"
+    s!"(({inner}) : {tyStr env t})"
 
 /-- Components of a function result: the return type unless `Unit`, then every `&mut`
 parameter. -/
@@ -495,6 +549,10 @@ partial def renderFor (t : Ty) (x : String) : String :=
   | .tuple ts =>
     let parts := ts.zipIdx.map fun (c, k) => renderFor c (proj x k ts.length)
     s!"(\"(\" ++ \", \".intercalate [{", ".intercalate parts}] ++ \")\")"
+  | .adt "Option" [t] =>
+    s!"(match {x} with | some _y => \"Some(\" ++ {renderFor t "_y"} ++ \")\" | none => \"None\")"
+  | .adt "Result" [t, e] =>
+    s!"(match {x} with | .ok _y => \"Ok(\" ++ {renderFor t "_y"} ++ \")\" | .err _y => \"Err(\" ++ {renderFor e "_y"} ++ \")\")"
   | _ => s!"Render.render {x}"
 
 /-- One step of a place path, from the root outwards. -/
@@ -675,6 +733,24 @@ def retTuple (fc : FCtx) (v : String) : String :=
   tupleTerm ((if fc.retTy.isUnit then [] else [v]) ++ fc.mutParams.map (fc.local ·.name))
 
 mutual
+/-- `if c then t else e` of compiled parts (`c` evaluated first, one branch then). -/
+partial def iteOf (fc : FCtx) (ty : Ty) (cc ct ce : CE) : CM CE := do
+  if let (some tt, some te) := (letsTerm? ct.lines ct.term, letsTerm? ce.lines ce.term) then
+    -- inlined branch `let`s may read mutable variables: then the term is not stable
+    pure { lines := cc.lines, term := s!"(if {cc.term} then {tt} else {te})",
+           stable := cc.stable && ct.stable && ce.stable && ct.lines.isEmpty &&
+             ce.lines.isEmpty }
+  else if ty.isUnit then
+    pure { lines := cc.lines ++ [.ite cc.term ct.lines ce.lines], term := "()" }
+  else
+    let tmp ← fresh
+    let assign (b : CE) : List DoS :=
+      if diverges b.lines then b.lines else b.lines ++ [.line s!"{tmp} := {b.term}"]
+    pure { lines := cc.lines ++
+              [.line s!"let mut {tmp} : {tyStr fc.env ty} := default" true,
+               .ite cc.term (assign ct) (assign ce)],
+           term := tmp }
+
 partial def compileExpr (fc : FCtx) : Expr → CM CE
   | .lit ty n => do
     pure { term := ← litOf ty n }
@@ -756,21 +832,42 @@ partial def compileExpr (fc : FCtx) : Expr → CM CE
     let cc ← compileExpr fc c
     let ct ← compileExpr fc t
     let ce ← compileExpr fc e
-    if let (some tt, some te) := (letsTerm? ct.lines ct.term, letsTerm? ce.lines ce.term) then
-      -- inlined branch `let`s may read mutable variables: then the term is not stable
-      pure { lines := cc.lines, term := s!"(if {cc.term} then {tt} else {te})",
-             stable := cc.stable && ct.stable && ce.stable && ct.lines.isEmpty &&
-               ce.lines.isEmpty }
-    else if ty.isUnit then
-      pure { lines := cc.lines ++ [.ite cc.term ct.lines ce.lines], term := "()" }
-    else
-      let tmp ← fresh
-      let assign (b : CE) : List DoS :=
-        if diverges b.lines then b.lines else b.lines ++ [.line s!"{tmp} := {b.term}"]
-      pure { lines := cc.lines ++
-                [.line s!"let mut {tmp} : {tyStr fc.env ty} := default" true,
-                 .ite cc.term (assign ct) (assign ce)],
-             term := tmp }
+    iteOf fc ty cc ct ce
+  -- sum types (SPEC-v3 §1.4): constructors, `match` as an `if` chain on the variant, the
+  -- field of a smart-cast variant by `match`
+  | .construct ty v args => do
+    let cs ← args.mapM (compileExpr fc)
+    let (lines, ts) ← seqCEs cs
+    let (c, _) := fc.env.ctor ty v
+    let inner := if ts.isEmpty then c else s!"{c} {" ".intercalate (ts.map (·.term))}"
+    pure { lines, term := s!"(({inner}) : {tyStr fc.env ty})", stable := ts.all (·.stable) }
+  | .variantField _ x v k => do
+    let cx ← compileExpr fc x
+    let alt := if fc.env.variantCount x.ty > 1 then " | _ => default" else ""
+    pure { cx with term :=
+      s!"(match {cx.term} with | {fc.env.ctorPat x.ty v (some (k, "_f"))} => _f{alt})" }
+  | .unwrapFail ty _ => effect [] s!"(Except.error Trap.unwrap : Except Trap {tyStr fc.env ty})"
+  | .cases ty sc arms dflt => do
+    let cs ← compileExpr fc sc
+    -- the subject is evaluated once (a term that later lines could change is frozen)
+    let (fl, cs') ← freeze { cs with lines := [] }
+    let x := cs'.term
+    let n := fc.env.variantCount sc.ty
+    let cond (vs : List Nat) : String :=
+      let pats := vs.map fun v => fc.env.ctorPat sc.ty v
+      let alt := if vs.eraseDups.length < n then " | _ => false" else ""
+      s!"(match {x} with | {" | ".intercalate pats} => true{alt})"
+    let bodies ← arms.mapM fun a => compileExpr fc a.body
+    let d ← dflt.mapM (compileExpr fc)
+    let rec chain : List (CaseArm × CE) → CM CE
+      | [] => match d with
+        | some c => pure c
+        | none => pure { term := s!"(default : {tyStr fc.env ty})" }
+      | (a, b) :: rest => do
+        if rest.isEmpty && d.isNone then pure b
+        else iteOf fc ty { term := cond a.variants } b (← chain rest)
+    let r ← chain (arms.zip bodies)
+    pure { r with lines := cs.lines ++ fl ++ r.lines }
   | .block _ ss r => do
     let ls ← ss.mapM (compileStmt fc)
     let cr ← compileExpr fc r
@@ -1082,6 +1179,8 @@ partial def topoSort (names : List String) (deps : String → List String) (what
 partial def tyRecords : Ty → List String
   | .record r => [r]
   | .array e _ | .slice e => tyRecords e
+  | .adt n [] => if n == "Option" || n == "Result" then [] else [n]
+  | .adt _ as => as.flatMap tyRecords
   | _ => []
 
 /-- Lean names for all globals and record fields. -/
@@ -1664,6 +1763,23 @@ instance {α β : Type} [Render α] [RenderParts β] : Render (α × β) :=
   ⟨fun p => \"(\" ++ \", \".intercalate (RenderParts.parts p) ++ \")\"⟩
 "
 
+/-- Prelude for sum types (SPEC-v3 §1.4): `Result` (Lean's `Except` stays reserved for traps)
+and the rendering of `Option` and `Result` (§0.8 F7). -/
+def preludeAdts : String := "/-- Clever's `Result<T, E>`. -/
+inductive Result (ε α : Type) where
+  | ok (value : α)
+  | err (error : ε)
+  deriving Repr, BEq, DecidableEq
+
+instance {ε α : Type} [Inhabited α] : Inhabited (Result ε α) := ⟨.ok default⟩
+
+instance {α : Type} [Render α] : Render (Option α) :=
+  ⟨fun | some x => \"Some(\" ++ Render.render x ++ \")\" | none => \"None\"⟩
+
+instance {ε α : Type} [Render ε] [Render α] : Render (Result ε α) :=
+  ⟨fun | .ok x => \"Ok(\" ++ Render.render x ++ \")\" | .err e => \"Err(\" ++ Render.render e ++ \")\"⟩
+"
+
 /-- Prelude for contracts (v1 §6): the check of a `requires` clause. -/
 def preludeContracts : String := "/-- A `requires` clause: `false` traps `precondition failed`. -/
 @[simp] def chkReq (b : Bool) : Except Trap Unit :=
@@ -1768,12 +1884,14 @@ structure Features where
   signed    : Bool := false
   /-- `while` loops (SPEC-v2 §5): `whileNat`, `WhileFuel`, `chkMeasure`. -/
   loops     : Bool := false
+  /-- Sum types (SPEC-v3 §1): `Result` and the rendering of `Option` / `Result`. -/
+  adts      : Bool := false
   prims     : List Prim := []
 
 partial def tyHas (f : Ty → Bool) (t : Ty) : Bool :=
   f t || match t with
     | .array e _ | .slice e => tyHas f e
-    | .tuple ts => ts.any (tyHas f)
+    | .tuple ts | .adt _ ts => ts.any (tyHas f)
     | _ => false
 
 mutual
@@ -1789,6 +1907,9 @@ partial def usesSliceE : Expr → Bool
     | .ref p | .refMut p => p.viaSlice
   | .ite _ c t e => usesSliceE c || usesSliceE t || usesSliceE e
   | .block _ ss r => ss.any usesSliceS || usesSliceE r
+  | .construct _ _ as => as.any usesSliceE
+  | .cases _ sc arms d => usesSliceE sc || arms.any (usesSliceE ·.body) || (d.map usesSliceE).getD false
+  | .variantField _ x _ _ => usesSliceE x
   | _ => false
 
 partial def usesSliceS : Stmt → Bool
@@ -1818,11 +1939,14 @@ def features (p : Program) : Features :=
     records := tys.any (tyHas fun t => t matches .slice (.record _)) ||
       exprs.any (foldExpr (fun b e => b || exprRecords e) false)
     signed := tys.any (tyHas (·.isSInt)) ||
-      p.datas.any (·.fields.any fun f => tyHas (·.isSInt) f.ty) ||
+      p.datas.any (fun d => (d.fields ++ d.variants.flatMap (·.fields)).any fun f =>
+        tyHas (·.isSInt) f.ty) ||
       exprs.any (foldExpr (fun b e => b || tyHas (·.isSInt) e.ty ||
         (match e with | .cast _ .checked _ => true | _ => false)) false)
     prims := (exprs.flatMap primsOf).eraseDups
-    loops := exprs.any hasWhile }
+    loops := exprs.any hasWhile
+    adts := p.datas.any (·.isEnum) || tys.any (tyHas (·.isAdt)) ||
+      exprs.any (foldExpr (fun b e => b || tyHas (·.isAdt) e.ty) false) }
 where
   hasWhile (e : Expr) : Bool :=
     foldExpr (fun b e => b || match e with
@@ -1898,6 +2022,28 @@ def emitRecord (env : Env) (d : DataDef) : String :=
   s!"/-- Clever: `data {d.name}(…)` -/\nstructure {rn} where\n" ++ String.join fields ++
     "  deriving Repr, BEq, DecidableEq, Inhabited\n\n" ++
     s!"instance : Render {rn} where\n  render r := {renderBody}\n"
+
+/-- `enum E` ↦ `inductive E` with one constructor per variant, and its rendering
+(SPEC-v3 §1.4, §0.8 F7). -/
+def emitEnum (env : Env) (d : DataDef) : String :=
+  let rn := env.rname d.name
+  -- variants with fields first: Lean's runtime gives a constructor with fields a small
+  -- tag (at most 244), the order of constructors means nothing else here
+  let ordered := d.variants.filter (!·.fields.isEmpty) ++ d.variants.filter (·.fields.isEmpty)
+  let ctors := ordered.map fun v =>
+    let args := v.fields.map fun f => tyStr env f.ty ++ " → "
+    s!"  | {variantLean v.name} : {String.join args}{rn}\n"
+  let renders := d.variants.map fun v =>
+    let xs := (List.range v.fields.length).map fun i => s!"_x{i}"
+    let pat := if xs.isEmpty then s!".{variantLean v.name}" else s!".{variantLean v.name} {" ".intercalate xs}"
+    let body := if xs.isEmpty then s!"\"{d.name}.{v.name}\""
+      else
+        let parts := (v.fields.zip xs).map fun (f, x) => renderFor f.ty x
+        s!"\"{d.name}.{v.name}(\" ++ \", \".intercalate [{", ".intercalate parts}] ++ \")\""
+    s!"    | {pat} => {body}\n"
+  s!"/-- Clever: `enum {d.name}` -/\ninductive {rn} where\n" ++ String.join ctors ++
+    "  deriving Repr, BEq, DecidableEq, Inhabited\n\n" ++
+    s!"instance : Render {rn} where\n  render\n" ++ String.join renders
 
 /-- Can a record be decoded from bytes (a plain record, v2 §4.3)? -/
 partial def codecTy (env : Env) : Ty → Bool
@@ -1976,9 +2122,11 @@ def modelParts (p : Core.Program) (moduleName : String) : Except String ModelPar
   let p : Core.Program := { p with funcs := p.funcs ++ p.ctFuncs.map (·.2) }
   let (env, funcs) ← buildEnv p moduleName
   let recOrder ← topoSort (p.datas.map (·.name))
-    (fun r => ((p.findData? r).map (·.fields.flatMap (tyRecords ·.ty))).getD []) "record"
+    (fun r => ((p.findData? r).map fun d =>
+      (d.fields ++ d.variants.flatMap (·.fields)).flatMap (tyRecords ·.ty)).getD []) "record"
   let feat := features p
   let records := recOrder.filterMap p.findData? |>.map fun d =>
+    if d.isEnum then emitEnum env d else
     emitRecord env d ++
       (if feat.records && codecTy env (.record d.name) then "
 " ++ emitCodec env d else "")
@@ -2023,10 +2171,17 @@ def modelParts (p : Core.Program) (moduleName : String) : Except String ModelPar
     (prelude.replace "| overlap | measure\n  deriving" "| overlap | measure | recMeasure\n  deriving").replace
       ".measure => \"loop measure did not decrease\"\n"
       ".measure => \"loop measure did not decrease\"\n  | .recMeasure => \"recursion measure did not decrease\"\n"
+  -- SPEC-v3 §1.4: `Trap.unwrap` only in models of programs with sum types (likewise)
+  let prelude := if !feat.adts then prelude else
+    (prelude.replace "\n  deriving Repr, BEq, DecidableEq, Inhabited\n\ndef Trap.toString"
+      "\n  | unwrap\n  deriving Repr, BEq, DecidableEq, Inhabited\n\ndef Trap.toString").replace
+      ".measure => \"loop measure did not decrease\"\n"
+      ".measure => \"loop measure did not decrease\"\n  | .unwrap => \"unwrapped an empty value\"\n"
   let prelude := prelude ++
     (if feat.contracts then "\n" ++ preludeContracts else "") ++
     (if feat.signed then "\n" ++ preludeSigned else "") ++
     (if feat.loops then "\n" ++ preludeWhile else "") ++
+    (if feat.adts then "\n" ++ preludeAdts else "") ++
     (if feat.tuples then "\n" ++ preludeTuples else "") ++
     (if feat.slices then "\n" ++ preludeSlices else "") ++
     (if feat.records then "\n" ++ preludeRecords else "") ++

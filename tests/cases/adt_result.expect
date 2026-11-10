@@ -1,0 +1,58 @@
+>>> parseCode 875770417 0 4
+1234
+>>> parseCode 875770417 0 0
+100001
+>>> parseCode 875770417 0 5
+102005
+>>> parseCode 875770417 0 3
+123
+>>> parseCode 875575857 0 4
+104058
+>>> parseCode 875575857 0 1
+1
+>>> parseCode 875770417 4294967295 8
+102008
+>>> parseCode 960051513 0 4
+9999
+>>> sumTwoCode 12849 13363 2 2
+46
+>>> sumTwoCode 12849 13363 2 0
+4000000000
+>>> sumTwoCode 12849 875575857 0 4
+4000000000
+>>> sumTwoCode 12849 875575857 2 4
+4000000000
+>>> bang 12849 2
+12
+>>> bang 12849 0
+trap: unwrapped an empty value
+>>> methods 12849 2
+1201
+>>> methods 0 2
+510
+>>> inRecord 12849 2
+15
+>>> inRecord 12849 9
+0
+>>> eqRes 12849 2 12849 2
+true
+>>> eqRes 12849 2 13363 2
+false
+>>> eqRes 0 0 1 0
+true
+>>> eqRes 0 5 0 6
+false
+>>> eqRes 0 5 0 5
+true
+>>> eqRes 875575857 4 875575857 3
+true
+>>> eqRes 12849 2 0 0
+false
+>>> showParse 12849 2
+Ok(12)
+>>> showParse 12849 7
+Err(ParseError.TooLong(7))
+>>> showParse 65 1
+Err(ParseError.BadDigit(0, 65))
+>>> showParse 1 0
+Err(ParseError.Empty)

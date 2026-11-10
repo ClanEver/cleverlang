@@ -363,6 +363,25 @@ partial def exprCore (e : Expr) : M (Expr × Labels) := do
       -- the range starts and lengths of two views decide a branch (v2 §4.2)
       if (List.range 4).any (sec ∘ al) then reject "no secret addresses" "secret view offset"
       pure (e', .pub)
+  -- sum types (SPEC-v3 §1): every field of a variant is public (Elab rejects `Secret` in a
+  -- variant field), so the tag a `when` branches on is public
+  | .construct t v args =>
+    let rs ← args.mapM expr
+    if rs.any (sec ·.2) then
+      reject "no leak by typing" "secret value for a field of an enum variant (enum fields are public)"
+    pure (.construct t v (rs.map (·.1)), .pub)
+  | .cases t s arms d =>
+    let (s', _) ← expr s
+    let arms' ← arms.mapM fun a => do
+      let (b, l) ← expr a.body
+      pure (CaseArm.mk a.variants b, l)
+    let d' ← d.mapM expr
+    let l := (arms'.map (·.2) ++ d'.toList.map (·.2)).foldl join .pub
+    pure (.cases t s' (arms'.map (·.1)) (d'.map (·.1)), norm t l)
+  | .variantField t x v k =>
+    let (x', _) ← expr x
+    pure (.variantField t x' v k, .pub)
+  | .unwrapFail .. => pure (e, .pub)
 
 partial def place (p : Place) : M (Place × Labels) := do
   match p with

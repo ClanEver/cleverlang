@@ -1,0 +1,1 @@
+err_adt_field_no_cast.clv:4:20: cannot read field `x` of E without a smart cast: match it first (`when (e) { is .. -> .. }` or `if (e is ..)`)

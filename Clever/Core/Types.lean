@@ -97,6 +97,10 @@ inductive Ty where
   | slice (elem : Ty)
   /-- `(T1, ..., Tn)` (v1 §4): only the result type of a function or builtin. -/
   | tuple (elems : List Ty)
+  /-- A sum type (SPEC-v3 §1): a user `enum E` (`args = []`), or the built-in generic enums
+  `Option<T>` (`adt "Option" [T]`, written `T?`) and `Result<T, E>`
+  (`adt "Result" [T, E]`). Its definition is `RecordEnv.enumDef?`. -/
+  | adt (name : String) (args : List Ty)
   deriving Repr, BEq, Inhabited, Hashable
 
 namespace Ty
@@ -144,10 +148,27 @@ def isScalar : Ty → Bool
   | .bool | .uint _ | .sint _ | .unit => true
   | _ => false
 
-/-- Aggregates live in memory in Flow: arrays and records. -/
+/-- Aggregates live in memory in Flow: arrays, records and enums. -/
 def isAggregate : Ty → Bool
-  | .array .. | .record _ => true
+  | .array .. | .record _ | .adt .. => true
   | _ => false
+
+def isAdt : Ty → Bool
+  | .adt .. => true
+  | _ => false
+
+/-- `T?` / `Option<T>`: the payload type. -/
+def option? : Ty → Option Ty
+  | .adt "Option" [t] => some t
+  | _ => none
+
+/-- `Result<T, E>`: the two payload types. -/
+def result? : Ty → Option (Ty × Ty)
+  | .adt "Result" [t, e] => some (t, e)
+  | _ => none
+
+def option (t : Ty) : Ty := .adt "Option" [t]
+def result (t e : Ty) : Ty := .adt "Result" [t, e]
 
 def isVec : Ty → Bool
   | .vec .. => true
@@ -189,6 +210,9 @@ partial def toString : Ty → String
   | .vec l n => s!"Vec<{l.typeName}, {n}>"
   | .slice e => s!"Slice<{toString e}>"
   | .tuple ts => "(" ++ ", ".intercalate (ts.map toString) ++ ")"
+  | .adt "Option" [t] => toString t ++ "?"
+  | .adt n [] => n
+  | .adt n as => n ++ "<" ++ ", ".intercalate (as.map toString) ++ ">"
 
 instance : ToString Ty := ⟨toString⟩
 
@@ -227,12 +251,46 @@ structure FieldDef where
   labels : Labels := .pub
   deriving Repr, BEq, Inhabited
 
+/-- One variant of an enum (SPEC-v3 §1.2): its fields in declaration order, and the
+discriminant stored in the tag. -/
+structure VariantDef where
+  name   : String
+  fields : List FieldDef := []
+  discr  : Nat
+  deriving Repr, BEq, Inhabited
+
 /-- A resolved `data` declaration. Field order is declaration order (also the memory order
-and the positional-construction order). -/
+and the positional-construction order). An `enum` (SPEC-v3 §1) is a `DataDef` with
+`isEnum = true`, no fields and its `variants` (the enum and record namespaces are one). -/
 structure DataDef where
   name   : String
   fields : List FieldDef
+  isEnum : Bool := false
+  variants : List VariantDef := []
+  /-- The declared repr type (`enum E: U8 { .. }`), if any. -/
+  repr : Option Width := none
   deriving Repr, BEq, Inhabited
+
+namespace VariantDef
+
+def field? (v : VariantDef) (f : String) : Option (Nat × Ty) :=
+  (v.fields.zipIdx.find? (·.1.name == f)).map fun (fd, i) => (i, fd.ty)
+
+end VariantDef
+
+namespace DataDef
+
+/-- The tag width (SPEC-v3 §1.3): the repr width if declared, else `U8` for at most 256
+variants, else `U16`. -/
+def tagWidth (d : DataDef) : Width :=
+  match d.repr with
+  | some w => w
+  | none => if d.variants.length ≤ 256 then .w8 else .w16
+
+def variant? (d : DataDef) (v : String) : Option (Nat × VariantDef) :=
+  (d.variants.zipIdx.find? (·.1.name == v)).map fun (vd, i) => (i, vd)
+
+end DataDef
 
 namespace DataDef
 
@@ -252,6 +310,23 @@ abbrev RecordEnv := List DataDef
 
 def RecordEnv.find? (env : RecordEnv) (name : String) : Option DataDef :=
   List.find? (·.name == name) env
+
+/-- The definition of a sum type: a user enum, or `Option<T>` (`None`, `Some(val value: T)`)
+and `Result<T, E>` (`Ok(val value: T)`, `Err(val error: E)`) instantiated at their
+arguments (SPEC-v3 §0.7: the built-in generic enums). -/
+def RecordEnv.enumDef? (env : RecordEnv) : Ty → Option DataDef
+  | .adt "Option" [t] =>
+    let none_ : VariantDef := { name := "None", discr := 0 }
+    let some_ : VariantDef := { name := "Some", fields := [⟨"value", t, .pub⟩], discr := 1 }
+    some { name := "Option", fields := [], isEnum := true, variants := [none_, some_] }
+  | .adt "Result" [t, e] =>
+    let ok : VariantDef := { name := "Ok", fields := [⟨"value", t, .pub⟩], discr := 0 }
+    let err : VariantDef := { name := "Err", fields := [⟨"error", e, .pub⟩], discr := 1 }
+    some { name := "Result", fields := [], isEnum := true, variants := [ok, err] }
+  | .adt n [] => match env.find? n with
+    | some d => if d.isEnum then some d else none
+    | none => none
+  | _ => none
 
 /-! ## Memory layout
 
@@ -283,6 +358,21 @@ partial def Ty.sizeOf (env : RecordEnv) : Ty → Nat
         let fa := Ty.alignOf env f.ty
         (alignUp off fa + Ty.sizeOf env f.ty, max al fa)) (0, 1)
       alignUp end_ al
+  | t@(.adt ..) =>
+    match env.enumDef? t with
+    | none => 0
+    | some d =>
+      -- SPEC-v3 §1.3: tag at 0, payload at `alignUp(t, a)`, each variant laid out like a
+      -- record from there; size `alignUp(p + max payload, max(t, a))`
+      let tw := d.tagWidth.bytes
+      let a := d.variants.foldl (fun al v => v.fields.foldl (fun al f =>
+        max al (Ty.alignOf env f.ty)) al) 1
+      let p := alignUp tw a
+      let payload := d.variants.foldl (fun m v =>
+        let end_ := v.fields.foldl (fun off f =>
+          alignUp off (Ty.alignOf env f.ty) + Ty.sizeOf env f.ty) 0
+        max m end_) 0
+      alignUp (p + payload) (max tw a)
 
 /-- Alignment (bytes) of type `t`. -/
 partial def Ty.alignOf (env : RecordEnv) : Ty → Nat
@@ -296,7 +386,26 @@ partial def Ty.alignOf (env : RecordEnv) : Ty → Nat
     match env.find? r with
     | none => 1
     | some d => d.fields.foldl (fun al f => max al (Ty.alignOf env f.ty)) 1
+  | t@(.adt ..) =>
+    match env.enumDef? t with
+    | none => 1
+    | some d => d.variants.foldl (fun al v => v.fields.foldl (fun al f =>
+        max al (Ty.alignOf env f.ty)) al) d.tagWidth.bytes
 end
+
+/-- Byte offset of the payload of an enum (SPEC-v3 §1.3). -/
+def payloadOffset (env : RecordEnv) (d : DataDef) : Nat :=
+  let a := d.variants.foldl (fun al v => v.fields.foldl (fun al f =>
+    max al (Ty.alignOf env f.ty)) al) 1
+  alignUp d.tagWidth.bytes a
+
+/-- Byte offsets (from the start of the enum) of every field of variant `v`. -/
+def variantFieldOffsets (env : RecordEnv) (d : DataDef) (v : VariantDef) : List Nat :=
+  let p := payloadOffset env d
+  let (_, offs) := v.fields.foldl (fun (off, acc) f =>
+    let o := alignUp off (Ty.alignOf env f.ty)
+    (o + Ty.sizeOf env f.ty, acc ++ [o])) (0, [])
+  offs.map (p + ·)
 
 /-- Byte offsets of every field of record `d`, in declaration order. -/
 def fieldOffsets (env : RecordEnv) (d : DataDef) : List Nat :=
@@ -328,6 +437,8 @@ inductive Value where
   | slice (elemTy : Ty) (elems : List Value)
   /-- A tuple result (v1 §4). -/
   | tuple (elems : List Value)
+  /-- A value of a sum type `ty` (SPEC-v3 §1): variant `variant`, its fields in order. -/
+  | variant (ty : Ty) (variant : String) (fields : List Value)
   deriving Repr, BEq, Inhabited
 
 namespace Value
@@ -342,6 +453,7 @@ def ty : Value → Ty
   | .record n _ => .record n
   | .slice e _ => .slice e
   | .tuple xs => .tuple (xs.map ty)
+  | .variant t _ _ => t
 
 /-- Does the value fit the type (widths in range, array lengths, record field types)? -/
 partial def hasType (env : RecordEnv) : Value → Ty → Bool
@@ -357,6 +469,13 @@ partial def hasType (env : RecordEnv) : Value → Ty → Bool
           (fs.zip d.fields).all (fun (v, f) => hasType env v f.ty)
   | .slice e xs, .slice e' => e == e' && xs.all (hasType env · e)
   | .tuple xs, .tuple ts => xs.length == ts.length && (xs.zip ts).all fun (v, t) => hasType env v t
+  | .variant t vn fs, t' =>
+    t == t' && match env.enumDef? t with
+      | none => false
+      | some d => match d.variant? vn with
+        | none => false
+        | some (_, vd) => fs.length == vd.fields.length &&
+            (fs.zip vd.fields).all (fun (v, f) => hasType env v f.ty)
   | _, _ => false
 
 /-- The zero value of a type (`false`, `0`, `()`, arrays/records of zeros). -/
@@ -373,6 +492,12 @@ partial def zero (env : RecordEnv) : Ty → Value
   | .vec .. => .unit
   | .slice e => .slice e []
   | .tuple ts => .tuple (ts.map (zero env))
+  | t@(.adt ..) =>
+    match env.enumDef? t with
+    | some d => match d.variants.head? with
+      | some v => .variant t v.name (v.fields.map (zero env ·.ty))
+      | none => .variant t "" []
+    | none => .variant t "" []
 
 /-- Surface-like rendering: `true`, `42`, `()`, `[1, 2]`, `R(1, 2)`. Used by `clever run`
 output and test expectations, so keep it stable. -/
@@ -385,6 +510,13 @@ partial def render : Value → String
   | .record n fs => n ++ "(" ++ ", ".intercalate (fs.map render) ++ ")"
   | .slice _ xs => "[" ++ ", ".intercalate (xs.map render) ++ "]"
   | .tuple xs => "(" ++ ", ".intercalate (xs.map render) ++ ")"
+  | .variant t v fs =>
+    -- SPEC-v3 §0.8 F7: `E.V`, `E.V(a, b)`; `Some(x)`, `None`, `Ok(x)`, `Err(e)` unprefixed
+    let pre := match t with
+      | .adt "Option" _ | .adt "Result" _ => v
+      | .adt n _ => n ++ "." ++ v
+      | _ => v
+    if fs.isEmpty then pre else pre ++ "(" ++ ", ".intercalate (fs.map render) ++ ")"
 
 instance : ToString Value := ⟨render⟩
 

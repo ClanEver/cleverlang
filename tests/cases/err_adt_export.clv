@@ -1,0 +1,5 @@
+// Enums are not yet accepted at an export boundary, where their tags must be validated
+// (SPEC-v3 §1.3); until then this is an error, never an unchecked value.
+enum E { A, B }
+
+export fun f(e: E): U32 = 0u32

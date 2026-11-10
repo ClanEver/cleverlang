@@ -1,0 +1,2 @@
+// `T??` is an error; `Option<Option<T>>` is allowed (SPEC-v3 §1.2).
+fun f(x: U32??): U32 = 0u32

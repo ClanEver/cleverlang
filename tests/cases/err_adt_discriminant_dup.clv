@@ -1,0 +1,2 @@
+// Discriminants are distinct (SPEC-v3 §1.2).
+enum P: U16 { A = 7, B = 7 }

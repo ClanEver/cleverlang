@@ -367,6 +367,18 @@ def fieldOffs (rname : String) : M (List Nat) := do
 def fieldOff (rname : String) (idx : Nat) : M Nat := do
   pure ((← fieldOffs rname).getD idx 0)
 
+/-- The definition of a sum type (SPEC-v3 §1.3). -/
+def enumDef (t : Ty) : M Core.DataDef := do
+  match (← read).env.enumDef? t with
+  | some d => pure d
+  | none => fail s!"unknown enum {t}"
+
+/-- Byte offset of field `k` of variant number `v` of the sum type `t`. -/
+def variantFieldOff (t : Ty) (v k : Nat) : M Nat := do
+  let d ← enumDef t
+  let some vd := d.variants[v]? | fail s!"{t} has no variant number {v}"
+  pure ((Core.variantFieldOffsets (← read).env d vd).getD k 0)
+
 def loadTy (t : Ty) (a : Addr) : M (Option Operand) := do
   match valTy? t with
   | some (.bv w) =>
@@ -454,7 +466,10 @@ partial def pureE : Core.Expr → Bool
   | .prim _ _ as | .tuple _ as => as.all pureE
   | .ofPlace _ p => placePure p
   | .sliceOp _ _ op ps as _ => !op.writes && ps.all placePure && as.all pureE
-  | .call .. | .block .. => false
+  | .construct _ _ as => as.all pureE
+  | .variantField _ x _ _ => pureE x
+  | .unwrapFail .. => true
+  | .call .. | .block .. | .cases .. => false
 
 partial def placePure : Core.Place → Bool
   | .var .. | .const .. => true
@@ -797,6 +812,54 @@ partial def scalar (e : Core.Expr) : M (Option Operand) := do
     | .val o => pure o
     | .slot id _ => pure (some (.local id))
   | .sliceOp _ pos op places args chk => atSite pos (exprText 4 e) (sliceOp op places args chk)
+  | .construct .. => fail "aggregate expression in scalar position"
+  | .variantField t x v k =>
+    let a ← aggPtr x
+    loadTy t (addOffset a (← variantFieldOff x.ty v k))
+  | .unwrapFail t _ =>
+    trapNow .unwrap
+    dummy t
+  | .cases t scrut arms dflt =>
+    if t.isUnit then
+      casesChain scrut arms dflt fun b => do let _ ← scalar b
+      pure none
+    else
+      let s ← fresh (← vtyOf t) "when" true
+      casesChain scrut arms dflt fun b => do emit (.mov s (← need (← scalar b)))
+      pure (some (.local s))
+
+/-- `when` on a sum type (SPEC-v3 §1.4): load the tag once, then an `ite` chain in arm order;
+the last arm of an exhaustive `when` (no `default`) is taken without a test. `body` lowers
+an arm body into the current block. -/
+partial def casesChain (scrut : Core.Expr) (arms : List Core.CaseArm)
+    (dflt : Option Core.Expr) (body : Core.Expr → M Unit) : M Unit := do
+  let d ← enumDef scrut.ty
+  let tw := wOf d.tagWidth
+  let a ← aggPtr scrut
+  let tag ← fresh (.bv tw) "tag"
+  emit (.load tag tw a)
+  casesArms d tw tag arms dflt body
+
+partial def casesArms (d : Core.DataDef) (tw : W) (tag : LocalId) (arms : List Core.CaseArm)
+    (dflt : Option Core.Expr) (body : Core.Expr → M Unit) : M Unit := do
+  match arms with
+  | [] => match dflt with
+    | some e => body e
+    | none => trapNow .unreachable
+  | arm :: rest =>
+    if rest.isEmpty && dflt.isNone then body arm.body
+    else
+      let mut c : Option Operand := none
+      for v in arm.variants do
+        let discr := ((d.variants[v]?).map (·.discr)).getD 0
+        let cv ← bin .eq tw (.local tag) (.imm tw discr) "is"
+        c ← match c with
+          | none => pure (some cv)
+          | some c0 => some <$> bin .or .w1 c0 cv "is"
+      let cond ← need c
+      let (_, tb) ← collect (body arm.body)
+      let (_, eb) ← collect (casesArms d tw tag rest dflt body)
+      emit (.ite cond tb eb)
 
 /-- Apply a primitive: one fresh temp per result. -/
 partial def primE (p : Prim) (args : List Core.Expr) : M (List Operand) := do
@@ -1204,6 +1267,12 @@ partial def aggPtr (e : Core.Expr) : M Addr := do
     let a ← aggPtr recv
     pure (addOffset a (← fieldOff rname idx))
   | .index _ _ arr idx chk => elemAddr arr idx chk
+  | .variantField _ x v k =>
+    let a ← aggPtr x
+    pure (addOffset a (← variantFieldOff x.ty v k))
+  | .unwrapFail t _ =>
+    trapNow .unwrap
+    pure { base := ← allocaTy t "dead" }
   | .ofPlace _ pl =>
     -- an aggregate behind a slice (an element of a record slice, v2 §4.4)
     let .mem a ← placeLoc pl | fail "aggregate place that is not in memory"
@@ -1220,7 +1289,7 @@ partial def aggPtr (e : Core.Expr) : M Addr := do
 may be built in place, e.g. passed as a callee's `sret`). -/
 partial def aggInto (e : Core.Expr) (dst : Addr) (isFresh : Bool) : M Unit := do
   match e with
-  | .var .. | .const .. | .field .. | .index .. | .ofPlace .. =>
+  | .var .. | .const .. | .field .. | .index .. | .ofPlace .. | .variantField .. =>
     let src ← aggPtr e
     let n ← sizeOf e.ty
     if n > 0 then emit (.memcpy dst src n)
@@ -1236,6 +1305,31 @@ partial def aggInto (e : Core.Expr) (dst : Addr) (isFresh : Bool) : M Unit := do
       elemInto fe (addOffset dst (k * sz)) isFresh
       k := k + 1
   | .arrayRepeat _ elem n => repeatInto elem n dst isFresh
+  | .construct t v fields =>
+    -- SPEC-v3 §1.3: the fields left to right, then the object: zero, tag, fields (every byte
+    -- not of the variant's fields is zero)
+    let d ← enumDef t
+    let some vd := d.variants[v]? | fail s!"{t} has no variant number {v}"
+    let offs := Core.variantFieldOffsets (← read).env d vd
+    let size ← sizeOf t
+    if fields.all fun f => pureE f && !f.ty.isAggregate then
+      let vs ← fields.mapM scalar
+      emit (.memset dst 0 size)
+      let tw := wOf d.tagWidth
+      emit (.store tw dst (.imm tw vd.discr))
+      for ((fe, o), v) in (fields.zip offs).zip vs do storeTy fe.ty (addOffset dst o) v
+    else
+      -- build in a fresh temporary so that a field reading `dst` sees its old value
+      let tmp ← allocaTy t "enm"
+      let ta : Addr := { base := tmp }
+      -- the temporary is reused when this point runs again (a loop): zero it each time
+      emit (.memset ta 0 size)
+      for (fe, o) in fields.zip offs do elemInto fe (addOffset ta o) true
+      let tw := wOf d.tagWidth
+      emit (.store tw ta (.imm tw vd.discr))
+      if size > 0 then emit (.memcpy dst ta size)
+  | .cases _ scrut arms dflt => casesChain scrut arms dflt fun b => aggInto b dst isFresh
+  | .unwrapFail .. => trapNow .unwrap
   | .call t _ callee args =>
     if isFresh then
       let _ ← callE t callee args (some dst)
@@ -1829,7 +1923,7 @@ partial def writeValue (env : RecordEnv) (buf : Array UInt8) (off : Nat) (v : Va
     | some d =>
       (fs.zip (Core.fieldOffsets env d)).foldl (fun b (x, o) => writeValue env b (off + o) x) buf
   -- never the value of a `const`
-  | .slice .. | .tuple .. => buf
+  | .slice .. | .tuple .. | .variant .. => buf
 
 def constSeg (env : RecordEnv) (c : Core.Const) : DataSeg :=
   let size := Core.Ty.sizeOf env c.ty

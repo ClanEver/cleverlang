@@ -1,0 +1,1 @@
+err_adt_smartcast_var.clv:8:15: smart cast impossible: e is mutable; bind it with val first

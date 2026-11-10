@@ -1,0 +1,10 @@
+// Smart casts apply only to names that cannot change (SPEC-v3 §1.2).
+enum E { A, B(val x: U32) }
+
+fun f(k: U32): U32 {
+  var e = E.B(k)
+  when (e) {
+    E.A -> 0u32
+    is E.B -> e.x
+  }
+}

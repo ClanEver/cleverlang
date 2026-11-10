@@ -1,0 +1,9 @@
+// `?.` is defined only on `T?`; on a Result the message suggests `(e?).f` (SPEC-v3 §1.2).
+data P(val x: U32)
+
+fun g(k: U32): Result<P, U8> = if (k == 0u32) Err(1u8) else Ok(P(k))
+
+fun f(k: U32): Result<U32, U8> {
+  val v = g(k)?.x
+  return Ok(0u32)
+}

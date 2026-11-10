@@ -1,0 +1,1 @@
+err_adt_unreachable_else.clv:7:11: unreachable `else`: every variant is already covered

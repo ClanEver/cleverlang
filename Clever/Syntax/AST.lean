@@ -43,10 +43,12 @@ inductive TypeExpr where
   | intArg (pos : Pos) (value : Nat)
   /-- `(T1, ..., Tn)`: a tuple, only as a result type (v1 §4). -/
   | tuple (pos : Pos) (elems : List TypeExpr)
+  /-- `T?`: `Option<T>` (SPEC-v3 §1.2). -/
+  | optional (pos : Pos) (inner : TypeExpr)
   deriving Repr, BEq, Inhabited
 
 def TypeExpr.pos : TypeExpr → Pos
-  | .named p _ | .array p _ _ | .app p _ _ | .intArg p _ | .tuple p _ => p
+  | .named p _ | .array p _ _ | .app p _ _ | .intArg p _ | .tuple p _ | .optional p _ => p
 
 /-- Unary operators: `-e` (negation), `!e` (logical not), `~e` (bitwise not). -/
 inductive UnOp where
@@ -133,6 +135,33 @@ inductive Expr where
   /-- `Vec<T, N>(args)` (`method = none`) and `Vec<T, N>.method(args)` (v1 §7). -/
   | vecCons (pos : Pos) (lane : TypeExpr) (lanes : TypeExpr) (method : Option String)
       (args : List Arg)
+  /-- `null` (SPEC-v3 §1.2): `None` of the expected `T?`. -/
+  | null (pos : Pos)
+  /-- `recv?.name` (`args = none`) or `recv?.name(args)`. -/
+  | safeMember (pos : Pos) (recv : Expr) (name : String) (args : Option (List Arg))
+  /-- `l ?: r`. -/
+  | elvis (pos : Pos) (lhs rhs : Expr)
+  /-- Postfix `e?`: propagate `Err` / `null` to the caller. -/
+  | tryE (pos : Pos) (e : Expr)
+  /-- Postfix `e!!`: the value, or the trap `unwrap`. -/
+  | unwrap (pos : Pos) (e : Expr)
+  /-- `e is Q` / `e !is Q` (`Q` a qualified variant name such as `E.V` or `Some`). -/
+  | isE (pos : Pos) (e : Expr) (negated : Bool) (qual : String)
+  /-- `when (subj) { pats -> body ... else -> e }` (SPEC-v3 §1.2). -/
+  | whenS (pos : Pos) (subj : Expr) (arms : List WhenSArm) (elseB : Option Expr)
+
+/-- One pattern of a `when` with a subject. -/
+inductive WhenPat where
+  /-- A unit variant, `null`/`None`, or a constant written as a (qualified) name. -/
+  | name (pos : Pos) (qual : String)
+  /-- `is Q`: a payload variant; smart-casts the subject in the arm. -/
+  | isV (pos : Pos) (qual : String)
+  /-- An integer or Bool literal (possibly negated). -/
+  | lit (e : Expr)
+
+/-- `p1, p2 -> body`. -/
+inductive WhenSArm where
+  | mk (pos : Pos) (pats : List WhenPat) (body : Expr)
 
 /-- A call argument: positional (`name = none`) or named (`f = e`). -/
 inductive Arg where
@@ -181,8 +210,8 @@ inductive Stmt where
   | lanesFor (pos forPos : Pos) (var : String) (ty : Option TypeExpr) (lo hi : Expr) (body : List Stmt)
 end
 
-deriving instance Repr for Expr, Arg, WhenArm, ChunkSrc, LValue, Stmt
-deriving instance BEq for Expr, Arg, WhenArm, ChunkSrc, LValue, Stmt
+deriving instance Repr for Expr, WhenPat, WhenSArm, Arg, WhenArm, ChunkSrc, LValue, Stmt
+deriving instance BEq for Expr, WhenPat, WhenSArm, Arg, WhenArm, ChunkSrc, LValue, Stmt
 
 instance : Inhabited Expr := ⟨.unitLit {}⟩
 instance : Inhabited Arg := ⟨.mk {} none default⟩
@@ -195,7 +224,16 @@ def Expr.pos : Expr → Pos
   | .intLit p .. | .boolLit p .. | .unitLit p | .ident p .. | .unary p .. | .binary p ..
   | .call p .. | .methodCall p .. | .field p .. | .index p .. | .ifE p .. | .whenE p ..
   | .block p .. | .arrayLit p .. | .arrayRepeat p .. | .tuple p .. | .tupleField p ..
-  | .vecCons p .. => p
+  | .vecCons p .. | .null p | .safeMember p .. | .elvis p .. | .tryE p .. | .unwrap p ..
+  | .isE p .. | .whenS p .. => p
+
+def WhenSArm.pos : WhenSArm → Pos | .mk p _ _ => p
+def WhenSArm.pats : WhenSArm → List WhenPat | .mk _ ps _ => ps
+def WhenSArm.body : WhenSArm → Expr | .mk _ _ b => b
+
+def WhenPat.pos : WhenPat → Pos
+  | .name p _ | .isV p _ => p
+  | .lit e => e.pos
 
 def Arg.pos : Arg → Pos | .mk p _ _ => p
 def Arg.name : Arg → Option String | .mk _ n _ => n
@@ -310,6 +348,22 @@ structure DataDecl where
   fields : List FieldDecl
   deriving Repr, BEq, Inhabited
 
+/-- One variant of an `enum`: `Name`, `Name(val f: T, ...)`, `Name = 3`. -/
+structure VariantDecl where
+  pos    : Pos
+  name   : String
+  fields : List FieldDecl := []
+  discr  : Option Nat := none
+  deriving Repr, BEq, Inhabited
+
+/-- `enum Name(: Repr)? { V1, V2(val f: T), ... }` (SPEC-v3 §1.1). -/
+structure EnumDecl where
+  pos      : Pos
+  name     : String
+  repr     : Option TypeExpr := none
+  variants : List VariantDecl
+  deriving Repr, BEq, Inhabited
+
 /-- `instance X = Name(e1, ..., ek)` (v2 §3.1). -/
 structure InstanceDecl where
   pos       : Pos
@@ -330,15 +384,17 @@ inductive Decl where
   declarations. -/
   | module (pos : Pos) (name : String) (params : List Param) (decls : List Decl)
   | inst (d : InstanceDecl)
+  /-- `enum E { .. }` (SPEC-v3 §1). -/
+  | enum (d : EnumDecl)
   deriving Repr, BEq, Inhabited
 
 def Decl.name : Decl → String
   | .const d => d.name | .data d => d.name | .func d => d.name | .law d => d.name
-  | .module _ n .. => n | .inst d => d.name
+  | .module _ n .. => n | .inst d => d.name | .enum d => d.name
 
 def Decl.pos : Decl → Pos
   | .const d => d.pos | .data d => d.pos | .func d => d.pos | .law d => d.pos
-  | .module p .. => p | .inst d => d.pos
+  | .module p .. => p | .inst d => d.pos | .enum d => d.pos
 
 /-- A parsed `.clv` file: declarations in source order (declarations may refer to later ones). -/
 structure Program where

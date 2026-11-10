@@ -1,0 +1,7 @@
+// `when` on an enum must cover every variant or have an `else` (SPEC-v3 §1.2).
+enum E { A, B, C(val x: U8) }
+
+fun f(e: E): U32 = when (e) {
+  E.A -> 1u32
+  is E.C -> 2u32
+}

@@ -80,6 +80,9 @@ partial def evE : Expr → List Ev
   | .sliceOp _ _ op ps as _ =>
     (if op.writes then (ps.head?.map fun p => [Ev.write p.root]).getD [] else []) ++
     ps.flatMap evP ++ as.flatMap evE
+  | .construct _ _ as => as.flatMap evE
+  | .cases _ s arms d => evE s ++ arms.flatMap (evE ·.body) ++ (d.map evE).getD []
+  | .variantField _ x _ _ => evE x
   | _ => []
 
 partial def evP : Place → List Ev
@@ -193,6 +196,11 @@ partial def rwE (e : Expr) : M Expr := do
   | .tuple t es => pure (.tuple t (← es.mapM rwE))
   | .ofPlace t p => pure (.ofPlace t (← rwP p))
   | .sliceOp t p o ps as c => pure (.sliceOp t p o (← ps.mapM rwP) (← as.mapM rwE) c)
+  | .construct t v as => pure (.construct t v (← as.mapM rwE))
+  | .cases t s arms d =>
+    pure (.cases t (← rwE s) (← arms.mapM fun a => do pure (CaseArm.mk a.variants (← rwE a.body)))
+      (← d.mapM rwE))
+  | .variantField t x v k => pure (.variantField t (← rwE x) v k)
   | e => pure e
 
 partial def rwP (p : Place) : M Place := do

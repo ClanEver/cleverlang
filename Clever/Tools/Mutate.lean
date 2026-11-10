@@ -127,6 +127,20 @@ partial def mutExpr (e : Expr) : List (Change × Expr) :=
   | .tuple p es => (oneOf es mutExpr).map fun (c, es') => (c, .tuple p es')
   | .tupleField .. => []
   | .vecCons p lane lanes m args => (mutArgs args).map fun (c, as) => (c, .vecCons p lane lanes m as)
+  -- sum types (SPEC-v3 §1): mutated inside their operands only
+  | .null _ | .isE .. => []
+  | .safeMember p r n as => (mutExpr r).map fun (c, r') => (c, .safeMember p r' n as)
+  | .elvis p a b =>
+    (mutExpr a).map (fun (c, a') => (c, .elvis p a' b)) ++
+      (mutExpr b).map fun (c, b') => (c, .elvis p a b')
+  | .tryE p e => (mutExpr e).map fun (c, e') => (c, .tryE p e')
+  | .unwrap p e => (mutExpr e).map fun (c, e') => (c, .unwrap p e')
+  | .whenS p s arms el =>
+    (oneOf arms fun (.mk q ps b) => (mutExpr b).map fun (c, b') => (c, Syntax.WhenSArm.mk q ps b')).map
+      (fun (c, arms') => (c, .whenS p s arms' el)) ++
+    (match el with
+      | some e => (mutExpr e).map fun (c, e') => (c, .whenS p s arms (some e'))
+      | none => [])
 
 /-- The argument lists with two neighbouring positional arguments swapped. -/
 partial def swapArgs (args : List Arg) : List (List Arg) :=

@@ -33,6 +33,14 @@ partial def foldExpr {σ : Type} (f : σ → Expr → σ) (s : σ) (e : Expr) : 
   | .block _ ss r => foldExpr f (ss.foldl (foldStmt f) s) r
   | .ofPlace _ p => foldPlace f s p
   | .sliceOp _ _ _ ps as _ => as.foldl (foldExpr f) (ps.foldl (foldPlace f) s)
+  | .construct _ _ as => as.foldl (foldExpr f) s
+  | .cases _ sc arms d =>
+    let s := arms.foldl (fun s a => foldExpr f s a.body) (foldExpr f s sc)
+    match d with
+    | some d => foldExpr f s d
+    | none => s
+  | .variantField _ x _ _ => foldExpr f s x
+  | .unwrapFail .. => s
 
 partial def foldArg {σ : Type} (f : σ → Expr → σ) (s : σ) : CallArg → σ
   | .val e | .refTemp e => foldExpr f s e

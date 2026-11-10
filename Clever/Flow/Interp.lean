@@ -1165,6 +1165,16 @@ partial def encode (env : RecordEnv) (t : Ty) (v : Value) (M : ByteArray) (off :
     for ((fd, x), o) in (d.fields.zip fs).zip offs do
       M ← encode env fd.ty x M (off + o)
     pure M
+  | t@(.adt ..), .variant _ vn fs => do
+    -- SPEC-v3 §1.3: the whole object zeroed, then the tag, then the variant's fields
+    let some d := env.enumDef? t | throw s!"Interp: unknown enum {t}"
+    let some (_, vd) := d.variant? vn | throw s!"Interp: `{t}` has no variant `{vn}`"
+    let mut M := storeBytes M off 0 (Ty.sizeOf env t)
+    M := storeBytes M off vd.discr d.tagWidth.bytes
+    let offs := Core.variantFieldOffsets env d vd
+    for ((fd, x), o) in (vd.fields.zip fs).zip offs do
+      M ← encode env fd.ty x M (off + o)
+    pure M
   | t, v => throw s!"Interp: cannot store {v.render} as {t}"
 where
   storeBytes (M : ByteArray) (off n : Nat) : Nat → ByteArray
@@ -1190,6 +1200,14 @@ partial def decode (env : RecordEnv) (t : Ty) (M : ByteArray) (off : Nat) :
     let some d := env.find? r | throw s!"Interp: unknown record `{r}`"
     let offs := Core.fieldOffsets env d
     pure (.record r (← (d.fields.zip offs).mapM fun (fd, o) => decode env fd.ty M (off + o)))
+  | t@(.adt ..) => do
+    let some d := env.enumDef? t | throw s!"Interp: unknown enum {t}"
+    let tag := readBytes off d.tagWidth.bytes 0
+    let some vd := d.variants.find? (·.discr == tag)
+      | throw s!"Interp: enum {t} in memory at {off} holds tag {tag}, not a variant"
+    let offs := Core.variantFieldOffsets env d vd
+    pure (.variant t vd.name (← (vd.fields.zip offs).mapM fun (fd, o) =>
+      decode env fd.ty M (off + o)))
   | t => throw s!"Interp: cannot read a value of type {t} from memory"
 where
   readBytes (off : Nat) : Nat → Nat → Nat

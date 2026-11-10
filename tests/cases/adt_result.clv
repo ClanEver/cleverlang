@@ -1,0 +1,74 @@
+// `Result<T, E>` (SPEC-v3 §1.2): `Ok` / `Err`, postfix `?` propagating the same error type,
+// `!!` (trap `unwrap` on `Err`), `when` with `is Ok` / `is Err` and smart casts, the prelude
+// methods `isOk`, `isErr`, `ok()`, `unwrapOr`, a parser that rejects malformed input
+// instead of trapping, and `Result` values rendered by `clever run`.
+
+enum ParseError { Empty, TooLong(val n: U32), BadDigit(val at: U32, val digit: U8) }
+
+// Parse up to 4 decimal digits from `b[0 .. n]` (ASCII); never traps on its input.
+fun parse(b: &Array<U8, 8>, n: U32): Result<U32, ParseError> {
+  if (n == 0u32) return Err(ParseError.Empty)
+  if (n > 4u32) return Err(ParseError.TooLong(n))
+  var v = 0u32
+  for (i in 0u32 until n) {
+    val c = b[i]
+    if (c < 48u8 || c > 57u8) return Err(ParseError.BadDigit(i, c))
+    v = v * 10u32 + (c - 48u8).toU32()
+  }
+  return Ok(v)
+}
+
+fun digits(x: U32, y: U32): Array<U8, 8> =
+  [x.truncU8(), (x >> 8u32).truncU8(), (x >> 16u32).truncU8(), (x >> 24u32).truncU8(),
+   y.truncU8(), (y >> 8u32).truncU8(), (y >> 16u32).truncU8(), (y >> 24u32).truncU8()]
+
+fun errCode(e: ParseError): U32 = when (e) {
+  ParseError.Empty -> 1u32
+  is ParseError.TooLong -> 2000u32 + e.n
+  is ParseError.BadDigit -> 3000u32 + e.at * 1000u32 + e.digit.toU32()
+}
+
+export fun parseCode(x: U32, y: U32, n: U32): U32 {
+  val r = parse(digits(x, y), n)
+  when (r) {
+    is Ok -> r.value
+    is Err -> 100000u32 + errCode(r.error)
+  }
+}
+
+// `?` with the same error type, and arithmetic after it
+fun sumTwo(x: U32, y: U32, n: U32, m: U32): Result<U32, ParseError> {
+  val a = parse(digits(x, 0u32), n)?
+  val b = parse(digits(y, 0u32), m)?
+  return Ok(a + b)
+}
+
+export fun sumTwoCode(x: U32, y: U32, n: U32, m: U32): U32 =
+  sumTwo(x, y, n, m).unwrapOr(4000000000u32)
+
+export fun bang(x: U32, n: U32): U32 = parse(digits(x, 0u32), n)!!
+
+export fun methods(x: U32, n: U32): U32 {
+  val r = parse(digits(x, 0u32), n)
+  val a = if (r.isOk()) 1u32 else 0u32
+  val b = if (r.isErr()) 10u32 else 0u32
+  val c = r.ok() ?: 5u32
+  a + b + c * 100u32
+}
+
+// a Result in a record field, read after a smart cast
+data Slot(val id: U8, val r: Result<U32, ParseError>)
+
+export fun inRecord(x: U32, n: U32): U32 {
+  val s = Slot(3u8, parse(digits(x, 0u32), n))
+  val r = s.r
+  if (r is Ok) { return r.value + s.id.toU32() }
+  0u32
+}
+
+// equality of results
+export fun eqRes(x: U32, n: U32, y: U32, m: U32): Bool =
+  parse(digits(x, 0u32), n) == parse(digits(y, 0u32), m)
+
+// rendering
+fun showParse(x: U32, n: U32): Result<U32, ParseError> = parse(digits(x, 0u32), n)

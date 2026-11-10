@@ -1,0 +1,84 @@
+>>> sugarElvis 3 4
+9
+>>> sugarElvis 4 4
+8
+>>> sugarElvis 2 4294967295
+trap: overflow
+>>> sugarElvis 1431655765 0
+4294967295
+>>> sugarElvis 1431655766 1
+2
+>>> handElvis 3 4
+9
+>>> handElvis 4 4
+8
+>>> handElvis 2 4294967295
+trap: overflow
+>>> handElvis 1431655765 0
+4294967295
+>>> handElvis 1431655766 1
+2
+>>> sugarSafe 3
+None
+>>> sugarSafe 4
+Some(5)
+>>> handSafe 3
+None
+>>> handSafe 4
+Some(5)
+>>> sugarSafeOr 0
+0
+>>> sugarSafeOr 1
+2
+>>> sugarSafeOr 2
+3
+>>> sugarSafeOr 4294967294
+4294967295
+>>> sugarSafeOr 4294967295
+0
+>>> handSafeOr 0
+0
+>>> handSafeOr 1
+2
+>>> handSafeOr 2
+3
+>>> handSafeOr 4294967294
+4294967295
+>>> handSafeOr 4294967295
+0
+>>> sugarTryF 5 6
+42
+>>> sugarTryF 101 300
+1000001
+>>> sugarTryF 5 300
+1000200
+>>> sugarTryF 356 5
+1000000
+>>> sugarTryF 99 65535
+1000155
+>>> sugarTryF 65535 99
+1000155
+>>> handTryF 5 6
+42
+>>> handTryF 101 300
+1000001
+>>> handTryF 5 300
+1000200
+>>> handTryF 356 5
+1000000
+>>> handTryF 99 65535
+1000155
+>>> handTryF 65535 99
+1000155
+>>> sugarBang 2
+trap: unwrapped an empty value
+>>> sugarBang 3
+9
+>>> sugarBang 4294967295
+trap: overflow
+>>> handBang 2
+0
+>>> handBang 3
+9
+>>> handBang 4294967295
+trap: overflow

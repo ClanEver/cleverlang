@@ -271,6 +271,7 @@ def operators : List (String × Tok) :=
     ("&=", .ampEq), ("|=", .pipeEq), ("^=", .caretEq),
     ("<<", .shl), (">>", .shr), ("<=", .le), (">=", .ge), ("==", .eqEq), ("!=", .bangEq),
     ("&&", .andAnd), ("||", .orOr), ("->", .arrow),
+    ("?.", .questionDot), ("?:", .elvis), ("?", .question),
     ("+", .plus), ("-", .minus), ("*", .star), ("/", .slash), ("%", .percent),
     ("&", .amp), ("|", .pipe), ("^", .caret), ("~", .tilde),
     ("<", .lt), (">", .gt), ("=", .assign), ("!", .bang),

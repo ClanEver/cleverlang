@@ -76,6 +76,10 @@ partial def divE : Expr → Bool
   | .prim _ _ as | .tuple _ as => as.any divE
   | .ofPlace _ p => divP p
   | .sliceOp _ _ _ ps as _ => ps.any divP || as.any divE
+  | .construct _ _ as => as.any divE
+  | .cases _ s arms d => divE s || (arms.all (divE ·.body) && (d.map divE).getD true)
+  | .variantField _ x _ _ => divE x
+  | .unwrapFail .. => true
   | _ => false
 
 partial def divS : Stmt → Bool
@@ -112,6 +116,8 @@ partial def isPure : Expr → Bool
   | .arrayRepeat _ e _ => isPure e
   | .ite _ c a b => isPure c && isPure a && isPure b
   | .prim _ _ as | .tuple _ as => as.all isPure
+  | .construct _ _ as => as.all isPure
+  | .variantField _ x _ _ => isPure x
   | _ => false
 
 /-- The expression reading a place. A place whose path goes through a slice has no other
@@ -152,6 +158,13 @@ partial def exprText : Syntax.Expr → String
   | .arrayLit _ es => "[" ++ ", ".intercalate (es.map exprText) ++ "]"
   | .arrayRepeat _ e _ => s!"[{exprText e}; ..]"
   | .vecCons .. => "Vec<..>(..)"
+  | .null _ => "null"
+  | .safeMember _ r n _ => s!"{exprText r}?.{n}"
+  | .elvis _ a b => s!"{exprText a} ?: {exprText b}"
+  | .tryE _ e => s!"{exprText e}?"
+  | .unwrap _ e => s!"{exprText e}!!"
+  | .isE _ e neg q => s!"{exprText e} {if neg then "!is" else "is"} {q}"
+  | .whenS .. => "when (..) { .. }"
 
 /-- The conjuncts of a top-level `&&` chain, left to right (`requires a && b` is two
 clauses, SPEC-v1 §6.1). -/
@@ -175,6 +188,9 @@ partial def writesAnyE : Expr → Bool
   | .block _ ss r => ss.any writesAnyS || writesAnyE r
   | .ofPlace _ p => writesAnyP p
   | .sliceOp _ _ op ps as _ => op.writes || ps.any writesAnyP || as.any writesAnyE
+  | .construct _ _ as => as.any writesAnyE
+  | .cases _ s arms d => writesAnyE s || arms.any (writesAnyE ·.body) || (d.map writesAnyE).getD false
+  | .variantField _ x _ _ => writesAnyE x
   | _ => false
 
 partial def writesAnyP : Place → Bool
@@ -563,6 +579,8 @@ partial def evalE (e : Expr) : M Value := do
   | .tuple _ es => do pure (.tuple (← es.mapM evalE))
   | .ofPlace _ p => do pure (← resolve p).1
   | .sliceOp .. => fail "slice operations are not supported by the Core evaluator"
+  | .construct .. | .cases .. | .variantField .. | .unwrapFail .. =>
+    fail "not implemented yet: enums, Option and Result in the Core evaluator (constants)"
 
 /-- Resolve a place: its current value, root name, whether the root is a const, and path. -/
 partial def resolve : Place → M (Value × String × Bool × List Step)
@@ -771,6 +789,16 @@ inductive LoopKind where
   | lanes
   deriving Repr, BEq, Inhabited
 
+/-- What a smart cast (SPEC-v3 §1.2) knows about a name. -/
+inductive Narrow where
+  /-- `is E.V`: the fields of variant number `v` can be read. -/
+  | variant (v : Nat)
+  /-- `x != null`: `x` stands for its payload. -/
+  | unwrapped
+  /-- A smart cast of a mutable name: reading a variant field is an error. -/
+  | blocked
+  deriving Repr, BEq, Inhabited
+
 /-- Per-declaration state (saved/restored around on-demand elaboration of other decls). -/
 structure FState where
   scopes  : List (List (String × Local)) := [[]]
@@ -790,6 +818,8 @@ structure FState where
   loops : List LoopKind := []
   /-- Elaborating the body of a `const fun` (v2 §3.1): calls only `const fun`s. -/
   inConstFun : Bool := false
+  /-- Smart casts in force, by unique name (SPEC-v3 §1.2). -/
+  narrow : List (String × Narrow) := []
   deriving Inhabited
 
 structure FunSig where
@@ -1067,8 +1097,21 @@ partial def tyHasVec : Ty → Bool
   | .tuple ts => ts.any tyHasVec
   | _ => false
 
+/-- Does the type contain a sum type (SPEC-v3 §1)? Records are looked at by name only. -/
+partial def tyHasAdt : Ty → Bool
+  | .adt .. => true
+  | .array e _ | .slice e => tyHasAdt e
+  | .tuple ts => ts.any tyHasAdt
+  | _ => false
+
 /-- Reject a type where the language does not allow it (see `TyUse`). -/
 def checkTyUse (p : Pos) (u : TyUse) (t : Ty) : ElabM Unit := do
+  if tyHasAdt t then
+    match u with
+    | .paramOwn true | .paramRef true | .result true =>
+      throwAt p "not implemented yet: enums, Option and Result at an export or extern boundary (their tags are validated there, SPEC-v3 §1.3)"
+    | .constTy => throwAt p "not implemented yet: constants of an enum, Option or Result type"
+    | _ => pure ()
   match t with
   | .slice _ =>
     match u with
@@ -1125,6 +1168,9 @@ partial def needsContext : Syntax.Expr → Bool
     | some (.expr _ e) => needsContext e
     | _ => false
   | .whenE _ arms (some e) => arms.all (fun a => needsContext a.body) && needsContext e
+  -- SPEC-v3 §1.2: `null` (and `None`, `Ok(..)`, `Err(..)`) take their type from context
+  | .null _ | .ident _ "None" | .call _ "Ok" _ | .call _ "Err" _ => true
+  | .whenS _ _ arms el => arms.all (fun a => needsContext a.body) && (el.map needsContext).getD true
   | _ => false
 
 def suffixWidth : Syntax.IntSuffix → Width
@@ -1259,6 +1305,9 @@ partial def resolveTyL : Syntax.TypeExpr → ElabM (Ty × Labels)
       if n == "Bytes" then return (.slice .u8, .pub)
       match ← findDecl? n with
       | some (.data _) => pure (.record n, .pub)
+      | some (.enum _) =>
+        let _ ← getEnum p n
+        pure (.adt n [], .pub)
       | some _ => throwAt p s!"`{n}` is not a type"
       | none =>
         if n == "Array" then throwAt p "`Array` needs an element type and a length: `Array<T, N>`"
@@ -1300,8 +1349,25 @@ partial def resolveTyL : Syntax.TypeExpr → ElabM (Ty × Labels)
     unless t.isBool || t.isInt || t.isVec do
       throwAt p s!"`Secret<..>` labels a scalar or a Vec, not {t}; label the elements instead"
     pure (t, .leaf true)
+  | .app p "Option" [a] => resolveTyL (.optional p a)
+  | .app p "Result" [a, b] => do
+    let (t, l) ← resolveTyL a
+    let (e, le) ← resolveTyL b
+    if l != .pub || le != .pub then throwAt p "the fields of a Result are public (no `Secret`)"
+    checkPayload a.pos t
+    checkPayload b.pos e
+    pure (.adt "Result" [t, e], .pub)
+  | .optional p a => do
+    if let .optional .. := a then
+      throwAt p "`T??` is not allowed; write `Option<Option<T>>` if you mean it"
+    let (t, l) ← resolveTyL a
+    if l != .pub then throwAt p "the payload of an optional value is public (no `Secret`)"
+    checkPayload a.pos t
+    pure (.adt "Option" [t], .pub)
   | .app p n args =>
-    if n == "Slice" || n == "Secret" then throwAt p s!"`{n}` takes one type argument: `{n}<T>`"
+    if n == "Option" || n == "Result" then
+      throwAt p s!"`{n}` takes {if n == "Option" then "one type argument" else "two type arguments"}"
+    else if n == "Slice" || n == "Secret" then throwAt p s!"`{n}` takes one type argument: `{n}<T>`"
     else if n == "Vec" then throwAt p "`Vec` takes a lane type and a lane count: `Vec<T, N>`"
     else throwAt p s!"`{n}` does not take type arguments ({args.length} given)"
   | .intArg p _ => throwAt p "expected a type, found an integer"
@@ -1582,9 +1648,18 @@ to their branches and tails, every other construct clears it for its operands. -
 partial def elabExpr (e : Syntax.Expr) (exp : Option Ty) : ElabM Expr := do
   let allowed := (← get).f.tupleOk
   let transparent := match e with
-    | .ifE .. | .whenE .. | .block .. => true
+    | .ifE .. | .whenE .. | .block .. | .whenS .. => true
     | _ => false
-  let r ← if transparent then elabExprCore e exp else withTupleOk false (elabExprCore e exp)
+  let core (exp : Option Ty) : ElabM Expr :=
+    if transparent then elabExprCore e exp else withTupleOk false (elabExprCore e exp)
+  let r ← match exp with
+    | some ot@(.adt "Option" [t]) =>
+      -- a `T` where a `T?` is expected is `Some(..)` (SPEC-v3 §1.2: `return i` in a function
+      -- returning `U32?`)
+      tryCatch (core exp) fun err => do
+        let v ← tryCatch (core (some t)) fun _ => throw err
+        if divE v then pure (retype v ot) else pure (.construct ot 1 [v])
+    | _ => core exp
   if r.ty.isTuple && !allowed then throwAt e.pos tupleUseMsg
   pure r
 
@@ -1633,6 +1708,7 @@ partial def elabExprCore (e : Syntax.Expr) (exp : Option Ty) : ElabM Expr := do
     elabPrim p (m.getD "") (.vecStatic w n) (args.map (·.value)) exp
       (if m.isSome then s!"`Vec<{lt}, {n}>.{m.getD ""}`" else s!"`Vec<{lt}, {n}>(..)`")
   | .field p r n => do
+    if let some e ← elabEnumMember? p r n none exp then return e
     if n == "len" then
       if let some e ← elabLen p r exp then return e
     if n == "SIZE" then
@@ -1651,6 +1727,7 @@ partial def elabExprCore (e : Syntax.Expr) (exp : Option Ty) : ElabM Expr := do
       return .ofPlace pl.ty pl
     let r' ← elabExpr r none
     if untypedDiv r' then return retype r' (exp.getD .unit)
+    if r'.ty.isAdt then return ← elabAdtField p r r' n exp
     let .record rn := r'.ty | throwAt p s!"cannot read field `{n}` of a value of type {r'.ty}"
     let dd ← getData p rn
     let some (i, ft) := dd.field? n | throwAt p s!"record `{rn}` has no field `{n}`"
@@ -1671,6 +1748,13 @@ partial def elabExprCore (e : Syntax.Expr) (exp : Option Ty) : ElabM Expr := do
     expectTy p exp et
     pure (.index et p a' i' (← needCheck i' len))
   | .ifE p c t el => elabIf p c t el exp
+  | .null p => elabNull p "null" exp
+  | .whenS p subj arms el => elabWhenS p subj arms el exp
+  | .isE p x neg q => elabIs p x neg q exp
+  | .elvis p a b => elabElvis p a b exp
+  | .unwrap p x => elabUnwrap p x exp
+  | .tryE p x => elabTry p x exp
+  | .safeMember p r n as => elabSafeMember p r n as exp
   | .whenE p arms el => elabWhen p arms el exp
   | .block p ss => elabBlock p ss exp
   | .arrayLit p es => elabArrayLit p es exp
@@ -1710,6 +1794,12 @@ partial def elabIdent (p : Pos) (n : String) (exp : Option Ty) : ElabM Expr := d
   match ← lookupLocal? n with
   | some l =>
     if l.ty.isSlice then throwAt p sliceMsg
+    if let (some .unwrapped, some t) := ((← get).f.narrow.lookup l.uname, l.ty.option?) then
+      -- smart cast after `x != null` (SPEC-v3 §1.2): `x` is its payload, unless a `T?` is
+      -- expected
+      if exp != some l.ty then
+        expectTy p exp t
+        return .variantField t (.var l.ty l.uname l.mode) 1 0
     expectTy p exp l.ty
     pure (.var l.ty l.uname l.mode)
   | none =>
@@ -1723,6 +1813,7 @@ partial def elabIdent (p : Pos) (n : String) (exp : Option Ty) : ElabM Expr := d
     | some (.law _) => throwAt p s!"law `{n}` cannot be used as a value"
     | some _ => throwAt p s!"`{n}` cannot be used as a value"
     | none =>
+      if n == "None" then return ← elabNull p "None" exp
       if n == "result" then
         if (← get).f.inEnsures then
           throwAt p "`result` has no value here: the function returns Unit or a tuple (use `result.0`, `result.1`, ...)"
@@ -1811,6 +1902,25 @@ partial def elabBinary (p : Pos) (op : Syntax.BinOp) (l r : Syntax.Expr) (exp : 
     -- both operands diverge untyped: the comparison is never reached
     if untypedDiv l' && untypedDiv r' then return retype l' .bool
     let ordering := !(op == .eq || op == .ne)
+    if l'.ty.isAdt then
+      if ordering then throwAt p s!"`{op.toString}` needs integers, found {l'.ty}"
+      -- structural equality (SPEC-v3 §1.2): same variant, fields equal in order; against a
+      -- unit variant (`x == null`, `e == E.A`) a test of the variant
+      let unitV : Expr → Option Nat
+        | .construct _ v [] => some v
+        | _ => none
+      if let some v := unitV r' <|> unitV l' then
+        let x := if (unitV r').isSome then l' else r'
+        -- (the unit variant has no effects to evaluate)
+        let test := Expr.cases .bool x [.mk [v] (.boolLit .bool true)] (some (.boolLit .bool false))
+        let test := if (← enumDefOf p x.ty).variants.length == 1 then
+            Expr.block .bool [.expr p x] (.boolLit .bool true) else test
+        return if op == .eq then test else Expr.unary .bool .not test
+      let (a, la) ← bindTmp p l'
+      let (b, lb) ← bindTmp p r'
+      let eq ← adtEq p l'.ty a b
+      let r := if op == .eq then eq else Expr.unary .bool .not eq
+      return withLets (la ++ lb) r
     match l'.ty with
     | .uint _ | .sint _ => pure ()
     | .bool =>
@@ -1850,7 +1960,7 @@ partial def elabIndex (i : Syntax.Expr) : ElabM Expr := do
 /-- An expression in statement position: `if`/`when`/blocks discard their branch values. -/
 partial def elabStmtExpr (e : Syntax.Expr) : ElabM Expr :=
   match e with
-  | .ifE .. | .whenE .. | .block .. => elabExpr e (some .unit)
+  | .ifE .. | .whenE .. | .block .. | .whenS .. => elabExpr e (some .unit)
   | _ => elabExpr e none
 
 /-- One branch of an `if`/`when`; expected `Unit` means the value is discarded. -/
@@ -1890,14 +2000,15 @@ partial def elabBranches (bs : List Syntax.Expr) (exp : Option Ty) :
 partial def elabIf (p : Pos) (c t : Syntax.Expr) (el : Option Syntax.Expr) (exp : Option Ty) :
     ElabM Expr := do
   let c' ← elabExpr c (some .bool)
+  let (nT, nE) ← condNarrow c
   match el with
   | none =>
     if exp == some .unit then
-      let t' ← elabBranch t (some .unit)
+      let t' ← withNarrow nT (elabBranch t (some .unit))
       pure (.ite .unit c' t' (.block .unit [] (.unit .unit)))
     else throwAt p "`if` without `else` has no value; add an `else` branch"
   | some e =>
-    let (bs, ty) ← elabBranches [t, e] exp
+    let (bs, ty) ← elabBranchesN [(t, nT), (e, nE)] exp
     match bs with
     | [t', e'] => pure (.ite ty c' t' e')
     | _ => throwAt p "internal error: if branches"
@@ -1925,7 +2036,8 @@ partial def elabBlock (p : Pos) (ss : List Syntax.Stmt) (exp : Option Ty) : Elab
     | some (.expr _ (.ifE _ _ _ none)) | some (.expr _ (.whenE _ _ none)) => (ss, none)
     | some (.expr _ e) => (ss.dropLast, some e)
     | _ => (ss, none)
-  let stmts ← elabStmtList init
+  let savedNarrow := (← get).f.narrow
+  let stmts ← elabStmtList init (keepNarrow := true)
   let dead := stmts.any divS
   let r ← match tail with
     | some e =>
@@ -1945,6 +2057,7 @@ partial def elabBlock (p : Pos) (ss : List Syntax.Stmt) (exp : Option Ty) : Elab
         if t == .unit then pure (.block .unit stmts (.unit .unit))
         else if dead then pure (.block t stmts (.unreachable t))
         else throwAt p s!"this block must produce a value of type {t} (missing final expression or `return`)"
+  modifyF fun f => { f with narrow := savedNarrow }
   popScope
   pure r
 
@@ -1978,9 +2091,12 @@ partial def elabCall (p : Pos) (f : String) (args : List Syntax.Arg) (exp : Opti
   if Prim.names.contains f then
     if args.any (·.name.isSome) then throwAt p s!"`{f}` takes positional arguments"
     return ← elabPrim p f .call (args.map (·.value)) exp s!"`{f}`"
+  if (f == "Some" || f == "Ok" || f == "Err") && (← findDecl? f).isNone then
+    return ← elabBuiltinCons p f args exp
   match ← findDecl? f with
   | some (.func d) => elabFunCall p d args exp
   | some (.data d) => elabRecordCons p d.name args exp
+  | some (.enum d) => throwAt p s!"`{d.name}` is an enum; construct one of its variants: `{d.name}.V(..)`"
   | some (.const _) => throwAt p s!"constant `{f}` is not a function"
   | some (.law _) => throwAt p s!"law `{f}` cannot be called"
   | some _ => throwAt p s!"`{f}` cannot be called"
@@ -2048,6 +2164,10 @@ partial def isPlaceSyntax : Syntax.Expr → ElabM Bool
   | .index _ b _ => isPlaceSyntax b
   | .field _ b f => do
     unless ← isPlaceSyntax b do return false
+    -- a variant field of a smart-cast enum is a value, not a place (SPEC-v3 §1.4)
+    if let .ident _ n := b then
+      if let some l ← lookupLocal? n then
+        if l.ty.isAdt then return false
     if f != "len" then return true
     -- `X.len` of a slice or array place is a value, not a place
     let bt ← tryCatch (do pure (some (← elabPlaceExpr b).1.ty)) (fun _ => pure none)
@@ -2501,6 +2621,13 @@ partial def elabVecStore (p : Pos) (recv : Syntax.Expr) (m : String) (args : Lis
 partial def elabMethod (p : Pos) (recv : Syntax.Expr) (m : String) (args : List Syntax.Arg)
     (exp : Option Ty) : ElabM Expr := do
   if m == "copy" then return ← elabCopy p recv args exp
+  if let some e ← elabEnumMember? p recv m (some args) exp then return e
+  if ["isSome", "isNull", "isOk", "isErr", "ok", "unwrapOr"].contains m then
+    let r' ← elabExpr recv none
+    if let some e ← elabAdtMethod? p r' m args exp then return e
+    if args.any (·.name.isSome) then throwAt p s!"unknown method `{m}`"
+    return ← elabPrimMixed p m .method (.inr r' :: args.map (.inl ·.value)) exp s!"method `{m}`"
+      s!"unknown method `{m}`"
   if let some e ← elabSliceMethod p recv m args exp then return e
   match convTarget? m with
   | some (conv, t) =>
@@ -2549,9 +2676,505 @@ partial def elabMethod (p : Pos) (recv : Syntax.Expr) (m : String) (args : List 
     elabPrimMixed p m .method (.inl recv :: args.map (.inl ·.value)) exp s!"method `{m}`"
       s!"unknown method `{m}`"
 
+-- ### Sum types (SPEC-v3 §1, owner `data`)
+
+/-- The definition of an enum, `Option<T>` or `Result<T, E>`. -/
+partial def enumDefOf (p : Pos) (t : Ty) : ElabM DataDef := do
+  if let .adt n [] := t then
+    if n != "Option" && n != "Result" then let _ ← getEnum p n
+  match (RecordEnv.enumDef? (← get).datas t) with
+  | some d => pure d
+  | none => throwAt p s!"internal error: {t} is not an enum"
+
+/-- Resolve an `enum` declaration (SPEC-v3 §1.2), once. -/
+partial def getEnum (p : Pos) (n : String) : ElabM DataDef := do
+  let s ← get
+  if let some d := s.datas.find? (·.name == n) then return d
+  if s.dataBusy.contains n then
+    throwAt p s!"not implemented yet: recursive enums (`{n}` contains itself; SPEC-v3 §1.7 D4)"
+  let some (.enum d) ← findDecl? n | throwAt p s!"unknown enum `{n}`"
+  modify fun s => { s with dataBusy := n :: s.dataBusy }
+  if d.variants.length > 65536 then
+    throwAt d.pos s!"`enum {n}` has {d.variants.length} variants; at most 65536 are allowed"
+  let repr ← d.repr.mapM fun te => do
+    match ← resolveTy te with
+    | .uint .w8 => pure Width.w8
+    | .uint .w16 => pure .w16
+    | .uint .w32 => pure .w32
+    | t => throwAt te.pos s!"the repr type of `enum {n}` must be U8, U16 or U32, found {t}"
+  let withDiscr := d.variants.filter (·.discr.isSome)
+  if !withDiscr.isEmpty && withDiscr.length != d.variants.length then
+    throwAt d.pos s!"`enum {n}`: give a discriminant to every variant or to none"
+  if !withDiscr.isEmpty && repr.isNone then
+    throwAt d.pos s!"`enum {n}`: explicit discriminants need a repr type (`enum {n}: U8 {"{"} .. {"}"}`)"
+  let mut vs : List VariantDef := []
+  let mut k := 0
+  for v in d.variants do
+    if vs.any (·.name == v.name) then throwAt v.pos s!"duplicate variant `{v.name}` in `enum {n}`"
+    if repr.isSome && !v.fields.isEmpty then
+      throwAt v.pos s!"`enum {n}` has a repr type, so its variants cannot have fields"
+    let discr := v.discr.getD k
+    if let some w := repr then
+      unless w.fits discr do
+        throwAt v.pos s!"discriminant {discr} of `{n}.{v.name}` does not fit in {Ty.uint w} (max {w.maxVal})"
+    if vs.any (·.discr == discr) then
+      throwAt v.pos s!"discriminant {discr} of `{n}.{v.name}` is already used"
+    let mut fields : List FieldDef := []
+    for f in v.fields do
+      if fields.any (·.name == f.name) then
+        throwAt f.pos s!"duplicate field `{f.name}` in `{n}.{v.name}`"
+      if f.mutable then throwAt f.pos s!"field `{f.name}`: enum fields are `val`"
+      let (t, labels) ← resolveTyAt .field f.ty
+      if labels != .pub then
+        throwAt f.pos s!"field `{f.name}` of `{n}.{v.name}`: enum fields are public (no `Secret`)"
+      fields := fields ++ [{ name := f.name, ty := t }]
+    vs := vs ++ [{ name := v.name, fields, discr }]
+    k := k + 1
+  let dd : DataDef := { name := n, fields := [], isEnum := true, variants := vs, repr }
+  modify fun s => { s with datas := s.datas ++ [dd], dataBusy := s.dataBusy.erase n }
+  return dd
+
+/-- `E.V` / `Some` / `None` / `null` / `Ok` / `Err` against the sum type `t`: the variant
+number and its definition. -/
+partial def variantOf (p : Pos) (t : Ty) (q : String) : ElabM (Nat × VariantDef) := do
+  let d ← enumDefOf p t
+  let parts := q.splitOn "."
+  let vn := parts.getLastD q
+  let en := ".".intercalate parts.dropLast
+  let ok := match t with
+    | .adt "Option" _ => (en == "" || en == "Option") && (vn == "Some" || vn == "None" || vn == "null")
+    | .adt "Result" _ => (en == "" || en == "Result") && (vn == "Ok" || vn == "Err")
+    | .adt e _ => en == e
+    | _ => false
+  let vn := if vn == "null" then "None" else vn
+  match (if ok then d.variant? vn else none) with
+  | some r => pure r
+  | none => throwAt p s!"`{q}` is not a variant of {t}"
+
+/-- Can `x` be smart-cast (SPEC-v3 §1.2)? A `val`, a `for` variable, a by-value or `&`
+parameter. -/
+partial def smartCastable (l : Local) : Bool :=
+  match l.kind with
+  | .var | .param .refMut => false
+  | _ => true
+
+/-- The narrowing `n` of the name `x` (if `x` is a local), or the blocked one when `x` is
+mutable. -/
+partial def narrowName (x : Syntax.Expr) (n : Narrow) : ElabM (List (String × Narrow)) := do
+  match x with
+  | .ident _ nm =>
+    match ← lookupLocal? nm with
+    | some l => pure [(l.uname, if smartCastable l then n else .blocked)]
+    | none => pure []
+  | _ => pure []
+
+partial def withNarrow {α} (ns : List (String × Narrow)) (act : ElabM α) : ElabM α := do
+  if ns.isEmpty then return ← act
+  let saved := (← get).f.narrow
+  modifyF fun f => { f with narrow := ns ++ f.narrow }
+  let r ← act
+  modifyF fun f => { f with narrow := saved }
+  pure r
+
+/-- The narrowings a condition gives its then-branch and its else-branch: `x != null`,
+`x == null`, `x is Q`, `x !is Q`. -/
+partial def condNarrow (c : Syntax.Expr) :
+    ElabM (List (String × Narrow) × List (String × Narrow)) := do
+  match c with
+  | .binary _ .ne x (.null _) => pure (← narrowName x .unwrapped, [])
+  | .binary _ .eq x (.null _) => pure ([], ← narrowName x .unwrapped)
+  | .isE p x neg q =>
+    let .ident _ nm := x | return ([], [])
+    let some l ← lookupLocal? nm | return ([], [])
+    unless l.ty.isAdt do return ([], [])
+    let (v, _) ← variantOf p l.ty q
+    let ns ← narrowName x (.variant v)
+    pure (if neg then ([], ns) else (ns, []))
+  | _ => pure ([], [])
+
+/-- `e` itself if it is a variable, else a fresh `val` holding it. -/
+partial def bindTmp (p : Pos) (e : Expr) : ElabM (Expr × List Stmt) := do
+  match e with
+  | .var .. => pure (e, [])
+  | _ =>
+    let n ← freshTemp
+    pure (.var e.ty n .own, [.let p n e.ty false e])
+
+/-- A block around `e` with the statements `lets` first. -/
+partial def withLets (lets : List Stmt) (e : Expr) : Expr :=
+  if lets.isEmpty then e else .block e.ty lets e
+
+/-- Branches with narrowings (an `if` or `when` with smart casts); like `elabBranches`. -/
+partial def elabBranchesN (bs : List (Syntax.Expr × List (String × Narrow))) (exp : Option Ty) :
+    ElabM (List Expr × Ty) := do
+  match exp with
+  | some t =>
+    let es ← bs.mapM fun (b, ns) => withNarrow ns (elabBranch b (some t))
+    pure (es.map (retype · t), t)
+  | none =>
+    let idx := List.range bs.length
+    let ctx (i : Nat) := needsContext ((bs.getD i default).1)
+    let order := idx.filter (fun i => !ctx i) ++ idx.filter ctx
+    let mut known : Option Ty := none
+    let mut done : List (Nat × Expr) := []
+    for i in order do
+      let (b, ns) := bs.getD i default
+      let e ← withNarrow ns (elabExpr b known)
+      if known.isNone && !divE e then known := some e.ty
+      done := (i, e) :: done
+    let ty := known.getD ((done.lookup (order.headD 0)).map (·.ty) |>.getD .unit)
+    let mut out : List Expr := []
+    for i in idx do
+      let e := (done.lookup i).getD default
+      if e.ty == ty then out := out ++ [e]
+      else if divE e then out := out ++ [retype e ty]
+      else throwAt (bs.getD i default).1.pos s!"branches have different types: expected {ty}, found {e.ty}"
+    pure (out, ty)
+
+/-- Construct variant `v` of `t` from call arguments (positional, then named). -/
+partial def elabVariantCons (p : Pos) (t : Ty) (v : Nat) (vd : VariantDef)
+    (args : List Syntax.Arg) : ElabM Expr := do
+  let order ← matchArgs p s!"variant `{vd.name}`" (vd.fields.map (·.name)) args
+  if order == List.range order.length then
+    let es ← (vd.fields.zip args).mapM fun (f, a) => elabExpr a.value (some f.ty)
+    pure (.construct t v es)
+  else
+    let mut lets : List Stmt := []
+    let mut tmps : List (Nat × Expr) := []
+    for (k, a) in order.zip args do
+      let f := vd.fields.getD k default
+      let e ← elabExpr a.value (some f.ty)
+      let n ← freshTemp
+      lets := lets ++ [.let a.pos n f.ty false e]
+      tmps := tmps ++ [(k, .var f.ty n .own)]
+    let fs := (List.range vd.fields.length).map fun k => (tmps.lookup k).getD default
+    pure (.block t lets (.construct t v fs))
+
+/-- `Some(x)`, `Ok(x)`, `Err(e)` (SPEC-v3 §1.2). -/
+partial def elabBuiltinCons (p : Pos) (f : String) (args : List Syntax.Arg) (exp : Option Ty) :
+    ElabM Expr := do
+  let [a] := args | throwAt p s!"`{f}` takes one argument"
+  if a.name.isSome then throwAt a.pos s!"`{f}` takes a positional argument"
+  match f, exp with
+  | "Some", some t@(.adt "Option" [u]) => pure (.construct t 1 [← elabExpr a.value (some u)])
+  | "Some", none =>
+    let x ← elabExpr a.value none
+    if x.ty.isUnit && divE x then return x
+    checkPayload a.pos x.ty
+    pure (.construct (Ty.option x.ty) 1 [x])
+  | "Ok", some t@(.adt "Result" [u, _]) => pure (.construct t 0 [← elabExpr a.value (some u)])
+  | "Err", some t@(.adt "Result" [_, e]) => pure (.construct t 1 [← elabExpr a.value (some e)])
+  | "Ok", none | "Err", none =>
+    throwAt p s!"cannot infer the type of `{f}(..)`: it needs an expected Result<T, E> (annotate the binding or the return type)"
+  | _, some t => throwAt p s!"type mismatch: expected {t}, found `{f}(..)`"
+  | _, _ => throwAt p s!"internal error: {f}"
+
+/-- Types that can be a field of a sum type in v3 (no slices, tuples or vectors). -/
+partial def checkPayload (p : Pos) (t : Ty) : ElabM Unit := do
+  match t with
+  | .slice _ => throwAt p sliceMsg
+  | .tuple _ => throwAt p "a tuple cannot be a field of an enum, Option or Result"
+  | .vec .. => throwAt p vecMsg
+  | _ => pure ()
+
+/-- `null`/`None` for the expected `T?`. -/
+partial def elabNull (p : Pos) (what : String) (exp : Option Ty) : ElabM Expr := do
+  match exp with
+  | some t@(.adt "Option" [_]) => pure (.construct t 0 [])
+  | some t => throwAt p s!"type mismatch: expected {t}, found `{what}`"
+  | none => throwAt p s!"cannot infer the type of `{what}`: it needs an expected optional type T? (annotate the binding, or compare it with a value)"
+
+/-- `x is Q` / `x !is Q`. -/
+partial def elabIs (p : Pos) (e : Syntax.Expr) (neg : Bool) (q : String) (exp : Option Ty) :
+    ElabM Expr := do
+  expectTy p exp .bool
+  let e' ← elabExpr e none
+  unless e'.ty.isAdt do throwAt p s!"`is` needs an enum, Option or Result, found {e'.ty}"
+  let (v, _) ← variantOf p e'.ty q
+  let d ← enumDefOf p e'.ty
+  if d.variants.length == 1 then
+    return .block .bool [.expr p e'] (.boolLit .bool !neg)
+  pure (.cases .bool e' [.mk [v] (.boolLit .bool !neg)] (some (.boolLit .bool neg)))
+
+/-- `a ?: b` (SPEC-v3 §1.2): `a`'s value when not null, else `b`. -/
+partial def elabElvis (p : Pos) (a b : Syntax.Expr) (exp : Option Ty) : ElabM Expr := do
+  let a' ← elabExpr a (exp.map Ty.option)
+  let some t := a'.ty.option?
+    | throwAt p s!"`?:` needs an optional value (T?) on its left, found {a'.ty}"
+  let (x, lets) ← bindTmp p a'
+  let b' ← elabExpr b (some t)
+  let b' := retype b' t
+  pure (withLets lets (.cases t x [.mk [1] (.variantField t x 1 0), .mk [0] b'] none))
+
+/-- `e!!`: the value, or the trap `unwrap`. -/
+partial def elabUnwrap (p : Pos) (e : Syntax.Expr) (exp : Option Ty) : ElabM Expr := do
+  let e' ← elabExpr e (if needsContext e then exp.map Ty.option else none)
+  let (x, lets) ← bindTmp p e'
+  match e'.ty with
+  | .adt "Option" [t] =>
+    expectTy p exp t
+    pure (withLets lets (.cases t x [.mk [1] (.variantField t x 1 0), .mk [0] (.unwrapFail t p)] none))
+  | .adt "Result" [t, _] =>
+    expectTy p exp t
+    pure (withLets lets (.cases t x [.mk [0] (.variantField t x 0 0), .mk [1] (.unwrapFail t p)] none))
+  | t => throwAt p s!"`!!` needs an optional value or a Result, found {t}"
+
+/-- Postfix `e?`: propagate `Err` / `null` to the caller. -/
+partial def elabTry (p : Pos) (e : Syntax.Expr) (exp : Option Ty) : ElabM Expr := do
+  let f := (← get).f
+  let e' ← elabExpr e none
+  if f.ctx != .func then throwAt p "`?` returns from the function: it is only allowed inside a function body"
+  let rt := f.ret.getD .unit
+  let (x, lets) ← bindTmp p e'
+  match e'.ty, rt with
+  | .adt "Result" [t, er], .adt "Result" [_, er'] =>
+    if er != er' then
+      throwAt p s!"`?` propagates the error type {er}, but the function returns {rt}; the error types must be equal (map the error first)"
+    expectTy p exp t
+    let errRet := Expr.block t [.ret p (.construct rt 1 [.variantField er x 1 0])] (.unreachable t)
+    pure (withLets lets (.cases t x [.mk [0] (.variantField t x 0 0), .mk [1] errRet] none))
+  | .adt "Option" [t], .adt "Option" [_] =>
+    expectTy p exp t
+    let nullRet := Expr.block t [.ret p (.construct rt 0 [])] (.unreachable t)
+    pure (withLets lets (.cases t x [.mk [1] (.variantField t x 1 0), .mk [0] nullRet] none))
+  | .adt "Result" [_, er], _ =>
+    throwAt p s!"`?` on a Result needs a function returning Result<_, {er}>, but this one returns {rt}"
+  | .adt "Option" [_], _ =>
+    throwAt p s!"`?` on an optional value needs a function returning an optional (U?), but this one returns {rt}"
+  | t, _ => throwAt p s!"`?` needs a Result or an optional value, found {t}"
+
+/-- `x?.f` / `x?.m(args)`: `when (x) { null -> null; is Some -> Some(x.value.f) }`; when
+`x.value.f` is itself optional, it is the result (so chains stay `T?`). -/
+partial def elabSafeMember (p : Pos) (r : Syntax.Expr) (n : String)
+    (args : Option (List Syntax.Arg)) (exp : Option Ty) : ElabM Expr := do
+  let r' ← elabExpr r none
+  let t ← match r'.ty with
+    | .adt "Option" [t] => pure t
+    | .adt "Result" _ =>
+      throwAt p "?. needs an optional value; to propagate the error and then read the field, write (e?).f"
+    | t => throwAt p s!"?. needs an optional value (T?), found {t}"
+  let (x, lets) ← bindTmp p r'
+  pushScope
+  let l ← bindLocal p "$value" t .val
+  let inner : Syntax.Expr := match args with
+    | none => .field p (.ident p "$value") n
+    | some as => .methodCall p (.ident p "$value") n as
+  let m ← elabExpr inner none
+  popScope
+  checkPayload p m.ty
+  let (rt, someE) := match m.ty with
+    | .adt "Option" [_] => (m.ty, m)
+    | mt => (Ty.option mt, Expr.construct (Ty.option mt) 1 [m])
+  expectTy p exp rt
+  let someArm := Expr.block rt [.let p l.uname t false (.variantField t x 1 0)] someE
+  pure (withLets lets (.cases rt x [.mk [1] someArm, .mk [0] (.construct rt 0 [])] none))
+
+/-- Structural `==` of two values of the sum type `t` (both bound to variables). -/
+partial def adtEq (p : Pos) (t : Ty) (a b : Expr) : ElabM Expr := do
+  let d ← enumDefOf p t
+  let arms ← d.variants.zipIdx.mapM fun (vd, i) => do
+    let mut conj : Option Expr := none
+    for (fd, k) in vd.fields.zipIdx do
+      let fa := Expr.variantField fd.ty a i k
+      let fb := Expr.variantField fd.ty b i k
+      let c ← match fd.ty with
+        | .bool | .uint _ | .sint _ => mkBinary p .eq fa fb
+        | .unit => pure (Expr.boolLit .bool true)
+        | .adt .. =>
+          let (xa, la) ← bindTmp p fa
+          let (xb, lb) ← bindTmp p fb
+          pure (withLets (la ++ lb) (← adtEq p fd.ty xa xb))
+        | ft => throwAt p s!"not implemented yet: `==` on {t}, whose variant `{vd.name}` has a field of type {ft}"
+      conj := some (match conj with
+        | none => c
+        | some c0 => .binary .bool p .and c0 c)
+    let same := conj.getD (.boolLit .bool true)
+    let body := if d.variants.length == 1 then same
+      else Expr.cases .bool b [.mk [i] same] (some (.boolLit .bool false))
+    pure (CaseArm.mk [i] body)
+  pure (.cases .bool a arms none)
+
+/-- `when (subject) { patterns -> body ... }` (SPEC-v3 §1.2). -/
+partial def elabWhenS (p : Pos) (subj : Syntax.Expr) (arms : List Syntax.WhenSArm)
+    (el : Option Syntax.Expr) (exp : Option Ty) : ElabM Expr := do
+  let s' ← elabExpr subj none
+  if untypedDiv s' then return retype s' (exp.getD .unit)
+  let (x, lets) ← bindTmp p s'
+  let discard := exp == some .unit
+  match s'.ty with
+  | t@(.adt ..) =>
+    let d ← enumDefOf p t
+    let mut covered : List Nat := []
+    let mut armsV : List (List Nat × List (String × Narrow)) := []
+    for a in arms do
+      let mut vs : List Nat := []
+      let mut ns : List (String × Narrow) := []
+      for pat in a.pats do
+        let (v, isPat) ← match pat with
+          | .name q n =>
+            let (v, vd) ← variantOf q t n
+            unless vd.fields.isEmpty do
+              throwAt q s!"variant `{n}` has fields: match it with `is {n}`"
+            pure (v, false)
+          | .isV q n => do
+            let (v, _) ← variantOf q t n
+            pure (v, true)
+          | .lit e => throwAt e.pos s!"a literal pattern cannot match a value of type {t}"
+        if covered.contains v || vs.contains v then
+          throwAt pat.pos s!"unreachable arm: `{(d.variants.getD v default).name}` is already covered"
+        vs := vs ++ [v]
+        if isPat && a.pats.length == 1 && (s' matches .var ..) then
+          ns ← narrowName subj (.variant v)
+      covered := covered ++ vs
+      armsV := armsV ++ [(vs, ns)]
+    let missing := (List.range d.variants.length).filter (!covered.contains ·)
+    match el with
+    | some e =>
+      if missing.isEmpty then throwAt e.pos "unreachable `else`: every variant is already covered"
+    | none =>
+      unless missing.isEmpty do
+        let names := missing.map fun v => s!"`{(d.variants.getD v default).name}`"
+        throwAt p s!"`when` is not exhaustive: missing {", ".intercalate names}; add arms for them or an `else ->` arm"
+    let bodies := (arms.zip armsV).map (fun (a, (_, ns)) => (a.body, ns)) ++
+      (el.map fun e => [(e, ([] : List (String × Narrow)))]).getD []
+    let (bs, ty) ← if discard then do
+        let es ← bodies.mapM fun (b, ns) => withNarrow ns (elabBranch b (some .unit))
+        pure (es, Ty.unit)
+      else elabBranchesN bodies exp
+    let caseArms := (armsV.zip bs).map fun ((vs, _), b) => CaseArm.mk vs b
+    let dflt := if el.isSome then bs.getLast? else none
+    pure (withLets lets (.cases ty x caseArms dflt))
+  | t@(.bool) | t@(.uint _) | t@(.sint _) =>
+    let mut conds : List Expr := []
+    let mut seen : List Expr := []
+    for a in arms do
+      let mut c : Option Expr := none
+      for pat in a.pats do
+        let pe : Syntax.Expr ← match pat with
+          | .lit e => pure e
+          | .name q n => pure (.ident q n)
+          | .isV q _ => throwAt q s!"`is` needs an enum subject, found {t}"
+        let v ← elabExpr pe (some t)
+        if seen.contains v then throwAt pat.pos s!"unreachable arm: this value is already covered"
+        seen := seen ++ [v]
+        let ci ← mkBinary pat.pos .eq x v
+        c := some (match c with
+          | none => ci
+          | some c0 => .binary .bool pat.pos .or c0 ci)
+      conds := conds ++ [c.getD (.boolLit .bool false)]
+    let boolFull := t == .bool && seen.contains (.boolLit .bool true) &&
+      seen.contains (.boolLit .bool false)
+    match el with
+    | some e => if boolFull then throwAt e.pos "unreachable `else`: both `true` and `false` are covered"
+    | none =>
+      unless boolFull do
+        throwAt p s!"`when` on {t} is not exhaustive; add an `else ->` arm"
+    let bodies := arms.map (·.body) ++ el.toList
+    let (bs, ty) ← if discard then do
+        let es ← bodies.mapM (elabBranch · (some .unit))
+        pure (es, Ty.unit)
+      else elabBranches bodies exp
+    let r := if el.isSome then nestIte ty conds bs.dropLast (bs.getLastD default)
+      else nestIte ty conds.dropLast bs.dropLast (bs.getLastD default)
+    pure (withLets lets r)
+  | t => throwAt subj.pos s!"`when (..)` needs an enum, Option, Result, Bool or integer subject, found {t}"
+
+/-- `E.V` (a unit variant) when `E` names an enum; `none` otherwise. -/
+partial def elabEnumMember? (p : Pos) (r : Syntax.Expr) (n : String)
+    (args : Option (List Syntax.Arg)) (exp : Option Ty) : ElabM (Option Expr) := do
+  let .ident q en := r | return none
+  if (← lookupLocal? en).isSome then return none
+  let some (.enum _) ← findDecl? en | return none
+  let d ← getEnum q en
+  let t := Ty.adt en []
+  if n == "fromDiscriminant" then
+    let some as := args | throwAt p s!"`{en}.fromDiscriminant` is a function: `{en}.fromDiscriminant(n)`"
+    let [a] := as | throwAt p "`fromDiscriminant` takes one argument"
+    unless d.variants.all (·.fields.isEmpty) do
+      throwAt p s!"`{en}.fromDiscriminant` needs an enum whose variants have no fields"
+    let rt := Ty.uint d.tagWidth
+    let ot := Ty.option t
+    expectTy p exp ot
+    let v ← elabExpr a.value (some rt)
+    let (x, lets) ← bindTmp p v
+    let mut r : Expr := .construct ot 0 []
+    for (vd, i) in d.variants.zipIdx.reverse do
+      r := .ite ot (← mkBinary p .eq x (.lit rt vd.discr)) (.construct ot 1 [.construct t i []]) r
+    return some (withLets lets r)
+  let some (v, vd) := d.variant? n | throwAt p s!"`enum {en}` has no variant `{n}`"
+  expectTy p exp t
+  match args with
+  | none =>
+    unless vd.fields.isEmpty do
+      throwAt p s!"variant `{en}.{n}` has fields: construct it with `{en}.{n}(..)`"
+    pure (some (.construct t v []))
+  | some as => pure (some (← elabVariantCons p t v vd as))
+
+/-- `x.f` where `x : t` is a sum type: a field of the variant `x` is smart-cast to, or
+`x.discriminant`. -/
+partial def elabAdtField (p : Pos) (r : Syntax.Expr) (r' : Expr) (n : String) (exp : Option Ty) :
+    ElabM Expr := do
+  let t := r'.ty
+  let d ← enumDefOf p t
+  if n == "discriminant" && d.variants.all (·.fields.isEmpty) && !(t.option?.isSome || t.result?.isSome) then
+    let rt := Ty.uint d.tagWidth
+    expectTy p exp rt
+    return .cases rt r' (d.variants.zipIdx.map fun (vd, i) => .mk [i] (.lit rt vd.discr)) none
+  let narrow := (← get).f.narrow
+  let nw ← match r with
+    | .ident _ nm => do pure ((← lookupLocal? nm).bind fun l => narrow.lookup l.uname)
+    | _ => pure none
+  match nw with
+  | some (.variant v) =>
+    let vd := d.variants.getD v default
+    let some (k, ft) := vd.field? n | throwAt p s!"`{d.name}.{vd.name}` has no field `{n}`"
+    expectTy p exp ft
+    pure (.variantField ft r' v k)
+  | some .blocked =>
+    throwAt p s!"smart cast impossible: {exprText r} is mutable; bind it with val first"
+  | _ =>
+    throwAt p s!"cannot read field `{n}` of {t} without a smart cast: match it first (`when ({exprText r}) {"{"} is .. -> .. {"}"}` or `if ({exprText r} is ..)`)"
+
+/-- The prelude methods of `T?` and `Result<T, E>` (SPEC-v3 §1.2) on an elaborated receiver. -/
+partial def elabAdtMethod? (p : Pos) (r' : Expr) (m : String) (args : List Syntax.Arg)
+    (exp : Option Ty) : ElabM (Option Expr) := do
+  let some (yes, t, payload) := (match r'.ty with
+    | .adt "Option" [t] => some (1, t, t)
+    | .adt "Result" [t, _] => some (0, t, t)
+    | _ => none) | return none
+  let isOpt := r'.ty.option?.isSome
+  let no := 1 - yes
+  let test (v : Nat) : ElabM Expr := do
+    unless args.isEmpty do throwAt p s!"`{m}` takes no arguments"
+    expectTy p exp .bool
+    let (x, lets) ← bindTmp p r'
+    pure (withLets lets (.cases .bool x [.mk [v] (.boolLit .bool true)] (some (.boolLit .bool false))))
+  match m, isOpt with
+  | "isSome", true | "isOk", false => some <$> test yes
+  | "isNull", true | "isErr", false => some <$> test no
+  | "ok", false =>
+    unless args.isEmpty do throwAt p "`ok` takes no arguments"
+    let ot := Ty.option t
+    expectTy p exp ot
+    let (x, lets) ← bindTmp p r'
+    pure (some (withLets lets (.cases ot x
+      [.mk [0] (.construct ot 1 [.variantField t x 0 0]), .mk [1] (.construct ot 0 [])] none)))
+  | "unwrapOr", _ =>
+    let [a] := args | throwAt p "`unwrapOr` takes one argument: the default value"
+    expectTy p exp payload
+    -- the receiver, then the argument (a method call evaluates its arguments), then the choice
+    let (x, l1) ← bindTmp p r'
+    let dv ← elabExpr a.value (some payload)
+    let (dx, l2) ← bindTmp p dv
+    pure (some (withLets (l1 ++ l2) (.cases payload x
+      [.mk [yes] (.variantField payload x yes 0), .mk [no] dx] none)))
+  | _, _ => pure none
+
 -- ### Statements
 
-partial def elabStmtList (ss : List Syntax.Stmt) : ElabM (List Stmt) := do
+partial def elabStmtList (ss : List Syntax.Stmt) (keepNarrow : Bool := false) :
+    ElabM (List Stmt) := do
+  let saved := (← get).f.narrow
   let mut out : List Stmt := []
   let mut dead := false
   for s in ss do
@@ -2559,6 +3182,14 @@ partial def elabStmtList (ss : List Syntax.Stmt) : ElabM (List Stmt) := do
     unless dead do
       out := out ++ cs
       if cs.any divS then dead := true
+    -- after `if (x == null) <diverging>` / `if (x !is Q) <diverging>`, the rest of the block
+    -- sees the smart cast (SPEC-v3 §1.2)
+    if let .expr _ (.ifE _ c _ none) := s then
+      if let [.expr _ (.ite _ _ t' _)] := cs then
+        if divE t' then
+          let (_, nE) ← condNarrow c
+          modifyF fun f => { f with narrow := nE ++ f.narrow }
+  unless keepNarrow do modifyF fun f => { f with narrow := saved }
   pure out
 
 partial def elabLet (p : Pos) (n : String) (tyE : Option Syntax.TypeExpr) (init : Syntax.Expr)
@@ -2845,6 +3476,8 @@ end
 partial def tyRecords : Ty → List String
   | .record n => [n]
   | .array e _ => tyRecords e
+  | .adt n [] => if n == "Option" || n == "Result" then [] else [n]
+  | .adt _ as => as.flatMap tyRecords
   | _ => []
 
 /-- Reject records that contain themselves (directly or through other records / arrays). -/
@@ -2854,7 +3487,7 @@ partial def visitRecord (datas : List DataDef) (posOf : String → Pos) (path : 
     let cyc := (path.reverse.dropWhile (· != n)) ++ [n]
     throwAt (posOf n) s!"record `{n}` contains itself ({" → ".intercalate cyc}); records must have finite size"
   let some d := datas.find? (·.name == n) | pure ()
-  for f in d.fields do
+  for f in d.fields ++ d.variants.flatMap (·.fields) do
     for r in tyRecords f.ty do visitRecord datas posOf (n :: path) r
 
 def checkRecordCycles (datas : List DataDef) (posOf : String → Pos) : ElabM Unit := do
@@ -2862,7 +3495,7 @@ def checkRecordCycles (datas : List DataDef) (posOf : String → Pos) : ElabM Un
 
 def reservedNames : List String :=
   ["Bool", "U8", "U16", "U32", "U64", "U128", "I8", "I16", "I32", "I64", "I128", "Unit", "Array",
-   "Slice", "Bytes", "Vec", "Secret"]
+   "Slice", "Bytes", "Vec", "Secret", "Option", "Result"]
 
 /-- Elaborate and type-check a parsed program.
 
@@ -2895,6 +3528,7 @@ def elabProgram (prog : Syntax.Program) : Except String Program := do
       seen := seen ++ [(d.name, d.pos)]
     for d in prog.decls do
       if let .data dd := d then let _ ← getData dd.pos dd.name
+      if let .enum ed := d then let _ ← getEnum ed.pos ed.name
     let posTable := seen
     checkRecordCycles (← get).datas fun n => (posTable.lookup n).getD {}
     for d in prog.decls do
@@ -2918,7 +3552,9 @@ def elabProgram (prog : Syntax.Program) : Except String Program := do
       consts := prog.decls.flatMap fun d => match d with
         | .const c => (s.consts.find? (·.name == c.name)).toList | _ => []
       datas := prog.decls.flatMap fun d => match d with
-        | .data dd => (s.datas.find? (·.name == dd.name)).toList | _ => []
+        | .data dd => (s.datas.find? (·.name == dd.name)).toList
+        | .enum ed => (s.datas.find? (·.name == ed.name)).toList
+        | _ => []
       funcs := prog.decls.flatMap fun d => match d with
         | .func f => (s.funcs.find? (·.name == f.name)).toList | _ => []
       laws
