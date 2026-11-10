@@ -287,6 +287,10 @@ def cmdTrust (file : String) (manifest : Option String) (target : Option String)
   for f in core.funcs.filter (·.isExtern) do
     IO.println (s!"assumed     extern {f.name}: its implementation and its result" ++
       (if f.requires.isEmpty then "" else s!" (requires checked at each call: {"; ".intercalate (f.requires.map (·.text))})"))
+  -- hardware intrinsics (§8.1): on the C target the instruction stands in for the body
+  if t == .c then
+    for f in core.funcs do
+      if let some i := f.hw.bind Prim.Hw.find? then IO.println (Prim.Hw.trustLine i)
   for f in core.funcs.filter (fun f => f.isExport && f.params.any (·.mode != .own)) do
     IO.println s!"assumed     host of export {f.name}: valid, non-overlapping buffers; discard `&mut` memory (and the wasm instance) after a trap"
   IO.println "noalias     ownership checker (tested), host (assumed)"

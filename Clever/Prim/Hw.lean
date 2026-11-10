@@ -1,0 +1,123 @@
+/-!
+# Clever.Prim.Hw — hardware intrinsics: the instruction side (SPEC-v1 §8)
+
+An intrinsic **is** its reference implementation, an ordinary Clever function marked
+`@hw("name")` in the embedded prelude `Clever/Prelude/hw.clv`. The interpreter, the Lean
+model and both wasm routes compile that body. This file holds what only the C printer
+needs: for each intrinsic name, the feature macro that selects the instruction and the C
+statements of the hardware arm. The printer emits
+
+```c
+static inline R clv_fK_name(params) {   /* always_inline: it takes or returns a Vec */
+#if defined(FEATURE) && !defined(CLEVER_NO_HW)
+  <hardware arm>
+#else
+  <the compiled reference body>
+#endif
+}
+```
+
+"The instruction computes the reference" is assumed; `tests/hw/run.sh` tests it (§8.4) and
+`clever trust` lists it once per intrinsic used.
+
+ACLE argument order (Arm C Language Extensions, Crypto intrinsics): `vsha256hq_u32(abcd,
+efgh, wk)` returns the new `abcd` and `vsha256h2q_u32(efgh, abcd, wk)` the new `efgh`, both
+from the *old* `abcd`. `vsha512hq_u64(d, n, m)` and `vsha512h2q_u64(d, n, m)` are SHA512H /
+SHA512H2 `Qd, Qn, Vm.2D` with the accumulator `Qd` first. The SHA-512 two-round lowering is
+derived in `docs/SPEC-v1.md` §8.2.
+
+Owner: Vector.
+-/
+
+namespace Clever.Prim.Hw
+
+/-- One intrinsic's hardware arm. -/
+structure Intrinsic where
+  name    : String
+  /-- The C feature macro (ACLE) that must be defined for the hardware arm. -/
+  feature : String
+  /-- The ACLE functions the arm calls (for the build report). -/
+  uses    : List String
+  /-- The C statements of the hardware arm, given the C names of the parameters (in order)
+  and the C result type (`struct clv_ret_…` with fields `r0, r1, …` for a tuple). -/
+  body    : List String → String → List String
+
+private def u32x4 (x : String) : String := s!"(uint32x4_t){x}"
+private def u64x2 (x : String) : String := s!"(uint64x2_t){x}"
+
+def sha256Rounds4 : Intrinsic where
+  name := "sha256Rounds4"
+  feature := "__ARM_FEATURE_SHA2"
+  uses := ["vsha256hq_u32", "vsha256h2q_u32"]
+  body ps r := match ps with
+    | [abcd, efgh, wk] =>
+      [s!"  uint32x4_t hw_x = {u32x4 abcd}, hw_y = {u32x4 efgh}, hw_k = {u32x4 wk};",
+       s!"  {r} hw_r;",
+       "  hw_r.r0 = (clv_v4u32)vsha256hq_u32(hw_x, hw_y, hw_k);",
+       "  hw_r.r1 = (clv_v4u32)vsha256h2q_u32(hw_y, hw_x, hw_k);",
+       "  return hw_r;"]
+    | _ => ["#error \"sha256Rounds4: wrong arity\""]
+
+def sha256Sched4 : Intrinsic where
+  name := "sha256Sched4"
+  feature := "__ARM_FEATURE_SHA2"
+  uses := ["vsha256su0q_u32", "vsha256su1q_u32"]
+  body ps _ := match ps with
+    | [w0, w1, w2, w3] =>
+      [s!"  return (clv_v4u32)vsha256su1q_u32(vsha256su0q_u32({u32x4 w0}, {u32x4 w1}), {u32x4 w2}, {u32x4 w3});"]
+    | _ => ["#error \"sha256Sched4: wrong arity\""]
+
+/-- Two rounds, rotating: `(ab, cd, ef, gh)` becomes `(H2, ab, cd + H, ef)` where `H` holds
+`(T1 of round t+1, T1 of round t)` and `H2 = (a'', a')` (§8.2). -/
+def sha512Rounds2 : Intrinsic where
+  name := "sha512Rounds2"
+  feature := "__ARM_FEATURE_SHA512"
+  uses := ["vsha512hq_u64", "vsha512h2q_u64"]
+  body ps r := match ps with
+    | [ab, cd, ef, gh, wk] =>
+      [s!"  uint64x2_t hw_ab = {u64x2 ab}, hw_cd = {u64x2 cd}, hw_ef = {u64x2 ef}, hw_gh = {u64x2 gh}, hw_k = {u64x2 wk};",
+       "  uint64x2_t hw_s = vaddq_u64(vextq_u64(hw_k, hw_k, 1), hw_gh);",
+       "  uint64x2_t hw_t = vsha512hq_u64(hw_s, vextq_u64(hw_ef, hw_gh, 1), vextq_u64(hw_cd, hw_ef, 1));",
+       s!"  {r} hw_r;",
+       "  hw_r.r0 = (clv_v2u64)vsha512h2q_u64(hw_t, hw_cd, hw_ab);",
+       s!"  hw_r.r1 = {ab};",
+       "  hw_r.r2 = (clv_v2u64)vaddq_u64(hw_cd, hw_t);",
+       s!"  hw_r.r3 = {ef};",
+       "  return hw_r;"]
+    | _ => ["#error \"sha512Rounds2: wrong arity\""]
+
+def sha512Sched2 : Intrinsic where
+  name := "sha512Sched2"
+  feature := "__ARM_FEATURE_SHA512"
+  uses := ["vsha512su0q_u64", "vsha512su1q_u64"]
+  body ps _ := match ps with
+    | [w0, w1, w4, w5, w7] =>
+      [s!"  return (clv_v2u64)vsha512su1q_u64(vsha512su0q_u64({u64x2 w0}, {u64x2 w1}), {u64x2 w7}, vextq_u64({u64x2 w4}, {u64x2 w5}, 1));"]
+    | _ => ["#error \"sha512Sched2: wrong arity\""]
+
+def table : List Intrinsic := [sha256Rounds4, sha256Sched4, sha512Rounds2, sha512Sched2]
+
+def find? (name : String) : Option Intrinsic := table.find? (·.name == name)
+
+/-- The condition of the hardware arm. `-DCLEVER_NO_HW` selects the reference body, which
+is how the two are tested against each other. -/
+def cond (i : Intrinsic) : String := s!"#if defined({i.feature}) && !defined(CLEVER_NO_HW)"
+
+/-- File-level lines for the intrinsics a module uses: under `-DCLEVER_HW_REPORT` the build
+log says which arm each one took (§8.4). -/
+def report (used : List Intrinsic) : List String :=
+  if used.isEmpty then [] else
+  ["#if defined(CLEVER_HW_REPORT)"] ++
+  used.flatMap (fun i =>
+    [cond i,
+     s!"#pragma message(\"clever hw: {i.name}: instructions ({", ".intercalate i.uses})\")",
+     "#else",
+     s!"#pragma message(\"clever hw: {i.name}: reference body\")",
+     "#endif"]) ++
+  ["#endif"]
+
+/-- The trust report line of an intrinsic (§12). -/
+def trustLine (i : Intrinsic) : String :=
+  s!"assumed     intrinsic {i.name}: {", ".intercalate i.uses} (under {i.feature}) compute its reference body in Clever/Prelude/hw.clv (tested by tests/hw/run.sh)"
+
+end Clever.Prim.Hw

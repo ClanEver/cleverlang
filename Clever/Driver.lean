@@ -88,9 +88,60 @@ partial def loadSource (file : String) : IO String := do
   let (own, tail, _) ← go main [real]
   pure (own ++ tail)
 
-/-- Source → surface AST. -/
-def parse (src : String) : Except String Syntax.Program :=
-  Syntax.Parser.parseProgram src
+/-! ## The intrinsic prelude (SPEC-v1 §8.1)
+
+`Clever/Prelude/hw.clv` is embedded in the compiler. A program gets the prelude
+declarations it names, and the ones those name in turn, appended after its own; a program
+that names none is unchanged. "Names" is decided on tokens: an identifier anywhere in the
+program equal to a prelude declaration's name. A program that declares a name itself keeps
+its own declaration, unless a prelude function it uses needs that name (an error).
+`@hw` is accepted only in the prelude. -/
+
+/-- The text of `Clever/Prelude/hw.clv`. -/
+def hwPrelude : String := include_str "Prelude/hw.clv"
+
+/-- Identifiers of a token stream. -/
+def identsOf (toks : Array Syntax.Token) : List String :=
+  toks.toList.filterMap fun t => match t.tok with | .ident n => some n | _ => none
+
+/-- `prog` with the prelude declarations it uses appended. `src` is its source text. -/
+def withPrelude (prog : Syntax.Program) (src : String) : Except String Syntax.Program := do
+  let userToks ← Syntax.Lexer.tokenize src
+  let toks ← Syntax.Lexer.tokenize hwPrelude
+  let pre ← (Syntax.Parser.parseTokens toks).mapError (s!"Clever/Prelude/hw.clv:" ++ ·)
+  -- the identifiers of each prelude declaration: its tokens up to the next declaration
+  let starts := pre.decls.map (·.pos)
+  let ends := (starts.drop 1).map some ++ [none]
+  let decls := (pre.decls.zip ends).map fun ((d : Syntax.Decl), (stop : Option Pos)) =>
+    let inside := toks.filter fun (t : Syntax.Token) =>
+      !t.pos.lt d.pos && (stop.map fun p => t.pos.lt p).getD true
+    (d, identsOf inside)
+  let own := prog.decls.map (·.name)
+  let mut want := (identsOf userToks).eraseDups.filter fun n =>
+    !own.contains n && decls.any (·.1.name == n)
+  let mut taken : List String := []
+  while !want.isEmpty do
+    let n := want.head!
+    want := want.tail
+    if taken.contains n then continue
+    taken := taken ++ [n]
+    let some (_, ids) := decls.find? (·.1.name == n) | continue
+    for m in ids.eraseDups do
+      if m != n && decls.any (·.1.name == m) && !taken.contains m then
+        if own.contains m then
+          throw s!"`{m}` is declared by the intrinsic prelude (Clever/Prelude/hw.clv) and used by `{n}`; rename the program's `{m}`"
+        want := want ++ [m]
+  if taken.isEmpty then return prog
+  return ⟨prog.decls ++ (decls.filter fun (d, _) => taken.contains d.name).map (·.1)⟩
+
+/-- Source → surface AST, with the prelude declarations the program uses. -/
+def parse (src : String) : Except String Syntax.Program := do
+  let prog ← Syntax.Parser.parseProgram src
+  for d in prog.decls do
+    if let .func f := d then
+      if f.hw.isSome then
+        throw (f.pos.errorAt "`@hw` is reserved for the compiler's intrinsic prelude (Clever/Prelude/hw.clv)")
+  withPrelude prog src
 
 /-- Source → checked Core: parse, elaborate, `Secrecy.check` (SPEC-v1 §9), `ParOutline.run`
 (§10), ownership check, in that order (§2 F5). -/

@@ -264,6 +264,9 @@ structure FunDecl where
   /-- `requires` clauses in source order, each with the position of its keyword (v1 §6). -/
   requires : List (Pos × Expr) := []
   ensures  : List EnsuresDecl := []
+  /-- `@hw("name")`: a hardware intrinsic's reference implementation (v1 §8). Only the
+  compiler's prelude `Clever/Prelude/hw.clv` may carry it (`Driver.parse`). -/
+  hw       : Option String := none
   deriving Repr, BEq, Inhabited
 
 /-- `law name(params): claim  proof by <tactics>`. `claim` must elaborate to `Bool`.

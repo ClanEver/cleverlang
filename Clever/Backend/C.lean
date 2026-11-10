@@ -1,5 +1,6 @@
 import Std.Data.HashMap
 import Clever.Flow.IR
+import Clever.Prim.Hw
 
 /-!
 # Clever.Backend.C — Flow (legalized for `.c`) → C source
@@ -700,8 +701,17 @@ def emitFunc (mc : MCtx) (cname : String) (f : Func) : Except String (List Strin
     unless readSet.contains p do
       if let some l := locals.get? p then voids := voids.push s!"  (void){lname l};"
   let hdr := s!"/* Flow function {commentSafe f.name}{if f.sret then " (sret)" else ""} */"
-  return [hdr, sig ++ " {"] ++ decls.toList ++ st.stackDecl.toList ++ voids.toList ++
-    st.out.toList ++ ["}", ""]
+  let reference := decls.toList ++ st.stackDecl.toList ++ voids.toList ++ st.out.toList
+  match f.hw with
+  | none => return [hdr, sig ++ " {"] ++ reference ++ ["}", ""]
+  | some n =>
+    -- a hardware intrinsic (SPEC-v1 §8.1): the instruction, and the reference body as the
+    -- fallback when the target lacks the feature or `CLEVER_NO_HW` is defined
+    let some i := Prim.Hw.find? n
+      | throw s!"C backend: function {f.name}: unknown hardware intrinsic `{n}`"
+    let ps := f.params.filterMap fun p => (locals.get? p).map lname
+    return [hdr, sig ++ " {", Prim.Hw.cond i] ++ i.body ps (retTyName f.results) ++
+      ["#else"] ++ reference ++ ["#endif", "}", ""]
 
 def runtimePrelude : List String := [
   "#include <stdint.h>",
@@ -1031,7 +1041,9 @@ def emitCWith (dialect : Dialect) (m : Flow.Module) : Except String String := do
       vecTys.flatMap (fun (l, n) => VecPrim.cTypedefs l n) ++ [""]) ++
     (let p := Prim.cPrelude wasm prims; if p.isEmpty then [] else p ++ [""]) ++
     (if allInsts.any (· matches .assume ..) then assumePrelude ++ [""] else []) ++
-    (if parNames.isEmpty || wasm then [] else parPrelude ++ [""])
+    (if parNames.isEmpty || wasm then [] else parPrelude ++ [""]) ++
+    (let hws := (m.funcs.filterMap (·.hw)).eraseDups.filterMap Prim.Hw.find?
+     if hws.isEmpty then [] else VecPrim.neonInclude ++ Prim.Hw.report hws ++ [""])
   let parTramps := if wasm then [] else parNames.flatMap fun c =>
     [s!"static void clv_par_{c}(void *ctx, uint64_t lo, uint64_t hi) \{ {c}((uint8_t *)ctx, lo, hi); }", ""]
   let header := header ++ extras

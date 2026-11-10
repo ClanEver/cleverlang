@@ -483,6 +483,8 @@ structure Func where
   isExtern : Bool := false
   /-- `inline fun` (v1 §4.7): an ordinary call in the reference semantics. -/
   isInline : Bool := false
+  /-- `@hw("name")` (v1 §8): the body is the reference of hardware intrinsic `name`. -/
+  hw       : Option String := none
   /-- Checked at every call, in order, before the body (v1 §6.2). -/
   requires : List Requires := []
   /-- Laws about the function; no run-time effect (v1 §6.2). -/

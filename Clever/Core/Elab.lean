@@ -1072,6 +1072,8 @@ partial def elabFunc (d : Syntax.FunDecl) : ElabM Unit := do
   let retAnn := retAnnL.map (·.1)
   if d.isInline && host then
     throwAt d.pos s!"function `{d.name}`: `inline` cannot be combined with `export` or `extern`"
+  if d.hw.isSome && (host || d.isInline || !d.requires.isEmpty || !d.ensures.isEmpty) then
+    throwAt d.pos s!"`@hw fun {d.name}`: an intrinsic is a plain `fun` (no `export`, `extern`, `inline`, `requires` or `ensures`)"
   if d.isExtern && !d.ensures.isEmpty then
     throwAt (d.ensures.headD default).pos
       s!"`ensures` on `extern fun {d.name}`: nothing could justify it (only `requires` is allowed on an extern)"
@@ -1136,7 +1138,7 @@ partial def elabFunc (d : Syntax.FunDecl) : ElabM Unit := do
     pure (reqs, enss, (← get).f.calls)
   let fn : Func := { pos := d.pos, name := d.name, params, ret, body,
                      isExport := d.isExport, isExtern := d.isExtern, isInline := d.isInline,
-                     requires, ensures, bindLabels,
+                     hw := d.hw, requires, ensures, bindLabels,
                      retLabels := (retAnnL.map (·.2)).getD .pub }
   modify fun s => { s with
     sigs := (d.name, { params, ret }) :: s.sigs.filter (·.1 != d.name)

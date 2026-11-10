@@ -758,6 +758,15 @@ def parseDecl : P Decl := do
   | .kw .export => bump_; return .func (← parseFun t.pos true false)
   | .kw .extern => bump_; return .func (← parseFun t.pos false true)
   | .kw .law => return .law (← parseLaw)
+  | .attr "hw" arg =>
+    -- `@hw("name")` on the next `fun` (v1 §8; accepted only in the prelude, see `Driver.parse`)
+    bump_
+    let some name := arg | failAt t.pos "`@hw` needs the intrinsic's name: `@hw(\"name\")`"
+    skipNls
+    let n ← peek
+    unless n.tok == .kw .fun do failAt n.pos "`@hw(..)` must be followed by `fun`"
+    return .func { (← parseFun t.pos false false) with hw := some name }
+  | .attr n _ => failAt t.pos s!"unknown attribute `@{n}`"
   | .ident "inline" =>
     -- `inline fun` (v1 §4.7); `inline` is otherwise an ordinary identifier
     bump_

@@ -3,6 +3,7 @@ import Clever.Prim.Base
 import Clever.Prim.Scalar
 import Clever.Prim.Vec
 import Clever.Prim.Ct
+import Clever.Prim.Hw
 import Clever.Prim
 import Clever.Syntax.Token
 import Clever.Syntax.AST

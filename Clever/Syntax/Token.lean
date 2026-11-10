@@ -101,6 +101,8 @@ Lexing rules (contract for `Lexer.tokenize`):
   every following line indented strictly more than the line containing `proof` (blank lines
   inside such a block are kept). The newlines that end the block are then emitted as usual.
   `proof` is otherwise an ordinary identifier.
+* Attributes: `@name` or `@name("text")` (no space inside; the text has no `"` and no line
+  break) is one `attr` token. The only attribute is `@hw` of the intrinsic prelude (v1 §8).
 * `eof` is always the last token.
 -/
 inductive Tok where
@@ -109,6 +111,7 @@ inductive Tok where
   | intLit (value : Nat) (suffix : Option IntSuffix) (text : String)
   | kw (k : Keyword)
   | proofText (text : String)
+  | attr (name : String) (arg : Option String)
   -- brackets
   | lparen | rparen | lbrace | rbrace | lbracket | rbracket
   -- punctuation
@@ -138,6 +141,7 @@ def Tok.describe : Tok → String
   | .intLit _ _ t => s!"integer `{t}`"
   | .kw k => s!"`{k.toString}`"
   | .proofText _ => "proof text"
+  | .attr n _ => s!"attribute `@{n}`"
   | .lparen => "`(`" | .rparen => "`)`" | .lbrace => "`{`" | .rbrace => "`}`"
   | .lbracket => "`[`" | .rbracket => "`]`"
   | .comma => "`,`" | .colon => "`:`" | .semi => "`;`" | .dot => "`.`" | .arrow => "`->`"

@@ -117,7 +117,7 @@ partial def inlineAlways (m : Module) (depth : Nat) (xs : List Inst) :
     match i with
     | .call .direct ds name args =>
       if let some f := m.findFunc? name then
-        if f.inline_ && depth > 0 then
+        if f.inline_ && f.hw.isNone && depth > 0 then
           let st : InlineState ← get
           let base := st.next
           let newLocals := f.locals.map fun l => { l with id := base + l.id }
@@ -147,7 +147,8 @@ partial def inlineBody (m : Module) (depth : Nat) (xs : List Inst) :
     | .call .direct ds name args =>
       let st : InlineState ← get
       if let some f := m.findFunc? name then
-        if depth > 0 && cost f.body ≤ 180 && cost f.body ≤ st.budget &&
+        -- never an intrinsic (v1 §8.1): the C printer replaces its body by the instruction
+        if depth > 0 && f.hw.isNone && cost f.body ≤ 180 && cost f.body ≤ st.budget &&
             f.paramTys.contains .ptr && !hasStackOrLoop f.body then
           let base := st.next
           let newLocals := f.locals.map fun l => { l with id := base + l.id }

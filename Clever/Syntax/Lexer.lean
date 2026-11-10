@@ -237,6 +237,29 @@ def lexWord (s : LState) : LState :=
     -- `ensures` is a contextual keyword (v1 §6): its clause may carry a `proof by` block
     | none => { s'.push (.ident w) p with inLaw := s'.inLaw || w == "ensures" }
 
+/-- Lex an attribute `@name` or `@name("text")` starting at the `@` (index `s.i`). -/
+def lexAttr (s : LState) : Except String LState :=
+  let p := s.pos
+  let src := s.src
+  let a := s.i + 1
+  if !((src[a]?).map isIdentStart).getD false then
+    .error (p.errorAt "expected an attribute name after `@`")
+  else
+    let j := wordEnd src a
+    let name := sliceStr src a j
+    if src[j]? == some '(' then
+      if src[j + 1]? != some '"' then .error (p.errorAt s!"`@{name}(`: expected a string literal")
+      else
+        let rec close (k : Nat) (fuel : Nat) : Option Nat :=
+          match fuel, src[k]? with
+          | 0, _ | _, none | _, some '\n' => none
+          | _ + 1, some '"' => if src[k + 1]? == some ')' then some k else none
+          | n + 1, some _ => close (k + 1) n
+        match close (j + 2) src.size with
+        | none => .error (p.errorAt s!"`@{name}(\"`: expected `\")` on the same line")
+        | some k => .ok ((s.advTo (k + 2)).push (.attr name (some (sliceStr src (j + 2) k))) p)
+    else .ok ((s.advTo j).push (.attr name none) p)
+
 /-- Operators and punctuation, longest first. -/
 def operators : List (String × Tok) :=
   [ ("+%=", .plusWrapEq), ("-%=", .minusWrapEq), ("*%=", .starWrapEq),
@@ -294,6 +317,10 @@ partial def go (s : LState) : Except String (Array Token) :=
       | .ok s' => go s'
       | .error e => .error e
     else if isIdentStart c then go (lexWord s)
+    else if c == '@' then
+      match lexAttr s with
+      | .ok s' => go s'
+      | .error e => .error e
     else
       match operators.find? (fun (op, _) => matchesAt s.src s.i op) with
       | some (op, t) =>

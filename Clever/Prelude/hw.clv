@@ -1,0 +1,103 @@
+// Hardware intrinsics (SPEC-v1 §8). Embedded in the compiler; a program gets a function of
+// this file only when it names it (`Driver.parse`), and `@hw` is rejected anywhere else.
+//
+// Each `@hw("name")` function IS the intrinsic: the interpreter, the Lean model and both
+// wasm routes run the body below, and the C backend prints it as the fallback of a wrapper
+// that uses the instruction when the target has it (Clever/Prim/Hw.lean). "The instruction
+// computes this body" is assumed, tested by tests/hw/run.sh and listed by `clever trust`.
+//
+// Rules for the bodies: no trap site (only `+%`, constant shifts, constant lanes), and
+// constant time. Helpers are `inline fun`s named `hw...`, which user code should not use.
+//
+// Lane conventions: in a SHA state vector lane 0 is the first variable named (`abcd` holds
+// a in lane 0); in a message-schedule vector lane i is W[t+i] for the smallest t it holds.
+
+// ---- SHA-256 (FIPS 180-4 §4.1.2, §6.2.2) ----------------------------------------------
+
+inline fun hwSha256Ch(x: U32, y: U32, z: U32): U32 = (x & y) ^ (~x & z)
+inline fun hwSha256Maj(x: U32, y: U32, z: U32): U32 = (x & y) ^ (x & z) ^ (y & z)
+inline fun hwSha256BigSigma0(x: U32): U32 = rotr(x, 2) ^ rotr(x, 13) ^ rotr(x, 22)
+inline fun hwSha256BigSigma1(x: U32): U32 = rotr(x, 6) ^ rotr(x, 11) ^ rotr(x, 25)
+inline fun hwSha256SmallSigma0(x: U32): U32 = rotr(x, 7) ^ rotr(x, 18) ^ (x >> 3)
+inline fun hwSha256SmallSigma1(x: U32): U32 = rotr(x, 17) ^ rotr(x, 19) ^ (x >> 10)
+
+// One round (§6.2.2 step 3) with `kw` = K[t] + W[t]. Returns (d + T1, T1 + T2), the new e
+// and the new a; the other six variables move one place, which the caller does by renaming.
+inline fun hwSha256Round(a: U32, b: U32, c: U32, d: U32, e: U32, f: U32, g: U32, h: U32, kw: U32): (U32, U32) {
+  val t1 = h +% hwSha256BigSigma1(e) +% hwSha256Ch(e, f, g) +% kw
+  val t2 = hwSha256BigSigma0(a) +% hwSha256Maj(a, b, c)
+  (d +% t1, t1 +% t2)
+}
+
+// Rounds t .. t+3: `abcd` = (a, b, c, d), `efgh` = (e, f, g, h), `wk` lane i = K[t+i] + W[t+i].
+// Returns the new (abcd, efgh). Arm: SHA256H and SHA256H2.
+@hw("sha256Rounds4")
+fun sha256Rounds4(abcd: Vec<U32, 4>, efgh: Vec<U32, 4>, wk: Vec<U32, 4>): (Vec<U32, 4>, Vec<U32, 4>) {
+  val a = abcd.lane(0)
+  val b = abcd.lane(1)
+  val c = abcd.lane(2)
+  val d = abcd.lane(3)
+  val e = efgh.lane(0)
+  val f = efgh.lane(1)
+  val g = efgh.lane(2)
+  val h = efgh.lane(3)
+  val (e1, a1) = hwSha256Round(a, b, c, d, e, f, g, h, wk.lane(0))
+  val (e2, a2) = hwSha256Round(a1, a, b, c, e1, e, f, g, wk.lane(1))
+  val (e3, a3) = hwSha256Round(a2, a1, a, b, e2, e1, e, f, wk.lane(2))
+  val (e4, a4) = hwSha256Round(a3, a2, a1, a, e3, e2, e1, e, wk.lane(3))
+  (Vec<U32, 4>(a4, a3, a2, a1), Vec<U32, 4>(e4, e3, e2, e1))
+}
+
+// W[16 .. 19] from w_i = W[4i .. 4i+3] (§6.2.2 step 1):
+// W[t] = σ1(W[t-2]) + W[t-7] + σ0(W[t-15]) + W[t-16]. Arm: SHA256SU0 and SHA256SU1.
+@hw("sha256Sched4")
+fun sha256Sched4(w0: Vec<U32, 4>, w1: Vec<U32, 4>, w2: Vec<U32, 4>, w3: Vec<U32, 4>): Vec<U32, 4> {
+  val x16 = hwSha256SmallSigma1(w3.lane(2)) +% w2.lane(1) +% hwSha256SmallSigma0(w0.lane(1)) +% w0.lane(0)
+  val x17 = hwSha256SmallSigma1(w3.lane(3)) +% w2.lane(2) +% hwSha256SmallSigma0(w0.lane(2)) +% w0.lane(1)
+  val x18 = hwSha256SmallSigma1(x16) +% w2.lane(3) +% hwSha256SmallSigma0(w0.lane(3)) +% w0.lane(2)
+  val x19 = hwSha256SmallSigma1(x17) +% w3.lane(0) +% hwSha256SmallSigma0(w1.lane(0)) +% w0.lane(3)
+  Vec<U32, 4>(x16, x17, x18, x19)
+}
+
+// ---- SHA-512 (FIPS 180-4 §4.1.3, §6.4.2) ----------------------------------------------
+
+inline fun hwSha512Ch(x: U64, y: U64, z: U64): U64 = (x & y) ^ (~x & z)
+inline fun hwSha512Maj(x: U64, y: U64, z: U64): U64 = (x & y) ^ (x & z) ^ (y & z)
+inline fun hwSha512BigSigma0(x: U64): U64 = rotr(x, 28) ^ rotr(x, 34) ^ rotr(x, 39)
+inline fun hwSha512BigSigma1(x: U64): U64 = rotr(x, 14) ^ rotr(x, 18) ^ rotr(x, 41)
+inline fun hwSha512SmallSigma0(x: U64): U64 = rotr(x, 1) ^ rotr(x, 8) ^ (x >> 7)
+inline fun hwSha512SmallSigma1(x: U64): U64 = rotr(x, 19) ^ rotr(x, 61) ^ (x >> 6)
+
+// One round (§6.4.2 step 3), as hwSha256Round.
+inline fun hwSha512Round(a: U64, b: U64, c: U64, d: U64, e: U64, f: U64, g: U64, h: U64, kw: U64): (U64, U64) {
+  val t1 = h +% hwSha512BigSigma1(e) +% hwSha512Ch(e, f, g) +% kw
+  val t2 = hwSha512BigSigma0(a) +% hwSha512Maj(a, b, c)
+  (d +% t1, t1 +% t2)
+}
+
+// Rounds t and t+1: `ab` = (a, b), `cd` = (c, d), `ef` = (e, f), `gh` = (g, h), `wk` lane i =
+// K[t+i] + W[t+i]. Returns the new (ab, cd, ef, gh); after two rounds the new c, d are the
+// old a, b and the new g, h the old e, f. Arm: SHA512H and SHA512H2 (§8.2).
+@hw("sha512Rounds2")
+fun sha512Rounds2(ab: Vec<U64, 2>, cd: Vec<U64, 2>, ef: Vec<U64, 2>, gh: Vec<U64, 2>, wk: Vec<U64, 2>)
+    : (Vec<U64, 2>, Vec<U64, 2>, Vec<U64, 2>, Vec<U64, 2>) {
+  val a = ab.lane(0)
+  val b = ab.lane(1)
+  val c = cd.lane(0)
+  val d = cd.lane(1)
+  val e = ef.lane(0)
+  val f = ef.lane(1)
+  val g = gh.lane(0)
+  val h = gh.lane(1)
+  val (e1, a1) = hwSha512Round(a, b, c, d, e, f, g, h, wk.lane(0))
+  val (e2, a2) = hwSha512Round(a1, a, b, c, e1, e, f, g, wk.lane(1))
+  (Vec<U64, 2>(a2, a1), ab, Vec<U64, 2>(e2, e1), ef)
+}
+
+// W[16], W[17] from w_i = W[2i .. 2i+1] (§6.4.2 step 1). Arm: SHA512SU0 and SHA512SU1.
+@hw("sha512Sched2")
+fun sha512Sched2(w0: Vec<U64, 2>, w1: Vec<U64, 2>, w4: Vec<U64, 2>, w5: Vec<U64, 2>, w7: Vec<U64, 2>): Vec<U64, 2> {
+  val x16 = hwSha512SmallSigma1(w7.lane(0)) +% w4.lane(1) +% hwSha512SmallSigma0(w0.lane(1)) +% w0.lane(0)
+  val x17 = hwSha512SmallSigma1(w7.lane(1)) +% w5.lane(0) +% hwSha512SmallSigma0(w1.lane(0)) +% w0.lane(1)
+  Vec<U64, 2>(x16, x17)
+}

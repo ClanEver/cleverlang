@@ -1367,6 +1367,7 @@ def lowerFunc (ctx : Ctx) (f : Core.Func) (name : String) (part : Part) (exporte
     -- an `inline fun`, and the checking wrapper of a function with `requires`, whose
     -- guards the optimized pipeline moves into the callers (v1 §4.7, §6.4)
     inline_ := f.isInline || (part matches .wrapper ..)
+    hw := f.hw
     sret }, { assumed := st.assumed.toList.map (name, ·), notUsed := st.notUsed.toList },
     st.thunks.toList)
 
