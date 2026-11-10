@@ -1,0 +1,46 @@
+// Every hardware intrinsic of the prelude (SPEC-v1 §8.2) behind a byte-buffer export, for
+// tests/hw/run.sh. Each export applies its intrinsic to every record of `inp` (the
+// argument vectors one after the other, lanes little-endian) and writes the result
+// vectors of record i to `out` at i times the result size.
+
+// (abcd, efgh, wk) -> (abcd', efgh'): 48 bytes in, 32 out
+export fun hw_sha256Rounds4(out: &mut Bytes, inp: &Bytes) {
+  for (i, r in inp.chunksExact(48)) {
+    val (abcd, efgh) = sha256Rounds4(Vec<U32, 4>.loadLe(r, 0), Vec<U32, 4>.loadLe(r, 16),
+                                     Vec<U32, 4>.loadLe(r, 32))
+    abcd.storeLe(out, 32 * i)
+    efgh.storeLe(out, 32 * i + 16)
+  }
+}
+
+// (w0, w1, w2, w3) -> W[16..19]: 64 bytes in, 16 out
+export fun hw_sha256Sched4(out: &mut Bytes, inp: &Bytes) {
+  for (i, r in inp.chunksExact(64)) {
+    val w = sha256Sched4(Vec<U32, 4>.loadLe(r, 0), Vec<U32, 4>.loadLe(r, 16),
+                         Vec<U32, 4>.loadLe(r, 32), Vec<U32, 4>.loadLe(r, 48))
+    w.storeLe(out, 16 * i)
+  }
+}
+
+// (ab, cd, ef, gh, wk) -> (ab', cd', ef', gh'): 80 bytes in, 64 out
+export fun hw_sha512Rounds2(out: &mut Bytes, inp: &Bytes) {
+  for (i, r in inp.chunksExact(80)) {
+    val (ab, cd, ef, gh) = sha512Rounds2(Vec<U64, 2>.loadLe(r, 0), Vec<U64, 2>.loadLe(r, 16),
+                                         Vec<U64, 2>.loadLe(r, 32), Vec<U64, 2>.loadLe(r, 48),
+                                         Vec<U64, 2>.loadLe(r, 64))
+    ab.storeLe(out, 64 * i)
+    cd.storeLe(out, 64 * i + 16)
+    ef.storeLe(out, 64 * i + 32)
+    gh.storeLe(out, 64 * i + 48)
+  }
+}
+
+// (w0, w1, w4, w5, w7) -> W[16..17]: 80 bytes in, 16 out
+export fun hw_sha512Sched2(out: &mut Bytes, inp: &Bytes) {
+  for (i, r in inp.chunksExact(80)) {
+    val w = sha512Sched2(Vec<U64, 2>.loadLe(r, 0), Vec<U64, 2>.loadLe(r, 16),
+                         Vec<U64, 2>.loadLe(r, 32), Vec<U64, 2>.loadLe(r, 48),
+                         Vec<U64, 2>.loadLe(r, 64))
+    w.storeLe(out, 16 * i)
+  }
+}

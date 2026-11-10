@@ -70,6 +70,10 @@ python3 tests/crypto/sha256_ref.py consts && python3 tests/crypto/sha512_ref.py 
 echo "== assembly expectations (tests/asm/*.toml)"
 python3 tools/check_asm.py
 
+echo "== hardware intrinsics: prelude checks, instruction = reference (tests/hw)"
+lake env lean Clever/Tests/Hw.lean
+python3 tests/hw/check.py
+
 echo "== SHA-2 known answers on C and wasm: full NIST files, Monte Carlo (tests/crypto)"
 kat_flags=()
 for arg in "$@"; do [[ $arg == --no-opt ]] && kat_flags+=(--no-opt); done
