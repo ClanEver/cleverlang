@@ -601,12 +601,15 @@ export fun fq_mul(out: &mut Array<U64, 4>, a: &Array<U64, 4>, b: &Array<U64, 4>)
 each parameter becomes a namespace-level `const` initialized with its argument. The copies
 are then elaborated like any top-level declarations; a type error inside an instance is
 reported at the module source position with `in instance X`. A module that is never
-instantiated is parsed and name-resolved but not type-checked.
+instantiated is parsed and its references to instances (`Y.d`) are resolved, but it is not
+type-checked (other names are resolved by Elab, which sees only the copies).
 
 **Compile-time evaluation.** A constant initializer or instance argument that calls a
 `const fun` is evaluated by the reference interpreter (`Flow/Interp`) on the Flow that
-`Lower` produces for the called functions, without optimization, so the value is by
-definition the reference semantics. Constants are evaluated in dependency order; a cycle is
+`Lower` produces for the called functions (legalized for the interpreter, without
+optimization), so the value is by definition the reference semantics. A `requires` of a
+`const fun` is therefore checked at compile time too. A constant initializer that calls no
+function is still folded by Elab's Core evaluator, as in v1. Constants are evaluated in dependency order; a cycle is
 an error naming the cycle. A trap during evaluation is a compile error
 `compile-time evaluation trapped: <reason>` at the constant's position. Each constant's
 evaluation has a budget of 10^8 Flow instructions; exceeding it is a compile error naming
@@ -619,8 +622,8 @@ the constant.
 | Syntax | `module`, `instance`, `const fun` (contextual keywords: `module` and `instance` only at top level, `const` before `fun`) |
 | `Clever/Core/Instantiate.lean` (new, before Elab) | copies module declarations per instance into the namespace, binds parameters |
 | Elab | qualified names `X.d`; constant folding calls `Interp` for `const fun` calls |
-| Flow, C, wasm | names `X.d` mangle to `X__d` in C symbols and Flow function names; nothing else is new |
-| lean | each instance is a Lean `namespace X ... end X`, so proof text inside a module refers to unqualified names and works unchanged in every instance; constants are emitted as their folded values, and for each constant computed by a `const fun` the model gets `#guard X.C == X.f args` (tested in `tests/leanmodel/check.sh`, not proven, because evaluating a 512-step loop in the kernel is too slow to require) |
+| Flow, C, wasm | Flow function names stay `X.d`; a C symbol mangles `.` to `__` (`clv_fK_X__d`); nothing else is new |
+| lean | each member is declared as `X.d` (Lean opens the namespace `X` inside a declaration named `X.d`), so proof text inside a module refers to unqualified names and works unchanged in every instance; constants are emitted as their folded values, and for each constant computed by a `const fun` the model gets the function `X.«C$ct»` (its initializer) and `#guard X.«C$ct».run == render X.C` (tested by the `lean` target of `tools/difftest.py` on every program, not proven, because evaluating a 512-step loop in the kernel is too slow to require) |
 | manifests | laws are named `X.law`, `X.f.ensures.k`; keys as SPEC-v1 §11.4 |
 
 ### 3.4 Proven, tested
@@ -1273,6 +1276,22 @@ a dated line here, as in SPEC-v1 §17.
   multiplication 268,525 → 268,525 (identical).
 - 2026-11-10: §0.3 rule 7: the direct wasm emitter is frozen (the project owner's decision).
   New features may leave it unsupported, and the result is a skip, not a failure.
+- 2026-11-10 (`generics`): §3 implemented (`Clever/Core/Instantiate.lean`, called by
+  `Elab.elabProgram`; `tests/cases/{gen,err_gen}_*`, `tools/expects/generics.py`), with §8
+  F3's `module`, `instance` and `const fun` grammar. Changed while implementing: an
+  uninstantiated module is only checked for its instance references (§3.2); Flow names stay
+  `X.d` and only C symbols mangle (`X__d`); the Lean model declares `X.d` instead of writing
+  `namespace X ... end X` (same name resolution) and its `#guard` runs in the difftest `lean`
+  target. Elab elaborates the functions an initializer reaches before lowering them, and a
+  cycle through them is named (`C → f → C`). The §10 `generics` rewrite landed:
+  `pasta.clv` is `module PastaField` with `Fp`, `Fq` (406 → 314 lines), `vesta.clv` uses
+  `Fq.` and the module's `isZero`, `eq`, `neg`, `dbl`; `tools/gen_pasta.py` is deleted. The
+  rounds read the modulus limbs through scalar constants `M0`, `M1`, `M3`, because `M[0]` of
+  an aggregate constant is a load from its data segment; with them the C of every field
+  function is identical to the generated version up to names, and the clang -O3 object code
+  of `fp_mul`, `fq_mul`, the chains and the throughput loops is instruction-identical.
+  The field benchmark (OrbStack Linux VM on the M5 Max, three alternating runs, load average
+  26–29 from parallel builds) is a tie, as it must be for identical code.
 - 2026-11-10 (`signed`): §2 implemented on every backend. Amended to what was built: C exports
   keep `uintN_t` signatures (the bits cross the ABI; an `intN_t` parameter would need a
   copy into the function's `uintN_t` local and buys nothing a prototype does not); `uabs` is
