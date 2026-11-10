@@ -6,6 +6,7 @@ import Clever.Core.Instantiate
 import Clever.Core.Recursion
 import Clever.Core.Caps
 import Clever.Core.Mono
+import Clever.Core.Traits
 import Clever.Flow.Lower
 import Clever.Flow.Legalize
 import Clever.Flow.Interp
@@ -863,6 +864,11 @@ structure St where
   tvars     : List String := []
   /-- Instance names used so far, with generic and type arguments (`Program.instances`). -/
   instances : List (String × String × List Ty) := []
+  /-- The bounds of the type parameters in scope (`T: A + B`, SPEC-v3 §3.4). -/
+  tbounds   : List (String × List String) := []
+  /-- Traits and impls of the program (`Core.Traits`). -/
+  traits    : List Traits.TraitInfo := []
+  impls     : List Traits.ImplInfo := []
   deriving Inhabited
 
 abbrev ElabM := StateT St (Except String)
@@ -1579,7 +1585,7 @@ partial def resolveParams (ps : List Syntax.Param) (host : Bool := false) (law :
 
 partial def getSig (p : Pos) (d : Syntax.FunDecl) : ElabM FunSig := do
   if let some sg := (← get).sigs.lookup d.name then return sg
-  withTvars (d.tparams.map (·.2)) do
+  withTvars (d.tparams.map (·.2)) (bounds := d.bounds) do
   match d.ret, d.body with
   | none, .expr _ =>
     if (← get).funBusy.contains d.name then
@@ -1600,17 +1606,24 @@ partial def getSig (p : Pos) (d : Syntax.FunDecl) : ElabM FunSig := do
 
 /-- Run `act` with the type parameters `vs` in scope (SPEC-v3 §3.2), restoring the outer
 ones after. -/
-partial def withTvars {α} (vs : List String) (act : ElabM α) : ElabM α := do
+partial def withTvars {α} (vs : List String) (act : ElabM α)
+    (bounds : List (String × List String) := []) : ElabM α := do
   let saved := (← get).tvars
-  modify fun s => { s with tvars := vs }
+  let savedB := (← get).tbounds
+  modify fun s => { s with tvars := vs, tbounds := bounds }
   let r ← act
-  modify fun s => { s with tvars := saved }
+  modify fun s => { s with tvars := saved, tbounds := savedB }
   pure r
 
 partial def elabFunc (d : Syntax.FunDecl) : ElabM Unit := do
   if (← get).funcs.any (·.name == d.name) then return
   inInstance d.name do
-  withTvars (d.tparams.map (·.2)) do
+  withTvars (d.tparams.map (·.2)) (bounds := d.bounds) do
+  -- SPEC-v3 §3.4: every bound names a trait
+  for (v, bs) in d.bounds do
+    for b in bs do
+      unless (← get).traits.any (·.name == b) do
+        throwAt d.pos s!"unknown trait `{b}` in the bound `{v}: {b}` of `{d.name}`"
   -- SPEC-v3 §3.2: a type parameter names a type of its own
   for (tp, tn) in d.tparams do
     if (Ty.builtin? tn).isSome || tn == "Array" || tn == "Slice" || tn == "Vec" || tn == "Secret" ||
@@ -1670,7 +1683,7 @@ partial def elabFunc (d : Syntax.FunDecl) : ElabM Unit := do
     if ((← get).sigs.lookup d.name).isNone then
       modify fun s => { s with sigs := (d.name, { params, ret := r, tparams }) :: s.sigs }
   match d.body with
-  | .none => if !d.isExtern then throwAt d.pos s!"function `{d.name}` needs a body"
+  | .none => if !d.isExtern && !d.traitReq then throwAt d.pos s!"function `{d.name}` needs a body"
   | _ => if d.isExtern then throwAt d.pos s!"extern function `{d.name}` cannot have a body"
   if d.isExtern && d.isExport then
     throwAt d.pos s!"function `{d.name}` cannot be both `extern` and `export`"
@@ -1747,6 +1760,7 @@ partial def elabFunc (d : Syntax.FunDecl) : ElabM Unit := do
                      isPartial := d.isPartial, noabort := d.noabort, noabortStrict := d.noabortStrict,
                      isPure := d.isPure, models := d.models.map (·.2),
                      eff := { «partial» := d.isPartial },
+                     bounds := d.bounds,
                      retLabels := (retAnnL.map (·.2)).getD .pub }
   modify fun s => { s with
     sigs := (d.name, { params, ret, tparams }) :: s.sigs.filter (·.1 != d.name)
@@ -1972,6 +1986,8 @@ partial def elabIdent (p : Pos) (n : String) (exp : Option Ty) : ElabM Expr := d
 
 partial def elabUnary (p : Pos) (op : Syntax.UnOp) (a : Syntax.Expr) (exp : Option Ty) :
     ElabM Expr := do
+  if op == .neg then
+    if let some e ← elabOperator? p "unaryMinus" [a] exp then return e
   match op with
   | .neg =>
     -- `-5`, `-1i64`, `-0x80i8`: a negative literal of a signed type (SPEC-v2 §2.1)
@@ -2040,6 +2056,12 @@ partial def elabAmount (r : Syntax.Expr) (t : Ty) : ElabM Expr := do
 
 partial def elabBinary (p : Pos) (op : Syntax.BinOp) (l r : Syntax.Expr) (exp : Option Ty) :
     ElabM Expr := do
+  -- an overloaded operator (SPEC-v3 §3.4): resolved by the left operand's type head
+  let opName? : Option String := match op with
+    | .add => some "plus" | .sub => some "minus" | .mul => some "times" | .div => some "div"
+    | .rem => some "rem" | _ => none
+  if let some on := opName? then
+    if let some e ← elabOperator? p on [l, r] exp then return e
   match op with
   | .and | .or =>
     expectTy p exp .bool
@@ -2301,9 +2323,10 @@ arguments left to right, each matched against its parameter type by first-order 
 type); then the expected type of the call; anything still unfixed is an error. The call
 names the instance `f<T1, ..>`, which Mono creates. -/
 partial def elabGenericCall (p : Pos) (d : Syntax.FunDecl) (sg : FunSig) (args : List Syntax.Arg)
-    (exp : Option Ty) (tyArgs : Option (List Syntax.TypeExpr)) : ElabM Expr := do
+    (exp : Option Ty) (tyArgs : Option (List Syntax.TypeExpr))
+    (preset : List (String × Ty) := []) : ElabM Expr := do
   let vars := sg.tparams
-  let mut σ : List (String × Ty) := []
+  let mut σ : List (String × Ty) := preset
   if let some tas := tyArgs then
     if tas.length != vars.length then
       throwAt p s!"`{d.name}` takes {vars.length} type argument(s), found {tas.length}"
@@ -2348,6 +2371,12 @@ partial def elabGenericCall (p : Pos) (d : Syntax.FunDecl) (sg : FunSig) (args :
       targs := targs ++ [t]
     | none =>
       throwAt p s!"cannot infer {v} in {d.name}: write {d.name}<{", ".intercalate vars}>(..)"
+  -- SPEC-v3 §3.4: each bound holds, by a table lookup (an impl for the head, or the bounds of
+  -- a type parameter in scope)
+  for (v, t) in vars.zip targs do
+    for tr in (d.bounds.lookup v).getD [] do
+      unless ← implements t tr do
+        throwAt p s!"{t} does not implement trait `{tr}` (needed by `{v}: {tr}` of `{d.name}`)"
   let ret := sg.ret.subst σ
   let inst := Mono.instName d.name targs
   modify fun s => { s with
@@ -2375,6 +2404,92 @@ partial def elabGenericArg (fname : String) (vars : List String) (σ : List (Str
   | some σ' => pure (carg, σ')
   | none =>
     throwAt a.pos s!"type mismatch: argument `{prm.name}` of `{fname}` expects {prm.ty.subst σ}, found {argTy}"
+
+/-- `l + r` with `l : H`, `H` a record or enum: the call `H$plus(l, r)` of the operator
+function (SPEC-v3 §3.4). `none` when the operand is a literal, has a built-in type, or `H`
+declares no such operator. -/
+partial def elabOperator? (p : Pos) (on : String) (args : List Syntax.Expr) (exp : Option Ty) :
+    ElabM (Option Expr) := do
+  let some a := args.head? | return none
+  if needsContext a then return none
+  unless (← get).decls.any fun d => match d with
+      | .func f => f.isOperator && f.name.endsWith ("$" ++ on)
+      | _ => false do return none
+  let saved ← get
+  let t? ← try pure (some (← elabExpr a none).ty) catch _ => pure none
+  set saved
+  let some t := t? | return none
+  let h ← match t with
+    | .record r => pure r
+    | .adt n [] => pure n
+    | _ => return none
+  match ← findDecl? (h ++ "$" ++ on) with
+  | some (.func d) =>
+    if !d.isOperator then return none
+    some <$> elabFunCall p d (args.map fun e => Syntax.Arg.mk e.pos none e) exp
+  | _ => return none
+
+/-- The head name of a type an impl can be for (a record, an enum, a scalar). -/
+partial def implHead? : Ty → Option String
+  | .record r => some r
+  | .adt n [] => some n
+  | t@(.bool) | t@(.uint _) | t@(.sint _) => some (toString t)
+  | _ => none
+
+/-- Does `t` implement trait `tr` (SPEC-v3 §3.4)? A type parameter by its bounds, any other
+type by the impl table. -/
+partial def implements (t : Ty) (tr : String) : ElabM Bool := do
+  match t with
+  | .tvar u => pure (((← get).tbounds.lookup u).getD [] |>.contains tr)
+  | _ =>
+    match implHead? t with
+    | some h => pure ((← get).impls.any fun i => i.trait == tr && i.head == h)
+    | none => pure false
+
+/-- `recv.m(args)` / `T.m(args)` on a trait method (SPEC-v3 §3.4): the trait is the one
+among those declaring `m` that the receiver's type implements (exactly one); the call is the
+generic call of `Tr.m` with `This` set to that type. `none`: no trait declares `m`, or the
+(concrete) receiver type implements none of them, so the builtin methods apply. -/
+partial def elabTraitMethod? (p : Pos) (recv : Syntax.Expr) (m : String) (args : List Syntax.Arg)
+    (exp : Option Ty) : ElabM (Option Expr) := do
+  let cands := (← get).traits.filter fun t => t.methods.any (·.1 == m)
+  if cands.isEmpty then return none
+  -- a static call `T.m(..)`: `T` a type parameter or a type name, not a value
+  let static? : Option Ty ← match recv with
+    | .ident q n =>
+      if (← lookupLocal? n).isSome then pure none
+      else if (← get).tvars.contains n then pure (some (.tvar n))
+      else if (Ty.builtin? n).isSome then pure (Ty.builtin? n)
+      else match ← findDecl? n with
+        | some (.data _) | some (.enum _) => some <$> resolveTy (.named q n)
+        | _ => pure none
+    | _ => pure none
+  let (t, callArgs) ← match static? with
+    | some t => pure (t, args)
+    | none =>
+      -- the receiver's type, by elaborating it once on the side (its code is elaborated
+      -- again as the call's first argument)
+      let saved ← get
+      let t? ← try pure (some (← elabExpr recv none).ty) catch _ => pure none
+      set saved
+      let some t := t? | return none
+      pure (t, Syntax.Arg.mk recv.pos none recv :: args)
+  let mut trs : List String := []
+  for c in cands do
+    if ← implements t c.name then trs := trs ++ [c.name]
+  match trs with
+  | [tr] =>
+    let some (.func d) ← findDecl? s!"{tr}.{m}" | throwAt p s!"internal error: trait method `{tr}.{m}`"
+    let sg ← getSig p d
+    modifyF fun f => { f with calls := (d.name, p) :: f.calls }
+    if static?.isNone && !(sg.params.head?.any (·.name == "this")) then
+      throwAt p s!"`{tr}.{m}` has no receiver: call it as `{t}.{m}(..)`"
+    some <$> elabGenericCall p d sg callArgs exp none [("This", t)]
+  | [] =>
+    if let .tvar u := t then
+      throwAt p s!"`{u}` has no method `{m}`: its bounds are {((← get).tbounds.lookup u).getD []}; add a bound (`{u}: {cands.head!.name}`)"
+    pure none
+  | _ => throwAt p s!"`{m}` is a method of several traits {t} implements ({trs}); call one as `Trait.{m}(..)`"
 
 /-- A type argument (SPEC-v3 §3.2): `Bool`, an integer, an array of them, a record, or a
 type parameter in scope. `Vec`, slices, tuples and `Unit` are not values generic code holds. -/
@@ -3023,6 +3138,7 @@ partial def elabExtMethod? (p : Pos) (recv : Syntax.Expr) (m : String) (args : L
 
 partial def elabMethod (p : Pos) (recv : Syntax.Expr) (m : String) (args : List Syntax.Arg)
     (exp : Option Ty) : ElabM Expr := do
+  if let some e ← elabTraitMethod? p recv m args exp then return e
   if let some e ← elabExtMethod? p recv m args exp then return e
   if m == "copy" then return ← elabCopy p recv args exp
   if let .ident _ "Bytes" := recv then
@@ -3932,6 +4048,8 @@ Errors are `"line:col: message"`. -/
 def elabProgram (prog : Syntax.Program) : Except String Program := do
   let prog ← Instantiate.run prog
   let prog ← Caps.desugar prog
+  -- traits and impls become functions (SPEC-v3 §3.4)
+  let (prog, traitInfos, implInfos) ← Traits.desugar prog
   let act : ElabM Program := do
     let mut seen : List (String × Pos) := []
     for d in prog.decls do
@@ -3956,6 +4074,20 @@ def elabProgram (prog : Syntax.Program) : Except String Program := do
     let mut laws : List Law := []
     for d in prog.decls do
       if let .law l := d then laws := laws ++ [← elabLaw l]
+    -- SPEC-v3 §3.4: an impl method has its trait method's signature with `This` = the head
+    for i in implInfos do
+      let headTy ← resolveTy (.named i.pos i.head)
+      let some ti := traitInfos.find? (·.name == i.trait) | continue
+      for (m, _) in ti.methods do
+        let some im := (← get).funcs.find? (·.name == Traits.implName i.trait m i.head) | continue
+        let some tm := (← get).sigs.lookup s!"{i.trait}.{m}" | continue
+        let want := tm.params.map fun q => (q.mode, q.ty.subst [("This", headTy)])
+        let have_ := im.params.map fun q => (q.mode, q.ty)
+        if want != have_ || tm.ret.subst [("This", headTy)] != im.ret then
+          let show_ (ps : List (BorrowMode × Ty)) (r : Ty) : String :=
+            "(" ++ ", ".intercalate (ps.map fun (md, t) => s!"{md.toString}{t}") ++ s!"): {r}"
+          throwAt im.pos s!"`{m}` of `impl {i.trait} for {i.head}` has the signature {show_ have_ im.ret}; trait `{i.trait}` declares {show_ want (tm.ret.subst [("This", headTy)])}"
+
     -- recursion (SPEC-v3 §3.7): every recursive group is justified; `recGroup` is set.
     -- Generic functions first, among themselves (an instance call `g<T>` is a call of
     -- `g`); then, after Mono, the monomorphic program with every instance.
@@ -3991,7 +4123,9 @@ def elabProgram (prog : Syntax.Program) : Except String Program := do
       caps := prog.decls.filterMap (fun d => match d with
         | .data dd => dd.capModel.map fun (_, m) => (dd.name, m) | _ => none)
       generics
-      instances := s.instances }
+      instances := s.instances
+      traits := traitInfos.map fun t => (t.name, t.methods)
+      impls := ← implInfos.mapM fun i => do pure (i.trait, ← resolveTy (.named i.pos i.head)) }
     -- Mono (SPEC-v3 §3.2): one instance per use; Flow and the backends see no generics
     let p1 ← match Mono.run p0 with
       | .ok p => pure p
@@ -4000,6 +4134,6 @@ def elabProgram (prog : Syntax.Program) : Except String Program := do
       | .ok fs => pure fs
       | .error e => throw e
     pure { p1 with funcs }
-  act.run' { decls := prog.decls }
+  act.run' { decls := prog.decls, traits := traitInfos, impls := implInfos }
 
 end Clever.Core.Elab

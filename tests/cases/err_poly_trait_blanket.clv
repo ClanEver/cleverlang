@@ -1,0 +1,5 @@
+// SPEC-v3 §3.4 rule 3: no blanket impls.
+trait Size {
+  fun size(&this): U64
+}
+impl<T> Size for T { fun size(&this): U64 = 0u64 }

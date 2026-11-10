@@ -703,6 +703,8 @@ structure Func where
   tparams : List String := []
   /-- For an instance made by Mono: the generic function and the type arguments. -/
   instOf : Option (String × List Ty) := none
+  /-- `<T: A + B>` (SPEC-v3 §3.4): the traits each type parameter implements. -/
+  bounds : List (String × List String) := []
   deriving Repr, BEq, Inhabited
 
 /-- Name of the Flow function holding the body of a function with `requires` clauses; the
@@ -758,6 +760,11 @@ structure Program where
   /-- Every instance name used in the program or in a generic body (`f<U64>`, `f<T>`), with
   its generic function and type arguments. -/
   instances : List (String × String × List Ty) := []
+  /-- Traits (SPEC-v3 §3.4): name and methods, each with "has a default". The method `m` of
+  trait `Tr` is the generic function `Tr.m` (in `generics`; no body when it has no default). -/
+  traits : List (String × List (String × Bool)) := []
+  /-- Impls: (trait, type). The method `m` is the function `Tr.m<H>` in `funcs`. -/
+  impls : List (String × Ty) := []
   deriving Repr, BEq, Inhabited
 
 namespace Program

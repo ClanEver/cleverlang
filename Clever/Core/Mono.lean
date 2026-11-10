@@ -147,9 +147,16 @@ partial def run (p : Program) : Except String Program := do
     p.ctFuncs.flatMap fun (_, f) => f.codeExprs
   let isInst (c : String) : Bool := (table.find? (·.1 == c)).isSome
   let roots := (monoExprs.flatMap Expr.callees).filter isInst |>.eraseDups
+  -- SPEC-v3 §3.4: every impl's default methods it does not override (the Lean model's
+  -- instance needs all methods)
+  let defaults : List (String × String × List Ty) := p.impls.flatMap fun (tr, h) =>
+    (((p.traits.lookup tr).getD []).filter (·.2)).filterMap fun (m, _) =>
+      let n := instName s!"{tr}.{m}" [h]
+      if p.funcs.any (·.name == n) then none else some (n, s!"{tr}.{m}", [h])
   -- worklist of (instance, generic, arguments, chain of instances that led to it)
   let mut todo : List (String × String × List Ty × List (String × String × List Ty)) :=
-    roots.filterMap fun r => (table.find? (·.1 == r)).map fun (_, g, args) => (r, g, args, [])
+    roots.filterMap (fun r => (table.find? (·.1 == r)).map fun (_, g, args) => (r, g, args, [])) ++
+    defaults.map fun (n, g, args) => (n, g, args, [])
   let mut done : List String := []
   let mut out : Array Func := #[]
   while !todo.isEmpty do
@@ -157,6 +164,8 @@ partial def run (p : Program) : Except String Program := do
     todo := todo.tail!
     if done.contains n then continue
     done := n :: done
+    -- an impl's own method (SPEC-v3 §3.4): already a function of the program
+    if p.funcs.any (·.name == n) then continue
     if done.length > maxInstances then
       throw s!"more than {maxInstances} generic instances (SPEC-v3 §3.2); the last: {n}"
     if args.any Ty.hasTvar then
@@ -173,20 +182,25 @@ partial def run (p : Program) : Except String Program := do
     if let some ((anc, _, _), _) := growing then
       let shown := " → ".intercalate (((chain.map (·.1)).dropWhile (· != anc) ++ [n]).map fun c => s!"`{c}`")
       throw (gf.pos.errorAt s!"polymorphic recursion: the instances of `{g}` grow without end ({shown}); a generic function may call itself only at its own type parameters")
+    if gf.body.isNone then
+      throw s!"Mono: internal error: `{n}` needs an impl's `{g}` and there is none"
     let σ := gf.tparams.zip args
     let rename (c : String) : String :=
       match table.find? (·.1 == c) with
       | some (_, h, hargs) => instName h (hargs.map (Ty.subst σ))
       | none => c
     let inst := mapFunc (Ty.subst σ) rename gf
-    out := out.push { inst with name := n, tparams := [], instOf := some (g, args), recGroup := [] }
+    out := out.push { inst with name := n, tparams := [], instOf := some (g, args), recGroup := [],
+                                bounds := [] }
     for c in funcCalls gf do
       if let some (_, h, hargs) := table.find? (·.1 == c) then
         let hargs' := hargs.map (Ty.subst σ)
         let cn := instName h hargs'
         if !done.contains cn then todo := todo ++ [(cn, h, hargs', chain ++ [(n, g, args)])]
   -- the instances' own names and arguments, for the Lean model
-  let more := out.toList.filterMap fun f => f.instOf.map fun (g, args) => (f.name, g, args)
+  let more := out.toList.filterMap (fun f => f.instOf.map fun (g, args) => (f.name, g, args)) ++
+    p.impls.flatMap fun (tr, h) => ((p.traits.lookup tr).getD []).map fun (m, _) =>
+      (instName s!"{tr}.{m}" [h], s!"{tr}.{m}", [h])
   let instances := table ++ more.filter fun (n, _) => !(table.any (·.1 == n))
   return { p with funcs := p.funcs ++ out.toList, instances }
 

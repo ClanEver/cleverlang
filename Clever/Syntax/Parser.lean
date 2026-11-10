@@ -284,6 +284,15 @@ partial def parseTypeBase : P TypeExpr := do
 end
 
 def parseParam : P Param := do
+  -- a receiver (SPEC-v3 §3.4): `this` (by value), `&this`, `&mut this`, of type `This`
+  let t0 ← peek
+  if t0.tok == .amp || t0.tok == .ident "this" then
+    let s ← get
+    let (mode, k) : BorrowKind × Nat := if t0.tok == .ident "this" then (.own, 0)
+      else if (tokAt s (s.i + 1)).tok == .kw .mut then (.refMut, 2) else (.ref, 1)
+    if (tokAt s (s.i + k)).tok == .ident "this" && (tokAt s (s.i + k + 1)).tok != .colon then
+      jumpTo (s.i + k + 1)
+      return { pos := t0.pos, name := "this", mode, ty := .named t0.pos "This" }
   let (p, name) ← expectIdent "a parameter name"
   expect_ .colon s!"`:` and a type after parameter `{name}`"
   let t ← peek
@@ -950,18 +959,25 @@ def parseEnum : P EnumDecl := do
 Contract clauses (`requires e`, `ensures e [proof by ...]`, v1 §6) sit between the signature
 and the body, one per line. -/
 def parseFun (start : Pos) (isExport isExtern : Bool) (isInline : Bool := false)
-    (recv : Option String := none) : P FunDecl := do
+    (recv : Option String := none) (inTrait : Bool := false) : P FunDecl := do
   let after := if isExport then "after `export`" else if isExtern then "after `extern`"
     else if isInline then "after `inline`" else ""
   expect_ (.kw .fun) s!"`fun` {after}"
   -- `fun <T, U> f(..)` (SPEC-v3 §3.2)
   let mut tparams : List (Pos × String) := []
+  let mut bounds : List (String × List String) := []
   if (← peekTok) == .lt then
     bump_
     repeat
       let (tp, tn) ← expectIdent "a type parameter name"
       if (← peekTok) == .colon then
-        failAt (← peek).pos s!"trait bounds (`{tn}: Trait`) are not implemented yet (SPEC-v3 §3.4, stage P3)"
+        -- `T: A + B` (SPEC-v3 §3.4)
+        bump_
+        let mut bs : List String := [(← expectIdent "a trait name after `:`").2]
+        while (← peekTok) == .plus do
+          bump_
+          bs := bs ++ [(← expectIdent "a trait name after `+`").2]
+        bounds := bounds ++ [(tn, bs)]
       tparams := tparams ++ [(tp, tn)]
       if (← peekTok) == .comma then bump_ else break
     expectCloseAngle "`>` to close the type parameters"
@@ -1027,8 +1043,12 @@ def parseFun (start : Pos) (isExport isExtern : Bool) (isInline : Bool := false)
     if n.tok == .lbrace || n.tok == .assign then
       failAt n.pos s!"`extern fun {name}` cannot have a body"
     return { pos := start, name, params, ret, body := .none, isExport, isExtern, requires, ensures,
-             decreases := dec, decreasesPos := decPos, models, tparams }
+             decreases := dec, decreasesPos := decPos, models, tparams, bounds }
   if let some (gp, _) := models then failAt gp "`models` is only allowed on a `pure extern fun`"
+  -- a trait method without a default body (SPEC-v3 §3.4)
+  if inTrait && n.tok != .assign && n.tok != .lbrace then
+    return { pos := start, name, params, ret, body := .none, requires, ensures,
+             decreases := dec, decreasesPos := decPos, tparams, bounds, traitReq := true }
   let body ← match n.tok with
     | .assign =>
       jumpTo (j + 1)
@@ -1042,7 +1062,7 @@ def parseFun (start : Pos) (isExport isExtern : Bool) (isInline : Bool := false)
     | _ => failAt n.pos s!"expected `=` or `{"{"}` to start the body of `{name}`, got \
         {n.tok.describe}"
   return { pos := start, name, params, ret, body, isExport, isExtern, isInline, requires, ensures,
-           decreases := dec, decreasesPos := decPos, tparams }
+           decreases := dec, decreasesPos := decPos, tparams, bounds }
 
 def parseLaw : P LawDecl := do
   let t ← bump
@@ -1109,6 +1129,81 @@ partial def parseDecl : P Decl := do
       | _ => failAt n.pos s!"expected a newline after the declaration, got {n.tok.describe}"
     return .module t.pos name params ds.toList
   | .ident "instance" => return .inst (← parseInstance)
+  | .ident "operator" =>
+    -- `operator fun H.plus(this, other: H): H` (SPEC-v3 §3.4); `operator` is contextual
+    bump_
+    let n ← peek
+    unless n.tok == .kw .fun do failAt n.pos "`operator` must be followed by `fun H.op(..)`"
+    let f ← parseFun t.pos false false
+    let some k := f.name.toList.findIdx? (· == '$')
+      | failAt f.pos s!"an operator is declared on a type: `operator fun H.{f.name}(this, ..)`"
+    let opName := (f.name.drop (k + 1)).toString
+    let headName := (f.name.take k).toString
+    if ["Bool", "U8", "U16", "U32", "U64", "U128", "I8", "I16", "I32", "I64", "I128", "Vec"].contains headName then
+      failAt f.pos s!"no operator may be declared for the built-in type `{headName}` (SPEC-v3 §3.4)"
+    let ops := ["plus", "minus", "times", "div", "rem", "unaryMinus"]
+    unless ops.contains opName do
+      if opName == "get" || opName == "set" then
+        failAt f.pos s!"not implemented yet: `operator fun ..{opName}` (indexing, SPEC-v3 §3.4)"
+      failAt f.pos s!"`{opName}` is not an overloadable operator; they are {ops} (`==` comes from `Eq`, `<` from `Ord`)"
+    return .func { f with isOperator := true }
+  | .ident "trait" =>
+    -- `trait Name { fun .. }` (SPEC-v3 §3.4); `trait` is contextual
+    bump_
+    let (_, name) ← expectIdent "a trait name after `trait`"
+    if (← peekTok) == .lt then
+      failAt (← peek).pos "not implemented yet: trait type parameters (`Codec<F>`, SPEC-v3 §3.4)"
+    if (← peekTok) == .colon then
+      failAt (← peek).pos "not implemented yet: supertraits (SPEC-v3 §3.4)"
+    skipNls
+    expect_ .lbrace s!"`{"{"}` and the methods of trait `{name}`"
+    let mut ms : Array FunDecl := #[]
+    repeat
+      skipSeps
+      let n ← peek
+      if n.tok == .rbrace then bump_; break
+      match n.tok with
+      | .kw .fun => ms := ms.push (← parseFun n.pos false false false none true)
+      | _ => failAt n.pos s!"expected `fun` or `{"}"}` in trait `{name}`, got {n.tok.describe} (laws and constants in traits are not implemented yet)"
+    return .trait { pos := t.pos, name, methods := ms.toList }
+  | .ident "impl" =>
+    -- `impl Trait for Head { fun .. }` (SPEC-v3 §3.4)
+    bump_
+    if (← peekTok) == .lt then
+      -- `impl<T> Tr for T` is a blanket impl (never allowed); `impl<T: Tr> Tr for H<T>` a
+      -- generic impl (not built yet)
+      let lt ← peek
+      bump_
+      let mut tps : List String := []
+      repeat
+        tps := tps ++ [(← expectIdent "a type parameter name").2]
+        if (← peekTok) == .colon then
+          bump_
+          let _ ← expectIdent "a trait name"
+          while (← peekTok) == .plus do bump_; let _ ← expectIdent "a trait name"
+        if (← peekTok) == .comma then bump_ else break
+      expectCloseAngle "`>` to close the impl's type parameters"
+      let (_, tr) ← expectIdent "a trait name"
+      expect_ (.kw .for) s!"`for` and the implementing type in `impl {tr}`"
+      let head ← parseType
+      if let .named _ h := head then
+        if tps.contains h then
+          failAt lt.pos s!"`impl {tr} for {h}` with `{h}` a type parameter is a blanket impl; blanket impls are never allowed (SPEC-v3 §3.4 rule 3)"
+      failAt lt.pos "not implemented yet: generic impls (`impl<T: Tr> Tr for H<T>`, SPEC-v3 §3.4)"
+    let (_, tr) ← expectIdent "a trait name after `impl`"
+    expect_ (.kw .for) s!"`for` and the implementing type in `impl {tr}`"
+    let head ← parseType
+    skipNls
+    expect_ .lbrace s!"`{"{"}` and the methods of `impl {tr}`"
+    let mut ms : Array FunDecl := #[]
+    repeat
+      skipSeps
+      let n ← peek
+      if n.tok == .rbrace then bump_; break
+      match n.tok with
+      | .kw .fun => ms := ms.push (← parseFun n.pos false false)
+      | _ => failAt n.pos s!"expected `fun` or `{"}"}` in `impl {tr}`, got {n.tok.describe}"
+    return .impl { pos := t.pos, trait := tr, head, methods := ms.toList }
   | .kw .data => return .data (← parseData)
   | .kw .enum => return .enum (← parseEnum)
   | .kw .fun => return .func (← parseFun t.pos false false)

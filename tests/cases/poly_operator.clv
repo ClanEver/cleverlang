@@ -1,0 +1,55 @@
+// Operators and a generic algorithm over two fields (SPEC-v3 §3.4): `operator fun H.plus`
+// (and `minus`, `times`, `unaryMinus`) makes `a + b` on `H` a call of `H$plus`, resolved by
+// the left operand's type; a trait `Ring` lets one square-and-multiply serve both fields.
+
+const P61: U64 = 0x1FFFFFFFFFFFFFFF            // 2^61 - 1
+const PGL: U64 = 0xFFFFFFFF00000001            // 2^64 - 2^32 + 1 (Goldilocks)
+
+data M61(val v: U64)
+data Gl(val v: U64)
+
+operator fun M61.plus(this, o: M61): M61 = M61((this.v + o.v) % P61)
+operator fun M61.minus(this, o: M61): M61 = M61((this.v + P61 - o.v) % P61)
+operator fun M61.times(this, o: M61): M61 =
+  M61(((this.v.toU128() * o.v.toU128()) % P61.toU128()).truncU64())
+operator fun M61.unaryMinus(this): M61 = M61((P61 - this.v) % P61)
+
+operator fun Gl.plus(this, o: Gl): Gl = Gl(((this.v.toU128() + o.v.toU128()) % PGL.toU128()).truncU64())
+operator fun Gl.times(this, o: Gl): Gl =
+  Gl(((this.v.toU128() * o.v.toU128()) % PGL.toU128()).truncU64())
+
+trait Ring {
+  fun one(): This
+  fun mul(this, o: This): This
+}
+impl Ring for M61 {
+  fun one(): M61 = M61(1u64)
+  fun mul(this, o: M61): M61 = this * o
+}
+impl Ring for Gl {
+  fun one(): Gl = Gl(1u64)
+  fun mul(this, o: Gl): Gl = this * o
+}
+
+// one square-and-multiply for every ring
+fun <T: Ring> pow(x: T, e: U64): T {
+  var r = T.one()
+  var b = x
+  var k = e
+  while (k > 0u64) decreases (k) {
+    if (k & 1u64 == 1u64) { r = r.mul(b) }
+    b = b.mul(b)
+    k = k >> 1u8
+  }
+  r
+}
+
+export fun m61Ops(a: U64, b: U64): U64 {
+  val x = M61(a % P61)
+  val y = M61(b % P61)
+  (x * y + x - y + -x).v
+}
+export fun m61Pow(a: U64, e: U64): U64 = pow(M61(a % P61), e).v
+export fun glPow(a: U64, e: U64): U64 = pow(Gl(a % PGL), e).v
+// Fermat: x^(p-1) = 1 for x != 0
+export fun fermat(a: U64): Bool = pow(M61(a % P61), P61 - 1u64).v == 1u64 && pow(Gl(a % PGL), PGL - 1u64).v == 1u64

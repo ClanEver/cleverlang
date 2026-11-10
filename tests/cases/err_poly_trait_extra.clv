@@ -1,0 +1,8 @@
+// SPEC-v3 §3.4: an impl defines only its trait's methods.
+trait Size {
+  fun size(&this): U64
+}
+impl Size for U64 {
+  fun size(&this): U64 = this
+  fun area(&this): U64 = this
+}

@@ -1,0 +1,6 @@
+// SPEC-v3 §3.4: an impl gives every method without a default.
+trait Size {
+  fun size(&this): U64
+}
+data P(val x: U64)
+impl Size for P { }

@@ -1,0 +1,1 @@
+err_poly_trait_twice.clv:6:1: a second `impl Size for U64`

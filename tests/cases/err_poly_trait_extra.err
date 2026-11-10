@@ -1,0 +1,1 @@
+err_poly_trait_extra.clv:7:3: `impl Size for U64` defines `area`, which trait `Size` does not declare

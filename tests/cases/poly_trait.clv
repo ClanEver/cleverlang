@@ -1,0 +1,66 @@
+// Traits and impls (SPEC-v3 §3.4): methods with a receiver (`this`, `&this`), a static
+// method, a default method and an override, impls for records and a built-in scalar,
+// bounds `<T: Shape>` and `<T: Shape + Named>`, calls on a type parameter and on concrete
+// types, `T.unit()`. Every call is static after Mono; resolution is a table lookup.
+
+data Rect(val w: U64, val h: U64)
+data Square(val s: U64)
+
+trait Shape {
+  fun area(&this): U64
+  fun scaled(this, k: U64): This
+  fun unit(): This
+  // a default, written with the other methods
+  fun doubled(this): This = this.scaled(2u64)
+}
+
+trait Named {
+  fun tag(&this): U32
+  fun tagPlus(&this, k: U32): U32 = this.tag() + k
+}
+
+impl Shape for Rect {
+  fun area(&this): U64 = this.w * this.h
+  fun scaled(this, k: U64): Rect = Rect(this.w * k, this.h * k)
+  fun unit(): Rect = Rect(1u64, 1u64)
+}
+
+impl Shape for Square {
+  fun area(&this): U64 = this.s * this.s
+  fun scaled(this, k: U64): Square = Square(this.s * k)
+  fun unit(): Square = Square(1u64)
+  // overrides the default
+  fun doubled(this): Square = Square(this.s + this.s)
+}
+
+// a built-in scalar implements a trait too
+impl Shape for U64 {
+  fun area(&this): U64 = this
+  fun scaled(this, k: U64): U64 = this * k
+  fun unit(): U64 = 1u64
+}
+
+impl Named for Rect {
+  fun tag(&this): U32 = 7u32
+}
+impl Named for Square {
+  fun tag(&this): U32 = 9u32
+  fun tagPlus(&this, k: U32): U32 = k * 100u32
+}
+
+fun <T: Shape> total(a: &T, b: &T): U64 = a.area() + b.area()
+fun <T: Shape> growArea(x: T, k: U64): U64 {
+  val y = x.scaled(k).doubled()
+  y.area()
+}
+fun <T: Shape> unitArea(): U64 = T.unit().area()
+fun <T: Shape + Named> label(x: &T, k: U32): U64 = x.area() + x.tagPlus(k).toU64()
+
+export fun rects(w: U64, h: U64): U64 = total(Rect(w, h), Rect(h, w))
+export fun squares(s: U64, k: U64): U64 = growArea(Square(s), k)
+export fun rectGrow(w: U64, h: U64, k: U64): U64 = growArea(Rect(w, h), k)
+export fun scalars(a: U64, k: U64): U64 = growArea(a, k)
+export fun units(): U64 = unitArea<Rect>() + unitArea<Square>() + unitArea<U64>()
+export fun labels(w: U64, s: U64, k: U32): U64 = label(Rect(w, w), k) + label(Square(s), k)
+// trait methods on concrete types, without a generic in sight
+export fun direct(w: U64, h: U64): U64 = Rect(w, h).doubled().area() + Rect.unit().area()

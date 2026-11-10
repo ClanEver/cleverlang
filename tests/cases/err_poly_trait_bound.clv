@@ -1,0 +1,5 @@
+// SPEC-v3 §3.2, §3.4: a generic body uses only what its bounds give; `T` has none.
+trait Size {
+  fun size(&this): U64
+}
+fun <T> twice(x: &T): U64 = x.size() + x.size()

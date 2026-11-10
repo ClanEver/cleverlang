@@ -76,6 +76,10 @@ end <moduleName>
   Mono made is its own `def` (`f$U64`), printed from Mono's output, with the theorem
   `f$U64.mono : f$U64 = f (T := UInt64)`: `rfl`, or for recursive instances an induction on
   the measure (`emitMonos`).
+* **Traits** (SPEC-v3 §3.4, §3.8): a trait is a `class` whose fields are its methods, all
+  returning `Except Trap`; an impl is an `instance` filled with the impl's functions
+  (`Tr.m$H`) and the instances of the defaults it does not override; a default body is the
+  generic `Tr.m_default`; a bounded generic takes `[Tr T]` and calls `Tr.m (This := T)`.
 * **Recursion** (SPEC-v3 §3.7): a recursive group is emitted after its measures
   `f.measure params : Nat` (lexicographic components packed into one number); every call
   into the group is `if _hrec : g.measure args < f.measure params then g args else throw
@@ -363,8 +367,20 @@ def Env.sig? (env : Env) (n : String) : Option FnSig :=
   env.sigs.find? (·.name == normCallee env.prog n)
 
 /-- `{T : Type} [Inhabited T]` binders of a generic definition (`""` for none). -/
-def tparamBinders (tps : List String) : String :=
-  " ".intercalate (tps.map fun t => s!"\{{quoteIdent t} : Type} [Inhabited {quoteIdent t}]")
+def tparamBinders (tps : List String) (bounds : List (String × List String) := []) : String :=
+  " ".intercalate (tps.map fun t =>
+    s!"\{{quoteIdent t} : Type} [Inhabited {quoteIdent t}]" ++
+      String.join (((bounds.lookup t).getD []).map fun b => s!" [{quoteIdent b} {quoteIdent t}]"))
+
+/-- Is `n` a trait method (the generic `Tr.m`, SPEC-v3 §3.4)? Its (trait, method). -/
+def traitMethod? (p : Program) (n : String) : Option (String × String) :=
+  p.traits.findSome? fun (tr, ms) => (ms.find? fun (m, _) => n == s!"{tr}.{m}").map fun (m, _) => (tr, m)
+
+/-- Is `n` an impl's method or an instance of a trait method (`Tr.m<H>`)? Those return
+`Except Trap` always, like the class field they fill. -/
+def traitImplFunc (p : Program) (n : String) : Bool :=
+  p.impls.any fun (tr, h) => ((p.traits.lookup tr).getD []).any fun (m, _) =>
+    n == s!"{tr}.{m}<{h}>"
 
 /-- The positions of the parameters a function's `decreases` measure reads (SPEC-v3 §3.7;
 by-value scalars only, `Recursion.measureProblem`). `f.measure` takes exactly these, so a
@@ -1172,8 +1188,11 @@ partial def compileCall (fc : FCtx) (ty : Ty) (callee : String) (args : List Cal
     | some (_, _, args) =>
       String.join ((sig.tparams.zip args).map fun (t, a) => s!" ({quoteIdent t} := {tyStr fc.env a})")
     | none => ""
-  let head := sig.lname ++ tyArgs
-  let callTerm := if ts.isEmpty && tyArgs.isEmpty then sig.lname
+  -- a trait method is called through its class (SPEC-v3 §3.8): `Tr.m (This := T)`
+  let head := match traitMethod? fc.env.prog sig.name with
+    | some (tr, m) => s!"{quoteIdent tr}.{quoteIdent m}" ++ tyArgs
+    | none => sig.lname ++ tyArgs
+  let callTerm := if ts.isEmpty && tyArgs.isEmpty then head
     else if ts.isEmpty then s!"({head})"
     else s!"({head} {" ".intercalate (ts.map (·.term))})"
   -- SPEC-v3 §3.7: a call into the recursive group runs only when the callee's measure on
@@ -1320,10 +1339,19 @@ def buildNames (p : Program) (moduleName : String) :
     List (String × String) × List ((String × String) × String) := Id.run do
   let globals := p.consts.map (·.name) ++ p.datas.map (·.name) ++ p.funcs.map (·.name) ++
     p.laws.map (·.name)
-  let mut used : List String := reservedNames ++ [moduleName]
+  let mut used : List String := reservedNames ++ [moduleName] ++ p.traits.map (·.1)
   let mut gn : List (String × String) := []
+  let traitMethod (g : String) : Bool :=
+    p.traits.any fun (tr, ms) => ms.any fun (m, _) => g == s!"{tr}.{m}"
   for g in globals do
-    match g.splitOn "." with
+    -- SPEC-v3 §3.8: a trait method is its class's field `Tr.m`; its default body (a generic
+    -- definition) is `Tr.m_default`
+    if traitMethod g then
+      match g.splitOn "." with
+      | [x, d] => gn := gn ++ [(g, s!"{quoteIdent x}.{quoteIdent (d ++ "_default")}")]
+      | _ => pure ()
+      continue
+    match (if g.contains '<' then [g] else g.splitOn ".") with
     | [x, d] =>
       -- `X.d`, a member of instance `X` (v2 §3.3): declared as `X.d`, so that inside it the
       -- namespace `X` is open and proof text can name the instance's members unqualified
@@ -1446,7 +1474,7 @@ def emitFuncBody (env : Env) (f : Func) : Except String String := do
     let ce := { ce with lines := cutDead ce.lines }
     let bs := binderStr env locals f.params
     -- a generic definition (SPEC-v3 §3.8): its type parameters, each `Inhabited`
-    let bs := if f.tparams.isEmpty then bs else (tparamBinders f.tparams ++ " " ++ bs).trimRight
+    let bs := if f.tparams.isEmpty then bs else (tparamBinders f.tparams f.bounds ++ " " ++ bs).trimRight
     -- the program fragment (SPEC-v3 §4.2) is a `partial def`: executable, opaque to proofs
     let kw := if f.isPartial then "partial def" else "def"
     let header := s!"{kw} {sig.lname}{if bs.isEmpty then "" else " " ++ bs} : {monTy} :="
@@ -1495,7 +1523,7 @@ def emitMeasure (env : Env) (f : Func) : Except String String := do
       (if sh == 0 then s!"({t}).toNat" else s!"({t}).toNat * 2 ^ {sh}") :: weigh rest
   let body := if comps.isEmpty then "0" else " + ".intercalate (weigh comps)
   let bs := binderStr env locals (pick f.params (measureIdxOf f))
-  let bs := if f.tparams.isEmpty then bs else (tparamBinders f.tparams ++ " " ++ bs).trimRight
+  let bs := if f.tparams.isEmpty then bs else (tparamBinders f.tparams f.bounds ++ " " ++ bs).trimRight
   pure s!"/-- The `decreases` measure of `{f.name}` (SPEC-v3 §3.7). -/\n\
     def {sig.lname}.measure{if bs.isEmpty then "" else " " ++ bs} : Nat :=\n  {body}\n"
 
@@ -2163,7 +2191,9 @@ def buildEnv (p : Program) (moduleName : String) : Except String (Env × List Fu
     let some f := p.findFunc? n | throw s!"LeanModel: internal error ({n})"
     let s := (sums.lookup n).getD {}
     -- a recursive function traps when a measure does not decrease
+    -- a trait method and every function filling one return `Except Trap` (SPEC-v3 §3.8)
     let mayTrap := f.isExtern || s.traps || !f.requires.isEmpty || !f.recGroup.isEmpty ||
+      (traitMethod? p n).isSome || traitImplFunc p n ||
       s.calls.any fun c => ((sigs.find? (·.name == normCallee p c)).map (·.mayTrap)).getD true
     sigs := sigs ++ [{ name := n, lname := (gnames.lookup n).getD (quoteIdent n),
                        params := f.params, ret := f.ret, mayTrap, isExtern := f.isExtern,
@@ -2417,8 +2447,20 @@ def modelParts (p : Core.Program) (moduleName : String) : Except String ModelPar
   -- there are several)
   let mut fs : List String := []
   let mut done : List String := []
+  -- SPEC-v3 §3.8: a trait is a class of its methods (all `Except Trap`)
+  for (tr, ms) in p.traits do
+    let mut fields : List String := []
+    for (m, _) in ms do
+      let some g := p.generics.find? (·.name == s!"{tr}.{m}") | continue
+      let ps := g.params.map fun q => tyStr env q.ty
+      let res := tupleTy env (resultTys g.ret g.params)
+      fields := fields ++ [s!"  {quoteIdent m} : {String.join (ps.map (· ++ " → "))}Except Trap {res}"]
+    fs := fs ++ [s!"/-- Clever: `trait {tr}` (SPEC-v3 §3.4). -/\nclass {quoteIdent tr} (This : Type) where\n" ++
+      "\n".intercalate fields ++ "\n"]
   for f in funcs do
     if done.contains f.name then continue
+    -- a trait method without a default is only its class's field
+    if (traitMethod? p f.name).isSome && f.body.isNone then continue
     if f.recGroup.isEmpty then
       fs := fs ++ [← emitFunc env f]
       continue
@@ -2430,6 +2472,13 @@ def modelParts (p : Core.Program) (moduleName : String) : Except String ModelPar
     else fs := fs ++ ms ++ ["mutual\n" ++ "\n".intercalate bodies ++ "end\n"]
   -- SPEC-v3 §3.8, §6.3: each instance, printed from Mono's output, equals its generic at
   -- the type arguments
+  -- each impl is an instance of its class, filled with the impl's functions and the
+  -- instances of the defaults it does not override (SPEC-v3 §3.8)
+  for (tr, h) in p.impls do
+    let ms := (p.traits.lookup tr).getD []
+    let fields := ms.map fun (m, _) =>
+      s!"  {quoteIdent m} := {env.gname s!"{tr}.{m}<{toString h}>"}"
+    fs := fs ++ [s!"instance : {quoteIdent tr} {tyStr env h} where\n" ++ "\n".intercalate fields ++ "\n"]
   let monos ← emitMonos env funcs
   fs := fs ++ monos
   let laws ← p.laws.mapM (emitLaw env)

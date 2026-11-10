@@ -343,6 +343,13 @@ structure FunDecl where
   capOf    : Option String := none
   /-- `fun <T, U> f(..)` (SPEC-v3 §3.2): the type parameters, with their positions. -/
   tparams : List (Pos × String) := []
+  /-- `<T: A + B>` (SPEC-v3 §3.4): the traits each type parameter must implement. -/
+  bounds : List (String × List String) := []
+  /-- A trait method without a default body (SPEC-v3 §3.4): no body; every impl gives one. -/
+  traitReq : Bool := false
+  /-- `operator fun H.plus(this, other: ..)` (SPEC-v3 §3.4): the function `H$plus`, which
+  `a + b` calls when `a` has type `H`. -/
+  isOperator : Bool := false
   deriving Repr, BEq, Inhabited
 
 /-- `law name(params): claim  proof by <tactics>`. `claim` must elaborate to `Bool`.
@@ -402,6 +409,22 @@ structure InstanceDecl where
   args      : List Expr
   deriving Repr, BEq, Inhabited
 
+/-- `trait Name { fun m(..) .. }` (SPEC-v3 §3.4): method signatures, with optional default
+bodies (`traitReq` marks the ones without). A receiver is the parameter `this: This`. -/
+structure TraitDecl where
+  pos     : Pos
+  name    : String
+  methods : List FunDecl
+  deriving Repr, BEq, Inhabited
+
+/-- `impl Trait for Head { fun m(..) = .. }` (SPEC-v3 §3.4). -/
+structure ImplDecl where
+  pos     : Pos
+  trait   : String
+  head    : TypeExpr
+  methods : List FunDecl
+  deriving Repr, BEq, Inhabited
+
 /-- A top-level declaration. `module` and `instance` (v2 §3) exist only between the parser
 and `Core.Instantiate`, which replaces them by the instances' copies. -/
 inductive Decl where
@@ -418,15 +441,20 @@ inductive Decl where
   /-- `@limits(heap = N unit, stack = N unit)` (SPEC-v3 §2.1, §2.5): the program's resource
   limits in bytes (units `B`, `KiB`, `MiB`). -/
   | limits (pos : Pos) (heap : Option Nat) (stack : Option Nat)
+  /-- `trait` and `impl` (SPEC-v3 §3.4); `Core.Traits.desugar` turns them into functions. -/
+  | trait (d : TraitDecl)
+  | impl (d : ImplDecl)
   deriving Repr, BEq, Inhabited
 
 def Decl.name : Decl → String
   | .const d => d.name | .data d => d.name | .func d => d.name | .law d => d.name
   | .module _ n .. => n | .inst d => d.name | .enum d => d.name | .limits .. => "@limits"
+  | .trait d => d.name | .impl d => s!"impl {d.trait}"
 
 def Decl.pos : Decl → Pos
   | .const d => d.pos | .data d => d.pos | .func d => d.pos | .law d => d.pos
   | .module p .. => p | .inst d => d.pos | .enum d => d.pos | .limits p .. => p
+  | .trait d => d.pos | .impl d => d.pos
 
 /-- A parsed `.clv` file: declarations in source order (declarations may refer to later ones). -/
 structure Program where

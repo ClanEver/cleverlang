@@ -1288,6 +1288,25 @@ Files: `Clever/Core/Elab/Poly.lean`, `Clever/Core/Mono.lean`, `Clever/Core/Trait
 | P5 | derive (`Eq`, `Ord`, `Show`, `Arbitrary`, `Codec<F>`) with laws; recursion (§3.7) may land any time after P1, its structural tests over recursive enums after `data` D4 |
 | P6 | stored closures (defunctionalised); needed only by `concurrency` |
 
+**Status (stream `poly`, 2026-11-11).** Built on all four targets with tests: §3.7 recursion
+with measures (structural recursion waits for recursive enums); P1 (generic functions,
+inference, Mono, the Lean `.mono` theorems including recursive instances); the P3 core:
+traits with receiver (`this`, `&this`, `&mut this`) and static methods, default methods and
+overrides, impls for records, enums and built-in scalars, bounds `T: A + B`, method calls on
+type parameters and concrete types, `T.m(..)` / `H.m(..)`, coherence rules 1 and 3 (rule 2
+holds trivially in one file, rule 4 has no generic impls to apply to), and the operators
+`plus minus times div rem unaryMinus`. A trait method `m` of `Tr` is the generic function
+`Tr.m` with `This: Tr`; the method of `impl Tr for H` is the function named like its
+instance, `Tr.m<H>`, so resolution is that name lookup; Mono copies a default body for an
+impl that does not override it. The Lean model makes each trait a `class` whose fields all
+return `Except Trap` (a field's type cannot depend on which impl traps), each impl an
+`instance`, a default body the generic `Tr.m_default`, and bounded generics take
+`[Tr T]`. **Not built yet:** P2 (generic `data`/`enum`; `Option`/`Result` stay built-in),
+supertraits, associated constants, laws in traits and `Eq.lawful`, builtin `Eq`/`Ord`/`Show`
+impls and `==`/`<` through them, generic impls, `by` delegation, trait type parameters
+(`Codec<F>`), operators `get`/`set`, P4 templates and lambdas, P5 derive and the SCALE
+codecs, P6 stored closures.
+
 ---
 
 ## 4. effects: fragments, capabilities, interop
@@ -2779,6 +2798,9 @@ in the commit.
   Ownership, which therefore checks instances); instance names, C symbols and Lean names
   written down; the allowed type arguments; literal arguments are elaborated after the
   expected type; the polymorphic-recursion rule made precise.
+- 2026-11-11: §3.4, §3.11 (stream `poly`, P3 core): the representation of trait methods
+  and impls as generic functions and their instances, the Lean class shape (every field
+  `Except Trap`), and the status of §3 written down.
 ---
 
 ## Appendix A. Decisions

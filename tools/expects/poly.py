@@ -121,6 +121,8 @@ def register(m):
     register_generic(m)
     register_generic_rec(m)
     register_generic_adt(m)
+    register_trait(m)
+    register_operator(m)
 
 
 def register_generic(m):
@@ -272,4 +274,92 @@ def register_generic_adt(m):
         ("counted", lambda x, y, z: sum(1 for v in (find(x), find(y), find(z)) if v is not None),
          [[1, 2, 3], [11, 2, 30], [10, 11, 12]]),
         ("lastFound", last_found, [[1, 2, 30, 40], [10, 20, 30, 40], [1, 20, 3, 40], [0, 0, 0, 9]]),
+    ]
+
+
+def register_trait(m):
+    """poly_trait: traits with impls for Rect, Square and U64, modelled as Python classes;
+    every arithmetic step is checked like Clever's (`m.mul`, `m.add`)."""
+    CASE = m.CASE
+    M64, M32 = 2**64 - 1, 2**32 - 1
+    mul, add = m.mul, m.add
+
+    class Rect:
+        def __init__(s, w, h): s.w, s.h = w, h
+        def area(s): return mul(64, s.w, s.h)
+        def scaled(s, k): return Rect(mul(64, s.w, k), mul(64, s.h, k))
+        @staticmethod
+        def unit(): return Rect(1, 1)
+        def doubled(s): return s.scaled(2)            # the trait's default
+        def tag(s): return 7
+        def tagPlus(s, k): return add(32, s.tag(), k)  # the trait's default
+
+    class Square:
+        def __init__(s, x): s.s = x
+        def area(s): return mul(64, s.s, s.s)
+        def scaled(s, k): return Square(mul(64, s.s, k))
+        @staticmethod
+        def unit(): return Square(1)
+        def doubled(s): return Square(add(64, s.s, s.s))   # the override
+        def tag(s): return 9
+        def tagPlus(s, k): return mul(32, k, 100)
+
+    class Word:                                       # impl Shape for U64
+        def __init__(s, v): s.v = v
+        def area(s): return s.v
+        def scaled(s, k): return Word(mul(64, s.v, k))
+        @staticmethod
+        def unit(): return Word(1)
+        def doubled(s): return s.scaled(2)
+
+    def grow_area(x, k):
+        return x.scaled(k).doubled().area()
+
+    def label(x, k):
+        return add(64, x.area(), x.tagPlus(k))
+
+    CASE["poly_trait"] = [
+        ("rects", lambda w, h: add(64, Rect(w, h).area(), Rect(h, w).area()), [[2, 3], [0, M64], [2**32, 2**32]]),
+        ("squares", lambda s, k: grow_area(Square(s), k), [[3, 2], [2**31, 1], [2**31, 2]]),
+        ("rectGrow", lambda w, h, k: grow_area(Rect(w, h), k), [[1, 2, 3], [M32, 1, 2]]),
+        ("scalars", lambda a, k: grow_area(Word(a), k), [[5, 3], [2**62, 1], [2**62, 2]]),
+        ("units", lambda: add(64, add(64, Rect.unit().area(), Square.unit().area()), Word.unit().area()), [[]]),
+        ("labels", lambda w, s, k: add(64, label(Rect(w, w), k), label(Square(s), k)),
+         [[2, 3, 4], [0, 0, M32 - 6], [0, 0, M32 - 7]]),
+        ("direct", lambda w, h: add(64, Rect(w, h).doubled().area(), Rect.unit().area()), [[2, 3], [2**31, 2**31]]),
+    ]
+
+
+def register_operator(m):
+    """poly_operator: arithmetic in GF(2^61 - 1) and GF(Goldilocks) with Python integers;
+    `pow` is square-and-multiply with the `while` measure `k` (always decreasing)."""
+    CASE = m.CASE
+    P61, PGL = 2**61 - 1, 2**64 - 2**32 + 1
+    M64 = 2**64 - 1
+
+    def m61_ops(a, b):
+        x, y = a % P61, b % P61
+        t = (x * y) % P61                  # times
+        t = (t + x) % P61                  # plus: x + y < 2^62, no overflow
+        t = (t + P61 - y) % P61            # minus
+        nx = (P61 - x) % P61               # unaryMinus
+        return (t + nx) % P61
+
+    def pow_(x, e, p):
+        # the same steps as the Clever loop (r, b, k), so the overflow-free U128 products
+        # and the reductions match
+        r, b, k = 1, x, e
+        while k > 0:
+            if k & 1 == 1:
+                r = (r * b) % p
+            b = (b * b) % p
+            k >>= 1
+        return r
+
+    CASE["poly_operator"] = [
+        ("m61Ops", m61_ops, [[5, 7], [0, 0], [P61 - 1, P61 - 1], [M64, 2**61], [2**61 - 2, 1]]),
+        ("m61Pow", lambda a, e: pow_(a % P61, e, P61), [[3, 10], [2, 61], [0, 0], [M64, M64], [123456789, P61 - 2]]),
+        ("glPow", lambda a, e: pow_(a % PGL, e, PGL), [[3, 100], [7, PGL - 2], [M64, 2**63], [0, 5], [5, 0]]),
+        ("fermat", lambda a: pow_(a % P61, P61 - 1, P61) == 1 and pow_(a % PGL, PGL - 1, PGL) == 1,
+         [[12345], [1], [P61], [P61 * 3]]),
     ]

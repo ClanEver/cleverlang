@@ -1,0 +1,4 @@
+// SPEC-v3 §3.4: only `plus minus times div rem unaryMinus` (and `get`/`set`) are operators;
+// shifts, bitwise and wrapping operators are not overloadable.
+data P(val x: U64)
+operator fun P.shl(this, k: U8): P = this

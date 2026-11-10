@@ -1,0 +1,5 @@
+// SPEC-v3 §3.4 rule 3: an impl is for a declared type, never a type parameter.
+trait Size {
+  fun size(&this): U64
+}
+impl Size for T { fun size(&this): U64 = 0u64 }
