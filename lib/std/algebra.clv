@@ -1,0 +1,12 @@
+// Algebraic traits of the standard library (SPEC-v3 §5.4).
+//
+// A `Monoid` gives `par reduce for` its meaning: the values of the body are combined by a
+// fixed balanced tree (grains folded in index order, then adjacent pairs level by level),
+// on every target and on any number of threads or GPU threads. Laws are not needed for
+// that; they would license other bracketings, which are not built yet (SPEC-v3 §5.11).
+// `combine` must not trap.
+
+trait Monoid {
+  fun empty(): This
+  fun combine(a: This, b: This): This
+}

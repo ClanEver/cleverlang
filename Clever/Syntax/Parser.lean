@@ -482,6 +482,37 @@ partial def parseArg : P Arg := do
 
 partial def parsePrimary : P Expr := do
   let t ← peek
+  -- `par [(gpu)] reduce [(grain = G)] for (...) { body }` (SPEC-v3 §5.4); `par` is
+  -- otherwise an ordinary identifier
+  if t.tok == .ident "par" then
+    let s ← get
+    let red := (tokAt s (s.i + 1)).tok == .ident "reduce"
+    let gpuRed := (tokAt s (s.i + 1)).tok == .lparen && (tokAt s (s.i + 2)).tok == .ident "gpu"
+      && (tokAt s (s.i + 3)).tok == .rparen && (tokAt s (s.i + 4)).tok == .ident "reduce"
+    if red || gpuRed then
+      bump_
+      if gpuRed then bump_; bump_; bump_
+      bump_
+      let grain ← if (← peekTok) == .lparen then
+          bump_
+          let (gp, g) ← expectIdent "`grain`"
+          unless g == "grain" do failAt gp "`par reduce(...)` takes only `grain = G`"
+          expect_ .assign "`=` after `grain`"
+          let e ← parseExpr
+          expect_ .rparen "`)` after the grain size"
+          pure (some e)
+        else pure none
+      unless (← peekTok) == .kw .for do expected "`for` after `par reduce`"
+      bump_
+      expect_ .lparen "`(` after `for`"
+      let (idx, srcs) ← withNl true do
+        let (_, idx) ← expectIdent "the index variable"
+        expect_ .comma "`,`"
+        pure (idx, ← parseChunkSrcs)
+      skipNls
+      unless (← peekTok) == .lbrace do expected "the `{ ... }` body of `par reduce for`"
+      let (bp, ss) ← parseBlock
+      return .parReduce t.pos gpuRed grain idx srcs (.block bp ss)
   match t.tok with
   | .intLit v suf _ => bump_; return .intLit t.pos v suf
   | .bytesLit bs => bump_; return .bytesLit t.pos bs

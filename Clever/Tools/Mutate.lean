@@ -143,6 +143,7 @@ partial def mutExpr (e : Expr) : List (Change × Expr) :=
       | some e => (mutExpr e).map fun (c, e') => (c, .whenS p s arms (some e'))
       | none => [])
   | .bytesLit .. => []
+  | .parReduce p g gr idx srcs b => (mutExpr b).map fun (c, b') => (c, .parReduce p g gr idx srcs b')
   | .bufCons p t m args => (mutArgs args).map fun (c, as) => (c, .bufCons p t m as)
 
 /-- The argument lists with two neighbouring positional arguments swapped. -/

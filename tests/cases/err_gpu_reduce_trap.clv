@@ -1,0 +1,8 @@
+// SPEC-v3 §5.4: a reduction's `combine` must not trap.
+import "../../lib/std/algebra.clv"
+data Sum(val v: U64)
+impl Monoid for Sum {
+  fun empty(): Sum = Sum(0u64)
+  fun combine(a: Sum, b: Sum): Sum = Sum(a.v + b.v)
+}
+export fun total(xs: &Slice<U64>): U64 = (par(gpu) reduce for (i, x in xs.elements()) { Sum(x) }).v

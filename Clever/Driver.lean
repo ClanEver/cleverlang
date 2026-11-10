@@ -180,6 +180,12 @@ def frontend (src : String) : Except String Core.Program := do
   Core.Kernel.check core
   let core ← Core.Caps.run core
   let core ← Core.Effects.run core
+  -- SPEC-v3 §5.4: a reduction's `combine` is total, so a parallel run traps exactly when
+  -- the reference does
+  for (p, c) in core.reduces do
+    if let some f := core.funcs.find? (·.name == c) then
+      if f.eff.abort then
+        throw (p.errorAt s!"par reduce: `{c}` can trap; the `combine` of a reduction must have no trap site (SPEC-v3 §5.4)")
   let core ← Core.Secrecy.check core
   let core ← Core.ParOutline.run core
   Core.Ownership.checkProgram core

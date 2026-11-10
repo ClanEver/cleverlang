@@ -1,0 +1,72 @@
+// Reductions (SPEC-v3 §5.4): `par reduce for` and `par(gpu) reduce for` compute the fixed
+// tree (grains of G indices folded in index order, then adjacent pairs level by level, an
+// odd last value carried) on every target. A non-associative `combine` shows that it is
+// the tree and not the sequential fold. Expected values: the Python tree model of
+// tools/expects/gpu.py.
+
+import "../../lib/std/algebra.clv"
+
+data MaxU64(val v: U64)
+impl Monoid for MaxU64 {
+  fun empty(): MaxU64 = MaxU64(0u64)
+  fun combine(a: MaxU64, b: MaxU64): MaxU64 = if (a.v < b.v) { b } else { a }
+}
+
+data MinU32(val v: U32)
+impl Monoid for MinU32 {
+  fun empty(): MinU32 = MinU32(0xFFFF_FFFFu32)
+  fun combine(a: MinU32, b: MinU32): MinU32 = if (b.v < a.v) { b } else { a }
+}
+
+data XorU32(val v: U32)
+impl Monoid for XorU32 {
+  fun empty(): XorU32 = XorU32(0u32)
+  fun combine(a: XorU32, b: XorU32): XorU32 = XorU32(a.v ^ b.v)
+}
+
+// a built-in scalar as the monoid: wrapping sums
+impl Monoid for U64 {
+  fun empty(): U64 = 0u64
+  fun combine(a: U64, b: U64): U64 = a +% b
+}
+
+// not associative: 3a + b (mod 2^64); the result depends on the bracketing
+data Lin(val v: U64)
+impl Monoid for Lin {
+  fun empty(): Lin = Lin(0u64)
+  fun combine(a: Lin, b: Lin): Lin = Lin(a.v *% 3u64 +% b.v)
+}
+
+// a record monoid with fields of several types
+data Stats(val n: U64, val sum: U64, val hi: U32, val odd: Bool)
+impl Monoid for Stats {
+  fun empty(): Stats = Stats(0u64, 0u64, 0u32, false)
+  fun combine(a: Stats, b: Stats): Stats =
+    Stats(a.n +% b.n, a.sum +% b.sum, if (a.hi < b.hi) { b.hi } else { a.hi }, a.odd != b.odd)
+}
+
+export fun maxGpu(xs: &Slice<U64>): U64 = (par(gpu) reduce for (i, x in xs.elements()) { MaxU64(x) }).v
+export fun maxCpu(xs: &Slice<U64>): U64 = (par reduce for (i, x in xs.elements()) { MaxU64(x) }).v
+export fun minGpu1(xs: &Slice<U32>): U32 =
+  (par(gpu) reduce(grain = 1) for (i, x in xs.elements()) { MinU32(x) }).v
+export fun xorGpu2(xs: &Slice<U32>): U32 =
+  (par(gpu) reduce(grain = 2) for (i, x in xs.elements()) { XorU32(x ^ i.truncU32()) }).v
+export fun sumGpu(xs: &Slice<U64>): U64 = par(gpu) reduce for (i, x in xs.elements()) { x *% x }
+export fun sumCpu4(xs: &Slice<U64>): U64 = par reduce(grain = 4) for (i, x in xs.elements()) { x *% x }
+
+export fun linGpu1(xs: &Slice<U64>): U64 = (par(gpu) reduce(grain = 1) for (i, x in xs.elements()) { Lin(x) }).v
+export fun linGpu2(xs: &Slice<U64>): U64 = (par(gpu) reduce(grain = 2) for (i, x in xs.elements()) { Lin(x) }).v
+export fun linGpu(xs: &Slice<U64>): U64 = (par(gpu) reduce for (i, x in xs.elements()) { Lin(x) }).v
+export fun linCpu2(xs: &Slice<U64>): U64 = (par reduce(grain = 2) for (i, x in xs.elements()) { Lin(x) }).v
+
+export fun statsGpu(xs: &Slice<U32>, k: U32): (U64, U64, U32, Bool) {
+  val s = par(gpu) reduce(grain = 8) for (i, x in xs.elements()) {
+    val y = x *% k
+    Stats(1u64, y.toU64(), y, (y & 1u32) == 1u32)
+  }
+  (s.n, s.sum, s.hi, s.odd)
+}
+
+// one element traps: the reduction traps
+export fun divGpu(xs: &Slice<U64>, d: &Slice<U64>): U64 =
+  par(gpu) reduce(grain = 4) for (i, x in xs.elements()) { x / d[i] }

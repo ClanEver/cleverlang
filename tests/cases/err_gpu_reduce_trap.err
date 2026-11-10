@@ -1,0 +1,1 @@
+par reduce: `Monoid.combine<Sum>` can trap

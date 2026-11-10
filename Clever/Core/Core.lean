@@ -768,6 +768,9 @@ structure Program where
   traits : List (String × List (String × Bool)) := []
   /-- Impls: (trait, type). The method `m` is the function `Tr.m<H>` in `funcs`. -/
   impls : List (String × Ty) := []
+  /-- Every `par reduce` (SPEC-v3 §5.4) with the `combine` function of its monoid, which
+  must not trap (`Driver.frontend` checks it after effect inference). -/
+  reduces : List (Pos × String) := []
   deriving Repr, BEq, Inhabited
 
 namespace Program

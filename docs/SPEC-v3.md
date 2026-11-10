@@ -1931,8 +1931,45 @@ checks that the AOT build embeds a metallib and the source build does not, and r
 every call of each to equal the expected output and the interpreter. The trust-report line
 `runtime MSL compilation` is not written yet (no build-mode field in `clever trust`).
 
-**Not built yet**: G3 (reductions, CPU `par reduce`), G4 (floats,
-`@consensus`, `@fast`); `kernel fun` inside generic code is checked per instance only.
+**G3 is partly built** (the fixed-tree meaning, CPU `par reduce`, `par(gpu) reduce` on
+Metal; no law licence):
+
+- `par reduce [(grain = G)] for (i, x in X.elements()) { body }` and the `par(gpu)` form
+  are expressions; `trait Monoid { fun empty(): This; fun combine(a: This, b: This): This }`
+  is in `lib/std/algebra.clv` (a textual import until packages). `G` is a compile-time
+  power of two from 1 to 2^20, default 1024. One `elements()` source; the body's type `M`
+  must have an `impl Monoid` and be an unsigned integer below `U128`, `Bool`, or a record
+  of those (anything else is `not implemented yet`). `combine` must have no trap site
+  (its inferred effects lack `abort`; checked after effect inference).
+- **As built, there is no Core node**: Elab (`elabParReduce`) finds `M` by elaborating the
+  body once in a discarded state and emits ordinary Core: grains are computed in batches
+  of 1,024 by a `par for` (CPU) or `par(gpu) for` (GPU) whose index folds one grain in
+  index order and stores the value as `U64` words in a local `Array<U64, 1024 k>`; the
+  caller pushes each grain value on a 65-entry stack of subtrees, merges the top two while
+  their sizes are equal, and finally folds the stack from the top. This is the tree of
+  §5.4: both build complete trees over the aligned power-of-two blocks of grains, and the
+  level-by-level odd carry combines the leftover blocks right to left, as the final fold
+  does. Every target therefore runs the tree (interp, C, wasm-c, wasm-direct and the Lean
+  model run the desugared loops; there is no `Clever.treeFold`, `Flow/Reduce.lean` or
+  `clv_par_reduce`), the CPU form runs its grains on the thread pool, and Metal runs one
+  thread per grain per launch, without threadgroup levels.
+- Tests: `gpu_reduce` (max, min with grain 1, xor with grain 2, wrapping sums on a scalar
+  monoid with grains 4 and 1024, a non-associative `3a + b` with grains 1, 2 and 1024 on
+  CPU and GPU, a record monoid with `U64`, `U32` and `Bool` fields, a trapping body;
+  empty ranges, 1 element and counts around the grain and the batch), expected values from
+  a Python model of the tree exactly as §5.4 words it (level by level, not a stack), and
+  `err_gpu_reduce_{trap,monoid,grain}`. `tools/bench_gpu/run_reduce.sh` checks 2^24
+  elements on the host against C models (max, sums, and the non-associative tree).
+- Measured (host, load 8-9): max of 2^24 `U64` takes 33 ms on the GPU against 1.9 ms for
+  the CPU `par reduce` (18 threads) and 2.1 ms on one thread: **a loss of about 16x**.
+  One thread per grain and launches of 1,024 grains leave the GPU nearly idle; the remedy
+  is a heap partials buffer (all grains in one launch) and threadgroup levels, as §5.4
+  describes.
+- Not built: `CommMonoid`, laws in traits (poly), the licence (other bracketings,
+  atomics), the trust-report line for reductions, several sources, `chunksExact` sources.
+
+**Not built yet**: G4 (floats, `@consensus`, `@fast`); `kernel fun` inside generic code is
+checked per instance only.
 
 ---
 
@@ -2884,6 +2921,12 @@ in the commit.
   (metalfe-32023.921.6) accepts all three of `-fno-fast-math`, `-fmetal-math-mode=safe`
   and `-ffp-contract=off`; the AOT route passes all three. The stub embeds the MSL source
   as well as the metallib (for reading; the runtime ignores it when a metallib is present).
+- 2026-11-11: §5.4, §5.5 (stream `gpu`, G3 part): reductions are elaborated to ordinary
+  Core (no `Expr.parReduce` Core node; the AST has one), so the Lean model is the
+  desugared loop rather than `Clever.treeFold`; the tree is computed with a stack of
+  subtrees, which equals the level-by-level tree (argument in §5.11); `combine` must have
+  no trap site by effect inference; one `elements()` source and word-sized monoid fields
+  for now.
 - 2026-11-11: §3.4, §3.11 (stream `poly`, P3 core): the representation of trait methods
   and impls as generic functions and their instances, the Lean class shape (every field
   `Except Trap`), and the status of §3 written down.

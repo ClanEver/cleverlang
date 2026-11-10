@@ -158,6 +158,7 @@ partial def exprText : Syntax.Expr → String
   | .tuple _ es => "(" ++ ", ".intercalate (es.map exprText) ++ ")"
   | .ifE .. => "if (..) .."
   | .whenE .. => "when { .. }"
+  | .parReduce .. => "par reduce for (..) { .. }"
   | .block .. => "{ .. }"
   | .arrayLit _ es => "[" ++ ", ".intercalate (es.map exprText) ++ "]"
   | .arrayRepeat _ e _ => s!"[{exprText e}; ..]"
@@ -774,6 +775,9 @@ inductive TyUse where
   | localVal | localVar | field | constTy | lawParam
   deriving Repr, BEq, Inhabited
 
+/-- Grains per launch of a `par reduce` (`elabParReduce`). -/
+def reduceBatch : Nat := 1024
+
 def sliceMsg : String := "slices are borrows: pass it to a function instead of storing it"
 def vecMsg : String := "Vec values live in locals; store them with .storeLe / .store"
 def tupleUseMsg : String :=
@@ -869,6 +873,8 @@ structure St where
   /-- Traits and impls of the program (`Core.Traits`). -/
   traits    : List Traits.TraitInfo := []
   impls     : List Traits.ImplInfo := []
+  /-- `par reduce` sites and their `combine` functions (`Program.reduces`). -/
+  reduces   : List (Pos × String) := []
   deriving Inhabited
 
 abbrev ElabM := StateT St (Except String)
@@ -1896,6 +1902,7 @@ partial def elabExprCore (e : Syntax.Expr) (exp : Option Ty) : ElabM Expr := do
   | .ifE p c t el => elabIf p c t el exp
   | .null p => elabNull p "null" exp
   | .whenS p subj arms el => elabWhenS p subj arms el exp
+  | .parReduce p gpu gr idx srcs body => elabParReduce p gpu gr idx srcs body exp
   | .isE p x neg q => elabIs p x neg q exp
   | .elvis p a b => elabElvis p a b exp
   | .unwrap p x => elabUnwrap p x exp
@@ -2709,6 +2716,141 @@ partial def elabBorrow (v : Syntax.Expr) (want : Ty) : ElabM (Place × Option Lo
     | _, _ => false
   unless ok do throwAt v.pos s!"type mismatch: expected {want}, found {pl.ty}"
   pure (pl, k)
+
+/-- `par [(gpu)] reduce [(grain = G)] for (i, x in X.elements()) { body }` (SPEC-v3 §5.4),
+elaborated as ordinary Core that computes the fixed tree:
+
+* the `n` indices are cut into `g = ⌈n / G⌉` grains; grains are computed in batches of
+  `reduceBatch` by a `par for` (CPU) or `par(gpu) for` (Metal) whose index `j` folds grain
+  `k0 + j` in index order (`acc = M.empty(); acc = M.combine(acc, body(i))`) and stores
+  `acc` as words (each field of `M` widened to a `U64`) in a local array;
+* the caller pushes each grain value on a stack of subtrees, merging the top two while they
+  have the same size, and finally folds the stack from the top. This is the balanced
+  pairwise tree of §5.4 (adjacent pairs at every level, an odd last element carried):
+  both build complete trees over the aligned power-of-two blocks of grains and combine
+  the leftover blocks right to left.
+
+The meaning is therefore that loop on every target, and the parallel lowering is that of
+the `par for` / `par(gpu) for` it contains. `M` is the body's type, found by elaborating
+the body once in a throw-away state; it needs an `impl Monoid` (`empty()`, `combine(a,
+b)`) and, for now, to be an unsigned integer (not `U128`), `Bool` or a record of them. -/
+partial def elabParReduce (p : Pos) (gpu : Bool) (grain : Option Syntax.Expr) (idx : String)
+    (srcs : List Syntax.ChunkSrc) (body : Syntax.Expr) (exp : Option Ty) : ElabM Expr := do
+  let s ← match srcs with
+    | [s] => pure s
+    | _ => throwAt p "`par reduce for` takes one source, `x in X.elements()` (SPEC-v3 §5.4)"
+  unless s.elems do
+    throwAt s.pos "the source of `par reduce for` is written `x in X.elements()` (SPEC-v3 §5.4)"
+  unless ← isPlaceSyntax s.src do throwAt s.src.pos "a `par reduce` source must be a slice or array place"
+  let g ← match grain with
+    | none => pure 1024
+    | some ge => do
+      let ge' ← elabExpr ge (some .u64)
+      let some g ← constNat? ge'
+        | throwAt ge.pos "the grain size must be a literal or an integer `const`"
+      unless 1 ≤ g && g &&& (g - 1) == 0 && g ≤ 2 ^ 20 do
+        throwAt ge.pos s!"the grain size must be a power of two from 1 to 2^20, found {g}"
+      pure g
+  let q := s.pos
+  let I (n : String) : Syntax.Expr := .ident p n
+  let N (v : Nat) : Syntax.Expr := .intLit p v (some .u64)
+  let B (op : Syntax.BinOp) (a b : Syntax.Expr) : Syntax.Expr := .binary p op a b
+  let arg (e : Syntax.Expr) : Syntax.Arg := .mk p none e
+  let mc (r : Syntax.Expr) (m : String) (as : List Syntax.Expr) : Syntax.Expr :=
+    .methodCall p r m (as.map arg)
+  let blk (e : Syntax.Expr) : Syntax.Expr := .block p [.expr p e]
+  let ite (c a b : Syntax.Expr) : Syntax.Expr := .ifE p c (blk a) (some (blk b))
+  let X := s.src
+  -- the body's type: elaborated once with the index and the element bound, then forgotten
+  let saved ← get
+  let probe : Syntax.Expr := .block p [.valDecl p idx none (N 0),
+    .valDecl q s.name none (.index p X (N 0)), .expr p body]
+  let mty := (← elabExpr probe none).ty
+  set saved
+  let mn ← match mty with
+    | .uint w => if w == .w128 then pure none else pure (some s!"U{w.bits}")
+    | .bool => pure (some "Bool")
+    | .record n => pure (some n)
+    | _ => pure none
+  let some mn := mn
+    | throwAt p s!"not implemented yet: `par reduce` over values of type {mty} (an unsigned integer, Bool, or a record of them)"
+  unless (← get).impls.any (fun i => i.trait == "Monoid" && i.head == mn) do
+    throwAt p s!"`par reduce`: the body's type {mn} has no `impl Monoid` (`fun empty(): This`, `fun combine(a: This, b: This): This`; lib/std/algebra.clv)"
+  let fields : List (Option String × Ty) ← match mty with
+    | .record n => do pure ((← getData p n).fields.map fun f => (some f.name, f.ty))
+    | t => pure [(none, t)]
+  for (_, t) in fields do
+    let okField : Bool := match t with | .uint w => w != .w128 | .bool => true | _ => false
+    unless okField do
+      throwAt p s!"not implemented yet: `par reduce` over a record with a field of type {t} (unsigned integers below U128 and Bool only)"
+  let k := fields.length
+  let toW (e : Syntax.Expr) (t : Ty) : Syntax.Expr := match t with
+    | .bool => ite e (N 1) (N 0)
+    | _ => mc e "toU64" []
+  let fromW (e : Syntax.Expr) (t : Ty) : Syntax.Expr := match t with
+    | .bool => B .ne e (N 0)
+    | .uint .w64 => e
+    | .uint w => mc e s!"truncU{w.bits}" []
+    | _ => e
+  let empty := mc (I mn) "empty" []
+  let comb (a b : Syntax.Expr) : Syntax.Expr := mc (I mn) "combine" [a, b]
+  let ceilDiv (a : Syntax.Expr) (d : Nat) : Syntax.Expr :=
+    B .add (B .div a (N d)) (ite (B .ne (B .rem a (N d)) (N 0)) (N 1) (N 0))
+  let bat := reduceBatch
+  let accW : List Syntax.Expr := match mty with
+    | .record _ => fields.map fun (f, t) => toW (.field p (I "r$acc") (f.getD "")) t
+    | t => [toW (I "r$acc") t]
+  let fromPart : Syntax.Expr := match mty with
+    | .record _ => .call p mn (fields.zipIdx.map fun ((_, t), j) =>
+        arg (fromW (.index p (I "r$part") (B .add (I "r$o") (N j))) t))
+    | t => fromW (.index p (I "r$part") (I "r$o")) t
+  let grainLoop : List Syntax.Stmt := [
+    .valDecl p "r$lo" none (B .mul (B .add (I "r$k0") (I "r$j")) (N g)),
+    .valDecl p "r$hi" none (ite (B .lt (B .sub (I "r$n") (I "r$lo")) (N g)) (I "r$n") (B .add (I "r$lo") (N g))),
+    .varDecl p "r$acc" none empty,
+    .forRange p idx none (I "r$lo") (I "r$hi") [
+      .valDecl q s.name none (.index p X (I idx)),
+      .assign p (.var p "r$acc") none (comb (I "r$acc") body)]] ++
+    accW.zipIdx.map fun (w, j) => .assign p (.index p (.var p "r$c") (N j)) none w
+  let top1 := B .sub (I "r$top") (N 1)
+  let top2 := B .sub (I "r$top") (N 2)
+  let merge : Syntax.Stmt := .forRange p "r$q" none (N 0) (N 64) [
+    .expr p (.ifE p (B .and (B .ge (I "r$top") (N 2))
+        (B .eq (.index p (I "r$sz") top1) (.index p (I "r$sz") top2)))
+      (.block p [
+        .assign p (.index p (.var p "r$st") top2) none
+          (comb (.index p (I "r$st") top2) (.index p (I "r$st") top1)),
+        .assign p (.index p (.var p "r$sz") top2) none
+          (B .add (.index p (I "r$sz") top2) (.index p (I "r$sz") top1)),
+        .assign p (.var p "r$top") none top1])
+      (some (.block p [.brk p])))]
+  let src : Syntax.ChunkSrc := .mk p "r$c" (mc (I "r$part") "sub" [N 0, B .mul (I "r$cnt") (N k)]) (N k) true false
+  let desugared : Syntax.Expr := .block p [
+    .valDecl p "r$n" none (.field p X "len"),
+    .valDecl p "r$g" none (ceilDiv (I "r$n") g),
+    .varDecl p "r$st" (some (.array p (.named p mn) (.lit 65))) (.arrayRepeat p empty (.lit 65)),
+    .varDecl p "r$sz" (some (.array p (.named p "U64") (.lit 65))) (.arrayRepeat p (N 0) (.lit 65)),
+    .varDecl p "r$top" none (N 0),
+    .varDecl p "r$part" (some (.array p (.named p "U64") (.lit (bat * k)))) (.arrayRepeat p (N 0) (.lit (bat * k))),
+    .forRange p "r$b" none (N 0) (ceilDiv (I "r$g") bat) [
+      .valDecl p "r$k0" none (B .mul (I "r$b") (N bat)),
+      .valDecl p "r$cnt" none (ite (B .lt (B .sub (I "r$g") (I "r$k0")) (N bat)) (B .sub (I "r$g") (I "r$k0")) (N bat)),
+      .forChunks p (if gpu then .gpu else .cpu) "r$j" [src] grainLoop,
+      .forRange p "r$j" none (N 0) (I "r$cnt") [
+        .valDecl p "r$o" none (B .mul (I "r$j") (N k)),
+        .assign p (.index p (.var p "r$st") (I "r$top")) none fromPart,
+        .assign p (.index p (.var p "r$sz") (I "r$top")) none (N 1),
+        .assign p (.var p "r$top") none (B .add (I "r$top") (N 1)),
+        merge]],
+    .varDecl p "r$res" none empty,
+    .expr p (.ifE p (B .gt (I "r$top") (N 0)) (.block p [
+      .assign p (.var p "r$res") none (.index p (I "r$st") top1),
+      .forRange p "r$q" none (N 1) (I "r$top") [
+        .assign p (.var p "r$res") none
+          (comb (.index p (I "r$st") (B .sub top1 (I "r$q"))) (I "r$res"))]]) none),
+    .expr p (I "r$res")]
+  modify fun st => { st with reduces := st.reduces ++ [(p, Traits.implName "Monoid" "combine" mn)] }
+  elabExpr desugared exp
 
 /-- A syntactic place used as a borrow; also returns the root's kind (`none` = const). -/
 partial def elabPlaceExpr : Syntax.Expr → ElabM (Place × Option LocalKind)
@@ -4147,7 +4289,8 @@ def elabProgram (prog : Syntax.Program) : Except String Program := do
       generics
       instances := s.instances
       traits := traitInfos.map fun t => (t.name, t.methods)
-      impls := ← implInfos.mapM fun i => do pure (i.trait, ← resolveTy (.named i.pos i.head)) }
+      impls := ← implInfos.mapM fun i => do pure (i.trait, ← resolveTy (.named i.pos i.head))
+      reduces := s.reduces }
     -- Mono (SPEC-v3 §3.2): one instance per use; Flow and the backends see no generics
     let p1 ← match Mono.run p0 with
       | .ok p => pure p

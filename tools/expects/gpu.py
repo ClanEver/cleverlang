@@ -359,3 +359,64 @@ def register(m):
         ("bucketSumsSeq", bucket_sums, bucket_in),
         ("bucketOne", bucket_one, [[PT, IDX, OFF, 6], [PT, IDX, OFF, 0], [PT, IDX, OFF, 7]]),
     ]
+
+    # ------------------------------------------------------------------ gpu_reduce
+
+    def tree(vals, grain, empty, combine):
+        """SPEC-v3 §5.4 as written: grains folded in index order, then adjacent pairs
+        level by level with an odd last value carried; empty() for no values."""
+        rs = []
+        for lo in range(0, len(vals), grain):
+            acc = empty
+            for v in vals[lo:lo + grain]:
+                acc = combine(acc, v)
+            rs.append(acc)
+        if not rs:
+            return empty
+        while len(rs) > 1:
+            nxt = [combine(rs[j], rs[j + 1]) for j in range(0, len(rs) - 1, 2)]
+            if len(rs) % 2:
+                nxt.append(rs[-1])
+            rs = nxt
+        return rs[0]
+
+    def mk(grain, empty, combine, f=lambda i, x: x):
+        return lambda xs: tree([f(i, x) for i, x in enumerate(xs)], grain, empty, combine)
+
+    lin = lambda a, b: wadd(64, wmul(64, a, 3), b)
+    stats_c = lambda a, b: (a[0] + b[0] & M64, a[1] + b[1] & M64, max(a[2], b[2]), a[3] != b[3])
+
+    def stats(xs, k):
+        vals = []
+        for x in xs:
+            y = wmul(32, x, k)
+            vals.append((1, y, y, (y & 1) == 1))
+        return m.Tup(tree(vals, 8, (0, 0, 0, False), stats_c))
+
+    def div_red(xs, d):
+        vals = []
+        for i, x in enumerate(xs):
+            vals.append(m.div(x, idx(d, i)))
+        return tree(vals, 4, 0, lambda a, b: wadd(64, a, b))
+
+    R64 = [(i * 0x9E3779B97F4A7C15 + 7) & M64 for i in range(3000)]
+    R32 = [(i * 2654435761 + 3) & M32 for i in range(3000)]
+    u64_in = [[[]], [[5]], [[1, 2]], [[1, 2, 3, 4, 5]], [R64[:1023]], [R64[:1024]],
+              [R64[:1025]], [R64[:2049]], [R64]]
+    u32_in = [[[]], [[9]], [R32[:7]], [R32[:33]], [R32[:1000]], [R32]]
+
+    CASE["gpu_reduce"] = [
+        ("maxGpu", mk(1024, 0, max), u64_in),
+        ("maxCpu", mk(1024, 0, max), u64_in),
+        ("minGpu1", mk(1, M32, min), u32_in),
+        ("xorGpu2", mk(2, 0, lambda a, b: a ^ b, lambda i, x: x ^ (i & M32)), u32_in),
+        ("sumGpu", mk(1024, 0, lambda a, b: wadd(64, a, b), lambda i, x: wmul(64, x, x)), u64_in),
+        ("sumCpu4", mk(4, 0, lambda a, b: wadd(64, a, b), lambda i, x: wmul(64, x, x)), u64_in),
+        ("linGpu1", mk(1, 0, lin), u64_in),
+        ("linGpu2", mk(2, 0, lin), u64_in),
+        ("linGpu", mk(1024, 0, lin), u64_in),
+        ("linCpu2", mk(2, 0, lin), u64_in),
+        ("statsGpu", stats, [[[], 3], [[1, 2, 3], 3], [R32[:100], 7], [R32, M32]]),
+        ("divGpu", div_red, [[[10, 20, 30], [1, 2, 3]], [[5] * 9, [1] * 8 + [0]],
+                             [[5] * 9, [1] * 8], [[], []]]),
+    ]

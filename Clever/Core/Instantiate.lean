@@ -133,6 +133,11 @@ partial def renameE (env : Env) : Expr → M Expr
       return WhenSArm.mk q (← ps.mapM pat) (← renameE env b)
     return .whenS p (← renameE env subj) arms' (← el.mapM (renameE env))
   | .bufCons p t m as => return .bufCons p (← renameTy env t) m (← as.mapM (renameA env))
+  | .parReduce p g gr idx srcs body => do
+    let srcs' ← srcs.mapM fun (.mk q n s z ex el) => do
+      return ChunkSrc.mk q n (← renameE env s) (← renameE env z) ex el
+    let inner := env.bind (idx :: srcs.map (·.name))
+    return .parReduce p g (← gr.mapM (renameE env)) idx srcs' (← renameE inner body)
   | e => pure e
 
 partial def renameA (env : Env) : Arg → M Arg
