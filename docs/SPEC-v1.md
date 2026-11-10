@@ -1151,23 +1151,65 @@ online CPUs) whose workers and the caller claim grains from an atomic counter. (
 which would cap the §14.2 leaf workload near 5x.) A trap in a worker is `__builtin_trap()` and
 ends the process, the same as anywhere else.
 
-### 10.5 GPU launch (stage 2: only after the CPU path passes §10.7)
+### 10.5 GPU launch
 
-`par(gpu) for (...)` asks for a Metal launch. It is explicit and there is **no fallback**:
-a body outside the kernel profile is a compile error, and a machine without a Metal device
-aborts at run time with a message.
+`par(gpu) for (i, c1 in X1.chunksExact(N1), ...) { body }` asks for a Metal launch. Only the
+`chunksExact` form exists. Its **meaning is the sequential chunk loop of §3.3**, and that is
+what the interpreter, the Lean model, `clever c` and both wasm routes run (in a program
+compiled by them the construct is that loop, nothing else). Only `clever metal` launches:
 
-*Kernel profile*, checked on the outlined function and everything it calls: only `Bool`,
-`U8`..`U64` and fixed arrays of them; no `U128`, `Vec`, hardware intrinsics or records
-containing them; every loop bound a compile-time constant; captures are scalars and
-read-only slices; no `par`.
+```sh
+clever metal F.clv -o out.c        # host C; each par(gpu) for is a call of its launch stub
+clever metal F.clv --msl           # the MSL of every kernel, to read
+clang -O3 out.c runtime/clever_metal.m -fobjc-arc -framework Metal -framework Foundation
+```
 
-*Lowering*: `Clever/Backend/Metal.lean` prints the outlined function as an MSL compute
-kernel (one thread per chunk); `runtime/clever_metal.m` wraps buffers (`newBufferWithBytesNoCopy`
-when page-aligned, copy in and out otherwise), dispatches and waits. *Traps*: the kernel
-writes 1 to a one-word trap buffer and returns; the host traps after the dispatch if it is
-set. *Status*: the MSL printer, the Metal compiler and the GPU driver are trusted; agreement
-with the interpreter is tested on the test kernels only.
+In a `clever metal` build the launch is explicit and there is **no fallback**: a machine
+without a Metal device aborts at run time with a message (so do a kernel the Metal compiler
+rejects, which is a compiler bug, and a GPU error). A body the GPU cannot run is a
+**compile error on every target** (`Driver.frontend` builds the Metal form of any program
+that contains the construct and discards it), so a source that passes `clever check` runs
+everywhere.
+
+*Rules*, checked on the Flow of the body by `Clever/Flow/GpuKernel.lean` (errors are
+`line:col: par(gpu): ...`): the first source is writable (§10.1); the body assigns nothing
+declared outside it; it has no `return`; no `par(gpu) for` inside it or in a function it
+calls; from outside it reads only by-value **scalars** (`Bool`, `U8`..`U64`; the captures),
+the index and its chunks. Arrays, records and slices from outside cannot be captured yet
+(a constant table is fine: it is a data segment, not a capture).
+
+*Kernel profile*, checked on the outlined function and everything it calls: no `extern`
+call, `par for`, `Vec`, hardware intrinsic or primitive without a scalar expansion; no
+pointer stored in or loaded from memory; no pointer chosen at run time between different
+arrays. `U128` is allowed (the kernel goes through `Legalize.legalizeWasmC`, which splits
+it into two `ulong`s), and so are loops with run-time bounds, records, local arrays, calls
+and traps.
+
+*Lowering*: `GpuKernel.extract` runs on the module straight out of Lower, outlines each
+body into `gpu$K$f(i, chunks..., captures...)` and replaces the loop by a call of the
+import `clever_metal_f_kK(count, bases..., captures...)`. `Clever/Backend/Metal.lean`
+prints the kernel module (optimized, then legalized) as an MSL compute kernel with one
+thread per chunk, and the C launch stub that embeds the MSL source. `runtime/clever_metal.m`
+compiles the source on the first launch (`newLibraryWithSource`; the Xcode `metal` tool is
+not needed), shares page-aligned buffers with the GPU (`newBufferWithBytesNoCopy`) and
+copies others in and out, dispatches in batches of 2^30 threads and waits.
+
+*Memory in MSL*: pointers carry an address space and an element type and the Metal compiler
+assumes strict aliasing, so the printer never casts between element types. A buffer, data
+segment or stack array whose every access has one width is typed with it; any other is
+`uchar` and wider accesses are assembled from bytes. Functions are printed once per
+combination of address space and element type of their pointer arguments.
+
+*Traps*: a trap sets a per-thread flag and unwinds; the kernel writes 1 to a one-word trap
+buffer; the launch stub raises the trap signal after the dispatch if it is set. Other
+threads run to completion: memory after a trap is unspecified (§1.2 rule 1).
+
+*Status*: the Flow checks above, the MSL printer, the Metal compiler, the GPU driver and
+the runtime are **trusted**; that a GPU run equals the interpreter is **tested**, on
+`tests/cases/gpu_*.clv` and the examples that use the construct, by `tests/metal/run.sh`
+(optimized and `--no-opt` kernels, every call compared with the independent `.expect` and
+with `clever run`, traps included; the no-device abort; `clever metal` equal to `clever c`
+for a program without the construct). It skips on a machine without a Metal device.
 
 ### 10.6 Status
 
@@ -1641,6 +1683,31 @@ the text: if a rule turns out wrong or unimplementable, amend first, then implem
     without the instructions) rather than `examples/sha*_hw.clv`.
   - §7.4: wasm-direct scalarizes vectors (`Flow/Scalarize.lean`) instead of rejecting
     them, so the programs that use the prelude run on all five targets.
+
+- 2026-11-10 (Metal, §10.5, rewritten above). What changed against the first text, and why:
+  - `par(gpu) for` landed **before** the CPU `par for` (stage 2 before stage 1), because the
+    two were built in parallel. It does not depend on `ParOutline` / `ParThunk`: the body is
+    outlined from the lowered sequential chunk loop, in `Clever/Flow/GpuKernel.lean`. After
+    the rebase onto the CPU `par for`, `ParOutline` leaves a `par(gpu) for` a chunk loop
+    (keeping its mode) and Lower runs it sequentially on the other targets, not through
+    `Inst.par`; a `par for` inside a `par(gpu) for` body, or a `par(gpu) for` reached from a
+    `par for` body, is a nested-`par` error.
+  - "No fallback" is a property of a `clever metal` build. On every other target the
+    construct is the sequential loop, so one source runs on CPU, wasm and GPU.
+  - The kernel profile allows `U128` (split by the existing wasm legalization) and loops
+    with run-time bounds (every Clever loop is bounded; MSL has loops). It forbids
+    pointers chosen at run time, which the first text did not mention: MSL pointers are
+    typed by address space.
+  - Captures are **scalars only**. Read-only slices and arrays from outside the loop are
+    rejected for now: at the Flow level their length is not known to the launch stub.
+  - The kernel is not "the outlined function printed as MSL" one to one: memory is typed
+    per root because the Metal compiler assumes strict aliasing (measured on the M5 Max).
+  - New files: `Clever/Flow/GpuKernel.lean`, `Clever/Cli/Metal.lean`,
+    `runtime/clever_metal.{h,m}`, `tools/metal_test.py`, `tools/expects/metal.py`,
+    `tests/metal/run.sh`, `tests/cases/{gpu,err_gpu}_*`. Shared files touched: `ParMode`
+    replaces the `Bool` of `forChunks` (no coercion to `Bool`: every pass names the mode), Lower reports
+    the gpu loops in `Notes`, `Driver.frontend` runs the Metal check, `Main.lean` falls
+    through to `Cli.Metal.dispatch`.
 
 ---
 
