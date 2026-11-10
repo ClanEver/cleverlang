@@ -14,7 +14,12 @@ and required to print the same checksum:
                       every configuration it offers on this machine.
   * AWS-LC asm        aws-lc-sys 0.47.0: not Rust but the hand-written s2n-bignum assembly
                       that aws-lc-rs and rustls ship. It is the reference point for what
-                      assembly reaches here; `--no-awslc` leaves it out.
+                      assembly reaches here; `--no-awslc` leaves it out. As AWS-LC
+                      dispatches: on Linux it does not recognise Apple cores and runs
+                      s2n-bignum's non-`_alt` code (macOS runs `_alt`).
+  * AWS-LC asm alt    the same library with its Apple-core bit set after its own probe
+                      (rust-awslc/src/lib.rs), so it runs `_alt` as on macOS: the fastest
+                      configuration AWS-LC has for these cores, and the one to compare with.
 
 Protocol: fresh processes, the order alternates and reverses every other round, one
 discarded warm-up round, medians, fastest sample, median of the paired ratios and rounds
@@ -55,6 +60,7 @@ RUST_BUILDS = [  # (label, crate directory, library, RUSTFLAGS, symbol prefix)
     ("dalek fiat", "rust", "libx25519_baseline.a",
      '--cfg curve25519_dalek_backend="fiat" -C target-cpu=native', "base"),
     ("AWS-LC asm", "rust-awslc", "libx25519_awslc.a", "", "awslc"),
+    ("AWS-LC asm alt", "rust-awslc", "libx25519_awslc.a", "", "awslcalt"),
 ]
 CLEVER_BUILDS = [("Clever", []), ("Clever native", ["-mcpu=native"])]
 
@@ -109,6 +115,10 @@ def main(argv):
     builds = [b for b in RUST_BUILDS if not (o.no_awslc and b[1] == "rust-awslc")]
     libs = {}
     for label, crate, lib, flags, _ in builds:
+        same = [b[0] for b in builds if b[1:4] == (crate, lib, flags) and b[0] in libs]
+        if same:  # one library, another export
+            libs[label] = libs[same[0]]
+            continue
         tdir = os.path.join(OUT, "rust-" + slug(label))
         env = dict(os.environ, RUSTFLAGS=flags, CARGO_TARGET_DIR=tdir)
         sh(["cargo", "build", "--release", "--quiet", "--locked", "-j", "4"],
