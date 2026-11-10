@@ -57,3 +57,64 @@ field_abi!(Fp, load_p, store_p, rs_fp_mul, rs_fp_sq, rs_fp_add, rs_fp_sub,
            rs_fp_mul_chain, rs_fp_sq_chain, rs_fp_mul_tput);
 field_abi!(Fq, load_q, store_q, rs_fq_mul, rs_fq_sq, rs_fq_add, rs_fq_sub,
            rs_fq_mul_chain, rs_fq_sq_chain, rs_fq_mul_tput);
+
+// ---------------------------------------------------------------------------------------
+// Vesta multi-scalar multiplication: Zakura's path (CurveExt::try_multiexp_vartime, the
+// GLV backend halo2's best_multiexp takes first). Points are affine (x, y) as eight
+// canonical limbs; scalars are canonical Fp limbs. Threads: RAYON_NUM_THREADS.
+
+use group::{Curve, Group};
+use pasta_curves::arithmetic::{CurveAffine, CurveExt};
+use pasta_curves::vesta;
+
+fn load_point(p: *const u64) -> vesta::Affine {
+    let x = load_q(p);
+    let y = load_q(unsafe { p.add(4) });
+    Option::from(vesta::Affine::from_xy(x, y)).expect("point on the curve")
+}
+
+/// n points [s_i] G for s_i drawn from a 64-bit seeded generator (deterministic).
+#[no_mangle]
+pub extern "C" fn rs_vesta_points(out: *mut u64, n: usize, seed: u64) {
+    let mut s = seed;
+    let mut next = || { s ^= s << 13; s ^= s >> 7; s ^= s << 17; s };
+    let pts: Vec<vesta::Point> = (0..n)
+        .map(|_| vesta::Point::generator() * Fp::from_raw([next(), next(), next(), next() >> 2]))
+        .collect();
+    let mut aff = vec![vesta::Point::identity().to_affine(); n];
+    vesta::Point::batch_normalize(&pts, &mut aff);
+    for (i, a) in aff.iter().enumerate() {
+        let c = a.coordinates().unwrap();
+        store_q(unsafe { out.add(8 * i) }, *c.x());
+        store_q(unsafe { out.add(8 * i + 4) }, *c.y());
+    }
+}
+
+/// out = sum s_i P_i (affine); returns 1 if the sum is the identity (out untouched).
+#[no_mangle]
+pub extern "C" fn rs_vesta_msm(out: *mut u64, points: *const u64, scalars: *const u64, n: usize) -> u32 {
+    let bases: Vec<vesta::Affine> = (0..n).map(|i| load_point(unsafe { points.add(8 * i) })).collect();
+    let coeffs: Vec<Fp> = (0..n).map(|i| load_p(unsafe { scalars.add(4 * i) })).collect();
+    rs_vesta_msm_prepared(out, &bases, &coeffs)
+}
+
+fn rs_vesta_msm_prepared(out: *mut u64, bases: &[vesta::Affine], coeffs: &[Fp]) -> u32 {
+    let r = vesta::Point::try_multiexp_vartime(coeffs, bases)
+        .unwrap_or_else(|| bases.iter().zip(coeffs).fold(vesta::Point::identity(), |a, (b, c)| a + *b * c));
+    if bool::from(r.is_identity()) { return 1; }
+    let c = r.to_affine().coordinates().unwrap();
+    store_q(out, *c.x());
+    store_q(unsafe { out.add(4) }, *c.y());
+    0
+}
+
+/// Times `reps` MSMs on already-converted inputs (no conversion inside the timed loop);
+/// returns nanoseconds per MSM and writes the last result.
+#[no_mangle]
+pub extern "C" fn rs_vesta_msm_bench(out: *mut u64, points: *const u64, scalars: *const u64, n: usize, reps: u32) -> f64 {
+    let bases: Vec<vesta::Affine> = (0..n).map(|i| load_point(unsafe { points.add(8 * i) })).collect();
+    let coeffs: Vec<Fp> = (0..n).map(|i| load_p(unsafe { scalars.add(4 * i) })).collect();
+    let t = std::time::Instant::now();
+    for _ in 0..reps { rs_vesta_msm_prepared(out, &bases, &coeffs); }
+    t.elapsed().as_nanos() as f64 / reps as f64
+}
