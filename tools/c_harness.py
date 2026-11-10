@@ -18,7 +18,8 @@ that call. Output, one line per call:
 With `bench=True` the driver instead takes `fn args...` on the command line, runs the call
 once to warm up and `reps` more times, and prints `R <value>` and `TIME <best ms>`.
 
-C types follow `Clever/Backend/C.lean`: Bool -> uint8_t (0/1), U8..U64 -> uintN_t,
+C types follow `Clever/Backend/C.lean`: Bool -> uint8_t (0/1), U8..U64 and I8..I64 ->
+uintN_t (a signed value crosses the ABI as its two's-complement bits, SPEC-v2 §2.4),
 U128 -> unsigned __int128, Unit result -> void; an array is a pointer to its elements, a
 slice a pointer and a `uint64_t` element count, a tuple result a struct of its components,
 an array result a hidden first pointer parameter. Buffers are `malloc`ed with their exact
@@ -26,7 +27,9 @@ size, so a sanitizer build sees any access outside them.
 """
 
 CTYPE = {"Bool": "uint8_t", "U8": "uint8_t", "U16": "uint16_t", "U32": "uint32_t",
-         "U64": "uint64_t", "U128": "unsigned __int128", "Unit": "void"}
+         "U64": "uint64_t", "U128": "unsigned __int128", "Unit": "void",
+         "I8": "uint8_t", "I16": "uint16_t", "I32": "uint32_t", "I64": "uint64_t",
+         "I128": "unsigned __int128"}
 
 PRELUDE = r"""
 #define _POSIX_C_SOURCE 200809L
@@ -42,7 +45,11 @@ PRELUDE = r"""
 
 typedef unsigned __int128 clvh_u128;
 
+/* `bits` < 0: a signed integer of -bits bits (an optional leading `-`; the result is its
+   two's-complement bits). */
 static int clvh_parse(const char *s, int bits, clvh_u128 *out) {
+  int sgn = bits < 0, neg = 0;
+  if (sgn) { bits = -bits; if (*s == '-') { neg = 1; s++; } }
   if (bits == 1) {
     if (strcmp(s, "true") == 0) { *out = 1; return 1; }
     if (strcmp(s, "false") == 0) { *out = 0; return 1; }
@@ -52,8 +59,8 @@ static int clvh_parse(const char *s, int bits, clvh_u128 *out) {
   size_t n = 0;
   for (const char *p = s; *p && n + 1 < sizeof buf; p++) if (*p != '_') buf[n++] = *p;
   buf[n] = 0;
-  static const char *sufs[] = {"u128", "u64", "u32", "u16", "u8"};
-  for (int k = 0; k < 5; k++) {
+  static const char *sufs[] = {"u128", "u64", "u32", "u16", "u8", "i128", "i64", "i32", "i16", "i8"};
+  for (int k = 0; k < 10; k++) {
     size_t L = strlen(sufs[k]);
     if (n > L && strcmp(buf + n - L, sufs[k]) == 0) { n -= L; buf[n] = 0; break; }
   }
@@ -73,6 +80,14 @@ static int clvh_parse(const char *s, int bits, clvh_u128 *out) {
     clvh_u128 nv = v * base + d;
     if ((nv - d) / base != v) return 0; /* overflow past 128 bits */
     v = nv;
+  }
+  if (sgn) {
+    clvh_u128 lim = (clvh_u128)1 << (bits - 1);   /* |MIN| */
+    if (neg ? v > lim : v >= lim) return 0;
+    v = neg ? (clvh_u128)0 - v : v;
+    if (bits < 128) v &= ((clvh_u128)1 << bits) - 1;
+    *out = v;
+    return 1;
   }
   if (bits < 128 && (v >> bits) != 0) return 0;
   *out = v;
@@ -96,7 +111,9 @@ static double clvh_now_ms(void) {
 
 
 def bits_of(ty):
-    return 1 if ty == "Bool" else int(ty[1:])
+    """The width of a scalar type name; negative for a signed one (`I64` -> -64), which is
+    how the driver's parse and render helpers are told to read and print it signed."""
+    return 1 if ty == "Bool" else (-1 if ty.startswith("I") else 1) * int(ty[1:])
 
 
 def bytes_of(ty):
@@ -107,7 +124,8 @@ LISTS = r"""
 /* Parse `[a,b,[c,d]]`: every integer (or true/false) in order, each stored little-endian
    in `bits/8` bytes (a Bool in one byte). The buffer has exactly the size of its elements. */
 static int clvh_parse_list(const char *s, int bits, uint8_t **out, size_t *count) {
-  size_t eb = bits == 1 ? 1 : (size_t)bits / 8, n = 0, cap = 16;
+  int ab = bits < 0 ? -bits : bits;
+  size_t eb = ab == 1 ? 1 : (size_t)ab / 8, n = 0, cap = 16;
   uint8_t *buf = malloc(cap * eb);
   if (!buf || *s != '[') return 0;
   const char *p = s;
@@ -134,8 +152,15 @@ static int clvh_parse_list(const char *s, int bits, uint8_t **out, size_t *count
 
 static char *clvh_render_val(char *o, const uint8_t *p, int bits) {
   if (bits == 1) return o + sprintf(o, "%s", *p == 1 ? "true" : *p == 0 ? "false" : "badbool");
+  int sgn = bits < 0;
+  if (sgn) bits = -bits;
   clvh_u128 v = 0;
   for (int j = bits / 8 - 1; j >= 0; j--) v = (v << 8) | p[j];
+  if (sgn && ((v >> (bits - 1)) & 1)) {
+    /* negative: print `-` and the magnitude 2^bits - v */
+    v = bits == 128 ? (clvh_u128)0 - v : ((clvh_u128)1 << bits) - v;
+    *o++ = '-';
+  }
   clvh_fmt(v, o);
   return o + strlen(o);
 }
@@ -143,7 +168,8 @@ static char *clvh_render_val(char *o, const uint8_t *p, int bits) {
 /* Render the array at `p` with dimensions `dims[0..nd)` like `clever run`: `[1, 2]`. */
 static char *clvh_render_arr(char *o, const uint8_t *p, int bits, const size_t *dims, int nd) {
   if (nd == 0) return clvh_render_val(o, p, bits);
-  size_t stride = bits == 1 ? 1 : (size_t)bits / 8;
+  int ab = bits < 0 ? -bits : bits;
+  size_t stride = ab == 1 ? 1 : (size_t)ab / 8;
   for (int k = 1; k < nd; k++) stride *= dims[k];
   *o++ = '[';
   for (size_t i = 0; i < dims[0]; i++) {

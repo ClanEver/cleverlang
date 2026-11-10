@@ -1,0 +1,99 @@
+// Signed integers (SPEC-v2 §2) in the places a scalar can go: constants, arrays, slices,
+// records, tuples, loops, compound assignment, `select`, secrets, and the safegcd update
+// of the spec's example. Models: tools/expects/signed.py.
+
+const M62: I64 = 0x3FFF_FFFF_FFFF_FFFF
+const NEG: I32 = -7
+const TABLE: Array<I16, 4> = [-32768, -1, 0, 32767]
+
+data Pt(val x: I32, val y: I32)
+
+// constants and literals
+export fun consts(): (I64, I32, I16, I8) = (M62, NEG, TABLE[0], -0x80i8)
+export fun table(i: U64): I16 = TABLE[i]
+
+// sum of a signed slice, checked; the slice crosses the C and wasm ABI as its bytes
+export fun sum(xs: &Slice<I32>): I64 {
+  var s = 0i64
+  for (i in 0u64 until xs.len) {
+    s = s + xs[i].toI64()
+  }
+  s
+}
+
+// negate every element in place (traps on MIN)
+export fun negAll(xs: &mut Slice<I16>) {
+  for (i in 0u64 until xs.len) {
+    xs[i] = -xs[i]
+  }
+}
+
+// arrays by value and by `&mut`
+export fun minMax(a: Array<I64, 4>): (I64, I64) {
+  var lo = a[0]
+  var hi = a[0]
+  for (i in 1u32 until 4) {
+    lo = select(a[i] < lo, a[i], lo)
+    if (a[i] > hi) { hi = a[i] }
+  }
+  (lo, hi)
+}
+
+export fun halve(a: &mut Array<I8, 3>) {
+  for (i in 0u32 until 3) {
+    a[i] >>= 1
+  }
+}
+
+// records with signed fields (interpreter and Lean model)
+export fun manhattan(p: Pt, q: Pt): U32 = uabs(p.x -% q.x) +% uabs(p.y -% q.y)
+export fun mirror(p: Pt): Pt = Pt(-p.x, p.y)
+
+// compound assignment and an unsigned value made signed
+export fun compound(x: I32, n: U32): I64 {
+  var v = x.toI64()
+  v += n.toI64()
+  v *= -3
+  v -= 1
+  v /= 2
+  v %= 1000
+  v
+}
+
+// secrets: wrapping arithmetic, shifts by a public amount, comparisons, `select`, `uabs`
+export fun ctAbsDiff(a: Secret<I64>, b: Secret<I64>): Secret<U64> = uabs(a -% b)
+export fun ctClamp(x: Secret<I32>, lo: I32, hi: I32): Secret<I32> {
+  val a = select(x < lo, lo, x)
+  select(a > hi, hi, a)
+}
+// sign(x) without a branch: -1, 0 or 1 (for MIN, `0 -% x` is MIN again, still negative)
+export fun ctSign(x: Secret<I64>): Secret<I64> = (x >> 63) | (((0 -% x) >> 63) & 1)
+
+// the safegcd update of SPEC-v2 §2.1: f, g := (t1 f + t2 g) / 2^62, (t3 f + t4 g) / 2^62
+// on 62-bit signed limbs; t[0] is unused
+export fun gcdUpdateFg(f: &mut Array<I64, 5>, g: &mut Array<I64, 5>, t: &Array<I64, 5>) {
+  var cf = mulWide(t[1], f[0]) +% mulWide(t[2], g[0])
+  var cg = mulWide(t[3], f[0]) +% mulWide(t[4], g[0])
+  cf = cf >> 62
+  cg = cg >> 62
+  for (i in 1u32 until 5) {
+    cf = cf +% mulWide(t[1], f[i]) +% mulWide(t[2], g[i])
+    cg = cg +% mulWide(t[3], f[i]) +% mulWide(t[4], g[i])
+    f[i - 1] = cf.truncI64() & M62
+    g[i - 1] = cg.truncI64() & M62
+    cf = cf >> 62
+    cg = cg >> 62
+  }
+  f[4] = cf.truncI64()
+  g[4] = cg.truncI64()
+}
+
+// signed loop bounds are written through an unsigned counter
+export fun triangle(n: I32): I64 {
+  var s = 0i64
+  val m = select(n < 0, 0, n).checkedU32()
+  for (i in 0u32 until m) {
+    s = s - i.toI64()
+  }
+  s
+}

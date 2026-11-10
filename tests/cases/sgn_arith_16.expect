@@ -1,0 +1,4654 @@
+>>> wrap -32768 -32768
+(0, 0, 0, -32768, -32768, 0)
+>>> wrap -32768 -32767
+(1, -1, -32768, -32768, -32767, 1)
+>>> wrap -32768 -2
+(32766, -32766, 0, -32768, -2, 32766)
+>>> wrap -32768 -1
+(32767, -32767, -32768, -32768, -1, 32767)
+>>> wrap -32768 0
+(-32768, -32768, 0, 0, -32768, -32768)
+>>> wrap -32768 1
+(-32767, 32767, -32768, 0, -32767, -32767)
+>>> wrap -32768 2
+(-32766, 32766, 0, 0, -32766, -32766)
+>>> wrap -32768 32766
+(-2, 2, 0, 0, -2, -2)
+>>> wrap -32768 32767
+(-1, 1, -32768, 0, -1, -1)
+>>> wrap -32767 -32768
+(1, 1, -32768, -32768, -32767, 1)
+>>> wrap -32767 -32767
+(2, 0, 1, -32767, -32767, 0)
+>>> wrap -32767 -2
+(32767, -32765, -2, -32768, -1, 32767)
+>>> wrap -32767 -1
+(-32768, -32766, 32767, -32767, -1, 32766)
+>>> wrap -32767 0
+(-32767, -32767, 0, 0, -32767, -32767)
+>>> wrap -32767 1
+(-32766, -32768, -32767, 1, -32767, -32768)
+>>> wrap -32767 2
+(-32765, 32767, 2, 0, -32765, -32765)
+>>> wrap -32767 32766
+(-1, 3, 32766, 0, -1, -1)
+>>> wrap -32767 32767
+(0, 2, -1, 1, -1, -2)
+>>> wrap -2 -32768
+(32766, 32766, 0, -32768, -2, 32766)
+>>> wrap -2 -32767
+(32767, 32765, -2, -32768, -1, 32767)
+>>> wrap -2 -2
+(-4, 0, 4, -2, -2, 0)
+>>> wrap -2 -1
+(-3, -1, 2, -2, -1, 1)
+>>> wrap -2 0
+(-2, -2, 0, 0, -2, -2)
+>>> wrap -2 1
+(-1, -3, -2, 0, -1, -1)
+>>> wrap -2 2
+(0, -4, -4, 2, -2, -4)
+>>> wrap -2 32766
+(32764, -32768, 4, 32766, -2, -32768)
+>>> wrap -2 32767
+(32765, 32767, 2, 32766, -1, -32767)
+>>> wrap -1 -32768
+(32767, 32767, -32768, -32768, -1, 32767)
+>>> wrap -1 -32767
+(-32768, 32766, 32767, -32767, -1, 32766)
+>>> wrap -1 -2
+(-3, 1, 2, -2, -1, 1)
+>>> wrap -1 -1
+(-2, 0, 1, -1, -1, 0)
+>>> wrap -1 0
+(-1, -1, 0, 0, -1, -1)
+>>> wrap -1 1
+(0, -2, -1, 1, -1, -2)
+>>> wrap -1 2
+(1, -3, -2, 2, -1, -3)
+>>> wrap -1 32766
+(32765, -32767, -32766, 32766, -1, -32767)
+>>> wrap -1 32767
+(32766, -32768, -32767, 32767, -1, -32768)
+>>> wrap 0 -32768
+(-32768, -32768, 0, 0, -32768, -32768)
+>>> wrap 0 -32767
+(-32767, 32767, 0, 0, -32767, -32767)
+>>> wrap 0 -2
+(-2, 2, 0, 0, -2, -2)
+>>> wrap 0 -1
+(-1, 1, 0, 0, -1, -1)
+>>> wrap 0 0
+(0, 0, 0, 0, 0, 0)
+>>> wrap 0 1
+(1, -1, 0, 0, 1, 1)
+>>> wrap 0 2
+(2, -2, 0, 0, 2, 2)
+>>> wrap 0 32766
+(32766, -32766, 0, 0, 32766, 32766)
+>>> wrap 0 32767
+(32767, -32767, 0, 0, 32767, 32767)
+>>> wrap 1 -32768
+(-32767, -32767, -32768, 0, -32767, -32767)
+>>> wrap 1 -32767
+(-32766, -32768, -32767, 1, -32767, -32768)
+>>> wrap 1 -2
+(-1, 3, -2, 0, -1, -1)
+>>> wrap 1 -1
+(0, 2, -1, 1, -1, -2)
+>>> wrap 1 0
+(1, 1, 0, 0, 1, 1)
+>>> wrap 1 1
+(2, 0, 1, 1, 1, 0)
+>>> wrap 1 2
+(3, -1, 2, 0, 3, 3)
+>>> wrap 1 32766
+(32767, -32765, 32766, 0, 32767, 32767)
+>>> wrap 1 32767
+(-32768, -32766, 32767, 1, 32767, 32766)
+>>> wrap 2 -32768
+(-32766, -32766, 0, 0, -32766, -32766)
+>>> wrap 2 -32767
+(-32765, -32767, 2, 0, -32765, -32765)
+>>> wrap 2 -2
+(0, 4, -4, 2, -2, -4)
+>>> wrap 2 -1
+(1, 3, -2, 2, -1, -3)
+>>> wrap 2 0
+(2, 2, 0, 0, 2, 2)
+>>> wrap 2 1
+(3, 1, 2, 0, 3, 3)
+>>> wrap 2 2
+(4, 0, 4, 2, 2, 0)
+>>> wrap 2 32766
+(-32768, -32764, -4, 2, 32766, 32764)
+>>> wrap 2 32767
+(-32767, -32765, -2, 2, 32767, 32765)
+>>> wrap 32766 -32768
+(-2, -2, 0, 0, -2, -2)
+>>> wrap 32766 -32767
+(-1, -3, 32766, 0, -1, -1)
+>>> wrap 32766 -2
+(32764, -32768, 4, 32766, -2, -32768)
+>>> wrap 32766 -1
+(32765, 32767, -32766, 32766, -1, -32767)
+>>> wrap 32766 0
+(32766, 32766, 0, 0, 32766, 32766)
+>>> wrap 32766 1
+(32767, 32765, 32766, 0, 32767, 32767)
+>>> wrap 32766 2
+(-32768, 32764, -4, 2, 32766, 32764)
+>>> wrap 32766 32766
+(-4, 0, 4, 32766, 32766, 0)
+>>> wrap 32766 32767
+(-3, -1, -32766, 32766, 32767, 1)
+>>> wrap 32767 -32768
+(-1, -1, -32768, 0, -1, -1)
+>>> wrap 32767 -32767
+(0, -2, -1, 1, -1, -2)
+>>> wrap 32767 -2
+(32765, -32767, 2, 32766, -1, -32767)
+>>> wrap 32767 -1
+(32766, -32768, -32767, 32767, -1, -32768)
+>>> wrap 32767 0
+(32767, 32767, 0, 0, 32767, 32767)
+>>> wrap 32767 1
+(-32768, 32766, 32767, 1, 32767, 32766)
+>>> wrap 32767 2
+(-32767, 32765, -2, 2, 32767, 32765)
+>>> wrap 32767 32766
+(-3, 1, -32766, 32766, 32767, 1)
+>>> wrap 32767 32767
+(-2, 0, 1, 32767, 32767, 0)
+>>> wrap -12491 13748
+(1257, -26239, -21948, 1332, -75, -1407)
+>>> wrap -201 -112
+(-313, -89, 22512, -240, -73, 167)
+>>> wrap -20892 -21008
+(23636, 116, 4544, -21408, -20492, 916)
+>>> wrap -125 74
+(-51, -199, -9250, 2, -53, -55)
+>>> wrap -31092 18503
+(-12589, 15941, -20268, 4, -12593, -12597)
+>>> wrap 232 -101
+(131, 333, -23432, 136, -5, -141)
+>>> wrap 15472 4635
+(20107, 10837, 16336, 4112, 15995, 11883)
+>>> wrap -72 5
+(-67, -77, -360, 0, -67, -67)
+>>> wrap 5793 -28292
+(-22499, -31451, 9980, 4128, -26627, -30755)
+>>> wrap -14 99
+(85, -113, -1386, 98, -13, -111)
+>>> wrap 29512 30365
+(-5659, -853, -7384, 29192, 30685, 1493)
+>>> wrap 210 255
+(465, -45, -11986, 210, 255, 45)
+>>> wrap 28857 29004
+(-7675, -147, 8172, 28680, 29181, 501)
+>>> wrap -120 -208
+(-328, 88, 24960, -256, -72, 184)
+>>> wrap -23600 -2001
+(-25601, -21599, -27856, -24576, -1025, 23551)
+>>> wrap -181 -225
+(-406, 44, -24811, -245, -161, 84)
+>>> wrap -13323 18779
+(5456, -32102, 23831, 18769, -13313, -32082)
+>>> wrap -127 -200
+(-327, 73, 25400, -256, -71, 185)
+>>> wrap -2566 9279
+(6713, -11845, -20346, 9274, -2561, -11835)
+>>> wrap 203 64
+(267, 139, 12992, 64, 203, 139)
+>>> wrap 9694 11249
+(20943, -1555, -4098, 8656, 12287, 3631)
+>>> wrap 21 -69
+(-48, 90, -1449, 17, -65, -82)
+>>> wrap -2225 -19268
+(-21493, 17043, 10756, -19444, -2049, 17395)
+>>> wrap 168 123
+(291, 45, 20664, 40, 251, 211)
+>>> wrap 3749 -8170
+(-4421, 11919, -24018, 4, -4425, -4429)
+>>> wrap 36 -84
+(-48, 120, -3024, 36, -84, -120)
+>>> wrap -21620 -24835
+(19081, 3215, -3748, -30068, -16387, 13681)
+>>> wrap -198 -73
+(-271, -125, 14454, -206, -65, 141)
+>>> wrap -22215 225
+(-21990, -22440, -17639, 33, -22023, -22056)
+>>> wrap 199 -203
+(-4, 402, 25139, 5, -9, -14)
+>>> wrap 25749 -26315
+(-566, -13472, -8231, 21, -587, -608)
+>>> wrap -64 53
+(-11, -117, -3392, 0, -11, -11)
+>>> wrap -9309 12800
+(3491, -22109, -10752, 4608, -1117, -5725)
+>>> wrap 30 115
+(145, -85, 3450, 18, 127, 109)
+>>> wrap -2660 29230
+(26570, -31890, -26104, 28684, -2114, -30798)
+>>> wrap 224 -21
+(203, 245, -4704, 224, -21, -245)
+>>> wrap -11789 -20499
+(-32288, 8710, 31479, -32287, -1, 32286)
+>>> wrap 27 -158
+(-131, 185, -4266, 2, -133, -135)
+>>> wrap 21931 7952
+(29883, 13979, 4016, 5376, 24507, 19131)
+>>> wrap 133 195
+(328, -62, 25935, 129, 199, 70)
+>>> wrap 11426 8663
+(20089, 2763, 24078, 8322, 11767, 3445)
+>>> wrap -51 76
+(25, -127, -3876, 76, -51, -127)
+>>> wrap -20434 -2509
+(-22943, -17925, 19754, -20446, -2497, 17949)
+>>> wrap 140 -71
+(69, 211, -9940, 136, -67, -203)
+>>> wrap 13527 -17274
+(-3747, 30801, -29558, 13446, -17193, -30639)
+>>> wrap 5 161
+(166, -156, 805, 1, 165, 164)
+>>> wrap 8067 4980
+(13047, 3087, 92, 4864, 8183, 3319)
+>>> wrap 48 235
+(283, -187, 11280, 32, 251, 219)
+>>> wrap 13854 30352
+(-21330, -16498, 17632, 13840, 30366, 16526)
+>>> wrap -24 83
+(59, -107, -1992, 64, -5, -69)
+>>> wrap -31499 -27919
+(6118, -3580, -7003, -32527, -26891, 5636)
+>>> wrap -112 -230
+(-342, 118, 25760, -240, -102, 138)
+>>> wrap -14767 13874
+(-893, -28641, -11822, 1552, -2445, -3997)
+>>> wrap -17 -138
+(-155, 121, 2346, -154, -1, 153)
+>>> wrap -3231 10633
+(7402, -13864, -14359, 8449, -1047, -9496)
+>>> wrap -108 -178
+(-286, 70, 19224, -252, -34, 218)
+>>> wrap -21544 -25948
+(18044, 4404, 1632, -30080, -17412, 12668)
+>>> wrap 254 217
+(471, 37, -10418, 216, 255, 39)
+>>> wrap 63 27388
+(27451, -27325, 21508, 60, 27391, 27331)
+>>> wrap 111 112
+(223, -1, 12432, 96, 127, 31)
+>>> wrap 14678 -19525
+(-4847, -31333, 978, 12562, -17409, -29971)
+>>> wrap 75 -130
+(-55, 205, -9750, 74, -129, -203)
+>>> wrap 28947 18336
+(-18253, 10611, -3872, 16640, 30643, 14003)
+>>> wrap 1 -115
+(-114, 116, -115, 1, -115, -116)
+>>> wrap -5285 13147
+(7862, -18432, -13735, 9051, -1189, -10240)
+>>> wrap -87 -69
+(-156, -18, 6003, -87, -69, 18)
+>>> wrap -8968 25076
+(16108, 31492, -27552, 16624, -516, -17140)
+>>> wrap -23 21
+(-2, -44, -483, 1, -3, -4)
+>>> wrap 23093 17269
+(-25174, 5824, 6457, 16949, 23413, 6464)
+>>> wrap -19 127
+(108, -146, -2413, 109, -1, -110)
+>>> wrap 24271 -10052
+(14219, -31213, 18436, 22668, -8449, -31117)
+>>> wrap 216 -214
+(2, 430, 19312, 8, -6, -14)
+>>> wrap 27273 -32761
+(-5488, -5502, 27071, 1, -5489, -5490)
+>>> wrap 46 -75
+(-29, 121, -3450, 36, -65, -101)
+>>> wrap -6526 30866
+(24340, 28144, 26148, 24706, -366, -25072)
+>>> wrap -235 109
+(-126, -344, -25615, 5, -131, -136)
+>>> wrap -1531 -1107
+(-2638, -424, -9119, -1531, -1107, 424)
+>>> wrap -175 -224
+(-399, 49, -26336, -256, -143, 113)
+>>> wrap -28356 2621
+(-25735, -30977, -3252, 60, -25795, -25855)
+>>> wrap -116 -110
+(-226, -6, 12760, -128, -98, 30)
+>>> wrap -14034 13893
+(-141, -27927, -4762, 4, -145, -149)
+>>> wrap 71 -228
+(-157, 299, -16188, 4, -161, -165)
+>>> wrap -31373 20533
+(-10840, 13630, -28465, 49, -10889, -10938)
+>>> wrap -225 208
+(-17, -433, 18736, 16, -33, -49)
+>>> wrap -22268 30062
+(7794, 13206, 29624, 8452, -658, -9110)
+>>> wrap 226 -238
+(-12, 464, 11748, 2, -14, -16)
+>>> wrap -3627 30474
+(26847, 31435, 30034, 28928, -2081, -31009)
+>>> wrap 70 108
+(178, -38, 7560, 68, 110, 42)
+>>> wrap -15039 24081
+(9042, 26416, -2223, 17409, -8367, -25776)
+>>> wrap -83 101
+(18, -184, -8383, 37, -19, -56)
+>>> wrap -26087 19259
+(-6828, 20190, -10557, 2585, -9413, -11998)
+>>> wrap 112 243
+(355, -131, 27216, 112, 243, 131)
+>>> wrap 6179 -18730
+(-12551, 24909, 3906, 4098, -16649, -20747)
+>>> wrap 174 -229
+(-55, 403, 25690, 10, -65, -75)
+>>> wrap 4171 -27645
+(-23474, 31816, -29471, 4099, -27573, -31672)
+>>> wrap -120 32
+(-88, -152, -3840, 0, -88, -88)
+>>> wrap 25856 -13191
+(12665, -26489, -17152, 17408, -4743, -22151)
+>>> wrap 178 -48
+(130, 226, -8544, 144, -14, -158)
+>>> wrap 28534 -16791
+(11743, -20211, 19302, 11872, -129, -12001)
+>>> wrap 0 -186
+(-186, 186, 0, 0, -186, -186)
+>>> wrap 4967 -22548
+(-17581, 27515, 5108, 868, -18449, -19317)
+>>> wrap -160 -203
+(-363, 43, 32480, -224, -139, 85)
+>>> wrap 19402 -29619
+(-10217, -16515, 17346, 2120, -12337, -14457)
+>>> wrap 36 208
+(244, -172, 7488, 0, 244, 244)
+>>> wrap -3802 16126
+(12324, -19928, 30644, 12326, -2, -12328)
+>>> wrap -225 -166
+(-391, -59, -28186, -230, -161, 69)
+>>> wrap 28009 -7577
+(20432, -29950, -18625, 24673, -4241, -28914)
+>>> wrap 108 112
+(220, -4, 12096, 96, 124, 28)
+>>> wrap -31968 28985
+(-2983, 4583, 21024, 288, -3271, -3559)
+>>> wrap 164 135
+(299, 29, 22140, 132, 167, 35)
+>>> wrap 21198 -17932
+(3266, -26406, -13736, 4292, -1026, -5318)
+>>> wrap 145 -45
+(100, 190, -6525, 145, -45, -190)
+>>> wrap -4155 -10894
+(-15049, 6739, -20806, -15040, -9, 15031)
+>>> wrap 115 -148
+(-33, 263, -17020, 96, -129, -225)
+>>> wrap 22782 9247
+(32029, 13535, 32450, 30, 31999, 31969)
+>>> wrap -252 -231
+(-483, -21, -7324, -256, -227, 29)
+>>> wrap 19921 -4126
+(15795, 24047, -11902, 19904, -4109, -24013)
+>>> wrap 240 253
+(493, -13, -4816, 240, 253, 13)
+>>> wrap 4423 -30743
+(-26320, -30370, 10911, 321, -26641, -26962)
+>>> wrap 65 230
+(295, -165, 14950, 64, 231, 167)
+>>> wrap 10048 -18318
+(-8270, 28366, 31360, 8256, -16526, -24782)
+>>> wrap -207 40
+(-167, -247, -8280, 32, -199, -231)
+>>> wrap 20281 28731
+(-16524, -8450, 12835, 16441, 32571, 16130)
+>>> wrap -37 196
+(159, -233, -7252, 192, -33, -225)
+>>> wrap -29924 -22900
+(12712, -7024, 15184, -32244, -20580, 11664)
+>>> wrap -177 -90
+(-267, -87, 15930, -250, -17, 233)
+>>> wrap -29820 30625
+(805, 5091, 6660, 896, -91, -987)
+>>> wrap -2 11
+(9, -13, -22, 10, -1, -11)
+>>> wrap -7123 -11123
+(-18246, 4000, -3895, -15347, -2899, 12448)
+>>> wrap 167 -121
+(46, 288, -20207, 135, -89, -224)
+>>> wrap -10709 -1194
+(-11903, -9515, 7026, -11774, -129, 11645)
+>>> wrap -223 156
+(-67, -379, 30748, 0, -67, -67)
+>>> wrap 17451 31975
+(-16110, -14524, 22221, 17443, 31983, 14540)
+>>> wrap -201 218
+(17, -419, 21718, 18, -1, -19)
+>>> wrap -9600 -1943
+(-11543, -7657, -24960, -10240, -1303, 8937)
+>>> wrap -5 -92
+(-97, 87, 460, -96, -1, 95)
+>>> wrap -12868 16212
+(3344, -29080, -14928, 3348, -4, -3352)
+>>> wrap 223 230
+(453, -7, -14246, 198, 255, 57)
+>>> wrap -1241 519
+(-722, -1760, 11281, 519, -1241, -1760)
+>>> wrap -75 -249
+(-324, 174, 18675, -251, -73, 178)
+>>> wrap -11793 -23455
+(30288, 11662, -22641, -32671, -2577, 30094)
+>>> wrap -226 24
+(-202, -250, -5424, 24, -226, -250)
+>>> wrap 8481 15241
+(23722, -6760, 21929, 8449, 15273, 6824)
+>>> wrap -32 48
+(16, -80, -1536, 32, -16, -48)
+>>> wrap 27368 24744
+(-13424, 2624, 10304, 24744, 27368, 2624)
+>>> wrap -176 -165
+(-341, -11, 29040, -176, -165, 11)
+>>> wrap -8861 22475
+(13614, -31336, 12929, 21827, -8213, -30040)
+>>> wrap -27 -85
+(-112, 58, 2295, -95, -17, 78)
+>>> wrap 21914 -923
+(20991, 22837, 24002, 21504, -513, -22017)
+>>> wrap 186 47
+(233, 139, 8742, 42, 191, 149)
+>>> wrap -27579 6963
+(-20616, 30994, -12097, 4097, -24713, -28810)
+>>> wrap 173 160
+(333, 13, 27680, 160, 173, 13)
+>>> wrap 27392 -14913
+(12479, -23231, -11008, 16640, -4161, -20801)
+>>> wrap 55 178
+(233, -123, 9790, 50, 183, 133)
+>>> wrap 22078 10889
+(-32569, 11189, 21294, 520, 32447, 31927)
+>>> wrap 206 6
+(212, 200, 1236, 6, 206, 200)
+>>> wrap 21762 -9246
+(12516, 31008, -15932, 20738, -8222, -28960)
+>>> wrap -174 -133
+(-307, -41, 23142, -174, -133, 41)
+>>> wrap -9717 21637
+(11920, -31354, -7241, 20481, -8561, -29042)
+>>> wrap -15 83
+(68, -98, -1245, 81, -13, -94)
+>>> wrap 31563 -15941
+(15622, -18032, -25911, 16651, -1029, -17680)
+>>> wrap 193 141
+(334, 52, 27213, 129, 205, 76)
+>>> wrap 2532 -31400
+(-28868, -31604, -9632, 320, -29188, -29508)
+>>> wrap 40 -4
+(36, 44, -160, 40, -4, -44)
+>>> wrap 8233 2720
+(10953, 5513, -19552, 32, 10921, 10889)
+>>> wrap 185 213
+(398, -28, -26131, 145, 253, 108)
+>>> wrap -15842 15818
+(-24, -31660, 20908, 10, -34, -44)
+>>> wrap 188 195
+(383, -7, -28876, 128, 255, 127)
+>>> wrap 31402 21403
+(-12731, 9999, 25326, 21130, 31675, 10545)
+>>> wrap -66 -149
+(-215, 83, 9834, -214, -1, 213)
+>>> wrap 884 -13603
+(-12719, 14487, -31964, 596, -13315, -13911)
+>>> wrap -65 238
+(173, -303, -15470, 174, -1, -175)
+>>> wrap 1352 -7846
+(-6494, 9198, 9040, 328, -6822, -7150)
+>>> wrap -177 62
+(-115, -239, -10974, 14, -129, -143)
+>>> wrap 32703 -30680
+(2023, -2153, 28120, 2088, -65, -2153)
+>>> wrap 201 67
+(268, 134, 13467, 65, 203, 138)
+>>> wrap 4180 28531
+(32711, -24351, -15940, 80, 32631, 32551)
+>>> wrap 211 -101
+(110, 312, -21311, 147, -37, -184)
+>>> wrap 7213 22126
+(29339, -14913, 14678, 5164, 24175, 19011)
+>>> wrap 89 -195
+(-106, 284, -17355, 25, -131, -156)
+>>> wrap 2673 25750
+(28423, -23077, 16950, 16, 28407, 28391)
+>>> wrap 26 -156
+(-130, 182, -4056, 0, -130, -130)
+>>> wrap 27489 -2165
+(25324, 29654, -6997, 25345, -21, -25366)
+>>> wrap -28 -117
+(-145, 89, 3276, -128, -17, 111)
+>>> wrap 10316 1364
+(11680, 8952, -19216, 68, 11612, 11544)
+>>> wrap -125 -10
+(-135, -115, 1250, -126, -9, 117)
+>>> wrap 30169 -23699
+(6470, -11668, 22629, 8521, -2051, -10572)
+>>> wrap -189 -216
+(-405, 27, -24712, -256, -149, 107)
+>>> wrap 7247 -13465
+(-6218, 20712, 2249, 2119, -8337, -10456)
+>>> wrap 31 -210
+(-179, 241, -6510, 14, -193, -207)
+>>> wrap 4464 -7332
+(-2868, 11796, -27584, 336, -3204, -3540)
+>>> wrap 0 144
+(144, -144, 0, 0, 144, 144)
+>>> wrap -11105 -8528
+(-19633, -2577, 3920, -11120, -8513, 2607)
+>>> wrap -167 111
+(-56, -278, -18537, 73, -129, -202)
+>>> wrap 19714 14788
+(-31034, 4926, 26504, 2304, 32198, 29894)
+>>> wrap 9 153
+(162, -144, 1377, 9, 153, 144)
+>>> wrap 13331 29334
+(-22871, -16003, -1758, 12306, 30359, 18053)
+>>> wrap -6 48
+(42, -54, -288, 48, -6, -54)
+>>> wrap 1103 8681
+(9784, -7578, 6887, 73, 9711, 9638)
+>>> wrap 127 -146
+(-19, 273, -18542, 110, -129, -239)
+>>> cmp -32768 -32768
+(false, true, false, true, true, false)
+>>> cmp -32768 -32767
+(true, true, false, false, false, true)
+>>> cmp -32768 -2
+(true, true, false, false, false, true)
+>>> cmp -32768 -1
+(true, true, false, false, false, true)
+>>> cmp -32768 0
+(true, true, false, false, false, true)
+>>> cmp -32768 1
+(true, true, false, false, false, true)
+>>> cmp -32768 2
+(true, true, false, false, false, true)
+>>> cmp -32768 32766
+(true, true, false, false, false, true)
+>>> cmp -32768 32767
+(true, true, false, false, false, true)
+>>> cmp -32767 -32768
+(false, false, true, true, false, true)
+>>> cmp -32767 -32767
+(false, true, false, true, true, false)
+>>> cmp -32767 -2
+(true, true, false, false, false, true)
+>>> cmp -32767 -1
+(true, true, false, false, false, true)
+>>> cmp -32767 0
+(true, true, false, false, false, true)
+>>> cmp -32767 1
+(true, true, false, false, false, true)
+>>> cmp -32767 2
+(true, true, false, false, false, true)
+>>> cmp -32767 32766
+(true, true, false, false, false, true)
+>>> cmp -32767 32767
+(true, true, false, false, false, true)
+>>> cmp -2 -32768
+(false, false, true, true, false, true)
+>>> cmp -2 -32767
+(false, false, true, true, false, true)
+>>> cmp -2 -2
+(false, true, false, true, true, false)
+>>> cmp -2 -1
+(true, true, false, false, false, true)
+>>> cmp -2 0
+(true, true, false, false, false, true)
+>>> cmp -2 1
+(true, true, false, false, false, true)
+>>> cmp -2 2
+(true, true, false, false, false, true)
+>>> cmp -2 32766
+(true, true, false, false, false, true)
+>>> cmp -2 32767
+(true, true, false, false, false, true)
+>>> cmp -1 -32768
+(false, false, true, true, false, true)
+>>> cmp -1 -32767
+(false, false, true, true, false, true)
+>>> cmp -1 -2
+(false, false, true, true, false, true)
+>>> cmp -1 -1
+(false, true, false, true, true, false)
+>>> cmp -1 0
+(true, true, false, false, false, true)
+>>> cmp -1 1
+(true, true, false, false, false, true)
+>>> cmp -1 2
+(true, true, false, false, false, true)
+>>> cmp -1 32766
+(true, true, false, false, false, true)
+>>> cmp -1 32767
+(true, true, false, false, false, true)
+>>> cmp 0 -32768
+(false, false, true, true, false, true)
+>>> cmp 0 -32767
+(false, false, true, true, false, true)
+>>> cmp 0 -2
+(false, false, true, true, false, true)
+>>> cmp 0 -1
+(false, false, true, true, false, true)
+>>> cmp 0 0
+(false, true, false, true, true, false)
+>>> cmp 0 1
+(true, true, false, false, false, true)
+>>> cmp 0 2
+(true, true, false, false, false, true)
+>>> cmp 0 32766
+(true, true, false, false, false, true)
+>>> cmp 0 32767
+(true, true, false, false, false, true)
+>>> cmp 1 -32768
+(false, false, true, true, false, true)
+>>> cmp 1 -32767
+(false, false, true, true, false, true)
+>>> cmp 1 -2
+(false, false, true, true, false, true)
+>>> cmp 1 -1
+(false, false, true, true, false, true)
+>>> cmp 1 0
+(false, false, true, true, false, true)
+>>> cmp 1 1
+(false, true, false, true, true, false)
+>>> cmp 1 2
+(true, true, false, false, false, true)
+>>> cmp 1 32766
+(true, true, false, false, false, true)
+>>> cmp 1 32767
+(true, true, false, false, false, true)
+>>> cmp 2 -32768
+(false, false, true, true, false, true)
+>>> cmp 2 -32767
+(false, false, true, true, false, true)
+>>> cmp 2 -2
+(false, false, true, true, false, true)
+>>> cmp 2 -1
+(false, false, true, true, false, true)
+>>> cmp 2 0
+(false, false, true, true, false, true)
+>>> cmp 2 1
+(false, false, true, true, false, true)
+>>> cmp 2 2
+(false, true, false, true, true, false)
+>>> cmp 2 32766
+(true, true, false, false, false, true)
+>>> cmp 2 32767
+(true, true, false, false, false, true)
+>>> cmp 32766 -32768
+(false, false, true, true, false, true)
+>>> cmp 32766 -32767
+(false, false, true, true, false, true)
+>>> cmp 32766 -2
+(false, false, true, true, false, true)
+>>> cmp 32766 -1
+(false, false, true, true, false, true)
+>>> cmp 32766 0
+(false, false, true, true, false, true)
+>>> cmp 32766 1
+(false, false, true, true, false, true)
+>>> cmp 32766 2
+(false, false, true, true, false, true)
+>>> cmp 32766 32766
+(false, true, false, true, true, false)
+>>> cmp 32766 32767
+(true, true, false, false, false, true)
+>>> cmp 32767 -32768
+(false, false, true, true, false, true)
+>>> cmp 32767 -32767
+(false, false, true, true, false, true)
+>>> cmp 32767 -2
+(false, false, true, true, false, true)
+>>> cmp 32767 -1
+(false, false, true, true, false, true)
+>>> cmp 32767 0
+(false, false, true, true, false, true)
+>>> cmp 32767 1
+(false, false, true, true, false, true)
+>>> cmp 32767 2
+(false, false, true, true, false, true)
+>>> cmp 32767 32766
+(false, false, true, true, false, true)
+>>> cmp 32767 32767
+(false, true, false, true, true, false)
+>>> cmp -12491 13748
+(true, true, false, false, false, true)
+>>> cmp -201 -112
+(true, true, false, false, false, true)
+>>> cmp -20892 -21008
+(false, false, true, true, false, true)
+>>> cmp -125 74
+(true, true, false, false, false, true)
+>>> cmp -31092 18503
+(true, true, false, false, false, true)
+>>> cmp 232 -101
+(false, false, true, true, false, true)
+>>> cmp 15472 4635
+(false, false, true, true, false, true)
+>>> cmp -72 5
+(true, true, false, false, false, true)
+>>> cmp 5793 -28292
+(false, false, true, true, false, true)
+>>> cmp -14 99
+(true, true, false, false, false, true)
+>>> cmp 29512 30365
+(true, true, false, false, false, true)
+>>> cmp 210 255
+(true, true, false, false, false, true)
+>>> cmp 28857 29004
+(true, true, false, false, false, true)
+>>> cmp -120 -208
+(false, false, true, true, false, true)
+>>> cmp -23600 -2001
+(true, true, false, false, false, true)
+>>> cmp -181 -225
+(false, false, true, true, false, true)
+>>> cmp -13323 18779
+(true, true, false, false, false, true)
+>>> cmp -127 -200
+(false, false, true, true, false, true)
+>>> cmp -2566 9279
+(true, true, false, false, false, true)
+>>> cmp 203 64
+(false, false, true, true, false, true)
+>>> cmp 9694 11249
+(true, true, false, false, false, true)
+>>> cmp 21 -69
+(false, false, true, true, false, true)
+>>> cmp -2225 -19268
+(false, false, true, true, false, true)
+>>> cmp 168 123
+(false, false, true, true, false, true)
+>>> cmp 3749 -8170
+(false, false, true, true, false, true)
+>>> cmp 36 -84
+(false, false, true, true, false, true)
+>>> cmp -21620 -24835
+(false, false, true, true, false, true)
+>>> cmp -198 -73
+(true, true, false, false, false, true)
+>>> cmp -22215 225
+(true, true, false, false, false, true)
+>>> cmp 199 -203
+(false, false, true, true, false, true)
+>>> cmp 25749 -26315
+(false, false, true, true, false, true)
+>>> cmp -64 53
+(true, true, false, false, false, true)
+>>> cmp -9309 12800
+(true, true, false, false, false, true)
+>>> cmp 30 115
+(true, true, false, false, false, true)
+>>> cmp -2660 29230
+(true, true, false, false, false, true)
+>>> cmp 224 -21
+(false, false, true, true, false, true)
+>>> cmp -11789 -20499
+(false, false, true, true, false, true)
+>>> cmp 27 -158
+(false, false, true, true, false, true)
+>>> cmp 21931 7952
+(false, false, true, true, false, true)
+>>> cmp 133 195
+(true, true, false, false, false, true)
+>>> cmp 11426 8663
+(false, false, true, true, false, true)
+>>> cmp -51 76
+(true, true, false, false, false, true)
+>>> cmp -20434 -2509
+(true, true, false, false, false, true)
+>>> cmp 140 -71
+(false, false, true, true, false, true)
+>>> cmp 13527 -17274
+(false, false, true, true, false, true)
+>>> cmp 5 161
+(true, true, false, false, false, true)
+>>> cmp 8067 4980
+(false, false, true, true, false, true)
+>>> cmp 48 235
+(true, true, false, false, false, true)
+>>> cmp 13854 30352
+(true, true, false, false, false, true)
+>>> cmp -24 83
+(true, true, false, false, false, true)
+>>> cmp -31499 -27919
+(true, true, false, false, false, true)
+>>> cmp -112 -230
+(false, false, true, true, false, true)
+>>> cmp -14767 13874
+(true, true, false, false, false, true)
+>>> cmp -17 -138
+(false, false, true, true, false, true)
+>>> cmp -3231 10633
+(true, true, false, false, false, true)
+>>> cmp -108 -178
+(false, false, true, true, false, true)
+>>> cmp -21544 -25948
+(false, false, true, true, false, true)
+>>> cmp 254 217
+(false, false, true, true, false, true)
+>>> cmp 63 27388
+(true, true, false, false, false, true)
+>>> cmp 111 112
+(true, true, false, false, false, true)
+>>> cmp 14678 -19525
+(false, false, true, true, false, true)
+>>> cmp 75 -130
+(false, false, true, true, false, true)
+>>> cmp 28947 18336
+(false, false, true, true, false, true)
+>>> cmp 1 -115
+(false, false, true, true, false, true)
+>>> cmp -5285 13147
+(true, true, false, false, false, true)
+>>> cmp -87 -69
+(true, true, false, false, false, true)
+>>> cmp -8968 25076
+(true, true, false, false, false, true)
+>>> cmp -23 21
+(true, true, false, false, false, true)
+>>> cmp 23093 17269
+(false, false, true, true, false, true)
+>>> cmp -19 127
+(true, true, false, false, false, true)
+>>> cmp 24271 -10052
+(false, false, true, true, false, true)
+>>> cmp 216 -214
+(false, false, true, true, false, true)
+>>> cmp 27273 -32761
+(false, false, true, true, false, true)
+>>> cmp 46 -75
+(false, false, true, true, false, true)
+>>> cmp -6526 30866
+(true, true, false, false, false, true)
+>>> cmp -235 109
+(true, true, false, false, false, true)
+>>> cmp -1531 -1107
+(true, true, false, false, false, true)
+>>> cmp -175 -224
+(false, false, true, true, false, true)
+>>> cmp -28356 2621
+(true, true, false, false, false, true)
+>>> cmp -116 -110
+(true, true, false, false, false, true)
+>>> cmp -14034 13893
+(true, true, false, false, false, true)
+>>> cmp 71 -228
+(false, false, true, true, false, true)
+>>> cmp -31373 20533
+(true, true, false, false, false, true)
+>>> cmp -225 208
+(true, true, false, false, false, true)
+>>> cmp -22268 30062
+(true, true, false, false, false, true)
+>>> cmp 226 -238
+(false, false, true, true, false, true)
+>>> cmp -3627 30474
+(true, true, false, false, false, true)
+>>> cmp 70 108
+(true, true, false, false, false, true)
+>>> cmp -15039 24081
+(true, true, false, false, false, true)
+>>> cmp -83 101
+(true, true, false, false, false, true)
+>>> cmp -26087 19259
+(true, true, false, false, false, true)
+>>> cmp 112 243
+(true, true, false, false, false, true)
+>>> cmp 6179 -18730
+(false, false, true, true, false, true)
+>>> cmp 174 -229
+(false, false, true, true, false, true)
+>>> cmp 4171 -27645
+(false, false, true, true, false, true)
+>>> cmp -120 32
+(true, true, false, false, false, true)
+>>> cmp 25856 -13191
+(false, false, true, true, false, true)
+>>> cmp 178 -48
+(false, false, true, true, false, true)
+>>> cmp 28534 -16791
+(false, false, true, true, false, true)
+>>> cmp 0 -186
+(false, false, true, true, false, true)
+>>> cmp 4967 -22548
+(false, false, true, true, false, true)
+>>> cmp -160 -203
+(false, false, true, true, false, true)
+>>> cmp 19402 -29619
+(false, false, true, true, false, true)
+>>> cmp 36 208
+(true, true, false, false, false, true)
+>>> cmp -3802 16126
+(true, true, false, false, false, true)
+>>> cmp -225 -166
+(true, true, false, false, false, true)
+>>> cmp 28009 -7577
+(false, false, true, true, false, true)
+>>> cmp 108 112
+(true, true, false, false, false, true)
+>>> cmp -31968 28985
+(true, true, false, false, false, true)
+>>> cmp 164 135
+(false, false, true, true, false, true)
+>>> cmp 21198 -17932
+(false, false, true, true, false, true)
+>>> cmp 145 -45
+(false, false, true, true, false, true)
+>>> cmp -4155 -10894
+(false, false, true, true, false, true)
+>>> cmp 115 -148
+(false, false, true, true, false, true)
+>>> cmp 22782 9247
+(false, false, true, true, false, true)
+>>> cmp -252 -231
+(true, true, false, false, false, true)
+>>> cmp 19921 -4126
+(false, false, true, true, false, true)
+>>> cmp 240 253
+(true, true, false, false, false, true)
+>>> cmp 4423 -30743
+(false, false, true, true, false, true)
+>>> cmp 65 230
+(true, true, false, false, false, true)
+>>> cmp 10048 -18318
+(false, false, true, true, false, true)
+>>> cmp -207 40
+(true, true, false, false, false, true)
+>>> cmp 20281 28731
+(true, true, false, false, false, true)
+>>> cmp -37 196
+(true, true, false, false, false, true)
+>>> cmp -29924 -22900
+(true, true, false, false, false, true)
+>>> cmp -177 -90
+(true, true, false, false, false, true)
+>>> cmp -29820 30625
+(true, true, false, false, false, true)
+>>> cmp -2 11
+(true, true, false, false, false, true)
+>>> cmp -7123 -11123
+(false, false, true, true, false, true)
+>>> cmp 167 -121
+(false, false, true, true, false, true)
+>>> cmp -10709 -1194
+(true, true, false, false, false, true)
+>>> cmp -223 156
+(true, true, false, false, false, true)
+>>> cmp 17451 31975
+(true, true, false, false, false, true)
+>>> cmp -201 218
+(true, true, false, false, false, true)
+>>> cmp -9600 -1943
+(true, true, false, false, false, true)
+>>> cmp -5 -92
+(false, false, true, true, false, true)
+>>> cmp -12868 16212
+(true, true, false, false, false, true)
+>>> cmp 223 230
+(true, true, false, false, false, true)
+>>> cmp -1241 519
+(true, true, false, false, false, true)
+>>> cmp -75 -249
+(false, false, true, true, false, true)
+>>> cmp -11793 -23455
+(false, false, true, true, false, true)
+>>> cmp -226 24
+(true, true, false, false, false, true)
+>>> cmp 8481 15241
+(true, true, false, false, false, true)
+>>> cmp -32 48
+(true, true, false, false, false, true)
+>>> cmp 27368 24744
+(false, false, true, true, false, true)
+>>> cmp -176 -165
+(true, true, false, false, false, true)
+>>> cmp -8861 22475
+(true, true, false, false, false, true)
+>>> cmp -27 -85
+(false, false, true, true, false, true)
+>>> cmp 21914 -923
+(false, false, true, true, false, true)
+>>> cmp 186 47
+(false, false, true, true, false, true)
+>>> cmp -27579 6963
+(true, true, false, false, false, true)
+>>> cmp 173 160
+(false, false, true, true, false, true)
+>>> cmp 27392 -14913
+(false, false, true, true, false, true)
+>>> cmp 55 178
+(true, true, false, false, false, true)
+>>> cmp 22078 10889
+(false, false, true, true, false, true)
+>>> cmp 206 6
+(false, false, true, true, false, true)
+>>> cmp 21762 -9246
+(false, false, true, true, false, true)
+>>> cmp -174 -133
+(true, true, false, false, false, true)
+>>> cmp -9717 21637
+(true, true, false, false, false, true)
+>>> cmp -15 83
+(true, true, false, false, false, true)
+>>> cmp 31563 -15941
+(false, false, true, true, false, true)
+>>> cmp 193 141
+(false, false, true, true, false, true)
+>>> cmp 2532 -31400
+(false, false, true, true, false, true)
+>>> cmp 40 -4
+(false, false, true, true, false, true)
+>>> cmp 8233 2720
+(false, false, true, true, false, true)
+>>> cmp 185 213
+(true, true, false, false, false, true)
+>>> cmp -15842 15818
+(true, true, false, false, false, true)
+>>> cmp 188 195
+(true, true, false, false, false, true)
+>>> cmp 31402 21403
+(false, false, true, true, false, true)
+>>> cmp -66 -149
+(false, false, true, true, false, true)
+>>> cmp 884 -13603
+(false, false, true, true, false, true)
+>>> cmp -65 238
+(true, true, false, false, false, true)
+>>> cmp 1352 -7846
+(false, false, true, true, false, true)
+>>> cmp -177 62
+(true, true, false, false, false, true)
+>>> cmp 32703 -30680
+(false, false, true, true, false, true)
+>>> cmp 201 67
+(false, false, true, true, false, true)
+>>> cmp 4180 28531
+(true, true, false, false, false, true)
+>>> cmp 211 -101
+(false, false, true, true, false, true)
+>>> cmp 7213 22126
+(true, true, false, false, false, true)
+>>> cmp 89 -195
+(false, false, true, true, false, true)
+>>> cmp 2673 25750
+(true, true, false, false, false, true)
+>>> cmp 26 -156
+(false, false, true, true, false, true)
+>>> cmp 27489 -2165
+(false, false, true, true, false, true)
+>>> cmp -28 -117
+(false, false, true, true, false, true)
+>>> cmp 10316 1364
+(false, false, true, true, false, true)
+>>> cmp -125 -10
+(true, true, false, false, false, true)
+>>> cmp 30169 -23699
+(false, false, true, true, false, true)
+>>> cmp -189 -216
+(false, false, true, true, false, true)
+>>> cmp 7247 -13465
+(false, false, true, true, false, true)
+>>> cmp 31 -210
+(false, false, true, true, false, true)
+>>> cmp 4464 -7332
+(false, false, true, true, false, true)
+>>> cmp 0 144
+(true, true, false, false, false, true)
+>>> cmp -11105 -8528
+(true, true, false, false, false, true)
+>>> cmp -167 111
+(true, true, false, false, false, true)
+>>> cmp 19714 14788
+(false, false, true, true, false, true)
+>>> cmp 9 153
+(true, true, false, false, false, true)
+>>> cmp 13331 29334
+(true, true, false, false, false, true)
+>>> cmp -6 48
+(true, true, false, false, false, true)
+>>> cmp 1103 8681
+(true, true, false, false, false, true)
+>>> cmp 127 -146
+(false, false, true, true, false, true)
+>>> add -32768 -32768
+trap: overflow
+>>> add -32768 -32767
+trap: overflow
+>>> add -32768 -2
+trap: overflow
+>>> add -32768 -1
+trap: overflow
+>>> add -32768 0
+-32768
+>>> add -32768 1
+-32767
+>>> add -32768 2
+-32766
+>>> add -32768 32766
+-2
+>>> add -32768 32767
+-1
+>>> add -32767 -32768
+trap: overflow
+>>> add -32767 -32767
+trap: overflow
+>>> add -32767 -2
+trap: overflow
+>>> add -32767 -1
+-32768
+>>> add -32767 0
+-32767
+>>> add -32767 1
+-32766
+>>> add -32767 2
+-32765
+>>> add -32767 32766
+-1
+>>> add -32767 32767
+0
+>>> add -2 -32768
+trap: overflow
+>>> add -2 -32767
+trap: overflow
+>>> add -2 -2
+-4
+>>> add -2 -1
+-3
+>>> add -2 0
+-2
+>>> add -2 1
+-1
+>>> add -2 2
+0
+>>> add -2 32766
+32764
+>>> add -2 32767
+32765
+>>> add -1 -32768
+trap: overflow
+>>> add -1 -32767
+-32768
+>>> add -1 -2
+-3
+>>> add -1 -1
+-2
+>>> add -1 0
+-1
+>>> add -1 1
+0
+>>> add -1 2
+1
+>>> add -1 32766
+32765
+>>> add -1 32767
+32766
+>>> add 0 -32768
+-32768
+>>> add 0 -32767
+-32767
+>>> add 0 -2
+-2
+>>> add 0 -1
+-1
+>>> add 0 0
+0
+>>> add 0 1
+1
+>>> add 0 2
+2
+>>> add 0 32766
+32766
+>>> add 0 32767
+32767
+>>> add 1 -32768
+-32767
+>>> add 1 -32767
+-32766
+>>> add 1 -2
+-1
+>>> add 1 -1
+0
+>>> add 1 0
+1
+>>> add 1 1
+2
+>>> add 1 2
+3
+>>> add 1 32766
+32767
+>>> add 1 32767
+trap: overflow
+>>> add 2 -32768
+-32766
+>>> add 2 -32767
+-32765
+>>> add 2 -2
+0
+>>> add 2 -1
+1
+>>> add 2 0
+2
+>>> add 2 1
+3
+>>> add 2 2
+4
+>>> add 2 32766
+trap: overflow
+>>> add 2 32767
+trap: overflow
+>>> add 32766 -32768
+-2
+>>> add 32766 -32767
+-1
+>>> add 32766 -2
+32764
+>>> add 32766 -1
+32765
+>>> add 32766 0
+32766
+>>> add 32766 1
+32767
+>>> add 32766 2
+trap: overflow
+>>> add 32766 32766
+trap: overflow
+>>> add 32766 32767
+trap: overflow
+>>> add 32767 -32768
+-1
+>>> add 32767 -32767
+0
+>>> add 32767 -2
+32765
+>>> add 32767 -1
+32766
+>>> add 32767 0
+32767
+>>> add 32767 1
+trap: overflow
+>>> add 32767 2
+trap: overflow
+>>> add 32767 32766
+trap: overflow
+>>> add 32767 32767
+trap: overflow
+>>> add -12491 13748
+1257
+>>> add -201 -112
+-313
+>>> add -20892 -21008
+trap: overflow
+>>> add -125 74
+-51
+>>> add -31092 18503
+-12589
+>>> add 232 -101
+131
+>>> add 15472 4635
+20107
+>>> add -72 5
+-67
+>>> add 5793 -28292
+-22499
+>>> add -14 99
+85
+>>> add 29512 30365
+trap: overflow
+>>> add 210 255
+465
+>>> add 28857 29004
+trap: overflow
+>>> add -120 -208
+-328
+>>> add -23600 -2001
+-25601
+>>> add -181 -225
+-406
+>>> add -13323 18779
+5456
+>>> add -127 -200
+-327
+>>> add -2566 9279
+6713
+>>> add 203 64
+267
+>>> add 9694 11249
+20943
+>>> add 21 -69
+-48
+>>> add -2225 -19268
+-21493
+>>> add 168 123
+291
+>>> add 3749 -8170
+-4421
+>>> add 36 -84
+-48
+>>> add -21620 -24835
+trap: overflow
+>>> add -198 -73
+-271
+>>> add -22215 225
+-21990
+>>> add 199 -203
+-4
+>>> add 25749 -26315
+-566
+>>> add -64 53
+-11
+>>> add -9309 12800
+3491
+>>> add 30 115
+145
+>>> add -2660 29230
+26570
+>>> add 224 -21
+203
+>>> add -11789 -20499
+-32288
+>>> add 27 -158
+-131
+>>> add 21931 7952
+29883
+>>> add 133 195
+328
+>>> add 11426 8663
+20089
+>>> add -51 76
+25
+>>> add -20434 -2509
+-22943
+>>> add 140 -71
+69
+>>> add 13527 -17274
+-3747
+>>> add 5 161
+166
+>>> add 8067 4980
+13047
+>>> add 48 235
+283
+>>> add 13854 30352
+trap: overflow
+>>> add -24 83
+59
+>>> add -31499 -27919
+trap: overflow
+>>> add -112 -230
+-342
+>>> add -14767 13874
+-893
+>>> add -17 -138
+-155
+>>> add -3231 10633
+7402
+>>> add -108 -178
+-286
+>>> add -21544 -25948
+trap: overflow
+>>> add 254 217
+471
+>>> add 63 27388
+27451
+>>> add 111 112
+223
+>>> add 14678 -19525
+-4847
+>>> add 75 -130
+-55
+>>> add 28947 18336
+trap: overflow
+>>> add 1 -115
+-114
+>>> add -5285 13147
+7862
+>>> add -87 -69
+-156
+>>> add -8968 25076
+16108
+>>> add -23 21
+-2
+>>> add 23093 17269
+trap: overflow
+>>> add -19 127
+108
+>>> add 24271 -10052
+14219
+>>> add 216 -214
+2
+>>> add 27273 -32761
+-5488
+>>> add 46 -75
+-29
+>>> add -6526 30866
+24340
+>>> add -235 109
+-126
+>>> add -1531 -1107
+-2638
+>>> add -175 -224
+-399
+>>> add -28356 2621
+-25735
+>>> add -116 -110
+-226
+>>> add -14034 13893
+-141
+>>> add 71 -228
+-157
+>>> add -31373 20533
+-10840
+>>> add -225 208
+-17
+>>> add -22268 30062
+7794
+>>> add 226 -238
+-12
+>>> add -3627 30474
+26847
+>>> add 70 108
+178
+>>> add -15039 24081
+9042
+>>> add -83 101
+18
+>>> add -26087 19259
+-6828
+>>> add 112 243
+355
+>>> add 6179 -18730
+-12551
+>>> add 174 -229
+-55
+>>> add 4171 -27645
+-23474
+>>> add -120 32
+-88
+>>> add 25856 -13191
+12665
+>>> add 178 -48
+130
+>>> add 28534 -16791
+11743
+>>> add 0 -186
+-186
+>>> add 4967 -22548
+-17581
+>>> add -160 -203
+-363
+>>> add 19402 -29619
+-10217
+>>> add 36 208
+244
+>>> add -3802 16126
+12324
+>>> add -225 -166
+-391
+>>> add 28009 -7577
+20432
+>>> add 108 112
+220
+>>> add -31968 28985
+-2983
+>>> add 164 135
+299
+>>> add 21198 -17932
+3266
+>>> add 145 -45
+100
+>>> add -4155 -10894
+-15049
+>>> add 115 -148
+-33
+>>> add 22782 9247
+32029
+>>> add -252 -231
+-483
+>>> add 19921 -4126
+15795
+>>> add 240 253
+493
+>>> add 4423 -30743
+-26320
+>>> add 65 230
+295
+>>> add 10048 -18318
+-8270
+>>> add -207 40
+-167
+>>> add 20281 28731
+trap: overflow
+>>> add -37 196
+159
+>>> add -29924 -22900
+trap: overflow
+>>> add -177 -90
+-267
+>>> add -29820 30625
+805
+>>> add -2 11
+9
+>>> add -7123 -11123
+-18246
+>>> add 167 -121
+46
+>>> add -10709 -1194
+-11903
+>>> add -223 156
+-67
+>>> add 17451 31975
+trap: overflow
+>>> add -201 218
+17
+>>> add -9600 -1943
+-11543
+>>> add -5 -92
+-97
+>>> add -12868 16212
+3344
+>>> add 223 230
+453
+>>> add -1241 519
+-722
+>>> add -75 -249
+-324
+>>> add -11793 -23455
+trap: overflow
+>>> add -226 24
+-202
+>>> add 8481 15241
+23722
+>>> add -32 48
+16
+>>> add 27368 24744
+trap: overflow
+>>> add -176 -165
+-341
+>>> add -8861 22475
+13614
+>>> add -27 -85
+-112
+>>> add 21914 -923
+20991
+>>> add 186 47
+233
+>>> add -27579 6963
+-20616
+>>> add 173 160
+333
+>>> add 27392 -14913
+12479
+>>> add 55 178
+233
+>>> add 22078 10889
+trap: overflow
+>>> add 206 6
+212
+>>> add 21762 -9246
+12516
+>>> add -174 -133
+-307
+>>> add -9717 21637
+11920
+>>> add -15 83
+68
+>>> add 31563 -15941
+15622
+>>> add 193 141
+334
+>>> add 2532 -31400
+-28868
+>>> add 40 -4
+36
+>>> add 8233 2720
+10953
+>>> add 185 213
+398
+>>> add -15842 15818
+-24
+>>> add 188 195
+383
+>>> add 31402 21403
+trap: overflow
+>>> add -66 -149
+-215
+>>> add 884 -13603
+-12719
+>>> add -65 238
+173
+>>> add 1352 -7846
+-6494
+>>> add -177 62
+-115
+>>> add 32703 -30680
+2023
+>>> add 201 67
+268
+>>> add 4180 28531
+32711
+>>> add 211 -101
+110
+>>> add 7213 22126
+29339
+>>> add 89 -195
+-106
+>>> add 2673 25750
+28423
+>>> add 26 -156
+-130
+>>> add 27489 -2165
+25324
+>>> add -28 -117
+-145
+>>> add 10316 1364
+11680
+>>> add -125 -10
+-135
+>>> add 30169 -23699
+6470
+>>> add -189 -216
+-405
+>>> add 7247 -13465
+-6218
+>>> add 31 -210
+-179
+>>> add 4464 -7332
+-2868
+>>> add 0 144
+144
+>>> add -11105 -8528
+-19633
+>>> add -167 111
+-56
+>>> add 19714 14788
+trap: overflow
+>>> add 9 153
+162
+>>> add 13331 29334
+trap: overflow
+>>> add -6 48
+42
+>>> add 1103 8681
+9784
+>>> add 127 -146
+-19
+>>> sub -32768 -32768
+0
+>>> sub -32768 -32767
+-1
+>>> sub -32768 -2
+-32766
+>>> sub -32768 -1
+-32767
+>>> sub -32768 0
+-32768
+>>> sub -32768 1
+trap: overflow
+>>> sub -32768 2
+trap: overflow
+>>> sub -32768 32766
+trap: overflow
+>>> sub -32768 32767
+trap: overflow
+>>> sub -32767 -32768
+1
+>>> sub -32767 -32767
+0
+>>> sub -32767 -2
+-32765
+>>> sub -32767 -1
+-32766
+>>> sub -32767 0
+-32767
+>>> sub -32767 1
+-32768
+>>> sub -32767 2
+trap: overflow
+>>> sub -32767 32766
+trap: overflow
+>>> sub -32767 32767
+trap: overflow
+>>> sub -2 -32768
+32766
+>>> sub -2 -32767
+32765
+>>> sub -2 -2
+0
+>>> sub -2 -1
+-1
+>>> sub -2 0
+-2
+>>> sub -2 1
+-3
+>>> sub -2 2
+-4
+>>> sub -2 32766
+-32768
+>>> sub -2 32767
+trap: overflow
+>>> sub -1 -32768
+32767
+>>> sub -1 -32767
+32766
+>>> sub -1 -2
+1
+>>> sub -1 -1
+0
+>>> sub -1 0
+-1
+>>> sub -1 1
+-2
+>>> sub -1 2
+-3
+>>> sub -1 32766
+-32767
+>>> sub -1 32767
+-32768
+>>> sub 0 -32768
+trap: overflow
+>>> sub 0 -32767
+32767
+>>> sub 0 -2
+2
+>>> sub 0 -1
+1
+>>> sub 0 0
+0
+>>> sub 0 1
+-1
+>>> sub 0 2
+-2
+>>> sub 0 32766
+-32766
+>>> sub 0 32767
+-32767
+>>> sub 1 -32768
+trap: overflow
+>>> sub 1 -32767
+trap: overflow
+>>> sub 1 -2
+3
+>>> sub 1 -1
+2
+>>> sub 1 0
+1
+>>> sub 1 1
+0
+>>> sub 1 2
+-1
+>>> sub 1 32766
+-32765
+>>> sub 1 32767
+-32766
+>>> sub 2 -32768
+trap: overflow
+>>> sub 2 -32767
+trap: overflow
+>>> sub 2 -2
+4
+>>> sub 2 -1
+3
+>>> sub 2 0
+2
+>>> sub 2 1
+1
+>>> sub 2 2
+0
+>>> sub 2 32766
+-32764
+>>> sub 2 32767
+-32765
+>>> sub 32766 -32768
+trap: overflow
+>>> sub 32766 -32767
+trap: overflow
+>>> sub 32766 -2
+trap: overflow
+>>> sub 32766 -1
+32767
+>>> sub 32766 0
+32766
+>>> sub 32766 1
+32765
+>>> sub 32766 2
+32764
+>>> sub 32766 32766
+0
+>>> sub 32766 32767
+-1
+>>> sub 32767 -32768
+trap: overflow
+>>> sub 32767 -32767
+trap: overflow
+>>> sub 32767 -2
+trap: overflow
+>>> sub 32767 -1
+trap: overflow
+>>> sub 32767 0
+32767
+>>> sub 32767 1
+32766
+>>> sub 32767 2
+32765
+>>> sub 32767 32766
+1
+>>> sub 32767 32767
+0
+>>> sub -12491 13748
+-26239
+>>> sub -201 -112
+-89
+>>> sub -20892 -21008
+116
+>>> sub -125 74
+-199
+>>> sub -31092 18503
+trap: overflow
+>>> sub 232 -101
+333
+>>> sub 15472 4635
+10837
+>>> sub -72 5
+-77
+>>> sub 5793 -28292
+trap: overflow
+>>> sub -14 99
+-113
+>>> sub 29512 30365
+-853
+>>> sub 210 255
+-45
+>>> sub 28857 29004
+-147
+>>> sub -120 -208
+88
+>>> sub -23600 -2001
+-21599
+>>> sub -181 -225
+44
+>>> sub -13323 18779
+-32102
+>>> sub -127 -200
+73
+>>> sub -2566 9279
+-11845
+>>> sub 203 64
+139
+>>> sub 9694 11249
+-1555
+>>> sub 21 -69
+90
+>>> sub -2225 -19268
+17043
+>>> sub 168 123
+45
+>>> sub 3749 -8170
+11919
+>>> sub 36 -84
+120
+>>> sub -21620 -24835
+3215
+>>> sub -198 -73
+-125
+>>> sub -22215 225
+-22440
+>>> sub 199 -203
+402
+>>> sub 25749 -26315
+trap: overflow
+>>> sub -64 53
+-117
+>>> sub -9309 12800
+-22109
+>>> sub 30 115
+-85
+>>> sub -2660 29230
+-31890
+>>> sub 224 -21
+245
+>>> sub -11789 -20499
+8710
+>>> sub 27 -158
+185
+>>> sub 21931 7952
+13979
+>>> sub 133 195
+-62
+>>> sub 11426 8663
+2763
+>>> sub -51 76
+-127
+>>> sub -20434 -2509
+-17925
+>>> sub 140 -71
+211
+>>> sub 13527 -17274
+30801
+>>> sub 5 161
+-156
+>>> sub 8067 4980
+3087
+>>> sub 48 235
+-187
+>>> sub 13854 30352
+-16498
+>>> sub -24 83
+-107
+>>> sub -31499 -27919
+-3580
+>>> sub -112 -230
+118
+>>> sub -14767 13874
+-28641
+>>> sub -17 -138
+121
+>>> sub -3231 10633
+-13864
+>>> sub -108 -178
+70
+>>> sub -21544 -25948
+4404
+>>> sub 254 217
+37
+>>> sub 63 27388
+-27325
+>>> sub 111 112
+-1
+>>> sub 14678 -19525
+trap: overflow
+>>> sub 75 -130
+205
+>>> sub 28947 18336
+10611
+>>> sub 1 -115
+116
+>>> sub -5285 13147
+-18432
+>>> sub -87 -69
+-18
+>>> sub -8968 25076
+trap: overflow
+>>> sub -23 21
+-44
+>>> sub 23093 17269
+5824
+>>> sub -19 127
+-146
+>>> sub 24271 -10052
+trap: overflow
+>>> sub 216 -214
+430
+>>> sub 27273 -32761
+trap: overflow
+>>> sub 46 -75
+121
+>>> sub -6526 30866
+trap: overflow
+>>> sub -235 109
+-344
+>>> sub -1531 -1107
+-424
+>>> sub -175 -224
+49
+>>> sub -28356 2621
+-30977
+>>> sub -116 -110
+-6
+>>> sub -14034 13893
+-27927
+>>> sub 71 -228
+299
+>>> sub -31373 20533
+trap: overflow
+>>> sub -225 208
+-433
+>>> sub -22268 30062
+trap: overflow
+>>> sub 226 -238
+464
+>>> sub -3627 30474
+trap: overflow
+>>> sub 70 108
+-38
+>>> sub -15039 24081
+trap: overflow
+>>> sub -83 101
+-184
+>>> sub -26087 19259
+trap: overflow
+>>> sub 112 243
+-131
+>>> sub 6179 -18730
+24909
+>>> sub 174 -229
+403
+>>> sub 4171 -27645
+31816
+>>> sub -120 32
+-152
+>>> sub 25856 -13191
+trap: overflow
+>>> sub 178 -48
+226
+>>> sub 28534 -16791
+trap: overflow
+>>> sub 0 -186
+186
+>>> sub 4967 -22548
+27515
+>>> sub -160 -203
+43
+>>> sub 19402 -29619
+trap: overflow
+>>> sub 36 208
+-172
+>>> sub -3802 16126
+-19928
+>>> sub -225 -166
+-59
+>>> sub 28009 -7577
+trap: overflow
+>>> sub 108 112
+-4
+>>> sub -31968 28985
+trap: overflow
+>>> sub 164 135
+29
+>>> sub 21198 -17932
+trap: overflow
+>>> sub 145 -45
+190
+>>> sub -4155 -10894
+6739
+>>> sub 115 -148
+263
+>>> sub 22782 9247
+13535
+>>> sub -252 -231
+-21
+>>> sub 19921 -4126
+24047
+>>> sub 240 253
+-13
+>>> sub 4423 -30743
+trap: overflow
+>>> sub 65 230
+-165
+>>> sub 10048 -18318
+28366
+>>> sub -207 40
+-247
+>>> sub 20281 28731
+-8450
+>>> sub -37 196
+-233
+>>> sub -29924 -22900
+-7024
+>>> sub -177 -90
+-87
+>>> sub -29820 30625
+trap: overflow
+>>> sub -2 11
+-13
+>>> sub -7123 -11123
+4000
+>>> sub 167 -121
+288
+>>> sub -10709 -1194
+-9515
+>>> sub -223 156
+-379
+>>> sub 17451 31975
+-14524
+>>> sub -201 218
+-419
+>>> sub -9600 -1943
+-7657
+>>> sub -5 -92
+87
+>>> sub -12868 16212
+-29080
+>>> sub 223 230
+-7
+>>> sub -1241 519
+-1760
+>>> sub -75 -249
+174
+>>> sub -11793 -23455
+11662
+>>> sub -226 24
+-250
+>>> sub 8481 15241
+-6760
+>>> sub -32 48
+-80
+>>> sub 27368 24744
+2624
+>>> sub -176 -165
+-11
+>>> sub -8861 22475
+-31336
+>>> sub -27 -85
+58
+>>> sub 21914 -923
+22837
+>>> sub 186 47
+139
+>>> sub -27579 6963
+trap: overflow
+>>> sub 173 160
+13
+>>> sub 27392 -14913
+trap: overflow
+>>> sub 55 178
+-123
+>>> sub 22078 10889
+11189
+>>> sub 206 6
+200
+>>> sub 21762 -9246
+31008
+>>> sub -174 -133
+-41
+>>> sub -9717 21637
+-31354
+>>> sub -15 83
+-98
+>>> sub 31563 -15941
+trap: overflow
+>>> sub 193 141
+52
+>>> sub 2532 -31400
+trap: overflow
+>>> sub 40 -4
+44
+>>> sub 8233 2720
+5513
+>>> sub 185 213
+-28
+>>> sub -15842 15818
+-31660
+>>> sub 188 195
+-7
+>>> sub 31402 21403
+9999
+>>> sub -66 -149
+83
+>>> sub 884 -13603
+14487
+>>> sub -65 238
+-303
+>>> sub 1352 -7846
+9198
+>>> sub -177 62
+-239
+>>> sub 32703 -30680
+trap: overflow
+>>> sub 201 67
+134
+>>> sub 4180 28531
+-24351
+>>> sub 211 -101
+312
+>>> sub 7213 22126
+-14913
+>>> sub 89 -195
+284
+>>> sub 2673 25750
+-23077
+>>> sub 26 -156
+182
+>>> sub 27489 -2165
+29654
+>>> sub -28 -117
+89
+>>> sub 10316 1364
+8952
+>>> sub -125 -10
+-115
+>>> sub 30169 -23699
+trap: overflow
+>>> sub -189 -216
+27
+>>> sub 7247 -13465
+20712
+>>> sub 31 -210
+241
+>>> sub 4464 -7332
+11796
+>>> sub 0 144
+-144
+>>> sub -11105 -8528
+-2577
+>>> sub -167 111
+-278
+>>> sub 19714 14788
+4926
+>>> sub 9 153
+-144
+>>> sub 13331 29334
+-16003
+>>> sub -6 48
+-54
+>>> sub 1103 8681
+-7578
+>>> sub 127 -146
+273
+>>> mul -32768 -32768
+trap: overflow
+>>> mul -32768 -32767
+trap: overflow
+>>> mul -32768 -2
+trap: overflow
+>>> mul -32768 -1
+trap: overflow
+>>> mul -32768 0
+0
+>>> mul -32768 1
+-32768
+>>> mul -32768 2
+trap: overflow
+>>> mul -32768 32766
+trap: overflow
+>>> mul -32768 32767
+trap: overflow
+>>> mul -32767 -32768
+trap: overflow
+>>> mul -32767 -32767
+trap: overflow
+>>> mul -32767 -2
+trap: overflow
+>>> mul -32767 -1
+32767
+>>> mul -32767 0
+0
+>>> mul -32767 1
+-32767
+>>> mul -32767 2
+trap: overflow
+>>> mul -32767 32766
+trap: overflow
+>>> mul -32767 32767
+trap: overflow
+>>> mul -2 -32768
+trap: overflow
+>>> mul -2 -32767
+trap: overflow
+>>> mul -2 -2
+4
+>>> mul -2 -1
+2
+>>> mul -2 0
+0
+>>> mul -2 1
+-2
+>>> mul -2 2
+-4
+>>> mul -2 32766
+trap: overflow
+>>> mul -2 32767
+trap: overflow
+>>> mul -1 -32768
+trap: overflow
+>>> mul -1 -32767
+32767
+>>> mul -1 -2
+2
+>>> mul -1 -1
+1
+>>> mul -1 0
+0
+>>> mul -1 1
+-1
+>>> mul -1 2
+-2
+>>> mul -1 32766
+-32766
+>>> mul -1 32767
+-32767
+>>> mul 0 -32768
+0
+>>> mul 0 -32767
+0
+>>> mul 0 -2
+0
+>>> mul 0 -1
+0
+>>> mul 0 0
+0
+>>> mul 0 1
+0
+>>> mul 0 2
+0
+>>> mul 0 32766
+0
+>>> mul 0 32767
+0
+>>> mul 1 -32768
+-32768
+>>> mul 1 -32767
+-32767
+>>> mul 1 -2
+-2
+>>> mul 1 -1
+-1
+>>> mul 1 0
+0
+>>> mul 1 1
+1
+>>> mul 1 2
+2
+>>> mul 1 32766
+32766
+>>> mul 1 32767
+32767
+>>> mul 2 -32768
+trap: overflow
+>>> mul 2 -32767
+trap: overflow
+>>> mul 2 -2
+-4
+>>> mul 2 -1
+-2
+>>> mul 2 0
+0
+>>> mul 2 1
+2
+>>> mul 2 2
+4
+>>> mul 2 32766
+trap: overflow
+>>> mul 2 32767
+trap: overflow
+>>> mul 32766 -32768
+trap: overflow
+>>> mul 32766 -32767
+trap: overflow
+>>> mul 32766 -2
+trap: overflow
+>>> mul 32766 -1
+-32766
+>>> mul 32766 0
+0
+>>> mul 32766 1
+32766
+>>> mul 32766 2
+trap: overflow
+>>> mul 32766 32766
+trap: overflow
+>>> mul 32766 32767
+trap: overflow
+>>> mul 32767 -32768
+trap: overflow
+>>> mul 32767 -32767
+trap: overflow
+>>> mul 32767 -2
+trap: overflow
+>>> mul 32767 -1
+-32767
+>>> mul 32767 0
+0
+>>> mul 32767 1
+32767
+>>> mul 32767 2
+trap: overflow
+>>> mul 32767 32766
+trap: overflow
+>>> mul 32767 32767
+trap: overflow
+>>> mul -12491 13748
+trap: overflow
+>>> mul -201 -112
+22512
+>>> mul -20892 -21008
+trap: overflow
+>>> mul -125 74
+-9250
+>>> mul -31092 18503
+trap: overflow
+>>> mul 232 -101
+-23432
+>>> mul 15472 4635
+trap: overflow
+>>> mul -72 5
+-360
+>>> mul 5793 -28292
+trap: overflow
+>>> mul -14 99
+-1386
+>>> mul 29512 30365
+trap: overflow
+>>> mul 210 255
+trap: overflow
+>>> mul 28857 29004
+trap: overflow
+>>> mul -120 -208
+24960
+>>> mul -23600 -2001
+trap: overflow
+>>> mul -181 -225
+trap: overflow
+>>> mul -13323 18779
+trap: overflow
+>>> mul -127 -200
+25400
+>>> mul -2566 9279
+trap: overflow
+>>> mul 203 64
+12992
+>>> mul 9694 11249
+trap: overflow
+>>> mul 21 -69
+-1449
+>>> mul -2225 -19268
+trap: overflow
+>>> mul 168 123
+20664
+>>> mul 3749 -8170
+trap: overflow
+>>> mul 36 -84
+-3024
+>>> mul -21620 -24835
+trap: overflow
+>>> mul -198 -73
+14454
+>>> mul -22215 225
+trap: overflow
+>>> mul 199 -203
+trap: overflow
+>>> mul 25749 -26315
+trap: overflow
+>>> mul -64 53
+-3392
+>>> mul -9309 12800
+trap: overflow
+>>> mul 30 115
+3450
+>>> mul -2660 29230
+trap: overflow
+>>> mul 224 -21
+-4704
+>>> mul -11789 -20499
+trap: overflow
+>>> mul 27 -158
+-4266
+>>> mul 21931 7952
+trap: overflow
+>>> mul 133 195
+25935
+>>> mul 11426 8663
+trap: overflow
+>>> mul -51 76
+-3876
+>>> mul -20434 -2509
+trap: overflow
+>>> mul 140 -71
+-9940
+>>> mul 13527 -17274
+trap: overflow
+>>> mul 5 161
+805
+>>> mul 8067 4980
+trap: overflow
+>>> mul 48 235
+11280
+>>> mul 13854 30352
+trap: overflow
+>>> mul -24 83
+-1992
+>>> mul -31499 -27919
+trap: overflow
+>>> mul -112 -230
+25760
+>>> mul -14767 13874
+trap: overflow
+>>> mul -17 -138
+2346
+>>> mul -3231 10633
+trap: overflow
+>>> mul -108 -178
+19224
+>>> mul -21544 -25948
+trap: overflow
+>>> mul 254 217
+trap: overflow
+>>> mul 63 27388
+trap: overflow
+>>> mul 111 112
+12432
+>>> mul 14678 -19525
+trap: overflow
+>>> mul 75 -130
+-9750
+>>> mul 28947 18336
+trap: overflow
+>>> mul 1 -115
+-115
+>>> mul -5285 13147
+trap: overflow
+>>> mul -87 -69
+6003
+>>> mul -8968 25076
+trap: overflow
+>>> mul -23 21
+-483
+>>> mul 23093 17269
+trap: overflow
+>>> mul -19 127
+-2413
+>>> mul 24271 -10052
+trap: overflow
+>>> mul 216 -214
+trap: overflow
+>>> mul 27273 -32761
+trap: overflow
+>>> mul 46 -75
+-3450
+>>> mul -6526 30866
+trap: overflow
+>>> mul -235 109
+-25615
+>>> mul -1531 -1107
+trap: overflow
+>>> mul -175 -224
+trap: overflow
+>>> mul -28356 2621
+trap: overflow
+>>> mul -116 -110
+12760
+>>> mul -14034 13893
+trap: overflow
+>>> mul 71 -228
+-16188
+>>> mul -31373 20533
+trap: overflow
+>>> mul -225 208
+trap: overflow
+>>> mul -22268 30062
+trap: overflow
+>>> mul 226 -238
+trap: overflow
+>>> mul -3627 30474
+trap: overflow
+>>> mul 70 108
+7560
+>>> mul -15039 24081
+trap: overflow
+>>> mul -83 101
+-8383
+>>> mul -26087 19259
+trap: overflow
+>>> mul 112 243
+27216
+>>> mul 6179 -18730
+trap: overflow
+>>> mul 174 -229
+trap: overflow
+>>> mul 4171 -27645
+trap: overflow
+>>> mul -120 32
+-3840
+>>> mul 25856 -13191
+trap: overflow
+>>> mul 178 -48
+-8544
+>>> mul 28534 -16791
+trap: overflow
+>>> mul 0 -186
+0
+>>> mul 4967 -22548
+trap: overflow
+>>> mul -160 -203
+32480
+>>> mul 19402 -29619
+trap: overflow
+>>> mul 36 208
+7488
+>>> mul -3802 16126
+trap: overflow
+>>> mul -225 -166
+trap: overflow
+>>> mul 28009 -7577
+trap: overflow
+>>> mul 108 112
+12096
+>>> mul -31968 28985
+trap: overflow
+>>> mul 164 135
+22140
+>>> mul 21198 -17932
+trap: overflow
+>>> mul 145 -45
+-6525
+>>> mul -4155 -10894
+trap: overflow
+>>> mul 115 -148
+-17020
+>>> mul 22782 9247
+trap: overflow
+>>> mul -252 -231
+trap: overflow
+>>> mul 19921 -4126
+trap: overflow
+>>> mul 240 253
+trap: overflow
+>>> mul 4423 -30743
+trap: overflow
+>>> mul 65 230
+14950
+>>> mul 10048 -18318
+trap: overflow
+>>> mul -207 40
+-8280
+>>> mul 20281 28731
+trap: overflow
+>>> mul -37 196
+-7252
+>>> mul -29924 -22900
+trap: overflow
+>>> mul -177 -90
+15930
+>>> mul -29820 30625
+trap: overflow
+>>> mul -2 11
+-22
+>>> mul -7123 -11123
+trap: overflow
+>>> mul 167 -121
+-20207
+>>> mul -10709 -1194
+trap: overflow
+>>> mul -223 156
+trap: overflow
+>>> mul 17451 31975
+trap: overflow
+>>> mul -201 218
+trap: overflow
+>>> mul -9600 -1943
+trap: overflow
+>>> mul -5 -92
+460
+>>> mul -12868 16212
+trap: overflow
+>>> mul 223 230
+trap: overflow
+>>> mul -1241 519
+trap: overflow
+>>> mul -75 -249
+18675
+>>> mul -11793 -23455
+trap: overflow
+>>> mul -226 24
+-5424
+>>> mul 8481 15241
+trap: overflow
+>>> mul -32 48
+-1536
+>>> mul 27368 24744
+trap: overflow
+>>> mul -176 -165
+29040
+>>> mul -8861 22475
+trap: overflow
+>>> mul -27 -85
+2295
+>>> mul 21914 -923
+trap: overflow
+>>> mul 186 47
+8742
+>>> mul -27579 6963
+trap: overflow
+>>> mul 173 160
+27680
+>>> mul 27392 -14913
+trap: overflow
+>>> mul 55 178
+9790
+>>> mul 22078 10889
+trap: overflow
+>>> mul 206 6
+1236
+>>> mul 21762 -9246
+trap: overflow
+>>> mul -174 -133
+23142
+>>> mul -9717 21637
+trap: overflow
+>>> mul -15 83
+-1245
+>>> mul 31563 -15941
+trap: overflow
+>>> mul 193 141
+27213
+>>> mul 2532 -31400
+trap: overflow
+>>> mul 40 -4
+-160
+>>> mul 8233 2720
+trap: overflow
+>>> mul 185 213
+trap: overflow
+>>> mul -15842 15818
+trap: overflow
+>>> mul 188 195
+trap: overflow
+>>> mul 31402 21403
+trap: overflow
+>>> mul -66 -149
+9834
+>>> mul 884 -13603
+trap: overflow
+>>> mul -65 238
+-15470
+>>> mul 1352 -7846
+trap: overflow
+>>> mul -177 62
+-10974
+>>> mul 32703 -30680
+trap: overflow
+>>> mul 201 67
+13467
+>>> mul 4180 28531
+trap: overflow
+>>> mul 211 -101
+-21311
+>>> mul 7213 22126
+trap: overflow
+>>> mul 89 -195
+-17355
+>>> mul 2673 25750
+trap: overflow
+>>> mul 26 -156
+-4056
+>>> mul 27489 -2165
+trap: overflow
+>>> mul -28 -117
+3276
+>>> mul 10316 1364
+trap: overflow
+>>> mul -125 -10
+1250
+>>> mul 30169 -23699
+trap: overflow
+>>> mul -189 -216
+trap: overflow
+>>> mul 7247 -13465
+trap: overflow
+>>> mul 31 -210
+-6510
+>>> mul 4464 -7332
+trap: overflow
+>>> mul 0 144
+0
+>>> mul -11105 -8528
+trap: overflow
+>>> mul -167 111
+-18537
+>>> mul 19714 14788
+trap: overflow
+>>> mul 9 153
+1377
+>>> mul 13331 29334
+trap: overflow
+>>> mul -6 48
+-288
+>>> mul 1103 8681
+trap: overflow
+>>> mul 127 -146
+-18542
+>>> divide -32768 -32768
+1
+>>> divide -32768 -32767
+1
+>>> divide -32768 -2
+16384
+>>> divide -32768 -1
+trap: overflow
+>>> divide -32768 0
+trap: division by zero
+>>> divide -32768 1
+-32768
+>>> divide -32768 2
+-16384
+>>> divide -32768 32766
+-1
+>>> divide -32768 32767
+-1
+>>> divide -32767 -32768
+0
+>>> divide -32767 -32767
+1
+>>> divide -32767 -2
+16383
+>>> divide -32767 -1
+32767
+>>> divide -32767 0
+trap: division by zero
+>>> divide -32767 1
+-32767
+>>> divide -32767 2
+-16383
+>>> divide -32767 32766
+-1
+>>> divide -32767 32767
+-1
+>>> divide -2 -32768
+0
+>>> divide -2 -32767
+0
+>>> divide -2 -2
+1
+>>> divide -2 -1
+2
+>>> divide -2 0
+trap: division by zero
+>>> divide -2 1
+-2
+>>> divide -2 2
+-1
+>>> divide -2 32766
+0
+>>> divide -2 32767
+0
+>>> divide -1 -32768
+0
+>>> divide -1 -32767
+0
+>>> divide -1 -2
+0
+>>> divide -1 -1
+1
+>>> divide -1 0
+trap: division by zero
+>>> divide -1 1
+-1
+>>> divide -1 2
+0
+>>> divide -1 32766
+0
+>>> divide -1 32767
+0
+>>> divide 0 -32768
+0
+>>> divide 0 -32767
+0
+>>> divide 0 -2
+0
+>>> divide 0 -1
+0
+>>> divide 0 0
+trap: division by zero
+>>> divide 0 1
+0
+>>> divide 0 2
+0
+>>> divide 0 32766
+0
+>>> divide 0 32767
+0
+>>> divide 1 -32768
+0
+>>> divide 1 -32767
+0
+>>> divide 1 -2
+0
+>>> divide 1 -1
+-1
+>>> divide 1 0
+trap: division by zero
+>>> divide 1 1
+1
+>>> divide 1 2
+0
+>>> divide 1 32766
+0
+>>> divide 1 32767
+0
+>>> divide 2 -32768
+0
+>>> divide 2 -32767
+0
+>>> divide 2 -2
+-1
+>>> divide 2 -1
+-2
+>>> divide 2 0
+trap: division by zero
+>>> divide 2 1
+2
+>>> divide 2 2
+1
+>>> divide 2 32766
+0
+>>> divide 2 32767
+0
+>>> divide 32766 -32768
+0
+>>> divide 32766 -32767
+0
+>>> divide 32766 -2
+-16383
+>>> divide 32766 -1
+-32766
+>>> divide 32766 0
+trap: division by zero
+>>> divide 32766 1
+32766
+>>> divide 32766 2
+16383
+>>> divide 32766 32766
+1
+>>> divide 32766 32767
+0
+>>> divide 32767 -32768
+0
+>>> divide 32767 -32767
+-1
+>>> divide 32767 -2
+-16383
+>>> divide 32767 -1
+-32767
+>>> divide 32767 0
+trap: division by zero
+>>> divide 32767 1
+32767
+>>> divide 32767 2
+16383
+>>> divide 32767 32766
+1
+>>> divide 32767 32767
+1
+>>> divide -12491 13748
+0
+>>> divide -201 -112
+1
+>>> divide -20892 -21008
+0
+>>> divide -125 74
+-1
+>>> divide -31092 18503
+-1
+>>> divide 232 -101
+-2
+>>> divide 15472 4635
+3
+>>> divide -72 5
+-14
+>>> divide 5793 -28292
+0
+>>> divide -14 99
+0
+>>> divide 29512 30365
+0
+>>> divide 210 255
+0
+>>> divide 28857 29004
+0
+>>> divide -120 -208
+0
+>>> divide -23600 -2001
+11
+>>> divide -181 -225
+0
+>>> divide -13323 18779
+0
+>>> divide -127 -200
+0
+>>> divide -2566 9279
+0
+>>> divide 203 64
+3
+>>> divide 9694 11249
+0
+>>> divide 21 -69
+0
+>>> divide -2225 -19268
+0
+>>> divide 168 123
+1
+>>> divide 3749 -8170
+0
+>>> divide 36 -84
+0
+>>> divide -21620 -24835
+0
+>>> divide -198 -73
+2
+>>> divide -22215 225
+-98
+>>> divide 199 -203
+0
+>>> divide 25749 -26315
+0
+>>> divide -64 53
+-1
+>>> divide -9309 12800
+0
+>>> divide 30 115
+0
+>>> divide -2660 29230
+0
+>>> divide 224 -21
+-10
+>>> divide -11789 -20499
+0
+>>> divide 27 -158
+0
+>>> divide 21931 7952
+2
+>>> divide 133 195
+0
+>>> divide 11426 8663
+1
+>>> divide -51 76
+0
+>>> divide -20434 -2509
+8
+>>> divide 140 -71
+-1
+>>> divide 13527 -17274
+0
+>>> divide 5 161
+0
+>>> divide 8067 4980
+1
+>>> divide 48 235
+0
+>>> divide 13854 30352
+0
+>>> divide -24 83
+0
+>>> divide -31499 -27919
+1
+>>> divide -112 -230
+0
+>>> divide -14767 13874
+-1
+>>> divide -17 -138
+0
+>>> divide -3231 10633
+0
+>>> divide -108 -178
+0
+>>> divide -21544 -25948
+0
+>>> divide 254 217
+1
+>>> divide 63 27388
+0
+>>> divide 111 112
+0
+>>> divide 14678 -19525
+0
+>>> divide 75 -130
+0
+>>> divide 28947 18336
+1
+>>> divide 1 -115
+0
+>>> divide -5285 13147
+0
+>>> divide -87 -69
+1
+>>> divide -8968 25076
+0
+>>> divide -23 21
+-1
+>>> divide 23093 17269
+1
+>>> divide -19 127
+0
+>>> divide 24271 -10052
+-2
+>>> divide 216 -214
+-1
+>>> divide 27273 -32761
+0
+>>> divide 46 -75
+0
+>>> divide -6526 30866
+0
+>>> divide -235 109
+-2
+>>> divide -1531 -1107
+1
+>>> divide -175 -224
+0
+>>> divide -28356 2621
+-10
+>>> divide -116 -110
+1
+>>> divide -14034 13893
+-1
+>>> divide 71 -228
+0
+>>> divide -31373 20533
+-1
+>>> divide -225 208
+-1
+>>> divide -22268 30062
+0
+>>> divide 226 -238
+0
+>>> divide -3627 30474
+0
+>>> divide 70 108
+0
+>>> divide -15039 24081
+0
+>>> divide -83 101
+0
+>>> divide -26087 19259
+-1
+>>> divide 112 243
+0
+>>> divide 6179 -18730
+0
+>>> divide 174 -229
+0
+>>> divide 4171 -27645
+0
+>>> divide -120 32
+-3
+>>> divide 25856 -13191
+-1
+>>> divide 178 -48
+-3
+>>> divide 28534 -16791
+-1
+>>> divide 0 -186
+0
+>>> divide 4967 -22548
+0
+>>> divide -160 -203
+0
+>>> divide 19402 -29619
+0
+>>> divide 36 208
+0
+>>> divide -3802 16126
+0
+>>> divide -225 -166
+1
+>>> divide 28009 -7577
+-3
+>>> divide 108 112
+0
+>>> divide -31968 28985
+-1
+>>> divide 164 135
+1
+>>> divide 21198 -17932
+-1
+>>> divide 145 -45
+-3
+>>> divide -4155 -10894
+0
+>>> divide 115 -148
+0
+>>> divide 22782 9247
+2
+>>> divide -252 -231
+1
+>>> divide 19921 -4126
+-4
+>>> divide 240 253
+0
+>>> divide 4423 -30743
+0
+>>> divide 65 230
+0
+>>> divide 10048 -18318
+0
+>>> divide -207 40
+-5
+>>> divide 20281 28731
+0
+>>> divide -37 196
+0
+>>> divide -29924 -22900
+1
+>>> divide -177 -90
+1
+>>> divide -29820 30625
+0
+>>> divide -2 11
+0
+>>> divide -7123 -11123
+0
+>>> divide 167 -121
+-1
+>>> divide -10709 -1194
+8
+>>> divide -223 156
+-1
+>>> divide 17451 31975
+0
+>>> divide -201 218
+0
+>>> divide -9600 -1943
+4
+>>> divide -5 -92
+0
+>>> divide -12868 16212
+0
+>>> divide 223 230
+0
+>>> divide -1241 519
+-2
+>>> divide -75 -249
+0
+>>> divide -11793 -23455
+0
+>>> divide -226 24
+-9
+>>> divide 8481 15241
+0
+>>> divide -32 48
+0
+>>> divide 27368 24744
+1
+>>> divide -176 -165
+1
+>>> divide -8861 22475
+0
+>>> divide -27 -85
+0
+>>> divide 21914 -923
+-23
+>>> divide 186 47
+3
+>>> divide -27579 6963
+-3
+>>> divide 173 160
+1
+>>> divide 27392 -14913
+-1
+>>> divide 55 178
+0
+>>> divide 22078 10889
+2
+>>> divide 206 6
+34
+>>> divide 21762 -9246
+-2
+>>> divide -174 -133
+1
+>>> divide -9717 21637
+0
+>>> divide -15 83
+0
+>>> divide 31563 -15941
+-1
+>>> divide 193 141
+1
+>>> divide 2532 -31400
+0
+>>> divide 40 -4
+-10
+>>> divide 8233 2720
+3
+>>> divide 185 213
+0
+>>> divide -15842 15818
+-1
+>>> divide 188 195
+0
+>>> divide 31402 21403
+1
+>>> divide -66 -149
+0
+>>> divide 884 -13603
+0
+>>> divide -65 238
+0
+>>> divide 1352 -7846
+0
+>>> divide -177 62
+-2
+>>> divide 32703 -30680
+-1
+>>> divide 201 67
+3
+>>> divide 4180 28531
+0
+>>> divide 211 -101
+-2
+>>> divide 7213 22126
+0
+>>> divide 89 -195
+0
+>>> divide 2673 25750
+0
+>>> divide 26 -156
+0
+>>> divide 27489 -2165
+-12
+>>> divide -28 -117
+0
+>>> divide 10316 1364
+7
+>>> divide -125 -10
+12
+>>> divide 30169 -23699
+-1
+>>> divide -189 -216
+0
+>>> divide 7247 -13465
+0
+>>> divide 31 -210
+0
+>>> divide 4464 -7332
+0
+>>> divide 0 144
+0
+>>> divide -11105 -8528
+1
+>>> divide -167 111
+-1
+>>> divide 19714 14788
+1
+>>> divide 9 153
+0
+>>> divide 13331 29334
+0
+>>> divide -6 48
+0
+>>> divide 1103 8681
+0
+>>> divide 127 -146
+0
+>>> remainder -32768 -32768
+0
+>>> remainder -32768 -32767
+-1
+>>> remainder -32768 -2
+0
+>>> remainder -32768 -1
+trap: overflow
+>>> remainder -32768 0
+trap: division by zero
+>>> remainder -32768 1
+0
+>>> remainder -32768 2
+0
+>>> remainder -32768 32766
+-2
+>>> remainder -32768 32767
+-1
+>>> remainder -32767 -32768
+-32767
+>>> remainder -32767 -32767
+0
+>>> remainder -32767 -2
+-1
+>>> remainder -32767 -1
+0
+>>> remainder -32767 0
+trap: division by zero
+>>> remainder -32767 1
+0
+>>> remainder -32767 2
+-1
+>>> remainder -32767 32766
+-1
+>>> remainder -32767 32767
+0
+>>> remainder -2 -32768
+-2
+>>> remainder -2 -32767
+-2
+>>> remainder -2 -2
+0
+>>> remainder -2 -1
+0
+>>> remainder -2 0
+trap: division by zero
+>>> remainder -2 1
+0
+>>> remainder -2 2
+0
+>>> remainder -2 32766
+-2
+>>> remainder -2 32767
+-2
+>>> remainder -1 -32768
+-1
+>>> remainder -1 -32767
+-1
+>>> remainder -1 -2
+-1
+>>> remainder -1 -1
+0
+>>> remainder -1 0
+trap: division by zero
+>>> remainder -1 1
+0
+>>> remainder -1 2
+-1
+>>> remainder -1 32766
+-1
+>>> remainder -1 32767
+-1
+>>> remainder 0 -32768
+0
+>>> remainder 0 -32767
+0
+>>> remainder 0 -2
+0
+>>> remainder 0 -1
+0
+>>> remainder 0 0
+trap: division by zero
+>>> remainder 0 1
+0
+>>> remainder 0 2
+0
+>>> remainder 0 32766
+0
+>>> remainder 0 32767
+0
+>>> remainder 1 -32768
+1
+>>> remainder 1 -32767
+1
+>>> remainder 1 -2
+1
+>>> remainder 1 -1
+0
+>>> remainder 1 0
+trap: division by zero
+>>> remainder 1 1
+0
+>>> remainder 1 2
+1
+>>> remainder 1 32766
+1
+>>> remainder 1 32767
+1
+>>> remainder 2 -32768
+2
+>>> remainder 2 -32767
+2
+>>> remainder 2 -2
+0
+>>> remainder 2 -1
+0
+>>> remainder 2 0
+trap: division by zero
+>>> remainder 2 1
+0
+>>> remainder 2 2
+0
+>>> remainder 2 32766
+2
+>>> remainder 2 32767
+2
+>>> remainder 32766 -32768
+32766
+>>> remainder 32766 -32767
+32766
+>>> remainder 32766 -2
+0
+>>> remainder 32766 -1
+0
+>>> remainder 32766 0
+trap: division by zero
+>>> remainder 32766 1
+0
+>>> remainder 32766 2
+0
+>>> remainder 32766 32766
+0
+>>> remainder 32766 32767
+32766
+>>> remainder 32767 -32768
+32767
+>>> remainder 32767 -32767
+0
+>>> remainder 32767 -2
+1
+>>> remainder 32767 -1
+0
+>>> remainder 32767 0
+trap: division by zero
+>>> remainder 32767 1
+0
+>>> remainder 32767 2
+1
+>>> remainder 32767 32766
+1
+>>> remainder 32767 32767
+0
+>>> remainder -12491 13748
+-12491
+>>> remainder -201 -112
+-89
+>>> remainder -20892 -21008
+-20892
+>>> remainder -125 74
+-51
+>>> remainder -31092 18503
+-12589
+>>> remainder 232 -101
+30
+>>> remainder 15472 4635
+1567
+>>> remainder -72 5
+-2
+>>> remainder 5793 -28292
+5793
+>>> remainder -14 99
+-14
+>>> remainder 29512 30365
+29512
+>>> remainder 210 255
+210
+>>> remainder 28857 29004
+28857
+>>> remainder -120 -208
+-120
+>>> remainder -23600 -2001
+-1589
+>>> remainder -181 -225
+-181
+>>> remainder -13323 18779
+-13323
+>>> remainder -127 -200
+-127
+>>> remainder -2566 9279
+-2566
+>>> remainder 203 64
+11
+>>> remainder 9694 11249
+9694
+>>> remainder 21 -69
+21
+>>> remainder -2225 -19268
+-2225
+>>> remainder 168 123
+45
+>>> remainder 3749 -8170
+3749
+>>> remainder 36 -84
+36
+>>> remainder -21620 -24835
+-21620
+>>> remainder -198 -73
+-52
+>>> remainder -22215 225
+-165
+>>> remainder 199 -203
+199
+>>> remainder 25749 -26315
+25749
+>>> remainder -64 53
+-11
+>>> remainder -9309 12800
+-9309
+>>> remainder 30 115
+30
+>>> remainder -2660 29230
+-2660
+>>> remainder 224 -21
+14
+>>> remainder -11789 -20499
+-11789
+>>> remainder 27 -158
+27
+>>> remainder 21931 7952
+6027
+>>> remainder 133 195
+133
+>>> remainder 11426 8663
+2763
+>>> remainder -51 76
+-51
+>>> remainder -20434 -2509
+-362
+>>> remainder 140 -71
+69
+>>> remainder 13527 -17274
+13527
+>>> remainder 5 161
+5
+>>> remainder 8067 4980
+3087
+>>> remainder 48 235
+48
+>>> remainder 13854 30352
+13854
+>>> remainder -24 83
+-24
+>>> remainder -31499 -27919
+-3580
+>>> remainder -112 -230
+-112
+>>> remainder -14767 13874
+-893
+>>> remainder -17 -138
+-17
+>>> remainder -3231 10633
+-3231
+>>> remainder -108 -178
+-108
+>>> remainder -21544 -25948
+-21544
+>>> remainder 254 217
+37
+>>> remainder 63 27388
+63
+>>> remainder 111 112
+111
+>>> remainder 14678 -19525
+14678
+>>> remainder 75 -130
+75
+>>> remainder 28947 18336
+10611
+>>> remainder 1 -115
+1
+>>> remainder -5285 13147
+-5285
+>>> remainder -87 -69
+-18
+>>> remainder -8968 25076
+-8968
+>>> remainder -23 21
+-2
+>>> remainder 23093 17269
+5824
+>>> remainder -19 127
+-19
+>>> remainder 24271 -10052
+4167
+>>> remainder 216 -214
+2
+>>> remainder 27273 -32761
+27273
+>>> remainder 46 -75
+46
+>>> remainder -6526 30866
+-6526
+>>> remainder -235 109
+-17
+>>> remainder -1531 -1107
+-424
+>>> remainder -175 -224
+-175
+>>> remainder -28356 2621
+-2146
+>>> remainder -116 -110
+-6
+>>> remainder -14034 13893
+-141
+>>> remainder 71 -228
+71
+>>> remainder -31373 20533
+-10840
+>>> remainder -225 208
+-17
+>>> remainder -22268 30062
+-22268
+>>> remainder 226 -238
+226
+>>> remainder -3627 30474
+-3627
+>>> remainder 70 108
+70
+>>> remainder -15039 24081
+-15039
+>>> remainder -83 101
+-83
+>>> remainder -26087 19259
+-6828
+>>> remainder 112 243
+112
+>>> remainder 6179 -18730
+6179
+>>> remainder 174 -229
+174
+>>> remainder 4171 -27645
+4171
+>>> remainder -120 32
+-24
+>>> remainder 25856 -13191
+12665
+>>> remainder 178 -48
+34
+>>> remainder 28534 -16791
+11743
+>>> remainder 0 -186
+0
+>>> remainder 4967 -22548
+4967
+>>> remainder -160 -203
+-160
+>>> remainder 19402 -29619
+19402
+>>> remainder 36 208
+36
+>>> remainder -3802 16126
+-3802
+>>> remainder -225 -166
+-59
+>>> remainder 28009 -7577
+5278
+>>> remainder 108 112
+108
+>>> remainder -31968 28985
+-2983
+>>> remainder 164 135
+29
+>>> remainder 21198 -17932
+3266
+>>> remainder 145 -45
+10
+>>> remainder -4155 -10894
+-4155
+>>> remainder 115 -148
+115
+>>> remainder 22782 9247
+4288
+>>> remainder -252 -231
+-21
+>>> remainder 19921 -4126
+3417
+>>> remainder 240 253
+240
+>>> remainder 4423 -30743
+4423
+>>> remainder 65 230
+65
+>>> remainder 10048 -18318
+10048
+>>> remainder -207 40
+-7
+>>> remainder 20281 28731
+20281
+>>> remainder -37 196
+-37
+>>> remainder -29924 -22900
+-7024
+>>> remainder -177 -90
+-87
+>>> remainder -29820 30625
+-29820
+>>> remainder -2 11
+-2
+>>> remainder -7123 -11123
+-7123
+>>> remainder 167 -121
+46
+>>> remainder -10709 -1194
+-1157
+>>> remainder -223 156
+-67
+>>> remainder 17451 31975
+17451
+>>> remainder -201 218
+-201
+>>> remainder -9600 -1943
+-1828
+>>> remainder -5 -92
+-5
+>>> remainder -12868 16212
+-12868
+>>> remainder 223 230
+223
+>>> remainder -1241 519
+-203
+>>> remainder -75 -249
+-75
+>>> remainder -11793 -23455
+-11793
+>>> remainder -226 24
+-10
+>>> remainder 8481 15241
+8481
+>>> remainder -32 48
+-32
+>>> remainder 27368 24744
+2624
+>>> remainder -176 -165
+-11
+>>> remainder -8861 22475
+-8861
+>>> remainder -27 -85
+-27
+>>> remainder 21914 -923
+685
+>>> remainder 186 47
+45
+>>> remainder -27579 6963
+-6690
+>>> remainder 173 160
+13
+>>> remainder 27392 -14913
+12479
+>>> remainder 55 178
+55
+>>> remainder 22078 10889
+300
+>>> remainder 206 6
+2
+>>> remainder 21762 -9246
+3270
+>>> remainder -174 -133
+-41
+>>> remainder -9717 21637
+-9717
+>>> remainder -15 83
+-15
+>>> remainder 31563 -15941
+15622
+>>> remainder 193 141
+52
+>>> remainder 2532 -31400
+2532
+>>> remainder 40 -4
+0
+>>> remainder 8233 2720
+73
+>>> remainder 185 213
+185
+>>> remainder -15842 15818
+-24
+>>> remainder 188 195
+188
+>>> remainder 31402 21403
+9999
+>>> remainder -66 -149
+-66
+>>> remainder 884 -13603
+884
+>>> remainder -65 238
+-65
+>>> remainder 1352 -7846
+1352
+>>> remainder -177 62
+-53
+>>> remainder 32703 -30680
+2023
+>>> remainder 201 67
+0
+>>> remainder 4180 28531
+4180
+>>> remainder 211 -101
+9
+>>> remainder 7213 22126
+7213
+>>> remainder 89 -195
+89
+>>> remainder 2673 25750
+2673
+>>> remainder 26 -156
+26
+>>> remainder 27489 -2165
+1509
+>>> remainder -28 -117
+-28
+>>> remainder 10316 1364
+768
+>>> remainder -125 -10
+-5
+>>> remainder 30169 -23699
+6470
+>>> remainder -189 -216
+-189
+>>> remainder 7247 -13465
+7247
+>>> remainder 31 -210
+31
+>>> remainder 4464 -7332
+4464
+>>> remainder 0 144
+0
+>>> remainder -11105 -8528
+-2577
+>>> remainder -167 111
+-56
+>>> remainder 19714 14788
+4926
+>>> remainder 9 153
+9
+>>> remainder 13331 29334
+13331
+>>> remainder -6 48
+-6
+>>> remainder 1103 8681
+1103
+>>> remainder 127 -146
+127
+>>> neg -32768
+trap: overflow
+>>> neg -32767
+32767
+>>> neg -2
+2
+>>> neg -1
+1
+>>> neg 0
+0
+>>> neg 1
+-1
+>>> neg 2
+-2
+>>> neg 32766
+-32766
+>>> neg 32767
+-32767
+>>> un -32768
+(32767, 32768, -32768)
+>>> un -32767
+(32766, 32767, 32767)
+>>> un -2
+(1, 2, 2)
+>>> un -1
+(0, 1, 1)
+>>> un 0
+(-1, 0, 0)
+>>> un 1
+(-2, 1, -1)
+>>> un 2
+(-3, 2, -2)
+>>> un 32766
+(-32767, 32766, -32766)
+>>> un 32767
+(-32768, 32767, -32767)
+>>> shl -32768 0
+-32768
+>>> shl -32768 1
+0
+>>> shl -32768 15
+0
+>>> shl -32768 16
+trap: shift amount out of range
+>>> shl -32768 255
+trap: shift amount out of range
+>>> shl -32767 0
+-32767
+>>> shl -32767 1
+2
+>>> shl -32767 15
+-32768
+>>> shl -32767 16
+trap: shift amount out of range
+>>> shl -32767 255
+trap: shift amount out of range
+>>> shl -2 0
+-2
+>>> shl -2 1
+-4
+>>> shl -2 15
+0
+>>> shl -2 16
+trap: shift amount out of range
+>>> shl -2 255
+trap: shift amount out of range
+>>> shl -1 0
+-1
+>>> shl -1 1
+-2
+>>> shl -1 15
+-32768
+>>> shl -1 16
+trap: shift amount out of range
+>>> shl -1 255
+trap: shift amount out of range
+>>> shl 0 0
+0
+>>> shl 0 1
+0
+>>> shl 0 15
+0
+>>> shl 0 16
+trap: shift amount out of range
+>>> shl 0 255
+trap: shift amount out of range
+>>> shl 1 0
+1
+>>> shl 1 1
+2
+>>> shl 1 15
+-32768
+>>> shl 1 16
+trap: shift amount out of range
+>>> shl 1 255
+trap: shift amount out of range
+>>> shl 2 0
+2
+>>> shl 2 1
+4
+>>> shl 2 15
+0
+>>> shl 2 16
+trap: shift amount out of range
+>>> shl 2 255
+trap: shift amount out of range
+>>> shl 32766 0
+32766
+>>> shl 32766 1
+-4
+>>> shl 32766 15
+0
+>>> shl 32766 16
+trap: shift amount out of range
+>>> shl 32766 255
+trap: shift amount out of range
+>>> shl 32767 0
+32767
+>>> shl 32767 1
+-2
+>>> shl 32767 15
+-32768
+>>> shl 32767 16
+trap: shift amount out of range
+>>> shl 32767 255
+trap: shift amount out of range
+>>> shr -32768 0
+-32768
+>>> shr -32768 1
+-16384
+>>> shr -32768 15
+-1
+>>> shr -32768 16
+trap: shift amount out of range
+>>> shr -32768 255
+trap: shift amount out of range
+>>> shr -32767 0
+-32767
+>>> shr -32767 1
+-16384
+>>> shr -32767 15
+-1
+>>> shr -32767 16
+trap: shift amount out of range
+>>> shr -32767 255
+trap: shift amount out of range
+>>> shr -2 0
+-2
+>>> shr -2 1
+-1
+>>> shr -2 15
+-1
+>>> shr -2 16
+trap: shift amount out of range
+>>> shr -2 255
+trap: shift amount out of range
+>>> shr -1 0
+-1
+>>> shr -1 1
+-1
+>>> shr -1 15
+-1
+>>> shr -1 16
+trap: shift amount out of range
+>>> shr -1 255
+trap: shift amount out of range
+>>> shr 0 0
+0
+>>> shr 0 1
+0
+>>> shr 0 15
+0
+>>> shr 0 16
+trap: shift amount out of range
+>>> shr 0 255
+trap: shift amount out of range
+>>> shr 1 0
+1
+>>> shr 1 1
+0
+>>> shr 1 15
+0
+>>> shr 1 16
+trap: shift amount out of range
+>>> shr 1 255
+trap: shift amount out of range
+>>> shr 2 0
+2
+>>> shr 2 1
+1
+>>> shr 2 15
+0
+>>> shr 2 16
+trap: shift amount out of range
+>>> shr 2 255
+trap: shift amount out of range
+>>> shr 32766 0
+32766
+>>> shr 32766 1
+16383
+>>> shr 32766 15
+0
+>>> shr 32766 16
+trap: shift amount out of range
+>>> shr 32766 255
+trap: shift amount out of range
+>>> shr 32767 0
+32767
+>>> shr 32767 1
+16383
+>>> shr 32767 15
+0
+>>> shr 32767 16
+trap: shift amount out of range
+>>> shr 32767 255
+trap: shift amount out of range
+>>> shrConst -32768
+(-16384, -1, -32768)
+>>> shrConst -32767
+(-16384, -1, -32767)
+>>> shrConst -2
+(-1, -1, -2)
+>>> shrConst -1
+(-1, -1, -1)
+>>> shrConst 0
+(0, 0, 0)
+>>> shrConst 1
+(0, 0, 1)
+>>> shrConst 2
+(1, 0, 2)
+>>> shrConst 32766
+(16383, 0, 32766)
+>>> shrConst 32767
+(16383, 0, 32767)
+>>> hi -32768 -32768
+16384
+>>> hi -32768 -32767
+16383
+>>> hi -32768 -2
+1
+>>> hi -32768 -1
+0
+>>> hi -32768 0
+0
+>>> hi -32768 1
+-1
+>>> hi -32768 2
+-1
+>>> hi -32768 32766
+-16383
+>>> hi -32768 32767
+-16384
+>>> hi -32767 -32768
+16383
+>>> hi -32767 -32767
+16383
+>>> hi -32767 -2
+0
+>>> hi -32767 -1
+0
+>>> hi -32767 0
+0
+>>> hi -32767 1
+-1
+>>> hi -32767 2
+-1
+>>> hi -32767 32766
+-16383
+>>> hi -32767 32767
+-16384
+>>> hi -2 -32768
+1
+>>> hi -2 -32767
+0
+>>> hi -2 -2
+0
+>>> hi -2 -1
+0
+>>> hi -2 0
+0
+>>> hi -2 1
+-1
+>>> hi -2 2
+-1
+>>> hi -2 32766
+-1
+>>> hi -2 32767
+-1
+>>> hi -1 -32768
+0
+>>> hi -1 -32767
+0
+>>> hi -1 -2
+0
+>>> hi -1 -1
+0
+>>> hi -1 0
+0
+>>> hi -1 1
+-1
+>>> hi -1 2
+-1
+>>> hi -1 32766
+-1
+>>> hi -1 32767
+-1
+>>> hi 0 -32768
+0
+>>> hi 0 -32767
+0
+>>> hi 0 -2
+0
+>>> hi 0 -1
+0
+>>> hi 0 0
+0
+>>> hi 0 1
+0
+>>> hi 0 2
+0
+>>> hi 0 32766
+0
+>>> hi 0 32767
+0
+>>> hi 1 -32768
+-1
+>>> hi 1 -32767
+-1
+>>> hi 1 -2
+-1
+>>> hi 1 -1
+-1
+>>> hi 1 0
+0
+>>> hi 1 1
+0
+>>> hi 1 2
+0
+>>> hi 1 32766
+0
+>>> hi 1 32767
+0
+>>> hi 2 -32768
+-1
+>>> hi 2 -32767
+-1
+>>> hi 2 -2
+-1
+>>> hi 2 -1
+-1
+>>> hi 2 0
+0
+>>> hi 2 1
+0
+>>> hi 2 2
+0
+>>> hi 2 32766
+0
+>>> hi 2 32767
+0
+>>> hi 32766 -32768
+-16383
+>>> hi 32766 -32767
+-16383
+>>> hi 32766 -2
+-1
+>>> hi 32766 -1
+-1
+>>> hi 32766 0
+0
+>>> hi 32766 1
+0
+>>> hi 32766 2
+0
+>>> hi 32766 32766
+16382
+>>> hi 32766 32767
+16382
+>>> hi 32767 -32768
+-16384
+>>> hi 32767 -32767
+-16384
+>>> hi 32767 -2
+-1
+>>> hi 32767 -1
+-1
+>>> hi 32767 0
+0
+>>> hi 32767 1
+0
+>>> hi 32767 2
+0
+>>> hi 32767 32766
+16382
+>>> hi 32767 32767
+16383
+>>> hi -12491 13748
+-2621
+>>> hi -201 -112
+0
+>>> hi -20892 -21008
+6697
+>>> hi -125 74
+-1
+>>> hi -31092 18503
+-8779
+>>> hi 232 -101
+-1
+>>> hi 15472 4635
+1094
+>>> hi -72 5
+-1
+>>> hi 5793 -28292
+-2501
+>>> hi -14 99
+-1
+>>> hi 29512 30365
+13673
+>>> hi 210 255
+0
+>>> hi 28857 29004
+12771
+>>> hi -120 -208
+0
+>>> hi -23600 -2001
+720
+>>> hi -181 -225
+0
+>>> hi -13323 18779
+-3818
+>>> hi -127 -200
+0
+>>> hi -2566 9279
+-364
+>>> hi 203 64
+0
+>>> hi 9694 11249
+1663
+>>> hi 21 -69
+-1
+>>> hi -2225 -19268
+654
+>>> hi 168 123
+0
+>>> hi 3749 -8170
+-468
+>>> hi 36 -84
+-1
+>>> hi -21620 -24835
+8192
+>>> hi -198 -73
+0
+>>> hi -22215 225
+-77
+>>> hi 199 -203
+-1
+>>> hi 25749 -26315
+-10340
+>>> hi -64 53
+-1
+>>> hi -9309 12800
+-1819
+>>> hi 30 115
+0
+>>> hi -2660 29230
+-1187
+>>> hi 224 -21
+-1
+>>> hi -11789 -20499
+3687
+>>> hi 27 -158
+-1
+>>> hi 21931 7952
+2661
+>>> hi 133 195
+0
+>>> wide -32768 -32768
+1073741824
+>>> wide -32768 -32767
+1073709056
+>>> wide -32768 -2
+65536
+>>> wide -32768 -1
+32768
+>>> wide -32768 0
+0
+>>> wide -32768 1
+-32768
+>>> wide -32768 2
+-65536
+>>> wide -32768 32766
+-1073676288
+>>> wide -32768 32767
+-1073709056
+>>> wide -32767 -32768
+1073709056
+>>> wide -32767 -32767
+1073676289
+>>> wide -32767 -2
+65534
+>>> wide -32767 -1
+32767
+>>> wide -32767 0
+0
+>>> wide -32767 1
+-32767
+>>> wide -32767 2
+-65534
+>>> wide -32767 32766
+-1073643522
+>>> wide -32767 32767
+-1073676289
+>>> wide -2 -32768
+65536
+>>> wide -2 -32767
+65534
+>>> wide -2 -2
+4
+>>> wide -2 -1
+2
+>>> wide -2 0
+0
+>>> wide -2 1
+-2
+>>> wide -2 2
+-4
+>>> wide -2 32766
+-65532
+>>> wide -2 32767
+-65534
+>>> wide -1 -32768
+32768
+>>> wide -1 -32767
+32767
+>>> wide -1 -2
+2
+>>> wide -1 -1
+1
+>>> wide -1 0
+0
+>>> wide -1 1
+-1
+>>> wide -1 2
+-2
+>>> wide -1 32766
+-32766
+>>> wide -1 32767
+-32767
+>>> wide 0 -32768
+0
+>>> wide 0 -32767
+0
+>>> wide 0 -2
+0
+>>> wide 0 -1
+0
+>>> wide 0 0
+0
+>>> wide 0 1
+0
+>>> wide 0 2
+0
+>>> wide 0 32766
+0
+>>> wide 0 32767
+0
+>>> wide 1 -32768
+-32768
+>>> wide 1 -32767
+-32767
+>>> wide 1 -2
+-2
+>>> wide 1 -1
+-1
+>>> wide 1 0
+0
+>>> wide 1 1
+1
+>>> wide 1 2
+2
+>>> wide 1 32766
+32766
+>>> wide 1 32767
+32767
+>>> wide 2 -32768
+-65536
+>>> wide 2 -32767
+-65534
+>>> wide 2 -2
+-4
+>>> wide 2 -1
+-2
+>>> wide 2 0
+0
+>>> wide 2 1
+2
+>>> wide 2 2
+4
+>>> wide 2 32766
+65532
+>>> wide 2 32767
+65534
+>>> wide 32766 -32768
+-1073676288
+>>> wide 32766 -32767
+-1073643522
+>>> wide 32766 -2
+-65532
+>>> wide 32766 -1
+-32766
+>>> wide 32766 0
+0
+>>> wide 32766 1
+32766
+>>> wide 32766 2
+65532
+>>> wide 32766 32766
+1073610756
+>>> wide 32766 32767
+1073643522
+>>> wide 32767 -32768
+-1073709056
+>>> wide 32767 -32767
+-1073676289
+>>> wide 32767 -2
+-65534
+>>> wide 32767 -1
+-32767
+>>> wide 32767 0
+0
+>>> wide 32767 1
+32767
+>>> wide 32767 2
+65534
+>>> wide 32767 32766
+1073643522
+>>> wide 32767 32767
+1073676289
+>>> wide -12491 13748
+-171726268
+>>> wide -201 -112
+22512
+>>> wide -20892 -21008
+438899136
+>>> wide -125 74
+-9250
+>>> wide -31092 18503
+-575295276
+>>> wide 232 -101
+-23432
+>>> wide 15472 4635
+71712720
+>>> wide -72 5
+-360
+>>> wide 5793 -28292
+-163895556
+>>> wide -14 99
+-1386
+>>> wide 29512 30365
+896131880
+>>> wide 210 255
+53550
+>>> wide 28857 29004
+836968428
+>>> wide -120 -208
+24960
+>>> wide -23600 -2001
+47223600
+>>> wide -181 -225
+40725
+>>> wide -13323 18779
+-250192617
+>>> wide -127 -200
+25400
+>>> wide -2566 9279
+-23809914
+>>> wide 203 64
+12992
+>>> wide 9694 11249
+109047806
+>>> wide 21 -69
+-1449
+>>> wide -2225 -19268
+42871300
+>>> wide 168 123
+20664
+>>> wide 3749 -8170
+-30629330
+>>> wide 36 -84
+-3024
+>>> wide -21620 -24835
+536932700
+>>> wide -198 -73
+14454
+>>> wide -22215 225
+-4998375
+>>> wide 199 -203
+-40397
+>>> wide 25749 -26315
+-677584935
+>>> wide -64 53
+-3392
+>>> wide -9309 12800
+-119155200
+>>> wide 30 115
+3450
+>>> wide -2660 29230
+-77751800
+>>> wide 224 -21
+-4704
+>>> wide -11789 -20499
+241662711
+>>> wide 27 -158
+-4266
+>>> wide 21931 7952
+174395312
+>>> wide 133 195
+25935
+>>> lits
+(-32768, 32767, -1, -1)

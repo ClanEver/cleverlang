@@ -1,0 +1,2 @@
+// `toT` is lossless only: I64 does not fit I32 (SPEC-v2 §2.1); use `truncI32` or `checkedI32`.
+export fun f(a: I64): I32 = a.toI32()

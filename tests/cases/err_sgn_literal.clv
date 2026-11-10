@@ -1,0 +1,2 @@
+// A literal outside its signed type's range is a compile error (SPEC-v2 §2.1).
+export fun f(): I8 = 128

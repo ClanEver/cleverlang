@@ -1,0 +1,2 @@
+// Mixed signed and unsigned operands are a compile error (SPEC-v2 §2.1): convert explicitly.
+export fun f(a: I64, b: U64): I64 = a + b

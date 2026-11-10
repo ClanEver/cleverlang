@@ -1,0 +1,2 @@
+// The most negative I8 is -128; -129 does not fit (SPEC-v2 §2.1).
+export fun f(): I8 = -129i8

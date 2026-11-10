@@ -1,0 +1,2 @@
+// `toT` is lossless only: a negative I32 has no U64 value (SPEC-v2 §2.1).
+export fun f(a: I32): U64 = a.toU64()

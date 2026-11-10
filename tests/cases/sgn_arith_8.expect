@@ -1,0 +1,4654 @@
+>>> wrap -128 -128
+(0, 0, 0, -128, -128, 0)
+>>> wrap -128 -127
+(1, -1, -128, -128, -127, 1)
+>>> wrap -128 -2
+(126, -126, 0, -128, -2, 126)
+>>> wrap -128 -1
+(127, -127, -128, -128, -1, 127)
+>>> wrap -128 0
+(-128, -128, 0, 0, -128, -128)
+>>> wrap -128 1
+(-127, 127, -128, 0, -127, -127)
+>>> wrap -128 2
+(-126, 126, 0, 0, -126, -126)
+>>> wrap -128 126
+(-2, 2, 0, 0, -2, -2)
+>>> wrap -128 127
+(-1, 1, -128, 0, -1, -1)
+>>> wrap -127 -128
+(1, 1, -128, -128, -127, 1)
+>>> wrap -127 -127
+(2, 0, 1, -127, -127, 0)
+>>> wrap -127 -2
+(127, -125, -2, -128, -1, 127)
+>>> wrap -127 -1
+(-128, -126, 127, -127, -1, 126)
+>>> wrap -127 0
+(-127, -127, 0, 0, -127, -127)
+>>> wrap -127 1
+(-126, -128, -127, 1, -127, -128)
+>>> wrap -127 2
+(-125, 127, 2, 0, -125, -125)
+>>> wrap -127 126
+(-1, 3, 126, 0, -1, -1)
+>>> wrap -127 127
+(0, 2, -1, 1, -1, -2)
+>>> wrap -2 -128
+(126, 126, 0, -128, -2, 126)
+>>> wrap -2 -127
+(127, 125, -2, -128, -1, 127)
+>>> wrap -2 -2
+(-4, 0, 4, -2, -2, 0)
+>>> wrap -2 -1
+(-3, -1, 2, -2, -1, 1)
+>>> wrap -2 0
+(-2, -2, 0, 0, -2, -2)
+>>> wrap -2 1
+(-1, -3, -2, 0, -1, -1)
+>>> wrap -2 2
+(0, -4, -4, 2, -2, -4)
+>>> wrap -2 126
+(124, -128, 4, 126, -2, -128)
+>>> wrap -2 127
+(125, 127, 2, 126, -1, -127)
+>>> wrap -1 -128
+(127, 127, -128, -128, -1, 127)
+>>> wrap -1 -127
+(-128, 126, 127, -127, -1, 126)
+>>> wrap -1 -2
+(-3, 1, 2, -2, -1, 1)
+>>> wrap -1 -1
+(-2, 0, 1, -1, -1, 0)
+>>> wrap -1 0
+(-1, -1, 0, 0, -1, -1)
+>>> wrap -1 1
+(0, -2, -1, 1, -1, -2)
+>>> wrap -1 2
+(1, -3, -2, 2, -1, -3)
+>>> wrap -1 126
+(125, -127, -126, 126, -1, -127)
+>>> wrap -1 127
+(126, -128, -127, 127, -1, -128)
+>>> wrap 0 -128
+(-128, -128, 0, 0, -128, -128)
+>>> wrap 0 -127
+(-127, 127, 0, 0, -127, -127)
+>>> wrap 0 -2
+(-2, 2, 0, 0, -2, -2)
+>>> wrap 0 -1
+(-1, 1, 0, 0, -1, -1)
+>>> wrap 0 0
+(0, 0, 0, 0, 0, 0)
+>>> wrap 0 1
+(1, -1, 0, 0, 1, 1)
+>>> wrap 0 2
+(2, -2, 0, 0, 2, 2)
+>>> wrap 0 126
+(126, -126, 0, 0, 126, 126)
+>>> wrap 0 127
+(127, -127, 0, 0, 127, 127)
+>>> wrap 1 -128
+(-127, -127, -128, 0, -127, -127)
+>>> wrap 1 -127
+(-126, -128, -127, 1, -127, -128)
+>>> wrap 1 -2
+(-1, 3, -2, 0, -1, -1)
+>>> wrap 1 -1
+(0, 2, -1, 1, -1, -2)
+>>> wrap 1 0
+(1, 1, 0, 0, 1, 1)
+>>> wrap 1 1
+(2, 0, 1, 1, 1, 0)
+>>> wrap 1 2
+(3, -1, 2, 0, 3, 3)
+>>> wrap 1 126
+(127, -125, 126, 0, 127, 127)
+>>> wrap 1 127
+(-128, -126, 127, 1, 127, 126)
+>>> wrap 2 -128
+(-126, -126, 0, 0, -126, -126)
+>>> wrap 2 -127
+(-125, -127, 2, 0, -125, -125)
+>>> wrap 2 -2
+(0, 4, -4, 2, -2, -4)
+>>> wrap 2 -1
+(1, 3, -2, 2, -1, -3)
+>>> wrap 2 0
+(2, 2, 0, 0, 2, 2)
+>>> wrap 2 1
+(3, 1, 2, 0, 3, 3)
+>>> wrap 2 2
+(4, 0, 4, 2, 2, 0)
+>>> wrap 2 126
+(-128, -124, -4, 2, 126, 124)
+>>> wrap 2 127
+(-127, -125, -2, 2, 127, 125)
+>>> wrap 126 -128
+(-2, -2, 0, 0, -2, -2)
+>>> wrap 126 -127
+(-1, -3, 126, 0, -1, -1)
+>>> wrap 126 -2
+(124, -128, 4, 126, -2, -128)
+>>> wrap 126 -1
+(125, 127, -126, 126, -1, -127)
+>>> wrap 126 0
+(126, 126, 0, 0, 126, 126)
+>>> wrap 126 1
+(127, 125, 126, 0, 127, 127)
+>>> wrap 126 2
+(-128, 124, -4, 2, 126, 124)
+>>> wrap 126 126
+(-4, 0, 4, 126, 126, 0)
+>>> wrap 126 127
+(-3, -1, -126, 126, 127, 1)
+>>> wrap 127 -128
+(-1, -1, -128, 0, -1, -1)
+>>> wrap 127 -127
+(0, -2, -1, 1, -1, -2)
+>>> wrap 127 -2
+(125, -127, 2, 126, -1, -127)
+>>> wrap 127 -1
+(126, -128, -127, 127, -1, -128)
+>>> wrap 127 0
+(127, 127, 0, 0, 127, 127)
+>>> wrap 127 1
+(-128, 126, 127, 1, 127, 126)
+>>> wrap 127 2
+(-127, 125, -2, 2, 127, 125)
+>>> wrap 127 126
+(-3, 1, -126, 126, 127, 1)
+>>> wrap 127 127
+(-2, 0, 1, 127, 127, 0)
+>>> wrap 35 50
+(85, -15, -42, 34, 51, 17)
+>>> wrap -5 10
+(5, -15, -50, 10, -5, -15)
+>>> wrap -119 4
+(-115, -123, 36, 0, -115, -115)
+>>> wrap -3 11
+(8, -14, -33, 9, -1, -10)
+>>> wrap -43 -67
+(-110, 24, 65, -107, -3, 104)
+>>> wrap -1 2
+(1, -3, -2, 2, -1, -3)
+>>> wrap 71 -36
+(35, 107, 4, 68, -33, -101)
+>>> wrap -8 9
+(1, -17, -72, 8, -7, -15)
+>>> wrap -119 93
+(-26, 44, -59, 9, -35, -44)
+>>> wrap -6 -11
+(-17, 5, 66, -16, -1, 15)
+>>> wrap -88 48
+(-40, 120, -128, 32, -72, -104)
+>>> wrap -11 -2
+(-13, -9, 22, -12, -1, 11)
+>>> wrap -25 26
+(1, -51, 118, 2, -1, -3)
+>>> wrap 5 -7
+(-2, 12, -35, 1, -3, -4)
+>>> wrap 76 -10
+(66, 86, 8, 68, -2, -70)
+>>> wrap -8 6
+(-2, -14, -48, 0, -2, -2)
+>>> wrap -40 70
+(30, -110, 16, 64, -34, -98)
+>>> wrap 10 -7
+(3, 17, -70, 8, -5, -13)
+>>> wrap 57 -89
+(-32, -110, 47, 33, -65, -98)
+>>> wrap 13 13
+(26, 0, -87, 13, 13, 0)
+>>> wrap 4 103
+(107, -99, -100, 4, 103, 99)
+>>> wrap -1 10
+(9, -11, -10, 10, -1, -11)
+>>> wrap -82 56
+(-26, 118, 16, 40, -66, -106)
+>>> wrap 2 -8
+(-6, 10, -16, 0, -6, -6)
+>>> wrap 115 -12
+(103, 127, -100, 112, -9, -121)
+>>> wrap 1 8
+(9, -7, 8, 0, 9, 9)
+>>> wrap -55 -114
+(87, 59, 126, -120, -49, 71)
+>>> wrap 1 15
+(16, -14, 15, 1, 15, 14)
+>>> wrap 63 57
+(120, 6, 7, 57, 63, 6)
+>>> wrap 1 2
+(3, -1, 2, 0, 3, 3)
+>>> wrap 56 -15
+(41, 71, -72, 48, -7, -55)
+>>> wrap 10 -14
+(-4, 24, 116, 2, -6, -8)
+>>> wrap 71 21
+(92, 50, -45, 5, 87, 82)
+>>> wrap 3 8
+(11, -5, 24, 0, 11, 11)
+>>> wrap 54 32
+(86, 22, -64, 32, 54, 22)
+>>> wrap -6 -4
+(-10, -2, 24, -8, -2, 6)
+>>> wrap -108 -10
+(-118, -98, 56, -108, -10, 98)
+>>> wrap -10 -13
+(-23, 3, -126, -14, -9, 5)
+>>> wrap 123 -48
+(75, -85, -16, 80, -5, -85)
+>>> wrap 0 2
+(2, -2, 0, 0, 2, 2)
+>>> wrap 44 -122
+(-78, -90, 8, 4, -82, -86)
+>>> wrap -15 -2
+(-17, -13, 30, -16, -1, 15)
+>>> wrap 85 120
+(-51, -35, -40, 80, 125, 45)
+>>> wrap -13 -14
+(-27, 1, -74, -14, -13, 1)
+>>> wrap -97 81
+(-16, 78, 79, 17, -33, -50)
+>>> wrap 11 -14
+(-3, 25, 102, 2, -5, -7)
+>>> wrap 21 64
+(85, -43, 64, 0, 85, 85)
+>>> wrap 7 6
+(13, 1, 42, 6, 7, 1)
+>>> wrap -11 3
+(-8, -14, -33, 1, -9, -10)
+>>> wrap 4 7
+(11, -3, 28, 4, 7, 3)
+>>> wrap -24 3
+(-21, -27, -72, 0, -21, -21)
+>>> wrap -2 -11
+(-13, 9, 22, -12, -1, 11)
+>>> wrap 82 112
+(-62, -30, -32, 80, 114, 34)
+>>> wrap -15 13
+(-2, -28, 61, 1, -3, -4)
+>>> wrap 65 -101
+(-36, -90, 91, 1, -37, -38)
+>>> wrap 12 -13
+(-1, 25, 100, 0, -1, -1)
+>>> wrap -44 76
+(32, -120, -16, 68, -36, -104)
+>>> wrap -10 1
+(-9, -11, -10, 0, -9, -9)
+>>> wrap 21 -50
+(-29, 71, -26, 4, -33, -37)
+>>> wrap 3 -5
+(-2, 8, -15, 3, -5, -8)
+>>> wrap -53 -39
+(-92, -14, 19, -55, -37, 18)
+>>> wrap 15 -16
+(-1, 31, 16, 0, -1, -1)
+>>> wrap 32 -49
+(-17, 81, -32, 0, -17, -17)
+>>> wrap 9 4
+(13, 5, 36, 0, 13, 13)
+>>> wrap -21 70
+(49, -91, 66, 66, -17, -83)
+>>> wrap 9 -4
+(5, 13, -36, 8, -3, -11)
+>>> wrap -27 -60
+(-87, 33, 84, -60, -27, 33)
+>>> wrap 6 10
+(16, -4, 60, 2, 14, 12)
+>>> wrap 16 115
+(-125, -99, 48, 16, 115, 99)
+>>> wrap 11 8
+(19, 3, 88, 8, 11, 3)
+>>> wrap -115 19
+(-96, 122, 119, 1, -97, -98)
+>>> wrap -5 5
+(0, -10, -25, 1, -1, -2)
+>>> wrap 2 71
+(73, -69, -114, 2, 71, 69)
+>>> wrap -8 -1
+(-9, -7, 8, -8, -1, 7)
+>>> wrap 17 -4
+(13, 21, -68, 16, -3, -19)
+>>> wrap 10 -14
+(-4, 24, 116, 2, -6, -8)
+>>> wrap 84 35
+(119, 49, 124, 0, 119, 119)
+>>> wrap 5 5
+(10, 0, 25, 5, 5, 0)
+>>> wrap -83 -11
+(-94, -72, -111, -91, -3, 88)
+>>> wrap 5 11
+(16, -6, 55, 1, 15, 14)
+>>> wrap 122 -114
+(8, -20, -84, 10, -2, -12)
+>>> wrap 0 4
+(4, -4, 0, 0, 4, 4)
+>>> wrap -120 -107
+(29, -13, 40, -128, -99, 29)
+>>> wrap 9 8
+(17, 1, 72, 8, 9, 1)
+>>> wrap 42 -77
+(-35, 119, 94, 34, -69, -103)
+>>> wrap -1 11
+(10, -12, -11, 11, -1, -12)
+>>> wrap 3 -102
+(-99, 105, -50, 2, -101, -103)
+>>> wrap 8 11
+(19, -3, 88, 8, 11, 3)
+>>> wrap 79 69
+(-108, 10, 75, 69, 79, 10)
+>>> wrap 15 4
+(19, 11, 60, 4, 15, 11)
+>>> wrap -48 -116
+(92, 68, -64, -128, -36, 92)
+>>> wrap 6 15
+(21, -9, 90, 6, 15, 9)
+>>> wrap 13 62
+(75, -49, 38, 12, 63, 51)
+>>> wrap 2 3
+(5, -1, 6, 2, 3, 1)
+>>> wrap -93 -48
+(115, -45, 112, -128, -13, 115)
+>>> wrap 14 14
+(28, 0, -60, 14, 14, 0)
+>>> wrap -1 13
+(12, -14, -13, 13, -1, -14)
+>>> wrap -14 -5
+(-19, -9, 70, -14, -5, 9)
+>>> wrap -23 87
+(64, -110, 47, 65, -1, -66)
+>>> wrap 15 -15
+(0, 30, 31, 1, -1, -2)
+>>> wrap -44 57
+(13, -101, 52, 16, -3, -19)
+>>> wrap -8 -15
+(-23, 7, 120, -16, -7, 9)
+>>> wrap 120 -21
+(99, -115, 40, 104, -5, -109)
+>>> wrap -9 11
+(2, -20, -99, 3, -1, -4)
+>>> wrap 52 -78
+(-26, -126, 40, 48, -74, -122)
+>>> wrap 6 -4
+(2, 10, -24, 4, -2, -6)
+>>> wrap -128 29
+(-99, 99, -128, 0, -99, -99)
+>>> wrap -14 3
+(-11, -17, -42, 2, -13, -15)
+>>> wrap 104 2
+(106, 102, -48, 0, 106, 106)
+>>> wrap 10 -1
+(9, 11, -10, 10, -1, -11)
+>>> wrap -65 -23
+(-88, -42, -41, -87, -1, 86)
+>>> wrap 12 0
+(12, 12, 0, 0, 12, 12)
+>>> wrap -46 -127
+(83, 81, -46, -128, -45, 83)
+>>> wrap -14 12
+(-2, -26, 88, 0, -2, -2)
+>>> wrap 106 -78
+(28, -72, -76, 34, -6, -40)
+>>> wrap 1 -3
+(-2, 4, -3, 1, -3, -4)
+>>> wrap -102 -60
+(94, -42, -24, -128, -34, 94)
+>>> wrap -2 -6
+(-8, 4, 12, -6, -2, 4)
+>>> wrap -57 -23
+(-80, -34, 31, -63, -17, 46)
+>>> wrap 7 -4
+(3, 11, -28, 4, -1, -5)
+>>> wrap -68 2
+(-66, -70, 120, 0, -66, -66)
+>>> wrap 9 7
+(16, 2, 63, 1, 15, 14)
+>>> wrap 119 24
+(-113, 95, 40, 16, 127, 111)
+>>> wrap 13 -7
+(6, 20, -91, 9, -3, -12)
+>>> wrap -126 25
+(-101, 105, -78, 0, -101, -101)
+>>> wrap -9 -5
+(-14, -4, 45, -13, -1, 12)
+>>> wrap 114 68
+(-74, 46, 72, 64, 118, 54)
+>>> wrap -1 -3
+(-4, 2, 3, -3, -1, 2)
+>>> wrap -10 92
+(82, -102, 104, 84, -2, -86)
+>>> wrap 9 -16
+(-7, 25, 112, 0, -7, -7)
+>>> wrap 126 92
+(-38, 34, 72, 92, 126, 34)
+>>> wrap 11 -10
+(1, 21, -110, 2, -1, -3)
+>>> wrap -117 65
+(-52, 74, 75, 1, -53, -54)
+>>> wrap 12 -5
+(7, 17, -60, 8, -1, -9)
+>>> wrap 70 125
+(-61, -55, 46, 68, 127, 59)
+>>> wrap -4 -12
+(-16, 8, 48, -12, -4, 8)
+>>> wrap -99 92
+(-7, 65, 108, 28, -35, -63)
+>>> wrap 1 4
+(5, -3, 4, 0, 5, 5)
+>>> wrap -7 -73
+(-80, 66, -1, -79, -1, 78)
+>>> wrap -12 1
+(-11, -13, -12, 0, -11, -11)
+>>> wrap -123 27
+(-96, 106, 7, 1, -97, -98)
+>>> wrap 8 8
+(16, 0, 64, 8, 8, 0)
+>>> wrap -87 96
+(9, 73, 96, 32, -23, -55)
+>>> wrap -5 1
+(-4, -6, -5, 1, -5, -6)
+>>> wrap -91 -20
+(-111, -71, 28, -92, -19, 73)
+>>> wrap -6 3
+(-3, -9, -18, 2, -5, -7)
+>>> wrap 57 -67
+(-10, 124, 21, 57, -67, -124)
+>>> wrap 8 -11
+(-3, 19, -88, 0, -3, -3)
+>>> wrap 74 58
+(-124, 16, -60, 10, 122, 112)
+>>> wrap 14 8
+(22, 6, 112, 8, 14, 6)
+>>> wrap -64 102
+(38, 90, -128, 64, -26, -90)
+>>> wrap -9 -10
+(-19, 1, 90, -10, -9, 1)
+>>> wrap 77 117
+(-62, -40, 49, 69, 125, 56)
+>>> wrap -9 -12
+(-21, 3, 108, -12, -9, 3)
+>>> wrap 70 83
+(-103, -13, -78, 66, 87, 21)
+>>> wrap -9 -12
+(-21, 3, 108, -12, -9, 3)
+>>> wrap -125 -8
+(123, -117, -24, -128, -5, 123)
+>>> wrap 15 -14
+(1, 29, 46, 2, -1, -3)
+>>> wrap -31 -107
+(118, 76, -11, -127, -11, 116)
+>>> wrap -9 8
+(-1, -17, -72, 0, -1, -1)
+>>> wrap 96 -73
+(23, -87, -96, 32, -9, -41)
+>>> wrap -11 -16
+(-27, 5, -80, -16, -11, 5)
+>>> wrap -77 18
+(-59, -95, -106, 18, -77, -95)
+>>> wrap -5 4
+(-1, -9, -20, 0, -1, -1)
+>>> wrap 85 -112
+(-27, -59, -48, 16, -43, -59)
+>>> wrap 1 -16
+(-15, 17, -16, 0, -15, -15)
+>>> wrap 105 36
+(-115, 69, -60, 32, 109, 77)
+>>> wrap 0 13
+(13, -13, 0, 0, 13, 13)
+>>> wrap 72 -126
+(-54, -58, -112, 0, -54, -54)
+>>> wrap -2 9
+(7, -11, -18, 8, -1, -9)
+>>> wrap 84 -53
+(31, -119, -100, 64, -33, -97)
+>>> wrap -2 -11
+(-13, 9, 22, -12, -1, 11)
+>>> wrap 83 28
+(111, 55, 20, 16, 95, 79)
+>>> wrap 14 5
+(19, 9, 70, 4, 15, 11)
+>>> wrap 27 35
+(62, -8, -79, 3, 59, 56)
+>>> wrap -13 15
+(2, -28, 61, 3, -1, -4)
+>>> wrap -37 48
+(11, -85, 16, 16, -5, -21)
+>>> wrap 14 11
+(25, 3, -102, 10, 15, 5)
+>>> wrap 57 -61
+(-4, 118, 107, 1, -5, -6)
+>>> wrap -6 -10
+(-16, 4, 60, -14, -2, 12)
+>>> wrap -107 -119
+(30, 12, -67, -127, -99, 28)
+>>> wrap -4 -5
+(-9, 1, 20, -8, -1, 7)
+>>> wrap -109 -125
+(22, 16, 57, -125, -109, 16)
+>>> wrap -2 2
+(0, -4, -4, 2, -2, -4)
+>>> wrap -115 -79
+(62, -36, 125, -127, -67, 60)
+>>> wrap -13 -15
+(-28, 2, -61, -15, -13, 2)
+>>> wrap -54 86
+(32, 116, -36, 66, -34, -100)
+>>> wrap 14 2
+(16, 12, 28, 2, 14, 12)
+>>> wrap -42 -43
+(-85, 1, 14, -44, -41, 3)
+>>> wrap -3 -4
+(-7, 1, 12, -4, -3, 1)
+>>> wrap 72 100
+(-84, -28, 32, 64, 108, 44)
+>>> wrap 14 15
+(29, -1, -46, 14, 15, 1)
+>>> wrap 29 -68
+(-39, 97, 76, 28, -67, -95)
+>>> wrap 12 2
+(14, 10, 24, 0, 14, 14)
+>>> wrap 80 -54
+(26, -122, 32, 64, -38, -102)
+>>> wrap 12 -16
+(-4, 28, 64, 0, -4, -4)
+>>> wrap -60 -4
+(-64, -56, -16, -60, -4, 56)
+>>> wrap -11 -16
+(-27, 5, -80, -16, -11, 5)
+>>> wrap 111 -109
+(2, -36, -67, 3, -1, -4)
+>>> wrap -5 14
+(9, -19, -70, 10, -1, -11)
+>>> cmp -128 -128
+(false, true, false, true, true, false)
+>>> cmp -128 -127
+(true, true, false, false, false, true)
+>>> cmp -128 -2
+(true, true, false, false, false, true)
+>>> cmp -128 -1
+(true, true, false, false, false, true)
+>>> cmp -128 0
+(true, true, false, false, false, true)
+>>> cmp -128 1
+(true, true, false, false, false, true)
+>>> cmp -128 2
+(true, true, false, false, false, true)
+>>> cmp -128 126
+(true, true, false, false, false, true)
+>>> cmp -128 127
+(true, true, false, false, false, true)
+>>> cmp -127 -128
+(false, false, true, true, false, true)
+>>> cmp -127 -127
+(false, true, false, true, true, false)
+>>> cmp -127 -2
+(true, true, false, false, false, true)
+>>> cmp -127 -1
+(true, true, false, false, false, true)
+>>> cmp -127 0
+(true, true, false, false, false, true)
+>>> cmp -127 1
+(true, true, false, false, false, true)
+>>> cmp -127 2
+(true, true, false, false, false, true)
+>>> cmp -127 126
+(true, true, false, false, false, true)
+>>> cmp -127 127
+(true, true, false, false, false, true)
+>>> cmp -2 -128
+(false, false, true, true, false, true)
+>>> cmp -2 -127
+(false, false, true, true, false, true)
+>>> cmp -2 -2
+(false, true, false, true, true, false)
+>>> cmp -2 -1
+(true, true, false, false, false, true)
+>>> cmp -2 0
+(true, true, false, false, false, true)
+>>> cmp -2 1
+(true, true, false, false, false, true)
+>>> cmp -2 2
+(true, true, false, false, false, true)
+>>> cmp -2 126
+(true, true, false, false, false, true)
+>>> cmp -2 127
+(true, true, false, false, false, true)
+>>> cmp -1 -128
+(false, false, true, true, false, true)
+>>> cmp -1 -127
+(false, false, true, true, false, true)
+>>> cmp -1 -2
+(false, false, true, true, false, true)
+>>> cmp -1 -1
+(false, true, false, true, true, false)
+>>> cmp -1 0
+(true, true, false, false, false, true)
+>>> cmp -1 1
+(true, true, false, false, false, true)
+>>> cmp -1 2
+(true, true, false, false, false, true)
+>>> cmp -1 126
+(true, true, false, false, false, true)
+>>> cmp -1 127
+(true, true, false, false, false, true)
+>>> cmp 0 -128
+(false, false, true, true, false, true)
+>>> cmp 0 -127
+(false, false, true, true, false, true)
+>>> cmp 0 -2
+(false, false, true, true, false, true)
+>>> cmp 0 -1
+(false, false, true, true, false, true)
+>>> cmp 0 0
+(false, true, false, true, true, false)
+>>> cmp 0 1
+(true, true, false, false, false, true)
+>>> cmp 0 2
+(true, true, false, false, false, true)
+>>> cmp 0 126
+(true, true, false, false, false, true)
+>>> cmp 0 127
+(true, true, false, false, false, true)
+>>> cmp 1 -128
+(false, false, true, true, false, true)
+>>> cmp 1 -127
+(false, false, true, true, false, true)
+>>> cmp 1 -2
+(false, false, true, true, false, true)
+>>> cmp 1 -1
+(false, false, true, true, false, true)
+>>> cmp 1 0
+(false, false, true, true, false, true)
+>>> cmp 1 1
+(false, true, false, true, true, false)
+>>> cmp 1 2
+(true, true, false, false, false, true)
+>>> cmp 1 126
+(true, true, false, false, false, true)
+>>> cmp 1 127
+(true, true, false, false, false, true)
+>>> cmp 2 -128
+(false, false, true, true, false, true)
+>>> cmp 2 -127
+(false, false, true, true, false, true)
+>>> cmp 2 -2
+(false, false, true, true, false, true)
+>>> cmp 2 -1
+(false, false, true, true, false, true)
+>>> cmp 2 0
+(false, false, true, true, false, true)
+>>> cmp 2 1
+(false, false, true, true, false, true)
+>>> cmp 2 2
+(false, true, false, true, true, false)
+>>> cmp 2 126
+(true, true, false, false, false, true)
+>>> cmp 2 127
+(true, true, false, false, false, true)
+>>> cmp 126 -128
+(false, false, true, true, false, true)
+>>> cmp 126 -127
+(false, false, true, true, false, true)
+>>> cmp 126 -2
+(false, false, true, true, false, true)
+>>> cmp 126 -1
+(false, false, true, true, false, true)
+>>> cmp 126 0
+(false, false, true, true, false, true)
+>>> cmp 126 1
+(false, false, true, true, false, true)
+>>> cmp 126 2
+(false, false, true, true, false, true)
+>>> cmp 126 126
+(false, true, false, true, true, false)
+>>> cmp 126 127
+(true, true, false, false, false, true)
+>>> cmp 127 -128
+(false, false, true, true, false, true)
+>>> cmp 127 -127
+(false, false, true, true, false, true)
+>>> cmp 127 -2
+(false, false, true, true, false, true)
+>>> cmp 127 -1
+(false, false, true, true, false, true)
+>>> cmp 127 0
+(false, false, true, true, false, true)
+>>> cmp 127 1
+(false, false, true, true, false, true)
+>>> cmp 127 2
+(false, false, true, true, false, true)
+>>> cmp 127 126
+(false, false, true, true, false, true)
+>>> cmp 127 127
+(false, true, false, true, true, false)
+>>> cmp 35 50
+(true, true, false, false, false, true)
+>>> cmp -5 10
+(true, true, false, false, false, true)
+>>> cmp -119 4
+(true, true, false, false, false, true)
+>>> cmp -3 11
+(true, true, false, false, false, true)
+>>> cmp -43 -67
+(false, false, true, true, false, true)
+>>> cmp -1 2
+(true, true, false, false, false, true)
+>>> cmp 71 -36
+(false, false, true, true, false, true)
+>>> cmp -8 9
+(true, true, false, false, false, true)
+>>> cmp -119 93
+(true, true, false, false, false, true)
+>>> cmp -6 -11
+(false, false, true, true, false, true)
+>>> cmp -88 48
+(true, true, false, false, false, true)
+>>> cmp -11 -2
+(true, true, false, false, false, true)
+>>> cmp -25 26
+(true, true, false, false, false, true)
+>>> cmp 5 -7
+(false, false, true, true, false, true)
+>>> cmp 76 -10
+(false, false, true, true, false, true)
+>>> cmp -8 6
+(true, true, false, false, false, true)
+>>> cmp -40 70
+(true, true, false, false, false, true)
+>>> cmp 10 -7
+(false, false, true, true, false, true)
+>>> cmp 57 -89
+(false, false, true, true, false, true)
+>>> cmp 13 13
+(false, true, false, true, true, false)
+>>> cmp 4 103
+(true, true, false, false, false, true)
+>>> cmp -1 10
+(true, true, false, false, false, true)
+>>> cmp -82 56
+(true, true, false, false, false, true)
+>>> cmp 2 -8
+(false, false, true, true, false, true)
+>>> cmp 115 -12
+(false, false, true, true, false, true)
+>>> cmp 1 8
+(true, true, false, false, false, true)
+>>> cmp -55 -114
+(false, false, true, true, false, true)
+>>> cmp 1 15
+(true, true, false, false, false, true)
+>>> cmp 63 57
+(false, false, true, true, false, true)
+>>> cmp 1 2
+(true, true, false, false, false, true)
+>>> cmp 56 -15
+(false, false, true, true, false, true)
+>>> cmp 10 -14
+(false, false, true, true, false, true)
+>>> cmp 71 21
+(false, false, true, true, false, true)
+>>> cmp 3 8
+(true, true, false, false, false, true)
+>>> cmp 54 32
+(false, false, true, true, false, true)
+>>> cmp -6 -4
+(true, true, false, false, false, true)
+>>> cmp -108 -10
+(true, true, false, false, false, true)
+>>> cmp -10 -13
+(false, false, true, true, false, true)
+>>> cmp 123 -48
+(false, false, true, true, false, true)
+>>> cmp 0 2
+(true, true, false, false, false, true)
+>>> cmp 44 -122
+(false, false, true, true, false, true)
+>>> cmp -15 -2
+(true, true, false, false, false, true)
+>>> cmp 85 120
+(true, true, false, false, false, true)
+>>> cmp -13 -14
+(false, false, true, true, false, true)
+>>> cmp -97 81
+(true, true, false, false, false, true)
+>>> cmp 11 -14
+(false, false, true, true, false, true)
+>>> cmp 21 64
+(true, true, false, false, false, true)
+>>> cmp 7 6
+(false, false, true, true, false, true)
+>>> cmp -11 3
+(true, true, false, false, false, true)
+>>> cmp 4 7
+(true, true, false, false, false, true)
+>>> cmp -24 3
+(true, true, false, false, false, true)
+>>> cmp -2 -11
+(false, false, true, true, false, true)
+>>> cmp 82 112
+(true, true, false, false, false, true)
+>>> cmp -15 13
+(true, true, false, false, false, true)
+>>> cmp 65 -101
+(false, false, true, true, false, true)
+>>> cmp 12 -13
+(false, false, true, true, false, true)
+>>> cmp -44 76
+(true, true, false, false, false, true)
+>>> cmp -10 1
+(true, true, false, false, false, true)
+>>> cmp 21 -50
+(false, false, true, true, false, true)
+>>> cmp 3 -5
+(false, false, true, true, false, true)
+>>> cmp -53 -39
+(true, true, false, false, false, true)
+>>> cmp 15 -16
+(false, false, true, true, false, true)
+>>> cmp 32 -49
+(false, false, true, true, false, true)
+>>> cmp 9 4
+(false, false, true, true, false, true)
+>>> cmp -21 70
+(true, true, false, false, false, true)
+>>> cmp 9 -4
+(false, false, true, true, false, true)
+>>> cmp -27 -60
+(false, false, true, true, false, true)
+>>> cmp 6 10
+(true, true, false, false, false, true)
+>>> cmp 16 115
+(true, true, false, false, false, true)
+>>> cmp 11 8
+(false, false, true, true, false, true)
+>>> cmp -115 19
+(true, true, false, false, false, true)
+>>> cmp -5 5
+(true, true, false, false, false, true)
+>>> cmp 2 71
+(true, true, false, false, false, true)
+>>> cmp -8 -1
+(true, true, false, false, false, true)
+>>> cmp 17 -4
+(false, false, true, true, false, true)
+>>> cmp 10 -14
+(false, false, true, true, false, true)
+>>> cmp 84 35
+(false, false, true, true, false, true)
+>>> cmp 5 5
+(false, true, false, true, true, false)
+>>> cmp -83 -11
+(true, true, false, false, false, true)
+>>> cmp 5 11
+(true, true, false, false, false, true)
+>>> cmp 122 -114
+(false, false, true, true, false, true)
+>>> cmp 0 4
+(true, true, false, false, false, true)
+>>> cmp -120 -107
+(true, true, false, false, false, true)
+>>> cmp 9 8
+(false, false, true, true, false, true)
+>>> cmp 42 -77
+(false, false, true, true, false, true)
+>>> cmp -1 11
+(true, true, false, false, false, true)
+>>> cmp 3 -102
+(false, false, true, true, false, true)
+>>> cmp 8 11
+(true, true, false, false, false, true)
+>>> cmp 79 69
+(false, false, true, true, false, true)
+>>> cmp 15 4
+(false, false, true, true, false, true)
+>>> cmp -48 -116
+(false, false, true, true, false, true)
+>>> cmp 6 15
+(true, true, false, false, false, true)
+>>> cmp 13 62
+(true, true, false, false, false, true)
+>>> cmp 2 3
+(true, true, false, false, false, true)
+>>> cmp -93 -48
+(true, true, false, false, false, true)
+>>> cmp 14 14
+(false, true, false, true, true, false)
+>>> cmp -1 13
+(true, true, false, false, false, true)
+>>> cmp -14 -5
+(true, true, false, false, false, true)
+>>> cmp -23 87
+(true, true, false, false, false, true)
+>>> cmp 15 -15
+(false, false, true, true, false, true)
+>>> cmp -44 57
+(true, true, false, false, false, true)
+>>> cmp -8 -15
+(false, false, true, true, false, true)
+>>> cmp 120 -21
+(false, false, true, true, false, true)
+>>> cmp -9 11
+(true, true, false, false, false, true)
+>>> cmp 52 -78
+(false, false, true, true, false, true)
+>>> cmp 6 -4
+(false, false, true, true, false, true)
+>>> cmp -128 29
+(true, true, false, false, false, true)
+>>> cmp -14 3
+(true, true, false, false, false, true)
+>>> cmp 104 2
+(false, false, true, true, false, true)
+>>> cmp 10 -1
+(false, false, true, true, false, true)
+>>> cmp -65 -23
+(true, true, false, false, false, true)
+>>> cmp 12 0
+(false, false, true, true, false, true)
+>>> cmp -46 -127
+(false, false, true, true, false, true)
+>>> cmp -14 12
+(true, true, false, false, false, true)
+>>> cmp 106 -78
+(false, false, true, true, false, true)
+>>> cmp 1 -3
+(false, false, true, true, false, true)
+>>> cmp -102 -60
+(true, true, false, false, false, true)
+>>> cmp -2 -6
+(false, false, true, true, false, true)
+>>> cmp -57 -23
+(true, true, false, false, false, true)
+>>> cmp 7 -4
+(false, false, true, true, false, true)
+>>> cmp -68 2
+(true, true, false, false, false, true)
+>>> cmp 9 7
+(false, false, true, true, false, true)
+>>> cmp 119 24
+(false, false, true, true, false, true)
+>>> cmp 13 -7
+(false, false, true, true, false, true)
+>>> cmp -126 25
+(true, true, false, false, false, true)
+>>> cmp -9 -5
+(true, true, false, false, false, true)
+>>> cmp 114 68
+(false, false, true, true, false, true)
+>>> cmp -1 -3
+(false, false, true, true, false, true)
+>>> cmp -10 92
+(true, true, false, false, false, true)
+>>> cmp 9 -16
+(false, false, true, true, false, true)
+>>> cmp 126 92
+(false, false, true, true, false, true)
+>>> cmp 11 -10
+(false, false, true, true, false, true)
+>>> cmp -117 65
+(true, true, false, false, false, true)
+>>> cmp 12 -5
+(false, false, true, true, false, true)
+>>> cmp 70 125
+(true, true, false, false, false, true)
+>>> cmp -4 -12
+(false, false, true, true, false, true)
+>>> cmp -99 92
+(true, true, false, false, false, true)
+>>> cmp 1 4
+(true, true, false, false, false, true)
+>>> cmp -7 -73
+(false, false, true, true, false, true)
+>>> cmp -12 1
+(true, true, false, false, false, true)
+>>> cmp -123 27
+(true, true, false, false, false, true)
+>>> cmp 8 8
+(false, true, false, true, true, false)
+>>> cmp -87 96
+(true, true, false, false, false, true)
+>>> cmp -5 1
+(true, true, false, false, false, true)
+>>> cmp -91 -20
+(true, true, false, false, false, true)
+>>> cmp -6 3
+(true, true, false, false, false, true)
+>>> cmp 57 -67
+(false, false, true, true, false, true)
+>>> cmp 8 -11
+(false, false, true, true, false, true)
+>>> cmp 74 58
+(false, false, true, true, false, true)
+>>> cmp 14 8
+(false, false, true, true, false, true)
+>>> cmp -64 102
+(true, true, false, false, false, true)
+>>> cmp -9 -10
+(false, false, true, true, false, true)
+>>> cmp 77 117
+(true, true, false, false, false, true)
+>>> cmp -9 -12
+(false, false, true, true, false, true)
+>>> cmp 70 83
+(true, true, false, false, false, true)
+>>> cmp -9 -12
+(false, false, true, true, false, true)
+>>> cmp -125 -8
+(true, true, false, false, false, true)
+>>> cmp 15 -14
+(false, false, true, true, false, true)
+>>> cmp -31 -107
+(false, false, true, true, false, true)
+>>> cmp -9 8
+(true, true, false, false, false, true)
+>>> cmp 96 -73
+(false, false, true, true, false, true)
+>>> cmp -11 -16
+(false, false, true, true, false, true)
+>>> cmp -77 18
+(true, true, false, false, false, true)
+>>> cmp -5 4
+(true, true, false, false, false, true)
+>>> cmp 85 -112
+(false, false, true, true, false, true)
+>>> cmp 1 -16
+(false, false, true, true, false, true)
+>>> cmp 105 36
+(false, false, true, true, false, true)
+>>> cmp 0 13
+(true, true, false, false, false, true)
+>>> cmp 72 -126
+(false, false, true, true, false, true)
+>>> cmp -2 9
+(true, true, false, false, false, true)
+>>> cmp 84 -53
+(false, false, true, true, false, true)
+>>> cmp -2 -11
+(false, false, true, true, false, true)
+>>> cmp 83 28
+(false, false, true, true, false, true)
+>>> cmp 14 5
+(false, false, true, true, false, true)
+>>> cmp 27 35
+(true, true, false, false, false, true)
+>>> cmp -13 15
+(true, true, false, false, false, true)
+>>> cmp -37 48
+(true, true, false, false, false, true)
+>>> cmp 14 11
+(false, false, true, true, false, true)
+>>> cmp 57 -61
+(false, false, true, true, false, true)
+>>> cmp -6 -10
+(false, false, true, true, false, true)
+>>> cmp -107 -119
+(false, false, true, true, false, true)
+>>> cmp -4 -5
+(false, false, true, true, false, true)
+>>> cmp -109 -125
+(false, false, true, true, false, true)
+>>> cmp -2 2
+(true, true, false, false, false, true)
+>>> cmp -115 -79
+(true, true, false, false, false, true)
+>>> cmp -13 -15
+(false, false, true, true, false, true)
+>>> cmp -54 86
+(true, true, false, false, false, true)
+>>> cmp 14 2
+(false, false, true, true, false, true)
+>>> cmp -42 -43
+(false, false, true, true, false, true)
+>>> cmp -3 -4
+(false, false, true, true, false, true)
+>>> cmp 72 100
+(true, true, false, false, false, true)
+>>> cmp 14 15
+(true, true, false, false, false, true)
+>>> cmp 29 -68
+(false, false, true, true, false, true)
+>>> cmp 12 2
+(false, false, true, true, false, true)
+>>> cmp 80 -54
+(false, false, true, true, false, true)
+>>> cmp 12 -16
+(false, false, true, true, false, true)
+>>> cmp -60 -4
+(true, true, false, false, false, true)
+>>> cmp -11 -16
+(false, false, true, true, false, true)
+>>> cmp 111 -109
+(false, false, true, true, false, true)
+>>> cmp -5 14
+(true, true, false, false, false, true)
+>>> add -128 -128
+trap: overflow
+>>> add -128 -127
+trap: overflow
+>>> add -128 -2
+trap: overflow
+>>> add -128 -1
+trap: overflow
+>>> add -128 0
+-128
+>>> add -128 1
+-127
+>>> add -128 2
+-126
+>>> add -128 126
+-2
+>>> add -128 127
+-1
+>>> add -127 -128
+trap: overflow
+>>> add -127 -127
+trap: overflow
+>>> add -127 -2
+trap: overflow
+>>> add -127 -1
+-128
+>>> add -127 0
+-127
+>>> add -127 1
+-126
+>>> add -127 2
+-125
+>>> add -127 126
+-1
+>>> add -127 127
+0
+>>> add -2 -128
+trap: overflow
+>>> add -2 -127
+trap: overflow
+>>> add -2 -2
+-4
+>>> add -2 -1
+-3
+>>> add -2 0
+-2
+>>> add -2 1
+-1
+>>> add -2 2
+0
+>>> add -2 126
+124
+>>> add -2 127
+125
+>>> add -1 -128
+trap: overflow
+>>> add -1 -127
+-128
+>>> add -1 -2
+-3
+>>> add -1 -1
+-2
+>>> add -1 0
+-1
+>>> add -1 1
+0
+>>> add -1 2
+1
+>>> add -1 126
+125
+>>> add -1 127
+126
+>>> add 0 -128
+-128
+>>> add 0 -127
+-127
+>>> add 0 -2
+-2
+>>> add 0 -1
+-1
+>>> add 0 0
+0
+>>> add 0 1
+1
+>>> add 0 2
+2
+>>> add 0 126
+126
+>>> add 0 127
+127
+>>> add 1 -128
+-127
+>>> add 1 -127
+-126
+>>> add 1 -2
+-1
+>>> add 1 -1
+0
+>>> add 1 0
+1
+>>> add 1 1
+2
+>>> add 1 2
+3
+>>> add 1 126
+127
+>>> add 1 127
+trap: overflow
+>>> add 2 -128
+-126
+>>> add 2 -127
+-125
+>>> add 2 -2
+0
+>>> add 2 -1
+1
+>>> add 2 0
+2
+>>> add 2 1
+3
+>>> add 2 2
+4
+>>> add 2 126
+trap: overflow
+>>> add 2 127
+trap: overflow
+>>> add 126 -128
+-2
+>>> add 126 -127
+-1
+>>> add 126 -2
+124
+>>> add 126 -1
+125
+>>> add 126 0
+126
+>>> add 126 1
+127
+>>> add 126 2
+trap: overflow
+>>> add 126 126
+trap: overflow
+>>> add 126 127
+trap: overflow
+>>> add 127 -128
+-1
+>>> add 127 -127
+0
+>>> add 127 -2
+125
+>>> add 127 -1
+126
+>>> add 127 0
+127
+>>> add 127 1
+trap: overflow
+>>> add 127 2
+trap: overflow
+>>> add 127 126
+trap: overflow
+>>> add 127 127
+trap: overflow
+>>> add 35 50
+85
+>>> add -5 10
+5
+>>> add -119 4
+-115
+>>> add -3 11
+8
+>>> add -43 -67
+-110
+>>> add -1 2
+1
+>>> add 71 -36
+35
+>>> add -8 9
+1
+>>> add -119 93
+-26
+>>> add -6 -11
+-17
+>>> add -88 48
+-40
+>>> add -11 -2
+-13
+>>> add -25 26
+1
+>>> add 5 -7
+-2
+>>> add 76 -10
+66
+>>> add -8 6
+-2
+>>> add -40 70
+30
+>>> add 10 -7
+3
+>>> add 57 -89
+-32
+>>> add 13 13
+26
+>>> add 4 103
+107
+>>> add -1 10
+9
+>>> add -82 56
+-26
+>>> add 2 -8
+-6
+>>> add 115 -12
+103
+>>> add 1 8
+9
+>>> add -55 -114
+trap: overflow
+>>> add 1 15
+16
+>>> add 63 57
+120
+>>> add 1 2
+3
+>>> add 56 -15
+41
+>>> add 10 -14
+-4
+>>> add 71 21
+92
+>>> add 3 8
+11
+>>> add 54 32
+86
+>>> add -6 -4
+-10
+>>> add -108 -10
+-118
+>>> add -10 -13
+-23
+>>> add 123 -48
+75
+>>> add 0 2
+2
+>>> add 44 -122
+-78
+>>> add -15 -2
+-17
+>>> add 85 120
+trap: overflow
+>>> add -13 -14
+-27
+>>> add -97 81
+-16
+>>> add 11 -14
+-3
+>>> add 21 64
+85
+>>> add 7 6
+13
+>>> add -11 3
+-8
+>>> add 4 7
+11
+>>> add -24 3
+-21
+>>> add -2 -11
+-13
+>>> add 82 112
+trap: overflow
+>>> add -15 13
+-2
+>>> add 65 -101
+-36
+>>> add 12 -13
+-1
+>>> add -44 76
+32
+>>> add -10 1
+-9
+>>> add 21 -50
+-29
+>>> add 3 -5
+-2
+>>> add -53 -39
+-92
+>>> add 15 -16
+-1
+>>> add 32 -49
+-17
+>>> add 9 4
+13
+>>> add -21 70
+49
+>>> add 9 -4
+5
+>>> add -27 -60
+-87
+>>> add 6 10
+16
+>>> add 16 115
+trap: overflow
+>>> add 11 8
+19
+>>> add -115 19
+-96
+>>> add -5 5
+0
+>>> add 2 71
+73
+>>> add -8 -1
+-9
+>>> add 17 -4
+13
+>>> add 10 -14
+-4
+>>> add 84 35
+119
+>>> add 5 5
+10
+>>> add -83 -11
+-94
+>>> add 5 11
+16
+>>> add 122 -114
+8
+>>> add 0 4
+4
+>>> add -120 -107
+trap: overflow
+>>> add 9 8
+17
+>>> add 42 -77
+-35
+>>> add -1 11
+10
+>>> add 3 -102
+-99
+>>> add 8 11
+19
+>>> add 79 69
+trap: overflow
+>>> add 15 4
+19
+>>> add -48 -116
+trap: overflow
+>>> add 6 15
+21
+>>> add 13 62
+75
+>>> add 2 3
+5
+>>> add -93 -48
+trap: overflow
+>>> add 14 14
+28
+>>> add -1 13
+12
+>>> add -14 -5
+-19
+>>> add -23 87
+64
+>>> add 15 -15
+0
+>>> add -44 57
+13
+>>> add -8 -15
+-23
+>>> add 120 -21
+99
+>>> add -9 11
+2
+>>> add 52 -78
+-26
+>>> add 6 -4
+2
+>>> add -128 29
+-99
+>>> add -14 3
+-11
+>>> add 104 2
+106
+>>> add 10 -1
+9
+>>> add -65 -23
+-88
+>>> add 12 0
+12
+>>> add -46 -127
+trap: overflow
+>>> add -14 12
+-2
+>>> add 106 -78
+28
+>>> add 1 -3
+-2
+>>> add -102 -60
+trap: overflow
+>>> add -2 -6
+-8
+>>> add -57 -23
+-80
+>>> add 7 -4
+3
+>>> add -68 2
+-66
+>>> add 9 7
+16
+>>> add 119 24
+trap: overflow
+>>> add 13 -7
+6
+>>> add -126 25
+-101
+>>> add -9 -5
+-14
+>>> add 114 68
+trap: overflow
+>>> add -1 -3
+-4
+>>> add -10 92
+82
+>>> add 9 -16
+-7
+>>> add 126 92
+trap: overflow
+>>> add 11 -10
+1
+>>> add -117 65
+-52
+>>> add 12 -5
+7
+>>> add 70 125
+trap: overflow
+>>> add -4 -12
+-16
+>>> add -99 92
+-7
+>>> add 1 4
+5
+>>> add -7 -73
+-80
+>>> add -12 1
+-11
+>>> add -123 27
+-96
+>>> add 8 8
+16
+>>> add -87 96
+9
+>>> add -5 1
+-4
+>>> add -91 -20
+-111
+>>> add -6 3
+-3
+>>> add 57 -67
+-10
+>>> add 8 -11
+-3
+>>> add 74 58
+trap: overflow
+>>> add 14 8
+22
+>>> add -64 102
+38
+>>> add -9 -10
+-19
+>>> add 77 117
+trap: overflow
+>>> add -9 -12
+-21
+>>> add 70 83
+trap: overflow
+>>> add -9 -12
+-21
+>>> add -125 -8
+trap: overflow
+>>> add 15 -14
+1
+>>> add -31 -107
+trap: overflow
+>>> add -9 8
+-1
+>>> add 96 -73
+23
+>>> add -11 -16
+-27
+>>> add -77 18
+-59
+>>> add -5 4
+-1
+>>> add 85 -112
+-27
+>>> add 1 -16
+-15
+>>> add 105 36
+trap: overflow
+>>> add 0 13
+13
+>>> add 72 -126
+-54
+>>> add -2 9
+7
+>>> add 84 -53
+31
+>>> add -2 -11
+-13
+>>> add 83 28
+111
+>>> add 14 5
+19
+>>> add 27 35
+62
+>>> add -13 15
+2
+>>> add -37 48
+11
+>>> add 14 11
+25
+>>> add 57 -61
+-4
+>>> add -6 -10
+-16
+>>> add -107 -119
+trap: overflow
+>>> add -4 -5
+-9
+>>> add -109 -125
+trap: overflow
+>>> add -2 2
+0
+>>> add -115 -79
+trap: overflow
+>>> add -13 -15
+-28
+>>> add -54 86
+32
+>>> add 14 2
+16
+>>> add -42 -43
+-85
+>>> add -3 -4
+-7
+>>> add 72 100
+trap: overflow
+>>> add 14 15
+29
+>>> add 29 -68
+-39
+>>> add 12 2
+14
+>>> add 80 -54
+26
+>>> add 12 -16
+-4
+>>> add -60 -4
+-64
+>>> add -11 -16
+-27
+>>> add 111 -109
+2
+>>> add -5 14
+9
+>>> sub -128 -128
+0
+>>> sub -128 -127
+-1
+>>> sub -128 -2
+-126
+>>> sub -128 -1
+-127
+>>> sub -128 0
+-128
+>>> sub -128 1
+trap: overflow
+>>> sub -128 2
+trap: overflow
+>>> sub -128 126
+trap: overflow
+>>> sub -128 127
+trap: overflow
+>>> sub -127 -128
+1
+>>> sub -127 -127
+0
+>>> sub -127 -2
+-125
+>>> sub -127 -1
+-126
+>>> sub -127 0
+-127
+>>> sub -127 1
+-128
+>>> sub -127 2
+trap: overflow
+>>> sub -127 126
+trap: overflow
+>>> sub -127 127
+trap: overflow
+>>> sub -2 -128
+126
+>>> sub -2 -127
+125
+>>> sub -2 -2
+0
+>>> sub -2 -1
+-1
+>>> sub -2 0
+-2
+>>> sub -2 1
+-3
+>>> sub -2 2
+-4
+>>> sub -2 126
+-128
+>>> sub -2 127
+trap: overflow
+>>> sub -1 -128
+127
+>>> sub -1 -127
+126
+>>> sub -1 -2
+1
+>>> sub -1 -1
+0
+>>> sub -1 0
+-1
+>>> sub -1 1
+-2
+>>> sub -1 2
+-3
+>>> sub -1 126
+-127
+>>> sub -1 127
+-128
+>>> sub 0 -128
+trap: overflow
+>>> sub 0 -127
+127
+>>> sub 0 -2
+2
+>>> sub 0 -1
+1
+>>> sub 0 0
+0
+>>> sub 0 1
+-1
+>>> sub 0 2
+-2
+>>> sub 0 126
+-126
+>>> sub 0 127
+-127
+>>> sub 1 -128
+trap: overflow
+>>> sub 1 -127
+trap: overflow
+>>> sub 1 -2
+3
+>>> sub 1 -1
+2
+>>> sub 1 0
+1
+>>> sub 1 1
+0
+>>> sub 1 2
+-1
+>>> sub 1 126
+-125
+>>> sub 1 127
+-126
+>>> sub 2 -128
+trap: overflow
+>>> sub 2 -127
+trap: overflow
+>>> sub 2 -2
+4
+>>> sub 2 -1
+3
+>>> sub 2 0
+2
+>>> sub 2 1
+1
+>>> sub 2 2
+0
+>>> sub 2 126
+-124
+>>> sub 2 127
+-125
+>>> sub 126 -128
+trap: overflow
+>>> sub 126 -127
+trap: overflow
+>>> sub 126 -2
+trap: overflow
+>>> sub 126 -1
+127
+>>> sub 126 0
+126
+>>> sub 126 1
+125
+>>> sub 126 2
+124
+>>> sub 126 126
+0
+>>> sub 126 127
+-1
+>>> sub 127 -128
+trap: overflow
+>>> sub 127 -127
+trap: overflow
+>>> sub 127 -2
+trap: overflow
+>>> sub 127 -1
+trap: overflow
+>>> sub 127 0
+127
+>>> sub 127 1
+126
+>>> sub 127 2
+125
+>>> sub 127 126
+1
+>>> sub 127 127
+0
+>>> sub 35 50
+-15
+>>> sub -5 10
+-15
+>>> sub -119 4
+-123
+>>> sub -3 11
+-14
+>>> sub -43 -67
+24
+>>> sub -1 2
+-3
+>>> sub 71 -36
+107
+>>> sub -8 9
+-17
+>>> sub -119 93
+trap: overflow
+>>> sub -6 -11
+5
+>>> sub -88 48
+trap: overflow
+>>> sub -11 -2
+-9
+>>> sub -25 26
+-51
+>>> sub 5 -7
+12
+>>> sub 76 -10
+86
+>>> sub -8 6
+-14
+>>> sub -40 70
+-110
+>>> sub 10 -7
+17
+>>> sub 57 -89
+trap: overflow
+>>> sub 13 13
+0
+>>> sub 4 103
+-99
+>>> sub -1 10
+-11
+>>> sub -82 56
+trap: overflow
+>>> sub 2 -8
+10
+>>> sub 115 -12
+127
+>>> sub 1 8
+-7
+>>> sub -55 -114
+59
+>>> sub 1 15
+-14
+>>> sub 63 57
+6
+>>> sub 1 2
+-1
+>>> sub 56 -15
+71
+>>> sub 10 -14
+24
+>>> sub 71 21
+50
+>>> sub 3 8
+-5
+>>> sub 54 32
+22
+>>> sub -6 -4
+-2
+>>> sub -108 -10
+-98
+>>> sub -10 -13
+3
+>>> sub 123 -48
+trap: overflow
+>>> sub 0 2
+-2
+>>> sub 44 -122
+trap: overflow
+>>> sub -15 -2
+-13
+>>> sub 85 120
+-35
+>>> sub -13 -14
+1
+>>> sub -97 81
+trap: overflow
+>>> sub 11 -14
+25
+>>> sub 21 64
+-43
+>>> sub 7 6
+1
+>>> sub -11 3
+-14
+>>> sub 4 7
+-3
+>>> sub -24 3
+-27
+>>> sub -2 -11
+9
+>>> sub 82 112
+-30
+>>> sub -15 13
+-28
+>>> sub 65 -101
+trap: overflow
+>>> sub 12 -13
+25
+>>> sub -44 76
+-120
+>>> sub -10 1
+-11
+>>> sub 21 -50
+71
+>>> sub 3 -5
+8
+>>> sub -53 -39
+-14
+>>> sub 15 -16
+31
+>>> sub 32 -49
+81
+>>> sub 9 4
+5
+>>> sub -21 70
+-91
+>>> sub 9 -4
+13
+>>> sub -27 -60
+33
+>>> sub 6 10
+-4
+>>> sub 16 115
+-99
+>>> sub 11 8
+3
+>>> sub -115 19
+trap: overflow
+>>> sub -5 5
+-10
+>>> sub 2 71
+-69
+>>> sub -8 -1
+-7
+>>> sub 17 -4
+21
+>>> sub 10 -14
+24
+>>> sub 84 35
+49
+>>> sub 5 5
+0
+>>> sub -83 -11
+-72
+>>> sub 5 11
+-6
+>>> sub 122 -114
+trap: overflow
+>>> sub 0 4
+-4
+>>> sub -120 -107
+-13
+>>> sub 9 8
+1
+>>> sub 42 -77
+119
+>>> sub -1 11
+-12
+>>> sub 3 -102
+105
+>>> sub 8 11
+-3
+>>> sub 79 69
+10
+>>> sub 15 4
+11
+>>> sub -48 -116
+68
+>>> sub 6 15
+-9
+>>> sub 13 62
+-49
+>>> sub 2 3
+-1
+>>> sub -93 -48
+-45
+>>> sub 14 14
+0
+>>> sub -1 13
+-14
+>>> sub -14 -5
+-9
+>>> sub -23 87
+-110
+>>> sub 15 -15
+30
+>>> sub -44 57
+-101
+>>> sub -8 -15
+7
+>>> sub 120 -21
+trap: overflow
+>>> sub -9 11
+-20
+>>> sub 52 -78
+trap: overflow
+>>> sub 6 -4
+10
+>>> sub -128 29
+trap: overflow
+>>> sub -14 3
+-17
+>>> sub 104 2
+102
+>>> sub 10 -1
+11
+>>> sub -65 -23
+-42
+>>> sub 12 0
+12
+>>> sub -46 -127
+81
+>>> sub -14 12
+-26
+>>> sub 106 -78
+trap: overflow
+>>> sub 1 -3
+4
+>>> sub -102 -60
+-42
+>>> sub -2 -6
+4
+>>> sub -57 -23
+-34
+>>> sub 7 -4
+11
+>>> sub -68 2
+-70
+>>> sub 9 7
+2
+>>> sub 119 24
+95
+>>> sub 13 -7
+20
+>>> sub -126 25
+trap: overflow
+>>> sub -9 -5
+-4
+>>> sub 114 68
+46
+>>> sub -1 -3
+2
+>>> sub -10 92
+-102
+>>> sub 9 -16
+25
+>>> sub 126 92
+34
+>>> sub 11 -10
+21
+>>> sub -117 65
+trap: overflow
+>>> sub 12 -5
+17
+>>> sub 70 125
+-55
+>>> sub -4 -12
+8
+>>> sub -99 92
+trap: overflow
+>>> sub 1 4
+-3
+>>> sub -7 -73
+66
+>>> sub -12 1
+-13
+>>> sub -123 27
+trap: overflow
+>>> sub 8 8
+0
+>>> sub -87 96
+trap: overflow
+>>> sub -5 1
+-6
+>>> sub -91 -20
+-71
+>>> sub -6 3
+-9
+>>> sub 57 -67
+124
+>>> sub 8 -11
+19
+>>> sub 74 58
+16
+>>> sub 14 8
+6
+>>> sub -64 102
+trap: overflow
+>>> sub -9 -10
+1
+>>> sub 77 117
+-40
+>>> sub -9 -12
+3
+>>> sub 70 83
+-13
+>>> sub -9 -12
+3
+>>> sub -125 -8
+-117
+>>> sub 15 -14
+29
+>>> sub -31 -107
+76
+>>> sub -9 8
+-17
+>>> sub 96 -73
+trap: overflow
+>>> sub -11 -16
+5
+>>> sub -77 18
+-95
+>>> sub -5 4
+-9
+>>> sub 85 -112
+trap: overflow
+>>> sub 1 -16
+17
+>>> sub 105 36
+69
+>>> sub 0 13
+-13
+>>> sub 72 -126
+trap: overflow
+>>> sub -2 9
+-11
+>>> sub 84 -53
+trap: overflow
+>>> sub -2 -11
+9
+>>> sub 83 28
+55
+>>> sub 14 5
+9
+>>> sub 27 35
+-8
+>>> sub -13 15
+-28
+>>> sub -37 48
+-85
+>>> sub 14 11
+3
+>>> sub 57 -61
+118
+>>> sub -6 -10
+4
+>>> sub -107 -119
+12
+>>> sub -4 -5
+1
+>>> sub -109 -125
+16
+>>> sub -2 2
+-4
+>>> sub -115 -79
+-36
+>>> sub -13 -15
+2
+>>> sub -54 86
+trap: overflow
+>>> sub 14 2
+12
+>>> sub -42 -43
+1
+>>> sub -3 -4
+1
+>>> sub 72 100
+-28
+>>> sub 14 15
+-1
+>>> sub 29 -68
+97
+>>> sub 12 2
+10
+>>> sub 80 -54
+trap: overflow
+>>> sub 12 -16
+28
+>>> sub -60 -4
+-56
+>>> sub -11 -16
+5
+>>> sub 111 -109
+trap: overflow
+>>> sub -5 14
+-19
+>>> mul -128 -128
+trap: overflow
+>>> mul -128 -127
+trap: overflow
+>>> mul -128 -2
+trap: overflow
+>>> mul -128 -1
+trap: overflow
+>>> mul -128 0
+0
+>>> mul -128 1
+-128
+>>> mul -128 2
+trap: overflow
+>>> mul -128 126
+trap: overflow
+>>> mul -128 127
+trap: overflow
+>>> mul -127 -128
+trap: overflow
+>>> mul -127 -127
+trap: overflow
+>>> mul -127 -2
+trap: overflow
+>>> mul -127 -1
+127
+>>> mul -127 0
+0
+>>> mul -127 1
+-127
+>>> mul -127 2
+trap: overflow
+>>> mul -127 126
+trap: overflow
+>>> mul -127 127
+trap: overflow
+>>> mul -2 -128
+trap: overflow
+>>> mul -2 -127
+trap: overflow
+>>> mul -2 -2
+4
+>>> mul -2 -1
+2
+>>> mul -2 0
+0
+>>> mul -2 1
+-2
+>>> mul -2 2
+-4
+>>> mul -2 126
+trap: overflow
+>>> mul -2 127
+trap: overflow
+>>> mul -1 -128
+trap: overflow
+>>> mul -1 -127
+127
+>>> mul -1 -2
+2
+>>> mul -1 -1
+1
+>>> mul -1 0
+0
+>>> mul -1 1
+-1
+>>> mul -1 2
+-2
+>>> mul -1 126
+-126
+>>> mul -1 127
+-127
+>>> mul 0 -128
+0
+>>> mul 0 -127
+0
+>>> mul 0 -2
+0
+>>> mul 0 -1
+0
+>>> mul 0 0
+0
+>>> mul 0 1
+0
+>>> mul 0 2
+0
+>>> mul 0 126
+0
+>>> mul 0 127
+0
+>>> mul 1 -128
+-128
+>>> mul 1 -127
+-127
+>>> mul 1 -2
+-2
+>>> mul 1 -1
+-1
+>>> mul 1 0
+0
+>>> mul 1 1
+1
+>>> mul 1 2
+2
+>>> mul 1 126
+126
+>>> mul 1 127
+127
+>>> mul 2 -128
+trap: overflow
+>>> mul 2 -127
+trap: overflow
+>>> mul 2 -2
+-4
+>>> mul 2 -1
+-2
+>>> mul 2 0
+0
+>>> mul 2 1
+2
+>>> mul 2 2
+4
+>>> mul 2 126
+trap: overflow
+>>> mul 2 127
+trap: overflow
+>>> mul 126 -128
+trap: overflow
+>>> mul 126 -127
+trap: overflow
+>>> mul 126 -2
+trap: overflow
+>>> mul 126 -1
+-126
+>>> mul 126 0
+0
+>>> mul 126 1
+126
+>>> mul 126 2
+trap: overflow
+>>> mul 126 126
+trap: overflow
+>>> mul 126 127
+trap: overflow
+>>> mul 127 -128
+trap: overflow
+>>> mul 127 -127
+trap: overflow
+>>> mul 127 -2
+trap: overflow
+>>> mul 127 -1
+-127
+>>> mul 127 0
+0
+>>> mul 127 1
+127
+>>> mul 127 2
+trap: overflow
+>>> mul 127 126
+trap: overflow
+>>> mul 127 127
+trap: overflow
+>>> mul 35 50
+trap: overflow
+>>> mul -5 10
+-50
+>>> mul -119 4
+trap: overflow
+>>> mul -3 11
+-33
+>>> mul -43 -67
+trap: overflow
+>>> mul -1 2
+-2
+>>> mul 71 -36
+trap: overflow
+>>> mul -8 9
+-72
+>>> mul -119 93
+trap: overflow
+>>> mul -6 -11
+66
+>>> mul -88 48
+trap: overflow
+>>> mul -11 -2
+22
+>>> mul -25 26
+trap: overflow
+>>> mul 5 -7
+-35
+>>> mul 76 -10
+trap: overflow
+>>> mul -8 6
+-48
+>>> mul -40 70
+trap: overflow
+>>> mul 10 -7
+-70
+>>> mul 57 -89
+trap: overflow
+>>> mul 13 13
+trap: overflow
+>>> mul 4 103
+trap: overflow
+>>> mul -1 10
+-10
+>>> mul -82 56
+trap: overflow
+>>> mul 2 -8
+-16
+>>> mul 115 -12
+trap: overflow
+>>> mul 1 8
+8
+>>> mul -55 -114
+trap: overflow
+>>> mul 1 15
+15
+>>> mul 63 57
+trap: overflow
+>>> mul 1 2
+2
+>>> mul 56 -15
+trap: overflow
+>>> mul 10 -14
+trap: overflow
+>>> mul 71 21
+trap: overflow
+>>> mul 3 8
+24
+>>> mul 54 32
+trap: overflow
+>>> mul -6 -4
+24
+>>> mul -108 -10
+trap: overflow
+>>> mul -10 -13
+trap: overflow
+>>> mul 123 -48
+trap: overflow
+>>> mul 0 2
+0
+>>> mul 44 -122
+trap: overflow
+>>> mul -15 -2
+30
+>>> mul 85 120
+trap: overflow
+>>> mul -13 -14
+trap: overflow
+>>> mul -97 81
+trap: overflow
+>>> mul 11 -14
+trap: overflow
+>>> mul 21 64
+trap: overflow
+>>> mul 7 6
+42
+>>> mul -11 3
+-33
+>>> mul 4 7
+28
+>>> mul -24 3
+-72
+>>> mul -2 -11
+22
+>>> mul 82 112
+trap: overflow
+>>> mul -15 13
+trap: overflow
+>>> mul 65 -101
+trap: overflow
+>>> mul 12 -13
+trap: overflow
+>>> mul -44 76
+trap: overflow
+>>> mul -10 1
+-10
+>>> mul 21 -50
+trap: overflow
+>>> mul 3 -5
+-15
+>>> mul -53 -39
+trap: overflow
+>>> mul 15 -16
+trap: overflow
+>>> mul 32 -49
+trap: overflow
+>>> mul 9 4
+36
+>>> mul -21 70
+trap: overflow
+>>> mul 9 -4
+-36
+>>> mul -27 -60
+trap: overflow
+>>> mul 6 10
+60
+>>> mul 16 115
+trap: overflow
+>>> mul 11 8
+88
+>>> mul -115 19
+trap: overflow
+>>> mul -5 5
+-25
+>>> mul 2 71
+trap: overflow
+>>> mul -8 -1
+8
+>>> mul 17 -4
+-68
+>>> mul 10 -14
+trap: overflow
+>>> mul 84 35
+trap: overflow
+>>> mul 5 5
+25
+>>> mul -83 -11
+trap: overflow
+>>> mul 5 11
+55
+>>> mul 122 -114
+trap: overflow
+>>> mul 0 4
+0
+>>> mul -120 -107
+trap: overflow
+>>> mul 9 8
+72
+>>> mul 42 -77
+trap: overflow
+>>> mul -1 11
+-11
+>>> mul 3 -102
+trap: overflow
+>>> mul 8 11
+88
+>>> mul 79 69
+trap: overflow
+>>> mul 15 4
+60
+>>> mul -48 -116
+trap: overflow
+>>> mul 6 15
+90
+>>> mul 13 62
+trap: overflow
+>>> mul 2 3
+6
+>>> mul -93 -48
+trap: overflow
+>>> mul 14 14
+trap: overflow
+>>> mul -1 13
+-13
+>>> mul -14 -5
+70
+>>> mul -23 87
+trap: overflow
+>>> mul 15 -15
+trap: overflow
+>>> mul -44 57
+trap: overflow
+>>> mul -8 -15
+120
+>>> mul 120 -21
+trap: overflow
+>>> mul -9 11
+-99
+>>> mul 52 -78
+trap: overflow
+>>> mul 6 -4
+-24
+>>> mul -128 29
+trap: overflow
+>>> mul -14 3
+-42
+>>> mul 104 2
+trap: overflow
+>>> mul 10 -1
+-10
+>>> mul -65 -23
+trap: overflow
+>>> mul 12 0
+0
+>>> mul -46 -127
+trap: overflow
+>>> mul -14 12
+trap: overflow
+>>> mul 106 -78
+trap: overflow
+>>> mul 1 -3
+-3
+>>> mul -102 -60
+trap: overflow
+>>> mul -2 -6
+12
+>>> mul -57 -23
+trap: overflow
+>>> mul 7 -4
+-28
+>>> mul -68 2
+trap: overflow
+>>> mul 9 7
+63
+>>> mul 119 24
+trap: overflow
+>>> mul 13 -7
+-91
+>>> mul -126 25
+trap: overflow
+>>> mul -9 -5
+45
+>>> mul 114 68
+trap: overflow
+>>> mul -1 -3
+3
+>>> mul -10 92
+trap: overflow
+>>> mul 9 -16
+trap: overflow
+>>> mul 126 92
+trap: overflow
+>>> mul 11 -10
+-110
+>>> mul -117 65
+trap: overflow
+>>> mul 12 -5
+-60
+>>> mul 70 125
+trap: overflow
+>>> mul -4 -12
+48
+>>> mul -99 92
+trap: overflow
+>>> mul 1 4
+4
+>>> mul -7 -73
+trap: overflow
+>>> mul -12 1
+-12
+>>> mul -123 27
+trap: overflow
+>>> mul 8 8
+64
+>>> mul -87 96
+trap: overflow
+>>> mul -5 1
+-5
+>>> mul -91 -20
+trap: overflow
+>>> mul -6 3
+-18
+>>> mul 57 -67
+trap: overflow
+>>> mul 8 -11
+-88
+>>> mul 74 58
+trap: overflow
+>>> mul 14 8
+112
+>>> mul -64 102
+trap: overflow
+>>> mul -9 -10
+90
+>>> mul 77 117
+trap: overflow
+>>> mul -9 -12
+108
+>>> mul 70 83
+trap: overflow
+>>> mul -9 -12
+108
+>>> mul -125 -8
+trap: overflow
+>>> mul 15 -14
+trap: overflow
+>>> mul -31 -107
+trap: overflow
+>>> mul -9 8
+-72
+>>> mul 96 -73
+trap: overflow
+>>> mul -11 -16
+trap: overflow
+>>> mul -77 18
+trap: overflow
+>>> mul -5 4
+-20
+>>> mul 85 -112
+trap: overflow
+>>> mul 1 -16
+-16
+>>> mul 105 36
+trap: overflow
+>>> mul 0 13
+0
+>>> mul 72 -126
+trap: overflow
+>>> mul -2 9
+-18
+>>> mul 84 -53
+trap: overflow
+>>> mul -2 -11
+22
+>>> mul 83 28
+trap: overflow
+>>> mul 14 5
+70
+>>> mul 27 35
+trap: overflow
+>>> mul -13 15
+trap: overflow
+>>> mul -37 48
+trap: overflow
+>>> mul 14 11
+trap: overflow
+>>> mul 57 -61
+trap: overflow
+>>> mul -6 -10
+60
+>>> mul -107 -119
+trap: overflow
+>>> mul -4 -5
+20
+>>> mul -109 -125
+trap: overflow
+>>> mul -2 2
+-4
+>>> mul -115 -79
+trap: overflow
+>>> mul -13 -15
+trap: overflow
+>>> mul -54 86
+trap: overflow
+>>> mul 14 2
+28
+>>> mul -42 -43
+trap: overflow
+>>> mul -3 -4
+12
+>>> mul 72 100
+trap: overflow
+>>> mul 14 15
+trap: overflow
+>>> mul 29 -68
+trap: overflow
+>>> mul 12 2
+24
+>>> mul 80 -54
+trap: overflow
+>>> mul 12 -16
+trap: overflow
+>>> mul -60 -4
+trap: overflow
+>>> mul -11 -16
+trap: overflow
+>>> mul 111 -109
+trap: overflow
+>>> mul -5 14
+-70
+>>> divide -128 -128
+1
+>>> divide -128 -127
+1
+>>> divide -128 -2
+64
+>>> divide -128 -1
+trap: overflow
+>>> divide -128 0
+trap: division by zero
+>>> divide -128 1
+-128
+>>> divide -128 2
+-64
+>>> divide -128 126
+-1
+>>> divide -128 127
+-1
+>>> divide -127 -128
+0
+>>> divide -127 -127
+1
+>>> divide -127 -2
+63
+>>> divide -127 -1
+127
+>>> divide -127 0
+trap: division by zero
+>>> divide -127 1
+-127
+>>> divide -127 2
+-63
+>>> divide -127 126
+-1
+>>> divide -127 127
+-1
+>>> divide -2 -128
+0
+>>> divide -2 -127
+0
+>>> divide -2 -2
+1
+>>> divide -2 -1
+2
+>>> divide -2 0
+trap: division by zero
+>>> divide -2 1
+-2
+>>> divide -2 2
+-1
+>>> divide -2 126
+0
+>>> divide -2 127
+0
+>>> divide -1 -128
+0
+>>> divide -1 -127
+0
+>>> divide -1 -2
+0
+>>> divide -1 -1
+1
+>>> divide -1 0
+trap: division by zero
+>>> divide -1 1
+-1
+>>> divide -1 2
+0
+>>> divide -1 126
+0
+>>> divide -1 127
+0
+>>> divide 0 -128
+0
+>>> divide 0 -127
+0
+>>> divide 0 -2
+0
+>>> divide 0 -1
+0
+>>> divide 0 0
+trap: division by zero
+>>> divide 0 1
+0
+>>> divide 0 2
+0
+>>> divide 0 126
+0
+>>> divide 0 127
+0
+>>> divide 1 -128
+0
+>>> divide 1 -127
+0
+>>> divide 1 -2
+0
+>>> divide 1 -1
+-1
+>>> divide 1 0
+trap: division by zero
+>>> divide 1 1
+1
+>>> divide 1 2
+0
+>>> divide 1 126
+0
+>>> divide 1 127
+0
+>>> divide 2 -128
+0
+>>> divide 2 -127
+0
+>>> divide 2 -2
+-1
+>>> divide 2 -1
+-2
+>>> divide 2 0
+trap: division by zero
+>>> divide 2 1
+2
+>>> divide 2 2
+1
+>>> divide 2 126
+0
+>>> divide 2 127
+0
+>>> divide 126 -128
+0
+>>> divide 126 -127
+0
+>>> divide 126 -2
+-63
+>>> divide 126 -1
+-126
+>>> divide 126 0
+trap: division by zero
+>>> divide 126 1
+126
+>>> divide 126 2
+63
+>>> divide 126 126
+1
+>>> divide 126 127
+0
+>>> divide 127 -128
+0
+>>> divide 127 -127
+-1
+>>> divide 127 -2
+-63
+>>> divide 127 -1
+-127
+>>> divide 127 0
+trap: division by zero
+>>> divide 127 1
+127
+>>> divide 127 2
+63
+>>> divide 127 126
+1
+>>> divide 127 127
+1
+>>> divide 35 50
+0
+>>> divide -5 10
+0
+>>> divide -119 4
+-29
+>>> divide -3 11
+0
+>>> divide -43 -67
+0
+>>> divide -1 2
+0
+>>> divide 71 -36
+-1
+>>> divide -8 9
+0
+>>> divide -119 93
+-1
+>>> divide -6 -11
+0
+>>> divide -88 48
+-1
+>>> divide -11 -2
+5
+>>> divide -25 26
+0
+>>> divide 5 -7
+0
+>>> divide 76 -10
+-7
+>>> divide -8 6
+-1
+>>> divide -40 70
+0
+>>> divide 10 -7
+-1
+>>> divide 57 -89
+0
+>>> divide 13 13
+1
+>>> divide 4 103
+0
+>>> divide -1 10
+0
+>>> divide -82 56
+-1
+>>> divide 2 -8
+0
+>>> divide 115 -12
+-9
+>>> divide 1 8
+0
+>>> divide -55 -114
+0
+>>> divide 1 15
+0
+>>> divide 63 57
+1
+>>> divide 1 2
+0
+>>> divide 56 -15
+-3
+>>> divide 10 -14
+0
+>>> divide 71 21
+3
+>>> divide 3 8
+0
+>>> divide 54 32
+1
+>>> divide -6 -4
+1
+>>> divide -108 -10
+10
+>>> divide -10 -13
+0
+>>> divide 123 -48
+-2
+>>> divide 0 2
+0
+>>> divide 44 -122
+0
+>>> divide -15 -2
+7
+>>> divide 85 120
+0
+>>> divide -13 -14
+0
+>>> divide -97 81
+-1
+>>> divide 11 -14
+0
+>>> divide 21 64
+0
+>>> divide 7 6
+1
+>>> divide -11 3
+-3
+>>> divide 4 7
+0
+>>> divide -24 3
+-8
+>>> divide -2 -11
+0
+>>> divide 82 112
+0
+>>> divide -15 13
+-1
+>>> divide 65 -101
+0
+>>> divide 12 -13
+0
+>>> divide -44 76
+0
+>>> divide -10 1
+-10
+>>> divide 21 -50
+0
+>>> divide 3 -5
+0
+>>> divide -53 -39
+1
+>>> divide 15 -16
+0
+>>> divide 32 -49
+0
+>>> divide 9 4
+2
+>>> divide -21 70
+0
+>>> divide 9 -4
+-2
+>>> divide -27 -60
+0
+>>> divide 6 10
+0
+>>> divide 16 115
+0
+>>> divide 11 8
+1
+>>> divide -115 19
+-6
+>>> divide -5 5
+-1
+>>> divide 2 71
+0
+>>> divide -8 -1
+8
+>>> divide 17 -4
+-4
+>>> divide 10 -14
+0
+>>> divide 84 35
+2
+>>> divide 5 5
+1
+>>> divide -83 -11
+7
+>>> divide 5 11
+0
+>>> divide 122 -114
+-1
+>>> divide 0 4
+0
+>>> divide -120 -107
+1
+>>> divide 9 8
+1
+>>> divide 42 -77
+0
+>>> divide -1 11
+0
+>>> divide 3 -102
+0
+>>> divide 8 11
+0
+>>> divide 79 69
+1
+>>> divide 15 4
+3
+>>> divide -48 -116
+0
+>>> divide 6 15
+0
+>>> divide 13 62
+0
+>>> divide 2 3
+0
+>>> divide -93 -48
+1
+>>> divide 14 14
+1
+>>> divide -1 13
+0
+>>> divide -14 -5
+2
+>>> divide -23 87
+0
+>>> divide 15 -15
+-1
+>>> divide -44 57
+0
+>>> divide -8 -15
+0
+>>> divide 120 -21
+-5
+>>> divide -9 11
+0
+>>> divide 52 -78
+0
+>>> divide 6 -4
+-1
+>>> divide -128 29
+-4
+>>> divide -14 3
+-4
+>>> divide 104 2
+52
+>>> divide 10 -1
+-10
+>>> divide -65 -23
+2
+>>> divide 12 0
+trap: division by zero
+>>> divide -46 -127
+0
+>>> divide -14 12
+-1
+>>> divide 106 -78
+-1
+>>> divide 1 -3
+0
+>>> divide -102 -60
+1
+>>> divide -2 -6
+0
+>>> divide -57 -23
+2
+>>> divide 7 -4
+-1
+>>> divide -68 2
+-34
+>>> divide 9 7
+1
+>>> divide 119 24
+4
+>>> divide 13 -7
+-1
+>>> divide -126 25
+-5
+>>> divide -9 -5
+1
+>>> divide 114 68
+1
+>>> divide -1 -3
+0
+>>> divide -10 92
+0
+>>> divide 9 -16
+0
+>>> divide 126 92
+1
+>>> divide 11 -10
+-1
+>>> divide -117 65
+-1
+>>> divide 12 -5
+-2
+>>> divide 70 125
+0
+>>> divide -4 -12
+0
+>>> divide -99 92
+-1
+>>> divide 1 4
+0
+>>> divide -7 -73
+0
+>>> divide -12 1
+-12
+>>> divide -123 27
+-4
+>>> divide 8 8
+1
+>>> divide -87 96
+0
+>>> divide -5 1
+-5
+>>> divide -91 -20
+4
+>>> divide -6 3
+-2
+>>> divide 57 -67
+0
+>>> divide 8 -11
+0
+>>> divide 74 58
+1
+>>> divide 14 8
+1
+>>> divide -64 102
+0
+>>> divide -9 -10
+0
+>>> divide 77 117
+0
+>>> divide -9 -12
+0
+>>> divide 70 83
+0
+>>> divide -9 -12
+0
+>>> divide -125 -8
+15
+>>> divide 15 -14
+-1
+>>> divide -31 -107
+0
+>>> divide -9 8
+-1
+>>> divide 96 -73
+-1
+>>> divide -11 -16
+0
+>>> divide -77 18
+-4
+>>> divide -5 4
+-1
+>>> divide 85 -112
+0
+>>> divide 1 -16
+0
+>>> divide 105 36
+2
+>>> divide 0 13
+0
+>>> divide 72 -126
+0
+>>> divide -2 9
+0
+>>> divide 84 -53
+-1
+>>> divide -2 -11
+0
+>>> divide 83 28
+2
+>>> divide 14 5
+2
+>>> divide 27 35
+0
+>>> divide -13 15
+0
+>>> divide -37 48
+0
+>>> divide 14 11
+1
+>>> divide 57 -61
+0
+>>> divide -6 -10
+0
+>>> divide -107 -119
+0
+>>> divide -4 -5
+0
+>>> divide -109 -125
+0
+>>> divide -2 2
+-1
+>>> divide -115 -79
+1
+>>> divide -13 -15
+0
+>>> divide -54 86
+0
+>>> divide 14 2
+7
+>>> divide -42 -43
+0
+>>> divide -3 -4
+0
+>>> divide 72 100
+0
+>>> divide 14 15
+0
+>>> divide 29 -68
+0
+>>> divide 12 2
+6
+>>> divide 80 -54
+-1
+>>> divide 12 -16
+0
+>>> divide -60 -4
+15
+>>> divide -11 -16
+0
+>>> divide 111 -109
+-1
+>>> divide -5 14
+0
+>>> remainder -128 -128
+0
+>>> remainder -128 -127
+-1
+>>> remainder -128 -2
+0
+>>> remainder -128 -1
+trap: overflow
+>>> remainder -128 0
+trap: division by zero
+>>> remainder -128 1
+0
+>>> remainder -128 2
+0
+>>> remainder -128 126
+-2
+>>> remainder -128 127
+-1
+>>> remainder -127 -128
+-127
+>>> remainder -127 -127
+0
+>>> remainder -127 -2
+-1
+>>> remainder -127 -1
+0
+>>> remainder -127 0
+trap: division by zero
+>>> remainder -127 1
+0
+>>> remainder -127 2
+-1
+>>> remainder -127 126
+-1
+>>> remainder -127 127
+0
+>>> remainder -2 -128
+-2
+>>> remainder -2 -127
+-2
+>>> remainder -2 -2
+0
+>>> remainder -2 -1
+0
+>>> remainder -2 0
+trap: division by zero
+>>> remainder -2 1
+0
+>>> remainder -2 2
+0
+>>> remainder -2 126
+-2
+>>> remainder -2 127
+-2
+>>> remainder -1 -128
+-1
+>>> remainder -1 -127
+-1
+>>> remainder -1 -2
+-1
+>>> remainder -1 -1
+0
+>>> remainder -1 0
+trap: division by zero
+>>> remainder -1 1
+0
+>>> remainder -1 2
+-1
+>>> remainder -1 126
+-1
+>>> remainder -1 127
+-1
+>>> remainder 0 -128
+0
+>>> remainder 0 -127
+0
+>>> remainder 0 -2
+0
+>>> remainder 0 -1
+0
+>>> remainder 0 0
+trap: division by zero
+>>> remainder 0 1
+0
+>>> remainder 0 2
+0
+>>> remainder 0 126
+0
+>>> remainder 0 127
+0
+>>> remainder 1 -128
+1
+>>> remainder 1 -127
+1
+>>> remainder 1 -2
+1
+>>> remainder 1 -1
+0
+>>> remainder 1 0
+trap: division by zero
+>>> remainder 1 1
+0
+>>> remainder 1 2
+1
+>>> remainder 1 126
+1
+>>> remainder 1 127
+1
+>>> remainder 2 -128
+2
+>>> remainder 2 -127
+2
+>>> remainder 2 -2
+0
+>>> remainder 2 -1
+0
+>>> remainder 2 0
+trap: division by zero
+>>> remainder 2 1
+0
+>>> remainder 2 2
+0
+>>> remainder 2 126
+2
+>>> remainder 2 127
+2
+>>> remainder 126 -128
+126
+>>> remainder 126 -127
+126
+>>> remainder 126 -2
+0
+>>> remainder 126 -1
+0
+>>> remainder 126 0
+trap: division by zero
+>>> remainder 126 1
+0
+>>> remainder 126 2
+0
+>>> remainder 126 126
+0
+>>> remainder 126 127
+126
+>>> remainder 127 -128
+127
+>>> remainder 127 -127
+0
+>>> remainder 127 -2
+1
+>>> remainder 127 -1
+0
+>>> remainder 127 0
+trap: division by zero
+>>> remainder 127 1
+0
+>>> remainder 127 2
+1
+>>> remainder 127 126
+1
+>>> remainder 127 127
+0
+>>> remainder 35 50
+35
+>>> remainder -5 10
+-5
+>>> remainder -119 4
+-3
+>>> remainder -3 11
+-3
+>>> remainder -43 -67
+-43
+>>> remainder -1 2
+-1
+>>> remainder 71 -36
+35
+>>> remainder -8 9
+-8
+>>> remainder -119 93
+-26
+>>> remainder -6 -11
+-6
+>>> remainder -88 48
+-40
+>>> remainder -11 -2
+-1
+>>> remainder -25 26
+-25
+>>> remainder 5 -7
+5
+>>> remainder 76 -10
+6
+>>> remainder -8 6
+-2
+>>> remainder -40 70
+-40
+>>> remainder 10 -7
+3
+>>> remainder 57 -89
+57
+>>> remainder 13 13
+0
+>>> remainder 4 103
+4
+>>> remainder -1 10
+-1
+>>> remainder -82 56
+-26
+>>> remainder 2 -8
+2
+>>> remainder 115 -12
+7
+>>> remainder 1 8
+1
+>>> remainder -55 -114
+-55
+>>> remainder 1 15
+1
+>>> remainder 63 57
+6
+>>> remainder 1 2
+1
+>>> remainder 56 -15
+11
+>>> remainder 10 -14
+10
+>>> remainder 71 21
+8
+>>> remainder 3 8
+3
+>>> remainder 54 32
+22
+>>> remainder -6 -4
+-2
+>>> remainder -108 -10
+-8
+>>> remainder -10 -13
+-10
+>>> remainder 123 -48
+27
+>>> remainder 0 2
+0
+>>> remainder 44 -122
+44
+>>> remainder -15 -2
+-1
+>>> remainder 85 120
+85
+>>> remainder -13 -14
+-13
+>>> remainder -97 81
+-16
+>>> remainder 11 -14
+11
+>>> remainder 21 64
+21
+>>> remainder 7 6
+1
+>>> remainder -11 3
+-2
+>>> remainder 4 7
+4
+>>> remainder -24 3
+0
+>>> remainder -2 -11
+-2
+>>> remainder 82 112
+82
+>>> remainder -15 13
+-2
+>>> remainder 65 -101
+65
+>>> remainder 12 -13
+12
+>>> remainder -44 76
+-44
+>>> remainder -10 1
+0
+>>> remainder 21 -50
+21
+>>> remainder 3 -5
+3
+>>> remainder -53 -39
+-14
+>>> remainder 15 -16
+15
+>>> remainder 32 -49
+32
+>>> remainder 9 4
+1
+>>> remainder -21 70
+-21
+>>> remainder 9 -4
+1
+>>> remainder -27 -60
+-27
+>>> remainder 6 10
+6
+>>> remainder 16 115
+16
+>>> remainder 11 8
+3
+>>> remainder -115 19
+-1
+>>> remainder -5 5
+0
+>>> remainder 2 71
+2
+>>> remainder -8 -1
+0
+>>> remainder 17 -4
+1
+>>> remainder 10 -14
+10
+>>> remainder 84 35
+14
+>>> remainder 5 5
+0
+>>> remainder -83 -11
+-6
+>>> remainder 5 11
+5
+>>> remainder 122 -114
+8
+>>> remainder 0 4
+0
+>>> remainder -120 -107
+-13
+>>> remainder 9 8
+1
+>>> remainder 42 -77
+42
+>>> remainder -1 11
+-1
+>>> remainder 3 -102
+3
+>>> remainder 8 11
+8
+>>> remainder 79 69
+10
+>>> remainder 15 4
+3
+>>> remainder -48 -116
+-48
+>>> remainder 6 15
+6
+>>> remainder 13 62
+13
+>>> remainder 2 3
+2
+>>> remainder -93 -48
+-45
+>>> remainder 14 14
+0
+>>> remainder -1 13
+-1
+>>> remainder -14 -5
+-4
+>>> remainder -23 87
+-23
+>>> remainder 15 -15
+0
+>>> remainder -44 57
+-44
+>>> remainder -8 -15
+-8
+>>> remainder 120 -21
+15
+>>> remainder -9 11
+-9
+>>> remainder 52 -78
+52
+>>> remainder 6 -4
+2
+>>> remainder -128 29
+-12
+>>> remainder -14 3
+-2
+>>> remainder 104 2
+0
+>>> remainder 10 -1
+0
+>>> remainder -65 -23
+-19
+>>> remainder 12 0
+trap: division by zero
+>>> remainder -46 -127
+-46
+>>> remainder -14 12
+-2
+>>> remainder 106 -78
+28
+>>> remainder 1 -3
+1
+>>> remainder -102 -60
+-42
+>>> remainder -2 -6
+-2
+>>> remainder -57 -23
+-11
+>>> remainder 7 -4
+3
+>>> remainder -68 2
+0
+>>> remainder 9 7
+2
+>>> remainder 119 24
+23
+>>> remainder 13 -7
+6
+>>> remainder -126 25
+-1
+>>> remainder -9 -5
+-4
+>>> remainder 114 68
+46
+>>> remainder -1 -3
+-1
+>>> remainder -10 92
+-10
+>>> remainder 9 -16
+9
+>>> remainder 126 92
+34
+>>> remainder 11 -10
+1
+>>> remainder -117 65
+-52
+>>> remainder 12 -5
+2
+>>> remainder 70 125
+70
+>>> remainder -4 -12
+-4
+>>> remainder -99 92
+-7
+>>> remainder 1 4
+1
+>>> remainder -7 -73
+-7
+>>> remainder -12 1
+0
+>>> remainder -123 27
+-15
+>>> remainder 8 8
+0
+>>> remainder -87 96
+-87
+>>> remainder -5 1
+0
+>>> remainder -91 -20
+-11
+>>> remainder -6 3
+0
+>>> remainder 57 -67
+57
+>>> remainder 8 -11
+8
+>>> remainder 74 58
+16
+>>> remainder 14 8
+6
+>>> remainder -64 102
+-64
+>>> remainder -9 -10
+-9
+>>> remainder 77 117
+77
+>>> remainder -9 -12
+-9
+>>> remainder 70 83
+70
+>>> remainder -9 -12
+-9
+>>> remainder -125 -8
+-5
+>>> remainder 15 -14
+1
+>>> remainder -31 -107
+-31
+>>> remainder -9 8
+-1
+>>> remainder 96 -73
+23
+>>> remainder -11 -16
+-11
+>>> remainder -77 18
+-5
+>>> remainder -5 4
+-1
+>>> remainder 85 -112
+85
+>>> remainder 1 -16
+1
+>>> remainder 105 36
+33
+>>> remainder 0 13
+0
+>>> remainder 72 -126
+72
+>>> remainder -2 9
+-2
+>>> remainder 84 -53
+31
+>>> remainder -2 -11
+-2
+>>> remainder 83 28
+27
+>>> remainder 14 5
+4
+>>> remainder 27 35
+27
+>>> remainder -13 15
+-13
+>>> remainder -37 48
+-37
+>>> remainder 14 11
+3
+>>> remainder 57 -61
+57
+>>> remainder -6 -10
+-6
+>>> remainder -107 -119
+-107
+>>> remainder -4 -5
+-4
+>>> remainder -109 -125
+-109
+>>> remainder -2 2
+0
+>>> remainder -115 -79
+-36
+>>> remainder -13 -15
+-13
+>>> remainder -54 86
+-54
+>>> remainder 14 2
+0
+>>> remainder -42 -43
+-42
+>>> remainder -3 -4
+-3
+>>> remainder 72 100
+72
+>>> remainder 14 15
+14
+>>> remainder 29 -68
+29
+>>> remainder 12 2
+0
+>>> remainder 80 -54
+26
+>>> remainder 12 -16
+12
+>>> remainder -60 -4
+0
+>>> remainder -11 -16
+-11
+>>> remainder 111 -109
+2
+>>> remainder -5 14
+-5
+>>> neg -128
+trap: overflow
+>>> neg -127
+127
+>>> neg -2
+2
+>>> neg -1
+1
+>>> neg 0
+0
+>>> neg 1
+-1
+>>> neg 2
+-2
+>>> neg 126
+-126
+>>> neg 127
+-127
+>>> un -128
+(127, 128, -128)
+>>> un -127
+(126, 127, 127)
+>>> un -2
+(1, 2, 2)
+>>> un -1
+(0, 1, 1)
+>>> un 0
+(-1, 0, 0)
+>>> un 1
+(-2, 1, -1)
+>>> un 2
+(-3, 2, -2)
+>>> un 126
+(-127, 126, -126)
+>>> un 127
+(-128, 127, -127)
+>>> shl -128 0
+-128
+>>> shl -128 1
+0
+>>> shl -128 7
+0
+>>> shl -128 8
+trap: shift amount out of range
+>>> shl -128 255
+trap: shift amount out of range
+>>> shl -127 0
+-127
+>>> shl -127 1
+2
+>>> shl -127 7
+-128
+>>> shl -127 8
+trap: shift amount out of range
+>>> shl -127 255
+trap: shift amount out of range
+>>> shl -2 0
+-2
+>>> shl -2 1
+-4
+>>> shl -2 7
+0
+>>> shl -2 8
+trap: shift amount out of range
+>>> shl -2 255
+trap: shift amount out of range
+>>> shl -1 0
+-1
+>>> shl -1 1
+-2
+>>> shl -1 7
+-128
+>>> shl -1 8
+trap: shift amount out of range
+>>> shl -1 255
+trap: shift amount out of range
+>>> shl 0 0
+0
+>>> shl 0 1
+0
+>>> shl 0 7
+0
+>>> shl 0 8
+trap: shift amount out of range
+>>> shl 0 255
+trap: shift amount out of range
+>>> shl 1 0
+1
+>>> shl 1 1
+2
+>>> shl 1 7
+-128
+>>> shl 1 8
+trap: shift amount out of range
+>>> shl 1 255
+trap: shift amount out of range
+>>> shl 2 0
+2
+>>> shl 2 1
+4
+>>> shl 2 7
+0
+>>> shl 2 8
+trap: shift amount out of range
+>>> shl 2 255
+trap: shift amount out of range
+>>> shl 126 0
+126
+>>> shl 126 1
+-4
+>>> shl 126 7
+0
+>>> shl 126 8
+trap: shift amount out of range
+>>> shl 126 255
+trap: shift amount out of range
+>>> shl 127 0
+127
+>>> shl 127 1
+-2
+>>> shl 127 7
+-128
+>>> shl 127 8
+trap: shift amount out of range
+>>> shl 127 255
+trap: shift amount out of range
+>>> shr -128 0
+-128
+>>> shr -128 1
+-64
+>>> shr -128 7
+-1
+>>> shr -128 8
+trap: shift amount out of range
+>>> shr -128 255
+trap: shift amount out of range
+>>> shr -127 0
+-127
+>>> shr -127 1
+-64
+>>> shr -127 7
+-1
+>>> shr -127 8
+trap: shift amount out of range
+>>> shr -127 255
+trap: shift amount out of range
+>>> shr -2 0
+-2
+>>> shr -2 1
+-1
+>>> shr -2 7
+-1
+>>> shr -2 8
+trap: shift amount out of range
+>>> shr -2 255
+trap: shift amount out of range
+>>> shr -1 0
+-1
+>>> shr -1 1
+-1
+>>> shr -1 7
+-1
+>>> shr -1 8
+trap: shift amount out of range
+>>> shr -1 255
+trap: shift amount out of range
+>>> shr 0 0
+0
+>>> shr 0 1
+0
+>>> shr 0 7
+0
+>>> shr 0 8
+trap: shift amount out of range
+>>> shr 0 255
+trap: shift amount out of range
+>>> shr 1 0
+1
+>>> shr 1 1
+0
+>>> shr 1 7
+0
+>>> shr 1 8
+trap: shift amount out of range
+>>> shr 1 255
+trap: shift amount out of range
+>>> shr 2 0
+2
+>>> shr 2 1
+1
+>>> shr 2 7
+0
+>>> shr 2 8
+trap: shift amount out of range
+>>> shr 2 255
+trap: shift amount out of range
+>>> shr 126 0
+126
+>>> shr 126 1
+63
+>>> shr 126 7
+0
+>>> shr 126 8
+trap: shift amount out of range
+>>> shr 126 255
+trap: shift amount out of range
+>>> shr 127 0
+127
+>>> shr 127 1
+63
+>>> shr 127 7
+0
+>>> shr 127 8
+trap: shift amount out of range
+>>> shr 127 255
+trap: shift amount out of range
+>>> shrConst -128
+(-64, -1, -128)
+>>> shrConst -127
+(-64, -1, -127)
+>>> shrConst -2
+(-1, -1, -2)
+>>> shrConst -1
+(-1, -1, -1)
+>>> shrConst 0
+(0, 0, 0)
+>>> shrConst 1
+(0, 0, 1)
+>>> shrConst 2
+(1, 0, 2)
+>>> shrConst 126
+(63, 0, 126)
+>>> shrConst 127
+(63, 0, 127)
+>>> hi -128 -128
+64
+>>> hi -128 -127
+63
+>>> hi -128 -2
+1
+>>> hi -128 -1
+0
+>>> hi -128 0
+0
+>>> hi -128 1
+-1
+>>> hi -128 2
+-1
+>>> hi -128 126
+-63
+>>> hi -128 127
+-64
+>>> hi -127 -128
+63
+>>> hi -127 -127
+63
+>>> hi -127 -2
+0
+>>> hi -127 -1
+0
+>>> hi -127 0
+0
+>>> hi -127 1
+-1
+>>> hi -127 2
+-1
+>>> hi -127 126
+-63
+>>> hi -127 127
+-64
+>>> hi -2 -128
+1
+>>> hi -2 -127
+0
+>>> hi -2 -2
+0
+>>> hi -2 -1
+0
+>>> hi -2 0
+0
+>>> hi -2 1
+-1
+>>> hi -2 2
+-1
+>>> hi -2 126
+-1
+>>> hi -2 127
+-1
+>>> hi -1 -128
+0
+>>> hi -1 -127
+0
+>>> hi -1 -2
+0
+>>> hi -1 -1
+0
+>>> hi -1 0
+0
+>>> hi -1 1
+-1
+>>> hi -1 2
+-1
+>>> hi -1 126
+-1
+>>> hi -1 127
+-1
+>>> hi 0 -128
+0
+>>> hi 0 -127
+0
+>>> hi 0 -2
+0
+>>> hi 0 -1
+0
+>>> hi 0 0
+0
+>>> hi 0 1
+0
+>>> hi 0 2
+0
+>>> hi 0 126
+0
+>>> hi 0 127
+0
+>>> hi 1 -128
+-1
+>>> hi 1 -127
+-1
+>>> hi 1 -2
+-1
+>>> hi 1 -1
+-1
+>>> hi 1 0
+0
+>>> hi 1 1
+0
+>>> hi 1 2
+0
+>>> hi 1 126
+0
+>>> hi 1 127
+0
+>>> hi 2 -128
+-1
+>>> hi 2 -127
+-1
+>>> hi 2 -2
+-1
+>>> hi 2 -1
+-1
+>>> hi 2 0
+0
+>>> hi 2 1
+0
+>>> hi 2 2
+0
+>>> hi 2 126
+0
+>>> hi 2 127
+0
+>>> hi 126 -128
+-63
+>>> hi 126 -127
+-63
+>>> hi 126 -2
+-1
+>>> hi 126 -1
+-1
+>>> hi 126 0
+0
+>>> hi 126 1
+0
+>>> hi 126 2
+0
+>>> hi 126 126
+62
+>>> hi 126 127
+62
+>>> hi 127 -128
+-64
+>>> hi 127 -127
+-64
+>>> hi 127 -2
+-1
+>>> hi 127 -1
+-1
+>>> hi 127 0
+0
+>>> hi 127 1
+0
+>>> hi 127 2
+0
+>>> hi 127 126
+62
+>>> hi 127 127
+63
+>>> hi 35 50
+6
+>>> hi -5 10
+-1
+>>> hi -119 4
+-2
+>>> hi -3 11
+-1
+>>> hi -43 -67
+11
+>>> hi -1 2
+-1
+>>> hi 71 -36
+-10
+>>> hi -8 9
+-1
+>>> hi -119 93
+-44
+>>> hi -6 -11
+0
+>>> hi -88 48
+-17
+>>> hi -11 -2
+0
+>>> hi -25 26
+-3
+>>> hi 5 -7
+-1
+>>> hi 76 -10
+-3
+>>> hi -8 6
+-1
+>>> hi -40 70
+-11
+>>> hi 10 -7
+-1
+>>> hi 57 -89
+-20
+>>> hi 13 13
+0
+>>> hi 4 103
+1
+>>> hi -1 10
+-1
+>>> hi -82 56
+-18
+>>> hi 2 -8
+-1
+>>> hi 115 -12
+-6
+>>> hi 1 8
+0
+>>> hi -55 -114
+24
+>>> hi 1 15
+0
+>>> hi 63 57
+14
+>>> hi 1 2
+0
+>>> hi 56 -15
+-4
+>>> hi 10 -14
+-1
+>>> hi 71 21
+5
+>>> hi 3 8
+0
+>>> hi 54 32
+6
+>>> hi -6 -4
+0
+>>> hi -108 -10
+4
+>>> hi -10 -13
+0
+>>> hi 123 -48
+-24
+>>> hi 0 2
+0
+>>> wide -128 -128
+16384
+>>> wide -128 -127
+16256
+>>> wide -128 -2
+256
+>>> wide -128 -1
+128
+>>> wide -128 0
+0
+>>> wide -128 1
+-128
+>>> wide -128 2
+-256
+>>> wide -128 126
+-16128
+>>> wide -128 127
+-16256
+>>> wide -127 -128
+16256
+>>> wide -127 -127
+16129
+>>> wide -127 -2
+254
+>>> wide -127 -1
+127
+>>> wide -127 0
+0
+>>> wide -127 1
+-127
+>>> wide -127 2
+-254
+>>> wide -127 126
+-16002
+>>> wide -127 127
+-16129
+>>> wide -2 -128
+256
+>>> wide -2 -127
+254
+>>> wide -2 -2
+4
+>>> wide -2 -1
+2
+>>> wide -2 0
+0
+>>> wide -2 1
+-2
+>>> wide -2 2
+-4
+>>> wide -2 126
+-252
+>>> wide -2 127
+-254
+>>> wide -1 -128
+128
+>>> wide -1 -127
+127
+>>> wide -1 -2
+2
+>>> wide -1 -1
+1
+>>> wide -1 0
+0
+>>> wide -1 1
+-1
+>>> wide -1 2
+-2
+>>> wide -1 126
+-126
+>>> wide -1 127
+-127
+>>> wide 0 -128
+0
+>>> wide 0 -127
+0
+>>> wide 0 -2
+0
+>>> wide 0 -1
+0
+>>> wide 0 0
+0
+>>> wide 0 1
+0
+>>> wide 0 2
+0
+>>> wide 0 126
+0
+>>> wide 0 127
+0
+>>> wide 1 -128
+-128
+>>> wide 1 -127
+-127
+>>> wide 1 -2
+-2
+>>> wide 1 -1
+-1
+>>> wide 1 0
+0
+>>> wide 1 1
+1
+>>> wide 1 2
+2
+>>> wide 1 126
+126
+>>> wide 1 127
+127
+>>> wide 2 -128
+-256
+>>> wide 2 -127
+-254
+>>> wide 2 -2
+-4
+>>> wide 2 -1
+-2
+>>> wide 2 0
+0
+>>> wide 2 1
+2
+>>> wide 2 2
+4
+>>> wide 2 126
+252
+>>> wide 2 127
+254
+>>> wide 126 -128
+-16128
+>>> wide 126 -127
+-16002
+>>> wide 126 -2
+-252
+>>> wide 126 -1
+-126
+>>> wide 126 0
+0
+>>> wide 126 1
+126
+>>> wide 126 2
+252
+>>> wide 126 126
+15876
+>>> wide 126 127
+16002
+>>> wide 127 -128
+-16256
+>>> wide 127 -127
+-16129
+>>> wide 127 -2
+-254
+>>> wide 127 -1
+-127
+>>> wide 127 0
+0
+>>> wide 127 1
+127
+>>> wide 127 2
+254
+>>> wide 127 126
+16002
+>>> wide 127 127
+16129
+>>> wide 35 50
+1750
+>>> wide -5 10
+-50
+>>> wide -119 4
+-476
+>>> wide -3 11
+-33
+>>> wide -43 -67
+2881
+>>> wide -1 2
+-2
+>>> wide 71 -36
+-2556
+>>> wide -8 9
+-72
+>>> wide -119 93
+-11067
+>>> wide -6 -11
+66
+>>> wide -88 48
+-4224
+>>> wide -11 -2
+22
+>>> wide -25 26
+-650
+>>> wide 5 -7
+-35
+>>> wide 76 -10
+-760
+>>> wide -8 6
+-48
+>>> wide -40 70
+-2800
+>>> wide 10 -7
+-70
+>>> wide 57 -89
+-5073
+>>> wide 13 13
+169
+>>> wide 4 103
+412
+>>> wide -1 10
+-10
+>>> wide -82 56
+-4592
+>>> wide 2 -8
+-16
+>>> wide 115 -12
+-1380
+>>> wide 1 8
+8
+>>> wide -55 -114
+6270
+>>> wide 1 15
+15
+>>> wide 63 57
+3591
+>>> wide 1 2
+2
+>>> wide 56 -15
+-840
+>>> wide 10 -14
+-140
+>>> wide 71 21
+1491
+>>> wide 3 8
+24
+>>> wide 54 32
+1728
+>>> wide -6 -4
+24
+>>> wide -108 -10
+1080
+>>> wide -10 -13
+130
+>>> wide 123 -48
+-5904
+>>> wide 0 2
+0
+>>> lits
+(-128, 127, -1, -1)

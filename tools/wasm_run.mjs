@@ -34,14 +34,17 @@ const M64 = (1n << 64n) - 1n;
 
 function parseNat(s) {
   let t = s.replaceAll("_", "");
-  for (const suf of ["u128", "u64", "u32", "u16", "u8"]) {
+  for (const suf of ["u128", "u64", "u32", "u16", "u8", "i128", "i64", "i32", "i16", "i8"]) {
     if (t.endsWith(suf)) { t = t.slice(0, -suf.length); break; }
   }
   if (!/^(0[xX][0-9a-fA-F]+|0[bB][01]+|[0-9]+)$/.test(t)) throw new Error(`bad integer ${s}`);
   return BigInt(t.replace(/^0X/, "0x").replace(/^0B/, "0b"));
 }
 
-const BITS = { Bool: 1, U8: 8, U16: 16, U32: 32, U64: 64, U128: 128 };
+const BITS = { Bool: 1, U8: 8, U16: 16, U32: 32, U64: 64, U128: 128,
+               I8: 8, I16: 16, I32: 32, I64: 64, I128: 128 };
+// Signed values (SPEC-v2 §2) travel as their two's-complement bits and print signed.
+const isSigned = (name) => name.startsWith("I");
 const bytesOf = (name) => (name === "Bool" ? 1 : BITS[name] / 8);
 
 // The value of a scalar argument as a BigInt (a Bool as 0n / 1n).
@@ -51,9 +54,15 @@ function scalarValue(name, s) {
     if (s === "false") return 0n;
     throw new Error(`bad Bool ${s}`);
   }
-  const n = parseNat(s);
   const bits = BITS[name];
   if (bits === undefined) throw new Error(`unsupported parameter type ${name}`);
+  if (isSigned(name)) {
+    const neg = s.startsWith("-");
+    const n = neg ? -parseNat(s.slice(1)) : parseNat(s);
+    if (BigInt.asIntN(bits, n) !== n) throw new Error(`${s} does not fit in ${name}`);
+    return BigInt.asUintN(bits, n);
+  }
+  const n = parseNat(s);
   if (n >> BigInt(bits) !== 0n) throw new Error(`${s} does not fit in ${name}`);
   return n;
 }
@@ -88,6 +97,7 @@ function listValues(name, s) {
 
 function renderScalar(name, v) {
   if (name === "Bool") return v === 1n ? "true" : v === 0n ? "false" : `badbool(${v})`;
+  if (isSigned(name)) return BigInt.asIntN(BITS[name], v).toString();
   return v.toString();
 }
 
@@ -108,7 +118,7 @@ function renderArr(view, off, name, dims) {
 // One component of a result from the flat list of wasm results.
 function takeScalar(name, vals) {
   const bits = BITS[name];
-  if (bits <= 32) return BigInt(vals.shift() >>> 0);
+  if (bits <= 32) return BigInt.asUintN(bits === 1 ? 32 : bits, BigInt(vals.shift() >>> 0));
   if (bits === 64) return BigInt.asUintN(64, vals.shift());
   const lo = BigInt.asUintN(64, vals.shift());
   return (BigInt.asUintN(64, vals.shift()) << 64n) | lo;

@@ -1,0 +1,2 @@
+// A shift amount is unsigned, also for a signed value (SPEC-v2 §2.1).
+export fun f(a: I64, k: I64): I64 = a >> k

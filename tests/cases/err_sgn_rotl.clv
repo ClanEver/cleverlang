@@ -1,0 +1,2 @@
+// `rotl` stays unsigned-only (SPEC-v2 §2.1).
+export fun f(a: I64): I64 = rotl(a, 3)
