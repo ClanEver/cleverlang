@@ -1,0 +1,7 @@
+package app
+
+import dep.*
+
+export fun f(x: U64): U64 = scale(x) + clampTo(x, 10u64) + mixed(x)
+
+export fun peek(s: &Store, k: U64): U64 = readStore(s, k)

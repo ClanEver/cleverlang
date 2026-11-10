@@ -1,0 +1,4 @@
+[package]
+name = "app"
+[deps]
+dep = { path = "../dep" }

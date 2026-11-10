@@ -1,0 +1,3 @@
+dep: new extern ext_foo_version_1
+dep: definition dep::scale changed (code)
+dep: new definition dep::seedModel

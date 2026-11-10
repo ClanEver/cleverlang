@@ -1,0 +1,2 @@
+dep: ensures dep::clampTo#1 changed: result <= hi -> result <= hi && result <= x
+dep: definition dep::clampTo changed (spec)

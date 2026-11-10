@@ -1,0 +1,4 @@
+[package]
+name = "dep"
+[link]
+objects = ["c/mix.c"]

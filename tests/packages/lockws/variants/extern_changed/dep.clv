@@ -1,0 +1,33 @@
+package dep
+
+// The dependency of tests/packages/lockws/app (SPEC-v3 §8.4). tests/packages/lockws/variants/
+// holds changed copies of this file, one per kind of trust-surface change.
+
+fun mixModel(x: U64): U64 = x * 31 + 7
+
+fun mixModel2(x: U64): U64 = x * 31 + 8
+pure extern fun ext_mix(x: U64): U64 models mixModel2
+
+fun scale(x: U64): U64 = x * 3
+
+fun clampTo(x: U64, hi: U64): U64
+  requires hi > 0
+  ensures result <= hi
+= if (x > hi) hi else x
+
+fun mixed(x: U64): U64 = ext_mix(x % 1000)
+
+law scale_zero: scale(0u64) == 0u64
+  proof by decide
+
+data Cells(val c: Array<U64, 2>)
+fun Cells.get(&this, k: U64): U64 = this.c[k % 2]
+
+cap class Store models Cells {
+  extern fun get(&this, k: U64): U64
+}
+
+fun readStore(s: &Store, k: U64): U64 = s.get(k)
+
+// not used by app: changing it changes nothing app depends on
+fun unused(x: U64): U64 = x + 1

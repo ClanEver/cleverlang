@@ -13,6 +13,7 @@ import Clever.Syntax.Parse.Packages
 import Clever.Pkg.Manifest
 import Clever.Pkg.Resolve
 import Clever.Pkg.Load
+import Clever.Pkg.Lock
 import Clever.Core.Types
 import Clever.Core.Core
 import Clever.Core.Elab
@@ -58,6 +59,7 @@ import Clever.Tools.Mutate
 import Clever.Tools.Proc
 import Clever.Tools.Equiv
 import Clever.Cli.Tools
+import Clever.Cli.Pkg
 import Clever.Flow.Linear.Cert
 import Clever.Flow.Linear.CertProofs
 import Clever.Flow.BitEval
