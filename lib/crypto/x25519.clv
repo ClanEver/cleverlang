@@ -1,8 +1,8 @@
 // X25519 (RFC 7748): the Diffie-Hellman function on Curve25519.
 //
 // Field elements mod p = 2^255 - 19 are five 51-bit limbs, value = sum l[i] * 2^(51 i).
-// Limbs may exceed 51 bits between operations ("loose"): feMul and feSq accept limbs below
-// 2^54 and return limbs below 2^52. Every operation uses wrapping arithmetic (`+%`, `*%`),
+// Limbs may exceed 51 bits between operations: feMul and feSq accept limbs below 2^54 and
+// return "tight" limbs (below 2^51 + 2^13). Every operation uses wrapping arithmetic (`+%`, `*%`),
 // so nothing in this file can trap on a secret; that the wrapping operations never actually
 // wrap for in-range inputs is part of the field laws (PROOF_STATUS.md).
 //
@@ -14,7 +14,9 @@
 // BEGIN FIELD
 const MASK51: U64 = 0x7FFFFFFFFFFFF
 
-// Carry five 128-bit column sums into five limbs below 2^52 (for columns below 2^115).
+// Carry five 128-bit column sums into limbs: limb 1 below 2^51 + 2^13, the others below
+// 2^51 ("tight"). Needs c0..c3 below 2^115 and c4 below 2^110.9 (so that 19 * (c4 >> 51)
+// stays below 2^64); feMul and feSq meet that for limbs below 2^54.
 inline fun feCarryWide(c0: U128, c1: U128, c2: U128, c3: U128, c4: U128): Array<U64, 5> {
   val d1 = c1 +% (c0 >> 51)
   val d2 = c2 +% (d1 >> 51)
@@ -26,7 +28,7 @@ inline fun feCarryWide(c0: U128, c1: U128, c2: U128, c3: U128, c4: U128): Array<
   [r0 & MASK51, r1, d2.truncU64() & MASK51, d3.truncU64() & MASK51, d4.truncU64() & MASK51]
 }
 
-// a * b mod p. Limbs of a and b below 2^54; result limbs below 2^52.
+// a * b mod p. Limbs of a and b below 2^54; the result is tight.
 fun feMul(a: Array<U64, 5>, b: Array<U64, 5>): Array<U64, 5> {
   val b1 = b[1] *% 19
   val b2 = b[2] *% 19
@@ -40,7 +42,7 @@ fun feMul(a: Array<U64, 5>, b: Array<U64, 5>): Array<U64, 5> {
   feCarryWide(c0, c1, c2, c3, c4)
 }
 
-// a * a mod p. Limbs of a below 2^54; result limbs below 2^52.
+// a * a mod p. Limbs of a below 2^54; the result is tight.
 fun feSq(a: Array<U64, 5>): Array<U64, 5> {
   val a3 = a[3] *% 19
   val a4 = a[4] *% 19
@@ -79,6 +81,16 @@ inline fun feSub(a: Array<U64, 5>, b: Array<U64, 5>): Array<U64, 5> =
           (a[2] +% 0x7FFFFFFFFFFFF0) -% b[2],
           (a[3] +% 0x7FFFFFFFFFFFF0) -% b[3],
           (a[4] +% 0x7FFFFFFFFFFFF0) -% b[4]])
+
+// a - b as a + 2 p - b with no carry pass, for "tight" a and b (limbs below 2^51 + 2^13, as
+// feMul, feSq and feFromBytes return them): 2 p has limbs 2^52 - 38 and 2^52 - 2, so no
+// limb goes negative and the result limbs are below 2^53, which feMul and feSq accept.
+inline fun feSubLazy(a: Array<U64, 5>, b: Array<U64, 5>): Array<U64, 5> =
+  [(a[0] +% 0xFFFFFFFFFFFDA) -% b[0],
+   (a[1] +% 0xFFFFFFFFFFFFE) -% b[1],
+   (a[2] +% 0xFFFFFFFFFFFFE) -% b[2],
+   (a[3] +% 0xFFFFFFFFFFFFE) -% b[3],
+   (a[4] +% 0xFFFFFFFFFFFFE) -% b[4]]
 
 // 1 / z mod p (0 for z = 0), as z^(p - 2) = z^(2^255 - 21): 254 squarings, 11 multiplies.
 fun feInvert(z: Array<U64, 5>): Array<U64, 5> {
@@ -168,17 +180,19 @@ export fun x25519(out: &mut Array<U8, 32>, k: &Array<U8, 32>, u: &Array<U8, 32>)
     feCswap(swap, x2, x3)
     feCswap(swap, z2, z3)
     swap = bit
+    // every feSubLazy below takes two tight values (x1, or results of feMul / feSq) and
+    // feeds feMul, feSq or feMul121666, which accept its limbs (below 2^53)
     val a = feAdd(x2, z2)
-    val b = feSub(x2, z2)
+    val b = feSubLazy(x2, z2)
     val c = feAdd(x3, z3)
-    val d = feSub(x3, z3)
+    val d = feSubLazy(x3, z3)
     val aa = feSq(a)
     val bb = feSq(b)
-    val e = feSub(aa, bb)
+    val e = feSubLazy(aa, bb)
     val da = feMul(d, a)
     val cb = feMul(c, b)
     x3 = feSq(feAdd(da, cb))
-    z3 = feMul(x1, feSq(feSub(da, cb)))
+    z3 = feMul(x1, feSq(feSubLazy(da, cb)))
     x2 = feMul(aa, bb)
     z2 = feMul(e, feAdd(bb, feMul121666(e)))
   }
