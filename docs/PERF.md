@@ -4,6 +4,9 @@ This file is the single source of truth for Clever's performance claims. It repl
 `BENCH.md`, `WASM-PERFORMANCE.md` and `LAZY-FIELD-EXPERIMENT.md`; what those found is
 summarized under [History](#history), and their raw data is in `docs/perf/history/`.
 
+**Vesta MSM:** see [docs/perf/VESTA-GAP.md](perf/VESTA-GAP.md) for where the gap to Zakura is and
+the plan; measure on the macOS host, not in the Linux VM (its `-mcpu=native` is `generic`).
+
 ## Verdict
 
 One workload is measured: Poseidon2, width 12 over Goldilocks, bit-exact with
