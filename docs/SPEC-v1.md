@@ -1091,8 +1091,8 @@ trap is unspecified and the host discards it.
 
 | Stage | What happens |
 |---|---|
-| `Clever/Core/ParOutline.lean` (Core → Core) | Checks §10.2. Outlines the body into a function `f$parK(i: U64, chunks..., captures...)` (one `&mut Slice<T>`, or one array borrow per `chunksExact` source), each capture a by-value scalar or `Vec`, or a `&` borrow. Replaces the statement with `Stmt.parCall`. The outlined function is ordinary Core, so Ownership, Secrecy, the Lean model and every backend handle it unchanged |
-| Lower + `Clever/Flow/ParThunk.lean` | Packs captures and the slice `(ptr, len, n)` into a context block (`alloca`), builds the Flow function `f$parK$thunk(ctx: ptr, lo: bv 64, hi: bv 64)` that unpacks it once and runs `for i in lo until hi`: compute chunk `i`, call `f$parK`. The loop is inside the thunk so the body inlines into it and the runtime pays one indirect call per grain, not per chunk. Emits `Inst.par thunk ctx count` |
+| `Clever/Core/ParOutline.lean` (Core → Core) | Checks §10.2. Outlines the body into a function `f$parK(i: U64, chunks..., captures...)` (one `&mut Slice<T>`, or one array borrow per `chunksExact` source), each capture a by-value scalar or `Vec`, or a `&` borrow. Leaves the sequential loop whose body is the call of `f$parK` (§17, 2026-11-10 Safety/Parallel). The outlined function is ordinary Core, so Ownership, Secrecy, the Lean model and every backend handle it unchanged |
+| Lower + `Clever/Flow/ParThunk.lean` | Lowers that loop over `lo .. hi-1` and moves it into the Flow function `f$thunkK(ctx: ptr, lo: bv 64, hi: bv 64)`; the locals it captures (chunk bases, lengths, `n`, captures) go into a context block (`alloca`) that the thunk unpacks once. The loop is inside the thunk so the body inlines into it and the runtime pays one indirect call per grain, not per chunk. Emits `Inst.par thunk ctx count` |
 | interp | `thunk(ctx, 0, count)` (§2 F4) |
 | C | `clv_par_for(count, ctx, thunk)` from `runtime/clever_rt.c`. The generated file declares it only if the module uses `par for`; programs without it stay self-contained |
 | wasm-c, wasm-direct | `thunk(ctx, 0, count)`. No wasm threads in v1 |
@@ -1136,8 +1136,8 @@ with the interpreter is tested on the test kernels only.
 
 | Claim | Status |
 |---|---|
-| Parallel run equals the sequential loop | tested; rests on the §10.2 checker and the ownership checker (not proven) and on the runtime (trusted) |
-| Runtime has no races of its own | tested under ThreadSanitizer |
+| Parallel run equals the sequential loop | tested (`tests/cases/par_*`, `tests/par/run.sh`); rests on the §10.2 checker and the ownership checker (not proven) and on the runtime (trusted) |
+| Runtime has no races of its own | tested under ThreadSanitizer (the pthread pool; see §17 for `dispatch_apply`) |
 
 ### 10.7 Required tests
 
@@ -1561,6 +1561,36 @@ the text: if a rule turns out wrong or unimplementable, amend first, then implem
     are checked against the Python models through the lean and wasm targets of
     `carry_basic`), and the fuzzer generator. `par for` is rejected by Elab ("not
     implemented yet") until `ParOutline` exists.
+- 2026-11-10 (Safety/Parallel, the CPU `par for` of §10). What the implementation does
+  where it differs from §10.4 and §10.7:
+  - There is no `Stmt.parCall`. `ParOutline` outlines the body into `f$parK` and leaves a
+    loop whose body is exactly that call: the `chunksExact` form stays a `forChunks` with
+    the `par` flag; `X.chunks(n)` becomes the plain Core loop of §10.3 (`val`s for the
+    length, `n` and the count, then `for (i in 0 until count)` over an unchecked `sub`).
+    Lower recognizes such a loop by its body (a call of a `$par` function) and lowers it
+    through `Inst.par`. Every other pass sees ordinary Core, so the interpreter and the Lean
+    model run the sequential loop without knowing about `par`.
+  - The thunk is built on Flow by closure conversion (`Flow/ParThunk.lean`): Lower lowers
+    the loop once over `lo .. hi-1` inside the enclosing function, and `build` moves that
+    code into `f$thunkK(ctx, lo, hi)`; every local of the enclosing function it mentions is
+    a capture, stored into the context block by the caller and loaded back once by the
+    thunk. `build` fails if the moved code writes an outer local, so a checker bug cannot
+    become a miscompilation. The context block holds pointers in 8-byte slots (a new
+    `load` / `store w64` form on `ptr`, IR.lean).
+  - The source of `chunks(n)` may not contain a call (it is evaluated once per chunk), and
+    the `par` keyword's position is where §10.2 errors are reported.
+  - Runtime: the pthread pool has `threads - 1` workers and the caller is the last thread;
+    a call while another host thread holds the pool runs sequentially on the calling thread
+    instead of waiting. `clv_rt_threads()` reports the thread count the grains are planned
+    for (`CLEVER_THREADS` only sets the grain size under `dispatch_apply`, which picks its
+    own threads).
+  - §10.7: on macOS ThreadSanitizer does not report races between `dispatch_apply`
+    iterations (a deliberate race is reported only in the pthread build), so
+    `tests/par/run.sh` also builds the pthread pool under TSan, and that build is the race
+    check. The differential runner builds every native C program that uses `par for` with
+    the runtime, under ASan + UBSan and under TSan. `tests/par/run.sh` also runs a unit
+    test of the runtime (`tests/par/rt_test.c`): every index exactly once around the grain
+    boundaries, counts near 2^64, a nested launch, and four host threads at once.
 
 ---
 
