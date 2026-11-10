@@ -353,70 +353,710 @@ const DIAG: Array<U64, 12> = [
   0xA2077D7DFBB606B5u64, 0xF3FAAC6FAEE378AEu64, 0x0C6388B51545E883u64, 0xD27DBB6944917B60u64
 ]
 // END CONSTANTS
+// ---- linear layers with delayed reductions ----
+// Every lane of a linear layer is summed exactly in U128 and reduced once. The bounds that
+// make this sound (no U128 sum wraps; the small reduction only sees values < 2^96) are part
+// of the laws below. A linear layer also adds the constants of the round that follows it into
+// the same sum, so a round needs no separate addRoundConstant.
+
+// Any 128-bit value to a word congruent mod p.
 fun reduceW(v: U128): U64 = reduceRaw(v.truncU64(), (v >> 64).truncU64())
 
-fun mat4w(w: &mut Array<U128, 12>, o: U32) {
-  val x0 = w[o]
-  val x1 = w[o + 1]
-  val x2 = w[o + 2]
-  val x3 = w[o + 3]
-  val t01 = x0 +% x1
-  val t23 = x2 +% x3
+// hi:lo to a word congruent mod p, for hi < 2^32 only: hi * 2^64 = hi * EPSILON (mod p) and
+// hi * EPSILON < 2^64, so there is no 2^96 term and one carry correction suffices.
+fun reduceSmall(lo: U64, hi: U64): U64 {
+  val t1 = hi *% EPSILON
+  val t2 = lo +% t1
+  t2 +% ((t2 < t1).toU64() *% EPSILON)
+}
+fun reduceWS(v: U128): U64 = reduceSmall(v.truncU64(), (v >> 64).truncU64())
+
+// reduceSmall folds hi:lo to a word congruent to it mod p when hi < 2^32.
+law reduceSmall_spec(lo: U64, hi: U64): hi >= 0x1_0000_0000u64 || reduceSmall(lo, hi).toU128() % P.toU128() == ((hi.toU128() << 64) | lo.toU128()) % P.toU128()
+  proof by
+    intro lo hi
+    have hP : P.toNat = 18446744069414584321 := rfl
+    have hE : EPSILON.toNat = 4294967295 := rfl
+    have hl := lo.toNat_lt
+    have hh := hi.toNat_lt
+    have fin : ∀ R X k : Nat, R + 18446744069414584321 * k = X →
+        R % 18446744069414584321 = X % 18446744069414584321 :=
+      fun R X k h => by rw [← h, Nat.add_mul_mod_self_left]
+    by_cases hbig : hi ≥ 4294967296
+    · simp [hbig]
+    simp only [hbig, decide_false, ite_false, Bool.false_eq_true]
+    have hhi : hi.toNat < 4294967296 := by
+      simp only [UInt64.le_iff_toNat_le, Nat.not_le] at hbig; exact hbig
+    have hc : (((hi.toBitVec.setWidth 128) <<< (64#128)) ||| (lo.toBitVec.setWidth 128)).toNat
+        = hi.toNat * 18446744073709551616 + lo.toNat := by
+      rw [BitVec.toNat_or, BitVec.shiftLeft_eq', BitVec.toNat_shiftLeft, BitVec.toNat_setWidth,
+        BitVec.toNat_setWidth, UInt64.toNat_toBitVec, UInt64.toNat_toBitVec, BitVec.toNat_ofNat]
+      simp only [Nat.reducePow, Nat.reduceMod]
+      rw [Nat.mod_eq_of_lt (a := hi.toNat) (by omega), Nat.mod_eq_of_lt (a := lo.toNat) (by omega),
+        Nat.shiftLeft_eq, Nat.mod_eq_of_lt (by simp only [Nat.reducePow]; omega)]
+      rw [← Nat.shiftLeft_eq, Nat.shiftLeft_add_eq_or_of_lt hl, Nat.shiftLeft_eq]
+    have hR := (reduceSmall lo hi).toNat_lt
+    rw [beq_iff_eq, ← BitVec.toNat_inj, BitVec.toNat_umod, BitVec.toNat_umod, hc,
+      BitVec.toNat_setWidth, BitVec.toNat_setWidth]
+    simp only [UInt64.toNat_toBitVec, hP]
+    rw [Nat.mod_eq_of_lt (a := (reduceSmall lo hi).toNat) (by omega),
+      Nat.mod_eq_of_lt (a := 18446744069414584321) (by omega)]
+    clear hR hc
+    have addFix : ∀ (x : UInt64) (c : Prop) [Decidable c],
+        (x + (if decide c = true then 1 else 0) * EPSILON).toNat
+          = (x.toNat + if c then 4294967295 else 0) % 18446744073709551616 := by
+      intro x c _
+      by_cases h : c <;> simp [h, UInt64.toNat_add, hE]
+    unfold reduceSmall
+    simp only [addFix, UInt64.lt_iff_toNat_lt, UInt64.toNat_add, UInt64.toNat_mul, hE]
+    generalize lo.toNat = L at *
+    generalize hi.toNat = H at *
+    simp only [Nat.reducePow] at *
+    have ht1 : H * 4294967295 % 18446744073709551616 = H * 4294967295 := Nat.mod_eq_of_lt (by omega)
+    rw [ht1]
+    split
+    all_goals first
+      | exact fin _ _ H (by omega)
+      | exact fin _ _ (H + 1) (by omega)
+
+// reduceWS folds a 128-bit value below 2^96 to a congruent word.
+law reduceWS_spec(v: U128): v >= 0x1_0000_0000_0000_0000_0000_0000u128 || reduceWS(v).toU128() % P.toU128() == v % P.toU128()
+  proof by
+    intro v
+    by_cases hbig : v ≥ 79228162514264337593543950336#128
+    · simp [hbig]
+    simp only [hbig, decide_false, ite_false, Bool.false_eq_true]
+    simp only [BitVec.le_def, BitVec.toNat_ofNat, Nat.reducePow, Nat.reduceMod, Nat.not_le] at hbig
+    have split : ((UInt64.ofBitVec ((v >>> (64#128)).setWidth 64)).toBitVec.setWidth 128 <<< (64#128)
+        ||| (UInt64.ofBitVec (v.setWidth 64)).toBitVec.setWidth 128) = v := by
+      apply BitVec.eq_of_toNat_eq
+      have hv := v.isLt
+      rw [BitVec.toNat_or, BitVec.shiftLeft_eq', BitVec.toNat_shiftLeft]
+      simp only [UInt64.toBitVec_ofBitVec, BitVec.toNat_setWidth, BitVec.ushiftRight_eq',
+        BitVec.toNat_ushiftRight, BitVec.toNat_ofNat, Nat.shiftRight_eq_div_pow, Nat.reducePow,
+        Nat.reduceMod] at *
+      have e1 : v.toNat / 18446744073709551616 % 18446744073709551616 % 340282366920938463463374607431768211456
+          = v.toNat / 18446744073709551616 := by omega
+      have e2 : v.toNat % 18446744073709551616 % 340282366920938463463374607431768211456
+          = v.toNat % 18446744073709551616 := by omega
+      have e3 : (v.toNat / 18446744073709551616) <<< 64 % 340282366920938463463374607431768211456
+          = (v.toNat / 18446744073709551616) <<< 64 := by
+        rw [Nat.shiftLeft_eq]; simp only [Nat.reducePow]; omega
+      rw [e1, e2, e3, ← Nat.shiftLeft_add_eq_or_of_lt (Nat.mod_lt _ (by decide)), Nat.shiftLeft_eq]
+      simp only [Nat.reducePow]
+      omega
+    have hhi : ¬ (UInt64.ofBitVec ((v >>> (64#128)).setWidth 64) ≥ 4294967296) := by
+      have h32 : (4294967296 : UInt64).toNat = 4294967296 := rfl
+      simp only [h32, UInt64.le_iff_toNat_le, UInt64.toNat_ofBitVec, BitVec.toNat_setWidth,
+        BitVec.ushiftRight_eq', BitVec.toNat_ushiftRight, BitVec.toNat_ofNat,
+        Nat.shiftRight_eq_div_pow, Nat.reducePow, Nat.reduceMod, Nat.not_le]
+      omega
+    have h := reduceSmall_spec (UInt64.ofBitVec (v.setWidth 64)) (UInt64.ofBitVec ((v >>> (64#128)).setWidth 64))
+    simp only [hhi, decide_false, ite_false, Bool.false_eq_true] at h
+    rw [split] at h
+    unfold reduceWS
+    exact h
+
+// reduceW folds any 128-bit value to a congruent word.
+law reduceW_spec(v: U128): reduceW(v).toU128() % P.toU128() == v % P.toU128()
+  proof by
+    intro v
+    have split : ((UInt64.ofBitVec ((v >>> (64#128)).setWidth 64)).toBitVec.setWidth 128 <<< (64#128)
+        ||| (UInt64.ofBitVec (v.setWidth 64)).toBitVec.setWidth 128) = v := by
+      apply BitVec.eq_of_toNat_eq
+      have hv := v.isLt
+      rw [BitVec.toNat_or, BitVec.shiftLeft_eq', BitVec.toNat_shiftLeft]
+      simp only [UInt64.toBitVec_ofBitVec, BitVec.toNat_setWidth, BitVec.ushiftRight_eq',
+        BitVec.toNat_ushiftRight, BitVec.toNat_ofNat, Nat.shiftRight_eq_div_pow, Nat.reducePow,
+        Nat.reduceMod] at *
+      have e1 : v.toNat / 18446744073709551616 % 18446744073709551616 % 340282366920938463463374607431768211456
+          = v.toNat / 18446744073709551616 := by omega
+      have e2 : v.toNat % 18446744073709551616 % 340282366920938463463374607431768211456
+          = v.toNat % 18446744073709551616 := by omega
+      have e3 : (v.toNat / 18446744073709551616) <<< 64 % 340282366920938463463374607431768211456
+          = (v.toNat / 18446744073709551616) <<< 64 := by
+        rw [Nat.shiftLeft_eq]; simp only [Nat.reducePow]; omega
+      rw [e1, e2, e3, ← Nat.shiftLeft_add_eq_or_of_lt (Nat.mod_lt _ (by decide)), Nat.shiftLeft_eq]
+      simp only [Nat.reducePow]
+      omega
+    have h := reduceRaw_spec (UInt64.ofBitVec (v.setWidth 64)) (UInt64.ofBitVec ((v >>> (64#128)).setWidth 64))
+    rw [split] at h
+    unfold reduceW
+    exact h
+
+// The 4x4 block M4 = [[2,3,1,1],[1,2,3,1],[1,1,2,3],[3,1,1,2]] of the external layer, exact:
+// every output is at most 7 * (2^64 - 1).
+data Quad(val y0: U128, val y1: U128, val y2: U128, val y3: U128)
+fun mat4(x0: U64, x1: U64, x2: U64, x3: U64): Quad {
+  val a0 = x0.toU128()
+  val a1 = x1.toU128()
+  val a2 = x2.toU128()
+  val a3 = x3.toU128()
+  val t01 = a0 +% a1
+  val t23 = a2 +% a3
   val t0123 = t01 +% t23
-  val t01123 = t0123 +% x1
-  val t01233 = t0123 +% x3
-  w[o] = t01123 +% t01
-  w[o + 1] = t01123 +% x2 +% x2
-  w[o + 2] = t01233 +% t23
-  w[o + 3] = t01233 +% x0 +% x0
+  val t01123 = t0123 +% a1
+  val t01233 = t0123 +% a3
+  Quad(t01123 +% t01, t01123 +% a2 +% a2, t01233 +% t23, t01233 +% a0 +% a0)
 }
 
-fun extLinearFast(s: &mut Array<U64, 12>) {
-  var w = [0u128; 12]
-  for (i in 0u32 until 12u32) {
-    w[i] = s[i].toU128()
-  }
-  mat4w(w, 0u32)
-  mat4w(w, 4u32)
-  mat4w(w, 8u32)
-  val sums = [w[0] +% w[4] +% w[8], w[1] +% w[5] +% w[9], w[2] +% w[6] +% w[10], w[3] +% w[7] +% w[11]]
-  for (i in 0u32 until 12u32) {
-    s[i] = reduceW(w[i] +% sums[i % 4])
-  }
+// Accumulation bound: every output of mat4 is at most 7 * (2^64 - 1), for all inputs.
+law mat4_bound(x0: U64, x1: U64, x2: U64, x3: U64): mat4(x0, x1, x2, x3).y0 <= 0x6_FFFF_FFFF_FFFF_FFF9u128 && mat4(x0, x1, x2, x3).y1 <= 0x6_FFFF_FFFF_FFFF_FFF9u128 && mat4(x0, x1, x2, x3).y2 <= 0x6_FFFF_FFFF_FFFF_FFF9u128 && mat4(x0, x1, x2, x3).y3 <= 0x6_FFFF_FFFF_FFFF_FFF9u128
+  proof by
+    intro x0 x1 x2 x3
+    have h0 := x0.toNat_lt
+    have h1 := x1.toNat_lt
+    have h2 := x2.toNat_lt
+    have h3 := x3.toNat_lt
+    have w128 : ∀ x : UInt64, (x.toBitVec.setWidth 128).toNat = x.toNat := fun x => by
+      rw [BitVec.toNat_setWidth, UInt64.toNat_toBitVec]; exact Nat.mod_eq_of_lt (by have := x.toNat_lt; omega)
+    simp only [mat4, BitVec.le_def, BitVec.toNat_add, w128, BitVec.toNat_ofNat, Nat.reducePow, Nat.reduceMod,
+      Bool.ite_false_right, Bool.and_eq_true, decide_eq_true_eq]
+    simp only [Nat.reducePow] at h0 h1 h2 h3
+    simp (disch := omega) only [Nat.mod_eq_of_lt]
+    refine ⟨⟨⟨?_, ?_⟩, ?_⟩, ?_⟩ <;> omega
+
+// One lane of the external layer: its own block's M4 output y, the column sum c over the
+// three blocks and the next round's constant a, added exactly and reduced once.
+fun extLane(y: U128, c: U128, a: U64): U64 = reduceWS(y +% c +% a.toU128())
+
+// extLane reduces the exact sum y + c + a once: for y, c < 2^70 the sum does not wrap (it is
+// below 2^96, which is all reduceWS needs) and the result is congruent to it mod p.
+law extLane_spec(y: U128, c: U128, a: U64): y >= 0x40_0000_0000_0000_0000u128 || c >= 0x40_0000_0000_0000_0000u128 || ((y +% c +% a.toU128()) >= y && extLane(y, c, a).toU128() % P.toU128() == (y +% c +% a.toU128()) % P.toU128())
+  proof by
+    intro y c a
+    have ha := a.toNat_lt
+    have w128 : (a.toBitVec.setWidth 128).toNat = a.toNat := by
+      rw [BitVec.toNat_setWidth, UInt64.toNat_toBitVec]; exact Nat.mod_eq_of_lt (by omega)
+    by_cases hy : y ≥ 1180591620717411303424#128
+    · simp [hy]
+    by_cases hc : c ≥ 1180591620717411303424#128
+    · simp [hy, hc]
+    simp only [hy, hc, decide_false, ite_false, Bool.false_eq_true]
+    simp only [BitVec.le_def, BitVec.toNat_ofNat, Nat.reducePow, Nat.reduceMod, Nat.not_le] at hy hc
+    have hs : ((y + c) + (a.toBitVec.setWidth 128)).toNat = y.toNat + c.toNat + a.toNat := by
+      rw [BitVec.toNat_add, BitVec.toNat_add, w128]; simp only [Nat.reducePow] at *; omega
+    have hge : (y + c) + (a.toBitVec.setWidth 128) ≥ y := by
+      simp only [BitVec.le_def, hs]; omega
+    have h := reduceWS_spec ((y + c) + (a.toBitVec.setWidth 128))
+    have hn : ¬ ((y + c) + (a.toBitVec.setWidth 128) ≥ 79228162514264337593543950336#128) := by
+      simp only [BitVec.le_def, hs, BitVec.toNat_ofNat, Nat.reducePow, Nat.reduceMod, Nat.not_le]; omega
+    simp only [hn, decide_false, ite_false, Bool.false_eq_true] at h
+    simp only [hge, decide_true, ite_true]
+    unfold extLane
+    exact h
+
+// s = M_E s + a: M_E = circ(2 M4, M4, M4), i.e. lane 4b+k is (M4 x_b)_k + the sum over the
+// three blocks of (M4 x_b')_k. Each lane is < 28 * 2^64 + 2^64 before its one reduction.
+fun extLinearAdd(s: &mut Array<U64, 12>, a: &Array<U64, 12>) {
+  val b0 = mat4(s[0], s[1], s[2], s[3])
+  val b1 = mat4(s[4], s[5], s[6], s[7])
+  val b2 = mat4(s[8], s[9], s[10], s[11])
+  val c0 = b0.y0 +% b1.y0 +% b2.y0
+  val c1 = b0.y1 +% b1.y1 +% b2.y1
+  val c2 = b0.y2 +% b1.y2 +% b2.y2
+  val c3 = b0.y3 +% b1.y3 +% b2.y3
+  s[0] = extLane(b0.y0, c0, a[0])
+  s[1] = extLane(b0.y1, c1, a[1])
+  s[2] = extLane(b0.y2, c2, a[2])
+  s[3] = extLane(b0.y3, c3, a[3])
+  s[4] = extLane(b1.y0, c0, a[4])
+  s[5] = extLane(b1.y1, c1, a[5])
+  s[6] = extLane(b1.y2, c2, a[6])
+  s[7] = extLane(b1.y3, c3, a[7])
+  s[8] = extLane(b2.y0, c0, a[8])
+  s[9] = extLane(b2.y1, c1, a[9])
+  s[10] = extLane(b2.y2, c2, a[10])
+  s[11] = extLane(b2.y3, c3, a[11])
 }
 
-fun intLinearFast(s: &mut Array<U64, 12>) {
-  var acc = 0u128
-  for (i in 0u32 until 12u32) {
-    acc = acc +% s[i].toU128()
-  }
-  val sum = reduceW(acc).toU128()
-  for (i in 0u32 until 12u32) {
-    s[i] = reduceW(mulWide(s[i], DIAG[i]) +% sum)
-  }
+// ---- specification of the external layer and its law ----
+// M4 of the Poseidon2 paper, row-major, and M_E = [[2 M4, M4, M4], [M4, 2 M4, M4], [M4, M4, 2 M4]].
+const M4: Array<U8, 16> = [2, 3, 1, 1, 1, 2, 3, 1, 1, 1, 2, 3, 3, 1, 1, 2]
+fun meCoef(i: U32, j: U32): U128 = (if (i / 4u32 == j / 4u32) { 2u128 } else { 1u128 }) *% M4[(i % 4u32) * 4u32 + j % 4u32].toU128()
+// Lane i of M_E s + a. Every coefficient is at most 6 and a row sums to 28, so the sum is
+// below 29 * 2^64 and the wrapping operators never wrap.
+fun extRef(s: &Array<U64, 12>, a: &Array<U64, 12>, i: U32): U128 =
+    meCoef(i, 0u32) *% s[0].toU128() +%
+    meCoef(i, 1u32) *% s[1].toU128() +%
+    meCoef(i, 2u32) *% s[2].toU128() +%
+    meCoef(i, 3u32) *% s[3].toU128() +%
+    meCoef(i, 4u32) *% s[4].toU128() +%
+    meCoef(i, 5u32) *% s[5].toU128() +%
+    meCoef(i, 6u32) *% s[6].toU128() +%
+    meCoef(i, 7u32) *% s[7].toU128() +%
+    meCoef(i, 8u32) *% s[8].toU128() +%
+    meCoef(i, 9u32) *% s[9].toU128() +%
+    meCoef(i, 10u32) *% s[10].toU128() +%
+    meCoef(i, 11u32) *% s[11].toU128() +%
+    a[i].toU128()
+fun extApply(s: Array<U64, 12>, a: &Array<U64, 12>): Array<U64, 12> {
+  var t = s
+  extLinearAdd(t, a)
+  t
 }
 
+// Every lane of extLinearAdd is lane i of M_E s + a mod p, for every state and every a.
+law extLinearAdd_spec(s: Array<U64, 12>, a: Array<U64, 12>, i: U32): i >= 12u32 || extApply(s, a)[i].toU128() % P.toU128() == extRef(s, a, i) % P.toU128()
+  proof by
+    intro s a i
+    by_cases hi : i ≥ 12
+    · simp [hi]
+    have hc : i = 0 ∨ i = 1 ∨ i = 2 ∨ i = 3 ∨ i = 4 ∨ i = 5 ∨ i = 6 ∨ i = 7 ∨ i = 8 ∨ i = 9 ∨ i = 10 ∨ i = 11 := by
+      simp only [UInt32.le_iff_toNat_le, Nat.not_le, UInt32.reduceToNat] at hi
+      simp only [← UInt32.toNat_inj, UInt32.reduceToNat]; omega
+    -- twelve writes build the whole vector
+    have set12 : ∀ (v : Vector UInt64 12) (e0 e1 e2 e3 e4 e5 e6 e7 e8 e9 e10 e11 : UInt64),
+        vset (vset (vset (vset (vset (vset (vset (vset (vset (vset (vset (vset v 0 e0) 1 e1) 2 e2) 3 e3) 4 e4) 5 e5)
+          6 e6) 7 e7) 8 e8) 9 e9) 10 e10) 11 e11 = #v[e0, e1, e2, e3, e4, e5, e6, e7, e8, e9, e10, e11] := by
+      intro v e0 e1 e2 e3 e4 e5 e6 e7 e8 e9 e10 e11
+      apply Vector.ext
+      intro k hk
+      have hc : k = 0 ∨ k = 1 ∨ k = 2 ∨ k = 3 ∨ k = 4 ∨ k = 5 ∨ k = 6 ∨ k = 7 ∨ k = 8 ∨ k = 9 ∨ k = 10 ∨ k = 11 := by omega
+      rcases hc with h | h | h | h | h | h | h | h | h | h | h | h <;> subst h <;> simp [vset]
+    -- M4 on one block, as a linear form (an identity of 128-bit words; mat4_bound says it is exact)
+    have m4 : ∀ x0 x1 x2 x3 : UInt64,
+        (mat4 x0 x1 x2 x3).y0 = 2 * x0.toBitVec.setWidth 128 + 3 * x1.toBitVec.setWidth 128 + x2.toBitVec.setWidth 128 + x3.toBitVec.setWidth 128 ∧
+        (mat4 x0 x1 x2 x3).y1 = x0.toBitVec.setWidth 128 + 2 * x1.toBitVec.setWidth 128 + 3 * x2.toBitVec.setWidth 128 + x3.toBitVec.setWidth 128 ∧
+        (mat4 x0 x1 x2 x3).y2 = x0.toBitVec.setWidth 128 + x1.toBitVec.setWidth 128 + 2 * x2.toBitVec.setWidth 128 + 3 * x3.toBitVec.setWidth 128 ∧
+        (mat4 x0 x1 x2 x3).y3 = 3 * x0.toBitVec.setWidth 128 + x1.toBitVec.setWidth 128 + x2.toBitVec.setWidth 128 + 2 * x3.toBitVec.setWidth 128 := by
+      intro x0 x1 x2 x3
+      simp only [mat4]
+      refine ⟨?_, ?_, ?_, ?_⟩ <;> grind
+    -- the layer as twelve lane expressions over the three M4 blocks
+    have lanes : extApply s a = #v[
+          extLane (mat4 (idxU s 0) (idxU s 1) (idxU s 2) (idxU s 3)).y0 ((mat4 (idxU s 0) (idxU s 1) (idxU s 2) (idxU s 3)).y0 + (mat4 (idxU s 4) (idxU s 5) (idxU s 6) (idxU s 7)).y0 + (mat4 (idxU s 8) (idxU s 9) (idxU s 10) (idxU s 11)).y0) (idxU a 0),
+          extLane (mat4 (idxU s 0) (idxU s 1) (idxU s 2) (idxU s 3)).y1 ((mat4 (idxU s 0) (idxU s 1) (idxU s 2) (idxU s 3)).y1 + (mat4 (idxU s 4) (idxU s 5) (idxU s 6) (idxU s 7)).y1 + (mat4 (idxU s 8) (idxU s 9) (idxU s 10) (idxU s 11)).y1) (idxU a 1),
+          extLane (mat4 (idxU s 0) (idxU s 1) (idxU s 2) (idxU s 3)).y2 ((mat4 (idxU s 0) (idxU s 1) (idxU s 2) (idxU s 3)).y2 + (mat4 (idxU s 4) (idxU s 5) (idxU s 6) (idxU s 7)).y2 + (mat4 (idxU s 8) (idxU s 9) (idxU s 10) (idxU s 11)).y2) (idxU a 2),
+          extLane (mat4 (idxU s 0) (idxU s 1) (idxU s 2) (idxU s 3)).y3 ((mat4 (idxU s 0) (idxU s 1) (idxU s 2) (idxU s 3)).y3 + (mat4 (idxU s 4) (idxU s 5) (idxU s 6) (idxU s 7)).y3 + (mat4 (idxU s 8) (idxU s 9) (idxU s 10) (idxU s 11)).y3) (idxU a 3),
+          extLane (mat4 (idxU s 4) (idxU s 5) (idxU s 6) (idxU s 7)).y0 ((mat4 (idxU s 0) (idxU s 1) (idxU s 2) (idxU s 3)).y0 + (mat4 (idxU s 4) (idxU s 5) (idxU s 6) (idxU s 7)).y0 + (mat4 (idxU s 8) (idxU s 9) (idxU s 10) (idxU s 11)).y0) (idxU a 4),
+          extLane (mat4 (idxU s 4) (idxU s 5) (idxU s 6) (idxU s 7)).y1 ((mat4 (idxU s 0) (idxU s 1) (idxU s 2) (idxU s 3)).y1 + (mat4 (idxU s 4) (idxU s 5) (idxU s 6) (idxU s 7)).y1 + (mat4 (idxU s 8) (idxU s 9) (idxU s 10) (idxU s 11)).y1) (idxU a 5),
+          extLane (mat4 (idxU s 4) (idxU s 5) (idxU s 6) (idxU s 7)).y2 ((mat4 (idxU s 0) (idxU s 1) (idxU s 2) (idxU s 3)).y2 + (mat4 (idxU s 4) (idxU s 5) (idxU s 6) (idxU s 7)).y2 + (mat4 (idxU s 8) (idxU s 9) (idxU s 10) (idxU s 11)).y2) (idxU a 6),
+          extLane (mat4 (idxU s 4) (idxU s 5) (idxU s 6) (idxU s 7)).y3 ((mat4 (idxU s 0) (idxU s 1) (idxU s 2) (idxU s 3)).y3 + (mat4 (idxU s 4) (idxU s 5) (idxU s 6) (idxU s 7)).y3 + (mat4 (idxU s 8) (idxU s 9) (idxU s 10) (idxU s 11)).y3) (idxU a 7),
+          extLane (mat4 (idxU s 8) (idxU s 9) (idxU s 10) (idxU s 11)).y0 ((mat4 (idxU s 0) (idxU s 1) (idxU s 2) (idxU s 3)).y0 + (mat4 (idxU s 4) (idxU s 5) (idxU s 6) (idxU s 7)).y0 + (mat4 (idxU s 8) (idxU s 9) (idxU s 10) (idxU s 11)).y0) (idxU a 8),
+          extLane (mat4 (idxU s 8) (idxU s 9) (idxU s 10) (idxU s 11)).y1 ((mat4 (idxU s 0) (idxU s 1) (idxU s 2) (idxU s 3)).y1 + (mat4 (idxU s 4) (idxU s 5) (idxU s 6) (idxU s 7)).y1 + (mat4 (idxU s 8) (idxU s 9) (idxU s 10) (idxU s 11)).y1) (idxU a 9),
+          extLane (mat4 (idxU s 8) (idxU s 9) (idxU s 10) (idxU s 11)).y2 ((mat4 (idxU s 0) (idxU s 1) (idxU s 2) (idxU s 3)).y2 + (mat4 (idxU s 4) (idxU s 5) (idxU s 6) (idxU s 7)).y2 + (mat4 (idxU s 8) (idxU s 9) (idxU s 10) (idxU s 11)).y2) (idxU a 10),
+          extLane (mat4 (idxU s 8) (idxU s 9) (idxU s 10) (idxU s 11)).y3 ((mat4 (idxU s 0) (idxU s 1) (idxU s 2) (idxU s 3)).y3 + (mat4 (idxU s 4) (idxU s 5) (idxU s 6) (idxU s 7)).y3 + (mat4 (idxU s 8) (idxU s 9) (idxU s 10) (idxU s 11)).y3) (idxU a 11)] := by
+      simp only [extApply, extLinearAdd]
+      exact set12 _ _ _ _ _ _ _ _ _ _ _ _ _
+    have b0 := mat4_bound (idxU s 0) (idxU s 1) (idxU s 2) (idxU s 3)
+    have b1 := mat4_bound (idxU s 4) (idxU s 5) (idxU s 6) (idxU s 7)
+    have b2 := mat4_bound (idxU s 8) (idxU s 9) (idxU s 10) (idxU s 11)
+    simp only [Bool.ite_false_right, Bool.and_eq_true, decide_eq_true_eq, BitVec.le_def, BitVec.toNat_ofNat,
+      Nat.reducePow, Nat.reduceMod] at b0 b1 b2
+    obtain ⟨m00, m01, m02, m03⟩ := m4 (idxU s 0) (idxU s 1) (idxU s 2) (idxU s 3)
+    obtain ⟨m10, m11, m12, m13⟩ := m4 (idxU s 4) (idxU s 5) (idxU s 6) (idxU s 7)
+    obtain ⟨m20, m21, m22, m23⟩ := m4 (idxU s 8) (idxU s 9) (idxU s 10) (idxU s 11)
+    rw [lanes]
+    clear lanes set12 m4
+    generalize mat4 (idxU s 0) (idxU s 1) (idxU s 2) (idxU s 3) = B0 at *
+    generalize mat4 (idxU s 4) (idxU s 5) (idxU s 6) (idxU s 7) = B1 at *
+    generalize mat4 (idxU s 8) (idxU s 9) (idxU s 10) (idxU s 11) = B2 at *
+    -- one lane: the single reduction of an exact sum (extLane_spec), then a linear identity
+    have key : ∀ (Y C : BitVec 128) (A : UInt64) (R : BitVec 128),
+        Y.toNat ≤ 129127208515966861305 → C.toNat ≤ 387381625547900583915 →
+        Y + C + A.toBitVec.setWidth 128 = R →
+        (extLane Y C A).toBitVec.setWidth 128 % P.toBitVec.setWidth 128 = R % P.toBitVec.setWidth 128 := by
+      intro Y C A R hY hC hR
+      have h := extLane_spec Y C A
+      have hy : ¬ (Y ≥ 1180591620717411303424#128) := by
+        simp only [BitVec.le_def, BitVec.toNat_ofNat, Nat.reducePow, Nat.reduceMod]; omega
+      have hc' : ¬ (C ≥ 1180591620717411303424#128) := by
+        simp only [BitVec.le_def, BitVec.toNat_ofNat, Nat.reducePow, Nat.reduceMod]; omega
+      simp only [hy, hc', decide_false, ite_false, Bool.false_eq_true, Bool.ite_false_right, Bool.and_eq_true,
+        decide_eq_true_eq, beq_iff_eq] at h
+      rw [h.2, hR]
+    simp only [idxU] at m00 m01 m02 m03 m10 m11 m12 m13 m20 m21 m22 m23
+    simp only [BitVec.toNat_add] at *
+    rcases hc with h | h | h | h | h | h | h | h | h | h | h | h <;> subst h <;>
+      simp [idxC, extRef, meCoef, M4] <;>
+      refine key _ _ _ _ (by omega) (by simp only [BitVec.toNat_add]; omega) ?_ <;>
+      simp only [m00, m01, m02, m03, m10, m11, m12, m13, m20, m21, m22, m23] <;>
+      grind
+
+// DIAG[0] + 1: lane 0 of the internal layer is DIAG[0] * y + (y + rest) = (DIAG[0] + 1) * y + rest.
+const D0P1: U64 = 0xC3B6C08E23BA9301
+
+// Lane i >= 1 of the internal layer: d * x + base, exact in U128 (d < p, base < 2^68), reduced once.
+fun intLane(x: U64, d: U64, base: U128): U64 = reduceW(mulWide(x, d) +% base)
+
+// intLane reduces the exact value d * x + base once: for d < p and base < 2^70 the U128 sum
+// does not wrap (it is at least base), and the result is congruent to it mod p.
+law intLane_spec(x: U64, d: U64, base: U128): d >= P || base >= 0x40_0000_0000_0000_0000u128 || ((mulWide(x, d) +% base) >= base && intLane(x, d, base).toU128() % P.toU128() == (mulWide(x, d) +% base) % P.toU128())
+  proof by
+    intro x d base
+    have hP : P.toNat = 18446744069414584321 := rfl
+    have hx := x.toNat_lt
+    by_cases hd : d ≥ P
+    · simp [hd]
+    by_cases hb : base ≥ 1180591620717411303424#128
+    · simp [hd, hb]
+    simp only [hd, hb, decide_false, ite_false, Bool.false_eq_true]
+    simp only [UInt64.le_iff_toNat_le, hP, Nat.not_le] at hd
+    simp only [BitVec.le_def, BitVec.toNat_ofNat, Nat.reducePow, Nat.reduceMod, Nat.not_le] at hb
+    have hxd : x.toNat * d.toNat ≤ 18446744073709551615 * 18446744069414584320 :=
+      Nat.mul_le_mul (by omega) (by omega)
+    have hm : (U64.mulWide x d).toNat = x.toNat * d.toNat := by
+      simp only [U64.mulWide, BitVec.toNat_mul, BitVec.toNat_setWidth, UInt64.toNat_toBitVec, Nat.reducePow]
+      rw [Nat.mod_eq_of_lt (a := x.toNat) (by omega), Nat.mod_eq_of_lt (a := d.toNat) (by omega),
+        Nat.mod_eq_of_lt (by omega)]
+    have hs : (U64.mulWide x d + base).toNat = x.toNat * d.toNat + base.toNat := by
+      rw [BitVec.toNat_add, hm]; simp only [Nat.reducePow]; omega
+    have hge : U64.mulWide x d + base ≥ base := by
+      simp only [BitVec.le_def, hs]; omega
+    simp only [hge, decide_true, ite_true]
+    unfold intLane
+    exact reduceW_spec _
+
+// Lane 0 of the internal layer: (DIAG[0] + 1) * y + rest + rc. rest cannot be added unreduced
+// to a product of two arbitrary words, so rest + rc (< 2^96) is reduced first, off the
+// critical path, and added as one word.
+fun intLane0(y: U64, rest: U128, rc: U64): U64 = reduceW(mulWide(y, D0P1) +% reduceWS(rest +% rc.toU128()).toU128())
+
+// intLane0 is (DIAG[0] + 1) * y + rest + rc mod p for rest < 2^70, and that sum does not wrap
+// in U128 (it is at least rest + rc).
+law intLane0_spec(y: U64, rest: U128, rc: U64): rest >= 0x40_0000_0000_0000_0000u128 || ((mulWide(y, D0P1) +% (rest +% rc.toU128())) >= (rest +% rc.toU128()) && intLane0(y, rest, rc).toU128() % P.toU128() == (mulWide(y, D0P1) +% (rest +% rc.toU128())) % P.toU128())
+  proof by
+    intro y rest rc
+    have hP : P.toNat = 18446744069414584321 := rfl
+    have hD : D0P1.toNat = 14102670999874605825 := rfl
+    have hy := y.toNat_lt
+    have hrc := rc.toNat_lt
+    have w128 : ∀ x : UInt64, (x.toBitVec.setWidth 128).toNat = x.toNat := fun x => by
+      rw [BitVec.toNat_setWidth, UInt64.toNat_toBitVec]; exact Nat.mod_eq_of_lt (by have := x.toNat_lt; omega)
+    have hpN : (P.toBitVec.setWidth 128).toNat = 18446744069414584321 := by rw [w128, hP]
+    by_cases hb : rest ≥ 1180591620717411303424#128
+    · simp [hb]
+    simp only [hb, decide_false, ite_false, Bool.false_eq_true]
+    unfold intLane0
+    simp only [BitVec.le_def, BitVec.toNat_ofNat, Nat.reducePow, Nat.reduceMod, Nat.not_le] at hb
+    -- the tail rest + rc is exact and below 2^96
+    have hT : (rest + rc.toBitVec.setWidth 128).toNat = rest.toNat + rc.toNat := by
+      rw [BitVec.toNat_add, w128]; simp only [Nat.reducePow] at *; omega
+    generalize rest + rc.toBitVec.setWidth 128 = T at *
+    -- its reduction r is congruent to it
+    have hr := reduceWS_spec T
+    have hn : ¬ (T ≥ 79228162514264337593543950336#128) := by
+      simp only [BitVec.le_def, hT, BitVec.toNat_ofNat, Nat.reducePow, Nat.reduceMod, Nat.not_le]; omega
+    simp only [hn, decide_false, ite_false, Bool.false_eq_true, beq_iff_eq] at hr
+    have hr' : (reduceWS T).toNat % 18446744069414584321 = T.toNat % 18446744069414584321 := by
+      have := congrArg BitVec.toNat hr
+      rwa [BitVec.toNat_umod, BitVec.toNat_umod, w128, hpN] at this
+    -- the product (DIAG[0] + 1) * y is exact
+    have hm : (U64.mulWide y D0P1).toNat = y.toNat * 14102670999874605825 := by
+      -- rewrite D0P1.toNat by hand: unifying it with the literal would unfold the constant
+      have hDw := w128 D0P1
+      rw [hD] at hDw
+      simp only [U64.mulWide]
+      rw [BitVec.toNat_mul, w128 y, hDw]
+      exact Nat.mod_eq_of_lt (by omega)
+    have hMT : (U64.mulWide y D0P1 + T).toNat = y.toNat * 14102670999874605825 + T.toNat := by
+      rw [BitVec.toNat_add, hm]; simp only [Nat.reducePow]; omega
+    have hV : (U64.mulWide y D0P1 + (reduceWS T).toBitVec.setWidth 128).toNat
+        = y.toNat * 14102670999874605825 + (reduceWS T).toNat := by
+      have := (reduceWS T).toNat_lt
+      rw [BitVec.toNat_add, hm, w128]; simp only [Nat.reducePow] at *; omega
+    have hge : U64.mulWide y D0P1 + T ≥ T := by
+      simp only [BitVec.le_def, hMT]; omega
+    simp only [hge, decide_true, ite_true, beq_iff_eq]
+    have h := reduceW_spec (U64.mulWide y D0P1 + (reduceWS T).toBitVec.setWidth 128)
+    simp only [beq_iff_eq] at h
+    rw [h]
+    apply BitVec.eq_of_toNat_eq
+    rw [BitVec.toNat_umod, BitVec.toNat_umod, hV, hMT, hpN, Nat.add_mod, hr', ← Nat.add_mod]
+
+// The exact sum of lanes 1..11 (< 11 * 2^64).
+fun restSum(s: &Array<U64, 12>): U128 = ((s[1].toU128() +% s[2].toU128()) +% (s[3].toU128() +% s[4].toU128())) +%
+    ((s[5].toU128() +% s[6].toU128()) +% (s[7].toU128() +% s[8].toU128())) +%
+    ((s[9].toU128() +% s[10].toU128()) +% s[11].toU128())
+
+// One internal round on a state whose lane 0 already includes this round's constant, given
+// y = s0^7 (the caller passes exp7Raw(s[0])): s0 = (DIAG[0] + 1) y + rest + rc and
+// si = DIAG[i] si + y + rest (i >= 1), where rest is the exact sum of lanes 1..11 and rc the
+// next round's constant for lane 0.
+fun intRound(s: &mut Array<U64, 12>, y: U64, rc: U64) {
+  val rest = restSum(s)
+  val base = rest +% y.toU128()
+  val o0 = intLane0(y, rest, rc)
+  s[1] = intLane(s[1], DIAG[1], base)
+  s[2] = intLane(s[2], DIAG[2], base)
+  s[3] = intLane(s[3], DIAG[3], base)
+  s[4] = intLane(s[4], DIAG[4], base)
+  s[5] = intLane(s[5], DIAG[5], base)
+  s[6] = intLane(s[6], DIAG[6], base)
+  s[7] = intLane(s[7], DIAG[7], base)
+  s[8] = intLane(s[8], DIAG[8], base)
+  s[9] = intLane(s[9], DIAG[9], base)
+  s[10] = intLane(s[10], DIAG[10], base)
+  s[11] = intLane(s[11], DIAG[11], base)
+  s[0] = o0
+}
+
+// ---- specification of the internal round and its law ----
+// The internal round as Poseidon2 states it, for lane 0 already through the S-box (y): with
+// t = (y, s_1, ..., s_11), lane i is DIAG[i] * t_i + (t_0 + ... + t_11), and lane 0 then adds
+// rc. The sum of the t is exact (at most 12 words); intRound_spec proves that the product and
+// the tail do not wrap either.
+fun intSum(s: &Array<U64, 12>, y: U64): U128 = y.toU128() +% s[1].toU128() +% s[2].toU128() +% s[3].toU128() +% s[4].toU128() +% s[5].toU128() +% s[6].toU128() +% s[7].toU128() +% s[8].toU128() +% s[9].toU128() +% s[10].toU128() +% s[11].toU128()
+fun intTail(s: &Array<U64, 12>, y: U64, rc: U64, i: U32): U128 = if (i == 0u32) { intSum(s, y) +% rc.toU128() } else { intSum(s, y) }
+fun intRef(s: &Array<U64, 12>, y: U64, rc: U64, i: U32): U128 =
+  mulWide(if (i == 0u32) { y } else { s[i] }, DIAG[i]) +% intTail(s, y, rc, i)
+fun intApply(s: Array<U64, 12>, y: U64, rc: U64): Array<U64, 12> {
+  var t = s
+  intRound(t, y, rc)
+  t
+}
+
+// intRound lane by lane: lane 0 is intLane0 of the exact sum of lanes 1..11, lane i >= 1 is
+// intLane of s[i] with that sum plus y. (Only the shape of intRound; the arithmetic is in the
+// lane laws.)
+fun intLaneRef(s: &Array<U64, 12>, y: U64, rc: U64, i: U32): U64 =
+  if (i == 0u32) { intLane0(y, restSum(s), rc) } else { intLane(s[i], DIAG[i], restSum(s) +% y.toU128()) }
+
+law intRound_lanes(s: Array<U64, 12>, y: U64, rc: U64, i: U32): i >= 12u32 || intApply(s, y, rc)[i] == intLaneRef(s, y, rc, i)
+  proof by
+    intro s y rc i
+    by_cases hi : i ≥ 12
+    · simp [hi]
+    have hc : i.toNat < 12 := by
+      simp only [UInt32.le_iff_toNat_le, Nat.not_le, UInt32.reduceToNat] at hi; omega
+    simp only [hi, decide_false, Bool.false_eq_true, ite_false]
+    -- reading lane k of a vector after a write to lane j
+    have rdEq : ∀ (v : Vector UInt64 12) (j : Nat) (x : UInt64), j < 12 → idxU (vset v j x) j = x := by
+      intro v j x hj; simp [idxU, vset, hj]
+    have rdNe : ∀ (v : Vector UInt64 12) (j k : Nat) (x : UInt64), j ≠ k → idxU (vset v j x) k = idxU v k := by
+      intro v j k x h
+      simp only [idxU, vset]
+      by_cases hj : j < 12 <;> by_cases hk : k < 12 <;> simp [hj, hk, Vector.getElem_set_ne _ _ h]
+    have idp : ∀ {α : Type} (x : α), (pure x : Id α) = x := fun _ => rfl
+    have rdC : ∀ (v : Vector UInt64 12) (k : Nat), k < 12 → idxC v k = .ok (idxU v k) := by
+      intro v k hk; simp [idxC, idxU, hk]
+    have hk : ∃ k, k < 12 ∧ i = UInt32.ofNat k := ⟨i.toNat, hc, by simp⟩
+    obtain ⟨k, hk, rfl⟩ := hk
+    clear hi hc
+    rcases (by omega : k = 0 ∨ k = 1 ∨ k = 2 ∨ k = 3 ∨ k = 4 ∨ k = 5 ∨ k = 6 ∨ k = 7 ∨ k = 8 ∨ k = 9 ∨ k = 10 ∨ k = 11) with
+      h | h | h | h | h | h | h | h | h | h | h | h <;> subst h <;>
+      simp (disch := decide) only [intApply, intRound, intLaneRef, Id.run, idp, UInt32.reduceOfNat,
+        UInt32.reduceToNat, rdC, rdEq, rdNe] <;>
+      simp
+
+// The two sums of the internal layer are exact: rest is below 11 * 2^64 and the sum of
+// all twelve terms is rest + y.
+law restSum_spec(s: Array<U64, 12>, y: U64): restSum(s) <= 0xA_FFFF_FFFF_FFFF_FFF5u128 && intSum(s, y) == restSum(s) +% y.toU128()
+  proof by
+    intro s y
+    have w128 : ∀ x : UInt64, (x.toBitVec.setWidth 128).toNat = x.toNat := fun x => by
+      rw [BitVec.toNat_setWidth, UInt64.toNat_toBitVec]; exact Nat.mod_eq_of_lt (by have := x.toNat_lt; omega)
+    have hy := y.toNat_lt
+    have h1 := (idxU s 1).toNat_lt
+    have h2 := (idxU s 2).toNat_lt
+    have h3 := (idxU s 3).toNat_lt
+    have h4 := (idxU s 4).toNat_lt
+    have h5 := (idxU s 5).toNat_lt
+    have h6 := (idxU s 6).toNat_lt
+    have h7 := (idxU s 7).toNat_lt
+    have h8 := (idxU s 8).toNat_lt
+    have h9 := (idxU s 9).toNat_lt
+    have h10 := (idxU s 10).toNat_lt
+    have h11 := (idxU s 11).toNat_lt
+    have hR : (restSum s).toNat = (idxU s 1).toNat + (idxU s 2).toNat + (idxU s 3).toNat + (idxU s 4).toNat +
+        (idxU s 5).toNat + (idxU s 6).toNat + (idxU s 7).toNat + (idxU s 8).toNat + (idxU s 9).toNat +
+        (idxU s 10).toNat + (idxU s 11).toNat := by
+      unfold restSum
+      simp only [BitVec.toNat_add, w128]
+      generalize (idxU s 1).toNat = a1 at *
+      generalize (idxU s 2).toNat = a2 at *
+      generalize (idxU s 3).toNat = a3 at *
+      generalize (idxU s 4).toNat = a4 at *
+      generalize (idxU s 5).toNat = a5 at *
+      generalize (idxU s 6).toNat = a6 at *
+      generalize (idxU s 7).toNat = a7 at *
+      generalize (idxU s 8).toNat = a8 at *
+      generalize (idxU s 9).toNat = a9 at *
+      generalize (idxU s 10).toNat = a10 at *
+      generalize (idxU s 11).toNat = a11 at *
+      simp only [Nat.reducePow] at *
+      omega
+    have hI : (intSum s y).toNat = y.toNat + ((idxU s 1).toNat + (idxU s 2).toNat + (idxU s 3).toNat + (idxU s 4).toNat +
+        (idxU s 5).toNat + (idxU s 6).toNat + (idxU s 7).toNat + (idxU s 8).toNat + (idxU s 9).toNat +
+        (idxU s 10).toNat + (idxU s 11).toNat) := by
+      unfold intSum
+      simp only [BitVec.toNat_add, w128]
+      generalize (idxU s 1).toNat = a1 at *
+      generalize (idxU s 2).toNat = a2 at *
+      generalize (idxU s 3).toNat = a3 at *
+      generalize (idxU s 4).toNat = a4 at *
+      generalize (idxU s 5).toNat = a5 at *
+      generalize (idxU s 6).toNat = a6 at *
+      generalize (idxU s 7).toNat = a7 at *
+      generalize (idxU s 8).toNat = a8 at *
+      generalize (idxU s 9).toNat = a9 at *
+      generalize (idxU s 10).toNat = a10 at *
+      generalize (idxU s 11).toNat = a11 at *
+      generalize y.toNat = a0 at *
+      simp only [Nat.reducePow] at *
+      omega
+    simp only [Bool.ite_false_right, Bool.and_eq_true, decide_eq_true_eq, beq_iff_eq, BitVec.le_def,
+      ← BitVec.toNat_inj, BitVec.toNat_add, BitVec.toNat_ofNat, hR, hI, w128, Nat.reducePow, Nat.reduceMod]
+    omega
+
+// Every diagonal entry is canonical (intLane_spec needs d < p).
+law diag_lt(i: U32): i >= 12u32 || DIAG[i] < P
+  proof by
+    intro i
+    by_cases hi : i ≥ 12
+    · simp [hi]
+    have hc : i.toNat < 12 := by
+      simp only [UInt32.le_iff_toNat_le, Nat.not_le, UInt32.reduceToNat] at hi; omega
+    simp only [hi, decide_false, Bool.false_eq_true, ite_false, idxC, hc, dite_true]
+    generalize i.toNat = k at hc
+    rcases (by omega : k = 0 ∨ k = 1 ∨ k = 2 ∨ k = 3 ∨ k = 4 ∨ k = 5 ∨ k = 6 ∨ k = 7 ∨ k = 8 ∨ k = 9 ∨ k = 10 ∨ k = 11) with
+      h | h | h | h | h | h | h | h | h | h | h | h <;> subst h <;> decide +revert
+
+// Every lane of intRound is lane i of the internal round mod p, and the reference value is
+// exact (adding the product to the tail does not wrap), for every state s, every S-box output
+// y and every rc. With exp7Raw_spec (y = s0^7 mod p) this is one internal round of Poseidon2.
+law intRound_spec(s: Array<U64, 12>, y: U64, rc: U64, i: U32): i >= 12u32 || (intRef(s, y, rc, i) >= intTail(s, y, rc, i) && intApply(s, y, rc)[i].toU128() % P.toU128() == intRef(s, y, rc, i) % P.toU128())
+  proof by
+    intro s y rc i
+    by_cases hi : i ≥ 12
+    · simp [hi]
+    have hc : i.toNat < 12 := by
+      simp only [UInt32.le_iff_toNat_le, Nat.not_le, UInt32.reduceToNat] at hi; omega
+    have w128 : ∀ x : UInt64, (x.toBitVec.setWidth 128).toNat = x.toNat := fun x => by
+      rw [BitVec.toNat_setWidth, UInt64.toNat_toBitVec]; exact Nat.mod_eq_of_lt (by have := x.toNat_lt; omega)
+    have rdC : ∀ (v : Vector UInt64 12) (k : Nat), k < 12 → idxC v k = .ok (idxU v k) := by
+      intro v k hk; simp [idxC, idxU, hk]
+    -- the lane laws this one is assembled from
+    have hL := intRound_lanes s y rc i
+    have hS := restSum_spec s y
+    have hD := diag_lt i
+    simp only [hi, decide_false, Bool.false_eq_true, ite_false, rdC _ _ hc] at hL hD ⊢
+    have hRef : intRef s y rc i = .ok (U64.mulWide (if i = 0 then y else idxU s i.toNat) (idxU DIAG i.toNat)
+        + intTail s y rc i) := by
+      unfold intRef
+      by_cases h0 : i = 0 <;> simp [h0, hc]
+    simp only [hRef, except_ok_bind, except_pure_ok] at ⊢
+    simp only [except_ok_bind, except_pure_ok, Except.ok.injEq, decide_eq_true_eq] at hD
+    simp only [Bool.ite_false_right, Bool.and_eq_true, decide_eq_true_eq, beq_iff_eq] at hS
+    obtain ⟨hSb, hSe⟩ := hS
+    have hY := y.toNat_lt
+    have hRn : (restSum s).toNat ≤ 202914184810805067765 := by
+      simpa [BitVec.le_def] using hSb
+    have hP : P.toNat = 18446744069414584321 := rfl
+    unfold intLaneRef at hL
+    by_cases h0 : i = 0
+    · -- lane 0
+      subst h0
+      simp only [ite_true, except_ok_bind, except_pure_ok, Except.ok.injEq, beq_iff_eq] at hL
+      simp only [UInt32.toNat_zero, ite_true] at hL ⊢
+      have hrc : rc.toNat < 18446744073709551616 := rc.toNat_lt
+      have hY' : y.toNat < 18446744073709551616 := hY
+      have hT : intTail s y rc 0 = restSum s + y.toBitVec.setWidth 128 + rc.toBitVec.setWidth 128 := by
+        simp [intTail, hSe]
+      have hd0 : (idxU DIAG 0).toNat = 14102670999874605824 := rfl
+      have hdp : D0P1.toNat = 14102670999874605825 := rfl
+      have hm0 : (U64.mulWide y (idxU DIAG 0)).toNat = y.toNat * 14102670999874605824 := by
+        have hw := w128 (idxU DIAG 0)
+        rw [hd0] at hw
+        simp only [U64.mulWide]
+        rw [BitVec.toNat_mul, w128 y, hw]
+        exact Nat.mod_eq_of_lt (by omega)
+      have hm1 : (U64.mulWide y D0P1).toNat = y.toNat * 14102670999874605825 := by
+        have hw := w128 D0P1
+        rw [hdp] at hw
+        simp only [U64.mulWide]
+        rw [BitVec.toNat_mul, w128 y, hw]
+        exact Nat.mod_eq_of_lt (by omega)
+      have hTn : (intTail s y rc 0).toNat = (restSum s).toNat + y.toNat + rc.toNat := by
+        rw [hT, BitVec.toNat_add, BitVec.toNat_add, w128, w128]; omega
+      have hRc : (restSum s + rc.toBitVec.setWidth 128).toNat = (restSum s).toNat + rc.toNat := by
+        rw [BitVec.toNat_add, w128]; omega
+      have hE : U64.mulWide y (idxU DIAG 0) + intTail s y rc 0
+          = U64.mulWide y D0P1 + (restSum s + rc.toBitVec.setWidth 128) := by
+        apply BitVec.eq_of_toNat_eq
+        rw [BitVec.toNat_add, BitVec.toNat_add, hm0, hm1, hTn, hRc]
+        rw [Nat.mod_eq_of_lt (by omega), Nat.mod_eq_of_lt (by omega)]
+        omega
+      have hA : (U64.mulWide y (idxU DIAG 0) + intTail s y rc 0).toNat
+          = y.toNat * 14102670999874605824 + (intTail s y rc 0).toNat := by
+        rw [BitVec.toNat_add, hm0]; exact Nat.mod_eq_of_lt (by omega)
+      have hge : U64.mulWide y (idxU DIAG 0) + intTail s y rc 0 ≥ intTail s y rc 0 := by
+        rw [ge_iff_le, BitVec.le_def, hA]; exact Nat.le_add_left _ _
+      have h0 := intLane0_spec y (restSum s) rc
+      have hn : ¬ (restSum s ≥ 1180591620717411303424#128) := by
+        simp only [BitVec.le_def, BitVec.toNat_ofNat, Nat.reducePow, Nat.reduceMod, Nat.not_le]; omega
+      simp only [hn, decide_false, Bool.false_eq_true, ite_false, Bool.ite_false_right, Bool.and_eq_true,
+        decide_eq_true_eq] at h0
+      rw [hL]
+      simp only [hge, decide_true, ite_true, Except.ok.injEq]
+      rw [hE]
+      exact h0.2
+    · -- lanes 1..11
+      have h0' : (i == 0) = false := by simpa using h0
+      simp only [h0', h0, Bool.false_eq_true, ite_false, rdC _ _ hc, except_ok_bind, except_pure_ok,
+        Except.ok.injEq, beq_iff_eq] at hL ⊢
+      have hT : intTail s y rc i = restSum s + y.toBitVec.setWidth 128 := by
+        simp [intTail, h0', hSe]
+      have hB : (restSum s + y.toBitVec.setWidth 128).toNat = (restSum s).toNat + y.toNat := by
+        rw [BitVec.toNat_add, w128]; simp only [Nat.reducePow] at *; omega
+      have h1 := intLane_spec (idxU s i.toNat) (idxU DIAG i.toNat) (restSum s + y.toBitVec.setWidth 128)
+      have hd : ¬ (idxU DIAG i.toNat ≥ P) := by
+        simp only [ge_iff_le, UInt64.le_iff_toNat_le, UInt64.lt_iff_toNat_lt, Nat.not_le] at hD ⊢; exact hD
+      have hn : ¬ (restSum s + y.toBitVec.setWidth 128 ≥ 1180591620717411303424#128) := by
+        simp only [BitVec.le_def, hB, BitVec.toNat_ofNat, Nat.reducePow, Nat.reduceMod, Nat.not_le]
+        simp only [Nat.reducePow] at hY; omega
+      simp only [hd, hn, decide_false, Bool.false_eq_true, ite_false, Bool.or_false, Bool.ite_false_right,
+        Bool.and_eq_true, decide_eq_true_eq] at h1
+      rw [hT, hL]
+      simp only [h1.1, decide_true, ite_true, Except.ok.injEq]
+      exact h1.2
+
+fun row(t: &Array<U64, 48>, r: U32): Array<U64, 12> {
+  var a = [0u64; 12]
+  for (i in 0u32 until 12u32) {
+    a[i] = t[r * 12u32 + i]
+  }
+  a
+}
+
+// Poseidon2: M_E; 4 x (add RC, S-box on all lanes, M_E); 22 x (add RC to lane 0, S-box on
+// lane 0, M_I); 4 x (add RC, S-box, M_E). Here each linear layer also adds the constants of
+// the round that follows it, so the S-box input is always ready.
 fun permuteFast(s: &mut Array<U64, 12>) {
-  extLinearFast(s)
-  for (r in 0u32 until 4u32) {
+  extLinearAdd(s, row(INITIAL_RC, 0u32))
+  for (r in 1u32 until 4u32) {
     for (i in 0u32 until 12u32) {
-      s[i] = exp7Raw(addRoundConstant(s[i], INITIAL_RC[r * 12 + i]))
+      s[i] = exp7Raw(s[i])
     }
-    extLinearFast(s)
+    extLinearAdd(s, row(INITIAL_RC, r))
   }
-  for (r in 0u32 until 22u32) {
-    s[0] = exp7Raw(addRoundConstant(s[0], INTERNAL_RC[r]))
-    intLinearFast(s)
+  for (i in 0u32 until 12u32) {
+    s[i] = exp7Raw(s[i])
   }
-  for (r in 0u32 until 4u32) {
+  var a0 = [0u64; 12]
+  a0[0] = INTERNAL_RC[0]
+  extLinearAdd(s, a0)
+  for (r in 1u32 until 22u32) {
+    val y = exp7Raw(s[0])
+    intRound(s, y, INTERNAL_RC[r])
+  }
+  val y = exp7Raw(s[0])
+  intRound(s, y, 0u64)
+  for (i in 0u32 until 12u32) {
+    s[i] = addRoundConstant(s[i], TERMINAL_RC[i])
+  }
+  for (r in 1u32 until 4u32) {
     for (i in 0u32 until 12u32) {
-      s[i] = exp7Raw(addRoundConstant(s[i], TERMINAL_RC[r * 12 + i]))
+      s[i] = exp7Raw(s[i])
     }
-    extLinearFast(s)
+    extLinearAdd(s, row(TERMINAL_RC, r))
   }
+  for (i in 0u32 until 12u32) {
+    s[i] = exp7Raw(s[i])
+  }
+  extLinearAdd(s, [0u64; 12])
 }
-
-
 
 fun initState(): Array<U64, 12> {
   var s = [0u64; 12]

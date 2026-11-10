@@ -12,8 +12,9 @@ Current targets, all proven with no `sorry`, every proof checked by the Lean ker
   (`canon`, `add`, `sub`, `mulHi`, `reduce128`, `mul`);
 * `examples/poseidon2_lazy.clv` — laws written in the kernel's own source: every
   noncanonical word operation (`canon`, `addRaw`, `addRoundConstant`, `reduceRaw`, `mulRaw`,
-  `exp7Raw`) is congruent mod p to the exact result for all inputs. No copy, so no drift
-  check is needed.
+  `exp7Raw`) is congruent mod p to the exact result for all inputs, and so is every lane of
+  the external and internal linear layers, which sum exactly in U128 and reduce once (18
+  laws). No copy, so no drift check is needed.
 
 ## Check
 

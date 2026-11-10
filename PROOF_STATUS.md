@@ -64,15 +64,36 @@ model `clever lean` emits for the file. "≡" below means equal mod p, stated in
 | `reduceRaw_spec` | proven | every lo, hi: `reduceRaw(lo, hi) ≡ hi · 2^64 + lo` | split hi = 2^32·q + r, borrow/carry cases, `omega` with witness q·(2^32+1) + r ± 1 |
 | `mulRaw_spec` | proven | every a, b: `mulRaw(a, b) ≡ a · b` | `reduceRaw_spec` + hi:lo of the exact product |
 | `exp7Raw_spec` | proven | every x: `exp7Raw(x) ≡ x^7`, the right side computed as seven exact products each reduced mod p | `mulRaw_spec` + `Nat.mul_mod` |
+| `reduceSmall_spec` | proven | every lo and hi < 2^32: `reduceSmall(lo, hi) ≡ hi · 2^64 + lo` | hi · 2^64 ≡ hi · (2^32 - 1), one carry case, `omega` |
+| `reduceWS_spec` | proven | every v < 2^96: `reduceWS(v) ≡ v` | `reduceSmall_spec` on the two halves |
+| `reduceW_spec` | proven | every 128-bit v: `reduceW(v) ≡ v` | `reduceRaw_spec` on the two halves |
+| `mat4_bound` | proven | every x0..x3: each output of the 4x4 block M4 is at most 7 · (2^64 - 1) (its sums do not wrap) | to Nat, `omega` |
+| `extLane_spec` | proven | y, c < 2^70, every a: `y + c + a` does not wrap and `extLane(y, c, a) ≡ y + c + a` | `reduceWS_spec` |
+| `extLinearAdd_spec` | proven | every state s, constants a and lane i < 12: lane i of `extLinearAdd` ≡ lane i of M_E s + a, M_E = circ(2 M4, M4, M4) as in the Poseidon2 paper | the twelve lanes as `extLane` of exact M4 sums (`mat4_bound`, `extLane_spec`), then a linear identity per lane (`grind`) |
+| `intLane_spec` | proven | d < p, base < 2^70, every x: `d · x + base` does not wrap and `intLane(x, d, base) ≡ d · x + base` | `reduceW_spec` |
+| `intLane0_spec` | proven | rest < 2^70, every y, rc: `(DIAG[0] + 1) · y + rest + rc` does not wrap and `intLane0(y, rest, rc) ≡` it | `reduceWS_spec` for rest + rc, `reduceW_spec` for the sum |
+| `intRound_lanes` | proven | every s, y, rc and lane i < 12: lane 0 of `intRound` is `intLane0(y, rest, rc)`, lane i ≥ 1 is `intLane(s[i], DIAG[i], rest + y)`, rest the sum of lanes 1..11 | the twelve writes, case by case |
+| `restSum_spec` | proven | every s, y: rest ≤ 11 · (2^64 - 1) and the sum y + s1 + ... + s11 of the specification equals rest + y | to Nat, `omega` |
+| `diag_lt` | proven | every `DIAG[i]` is < p | `decide` per lane |
+| `intRound_spec` | proven | every s, S-box output y, rc and lane i < 12: lane i of `intRound` ≡ DIAG[i] · t_i + (t_0 + ... + t_11) (+ rc on lane 0), t = (y, s1, ..., s11), and that value does not wrap | `intRound_lanes`, `restSum_spec`, `diag_lt`, `intLane_spec`, `intLane0_spec`; lane 0 uses (DIAG[0] + 1) · y = DIAG[0] · y + y |
 
-None uses `sorry`; all depend only on `propext`, `Classical.choice`, `Quot.sound`. Five mutants
-(canon with `>`, addRaw without its second carry, reduceRaw without its borrow fix or its
-2^96 term, exp7Raw computing x^6) each break a proof (`proofs/check.sh`).
+The linear layers sum each lane exactly in U128 and reduce once; the laws from `reduceSmall_spec`
+on carry the bounds that make this sound (no U128 sum wraps, the small reduction only sees
+values below 2^96). With `exp7Raw_spec` (the S-box) and `addRoundConstant_spec` they cover
+every operation of `permuteFast`.
+
+None uses `sorry`; all depend only on `propext`, `Classical.choice`, `Quot.sound`. The model
+checks in about 10 s and 1 GB. Nine mutants (canon with `>`, addRaw without its second carry,
+reduceRaw without its borrow fix or its 2^96 term, exp7Raw computing x^6, reduceSmall without its
+carry fix, a wrong M4 coefficient, the external layer using the wrong column sum, intRound
+missing y in the base of lanes 1..11) each break a proof (`proofs/check.sh`).
 `Clever/Tests/LazyFieldProofs.lean` proves the same contracts on hand-written Nat models
 (including `exp7Raw_correct : exp7Raw x ≡ x^7`), and `Clever/Tests/LazyFieldConstants.lean`
 proves every round constant is < p (the precondition of `addRoundConstant_spec`).
 
-Not proven (tested only): that the permutation as a whole equals the canonical Poseidon2
+Not proven (tested only): that `permuteFast` composes these rounds in the order of the
+specification (the loop structure and the folding of the next round's constants into each linear
+layer), that the permutation as a whole equals the canonical Poseidon2
 (`tests/run.sh` checks the canonicalized outputs against the reference vectors and
 `tools/check_lazy_field.mjs`/the Rust oracle), and compiler/backend correctness.
 

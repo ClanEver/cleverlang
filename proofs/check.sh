@@ -157,6 +157,10 @@ mutants=(
   "reduceRaw drops borrow fix|  val t = t0 -% ((lo < hiHi).toU64() *% EPSILON)|  val t = t0"
   "reduceRaw drops 2^96 term|  val t0 = lo -% hiHi|  val t0 = lo"
   "exp7Raw computes x^6|  mulRaw(x3, x4)|  mulRaw(x2, x4)"
+  "reduceSmall drops carry|  val t2 = lo +% t1|  val t2 = lo"
+  "M4 coefficient wrong|  val t01123 = t0123 +% a1|  val t01123 = t0123 +% a2"
+  "external lane 4 column|  s[4] = extLane(b1.y0, c0, a[4])|  s[4] = extLane(b1.y0, c1, a[4])"
+  "internal base misses y|  val base = rest +% y.toU128()|  val base = rest"
 )
 check_model examples/poseidon2_lazy.clv Poseidon2Lazy
 
