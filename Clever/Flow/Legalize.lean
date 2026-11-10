@@ -169,9 +169,13 @@ where
         if e.exact then unless dw == w do vfail "load: dst width differs (exact form)"
         if dw.bits < w.bits then vfail "load: dst narrower than the access"
         noNarrowOp dw "load dst"
-      | _ => vfail "load into a ptr or vec"
+      | .ptr => unless w == .w64 do vfail "load into a ptr: a pointer slot is 64 bits"
+      | _ => vfail "load into a vec"
     | .store w a v =>
       checkAddr a
+      if (← opTy v) == .ptr then
+        unless w == .w64 do vfail "store of a ptr: a pointer slot is 64 bits"
+      else
       let vw ← bvWidth v "store value"
       if e.exact then unless vw == w do vfail "store: value width differs (exact form)"
       if vw.bits < w.bits then vfail "store: value narrower than the access"
@@ -853,7 +857,8 @@ partial def legInst (i : Inst) : LM Unit := do
         emitL (.load lo w a')
         emitL (.mov hi (imm c.limb 0))
       else lfail "load: width"
-    | .ptr _ | .vec .. => lfail "load into a pointer or vector"
+    | .ptr d => if w == .w64 then emitL (.load d w a') else lfail "load into a pointer"
+    | .vec .. => lfail "load into a vector"
   | .store w a v =>
     let a' ← legAddr a
     match ← rd v with
@@ -863,7 +868,8 @@ partial def legInst (i : Inst) : LM Unit := do
         emitL (.store c.limb a' x0)
         emitL (.store c.limb { a' with offset := a'.offset + c.limb.bytes } x1)
       else emitL (.store w a' x0)
-    | .ptr _ | .vec .. => lfail "store of a pointer or vector"
+    | .ptr x => if w == .w64 then emitL (.store w a' x) else lfail "store of a pointer"
+    | .vec .. => lfail "store of a vector"
   | .memcpy d s n => emitL (.memcpy (← legAddr d) (← legAddr s) n)
   | .memset d b n => emitL (.memset (← legAddr d) b n)
   | .prim [d] (.ct .ctBool) [a] =>

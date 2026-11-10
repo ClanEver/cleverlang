@@ -446,7 +446,12 @@ partial def inst (mc : MCtx) (fc : FCtx) (ind : String) (encl : List String) : I
       unless w.bits ≤ dw.bits do
         fail s!"C backend: function {fc.fname}: load {w} into narrower {lname l} : {l.ty}"
       emit s!"{ind}{lname l} = clv_ld{w.bits}({← addrExpr fc a});"
-    | _ => fail s!"C backend: function {fc.fname}: load into pointer or vector {lname l}"
+    | .ptr =>
+      -- a pointer slot of a `par for` context block (IR.lean, *Typing rules*)
+      unless w == .w64 do
+        fail s!"C backend: function {fc.fname}: load {w} into pointer {lname l}"
+      emit s!"{ind}{lname l} = (uint8_t *)(__UINTPTR_TYPE__)clv_ld64({← addrExpr fc a});"
+    | _ => fail s!"C backend: function {fc.fname}: load into vector {lname l}"
   | .store w a v => do
     match ← opndTy fc v with
     | .bv vw =>
@@ -455,7 +460,11 @@ partial def inst (mc : MCtx) (fc : FCtx) (ind : String) (encl : List String) : I
       let x ← plain fc v
       let x := if w == .w1 && vw != .w1 then s!"(bool)({x} & 1u)" else x
       emit s!"{ind}clv_st{w.bits}({← addrExpr fc a}, {x});"
-    | _ => fail s!"C backend: function {fc.fname}: store of a pointer or vector"
+    | .ptr =>
+      unless w == .w64 do
+        fail s!"C backend: function {fc.fname}: store {w} of a pointer"
+      emit s!"{ind}clv_st64({← addrExpr fc a}, (uint64_t)(__UINTPTR_TYPE__)({← plain fc v}));"
+    | _ => fail s!"C backend: function {fc.fname}: store of a vector"
   | .memcpy dst src size => do
     let d ← addrExpr fc dst
     let s ← addrExpr fc src

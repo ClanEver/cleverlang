@@ -655,6 +655,9 @@ partial def emitInst : Inst → M Unit
       | .i64, .w16 => pure (Op.i64Load16u, 0)
       | .i64, .w32 => pure (Op.i64Load32u, 0)
       | .i64, .w64 => pure (Op.i64Load, 0)
+      -- a pointer slot (IR.lean): the address is the low half of the 8-byte slot; the
+      -- validator admits a 64-bit load into a 32-bit local only for a `ptr`
+      | .i32, .w64 => pure (Op.i32Load, 0)
       | _, _ => fail s!"load of width {w} into a local of type {dt}"
     memAccess opc al off; localSet di
   | .store w a v => do
@@ -676,6 +679,8 @@ partial def emitInst : Inst → M Unit
       | .i64, .w16 => pure (Op.i64Store16, 0)
       | .i64, .w32 => pure (Op.i64Store32, 0)
       | .i64, .w64 => pure (Op.i64Store, 0)
+      -- a pointer slot: only a `ptr` passes validation here
+      | .i32, .w64 => pure (Op.i32Store, 0)
       | _, _ => fail s!"store of width {w} from a value of type {vt}"
     memAccess opc al off
   | .memcpy d s size => emitMemcpy d s size

@@ -476,14 +476,22 @@ private partial def cinst (e : CEnv) (labels : List String) : Inst → CM CInst
     pure (.addr dst ca)
   | .load dst w a => do
     let ca ← caddr e a
-    let v ← expectBv e "load result" (← defLocal e dst)
-    unless wideEnough w v do cerr e s!"load {w} into a narrower {v} local"
+    let td ← defLocal e dst
+    if td == .ptr then
+      -- a pointer slot (IR.lean, *Typing rules*)
+      unless w == .w64 do cerr e s!"load {w} into a pointer local (a pointer slot is 64 bits)"
+    else
+      let v ← expectBv e "load result" td
+      unless wideEnough w v do cerr e s!"load {w} into a narrower {v} local"
     pure (.load dst w ca)
   | .store w a v => do
     let ca ← caddr e a
     let (cv, tv) ← cop e v
-    let u ← expectBv e "stored value" tv
-    unless wideEnough w u do cerr e s!"store {w} of a narrower {u} value"
+    if tv == .ptr then
+      unless w == .w64 do cerr e s!"store {w} of a pointer (a pointer slot is 64 bits)"
+    else
+      let u ← expectBv e "stored value" tv
+      unless wideEnough w u do cerr e s!"store {w} of a narrower {u} value"
     pure (.store w ca cv)
   | .memcpy d s n => do pure (.memcpy (← caddr e d) (← caddr e s) n)
   | .memset d b n => do

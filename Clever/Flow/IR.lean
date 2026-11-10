@@ -61,6 +61,11 @@ in any module, so legalized modules are differentially testable against unlegali
   `u.bits ≥ w.bits`, and the low `w.bits` bits of `v` are stored (truncation; wasm
   `i32.store8`/`store16`, `i64.store32`). For `w = w1` the stored byte is `v mod 2` (Legalize
   only stores widened booleans that hold 0 or 1, so this is the boolean's value).
+* Pointer slots (v1 §10.4): `load dst w64 a` with `dst : ptr` and `store w64 a v` with
+  `v : ptr` read and write an address in an 8-byte slot. Only a `par for` context block
+  holds pointers (`Flow/ParThunk.lean`): the slot is written by the function that owns the
+  block and read back by the thunk, never as anything but a pointer. (wasm stores the
+  4-byte address in the low half of the slot.)
 * Widened booleans: whenever Legalize widens a `bv 1` local it keeps the value 0 or 1, so
   `and/or/xor/eq/ne` on widened booleans stay correct; it rewrites `not w1 x` to
   `xor x 1` and every `imm .w1 n` operand to an immediate of the wider width.
