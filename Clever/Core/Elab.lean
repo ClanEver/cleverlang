@@ -2,6 +2,7 @@ import Clever.Syntax.AST
 import Clever.Core.Types
 import Clever.Comptime
 import Clever.Core.Index
+import Clever.Script.Mode
 import Clever.Core.Core
 import Clever.Core.Ownership
 import Clever.Core.Instantiate
@@ -884,6 +885,8 @@ structure St where
   /-- The position index (SPEC-v3 §7.6, `Core.Index`): `none` (off) unless `clever lsp`
   asks for it. -/
   index     : Option (Array Index.Entry) := none
+  /-- Script mode (`.clvs`, SPEC-v3 §7.1): `some` with the script's tokens. -/
+  script    : Option Script.Info := none
   deriving Inhabited
 
 abbrev ElabM := StateT St (Except String)
@@ -1968,7 +1971,13 @@ partial def elabIntLit (p : Pos) (v : Nat) (suf : Option Syntax.IntSuffix) (exp 
       | some (.uint w) => pure (.uint w)
       | some (.sint w) => pure (.sint w)
       | some t => throwAt p s!"type mismatch: expected {t}, found an integer literal"
-      | none => throwAt p s!"cannot infer the type of integer literal `{v}`; add a suffix (e.g. `{v}u64`) or a type annotation"
+      | none =>
+        -- script mode (SPEC-v3 §7.1): an unsuffixed literal with no expected type is a U64
+        if (← get).script.isSome then
+          recordIx { pos := p, what := "litU64" }
+          pure (.uint .w64)
+        else
+          throwAt p s!"cannot infer the type of integer literal `{v}`; add a suffix (e.g. `{v}u64`) or a type annotation"
   match t with
   | .sint w =>
     if v ≥ w.minBits then
@@ -1997,6 +2006,12 @@ partial def elabIdent (p : Pos) (n : String) (exp : Option Ty) : ElabM Expr := d
         expectTy p exp t
         return .variantField t (.var l.ty l.uname l.mode) 1 0
     expectTy p exp l.ty
+    -- script mode (SPEC-v3 §7.1): a move that leaves the variable used later is a share
+    if l.ty.isHeap && l.mode == .own then
+      if let some si := (← get).script then
+        if si.usedLater n l.pos p then
+          recordIx { pos := p, what := "share", name := n }
+          return .sliceOp l.ty p .bufShare [.var l.ty l.uname l.mode] [] false
     pure (.var l.ty l.uname l.mode)
   | none =>
     match ← findDecl? n with
@@ -4239,7 +4254,8 @@ Responsibilities:
 * perform the desugarings and check elisions described in `Core.lean`.
 
 Errors are `"line:col: message"`. -/
-def elabProgramWith (prog : Syntax.Program) (index : Bool) :
+def elabProgramWith (prog : Syntax.Program) (index : Bool)
+    (script : Option Script.Info := none) :
     Except String (Program × Array Index.Entry) := do
   let prog ← Instantiate.run prog
   let prog ← Caps.desugar prog
@@ -4331,7 +4347,7 @@ def elabProgramWith (prog : Syntax.Program) (index : Bool) :
       | .error e => throw e
     pure { p1 with funcs }
   let (p, s) ← act.run { decls := prog.decls, traits := traitInfos, impls := implInfos,
-                         index := if index then some #[] else none }
+                         index := if index || script.isSome then some #[] else none, script }
   pure (p, s.index.getD #[])
 
 def elabProgram (prog : Syntax.Program) : Except String Program :=

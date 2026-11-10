@@ -1,0 +1,13 @@
+// Relaxed ownership: `val c = b` would move `b`, which is used again later, so the script
+// shares it instead; copy-on-write keeps `c` at one byte while `b` grows.
+var b = Bytes()
+b.push(1u8)
+val c = b
+b.push(2u8)
+var d = Bytes()
+for (i in 0 until 3) {
+  val e = d
+  d.push(i.truncU8())
+  b.push(e.len.truncU8())
+}
+c.len * 100 + b.len * 10 + d.len

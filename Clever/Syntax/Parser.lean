@@ -1372,6 +1372,41 @@ def parseProgramP : P Program := do
     | _ => failAt n.pos s!"expected a newline after the declaration, got {n.tok.describe}"
   return ⟨ds.toList⟩
 
+/-- Does the token at the cursor start a declaration (rather than a statement)? Used by
+script mode, where the two may be mixed at top level. -/
+def startsDecl : P Bool := do
+  let s ← get
+  let t := (tokAt s s.i).tok
+  let n := (tokAt s (s.i + 1)).tok
+  return match t with
+  | .kw .const | .kw .data | .kw .fun | .kw .export | .kw .extern | .kw .law | .kw .enum
+  | .attr .. => true
+  | .ident "module" | .ident "instance" | .ident "trait" | .ident "impl" => (n matches .ident _)
+  | .ident "partial" | .ident "inline" | .ident "pure" | .ident "comptime"
+  | .ident "operator" => n == .kw .fun || n == .kw .extern || n == .ident "partial"
+  | _ => false
+
+/-- Script mode (SPEC-v3 §7.1, owner `script`): declarations and top-level statements may
+be mixed; the statements are returned in source order. -/
+def parseScriptP : P (Program × List Stmt) := do
+  let mut ds : Array Decl := #[]
+  let mut ss : Array Stmt := #[]
+  repeat
+    skipSeps
+    if (← peekTok) == .eof then break
+    if ← startsDecl then ds := ds.push (← parseDecl)
+    else ss := ss.push (← parseStmt)
+    let n ← peek
+    match n.tok with
+    | .newline | .semi | .eof => pure ()
+    | _ => failAt n.pos s!"expected a newline, got {n.tok.describe}"
+  return (⟨ds.toList⟩, ss.toList)
+
+/-- Lex and parse a script (`.clvs`). -/
+def parseScript (src : String) : Except String (Program × List Stmt) := do
+  let toks ← Lexer.tokenize src
+  parseScriptP.run' { toks }
+
 /-- Parse a token stream (as produced by `Lexer.tokenize`, ending in `eof`) into a program.
 
 * Declarations are returned in source order; no name resolution or type checking happens here.

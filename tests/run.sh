@@ -106,6 +106,9 @@ tests/lsp/run.sh
 echo "== law-quality tools: clever laws --explain/--vacuity/--cex (SPEC-v3 §7.7)"
 tests/laws/run.sh
 
+echo "== CleverScript: clever script, --test, promote (SPEC-v3 §7.1)"
+tests/script/run.sh
+
 echo "== effect inference: \`clever check --effects\` (SPEC-v3 §4.3)"
 tests/effects/check.sh
 

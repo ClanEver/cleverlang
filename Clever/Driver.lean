@@ -141,10 +141,11 @@ def buildMetal (core : Core.Program) (optimize : Bool := true)
   pure (host, ks)
 
 /-- The checks of `frontend` after parsing: surface AST → checked Core. `index` turns on the
-position index (SPEC-v3 §7.6). Comptime functions (§7.3) are removed at the end. -/
-def checkAstWith (ast : Syntax.Program) (index : Bool) :
+position index (SPEC-v3 §7.6) and `script` script mode (§7.1). Comptime functions (§7.3)
+are removed at the end. -/
+def checkAstWith (ast : Syntax.Program) (index : Bool) (script : Option Script.Info := none) :
     Except String (Core.Program × Array Core.Index.Entry) := do
-  let (core, ix) ← Core.Elab.elabProgramWith ast index
+  let (core, ix) ← Core.Elab.elabProgramWith ast index script
   Core.Kernel.check core
   let core ← Core.Caps.run core
   let core ← Core.Effects.run core

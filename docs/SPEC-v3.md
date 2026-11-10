@@ -2158,6 +2158,18 @@ Owner: `script`.
 - **Promotion**: `clever promote F.clvs -o F.clv` writes the typed program: inserted
   `share()`s become explicit, literals get suffixes, top-level statements become `main`.
   The result must check; promotion is script → typed → proven, one file at a time.
+- As built (S3, `Clever/Script/*.lean`): the top-level statements form `fun main()`
+  whose result type is inferred, and `clever script F.clvs` prints its value like
+  `clever run` (an interim for `main(io: Io)`: `Io` is not built, §4.13). Relaxed
+  ownership is share insertion during Elab: a by-value read of a heap variable becomes
+  `x.share()` when the variable's name occurs again later in the script or the read is in
+  a loop the variable was declared before (`Script/Mode.lean`); that covers every "used
+  after move" and may share where no error would have been reported (only a reference
+  count more: heap values are copy-on-write). No heap type is affine yet, so nothing
+  affine is ever shared. `--test` runs `clever test` on the script's laws; generators for
+  heap types and `@derive(Arbitrary)` are not built (laws over heap values do not
+  elaborate yet, §2.12). A script cannot be part of a package or import one yet. Not
+  built: the content-hash cache of compiled Flow (needs §6.5) and `--native`.
 
 ### 7.2 Generators for property tests
 

@@ -1,0 +1,14 @@
+// A script: declarations and top-level statements mixed; unsuffixed literals are U64.
+fun sq(x: U64): U64 = x * x
+
+fun twice(x: U64): U64 = 2 * x
+
+fun main(): U64 {
+  val a = 7u64
+  var b = sq(a) + 1
+  for (i in 0 until 3) {
+    b = b + i
+  }
+
+  twice(b)
+}
