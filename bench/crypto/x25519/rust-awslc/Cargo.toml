@@ -1,0 +1,21 @@
+[package]
+name = "x25519-awslc"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "AWS-LC (s2n-bignum assembly) reference point for the Clever X25519 / Ed25519 benchmark"
+
+# The crate is its own workspace so it never joins a parent one.
+[workspace]
+
+[lib]
+crate-type = ["staticlib"]
+
+[dependencies]
+aws-lc-sys = "=0.47.0"
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+panic = "abort"

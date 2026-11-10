@@ -12,6 +12,9 @@ and required to print the same checksum:
                       -C target-cpu=native. curve25519-dalek has no vector backend for
                       aarch64 (its simd backend is AVX2 / AVX-512 only), so these three are
                       every configuration it offers on this machine.
+  * AWS-LC asm        aws-lc-sys 0.47.0: not Rust but the hand-written s2n-bignum assembly
+                      that aws-lc-rs and rustls ship. It is the reference point for what
+                      assembly reaches here; `--no-awslc` leaves it out.
 
 Protocol: fresh processes, the order alternates and reverses every other round, one
 discarded warm-up round, medians, fastest sample, median of the paired ratios and rounds
@@ -33,15 +36,18 @@ DIR = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(DIR)))
 OUT = os.path.join(ROOT, "out", "bench-x25519")
 
-# (key, label, source, driver, clever symbol, rust symbol, default iterations)
+# (key, label, source, driver, exported symbol, default iterations); a baseline exports
+# the same function as <prefix>_<symbol>
 WORKLOADS = [
     ("x25519", "X25519 scalar multiplication (RFC 7748 iteration)", "lib/crypto/x25519.clv",
-     "driver.c", "x25519", "base_x25519", 1000),
+     "driver.c", "x25519", 1000),
 ]
-RUST_BUILDS = [  # (label, RUSTFLAGS)
-    ("dalek", ""),
-    ("dalek native", "-C target-cpu=native"),
-    ("dalek fiat", '--cfg curve25519_dalek_backend="fiat" -C target-cpu=native'),
+RUST_BUILDS = [  # (label, crate directory, library, RUSTFLAGS, symbol prefix)
+    ("dalek", "rust", "libx25519_baseline.a", "", "base"),
+    ("dalek native", "rust", "libx25519_baseline.a", "-C target-cpu=native", "base"),
+    ("dalek fiat", "rust", "libx25519_baseline.a",
+     '--cfg curve25519_dalek_backend="fiat" -C target-cpu=native', "base"),
+    ("AWS-LC asm", "rust-awslc", "libx25519_awslc.a", "", "awslc"),
 ]
 CLEVER_BUILDS = [("Clever", []), ("Clever native", ["-mcpu=native"])]
 
@@ -64,6 +70,7 @@ def main(argv):
     ap.add_argument("--only", action="append", help="workload key (repeatable)")
     ap.add_argument("--clever", default=os.path.join(ROOT, ".lake", "build", "bin", "clever"))
     ap.add_argument("--cc", default=os.environ.get("CC", "clang"))
+    ap.add_argument("--no-awslc", action="store_true", help="leave the assembly reference out")
     ap.add_argument("--json", default=None)
     o = ap.parse_args(argv)
     if o.samples < 7:
@@ -71,35 +78,36 @@ def main(argv):
     os.makedirs(OUT, exist_ok=True)
     work = [w for w in WORKLOADS if not o.only or w[0] in o.only]
 
+    builds = [b for b in RUST_BUILDS if not (o.no_awslc and b[1] == "rust-awslc")]
     libs = {}
-    for label, flags in RUST_BUILDS:
+    for label, crate, lib, flags, _ in builds:
         tdir = os.path.join(OUT, "rust-" + slug(label))
         env = dict(os.environ, RUSTFLAGS=flags, CARGO_TARGET_DIR=tdir)
         sh(["cargo", "build", "--release", "--quiet", "--locked", "-j", "4"],
-           cwd=os.path.join(DIR, "rust"), env=env)
-        libs[label] = os.path.join(tdir, "release", "libx25519_baseline.a")
+           cwd=os.path.join(DIR, crate), env=env)
+        libs[label] = os.path.join(tdir, "release", lib)
 
     exes = {}
-    for key, _, source, driver, csym, rsym, _ in work:
+    for key, _, source, driver, sym, _ in work:
         cfile = os.path.join(OUT, key + ".c")
         sh([o.clever, "c", os.path.join(ROOT, source), "-o", cfile])
         for label, flags in CLEVER_BUILDS:
             obj = os.path.join(OUT, f"{key}-{slug(label)}.o")
             sh([o.cc, "-std=c11", "-O3", *flags, "-c", cfile, "-o", obj])
             exe = os.path.join(OUT, f"{key}-{slug(label)}")
-            sh([o.cc, "-O2", f"-DFN={csym}", os.path.join(DIR, driver), obj, "-o", exe])
+            sh([o.cc, "-O2", f"-DFN={sym}", os.path.join(DIR, driver), obj, "-o", exe])
             exes[(key, label)] = exe
-        for label, _ in RUST_BUILDS:
+        for label, _, _, _, prefix in builds:
             exe = os.path.join(OUT, f"{key}-{slug(label)}")
-            sh([o.cc, "-O2", f"-DFN={rsym}", os.path.join(DIR, driver), libs[label], "-o", exe])
+            sh([o.cc, "-O2", f"-DFN={prefix}_{sym}", os.path.join(DIR, driver), libs[label], "-o", exe])
             exes[(key, label)] = exe
 
     load = os.getloadavg()
     print(f"load average at start: {load[0]:.1f} {load[1]:.1f} {load[2]:.1f} (shared machine: noisy)")
     print(f"toolchains: {sh([o.cc, '--version']).splitlines()[0]}; {sh(['rustc', '--version'], cwd=os.path.join(DIR, 'rust')).strip()}")
     report = {"load": load, "samples": o.samples, "rows": []}
-    names = [n for n, _ in CLEVER_BUILDS] + [n for n, _ in RUST_BUILDS]
-    for key, title, _, _, _, _, iters in work:
+    names = [n for n, _ in CLEVER_BUILDS] + [b[0] for b in builds]
+    for key, title, _, _, _, iters in work:
         iters = o.iters or iters
         times = {n: [] for n in names}
         sums = {}
@@ -121,7 +129,7 @@ def main(argv):
             print(f"  {n:<14} {med[n]:>10.0f} {min(times[n]):>11.0f}")
         print(f"  {'Clever build':<14} {'baseline':<13} {'paired ratio':>12} {'fastest ratio':>14} {'rounds won':>11}   verdict")
         for cn, _ in CLEVER_BUILDS:
-            for bn, _ in RUST_BUILDS:
+            for bn in [b[0] for b in builds]:
                 ratios = [c / b for c, b in zip(times[cn], times[bn])]
                 pm = statistics.median(ratios)
                 won = sum(1 for r in ratios if r < 1)
