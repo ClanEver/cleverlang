@@ -180,8 +180,8 @@ def buildFlow (core : Core.Program) (t : Target) (optimize : Bool := true)
     (proven : List (String × Nat × String) := []) (opts : Flow.Optimize.Options := {}) :
     Except String Built := do
   let enabled := optimize && t != .interp
-  let (m, notes) ← Flow.Lower.lowerProgramWith core (enabled && (t == .c || t == .wasm))
-    (t == .wasm) enabled (if enabled then proven else [])
+  let (m, notes) ← Flow.Lower.lowerProgramWith core
+    (enabled && (t == .c || t == .wasm) && opts.on "expand") (t == .wasm) enabled (if enabled then proven else [])
   let (m, elisions, linear) ← if enabled then Flow.Optimize.optimizeFull m (t == .wasm) opts
     else pure (m, [], {})
   -- SPEC-v2 §6: the C path only, after `Optimize` and before `Legalize`
@@ -197,10 +197,10 @@ def toFlow (core : Core.Program) (t : Target) (optimize : Bool := true)
   pure (← buildFlow core t optimize proven opts).module
 
 def compileC (src : String) (optimize : Bool := true)
-    (proven : List (String × Nat × String) := []) (opts : Flow.Optimize.Options := {}) :
-    Except String String := do
+    (proven : List (String × Nat × String) := []) (opts : Flow.Optimize.Options := {})
+    (count : Bool := false) : Except String String := do
   let core ← frontend src
-  Backend.C.emitC (← toFlow core .c optimize proven opts)
+  Backend.C.emitCWith .native (← toFlow core .c optimize proven opts) count
 
 /-- Core → Flow for the LLVM wasm route (`clever wasm`, the default): lowered like the C path
 (small literal loops expanded, since clang schedules straight-line code well), optimized,
@@ -209,7 +209,7 @@ legalized for `.wasm` keeping `mulhiU 64` (`Legalize.legalizeWasmC`: no 128-bit 
 def toFlowWasmC (core : Core.Program) (optimize : Bool := true)
     (proven : List (String × Nat × String) := []) (opts : Flow.Optimize.Options := {}) :
     Except String Flow.Module := do
-  let (m, _) ← Flow.Lower.lowerProgramWith core optimize false optimize
+  let (m, _) ← Flow.Lower.lowerProgramWith core (optimize && opts.on "expand") false optimize
     (if optimize then proven else [])
   let m ← if optimize then Flow.Optimize.optimize m false opts else pure m
   let m ← Flow.Legalize.legalizeWasmC m

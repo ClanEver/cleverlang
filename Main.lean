@@ -9,6 +9,9 @@ clever run F fn args...        run `fn` in the reference interpreter (args: see 
 clever run F fn args... --target c|wasm [--no-opt]
                                interpret the Flow that target's backend prints instead
 clever c F [-o out.c]          emit C (stdout if no -o)
+clever c F --count-checks      the counting build (SPEC-v2 §7.3): a 64-bit counter before every
+                               guard and at every function entry, written at exit to
+                               clever-counts.json (or $CLEVER_COUNTS); never for timing
 clever wasm F -o out.wasm      emit a wasm binary (-o required) by the LLVM route: wasm32 C
                                (`wasm-c`) linked with clang (`CLEVER_CC`, else the first clang
                                found with the wasm32 target); `CLEVER_WASM_CFLAGS` replaces the
@@ -26,7 +29,9 @@ clever ast F | core F | flow F [--target T]   debug dumps (Repr)
 clever expand F                the source with every `import "file.clv"` expanded
 ```
 `c`, `wasm`, `wasm-c`, `wgsl` and `flow` run `Flow.Optimize` unless `--no-opt` is given;
-`--no-opt` restores the unoptimized lowering. `run` (the reference interpreter) and `lean` never
+`--no-opt` restores the unoptimized lowering. `--opt-off P1,P2,...` turns off optimizer phases
+(`inline`, `fold`, `facts`, `linear`, `promote`, `expand`, `sched`; SPEC-v2 §7.2): it can keep
+checks a phase would have removed, never drop one. `run` (the reference interpreter) and `lean` never
 optimize; `run --target c|wasm` interprets the optimized Flow of that target, as a check.
 Exit codes: 0 success; 1 compile error; 2 usage / IO error (including a failing clang);
 3 `run` trapped
@@ -39,8 +44,8 @@ def usage : String :=
 "usage:
   clever check F
   clever run F fn args... [--target c|wasm [--no-opt]]
-  clever c F [-o out.c] [--no-opt]
-  clever wasm F -o out.wasm [--no-opt] [--direct | --via-c]
+  clever c F [-o out.c] [--no-opt] [--opt-off P1,P2,...] [--count-checks]
+  clever wasm F -o out.wasm [--no-opt] [--opt-off P1,P2,...] [--direct | --via-c]
   clever wasm-c F [-o out.c] [--no-opt]
   clever lean F [-o Model.lean] [--calls CALLS]
   clever wgsl F [-o out.wgsl] [--no-opt]
@@ -64,8 +69,10 @@ structure Opts where
   /-- `--check-elisions` (SPEC-v2 §1.7): keep every guard the linear engine removes as an
   assumption that a test build checks. -/
   checkElisions : Bool := false
-  /-- `--opt-off sched` (SPEC-v2 §6.1, §7.2): no scheduling on the C path. -/
-  sched : Bool := true
+  /-- `--count-checks` (SPEC-v2 §7.3): the counting build of `clever c`. -/
+  countChecks : Bool := false
+  /-- `--opt-off P1,P2,...` (SPEC-v2 §7.2): optimizer phases to turn off. -/
+  optOff : List String := []
 
 /-- Split `-o path` / `--target t` / `--calls file` / `--no-opt` / `--via-c` / `--direct` options from
 positional arguments. -/
@@ -81,7 +88,9 @@ where
     | "--direct" :: rest, pos, o => go rest pos { o with direct := true }
     | "--use-proofs" :: m :: rest, pos, o => go rest pos { o with useProofs := some m }
     | "--check-elisions" :: rest, pos, o => go rest pos { o with checkElisions := true }
-    | "--opt-off" :: "sched" :: rest, pos, o => go rest pos { o with sched := false }
+    | "--count-checks" :: rest, pos, o => go rest pos { o with countChecks := true }
+    | "--opt-off" :: ps :: rest, pos, o =>
+      go rest pos { o with optOff := o.optOff ++ (ps.splitOn ",").filter (· != "") }
     | a :: rest, pos, o => go rest (pos ++ [a]) o
     | [], pos, o => (pos, o)
 
@@ -247,14 +256,23 @@ def cmdLean (file : String) (out calls : Option String) : IO UInt32 := do
     emitWith file out (Driver.compileLeanWithCalls · name (text.splitOn "\n"))
 
 def mainCompiler (argv : List String) : IO UInt32 := do
-  let (pos, { out, target, calls, optimize, viaC, direct, useProofs, checkElisions, sched }) :=
-    parseOpts argv
-  let opts : Flow.Optimize.Options := { checkElisions, sched }
+  let (pos, o) := parseOpts argv
+  let { out, target, calls, optimize, viaC, direct, useProofs, checkElisions, .. } := o
+  let countChecks := o.countChecks
+  let optOff := o.optOff
+  if let some p := optOff.find? (!Flow.Optimize.phases.contains ·) then
+    IO.eprintln s!"clever: unknown phase {p} for --opt-off (phases: {", ".intercalate Flow.Optimize.phases})"
+    return 2
+  let opts : Flow.Optimize.Options :=
+    { checkElisions, off := optOff, sched := !optOff.contains "sched" }
+  if countChecks && pos.head? != some "c" then
+    IO.eprintln "clever: --count-checks is an option of `clever c` (SPEC-v2 §7.3)"
+    return 2
   match pos with
   | ["check", file] => cmdCheck file
   | "run" :: file :: fnName :: args => cmdRun file fnName args target optimize useProofs opts
   | ["c", file] => emitProven file out useProofs fun src proven =>
-      Driver.compileC src optimize proven opts
+      Driver.compileC src optimize proven opts countChecks
   | ["wasm", file] =>
     if viaC && direct then do
       IO.eprintln "clever wasm: --via-c and --direct are mutually exclusive"

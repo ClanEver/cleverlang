@@ -202,6 +202,9 @@ structure MCtx where
   datas   : Std.HashMap String String
   /-- Printing the `wasm32` dialect. -/
   wasm    : Bool := false
+  /-- The counting build (`clever c --count-checks`, SPEC-v2 §7.3): a counter increment
+  before every guard and at every function entry. Function name ↦ entry-counter index. -/
+  count   : Option (Std.HashMap String Nat) := none
 
 structure PState where
   out       : Array String := #[]
@@ -388,6 +391,9 @@ def callArgs (fc : FCtx) (callee : String) (ps : List VTy) (args : List Operand)
       fail s!"C backend: function {fc.fname}: call to {callee}: argument of type {t}, expected {p}"
     out := out ++ [← plain fc a]
   return ", ".intercalate out
+
+/-- The trap sites directly in a branch: the `ite` holding them is their guard. -/
+def guardSites (xs : List Inst) : List Nat := xs.filterMap fun | .trap _ k => some k | _ => none
 
 mutual
 partial def insts (mc : MCtx) (fc : FCtx) (ind : String) (encl : List String) (is : List Inst) :
@@ -592,6 +598,8 @@ partial def inst (mc : MCtx) (fc : FCtx) (ind : String) (encl : List String) : I
     insts mc fc (ind ++ "  ") (lab :: encl) body
     emit s!"{ind}}"
   | .ite c t e => do
+    if mc.count.isSome then
+      for k in guardSites t ++ guardSites e do emit s!"{ind}clv_cnt[{k}]++;"
     emit s!"{ind}if ({← cond fc c}) \{"
     insts mc fc (ind ++ "  ") encl t
     if e.isEmpty then emit s!"{ind}}"
@@ -716,6 +724,7 @@ def emitFunc (mc : MCtx) (cname : String) (f : Func) : Except String (List Strin
   let fc : FCtx := { fname := f.name, locals, results := f.results, labels, used, wasm := mc.wasm,
                      readOnly := f.readOnly }
   let body : M Unit := do
+    if let some k := mc.count.bind (·.get? f.name) then emit s!"  clv_fcnt[{k}]++;"
     insts mc fc "  " [] f.body
     if !f.results.isEmpty && mayFallOff f.body then
       emit "  __builtin_trap(); /* unreachable: fell off the end */"
@@ -912,6 +921,86 @@ partial def flatInsts (is : List Inst) : List Inst := is.flatMap fun i => match 
   | .ite _ t e => i :: (flatInsts t ++ flatInsts e)
   | _ => [i]
 
+/-- `s` as a JSON string literal (quotes included). -/
+def jsonQuote (s : String) : String :=
+  "\"" ++ String.join (s.toList.map fun c =>
+    if c == '"' then "\\\"" else if c == '\\' then "\\\\"
+    else if c.toNat < 32 then
+      let h := Nat.toDigits 16 c.toNat
+      "\\u" ++ String.ofList (List.replicate (4 - h.length) '0' ++ h)
+    else c.toString) ++ "\""
+
+/-- `s` as a C string literal; bytes outside printable ASCII as three-digit octal escapes. -/
+def cQuote (s : String) : String :=
+  let oct (b : Nat) : String :=
+    "\\" ++ String.ofList [Char.ofNat (48 + b / 64), Char.ofNat (48 + b / 8 % 8), Char.ofNat (48 + b % 8)]
+  "\"" ++ String.join (s.toUTF8.toList.map fun b =>
+    let n := b.toNat
+    if n == 34 then "\\\"" else if n == 92 then "\\\\"
+    else if n == 63 then "\\077"  -- `?`: no trigraphs
+    else if 32 ≤ n && n < 127 then (Char.ofNat n).toString
+    else oct n) ++ "\""
+
+/-- The runtime of the counting build (SPEC-v2 §7.3): one 64-bit counter per surviving guard
+(indexed by trap site id) and per function entry, `clv_counts_reset` / `clv_counts_freeze`
+for a driver that brackets its region of interest (through `clv_prof_begin` / `clv_prof_end`
+of `runtime/clever_prof.c`, or directly), and an `atexit` handler that writes
+`clever-counts.json` (or `$CLEVER_COUNTS`): per site its id, position, reason, text, function
+and count, per function its entry count. Only the native dialect has a counting build. -/
+def countingPrelude (m : Module) : List String := Id.run do
+  let guards := m.funcs.flatMap fun f => (flatInsts f.body).flatMap fun
+    | .ite _ t e => (guardSites t ++ guardSites e).map (f.name, ·)
+    | _ => []
+  let nS := max 1 m.sites.size
+  let nF := max 1 m.funcs.length
+  let mut rows : Array String := #[]
+  for (fn, k) in guards do
+    let st := m.sites.getD k {}
+    let j := "{\"site\": " ++ toString k ++ ", \"line\": " ++ toString st.pos.line ++
+      ", \"col\": " ++ toString st.pos.col ++ ", \"reason\": " ++ jsonQuote (toString st.reason) ++
+      ", \"text\": " ++ jsonQuote st.text ++ ", \"func\": " ++ jsonQuote fn ++
+      ", \"inlinedFrom\": [" ++ ", ".intercalate (st.inlinedAt.map jsonQuote) ++ "]"
+    rows := rows.push s!"  \{ {k}u, {cQuote j} },"
+  let fnames := m.funcs.map fun f => "  " ++ cQuote (jsonQuote f.name) ++ ","
+  return [
+    "/* counting build (clever c --count-checks, SPEC-v2 §7.3): never use it for timing */",
+    "#include <stdio.h>",
+    "#include <stdlib.h>",
+    s!"static uint64_t clv_cnt[{nS}], clv_cnt_snap[{nS}];",
+    s!"static uint64_t clv_fcnt[{nF}], clv_fcnt_snap[{nF}];",
+    "static int clv_cnt_frozen;",
+    "void clv_counts_reset(void) {",
+    "  __builtin_memset(clv_cnt, 0, sizeof clv_cnt); __builtin_memset(clv_fcnt, 0, sizeof clv_fcnt);",
+    "  clv_cnt_frozen = 0;",
+    "}",
+    "void clv_counts_freeze(void) {",
+    "  __builtin_memcpy(clv_cnt_snap, clv_cnt, sizeof clv_cnt);",
+    "  __builtin_memcpy(clv_fcnt_snap, clv_fcnt, sizeof clv_fcnt);",
+    "  clv_cnt_frozen = 1;",
+    "}",
+    "static const struct { uint32_t site; const char *json; } clv_cnt_sites[] = {"] ++
+    rows.toList ++ ["  { 0u, 0 }", "};",
+    "static const char *const clv_cnt_funcs[] = {"] ++ fnames ++ ["  0", "};",
+    "static void clv_counts_dump(void) {",
+    "  const uint64_t *c = clv_cnt_frozen ? clv_cnt_snap : clv_cnt;",
+    "  const uint64_t *fc = clv_cnt_frozen ? clv_fcnt_snap : clv_fcnt;",
+    "  const char *p = getenv(\"CLEVER_COUNTS\");",
+    "  FILE *f = fopen(p && *p ? p : \"clever-counts.json\", \"w\");",
+    "  if (!f) { perror(\"clever-counts.json\"); return; }",
+    "  fprintf(f, \"{\\\"sites\\\": [\");",
+    "  for (int i = 0; clv_cnt_sites[i].json; i++)",
+    "    fprintf(f, \"%s\\n  %s, \\\"count\\\": %llu}\", i ? \",\" : \"\", clv_cnt_sites[i].json,",
+    "      (unsigned long long)c[clv_cnt_sites[i].site]);",
+    "  fprintf(f, \"],\\n \\\"functions\\\": [\");",
+    "  for (int i = 0; clv_cnt_funcs[i]; i++)",
+    "    fprintf(f, \"%s\\n  {\\\"name\\\": %s, \\\"entries\\\": %llu}\", i ? \",\" : \"\", clv_cnt_funcs[i],",
+    "      (unsigned long long)fc[i]);",
+    "  fprintf(f, \"]}\\n\");",
+    "  fclose(f);",
+    "}",
+    "__attribute__((constructor)) static void clv_counts_init(void) { atexit(clv_counts_dump); }",
+    ""]
+
 /-- Data segment as a `static const` array. -/
 def emitData (cname : String) (d : DataSeg) : List String :=
   let al := nextPow2 (max d.align 1)
@@ -962,8 +1051,10 @@ wasm names need not be C identifiers. Export names must be distinct and not `mem
 
 Errors if the module was not legalized for the dialect's target, or is ill-formed (see the
 module doc). -/
-def emitCWith (dialect : Dialect) (m : Flow.Module) : Except String String := do
+def emitCWith (dialect : Dialect) (m : Flow.Module) (count : Bool := false) :
+    Except String String := do
   let wasm := dialect == .wasm32
+  if count && wasm then throw "C backend: --count-checks needs the native dialect"
   if wasm then
     if m.target != some .wasm then throw "C backend (wasm32): module not legalized for target wasm"
   else if m.target != some .c then throw "C backend: module not legalized for target c"
@@ -1007,7 +1098,8 @@ def emitCWith (dialect : Dialect) (m : Flow.Module) : Except String String := do
   for (d, k) in m.datas.zipIdx do
     if datas.contains d.name then throw s!"C backend: duplicate data segment `{d.name}`"
     datas := datas.insert d.name s!"clv_d{k}_{sanitize d.name}"
-  let mc : MCtx := { funcs, imports, datas, wasm }
+  let fidx : Std.HashMap String Nat := m.funcs.zipIdx.foldl (fun h (f, k) => h.insert f.name k) {}
+  let mc : MCtx := { funcs, imports, datas, wasm, count := if count then some fidx else none }
   -- structs for multi-result functions / imports
   let multi := (m.funcs.map (·.results) ++ m.imports.map (·.results)).filter (·.length ≥ 2)
   let mut structNames : List String := []
@@ -1088,7 +1180,7 @@ def emitCWith (dialect : Dialect) (m : Flow.Module) : Except String String := do
      if hws.isEmpty then [] else VecPrim.neonInclude ++ Prim.Hw.report hws ++ [""])
   let parTramps := if wasm then [] else parNames.flatMap fun c =>
     [s!"static void clv_par_{c}(void *ctx, uint64_t lo, uint64_t hi) \{ {c}((uint8_t *)ctx, lo, hi); }", ""]
-  let header := header ++ extras
+  let header := header ++ extras ++ (if count then countingPrelude m else [])
   let lines := header ++
     (if structs.isEmpty then [] else structs ++ [""]) ++
     (if importDecls.isEmpty then [] else importDecls ++ [""]) ++
@@ -1098,5 +1190,8 @@ def emitCWith (dialect : Dialect) (m : Flow.Module) : Except String String := do
 
 /-- Print a module legalized for `Target.c` as hosted C11 (`emitCWith .native`). -/
 def emitC (m : Flow.Module) : Except String String := emitCWith .native m
+
+/-- The counting build of `emitC` (`clever c --count-checks`, SPEC-v2 §7.3). -/
+def emitCCounting (m : Flow.Module) : Except String String := emitCWith .native m (count := true)
 
 end Clever.Backend.C

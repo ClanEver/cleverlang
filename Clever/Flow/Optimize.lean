@@ -286,6 +286,8 @@ structure Facts where
   bools : Std.HashMap LocalId Operand := {}
   /-- Rewrite `zext(c) * y` to a select (wasm; C leaves this to LLVM). -/
   boolSelect : Bool := false
+  /-- Decide comparisons from the fact set (off under `--opt-off facts`, SPEC-v2 §7.2). -/
+  useFacts : Bool := true
   /-- The fact set (SPEC-v1 §6.5, `Flow/Facts.lean`). -/
   fs : FactSet := {}
   /-- `d ↦ (op, a, b)` for every comparison `d := op a b` whose operands still hold the
@@ -411,7 +413,7 @@ partial def foldBody (f : Func) (xs : List Inst) : StateM Facts (List Inst) := d
         | .imm _ x, .imm _ y => some (Operand.imm rw (Interp.binNat k w x y))
         | _, _ => if r.lo == r.hi then some (.imm rw r.lo) else none
       -- a comparison the intervals do not settle may follow from the fact set (§6.5)
-      let byFact := if k.isComparison then s.fs.decide k a b else none
+      let byFact := if s.useFacts && k.isComparison then s.fs.decide k a b else none
       let v := match v, byFact with
         | some v, _ => some v
         | none, some (t, _) => some (Operand.imm rw (if t then 1 else 0))
@@ -860,6 +862,17 @@ structure Options where
   linear : Bool := true
   /-- Schedule straight-line regions on the C path (SPEC-v2 §6; `--opt-off sched`). -/
   sched : Bool := true
+  /-- Optimizer phases turned off by `--opt-off P1,P2,...` (SPEC-v2 §7.2): `inline`, `fold`,
+  `facts`, `linear`, `promote`, `expand`, `sched`. A phase only ever removes checks, so
+  turning one off can keep checks but never drops one. -/
+  off : List String := []
+
+/-- The phase names `--opt-off` accepts (SPEC-v2 §7.2). -/
+def phases : List String := ["inline", "fold", "facts", "linear", "promote", "expand", "sched"]
+
+/-- Is phase `p` enabled? -/
+def Options.on (o : Options) (p : String) : Bool :=
+  !o.off.contains p && (p != "sched" || o.sched)
 
 /-- One folding pass over `f`; returns the function and the trap sites it removed. -/
 def foldFunc (facts : Facts) (f : Func) : Func × List Elision :=
@@ -874,22 +887,28 @@ structure LinearLog where
 
 def optimizeFunc (m : Module) (wasm : Bool) (opts : Options) (sites : Array Site) (f : Func) :
     ((Func × List Elision) × LinearLog) × Array Site := Id.run do
-  let facts : Facts := { boolSelect := wasm }
+  let facts : Facts := { boolSelect := wasm, useFacts := opts.on "facts" }
+  -- `--opt-off fold` skips the folding passes (SPEC-v2 §7.2)
+  let foldFunc := fun (facts : Facts) (f : Func) =>
+    if opts.on "fold" then foldFunc facts f else (f, [])
   -- `inline fun`s and `requires` wrappers first, so that everything below sees their bodies
+  -- (always: `--opt-off inline` turns off only the heuristic inliner below)
   let (body, st) := (inlineAlways m 64 f.body).run
     { locals := f.locals, next := f.nextLocalId, sites }
   let f := { f with body := st.hoisted ++ body, locals := st.locals }
-  let (body, st) := (inlineBody m 2 f.body).run
-    { locals := f.locals, next := f.nextLocalId, budget := 4000, sites := st.sites }
+  let (body, st) := if opts.on "inline" then (inlineBody m 2 f.body).run
+      { locals := f.locals, next := f.nextLocalId, budget := 4000, sites := st.sites }
+    else (f.body, st)
   let sites := st.sites
   let f := { f with body, locals := st.locals }
   let (f, l1) := foldFunc facts f
-  let f := promote (prune f)
+  let f := prune f
+  let f := if opts.on "promote" then promote f else f
   let (f, l2) := foldFunc facts f
   let f := prune f
   -- SPEC-v2 §1: the linear fact engine, for the guards interval analysis and the fact set
   -- left; then the ghost `requires` code goes and the folder cleans up after it
-  let (f, ll, lg) := if opts.linear then
+  let (f, ll, lg) := if opts.linear && opts.on "linear" then
       let r := Linear.runFunc f opts.checkElisions
       (r.func, r.removed.map (fun (_, reason, n) =>
           ({ func := f.name, reason, by_ := s!"linear ({n} facts, certificate checked)" } : Elision)),
