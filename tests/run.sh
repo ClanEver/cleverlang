@@ -77,6 +77,9 @@ python3 tests/hw/check.py
 echo "== linear fact engine: certificates, fact rules, removals (SPEC-v2 §1.12)"
 lake env lean --run Clever/Tests/Linear.lean | tail -n 1
 
+echo "== while loops: the Lean model's fuel is never exhausted (SPEC-v2 §5.4)"
+lake env lean Clever/Tests/LoopsProofs.lean
+
 echo "== SHA-2 known answers on C and wasm: full NIST files, Monte Carlo (tests/crypto)"
 kat_flags=()
 for arg in "$@"; do [[ $arg == --no-opt ]] && kat_flags+=(--no-opt); done

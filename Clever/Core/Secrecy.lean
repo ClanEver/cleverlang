@@ -479,6 +479,14 @@ partial def stmt (s : Stmt) : M (List Stmt) := do
         srcs' := srcs' ++ [.mk name src' elem n mode]
     bind idx .u64 .pub
     pure [.forChunks p par idx srcs' (← stmts body)]
+  | .while p c m body =>
+    let (c', lc) ← expr c
+    let (m', lm) ← expr m
+    setPos p
+    if sec lc then reject "no secret control flow" "secret `while` condition"
+    if sec lm then reject "no secret traps" "secret `decreases` measure (the measure check traps when it does not decrease)"
+    pure [.while p c' m' (← stmts body)]
+  | .brk p => pure [.brk p]
 
 end
 

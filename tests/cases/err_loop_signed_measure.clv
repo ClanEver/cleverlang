@@ -1,0 +1,6 @@
+// the measure is unsigned: a signed one has no least value to stop at (SPEC-v2 §5.1)
+export fun f(n: I64): I64 {
+  var i = 0i64
+  while (i < n) decreases (n - i) { i = i + 1 }
+  i
+}

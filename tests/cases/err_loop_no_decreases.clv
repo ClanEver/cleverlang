@@ -1,0 +1,6 @@
+// a `while` loop needs its termination measure (SPEC-v2 §5.1)
+export fun f(n: U64): U64 {
+  var i = 0u64
+  while (i < n) { i = i + 1 }
+  i
+}

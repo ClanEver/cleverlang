@@ -32,6 +32,9 @@ structure Ctx where
   /-- Pairs of range views (v2 §4.2) whose overlap check (`SliceOp.disjoint`) immediately
   precedes the call or `copyFrom` being checked: these may share a root. -/
   disjoint : List (Place × Place) := []
+  /-- The innermost enclosing loop, if any: `some true` for a `par` chunk loop, which
+  `break` may not leave (SPEC-v2 §5.1). -/
+  loop : Option Bool := none
 
 abbrev OwnM := ReaderT Ctx (StateT (List (String × Binder)) (Except String))
 
@@ -113,6 +116,8 @@ partial def mentionsS (r : String) : Stmt → Bool
   | .forRange _ _ _ lo hi body => mentionsE r lo || mentionsE r hi || body.any (mentionsS r)
   | .forChunks _ _ _ srcs body =>
     srcs.any (fun s => mentionsP r s.src) || body.any (mentionsS r)
+  | .while _ c m body => mentionsE r c || mentionsE r m || body.any (mentionsS r)
+  | .brk _ => false
   | .ret _ v => mentionsE r v
   | .expr _ e => mentionsE r e
 end
@@ -161,6 +166,8 @@ partial def writesS (r : String) : Stmt → Bool
   | .forChunks _ _ _ srcs body =>
     srcs.any (fun s => writesP r s.src) || body.any (writesS r) ||
       srcs.any fun s => s.mode == .refMut && s.src.root == r && body.any (writesS s.name)
+  | .while _ c m body => writesE r c || writesE r m || body.any (writesS r)
+  | .brk _ => false
   | .ret _ v => writesE r v
   | .expr _ e => writesE r e
 end
@@ -250,7 +257,16 @@ partial def chkS (p : Pos) (s : Stmt) : OwnM Unit := do
     chkE q hi
     if (← binder? n).isSome then err q s!"binder `{n}` is declared twice"
     bind n .forVar
-    body.forM (chkS q)
+    withReader ({ · with loop := some false }) (body.forM (chkS q))
+  | .while _ c m body =>
+    chkE q c
+    chkE q m
+    withReader ({ · with loop := some false }) (body.forM (chkS q))
+  | .brk _ =>
+    match (← read).loop with
+    | none => err q "`break` outside a loop"
+    | some true => err q "`break` cannot leave a `par for` body"
+    | some false => pure ()
   | .ret _ v => chkE q v
   | .expr _ e => chkE q e
   | .letTuple _ names init =>
@@ -259,7 +275,7 @@ partial def chkS (p : Pos) (s : Stmt) : OwnM Unit := do
       if let some n := n? then
         if (← binder? n).isSome then err q s!"binder `{n}` is declared twice"
         bind n .val
-  | .forChunks _ _ idx srcs body =>
+  | .forChunks _ par idx srcs body =>
     for s in srcs do
       chkPlace q s.src
       if s.mode == .refMut then checkMutRoot q "cannot take `&mut` chunks of" s.src
@@ -279,7 +295,7 @@ partial def chkS (p : Pos) (s : Stmt) : OwnM Unit := do
     for s in srcs do
       if (← binder? s.name).isSome then err q s!"binder `{s.name}` is declared twice"
       bind s.name (.param s.mode)
-    body.forM (chkS q)
+    withReader ({ · with loop := some par }) (body.forM (chkS q))
 
 partial def chkCall (p : Pos) (f : String) (args : List CallArg)
     (pairs : List (Place × Place)) : OwnM Unit := do

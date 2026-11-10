@@ -1,0 +1,1 @@
+the `decreases` measure must be an unsigned integer (U8, U16, U32 or U64), found I64

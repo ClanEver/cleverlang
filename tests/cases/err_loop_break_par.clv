@@ -1,0 +1,7 @@
+// a `par for` body may not be left with `break` (SPEC-v2 §5.1)
+export fun f(buf: &mut Slice<U64>) {
+  par for (i, c in buf.chunksExact(4)) {
+    if (c[0] == 0) { break }
+    c[0] = 1
+  }
+}

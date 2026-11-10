@@ -172,6 +172,10 @@ inductive Stmt where
   | valTuple (pos : Pos) (pats : List (Option String)) (init : Expr)
   /-- `[par] for (idx, c1 in X1.chunksExact(N1), ...) body` (v1 §3.3, §10). -/
   | forChunks (pos : Pos) (par : Bool) (idx : String) (srcs : List ChunkSrc) (body : List Stmt)
+  /-- `while (cond) decreases (measure) { body }` (SPEC-v2 §5.1). -/
+  | whileLoop (pos : Pos) (cond : Expr) (measure : Expr) (body : List Stmt)
+  /-- `break` (SPEC-v2 §5.1): leaves the innermost enclosing loop. -/
+  | brk (pos : Pos)
 end
 
 deriving instance Repr for Expr, Arg, WhenArm, ChunkSrc, LValue, Stmt
@@ -208,7 +212,7 @@ def LValue.root : LValue → String
 
 def Stmt.pos : Stmt → Pos
   | .valDecl p .. | .varDecl p .. | .assign p .. | .forRange p .. | .ret p .. | .expr p ..
-  | .valTuple p .. | .forChunks p .. => p
+  | .valTuple p .. | .forChunks p .. | .whileLoop p .. | .brk p => p
 
 def ChunkSrc.pos : ChunkSrc → Pos | .mk p .. => p
 def ChunkSrc.name : ChunkSrc → String | .mk _ n .. => n

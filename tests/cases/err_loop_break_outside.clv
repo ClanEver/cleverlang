@@ -1,0 +1,5 @@
+// `break` leaves a loop; outside one it is an error (SPEC-v2 §5.1)
+export fun f(x: U64): U64 {
+  if (x > 3) { break }
+  x
+}

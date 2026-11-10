@@ -71,6 +71,8 @@ inductive Keyword where
   | «const» | «data» | «fun» | «export» | «extern» | «law»
   | «val» | «var» | «if» | «else» | «when» | «for» | «in» | «until» | «return»
   | «true» | «false» | «mut»
+  /-- `while (c) decreases (m) { .. }` and `break` (SPEC-v2 §5). -/
+  | «while» | «break»
   deriving Repr, BEq, Inhabited, DecidableEq
 
 def Keyword.toString : Keyword → String
@@ -78,11 +80,12 @@ def Keyword.toString : Keyword → String
   | .extern => "extern" | .law => "law" | .val => "val" | .var => "var" | .if => "if"
   | .else => "else" | .when => "when" | .for => "for" | .in => "in" | .until => "until"
   | .return => "return" | .true => "true" | .false => "false" | .mut => "mut"
+  | .while => "while" | .break => "break"
 
 /-- All keywords, for the lexer's identifier/keyword table. -/
 def Keyword.all : List Keyword :=
   [.const, .data, .fun, .export, .extern, .law, .val, .var, .if, .else, .when, .for, .in,
-   .until, .return, .true, .false, .mut]
+   .until, .return, .true, .false, .mut, .while, .break]
 
 def Keyword.ofString? (s : String) : Option Keyword :=
   Keyword.all.find? (·.toString == s)

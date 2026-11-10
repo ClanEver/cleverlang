@@ -1,0 +1,111 @@
+// `break` (SPEC-v2 §5.1): it leaves the innermost enclosing `for`, chunk loop or `while`
+// at that point. Each loop is run with the break at the first, a middle and the last
+// iteration, and not at all.
+
+// for: the sum of the elements before the first one equal to `stop`
+export fun forBreak(s: &Slice<U64>, stop: U64): U64 {
+  var t = 0u64
+  for (i in 0u64 until s.len) {
+    if (s[i] == stop) { break }
+    t = t + s[i]
+  }
+  t
+}
+
+// chunk loop: each chunk is changed before the test, so the chunk that breaks is written
+// back too; returns the number of chunks finished
+export fun chunkBreak(s: &mut Slice<U64>): U64 {
+  var n = 0u64
+  for (i, c in s.chunksExact(2)) {
+    c[1] = c[1] + 1
+    if (c[0] == 0) { break }
+    c[0] = c[0] * 2
+    n = n + 1
+  }
+  n
+}
+
+// while: halve `x` until it is `stop` (or 0); steps * 1000 + the final `x`
+export fun whileBreak(x0: U64, stop: U64): U64 {
+  var x = x0
+  var steps = 0u64
+  while (x > 0) decreases (x) {
+    if (x == stop) { break }
+    x = x / 2
+    steps = steps + 1
+  }
+  steps * 1000 + x
+}
+
+// a `break` in a nested loop leaves only the inner one
+export fun nested(n: U32, m: U32, lim: U32): U32 {
+  var t = 0u32
+  for (i in 0u32 until n) {
+    for (j in 0u32 until m) {
+      if (j == lim) { break }
+      t = t + 1
+    }
+    t = t + 100
+  }
+  t
+}
+
+// a `while` nested in a `for`: at most three decimal digits of each element are counted
+export fun digits(s: &Slice<U64>): U64 {
+  var t = 0u64
+  for (i in 0u64 until s.len) {
+    var x = s[i]
+    var d = 0u64
+    while (x > 0) decreases (x) {
+      if (d == 3) { break }
+      x = x / 10
+      d = d + 1
+    }
+    t = t + d * 10
+  }
+  t
+}
+
+// a literal loop (expanded by the optimizing pipeline): `break` leaves the copies
+export fun litBreak(a: Array<U64, 8>, stop: U64): U64 {
+  var t = 0u64
+  for (i in 0u32 until 8) {
+    if (a[i] == stop) { break }
+    t = t + a[i] * (i.toU64() + 1)
+  }
+  t
+}
+
+// `break` inside an expression: a diverging branch of an `if` value
+export fun exprBreak(s: &Slice<U64>): U64 {
+  var t = 0u64
+  for (i in 0u64 until s.len) {
+    val v = if (s[i] > 100) { break } else { s[i] * 2 }
+    t = t + v
+  }
+  t
+}
+
+// statements after a `break` in the same block are dead; the loop after it still runs
+export fun twoLoops(n: U64): U64 {
+  var t = 0u64
+  for (i in 0u64 until n) {
+    t = t + 1
+    break
+  }
+  for (i in 0u64 until n) {
+    if (i == 3) { break }
+    t = t + 10
+  }
+  t
+}
+
+// a `par for` body may hold a loop that breaks: the `break` leaves only that loop
+export fun parInner(buf: &mut Slice<U64>) {
+  par for (i, c in buf.chunksExact(4)) {
+    for (j in 0u64 until 4) {
+      if (c[j] == 0) { break }
+      c[j] = c[j] * 2
+    }
+  }
+}

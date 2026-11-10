@@ -1,0 +1,93 @@
+// `while (c) decreases (m)` (SPEC-v2 §5.2): each iteration evaluates the condition, then
+// the measure, then checks that the measure is below the previous iteration's (from the
+// second iteration on, trap `loop measure did not decrease`), then runs the body.
+
+// the counting loop; `step = 0` keeps the measure equal: trap at the second iteration
+export fun count(lo: U64, n: U64, step: U64): U64 {
+  var i = lo
+  var k = 0u64
+  while (i < n) decreases (n - i) {
+    i = i + step
+    k = k + 1
+  }
+  k
+}
+
+// a measure that increases traps at the second iteration
+export fun grows(n: U32): U32 {
+  var i = 0u32
+  while (i < n) decreases (i) { i = i + 1 }
+  i
+}
+
+// a wrapping measure jumps to a large value once `i` passes `n`
+export fun wraps(n: U8, step: U8): U8 {
+  var i = 0u8
+  var k = 0u8
+  while (i != n) decreases (n -% i) {
+    i = i +% step
+    k = k + 1
+  }
+  k
+}
+
+// the measure's own evaluation traps (division by zero); with d = 2 it stays equal
+export fun measureTraps(n: U64, d: U64): U64 {
+  var i = 0u64
+  while (i < n) decreases ((n - i) / d) { i = i + 1 }
+  i
+}
+
+// the condition traps (index out of bounds) when `x` is not in `s`: before the measure
+export fun condTraps(s: &Slice<U64>, x: U64): U64 {
+  var i = 0u64
+  while (s[i] != x) decreases (s.len - i) { i = i + 1 }
+  i
+}
+
+// `while (true)` with a `break`, and a `return` from inside the loop: binary search
+export fun search(s: &Slice<U64>, x: U64): U64 {
+  var lo = 0u64
+  var hi = s.len
+  while (true) decreases (hi - lo) {
+    if (lo >= hi) { break }
+    val mid = lo + (hi - lo) / 2
+    if (s[mid] == x) { return mid }
+    if (s[mid] < x) { lo = mid + 1 } else { hi = mid }
+  }
+  s.len
+}
+
+// a `while` that writes through `&mut`: zero the prefix before the first 0
+export fun zeroPrefix(s: &mut Slice<U8>): U64 {
+  var i = 0u64
+  while (i < s.len) decreases (s.len - i) {
+    if (s[i] == 0) { break }
+    s[i] = 0
+    i = i + 1
+  }
+  i
+}
+
+// a 16-bit measure: the number of halvings to reach 1
+export fun halvings(x0: U16): U16 {
+  var x = x0
+  var k = 0u16
+  while (x > 1) decreases (x) {
+    x = x / 2
+    k = k + 1
+  }
+  k
+}
+
+// the condition calls a function that advances a `&mut` state
+fun next(st: &mut U32): Bool {
+  st = st *% 1103515245 +% 12345
+  (st >> 16) % 7 != 0
+}
+export fun runs(seed: U32, n: U32): U32 {
+  var st = seed
+  var k = 0u32
+  while (next(st) && k < n) decreases (n - k) { k = k + 1 }
+  k * 1000 + st % 1000
+}

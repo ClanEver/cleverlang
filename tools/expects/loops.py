@@ -1,0 +1,333 @@
+"""Expected outputs of the `loops` cases of SPEC-v2 §5 (tests/cases/loop_*.clv): `break`
+in every kind of loop, and `while (c) decreases (m)` with its measure check. Loaded by
+tools/gen_case_expects.py, which calls `register`.
+
+Each model follows the Clever source operation by operation, in Clever's evaluation order,
+and raises `Trap` where the program traps. A `while` is modelled by `while_loop` below,
+which is SPEC-v2 §5.2 written out: condition, measure, the check (from the second
+iteration on), body. Nothing here is derived from `clever run`.
+"""
+
+M8, M16, M32, M64 = (2**w - 1 for w in (8, 16, 32, 64))
+MEASURE = "loop measure did not decrease"
+
+
+class Break(Exception):
+    pass
+
+
+class Return(Exception):
+    def __init__(self, v):
+        self.v = v
+
+
+def register(m):
+    Trap, Out = m.Trap, m.Out
+    OOB = m.OOB
+    add, sub, mul, div, rem = m.add, m.sub, m.mul, m.div, m.rem
+    wadd, wsub, wmul = m.wadd, m.wsub, m.wmul
+    CASE = m.CASE
+
+    def at(s, i):
+        if i >= len(s):
+            raise Trap(OOB)
+        return s[i]
+
+    def while_loop(cond, measure, body):
+        """SPEC-v2 §5.2. `body` raises Break for `break`."""
+        prev = None
+        while True:
+            if not cond():
+                return
+            cur = measure()
+            if prev is not None and not cur < prev:
+                raise Trap(MEASURE)
+            prev = cur
+            try:
+                body()
+            except Break:
+                return
+
+    # ------------------------------------------------------------------ loop_break
+
+    def for_break(s, stop):
+        t = 0
+        for i in range(len(s)):
+            if at(s, i) == stop:
+                break
+            t = add(64, t, at(s, i))
+        return t
+
+    def chunk_break(s):
+        s = list(s)
+        n = 0
+        for i in range(len(s) // 2):
+            c = s[2 * i:2 * i + 2]           # the chunk is a copy, written back after
+            c[1] = add(64, c[1], 1)
+            if c[0] == 0:
+                s[2 * i:2 * i + 2] = c
+                break
+            c[0] = mul(64, c[0], 2)
+            n = add(64, n, 1)
+            s[2 * i:2 * i + 2] = c
+        return Out(n, ("s", s))
+
+    def while_break(x0, stop):
+        st = {"x": x0, "steps": 0}
+
+        def body():
+            if st["x"] == stop:
+                raise Break
+            st["x"] = div(st["x"], 2)
+            st["steps"] = add(64, st["steps"], 1)
+        while_loop(lambda: st["x"] > 0, lambda: st["x"], body)
+        return add(64, mul(64, st["steps"], 1000), st["x"])
+
+    def nested(n, mm, lim):
+        t = 0
+        for i in range(n):
+            for j in range(mm):
+                if j == lim:
+                    break
+                t = add(32, t, 1)
+            t = add(32, t, 100)
+        return t
+
+    def digits(s):
+        t = 0
+        for i in range(len(s)):
+            st = {"x": at(s, i), "d": 0}
+
+            def body():
+                if st["d"] == 3:
+                    raise Break
+                st["x"] = div(st["x"], 10)
+                st["d"] = add(64, st["d"], 1)
+            while_loop(lambda: st["x"] > 0, lambda: st["x"], body)
+            t = add(64, t, mul(64, st["d"], 10))
+        return t
+
+    def lit_break(a, stop):
+        t = 0
+        for i in range(8):
+            if a[i] == stop:
+                break
+            t = add(64, t, mul(64, a[i], add(64, i, 1)))
+        return t
+
+    def expr_break(s):
+        t = 0
+        for i in range(len(s)):
+            if at(s, i) > 100:
+                break
+            v = mul(64, at(s, i), 2)
+            t = add(64, t, v)
+        return t
+
+    def two_loops(n):
+        t = 0
+        for i in range(n):
+            t = add(64, t, 1)
+            break
+        for i in range(n):
+            if i == 3:
+                break
+            t = add(64, t, 10)
+        return t
+
+    def par_inner(buf):
+        buf = list(buf)
+        for i in range(len(buf) // 4):
+            for j in range(4):
+                if buf[4 * i + j] == 0:
+                    break
+                buf[4 * i + j] = mul(64, buf[4 * i + j], 2)
+        return Out(None, ("buf", buf))
+
+    S = [5, 7, 9, 11]
+    A8 = [1, 2, 3, 4, 5, 6, 7, 8]
+    CASE["loop_break"] = [
+        ("forBreak", for_break, [
+            [S, 5],                     # first iteration
+            [S, 9],                     # middle
+            [S, 11],                    # last
+            [S, 4],                     # never
+            [[], 0],
+            [[M64, 1, 0], 0],           # overflow before the break
+            [[M64, 0, 1], 0],           # break before the overflow
+        ]),
+        ("chunkBreak", chunk_break, [
+            [[0, 1, 2, 3, 4, 5]],       # first chunk
+            [[1, 1, 0, 3, 4, 5]],       # middle
+            [[1, 1, 2, 3, 0, 5]],       # last
+            [[1, 1, 2, 3, 4, 5]],       # never
+            [[1, 1, 2, 3, 4]],          # odd length: the last element is not a chunk
+            [[1, M64, 0, 0]],           # overflow in the first chunk
+            [[]],
+        ]),
+        ("whileBreak", while_break, [
+            [100, 100],                 # first iteration
+            [100, 25],                  # middle
+            [100, 1],                   # last
+            [100, 0],                   # never: the condition ends it
+            [100, 7],                   # never
+            [0, 0],                     # zero iterations
+            [M64, 1],
+        ]),
+        ("nested", nested, [
+            [3, 5, 0], [3, 5, 2], [3, 5, 4], [3, 5, 5], [0, 5, 2], [3, 0, 0],
+            [1, M32, 3],
+        ]),
+        ("digits", digits, [
+            [[0, 7, 42, 123, 4567, M64]], [[]], [[1000]],
+        ]),
+        ("litBreak", lit_break, [
+            [A8, 1], [A8, 4], [A8, 8], [A8, 9], [[M64, 1, 1, 1, 1, 1, 1, 1], 1],
+            [[1, M64, 0, 0, 0, 0, 0, 0], 0],
+        ]),
+        ("exprBreak", expr_break, [
+            [[1, 2, 3]], [[101, 2]], [[1, 200, 3]], [[1, 2, 300]], [[]],
+            [[M64]],                    # the `else` branch overflows
+        ]),
+        ("twoLoops", two_loops, [[0], [1], [3], [10]]),
+        ("parInner", par_inner, [
+            [[1, 2, 0, 4, 0, 6, 7, 8, 9, 10, 11, 12, 13]], [[]], [[1, 2, 3, 4]],
+        ]),
+    ]
+
+    # ------------------------------------------------------------------ loop_while
+
+    def count(lo, n, step):
+        st = {"i": lo, "k": 0}
+
+        def body():
+            st["i"] = add(64, st["i"], step)
+            st["k"] = add(64, st["k"], 1)
+        while_loop(lambda: st["i"] < n, lambda: sub(64, n, st["i"]), body)
+        return st["k"]
+
+    def grows(n):
+        st = {"i": 0}
+
+        def body():
+            st["i"] = add(32, st["i"], 1)
+        while_loop(lambda: st["i"] < n, lambda: st["i"], body)
+        return st["i"]
+
+    def wraps(n, step):
+        st = {"i": 0, "k": 0}
+
+        def body():
+            st["i"] = wadd(8, st["i"], step)
+            st["k"] = add(8, st["k"], 1)
+        while_loop(lambda: st["i"] != n, lambda: wsub(8, n, st["i"]), body)
+        return st["k"]
+
+    def measure_traps(n, d):
+        st = {"i": 0}
+
+        def body():
+            st["i"] = add(64, st["i"], 1)
+        while_loop(lambda: st["i"] < n, lambda: div(sub(64, n, st["i"]), d), body)
+        return st["i"]
+
+    def cond_traps(s, x):
+        st = {"i": 0}
+
+        def body():
+            st["i"] = add(64, st["i"], 1)
+        while_loop(lambda: at(s, st["i"]) != x, lambda: sub(64, len(s), st["i"]), body)
+        return st["i"]
+
+    def search(s, x):
+        st = {"lo": 0, "hi": len(s)}
+
+        def body():
+            if st["lo"] >= st["hi"]:
+                raise Break
+            mid = add(64, st["lo"], div(sub(64, st["hi"], st["lo"]), 2))
+            if at(s, mid) == x:
+                raise Return(mid)
+            if at(s, mid) < x:
+                st["lo"] = add(64, mid, 1)
+            else:
+                st["hi"] = mid
+        try:
+            while_loop(lambda: True, lambda: sub(64, st["hi"], st["lo"]), body)
+        except Return as r:
+            return r.v
+        return len(s)
+
+    def zero_prefix(s):
+        s = list(s)
+        st = {"i": 0}
+
+        def body():
+            if at(s, st["i"]) == 0:
+                raise Break
+            s[st["i"]] = 0
+            st["i"] = add(64, st["i"], 1)
+        try:
+            while_loop(lambda: st["i"] < len(s), lambda: sub(64, len(s), st["i"]), body)
+        except Trap:
+            raise
+        return Out(st["i"], ("s", s))
+
+    def halvings(x0):
+        st = {"x": x0, "k": 0}
+
+        def body():
+            st["x"] = div(st["x"], 2)
+            st["k"] = add(16, st["k"], 1)
+        while_loop(lambda: st["x"] > 1, lambda: st["x"], body)
+        return st["k"]
+
+    def runs(seed, n):
+        st = {"st": seed, "k": 0}
+
+        def nxt():
+            st["st"] = wadd(32, wmul(32, st["st"], 1103515245), 12345)
+            return rem(st["st"] >> 16, 7) != 0
+
+        def body():
+            st["k"] = add(32, st["k"], 1)
+        # `&&` short-circuits: `k < n` only when `next` is true
+        while_loop(lambda: nxt() and st["k"] < n, lambda: sub(32, n, st["k"]), body)
+        return add(32, mul(32, st["k"], 1000), rem(st["st"], 1000))
+
+    SORTED = [2, 3, 5, 7, 11, 13, 17]
+    CASE["loop_while"] = [
+        ("count", count, [
+            [0, 10, 1], [0, 10, 3], [0, 10, 10], [10, 10, 1],  # zero iterations
+            [11, 10, 1],                # zero iterations: `n - i` is never evaluated
+            [0, 10, 0],                 # measure stays equal: trap at the second iteration
+            [0, M64, M64],              # one iteration
+            [1, M64, M64],              # `i + step` overflows
+            [M64 - 3, M64, 1],
+        ]),
+        ("grows", grows, [[0], [1], [2], [M32]]),
+        ("wraps", wraps, [
+            [10, 2],                    # 10, 8, 6, 4, 2, then i == n
+            [9, 2],                     # ..., 1, then 9 -% 10 = 255: trap
+            [0, 1],                     # zero iterations
+            [M8, 1],                    # 255 iterations
+            [5, 0],                     # equal: trap at the second iteration
+        ]),
+        ("measureTraps", measure_traps, [
+            [5, 1], [0, 0], [3, 0],     # division by zero at the first iteration
+            [4, 2],                     # 2, 1, 1: trap at the third iteration
+            [1, 2],
+        ]),
+        ("condTraps", cond_traps, [
+            [[4, 5, 6], 4], [[4, 5, 6], 6], [[4, 5, 6], 7], [[], 0],
+        ]),
+        ("search", search, [
+            [SORTED, 2], [SORTED, 7], [SORTED, 17], [SORTED, 4], [SORTED, 1], [SORTED, 99],
+            [[], 3], [[5], 5], [[5], 6],
+        ]),
+        ("zeroPrefix", zero_prefix, [
+            [[1, 2, 0, 4]], [[0, 1]], [[1, 2, 3]], [[]], [[9, 0]],
+        ]),
+        ("halvings", halvings, [[0], [1], [2], [3], [1024], [M16]]),
+        ("runs", runs, [[1, 100], [7, 3], [42, 0], [0, M32], [123456789, 20]]),
+    ]

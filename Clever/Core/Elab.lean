@@ -78,7 +78,9 @@ partial def divS : Stmt → Bool
   | .assign _ p v => divP p || divE v
   | .forRange _ _ _ lo hi _ => divE lo || divE hi
   | .forChunks _ _ _ srcs _ => srcs.any fun s => divP s.src
-  | .ret .. => true
+  -- a loop diverges only through its header; `break` leaves only its loop
+  | .while _ c _ _ => divE c
+  | .ret .. | .brk _ => true
   | .expr _ e => divE e
 
 partial def divP : Place → Bool
@@ -182,6 +184,8 @@ partial def writesAnyS : Stmt → Bool
   | .let _ _ _ _ e | .letTuple _ _ e | .ret _ e | .expr _ e => writesAnyE e
   | .forRange _ _ _ lo hi b => writesAnyE lo || writesAnyE hi || b.any writesAnyS
   | .forChunks _ _ _ srcs b => srcs.any (fun s => writesAnyP s.src) || b.any writesAnyS
+  | .while _ c m b => writesAnyE c || writesAnyE m || b.any writesAnyS
+  | .brk _ => false
 end
 
 /-- Give a diverging expression the type `t` (invariant 8). Identity if it already has it. -/
@@ -295,6 +299,8 @@ inductive Signal where
   | trap (reason : String)
   | ret (v : Value) (vars : List (String × Value))
   | err (msg : String)
+  /-- `break` (SPEC-v2 §5), caught by the innermost loop. -/
+  | brk
   deriving Inhabited
 
 structure Ctx where
@@ -578,12 +584,31 @@ partial def store (root : String) (path : List Step) (v : Value) : M Unit := do
   let rv ← getVar root
   setVar root (← setAt rv path v)
 
+/-- Run a loop body; `true` when it ended with `break`. -/
+partial def execBody (body : List Stmt) : M Bool :=
+  tryCatch (do for s in body do execS s
+               pure false)
+    (fun sig => match sig with
+      | .brk => pure true
+      | s => throw s)
+
 partial def loopFor (n : String) (w : Width) (k hi : Nat) (body : List Stmt) : M Unit := do
   if k < hi then
     tick
     setVar n (.uint w k)
-    for s in body do execS s
+    if ← execBody body then return
     loopFor n w (k + 1) hi body
+
+/-- `while` (SPEC-v2 §5.2); `prev` is the measure of the previous iteration. -/
+partial def loopWhile (c m : Expr) (prev : Option Nat) (body : List Stmt) : M Unit := do
+  tick
+  let .bool go ← evalE c | fail "`while` condition is not a Bool"
+  if !go then return
+  let (_, cur) ← asUInt (← evalE m)
+  if let some p := prev then
+    unless cur < p do trap "measure"
+  if ← execBody body then return
+  loopWhile c m (some cur) body
 
 partial def execS : Stmt → M Unit
   | .let _ n _ _ init => do setVar n (← evalE init)
@@ -607,6 +632,8 @@ partial def execS : Stmt → M Unit
         if let some n := n? then setVar n v
     | v => fail s!"expected a tuple, got {v}"
   | .forChunks .. => fail "chunk loops are not supported by the Core evaluator"
+  | .while _ c m body => loopWhile c m none body
+  | .brk _ => throw .brk
 
 partial def callFn (f : String) (args : List CallArg) : M Value := do
   let some fn := (← read).funcs.find? (·.name == f)
@@ -646,6 +673,7 @@ end
 def signalMsg : Signal → String
   | .trap r => s!"trap: {r}"
   | .ret _ _ => "`return` outside a function"
+  | .brk => "`break` outside a loop"
   | .err m => m
 
 /-- Evaluate a closed expression (a `const` initializer): no calls, no free variables. -/
@@ -728,6 +756,16 @@ def sliceElem (t : Ty) : Bool :=
   | .uint w | .sint w => w != .w128
   | _ => false
 
+/-- The kind of a loop around the code being elaborated, for `break` (SPEC-v2 §5.1). -/
+inductive LoopKind where
+  /-- `for`, a sequential chunk loop, `while`. -/
+  | seq
+  /-- `par for`: `break` may not leave it. -/
+  | par
+  /-- `lanes for` (§6.3): `break` may not leave it. -/
+  | lanes
+  deriving Repr, BEq, Inhabited
+
 /-- Per-declaration state (saved/restored around on-demand elaboration of other decls). -/
 structure FState where
   scopes  : List (List (String × Local)) := [[]]
@@ -743,6 +781,8 @@ structure FState where
   inEnsures : Bool := false
   /-- Declared labels of annotated bindings (`Func.bindLabels`). -/
   bindLabels : List (String × Labels) := []
+  /-- The loops around the current statement, innermost first (`break`, SPEC-v2 §5.1). -/
+  loops : List LoopKind := []
   deriving Inhabited
 
 structure FunSig where
@@ -798,6 +838,13 @@ def freshName (base : String) : ElabM String := do
 def freshTemp : ElabM String := freshFrom "tmp"
 
 def pushScope : ElabM Unit := modifyF fun f => { f with scopes := [] :: f.scopes }
+
+/-- Run `k` (a loop body) with `kind` as the innermost loop. -/
+def inLoop {α} (kind : LoopKind) (k : ElabM α) : ElabM α := do
+  modifyF fun f => { f with loops := kind :: f.loops }
+  let r ← k
+  modifyF fun f => { f with loops := f.loops.tail }
+  pure r
 def popScope : ElabM Unit := modifyF fun f => { f with scopes := f.scopes.tail }
 
 def bindLocal (p : Pos) (n : String) (ty : Ty) (kind : LocalKind) : ElabM Local := do
@@ -2502,7 +2549,7 @@ partial def elabStmt (s : Syntax.Stmt) : ElabM (List Stmt) := withTupleOk false 
         let il ← bindLocal p idx .u64 .forVar
         let l ← bindLocal s.pos s.name (.slice et) (.param .refMut)
         pushScope
-        let body' ← elabStmtList body
+        let body' ← inLoop .par (elabStmtList body)
         popScope
         popScope
         return [.forChunks p true il.uname
@@ -2534,7 +2581,7 @@ partial def elabStmt (s : Syntax.Stmt) : ElabM (List Stmt) := withTupleOk false 
       let l ← bindLocal cp name (.array et n) (.param mode)
       cbs := cbs ++ [.mk l.uname pl et n mode]
     pushScope
-    let body' ← elabStmtList body
+    let body' ← inLoop (if par then .par else .seq) (elabStmtList body)
     popScope
     popScope
     pure [.forChunks p par il.uname cbs body']
@@ -2576,10 +2623,31 @@ partial def elabStmt (s : Syntax.Stmt) : ElabM (List Stmt) := withTupleOk false 
     let l ← bindLocal p n lo'.ty .forVar
     setRange l.uname ⟨min rl.lo (rh.hi - 1), rh.hi - 1⟩
     pushScope
-    let body' ← elabStmtList body
+    let body' ← inLoop .seq (elabStmtList body)
     popScope
     popScope
     pure [.forRange p l.uname w lo' hi' body']
+  | .whileLoop p c m body =>
+    let c' ← elabExpr c (some .bool)
+    let m' ← elabExpr m (if needsContext m then some .u64 else none)
+    -- a measure that diverges untyped is never evaluated; any width will do
+    let m' := if untypedDiv m' then retype m' .u64 else m'
+    match m'.ty with
+    | .uint .w128 =>
+      throwAt m.pos "the `decreases` measure must be U8, U16, U32 or U64, found U128 (the Lean model bounds a loop by 2^w + 1 iterations)"
+    | .uint _ => pure ()
+    | t => throwAt m.pos s!"the `decreases` measure must be an unsigned integer (U8, U16, U32 or U64), found {t}"
+    pushScope
+    let body' ← inLoop .seq (elabStmtList body)
+    popScope
+    pure [.while p c' m' body']
+  | .brk p =>
+    match (← get).f.loops with
+    | [] => throwAt p "`break` outside a loop"
+    | .par :: _ =>
+      throwAt p "`break` cannot leave a `par for` body (its iterations may run in any order); put the loop that should stop inside the body, or use a sequential `for`"
+    | .lanes :: _ => throwAt p "`break` cannot leave a `lanes for` body (all lanes run every iteration)"
+    | .seq :: _ => pure [.brk p]
   | .ret p v =>
     let f := (← get).f
     if f.ctx != .func then throwAt p "`return` is only allowed inside a function body"

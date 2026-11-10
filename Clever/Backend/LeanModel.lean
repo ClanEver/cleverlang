@@ -90,6 +90,7 @@ def leanKeywords : List String := leanTokenWords
 names equal to one of them are renamed so they cannot shadow it. -/
 def reservedNames : List String :=
   ["Trap", "Render", "render", "idxU", "idxC", "chkIdx", "vset", "loopNat", "unprovedLaws",
+   "whileNat", "WhileFuel", "chkMeasure",
    "U8", "U16", "U32", "U64", "U128", "Range8", "Range16", "Range32", "Range64", "Range128",
    "pure", "default", "decide", "Id", "Except", "Vector", "BitVec", "UInt8", "UInt16",
    "UInt32", "UInt64", "Bool", "Unit", "Nat", "String", "true", "false", "toString", "IO",
@@ -189,6 +190,10 @@ partial def sumStmt (s : Summary) : Stmt → Summary
     body.foldl sumStmt { s with binders := s.binders ++ [v] }
   | .ret _ v => sumExpr s v
   | .expr _ e => sumExpr s e
+  -- the measure check traps (and the model's fuel branch is `Trap.unreachable`)
+  | .while _ c m body =>
+    body.foldl sumStmt { sumExpr (sumExpr s c) m with traps := true }
+  | .brk _ => s
   | .letTuple _ names init =>
     let s := sumExpr s init
     { s with binders := s.binders ++ names.filterMap (·.1) }
@@ -234,6 +239,8 @@ where
     | .assign _ p v => primsOfPlace p ++ primsOf v
     | .forRange _ _ _ lo hi b => primsOf lo ++ primsOf hi ++ b.flatMap primsOfStmt
     | .forChunks _ _ _ srcs b => srcs.flatMap (fun c => primsOfPlace c.src) ++ b.flatMap primsOfStmt
+    | .while _ c m b => primsOf c ++ primsOf m ++ b.flatMap primsOfStmt
+    | .brk _ => []
 
 /-! ## Do-notation fragments -/
 
@@ -419,6 +426,9 @@ structure FCtx where
   /-- Lines to run before every `return`: the write-back of the `&mut` chunks of the
   enclosing chunk loops (the model copies a chunk out and back in). -/
   pending   : List DoS := []
+  /-- Lines to run before a `break`: the write-back of the innermost loop's `&mut` chunks
+  when it is a chunk loop (SPEC-v2 §5.3). -/
+  brk       : List DoS := []
 
 def FCtx.local (fc : FCtx) (n : String) : String :=
   match fc.locals.lookup n with
@@ -967,8 +977,24 @@ partial def compileStmt (fc : FCtx) : Stmt → CM (List DoS)
     let chi ← compileExpr fc hi
     let (lines, ts) ← seqCEs [clo, chi]
     let (l, h, _) := pair2 ts
-    let bs ← body.mapM (compileStmt fc)
+    let bs ← body.mapM (compileStmt { fc with brk := [] })
     pure (lines ++ [.loop (fc.local v) s!"(Range{w.bits}.mk {l} {h})" (bs.foldl (· ++ ·) [])])
+  | .while _ c m body => do
+    -- SPEC-v2 §5.3: condition, measure, measure check, body; at most 2^w + 1 iterations
+    let w ← widthOf m.ty
+    let first ← fresh
+    let prev ← fresh
+    let cc ← compileExpr fc c
+    let cm ← compileExpr fc m
+    let cur ← fresh
+    let bs ← body.mapM (compileStmt { fc with brk := [] })
+    let head := cc.lines ++ [.ite s!"!({cc.term})" [.line "break" false true] []] ++ cm.lines ++
+      [.line s!"let {cur} := ({cm.term}).toNat" true,
+       .line s!"chkMeasure {first} {cur} {prev}",
+       .line s!"{prev} := {cur}", .line s!"{first} := false"]
+    pure [.line s!"let mut {first} := true" true, .line s!"let mut {prev} : Nat := 0" true,
+          .loop "_" s!"(WhileFuel.mk {2 ^ w.bits + 1})" (head ++ bs.foldl (· ++ ·) [])]
+  | .brk _ => pure (fc.brk ++ [.line "break" false true])
   | .ret _ v => do
     let c ← compileExpr fc v
     -- the returned term may read what the pending write-backs change: bind it first
@@ -1009,7 +1035,7 @@ partial def compileStmt (fc : FCtx) : Stmt → CM (List DoS)
       DoS.line s!"{kw} {fc.local s.name} := {getPath fc.env root (path ++ [chunkStep s])}" true
     let backs := (infos.filter (·.1.mode == .refMut)).map fun (s, root, path) =>
       DoS.line s!"{root} := {setPath fc.env root (path ++ [chunkStep s]) (fc.local s.name)}"
-    let fc' := { fc with pending := backs ++ fc.pending }
+    let fc' := { fc with pending := backs ++ fc.pending, brk := backs }
     let bs ← body.mapM (compileStmt fc')
     let bodyLines := binds ++ bs.foldl (· ++ ·) []
     let bodyLines := if diverges bodyLines then bodyLines else bodyLines ++ backs
@@ -1358,14 +1384,14 @@ def emitRun (env : Env) (f : Func) : String :=
 
 def preludeCommon : String := "/-- Why a computation trapped (mirrors `Clever.Flow.TrapReason`). -/
 inductive Trap where
-  | overflow | divByZero | outOfBounds | badShift | unreachable | contract | overlap
+  | overflow | divByZero | outOfBounds | badShift | unreachable | contract | overlap | measure
   deriving Repr, BEq, DecidableEq, Inhabited
 
 def Trap.toString : Trap → String
   | .overflow => \"overflow\" | .divByZero => \"division by zero\"
   | .outOfBounds => \"index out of bounds\" | .badShift => \"shift amount out of range\"
   | .unreachable => \"unreachable\" | .contract => \"precondition failed\"
-  | .overlap => \"overlapping borrows\"
+  | .overlap => \"overlapping borrows\" | .measure => \"loop measure did not decrease\"
 
 instance : ToString Trap := ⟨Trap.toString⟩
 
@@ -1524,6 +1550,31 @@ def preludeSWidth (w : Width) : String :=
 def prelude : String :=
   preludeCommon ++ "\n" ++ "\n".intercalate (Width.all.map preludeWidth)
 
+/-- `while` loops (SPEC-v2 §5.3). `Clever/Tests/LoopsProofs.lean` proves, about this exact
+text, that the fuel branch is unreachable when every iteration passes `chkMeasure`. -/
+def preludeWhile : String := "/-- A `while` loop: at most `fuel` iterations of `f`. Running out of fuel is
+`Trap.unreachable`; with fuel `2^w + 1` for a `w`-bit measure that never happens, because
+every iteration but the last passes `chkMeasure` (`Clever/Tests/LoopsProofs.lean`). -/
+def whileNat {β : Type} : (fuel : Nat) → β → (Unit → β → Except Trap (ForInStep β)) →
+    Except Trap β
+  | 0, _, _ => .error .unreachable
+  | n + 1, b, f => do
+    match ← f () b with
+    | .done b => pure b
+    | .yield b => whileNat n b f
+
+/-- The iterations of a `while` loop: `for _ in WhileFuel.mk fuel do ..`. -/
+structure WhileFuel where
+  fuel : Nat
+
+instance : ForIn (Except Trap) WhileFuel Unit := ⟨fun r b f => whileNat r.fuel b f⟩
+
+/-- The measure check at the head of a `while` iteration (after the condition and the
+measure): the first iteration passes, every later one needs a smaller measure. -/
+@[simp] def chkMeasure (first : Bool) (cur prev : Nat) : Except Trap Unit :=
+  if first || decide (cur < prev) then .ok () else .error .measure
+"
+
 /-- Prelude for signed integers and checked conversions (SPEC-v2 §2), emitted only for a
 program that uses them. -/
 def preludeSigned : String := "/-- A signed value (`I8`..`I128`, a `BitVec`) renders as a signed decimal. -/
@@ -1649,6 +1700,8 @@ structure Features where
   contracts : Bool := false
   /-- Signed types or checked conversions (SPEC-v2 §2). -/
   signed    : Bool := false
+  /-- `while` loops (SPEC-v2 §5): `whileNat`, `WhileFuel`, `chkMeasure`. -/
+  loops     : Bool := false
   prims     : List Prim := []
 
 partial def tyHas (f : Ty → Bool) (t : Ty) : Bool :=
@@ -1677,7 +1730,16 @@ partial def usesSliceS : Stmt → Bool
   | .let _ _ _ _ e | .letTuple _ _ e | .ret _ e | .expr _ e => usesSliceE e
   | .assign _ p v => p.viaSlice || usesSliceE v
   | .forRange _ _ _ lo hi b => usesSliceE lo || usesSliceE hi || b.any usesSliceS
+  | .while _ c m b => usesSliceE c || usesSliceE m || b.any usesSliceS
+  | .brk _ => false
 end
+
+/-- Is the statement a `while` loop, or a loop whose body (not counting nested blocks,
+which `foldExpr` visits on its own) has one? -/
+partial def stmtHasWhile : Stmt → Bool
+  | .while .. => true
+  | .forRange _ _ _ _ _ b | .forChunks _ _ _ _ b => b.any stmtHasWhile
+  | _ => false
 
 def features (p : Program) : Features :=
   let exprs := p.funcs.flatMap (fun f => f.body.toList ++ f.requires.map (·.clause) ++
@@ -1693,8 +1755,13 @@ def features (p : Program) : Features :=
       p.datas.any (·.fields.any fun f => tyHas (·.isSInt) f.ty) ||
       exprs.any (foldExpr (fun b e => b || tyHas (·.isSInt) e.ty ||
         (match e with | .cast _ .checked _ => true | _ => false)) false)
-    prims := (exprs.flatMap primsOf).eraseDups }
+    prims := (exprs.flatMap primsOf).eraseDups
+    loops := exprs.any hasWhile }
 where
+  hasWhile (e : Expr) : Bool :=
+    foldExpr (fun b e => b || match e with
+      | .block _ ss _ => ss.any stmtHasWhile
+      | _ => false) false e
   placeRecords : Place → Bool
     | .records .. => true
     | .index _ _ b _ _ | .field _ b .. | .sub _ _ b _ _ _ => placeRecords b
@@ -1852,6 +1919,7 @@ def modelParts (p : Core.Program) (moduleName : String) : Except String ModelPar
   let prelude := prelude ++
     (if feat.contracts then "\n" ++ preludeContracts else "") ++
     (if feat.signed then "\n" ++ preludeSigned else "") ++
+    (if feat.loops then "\n" ++ preludeWhile else "") ++
     (if feat.tuples then "\n" ++ preludeTuples else "") ++
     (if feat.slices then "\n" ++ preludeSlices else "") ++
     (if feat.records then "\n" ++ preludeRecords else "") ++

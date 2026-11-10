@@ -2,6 +2,7 @@ import Std.Data.HashMap
 import Std.Data.HashSet
 import Clever.Core.Core
 import Clever.Core.ParOutline
+import Clever.Core.Walk
 import Clever.Flow.IR
 import Clever.Flow.ParThunk
 
@@ -107,12 +108,32 @@ structure Ctx where
   /-- `(function, k, key)` for every `ensures` clause accepted as proven (`--use-proofs`:
   a manifest entry with `status: proven` whose key matches the code being compiled). -/
   proven : List (String × Nat × String) := []
+  /-- The label a `break` branches to: the exit of the innermost loop (SPEC-v2 §5.3). -/
+  brk : Option String := none
+
+mutual
+/-- Does a `break` in these statements (or their expression blocks) leave the loop whose body
+they are, i.e. one not inside a nested loop? -/
+partial def stmtsBreak (ss : List Core.Stmt) : Bool := ss.any fun
+  | .brk _ => true
+  | .forRange _ _ _ lo hi _ => exprBreaks lo || exprBreaks hi
+  | .forChunks _ _ _ srcs _ => srcs.any fun s => Core.foldPlace blockBreaks false s.src
+  | .while _ c m _ => exprBreaks c || exprBreaks m
+  | .let _ _ _ _ e | .assign _ _ e | .ret _ e | .expr _ e | .letTuple _ _ e => exprBreaks e
+
+partial def blockBreaks (b : Bool) : Core.Expr → Bool
+  | .block _ ss _ => b || stmtsBreak ss
+  | _ => b
+
+partial def exprBreaks (e : Core.Expr) : Bool := Core.foldExpr blockBreaks false e
+end
 
 mutual
 /-- Does any statement (or nested expression block) contain a `for` loop? -/
 partial def stmtsHaveLoop (ss : List Core.Stmt) : Bool := ss.any fun
-  | .forRange .. | .forChunks .. => true
+  | .forRange .. | .forChunks .. | .while .. => true
   | .let _ _ _ _ e | .assign _ _ e | .ret _ e | .expr _ e | .letTuple _ _ e => exprHasLoop e
+  | .brk _ => false
 
 partial def exprHasLoop : Core.Expr → Bool
   | .block _ ss r => stmtsHaveLoop ss || exprHasLoop r
@@ -364,7 +385,9 @@ The loop is lowered here, in the enclosing function, over a range `lo .. hi-1`; 
 function it captured. They are stored into a context block, and `Inst.par thunk ctx count`
 runs the thunk. Everything the loop created (locals, allocas, data addresses, variable
 bindings) leaves this function with it. -/
-def parRegion (count : Operand) (idxName : String) (body : Operand → M Unit) : M Unit := do
+def parRegion (count : Operand) (idxName : String) (body0 : Operand → M Unit) : M Unit := do
+  -- no `break` leaves a `par for` body (SPEC-v2 §5.1)
+  let body (i : Operand) : M Unit := withReader ({ · with brk := none }) (body0 i)
   let s0 ← get
   let outer := s0.locals.size
   let lo ← fresh (.bv .w64) "lo"
@@ -1411,6 +1434,7 @@ partial def stmt (s : Core.Stmt) : M Unit := do
     | .ret _ v => s!"return {exprText 3 v}"
     | .expr _ e => exprText 3 e
     | .forRange _ v _ lo hi _ => s!"for ({v} in {exprText 3 lo} until {exprText 3 hi})"
+    | .while _ c m _ => s!"while ({exprText 3 c}) decreases ({exprText 3 m})"
     | _ => ""
   atSite s.pos text (stmt1 s)
 
@@ -1476,7 +1500,7 @@ partial def stmt1 (s : Core.Stmt) : M Unit := do
         let p ← fresh .ptr s.name
         emit (.addr p { base, index := some (.local i), scale := stride })
         bindVar s.name (.mem (.local p))
-      body.forM stmt
+      withReader ({ · with brk := some exit }) (body.forM stmt)
       -- cannot wrap: i < count ≤ 2^64 - 1
       emit (.bin i .add .w64 (.local i) (.imm .w64 1))
       emit (.br lp)
@@ -1502,9 +1526,16 @@ partial def stmt1 (s : Core.Stmt) : M Unit := do
           if b - a ≤ 16 && b - a ≤ (← get).unrollLeft &&
               !((← read).unrollInnermost && stmtsHaveLoop body) then
             modify fun s => { s with unrollLeft := s.unrollLeft - (b - a) }
-            for k in [a:b] do
-              bindVar var (.val (some (.imm fw k)))
-              body.forM stmt
+            let copies : M Unit := do
+              for k in [a:b] do
+                bindVar var (.val (some (.imm fw k)))
+                body.forM stmt
+            if stmtsBreak body then
+              -- `break` leaves the expanded copies, like an early return (SPEC-v2 §5.3)
+              let ex ← newLabel "unroll_end"
+              let (_, code) ← collect (withReader ({ · with brk := some ex }) copies)
+              emit (.block ex code)
+            else withReader ({ · with brk := none }) copies
             return
     let i ← fresh (.bv fw) var true
     emit (.mov i lv)
@@ -1514,13 +1545,41 @@ partial def stmt1 (s : Core.Stmt) : M Unit := do
       let c ← bin .uge fw (.local i) hv
       emit (.brIf c exit)
       bindVar var (.val (some (.local i)))
-      body.forM stmt
+      withReader ({ · with brk := some exit }) (body.forM stmt)
       -- cannot wrap: i < hi ≤ 2^w - 1
       emit (.bin i .add fw (.local i) (.imm fw 1))
       emit (.br lp)
     emit (.block exit [.loop lp b])
   | .ret _ v => retE v
   | .expr _ e => effect e
+  | .brk _ =>
+    let some l := (← read).brk | fail "`break` outside a loop"
+    emit (.br l)
+  | .while _ c m body =>
+    -- SPEC-v2 §5.3: condition, measure, the measure check (not on the first iteration),
+    -- body. `break` is `br exit`.
+    let mw ← wOfTy m.ty
+    let first ← fresh (.bv .w1) "first" true
+    let prev ← fresh (.bv mw) "prev" true
+    emit (.mov first (.imm .w1 1))
+    emit (.mov prev (.imm mw 0))
+    let exit ← newLabel "while_end"
+    let lp ← newLabel "while"
+    let (_, b) ← collect do
+      let cv ← need (← scalar c)
+      let nc ← fresh (.bv .w1) "stop"
+      emit (.not nc .w1 cv)
+      emit (.brIf (.local nc) exit)
+      let cur ← need (← scalar m)
+      let (_, chk) ← collect do
+        let bad ← bin .uge mw cur (.local prev) "bad"
+        trapIf bad .measure
+      emit (.ite (.local first) [] chk)
+      emit (.mov prev cur)
+      emit (.mov first (.imm .w1 0))
+      withReader ({ · with brk := some exit }) (body.forM stmt)
+      emit (.br lp)
+    emit (.block exit [.loop lp b])
 
 end
 

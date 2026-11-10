@@ -1,0 +1,7 @@
+// a 128-bit measure is not accepted: the Lean model bounds a loop by 2^w + 1 iterations
+// (SPEC-v2 §5.1)
+export fun f(n: U128): U128 {
+  var i = 0u128
+  while (i < n) decreases (n - i) { i = i + 1 }
+  i
+}

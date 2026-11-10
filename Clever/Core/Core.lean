@@ -33,6 +33,8 @@ Produced by `Elab.elabProgram`, checked by `Ownership.checkProgram`, consumed by
      order differs, Elab first binds the arguments to temporaries in source order, so
      evaluation stays strictly left-to-right.
    * `if` without `else` (statement form) ⇒ `ite unit c t (block unit [] unit)`.
+   * `Stmt.brk` (SPEC-v2 §5) never falls through: like `Stmt.ret` it ends a block, and a
+     non-`Unit` block or branch ending in it gets an `unreachable` tail (invariant 8).
    * Expression-bodied functions `fun f(..): T = e` ⇒ `body = some e`.
 7. **Check elision.** Every runtime check has exactly one representation, and Elab is the
    only pass that decides to drop one in Core. Flow optimizations may subsequently prove
@@ -47,7 +49,9 @@ Produced by `Elab.elabProgram`, checked by `Ownership.checkProgram`, consumed by
    every trapping op / `checked = true` node and none for the others. The Lean model treats
    both forms identically (the proved precondition makes them equal).
 8. **Divergence.** `Expr.unreachable ty` marks a point Elab has proved control never reaches
-   (every path before it executed `Stmt.ret`). Elab uses it (a) as the tail of a block whose
+   (every path before it executed `Stmt.ret`, or `Stmt.brk` inside a loop, SPEC-v2 §5). A
+   loop statement itself diverges only when its header does (a `break` leaves only its loop).
+   Elab uses it (a) as the tail of a block whose
    every path returns, when the block must have a non-`unit` type `ty` (e.g. a function body
    `{ if (c) { return 1 } else { return 2 } }` ⇒ `block U64 [ite … ] (unreachable U64)`), and
    (b) as the tail of a diverging `ite` branch, so both branches have type `ty`
@@ -428,6 +432,14 @@ inductive Stmt where
   then for `idx = 0 .. count-1` (`U64`) bind every chunk and run `body`. No check per
   iteration. `par`: written `par for` (v1 §10); the meaning is the same loop. -/
   | forChunks (pos : Pos) (par : Bool) (idx : String) (srcs : List ChunkBind) (body : List Stmt)
+  /-- `while (cond) decreases (measure) body` (SPEC-v2 §5.2): `cond : bool`, `measure : uint w`
+  (`w ≤ 64`). Each iteration evaluates `cond` (exit if false), then `measure`, then traps
+  `measure` unless this is the first iteration or the value is below the previous
+  iteration's; then runs `body`. -/
+  | «while» (pos : Pos) (cond : Expr) (measure : Expr) (body : List Stmt)
+  /-- `break` (SPEC-v2 §5.1): leave the innermost enclosing `forRange`, `forChunks` or
+  `while`. Never in a `par` chunk loop's body unless inside a loop nested in it. -/
+  | brk (pos : Pos)
 
 /-- One source of a chunk loop: `name` is bound, per iteration, to elements
 `idx*n .. idx*n + n - 1` of the slice place `src` as a variable of type `array elem n` with
@@ -511,7 +523,7 @@ def CallArg.mode : CallArg → BorrowMode
 
 def Stmt.pos : Stmt → Pos
   | .let p .. | .assign p .. | .forRange p .. | .ret p .. | .expr p .. | .letTuple p ..
-  | .forChunks p .. => p
+  | .forChunks p .. | .while p .. | .brk p => p
 
 /-- Convenience constructors. -/
 def Expr.u64 (n : Nat) : Expr := .lit Ty.u64 n

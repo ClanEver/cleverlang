@@ -18,7 +18,8 @@ statement / declaration, except:
   `-`, so `a\n- b` is two statements, as in Kotlin, while `a\n+% b` and `a\n&& b` continue);
 * before `.` (method / field chains), before `else` (unless it is a `when` arm `else ->`) and
   before `proof by` of a law;
-* between `)` and the body of `if`/`for`/`fun`, and between `when` and `{`.
+* between `)` and the body of `if`/`for`/`while`/`fun`, around `decreases`, and between `when`
+  and `{`.
 `;` may also separate statements and declarations.
 
 ## Positions
@@ -29,7 +30,7 @@ expression is returned as the inner node (no extra node), so `(a)` itself has th
 of `a`, but `(a) + b` has the position of `(`.
 
 ## Accepted sugar beyond BRIEF.md
-* `if`/`for`/`when`-arm bodies may be a single statement instead of a block (`if (c) return x`);
+* `if`/`for`/`while`/`when`-arm bodies may be a single statement instead of a block (`if (c) return x`);
   non-expression statements are wrapped in a one-statement `Expr.block`.
 * Trailing commas in parameter, field, argument and array lists; `[]` (empty array literal).
 * `law name: claim` (no parameter list) means `law name(): claim`.
@@ -556,6 +557,8 @@ partial def parseStmt : P Stmt := do
   | .kw .val => parseBinding false
   | .kw .var => parseBinding true
   | .kw .for => parseFor false
+  | .kw .while => parseWhile
+  | .kw .break => bump_; return .brk t.pos
   | .ident "par" =>
     -- `par for (...)` (v1 §10); `par` is otherwise an ordinary identifier
     let s ← get
@@ -654,6 +657,30 @@ partial def parseFor (par : Bool) : P Stmt := do
   let body ← if (← peekTok) == .lbrace then (·.2) <$> parseBlock
     else do let st ← parseStmt; pure [st]
   return .forRange t.pos v ty lo hi body
+
+/-- `while (c) decreases (m) body` (SPEC-v2 §5.1); `decreases` is a contextual keyword and
+the clause is mandatory. -/
+partial def parseWhile : P Stmt := do
+  let t ← bump
+  expect_ .lparen "`(` after `while`"
+  let c ← withNl true do
+    let c ← parseExpr
+    expect_ .rparen "`)` to close the `while` condition"
+    pure c
+  skipNls
+  let n ← peek
+  unless n.tok == .ident "decreases" do
+    failAt n.pos "a `while` loop needs a termination measure: `while (c) decreases (m) { ... }`, where `m` is an unsigned integer that every iteration makes smaller"
+  bump_
+  expect_ .lparen "`(` after `decreases`"
+  let m ← withNl true do
+    let m ← parseExpr
+    expect_ .rparen "`)` to close the `decreases` measure"
+    pure m
+  skipNls
+  let body ← if (← peekTok) == .lbrace then (·.2) <$> parseBlock
+    else do let st ← parseStmt; pure [st]
+  return .whileLoop t.pos c m body
 
 end
 

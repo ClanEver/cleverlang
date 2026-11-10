@@ -16,16 +16,19 @@
 // Fixed: `leanKeywords` is now every identifier-like word of Lean's token table for the
 // model's imports, generated into Clever/Backend/LeanKeywords.lean by
 // tools/gen_lean_keywords.lean (tests/run.sh checks it is current).
+//
+// `while` became a Clever keyword (SPEC-v2 §5), so the program names a value `nomatch`,
+// another Lean keyword that is an ordinary Clever identifier, where it named one `while`.
 
 data renaming(val using: U32, val hiding: U32)
 
 fun nonrec(generalizing: U32): U32 = generalizing + 1
 
 export fun f(p: U32): U32 {
-  val while = p
+  val nomatch = p
   var repeat = 0u32
   for (elab_rules in 0u32 until 1u32) {
-    repeat = repeat + nonrec(while)
+    repeat = repeat + nonrec(nomatch)
   }
   repeat
 }

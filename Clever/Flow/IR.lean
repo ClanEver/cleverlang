@@ -150,6 +150,8 @@ inductive TrapReason where
   | contract
   /-- Two range views of one root passed to one call overlap (v2 §4.2). -/
   | overlap
+  /-- A `while` measure did not decrease (v2 §5.2). -/
+  | measure
   deriving Repr, BEq, Inhabited, DecidableEq
 
 def TrapReason.toString : TrapReason → String
@@ -158,6 +160,7 @@ def TrapReason.toString : TrapReason → String
   | .unreachable => "unreachable"
   | .contract => "precondition failed"
   | .overlap => "overlapping borrows"
+  | .measure => "loop measure did not decrease"
 
 instance : ToString TrapReason := ⟨TrapReason.toString⟩
 
