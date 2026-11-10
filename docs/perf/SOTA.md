@@ -48,8 +48,8 @@ the corrections' re-runs: `sota-x25519-alt.json`, `sha2-evp.json`.
 | Pasta Fp / Fq multiply latency | 9.71 / 9.69 ns | 9.77 / 9.74 ns | tie with Zakura's assembly |
 | Pasta Fp / Fq square latency | 9.33 / 9.29 ns | 9.32 / 9.31 ns | 0.94x Zakura (**win**, 21/21) |
 | Pasta Fp / Fq multiply throughput | 6.36 / 6.36 ns | 7.12 / 7.11 ns (**1.12x, loss**) | 1.13x Zakura (**loss**) |
-| X25519 | 12,679 ns | 12,548 ns (tie) | 0.64x dalek (**win**); 1.12x AWS-LC asm `_alt` (**loss**) |
-| Ed25519 verify | 20,885 ns | 21,241 ns (1.015x, tie; lost 20/21) | 1.08x dalek (**loss**), 0.99x dalek fiat, 1.29x AWS-LC `_alt` (**loss**) |
+| X25519 | 12,679 ns | 12,548 ns (tie) | 0.64x dalek (**win**); 1.12x AWS-LC asm `_alt` (**loss**); the host agrees (0.67x, 1.07-1.12x) |
+| Ed25519 verify | 20,885 ns | 21,241 ns (1.015x, tie; lost 20/21) | VM verdicts against dalek and AWS-LC withdrawn: the host gives 0.87x dalek (**win**) and 0.98-0.99x AWS-LC `_alt` (tie), docs/perf/X25519.md |
 | SHA-256, 1 MiB | 586 MiB/s | 3,339 MiB/s (5.7x) | tie with Rust sha2 hw and OpenSSL |
 | SHA-512, 1 MiB | 925 MiB/s | 1,778 MiB/s (1.9x) | 1.03-1.04x Rust hw and OpenSSL (tie, lost 20-21/21) |
 
@@ -246,7 +246,8 @@ s2n-bignum assembly) builds in this VM.
 
 Paired medians, Clever over the row: X25519 0.997 main-before, 0.993 pre-v2 (ties), 0.644
 dalek (win, 21/21). Ed25519 1.000 main-before (tie), 1.015 pre-v2 (tie, but lost 20/21),
-1.081 dalek (loss), 0.994 dalek fiat (tie). The `native` builds tie their plain builds
+1.081 dalek, 0.994 dalek fiat (VM only; the host has Clever 0.87x dalek and 0.81x dalek
+fiat). The `native` builds tie their plain builds
 everywhere.
 
 **AWS-LC: the row above is not its best code, and the "wins" first reported against it
@@ -266,7 +267,11 @@ now has an `AWS-LC asm alt` row that sets the bit after AWS-LC's own probe
 | AWS-LC asm `_alt` | 11,463 | 16,762 |
 
 Clever over AWS-LC `_alt`: X25519 **1.118x, loss** (faster in 0 of 21 rounds), Ed25519
-**1.291x, loss** (0 of 21). Against the dispatched row the ratios reproduce the first run
+1.291x (0 of 21) in the VM. **Host check (perf stream, docs/perf/X25519.md):** X25519 is a
+loss there too (1.07-1.12x in three runs), but Ed25519 is not: 0.98-0.99x `_alt` (tie) and
+0.87x dalek (win) on the host, so the VM's Ed25519 verdicts below (loss against `_alt`, loss
+against dalek) do not hold and are withdrawn; the VM's generic-target code is the likely
+cause. Against the dispatched row the ratios reproduce the first run
 (0.848 and 0.841); against dalek too (0.644 and 1.083). Against AWS-LC's fastest
 configuration on this CPU Clever loses both workloads; the macOS host run of X25519.md
 (0.975x against `_alt`, a tie) was on the host's compiler and is not compared with these.
@@ -276,8 +281,8 @@ textbook order with the pass 12,534 ns, hand order 12,555 ns (paired 0.999, tie)
 textbook order without the pass 13,929 ns (1.107x). The pass is what makes the plainer
 source free. Static trap sites in x25519.clv's C: 36 in pre-v2, 5 now.
 
-The Ed25519 gap to dalek (8%) is in the Edwards point arithmetic and the double-scalar
-multiplication of ed25519.clv, which the rewrite did not touch.
+The Ed25519 gap to dalek seen here (8%) does not exist on the host (Clever 13% faster
+there); in the VM both are generic-target builds of different code.
 
 ## SHA-256 and SHA-512
 
@@ -325,19 +330,22 @@ compiler. Times are the MSM at 2,048 terms unless stated.
 
 ## Remaining gaps and their causes
 
-1. **Pasta multiply throughput, 1.13x Zakura** and 1.12x pre-v2: the scheduling pass's
-   register pressure. A pressure limit in its priority function, or not reordering
-   across a whole inlined field multiply, should recover it; the pass belongs to the
-   sched stream and was not changed here.
+1. **Pasta multiply throughput, 1.13x Zakura** and 1.12x pre-v2: the scheduling pass
+   reordering inside the four lanes' multiplies. **Fixed** by the perf stream (the pass now
+   keeps the inner order of lane units and the input order unless an item would stall):
+   1.04 / 1.00x Zakura on the host, a tie (VESTA-GAP.md). A register-pressure limit was
+   tried first and did not help.
 2. **Zakura's prepared path, 1.24x at 2,048 terms** against Clever's generic MSM: a
    different algorithm. Clever's own fixed-base MSM is 0.94x of it at 2,048 terms.
-3. **Ed25519 verification, 1.08x dalek and 1.29x AWS-LC `_alt`**; X25519 1.12x AWS-LC
-   `_alt` (in this VM; see the X25519 section). Ed25519's gap is ed25519.clv's point
-   arithmetic and double-scalar multiplication, not touched by this rewrite.
+3. **X25519 1.12x AWS-LC `_alt`** (in this VM, and 1.07-1.12x on the host). The VM's
+   Ed25519 losses (1.08x dalek, 1.29x `_alt`) are not reproduced on the host (0.87x dalek,
+   0.98-0.99x `_alt`) and are withdrawn (docs/perf/X25519.md).
 4. **SHA-512, about 4% behind** Rust hw and OpenSSL, consistent across rounds.
 5. **Instructions**: Clever's MSM runs 22% more instructions than Zakura's generic one.
-   The variable-time inverse is 12.2k instructions against Zakura's 6.8k (no `ctz`
-   primitive; VESTA-GAP.md), and 15M are the scheduling pass's spills.
+   The variable-time inverse was 12.2k instructions against Zakura's 6.8k (no `ctz`
+   primitive; now `ctz`, -29% cycles on the host, VESTA-GAP.md), and 15M were the scheduling
+   pass's spills (91 -> 82M instructions per 2,048-term MSM since the perf stream's change
+   to the pass; 73M without it).
 6. **Checks that remain are mostly memory-derived**: bucket offsets read from scratch
    (`kept: memory`) cannot be bounded by the fact engine; 0.9M executions per MSM.
 7. **This VM** compiles for the generic aarch64 target and has no cycle counter; the host

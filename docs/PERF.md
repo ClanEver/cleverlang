@@ -4,24 +4,45 @@ This file is the single source of truth for Clever's performance claims. It repl
 `BENCH.md`, `WASM-PERFORMANCE.md` and `LAZY-FIELD-EXPERIMENT.md`; what those found is
 summarized under [History](#history), and their raw data is in `docs/perf/history/`.
 
-**Crypto after SPEC-v2** ([docs/perf/SOTA.md](perf/SOTA.md), OrbStack Linux VM on M5 Max,
-2026-11-10, one alternating run per workload, before/after in the same session):
+**Crypto, macOS host** (Apple M5 Max, Apple clang 21, C generated in the VM; 2026-11-10,
+the perf stream; [docs/perf/VESTA-GAP.md](perf/VESTA-GAP.md), [X25519.md](perf/X25519.md);
+the host is shared, load averages 7-11 recorded with each run; ratios are Clever's time over
+the baseline's, ties within 5%):
 
 | Workload | Against | Result |
 |---|---|---|
-| Vesta MSM, 256 / 2,048 / 16,384 terms, one thread | Zakura generic GLV multiexp, one thread | 0.79x / 0.82x / 0.79x: **win** (pre-v2 code: 1.18x / 1.09x / 1.01x); deployed Zakura is multithreaded and about 2.4x faster than single-threaded Clever on 4 threads at 16,384 terms |
+| Vesta MSM, 256 / 2,048 / 16,384 terms, 1 thread | Zakura generic GLV multiexp, 1 thread | 0.77 / 0.86 / 0.90 (**win**; 0.74 / 0.80 / 0.86 in a quieter run) |
+| the same, 4 threads (`vesta_msm_par`) | Zakura, 4 threads (RAYON_NUM_THREADS = CLEVER_THREADS = 4) | 0.82 **win** / 1.04 tie / 0.99 tie |
+| the same, 18 threads (all cores) | Zakura, 18 threads | 1.09 **loss** / 0.87 **win** / 0.81 **win** (load 13: noisy) |
+| Vesta fixed-base MSM, 256 / 2,048 terms, 1 / 4 / 18 threads | Zakura's prepared path, same threads | 0.85 / 0.73 / 0.42 (**win**); 0.97 tie / 0.72 **win** (noisy) / 0.74 **win** |
+| Pasta Fp / Fq multiply latency | Zakura aarch64 assembly | 0.97 / 0.97 (tie) |
+| Pasta Fp / Fq multiply throughput | Zakura aarch64 assembly | 1.04 / 1.00 (tie; 1.13 **loss** before the scheduler change) |
+| X25519 | dalek default / native / fiat; AWS-LC asm `_alt` (its fastest code here) | 0.67 / 0.67 / 0.60 **win**; 1.07-1.12 **loss** (three runs) |
+| Ed25519 verify | dalek default / native / fiat; AWS-LC asm `_alt` | 0.87 / 0.87 / 0.81 **win**; 0.98-0.99 (tie, two runs) |
+
+The scheduling pass (SPEC-v2 §6.1) no longer loses to `--opt-off sched` on any of these
+(MSM 0.89-0.91, multiply latency 0.92-0.93, throughput 1.01-1.03, X25519 textbook 0.86,
+hand-ordered 1.04: ties or wins).
+
+**Crypto after SPEC-v2, OrbStack Linux VM** ([docs/perf/SOTA.md](perf/SOTA.md), M5 Max,
+2026-11-10, one alternating run per workload, before/after in the same session). These are
+VM numbers (`-mcpu=native` resolves to generic aarch64 there); where the host disagrees, the
+host table above is the verdict and the VM row is left out:
+
+| Workload | Against | Result |
+|---|---|---|
+| Vesta MSM, 256 / 2,048 / 16,384 terms, one thread | Zakura generic GLV multiexp, one thread | 0.79x / 0.82x / 0.79x: **win** (pre-v2 code: 1.18x / 1.09x / 1.01x) |
 | Vesta MSM, generic | Zakura's prepared fixed-base path (a different, better algorithm) | 1.41x / 1.24x: loss; Clever's own fixed-base MSM 0.95x / 0.94x |
 | Pasta field multiply / square latency | Zakura aarch64 assembly | tie / 0.94x win |
-| Pasta field multiply throughput | Zakura aarch64 assembly | 1.13x **loss** (the scheduling pass; 1.01x without it) |
-| X25519 | dalek; AWS-LC asm (`_alt`, its fastest code on these cores) | 0.64x **win**; 1.12x **loss** |
-| Ed25519 verify | dalek; AWS-LC asm (`_alt`) | 1.08x **loss**; 1.29x **loss** |
 | SHA-256 / SHA-512, 1 MiB | Rust sha2 hw, OpenSSL | tie / tie (SHA-512 3-4% behind in every round) |
 | SHA-256 / SHA-512, 64 B and 1 KiB | OpenSSL (digest fetched once, context reused) | 0.94x win at 64 B (at the 5% line), tie at 1 KiB / tie, tie |
 
 Corrections (2026-11-10, after an audit): the X25519 and Ed25519 "wins" against AWS-LC
 (0.84x) were against the code AWS-LC dispatches to in the Linux VM, which does not
-recognise Apple cores and so skips s2n-bignum's `_alt` code; against `_alt` both are
-losses. The OpenSSL wins at 64 B and 1 KiB (0.34x-0.89x) were the cost of OpenSSL 3's
+recognise Apple cores and so skips s2n-bignum's `_alt` code. The VM's Ed25519 verdicts
+against `_alt` (1.29x, loss) and dalek (1.08x, loss) are contradicted on the host (0.98-0.99
+tie, 0.87 win) and are withdrawn; the VM's X25519 verdicts (0.64x dalek, 1.12x `_alt`) agree
+with the host. The OpenSSL wins at 64 B and 1 KiB (0.34x-0.89x) were the cost of OpenSSL 3's
 one-shot `SHA256()` / `SHA512()`, which fetch the digest on every call. Details in
 SOTA.md and SHA2.md.
 
