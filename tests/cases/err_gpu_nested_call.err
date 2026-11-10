@@ -1,0 +1,1 @@
+par(gpu): the body calls `inner`, which contains a `par(gpu) for`

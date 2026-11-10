@@ -1,0 +1,4 @@
+// §10.5: a slice parameter cannot be captured (pass it as a chunk source).
+export fun f(buf: &mut Slice<U64>, key: &Slice<U64>) {
+  par(gpu) for (i, c in buf.chunksExact(1)) { c[0] = c[0] +% key[0] }
+}

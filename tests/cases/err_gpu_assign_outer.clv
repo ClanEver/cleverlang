@@ -1,0 +1,6 @@
+// §10.2: everything from outside the body is read-only.
+export fun f(buf: &mut Slice<U64>): U64 {
+  var total = 0u64
+  par(gpu) for (i, c in buf.chunksExact(1)) { total = total +% c[0] }
+  total
+}

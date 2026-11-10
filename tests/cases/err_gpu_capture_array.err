@@ -1,0 +1,1 @@
+par(gpu): the body uses `table`, an array or record declared outside the loop; only scalars can be captured

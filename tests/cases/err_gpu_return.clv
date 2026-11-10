@@ -1,0 +1,7 @@
+// §10.2: no `return` inside the body.
+export fun f(buf: &mut Slice<U64>): U64 {
+  par(gpu) for (i, c in buf.chunksExact(1)) {
+    if (c[0] == 7) { return i }
+  }
+  0
+}

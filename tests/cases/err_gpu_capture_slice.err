@@ -1,0 +1,1 @@
+par(gpu): the body uses `key`, memory from outside the loop; only scalars can be captured

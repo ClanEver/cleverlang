@@ -1,0 +1,7 @@
+// §10.2: no launch in a function the body calls.
+fun inner(c: &mut Array<U64, 4>) {
+  par(gpu) for (j, d in c.chunksExact(1)) { d[0] = d[0] +% 1 }
+}
+export fun f(buf: &mut Slice<U64>) {
+  par(gpu) for (i, c in buf.chunksExact(4)) { inner(c) }
+}

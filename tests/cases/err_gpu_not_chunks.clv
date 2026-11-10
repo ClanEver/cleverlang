@@ -1,0 +1,4 @@
+// `par(gpu) for` needs a chunk loop.
+export fun f(buf: &mut Slice<U64>) {
+  par(gpu) for (i in 0u64 until 4u64) { buf[i] = i }
+}

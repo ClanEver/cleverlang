@@ -1,0 +1,1 @@
+par(gpu): the extern function `host` cannot be called from the GPU (in `helper`)

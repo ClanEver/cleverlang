@@ -1,0 +1,1 @@
+par(gpu): the body captures `k`, a U128; capture its two halves instead

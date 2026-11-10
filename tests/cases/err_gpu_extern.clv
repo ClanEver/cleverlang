@@ -1,0 +1,6 @@
+// §10.2, §10.5: no extern call, also not through a called function.
+extern fun host(x: U64): U64
+fun helper(x: U64): U64 = host(x) +% 1
+export fun f(buf: &mut Slice<U64>) {
+  par(gpu) for (i, c in buf.chunksExact(1)) { c[0] = helper(c[0]) }
+}

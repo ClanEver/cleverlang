@@ -1,0 +1,5 @@
+// §10.5: only scalars can be captured.
+export fun f(buf: &mut Slice<U64>, k: U64) {
+  val table: Array<U64, 2> = [k, k +% 1]
+  par(gpu) for (i, c in buf.chunksExact(1)) { c[0] = c[0] +% table[i % 2] }
+}

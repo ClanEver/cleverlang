@@ -1,0 +1,1 @@
+par(gpu): the body assigns `total`, which is declared outside the loop

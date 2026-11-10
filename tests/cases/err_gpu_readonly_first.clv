@@ -1,0 +1,4 @@
+// §10.1: the first source of a parallel loop is writable.
+export fun f(buf: &Slice<U64>, out: &mut Slice<U64>) {
+  par(gpu) for (i, c in buf.chunksExact(1), o in out.chunksExact(1)) { o[0] = c[0] }
+}
