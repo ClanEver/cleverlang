@@ -363,6 +363,16 @@ partial def exprCore (e : Expr) : M (Expr × Labels) := do
       -- the range starts and lengths of two views decide a branch (v2 §4.2)
       if (List.range 4).any (sec ∘ al) then reject "no secret addresses" "secret view offset"
       pure (e', .pub)
+    -- `Buf` operations (SPEC-v3 §2.2): a `Buf`'s elements are public; its length and
+    -- capacity decide allocations, so no secret may reach them
+    | .bufPush | .bufPushInt .. | .bufResize | .bufAppend | .bufTruncate | .bufWithCap
+    | .bufZeros | .bufOfSlice =>
+      if (List.range args.length).any (sec ∘ al) then
+        reject "no leak by typing" "secret value stored into a Buf (its elements are public)"
+      if (List.range places.length).any fun k => sec (pl k) then
+        reject "no leak by typing" "secret memory copied into a Buf (its elements are public)"
+      pure (e', .pub)
+    | .bufNew | .bufLit _ | .bufShare => pure (e', .pub)
   -- sum types (SPEC-v3 §1): every field of a variant is public (Elab rejects `Secret` in a
   -- variant field), so the tag a `when` branches on is public
   | .construct t v args =>

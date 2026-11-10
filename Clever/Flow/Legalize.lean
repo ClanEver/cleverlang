@@ -247,6 +247,11 @@ where
       unless rs.length == ds.length do vfail s!"call of {callee}: result count"
       for (d, r) in ds.zip rs do
         unless (← dstTy d) == r do vfail s!"call of {callee}: result type"
+    | .halloc d n al =>
+      expectTy n (.bv .w64) "halloc size"
+      unless (← dstTy d) == .ptr do vfail "halloc: dst not ptr"
+      unless al ≥ 1 && al ≤ 16 do vfail "halloc: alignment must be 1..16"
+    | .hfree p => expectTy p .ptr "hfree operand"
     | .trap .. => pure ()
     | .block l body => vInsts (l :: labels) body
     | .loop l body => vInsts (l :: labels) body
@@ -935,6 +940,13 @@ partial def legInst (i : Inst) : LM Unit := do
     let args' ← args.mapM fun a => do pure (← rd a).flat
     let dsts' ← dsts.mapM fun d => do pure (← repOf d).flat
     emitL (.call kind dsts'.flatten callee args'.flatten)
+  | .halloc dst n al =>
+    let .ptr d ← repOf dst | lfail "halloc: dst"
+    let (n', _) ← rdOne n
+    emitL (.halloc d n' al)
+  | .hfree p =>
+    let .ptr x ← rd p | lfail "hfree: operand is not a pointer"
+    emitL (.hfree x)
   | .trap r k => emitL (.trap r k)
   | .block l body =>
     let (_, b) ← collectL (body.forM legInst)

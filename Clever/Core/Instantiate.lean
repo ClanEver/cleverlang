@@ -130,6 +130,7 @@ partial def renameE (env : Env) : Expr → M Expr
     let arms' ← arms.mapM fun (.mk q ps b) => do
       return WhenSArm.mk q (← ps.mapM pat) (← renameE env b)
     return .whenS p (← renameE env subj) arms' (← el.mapM (renameE env))
+  | .bufCons p t m as => return .bufCons p (← renameTy env t) m (← as.mapM (renameA env))
   | e => pure e
 
 partial def renameA (env : Env) : Arg → M Arg
@@ -181,6 +182,7 @@ def renameBody (env : Env) : FunBody → M FunBody
 
 /-- One declaration renamed in `env`; its own name becomes `env.pfx ++ name`. -/
 def renameDecl (env : Env) : Decl → M Decl
+  | .limits p h s => pure (.limits p h s)
   | .const d => do
     let ty ← renameTy env d.ty
     let value ← renameE env d.value

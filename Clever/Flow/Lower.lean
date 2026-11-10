@@ -5,6 +5,7 @@ import Clever.Core.ParOutline
 import Clever.Core.Walk
 import Clever.Flow.IR
 import Clever.Flow.ParThunk
+import Clever.Flow.Heap
 
 /-!
 # Clever.Flow.Lower — typed Core → Flow
@@ -65,9 +66,11 @@ def scalarW? : Ty → Option W
   | .uint w | .sint w => some (wOf w)
   | _ => none
 
-/-- Flow type of a Core value that lives in a local: `Bool`, `U*`, `Vec`. -/
+/-- Flow type of a Core value that lives in a local: `Bool`, `U*`, `Vec`, and the handle
+of a heap value (`Buf<T>`, SPEC-v3 §2.4: a pointer to its block). -/
 def valTy? : Ty → Option VTy
   | .vec l n => some (.vec (wOf l) n)
+  | .buf _ => some .ptr
   | t => (scalarW? t).map VTy.bv
 
 /-- How a Core binding is stored. -/
@@ -116,6 +119,11 @@ structure Ctx where
   /-- The function's own `decreases` measure, evaluated once on entry (its parameters are
   immutable), with each component's width. -/
   measure : List (Operand × W) := []
+  /-- The number of heap scopes (`St.heapScopes`) open at the innermost loop's body: a
+  `break` drops the ones above it (SPEC-v3 §2.3). -/
+  brkScopes : Nat := 0
+  /-- The data segment of each `Bytes` literal, by contents (SPEC-v3 §2.3: immortal). -/
+  lits : List (List Nat × String) := []
 
 mutual
 /-- Does a `break` in these statements (or their expression blocks) leave the loop whose body
@@ -195,6 +203,10 @@ structure St where
   ghost    : Bool := false
   /-- The `par(gpu) for` loops lowered so far (`GpuLoop.func` is filled in by `lowerFunc`). -/
   gpuLoops : Array GpuLoop := #[]
+  /-- The cells (8-byte stack slots holding a handle) of the heap values bound in each open
+  scope, innermost scope first, each in declaration order (SPEC-v3 §2.3: dropped at the
+  end of the scope in reverse order). -/
+  heapScopes : List (Array Operand) := []
 
 abbrev M := ReaderT Ctx (StateT St (Except String))
 
@@ -389,12 +401,17 @@ def loadTy (t : Ty) (a : Addr) : M (Option Operand) := do
     let d ← fresh (.vec l n) "vld"
     emit (.vload d l n a)
     pure (some (.local d))
+  | some .ptr =>
+    let d ← fresh .ptr "hd"
+    emit (.load d .w64 a)
+    pure (some (.local d))
   | _ => if t.isUnit then pure none else fail s!"load of aggregate type {t}"
 
 def storeTy (t : Ty) (a : Addr) (v : Option Operand) : M Unit := do
   match valTy? t, v with
   | some (.bv w), some v => emit (.store w a v)
   | some (.vec l n), some v => emit (.vstore l n a v)
+  | some .ptr, some v => emit (.store .w64 a v)
   | some _, none => fail "store of a missing value"
   | _, _ => if t.isUnit then pure () else fail s!"store of aggregate type {t}"
 
@@ -411,6 +428,86 @@ def dummy (t : Ty) : M (Option Operand) := do
   -- there is no vector immediate: a temp that is never written (the point is unreachable)
   | some vt => do pure (some (.local (← fresh vt "dead")))
   | none => if t.isUnit then pure none else fail s!"dummy of aggregate type {t}"
+
+/-! ### Heap values (SPEC-v3 §2.3, §2.4)
+
+A heap value is a handle (a `ptr` to its block, `Flow/Heap.lean`). Every binding of one
+(a `val`/`var`, a by-value parameter) lives in an 8-byte *cell* on the stack, so that a
+move can leave the shared empty block behind (whose drop is a no-op) and `&mut` borrows
+can pass the cell's address. Each cell is dropped at the end of its scope, in reverse
+order; `return` drops every open scope, `break` the scopes of the loop body. -/
+
+/-- The shared empty block (`Buf<T>()`). -/
+def emptyBlock : M Operand := dataPtr Heap.emptySeg
+
+/-- `drop(h)`. -/
+def dropHandle (h : Operand) : M Unit := emit (.call .direct [] Heap.dropFn [h])
+
+/-- The handle held by a cell. -/
+def cellHandle (cell : Addr) : M Operand := do
+  let d ← fresh .ptr "hd"
+  emit (.load d .w64 cell)
+  pure (.local d)
+
+/-- Drop the cells of one scope, last declared first. -/
+def dropCells (cells : Array Operand) : M Unit := do
+  for c in cells.reverse do dropHandle (← cellHandle { base := c })
+
+/-- Open a heap scope, run `k`, drop the scope's cells (unless control cannot reach the end,
+which the caller knows) and close it. -/
+def withHeapScope {α : Type} (k : M α) : M α := do
+  modify fun s => { s with heapScopes := #[] :: s.heapScopes }
+  let r ← k
+  let st ← get
+  let cells := st.heapScopes.headD #[]
+  set { st with heapScopes := st.heapScopes.drop 1 }
+  dropCells cells
+  pure r
+
+/-- A fresh cell for a heap binding in the innermost scope, holding `h`. -/
+def newCell (h : Operand) (name : String) : M Operand := do
+  let cell ← allocaTy (.buf .u8) name
+  emit (.store .w64 { base := cell } h)
+  modify fun s => { s with heapScopes := match s.heapScopes with
+    | sc :: rest => sc.push cell :: rest
+    | [] => [#[cell]] }
+  pure cell
+
+/-- Drop the cells of the `n` innermost scopes (without closing them): before a `break`
+(`n` scopes inside the loop) or a `return` (all of them). -/
+def dropScopes (n : Nat) : M Unit := do
+  for sc in (← get).heapScopes.take n do dropCells sc
+
+/-- The size of an element of `Buf<t>`. -/
+def elemSize (t : Ty) : M Nat := do pure (max 1 (← sizeOf t))
+
+/-- `reserve(h, need)` for elements of type `t`, with its first case inline: a unique
+block that is big enough is used in place without a call. -/
+def reserveH (h : Operand) (need : Operand) (t : Ty) : M Operand := do
+  let esz ← elemSize t
+  let rc ← fresh (.bv .w64) "rc"
+  emit (.load rc .w64 { base := h, offset := Heap.offRc })
+  let cap ← fresh (.bv .w64) "cap"
+  emit (.load cap .w64 { base := h, offset := Heap.offCap })
+  let uniq ← bin .eq .w64 (.local rc) (.imm .w64 1) "uniq"
+  let fits ← bin .ule .w64 need (.local cap) "fits"
+  let ok ← bin .and .w1 uniq fits "inplace"
+  let d ← fresh .ptr "hd" (mutable := true)
+  emit (.ite ok [.mov d h]
+    [.call .direct [d] Heap.reserveFn [h, need, .imm .w64 esz, .imm .w64 (Heap.minCap esz)]])
+  pure (.local d)
+
+/-- `alloc(cap, len)` for elements of type `t`. -/
+def allocH (cap len : Operand) (t : Ty) : M Operand := do
+  let d ← fresh .ptr "hd"
+  emit (.call .direct [d] Heap.allocFn [cap, len, .imm .w64 (← elemSize t)])
+  pure (.local d)
+
+/-- The length field of a block. -/
+def lenOf (h : Operand) : M Operand := do
+  let d ← fresh (.bv .w64) "blen"
+  emit (.load d .w64 { base := h, offset := Heap.offLen })
+  pure (.local d)
 
 /-- A `par for` (v1 §10.4): run `body i` for `i = 0 .. count-1` through `Inst.par`.
 
@@ -684,11 +781,16 @@ partial def scalar (e : Core.Expr) : M (Option Operand) := do
   | .lit t n => pure (some (.imm (← wOfTy t) n))
   | .boolLit _ b => pure (some (.imm .w1 (if b then 1 else 0)))
   | .unit _ => pure none
-  | .var t n _ =>
+  | .var t n m =>
     match (← get).vars[n]? with
     | some (.val o) => pure o
     | some (.slot id _) => pure (some (.local id))
-    | some (.mem p) => loadTy t { base := p }
+    | some (.mem p) =>
+      let v ← loadTy t { base := p }
+      -- a heap value moves (SPEC-v3 §2.3): its cell keeps the shared empty block
+      if t.isHeap && m == .own then
+        emit (.store .w64 { base := p } (← emptyBlock))
+      pure v
     | some (.slice ..) => fail s!"slice {n} used as a value"
     | none => fail s!"unbound variable {n}"
   | .const _ n => constOperand n
@@ -791,7 +893,7 @@ partial def scalar (e : Core.Expr) : M (Option Operand) := do
       let (_, eb) ← collect (do emit (.mov s (← need (← scalar el))))
       emit (.ite cv tb eb)
       pure (some (.local s))
-  | .block _ ss r =>
+  | .block _ ss r => withHeapScope do
     ss.forM stmt
     scalar r
   | .unreachable t =>
@@ -811,7 +913,8 @@ partial def scalar (e : Core.Expr) : M (Option Operand) := do
     | .mem a => loadTy t a
     | .val o => pure o
     | .slot id _ => pure (some (.local id))
-  | .sliceOp _ pos op places args chk => atSite pos (exprText 4 e) (sliceOp op places args chk)
+  | .sliceOp t pos op places args chk => atSite pos (exprText 4 e) do
+    if op.isBuf then bufOp t op places args else sliceOp op places args chk
   | .construct .. => fail "aggregate expression in scalar position"
   | .variantField t x v k =>
     let a ← aggPtr x
@@ -888,7 +991,7 @@ partial def multi (e : Core.Expr) : M (List Operand) := do
       let (_, eb) ← collect (arm el)
       emit (.ite cv tb eb)
       pure (slots.map Operand.local)
-    | .block _ ss r =>
+    | .block _ ss r => withHeapScope do
       ss.forM stmt
       multi r
     | .unreachable _ =>
@@ -913,10 +1016,10 @@ partial def callMulti (ts : List Ty) (callee : String) (args : List Core.CallArg
 /-- Evaluate a slice place (v1 §3.3): address of its first element and its element count
 (`bv 64`). An array place is a slice of its `N` elements. Checks of `sub` and of index
 expressions happen here, root first. -/
-partial def slicePlace (p : Core.Place) : M (Addr × Operand) := do
+partial def slicePlace (p : Core.Place) (write : Bool := false) : M (Addr × Operand) := do
   match p with
   | .sub _ pos base off n chk => atSite pos (placeText 4 p) do
-    let (a, len) ← slicePlace base
+    let (a, len) ← slicePlace base write
     let some et := base.elemTy? | fail s!"`sub` of a non-slice of type {base.ty}"
     let o ← need (← scalar off)
     let o ← if pureE n then pure o else stabilize o
@@ -932,7 +1035,7 @@ partial def slicePlace (p : Core.Place) : M (Addr × Operand) := do
     pure (← indexAddr a o (← sizeOf et), k)
   | .records ty _ base off n chk =>
     -- v2 §4.4: `n` records of `k` elements each from element `off`
-    let (a, len) ← slicePlace base
+    let (a, len) ← slicePlace base write
     let some et := base.elemTy? | fail s!"`records` of a non-slice of type {base.ty}"
     let .slice rt := ty | fail s!"`records` view of type {ty}"
     let es ← sizeOf et
@@ -960,8 +1063,19 @@ partial def slicePlace (p : Core.Place) : M (Addr × Operand) := do
         | _ => fail s!"slice variable {n} is not bound to a slice"
       | _ => fail "slice place that is neither a parameter nor a `sub`"
     | .array _ len =>
-      let .mem a ← placeLoc p | fail "array place that is not in memory"
+      let .mem a ← placeLoc p write | fail "array place that is not in memory"
       pure (a, .imm .w64 len)
+    | .buf et =>
+      -- a `Buf` is a slice of its elements; a writable view makes it unique first
+      -- (SPEC-v3 §2.3: copy-on-write when a mutable view is created)
+      let .mem cell ← placeLoc p | fail "Buf place that is not in memory"
+      let h ← cellHandle cell
+      let h ← if write then do
+          let h' ← reserveH h (← lenOf h) et
+          emit (.store .w64 cell h')
+          pure h'
+        else pure h
+      pure ({ base := h, offset := Heap.offData }, ← lenOf h)
     | t => fail s!"slice place of type {t}"
 
 /-- The slice operations of v1 §3 (`Core.SliceOp`). -/
@@ -1003,7 +1117,7 @@ partial def sliceOp (op : Core.SliceOp) (places : List Core.Place) (args : List 
     emit (.load d fw (← indexAddr a o 1))
     if be then some <$> swap fw (.local d) else pure (some (.local d))
   | .store w be, [p], [off, v] =>
-    let (a, len) ← slicePlace p
+    let (a, len) ← slicePlace p true
     let o ← need (← scalar off)
     let o ← if pureE v then pure o else stabilize o
     let x ← need (← scalar v)
@@ -1024,7 +1138,7 @@ partial def sliceOp (op : Core.SliceOp) (places : List Core.Place) (args : List 
     -- the vector first, then the place and the offset (v1 §7.3)
     let x ← need (← scalar v)
     let x ← if placePure p && pureE off then pure x else stabilize x
-    let (a, len) ← slicePlace p
+    let (a, len) ← slicePlace p true
     let o ← need (← scalar off)
     let lw := wOf w
     if chk then rangeCheck o len (if elems then n else n * lw.bytes)
@@ -1032,7 +1146,7 @@ partial def sliceOp (op : Core.SliceOp) (places : List Core.Place) (args : List 
     emit (.vstore lw n (← indexAddr a o (if elems then lw.bytes else 1)) x)
     pure none
   | .copyFrom, [dst, src], [] =>
-    let (da, dlen) ← slicePlace dst
+    let (da, dlen) ← slicePlace dst true
     let dp ← materialize da
     let (sa, slen) ← slicePlace src
     if chk then
@@ -1044,7 +1158,7 @@ partial def sliceOp (op : Core.SliceOp) (places : List Core.Place) (args : List 
     emit (.copyBytes { base := dp } sa bytes)
     pure none
   | .fill, [dst], [v] =>
-    let (da, dlen) ← slicePlace dst
+    let (da, dlen) ← slicePlace dst true
     let dp ← materialize da
     let x ← need (← scalar v)
     let x ← stabilize x
@@ -1085,6 +1199,146 @@ partial def sliceOp (op : Core.SliceOp) (places : List Core.Place) (args : List 
       emit (.ite c1 inner [])
     pure none
   | _, _, _ => fail "malformed slice operation"
+
+/-- The `Buf<T>` operations (SPEC-v3 §2.2, `Core.SliceOp.buf*`): arguments first, then the
+buffer's handle; writes make it unique (and grow it) through `Heap.reserveFn`. -/
+partial def bufOp (ty : Ty) (op : Core.SliceOp) (places : List Core.Place) (args : List Core.Expr) :
+    M (Option Operand) := do
+  -- the cell of a `Buf` place (a local, or the caller's cell behind a `&`/`&mut` parameter)
+  let cellOf (p : Core.Place) : M Addr := do
+    let .mem a ← placeLoc p | fail "Buf place that is not in memory"
+    pure a
+  let elemOf (t : Ty) : M Ty := match t with
+    | .buf e => pure e
+    | t => fail s!"Buf operation on a value of type {t}"
+  -- element `i` of the block `h`
+  let elemAddr (h : Operand) (i : Operand) (et : Ty) : M Addr := do
+    pure { base := h, index := some i, scale := ← elemSize et, offset := Heap.offData }
+  match op, places, args with
+  | .bufNew, [], [] => some <$> emptyBlock
+  | .bufLit bytes, [], [] =>
+    match (← read).lits.lookup bytes with
+    | some seg => some <$> dataPtr seg
+    | none => fail "a Bytes literal without a data segment"
+  | .bufWithCap, [], [n] =>
+    let k ← need (← scalar n)
+    some <$> allocH k (.imm .w64 0) (← elemOf ty)
+  | .bufZeros, [], [n] =>
+    let k ← need (← scalar n)
+    some <$> allocH k k (← elemOf ty)
+  | .bufShare, [p], [] =>
+    let h ← cellHandle (← cellOf p)
+    emit (.call .direct [] Heap.shareFn [h])
+    pure (some h)
+  | .bufPush, [p], [v] =>
+    let et ← elemOf p.ty
+    let x ← need (← scalar v)
+    let x ← stabilize x
+    let cell ← cellOf p
+    let h ← cellHandle cell
+    let len ← lenOf h
+    let len1 ← bin .add .w64 len (.imm .w64 1) "len"
+    let h ← reserveH h len1 et
+    emit (.store .w64 cell h)
+    storeTy et (← elemAddr h len et) (some x)
+    emit (.store .w64 { base := h, offset := Heap.offLen } len1)
+    pure none
+  | .bufPushInt w be, [p], [v] =>
+    let x ← need (← scalar v)
+    let x ← stabilize x
+    let fw := wOf w
+    let x ← if be then do
+        let d ← fresh (.bv fw) "bsw"
+        emit (.prim [d] (.scalar (.byteSwap fw)) [x])
+        pure (Operand.local d)
+      else pure x
+    let cell ← cellOf p
+    let h ← cellHandle cell
+    let len ← lenOf h
+    let len1 ← bin .add .w64 len (.imm .w64 w.bytes) "len"
+    let h ← reserveH h len1 .u8
+    emit (.store .w64 cell h)
+    emit (.store fw { base := h, index := some len, scale := 1, offset := Heap.offData } x)
+    emit (.store .w64 { base := h, offset := Heap.offLen } len1)
+    pure none
+  | .bufAppend, [p, src], [] =>
+    let et ← elemOf p.ty
+    let (sa, slen) ← slicePlace src
+    let sp ← materialize sa
+    let cell ← cellOf p
+    let h ← cellHandle cell
+    let len ← lenOf h
+    let total ← bin .add .w64 len slen "len"
+    let h ← reserveH h total et
+    emit (.store .w64 cell h)
+    let esz ← elemSize et
+    let bytes ← if esz == 1 then pure slen else bin .mul .w64 slen (.imm .w64 esz) "nbytes"
+    let dst ← materialize (← elemAddr h len et)
+    emit (.copyBytes { base := dst } { base := sp } bytes)
+    emit (.store .w64 { base := h, offset := Heap.offLen } total)
+    pure none
+  | .bufResize, [p], [n, fill] =>
+    let et ← elemOf p.ty
+    let k ← need (← scalar n)
+    let k ← stabilize k
+    let f ← need (← scalar fill)
+    let f ← stabilize f
+    let cell ← cellOf p
+    let h ← cellHandle cell
+    let len ← lenOf h
+    let shrink ← bin .ult .w64 k len "shrink"
+    let grow ← bin .ugt .w64 k len "grow"
+    let (_, sb) ← collect do
+      let h' ← reserveH h len et
+      emit (.store .w64 cell h')
+      emit (.store .w64 { base := h', offset := Heap.offLen } k)
+    let (_, gb) ← collect do
+      let h' ← reserveH h k et
+      emit (.store .w64 cell h')
+      let esz ← elemSize et
+      if esz == 1 && et != .bool then
+        let cnt ← bin .sub .w64 k len "cnt"
+        let at_ ← materialize (← elemAddr h' len et)
+        emit (.fillBytes { base := at_ } f cnt)
+      else
+        let i ← fresh (.bv .w64) "fill" true
+        emit (.mov i len)
+        let exit ← newLabel "resize_end"
+        let lp ← newLabel "resize"
+        let (_, body) ← collect do
+          let c ← bin .uge .w64 (.local i) k
+          emit (.brIf c exit)
+          storeTy et (← elemAddr h' (.local i) et) (some f)
+          emit (.bin i .add .w64 (.local i) (.imm .w64 1))
+          emit (.br lp)
+        emit (.block exit [.loop lp body])
+      emit (.store .w64 { base := h', offset := Heap.offLen } k)
+    emit (.ite shrink sb [.ite grow gb []])
+    pure none
+  | .bufTruncate, [p], [n] =>
+    let et ← elemOf p.ty
+    let k ← need (← scalar n)
+    let k ← stabilize k
+    let cell ← cellOf p
+    let h ← cellHandle cell
+    let len ← lenOf h
+    let shrink ← bin .ult .w64 k len "shrink"
+    let (_, sb) ← collect do
+      let h' ← reserveH h len et
+      emit (.store .w64 cell h')
+      emit (.store .w64 { base := h', offset := Heap.offLen } k)
+    emit (.ite shrink sb [])
+    pure none
+  | .bufOfSlice, [p], [] =>
+    let et ← elemOf ty
+    let (sa, slen) ← slicePlace p
+    let sp ← materialize sa
+    let h ← allocH slen slen et
+    let esz ← elemSize et
+    let bytes ← if esz == 1 then pure slen else bin .mul .w64 slen (.imm .w64 esz) "nbytes"
+    emit (.copyBytes { base := h, offset := Heap.offData } { base := sp } bytes)
+    pure (some h)
+  | _, _, _ => fail "malformed Buf operation"
 
 /-- Evaluate scalar expressions left to right, snapshotting slot reads that a later operand
 could overwrite. -/
@@ -1277,7 +1531,7 @@ partial def aggPtr (e : Core.Expr) : M Addr := do
     -- an aggregate behind a slice (an element of a record slice, v2 §4.4)
     let .mem a ← placeLoc pl | fail "aggregate place that is not in memory"
     pure a
-  | .block _ ss r =>
+  | .block _ ss r => withHeapScope do
     ss.forM stmt
     aggPtr r
   | .unreachable t =>
@@ -1343,7 +1597,7 @@ partial def aggInto (e : Core.Expr) (dst : Addr) (isFresh : Bool) : M Unit := do
     let (_, tb) ← collect (aggInto th dst isFresh)
     let (_, eb) ← collect (aggInto el dst isFresh)
     emit (.ite cv tb eb)
-  | .block _ ss r =>
+  | .block _ ss r => withHeapScope do
     ss.forM stmt
     aggInto r dst isFresh
   | .unreachable _ => trapNow .unreachable
@@ -1387,6 +1641,9 @@ partial def repeatInto (elem : Core.Expr) (n : Nat) (dst : Addr) (isFresh : Bool
 partial def effect (e : Core.Expr) : M Unit := do
   if e.ty.isAggregate then let _ ← aggPtr e
   else if e.ty.isTuple then let _ ← multi e
+  else if e.ty.isHeap then
+    -- a heap value nobody takes is dropped right away (SPEC-v3 §2.3)
+    dropHandle (← need (← scalar e))
   else let _ ← scalar e
 
 /-- Call `callee`. For an aggregate result, `dst` (if given) receives it in place and the
@@ -1473,7 +1730,7 @@ partial def callArgs : List (Core.Param × Core.CallArg) → M (List Operand × 
       | .ref pl | .refMut pl =>
         if p.ty.isSlice then do
           -- a slice argument is `(ptr, len)`; an array place is a slice of its elements
-          let (sa, len) ← slicePlace pl
+          let (sa, len) ← slicePlace pl (a matches .refMut _)
           pure ([← materialize sa, len], [])
         else match a with
           | .refMut _ => refMutPtr pl
@@ -1482,11 +1739,21 @@ partial def callArgs : List (Core.Param × Core.CallArg) → M (List Operand × 
             pure (o.toList, [])
       | .refTemp e =>
         if e.ty.isUnit then do effect e; pure ([], [])
+        else if p.ty.isSlice && e.ty.isHeap then do
+          -- a heap temporary lent as a view: its elements, dropped after the call
+          let h ← need (← scalar e)
+          let len ← lenOf h
+          let d ← materialize { base := h, offset := Heap.offData }
+          let (_, post) ← collect (dropHandle h)
+          pure ([d, len], post)
         else do
           let tmp ← allocaTy e.ty "reft"
           if e.ty.isAggregate then aggInto e { base := tmp } true
           else storeTy e.ty { base := tmp } (← scalar e)
-          pure ([tmp], [])
+          -- a heap temporary lent to the call is dropped after it (SPEC-v3 §2.3)
+          let (_, post) ← collect do
+            if e.ty.isHeap then dropHandle (← cellHandle { base := tmp })
+          pure ([tmp], post)
     let (ops, post') ← callArgs rest
     pure (here ++ ops, post ++ post')
 
@@ -1504,7 +1771,7 @@ partial def refPtr (pl : Core.Place) : M (Option Operand) := do
     pure (some tmp)
 
 partial def refMutPtr (pl : Core.Place) : M (List Operand × List Inst) := do
-  match ← placeLoc pl with
+  match ← placeLoc pl true with
   | .mem a => do pure ([← materialize a], [])
   | .slot id w =>
     let tmp ← allocaTy pl.ty "mut"
@@ -1514,7 +1781,7 @@ partial def refMutPtr (pl : Core.Place) : M (List Operand × List Inst) := do
   | .val (some _) => fail "`&mut` borrow of an immutable value"
 
 /-- Evaluate a place: index expressions and bounds checks, root first. -/
-partial def placeLoc (p : Core.Place) : M Loc := do
+partial def placeLoc (p : Core.Place) (write : Bool := false) : M Loc := do
   match p with
   | .var _ n _ =>
     match (← get).vars[n]? with
@@ -1527,9 +1794,11 @@ partial def placeLoc (p : Core.Place) : M Loc := do
     if t.isAggregate then pure (.mem { base := ← dataPtr n })
     else pure (.val (← constOperand n))
   | .index _ pos base idx chk => atSite pos (placeText 4 p) do
-    if let .slice et := base.ty then
-      -- an element of a slice: the length is a run-time value
-      let (a, len) ← slicePlace base
+    if let some et := (match base.ty with
+        | .slice et | .buf et => some et
+        | _ => none) then
+      -- an element of a slice (or a `Buf`): the length is a run-time value
+      let (a, len) ← slicePlace base write
       let i ← need (← scalar idx)
       let i ← stabilize i
       let iw ← wOfTy idx.ty
@@ -1538,7 +1807,7 @@ partial def placeLoc (p : Core.Place) : M Loc := do
         trapIf c .outOfBounds
       pure (.mem (← indexAddr a i (← sizeOf et)))
     else
-    let .mem a ← placeLoc base | fail "indexing a place that is not in memory"
+    let .mem a ← placeLoc base write | fail "indexing a place that is not in memory"
     let some (et, len) := base.ty.array? | fail s!"indexing a non-array of type {base.ty}"
     let i ← need (← scalar idx)
     let i ← stabilize i
@@ -1548,14 +1817,21 @@ partial def placeLoc (p : Core.Place) : M Loc := do
   | .sub t .. =>
     -- `X.sub(off, N)` borrowed as `Array<T, N>`: the address of its first element
     unless t.array?.isSome do fail "a slice-typed `sub` is not a single location"
-    pure (.mem (← slicePlace p).1)
+    pure (.mem (← slicePlace p write).1)
   | .records .. => fail "a `records` view is not a single location"
   | .field _ base rname _ idx =>
-    let .mem a ← placeLoc base | fail "field of a place that is not in memory"
+    let .mem a ← placeLoc base write | fail "field of a place that is not in memory"
     pure (.mem (addOffset a (← fieldOff rname idx)))
 
 partial def assign (p : Core.Place) (v : Core.Expr) : M Unit := do
-  let loc ← placeLoc p
+  if p.ty.isHeap then
+    -- a whole heap variable (SPEC-v3 §2.3): the new value, then the old one is dropped
+    let .mem a ← placeLoc p | fail "heap place that is not in memory"
+    let h ← need (← scalar v)
+    dropHandle (← cellHandle a)
+    emit (.store .w64 a h)
+    return
+  let loc ← placeLoc p true
   if p.ty.isUnit then effect v
   else match loc with
     | .slot id _ => emit (.mov id (← need (← scalar v)))
@@ -1572,15 +1848,22 @@ partial def assign (p : Core.Place) (v : Core.Expr) : M Unit := do
       else storeTy v.ty a (← scalar v)
 
 partial def retE (v : Core.Expr) : M Unit := do
+  -- every open heap scope is dropped after the value is computed (SPEC-v3 §2.3)
+  let dropAll : M Unit := do dropScopes (← get).heapScopes.length
   match (← read).sret with
   | some p =>
     aggInto v { base := p } true
+    dropAll
     emit (.ret [])
   | none =>
     if v.ty.isUnit then
       effect v
+      dropAll
       emit (.ret [])
-    else emit (.ret (← multi v))
+    else
+      let vs ← multi v
+      dropAll
+      emit (.ret vs)
 
 /-- A statement; its checks get the statement's position unless an expression inside gives
 a more precise one. -/
@@ -1601,6 +1884,9 @@ partial def stmt1 (s : Core.Stmt) : M Unit := do
     if ty.isUnit then
       effect init
       bindVar name (.val none)
+    else if ty.isHeap then
+      let h ← need (← scalar init)
+      bindVar name (.mem (← newCell h name))
     else if ty.isAggregate then
       let p ← allocaTy ty name
       aggInto init { base := p } true
@@ -1626,7 +1912,7 @@ partial def stmt1 (s : Core.Stmt) : M Unit := do
     let mut count : Option Operand := none
     let mut checks : List Operand := []
     for s in srcs do
-      let (a, len) ← slicePlace s.src
+      let (a, len) ← slicePlace s.src (s.mode == .refMut)
       let base ← materialize a
       let cnt ← if s.n == 1 then pure len else bin .udiv .w64 len (.imm .w64 s.n) "chunks"
       match count with
@@ -1660,7 +1946,8 @@ partial def stmt1 (s : Core.Stmt) : M Unit := do
         let p ← fresh .ptr s.name
         emit (.addr p { base, index := some (.local i), scale := stride })
         bindVar s.name (.mem (.local p))
-      withReader ({ · with brk := some exit }) (body.forM stmt)
+      let n ← pure (← get).heapScopes.length
+      withReader ({ · with brk := some exit, brkScopes := n }) (withHeapScope (body.forM stmt))
       -- cannot wrap: i < count ≤ 2^64 - 1
       emit (.bin i .add .w64 (.local i) (.imm .w64 1))
       emit (.br lp)
@@ -1689,11 +1976,13 @@ partial def stmt1 (s : Core.Stmt) : M Unit := do
             let copies : M Unit := do
               for k in [a:b] do
                 bindVar var (.val (some (.imm fw k)))
-                body.forM stmt
+                withHeapScope (body.forM stmt)
             if stmtsBreak body then
               -- `break` leaves the expanded copies, like an early return (SPEC-v2 §5.3)
               let ex ← newLabel "unroll_end"
-              let (_, code) ← collect (withReader ({ · with brk := some ex }) copies)
+              let n ← pure (← get).heapScopes.length
+              let (_, code) ← collect
+                (withReader ({ · with brk := some ex, brkScopes := n }) copies)
               emit (.block ex code)
             else withReader ({ · with brk := none }) copies
             return
@@ -1705,7 +1994,8 @@ partial def stmt1 (s : Core.Stmt) : M Unit := do
       let c ← bin .uge fw (.local i) hv
       emit (.brIf c exit)
       bindVar var (.val (some (.local i)))
-      withReader ({ · with brk := some exit }) (body.forM stmt)
+      let n ← pure (← get).heapScopes.length
+      withReader ({ · with brk := some exit, brkScopes := n }) (withHeapScope (body.forM stmt))
       -- cannot wrap: i < hi ≤ 2^w - 1
       emit (.bin i .add fw (.local i) (.imm fw 1))
       emit (.br lp)
@@ -1714,6 +2004,8 @@ partial def stmt1 (s : Core.Stmt) : M Unit := do
   | .expr _ e => effect e
   | .brk _ =>
     let some l := (← read).brk | fail "`break` outside a loop"
+    -- the heap scopes inside the loop body end here (SPEC-v3 §2.3)
+    dropScopes ((← get).heapScopes.length - (← read).brkScopes)
     emit (.br l)
   | .while _ c m body =>
     -- SPEC-v2 §5.3: condition, measure, the measure check (not on the first iteration),
@@ -1739,7 +2031,8 @@ partial def stmt1 (s : Core.Stmt) : M Unit := do
       emit (.ite (.local first) [] chk)
       emit (.mov prev cur)
       emit (.mov first (.imm .w1 0))
-      withReader ({ · with brk := some exit }) (body.forM stmt)
+      let n ← pure (← get).heapScopes.length
+      withReader ({ · with brk := some exit, brkScopes := n }) (withHeapScope (body.forM stmt))
       -- the optimized pipeline: a probe for removing the measure check (SPEC-v2 §5.3), the
       -- condition and the measure again as ghost code at the back edge, which the fact
       -- engine reads and the optimizer deletes
@@ -1820,7 +2113,14 @@ def lowerFunc (ctx : Ctx) (f : Core.Func) (name : String) (part : Part) (exporte
     let mut ps : Array LocalId := #[]
     let mut ro : Array LocalId := #[]
     if sret then ps := ps.push (← fresh .ptr "sret")
+    -- the function's own heap scope: its by-value heap parameters (SPEC-v3 §2.3)
+    modify fun s => { s with heapScopes := [#[]] }
     for p in f.params do
+      if p.mode == .own && p.ty.isHeap then
+        let id ← fresh .ptr p.name
+        bindVar p.name (.mem (← newCell (.local id) p.name))
+        ps := ps.push id
+        continue
       match paramVTys p with
       | [] => bindVar p.name (.val none)
       | [.ptr, .bv .w64] =>
@@ -1923,13 +2223,26 @@ partial def writeValue (env : RecordEnv) (buf : Array UInt8) (off : Nat) (v : Va
     | some d =>
       (fs.zip (Core.fieldOffsets env d)).foldl (fun b (x, o) => writeValue env b (off + o) x) buf
   -- never the value of a `const`
-  | .slice .. | .tuple .. | .variant .. => buf
+  | .slice .. | .tuple .. | .variant .. | .buf .. => buf
 
 def constSeg (env : RecordEnv) (c : Core.Const) : DataSeg :=
   let size := Core.Ty.sizeOf env c.ty
   { name := c.name
     bytes := writeValue env (Array.replicate size 0) 0 c.value
     align := max 1 (Core.Ty.alignOf env c.ty) }
+
+/-- Does the program use heap values (SPEC-v3 §2)? -/
+def usesHeap (p : Core.Program) : Bool :=
+  p.funcs.any fun f =>
+    f.ret.isHeap || f.params.any (·.ty.isHeap) ||
+      f.codeExprs.any (Core.foldExpr (fun b e => b || e.ty.isHeap) false)
+
+/-- The contents of every `Bytes` literal, each once, in order of first occurrence. -/
+def bytesLiterals (p : Core.Program) : List (List Nat) :=
+  (p.funcs.flatMap fun f => f.codeExprs.flatMap fun e =>
+    Core.foldExpr (fun acc x => match x with
+      | .sliceOp _ _ (.bufLit bs) _ _ _ => acc ++ [bs]
+      | _ => acc) [] e).eraseDups
 
 /-- Lower an elaborated, ownership-checked program to Flow.
 
@@ -1964,7 +2277,8 @@ def lowerProgramWith (p : Core.Program) (unroll : Bool := false) (unrollInnermos
   let ctx : Ctx := {
     env, unroll, unrollInnermost, assumes, proven
     funcs := p.funcs.foldl (fun m f => m.insert f.name f) {}
-    consts := p.consts.foldl (fun m c => m.insert c.name c) {} }
+    consts := p.consts.foldl (fun m c => m.insert c.name c) {}
+    lits := (bytesLiterals p).zipIdx.map fun (bs, k) => (bs, s!"clv$bytes{k}") }
   let mut fs : Array (Func × Notes) := #[]
   let mut sites : Array Site := #[]
   -- a function, then the thunks of its `par for` loops; their trap sites are renumbered
@@ -1997,7 +2311,22 @@ def lowerProgramWith (p : Core.Program) (unroll : Bool := false) (unrollInnermos
       | none => throw s!"Lower: function `{f.name}` has no body"
   let datas := p.consts.filterMap fun c =>
     if c.ty.isAggregate then some (constSeg env c) else none
-  pure ({ funcs := fs.map (·.1) |>.toList, imports := imps.toList, datas, sites },
+  -- heap values (SPEC-v3 §2.4): the shared empty block, the literals, the helpers and, when
+  -- an export passes or returns one, the host ABI
+  let mut datas := datas
+  if usesHeap p then
+    let site : Site := { reason := .outOfMemory, text := "Buf capacity" }
+    let hostAbi := p.funcs.any fun f =>
+      f.isExport && (f.ret.isHeap || f.params.any fun q => q.mode == .own && q.ty.isHeap)
+    let extra := Heap.helpers sites.size ++ (if hostAbi then Heap.abiFuncs else [])
+    datas := datas ++ [Heap.emptyData] ++ ctx.lits.map (fun (bs, n) => Heap.litData n bs)
+    fs := fs ++ (extra.map fun g => (g, ({} : Notes))).toArray
+    sites := sites.push site
+  let limits : Clever.Flow.Limits :=
+    match p.heapLimit with
+    | some h => { heap := h }
+    | none => {}
+  pure ({ funcs := fs.map (·.1) |>.toList, imports := imps.toList, datas, sites, limits },
         { assumed := fs.toList.flatMap (·.2.assumed)
           notUsed := (fs.toList.flatMap (·.2.notUsed)).eraseDups
           gpuLoops := fs.toList.flatMap (·.2.gpuLoops) })

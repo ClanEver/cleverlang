@@ -1,0 +1,76 @@
+// The heap limit (SPEC-v3 §2.5): `out of memory` at exactly the allocation the abstract
+// accounting predicts (a block of s bytes costs alignUp(s, 16) + 16, every block has a
+// 32-byte header), on every backend. Drops at the end of a scope, on a move and on
+// reassignment release memory at the points the reference semantics fixes.
+@limits(heap = 1 KiB)
+
+export fun zeros(n: U64): U64 {
+  val b = Bytes.zeros(n)
+  b.len
+}
+
+// growth doubles the capacity; the old block is freed after the copy
+export fun pushes(n: U64): U64 {
+  var b = Bytes()
+  for (i in 0u64 until n) { b.push(i.truncU8()) }
+  b.len
+}
+
+export fun words(n: U64): U64 {
+  var b = Buf<U64>()
+  for (i in 0u64 until n) { b.push(i) }
+  b.len
+}
+
+// a write after `share()` copies, keeping the capacity
+export fun shareThenWrite(n: U64): U64 {
+  var b = Bytes.withCapacity(n)
+  b.push(1u8)
+  val c = b.share()
+  b[0] = 2u8
+  b.len + c.len + b[0].toU64() * 10u64 + c[0].toU64() * 100u64
+}
+
+fun consume(b: Bytes): U64 = b.len
+
+// `a` is dropped at the end of `consume` on one branch only (a drop flag)
+export fun movedOnOneBranch(c: Bool, n: U64, m: U64): U64 {
+  val a = Bytes.zeros(n)
+  var k = 0u64
+  if (c) { k = consume(a) }
+  val b = Bytes.zeros(m)
+  k + b.len
+}
+
+// the new value is made before the old one is dropped
+export fun reassign(n: U64, m: U64): U64 {
+  var b = Bytes.zeros(n)
+  b = Bytes.zeros(m)
+  b.len
+}
+
+// a scope's values are dropped at its end
+export fun scopes(n: U64, m: U64): U64 {
+  var k = 0u64
+  for (i in 0u64 until 3u64) {
+    val a = Bytes.zeros(n)
+    k = k + a.len
+  }
+  val b = Bytes.zeros(m)
+  k + b.len
+}
+
+export fun appendGrow(n: U64): U64 {
+  val src = Bytes.zeros(n)
+  var b = Bytes.withCapacity(4u64)
+  b.append(src)
+  b.append(src)
+  b.len
+}
+
+export fun resizes(n: U64, m: U64): U64 {
+  var b = Bytes()
+  b.resize(n, 7u8)
+  b.resize(m, 9u8)
+  b.len * 1000u64 + b[b.len - 1u64].toU64()
+}

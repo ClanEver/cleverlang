@@ -101,6 +101,10 @@ inductive Ty where
   `Option<T>` (`adt "Option" [T]`, written `T?`) and `Result<T, E>`
   (`adt "Result" [T, E]`). Its definition is `RecordEnv.enumDef?`. -/
   | adt (name : String) (args : List Ty)
+  /-- `Buf<T>` (SPEC-v3 §2.2): an owned, growable, copy-on-write sequence of `elem` on the
+  heap. `Bytes` in value position is `buf u8`. A value of this type is a pointer to a heap
+  block (8 bytes in memory on every target); it is affine (§2.3). -/
+  | buf (elem : Ty)
   deriving Repr, BEq, Inhabited, Hashable
 
 namespace Ty
@@ -182,6 +186,24 @@ def isTuple : Ty → Bool
   | .tuple _ => true
   | _ => false
 
+/-- `Buf<T>` / `Bytes` (SPEC-v3 §2.2). -/
+def isBuf : Ty → Bool
+  | .buf _ => true
+  | _ => false
+
+/-- Element type of a `Buf<T>`. -/
+def buf? : Ty → Option Ty
+  | .buf e => some e
+  | _ => none
+
+/-- A heap type (SPEC-v3 §2.3): a `Buf` (so `Bytes`), or anything containing one. Heap
+values are affine: they move, `share()` makes a second reference, drops are implicit. -/
+partial def isHeap : Ty → Bool
+  | .buf _ => true
+  | .array e _ | .slice e => isHeap e
+  | .tuple ts => ts.any isHeap
+  | _ => false
+
 /-- Element type of a slice type. -/
 def slice? : Ty → Option Ty
   | .slice e => some e
@@ -213,6 +235,8 @@ partial def toString : Ty → String
   | .adt "Option" [t] => toString t ++ "?"
   | .adt n [] => n
   | .adt n as => n ++ "<" ++ ", ".intercalate (as.map toString) ++ ">"
+  | .buf (.uint .w8) => "Bytes"
+  | .buf e => s!"Buf<{toString e}>"
 
 instance : ToString Ty := ⟨toString⟩
 
@@ -350,6 +374,8 @@ partial def Ty.sizeOf (env : RecordEnv) : Ty → Nat
   | .array e n => n * Ty.sizeOf env e
   | .vec l n => n * l.bytes
   | .slice _ | .tuple _ => 0
+  -- a heap handle is an address in an 8-byte slot on every target (SPEC-v3 §2.4)
+  | .buf _ => 8
   | .record r =>
     match env.find? r with
     | none => 0
@@ -382,6 +408,7 @@ partial def Ty.alignOf (env : RecordEnv) : Ty → Nat
   | .array e _ => Ty.alignOf env e
   | .vec l _ => l.bytes
   | .slice _ | .tuple _ => 1
+  | .buf _ => 8
   | .record r =>
     match env.find? r with
     | none => 1
@@ -439,6 +466,9 @@ inductive Value where
   | tuple (elems : List Value)
   /-- A value of a sum type `ty` (SPEC-v3 §1): variant `variant`, its fields in order. -/
   | variant (ty : Ty) (variant : String) (fields : List Value)
+  /-- The contents of a `Buf<elemTy>` (`Bytes` when `elemTy = U8`), SPEC-v3 §2.2: a heap
+  argument or result of the host interface. -/
+  | buf (elemTy : Ty) (elems : List Value)
   deriving Repr, BEq, Inhabited
 
 namespace Value
@@ -454,6 +484,7 @@ def ty : Value → Ty
   | .slice e _ => .slice e
   | .tuple xs => .tuple (xs.map ty)
   | .variant t _ _ => t
+  | .buf e _ => .buf e
 
 /-- Does the value fit the type (widths in range, array lengths, record field types)? -/
 partial def hasType (env : RecordEnv) : Value → Ty → Bool
@@ -476,6 +507,7 @@ partial def hasType (env : RecordEnv) : Value → Ty → Bool
         | none => false
         | some (_, vd) => fs.length == vd.fields.length &&
             (fs.zip vd.fields).all (fun (v, f) => hasType env v f.ty)
+  | .buf e xs, .buf e' => e == e' && xs.all (hasType env · e)
   | _, _ => false
 
 /-- The zero value of a type (`false`, `0`, `()`, arrays/records of zeros). -/
@@ -498,6 +530,7 @@ partial def zero (env : RecordEnv) : Ty → Value
       | some v => .variant t v.name (v.fields.map (zero env ·.ty))
       | none => .variant t "" []
     | none => .variant t "" []
+  | .buf e => .buf e []
 
 /-- Surface-like rendering: `true`, `42`, `()`, `[1, 2]`, `R(1, 2)`. Used by `clever run`
 output and test expectations, so keep it stable. -/
@@ -517,6 +550,15 @@ partial def render : Value → String
       | .adt n _ => n ++ "." ++ v
       | _ => v
     if fs.isEmpty then pre else pre ++ "(" ++ ", ".intercalate (fs.map render) ++ ")"
+  -- SPEC-v3 §0.8 F7: `Bytes` as `x"0a0b"`, any other `Buf` as `Buf[a, b]`
+  | .buf (.uint .w8) xs => "x\"" ++ String.join (xs.map fun
+      | .uint _ n => hex2 n
+      | _ => "??") ++ "\""
+  | .buf _ xs => "Buf[" ++ ", ".intercalate (xs.map render) ++ "]"
+where
+  hex2 (n : Nat) : String :=
+    let d (k : Nat) : Char := "0123456789abcdef".toList.getD k '0'
+    String.ofList [d (n / 16 % 16), d (n % 16)]
 
 instance : ToString Value := ⟨render⟩
 

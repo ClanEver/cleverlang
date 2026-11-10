@@ -402,6 +402,8 @@ inductive CInst where
   | br (k : Nat)
   | brIf (c : COp) (k : Nat)
   | ret (vals : Array COp)
+  | halloc (dst : Nat) (size : COp)
+  | hfree (p : COp)
   deriving Inhabited
 
 structure CFunc where
@@ -425,6 +427,10 @@ structure Prog where
   roHi     : Nat
   maxDepth : Nat
   fuel0    : Nat
+  /-- The heap limit (`Module.limits.heap`, SPEC-v3 §2.5). -/
+  heapLimit : Nat := (default : Limits).heap
+  /-- The address of every data segment. -/
+  dataAddrs : List (String × Nat) := []
 
 /-! ## Static check and compilation -/
 
@@ -643,6 +649,16 @@ private partial def cinst (e : CEnv) (labels : List String) : Inst → CM CInst
       expectTy e s!"result of `{callee}`" t (← defLocal e d)
     pure (mk dsts.toArray cargs.toArray)
   | .trap r _ => pure (.trap r)
+  | .halloc dst size align => do
+    let (cs, ts) ← cop e size
+    expectTy e "halloc size" (.bv .w64) ts
+    unless align ≥ 1 && align ≤ 16 do cerr e s!"halloc alignment {align} (must be 1..16)"
+    expectTy e "halloc result" .ptr (← defLocal e dst)
+    pure (.halloc dst cs)
+  | .hfree q => do
+    let (cq, tq) ← cop e q
+    expectTy e "hfree operand" .ptr tq
+    pure (.hfree cq)
   | .block l body => do
     newLabel e l
     pure (.block (← cbody e (l :: labels) body))
@@ -727,6 +743,110 @@ private def placeDatas (mem : ByteArray) (datas : List DataSeg) :
     addrs := (d.name, a) :: addrs
   (m, addrs.reverse, lo, m.size)
 
+/-! ## The heap (SPEC-v3 §2.4)
+
+Every `halloc` makes a block of its own: a byte array, addressed `heapBase + id·2^32 +
+offset`, far above the flat memory. A freed block is `none`, so any later access, a double
+free or a free of something that is not a block start is an interpreter **error** (a
+compiler bug), and so is a block still live when an export returns (the leak check of
+`runFunctionWith`). Addresses are not observable (§2.4), so this placement is free. -/
+
+/-- Start of the heap's address range. -/
+def heapBase : Nat := 2 ^ 62
+
+/-- Address of heap block `id`. -/
+def blockAddr (id : Nat) : Nat := heapBase + (id <<< 32)
+
+/-- The heap: its blocks (`none` once freed) and `heapUsed`, the abstract accounting of
+SPEC-v3 §2.4 (the sum of `heapCost` over the live blocks). -/
+structure Heap where
+  blocks : Array (Option ByteArray) := #[]
+  used   : Nat := 0
+  deriving Inhabited
+
+/-- The whole memory: the flat part (caller buffers, data segments, stack) and the heap. -/
+structure Mem where
+  b : ByteArray
+  h : Heap := {}
+  deriving Inhabited
+
+/-- A host argument that stands for the shared empty heap block (`callFuncWith` replaces it
+by that block's address, known only after the data segments are placed). -/
+def emptyMarker : Nat := heapBase - 16
+
+/-- `n` zero bytes. -/
+def zeroBytes (n : Nat) : ByteArray := Id.run do
+  let mut b := ByteArray.emptyWithCapacity n
+  for _ in [0:n] do b := b.push 0
+  b
+
+namespace Heap
+
+/-- A fresh zero-filled block of `size` bytes, counted against the accounting (the caller
+checks the limit). -/
+def alloc (H : Heap) (size : Nat) : Heap × Nat :=
+  let id := H.blocks.size
+  ({ blocks := H.blocks.push (some (zeroBytes size)), used := H.used + heapCost size },
+   blockAddr id)
+
+/-- The live block that starts at `x`, if any. -/
+def blockAt? (H : Heap) (x : Nat) : Option (Nat × ByteArray) :=
+  if x < heapBase || (x - heapBase) % (2 ^ 32) != 0 then none
+  else
+    let id := (x - heapBase) >>> 32
+    match H.blocks[id]? with
+    | some (some b) => some (id, b)
+    | _ => none
+
+/-- Free the live block that starts at `x`. -/
+def free? (H : Heap) (x : Nat) : Option Heap := do
+  let (id, b) ← H.blockAt? x
+  pure { blocks := H.blocks.set! id none, used := H.used - heapCost b.size }
+
+/-- Block id and offset of a heap address. -/
+@[inline] def loc (x : Nat) : Nat × Nat := ((x - heapBase) >>> 32, (x - heapBase) % (2 ^ 32))
+
+/-- `n` bytes at `x`, if they lie inside one live block. -/
+def read (H : Heap) (x n : Nat) : Option ByteArray :=
+  let (id, off) := loc x
+  match H.blocks[id]? with
+  | some (some b) => if off + n ≤ b.size then some (b.extract off (off + n)) else none
+  | _ => none
+
+/-- Write `bs` at `x`, if it lies inside one live block. -/
+def write (H : Heap) (x : Nat) (bs : ByteArray) : Option Heap :=
+  let (id, off) := loc x
+  match H.blocks[id]? with
+  | some (some b) =>
+    if off + bs.size ≤ b.size then
+      let blocks := H.blocks.set! id none
+      some { H with blocks := blocks.set! id (some (bs.copySlice 0 b off bs.size)) }
+    else none
+  | _ => none
+
+/-- Ids of the live blocks. -/
+def live (H : Heap) : List Nat :=
+  (H.blocks.toList.zipIdx.filter (·.1.isSome)).map (·.2)
+
+end Heap
+
+namespace Mem
+
+/-- `n` bytes at `x`: flat memory below the stack top, or inside one live heap block. -/
+def read (M : Mem) (x n sp : Nat) : Option ByteArray :=
+  if x ≥ heapBase then M.h.read x n
+  else if x + n ≤ sp then some (M.b.extract x (x + n)) else none
+
+/-- Write `bs` at `x`: flat memory below the stack top and outside the read-only data, or
+inside one live heap block. -/
+def write (M : Mem) (x : Nat) (bs : ByteArray) (sp roLo roHi : Nat) : Option Mem :=
+  if x ≥ heapBase then (M.h.write x bs).map fun h => { M with h }
+  else if x + bs.size ≤ sp && (x + bs.size ≤ roLo || roHi ≤ x) then
+    some { M with b := bs.copySlice 0 M.b x bs.size }
+  else none
+
+end Mem
+
 /-! ## The machine -/
 
 /-- How execution of an instruction sequence ended. -/
@@ -744,7 +864,7 @@ inductive Sig where
 structure Res where
   sig  : Sig
   L    : Array RV
-  M    : ByteArray
+  M    : Mem
   sp   : Nat
   fuel : Nat
   deriving Inhabited
@@ -790,6 +910,19 @@ private def fill (M : ByteArray) (b : UInt8) (a n : Nat) : ByteArray := Id.run d
   for i in [a:a+n] do M := M.set! i b
   M
 
+/-- A load of width `w` at offset `x` of `B` (`none`: a `w1` byte that is not 0/1). -/
+@[inline] private def ldRV (B : ByteArray) (x : Nat) : W → Option RV
+  | .w128 => some (.v (loadLE B x 8 0) (loadLE B (x + 8) 8 0))
+  | .w1 => let b := B.get! x; if b ≤ 1 then some (.v b.toUInt64 0) else none
+  | w => some (.v (loadLE B x w.bytes 0) 0)
+
+/-- The bytes a store of width `w` writes. -/
+@[inline] private def stBytes (w : W) (lo hi : UInt64) : ByteArray :=
+  match w with
+  | .w128 => storeLE (storeLE (zeroBytes 16) 0 lo 8) 8 hi 8
+  | .w1 => ByteArray.mk #[(lo &&& 1).toUInt8]
+  | w => storeLE (zeroBytes w.bytes) 0 lo w.bytes
+
 private def setDsts (L : Array RV) (dsts : Array Nat) (vals : Array RV) : Array RV := Id.run do
   let mut L := L
   for h : j in [0:dsts.size] do
@@ -811,13 +944,13 @@ private def memErr (f : CFunc) (what : String) (a n sp : Nat) : String :=
   s!"Interp: in `{f.name}`: invalid memory {what} of {n} bytes at address {a} \
     (stack top {sp})"
 
-@[inline] private def errR (msg : String) (L : Array RV) (M : ByteArray) (sp fuel : Nat) : Res :=
+@[inline] private def errR (msg : String) (L : Array RV) (M : Mem) (sp fuel : Nat) : Res :=
   ⟨.err msg, L, M, sp, fuel⟩
 
 mutual
 /-- Execute `body` from instruction `i`. -/
 partial def exec (P : Prog) (f : CFunc) (depth : Nat) (body : Array CInst) (i : Nat)
-    (L : Array RV) (M : ByteArray) (sp fuel : Nat) : Res :=
+    (L : Array RV) (M : Mem) (sp fuel : Nat) : Res :=
   if h : i < body.size then
     if fuel == 0 then ⟨.err (outOfFuel P f), L, M, sp, 0⟩ else
     let fuel := fuel - 1
@@ -851,12 +984,12 @@ partial def exec (P : Prog) (f : CFunc) (depth : Nat) (body : Array CInst) (i : 
     | .alloca dst size align =>
       let base := Core.alignUp sp align
       let top := base + size
-      let M := fill M 0 base (min top M.size - min base M.size)
-      let M := if top ≤ M.size then M else Id.run do
-        let mut M := M
-        for _ in [M.size:max top (2 * M.size)] do M := M.push 0
-        M
-      exec P f depth body (i + 1) (L.set! dst (RV.ofNat base)) M top fuel
+      let B := fill M.b 0 base (min top M.b.size - min base M.b.size)
+      let B := if top ≤ B.size then B else Id.run do
+        let mut B := B
+        for _ in [B.size:max top (2 * B.size)] do B := B.push 0
+        B
+      exec P f depth body (i + 1) (L.set! dst (RV.ofNat base)) { M with b := B } top fuel
     | .addr dst a =>
       match evalAddr L a with
       | some x => exec P f depth body (i + 1) (L.set! dst (RV.ofNat x)) M sp fuel
@@ -866,45 +999,51 @@ partial def exec (P : Prog) (f : CFunc) (depth : Nat) (body : Array CInst) (i : 
       | none => errR (undefMsg f L (addrOps a)) L M sp fuel
       | some x =>
         let n := w.bytes
-        if x + n ≤ sp then
-          match w with
-          | .w128 =>
-            exec P f depth body (i + 1) (L.set! dst (.v (loadLE M x 8 0) (loadLE M (x + 8) 8 0)))
-              M sp fuel
-          | .w1 =>
-            let b := M.get! x
-            if b ≤ 1 then exec P f depth body (i + 1) (L.set! dst (.v b.toUInt64 0)) M sp fuel
-            else errR s!"Interp: in `{f.name}`: load i1 at address {x} found byte {b} (not 0/1)" L M sp fuel
-          | _ => exec P f depth body (i + 1) (L.set! dst (.v (loadLE M x n 0) 0)) M sp fuel
-        else errR (memErr f "load" x n sp) L M sp fuel
+        let src : Option (ByteArray × Nat) :=
+          if x ≥ heapBase then (M.h.read x n).map (·, 0)
+          else if x + n ≤ sp then some (M.b, x) else none
+        match src with
+        | some (B, o) =>
+          match ldRV B o w with
+          | some r => exec P f depth body (i + 1) (L.set! dst r) M sp fuel
+          | none => errR s!"Interp: in `{f.name}`: load i1 at address {x} found byte {B.get! o} (not 0/1)" L M sp fuel
+        | none => errR (memErr f "load" x n sp) L M sp fuel
     | .store w a v =>
       match evalAddr L a, rd L v with
       | some x, .v lo hi =>
         let n := w.bytes
-        if x + n ≤ sp && (x + n ≤ P.roLo || P.roHi ≤ x) then
-          match w with
-          | .w128 =>
-            exec P f depth body (i + 1) L (storeLE (storeLE M x lo 8) (x + 8) hi 8) sp fuel
-          | .w1 => exec P f depth body (i + 1) L (M.set! x (lo &&& 1).toUInt8) sp fuel
-          | _ => exec P f depth body (i + 1) L (storeLE M x lo n) sp fuel
+        if x ≥ heapBase then
+          match M.write x (stBytes w lo hi) sp P.roLo P.roHi with
+          | some M => exec P f depth body (i + 1) L M sp fuel
+          | none => errR (memErr f "store" x n sp) L M sp fuel
+        else if x + n ≤ sp && (x + n ≤ P.roLo || P.roHi ≤ x) then
+          let B := match w with
+            | .w128 => storeLE (storeLE M.b x lo 8) (x + 8) hi 8
+            | .w1 => M.b.set! x (lo &&& 1).toUInt8
+            | _ => storeLE M.b x lo n
+          exec P f depth body (i + 1) L { M with b := B } sp fuel
         else errR (memErr f "store" x n sp) L M sp fuel
       | _, _ => errR (undefMsg f L (v :: addrOps a)) L M sp fuel
     | .memcpy d s n =>
       match evalAddr L d, evalAddr L s with
       | some xd, some xs =>
         if n == 0 then exec P f depth body (i + 1) L M sp fuel
-        else if xs + n ≤ sp && xd + n ≤ sp && (xd + n ≤ P.roLo || P.roHi ≤ xd) then
-          let tmp := M.extract xs (xs + n)
-          exec P f depth body (i + 1) L (tmp.copySlice 0 M xd n) sp fuel
-        else errR (memErr f "memcpy" xd n sp) L M sp fuel
+        else match M.read xs n sp with
+          | none => errR (memErr f "memcpy" xs n sp) L M sp fuel
+          | some tmp =>
+            match M.write xd tmp sp P.roLo P.roHi with
+            | some M => exec P f depth body (i + 1) L M sp fuel
+            | none => errR (memErr f "memcpy" xd n sp) L M sp fuel
       | _, _ => errR (undefMsg f L (addrOps d ++ addrOps s)) L M sp fuel
     | .memset d b n =>
       match evalAddr L d with
       | some xd =>
         if n == 0 then exec P f depth body (i + 1) L M sp fuel
-        else if xd + n ≤ sp && (xd + n ≤ P.roLo || P.roHi ≤ xd) then
-          exec P f depth body (i + 1) L (fill M b xd n) sp fuel
-        else errR (memErr f "memset" xd n sp) L M sp fuel
+        else if xd < heapBase && xd + n ≤ sp && (xd + n ≤ P.roLo || P.roHi ≤ xd) then
+          exec P f depth body (i + 1) L { M with b := fill M.b b xd n } sp fuel
+        else match M.write xd (fill (zeroBytes n) b 0 n) sp P.roLo P.roHi with
+          | some M => exec P f depth body (i + 1) L M sp fuel
+          | none => errR (memErr f "memset" xd n sp) L M sp fuel
       | none => errR (undefMsg f L (addrOps d)) L M sp fuel
     | .prim dsts p args tys =>
       match evalOps L args with
@@ -920,19 +1059,20 @@ partial def exec (P : Prog) (f : CFunc) (depth : Nat) (body : Array CInst) (i : 
       | none => errR (undefMsg f L (addrOps a)) L M sp fuel
       | some x =>
         let k := lane.bytes
-        if x + n * k ≤ sp then
-          let lanes := (Array.range n).map fun j => (loadLE M (x + j * k) k 0).toNat
+        match M.read x (n * k) sp with
+        | some B =>
+          let lanes := (Array.range n).map fun j => (loadLE B (j * k) k 0).toNat
           exec P f depth body (i + 1) (L.set! dst (.vec lanes)) M sp fuel
-        else errR (memErr f "vload" x (n * k) sp) L M sp fuel
+        | none => errR (memErr f "vload" x (n * k) sp) L M sp fuel
     | .vstore lane n a v =>
       match evalAddr L a, rd L v with
       | some x, .vec lanes =>
         let k := lane.bytes
-        if x + n * k ≤ sp && (x + n * k ≤ P.roLo || P.roHi ≤ x) then
-          let M := (List.range n).foldl
-            (fun M j => storeLE M (x + j * k) (UInt64.ofNat (lanes.getD j 0)) k) M
-          exec P f depth body (i + 1) L M sp fuel
-        else errR (memErr f "vstore" x (n * k) sp) L M sp fuel
+        let B := (List.range n).foldl
+          (fun B j => storeLE B (j * k) (UInt64.ofNat (lanes.getD j 0)) k) (zeroBytes (n * k))
+        match M.write x B sp P.roLo P.roHi with
+        | some M => exec P f depth body (i + 1) L M sp fuel
+        | none => errR (memErr f "vstore" x (n * k) sp) L M sp fuel
       | _, _ => errR (undefMsg f L (v :: addrOps a)) L M sp fuel
     | .assume c origin =>
       match rd L c with
@@ -945,22 +1085,25 @@ partial def exec (P : Prog) (f : CFunc) (depth : Nat) (body : Array CInst) (i : 
       | some xd, some xs, .v nlo _ =>
         let n := nlo.toNat
         if n == 0 then exec P f depth body (i + 1) L M sp fuel
-        else if xs + n ≤ sp && xd + n ≤ sp && (xd + n ≤ P.roLo || P.roHi ≤ xd) then
-          if xd < xs + n && xs < xd + n then
-            errR s!"Interp: in `{f.name}`: copyBytes of {n} bytes: ranges at {xd} and {xs} overlap" L M sp fuel
-          else
-            let tmp := M.extract xs (xs + n)
-            exec P f depth body (i + 1) L (tmp.copySlice 0 M xd n) sp fuel
-        else errR (memErr f "copyBytes" xd n sp) L M sp fuel
+        else if xd < xs + n && xs < xd + n then
+          errR s!"Interp: in `{f.name}`: copyBytes of {n} bytes: ranges at {xd} and {xs} overlap" L M sp fuel
+        else match M.read xs n sp with
+          | none => errR (memErr f "copyBytes" xs n sp) L M sp fuel
+          | some tmp =>
+            match M.write xd tmp sp P.roLo P.roHi with
+            | some M => exec P f depth body (i + 1) L M sp fuel
+            | none => errR (memErr f "copyBytes" xd n sp) L M sp fuel
       | _, _, _ => errR (undefMsg f L (cn :: addrOps d ++ addrOps s)) L M sp fuel
     | .fillBytes d cb cn =>
       match evalAddr L d, rd L cb, rd L cn with
       | some xd, .v b _, .v nlo _ =>
         let n := nlo.toNat
         if n == 0 then exec P f depth body (i + 1) L M sp fuel
-        else if xd + n ≤ sp && (xd + n ≤ P.roLo || P.roHi ≤ xd) then
-          exec P f depth body (i + 1) L (fill M b.toUInt8 xd n) sp fuel
-        else errR (memErr f "fillBytes" xd n sp) L M sp fuel
+        else if xd < heapBase && xd + n ≤ sp && (xd + n ≤ P.roLo || P.roHi ≤ xd) then
+          exec P f depth body (i + 1) L { M with b := fill M.b b.toUInt8 xd n } sp fuel
+        else match M.write xd (fill (zeroBytes n) b.toUInt8 0 n) sp P.roLo P.roHi with
+          | some M => exec P f depth body (i + 1) L M sp fuel
+          | none => errR (memErr f "fillBytes" xd n sp) L M sp fuel
       | _, _, _ => errR (undefMsg f L (cb :: cn :: addrOps d)) L M sp fuel
     | .call dsts fi args =>
       match evalOps L args with
@@ -975,13 +1118,14 @@ partial def exec (P : Prog) (f : CFunc) (depth : Nat) (body : Array CInst) (i : 
       | none => errR (undefMsg f L args.toList) L M sp fuel
       | some vals =>
         let imp := P.imports[ii]!
-        let size := M.size
+        let size := M.b.size
         let vs := (imp.params.zip vals.toList).map fun (t, r) => r.toVal t
-        match P.host imp.name vs M with
-        | .error msg => ⟨.err msg, L, .empty, sp, fuel⟩
-        | .ok (.trapped r, M') => ⟨.trap r, L, M', sp, fuel⟩
-        | .ok (.returned rs, M') =>
-          if M'.size != size then
+        match P.host imp.name vs M.b with
+        | .error msg => ⟨.err msg, L, M, sp, fuel⟩
+        | .ok (.trapped r, B') => ⟨.trap r, L, { M with b := B' }, sp, fuel⟩
+        | .ok (.returned rs, B') =>
+          let M' := { M with b := B' }
+          if B'.size != size then
             ⟨.err s!"Interp: extern `{imp.name}` changed the memory size", L, M', sp, fuel⟩
           else if rs.length != imp.results.length ||
               !(rs.zip imp.results).all (fun (v, t) => v.hasTy t) then
@@ -989,6 +1133,24 @@ partial def exec (P : Prog) (f : CFunc) (depth : Nat) (body : Array CInst) (i : 
               L, M', sp, fuel⟩
           else exec P f depth body (i + 1) (setDsts L dsts (rs.map RV.ofVal).toArray) M' sp fuel
     | .trap r => ⟨.trap r, L, M, sp, fuel⟩
+    | .halloc dst cs =>
+      match rd L cs with
+      | .v lo _ =>
+        let size := lo.toNat
+        if M.h.used + heapCost size > P.heapLimit then ⟨.trap .outOfMemory, L, M, sp, fuel⟩
+        else if size ≥ 2 ^ 32 then
+          errR s!"Interp: in `{f.name}`: heap block of {size} bytes (the interpreter's blocks are below 4 GiB)" L M sp fuel
+        else
+          let (h, a) := M.h.alloc size
+          exec P f depth body (i + 1) (L.set! dst (RV.ofNat a)) { M with h } sp fuel
+      | _ => errR (undefMsg f L [cs]) L M sp fuel
+    | .hfree cq =>
+      match rd L cq with
+      | .v lo _ =>
+        match M.h.free? lo.toNat with
+        | some h => exec P f depth body (i + 1) L { M with h } sp fuel
+        | none => errR s!"Interp: in `{f.name}`: hfree of address {lo.toNat}, which is not a live heap block (double free or a compiler bug)" L M sp fuel
+      | _ => errR (undefMsg f L [cq]) L M sp fuel
     | .block b =>
       let r := exec P f depth b 0 L M sp fuel
       match r.sig with
@@ -1023,7 +1185,7 @@ partial def exec (P : Prog) (f : CFunc) (depth : Nat) (body : Array CInst) (i : 
 /-- Run a loop body until it falls off the end (exit) or branches outward. A branch to the
 loop itself restarts it (costing one unit of fuel). Returns `next` when the loop exits. -/
 partial def runLoop (P : Prog) (f : CFunc) (depth : Nat) (b : Array CInst)
-    (L : Array RV) (M : ByteArray) (sp fuel : Nat) : Res :=
+    (L : Array RV) (M : Mem) (sp fuel : Nat) : Res :=
   let r := exec P f depth b 0 L M sp fuel
   match r.sig with
   | .br 0 =>
@@ -1034,7 +1196,7 @@ partial def runLoop (P : Prog) (f : CFunc) (depth : Nat) (b : Array CInst)
 
 /-- Call function number `fi` with argument values `args` (already type-checked). The
 result's `sig` is `ret`, `trap` or `err`; its `sp` is the caller's. -/
-partial def callF (P : Prog) (fi : Nat) (args : Array RV) (M : ByteArray) (sp fuel depth : Nat) :
+partial def callF (P : Prog) (fi : Nat) (args : Array RV) (M : Mem) (sp fuel depth : Nat) :
     Res :=
   let f := P.funcs[fi]!
   if depth > P.maxDepth then
@@ -1070,7 +1232,7 @@ def compileModule (cfg : Config) (m : Module) (mem : ByteArray) :
     for _ in [M.size:sp] do M := M.push 0
     M
   pure ({ funcs := cfuncs, imports, host := cfg.host, roLo, roHi, maxDepth := cfg.maxDepth,
-          fuel0 := cfg.fuel }, M, sp)
+          fuel0 := cfg.fuel, heapLimit := m.limits.heap, dataAddrs := addrs }, M, sp)
 
 /-- Full result of `callFuncWith`. -/
 structure CallResult where
@@ -1079,11 +1241,23 @@ structure CallResult where
   mem     : ByteArray
   /-- Number of fuel units used. -/
   steps   : Nat
+  /-- The whole memory at the end of the call: flat part and heap (SPEC-v3 §2.4). -/
+  final   : Mem := default
 
 /-- `callFunc` with an explicit configuration (fuel, host functions, depth limit). -/
-def callFuncWith (cfg : Config) (m : Module) (fn : String) (args : List Val) (mem : ByteArray) :
-    Except String CallResult := do
+def callFuncWith (cfg : Config) (m : Module) (fn : String) (args : List Val) (mem : ByteArray)
+    (heap : Heap := {}) (cells : List Nat := []) : Except String CallResult := do
   let (P, M, sp) ← compileModule cfg m mem
+  -- `emptyMarker`, as an argument or in one of the 8-byte `cells` of `mem` (a heap value
+  -- lent by `&`/`&mut`), stands for the shared empty block `clv$empty` (SPEC-v3 §2.4),
+  -- whose address is known only now
+  let empty := (P.dataAddrs.lookup "clv$empty").getD 0
+  let args := args.map fun
+    | .ptr a => if a == emptyMarker then .ptr empty else .ptr a
+    | v => v
+  let M := cells.foldl (fun M c =>
+    if loadLE M c 8 0 == UInt64.ofNat emptyMarker then storeLE M c (UInt64.ofNat empty) 8
+    else M) M
   let some fi := P.funcs.findIdx? (·.name == fn)
     | throw s!"Interp: no Flow function named `{fn}`"
   let f := P.funcs[fi]!
@@ -1091,13 +1265,13 @@ def callFuncWith (cfg : Config) (m : Module) (fn : String) (args : List Val) (me
     throw s!"Interp: `{fn}` takes {f.paramTys.size} arguments, got {args.length}"
   for (a, t) in args.zip f.paramTys.toList do
     unless a.hasTy t do throw s!"Interp: argument {a} of `{fn}` does not have type {t}"
-  let r := callF P fi (args.map RV.ofVal).toArray M sp cfg.fuel 0
+  let r := callF P fi (args.map RV.ofVal).toArray { b := M, h := heap } sp cfg.fuel 0
   let outcome ← match r.sig with
     | .ret vals => pure (.returned ((f.results.toList.zip vals.toList).map fun (t, v) => v.toVal t))
     | .trap reason => pure (.trapped reason)
     | .err msg => throw msg
     | _ => throw "Interp: internal error: bad call result"
-  pure { outcome, mem := r.M.extract 0 mem.size, steps := cfg.fuel - r.fuel }
+  pure { outcome, mem := r.M.b.extract 0 mem.size, steps := cfg.fuel - r.fuel, final := r.M }
 
 /-- Run `fn` of module `m` on raw Flow arguments, with `mem` as the initial memory contents
 (`mem` holds caller-allocated buffers that pointer arguments refer to; data segments and the
@@ -1258,6 +1432,62 @@ partial def combineResults (fn : String) : List W → List Val → Except String
 
 end Marshal
 
+namespace Marshal
+
+open Clever.Core (Value Ty RecordEnv)
+
+/-- A host-made heap block holding `xs : List e` (SPEC-v3 §2.4: what `clv_bytes_new` and a
+copy of the elements make): `rc = 1`, `len = cap = xs.length`; `emptyMarker` (the shared
+empty block) for no elements. -/
+def mkBlock (env : RecordEnv) (heap : Heap) (e : Ty) (xs : List Value) :
+    Except String (Heap × Nat) := do
+  if xs.isEmpty then return (heap, emptyMarker)
+  let esz := max 1 (Ty.sizeOf env e)
+  let size := 32 + xs.length * esz
+  let mut B := zeroBytes size
+  B ← encode env .u64 (.uint .w64 1) B 0
+  B ← encode env .u64 (.uint .w64 xs.length) B 8
+  B ← encode env .u64 (.uint .w64 xs.length) B 16
+  let mut i := 0
+  for x in xs do
+    B ← encode env e x B (32 + i * esz)
+    i := i + 1
+  pure ({ blocks := heap.blocks.push (some B), used := heap.used + heapCost size },
+        blockAddr heap.blocks.size)
+
+/-- `n` bytes at `x` of the final memory: a heap block, or flat memory (a data segment). -/
+def readAny (M : Mem) (x n : Nat) : Except String ByteArray :=
+  match M.read x n M.b.size with
+  | some b => pure b
+  | none => throw s!"Interp: a heap value at address {x} is not readable (a compiler bug)"
+
+/-- The contents of the block at `h` as a value of the heap type `t`. -/
+def readBlock (env : RecordEnv) (M : Mem) (t : Ty) (h : Nat) : Except String Value := do
+  let .buf e := t | throw s!"Interp: cannot read a heap value of type {t}"
+  let hdr ← readAny M h 32
+  let .uint _ len ← decode env .u64 hdr 8 | throw "Interp: bad heap header"
+  let esz := max 1 (Ty.sizeOf env e)
+  let data ← readAny M (h + 32) (len * esz)
+  pure (.buf e (← (List.range len).mapM fun i => decode env e data (i * esz)))
+
+/-- The host drops a heap value it received (SPEC-v3 §2.4, `clv_drop`). -/
+def hostDrop (M : Mem) (h : Nat) : Except String Mem := do
+  if h < heapBase then return M -- an immortal block (a data segment)
+  let hdr ← readAny M h 8
+  let .uint _ rc ← decode {} .u64 hdr 0 | throw "Interp: bad heap header"
+  if rc ≥ 2 ^ 62 then return M
+  if rc == 1 then
+    match M.h.free? h with
+    | some heap => pure { M with h := heap }
+    | none => throw s!"Interp: the heap value at {h} is not a live block (a compiler bug)"
+  else
+    let b ← encode {} .u64 (.uint .w64 (rc - 1)) (zeroBytes 8) 0
+    match M.write h b M.b.size 0 0 with
+    | some M => pure M
+    | none => throw s!"Interp: the heap value at {h} is not writable (a compiler bug)"
+
+end Marshal
+
 open Marshal in
 /-- `runFunction` with an explicit configuration (fuel, host functions, depth limit). -/
 def runFunctionWith (cfg : Config) (core : Core.Program) (m : Module) (fn : String)
@@ -1275,11 +1505,14 @@ def runFunctionWith (cfg : Config) (core : Core.Program) (m : Module) (fn : Stri
   unless ff.sret == retAgg do
     throw s!"Interp: `{fn}`: Flow sret flag ({ff.sret}) does not match Core result type {cf.ret}"
   -- Lay out the caller's buffers: sret destination first, then every aggregate or borrowed
-  -- parameter, each aligned to its type.
+  -- parameter, each aligned to its type. Heap arguments are blocks the host makes
+  -- (SPEC-v3 §2.4); a borrowed one is lent through an 8-byte cell holding its handle.
   let mut off := 0
   let mut bufs : List (Core.Ty × Core.Value × Nat) := []
   let mut logical : List Val := []
   let mut sretOff := 0
+  let mut heap : Heap := {}
+  let mut cells : List (Nat × Nat) := []
   if retAgg then
     off := Core.alignUp off (Core.Ty.alignOf env cf.ret)
     sretOff := off
@@ -1292,6 +1525,17 @@ def runFunctionWith (cfg : Config) (core : Core.Program) (m : Module) (fn : Stri
       | .bool b => logical := logical ++ [.bv .w1 (if b then 1 else 0)]
       | .uint w n | .sint w n => logical := logical ++ [.bv (coreW w) n]
       | _ => pure ()
+    else if p.ty.isHeap then
+      let .buf e xs := v | throw s!"Interp: argument {v.render} of `{fn}` is not a heap value"
+      let (h, a) ← mkBlock env heap e xs
+      heap := h
+      if p.mode == .own then logical := logical ++ [.ptr a]
+      else
+        off := Core.alignUp off 8
+        cells := cells ++ [(off, a)]
+        if p.mode == .refMut then mutOffs := mutOffs ++ [(p.name, p.ty, off)]
+        logical := logical ++ [.ptr off]
+        off := off + 8
     else if let (.slice e, .slice _ xs) := (p.ty, v) then
       -- a slice argument: its elements in a buffer of their own, passed as `(ptr, len)`.
       -- A `&mut` slice is read back as an array of the same length.
@@ -1309,14 +1553,22 @@ def runFunctionWith (cfg : Config) (core : Core.Program) (m : Module) (fn : Stri
   let mut M := ByteArray.mk (Array.replicate (Core.alignUp off 16) 0)
   for (t, v, o) in bufs do
     M ← encode env t v M o
+  for (c, a) in cells do
+    M ← encode env .u64 (.uint .w64 a) M c
   let flowArgs ← adaptArgs fn logical ff.paramTys
-  let r ← callFuncWith cfg m fn flowArgs M
+  let r ← callFuncWith cfg m fn flowArgs M heap (cells.map (·.1))
   match r.outcome with
   | .trapped reason => pure { outcome := .error reason }
   | .returned vals =>
+    let mut final := r.final
     let value ← if retAgg then
         if vals.isEmpty then decode env cf.ret r.mem sretOff
         else throw s!"Interp: sret function `{fn}` returned values {vals}"
+      else if cf.ret.isHeap then
+        let [.ptr h] := vals | throw s!"Interp: bad heap result {vals} of `{fn}`"
+        let v ← readBlock env final cf.ret h
+        final ← hostDrop final h
+        pure v
       else
         -- one logical result per component (a tuple has several, `Unit` none)
         let comps := cf.ret.components
@@ -1334,7 +1586,21 @@ def runFunctionWith (cfg : Config) (core : Core.Program) (m : Module) (fn : Stri
         | .unit, [] => pure Core.Value.unit
         | _, [v] => pure v
         | _, _ => throw s!"Interp: bad results {vals} of `{fn}`"
-    let mutated ← mutOffs.mapM fun (n, t, o) => do pure (n, ← decode env t r.mem o)
+    let mut mutated := []
+    for (n, t, o) in mutOffs do
+      if t.isHeap then
+        let .uint _ h ← decode env .u64 final.b o | throw "Interp: bad heap cell"
+        mutated := mutated ++ [(n, ← readBlock env final t h)]
+      else mutated := mutated ++ [(n, ← decode env t r.mem o)]
+    -- the host drops what the cells it lent hold now (SPEC-v3 §2.4)
+    for (c, _) in cells do
+      let .uint _ h ← decode env .u64 final.b c | throw "Interp: bad heap cell"
+      final ← hostDrop final h
+    -- leak check (SPEC-v3 §2.9): reference counting is exact, so nothing is left
+    let live := final.h.live
+    unless live.isEmpty && final.h.used == 0 do
+      throw s!"Interp: heap leak: {live.length} block(s) still live after `{fn}` returned \
+        (heapUsed {final.h.used}; a compiler bug)"
     pure { outcome := .ok value, mutated }
 
 /-- Default instruction budget of `runFunction` (10^9). -/

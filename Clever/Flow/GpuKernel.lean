@@ -130,6 +130,8 @@ partial def usesDefs (is : List Inst) : List LocalId × List LocalId :=
       | .par _ c n => (opLocals c ++ opLocals n, [])
       | .copyBytes d s n => (addrLocals d ++ addrLocals s ++ opLocals n, [])
       | .fillBytes d b n => (addrLocals d ++ opLocals b ++ opLocals n, [])
+      | .halloc d n _ => (opLocals n, [d])
+      | .hfree p => (opLocals p, [])
       | .call _ ds _ as_ => (as_.flatMap opLocals, ds)
       | .block _ b | .loop _ b => usesDefs b
       | .ite c t e => let (r1, w1) := usesDefs t; let (r2, w2) := usesDefs e

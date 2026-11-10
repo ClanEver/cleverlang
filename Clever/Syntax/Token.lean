@@ -136,6 +136,8 @@ inductive Tok where
   | kw (k : Keyword)
   | proofText (text : String)
   | attr (name : String) (arg : Option String)
+  /-- `b"text"` / `x"0a0b"` (SPEC-v3 §2.1): the bytes, each `< 256`. -/
+  | bytesLit (bytes : List Nat)
   -- brackets
   | lparen | rparen | lbrace | rbrace | lbracket | rbracket
   -- punctuation
@@ -168,6 +170,7 @@ def Tok.describe : Tok → String
   | .kw k => s!"`{k.toString}`"
   | .proofText _ => "proof text"
   | .attr n _ => s!"attribute `@{n}`"
+  | .bytesLit _ => "byte-string literal"
   | .lparen => "`(`" | .rparen => "`)`" | .lbrace => "`{`" | .rbrace => "`}`"
   | .lbracket => "`[`" | .rbracket => "`]`"
   | .comma => "`,`" | .colon => "`:`" | .semi => "`;`" | .dot => "`.`" | .arrow => "`->`"

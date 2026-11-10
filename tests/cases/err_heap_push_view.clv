@@ -1,0 +1,4 @@
+// `&mut Bytes` is a byte view of fixed length; growing needs `&mut Buf<U8>`
+fun g(b: &mut Bytes) {
+  b.push(1u8)
+}

@@ -13,11 +13,13 @@ import Clever.Core.Types
 import Clever.Core.Core
 import Clever.Core.Elab
 import Clever.Core.Ownership
+import Clever.Core.Moves
 import Clever.Core.Secrecy
 import Clever.Core.ParOutline
 import Clever.Core.Walk
 import Clever.Flow.IR
 import Clever.Flow.ParThunk
+import Clever.Flow.Heap
 import Clever.Flow.Lower
 import Clever.Flow.Scalarize
 import Clever.Flow.LegalizeLimb

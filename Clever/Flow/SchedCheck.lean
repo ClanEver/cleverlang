@@ -180,6 +180,10 @@ partial def info (env : Env) (i : Inst) : Info :=
     { reads := args.toArray.flatMap opLocals, writes := ds.toArray, trapper := true,
       ordered := true, call := true, barrier := k == .extern || env.hwFuncs.contains callee }
   | .par .. => { barrier := true, trapper := true, ordered := true, call := true }
+  -- heap allocation and release (SPEC-v3 §2.4): the accounting is ordered state
+  | .halloc d n _ => { reads := opLocals n, writes := #[d], barrier := true, trapper := true,
+                       ordered := true }
+  | .hfree p => { reads := opLocals p, barrier := true, ordered := true }
   | .trap .. => { trapper := true, ordered := true }
   | .ite c t e =>
     let inner := (t ++ e).foldl (fun (acc : Info) j => acc.union (info env j)) {}

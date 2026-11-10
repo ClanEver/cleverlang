@@ -412,6 +412,8 @@ partial def tyStr (env : Env) : Ty → String
   | .adt "Option" [t] => s!"(Option {tyStr env t})"
   | .adt "Result" [t, e] => s!"(Result {tyStr env e} {tyStr env t})"
   | .adt n _ => env.rname n
+  -- SPEC-v3 §2.9: `Buf T ↦ Array T` (`Bytes ↦ Array UInt8`)
+  | .buf e => s!"(Array {tyStr env e})"
 
 def litStr : Width → Nat → String
   | .w128, n => s!"({n}#128)"
@@ -435,6 +437,7 @@ partial def valueTerm (env : Env) : Value → String
     let (c, _) := env.ctor t v
     let inner := if fs.isEmpty then c else s!"{c} {" ".intercalate (fs.map (valueTerm env))}"
     s!"(({inner}) : {tyStr env t})"
+  | .buf e xs => s!"(#[{", ".intercalate (xs.map (valueTerm env))}] : Array {tyStr env e})"
 
 /-- Components of a function result: the return type unless `Unit`, then every `&mut`
 parameter. -/
@@ -539,6 +542,11 @@ def litOf (t : Ty) (n : Nat) : CM String := do
 
 /-- Lean term rendering the value `x` of Core type `t` like `clever run`. -/
 partial def renderFor (t : Ty) (x : String) : String :=
+  -- SPEC-v3 §0.8 F7: `Bytes` as `x"0a0b"`, any other `Buf` as `Buf[a, b]`
+  if let .buf e := t then
+    if e == .u8 then s!"(renderBytes {x})"
+    else s!"(\"Buf[\" ++ \", \".intercalate ({x}.toList.map (fun _y => {renderFor e "_y"})) ++ \"]\")"
+  else
   if !hasSInt t then s!"Render.render {x}" else
   match t with
   | .sint _ => s!"(renderI {x})"
@@ -976,6 +984,65 @@ partial def compileExpr (fc : FCtx) : Expr → CM CE
       let nats := ([a1, n1, a2, n2].zip ts).map fun (e, t) => natOf e t.term
       let chk := if checked then [DoS.line s!"chkDisjoint {" ".intercalate nats}"] else []
       pure { lines := lines ++ chk, term := "()" }
+    -- `Buf<T>` (SPEC-v3 §2.9): an `Array T`; `share()` is the identity, drops, capacity and
+    -- the heap limit are invisible (a run that traps `out of memory` is not modelled)
+    | .bufNew, [], [] => pure { term := s!"(#[] : {tyStr fc.env ty})" }
+    | .bufLit bs, [], [] =>
+      pure { term := s!"(#[{", ".intercalate (bs.map (litStr .w8 ·))}] : Array UInt8)" }
+    | .bufWithCap, [], [n] =>
+      let cn ← compileExpr fc n
+      pure { lines := cn.lines, term := s!"(#[] : {tyStr fc.env ty})" }
+    | .bufZeros, [], [n] =>
+      let cn ← compileExpr fc n
+      let .buf et := ty | throw "LeanModel: Bytes.zeros of a non-Buf"
+      pure { lines := cn.lines,
+             term := s!"(Array.replicate {cn.term}.toNat (default : {tyStr fc.env et}))" }
+    | .bufShare, [p], [] =>
+      let (pl, root, path) ← compilePlace fc p
+      pure { lines := pl, term := getPath fc.env root path, stable := !fc.assigned.contains p.root }
+    | .bufPush, [p], [v] =>
+      let cv ← compileExpr fc v
+      let (pl, root, path) ← compilePlace fc p
+      let cur := getPath fc.env root path
+      pure { lines := cv.lines ++ pl ++ [.line s!"{root} := {setPath fc.env root path s!"({cur}.push {cv.term})"}"],
+             term := "()" }
+    | .bufPushInt w be, [p], [v] =>
+      let cv ← compileExpr fc v
+      let (pl, root, path) ← compilePlace fc p
+      let cur := getPath fc.env root path
+      let f := if be then "bufPushBe" else "bufPushLe"
+      pure { lines := cv.lines ++ pl ++
+               [.line s!"{root} := {setPath fc.env root path s!"({f} {cur} {w.bytes} {cv.term}.toNat)"}"],
+             term := "()" }
+    | .bufAppend, [p, src], [] =>
+      let (sl, sroot, spath) ← compilePlace fc src
+      let (pl, root, path) ← compilePlace fc p
+      let s := convTerm src.ty (.slice .u8) (getPath fc.env sroot spath)
+      let cur := getPath fc.env root path
+      pure { lines := sl ++ pl ++ [.line s!"{root} := {setPath fc.env root path s!"({cur} ++ {s})"}"],
+             term := "()" }
+    | .bufResize, [p], [n, f] =>
+      let cn ← compileExpr fc n
+      let cf ← compileExpr fc f
+      let (lines, ts) ← seqCEs [cn, cf]
+      let (nt, ft, _) := pair2 ts
+      let (pl, root, path) ← compilePlace fc p
+      let cur := getPath fc.env root path
+      pure { lines := lines ++ pl ++
+               [.line s!"{root} := {setPath fc.env root path s!"(bufResize {cur} {nt}.toNat {ft})"}"],
+             term := "()" }
+    | .bufTruncate, [p], [n] =>
+      let cn ← compileExpr fc n
+      let (pl, root, path) ← compilePlace fc p
+      let cur := getPath fc.env root path
+      pure { lines := cn.lines ++ pl ++
+               [.line s!"{root} := {setPath fc.env root path s!"({cur}.extract 0 {cn.term}.toNat)"}"],
+             term := "()" }
+    | .bufOfSlice, [p], [] =>
+      let (pl, root, path) ← compilePlace fc p
+      let some et := p.elemTy? | throw "LeanModel: toBuf of a non-slice"
+      pure { lines := pl, term := convTerm p.ty (.slice et) (getPath fc.env root path),
+             stable := !fc.assigned.contains p.root }
     | _, _, _ => throw s!"LeanModel: malformed slice operation of type {ty}"
 
 /-- Evaluate a place's index expressions (root first) with their bounds checks. Returns the
@@ -995,7 +1062,7 @@ partial def compilePlace (fc : FCtx) : Place → CM (List DoS × String × List 
     | .array _ len =>
       let chk := if checked then [DoS.line s!"chkIdx {nat} {len}"] else []
       pure (bl ++ il ++ chk, root, path ++ [.idx nat len])
-    | .slice _ =>
+    | .slice _ | .buf _ =>
       let chk := if checked then [DoS.line s!"chkIdx {nat} {getPath fc.env root path}.size"] else []
       pure (bl ++ il ++ chk, root, path ++ [.aidx nat])
     | t => throw s!"LeanModel: indexing a non-array place of type {t}"
@@ -1872,10 +1939,31 @@ def u{n}sOfBytes (b : Array UInt8) : Array UInt{n} :=
   Array.ofFn (n := b.size / {k}) fun i => loadLe{n} b (i.val * {k})
 ")
 
+/-- Prelude for `Buf<T>` / `Bytes` (SPEC-v3 §2.9): an `Array`, rendered like `clever run`. -/
+def preludeBufs : String := "/-- `Bytes` renders as `x\"0a0b\"` (SPEC-v3 §0.8 F7). -/
+def renderBytes (a : Array UInt8) : String :=
+  let d (k : Nat) : Char := \"0123456789abcdef\".toList.getD k '0'
+  \"x\\\"\" ++ String.join (a.toList.map fun b => String.ofList [d (b.toNat / 16), d (b.toNat % 16)]) ++ \"\\\"\"
+
+/-- `b.pushLe<8k>(v)`: the `k` little-endian bytes of `v`. -/
+def bufPushLe (a : Array UInt8) (k v : Nat) : Array UInt8 :=
+  (List.range k).foldl (fun a i => a.push (UInt8.ofNat (v >>> (8 * i)))) a
+
+/-- `b.pushBe<8k>(v)`: the `k` big-endian bytes of `v`. -/
+def bufPushBe (a : Array UInt8) (k v : Nat) : Array UInt8 :=
+  (List.range k).foldl (fun a i => a.push (UInt8.ofNat (v >>> (8 * (k - 1 - i))))) a
+
+/-- `b.resize(n, fill)`. -/
+def bufResize {α : Type} (a : Array α) (n : Nat) (x : α) : Array α :=
+  if n ≤ a.size then a.extract 0 n else a ++ Array.replicate (n - a.size) x
+"
+
 /-- Which optional prelude parts a program needs. v0 programs need none, so their model is
 the same text as before v1. -/
 structure Features where
   slices    : Bool := false
+  /-- `Buf<T>` / `Bytes` values (SPEC-v3 §2). -/
+  bufs      : Bool := false
   /-- Record slices or `records` views (v2 §4.4): the byte codecs. -/
   records   : Bool := false
   tuples    : Bool := false
@@ -1932,7 +2020,8 @@ def features (p : Program) : Features :=
   let exprs := p.funcs.flatMap (fun f => f.body.toList ++ f.requires.map (·.clause) ++
     f.ensures.map (·.claim)) ++ p.laws.map (·.claim) ++ p.consts.map (·.init)
   let tys := p.funcs.flatMap fun f => f.ret :: f.params.map (·.ty)
-  { slices := tys.any (tyHas (·.isSlice)) || exprs.any usesSliceE
+  { slices := tys.any (tyHas (·.isSlice)) || exprs.any usesSliceE || tys.any (tyHas (·.isBuf))
+    bufs := tys.any (tyHas (·.isBuf)) || exprs.any (foldExpr (fun b e => b || e.ty.isBuf) false)
     -- only a tuple *result* is rendered
     tuples := tys.any (tyHas (·.isTuple))
     contracts := p.funcs.any (!·.requires.isEmpty)
@@ -2184,6 +2273,7 @@ def modelParts (p : Core.Program) (moduleName : String) : Except String ModelPar
     (if feat.adts then "\n" ++ preludeAdts else "") ++
     (if feat.tuples then "\n" ++ preludeTuples else "") ++
     (if feat.slices then "\n" ++ preludeSlices else "") ++
+    (if feat.bufs then "\n" ++ preludeBufs else "") ++
     (if feat.records then "\n" ++ preludeRecords else "") ++
     (if primPrelude.isEmpty then "" else "\n" ++ "\n".intercalate primPrelude ++ "\n")
   let header := s!"/-

@@ -561,6 +561,11 @@ partial def inst (mc : MCtx) (fc : FCtx) (ind : String) (encl : List String) : I
   | .fillBytes dst byte n => do
     let d ← addrExpr fc dst
     emit s!"{ind}__builtin_memset({d}, (int){← plain fc byte}, (size_t){← plain fc n});"
+  | .halloc dst size al => do
+    let d ← expectDst fc dst .ptr "halloc"
+    emit s!"{ind}{d} = clv_halloc((uint64_t){← plain fc size}, {al}u);"
+  | .hfree p => do
+    emit s!"{ind}clv_hfree({← plain fc p});"
   | .call kind dsts callee args => do
     let (cname, ps, rs) ← match kind with
       | .direct => match mc.funcs.get? callee with
@@ -676,6 +681,8 @@ partial def usesDefs : List Inst → List LocalId × List LocalId
       | .par _ c n => (opLocals c ++ opLocals n, [])
       | .copyBytes d s n => (addrLocals d ++ addrLocals s ++ opLocals n, [])
       | .fillBytes d b n => (addrLocals d ++ opLocals b ++ opLocals n, [])
+      | .halloc d n _ => (opLocals n, [d])
+      | .hfree p => (opLocals p, [])
       | .call _ ds _ as_ => (as_.flatMap opLocals, ds)
       | .block _ b | .loop _ b => usesDefs b
       | .ite c t e => let (r1, w1) := usesDefs t; let (r2, w2) := usesDefs e
@@ -759,6 +766,14 @@ def emitFunc (mc : MCtx) (cname : String) (f : Func) : Except String (List Strin
     let ps := f.params.filterMap fun p => (locals.get? p).map lname
     return [hdr, sig ++ " {", Prim.Hw.cond i] ++ i.body ps (retTyName f.results) ++
       ["#else"] ++ reference ++ ["#endif", "}", ""]
+
+/-- The heap runtime (`runtime/clever_heap.h`, SPEC-v3 §2.4), printed into every unit that
+allocates, after its limit. -/
+def heapRuntime : String := include_str "../../runtime/clever_heap.h"
+
+def heapPrelude (m : Flow.Module) : List String :=
+  [s!"#define CLV_HEAP_LIMIT UINT64_C({m.limits.heap})"] ++
+    (heapRuntime.splitOn "\n") ++ [""]
 
 def runtimePrelude : List String := [
   "#include <stdint.h>",
@@ -1120,7 +1135,9 @@ def emitCWith (dialect : Dialect) (m : Flow.Module) (count : Bool := false) :
         exportNames := exportNames.insert e ()
         pure s!"clv_f{k}_{sanitize f.name}"
       | some e, false =>
-        if !validSymbol e then
+        -- the host ABI of heap values (SPEC-v3 §2.4) is the one `clv_` export
+        let abi := ["clv_bytes_new", "clv_bytes_data", "clv_bytes_len", "clv_drop"].contains e
+        if !validSymbol e && !abi then
           throw s!"C backend: export name `{e}` is not a usable C identifier (invalid or reserved)"
         else if globals.contains e then throw s!"C backend: duplicate symbol `{e}`"
         else pure e
@@ -1203,6 +1220,8 @@ def emitCWith (dialect : Dialect) (m : Flow.Module) (count : Bool := false) :
       vecTys.flatMap (fun (l, n) => VecPrim.cTypedefs l n) ++ [""]) ++
     (let p := Prim.cPrelude wasm prims; if p.isEmpty then [] else p ++ [""]) ++
     (if allInsts.any (· matches .assume ..) then assumePrelude ++ [""] else []) ++
+    (if allInsts.any (fun | .halloc .. | .hfree .. => true | _ => false) then heapPrelude m
+     else []) ++
     -- SPEC-v2 §1.7: a `--check-elisions` build is a test build; it must check its assumptions
     (if allInsts.any (fun | .assume _ o => o.startsWith "elided:" | _ => false) then
       ["#ifndef CLEVER_CHECK_ASSUMES",

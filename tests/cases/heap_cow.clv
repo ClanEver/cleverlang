@@ -1,0 +1,105 @@
+// Copy-on-write through every kind of mutable view (SPEC-v3 §2.3): a write never reaches
+// a share made before it, whichever way the write gets there.
+
+fun build(n: U32): Bytes {
+  var b = Bytes()
+  for (i in 0u32 until n) { b.push((i + 1u32).truncU8()) }
+  b
+}
+
+fun total(b: &Bytes): U64 {
+  var t = 0u64
+  for (i in 0u64 until b.len) { t = t + b[i].toU64() }
+  t
+}
+
+fun zeroView(s: &mut Bytes) { s.fill(0u8) }
+fun incElem(x: &mut U8) { x = x +% 1u8 }
+fun pushTwo(b: &mut Buf<U8>) {
+  b.push(100u8)
+  b.push(101u8)
+}
+// a callee that shares through its handle, then writes: the write copies
+fun shareInside(b: &mut Buf<U8>): U64 {
+  val keep = b.share()
+  b[0] = 77u8
+  total(keep) * 1000u64 + total(b)
+}
+
+// each export writes `b` one way after `c = b.share()` and reports the share's sum (which
+// must be unchanged) and the writer's
+export fun viaSliceParam(n: U32): U64 {
+  var b = build(n)
+  val c = b.share()
+  zeroView(b)
+  total(c) * 1000u64 + total(b)
+}
+
+export fun viaSubView(n: U32): U64 {
+  var b = build(n)
+  val c = b.share()
+  zeroView(b.sub(1u64, b.len - 2u64))
+  total(c) * 1000u64 + total(b)
+}
+
+export fun viaElement(n: U32): U64 {
+  var b = build(n)
+  val c = b.share()
+  incElem(b[0])
+  total(c) * 1000u64 + total(b)
+}
+
+export fun viaHandle(n: U32): U64 {
+  var b = build(n)
+  val c = b.share()
+  pushTwo(b)
+  total(c) * 1000u64 + total(b)
+}
+
+export fun viaCalleeShare(n: U32): U64 {
+  var b = build(n)
+  shareInside(b) * 1000u64 + total(b)
+}
+
+export fun viaStore(n: U32): U64 {
+  var b = build(n)
+  val c = b.share()
+  b.storeLe16(0u64, 0x0909u16)
+  total(c) * 1000u64 + total(b)
+}
+
+export fun viaCopyFrom(n: U32): U64 {
+  var b = build(n)
+  val c = b.share()
+  val z = Bytes.zeros(b.len)
+  b.copyFrom(z)
+  total(c) * 1000u64 + total(b)
+}
+
+export fun viaChunks(n: U32): U64 {
+  var b = build(n)
+  val c = b.share()
+  for (i, ch in b.chunksExact(2)) { ch[0] = 0u8 }
+  total(c) * 1000u64 + total(b)
+}
+
+export fun viaTruncate(n: U32): U64 {
+  var b = build(n)
+  val c = b.share()
+  b.truncate(1u64)
+  c.len * 1000u64 + b.len
+}
+
+// a literal is immortal: sharing and dropping it a million times costs nothing and the
+// writes go to copies
+export fun literalShares(n: U32): U64 {
+  val l = b"abc"
+  var t = 0u64
+  for (i in 0u32 until n) {
+    val c = l.share()
+    t = t + c.len
+  }
+  var w = l.share()
+  w[0] = 0u8
+  t + total(l) * 1000u64 + total(w)
+}

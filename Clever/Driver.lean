@@ -1,6 +1,7 @@
 import Clever.Syntax.Parser
 import Clever.Core.Elab
 import Clever.Core.Ownership
+import Clever.Core.Moves
 import Clever.Core.Secrecy
 import Clever.Core.ParOutline
 import Clever.Flow.Lower
@@ -176,6 +177,7 @@ def frontend (src : String) : Except String Core.Program := do
   let core ← Core.Secrecy.check core
   let core ← Core.ParOutline.run core
   Core.Ownership.checkProgram core
+  Core.Moves.checkProgram core
   if Flow.GpuKernel.programHasGpu core then
     let _ ← buildMetal core
   pure core
@@ -408,6 +410,8 @@ partial def treeToValue (env : RecordEnv) : Ty → ArgTree → Except String Val
     pure (.array e (← xs.mapM (treeToValue env e)))
   -- a slice argument is written like an array, of any length (SPEC-v1 §3.4)
   | .slice e, .list xs => do pure (.slice e (← xs.mapM (treeToValue env e)))
+  -- a `Buf<T>` / `Bytes` argument is written like a slice (SPEC-v3 §2.2)
+  | .buf e, .list xs => do pure (.buf e (← xs.mapM (treeToValue env e)))
   | .record r, .ctor name xs => do
     if name != "" && name != r then .error s!"expected a {r}, got {name}(..)"
     let some d := env.find? r | .error s!"unknown record {r}"

@@ -157,6 +157,8 @@ inductive TrapReason where
   | recMeasure
   /-- `x!!` on `null` or on an `Err` (SPEC-v3 §0.3 rule 7, §1.2). -/
   | unwrap
+  /-- A heap allocation would exceed the program's heap limit (SPEC-v3 §2.5). -/
+  | outOfMemory
   deriving Repr, BEq, Inhabited, DecidableEq
 
 def TrapReason.toString : TrapReason → String
@@ -168,6 +170,7 @@ def TrapReason.toString : TrapReason → String
   | .measure => "loop measure did not decrease"
   | .recMeasure => "recursion measure did not decrease"
   | .unwrap => "unwrapped an empty value"
+  | .outOfMemory => "out of memory"
 
 instance : ToString TrapReason := ⟨TrapReason.toString⟩
 
@@ -274,6 +277,14 @@ inductive Inst where
   /-- Branch iff `cond ≠ 0`. -/
   | brIf (cond : Operand) (label : String)
   | ret (vals : List Operand)
+  /-- `dst : ptr` := a fresh zero-filled heap block of `size : bv 64` bytes aligned to `align`
+  (≤ 16) (SPEC-v3 §2.4). Traps `outOfMemory` iff `heapUsed + cost(size) > limits.heap`, with
+  `cost(s) = alignUp(s, 16) + 16`; otherwise `heapUsed += cost(size)`. -/
+  | halloc (dst : LocalId) (size : Operand) (align : Nat)
+  /-- Release the heap block that starts at `p` (a live block made by `halloc`):
+  `heapUsed -= cost(size)`, and the block becomes inaccessible. Anything else is an
+  interpreter **error** (a compiler bug), never a trap. -/
+  | hfree (p : Operand)
   deriving Repr, BEq, Inhabited
 
 /-- A Flow function. `params` are the ids of parameter locals, in order; every local
@@ -358,6 +369,16 @@ def ptrBytes : Target → Nat
 
 end Target
 
+/-- The deterministic resource limits of a program (SPEC-v3 §2.5), in bytes. -/
+structure Limits where
+  heap  : Nat := 64 * 1024 * 1024
+  stack : Nat := 1024 * 1024
+  deriving Repr, BEq, Inhabited
+
+/-- `alignUp(s, 16) + 16`: what a heap block of `s` bytes counts against `Limits.heap`
+(SPEC-v3 §2.4). Every backend computes exactly this. -/
+def heapCost (s : Nat) : Nat := (s + 15) / 16 * 16 + 16
+
 /-- A Flow module. -/
 structure Module where
   funcs   : List Func := []
@@ -367,6 +388,8 @@ structure Module where
   target  : Option Target := none
   /-- The trap sites (`Inst.trap _ site` indexes this table). -/
   sites   : Array Site := #[]
+  /-- The heap and stack limits (SPEC-v3 §2.5); printed into C and wasm as constants. -/
+  limits  : Limits := {}
   deriving Repr, BEq, Inhabited
 
 namespace Module

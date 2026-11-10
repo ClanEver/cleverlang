@@ -239,6 +239,51 @@ def lexWord (s : LState) : LState :=
     -- `ensures` is a contextual keyword (v1 §6): its clause may carry a `proof by` block
     | none => { s'.push (.ident w) p with inLaw := s'.inLaw || w == "ensures" }
 
+/-- Lex a byte-string literal (SPEC-v3 §2.1) starting at its prefix letter (index `s.i`):
+`b"text"` is the UTF-8 bytes of `text` with the escapes `\n \t \r \0 \\ \" \xHH`;
+`x"0a0b"` is pairs of hex digits (`_` may separate them). On one line. -/
+def lexBytes (s : LState) : Except String LState := do
+  let p := s.pos
+  let src := s.src
+  let hex := src[s.i]? == some 'x'
+  let mut k := s.i + 2
+  let mut out : Array Nat := #[]
+  let mut digits : List Nat := []
+  repeat
+    match src[k]? with
+    | none | some '\n' => throw (p.errorAt "unterminated byte-string literal")
+    | some '"' => break
+    | some c =>
+      if hex then
+        if c == '_' then
+          unless digits.isEmpty do throw (p.errorAt "`_` inside a byte of a hex literal")
+        else
+          match hexVal? c with
+          | some d =>
+            match digits with
+            | [h] => out := out.push (h * 16 + d); digits := []
+            | _ => digits := [d]
+          | none => throw (p.errorAt s!"invalid hex digit `{c}` in `x\"..\"`")
+        k := k + 1
+      else if c == '\\' then
+        match src[k + 1]? with
+        | some 'n' => out := out.push 10; k := k + 2
+        | some 't' => out := out.push 9; k := k + 2
+        | some 'r' => out := out.push 13; k := k + 2
+        | some '0' => out := out.push 0; k := k + 2
+        | some '\\' => out := out.push 92; k := k + 2
+        | some '"' => out := out.push 34; k := k + 2
+        | some 'x' =>
+          match (src[k + 2]?).bind hexVal?, (src[k + 3]?).bind hexVal? with
+          | some a, some b => out := out.push (a * 16 + b); k := k + 4
+          | _, _ => throw (p.errorAt "`\\x` needs two hex digits")
+        | _ => throw (p.errorAt "unknown escape in a byte-string literal (\\n \\t \\r \\0 \\\\ \\\" \\xHH)")
+      else
+        out := out ++ (String.singleton c).toUTF8.toList.toArray.map (·.toNat)
+        k := k + 1
+  unless digits.isEmpty do throw (p.errorAt "a hex literal needs an even number of digits")
+  pure ((s.advTo (k + 1)).push (.bytesLit out.toList) p)
+
 /-- Lex an attribute `@name` or `@name("text")` starting at the `@` (index `s.i`). -/
 def lexAttr (s : LState) : Except String LState :=
   let p := s.pos
@@ -249,6 +294,8 @@ def lexAttr (s : LState) : Except String LState :=
   else
     let j := wordEnd src a
     let name := sliceStr src a j
+    -- `@limits(heap = 64 MiB)` (SPEC-v3 §2.1): its arguments are ordinary tokens
+    if name == "limits" then .ok ((s.advTo j).push (.attr name none) p) else
     if src[j]? == some '(' then
       if src[j + 1]? != some '"' then .error (p.errorAt s!"`@{name}(`: expected a string literal")
       else
@@ -317,6 +364,10 @@ partial def go (s : LState) : Except String (Array Token) :=
       | .error e => .error e
     else if c.isDigit then
       match lexNumber s with
+      | .ok s' => go s'
+      | .error e => .error e
+    else if (c == 'b' || c == 'x') && s.peek 1 == some '"' then
+      match lexBytes s with
       | .ok s' => go s'
       | .error e => .error e
     else if isIdentStart c then go (lexWord s)

@@ -141,6 +141,8 @@ partial def mutExpr (e : Expr) : List (Change × Expr) :=
     (match el with
       | some e => (mutExpr e).map fun (c, e') => (c, .whenS p s arms (some e'))
       | none => [])
+  | .bytesLit .. => []
+  | .bufCons p t m args => (mutArgs args).map fun (c, as) => (c, .bufCons p t m as)
 
 /-- The argument lists with two neighbouring positional arguments swapped. -/
 partial def swapArgs (args : List Arg) : List (List Arg) :=

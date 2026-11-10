@@ -1,0 +1,3 @@
+// a borrowed heap value cannot be moved out
+fun take(b: Bytes): U64 = b.len
+fun f(b: &Buf<U8>): U64 = take(b)

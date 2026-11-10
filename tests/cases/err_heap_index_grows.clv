@@ -1,0 +1,10 @@
+// the index expression grows the buffer whose element is being assigned
+fun g(b: &mut Buf<U8>): U64 {
+  b.push(1u8)
+  0u64
+}
+fun f(): U8 {
+  var b = x"0102"
+  b[g(b)] = 3u8
+  b[0]
+}

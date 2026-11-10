@@ -8,8 +8,9 @@
 //          "calls": [["fn", ["1", "0xFF", "true", "[1,2,3]"]], ...],
 //          "bench": false }
 // A type is ["scalar", name] | ["array", elem, n] | ["slice", elem] | ["rslice", R, size] |
-// ["tuple", [..]] |
-// ["unit"] (tools/clvsig.py).
+// ["tuple", [..]] | ["bytes"] (an owned Bytes, SPEC-v3 §2.4: an i32 handle made with the
+// export `clv_bytes_new`, read back with `clv_bytes_data` / `clv_bytes_len`, released with
+// `clv_drop`) | ["unit"] (tools/clvsig.py).
 //
 // ABI (Flow calling convention after Legalize .wasm): U8/U16/U32/Bool are i32 (JS Number),
 // U64 is i64 (JS BigInt), U128 is a (lo, hi) pair of i64 in parameters and a two-value
@@ -163,6 +164,7 @@ function callOnce(fn, args) {
     return at;
   };
   const wargs = [];
+  const pending = []; // [position in wargs, byte values] of the owned Bytes arguments
   const outs = []; // [name, offset, elem, dims]
   let sret = null;
   if (sig.ret && sig.ret[0] === "array") {
@@ -173,6 +175,12 @@ function callOnce(fn, args) {
   sig.params.forEach((p, i) => {
     const ty = p.ty;
     if (ty[0] === "scalar") { wargs.push(...scalarArgs(ty[1], scalarValue(ty[1], args[i]))); return; }
+    if (ty[0] === "bytes") {
+      // made after every other buffer: the module's heap starts at the end of memory
+      pending.push([wargs.length, listValues("U8", args[i])]);
+      wargs.push(0);
+      return;
+    }
     const [elem, total] = elemOf(ty);
     const vals = listValues(elem, args[i]);
     if (ty[0] === "array" && vals.length !== total) throw new Error(`bad argument ${args[i]}`);
@@ -189,6 +197,13 @@ function callOnce(fn, args) {
     const flat = ty[0] === "slice" || ty[0] === "rslice";
     if (p.mode === "&mut") outs.push([sig.names[i], at, elem, flat ? [vals.length] : dimsOf(ty)]);
   });
+  for (const [at, vals] of pending) {
+    const h = inst.exports.clv_bytes_new(BigInt(vals.length));
+    const d = inst.exports.clv_bytes_data(h);
+    const v = new Uint8Array(memory.buffer);
+    vals.forEach((x, k) => { v[d + k] = Number(x); });
+    wargs[at] = h;
+  }
   const r = f(...wargs);
   const view = new DataView(memory.buffer);
   const flat = r === undefined ? [] : Array.isArray(r) ? [...r] : [r];
@@ -197,6 +212,14 @@ function callOnce(fn, args) {
   if (ret[0] === "unit") text = flat.length === 0 ? "()" : `badunit(${flat})`;
   else if (ret[0] === "scalar") text = renderScalar(ret[1], takeScalar(ret[1], flat));
   else if (ret[0] === "tuple") text = `(${ret[1].map((e) => renderScalar(e[1], takeScalar(e[1], flat))).join(", ")})`;
+  else if (ret[0] === "bytes") {
+    const h = flat[0];
+    const n = Number(inst.exports.clv_bytes_len(h));
+    const d = inst.exports.clv_bytes_data(h);
+    const v = new Uint8Array(memory.buffer, d, n);
+    text = `x"${Array.from(v, (b) => b.toString(16).padStart(2, "0")).join("")}"`;
+    inst.exports.clv_drop(h);
+  }
   else text = renderArr(view, sret, elemOf(ret)[0], dimsOf(ret));
   for (const [name, at, elem, dims] of outs) text += ` ; ${name} = ${renderArr(view, at, elem, dims)}`;
   return text;

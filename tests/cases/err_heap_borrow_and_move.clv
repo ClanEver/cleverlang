@@ -1,0 +1,6 @@
+// one argument borrows `b` while another moves it
+fun h(a: &Bytes, b: Bytes): U64 = a.len + b.len
+fun f(): U64 {
+  val b = x"01"
+  h(b, b)
+}

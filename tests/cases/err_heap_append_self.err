@@ -1,0 +1,1 @@
+err_heap_append_self.clv:4:3: `append`: the source is `b` itself

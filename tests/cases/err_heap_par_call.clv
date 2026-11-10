@@ -1,0 +1,10 @@
+// nor through a call
+fun mk(x: U8): U64 {
+  val b = Bytes.zeros(x.toU64())
+  b.len
+}
+fun f(a: &mut Array<U8, 8>) {
+  par for (i, c in a.chunksExact(4)) {
+    c[0] = mk(c[1]).truncU8()
+  }
+}

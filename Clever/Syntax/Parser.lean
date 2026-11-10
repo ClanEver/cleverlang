@@ -453,6 +453,7 @@ partial def parsePrimary : P Expr := do
   let t ← peek
   match t.tok with
   | .intLit v suf _ => bump_; return .intLit t.pos v suf
+  | .bytesLit bs => bump_; return .bytesLit t.pos bs
   | .kw .true => bump_; return .boolLit t.pos true
   | .kw .false => bump_; return .boolLit t.pos false
   | .kw .null => bump_; return .null t.pos
@@ -480,6 +481,18 @@ partial def parsePrimary : P Expr := do
         let (_, m) ← expectIdent "a method name after `Vec<T, N>.`"
         return .vecCons t.pos lane lanes (some m) (← parseArgs)
       return .vecCons t.pos lane lanes none (← parseArgs)
+    if n == "Buf" && (← peekTok) == .lt then
+      -- `Buf<T>(..)` / `Buf<T>.method(..)` (SPEC-v3 §2.2); `Buf` is a reserved type name
+      bump_
+      let elem ← withNl true do
+        let e ← parseType
+        expectCloseAngle "`>` to close `Buf<T>`"
+        pure e
+      if (← peekTok) == .dot then
+        bump_
+        let (_, m) ← expectIdent "a method name after `Buf<T>.`"
+        return .bufCons t.pos elem (some m) (← parseArgs)
+      return .bufCons t.pos elem none (← parseArgs)
     if (← peekTok) == .lparen then
       let args ← parseArgs
       return .call t.pos n args
@@ -1038,6 +1051,29 @@ partial def parseDecl : P Decl := do
     let n ← peek
     unless n.tok == .kw .fun do failAt n.pos "`@hw(..)` must be followed by `fun`"
     return .func { (← parseFun t.pos false false) with hw := some name }
+  | .attr "limits" _ =>
+    -- `@limits(heap = N unit, stack = N unit)` (SPEC-v3 §2.1)
+    bump_
+    expect_ .lparen "`(` after `@limits`"
+    let mut heap : Option Nat := none
+    let mut stack : Option Nat := none
+    repeat
+      let (q, key) ← expectIdent "`heap` or `stack` in `@limits(..)`"
+      unless key == "heap" || key == "stack" do failAt q s!"`@limits` sets `heap` and `stack`, not `{key}`"
+      if (key == "heap" && heap.isSome) || (key == "stack" && stack.isSome) then
+        failAt q s!"`{key}` is set twice in `@limits`"
+      expect_ .assign s!"`=` after `{key}`"
+      let n ← peek
+      let .intLit v none _ := n.tok | failAt n.pos "expected a size such as `64 MiB`"
+      bump_
+      let (u, unit) ← expectIdent "a unit (`B`, `KiB` or `MiB`)"
+      let mult ← match unit with
+        | "B" => pure 1 | "KiB" => pure 1024 | "MiB" => pure (1024 * 1024)
+        | _ => failAt u s!"unknown unit `{unit}` (`B`, `KiB` or `MiB`)"
+      if key == "heap" then heap := some (v * mult) else stack := some (v * mult)
+      if (← peekTok) == .comma then bump_ else break
+    expect_ .rparen "`)` to close `@limits(..)`"
+    return .limits t.pos heap stack
   | .attr n _ => failAt t.pos s!"unknown attribute `@{n}`"
   | .ident "inline" =>
     -- `inline fun` (v1 §4.7); `inline` is otherwise an ordinary identifier

@@ -24,7 +24,7 @@ partial def cost (xs : List Inst) : Nat := xs.foldl (fun n i => n + match i with
 
 partial def writes (xs : List Inst) : List LocalId := xs.flatMap fun i => match i with
   | .bin d .. | .not d .. | .zext d .. | .trunc d .. | .sext d .. | .select d .. | .mov d ..
-  | .alloca d .. | .dataAddr d .. | .addr d .. | .load d .. | .vload d .. => [d]
+  | .alloca d .. | .dataAddr d .. | .addr d .. | .load d .. | .vload d .. | .halloc d .. => [d]
   | .call _ ds .. | .prim ds .. => ds
   | .block _ b | .loop _ b => writes b
   | .ite _ t e => writes t ++ writes e
@@ -59,6 +59,8 @@ partial def rename (id : LocalId → LocalId) (label : String → String)
   | .par f c n => .par f (op c) (op n)
   | .copyBytes a b n => .copyBytes (ad a) (ad b) (op n)
   | .fillBytes a b n => .fillBytes (ad a) (op b) (op n)
+  | .halloc d n a => .halloc (id d) (op n) a
+  | .hfree p => .hfree (op p)
   | .call k ds f vs => .call k (ds.map id) f (vs.map op)
   | .block l b => .block (label l) (rename id label b)
   | .loop l b => .loop (label l) (rename id label b)
@@ -528,6 +530,8 @@ partial def foldBody (f : Func) (xs : List Inst) : StateM Facts (List Inst) := d
     | .par g c n => emitted := [.par g (op c) (op n)]
     | .copyBytes a b n => emitted := [.copyBytes (ad a) (ad b) (op n)]
     | .fillBytes a b n => emitted := [.fillBytes (ad a) (op b) (op n)]
+    | .halloc d n a => emitted := [.halloc d (op n) a]; set (forget s [d])
+    | .hfree p => emitted := [.hfree (op p)]
     | .select d ty c a b =>
       let c := op c
       if let .imm _ n := c then
@@ -605,6 +609,8 @@ partial def reads (xs : List Inst) : List LocalId := xs.flatMap fun i =>
     | .memcpy a b _ => addrReads a ++ addrReads b
     | .copyBytes a b n => n :: addrReads a ++ addrReads b
     | .fillBytes a b n => b :: n :: addrReads a
+    | .halloc _ n _ => [n]
+    | .hfree p => [p]
     | .call _ _ _ vs | .ret vs | .prim _ _ vs => vs
     | .par _ c n => [c, n]
     | .ite c .. | .brIf c _ | .assume c _ => [c]
@@ -636,22 +642,29 @@ def prune (f : Func) : Func := Id.run do
   return { f with body }
 
 /-- Reject any use except exact fixed-offset scalar loads/stores into this buffer. -/
-partial def accesses (id size : Nat) (xs : List Inst) : Option (List (Nat × W)) := do
+partial def accesses (isPtr : Operand → Bool) (id size : Nat) (xs : List Inst) :
+    Option (List (Nat × W)) := do
   let mut out := []
   for i in xs do
     match i with
     | .alloca d .. => if d == id then pure ()
     | .load _ w a | .store w a _ =>
       if addrMentions id a then
+        -- a pointer slot (a heap handle, SPEC-v3 §2.4) stays in memory: a slot local has
+        -- a `bv` type
+        match i with
+        | .load d _ _ => if isPtr (.local d) then none
+        | .store _ _ v => if isPtr v then none
+        | _ => pure ()
         unless a.base == .local id && a.index.isNone &&
             a.offset % w.bytes == 0 && a.offset + w.bytes ≤ size do none
         out := (a.offset, w) :: out
       if let .store _ _ v := i then
         if mentions id v then none
-    | .block _ b | .loop _ b => out := out ++ (← accesses id size b)
+    | .block _ b | .loop _ b => out := out ++ (← accesses isPtr id size b)
     | .ite c t e =>
       if mentions id c then none
-      out := out ++ (← accesses id size t) ++ (← accesses id size e)
+      out := out ++ (← accesses isPtr id size t) ++ (← accesses isPtr id size e)
     | .bin _ _ _ a b => if mentions id a || mentions id b then none
     | .not _ _ a | .zext _ _ _ a | .trunc _ _ _ a | .sext _ _ _ a | .mov _ a =>
       if mentions id a then none
@@ -665,6 +678,8 @@ partial def accesses (id size : Nat) (xs : List Inst) : Option (List (Nat × W))
     | .copyBytes a b n =>
       if addrMentions id a || addrMentions id b || mentions id n then none
     | .fillBytes a b n => if addrMentions id a || mentions id b || mentions id n then none
+    | .halloc _ n _ => if mentions id n then none
+    | .hfree p => if mentions id p then none
     | .par _ c n => if mentions id c || mentions id n then none
     | .assume c _ => if mentions id c then none
     | .call _ _ _ vs | .ret vs | .prim _ _ vs => if vs.any (mentions id) then none
@@ -700,7 +715,10 @@ def promote (f : Func) : Func := Id.run do
   for i in f.body do
     if let .alloca id size _ := i then
       if size == 0 || size > 256 then continue
-      let some fields := accesses id size f.body | continue
+      let isPtr : Operand → Bool := fun
+        | .local x => (f.findLocal? x).any (·.ty == .ptr)
+        | _ => false
+      let some fields := accesses isPtr id size f.body | continue
       -- Different widths or partially overlapping accesses must stay in memory.
       if fields.any (fun (a, w) => fields.any fun (b, v) =>
           (a != b || w != v) && a < b + v.bytes && b < a + w.bytes) then continue

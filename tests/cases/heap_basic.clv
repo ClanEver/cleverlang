@@ -1,0 +1,140 @@
+// Growable byte buffers (SPEC-v3 §2): `Bytes` / `Buf<T>` values are owned, move on
+// assignment and calls, get a second reference only through `share()`, and are dropped at
+// the end of their scope. Writes after a `share()` copy first (copy-on-write).
+
+export fun build(n: U32): Bytes {
+  var b = Bytes()
+  for (i in 0u32 until n) {
+    b.push(i.truncU8())
+  }
+  b
+}
+
+export fun sum(n: U32): U64 {
+  val b = build(n)
+  var t = 0u64
+  for (i in 0u64 until b.len) {
+    t = t + b[i].toU64()
+  }
+  t
+}
+
+// write to one reference, read the other
+export fun cow(n: U32): U64 {
+  var b = build(n)
+  val c = b.share()
+  b[0] = 200u8
+  b.push(7u8)
+  c.len * 1000u64 + c[0].toU64() + b.len * 1000000u64 + b[0].toU64()
+}
+
+export fun literals(): U64 {
+  val b = x"0102ff"
+  val c = b"hi\n"
+  b.len + c.len + b[2].toU64() + c[2].toU64()
+}
+
+export fun words(n: U32): Bytes {
+  var b = Bytes.withCapacity(4u64)
+  for (i in 0u32 until n) { b.pushLe32(i) }
+  b.pushBe16(0x0102u16)
+  b
+}
+
+fun grow(b: &mut Buf<U8>, n: U32) {
+  for (i in 0u32 until n) { b.push((i + 1u32).truncU8()) }
+}
+
+fun viewLen(b: &Bytes): U64 = b.len
+
+fun consume(b: Bytes): U64 = b.len
+
+// a by-value argument moves; `&mut Buf<U8>` grows the caller's buffer
+export fun extend(x: Bytes, n: U32): Bytes {
+  var y = x
+  grow(y, n)
+  y
+}
+
+export fun lend(n: U32): U64 {
+  var b = Bytes()
+  grow(b, n)
+  val c = b.share()
+  val k = consume(c)
+  k * 100u64 + viewLen(b)
+}
+
+// a `&mut Bytes` view of an owned buffer makes it unique first
+fun zero(s: &mut Bytes) {
+  for (i in 0u64 until s.len) { s[i] = 0u8 }
+}
+
+export fun viewCow(n: U32): U64 {
+  var b = build(n)
+  val c = b.share()
+  zero(b)
+  var t = 0u64
+  for (i in 0u64 until c.len) { t = t + c[i].toU64() }
+  for (i in 0u64 until b.len) { t = t + b[i].toU64() * 1000u64 }
+  t
+}
+
+export fun edits(x: Bytes): Bytes {
+  var b = x
+  b.resize(6u64, 9u8)
+  b.truncate(4u64)
+  val c = b.toBuf()
+  b.append(c)
+  b.storeLe16(0u64, 0xbeefu16)
+  b
+}
+
+export fun clear(x: Bytes): U64 {
+  var b = x
+  b.clear()
+  b.push(5u8)
+  b.len
+}
+
+export fun zeros(n: U64): Bytes = Bytes.zeros(n)
+
+export fun loadWord(x: Bytes, off: U64): U32 = x.loadLe32(off)
+
+// early exits drop what is live
+export fun firstBig(n: U32, k: U8): U64 {
+  for (i in 0u32 until n) {
+    val b = build(i)
+    if (b.len > k.toU64()) {
+      return b.len
+    }
+  }
+  0u64
+}
+
+export fun breakOut(n: U32): U64 {
+  var t = 0u64
+  for (i in 0u32 until n) {
+    val b = build(i)
+    if (i == 3u32) {
+      break
+    }
+    t = t + b.len
+  }
+  t
+}
+
+export fun reassign(n: U32): U64 {
+  var b = build(n)
+  b = build(n + 1u32)
+  val c = b.share()
+  b = Bytes()
+  c.len + b.len
+}
+
+export fun words32(n: U32): U64 {
+  var b = Buf<U32>()
+  for (i in 0u32 until n) { b.push(i * 3u32) }
+  var t = 0u64
+  for (i in 0u64 until b.len) { t = t + b[i].toU64() }
+  t
+}

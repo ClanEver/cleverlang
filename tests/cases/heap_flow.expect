@@ -1,0 +1,54 @@
+>>> pick true 3
+3
+>>> pick false 3
+8
+>>> pick true 0
+0
+>>> pick false 0
+2
+>>> pick true 4048
+4048
+>>> pick false 4048
+trap: out of memory
+>>> loop 100 1000
+300000
+>>> loop 3 4048
+36432
+>>> loop 3 4049
+trap: out of memory
+>>> loop 0 0
+0
+>>> nestedReturn 5 900 2
+5402
+>>> nestedReturn 5 900 9
+900
+>>> nestedReturn 5 1300 0
+7800
+>>> nestedReturn 5 1400 0
+trap: out of memory
+>>> nestedReturn 3 2000 9
+2000
+>>> nestedReturn 3 2100 9
+trap: out of memory
+>>> nestedBreak 3 500 1
+4500
+>>> nestedBreak 3 500 0
+1500
+>>> nestedBreak 2 1950 5
+19500
+>>> nestedBreak 2 2000 5
+20000
+>>> contract 3
+9
+>>> contract 0
+trap: precondition failed
+>>> contract 4048
+9
+>>> contract 4049
+trap: out of memory
+>>> temps 1000 3000
+3000000
+>>> temps 2 4048
+8096
+>>> temps 2 4049
+trap: out of memory

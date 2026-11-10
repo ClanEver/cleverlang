@@ -1,0 +1,86 @@
+>>> zeros 0
+0
+>>> zeros 1
+1
+>>> zeros 976
+976
+>>> zeros 977
+trap: out of memory
+>>> zeros 1099511627776
+trap: out of memory
+>>> zeros 18446744073709551615
+trap: out of memory
+>>> pushes 0
+0
+>>> pushes 32
+32
+>>> pushes 33
+33
+>>> pushes 512
+512
+>>> pushes 513
+trap: out of memory
+>>> words 0
+0
+>>> words 4
+4
+>>> words 5
+5
+>>> words 64
+64
+>>> words 65
+trap: out of memory
+>>> shareThenWrite 1
+122
+>>> shareThenWrite 464
+122
+>>> shareThenWrite 465
+trap: out of memory
+>>> shareThenWrite 945
+trap: out of memory
+>>> movedOnOneBranch true 700 976
+1676
+>>> movedOnOneBranch true 700 977
+trap: out of memory
+>>> movedOnOneBranch false 700 224
+224
+>>> movedOnOneBranch false 700 225
+trap: out of memory
+>>> movedOnOneBranch false 0 976
+976
+>>> reassign 464 464
+464
+>>> reassign 465 465
+trap: out of memory
+>>> reassign 0 976
+976
+>>> reassign 976 0
+0
+>>> scopes 976 976
+3904
+>>> scopes 977 0
+trap: out of memory
+>>> scopes 0 977
+trap: out of memory
+>>> appendGrow 1
+2
+>>> appendGrow 16
+32
+>>> appendGrow 216
+432
+>>> appendGrow 217
+trap: out of memory
+>>> resizes 10 5
+5007
+>>> resizes 5 10
+10009
+>>> resizes 304 305
+305009
+>>> resizes 305 306
+trap: out of memory
+>>> resizes 600 300
+300007
+>>> resizes 0 0
+trap: overflow
+>>> resizes 976 976
+976007

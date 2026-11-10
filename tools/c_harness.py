@@ -203,12 +203,16 @@ def proto(s):
     for (_, mode, _), ty in zip(s.params, s.ptypes):
         if ty[0] == "scalar":
             ps.append(CTYPE[ty[1]])
+        elif ty[0] == "bytes":
+            ps.append("uint8_t *")
         else:
             ps.append("const uint8_t *" if mode == "&" else "uint8_t *")
             if ty[0] in ("slice", "rslice"):
                 ps.append("uint64_t")
     if s.rtype[0] == "scalar":
         ret = CTYPE[s.rtype[1]]
+    elif s.rtype[0] == "bytes":
+        ret = "uint8_t *"
     elif s.rtype[0] == "tuple":
         fields = " ".join(f"{CTYPE[e[1]]} r{k};" for k, e in enumerate(s.rtype[1]))
         pre = f"struct clvh_ret_{s.name} {{ {fields} }};\n"
@@ -231,6 +235,14 @@ def call_code(s):
         if ty[0] == "scalar":
             out.append(f"    clvh_u128 clvh_a{i}; if (!clvh_parse(argv[{i}], {bits_of(ty[1])}, &clvh_a{i})) {bad}")
             args.append(f"({CTYPE[ty[1]]})clvh_a{i}")
+            continue
+        if ty[0] == "bytes":
+            # an owned Bytes (SPEC-v3 §2.4): made by the module, filled, ownership passes
+            out.append(f"    uint8_t *clvh_p{i}; size_t clvh_n{i}; "
+                       f"if (!clvh_parse_list(argv[{i}], 8, &clvh_p{i}, &clvh_n{i})) {bad}")
+            out.append(f"    uint8_t *clvh_h{i} = clv_bytes_new((uint64_t)clvh_n{i}); "
+                       f"if (clvh_n{i}) memcpy(clv_bytes_data(clvh_h{i}), clvh_p{i}, clvh_n{i});")
+            args.append(f"clvh_h{i}")
             continue
         elem, total = sig.elem_of(ty)
         out.append(f"    uint8_t *clvh_p{i}; size_t clvh_n{i}; "
@@ -262,6 +274,12 @@ def call_code(s):
         out.append(f"    {{ clvh_u128 clvh_r = (clvh_u128){call}; uint8_t clvh_rb[16]; "
                    f"for (int clvh_j = 0; clvh_j < 16; clvh_j++) clvh_rb[clvh_j] = (uint8_t)(clvh_r >> (8 * clvh_j)); "
                    f"clvh_o = clvh_render_val(clvh_o, clvh_rb, {b}); }}")
+    elif s.rtype[0] == "bytes":
+        # rendered `x"0a0b"` like `clever run`; the host drops what it received
+        out.append(f"    {{ uint8_t *clvh_r = {call}; uint64_t clvh_rn = clv_bytes_len(clvh_r); "
+                   f"const uint8_t *clvh_rd = clv_bytes_data(clvh_r); *clvh_o++ = 'x'; *clvh_o++ = '\"'; "
+                   f"for (uint64_t clvh_j = 0; clvh_j < clvh_rn; clvh_j++) clvh_o += sprintf(clvh_o, \"%02x\", clvh_rd[clvh_j]); "
+                   f"*clvh_o++ = '\"'; *clvh_o = 0; clv_drop(clvh_r); }}")
     elif s.rtype[0] == "tuple":
         out.append(f"    {{ struct clvh_ret_{s.name} clvh_r = {call}; uint8_t clvh_rb[16]; clvh_u128 clvh_v; *clvh_o++ = '(';")
         for k, e in enumerate(s.rtype[1]):
@@ -280,6 +298,9 @@ def call_code(s):
 def generate(exports, externs, bench=False):
     """exports: native export Sigs to make callable; externs: extern Sigs to stub."""
     out = [PRELUDE, LISTS]
+    if any(t == ("bytes",) for s in exports for t in s.ptypes + [s.rtype]):
+        out.append("uint8_t *clv_bytes_new(uint64_t); uint8_t *clv_bytes_data(uint8_t *); "
+                   "uint64_t clv_bytes_len(uint8_t *); void clv_drop(uint8_t *);")
     for s in exports:
         out.append(proto(s))
     for s in externs:

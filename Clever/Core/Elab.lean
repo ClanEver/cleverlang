@@ -165,6 +165,10 @@ partial def exprText : Syntax.Expr → String
   | .unwrap _ e => s!"{exprText e}!!"
   | .isE _ e neg q => s!"{exprText e} {if neg then "!is" else "is"} {q}"
   | .whenS .. => "when (..) { .. }"
+  | .bytesLit _ bs => "x\"" ++ String.join (bs.map fun b =>
+      let d (k : Nat) : Char := "0123456789abcdef".toList.getD k '0'
+      String.ofList [d (b / 16), d (b % 16)]) ++ "\""
+  | .bufCons .. => "Buf<..>(..)"
 
 /-- The conjuncts of a top-level `&&` chain, left to right (`requires a && b` is two
 clauses, SPEC-v1 §6.1). -/
@@ -1131,6 +1135,12 @@ def checkTyUse (p : Pos) (u : TyUse) (t : Ty) : ElabM Unit := do
   | .array e _ =>
     if tyHasVec e then
       unless u == .localVar && e.isVec do throwAt p vecMsg
+  | .buf _ =>
+    match u with
+    | .field => throwAt p "not implemented yet: heap values in records"
+    | .constTy => throwAt p "not implemented yet: heap constants (write the literal `b\"..\"` where it is used)"
+    | .lawParam => throwAt p "not implemented yet: heap values as law parameters"
+    | _ => pure ()
   | _ => pure ()
 
 def expectTy (p : Pos) (exp : Option Ty) (t : Ty) : ElabM Unit :=
@@ -1302,7 +1312,9 @@ partial def resolveTyL : Syntax.TypeExpr → ElabM (Ty × Labels)
     match Ty.builtin? n with
     | some t => pure (t, .pub)
     | none =>
-      if n == "Bytes" then return (.slice .u8, .pub)
+      -- `Bytes` in value position is `Buf<U8>` (SPEC-v3 §2.2); `&Bytes` parameters keep
+      -- their v1 meaning (`resolveTyAt`)
+      if n == "Bytes" then return (.buf .u8, .pub)
       match ← findDecl? n with
       | some (.data _) => pure (.record n, .pub)
       | some (.enum _) =>
@@ -1313,10 +1325,12 @@ partial def resolveTyL : Syntax.TypeExpr → ElabM (Ty × Labels)
         if n == "Array" then throwAt p "`Array` needs an element type and a length: `Array<T, N>`"
         else if n == "Slice" || n == "Secret" then throwAt p s!"`{n}` needs a type argument: `{n}<T>`"
         else if n == "Vec" then throwAt p "`Vec` needs a lane type and a lane count: `Vec<T, N>`"
+        else if n == "Buf" then throwAt p "`Buf` needs an element type: `Buf<T>`"
         else throwAt p s!"unknown type `{n}`"
   | .array _ el len => do
     let (t, l) ← resolveTyL el
     if t.isSlice then throwAt el.pos sliceMsg
+    if t.isHeap then throwAt el.pos "not implemented yet: heap values in arrays"
     if t.isTuple then throwAt el.pos "an array element cannot be a tuple"
     let n ← resolveLen len
     pure (.array t n, if l == .pub then .pub else .elems l)
@@ -1343,6 +1357,14 @@ partial def resolveTyL : Syntax.TypeExpr → ElabM (Ty × Labels)
         throwAt p s!"`Vec<{t}, {k}>`: the lane type must be U8..U64 and the vector 128, 256 or 512 bits wide"
       pure (.vec w k, .pub)
     | _ => throwAt p s!"`Vec<T, N>` needs T in U8, U16, U32 or U64, found {t}"
+  | .app p "Buf" [a] => do
+    -- SPEC-v3 §2.2; this stage (B1) takes scalar elements
+    let (t, l) ← resolveTyL a
+    if l != .pub then
+      throwAt p "not implemented yet: `Secret` elements in `Buf<T>` (a Buf's elements are public)"
+    unless t.isBool || t.isInt do
+      throwAt p s!"not implemented yet: `Buf<{t}>` (elements of type Bool, U8..U128 or I8..I128)"
+    pure (.buf t, .pub)
   | .app p "Secret" [a] => do
     let (t, l) ← resolveTyL a
     if l != .pub then throwAt p "`Secret<Secret<T>>`: a type is labelled once"
@@ -1367,7 +1389,7 @@ partial def resolveTyL : Syntax.TypeExpr → ElabM (Ty × Labels)
   | .app p n args =>
     if n == "Option" || n == "Result" then
       throwAt p s!"`{n}` takes {if n == "Option" then "one type argument" else "two type arguments"}"
-    else if n == "Slice" || n == "Secret" then throwAt p s!"`{n}` takes one type argument: `{n}<T>`"
+    else if n == "Slice" || n == "Secret" || n == "Buf" then throwAt p s!"`{n}` takes one type argument: `{n}<T>`"
     else if n == "Vec" then throwAt p "`Vec` takes a lane type and a lane count: `Vec<T, N>`"
     else throwAt p s!"`{n}` does not take type arguments ({args.length} given)"
   | .intArg p _ => throwAt p "expected a type, found an integer"
@@ -1387,6 +1409,8 @@ partial def resolveTy (te : Syntax.TypeExpr) : ElabM Ty := do pure (← resolveT
 
 /-- Resolve a type written at use `u` (`checkTyUse`). -/
 partial def resolveTyAt (u : TyUse) (te : Syntax.TypeExpr) : ElabM (Ty × Labels) := do
+  -- `&Bytes` / `&mut Bytes` keep their v1 meaning, a byte view (SPEC-v3 §2.2)
+  if let (.paramRef _, .named _ "Bytes") := (u, te) then return (.slice .u8, .pub)
   let (t, l) ← resolveTyL te
   checkTyUse te.pos u t
   pure (t, l)
@@ -1758,6 +1782,19 @@ partial def elabExprCore (e : Syntax.Expr) (exp : Option Ty) : ElabM Expr := do
   | .whenE p arms el => elabWhen p arms el exp
   | .block p ss => elabBlock p ss exp
   | .arrayLit p es => elabArrayLit p es exp
+  | .bytesLit p bs => do
+    expectTy p exp (.buf .u8)
+    pure (.sliceOp (.buf .u8) p (.bufLit bs) [] [] false)
+  | .bufCons p elem m args => do
+    let (t, _) ← resolveTyL (.app p "Buf" [elem])
+    let .buf et := t | throwAt p "internal error: Buf type"
+    match m with
+    | none =>
+      unless args.isEmpty do
+        throwAt p "`Buf<T>()` takes no arguments; use `Buf<T>.zeros(n)` or `Buf<T>.withCapacity(n)`"
+      expectTy p exp t
+      pure (.sliceOp t p .bufNew [] [] false)
+    | some m => elabBufStatic p et m args exp
   | .arrayRepeat p el cnt => do
     let n ← resolveLen cnt
     let et ← match exp with
@@ -1794,6 +1831,12 @@ partial def elabIdent (p : Pos) (n : String) (exp : Option Ty) : ElabM Expr := d
   match ← lookupLocal? n with
   | some l =>
     if l.ty.isSlice then throwAt p sliceMsg
+    if l.ty.isHeap then
+      -- reading a heap variable as a value moves it (SPEC-v3 §2.3)
+      if l.mode != .own then
+        throwAt p s!"cannot move `{n}` out of a borrowed parameter; write `{n}.share()` for a second reference"
+      if (← get).f.ctx == .contract then
+        throwAt p s!"a contract clause cannot move `{n}`; read it (`{n}.len`, `{n}[i]`) instead"
     if let (some .unwrapped, some t) := ((← get).f.narrow.lookup l.uname, l.ty.option?) then
       -- smart cast after `x != null` (SPEC-v3 §1.2): `x` is its payload, unless a `T?` is
       -- expected
@@ -2087,6 +2130,12 @@ partial def elabCall (p : Pos) (f : String) (args : List Syntax.Arg) (exp : Opti
     if pl.ty.isSlice then throwAt p sliceMsg
     expectTy p exp pl.ty
     return placeExpr pl
+  if f == "Bytes" && (← findDecl? f).isNone then
+    -- `Bytes()`: empty, no allocation (SPEC-v3 §2.2)
+    unless args.isEmpty do
+      throwAt p "`Bytes()` takes no arguments; use `Bytes.zeros(n)` or `Bytes.withCapacity(n)`"
+    expectTy p exp (.buf .u8)
+    return .sliceOp (.buf .u8) p .bufNew [] [] false
   if let some op := Intrinsic.ofName? f then return ← elabIntrinsic p op args exp
   if Prim.names.contains f then
     if args.any (·.name.isSome) then throwAt p s!"`{f}` takes positional arguments"
@@ -2144,7 +2193,10 @@ partial def elabCallArg (fname : String) (prm : Param) (a : Syntax.Arg) : ElabM 
       let (pl, _) ← elabBorrow v prm.ty
       pure (.ref pl)
     else
-      if prm.ty.isSlice then
+      if let .slice et := prm.ty then
+        -- a heap temporary lent as a view (SPEC-v3 §2.3): made, lent, dropped after the call
+        let e ← elabExpr v none
+        if e.ty == .buf et then return .refTemp e
         throwAt v.pos s!"argument for slice parameter `{prm.name}` of `{fname}` must be a place (a variable, a parameter, or `X.sub(..)`)"
       pure (.refTemp (← elabExpr v (some prm.ty)))
   | .refMut =>
@@ -2172,7 +2224,7 @@ partial def isPlaceSyntax : Syntax.Expr → ElabM Bool
     -- `X.len` of a slice or array place is a value, not a place
     let bt ← tryCatch (do pure (some (← elabPlaceExpr b).1.ty)) (fun _ => pure none)
     pure (match bt with
-      | some (.slice _) | some (.array ..) => false
+      | some (.slice _) | some (.array ..) | some (.buf _) => false
       | _ => true)
   | .methodCall _ r "sub" _ => isPlaceSyntax r
   | .methodCall _ r m _ => if m.startsWith "records<" then isPlaceSyntax r else pure false
@@ -2182,7 +2234,7 @@ partial def isPlaceSyntax : Syntax.Expr → ElabM Bool
 
 /-- Does the syntactic place go through a slice (a slice parameter or a `sub`)? -/
 partial def viaSliceSyntax : Syntax.Expr → ElabM Bool
-  | .ident _ n => do pure ((← lookupLocal? n).any (·.ty.isSlice))
+  | .ident _ n => do pure ((← lookupLocal? n).any fun l => l.ty.isSlice || l.ty.isBuf)
   | .index _ b _ | .field _ b _ => viaSliceSyntax b
   | .methodCall _ r "sub" _ => isPlaceSyntax r
   | .methodCall _ r m _ => if m.startsWith "records<" then isPlaceSyntax r else pure false
@@ -2210,7 +2262,7 @@ partial def elabLen (p : Pos) (r : Syntax.Expr) (exp : Option Ty) : ElabM (Optio
   unless ← isPlaceSyntax r do return none
   let (pl, _) ← elabPlaceExpr r
   match pl.ty with
-  | .slice _ =>
+  | .slice _ | .buf _ =>
     expectTy p exp .u64
     pure (some (.sliceOp .u64 p .len [pl] [] false))
   | .array _ n =>
@@ -2312,6 +2364,8 @@ partial def elabBorrow (v : Syntax.Expr) (want : Ty) : ElabM (Place × Option Lo
     | _, _ => elabPlaceExpr v
   let ok := pl.ty == want || match want, pl.ty with
     | .slice e, .array e' _ => e == e'
+    -- an owned `Buf` is a place of its elements (SPEC-v3 §2.2)
+    | .slice e, .buf e' => e == e'
     | _, _ => false
   unless ok do throwAt v.pos s!"type mismatch: expected {want}, found {pl.ty}"
   pure (pl, k)
@@ -2330,7 +2384,7 @@ partial def elabPlaceExpr : Syntax.Expr → ElabM (Place × Option LocalKind)
     | .array et len =>
       let i' ← elabIndex i
       pure (.index et p b' i' (← needCheck i' len), k)
-    | .slice et =>
+    | .slice et | .buf et =>
       -- the length is a run-time value: always checked here (Flow removes what it can prove)
       let i' ← elabIndex i
       pure (.index et p b' i' true, k)
@@ -2495,6 +2549,108 @@ partial def elabPrimOn (p : Pos) (name : String) (args : List Expr) (exp : Optio
     ElabM Expr :=
   elabPrimMixed p name .call (args.map .inr) exp
 
+-- #### `Buf<T>` and `Bytes` (SPEC-v3 §2.2, owner `bytes`)
+
+/-- `Buf<T>.withCapacity(n)`, `Buf<T>.zeros(n)` (and `Bytes.…`). -/
+partial def elabBufStatic (p : Pos) (et : Ty) (m : String) (args : List Syntax.Arg)
+    (exp : Option Ty) : ElabM Expr := do
+  let bt := Ty.buf et
+  match m, args.map (·.value) with
+  | "withCapacity", [n] =>
+    let n' ← elabExpr n (some .u64)
+    expectTy p exp bt
+    pure (.sliceOp bt p .bufWithCap [] [n'] false)
+  | "zeros", [n] =>
+    let n' ← elabExpr n (some .u64)
+    expectTy p exp bt
+    pure (.sliceOp bt p .bufZeros [] [n'] false)
+  | _, _ =>
+    throwAt p s!"unknown constructor `{bt}.{m}`: `{bt}()`, `{bt}.withCapacity(n)` and `{bt}.zeros(n)` exist"
+
+/-- `pushLe32` ↦ `(false, w32)`, `pushBe128` ↦ `(true, w128)`. -/
+partial def bufPushInt? (m : String) : Option (Bool × Width) :=
+  [Width.w16, .w32, .w64, .w128].findSome? fun w =>
+    if m == s!"pushLe{w.bits}" then some (false, w)
+    else if m == s!"pushBe{w.bits}" then some (true, w) else none
+
+/-- The methods of a `Buf` place (`push`, `append`, `resize`, `truncate`, `clear`, `share`,
+`pushLe…`/`pushBe…`) and `toBuf()` of a slice or array place; `none`: not one of them. -/
+partial def elabBufMethod (p : Pos) (recv : Syntax.Expr) (m : String) (args : List Syntax.Arg)
+    (exp : Option Ty) : ElabM (Option Expr) := do
+  let names := ["push", "append", "resize", "truncate", "clear", "share", "toBuf"]
+  unless names.contains m || (bufPushInt? m).isSome do return none
+  let vals := args.map (·.value)
+  if m == "toBuf" then
+    unless ← isPlaceSyntax recv do
+      throwAt p "`toBuf()` copies a slice or array place (a variable, a parameter, or `X.sub(..)`)"
+    let (pl, _) ← elabPlaceExpr recv
+    let some et := pl.elemTy? | throwAt p s!"`toBuf()` needs a slice or an array, found {pl.ty}"
+    unless et.isBool || et.isInt do
+      throwAt p s!"not implemented yet: `toBuf()` of elements of type {et}"
+    unless vals.isEmpty do throwAt p "`toBuf` takes no arguments"
+    expectTy p exp (.buf et)
+    return some (.sliceOp (.buf et) p .bufOfSlice [pl] [] false)
+  unless ← isPlaceSyntax recv do
+    throwAt p s!"`{m}` needs a Buf variable or parameter"
+  let (pl, k) ← elabPlaceExpr recv
+  let .buf et := pl.ty
+    | if pl.ty == .slice .u8 && m != "share" then
+        throwAt p s!"cannot grow `{syntaxRoot recv}` with `{m}`: `&mut Bytes` is a byte view of fixed length; declare the parameter `&mut Buf<U8>` to grow it"
+      else throwAt p s!"`{m}` needs a Buf (`Bytes`, `Buf<T>`), found {pl.ty}"
+  unless pl matches .var .. do
+    throwAt p s!"`{m}` needs a whole Buf variable or parameter"
+  let needWritable : ElabM Unit :=
+    match k with
+    | some .var | some (.param .refMut) => pure ()
+    | k => throwAt p s!"cannot change `{syntaxRoot recv}` with `{m}`: it is {describeKind k}"
+  let arity (n : Nat) (form : String) : ElabM Unit :=
+    unless vals.length == n do throwAt p s!"`{m}` takes {n} argument{if n == 1 then "" else "s"}: `{form}`"
+  match m with
+  | "share" =>
+    arity 0 "b.share()"
+    expectTy p exp pl.ty
+    pure (some (.sliceOp pl.ty p .bufShare [pl] [] false))
+  | "push" =>
+    needWritable; arity 1 "b.push(v)"
+    let v' ← elabExpr (vals.headD default) (some et)
+    expectTy p exp .unit
+    pure (some (.sliceOp .unit p .bufPush [pl] [v'] false))
+  | "append" =>
+    needWritable; arity 1 "b.append(s)"
+    let src := vals.headD default
+    unless ← isPlaceSyntax src do
+      throwAt src.pos "`append` copies from a slice, array or Buf place (a variable, a parameter, or `X.sub(..)`)"
+    let (sp, _) ← elabPlaceExpr src
+    let some st := sp.elemTy? | throwAt src.pos s!"`append` needs a slice, an array or a Buf, found {sp.ty}"
+    unless st == et do
+      throwAt src.pos s!"type mismatch: `append` adds elements of type {et}, the source has {st}"
+    if sp.root == pl.root then
+      throwAt p s!"`append`: the source is `{displayName pl.root}` itself; append a `share()` of it (`val c = {displayName pl.root}.share()`) or a copy"
+    expectTy p exp .unit
+    pure (some (.sliceOp .unit p .bufAppend [pl, sp] [] false))
+  | "resize" =>
+    needWritable; arity 2 "b.resize(n, fill)"
+    let n' ← elabExpr (vals.headD default) (some .u64)
+    let f' ← elabExpr (vals.getD 1 default) (some et)
+    expectTy p exp .unit
+    pure (some (.sliceOp .unit p .bufResize [pl] [n', f'] false))
+  | "truncate" =>
+    needWritable; arity 1 "b.truncate(n)"
+    let n' ← elabExpr (vals.headD default) (some .u64)
+    expectTy p exp .unit
+    pure (some (.sliceOp .unit p .bufTruncate [pl] [n'] false))
+  | "clear" =>
+    needWritable; arity 0 "b.clear()"
+    expectTy p exp .unit
+    pure (some (.sliceOp .unit p .bufTruncate [pl] [.lit .u64 0] false))
+  | _ =>
+    let some (be, w) := bufPushInt? m | throwAt p s!"unknown method `{m}`"
+    needWritable; arity 1 s!"b.{m}(v)"
+    unless et == .u8 do throwAt p s!"`{m}` needs a byte buffer (`Bytes`), found {pl.ty}"
+    let v' ← elabExpr (vals.headD default) (some (.uint w))
+    expectTy p exp .unit
+    pure (some (.sliceOp .unit p (.bufPushInt w be) [pl] [v'] false))
+
 /-- The slice methods of v1 §3.1 (`none`: `m` is not one of them). -/
 partial def elabSliceMethod (p : Pos) (recv : Syntax.Expr) (m : String)
     (args : List Syntax.Arg) (exp : Option Ty) : ElabM (Option Expr) := do
@@ -2621,6 +2777,10 @@ partial def elabVecStore (p : Pos) (recv : Syntax.Expr) (m : String) (args : Lis
 partial def elabMethod (p : Pos) (recv : Syntax.Expr) (m : String) (args : List Syntax.Arg)
     (exp : Option Ty) : ElabM Expr := do
   if m == "copy" then return ← elabCopy p recv args exp
+  if let .ident _ "Bytes" := recv then
+    if (← lookupLocal? "Bytes").isNone && (← findDecl? "Bytes").isNone then
+      return ← elabBufStatic p .u8 m args exp
+  if let some e ← elabBufMethod p recv m args exp then return e
   if let some e ← elabEnumMember? p recv m (some args) exp then return e
   if ["isSome", "isNull", "isOk", "isErr", "ok", "unwrapOr"].contains m then
     let r' ← elabExpr recv none
@@ -3228,7 +3388,7 @@ partial def elabLValue : Syntax.LValue → ElabM Place
     | .array et len =>
       let i' ← elabIndex i
       pure (.index et p b' i' (← needCheck i' len))
-    | .slice et =>
+    | .slice et | .buf et =>
       let i' ← elabIndex i
       pure (.index et p b' i' true)
     | t => throwAt p s!"cannot index a value of type {t}"
@@ -3547,8 +3707,18 @@ def elabProgram (prog : Syntax.Program) : Except String Program := do
       | .ok fs => pure fs
       | .error e => throw e
     modify fun s => { s with funcs := s.funcs.map fun f => (checked.find? (·.name == f.name)).getD f }
+    -- `@limits` (SPEC-v3 §2.5): the heap limit; stack check points are not built yet
+    let mut heapLimit : Option Nat := none
+    for d in prog.decls do
+      if let .limits p h st := d then
+        if st.isSome then throwAt p "not implemented yet: `@limits(stack = ..)` (SPEC-v3 §2.5)"
+        if let some h := h then
+          unless 0 < h && h < 2 ^ 40 do
+            throwAt p s!"the heap limit must be at least 1 B and below 1 TiB, got {h} B"
+          heapLimit := some h
     let s ← get
     pure {
+      heapLimit
       consts := prog.decls.flatMap fun d => match d with
         | .const c => (s.consts.find? (·.name == c.name)).toList | _ => []
       datas := prog.decls.flatMap fun d => match d with

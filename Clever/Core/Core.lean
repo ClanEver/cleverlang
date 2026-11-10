@@ -306,11 +306,57 @@ inductive SliceOp where
   each view's bounds check precedes it. Elab inserts it right before a call (or `copyFrom`)
   that borrows both views; `checked = false` when it was proved never to fire. -/
   | disjoint
+  -- The `Buf<T>` operations of SPEC-v3 §2.2 (owner `bytes`). A `Buf` place is a variable
+  -- of type `buf e` (a local, or a `&`/`&mut Buf<T>` parameter); it is also a slice place
+  -- of its elements (`Place.index`, `sub`, the slice operations above, slice arguments).
+  -- The result type of the constructors and of `bufShare` / `bufOfSlice` is `buf e`; the
+  -- others are `unit`. Arguments are evaluated first, then the buffer's handle is read; an
+  -- operation that writes makes the buffer unique first (copy-on-write) and may grow it
+  -- (§2.4).
+  /-- `Buf<T>()`, `Bytes()`: places `[]`, args `[]`. Allocates nothing (§2.4). -/
+  | bufNew
+  /-- `Buf<T>.withCapacity(n)`: args `[n : U64]`; allocates exactly `n` elements. -/
+  | bufWithCap
+  /-- `Bytes.zeros(n)` (and `Buf<T>.zeros(n)`): args `[n : U64]`; `n` zero elements, capacity
+  exactly `n`. -/
+  | bufZeros
+  /-- `b"text"` / `x"0a0b"`: an immortal static `Bytes` (§2.3), the bytes as numbers. -/
+  | bufLit (bytes : List Nat)
+  /-- `b.share()`: places `[b]`; a second reference (rc + 1). -/
+  | bufShare
+  /-- `b.push(v)`: places `[b]`, args `[v]`. -/
+  | bufPush
+  /-- `b.pushLe<w>(v)` / `pushBe<w>` (bytes only): places `[b]`, args `[v : uint w]`. -/
+  | bufPushInt (w : Width) (bigEndian : Bool)
+  /-- `b.append(s)`: places `[b, s]`, `s` a slice place of the element type with another
+  root. -/
+  | bufAppend
+  /-- `b.resize(n, fill)`: places `[b]`, args `[n : U64, fill]`. -/
+  | bufResize
+  /-- `b.truncate(n)` (`b.clear()` is `truncate(0)`): places `[b]`, args `[n : U64]`; the
+  length becomes `min(n, len)`. -/
+  | bufTruncate
+  /-- `s.toBuf()`: places `[s]`, a slice or array place; a new `Buf` with a copy of its
+  elements (capacity exactly the length). -/
+  | bufOfSlice
   deriving Repr, BEq, Inhabited
 
 /-- Does the operation write its first place? -/
 def SliceOp.writes : SliceOp → Bool
   | .store .. | .copyFrom | .fill | .vstore .. => true
+  | .bufPush | .bufPushInt .. | .bufAppend | .bufResize | .bufTruncate => true
+  | _ => false
+
+/-- A `Buf` operation (SPEC-v3 §2.2)? -/
+def SliceOp.isBuf : SliceOp → Bool
+  | .bufNew | .bufWithCap | .bufZeros | .bufLit _ | .bufShare | .bufPush | .bufPushInt ..
+  | .bufAppend | .bufResize | .bufTruncate | .bufOfSlice => true
+  | _ => false
+
+/-- Does the operation allocate heap memory (or may it, when it grows)? -/
+def SliceOp.allocates : SliceOp → Bool
+  | .bufWithCap | .bufZeros | .bufPush | .bufPushInt .. | .bufAppend | .bufResize
+  | .bufTruncate | .bufOfSlice => true
   | _ => false
 
 mutual
@@ -529,12 +575,13 @@ def Place.elemTy? (p : Place) : Option Ty :=
   match p.ty with
   | .slice e => some e
   | .array e _ => some e
+  | .buf e => some e
   | _ => none
 
 /-- Does the place's path go through a slice (a slice variable or a `sub`)? Such a place
 has no `Expr` form other than `Expr.ofPlace`. -/
 def Place.viaSlice : Place → Bool
-  | .var t .. => t.isSlice
+  | .var t .. => t.isSlice || t.isBuf
   | .const .. => false
   | .sub .. | .records .. => true
   | .index _ _ b _ _ | .field _ b _ _ _ => b.viaSlice
@@ -659,6 +706,8 @@ structure Program where
   `C$ct` whose body is its initializer; the Lean model checks them (`#guard`). Not part of
   the compiled program. -/
   ctFuncs : List (String × Func) := []
+  /-- The heap limit of `@limits(heap = ..)` in bytes (SPEC-v3 §2.5); `none`: the default. -/
+  heapLimit : Option Nat := none
   deriving Repr, BEq, Inhabited
 
 namespace Program

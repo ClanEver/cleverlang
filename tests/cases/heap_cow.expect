@@ -1,0 +1,54 @@
+>>> viaSliceParam 4
+10000
+>>> viaSliceParam 0
+0
+>>> viaSliceParam 40
+820000
+>>> viaSubView 5
+15006
+>>> viaSubView 2
+3003
+>>> viaSubView 1
+trap: overflow
+>>> viaElement 3
+6007
+>>> viaElement 0
+trap: index out of bounds
+>>> viaElement 255
+32672641
+>>> viaHandle 3
+6207
+>>> viaHandle 0
+201
+>>> viaHandle 32
+528729
+>>> viaCalleeShare 3
+6082082
+>>> viaCalleeShare 1
+1077077
+>>> viaCalleeShare 0
+trap: index out of bounds
+>>> viaStore 4
+10025
+>>> viaStore 1
+trap: index out of bounds
+>>> viaCopyFrom 4
+10000
+>>> viaCopyFrom 0
+0
+>>> viaChunks 4
+10006
+>>> viaChunks 5
+15011
+>>> viaChunks 0
+0
+>>> viaTruncate 4
+4001
+>>> viaTruncate 0
+0
+>>> viaTruncate 1
+1001
+>>> literalShares 1000000
+3294197
+>>> literalShares 0
+294197

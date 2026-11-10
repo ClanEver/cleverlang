@@ -1,0 +1,672 @@
+"""Expected outputs of the `bytes` cases of SPEC-v3 §2: growable buffers (`Buf<T>`,
+`Bytes`), copy-on-write, moves and drops, and the heap limit. Loaded by
+tools/gen_case_expects.py, which calls `register`.
+
+The heap model below reimplements the rules of SPEC-v3 §2.4 independently of the compiler
+(`Clever/Flow/Heap.lean` is the code under test): a block of `s` bytes costs
+`alignUp(s, 16) + 16` against the limit; every block has a 32-byte header and holds
+`cap` elements of `esz` bytes; `alloc(0, _)` is the shared immortal empty block;
+`reserve(b, need)` is `b` itself when it is unique and big enough (or when it is empty and
+nothing is needed), else a new block of capacity `cap` (a copy for uniqueness) or
+`max(need, 2·cap, ⌈32/esz⌉)` (growth), the elements copied, then the old one dropped;
+`drop` frees a unique block and decrements a shared one; immortal blocks are never
+counted. Each model mirrors the Clever source operation by operation: arguments before the
+operation, a reassigned value made before the old one is dropped, the values of a scope
+dropped at its end in reverse order, a moved value never dropped by its old owner.
+Nothing here is derived from `clever run`.
+"""
+
+OOM = "out of memory"
+
+
+def register(m):
+    Trap = m.Trap
+    CASE = m.CASE
+
+    class Heap:
+        def __init__(self, limit=64 << 20):
+            self.limit, self.used = limit, 0
+
+        @staticmethod
+        def cost(s):
+            return (s + 15) // 16 * 16 + 16
+
+        def halloc(self, size):
+            if self.used + self.cost(size) > self.limit:
+                raise Trap(OOM)
+            self.used += self.cost(size)
+
+        def hfree(self, size):
+            self.used -= self.cost(size)
+
+    class Block:
+        def __init__(self, cap, data, esz, immortal=False):
+            self.rc, self.cap, self.data, self.esz, self.immortal = 1, cap, data, esz, immortal
+
+    def empty(esz):
+        return Block(0, [], esz, immortal=True)
+
+    def lit(bs):
+        return Block(len(bs), list(bs), 1, immortal=True)
+
+    def alloc(H, cap, length, esz):
+        if cap == 0:
+            return empty(esz)
+        if cap >= 1 << 40:
+            raise Trap(OOM)
+        H.halloc(32 + cap * esz)
+        return Block(cap, [0] * length, esz)
+
+    def drop(H, b):
+        if b is None or b.immortal:
+            return
+        if b.rc == 1:
+            H.hfree(32 + b.cap * b.esz)
+            b.rc = 0
+        else:
+            b.rc -= 1
+
+    def share(b):
+        if not b.immortal:
+            b.rc += 1
+        return b
+
+    def reserve(H, b, need):
+        if not b.immortal and b.rc == 1 and need <= b.cap:
+            return b
+        if len(b.data) == 0 and need == 0:
+            return b
+        if need <= b.cap:
+            cap = b.cap
+        else:
+            cap = max(need, 2 * b.cap, (32 + b.esz - 1) // b.esz)
+        n = alloc(H, cap, 0, b.esz)
+        n.data = list(b.data)
+        drop(H, b)
+        return n
+
+    class Var:
+        """A variable holding a heap value (its cell)."""
+
+        def __init__(self, b):
+            self.b = b
+
+        def move(self):
+            b, self.b = self.b, None
+            return b
+
+    def push(H, v, x):
+        b = reserve(H, v.b, len(v.b.data) + 1)
+        b.data.append(x)
+        v.b = b
+
+    def push_le(H, v, x, k):
+        b = reserve(H, v.b, len(v.b.data) + k)
+        b.data += [(x >> (8 * i)) & 0xFF for i in range(k)]
+        v.b = b
+
+    def push_be(H, v, x, k):
+        b = reserve(H, v.b, len(v.b.data) + k)
+        b.data += [(x >> (8 * (k - 1 - i))) & 0xFF for i in range(k)]
+        v.b = b
+
+    def unique(H, v):
+        """A writable view: copy-on-write."""
+        v.b = reserve(H, v.b, len(v.b.data))
+        return v.b
+
+    def append(H, v, src):
+        b = reserve(H, v.b, len(v.b.data) + len(src))
+        b.data += list(src)
+        v.b = b
+
+    def resize(H, v, n, fill):
+        k = len(v.b.data)
+        if n < k:
+            b = reserve(H, v.b, k)
+            del b.data[n:]
+            v.b = b
+        elif n > k:
+            b = reserve(H, v.b, n)
+            b.data += [fill] * (n - k)
+            v.b = b
+
+    def truncate(H, v, n):
+        k = len(v.b.data)
+        if n < k:
+            b = reserve(H, v.b, k)
+            del b.data[n:]
+            v.b = b
+
+    def at(b, i):
+        if i >= len(b.data):
+            raise Trap(m.OOB)
+        return b.data[i]
+
+    def end(H, *vs):
+        """The end of a scope: its variables, last declared first."""
+        for v in reversed(vs):
+            drop(H, v.b)
+
+    class BytesV:
+        """A `Bytes` result: rendered `x"0a0b"`."""
+
+        def __init__(self, data):
+            self.data = data
+
+        def __str__(self):
+            return 'x"' + "".join(f"{x:02x}" for x in self.data) + '"'
+
+    def result(H, b):
+        """The host receives a heap value and drops it."""
+        data = list(b.data)
+        drop(H, b)
+        assert H.used == 0, "the model leaks"
+        return BytesV(data)
+
+    def scalar(H, x):
+        assert H.used == 0, "the model leaks"
+        return x
+
+    def arg(H, xs, esz=1):
+        """A heap argument as the host makes it (`clv_bytes_new`)."""
+        b = alloc(H, len(xs), len(xs), esz)
+        b.data = list(xs)
+        return b
+
+    # ------------------------------------------------------------------ heap_basic
+
+    def build_(H, n):
+        b = Var(empty(1))
+        for i in range(n):
+            push(H, b, i & 0xFF)
+        return b.move()
+
+    def build(n):
+        H = Heap()
+        return result(H, build_(H, n))
+
+    def sum_(n):
+        H = Heap()
+        b = Var(build_(H, n))
+        t = 0
+        for i in range(len(b.b.data)):
+            t = m.add(64, t, at(b.b, i))
+        end(H, b)
+        return scalar(H, t)
+
+    def cow(n):
+        H = Heap()
+        b = Var(build_(H, n))
+        c = Var(share(b.b))
+        unique(H, b)
+        b.b.data[0] = 200
+        push(H, b, 7)
+        r = len(c.b.data) * 1000 + at(c.b, 0) + len(b.b.data) * 1000000 + at(b.b, 0)
+        end(H, b, c)
+        return scalar(H, r)
+
+    def literals():
+        b, c = lit([1, 2, 0xFF]), lit(b"hi\n")
+        return len(b.data) + len(c.data) + b.data[2] + c.data[2]
+
+    def words(n):
+        H = Heap()
+        b = Var(alloc(H, 4, 0, 1))
+        for i in range(n):
+            push_le(H, b, i, 4)
+        push_be(H, b, 0x0102, 2)
+        return result(H, b.move())
+
+    def grow(H, v, n):
+        for i in range(n):
+            push(H, v, (i + 1) & 0xFF)
+
+    def extend(x, n):
+        H = Heap()
+        y = Var(arg(H, x))
+        grow(H, y, n)
+        return result(H, y.move())
+
+    def lend(n):
+        H = Heap()
+        b = Var(empty(1))
+        grow(H, b, n)
+        c = Var(share(b.b))
+        moved = c.move()
+        k = len(moved.data)
+        drop(H, moved)  # dropped at the end of `consume`
+        r = k * 100 + len(b.b.data)
+        end(H, b, c)
+        return scalar(H, r)
+
+    def view_cow(n):
+        H = Heap()
+        b = Var(build_(H, n))
+        c = Var(share(b.b))
+        s = unique(H, b)
+        for i in range(len(s.data)):
+            s.data[i] = 0
+        t = sum(c.b.data) + sum(x * 1000 for x in b.b.data)
+        end(H, b, c)
+        return scalar(H, t)
+
+    def edits(x):
+        H = Heap()
+        b = Var(arg(H, x))
+        resize(H, b, 6, 9)
+        truncate(H, b, 4)
+        c = Var(alloc(H, len(b.b.data), len(b.b.data), 1))
+        c.b.data = list(b.b.data)
+        append(H, b, c.b.data)
+        s = unique(H, b)
+        if len(s.data) < 2:
+            raise Trap(m.OOB)
+        s.data[0], s.data[1] = 0xEF, 0xBE
+        r = b.move()
+        end(H, b, c)
+        return result(H, r)
+
+    def clear(x):
+        H = Heap()
+        b = Var(arg(H, x))
+        truncate(H, b, 0)
+        push(H, b, 5)
+        r = len(b.b.data)
+        end(H, b)
+        return scalar(H, r)
+
+    def zeros(n):
+        H = Heap()
+        return result(H, alloc(H, n, n, 1))
+
+    def load_word(x, off):
+        H = Heap()
+        b = arg(H, x)
+        if off > len(x) or 4 > len(x) - off:
+            raise Trap(m.OOB)
+        r = int.from_bytes(bytes(x[off:off + 4]), "little")
+        drop(H, b)
+        return scalar(H, r)
+
+    def first_big(n, k):
+        H = Heap()
+        for i in range(n):
+            b = Var(build_(H, i))
+            if len(b.b.data) > k:
+                r = len(b.b.data)
+                end(H, b)
+                return scalar(H, r)
+            end(H, b)
+        return scalar(H, 0)
+
+    def break_out(n):
+        H = Heap()
+        t = 0
+        for i in range(n):
+            b = Var(build_(H, i))
+            if i == 3:
+                end(H, b)
+                break
+            t = m.add(64, t, len(b.b.data))
+            end(H, b)
+        return scalar(H, t)
+
+    def reassign(n):
+        H = Heap()
+        b = Var(build_(H, n))
+        new = build_(H, n + 1)
+        drop(H, b.b)
+        b.b = new
+        c = Var(share(b.b))
+        drop(H, b.b)
+        b.b = empty(1)
+        r = len(c.b.data) + len(b.b.data)
+        end(H, b, c)
+        return scalar(H, r)
+
+    def words32(n):
+        H = Heap()
+        b = Var(empty(4))
+        for i in range(n):
+            push(H, b, m.mul(32, i, 3))
+        t = 0
+        for x in b.b.data:
+            t = m.add(64, t, x)
+        end(H, b)
+        return scalar(H, t)
+
+    CASE["heap_basic"] = [
+        ("build", build, [[5], [0], [40]]),
+        ("sum", sum_, [[10], [0], [300]]),
+        ("cow", cow, [[3], [1], [33]]),
+        ("literals", literals, [[]]),
+        ("words", words, [[2], [0], [9]]),
+        ("extend", extend, [[[7], 2], [[], 0], [[], 40], [list(range(32)), 1]]),
+        ("lend", lend, [[5], [0], [70]]),
+        ("viewCow", view_cow, [[4], [0], [40]]),
+        ("edits", edits, [[[1, 2]], [[]], [list(range(10))]]),
+        ("clear", clear, [[[1, 2, 3]], [[]]]),
+        ("zeros", zeros, [[3], [0]]),
+        ("loadWord", load_word, [[[1, 2, 3, 4, 5], 1], [[1, 2], 0], [[1, 2, 3, 4], 0],
+                                 [[1, 2, 3, 4], 1], [[], 0]]),
+        ("firstBig", first_big, [[10, 4], [3, 9], [0, 0]]),
+        ("breakOut", break_out, [[10], [2], [0]]),
+        ("reassign", reassign, [[4], [0]]),
+        ("words32", words32, [[5], [0], [12]]),
+    ]
+
+    # ------------------------------------------------------------------ heap_cow
+
+    def cbuild(H, n):
+        b = Var(empty(1))
+        for i in range(n):
+            push(H, b, (i + 1) & 0xFF)
+        return b
+
+    def tot(b):
+        return sum(b.data)
+
+    def with_share(n, write):
+        """`b = build(n); c = b.share(); write(b)`; then sum(c) * 1000 + sum(b)."""
+        H = Heap()
+        b = cbuild(H, n)
+        c = Var(share(b.b))
+        write(H, b)
+        r = m.add(64, tot(c.b) * 1000, tot(b.b))
+        end(H, b, c)
+        return scalar(H, r)
+
+    def zero_all(H, b):
+        s = unique(H, b)
+        s.data[:] = [0] * len(s.data)
+
+    def zero_sub(H, b):
+        k = m.sub(64, len(b.b.data), 2)
+        s = unique(H, b)
+        if 1 > len(s.data) or k > len(s.data) - 1:
+            raise Trap(m.OOB)
+        s.data[1:1 + k] = [0] * k
+
+    def inc0(H, b):
+        s = unique(H, b)
+        s.data[0] = (at(s, 0) + 1) & 0xFF
+
+    def push_two(H, b):
+        push(H, b, 100)
+        push(H, b, 101)
+
+    def callee_share(n):
+        H = Heap()
+        b = cbuild(H, n)
+        keep = Var(share(b.b))
+        s = unique(H, b)
+        if len(s.data) == 0:
+            raise Trap(m.OOB)
+        s.data[0] = 77
+        inner = tot(keep.b) * 1000 + tot(b.b)
+        end(H, keep)
+        r = inner * 1000 + tot(b.b)
+        end(H, b)
+        return scalar(H, r)
+
+    def store09(H, b):
+        s = unique(H, b)
+        if 2 > len(s.data):
+            raise Trap(m.OOB)
+        s.data[0:2] = [9, 9]
+
+    def copy_zeros(H, b):
+        z = Var(alloc(H, len(b.b.data), len(b.b.data), 1))
+        s = unique(H, b)
+        s.data[:] = list(z.b.data)
+        # `z` lives to the end of the function: drop it with the others
+        b.extra = z
+
+    def with_share_z(n):
+        H = Heap()
+        b = cbuild(H, n)
+        c = Var(share(b.b))
+        copy_zeros(H, b)
+        r = tot(c.b) * 1000 + tot(b.b)
+        end(H, b, c, b.extra)
+        return scalar(H, r)
+
+    def chunks0(H, b):
+        if len(b.b.data) % 2:
+            pass  # chunksExact: the remainder is not visited
+        s = unique(H, b)
+        for i in range(0, len(s.data) - len(s.data) % 2, 2):
+            s.data[i] = 0
+
+    def via_truncate(n):
+        H = Heap()
+        b = cbuild(H, n)
+        c = Var(share(b.b))
+        truncate(H, b, 1)
+        r = len(c.b.data) * 1000 + len(b.b.data)
+        end(H, b, c)
+        return scalar(H, r)
+
+    def literal_shares(n):
+        H = Heap()
+        lv = Var(lit(b"abc"))
+        t = 0
+        for _ in range(n):
+            c = Var(share(lv.b))
+            t += len(c.b.data)
+            end(H, c)
+        w = Var(share(lv.b))
+        unique(H, w).data[0] = 0
+        r = t + tot(lv.b) * 1000 + tot(w.b)
+        end(H, lv, w)
+        return scalar(H, r)
+
+    CASE["heap_cow"] = [
+        ("viaSliceParam", lambda n: with_share(n, zero_all), [[4], [0], [40]]),
+        ("viaSubView", lambda n: with_share(n, zero_sub), [[5], [2], [1]]),
+        ("viaElement", lambda n: with_share(n, inc0), [[3], [0], [255]]),
+        ("viaHandle", lambda n: with_share(n, push_two), [[3], [0], [32]]),
+        ("viaCalleeShare", callee_share, [[3], [1], [0]]),
+        ("viaStore", lambda n: with_share(n, store09), [[4], [1]]),
+        ("viaCopyFrom", with_share_z, [[4], [0]]),
+        ("viaChunks", lambda n: with_share(n, chunks0), [[4], [5], [0]]),
+        ("viaTruncate", via_truncate, [[4], [0], [1]]),
+        ("literalShares", literal_shares, [[1000000], [0]]),
+    ]
+
+    # ------------------------------------------------------------------ heap_flow
+
+    KIB4 = 4096
+
+    def ffill(H, n, x):
+        b = Var(alloc(H, n, 0, 1))
+        for _ in range(n):
+            push(H, b, x)
+        return b.move()
+
+    def fl_pick(c, n):
+        H = Heap(KIB4)
+        b = Var(ffill(H, n, 1) if c else ffill(H, m.add(64, n, 1), 2))
+        r = sum(b.b.data)
+        end(H, b)
+        return scalar(H, r)
+
+    def fl_loop(k, n):
+        H = Heap(KIB4)
+        t = 0
+        for _ in range(k):
+            b = Var(ffill(H, n, 3))
+            t = m.add(64, t, sum(b.b.data))
+            end(H, b)
+        return scalar(H, t)
+
+    def fl_nested_return(k, n, stop):
+        H = Heap(KIB4)
+        outer = Var(ffill(H, n, 1))
+        for i in range(k):
+            a = Var(ffill(H, n, 2))
+            if i == stop:
+                b = Var(ffill(H, n, 3))
+                r = sum(a.b.data) + sum(b.b.data) + sum(outer.b.data) + i
+                end(H, outer, a, b)
+                return scalar(H, r)
+            end(H, a)
+        r = sum(outer.b.data)
+        end(H, outer)
+        return scalar(H, r)
+
+    def fl_nested_break(k, n, stop):
+        H = Heap(KIB4)
+        t = 0
+        for _ in range(k):
+            a = Var(ffill(H, n, 1))
+            for j in range(k):
+                b = Var(ffill(H, n, 2))
+                if j == stop:
+                    end(H, b)
+                    break
+                t = m.add(64, t, sum(b.b.data))
+                end(H, b)
+            t = m.add(64, t, sum(a.b.data))
+            end(H, a)
+        return scalar(H, t)
+
+    def fl_contract(n):
+        H = Heap(KIB4)
+        b = Var(ffill(H, n, 9))
+        if len(b.b.data) == 0:
+            raise Trap("precondition failed")
+        r = b.b.data[0]
+        end(H, b)
+        return scalar(H, r)
+
+    def fl_temps(k, n):
+        H = Heap(KIB4)
+        t = 0
+        for _ in range(k):
+            tmp = Var(ffill(H, n, 1))
+            t = m.add(64, t, sum(tmp.b.data))
+            end(H, tmp)
+        return scalar(H, t)
+
+    CASE["heap_flow"] = [
+        ("pick", fl_pick, [[True, 3], [False, 3], [True, 0], [False, 0], [True, 4048], [False, 4048]]),
+        ("loop", fl_loop, [[100, 1000], [3, 4048], [3, 4049], [0, 0]]),
+        ("nestedReturn", fl_nested_return, [[5, 900, 2], [5, 900, 9], [5, 1300, 0], [5, 1400, 0],
+                                            [3, 2000, 9], [3, 2100, 9]]),
+        ("nestedBreak", fl_nested_break, [[3, 500, 1], [3, 500, 0], [2, 1950, 5], [2, 2000, 5]]),
+        ("contract", fl_contract, [[3], [0], [4048], [4049]]),
+        ("temps", fl_temps, [[1000, 3000], [2, 4048], [2, 4049]]),
+    ]
+
+    # ------------------------------------------------------------------ mem_limit_small
+
+    KIB = 1024
+
+    def ml_zeros(n):
+        H = Heap(KIB)
+        b = Var(alloc(H, n, n, 1))
+        r = len(b.b.data)
+        end(H, b)
+        return scalar(H, r)
+
+    def ml_pushes(n):
+        H = Heap(KIB)
+        b = Var(empty(1))
+        for i in range(n):
+            push(H, b, i & 0xFF)
+        r = len(b.b.data)
+        end(H, b)
+        return scalar(H, r)
+
+    def ml_words(n):
+        H = Heap(KIB)
+        b = Var(empty(8))
+        for i in range(n):
+            push(H, b, i)
+        r = len(b.b.data)
+        end(H, b)
+        return scalar(H, r)
+
+    def ml_share_then_write(n):
+        H = Heap(KIB)
+        b = Var(alloc(H, n, 0, 1))
+        push(H, b, 1)
+        c = Var(share(b.b))
+        unique(H, b).data[0] = 2
+        r = len(b.b.data) + len(c.b.data) + b.b.data[0] * 10 + c.b.data[0] * 100
+        end(H, b, c)
+        return scalar(H, r)
+
+    def ml_moved_on_one_branch(c, n, mm):
+        H = Heap(KIB)
+        a = Var(alloc(H, n, n, 1))
+        k = 0
+        if c:
+            moved = a.move()
+            k = len(moved.data)
+            drop(H, moved)
+        b = Var(alloc(H, mm, mm, 1))
+        r = m.add(64, k, len(b.b.data))
+        end(H, a, b)
+        return scalar(H, r)
+
+    def ml_reassign(n, mm):
+        H = Heap(KIB)
+        b = Var(alloc(H, n, n, 1))
+        new = alloc(H, mm, mm, 1)
+        drop(H, b.b)
+        b.b = new
+        r = len(b.b.data)
+        end(H, b)
+        return scalar(H, r)
+
+    def ml_scopes(n, mm):
+        H = Heap(KIB)
+        k = 0
+        for _ in range(3):
+            a = Var(alloc(H, n, n, 1))
+            k = m.add(64, k, len(a.b.data))
+            end(H, a)
+        b = Var(alloc(H, mm, mm, 1))
+        r = m.add(64, k, len(b.b.data))
+        end(H, b)
+        return scalar(H, r)
+
+    def ml_append_grow(n):
+        H = Heap(KIB)
+        src = Var(alloc(H, n, n, 1))
+        b = Var(alloc(H, 4, 0, 1))
+        append(H, b, src.b.data)
+        append(H, b, src.b.data)
+        r = len(b.b.data)
+        end(H, src, b)
+        return scalar(H, r)
+
+    def ml_resizes(n, mm):
+        H = Heap(KIB)
+        b = Var(empty(1))
+        resize(H, b, n, 7)
+        resize(H, b, mm, 9)
+        r = m.mul(64, len(b.b.data), 1000)
+        last = m.sub(64, len(b.b.data), 1)
+        r = m.add(64, r, at(b.b, last))
+        end(H, b)
+        return scalar(H, r)
+
+    # the arguments sit on both sides of each function's last fitting size
+    CASE["mem_limit_small"] = [
+        ("zeros", ml_zeros, [[0], [1], [976], [977], [1 << 40], [(1 << 64) - 1]]),
+        ("pushes", ml_pushes, [[0], [32], [33], [512], [513]]),
+        ("words", ml_words, [[0], [4], [5], [64], [65]]),
+        ("shareThenWrite", ml_share_then_write, [[1], [464], [465], [945]]),
+        ("movedOnOneBranch", ml_moved_on_one_branch,
+         [[True, 700, 976], [True, 700, 977], [False, 700, 224], [False, 700, 225],
+          [False, 0, 976]]),
+        ("reassign", ml_reassign, [[464, 464], [465, 465], [0, 976], [976, 0]]),
+        ("scopes", ml_scopes, [[976, 976], [977, 0], [0, 977]]),
+        ("appendGrow", ml_append_grow, [[1], [16], [216], [217]]),
+        ("resizes", ml_resizes, [[10, 5], [5, 10], [304, 305], [305, 306], [600, 300],
+                                 [0, 0], [976, 976]]),
+    ]

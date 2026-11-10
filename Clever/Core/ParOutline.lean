@@ -294,7 +294,8 @@ partial def outline (p : Pos) (idx : String) (srcs : List ChunkBind) (body : Lis
   let mut modes : Std.HashMap String BorrowMode := {}
   let mut capArgs : List CallArg := []
   for (n, t, m) in caps do
-    if m == .own && !t.isAggregate && !t.isSlice then
+    -- a heap value (SPEC-v3 §2.3) is lent like memory, never moved into the body
+    if m == .own && !t.isAggregate && !t.isSlice && !t.isHeap then
       params := params ++ [{ pos := p, name := n, ty := t }]
       capArgs := capArgs ++ [.val (.var t n .own)]
     else

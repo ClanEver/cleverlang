@@ -233,6 +233,7 @@ def reasonName : Flow.TrapReason → String
   | .measure => "measure"
   | .recMeasure => "recursion measure"
   | .unwrap => "unwrap"
+  | .outOfMemory => "memory"
 
 def countBy (xs : List String) : String :=
   let names := xs.eraseDups

@@ -1,0 +1,7 @@
+// `share()` of a value that was already moved
+fun f(): U64 {
+  val b = x"01"
+  val c = b
+  val d = b.share()
+  d.len + c.len
+}

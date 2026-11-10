@@ -1,0 +1,74 @@
+// Heap values through control flow (SPEC-v3 §2.3): `if` and `while` results and
+// bindings, `break` and `return` from nested scopes, contracts on heap parameters (the
+// checking wrapper hands the value to the body), and a heap temporary lent to a call.
+@limits(heap = 4 KiB)
+
+fun fill(n: U64, x: U8): Bytes {
+  var b = Bytes.withCapacity(n)
+  for (i in 0u64 until n) { b.push(x) }
+  b
+}
+
+fun sum(b: &Bytes): U64 {
+  var t = 0u64
+  for (i in 0u64 until b.len) { t = t + b[i].toU64() }
+  t
+}
+
+export fun pick(c: Bool, n: U64): U64 {
+  val b = if (c) { fill(n, 1u8) } else { fill(n + 1u64, 2u8) }
+  sum(b)
+}
+
+// every iteration's buffer is dropped before the next one is made
+export fun loop(k: U64, n: U64): U64 {
+  var t = 0u64
+  var i = 0u64
+  while (i < k) decreases (k - i) {
+    val b = fill(n, 3u8)
+    t = t + sum(b)
+    i = i + 1u64
+  }
+  t
+}
+
+export fun nestedReturn(k: U64, n: U64, stop: U64): U64 {
+  val outer = fill(n, 1u8)
+  for (i in 0u64 until k) {
+    val a = fill(n, 2u8)
+    if (i == stop) {
+      val b = fill(n, 3u8)
+      return sum(a) + sum(b) + sum(outer) + i
+    }
+  }
+  sum(outer)
+}
+
+export fun nestedBreak(k: U64, n: U64, stop: U64): U64 {
+  var t = 0u64
+  for (i in 0u64 until k) {
+    val a = fill(n, 1u8)
+    for (j in 0u64 until k) {
+      val b = fill(n, 2u8)
+      if (j == stop) { break }
+      t = t + sum(b)
+    }
+    t = t + sum(a)
+  }
+  t
+}
+
+fun first(b: Bytes): U8
+  requires b.len > 0u64
+{
+  b[0]
+}
+
+export fun contract(n: U64): U8 = first(fill(n, 9u8))
+
+// a temporary lent to a `&Bytes` parameter is dropped after the call
+export fun temps(k: U64, n: U64): U64 {
+  var t = 0u64
+  for (i in 0u64 until k) { t = t + sum(fill(n, 1u8)) }
+  t
+}

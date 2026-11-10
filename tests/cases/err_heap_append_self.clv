@@ -1,0 +1,6 @@
+// `append` from the buffer itself
+fun f(): U64 {
+  var b = x"0102"
+  b.append(b)
+  b.len
+}

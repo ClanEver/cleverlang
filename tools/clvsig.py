@@ -275,6 +275,15 @@ def parse_type(t, consts=None, recs=None):
     return None
 
 
+def owned_bytes(t, mode):
+    """`("bytes",)` for an owned `Bytes` / `Buf<U8>` (SPEC-v3 §2.4: a heap handle made with
+    `clv_bytes_new`); `&Bytes` / `&mut Bytes` stay byte views (slices)."""
+    t = re.sub(r"\s+", "", t)
+    if t == "Buf<U8>" or (t == "Bytes" and mode == ""):
+        return ("bytes",)
+    return None
+
+
 def elem_of(ty):
     """(scalar name, total element count) of an array / slice type tree."""
     n = 1
@@ -303,8 +312,9 @@ class Sig:
         self.ret = ret        # type string; "Unit" if absent; None if unknown (expr body)
         self.kind = kind      # "export" | "extern"
         self.recs = recs or {}
-        self.ptypes = [parse_type(t, consts, self.recs) for _, _, t in params]
-        self.rtype = None if ret is None else (("unit",) if ret == "Unit" else parse_type(ret, consts))
+        self.ptypes = [owned_bytes(t, m) or parse_type(t, consts, self.recs) for _, m, t in params]
+        self.rtype = None if ret is None else (("unit",) if ret == "Unit" else
+                                               owned_bytes(ret, "") or parse_type(ret, consts))
 
     @property
     def scalar(self):
@@ -316,6 +326,9 @@ class Sig:
         """Can the C and wasm harnesses call it? Scalars by value; arrays of scalars by
         value or borrowed; slices borrowed; a scalar, Unit, tuple or array result."""
         if self.rtype is None or self.rtype[0] in ("slice", "rslice"):
+            return False
+        # an owned `Bytes` (SPEC-v3 §2.4) crosses by value only: `&Buf<U8>` stays interp-only
+        if any(ty == ("bytes",) and mode != "" for (_, mode, _), ty in zip(self.params, self.ptypes)):
             return False
         for (_, mode, _), ty in zip(self.params, self.ptypes):
             if ty is None or ty[0] == "tuple":

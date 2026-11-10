@@ -732,6 +732,7 @@ partial def emitInst : Inst → M Unit
     for (a, t) in args.zip c.params do emitOperand t a
     emitB Op.call; emitU c.idx
     for (d, t) in (dsts.zip c.results).reverse do setDst d t
+  | .halloc .. | .hfree .. => fail (notInReference "heap allocation (SPEC-v3 §2.4)")
   | .trap .. => emitB Op.unreachable
   | .block l body => do
     beginBlock Op.block; withLabel (some l) (emitBody body); emitB Op.end_

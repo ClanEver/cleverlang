@@ -106,10 +106,12 @@ def native_expect(text):
 
 
 # Programs also built with ASan + UBSan (SPEC-v1 §2 F6): the features that take buffers.
-SANITIZED = ("sl_", "vec_", "req_", "par_", "tup_", "carry_", "view_")
+SANITIZED = ("sl_", "vec_", "req_", "par_", "tup_", "carry_", "view_", "heap_", "mem_limit_")
 SANITIZE = ["-fsanitize=address,undefined", "-fno-sanitize-recover=all"]
 # A target that fails to compile with this text is skipped, not failed (SPEC-v1 §2 F6).
 REFERENCE_ONLY = "not supported by the reference wasm emitter"
+# Traps the Lean model does not model (SPEC-v3 §2.5): those calls are skipped there.
+RESOURCE_TRAPS = ("trap: out of memory", "trap: stack overflow")
 
 
 class Cell:
@@ -283,6 +285,12 @@ class Runner:
 
     # -- Lean model
     def lean(self, name, src, calls, cell):
+        # SPEC-v3 §2.5: the model does not model resources, so a call whose expected
+        # result is a resource trap is not run there (`skip: resource trap`)
+        kept = [c for c in calls if c[2] not in RESOURCE_TRAPS]
+        if calls and not kept:
+            return cell.skip("resource trap")
+        calls = kept
         d = os.path.join(self.out, "lean")
         os.makedirs(d, exist_ok=True)
         cfile = os.path.join(d, name + ".calls")

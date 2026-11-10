@@ -1,0 +1,7 @@
+// no heap allocation in a `par for` body
+fun f(a: &mut Array<U8, 8>) {
+  par for (i, c in a.chunksExact(4)) {
+    val b = Bytes.zeros(4u64)
+    c[0] = b.len.truncU8()
+  }
+}

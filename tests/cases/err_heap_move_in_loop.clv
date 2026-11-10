@@ -1,0 +1,8 @@
+// moved by the first iteration, used by the second
+fun take(b: Bytes): U64 = b.len
+fun f(n: U32): U64 {
+  val b = x"01"
+  var t = 0u64
+  for (i in 0u32 until n) { t = t + take(b) }
+  t
+}

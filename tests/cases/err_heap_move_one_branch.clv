@@ -1,0 +1,8 @@
+// moved on one branch only: not usable after the `if`
+fun take(b: Bytes): U64 = b.len
+fun f(c: Bool): U64 {
+  val b = x"01"
+  var k = 0u64
+  if (c) { k = take(b) }
+  k + b.len
+}

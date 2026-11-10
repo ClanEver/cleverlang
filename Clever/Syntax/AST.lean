@@ -135,6 +135,10 @@ inductive Expr where
   /-- `Vec<T, N>(args)` (`method = none`) and `Vec<T, N>.method(args)` (v1 §7). -/
   | vecCons (pos : Pos) (lane : TypeExpr) (lanes : TypeExpr) (method : Option String)
       (args : List Arg)
+  /-- `b"text"` / `x"0a0b"` (SPEC-v3 §2.1): a static `Bytes`. -/
+  | bytesLit (pos : Pos) (bytes : List Nat)
+  /-- `Buf<T>(args)` (`method = none`) and `Buf<T>.method(args)` (SPEC-v3 §2.2). -/
+  | bufCons (pos : Pos) (elem : TypeExpr) (method : Option String) (args : List Arg)
   /-- `null` (SPEC-v3 §1.2): `None` of the expected `T?`. -/
   | null (pos : Pos)
   /-- `recv?.name` (`args = none`) or `recv?.name(args)`. -/
@@ -225,7 +229,7 @@ def Expr.pos : Expr → Pos
   | .call p .. | .methodCall p .. | .field p .. | .index p .. | .ifE p .. | .whenE p ..
   | .block p .. | .arrayLit p .. | .arrayRepeat p .. | .tuple p .. | .tupleField p ..
   | .vecCons p .. | .null p | .safeMember p .. | .elvis p .. | .tryE p .. | .unwrap p ..
-  | .isE p .. | .whenS p .. => p
+  | .isE p .. | .whenS p .. | .bytesLit p .. | .bufCons p .. => p
 
 def WhenSArm.pos : WhenSArm → Pos | .mk p _ _ => p
 def WhenSArm.pats : WhenSArm → List WhenPat | .mk _ ps _ => ps
@@ -386,15 +390,18 @@ inductive Decl where
   | inst (d : InstanceDecl)
   /-- `enum E { .. }` (SPEC-v3 §1). -/
   | enum (d : EnumDecl)
+  /-- `@limits(heap = N unit, stack = N unit)` (SPEC-v3 §2.1, §2.5): the program's resource
+  limits in bytes (units `B`, `KiB`, `MiB`). -/
+  | limits (pos : Pos) (heap : Option Nat) (stack : Option Nat)
   deriving Repr, BEq, Inhabited
 
 def Decl.name : Decl → String
   | .const d => d.name | .data d => d.name | .func d => d.name | .law d => d.name
-  | .module _ n .. => n | .inst d => d.name | .enum d => d.name
+  | .module _ n .. => n | .inst d => d.name | .enum d => d.name | .limits .. => "@limits"
 
 def Decl.pos : Decl → Pos
   | .const d => d.pos | .data d => d.pos | .func d => d.pos | .law d => d.pos
-  | .module p .. => p | .inst d => d.pos | .enum d => d.pos
+  | .module p .. => p | .inst d => d.pos | .enum d => d.pos | .limits p .. => p
 
 /-- A parsed `.clv` file: declarations in source order (declarations may refer to later ones). -/
 structure Program where

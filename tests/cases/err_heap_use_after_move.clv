@@ -1,0 +1,7 @@
+// a heap value moves into a by-value parameter; the old name cannot be used
+fun take(b: Bytes): U64 = b.len
+fun f(): U64 {
+  val b = x"0102"
+  val n = take(b)
+  n + b.len
+}
