@@ -1,0 +1,378 @@
+// SHA-512 (FIPS 180-4), scalar. One-shot and streaming over byte slices.
+//
+//   sha512(out, msg)                          one call
+//   sha512_init(ctx); sha512_update(ctx, msg) any number of times; sha512_final(ctx, out)
+//
+// The streaming context is 200 plain bytes owned by the caller, so it needs no layout
+// agreement with the host: bytes 0..63 the chaining value (eight little-endian words),
+// 64..191 the partial block, 192..199 the number of message bytes so far (little-endian).
+//
+// The file has two implementations of the compression function. `specCompress` follows
+// FIPS 180-4 §6.4.2 line by line (an 80-word schedule, eight working variables that shift
+// every round, Ch / Maj / Σ / σ exactly as printed in §4.1.3). `compress` is the one that
+// ships: a 16-word rolling schedule, working variables that are renamed instead of moved,
+// and cheaper forms of Ch and Maj. The laws at the end tie each optimized piece to its
+// specification-style definition; PROOF_STATUS.md says which are proven.
+//
+// Traps: `sha512_update` traps `overflow` if the byte count passes 2^64. Nothing else can
+// trap: the standard's limit of 2^128 bits cannot be reached with a 64-bit byte count.
+//
+// Secrecy: message, context and digest are ordinary `U8` here because `Secret<..>`
+// (SPEC-v1 §9) has not landed. The code is written to its rules already: no branch, index
+// or trap depends on message or state bytes, only on lengths.
+//
+// Expected values: NIST CAVP SHA byte-oriented vectors (ref/nist-sha) and Python's
+// hashlib (tools/crypto/sha2_expect.py).
+
+// First 64 bits of the fractional parts of the cube roots of the first 80 primes (§4.2.3).
+const K: Array<U64, 80> = [
+  0x428a2f98d728ae22, 0x7137449123ef65cd, 0xb5c0fbcfec4d3b2f, 0xe9b5dba58189dbbc,
+  0x3956c25bf348b538, 0x59f111f1b605d019, 0x923f82a4af194f9b, 0xab1c5ed5da6d8118,
+  0xd807aa98a3030242, 0x12835b0145706fbe, 0x243185be4ee4b28c, 0x550c7dc3d5ffb4e2,
+  0x72be5d74f27b896f, 0x80deb1fe3b1696b1, 0x9bdc06a725c71235, 0xc19bf174cf692694,
+  0xe49b69c19ef14ad2, 0xefbe4786384f25e3, 0x0fc19dc68b8cd5b5, 0x240ca1cc77ac9c65,
+  0x2de92c6f592b0275, 0x4a7484aa6ea6e483, 0x5cb0a9dcbd41fbd4, 0x76f988da831153b5,
+  0x983e5152ee66dfab, 0xa831c66d2db43210, 0xb00327c898fb213f, 0xbf597fc7beef0ee4,
+  0xc6e00bf33da88fc2, 0xd5a79147930aa725, 0x06ca6351e003826f, 0x142929670a0e6e70,
+  0x27b70a8546d22ffc, 0x2e1b21385c26c926, 0x4d2c6dfc5ac42aed, 0x53380d139d95b3df,
+  0x650a73548baf63de, 0x766a0abb3c77b2a8, 0x81c2c92e47edaee6, 0x92722c851482353b,
+  0xa2bfe8a14cf10364, 0xa81a664bbc423001, 0xc24b8b70d0f89791, 0xc76c51a30654be30,
+  0xd192e819d6ef5218, 0xd69906245565a910, 0xf40e35855771202a, 0x106aa07032bbd1b8,
+  0x19a4c116b8d2d0c8, 0x1e376c085141ab53, 0x2748774cdf8eeb99, 0x34b0bcb5e19b48a8,
+  0x391c0cb3c5c95a63, 0x4ed8aa4ae3418acb, 0x5b9cca4f7763e373, 0x682e6ff3d6b2b8a3,
+  0x748f82ee5defb2fc, 0x78a5636f43172f60, 0x84c87814a1f0ab72, 0x8cc702081a6439ec,
+  0x90befffa23631e28, 0xa4506cebde82bde9, 0xbef9a3f7b2c67915, 0xc67178f2e372532b,
+  0xca273eceea26619c, 0xd186b8c721c0c207, 0xeada7dd6cde0eb1e, 0xf57d4f7fee6ed178,
+  0x06f067aa72176fba, 0x0a637dc5a2c898a6, 0x113f9804bef90dae, 0x1b710b35131c471b,
+  0x28db77f523047d84, 0x32caab7b40c72493, 0x3c9ebe0a15c9bebc, 0x431d67c49c100d4c,
+  0x4cc5d4becb3e42b6, 0x597f299cfc657e2a, 0x5fcb6fab3ad6faec, 0x6c44198c4a475817
+]
+
+// First 64 bits of the fractional parts of the square roots of the first 8 primes (§5.3.5).
+const IV: Array<U64, 8> = [
+  0x6a09e667f3bcc908, 0xbb67ae8584caa73b, 0x3c6ef372fe94f82b, 0xa54ff53a5f1d36f1,
+  0x510e527fade682d1, 0x9b05688c2b3e6c1f, 0x1f83d9abfb41bd6b, 0x5be0cd19137e2179
+]
+
+// ---- FIPS 180-4, as printed ----------------------------------------------------------
+
+// §3.2: ROTR^n(x) = (x >> n) | (x << (w - n)), written out for each n the standard uses.
+fun specCh(x: U64, y: U64, z: U64): U64 = (x & y) ^ (~x & z)                 // (4.8)
+fun specMaj(x: U64, y: U64, z: U64): U64 = (x & y) ^ (x & z) ^ (y & z)       // (4.9)
+fun specBigSigma0(x: U64): U64 =                                             // (4.10)
+  ((x >> 28) | (x << 36)) ^ ((x >> 34) | (x << 30)) ^ ((x >> 39) | (x << 25))
+fun specBigSigma1(x: U64): U64 =                                             // (4.11)
+  ((x >> 14) | (x << 50)) ^ ((x >> 18) | (x << 46)) ^ ((x >> 41) | (x << 23))
+fun specSmallSigma0(x: U64): U64 =                                           // (4.12)
+  ((x >> 1) | (x << 63)) ^ ((x >> 8) | (x << 56)) ^ (x >> 7)
+fun specSmallSigma1(x: U64): U64 =                                           // (4.13)
+  ((x >> 19) | (x << 45)) ^ ((x >> 61) | (x << 3)) ^ (x >> 6)
+
+// §6.4.2 step 3: T1 and T2 of one round, from the working variables and K[t] + W[t].
+fun specT1(e: U64, f: U64, g: U64, h: U64, kw: U64): U64 =
+  h +% specBigSigma1(e) +% specCh(e, f, g) +% kw
+fun specT2(a: U64, b: U64, c: U64): U64 = specBigSigma0(a) +% specMaj(a, b, c)
+
+// §6.4.2 step 1, t >= 16: W[t] = σ1(W[t-2]) + W[t-7] + σ0(W[t-15]) + W[t-16].
+fun specSchedule(w2: U64, w7: U64, w15: U64, w16: U64): U64 =
+  specSmallSigma1(w2) +% w7 +% specSmallSigma0(w15) +% w16
+
+// §6.4.2: one block. `st` is H(i-1) on entry and H(i) on return.
+fun specCompress(st: &mut Array<U64, 8>, blk: &Array<U8, 128>) {
+  var w: Array<U64, 80> = [0; 80]
+  for (t in 0u64 until 16) { w[t] = blk.loadBe64(8 * t) }
+  for (t in 16u64 until 80) {
+    w[t] = specSchedule(w[t - 2], w[t - 7], w[t - 15], w[t - 16])
+  }
+  var a = st[0]
+  var b = st[1]
+  var c = st[2]
+  var d = st[3]
+  var e = st[4]
+  var f = st[5]
+  var g = st[6]
+  var h = st[7]
+  for (t in 0u64 until 80) {
+    val t1 = specT1(e, f, g, h, K[t] +% w[t])
+    val t2 = specT2(a, b, c)
+    h = g
+    g = f
+    f = e
+    e = d +% t1
+    d = c
+    c = b
+    b = a
+    a = t1 +% t2
+  }
+  st[0] = st[0] +% a
+  st[1] = st[1] +% b
+  st[2] = st[2] +% c
+  st[3] = st[3] +% d
+  st[4] = st[4] +% e
+  st[5] = st[5] +% f
+  st[6] = st[6] +% g
+  st[7] = st[7] +% h
+}
+
+// ---- the implementation that ships ---------------------------------------------------
+
+inline fun ch(x: U64, y: U64, z: U64): U64 = z ^ (x & (y ^ z))
+inline fun maj(x: U64, y: U64, z: U64): U64 = (x & y) | (z & (x | y))
+inline fun bigSigma0(x: U64): U64 = rotr(x, 28) ^ rotr(x, 34) ^ rotr(x, 39)
+inline fun bigSigma1(x: U64): U64 = rotr(x, 14) ^ rotr(x, 18) ^ rotr(x, 41)
+inline fun smallSigma0(x: U64): U64 = rotr(x, 1) ^ rotr(x, 8) ^ (x >> 7)
+inline fun smallSigma1(x: U64): U64 = rotr(x, 19) ^ rotr(x, 61) ^ (x >> 6)
+
+// One round with the working variables left in place: only two of the eight change.
+// Returns (d + T1, T1 + T2), the values the standard assigns to e and a; the caller
+// renames instead of shifting the other six.
+inline fun round(a: U64, b: U64, c: U64, d: U64, e: U64, f: U64, g: U64, h: U64, kw: U64): (U64, U64)
+  ensures result.0 == d +% specT1(e, f, g, h, kw) && result.1 == specT1(e, f, g, h, kw) +% specT2(a, b, c)
+    proof by
+      intro a b c d e f g h kw
+      have hc : ∀ x y z, ch x y z = specCh x y z := fun x y z => eq_of_beq (ch_spec x y z)
+      have hm : ∀ x y z, maj x y z = specMaj x y z := fun x y z => eq_of_beq (maj_spec x y z)
+      have s0 : ∀ x, bigSigma0 x = specBigSigma0 x := fun x => eq_of_beq (bigSigma0_spec x)
+      have s1 : ∀ x, bigSigma1 x = specBigSigma1 x := fun x => eq_of_beq (bigSigma1_spec x)
+      have e1 : (round a b c d e f g h kw).1 = d + specT1 e f g h kw := by
+        unfold round specT1
+        simp only [hc, s1]
+      have e2 : (round a b c d e f g h kw).2 = specT1 e f g h kw + specT2 a b c := by
+        unfold round specT1 specT2
+        simp only [hc, hm, s0, s1]
+      simp [e1, e2]
+{
+  val t1 = h +% bigSigma1(e) +% ch(e, f, g) +% kw
+  val t2 = bigSigma0(a) +% maj(a, b, c)
+  (d +% t1, t1 +% t2)
+}
+
+// The schedule word for round t >= 16 from the 16-word window.
+inline fun schedule(w2: U64, w7: U64, w15: U64, w16: U64): U64 =
+  w16 +% smallSigma0(w15) +% w7 +% smallSigma1(w2)
+
+fun compress(st: &mut Array<U64, 8>, blk: &Array<U8, 128>) {
+  var w: Array<U64, 16> = [0; 16]
+  for (t in 0u64 until 16) { w[t] = blk.loadBe64(8 * t) }
+  var a = st[0]
+  var b = st[1]
+  var c = st[2]
+  var d = st[3]
+  var e = st[4]
+  var f = st[5]
+  var g = st[6]
+  var h = st[7]
+  // Eight rounds per pass; after eight renamings the variables are back in place.
+  for (i in 0u64 until 10) {
+    val t = 8 * i
+    if (i >= 2) {
+      // W[t .. t+7] replace W[t-16 .. t-9] in the window (index mod 16).
+      for (j in 0u64 until 8) {
+        val s = t + j
+        w[s & 15] = schedule(w[(s + 14) & 15], w[(s + 9) & 15], w[(s + 1) & 15], w[s & 15])
+      }
+    }
+    val (d1, h1) = round(a, b, c, d, e, f, g, h, K[t] +% w[t & 15])
+    val (c1, g1) = round(h1, a, b, c, d1, e, f, g, K[t + 1] +% w[(t + 1) & 15])
+    val (b1, f1) = round(g1, h1, a, b, c1, d1, e, f, K[t + 2] +% w[(t + 2) & 15])
+    val (a1, e1) = round(f1, g1, h1, a, b1, c1, d1, e, K[t + 3] +% w[(t + 3) & 15])
+    val (h2, d2) = round(e1, f1, g1, h1, a1, b1, c1, d1, K[t + 4] +% w[(t + 4) & 15])
+    val (g2, c2) = round(d2, e1, f1, g1, h2, a1, b1, c1, K[t + 5] +% w[(t + 5) & 15])
+    val (f2, b2) = round(c2, d2, e1, f1, g2, h2, a1, b1, K[t + 6] +% w[(t + 6) & 15])
+    val (e2, a2) = round(b2, c2, d2, e1, f2, g2, h2, a1, K[t + 7] +% w[(t + 7) & 15])
+    a = a2
+    b = b2
+    c = c2
+    d = d2
+    e = e2
+    f = f2
+    g = g2
+    h = h2
+  }
+  st[0] = st[0] +% a
+  st[1] = st[1] +% b
+  st[2] = st[2] +% c
+  st[3] = st[3] +% d
+  st[4] = st[4] +% e
+  st[5] = st[5] +% f
+  st[6] = st[6] +% g
+  st[7] = st[7] +% h
+}
+
+// Padding (§5.1.2) and the last one or two blocks. `tail` holds the `n < 128` message
+// bytes after the last whole block; `total` is the whole message length in bytes. The
+// length field is 128 bits: `total * 8` as the two words `total >> 61` and `total << 3`.
+fun finish(st: &mut Array<U64, 8>, tail: &Bytes, total: U64) {
+  var last: Array<U8, 256> = [0; 256]
+  val n = tail.len % 128
+  last.sub(0, n).copyFrom(tail.sub(0, n))
+  last[n] = 0x80
+  if (n < 112) {
+    last.storeBe64(112, total >> 61)
+    last.storeBe64(120, total << 3)
+    compress(st, last.sub(0, 128))
+  } else {
+    last.storeBe64(240, total >> 61)
+    last.storeBe64(248, total << 3)
+    compress(st, last.sub(0, 128))
+    compress(st, last.sub(128, 128))
+  }
+}
+
+inline fun writeDigest(out: &mut Array<U8, 64>, st: &Array<U64, 8>) {
+  for (i in 0u64 until 8) { out.storeBe64(8 * i, st[i]) }
+}
+
+// out = SHA-512(msg).
+export fun sha512(out: &mut Array<U8, 64>, msg: &Bytes) {
+  var st = IV
+  for (i, blk in msg.chunksExact(128)) { compress(st, blk) }
+  val n = msg.len % 128
+  finish(st, msg.sub(msg.len - n, n), msg.len)
+  writeDigest(out, st)
+}
+
+// The same through the specification-style compression function (tests and laws only).
+export fun sha512_spec(out: &mut Array<U8, 64>, msg: &Bytes) {
+  var st = IV
+  for (i, blk in msg.chunksExact(128)) { specCompress(st, blk) }
+  val n = msg.len % 128
+  var last: Array<U8, 256> = [0; 256]
+  last.sub(0, n).copyFrom(msg.sub(msg.len - n, n))
+  last[n] = 0x80
+  if (n < 112) {
+    last.storeBe64(112, msg.len >> 61)
+    last.storeBe64(120, msg.len << 3)
+    specCompress(st, last.sub(0, 128))
+  } else {
+    last.storeBe64(240, msg.len >> 61)
+    last.storeBe64(248, msg.len << 3)
+    specCompress(st, last.sub(0, 128))
+    specCompress(st, last.sub(128, 128))
+  }
+  writeDigest(out, st)
+}
+
+// ---- streaming -----------------------------------------------------------------------
+
+export fun sha512_init(ctx: &mut Array<U8, 200>) {
+  for (i in 0u64 until 8) { ctx.storeLe64(8 * i, IV[i]) }
+  ctx.sub(64, 136).fill(0)
+}
+
+export fun sha512_update(ctx: &mut Array<U8, 200>, msg: &Bytes) {
+  var st: Array<U64, 8> = [0; 8]
+  for (i in 0u64 until 8) { st[i] = ctx.loadLe64(8 * i) }
+  val total = ctx.loadLe64(192)
+  val have = total % 128                     // bytes waiting in the partial block
+  ctx.storeLe64(192, total + msg.len)
+  val room = 128 - have
+  if (msg.len < room) {
+    ctx.sub(64 + have, msg.len).copyFrom(msg)
+  } else {
+    // Complete the partial block if there is one, then take whole blocks straight from
+    // `msg` and keep what is left over.
+    var off = 0u64
+    if (have != 0) {
+      ctx.sub(64 + have, room).copyFrom(msg.sub(0, room))
+      compress(st, ctx.sub(64, 128))
+      off = room
+    }
+    val rest = msg.len - off
+    for (i, blk in msg.sub(off, rest).chunksExact(128)) { compress(st, blk) }
+    val n = rest % 128
+    ctx.sub(64, n).copyFrom(msg.sub(msg.len - n, n))
+    for (i in 0u64 until 8) { ctx.storeLe64(8 * i, st[i]) }
+  }
+}
+
+// Writes the digest. The context is left unchanged, so more data may follow and
+// `sha512_final` may be called again for the longer message.
+export fun sha512_final(ctx: &Array<U8, 200>, out: &mut Array<U8, 64>) {
+  var st: Array<U64, 8> = [0; 8]
+  for (i in 0u64 until 8) { st[i] = ctx.loadLe64(8 * i) }
+  val total = ctx.loadLe64(192)
+  finish(st, ctx.sub(64, total % 128), total)
+  writeDigest(out, st)
+}
+
+// ---- laws: each optimized piece equals its definition in the standard, for all inputs ----
+// Proven laws are checked by Lean's kernel against the model `clever lean` emits for this
+// file (`clever prove`, tests/crypto/sha2_proofs.py); PROOF_STATUS.md lists every law.
+// The law for `round` is its `ensures` clause above.
+
+law ch_spec(x: U64, y: U64, z: U64): ch(x, y, z) == specCh(x, y, z)
+  proof by
+    intro x y z
+    unfold ch specCh
+    simp only [beq_iff_eq]
+    apply UInt64.eq_of_toBitVec_eq
+    apply BitVec.eq_of_getLsbD_eq
+    intro i hi
+    simp [hi]
+    generalize x.toBitVec[i] = p
+    generalize y.toBitVec[i] = q
+    generalize z.toBitVec[i] = r
+    cases p <;> cases q <;> cases r <;> rfl
+
+law maj_spec(x: U64, y: U64, z: U64): maj(x, y, z) == specMaj(x, y, z)
+  proof by
+    intro x y z
+    unfold maj specMaj
+    simp only [beq_iff_eq]
+    apply UInt64.eq_of_toBitVec_eq
+    apply BitVec.eq_of_getLsbD_eq
+    intro i hi
+    simp [hi]
+    generalize x.toBitVec[i] = p
+    generalize y.toBitVec[i] = q
+    generalize z.toBitVec[i] = r
+    cases p <;> cases q <;> cases r <;> rfl
+
+law bigSigma0_spec(x: U64): bigSigma0(x) == specBigSigma0(x)
+  proof by
+    intro x
+    simp only [beq_iff_eq]
+    rfl
+
+law bigSigma1_spec(x: U64): bigSigma1(x) == specBigSigma1(x)
+  proof by
+    intro x
+    simp only [beq_iff_eq]
+    rfl
+
+law smallSigma0_spec(x: U64): smallSigma0(x) == specSmallSigma0(x)
+  proof by
+    intro x
+    simp only [beq_iff_eq]
+    rfl
+
+law smallSigma1_spec(x: U64): smallSigma1(x) == specSmallSigma1(x)
+  proof by
+    intro x
+    simp only [beq_iff_eq]
+    rfl
+
+law schedule_spec(w2: U64, w7: U64, w15: U64, w16: U64): schedule(w2, w7, w15, w16) == specSchedule(w2, w7, w15, w16)
+  proof by
+    intro w2 w7 w15 w16
+    have s0 : ∀ x, smallSigma0 x = specSmallSigma0 x := fun x => eq_of_beq (smallSigma0_spec x)
+    have s1 : ∀ x, smallSigma1 x = specSmallSigma1 x := fun x => eq_of_beq (smallSigma1_spec x)
+    unfold schedule specSchedule
+    simp only [s0, s1, beq_iff_eq]
+    ac_rfl
+
+// The whole compression function, one output word at a time (laws compare scalars).
+// Not proven: it is tested on every vector through `sha512_spec` (tests/crypto).
+fun compressWord(st: Array<U64, 8>, blk: &Array<U8, 128>, i: U64): U64 {
+  var s = st
+  compress(s, blk)
+  s[i & 7]
+}
+fun specCompressWord(st: Array<U64, 8>, blk: &Array<U8, 128>, i: U64): U64 {
+  var s = st
+  specCompress(s, blk)
+  s[i & 7]
+}
+
+law compress_spec(st: Array<U64, 8>, blk: Array<U8, 128>, i: U64): compressWord(st, blk, i) == specCompressWord(st, blk, i)
