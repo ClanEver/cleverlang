@@ -201,28 +201,12 @@ inline fun st4a(a: &mut Array<U64, 4>, v: Array<U64, 4>) {
 }
 inline fun st4(s: &mut Slice<U64>, off: U64, v: Array<U64, 4>) { st4a(s.sub(off, 4), v) }
 
-// Whole points and pending-addition records through one checked view each: the view's
-// bounds are checked once and its elements are then read at constant indices. Offsets into
-// the scratch buffer use wrapping arithmetic: the view's bounds check still guards every
-// access, and the scratch layout (61 n + ... words, all addressable) keeps the offsets far
-// below 2^64.
-inline fun ld8(a: &Array<U64, 8>): Array<U64, 8> = [a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7]]
-inline fun st8(a: &mut Array<U64, 8>, v: Array<U64, 8>) { for (i in 0u32 until 8) { a[i] = v[i] } }
-inline fun ld16(a: &Array<U64, 16>): Array<U64, 16> =
-  [a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7], a[8], a[9], a[10], a[11], a[12], a[13], a[14], a[15]]
-inline fun ld13(a: &Array<U64, 13>): Array<U64, 13> =
-  [a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7], a[8], a[9], a[10], a[11], a[12]]
-inline fun st13(a: &mut Array<U64, 13>, v: Array<U64, 13>) { for (i in 0u32 until 13) { a[i] = v[i] } }
-inline fun pt(x: Array<U64, 4>, y: Array<U64, 4>): Array<U64, 8> =
-  [x[0], x[1], x[2], x[3], y[0], y[1], y[2], y[3]]
-inline fun lo4(v: Array<U64, 8>): Array<U64, 4> = [v[0], v[1], v[2], v[3]]
-inline fun hi4(v: Array<U64, 8>): Array<U64, 4> = [v[4], v[5], v[6], v[7]]
-// a pending addition: [output slot, x1 + x2 (4), numerator (4), denominator (4)]
-inline fun mkRec(out: U64, xs: Array<U64, 4>, num: Array<U64, 4>, den: Array<U64, 4>): Array<U64, 13> =
-  [out, xs[0], xs[1], xs[2], xs[3], num[0], num[1], num[2], num[3], den[0], den[1], den[2], den[3]]
-inline fun recXs(r: Array<U64, 13>): Array<U64, 4> = [r[1], r[2], r[3], r[4]]
-inline fun recNum(r: Array<U64, 13>): Array<U64, 4> = [r[5], r[6], r[7], r[8]]
-inline fun recDen(r: Array<U64, 13>): Array<U64, 4> = [r[9], r[10], r[11], r[12]]
+// The scratch buffer holds affine points and pending additions as records (SPEC-v2 §4.4):
+// `s.records<Point>(off, n)` views n points of it, one bounds check for the view and one per
+// record index.
+data Point(val x: Array<U64, 4>, val y: Array<U64, 4>)
+// a pending addition: its output slot, x1 + x2, the slope's numerator and denominator
+data Pending(val out: U64, val xs: Array<U64, 4>, val num: Array<U64, 4>, val den: Array<U64, 4>)
 
 // ---------------------------------------------------------------------------------------
 // Jacobian arithmetic (a = 0). Complete: the identity and the equal / opposite cases are
@@ -402,34 +386,24 @@ fun boothDigit(s: &Slice<U64>, off: U64, c: U64, w: U64): Array<U64, 2> {
 
 export fun vesta_msm_scratch_len(n: U64, c: U64): U64 = 61 * n + 3 * (1u64 << (c - 1)) + 8
 
-// One forward step in a lane on record r: scale its numerator by the lane's product of the
-// earlier denominators (so the backward pass gets the slope with one multiply), then
+// One forward step in a lane on addition i: scale its numerator by the lane's product of
+// the earlier denominators (so the backward pass gets the slope with one multiply), then
 // multiply its denominator in.
-inline fun fwdRec(r: &mut Array<U64, 13>, acc: Array<U64, 4>): Array<U64, 4> {
-  val v = ld13(r)
-  val num = fqMul(recNum(v), acc)
-  r[5] = num[0]
-  r[6] = num[1]
-  r[7] = num[2]
-  r[8] = num[3]
-  fqMul(acc, recDen(v))
+inline fun fwdStep(pend: &mut Slice<Pending>, i: U64, acc: Array<U64, 4>): Array<U64, 4> {
+  pend[i].num = fqMul(pend[i].num, acc)
+  fqMul(acc, pend[i].den)
 }
-inline fun fwdStep(s: &mut Slice<U64>, pend: U64, i: U64, acc: Array<U64, 4>): Array<U64, 4> =
-  fwdRec(s.sub(pend +% 13 *% i, 13), acc)
 
 // One backward step: inv is 1 / (product of the lane's denominators up to i), so the
 // scaled numerator times inv is num_i / den_i, the slope; multiply den_i back in.
-inline fun backStep(s: &mut Slice<U64>, pend: U64, nxt: U64, i: U64,
+inline fun backStep(pend: &Slice<Pending>, nxt: &mut Slice<Point>, i: U64,
                     inv: Array<U64, 4>): Array<U64, 4> {
-  val r = ld13(s.sub(pend +% 13 *% i, 13))
-  val at = nxt +% 8 *% r[0]
-  val left = ld8(s.sub(at, 8))
-  val x1 = lo4(left)
-  val slope = fqMul(recNum(r), inv)
-  val x3 = fqSub(fqSq(slope), recXs(r))
-  val y3 = fqSub(fqMul(slope, fqSub(x1, x3)), hi4(left))
-  st8(s.sub(at, 8), pt(x3, y3))
-  fqMul(inv, recDen(r))
+  val r = pend[i]
+  val left = nxt[r.out]
+  val slope = fqMul(r.num, inv)
+  val x3 = fqSub(fqSq(slope), r.xs)
+  nxt[r.out] = Point(x3, fqSub(fqMul(slope, fqSub(left.x, x3)), left.y))
+  fqMul(inv, r.den)
 }
 
 // Montgomery's batch inversion of the denominators of pending additions 0 .. m-1, then
@@ -438,7 +412,7 @@ inline fun backStep(s: &mut Slice<U64>, pend: U64, nxt: U64, i: U64,
 // (addition i in lane i mod 4) so that the multiplier sees four chains; one inversion
 // serves all four. As in zakura-pasta-curves, each numerator is pre-scaled in the forward
 // pass, which keeps the slope one multiply from the lane's running inverse.
-fun finishLevel(s: &mut Slice<U64>, pend: U64, nxt: U64, m: U64) {
+fun finishLevel(pend: &mut Slice<Pending>, nxt: &mut Slice<Point>, m: U64) {
   if (m == 0) { return }
   var a0 = Q_ONE
   var a1 = Q_ONE
@@ -447,10 +421,10 @@ fun finishLevel(s: &mut Slice<U64>, pend: U64, nxt: U64, m: U64) {
   val groups = (m + 3) >> 2
   for (j in 0u64 until groups) {
     val i = 4 * j
-    a0 = fwdStep(s, pend, i, a0)
-    if (i + 1 < m) { a1 = fwdStep(s, pend, i + 1, a1) }
-    if (i + 2 < m) { a2 = fwdStep(s, pend, i + 2, a2) }
-    if (i + 3 < m) { a3 = fwdStep(s, pend, i + 3, a3) }
+    a0 = fwdStep(pend, i, a0)
+    if (i + 1 < m) { a1 = fwdStep(pend, i + 1, a1) }
+    if (i + 2 < m) { a2 = fwdStep(pend, i + 2, a2) }
+    if (i + 3 < m) { a3 = fwdStep(pend, i + 3, a3) }
   }
   val t01 = fqMul(a0, a1)
   val t23 = fqMul(a2, a3)
@@ -463,11 +437,57 @@ fun finishLevel(s: &mut Slice<U64>, pend: U64, nxt: U64, m: U64) {
   var v3 = fqMul(i23, a2)
   for (k in 0u64 until groups) {
     val i = 4 * (groups - 1 - k)
-    if (i + 3 < m) { v3 = backStep(s, pend, nxt, i + 3, v3) }
-    if (i + 2 < m) { v2 = backStep(s, pend, nxt, i + 2, v2) }
-    if (i + 1 < m) { v1 = backStep(s, pend, nxt, i + 1, v1) }
-    v0 = backStep(s, pend, nxt, i, v0)
+    if (i + 3 < m) { v3 = backStep(pend, nxt, i + 3, v3) }
+    if (i + 2 < m) { v2 = backStep(pend, nxt, i + 2, v2) }
+    if (i + 1 < m) { v1 = backStep(pend, nxt, i + 1, v1) }
+    v0 = backStep(pend, nxt, i, v0)
   }
+}
+
+// One level of the bucket trees: pair up consecutive points of each bucket (bucket b is
+// pts[cnt[b] .. cnt[b + 1]]) into the next level's points, nxt[pos[b] .. pos[b + 1]], and
+// finish the additions.
+fun pairLevel(cnt: &Slice<U64>, pos: &mut Slice<U64>, pts: &Slice<Point>, nxt: &mut Slice<Point>,
+              pend: &mut Slice<Pending>, nb: U64) {
+  var out = 0u64
+  var m = 0u64
+  pos[0] = 0
+  for (b in 0u64 until nb) {
+    val lo = cnt[b]
+    val hi = cnt[b + 1]
+    var i = lo
+    for (k in 0u64 until (hi - lo) >> 1) {
+      val p1 = pts[i]
+      val p2 = pts[i + 1]
+      val dx = fqSub(p2.x, p1.x)
+      val dy = fqSub(p2.y, p1.y)
+      var keep = true
+      var num = dy
+      var den = dx
+      if (fqIsZero(dx)) {
+        if (!fqIsZero(dy) || fqIsZero(p1.y)) {
+          keep = false                                 // P + (-P): the identity, dropped
+        } else {
+          val xx = fqSq(p1.x)
+          num = fqAdd(fqDbl(xx), xx)                    // doubling: 3 x^2 / 2 y
+          den = fqDbl(p1.y)
+        }
+      }
+      if (keep) {
+        nxt[out] = p1
+        pend[m] = Pending(out, fqAdd(p1.x, p2.x), num, den)
+        m = m + 1
+        out = out + 1
+      }
+      i = i + 2
+    }
+    if (((hi - lo) & 1) == 1u64) {
+      nxt[out] = pts[hi - 1]
+      out = out + 1
+    }
+    pos[b + 1] = out
+  }
+  finishLevel(pend, nxt, m)
 }
 
 // One window: sort the +-points into buckets, reduce every bucket to one point by levels of
@@ -520,49 +540,8 @@ fun msmWindow(s: &mut Slice<U64>, bases: &Slice<U64>, n: U64, c: U64, w: U64): A
     var any = false
     for (b in 0u64 until nb) { if (s[cnt + b + 1] - s[cnt + b] > 1) { any = true } }
     if (any) {
-      var out = 0u64
-      var m = 0u64
-      s[pos] = 0
-      for (b in 0u64 until nb) {
-        val lo = s[cnt + b]
-        val hi = s[cnt + b + 1]
-        var i = lo
-        for (k in 0u64 until (hi - lo) >> 1) {
-          val two = ld16(s.sub(pts +% 8 *% i, 16))
-          val x1: Array<U64, 4> = [two[0], two[1], two[2], two[3]]
-          val y1: Array<U64, 4> = [two[4], two[5], two[6], two[7]]
-          val x2: Array<U64, 4> = [two[8], two[9], two[10], two[11]]
-          val y2: Array<U64, 4> = [two[12], two[13], two[14], two[15]]
-          val dx = fqSub(x2, x1)
-          val dy = fqSub(y2, y1)
-          var keep = true
-          var num = dy
-          var den = dx
-          if (fqIsZero(dx)) {
-            if (!fqIsZero(dy) || fqIsZero(y1)) {
-              keep = false                                 // P + (-P): the identity, dropped
-            } else {
-              val xx = fqSq(x1)
-              num = fqAdd(fqDbl(xx), xx)                    // doubling: 3 x^2 / 2 y
-              den = fqDbl(y1)
-            }
-          }
-          if (keep) {
-            st8(s.sub(nxt +% 8 *% out, 8), pt(x1, y1))
-            st13(s.sub(pend +% 13 *% m, 13), mkRec(out, fqAdd(x1, x2), num, den))
-            m = m + 1
-            out = out + 1
-          }
-          i = i + 2
-        }
-        if (((hi - lo) & 1) == 1u64) {
-          val last = ld8(s.sub(pts +% 8 *% (hi - 1), 8))
-          st8(s.sub(nxt +% 8 *% out, 8), last)
-          out = out + 1
-        }
-        s[pos + b + 1] = out
-      }
-      finishLevel(s, pend, nxt, m)
+      pairLevel(s.sub(cnt, nb + 1), s.sub(pos, nb + 1), s.records<Point>(pts, 2 * n),
+                s.records<Point>(nxt, 2 * n), s.records<Pending>(pend, n), nb)
       for (b in 0u64 until nb + 1) { s[cnt + b] = s[pos + b] }
       val tmp = pts
       pts = nxt
@@ -618,10 +597,7 @@ export fun vesta_msm(out: &mut Array<U64, 8>, bases: &Slice<U64>, scalars: &Slic
 
 // Converts n affine points from canonical to Montgomery form, in place.
 export fun vesta_to_mont(pts: &mut Slice<U64>, n: U64) {
-  for (i in 0u64 until 2 * n) {
-    val v = fqToMont(ld4(pts, 4 * i))
-    st4(pts, 4 * i, v)
-  }
+  for (i in 0u64 until 2 * n) { st4(pts, 4 * i, fqToMont(ld4(pts, 4 * i))) }
 }
 
 // For tests: at most 16 terms, scratch at most 4096 words, bases canonical, memory local.

@@ -1205,11 +1205,18 @@ a dated line here, as in SPEC-v1 §17.
   `SliceOp.disjoint` and Elab hoists the arguments to place it; `copyFrom` checks the
   overlap before the lengths. Lemmas about the check (exactness, the 64-bit guard, nested
   views, the `records` bound) are in `Clever/Tests/ViewsProofs.lean`.
-- 2026-11-10 (`views`): §4.3–§4.5 implemented (the §10 rewrite of `vesta.clv` is not yet).
+- 2026-11-10 (`views`): §4.3–§4.5 implemented.
   §4.3: a plain record also needs no padding in Clever's (C) record layout, so plain
   records keep the one layout every backend already uses; §4.4 lists the limits of the
   first implementation (no `chunksExact`/`fill` on record slices, no `records` view of
   `Secret` memory, bases with integer elements) and §4.5 the harness ABI.
+- 2026-11-10 (`views`): the §10 `views` rewrite of `vesta.clv` landed: `Point` and
+  `Pending` records over the scratch buffer, the level loop as `pairLevel` taking five
+  views of it, `fqToMont` (until `generics` gives `Fq.toMont`) in `vesta_to_mont`; twelve
+  helpers deleted. Measured in the OrbStack Linux VM on the M5 Max (2,048 terms, `c = 9`):
+  check executions 4,693,379 → 4,349,333, static trap sites 296 → 295, time a tie (paired
+  median new/old 0.992 at `c = 9`, 0.980 at `c = 10`, load average 5–7). No `checks` pin
+  exists yet to compare against.
 ---
 
 ## Appendix A. Review
