@@ -103,7 +103,7 @@ partial def evS (ss : List Stmt) : List Ev := ss.flatMap fun
   | .ret _ v => .ret :: evE v
   | .expr _ e => evE e
   | .forChunks _ par idx srcs body =>
-    (if par then [Ev.par] else []) ++ srcs.flatMap (fun c => evP c.src) ++
+    (if par.isPar then [Ev.par] else []) ++ srcs.flatMap (fun c => evP c.src) ++
     [.bind idx] ++ srcs.map (fun c => Ev.bind c.name) ++ evS body
   | .while _ c m body => evE c ++ evE m ++ evS body
   | .brk _ => []
@@ -223,11 +223,15 @@ partial def rwS (ss : List Stmt) : M (List Stmt) := do
     | .ret p v => out := out ++ [.ret p (← rwE v)]
     | .expr p e => out := out ++ [.expr p (← rwE e)]
     | .forChunks p par idx srcs body =>
-      if par then out := out ++ (← outline p idx srcs body)
+      if par == .cpu then out := out ++ (← outline p idx srcs body)
       else
+        -- a sequential chunk loop, or a `par(gpu) for`, which keeps its mode for Lower and
+        -- `Flow.GpuKernel` (§10.5) and may not contain a `par for`
+        if par == .gpu && (evS body).any (· matches .par) then
+          fail p "nested `par for`: a `par(gpu) for` body may not contain a `par for` or another `par(gpu) for`"
         let srcs' ← srcs.mapM fun c => do
           pure (ChunkBind.mk c.name (← rwP c.src) c.elem c.n c.mode)
-        out := out ++ [.forChunks p false idx srcs' (← rwS body)]
+        out := out ++ [.forChunks p par idx srcs' (← rwS body)]
     | .while p c m body => out := out ++ [.while p (← rwE c) (← rwE m) (← rwS body)]
     | .brk p => out := out ++ [.brk p]
   pure out
@@ -321,7 +325,7 @@ partial def outline (p : Pos) (idx : String) (srcs : List ChunkBind) (body : Lis
           .forRange p idx .w64 (.lit u 0) (v cntN) [.expr p call]]
   | _ =>
     if srcs.any (·.n == 0) then fail p "`chunks(n)` takes the only source of a `par for`"
-    pure [.forChunks p true idx srcs [.expr p (.call .unit p name (args ++ capArgs))]]
+    pure [.forChunks p .cpu idx srcs [.expr p (.call .unit p name (args ++ capArgs))]]
 end
 
 /-- Check §10.2 and outline every `par for` body into a function. A program without

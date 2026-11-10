@@ -1226,7 +1226,8 @@ partial def lanesForbidden (inLoop : Bool) (ss : List Syntax.Stmt) : Option (Pos
   match s with
   | .ret q _ => some (q, "`return`")
   | .brk q => if inLoop then none else some (q, "`break`")
-  | .forChunks q true .. => some (q, "`par for`")
+  | .forChunks q .cpu .. => some (q, "`par for`")
+  | .forChunks q .gpu .. => some (q, "`par(gpu) for`")
   | .lanesFor q .. => some (q, "a nested `lanes for`")
   | .forRange _ _ _ _ _ b | .forChunks _ _ _ _ b => lanesForbidden true b
   | .whileLoop _ c m b => lanesForbiddenE inLoop c <|> lanesForbiddenE inLoop m <|>
@@ -2646,7 +2647,7 @@ partial def elabStmt (s : Syntax.Stmt) : ElabM (List Stmt) := withTupleOk false 
       | none => names := names ++ [(none, t)]
     pure [.letTuple p names init']
   | .forChunks p par idx srcs body =>
-    if par && (← get).f.inConstFun then throwAt p "a `const fun` cannot contain `par for`"
+    if par.isPar && (← get).f.inConstFun then throwAt p "a `const fun` cannot contain `par for`"
     if srcs.isEmpty || srcs.length > 3 then
       throwAt p s!"a chunk loop takes one to three sources, found {srcs.length}"
     -- `par for (i, c in X.chunks(n))` (v1 §10.1): a run-time chunk size; `c` is a
@@ -2654,7 +2655,7 @@ partial def elabStmt (s : Syntax.Stmt) : ElabM (List Stmt) := withTupleOk false 
     -- source is the place `X.sub(0, n)` carries `X` and `n` to `ParOutline`, which turns the
     -- loop into plain Core.
     if let [s] := srcs then
-      if par && !s.exact then
+      if par == .cpu && !s.exact then
         unless ← isPlaceSyntax s.src do
           throwAt s.src.pos "a chunk loop source must be a slice or array place"
         let (pl, k) ← elabPlaceExpr s.src
@@ -2672,12 +2673,13 @@ partial def elabStmt (s : Syntax.Stmt) : ElabM (List Stmt) := withTupleOk false 
         let body' ← inLoop .par (elabStmtList body)
         popScope
         popScope
-        return [.forChunks p true il.uname
+        return [.forChunks p .cpu il.uname
           [.mk l.uname (.sub (.slice et) s.pos pl (.lit .u64 0) ne false) et 0 .refMut] body']
     let mut binds : List (Pos × String × Place × Ty × Nat × BorrowMode) := []
     for s in srcs do
       unless s.exact do
-        throwAt s.pos (if par then "`chunks(n)` takes the only source of a `par for`; with several sources use `chunksExact(N)`"
+        throwAt s.pos (if par == .cpu then "`chunks(n)` takes the only source of a `par for`; with several sources use `chunksExact(N)`"
+          else if par == .gpu then "a `par(gpu) for` takes `chunksExact(N)` sources only"
           else "`chunks(n)` is only available after `par for`; a sequential chunk loop uses `chunksExact(N)`")
       unless ← isPlaceSyntax s.src do
         throwAt s.src.pos "a chunk loop source must be a slice or array place"
@@ -2694,6 +2696,11 @@ partial def elabStmt (s : Syntax.Stmt) : ElabM (List Stmt) := withTupleOk false 
         | some .var | some (.param .refMut) => .refMut
         | _ => .ref
       binds := binds ++ [(s.pos, s.name, pl, et, n, mode)]
+    -- §10.1: the first source of a parallel loop has a writable root
+    if par == .gpu then
+      if let some (sp, _, _, _, _, mode) := binds.head? then
+        unless mode == .refMut do
+          throwAt sp "the first source of a `par(gpu) for` must be writable (a `var` or a `&mut` parameter)"
     pushScope
     let il ← bindLocal p idx .u64 .forVar
     let mut cbs : List ChunkBind := []
@@ -2701,7 +2708,7 @@ partial def elabStmt (s : Syntax.Stmt) : ElabM (List Stmt) := withTupleOk false 
       let l ← bindLocal cp name (.array et n) (.param mode)
       cbs := cbs ++ [.mk l.uname pl et n mode]
     pushScope
-    let body' ← inLoop (if par then .par else .seq) (elabStmtList body)
+    let body' ← inLoop (if par.isPar then .par else .seq) (elabStmtList body)
     popScope
     popScope
     pure [.forChunks p par il.uname cbs body']

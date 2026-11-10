@@ -1483,7 +1483,7 @@ partial def stmt1 (s : Core.Stmt) : M Unit := do
       bases := bases ++ [(s, base, s.n * (← sizeOf s.elem))]
     for c in checks do trapIf c .outOfBounds
     let some hv := count | fail "chunk loop without a source"
-    if par then
+    if par == .cpu then
       -- v1 §10.4: the same loop, as a thunk the runtime may run in pieces
       parRegion hv idx fun i => do
         bindVar idx (.val (some i))

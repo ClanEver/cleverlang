@@ -19,6 +19,17 @@ structure Pos where
   col  : Nat := 0
   deriving Repr, BEq, Inhabited, DecidableEq, Hashable
 
+/-- How a chunk loop is written (SPEC-v1 §3.3, §10): `for` (`seq`), `par for` (`cpu`) or
+`par(gpu) for` (`gpu`, §10.5). All three mean the same sequential loop; the mode only says
+where a backend may run the iterations. There is deliberately no coercion to `Bool`: a pass
+that treats `par for` specially has to say what it does with `par(gpu) for`. -/
+inductive ParMode where
+  | seq | cpu | gpu
+  deriving Repr, BEq, Inhabited, DecidableEq, Hashable
+
+/-- Written `par for` or `par(gpu) for`. -/
+def ParMode.isPar (m : ParMode) : Bool := m != .seq
+
 namespace Pos
 /-- Position used for compiler-synthesized nodes that have no source location. -/
 def none : Pos := {}

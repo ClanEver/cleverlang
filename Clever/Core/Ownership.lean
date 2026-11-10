@@ -295,7 +295,7 @@ partial def chkS (p : Pos) (s : Stmt) : OwnM Unit := do
     for s in srcs do
       if (← binder? s.name).isSome then err q s!"binder `{s.name}` is declared twice"
       bind s.name (.param s.mode)
-    withReader ({ · with loop := some par }) (body.forM (chkS q))
+    withReader ({ · with loop := some par.isPar }) (body.forM (chkS q))
 
 partial def chkCall (p : Pos) (f : String) (args : List CallArg)
     (pairs : List (Place × Place)) : OwnM Unit := do

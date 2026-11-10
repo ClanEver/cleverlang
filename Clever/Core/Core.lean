@@ -430,8 +430,9 @@ inductive Stmt where
   /-- `for (idx, c1 in X1.chunksExact(n1), ...) body` (v1 §3.3). Evaluate the source places
   left to right; `count_j = X_j.len / n_j`; trap `outOfBounds` unless all counts are equal;
   then for `idx = 0 .. count-1` (`U64`) bind every chunk and run `body`. No check per
-  iteration. `par`: written `par for` (v1 §10); the meaning is the same loop. -/
-  | forChunks (pos : Pos) (par : Bool) (idx : String) (srcs : List ChunkBind) (body : List Stmt)
+  iteration. `par`: written `par for` or `par(gpu) for` (v1 §10); the meaning is the same
+  loop. -/
+  | forChunks (pos : Pos) (par : ParMode) (idx : String) (srcs : List ChunkBind) (body : List Stmt)
   /-- `while (cond) decreases (measure) body` (SPEC-v2 §5.2): `cond : bool`, `measure : uint w`
   (`w ≤ 64`). Each iteration evaluates `cond` (exit if false), then `measure`, then traps
   `measure` unless this is the first iteration or the value is below the previous

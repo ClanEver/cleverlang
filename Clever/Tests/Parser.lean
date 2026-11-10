@@ -85,7 +85,7 @@ partial def showStmt : Stmt → String
   | .forChunks _ par idx srcs body =>
     let ss := srcs.map fun s =>
       s!"{s.name} in {showExpr s.src}.{if s.exact then "chunksExact" else "chunks"}({showExpr s.size})"
-    s!"({if par then "par " else ""}for {idx}, {", ".intercalate ss} " ++ "{" ++
+    s!"({match par with | .seq => "" | .cpu => "par " | .gpu => "par(gpu) "}for {idx}, {", ".intercalate ss} " ++ "{" ++
       "; ".intercalate (body.map showStmt) ++ "})"
   | .lanesFor _ _ v t lo hi body =>
     s!"(lanes for {v}{showOptTy t} {showExpr lo} {showExpr hi} " ++ "{" ++

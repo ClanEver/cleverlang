@@ -170,8 +170,8 @@ inductive Stmt where
   | expr (pos : Pos) (e : Expr)
   /-- `val (a, _, c) = e` (v1 §4): `none` is the pattern `_`. -/
   | valTuple (pos : Pos) (pats : List (Option String)) (init : Expr)
-  /-- `[par] for (idx, c1 in X1.chunksExact(N1), ...) body` (v1 §3.3, §10). -/
-  | forChunks (pos : Pos) (par : Bool) (idx : String) (srcs : List ChunkSrc) (body : List Stmt)
+  /-- `[par | par(gpu)] for (idx, c1 in X1.chunksExact(N1), ...) body` (v1 §3.3, §10). -/
+  | forChunks (pos : Pos) (par : ParMode) (idx : String) (srcs : List ChunkSrc) (body : List Stmt)
   /-- `while (cond) decreases (measure) { body }` (SPEC-v2 §5.1). -/
   | whileLoop (pos : Pos) (cond : Expr) (measure : Expr) (body : List Stmt)
   /-- `break` (SPEC-v2 §5.1): leaves the innermost enclosing loop. -/

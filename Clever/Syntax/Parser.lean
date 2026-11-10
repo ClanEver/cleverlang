@@ -570,15 +570,20 @@ partial def parseStmt : P Stmt := do
   match t.tok with
   | .kw .val => parseBinding false
   | .kw .var => parseBinding true
-  | .kw .for => parseFor false
+  | .kw .for => parseFor .seq
   | .kw .while => parseWhile
   | .kw .break => bump_; return .brk t.pos
   | .ident "par" =>
-    -- `par for (...)` (v1 §10); `par` is otherwise an ordinary identifier
+    -- `par for (...)` (v1 §10) and `par(gpu) for (...)` (§10.5); `par` is otherwise an
+    -- ordinary identifier (`par(gpu)` followed by anything but `for` is a call)
     let s ← get
     if (tokAt s (s.i + 1)).tok == .kw .for then
       bump_
-      parseFor true
+      parseFor .cpu
+    else if (tokAt s (s.i + 1)).tok == .lparen && (tokAt s (s.i + 2)).tok == .ident "gpu"
+        && (tokAt s (s.i + 3)).tok == .rparen && (tokAt s (s.i + 4)).tok == .kw .for then
+      bump_; bump_; bump_; bump_
+      parseFor .gpu
     else parseExprStmt
   | .ident "lanes" =>
     -- `lanes for (l in a until b) { ... }` (SPEC-v2 §6.3); `lanes` is otherwise an ordinary
@@ -586,7 +591,7 @@ partial def parseStmt : P Stmt := do
     let s ← get
     if (tokAt s (s.i + 1)).tok == .kw .for then
       bump_
-      match ← parseFor false with
+      match ← parseFor .seq with
       | .forRange p v ty lo hi body => return .lanesFor t.pos p v ty lo hi body
       | _ => failAt t.pos "`lanes for` needs a range loop: `lanes for (l in 0u32 until 4) { ... }`"
     else parseExprStmt
@@ -651,8 +656,8 @@ partial def parseChunkSrcs : P (List ChunkSrc) := do
   commaList .rparen one
 
 /-- `for (i[: T] in lo until hi) body`, or the chunk loop
-`[par] for (i, c in X.chunksExact(N), ...) body` (v1 §3.3, §10). -/
-partial def parseFor (par : Bool) : P Stmt := do
+`[par | par(gpu)] for (i, c in X.chunksExact(N), ...) body` (v1 §3.3, §10). -/
+partial def parseFor (par : ParMode) : P Stmt := do
   let t ← bump
   expect_ .lparen "`(` after `for`"
   let s ← get
@@ -666,7 +671,7 @@ partial def parseFor (par : Bool) : P Stmt := do
     let body ← if (← peekTok) == .lbrace then (·.2) <$> parseBlock
       else do let st ← parseStmt; pure [st]
     return .forChunks t.pos par idx srcs body
-  if par then
+  if par != .seq then
     failAt t.pos "`par for` needs a chunk loop: `par for (i, c in X.chunksExact(N)) { ... }`"
   let (v, ty, lo, hi) ← withNl true do
     let (_, v) ← expectIdent "a loop variable name"
