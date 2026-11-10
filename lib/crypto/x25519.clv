@@ -82,9 +82,10 @@ inline fun feSub(a: Array<U64, 5>, b: Array<U64, 5>): Array<U64, 5> =
           (a[3] +% 0x7FFFFFFFFFFFF0) -% b[3],
           (a[4] +% 0x7FFFFFFFFFFFF0) -% b[4]])
 
-// a - b as a + 2 p - b with no carry pass, for "tight" a and b (limbs below 2^51 + 2^13, as
-// feMul, feSq and feFromBytes return them): 2 p has limbs 2^52 - 38 and 2^52 - 2, so no
-// limb goes negative and the result limbs are below 2^53, which feMul and feSq accept.
+// a - b as a + 2 p - b with no carry pass. Needs b tight (limbs below 2^51 + 2^13, as feMul,
+// feSq and feFromBytes return them) and limbs of a below 2^53: 2 p has limbs 2^52 - 38 and
+// 2^52 - 2, so no limb goes negative, and the result limbs are below 2^54, which feMul and
+// feSq accept (below 2^53 when a is tight too).
 inline fun feSubLazy(a: Array<U64, 5>, b: Array<U64, 5>): Array<U64, 5> =
   [(a[0] +% 0xFFFFFFFFFFFDA) -% b[0],
    (a[1] +% 0xFFFFFFFFFFFFE) -% b[1],
