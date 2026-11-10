@@ -41,6 +41,8 @@ OUT = os.path.join(ROOT, "out", "bench-x25519")
 WORKLOADS = [
     ("x25519", "X25519 scalar multiplication (RFC 7748 iteration)", "lib/crypto/x25519.clv",
      "driver.c", "x25519", 1000),
+    ("ed25519", "Ed25519 verification (RFC 8032), 32 keys, messages of 32 to 156 bytes",
+     "lib/crypto/ed25519.clv", "driver_ed25519.c", "ed25519_verify", 2000),
 ]
 RUST_BUILDS = [  # (label, crate directory, library, RUSTFLAGS, symbol prefix)
     ("dalek", "rust", "libx25519_baseline.a", "", "base"),
@@ -57,6 +59,25 @@ def sh(cmd, **kw):
     if p.returncode != 0:
         sys.exit(f"command failed: {' '.join(cmd)}\n{p.stdout}\n{p.stderr}")
     return p.stdout
+
+
+def write_ed25519_vectors(path, n=32):
+    """Signatures for driver_ed25519.c, made by the Python model (never by Clever)."""
+    sys.path.insert(0, os.path.join(ROOT, "tests", "crypto"))
+    import ed25519_ref as ref
+    import random
+    rng = random.Random(25519)
+    rows = []
+    for i in range(n):
+        sk = bytes(rng.randrange(256) for _ in range(32))
+        msg = bytes(rng.randrange(256) for _ in range(32 + 4 * i))
+        pk, sig = ref.sign(sk, msg)
+        assert ref.verify(pk, sig, msg)
+        c = lambda b: "{" + ",".join(str(x) for x in b) + "}"  # noqa: E731
+        rows.append(f"  {{{c(pk)}, {c(sig)}, {c(msg)}, {len(msg)}}}")
+    text = (f"#define NVEC {n}\nstruct vec {{ uint8_t pk[32]; uint8_t sig[64]; uint8_t msg[160]; uint64_t len; }};\n"
+            "static const struct vec VEC[NVEC] = {\n" + ",\n".join(rows) + "\n};\n")
+    open(path, "w").write(text)
 
 
 def slug(s):
@@ -87,6 +108,8 @@ def main(argv):
            cwd=os.path.join(DIR, crate), env=env)
         libs[label] = os.path.join(tdir, "release", lib)
 
+    if any(w[0] == "ed25519" for w in work):
+        write_ed25519_vectors(os.path.join(OUT, "ed25519_vectors.h"))
     exes = {}
     for key, _, source, driver, sym, _ in work:
         cfile = os.path.join(OUT, key + ".c")
@@ -95,11 +118,11 @@ def main(argv):
             obj = os.path.join(OUT, f"{key}-{slug(label)}.o")
             sh([o.cc, "-std=c11", "-O3", *flags, "-c", cfile, "-o", obj])
             exe = os.path.join(OUT, f"{key}-{slug(label)}")
-            sh([o.cc, "-O2", f"-DFN={sym}", os.path.join(DIR, driver), obj, "-o", exe])
+            sh([o.cc, "-O2", f"-I{OUT}", f"-DFN={sym}", os.path.join(DIR, driver), obj, "-o", exe])
             exes[(key, label)] = exe
         for label, _, _, _, prefix in builds:
             exe = os.path.join(OUT, f"{key}-{slug(label)}")
-            sh([o.cc, "-O2", f"-DFN={prefix}_{sym}", os.path.join(DIR, driver), libs[label], "-o", exe])
+            sh([o.cc, "-O2", f"-I{OUT}", f"-DFN={prefix}_{sym}", os.path.join(DIR, driver), libs[label], "-o", exe])
             exes[(key, label)] = exe
 
     load = os.getloadavg()
