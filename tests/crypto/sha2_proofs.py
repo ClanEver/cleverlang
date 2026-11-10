@@ -1,0 +1,112 @@
+#!/usr/bin/env python3
+"""Proof check for the laws in lib/crypto/sha256.clv and sha512.clv.
+
+For each file:
+  1. `clever prove` (Lean's kernel on the model `clever lean` emits, then the axiom audit of
+     tools/proof_audit.lean) must report exactly the statuses in EXPECTED below: `proven`
+     means kernel-checked with no axiom beyond propext, Classical.choice and Quot.sound;
+     `unproven` laws have no proof text and are listed in PROOF_STATUS.md as tested only.
+  2. Mutants: one-token bugs planted in the optimized code must each make a law fail, so
+     the laws do constrain the code (skip with --no-mutants).
+
+  python3 tests/crypto/sha2_proofs.py [sha256] [sha512] [--no-mutants]
+
+Exit 1 on any difference.
+"""
+import concurrent.futures as cf
+import json
+import os
+import subprocess
+import sys
+
+ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+OUT = os.path.join(ROOT, "out", "crypto-proofs")
+CLEVER = os.path.join(ROOT, ".lake", "build", "bin", "clever")
+
+PIECES = ["ch_spec", "maj_spec", "bigSigma0_spec", "bigSigma1_spec", "smallSigma0_spec",
+          "smallSigma1_spec", "schedule_spec", "round.ensures.0"]
+EXPECTED = {
+    "sha256": {**{n: "proven" for n in PIECES}, "compress_spec": "unproven"},
+    "sha512": {**{n: "proven" for n in PIECES}, "compress_spec": "unproven"},
+}
+# (text in the source, replacement): each must occur exactly once and break a proof
+MUTANTS = {
+    "sha256": [
+        ("= z ^ (x & (y ^ z))", "= z ^ (x | (y ^ z))"),
+        ("= (x & y) | (z & (x | y))", "= (x & y) | (z & (x & y))"),
+        ("rotr(x, 2) ^ rotr(x, 13)", "rotr(x, 2) ^ rotr(x, 14)"),
+        ("rotr(x, 6) ^ rotr(x, 11)", "rotr(x, 7) ^ rotr(x, 11)"),
+        ("rotr(x, 18) ^ (x >> 3)", "rotr(x, 18) ^ (x >> 4)"),
+        ("rotr(x, 19) ^ (x >> 10)", "rotr(x, 19) ^ rotr(x, 10)"),
+        ("w16 +% smallSigma0(w15)", "w16 +% smallSigma0(w16)"),
+        ("(d +% t1, t1 +% t2)", "(d +% t2, t1 +% t2)"),
+    ],
+    "sha512": [
+        ("= z ^ (x & (y ^ z))", "= z ^ (x | (y ^ z))"),
+        ("= (x & y) | (z & (x | y))", "= (x & y) | (z & (x & y))"),
+        ("rotr(x, 28) ^ rotr(x, 34)", "rotr(x, 28) ^ rotr(x, 35)"),
+        ("rotr(x, 14) ^ rotr(x, 18)", "rotr(x, 15) ^ rotr(x, 18)"),
+        ("rotr(x, 8) ^ (x >> 7)", "rotr(x, 8) ^ (x >> 6)"),
+        ("rotr(x, 61) ^ (x >> 6)", "rotr(x, 61) ^ rotr(x, 6)"),
+        ("w16 +% smallSigma0(w15)", "w16 +% smallSigma0(w16)"),
+        ("(d +% t1, t1 +% t2)", "(d +% t2, t1 +% t2)"),
+    ],
+}
+
+
+def prove(src, tag):
+    """{law: status} from `clever prove`, or an error string."""
+    man = os.path.join(OUT, tag + ".proofs.json")
+    p = subprocess.run([CLEVER, "prove", src, "-o", man, "--cache", os.path.join(OUT, "cache-" + tag)],
+                       capture_output=True, text=True, cwd=ROOT)
+    if p.returncode not in (0, 4) or not os.path.exists(man):
+        return f"clever prove exit {p.returncode}: {(p.stderr or p.stdout).strip()[:400]}"
+    return {l["name"]: l["status"] for l in json.load(open(man))["laws"]}
+
+
+def mutant(name, k, old, new):
+    text = open(os.path.join(ROOT, "lib", "crypto", name + ".clv")).read()
+    if text.count(old) != 1:
+        return f"mutant {k}: `{old}` occurs {text.count(old)} times in the source, expected once"
+    d = os.path.join(OUT, f"{name}-mutant{k}")
+    os.makedirs(d, exist_ok=True)
+    path = os.path.join(d, name + ".clv")
+    open(path, "w").write(text.replace(old, new))
+    got = prove(path, f"{name}-mutant{k}")
+    if isinstance(got, str):
+        return f"mutant {k}: {got}"
+    if "failed" not in got.values():
+        return f"mutant {k} (`{old}` -> `{new}`) survives: every law still checks"
+    return None
+
+
+def main(argv):
+    names = [a for a in argv if not a.startswith("--")] or list(EXPECTED)
+    os.makedirs(OUT, exist_ok=True)
+    bad = 0
+    for name in names:
+        src = os.path.join(ROOT, "lib", "crypto", name + ".clv")
+        if not os.path.exists(src):
+            continue
+        got = prove(src, name)
+        if got != EXPECTED[name]:
+            bad = 1
+            print(f"{name}: FAIL: law statuses differ from tests/crypto/sha2_proofs.py")
+            print(f"  want {EXPECTED[name]}\n  got  {got}")
+        else:
+            n = sum(1 for s in got.values() if s == "proven")
+            print(f"{name}: ok  {n} laws proven (kernel only), {len(got) - n} unproven as listed")
+        if "--no-mutants" in argv:
+            continue
+        with cf.ThreadPoolExecutor(4) as pool:
+            res = list(pool.map(lambda a: mutant(name, *a), [(k, o, n) for k, (o, n) in enumerate(MUTANTS[name])]))
+        for r in res:
+            if r:
+                bad = 1
+                print(f"{name}: FAIL: {r}")
+        print(f"{name}: {'ok ' if not any(res) else 'FAIL'} {sum(1 for r in res if not r)}/{len(res)} mutants break a proof")
+    return bad
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

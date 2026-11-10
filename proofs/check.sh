@@ -2,6 +2,7 @@
 # Regenerate the Lean models of the files with laws and check their proofs:
 #   examples/goldilocks_laws.clv  (canonical Goldilocks field, copied from goldilocks.clv)
 #   examples/poseidon2_lazy.clv   (noncanonical field ops and linear layers; laws in the source)
+# and, through `clever prove`, the laws of lib/crypto (tests/crypto/sha2_proofs.py).
 #
 #   proofs/check.sh               # build, drift check, model check, axiom audit, mutants
 #   proofs/check.sh --no-mutants  # skip the mutation sanity check
@@ -207,6 +208,14 @@ EOF
   done
   [[ $mfail -eq 0 ]] || { echo "FAIL: a mutant survived"; exit 1; }
   echo "ok"
+fi
+
+# lib/crypto: statuses through `clever prove` (kernel + axiom audit) and its own mutants
+echo "== lib/crypto laws (tests/crypto/sha2_proofs.py)"
+if [[ $MUTANTS -eq 1 ]]; then
+  python3 tests/crypto/sha2_proofs.py
+else
+  python3 tests/crypto/sha2_proofs.py --no-mutants
 fi
 
 echo "ALL OK"

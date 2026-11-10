@@ -76,6 +76,54 @@ Not proven (tested only): that the permutation as a whole equals the canonical P
 (`tests/run.sh` checks the canonicalized outputs against the reference vectors and
 `tools/check_lazy_field.mjs`/the Rust oracle), and compiler/backend correctness.
 
+## `lib/crypto/sha256.clv` and `lib/crypto/sha512.clv` (SHA-2, laws in the source)
+
+Each file has the compression function twice: `specCompress`, written from FIPS 180-4 as
+printed (64- or 80-word schedule, working variables that shift, `specCh` / `specMaj` /
+`specBigSigma*` / `specSmallSigma*` with rotations spelled as two shifts), and `compress`,
+the one that ships (16-word rolling schedule, renamed variables, cheaper `ch` / `maj`,
+`rotr`). The laws tie each optimized piece to its specification-style definition for all
+inputs. The same nine laws exist in both files (32-bit words in one, 64-bit in the other).
+
+| law | status | statement | method |
+|---|---|---|---|
+| `ch_spec` | proven | `ch(x, y, z) == specCh(x, y, z)`: `z ^ (x & (y ^ z))` is `(x & y) ^ (~x & z)` | bit extensionality, then the eight cases of three bits |
+| `maj_spec` | proven | `maj(x, y, z) == specMaj(x, y, z)`: `(x & y) \| (z & (x \| y))` is `(x & y) ^ (x & z) ^ (y & z)` | as `ch_spec` |
+| `bigSigma0_spec`, `bigSigma1_spec` | proven | Σ0, Σ1 written with `rotr` equal (4.4), (4.5) / (4.10), (4.11) written with shifts | `rfl` (the model's `rotr` unfolds to the two shifts) |
+| `smallSigma0_spec`, `smallSigma1_spec` | proven | σ0, σ1 likewise, (4.6), (4.7) / (4.12), (4.13) | `rfl` |
+| `schedule_spec` | proven | the rolling-window schedule word equals `σ1(W[t-2]) + W[t-7] + σ0(W[t-15]) + W[t-16]` | the two σ laws, then `ac_rfl` |
+| `round.ensures.0` | proven | `round(a..h, kw)` returns `(d + T1, T1 + T2)` with `T1`, `T2` of §6.2.2 / §6.4.2 step 3 built from the `spec*` functions: the two values the standard assigns to `e` and `a` | the `ch`, `maj`, Σ laws, then rewriting |
+| `compress_spec` | **sorry** | every output word of `compress(st, blk)` equals that of `specCompress(st, blk)`, for every state and block | no proof text: tested only (below) |
+
+Sixteen laws are proven, none uses `sorry`, and they depend only on `propext`,
+`Classical.choice` and `Quot.sound` (`clever prove`'s audit; no `bv_decide`, no native
+code). `python3 tests/crypto/sha2_proofs.py` (also run by `proofs/check.sh`) checks these
+statuses and that eight planted one-token bugs per file (a wrong operator in `ch` or `maj`,
+a wrong rotation or shift count in each Σ / σ, the wrong window word in `schedule`, `T2`
+for `T1` in `round`) each break a proof.
+
+What is and is not claimed:
+
+* **No trap.** `compress`, `specCompress` and every helper are modelled as pure functions
+  (no `Except` in their Lean type): the elaborator's range analysis removed every check, so
+  for these functions "does not trap" is a property of the model's type, not a separate
+  law. That analysis is tested, not proven.
+* **Not proven: the loop structure** (`compress_spec`). The proven laws cover everything a
+  round computes and the schedule recurrence; what remains is that renaming eight
+  variables over eight rounds equals shifting them eight times, and that the 16-word
+  window indexed mod 16 holds the same words as the 64- or 80-word array. This is tested:
+  `sha256_spec` / `sha512_spec` run `specCompress` on every NIST vector next to the
+  optimized function (tests/crypto), on every backend.
+* **Not proven: that the specification-style code is FIPS 180-4.** It is written to be read
+  against the standard, and it is tested against the NIST CAVP vectors (ShortMsg, LongMsg,
+  Monte Carlo) and Python's hashlib. The `K` and `IV` tables are checked against values
+  computed from the primes (`tools/crypto/sha2_expect.py --consts`).
+* **Not proven: padding and the streaming functions** (`finish`, `sha*_update`,
+  `sha*_final`). Tested: every message is hashed one-shot and through five different ways
+  of cutting it into `update` calls, and the context bytes after each step are compared
+  with an independent Python model.
+* Compiler and backend correctness, as everywhere in this file, is tested, not proven.
+
 ## Other laws in the repository (not part of this track)
 
 | law | file | status | why |
