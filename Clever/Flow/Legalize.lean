@@ -245,13 +245,13 @@ where
       unless vs.length == e.f.results.length do vfail "ret: value count"
       for (v, r) in vs.zip e.f.results do expectTy v r "ret"
 
-def validateFunc (m : Module) (t : Option Target) (exact : Bool) (f : Func) :
-    Except String Unit := do
+def validateFunc (m : Module) (t : Option Target) (exact : Bool) (f : Func)
+    (allowVec : Bool := false) : Except String Unit := do
   let mut tys : Std.HashMap LocalId Local := {}
   for l in f.locals do
     if tys.contains l.id then throw s!"invalid Flow in `{f.name}`: duplicate local {l.id}"
     if let some t := t then
-      unless t.supports l.ty do
+      unless t.supports l.ty || (allowVec && l.ty matches .vec ..) do
         throw s!"invalid Flow in `{f.name}`: local {l.id} of type {l.ty} not supported by {t}"
     tys := tys.insert l.id l
   for p in f.params do
@@ -268,9 +268,10 @@ def validateFunc (m : Module) (t : Option Target) (exact : Bool) (f : Func) :
 forms if `t` is `none` or `c`, relaxed forms otherwise), call signatures, labels in scope,
 single static writes of temps, `mulhiU` widths, and (for `some t`) `Target.supports` plus the
 wasm/wgsl restrictions. Does not check dominance of temps. -/
-def validate (t : Option Target) (m : Module) : Except String Unit := do
+def validate (t : Option Target) (m : Module) (allowVec : Bool := false) :
+    Except String Unit := do
   let exact := t == none || t == some .c
-  for f in m.funcs do validateFunc m t exact f
+  for f in m.funcs do validateFunc m t exact f allowVec
   if let some t := t then
     for i in m.imports do
       for ty in i.params ++ i.results do
@@ -295,6 +296,10 @@ structure Cfg where
   native : List W
   /-- Keep `mulhiU` at the limb width instead of expanding it (`legalizeWasmC`). -/
   keepMulhi : Bool := false
+  /-- Keep `Vec` locals, vector primitives and `vload` / `vstore` as they are
+  (`legalizeWasmC`: clang compiles them with `-msimd128`). The reference emitter has no
+  vectors and rejects them. -/
+  keepVec : Bool := false
   fname  : String := ""
   /-- Use the two-step middle column for the high limb product (`mulhiLimb`). `--no-opt`
   turns it off and gets the original four-sum expansion, byte for byte. -/
@@ -318,6 +323,8 @@ inductive Rep where
   | one (id : LocalId) (w : W)
   | ptr (id : LocalId)
   | two (lo hi : LocalId)
+  /-- A kept vector local (`Cfg.keepVec`). -/
+  | vec (id : LocalId) (ty : VTy)
   deriving Inhabited
 
 /-- A rewritten operand. -/
@@ -325,6 +332,7 @@ inductive LV where
   | one (o : Operand) (w : W)
   | ptr (o : Operand)
   | two (lo hi : Operand)
+  | vec (o : Operand) (ty : VTy)
   deriving Inhabited
 
 structure LSt where
@@ -426,6 +434,7 @@ def rd (o : Operand) : LM LV := do
     | .one i w => pure (.one (.local i) w)
     | .ptr i => pure (.ptr (.local i))
     | .two a b => pure (.two (.local a) (.local b))
+    | .vec i t => pure (.vec (.local i) t)
 
 def rdOne (o : Operand) : LM (Operand × W) := do
   match ← rd o with
@@ -437,11 +446,13 @@ def LV.flat : LV → List Operand
   | .one x _ => [x]
   | .ptr x => [x]
   | .two a b => [a, b]
+  | .vec x _ => [x]
 
 def Rep.flat : Rep → List LocalId
   | .one i _ => [i]
   | .ptr i => [i]
   | .two a b => [a, b]
+  | .vec i _ => [i]
 
 def flatTy (t : VTy) : LM (List VTy) := do
   match t with
@@ -453,7 +464,7 @@ def flatTy (t : VTy) : LM (List VTy) := do
     | .narrow => pure [.bv .w32]
     | .native => pure [.bv w]
     | .pair => let L := (← read).limb; pure [.bv L, .bv L]
-  | .vec .. => lfail (notInReference "Vec")
+  | .vec .. => if (← read).keepVec then pure [t] else lfail (notInReference "Vec")
 
 /-- Turn any value into a target condition (`boolW`, true iff nonzero). -/
 def cond (o : Operand) : LM Operand := do
@@ -463,7 +474,7 @@ def cond (o : Operand) : LM Operand := do
   | .two a b =>
     let t ← bn .or c.limb a b
     bn .ne c.limb t (.imm c.limb 0)
-  | .ptr _ => lfail "pointer used as a condition"
+  | .ptr _ | .vec .. => lfail "pointer or vector used as a condition"
 
 /-! ## Limb arithmetic -/
 
@@ -628,7 +639,7 @@ def rotSingle (left : Bool) (w p : W) (x k : Operand) : LM Operand := do
 def writeOne (dst : LocalId) (v : Operand) : LM Unit := do
   match ← repOf dst with
   | .one d _ => emitL (.mov d v)
-  | .ptr d => emitL (.mov d v)
+  | .ptr d | .vec d _ => emitL (.mov d v)
   | .two .. => lfail "single value written to a pair"
 
 def writeTwo (dst : LocalId) (p : Pair) : LM Unit := do
@@ -651,7 +662,7 @@ def writeBool (dst : LocalId) (b : Operand) : LM Unit := do
   | .two lo hi =>
     emitL (.mov lo (← boolToLimb b))
     emitL (.mov hi (imm c.limb 0))
-  | .ptr _ => lfail "boolean written to a pointer"
+  | .ptr _ | .vec .. => lfail "boolean written to a pointer or vector"
 
 def legAddr (a : Addr) : LM Addr := do
   let c ← read
@@ -666,7 +677,7 @@ def legAddr (a : Addr) : LM Addr := do
         if c.target == .wasm && w != .w32 then some <$> truncL w .w32 x else pure (some x)
       | .two x _ =>
         if c.target == .wasm then some <$> truncL c.limb .w32 x else pure (some x)
-      | .ptr _ => lfail "pointer used as an address index"
+      | .ptr _ | .vec .. => lfail "pointer or vector used as an address index"
   pure { a with base, index }
 
 /-- Comparison of two rewritten operands at original width `w`; returns a `boolW` value. -/
@@ -789,7 +800,7 @@ partial def legInst (i : Inst) : LM Unit := do
       let (x, p) ← match A with
         | .two x0 _ => pure (x0, c.limb)
         | .one x p => pure (x, p)
-        | .ptr _ => lfail "trunc of a pointer"
+        | .ptr _ | .vec .. => lfail "trunc of a pointer or vector"
       let needMask := t.bits < p'.bits && t.bits < f.bits
       if p.bits > p'.bits then
         if needMask then
@@ -806,6 +817,7 @@ partial def legInst (i : Inst) : LM Unit := do
     match ← repOf dst, ← rd a, ← rd b with
     | .one d p, .one x _, .one y _ => emitL (.select d (.bv p) cv x y)
     | .ptr d, .ptr x, .ptr y => emitL (.select d .ptr cv x y)
+    | .vec d t, .vec x _, .vec y _ => emitL (.select d t cv x y)
     | .two d0 d1, .two x0 x1, .two y0 y1 =>
       emitL (.select d0 (.bv c.limb) cv x0 y0)
       emitL (.select d1 (.bv c.limb) cv x1 y1)
@@ -814,6 +826,7 @@ partial def legInst (i : Inst) : LM Unit := do
     match ← repOf dst, ← rd src with
     | .one d _, .one x _ => emitL (.mov d x)
     | .ptr d, .ptr x => emitL (.mov d x)
+    | .vec d _, .vec x _ => emitL (.mov d x)
     | .two d0 d1, .two x0 x1 =>
       emitL (.mov d0 x0)
       emitL (.mov d1 x1)
@@ -840,7 +853,7 @@ partial def legInst (i : Inst) : LM Unit := do
         emitL (.load lo w a')
         emitL (.mov hi (imm c.limb 0))
       else lfail "load: width"
-    | .ptr _ => lfail "load into a pointer"
+    | .ptr _ | .vec .. => lfail "load into a pointer or vector"
   | .store w a v =>
     let a' ← legAddr a
     match ← rd v with
@@ -850,7 +863,7 @@ partial def legInst (i : Inst) : LM Unit := do
         emitL (.store c.limb a' x0)
         emitL (.store c.limb { a' with offset := a'.offset + c.limb.bytes } x1)
       else emitL (.store w a' x0)
-    | .ptr _ => lfail "store of a pointer"
+    | .ptr _ | .vec .. => lfail "store of a pointer or vector"
   | .memcpy d s n => emitL (.memcpy (← legAddr d) (← legAddr s) n)
   | .memset d b n => emitL (.memset (← legAddr d) b n)
   | .prim [d] (.ct .ctBool) [a] =>
@@ -862,8 +875,25 @@ partial def legInst (i : Inst) : LM Unit := do
       if c.keepMulhi then emitL (.prim [d'] (.ct .ctBool) [cv])
       else emitL (.zext d' c.boolW w cv)
     | _ => lfail "ctBool: result is not a single value"
-  | .prim _ p _ => lfail (notInReference s!"primitive `{p.name}`")
-  | .vload .. | .vstore .. => lfail (notInReference "Vec")
+  | .prim ds p args =>
+    -- a primitive without an `expand?` rewrite: the vector primitives, which only the LLVM
+    -- route keeps. Its scalar operands are in their widened form (the C printer casts them)
+    unless c.keepVec do lfail (notInReference s!"primitive `{p.name}`")
+    let args' ← args.mapM fun a => do
+      match ← rd a with
+      | .one x _ | .vec x _ => pure x
+      | _ => lfail s!"primitive `{p.name}`: operand shape"
+    let ds' ← ds.mapM fun d => do
+      match ← repOf d with
+      | .one i _ | .vec i _ => pure i
+      | _ => lfail s!"primitive `{p.name}`: result shape"
+    emitL (.prim ds' p args')
+  | .vload d lane n a =>
+    let .vec d' _ ← repOf d | lfail (notInReference "Vec")
+    emitL (.vload d' lane n (← legAddr a))
+  | .vstore lane n a v =>
+    let .vec x _ ← rd v | lfail (notInReference "Vec")
+    emitL (.vstore lane n (← legAddr a) x)
   | .assume cnd origin => emitL (.assume (← cond cnd) origin)
   | .par callee ctx count =>
     let .ptr cx ← rd ctx | lfail "par: context is not a pointer"
@@ -924,7 +954,10 @@ def legFunc (f : Func) : LM Func := do
         push (.bv c.limb) (l.name ++ "_lo")
         let hi ← freshL (.bv c.limb) (l.name ++ "_hi") l.mutable
         modify fun s => { s with reps := s.reps.insert l.id (.two l.id hi) }
-    | .vec .. => lfail (notInReference "Vec")
+    | .vec .. =>
+      unless c.keepVec do lfail (notInReference "Vec")
+      push l.ty l.name
+      modify fun s => { s with reps := s.reps.insert l.id (.vec l.id l.ty) }
   let params ← f.params.mapM fun p => do pure (← repOf p).flat
   let results ← f.results.mapM flatTy
   let (_, body) ← collectL (f.body.forM legInst)
@@ -1073,8 +1106,8 @@ instruction, for the LLVM wasm route (`Backend.C.emitCWith .wasm32`), which prin
 helper clang compiles to straight-line `i64` code. The result is valid wasm Flow (the direct
 backend expands a kept `mulhiU 64` the same way Legalize does). -/
 def legalizeWasmC (m : Module) : Except String Module := do
-  let m' ← legalizeWith { wasmCfg with keepMulhi := true } m
-  validate (some .wasm) m'
+  let m' ← legalizeWith { wasmCfg with keepMulhi := true, keepVec := true } m
+  validate (some .wasm) m' (allowVec := true)
   pure m'
 
 /-- Rewrite `m` so that it only uses what `t` supports (`Target.supports` plus the per-target

@@ -231,7 +231,12 @@ class Runner:
         if code != 0:
             return cell.err(f"clever wasm{' --direct' if direct else ''}: {short(se or so)}")
         if self.wasm_validate:
-            code, so, se = sh([self.wasm_validate, *MVP_MULTIVALUE, wfile])
+            # a module that holds a `Vec` is built with -msimd128 (SPEC-v1 §7.4); every
+            # other module must stay MVP plus multi-value
+            feats = MVP_MULTIVALUE
+            if not direct and "Vec<" in open(src).read():
+                feats = [f for f in feats if f != "--disable-simd"]
+            code, so, se = sh([self.wasm_validate, *feats, wfile])
             if code != 0:
                 return cell.err(f"wasm-validate (MVP + multi-value): {short(se or so)}")
         if not calls:

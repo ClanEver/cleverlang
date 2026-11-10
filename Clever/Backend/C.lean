@@ -845,6 +845,11 @@ only in modules that use `par for`, so every other program stays self-contained.
 def parPrelude : List String := [
   "void clv_par_for(uint64_t count, void *ctx, void (*fn)(void *ctx, uint64_t lo, uint64_t hi));"]
 
+/-- First line of the vector section of a `wasm32` translation unit: the module holds a
+`Vec`, so it must be compiled with `-msimd128` (`Driver.wasmCExtraFlags` looks for this
+line). Modules without a `Vec` stay wasm MVP (SPEC-v1 §7.4). -/
+def simd128Marker : String := "/* clever: this module uses Vec; compile with -msimd128 */"
+
 /-- Every instruction of a body, nested ones included. -/
 partial def flatInsts (is : List Inst) : List Inst := is.flatMap fun i => match i with
   | .block _ b | .loop _ b => i :: flatInsts b
@@ -1013,6 +1018,7 @@ def emitCWith (dialect : Dialect) (m : Flow.Module) : Except String String := do
   let parNames := parFns.filterMap fun c => (funcs.get? c).map (·.1)
   let extras :=
     (if vecTys.isEmpty then [] else
+      (if wasm then [simd128Marker] else []) ++
       vecTys.flatMap (fun (l, n) => VecPrim.cTypedefs l n) ++ [""]) ++
     (let p := Prim.cPrelude wasm prims; if p.isEmpty then [] else p ++ [""]) ++
     (if allInsts.any (· matches .assume ..) then assumePrelude ++ [""] else []) ++

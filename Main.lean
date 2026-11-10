@@ -216,7 +216,8 @@ def cmdWasmViaC (file : String) (out : Option String) (optimize : Bool)
       try
         h.putStr csrc
         h.flush
-        let args := Driver.wasmCFlags ++ opt ++ ["-x", "c", tmp.toString, "-o", p]
+        let args := Driver.wasmCFlags ++ Driver.wasmCExtraFlags csrc ++ opt ++
+          ["-x", "c", tmp.toString, "-o", p]
         let r ← IO.Process.output { cmd := cc, args := args.toArray }
         unless r.stderr.isEmpty do IO.eprint r.stderr
         if r.exitCode != 0 then

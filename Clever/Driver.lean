@@ -174,6 +174,11 @@ def wasmCFlags : List String :=
    "-Wl,--initial-heap=65536",
    "-Wl,--export=__heap_base", "-Wl,--export=__data_end"]
 
+/-- Extra clang flags a generated wasm32 C file asks for: `-msimd128` for a module that
+holds a `Vec` (SPEC-v1 §7.4); scalar modules stay wasm MVP. -/
+def wasmCExtraFlags (csrc : String) : List String :=
+  if (csrc.splitOn Backend.C.simd128Marker).length > 1 then ["-msimd128"] else []
+
 /-- Default optimization flags of the LLVM wasm route (`CLEVER_WASM_CFLAGS` replaces them).
 The `__int128` C route was fastest with `-O3 -mllvm -inline-threshold=100`. On this route,
 plain `-O3` ties on noncanonical Poseidon2 and is 9-13% faster on canonical Poseidon2, at the
