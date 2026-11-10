@@ -1,1 +1,1 @@
-par(gpu): a `par(gpu) for` cannot be nested in another one
+nested `par for`: a `par(gpu) for` body may not contain a `par for` or another `par(gpu) for`
