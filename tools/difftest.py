@@ -3,7 +3,7 @@
 
 For every tests/cases/NAME.clv, examples/NAME.clv, lib/crypto/NAME.clv (whose expectations
 are tests/crypto/NAME.expect, plus tests/crypto/NAME.native.expect for calls that only the
-compiled targets run) and tests/fuzz/regressions/NAME.clv (except
+compiled targets run), tests/sched/NAME.clv (SPEC-v2 §6) and tests/fuzz/regressions/NAME.clv (except
 the open regressions listed in tests/fuzz/regressions/OPEN, whose bug is not fixed yet):
   * NAME.err present: `clever check` must fail and its stderr must contain the .err text;
   * otherwise `clever check` must succeed, and every `>>> fn args` call in NAME.expect is run
@@ -415,6 +415,7 @@ def collect(opts):
     progs = sorted(glob.glob(os.path.join(ROOT, "tests", "cases", "*.clv")))
     progs += sorted(glob.glob(os.path.join(ROOT, "examples", "*.clv")))
     progs += sorted(glob.glob(os.path.join(ROOT, "lib", "crypto", "*.clv")))
+    progs += sorted(glob.glob(os.path.join(ROOT, "tests", "sched", "*.clv")))
     opened = open_regressions()
     regs = sorted(glob.glob(os.path.join(REGRESSIONS, "*.clv")))
     progs += [p for p in regs if os.path.basename(p)[:-4] not in opened]
