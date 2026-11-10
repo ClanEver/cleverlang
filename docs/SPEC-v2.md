@@ -454,8 +454,13 @@ tuple components, `Secret<..>`), and as slice elements for `I8`..`I64`. Not as `
 | `x.truncT()` | the low `bits(T)` bits of `x`'s two's-complement representation, read as `T`; `bits(T) ≤ bits(x)`; at equal width it reinterprets (`I64 ↔ U64`) |
 | `x.checkedT()` | the same value in `T`; traps `overflow` iff it does not fit |
 
-Shift amounts are unsigned (a signed amount is a compile error). Mixed signed and unsigned
-operands in one binary operator are a compile error; convert explicitly. `select` works on
+Shift amounts are unsigned (a signed amount is a compile error); the amount of an `IN`
+value has type `UN`, and a narrower unsigned amount is zero-extended, as for unsigned values.
+Mixed signed and unsigned operands in one binary operator are a compile error (reported as a
+type mismatch); convert explicitly. A literal of a signed type is written with a sign, not
+its bits: `0xFFi8` is out of range, `-1i8` is not. `checkedT` and `truncT` exist for every
+integer source and target, unsigned to unsigned included; a `checkedT` that is lossless
+compiles to the `toT` conversion and has no check. `b.toT()` of a `Bool` is unsigned only. `select` works on
 signed values; `rotl`, `rotr`, `addCarry`, `subBorrow` and `byteSwap` stay unsigned-only.
 
 ### 2.2 Typing and secrecy
@@ -463,7 +468,8 @@ signed values; `rotl`, `rotr`, `addCarry`, `subBorrow` and `byteSwap` stay unsig
 All rules of v0 and SPEC-v1 apply with the signed types added. Under §9 of SPEC-v1, `/`,
 `%`, checked `+ - *`, unary `-` and `checkedT` with a secret operand are rejected (they can
 trap); `+% -% *%`, `>>` by a public amount, `mulWide`, `mulHi`, `uabs`, `truncT`, `toT`,
-comparisons and `select` are allowed. `uabs` on a secret is a select in C (§2.4).
+comparisons and `select` are allowed. `uabs` is branch-free for every operand (§2.3), so
+a secret needs nothing extra.
 
 ### 2.3 Flow and the interpreter
 
@@ -494,17 +500,17 @@ operations:
 | `-a` | overflow iff `a = MIN`; `r = sub 0 a` |
 | `a / b`, `a % b` | `division by zero` iff `b = 0`; then `overflow` iff `a = MIN ∧ b = −1`; `sdiv`/`srem` |
 | `x.checkedT()` | overflow iff `x` is outside `T`'s range (two signed or unsigned comparisons after `sext`/`zext`) |
-| `uabs(x)` | `select (slt x 0) (sub 0 x) x` |
+| `uabs(x)` | `m = ashr x (w−1)`; `r = sub (xor x m) m` (branch-free; proved equal to `select (slt x 0) (sub 0 x) x`) |
 | `mulWide` (signed) | `mul (sext a 2w) (sext b 2w)` at `2w` |
 
 ### 2.4 Lowering per backend
 
 | Backend | Lowering |
 |---|---|
-| C | Locals stay `uintN_t`; signed ops cast: `(uint64_t)((int64_t)a / (int64_t)b)`, `(int64_t)a >> k`, `(int64_t)a < (int64_t)b`, `mulhiS` through `__int128`, `sext` by casts through `intN_t`. Exported signatures print `intN_t` / `__int128` for signed parameters and results. The conversions rely on clang's documented two's-complement and arithmetic-shift behavior (listed once in the trust report as *clang: signed conversion and `>>` are two's complement*). `uabs` and `select` on secrets use the masked form of SPEC-v1 §9.5 |
-| wasm-c | The same C; `I128` is split by Legalize as `U128` is, with `ashr`, `slt` and `sext` on pairs; `sdiv`/`srem` at 128 bits go through magnitudes and the existing `__clever_udivmod128` helper with a sign fix-up |
-| wasm-direct | `i32/i64.div_s`, `rem_s`, `shr_s`, `lt_s` .. `ge_s`, `i64.extend_i32_s`; 8- and 16-bit values are sign-extended by `shl` then `shr_s` (wasm MVP, no sign-extension proposal), `mulhiS 64` from 32-bit halves with sign corrections; `I128` as on wasm-c |
-| lean | `IN ↦ BitVec N` for every signed width; `BitVec.sdiv`, `BitVec.srem`, `BitVec.sshiftRight`, `BitVec.slt`/`sle`, `BitVec.signExtend`; checked ops are `@[simp]` helpers using `BitVec.saddOverflow` / `ssubOverflow` (or the `toInt` range test where core Lean lacks the predicate), so `bv_decide` applies; laws state numeric claims with `.toInt` |
+| C | Locals stay `uintN_t`; signed ops cast: `(uint64_t)((int64_t)a / (int64_t)b)`, `(int64_t)a >> k`, `(int64_t)a < (int64_t)b`, `mulhiS` through `__int128`, `sext` by casts through `intN_t`. Exported signatures keep `uintN_t` / `unsigned __int128`: a signed parameter or result crosses the ABI as its two's-complement bits (Flow is signless and the parameter is a `uintN_t` local; a C caller with the prototype converts implicitly, which C defines). The conversions rely on clang's documented two's-complement and arithmetic-shift behavior (listed in the trust report, for a program that uses a signed op, as *clang: signed conversion and `>>` are two's complement*) |
+| wasm-c | The same C. Before the limb rewrite, Legalize (`desugarSigned`) rewrites every signed op wasm has no instruction for into unsigned Flow: at 8, 16 and 128 bits `slt`..`sge` become unsigned comparisons of `x ^ MIN`, `ashr` becomes `lshr (a ^ m) k ^ m` with `m = 0 − (a >> (w−1))`, `sdiv`/`srem` go through magnitudes (`__clever_udivmod128` at 128 bits) with a sign fix-up, `sext` to a non-native width is `(zext a ^ 2^(f−1)) − 2^(f−1)`; `mulhiS` at every width becomes `mulhiU a b − (a < 0 ? b : 0) − (b < 0 ? a : 0)`. So pairs and widened narrow values need no signed code of their own |
+| wasm-direct | `i32/i64.div_s`, `rem_s`, `shr_s`, `lt_s` .. `ge_s`, `i64.extend_i32_s` at 32 and 64 bits; every other width as on wasm-c (no sign-extension proposal is used) |
+| lean | `IN ↦ BitVec N` for every signed width; `BitVec.sdiv`, `BitVec.srem`, `BitVec.sshiftRight`, `BitVec.slt`/`sle`, `BitVec.signExtend`; checked ops are `@[simp]` helpers using `BitVec.saddOverflow` / `ssubOverflow` / `smulOverflow`, so `bv_decide` applies; `checkedT` is `chkConv` on the number (`toInt` / `toNat`); laws state numeric claims with `.toInt`. `I128` and `U128` are both `BitVec 128`, so a signed value is rendered by its Core type (`renderI`), not by `Render`; a primitive (`select`) takes the `UIntN` of the same bits. The signed prelude is emitted only for a program that uses signed types or `checkedT` |
 | interp | as §2.3 |
 | interp host | arguments and results print as signed decimals (`-5`) |
 
@@ -512,7 +518,15 @@ operations:
 
 All tested (`tests/run.sh`). Each Lower expansion of §2.3 is additionally checked against
 its specification by `bv_decide` at widths 8, 16, 32 and 64 in
-`Clever/Tests/SignedProofs.lean` (proven for those widths; 128 tested).
+`Clever/Tests/SignedProofs.lean` (proven for those widths; 128 tested): the overflow tests
+of `+ - *` and unary `-` against `BitVec.saddOverflow` / `ssubOverflow` / `smulOverflow`, the
+`MIN / −1` test against `sdivOverflow`, `uabs`, and every `checkedT` between the four widths
+and both signs (the test against "the number lies in `T`'s range", and the converted bits).
+The `desugarSigned` identities of §2.4 are proved there too: comparisons, `ashr` and `sext`
+at all four widths; `mulhiS` and the magnitude `sdiv`/`srem` at 8 bits only (from 16 bits
+on they are multiplier and divider equivalences that take the SAT solver a quarter of an
+hour or more; tested). `bv_decide` checks its certificate through `Lean.ofReduceBool`, so these
+theorems also trust Lean's compiler.
 
 ### 2.6 Required tests
 
@@ -1226,6 +1240,17 @@ a dated line here, as in SPEC-v1 §17.
   exists yet to compare against.
 - 2026-11-10: §0.3 rule 7: the direct wasm emitter is frozen (the project owner's decision).
   New features may leave it unsupported, and the result is a skip, not a failure.
+- 2026-11-10 (`signed`): §2 implemented on every backend. Amended to what was built: C exports
+  keep `uintN_t` signatures (the bits cross the ABI; an `intN_t` parameter would need a
+  copy into the function's `uintN_t` local and buys nothing a prototype does not); `uabs` is
+  the branch-free `(x ^ m) − m` everywhere instead of a `select`; wasm gets signed ops at
+  8/16/128 bits and `mulhiS` by a rewrite into unsigned Flow before legalization
+  (`desugarSigned`) instead of `shl`/`shr_s` sign extension and a dedicated `mulhiS`
+  expansion; §2.1 states the amount type of a signed shift, the literal rule and the full
+  `checkedT` / `truncT` families; §2.5 lists which identities `bv_decide` proves at which
+  widths (the `mulhiS` rewrite and magnitude division only at 8 bits). The `vesta.clv`
+  half of the §10 `signed` row (its `qSmulWide`, `qSar62`, `qSar62w`) is not done yet;
+  `x25519.clv` is.
 
 ---
 
