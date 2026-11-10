@@ -58,7 +58,7 @@ driver = "tests/perf/drivers/vesta_msm.c"
 setup  = "python3 bench/crypto/pasta/msm_census.py --data-only --n 2048"
 args   = ["{setup}", "2048", "9"]
 stdout = "{setup}.expect"
-value  = 765973
+value  = 616314
 tolerance = 0
 
 # Hardware counters: skipped in the OrbStack VM (no PMU). Not pinned until measured on a
