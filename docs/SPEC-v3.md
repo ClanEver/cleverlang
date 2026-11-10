@@ -776,13 +776,35 @@ nothing beyond the four instructions. Exact rules:
 - **Growth policy** (affects accounting, so it is specified): a `Buf` needing capacity
   `need` elements with current `cap` gets `newCap = max(need, 2 * cap, ceil(32 / size(T)))`;
   `Buf()` allocates nothing until the first push (`ptr` = the shared immortal empty block).
-  `withCapacity(n)` allocates exactly `n`.
+  `withCapacity(n)` allocates exactly `n`. Precisely (`Clever/Flow/Heap.lean`, reimplemented
+  by `tools/expects/bytes.py`): `alloc(cap, len)` with `cap = 0` is the shared empty block
+  (so `withCapacity(0)`, `zeros(0)` and `toBuf()` of an empty view allocate nothing) and
+  with `cap ≥ 2^40` traps `out of memory` (every heap limit is below 2^40, so `halloc` would
+  trap too, and `cap · size(T)` cannot overflow). `reserve(h, need)` returns `h` itself when
+  `rc = 1` and `need ≤ cap`, or when `len = 0` and `need = 0`; otherwise it allocates
+  `newCap = cap` when `need ≤ cap` (**a copy made for uniqueness keeps the capacity**) or
+  the growth capacity above, copies the `len` elements, then drops `h` (so the old and the
+  new block are both counted at the allocation). A write (element store, view, `fill`,
+  `copyFrom`, …) is `reserve(h, len)` first; `push` is `reserve(h, len + 1)`, `pushLe32`
+  `reserve(h, len + 4)`, `append(s)` `reserve(h, len + s.len)`; `truncate(n)` with `n ≥ len`
+  and `resize(n, _)` with `n = len` do nothing at all.
+- **Cells** (stage B1): every owned heap binding (a `val`, a `var`, a by-value parameter)
+  lives in an 8-byte stack slot holding its handle. A move stores the shared empty block in
+  the slot, so the slot's drop at the end of its scope is a no-op: that store *is* the drop
+  flag of §2.3, and a value moved on some paths is dropped exactly when it was not moved. A
+  `&Buf<T>` / `&mut Buf<T>` parameter is the address of the caller's slot, so growth
+  through it replaces the caller's handle.
 
 **Host ABI for heap values** (exports): an owned heap parameter or result is a pointer to
 its block; the C header and wasm exports provide `clv_bytes_new(len) -> ptr`,
 `clv_bytes_data(ptr) -> ptr`, `clv_bytes_len(ptr) -> u64` and `clv_drop(ptr)`; ownership of
 a parameter passes to Clever, of a result to the host. `&Bytes` parameters keep the
-`(ptr, len)` ABI of v1.
+`(ptr, len)` ABI of v1. The four are ordinary Flow functions exported by every module with
+an export that passes or returns an owned heap value (the C backend's only exports named
+`clv_…`); `clv_bytes_new(len)` is `alloc(len, len)` of bytes, zero-filled, so a host-made
+empty `Bytes` is the shared empty block. The interpreter's host interface makes argument
+blocks the same way and, after a successful call, drops what the host received and checks
+that no block is left (the leak check of §2.9).
 
 **Traps in a long-running host, and reset.** By default a C or wasm-c trap is
 `__builtin_trap()` and ends the process or instance. A host that keeps serving after a
@@ -798,11 +820,14 @@ in the trapped state returns the status `trapped, reset required`). So the `out 
 memory` point of a request never depends on earlier failed requests. The host's
 obligation to call `clv_reset` is printed in the header and listed in the trust report.
 
-**Allocators.** C: `runtime/clever_heap.c` on `malloc`/`free` with the abstract
+**Allocators.** C: `runtime/clever_heap.h` (printed into every unit that allocates, after
+`#define CLV_HEAP_LIMIT`) on `calloc`/`free` with the abstract
 accounting in a counter that belongs to the current task (one counter per task and actor
 under `concurrency`, §10.2; a single global otherwise: there is no allocation in parallel
-regions, §2.3). wasm-c: the same file compiled freestanding with a first-fit free-list allocator
-over `__builtin_wasm_memory_grow`; with `--heap=host` (Substrate) it calls the imports
+regions, §2.3). wasm-c: the same file compiled freestanding with size-class free lists
+(powers of two from 32 bytes) over `__builtin_wasm_memory_grow`; its region starts at the
+end of linear memory at the first allocation, so buffers a host placed above
+`__heap_base` before calling in are never reused; with `--heap=host` (Substrate) it calls the imports
 `ext_allocator_malloc_version_1` / `ext_allocator_free_version_1` instead. The abstract
 accounting is the same in every variant, so `out of memory` happens at the same allocation
 everywhere; a *real* allocation failure before the abstract limit is reached is a runtime
@@ -882,7 +907,7 @@ write into a block another reference sees.
 
 | Stage | Lowering |
 |---|---|
-| Core | `Ty.buf`; `Map`, `Set`, `String` are library types (`lib/std/{map,string}.clv`), written in Clever over `Buf` (Map v3.0: a sorted `Buf<Pair<K,V>>` with binary search, O(n) insert; a B-tree may replace it later behind the same API and the same Lean model); builtin `Buf` methods are Core nodes `Expr.bufOp`; Elab inserts `share`/`drop` and drop flags (`Clever/Core/Drops.lean`, after Ownership) |
+| Core | `Ty.buf`; `Map`, `Set`, `String` are library types (`lib/std/{map,string}.clv`), written in Clever over `Buf` (Map v3.0: a sorted `Buf<Pair<K,V>>` with binary search, O(n) insert; a B-tree may replace it later behind the same API and the same Lean model); builtin `Buf` methods are `Expr.sliceOp` nodes with the `SliceOp.buf*` operations (a `Buf` place is a slice place of its elements, so `len`, indexing, `sub`, loads, stores and every pass's slice handling apply unchanged); a move is a `Expr.var` read of a heap type, every other use is a place; `Clever/Core/Moves.lean` (run after Ownership) rejects uses after a move; drops are not Core nodes in B1: Lower emits them at the end of each scope (cells, §2.4), so `clever core` shows the moves and the scopes that determine them |
 | Flow | `halloc`/`hfree`/arena instructions, generated helpers (§2.4), `stackCost` |
 | interp | heap region and allocator in `Interp.lean`; use-after-free, double free, arena escape and a non-zero `heapUsed` after an export returns (minus returned values) are **errors** (leak check) |
 | C | `runtime/clever_heap.{c,h}`; helpers are plain C functions from Flow |
@@ -941,6 +966,24 @@ err_heap,mem_limit}_*`, `tests/heap/`, `tools/expects/bytes.py`.
 |---|---|
 | B0 | Python models; interp heap (F4 filled) |
 | B1 | `Buf<T>`, `Bytes`, `share`, drops, COW, literals, all backends, ABI |
+
+Status (2026-11-11, stream `bytes`): **B0 and most of B1 are on `main`**, plus the heap
+half of B2's limits. Built and tested on interp, C, wasm-c and the Lean model (wasm-direct
+skips): `Buf<T>` / `Bytes` with `Buf<T>()`, `Bytes()`, `withCapacity`, `zeros`, literals,
+`len`, `b[i]` and `b[i] = v`, `push`, `pushLe/Be16..128`, `append`, `resize`, `truncate`,
+`clear`, `share`, `toBuf`, every v1 slice operation on a `Buf` place, `&Buf<T>` /
+`&mut Buf<T>` parameters, owned heap parameters and results, moves with use-after-move
+errors, exact drops, copy-on-write at view creation, the host ABI, the interpreter's
+use-after-free / double-free / leak errors, and `@limits(heap = ..)` with `out of memory`
+at the same allocation everywhere. `lib/crypto/blake2b.clv` (RFC 7693) is the end-to-end
+test. Not yet built: `Buf` elements other than `Bool` and integers (records, arrays,
+nested heap values such as `Buf<Bytes>`); the `T?` results (`get`, `pop`, `copyRange`,
+`toArray`, the `getLe…` getters), which need `data`'s `Option`; `for (x in b)`; `==` and
+`<` on buffers; heap values in records, arrays, tuples, constants and laws; iterative drops
+of recursive values (none exist before `data` D4); `@limits(stack = ..)` and stack check
+points, arenas, `--heap=host`, `--trap=return` and `clv_reset` (B2); `Map`, `Set`,
+`String` and templates (B3); yield accessors (B4). Each is rejected with `not implemented
+yet: ..` where the surface allows writing it.
 | B2 | limits and check points (§2.5), arenas, `--heap=host`, `--trap=return` and `clv_reset` |
 | B3 | `Map`, `Set` (after poly P2), `String` and templates |
 | B4 | yield accessors (after poly P4), `Show` formatting |
@@ -2655,6 +2698,12 @@ in the commit.
   `not implemented yet` until the harness and the boundary validation exist), D3, D4, the
   `refAssert` before `variantField` (§1.5), and the 65,537-variant error test (the
   parser takes 35 s on such a file).
+- 2026-11-11 (`bytes`): §2.4 states the growth and copy rules exactly (a copy for uniqueness
+  keeps the capacity; capacity 0 is the shared empty block; `cap ≥ 2^40` traps), the cells
+  of owned heap bindings (the drop flag is the empty block left by a move), the wasm-c
+  allocator (size classes from the end of memory) and how the ABI functions are emitted;
+  §2.9 uses `Expr.sliceOp` with `SliceOp.buf*` instead of an `Expr.bufOp` node and has
+  Lower emit drops (no `Drops.lean` in B1); §2.12 records what B1 built and what remains.
 - 2026-11-10: revision after two adversarial reviews (soundness and buildability; stream
   `spec3fix`); every accepted defect is fixed in place and Appendix C logs each one,
   with a one-line rationale for each rejection. ROADMAP.md week 4 now targets Metal.
