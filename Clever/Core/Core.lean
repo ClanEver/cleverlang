@@ -226,11 +226,20 @@ inductive SliceOp where
   | copyFrom
   /-- `dst.fill(v)`: places `[dst]`, args `[v]`. Never traps. -/
   | fill
+  /-- `Vec<T,N>.loadLe(b, off)` / `loadBe` (`elems = false`: `b` is a byte place and `off`
+  a byte offset; each lane little/big-endian) and `Vec<T,N>.load(s, i)` (`elems = true`:
+  `s` has elements of the lane type, `i` counts elements). Places `[b]`, args `[off]`.
+  Traps iff `off > len || need > len - off`, where `need` is `N * bytes(T)` bytes or `N`
+  elements (v1 §7.3). -/
+  | vload (lane : Width) (n : Nat) (bigEndian : Bool) (elems : Bool)
+  /-- `v.storeLe(b, off)` / `storeBe` / `v.store(s, i)`: places `[b]`, args `[v, off]`.
+  The vector is evaluated first, then the place and the offset; same trap as `vload`. -/
+  | vstore (lane : Width) (n : Nat) (bigEndian : Bool) (elems : Bool)
   deriving Repr, BEq, Inhabited
 
 /-- Does the operation write its first place? -/
 def SliceOp.writes : SliceOp → Bool
-  | .store .. | .copyFrom | .fill => true
+  | .store .. | .copyFrom | .fill | .vstore .. => true
   | _ => false
 
 mutual

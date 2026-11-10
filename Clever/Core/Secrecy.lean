@@ -340,6 +340,15 @@ partial def exprCore (e : Expr) : M (Expr × Labels) := do
       unless le (.leaf (sec (al 1))) (.leaf (sec (pl 0))) do
         reject "no leak by typing" "secret value stored into public memory"
       pure (e', .pub)
+    | .vload .. =>
+      if sec (al 0) then reject "no secret addresses" "secret load offset"
+      pure (e', norm t (pl 0))
+    | .vstore .. =>
+      -- arguments: the vector, then the offset
+      if sec (al 1) then reject "no secret addresses" "secret store offset"
+      unless le (.leaf (sec (al 0))) (.leaf (sec (pl 0))) do
+        reject "no leak by typing" "secret value stored into public memory"
+      pure (e', .pub)
     | .copyFrom =>
       unless le (.leaf (sec (pl 1))) (.leaf (sec (pl 0))) do
         reject "no leak by typing" "secret memory copied into public memory"

@@ -1208,6 +1208,8 @@ partial def elabExprCore (e : Syntax.Expr) (exp : Option Ty) : ElabM Expr := do
       | _ => throwAt lanes.pos "the lane count of `Vec<T, N>` must be an integer"
     let (_, _) ← resolveTyL (.app p "Vec" [lane, lanes])
     let .uint w := lt | throwAt p s!"`Vec<T, N>` needs T in U8, U16, U32 or U64, found {lt}"
+    if m == some "loadLe" || m == some "loadBe" || m == some "load" then
+      return ← elabVecLoad p w n (m.getD "") args exp
     elabPrim p (m.getD "") (.vecStatic w n) (args.map (·.value)) exp
       (if m.isSome then s!"`Vec<{lt}, {n}>.{m.getD ""}`" else s!"`Vec<{lt}, {n}>(..)`")
   | .field p r n => do
@@ -1353,6 +1355,8 @@ partial def elabBinary (p : Pos) (op : Syntax.BinOp) (l r : Syntax.Expr) (exp : 
     | .uint _ => pure ()
     | .bool =>
       if ordering then throwAt p s!"`{op.toString}` needs unsigned integers, found Bool"
+    | .vec .. =>
+      throwAt p s!"cannot compare Vec values with `{op.toString}`; use the lane masks `a.eq(b)` / `a.lt(b)`"
     | t => throwAt p s!"cannot compare values of type {t} with `{op.toString}`"
     mkBinary p (arithOp op) l' r'
   | .shl | .shr =>
@@ -1894,6 +1898,58 @@ partial def elabSliceMethod (p : Pos) (recv : Syntax.Expr) (m : String)
         | _, _ => pure true
       pure (some (.sliceOp .unit p .copyFrom [pl, sp] [] checked))
 
+/-- The place and offset of a vector load or store (v1 §7.1): a byte place with a byte
+offset (`elems = false`) or a place of lane-typed elements with an element index. Returns
+the place, its kind, the offset and whether the access needs its bounds check. -/
+partial def elabVecAccess (w : Width) (n : Nat) (what : String) (elems : Bool)
+    (b o : Syntax.Expr) : ElabM (Place × Option LocalKind × Expr × Bool) := do
+  unless ← isPlaceSyntax b do
+    throwAt b.pos s!"{what} needs a slice or array place (a variable, a parameter, or `X.sub(..)`)"
+  let (pl, k) ← elabPlaceExpr b
+  let some et := pl.elemTy? | throwAt b.pos s!"{what} needs a slice or an array, found {pl.ty}"
+  if elems then
+    unless et == .uint w do
+      throwAt b.pos s!"{what} needs a place with elements of type {Ty.uint w}, found elements of type {et}"
+  else
+    unless et == .u8 do
+      throwAt b.pos s!"{what} needs a byte place (elements of type U8), found elements of type {et}"
+  let o' ← elabExpr o (some .u64)
+  let need := if elems then n else n * w.bytes
+  let checked ← match pl.ty with
+    | .array _ len => pure !((← rangeE o').hi + need ≤ len)
+    | _ => pure true
+  pure (pl, k, o', checked)
+
+/-- `Vec<T, N>.loadLe(b, off)`, `.loadBe(b, off)`, `.load(s, i)` (v1 §7.1). -/
+partial def elabVecLoad (p : Pos) (w : Width) (n : Nat) (m : String) (args : List Syntax.Arg)
+    (exp : Option Ty) : ElabM Expr := do
+  let t := Ty.vec w n
+  let what := s!"`{t}.{m}`"
+  if args.any (·.name.isSome) then throwAt p s!"{what} takes positional arguments"
+  let [b, o] := args.map (·.value)
+    | throwAt p s!"{what} takes 2 arguments: `{t}.{m}(place, offset)`"
+  let elems := m == "load"
+  let (pl, _, o', checked) ← elabVecAccess w n what elems b o
+  expectTy p exp t
+  pure (.sliceOp t p (.vload w n (m == "loadBe") elems) [pl] [o'] checked)
+
+/-- `v.storeLe(b, off)`, `v.storeBe(b, off)`, `v.store(s, i)` (v1 §7.1). -/
+partial def elabVecStore (p : Pos) (recv : Syntax.Expr) (m : String) (args : List Syntax.Arg)
+    (exp : Option Ty) : ElabM Expr := do
+  let v ← elabExpr recv none
+  let .vec w n := v.ty | throwAt p s!"unknown method `{m}` on a value of type {v.ty} (it stores a Vec: `v.{m}(place, offset)`)"
+  let what := s!"`{m}`"
+  if args.any (·.name.isSome) then throwAt p s!"{what} takes positional arguments"
+  let [b, o] := args.map (·.value)
+    | throwAt p s!"{what} takes 2 arguments: `v.{m}(place, offset)`"
+  let elems := m == "store"
+  let (pl, k, o', checked) ← elabVecAccess w n what elems b o
+  match k with
+  | some .var | some (.param .refMut) => pure ()
+  | k => throwAt p s!"cannot write through `{syntaxRoot b}` with `{m}`: it is {describeKind k}"
+  expectTy p exp .unit
+  pure (.sliceOp .unit p (.vstore w n (m == "storeBe") elems) [pl] [v, o'] checked)
+
 partial def elabMethod (p : Pos) (recv : Syntax.Expr) (m : String) (args : List Syntax.Arg)
     (exp : Option Ty) : ElabM Expr := do
   if m == "copy" then return ← elabCopy p recv args exp
@@ -1921,7 +1977,9 @@ partial def elabMethod (p : Pos) (recv : Syntax.Expr) (m : String) (args : List 
       else pure (.cast t .boolToUInt r)
     | rt => throwAt p s!"cannot convert a value of type {rt} with `{m}()`"
   | none =>
-    -- a method of the primitive registry (`x.lane(i)`, `v.storeLe(b, off)`, ...)
+    if m == "storeLe" || m == "storeBe" || m == "store" then
+      return ← elabVecStore p recv m args exp
+    -- a method of the primitive registry (`x.lane(i)`, `a.eq(b)`, ...)
     if args.any (·.name.isSome) then throwAt p s!"unknown method `{m}`"
     elabPrimMixed p m .method (.inl recv :: args.map (.inl ·.value)) exp s!"method `{m}`"
       s!"unknown method `{m}`"

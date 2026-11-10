@@ -666,6 +666,20 @@ partial def sliceOp (op : Core.SliceOp) (places : List Core.Place) (args : List 
     let d ← fresh (.bv w) "bsw"
     emit (.prim [d] (.scalar (.byteSwap w)) [v])
     pure (.local d)
+  -- reverse the bytes of every lane: the big-endian loads and stores are the little-endian
+  -- ones plus this byte shuffle (v1 §7.4)
+  let vswap (lw : W) (n : Nat) (v : Operand) : M Operand := do
+    if lw == .w8 then return v
+    let k := lw.bytes
+    let nb := n * k
+    let bytes ← fresh (.vec .w8 nb) "vbytes"
+    emit (.prim [bytes] (.vec (.cast lw n .w8 nb)) [v])
+    let idx := (List.range nb).map fun i => (i / k) * k + (k - 1 - i % k)
+    let rev ← fresh (.vec .w8 nb) "vrev"
+    emit (.prim [rev] (.vec (.shuffle .w8 nb idx)) [.local bytes])
+    let d ← fresh (.vec lw n) "vbsw"
+    emit (.prim [d] (.vec (.cast .w8 nb lw n)) [.local rev])
+    pure (.local d)
   match op, places, args with
   | .len, [p], [] => do pure (some (← slicePlace p).2)
   | .load w be, [p], [off] =>
@@ -685,6 +699,25 @@ partial def sliceOp (op : Core.SliceOp) (places : List Core.Place) (args : List 
     let fw := wOf w
     let x ← if be then swap fw x else pure x
     emit (.store fw (← indexAddr a o 1) x)
+    pure none
+  | .vload w n be elems, [p], [off] =>
+    let (a, len) ← slicePlace p
+    let o ← need (← scalar off)
+    let lw := wOf w
+    if chk then rangeCheck o len (if elems then n else n * lw.bytes)
+    let d ← fresh (.vec lw n) "vld"
+    emit (.vload d lw n (← indexAddr a o (if elems then lw.bytes else 1)))
+    if be then some <$> vswap lw n (.local d) else pure (some (.local d))
+  | .vstore w n be elems, [p], [v, off] =>
+    -- the vector first, then the place and the offset (v1 §7.3)
+    let x ← need (← scalar v)
+    let x ← if placePure p && pureE off then pure x else stabilize x
+    let (a, len) ← slicePlace p
+    let o ← need (← scalar off)
+    let lw := wOf w
+    if chk then rangeCheck o len (if elems then n else n * lw.bytes)
+    let x ← if be then vswap lw n x else pure x
+    emit (.vstore lw n (← indexAddr a o (if elems then lw.bytes else 1)) x)
     pure none
   | .copyFrom, [dst, src], [] =>
     let (da, dlen) ← slicePlace dst

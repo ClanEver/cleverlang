@@ -211,6 +211,9 @@ partial def primsOf : Expr → List Prim
   | .sliceOp _ _ op ps as _ =>
     (match op with
       | .load w true | .store w true => [Prim.scalar (.byteSwap (Prim.wOf w))]
+      -- a vector load or store uses the helpers of the vector prelude: name any vector
+      -- primitive so that `VecPrim.leanPrelude` is emitted
+      | .vload w n .. | .vstore w n .. => [Prim.vec (.cast (Prim.wOf w) n (Prim.wOf w) n)]
       | _ => []) ++ ps.flatMap primsOfPlace ++ as.flatMap primsOf
   | _ => []
 where
@@ -696,6 +699,35 @@ partial def compileExpr (fc : FCtx) : Expr → CM CE
       pure { lines := pl ++ co.lines ++ [.line s!"let {o} := {natOf off co.term}" true] ++
                cv.lines ++ chk ++
                [.line s!"{root} := {setPath fc.env root path (convTerm (.slice .u8) p.ty stored)}"],
+             term := "()" }
+    | .vload w n be elems, [p], [off] =>
+      let (pl, root, path) ← compilePlace fc p
+      let co ← compileExpr fc off
+      let o ← fresh
+      let et := if elems then Ty.uint w else Ty.u8
+      let arr := convTerm p.ty (.slice et) (getPath fc.env root path)
+      let need := if elems then n else n * w.bytes
+      let chk := if checked then [DoS.line s!"chkRange {o} {need} {arr}.size"] else []
+      let term := if elems then s!"(Vector.ofFn (n := {n}) fun i => aidxU {arr} ({o} + i.val))"
+        else s!"(clvVecOf {n} UInt{w.bits}.ofNat (clvVLoad {w.bytes} {be} {arr} {o} {n}))"
+      pure { lines := pl ++ co.lines ++ [.line s!"let {o} := {natOf off co.term}" true] ++ chk,
+             term, stable := !fc.assigned.contains p.root }
+    | .vstore w n be elems, [p], [v, off] =>
+      -- the vector first, then the place and the offset (v1 §7.3)
+      let cv ← compileExpr fc v
+      let vt ← fresh
+      let (pl, root, path) ← compilePlace fc p
+      let co ← compileExpr fc off
+      let o ← fresh
+      let et := if elems then Ty.uint w else Ty.u8
+      let arr := convTerm p.ty (.slice et) (getPath fc.env root path)
+      let need := if elems then n else n * w.bytes
+      let chk := if checked then [DoS.line s!"chkRange {o} {need} {arr}.size"] else []
+      let stored := if elems then s!"(clvVStoreEl {arr} {o} {vt}.toList)"
+        else s!"(clvVStore {w.bytes} {be} {arr} {o} ({vt}.toList.map (·.toNat)))"
+      pure { lines := cv.lines ++ [.line s!"let {vt} := {cv.term}" true] ++ pl ++ co.lines ++
+               [.line s!"let {o} := {natOf off co.term}" true] ++ chk ++
+               [.line s!"{root} := {setPath fc.env root path (convTerm (.slice et) p.ty stored)}"],
              term := "()" }
     | .copyFrom, [dst, src], [] =>
       let (dl, droot, dpath) ← compilePlace fc dst
