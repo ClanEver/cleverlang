@@ -1,0 +1,3 @@
+// an element borrow is not a range view: it may not share a root with a `&mut` view
+fun g(a: &mut Slice<U64>, x: &U64) { a[0] = x }
+fun f(s: &mut Slice<U64>) { g(s.sub(1, 2), s[0]) }

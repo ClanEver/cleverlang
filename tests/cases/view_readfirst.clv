@@ -1,0 +1,34 @@
+// Reads complete first (SPEC-v2 §4.2 rule 1): a by-value argument may read the root of a
+// `&mut` argument of the same call, directly, by indexing, or through a nested `&` call.
+
+fun st4(s: &mut Slice<U64>, off: U64, v: Array<U64, 4>) {
+  for (i in 0u64 until 4) { s[off + i] = v[i] }
+}
+
+fun ld4(s: &Slice<U64>, off: U64): Array<U64, 4> = [s[off], s[off + 1], s[off + 2], s[off + 3]]
+
+fun rot(v: Array<U64, 4>): Array<U64, 4> = [v[1], v[2], v[3], v[0]]
+
+// st4(s, off, ld4(s, off2)): with off == off2, overlapping and disjoint
+export fun moveRot(s: &mut Slice<U64>, off: U64, off2: U64) { st4(s, off, rot(ld4(s, off2))) }
+
+fun set(s: &mut Slice<U64>, i: U64, v: U64) { s[i] = v }
+
+// the element read happens before the store, even at the same index
+export fun incAt(s: &mut Slice<U64>, i: U64, j: U64) { set(s, i, s[j] + 1) }
+
+// a read through a nested call that takes the root as `&`
+fun sum(s: &Slice<U64>): U64 {
+  var t = 0u64
+  for (i in 0u64 until s.len) { t = t +% s[i] }
+  t
+}
+export fun setSum(s: &mut Slice<U64>, i: U64) { set(s, i, sum(s)) }
+
+// an array `var` root: `&mut` element and a by-value read of another element
+fun put(a: &mut U64, v: U64) { a = v }
+export fun arr(x: U64): U64 {
+  var a = [x, x +% 1, x +% 2]
+  put(a[0], a[2] +% a[1])
+  a[0]
+}

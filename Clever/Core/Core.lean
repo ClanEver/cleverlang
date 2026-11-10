@@ -79,6 +79,14 @@ Produced by `Elab.elabProgram`, checked by `Ownership.checkProgram`, consumed by
 13. **Chunk loops** bind each chunk as a variable of type `array e n` with the borrow mode
     of `ChunkBind` (like a `ref` / `refMut` parameter).
 
+## v2 additions (SPEC-v2 §4)
+14. **Range views of one root.** A call (or `copyFrom`) that borrows two range views of one
+    root (`Place.rangeRoot?`), at least one `&mut`, is elaborated as a `block` that binds
+    every argument operand to a `val` in source order, runs each bounds check as a probe
+    (`sliceOp .len` of the place with that check on), then one `sliceOp .disjoint` per such
+    pair in argument order, and ends in the call itself, whose places have every check off.
+    The ownership checker accepts the shared root only in that shape.
+
 ## Evaluation order
 Strict, left to right: operands of `binary` (except `and`/`or`, which short-circuit), call
 arguments, array/record literal elements, then the operation itself. `index` evaluates the
@@ -235,6 +243,13 @@ inductive SliceOp where
   /-- `v.storeLe(b, off)` / `storeBe` / `v.store(s, i)`: places `[b]`, args `[v, off]`.
   The vector is evaluated first, then the place and the offset; same trap as `vload`. -/
   | vstore (lane : Width) (n : Nat) (bigEndian : Bool) (elems : Bool)
+  /-- The overlap check of two range views of one root (v2 §4.2): places `[v1, v2]` (the two
+  views, for the ownership checker; never evaluated), args `[a1, n1, a2, n2]`: the start and
+  length of each view in elements of the root (`U64`, pure). Traps `overlapping borrows`
+  unless `n1 = 0 ∨ n2 = 0 ∨ a1 + n1 ≤ a2 ∨ a2 + n2 ≤ a1`; the sums cannot overflow, because
+  each view's bounds check precedes it. Elab inserts it right before a call (or `copyFrom`)
+  that borrows both views; `checked = false` when it was proved never to fire. -/
+  | disjoint
   deriving Repr, BEq, Inhabited
 
 /-- Does the operation write its first place? -/
@@ -407,6 +422,14 @@ def Place.isConstRoot : Place → Bool
   | .var .. => false
   | .const .. => true
   | .index _ _ b _ _ | .field _ b _ _ _ | .sub _ _ b _ _ _ => b.isConstRoot
+
+/-- The root variable of a **range view** (v2 §4.2): a chain of `sub` whose innermost base
+is the root variable itself (`X.sub(a, n)`, `X.sub(a, n).sub(b, m)`). `none` for any other
+place (the whole root, an index or field path, a view of an element). -/
+def Place.rangeRoot? : Place → Option String
+  | .sub _ _ (.var _ n _) _ _ _ => some n
+  | .sub _ _ b _ _ _ => b.rangeRoot?
+  | _ => none
 
 /-- Element type of a slice place (an array place counts as a slice of its elements). -/
 def Place.elemTy? (p : Place) : Option Ty :=

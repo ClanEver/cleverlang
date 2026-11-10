@@ -1,0 +1,8 @@
+// a nested call that takes the root of a `&mut` view as `&mut`, inside an argument of the
+// same call (SPEC-v2 §4.2 rule 1: only reads complete first)
+fun st(s: &mut Slice<U64>, v: U64) { s[0] = v }
+fun bump(s: &mut Slice<U64>): U64 {
+  s[0] = s[0] + 1
+  s[0]
+}
+fun f(s: &mut Slice<U64>) { st(s.sub(0, 2), bump(s.sub(2, 2))) }

@@ -141,6 +141,8 @@ inductive TrapReason where
   | unreachable
   /-- A `requires` clause evaluated to `false` (v1 §6.2). -/
   | contract
+  /-- Two range views of one root passed to one call overlap (v2 §4.2). -/
+  | overlap
   deriving Repr, BEq, Inhabited, DecidableEq
 
 def TrapReason.toString : TrapReason → String
@@ -148,6 +150,7 @@ def TrapReason.toString : TrapReason → String
   | .outOfBounds => "index out of bounds" | .badShift => "shift amount out of range"
   | .unreachable => "unreachable"
   | .contract => "precondition failed"
+  | .overlap => "overlapping borrows"
 
 instance : ToString TrapReason := ⟨TrapReason.toString⟩
 

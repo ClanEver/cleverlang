@@ -229,6 +229,7 @@ def loadProven (core : Core.Program) (manifest : String) :
 def reasonName : Flow.TrapReason → String
   | .overflow => "overflow" | .divByZero => "div" | .outOfBounds => "bounds"
   | .badShift => "shift" | .unreachable => "unreachable" | .contract => "precondition"
+  | .overlap => "overlap"
 
 def countBy (xs : List String) : String :=
   let names := xs.eraseDups

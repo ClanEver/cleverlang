@@ -1,0 +1,75 @@
+// Range views of one root (SPEC-v2 §4.2): two borrows of one buffer in one call when both
+// are `sub` views; the overlap check after the arguments; `copyFrom` within one buffer.
+
+// dst[i] += src[i]; returns the sum of src (src shorter than dst traps on its index)
+fun addInto(dst: &mut Slice<U64>, src: &Slice<U64>): U64 {
+  var t = 0u64
+  for (i in 0u64 until dst.len) {
+    dst[i] = dst[i] +% src[i]
+    t = t +% src[i]
+  }
+  t
+}
+
+fun swapAll(a: &mut Slice<U64>, b: &mut Slice<U64>) {
+  for (i in 0u64 until a.len) {
+    val t = a[i]
+    a[i] = b[i]
+    b[i] = t
+  }
+}
+
+// a `&mut` and a `&` view, arbitrary ranges
+export fun mutRef(s: &mut Slice<U64>, a1: U64, n1: U64, a2: U64, n2: U64): U64 =
+  addInto(s.sub(a1, n1), s.sub(a2, n2))
+
+// two `&mut` views
+export fun mutMut(s: &mut Slice<U64>, a1: U64, n1: U64, a2: U64, n2: U64) {
+  swapAll(s.sub(a1, n1), s.sub(a2, n2))
+}
+
+// the two halves: disjoint by construction
+export fun halves(s: &mut Slice<U64>, h: U64) { swapAll(s.sub(0, h), s.sub(h, h)) }
+
+// nested views add their offsets: s.sub(a, 6).sub(b, n) is [a + b, a + b + n) of s
+export fun nested(s: &mut Slice<U64>, a: U64, b: U64, c: U64, n: U64) {
+  swapAll(s.sub(a, 6).sub(b, n), s.sub(c, n))
+}
+
+// three views: the pairs are checked in argument order, `&` with `&` is never checked
+fun mix3(a: &mut Slice<U64>, b: &Slice<U64>, c: &Slice<U64>): U64 {
+  var t = 0u64
+  for (i in 0u64 until a.len) {
+    a[i] = b[i] +% c[i]
+    t = t +% a[i]
+  }
+  t
+}
+export fun three(s: &mut Slice<U64>, a: U64, b: U64, c: U64, n: U64): U64 =
+  mix3(s.sub(a, n), s.sub(b, n), s.sub(c, n))
+
+// views of a local array (constant ranges)
+export fun arrayHalves(x: U64): U64 {
+  var buf: Array<U64, 8> = [x, x +% 1, x +% 2, x +% 3, 10, 20, 30, 40]
+  swapAll(buf.sub(0, 4), buf.sub(4, 4))
+  val t = addInto(buf.sub(0, 2), buf.sub(6, 2))
+  buf[0] +% buf[1] +% buf[4] +% t
+}
+
+// the offsets are evaluated left to right, each view's bounds check in its position, and
+// the overlap check after all arguments
+fun pick(ix: &Slice<U64>, k: U64): U64 = ix[k]
+export fun order(s: &mut Slice<U64>, ix: &Slice<U64>, k1: U64, k2: U64, n: U64) {
+  swapAll(s.sub(pick(ix, k1), n), s.sub(pick(ix, k2) + 1, n))
+}
+
+// `copyFrom` within one buffer: the overlap check, then the length check
+export fun copyWithin(s: &mut Slice<U64>, dst: U64, src: U64, n: U64) {
+  s.sub(dst, n).copyFrom(s.sub(src, n))
+}
+export fun copyLens(s: &mut Slice<U64>, dst: U64, n1: U64, src: U64, n2: U64) {
+  s.sub(dst, n1).copyFrom(s.sub(src, n2))
+}
+export fun copyBytes(b: &mut Bytes, dst: U64, src: U64, n: U64) {
+  b.sub(dst, n).copyFrom(b.sub(src, n))
+}

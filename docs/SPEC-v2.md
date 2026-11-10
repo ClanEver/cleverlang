@@ -654,13 +654,16 @@ argument. v2 replaces that rule with two:
 1. **Reads complete first.** An argument that is passed **by value** may read the root of
    a `&mut` argument of the same call (directly, by indexing, or through nested calls that
    take it as `&`). Arguments are evaluated left to right before the call starts, so such a
-   read is finished before the callee holds the borrow. A nested call that takes the root as
+   read is finished before the callee holds the borrow. The same holds for a `&` argument
+   that is not a place (it is evaluated into a temporary) and for the index and `sub`
+   operands of another argument's place. A nested call that takes the root as
    `&mut` inside an argument of a call that also borrows it is still an error, because the
    Lean model reads a `&mut` place when it is evaluated (SPEC-v1 §3.4) and would pass a stale
    value.
 2. **Range views may share a root.** Two borrow arguments of one call may have the same
    root if both are **range views** of it (`X.sub(off, n)` or `X.records<R>(off, n)`, also
-   nested), at least one `&mut`. Each view denotes the element range `[a, a + n)` of the
+   nested, where the innermost `X` is the root variable itself: views of an element, such
+   as `m[0].sub(..)` and `m[1].sub(..)`, are not range views of `m`), at least one `&mut`. Each view denotes the element range `[a, a + n)` of the
    root, in root elements: nested views add their offsets, and a `records` view of `n`
    records of `k` elements each has length `n·k`. After all arguments are evaluated (so
    after each view's own bounds check), for each such pair in argument order, the call
@@ -669,11 +672,17 @@ argument. v2 replaces that rule with two:
    bounds check has already established `a + n ≤ root.len`.
    Passing the whole root together with a view of it remains a compile error
    (`passes all of s while borrowing part of it`). The check is a Core node that Elab
-   inserts after the arguments (`checkDisjoint`), so the interpreter, every backend and the
-   Lean model all perform it.
+   inserts after the arguments (`SliceOp.disjoint`, with the two starts and lengths as
+   operands), so the interpreter, every backend and the Lean model all perform it. Core has
+   no point "after the arguments, before the call" inside a call node, so Elab makes one:
+   the call becomes a block that binds each argument operand to a `val` in source order,
+   runs each place's bounds checks where they would have run (as `.len` of the place with
+   that one check on), performs the overlap checks, and ends in the call with every place
+   check off (they passed, on immutable operands). Trap order and reasons are unchanged.
 
 `copyFrom` follows rule 2: `dst.copyFrom(src)` with one root is legal for two range views
-and traps `overlapping borrows` on overlap; `copyBytes` keeps its no-overlap precondition.
+and traps `overlapping borrows` on overlap (after both places are evaluated and before the
+length comparison); `copyBytes` keeps its no-overlap precondition.
 
 The overlap check is an ordinary trap site: §1 removes it when the path facts imply
 disjointness (`s.sub(0, h)` and `s.sub(h, h)` need no fact at all), and `clever checks`
@@ -723,6 +732,7 @@ Record slices may be export parameters (`(ptr, len)` with `len` in records).
 | Claim | Status |
 |---|---|
 | Overlapping views trap | checked (or removed by §1, then tested) |
+| The check traps exactly when the two ranges share an element, and Lower's 64-bit guard computes the same answer given the views' bounds checks | proven (`Clever/Tests/ViewsProofs.lean`) |
 | No two live borrows address one byte, one of them `&mut` | tested (ownership checker, not proven) plus checked overlap |
 | Record layout agrees across backends and the model's `decode`/`encode` | tested |
 
@@ -1104,7 +1114,7 @@ compiles to `not implemented yet: <construct>`.
 | `checks` | `Clever/Flow/Linear/{Atom,Fact,Lemmas,Search,Cert,CertProofs,Query,Invariant}.lean`, `Clever/Flow/Checks.lean` (report), `Clever/Cli/Checks.lean`, `Clever/Tests/Linear.lean`, `tests/cases/chk_*`, `tools/expects/checks.py`, `tests/perf/expect/checks.toml` |
 | `signed` | `Clever/Tests/SignedProofs.lean`, `tests/cases/{sgn,err_sgn}_*`, `tools/expects/signed.py` |
 | `generics` | `Clever/Core/Instantiate.lean`, `tests/cases/{gen,err_gen}_*`, `tools/expects/generics.py` |
-| `views` | `tests/cases/{view,err_view}_*`, `tools/expects/views.py` |
+| `views` | `tests/cases/{view,err_view}_*`, `tools/expects/views.py`, `Clever/Tests/ViewsProofs.lean` |
 | `loops` | `Clever/Tests/LoopsProofs.lean`, `tests/cases/{loop,err_loop}_*`, `tools/expects/loops.py` |
 | `sched` | `Clever/Flow/{Sched,SchedCheck,SchedProofs}.lean`, `Clever/Tests/Sched.lean`, `tests/cases/{lanes,err_lanes}_*`, `tests/sched/x25519_textbook.clv` |
 | `tools` | `Clever/Cli/Measure.lean` (`profile`, `asm`), `runtime/clever_prof.{c,h}`, `tools/{ablate,perf_expect}.py`, `tests/perf/drivers/`, `tests/tools/profile.sh` |
@@ -1176,6 +1186,12 @@ a dated line here, as in SPEC-v1 §17.
 
 - 2026-11-10: first version, revised after the soundness and performance reviews recorded
   in Appendix A.
+- 2026-11-10 (`views`): §4.2 made precise where the first version left a choice: a range
+  view's innermost base is the root variable itself; rule 1 also covers `&` temporaries and
+  the operands of other arguments' places; the Core node is `SliceOp.disjoint` and Elab
+  hoists the arguments to place it; `copyFrom` checks the overlap before the lengths.
+  Lemmas about the check (exactness, the 64-bit guard, nested views, the `records` bound)
+  are in `Clever/Tests/ViewsProofs.lean`.
 
 ---
 

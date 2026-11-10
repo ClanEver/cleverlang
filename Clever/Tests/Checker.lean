@@ -733,19 +733,24 @@ def borrows : List SD := [
 #guard hasErr (borrows ++ [fn "bad" [] none [var_ "a" (rep (u64 0) 4),
     ex (call "swap" [idx (v "a") (n 0), idx (v "a") (n 1)])]])
   "`a` is passed as `&mut` to `swap`"
+-- v2 §4.2 rule 1: a by-value argument may read the root of a `&mut` argument (the read
+-- completes before the call) but not write it
+#guard ok (borrows ++ [
+    fn "mix" [mutR "a" (tArr tU64 4), own "x" tU64] none [],
+    fn "fine" [] none [var_ "a" (rep (u64 0) 4), ex (call "mix" [v "a", idx (v "a") (n 0)])]])
 #guard hasErr (borrows ++ [
     fn "mix" [mutR "a" (tArr tU64 4), own "x" tU64] none [],
-    fn "bad" [] none [var_ "a" (rep (u64 0) 4), ex (call "mix" [v "a", idx (v "a") (n 0)])]])
-  "and also read in another argument"
+    fn "zap" [mutR "a" (tArr tU64 4)] (some tU64) [ex (u64 0)],
+    fn "bad" [] none [var_ "a" (rep (u64 0) 4), ex (call "mix" [v "a", call "zap" [v "a"]])]])
+  "`a` is passed as `&mut` to `mix` and modified by another argument of the same call"
 #guard hasErr (borrows ++ [
     fn "mix" [ref "b" (tArr tU64 4), mutR "a" (tArr tU64 4)] none [],
     fn "bad" [] none [var_ "a" (rep (u64 0) 4), ex (call "mix" [v "a", v "a"])]])
   "and also borrowed in another argument"
--- reading inside a nested call in another argument is also a use
-#guard hasErr (borrows ++ [
+-- reading inside a nested `&` call in a by-value argument is a completed read too
+#guard ok (borrows ++ [
     fn "mix" [mutR "a" (tArr tU64 4), own "x" tU64] none [],
-    fn "bad" [] none [var_ "a" (rep (u64 0) 4), ex (call "mix" [v "a", call "sum" [v "a"]])]])
-  "`a` is passed as `&mut` to `mix`"
+    fn "fine" [] none [var_ "a" (rep (u64 0) 4), ex (call "mix" [v "a", call "sum" [v "a"]])]])
 -- the &mut argument's own index may read the root; different variables are fine
 #guard ok (borrows ++ [fn "fine" [] none [var_ "a" (rep (u64 0) 4), var_ "b" (rep (u64 1) 4),
     ex (call "inc" [idx (v "a") (idx (v "a") (n 0))]),
@@ -807,6 +812,38 @@ def handCore (body : Core.Expr) (extra : List Func := []) : Except String Unit :
 def errS : Except String Unit → String
   | .ok _ => "ok"
   | .error e => e
+
+-- two range views of one root (v2 §4.2): accepted only right after their overlap check
+open Core in
+def subV (o : Nat) : Place :=
+  .sub (.slice .u64) {} (.var (.slice .u64) "s" .refMut) (.u64 o) (.u64 2) false
+open Core in
+def viewsCore (check : Option (Place × Place)) (call : Expr) : Except String Unit :=
+  let chk := check.toList.map fun (a, b) =>
+    Stmt.expr {} (.sliceOp .unit {} .disjoint [a, b] [.u64 0, .u64 2, .u64 2, .u64 2] true)
+  Ownership.checkProgram { funcs := [
+    { name := "sw", params := [{ name := "a", ty := .slice .u64, mode := .refMut },
+                               { name := "b", ty := .slice .u64, mode := .ref }], ret := .unit,
+      body := some (.unit .unit) },
+    { name := "g", params := [{ name := "s", ty := .slice .u64, mode := .refMut }],
+      ret := .unit, body := some (.block .unit chk call) }] }
+open Core in
+def swCall : Expr := .call .unit ⟨7, 1⟩ "sw" [.refMut (subV 0), .ref (subV 2)]
+#guard errS (viewsCore (some (subV 0, subV 2)) swCall) == "ok"
+#guard errS (viewsCore (some (subV 2, subV 0)) swCall) == "ok"
+#guard contains (errS (viewsCore none swCall)) "borrowed twice by `sw` (at least once as `&mut`) without an overlap check"
+-- the check must name these two views
+#guard contains (errS (viewsCore (some (subV 0, subV 4)) swCall)) "without an overlap check"
+-- a check does not license the whole root
+open Core in
+#guard contains (errS (viewsCore (some (subV 0, subV 2))
+    (.call .unit ⟨7, 1⟩ "sw" [.refMut (subV 0), .ref (.var (.slice .u64) "s" .refMut)])))
+  "passes all of `s` while borrowing part of it"
+-- nor does a check of two other views
+open Core in
+#guard contains (errS (viewsCore (some (subV 0, subV 2))
+    (.call .unit ⟨7, 1⟩ "sw" [.refMut (subV 4), .ref (subV 6)])))
+  "without an overlap check"
 
 open Core in
 #guard contains (errS (handCore (.block .unit [.let ⟨2, 3⟩ "v" .u64 false (.u64 1),

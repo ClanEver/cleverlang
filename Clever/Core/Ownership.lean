@@ -10,8 +10,8 @@ table of binders (Core binder names are unique per function, invariant 2) with t
 by-value / `&` / `&mut` parameter, `val`, `var`, or `for` variable. It re-checks the rules Elab
 already enforces with friendlier messages (assignability, `&mut` roots) so that hand-built or
 transformed Core is also checked, and adds the rules Elab does not check: no aliasing of a
-`&mut` argument within one call, and no write by a later argument to the root of a `&`
-argument of the same call.
+`&mut` argument within one call (except range views whose overlap is checked, SPEC-v2
+§4.2), and no write by a later argument to the root of a `&` argument of the same call.
 -/
 
 namespace Clever.Core.Ownership
@@ -29,6 +29,9 @@ inductive Binder where
 structure Ctx where
   funcs : List Func := []
   where_ : String := ""
+  /-- Pairs of range views (v2 §4.2) whose overlap check (`SliceOp.disjoint`) immediately
+  precedes the call or `copyFrom` being checked: these may share a root. -/
+  disjoint : List (Place × Place) := []
 
 abbrev OwnM := ReaderT Ctx (StateT (List (String × Binder)) (Except String))
 
@@ -160,20 +163,53 @@ partial def writesS (r : String) : Stmt → Bool
   | .expr _ e => writesE r e
 end
 
+/-- The view pairs checked by the `disjoint` statements at the end of a block's statements
+(Elab puts them right before the call or `copyFrom` that is the block's result). -/
+def trailingDisjoint (ss : List Stmt) : List (Place × Place) :=
+  (ss.reverse.takeWhile fun
+    | .expr _ (.sliceOp _ _ .disjoint [_, _] _ _) => true
+    | _ => false).filterMap fun
+    | .expr _ (.sliceOp _ _ .disjoint [a, b] _ _) => some (a, b)
+    | _ => none
+
+/-- May arguments (or `copyFrom` places) `a` and `b`, which have the same root, both be
+borrowed in one call? Only two range views whose overlap is checked first (v2 §4.2). -/
+def disjointOk (pairs : List (Place × Place)) (a b : Place) : Bool :=
+  a.rangeRoot?.isSome && a.rangeRoot? == b.rangeRoot? &&
+    pairs.any fun (x, y) => (x == a && y == b) || (x == b && y == a)
+
+/-- The error for two borrows of one root (at least one `&mut`) that may not coexist. -/
+def sharedRootMsg (r : String) (f : String) (a b : Place) (bMut : Bool) : String :=
+  let wholeAndPart := (a matches .var .. && b.rangeRoot?.isSome) ||
+    (b matches .var .. && a.rangeRoot?.isSome)
+  if wholeAndPart then
+    s!"`{f}` passes all of `{displayName r}` while borrowing part of it in another argument; pass two `sub` views of disjoint ranges instead"
+  else if a.rangeRoot?.isSome && b.rangeRoot?.isSome then
+    s!"`{displayName r}` is borrowed twice by `{f}` (at least once as `&mut`) without an overlap check"
+  else
+    s!"`{displayName r}` is passed as `&mut` to `{f}` and also {if bMut then "passed as `&mut`" else "borrowed"} in another argument of the same call"
+
 mutual
-partial def chkE (p : Pos) : Expr → OwnM Unit
+partial def chkE (p : Pos) (e : Expr) : OwnM Unit := do
+  -- the permitted view pairs apply to this node only, not to its subexpressions
+  let pairs := (← read).disjoint
+  withReader ({ · with disjoint := [] }) (chkE' pairs p e)
+
+partial def chkE' (pairs : List (Place × Place)) (p : Pos) : Expr → OwnM Unit
   | .var _ n m => checkVarMode p n m
   | .lit .. | .boolLit .. | .unit _ | .const .. | .unreachable _ => pure ()
   | .unary _ _ a | .cast _ _ a => chkE p a
   | .binary _ q _ a b => do chkE (pick q p) a; chkE (pick q p) b
   | .intrinsic _ _ as => as.forM (chkE p)
-  | .call _ q f args => chkCall (pick q p) f args
+  | .call _ q f args => chkCall (pick q p) f args pairs
   | .field _ r .. => chkE p r
   | .index _ q a i _ => do chkE (pick q p) a; chkE (pick q p) i
   | .record _ _ fs | .arrayLit _ fs => fs.forM (chkE p)
   | .arrayRepeat _ e _ => chkE p e
   | .ite _ c a b => do chkE p c; chkE p a; chkE p b
-  | .block _ ss r => do ss.forM (chkS p); chkE p r
+  | .block _ ss r => do
+    ss.forM (chkS p)
+    withReader ({ · with disjoint := trailingDisjoint ss }) (chkE p r)
   | .prim _ _ as | .tuple _ as => as.forM (chkE p)
   | .ofPlace _ pl => chkPlace p pl
   | .sliceOp _ q op ps as _ => do
@@ -182,10 +218,11 @@ partial def chkE (p : Pos) : Expr → OwnM Unit
     as.forM (chkE q)
     if op.writes then
       if let some dst := ps.head? then checkMutRoot q "cannot write through" dst
-    -- `copyFrom`: the two ranges must not overlap, so the roots differ (v1 §3.2)
-    if let [dst, src] := ps then
-      if dst.root == src.root then
-        err q s!"`copyFrom`: source and destination are both `{displayName dst.root}`; they must be different variables"
+    -- `copyFrom`: the two ranges must not overlap: different roots, or two range views of
+    -- one root whose overlap check precedes it (v2 §4.2)
+    if let (.copyFrom, [dst, src]) := (op, ps) then
+      if dst.root == src.root && !disjointOk pairs dst src then
+        err q s!"`copyFrom`: source and destination are both `{displayName dst.root}`; use two `sub` views of it (their overlap is checked) or two different variables"
 
 partial def chkPlace (p : Pos) : Place → OwnM Unit
   | .var _ n m => checkVarMode p n m
@@ -241,7 +278,8 @@ partial def chkS (p : Pos) (s : Stmt) : OwnM Unit := do
       bind s.name (.param s.mode)
     body.forM (chkS q)
 
-partial def chkCall (p : Pos) (f : String) (args : List CallArg) : OwnM Unit := do
+partial def chkCall (p : Pos) (f : String) (args : List CallArg)
+    (pairs : List (Place × Place)) : OwnM Unit := do
   -- the callee's parameter modes must match the argument kinds
   match (← read).funcs.find? (·.name == f) with
   | none => err p s!"call to unknown function `{f}`"
@@ -259,18 +297,25 @@ partial def chkCall (p : Pos) (f : String) (args : List CallArg) : OwnM Unit := 
       if pl.isConstRoot then err p s!"cannot pass constant `{pl.root}` as `&mut` to `{f}`"
       chkPlace p pl
       checkMutRoot p s!"cannot pass as `&mut` to `{f}`" pl
-  -- exclusivity: a `&mut` argument's root appears in no other argument
+  -- exclusivity (v2 §4.2): the root of a `&mut` argument may be read by a by-value argument
+  -- (the read completes before the call), never written by one; it may be borrowed by
+  -- another argument only when both are range views whose overlap check precedes the call
   let indexed := (List.range args.length).zip args
   for (i, a) in indexed do
     if let .refMut pl := a then
       let r := pl.root
       for (j, b) in indexed do
-        if i != j && mentionsA r b then
-          let how := match b with
-            | .refMut _ => "also passed as `&mut`"
-            | .ref _ | .refTemp _ => "also borrowed"
-            | .val _ => "also read"
-          err p s!"`{displayName r}` is passed as `&mut` to `{f}` and {how} in another argument of the same call"
+        if i == j then continue
+        match b with
+        | .val _ | .refTemp _ =>
+          if writesA r b then
+            err p s!"`{displayName r}` is passed as `&mut` to `{f}` and modified by another argument of the same call"
+        | .ref q | .refMut q =>
+          if q.root == r && !disjointOk pairs pl q then
+            err p (sharedRootMsg r f pl q (b matches .refMut _))
+          -- index expressions of the other place may read `r` (evaluated before the call)
+          if writesP r q then
+            err p s!"`{displayName r}` is passed as `&mut` to `{f}` and modified by another argument of the same call"
   -- a `&` argument is a pointer taken at its position and read by the callee only after all
   -- arguments are evaluated, so no *later* argument may write its root (otherwise pointer
   -- backends would see the write and a by-value model would not)
@@ -284,8 +329,12 @@ end
 
 /-- Check the v0 ownership rules on an elaborated program:
 
-* in one call, a variable passed as `&mut` (any place rooted at it) must not appear in any
-  other argument of the same call (neither borrowed nor read by value);
+* in one call, a variable passed as `&mut` (any place rooted at it) may be read but not
+  written by the other arguments (v2 §4.2 rule 1: by-value arguments and index expressions
+  are evaluated before the call); it may be borrowed by another argument only when both are
+  range views (`X.sub(..)` chains, `Place.rangeRoot?`) and their overlap check
+  (`SliceOp.disjoint`, inserted by Elab) immediately precedes the call (rule 2). The same
+  holds for the two places of `copyFrom`;
 * in one call, a variable borrowed as `&` (any place rooted at it) must not be written by a
   later argument of the same call (an assignment in a block, or a nested call passing it as
   `&mut`). Together with the previous rule this makes every borrow observe exactly the value

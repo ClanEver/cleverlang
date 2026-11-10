@@ -1,0 +1,1 @@
+`g` passes all of `s` while borrowing part of it in another argument

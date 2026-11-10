@@ -795,6 +795,26 @@ partial def sliceOp (op : Core.SliceOp) (places : List Core.Place) (args : List 
         emit (.br lp)
       emit (.block exit [.loop lp body])
     pure none
+  | .disjoint, _, [a1, n1, a2, n2] =>
+    -- v2 §4.2: nested guards reach `trap overlap` only when all four disjuncts are false
+    -- (`n1 = 0`, `n2 = 0`, `a1 + n1 ≤ a2`, `a2 + n2 ≤ a1`). The places are not evaluated.
+    let vs ← (← scalars [a1, n1, a2, n2]).mapM need
+    let [x1, k1, x2, k2] := vs | fail "disjoint: four operands expected"
+    if chk then
+      let c1 ← bin .ne .w64 k1 (.imm .w64 0) "ovl"
+      let (_, inner) ← collect do
+        let c2 ← bin .ne .w64 k2 (.imm .w64 0) "ovl"
+        let (_, inner2) ← collect do
+          let e1 ← bin .add .w64 x1 k1 "end"
+          let c3 ← bin .ugt .w64 e1 x2 "ovl"
+          let (_, inner3) ← collect do
+            let e2 ← bin .add .w64 x2 k2 "end"
+            let c4 ← bin .ugt .w64 e2 x1 "ovl"
+            trapIf c4 .overlap
+          emit (.ite c3 inner3 [])
+        emit (.ite c2 inner2 [])
+      emit (.ite c1 inner [])
+    pure none
   | _, _, _ => fail "malformed slice operation"
 
 /-- Evaluate scalar expressions left to right, snapshotting slot reads that a later operand

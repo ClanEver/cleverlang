@@ -357,6 +357,10 @@ partial def exprCore (e : Expr) : M (Expr × Labels) := do
       unless le (.leaf (sec (al 0))) (.leaf (sec (pl 0))) do
         reject "no leak by typing" "secret value stored into public memory"
       pure (e', .pub)
+    | .disjoint =>
+      -- the range starts and lengths of two views decide a branch (v2 §4.2)
+      if (List.range 4).any (sec ∘ al) then reject "no secret addresses" "secret view offset"
+      pure (e', .pub)
 
 partial def place (p : Place) : M (Place × Labels) := do
   match p with

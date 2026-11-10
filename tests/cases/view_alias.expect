@@ -1,0 +1,171 @@
+>>> mutRef [1,2,3,4,5,6,7,8,9,10] 0 4 4 4
+26
+s = [6, 8, 10, 12, 5, 6, 7, 8, 9, 10]
+>>> mutRef [1,2,3,4,5,6,7,8,9,10] 6 4 0 4
+10
+s = [1, 2, 3, 4, 5, 6, 8, 10, 12, 14]
+>>> mutRef [1,2,3,4,5,6,7,8,9,10] 0 2 8 2
+19
+s = [10, 12, 3, 4, 5, 6, 7, 8, 9, 10]
+>>> mutRef [1,2,3,4,5,6,7,8,9,10] 0 0 0 4
+0
+s = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+>>> mutRef [1,2,3,4,5,6,7,8,9,10] 3 4 3 0
+trap: index out of bounds
+>>> mutRef [1,2,3,4,5,6,7,8,9,10] 0 4 3 4
+trap: overlapping borrows
+>>> mutRef [1,2,3,4,5,6,7,8,9,10] 3 4 0 4
+trap: overlapping borrows
+>>> mutRef [1,2,3,4,5,6,7,8,9,10] 2 4 2 4
+trap: overlapping borrows
+>>> mutRef [1,2,3,4,5,6,7,8,9,10] 0 10 4 2
+trap: overlapping borrows
+>>> mutRef [1,2,3,4,5,6,7,8,9,10] 4 2 0 10
+trap: overlapping borrows
+>>> mutRef [1,2,3,4,5,6,7,8,9,10] 0 4 8 4
+trap: index out of bounds
+>>> mutRef [1,2,3,4,5,6,7,8,9,10] 11 0 0 4
+trap: index out of bounds
+>>> mutRef [1,2,3,4,5,6,7,8,9,10] 0 4 18446744073709551615 1
+trap: index out of bounds
+>>> mutRef [1,2,3,4,5,6,7,8,9,10] 0 4 4 18446744073709551615
+trap: index out of bounds
+>>> mutRef [1,2,3,4,5,6,7,8,9,10] 0 4 4 2
+trap: index out of bounds
+>>> mutRef [] 0 0 0 0
+0
+s = []
+>>> mutMut [1,2,3,4,5,6,7,8,9,10] 0 3 7 3
+()
+s = [8, 9, 10, 4, 5, 6, 7, 1, 2, 3]
+>>> mutMut [1,2,3,4,5,6,7,8,9,10] 7 3 0 3
+()
+s = [8, 9, 10, 4, 5, 6, 7, 1, 2, 3]
+>>> mutMut [1,2,3,4,5,6,7,8,9,10] 0 5 5 5
+()
+s = [6, 7, 8, 9, 10, 1, 2, 3, 4, 5]
+>>> mutMut [1,2,3,4,5,6,7,8,9,10] 0 5 4 5
+trap: overlapping borrows
+>>> mutMut [1,2,3,4,5,6,7,8,9,10] 4 5 0 5
+trap: overlapping borrows
+>>> mutMut [1,2,3,4,5,6,7,8,9,10] 1 1 1 1
+trap: overlapping borrows
+>>> mutMut [1,2,3,4,5,6,7,8,9,10] 9 1 9 1
+trap: overlapping borrows
+>>> mutMut [1,2,3,4,5,6,7,8,9,10] 9 0 9 0
+()
+s = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+>>> mutMut [1,2,3,4,5,6,7,8,9,10] 10 0 0 10
+()
+s = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+>>> mutMut [1,2,3,4,5,6,7,8,9,10] 5 5 5 0
+trap: index out of bounds
+>>> halves [1,2,3,4,5,6,7,8,9,10] 5
+()
+s = [6, 7, 8, 9, 10, 1, 2, 3, 4, 5]
+>>> halves [1,2,3,4,5,6,7,8,9,10] 0
+()
+s = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+>>> halves [1,2,3,4,5,6,7,8,9,10] 3
+()
+s = [4, 5, 6, 1, 2, 3, 7, 8, 9, 10]
+>>> halves [1,2,3,4,5,6,7,8,9,10] 6
+trap: index out of bounds
+>>> halves [1,2,3,4,5,6,7,8,9,10] 18446744073709551615
+trap: index out of bounds
+>>> nested [1,2,3,4,5,6,7,8,9,10] 2 1 6 2
+()
+s = [1, 2, 3, 7, 8, 6, 4, 5, 9, 10]
+>>> nested [1,2,3,4,5,6,7,8,9,10] 2 1 5 2
+()
+s = [1, 2, 3, 6, 7, 4, 5, 8, 9, 10]
+>>> nested [1,2,3,4,5,6,7,8,9,10] 2 1 4 2
+trap: overlapping borrows
+>>> nested [1,2,3,4,5,6,7,8,9,10] 2 3 0 3
+()
+s = [6, 7, 8, 4, 5, 1, 2, 3, 9, 10]
+>>> nested [1,2,3,4,5,6,7,8,9,10] 2 3 3 3
+trap: overlapping borrows
+>>> nested [1,2,3,4,5,6,7,8,9,10] 2 5 0 2
+trap: index out of bounds
+>>> nested [1,2,3,4,5,6,7,8,9,10] 5 0 0 1
+trap: index out of bounds
+>>> nested [1,2,3,4,5,6,7,8,9,10] 4 6 0 0
+()
+s = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+>>> three [1,2,3,4,5,6,7,8,9,10] 0 3 6 3
+39
+s = [11, 13, 15, 4, 5, 6, 7, 8, 9, 10]
+>>> three [1,2,3,4,5,6,7,8,9,10] 0 3 3 3
+30
+s = [8, 10, 12, 4, 5, 6, 7, 8, 9, 10]
+>>> three [1,2,3,4,5,6,7,8,9,10] 0 2 3 3
+trap: overlapping borrows
+>>> three [1,2,3,4,5,6,7,8,9,10] 3 0 1 3
+trap: overlapping borrows
+>>> three [1,2,3,4,5,6,7,8,9,10] 0 3 0 3
+trap: overlapping borrows
+>>> three [1,2,3,4,5,6,7,8,9,10] 0 1 8 3
+trap: index out of bounds
+>>> arrayHalves 0
+40
+>>> arrayHalves 18446744073709551615
+35
+>>> order [1,2,3,4,5,6,7,8,9,10] [0,4,2] 0 1 5
+()
+s = [6, 7, 8, 9, 10, 1, 2, 3, 4, 5]
+>>> order [1,2,3,4,5,6,7,8,9,10] [0,4,2] 0 2 4
+trap: overlapping borrows
+>>> order [1,2,3,4,5,6,7,8,9,10] [0,4,2] 2 3 4
+trap: index out of bounds
+>>> order [1,2,3,4,5,6,7,8,9,10] [0,4,2] 3 0 4
+trap: index out of bounds
+>>> order [1,2,3,4,5,6,7,8,9,10] [0,18446744073709551615] 0 1 4
+trap: overflow
+>>> order [1,2,3,4,5,6,7,8,9,10] [9,18446744073709551615] 0 1 4
+trap: index out of bounds
+>>> copyWithin [5,6,7,8,9,10,11,12] 0 4 4
+()
+s = [9, 10, 11, 12, 9, 10, 11, 12]
+>>> copyWithin [5,6,7,8,9,10,11,12] 4 0 4
+()
+s = [5, 6, 7, 8, 5, 6, 7, 8]
+>>> copyWithin [5,6,7,8,9,10,11,12] 2 1 1
+()
+s = [5, 6, 6, 8, 9, 10, 11, 12]
+>>> copyWithin [5,6,7,8,9,10,11,12] 0 1 2
+trap: overlapping borrows
+>>> copyWithin [5,6,7,8,9,10,11,12] 1 0 2
+trap: overlapping borrows
+>>> copyWithin [5,6,7,8,9,10,11,12] 3 3 1
+trap: overlapping borrows
+>>> copyWithin [5,6,7,8,9,10,11,12] 3 3 0
+()
+s = [5, 6, 7, 8, 9, 10, 11, 12]
+>>> copyWithin [5,6,7,8,9,10,11,12] 6 0 3
+trap: index out of bounds
+>>> copyWithin [5,6,7,8,9,10,11,12] 0 0 0
+()
+s = [5, 6, 7, 8, 9, 10, 11, 12]
+>>> copyLens [5,6,7,8,9,10,11,12] 0 2 4 2
+()
+s = [9, 10, 7, 8, 9, 10, 11, 12]
+>>> copyLens [5,6,7,8,9,10,11,12] 0 2 4 3
+trap: index out of bounds
+>>> copyLens [5,6,7,8,9,10,11,12] 0 3 2 2
+trap: overlapping borrows
+>>> copyLens [5,6,7,8,9,10,11,12] 0 3 3 3
+()
+s = [8, 9, 10, 8, 9, 10, 11, 12]
+>>> copyLens [5,6,7,8,9,10,11,12] 0 0 0 1
+trap: index out of bounds
+>>> copyBytes [1,2,3,4,5,6] 0 3 3
+()
+b = [4, 5, 6, 4, 5, 6]
+>>> copyBytes [1,2,3,4,5,6] 1 0 3
+trap: overlapping borrows
+>>> copyBytes [1,2,3,4,5,6] 5 0 1
+()
+b = [1, 2, 3, 4, 5, 1]
+>>> copyBytes [1,2,3,4,5,6] 5 0 2
+trap: index out of bounds

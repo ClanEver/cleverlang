@@ -1,0 +1,2 @@
+// `copyFrom` between the whole root and a view of it (SPEC-v2 §4.2)
+fun f(s: &mut Slice<U64>) { s.copyFrom(s.sub(0, 2)) }

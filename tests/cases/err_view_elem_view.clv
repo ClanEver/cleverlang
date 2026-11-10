@@ -1,0 +1,7 @@
+// views of two elements of one array are not range views of one root
+fun g(a: &mut Slice<U64>, b: &Slice<U64>) { a[0] = b[0] }
+fun f(): U64 {
+  var m: Array<Array<U64, 4>, 2> = [[1, 2, 3, 4], [5, 6, 7, 8]]
+  g(m[0].sub(0, 2), m[1].sub(0, 2))
+  m[0][0]
+}

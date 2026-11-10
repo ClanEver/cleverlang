@@ -1,6 +1,7 @@
 import Clever.Syntax.AST
 import Clever.Core.Types
 import Clever.Core.Core
+import Clever.Core.Ownership
 
 /-!
 # Clever.Core.Elab — surface AST → typed Core
@@ -761,6 +762,115 @@ def rangeE (e : Expr) : ElabM Range := do
 
 def setRangeOf (n : String) (e : Expr) : ElabM Unit := do
   if e.ty.isUInt then setRange n (← rangeE e)
+
+/-! ### Range views of one root (v2 §4.2)
+
+A call (or `copyFrom`) that borrows two range views of one root, at least one `&mut`, gets
+an overlap check after its arguments are evaluated. Core has no "after the arguments" point
+inside a call, so Elab makes one: every argument is evaluated, in its position, into
+`val` temporaries (by-value arguments, index and `sub` operands), each bounds check runs as
+it would have in place (a *probe*: `.len` of the place with that one check on), and the
+call then borrows the same places with every check off (proved: the probes passed, the
+operands are immutable temporaries and a root's length never changes). The overlap checks
+(`SliceOp.disjoint`) sit between the probes and the call. Trap order and reasons are those
+of the original left-to-right evaluation. -/
+
+def isLitOrConst : Expr → Bool
+  | .lit .. | .boolLit .. | .unit _ | .const .. => true
+  | _ => false
+
+/-- An operand that needs no temporary: it reads nothing a later argument could change. -/
+def stableOperand (later : List CallArg) : Expr → Bool
+  | .lit .. | .boolLit .. | .unit _ | .const .. => true
+  | .var _ n _ => !later.any (Ownership.writesA n)
+  | _ => false
+
+/-- Bind `e` to a fresh `val` unless it is `stable`. -/
+def hoistExpr (stable : Bool) (e : Expr) : ElabM (Expr × List Stmt) := do
+  if stable then return (e, [])
+  let t ← freshTemp
+  setRangeOf t e
+  pure (.var e.ty t .own, [.let {} t e.ty false e])
+
+/-- `probe pl`: evaluate place `pl` (whose operands are already temporaries) for its checks. -/
+def probe (pos : Pos) (pl : Place) : Stmt := .expr pos (.sliceOp .u64 pos .len [pl] [] false)
+
+/-- A place with its operands hoisted into temporaries and its checks run by probes, root
+first; the result has every check off. -/
+partial def hoistArgPlace : Place → ElabM (Place × List Stmt)
+  | .field t b r n k => do
+    let (b', ss) ← hoistArgPlace b
+    pure (.field t b' r n k, ss)
+  | .index t pos b i chk => do
+    let (b', ss) ← hoistArgPlace b
+    let (i', si) ← hoistExpr (isLitOrConst i) i
+    -- the check `i < len b` is the check of `b.sub(i, 1)`
+    let i64 := if i'.ty == Ty.u64 then i' else Expr.cast .u64 .zext i'
+    let pr := if chk then [probe pos (.sub (.slice t) pos b' i64 (.lit .u64 1) true)] else []
+    pure (.index t pos b' i' false, ss ++ si ++ pr)
+  | .sub t pos b o n chk => do
+    let (b', ss) ← hoistArgPlace b
+    let (o', so) ← hoistExpr (isLitOrConst o) o
+    let (n', sn) ← hoistExpr (isLitOrConst n) n
+    let pr := if chk then [probe pos (.sub t pos b' o' n' true)] else []
+    pure (.sub t pos b' o' n' false, ss ++ so ++ sn ++ pr)
+  | pl => pure (pl, [])
+
+/-- Start and length, in elements of the root, of a range view whose operands are pure. -/
+partial def rootRange : Place → Option (Expr × Expr)
+  | .sub _ _ (.var ..) o n _ => some (o, n)
+  | .sub _ pos b o n _ => do
+    let (a, _) ← rootRange b
+    some (.binary .u64 pos .addWrap a o, n)
+  | _ => none
+
+/-- The pairs `(i, j)`, `i < j`, of places in `ps` that are range views of one root with at
+least one written (`muts`): these need an overlap check. -/
+def viewPairs (ps : List (Place × Bool)) : List (Nat × Nat) := Id.run do
+  let mut out := []
+  for ((a, ma), i) in ps.zipIdx do
+    for ((b, mb), j) in ps.zipIdx do
+      if i < j && (ma || mb) && a.rangeRoot?.isSome && a.rangeRoot? == b.rangeRoot? then
+        out := out ++ [(i, j)]
+  return out
+
+/-- The borrowed place of an argument and whether it is `&mut`. -/
+def argPlace? : CallArg → Option (Place × Bool)
+  | .ref p => some (p, false)
+  | .refMut p => some (p, true)
+  | _ => none
+
+/-- The overlap checks of `pairs` over the (hoisted) places `ps`. -/
+def disjointChecks (pos : Pos) (ps : List Place) (pairs : List (Nat × Nat)) : List Stmt :=
+  pairs.filterMap fun (i, j) => do
+    let a ← ps[i]?
+    let b ← ps[j]?
+    let (a1, n1) ← rootRange a
+    let (a2, n2) ← rootRange b
+    some (.expr pos (.sliceOp .unit pos .disjoint [a, b] [a1, n1, a2, n2] true))
+
+/-- A call whose arguments borrow two range views of one root (at least one `&mut`):
+hoist the arguments and check the overlaps before the call (v2 §4.2). Otherwise the call
+unchanged. -/
+def withOverlapChecks (ret : Ty) (pos : Pos) (callee : String) (args : List CallArg) :
+    ElabM Expr := do
+  let pairs := viewPairs (args.map fun a => (argPlace? a).getD (default, false))
+  if pairs.isEmpty then return .call ret pos callee args
+  let mut ss : List Stmt := []
+  let mut out : List CallArg := []
+  for (a, k) in args.zipIdx do
+    let later := args.drop (k + 1)
+    match a with
+    | .val e =>
+      let (e', s) ← hoistExpr (stableOperand later e) e
+      ss := ss ++ s; out := out ++ [.val e']
+    | .refTemp e =>
+      let (e', s) ← hoistExpr (stableOperand later e) e
+      ss := ss ++ s; out := out ++ [.refTemp e']
+    | .ref pl => let (pl', s) ← hoistArgPlace pl; ss := ss ++ s; out := out ++ [.ref pl']
+    | .refMut pl => let (pl', s) ← hoistArgPlace pl; ss := ss ++ s; out := out ++ [.refMut pl']
+  let places := out.map fun a => ((argPlace? a).map (·.1)).getD default
+  pure (.block ret (ss ++ disjointChecks pos places pairs) (.call ret pos callee out))
 
 def needCheck (idx : Expr) (len : Nat) : ElabM Bool := do
   return !((← rangeE idx).hi < len)
@@ -1539,7 +1649,7 @@ partial def elabFunCall (p : Pos) (d : Syntax.FunDecl) (args : List Syntax.Arg)
   let order ← matchArgs p s!"`{d.name}`" names args
   let r ← if order == List.range order.length then
       let cargs ← (sg.params.zip args).mapM fun (prm, a) => elabCallArg d.name prm a
-      pure (Expr.call sg.ret p d.name cargs)
+      withOverlapChecks sg.ret p d.name cargs
     else
       if sg.params.any (·.mode != .own) then
         throwAt p s!"named arguments of `{d.name}` must be given in parameter order because it has borrowed (`&`/`&mut`) parameters"
@@ -1891,14 +2001,20 @@ partial def elabSliceMethod (p : Pos) (recv : Syntax.Expr) (m : String)
       let some st := sp.elemTy? | throwAt s.pos s!"`copyFrom` needs a slice or an array, found {sp.ty}"
       unless st == et do
         throwAt s.pos s!"type mismatch: `copyFrom` copies elements of type {et}, the source has {st}"
-      if pl.root == sp.root then
-        throwAt p s!"`copyFrom`: source and destination are both `{displayName pl.root}`; they must be different variables"
+      let views := pl.rangeRoot?.isSome && pl.rangeRoot? == sp.rangeRoot?
+      if pl.root == sp.root && !views then
+        throwAt p s!"`copyFrom`: source and destination are both `{displayName pl.root}`; use two `sub` views of it (their overlap is checked) or two different variables"
       let checked ← match pl.ty, sp.ty with
         | .array _ a, .array _ b =>
           if a != b then throwAt p s!"`copyFrom`: the lengths differ ({a} and {b})"
           pure false
         | _, _ => pure true
-      pure (some (.sliceOp .unit p .copyFrom [pl, sp] [] checked))
+      if !views then return some (.sliceOp .unit p .copyFrom [pl, sp] [] checked)
+      -- two views of one root (v2 §4.2): evaluate both, check the overlap, then copy
+      let (pl', s1) ← hoistArgPlace pl
+      let (sp', s2) ← hoistArgPlace sp
+      pure (some (.block .unit (s1 ++ s2 ++ disjointChecks p [pl', sp'] [(0, 1)])
+        (.sliceOp .unit p .copyFrom [pl', sp'] [] checked)))
 
 /-- The place and offset of a vector load or store (v1 §7.1): a byte place with a byte
 offset (`elems = false`) or a place of lane-typed elements with an element index. Returns

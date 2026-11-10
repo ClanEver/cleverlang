@@ -748,6 +748,13 @@ partial def compileExpr (fc : FCtx) : Expr → CM CE
         | _ => s!"(Array.replicate {dcur}.size {cv.term})"
       pure { lines := dl ++ cv.lines ++ [.line s!"{droot} := {setPath fc.env droot dpath filled}"],
              term := "()" }
+    | .disjoint, _, [a1, n1, a2, n2] =>
+      -- the places are only for the ownership checker; the four terms are pure (v2 §4.2)
+      let cs ← [a1, n1, a2, n2].mapM (compileExpr fc)
+      let (lines, ts) ← seqCEs cs
+      let nats := ([a1, n1, a2, n2].zip ts).map fun (e, t) => natOf e t.term
+      let chk := if checked then [DoS.line s!"chkDisjoint {" ".intercalate nats}"] else []
+      pure { lines := lines ++ chk, term := "()" }
     | _, _, _ => throw s!"LeanModel: malformed slice operation of type {ty}"
 
 /-- Evaluate a place's index expressions (root first) with their bounds checks. Returns the
@@ -1230,13 +1237,14 @@ def emitRun (env : Env) (f : Func) : String :=
 
 def preludeCommon : String := "/-- Why a computation trapped (mirrors `Clever.Flow.TrapReason`). -/
 inductive Trap where
-  | overflow | divByZero | outOfBounds | badShift | unreachable | contract
+  | overflow | divByZero | outOfBounds | badShift | unreachable | contract | overlap
   deriving Repr, BEq, DecidableEq, Inhabited
 
 def Trap.toString : Trap → String
   | .overflow => \"overflow\" | .divByZero => \"division by zero\"
   | .outOfBounds => \"index out of bounds\" | .badShift => \"shift amount out of range\"
   | .unreachable => \"unreachable\" | .contract => \"precondition failed\"
+  | .overlap => \"overlapping borrows\"
 
 instance : ToString Trap := ⟨Trap.toString⟩
 
@@ -1386,6 +1394,10 @@ def preludeSlices : String := "instance {α : Type} [Render α] : Render (Array 
 /-- `off > len || n > len - off` traps (the check of `sub` and of the load/store helpers). -/
 @[simp] def chkRange (off n len : Nat) : Except Trap Unit :=
   if off ≤ len ∧ n ≤ len - off then .ok () else .error .outOfBounds
+
+/-- Two range views `[a1, a1 + n1)` and `[a2, a2 + n2)` of one root overlap (v2 §4.2). -/
+@[simp] def chkDisjoint (a1 n1 a2 n2 : Nat) : Except Trap Unit :=
+  if n1 = 0 ∨ n2 = 0 ∨ a1 + n1 ≤ a2 ∨ a2 + n2 ≤ a1 then .ok () else .error .overlap
 
 /-- Slice element read (`default` out of range: only used after a check). -/
 @[simp] def aidxU {α : Type} [Inhabited α] (a : Array α) (i : Nat) : α := a.getD i default

@@ -1,0 +1,1 @@
+`s` is passed as `&mut` to `st` and modified by another argument of the same call
