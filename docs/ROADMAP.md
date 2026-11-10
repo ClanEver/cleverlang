@@ -40,6 +40,11 @@ Check on paper and against `bendtt.lean`:
 **Kill criterion**: if acceleration requires changing the kernel's consistency argument, stop and
 redesign §3 (fallback: a minimal, separately proven kernel extension for machine words only).
 
+**Status**: checked, on paper against `bendtt.lean` and in a Lean model (`proofs/gate0/`); the
+kill criterion does not fire. Acceleration adds one agreement lemma per operation and, for
+binary `Nat` literals, one erasure lemma; the consistency proof is reused unchanged. Details,
+open points and the Gate 1 kernel design: [GATE0.md](GATE0.md).
+
 ---
 
 ## Clever Zero — this repo (~4 weeks, estimate)

@@ -103,7 +103,10 @@ each efficient type goes through three steps:
 Consequences:
 - Proofs talk about simple definitions (lists, bitvectors). Generated code uses fast layouts.
 - Binary `Nat` acceleration fixes the `2^16` overflow and makes curve-modulus facts checkable.
-- Gate 0 (see `ROADMAP.md`) checks this approach against `bendtt.lean` before anything depends on it.
+- Gate 0 (see `ROADMAP.md`, `GATE0.md`) checked this approach against `bendtt.lean` and in a
+  Lean model: the consistency proof is reused unchanged; each accelerated operation needs a
+  reduction-agreement lemma, and binary literals over a unary `Nat` need a `Lit` term former
+  with an erasure lemma (as Lean 4's `Nat.lit`).
 
 ---
 
@@ -336,7 +339,9 @@ The report is diffable; the lockfile (§11) pins it per dependency.
 
 ## 14. Open questions
 
-- Exact typing rules for the fragment boundary and for state-passing elaboration (Gate 0).
+- Exact typing rules for the fragment boundary and for state-passing elaboration (Gate 0 checked
+  a model of them, `GATE0.md`; the rules for the real kernel are part of Gate 1).
+- Function extensionality as an axiom (§10) does not fit BendTT's consistency route (`GATE0.md`).
 - Whether accelerate-with-agreement-proof can be stated once per type or must be per operation.
 - How much of `bv_decide` can be replaced by kernel-checked certificates without a large slowdown.
 - Yield-accessor design for lending without lifetimes: expressiveness limits are not yet known.

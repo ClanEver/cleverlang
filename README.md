@@ -23,6 +23,8 @@ where it matters, and runs faster.
 - [docs/DESIGN.md](docs/DESIGN.md): the target language
 - [docs/PITCH.md](docs/PITCH.md): the claim, the evidence for it, and where Rust stays better
 - [docs/ROADMAP.md](docs/ROADMAP.md): staged plan, gates and kill criteria
+- [docs/GATE0.md](docs/GATE0.md): Gate 0, the metatheory of the fragments and of acceleration,
+  checked against `bendtt.lean` and in Lean (`proofs/gate0/`); the Gate 1 kernel design
 - [BRIEF.md](BRIEF.md): the v0 language and the compiler's module contract
 
 This repository is **Clever Zero**, the first working slice: a small v0
