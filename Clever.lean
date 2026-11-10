@@ -73,5 +73,7 @@ import Clever.Cli.Checks
 import Clever.Cli.Measure
 import Clever.Cli.Metal
 import Clever.Cli.Effects
+import Clever.Fmt.Format
+import Clever.Cli.Script
 
 /-! # Clever Zero compiler — library root (imports every module). -/

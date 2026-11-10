@@ -2206,6 +2206,24 @@ generate field("Fp", FP_MODULUS)
   one), comments preserved and attached to the following token (the lexer keeps trivia).
 - Laws: `fmt(fmt(x)) = fmt(x)`; the Core hash of `fmt(x)` equals that of `x`;
   `proof by` text is kept verbatim. `clever fmt --check` exits 1 on a difference.
+- As built (S1, `Clever/Fmt/Format.lean`): the formatter works on the token stream of
+  the ordinary lexer and recovers comments from the gaps between tokens (no second
+  lexer). Indentation comes from the brackets alone (2 per open bracket, several opened
+  on one line count once; a `{` on the line that closes a wrapped parameter list indents
+  from the declaration's line) plus 2 for a continuation line (after a binary operator,
+  `=`, `->`, `:`, `else`, an `if`/`for`/`while` header; before `.`, `?.`, `?:`, `&&`,
+  `||`, `requires`, `ensures`, `decreases`). Line breaks are the author's: `fmt` never
+  joins lines, and does not split `a; b` (both are a later refinement). A line over 100
+  columns is split after its first top-level `=`, else after an operator of the lowest
+  precedence on it, when both parts then fit; else at the commas of its widest bracket
+  group (one argument per line, the closing bracket on its own line); the parts are
+  then formatted as lines of their own. A trailing comment keeps its column (moved right
+  if the code grew). `fmt` checks its own output: the same tokens, new line breaks only
+  inside `(`/`[` or after an operator, none removed; otherwise it fails instead of
+  printing, so it cannot change a program. The "Core hash" is tested as equality of the
+  Lean model (the text proof keys hash, SPEC-v1 §11.4), since `trust`'s Core hash (§6.4)
+  has not landed. Files that do not lex (one error test) are listed in
+  `tests/fmt/unlexable.txt` and skipped.
 - The whole repository is formatted in one commit once `fmt` lands; afterwards
   `tests/run.sh` runs `clever fmt --check` on every `.clv`.
 

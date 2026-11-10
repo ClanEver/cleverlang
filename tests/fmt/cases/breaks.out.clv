@@ -1,0 +1,29 @@
+// fmt golden: lines over 100 columns break at `=`, then an operator, then the commas of the
+// widest bracket group (one argument per line); generic commas never break
+fun sum6(alpha: Array<U64, 4>, beta: Array<U64, 4>, gamma: Array<U64, 4>, delta: U64): U64 {
+  alpha[0] + beta[0] + gamma[0] + delta
+}
+law sum_bound(a: U64, b: U64): a >= 0x1000_0000u64 || b >= 0x1000_0000u64 ||
+  sum6([a, a, a, a], [b, b, b, b], [a, b, a, b], a) >= a
+export fun call(a: U64): U64 {
+  update(
+    a + 1u64,
+    [a, a, a, a],
+    [a, a, a, a],
+    [a, a, a, a],
+    [a, a, a, a],
+    [a, a, a, a],
+    [a, a, a, a]
+  )
+  a
+}
+fun update(
+  x: U64,
+  p: Array<U64, 4>,
+  q: Array<U64, 4>,
+  r: Array<U64, 4>,
+  s: Array<U64, 4>,
+  t: Array<U64, 4>,
+  u: Array<U64, 4>
+) {
+}
