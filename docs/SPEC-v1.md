@@ -457,6 +457,7 @@ Owner: Core. All of these are primitives (§2 F3): pure, total, never trap.
 | `subBorrow(a, b, c)` | `(W, W, Bool) → (W, Bool)` | `(a - b - c) mod 2^w`, and the borrow `a < b + c` over the naturals |
 | `select(c, x, y)` | `(Bool, T, T) → T`, `T` scalar or `Vec` | `x` if `c` else `y`. **Both** `x` and `y` are evaluated, in order, before the choice |
 | `byteSwap(x)` | `U16`, `U32`, `U64` | Bytes reversed |
+| `ctz(x)`, `clz(x)` | `U8` .. `U64`, result the same type | Trailing / leading zero bits; the width for `x = 0` (2026-11-10, `perf`) |
 | `mulWide(a, b)`, `mulHi(a, b)` | exist in v0 | unchanged |
 
 ```kotlin
@@ -489,6 +490,14 @@ limit, not something Clever can fix. `tools/check_asm.py` pins the good form (§
 | wasm-c | the same builtins (clang lowers them without a runtime call) | ternary | builtin |
 | wasm-direct | `expand?`: `t = a + b; c1 = t < a; s = t + c; c2 = s < t; (s, c1 \| c2)`, and the mirror image for borrow | `select` | shifts and masks |
 | lean | `UInt64 × Bool` defined with `BitVec` operations so `bv_decide` applies | `if` | shifts and masks |
+
+`ctz` / `clz`: Flow `prim`; C `x == 0 ? w : __builtin_ctzll(x)` (`__builtin_clzll(x) - (64 - w)`),
+which clang lowers to `rbit` + `clz` / `clz` on AArch64; both wasm routes and the Lean model
+use the same branch-free binary search (`expand?`: for k = 32, 16, .., 1 below the width, if
+the low (high) k bits are zero, count k and shift them out; a 0 left at the end counts one
+more); interp `Prim.eval`. Tests: `tests/cases/bitcount.clv` (every width, 0, 1, powers of
+two, all ones) against Python's `bit_length`. Rejected on a secret operand (§9.2: the C
+lowering tests for zero).
 | interp | `Prim.eval` over naturals | existing | `Prim.eval` |
 
 ### 5.3 Status and tests
@@ -973,7 +982,7 @@ assigned something more secret (error: `annotate the variable as Secret<..>`).
 
 **Allowed on secrets:** `+% -% *%`; `& | ^ ~`; `<< >>`, `rotl`, `rotr` with a public
 amount; comparisons and `!`, `&`, `|`, `^` on `Bool` (result secret); casts; `mulHi`,
-`mulWide`, `addCarry`, `subBorrow`, `byteSwap`; `select` (a secret condition is fine);
+`mulWide`, `addCarry`, `subBorrow`, `byteSwap` (not `ctz` / `clz`); `select` (a secret condition is fine);
 every `Vec` operation; hardware intrinsics; storing into and loading from secret-typed
 memory; passing to parameters declared `Secret`.
 

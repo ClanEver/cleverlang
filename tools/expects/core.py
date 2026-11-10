@@ -468,6 +468,26 @@ def register(m):
                               [[0] * 5, [M32] * 5, [M32] * 5]]),
     ]
 
+    def tz(w, x):
+        return w if x == 0 else (x & -x).bit_length() - 1
+
+    def lz(w, x):
+        return w - x.bit_length()
+
+    def vals(w):
+        m = (1 << w) - 1
+        return [[0], [1], [2], [3], [1 << (w - 1)], [m], [m - 1], [0x40 & m], [(0xF0 << (w - 8)) & m],
+                [0x0123456789ABCDEF & m]]
+
+    CASE["bitcount"] = [
+        (f"{f}{w}", (lambda w, g: lambda x: g(w, x))(w, g), vals(w))
+        for w in (64, 32, 16, 8) for f, g in (("ctz", tz), ("clz", lz))
+    ] + [
+        ("bitLen", lambda x: x.bit_length(), [[0], [1], [255], [1 << 63], [M64]]),
+        ("lowBit", lambda x: x & -x, [[0], [1], [12], [1 << 63], [M64]]),
+        ("folded", lambda: 3 + 63, [[]]),
+    ]
+
     # ------------------------------------------------------------------ contracts (§6)
     PRE = "precondition failed"
     P = 0xFFFF_FFFF_0000_0001

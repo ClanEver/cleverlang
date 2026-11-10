@@ -3,7 +3,7 @@ import Clever.Prim.Base
 /-!
 # Clever.Prim.Scalar — carry arithmetic and scalar builtins (SPEC-v1 §5)
 
-Owner: Core. `addCarry`, `subBorrow`, `byteSwap`, `select`. `eval` is the reference
+Owner: Core. `addCarry`, `subBorrow`, `byteSwap`, `select`, `ctz`, `clz`. `eval` is the reference
 semantics; `emitC`, `emitLean` and `expand?` are tested against it (`Clever/Tests/Carry.lean`).
 -/
 
@@ -22,16 +22,20 @@ inductive ScalarPrim where
   | byteSwap (w : W)
   /-- `select(c, x, y)`: `x` if `c` else `y`; both operands are already evaluated. -/
   | select (ty : VTy)
+  /-- `ctz(x)`: the number of trailing zero bits of `x` (`U8` .. `U64`), the width for 0. -/
+  | ctz (w : W)
+  /-- `clz(x)`: the number of leading zero bits of `x` (`U8` .. `U64`), the width for 0. -/
+  | clz (w : W)
   deriving Repr, BEq, Inhabited
 
 namespace ScalarPrim
 
 /-- Surface names (reserved like `mulHi`). -/
-def names : List String := ["addCarry", "subBorrow", "byteSwap", "select"]
+def names : List String := ["addCarry", "subBorrow", "byteSwap", "select", "ctz", "clz"]
 
 def name : ScalarPrim → String
   | .addCarry _ => "addCarry" | .subBorrow _ => "subBorrow" | .byteSwap _ => "byteSwap"
-  | .select _ => "select"
+  | .select _ => "select" | .ctz _ => "ctz" | .clz _ => "clz"
 
 private def firstTy (as : List ArgInfo) : Option Core.Ty := as.findSome? (·.ty)
 
@@ -60,6 +64,16 @@ def typeOf (name : String) (form : Form) (args : List ArgInfo) :
       else .error s!"`byteSwap` needs U16, U32 or U64, found {Core.Ty.uint w}"
     | some t => .error s!"`byteSwap` needs U16, U32 or U64, found {t}"
     | none => .error "cannot infer the operand type of `byteSwap`; add a suffix (e.g. `1u32`)"
+  | "ctz" | "clz" =>
+    if args.length != 1 then .error s!"`{name}` takes 1 argument, got {args.length}" else
+    match firstTy args with
+    | some (.uint w) =>
+      if w != .w128 then
+        .ok { prim := if name == "ctz" then ctz (wOf w) else clz (wOf w), argTys := [.uint w],
+              constArgs := [false], ret := .uint w }
+      else .error s!"`{name}` needs U8, U16, U32 or U64, found {Core.Ty.uint w}"
+    | some t => .error s!"`{name}` needs U8, U16, U32 or U64, found {t}"
+    | none => .error s!"cannot infer the operand type of `{name}`; add a suffix (e.g. `1u64`)"
   | _ =>
     if args.length != 3 then .error s!"`select` takes 3 arguments, got {args.length}" else
     match firstTy (args.drop 1) with
@@ -72,12 +86,20 @@ def typeOf (name : String) (form : Form) (args : List ArgInfo) :
 
 def flowSig : ScalarPrim → Sig
   | .addCarry w | .subBorrow w => ⟨[.bv w, .bv w, .bv .w1], [.bv w, .bv .w1]⟩
-  | .byteSwap w => ⟨[.bv w], [.bv w]⟩
+  | .byteSwap w | .ctz w | .clz w => ⟨[.bv w], [.bv w]⟩
   | .select t => ⟨[.bv .w1, t, t], [t]⟩
 
 /-- Reverse the `k` low bytes of `n`. -/
 def swapBytes (k n : Nat) : Nat :=
   (List.range k).foldl (fun acc i => acc ||| (((n >>> (8 * i)) % 256) <<< (8 * (k - 1 - i)))) 0
+
+/-- Trailing zero bits of `n` below bit `k` (`k` for 0). -/
+def trailingZeros (k n : Nat) : Nat :=
+  ((List.range k).find? (fun i => n.testBit i)).getD k
+
+/-- Leading zero bits of `n < 2^k` as a `k`-bit word (`k` for 0). -/
+def leadingZeros (k n : Nat) : Nat :=
+  ((List.range k).find? (fun i => n.testBit (k - 1 - i))).getD k
 
 /-- **Reference semantics.** Ill-typed argument lists give `[]` (the interpreter's checker
 rules them out). -/
@@ -89,6 +111,8 @@ def eval : ScalarPrim → List PVal → List PVal
     [.bv w ((a + 2 * w.modulus - b - c) % w.modulus), .bv .w1 (if a < b + c then 1 else 0)]
   | .byteSwap w, [.bv _ a] => [.bv w (swapBytes w.bytes a)]
   | .select _, [.bv _ c, x, y] => [if c != 0 then x else y]
+  | .ctz w, [.bv _ a] => [.bv w (trailingZeros w.bits a)]
+  | .clz w, [.bv _ a] => [.bv w (leadingZeros w.bits a)]
   | _, _ => []
 
 /-- C statements computing `dsts` from `args` (both are C expressions of the Flow types; in
@@ -103,6 +127,11 @@ def emitC (p : ScalarPrim) (_wasm : Bool) (dsts args : List String) : Except Str
     .ok [s!"\{ {ty} clv_co; {s} = {fn}({a}, {b}, {c}, &clv_co); {co} = clv_co != 0; }"]
   | .byteSwap w, [d], [a] => .ok [s!"{d} = __builtin_bswap{w.bits}({a});"]
   | .select _, [d], [c, a, b] => .ok [s!"{d} = CLV_SELECT({c}, {a}, {b});"]
+  -- AArch64: rbit + clz and clz, which give the width for 0 themselves (clang folds the test)
+  | .ctz w, [d], [a] =>
+    .ok [s!"\{ unsigned long long clv_x = {a}; {d} = clv_x == 0 ? {w.bits} : __builtin_ctzll(clv_x); }"]
+  | .clz w, [d], [a] =>
+    .ok [s!"\{ unsigned long long clv_x = {a}; {d} = clv_x == 0 ? {w.bits} : __builtin_clzll(clv_x) - {64 - w.bits}; }"]
   | _, _, _ => .error s!"C backend: primitive {p.name}: wrong number of operands"
 
 /-- C definitions the emitted statements need. `select` is a conditional move the programmer
@@ -129,6 +158,8 @@ def emitLean (p : ScalarPrim) (args : List String) : String :=
   | .subBorrow w, [a, b, c] => s!"(subBorrow{w.bits} {a} {b} {c})"
   | .byteSwap w, [a] => s!"(byteSwap{w.bits} {a})"
   | .select _, [c, a, b] => s!"(if {c} then {a} else {b})"
+  | .ctz w, [a] => s!"(Prim.ctz{w.bits} {a})"
+  | .clz w, [a] => s!"(Prim.clz{w.bits} {a})"
   | _, _ => "sorry"
 
 /-- Model prelude lines for the primitives a program uses. The definitions use only
@@ -153,7 +184,22 @@ def leanPrelude (used : List ScalarPrim) : List String :=
       s!"(((x >>> {8 * i}) &&& 0xFF) <<< {8 * (k - 1 - i)})"
     [s!"@[simp] def byteSwap{w.bits} (x : {u}) : {u} :=",
      "  " ++ " ||| ".intercalate terms]
+  -- binary search, as `expand?` does: a fixed sequence of shifts and selects
+  let count (lead : Bool) (w : W) : List String :=
+    let u := leanU w
+    let steps := (List.range 6).map (1 <<< ·) |>.reverse |>.filter (· < w.bits)
+    let nm := if lead then s!"Prim.clz{w.bits}" else s!"Prim.ctz{w.bits}"
+    let body := steps.flatMap fun k =>
+      let m := if lead then s!"x >>> {w.bits - k} == 0" else s!"x &&& {(1 <<< k) - 1} == 0"
+      let x' := if lead then s!"x <<< {k}" else s!"x >>> {k}"
+      [s!"  let n : {u} := if {m} then n + {k} else n",
+       s!"  let x : {u} := if {m} then {x'} else x"]
+    [s!"@[simp] def {nm} (x : {u}) : {u} :=", s!"  let n : {u} := 0"] ++ body ++
+      [s!"  if x == 0 then n + 1 else n"]
   let ws := [W.w16, W.w32, W.w64]
+  let ws8 := [W.w8, W.w16, W.w32, W.w64]
+  (ws8.flatMap fun w => if used.contains (.ctz w) then count false w else []) ++
+  (ws8.flatMap fun w => if used.contains (.clz w) then count true w else []) ++
   (ws.flatMap fun w => if used.contains (.addCarry w) then carry w else []) ++
   (ws.flatMap fun w => if used.contains (.subBorrow w) then borrow w else []) ++
   (ws.flatMap fun w => if used.contains (.byteSwap w) then swap w else [])
@@ -191,6 +237,28 @@ def expand? (p : ScalarPrim) (dsts : List LocalId) (args : List Operand) (fresh 
     let (b, r) := (List.range k).foldl step (b, .imm w 0)
     some (b.push (.mov d r)).done
   | .select t, [d], [c, x, y] => some (b.push (.select d t c x y)).done
+  | .ctz w, [d], [x] | .clz w, [d], [x] =>
+    -- binary search: at each step k (32, 16, .., 1 below the width), if the low (ctz) or
+    -- high (clz) k bits of x are zero, count k and shift them out; a 0 left at the end is
+    -- one more zero (x = 0 gives the width)
+    let lead := p matches .clz _
+    let steps := (List.range 6).map (1 <<< ·) |>.reverse |>.filter (· < w.bits)
+    let step (st : XB × Operand × Operand) (k : Nat) : XB × Operand × Operand :=
+      let (b, x, n) := st
+      let (b, part) := if lead then b.bin .lshr w x (.imm w (w.bits - k))
+        else b.bin .and w x (.imm w ((1 <<< k) - 1))
+      let (b, m) := b.bin .eq w part (.imm w 0)
+      let (b, nk) := b.bin .add w n (.imm w k)
+      let (b, n') := b.temp (.bv w)
+      let b := b.push (.select n' (.bv w) m nk n)
+      let (b, sh) := b.bin (if lead then .shl else .lshr) w x (.imm w k)
+      let (b, x') := b.temp (.bv w)
+      let b := b.push (.select x' (.bv w) m sh x)
+      (b, .local x', .local n')
+    let (b, x, n) := steps.foldl step (b, x, .imm w 0)
+    let (b, z) := b.bin .eq w x (.imm w 0)
+    let (b, n1) := b.bin .add w n (.imm w 1)
+    some (b.push (.select d (.bv w) z n1 n)).done
   | _, _, _ => none
 
 end ScalarPrim

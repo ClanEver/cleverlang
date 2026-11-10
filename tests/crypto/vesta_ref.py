@@ -130,6 +130,13 @@ def main():
         lines.append(case([g[0], neg], [9, 9], 4))                     # cancels
         lines.append(case(g[:4], [3, P - 3, 2**200 + 1, 1], 5))
         lines.append(case_fixed(g[:3], [3, P - 3, 2**200 + 1], 9))
+        # the variable-time inversion (fqInvVar) on its own, canonical in and out
+        rng = random.Random("vesta-inv")
+        for a in [0, 1, 2, 3, Q - 1, Q - 2, 1 << 200, (1 << 254) - 1, 3 << 120, 5 ** 100 % Q] + \
+                 [rng.randrange(Q) for _ in range(6)]:
+            r = pow(a, -1, Q) if a else 0
+            lines.append(f">>> vesta_fq_inv_var [0,0,0,0] [{','.join(map(str, limbs(a)))}]\n()\n"
+                         f"out = [{', '.join(map(str, limbs(r)))}]")
     else:
         rng = random.Random("vesta-msm")
         for n, c in ((5, 2), (8, 3), (12, 4), (12, 6), (12, 9)):

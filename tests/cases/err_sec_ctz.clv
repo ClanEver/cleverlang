@@ -1,0 +1,2 @@
+// SPEC-v1 §9.2: ctz / clz of a secret is rejected (the C lowering tests for zero).
+export fun f(x: Secret<U64>): Secret<U64> = ctz(x)

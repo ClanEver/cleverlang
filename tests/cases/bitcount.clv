@@ -1,0 +1,17 @@
+// ctz and clz (SPEC-v1 §5): trailing and leading zero bits, the width for 0, at U8 .. U64.
+
+export fun ctz64(x: U64): U64 = ctz(x)
+export fun clz64(x: U64): U64 = clz(x)
+export fun ctz32(x: U32): U32 = ctz(x)
+export fun clz32(x: U32): U32 = clz(x)
+export fun ctz16(x: U16): U16 = ctz(x)
+export fun clz16(x: U16): U16 = clz(x)
+export fun ctz8(x: U8): U8 = ctz(x)
+export fun clz8(x: U8): U8 = clz(x)
+
+// the bit length of x and the lowest set bit, as a program would use them
+export fun bitLen(x: U64): U64 = 64 - clz(x)
+export fun lowBit(x: U64): U64 = if (x == 0u64) 0u64 else 1u64 << ctz(x)
+
+// a constant argument folds
+export fun folded(): U64 = ctz(40u64) + clz(1u64)

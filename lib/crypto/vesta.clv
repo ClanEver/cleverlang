@@ -65,12 +65,11 @@ fun fqInvVar(a: Array<U64, 4>): Array<U64, 4> {
   Fq.mul(QInv.normalize(d, f[4]), Fq.R3)
 }
 
-// the number of trailing zeros of a nonzero word (de Bruijn multiplication)
-const CTZ_DEBRUIJN: Array<U8, 64> = [0, 1, 2, 53, 3, 7, 54, 27, 4, 38, 41, 8, 34, 55, 48, 28,
-                                      62, 5, 39, 46, 44, 42, 22, 9, 24, 35, 59, 56, 49, 18, 29, 11,
-                                      63, 52, 6, 26, 37, 40, 33, 47, 61, 45, 43, 21, 23, 58, 17, 10,
-                                      51, 25, 36, 32, 60, 20, 57, 16, 50, 31, 19, 15, 30, 14, 13, 12]
-inline fun ctz64(x: U64): U64 = CTZ_DEBRUIJN[((x & (0u64 -% x)) *% 0x022FDD63CC95386Du64) >> 58].toU64()
+// For tests and measurements: out = a^-1 mod q by fqInvVar, canonical in and out (0 for 0).
+export fun vesta_fq_inv_var(out: &mut Array<U64, 4>, a: &Array<U64, 4>) {
+  val r = Fq.fromMont(fqInvVar(Fq.toMont([a[0], a[1], a[2], a[3]])))
+  for (i in 0u32 until 4) { out[i] = r[i] }
+}
 
 // 62 divsteps on the low words f0, g0 (f0 odd), from eta (= -delta), variable time: all
 // trailing zeros of g at once, then one step that clears up to 4 or 6 low bits of g. Returns
@@ -89,7 +88,7 @@ fun gcdStepsVar(eta0: I64, f0: I64, g0: I64): Array<I64, 5> {
   // passes reach i = 0
   for (pass in 0u32 until 64) {
     // all trailing zeros of g at once (at most i of them)
-    val z = ctz64(g.truncU64() | (0xFFFFFFFFFFFFFFFFu64 << i))
+    val z = ctz(g.truncU64() | (0xFFFFFFFFFFFFFFFFu64 << i))
     g = g >> z
     u = u << z
     v = v << z

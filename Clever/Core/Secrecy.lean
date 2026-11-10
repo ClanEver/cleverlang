@@ -312,6 +312,11 @@ partial def exprCore (e : Expr) : M (Expr × Labels) := do
       unless (← read).lenient do
         modify fun s => { s with declass := s.declass ++ [s.pos] }
       pure (a, norm t .pub)
+    | .scalar (.ctz _), _, (_, l) :: _ | .scalar (.clz _), _, (_, l) :: _ =>
+      if sec l then
+        reject "no secret control flow"
+          s!"`{p.name}` of a secret operand (its C lowering tests for zero, and its time is not specified)"
+      pure (.prim t p args', norm t (.leaf all))
     | .scalar (.select vt), [c, a, b], (_, lc) :: _ =>
       if sec lc && !(← read).lenient then
         modify fun s => { s with ctSelects := s.ctSelects + 1 }
