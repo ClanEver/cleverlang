@@ -1,0 +1,20 @@
+[package]
+name = "pasta_baseline"
+version = "0.1.0"
+edition = "2021"
+description = "C-ABI wrappers around zakura-pasta-curves 4.0.0 with Zakura's features on aarch64 (default, deferred, glv, aarch64-asm), for bench/crypto/pasta"
+
+[lib]
+crate-type = ["staticlib"]
+
+[dependencies]
+pasta_curves = { version = "=4.0.0", package = "zakura-pasta-curves", default-features = false, features = ["default", "deferred", "glv", "aarch64-asm"] }
+ff = { version = "0.14", default-features = false }
+
+[features]
+portable = []
+
+[profile.release]
+panic = "abort"
+lto = "thin"
+codegen-units = 1
