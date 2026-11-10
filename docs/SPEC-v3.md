@@ -2401,6 +2401,30 @@ lsp,laws}/`.
 | S5 | `clever lsp` |
 | S6 | law-quality tools |
 
+### 7.9 Status (stream `script`, 2026-11-11)
+
+Built (each on interp, C, wasm-c and the Lean model where it produces code; wasm-direct
+passes what it supports): **S1** `clever fmt` and the formatted repository (§7.5, checked by
+`tests/fmt/run.sh` in `tests/run.sh`); **S2** comptime, with the Poseidon2 round constants
+computed by `examples/poseidon2_rc.clv` and `tools/gen_poseidon2_consts.py` deleted (§7.3);
+**S3** `.clvs` scripts, `clever script [--test]` and `clever promote` (§7.1); **S4** macros
+with checked-in `F.gen.clv` (§7.4); **S5** `clever lsp` (§7.6); **S6** `clever laws
+--explain/--vacuity/--cex` (§7.7). Each subsection's "As built" paragraph records the
+details and deviations.
+
+Not built:
+
+- `main(io: Io)` for scripts (needs `Io`, §4.13): a script's `main()` returns its value,
+  which `clever script` prints. The content-hash cache of compiled scripts (needs §6.5) and
+  `--native`.
+- `@derive(Arbitrary)` and generators for `Bytes`, `String`, `Buf`, `Map` (§7.2): laws over
+  heap values do not elaborate yet (§2.12), so `--test` covers scalars, arrays and records.
+- `String` results for macros (a macro returns `Bytes` until bytes B3), macros and scripts in
+  package builds, and `private comptime fun` (the package pass reads `private` only before
+  `fun`/`const`/..; `examples/poseidon2_rc.clv` uses distinct public names instead).
+- The `bv_decide` halves of `clever laws --vacuity` and `--cex`.
+- `fmt` joining lines and splitting `a; b` (it keeps the author's line breaks).
+
 ---
 
 ## 8. packages
@@ -3182,7 +3206,15 @@ in the commit.
   emitter); the report is also written by `clever c|wasm --trust-report R`, and
   `--no-env` omits the machine-dependent identities; §6.4's hash choices written down
   (instances, type parameters, groups, laws, data names, leaf `repr`).
+- 2026-11-11 (`script`): §7.1, §7.3, §7.4, §7.5, §7.6, §7.7 record what S1-S6 built
+  ("As built" paragraphs) and §7.9 what is not built. Changes to the contract: a constant
+  initializer may call any function except an extern, a capability member and a
+  non-comptime `partial fun` (v2 allowed only `const fun`s; `err_gen_arg_not_const` now
+  uses a `pure extern`), and a constant computed through a comptime function has no
+  `#guard` in the Lean model; a macro returns `Bytes` until `String` exists; the "Core hash"
+  invariance of `fmt` is tested on the Lean model text until §6.4's hash lands.
 ---
+
 
 ## Appendix A. Decisions
 
