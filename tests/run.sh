@@ -63,6 +63,8 @@ python3 tests/crypto/ed25519_ref.py consts \
 
 # the K and IV tables of sha256.clv and sha512.clv are the FIPS 180-4 ones
 python3 tests/crypto/sha256_ref.py consts && python3 tests/crypto/sha512_ref.py consts || exit 1
+# the IV and SIGMA tables of blake2b.clv are RFC 7693's
+python3 tests/crypto/blake2b_ref.py consts || exit 1
 
 echo "== assembly expectations (tests/asm/*.toml)"
 python3 tools/check_asm.py
