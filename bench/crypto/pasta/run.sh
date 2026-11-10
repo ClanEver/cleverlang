@@ -1,5 +1,6 @@
 #!/bin/sh
-# Builds and runs bench/crypto/pasta/field.c: Clever's Pasta fields against Zakura's.
+# Builds and runs bench/crypto/pasta/field.c (the Pasta fields) and msm.c (Vesta MSM, one
+# thread), Clever against zakura-pasta-curves with Zakura's aarch64 features.
 set -eu
 cd "$(dirname "$0")/../../.."
 OUT=out/bench-pasta; mkdir -p $OUT
@@ -10,3 +11,7 @@ ${CC:-clang} -std=c11 -O3 -mcpu=native -c $OUT/pasta.c -o $OUT/pasta.o
 ${CC:-clang} -O2 bench/crypto/pasta/field.c $OUT/pasta.o $OUT/rust/release/libpasta_baseline.a -o $OUT/field
 uptime
 $OUT/field
+.lake/build/bin/clever c lib/crypto/vesta.clv -o $OUT/vesta.c
+${CC:-clang} -std=c11 -O3 -mcpu=native -c $OUT/vesta.c -o $OUT/vesta.o
+${CC:-clang} -O2 bench/crypto/pasta/msm.c $OUT/vesta.o $OUT/rust/release/libpasta_baseline.a -o $OUT/msm
+RAYON_NUM_THREADS=1 $OUT/msm
