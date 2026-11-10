@@ -1,0 +1,787 @@
+import Clever.Flow.GpuKernel
+import Clever.Flow.Legalize
+
+/-!
+# Clever.Backend.Metal — MSL compute kernels and their C launch stubs (SPEC-v1 §10.5)
+
+`emitMSL` prints one outlined `par(gpu) for` body (`Flow.GpuKernel.Kernel`, its module
+optimized and then legalized by `Legalize.legalizeWasmC`: only `bv 32`, `bv 64` and `ptr`
+values, `U128` already split into pairs, `mulhiU 64` kept) as a Metal Shading Language
+compute kernel with one GPU thread per chunk. `emitStubs` prints, as C, the launch stub of
+each kernel: the function the host code calls in place of the loop. It embeds the MSL text
+and calls `clv_metal_launch` of `runtime/clever_metal.m`, which compiles the source at run
+time (`newLibraryWithSource`; no Xcode `metal` tool is needed).
+
+## Values
+
+`bv 32` is `uint`, `bv 64` is `ulong`; `mulhiU` is MSL's `mulhi`, rotations are `rotate`.
+Division and shifts keep their Flow preconditions (Lower's checks precede them).
+
+## Memory
+
+Flow memory is flat and byte addressed; MSL pointers carry an **address space** (`device`:
+the chunk buffers, `thread`: stack buffers, `constant`: data segments) and an element type,
+and the Metal compiler assumes strict aliasing (measured: a `uint` store through a cast
+pointer is not seen by a later `ulong` load). So the printer never casts between element
+types. `analyse` finds, for every memory **root** (a chunk buffer, a data segment, an
+`alloca`), every access that can reach it, following pointers through calls. A root whose
+accesses all have one width `w`, at offsets that are multiples of `w`, is declared with
+elements of that width and accessed as `p[k]`. Any other root is an array of `uchar`, and
+wider accesses to it are assembled from bytes (`clv_ld32`, `clv_st64`, ...; `uchar` may alias
+anything). Either way an access means what the interpreter's little-endian memory means.
+
+A function is printed once per combination of address space and element type of its
+pointer arguments (`Inst`ances): MSL has no pointer that is generic in either.
+
+Rejected (a compile error, part of the kernel profile): a pointer chosen at run time among
+different roots (`select` / a mutable pointer local), primitives without a scalar expansion.
+
+## Control flow
+
+MSL has no `goto`. `block l` is `do { ... } while (false)`, `loop l` is `for (;;) { ...
+break; }`; a `block` that holds only a `loop` (every `for` Lower emits) is one `for (;;)`.
+`br` to the innermost construct is `break` / `continue`; any other `br` sets `clv_br` to
+the label's number and breaks, and each construct on the way out tests it.
+
+## Traps
+
+A `trap` sets the thread's flag and returns; every call of a function that can trap is
+followed by a test that returns. The kernel then writes 1 to the trap buffer, and the
+launch stub traps (`__builtin_trap()`) after the dispatch. Other threads keep running and
+may have written their chunks: memory after a trap is unspecified (§1.2 rule 1).
+
+## Trusted
+
+This printer, the Metal compiler, the GPU driver and the runtime are trusted; agreement
+with the interpreter is **tested** on `tests/metal` only (§10.5).
+
+Owner: Metal.
+-/
+
+namespace Clever.Backend.Metal
+
+open Clever.Flow
+open Clever.Flow.GpuKernel (Kernel usesDefs flat sanitize)
+
+/-! ## Pointer types -/
+
+inductive Space where
+  | device | thread | constant
+  deriving Repr, BEq, Inhabited, DecidableEq, Hashable
+
+def Space.kw : Space → String
+  | .device => "device" | .thread => "thread" | .constant => "constant"
+
+/-- An MSL pointer type: address space and bytes per element (1, 2, 4 or 8). -/
+structure PTy where
+  space : Space
+  elem  : Nat
+  deriving Repr, BEq, Inhabited, DecidableEq, Hashable
+
+def elemTy : Nat → String
+  | 8 => "ulong" | 4 => "uint" | 2 => "ushort" | _ => "uchar"
+
+def PTy.str (p : PTy) : String := s!"{p.space.kw} {elemTy p.elem}*"
+
+/-- A memory root: chunk buffer `k`, a data segment, or the `alloca` `id` of function `fn`. -/
+inductive Root where
+  | buf (k : Nat)
+  | data (seg : String)
+  | stack (fn : String) (id : LocalId)
+  deriving Repr, BEq, Inhabited, DecidableEq, Hashable
+
+def Root.space : Root → Space
+  | .buf _ => .device | .data _ => .constant | .stack .. => .thread
+
+/-! ## Root analysis -/
+
+structure RootInfo where
+  /-- Widths (bytes) of the loads and stores that reach the root. -/
+  widths : List Nat := []
+  /-- gcd of every scale, offset and size used with the root (0: only offset 0). -/
+  gcd    : Nat := 0
+  /-- A run-time-sized copy or fill reaches it: bytes. -/
+  force  : Bool := false
+  deriving Inhabited
+
+structure ASt where
+  info    : Std.HashMap Root RootInfo := {}
+  links   : List (Root × Root) := []
+  visited : Std.HashSet (String × List Root) := {}
+
+abbrev AM := StateT ASt (Except String)
+
+def profileErr {α : Type} (k : Kernel) (msg : String) : Except String α :=
+  throw (k.pos.errorAt s!"par(gpu): {msg}; this is outside the GPU kernel profile (SPEC-v1 §10.5)")
+
+def note (r : Root) (f : RootInfo → RootInfo) : AM Unit :=
+  modify fun s => { s with info := s.info.insert r (f (s.info.getD r {})) }
+
+def noteAddr (r : Root) (a : Addr) (extra : Nat := 0) : AM Unit :=
+  note r fun i => { i with gcd := Nat.gcd (Nat.gcd (Nat.gcd i.gcd extra) a.offset)
+                                    (if a.index.isSome then a.scale else 0) }
+
+def isPtr (f : Func) : Operand → Bool
+  | .local id => (f.findLocal? id).map (·.ty == .ptr) |>.getD false
+  | .imm .. => false
+
+/-- Roots of the pointer locals of `f`, given the roots of its pointer parameters, by one
+pass in program order (a temp is written before it is read). A pointer that could be one
+of two roots is an error. -/
+def rootEnv (k : Kernel) (f : Func) (args : List Root) :
+    Except String (Std.HashMap LocalId Root) := do
+  let ptrParams := f.params.filter fun id => isPtr f (.local id)
+  unless ptrParams.length == args.length do
+    throw s!"Metal backend: internal error: `{f.name}` called with {args.length} pointers, expected {ptrParams.length}"
+  let mut env : Std.HashMap LocalId Root := {}
+  for (id, r) in ptrParams.zip args do env := env.insert id r
+  let set (env : Std.HashMap LocalId Root) (d : LocalId) (r : Root) :
+      Except String (Std.HashMap LocalId Root) :=
+    match env[d]? with
+    | some r0 =>
+      if r0 == r then pure env
+      else profileErr k s!"in `{f.name}` a pointer is chosen at run time between different arrays"
+    | none => pure (env.insert d r)
+  let look (env : Std.HashMap LocalId Root) (o : Operand) : Except String Root :=
+    match o with
+    | .local id => match env[id]? with
+      | some r => pure r
+      | none => throw s!"Metal backend: internal error: `{f.name}`: pointer local {id} has no known origin"
+    | .imm .. => throw s!"Metal backend: internal error: `{f.name}`: immediate used as a pointer"
+  for i in flat f.body do
+    match i with
+    | .alloca d _ _ => env ← set env d (.stack f.name d)
+    | .dataAddr d seg => env ← set env d (.data seg)
+    | .addr d a => env ← set env d (← look env a.base)
+    | .mov d s => if isPtr f s then env ← set env d (← look env s)
+    | .select d .ptr _ a b =>
+      let ra ← look env a
+      let rb ← look env b
+      unless ra == rb do
+        profileErr k s!"in `{f.name}` a pointer is chosen at run time between different arrays"
+      env ← set env d ra
+    | _ => pure ()
+  pure env
+
+partial def analyseFunc (k : Kernel) (m : Module) (fname : String) (args : List Root) :
+    AM Unit := do
+  if (← get).visited.contains (fname, args) then return
+  modify fun s => { s with visited := s.visited.insert (fname, args) }
+  let some f := m.findFunc? fname
+    | throw s!"Metal backend: internal error: unknown function `{fname}`"
+  let env ← liftM (m := Except String) (rootEnv k f args)
+  let look (o : Operand) : AM Root :=
+    match o with
+    | .local id => match env[id]? with
+      | some r => pure r
+      | none => throw s!"Metal backend: internal error: `{f.name}`: pointer local {id} has no known origin"
+    | .imm .. => throw s!"Metal backend: internal error: `{f.name}`: immediate used as a pointer"
+  for i in flat f.body do
+    match i with
+    | .alloca d size _ => note (.stack f.name d) fun i => { i with gcd := Nat.gcd i.gcd size }
+    | .dataAddr _ seg =>
+      let n := (m.findData? seg).map (·.bytes.size) |>.getD 0
+      note (.data seg) fun i => { i with gcd := Nat.gcd i.gcd n }
+    | .addr _ a => noteAddr (← look a.base) a
+    | .load _ w a | .store w a _ =>
+      let r ← look a.base
+      noteAddr r a
+      note r fun i => { i with widths := if i.widths.contains w.bytes then i.widths else w.bytes :: i.widths }
+    | .memcpy d s size =>
+      let rd ← look d.base
+      let rs ← look s.base
+      noteAddr rd d size
+      noteAddr rs s size
+      modify fun st => { st with links := (rd, rs) :: st.links }
+    | .memset d _ size => noteAddr (← look d.base) d size
+    | .copyBytes d s _ =>
+      note (← look d.base) fun i => { i with force := true }
+      note (← look s.base) fun i => { i with force := true }
+    | .fillBytes d _ _ => note (← look d.base) fun i => { i with force := true }
+    | .call .direct _ callee as_ =>
+      let roots ← (as_.filter (isPtr f)).mapM look
+      analyseFunc k m callee roots
+    | _ => pure ()
+
+/-- Bytes per element of every root (see the module doc). -/
+def analyse (k : Kernel) (m : Module) : Except String (Std.HashMap Root Nat) := do
+  let bufs := (List.range k.strides.length).map Root.buf
+  let init : AM Unit := do
+    for (r, s) in bufs.zip k.strides do
+      note r fun i => { i with gcd := Nat.gcd i.gcd s }
+    analyseFunc k m k.entry bufs
+  let ((), st) ← init.run {}
+  let mut e : Std.HashMap Root Nat := {}
+  for (r, i) in st.info.toList do
+    let w := if i.force then 1 else match i.widths with
+      | [] => 0
+      | [w] => if i.gcd % w == 0 then w else 1
+      | _ => 1
+    e := e.insert r w
+  -- two roots of one copy have the same element; an untyped root takes its partner's
+  for _ in [: st.links.length + 2] do
+    for (a, b) in st.links do
+      let ea := e.getD a 0
+      let eb := e.getD b 0
+      let ga := (st.info.getD a {}).gcd
+      let gb := (st.info.getD b {}).gcd
+      if ea == eb then continue
+      if ea == 0 && ga % eb == 0 then e := e.insert a eb
+      else if eb == 0 && gb % ea == 0 then e := e.insert b ea
+      else
+        e := e.insert a 1
+        e := e.insert b 1
+  -- roots that are only copied: the widest element all of them allow
+  let loose := e.toList.filter (·.2 == 0) |>.map (·.1)
+  let wide := [8, 4, 2, 1].find? (fun w => loose.all fun r => (st.info.getD r {}).gcd % w == 0)
+    |>.getD 1
+  for r in loose do e := e.insert r wide
+  pure e
+
+/-! ## Printing -/
+
+structure PSt where
+  /-- Function instances: `(function, pointer types of its pointer parameters)`. -/
+  insts  : Array (String × List PTy) := #[]
+  protos : Array String := #[]
+  out    : Array String := #[]
+
+abbrev M := StateT PSt (Except String)
+
+def emit (line : String) : M Unit := modify fun s => { s with out := s.out.push line }
+
+def fail {α : Type} (msg : String) : M α := throw s!"Metal backend: {msg}"
+
+def instIndex (f : String) (ptys : List PTy) : M Nat := do
+  let s ← get
+  match s.insts.findIdx? (· == (f, ptys)) with
+  | some i => pure i
+  | none =>
+    set { s with insts := s.insts.push (f, ptys) }
+    pure s.insts.size
+
+def instName (f : String) (i : Nat) : String := s!"clv_f{i}_{sanitize f}"
+
+def bvTy (fname : String) (w : W) : Except String String :=
+  match w with
+  | .w32 => pure "uint"
+  | .w64 => pure "ulong"
+  | w => throw s!"Metal backend: `{fname}`: a {w} value survived legalization"
+
+def tyTag : VTy → String
+  | .bv w => s!"u{w.bits}" | .ptr => "p" | .vec l n => s!"v{n}u{l.bits}"
+
+def retTyName (fname : String) (rs : List VTy) : Except String String :=
+  match rs with
+  | [] => pure "void"
+  | [.bv w] => bvTy fname w
+  | rs =>
+    if rs.all (· matches .bv ..) then pure ("clv_r_" ++ "_".intercalate (rs.map tyTag))
+    else throw s!"Metal backend: `{fname}`: a function cannot return a pointer"
+
+def lit (w : W) (n : Nat) : String := if w.bits ≤ 32 then s!"{n}u" else s!"{n}ul"
+
+inductive Frame where
+  | block (l : String)
+  | loop (l : String)
+  /-- `block exit [loop l ..]` printed as one `for (;;)`. -/
+  | merged (exit l : String)
+
+structure FCtx where
+  m       : Module
+  k       : Kernel
+  elems   : Std.HashMap Root Nat
+  f       : Func
+  locals  : Std.HashMap LocalId Local
+  ptys    : Std.HashMap LocalId PTy
+  labels  : Std.HashMap String Nat
+  /-- Functions that can trap (they take the thread's trap flag). -/
+  traps   : Std.HashSet String
+  /-- `return` of a zero value, for the paths that leave after a trap. -/
+  retZero : String
+
+def FCtx.fname (fc : FCtx) : String := fc.f.name
+
+def localTy (fc : FCtx) (id : LocalId) : M VTy :=
+  match fc.locals[id]? with
+  | some l => pure l.ty
+  | none => fail s!"`{fc.fname}`: undeclared local {id}"
+
+def opnd (_fc : FCtx) : Operand → String
+  | .local id => s!"l{id}"
+  | .imm w n => lit w n
+
+def opTy (fc : FCtx) : Operand → M String
+  | .local id => do
+    match ← localTy fc id with
+    | .bv w => liftM (m := Except String) (bvTy fc.fname w)
+    | _ => fail s!"`{fc.fname}`: local {id} is not a scalar"
+  | .imm w _ => pure (if w.bits ≤ 32 then "uint" else "ulong")
+
+def ptyOf (fc : FCtx) (o : Operand) : M PTy :=
+  match o with
+  | .local id => match fc.ptys[id]? with
+    | some p => pure p
+    | none => fail s!"`{fc.fname}`: pointer local {id} has no known origin"
+  | .imm .. => fail s!"`{fc.fname}`: immediate used as a pointer"
+
+/-- The element offset `index * scale + offset` of `a`, in elements of `e` bytes. -/
+def offExpr (fc : FCtx) (a : Addr) (e : Nat) : M String := do
+  unless a.offset % e == 0 && (a.index.isNone || a.scale % e == 0) do
+    fail s!"`{fc.fname}`: internal error: an address is not a multiple of its element size"
+  match a.index with
+  | none => pure s!"{a.offset / e}ul"
+  | some (.imm _ n) => pure s!"{((n * a.scale + a.offset) % 2 ^ 64) / e}ul"
+  | some ix =>
+    let i := s!"(ulong){opnd fc ix}"
+    let i := if a.scale / e == 1 then i else s!"{i} * {a.scale / e}ul"
+    pure (if a.offset == 0 then i else s!"{i} + {a.offset / e}ul")
+
+/-- `base + offset` as a pointer expression. -/
+def addrExpr (fc : FCtx) (a : Addr) : M (String × PTy) := do
+  let p ← ptyOf fc a.base
+  let off ← offExpr fc a p.elem
+  pure ((if off == "0ul" then opnd fc a.base else s!"({opnd fc a.base} + ({off}))"), p)
+
+/-- An rvalue that loads `w` at `a` (zero-extended to at least `w`). -/
+def loadExpr (fc : FCtx) (w : W) (a : Addr) : M String := do
+  let p ← ptyOf fc a.base
+  if p.elem == w.bytes then
+    pure s!"{opnd fc a.base}[{← offExpr fc a p.elem}]"
+  else if p.elem == 1 then
+    pure s!"clv_ld{w.bits}({(← addrExpr fc a).1})"
+  else fail s!"`{fc.fname}`: internal error: load of {w} from elements of {p.elem} bytes"
+
+def storeStmt (fc : FCtx) (w : W) (a : Addr) (v : String) : M String := do
+  let p ← ptyOf fc a.base
+  let v := if w == .w1 then s!"(({v}) & 1u)" else v
+  if p.elem == w.bytes then
+    pure s!"{opnd fc a.base}[{← offExpr fc a p.elem}] = ({elemTy p.elem})({v});"
+  else if p.elem == 1 then
+    pure s!"clv_st{w.bits}({(← addrExpr fc a).1}, {v});"
+  else fail s!"`{fc.fname}`: internal error: store of {w} to elements of {p.elem} bytes"
+
+def cmpOp : BinOp → String
+  | .eq => "==" | .ne => "!=" | .ult => "<" | .ule => "<=" | .ugt => ">" | _ => ">="
+
+def binExpr (fc : FCtx) (op : BinOp) (w : W) (a b : Operand) : M String := do
+  let t ← liftM (m := Except String) (bvTy fc.fname w)
+  let x := opnd fc a
+  let y := opnd fc b
+  let bits := w.bits
+  match op with
+  | .add => pure s!"{x} + {y}"
+  | .sub => pure s!"{x} - {y}"
+  | .mul => pure s!"{x} * {y}"
+  | .mulhiU => pure s!"mulhi(({t}){x}, ({t}){y})"
+  | .udiv => pure s!"{x} / {y}"
+  | .urem => pure s!"{x} % {y}"
+  | .and => pure s!"{x} & {y}"
+  | .or => pure s!"{x} | {y}"
+  | .xor => pure s!"{x} ^ {y}"
+  | .shl => pure s!"{x} << {y}"
+  | .lshr => pure s!"{x} >> {y}"
+  | .rotl =>
+    match b with
+    | .imm _ n => pure s!"rotate(({t}){x}, ({t}){n % bits})"
+    | _ => pure s!"rotate(({t}){x}, ({t})({y} & {bits - 1}))"
+  | .rotr =>
+    match b with
+    | .imm _ n => pure s!"rotate(({t}){x}, ({t}){(bits - n % bits) % bits})"
+    | _ => pure s!"rotate(({t}){x}, ({t})(({bits} - ({y} & {bits - 1})) & {bits - 1}))"
+  | c => pure s!"{x} {cmpOp c} {y}"
+
+partial def labelsOf (is : List Inst) : List String × List String :=
+  (flat is).foldl (fun (d, u) i => match i with
+    | .block l _ | .loop l _ => (l :: d, u)
+    | .br l | .brIf _ l => (d, l :: u)
+    | _ => (d, u)) ([], [])
+
+/-- Labels branched to from inside `is` that `is` does not define. -/
+def escaping (own : List String) (is : List Inst) : List String :=
+  let (d, u) := labelsOf is
+  u.eraseDups.filter fun l => !(d.contains l || own.contains l)
+
+def labelId (fc : FCtx) (l : String) : M Nat :=
+  match fc.labels[l]? with
+  | some n => pure n
+  | none => fail s!"`{fc.fname}`: branch to unknown label {l}"
+
+def brCode (fc : FCtx) (frames : List Frame) (l : String) : M String := do
+  let multi : M String := do pure s!"\{ clv_br = {← labelId fc l}u; break; }"
+  match frames with
+  | .loop x :: _ => if x == l then pure "continue;" else multi
+  | .block x :: _ => if x == l then pure "break;" else multi
+  | .merged e x :: _ => if x == l then pure "continue;" else if e == l then pure "break;" else multi
+  | [] => fail s!"`{fc.fname}`: branch to {l} outside any block"
+
+/-- After a construct that a multi-level `br` may have left: act on `clv_br` in the
+enclosing construct. -/
+def propagate (fc : FCtx) (frames : List Frame) (ind : String) (esc : List String) : M Unit := do
+  if esc.isEmpty then return
+  let own : List (String × String) := match frames.head? with
+    | some (.loop x) => [(x, "continue;")]
+    | some (.block x) => [(x, "break;")]
+    | some (.merged e x) => [(x, "continue;"), (e, "break;")]
+    | none => []
+  if frames.isEmpty then fail s!"`{fc.fname}`: branch out of the function"
+  for (l, act) in own do
+    if esc.contains l then
+      emit s!"{ind}if (clv_br == {← labelId fc l}u) \{ clv_br = 0u; {act} }"
+  if esc.any fun l => !(own.any (·.1 == l)) then emit s!"{ind}if (clv_br != 0u) break;"
+
+def retStmt (fc : FCtx) (vals : List Operand) : M String := do
+  match vals with
+  | [] => pure "return;"
+  | [v] => pure s!"return {opnd fc v};"
+  | vs =>
+    let t ← liftM (m := Except String) (retTyName fc.fname fc.f.results)
+    let sets := vs.zipIdx.map fun (v, i) => s!"clv_rv.r{i} = {opnd fc v};"
+    pure ("{ " ++ t ++ " clv_rv; " ++ " ".intercalate sets ++ " return clv_rv; }")
+
+mutual
+partial def insts (fc : FCtx) (frames : List Frame) (ind : String) (is : List Inst) : M Unit :=
+  is.forM (inst fc frames ind)
+
+partial def inst (fc : FCtx) (frames : List Frame) (ind : String) : Inst → M Unit
+  | .bin d op w a b => do
+    let e ← binExpr fc op w a b
+    if op.isComparison then
+      let t ← opTy fc (.local d)
+      emit s!"{ind}l{d} = ({t})({e});"
+    else emit s!"{ind}l{d} = {e};"
+  | .not d _ a => emit s!"{ind}l{d} = ~{opnd fc a};"
+  | .zext d _ _ a => do emit s!"{ind}l{d} = ({← opTy fc (.local d)}){opnd fc a};"
+  | .trunc d _ t a => do
+    let ty ← opTy fc (.local d)
+    if t == .w32 || t == .w64 then emit s!"{ind}l{d} = ({ty}){opnd fc a};"
+    else emit s!"{ind}l{d} = ({ty}){opnd fc a} & {t.mask}u;"
+  | .select d _ c a b => emit s!"{ind}l{d} = ({opnd fc c} != 0) ? {opnd fc a} : {opnd fc b};"
+  | .mov d s => emit s!"{ind}l{d} = {opnd fc s};"
+  | .alloca d _ _ => emit s!"{ind}l{d} = m{d};"
+  | .dataAddr d seg => emit s!"{ind}l{d} = clv_d_{sanitize seg};"
+  | .addr d a => do emit s!"{ind}l{d} = {(← addrExpr fc a).1};"
+  | .load d w a => do
+    let t ← opTy fc (.local d)
+    emit s!"{ind}l{d} = ({t}){← loadExpr fc w a};"
+  | .store w a v => do emit s!"{ind}{← storeStmt fc w a (opnd fc v)}"
+  | .memcpy dst src size => do
+    let (d, pd) ← addrExpr fc dst
+    let (s, ps) ← addrExpr fc src
+    unless pd.elem == ps.elem && size % pd.elem == 0 do
+      fail s!"`{fc.fname}`: internal error: copy between different element sizes"
+    let n := size / pd.elem
+    let t := elemTy pd.elem
+    if n == 0 then pure ()
+    else if n ≤ 32 then
+      -- read everything, then write: correct for any overlap
+      let rd := (List.range n).map fun i => s!"{t} clv_t{i} = {s}[{i}];"
+      let wr := (List.range n).map fun i => s!"{d}[{i}] = clv_t{i};"
+      emit (ind ++ "{ " ++ " ".intercalate (rd ++ wr) ++ " }")
+    else
+      emit (ind ++ "{ " ++ s!"{t} clv_t[{n}]; for (uint clv_i = 0u; clv_i < {n}u; clv_i++) clv_t[clv_i] = {s}[clv_i]; " ++
+        s!"for (uint clv_i = 0u; clv_i < {n}u; clv_i++) {d}[clv_i] = clv_t[clv_i];" ++ " }")
+  | .memset dst byte size => do
+    let (d, pd) ← addrExpr fc dst
+    unless size % pd.elem == 0 do
+      fail s!"`{fc.fname}`: internal error: fill of a partial element"
+    let v := (List.range pd.elem).foldl (fun acc i => acc + byte * 256 ^ i) 0
+    let n := size / pd.elem
+    if n > 0 then
+      emit s!"{ind}for (uint clv_i = 0u; clv_i < {n}u; clv_i++) {d}[clv_i] = ({elemTy pd.elem}){v}ul;"
+  | .copyBytes dst src n => do
+    let (d, _) ← addrExpr fc dst
+    let (s, _) ← addrExpr fc src
+    emit s!"{ind}for (ulong clv_i = 0ul; clv_i < (ulong){opnd fc n}; clv_i++) {d}[clv_i] = {s}[clv_i];"
+  | .fillBytes dst byte n => do
+    let (d, _) ← addrExpr fc dst
+    emit s!"{ind}for (ulong clv_i = 0ul; clv_i < (ulong){opnd fc n}; clv_i++) {d}[clv_i] = (uchar){opnd fc byte};"
+  | .prim _ p _ =>
+    liftM (m := Except String) (profileErr fc.k s!"the primitive `{p.name}` (in `{fc.fname}`) has no GPU form")
+  | .vload .. | .vstore .. =>
+    liftM (m := Except String) (profileErr fc.k s!"`Vec` values cannot be used on the GPU (in `{fc.fname}`)")
+  | .par .. =>
+    liftM (m := Except String) (profileErr fc.k s!"a `par for` cannot run inside a GPU kernel (in `{fc.fname}`)")
+  | .assume .. => pure ()
+  | .call kind dsts callee args => do
+    if kind == .extern then
+      liftM (m := Except String) (profileErr fc.k s!"the extern function `{callee}` cannot be called from the GPU")
+    let some g := fc.m.findFunc? callee | fail s!"`{fc.fname}`: call to unknown function {callee}"
+    let ptys ← (args.filter (isPtr fc.f)).mapM (ptyOf fc)
+    let name := instName callee (← instIndex callee ptys)
+    let canTrap := fc.traps.contains callee
+    let as_ := args.map (opnd fc) ++ (if canTrap then ["clv_tf"] else [])
+    let call := s!"{name}({", ".intercalate as_})"
+    match dsts with
+    | [] => emit s!"{ind}{call};"
+    | [d] => emit s!"{ind}l{d} = {call};"
+    | ds =>
+      let t ← liftM (m := Except String) (retTyName callee g.results)
+      let gets := ds.zipIdx.map fun (d, i) => s!"l{d} = clv_rv.r{i};"
+      emit (ind ++ "{ " ++ s!"{t} clv_rv = {call}; " ++ " ".intercalate gets ++ " }")
+    if canTrap then emit s!"{ind}if (*clv_tf != 0u) {fc.retZero}"
+  | .trap _ => emit s!"{ind}\{ *clv_tf = 1u; {fc.retZero} }"
+  | .block l [.loop lp body] => do
+    emit s!"{ind}for (;;) \{"
+    insts fc (.merged l lp :: frames) (ind ++ "  ") body
+    emit s!"{ind}  break;"
+    emit s!"{ind}}"
+    propagate fc frames ind (escaping [l, lp] body)
+  | .block l body => do
+    emit s!"{ind}do \{"
+    insts fc (.block l :: frames) (ind ++ "  ") body
+    emit (ind ++ "} while (false);")
+    propagate fc frames ind (escaping [l] body)
+  | .loop l body => do
+    emit s!"{ind}for (;;) \{"
+    insts fc (.loop l :: frames) (ind ++ "  ") body
+    emit s!"{ind}  break;"
+    emit s!"{ind}}"
+    propagate fc frames ind (escaping [l] body)
+  | .ite c t e => do
+    emit s!"{ind}if ({opnd fc c} != 0) \{"
+    insts fc frames (ind ++ "  ") t
+    unless e.isEmpty do
+      emit (ind ++ "} else {")
+      insts fc frames (ind ++ "  ") e
+    emit s!"{ind}}"
+  | .br l => do emit s!"{ind}{← brCode fc frames l}"
+  | .brIf c l => do emit s!"{ind}if ({opnd fc c} != 0) {← brCode fc frames l}"
+  | .ret vals => do emit s!"{ind}{← retStmt fc vals}"
+end
+
+/-- Can a function trap (directly or through a call)? -/
+def trapSet (m : Module) : Std.HashSet String := Id.run do
+  let mut s : Std.HashSet String := {}
+  for _ in [: m.funcs.length + 1] do
+    for f in m.funcs do
+      if s.contains f.name then continue
+      if (flat f.body).any (fun
+          | .trap _ => true
+          | .call .direct _ c _ => s.contains c
+          | _ => false) then
+        s := s.insert f.name
+  return s
+
+/-- Pointer types of the pointer locals of an instance. -/
+def ptrTypes (k : Kernel) (elems : Std.HashMap Root Nat) (f : Func) (ptys : List PTy) :
+    Except String (Std.HashMap LocalId PTy) := do
+  let ptrParams := f.params.filter fun id => isPtr f (.local id)
+  let mut env : Std.HashMap LocalId PTy := {}
+  for (id, p) in ptrParams.zip ptys do env := env.insert id p
+  let set (env : Std.HashMap LocalId PTy) (d : LocalId) (p : PTy) :
+      Except String (Std.HashMap LocalId PTy) :=
+    match env[d]? with
+    | some p0 =>
+      if p0 == p then pure env
+      else profileErr k s!"in `{f.name}` a pointer is chosen at run time between different arrays"
+    | none => pure (env.insert d p)
+  let look (env : Std.HashMap LocalId PTy) (o : Operand) : Except String PTy :=
+    match o with
+    | .local id => match env[id]? with
+      | some p => pure p
+      | none => throw s!"Metal backend: internal error: `{f.name}`: pointer local {id} has no known origin"
+    | .imm .. => throw s!"Metal backend: internal error: `{f.name}`: immediate used as a pointer"
+  for i in flat f.body do
+    match i with
+    | .alloca d _ _ => env ← set env d ⟨.thread, elems.getD (.stack f.name d) 1⟩
+    | .dataAddr d seg => env ← set env d ⟨.constant, elems.getD (.data seg) 1⟩
+    | .addr d a => env ← set env d (← look env a.base)
+    | .mov d s => if isPtr f s then env ← set env d (← look env s)
+    | .select d .ptr _ a _ => env ← set env d (← look env a)
+    | _ => pure ()
+  pure env
+
+def printInstance (m : Module) (k : Kernel) (elems : Std.HashMap Root Nat)
+    (traps : Std.HashSet String) (idx : Nat) (fname : String) (ptys : List PTy) : M Unit := do
+  let some f := m.findFunc? fname | fail s!"unknown function `{fname}`"
+  let env ← liftM (m := Except String) (ptrTypes k elems f ptys)
+  let locals : Std.HashMap LocalId Local := f.locals.foldl (fun h l => h.insert l.id l) {}
+  let (defs, _) := labelsOf f.body
+  let labels : Std.HashMap String Nat :=
+    defs.reverse.zipIdx.foldl (fun h (l, i) => h.insert l (i + 1)) {}
+  let ret ← liftM (m := Except String) (retTyName fname f.results)
+  let retZero := match f.results with
+    | [] => "return;"
+    | [_] => "return 0;"
+    | rs => "{ " ++ ret ++ " clv_rz; " ++
+        " ".intercalate (rs.zipIdx.map fun (_, i) => s!"clv_rz.r{i} = 0;") ++ " return clv_rz; }"
+  let fc : FCtx := { m, k, elems, f, locals, ptys := env, labels, traps, retZero }
+  let canTrap := traps.contains fname
+  -- signature
+  let mut ps : List String := []
+  for id in f.params do
+    match ← localTy fc id with
+    | .ptr => ps := ps ++ [s!"{(← ptyOf fc (.local id)).str} l{id}"]
+    | .bv w => ps := ps ++ [s!"{← liftM (m := Except String) (bvTy fname w)} l{id}"]
+    | .vec .. => fail s!"`{fname}`: vector parameter"
+  if canTrap then ps := ps ++ ["thread uint* clv_tf"]
+  let sig := s!"static {ret} {instName fname idx}({", ".intercalate ps})"
+  modify fun s => { s with protos := s.protos.push (sig ++ ";") }
+  emit (sig ++ " {")
+  -- locals
+  let (reads, writes) := usesDefs f.body
+  let used : Std.HashSet LocalId := (reads ++ writes).foldl (·.insert ·) {}
+  for l in f.locals do
+    if f.params.contains l.id || !used.contains l.id then continue
+    match l.ty with
+    | .bv w => emit s!"  {← liftM (m := Except String) (bvTy fname w)} l{l.id} = 0;"
+    | .ptr => if let some p := env[l.id]? then emit s!"  {p.str} l{l.id};"
+    | .vec .. => fail s!"`{fname}`: vector local"
+  for i in flat f.body do
+    if let .alloca d size _ := i then
+      let e := elems.getD (.stack fname d) 1
+      emit s!"  {elemTy e} m{d}[{max 1 (size / e)}] = \{};"
+  let (_, uses) := labelsOf f.body
+  unless uses.isEmpty do emit "  uint clv_br = 0u;"
+  insts fc [] "  " f.body
+  let falls := match f.body.getLast? with
+    | some (.ret _) => false
+    | _ => true
+  if falls && !f.results.isEmpty then emit s!"  {retZero}"
+  emit "}"
+  emit ""
+
+/-- Little-endian elements of `e` bytes of a data segment. -/
+def dataWords (bytes : Array UInt8) (e : Nat) : List Nat :=
+  (List.range (bytes.size / e)).map fun i =>
+    (List.range e).foldl (fun acc j => acc + (bytes[i * e + j]!).toNat * 256 ^ j) 0
+
+partial def dataRefs (is : List Inst) : List String :=
+  (flat is).filterMap fun | .dataAddr _ s => some s | _ => none
+
+def byteHelpers : List String := Id.run do
+  let mut out : List String := []
+  for sp in ["device", "thread", "constant"] do
+    out := out ++ [
+      s!"static inline uint clv_ld16({sp} uchar* p) \{ return (uint)p[0] | ((uint)p[1] << 8); }",
+      s!"static inline uint clv_ld32({sp} uchar* p) \{ return (uint)p[0] | ((uint)p[1] << 8) | ((uint)p[2] << 16) | ((uint)p[3] << 24); }",
+      s!"static inline ulong clv_ld64({sp} uchar* p) \{ return (ulong)clv_ld32(p) | ((ulong)clv_ld32(p + 4) << 32); }"]
+  for sp in ["device", "thread"] do
+    out := out ++ [
+      s!"static inline void clv_st16({sp} uchar* p, uint v) \{ p[0] = (uchar)v; p[1] = (uchar)(v >> 8); }",
+      s!"static inline void clv_st32({sp} uchar* p, uint v) \{ p[0] = (uchar)v; p[1] = (uchar)(v >> 8); p[2] = (uchar)(v >> 16); p[3] = (uchar)(v >> 24); }",
+      s!"static inline void clv_st64({sp} uchar* p, ulong v) \{ clv_st32(p, (uint)v); clv_st32(p + 4, (uint)(v >> 32)); }"]
+  return out
+
+/-- Print kernel `k` as MSL. `m` is `k.module` after `Optimize` and `Legalize.legalizeWasmC`
+(the entry keeps its name and parameter order). -/
+def emitMSL (k : Kernel) (m : Module) : Except String String := do
+  unless m.target == some .wasm do
+    throw "Metal backend: the kernel module is not legalized (Legalize.legalizeWasmC)"
+  let some entry := m.findFunc? k.entry
+    | throw s!"Metal backend: kernel function `{k.entry}` not found"
+  let elems ← analyse k m
+  let traps := trapSet m
+  let nb := k.strides.length
+  let bufTys : List PTy := (List.range nb).map fun i => ⟨.device, elems.getD (.buf i) 1⟩
+  unless entry.params.length == 1 + nb + k.caps.length do
+    throw s!"Metal backend: kernel `{k.entry}`: unexpected parameter list after legalization"
+  let act : M Unit := do
+    let _ ← instIndex k.entry bufTys
+    let mut done := 0
+    for _ in [: 100000] do
+      let all := (← get).insts
+      if done ≥ all.size then break
+      let (f, ptys) := all[done]!
+      printInstance m k elems traps done f ptys
+      done := done + 1
+  let ((), st) ← act.run {}
+  -- result structs
+  let mut structs : List String := []
+  for f in m.funcs do
+    if f.results.length ≥ 2 then
+      let n ← retTyName f.name f.results
+      let mut fields : List String := []
+      for (t, i) in f.results.zipIdx do
+        match t with
+        | .bv w => fields := fields ++ [s!"{← bvTy f.name w} r{i};"]
+        | _ => throw s!"Metal backend: `{f.name}`: a function cannot return a pointer"
+      let line := s!"struct {n} \{ {" ".intercalate fields} };"
+      unless structs.contains line do structs := structs ++ [line]
+  -- data segments that the kernel can reach
+  let refs := m.funcs.flatMap (dataRefs ·.body)
+  let mut datas : List String := []
+  for d in m.datas do
+    if !refs.contains d.name then continue
+    let e := elems.getD (.data d.name) 1
+    let ws := dataWords d.bytes e
+    let body := ", ".intercalate (ws.map fun w => if e == 8 then s!"{w}ul" else s!"{w}u")
+    datas := datas ++ [s!"constant {elemTy e} clv_d_{sanitize d.name}[{max 1 ws.length}] = \{ {if ws.isEmpty then "0" else body} };"]
+  -- the kernel: one thread per chunk
+  let canTrap := traps.contains k.entry
+  let mut params : List String := []
+  let mut args : List String := ["clv_i"]
+  for (p, i) in bufTys.zipIdx do
+    params := params ++ [s!"{p.str} clv_b{i} [[buffer({i})]]"]
+    let per := k.strides[i]! / p.elem
+    args := args ++ [s!"clv_b{i} + clv_i * {per}ul"]
+  for (id, i) in (entry.params.drop (1 + nb)).zipIdx do
+    let t ← match ((entry.findLocal? id).map (·.ty) : Option VTy) with
+      | some (.bv w) => bvTy k.entry w
+      | _ => throw s!"Metal backend: kernel `{k.entry}`: capture {i} is not a scalar"
+    args := args ++ [s!"({t})clv_caps[{i + 1}]"]
+  params := params ++ [s!"constant ulong* clv_caps [[buffer({nb})]]",
+    s!"device uint* clv_trap [[buffer({nb + 1})]]",
+    "uint clv_gid [[thread_position_in_grid]]"]
+  if canTrap then args := args ++ ["&clv_tfv"]
+  let kernel := [
+    s!"kernel void {k.name}({", ".intercalate params}) \{",
+    "  ulong clv_i = clv_caps[0] + (ulong)clv_gid;"] ++
+    (if canTrap then ["  uint clv_tfv = 0u;"] else []) ++
+    [s!"  {instName k.entry 0}({", ".intercalate args});"] ++
+    (if canTrap then ["  if (clv_tfv != 0u) clv_trap[0] = 1u;"] else []) ++
+    ["}"]
+  let header := [
+    s!"// Clever kernel {k.name}: the body of the par(gpu) for at {k.pos} in `{k.host}`.",
+    "// One thread per chunk. Generated by `clever metal`; do not edit.",
+    "#include <metal_stdlib>",
+    "using namespace metal;", ""]
+  let usesBytes := st.out.any fun l => (l.splitOn "clv_ld").length > 1 || (l.splitOn "clv_st").length > 1
+  let lines := header ++ (if usesBytes then byteHelpers ++ [""] else []) ++
+    (if structs.isEmpty then [] else structs ++ [""]) ++
+    (if datas.isEmpty then [] else datas ++ [""]) ++
+    st.protos.toList ++ [""] ++ st.out.toList ++ kernel
+  pure ("\n".intercalate lines ++ "\n")
+
+/-! ## Launch stubs (C) -/
+
+def cString (s : String) : String :=
+  "\"" ++ String.join (s.toList.map fun c =>
+    if c == '"' then "\\\"" else if c == '\\' then "\\\\" else if c == '\n' then "\\n"
+    else if c == '\t' then "\\t" else String.singleton c) ++ "\""
+
+def cTy : W → String
+  | .w1 => "bool" | .w8 => "uint8_t" | .w16 => "uint16_t" | .w32 => "uint32_t"
+  | .w64 => "uint64_t" | .w128 => "unsigned __int128"
+
+/-- The C launch stubs of the kernels, to append to the host C (`Backend.C.emitC` of the
+host module, which declares each stub as an import). `msl` is the kernel's MSL text. -/
+def emitStubs (ks : List (Kernel × String)) : String := Id.run do
+  let mut out : List String := [
+    "", "/* ---- Metal launch stubs (clever metal, SPEC-v1 §10.5) ----",
+    "   Each stub replaces one `par(gpu) for`: it hands the chunk buffers and the captured",
+    "   scalars to runtime/clever_metal.m, which runs the embedded MSL kernel with one GPU",
+    "   thread per chunk and traps if any thread trapped. */",
+    "typedef struct { const char *name; const char *source; void *state; } clv_metal_kernel;",
+    "typedef struct { void *ptr; uint64_t stride; int writable; } clv_metal_buf;",
+    "extern void clv_metal_launch(clv_metal_kernel *k, uint64_t count,",
+    "                             const clv_metal_buf *bufs, uint32_t nbufs,",
+    "                             uint64_t *caps, uint32_t ncaps);", ""]
+  for (k, msl) in ks do
+    out := out ++ [s!"static const char {k.name}_src[] ="]
+    out := out ++ ((msl.splitOn "\n").filter (· != "")).map fun l => "  " ++ cString (l ++ "\n")
+    out := out ++ ["  ;", s!"static clv_metal_kernel {k.name}_k = \{ \"{k.name}\", {k.name}_src, 0 };"]
+    let nb := k.strides.length
+    let ps := ["uint64_t count"] ++ (List.range nb).map (fun i => s!"uint8_t *b{i}") ++
+      k.caps.zipIdx.map fun (w, i) => s!"{cTy w} c{i}"
+    out := out ++ [s!"void {k.name}({", ".intercalate ps}) \{", "  if (count == 0) return;"]
+    let bufs := (k.strides.zip k.writable).zipIdx.map fun ((s, w), i) =>
+      s!"\{ b{i}, UINT64_C({s}), {if w then 1 else 0} }"
+    out := out ++ [s!"  clv_metal_buf bufs[{max 1 nb}] = \{ {", ".intercalate bufs} };"]
+    let caps := "0" :: k.caps.zipIdx.map fun (_, i) => s!"(uint64_t)c{i}"
+    out := out ++ [s!"  uint64_t caps[{caps.length}] = \{ {", ".intercalate caps} };",
+      s!"  clv_metal_launch(&{k.name}_k, count, bufs, {nb}, caps, {caps.length});", "}", ""]
+  return "\n".intercalate out
+
+end Clever.Backend.Metal
