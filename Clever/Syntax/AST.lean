@@ -453,6 +453,8 @@ inductive Decl where
   /-- `@limits(heap = N unit, stack = N unit)` (SPEC-v3 §2.1, §2.5): the program's resource
   limits in bytes (units `B`, `KiB`, `MiB`). -/
   | limits (pos : Pos) (heap : Option Nat) (stack : Option Nat)
+  /-- `@budget(code = N unit)` (SPEC-v3 §6.7): the code-size budget in bytes. -/
+  | budget (pos : Pos) (code : Nat)
   /-- `trait` and `impl` (SPEC-v3 §3.4); `Core.Traits.desugar` turns them into functions. -/
   | trait (d : TraitDecl)
   | impl (d : ImplDecl)
@@ -461,11 +463,13 @@ inductive Decl where
 def Decl.name : Decl → String
   | .const d => d.name | .data d => d.name | .func d => d.name | .law d => d.name
   | .module _ n .. => n | .inst d => d.name | .enum d => d.name | .limits .. => "@limits"
+  | .budget .. => "@budget"
   | .trait d => d.name | .impl d => s!"impl {d.trait}"
 
 def Decl.pos : Decl → Pos
   | .const d => d.pos | .data d => d.pos | .func d => d.pos | .law d => d.pos
   | .module p .. => p | .inst d => d.pos | .enum d => d.pos | .limits p .. => p
+  | .budget p _ => p
   | .trait d => d.pos | .impl d => d.pos
 
 /-- A parsed `.clv` file: declarations in source order (declarations may refer to later ones). -/

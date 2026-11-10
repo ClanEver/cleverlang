@@ -1281,6 +1281,22 @@ partial def parseDecl : P Decl := do
       if (← peekTok) == .comma then bump_ else break
     expect_ .rparen "`)` to close `@limits(..)`"
     return .limits t.pos heap stack
+  | .attr "budget" _ =>
+    -- `@budget(code = N unit)` (SPEC-v3 §6.7)
+    bump_
+    expect_ .lparen "`(` after `@budget`"
+    let (q, key) ← expectIdent "`code` in `@budget(..)`"
+    unless key == "code" do failAt q s!"`@budget` sets `code`, not `{key}`"
+    expect_ .assign "`=` after `code`"
+    let n ← peek
+    let .intLit v none _ := n.tok | failAt n.pos "expected a size such as `200 KiB`"
+    bump_
+    let (u, unit) ← expectIdent "a unit (`B`, `KiB` or `MiB`)"
+    let mult ← match unit with
+      | "B" => pure 1 | "KiB" => pure 1024 | "MiB" => pure (1024 * 1024)
+      | _ => failAt u s!"unknown unit `{unit}` (`B`, `KiB` or `MiB`)"
+    expect_ .rparen "`)` to close `@budget(..)`"
+    return .budget t.pos (v * mult)
   | .attr "noabort" arg =>
     -- `@noabort` / `@noabort(strict)` on the next function declaration (SPEC-v3 §4.3)
     bump_

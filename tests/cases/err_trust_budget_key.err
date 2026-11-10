@@ -1,0 +1,1 @@
+err_trust_budget_key.clv:2:9: expected `code` in `@budget(..)`, got `data`

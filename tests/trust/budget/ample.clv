@@ -1,0 +1,4 @@
+// A code-size budget the program meets (SPEC-v3 §6.7): the build succeeds.
+@budget(code = 1 MiB)
+
+export fun mix(a: U64, b: U64): U64 = (a ^ b) *% 0x9e3779b97f4a7c15u64 +% (a >> 7u64)

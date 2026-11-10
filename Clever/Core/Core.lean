@@ -756,6 +756,8 @@ structure Program where
   ctFuncs : List (String × Func) := []
   /-- The heap limit of `@limits(heap = ..)` in bytes (SPEC-v3 §2.5); `none`: the default. -/
   heapLimit : Option Nat := none
+  /-- The code-size budget of `@budget(code = ..)` in bytes (SPEC-v3 §6.7). -/
+  codeBudget : Option Nat := none
   /-- Capability classes and their models, `(C, M)` (SPEC-v3 §4.4); `Core.Caps.run`
   substitutes the models (model mode). -/
   caps : List (String × String) := []

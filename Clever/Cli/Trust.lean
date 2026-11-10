@@ -1,0 +1,227 @@
+import Clever.Driver
+import Clever.Hash.Canon
+import Clever.Trust.Report
+
+/-!
+# Clever.Cli.Trust — `clever trust`, `clever hash`, `--trust-report` (SPEC-v3 §6.1, §6.4)
+
+    clever hash F.clv        name sha256:<code> spec sha256:<spec>, one line per definition
+    clever trust F.clv [--target c|wasm|wasm-direct] [--use-proofs M] [--json] [--no-env]
+                       [--no-opt] [--opt-off P1,..] [--check-elisions]
+    clever c F.clv ... --trust-report R [--no-env]
+    clever wasm F.clv -o F.wasm ... --trust-report R [--no-env]
+
+`--trust-report R` writes the report of exactly the build the command made (same route,
+manifest and optimizer options) to `R`, as JSON when `R` ends in `.json`. `clever wasm`
+adds the code size of the module it linked. `--no-env` leaves out what depends on the
+machine (compiler and C compiler identities, code size): the golden reports of
+`tests/trust/` use it. `--target wasm` is the LLVM route (`wasm-c`, the consensus route
+of SPEC-v3 §0.4), as for `clever wasm`.
+
+Owner: `trust`.
+-/
+
+namespace Clever.Cli.Trust
+
+open Clever.Trust
+
+def usage : List String :=
+  ["clever hash F",
+   "clever trust F [--target c|wasm|wasm-direct] [--use-proofs M] [--json] [--no-env] [--no-opt]",
+   "clever c F ... --trust-report R [--no-env]   (also clever wasm; R.json for JSON)"]
+
+/-- The value of option `name` and the remaining arguments. -/
+def takeOpt (name : String) : List String → Option String × List String
+  | a :: v :: rest =>
+    if a == name then (some v, rest)
+    else let (r, xs) := takeOpt name (v :: rest); (r, a :: xs)
+  | xs => (none, xs)
+
+def takeFlag (name : String) (xs : List String) : Bool × List String :=
+  (xs.contains name, xs.filter (· != name))
+
+def cmdHash (file : String) : IO UInt32 := do
+  let src ← try Driver.loadSource file
+    catch e => IO.eprintln s!"clever: cannot read {file}: {e}"; return 2
+  match Driver.frontend src with
+  | .error e => IO.eprintln (Driver.formatError file e); return 1
+  | .ok core =>
+    IO.print (Hash.render (Hash.hashProgram core))
+    return 0
+
+/-- Does `cc --print-targets` list wasm32? -/
+def hasWasm32 (cc : String) : IO Bool := do
+  try
+    let o ← IO.Process.output { cmd := cc, args := #["--print-targets"] }
+    return o.exitCode == 0 && (o.stdout.splitOn "wasm32").length > 1
+  catch _ => return false
+
+/-- The C compiler a route uses: `clever wasm`'s choice (`CLEVER_CC`, else the first clang
+with wasm32), or `CC` (default `clang`) for the C route. -/
+def ccOf (r : Route) : IO String := do
+  match r with
+  | .c => pure (((← IO.getEnv "CC").filter (· != "")).getD "clang")
+  | _ =>
+    if let some cc ← IO.getEnv "CLEVER_CC" then
+      if cc != "" then return cc
+    for cc in ["/opt/homebrew/opt/llvm/bin/clang", "/usr/local/opt/llvm/bin/clang", "clang"] do
+      if ← hasWasm32 cc then return cc
+    return "clang"
+
+structure Opts where
+  route    : Route := .c
+  manifest : Option String := none
+  json     : Bool := false
+  noEnv    : Bool := false
+  optimize : Bool := true
+  optOff   : List String := []
+  checkElisions : Bool := false
+  /-- The linked output whose code size the report gives (`clever wasm -o`). -/
+  output   : Option String := none
+
+/-- Build the report of `file` for `o`. -/
+def makeReport (file : String) (o : Opts) : IO (Except String String) := do
+  let src ← try Driver.loadSource file
+    catch e => return .error s!"clever: cannot read {file}: {e}"
+  let core ← match Driver.frontend src with
+    | .ok c => pure c
+    | .error e => return .error (Driver.formatError file e)
+  let (proven, manifest) ← match o.manifest with
+    | none => pure ([], none)
+    | some m =>
+      try
+        let text ← IO.FS.readFile m
+        match Proof.accepted core text with
+        | .ok ps => pure (ps, some (m, text))
+        | .error e => return .error s!"clever trust: {e}"
+      catch e => return .error s!"clever trust: cannot read {m}: {e}"
+  let opts : Flow.Optimize.Options :=
+    { checkElisions := o.checkElisions, off := o.optOff, sched := !o.optOff.contains "sched" }
+  let b ← match Trust.build core o.route o.optimize proven opts with
+    | .ok b => pure b
+    | .error e => return .error (Driver.formatError file e)
+  let env ← if o.noEnv then pure none else some <$> envOf (← ccOf o.route) (o.route != .c)
+  let size ← if o.noEnv then pure none else
+    match o.output with
+    | some p =>
+      try
+        let bytes ← IO.FS.readBinFile p
+        pure ((wasmCodeSize bytes).map fun n => ("wasm code section", n))
+      catch _ => pure none
+    | none => pure none
+  let i : Input := { file, core, route := o.route, build := b, manifest, env, size,
+                     optimize := o.optimize }
+  return .ok (report i o.json)
+
+/-- `clever trust F ...`. -/
+def cmdTrust (args : List String) : IO UInt32 := do
+  let (t, args) := takeOpt "--target" args
+  let (m, args) := takeOpt "--use-proofs" args
+  let (off, args) := takeOpt "--opt-off" args
+  let (json, args) := takeFlag "--json" args
+  let (noEnv, args) := takeFlag "--no-env" args
+  let (noOpt, args) := takeFlag "--no-opt" args
+  let (ce, args) := takeFlag "--check-elisions" args
+  let [file] := args
+    | IO.eprintln "usage: clever trust F [--target c|wasm|wasm-direct] [--use-proofs M] [--json] [--no-env]"
+      return 2
+  let some route := (t.getD "c") |> Route.ofString?
+    | IO.eprintln s!"clever trust: unknown target {t.getD ""} (c, wasm, wasm-direct)"; return 2
+  let o : Opts := { route, manifest := m, json, noEnv, optimize := !noOpt, checkElisions := ce,
+                    optOff := ((off.getD "").splitOn ",").filter (· != "") }
+  match ← makeReport file o with
+  | .ok s => IO.print s; return 0
+  | .error e => IO.eprintln e; return 1
+
+/-- The positional source file of a `clever c|wasm` command line (after the command): the
+first argument that is neither an option nor an option's value. -/
+def sourceOf : List String → Option String
+  | a :: v :: xs =>
+    if ["-o", "--target", "--calls", "--use-proofs", "--opt-off"].contains a then sourceOf xs
+    else if a.startsWith "-" then sourceOf (v :: xs) else some a
+  | [a] => if a.startsWith "-" then none else some a
+  | [] => none
+
+/-- `clever c|wasm ... --trust-report R`: run the compile (`k`, the rest of the command
+line), then write the report of the same build to `R`. -/
+def withReport (argv : List String) (k : List String → IO UInt32) : IO UInt32 := do
+  let (path, rest) := takeOpt "--trust-report" argv
+  let (noEnv, rest) := takeFlag "--no-env" rest
+  let some path := path
+    | IO.eprintln "clever: --trust-report needs a path"; return 2
+  let route ← match rest.head? with
+    | some "c" => pure Route.c
+    | some "wasm" => pure (if rest.contains "--direct" then Route.wasmDirect else Route.wasmC)
+    | _ => IO.eprintln "clever: --trust-report is an option of `clever c` and `clever wasm`"; return 2
+  let code ← k rest
+  if code != 0 then return code
+  let some f := sourceOf (rest.drop 1)
+    | IO.eprintln "clever: --trust-report: no source file"; return 2
+  let (m, _) := takeOpt "--use-proofs" rest
+  let (off, _) := takeOpt "--opt-off" rest
+  let (out, _) := takeOpt "-o" rest
+  let o : Opts := { route, manifest := m, json := path.endsWith ".json", noEnv,
+                    optimize := !rest.contains "--no-opt",
+                    checkElisions := rest.contains "--check-elisions",
+                    optOff := ((off.getD "").splitOn ",").filter (· != ""),
+                    output := if route == .c then none else out }
+  match ← makeReport f o with
+  | .ok s => IO.FS.writeFile path s; return 0
+  | .error e => IO.eprintln e; return 1
+
+/-- Code size of a C file as the host compiler builds it: `$CC -O3 -c`, then the first column
+of `size` (`text` in GNU binutils, `__TEXT` on macOS). -/
+def cCodeSize (cfile : String) : IO (Except String Nat) := do
+  let cc := ((← IO.getEnv "CC").filter (· != "")).getD "clang"
+  let obj := cfile ++ ".budget.o"
+  try
+    let o ← IO.Process.output { cmd := cc, args := #["-O3", "-c", cfile, "-o", obj] }
+    if o.exitCode != 0 then return .error s!"{cc} -c failed: {o.stderr}"
+    let sz ← IO.Process.output { cmd := "size", args := #[obj] }
+    try IO.FS.removeFile obj catch _ => pure ()
+    match (sz.stdout.splitOn "\n")[1]? with
+    | some l =>
+      match ((l.splitOn " ").filter (· != "")).head? >>= (·.trimAscii.toString.toNat?) with
+      | some n => return .ok n
+      | none => return .error s!"cannot read `size` output: {sz.stdout}"
+    | none => return .error s!"cannot read `size` output: {sz.stdout}"
+  catch e => return .error s!"cannot measure the code size: {e}"
+
+/-- `@budget(code = ..)` (SPEC-v3 §6.7): after `clever c -o F.c` or `clever wasm -o F.wasm`
+(`k`, the compile), measure the code (the wasm code section; for C the object `$CC -O3 -c`
+makes) and fail when it exceeds the program's budget. Programs without `@budget` are not
+measured. -/
+def checkBudget (argv : List String) (k : List String → IO UInt32) : IO UInt32 := do
+  let code ← k argv
+  if code != 0 then return code
+  let wasm := argv.head? == some "wasm"
+  unless wasm || argv.head? == some "c" do return 0
+  let some f := sourceOf (argv.drop 1) | return 0
+  let some src ← (try some <$> Driver.loadSource f catch _ => pure none) | return 0
+  let .ok core := Driver.frontend src | return 0
+  let some budget := core.codeBudget | return 0
+  let (out, _) := takeOpt "-o" argv
+  let some out := out
+    | IO.eprintln "clever: `@budget` needs the output file (-o) to measure the code"; return 2
+  let size ← if wasm then
+      match wasmCodeSize (← IO.FS.readBinFile out) with
+      | some n => pure (Except.ok n)
+      | none => pure (.error "no code section in the wasm module")
+    else cCodeSize out
+  match size with
+  | .error e => IO.eprintln s!"clever: @budget: {e}"; return 2
+  | .ok n =>
+    let what := if wasm then "wasm code section" else "C object text"
+    if n > budget then
+      IO.eprintln s!"clever: code size {n} B ({what}) exceeds the budget of {budget} B (@budget, SPEC-v3 §6.7)"
+      return 1
+    IO.eprintln s!"code size {n} B ({what}), budget {budget} B"
+    return 0
+
+def dispatch (argv : List String) : Option (IO UInt32) :=
+  match argv with
+  | ["hash", file] => some (cmdHash file)
+  | "trust" :: rest => some (cmdTrust rest)
+  | _ => none
+
+end Clever.Cli.Trust

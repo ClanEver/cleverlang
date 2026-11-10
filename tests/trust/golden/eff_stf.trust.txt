@@ -1,0 +1,34 @@
+build      program                  sha256:ee7b0f310bd3705f2593f8d70e21595be534bea83552f7527f966454c0e2a15e  (Core hash of the program, SPEC-v3 §6.4; `clever hash` per definition)
+target     route                    c (native; C printed for the host's C compiler)
+proven     laws                     1 (of which 0 assuming extern axioms, 0 native); statements about the model: no resource traps, program fragment opaque
+           removed checks           9 (bounds 8, overflow 1)
+checked    trap sites               4 (overflow 4)
+           scheduled order          7 regions reordered, each validated against the dependency table at compile time (SPEC-v2 §6)
+tested     passes                   Parser, Elab, Caps, Effects, Secrecy, Ownership, Moves, Lower, Optimize, Sched, Legalize, C printer (differential: interp, c, wasm, lean)
+           LeanModel printer        links "proven about the model" to the code (the model runs every test call)
+assumed    capability refinements   1: Storage ⊑ Ledger
+           host obligations         2 exports: valid, non-overlapping buffers; discard `&mut` memory (and the wasm instance) after a trap
+trusted    Lean kernel              checks every proof listed as proven
+           C compiler               the host's C compiler (identity left out: --no-env)
+           CPU                      executes the instructions as documented
+manifest   proofs                   OUT/eff_stf.proofs.json (not re-verified: `clever prove --verify OUT/eff_stf.proofs.json`)
+
+function Ledger$get  (tests/cases/eff_stf.clv:10)
+  checks      remaining      none
+              removed        bounds (branch) 1
+function Ledger$set  (tests/cases/eff_stf.clv:11)
+  checks      remaining      none
+              removed        bounds (branch) 1
+function total  (tests/cases/eff_stf.clv:26)
+  checks      remaining      none
+  schedule    reordered      1 regions (11 items), validated
+function transfer  (tests/cases/eff_stf.clv:30)
+  laws        transfer.ensures.0  proven  (total(s) == total(old(s)))
+  checks      remaining      overflow 1
+              removed        bounds (branch) 2
+              not used       transfer.ensures.0  proven, not used: a call
+  schedule    reordered      2 regions (9 items), validated
+function twoTransfers  (tests/cases/eff_stf.clv:60)
+  checks      remaining      overflow 3
+              removed        bounds (branch) 4, overflow (range) 1
+  schedule    reordered      4 regions (20 items), validated

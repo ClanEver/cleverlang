@@ -1,0 +1,67 @@
+build      program                  sha256:3799fe1e361abd01d0c39e5d8709aa4acb0fcb305eb92abe5241903e7d4d9080  (Core hash of the program, SPEC-v3 §6.4; `clever hash` per definition)
+target     route                    c (native; C printed for the host's C compiler)
+checked    trap sites               0
+           scheduled order          61 regions reordered, each validated against the dependency table at compile time (SPEC-v2 §6)
+tested     passes                   Parser, Elab, Effects, Secrecy, Ownership, Moves, Lower, Optimize, Sched, Legalize, C printer (differential: interp, c, wasm, lean)
+assumed    intrinsics               4: the instruction computes its reference body (tests/hw)
+trusted    C compiler               the host's C compiler (identity left out: --no-env)
+           C semantics              signed conversion and `>>` are two's complement (clang)
+           CPU                      executes the instructions as documented
+
+function signed62  (lib/crypto/safegcd.clv:20)
+  checks      remaining      none
+  schedule    reordered      1 regions (27 items), validated
+function gcdSteps  (lib/crypto/safegcd.clv:35)
+  checks      remaining      none
+  schedule    reordered      1 regions (38 items), validated
+function gcdUpdateFg  (lib/crypto/safegcd.clv:66)
+  checks      remaining      none
+  schedule    reordered      1 regions (140 items), validated
+function hwSha256Maj  (lib/crypto/safegcd.clv:18)
+  checks      remaining      none
+  schedule    reordered      1 regions (5 items), validated
+function hwSha256BigSigma0  (lib/crypto/safegcd.clv:19)
+  checks      remaining      none
+  schedule    reordered      1 regions (5 items), validated
+function hwSha256BigSigma1  (lib/crypto/safegcd.clv:20)
+  checks      remaining      none
+  schedule    reordered      1 regions (5 items), validated
+function hwSha256SmallSigma0  (lib/crypto/safegcd.clv:21)
+  checks      remaining      none
+  schedule    reordered      1 regions (5 items), validated
+function hwSha256SmallSigma1  (lib/crypto/safegcd.clv:22)
+  checks      remaining      none
+  schedule    reordered      1 regions (5 items), validated
+function hwSha256Round  (lib/crypto/safegcd.clv:26)
+  checks      remaining      none
+  schedule    reordered      4 regions (28 items), validated
+function sha256Rounds4  (lib/crypto/safegcd.clv:44)
+  checks      remaining      none
+  schedule    reordered      17 regions (150 items), validated
+function sha256Sched4  (lib/crypto/safegcd.clv:67)
+  checks      remaining      none
+  schedule    reordered      9 regions (83 items), validated
+function hwSha512Maj  (lib/crypto/safegcd.clv:81)
+  checks      remaining      none
+  schedule    reordered      1 regions (5 items), validated
+function hwSha512BigSigma0  (lib/crypto/safegcd.clv:82)
+  checks      remaining      none
+  schedule    reordered      1 regions (5 items), validated
+function hwSha512BigSigma1  (lib/crypto/safegcd.clv:83)
+  checks      remaining      none
+  schedule    reordered      1 regions (5 items), validated
+function hwSha512SmallSigma0  (lib/crypto/safegcd.clv:84)
+  checks      remaining      none
+  schedule    reordered      1 regions (5 items), validated
+function hwSha512SmallSigma1  (lib/crypto/safegcd.clv:85)
+  checks      remaining      none
+  schedule    reordered      1 regions (5 items), validated
+function hwSha512Round  (lib/crypto/safegcd.clv:88)
+  checks      remaining      none
+  schedule    reordered      4 regions (28 items), validated
+function sha512Rounds2  (lib/crypto/safegcd.clv:107)
+  checks      remaining      none
+  schedule    reordered      9 regions (76 items), validated
+function sha512Sched2  (lib/crypto/safegcd.clv:130)
+  checks      remaining      none
+  schedule    reordered      5 regions (43 items), validated

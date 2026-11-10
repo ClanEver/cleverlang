@@ -4319,9 +4319,16 @@ def elabProgramWith (prog : Syntax.Program) (index : Bool)
           unless 0 < h && h < 2 ^ 40 do
             throwAt p s!"the heap limit must be at least 1 B and below 1 TiB, got {h} B"
           heapLimit := some h
+    -- `@budget` (SPEC-v3 §6.7): checked after linking (`Cli.Trust.checkBudget`)
+    let mut codeBudget : Option Nat := none
+    for d in prog.decls do
+      if let .budget p c := d then
+        if codeBudget.isSome then throwAt p "`@budget` is given twice"
+        unless 0 < c do throwAt p "the code budget must be at least 1 B"
+        codeBudget := some c
     let s ← get
     let p0 : Program := {
-      heapLimit
+      heapLimit, codeBudget
       consts := prog.decls.flatMap fun d => match d with
         | .const c => (s.consts.find? (·.name == c.name)).toList | _ => []
       datas := prog.decls.flatMap fun d => match d with

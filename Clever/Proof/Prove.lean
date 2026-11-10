@@ -3,15 +3,14 @@ import Clever.Proof.Key
 import Clever.Flow.NoAbort
 
 /-!
-# Clever.Proof.Prove — `clever prove` and `clever trust` (SPEC-v1 §11.4, §11.5, §12)
+# Clever.Proof.Prove — `clever prove` (SPEC-v1 §11.4, §11.5)
 
 `prove` runs Lean on the model and writes the proof manifest. The verdict is not read from
 Lean's output: `tools/proof_audit.lean`, which never imports the model, loads the compiled
 model and reports per law whether it is a theorem of its own `L.stmt` and which axioms it
 uses, and any declaration the proof text added.
 
-`trust` prints what a build rests on: laws and their status, trap sites remaining and
-removed (with the justification), assumptions emitted, and what is assumed about the host.
+The trust report (`clever trust`) moved to `Clever/Trust/Report.lean` (SPEC-v3 §6.1).
 -/
 
 namespace Clever.Proof
@@ -252,107 +251,5 @@ def loadProven (core : Core.Program) (manifest : String) :
   match accepted core text with
   | .ok ps => pure (ps, (parseManifest text).2)
   | .error e => throw (IO.userError e)
-
-def reasonName : Flow.TrapReason → String
-  | .overflow => "overflow" | .divByZero => "div" | .outOfBounds => "bounds"
-  | .badShift => "shift" | .unreachable => "unreachable" | .contract => "precondition"
-  | .overlap => "overlap"
-  | .measure => "measure"
-  | .recMeasure => "recursion measure"
-  | .unwrap => "unwrap"
-  | .outOfMemory => "memory"
-
-def countBy (xs : List String) : String :=
-  let names := xs.eraseDups
-  if names.isEmpty then "none"
-  else ", ".intercalate (names.map fun n => s!"{n} {(xs.filter (· == n)).length}")
-
-/-- Does Flow code use a signed op (SPEC-v2 §2.4)? Its C relies on clang's two's-complement
-conversions and arithmetic `>>`, which the trust report then lists. -/
-partial def usesSigned (xs : List Flow.Inst) : Bool := xs.any fun
-  | .bin _ op _ _ _ => op.isSigned
-  | .sext .. => true
-  | .block _ b | .loop _ b => usesSigned b
-  | .ite _ t e => usesSigned t || usesSigned e
-  | _ => false
-
-/-- `clever trust F.clv [--use-proofs M] [--target c|wasm]`: the trust report (§12). -/
-def cmdTrust (file : String) (manifest : Option String) (target : Option String) : IO UInt32 := do
-  let src ← Driver.loadSource file
-  let core ← match Driver.frontend src with
-    | .ok c => pure c
-    | .error e => IO.eprintln (Driver.formatError file e); return 1
-  let (proven, entries) ← match manifest with
-    | some m => try loadProven core m catch e => IO.eprintln s!"clever trust: {e}"; return 2
-    | none => pure ([], [])
-  let t := (target.bind Flow.Target.ofString?).getD .c
-  let built ← match Driver.buildFlow core t true proven with
-    | .ok b => pure b
-    | .error e => IO.eprintln (Driver.formatError file e); return 1
-  let lawStatus (name : String) (key? : Option String) : String :=
-    match key?, entries.find? (·.name == name) with
-    | some key, some e =>
-      if e.key != key then "not proven (the manifest entry is for other code)"
-      else if e.status == "proven-native" then "proven (native: Lean compiler trusted)"
-      else e.status
-    | _, some e => e.status
-    | _, none => if manifest.isSome then "not in the manifest" else "not checked (no manifest)"
-  let keyOf (f : String) (k : Nat) : Option String :=
-    (proven.find? fun (g, j, _) => g == f && j == k).map (·.2.2)
-  for f in core.funcs do
-    -- a function with `requires` is the wrapper `f` and the body `f$impl`
-    let flows := built.module.funcs.filter fun g => g.name == f.name || g.name == Core.implName f.name
-    let remaining := flows.flatMap fun g => (Flow.Optimize.trapSites g.body).map reasonName
-    let removed := built.elisions.filter fun e => e.func == f.name || e.func == Core.implName f.name
-    let checksOut := removed.filter (·.reason != .contract)
-    let discharged := removed.filter (·.reason == .contract)
-    let assumed := (built.notes.assumed.filter fun (g, _) =>
-      g == f.name || g == Core.implName f.name).map (·.2)
-    let notUsed := built.notes.notUsed.filter fun (l, _) =>
-      (List.range f.ensures.length).any fun k => l == Core.ensuresName f.name k
-    let sched := built.sched.filter fun l =>
-      (l.func == f.name || l.func == Core.implName f.name) && l.regions + l.skipped > 0
-    if f.ensures.isEmpty && remaining.isEmpty && removed.isEmpty && assumed.isEmpty &&
-      sched.isEmpty then continue
-    IO.println s!"function {f.name}  ({file}:{f.pos.line})"
-    for (e, k) in f.ensures.zipIdx do
-      let name := Core.ensuresName f.name k
-      IO.println s!"  laws        {name}  {lawStatus name (keyOf f.name k)}  ({e.text})"
-    IO.println s!"  checks      remaining      {countBy remaining}"
-    unless checksOut.isEmpty do
-      IO.println s!"              removed        {countBy (checksOut.map fun e => s!"{reasonName e.reason} ({e.by_})")}"
-    unless discharged.isEmpty do
-      IO.println s!"  preconds    discharged     {countBy (discharged.map fun e => s!"by {e.by_}")}"
-    unless assumed.isEmpty do
-      IO.println s!"  assumptions emitted        {"; ".intercalate assumed.eraseDups}"
-    for (l, why) in notUsed do
-      IO.println s!"              not used       {l}  proven, not used: {why}"
-    for l in sched do
-      IO.println (s!"  schedule    reordered      {l.regions} regions ({l.items} items), validated" ++
-        (if l.skipped > 0 then s!"; {l.skipped} over {Flow.Sched.maxRegion} items left as written" else ""))
-  IO.println ""
-  -- `@noabort` obligations (SPEC-v3 §4.3)
-  for l in (Flow.NoAbort.report core built.module).1 do IO.println l
-  for f in core.funcs.filter (·.isExtern) do
-    IO.println (s!"assumed     extern {f.name}: its implementation and its result" ++
-      (if f.requires.isEmpty then "" else s!" (requires checked at each call: {"; ".intercalate (f.requires.map (·.text))})"))
-  -- hardware intrinsics (§8.1): on the C target the instruction stands in for the body
-  if t == .c then
-    for f in core.funcs do
-      if let some i := f.hw.bind Prim.Hw.find? then IO.println (Prim.Hw.trustLine i)
-  for f in core.funcs.filter (fun f => f.isExport && f.params.any (·.mode != .own)) do
-    IO.println s!"assumed     host of export {f.name}: valid, non-overlapping buffers; discard `&mut` memory (and the wasm instance) after a trap"
-  IO.println "noalias     ownership checker (tested), host (assumed)"
-  unless built.sched.isEmpty do
-    IO.println ("checked     scheduled order (SPEC-v2 §6): every reordered region validated against " ++
-      "the dependency table at compile time (tested validator; pure scalar reordering proven)")
-  match manifest with
-  | some m => IO.println s!"manifest    {m}: not re-verified (run `clever prove --verify {m}`)"
-  | none => pure ()
-  let signedC := if t == .c && built.module.funcs.any (usesSigned ·.body) then
-      "; clang: signed conversion and `>>` are two's complement" else ""
-  IO.println ("trusted     Lean's kernel; the Lean model means the same as the interpreter (tested); " ++
-    "every compiler pass and printer (tested); clang/LLVM and the linker; the CPU" ++ signedC)
-  return 0
 
 end Clever.Proof

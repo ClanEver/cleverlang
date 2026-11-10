@@ -82,5 +82,10 @@ import Clever.Tools.Laws
 import Clever.Script.Mode
 import Clever.Script.Run
 import Clever.Cli.Script
+import Clever.Hash.Canon
+import Clever.Trust.Json
+import Clever.Trust.Legalize
+import Clever.Trust.Report
+import Clever.Cli.Trust
 
 /-! # Clever Zero compiler — library root (imports every module). -/

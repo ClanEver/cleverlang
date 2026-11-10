@@ -305,13 +305,16 @@ def mainCompiler (argv : List String) : IO UInt32 := do
         | some act => act
         | none => do
           IO.eprintln usage
-          for l in Cli.Core.usage ++ Cli.Checks.usage ++ Cli.Measure.usage ++ Cli.Tools.usage ++ Cli.Vector.usage ++ Cli.Safety.usage ++ Cli.Metal.usage ++ Cli.Effects.usage ++ Cli.Pkg.usage ++ Cli.Script.usage do
+          for l in Cli.Core.usage ++ Cli.Checks.usage ++ Cli.Measure.usage ++ Cli.Tools.usage ++ Cli.Vector.usage ++ Cli.Safety.usage ++ Cli.Metal.usage ++ Cli.Effects.usage ++ Cli.Pkg.usage ++ Cli.Script.usage ++ Cli.Trust.usage do
             IO.eprintln ("  " ++ l)
           return 2
 
 def main (argv : List String) : IO UInt32 :=
   -- `clever prove` / `clever trust` (SPEC-v1 §11.4, §11.5) and the law tools (§11.1–§11.3)
   -- take the raw arguments
+  match Cli.Trust.dispatch argv with
+  | some act => act
+  | none =>
   match Cli.Core.dispatch argv with
   | some act => act
   | none =>
@@ -333,5 +336,11 @@ def main (argv : List String) : IO UInt32 :=
     match Cli.Tools.dispatch argv with
     | some act => act
     | none =>
-      if argv.contains "--require-noabort" then Cli.Effects.requireNoabort argv mainCompiler
-      else mainCompiler argv
+      let compile0 (argv : List String) : IO UInt32 :=
+        if argv.contains "--require-noabort" then Cli.Effects.requireNoabort argv mainCompiler
+        else mainCompiler argv
+      -- `@budget(code = ..)` (SPEC-v3 §6.7): measured after the output is written
+      let compile (argv : List String) : IO UInt32 := Cli.Trust.checkBudget argv compile0
+      -- `--trust-report R` (SPEC-v3 §6.1): the report of the build just made
+      if argv.contains "--trust-report" then Cli.Trust.withReport argv compile
+      else compile argv

@@ -115,6 +115,9 @@ tests/effects/check.sh
 echo "== packages: imports, visibility, lock, update review, fetch, hermetic builds (SPEC-v3 §8)"
 tests/packages/run.sh
 
+echo "== trust reports, content hashes, legalization lemmas (SPEC-v3 §6)"
+tests/trust/check.sh
+
 echo "== pinned performance expectations: static trap sites, check counts (SPEC-v2 §7.5)"
 python3 tools/perf_expect.py --kinds static,count
 

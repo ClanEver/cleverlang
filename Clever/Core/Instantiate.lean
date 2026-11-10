@@ -190,6 +190,7 @@ def renameBody (env : Env) : FunBody → M FunBody
 /-- One declaration renamed in `env`; its own name becomes `env.pfx ++ name`. -/
 def renameDecl (env : Env) : Decl → M Decl
   | .limits p h s => pure (.limits p h s)
+  | .budget p c => pure (.budget p c)
   | .const d => do
     let ty ← renameTy env d.ty
     let value ← renameE env d.value

@@ -1,0 +1,234 @@
+{
+  "version": 3,
+  "file": "examples/goldilocks_contracts.clv",
+  "target": "wasm-c",
+  "rows": [
+    {
+      "section": "build",
+      "label": "program",
+      "text": "sha256:b213238f8a71a042da252471acd44181b4f5b979e94dcf9ca07c123bfaa72494  (Core hash of the program, SPEC-v3 §6.4; `clever hash` per definition)",
+      "items": [
+        {"hash": "b213238f8a71a042da252471acd44181b4f5b979e94dcf9ca07c123bfaa72494", "definitions": 9}
+      ]
+    },
+    {
+      "section": "target",
+      "label": "route",
+      "text": "wasm-c (consensus route, SPEC-v3 §0.4: wasm32 C linked by clang/LLVM)",
+      "items": ["wasm-c"]
+    },
+    {
+      "section": "proven",
+      "label": "laws",
+      "text": "3 (of which 0 assuming extern axioms, 0 native); statements about the model: no resource traps, program fragment opaque",
+      "items": [
+        {
+          "name": "add.ensures.0",
+          "status": "proven",
+          "axioms": ["propext", "Quot.sound"],
+          "about": "model"
+        },
+        {
+          "name": "sub.ensures.0",
+          "status": "proven",
+          "axioms": ["propext", "Quot.sound"],
+          "about": "model"
+        },
+        {
+          "name": "canon.ensures.0",
+          "status": "proven",
+          "axioms": ["propext", "Quot.sound"],
+          "about": "model"
+        }
+      ]
+    },
+    {
+      "section": "proven",
+      "label": "removed checks",
+      "text": "1 (bounds 1)",
+      "items": [
+        {"function": "sumFirst$impl", "reason": "bounds", "by": "loop, requires n <= xs.len"}
+      ]
+    },
+    {
+      "section": "proven",
+      "label": "preconditions",
+      "text": "13 discharged at the call site",
+      "items": [
+        {"function": "addSub$impl", "by": "requires a < P"},
+        {"function": "addSub$impl", "by": "requires b < P"},
+        {"function": "addSub$impl", "by": "ensures add.ensures.0 [sha256:95241b91426d74406afb43ded80ae343cf472446482ee5813660d2f4852760e9]"},
+        {"function": "addSub$impl", "by": "requires c < P"},
+        {"function": "sum4$impl", "by": "requires a < P"},
+        {"function": "sum4$impl", "by": "requires b < P"},
+        {"function": "sum4$impl", "by": "requires c < P"},
+        {"function": "sum4$impl", "by": "requires d < P"},
+        {"function": "sum4$impl", "by": "ensures add.ensures.0 [sha256:95241b91426d74406afb43ded80ae343cf472446482ee5813660d2f4852760e9]"},
+        {"function": "sum4$impl", "by": "ensures add.ensures.0 [sha256:95241b91426d74406afb43ded80ae343cf472446482ee5813660d2f4852760e9]"},
+        {"function": "addAny", "by": "ensures canon.ensures.0 [sha256:c8f24d51f20cfee94bada3f0c84f2523dca78d584ac93f8d07904f9560f3e174]"},
+        {"function": "addAny", "by": "ensures canon.ensures.0 [sha256:c8f24d51f20cfee94bada3f0c84f2523dca78d584ac93f8d07904f9560f3e174]"},
+        {"function": "sumFirst$impl", "by": "ensures canon.ensures.0 [sha256:c8f24d51f20cfee94bada3f0c84f2523dca78d584ac93f8d07904f9560f3e174]"}
+      ]
+    },
+    {
+      "section": "checked",
+      "label": "trap sites",
+      "text": "13 (precondition 13)",
+      "items": [
+        {"precondition": 13}
+      ]
+    },
+    {
+      "section": "tested",
+      "label": "passes",
+      "text": "Parser, Elab, Effects, Secrecy, Ownership, Moves, Lower, Optimize, Legalize, C printer (wasm32) (differential: interp, c, wasm, lean)",
+      "items": [
+        "Parser",
+        "Elab",
+        "Effects",
+        "Secrecy",
+        "Ownership",
+        "Moves",
+        "Lower",
+        "Optimize",
+        "Legalize",
+        "C printer (wasm32)"
+      ]
+    },
+    {
+      "section": "tested",
+      "label": "LeanModel printer",
+      "text": "links \"proven about the model\" to the code (the model runs every test call)",
+      "items": []
+    },
+    {
+      "section": "assumed",
+      "label": "host obligations",
+      "text": "1 exports: valid, non-overlapping buffers; discard `&mut` memory (and the wasm instance) after a trap",
+      "items": ["sumFirst"]
+    },
+    {
+      "section": "trusted",
+      "label": "Lean kernel",
+      "text": "checks every proof listed as proven",
+      "items": []
+    },
+    {
+      "section": "trusted",
+      "label": "clang/LLVM",
+      "text": "clang/LLVM with the wasm32 target (identity left out: --no-env) (not validated: SPEC-v3 §6.8)",
+      "items": []
+    },
+    {
+      "section": "trusted",
+      "label": "wasm-ld",
+      "text": "the linker clang runs (identity left out: --no-env)",
+      "items": []
+    },
+    {
+      "section": "trusted",
+      "label": "wasm engine",
+      "text": "the host engine runs the module as the wasm specification says",
+      "items": []
+    },
+    {
+      "section": "trusted",
+      "label": "CPU",
+      "text": "executes the instructions as documented",
+      "items": []
+    },
+    {
+      "section": "manifest",
+      "label": "proofs",
+      "text": "OUT/goldilocks_contracts.proofs.json (not re-verified: `clever prove --verify OUT/goldilocks_contracts.proofs.json`)",
+      "items": []
+    }
+  ],
+  "functions": [
+    {
+      "name": "add",
+      "line": 13,
+      "laws": [
+        {"name": "add.ensures.0", "status": "proven", "text": "result < P"}
+      ],
+      "remaining": {"precondition": 2},
+      "removed": [],
+      "discharged": [],
+      "assumptions": ["requires a < P", "requires b < P"],
+      "notUsed": [],
+      "scheduled": []
+    },
+    {
+      "name": "sub",
+      "line": 37,
+      "laws": [
+        {"name": "sub.ensures.0", "status": "proven", "text": "result < P"}
+      ],
+      "remaining": {"precondition": 2},
+      "removed": [],
+      "discharged": [],
+      "assumptions": ["requires a < P", "requires b < P"],
+      "notUsed": [],
+      "scheduled": []
+    },
+    {
+      "name": "canon",
+      "line": 61,
+      "laws": [
+        {"name": "canon.ensures.0", "status": "proven", "text": "result < P"}
+      ],
+      "remaining": {},
+      "removed": [],
+      "discharged": [],
+      "assumptions": [],
+      "notUsed": [],
+      "scheduled": []
+    },
+    {
+      "name": "addSub",
+      "line": 75,
+      "laws": [],
+      "remaining": {"precondition": 3},
+      "removed": [],
+      "discharged": ["requires a < P", "requires b < P", "ensures add.ensures.0 [sha256:95241b91426d74406afb43ded80ae343cf472446482ee5813660d2f4852760e9]", "requires c < P"],
+      "assumptions": ["requires a < P", "requires b < P", "requires c < P", "ensures add.ensures.0 [sha256:95241b91426d74406afb43ded80ae343cf472446482ee5813660d2f4852760e9]", "ensures sub.ensures.0 [sha256:0c33e0a2da0d0801770b912c5c08006467606bb6535ca6d73d1c8b3c418a0dcd]"],
+      "notUsed": [],
+      "scheduled": []
+    },
+    {
+      "name": "sum4",
+      "line": 80,
+      "laws": [],
+      "remaining": {"precondition": 4},
+      "removed": [],
+      "discharged": ["requires a < P", "requires b < P", "requires c < P", "requires d < P", "ensures add.ensures.0 [sha256:95241b91426d74406afb43ded80ae343cf472446482ee5813660d2f4852760e9]", "ensures add.ensures.0 [sha256:95241b91426d74406afb43ded80ae343cf472446482ee5813660d2f4852760e9]"],
+      "assumptions": ["requires a < P", "requires b < P", "requires c < P", "requires d < P", "ensures add.ensures.0 [sha256:95241b91426d74406afb43ded80ae343cf472446482ee5813660d2f4852760e9]"],
+      "notUsed": [],
+      "scheduled": []
+    },
+    {
+      "name": "addAny",
+      "line": 85,
+      "laws": [],
+      "remaining": {},
+      "removed": [],
+      "discharged": ["ensures canon.ensures.0 [sha256:c8f24d51f20cfee94bada3f0c84f2523dca78d584ac93f8d07904f9560f3e174]", "ensures canon.ensures.0 [sha256:c8f24d51f20cfee94bada3f0c84f2523dca78d584ac93f8d07904f9560f3e174]"],
+      "assumptions": ["ensures canon.ensures.0 [sha256:c8f24d51f20cfee94bada3f0c84f2523dca78d584ac93f8d07904f9560f3e174]", "ensures add.ensures.0 [sha256:95241b91426d74406afb43ded80ae343cf472446482ee5813660d2f4852760e9]"],
+      "notUsed": [],
+      "scheduled": []
+    },
+    {
+      "name": "sumFirst",
+      "line": 89,
+      "laws": [],
+      "remaining": {"precondition": 2},
+      "removed": [
+        {"reason": "bounds", "by": "loop, requires n <= xs.len"}
+      ],
+      "discharged": ["ensures canon.ensures.0 [sha256:c8f24d51f20cfee94bada3f0c84f2523dca78d584ac93f8d07904f9560f3e174]"],
+      "assumptions": ["requires n <= xs.len", "ensures canon.ensures.0 [sha256:c8f24d51f20cfee94bada3f0c84f2523dca78d584ac93f8d07904f9560f3e174]", "ensures add.ensures.0 [sha256:95241b91426d74406afb43ded80ae343cf472446482ee5813660d2f4852760e9]"],
+      "notUsed": [],
+      "scheduled": []
+    }
+  ]
+}

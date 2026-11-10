@@ -1,0 +1,4 @@
+// `@budget` sets only `code` (SPEC-v3 §6.7)
+@budget(data = 1 KiB)
+
+export fun one(): U64 = 1u64

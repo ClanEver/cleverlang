@@ -1,0 +1,30 @@
+build      program                  sha256:5002fc556f6f7d7ff547fc02f03dfeb928fa47177ff405581ed99b26d8191e35  (Core hash of the program, SPEC-v3 §6.4; `clever hash` per definition)
+target     route                    c (native; C printed for the host's C compiler)
+proven     removed checks           4 (bounds 4)
+checked    trap sites               4 (bounds 4)
+           scheduled order          7 regions reordered, each validated against the dependency table at compile time (SPEC-v2 §6)
+tested     passes                   Parser, Elab, Effects, Secrecy, Ownership, Moves, Mono, Lower, Optimize, Sched, Legalize, C printer (differential: interp, c, wasm, lean)
+assumed    mono instances           16 (`.mono` theorems not checked: no manifest for this code)
+trusted    C compiler               the host's C compiler (identity left out: --no-env)
+           CPU                      executes the instructions as documented
+
+function swapped  (tests/cases/poly_generic_fun.clv:41)
+  checks      remaining      bounds 2
+              removed        bounds (branch) 2
+  schedule    reordered      2 regions (16 items), validated
+function points  (tests/cases/poly_generic_fun.clv:46)
+  checks      remaining      none
+  schedule    reordered      1 regions (13 items), validated
+function nested  (tests/cases/poly_generic_fun.clv:51)
+  checks      remaining      none
+  schedule    reordered      1 regions (21 items), validated
+function rotate<U64>  (tests/cases/poly_generic_fun.clv:20)
+  checks      remaining      none
+  schedule    reordered      1 regions (8 items), validated
+function swapIn<U16>  (tests/cases/poly_generic_fun.clv:21)
+  checks      remaining      bounds 2
+              removed        bounds (branch) 2
+  schedule    reordered      1 regions (8 items), validated
+function rotate<U8>  (tests/cases/poly_generic_fun.clv:20)
+  checks      remaining      none
+  schedule    reordered      1 regions (8 items), validated

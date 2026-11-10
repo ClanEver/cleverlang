@@ -1,0 +1,211 @@
+{
+  "version": 3,
+  "file": "tests/cases/eff_stf.clv",
+  "target": "wasm-c",
+  "rows": [
+    {
+      "section": "build",
+      "label": "program",
+      "text": "sha256:ee7b0f310bd3705f2593f8d70e21595be534bea83552f7527f966454c0e2a15e  (Core hash of the program, SPEC-v3 §6.4; `clever hash` per definition)",
+      "items": [
+        {"hash": "ee7b0f310bd3705f2593f8d70e21595be534bea83552f7527f966454c0e2a15e", "definitions": 6}
+      ]
+    },
+    {
+      "section": "target",
+      "label": "route",
+      "text": "wasm-c (consensus route, SPEC-v3 §0.4: wasm32 C linked by clang/LLVM)",
+      "items": ["wasm-c"]
+    },
+    {
+      "section": "proven",
+      "label": "laws",
+      "text": "1 (of which 0 assuming extern axioms, 0 native); statements about the model: no resource traps, program fragment opaque",
+      "items": [
+        {
+          "name": "transfer.ensures.0",
+          "status": "proven",
+          "axioms": ["propext", "Classical.choice", "Quot.sound"],
+          "about": "model"
+        }
+      ]
+    },
+    {
+      "section": "proven",
+      "label": "removed checks",
+      "text": "9 (bounds 8, overflow 1)",
+      "items": [
+        {"function": "Ledger$get", "reason": "bounds", "by": "branch"},
+        {"function": "Ledger$set", "reason": "bounds", "by": "branch"},
+        {"function": "transfer", "reason": "bounds", "by": "branch"},
+        {"function": "transfer", "reason": "bounds", "by": "branch"},
+        {"function": "twoTransfers", "reason": "bounds", "by": "branch"},
+        {"function": "twoTransfers", "reason": "bounds", "by": "branch"},
+        {"function": "twoTransfers", "reason": "overflow", "by": "range"},
+        {"function": "twoTransfers", "reason": "bounds", "by": "branch"},
+        {"function": "twoTransfers", "reason": "bounds", "by": "branch"}
+      ]
+    },
+    {
+      "section": "proven",
+      "label": "legalization",
+      "text": "1 rewrites with a lemma: pair add (the algorithm; its emission as Flow is tested)",
+      "items": [
+        {"rewrite": "pair add", "lemma": "Legalize.Proofs.pairAdd_correct", "uses": 3}
+      ]
+    },
+    {
+      "section": "checked",
+      "label": "trap sites",
+      "text": "4 (overflow 4)",
+      "items": [
+        {"overflow": 4}
+      ]
+    },
+    {
+      "section": "tested",
+      "label": "passes",
+      "text": "Parser, Elab, Caps, Effects, Secrecy, Ownership, Moves, Lower, Optimize, Legalize, C printer (wasm32) (differential: interp, c, wasm, lean)",
+      "items": [
+        "Parser",
+        "Elab",
+        "Caps",
+        "Effects",
+        "Secrecy",
+        "Ownership",
+        "Moves",
+        "Lower",
+        "Optimize",
+        "Legalize",
+        "C printer (wasm32)"
+      ]
+    },
+    {
+      "section": "tested",
+      "label": "LeanModel printer",
+      "text": "links \"proven about the model\" to the code (the model runs every test call)",
+      "items": []
+    },
+    {
+      "section": "tested",
+      "label": "legalization",
+      "text": "1 rewrites without a lemma: pair width conversion",
+      "items": [
+        {"rewrite": "pair width conversion", "uses": 4}
+      ]
+    },
+    {
+      "section": "assumed",
+      "label": "capability refinements",
+      "text": "1: Storage ⊑ Ledger",
+      "items": [
+        {"class": "Storage", "model": "Ledger"}
+      ]
+    },
+    {
+      "section": "assumed",
+      "label": "host obligations",
+      "text": "2 exports: valid, non-overlapping buffers; discard `&mut` memory (and the wasm instance) after a trap",
+      "items": ["transfer", "twoTransfers"]
+    },
+    {
+      "section": "trusted",
+      "label": "Lean kernel",
+      "text": "checks every proof listed as proven",
+      "items": []
+    },
+    {
+      "section": "trusted",
+      "label": "clang/LLVM",
+      "text": "clang/LLVM with the wasm32 target (identity left out: --no-env) (not validated: SPEC-v3 §6.8)",
+      "items": []
+    },
+    {
+      "section": "trusted",
+      "label": "wasm-ld",
+      "text": "the linker clang runs (identity left out: --no-env)",
+      "items": []
+    },
+    {
+      "section": "trusted",
+      "label": "wasm engine",
+      "text": "the host engine runs the module as the wasm specification says",
+      "items": []
+    },
+    {
+      "section": "trusted",
+      "label": "CPU",
+      "text": "executes the instructions as documented",
+      "items": []
+    },
+    {
+      "section": "manifest",
+      "label": "proofs",
+      "text": "OUT/eff_stf.proofs.json (not re-verified: `clever prove --verify OUT/eff_stf.proofs.json`)",
+      "items": []
+    }
+  ],
+  "functions": [
+    {
+      "name": "Ledger$get",
+      "line": 10,
+      "laws": [],
+      "remaining": {},
+      "removed": [
+        {"reason": "bounds", "by": "branch"}
+      ],
+      "discharged": [],
+      "assumptions": [],
+      "notUsed": [],
+      "scheduled": []
+    },
+    {
+      "name": "Ledger$set",
+      "line": 11,
+      "laws": [],
+      "remaining": {},
+      "removed": [
+        {"reason": "bounds", "by": "branch"}
+      ],
+      "discharged": [],
+      "assumptions": [],
+      "notUsed": [],
+      "scheduled": []
+    },
+    {
+      "name": "transfer",
+      "line": 30,
+      "laws": [
+        {"name": "transfer.ensures.0", "status": "proven", "text": "total(s) == total(old(s))"}
+      ],
+      "remaining": {"overflow": 1},
+      "removed": [
+        {"reason": "bounds", "by": "branch"},
+        {"reason": "bounds", "by": "branch"}
+      ],
+      "discharged": [],
+      "assumptions": [],
+      "notUsed": [
+        {"law": "transfer.ensures.0", "why": "a call"}
+      ],
+      "scheduled": []
+    },
+    {
+      "name": "twoTransfers",
+      "line": 60,
+      "laws": [],
+      "remaining": {"overflow": 3},
+      "removed": [
+        {"reason": "bounds", "by": "branch"},
+        {"reason": "bounds", "by": "branch"},
+        {"reason": "overflow", "by": "range"},
+        {"reason": "bounds", "by": "branch"},
+        {"reason": "bounds", "by": "branch"}
+      ],
+      "discharged": [],
+      "assumptions": [],
+      "notUsed": [],
+      "scheduled": []
+    }
+  ]
+}

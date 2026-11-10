@@ -1,0 +1,37 @@
+build      program                  sha256:51f00b84abe1407cd79ecef95ca48a2ba420a126fba7a38bd120bf697d67bfc6  (Core hash of the program, SPEC-v3 §6.4; `clever hash` per definition)
+target     route                    c (native; C printed for the host's C compiler)
+proven     removed checks           1 (bounds 1)
+checked    trap sites               21 (overflow 16, unreachable 4, unwrap 1)
+           scheduled order          18 regions reordered, each validated against the dependency table at compile time (SPEC-v2 §6)
+tested     passes                   Parser, Elab, Effects, Secrecy, Ownership, Moves, Lower, Optimize, Sched, Legalize, C printer (differential: interp, c, wasm, lean)
+trusted    C compiler               the host's C compiler (identity left out: --no-env)
+           CPU                      executes the instructions as documented
+
+function parse  (tests/cases/adt_result.clv:9)
+  checks      remaining      overflow 3, unreachable 1
+              removed        bounds (linear (3 facts, certificate checked)) 1
+  schedule    reordered      4 regions (31 items), validated
+function digits  (tests/cases/adt_result.clv:21)
+  checks      remaining      none
+  schedule    reordered      1 regions (22 items), validated
+function errCode  (tests/cases/adt_result.clv:25)
+  checks      remaining      overflow 4
+  schedule    reordered      2 regions (19 items), validated
+function parseCode  (tests/cases/adt_result.clv:31)
+  checks      remaining      overflow 5
+  schedule    reordered      4 regions (47 items), validated
+function sumTwo  (tests/cases/adt_result.clv:40)
+  checks      remaining      unreachable 3, overflow 1
+  schedule    reordered      2 regions (30 items), validated
+function bang  (tests/cases/adt_result.clv:49)
+  checks      remaining      unwrap 1
+  schedule    reordered      1 regions (15 items), validated
+function methods  (tests/cases/adt_result.clv:51)
+  checks      remaining      overflow 2
+  schedule    reordered      2 regions (23 items), validated
+function inRecord  (tests/cases/adt_result.clv:62)
+  checks      remaining      overflow 1
+  schedule    reordered      1 regions (15 items), validated
+function showParse  (tests/cases/adt_result.clv:74)
+  checks      remaining      none
+  schedule    reordered      1 regions (15 items), validated

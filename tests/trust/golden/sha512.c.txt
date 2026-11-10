@@ -1,0 +1,145 @@
+build      program                  sha256:9cb865024724fe77ccec540efa5047ecfe1d77def2313b36fdfe4acf3631b29f  (Core hash of the program, SPEC-v3 §6.4; `clever hash` per definition)
+target     route                    c (native; C printed for the host's C compiler)
+proven     removed checks           27 (bounds 22, overflow 5)
+checked    trap sites               8 (bounds 7, overflow 1)
+           scheduled order          540 regions reordered, each validated against the dependency table at compile time (SPEC-v2 §6)
+tested     passes                   Parser, Elab, Effects, Secrecy, Ownership, Moves, Lower, Optimize, Sched, Legalize, C printer (differential: interp, c, wasm, lean)
+assumed    laws                     10 not proven (not checked 10)
+           host obligations         6 exports: valid, non-overlapping buffers; discard `&mut` memory (and the wasm instance) after a trap
+           intrinsics               4: the instruction computes its reference body (tests/hw)
+trusted    C compiler               the host's C compiler (identity left out: --no-env)
+           CPU                      executes the instructions as documented
+
+function specMaj  (lib/crypto/sha512.clv:65)
+  checks      remaining      none
+  schedule    reordered      1 regions (5 items), validated
+function specBigSigma0  (lib/crypto/sha512.clv:66)
+  checks      remaining      none
+  schedule    reordered      1 regions (11 items), validated
+function specBigSigma1  (lib/crypto/sha512.clv:68)
+  checks      remaining      none
+  schedule    reordered      1 regions (11 items), validated
+function specSmallSigma0  (lib/crypto/sha512.clv:70)
+  checks      remaining      none
+  schedule    reordered      1 regions (9 items), validated
+function specSmallSigma1  (lib/crypto/sha512.clv:72)
+  checks      remaining      none
+  schedule    reordered      1 regions (9 items), validated
+function specCompress  (lib/crypto/sha512.clv:85)
+  checks      remaining      none
+  schedule    reordered      5 regions (117 items), validated
+function bigSigma0  (lib/crypto/sha512.clv:125)
+  checks      remaining      none
+  schedule    reordered      1 regions (5 items), validated
+function bigSigma1  (lib/crypto/sha512.clv:126)
+  checks      remaining      none
+  schedule    reordered      1 regions (5 items), validated
+function smallSigma0  (lib/crypto/sha512.clv:127)
+  checks      remaining      none
+  schedule    reordered      1 regions (5 items), validated
+function smallSigma1  (lib/crypto/sha512.clv:128)
+  checks      remaining      none
+  schedule    reordered      1 regions (5 items), validated
+function round  (lib/crypto/sha512.clv:133)
+  laws        round.ensures.0  not checked  (result.0 == d +% specT1(e, f, g, h, kw) && result.1 == specT1(e, f, g, h, kw) +% specT2(a, b, c))
+  checks      remaining      none
+  schedule    reordered      3 regions (22 items), validated
+function schedule  (lib/crypto/sha512.clv:166)
+  checks      remaining      none
+  schedule    reordered      3 regions (17 items), validated
+function compress  (lib/crypto/sha512.clv:169)
+  checks      remaining      none
+  schedule    reordered      433 regions (4541 items), validated
+function sha512CompressHw  (lib/crypto/sha512.clv:226)
+  checks      remaining      none
+  schedule    reordered      1 regions (197 items), validated
+function pad  (lib/crypto/sha512.clv:279)
+  checks      remaining      bounds 1
+              removed        bounds (range) 1, bounds (linear (2 facts, certificate checked)) 1
+  schedule    reordered      3 regions (20 items), validated
+function finish  (lib/crypto/sha512.clv:295)
+  checks      remaining      bounds 1
+              removed        bounds (range) 1, bounds (linear (2 facts, certificate checked)) 1
+  schedule    reordered      3 regions (20 items), validated
+function writeDigest  (lib/crypto/sha512.clv:302)
+  checks      remaining      none
+  schedule    reordered      1 regions (24 items), validated
+function sha512  (lib/crypto/sha512.clv:307)
+  checks      remaining      none
+              removed        overflow (linear (2 facts, certificate checked)) 1, bounds (linear (2 facts, certificate checked)) 1, bounds (linear (1 facts, certificate checked)) 1
+  schedule    reordered      2 regions (28 items), validated
+function sha512_portable  (lib/crypto/sha512.clv:316)
+  checks      remaining      bounds 1
+              removed        bounds (range) 1, overflow (linear (2 facts, certificate checked)) 1, bounds (linear (2 facts, certificate checked)) 2, bounds (linear (1 facts, certificate checked)) 1
+  schedule    reordered      4 regions (44 items), validated
+function sha512_spec  (lib/crypto/sha512.clv:328)
+  checks      remaining      bounds 1
+              removed        overflow (linear (2 facts, certificate checked)) 1, bounds (linear (2 facts, certificate checked)) 1, bounds (linear (1 facts, certificate checked)) 1
+  schedule    reordered      4 regions (46 items), validated
+function sha512_init  (lib/crypto/sha512.clv:350)
+  checks      remaining      none
+  schedule    reordered      1 regions (19 items), validated
+function sha512_update  (lib/crypto/sha512.clv:355)
+  checks      remaining      overflow 1, bounds 3
+              removed        bounds (range) 3, bounds (branch) 1, bounds (linear (2 facts, certificate checked)) 3, bounds (linear (1 facts, certificate checked)) 3, overflow (linear (3 facts, certificate checked)) 2
+  schedule    reordered      5 regions (71 items), validated
+function sha512_final  (lib/crypto/sha512.clv:383)
+  checks      remaining      none
+  schedule    reordered      2 regions (53 items), validated
+function compressWord  (lib/crypto/sha512.clv:460)
+  checks      remaining      none
+  schedule    reordered      1 regions (4 items), validated
+function specCompressWord  (lib/crypto/sha512.clv:465)
+  checks      remaining      none
+  schedule    reordered      1 regions (4 items), validated
+function compressHwWord  (lib/crypto/sha512.clv:479)
+  checks      remaining      none
+  schedule    reordered      1 regions (4 items), validated
+function hwSha256Maj  (lib/crypto/sha512.clv:18)
+  checks      remaining      none
+  schedule    reordered      1 regions (5 items), validated
+function hwSha256BigSigma0  (lib/crypto/sha512.clv:19)
+  checks      remaining      none
+  schedule    reordered      1 regions (5 items), validated
+function hwSha256BigSigma1  (lib/crypto/sha512.clv:20)
+  checks      remaining      none
+  schedule    reordered      1 regions (5 items), validated
+function hwSha256SmallSigma0  (lib/crypto/sha512.clv:21)
+  checks      remaining      none
+  schedule    reordered      1 regions (5 items), validated
+function hwSha256SmallSigma1  (lib/crypto/sha512.clv:22)
+  checks      remaining      none
+  schedule    reordered      1 regions (5 items), validated
+function hwSha256Round  (lib/crypto/sha512.clv:26)
+  checks      remaining      none
+  schedule    reordered      4 regions (28 items), validated
+function sha256Rounds4  (lib/crypto/sha512.clv:44)
+  checks      remaining      none
+  schedule    reordered      17 regions (150 items), validated
+function sha256Sched4  (lib/crypto/sha512.clv:67)
+  checks      remaining      none
+  schedule    reordered      9 regions (83 items), validated
+function hwSha512Maj  (lib/crypto/sha512.clv:81)
+  checks      remaining      none
+  schedule    reordered      1 regions (5 items), validated
+function hwSha512BigSigma0  (lib/crypto/sha512.clv:82)
+  checks      remaining      none
+  schedule    reordered      1 regions (5 items), validated
+function hwSha512BigSigma1  (lib/crypto/sha512.clv:83)
+  checks      remaining      none
+  schedule    reordered      1 regions (5 items), validated
+function hwSha512SmallSigma0  (lib/crypto/sha512.clv:84)
+  checks      remaining      none
+  schedule    reordered      1 regions (5 items), validated
+function hwSha512SmallSigma1  (lib/crypto/sha512.clv:85)
+  checks      remaining      none
+  schedule    reordered      1 regions (5 items), validated
+function hwSha512Round  (lib/crypto/sha512.clv:88)
+  checks      remaining      none
+  schedule    reordered      4 regions (28 items), validated
+function sha512Rounds2  (lib/crypto/sha512.clv:107)
+  checks      remaining      none
+  schedule    reordered      9 regions (76 items), validated
+function sha512Sched2  (lib/crypto/sha512.clv:130)
+  checks      remaining      none
+  schedule    reordered      5 regions (43 items), validated

@@ -1,0 +1,49 @@
+// The base program of the hash invariance tests (SPEC-v3 §6.4); the other files here are
+// edits of it, and check.sh states which hashes each edit may change.
+
+const LIMIT: U64 = 1000u64
+
+data Point(val x: U64, val y: U64)
+
+enum Shape { Dot, Box(val w: U64, val h: U64) }
+
+fun area(shape: Shape): U64 = when (shape) {
+  is Shape.Dot -> 0u64
+  is Shape.Box -> shape.w * shape.h
+}
+
+fun clamp(value: U64): U64 {
+  val top = LIMIT
+  if (value > top) { return top }
+  value
+}
+
+fun norm1(q: Point): U64 = clamp(q.x + q.y)
+
+export fun boxArea(width: U64, height: U64): U64 = clamp(area(Shape.Box(width, height)))
+
+export fun manhattan(ax: U64, ay: U64, bx: U64, by: U64): U64 {
+  var deltaX = if (ax > bx) ax - bx else bx - ax
+  val deltaY = if (ay > by) ay - by else by - ay
+  deltaX = deltaX + 0u64
+  norm1(Point(deltaX, deltaY))
+}
+
+fun safeDiv(num: U64, den: U64): U64 requires den != 0u64 ensures result <= num = num / den
+
+export fun halve(a: U64): U64 = safeDiv(a, 2u64)
+
+export fun isEven(n: U32): Bool decreases (n) = if (n == 0u32) true else isOdd(n - 1u32)
+export fun isOdd(n: U32): Bool decreases (n) = if (n == 0u32) false else isEven(n - 1u32)
+
+fun <E> pick(flag: Bool, yes: E, no: E): E = if (flag) yes else no
+
+export fun pickU64(c: Bool, a: U64, b: U64): U64 = pick(c, a, b)
+
+export fun sumTo(n: U64): U64 {
+  var total = 0u64
+  for (k in 0u64 until n) { total = total +% k }
+  total
+}
+
+law clamp_le(w: U64): clamp(w) <= LIMIT

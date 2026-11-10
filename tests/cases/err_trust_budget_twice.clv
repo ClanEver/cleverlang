@@ -1,0 +1,5 @@
+// `@budget` is given at most once (SPEC-v3 §6.7)
+@budget(code = 1 KiB)
+@budget(code = 2 KiB)
+
+export fun one(): U64 = 1u64

@@ -1,0 +1,130 @@
+build      program                  sha256:023070869fb6352079c555eae9b5f5c22abb7ab5ca28f49547972b8b5f8bbc08  (Core hash of the program, SPEC-v3 §6.4; `clever hash` per definition)
+target     route                    c (native; C printed for the host's C compiler)
+proven     removed checks           2479 (overflow 1449, bounds 1030)
+checked    trap sites               5 (bounds 5)
+           scheduled order          106 regions reordered, each validated against the dependency table at compile time (SPEC-v2 §6)
+tested     passes                   Parser, Elab, Effects, Secrecy, Ownership, Moves, Lower, Optimize, Sched, Legalize, C printer (differential: interp, c, wasm, lean)
+assumed    host obligations         3 exports: valid, non-overlapping buffers; discard `&mut` memory (and the wasm instance) after a trap
+           intrinsics               4: the instruction computes its reference body (tests/hw)
+trusted    C compiler               the host's C compiler (identity left out: --no-env)
+           C semantics              signed conversion and `>>` are two's complement (clang)
+           CPU                      executes the instructions as documented
+
+function feFold  (lib/crypto/x25519.clv:25)
+  checks      remaining      none
+  schedule    reordered      1 regions (13 items), validated
+function feReduce  (lib/crypto/x25519.clv:35)
+  checks      remaining      none
+  schedule    reordered      2 regions (45 items), validated
+function feRow  (lib/crypto/x25519.clv:50)
+  checks      remaining      bounds 5
+              removed        overflow (linear (1 facts, certificate checked)) 21, bounds (linear (2 facts, certificate checked)) 10
+  schedule    reordered      1 regions (71 items), validated
+function feMul  (lib/crypto/x25519.clv:69)
+  checks      remaining      none
+              removed        overflow (range) 84, bounds (range) 60
+  schedule    reordered      7 regions (214 items), validated
+function feSq  (lib/crypto/x25519.clv:76)
+  checks      remaining      none
+  schedule    reordered      3 regions (153 items), validated
+function feAdd  (lib/crypto/x25519.clv:121)
+  checks      remaining      none
+  schedule    reordered      2 regions (27 items), validated
+function feSub  (lib/crypto/x25519.clv:133)
+  checks      remaining      none
+  schedule    reordered      1 regions (21 items), validated
+function feMul121666  (lib/crypto/x25519.clv:146)
+  checks      remaining      none
+  schedule    reordered      2 regions (35 items), validated
+function feFromBytes  (lib/crypto/x25519.clv:155)
+  checks      remaining      none
+  schedule    reordered      1 regions (9 items), validated
+function feCanon  (lib/crypto/x25519.clv:159)
+  checks      remaining      none
+  schedule    reordered      1 regions (27 items), validated
+function feToBytes  (lib/crypto/x25519.clv:181)
+  checks      remaining      none
+  schedule    reordered      2 regions (37 items), validated
+function Inv.updateDe  (lib/crypto/x25519.clv:2801)
+  checks      remaining      none
+  schedule    reordered      1 regions (215 items), validated
+function Inv.normalize  (lib/crypto/x25519.clv:2829)
+  checks      remaining      none
+  schedule    reordered      1 regions (88 items), validated
+function Inv.inv  (lib/crypto/x25519.clv:2855)
+  checks      remaining      none
+  schedule    reordered      12 regions (1502 items), validated
+function feInvert  (lib/crypto/x25519.clv:194)
+  checks      remaining      none
+  schedule    reordered      1 regions (27 items), validated
+function feSelect  (lib/crypto/x25519.clv:197)
+  checks      remaining      none
+  schedule    reordered      1 regions (16 items), validated
+function feDbl  (lib/crypto/x25519.clv:202)
+  checks      remaining      none
+              removed        overflow (range) 168, bounds (range) 120
+  schedule    reordered      1 regions (17 items), validated
+function x25519  (lib/crypto/x25519.clv:217)
+  checks      remaining      none
+              removed        overflow (range) 1176, bounds (range) 840
+  schedule    reordered      3 regions (123 items), validated
+function x25519_iter  (lib/crypto/x25519.clv:269)
+  checks      remaining      none
+  schedule    reordered      2 regions (38 items), validated
+function crypto::signed62  (lib/crypto/x25519.clv:2728)
+  checks      remaining      none
+  schedule    reordered      1 regions (27 items), validated
+function crypto::gcdSteps  (lib/crypto/x25519.clv:2743)
+  checks      remaining      none
+  schedule    reordered      1 regions (38 items), validated
+function crypto::gcdUpdateFg  (lib/crypto/x25519.clv:2774)
+  checks      remaining      none
+  schedule    reordered      1 regions (140 items), validated
+function hwSha256Maj  (lib/crypto/x25519.clv:18)
+  checks      remaining      none
+  schedule    reordered      1 regions (5 items), validated
+function hwSha256BigSigma0  (lib/crypto/x25519.clv:19)
+  checks      remaining      none
+  schedule    reordered      1 regions (5 items), validated
+function hwSha256BigSigma1  (lib/crypto/x25519.clv:20)
+  checks      remaining      none
+  schedule    reordered      1 regions (5 items), validated
+function hwSha256SmallSigma0  (lib/crypto/x25519.clv:21)
+  checks      remaining      none
+  schedule    reordered      1 regions (5 items), validated
+function hwSha256SmallSigma1  (lib/crypto/x25519.clv:22)
+  checks      remaining      none
+  schedule    reordered      1 regions (5 items), validated
+function hwSha256Round  (lib/crypto/x25519.clv:26)
+  checks      remaining      none
+  schedule    reordered      4 regions (28 items), validated
+function sha256Rounds4  (lib/crypto/x25519.clv:44)
+  checks      remaining      none
+  schedule    reordered      17 regions (150 items), validated
+function sha256Sched4  (lib/crypto/x25519.clv:67)
+  checks      remaining      none
+  schedule    reordered      9 regions (83 items), validated
+function hwSha512Maj  (lib/crypto/x25519.clv:81)
+  checks      remaining      none
+  schedule    reordered      1 regions (5 items), validated
+function hwSha512BigSigma0  (lib/crypto/x25519.clv:82)
+  checks      remaining      none
+  schedule    reordered      1 regions (5 items), validated
+function hwSha512BigSigma1  (lib/crypto/x25519.clv:83)
+  checks      remaining      none
+  schedule    reordered      1 regions (5 items), validated
+function hwSha512SmallSigma0  (lib/crypto/x25519.clv:84)
+  checks      remaining      none
+  schedule    reordered      1 regions (5 items), validated
+function hwSha512SmallSigma1  (lib/crypto/x25519.clv:85)
+  checks      remaining      none
+  schedule    reordered      1 regions (5 items), validated
+function hwSha512Round  (lib/crypto/x25519.clv:88)
+  checks      remaining      none
+  schedule    reordered      4 regions (28 items), validated
+function sha512Rounds2  (lib/crypto/x25519.clv:107)
+  checks      remaining      none
+  schedule    reordered      9 regions (76 items), validated
+function sha512Sched2  (lib/crypto/x25519.clv:130)
+  checks      remaining      none
+  schedule    reordered      5 regions (43 items), validated

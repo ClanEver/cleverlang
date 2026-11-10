@@ -1,0 +1,549 @@
+import Clever.Driver
+import Clever.Proof.Prove
+import Clever.Flow.NoAbort
+import Clever.Hash.Canon
+import Clever.Trust.Json
+import Clever.Trust.Legalize
+
+/-!
+# Clever.Trust.Report — the per-build trust report (SPEC-v3 §6.1)
+
+`clever trust F.clv [--target c|wasm|wasm-direct] [--use-proofs M] [--json] [--no-env]`,
+and the same report written by `clever c` / `clever wasm` with `--trust-report PATH`
+(JSON when `PATH` ends in `.json`).
+
+The report is a list of rows under the five headings of DESIGN §13 and SPEC-v1 §12:
+
+* `build` and `target`: the Core hash of the program (§6.4, `Hash.programHash`), the
+  compiler's identity, the route and the limits it was built with;
+* `proven`: laws whose manifest entry (`--use-proofs`) is for this code and checked
+  (statements about the model: no resource traps, program fragment opaque), checks the
+  optimizer removed by proof, `@noabort` obligations, Mono instances (whose `.mono`
+  theorems are checked with the model), legalization rewrites with a lemma;
+* `checked`: the trap sites left in the build, by reason; scheduled regions validated;
+* `tested`: the passes and printers the build used (differential testing, never proof),
+  legalization rewrites without a lemma, the heap runtime;
+* `assumed`: laws not proven, extern contracts, capability refinements, host
+  obligations of the exports, the `extern.*` axioms laws rest on, hardware intrinsics;
+* `trusted`: the trusted base, itemised with tool identities (Lean kernel and compiler,
+  the C compiler, wasm-ld, the runtimes, the CPU);
+* `size`: the code size of the linked output, when the command produced one.
+
+A row appears only when the build uses the component. The report is deterministic (no
+timestamps, everything sorted or in source order). Tool identities depend on the machine;
+`--no-env` leaves them out (the golden reports under `tests/trust/` use it), and leaves
+out the size, which depends on the C compiler.
+
+After the rows the text form keeps the per-function blocks of SPEC-v1 §12; `--json`
+gives every row with its items and the same blocks as objects.
+
+Owner: `trust`. The v1 report (`Proof.cmdTrust`) moved here.
+-/
+
+namespace Clever.Trust
+
+open Clever.Proof
+open Clever.Backend.LeanModel (modelParts)
+
+/-! ## Routes and builds -/
+
+/-- What a report is about: the native C route, the LLVM wasm route (the consensus route,
+SPEC-v3 §0.4) or the frozen direct wasm emitter. -/
+inductive Route where
+  | c | wasmC | wasmDirect
+  deriving BEq, Inhabited
+
+def Route.ofString? : String → Option Route
+  | "c" => some .c
+  | "wasm" | "wasm-c" => some .wasmC
+  | "wasm-direct" => some .wasmDirect
+  | _ => none
+
+def Route.name : Route → String
+  | .c => "c" | .wasmC => "wasm-c" | .wasmDirect => "wasm-direct"
+
+def Route.describe : Route → String
+  | .c => "c (native; C printed for the host's C compiler)"
+  | .wasmC => "wasm-c (consensus route, SPEC-v3 §0.4: wasm32 C linked by clang/LLVM)"
+  | .wasmDirect => "wasm-direct (the frozen reference emitter, SPEC-v3 §0.4)"
+
+/-- A build plus the module as it was before legalization (for the rewrite accounting of
+§6.2). -/
+structure Build where
+  built : Driver.Built
+  preLegal : Flow.Module
+
+/-- The build a route compiles: the same passes as `Driver.compileC`,
+`Driver.compileWasmC` and `Driver.compileWasm`, keeping what the report needs. -/
+def build (core : Core.Program) (r : Route) (optimize : Bool)
+    (proven : List (String × Nat × String)) (opts : Flow.Optimize.Options) :
+    Except String Build := do
+  match r with
+  | .c =>
+    let b ← Driver.buildFlow core .c optimize proven opts
+    pure { built := b, preLegal := b.module }
+  | .wasmDirect =>
+    let b ← Driver.buildFlow core .wasm optimize proven opts
+    pure { built := b, preLegal := b.module }
+  | .wasmC =>
+    -- `Driver.toFlowWasmC`, with the optimizer's log
+    let (m, notes) ← Flow.Lower.lowerProgramWith core (optimize && opts.on "expand") false
+      optimize (if optimize then proven else [])
+    let (m, elisions, linear) ← if optimize then Flow.Optimize.optimizeFull m false opts
+      else pure (m, [], {})
+    let pre := m
+    let m ← Flow.Legalize.legalizeWasmC m
+    let m ← if optimize then Flow.Optimize.cleanup m else pure m
+    pure { built := { module := m, notes, elisions, linear }, preLegal := pre }
+
+/-! ## Facts about a module -/
+
+partial def anyInst (p : Flow.Inst → Bool) (xs : List Flow.Inst) : Bool := xs.any fun i =>
+  p i || match i with
+    | .block _ b | .loop _ b => anyInst p b
+    | .ite _ t e => anyInst p t || anyInst p e
+    | _ => false
+
+def Flow.Module.anyInst (m : Flow.Module) (p : Flow.Inst → Bool) : Bool :=
+  m.funcs.any fun f => Clever.Trust.anyInst p f.body
+
+def usesHeap (m : Flow.Module) : Bool :=
+  Flow.Module.anyInst m fun | .halloc .. | .hfree .. => true | _ => false
+
+def usesPar (m : Flow.Module) : Bool :=
+  Flow.Module.anyInst m fun | .par .. => true | _ => false
+
+def reasonName : Flow.TrapReason → String
+  | .overflow => "overflow" | .divByZero => "div" | .outOfBounds => "bounds"
+  | .badShift => "shift" | .unreachable => "unreachable" | .contract => "precondition"
+  | .overlap => "overlap" | .measure => "measure" | .recMeasure => "recursion measure"
+  | .unwrap => "unwrap" | .outOfMemory => "out of memory"
+
+/-- `overflow 3, bounds 2` in first-occurrence order; `none` for nothing. -/
+def countBy (xs : List String) : String :=
+  let names := xs.eraseDups
+  if names.isEmpty then "none"
+  else ", ".intercalate (names.map fun n => s!"{n} {(xs.filter (· == n)).length}")
+
+def countJ (xs : List String) : J :=
+  .obj (xs.eraseDups.map fun n => (n, .num (xs.filter (· == n)).length))
+
+/-! ## Environment: tool identities -/
+
+/-- The identities that depend on the machine (`--no-env` leaves them out). -/
+structure Env where
+  compiler : String
+  /-- The C compiler: its `--version` line and the SHA-256 of its binary. -/
+  cc : Option (String × String × String) := none
+  /-- The linker clang runs for wasm32 (`-print-prog-name=wasm-ld`): its path and hash. -/
+  ld : Option (String × String) := none
+
+/-- SHA-256 of a file: `sha256sum` or `shasum -a 256` when present (fast), otherwise
+`Proof.Sha256` (the same function, slow on a compiler binary). -/
+def fileSha (path : String) : IO String := do
+  for (cmd, args) in [("sha256sum", #[path]), ("shasum", #["-a", "256", path])] do
+    try
+      let o ← IO.Process.output { cmd, args }
+      if o.exitCode == 0 then
+        let h := (o.stdout.splitOn " ").headD ""
+        if h.length == 64 then return h
+    catch _ => pure ()
+  return Sha256.hex (← IO.FS.readBinFile path)
+
+/-- The resolved path of a command on `PATH`. -/
+def which (cmd : String) : IO (Option String) := do
+  try
+    let o ← IO.Process.output { cmd := "sh", args := #["-c", s!"command -v \"$0\"", cmd] }
+    let p := o.stdout.trimAscii.toString
+    if o.exitCode != 0 || p.isEmpty then return none
+    let r ← IO.FS.realPath p
+    return some r.toString
+  catch _ => return none
+
+/-- `clang version 21.0.0 ...`: the first line of `cc --version`, and its binary's hash. -/
+def ccIdentity (cc : String) : IO (Option (String × String × String)) := do
+  try
+    let path ← match ← which cc with
+      | some p => pure p
+      | none => return none
+    let o ← IO.Process.output { cmd := path, args := #["--version"] }
+    let line := ((o.stdout.splitOn "\n").headD "").trimAscii.toString
+    return some (cc, line, ← fileSha path)
+  catch _ => return none
+
+/-- The `wasm-ld` that `cc` runs, and its hash. -/
+def ldIdentity (cc : String) : IO (Option (String × String)) := do
+  try
+    let o ← IO.Process.output { cmd := cc, args := #["-print-prog-name=wasm-ld"] }
+    let p := o.stdout.trimAscii.toString
+    if o.exitCode != 0 || p.isEmpty then return none
+    let some path ← which p | return none
+    return some (path, ← fileSha path)
+  catch _ => return none
+
+def envOf (cc : String) (wasm : Bool) : IO Env := do
+  let app ← IO.appPath
+  pure { compiler := ← fileSha app.toString, cc := ← ccIdentity cc,
+         ld := ← if wasm then ldIdentity cc else pure none }
+
+/-! ## Wasm code size -/
+
+def readLeb (b : ByteArray) (i : Nat) : Nat × Nat := Id.run do
+  let mut n := 0
+  let mut sh := 0
+  let mut j := i
+  while j < b.size do
+    let x := b.get! j
+    n := n + (x.toNat % 128) * 2 ^ sh
+    sh := sh + 7
+    j := j + 1
+    if x < 128 then break
+  return (n, j)
+
+/-- Bytes of the code section (id 10) of a wasm binary. -/
+def wasmCodeSize (b : ByteArray) : Option Nat := Id.run do
+  if b.size < 8 then return none
+  let mut i := 8
+  while i < b.size do
+    let id := b.get! i
+    let (len, j) := readLeb b (i + 1)
+    if id == 10 then return some len
+    i := j + len
+  return none
+
+/-! ## The report -/
+
+structure Row where
+  sec   : String
+  label : String
+  text  : String
+  items : List J := []
+
+structure Input where
+  file      : String
+  core      : Core.Program
+  route     : Route
+  build     : Build
+  /-- The `--use-proofs` manifest: its path and its text. -/
+  manifest  : Option (String × String) := none
+  env       : Option Env := none
+  optimize  : Bool := true
+  /-- Code size of the linked output, when the command produced one. -/
+  size      : Option (String × Nat) := none
+
+/-- `"axioms": ["a", "b"]` of a manifest line. -/
+def axiomsOfLine (l : String) : List String :=
+  match l.splitOn "\"axioms\": [" with
+  | _ :: rest :: _ =>
+    (((rest.splitOn "]").headD "").splitOn ",").filterMap fun s =>
+      let t := (s.trimAscii.toString.replace "\"" "")
+      if t.isEmpty then none else some t
+  | _ => []
+
+/-- Each law of the program with its status from the manifest: `proven`, `proven
+(assuming ..)`, `proven-native`, `unproven`, `failed`, `stale` (the entry is for other
+code), `missing` (no entry) or `not checked` (no manifest); and the axioms it uses. -/
+def lawStatuses (core : Core.Program) (manifest : Option (String × String)) :
+    List (String × String × List String) :=
+  match modelParts core Proof.modelName with
+  | .error _ => []
+  | .ok parts =>
+    match manifest with
+    | none => parts.laws.map fun l => (l.name, "not checked", [])
+    | some (_, text) =>
+      let (ver, entries) := parseManifest text
+      let lines := text.splitOn "\n"
+      (keys ver parts).map fun k =>
+        match entries.find? (·.name == k.law.name) with
+        | none => (k.law.name, "missing", [])
+        | some e =>
+          if e.key != k.key then (k.law.name, "stale", [])
+          else
+            let axs := ((lines.find? fun l => fieldOf l "name" == some k.law.name).map
+              axiomsOfLine).getD []
+            (k.law.name, e.status, axs)
+
+def isProven (st : String) : Bool :=
+  st == "proven" || st == "proven-native" || st.startsWith "proven (assuming"
+
+/-- Does Flow code use a signed op (SPEC-v2 §2.4)? Its C relies on clang's two's-complement
+conversions and arithmetic `>>`. -/
+partial def usesSigned (xs : List Flow.Inst) : Bool := xs.any fun
+  | .bin _ op _ _ _ => op.isSigned
+  | .sext .. => true
+  | .block _ b | .loop _ b => usesSigned b
+  | .ite _ t e => usesSigned t || usesSigned e
+  | _ => false
+
+def mib (n : Nat) : String :=
+  if n % (1024 * 1024) == 0 then s!"{n / (1024 * 1024)} MiB"
+  else if n % 1024 == 0 then s!"{n / 1024} KiB" else s!"{n} B"
+
+/-- The per-function blocks of SPEC-v1 §12: text lines and JSON objects. -/
+def functionBlocks (i : Input) (statuses : List (String × String × List String)) :
+    List String × List J := Id.run do
+  let core := i.core
+  let built := i.build.built
+  let mut lines : List String := []
+  let mut js : List J := []
+  for f in core.funcs do
+    -- a function with `requires` is the wrapper `f` and the body `f$impl`
+    let mine (g : String) := g == f.name || g == Core.implName f.name
+    let flows := built.module.funcs.filter (mine ·.name)
+    let remaining := flows.flatMap fun g => (Flow.Optimize.trapSites g.body).map reasonName
+    let removed := built.elisions.filter (mine ·.func)
+    let checksOut := removed.filter (·.reason != .contract)
+    let discharged := removed.filter (·.reason == .contract)
+    let assumed := ((built.notes.assumed.filter (mine ·.1)).map (·.2)).eraseDups
+    let notUsed := built.notes.notUsed.filter fun (l, _) =>
+      (List.range f.ensures.length).any fun k => l == Core.ensuresName f.name k
+    let sched := built.sched.filter fun l => mine l.func && l.regions + l.skipped > 0
+    if f.ensures.isEmpty && remaining.isEmpty && removed.isEmpty && assumed.isEmpty &&
+      sched.isEmpty then continue
+    lines := lines ++ [s!"function {f.name}  ({i.file}:{f.pos.line})"]
+    let mut lawsJ : List J := []
+    for (e, k) in f.ensures.zipIdx do
+      let name := Core.ensuresName f.name k
+      let st := ((statuses.find? (·.1 == name)).map (·.2.1)).getD "not checked"
+      lines := lines ++ [s!"  laws        {name}  {st}  ({e.text})"]
+      lawsJ := lawsJ ++ [.obj [("name", .str name), ("status", .str st), ("text", .str e.text)]]
+    lines := lines ++ [s!"  checks      remaining      {countBy remaining}"]
+    unless checksOut.isEmpty do
+      lines := lines ++
+        [s!"              removed        {countBy (checksOut.map fun e => s!"{reasonName e.reason} ({e.by_})")}"]
+    unless discharged.isEmpty do
+      lines := lines ++
+        [s!"  preconds    discharged     {countBy (discharged.map fun e => s!"by {e.by_}")}"]
+    unless assumed.isEmpty do
+      lines := lines ++ [s!"  assumptions emitted        {"; ".intercalate assumed}"]
+    for (l, why) in notUsed do
+      lines := lines ++ [s!"              not used       {l}  proven, not used: {why}"]
+    for l in sched do
+      lines := lines ++ [s!"  schedule    reordered      {l.regions} regions ({l.items} items), validated" ++
+        (if l.skipped > 0 then s!"; {l.skipped} over {Flow.Sched.maxRegion} items left as written" else "")]
+    js := js ++ [.obj [
+      ("name", .str f.name), ("line", .num f.pos.line), ("laws", .arr lawsJ),
+      ("remaining", countJ remaining),
+      ("removed", .arr (checksOut.map fun e =>
+        .obj [("reason", .str (reasonName e.reason)), ("by", .str e.by_)])),
+      ("discharged", .arr (discharged.map fun e => .str e.by_)),
+      ("assumptions", .arr (assumed.map .str)),
+      ("notUsed", .arr (notUsed.map fun (l, why) => .obj [("law", .str l), ("why", .str why)])),
+      ("scheduled", .arr (sched.map fun l =>
+        .obj [("regions", .num l.regions), ("items", .num l.items), ("skipped", .num l.skipped)]))]]
+  return (lines, js)
+
+/-- The rows of the report. -/
+def rows (i : Input) (statuses : List (String × String × List String)) : List Row := Id.run do
+  let core := i.core
+  let built := i.build.built
+  let m := built.module
+  let heap := usesHeap m
+  let par := usesPar m
+  let mut rs : List Row := []
+  let add (r : Row) (rs : List Row) : List Row := rs ++ [r]
+  -- build and target
+  let hashes := Hash.hashProgram core
+  rs := add { sec := "build", label := "program", text := s!"sha256:{Hash.programHash hashes}  (Core hash of the program, SPEC-v3 §6.4; `clever hash` per definition)",
+              items := [.obj [("hash", .str (Hash.programHash hashes)), ("definitions", .num hashes.length)]] } rs
+  if let some e := i.env then
+    rs := add { sec := "build", label := "compiler", text := s!"sha256:{e.compiler}",
+                items := [.str e.compiler] } rs
+  rs := add { sec := "target", label := "route", text := i.route.describe,
+              items := [.str i.route.name] } rs
+  if heap then
+    rs := add { sec := "target", label := "limits", text := s!"heap {mib m.limits.heap} (SPEC-v3 §2.5)",
+                items := [.obj [("heap", .num m.limits.heap)]] } rs
+  -- proven
+  let proven := statuses.filter (isProven ·.2.1)
+  let monoProven := statuses.any fun (_, st, _) => st != "stale" && st != "missing" && st != "not checked"
+  unless proven.isEmpty do
+    let ext := proven.filter (·.2.1.startsWith "proven (assuming")
+    let native := proven.filter (·.2.1 == "proven-native")
+    rs := add { sec := "proven", label := "laws",
+                text := s!"{proven.length} (of which {ext.length} assuming extern axioms, {native.length} native); statements about the model: no resource traps, program fragment opaque",
+                items := proven.map fun (n, st, axs) =>
+                  .obj [("name", .str n), ("status", .str st), ("axioms", .arr (axs.map .str)),
+                        ("about", .str "model")] } rs
+  let checksOut := built.elisions.filter (·.reason != .contract)
+  unless checksOut.isEmpty do
+    rs := add { sec := "proven", label := "removed checks",
+                text := s!"{checksOut.length} ({countBy (checksOut.map (reasonName ·.reason))})",
+                items := checksOut.map fun e =>
+                  .obj [("function", .str e.func), ("reason", .str (reasonName e.reason)), ("by", .str e.by_)] } rs
+  let discharged := built.elisions.filter (·.reason == .contract)
+  unless discharged.isEmpty do
+    rs := add { sec := "proven", label := "preconditions",
+                text := s!"{discharged.length} discharged at the call site",
+                items := discharged.map fun e => .obj [("function", .str e.func), ("by", .str e.by_)] } rs
+  let (naLines, _) := Flow.NoAbort.report core m
+  let naFailed := naLines.filter fun l => (l.splitOn "FAILED").length > 1
+  let naProven := naLines.filter fun l => (l.splitOn "FAILED").length == 1
+  unless naProven.isEmpty do
+    let strict := naProven.filter fun l => (l.splitOn ": noabort: proven").length > 1
+    rs := add { sec := "proven", label := "noabort",
+                text := s!"{naProven.length} (excluding resource, boundary and host traps; strict {strict.length})",
+                items := naProven.map fun l => .str ((l.drop 12).toString) } rs
+  let insts := core.funcs.filter (·.instOf.isSome)
+  if !insts.isEmpty && monoProven then
+    rs := add { sec := "proven", label := "mono instances",
+                text := s!"{insts.length} (`.mono` theorems checked with the model by `clever prove`)",
+                items := insts.map fun f => .str f.name } rs
+  let leg := match i.route with
+    | .c => []
+    | .wasmC => Legalize.uses false i.build.preLegal
+    | .wasmDirect => Legalize.uses true i.build.preLegal
+  let withLemma := leg.filter (·.lemma.isSome)
+  unless withLemma.isEmpty do
+    rs := add { sec := "proven", label := "legalization",
+                text := s!"{withLemma.length} rewrites with a lemma: {", ".intercalate (withLemma.map (·.rewrite))} (the algorithm; its emission as Flow is tested)",
+                items := withLemma.map fun u => .obj [("rewrite", .str u.rewrite), ("lemma", .str (u.lemma.getD "")),
+                  ("uses", .num u.uses)] } rs
+  -- failed obligations
+  let failedLaws := statuses.filter (·.2.1 == "failed")
+  unless failedLaws.isEmpty do
+    rs := add { sec := "failed", label := "laws", text := s!"{failedLaws.length}",
+                items := failedLaws.map fun (n, _, _) => .str n } rs
+  unless naFailed.isEmpty do
+    rs := add { sec := "failed", label := "noabort", text := s!"{naFailed.length}",
+                items := naFailed.map fun l => .str ((l.drop 12).toString) } rs
+  -- checked
+  let sites := m.funcs.flatMap fun f => (Flow.Optimize.trapSites f.body).map reasonName
+  rs := add { sec := "checked", label := "trap sites",
+              text := if sites.isEmpty then "0" else s!"{sites.length} ({countBy sites})",
+              items := [countJ sites] } rs
+  let sched := built.sched.filter (·.regions > 0)
+  unless sched.isEmpty do
+    rs := add { sec := "checked", label := "scheduled order",
+                text := s!"{(sched.map (·.regions)).sum} regions reordered, each validated against the dependency table at compile time (SPEC-v2 §6)",
+                items := sched.map fun l => .obj [("function", .str l.func), ("regions", .num l.regions)] } rs
+  -- tested
+  let passes := ["Parser", "Elab"] ++ (if core.caps.isEmpty then [] else ["Caps"]) ++
+    ["Effects", "Secrecy"] ++ (if par then ["ParOutline"] else []) ++
+    ["Ownership", "Moves"] ++ (if insts.isEmpty then [] else ["Mono"]) ++ ["Lower"] ++
+    (if i.optimize then ["Optimize"] else []) ++
+    (if built.sched.isEmpty then [] else ["Sched"]) ++ ["Legalize"] ++
+    [match i.route with
+     | .c => "C printer" | .wasmC => "C printer (wasm32)" | .wasmDirect => "wasm emitter"]
+  rs := add { sec := "tested", label := "passes",
+              text := ", ".intercalate passes ++ " (differential: interp, c, wasm, lean)",
+              items := passes.map .str } rs
+  unless proven.isEmpty && !monoProven do
+    rs := add { sec := "tested", label := "LeanModel printer",
+                text := "links \"proven about the model\" to the code (the model runs every test call)" } rs
+  let noLemma := leg.filter (·.lemma.isNone)
+  unless noLemma.isEmpty do
+    rs := add { sec := "tested", label := "legalization",
+                text := s!"{noLemma.length} rewrites without a lemma: {", ".intercalate (noLemma.map (·.rewrite))}",
+                items := noLemma.map fun u => .obj [("rewrite", .str u.rewrite), ("uses", .num u.uses)] } rs
+  if heap then
+    rs := add { sec := "tested", label := "heap runtime",
+                text := "refines the model (Flow helpers and allocator; differential and sanitizer builds)" } rs
+  -- assumed
+  let notProven := statuses.filter fun (_, st, _) => !isProven st && st != "failed"
+  unless notProven.isEmpty do
+    rs := add { sec := "assumed", label := "laws",
+                text := s!"{notProven.length} not proven ({countBy (notProven.map (·.2.1))})",
+                items := notProven.map fun (n, st, _) => .obj [("name", .str n), ("status", .str st)] } rs
+  if !insts.isEmpty && !monoProven then
+    rs := add { sec := "assumed", label := "mono instances",
+                text := s!"{insts.length} (`.mono` theorems not checked: no manifest for this code)",
+                items := insts.map fun f => .str f.name } rs
+  let externs := core.funcs.filter (·.isExtern)
+  unless externs.isEmpty do
+    rs := add { sec := "assumed", label := "extern contracts",
+                text := s!"{externs.length}: " ++ ", ".intercalate (externs.map fun f =>
+                  f.name ++ (match f.models with | some g => s!" models {g}" | none => "")),
+                items := externs.map fun f => .obj [("name", .str f.name), ("pure", .bool f.isPure),
+                  ("models", match f.models with | some g => .str g | none => .null),
+                  ("requires", .arr (f.requires.map (.str ·.text))),
+                  ("ensures", .arr (f.ensures.map (.str ·.text)))] } rs
+  unless core.caps.isEmpty do
+    rs := add { sec := "assumed", label := "capability refinements",
+                text := s!"{core.caps.length}: " ++ ", ".intercalate (core.caps.map fun (c, mm) => s!"{c} ⊑ {mm}"),
+                items := core.caps.map fun (c, mm) => .obj [("class", .str c), ("model", .str mm)] } rs
+  let hosts := core.funcs.filter fun f => f.isExport && f.params.any (·.mode != .own)
+  unless hosts.isEmpty do
+    rs := add { sec := "assumed", label := "host obligations",
+                text := s!"{hosts.length} exports: valid, non-overlapping buffers; discard `&mut` memory (and the wasm instance) after a trap",
+                items := hosts.map fun f => .str f.name } rs
+  let axs := (statuses.flatMap (·.2.2)).filter isExternAxiom |>.eraseDups
+  unless axs.isEmpty do
+    rs := add { sec := "assumed", label := "axioms",
+                text := s!"{axs.length}: " ++ ", ".intercalate axs, items := axs.map .str } rs
+  if i.route == .c then
+    let hw := core.funcs.filterMap fun f => f.hw.bind Prim.Hw.find?
+    unless hw.isEmpty do
+      rs := add { sec := "assumed", label := "intrinsics",
+                  text := s!"{hw.length}: the instruction computes its reference body (tests/hw)",
+                  items := hw.map fun h => .str (Prim.Hw.trustLine h) } rs
+  -- trusted
+  let mut tr : List (String × String) := []
+  unless proven.isEmpty && !monoProven do
+    tr := tr ++ [("Lean kernel", "checks every proof listed as proven")]
+  let nativeLaws := proven.filter (·.2.1 == "proven-native")
+  unless nativeLaws.isEmpty do
+    tr := tr ++ [("Lean compiler", s!"bv_decide native: {nativeLaws.length} laws")]
+  match i.route with
+  | .c =>
+    let ccText := match i.env.bind (·.cc) with
+      | some (cc, ver, h) => s!"{cc}: {ver} sha256:{h} (as found when the report was written)"
+      | none => "the host's C compiler (identity left out: --no-env)"
+    tr := tr ++ [("C compiler", ccText)]
+    if m.funcs.any (usesSigned ·.body) then
+      tr := tr ++ [("C semantics", "signed conversion and `>>` are two's complement (clang)")]
+  | .wasmC =>
+    let ccText := match i.env.bind (·.cc) with
+      | some (cc, ver, h) => s!"{cc}: {ver} sha256:{h}"
+      | none => "clang/LLVM with the wasm32 target (identity left out: --no-env)"
+    let ldText := match i.env.bind (·.ld) with
+      | some (p, h) => s!"{p} sha256:{h}"
+      | none => "the linker clang runs (identity left out: --no-env)"
+    tr := tr ++ [("clang/LLVM", ccText ++ " (not validated: SPEC-v3 §6.8)"), ("wasm-ld", ldText)]
+  | .wasmDirect => pure ()
+  let runtimes := (if heap then ["clever_heap.h"] else []) ++ (if par then ["clever_rt.c"] else [])
+  unless runtimes.isEmpty do
+    tr := tr ++ [("runtimes", ", ".intercalate runtimes)]
+  if heap && i.route == .c then tr := tr ++ [("libc", "calloc and free")]
+  if i.route != .c then
+    tr := tr ++ [("wasm engine", "the host engine runs the module as the wasm specification says")]
+  tr := tr ++ [("CPU", "executes the instructions as documented")]
+  for (l, t) in tr do
+    rs := add { sec := "trusted", label := l, text := t } rs
+  -- size
+  if let some b := core.codeBudget then
+    rs := add { sec := "size", label := "budget", text := s!"{b} B (@budget; checked by `clever c|wasm -o`)",
+                items := [.num b] } rs
+  if let some (what, n) := i.size then
+    rs := add { sec := "size", label := what, text := s!"{n} B", items := [.num n] } rs
+  if let some (p, _) := i.manifest then
+    rs := add { sec := "manifest", label := "proofs", text := s!"{p} (not re-verified: `clever prove --verify {p}`)" } rs
+  return rs
+
+def renderText (rs : List Row) (blocks : List String) : String := Id.run do
+  let pad (s : String) (n : Nat) : String := s ++ String.ofList (List.replicate (n - s.length) ' ')
+  let mut out := ""
+  let mut last := ""
+  for r in rs do
+    let sec := if r.sec == last then "" else r.sec
+    last := r.sec
+    out := out ++ pad sec 11 ++ pad r.label 24 ++ " " ++ r.text ++ "\n"
+  unless blocks.isEmpty do
+    out := out ++ "\n" ++ "\n".intercalate blocks ++ "\n"
+  return out
+
+def renderJson (i : Input) (rs : List Row) (blocks : List J) : String :=
+  (J.obj [
+    ("version", .num 3), ("file", .str i.file), ("target", .str i.route.name),
+    ("rows", .arr (rs.map fun r => .obj [("section", .str r.sec), ("label", .str r.label),
+      ("text", .str r.text), ("items", .arr r.items)])),
+    ("functions", .arr blocks)]).render ++ "\n"
+
+/-- The report as text, or as JSON. -/
+def report (i : Input) (json : Bool) : String :=
+  let st := lawStatuses i.core i.manifest
+  let rs := rows i st
+  let (lines, js) := functionBlocks i st
+  if json then renderJson i rs js else renderText rs lines
+
+end Clever.Trust

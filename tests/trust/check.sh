@@ -1,0 +1,103 @@
+#!/usr/bin/env bash
+# SPEC-v3 §6 (stream `trust`): the trust report, content hashes, legalization lemmas.
+#
+# * Golden trust reports (tests/trust/golden/): for every lib/crypto program the report
+#   `clever c` and `clever wasm` write with `--trust-report R --no-env`, and the text and
+#   JSON reports of examples/goldilocks_contracts.clv and tests/cases/eff_stf.clv built
+#   with the manifest `clever prove` writes for them. The goldens are produced by Clever,
+#   so they are regression tests, reviewed by hand when they change (§6.9), not oracles:
+#   after a deliberate change run `tests/trust/check.sh --update` and read the diff.
+# * Environment rows (no --no-env): the compiler hash is the SHA-256 of the binary
+#   (`sha256sum`/`shasum`), and the wasm `size` row equals the code section that
+#   tests/trust/wasm_code_size.py reads from the linked module.
+# * Every lemma Clever/Trust/Legalize.lean names exists in Clever/Flow/LegalizeProofs.lean.
+# * Hash invariance: tests/trust/hash/check.sh.
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+CLEVER=${CLEVER:-.lake/build/bin/clever}
+OUT=out/trust
+mkdir -p "$OUT"
+update=0; [[ "${1:-}" == --update ]] && update=1
+bad=0
+golden() {  # golden <name> <file produced>
+  local want=tests/trust/golden/$1
+  if [[ $update == 1 ]]; then cp "$2" "$want"; return; fi
+  if [[ ! -f $want ]]; then echo "missing golden $want (tests/trust/check.sh --update)"; bad=1; return; fi
+  if ! diff -u "$want" "$2" > "$OUT/$1.diff"; then
+    echo "trust report differs from $want:"; head -n 40 "$OUT/$1.diff"; bad=1
+  fi
+}
+n=0
+for src in lib/crypto/*.clv; do
+  name=$(basename "$src" .clv)
+  "$CLEVER" c "$src" -o "$OUT/$name.c" --trust-report "$OUT/$name.c.txt" --no-env
+  golden "$name.c.txt" "$OUT/$name.c.txt"
+  "$CLEVER" wasm "$src" -o "$OUT/$name.wasm" --trust-report "$OUT/$name.wasm.txt" --no-env 2> "$OUT/$name.wasm.log"
+  golden "$name.wasm.txt" "$OUT/$name.wasm.txt"
+  n=$((n + 2))
+done
+for src in examples/goldilocks_contracts.clv tests/cases/eff_stf.clv; do
+  name=$(basename "$src" .clv)
+  "$CLEVER" prove "$src" -o "$OUT/$name.proofs.json" --cache "$OUT/cache" > "$OUT/$name.prove.log" 2>&1 \
+    || { echo "clever prove $src failed (log: $OUT/$name.prove.log)"; bad=1; continue; }
+  "$CLEVER" trust "$src" --use-proofs "$OUT/$name.proofs.json" --no-env > "$OUT/$name.trust.txt"
+  # the manifest path is in the report; make it independent of $OUT
+  sed -i.bak "s#$OUT/#OUT/#g" "$OUT/$name.trust.txt"
+  golden "$name.trust.txt" "$OUT/$name.trust.txt"
+  "$CLEVER" trust "$src" --use-proofs "$OUT/$name.proofs.json" --no-env --json --target wasm > "$OUT/$name.trust.json"
+  sed -i.bak "s#$OUT/#OUT/#g" "$OUT/$name.trust.json"
+  golden "$name.trust.json" "$OUT/$name.trust.json"
+  n=$((n + 2))
+done
+# programs without laws to prove: Mono instances (poly), externs with models (effects)
+for src in tests/cases/poly_generic_fun.clv tests/cases/eff_extern_models.clv tests/cases/adt_result.clv; do
+  name=$(basename "$src" .clv)
+  "$CLEVER" trust "$src" --no-env > "$OUT/$name.trust.txt"
+  golden "$name.trust.txt" "$OUT/$name.trust.txt"
+  n=$((n + 1))
+done
+[[ $update == 1 ]] && { echo "updated $n golden reports"; exit 0; }
+echo "golden trust reports: $n compared"
+
+# environment rows
+"$CLEVER" wasm lib/crypto/sha256.clv -o "$OUT/env.wasm" --trust-report "$OUT/env.txt" 2> "$OUT/env.log"
+want_size=$(python3 tests/trust/wasm_code_size.py "$OUT/env.wasm")
+grep -q "^size  *wasm code section  *$want_size B$" "$OUT/env.txt" \
+  || { echo "size row: expected $want_size B (tests/trust/wasm_code_size.py)"; grep '^size' "$OUT/env.txt" || true; bad=1; }
+if command -v sha256sum >/dev/null; then h=$(sha256sum "$CLEVER" | cut -d' ' -f1)
+else h=$(shasum -a 256 "$CLEVER" | cut -d' ' -f1); fi
+grep -q "compiler  *sha256:$h\$" "$OUT/env.txt" \
+  || { echo "compiler row: expected sha256:$h"; bad=1; }
+grep -q "clang/LLVM .*sha256:[0-9a-f]\{64\}" "$OUT/env.txt" \
+  || { echo "clang/LLVM row without an identity"; bad=1; }
+echo "environment rows: size, compiler and clang identities checked"
+
+# every named lemma exists (and is a theorem of the audited namespace)
+{ echo "import Clever.Flow.LegalizeProofs"
+  grep -o 'some "Legalize.Proofs\.[A-Za-z0-9_]*"' Clever/Trust/Legalize.lean | sort -u \
+    | sed -E 's/some "(.*)"/#check @Clever.Flow.\1/'; } > "$OUT/lemmas.lean"
+lake env lean "$OUT/lemmas.lean" > "$OUT/lemmas.log" 2>&1 \
+  || { echo "a lemma named by Clever/Trust/Legalize.lean does not exist:"; cat "$OUT/lemmas.log"; bad=1; }
+echo "legalization lemmas: $(grep -c '^#check' "$OUT/lemmas.lean") names resolved"
+
+# @budget (SPEC-v3 §6.7): over budget fails, within budget passes, on c and wasm; the
+# measured wasm size is the code section tests/trust/wasm_code_size.py reads
+for t in c wasm; do
+  ext=$t; [[ $t == wasm ]] && ext=wasm
+  set +e
+  "$CLEVER" $t tests/trust/budget/small.clv -o "$OUT/budget_small.$ext" > /dev/null 2> "$OUT/budget_small.$t.log"
+  c1=$?
+  "$CLEVER" $t tests/trust/budget/ample.clv -o "$OUT/budget_ample.$ext" > /dev/null 2> "$OUT/budget_ample.$t.log"
+  c2=$?
+  set -e
+  [[ $c1 == 1 ]] && grep -q "exceeds the budget of 16 B" "$OUT/budget_small.$t.log" \
+    || { echo "@budget on $t: an over-budget build must fail (exit $c1)"; cat "$OUT/budget_small.$t.log"; bad=1; }
+  [[ $c2 == 0 ]] || { echo "@budget on $t: a build within budget must pass (exit $c2)"; cat "$OUT/budget_ample.$t.log"; bad=1; }
+done
+want_size=$(python3 tests/trust/wasm_code_size.py "$OUT/budget_ample.wasm")
+grep -q "^code size $want_size B (wasm code section)" "$OUT/budget_ample.wasm.log" \
+  || { echo "@budget: measured wasm size differs from $want_size B"; bad=1; }
+echo "budget: enforced on c and wasm"
+
+tests/trust/hash/check.sh || bad=1
+exit $bad

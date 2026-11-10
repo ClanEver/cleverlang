@@ -294,8 +294,8 @@ def lexAttr (s : LState) : Except String LState :=
   else
     let j := wordEnd src a
     let name := sliceStr src a j
-    -- `@limits(heap = 64 MiB)` (SPEC-v3 §2.1): its arguments are ordinary tokens
-    if name == "limits" then .ok ((s.advTo j).push (.attr name none) p) else
+    -- `@limits(heap = 64 MiB)` (SPEC-v3 §2.1), `@budget(code = 200 KiB)` (§6.7): ordinary tokens
+    if name == "limits" || name == "budget" then .ok ((s.advTo j).push (.attr name none) p) else
     if src[j]? == some '(' then
       -- `@name(word)` (`@noabort(strict)`, SPEC-v3 §4.3): the argument is the bare word
       if ((src[j + 1]?).map isIdentStart).getD false then
