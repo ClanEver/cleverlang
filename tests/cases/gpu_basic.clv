@@ -1,0 +1,77 @@
+// par(gpu) for (SPEC-v1 §10.5): the simplest kernels. On every target but `clever metal`
+// the loop is the sequential chunk loop; tests/metal/run.sh runs the same calls on the GPU.
+
+const P: U64 = 0xFFFF_FFFF_0000_0001
+
+fun reduce128(lo: U64, hi: U64): U64 {
+  val hiHi = hi >> 32
+  val hiLo = hi & 0xFFFF_FFFF
+  var t0 = lo -% hiHi
+  if (lo < hiHi) { t0 = t0 -% 0xFFFF_FFFF }
+  val t1 = hiLo *% 0xFFFF_FFFF
+  var r = t0 +% t1
+  if (r < t1) { r = r +% 0xFFFF_FFFF }
+  if (r >= P) { r - P } else { r }
+}
+
+fun mul(a: U64, b: U64): U64 = reduce128(a *% b, mulHi(a, b))
+
+// one writable source: square every element in place
+export fun squares(buf: &mut Slice<U64>) {
+  par(gpu) for (i, c in buf.chunksExact(1)) { c[0] = mul(c[0], c[0]) }
+}
+
+// two sources, the index and a captured parameter
+export fun pairs(out: &mut Slice<U64>, a: &Slice<U64>, k: U64) {
+  par(gpu) for (i, o in out.chunksExact(1), x in a.chunksExact(2)) {
+    o[0] = mul(x[0], x[1]) +% i *% k
+  }
+}
+
+// three sources of different element types, chunks wider than one element
+export fun mix(out: &mut Slice<U32>, a: &Slice<U16>, b: &Bytes) {
+  par(gpu) for (i, o in out.chunksExact(2), x in a.chunksExact(2), y in b.chunksExact(3)) {
+    o[0] = x[0].toU32() * 3 + y[0].toU32()
+    o[1] = (x[1].toU32() << 8) | (y[1].toU32() ^ y[2].toU32())
+  }
+}
+
+// captures of every scalar type, and a value computed before the loop
+export fun captures(out: &mut Slice<U64>, f: Bool, a: U8, b: U16, c: U32, d: U64) {
+  val e = d / 3 + 1
+  par(gpu) for (i, o in out.chunksExact(1)) {
+    val base = a.toU64() + (b.toU64() << 8) + (c.toU64() << 24) + e
+    o[0] = if (f) { base +% i } else { base -% i }
+  }
+}
+
+// an array as the source, a result computed after the launch
+export fun localSource(seed: U64): U64 {
+  var t: Array<U64, 6> = [0; 6]
+  par(gpu) for (i, c in t.chunksExact(2)) {
+    c[0] = seed +% i
+    c[1] = mul(seed, i + 2)
+  }
+  var acc = 0u64
+  for (j in 0u32 until 6u32) { acc = acc ^ t[j] }
+  acc
+}
+
+// two launches in one function, the second reads what the first wrote
+export fun twice(buf: &mut Slice<U64>, tmp: &mut Slice<U64>) {
+  par(gpu) for (i, t in tmp.chunksExact(1), b in buf.chunksExact(1)) { t[0] = b[0] +% 1 }
+  par(gpu) for (i, b in buf.chunksExact(1), t in tmp.chunksExact(1)) { b[0] = mul(t[0], t[0]) }
+}
+
+// a launch per iteration of an outer loop, in a function that is not exported
+fun rounds(buf: &mut Slice<U64>, n: U32) {
+  for (r in 0u32 until n) {
+    par(gpu) for (i, c in buf.chunksExact(1)) { c[0] = mul(c[0], c[0] +% r.toU64()) }
+  }
+}
+export fun iterate(buf: &mut Slice<U64>, n: U32) { rounds(buf, n) }
+
+// unequal counts trap before anything runs
+export fun unequal(out: &mut Slice<U64>, a: &Slice<U64>) {
+  par(gpu) for (i, o in out.chunksExact(1), x in a.chunksExact(2)) { o[0] = x[0] }
+}

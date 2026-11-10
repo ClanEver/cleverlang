@@ -1,0 +1,49 @@
+// par(gpu) for (SPEC-v1 §10.5): U128 in kernels. MSL has no 128-bit integer; the kernel
+// goes through the wasm legalization, which splits U128 into two 64-bit halves.
+
+fun lo(x: U128): U64 = x.truncU64()
+fun hi(x: U128): U64 = (x >> 64).truncU64()
+
+// widening multiply, add with carry into the high half
+export fun wide(out: &mut Slice<U64>, a: &Slice<U64>) {
+  par(gpu) for (i, o in out.chunksExact(2), x in a.chunksExact(2)) {
+    val p = mulWide(x[0], x[1]) +% i.toU128()
+    o[0] = lo(p)
+    o[1] = hi(p)
+  }
+}
+
+// checked 128-bit arithmetic, division and remainder (a helper function on the GPU)
+export fun divmod(out: &mut Slice<U64>, a: &Slice<U64>) {
+  par(gpu) for (i, o in out.chunksExact(4), x in a.chunksExact(4)) {
+    val n = (x[0].toU128() << 64) | x[1].toU128()
+    val d = (x[2].toU128() << 64) | x[3].toU128()
+    val q = n / d
+    val r = n % d
+    o[0] = hi(q)
+    o[1] = lo(q)
+    o[2] = hi(r)
+    o[3] = lo(r)
+  }
+}
+
+// variable shifts and rotations, comparisons
+export fun shifts(out: &mut Slice<U64>, a: &Slice<U64>, k: U32) {
+  par(gpu) for (i, o in out.chunksExact(2), x in a.chunksExact(2)) {
+    val v = (x[0].toU128() << 64) | x[1].toU128()
+    val s = k.toU128() % 128
+    val w = rotl(v, s) ^ (v >> s) ^ (if (v > 0xFFFF_FFFF_FFFF_FFFF) { 1 } else { 0 })
+    o[0] = hi(w) ^ rotr(x[0], k.toU64() % 64)
+    o[1] = lo(w) ^ rotl(x[1], k.toU64() % 64)
+  }
+}
+
+// checked 128-bit multiply overflows for large inputs
+export fun square(out: &mut Slice<U64>, a: &Slice<U64>) {
+  par(gpu) for (i, o in out.chunksExact(2), x in a.chunksExact(2)) {
+    val v = (x[0].toU128() << 64) | x[1].toU128()
+    val w = v * v
+    o[0] = hi(w)
+    o[1] = lo(w)
+  }
+}

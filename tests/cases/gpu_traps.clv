@@ -1,0 +1,49 @@
+// par(gpu) for (SPEC-v1 §10.5): traps inside the body. The launch traps if any chunk
+// traps; the buffers are unspecified then, so only "trap" is compared.
+
+// checked arithmetic
+export fun addOne(buf: &mut Slice<U32>) {
+  par(gpu) for (i, c in buf.chunksExact(1)) { c[0] = c[0] + 1 }
+}
+
+// division by zero, in chunk 3 of 8 for the second call
+export fun divEach(buf: &mut Slice<U32>, d: &Slice<U32>) {
+  par(gpu) for (i, o in buf.chunksExact(1), x in d.chunksExact(1)) { o[0] = o[0] / x[0] }
+}
+
+// a run-time index into the chunk and into a table
+const TABLE: Array<U16, 5> = [11, 22, 33, 44, 55]
+export fun lookup(out: &mut Slice<U16>, idx: &Bytes) {
+  par(gpu) for (i, o in out.chunksExact(1), k in idx.chunksExact(2)) {
+    o[0] = TABLE[k[0]] + k[k[1]].toU16()
+  }
+}
+
+// shift amounts
+export fun shifts(buf: &mut Slice<U64>, by: &Bytes) {
+  par(gpu) for (i, c in buf.chunksExact(1), s in by.chunksExact(1)) { c[0] = c[0] << s[0] }
+}
+
+// the trap is two calls deep and the callee returns a value
+fun checkedSquare(x: U32): U32 = x * x
+fun poly(x: U32): U32 {
+  var acc = 1u32
+  for (k in 0u32 until 3u32) { acc = acc + checkedSquare(x + k) }
+  acc
+}
+export fun deep(buf: &mut Slice<U32>) {
+  par(gpu) for (i, c in buf.chunksExact(1)) { c[0] = poly(c[0]) }
+}
+
+// a precondition checked in the kernel
+fun half(x: U32): U32
+  requires x % 2 == 0
+{ x / 2 }
+export fun halves(buf: &mut Slice<U32>) {
+  par(gpu) for (i, c in buf.chunksExact(1)) { c[0] = half(c[0]) }
+}
+
+// a trap that depends on the index and a capture
+export fun limit(buf: &mut Slice<U64>, cap: U64) {
+  par(gpu) for (i, c in buf.chunksExact(1)) { c[0] = cap - i }
+}

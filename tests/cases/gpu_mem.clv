@@ -1,0 +1,103 @@
+// par(gpu) for (SPEC-v1 §10.5): memory in kernels. Stack arrays, constants and chunk
+// buffers live in different MSL address spaces, and a buffer accessed with one width is
+// typed while one accessed with several is addressed by bytes.
+
+data Acc(val sum: U64, val count: U8, val max: U32)
+
+const WEIGHTS: Array<U64, 4> = [3, 5, 7, 11]
+const BYTES: Array<U8, 8> = [1, 2, 3, 4, 5, 6, 7, 8]
+
+// one function called with a constant, a stack array and a chunk
+fun dot(a: &Array<U64, 4>, b: &Array<U64, 4>): U64 {
+  var s = 0u64
+  for (k in 0u32 until 4u32) { s = s +% a[k] *% b[k] }
+  s
+}
+
+fun rev(a: Array<U64, 4>): Array<U64, 4> {
+  var r = a
+  for (k in 0u32 until 2u32) {
+    val t = r[k]
+    r[k] = r[3 - k]
+    r[3 - k] = t
+  }
+  r
+}
+
+export fun dots(out: &mut Slice<U64>, v: &Slice<U64>) {
+  par(gpu) for (i, o in out.chunksExact(3), x in v.chunksExact(4)) {
+    var local: Array<U64, 4> = [0; 4]
+    for (k in 0u32 until 4u32) { local[k] = x[k] +% i }
+    val r = rev(local)
+    o[0] = dot(x, WEIGHTS)
+    o[1] = dot(local, x)
+    o[2] = dot(r, WEIGHTS)
+  }
+}
+
+// a whole chunk copied in and out, and a nested array
+export fun rotate(buf: &mut Slice<U32>) {
+  par(gpu) for (i, c in buf.chunksExact(4)) {
+    var m = [[0u32; 2]; 2]
+    m[0][0] = c[3]
+    m[0][1] = c[0]
+    m[1][0] = c[1]
+    m[1][1] = c[2]
+    val t: Array<U32, 4> = [m[0][0], m[0][1], m[1][0], m[1][1]]
+    for (k in 0u32 until 4u32) { c[k] = t[k] }
+  }
+}
+
+// bytes read as words and words written as bytes: one buffer, several widths
+export fun words(out: &mut Bytes, msg: &Bytes) {
+  par(gpu) for (i, o in out.chunksExact(8), c in msg.chunksExact(8)) {
+    val lo = c.loadLe32(0)
+    val hi = c.loadBe32(4)
+    o.storeBe32(0, lo ^ BYTES.loadLe32(4))
+    o.storeLe16(4, (hi >> 16).truncU16())
+    o[6] = c[1]
+    o[7] = BYTES[i % 8]
+  }
+}
+
+// an unaligned 64-bit load from a byte chunk
+export fun unaligned(out: &mut Slice<U64>, msg: &Bytes) {
+  par(gpu) for (i, o in out.chunksExact(1), c in msg.chunksExact(11)) {
+    o[0] = c.loadLe64(3) ^ c.loadLe16(1).toU64()
+  }
+}
+
+// a record with fields of three widths on the stack
+fun fold(c: &Array<U32, 4>): Acc {
+  var a = Acc(0, 0, 0)
+  for (k in 0u32 until 4u32) {
+    a = Acc(a.sum + c[k].toU64(), a.count + 1, if (c[k] > a.max) { c[k] } else { a.max })
+  }
+  a
+}
+
+export fun stats(out: &mut Slice<U64>, v: &Slice<U32>) {
+  par(gpu) for (i, o in out.chunksExact(3), c in v.chunksExact(4)) {
+    val a = fold(c)
+    o[0] = a.sum
+    o[1] = a.count.toU64()
+    o[2] = a.max.toU64()
+  }
+}
+
+// Bool arrays and a 16-bit table built in the body
+export fun flags(out: &mut Slice<U16>, v: &Bytes) {
+  par(gpu) for (i, o in out.chunksExact(1), c in v.chunksExact(4)) {
+    var odd = [false; 4]
+    var t = [0u16; 4]
+    for (k in 0u32 until 4u32) {
+      odd[k] = c[k] % 2 == 1
+      t[k] = c[k].toU16() * 257
+    }
+    var acc = 0u16
+    for (k in 0u32 until 4u32) {
+      if (odd[k]) { acc = acc ^ t[k] }
+    }
+    o[0] = acc
+  }
+}

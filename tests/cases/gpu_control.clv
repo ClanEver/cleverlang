@@ -1,0 +1,91 @@
+// par(gpu) for (SPEC-v1 §10.5): control flow in kernels. MSL has no goto, so `return`
+// from inside loops (a branch out of several blocks) is the interesting case.
+
+// return from a loop
+fun find(c: &Array<U8, 8>, x: U8): U64 {
+  for (k in 0u64 until 8u64) {
+    if (c[k] == x) { return k }
+  }
+  99
+}
+
+// return from the inner of two loops, and loops with run-time bounds
+fun firstPair(c: &Array<U8, 8>, sum: U8, n: U64): U64 {
+  for (a in 0u64 until n) {
+    for (b in a + 1 until n) {
+      if (c[a] +% c[b] == sum) { return a * 16 + b }
+    }
+  }
+  255
+}
+
+export fun search(out: &mut Slice<U64>, msg: &Bytes, x: U8, n: U64) {
+  par(gpu) for (i, o in out.chunksExact(2), c in msg.chunksExact(8)) {
+    o[0] = find(c, x)
+    o[1] = firstPair(c, x, if (n > 8) { 8 } else { n })
+  }
+}
+
+// when, && and || (short circuit: the division is not reached when d == 0)
+fun classify(x: U32, d: U32): U32 = when {
+  d != 0 && x / d > 10 -> 3
+  d == 0 || x % d == 0 -> 2
+  x > 100 -> 1
+  else -> 0
+}
+
+export fun classes(out: &mut Slice<U32>, d: &Slice<U32>) {
+  par(gpu) for (i, o in out.chunksExact(1), x in d.chunksExact(1)) { o[0] = classify(o[0], x[0]) }
+}
+
+// a data-dependent loop count per chunk (Collatz steps, bounded)
+fun steps(n0: U64): U64 {
+  var n = n0
+  var count = 0u64
+  for (k in 0u32 until 200u32) {
+    if (n <= 1) { return count }
+    n = if (n % 2 == 0) { n / 2 } else { 3 * n + 1 }
+    count = count + 1
+  }
+  count
+}
+
+export fun collatz(buf: &mut Slice<U64>) {
+  par(gpu) for (i, c in buf.chunksExact(1)) { c[0] = steps(c[0]) }
+}
+
+// the body itself has loops and conditionals, and writes a chunk element by element
+export fun prefix(buf: &mut Slice<U32>) {
+  par(gpu) for (i, c in buf.chunksExact(4)) {
+    var acc = 0u32
+    for (k in 0u32 until 4u32) {
+      if (c[k] % 2 == 1 || k == 3) { acc = acc +% c[k] }
+      c[k] = acc
+    }
+  }
+}
+
+// the same searches as `inline fun`s: after inlining, each `return` is a branch out of
+// one or two loops to the end of the inlined body
+inline fun findI(c: &Array<U8, 8>, x: U8): U64 {
+  for (k in 0u64 until 8u64) {
+    if (c[k] == x) { return k }
+  }
+  99
+}
+
+inline fun firstPairI(c: &Array<U8, 8>, sum: U8, n: U64): U64 {
+  for (a in 0u64 until n) {
+    for (b in a + 1 until n) {
+      if (c[a] +% c[b] == sum) { return a * 16 + b }
+    }
+  }
+  255
+}
+
+export fun searchInline(out: &mut Slice<U64>, msg: &Bytes, x: U8, n: U64) {
+  par(gpu) for (i, o in out.chunksExact(2), c in msg.chunksExact(8)) {
+    o[0] = findI(c, x)
+    o[1] = firstPairI(c, x, if (n > 8) { 8 } else { n })
+  }
+}
