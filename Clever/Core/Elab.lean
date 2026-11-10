@@ -1757,7 +1757,8 @@ partial def elabFunc (d : Syntax.FunDecl) : ElabM Unit := do
   let fn : Func := { pos := d.pos, name := d.name, params, ret, body,
                      isExport := d.isExport, isExtern := d.isExtern, isInline := d.isInline,
                      hw := d.hw, requires, ensures, bindLabels, decreases, tparams,
-                     isPartial := d.isPartial, noabort := d.noabort, noabortStrict := d.noabortStrict,
+                     isPartial := d.isPartial, isKernel := d.isKernel,
+                     noabort := d.noabort, noabortStrict := d.noabortStrict,
                      isPure := d.isPure, models := d.models.map (·.2),
                      eff := { «partial» := d.isPartial },
                      bounds := d.bounds,
@@ -3870,11 +3871,32 @@ partial def elabStmt (s : Syntax.Stmt) : ElabM (List Stmt) := withTupleOk false 
       if let some (sp, _, _, _, _, mode) := binds.head? then
         unless mode == .refMut do
           throwAt sp "the first source of a `par(gpu) for` must be writable (a `var` or a `&mut` parameter)"
+    -- `c in X.elements()` (SPEC-v3 §5.3) is `c$e in X.chunksExact(1)` with `c` the
+    -- element: `var c = c$e[0]` (`val` for a read-only source) before the body and
+    -- `c$e[0] = c` after it. A parallel body has no `break` or `return`, so the copy back
+    -- always runs and the element behaves as a `&mut T` / `&T` borrow of `X[i]`.
+    let elemSrcs := srcs.filter (·.elems)
+    if let some s := elemSrcs.head? then
+      unless par.isPar do
+        throwAt s.src.pos "`elements()` is a source of a `par for` or `par(gpu) for`; a sequential loop uses `chunksExact(1)` or indexes"
+    let hidden (n : String) : String := n ++ "$e"
+    let mut pre : List Syntax.Stmt := []
+    let mut post : List Syntax.Stmt := []
+    for (s, (_, _, _, _, _, mode)) in srcs.zip binds do
+      if s.elems then
+        let q := s.pos
+        let at0 : Syntax.Expr := .index q (.ident q (hidden s.name)) (.intLit q 0 none)
+        if mode == .refMut then
+          pre := pre ++ [.varDecl q s.name none at0]
+          post := post ++ [.assign q (.index q (.var q (hidden s.name)) (.intLit q 0 none)) none (.ident q s.name)]
+        else
+          pre := pre ++ [.valDecl q s.name none at0]
+    let body := if elemSrcs.isEmpty then body else pre ++ body ++ post
     pushScope
     let il ← bindLocal p idx .u64 .forVar
     let mut cbs : List ChunkBind := []
-    for (cp, name, pl, et, n, mode) in binds do
-      let l ← bindLocal cp name (.array et n) (.param mode)
+    for (s, (cp, name, pl, et, n, mode)) in srcs.zip binds do
+      let l ← bindLocal cp (if s.elems then hidden name else name) (.array et n) (.param mode)
       cbs := cbs ++ [.mk l.uname pl et n mode]
     pushScope
     let body' ← inLoop (if par.isPar then .par else .seq) (elabStmtList body)

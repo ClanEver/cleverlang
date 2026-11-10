@@ -1,0 +1,1 @@
+kernel fun k: GPU code cannot allocate or free heap memory

@@ -112,7 +112,7 @@ structure ASt where
 abbrev AM := StateT ASt (Except String)
 
 def profileErr {α : Type} (k : Kernel) (msg : String) : Except String α :=
-  throw (k.pos.errorAt s!"par(gpu): {msg}; this is outside the GPU kernel profile (SPEC-v1 §10.5)")
+  throw (k.pos.errorAt s!"{k.what}: {msg}; this is outside the GPU kernel profile (SPEC-v1 §10.5)")
 
 def note (r : Root) (f : RootInfo → RootInfo) : AM Unit :=
   modify fun s => { s with info := s.info.insert r (f (s.info.getD r {})) }
@@ -205,9 +205,10 @@ partial def analyseFunc (k : Kernel) (m : Module) (fname : String) (args : List 
 
 /-- Bytes per element of every root (see the module doc). -/
 def analyse (k : Kernel) (m : Module) : Except String (Std.HashMap Root Nat) := do
-  let bufs := (List.range k.strides.length).map Root.buf
+  let strides := k.strides ++ k.capBufs
+  let bufs := (List.range strides.length).map Root.buf
   let init : AM Unit := do
-    for (r, s) in bufs.zip k.strides do
+    for (r, s) in bufs.zip strides do
       note r fun i => { i with gcd := Nat.gcd i.gcd s }
     analyseFunc k m k.entry bufs
   let ((), st) ← init.run {}
@@ -690,7 +691,8 @@ def emitMSL (k : Kernel) (m : Module) : Except String String := do
     | throw s!"Metal backend: kernel function `{k.entry}` not found"
   let elems ← analyse k m
   let traps := trapSet m
-  let nb := k.strides.length
+  let nc := k.strides.length
+  let nb := nc + k.capBufs.length
   let bufTys : List PTy := (List.range nb).map fun i => ⟨.device, elems.getD (.buf i) 1⟩
   unless entry.params.length == 1 + nb + k.caps.length do
     throw s!"Metal backend: kernel `{k.entry}`: unexpected parameter list after legalization"
@@ -731,8 +733,12 @@ def emitMSL (k : Kernel) (m : Module) : Except String String := do
   let mut args : List String := ["clv_i"]
   for (p, i) in bufTys.zipIdx do
     params := params ++ [s!"{p.str} clv_b{i} [[buffer({i})]]"]
-    let per := k.strides[i]! / p.elem
-    args := args ++ [s!"clv_b{i} + clv_i * {per}ul"]
+    if i < nc then
+      let per := k.strides[i]! / p.elem
+      args := args ++ [s!"clv_b{i} + clv_i * {per}ul"]
+    else
+      -- captured read-only memory (SPEC-v3 §5.3): every thread sees all of it
+      args := args ++ [s!"clv_b{i}"]
   for (id, i) in (entry.params.drop (1 + nb)).zipIdx do
     let t ← match ((entry.findLocal? id).map (·.ty) : Option VTy) with
       | some (.bv w) => bvTy k.entry w
@@ -761,6 +767,24 @@ def emitMSL (k : Kernel) (m : Module) : Except String String := do
     st.protos.toList ++ [""] ++ st.out.toList ++ kernel
   pure ("\n".intercalate lines ++ "\n")
 
+/-! ## `kernel fun` declarations (SPEC-v3 §5.2) -/
+
+/-- The Flow half of the kernel profile for `kernel fun f`, on `m`, the program's
+unoptimized lowering: `f` and everything it calls pass `GpuKernel.checkProfile` (which also
+rejects heap allocation), and no pointer is chosen at run time between two arrays (each
+pointer parameter of `f` is its own root, as a launch's buffers are). -/
+def checkKernelFun (m : Module) (f : Core.Func) : Except String Unit := do
+  let who := s!"kernel fun {f.name}"
+  let fs := GpuKernel.reachable m [f.name]
+  let km : Module := { funcs := fs, imports := [], datas := m.datas, sites := m.sites }
+  GpuKernel.checkProfile f.pos km who
+  let some ff := km.findFunc? f.name | return
+  let ptrs := ff.params.filter fun id => isPtr ff (.local id)
+  let k : Kernel := { name := f.name, entry := f.name, module := km, strides := [],
+                      writable := [], caps := [], pos := f.pos, host := f.name, what := who }
+  let _ ← (analyseFunc k km f.name ((List.range ptrs.length).map Root.buf)).run {}
+  pure ()
+
 /-! ## Launch stubs (C) -/
 
 def cString (s : String) : String :=
@@ -781,7 +805,7 @@ def emitStubs (ks : List (Kernel × String)) : String := Id.run do
     "   scalars to runtime/clever_metal.m, which runs the embedded MSL kernel with one GPU",
     "   thread per chunk and traps if any thread trapped. */",
     "typedef struct { const char *name; const char *source; void *state; } clv_metal_kernel;",
-    "typedef struct { void *ptr; uint64_t stride; int writable; } clv_metal_buf;",
+    "typedef struct { void *ptr; uint64_t stride; int writable; uint64_t bytes; } clv_metal_buf;",
     "extern void clv_metal_launch(clv_metal_kernel *k, uint64_t count,",
     "                             const clv_metal_buf *bufs, uint32_t nbufs,",
     "                             uint64_t *caps, uint32_t ncaps);", ""]
@@ -789,12 +813,15 @@ def emitStubs (ks : List (Kernel × String)) : String := Id.run do
     out := out ++ [s!"static const char {k.name}_src[] ="]
     out := out ++ ((msl.splitOn "\n").filter (· != "")).map fun l => "  " ++ cString (l ++ "\n")
     out := out ++ ["  ;", s!"static clv_metal_kernel {k.name}_k = \{ \"{k.name}\", {k.name}_src, 0 };"]
-    let nb := k.strides.length
-    let ps := ["uint64_t count"] ++ (List.range nb).map (fun i => s!"uint8_t *b{i}") ++
+    let nc := k.strides.length
+    let nb := nc + k.capBufs.length
+    let ps := ["uint64_t count"] ++ (List.range nc).map (fun i => s!"uint8_t *b{i}") ++
+      (k.capBufs.zipIdx.flatMap fun (_, j) => [s!"uint8_t *g{j}", s!"uint64_t gn{j}"]) ++
       k.caps.zipIdx.map fun (w, i) => s!"{cTy w} c{i}"
     out := out ++ [s!"void {k.name}({", ".intercalate ps}) \{", "  if (count == 0) return;"]
-    let bufs := (k.strides.zip k.writable).zipIdx.map fun ((s, w), i) =>
-      s!"\{ b{i}, UINT64_C({s}), {if w then 1 else 0} }"
+    let bufs := ((k.strides.zip k.writable).zipIdx.map fun ((s, w), i) =>
+      s!"\{ b{i}, UINT64_C({s}), {if w then 1 else 0}, 0 }") ++
+      k.capBufs.zipIdx.map fun (sc, j) => s!"\{ g{j}, 0, 0, gn{j} * UINT64_C({sc}) }"
     out := out ++ [s!"  clv_metal_buf bufs[{max 1 nb}] = \{ {", ".intercalate bufs} };"]
     let caps := "0" :: k.caps.zipIdx.map fun (_, i) => s!"(uint64_t)c{i}"
     out := out ++ [s!"  uint64_t caps[{caps.length}] = \{ {", ".intercalate caps} };",

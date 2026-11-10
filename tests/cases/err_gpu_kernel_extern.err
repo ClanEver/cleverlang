@@ -1,0 +1,1 @@
+kernel fun k: calls the extern function `host`, which cannot run on the GPU

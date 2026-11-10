@@ -1,0 +1,7 @@
+// SPEC-v3 §5.2: GPU code is total.
+partial fun spin(n: U64): U64 {
+  var i = n
+  while (i != 1u64) { i = if (i % 2u64 == 0u64) { i / 2 } else { 3 * i + 1 } }
+  i
+}
+kernel fun k(x: &mut U64) { x = spin(x) }

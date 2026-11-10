@@ -689,6 +689,9 @@ structure Func where
   eff      : Eff := {}
   /-- `partial fun` as declared (the program fragment, SPEC-v3 §4.2). -/
   isPartial : Bool := false
+  /-- `kernel fun` (SPEC-v3 §5.2): the body and everything it calls satisfy the GPU kernel
+  profile, checked at the declaration (`Core.Kernel`, `Flow.GpuKernel.checkKernelFuns`). -/
+  isKernel : Bool := false
   /-- `@noabort` (SPEC-v3 §4.3): checked by `clever prove` / `clever trust`. -/
   noabort  : Bool := false
   /-- `@noabort(strict)` (SPEC-v3 §4.3). -/

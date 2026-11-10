@@ -179,9 +179,10 @@ inductive WhenArm where
   | mk (pos : Pos) (cond : Expr) (body : Expr)
 
 /-- One source of a chunk loop: `name in src.chunksExact(size)` (v1 §3.3), or the single
-`name in src.chunks(size)` of a `par for` (`exact = false`, v1 §10). -/
+`name in src.chunks(size)` of a `par for` (`exact = false`, v1 §10), or
+`name in src.elements()` (`elems = true`, size 1, SPEC-v3 §5.3: `name` is the element). -/
 inductive ChunkSrc where
-  | mk (pos : Pos) (name : String) (src : Expr) (size : Expr) (exact : Bool)
+  | mk (pos : Pos) (name : String) (src : Expr) (size : Expr) (exact : Bool) (elems : Bool)
 
 /-- Assignment targets: `x`, `a[i]`, `a[i][j]`, `r.f` (Elab rejects field assignment in v0
 since record fields are `val`). -/
@@ -224,7 +225,7 @@ deriving instance BEq for Expr, WhenPat, WhenSArm, Arg, WhenArm, ChunkSrc, LValu
 instance : Inhabited Expr := ⟨.unitLit {}⟩
 instance : Inhabited Arg := ⟨.mk {} none default⟩
 instance : Inhabited WhenArm := ⟨.mk {} default default⟩
-instance : Inhabited ChunkSrc := ⟨.mk {} "" default default true⟩
+instance : Inhabited ChunkSrc := ⟨.mk {} "" default default true false⟩
 instance : Inhabited LValue := ⟨.var {} ""⟩
 instance : Inhabited Stmt := ⟨.expr {} default⟩
 
@@ -266,8 +267,9 @@ def Stmt.pos : Stmt → Pos
 def ChunkSrc.pos : ChunkSrc → Pos | .mk p .. => p
 def ChunkSrc.name : ChunkSrc → String | .mk _ n .. => n
 def ChunkSrc.src : ChunkSrc → Expr | .mk _ _ s .. => s
-def ChunkSrc.size : ChunkSrc → Expr | .mk _ _ _ z _ => z
-def ChunkSrc.exact : ChunkSrc → Bool | .mk _ _ _ _ e => e
+def ChunkSrc.size : ChunkSrc → Expr | .mk _ _ _ z .. => z
+def ChunkSrc.exact : ChunkSrc → Bool | .mk _ _ _ _ e _ => e
+def ChunkSrc.elems : ChunkSrc → Bool | .mk _ _ _ _ _ x => x
 
 /-- A function parameter: `name: T`, `name: &T`, `name: &mut T`. -/
 structure Param where
@@ -330,6 +332,8 @@ structure FunDecl where
   decreasesPos : Pos := {}
   /-- `partial fun` (SPEC-v3 §4.2): the program fragment; may diverge. -/
   isPartial : Bool := false
+  /-- `kernel fun` (SPEC-v3 §5.2): the body and its callees satisfy the GPU kernel profile. -/
+  isKernel : Bool := false
   /-- `@noabort` (SPEC-v3 §4.3): an obligation that no trap site remains. -/
   noabort  : Bool := false
   /-- `@noabort(strict)`: also no allocation, check point or host call (SPEC-v3 §4.3). -/

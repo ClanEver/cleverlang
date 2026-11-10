@@ -1858,6 +1858,50 @@ and `runtime/clever_metal.m` (owned by `gpu` once `metal` has landed), `lib/std/
 | G3 | reductions as the fixed tree, the proven-law licence (after poly P3), CPU `par reduce` |
 | G4 | floats, `@consensus`, `@fast`, the Metal math flags and the subnormal measurement (§5.7) |
 
+### 5.11 Status (stream `gpu`)
+
+**G1 is built** on interp, C, wasm-c and the Lean model (wasm-direct runs what it already
+compiled; `kernel fun` adds nothing it has to support), and on Metal on the host:
+
+- `kernel fun f(..)` (also contextual: `kernel` is an identifier elsewhere). The profile is
+  checked at the declaration in two halves: `Core/Kernel.lean` on elaborated Core before
+  `Caps.run` (through every reachable call: no `extern`, no `partial fun`, no recursive
+  group, no heap value or capability in any signature) and
+  `Backend/Metal.checkKernelFun` on the program's unoptimized lowering (the §10.5 Flow
+  profile: no `par for`, `Vec`, hardware intrinsic, pointer in memory, pointer chosen at
+  run time between two arrays, plus no `halloc`/`hfree`). Errors read
+  `line:col: kernel fun f: <rule>` at the declaration of `f`; the offending callee is
+  named in the rule.
+- `X.elements()` is a source of `par for` and `par(gpu) for` only (a sequential loop is
+  an error: it can `break`, which would skip the copy back). It elaborates to
+  `c$e in X.chunksExact(1)` with `var c = c$e[0]` (`val` for a read-only source) before
+  the body and `c$e[0] = c` after it; a parallel body has no `break` or `return`, so the
+  element behaves as a `&mut T` / `&T` borrow of `X[i]` and every backend is unchanged.
+- Read-only captures: a `par(gpu)` body may read slice, `&Array`, `&` record and
+  aggregate parameters of the enclosing function and its local arrays and records. Lower
+  records each pointer parameter's extent (`GpuLoop.extents`: a slice's length local times
+  its element size, an aggregate's size); a local array or record is copied with its
+  `alloca` size. Anything else from outside (a pointer derived before the loop) is an
+  error asking for a parameter or a chunk source. The kernel takes each capture as a
+  `device` buffer after the chunk buffers; the launch stub passes it with its byte length
+  (`clv_metal_buf.bytes`, `stride = 0`) and never copies it back.
+- Writes: `ParOutline` rejects, in a `par(gpu)` body, any write to, `&mut` borrow of or
+  write through memory from outside (`par(gpu): the body writes x, which is declared
+  outside the loop; memory from outside is read-only in a kernel`) and naming a source's
+  root in the body; `GpuKernel` repeats the check on the Flow (no store, copy, fill or
+  `&mut` argument through a captured pointer or one derived from it). Assignments to
+  outside scalars keep the §10.5 Flow error.
+- Tests: `gpu_elements` (elements of written and read-only sources, slice, array-parameter,
+  record and local-array captures, a constant table, chunk sizes 1, 3, 64, counts 33, 100
+  and 1,000, one trapping thread by an index and by an overflow, a `kernel fun` called from
+  CPU code, `I64` elements, `elements()` in a CPU `par for`); `err_gpu_kernel_{extern,rec,heap,alloc,partial}`,
+  `err_gpu_capture_{array,slice,borrow}` (the first two replace the v1 tests that capture
+  was refused: capture is allowed, writing is not), `err_gpu_source_named`,
+  `err_gpu_elements_seq`. Expected values: `tools/expects/gpu.py`.
+
+**Not built yet**: G2 (AOT metallib), G3 (reductions, CPU `par reduce`), G4 (floats,
+`@consensus`, `@fast`); `kernel fun` inside generic code is checked per instance only.
+
 ---
 
 ## 6. trust: reports, proven passes, identity, builds
@@ -2798,6 +2842,12 @@ in the commit.
   Ownership, which therefore checks instances); instance names, C symbols and Lean names
   written down; the allowed type arguments; literal arguments are elaborated after the
   expected type; the polymorphic-recursion rule made precise.
+- 2026-11-11: §5 (stream `gpu`, G1, §5.11): the error format of the kernel profile is
+  `line:col: kernel fun f: <rule>` at the declaration (the rule names the callee); the
+  profile also rejects heap allocation; `elements()` is a source of parallel loops only and
+  is defined by its desugaring; captures are parameters and local aggregates of the
+  enclosing function (a pointer derived before the loop is an error); naming a source's
+  root in a `par(gpu)` body is an error, as for `par for`.
 - 2026-11-11: §3.4, §3.11 (stream `poly`, P3 core): the representation of trait methods
   and impls as generic functions and their instances, the Lean class shape (every field
   `Except Trap`), and the status of §3 written down.

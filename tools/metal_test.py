@@ -66,7 +66,9 @@ def build(o, src, tag, flags):
     hfile = os.path.join(OUT, name + "_harness.c")
     open(hfile, "w").write(c_harness.generate(exports, externs, bench=True))
     exe = os.path.join(OUT, name)
-    code, so, se = sh([o.cc, "-std=c11", "-O2", "-w", cfile, hfile, o.rt, *FRAMEWORKS, "-o", exe])
+    # a module with a CPU `par for` as well runs it through the thread runtime (§10.4)
+    rt = [os.path.join(ROOT, "runtime", "clever_rt.c")] if "clv_par_for(" in open(cfile).read() else []
+    code, so, se = sh([o.cc, "-std=c11", "-O2", "-w", cfile, hfile, o.rt, *rt, *FRAMEWORKS, "-o", exe])
     if code != 0:
         return None, f"clang: {short(se)}"
     return exe, None
@@ -120,6 +122,7 @@ def main(argv):
     failures, total, rows = [], 0, []
     for src in programs(o.filter):
         calls = parse_expect(src[:-4] + ".expect")
+        sigs = clvsig.signatures(open(src).read())
         row = [os.path.relpath(src, ROOT)]
         for tag, flags in (("", []), ("_noopt", ["--no-opt"])):
             exe, err = build(o, src, tag, flags)
@@ -131,7 +134,9 @@ def main(argv):
 
             def one(c, exe=exe):
                 fn, args, want = c
-                got, _ = run_call(o, exe, fn, args)
+                # a borrowed record or a record slice crosses as its bytes (tools/clvsig.py)
+                got, _ = run_call(o, exe, fn, sigs[fn].native_args(args))
+                got = sigs[fn].native_got(got)
                 bad = []
                 if got != native_expect(want):
                     bad.append(f"want {short(native_expect(want), 160)!r}, got {short(got, 160)!r}")
@@ -156,7 +161,8 @@ def main(argv):
                 env = dict(os.environ, CLEVER_METAL_DISABLE="1")
                 seen = False
                 for fn, args, want in calls:
-                    got, se = run_call(o, exe, fn, args, env)
+                    got, se = run_call(o, exe, fn, sigs[fn].native_args(args), env)
+                    got = sigs[fn].native_got(got)
                     if got == f"ERROR signal {int(signal.SIGABRT)}" and "no Metal device" in se:
                         seen = True
                         break

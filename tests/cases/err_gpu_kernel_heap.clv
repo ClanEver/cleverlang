@@ -1,0 +1,2 @@
+// SPEC-v3 §5.2: no heap values in GPU code.
+kernel fun k(b: Bytes): U64 = b.len

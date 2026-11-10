@@ -1,1 +1,1 @@
-par(gpu): the body uses `key`, memory from outside the loop; only scalars can be captured
+par(gpu): the body writes `key`, which is declared outside the loop; memory from outside is read-only in a kernel

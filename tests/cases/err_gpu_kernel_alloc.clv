@@ -1,0 +1,6 @@
+// SPEC-v3 §5.2: GPU code cannot allocate.
+kernel fun k(x: &mut U64) {
+  var b = Bytes()
+  b.push(1u8)
+  x = x +% b.len
+}

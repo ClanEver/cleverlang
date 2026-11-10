@@ -1,0 +1,1 @@
+kernel fun k: `spin` is a `partial fun`; GPU code is total

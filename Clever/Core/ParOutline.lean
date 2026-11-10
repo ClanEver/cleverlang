@@ -237,6 +237,27 @@ partial def rwS (ss : List Stmt) : M (List Stmt) := do
         -- `Flow.GpuKernel` (§10.5) and may not contain a `par for`
         if par == .gpu && (evS body).any (· matches .par) then
           fail p "nested `par for`: a `par(gpu) for` body may not contain a `par for` or another `par(gpu) for`"
+        if par == .gpu then
+          -- SPEC-v3 §5.3: memory from outside (slices, arrays, records) may be read, never
+          -- written: the only `&mut` a kernel sees is its own chunks. Assignments to outside
+          -- scalars are reported by `Flow.GpuKernel` (§10.5).
+          let evs := evS body
+          let bound := idx :: srcs.map (·.name) ++ evs.filterMap fun | .bind n => some n | _ => none
+          for c in srcs do
+            let r := c.src.root
+            if evs.any fun | .use n .. => n == r | _ => false then
+              fail p s!"par(gpu): `{displayName r}` is a source of this loop and may not be named in its body; use its chunk variable"
+          for e in evs do
+            if let .write r := e then
+              if bound.contains r then continue
+              let mem := evs.any fun
+                | .use n t _ => n == r && (t.isAggregate || t.isSlice || t.isHeap)
+                | _ => false
+              let borrowed := evs.any fun
+                | .use n t m => n == r && m != .own && !t.isAggregate && !t.isSlice
+                | _ => false
+              if mem || borrowed then
+                fail p s!"par(gpu): the body writes `{displayName r}`, which is declared outside the loop; memory from outside is read-only in a kernel (SPEC-v3 §5.3: the only `&mut` a kernel sees is its own chunks)"
         let srcs' ← srcs.mapM fun c => do
           pure (ChunkBind.mk c.name (← rwP c.src) c.elem c.n c.mode)
         out := out ++ [.forChunks p par idx srcs' (← rwS body)]

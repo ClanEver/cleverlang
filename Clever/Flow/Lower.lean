@@ -176,6 +176,10 @@ structure GpuLoop where
   pos  : Clever.Pos
   /-- Per source, in order: is the chunk a `&mut` borrow? -/
   writable : List Bool
+  /-- The extent of every pointer parameter of `func` (SPEC-v3 §5.3, read-only captures):
+  `(pointer, units, bytes per unit)`; a slice's units are its length local, an aggregate's
+  `imm 1` with its size. -/
+  extents : List (LocalId × Operand × Nat) := []
   deriving Repr, Inhabited
 
 structure St where
@@ -203,6 +207,8 @@ structure St where
   ghost    : Bool := false
   /-- The `par(gpu) for` loops lowered so far (`GpuLoop.func` is filled in by `lowerFunc`). -/
   gpuLoops : Array GpuLoop := #[]
+  /-- Extents of the pointer parameters (`GpuLoop.extents`). -/
+  ptrExtents : Array (LocalId × Operand × Nat) := #[]
   /-- The cells (8-byte stack slots holding a handle) of the heap values bound in each open
   scope, innermost scope first, each in declaration order (SPEC-v3 §2.3: dropped at the
   end of the scope in reverse order). -/
@@ -2142,11 +2148,16 @@ def lowerFunc (ctx : Ctx) (f : Core.Func) (name : String) (part : Part) (exporte
         let ln ← fresh (.bv .w64) (p.name ++ "_len")
         bindVar p.name (.slice (.local id) (.local ln))
         ps := (ps.push id).push ln
+        if let some et := p.ty.slice? then
+          let eb ← sizeOf et
+          modify fun s => { s with ptrExtents := s.ptrExtents.push (id, .local ln, eb) }
         if p.mode == .ref then ro := ro.push id
       | [.ptr] =>
         let id ← fresh .ptr p.name
         bindVar p.name (.mem (.local id))
         ps := ps.push id
+        let sz ← sizeOf p.ty
+        modify fun s => { s with ptrExtents := s.ptrExtents.push (id, .imm .w64 1, sz) }
         -- `&` parameters are never written through (the C printer declares them `const`)
         if p.mode == .ref then ro := ro.push id
       | [ty] =>
@@ -2209,7 +2220,7 @@ def lowerFunc (ctx : Ctx) (f : Core.Func) (name : String) (part : Part) (exporte
     inline_ := f.isInline || (part matches .wrapper ..)
     hw := f.hw
     sret }, { assumed := st.assumed.toList.map (name, ·), notUsed := st.notUsed.toList
-              gpuLoops := st.gpuLoops.toList.map ({ · with func := name }) },
+              gpuLoops := st.gpuLoops.toList.map ({ · with func := name, extents := st.ptrExtents.toList }) },
     st.thunks.toList, st.sites)
 
 /-- An `extern` function. An aggregate result uses the same hidden first `ptr` parameter as

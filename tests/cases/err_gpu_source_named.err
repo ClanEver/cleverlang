@@ -1,0 +1,1 @@
+par(gpu): `buf` is a source of this loop and may not be named in its body

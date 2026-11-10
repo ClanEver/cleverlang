@@ -1,0 +1,4 @@
+// SPEC-v3 §5.3: `elements()` is a source of a parallel loop only.
+export fun f(buf: &mut Slice<U64>) {
+  for (i, c in buf.elements()) { c = c +% i }
+}

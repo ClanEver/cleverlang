@@ -21,8 +21,10 @@ extern "C" {
  * (the compiled pipeline; 0 until the first launch). */
 typedef struct { const char *name; const char *source; void *state; } clv_metal_kernel;
 
-/* One chunk source: `count * stride` bytes at `ptr`; `writable` if the kernel may write. */
-typedef struct { void *ptr; uint64_t stride; int writable; } clv_metal_buf;
+/* One chunk source: `count * stride` bytes at `ptr`; `writable` if the kernel may write.
+ * With `stride == 0`, captured read-only memory (SPEC-v3 §5.3): `bytes` bytes at `ptr`,
+ * the same for every thread. */
+typedef struct { void *ptr; uint64_t stride; int writable; uint64_t bytes; } clv_metal_buf;
 
 /* Run `k` with one GPU thread per index 0 .. count-1 and wait for it. Buffer `j` is bound
  * at index j; `caps` (ncaps 64-bit words: caps[0] is the index of the first thread, set by

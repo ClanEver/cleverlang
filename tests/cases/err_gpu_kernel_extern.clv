@@ -1,0 +1,4 @@
+// SPEC-v3 §5.2: the profile is checked at the declaration, through every call.
+pure extern fun host(x: U64): U64
+fun helper(x: U64): U64 = host(x) +% 1
+kernel fun k(x: &mut U64) { x = helper(x) }

@@ -1,0 +1,5 @@
+// SPEC-v3 §5.3: memory from outside cannot be lent as `&mut` inside a kernel.
+fun bump(x: &mut U64) { x = x +% 1 }
+export fun f(buf: &mut Slice<U64>, total: &mut U64) {
+  par(gpu) for (i, c in buf.chunksExact(1)) { bump(total) }
+}

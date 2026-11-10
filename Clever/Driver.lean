@@ -16,6 +16,7 @@ import Clever.Backend.Wasm
 import Clever.Backend.LeanModel
 import Clever.Backend.WGSL
 import Clever.Backend.Metal
+import Clever.Core.Kernel
 
 /-!
 # Clever.Driver — pipeline wiring
@@ -176,6 +177,7 @@ compile for Metal, on every target: a body outside the kernel profile is a compi
 def frontend (src : String) : Except String Core.Program := do
   let ast ← parse src
   let core ← Core.Elab.elabProgram ast
+  Core.Kernel.check core
   let core ← Core.Caps.run core
   let core ← Core.Effects.run core
   let core ← Core.Secrecy.check core
@@ -184,6 +186,11 @@ def frontend (src : String) : Except String Core.Program := do
   Core.Moves.checkProgram core
   if Flow.GpuKernel.programHasGpu core then
     let _ ← buildMetal core
+  -- SPEC-v3 §5.2: a `kernel fun` satisfies the profile at its declaration
+  if core.funcs.any (·.isKernel) then
+    let (m, _) ← Flow.Lower.lowerProgramWith core false false false []
+    for f in core.funcs do
+      if f.isKernel then Backend.Metal.checkKernelFun m f
   pure core
 
 /-- A compiled module with what the trust report needs (SPEC-v1 §12): the assumptions

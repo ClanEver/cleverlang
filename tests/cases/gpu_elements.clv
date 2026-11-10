@@ -1,0 +1,81 @@
+// SPEC-v3 §5.2, §5.3: `kernel fun`, `X.elements()` and read-only captures of slices,
+// arrays and records. On every target but `clever metal` each loop is the sequential chunk
+// loop; tests/metal/run.sh runs the same calls on the GPU. Expected values:
+// tools/expects/gpu.py.
+
+const TABLE: Array<U32, 8> = [3, 1, 4, 1, 5, 9, 2, 6]
+
+data Affine(val a: U64, val b: U64)
+
+// the kernel profile is checked here, at the declaration; CPU code may call it too
+kernel fun mix(i: U64, out: &mut U32, a: &Slice<U32>, k: U32) {
+  out = a[i] *% k ^ i.truncU32()
+}
+
+// elements() of the written source, a captured slice, a call of a kernel fun
+export fun run(out: &mut Slice<U32>, a: &Slice<U32>, k: U32) {
+  par(gpu) for (i, o in out.elements()) { mix(i, o, a, k) }
+}
+
+// the same kernel fun called from CPU code
+export fun mixOne(a: &Slice<U32>, i: U64, k: U32, seed: U32): U32 {
+  var o = seed
+  mix(i, o, a, k)
+  o
+}
+
+// a captured record, a captured local array and a constant table
+export fun affine(out: &mut Slice<U64>, c: &Affine, seed: U64) {
+  val local: Array<U64, 4> = [seed, seed +% 1, seed *% 3, seed ^ 0xFF]
+  par(gpu) for (i, o in out.elements()) {
+    o = c.a *% o +% c.b +% local[i % 4] +% TABLE[i % 8].toU64()
+  }
+}
+
+// a read-only elements() source next to a written one, and a captured slice
+export fun sums(out: &mut Slice<U64>, x: &Slice<U64>, y: &Slice<U64>) {
+  par(gpu) for (i, o in out.elements(), a in x.elements()) { o = a +% y[i] }
+}
+
+// a captured array parameter
+export fun pick(out: &mut Slice<U16>, t: &Array<U16, 5>) {
+  par(gpu) for (i, o in out.elements()) { o = t[(o % 5).toU64()] ^ (i.truncU16() & 0xFF) }
+}
+
+// chunks of 64 elements with a captured slice of 64 weights
+export fun wide(out: &mut Slice<U32>, w: &Slice<U32>) {
+  par(gpu) for (i, c in out.chunksExact(64)) {
+    for (j in 0u64 until 64) { c[j] = (c[j] ^ w[j]) +% i.truncU32() }
+  }
+}
+
+// chunks of 3 elements, two captures
+export fun triples(out: &mut Slice<U8>, a: &Slice<U8>, b: &Array<U8, 3>) {
+  par(gpu) for (i, c in out.chunksExact(3)) {
+    c[0] = c[0] +% a[i]
+    c[1] = c[1] ^ b[1]
+    c[2] = b[0] +% b[2] +% c[2]
+  }
+}
+
+// one thread traps: an index from the data runs past a captured slice
+export fun gather(out: &mut Slice<U64>, t: &Slice<U64>) {
+  par(gpu) for (i, o in out.elements()) { o = t[o] }
+}
+
+// one thread traps: checked arithmetic in a kernel fun
+kernel fun scale(x: &mut U32, k: U32) { x = x * k }
+
+export fun scaleAll(out: &mut Slice<U32>, k: U32) {
+  par(gpu) for (i, o in out.elements()) { scale(o, k) }
+}
+
+// I64 elements, a signed capture
+export fun shiftSigned(out: &mut Slice<I64>, d: &Slice<I64>) {
+  par(gpu) for (i, o in out.elements()) { o = o +% d[i % d.len] }
+}
+
+// elements() in a CPU `par for`
+export fun cpuElems(out: &mut Slice<U64>, k: U64) {
+  par for (i, o in out.elements()) { o = o *% k +% i }
+}

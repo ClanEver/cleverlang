@@ -1,0 +1,3 @@
+// SPEC-v3 §5.2: no recursion in GPU code.
+fun down(n: U64): U64 decreases (n) = if (n == 0u64) { 0 } else { down(n - 1) +% 2 }
+kernel fun k(x: &mut U64) { x = down(x % 8) }

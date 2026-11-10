@@ -824,10 +824,11 @@ partial def parseChunkSrcs : P (List ChunkSrc) := do
     expect_ (.kw .in) s!"`in` after chunk variable `{c}`"
     let e ← parseExpr
     match e with
-    | .methodCall _ recv "chunksExact" [a] => pure (.mk p c recv a.value true)
-    | .methodCall _ recv "chunks" [a] => pure (.mk p c recv a.value false)
-    | _ => failAt e.pos "a chunk loop source is written `X.chunksExact(N)` (or `X.chunks(n)` \
-        after `par for`)"
+    | .methodCall _ recv "chunksExact" [a] => pure (.mk p c recv a.value true false)
+    | .methodCall _ recv "chunks" [a] => pure (.mk p c recv a.value false false)
+    | .methodCall q recv "elements" [] => pure (.mk p c recv (.intLit q 1 none) true true)
+    | _ => failAt e.pos "a chunk loop source is written `X.chunksExact(N)` or `X.elements()` \
+        (or `X.chunks(n)` after `par for`)"
   commaList .rparen one
 
 /-- `for (i[: T] in lo until hi) body`, or the chunk loop
@@ -1296,6 +1297,13 @@ partial def parseDecl : P Decl := do
       bump_; bump_
       return .func { (← parseFun t.pos false true) with isPure := true }
     expected "a declaration (`pure` must be followed by `extern fun`)"
+  | .ident "kernel" =>
+    -- `kernel fun` (SPEC-v3 §5.2); `kernel` is contextual here
+    let s ← get
+    if (tokAt s (s.i + 1)).tok == .kw .fun then
+      bump_
+      return .func { (← parseFun t.pos false false) with isKernel := true }
+    expected "a declaration (`kernel` must be followed by `fun`)"
   | .ident "partial" =>
     -- `partial fun` (SPEC-v3 §4.2); `partial` is contextual here
     let s ← get

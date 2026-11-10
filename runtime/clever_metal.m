@@ -137,7 +137,9 @@ void clv_metal_launch(clv_metal_kernel *k, uint64_t count,
     int is_copy[nbufs > 0 ? nbufs : 1];
     for (uint32_t j = 0; j < nbufs; j++) {
       uint64_t len;
-      if (__builtin_mul_overflow(count, bufs[j].stride, &len))
+      if (bufs[j].stride == 0)
+        len = bufs[j].bytes;      /* captured read-only memory (SPEC-v3 §5.3) */
+      else if (__builtin_mul_overflow(count, bufs[j].stride, &len))
         die("kernel %s: buffer %u is larger than the address space", k->name, j);
       if (len == 0) len = 1;
       if (((uintptr_t)bufs[j].ptr & (g_page - 1)) == 0) {

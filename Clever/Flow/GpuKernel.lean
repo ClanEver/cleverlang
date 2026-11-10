@@ -58,11 +58,17 @@ structure Kernel where
   strides  : List Nat
   /-- Is each source written (`&mut` chunks)? -/
   writable : List Bool
+  /-- Read-only captured memory (SPEC-v3 §5.3): bytes per unit of each captured buffer.
+  The entry takes their pointers after the chunk pointers; the launch stub takes each as
+  a pointer and a unit count. -/
+  capBufs  : List Nat := []
   /-- Widths of the captured scalars, in the order of the entry's parameters. -/
   caps     : List W
   pos      : Pos
   /-- The function the loop was written in. -/
   host     : String
+  /-- What the error messages name: `par(gpu)` or `kernel fun f` (SPEC-v3 §5.2). -/
+  what     : String := "par(gpu)"
   deriving Repr, Inhabited
 
 /-- The host module (loops replaced by launch-stub calls) and the kernels. -/
@@ -188,9 +194,12 @@ thread has no host to call, no vector registers Flow knows about and no way to k
 pointer in memory (MSL pointers carry an address space in their type). Unlike the first
 draft of §10.5, `U128` is allowed (it is split into two `ulong`s by the wasm legalization)
 and loop bounds need not be constants (every Clever loop is bounded, and MSL has loops). -/
-def checkProfile (pos : Pos) (m : Module) : Except String Unit := do
+def checkProfile (pos : Pos) (m : Module) (who : String := "par(gpu)") : Except String Unit := do
   let bad {α : Type} (f : Func) (what : String) : Except String α :=
-    throw (pos.errorAt s!"par(gpu): {what} (in `{f.name}`); this is outside the GPU kernel profile (SPEC-v1 §10.5)")
+    throw (pos.errorAt s!"{who}: {what} (in `{f.name}`); this is outside the GPU kernel profile (SPEC-v1 §10.5)")
+  for f in m.funcs do
+    if (flat f.body).any (fun i => i matches .halloc .. | .hfree ..) then
+      bad f "GPU code cannot allocate or free heap memory (SPEC-v3 §5.2)"
   for f in m.funcs do
     if let some h := f.hw then bad f s!"the hardware intrinsic `{h}` cannot run on the GPU"
     if f.locals.any (fun l => l.ty matches VTy.vec ..) then bad f "`Vec` values cannot be used on the GPU"
@@ -273,13 +282,17 @@ def outline (m : Module) (loops : List Lower.GpuLoop) (f : Func) (g : Lower.GpuL
   let mut pre : Array Inst := #[]
   let mut moved : List LocalId := []
   let mut caps : List (LocalId × W) := []
+  -- read-only memory from outside (SPEC-v3 §5.3): `(pointer, units, bytes per unit)`
+  let mut bufs : List (LocalId × Operand × Nat) := []
   for id in reads.eraseDups.mergeSort (· ≤ ·) do
     if written.contains id || id == i || chunkIds.contains id then continue
     if let some (d, s, a) := allocas.find? (·.1 == id) then
       if readOut.contains id then
-        err s!"the body uses `{nameOf id}`, an array or record declared outside the loop; only scalars can be captured (§10.5)"
-      pre := pre.push (.alloca d s a)
-      moved := id :: moved
+        -- an array or record of the enclosing function: copied to the GPU, read-only
+        bufs := bufs ++ [(id, .imm .w64 1, s)]
+      else
+        pre := pre.push (.alloca d s a)
+        moved := id :: moved
     else if let some (d, s) := datas.find? (·.1 == id) then
       pre := pre.push (.dataAddr d s)
     else match ((f.findLocal? id).map (·.ty) : Option VTy) with
@@ -287,12 +300,38 @@ def outline (m : Module) (loops : List Lower.GpuLoop) (f : Func) (g : Lower.GpuL
         err s!"the body captures `{nameOf id}`, a U128; capture its two halves instead"
       | some (.bv w) => caps := caps ++ [(id, w)]
       | some .ptr =>
-        err s!"the body uses `{nameOf id}`, memory from outside the loop; only scalars can be captured (§10.5)"
+        match g.extents.find? (·.1 == id) with
+        | some e => bufs := bufs ++ [e]
+        | none =>
+          err s!"the body uses `{nameOf id}`, memory from outside the loop that is neither a parameter nor a local array or record; bind it to a parameter or pass it as a chunk source (SPEC-v3 §5.3)"
       | _ => err s!"the body captures `{nameOf id}`, which is not a scalar"
+  -- defence in depth for the Core rule (`ParOutline`, SPEC-v3 §5.3): nothing in the body
+  -- writes through a captured pointer or one derived from it
+  let mut derived : List LocalId := bufs.map (·.1)
+  for ins in all do
+    match ins with
+    | .addr d { base := .local b, .. } => if derived.contains b then derived := d :: derived
+    | .mov d (.local b) => if derived.contains b then derived := d :: derived
+    | _ => pure ()
+  let baseIn (a : Addr) : Bool := match a.base with
+    | .local b => derived.contains b
+    | _ => false
+  for ins in all do
+    let bad := match ins with
+      | .store _ a _ | .vstore _ _ a _ | .memset a _ _ | .fillBytes a _ _ => baseIn a
+      | .memcpy a _ _ | .copyBytes a _ _ => baseIn a
+      | .call _ _ callee as_ =>
+        match m.findFunc? callee with
+        | some cf => (as_.zip cf.params).any fun (o, prm) =>
+            (match o with | .local b => derived.contains b | _ => false) && !cf.readOnly.contains prm
+        | none => false
+      | _ => false
+    if bad then
+      err "the body writes memory from outside the loop; captured memory is read-only in a kernel (SPEC-v3 §5.3)"
   -- the kernel function
   let k := (← get).kernels.size
   let entry := s!"gpu${k}${f.name}"
-  let params := i :: chunkIds ++ caps.map (·.1)
+  let params := i :: chunkIds ++ bufs.map (·.1) ++ caps.map (·.1)
   let used := setOf (reads ++ writes ++ params ++ moved)
   let locals := f.locals.filterMap fun l =>
     if !used.contains l.id then none
@@ -300,7 +339,8 @@ def outline (m : Module) (loops : List Lower.GpuLoop) (f : Func) (g : Lower.GpuL
   let kf : Func := {
     name := entry, params, results := [], locals
     body := pre.toList ++ core
-    readOnly := (srcs.zip g.writable).filterMap fun ((p, _, _), w) => if w then none else some p }
+    readOnly := (srcs.zip g.writable).filterMap (fun ((p, _, _), w) => if w then none else some p)
+      ++ bufs.map (·.1) }
   let callees := reachable m (directCallees core)
   for c in callees do
     if loops.any (·.func == c.name) then
@@ -310,13 +350,15 @@ def outline (m : Module) (loops : List Lower.GpuLoop) (f : Func) (g : Lower.GpuL
   let name := s!"clever_metal_{sanitize f.name}_k{k}"
   let kernel : Kernel := {
     name, entry, module := km, strides := srcs.map (·.2.2), writable := g.writable
-    caps := caps.map (·.2), pos := g.pos, host := f.name }
+    capBufs := bufs.map (·.2.2), caps := caps.map (·.2), pos := g.pos, host := f.name }
   let imp : Import := {
-    name, params := .bv .w64 :: srcs.map (fun _ => VTy.ptr) ++ caps.map (fun (_, w) => VTy.bv w)
+    name, params := .bv .w64 :: srcs.map (fun _ => VTy.ptr) ++
+      bufs.flatMap (fun _ => [VTy.ptr, .bv .w64]) ++ caps.map (fun (_, w) => VTy.bv w)
     results := [] }
   modify fun s => { s with
     kernels := s.kernels.push kernel, imports := s.imports.push imp, moved := s.moved ++ moved }
-  pure [.call .extern [] name (count :: srcs.map (·.2.1) ++ caps.map (fun (id, _) => .local id))]
+  pure [.call .extern [] name (count :: srcs.map (·.2.1) ++
+    bufs.flatMap (fun (id, n, _) => [.local id, n]) ++ caps.map (fun (id, _) => .local id))]
 
 partial def rewrite (m : Module) (loops : List Lower.GpuLoop) (f : Func) (is : List Inst) :
     M (List Inst) := do

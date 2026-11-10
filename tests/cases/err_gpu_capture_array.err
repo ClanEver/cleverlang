@@ -1,1 +1,1 @@
-par(gpu): the body uses `table`, an array or record declared outside the loop; only scalars can be captured
+par(gpu): the body writes `table`, which is declared outside the loop; memory from outside is read-only in a kernel

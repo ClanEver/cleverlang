@@ -168,8 +168,8 @@ partial def renameS (env : Env) : Stmt → M (Stmt × List String)
   | .expr p e => return (.expr p (← renameE env e), [])
   | .valTuple p pats e => return (.valTuple p pats (← renameE env e), pats.filterMap id)
   | .forChunks p par idx srcs body => do
-    let srcs' ← srcs.mapM fun (.mk q n s z ex) => do
-      return ChunkSrc.mk q n (← renameE env s) (← renameE env z) ex
+    let srcs' ← srcs.mapM fun (.mk q n s z ex el) => do
+      return ChunkSrc.mk q n (← renameE env s) (← renameE env z) ex el
     let inner := env.bind (idx :: srcs.map (·.name))
     return (.forChunks p par idx srcs' (← renameSs inner body), [])
 end
