@@ -86,6 +86,7 @@ partial def mutExpr (e : Expr) : List (Change × Expr) :=
   | .call p f args =>
     (swapArgs args).map (fun as => (change e (.call p f as), Expr.call p f as)) ++
     (mutArgs args).map fun (c, as) => (c, .call p f as)
+  | .tyCall p f ts args => (mutArgs args).map fun (c, as) => (c, .tyCall p f ts as)
   | .methodCall p recv m args =>
     (mutExpr recv).map (fun (c, r') => (c, Expr.methodCall p r' m args)) ++
     (mutArgs args).map fun (c, as) => (c, .methodCall p recv m as)

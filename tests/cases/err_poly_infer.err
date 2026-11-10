@@ -1,0 +1,1 @@
+err_poly_infer.clv:3:27: cannot infer B in f: write f<A, B>(..)

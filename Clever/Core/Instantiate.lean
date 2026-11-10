@@ -95,6 +95,8 @@ partial def renameE (env : Env) : Expr → M Expr
   | .unary p op a => return .unary p op (← renameE env a)
   | .binary p op a b => return .binary p op (← renameE env a) (← renameE env b)
   | .call p f as => return .call p (env.qualify f) (← as.mapM (renameA env))
+  | .tyCall p f ts as =>
+    return .tyCall p (env.qualify f) (← ts.mapM (renameTy env)) (← as.mapM (renameA env))
   | .methodCall p r m as => do
     let as' ← as.mapM (renameA env)
     if let .ident _ y := r then

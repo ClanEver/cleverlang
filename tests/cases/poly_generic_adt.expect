@@ -1,0 +1,30 @@
+>>> orElseU32 3 9
+6
+>>> orElseU32 30 9
+9
+>>> orElseU32 9 4294967295
+18
+>>> orElsePair 4
+Pair(4, 5)
+>>> orElsePair 40
+Pair(0, 0)
+>>> firstOf 20 3
+6
+>>> firstOf 20 30
+77
+>>> firstOf 1 2
+2
+>>> counted 1 2 3
+3
+>>> counted 11 2 30
+1
+>>> counted 10 11 12
+0
+>>> lastFound 1 2 30 40
+4
+>>> lastFound 10 20 30 40
+99
+>>> lastFound 1 20 3 40
+6
+>>> lastFound 0 0 0 9
+18

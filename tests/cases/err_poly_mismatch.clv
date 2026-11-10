@@ -1,0 +1,4 @@
+// SPEC-v3 §3.3: first-order matching; the first argument fixes T = U8, the second must agree
+// (no conversion).
+fun <T> pick(c: Bool, a: T, b: T): T = if (c) a else b
+export fun g(c: Bool): U8 = pick(c, 1u8, 2u16)

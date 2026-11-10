@@ -1,0 +1,3 @@
+// SPEC-v3 §3.2: an instance chain that grows a type (polymorphic recursion) never ends.
+fun <T> grow(x: T, n: U32): U32 decreases (n) = if (n == 0u32) 0u32 else grow([x, x], n - 1u32)
+export fun g(x: U8): U32 = grow(x, 3u32)

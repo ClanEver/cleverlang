@@ -1,0 +1,2 @@
+// SPEC-v3 §3.2: only instances exist at run time; a generic function cannot be exported.
+export fun <T> id(x: T): T = x

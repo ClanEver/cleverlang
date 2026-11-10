@@ -5,6 +5,7 @@ import Clever.Core.Ownership
 import Clever.Core.Instantiate
 import Clever.Core.Recursion
 import Clever.Core.Caps
+import Clever.Core.Mono
 import Clever.Flow.Lower
 import Clever.Flow.Legalize
 import Clever.Flow.Interp
@@ -147,6 +148,7 @@ partial def exprText : Syntax.Expr → String
       | _ => exprText e
     s!"{par l} {op.toString} {par r}"
   | .call _ f args => s!"{f}({", ".intercalate (args.map fun a => exprText a.value)})"
+  | .tyCall _ f _ args => s!"{f}<..>({", ".intercalate (args.map fun a => exprText a.value)})"
   | .methodCall _ r m args =>
     s!"{exprText r}.{m}({", ".intercalate (args.map fun a => exprText a.value)})"
   | .field _ r n => s!"{exprText r}.{n}"
@@ -837,6 +839,8 @@ structure FState where
 structure FunSig where
   params : List Param
   ret    : Ty
+  /-- Type parameters of a generic function (SPEC-v3 §3.2). -/
+  tparams : List String := []
   deriving Inhabited
 
 structure St where
@@ -855,6 +859,10 @@ structure St where
   /-- Constants being folded and the functions their compile-time evaluation is elaborating,
   innermost first (to name a cycle). -/
   ctStack   : List String := []
+  /-- The type parameters in scope (the generic function being elaborated, §3.2). -/
+  tvars     : List String := []
+  /-- Instance names used so far, with generic and type arguments (`Program.instances`). -/
+  instances : List (String × String × List Ty) := []
   deriving Inhabited
 
 abbrev ElabM := StateT St (Except String)
@@ -1353,6 +1361,7 @@ the `Labels` (v1 §9.5). Rules that hold everywhere are checked here; where a sl
 or vector may be written is `checkTyUse`. -/
 partial def resolveTyL : Syntax.TypeExpr → ElabM (Ty × Labels)
   | .named p n => do
+    if (← get).tvars.contains n then return (.tvar n, .pub)
     match Ty.builtin? n with
     | some t => pure (t, .pub)
     | none =>
@@ -1570,6 +1579,7 @@ partial def resolveParams (ps : List Syntax.Param) (host : Bool := false) (law :
 
 partial def getSig (p : Pos) (d : Syntax.FunDecl) : ElabM FunSig := do
   if let some sg := (← get).sigs.lookup d.name then return sg
+  withTvars (d.tparams.map (·.2)) do
   match d.ret, d.body with
   | none, .expr _ =>
     if (← get).funBusy.contains d.name then
@@ -1584,13 +1594,36 @@ partial def getSig (p : Pos) (d : Syntax.FunDecl) : ElabM FunSig := do
     let ret ← match d.ret with
       | some t => (·.1) <$> resolveTyAt (.result host) t
       | none => pure .unit
-    let sg : FunSig := { params, ret }
+    let sg : FunSig := { params, ret, tparams := d.tparams.map (·.2) }
     modify fun s => { s with sigs := (d.name, sg) :: s.sigs }
     return sg
+
+/-- Run `act` with the type parameters `vs` in scope (SPEC-v3 §3.2), restoring the outer
+ones after. -/
+partial def withTvars {α} (vs : List String) (act : ElabM α) : ElabM α := do
+  let saved := (← get).tvars
+  modify fun s => { s with tvars := vs }
+  let r ← act
+  modify fun s => { s with tvars := saved }
+  pure r
 
 partial def elabFunc (d : Syntax.FunDecl) : ElabM Unit := do
   if (← get).funcs.any (·.name == d.name) then return
   inInstance d.name do
+  withTvars (d.tparams.map (·.2)) do
+  -- SPEC-v3 §3.2: a type parameter names a type of its own
+  for (tp, tn) in d.tparams do
+    if (Ty.builtin? tn).isSome || tn == "Array" || tn == "Slice" || tn == "Vec" || tn == "Secret" ||
+        tn == "Bytes" then
+      throwAt tp s!"type parameter `{tn}` of `{d.name}` would hide the built-in type `{tn}`"
+    if let some (.data _) ← findDecl? tn then
+      throwAt tp s!"type parameter `{tn}` of `{d.name}` would hide the record `{tn}`"
+    if (d.tparams.filter (·.2 == tn)).length > 1 then
+      throwAt tp s!"duplicate type parameter `{tn}` of `{d.name}`"
+  unless d.tparams.isEmpty do
+    if d.isExport || d.isExtern || d.hw.isSome || d.isConst then
+      let kw := if d.isExport then "export" else if d.isExtern then "extern" else if d.isConst then "const" else "@hw"
+      throwAt d.pos s!"a generic function cannot be `{kw}` (`{d.name}`): only its instances exist at run time; call an instance from a monomorphic function"
   modify fun s => { s with funBusy := d.name :: s.funBusy }
   if d.isConst then
     -- v2 §3.1: by-value parameters, nothing secret; the body calls only `const fun`s
@@ -1632,9 +1665,10 @@ partial def elabFunc (d : Syntax.FunDecl) : ElabM Unit := do
   if d.isExtern && !d.isPure && !d.ensures.isEmpty then
     throwAt (d.ensures.headD default).pos
       s!"`ensures` on `extern fun {d.name}`: nothing could justify it (only `requires` is allowed on an extern)"
+  let tparams := d.tparams.map (·.2)
   if let some r := retAnn then
     if ((← get).sigs.lookup d.name).isNone then
-      modify fun s => { s with sigs := (d.name, { params, ret := r }) :: s.sigs }
+      modify fun s => { s with sigs := (d.name, { params, ret := r, tparams }) :: s.sigs }
   match d.body with
   | .none => if !d.isExtern then throwAt d.pos s!"function `{d.name}` needs a body"
   | _ => if d.isExtern then throwAt d.pos s!"extern function `{d.name}` cannot have a body"
@@ -1709,13 +1743,13 @@ partial def elabFunc (d : Syntax.FunDecl) : ElabM Unit := do
     throwAt d.decreasesPos s!"`extern fun {d.name}` cannot have a `decreases` measure"
   let fn : Func := { pos := d.pos, name := d.name, params, ret, body,
                      isExport := d.isExport, isExtern := d.isExtern, isInline := d.isInline,
-                     hw := d.hw, requires, ensures, bindLabels, decreases,
+                     hw := d.hw, requires, ensures, bindLabels, decreases, tparams,
                      isPartial := d.isPartial, noabort := d.noabort, noabortStrict := d.noabortStrict,
                      isPure := d.isPure, models := d.models.map (·.2),
                      eff := { «partial» := d.isPartial },
                      retLabels := (retAnnL.map (·.2)).getD .pub }
   modify fun s => { s with
-    sigs := (d.name, { params, ret }) :: s.sigs.filter (·.1 != d.name)
+    sigs := (d.name, { params, ret, tparams }) :: s.sigs.filter (·.1 != d.name)
     funcs := s.funcs ++ [fn]
     callGraph := (d.name, (ccalls ++ calls).reverse) :: s.callGraph
     funBusy := s.funBusy.erase d.name }
@@ -1762,6 +1796,12 @@ partial def elabExprCore (e : Syntax.Expr) (exp : Option Ty) : ElabM Expr := do
   | .unary p op a => elabUnary p op a exp
   | .binary p op l r => elabBinary p op l r exp
   | .call p f args => elabCall p f args exp
+  | .tyCall p f tas args => do
+    -- `f<T..>(args)` (SPEC-v3 §3.3): only a generic function takes type arguments
+    if (← lookupLocal? f).isSome then throwAt p s!"`{f}` is a variable, not a function"
+    match ← findDecl? f with
+    | some (.func d) => elabFunCall p d args exp (some tas)
+    | _ => throwAt p s!"`{f}` is not a generic function; it takes no type arguments"
   | .methodCall p r m args => elabMethod p r m args exp
   | .tuple p es => do
     let exps : List (Option Ty) ← match exp with
@@ -2221,13 +2261,17 @@ partial def elabCall (p : Pos) (f : String) (args : List Syntax.Arg) (exp : Opti
     else throwAt p s!"unknown function `{f}`"
 
 partial def elabFunCall (p : Pos) (d : Syntax.FunDecl) (args : List Syntax.Arg)
-    (exp : Option Ty) : ElabM Expr := do
+    (exp : Option Ty) (tyArgs : Option (List Syntax.TypeExpr) := none) : ElabM Expr := do
   if (← get).f.ctx == .constInit && !d.isConst then
     throwAt p s!"function calls are not allowed in constant initializers, except of a `const fun` (call to `{d.name}`)"
   if (← get).f.inConstFun && !d.isConst then
     throwAt p s!"a `const fun` may call only `const fun`s and builtins (call to `{d.name}`)"
   let sg ← getSig p d
   modifyF fun f => { f with calls := (d.name, p) :: f.calls }
+  if !sg.tparams.isEmpty then return ← elabGenericCall p d sg args exp tyArgs
+  if tyArgs.isSome then
+    throwAt p s!"`{d.name}` is not a generic function; it takes no type arguments"
+
   let names := sg.params.map (·.name)
   let order ← matchArgs p s!"`{d.name}`" names args
   let r ← if order == List.range order.length then
@@ -2250,6 +2294,119 @@ partial def elabFunCall (p : Pos) (d : Syntax.FunDecl) (args : List Syntax.Arg)
       pure (Expr.block sg.ret lets (.call sg.ret p d.name cargs))
   expectTy p exp sg.ret
   pure r
+
+/-- A call of a generic function (SPEC-v3 §3.3): explicit type arguments first; then the
+arguments left to right, each matched against its parameter type by first-order matching
+(an argument whose parameter type is already closed is elaborated with it as the expected
+type); then the expected type of the call; anything still unfixed is an error. The call
+names the instance `f<T1, ..>`, which Mono creates. -/
+partial def elabGenericCall (p : Pos) (d : Syntax.FunDecl) (sg : FunSig) (args : List Syntax.Arg)
+    (exp : Option Ty) (tyArgs : Option (List Syntax.TypeExpr)) : ElabM Expr := do
+  let vars := sg.tparams
+  let mut σ : List (String × Ty) := []
+  if let some tas := tyArgs then
+    if tas.length != vars.length then
+      throwAt p s!"`{d.name}` takes {vars.length} type argument(s), found {tas.length}"
+    for (v, te) in vars.zip tas do
+      let t ← resolveTy te
+      checkTyArg te.pos d.name v t
+      σ := σ ++ [(v, t)]
+  let names := sg.params.map (·.name)
+  let order ← matchArgs p s!"`{d.name}`" names args
+  if order != List.range order.length then
+    throwAt p s!"arguments of the generic function `{d.name}` must be given in parameter order"
+  let closed (t : Ty) (σ : List (String × Ty)) : Bool :=
+    (Ty.tvarsOf t).all fun v => !vars.contains v || (σ.lookup v).isSome
+  -- an argument that needs an expected type (an unsuffixed literal) whose parameter type
+  -- is not fixed yet is elaborated after the others and the call's expected type
+  let mut cargs : Array (Option CallArg) := #[]
+  let mut deferred : List Nat := []
+  for (prm, a, k) in (sg.params.zip args).zipIdx.map (fun ((x, y), k) => (x, y, k)) do
+    if !closed prm.ty σ && prm.mode == .own && needsContext a.value then
+      deferred := deferred ++ [k]
+      cargs := cargs.push none
+      continue
+    let carg ← elabGenericArg d.name vars σ prm a
+    σ := carg.2
+    cargs := cargs.push (some carg.1)
+  if let some e := exp then
+    if let some σ' := Mono.matchTy vars σ sg.ret e then σ := σ'
+  for k in deferred do
+    let prm := sg.params.getD k default
+    let a := args.getD k default
+    unless closed prm.ty σ do
+      throwAt a.value.pos s!"cannot infer the type of this argument of `{d.name}` (parameter `{prm.name}`): add a suffix (e.g. `5u64`) or write {d.name}<{", ".intercalate vars}>(..)"
+    let carg ← elabGenericArg d.name vars σ prm a
+    σ := carg.2
+    cargs := cargs.set! k (some carg.1)
+  let cargsL := cargs.toList.filterMap id
+  let mut targs : List Ty := []
+  for v in vars do
+    match σ.lookup v with
+    | some t =>
+      checkTyArg p d.name v t
+      targs := targs ++ [t]
+    | none =>
+      throwAt p s!"cannot infer {v} in {d.name}: write {d.name}<{", ".intercalate vars}>(..)"
+  let ret := sg.ret.subst σ
+  let inst := Mono.instName d.name targs
+  modify fun s => { s with
+    instances := if s.instances.any (·.1 == inst) then s.instances
+      else s.instances ++ [(inst, d.name, targs)] }
+  let r ← withOverlapChecks ret p inst cargsL
+  expectTy p exp ret
+  pure r
+
+/-- One argument of a generic call: elaborated (with the parameter type as expected type
+when it is closed under `σ`) and matched, extending `σ`. -/
+partial def elabGenericArg (fname : String) (vars : List String) (σ : List (String × Ty))
+    (prm : Param) (a : Syntax.Arg) : ElabM (CallArg × List (String × Ty)) := do
+  let closed := (Ty.tvarsOf prm.ty).all fun v => !vars.contains v || (σ.lookup v).isSome
+  let carg ← if closed then elabCallArg fname { prm with ty := prm.ty.subst σ } a
+    else elabCallArgOpen fname prm a
+  let argTy := match carg with
+    | .val e | .refTemp e => e.ty
+    | .ref pl | .refMut pl => pl.ty
+  -- an array place passed for a slice parameter matches by its element type
+  let (pat, argTy) := match prm.ty, argTy with
+    | .slice pe, .array e _ => (pe, e)
+    | pt, at_ => (pt, at_)
+  match Mono.matchTy vars σ pat argTy with
+  | some σ' => pure (carg, σ')
+  | none =>
+    throwAt a.pos s!"type mismatch: argument `{prm.name}` of `{fname}` expects {prm.ty.subst σ}, found {argTy}"
+
+/-- A type argument (SPEC-v3 §3.2): `Bool`, an integer, an array of them, a record, or a
+type parameter in scope. `Vec`, slices, tuples and `Unit` are not values generic code holds. -/
+partial def checkTyArg (p : Pos) (f v : String) (t : Ty) : ElabM Unit := do
+  let rec ok : Ty → Bool
+    | .bool | .uint _ | .sint _ | .record _ | .tvar _ => true
+    | .array e _ | .buf e => ok e
+    | .adt _ as => as.all ok
+    | _ => false
+  unless ok t do
+    throwAt p s!"type argument {v} = {t} of `{f}` is not allowed: generic code takes Bool, integer, array, record, enum and buffer types"
+
+/-- An argument whose parameter type still has unfixed type parameters: elaborated without
+an expected type (a borrow as a place). -/
+partial def elabCallArgOpen (fname : String) (prm : Param) (a : Syntax.Arg) : ElabM CallArg := do
+  let v := a.value
+  match prm.mode with
+  | .own =>
+    let e ← elabExpr v none
+    if untypedDiv e then
+      throwAt v.pos s!"cannot infer the type of argument `{prm.name}` of `{fname}` from an expression that never returns"
+    pure (.val e)
+  | .ref =>
+    if ← isPlaceSyntax v then pure (.ref (← elabPlaceExpr v).1)
+    else pure (.refTemp (← elabExpr v none))
+  | .refMut =>
+    unless ← isPlaceSyntax v do
+      throwAt v.pos s!"argument for `&mut` parameter `{prm.name}` of `{fname}` must be a `var` (or an element of one)"
+    let (pl, k) ← elabPlaceExpr v
+    match k with
+    | some .var | some (.param .refMut) => pure (.refMut pl)
+    | k => throwAt v.pos s!"cannot pass `{syntaxRoot v}` as `&mut` to `{fname}`: it is {describeKind k}"
 
 partial def elabCallArg (fname : String) (prm : Param) (a : Syntax.Arg) : ElabM CallArg := do
   let v := a.value
@@ -3799,15 +3956,17 @@ def elabProgram (prog : Syntax.Program) : Except String Program := do
     let mut laws : List Law := []
     for d in prog.decls do
       if let .law l := d then laws := laws ++ [← elabLaw l]
-    -- recursion (SPEC-v3 §3.7): every recursive group is justified; `recGroup` is set
+    -- recursion (SPEC-v3 §3.7): every recursive group is justified; `recGroup` is set.
+    -- Generic functions first, among themselves (an instance call `g<T>` is a call of
+    -- `g`); then, after Mono, the monomorphic program with every instance.
     let st ← get
     let ordered := prog.decls.filterMap fun d => match d with
       | .func f => st.funcs.find? (·.name == f.name)
       | _ => none
-    let checked ← match Recursion.check ordered with
+    let norm (c : String) : String := ((st.instances.find? (·.1 == c)).map (·.2.1)).getD c
+    let generics ← match Recursion.check (ordered.filter (!·.tparams.isEmpty)) norm with
       | .ok fs => pure fs
       | .error e => throw e
-    modify fun s => { s with funcs := s.funcs.map fun f => (checked.find? (·.name == f.name)).getD f }
     -- `@limits` (SPEC-v3 §2.5): the heap limit; stack check points are not built yet
     let mut heapLimit : Option Nat := none
     for d in prog.decls do
@@ -3818,7 +3977,7 @@ def elabProgram (prog : Syntax.Program) : Except String Program := do
             throwAt p s!"the heap limit must be at least 1 B and below 1 TiB, got {h} B"
           heapLimit := some h
     let s ← get
-    pure {
+    let p0 : Program := {
       heapLimit
       consts := prog.decls.flatMap fun d => match d with
         | .const c => (s.consts.find? (·.name == c.name)).toList | _ => []
@@ -3826,12 +3985,21 @@ def elabProgram (prog : Syntax.Program) : Except String Program := do
         | .data dd => (s.datas.find? (·.name == dd.name)).toList
         | .enum ed => (s.datas.find? (·.name == ed.name)).toList
         | _ => []
-      funcs := prog.decls.flatMap fun d => match d with
-        | .func f => (s.funcs.find? (·.name == f.name)).toList | _ => []
+      funcs := ordered.filter (·.tparams.isEmpty)
       laws
       ctFuncs := s.ctFuncs
-      caps := prog.decls.filterMap fun d => match d with
-        | .data dd => dd.capModel.map fun (_, m) => (dd.name, m) | _ => none }
+      caps := prog.decls.filterMap (fun d => match d with
+        | .data dd => dd.capModel.map fun (_, m) => (dd.name, m) | _ => none)
+      generics
+      instances := s.instances }
+    -- Mono (SPEC-v3 §3.2): one instance per use; Flow and the backends see no generics
+    let p1 ← match Mono.run p0 with
+      | .ok p => pure p
+      | .error e => throw e
+    let funcs ← match Recursion.check p1.funcs with
+      | .ok fs => pure fs
+      | .error e => throw e
+    pure { p1 with funcs }
   act.run' { decls := prog.decls }
 
 end Clever.Core.Elab

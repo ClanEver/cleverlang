@@ -1,0 +1,32 @@
+// Generic functions over the built-in generic enums (SPEC-v3 §3.2, §0.7): `T?` with a type
+// parameter, `?:`, `when` with `is Some`, and inference through `Option<T>`.
+
+data Pair(val a: U32, val b: U32)
+
+fun <T> orElse(x: T?, d: T): T = x ?: d
+
+fun <T> firstSome(a: T?, b: T?): T? = if (a != null) a else b
+
+fun <T> count(a: T?, b: T?, c: T?): U32 {
+  var n = 0u32
+  if (a != null) { n = n + 1u32 }
+  if (b != null) { n = n + 1u32 }
+  if (c != null) { n = n + 1u32 }
+  n
+}
+
+fun find(x: U32): U32? = if (x < 10u32) x * 2u32 else null
+fun findPair(x: U32): Pair? = if (x < 10u32) Pair(x, x + 1u32) else null
+
+export fun orElseU32(x: U32, d: U32): U32 = orElse(find(x), d)
+export fun orElsePair(x: U32): Pair = orElse(findPair(x), Pair(0u32, 0u32))
+export fun firstOf(x: U32, y: U32): U32 = firstSome(find(x), find(y)) ?: 77u32
+export fun counted(x: U32, y: U32, z: U32): U32 = count(find(x), find(y), find(z))
+
+// recursion over `T?` values; the `.mono` proof unfolds the `match`es of both copies
+fun <T> lastSome(xs: &Array<T?, 4>, i: U64, acc: T?): T? decreases (4u64 -% i) {
+  if (i >= 4u64) { return acc }
+  val v = xs[i]
+  lastSome(xs, i + 1u64, if (v != null) v else acc)
+}
+export fun lastFound(a: U32, b: U32, c: U32, d: U32): U32 = lastSome([find(a), find(b), find(c), find(d)], 0u64, null) ?: 99u32

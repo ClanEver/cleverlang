@@ -518,6 +518,26 @@ partial def parsePrimary : P Expr := do
     if (← peekTok) == .lparen then
       let args ← parseArgs
       return .call t.pos n args
+    -- `f<T1, ..>(args)` (SPEC-v3 §3.3): explicit type arguments when what follows `<`
+    -- parses as types closed by `>` immediately followed by `(`; otherwise `n` is a name
+    -- and `<` a comparison
+    if (← peekTok) == .lt then
+      let saved ← get
+      let tyArgs? : Option (List TypeExpr) ← try
+          bump_
+          let mut tas : Array TypeExpr := #[← parseType]
+          while (← peekTok) == .comma do
+            bump_
+            tas := tas.push (← parseType)
+          let close ← peek
+          if close.tok != .gt then failAt close.pos "not type arguments"
+          bump_
+          if (← peekTok) != .lparen then failAt close.pos "not type arguments"
+          pure (some tas.toList)
+        catch _ => pure none
+      match tyArgs? with
+      | some tas => return .tyCall t.pos n tas (← parseArgs)
+      | none => set saved
     return .ident t.pos n
   | .lparen =>
     bump_
@@ -934,6 +954,17 @@ def parseFun (start : Pos) (isExport isExtern : Bool) (isInline : Bool := false)
   let after := if isExport then "after `export`" else if isExtern then "after `extern`"
     else if isInline then "after `inline`" else ""
   expect_ (.kw .fun) s!"`fun` {after}"
+  -- `fun <T, U> f(..)` (SPEC-v3 §3.2)
+  let mut tparams : List (Pos × String) := []
+  if (← peekTok) == .lt then
+    bump_
+    repeat
+      let (tp, tn) ← expectIdent "a type parameter name"
+      if (← peekTok) == .colon then
+        failAt (← peek).pos s!"trait bounds (`{tn}: Trait`) are not implemented yet (SPEC-v3 §3.4, stage P3)"
+      tparams := tparams ++ [(tp, tn)]
+      if (← peekTok) == .comma then bump_ else break
+    expectCloseAngle "`>` to close the type parameters"
   let (np, name) ← expectIdent "a function name"
   -- an extension function `fun R.m(&this, ...)` (SPEC-v3 §4.4: the meaning of a capability
   -- member) is the function `R$m` whose first parameter is `this: R`
@@ -996,7 +1027,7 @@ def parseFun (start : Pos) (isExport isExtern : Bool) (isInline : Bool := false)
     if n.tok == .lbrace || n.tok == .assign then
       failAt n.pos s!"`extern fun {name}` cannot have a body"
     return { pos := start, name, params, ret, body := .none, isExport, isExtern, requires, ensures,
-             decreases := dec, decreasesPos := decPos, models }
+             decreases := dec, decreasesPos := decPos, models, tparams }
   if let some (gp, _) := models then failAt gp "`models` is only allowed on a `pure extern fun`"
   let body ← match n.tok with
     | .assign =>
@@ -1011,7 +1042,7 @@ def parseFun (start : Pos) (isExport isExtern : Bool) (isInline : Bool := false)
     | _ => failAt n.pos s!"expected `=` or `{"{"}` to start the body of `{name}`, got \
         {n.tok.describe}"
   return { pos := start, name, params, ret, body, isExport, isExtern, isInline, requires, ensures,
-           decreases := dec, decreasesPos := decPos }
+           decreases := dec, decreasesPos := decPos, tparams }
 
 def parseLaw : P LawDecl := do
   let t ← bump

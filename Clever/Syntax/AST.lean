@@ -111,6 +111,9 @@ inductive Expr where
   | binary (pos : Pos) (op : BinOp) (lhs rhs : Expr)
   /-- `f(a, b)`, `mulHi(a, b)`, `R(a, b)`, `R(f1 = a, f2 = b)`. -/
   | call (pos : Pos) (callee : String) (args : List Arg)
+  /-- `f<U64, T>(args)`: a call of a generic function with explicit type arguments
+  (SPEC-v3 §3.3). -/
+  | tyCall (pos : Pos) (callee : String) (tyArgs : List TypeExpr) (args : List Arg)
   /-- `recv.method(args)`: `x.toU64()`, `x.truncU32()`, `r.copy(f2 = b)`. -/
   | methodCall (pos : Pos) (recv : Expr) (method : String) (args : List Arg)
   /-- `recv.name` (record field read). -/
@@ -227,7 +230,7 @@ instance : Inhabited Stmt := ⟨.expr {} default⟩
 
 def Expr.pos : Expr → Pos
   | .intLit p .. | .boolLit p .. | .unitLit p | .ident p .. | .unary p .. | .binary p ..
-  | .call p .. | .methodCall p .. | .field p .. | .index p .. | .ifE p .. | .whenE p ..
+  | .call p .. | .tyCall p .. | .methodCall p .. | .field p .. | .index p .. | .ifE p .. | .whenE p ..
   | .block p .. | .arrayLit p .. | .arrayRepeat p .. | .tuple p .. | .tupleField p ..
   | .vecCons p .. | .null p | .safeMember p .. | .elvis p .. | .tryE p .. | .unwrap p ..
   | .isE p .. | .whenS p .. | .bytesLit p .. | .bufCons p .. => p
@@ -338,6 +341,8 @@ structure FunDecl where
   /-- A member of `cap class C` (SPEC-v3 §4.4): `some C`. Its first parameter is the
   receiver `this`. -/
   capOf    : Option String := none
+  /-- `fun <T, U> f(..)` (SPEC-v3 §3.2): the type parameters, with their positions. -/
+  tparams : List (Pos × String) := []
   deriving Repr, BEq, Inhabited
 
 /-- `law name(params): claim  proof by <tactics>`. `claim` must elaborate to `Bool`.

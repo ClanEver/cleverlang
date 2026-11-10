@@ -1,0 +1,3 @@
+// SPEC-v3 §3.2: type arguments are Bool, integer, array and record types.
+fun <T> id(x: T): T = x
+export fun g(): Unit = id(())

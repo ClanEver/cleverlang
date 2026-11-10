@@ -147,12 +147,14 @@ partial def pathTo (within : List String) (succ : String → List String) (src d
     frontier := next
   return [src, dst]
 
-/-- Check the recursive groups of `funcs` (source order) and set `recGroup`. Errors are
-`"line:col: message"`. -/
-def check (funcs : List Func) : Except String (List Func) := do
+/-- Check the recursive groups of `funcs` (source order) and set `recGroup`. `norm` maps a
+callee to the function it stands for (an instance `g<T>` to its generic `g`, when checking
+generic functions among themselves). Errors are `"line:col: message"`. -/
+def check (funcs : List Func) (norm : String → String := id) : Except String (List Func) := do
   let names := funcs.map (·.name)
   let find (n : String) : Option Func := funcs.find? (·.name == n)
-  let bodyCalls (f : Func) : List (String × Pos) := (f.body.map callsOf).getD []
+  let bodyCalls (f : Func) : List (String × Pos) :=
+    ((f.body.map callsOf).getD []).map fun (c, p) => (norm c, p)
   let succ (n : String) : List String := ((find n).map fun f => (bodyCalls f).map (·.1)).getD []
   let comps := sccs names succ
   let mut groups : List (String × List String) := []
@@ -187,10 +189,10 @@ def check (funcs : List Func) : Except String (List Func) := do
       -- a `requires` clause runs in the callee, after the caller's measure check; a call
       -- in it would not be guarded
       for r in f.requires do
-        if let some (c, p) := (callsOf r.clause).find? fun (c, _) => comp.contains c then
+        if let some (c, p) := (callsOf r.clause).find? fun (c, _) => comp.contains (norm c) then
           throw (p.errorAt s!"the `requires` clause of `{f.name}` calls `{c}`, which is in its own recursive group")
       for (c, p) in ((f.body.map parCallsE).getD []) do
-        if comp.contains c then
+        if comp.contains (norm c) then
           throw (p.errorAt s!"a recursive call (`{c}`) cannot be inside a `par for` body")
     for f in members do groups := (f.name, comp) :: groups
   for f in funcs do

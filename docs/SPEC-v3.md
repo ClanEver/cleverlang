@@ -1050,12 +1050,20 @@ fun gcd(a: U64, b: U64): U64 decreases (b) = if (b == 0u64) a else gcd(b, a % b)
 - **Generic bodies are checked once**, against their bounds (like Rust, unlike C++
   templates): inside `max`, `a.lt(b)` is legal because `T: Ord`; `a + b` is not. Errors are
   reported at the definition, not at the instance.
-- **Mono** (`Clever/Core/Mono.lean`, after Ownership, before Lower): every generic
+- **Mono** (`Clever/Core/Mono.lean`, at the end of Elab, so Ownership, Secrecy and Lower
+  check and compile every instance; amended §15): every generic
   function, type and impl used with concrete type arguments is copied with the arguments
-  substituted, named `f<U64,Bytes>` (C symbol `f$U64$Bytes`, mangled as SPEC-v2 §3.3);
+  substituted, named `f<U64, Bytes>` (the Flow name; the C symbol is sanitized as every
+  other, `clv_fK_f_U64__Bytes_`; the Lean model's definition is `f$U64$Bytes`);
   trait method calls on a type parameter become direct calls of the chosen impl's method.
   Flow, C and wasm only see monomorphic code. More than 10,000 instances, or an instance
-  chain that grows a type (polymorphic recursion), is an error showing the chain.
+  chain that grows a type (polymorphic recursion: three instances of one generic with
+  strictly growing type arguments on one call chain), is an error showing the chain.
+- **Type arguments** are `Bool`, integers, arrays of them and records (and enums, `Option`,
+  `Result`, heap types as their streams land); `Vec`, slices, tuples and `Unit` are not
+  values generic code holds (error at the call). `Slice<T>` with a type parameter `T` is not
+  a type (slices keep their v1 element rule). A generic function cannot be `export`,
+  `extern`, `const` or `@hw`; its arguments are positional.
 
 ### 3.3 Inference rule (local, no search)
 
@@ -1065,7 +1073,11 @@ arguments left to right; for each `i`, match `Pi` against the argument's type by
 later occurrences must be equal, no subtyping, no conversion). Type variables still
 unfixed are taken from the expected type of the call (annotation, parameter, return type),
 matched the same way. Anything still unfixed is the error `cannot infer T in f: write
-f<..>(..)`. Explicit `f<U64>(x)` is always allowed. A lambda argument is elaborated after
+f<..>(..)`. Explicit `f<U64>(x)` is always allowed. An argument that needs an expected type
+(an unsuffixed integer literal) whose parameter type is not fixed yet is elaborated after the
+others and after the expected type (amended, §15), so `val x: U16 = choose(c, 7, 9)` works;
+evaluation order is unchanged. `f<A>(x)` is parsed as type arguments when what follows `<`
+parses as types closed by `>` immediately followed by `(`; otherwise `<` is a comparison. A lambda argument is elaborated after
 the other arguments, with its parameter types taken from the fixed `Pi`. `val b = Buf()`
 without an annotation is therefore an error; `val b: Buf<U8> = Buf()` and `Buf<U8>()` work.
 
@@ -2763,6 +2775,10 @@ in the commit.
   callee's `requires`; recursion restrictions (`inline`, `@hw`, `par for`, `requires`)
   written down. The Lean model packs a lexicographic measure into one `Nat`
   (`m1 * 2^(w2+..+wk) + .. + mk`), which orders exactly like the tuple.
+- 2026-11-10: §3.2, §3.3 (stream `poly`, P1): Mono runs at the end of Elab (before
+  Ownership, which therefore checks instances); instance names, C symbols and Lean names
+  written down; the allowed type arguments; literal arguments are elaborated after the
+  expected type; the polymorphic-recursion rule made precise.
 ---
 
 ## Appendix A. Decisions

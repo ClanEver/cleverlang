@@ -698,6 +698,11 @@ structure Func where
   /-- `pure extern fun f(..) models g` (SPEC-v3 §4.7): in model mode (the default) every
   call of `f` is a call of `g` (`Core.Effects.run`); in host mode the foreign symbol. -/
   models   : Option String := none
+  /-- Type parameters (SPEC-v3 §3.2): `[]` for a monomorphic function. A generic function
+  is kept in `Program.generics`; `Program.funcs` holds its instances, made by Mono. -/
+  tparams : List String := []
+  /-- For an instance made by Mono: the generic function and the type arguments. -/
+  instOf : Option (String × List Ty) := none
   deriving Repr, BEq, Inhabited
 
 /-- Name of the Flow function holding the body of a function with `requires` clauses; the
@@ -746,6 +751,13 @@ structure Program where
   /-- Capability classes and their models, `(C, M)` (SPEC-v3 §4.4); `Core.Caps.run`
   substitutes the models (model mode). -/
   caps : List (String × String) := []
+  /-- Generic functions as elaborated (SPEC-v3 §3.2), checked once against their bounds.
+  Not compiled: Mono puts one instance per use into `funcs` (`Func.instOf`); the Lean model
+  emits both and proves each instance equal to its generic (`.mono`). -/
+  generics : List Func := []
+  /-- Every instance name used in the program or in a generic body (`f<U64>`, `f<T>`), with
+  its generic function and type arguments. -/
+  instances : List (String × String × List Ty) := []
   deriving Repr, BEq, Inhabited
 
 namespace Program

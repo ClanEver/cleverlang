@@ -1,0 +1,3 @@
+// SPEC-v3 §3.2: a generic body is checked once, against its bounds; `T` has none, so it
+// has no `+` (the error is at the definition, with no instance in sight).
+fun <T> add(a: T, b: T): T = a + b

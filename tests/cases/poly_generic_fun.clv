@@ -1,0 +1,58 @@
+// Generic functions (SPEC-v3 §3.2, §3.3): type parameters on `fun`, checked once; every
+// use is an instance that Mono copies with the type arguments substituted (`choose<U64>`).
+
+data Point(val x: U32, val y: U32)
+
+// one type parameter
+fun <T> choose(c: Bool, a: T, b: T): T = if (c) a else b
+
+// two type parameters, a generic calling a generic at its own parameters
+fun <A, B> pair(c: Bool, a: A, b: A, x: B, y: B): B {
+  val keep = choose(c, a, b)
+  choose(!c, x, y)
+}
+
+// three type parameters, explicit type arguments
+fun <A, B, C> third(a: A, b: B, c: C): C = c
+
+// arrays of a type parameter, borrowed and by value
+fun <T> first(xs: &Array<T, 4>): T = xs[0]
+fun <T> rotate(xs: Array<T, 4>): Array<T, 4> = [xs[1], xs[2], xs[3], xs[0]]
+fun <T> swapIn(xs: &mut Array<T, 4>, i: U64, j: U64) {
+  val t = xs[i]
+  xs[i] = xs[j]
+  xs[j] = t
+}
+fun <T> fill(v: T): Array<T, 3> = [v; 3]
+
+// inference from the expected type: `T` appears only in the result
+fun <T> pickFirst(xs: Array<T, 2>, ys: Array<T, 2>): T = choose(true, xs[0], ys[0])
+
+export fun chooseU64(c: Bool, a: U64, b: U64): U64 = choose(c, a, b)
+export fun chooseBool(c: Bool, a: Bool, b: Bool): Bool = choose(c, a, b)
+export fun chooseI8(c: Bool, a: I8, b: I8): I8 = choose<I8>(c, a, b)
+export fun pairMixed(c: Bool, a: U8, b: U8, x: U128, y: U128): U128 = pair(c, a, b, x, y)
+export fun thirdOf(a: U8, b: Bool, c: U16): U16 = third<U8, Bool, U16>(a, b, c)
+export fun firstOf(a: U32, b: U32): U32 {
+  val xs = [a, b, a, b]
+  first(xs)
+}
+export fun rotated(a: U64, b: U64, c: U64, d: U64): Array<U64, 4> = rotate([a, b, c, d])
+export fun swapped(a: U16, b: U16, i: U64, j: U64): Array<U16, 4> {
+  var xs = [a, b, a +% 1u16, b +% 1u16]
+  swapIn(xs, i, j)
+  xs
+}
+export fun points(x: U32, y: U32, c: Bool): Point {
+  val p = choose(c, Point(x, y), Point(y, x))
+  val ps = fill(p)
+  first([ps[0], ps[1], ps[2], Point(0u32, 0u32)])
+}
+export fun nested(x: U64): Array<Array<U64, 4>, 4> {
+  val row = [x, x +% 1u64, x +% 2u64, x +% 3u64]
+  rotate([row, rotate(row), rotate(rotate(row)), rotate(rotate(rotate(row)))])
+}
+
+// inference from the expected type: the literals take `T` from the declared result
+export fun literals(c: Bool): U16 = choose(c, 7, 9)
+export fun literalArray(c: Bool): Array<U8, 4> = rotate([1, 2, 3, c.toU8()])

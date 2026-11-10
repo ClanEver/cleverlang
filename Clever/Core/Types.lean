@@ -105,6 +105,9 @@ inductive Ty where
   heap. `Bytes` in value position is `buf u8`. A value of this type is a pointer to a heap
   block (8 bytes in memory on every target); it is affine (§2.3). -/
   | buf (elem : Ty)
+  /-- A type parameter `T` of a generic function (SPEC-v3 §3.2). Only in generic
+  definitions; Mono (`Core/Mono.lean`) substitutes it away before Ownership and Lower. -/
+  | tvar (name : String)
   deriving Repr, BEq, Inhabited, Hashable
 
 namespace Ty
@@ -237,8 +240,42 @@ partial def toString : Ty → String
   | .adt n as => n ++ "<" ++ ", ".intercalate (as.map toString) ++ ">"
   | .buf (.uint .w8) => "Bytes"
   | .buf e => s!"Buf<{toString e}>"
+  | .tvar n => n
 
 instance : ToString Ty := ⟨toString⟩
+
+/-- Does the type mention a type parameter? -/
+partial def hasTvar : Ty → Bool
+  | .tvar _ => true
+  | .array e _ | .slice e | .buf e => hasTvar e
+  | .adt _ as => as.any hasTvar
+  | .tuple ts => ts.any hasTvar
+  | _ => false
+
+/-- The type parameters the type mentions. -/
+partial def tvarsOf : Ty → List String
+  | .tvar n => [n]
+  | .array e _ | .slice e | .buf e => tvarsOf e
+  | .adt _ as => as.flatMap tvarsOf
+  | .tuple ts => ts.flatMap tvarsOf
+  | _ => []
+
+/-- Substitute type parameters (SPEC-v3 §3.2); unknown ones are left alone. -/
+partial def subst (σ : List (String × Ty)) : Ty → Ty
+  | .tvar n => (σ.lookup n).getD (.tvar n)
+  | .array e n => .array (subst σ e) n
+  | .slice e => .slice (subst σ e)
+  | .buf e => .buf (subst σ e)
+  | .adt n as => .adt n (as.map (subst σ))
+  | .tuple ts => .tuple (ts.map (subst σ))
+  | t => t
+
+/-- Number of type constructors in the type (polymorphic recursion grows it, §3.2). -/
+partial def size : Ty → Nat
+  | .array e _ | .slice e | .buf e => 1 + size e
+  | .adt _ as => 1 + (as.map size).foldl (· + ·) 0
+  | .tuple ts => 1 + (ts.map size).foldl (· + ·) 0
+  | _ => 1
 
 /-- Parse a built-in scalar type name (`Bool`, `U8`…`U128`, `Unit`). Record names and
 `Array<…>` are resolved by Elab. -/
@@ -373,7 +410,7 @@ partial def Ty.sizeOf (env : RecordEnv) : Ty → Nat
   | .unit => 0
   | .array e n => n * Ty.sizeOf env e
   | .vec l n => n * l.bytes
-  | .slice _ | .tuple _ => 0
+  | .slice _ | .tuple _ | .tvar _ => 0
   -- a heap handle is an address in an 8-byte slot on every target (SPEC-v3 §2.4)
   | .buf _ => 8
   | .record r =>
@@ -407,7 +444,7 @@ partial def Ty.alignOf (env : RecordEnv) : Ty → Nat
   | .unit => 1
   | .array e _ => Ty.alignOf env e
   | .vec l _ => l.bytes
-  | .slice _ | .tuple _ => 1
+  | .slice _ | .tuple _ | .tvar _ => 1
   | .buf _ => 8
   | .record r =>
     match env.find? r with
@@ -531,6 +568,7 @@ partial def zero (env : RecordEnv) : Ty → Value
       | none => .variant t "" []
     | none => .variant t "" []
   | .buf e => .buf e []
+  | .tvar _ => .unit
 
 /-- Surface-like rendering: `true`, `42`, `()`, `[1, 2]`, `R(1, 2)`. Used by `clever run`
 output and test expectations, so keep it stable. -/

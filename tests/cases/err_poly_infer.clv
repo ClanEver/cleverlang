@@ -1,0 +1,3 @@
+// SPEC-v3 §3.3: a type parameter fixed by no argument and no expected type is an error.
+fun <A, B> f(a: A): A = a
+export fun g(x: U8): U8 = f(x)

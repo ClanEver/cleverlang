@@ -1,0 +1,34 @@
+>>> nthU32 10 3 20
+17
+>>> nthU32 0 0 0
+0
+>>> nthU32 4294967295 7 1
+4294967295
+>>> nthU32 5 18446744073709551615 2
+6
+>>> nthU32 1 2 10000
+3
+>>> nthBool 1 6
+true
+>>> nthBool 0 0
+true
+>>> nthBool 3 13
+true
+>>> pp 1 2 3 2
+2
+>>> pp 1 2 0 0
+2
+>>> pp 1 2 5 4294967295
+2
+>>> pp 9 65535 40 7
+65535
+>>> filledU8 7 1
+[1, 1, 7, 7, 7, 7]
+>>> filledU8 0 255
+[255, 255, 0, 0, 0, 0]
+>>> stuckU64 5 0
+5
+>>> stuckU64 5 1
+trap: recursion measure did not decrease
+>>> stuckU64 18446744073709551615 255
+trap: recursion measure did not decrease
