@@ -382,6 +382,16 @@ partial def place (p : Place) : M (Place × Labels) := do
     setPos pos
     if sec lo || sec ln then reject "no secret addresses" "secret `sub` offset or length"
     pure (.sub t pos base' off' n' chk, norm t lb)
+  | .records t pos base off n chk =>
+    let (base', lb) ← place base
+    let (off', lo) ← expr off
+    let (n', ln) ← expr n
+    setPos pos
+    if sec lo || sec ln then reject "no secret addresses" "secret `records` offset or count"
+    -- a record's fields carry their own declared labels; a view of secret memory would
+    -- relabel it, so v2 only views public memory as records (SPEC-v2 §4.4)
+    if sec lb then reject "no leak by typing" "`records` view of secret memory"
+    pure (.records t pos base' off' n' chk, norm t lb)
 
 partial def stmts (ss : List Stmt) : M (List Stmt) := do
   let mut out : List Stmt := []

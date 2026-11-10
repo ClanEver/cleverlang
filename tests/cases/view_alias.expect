@@ -35,6 +35,18 @@ trap: index out of bounds
 >>> mutRef [] 0 0 0 0
 0
 s = []
+>>> refFirst [1,2,3,4,5,6,7,8,9,10] 4 4 0 4
+26
+s = [6, 8, 10, 12, 5, 6, 7, 8, 9, 10]
+>>> refFirst [1,2,3,4,5,6,7,8,9,10] 0 2 8 2
+3
+s = [1, 2, 3, 4, 5, 6, 7, 8, 10, 12]
+>>> refFirst [1,2,3,4,5,6,7,8,9,10] 3 4 0 4
+trap: overlapping borrows
+>>> refFirst [1,2,3,4,5,6,7,8,9,10] 0 4 0 4
+trap: overlapping borrows
+>>> refFirst [1,2,3,4,5,6,7,8,9,10] 0 2 4 4
+trap: index out of bounds
 >>> mutMut [1,2,3,4,5,6,7,8,9,10] 0 3 7 3
 ()
 s = [8, 9, 10, 4, 5, 6, 7, 1, 2, 3]

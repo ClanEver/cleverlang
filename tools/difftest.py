@@ -104,7 +104,7 @@ def native_expect(text):
 
 
 # Programs also built with ASan + UBSan (SPEC-v1 §2 F6): the features that take buffers.
-SANITIZED = ("sl_", "vec_", "req_", "par_", "tup_", "carry_")
+SANITIZED = ("sl_", "vec_", "req_", "par_", "tup_", "carry_", "view_")
 SANITIZE = ["-fsanitize=address,undefined", "-fno-sanitize-recover=all"]
 # A target that fails to compile with this text is skipped, not failed (SPEC-v1 §2 F6).
 REFERENCE_ONLY = "not supported by the reference wasm emitter"
@@ -217,12 +217,13 @@ class Runner:
         if not calls:
             return
         for label, bexe in builds:
-            code, so, se = sh([bexe], inp="".join(f"{fn} {' '.join(a)}\n" for fn, a, _ in calls),
+            code, so, se = sh([bexe], inp="".join(f"{fn} {' '.join(sigs[fn].native_args(a))}\n"
+                                                  for fn, a, _ in calls),
                               timeout=self.o.timeout * max(1, len(calls) // 10))
             lines = so.splitlines()
             tag = f" [{label}]" if label else ""
             for i, (fn, args, want) in enumerate(calls):
-                got = lines[i] if i < len(lines) else f"<missing> {short(se, 200)}"
+                got = sigs[fn].native_got(lines[i]) if i < len(lines) else f"<missing> {short(se, 200)}"
                 w = native_expect(want)
                 cell.add(got == w, f"{fn} {' '.join(args)}{tag}: want {short(w, 120)!r}, "
                                    f"got {short(got, 120)!r}")
@@ -253,7 +254,7 @@ class Runner:
                 cell.err(f"invalid wasm: {short(se)}")
             return
         spec = {"wasm": wfile, "sigs": {n: s.json() for n, s in sigs.items()},
-                "calls": [[fn, a] for fn, a, _ in calls]}
+                "calls": [[fn, sigs[fn].native_args(a)] for fn, a, _ in calls]}
         sfile = os.path.join(self.out, name + tag + "_wasm.json")
         json.dump(spec, open(sfile, "w"))
         code, so, se = sh([self.o.node, os.path.join(TOOLS, "wasm_run.mjs"), sfile],
@@ -262,7 +263,7 @@ class Runner:
             return cell.err(f"node: {short(se)}")
         lines = so.splitlines()
         for i, (fn, args, want) in enumerate(calls):
-            got = lines[i] if i < len(lines) else f"<missing> {short(se, 200)}"
+            got = sigs[fn].native_got(lines[i]) if i < len(lines) else f"<missing> {short(se, 200)}"
             w = native_expect(want)
             cell.add(got == w, f"{fn} {' '.join(args)}: want {short(w, 120)!r}, got {short(got, 120)!r}")
 

@@ -1,4 +1,5 @@
 import Clever.Core.Core
+import Clever.Core.Walk
 import Clever.Backend.LeanKeywords
 
 /-!
@@ -169,7 +170,7 @@ partial def sumPlace (s : Summary) : Place → Summary
     let s := sumExpr (sumPlace s b) i
     if checked then { s with traps := true } else s
   | .field _ b _ _ _ => sumPlace s b
-  | .sub _ _ b o n checked =>
+  | .sub _ _ b o n checked | .records _ _ b o n checked =>
     let s := sumExpr (sumExpr (sumPlace s b) o) n
     if checked then { s with traps := true } else s
 
@@ -221,6 +222,7 @@ where
     | .index _ _ b i _ => primsOfPlace b ++ primsOf i
     | .field _ b .. => primsOfPlace b
     | .sub _ _ b o n _ => primsOfPlace b ++ primsOf o ++ primsOf n
+    | .records _ _ b o n _ => primsOfPlace b ++ primsOf o ++ primsOf n
     | _ => []
   primsOfStmt : Stmt → List Prim
     | .let _ _ _ _ e | .letTuple _ _ e | .ret _ e | .expr _ e => primsOf e
@@ -449,7 +451,15 @@ inductive Step where
   /-- `sub(off, n)` (`Nat`-valued terms). `ofVec`: the base is an array (a `Vector`), viewed
   as a slice. `asVec = some k`: the result is borrowed as `Array<T, k>` (a `Vector`). -/
   | sub (off n : String) (ofVec : Bool) (asVec : Option Nat)
+  /-- `records<R>(off, n)` (v2 §4.4; `Nat`-valued terms): `n` records of `k` elements from
+  element `off`, decoded from the little-endian bytes of the elements (`bytes` bytes each).
+  `ofVec`: the base is an array (a `Vector`). -/
+  | recs (off n : String) (k : Nat) (r : String) (bytes : Nat) (ofVec : Bool)
   deriving Inhabited
+
+/-- Converters between a slice of `b`-byte elements and its little-endian bytes. -/
+def bytesOfName (b : Nat) : String := if b == 1 then "id" else s!"bytesOfU{8 * b}"
+def ofBytesName (b : Nat) : String := if b == 1 then "id" else s!"u{8 * b}sOfBytes"
 
 /-- The value of step `s` applied to the term `acc`. -/
 def stepGet (env : Env) (acc : String) : Step → String
@@ -462,6 +472,9 @@ def stepGet (env : Env) (acc : String) : Step → String
     match asVec with
     | some k => s!"(toVec {k} {s})"
     | none => s
+  | .recs o n k r b ofVec =>
+    let arr := if ofVec then s!"{acc}.toArray" else acc
+    s!"(recsOf {env.rname r}.clvDecode {k * b} ({bytesOfName b} (asub {arr} {o} ({n} * {k}))) {n})"
 
 def getPath (env : Env) (root : String) (path : List Step) : String :=
   path.foldl (stepGet env) root
@@ -478,6 +491,10 @@ partial def setPath (env : Env) (cur : String) (path : List Step) (v : String) :
     let inner := setPath env (stepGet env cur (.sub o n ofVec asVec)) rest v
     let innerArr := if asVec.isSome then s!"{inner}.toArray" else inner
     if ofVec then s!"(vsplice {cur} {o} {innerArr})" else s!"(asplice {cur} {o} {innerArr})"
+  | .recs o n k r b ofVec :: rest =>
+    let inner := setPath env (stepGet env cur (.recs o n k r b ofVec)) rest v
+    let elems := s!"({ofBytesName b} (recsBytes {env.rname r}.clvEncode {inner}))"
+    if ofVec then s!"(vsplice {cur} {o} {elems})" else s!"(asplice {cur} {o} {elems})"
 
 /-- Convert a term between the two models of a run of elements: a slice is an `Array`, an
 `Array<T, n>` a `Vector _ n`. -/
@@ -794,6 +811,23 @@ partial def compilePlace (fc : FCtx) : Place → CM (List DoS × String × List 
       | .array _ len => some len
       | _ => none
     pure (bl ++ lines ++ lets ++ chk, root, path ++ [.sub o k (base.ty.array?.isSome) asVec])
+  | .records ty _ base off n checked => do
+    let (bl, root, path) ← compilePlace fc base
+    let co ← compileExpr fc off
+    let cn ← compileExpr fc n
+    let (lines, ts) ← seqCEs [co, cn]
+    let (ot, nt, _) := pair2 ts
+    let o ← fresh
+    let c ← fresh
+    let env := fc.env.prog.datas
+    let some et := base.elemTy? | throw s!"LeanModel: `records` of a non-slice {base.ty}"
+    let .slice (.record r) := ty | throw s!"LeanModel: `records` view of type {ty}"
+    let es := Ty.sizeOf env et
+    let k := Ty.sizeOf env (.record r) / es
+    let lets := [DoS.line s!"let {o} := {natOf off ot}" true, .line s!"let {c} := {natOf n nt}" true]
+    let chk := if checked then
+        [DoS.line s!"chkRecs {o} {c} {k} {sizeTerm base.ty (getPath fc.env root path)}"] else []
+    pure (bl ++ lines ++ lets ++ chk, root, path ++ [.recs o c k r es (base.ty.array?.isSome)])
   | .field _ base r f _ => do
     let (bl, root, path) ← compilePlace fc base
     pure (bl, root, path ++ [.fld r f])
@@ -1444,10 +1478,37 @@ def storeBe{n} (a : Array UInt8) (off : Nat) (x : UInt{n}) : Array UInt8 :=
   {stBe}
 ")
 
+/-- Prelude for record views (v2 §4.4): records are decoded from, and encoded to, the
+little-endian bytes of the elements they cover. -/
+def preludeRecords : String := "/-- The `k` low bytes of `x`, little-endian. -/
+def leBytes (k x : Nat) : Array UInt8 := Array.ofFn (n := k) fun i => (x >>> (8 * i.val)).toUInt8
+
+/-- `X.records<R>(off, n)` traps unless `off ≤ len` and `n` records of `k` elements fit. -/
+@[simp] def chkRecs (off n k len : Nat) : Except Trap Unit :=
+  if off ≤ len ∧ n * k ≤ len - off then .ok () else .error .outOfBounds
+
+/-- `n` records of `size` bytes each, decoded from `b`. -/
+def recsOf {α : Type} (dec : Array UInt8 → Nat → α) (size : Nat) (b : Array UInt8) (n : Nat) :
+    Array α :=
+  Array.ofFn (n := n) fun i => dec b (i.val * size)
+
+/-- The bytes of a run of records. -/
+def recsBytes {α : Type} (enc : α → Array UInt8) (rs : Array α) : Array UInt8 := rs.flatMap enc
+" ++ String.join ([Width.w16, .w32, .w64].map fun w =>
+  let n := w.bits
+  let k := w.bytes
+  s!"
+def bytesOfU{n} (a : Array UInt{n}) : Array UInt8 := a.flatMap fun x => leBytes {k} x.toNat
+def u{n}sOfBytes (b : Array UInt8) : Array UInt{n} :=
+  Array.ofFn (n := b.size / {k}) fun i => loadLe{n} b (i.val * {k})
+")
+
 /-- Which optional prelude parts a program needs. v0 programs need none, so their model is
 the same text as before v1. -/
 structure Features where
   slices    : Bool := false
+  /-- Record slices or `records` views (v2 §4.4): the byte codecs. -/
+  records   : Bool := false
   tuples    : Bool := false
   contracts : Bool := false
   prims     : List Prim := []
@@ -1488,7 +1549,21 @@ def features (p : Program) : Features :=
     -- only a tuple *result* is rendered
     tuples := tys.any (tyHas (·.isTuple))
     contracts := p.funcs.any (!·.requires.isEmpty)
+    records := tys.any (tyHas fun t => t matches .slice (.record _)) ||
+      exprs.any (foldExpr (fun b e => b || exprRecords e) false)
     prims := (exprs.flatMap primsOf).eraseDups }
+where
+  placeRecords : Place → Bool
+    | .records .. => true
+    | .index _ _ b _ _ | .field _ b .. | .sub _ _ b _ _ _ => placeRecords b
+    | _ => false
+  exprRecords : Expr → Bool
+    | .ofPlace _ p => placeRecords p
+    | .sliceOp _ _ _ ps _ _ => ps.any placeRecords
+    | .call _ _ _ args => args.any fun
+      | .ref p | .refMut p => placeRecords p
+      | _ => false
+    | _ => false
 
 /-! ## Entry points -/
 
@@ -1538,6 +1613,52 @@ def emitRecord (env : Env) (d : DataDef) : String :=
     "  deriving Repr, BEq, DecidableEq, Inhabited\n\n" ++
     s!"instance : Render {rn} where\n  render r := {renderBody}\n"
 
+/-- Can a record be decoded from bytes (a plain record, v2 §4.3)? -/
+partial def codecTy (env : Env) : Ty → Bool
+  | .uint w => w != .w128
+  | .array e _ => codecTy env e
+  | .record r => match env.prog.findData? r with
+    | some d => d.fields.all (codecTy env ·.ty)
+    | none => false
+  | _ => false
+
+/-- `R.clvDecode b o` and `R.clvEncode r` of a plain record (v2 §4.4): its fields in
+declaration order, little-endian, no padding (the layout of `Core.fieldOffsets`). -/
+def emitCodec (env : Env) (d : DataDef) : String :=
+  let datas := env.prog.datas
+  let rn := env.rname d.name
+  let rec dec (t : Ty) (at_ : String) (depth : Nat) : String :=
+    match t with
+    | .uint .w8 => s!"(b.getD ({at_}) 0)"
+    | .uint w => s!"(loadLe{w.bits} b ({at_}))"
+    | .array e n =>
+      let i := s!"i{depth}"
+      s!"(Vector.ofFn (n := {n}) fun {i} => {dec e s!"{at_} + {i}.val * {Ty.sizeOf datas e}" (depth + 1)})"
+    | .record r => s!"({env.rname r}.clvDecode b ({at_}))"
+    | _ => "default"
+  let rec enc (t : Ty) (x : String) (depth : Nat) : String :=
+    match t with
+    | .uint w => s!"(leBytes {w.bytes} ({x}).toNat)"
+    | .array e _ =>
+      let v := s!"x{depth}"
+      s!"(({x}).toArray.flatMap fun {v} => {enc e v (depth + 1)})"
+    | .record r => s!"({env.rname r}.clvEncode ({x}))"
+    | _ => "#[]"
+  let offs := fieldOffsets datas d
+  let decs := (d.fields.zip offs).map fun (f, o) => dec f.ty s!"o + {o}" 0
+  let encs := d.fields.map fun f => enc f.ty s!"{env.accessor d.name f.name} r" 0
+  s!"/-- `{d.name}` from `{Ty.sizeOf datas (.record d.name)}` little-endian bytes of `b` at `o`. -/
+" ++
+  s!"def {rn}.clvDecode (b : Array UInt8) (o : Nat) : {rn} :=
+  {rn}.mk {" ".intercalate decs}
+
+" ++
+  s!"/-- The little-endian bytes of a `{d.name}`. -/
+" ++
+  s!"def {rn}.clvEncode (r : {rn}) : Array UInt8 :=
+  {" ++ ".intercalate encs}
+"
+
 /-- The emitted model in parts, so that `clever prove` can hash what a proof depends on
 (SPEC-v1 §11.4) and emit a skeleton without proof text. `render` joins them. -/
 structure ModelParts where
@@ -1567,7 +1688,11 @@ def modelParts (p : Core.Program) (moduleName : String) : Except String ModelPar
   let (env, funcs) ← buildEnv p moduleName
   let recOrder ← topoSort (p.datas.map (·.name))
     (fun r => ((p.findData? r).map (·.fields.flatMap (tyRecords ·.ty))).getD []) "record"
-  let records := recOrder.filterMap p.findData? |>.map (emitRecord env)
+  let feat := features p
+  let records := recOrder.filterMap p.findData? |>.map fun d =>
+    emitRecord env d ++
+      (if feat.records && codecTy env (.record d.name) then "
+" ++ emitCodec env d else "")
   let consts := p.consts.map fun c =>
     s!"/-- Clever: `const {c.name}: {c.ty}` -/\ndef {env.gname c.name} : {tyStr env c.ty} :=\n  {valueTerm env c.value}\n"
   let fs ← funcs.mapM (emitFunc env)
@@ -1581,12 +1706,12 @@ def modelParts (p : Core.Program) (moduleName : String) : Except String ModelPar
   -- the `sorry` warnings): an `ensures` law by its Lean name
   let unprovedDecls := (laws.filter (·.unproved)).map (·.lean)
   let unprovedList := if unprovedDecls.isEmpty then "none" else ", ".intercalate unprovedDecls
-  let feat := features p
   let primPrelude := Prim.leanPrelude feat.prims
   let prelude := prelude ++
     (if feat.contracts then "\n" ++ preludeContracts else "") ++
     (if feat.tuples then "\n" ++ preludeTuples else "") ++
     (if feat.slices then "\n" ++ preludeSlices else "") ++
+    (if feat.records then "\n" ++ preludeRecords else "") ++
     (if primPrelude.isEmpty then "" else "\n" ++ "\n".intercalate primPrelude ++ "\n")
   let header := s!"/-
   Lean model of a Clever program, generated by `clever lean` (Clever.Backend.LeanModel).

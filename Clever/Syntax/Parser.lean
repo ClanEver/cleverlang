@@ -340,6 +340,15 @@ partial def parseMember (start : Pos) (recv : Expr) : P Expr := do
     bump_
     return .tupleField start recv k
   let (_, name) ← expectIdent "a field or method name after `.`"
+  if name == "records" && (← peekTok) == .lt then
+    -- `X.records<R>(off, n)` (v2 §4.4): the method is named `records<R>`
+    bump_
+    let (_, r) ← expectIdent "a record name in `records<R>`"
+    expectCloseAngle "`>` to close `records<R>`"
+    unless (← peekTok) == .lparen do
+      failAt (← peek).pos "expected `(off, n)` after `records<R>`"
+    let args ← parseArgs
+    return .methodCall start recv s!"records<{r}>" args
   if (← peekTok) == .lparen then
     let args ← parseArgs
     return .methodCall start recv name args

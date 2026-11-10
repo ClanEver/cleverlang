@@ -1,0 +1,66 @@
+// Record views of slices (SPEC-v2 §4.3, §4.4): plain records with U8, U16, U32, U64, array
+// and nested-record fields; `records<R>` over bytes and over words at every offset; record
+// slices as parameters, through exports; field and whole-record writes seen by the caller.
+
+data Inner(val a: U32, val b: U16, val c: U8, val d: U8)                    // 8 bytes
+data Rec(val w: U64, val arr: Array<U32, 2>, val inner: Inner, val tag: Array<U8, 8>)
+
+export fun recSize(): U64 = Rec.SIZE
+export fun innerSize(): U64 = Inner.SIZE
+
+// a digest of every field of every record
+fun digest(v: &Slice<Rec>): U64 {
+  var t = v.len
+  for (i in 0u64 until v.len) {
+    val r = v[i]
+    t = t *% 31 +% r.w
+    t = t *% 31 +% v[i].arr[0].toU64() +% (r.arr[1].toU64() << 32)
+    t = t *% 31 +% r.inner.a.toU64() +% (v[i].inner.b.toU64() << 32) +% (r.inner.c.toU64() << 48)
+    t = t *% 31 +% (v[i].inner.d.toU64() << 56)
+    for (j in 0u64 until 8) { t = t *% 31 +% r.tag[j].toU64() }
+  }
+  t
+}
+
+// records<Rec> over bytes (k = 32 elements per record) and over words (k = 4)
+export fun overBytes(b: &Bytes, off: U64, n: U64): U64 = digest(b.records<Rec>(off, n))
+export fun overWords(s: &Slice<U64>, off: U64, n: U64): U64 = digest(s.records<Rec>(off, n))
+export fun countBytes(b: &Bytes, off: U64, n: U64): U64 = b.records<Rec>(off, n).len
+
+// writes through a record slice: fields, elements of array fields, a nested record, a
+// whole record
+fun update(v: &mut Slice<Rec>, i: U64, j: U64) {
+  v[i].w = v[i].w +% 1
+  v[i].arr[1] = v[j].arr[0]
+  v[i].tag[7] = v[i].tag[0] ^ 0xFFu8
+  v[i].inner = Inner(v[j].inner.a, 7, 8, 9)
+  v[j] = v[i]
+}
+export fun updateBytes(b: &mut Bytes, off: U64, n: U64, i: U64, j: U64) {
+  update(b.records<Rec>(off, n), i, j)
+}
+export fun updateWords(s: &mut Slice<U64>, off: U64, n: U64, i: U64, j: U64) {
+  update(s.records<Rec>(off, n), i, j)
+}
+
+// a record slice as an export parameter (`(ptr, len)` with `len` in records)
+export fun digestRecs(v: &Slice<Rec>): U64 = digest(v)
+export fun updateRecs(v: &mut Slice<Rec>, i: U64, j: U64) { update(v, i, j) }
+export fun innerSum(v: &Slice<Inner>): U64 {
+  var t = 0u64
+  for (i in 0u64 until v.len) {
+    t = t +% v[i].a.toU64() +% v[i].b.toU64() +% v[i].c.toU64() +% v[i].d.toU64()
+  }
+  t
+}
+
+// a sub of a record slice, and two record views of one buffer in one call
+fun copyRec(dst: &mut Slice<Inner>, src: &Slice<Inner>) {
+  for (i in 0u64 until dst.len) { dst[i] = src[i] }
+}
+export fun subRecs(v: &mut Slice<Inner>, a: U64, b: U64, n: U64) {
+  copyRec(v.sub(a, n), v.sub(b, n))
+}
+export fun twoViews(s: &mut Slice<U32>, a: U64, b: U64, n: U64) {
+  copyRec(s.records<Inner>(a, n), s.records<Inner>(b, n))
+}

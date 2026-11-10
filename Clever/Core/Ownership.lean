@@ -101,6 +101,7 @@ partial def mentionsP (r : String) : Place → Bool
   | .index _ _ b i _ => mentionsP r b || mentionsE r i
   | .field _ b .. => mentionsP r b
   | .sub _ _ b o n _ => mentionsP r b || mentionsE r o || mentionsE r n
+  | .records _ _ b o n _ => mentionsP r b || mentionsE r o || mentionsE r n
 
 partial def mentionsA (r : String) : CallArg → Bool
   | .val e | .refTemp e => mentionsE r e
@@ -145,6 +146,7 @@ partial def writesP (r : String) : Place → Bool
   | .index _ _ b i _ => writesP r b || writesE r i
   | .field _ b .. => writesP r b
   | .sub _ _ b o n _ => writesP r b || writesE r o || writesE r n
+  | .records _ _ b o n _ => writesP r b || writesE r o || writesE r n
 
 partial def writesA (r : String) : CallArg → Bool
   | .val e | .refTemp e => writesE r e
@@ -230,6 +232,7 @@ partial def chkPlace (p : Pos) : Place → OwnM Unit
   | .index _ q b i _ => do chkPlace (pick q p) b; chkE (pick q p) i
   | .field _ b .. => chkPlace p b
   | .sub _ q b o n _ => do chkPlace (pick q p) b; chkE (pick q p) o; chkE (pick q p) n
+  | .records _ q b o n _ => do chkPlace (pick q p) b; chkE (pick q p) o; chkE (pick q p) n
 
 partial def chkS (p : Pos) (s : Stmt) : OwnM Unit := do
   let q := pick s.pos p
@@ -323,6 +326,10 @@ partial def chkCall (p : Pos) (f : String) (args : List CallArg)
     if let .ref pl := a then
       let r := pl.root
       for (j, b) in indexed do
+        -- a later `&mut` view of the same root whose overlap is checked writes other memory
+        let b := match b with
+          | .refMut q => if disjointOk pairs pl q then CallArg.ref q else b
+          | _ => b
         if i < j && writesA r b then
           err p s!"`{displayName r}` is borrowed by `{f}` and modified by a later argument of the same call"
 end

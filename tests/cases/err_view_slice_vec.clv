@@ -1,0 +1,3 @@
+// `Slice<R>` of a record with a Vec field (SPEC-v2 §4.3)
+data Lanes(val v: Vec<U32, 4>)
+fun f(v: &Slice<Lanes>): U64 = v.len

@@ -3,7 +3,10 @@
 Only `export fun` / `extern fun` headers are parsed. A signature is *native* when the C
 and wasm harnesses can call it: scalars (Bool, U8..U128) by value, arrays of scalars by
 value or borrowed, slices borrowed, and a scalar, Unit, tuple or array result (SPEC-v1 §2
-F6). Everything else (records, borrowed scalars) runs in the interpreter and the model only.
+F6). A slice of a plain record (SPEC-v2 §4.4) is passed as the packed little-endian bytes of
+its records: the harnesses see `("rslice", R, size)` and a byte list, and `native_args` /
+`native_got` translate between that and `clever run`'s `[R(..), ..]`. Everything else
+(records by value, borrowed scalars) runs in the interpreter and the model only.
 """
 import os
 import re
@@ -81,10 +84,160 @@ CONST = re.compile(r"\bconst\s+(\w+)\s*:\s*U(?:8|16|32|64)\s*=\s*([0-9][0-9a-fA-
                    re.M)
 
 
-def parse_type(t, consts=None):
+DATA = re.compile(r"\bdata\s+(\w+)\s*\(")
+WIDTH = {"U8": 1, "U16": 2, "U32": 4, "U64": 8}
+
+
+def records_of(src, consts):
+    """Plain records of the source (SPEC-v2 §4.3): name -> [(field, layout)], where a layout
+    is ("int", bytes) | ("array", layout, n) | ("rec", name). Others are left out."""
+    raw = {}
+    for m in DATA.finditer(src):
+        i, depth = m.end(), 1
+        while i < len(src) and depth:
+            depth += {"(": 1, ")": -1}.get(src[i], 0)
+            i += 1
+        fields = []
+        for f in split_top(src[m.end():i - 1]):
+            fm = re.match(r"(?:val\s+)?(\w+)\s*:\s*(.+)$", f.strip(), re.S)
+            if fm:
+                fields.append((fm.group(1), re.sub(r"\s+", " ", fm.group(2).strip())))
+        raw[m.group(1)] = fields
+
+    def lay(t):
+        t = t.strip()
+        if t in WIDTH:
+            return ("int", WIDTH[t])
+        m = re.match(r"Secret\s*<(.*)>$", t, re.S)
+        if m:
+            return lay(m.group(1))
+        m = re.match(r"Array\s*<(.*)>$", t, re.S)
+        if m:
+            parts = split_top(m.group(1))
+            n = parts[1].replace("_", "") if len(parts) == 2 else ""
+            n = consts.get(n, n)
+            e = lay(parts[0]) if len(parts) == 2 else None
+            try:
+                return ("array", e, int(n, 0) if isinstance(n, str) else n) if e else None
+            except ValueError:
+                return None
+        return ("rec", t) if t in raw else None
+
+    recs = {}
+    for name, fields in raw.items():
+        ls = [(f, lay(t)) for f, t in fields]
+        if fields and all(l for _, l in ls):
+            recs[name] = ls
+    # drop records whose nested records are not plain
+    changed = True
+    while changed:
+        changed = False
+        for name in list(recs):
+            if any(not _plain_nested(l, recs) for _, l in recs[name]):
+                del recs[name]
+                changed = True
+    return recs
+
+
+def _plain_nested(l, recs):
+    if l[0] == "array":
+        return _plain_nested(l[1], recs)
+    return l[0] != "rec" or l[1] in recs
+
+
+def lay_size(l, recs):
+    if l[0] == "int":
+        return l[1]
+    if l[0] == "array":
+        return l[2] * lay_size(l[1], recs)
+    return sum(lay_size(fl, recs) for _, fl in recs[l[1]])
+
+
+def parse_value(text):
+    """A `clever run` value: an int, a list, or (record name, [fields])."""
+    pos = 0
+
+    def ws():
+        nonlocal pos
+        while pos < len(text) and text[pos] in " \t":
+            pos += 1
+
+    def val():
+        nonlocal pos
+        ws()
+        if text[pos] == "[":
+            pos += 1
+            return items("]")
+        m = re.compile(r"[A-Za-z_]\w*|[0-9][0-9a-fA-FxXbB_]*(?:u\d+)?").match(text, pos)
+        if not m:
+            raise ValueError(f"bad value {text!r}")
+        tok = m.group(0)
+        pos = m.end()
+        ws()
+        if pos < len(text) and text[pos] == "(":
+            pos += 1
+            return (tok, items(")"))
+        tok = re.sub(r"u\d+$", "", tok.replace("_", ""))
+        return int(tok, 0)
+
+    def items(close):
+        nonlocal pos
+        out = []
+        ws()
+        if text[pos] == close:
+            pos += 1
+            return out
+        while True:
+            out.append(val())
+            ws()
+            c = text[pos]
+            pos += 1
+            if c == close:
+                return out
+            if c != ",":
+                raise ValueError(f"bad value {text!r}")
+
+    v = val()
+    ws()
+    if pos != len(text):
+        raise ValueError(f"bad value {text!r}")
+    return v
+
+
+def encode_value(v, l, recs):
+    """The packed little-endian bytes of value `v` with layout `l`."""
+    if l[0] == "int":
+        return list(int(v).to_bytes(l[1], "little"))
+    if l[0] == "array":
+        return [b for x in v for b in encode_value(x, l[1], recs)]
+    return [b for x, (_, fl) in zip(v[1], recs[l[1]]) for b in encode_value(x, fl, recs)]
+
+
+def decode_value(bs, l, recs):
+    """`(value text, bytes used)` of the bytes `bs` read with layout `l`."""
+    if l[0] == "int":
+        return str(int.from_bytes(bytes(bs[:l[1]]), "little")), l[1]
+    if l[0] == "array":
+        out, k = [], 0
+        for _ in range(l[2]):
+            t, u = decode_value(bs[k:], l[1], recs)
+            out.append(t)
+            k += u
+        return "[" + ", ".join(out) + "]", k
+    out, k = [], 0
+    for _, fl in recs[l[1]]:
+        t, u = decode_value(bs[k:], fl, recs)
+        out.append(t)
+        k += u
+    return f"{l[1]}(" + ", ".join(out) + ")", k
+
+
+def parse_type(t, consts=None, recs=None):
     """A type string as a tree, or None when the harnesses cannot pass it:
-    ("scalar", name) | ("array", elem, n) | ("slice", elem) | ("tuple", [elems])."""
+    ("scalar", name) | ("array", elem, n) | ("slice", elem) | ("tuple", [elems]) |
+    ("rslice", record, size) for a slice of a plain record."""
     consts = consts or {}
+    recs = recs or {}
     t = t.strip()
     if t in SCALARS:
         return ("scalar", t)
@@ -92,9 +245,12 @@ def parse_type(t, consts=None):
         return ("slice", ("scalar", "U8"))
     m = re.match(r"Secret\s*<(.*)>$", t, re.S)
     if m:  # Secret<T> is T at the ABI (SPEC-v1 §9.3)
-        return parse_type(m.group(1), consts)
+        return parse_type(m.group(1), consts, recs)
     m = re.match(r"Slice\s*<(.*)>$", t, re.S)
     if m:
+        r = m.group(1).strip()
+        if r in recs:
+            return ("rslice", r, lay_size(("rec", r), recs))
         e = parse_type(m.group(1), consts)
         return ("slice", e) if e and e[0] == "scalar" else None
     m = re.match(r"Array\s*<(.*)>$", t, re.S)
@@ -127,6 +283,8 @@ def elem_of(ty):
         ty = ty[1]
     if ty[0] == "slice":
         ty = ty[1]
+    if ty[0] == "rslice":
+        return "U8", n
     return ty[1], n
 
 
@@ -139,12 +297,13 @@ def dims_of(ty):
 
 
 class Sig:
-    def __init__(self, name, params, ret, kind, consts=None):
+    def __init__(self, name, params, ret, kind, consts=None, recs=None):
         self.name = name
         self.params = params  # [(name, mode, type)] mode in "", "&", "&mut"
         self.ret = ret        # type string; "Unit" if absent; None if unknown (expr body)
         self.kind = kind      # "export" | "extern"
-        self.ptypes = [parse_type(t, consts) for _, _, t in params]
+        self.recs = recs or {}
+        self.ptypes = [parse_type(t, consts, self.recs) for _, _, t in params]
         self.rtype = None if ret is None else (("unit",) if ret == "Unit" else parse_type(ret, consts))
 
     @property
@@ -156,16 +315,42 @@ class Sig:
     def native(self):
         """Can the C and wasm harnesses call it? Scalars by value; arrays of scalars by
         value or borrowed; slices borrowed; a scalar, Unit, tuple or array result."""
-        if self.rtype is None or self.rtype[0] == "slice":
+        if self.rtype is None or self.rtype[0] in ("slice", "rslice"):
             return False
         for (_, mode, _), ty in zip(self.params, self.ptypes):
             if ty is None or ty[0] == "tuple":
                 return False
-            if ty[0] == "slice" and mode == "":
+            if ty[0] in ("slice", "rslice") and mode == "":
                 return False
             if ty[0] == "scalar" and mode != "":
                 return False  # a borrowed scalar: interpreter and model only
         return True
+
+    def native_args(self, args):
+        """The harness form of the `clever run` arguments: a record slice as its bytes."""
+        out = []
+        for a, ty in zip(args, self.ptypes):
+            if ty and ty[0] == "rslice":
+                v = parse_value(a)
+                bs = [b for r in v for b in encode_value(r, ("rec", ty[1]), self.recs)]
+                a = "[" + ",".join(map(str, bs)) + "]"
+            out.append(a)
+        return out
+
+    def native_got(self, got):
+        """A harness output line with each `&mut` record slice decoded from its bytes."""
+        if not got.startswith("R "):
+            return got
+        parts = got.split(" ; ")
+        muts = [(n, ty) for (n, m, _), ty in zip(self.params, self.ptypes) if m == "&mut"]
+        for k, (n, ty) in enumerate(muts, 1):
+            if ty and ty[0] == "rslice" and k < len(parts) and parts[k].startswith(n + " = "):
+                bs = parse_value(parts[k][len(n) + 3:])
+                size = ty[2]
+                recs = [decode_value(bs[i:i + size], ("rec", ty[1]), self.recs)[0]
+                        for i in range(0, len(bs), size)]
+                parts[k] = f"{n} = [" + ", ".join(recs) + "]"
+        return " ; ".join(parts)
 
     def json(self):
         return {"params": [{"mode": m, "ty": ty} for (_, m, _), ty in zip(self.params, self.ptypes)],
@@ -178,6 +363,7 @@ HEADER = re.compile(r"\b(export|extern)\s+fun\s+(\w+)\s*\(")
 def signatures(src):
     src = strip_comments(src)
     consts = {m.group(1): int(m.group(2).replace("_", ""), 0) for m in CONST.finditer(src)}
+    recs = records_of(src, consts)
     sigs = {}
     for m in HEADER.finditer(src):
         kind, name = m.group(1), m.group(2)
@@ -207,5 +393,5 @@ def signatures(src):
             em = re.match(r"\s*(=|\{|\n|$)", rest)
             # block body (or extern without result): Unit; expression body: inferred (unknown)
             ret = None if em and em.group(1) == "=" else "Unit"
-        sigs[name] = Sig(name, params, ret, kind, consts)
+        sigs[name] = Sig(name, params, ret, kind, consts, recs)
     return sigs

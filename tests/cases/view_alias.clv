@@ -23,6 +23,11 @@ fun swapAll(a: &mut Slice<U64>, b: &mut Slice<U64>) {
 export fun mutRef(s: &mut Slice<U64>, a1: U64, n1: U64, a2: U64, n2: U64): U64 =
   addInto(s.sub(a1, n1), s.sub(a2, n2))
 
+// a `&` view before the `&mut` view
+fun addFrom(src: &Slice<U64>, dst: &mut Slice<U64>): U64 = addInto(dst, src)
+export fun refFirst(s: &mut Slice<U64>, a1: U64, n1: U64, a2: U64, n2: U64): U64 =
+  addFrom(s.sub(a1, n1), s.sub(a2, n2))
+
 // two `&mut` views
 export fun mutMut(s: &mut Slice<U64>, a1: U64, n1: U64, a2: U64, n2: U64) {
   swapAll(s.sub(a1, n1), s.sub(a2, n2))

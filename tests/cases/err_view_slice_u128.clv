@@ -1,0 +1,3 @@
+// `Slice<R>` of a record with a U128 field (SPEC-v2 §4.3)
+data Wide(val lo: U64, val x: U128)
+fun f(v: &Slice<Wide>): U64 = v.len

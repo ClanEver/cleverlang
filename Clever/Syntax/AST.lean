@@ -11,6 +11,7 @@ constructs that need type information to disambiguate are kept generic:
   (`mulHi`, `mulWide`, `rotl`, `rotr`) or a record constructor (`data Name(...)`).
 * `e.m(args)` is always `Expr.methodCall`; Elab resolves casts (`toU8`..`toU128`,
   `truncU8`..`truncU64`, Bool `toU8`..`toU128`), and `copy(field = v, ...)` on records.
+  `X.records<R>(off, n)` (v2 §4.4) is the method named `records<R>`.
 * A block's value is its last statement when that statement is `Stmt.expr`; otherwise `Unit`.
 
 Every node carries the `Pos` of its first token. Use `Expr.pos` / `Stmt.pos` to get it.

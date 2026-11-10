@@ -1,0 +1,3 @@
+// a record whose layout has padding is not plain: its view of memory would skip bytes
+data Gap(val tag: U8, val v: U64)
+fun f(s: &Bytes): U64 = s.records<Gap>(0, 1)[0].v

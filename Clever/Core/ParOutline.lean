@@ -88,6 +88,7 @@ partial def evP : Place → List Ev
   | .index _ _ b i _ => evP b ++ evE i
   | .field _ b .. => evP b
   | .sub _ _ b o n _ => evP b ++ evE o ++ evE n
+  | .records _ _ b o n _ => evP b ++ evE o ++ evE n
 
 partial def evA : CallArg → List Ev
   | .val e | .refTemp e => evE e
@@ -121,6 +122,7 @@ partial def pureP : Place → Bool
   | .index _ _ b i _ => pureP b && pureE i
   | .field _ b .. => pureP b
   | .sub _ _ b o n _ => pureP b && pureE o && pureE n
+  | .records _ _ b o n _ => pureP b && pureE o && pureE n
 end
 
 /-! ## The pass -/
@@ -198,6 +200,7 @@ partial def rwP (p : Place) : M Place := do
   | .index t pos b i c => pure (.index t pos (← rwP b) (← rwE i) c)
   | .field t b r n i => pure (.field t (← rwP b) r n i)
   | .sub t pos b o n c => pure (.sub t pos (← rwP b) (← rwE o) (← rwE n) c)
+  | .records t pos b o n c => pure (.records t pos (← rwP b) (← rwE o) (← rwE n) c)
 
 partial def rwA (a : CallArg) : M CallArg := do
   match a with

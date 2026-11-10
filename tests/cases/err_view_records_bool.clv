@@ -1,0 +1,3 @@
+// `records<R>` of a record that is not plain: a Bool field (SPEC-v2 §4.3)
+data Flag(val on: Bool, val pad: Array<U8, 7>, val v: U64)
+fun f(s: &Slice<U64>): U64 = s.records<Flag>(0, 1)[0].v

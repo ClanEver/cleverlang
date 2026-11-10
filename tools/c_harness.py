@@ -179,7 +179,7 @@ def proto(s):
             ps.append(CTYPE[ty[1]])
         else:
             ps.append("const uint8_t *" if mode == "&" else "uint8_t *")
-            if ty[0] == "slice":
+            if ty[0] in ("slice", "rslice"):
                 ps.append("uint64_t")
     if s.rtype[0] == "scalar":
         ret = CTYPE[s.rtype[1]]
@@ -215,6 +215,12 @@ def call_code(s):
             dims = sig.dims_of(ty)
             dimdecl = f"static const size_t d{i}[] = {{{', '.join(map(str, dims))}}};"
             render = f"clvh_render_arr(o, p{i}, {bits_of(elem)}, d{i}, {len(dims)})"
+        elif ty[0] == "rslice":
+            # a record slice arrives as the bytes of its records; its length counts records
+            out.append(f"    if (n{i} % {ty[2]} != 0) {bad}")
+            args += [f"p{i}", f"(uint64_t)(n{i} / {ty[2]})"]
+            dimdecl = f"size_t d{i}[1]; d{i}[0] = n{i};"
+            render = f"clvh_render_arr(o, p{i}, 8, d{i}, 1)"
         else:
             args += [f"p{i}", f"(uint64_t)n{i}"]
             dimdecl = f"size_t d{i}[1]; d{i}[0] = n{i};"

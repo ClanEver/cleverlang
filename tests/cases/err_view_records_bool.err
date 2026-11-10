@@ -1,0 +1,1 @@
+`records<Flag>` needs a plain record (SPEC-v2 §4.3): field `on` is Bool

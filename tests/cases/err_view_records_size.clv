@@ -1,0 +1,3 @@
+// `records<R>` whose record size (12 bytes) is not a multiple of the element size (8)
+data Tri(val a: U32, val b: U32, val c: U32)
+fun f(s: &Slice<U64>): U64 = s.records<Tri>(0, 1).len

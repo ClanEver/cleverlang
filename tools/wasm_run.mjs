@@ -7,7 +7,8 @@
 //                            "names": ["x", ...], "ret": ["scalar", "U32"] }, ... },
 //          "calls": [["fn", ["1", "0xFF", "true", "[1,2,3]"]], ...],
 //          "bench": false }
-// A type is ["scalar", name] | ["array", elem, n] | ["slice", elem] | ["tuple", [..]] |
+// A type is ["scalar", name] | ["array", elem, n] | ["slice", elem] | ["rslice", R, size] |
+// ["tuple", [..]] |
 // ["unit"] (tools/clvsig.py).
 //
 // ABI (Flow calling convention after Legalize .wasm): U8/U16/U32/Bool are i32 (JS Number),
@@ -69,6 +70,7 @@ function elemOf(ty) {
   let n = 1;
   while (ty[0] === "array") { n *= ty[2]; ty = ty[1]; }
   if (ty[0] === "slice") ty = ty[1];
+  if (ty[0] === "rslice") return ["U8", n];  // the bytes of the records (clvsig.py)
   return [ty[1], n];
 }
 
@@ -172,7 +174,10 @@ function callOnce(fn, args) {
     });
     wargs.push(at);
     if (ty[0] === "slice") wargs.push(BigInt(vals.length));
-    if (p.mode === "&mut") outs.push([sig.names[i], at, elem, ty[0] === "slice" ? [vals.length] : dimsOf(ty)]);
+    // a record slice arrives as the bytes of its records; its length counts records
+    if (ty[0] === "rslice") wargs.push(BigInt(vals.length / ty[2]));
+    const flat = ty[0] === "slice" || ty[0] === "rslice";
+    if (p.mode === "&mut") outs.push([sig.names[i], at, elem, flat ? [vals.length] : dimsOf(ty)]);
   });
   const r = f(...wargs);
   const view = new DataView(memory.buffer);

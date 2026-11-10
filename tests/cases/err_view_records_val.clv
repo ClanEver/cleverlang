@@ -1,0 +1,6 @@
+// a record view is a borrow like any slice
+data P(val x: U64)
+fun f(s: &Slice<U64>): U64 {
+  val v = s.records<P>(0, 1)
+  0
+}

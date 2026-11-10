@@ -85,6 +85,7 @@ partial def divP : Place → Bool
   | .index _ _ b i _ => divP b || divE i
   | .field _ b .. => divP b
   | .sub _ _ b o n _ => divP b || divE o || divE n
+  | .records _ _ b o n _ => divP b || divE o || divE n
   | _ => false
 
 partial def divA : CallArg → Bool
@@ -115,7 +116,7 @@ partial def placeExpr (pl : Place) : Expr :=
   | .const t n => .const t n
   | .index t p b i c => .index t p (placeExpr b) i c
   | .field t b r n k => .field t (placeExpr b) r n k
-  | .sub t .. => .ofPlace t pl
+  | .sub t .. | .records t .. => .ofPlace t pl
 
 /-- Surface text of an expression, for messages and reports (contract clauses). -/
 partial def exprText : Syntax.Expr → String
@@ -173,6 +174,7 @@ partial def writesAnyP : Place → Bool
   | .index _ _ b i _ => writesAnyP b || writesAnyE i
   | .field _ b .. => writesAnyP b
   | .sub _ _ b o n _ => writesAnyP b || writesAnyE o || writesAnyE n
+  | .records _ _ b o n _ => writesAnyP b || writesAnyE o || writesAnyE n
   | _ => false
 
 partial def writesAnyS : Stmt → Bool
@@ -509,7 +511,7 @@ partial def resolve : Place → M (Value × String × Bool × List Step)
       | some x => pure (x, r, c, path ++ [.fld k])
       | none => fail "bad field"
     | _ => fail "field of a non-record"
-  | .sub .. => fail "slice places are not supported by the Core evaluator"
+  | .sub .. | .records .. => fail "slice places are not supported by the Core evaluator"
 
 partial def store (root : String) (path : List Step) (v : Value) : M Unit := do
   let rv ← getVar root
@@ -814,14 +816,46 @@ partial def hoistArgPlace : Place → ElabM (Place × List Stmt)
     let (n', sn) ← hoistExpr (isLitOrConst n) n
     let pr := if chk then [probe pos (.sub t pos b' o' n' true)] else []
     pure (.sub t pos b' o' n' false, ss ++ so ++ sn ++ pr)
+  | .records t pos b o n chk => do
+    let (b', ss) ← hoistArgPlace b
+    let (o', so) ← hoistExpr (isLitOrConst o) o
+    let (n', sn) ← hoistExpr (isLitOrConst n) n
+    let pr := if chk then [probe pos (.records t pos b' o' n' true)] else []
+    pure (.records t pos b' o' n' false, ss ++ so ++ sn ++ pr)
   | pl => pure (pl, [])
 
+/-- Start of a range view and the number of root elements per element of the view, in
+elements of the root; the operands are pure. A view's offset counts elements of its base,
+and a `records` view has `R.SIZE / elemSize` base elements per record (§4.4). The products
+and sums cannot overflow: each view's bounds check bounds them by the root's length. -/
+partial def rootStart (env : RecordEnv) : Place → Option (Expr × Nat)
+  | .var .. => some (.lit .u64 0, 1)
+  | .sub _ pos b o _ _ => do
+    let (a, sc) ← rootStart env b
+    some (addScaled pos a o sc, sc)
+  | .records t pos b o _ _ => do
+    let (a, sc) ← rootStart env b
+    let some et := b.elemTy? | none
+    let .slice rt := t | none
+    let k := Ty.sizeOf env rt / Ty.sizeOf env et
+    some (addScaled pos a o sc, sc * k)
+  | _ => none
+where
+  addScaled (pos : Pos) (a o : Expr) (sc : Nat) : Expr :=
+    let o' := if sc == 1 then o else .binary .u64 pos .mulWrap o (.lit .u64 sc)
+    match a with
+    | .lit _ 0 => o'
+    | _ => .binary .u64 pos .addWrap a o'
+
 /-- Start and length, in elements of the root, of a range view whose operands are pure. -/
-partial def rootRange : Place → Option (Expr × Expr)
-  | .sub _ _ (.var ..) o n _ => some (o, n)
-  | .sub _ pos b o n _ => do
-    let (a, _) ← rootRange b
-    some (.binary .u64 pos .addWrap a o, n)
+def rootRange (env : RecordEnv) (pl : Place) : Option (Expr × Expr) := do
+  match pl with
+  | .sub _ pos b _ n _ | .records _ pos b _ n _ =>
+    unless pl.rangeRoot?.isSome do none
+    let (a, _) ← rootStart env pl
+    let (_, sc) ← rootStart env (match pl with | .records .. => pl | _ => b)
+    let len := if sc == 1 then n else .binary .u64 pos .mulWrap n (.lit .u64 sc)
+    some (a, len)
   | _ => none
 
 /-- The pairs `(i, j)`, `i < j`, of places in `ps` that are range views of one root with at
@@ -841,12 +875,13 @@ def argPlace? : CallArg → Option (Place × Bool)
   | _ => none
 
 /-- The overlap checks of `pairs` over the (hoisted) places `ps`. -/
-def disjointChecks (pos : Pos) (ps : List Place) (pairs : List (Nat × Nat)) : List Stmt :=
+def disjointChecks (env : RecordEnv) (pos : Pos) (ps : List Place) (pairs : List (Nat × Nat)) :
+    List Stmt :=
   pairs.filterMap fun (i, j) => do
     let a ← ps[i]?
     let b ← ps[j]?
-    let (a1, n1) ← rootRange a
-    let (a2, n2) ← rootRange b
+    let (a1, n1) ← rootRange env a
+    let (a2, n2) ← rootRange env b
     some (.expr pos (.sliceOp .unit pos .disjoint [a, b] [a1, n1, a2, n2] true))
 
 /-- A call whose arguments borrow two range views of one root (at least one `&mut`):
@@ -870,7 +905,8 @@ def withOverlapChecks (ret : Ty) (pos : Pos) (callee : String) (args : List Call
     | .ref pl => let (pl', s) ← hoistArgPlace pl; ss := ss ++ s; out := out ++ [.ref pl']
     | .refMut pl => let (pl', s) ← hoistArgPlace pl; ss := ss ++ s; out := out ++ [.refMut pl']
   let places := out.map fun a => ((argPlace? a).map (·.1)).getD default
-  pure (.block ret (ss ++ disjointChecks pos places pairs) (.call ret pos callee out))
+  pure (.block ret (ss ++ disjointChecks (← get).datas pos places pairs)
+    (.call ret pos callee out))
 
 def needCheck (idx : Expr) (len : Nat) : ElabM Bool := do
   return !((← rangeE idx).hi < len)
@@ -1044,8 +1080,13 @@ partial def resolveTyL : Syntax.TypeExpr → ElabM (Ty × Labels)
     pure (.array t n, if l == .pub then .pub else .elems l)
   | .app p "Slice" [a] => do
     let (t, l) ← resolveTyL a
+    if let .record rn := t then
+      -- a record slice (v2 §4.4)
+      if let some why ← plainWhy p t then
+        throwAt p s!"`Slice<{rn}>` needs a plain record (SPEC-v2 §4.3): {why}"
+      return (.slice t, .pub)
     unless sliceElem t do
-      throwAt p s!"`Slice<T>` needs T in U8, U16, U32 or U64, found {t}"
+      throwAt p s!"`Slice<T>` needs T in U8, U16, U32 or U64, found {t} (or a plain record)"
     pure (.slice t, if l == .pub then .pub else .elems l)
   | .app p "Vec" [a, n] => do
     let (t, _) ← resolveTyL a
@@ -1327,6 +1368,20 @@ partial def elabExprCore (e : Syntax.Expr) (exp : Option Ty) : ElabM Expr := do
   | .field p r n => do
     if n == "len" then
       if let some e ← elabLen p r exp then return e
+    if n == "SIZE" then
+      if let .ident q rn := r then
+        if (← lookupLocal? rn).isNone then
+          if let some (.data _) ← findDecl? rn then
+            -- `R.SIZE`: the byte size of a plain record (v2 §4.3)
+            if let some why ← plainWhy q (.record rn) then
+              throwAt q s!"`{rn}.SIZE` needs a plain record (SPEC-v2 §4.3): {why}"
+            expectTy p exp .u64
+            return .lit .u64 (Ty.sizeOf (← get).datas (.record rn))
+    if ← viaSliceSyntax r then
+      -- a field of a record slice element: load only its bytes (Core invariant 15)
+      let (pl, _) ← elabPlaceExpr e
+      expectTy p exp pl.ty
+      return .ofPlace pl.ty pl
     let r' ← elabExpr r none
     if untypedDiv r' then return retype r' (exp.getD .unit)
     let .record rn := r'.ty | throwAt p s!"cannot read field `{n}` of a value of type {r'.ty}"
@@ -1704,6 +1759,7 @@ partial def isPlaceSyntax : Syntax.Expr → ElabM Bool
       | some (.slice _) | some (.array ..) => false
       | _ => true)
   | .methodCall _ r "sub" _ => isPlaceSyntax r
+  | .methodCall _ r m _ => if m.startsWith "records<" then isPlaceSyntax r else pure false
   | .call _ "old" [a] => do
     pure ((← get).f.inEnsures && (← findDecl? "old").isNone && (← isPlaceSyntax a.value))
   | _ => pure false
@@ -1713,6 +1769,7 @@ partial def viaSliceSyntax : Syntax.Expr → ElabM Bool
   | .ident _ n => do pure ((← lookupLocal? n).any (·.ty.isSlice))
   | .index _ b _ | .field _ b _ => viaSliceSyntax b
   | .methodCall _ r "sub" _ => isPlaceSyntax r
+  | .methodCall _ r m _ => if m.startsWith "records<" then isPlaceSyntax r else pure false
   | .call _ "old" [a] => do
     if (← get).f.inEnsures && (← findDecl? "old").isNone then viaSliceSyntax a.value
     else pure false
@@ -1755,7 +1812,7 @@ partial def elabSub (p : Pos) (r : Syntax.Expr) (args : List Syntax.Arg)
   let [o, n] := args.map (·.value) | throwAt p "`sub` takes 2 arguments: `X.sub(offset, count)`"
   let (b, k) ← elabPlaceExpr r
   let some et := b.elemTy? | throwAt p s!"`sub` needs a slice or an array, found {b.ty}"
-  unless sliceElem et do
+  unless sliceElem et || (b.ty.isSlice && et matches .record _) do
     throwAt p s!"`sub` needs elements of type U8, U16, U32 or U64, found {et}"
   let o' ← elabExpr o (some .u64)
   let n' ← elabExpr n (some .u64)
@@ -1774,6 +1831,62 @@ partial def elabSub (p : Pos) (r : Syntax.Expr) (args : List Syntax.Arg)
       | none =>
         throwAt n.pos s!"`sub` passed as {Ty.array e len} needs a constant count (a literal or an integer `const` equal to {len})"
   pure (.sub ty p b o' n' checked, k)
+
+/-- `X.records<R>(off, n)` (v2 §4.4): `n` records of the plain record `R` from element `off` of
+the slice or array place `X`, whose element size divides `R.SIZE`. -/
+partial def elabRecords (p : Pos) (r : Syntax.Expr) (rn : String) (args : List Syntax.Arg) :
+    ElabM (Place × Option LocalKind) := do
+  let [o, n] := args.map (·.value)
+    | throwAt p s!"`records<{rn}>` takes 2 arguments: `X.records<{rn}>(offset, count)`"
+  let (b, k) ← elabPlaceExpr r
+  let some et := b.elemTy? | throwAt p s!"`records<{rn}>` needs a slice or an array, found {b.ty}"
+  unless sliceElem et do
+    throwAt p s!"`records<{rn}>` needs a place with elements of type U8, U16, U32 or U64, found {et}"
+  let some (.data _) ← findDecl? rn | throwAt p s!"`records<{rn}>`: `{rn}` is not a record type"
+  let rt := Ty.record rn
+  if let some why ← plainWhy p rt then
+    throwAt p s!"`records<{rn}>` needs a plain record (SPEC-v2 §4.3): {why}"
+  let env := (← get).datas
+  let rs := Ty.sizeOf env rt
+  let es := Ty.sizeOf env et
+  unless rs % es == 0 do
+    throwAt p s!"`records<{rn}>`: the size of `{rn}` ({rs} bytes) is not a multiple of the element size of {b.ty} ({es} bytes)"
+  let o' ← elabExpr o (some .u64)
+  let n' ← elabExpr n (some .u64)
+  let checked ← match b.ty with
+    | .array _ len => do pure !((← rangeE o').hi + (← rangeE n').hi * (rs / es) ≤ len)
+    | _ => pure true
+  pure (.records (.slice rt) p b o' n' checked, k)
+
+/-- `none` if `t` is a plain record (v2 §4.3: fields `U8`..`U64`, arrays of them, plain
+records; at least one byte; no padding, so the layout is the packed little-endian one);
+otherwise the reason it is not. -/
+partial def plainWhy (p : Pos) (t : Ty) : ElabM (Option String) := do
+  let .record rn := t | return some s!"{t} is not a record"
+  let dd ← getData p rn
+  for f in dd.fields do
+    if let some why ← fieldWhy f.ty then return some s!"field `{f.name}` {why}"
+  let env := (← get).datas
+  let size := Ty.sizeOf env t
+  if size == 0 then return some "it has no data"
+  if size != packed env t then
+    return some s!"its fields need padding ({size} bytes laid out, {packed env t} of data); order them from widest to narrowest"
+  pure none
+where
+  fieldWhy (t : Ty) : ElabM (Option String) := do
+    match t with
+    | .uint w => pure (if w == .w128 then some "is U128" else none)
+    | .array e _ => fieldWhy e
+    | .record _ => do pure ((← plainWhy p t).map fun w => s!"is a record that is not plain ({w})")
+    | .bool => pure (some "is Bool (a view of memory could hold any byte there)")
+    | t => pure (some s!"has type {t}")
+  packed (env : RecordEnv) : Ty → Nat
+    | .uint w => w.bytes
+    | .array e n => n * packed env e
+    | .record r => match env.find? r with
+      | some d => d.fields.foldl (fun acc f => acc + packed env f.ty) 0
+      | none => 0
+    | _ => 0
 
 /-- A place borrowed for a parameter of type `want`: an array place is accepted for a slice
 parameter, and `X.sub(off, N)` for an `Array<T, N>` parameter (v1 §3.2). -/
@@ -1807,6 +1920,9 @@ partial def elabPlaceExpr : Syntax.Expr → ElabM (Place × Option LocalKind)
       pure (.index et p b' i' true, k)
     | t => throwAt p s!"cannot index a value of type {t}"
   | .methodCall p r "sub" args => elabSub p r args none
+  | .methodCall p r m args =>
+    if m.startsWith "records<" then elabRecords p r ((m.drop 8).dropEnd 1).toString args
+    else throwAt p "internal error: not a place"
   | .call p "old" args => elabOld p args
   | .field p b f => do
     let (b', k) ← elabPlaceExpr b
@@ -1951,13 +2067,15 @@ partial def elabPrimOn (p : Pos) (name : String) (args : List Expr) (exp : Optio
 partial def elabSliceMethod (p : Pos) (recv : Syntax.Expr) (m : String)
     (args : List Syntax.Arg) (exp : Option Ty) : ElabM (Option Expr) := do
   let ls := sliceLoadStore? m
-  unless ls.isSome || m == "copyFrom" || m == "fill" || m == "sub" do return none
+  unless ls.isSome || m == "copyFrom" || m == "fill" || m == "sub" || m.startsWith "records<" do
+    return none
   unless ← isPlaceSyntax recv do
     throwAt p s!"`{m}` needs a slice or array place (a variable, a parameter, or `X.sub(..)`)"
-  if m == "sub" then throwAt p sliceMsg
+  if m == "sub" || m.startsWith "records<" then throwAt p sliceMsg
   let (pl, k) ← elabPlaceExpr recv
   let some et := pl.elemTy? | throwAt p s!"`{m}` needs a slice or an array, found {pl.ty}"
-  unless sliceElem et do
+  -- record slices (v2 §4.4) can be copied
+  unless sliceElem et || (m == "copyFrom" && pl.ty.isSlice && et matches .record _) do
     throwAt p s!"`{m}` needs elements of type U8, U16, U32 or U64, found {et}"
   let needWritable : ElabM Unit :=
     match k with
@@ -2013,7 +2131,7 @@ partial def elabSliceMethod (p : Pos) (recv : Syntax.Expr) (m : String)
       -- two views of one root (v2 §4.2): evaluate both, check the overlap, then copy
       let (pl', s1) ← hoistArgPlace pl
       let (sp', s2) ← hoistArgPlace sp
-      pure (some (.block .unit (s1 ++ s2 ++ disjointChecks p [pl', sp'] [(0, 1)])
+      pure (some (.block .unit (s1 ++ s2 ++ disjointChecks (← get).datas p [pl', sp'] [(0, 1)])
         (.sliceOp .unit p .copyFrom [pl', sp'] [] checked)))
 
 /-- The place and offset of a vector load or store (v1 §7.1): a byte place with a byte
@@ -2152,8 +2270,15 @@ partial def elabLValue : Syntax.LValue → ElabM Place
       let i' ← elabIndex i
       pure (.index et p b' i' true)
     | t => throwAt p s!"cannot index a value of type {t}"
-  | .field p _ f =>
-    throwAt p s!"cannot assign to field `{f}`: record fields are immutable; build a new record with `.copy({f} = ...)`"
+  | .field p b f => do
+    -- a field of an element of a record slice is memory the caller lent (v2 §4.4)
+    let b' ← elabLValue b
+    unless b'.viaSlice do
+      throwAt p s!"cannot assign to field `{f}`: record fields are immutable; build a new record with `.copy({f} = ...)`"
+    let .record rn := b'.ty | throwAt p s!"cannot assign to field `{f}` of a value of type {b'.ty}"
+    let dd ← getData p rn
+    let some (idx, ft) := dd.field? f | throwAt p s!"record `{rn}` has no field `{f}`"
+    pure (.field ft b' rn f idx)
 
 /-- Bind index expressions with effects to temporaries (root first), for compound assignment. -/
 partial def hoistPlace (pl : Place) : ElabM (List Stmt × Place) := do

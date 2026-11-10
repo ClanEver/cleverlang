@@ -403,6 +403,7 @@ partial def placePure : Core.Place → Bool
   | .index _ _ b i _ => placePure b && pureE i
   | .field _ b _ _ _ => placePure b
   | .sub _ _ b o n _ => placePure b && pureE o && pureE n
+  | .records _ _ b o n _ => placePure b && pureE o && pureE n
 end
 
 def argPure : Core.CallArg → Bool
@@ -508,6 +509,9 @@ partial def placeText (d : Nat) (p : Core.Place) : String :=
   | .index _ _ b i _ => s!"{placeText (d - 1) b}[{exprText (d - 1) i}]"
   | .field _ b _ n _ => s!"{placeText (d - 1) b}.{n}"
   | .sub _ _ b o n _ => s!"{placeText (d - 1) b}.sub({exprText (d - 1) o}, {exprText (d - 1) n})"
+  | .records t _ b o n _ =>
+    let r := match t with | .slice (.record r) => r | _ => "?"
+    s!"{placeText (d - 1) b}.records<{r}>({exprText (d - 1) o}, {exprText (d - 1) n})"
 
 partial def argText (d : Nat) : Core.CallArg → String
   | .val e => exprText d e
@@ -756,6 +760,26 @@ partial def slicePlace (p : Core.Place) : M (Addr × Operand) := do
       let c2 ← bin .ugt .w64 k room "oob"
       trapIf c2 .outOfBounds
     pure (← indexAddr a o (← sizeOf et), k)
+  | .records ty _ base off n chk =>
+    -- v2 §4.4: `n` records of `k` elements each from element `off`
+    let (a, len) ← slicePlace base
+    let some et := base.elemTy? | fail s!"`records` of a non-slice of type {base.ty}"
+    let .slice rt := ty | fail s!"`records` view of type {ty}"
+    let es ← sizeOf et
+    let kk := (← sizeOf rt) / es
+    let o ← need (← scalar off)
+    let o ← if pureE n then pure o else stabilize o
+    let k ← need (← scalar n)
+    let k ← stabilize k
+    if chk then
+      -- off > len || n > (len - off) / k, written so that nothing overflows
+      let c1 ← bin .ugt .w64 o len "oob"
+      trapIf c1 .outOfBounds
+      let room ← bin .sub .w64 len o "room"
+      let fit ← if kk == 1 then pure room else bin .udiv .w64 room (.imm .w64 kk) "fit"
+      let c2 ← bin .ugt .w64 k fit "oob"
+      trapIf c2 .outOfBounds
+    pure (← indexAddr a o es, k)
   | _ =>
     match p.ty with
     | .slice _ =>
@@ -997,6 +1021,10 @@ partial def aggPtr (e : Core.Expr) : M Addr := do
     let a ← aggPtr recv
     pure (addOffset a (← fieldOff rname idx))
   | .index _ _ arr idx chk => elemAddr arr idx chk
+  | .ofPlace _ pl =>
+    -- an aggregate behind a slice (an element of a record slice, v2 §4.4)
+    let .mem a ← placeLoc pl | fail "aggregate place that is not in memory"
+    pure a
   | .block _ ss r =>
     ss.forM stmt
     aggPtr r
@@ -1009,7 +1037,7 @@ partial def aggPtr (e : Core.Expr) : M Addr := do
 may be built in place, e.g. passed as a callee's `sret`). -/
 partial def aggInto (e : Core.Expr) (dst : Addr) (isFresh : Bool) : M Unit := do
   match e with
-  | .var .. | .const .. | .field .. | .index .. =>
+  | .var .. | .const .. | .field .. | .index .. | .ofPlace .. =>
     let src ← aggPtr e
     let n ← sizeOf e.ty
     if n > 0 then emit (.memcpy dst src n)
@@ -1208,6 +1236,7 @@ partial def placeLoc (p : Core.Place) : M Loc := do
     -- `X.sub(off, N)` borrowed as `Array<T, N>`: the address of its first element
     unless t.array?.isSome do fail "a slice-typed `sub` is not a single location"
     pure (.mem (← slicePlace p).1)
+  | .records .. => fail "a `records` view is not a single location"
   | .field _ base rname _ idx =>
     let .mem a ← placeLoc base | fail "field of a place that is not in memory"
     pure (.mem (addOffset a (← fieldOff rname idx)))

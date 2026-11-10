@@ -1,0 +1,3 @@
+// a `&` record slice is read-only
+data P(val x: U64)
+fun f(v: &Slice<P>) { v[0].x = 1 }

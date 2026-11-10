@@ -87,6 +87,14 @@ Produced by `Elab.elabProgram`, checked by `Ownership.checkProgram`, consumed by
     pair in argument order, and ends in the call itself, whose places have every check off.
     The ownership checker accepts the shared root only in that shape.
 
+15. **Record slices.** `slice (record R)` for a plain record `R` (v2 §4.3: integer, array
+    and plain-record fields only, and no padding in its layout, so the layout is the packed
+    little-endian one). Such a slice is a parameter or a `Place.records` view. Element `i`
+    is `Place.index (record R) .. base i true`; a whole record is read with
+    `Expr.ofPlace (record R) ..`, a field with `Expr.ofPlace` of a `Place.field` of it, and
+    fields of an element of a `&mut` record slice may be assigned (the one exception to
+    record fields being immutable).
+
 ## Evaluation order
 Strict, left to right: operands of `binary` (except `and`/`or`, which short-circuit), call
 arguments, array/record literal elements, then the operation itself. `index` evaluates the
@@ -346,6 +354,12 @@ inductive Place where
   the place is borrowed as an array. Traps (`outOfBounds`, if `checked`) iff
   `off > base.len || n > base.len - off`, after `off` and `n` are evaluated. -/
   | sub (ty : Ty) (pos : Pos) (base : Place) (off n : Expr) (checked : Bool)
+  /-- `base.records<R>(off, n)` (v2 §4.4): `n` records of the plain record `R` (`ty = slice
+  (record R)`) starting at element `off` of the slice (or array) place `base`, whose element
+  size divides `R.SIZE`; `k = R.SIZE / elemSize` elements per record. Traps (`outOfBounds`,
+  if `checked`) iff `off > base.len || n > (base.len - off) / k`, after `off` and `n` are
+  evaluated. -/
+  | records (ty : Ty) (pos : Pos) (base : Place) (off n : Expr) (checked : Bool)
 
 /-- Statements. -/
 inductive Stmt where
@@ -402,33 +416,35 @@ def Expr.ty : Expr → Ty
 
 /-- The type stored at a place. -/
 def Place.ty : Place → Ty
-  | .var t .. | .const t .. | .index t .. | .field t .. | .sub t .. => t
+  | .var t .. | .const t .. | .index t .. | .field t .. | .sub t .. | .records t .. => t
 
 /-- The variable (or `const`) at the root of a place (`a` in `a[i][j]`). -/
 def Place.root : Place → String
   | .var _ n _ => n
   | .const _ n => n
-  | .index _ _ b _ _ | .field _ b _ _ _ | .sub _ _ b _ _ _ => b.root
+  | .index _ _ b _ _ | .field _ b _ _ _ | .sub _ _ b _ _ _ | .records _ _ b _ _ _ => b.root
 
 /-- Borrow mode of the root: the binder's mode for a variable, `ref` (read-only) for a
 `const`. -/
 def Place.rootMode : Place → BorrowMode
   | .var _ _ m => m
   | .const .. => .ref
-  | .index _ _ b _ _ | .field _ b _ _ _ | .sub _ _ b _ _ _ => b.rootMode
+  | .index _ _ b _ _ | .field _ b _ _ _ | .sub _ _ b _ _ _ | .records _ _ b _ _ _ =>
+    b.rootMode
 
 /-- Whether the root is a top-level `const` (such a place is never assignable). -/
 def Place.isConstRoot : Place → Bool
   | .var .. => false
   | .const .. => true
-  | .index _ _ b _ _ | .field _ b _ _ _ | .sub _ _ b _ _ _ => b.isConstRoot
+  | .index _ _ b _ _ | .field _ b _ _ _ | .sub _ _ b _ _ _ | .records _ _ b _ _ _ =>
+    b.isConstRoot
 
 /-- The root variable of a **range view** (v2 §4.2): a chain of `sub` whose innermost base
 is the root variable itself (`X.sub(a, n)`, `X.sub(a, n).sub(b, m)`). `none` for any other
 place (the whole root, an index or field path, a view of an element). -/
 def Place.rangeRoot? : Place → Option String
-  | .sub _ _ (.var _ n _) _ _ _ => some n
-  | .sub _ _ b _ _ _ => b.rangeRoot?
+  | .sub _ _ (.var _ n _) _ _ _ | .records _ _ (.var _ n _) _ _ _ => some n
+  | .sub _ _ b _ _ _ | .records _ _ b _ _ _ => b.rangeRoot?
   | _ => none
 
 /-- Element type of a slice place (an array place counts as a slice of its elements). -/
@@ -443,7 +459,7 @@ has no `Expr` form other than `Expr.ofPlace`. -/
 def Place.viaSlice : Place → Bool
   | .var t .. => t.isSlice
   | .const .. => false
-  | .sub .. => true
+  | .sub .. | .records .. => true
   | .index _ _ b _ _ | .field _ b _ _ _ => b.viaSlice
 
 def CallArg.mode : CallArg → BorrowMode

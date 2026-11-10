@@ -697,11 +697,17 @@ the callee runs.
 ### 4.3 Plain records
 
 A record is **plain** if every field is `U8`..`U64`, `I8`..`I64` (optionally
-`Secret<..>`), an `Array` of those, or a plain record. `Bool` fields are excluded: a record
-view of host memory could hold any byte where a `Bool` needs 0 or 1 (Appendix A, S9). Its
-**layout** is the concatenation of its fields in declaration order, little-endian, no
-padding; `R.SIZE` is its size in bytes, a compile-time constant. (No alignment is needed:
-SPEC-v1 §2 F4 removed alignment requirements.)
+`Secret<..>`), an `Array` of those, or a plain record, and its fields need no padding.
+`Bool` fields are excluded: a record view of host memory could hold any byte where a `Bool`
+needs 0 or 1 (Appendix A, S9). Its **layout** is the concatenation of its fields in
+declaration order, little-endian, no padding; `R.SIZE` is its size in bytes, a compile-time
+constant. (No alignment is needed: SPEC-v1 §2 F4 removed alignment requirements.)
+
+Clever lays out every record like a C struct (each field at a multiple of its alignment).
+Rather than give plain records a second layout, a record whose C layout has padding (`U8`
+then `U64`) is not plain: the error says to order its fields from widest to narrowest. For
+a plain record the two layouts are the same, so a record slice is an ordinary array of
+records to every backend.
 
 ### 4.4 Record slices
 
@@ -713,9 +719,15 @@ SPEC-v1 §2 F4 removed alignment requirements.)
 | `v[i].f`, `v[i].f[j]` | one field (or element of an array field), loading only its bytes |
 | `v[i] = r`, `v[i].f = e`, `v[i].f[j] = e` | store, `&mut` only |
 | `v.len` | number of records |
-| `v.sub(off, n)`, `chunksExact` | as for any slice |
+| `v.sub(off, n)`, `dst.copyFrom(src)` | as for any slice |
 
 Record slices may be export parameters (`(ptr, len)` with `len` in records).
+
+Limits of the first implementation: the base of `records<R>` has `U8`..`U64` elements
+(not a record slice); `chunksExact` and `fill` take no record slices; a `records` view of
+`Secret` memory is rejected (a record's fields carry their own declared labels, so the view
+would relabel secret memory); `R.SIZE` exists for plain records only. Signed fields come
+with the `signed` stream.
 
 ### 4.5 Lowering
 
@@ -724,8 +736,9 @@ Record slices may be export parameters (`(ptr, len)` with `len` in records).
 | Core | `Ty.slice (record R)`; `Place.records` (base, off, n, R); field paths on indexed places already exist for arrays of records; `checkDisjoint` (§4.2) |
 | Flow | A record slice is `(ptr, len)`; element `i` field `f` is at `ptr + i·R.SIZE + offset(f)`; loads and stores of the field's width. `records<R>` is the pointer arithmetic after its bounds check. `checkDisjoint` is nested guards that reach `trap overlap` only when all four disjuncts are false |
 | C, wasm-c, wasm-direct | as any slice; `restrict` unchanged |
-| lean | `checkDisjoint` returns `Trap.overlap` under the same condition. `Slice<R>` is `Array R` with `R` the model's structure. `X.records<R>(off, n)` on a word or byte slice is `R.decode` of the extracted range (generated per plain record, little-endian), and for `&mut` `R.encode` spliced back after the call. Two `&mut` views of one root are extracted, passed, and spliced back in argument order (they are disjoint, so the order does not matter, and the model proves nothing that depends on it) |
+| lean | `checkDisjoint` returns `Trap.overlap` under the same condition. `Slice<R>` is `Array R` with `R` the model's structure. `X.records<R>(off, n)` on a word or byte slice is `R.decode` of the extracted range (generated per plain record, little-endian, as `R.clvDecode` from the range's bytes), and for `&mut` `R.encode` spliced back after the call. Two `&mut` views of one root are extracted, passed, and spliced back in argument order (they are disjoint, so the order does not matter, and the model proves nothing that depends on it) |
 | interp host | a record slice argument is written `[R(..), R(..)]` |
+| C and wasm test harnesses | a record slice is passed as the packed bytes of its records, `len` in records; `tools/clvsig.py` translates `[R(..)]` to bytes and back |
 
 ### 4.6 Proven, tested
 
@@ -1186,13 +1199,17 @@ a dated line here, as in SPEC-v1 §17.
 
 - 2026-11-10: first version, revised after the soundness and performance reviews recorded
   in Appendix A.
-- 2026-11-10 (`views`): §4.2 made precise where the first version left a choice: a range
-  view's innermost base is the root variable itself; rule 1 also covers `&` temporaries and
-  the operands of other arguments' places; the Core node is `SliceOp.disjoint` and Elab
-  hoists the arguments to place it; `copyFrom` checks the overlap before the lengths.
-  Lemmas about the check (exactness, the 64-bit guard, nested views, the `records` bound)
-  are in `Clever/Tests/ViewsProofs.lean`.
-
+- 2026-11-10 (`views`): §4.2 implemented, and made precise where the first version left a
+  choice: a range view's innermost base is the root variable itself; rule 1 also covers `&`
+  temporaries and the operands of other arguments' places; the Core node is
+  `SliceOp.disjoint` and Elab hoists the arguments to place it; `copyFrom` checks the
+  overlap before the lengths. Lemmas about the check (exactness, the 64-bit guard, nested
+  views, the `records` bound) are in `Clever/Tests/ViewsProofs.lean`.
+- 2026-11-10 (`views`): §4.3–§4.5 implemented (the §10 rewrite of `vesta.clv` is not yet).
+  §4.3: a plain record also needs no padding in Clever's (C) record layout, so plain
+  records keep the one layout every backend already uses; §4.4 lists the limits of the
+  first implementation (no `chunksExact`/`fill` on record slices, no `records` view of
+  `Secret` memory, bases with integer elements) and §4.5 the harness ABI.
 ---
 
 ## Appendix A. Review

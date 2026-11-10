@@ -1,0 +1,4 @@
+// `Slice<R>` of a record whose nested record is not plain
+data In(val ok: Bool)
+data Out(val a: U64, val inner: In)
+fun f(v: &Slice<Out>): U64 = v.len
