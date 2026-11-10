@@ -1,0 +1,32 @@
+# SPEC-v2 §1.12, §7.5: pins of the `checks` feature. Static counts are `__builtin_trap()`
+# sites in `clever c` output; the count entry is from bench/crypto/pasta/msm_census.py
+# (one 2,048-term MSM at c = 9, counter before every guard). Evaluated by
+# tools/perf_expect.py once the `tools` stream lands it.
+
+[[expect]]
+name  = "vesta static trap sites"
+kind  = "static"
+build = "clever c lib/crypto/vesta.clv"
+value = 118
+tolerance = 0
+
+[[expect]]
+name  = "x25519 static trap sites"
+kind  = "static"
+build = "clever c lib/crypto/x25519.clv"
+value = 5
+tolerance = 0
+
+[[expect]]
+name  = "pasta static trap sites"
+kind  = "static"
+build = "clever c lib/crypto/pasta.clv"
+value = 10
+tolerance = 0
+
+[[expect]]
+name  = "vesta msm 2048 c=9 check executions"
+kind  = "count"
+build = "python3 bench/crypto/pasta/msm_census.py --n 2048 --c 9"
+value = 1149577
+tolerance = 0

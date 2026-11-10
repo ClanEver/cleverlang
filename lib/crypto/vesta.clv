@@ -349,11 +349,10 @@ fun decompose(s: &mut Slice<U64>, off: U64, k: &Array<U64, 4>) {
   storeHalf(s, off + 3, k2)
 }
 
-// The signed Booth digit of window w (c bits) of a half stored at s[off..off+3]:
-// returns magnitude (0 .. 2^(c-1)) and whether the point is to be negated.
-fun boothDigit(s: &Slice<U64>, off: U64, c: U64, w: U64): Array<U64, 2> {
+// The signed Booth digit of the c-bit window starting at bit `start` of a half stored at
+// s[off..off+3]: returns magnitude (0 .. 2^(c-1)) and whether the point is to be negated.
+fun boothDigit(s: &Slice<U64>, off: U64, c: U64, start: U64): Array<U64, 2> {
   val mag = s[off + 1].toU128() | (s[off + 2].toU128() << 64)
-  val start = w * c
   val radix = 1u64 << c
   val value = if (start < 128) { (mag >> start.truncU8()).truncU64() & (radix - 1) } else { 0u64 }
   val overlap = if (start == 0) { 0u64 } else {
@@ -382,9 +381,10 @@ fun boothDigit(s: &Slice<U64>, off: U64, c: U64, w: U64): Array<U64, 2> {
 //   PEND  = NXT+16n    13 n  pending additions: output, x1 + x2, numerator, denominator
 //   PREF  = PEND+13n   4 n   prefix products of the denominators
 //   DIG   = PREF+4n    2 n   this window's digits, (magnitude << 1) | negate
-// msm_scratch_len(n, c) gives the total.
+// scratchLen(n, c) gives the total; the MSM functions require it.
 
-export fun vesta_msm_scratch_len(n: U64, c: U64): U64 = 61 * n + 3 * (1u64 << (c - 1)) + 8
+inline fun scratchLen(n: U64, c: U64): U64 = 61 * n + 3 * (1u64 << (c - 1)) + 8
+export fun vesta_msm_scratch_len(n: U64, c: U64): U64 = scratchLen(n, c)
 
 // One forward step in a lane on addition i: scale its numerator by the lane's product of
 // the earlier denominators (so the backward pass gets the slope with one multiply), then
@@ -412,7 +412,9 @@ inline fun backStep(pend: &Slice<Pending>, nxt: &mut Slice<Point>, i: U64,
 // (addition i in lane i mod 4) so that the multiplier sees four chains; one inversion
 // serves all four. As in zakura-pasta-curves, each numerator is pre-scaled in the forward
 // pass, which keeps the slope one multiply from the lane's running inverse.
-fun finishLevel(pend: &mut Slice<Pending>, nxt: &mut Slice<Point>, m: U64) {
+fun finishLevel(pend: &mut Slice<Pending>, nxt: &mut Slice<Point>, m: U64)
+  requires m <= pend.len
+{
   if (m == 0) { return }
   var a0 = Q_ONE
   var a1 = Q_ONE
@@ -448,7 +450,9 @@ fun finishLevel(pend: &mut Slice<Pending>, nxt: &mut Slice<Point>, m: U64) {
 // pts[cnt[b] .. cnt[b + 1]]) into the next level's points, nxt[pos[b] .. pos[b + 1]], and
 // finish the additions.
 fun pairLevel(cnt: &Slice<U64>, pos: &mut Slice<U64>, pts: &Slice<Point>, nxt: &mut Slice<Point>,
-              pend: &mut Slice<Pending>, nb: U64) {
+              pend: &mut Slice<Pending>, nb: U64)
+  requires nb < cnt.len && nb < pos.len
+{
   var out = 0u64
   var m = 0u64
   pos[0] = 0
@@ -492,7 +496,9 @@ fun pairLevel(cnt: &Slice<U64>, pos: &mut Slice<U64>, pts: &Slice<Point>, nxt: &
 
 // One window: sort the +-points into buckets, reduce every bucket to one point by levels of
 // batched affine additions, and return sum_b (b + 1) bucket_b (Jacobian).
-fun msmWindow(s: &mut Slice<U64>, bases: &Slice<U64>, n: U64, c: U64, w: U64): Array<U64, 12> {
+fun msmWindow(s: &mut Slice<U64>, bases: &Slice<U64>, n: U64, c: U64, w: U64): Array<U64, 12>
+  requires 2 <= c && c <= 16 && scratchLen(n, c) <= s.len && 8 * n <= bases.len
+{
   val nb = 1u64 << (c - 1)
   val ex = 6 * n
   val cnt = 10 * n
@@ -504,8 +510,9 @@ fun msmWindow(s: &mut Slice<U64>, bases: &Slice<U64>, n: U64, c: U64, w: U64): A
   // counts
   val dig = pref + 4 * n
   for (b in 0u64 until nb + 1) { s[cnt + b] = 0 }
+  val start = w * c
   for (t in 0u64 until 2 * n) {
-    val d = boothDigit(s, 3 * t, c, w)
+    val d = boothDigit(s, 3 * t, c, start)
     s[dig + t] = (d[0] << 1) | d[1]
     if (d[0] != 0) { s[cnt + d[0]] = s[cnt + d[0]] + 1 }
   }
@@ -569,7 +576,10 @@ inline fun select4(c: Bool, a: Array<U64, 4>, b: Array<U64, 4>): Array<U64, 4> =
 // scalars: n canonical Fp values. Returns true (out untouched) if the sum is the identity;
 // otherwise out is the affine sum, canonical (not Montgomery). c: the window, 2 .. 16.
 export fun vesta_msm(out: &mut Array<U64, 8>, bases: &Slice<U64>, scalars: &Slice<U64>,
-                     s: &mut Slice<U64>, n: U64, c: U64): Bool {
+                     s: &mut Slice<U64>, n: U64, c: U64): Bool
+  requires 2 <= c && c <= 16 && scratchLen(n, c) <= s.len && 8 * n <= bases.len &&
+           4 * n <= scalars.len
+{
   for (i in 0u64 until n) {
     decompose(s, 6 * i, scalars.sub(4 * i, 4))
     val ex = fqMul(ld4(bases, 8 * i), Q_ZETA)
@@ -596,7 +606,9 @@ export fun vesta_msm(out: &mut Array<U64, 8>, bases: &Slice<U64>, scalars: &Slic
 }
 
 // Converts n affine points from canonical to Montgomery form, in place.
-export fun vesta_to_mont(pts: &mut Slice<U64>, n: U64) {
+export fun vesta_to_mont(pts: &mut Slice<U64>, n: U64)
+  requires 8 * n <= pts.len
+{
   for (i in 0u64 until 2 * n) { st4(pts, 4 * i, fqToMont(ld4(pts, 4 * i))) }
 }
 
