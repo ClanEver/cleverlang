@@ -9,13 +9,21 @@ summarized under [History](#history), and their raw data is in `docs/perf/histor
 
 | Workload | Against | Result |
 |---|---|---|
-| Vesta MSM, 256 / 2,048 / 16,384 terms | Zakura generic GLV multiexp | 0.79x / 0.82x / 0.79x: **win** (pre-v2 code: 1.18x / 1.09x / 1.01x) |
+| Vesta MSM, 256 / 2,048 / 16,384 terms, one thread | Zakura generic GLV multiexp, one thread | 0.79x / 0.82x / 0.79x: **win** (pre-v2 code: 1.18x / 1.09x / 1.01x); deployed Zakura is multithreaded and about 2.4x faster than single-threaded Clever on 4 threads at 16,384 terms |
 | Vesta MSM, generic | Zakura's prepared fixed-base path (a different, better algorithm) | 1.41x / 1.24x: loss; Clever's own fixed-base MSM 0.95x / 0.94x |
 | Pasta field multiply / square latency | Zakura aarch64 assembly | tie / 0.94x win |
 | Pasta field multiply throughput | Zakura aarch64 assembly | 1.13x **loss** (the scheduling pass; 1.01x without it) |
-| X25519 | dalek, AWS-LC asm | 0.64x, 0.84x: **win** |
-| Ed25519 verify | dalek, AWS-LC asm | 1.08x **loss**, 0.84x win |
+| X25519 | dalek; AWS-LC asm (`_alt`, its fastest code on these cores) | 0.64x **win**; 1.12x **loss** |
+| Ed25519 verify | dalek; AWS-LC asm (`_alt`) | 1.08x **loss**; 1.29x **loss** |
 | SHA-256 / SHA-512, 1 MiB | Rust sha2 hw, OpenSSL | tie / tie (SHA-512 3-4% behind in every round) |
+| SHA-256 / SHA-512, 64 B and 1 KiB | OpenSSL (digest fetched once, context reused) | 0.94x win at 64 B (at the 5% line), tie at 1 KiB / tie, tie |
+
+Corrections (2026-11-10, after an audit): the X25519 and Ed25519 "wins" against AWS-LC
+(0.84x) were against the code AWS-LC dispatches to in the Linux VM, which does not
+recognise Apple cores and so skips s2n-bignum's `_alt` code; against `_alt` both are
+losses. The OpenSSL wins at 64 B and 1 KiB (0.34x-0.89x) were the cost of OpenSSL 3's
+one-shot `SHA256()` / `SHA512()`, which fetch the digest on every call. Details in
+SOTA.md and SHA2.md.
 
 The SPEC-v2 rewrite made vesta.clv, pasta.clv and x25519.clv shorter (1,117 -> 941, 314 ->
 254 and 415 -> 275 lines, plus a shared 161-line safegcd module) without slowing them. The VM
@@ -32,16 +40,20 @@ default release build of that Rust crate, on one Apple M5 Max:
 
 | Target | Clever build | Result | Verdict |
 |---|---|---:|---|
-| wasm (V8) | `clever wasm`, noncanonical source | 0.81x-0.84x of Rust's time | **win**, about 17% |
-| wasm (V8) | `clever wasm`, canonical source | 0.83x-0.87x | **win**, about 15% |
-| wasm (V8) | `clever wasm --direct`, noncanonical source | 0.82x-0.83x | **win**, reference emitter |
+| wasm (V8) | `clever wasm`, noncanonical source | 0.81x-0.84x of Rust's time (median 0.92x) | **win** (faster in 20/25 rounds) |
+| wasm (V8) | `clever wasm`, canonical source | 0.83x-0.87x (median 0.92x) | **inconclusive**: faster in only 14/25 rounds, a tie by the two-thirds rule |
+| wasm (V8) | `clever wasm --direct`, noncanonical source | 0.82x-0.83x (median 1.00x) | **win**, soft (20/25 rounds, but a tie by median); reference emitter |
 | wasm (V8) | `clever wasm --direct`, canonical source | 1.01x-1.04x | **tie** |
 | native (aarch64) | `clever c` + clang -O3, noncanonical source | 0.99x-1.02x | **tie** |
 | native (aarch64) | `clever c` + clang -O3, canonical source | 1.08x-1.10x | **loss**, about 10% |
 
-The ranges are the noise-robust statistics of the run below (best sample and median of
-paired ratios); the plain medians of that run are noisier and are given in full in
-[The measurement](#the-measurement).
+The ranges are the best sample and the median of paired ratios of the run below, which ran
+on a busy machine (load average 15, 5-minute 40). They are the most favourable statistics:
+the plain medians are given in brackets and in full in [The measurement](#the-measurement),
+and a win needs Clever faster in at least two thirds of the rounds, as in the crypto
+benchmarks. The canonical default-route wasm does not meet that rule, and the shorter run
+just before this one put it at 1.25x Rust by median; it needs a quiet re-run before it is
+called anything.
 
 What this does and does not show:
 
@@ -117,12 +129,16 @@ ratios to Rust, with the number of rounds in which Clever was faster. Raw sample
 
 How to read it:
 
-- **wasm, default route.** Faster than Rust on both sources by every statistic. The plain
-  medians say 8%; the fastest samples and paired ratios say 13-19%. The fastest samples agree
-  with the earlier quiet-machine runs of the same route (0.81x-0.86x, see History), so about
-  15-17% is the best estimate; 8% is the conservative reading of this run alone.
-- **wasm, reference emitter.** Ties Rust on the canonical source and matches the default
-  route on the noncanonical one. Its modules are about twice the size of the default
+- **wasm, default route.** The noncanonical source wins (faster in 20 of 25 rounds; 8% by
+  median, 16-19% by fastest sample and paired ratio). The canonical source is faster by
+  median (8%) and paired ratio (13%) but only in 14 of 25 rounds, which by the two-thirds
+  rule is a tie, and the 11-sample run minutes earlier had it 25% slower by median: on this
+  busy machine the result is inconclusive. The earlier quiet-machine runs of the same route
+  (0.81x-0.86x, see History) suggest a win, but they are other sessions and are not
+  combined with this one.
+- **wasm, reference emitter.** Ties Rust on the canonical source. On the noncanonical one
+  it is faster in 20 of 25 rounds and by fastest sample (0.82x), but level by median
+  (1.004x): a soft win. Its modules are about twice the size of the default
   route's.
 - **native, noncanonical.** A tie: 0.992x by median, 1.011x by fastest sample, faster in 12
   of 25 rounds.

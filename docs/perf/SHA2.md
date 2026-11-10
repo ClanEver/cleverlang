@@ -30,21 +30,36 @@ targets plain armv8-a; Apple clang's default arm64 CPU has these extensions). Ru
 | SHA-512 after | 82.3 ns (742 MiB/s) | 657.5 ns (1,485 MiB/s) | 1,713 MiB/s |
 | speed-up | 1.8x | 1.9x | 2.0x |
 
-## Against Rust and OpenSSL (the after run)
+The before and after rows are two runs at different loads (1.4 and 3.3), so these
+speed-ups cross sessions, which the benchmark rule does not allow; read them as
+approximate. The same-run pre-v2 rows of [SOTA.md](SOTA.md) (5.7x SHA-256 and 1.9x SHA-512
+at 1 MiB, one alternating run) agree with them.
+
+## Against Rust and OpenSSL
+
+The after run above benchmarked OpenSSL through the one-shot `SHA256()` / `SHA512()`,
+which in OpenSSL 3 fetch the digest from the provider on every call (about 100 ns). That
+made OpenSSL look 2-3x slower at 64 B and 10-25% slower at 1 KiB, and this file reported
+those as wins; they were wrong. `openssl_shim.c` now fetches the digest once and reuses one
+context (`SHA*_Init/Update/Final` measured the same within 1%). Re-run with it, all rows
+from one alternating run (`--samples 21 --sizes 64,1024,1048576`, 2026-11-10, OrbStack
+Linux VM on M5 Max, load average 1.1 at the start; [sha2-evp.json](sha2-evp.json)). The
+ratio is Clever's time over the row's, with the rounds Clever was faster:
 
 | | Clever | Rust `sha2` (hw) | ratio | Rust (hw, target-cpu=native) | ratio | OpenSSL | ratio |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| SHA-256, 64 B | 50.5 ns | 59.4 ns | 0.849 win | 47.8 ns | 1.055 loss | 148.1 ns | 0.339 win |
-| SHA-256, 1 KiB | 336.7 ns | 348.0 ns | 0.965 tie | 338.3 ns | 1.003 tie | 438.2 ns | 0.768 win |
-| SHA-256, 1 MiB | 3,112 MiB/s | 3,123 MiB/s | 1.003 tie | 3,121 MiB/s | 1.003 tie | 3,103 MiB/s | 0.999 tie |
-| SHA-512, 64 B | 82.3 ns | 83.0 ns | 0.986 tie | 83.3 ns | 0.986 tie | 202.3 ns | 0.411 win |
-| SHA-512, 1 KiB | 657.5 ns | 635.7 ns | 1.034 tie | 638.9 ns | 1.030 tie | 740.5 ns | 0.888 win |
-| SHA-512, 1 MiB | 1,713 MiB/s | 1,777 MiB/s | 1.039 tie | 1,777 MiB/s | 1.039 tie | 1,770 MiB/s | 1.032 tie |
+| SHA-256, 64 B | 48.5 ns | 57.2 ns | 0.848 win (21/21) | 45.9 ns | 1.052 loss (1/21) | 51.7 ns | 0.937 win (20/21), at the 5% line |
+| SHA-256, 1 KiB | 333.4 ns | 341.3 ns | 0.977 tie | 330.5 ns | 1.011 tie | 334.1 ns | 1.005 tie |
+| SHA-256, 1 MiB | 3,218 MiB/s | 3,225 MiB/s | 1.002 tie | 3,199 MiB/s | 0.998 tie | 3,189 MiB/s | 0.994 tie |
+| SHA-512, 64 B | 80.5 ns | 82.5 ns | 0.975 tie | 82.1 ns | 0.982 tie | 79.7 ns | 1.010 tie (3/21) |
+| SHA-512, 1 KiB | 647.8 ns | 628.1 ns | 1.031 tie (2/21) | 631.3 ns | 1.028 tie (0/21) | 631.9 ns | 1.026 tie (0/21) |
+| SHA-512, 1 MiB | 1,694 MiB/s | 1,761 MiB/s | 1.042 tie (0/21) | 1,757 MiB/s | 1.036 tie (0/21) | 1,746 MiB/s | 1.033 tie (1/21) |
 
-In the before run the same baselines were 5.8–5.9x (SHA-256) and 2.0x (SHA-512) faster
-than Clever at 1 MiB. Now SHA-256 is level with both at every size except 64-byte messages
-against Rust built with `target-cpu=native` (5.5% slower; not investigated). SHA-512 is level by the rule, but it is slower than Rust in 20 of 21
-rounds at 1 MiB, by 3.9%.
+In the before run Rust and OpenSSL were 5.8–5.9x (SHA-256) and 2.0x (SHA-512) faster than
+Clever at 1 MiB. Now SHA-256 is level with everything at every size, except that it loses
+to Rust built with `target-cpu=native` at 64 B (5.2%; not investigated) and is 6% faster
+than OpenSSL at 64 B (a win by the rule, barely). SHA-512 ties by the rule everywhere, but
+from 1 KiB up it is 3-4% slower than Rust and OpenSSL in almost every round.
 
 ## What the code is
 

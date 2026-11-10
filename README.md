@@ -74,9 +74,11 @@ What is not done, and what comes next (per [docs/ROADMAP.md](docs/ROADMAP.md)):
   if-conversion; `--no-opt` turns it off, see [docs/OPTIMIZER.md](docs/OPTIMIZER.md)).
   Natively it takes 0.86x-0.89x of the unoptimized time.
 - **Performance is a wasm win and a native tie, on one kernel.** On Poseidon2,
-  `clever wasm` takes about 0.81x-0.87x of the time of Rust's default wasm
-  build; most of that comes from keeping the 64x64 high multiply inline, where
-  Rust calls `__multi3`. Native C ties Rust on the noncanonical source and is
+  `clever wasm` on the noncanonical source takes about 0.81x-0.84x of the time
+  of Rust's default wasm build (0.92x by median, faster in 20 of 25 rounds);
+  the canonical source is inconclusive (faster in only 14 of 25 rounds on a
+  busy machine). Most of the gain comes from keeping the 64x64 high multiply
+  inline, where Rust calls `__multi3`. Native C ties Rust on the noncanonical source and is
   about 10% slower on the canonical one. No proven law removes a check yet.
   [docs/PERF.md](docs/PERF.md) is the single source for these numbers.
 - **WGSL** is wired into the CLI (`clever wgsl`) but not implemented.
@@ -210,14 +212,14 @@ permutations from the state `[0..11]`, 25 samples per build. Rust is
 `qp-poseidon-core 3.1.0`, default release build. All results are
 bit-identical (xor 4139566418512165789).
 
-| Target | Clever | Rust | Median ratio | Fastest-sample ratio | Verdict |
-|---|---:|---:|---:|---:|---|
-| wasm, `clever wasm`, noncanonical source | 2142 ns/perm | 2323 ns/perm | 0.92x | 0.81x | win |
-| wasm, `clever wasm`, canonical source | 2133 ns/perm | 2323 ns/perm | 0.92x | 0.83x | win |
-| wasm, `clever wasm --direct`, noncanonical | 2332 ns/perm | 2323 ns/perm | 1.00x | 0.82x | win to tie |
-| wasm, `clever wasm --direct`, canonical | 2575 ns/perm | 2323 ns/perm | 1.11x | 1.01x | tie to loss |
-| native, clang -O3, noncanonical source | 707 ns/perm | 713 ns/perm | 0.99x | 1.01x | tie |
-| native, clang -O3, canonical source | 786 ns/perm | 713 ns/perm | 1.10x | 1.08x | loss |
+| Target | Clever | Rust | Median ratio | Fastest-sample ratio | Rounds faster | Verdict |
+|---|---:|---:|---:|---:|---:|---|
+| wasm, `clever wasm`, noncanonical source | 2142 ns/perm | 2323 ns/perm | 0.92x | 0.81x | 20/25 | win |
+| wasm, `clever wasm`, canonical source | 2133 ns/perm | 2323 ns/perm | 0.92x | 0.83x | 14/25 | inconclusive (tie by rounds) |
+| wasm, `clever wasm --direct`, noncanonical | 2332 ns/perm | 2323 ns/perm | 1.00x | 0.82x | 20/25 | win to tie |
+| wasm, `clever wasm --direct`, canonical | 2575 ns/perm | 2323 ns/perm | 1.11x | 1.01x | 11/25 | tie to loss |
+| native, clang -O3, noncanonical source | 707 ns/perm | 713 ns/perm | 0.99x | 1.01x | 12/25 | tie |
+| native, clang -O3, canonical source | 786 ns/perm | 713 ns/perm | 1.10x | 1.08x | 7/25 | loss |
 
 The wasm win comes from one lowering (the 64x64 high multiply stays inline
 where Rust calls `__multi3`), native code does not beat Rust, and this is one

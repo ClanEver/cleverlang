@@ -35,20 +35,21 @@ python3 bench/crypto/sha2/bench.py --samples 21 --checkout pre-v2=DIR2
 python3 tests/sched/bench.py
 ```
 
-Raw data: `sota-pasta.json`, `sota-icount.json`, `sota-x25519.json`, `sota-sha2.json`.
+Raw data: `sota-pasta.json`, `sota-icount.json`, `sota-x25519.json`, `sota-sha2.json`;
+the corrections' re-runs: `sota-x25519-alt.json`, `sha2-evp.json`.
 
 ## Summary
 
 | Workload | pre-v2 | now | vs state of the art (now) |
 |---|---:|---:|---|
-| Vesta MSM, 256 terms | 949 us | 629 us (0.66x) | 0.79x Zakura generic (**win**); 1.41x Zakura prepared |
-| Vesta MSM, 2,048 terms | 4,634 us | 3,509 us (0.76x) | 0.82x Zakura generic (**win**); 1.24x Zakura prepared |
-| Vesta MSM, 16,384 terms | 27,453 us | 21,519 us (0.78x) | 0.79x Zakura generic (**win**); Zakura has no prepared path |
+| Vesta MSM, 256 terms | 949 us | 629 us (0.66x) | 0.79x Zakura generic, one thread (**win**); 1.41x Zakura prepared |
+| Vesta MSM, 2,048 terms | 4,634 us | 3,509 us (0.76x) | 0.82x Zakura generic, one thread (**win**); 1.24x Zakura prepared |
+| Vesta MSM, 16,384 terms | 27,453 us | 21,519 us (0.78x) | 0.79x Zakura generic, one thread (**win**); Zakura has no prepared path |
 | Pasta Fp / Fq multiply latency | 9.71 / 9.69 ns | 9.77 / 9.74 ns | tie with Zakura's assembly |
 | Pasta Fp / Fq square latency | 9.33 / 9.29 ns | 9.32 / 9.31 ns | 0.94x Zakura (**win**, 21/21) |
 | Pasta Fp / Fq multiply throughput | 6.36 / 6.36 ns | 7.12 / 7.11 ns (**1.12x, loss**) | 1.13x Zakura (**loss**) |
-| X25519 | 12,679 ns | 12,548 ns (tie) | 0.64x dalek, 0.84x AWS-LC asm (**wins**) |
-| Ed25519 verify | 20,885 ns | 21,241 ns (1.015x, tie; lost 20/21) | 1.08x dalek (**loss**), 0.99x dalek fiat, 0.84x AWS-LC |
+| X25519 | 12,679 ns | 12,548 ns (tie) | 0.64x dalek (**win**); 1.12x AWS-LC asm `_alt` (**loss**) |
+| Ed25519 verify | 20,885 ns | 21,241 ns (1.015x, tie; lost 20/21) | 1.08x dalek (**loss**), 0.99x dalek fiat, 1.29x AWS-LC `_alt` (**loss**) |
 | SHA-256, 1 MiB | 586 MiB/s | 3,339 MiB/s (5.7x) | tie with Rust sha2 hw and OpenSSL |
 | SHA-512, 1 MiB | 925 MiB/s | 1,778 MiB/s (1.9x) | 1.03-1.04x Rust hw and OpenSSL (tie, lost 20-21/21) |
 
@@ -96,6 +97,11 @@ Every program's results are unchanged (tests/run.sh, 284 programs, all five targ
 ## Vesta MSM and the Pasta fields
 
 `bench/crypto/pasta/bench.py --samples 21`, load 2.1 at the start, 1.7 at the end.
+**Every MSM here is single-threaded**: Clever's MSM has no threads, and Zakura runs in a
+one-thread rayon pool (`RAYON_NUM_THREADS=1`). Zakura as deployed builds with its
+`multicore` feature (with aarch64-asm, deferred and glv, the features of this benchmark's
+Cargo.toml); with 4 threads one sample took 9.4 ms at 16,384 terms, about 2.4x faster than
+single-threaded Clever (one sample, a later session, not alternated).
 `-linear` and `-sched` are this checkout compiled with `clever c --opt-off linear` and
 `--opt-off sched`. Each Clever row runs its own best window: c = 8, 10, 13 for the current
 code (bench/crypto/pasta/msm.c tries c = 5..14), 7, 9, 12 for pre-v2. Every MSM row printed
@@ -117,7 +123,12 @@ MSM, us per MSM, median (paired median of Clever's time over the row's; below 1 
   21 rounds. Below 5% at two sizes, so: not slower, a tie at 256 and 2,048 terms and a
   small win at 16,384. The terms are now read from one contiguous `Point` array instead
   of a base plus a zeta-x region chosen per term, which is the likely source.
-- Clever's generic MSM beats Zakura's generic GLV multiexp by 18-21% at every size here.
+- Clever's generic MSM beats Zakura's generic GLV multiexp, both on one thread, by 18-21%
+  at every size here. Two asymmetries favour Clever slightly: its scratch is allocated once
+  outside the timing while Zakura allocates per call (adding a `calloc` + `free` per MSM
+  cost Clever 2% at 2,048 terms and 5% at 16,384 in a later alternating run: 0.84x and
+  0.80x Zakura with it, still wins), and its windows (c = 8, 10, 13) were tuned on these
+  inputs while Zakura uses its own planner.
   Most of this is the batched-affine running sums and the tree rounds of VESTA-GAP.md
   steps 1-2: in this run pre-v2 took 1.18x, 1.09x and 1.01x Zakura's time.
 
@@ -127,7 +138,8 @@ a different and better algorithm for bases known in advance; it is not like for 
 a generic MSM. Clever's generic MSM is 1.41x and 1.24x its time at 256 and 2,048 terms.
 Clever's own fixed-base API (`vesta_prepare` + `vesta_msm_fixed`, VESTA-GAP.md step 3,
 also a different precomputation from Zakura's) against it, from `bench/crypto/pasta/run.sh`
-(best of 5, not alternating; load 0.8):
+(best of 5, not alternating, and Clever's best over 8 windows, 40 samples, against
+Zakura's 5; load 0.8):
 
 | Terms | Clever fixed (best c) | Zakura prepared | ratio |
 |---:|---:|---:|---:|
@@ -136,6 +148,9 @@ also a different precomputation from Zakura's) against it, from `bench/crypto/pa
 | 2,048 | 2,637 us (13) | 2,811 us | 0.938 |
 | 4,096 | 5,030 us (13) | 6,385 us | 0.788 |
 | 16,384 | 18,663 us (16) | none | |
+
+An alternating re-run (11 rounds, fresh processes, a later session) confirmed the ratios:
+0.905 at 256 terms (Clever faster in 11 of 11 rounds) and 0.940 at 2,048 (10 of 11).
 
 The rewrite did not slow the fixed-base path: two alternating runs of msm.c built from
 main-before and from the rewrite gave 2,603/2,624 us against 2,723/2,734 us at 2,048
@@ -227,12 +242,34 @@ s2n-bignum assembly) builds in this VM.
 | dalek (default, 51-bit limbs) | 19,484 | 19,677 |
 | dalek native | 19,507 | 19,622 |
 | dalek fiat | 22,847 | 21,413 |
-| AWS-LC asm | 14,839 | 25,226 |
+| AWS-LC asm, as dispatched in the VM (non-`_alt`) | 14,839 | 25,226 |
 
 Paired medians, Clever over the row: X25519 0.997 main-before, 0.993 pre-v2 (ties), 0.644
-dalek, 0.844 AWS-LC (wins, 21/21). Ed25519 1.000 main-before (tie), 1.015 pre-v2 (tie, but
-lost 20/21), 1.081 dalek (loss), 0.994 dalek fiat (tie), 0.843 AWS-LC (win). The `native`
-builds tie their plain builds everywhere.
+dalek (win, 21/21). Ed25519 1.000 main-before (tie), 1.015 pre-v2 (tie, but lost 20/21),
+1.081 dalek (loss), 0.994 dalek fiat (tie). The `native` builds tie their plain builds
+everywhere.
+
+**AWS-LC: the row above is not its best code, and the "wins" first reported against it
+were wrong.** On Linux AWS-LC recognises only Arm Neoverse cores by MIDR
+(`cpu_aarch64_linux.c`); this VM reports MIDR 0x610f0000 (Apple), so AWS-LC never sets
+`ARMV8_APPLE_M` and runs s2n-bignum's non-`_alt` X25519 and Ed25519 code. On macOS it sets
+the bit and runs `_alt`, the faster code on these cores (docs/perf/X25519.md). The bench
+now has an `AWS-LC asm alt` row that sets the bit after AWS-LC's own probe
+(bench/crypto/x25519/rust-awslc/src/lib.rs). One alternating run with it (21 samples,
+2026-11-10, load 1.9 at the start, [sota-x25519-alt.json](sota-x25519-alt.json)):
+
+| Implementation | X25519 median ns | Ed25519 verify median ns |
+|---|---:|---:|
+| Clever | 12,814 | 21,560 |
+| dalek | 19,876 | 19,971 |
+| AWS-LC asm, as dispatched in the VM | 15,152 | 25,643 |
+| AWS-LC asm `_alt` | 11,463 | 16,762 |
+
+Clever over AWS-LC `_alt`: X25519 **1.118x, loss** (faster in 0 of 21 rounds), Ed25519
+**1.291x, loss** (0 of 21). Against the dispatched row the ratios reproduce the first run
+(0.848 and 0.841); against dalek too (0.644 and 1.083). Against AWS-LC's fastest
+configuration on this CPU Clever loses both workloads; the macOS host run of X25519.md
+(0.975x against `_alt`, a tie) was on the host's compiler and is not compared with these.
 
 The ladder step is now in RFC 7748's order. `tests/sched/bench.py` (15 samples, load 0.9):
 textbook order with the pass 12,534 ns, hand order 12,555 ns (paired 0.999, tie);
@@ -249,16 +286,24 @@ sha512.clv with the SHA-2 intrinsics (SPEC-v1 §8.4); pre-v2 is the scalar code.
 
 | Algorithm, message | Clever | pre-v2 | Rust sha2 hw | Rust hw native | OpenSSL |
 |---|---:|---:|---:|---:|---:|
-| SHA-256, 64 B | 1,292 MiB/s | 284 | 1,098 | 1,364 | 432 |
-| SHA-256, 1 KiB | 3,022 | 545 | 2,945 | 3,034 | 2,345 |
+| SHA-256, 64 B | 1,292 MiB/s | 284 | 1,098 | 1,364 | (432) |
+| SHA-256, 1 KiB | 3,022 | 545 | 2,945 | 3,034 | (2,345) |
 | SHA-256, 1 MiB | 3,339 | 586 | 3,327 | 3,325 | 3,324 |
-| SHA-512, 64 B | 802 | 444 | 786 | 789 | 336 |
-| SHA-512, 1 KiB | 1,565 | 820 | 1,617 | 1,613 | 1,407 |
+| SHA-512, 64 B | 802 | 444 | 786 | 789 | (336) |
+| SHA-512, 1 KiB | 1,565 | 820 | 1,617 | 1,613 | (1,407) |
 | SHA-512, 1 MiB | 1,778 | 925 | 1,845 | 1,843 | 1,838 |
+
+The bracketed OpenSSL numbers are wrong: the shim called the one-shot `SHA256()` /
+`SHA512()`, which in OpenSSL 3 fetch the digest from the provider on every call (about
+100 ns). With the digest fetched once and the context reused (the shim now), a later
+alternating run (docs/perf/SHA2.md, load 1.1) gave Clever over OpenSSL 0.937 (SHA-256, 64 B,
+a win at the 5% line, 20/21), 1.005 (SHA-256, 1 KiB), 1.010 (SHA-512, 64 B) and 1.026
+(SHA-512, 1 KiB, behind in all 21 rounds): ties apart from the first.
 
 - The intrinsics are worth 5.7x (SHA-256) and 1.9x (SHA-512) at 1 MiB.
 - SHA-256 ties Rust and OpenSSL from 1 KiB up; at 64 B it loses to Rust with
-  `target-cpu=native` (1.056x, lost 19/21) and beats every other build.
+  `target-cpu=native` (1.056x, lost 19/21), beats Rust's default build (0.85x) and is
+  level with or slightly ahead of OpenSSL (0.937x in the later run).
 - SHA-512 is 3.2-3.9% behind Rust hw and OpenSSL at 1 MiB (3.5% behind Rust at 1 KiB): a
   tie by the 5% rule, but it lost 20 or 21 of 21 rounds. The rewrite did not touch these files.
 
@@ -286,8 +331,9 @@ compiler. Times are the MSM at 2,048 terms unless stated.
    sched stream and was not changed here.
 2. **Zakura's prepared path, 1.24x at 2,048 terms** against Clever's generic MSM: a
    different algorithm. Clever's own fixed-base MSM is 0.94x of it at 2,048 terms.
-3. **Ed25519 verification, 1.08x dalek**: ed25519.clv's point arithmetic and
-   double-scalar multiplication, not touched by this rewrite.
+3. **Ed25519 verification, 1.08x dalek and 1.29x AWS-LC `_alt`**; X25519 1.12x AWS-LC
+   `_alt` (in this VM; see the X25519 section). Ed25519's gap is ed25519.clv's point
+   arithmetic and double-scalar multiplication, not touched by this rewrite.
 4. **SHA-512, about 4% behind** Rust hw and OpenSSL, consistent across rounds.
 5. **Instructions**: Clever's MSM runs 22% more instructions than Zakura's generic one.
    The variable-time inverse is 12.2k instructions against Zakura's 6.8k (no `ctz`
