@@ -27,6 +27,7 @@ import Clever.Flow.Facts
 import Clever.Flow.Optimize
 import Clever.Flow.SchedCheck
 import Clever.Flow.Sched
+import Clever.Flow.SchedProofs
 import Clever.Flow.Interp
 import Clever.Backend.C
 import Clever.Backend.Wasm
