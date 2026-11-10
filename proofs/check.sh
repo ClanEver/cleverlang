@@ -210,6 +210,15 @@ EOF
   echo "ok"
 fi
 
+# ---- compiler proofs: the certificate checker and fact rules of the linear engine ----
+echo "== axiom audit (proofs/linear_audit.lean)"
+lake build Clever.Flow.Linear.CertProofs Clever.Flow.Linear.Lemmas 2>&1 | tail -n 1
+if ! lout=$(lake env lean --run proofs/linear_audit.lean 2>&1); then
+  echo "$lout"; echo "FAIL: a linear-engine theorem is missing or depends on an unexpected axiom"; exit 1
+fi
+grep -E 'theorems$' <<<"$lout"
+echo "ok"
+
 # lib/crypto: statuses through `clever prove` (kernel + axiom audit) and its own mutants
 echo "== lib/crypto laws (tests/crypto/sha2_proofs.py)"
 if [[ $MUTANTS -eq 1 ]]; then
