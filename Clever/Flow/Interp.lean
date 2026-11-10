@@ -140,6 +140,44 @@ def binNat (op : BinOp) (w : W) (a b : Nat) : Nat :=
   | .ule => (decide (a ≤ b)).toNat
   | .ugt => (decide (a > b)).toNat
   | .uge => (decide (a ≥ b)).toNat
+  | .sdiv => sdivNat w a b
+  | .srem => sremNat w a b
+  | .ashr => w.ofInt (w.sval a >>> (min b k))
+  | .slt => (decide (w.sval a < w.sval b)).toNat
+  | .sle => (decide (w.sval a ≤ w.sval b)).toNat
+  | .sgt => (decide (w.sval a > w.sval b)).toNat
+  | .sge => (decide (w.sval a ≥ w.sval b)).toNat
+  | .mulhiS => w.ofInt ((w.sval a * w.sval b) >>> k)
+where
+  /-- SMT-LIB `bvsdiv` (= Lean's `BitVec.sdiv`): unsigned division of the magnitudes, negated
+  when exactly one operand is negative; `udiv x 0 = 2^w - 1` as for `udiv`. -/
+  sdivNat (w : W) (a b : Nat) : Nat :=
+    let m := w.modulus
+    let neg (x : Nat) : Nat := (m - x % m) % m
+    let ud (x y : Nat) : Nat := if y = 0 then m - 1 else x / y
+    let na := decide (a ≥ w.minBits)
+    let nb := decide (b ≥ w.minBits)
+    match na, nb with
+    | false, false => ud a b
+    | true, false => neg (ud (neg a) b)
+    | false, true => neg (ud a (neg b))
+    | true, true => ud (neg a) (neg b)
+  /-- SMT-LIB `bvsrem` (= `BitVec.srem`): the remainder takes the dividend's sign;
+  `urem x 0 = x`. -/
+  sremNat (w : W) (a b : Nat) : Nat :=
+    let m := w.modulus
+    let neg (x : Nat) : Nat := (m - x % m) % m
+    let ur (x y : Nat) : Nat := if y = 0 then x else x % y
+    let na := decide (a ≥ w.minBits)
+    let nb := decide (b ≥ w.minBits)
+    match na, nb with
+    | false, false => ur a b
+    | true, false => neg (ur (neg a) b)
+    | false, true => ur a (neg b)
+    | true, true => neg (ur (neg a) (neg b))
+
+/-- `sext` from `f` to `t` of `a < 2^f`. -/
+def sextNat (f t : W) (a : Nat) : Nat := t.ofInt (f.sval a)
 
 /-- Bitwise not at width `w` (`a < 2^w`). -/
 def notNat (w : W) (a : Nat) : Nat := w.mask - a % w.modulus
@@ -250,6 +288,24 @@ def bin64 (op : BinOp) (w : W) (a b : UInt64) : UInt64 :=
   | .ule => b2u (a ≤ b)
   | .ugt => b2u (a > b)
   | .uge => b2u (a ≥ b)
+  | .slt => b2u (sx w a < sx w b)
+  | .sle => b2u (sx w a ≤ sx w b)
+  | .sgt => b2u (sx w a > sx w b)
+  | .sge => b2u (sx w a ≥ sx w b)
+  | .ashr =>
+    -- `sx` is the value sign-extended to 64 bits with the sign bit flipped; undo the flip
+    let v := sx w a ^^^ 0x8000000000000000
+    let neg := v >>> 63 == 1
+    let s := if b ≥ k then 63 else b
+    let r := if neg then ~~~((~~~v) >>> s) else v >>> s
+    r &&& m
+  | .sdiv | .srem | .mulhiS => UInt64.ofNat (binNat op w a.toNat b.toNat)
+where
+  /-- The two's-complement value of `x < 2^w` as a 64-bit word with its sign bit flipped,
+  so that unsigned order on the results is signed order on the inputs. -/
+  sx (w : W) (x : UInt64) : UInt64 :=
+    let s : UInt64 := 1 <<< (bitsU w - 1)
+    (((x ^^^ s) - s) ^^^ 0x8000000000000000)
 
 /-- `op` at width 128 (limbs `lo hi`; agrees with `binNat`). Common ops use limb arithmetic,
 the rest go through `binNat`. -/
@@ -288,6 +344,18 @@ def bin128 (op : BinOp) (alo ahi blo bhi : UInt64) : RV :=
   | .w128 => .v lo hi
   | _ => .v (lo &&& maskU w) 0
 
+/-- `sext` from `f` to `t` on machine limbs (agrees with `sextNat`). -/
+@[inline] def sextRV (f t : W) (lo hi : UInt64) : RV :=
+  if f == t then .v lo hi
+  else
+    -- `f < t`, so `f ≤ 64` and the value is in `lo`
+    let s : UInt64 := 1 <<< (bitsU f - 1)
+    let x := (lo ^^^ s) - s          -- sign-extended to 64 bits
+    let neg := x >>> 63 == 1
+    match t with
+    | .w128 => .v x (if neg then 0xFFFFFFFFFFFFFFFF else 0)
+    | _ => .v (x &&& maskU t) 0
+
 /-! ## Compiled form -/
 
 /-- Compiled operand: a local index or a preconverted immediate. -/
@@ -310,6 +378,7 @@ inductive CInst where
   | bin (dst : Nat) (op : BinOp) (w : W) (a b : COp)
   | not (dst : Nat) (w : W) (a : COp)
   | trunc (dst : Nat) (w : W) (a : COp)
+  | sext (dst : Nat) (f t : W) (a : COp)
   | mov (dst : Nat) (a : COp)
   | select (dst : Nat) (c a b : COp)
   | alloca (dst : Nat) (size align : Nat)
@@ -450,6 +519,12 @@ private partial def cinst (e : CEnv) (labels : List String) : Inst → CM CInst
     expectTy e "trunc operand" (.bv fw) ta
     expectTy e "trunc result" (.bv tw) (← defLocal e dst)
     pure (.trunc dst tw ca)
+  | .sext dst fw tw a => do
+    unless fw.bits ≤ tw.bits do cerr e s!"sext from {fw} to narrower {tw}"
+    let (ca, ta) ← cop e a
+    expectTy e "sext operand" (.bv fw) ta
+    expectTy e "sext result" (.bv tw) (← defLocal e dst)
+    pure (.sext dst fw tw ca)
   | .select dst ty c a b => do
     let (cc, tc) ← cop e c
     let _ ← expectBv e "select condition" tc
@@ -759,6 +834,10 @@ partial def exec (P : Prog) (f : CFunc) (depth : Nat) (body : Array CInst) (i : 
     | .trunc dst w a =>
       match rd L a with
       | .v lo hi => exec P f depth body (i + 1) (L.set! dst (truncRV w lo hi)) M sp fuel
+      | _ => errR (undefMsg f L [a]) L M sp fuel
+    | .sext dst fw tw a =>
+      match rd L a with
+      | .v lo hi => exec P f depth body (i + 1) (L.set! dst (sextRV fw tw lo hi)) M sp fuel
       | _ => errR (undefMsg f L [a]) L M sp fuel
     | .mov dst a =>
       match rd L a with

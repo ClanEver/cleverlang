@@ -119,6 +119,10 @@ where
     match i with
     | .bin d op w a b =>
       unless op.validAt w do vfail s!"{op.mnemonic} at width {w}"
+      if op.isSigned && (e.t == some .wasm || e.t == some .wgsl) then
+        if op == .mulhiS then vfail s!"{op.mnemonic} survived legalization"
+        unless w == .w32 || (w == .w64 && e.t == some .wasm) do
+          vfail s!"{op.mnemonic} at width {w} survived legalization"
       expectTy a (.bv w) op.mnemonic
       expectTy b (.bv w) op.mnemonic
       let dt ← dstTy d
@@ -144,6 +148,14 @@ where
       if (i matches .trunc ..) && f.bits < t.bits then vfail "trunc to a wider width"
       noNarrowOp f "zext/trunc"
       noNarrowOp t "zext/trunc"
+    | .sext d f t a =>
+      expectTy a (.bv f) "sext"
+      unless (← dstTy d) == .bv t do vfail "sext: dst type"
+      if f.bits > t.bits || f == .w1 then vfail "sext to a narrower width or from bv1"
+      match e.t with
+      | some .wasm => unless f == .w32 && t == .w64 do vfail s!"wasm: sext from {f} to {t}"
+      | some .wgsl => vfail "wgsl: sext"
+      | _ => pure ()
     | .select d ty c a b =>
       let _ ← bvWidth c "select condition"
       if e.t == some .wgsl || e.t == some .wasm then checkCond c
@@ -817,6 +829,12 @@ partial def legInst (i : Inst) : LM Unit := do
         else emitL (.mov d x)
       else lfail "trunc: physical widths"
     | _, _ => lfail "trunc: shapes"
+  | .sext dst f t a =>
+    -- `desugarSigned` leaves only native widths
+    match ← repOf dst, ← rd a with
+    | .one d p', .one x p =>
+      if p == f && p' == t then emitL (.sext d f t x) else lfail s!"sext from {f} to {t}"
+    | _, _ => lfail "sext: shapes"
   | .select dst ty cnd a b =>
     let cv ← cond cnd
     match ← repOf dst, ← rd a, ← rd b with
@@ -1081,8 +1099,121 @@ where
       | _ => out := out.push i
     pure (out.toList, st)
 
+/-! ## Signed ops on targets without them (SPEC-v2 §2.4)
+
+`desugarSigned native f` rewrites every signed op whose width the target has no instruction
+for (`native` says which `(op, w)` it has) into unsigned Flow ops, before the limb rewrite,
+so pairs and widened narrow values need no signed code of their own:
+
+* `slt a b` = `ult (a ^ MIN) (b ^ MIN)` (and `sle sgt sge` alike);
+* `ashr a k` = `lshr (a ^ m) k ^ m` with `m = 0 - (a >> (w-1))` (all ones iff `a < 0`);
+* `sdiv`/`srem` on magnitudes `|x| = (x ^ s) - s`, `s = 0 - (x >> (w-1))`: `q = |a| / |b|`
+  negated iff the signs differ, `r = |a| % |b|` negated iff `a < 0` (under the Flow
+  precondition `b ≠ 0`, not `MIN / -1`);
+* `mulhiS a b` = `mulhiU a b - (a < 0 ? b : 0) - (b < 0 ? a : 0)` (always: no target keeps it);
+* `sext_f→t a` = `(zext a ^ 2^(f-1)) - 2^(f-1)` at width `t`.
+
+Each identity is checked by `bv_decide` in `Clever/Tests/SignedProofs.lean`. -/
+
+structure DSt where
+  locals : Array Local
+  next   : Nat
+
+abbrev DM := StateM DSt
+
+def dFresh (ty : VTy) : DM LocalId := do
+  let s ← get
+  set { s with locals := s.locals.push { id := s.next, name := "sg", ty }, next := s.next + 1 }
+  pure s.next
+
+partial def desugarSigned (native : BinOp → W → Bool) (nativeSext : W → W → Bool) (f : Func) :
+    Func := Id.run do
+  let (body, st) := (go f.body).run { locals := f.locals.toArray, next := f.nextLocalId }
+  { f with body, locals := st.locals.toList }
+where
+  go (is : List Inst) : DM (List Inst) := do
+    let mut out : Array Inst := #[]
+    for i in is do
+      match i with
+      | .bin d op w a b =>
+        if op.isSigned && !(native op w && op != .mulhiS) then
+          out := out ++ (← binOp d op w a b).toArray
+        else out := out.push i
+      | .sext d f t a =>
+        if nativeSext f t then out := out.push i
+        else
+          let z ← dFresh (.bv t)
+          let x ← dFresh (.bv t)
+          let m : Operand := .imm t f.minBits
+          out := out.push (if f == t then .mov z a else .zext z f t a)
+            |>.push (.bin x .xor t (.local z) m) |>.push (.bin d .sub t (.local x) m)
+      | .block l b => out := out.push (.block l (← go b))
+      | .loop l b => out := out.push (.loop l (← go b))
+      | .ite c t e => out := out.push (.ite c (← go t) (← go e))
+      | _ => out := out.push i
+    pure out.toList
+  /-- `0 - (x >> (w-1))`: all ones iff `x` is negative. -/
+  signMask (w : W) (x : Operand) : DM (LocalId × List Inst) := do
+    let s ← dFresh (.bv w)
+    let m ← dFresh (.bv w)
+    pure (m, [.bin s .lshr w x (.imm w (w.bits - 1)), .bin m .sub w (.imm w 0) (.local s)])
+  /-- `(x ^ s) - s` for a mask `s` (negate iff `s` is all ones). -/
+  condNeg (d : LocalId) (w : W) (x : Operand) (s : LocalId) : DM (List Inst) := do
+    let t ← dFresh (.bv w)
+    pure [.bin t .xor w x (.local s), .bin d .sub w (.local t) (.local s)]
+  binOp (d : LocalId) (op : BinOp) (w : W) (a b : Operand) : DM (List Inst) := do
+    let mn : Operand := .imm w w.minBits
+    match op with
+    | .slt | .sle | .sgt | .sge =>
+      let x ← dFresh (.bv w)
+      let y ← dFresh (.bv w)
+      let u : BinOp := match op with
+        | .slt => .ult | .sle => .ule | .sgt => .ugt | _ => .uge
+      pure [.bin x .xor w a mn, .bin y .xor w b mn, .bin d u w (.local x) (.local y)]
+    | .ashr =>
+      let (m, c1) ← signMask w a
+      let t ← dFresh (.bv w)
+      let u ← dFresh (.bv w)
+      pure (c1 ++ [.bin t .xor w a (.local m), .bin u .lshr w (.local t) b,
+        .bin d .xor w (.local u) (.local m)])
+    | .sdiv | .srem =>
+      let (sa, c1) ← signMask w a
+      let (sb, c2) ← signMask w b
+      let ma ← dFresh (.bv w)
+      let mb ← dFresh (.bv w)
+      let c3 ← condNeg ma w a sa
+      let c4 ← condNeg mb w b sb
+      let r ← dFresh (.bv w)
+      if op == .sdiv then
+        let sq ← dFresh (.bv w)
+        let c5 ← condNeg d w (.local r) sq
+        pure (c1 ++ c2 ++ c3 ++ c4 ++ [.bin r .udiv w (.local ma) (.local mb),
+          .bin sq .xor w (.local sa) (.local sb)] ++ c5)
+      else
+        let c5 ← condNeg d w (.local r) sa
+        pure (c1 ++ c2 ++ c3 ++ c4 ++ [.bin r .urem w (.local ma) (.local mb)] ++ c5)
+    | .mulhiS =>
+      let h ← dFresh (.bv w)
+      let (sa, c1) ← signMask w a
+      let (sb, c2) ← signMask w b
+      let t1 ← dFresh (.bv w)
+      let t2 ← dFresh (.bv w)
+      let h1 ← dFresh (.bv w)
+      pure ([.bin h .mulhiU w a b] ++ c1 ++ c2 ++ [.bin t1 .and w (.local sa) b,
+        .bin t2 .and w (.local sb) a, .bin h1 .sub w (.local h) (.local t1),
+        .bin d .sub w (.local h1) (.local t2)])
+    | _ => pure [.bin d op w a b]
+
+/-- The signed ops each target has: wasm `i32`/`i64` `div_s rem_s shr_s lt_s ..` and
+`i64.extend_i32_s`; wgsl `i32` only. -/
+def signedNative (c : Cfg) (op : BinOp) (w : W) : Bool :=
+  op != .mulhiS && (w == .w32 || (c.target == .wasm && w == .w64))
+
+def sextNative (c : Cfg) (f t : W) : Bool := c.target == .wasm && f == .w32 && t == .w64
+
 def legalizeWith (c : Cfg) (m : Module) : Except String Module := do
-  let m := { m with funcs := m.funcs.map expandPrims }
+  let m := { m with funcs := m.funcs.map (fun f =>
+    desugarSigned (signedNative c) (sextNative c) (expandPrims f)) }
   let mut fs : Array Func := #[]
   let mut needDiv := false
   for f in m.funcs do

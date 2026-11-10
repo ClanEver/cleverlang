@@ -268,7 +268,14 @@ def bin : BinOp → ValTy → Option UInt8
   | .eq, .i64 => some 0x51 | .ne, .i64 => some 0x52
   | .ult, .i64 => some 0x54 | .ugt, .i64 => some 0x56
   | .ule, .i64 => some 0x58 | .uge, .i64 => some 0x5A
-  | .mulhiU, _ => none
+  -- signed (SPEC-v2 §2.4); Legalize leaves them only at 32 and 64 bits, and no `mulhiS`
+  | .sdiv, .i32 => some 0x6D | .srem, .i32 => some 0x6F | .ashr, .i32 => some 0x75
+  | .slt, .i32 => some 0x48 | .sgt, .i32 => some 0x4A
+  | .sle, .i32 => some 0x4C | .sge, .i32 => some 0x4E
+  | .sdiv, .i64 => some 0x7F | .srem, .i64 => some 0x81 | .ashr, .i64 => some 0x87
+  | .slt, .i64 => some 0x53 | .sgt, .i64 => some 0x55
+  | .sle, .i64 => some 0x57 | .sge, .i64 => some 0x59
+  | .mulhiU, _ | .mulhiS, _ => none
 
 /-- `i64` load of `n` bytes, zero-extending (`n ∈ {1,2,4,8}`). -/
 def load64 : Nat → UInt8
@@ -622,6 +629,11 @@ partial def emitInst : Inst → M Unit
     if toW.bits < fromW.bits && toW.bits < tt.bits then
       constOf tt (2 ^ toW.bits - 1); emitB (if tt == .i32 then Op.i32And else Op.i64And)
     setDst dst tt
+  | .sext dst fromW toW a => do
+    -- Legalize leaves only `i64.extend_i32_s`
+    unless fromW == .w32 && toW == .w64 do fail s!"sext from {fromW} to {toW} (not legalized?)"
+    emitOperand .i32 a; emitB 0xAC
+    setDst dst .i64
   | .select dst ty c a b => do
     let some t := valTyOf? ty | fail s!"select at type {ty} (not legalized for wasm?)"
     emitOperand t a; emitOperand t b; emitCond c; emitB Op.select

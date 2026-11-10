@@ -112,10 +112,24 @@ def refBin (op : BinOp) (bits a b : Nat) : Nat :=
   | .ule => bool (a ≤ b)
   | .ugt => bool (a > b)
   | .uge => bool (a ≥ b)
+  -- signed (SPEC-v2 §2.4: `div_s rem_s shr_s lt_s ..`), on the two's-complement values
+  | .sdiv | .srem | .ashr | .slt | .sle | .sgt | .sge | .mulhiS =>
+    let sv (x : Nat) : Int := if x < m / 2 then x else (x : Int) - m
+    let bits (i : Int) : Nat := (i % (m : Int)).toNat
+    match op with
+    | .sdiv => bits ((sv a).tdiv (sv b))
+    | .srem => bits ((sv a).tmod (sv b))
+    | .ashr => bits ((sv a) / (2 ^ b : Int))
+    | .slt => bool (sv a < sv b)
+    | .sle => bool (sv a ≤ sv b)
+    | .sgt => bool (sv a > sv b)
+    | .sge => bool (sv a ≥ sv b)
+    | _ => bits ((sv a * sv b) / (m : Int))
 
+/-- Every op the emitter takes (`mulhiS` never reaches it: Legalize rewrites it). -/
 def allOps : List BinOp :=
   [.add, .sub, .mul, .mulhiU, .udiv, .urem, .and, .or, .xor, .shl, .lshr, .rotl, .rotr,
-   .eq, .ne, .ult, .ule, .ugt, .uge]
+   .eq, .ne, .ult, .ule, .ugt, .uge, .sdiv, .srem, .ashr, .slt, .sle, .sgt, .sge]
 
 def vals64 : List Nat :=
   [0, 1, 2, 3, 31, 63, 64, 0xFFFFFFFF, 0x100000000, 0x7FFFFFFFFFFFFFFF, 0x8000000000000000,
@@ -136,8 +150,11 @@ def opFn (op : BinOp) (w : W) : Func :=
 
 def opCalls (op : BinOp) (bits : Nat) (vs : List Nat) : List (String × List String) :=
   vs.flatMap fun a => vs.filterMap fun b =>
-    let b' := if op == .shl || op == .lshr then b % bits else b
-    if (op == .udiv || op == .urem) && b == 0 then
+    let b' := if op == .shl || op == .lshr || op == .ashr then b % bits else b
+    -- a signed division by 0 or of `MIN` by `-1` is never emitted (Lower checks first)
+    if (op == .sdiv || op == .srem) && (b == 0 || (a == 2 ^ (bits - 1) && b == 2 ^ bits - 1)) then
+      none
+    else if (op == .udiv || op == .urem) && b == 0 then
       some (s!"{opFnName op bits} {a} 0",
         [if op == .udiv then "trap: divide by zero" else "trap: remainder by zero"])
     else some (s!"{opFnName op bits} {a} {b'}", [toString (refBin op bits a b')])
@@ -147,6 +164,7 @@ def convFns : List Func :=
   [ mkFn "not32" [(0, i32t)] [i32t] [(1, i32t)] [.not 1 .w32 (lo 0), .ret [lo 1]],
     mkFn "not64" [(0, i64t)] [i64t] [(1, i64t)] [.not 1 .w64 (lo 0), .ret [lo 1]],
     mkFn "zext32to64" [(0, i32t)] [i64t] [(1, i64t)] [.zext 1 .w32 .w64 (lo 0), .ret [lo 1]],
+    mkFn "sext32to64" [(0, i32t)] [i64t] [(1, i64t)] [.sext 1 .w32 .w64 (lo 0), .ret [lo 1]],
     mkFn "zext8to64" [(0, i32t)] [i64t] [(1, i64t)] [.zext 1 .w8 .w64 (lo 0), .ret [lo 1]],
     mkFn "zext16to32" [(0, i32t)] [i32t] [(1, i32t)] [.zext 1 .w16 .w32 (lo 0), .ret [lo 1]],
     mkFn "trunc64to32" [(0, i64t)] [i32t] [(1, i32t)] [.trunc 1 .w64 .w32 (lo 0), .ret [lo 1]],
@@ -162,6 +180,8 @@ def convCalls : List (String × List String) :=
   (vals64.map fun v => (s!"not64 {v}", [toString (2 ^ 64 - 1 - v)])) ++
   (vals32.map fun v => (s!"not32 {v}", [toString (2 ^ 32 - 1 - v)])) ++
   (vals32.map fun v => (s!"zext32to64 {v}", [toString v])) ++
+  (vals32.map fun v =>
+    (s!"sext32to64 {v}", [toString (if v < 2 ^ 31 then v else v + (2 ^ 64 - 2 ^ 32))])) ++
   [("zext8to64 255", ["255"]), ("zext16to32 65535", ["65535"])] ++
   (vals64.flatMap fun v =>
     [(s!"trunc64to32 {v}", [toString (v % 2 ^ 32)]),

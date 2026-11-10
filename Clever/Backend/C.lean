@@ -45,7 +45,11 @@ experimental-mv ABI the linked module has the direct backend's wasm ABI
   into SSA values.
 * Arithmetic is computed in an *unsigned* operation type (`uint32_t` for widths ≤ 32, so no
   `int` promotion can overflow, `uint64_t`, `clv_u128`) and truncated explicitly to the
-  result width. There is no undefined behaviour even when a shift precondition is violated:
+  result width. Signed ops (SPEC-v2 §2.4) cast their operands to `intN_t` (`clv_i128`) and
+  the result back: `(uint64_t)((int64_t)a / (int64_t)b)`, `(int64_t)a >> k`,
+  `(int64_t)a < (int64_t)b`; they rely on clang's two's-complement conversion and arithmetic
+  `>>` (listed once in the trust report). There is no undefined behaviour even when a shift
+  precondition is violated:
   shift amounts are masked to `w - 1` (a no-op under the Flow precondition `amount < w`, and
   free on x86-64 / AArch64). Division relies on the Flow precondition `divisor ≠ 0` (Lower
   emits the check).
@@ -86,6 +90,11 @@ inductive Dialect where
 def wTy : W → String
   | .w1 => "bool" | .w8 => "uint8_t" | .w16 => "uint16_t" | .w32 => "uint32_t"
   | .w64 => "uint64_t" | .w128 => "clv_u128"
+
+/-- The signed C type of the same width (SPEC-v2 §2.4); signed ops cast through it. -/
+def sTy : W → String
+  | .w1 => "bool" | .w8 => "int8_t" | .w16 => "int16_t" | .w32 => "int32_t"
+  | .w64 => "int64_t" | .w128 => "clv_i128"
 
 /-- C type of a vector: `clv_v<n>u<bits>`, a `vector_size` typedef
 (`VecPrim.cTypedefs`, printed for every vector shape a module uses). -/
@@ -334,10 +343,23 @@ def binExpr (fc : FCtx) (op : BinOp) (w : W) (a b : Operand) : M String := do
     let back := s!"((0u - {k}) & {bits - 1}u)"
     let (l, r) := if op == .rotl then ("<<", ">>") else (">>", "<<")
     return wrapTo w s!"({x} {l} {k}) | ({x} {r} {back})"
+  -- signed (SPEC-v2 §2.4): through `intN_t`; Flow guarantees `y ≠ 0`, not `MIN / -1`, and
+  -- `amount < w`, so no C operation below overflows
+  | .sdiv => return s!"({wTy w})(({sTy w}){x} / ({sTy w}){y})"
+  | .srem => return s!"({wTy w})(({sTy w}){x} % ({sTy w}){y})"
+  | .ashr => return s!"({wTy w})(({sTy w}){x} >> {shiftAmt w y})"
+  | .mulhiS =>
+    if bits ≤ 32 then
+      return s!"({wTy w})(((int64_t)({sTy w}){x} * (int64_t)({sTy w}){y}) >> {bits})"
+    else if bits == 64 then
+      if fc.wasm then fail s!"C backend: function {fc.fname}: mulhi_s at i64 is not legal on wasm32"
+      return s!"(uint64_t)(((clv_i128)(int64_t){x} * (int64_t){y}) >> 64)"
+    else fail s!"C backend: function {fc.fname}: mulhi_s at i128 is ill-formed"
   | _ => fail "C backend: internal error (comparison in binExpr)"
 
 def cmpOp : BinOp → String
   | .eq => "==" | .ne => "!=" | .ult => "<" | .ule => "<=" | .ugt => ">" | .uge => ">="
+  | .slt => "<" | .sle => "<=" | .sgt => ">" | .sge => ">="
   | _ => "?"
 
 /-- C return type for a result list. -/
@@ -379,7 +401,8 @@ partial def inst (mc : MCtx) (fc : FCtx) (ind : String) (encl : List String) : I
       let l ← localOf fc dst
       match l.ty with
       | .bv dw =>
-        let e := s!"{x} {cmpOp op} {y}"
+        let e := if op.isSigned then s!"({sTy w}){x} {cmpOp op} ({sTy w}){y}"
+          else s!"{x} {cmpOp op} {y}"
         emit s!"{ind}{lname l} = {if dw == .w1 then e else s!"({wTy dw})({e})"};"
       | _ => fail s!"C backend: function {fc.fname}: comparison into a pointer or vector"
     else
@@ -411,6 +434,16 @@ partial def inst (mc : MCtx) (fc : FCtx) (ind : String) (encl : List String) : I
     let x ← plain fc a
     let e := if toW == .w1 then s!"(bool)({x} & 1u)" else s!"({wTy toW}){x}"
     emit s!"{ind}{d} = {e};"
+  | .sext dst fromW toW a => do
+    unless fromW.bits ≤ toW.bits && fromW != .w1 do
+      fail s!"C backend: function {fc.fname}: sext from {fromW} to {toW}"
+    let d ← expectDst fc dst (.bv toW) "sext"
+    let t ← opndTy fc a
+    unless t == .bv fromW do
+      fail s!"C backend: function {fc.fname}: sext operand has type {t}, expected {VTy.bv fromW}"
+    if fc.wasm && toW == .w128 then
+      fail s!"C backend: function {fc.fname}: sext to i128 is not legal on wasm32"
+    emit s!"{ind}{d} = ({wTy toW})({sTy toW})({sTy fromW}){← plain fc a};"
   | .select dst ty c a b => do
     let d ← expectDst fc dst ty "select"
     let ta ← opndTy fc a; let tb ← opndTy fc b
@@ -615,7 +648,7 @@ partial def usesDefs : List Inst → List LocalId × List LocalId
     let (r, w) := usesDefs is
     let (r', w') : List LocalId × List LocalId := match i with
       | .bin d _ _ a b => (opLocals a ++ opLocals b, [d])
-      | .not d _ a | .zext d _ _ a | .trunc d _ _ a => (opLocals a, [d])
+      | .not d _ a | .zext d _ _ a | .trunc d _ _ a | .sext d _ _ a => (opLocals a, [d])
       | .select d _ c a b => (opLocals c ++ opLocals a ++ opLocals b, [d])
       | .mov d s => (opLocals s, [d])
       | .alloca d _ _ | .dataAddr d _ => ([], [d])
@@ -726,6 +759,7 @@ def runtimePrelude : List String := [
   "#endif",
   "",
   "__extension__ typedef unsigned __int128 clv_u128;",
+  "__extension__ typedef __int128 clv_i128;",
   "",
   "static inline __attribute__((unused)) bool clv_ld1(const uint8_t *p) { return *p != 0; }",
   "static inline __attribute__((unused)) uint8_t clv_ld8(const uint8_t *p) { return *p; }",

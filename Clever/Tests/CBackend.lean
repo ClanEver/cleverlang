@@ -54,6 +54,24 @@ def bin (op : BinOp) (w : W) (a b : Nat) : Nat :=
   | .ule => if a ≤ b then 1 else 0
   | .ugt => if a > b then 1 else 0
   | .uge => if a ≥ b then 1 else 0
+  -- signed (SPEC-v2 §2.3), on the two's-complement values
+  | .sdiv | .srem | .ashr | .slt | .sle | .sgt | .sge | .mulhiS =>
+    let sv (x : Nat) : Int := if x < m / 2 then x else (x : Int) - m
+    let bits (i : Int) : Nat := (i % (m : Int)).toNat
+    match op with
+    | .sdiv => bits ((sv a).tdiv (sv b))
+    | .srem => bits ((sv a).tmod (sv b))
+    | .ashr => bits ((sv a) / (2 ^ b : Int))
+    | .slt => if sv a < sv b then 1 else 0
+    | .sle => if sv a ≤ sv b then 1 else 0
+    | .sgt => if sv a > sv b then 1 else 0
+    | .sge => if sv a ≥ sv b then 1 else 0
+    | _ => bits ((sv a * sv b) / (m : Int))
+
+/-- `sext` from `f` to `t` bits. -/
+def sext (f t : W) (a : Nat) : Nat :=
+  let v : Int := if a < f.modulus / 2 then a else (a : Int) - f.modulus
+  (v % (t.modulus : Int)).toNat
 
 end Ref
 
@@ -82,15 +100,18 @@ def values (w : W) (seed count : Nat) : List Nat := Id.run do
 def precondOk (op : BinOp) (w : W) (b : Nat) : Bool :=
   match op with
   | .udiv | .urem => b != 0
-  | .shl | .lshr => b < w.bits
+  | .shl | .lshr | .ashr => b < w.bits
+  -- `MIN / -1` is excluded too: never `-1` as a divisor here (tests/cases/sgn_* cover it)
+  | .sdiv | .srem => b != 0 && b != w.mask
   | _ => true
 
 /-- Second operands: shift amounts are reduced below the width; divisors made nonzero. -/
 def fixB (op : BinOp) (w : W) (b : Nat) : Nat :=
   match op with
-  | .shl | .lshr => b % w.bits
+  | .shl | .lshr | .ashr => b % w.bits
   | .rotl | .rotr => b % (2 * w.bits + 3)     -- also exercise amounts ≥ w (mod semantics)
   | .udiv | .urem => if b == 0 then 1 else b
+  | .sdiv | .srem => if b == 0 || b == w.mask then 1 else b
   | _ => b
 
 /-! ## Generated op tests -/
@@ -110,7 +131,7 @@ def allW : List W := [.w1, .w8, .w16, .w32, .w64, .w128]
 
 def allOps : List BinOp :=
   [.add, .sub, .mul, .mulhiU, .udiv, .urem, .and, .or, .xor, .shl, .lshr, .rotl, .rotr,
-   .eq, .ne, .ult, .ule, .ugt, .uge]
+   .eq, .ne, .ult, .ule, .ugt, .uge, .sdiv, .srem, .ashr, .slt, .sle, .sgt, .sge, .mulhiS]
 
 /-- Binary-op function; `form` 0 = both params, 1 = `b` immediate, 2 = `a` immediate. -/
 def binTest (op : BinOp) (w : W) (form : Nat) (seed : Nat) : Func × OpTest :=
@@ -154,6 +175,15 @@ def zextTest (fw tw : W) : Func × OpTest :=
     body := [.zext 1 fw tw (.local 0), .ret [.local 1]], export_ := some name }
   (f, { name, params := [fw], result := tw, rows := (values fw 5 12).map fun a => ([a], a) })
 
+def sextTest (fw tw : W) : Func × OpTest :=
+  let name := s!"t_sext_{fw.bits}_{tw.bits}"
+  let f : Func := {
+    name, params := [0], results := [.bv tw],
+    locals := [mkLocal 0 "a" (.bv fw), mkLocal 1 "r" (.bv tw)],
+    body := [.sext 1 fw tw (.local 0), .ret [.local 1]], export_ := some name }
+  (f, { name, params := [fw], result := tw,
+        rows := (values fw 17 12).map fun a => ([a], Ref.sext fw tw a) })
+
 def truncTest (fw tw : W) : Func × OpTest :=
   let name := s!"t_trunc_{fw.bits}_{tw.bits}"
   let f : Func := {
@@ -191,13 +221,14 @@ def opTests : List (Func × OpTest) := Id.run do
   let mut seed := 1
   for w in allW do
     for op in allOps do
-      if op.validAt w then
+      if op.validAt w && !(op.isSigned && w == .w1) then
         for form in [0, 1, 2] do
           out := out ++ [binTest op w form seed]
           seed := seed + 13
     out := out ++ [notTest w]
     for w2 in allW do
       if w.bits ≤ w2.bits then out := out ++ [zextTest w w2]
+      if w.bits ≤ w2.bits && w != .w1 then out := out ++ [sextTest w w2]
       if w2.bits ≤ w.bits then out := out ++ [truncTest w w2]
     out := out ++ [selectTest .w1 w, selectTest .w64 w]
     for (n, k) in [(0, 0), (1, 1), (w.mask, 2), (w.modulus / 2 + 0x1234 % w.modulus, 3)] do

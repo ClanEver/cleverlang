@@ -40,6 +40,12 @@ Ops mirror SMT-LIB `QF_BV`, all on operands of the instruction's width `w`:
 * `rotl rotr` — rotate by `amount mod w` (total; no precondition).
 * `eq ne ult ule ugt uge` — result 0 or 1 (in a `bv 1` dst, or a wider one; see below).
 * `zext` / `trunc` — to a wider / narrower width.
+* Signed (SPEC-v2 §2.3; `sv(n)` is `n` if `n < 2^(w-1)` else `n - 2^w`): `sdiv srem` —
+  bits of `Int.tdiv`/`Int.tmod` of `sv a`, `sv b`; **backend precondition: `b ≠ 0` and not
+  (`a = MIN ∧ b = -1`)** (Interp follows SMT-LIB `bvsdiv`/`bvsrem` outside it). `ashr` —
+  bits of `⌊sv a / 2^k⌋`; **backend precondition: amount < w** (Interp: all sign bits when
+  amount ≥ w). `slt sle sgt sge` — signed comparisons. `mulhiS` — high w bits of
+  `sv a · sv b`, **only valid for `w.bits ≤ 64`**. `sext` — bits of `sv a` at a wider width.
 * `select c a b` — `a` if `c ≠ 0` else `b` (both evaluated — they are operands).
 Lower guarantees the preconditions by emitting the explicit checks Core demands
 (`ult amount w` / `ne divisor 0` then `trap`); for Core's elided forms (`udivNZ`, `shlInRange`,
@@ -201,6 +207,9 @@ inductive Inst where
   | zext (dst : LocalId) (fromW toW : W) (a : Operand)
   /-- `dst := trunc_{to} a` (low `to` bits), `to.bits ≤ from.bits`. -/
   | trunc (dst : LocalId) (fromW toW : W) (a : Operand)
+  /-- `dst := sext_{to} a` (the two's-complement value of `a : bv from` at width `to`),
+  `from.bits ≤ to.bits` (SPEC-v2 §2.3). -/
+  | sext (dst : LocalId) (fromW toW : W) (a : Operand)
   /-- `dst := c ≠ 0 ? a : b` (`a b dst : ty`). -/
   | select (dst : LocalId) (ty : VTy) (c a b : Operand)
   /-- `dst := src` (copy; the usual way to write a slot). -/

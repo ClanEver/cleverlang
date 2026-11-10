@@ -30,6 +30,17 @@ def modulus (w : W) : Nat := 2 ^ w.bits
 def mask (w : W) : Nat := w.modulus - 1
 def wrap (w : W) (n : Nat) : Nat := n % w.modulus
 
+/-- The two's-complement reading of the bits `n < 2^w`: `n` if `n < 2^(w-1)`, else
+`n - 2^w` (SPEC-v2 §2.3, `sv`). -/
+def sval (w : W) (n : Nat) : Int :=
+  if n < 2 ^ (w.bits - 1) then (n : Int) else (n : Int) - (w.modulus : Int)
+
+/-- The bits of the integer `i` modulo `2^w` (inverse of `sval` on the signed range). -/
+def ofInt (w : W) (i : Int) : Nat := (i % (w.modulus : Int)).toNat
+
+/-- `2^(w-1)`: the bits of the most negative signed value. -/
+def minBits (w : W) : Nat := 2 ^ (w.bits - 1)
+
 instance : ToString W := ⟨fun w => s!"i{w.bits}"⟩
 
 end W
@@ -80,6 +91,13 @@ inductive BinOp where
   | and | or | xor
   | shl | lshr | rotl | rotr
   | eq | ne | ult | ule | ugt | uge
+  /-- Signed ops (SPEC-v2 §2.3): operands read as two's complement. `sdiv`/`srem` truncate
+  toward zero (backend precondition: divisor ≠ 0 and not `MIN / -1`; the interpreter
+  follows SMT-LIB `bvsdiv`/`bvsrem` outside it), `ashr` is the arithmetic shift right
+  (precondition: amount < w), `mulhiS` the high half of the signed product (`w ≤ 64`). -/
+  | sdiv | srem | ashr
+  | slt | sle | sgt | sge
+  | mulhiS
   deriving Repr, BEq, Inhabited, DecidableEq
 
 namespace BinOp
@@ -87,11 +105,18 @@ namespace BinOp
 /-- Comparisons produce `bv 1`; everything else produces `bv w`. -/
 def isComparison : BinOp → Bool
   | .eq | .ne | .ult | .ule | .ugt | .uge => true
+  | .slt | .sle | .sgt | .sge => true
+  | _ => false
+
+/-- Ops that read their operands as two's-complement numbers. -/
+def isSigned : BinOp → Bool
+  | .sdiv | .srem | .ashr | .slt | .sle | .sgt | .sge | .mulhiS => true
   | _ => false
 
 /-- Widths at which the op is well formed (`mulhiU` only up to 64 bits). -/
 def validAt : BinOp → W → Bool
   | .mulhiU, w => w.bits ≤ 64
+  | .mulhiS, w => w.bits ≤ 64
   | _, _ => true
 
 /-- Textual mnemonic (used by `Flow` pretty-printers and C comments). -/
@@ -100,6 +125,8 @@ def mnemonic : BinOp → String
   | .udiv => "udiv" | .urem => "urem" | .and => "and" | .or => "or" | .xor => "xor"
   | .shl => "shl" | .lshr => "lshr" | .rotl => "rotl" | .rotr => "rotr"
   | .eq => "eq" | .ne => "ne" | .ult => "ult" | .ule => "ule" | .ugt => "ugt" | .uge => "uge"
+  | .sdiv => "sdiv" | .srem => "srem" | .ashr => "ashr" | .mulhiS => "mulhi_s"
+  | .slt => "slt" | .sle => "sle" | .sgt => "sgt" | .sge => "sge"
 
 end BinOp
 

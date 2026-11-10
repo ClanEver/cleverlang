@@ -22,7 +22,7 @@ partial def cost (xs : List Inst) : Nat := xs.foldl (fun n i => n + match i with
   | _ => 1) 0
 
 partial def writes (xs : List Inst) : List LocalId := xs.flatMap fun i => match i with
-  | .bin d .. | .not d .. | .zext d .. | .trunc d .. | .select d .. | .mov d ..
+  | .bin d .. | .not d .. | .zext d .. | .trunc d .. | .sext d .. | .select d .. | .mov d ..
   | .alloca d .. | .dataAddr d .. | .addr d .. | .load d .. | .vload d .. => [d]
   | .call _ ds .. | .prim ds .. => ds
   | .block _ b | .loop _ b => writes b
@@ -41,6 +41,7 @@ partial def rename (id : LocalId → LocalId) (label : String → String)
   | .not d w a => .not (id d) w (op a)
   | .zext d a b v => .zext (id d) a b (op v)
   | .trunc d a b v => .trunc (id d) a b (op v)
+  | .sext d a b v => .sext (id d) a b (op v)
   | .select d ty c a b => .select (id d) ty (op c) (op a) (op b)
   | .mov d v => .mov (id d) (op v)
   | .alloca d n a => .alloca (id d) n a
@@ -469,6 +470,14 @@ partial def foldBody (f : Func) (xs : List Inst) : StateM Facts (List Inst) := d
           | .local id => !(f.findLocal? id).any (·.mutable)
         if fw == .w1 && (i matches .zext ..) && stable a && stable (.local d) then
           modify fun s => { s with bools := s.bools.insert d a }
+    | .sext d fw tw a =>
+      let a := op a
+      match a with
+      | .imm _ n =>
+        let v := Operand.imm tw (Interp.sextNat fw tw n)
+        emitted := [.mov d v]
+        set (known f s d v (some (exact (Interp.sextNat fw tw n))))
+      | _ => emitted := [.sext d fw tw a]; set (forget s [d])
     | .not d w a =>
       let a := op a
       match a with
@@ -586,7 +595,7 @@ def addrReads (a : Addr) : List Operand := a.base :: a.index.toList
 partial def reads (xs : List Inst) : List LocalId := xs.flatMap fun i =>
   let os := match i with
     | .bin _ _ _ a b => [a, b]
-    | .not _ _ a | .zext _ _ _ a | .trunc _ _ _ a | .mov _ a => [a]
+    | .not _ _ a | .zext _ _ _ a | .trunc _ _ _ a | .sext _ _ _ a | .mov _ a => [a]
     | .select _ _ c a b => [c, a, b]
     | .addr _ a | .load _ _ a | .memset a .. | .vload _ _ _ a => addrReads a
     | .store _ a v | .vstore _ _ a v => v :: addrReads a
@@ -605,7 +614,7 @@ partial def reads (xs : List Inst) : List LocalId := xs.flatMap fun i =>
 
 partial def pruneBody (live : Std.HashSet LocalId) (xs : List Inst) : List Inst :=
   xs.filterMap fun i => match i with
-  | .bin d .. | .not d .. | .zext d .. | .trunc d .. | .mov d ..
+  | .bin d .. | .not d .. | .zext d .. | .trunc d .. | .sext d .. | .mov d ..
   | .select d .. | .addr d .. | .dataAddr d .. =>
     if live.contains d then some i else none
   -- primitives are pure and total
@@ -641,7 +650,7 @@ partial def accesses (id size : Nat) (xs : List Inst) : Option (List (Nat × W))
       if mentions id c then none
       out := out ++ (← accesses id size t) ++ (← accesses id size e)
     | .bin _ _ _ a b => if mentions id a || mentions id b then none
-    | .not _ _ a | .zext _ _ _ a | .trunc _ _ _ a | .mov _ a =>
+    | .not _ _ a | .zext _ _ _ a | .trunc _ _ _ a | .sext _ _ _ a | .mov _ a =>
       if mentions id a then none
     | .memset a b n =>
       -- re-zeroing the whole buffer (a hoisted `alloca` of an inlined callee) is fine
@@ -708,7 +717,7 @@ small and *speculatable* becomes straight-line code ending in one `select` per w
 
 An arm is speculatable if every instruction is one of
 * a pure scalar instruction that cannot trap or violate a backend precondition on any input
-  (`bin` except `udiv`/`urem`, `shl`/`lshr` only by an immediate below the width; `not`,
+  (`bin` except `udiv`/`urem`/`sdiv`/`srem`, shifts only by an immediate below the width; `not`,
   `zext`, `trunc`, `select`, `mov`), or
 * a guard `ite g [trap r] []` (e.g. a checked add's overflow test).
 
@@ -721,12 +730,12 @@ targets do not distinguish trap reasons, so the observable behaviour is unchange
 
 def speculatable : Inst → Bool
   | .bin _ op w _ b => match op with
-    | .udiv | .urem => false
-    | .shl | .lshr => match b with
+    | .udiv | .urem | .sdiv | .srem => false
+    | .shl | .lshr | .ashr => match b with
       | .imm _ n => n < w.bits
       | _ => false
     | _ => true
-  | .not .. | .zext .. | .trunc .. | .select .. | .mov .. => true
+  | .not .. | .zext .. | .trunc .. | .sext .. | .select .. | .mov .. => true
   | _ => false
 
 def setDst (d : LocalId) : Inst → Inst
@@ -734,12 +743,13 @@ def setDst (d : LocalId) : Inst → Inst
   | .not _ w a => .not d w a
   | .zext _ x y a => .zext d x y a
   | .trunc _ x y a => .trunc d x y a
+  | .sext _ x y a => .sext d x y a
   | .select _ ty c a b => .select d ty c a b
   | .mov _ a => .mov d a
   | i => i
 
 def dstOf? : Inst → Option LocalId
-  | .bin d .. | .not d .. | .zext d .. | .trunc d .. | .select d .. | .mov d .. => some d
+  | .bin d .. | .not d .. | .zext d .. | .trunc d .. | .sext d .. | .select d .. | .mov d .. => some d
   | _ => none
 
 /-- Largest arm (in instructions) that is executed unconditionally. -/
@@ -771,6 +781,7 @@ def specArm (armCond : Operand) (xs : List Inst) :
       | .not d w a => .not d w (sub a)
       | .zext d x y a => .zext d x y (sub a)
       | .trunc d x y a => .trunc d x y (sub a)
+      | .sext d x y a => .sext d x y (sub a)
       | .select d ty c a b => .select d ty (sub c) (sub a) (sub b)
       | .mov d a => .mov d (sub a)
       | .ite g t e => .ite (sub g) t e

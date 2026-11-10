@@ -34,7 +34,7 @@ partial def localsOf (xs : List Inst) : List LocalId := xs.flatMap fun i =>
   let ad (a : Addr) : List LocalId := op a.base ++ (a.index.map op).getD []
   match i with
   | .bin d _ _ a b => d :: op a ++ op b
-  | .not d _ a | .zext d _ _ a | .trunc d _ _ a | .mov d a => d :: op a
+  | .not d _ a | .zext d _ _ a | .trunc d _ _ a | .sext d _ _ a | .mov d a => d :: op a
   | .select d _ c a b => d :: op c ++ op a ++ op b
   | .alloca d .. | .dataAddr d .. => [d]
   | .addr d a | .load d _ a | .vload d _ _ a => d :: ad a
@@ -56,7 +56,7 @@ partial def localsOf (xs : List Inst) : List LocalId := xs.flatMap fun i =>
 /-- The locals an instruction list writes. -/
 partial def writesOf (xs : List Inst) : List LocalId := xs.flatMap fun i =>
   match i with
-  | .bin d .. | .not d .. | .zext d .. | .trunc d .. | .select d .. | .mov d ..
+  | .bin d .. | .not d .. | .zext d .. | .trunc d .. | .sext d .. | .select d .. | .mov d ..
   | .alloca d .. | .dataAddr d .. | .addr d .. | .load d .. | .vload d .. => [d]
   | .call _ ds .. | .prim ds .. => ds
   | .block _ b | .loop _ b => writesOf b
@@ -72,6 +72,7 @@ partial def rename (id : LocalId → LocalId) (xs : List Inst) : List Inst := xs
   | .not d w a => .not (id d) w (op a)
   | .zext d a b v => .zext (id d) a b (op v)
   | .trunc d a b v => .trunc (id d) a b (op v)
+  | .sext d a b v => .sext (id d) a b (op v)
   | .select d ty c a b => .select (id d) ty (op c) (op a) (op b)
   | .mov d v => .mov (id d) (op v)
   | .alloca d n a => .alloca (id d) n a
