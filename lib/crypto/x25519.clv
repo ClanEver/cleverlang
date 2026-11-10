@@ -185,42 +185,30 @@ fun feToBytes(out: &mut Array<U8, 32>, a: Array<U64, 4>) {
 // (f, g) and (d, e). 590 divsteps suffice for 256-bit inputs, so the loop counts are fixed
 // and nothing branches on the input.
 //
-// Numbers here are signed. Clever's integers are unsigned, so signed values are U64 / U128
-// words read in two's complement: +%, -% and *% are already right for that reading, and the
-// three helpers below supply what is not (sign extension and arithmetic shifts).
-// Full-width values are "signed62": five limbs, limbs 0..3 in [0, 2^62), limb 4 signed,
-// value = sum l[i] * 2^(62 i).
+// Full-width values are "signed62": five I64 limbs, limbs 0..3 in [0, 2^62), limb 4
+// signed, value = sum l[i] * 2^(62 i). `>>` on a signed value is the arithmetic shift, so
+// `x >> 63` is all ones iff x < 0.
 
-const M62: U64 = 0x3FFFFFFFFFFFFFFF
-const P62: Array<U64, 5> = [0x3FFFFFFFFFFFFFED, 0x3FFFFFFFFFFFFFFF, 0x3FFFFFFFFFFFFFFF,
+const M62: I64 = 0x3FFFFFFFFFFFFFFF
+const P62: Array<I64, 5> = [0x3FFFFFFFFFFFFFED, 0x3FFFFFFFFFFFFFFF, 0x3FFFFFFFFFFFFFFF,
                             0x3FFFFFFFFFFFFFFF, 0x7F]
-const P_INV62: U64 = 0x39435E50D79435E5                    // p^-1 mod 2^62
-
-// the full product of the signed U64 words a and b, as a signed U128: the unsigned product
-// minus 2^64 b if a < 0 and minus 2^64 a if b < 0 (one multiply, no 128-bit multiply)
-inline fun smulWide(a: U64, b: U64): U128 =
-  mulWide(a, b) -% ((((0u64 -% (a >> 63)) & b) +% ((0u64 -% (b >> 63)) & a)).toU128() << 64)
-
-// arithmetic shift right by 62, of a signed U128 and of a signed U64
-inline fun sar62(x: U128): U128 =
-  (x >> 62) | select((x >> 127) == 1u128, 0xFFFFFFFFFFFFFFFC0000000000000000u128, 0u128)
-inline fun sar62w(x: U64): U64 = (x >> 62) | select((x >> 63) == 1u64, 0xFFFFFFFFFFFFFFFCu64, 0u64)
+const P_INV62: I64 = 0x39435E50D79435E5                    // p^-1 mod 2^62
 
 // 59 divsteps on the low words f0, g0 (f0 odd), from the state zeta (= -(delta + 1/2)).
 // Returns [zeta', u, v, q, r]: the transition matrix scaled by 2^62, so that
 // (u f + v g) / 2^62 and (q f + r g) / 2^62 are exact (libsecp256k1 modinv64_divsteps_59).
-fun gcdSteps(zeta0: U64, f0: U64, g0: U64): Array<U64, 5> {
+fun gcdSteps(zeta0: I64, f0: I64, g0: I64): Array<I64, 5> {
   var zeta = zeta0
   var f = f0
   var g = g0
-  var u = 8u64
-  var v = 0u64
-  var q = 0u64
-  var r = 8u64
+  var u = 8i64
+  var v = 0i64
+  var q = 0i64
+  var r = 8i64
   for (i in 0u32 until 59) {
     // if zeta < 0 and g odd: (f, g) <- (g, (g - f) / 2), else g <- (g + (g odd) f) / 2
-    var m1 = 0u64 -% (zeta >> 63)                          // all ones iff zeta < 0
-    val m2 = 0u64 -% (g & 1)                               // all ones iff g odd
+    var m1 = zeta >> 63                                    // all ones iff zeta < 0
+    val m2 = 0 -% (g & 1)                                  // all ones iff g odd
     val x = (f ^ m1) -% m1
     val y = (u ^ m1) -% m1
     val z = (v ^ m1) -% m1
@@ -240,91 +228,92 @@ fun gcdSteps(zeta0: U64, f0: U64, g0: U64): Array<U64, 5> {
 }
 
 // (f, g) <- ((u f + v g) / 2^62, (q f + r g) / 2^62).
-fun gcdUpdateFg(f: &mut Array<U64, 5>, g: &mut Array<U64, 5>, t: &Array<U64, 5>) {
+fun gcdUpdateFg(f: &mut Array<I64, 5>, g: &mut Array<I64, 5>, t: &Array<I64, 5>) {
   val u = t[1]
   val v = t[2]
   val q = t[3]
   val r = t[4]
-  var cf = smulWide(u, f[0]) +% smulWide(v, g[0])
-  var cg = smulWide(q, f[0]) +% smulWide(r, g[0])
-  cf = sar62(cf)                                          // the low 62 bits are zero
-  cg = sar62(cg)
+  var cf = mulWide(u, f[0]) +% mulWide(v, g[0])
+  var cg = mulWide(q, f[0]) +% mulWide(r, g[0])
+  cf = cf >> 62                                           // the low 62 bits are zero
+  cg = cg >> 62
   for (i in 1u32 until 5) {
-    cf = cf +% smulWide(u, f[i]) +% smulWide(v, g[i])
-    cg = cg +% smulWide(q, f[i]) +% smulWide(r, g[i])
-    f[i - 1] = cf.truncU64() & M62
-    g[i - 1] = cg.truncU64() & M62
-    cf = sar62(cf)
-    cg = sar62(cg)
+    cf = cf +% mulWide(u, f[i]) +% mulWide(v, g[i])
+    cg = cg +% mulWide(q, f[i]) +% mulWide(r, g[i])
+    f[i - 1] = cf.truncI64() & M62
+    g[i - 1] = cg.truncI64() & M62
+    cf = cf >> 62
+    cg = cg >> 62
   }
-  f[4] = cf.truncU64()
-  g[4] = cg.truncU64()
+  f[4] = cf.truncI64()
+  g[4] = cg.truncI64()
 }
 
 // (d, e) <- ((u d + v e) / 2^62, (q d + r e) / 2^62) mod p, keeping d and e in (-2 p, p):
 // a multiple of p is added first so that the divisions are exact.
-fun gcdUpdateDe(d: &mut Array<U64, 5>, e: &mut Array<U64, 5>, t: &Array<U64, 5>) {
-  val sd = 0u64 -% (d[4] >> 63)
-  val se = 0u64 -% (e[4] >> 63)
+fun gcdUpdateDe(d: &mut Array<I64, 5>, e: &mut Array<I64, 5>, t: &Array<I64, 5>) {
+  val sd = d[4] >> 63
+  val se = e[4] >> 63
   var md = (t[1] & sd) +% (t[2] & se)
   var me = (t[3] & sd) +% (t[4] & se)
   val u = t[1]
   val v = t[2]
   val q = t[3]
   val r = t[4]
-  var cd = smulWide(u, d[0]) +% smulWide(v, e[0])
-  var ce = smulWide(q, d[0]) +% smulWide(r, e[0])
-  md = md -% ((P_INV62 *% cd.truncU64() +% md) & M62)
-  me = me -% ((P_INV62 *% ce.truncU64() +% me) & M62)
-  cd = sar62(cd +% smulWide(P62[0], md))
-  ce = sar62(ce +% smulWide(P62[0], me))
+  var cd = mulWide(u, d[0]) +% mulWide(v, e[0])
+  var ce = mulWide(q, d[0]) +% mulWide(r, e[0])
+  md = md -% ((P_INV62 *% cd.truncI64() +% md) & M62)
+  me = me -% ((P_INV62 *% ce.truncI64() +% me) & M62)
+  cd = (cd +% mulWide(P62[0], md)) >> 62
+  ce = (ce +% mulWide(P62[0], me)) >> 62
   for (i in 1u32 until 5) {
-    cd = cd +% smulWide(u, d[i]) +% smulWide(v, e[i]) +% smulWide(P62[i], md)
-    ce = ce +% smulWide(q, d[i]) +% smulWide(r, e[i]) +% smulWide(P62[i], me)
-    d[i - 1] = cd.truncU64() & M62
-    e[i - 1] = ce.truncU64() & M62
-    cd = sar62(cd)
-    ce = sar62(ce)
+    cd = cd +% mulWide(u, d[i]) +% mulWide(v, e[i]) +% mulWide(P62[i], md)
+    ce = ce +% mulWide(q, d[i]) +% mulWide(r, e[i]) +% mulWide(P62[i], me)
+    d[i - 1] = cd.truncI64() & M62
+    e[i - 1] = ce.truncI64() & M62
+    cd = cd >> 62
+    ce = ce >> 62
   }
-  d[4] = cd.truncU64()
-  e[4] = ce.truncU64()
+  d[4] = cd.truncI64()
+  e[4] = ce.truncI64()
 }
 
-// x in (-2 p, p), signed62, times the sign of s (s = +-1 as a signed word) -> [0, p), 4x64.
-fun gcdNormalize(x: &Array<U64, 5>, s: U64): Array<U64, 4> {
-  var r: Array<U64, 5> = [x[0], x[1], x[2], x[3], x[4]]
+// x in (-2 p, p), signed62, times the sign of s (s = +-1) -> [0, p), 4x64.
+fun gcdNormalize(x: &Array<I64, 5>, s: I64): Array<U64, 4> {
+  var r: Array<I64, 5> = [x[0], x[1], x[2], x[3], x[4]]
   // add p if negative
-  val add1 = 0u64 -% (r[4] >> 63)
+  val add1 = r[4] >> 63
   for (i in 0u32 until 5) { r[i] = r[i] +% (P62[i] & add1) }
   // negate if s < 0
-  val neg = 0u64 -% (s >> 63)
+  val neg = s >> 63
   for (i in 0u32 until 5) { r[i] = (r[i] ^ neg) -% neg }
   // carry so that limbs 0..3 are in [0, 2^62) again
   for (i in 0u32 until 4) {
-    r[i + 1] = r[i + 1] +% sar62w(r[i])
+    r[i + 1] = r[i + 1] +% (r[i] >> 62)
     r[i] = r[i] & M62
   }
   // add p if still negative, and carry again
-  val add2 = 0u64 -% (r[4] >> 63)
+  val add2 = r[4] >> 63
   for (i in 0u32 until 5) { r[i] = r[i] +% (P62[i] & add2) }
   for (i in 0u32 until 4) {
-    r[i + 1] = r[i + 1] +% sar62w(r[i])
+    r[i + 1] = r[i + 1] +% (r[i] >> 62)
     r[i] = r[i] & M62
   }
-  [r[0] | (r[1] << 62), (r[1] >> 2) | (r[2] << 60), (r[2] >> 4) | (r[3] << 58),
-   (r[3] >> 6) | (r[4] << 56)]
+  // now every limb is in [0, 2^62) (r[4] in [0, 2^8)): repack into 4 x 64 bits
+  [(r[0] | (r[1] << 62)).truncU64(), ((r[1] >> 2) | (r[2] << 60)).truncU64(),
+   ((r[2] >> 4) | (r[3] << 58)).truncU64(), ((r[3] >> 6) | (r[4] << 56)).truncU64()]
 }
 
 // 1 / z mod p (0 for z = 0), constant time.
 fun feInvert(z: Array<U64, 4>): Array<U64, 4> {
   val c = feCanon(z)
-  var f: Array<U64, 5> = [P62[0], P62[1], P62[2], P62[3], P62[4]]
-  var g: Array<U64, 5> = [c[0] & M62, ((c[0] >> 62) | (c[1] << 2)) & M62,
-                          ((c[1] >> 60) | (c[2] << 4)) & M62, ((c[2] >> 58) | (c[3] << 6)) & M62,
-                          c[3] >> 56]
-  var d: Array<U64, 5> = [0; 5]
-  var e: Array<U64, 5> = [1, 0, 0, 0, 0]
-  var zeta = 0xFFFFFFFFFFFFFFFFu64                          // -1
+  var f: Array<I64, 5> = [P62[0], P62[1], P62[2], P62[3], P62[4]]
+  var g: Array<I64, 5> = [c[0].truncI64() & M62, ((c[0] >> 62) | (c[1] << 2)).truncI64() & M62,
+                          ((c[1] >> 60) | (c[2] << 4)).truncI64() & M62,
+                          ((c[2] >> 58) | (c[3] << 6)).truncI64() & M62, (c[3] >> 56).truncI64()]
+  var d: Array<I64, 5> = [0; 5]
+  var e: Array<I64, 5> = [1, 0, 0, 0, 0]
+  var zeta = -1i64
   for (i in 0u32 until 10) {
     val t = gcdSteps(zeta, f[0], g[0])
     zeta = t[0]
