@@ -87,6 +87,8 @@ def rejectTests : IO Unit := do
   let g2 := grd 41 1
   t (!accepts [g1, g2] [g2, g1]) "two guards swapped accepted"
   t (!accepts [g1, ld 5 100] [ld 5 100, g1]) "load moved above its bounds guard accepted"
+  let ad := Inst.addr 6 { base := l 100, offset := 8 }
+  t (!accepts [g1, ad] [ad, g1]) "address moved above its bounds guard accepted"
   t (!accepts [g1, s1] [s1, g1]) "store moved above a guard accepted"
   t (accepts [g1, a] [a, g1]) "pure operation past a guard rejected"
   t (accepts [ld 5 100, g1] [g1, ld 5 100]) "load moved below a guard rejected"

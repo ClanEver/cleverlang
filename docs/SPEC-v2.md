@@ -949,7 +949,7 @@ schedules every region, including the regions inside units, independently.
 |---|---|
 | `B` reads a local `A` writes, `B` writes a local `A` reads or writes | data |
 | both access memory, at least one writes, and they may overlap | memory |
-| `A` is a guard or a call (a call may trap), and `B` is a guard, a call, a store, `vstore`, `memcpy`/`memset`/`copyBytes`/`fillBytes`, or an operation with a backend precondition (`load`, `vload`, `udiv`, `urem`, `sdiv`, `srem`, `shl`/`lshr`/`ashr` by a non-constant) | trap order and guarded operations |
+| `A` is a guard or a call (a call may trap), and `B` is a guard, a call, a store, `vstore`, `memcpy`/`memset`/`copyBytes`/`fillBytes`, or an operation with a backend precondition (`load`, `vload`, `addr` (C pointer arithmetic must stay inside its object; 2026-11-10, `perf`: UBSan caught an `addr` moved above its bounds guard), `udiv`, `urem`, `sdiv`, `srem`, `shl`/`lshr`/`ashr` by a non-constant) | trap order and guarded operations |
 | `A` or `B` is a call to an `extern` or to a `Func.hw` function, or an `assume` | barrier |
 | `A` or `B` is a call (any) and the other accesses memory | calls |
 

@@ -149,7 +149,9 @@ partial def info (env : Env) (i : Inst) : Info :=
     { reads := opLocals a, writes := #[d] }
   | .select d _ c a b => { reads := opLocals c ++ opLocals a ++ opLocals b, writes := #[d] }
   | .prim ds _ args => { reads := args.toArray.flatMap opLocals, writes := ds.toArray }
-  | .addr d a => { reads := addrLocals a, writes := #[d] }
+  -- pointer arithmetic out of its object is undefined in C even when unused: an address
+  -- stays after the guards before it (its bounds check), like a load
+  | .addr d a => { reads := addrLocals a, writes := #[d], ordered := true }
   | .dataAddr d _ => { writes := #[d] }
   | .alloca d _ _ => { writes := #[d], barrier := true }
   | .load d w a =>
