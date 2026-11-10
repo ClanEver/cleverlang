@@ -18,6 +18,12 @@ result `bv 32`), and each is proved equal to the 128-bit operation it replaces:
 | `mulhiU 64` | `mulhiShort_correct`, `mulhiSum_correct` | both expansions `= ⌊a·b / 2^64⌋` (`mulhiSpec`) |
 | `shl`, `lshr` | `pairShl_correct`, `pairShr_correct` | `= join a <<< n`, `>>> n` for `n < 128` |
 | `eq ne ult ule ugt uge` | `pairCmp_correct` | `= 1` if the 128-bit comparison holds, else `0` |
+| `and or xor` | `pairBitwise_correct` | per limb `= join a op join b` |
+| narrow `add sub mul shl` | `narrow_masked` | op at 32 bits, then `and` mask `=` op at the width |
+| narrow `udiv urem and or xor lshr`, comparisons | `narrow_unmasked` | op at 32 bits `=` op at the width (divisor ≠ 0) |
+| narrow `mulhiU` | `narrow_mulhi` | 32-bit `mul` then `lshr` by the width |
+| narrow `not` | `narrow_not` | `xor` with the mask `= notNat` |
+| `mulhiU 32` (wasm) | `mulhi32_correct` | 64-bit product of the zero-extended operands `>> 32`, truncated |
 
 Section "Agreement with the interpreter" proves that every operation of `bvOps`, and every
 128-bit operation on the right-hand sides, is `Interp.binNat` (the reference semantics of
@@ -31,8 +37,8 @@ identities, bit extensionality for the shifts); none uses `bv_decide`, and
 **Not proved here** (see `PROOF_STATUS.md`): that the instruction sequence emitted through
 `Legalize.limbOps` evaluates, in the interpreter, to what `bvOps` computes (temps are
 single-assignment and `ite2L` writes both slots on both arms, but that is argued, not
-proved); the wgsl widths (limb 32); rotates, division, the 4-limb high product, narrow
-widths, loads/stores and calls.
+proved); the wgsl widths (limb 32); rotates, division, the 4-limb high product,
+narrow rotates, width conversions, loads/stores and calls.
 -/
 
 namespace Clever.Flow.Legalize.Proofs
@@ -494,5 +500,118 @@ theorem wide_cmp (op : Cmp) (x y : BitVec 128) :
     congr 1 <;> rw [Bool.eq_iff_iff] <;> simp [BitVec.toNat_inj] <;> omega
 
 end Interp
+
+/-! ## Narrow widths, `mulhiU 32`, pair bitwise ops (SPEC-v3 §6.2, stream `trust`)
+
+The rewrites of `Legalize.narrowBin` (`bv 1/8/16` kept zero-extended in `bv 32`), the narrow
+`not`, `nativeBin`'s `mulhiU 32` through a 64-bit product, and `pairBin`'s per-limb `and or
+xor`, each stated against `Interp.binNat` / `Interp.notNat` (or `join`) like the lemmas
+above. `Clever/Trust/Legalize.lean` names the lemma of every rewrite for the trust report.
+-/
+
+section Narrow
+open Clever.Flow (W BinOp)
+open Clever.Flow.Interp (binNat notNat)
+
+theorem and_mask (x : Nat) (w : W) : x &&& w.mask = x % w.modulus := by
+  simp only [W.mask, W.modulus]; exact Nat.and_two_pow_sub_one_eq_mod x _
+
+/-- The widths `Legalize.narrowBin` keeps zero-extended in `bv 32` on wasm. -/
+def Narrow (w : W) : Prop := w = .w1 ∨ w = .w8 ∨ w = .w16
+
+theorem Narrow.bits_le {w : W} (hw : Narrow w) : w.bits < 32 := by
+  rcases hw with rfl | rfl | rfl <;> decide
+
+theorem w32_bits : W.w32.bits = 32 := rfl
+
+theorem Narrow.mod_mod {w : W} (hw : Narrow w) (x : Nat) :
+    x % W.w32.modulus % w.modulus = x % w.modulus := by
+  apply Nat.mod_mod_of_dvd
+  simp only [W.modulus]
+  exact Nat.pow_dvd_pow 2 (by have := hw.bits_le; rw [w32_bits]; omega)
+
+/-- `narrowBin` on `add sub mul shl`: the op at 32 bits, then `and` with the width's mask,
+equals the op at the narrow width (the shift amount below the width, Lower's check). -/
+theorem narrow_masked (op : BinOp) (w : W) (hw : Narrow w)
+    (hop : op = .add ∨ op = .sub ∨ op = .mul ∨ op = .shl)
+    (a b : Nat) (ha : a < w.modulus) (hb : b < w.modulus) (hs : op = .shl → b < w.bits) :
+    binNat .and .w32 (binNat op .w32 a b) w.mask = binNat op w a b := by
+  have hk := hw.bits_le
+  rcases hop with rfl | rfl | rfl | rfl
+  · simp only [binNat]; rw [and_mask, hw.mod_mod]
+  · simp only [binNat]; rw [and_mask]
+    rcases hw with rfl | rfl | rfl <;> simp only [W.modulus, W.bits, Nat.reducePow] at * <;> omega
+  · simp only [binNat]; rw [and_mask, hw.mod_mod]
+  · have hb' := hs rfl
+    have h1 : ¬ (b ≥ W.w32.bits) := by rw [w32_bits]; omega
+    have h2 : ¬ (b ≥ w.bits) := by omega
+    simp only [binNat, if_neg h1, if_neg h2]
+    rw [and_mask, hw.mod_mod]
+
+/-- `narrowBin` on `udiv urem and or xor lshr` and the comparisons: the op at 32 bits on
+the zero-extended operands, unmasked, equals the op at the narrow width (a divisor is
+nonzero: Lower checks it before every division). -/
+theorem narrow_unmasked (op : BinOp) (w : W) (hw : Narrow w)
+    (hop : op = .udiv ∨ op = .urem ∨ op = .and ∨ op = .or ∨ op = .xor ∨ op = .lshr ∨
+      op = .eq ∨ op = .ne ∨ op = .ult ∨ op = .ule ∨ op = .ugt ∨ op = .uge)
+    (a b : Nat) (ha : a < w.modulus) (hd : op = .udiv → b ≠ 0) :
+    binNat op .w32 a b = binNat op w a b := by
+  have hk := hw.bits_le
+  rcases hop with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl <;>
+    simp only [binNat]
+  · simp [hd rfl]
+  · by_cases h1 : b ≥ w.bits
+    · have h0 : a >>> b = 0 := by
+        rw [Nat.shiftRight_eq_div_pow]; apply Nat.div_eq_of_lt
+        exact Nat.lt_of_lt_of_le ha (Nat.pow_le_pow_right (by omega) h1)
+      simp only [if_pos h1, h0]; split <;> rfl
+    · have h2 : ¬ (b ≥ W.w32.bits) := by rw [w32_bits]; omega
+      simp only [if_neg h1, if_neg h2]
+
+/-- `narrowBin` on `mulhiU`: the 32-bit product of the zero-extended operands, shifted
+right by the width. -/
+theorem narrow_mulhi (w : W) (hw : Narrow w) (a b : Nat) (ha : a < w.modulus) (hb : b < w.modulus) :
+    binNat .lshr .w32 (binNat .mul .w32 a b) w.bits = binNat .mulhiU w a b := by
+  have hk := hw.bits_le
+  have hab : a * b < w.modulus * w.modulus := Nat.mul_lt_mul'' ha hb
+  have h1 : ¬ (w.bits ≥ W.w32.bits) := by rw [w32_bits]; omega
+  simp only [binNat, if_neg h1]
+  rw [Nat.shiftRight_eq_div_pow]
+  rcases hw with rfl | rfl | rfl <;> simp only [W.modulus, W.bits, Nat.reducePow] at * <;>
+    generalize a * b = p at * <;> omega
+
+/-- `legInst` on a narrow `not`: `xor` with the width's mask. -/
+theorem narrow_not (w : W) (a : Nat) (ha : a < w.modulus) :
+    binNat .xor .w32 a w.mask = notNat w a := by
+  simp only [binNat, notNat]
+  rw [Nat.mod_eq_of_lt ha]
+  have hlt : a < 2 ^ w.bits := ha
+  have hx : (BitVec.ofNat w.bits a ^^^ BitVec.allOnes w.bits).toNat = a ^^^ w.mask := by
+    simp only [BitVec.toNat_xor, BitVec.toNat_ofNat, Nat.mod_eq_of_lt hlt, BitVec.toNat_allOnes]
+    rfl
+  rw [← hx, BitVec.xor_allOnes, BitVec.toNat_not, BitVec.toNat_ofNat, Nat.mod_eq_of_lt hlt]
+  rfl
+
+/-- `nativeBin` on `mulhiU 32` (wasm): the 64-bit product of the zero-extended operands,
+shifted right by 32 and truncated. -/
+theorem mulhi32_correct (a b : Nat) (ha : a < W.w32.modulus) (hb : b < W.w32.modulus) :
+    binNat .lshr .w64 (binNat .mul .w64 a b) 32 % W.w32.modulus = binNat .mulhiU .w32 a b := by
+  have hab : a * b < W.w32.modulus * W.w32.modulus := Nat.mul_lt_mul'' ha hb
+  have h1 : ¬ (32 ≥ W.w64.bits) := by decide
+  simp only [binNat, if_neg h1]
+  rw [Nat.shiftRight_eq_div_pow]
+  simp only [W.modulus, W.bits, Nat.reducePow] at *
+  generalize a * b = p at *; omega
+
+theorem pairBitwise_correct (a b : BitVec 64 × BitVec 64) :
+    join (a.1 &&& b.1, a.2 &&& b.2) = join a &&& join b ∧
+    join (a.1 ||| b.1, a.2 ||| b.2) = join a ||| join b ∧
+    join (a.1 ^^^ b.1, a.2 ^^^ b.2) = join a ^^^ join b := by
+  refine ⟨?_, ?_, ?_⟩ <;> ext i hi <;>
+    simp only [join, BitVec.getElem_and, BitVec.getElem_or, BitVec.getElem_xor,
+      BitVec.getElem_shiftLeft, BitVec.getElem_setWidth] <;>
+    by_cases h : i < 64 <;> simp [h] <;>
+    simp [BitVec.getLsbD_of_ge _ i (show 64 ≤ i by omega)]
+end Narrow
 
 end Clever.Flow.Legalize.Proofs
