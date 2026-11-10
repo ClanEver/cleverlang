@@ -1,0 +1,24 @@
+[package]
+name = "x25519-baseline"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Rust baselines (the dalek crates) for the Clever X25519 / Ed25519 benchmark"
+
+# The crate is its own workspace so it never joins a parent one.
+[workspace]
+
+[lib]
+# staticlib: linked into the native C timing driver (../driver.c).
+crate-type = ["staticlib"]
+
+[dependencies]
+x25519-dalek = { version = "=3.0.0", default-features = false, features = ["static_secrets"] }
+curve25519-dalek = { version = "=5.0.0", default-features = false, features = ["precomputed-tables"] }
+ed25519-dalek = { version = "=3.0.0", default-features = false, features = ["fast"] }
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+panic = "abort"

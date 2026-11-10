@@ -1,0 +1,142 @@
+#!/usr/bin/env python3
+"""X25519 and Ed25519 benchmarks: Clever against the dalek crates in one alternating run.
+
+Implementations, all linked into the same C driver (driver_*.c: same buffers, same calls)
+and required to print the same checksum:
+  * Clever            lib/crypto/*.clv -> `clever c` -> clang -O3
+  * Clever native     the same C with -mcpu=native
+  * dalek             x25519-dalek 3.0.0 / ed25519-dalek 3.0.0 on curve25519-dalek 5.0.0,
+                      release + LTO, the default backend (serial, 64-bit, 51-bit limbs)
+  * dalek native      the same with -C target-cpu=native
+  * dalek fiat        the fiat-crypto backend (--cfg curve25519_dalek_backend="fiat") with
+                      -C target-cpu=native. curve25519-dalek has no vector backend for
+                      aarch64 (its simd backend is AVX2 / AVX-512 only), so these three are
+                      every configuration it offers on this machine.
+
+Protocol: fresh processes, the order alternates and reverses every other round, one
+discarded warm-up round, medians, fastest sample, median of the paired ratios and rounds
+won. Verdict against each baseline: win if the paired median is below 0.95 and Clever is
+faster in at least two thirds of the rounds, loss above 1.05, tie otherwise. The machine is
+shared: the load average at the start is printed, and numbers from different runs are not
+comparable.
+
+  python3 bench/crypto/x25519/bench.py [--samples 15] [--only x25519] [--json out.json]
+"""
+import argparse
+import json
+import os
+import statistics
+import subprocess
+import sys
+
+DIR = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(os.path.dirname(os.path.dirname(DIR)))
+OUT = os.path.join(ROOT, "out", "bench-x25519")
+
+# (key, label, source, driver, clever symbol, rust symbol, default iterations)
+WORKLOADS = [
+    ("x25519", "X25519 scalar multiplication (RFC 7748 iteration)", "lib/crypto/x25519.clv",
+     "driver.c", "x25519", "base_x25519", 1000),
+]
+RUST_BUILDS = [  # (label, RUSTFLAGS)
+    ("dalek", ""),
+    ("dalek native", "-C target-cpu=native"),
+    ("dalek fiat", '--cfg curve25519_dalek_backend="fiat" -C target-cpu=native'),
+]
+CLEVER_BUILDS = [("Clever", []), ("Clever native", ["-mcpu=native"])]
+
+
+def sh(cmd, **kw):
+    p = subprocess.run(cmd, capture_output=True, text=True, **kw)
+    if p.returncode != 0:
+        sys.exit(f"command failed: {' '.join(cmd)}\n{p.stdout}\n{p.stderr}")
+    return p.stdout
+
+
+def slug(s):
+    return s.lower().replace(" ", "-")
+
+
+def main(argv):
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--samples", type=int, default=15)
+    ap.add_argument("--iters", type=int, default=0, help="override the iterations per sample")
+    ap.add_argument("--only", action="append", help="workload key (repeatable)")
+    ap.add_argument("--clever", default=os.path.join(ROOT, ".lake", "build", "bin", "clever"))
+    ap.add_argument("--cc", default=os.environ.get("CC", "clang"))
+    ap.add_argument("--json", default=None)
+    o = ap.parse_args(argv)
+    if o.samples < 7:
+        ap.error("at least 7 samples")
+    os.makedirs(OUT, exist_ok=True)
+    work = [w for w in WORKLOADS if not o.only or w[0] in o.only]
+
+    libs = {}
+    for label, flags in RUST_BUILDS:
+        tdir = os.path.join(OUT, "rust-" + slug(label))
+        env = dict(os.environ, RUSTFLAGS=flags, CARGO_TARGET_DIR=tdir)
+        sh(["cargo", "build", "--release", "--quiet", "--locked", "-j", "4"],
+           cwd=os.path.join(DIR, "rust"), env=env)
+        libs[label] = os.path.join(tdir, "release", "libx25519_baseline.a")
+
+    exes = {}
+    for key, _, source, driver, csym, rsym, _ in work:
+        cfile = os.path.join(OUT, key + ".c")
+        sh([o.clever, "c", os.path.join(ROOT, source), "-o", cfile])
+        for label, flags in CLEVER_BUILDS:
+            obj = os.path.join(OUT, f"{key}-{slug(label)}.o")
+            sh([o.cc, "-std=c11", "-O3", *flags, "-c", cfile, "-o", obj])
+            exe = os.path.join(OUT, f"{key}-{slug(label)}")
+            sh([o.cc, "-O2", f"-DFN={csym}", os.path.join(DIR, driver), obj, "-o", exe])
+            exes[(key, label)] = exe
+        for label, _ in RUST_BUILDS:
+            exe = os.path.join(OUT, f"{key}-{slug(label)}")
+            sh([o.cc, "-O2", f"-DFN={rsym}", os.path.join(DIR, driver), libs[label], "-o", exe])
+            exes[(key, label)] = exe
+
+    load = os.getloadavg()
+    print(f"load average at start: {load[0]:.1f} {load[1]:.1f} {load[2]:.1f} (shared machine: noisy)")
+    print(f"toolchains: {sh([o.cc, '--version']).splitlines()[0]}; {sh(['rustc', '--version'], cwd=os.path.join(DIR, 'rust')).strip()}")
+    report = {"load": load, "samples": o.samples, "rows": []}
+    names = [n for n, _ in CLEVER_BUILDS] + [n for n, _ in RUST_BUILDS]
+    for key, title, _, _, _, _, iters in work:
+        iters = o.iters or iters
+        times = {n: [] for n in names}
+        sums = {}
+        for rnd in range(o.samples + 1):
+            order = names if rnd % 2 == 0 else list(reversed(names))
+            for n in order:
+                out = sh([exes[(key, n)], str(iters)]).split()
+                sums.setdefault(n, out[0])
+                if out[0] != sums[n]:
+                    sys.exit(f"{title}: {n} is not deterministic")
+                if rnd > 0:  # round 0 is the warm-up
+                    times[n].append(float(out[1]))
+        if len(set(sums.values())) != 1:
+            sys.exit(f"{title}: results differ: {sums}")
+        print(f"\n{title}: {iters} calls per sample, {o.samples} samples, checksum {sums[names[0]][:16]}")
+        med = {n: statistics.median(times[n]) for n in names}
+        print(f"  {'implementation':<14} {'median ns':>10} {'fastest ns':>11}")
+        for n in names:
+            print(f"  {n:<14} {med[n]:>10.0f} {min(times[n]):>11.0f}")
+        print(f"  {'Clever build':<14} {'baseline':<13} {'paired ratio':>12} {'fastest ratio':>14} {'rounds won':>11}   verdict")
+        for cn, _ in CLEVER_BUILDS:
+            for bn, _ in RUST_BUILDS:
+                ratios = [c / b for c, b in zip(times[cn], times[bn])]
+                pm = statistics.median(ratios)
+                won = sum(1 for r in ratios if r < 1)
+                verdict = ("win" if pm < 0.95 and won * 3 >= len(ratios) * 2 else
+                           "loss" if pm > 1.05 else "tie")
+                fr = min(times[cn]) / min(times[bn])
+                print(f"  {cn:<14} {bn:<13} {pm:>11.3f}x {fr:>13.3f}x {won:>8}/{len(ratios):<2}   {verdict}")
+                report["rows"].append({"workload": key, "clever": cn, "baseline": bn,
+                                       "clever_ns": med[cn], "baseline_ns": med[bn],
+                                       "paired_ratio": pm, "fastest_ratio": fr, "won": won,
+                                       "rounds": len(ratios), "verdict": verdict})
+    if o.json:
+        json.dump(report, open(o.json, "w"), indent=1)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
