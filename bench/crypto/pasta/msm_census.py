@@ -3,6 +3,7 @@
 
   python3 bench/crypto/pasta/msm_census.py [--clever PATH] [--n 2048] [--c 9]
                                            [--icount] [--counts-out FILE] [--src FILE]
+                                           [--data-only]
 
 For `--src` (default lib/crypto/vesta.clv) compiled by `--clever` (default
 .lake/build/bin/clever):
@@ -18,7 +19,8 @@ For `--src` (default lib/crypto/vesta.clv) compiled by `--clever` (default
 
 Bases are lifted from x = 1, 2, ... by tests/crypto/vesta_ref.py's `lift`; scalars come
 from the xorshift of msm.c, below 2^254. The result is checked against that Python model.
-Counts are deterministic; nothing here is a time.
+Counts are deterministic; nothing here is a time. `--data-only` writes the inputs (and
+DATA.expect, the model's result) and prints their path, for tests/perf/drivers/vesta_msm.c.
 """
 import argparse
 import json
@@ -123,8 +125,13 @@ def main():
     ap.add_argument("--icount", action="store_true")
     ap.add_argument("--counts-out")
     ap.add_argument("--out", default=os.path.join(ROOT, "out", "msm-census"))
+    ap.add_argument("--data-only", action="store_true",
+                    help="write the inputs and the model's result, print the data path, stop")
     a = ap.parse_args()
     os.makedirs(a.out, exist_ok=True)
+    if a.data_only:
+        print(data(a.n, a.out)[0])
+        return
     cc = os.environ.get("CC", "clang")
     print(f"machine: {platform.system()} {platform.release()} {platform.machine()}, "
           f"load {' '.join(f'{x:.2f}' for x in os.getloadavg())}")
