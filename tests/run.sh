@@ -62,8 +62,16 @@ python3 tests/crypto/ed25519_ref.py consts \
   | diff -q - <(sed -n '/^\/\/ BEGIN CONSTANTS/,/^\/\/ END CONSTANTS$/p' lib/crypto/ed25519.clv) >/dev/null \
   || { echo "the CONSTANTS block of lib/crypto/ed25519.clv is out of date (tests/crypto/ed25519_ref.py consts)"; exit 1; }
 
+# the K and IV tables of sha256.clv and sha512.clv are the FIPS 180-4 ones
+python3 tests/crypto/sha256_ref.py consts && python3 tests/crypto/sha512_ref.py consts || exit 1
+
 echo "== assembly expectations (tests/asm/*.toml)"
 python3 tools/check_asm.py
+
+echo "== SHA-2 known answers on C and wasm: full NIST files, Monte Carlo (tests/crypto)"
+kat_flags=()
+for arg in "$@"; do [[ $arg == --no-opt ]] && kat_flags+=(--no-opt); done
+python3 tests/crypto/sha2_kat.py ${kat_flags[@]+"${kat_flags[@]}"}
 
 echo "== differential run"
 exec python3 tools/difftest.py "$@"

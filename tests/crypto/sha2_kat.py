@@ -1,0 +1,97 @@
+#!/usr/bin/env python3
+"""Known-answer tests for lib/crypto/sha256.clv and sha512.clv on the compiled targets.
+
+Runs the complete NIST CAVP byte-oriented files in ref/nist-sha for each algorithm
+(ShortMsg, LongMsg and the 100,000-hash Monte Carlo test), plus messages of every length
+from 0 to three blocks checked against Python's hashlib, through
+
+  * C:      `clever c` + clang -O2, and the same C with ASan + UBSan at -O1
+  * wasm:   `clever wasm` (the LLVM route) + Node
+
+Each message goes through the one-shot export, the specification-style export and the
+streaming exports cut five different ways (tests/crypto/sha2_kat.c, sha2_kat.mjs). The
+interpreter, the Lean model and the reference wasm emitter are covered by tests/run.sh's
+differential table on a subset (tests/crypto/sha256.expect, sha512.expect): they are too slow for the Monte
+Carlo test.
+
+  python3 tests/crypto/sha2_kat.py [sha256] [sha512] [--no-opt]
+
+Exit 1 on any mismatch.
+"""
+import os
+import subprocess
+import sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(os.path.dirname(HERE))
+import sha2_model  # noqa: E402
+
+OUT = os.path.join(ROOT, "out", "crypto-kat")
+
+
+def sh(cmd, **kw):
+    p = subprocess.run(cmd, capture_output=True, text=True, **kw)
+    return p.returncode, p.stdout.strip(), p.stderr.strip()
+
+
+def vectors(alg):
+    bits = alg.w * 8
+    msgs = sha2_model.msg_vectors(f"SHA{bits}ShortMsg.rsp") + sha2_model.msg_vectors(f"SHA{bits}LongMsg.rsp")
+    for n in range(3 * alg.block + 1):
+        m = bytes((i * 167 + n * 13 + 5) & 0xFF for i in range(n))
+        msgs.append((m, alg.hashlib(m).digest()))
+    lines = [f"M {m.hex() or '-'} {md.hex()}" for m, md in msgs]
+    seed, mds = sha2_model.monte_vectors(f"SHA{bits}Monte.rsp")
+    assert len(mds) == 100
+    lines.append("C " + seed.hex() + " " + " ".join(md.hex() for md in mds))
+    return "\n".join(lines) + "\n", len(msgs)
+
+
+def main(argv):
+    flags = ["--no-opt"] if "--no-opt" in argv else []
+    names = [a for a in argv if not a.startswith("--")]
+    clever = os.path.join(ROOT, ".lake", "build", "bin", "clever")
+    cc = os.environ.get("CC", "clang")
+    node = os.environ.get("NODE", "node")
+    os.makedirs(OUT, exist_ok=True)
+    bad = 0
+    for alg in (sha2_model.Sha2(32), sha2_model.Sha2(64)):
+        name = alg.name
+        src = os.path.join(ROOT, "lib", "crypto", name + ".clv")
+        if (names and name not in names) or not os.path.exists(src):
+            continue
+        text, nmsg = vectors(alg)
+        vfile = os.path.join(OUT, name + ".vectors")
+        open(vfile, "w").write(text)
+        want = f"ok {nmsg} 100"
+        tag = "-noopt" if flags else ""
+        cfile = os.path.join(OUT, f"{name}{tag}.c")
+        results = []
+        code, so, se = sh([clever, "c", src, *flags, "-o", cfile])
+        if code != 0:
+            results.append(("c", f"clever c: {se}"))
+        else:
+            defs = [f"-DDLEN={alg.dlen}", f"-DCTXLEN={alg.ctx_len}", f"-DONESHOT={name}", f"-DSPEC={name}_spec",
+                    f"-DINIT={name}_init", f"-DUPDATE={name}_update", f"-DFINAL={name}_final"]
+            for label, opt in (("c", ["-O2"]),
+                               ("c ASan+UBSan", ["-O1", "-fsanitize=address,undefined", "-fno-sanitize-recover=all"])):
+                exe = os.path.join(OUT, f"{name}{tag}_{label.split()[-1].replace('+', '_')}")
+                code, so, se = sh([cc, "-std=c11", "-w", *opt, *defs, os.path.join(HERE, "sha2_kat.c"), cfile, "-o", exe])
+                if code == 0:
+                    code, so, se = sh([exe], input=text)
+                results.append((label, so if code == 0 else f"exit {code}: {so} {se[:300]}"))
+        wfile = os.path.join(OUT, f"{name}{tag}.wasm")
+        code, so, se = sh([clever, "wasm", src, *flags, "-o", wfile])
+        if code == 0:
+            code, so, se = sh([node, os.path.join(HERE, "sha2_kat.mjs"), wfile, name, vfile])
+        results.append(("wasm", so if code == 0 else f"exit {code}: {so} {se[:300]}"))
+        for label, got in results:
+            good = got == want
+            bad |= not good
+            print(f"{name:<7} {label:<13} {'ok' if good else 'FAIL'}  "
+                  f"{nmsg} messages x 7 ways, 100 Monte Carlo checkpoints" + ("" if good else f"  [{got}]"))
+    return 1 if bad else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
