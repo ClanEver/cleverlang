@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Proof check for the laws in lib/crypto/sha256.clv and sha512.clv.
+"""Proof check for the laws in lib/crypto/sha256.clv, sha512.clv and mlkem768.clv.
 
 For each file:
   1. `clever prove` (Lean's kernel on the model `clever lean` emits, then the axiom audit of
@@ -9,7 +9,7 @@ For each file:
   2. Mutants: one-token bugs planted in the optimized code must each make a law fail, so
      the laws do constrain the code (skip with --no-mutants).
 
-  python3 tests/crypto/sha2_proofs.py [sha256] [sha512] [--no-mutants]
+  python3 tests/crypto/sha2_proofs.py [sha256] [sha512] [mlkem768] [--no-mutants]
 
 Exit 1 on any difference.
 """
@@ -28,6 +28,8 @@ PIECES = ["ch_spec", "maj_spec", "bigSigma0_spec", "bigSigma1_spec", "smallSigma
 EXPECTED = {
     "sha256": {**{n: "proven" for n in PIECES}, "compress_spec": "unproven", "compressHw_spec": "unproven"},
     "sha512": {**{n: "proven" for n in PIECES}, "compress_spec": "unproven", "compressHw_spec": "unproven"},
+    "mlkem768": {n: "proven" for n in ["fqCsub_spec", "fqBarrett_spec", "fqShoup_spec", "fqMontRed_spec",
+                                       "compress10_spec", "compress4_spec", "compress1_spec"]},
 }
 # (text in the source, replacement): each must occur exactly once and break a proof
 MUTANTS = {
@@ -51,6 +53,15 @@ MUTANTS = {
         ("w16 +% smallSigma0(w15)", "w16 +% smallSigma0(w16)"),
         ("(d +% t1, t1 +% t2)", "(d +% t2, t1 +% t2)"),
     ],
+    "mlkem768": [
+        ("t +% (MLKEM_Q & (0u16 -% (t >> 15)))", "t +% (MLKEM_2Q & (0u16 -% (t >> 15)))"),
+        ("a *% w -% t *% MLKEM_Q", "a *% w -% t *% MLKEM_2Q"),
+        ("val t = ((x.toU32() * 19) >> 16)", "val t = ((x.toU32() * 20) >> 16)"),
+        ("x.truncU16() *% MLKEM_QINV_NEG", "x.truncU16() *% MLKEM_Q"),
+        ("+ 1665) * 1290167)", "+ 1665) * 1290168)"),
+        ("((x.toU64() << 4) + 1665)", "((x.toU64() << 4) + 1664)"),
+        ("((x.toU64() << 1) + 1665)", "((x.toU64() << 1) + 1664)"),
+    ],
 }
 
 
@@ -72,6 +83,11 @@ def mutant(name, k, old, new):
     os.makedirs(d, exist_ok=True)
     path = os.path.join(d, name + ".clv")
     open(path, "w").write(text.replace(old, new))
+    # the files it imports, unchanged, next to it (import paths are relative)
+    for line in text.splitlines():
+        if line.startswith('import "'):
+            dep = line.split('"')[1]
+            open(os.path.join(d, dep), "w").write(open(os.path.join(ROOT, "lib", "crypto", dep)).read())
     got = prove(path, f"{name}-mutant{k}")
     if isinstance(got, str):
         return f"mutant {k}: {got}"

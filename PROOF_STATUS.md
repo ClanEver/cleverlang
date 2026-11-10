@@ -139,6 +139,34 @@ What is and is not claimed:
   with an independent Python model.
 * Compiler and backend correctness, as everywhere in this file, is tested, not proven.
 
+## `lib/crypto/mlkem768.clv` (ML-KEM-768 field arithmetic and compression, laws in the source)
+
+The reductions and the compression functions of ML-KEM-768 (q = 3329) are stated for every
+input in their range. All seven are proven by translating the 16/32/64-bit words to `Nat`
+(`toNat` lemmas) and `omega`, with the products of two variables and the quotients named
+explicitly where `omega` needs them.
+
+| law | status | statement | method |
+|---|---|---|---|
+| `fqCsub_spec` | proven | `fqCsub(x) == x % q` for every `x < 2q` (the masked conditional subtraction) | case split on `x < q`, which fixes the sign bit of `x - q` |
+| `fqBarrett_spec` | proven | `fqBarrett(x) == x % q` for every 16-bit `x` | `t = floor(19 x / 2^16)` satisfies `0 <= x - t q < 2q`, then `fqCsub` |
+| `fqShoup_spec` | proven | for every 16-bit `a`, every `w < q` and `ws = floor(w 2^16 / q)`: `fqShoup(a, w, ws) < 2q` and `fqShoup(a, w, ws) == a w (mod q)` | Shoup's bound: `2^16 (a w - t q) = q (a ws mod 2^16) + a (w 2^16 mod q) < 2^17 q` |
+| `fqMontRed_spec` | proven | for every `x < 2^16 q`: `fqMontRed(x) < 2q` and `fqMontRed(x) 2^16 == x (mod q)` | `x + m q` is divisible by `2^16` because `q * 3327 = -1 (mod 2^16)` |
+| `compress10_spec`, `compress4_spec`, `compress1_spec` | proven | for every `x < q`: the multiply-shift computes `Compress_d(x) = floor((2^(d+1) x + q) / 2q) mod 2^d` (FIPS 203 §4.2.1), d = 10, 4, 1 | write `2^d x + 1665 = k q + r`; for `r >= 2` the error of `m = round(2^s / q)` stays below one; `r = 0, 1` pin `x` |
+
+The proofs use only `propext`, `Classical.choice` and `Quot.sound` (`clever prove`'s
+audit). `python3 tests/crypto/sha2_proofs.py mlkem768` (run by `proofs/check.sh`) checks
+the statuses and that seven planted bugs (the wrong constant in `fqCsub`, `fqShoup`,
+`fqBarrett` and `fqMontRed`, an off-by-one rounding constant or multiplier in each
+compression) each break a proof.
+
+Not proven: the NTTs, the lazy-reduction bounds between butterflies, decompression, the
+byte encodings and the KEM itself. These are tested: `tests/crypto/mlkem768_ref.py`, a
+textbook FIPS 203 model that reproduces all 80 NIST ACVP ML-KEM-768 vectors, supplies the
+expected values for every backend. That no branch, index or division depends on a secret
+is checked by `clever secrets` only once `Secret<..>` labels are added; today the
+constant-time discipline is by review.
+
 ## Other laws in the repository (not part of this track)
 
 | law | file | status | why |
