@@ -1075,6 +1075,11 @@ def emitCWith (dialect : Dialect) (m : Flow.Module) : Except String String := do
       vecTys.flatMap (fun (l, n) => VecPrim.cTypedefs l n) ++ [""]) ++
     (let p := Prim.cPrelude wasm prims; if p.isEmpty then [] else p ++ [""]) ++
     (if allInsts.any (· matches .assume ..) then assumePrelude ++ [""] else []) ++
+    -- SPEC-v2 §1.7: a `--check-elisions` build is a test build; it must check its assumptions
+    (if allInsts.any (fun | .assume _ o => o.startsWith "elided:" | _ => false) then
+      ["#ifndef CLEVER_CHECK_ASSUMES",
+       "#error \"built with --check-elisions: compile with -DCLEVER_CHECK_ASSUMES\"",
+       "#endif", ""] else []) ++
     (if parNames.isEmpty || wasm then [] else parPrelude ++ [""]) ++
     (let hws := (m.funcs.filterMap (·.hw)).eraseDups.filterMap Prim.Hw.find?
      if hws.isEmpty then [] else VecPrim.neonInclude ++ Prim.Hw.report hws ++ [""])

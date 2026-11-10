@@ -24,7 +24,9 @@ the open regressions listed in tests/fuzz/regressions/OPEN, whose bug is not fix
     on c / wasm / wasm-direct an expected `trap: ...` only has to trap (the reason is
     interpreter-only), and only the signal of `__builtin_trap()` / a wasm `unreachable`
     counts: any other crash is an ERROR. Programs that take buffers are also built with
-    ASan + UBSan, and programs with assumptions with `-DCLEVER_CHECK_ASSUMES`; a
+    ASan + UBSan, and programs with assumptions with `-DCLEVER_CHECK_ASSUMES`; programs
+    with a guard the linear engine removed are also built with `clever c --check-elisions`
+    (every such removal kept as a checked assumption, SPEC-v2 §1.7); a
     wasm-direct build that fails with "not supported by the reference wasm emitter" is a
     skip (SPEC-v1 §2 F6).
 c and both wasm routes are compiled with the Flow optimizer (the default); `--no-opt` passes
@@ -202,15 +204,24 @@ class Runner:
         variants = []
         if "CLV_ASSUME(" in ctext:
             variants.append(("assumes checked", ["-DCLEVER_CHECK_ASSUMES"], "_c_chk"))
+        if not self.o.no_opt:
+            # SPEC-v2 §1.7: every guard the linear engine removed, kept as a checked assumption
+            efile = os.path.join(self.out, name + "_elided.c")
+            code, so, se = sh([self.o.clever, "c", src, "--check-elisions", "-o", efile])
+            if code != 0:
+                return cell.err(f"clever c --check-elisions: {short(se or so)}")
+            if "built with --check-elisions" in open(efile).read():
+                variants.append(("elisions checked", ["-DCLEVER_CHECK_ASSUMES"], "_c_eli", efile))
         if (os.path.basename(src).startswith(SANITIZED) or "examples" in src.split(os.sep)
                 or "lib" in src.split(os.sep)):
             variants.append(("ASan+UBSan", SANITIZE, "_c_san"))
         if rt:
             # the runtime's threads must not race with each other or with the loop bodies
             variants.append(("TSan", ["-fsanitize=thread"], "_c_tsan"))
-        for label, flags, suffix in variants:
+        for label, flags, suffix, *vsrc in variants:
             vexe = os.path.join(self.out, name + suffix)
-            code, so, se = sh([self.o.cc, "-std=c11", "-O1", "-w", *flags, hfile, cfile, *rt, "-o", vexe])
+            vc = vsrc[0] if vsrc else cfile
+            code, so, se = sh([self.o.cc, "-std=c11", "-O1", "-w", *flags, hfile, vc, *rt, "-o", vexe])
             if code != 0:
                 return cell.err(f"clang ({label}): {short(se)}")
             builds.append((label, vexe))

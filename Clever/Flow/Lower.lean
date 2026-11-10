@@ -149,6 +149,9 @@ structure St where
   sites    : Array Site := #[]
   /-- Position and text of the statement or expression whose checks are being emitted. -/
   here     : Pos × String := ({}, "")
+  /-- Lowering a `requires` clause as ghost code (SPEC-v2 §1.3): its guards become
+  assumptions, since the checking wrapper already trapped on any of them. -/
+  ghost    : Bool := false
 
 abbrev M := ReaderT Ctx (StateT St (Except String))
 
@@ -226,9 +229,19 @@ def newSite (r : TrapReason) : M Nat := do
   pure s.sites.size
 
 /-- `trap r` with a fresh site. -/
-def trapNow (r : TrapReason) : M Unit := do emit (.trap r (← newSite r))
+def trapNow (r : TrapReason) : M Unit := do
+  if (← get).ghost then return
+  emit (.trap r (← newSite r))
 
 def trapIf (c : Operand) (r : TrapReason) : M Unit := do
+  if (← get).ghost then
+    -- ghost code: the check passed in the wrapper, so its negation holds here
+    let s ← get
+    let id := s.locals.size
+    set { s with locals := s.locals.push { id, name := "ghost", ty := .bv .w1 } }
+    emit (.not id .w1 c)
+    emit (.assume (.local id) "ghost")
+    return
   emit (.ite c [.trap r (← newSite r)] [])
 
 /-- Run `k` with `here` set to `(pos, text)` (when `pos` is a real position). -/
@@ -1602,6 +1615,17 @@ def lowerFunc (ctx : Ctx) (f : Core.Func) (name : String) (part : Part) (exporte
           | _ => none
         for r in f.requires do
           let _ ← assumeConjunct var len r.clause s!"requires {r.text}"
+        -- SPEC-v2 §1.3: every conjunct, lowered as the wrapper lowers it, as ghost code in
+        -- a `ghost$` block that the optimizer reads and then deletes (no code is emitted)
+        for r in f.requires do
+          for c in conjuncts r.clause do
+            let lbl ← newLabel "ghost$"
+            let (_, code) ← collect do
+              modify fun s => { s with ghost := true }
+              let v ← scalar c
+              modify fun s => { s with ghost := false }
+              if let some v := v then emit (.assume v s!"ghost requires {r.text}")
+            emit (.block lbl code)
       retE b
     | .wrapper target kind =>
       for r in f.requires do

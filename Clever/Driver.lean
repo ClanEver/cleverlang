@@ -160,6 +160,8 @@ structure Built where
   module   : Flow.Module
   notes    : Flow.Lower.Notes := {}
   elisions : List Flow.Elision := []
+  /-- Why the linear engine kept each guard it saw (SPEC-v2 §1.9). -/
+  linear   : Flow.Optimize.LinearLog := {}
 
 /-- Core → Flow, optimized unless `optimize = false`, then legalized for target `t`.
 The interpreter target is never optimized: it stays the reference the optimized C and wasm
@@ -172,42 +174,47 @@ after legalization.
 `--use-proofs`). Only the optimized pipeline uses them, and only as `Inst.assume` (§6.4);
 the interpreter target and `--no-opt` are the reference path and get none. -/
 def buildFlow (core : Core.Program) (t : Target) (optimize : Bool := true)
-    (proven : List (String × Nat × String) := []) : Except String Built := do
+    (proven : List (String × Nat × String) := []) (opts : Flow.Optimize.Options := {}) :
+    Except String Built := do
   let enabled := optimize && t != .interp
   let (m, notes) ← Flow.Lower.lowerProgramWith core (enabled && (t == .c || t == .wasm))
     (t == .wasm) enabled (if enabled then proven else [])
-  let (m, elisions) ← if enabled then Flow.Optimize.optimizeWithLog m (t == .wasm)
-    else pure (m, [])
+  let (m, elisions, linear) ← if enabled then Flow.Optimize.optimizeFull m (t == .wasm) opts
+    else pure (m, [], {})
   let m ← Flow.Legalize.legalize t m optimize
   let m ← if enabled && t == .wasm then Flow.Optimize.cleanup m else pure m
-  pure { module := m, notes, elisions }
+  pure { module := m, notes, elisions, linear }
 
 def toFlow (core : Core.Program) (t : Target) (optimize : Bool := true)
-    (proven : List (String × Nat × String) := []) : Except String Flow.Module := do
-  pure (← buildFlow core t optimize proven).module
+    (proven : List (String × Nat × String) := []) (opts : Flow.Optimize.Options := {}) :
+    Except String Flow.Module := do
+  pure (← buildFlow core t optimize proven opts).module
 
 def compileC (src : String) (optimize : Bool := true)
-    (proven : List (String × Nat × String) := []) : Except String String := do
+    (proven : List (String × Nat × String) := []) (opts : Flow.Optimize.Options := {}) :
+    Except String String := do
   let core ← frontend src
-  Backend.C.emitC (← toFlow core .c optimize proven)
+  Backend.C.emitC (← toFlow core .c optimize proven opts)
 
 /-- Core → Flow for the LLVM wasm route (`clever wasm`, the default): lowered like the C path
 (small literal loops expanded, since clang schedules straight-line code well), optimized,
 legalized for `.wasm` keeping `mulhiU 64` (`Legalize.legalizeWasmC`: no 128-bit values,
 128-bit division by the Flow helper) and folded again, as on the direct wasm path. -/
 def toFlowWasmC (core : Core.Program) (optimize : Bool := true)
-    (proven : List (String × Nat × String) := []) : Except String Flow.Module := do
+    (proven : List (String × Nat × String) := []) (opts : Flow.Optimize.Options := {}) :
+    Except String Flow.Module := do
   let (m, _) ← Flow.Lower.lowerProgramWith core optimize false optimize
     (if optimize then proven else [])
-  let m ← if optimize then Flow.Optimize.optimize m else pure m
+  let m ← if optimize then Flow.Optimize.optimize m false opts else pure m
   let m ← Flow.Legalize.legalizeWasmC m
   if optimize then Flow.Optimize.cleanup m else pure m
 
 /-- Freestanding wasm32 C for the LLVM wasm route (`Backend.C.emitCWith .wasm32`). -/
 def compileWasmC (src : String) (optimize : Bool := true)
-    (proven : List (String × Nat × String) := []) : Except String String := do
+    (proven : List (String × Nat × String) := []) (opts : Flow.Optimize.Options := {}) :
+    Except String String := do
   let core ← frontend src
-  Backend.C.emitCWith .wasm32 (← toFlowWasmC core optimize proven)
+  Backend.C.emitCWith .wasm32 (← toFlowWasmC core optimize proven opts)
 
 /-- clang flags of the LLVM wasm route, except the optimization flags (`wasmCOptFlags`) and
 the input / output. The target is wasm MVP plus multi-value results, the feature set of the
@@ -237,9 +244,10 @@ same size (docs/PERF.md). -/
 def wasmCOptFlags : List String := ["-O3"]
 
 def compileWasm (src : String) (optimize : Bool := true)
-    (proven : List (String × Nat × String) := []) : Except String ByteArray := do
+    (proven : List (String × Nat × String) := []) (opts : Flow.Optimize.Options := {}) :
+    Except String ByteArray := do
   let core ← frontend src
-  Backend.Wasm.emitWasm (← toFlow core .wasm optimize proven)
+  Backend.Wasm.emitWasm (← toFlow core .wasm optimize proven opts)
 
 def compileWGSL (src : String) (optimize : Bool := true) : Except String String := do
   let core ← frontend src
@@ -386,11 +394,12 @@ prints (optimized unless `optimize = false`, then legalized). The differential f
 this to compare the optimizer's output with the reference text exactly, trap reasons
 included, rather than only `value` / `TRAP` as seen through a backend. -/
 def run (src : String) (fn : String) (args : List String) (t : Target := .interp)
-    (optimize : Bool := true) (proven : List (String × Nat × String) := []) :
+    (optimize : Bool := true) (proven : List (String × Nat × String) := [])
+    (opts : Flow.Optimize.Options := {}) :
     Except String Flow.Interp.RunResult := do
   let core ← frontend src
   let vals ← parseCall core fn args
-  let m ← toFlow core t optimize proven
+  let m ← toFlow core t optimize proven opts
   Flow.Interp.runFunction core m fn vals
 
 /-- `clever lean F --calls CALLS`: the Lean model followed by one `#eval` pair per call line

@@ -1,0 +1,44 @@
+// SPEC-v2 §1.1, §1.12: a precondition that bounds a record region; one view per record
+// and no check in the loop. The twins differ by one and keep their checks.
+
+inline fun ends(r: &Array<U64, 13>): U64 = r[0] +% r[12]
+inline fun ends14(r: &Array<U64, 14>): U64 = r[0] +% r[13]
+
+fun scaleAll(s: &Slice<U64>, pend: U64, m: U64): U64
+  requires pend <= s.len && 13 * m <= s.len - pend
+{
+  var acc = 0u64
+  for (i in 0u64 until m) { acc = acc +% ends(s.sub(pend + 13 * i, 13)) }
+  acc
+}
+
+// 14-element views need 13 m + 1 elements: the last view can be out of bounds
+fun scaleOver(s: &Slice<U64>, pend: U64, m: U64): U64
+  requires pend <= s.len && 13 * m <= s.len - pend
+{
+  var acc = 0u64
+  for (i in 0u64 until m) { acc = acc +% ends14(s.sub(pend + 13 * i, 14)) }
+  acc
+}
+
+fun upTo(s: &Slice<U64>, m: U64): U64
+  requires m < s.len
+{
+  var t = 0u64
+  for (i in 0u64 until m + 1) { t = t +% s[i] }
+  t
+}
+
+// m <= s.len: s[m] is out of bounds when m = s.len
+fun upToOver(s: &Slice<U64>, m: U64): U64
+  requires m <= s.len
+{
+  var t = 0u64
+  for (i in 0u64 until m + 1) { t = t +% s[i] }
+  t
+}
+
+export fun scale(s: &Slice<U64>, pend: U64, m: U64): U64 = scaleAll(s, pend, m)
+export fun over(s: &Slice<U64>, pend: U64, m: U64): U64 = scaleOver(s, pend, m)
+export fun upto(s: &Slice<U64>, m: U64): U64 = upTo(s, m)
+export fun uptoOver(s: &Slice<U64>, m: U64): U64 = upToOver(s, m)

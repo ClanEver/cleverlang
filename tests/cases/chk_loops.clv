@@ -1,0 +1,61 @@
+// SPEC-v2 §1.5, §1.12: loop invariants. `evens` needs j = 2 i (template T2); `twice`
+// advances j by 2 twice per iteration (no upper bound is proposed, the check stays);
+// `halves` keeps k < 8 (template T1), `grows` does not.
+
+fun evens(a: &Array<U64, 8>, n: U64): U64
+  requires n <= 4
+{
+  var t = 0u64
+  var j = 0u64
+  for (i in 0u64 until n) {
+    t = t +% a[j]
+    j = j + 2
+  }
+  t
+}
+
+fun twice(a: &Array<U64, 16>, n: U64): U64
+  requires n <= 4
+{
+  var t = 0u64
+  var j = 0u64
+  for (i in 0u64 until n) {
+    t = t +% a[j]
+    j = j + 2
+    j = j + 2
+  }
+  t
+}
+
+export fun halves(a: &Array<U64, 8>, x: U64, n: U64): U64 {
+  var k = x
+  if (k >= 8) { return 0 }
+  var t = 0u64
+  for (i in 0u64 until n) {
+    t = t +% a[k]
+    k = k / 2
+  }
+  t
+}
+
+export fun grows(a: &Array<U64, 8>, x: U64, n: U64): U64 {
+  var k = x
+  if (k >= 8) { return 0 }
+  var t = 0u64
+  for (i in 0u64 until n) {
+    t = t +% a[k]
+    k = k + 1
+  }
+  t
+}
+
+// a wrapping operation in a precondition gives no fact: x = 2^64 - 1 passes it
+fun wrapReq(a: &Array<U64, 8>, x: U64): U64
+  requires x +% 1 <= 8
+{
+  a[x]
+}
+
+export fun even(a: &Array<U64, 8>, n: U64): U64 = evens(a, n)
+export fun twice4(a: &Array<U64, 16>, n: U64): U64 = twice(a, n)
+export fun wrapped(a: &Array<U64, 8>, x: U64): U64 = wrapReq(a, x)

@@ -1,0 +1,42 @@
+// SPEC-v2 §1.4, §1.12: facts by path. Three joins give 8 paths, on each of which k is a
+// known constant; four joins give 16, more than the engine keeps, so the check stays. A
+// fact from inside an arm or a loop body says nothing after it.
+
+export fun paths8(a: &Array<U64, 16>, c0: Bool, c1: Bool, c2: Bool): U64 {
+  var k = 0u64
+  if (c0) { k = k + 1 }
+  if (c1) { k = k + 2 }
+  if (c2) { k = k + 4 }
+  a[k + 8]
+}
+
+export fun paths16(a: &Array<U64, 16>, c0: Bool, c1: Bool, c2: Bool, c3: Bool): U64 {
+  var k = 0u64
+  if (c0) { k = k + 1 }
+  if (c1) { k = k + 2 }
+  if (c2) { k = k + 4 }
+  if (c3) { k = k + 8 }
+  a[k + 1]
+}
+
+export fun afterArm(a: &Array<U64, 16>, n: U64): U64 {
+  var t = 0u64
+  if (n < 16) { t = 1 }
+  a[n] +% t
+}
+
+export fun afterLoop(a: &Array<U64, 16>, n: U64, m: U64): U64 {
+  var t = 0u64
+  for (i in 0u64 until m) { if (n < 16) { t = t + 1 } }
+  a[n] +% t
+}
+
+// the fact `x < 8` is about the old value of the slot
+export fun reassigned(a: &Array<U64, 16>, x: U64, y: U64): U64 {
+  var j = x
+  if (j < 8) {
+    j = y
+    return a[j]
+  }
+  0
+}

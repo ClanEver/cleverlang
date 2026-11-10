@@ -61,6 +61,9 @@ structure Opts where
   /-- `--use-proofs M`: the proof manifest whose proven `ensures` clauses the optimized
   pipeline may assume (SPEC-v1 §6.4, §11.4). -/
   useProofs : Option String := none
+  /-- `--check-elisions` (SPEC-v2 §1.7): keep every guard the linear engine removes as an
+  assumption that a test build checks. -/
+  checkElisions : Bool := false
 
 /-- Split `-o path` / `--target t` / `--calls file` / `--no-opt` / `--via-c` / `--direct` options from
 positional arguments. -/
@@ -75,6 +78,7 @@ where
     | "--via-c" :: rest, pos, o => go rest pos { o with viaC := true }
     | "--direct" :: rest, pos, o => go rest pos { o with direct := true }
     | "--use-proofs" :: m :: rest, pos, o => go rest pos { o with useProofs := some m }
+    | "--check-elisions" :: rest, pos, o => go rest pos { o with checkElisions := true }
     | a :: rest, pos, o => go rest (pos ++ [a]) o
     | [], pos, o => (pos, o)
 
@@ -147,7 +151,8 @@ def cmdCheck (file : String) : IO UInt32 :=
     | .error e => reportError file e
 
 def cmdRun (file fnName : String) (args : List String) (target : Option String)
-    (optimize : Bool) (manifest : Option String := none) : IO UInt32 :=
+    (optimize : Bool) (manifest : Option String := none)
+    (opts : Flow.Optimize.Options := {}) : IO UInt32 :=
   withSource file fun src => do
     let t ← match target with
       | none => pure Flow.Target.interp
@@ -157,7 +162,7 @@ def cmdRun (file fnName : String) (args : List String) (target : Option String)
     let proven ← match ← provenOf file src manifest with
       | .ok p => pure p
       | .error e => IO.eprintln e; return 1
-    match Driver.run src fnName args t optimize proven with
+    match Driver.run src fnName args t optimize proven opts with
     | .ok r =>
       IO.println r.render
       return (if r.outcome matches .ok _ then 0 else 3)
@@ -165,14 +170,14 @@ def cmdRun (file fnName : String) (args : List String) (target : Option String)
 
 /-- `clever wasm --direct`: the reference wasm binary emitter (`Driver.compileWasm`). -/
 def cmdWasmDirect (file : String) (out : Option String) (optimize : Bool)
-    (manifest : Option String := none) : IO UInt32 :=
+    (manifest : Option String := none) (opts : Flow.Optimize.Options := {}) : IO UInt32 :=
   withSource file fun src => do
     let some p := out
       | IO.eprintln "clever wasm: -o out.wasm is required"; return 2
     let proven ← match ← provenOf file src manifest with
       | .ok p => pure p
       | .error e => IO.eprintln e; return 1
-    match Driver.compileWasm src optimize proven with
+    match Driver.compileWasm src optimize proven opts with
     | .ok bytes => IO.FS.writeBinFile p bytes; return 0
     | .error e => reportError file e
 
@@ -195,14 +200,14 @@ def findWasmCC : IO (Option String) := do
 /-- `clever wasm` (the default route, also `--via-c`): wasm32 C (`Driver.compileWasmC`)
 written to a temporary file and linked by clang with `Driver.wasmCFlags`. -/
 def cmdWasmViaC (file : String) (out : Option String) (optimize : Bool)
-    (manifest : Option String := none) : IO UInt32 :=
+    (manifest : Option String := none) (opts : Flow.Optimize.Options := {}) : IO UInt32 :=
   withSource file fun src => do
     let some p := out
       | IO.eprintln "clever wasm: -o out.wasm is required"; return 2
     let proven ← match ← provenOf file src manifest with
       | .ok p => pure p
       | .error e => IO.eprintln e; return 1
-    match Driver.compileWasmC src optimize proven with
+    match Driver.compileWasmC src optimize proven opts with
     | .error e => reportError file e
     | .ok csrc =>
       let some cc ← findWasmCC
@@ -239,20 +244,22 @@ def cmdLean (file : String) (out calls : Option String) : IO UInt32 := do
     emitWith file out (Driver.compileLeanWithCalls · name (text.splitOn "\n"))
 
 def mainCompiler (argv : List String) : IO UInt32 := do
-  let (pos, { out, target, calls, optimize, viaC, direct, useProofs }) := parseOpts argv
+  let (pos, { out, target, calls, optimize, viaC, direct, useProofs, checkElisions }) :=
+    parseOpts argv
+  let opts : Flow.Optimize.Options := { checkElisions }
   match pos with
   | ["check", file] => cmdCheck file
-  | "run" :: file :: fnName :: args => cmdRun file fnName args target optimize useProofs
+  | "run" :: file :: fnName :: args => cmdRun file fnName args target optimize useProofs opts
   | ["c", file] => emitProven file out useProofs fun src proven =>
-      Driver.compileC src optimize proven
+      Driver.compileC src optimize proven opts
   | ["wasm", file] =>
     if viaC && direct then do
       IO.eprintln "clever wasm: --via-c and --direct are mutually exclusive"
       return 2
-    else if direct then cmdWasmDirect file out optimize useProofs
-    else cmdWasmViaC file out optimize useProofs
+    else if direct then cmdWasmDirect file out optimize useProofs opts
+    else cmdWasmViaC file out optimize useProofs opts
   | ["wasm-c", file] => emitProven file out useProofs fun src proven =>
-      Driver.compileWasmC src optimize proven
+      Driver.compileWasmC src optimize proven opts
   | ["lean", file] => cmdLean file out calls
   | ["wgsl", file] => emitWith file out (Driver.compileWGSL · optimize)
   | ["expand", file] => emitWith file out fun src => pure src
@@ -273,13 +280,16 @@ def mainCompiler (argv : List String) : IO UInt32 := do
       | some act => act
       | none => do
         IO.eprintln usage
-        for l in Cli.Core.usage ++ Cli.Tools.usage ++ Cli.Vector.usage ++ Cli.Safety.usage do IO.eprintln ("  " ++ l)
+        for l in Cli.Core.usage ++ Cli.Checks.usage ++ Cli.Tools.usage ++ Cli.Vector.usage ++ Cli.Safety.usage do IO.eprintln ("  " ++ l)
         return 2
 
 def main (argv : List String) : IO UInt32 :=
   -- `clever prove` / `clever trust` (SPEC-v1 §11.4, §11.5) and the law tools (§11.1–§11.3)
   -- take the raw arguments
   match Cli.Core.dispatch argv with
+  | some act => act
+  | none =>
+  match Cli.Checks.dispatch argv with
   | some act => act
   | none =>
     match Cli.Tools.dispatch argv with

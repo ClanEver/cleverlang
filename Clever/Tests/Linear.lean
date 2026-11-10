@@ -1,0 +1,256 @@
+import Clever
+
+/-!
+# Tests of the linear fact engine (SPEC-v2 §1.12)
+
+    lake env lean --run Clever/Tests/Linear.lean
+
+1. The certificate checker accepts the certificates the search finds for 100 generated
+   goals and rejects forged ones (a negative multiplier, a wrong sum, a tightening by a
+   non-divisor, a final row with bound 0).
+2. Each fact rule of §1.3 on edge values `{0, 1, 2^w−2, 2^w−1}` against the interpreter's
+   arithmetic (redundant with `Linear/Lemmas.lean`; a guard against a mis-stated lemma).
+3. Engine unit tests: Flow fragments and Clever programs with the guards that must go and
+   the ones that must stay.
+-/
+
+open Clever Clever.Flow Clever.Flow.Linear
+
+def check (ok : Bool) (msg : String) : IO Unit :=
+  unless ok do throw (IO.userError s!"FAIL: {msg}")
+
+/-! ## 1. Certificates -/
+
+/-- Find and check a certificate (`none`: not refuted). -/
+def certOf (hyps : Array LFact) : Option Cert :=
+  match search hyps with
+  | .refuted rows last => some (extractCert rows last)
+  | .unknown _ => none
+
+def x (i : Nat) : Lin := Lin.atom i
+def k (n : Int) : Lin := Lin.ofInt n
+
+/-- 100 goals with known refutations: bounds `xᵢ ≤ uᵢ`, `xᵢ ≥ 0` and a positive
+combination that exceeds them, some needing integer tightening. -/
+def goals : List (Array LFact) := (List.range 100).map fun i =>
+  let n := 1 + i % 3
+  let us : List Int := (List.range n).map fun j => ((i * 7 + j * 13) % 50 : Nat)
+  let as : List Int := (List.range n).map fun j => (1 + (i + 3 * j) % 5 : Nat)
+  let bounds := (List.range n).flatMap fun j =>
+    [LFact.le (x j) (k us[j]!), LFact.le (k 0) (x j)]
+  let total := (as.zip us).foldl (fun s (a, u) => s + a * u) 0
+  let sum := ((List.range n).zip as).foldl (fun l (j, a) => l + (x j).scale a) (k 0)
+  if i % 4 == 0 then
+    -- parity: 2·x₀ = 2·x₁ + 1 has no integer solution (needs tightening)
+    #[LFact.le ((x 0).scale 2) (((x 1).scale 2).addConst 1),
+      LFact.le (((x 1).scale 2).addConst 1) ((x 0).scale 2)]
+  else (bounds ++ [LFact.le (k (total + 1 + (i % 3 : Nat))) sum]).toArray
+
+def certTests : IO Unit := do
+  let mut n := 0
+  for g in goals do
+    let some c := certOf g | throw (IO.userError s!"FAIL: no refutation of {repr g}")
+    let (dense, _) := densify g.toList
+    check (Linear.check dense c) s!"checker rejects a found certificate for {repr g}"
+    n := n + 1
+  -- forged certificates over x ≤ 0, -x ≤ -1 (and variants)
+  let h1 : List Linear.Fact := [{ coeffs := [1], bound := 0 }, { coeffs := [-1], bound := -1 }]
+  check (Linear.check h1 [.hyp 0, .hyp 1, .comb 1 0 1 1]) "valid certificate rejected"
+  check (!Linear.check h1 [.hyp 0, .hyp 1, .comb (-1) 0 1 1]) "negative multiplier accepted"
+  check (!Linear.check h1 [.hyp 0, .hyp 1, .comb 2 0 1 1]) "wrong sum accepted"
+  check (!Linear.check h1 [.hyp 0, .hyp 1, .comb 1 0 1 5]) "a step naming a missing row accepted"
+  check (!Linear.check h1 [.hyp 2]) "a missing hypothesis accepted"
+  let h2 : List Linear.Fact := [{ coeffs := [2], bound := 1 }, { coeffs := [-2], bound := -1 }]
+  check (Linear.check h2 [.hyp 0, .tighten 0 2, .hyp 1, .tighten 2 2, .comb 1 1 1 3])
+    "valid tightening rejected"
+  check (!Linear.check h2 [.hyp 0, .tighten 0 3, .hyp 1, .tighten 2 3, .comb 1 1 1 3])
+    "tightening by a non-divisor accepted"
+  check (!Linear.check h2 [.hyp 0, .tighten 0 0]) "tightening by 0 accepted"
+  let h3 : List Linear.Fact := [{ coeffs := [1], bound := 0 }, { coeffs := [-1], bound := 0 }]
+  check (!Linear.check h3 [.hyp 0, .hyp 1, .comb 1 0 1 1]) "final row with bound 0 accepted"
+  check (!Linear.check h1 []) "empty certificate accepted"
+  -- a satisfiable set is not refuted
+  check (certOf #[LFact.le (x 0) (k 5), LFact.le (k 5) (x 0)]).isNone "x = 5 refuted"
+  IO.println s!"certificates: {n} found and checked, forged ones rejected"
+
+/-! ## 2. Fact rules against the interpreter -/
+
+def ruleTests : IO Unit := do
+  let mut n := 0
+  for w in [W.w8, W.w16, W.w32, W.w64] do
+    let m := w.modulus
+    let vals := [0, 1, m - 2, m - 1]
+    for a in vals do
+      for b in vals do
+        let bin (op : BinOp) := Interp.binNat op w a b
+        -- add: exact iff it fits; the checked-add guard `d ≥ a` is passed iff exact
+        check ((a + b < m) == (bin .add == a + b)) s!"add {a} {b} at {w}"
+        check ((bin .add ≥ a) == (a + b < m)) s!"checked add guard {a} {b} at {w}"
+        if b ≤ a then check (bin .sub == a - b) s!"sub {a} {b} at {w}"
+        check (bin .and ≤ a && bin .and ≤ b) s!"and {a} {b}"
+        check (a ≤ bin .or && b ≤ bin .or) s!"or {a} {b}"
+        check ((bin .ult == 1) == decide (a < b) && (bin .ule == 1) == decide (a ≤ b))
+          s!"compare {a} {b}"
+        n := n + 6
+      for kk in [1, 3, 13] do
+        let d := Interp.binNat .udiv w a kk
+        check (kk * d ≤ a && a ≤ kk * d + kk - 1) s!"udiv {a} {kk}"
+        let r := Interp.binNat .urem w a kk
+        check (r ≤ kk - 1 && r ≤ a) s!"urem {a} {kk}"
+        if kk < m then
+          let h := Interp.binNat .mulhiU w a kk
+          check (m * h ≤ a * kk && a * kk ≤ m * h + m - 1) s!"mulhi {a} {kk} at {w}"
+          check ((h == 0) == (a * kk < m)) s!"checked mul guard {a} {kk} at {w}"
+        n := n + 3
+      for s in [0, 1, w.bits - 1] do
+        let d := Interp.binNat .lshr w a s
+        check (2 ^ s * d ≤ a && a ≤ 2 ^ s * d + 2 ^ s - 1) s!"lshr {a} {s} at {w}"
+        if a * 2 ^ s < m then check (Interp.binNat .shl w a s == a * 2 ^ s) s!"shl {a} {s}"
+        n := n + 2
+  IO.println s!"fact rules: {n} edge cases agree with the interpreter"
+
+/-! ## 3. The engine -/
+
+def mkFn (name : String) (params : List (LocalId × VTy)) (locals : List (LocalId × VTy))
+    (body : List Inst) (results : List VTy := []) : Func :=
+  { name, params := params.map (·.1), results, body
+    locals := (params ++ locals).map fun (id, ty) => { id, name := s!"l{id}", ty } }
+
+def o (i : Nat) : Operand := .local i
+def c64 (n : Nat) : Operand := .imm .w64 n
+
+/-- Number of guards the engine removes from `f`. -/
+def removed (f : Func) : Nat := (runFunc f).removed.length
+
+def fragmentTests : IO Unit := do
+  let i64 : VTy := .bv .w64
+  let b1 : VTy := .bv .w1
+  -- d := a + b wrapping, guard d < a: no fact, so it stays (exactness is not assumed)
+  let addG := [Inst.bin 2 .add .w64 (o 0) (o 1), .bin 3 .ult .w64 (o 2) (o 0),
+               .ite (o 3) [.trap .overflow 0] []]
+  let f := mkFn "wrap" [(0, i64), (1, i64)] [(2, i64), (3, b1)] addG
+  check (removed f == 0) "a +% b with no fact was treated as exact"
+  -- with a ≤ 10 and b ≤ 10 assumed, the same guard goes
+  let pre := [Inst.bin 4 .ule .w64 (o 0) (c64 10), .assume (o 4) "t",
+              .bin 5 .ule .w64 (o 1) (c64 10), .assume (o 5) "t"]
+  let g := mkFn "wrapOk" [(0, i64), (1, i64)] [(2, i64), (3, b1), (4, b1), (5, b1)] (pre ++ addG)
+  check (removed g == 1) "a + b with a, b ≤ 10 kept its overflow guard"
+  -- a fact about a value does not survive the slot being written: x := p; x < 8; x := q
+  let slot := mkFn "slot" [(0, i64), (1, i64)] [(2, i64), (3, b1), (4, b1)]
+    [.mov 2 (o 0), .bin 3 .ult .w64 (o 2) (c64 8), .assume (o 3) "t", .mov 2 (o 1),
+     .bin 4 .uge .w64 (o 2) (c64 8), .ite (o 4) [.trap .outOfBounds 0] []]
+  check (removed slot == 0) "a fact about an overwritten slot was used"
+  -- a value reloaded after a call is a new atom
+  let reload := mkFn "reload" [(0, .ptr)] [(1, i64), (2, b1), (3, i64), (4, b1)]
+    [.load 1 .w64 { base := o 0 }, .bin 2 .ult .w64 (o 1) (c64 8), .assume (o 2) "t",
+     .call .direct [] "other" [o 0],
+     .load 3 .w64 { base := o 0 }, .bin 4 .uge .w64 (o 3) (c64 8),
+     .ite (o 4) [.trap .outOfBounds 0] []]
+  check (removed reload == 0) "a fact about a load survived a call"
+  -- a certificate the checker rejects would be an internal error: none here
+  check (runFunc g).errors.isEmpty "internal errors"
+  IO.println "engine fragments: ok"
+
+/-- Programs: `(function, expected trap sites in its optimized C body)`; `none` means at
+least one must stay. -/
+def programTests : IO Unit := do
+  let src :=
+    -- §1.1: one precondition, no check in the loop
+    "inline fun ends(r: &Array<U64, 13>): U64 = r[0] +% r[12]\n" ++
+    "fun scaleAll(s: &Slice<U64>, pend: U64, m: U64): U64\n" ++
+    "  requires pend <= s.len && 13 * m <= s.len - pend\n" ++
+    "{\n  var acc = 0u64\n" ++
+    "  for (i in 0u64 until m) { acc = acc +% ends(s.sub(pend + 13 * i, 13)) }\n  acc\n}\n" ++
+    -- off-by-one twin: a 14-element view needs 13 m + 1 elements
+    "inline fun ends14(r: &Array<U64, 14>): U64 = r[0] +% r[13]\n" ++
+    "fun scaleOver(s: &Slice<U64>, pend: U64, m: U64): U64\n" ++
+    "  requires pend <= s.len && 13 * m <= s.len - pend\n" ++
+    "{\n  var acc = 0u64\n" ++
+    "  for (i in 0u64 until m) { acc = acc +% ends14(s.sub(pend + 13 * i, 14)) }\n  acc\n}\n" ++
+    -- i < m against i <= m
+    "fun upTo(s: &Slice<U64>, m: U64): U64\n  requires m < s.len\n{\n" ++
+    "  var t = 0u64\n  for (i in 0u64 until m + 1) { t = t +% s[i] }\n  t\n}\n" ++
+    "fun upToOver(s: &Slice<U64>, m: U64): U64\n  requires m <= s.len\n{\n" ++
+    "  var t = 0u64\n  for (i in 0u64 until m + 1) { t = t +% s[i] }\n  t\n}\n" ++
+    -- a fact from inside a loop body is not a fact after it
+    "export fun afterLoop(a: &Array<U64, 8>, n: U64): U64 {\n" ++
+    "  var t = 0u64\n  for (i in 0u64 until n) { if (n < 8) { t = 1 } }\n  a[n] +% t\n}\n" ++
+    -- a fact from inside an arm is not a fact after it
+    "export fun afterArm(a: &Array<U64, 8>, n: U64): U64 {\n" ++
+    "  var t = 0u64\n  if (n < 8) { t = 1 }\n  a[n] +% t\n}\n" ++
+    -- paths: three joins (8 paths) keep k ≤ 7; four (16) are weakened
+    "export fun paths8(a: &Array<U64, 64>, c0: Bool, c1: Bool, c2: Bool): U64 {\n" ++
+    "  var k = 0u64\n  if (c0) { k = k + 1 }\n  if (c1) { k = k + 2 }\n  if (c2) { k = k + 4 }\n" ++
+    "  a[k + 56]\n}\n" ++
+    "export fun paths16(a: &Array<U64, 64>, c0: Bool, c1: Bool, c2: Bool, c3: Bool): U64 {\n" ++
+    "  var k = 0u64\n  if (c0) { k = k + 1 }\n  if (c1) { k = k + 2 }\n  if (c2) { k = k + 4 }\n" ++
+    "  if (c3) { k = k + 8 }\n  a[k + 48]\n}\n" ++
+    -- T2: j = 2 i in the loop
+    "fun evens(a: &Array<U64, 8>, n: U64): U64\n  requires n <= 4\n{\n" ++
+    "  var t = 0u64\n  var j = 0u64\n" ++
+    "  for (i in 0u64 until n) { t = t +% a[j]; j = j + 2 }\n  t\n}\n" ++
+    -- T2 fails consecution for the upper bound: j advances by 2 twice per iteration
+    "fun twice(a: &Array<U64, 8>, n: U64): U64\n  requires n <= 4\n{\n" ++
+    "  var t = 0u64\n  var j = 0u64\n" ++
+    "  for (i in 0u64 until n) { t = t +% a[j]; j = j + 2; j = j + 2 }\n  t\n}\n" ++
+    -- T1: k < 8 is preserved by halving, not by incrementing
+    "export fun halves(a: &Array<U64, 8>, x: U64, n: U64): U64 {\n" ++
+    "  var k = x\n  if (k >= 8) { return 0 }\n  var t = 0u64\n" ++
+    "  for (i in 0u64 until n) { t = t +% a[k]; k = k / 2 }\n  t\n}\n" ++
+    "export fun grows(a: &Array<U64, 8>, x: U64, n: U64): U64 {\n" ++
+    "  var k = x\n  if (k >= 8) { return 0 }\n  var t = 0u64\n" ++
+    "  for (i in 0u64 until n) { t = t +% a[k]; k = k + 1 }\n  t\n}\n" ++
+    -- a requires clause with a wrapping operation gives no fact
+    "fun wrapReq(a: &Array<U64, 8>, x: U64): U64\n  requires x +% 1 <= 8\n{ a[x] }\n" ++
+    "fun exactReq(a: &Array<U64, 8>, x: U64): U64\n  requires x + 1 <= 8\n{ a[x] }\n" ++
+    "export fun use(s: &Slice<U64>, a: &Array<U64, 8>, m: U64, x: U64): U64 =\n" ++
+    "  scaleAll(s, 0, m) +% scaleOver(s, 0, m) +% upTo(s, m) +% upToOver(s, m) +% evens(a, m) +%\n" ++
+    "  twice(a, m) +% wrapReq(a, x) +% exactReq(a, x)\n"
+  let .ok core := Clever.Driver.frontend src | throw (IO.userError "frontend failed")
+  let .ok built := Clever.Driver.buildFlow core .c | throw (IO.userError "C pipeline failed")
+  let traps (name : String) : Nat :=
+    ((built.module.findFunc? name).map fun f => (Optimize.trapSites f.body).length).getD 999
+  let expect : List (String × Option Nat) := [
+    ("scaleAll$impl", some 0), ("scaleOver$impl", none), ("upTo$impl", some 0),
+    ("upToOver$impl", none), ("afterLoop", none), ("afterArm", none), ("paths8", some 0),
+    ("paths16", none), ("evens$impl", some 0), ("twice$impl", none), ("halves", some 0),
+    ("grows", none), ("wrapReq$impl", none), ("exactReq$impl", some 0)]
+  for (f, e) in expect do
+    match e with
+    | some n => check (traps f == n) s!"{f}: {traps f} trap sites left, expected {n}"
+    | none => check (traps f ≥ 1) s!"{f}: every check was removed, one must stay"
+  check built.linear.errors.isEmpty "internal errors"
+  -- the removals do not change results: interpreter on the optimized module against the
+  -- reference module, on inputs that reach the edges
+  let .ok raw := Lower.lowerProgram core | throw (IO.userError "raw lowering failed")
+  let arr (xs : List Nat) : ByteArray :=
+    xs.foldl (fun b x => (List.range 8).foldl (fun b k => b.push (UInt8.ofNat (x >>> (8 * k)))) b)
+      ByteArray.empty
+  let mem := arr (List.range 64)
+  let same (a b : Except String (Interp.Outcome × ByteArray)) : Bool := match a, b with
+    | .ok (.returned x, _), .ok (.returned y, _) => x == y
+    | .ok (.trapped _, _), .ok (.trapped _, _) => true
+    | _, _ => false
+  let mut n := 0
+  let u (v : Nat) : Interp.Val := .bv .w64 v
+  let bo (v : Nat) : Interp.Val := .bv .w1 v
+  let runs : List (String × List Interp.Val) :=
+    [("afterLoop", [u 7]), ("afterLoop", [u 8]), ("afterLoop", [u 3]),
+     ("afterArm", [u 7]), ("afterArm", [u 8]), ("afterArm", [u 100]),
+     ("paths8", [bo 1, bo 1, bo 1]), ("paths8", [bo 0, bo 1, bo 0]),
+     ("paths16", [bo 1, bo 0, bo 1, bo 1]), ("paths16", [bo 1, bo 1, bo 1, bo 1]),
+     ("halves", [u 5, u 9]), ("halves", [u 7, u 0]), ("halves", [u 9, u 3]),
+     ("grows", [u 5, u 2]), ("grows", [u 5, u 4]), ("grows", [u 0, u 9])]
+  for (f, args) in runs do
+    let vals : List Interp.Val := .ptr 0 :: args
+    check (same (Interp.callFunc raw f vals mem) (Interp.callFunc built.module f vals mem))
+      s!"{f} {repr args}: optimized result differs"
+    n := n + 1
+  IO.println s!"engine programs: {expect.length} functions as expected, {n} runs agree"
+
+def main : IO Unit := do
+  certTests
+  ruleTests
+  fragmentTests
+  programTests
+  IO.println "linear engine tests: ALL OK"

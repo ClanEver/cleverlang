@@ -1,6 +1,7 @@
 import Clever.Flow.Interp
 import Clever.Flow.Legalize
 import Clever.Flow.Facts
+import Clever.Flow.Linear.Query
 import Std.Data.HashMap
 
 /-!
@@ -841,13 +842,36 @@ def ifConvert (f : Func) : Func :=
   let (body, st) := (ifConvertBody f.body).run ⟨f.locals.toArray, f.nextLocalId⟩
   { f with body, locals := st.locals.toList }
 
+/-- Is `l` the label of a ghost block (a `requires` clause lowered for the fact engine)? -/
+def isGhost (l : String) : Bool := (l.splitOn "ghost$").length > 1
+
+/-- Delete the ghost blocks (SPEC-v2 §1.3): they exist only for the fact engine. -/
+partial def stripGhost (xs : List Inst) : List Inst := xs.filterMap fun i => match i with
+  | .block l b => if isGhost l then none else some (.block l (stripGhost b))
+  | .loop l b => some (.loop l (stripGhost b))
+  | .ite c t e => some (.ite c (stripGhost t) (stripGhost e))
+  | i => some i
+
+/-- Options of the optimized pipeline that change what it removes or how. -/
+structure Options where
+  /-- Keep every guard the linear engine removes as `assume(¬c)` (SPEC-v2 §1.7). -/
+  checkElisions : Bool := false
+  /-- Run the linear fact engine (SPEC-v2 §1). -/
+  linear : Bool := true
+
 /-- One folding pass over `f`; returns the function and the trap sites it removed. -/
 def foldFunc (facts : Facts) (f : Func) : Func × List Elision :=
   let (body, st) := (foldBody f f.body).run facts
   ({ f with body }, st.log.toList.map fun (r, by_) => { func := f.name, reason := r, by_ })
 
-def optimizeFunc (m : Module) (wasm : Bool) (sites : Array Site) (f : Func) :
-    (Func × List Elision) × Array Site := Id.run do
+/-- What the linear engine reports for a module: why each guard it saw stayed, and its
+internal errors (a rejected certificate). -/
+structure LinearLog where
+  kept   : List (String × Nat × Linear.Kept) := []
+  errors : List String := []
+
+def optimizeFunc (m : Module) (wasm : Bool) (opts : Options) (sites : Array Site) (f : Func) :
+    ((Func × List Elision) × LinearLog) × Array Site := Id.run do
   let facts : Facts := { boolSelect := wasm }
   -- `inline fun`s and `requires` wrappers first, so that everything below sees their bodies
   let (body, st) := (inlineAlways m 64 f.body).run
@@ -861,27 +885,48 @@ def optimizeFunc (m : Module) (wasm : Bool) (sites : Array Site) (f : Func) :
   let f := promote (prune f)
   let (f, l2) := foldFunc facts f
   let f := prune f
-  if !wasm then return ((f, l1 ++ l2), sites)
-  let f := ifConvert f
+  -- SPEC-v2 §1: the linear fact engine, for the guards interval analysis and the fact set
+  -- left; then the ghost `requires` code goes and the folder cleans up after it
+  let (f, ll, lg) := if opts.linear then
+      let r := Linear.runFunc f opts.checkElisions
+      (r.func, r.removed.map (fun (_, reason, n) =>
+          ({ func := f.name, reason, by_ := s!"linear ({n} facts, certificate checked)" } : Elision)),
+        ({ kept := r.kept.map fun (k, kp) => (f.name, k, kp), errors := r.errors } : LinearLog))
+    else (f, [], {})
+  let f := { f with body := stripGhost f.body }
   let (f, l3) := foldFunc facts f
-  return ((prune f, l1 ++ l2 ++ l3), sites)
+  let f := prune f
+  let ls := l1 ++ l2 ++ ll ++ l3
+  if !wasm then return (((f, ls), lg), sites)
+  let f := ifConvert f
+  let (f, l4) := foldFunc facts f
+  return (((prune f, ls ++ l4), lg), sites)
 
 /-- `optimize` with the elision log (SPEC-v1 §12): every trap site the optimizer removed,
 with the function it was in and the justification. -/
-def optimizeWithLog (m : Module) (wasm : Bool := false) : Except String (Module × List Elision) := do
+def optimizeFull (m : Module) (wasm : Bool := false) (opts : Options := {}) :
+    Except String (Module × List Elision × LinearLog) := do
   let m := if wasm then inlineScalars m else m
   let (rs, sites) := m.funcs.foldl (fun (rs, sites) f =>
-    let (r, sites) := optimizeFunc m wasm sites f
-    (rs.push r, sites)) ((#[] : Array (Func × List Elision)), m.sites)
+    let (r, sites) := optimizeFunc m wasm opts sites f
+    (rs.push r, sites)) ((#[] : Array ((Func × List Elision) × LinearLog)), m.sites)
   let rs := rs.toList
-  let m := { m with funcs := rs.map (·.1), sites }
+  let m := { m with funcs := rs.map (·.1.1), sites }
+  let lg : LinearLog := { kept := rs.flatMap (·.2.kept), errors := rs.flatMap (·.2.errors) }
+  unless lg.errors.isEmpty do
+    throw s!"internal error: {lg.errors.headD ""}"
   Legalize.validate none m
-  return (m, rs.flatMap (·.2))
+  return (m, rs.flatMap (·.1.2), lg)
+
+def optimizeWithLog (m : Module) (wasm : Bool := false) (opts : Options := {}) :
+    Except String (Module × List Elision) := do
+  let (m, l, _) ← optimizeFull m wasm opts
+  return (m, l)
 
 /-- `wasm` enables the wasm-only steps: flattening small scalar helpers (`inlineScalars`),
 rewriting boolean-times-value products to selects and if-conversion (`ifConvert`). -/
-def optimize (m : Module) (wasm : Bool := false) : Except String Module := do
-  pure (← optimizeWithLog m wasm).1
+def optimize (m : Module) (wasm : Bool := false) (opts : Options := {}) : Except String Module := do
+  pure (← optimizeWithLog m wasm opts).1
 
 /-- Legalization introduces constant limbs and shift cases. Fold those after splitting,
 without re-running inlining or memory promotion on the target's relaxed instruction forms. -/

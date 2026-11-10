@@ -49,5 +49,9 @@ import Clever.Flow.Linear.CertProofs
 import Clever.Flow.Linear.Fact
 import Clever.Flow.Linear.Lemmas
 import Clever.Flow.Linear.Search
+import Clever.Flow.Linear.Invariant
+import Clever.Flow.Linear.Query
+import Clever.Flow.Checks
+import Clever.Cli.Checks
 
 /-! # Clever Zero compiler — library root (imports every module). -/
