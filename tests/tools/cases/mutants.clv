@@ -1,0 +1,22 @@
+// Fixture for `clever spec-mutate` (SPEC-v1 §11.2): one function with every kind of
+// change, no law about `mix` (so every behaviour-changing mutant survives) and one law
+// that pins `pick` completely.
+
+fun sub2(a: U64, b: U64): U64 = a -% b
+
+fun mix(a: U64, b: U64, c: Bool, out: &mut Array<U64, 2>): U64 {
+  var x = a +% b
+  if (c && !(a < b)) {
+    x = x ^ 3
+  } else {
+    x = rotl(x, 5)
+  }
+  out[0] = x
+  x +%= 1
+  sub2(x, a)
+}
+
+fun pick(c: Bool, a: U8, b: U8): U8 = if (c) { a } else { b }
+
+law pick_true(a: U8, b: U8): pick(true, a, b) == a
+law pick_false(a: U8, b: U8): pick(false, a, b) == b

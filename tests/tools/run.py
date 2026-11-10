@@ -91,7 +91,69 @@ def section_test():
     check("a compile error exits 1", code == 1)
 
 
-SECTIONS = {"test": section_test}
+def strip_spec_laws(src, name):
+    """A copy of `src` without the laws named `*_spec` (a law runs to the next top-level line)."""
+    out, skip = [], False
+    for line in open(os.path.join(ROOT, src)).read().split("\n"):
+        if line.startswith("law "):
+            skip = line.split("(")[0].endswith("_spec")
+        elif line and not line[0].isspace():
+            skip = False
+        if not skip:
+            out.append(line)
+    path = os.path.join(OUT, name)
+    open(path, "w").write("\n".join(out))
+    return path
+
+
+def section_mutate():
+    print("== clever spec-mutate")
+    res = os.path.join(OUT, "goldilocks_laws.mutants.json")
+    code, out, err = sh([CLEVER, "spec-mutate", LAWS, "-o", res])
+    check("goldilocks_laws: no mutant survives", code == 0 and "SURVIVED" not in out, out[-400:] + err)
+    r = json.load(open(res))
+    by = {f["name"]: f for f in r["functions"]}
+    for fn in ("canon", "add", "sub", "reduce128", "mul"):
+        f = by[fn]
+        check(f"goldilocks_laws: every non-equivalent mutant of {fn} is killed by a law",
+              f["survived"] == 0 and f["killedByVectorOnly"] == 0 and f["killed"] > 0, str(f))
+    check("the result file lists what is not pinned", r["unpinned"] == [] and r["laws"] == 10)
+    weak = strip_spec_laws(LAWS, "goldilocks_no_spec.clv")
+    code, out, _ = sh([CLEVER, "spec-mutate", weak, "--no-vectors"])
+    check("without the _spec laws mutants survive (exit 5)", code == 5 and "SURVIVED" in out, out[-300:])
+    check("a survivor comes with an input that tells it apart",
+          "differs on: " in out and "original: " in out and "mutant: " in out)
+    # every kind of change, on a fixture
+    fx = f"{CASES}/mutants.clv"
+    code, out, _ = sh([CLEVER, "spec-mutate", fx, "--all"])
+    check("fixture: exit 5", code == 5)
+    for change in ["`a +% b` -> `a -% b`", "condition `c && !(a < b)` -> `true`",
+                   "condition `c && !(a < b)` -> `false`", "swap the branches of `if (c && !(a < b))`",
+                   "`c && !(a < b)` -> `c || !(a < b)`", "`!(a < b)` -> `a < b`", "`a < b` -> `a <= b`",
+                   "`x ^ 3` -> `x & 3`", "`x ^ 3` -> `x | 3`", "`3` -> `4`", "`3` -> `2`",
+                   "delete `x = ..`", "`rotl(x, 5)` -> `rotl(5, x)`", "`5` -> `6`",
+                   "delete `out[..] = ..`", "`x +%= ..` -> `x -%= ..`", "delete `x +%= ..`",
+                   "`sub2(x, a)` -> `sub2(a, x)`"]:
+        check(f"fixture: mutant {change}", f"  {change}\n" in out, out[:200])
+    check("fixture: a pinned function has no survivor",
+          "function pick" in out and "mutants 3: killed 3," in out)
+    check("fixture: an unpinned function has only survivors", "mutants 23: killed 0," in out)
+    code, out, _ = sh([CLEVER, "spec-mutate", fx, "--fn", "pick"])
+    check("--fn restricts the run and exits 0 when all are killed",
+          code == 0 and "function mix" not in out and "total: 3 mutants" in out)
+    a = sh([CLEVER, "spec-mutate", fx, "--max", "10", "--seed", "3"])
+    b = sh([CLEVER, "spec-mutate", fx, "--max", "10", "--seed", "3"])
+    c = sh([CLEVER, "spec-mutate", fx, "--max", "10", "--seed", "4"])
+    check("--max samples, reproducibly per seed",
+          a == b and "total: 10 mutants (sampled from 27)" in a[1] and a[1] != c[1], a[1][-200:])
+    # a recorded call catches what no law does, and says so
+    code, out, _ = sh([CLEVER, "spec-mutate", "examples/goldilocks_contracts.clv", "--all"])
+    check("a mutant only a vector catches is reported apart from the laws",
+          code == 0 and "killed by a vector only 5" in out and "no law fails; caught by `addAny" in out,
+          out[-300:])
+
+
+SECTIONS = {"test": section_test, "mutate": section_mutate}
 
 
 def main():
