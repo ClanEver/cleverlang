@@ -892,6 +892,200 @@ export fun vesta_msm(out: &mut Array<U64, 8>, bases: &Slice<U64>, scalars: &Slic
   false
 }
 
+// ---------------------------------------------------------------------------------------
+// Fixed bases (the SRS of a Halo 2 verifier): a table, made once, of 2^(c w) P_i for every
+// base i and window w, as (x, zeta x, y). Then every window's digits of every half index the
+// table directly, so all windows share one bucket set: one bucket tree per bucket, one
+// running sum, and no Horner doublings. The table holds 12 W words per base (W = 127 / c + 1;
+// 2,048 bases at c = 13: 1.9 MiB). This is a different precomputation from Zakura's prepared
+// path (try_prepare_zero_check), which this file does not reproduce.
+
+data Entry(val x: Array<U64, 4>, val zx: Array<U64, 4>, val y: Array<U64, 4>)
+const FIXED_GROUPS: U64 = 64                                       // running-sum groups, at most
+data Jac(val x: Array<U64, 4>, val y: Array<U64, 4>, val z: Array<U64, 4>)
+
+inline fun fixedTableLen(n: U64, c: U64): U64 = 12 * n * windowsOf(c)
+export fun vesta_fixed_table_len(n: U64, c: U64): U64 = fixedTableLen(n, c)
+
+// Scratch of vesta_msm_fixed, for n bases, np = 2 n W points and B = 2^(c-1) buckets:
+//   COMP 0 (6 n), CNT (B + 1), POS (B + 1), DIG (np), PTS (8 np), NXT (8 np),
+//   PEND (13 (np / 2 + 1)), BID (min(np, B)), BPT (8 min(np, B)), CHN (3 G), ACC (16 G),
+// G = min(B, FIXED_GROUPS) the most running-sum groups. vesta_prepare uses 16 n of it.
+inline fun fixedScratchLen(n: U64, c: U64): U64 =
+  6 * n + 2 * bucketsOf(c) + 2 + 17 * (2 * n * windowsOf(c)) + 13 * (n * windowsOf(c) + 1) +
+  9 * min64(2 * n * windowsOf(c), bucketsOf(c)) + 19 * min64(bucketsOf(c), FIXED_GROUPS) +
+  16 * n + 4
+export fun vesta_fixed_scratch_len(n: U64, c: U64): U64 = fixedScratchLen(n, c)
+
+// The entries of all bases for window w, from their multiples in jac (2^(c w) P_i,
+// Jacobian; Z = 0 for the identity, whose entries are zero): Montgomery's trick over the
+// nonzero Z, one inversion for all of them.
+fun prepareWindow(tab: &mut Slice<Entry>, js: &Slice<Jac>, pref: &mut Slice<Fe>, n: U64,
+                  windows: U64, w: U64)
+  requires n <= js.len && n <= pref.len && w < windows
+{
+  var a = Q_ONE
+  for (i in 0u64 until n) {
+    pref[i] = Fe(a)
+    val z = js[i].z
+    if (!Fq.isZero(z)) { a = Fq.mul(a, z) }
+  }
+  var inv = fqInv(a)
+  for (j in 0u64 until n) {
+    val i = n - 1 - j
+    val p = js[i]
+    if (Fq.isZero(p.z)) {
+      tab[i * windows + w] = Entry([0, 0, 0, 0], [0, 0, 0, 0], [0, 0, 0, 0])
+    } else {
+      val zi = Fq.mul(inv, pref[i].v)
+      inv = Fq.mul(inv, p.z)
+      val zi2 = Fq.sq(zi)
+      val x = Fq.mul(p.x, zi2)
+      tab[i * windows + w] = Entry(x, Fq.mul(x, Q_ZETA), Fq.mul(p.y, Fq.mul(zi2, zi)))
+    }
+  }
+}
+
+fun prepareAll(tab: &mut Slice<Entry>, js: &mut Slice<Jac>, pref: &mut Slice<Fe>,
+               bases: &Slice<U64>, n: U64, c: U64, windows: U64)
+  requires n <= js.len && n <= pref.len && 8 * n <= bases.len
+{
+  for (i in 0u64 until n) {
+    val x = ld4(bases, 8 * i)
+    val y = ld4(bases, 8 * i + 4)
+    js[i] = Jac(x, y, select4(Fq.isZero(x) && Fq.isZero(y), [0, 0, 0, 0], Q_ONE))
+  }
+  for (w in 0u64 until windows) {
+    if (w != 0) {
+      for (i in 0u64 until n) {
+        val q = js[i]
+        var p = jac(q.x, q.y, q.z)
+        for (k in 0u64 until c) { p = jDbl(p) }
+        js[i] = Jac(jX(p), jY(p), jZ(p))
+      }
+    }
+    prepareWindow(tab, js, pref, n, windows, w)
+  }
+}
+
+// table[i W + w] = 2^(c w) P_i for the n bases (affine, Montgomery, as for vesta_msm;
+// (0, 0) for the identity, whose entries are all zero). Per window, c Jacobian doublings of
+// every point, then one inversion normalizes all of them.
+export fun vesta_prepare(table: &mut Slice<U64>, bases: &Slice<U64>, s: &mut Slice<U64>, n: U64,
+                         c: U64)
+  requires 2 <= c && c <= 16 && fixedTableLen(n, c) <= table.len && 8 * n <= bases.len &&
+           fixedScratchLen(n, c) <= s.len
+{
+  val windows = windowsOf(c)
+  prepareAll(table.records<Entry>(0, n * windows), s.records<Jac>(0, n),
+             s.records<Fe>(12 * n, n), bases, n, c, windows)
+}
+
+// The digits of base i, windows 0 .. W - 1 and both halves (stored in comp by decompose):
+// dig[2 w + h] = (magnitude << 1) | negate, 0 for no point.
+fun baseDigits(comp: &Slice<U64>, dig: &mut Slice<U64>, i: U64, c: U64, windows: U64)
+  requires 6 * i + 6 <= comp.len && 2 * windows <= dig.len && 2 <= c && c <= 16
+{
+  for (w in 0u64 until windows) {
+    for (h in 0u64 until 2) {
+      val d = boothDigit(comp, 6 * i + 3 * h, c, w * c)
+      dig[2 * w + h] = (d[0] << 1) | d[1]
+    }
+  }
+}
+
+// The halves of every scalar into s[6 i ..] (zero for an identity base, which then has no
+// digits), then the digits of point t = 2 (i W + w) + h, window w of half h of scalar i,
+// into s[dig + t].
+fun fixedDigits(tab: &Slice<Entry>, scalars: &Slice<U64>, s: &mut Slice<U64>, dig: U64, n: U64,
+                c: U64, windows: U64)
+  requires 4 * n <= scalars.len && 2 <= c && c <= 16
+{
+  for (i in 0u64 until n) {
+    val e = tab[i * windows]
+    if (Fq.isZero(e.x) && Fq.isZero(e.y)) {
+      for (j in 0u64 until 6) { s[6 * i + j] = 0 }
+    } else {
+      decompose(s, 6 * i, scalars.sub(4 * i, 4))
+    }
+  }
+  for (i in 0u64 until n) {
+    baseDigits(s.sub(0, 6 * n), s.sub(dig + 2 * windows * i, 2 * windows), i, c, windows)
+  }
+}
+
+// Place the np table points with nonzero digits into their buckets (fill positions pos).
+fun placeFixed(tab: &Slice<Entry>, dig: &Slice<U64>, pos: &mut Slice<U64>, pts: &mut Slice<Point>,
+               np: U64)
+  requires np <= dig.len
+{
+  for (t in 0u64 until np) {
+    val packed = dig[t]
+    if ((packed >> 1) != 0) {
+      val b = (packed >> 1) - 1
+      val at = pos[b]
+      pos[b] = at + 1
+      val e = tab[t >> 1]
+      pts[at] = Point(select4((t & 1) == 0u64, e.x, e.zx),
+                      select4((packed & 1) == 1u64, Fq.neg(e.y), e.y))
+    }
+  }
+}
+
+// out = sum_i k_i P_i for the bases of a table made by vesta_prepare with the same n and c;
+// scalars and the result as for vesta_msm.
+export fun vesta_msm_fixed(out: &mut Array<U64, 8>, table: &Slice<U64>, scalars: &Slice<U64>,
+                           s: &mut Slice<U64>, n: U64, c: U64): Bool
+  requires 2 <= c && c <= 16 && fixedTableLen(n, c) <= table.len && 4 * n <= scalars.len &&
+           fixedScratchLen(n, c) <= s.len
+{
+  if (n == 0) { return true }
+  val windows = windowsOf(c)
+  val nb = bucketsOf(c)
+  val np = 2 * n * windows
+  val cnt = 6 * n
+  val pos = cnt + nb + 1
+  val dig = pos + nb + 1
+  val pts = dig + np
+  val nxt = pts + 8 * np
+  val pend = nxt + 8 * np
+  val kw = min64(np, nb)
+  val bid = pend + 13 * (np / 2 + 1)
+  val bpt = bid + kw
+  val chn = bpt + 8 * kw
+  val acc = chn + 3 * min64(nb, FIXED_GROUPS)
+  fixedDigits(table.records<Entry>(0, n * windows), scalars, s, dig, n, c, windows)
+  sortBuckets(s.sub(dig, np), s.sub(cnt, nb + 1), s.sub(pos, nb + 1), np, nb)
+  placeFixed(table.records<Entry>(0, n * windows), s.sub(dig, np), s.sub(pos, nb + 1),
+             s.records<Point>(pts, np), np)
+  val left = reduceBuckets(s, cnt, pos, pts, nxt, pend, np, nb)
+  // one running sum over the buckets, in 2^lgg groups: up to FIXED_GROUPS, at most the
+  // buckets, and two additions per group within the n W + 1 pending ones
+  var lgg = 0u64
+  for (i in 0u32 until 8) {
+    val g2 = 2u64 << lgg
+    if (g2 <= nb && g2 <= FIXED_GROUPS && 2 * g2 <= n * windows + 1) { lgg = lgg + 1 }
+  }
+  val lg = c - 1 - lgg
+  collectBuckets(s.sub(cnt, nb + 1), s.records<Point>(left, np), s.sub(bid, kw),
+                 s.records<Point>(bpt, kw), s.records<Chain>(chn, 1u64 << lgg), 0, 0, nb, lg)
+  runningSums(s.sub(bid, kw), s.records<Point>(bpt, kw), s.records<Chain>(chn, 1u64 << lgg),
+              s.records<Point>(acc, 2u64 << lgg), s.records<Pending>(pend, np / 2 + 1), 1, lgg,
+              lg, kw)
+  val total = windowTotal(s.records<Chain>(chn, 1u64 << lgg), s.records<Point>(acc, 2u64 << lgg),
+                          0, lgg, lg)
+  val z = jZ(total)
+  if (Fq.isZero(z)) { return true }
+  val zi = fqInv(z)
+  val zi2 = Fq.sq(zi)
+  val x = Fq.fromMont(Fq.mul(jX(total), zi2))
+  val y = Fq.fromMont(Fq.mul(jY(total), Fq.mul(zi2, zi)))
+  for (i in 0u32 until 4) {
+    out[i] = x[i]
+    out[i + 4] = y[i]
+  }
+  false
+}
 // Converts n affine points from canonical to Montgomery form, in place.
 export fun vesta_to_mont(pts: &mut Slice<U64>, n: U64)
   requires 8 * n <= pts.len
@@ -907,4 +1101,17 @@ export fun vesta_msm_canon(out: &mut Array<U64, 8>, bases: &Slice<U64>, scalars:
   vesta_to_mont(pts, n)
   var scratch: Array<U64, 4096> = [0; 4096]
   vesta_msm(out, pts, scalars, scratch, n, c)
+}
+
+// For tests: vesta_prepare then vesta_msm_fixed, table at most 1024 words, scratch at most
+// 5120, bases canonical, memory local.
+export fun vesta_msm_fixed_canon(out: &mut Array<U64, 8>, bases: &Slice<U64>,
+                                 scalars: &Slice<U64>, n: U64, c: U64): Bool {
+  var pts: Array<U64, 64> = [0; 64]
+  for (i in 0u64 until 8 * n) { pts[i] = bases[i] }
+  vesta_to_mont(pts, n)
+  var table: Array<U64, 1024> = [0; 1024]
+  var scratch: Array<U64, 5120> = [0; 5120]
+  vesta_prepare(table, pts, scratch, n, c)
+  vesta_msm_fixed(out, table, scalars, scratch, n, c)
 }

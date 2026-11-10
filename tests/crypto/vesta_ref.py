@@ -8,8 +8,9 @@ Tonelli-Shanks square root. Cases: single terms with scalars 0, 1, 2, p - 1 and 
 repeated points (the bucket tree then doubles), a point and its negation (they cancel),
 an all-zero result, seeded random MSMs at several window widths, one point repeated
 2 .. 16 times (odd and even numbers of additions per tree level), small scalars that make
-equal and opposite points meet in the running sum over the buckets, and the identity (0, 0)
-as a base.
+equal and opposite points meet in the running sum over the buckets, the identity (0, 0)
+as a base, and the same sums through the fixed-base API (vesta_prepare + vesta_msm_fixed),
+where a point and its multiple 2^c P can meet in one bucket from different windows.
 
   python3 tests/crypto/vesta_ref.py expect   # tests/crypto/vesta.expect (all targets)
   python3 tests/crypto/vesta_ref.py native   # tests/crypto/vesta.native.expect (C, wasm)
@@ -84,20 +85,37 @@ def scratch_len(n, c):
             + 9 * min(w, (n + 1) // 2) * min(2 * n, nb) + 10 * (n + 1))
 
 
-def case(points, scalars, c):
+def case(points, scalars, c, check=True):
     n = len(points)
     total = None
     for pt, k in zip(points, scalars):
         total = add(total, mul(k, pt))
     bases = [v for pt in points for v in (limbs(pt[0]) + limbs(pt[1]) if pt else [0] * 8)]
     sc = [v for k in scalars for v in limbs(k)]
-    assert n <= 16 and scratch_len(n, c) <= 4096
+    assert not check or (n <= 16 and scratch_len(n, c) <= 4096)
     call = (f">>> vesta_msm_canon [0,0,0,0,0,0,0,0] [{','.join(map(str, bases))}] "
             f"[{','.join(map(str, sc))}] {n} {c}")
     if total is None:
         return f"{call}\ntrue\nout = [0, 0, 0, 0, 0, 0, 0, 0]"
     out = limbs(total[0]) + limbs(total[1])
     return f"{call}\nfalse\nout = [{', '.join(map(str, out))}]"
+
+
+def fixed_len(n, c):
+    nb, w = 1 << (c - 1), 127 // c + 1
+    table = 12 * n * w
+    scratch = (6 * n + 2 * nb + 2 + 17 * (2 * n * w) + 13 * (n * w + 1)
+               + 9 * min(2 * n * w, nb) + 19 * min(nb, 64) + 16 * n + 4)
+    return table, scratch
+
+
+def case_fixed(points, scalars, c):
+    """The same sum through vesta_prepare + vesta_msm_fixed (vesta_msm_fixed_canon)."""
+    n = len(points)
+    table, scratch = fixed_len(n, c)
+    assert n <= 8 and table <= 1024 and scratch <= 5120, (n, c, table, scratch)
+    text = case(points, scalars, c, check=False)
+    return text.replace(">>> vesta_msm_canon ", ">>> vesta_msm_fixed_canon ", 1)
 
 
 def main():
@@ -111,6 +129,7 @@ def main():
         lines.append(case([g[0], g[0], g[0]], [5, 5, 7], 3))          # one bucket, doubling
         lines.append(case([g[0], neg], [9, 9], 4))                     # cancels
         lines.append(case(g[:4], [3, P - 3, 2**200 + 1, 1], 5))
+        lines.append(case_fixed(g[:3], [3, P - 3, 2**200 + 1], 9))
     else:
         rng = random.Random("vesta-msm")
         for n, c in ((5, 2), (8, 3), (12, 4), (12, 6), (12, 9)):
@@ -139,6 +158,24 @@ def main():
         # the identity as a base, written (0, 0)
         lines.append(case([None], [5], 4))
         lines.append(case([p, None, q], [3, 9, 2**200 + 7], 5))
+        # fixed bases (vesta_prepare + vesta_msm_fixed): every window's multiples share one
+        # bucket set
+        for k in (0, 1, 2, P - 1, 2**254 + 12345):
+            lines.append(case_fixed([g[0]], [k], 9))
+        for n, c in ((2, 5), (3, 6), (2, 7), (2, 9), (2, 10)):
+            for _ in range(2):
+                pts = [rng.choice(g) for _ in range(n)]
+                lines.append(case_fixed(pts, [rng.randrange(P) for _ in range(n)], c))
+        lines.append(case_fixed([p, p, q], [P - 1] * 3, 6))            # equal points meet
+        lines.append(case_fixed([p, mp], [k, k], 6))                  # opposite: identity
+        lines.append(case_fixed([p, None], [7, 9], 6))                # identity base
+        lines.append(case_fixed([None], [7], 6))
+        # 2^c P and P with scalars 3 and 3 * 2^c: the same table point (window 0 of the
+        # first, window 1 of the second) twice in bucket 3, then its negation
+        p32 = mul(32, p)
+        lines.append(case_fixed([p32, p], [3, 3 * 32], 5))
+        lines.append(case_fixed([(p32[0], Q - p32[1]), p], [3, 3 * 32], 5))
+        lines.append(case_fixed([p32, p, q], [3, 3 * 32, 0], 5))       # and a zero scalar
         # 16 terms: the bucket trees of two windows at a time
         for c in (3, 4, 5):
             pts = [rng.choice(g) for _ in range(16)]
