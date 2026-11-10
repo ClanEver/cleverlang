@@ -2132,6 +2132,73 @@ Files: `Clever/Trust/{Report,Json}.lean` (replacing the v1 report code, which mo
 | T5 | separate compilation, `-g`, profiler attribution, `--check-stack`, budget |
 | T6 | wasm translation-validation feasibility |
 
+### 6.10 Status (stream `trust`)
+
+Built (2026-11-11), on every route the report covers (`c`, `wasm-c`, `wasm-direct`):
+
+- **T1, report v3** (`Clever/Trust/{Report,Json}.lean`, `Clever/Cli/Trust.lean`; the v1
+  report moved out of `Clever/Proof/Prove.lean`). `clever trust F [--target c|wasm|wasm-direct]
+  [--use-proofs M] [--json] [--no-env]`; `--target wasm` is now the LLVM route (`wasm-c`,
+  the consensus route of §0.4) and `wasm-direct` the frozen emitter. `clever c` and
+  `clever wasm` write the report of the build they made with `--trust-report R` (JSON when
+  `R` ends in `.json`); `clever wasm` adds the code-section size of the module it linked.
+  Rows: `build` (program Core hash, compiler SHA-256), `target` (route, heap limit when the
+  module allocates), `proven` (laws whose manifest entry is for this code, removed checks,
+  discharged preconditions, `@noabort`, Mono instances when a matching manifest shows the
+  model checked, legalization rewrites with a lemma), `failed`, `checked` (trap sites by
+  reason, scheduled regions), `tested` (passes and printers used, the LeanModel printer,
+  rewrites without a lemma, the heap runtime), `assumed` (laws not proven, extern
+  contracts, capability refinements, host obligations, `extern.*` axioms, hardware
+  intrinsics), `trusted` (Lean kernel and compiler where used, the C compiler or
+  clang/LLVM and `wasm-ld` with version and SHA-256, runtimes, libc, the wasm engine, the
+  CPU), `size`, `manifest`; then the per-function blocks of SPEC-v1 §12. `--no-env`
+  leaves out the machine-dependent identities and the size (for goldens). Golden reports
+  of every `lib/crypto` program on `c` and `wasm` (from `--trust-report`), of
+  `examples/goldilocks_contracts.clv` and `tests/cases/eff_stf.clv` with their manifests
+  (text and JSON), and of a Mono, an extern-models and a `Result` program are in
+  `tests/trust/golden/`; `tests/trust/check.sh` (in `tests/run.sh`) compares them, checks
+  the compiler hash against `sha256sum` and the size row against an independent reader of
+  the wasm binary format (`tests/trust/wasm_code_size.py`).
+- **T2, in part.** `Clever/Trust/Legalize.lean` names every wasm rewrite and its lemma and
+  counts the uses in the module before legalization; the report lists rewrites with a lemma
+  under `proven` (the algorithm; its emission as Flow stays tested, the gap stated in
+  `LegalizeProofs.lean`) and the others under `tested`. New lemmas in
+  `Clever/Flow/LegalizeProofs.lean` (audited by `proofs/check.sh` like the rest):
+  `narrow_masked` (narrow `add sub mul shl`), `narrow_unmasked` (narrow `udiv urem and or
+  xor lshr` and comparisons; division needs the divisor nonzero, which Lower's check
+  guarantees), `narrow_mulhi`, `narrow_not`, `mulhi32_correct`, `pairBitwise_correct`.
+  The C route needs no rewrite. Still without a lemma: the symbolic-execution gap, narrow
+  rotates, width conversions, 128-bit and narrow loads and stores, pair rotates and
+  division, signed desugaring, primitive expansion, scalarization, the 32-bit-limb
+  legalization.
+- **T4, content hashes** (`Clever/Hash/Canon.lean`, `clever hash F`). As specified, with
+  these choices: a Mono instance is hashed as its generic's code hash and its type
+  arguments; type parameters are indices like locals; a recursive group's members are
+  sorted by name; a `law`'s code hash is its statement (parameters and claim) and its spec
+  hash its proof; the code hash of a `data` covers its name and variant names (they render
+  in output) and field types but not field names; export and extern names are in the code
+  hash (they are symbols); leaf enumerations (`BinOp`, `SliceOp`, `Prim`, ...) are written
+  as their `repr`, deterministic for one compiler (whose hash is in every cache key).
+  `tests/trust/hash/check.sh`: reformatting, renaming locals and type parameters,
+  reordering and comments change no hash; one literal (or a `requires`) changes exactly the
+  definition and its dependents (hand-written sets); an edit of a recursive group changes
+  every member; an `ensures` edit changes only the spec hash.
+
+- **T5, the budget only.** `@budget(code = N B|KiB|MiB)` (one per program): `clever wasm -o`
+  measures the code section of the linked module, `clever c -o` the text of the object
+  `$CC -O3 -c` makes (first column of `size`: `text` in binutils, `__TEXT` on macOS); a
+  build over budget fails (exit 1) after writing its output, one within budget prints the
+  size on stderr; the report has a `size budget` row. Programs without `@budget` are not
+  measured. Tested by `tests/trust/check.sh` (`tests/trust/budget/`) and two `err_trust_*`
+  cases.
+
+Not built: T3 beyond what `poly` P1 already emits (`.mono` theorems; P2 has not landed);
+the rest of T5 (the cache and `--split`, `-g`/`#line`, profiler attribution by line,
+`--check-stack` (also needs bytes' stack limits), per-function sizes in `--json`); T6 (translation validation: not attempted,
+clang/LLVM stay trusted); `clever trust --surface`; the `stack` limit row (no stack limits
+yet); per-law `extern.*` axioms come from the manifest's axiom lists (written by
+`tools/proof_audit.lean`), so they appear only with `--use-proofs`.
+
 ---
 
 ## 7. script: CleverScript, comptime, tools
@@ -3098,6 +3165,12 @@ in the commit.
   content hash covers `[link]` C files; the lock's line format and the interim definition
   hash until §6.4; the outcome of PK2's opacity test (the module system hides bodies from
   every kernel tactic; `native_decide` is accepted and stays `proven-native`).
+- 2026-11-11: §6.10 (stream `trust`): T1, T4, part of T2 and the `@budget` part of T5 built
+  as recorded there (C size: `$CC -O3 -c` and `size`);
+  `clever trust --target wasm` is the `wasm-c` route (`wasm-direct` names the frozen
+  emitter); the report is also written by `clever c|wasm --trust-report R`, and
+  `--no-env` omits the machine-dependent identities; §6.4's hash choices written down
+  (instances, type parameters, groups, laws, data names, leaf `repr`).
 ---
 
 ## Appendix A. Decisions
