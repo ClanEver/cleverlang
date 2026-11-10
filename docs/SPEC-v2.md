@@ -814,10 +814,15 @@ while (i < n) decreases (n - i) {
 
 - `break` exits the innermost enclosing `for`, chunk loop or `while`. It is a compile error
   outside a loop, inside a `par for` body when it would exit the `par for`, and inside a
-  `lanes for` body (§6).
+  `lanes for` body (§6). A `break` inside a loop nested in a `par for` body is allowed.
 - `while (c) decreases (m) { body }`: `c` is `Bool`; `m` is an unsigned integer expression
-  (`U8`..`U64`). The `decreases` clause is mandatory.
+  (`U8`..`U64`; `U128` is rejected, since the Lean model bounds the loop by `2^w + 1`
+  iterations). The `decreases` clause is mandatory.
+- `while` and `break` are keywords; `decreases` is contextual (it is read only after the
+  condition of a `while`).
 - `continue` is not added (an `if` expresses it).
+- Secret data (SPEC-v1 §9.2): a secret condition is *no secret control flow*, a secret
+  measure is *no secret traps* (the measure check traps on it).
 
 ### 5.2 Semantics
 
@@ -845,13 +850,13 @@ stays total. Evaluation order (condition, then measure, then the check) is fixed
 
 | Backend | Lowering |
 |---|---|
-| Core | `Stmt.while (pos) (cond) (measure) (body)`, `Stmt.brk (pos)` |
-| Flow | `first = 1; block exit { loop head { c; brIf (not c) exit; cur = m; ite first [] [ok = ult cur prev; ite ok [] [trap measure]]; prev = cur; first = 0; body; br head } }`; `break` is `br exit`. Lower's literal-loop expansion handles `break` like its early returns (a `br` to a block around the expanded copies) |
+| Core | `Stmt.while (pos) (cond) (measure) (body)`, `Stmt.brk (pos)`. `brk` diverges like `ret` (Core invariant 8: a non-`Unit` branch ending in it gets an `unreachable` tail); a loop diverges only through its header |
+| Flow | `first = 1; prev = 0; block exit { loop head { c; brIf (not c) exit; cur = m; ite first [] [bad = uge cur prev; ite bad [trap measure] []]; prev = cur; first = 0; body; br head } }` (`cur` is a temp, so later writes cannot change it); `break` is `br exit`. Lower's literal-loop expansion handles `break` like its early returns: the copies go in a `block unroll_end` that `break` branches to |
 | C | `goto`, as for every Flow `br` |
 | wasm-c, wasm-direct | `br` |
-| lean | `for` loops with `break` use Lean's `break` (`ForInStep.done` in `loopNat`); in a chunk loop the model splices the current chunk back before the `break`, as it does at the end of every iteration. `while` is `loopNat` with fuel `2^w + 1` (`w` the measure's width); the body checks the measure as above, returns `Trap.measure` on failure, and the fuel-exhausted branch returns `Trap.unreachable`. `Clever/Tests/LoopsProofs.lean` proves once, for the prelude's `whileLoop` combinator, that the fuel branch is unreachable when the measure check is in place, so the model agrees with the interpreter |
+| lean | `for` loops with `break` use Lean's `break` (`ForInStep.done` in `loopNat`); in a chunk loop the model splices the current chunk back before the `break`, as it does at the end of every iteration. `while` is `let mut first := true; let mut prev : Nat := 0; for _ in WhileFuel.mk (2^w + 1) do (c; if !c then break; let cur := m.toNat; chkMeasure first cur prev; prev := cur; first := false; body)` (`w` the measure's width), where `for` over `WhileFuel` is the prelude's combinator `whileNat`: at most `fuel` iterations, `Trap.unreachable` when the fuel runs out; `chkMeasure` returns `Trap.measure`. The prelude part is emitted only for a program with a `while`. `Clever/Tests/LoopsProofs.lean` proves once, for `whileNat`, that more fuel changes nothing when every continuing iteration lowers a rank (`whileNat_fuel`), that passing `chkMeasure` lowers the rank `if first then 2^w else prev` (`chkMeasure_rank`), and both together for any condition, measure and body of the emitted shape (`while_fuel_dead`); it `#guard`s that its definitions are the emitted text |
 
-**Removing the measure check.** When `c` and `m` are pure (no call, no load), nothing
+**Removing the measure check.** When `c` and `m` are pure (no call, no block, no load), nothing
 happens between the end of the body and the next evaluation of `m` except the evaluation of
 `c`, which changes nothing. The check at the head is then removed when §1 proves, for every
 path from the head to the back edge (`br head`), with that path's facts plus `c'` (the
@@ -862,12 +867,24 @@ body cannot introduce a trap that the reference does not have (in
 `while (i < n) decreases (n - i) { i = i + 5 }` the term `n − i'` is only exact under `c'`).
 When `c` or `m` is not pure, or the query fails, the check stays.
 
+As built: the optimized pipeline's Lower puts a *probe* right before `br head`, a ghost block
+`ghost$measureK { c'; brIf (not c') ghost$measureK; m'; dec = ult m' cur; assume dec
+"measure probe" }` in which the guards of `c'` and `m'` are assumptions (one that would fail
+traps at the next head, before the measure check). The fact engine walks it with the
+path's facts, *queries* `dec` instead of assuming it, and lets none of the probe's facts
+out of the block (they describe the next head, not this point). If every query of the
+probe succeeded, and the probe is the last instruction before the loop's only branch to
+`head`, the engine removes the loop's measure guard (with `--check-elisions`, `assume
+false`); the optimizer deletes the probe like the `requires` ghost blocks. The reference
+path never has a probe.
+
 ### 5.4 Proven, tested
 
 | Claim | Status |
 |---|---|
 | Every `while` terminates | checked (measure check) or removed by §1 (tested) |
-| Model's fuel branch is dead | proven (`LoopsProofs.lean`) |
+| Model's fuel branch is dead | proven for `whileNat` and a loop of the emitted shape (`LoopsProofs.lean`); that Lean's `do` elaboration of the emitted loop has that shape (`first` and `prev` are fresh names only the head writes, every path to the next iteration passes `chkMeasure`) is tested |
+| The probe removes only checks that cannot fire | tested (`Clever/Tests/Linear.lean`, `tests/cases/loop_while` with and without `--check-elisions`); the walk is not proven (§1.11), each refutation is a checked certificate |
 | Backends agree | tested |
 
 ### 5.5 Required tests
@@ -879,6 +896,12 @@ stays equal (trap at the second iteration), increases (trap), wraps; a measure w
 evaluation traps; a trapping condition. A Flow test that `while (i < n) decreases (n - i)
 { i = i + 1 }` has no trap site. `err_loop_*.clv`: `break` outside a loop, in a `par for`
 body, in a `lanes for` body; `while` without `decreases`; a signed or `Bool` measure.
+
+As built: `tests/cases/loop_break` and `loop_while` (models in `tools/expects/loops.py`) and
+nine `err_loop_*` cases (also a `chunks(n)` `par for`, a `U128` measure, a secret condition
+and a secret measure). The `lanes for` case waits for `sched` (§6.3): Elab already rejects a
+`break` whose innermost loop has kind `lanes`, so `sched` only has to mark its loop. The
+Flow test is `whileTests` in `Clever/Tests/Linear.lean`.
 
 ---
 
@@ -1292,6 +1315,21 @@ a dated line here, as in SPEC-v1 §17.
   of `fp_mul`, `fq_mul`, the chains and the throughput loops is instruction-identical.
   The field benchmark (OrbStack Linux VM on the M5 Max, three alternating runs, load average
   26–29 from parallel builds) is a tie, as it must be for identical code.
+- 2026-11-10 (`loops`): §5 implemented on every backend, the Lean model included, with the
+  measure-check removal. Made precise where the first version left a choice: `U128`
+  measures are rejected; `while`/`break` are keywords and `decreases` contextual; a secret
+  condition or measure is rejected; the Lean combinator is `whileNat` over `WhileFuel`
+  (not `whileLoop`), and what `LoopsProofs.lean` proves is stated in §5.4 (the shape of
+  Lean's `do` elaboration is tested, not proven); Flow copies the measure into a temp; the
+  probe of §5.3 is described as built. The Lean-keyword fuzz regression named a value
+  `while`; it now names it `nomatch`. The §10 rewrite of `vesta.clv`: the level loop breaks
+  when no bucket has two points, and its scan breaks at the first one that has. Measured
+  in the OrbStack Linux VM on the M5 Max with bench/crypto/pasta/msm_census.py (2,048
+  terms, `c = 9`, deterministic counts, load average 17–31 from other builds), one compiler
+  on the old and the new `vesta.clv`: level-loop iterations per window 40 → 6.4 (81 levels used
+  in 15 windows, plus one test each); check executions 1,149,577 → 999,918; instructions
+  per MSM 97,106,839 → 96,414,284 (−0.7%: a tie; Appendix B estimated 1.3M instructions of
+  empty level scans); static trap sites 121 → 121.
 - 2026-11-10 (`signed`): §2 implemented on every backend. Amended to what was built: C exports
   keep `uintN_t` signatures (the bits cross the ABI; an `intN_t` parameter would need a
   copy into the function's `uintN_t` local and buys nothing a prototype does not); `uabs` is
