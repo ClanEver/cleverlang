@@ -574,6 +574,9 @@ partial def step (i : Inst) (s : S) : WM (List Inst × S) := do
     let la ← opLinOr s a w.bits
     pure ([i], ← setTerm s d "not" w.bits [la] .opaque)
   | .zext d fw _ a => pure ([i], ← define s d (← opLinOr s a fw.bits) fw.bits)
+  | .sext d fw tw a =>
+    let la ← opLinOr s a fw.bits
+    pure ([i], ← setTerm s d "sext" tw.bits [la] .opaque)
   | .trunc d fw tw a =>
     let la ← opLinOr s a fw.bits
     if ← provedLe s la (maxOf tw.bits) then pure ([i], ← define s d la tw.bits)
@@ -657,7 +660,10 @@ partial def step (i : Inst) (s : S) : WM (List Inst × S) := do
       | none => s
     pure ([i], fall)
   | .ret _ | .trap .. => pure ([i], { s with paths := [] })
-  | _ => pure ([i], s)
+  | _ =>
+    -- anything else that writes a local (a construct added later) gives it a fresh atom
+    let s ← (writesOf [i]).foldlM (fun s d => fresh s d .opaque) s
+    pure ([i], s)
 
 /-- A guard: `trap r` when `c` is `trapWhen`. -/
 partial def guard (i : Inst) (c : Operand) (trapWhen : Bool) (r : TrapReason) (k : Nat) (s : S) :

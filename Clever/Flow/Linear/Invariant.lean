@@ -19,7 +19,7 @@ def forHead? (b : List Inst) : Option (LocalId × Operand) :=
   | _ => none
 
 partial def writesOf (xs : List Inst) : List LocalId := xs.flatMap fun i => match i with
-  | .bin d .. | .not d .. | .zext d .. | .trunc d .. | .select d .. | .mov d ..
+  | .bin d .. | .not d .. | .zext d .. | .sext d .. | .trunc d .. | .select d .. | .mov d ..
   | .alloca d .. | .dataAddr d .. | .addr d .. | .load d .. | .vload d .. => [d]
   | .call _ ds .. | .prim ds .. => ds
   | .block _ b | .loop _ b => writesOf b
@@ -48,7 +48,7 @@ def incrOf (defs : List (LocalId × LocalId × Nat)) (x : LocalId) : Inst → Op
     if d != x then none else
     some ((defs.find? fun (t', y, _) => t' == t && y == x).map (·.2.2))
   | i => match i with
-    | .bin d .. | .not d .. | .zext d .. | .trunc d .. | .select d .. | .mov d ..
+    | .bin d .. | .not d .. | .zext d .. | .sext d .. | .trunc d .. | .select d .. | .mov d ..
     | .alloca d .. | .dataAddr d .. | .addr d .. | .load d .. | .vload d .. =>
       if d == x then some none else none
     | .call _ ds .. | .prim ds .. => if ds.contains x then some none else none
