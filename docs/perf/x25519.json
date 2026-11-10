@@ -1,0 +1,106 @@
+{
+ "load": [
+  2.46923828125,
+  2.0634765625,
+  6.2490234375
+ ],
+ "samples": 21,
+ "rows": [
+  {
+   "workload": "x25519",
+   "clever": "Clever",
+   "baseline": "dalek",
+   "clever_ns": 11016.0,
+   "baseline_ns": 18078.0,
+   "paired_ratio": 0.6122721209426412,
+   "fastest_ratio": 0.6050269299820467,
+   "won": 21,
+   "rounds": 21,
+   "verdict": "win"
+  },
+  {
+   "workload": "x25519",
+   "clever": "Clever",
+   "baseline": "dalek native",
+   "clever_ns": 11016.0,
+   "baseline_ns": 17988.0,
+   "paired_ratio": 0.6119946984758118,
+   "fastest_ratio": 0.6078575052139112,
+   "won": 21,
+   "rounds": 21,
+   "verdict": "win"
+  },
+  {
+   "workload": "x25519",
+   "clever": "Clever",
+   "baseline": "dalek fiat",
+   "clever_ns": 11016.0,
+   "baseline_ns": 20166.0,
+   "paired_ratio": 0.5465485121595086,
+   "fastest_ratio": 0.5429736669855496,
+   "won": 21,
+   "rounds": 21,
+   "verdict": "win"
+  },
+  {
+   "workload": "x25519",
+   "clever": "Clever",
+   "baseline": "AWS-LC asm",
+   "clever_ns": 11016.0,
+   "baseline_ns": 11278.0,
+   "paired_ratio": 0.9748472234523071,
+   "fastest_ratio": 0.980007270083606,
+   "won": 20,
+   "rounds": 21,
+   "verdict": "tie"
+  },
+  {
+   "workload": "x25519",
+   "clever": "Clever native",
+   "baseline": "dalek",
+   "clever_ns": 11000.0,
+   "baseline_ns": 18078.0,
+   "paired_ratio": 0.6110152990264256,
+   "fastest_ratio": 0.6045780969479354,
+   "won": 21,
+   "rounds": 21,
+   "verdict": "win"
+  },
+  {
+   "workload": "x25519",
+   "clever": "Clever native",
+   "baseline": "dalek native",
+   "clever_ns": 11000.0,
+   "baseline_ns": 17988.0,
+   "paired_ratio": 0.6126427179058758,
+   "fastest_ratio": 0.6074065723465419,
+   "won": 21,
+   "rounds": 21,
+   "verdict": "win"
+  },
+  {
+   "workload": "x25519",
+   "clever": "Clever native",
+   "baseline": "dalek fiat",
+   "clever_ns": 11000.0,
+   "baseline_ns": 20166.0,
+   "paired_ratio": 0.5469413973712818,
+   "fastest_ratio": 0.5425708675293288,
+   "won": 21,
+   "rounds": 21,
+   "verdict": "win"
+  },
+  {
+   "workload": "x25519",
+   "clever": "Clever native",
+   "baseline": "AWS-LC asm",
+   "clever_ns": 11000.0,
+   "baseline_ns": 11278.0,
+   "paired_ratio": 0.9799857040743388,
+   "fastest_ratio": 0.9792802617230099,
+   "won": 21,
+   "rounds": 21,
+   "verdict": "tie"
+  }
+ ]
+}
