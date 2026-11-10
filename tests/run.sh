@@ -84,6 +84,9 @@ echo "== signed overflow tests and view checks: proofs (SPEC-v2 §2.5, §4.6)"
 lake env lean Clever/Tests/SignedProofs.lean
 lake env lean Clever/Tests/ViewsProofs.lean
 
+echo "== Gate 0 metatheory model: build and axiom audit (docs/GATE0.md)"
+proofs/gate0/check.sh --no-mutants | tail -n 1
+
 echo "== scheduler: validator cases, interpreter agreement, every suite function (SPEC-v2 §6.6)"
 lake env lean --run Clever/Tests/Sched.lean | tail -n 1
 

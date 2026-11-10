@@ -2,7 +2,8 @@
 # Regenerate the Lean models of the files with laws and check their proofs:
 #   examples/goldilocks_laws.clv  (canonical Goldilocks field, copied from goldilocks.clv)
 #   examples/poseidon2_lazy.clv   (noncanonical field ops and linear layers; laws in the source)
-# and, through `clever prove`, the laws of lib/crypto (tests/crypto/sha2_proofs.py).
+# and, through `clever prove`, the laws of lib/crypto (tests/crypto/sha2_proofs.py),
+# and the Gate 0 metatheory model (proofs/gate0/check.sh, docs/GATE0.md).
 #
 #   proofs/check.sh               # build, drift check, model check, axiom audit, mutants
 #   proofs/check.sh --no-mutants  # skip the mutation sanity check
@@ -225,6 +226,14 @@ if [[ $MUTANTS -eq 1 ]]; then
   python3 tests/crypto/sha2_proofs.py
 else
   python3 tests/crypto/sha2_proofs.py --no-mutants
+fi
+
+# ---- Gate 0: the metatheory model of the fragment rules and of acceleration (docs/GATE0.md) ----
+echo "== Gate 0 metatheory model (proofs/gate0/check.sh)"
+if [[ $MUTANTS -eq 1 ]]; then
+  proofs/gate0/check.sh
+else
+  proofs/gate0/check.sh --no-mutants
 fi
 
 echo "ALL OK"

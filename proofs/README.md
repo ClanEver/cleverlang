@@ -128,3 +128,12 @@ contradictory, value leaves become linear Nat (in)equalities with `% 2^64` wraps
 * **`bv_decide`** proves the 64-bit canonicity facts in a second, but adds a native-code
   axiom per call; the first version of these laws used it, the current one uses `omega`
   so that the axiom audit passes with kernel-only proofs.
+
+## Gate 0 model
+
+`proofs/gate0/` holds the Lean model behind [docs/GATE0.md](../docs/GATE0.md): a small logic
+with a kernel whose consistency is proved once for every sound evaluator, an accelerated
+evaluator (binary `Nat`, `UInt64` words, `ByteArray` buffers) proved equal to the reference
+one, the fragment rules and state-passing elaboration of `&mut`. `proofs/gate0/check.sh`
+builds it (`lake build Gate0`), audits the axioms of every theorem and runs eight mutants;
+`proofs/check.sh` runs it with the rest, `tests/run.sh` without the mutants.

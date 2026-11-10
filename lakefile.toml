@@ -8,3 +8,8 @@ name = "Clever"
 [[lean_exe]]
 name = "clever"
 root = "Main"
+
+# Gate 0 metatheory model (proofs/gate0, checked by proofs/gate0/check.sh); not a default target
+[[lean_lib]]
+name = "Gate0"
+srcDir = "proofs/gate0"
