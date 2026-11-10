@@ -134,6 +134,9 @@ partial def renameS (env : Env) : Stmt → M (Stmt × List String)
   | .forRange p v t lo hi body =>
     return (.forRange p v (← t.mapM (renameTy env)) (← renameE env lo) (← renameE env hi)
       (← renameSs (env.bind [v]) body), [])
+  | .lanesFor p fp v t lo hi body =>
+    return (.lanesFor p fp v (← t.mapM (renameTy env)) (← renameE env lo) (← renameE env hi)
+      (← renameSs (env.bind [v]) body), [])
   | .whileLoop p c m body =>
     return (.whileLoop p (← renameE env c) (← renameE env m) (← renameSs env body), [])
   | .brk p => pure (.brk p, [])

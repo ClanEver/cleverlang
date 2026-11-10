@@ -2,7 +2,7 @@
 """Expected outputs for tests/cases/*.clv, from Python models of each test function.
 
 The v0 cases are modelled here; the v1 cases live in `tools/expects/{core,vector,safety}.py`
-and the v2 ones in `tools/expects/{views,signed,checks,loops,generics}.py`, one module per owner (SPEC-v1 §2 F5), and are
+and the v2 ones in `tools/expects/{views,signed,checks,loops,generics,sched}.py`, one module per owner (SPEC-v1 §2 F5), and are
 registered into `CASE` when this file loads.
 
 Each model mirrors the Clever source operation by operation, in Clever's evaluation order
@@ -1139,7 +1139,7 @@ CASE["wasm_speculation"] = [
 def load_owner_cases():
     import importlib.util
     here = os.path.dirname(os.path.abspath(__file__))
-    for owner in ("core", "vector", "safety", "views", "signed", "checks", "loops", "generics"):
+    for owner in ("core", "vector", "safety", "views", "signed", "checks", "loops", "generics", "sched"):
         path = os.path.join(here, "expects", owner + ".py")
         if not os.path.exists(path):
             continue

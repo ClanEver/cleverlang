@@ -1,0 +1,5 @@
+export fun f(n: U32): U64 {
+  var t = 0u64
+  lanes for (l in 0u32 until n) { t = t +% l.toU64() }
+  t
+}

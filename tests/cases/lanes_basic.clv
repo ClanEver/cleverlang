@@ -1,0 +1,38 @@
+// `lanes for` (SPEC-v2 §6.3): the sequential loop over a constant range of lanes, expanded
+// into consecutive copies in which the lane index is a constant.
+
+const LANES: U32 = 4
+
+// one lane: the loop body once, with l = 0
+export fun one(x: U64): U64 {
+  var acc: Array<U64, 1> = [x]
+  lanes for (l in 0u32 until 1) { acc[l] = acc[l] *% 3 +% l.toU64() }
+  acc[0]
+}
+
+// two independent chains
+export fun two(a: U64, b: U64, n: U32): U64 {
+  var acc: Array<U64, 2> = [a, b]
+  for (i in 0u32 until n) {
+    lanes for (l in 0u32 until 2) { acc[l] = acc[l] *% acc[l] +% (l + 1).toU64() }
+  }
+  acc[0] ^ acc[1]
+}
+
+// four product chains over a slice (Montgomery's batch-inversion shape), plus the tail
+export fun four(xs: &Slice<U64>): U64 {
+  var acc: Array<U64, 4> = [1, 1, 1, 1]
+  val m = xs.len
+  for (j in 0u64 until m / 4) {
+    lanes for (l in 0u32 until LANES) {
+      acc[l] = acc[l] *% (xs[4 * j + l.toU64()] | 1)
+    }
+  }
+  for (i in m / 4 * 4 until m) { acc[0] = acc[0] *% (xs[i] | 1) }
+  acc[0] +% 3 *% acc[1] +% 5 *% acc[2] +% 7 *% acc[3]
+}
+
+// sixteen lanes, a U64 range not starting at zero, writing through `&mut`
+export fun sixteen(out: &mut Array<U64, 20>, x: U64) {
+  lanes for (l in 2u64 until 18) { out[l] = x *% l +% out[l - 1] }
+}

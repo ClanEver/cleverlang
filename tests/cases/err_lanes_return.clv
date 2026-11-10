@@ -1,0 +1,6 @@
+export fun f(x: U64): U64 {
+  lanes for (l in 0u32 until 4) {
+    if (x == l.toU64()) { return 7 }
+  }
+  0
+}

@@ -87,6 +87,9 @@ partial def showStmt : Stmt → String
       s!"{s.name} in {showExpr s.src}.{if s.exact then "chunksExact" else "chunks"}({showExpr s.size})"
     s!"({if par then "par " else ""}for {idx}, {", ".intercalate ss} " ++ "{" ++
       "; ".intercalate (body.map showStmt) ++ "})"
+  | .lanesFor _ _ v t lo hi body =>
+    s!"(lanes for {v}{showOptTy t} {showExpr lo} {showExpr hi} " ++ "{" ++
+      "; ".intercalate (body.map showStmt) ++ "})"
   | .expr _ e => showExpr e
 
 partial def showOptTy : Option TypeExpr → String

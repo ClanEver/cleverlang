@@ -1,0 +1,33 @@
+// `lanes for` whose lanes depend on each other (SPEC-v2 §6.3): nothing about independence
+// is assumed, so the result is the sequential loop's.
+
+// a prefix sum: lane l reads lane l - 1
+export fun prefix(a: U64, b: U64, c: U64, d: U64): Array<U64, 4> {
+  var s: Array<U64, 4> = [a, b, c, d]
+  lanes for (l in 1u32 until 4) { s[l] = s[l] +% s[l - 1] }
+  s
+}
+
+// every lane updates one shared accumulator
+export fun shared(x: U64): U64 {
+  var t = x
+  lanes for (l in 0u32 until 8) { t = t *% 31 +% l.toU64() }
+  t
+}
+
+// a trap in lane 2 of 4: the same reason as the sequential loop, after lanes 0 and 1 ran
+export fun trapLane(xs: &mut Array<U64, 4>, k: U64): U64 {
+  lanes for (l in 0u32 until 4) {
+    xs[l] = xs[l] + (if (l == 2) { k } else { 1 })
+  }
+  xs[0] +% xs[1] +% xs[2] +% xs[3]
+}
+
+// lanes with control flow inside: each copy keeps its own branch
+export fun branchy(x: U64): U64 {
+  var t = 0u64
+  lanes for (l in 0u32 until 3) {
+    if (((x >> l.toU64()) & 1) == 1) { t = t +% (l + 1).toU64() } else { t = t *% 2 }
+  }
+  t
+}

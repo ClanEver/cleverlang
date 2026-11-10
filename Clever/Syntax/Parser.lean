@@ -580,6 +580,16 @@ partial def parseStmt : P Stmt := do
       bump_
       parseFor true
     else parseExprStmt
+  | .ident "lanes" =>
+    -- `lanes for (l in a until b) { ... }` (SPEC-v2 §6.3); `lanes` is otherwise an ordinary
+    -- identifier
+    let s ← get
+    if (tokAt s (s.i + 1)).tok == .kw .for then
+      bump_
+      match ← parseFor false with
+      | .forRange p v ty lo hi body => return .lanesFor t.pos p v ty lo hi body
+      | _ => failAt t.pos "`lanes for` needs a range loop: `lanes for (l in 0u32 until 4) { ... }`"
+    else parseExprStmt
   | .kw .return =>
     bump_
     if canStartExpr (← peekTok) then

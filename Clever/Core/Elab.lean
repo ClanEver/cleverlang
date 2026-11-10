@@ -1218,6 +1218,33 @@ def describeKind : Option LocalKind → String
 /-! ## Elaboration -/
 
 mutual
+/-- The first construct `lanes for` forbids in its body (SPEC-v2 §6.3): `return`, `par for`,
+a nested `lanes for`, or a `break` that would leave the `lanes for` itself (`inLoop`: inside
+a loop of the body, where `break` leaves that loop). -/
+partial def lanesForbidden (inLoop : Bool) (ss : List Syntax.Stmt) : Option (Pos × String) :=
+  ss.firstM fun s =>
+  match s with
+  | .ret q _ => some (q, "`return`")
+  | .brk q => if inLoop then none else some (q, "`break`")
+  | .forChunks q true .. => some (q, "`par for`")
+  | .lanesFor q .. => some (q, "a nested `lanes for`")
+  | .forRange _ _ _ _ _ b | .forChunks _ _ _ _ b => lanesForbidden true b
+  | .whileLoop _ c m b => lanesForbiddenE inLoop c <|> lanesForbiddenE inLoop m <|>
+    lanesForbidden true b
+  | .expr _ e | .valDecl _ _ _ e | .varDecl _ _ _ e | .valTuple _ _ e | .assign _ _ _ e =>
+    lanesForbiddenE inLoop e
+
+partial def lanesForbiddenE (inLoop : Bool) : Syntax.Expr → Option (Pos × String)
+  | .block _ ss => lanesForbidden inLoop ss
+  | .ifE _ c t e => lanesForbiddenE inLoop c <|> lanesForbiddenE inLoop t <|>
+    e.bind (lanesForbiddenE inLoop)
+  | .whenE _ arms e =>
+    arms.firstM (fun a => lanesForbiddenE inLoop a.cond <|> lanesForbiddenE inLoop a.body) <|>
+      e.bind (lanesForbiddenE inLoop)
+  | _ => none
+end
+
+mutual
 
 /-- Resolve a type with its secrecy labels: `Secret<T>` is erased to `T` and recorded in
 the `Labels` (v1 §9.5). Rules that hold everywhere are checked here; where a slice, tuple
@@ -2689,6 +2716,42 @@ partial def elabStmt (s : Syntax.Stmt) : ElabM (List Stmt) := withTupleOk false 
     let (pre, pl) ← hoistPlace pl
     let rhs ← elabCompound p op (placeExpr pl) v
     pure (pre ++ [.assign p pl rhs])
+  | .lanesFor p fp n ty lo hi body =>
+    -- SPEC-v2 §6.3: exactly the sequential loop, written as `b - a` consecutive copies of
+    -- the body, each with `l` bound to its constant, so that Lower sees straight-line code
+    if let some (q, what) := lanesForbidden false body then
+      throwAt q s!"{what} is not allowed inside `lanes for`"
+    let t? ← ty.mapM resolveTy
+    let (lo', hi') ← match t? with
+      | some t => pure (← elabExpr lo (some t), ← elabExpr hi (some t))
+      | none => elabPair lo hi none
+    match lo'.ty with
+    | .uint .w32 | .uint .w64 => pure ()
+    | t => throwAt fp s!"`lanes for` bounds must be U32 or U64, found {t}"
+    let isConst : Expr → Bool
+      | .lit .. | .const .. => true
+      | _ => false
+    unless isConst lo' && isConst hi' do
+      throwAt fp "`lanes for` bounds must be integer literals or `const`s"
+    let rl ← rangeE lo'
+    let rh ← rangeE hi'
+    unless rl.lo == rl.hi && rh.lo == rh.hi do
+      throwAt fp "`lanes for` bounds must be integer literals or `const`s"
+    let a := rl.lo
+    let b := rh.lo
+    unless a < b && b - a ≤ 16 do
+      throwAt p s!"`lanes for` needs between 1 and 16 lanes, found {b - a} ({a} until {b})"
+    let mut out : List Stmt := []
+    for k in [a:b] do
+      pushScope
+      let l ← bindLocal fp n lo'.ty .forVar
+      setRange l.uname ⟨k, k⟩
+      pushScope
+      let body' ← elabStmtList body
+      popScope
+      popScope
+      out := out ++ [.let fp l.uname lo'.ty false (.lit lo'.ty k)] ++ body'
+    pure out
   | .forRange p n ty lo hi body =>
     let t? ← ty.mapM resolveTy
     let (lo', hi') ← match t? with

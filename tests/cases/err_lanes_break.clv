@@ -1,0 +1,10 @@
+export fun f(n: U32): U64 {
+  var t = 0u64
+  for (i in 0u32 until n) {
+    lanes for (l in 0u32 until 4) {
+      if (t > 100) { break }
+      t = t +% l.toU64()
+    }
+  }
+  t
+}
