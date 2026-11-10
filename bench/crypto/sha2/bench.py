@@ -4,7 +4,8 @@
 Implementations, all linked into the same C driver (driver.c) through the signature
 `f(out, msg, len)`; every one must print the same final digest:
 
-  clever            lib/crypto/sha256.clv, sha512.clv: `clever c` + clang -O3
+  clever            lib/crypto/sha256.clv, sha512.clv: `clever c` + clang -O3 (on Linux
+                    aarch64 also -march=armv8.2-a+sha2+sha3, see DEFAULT_ARCH)
   clever native     the same C with clang -O3 -mcpu=native
   rust soft         RustCrypto sha2 (pinned in rust/Cargo.lock), --cfg sha2_backend="soft":
                     the portable backend, no SHA instructions
@@ -13,7 +14,8 @@ Implementations, all linked into the same C driver (driver.c) through the signat
                     SHA2 (SHA-256) / SHA512 (SHA-512) instructions
   rust hw native    the same with -C target-cpu=native
   openssl           OpenSSL 3 libcrypto (ARMv8 assembly, hardware SHA), when a static
-                    libcrypto is found (--openssl DIR, default Homebrew's openssl@3)
+                    libcrypto is found (--openssl DIR, default Homebrew's openssl@3);
+                    on Linux, otherwise the system's shared libcrypto.so.3
 
 Protocol: fresh processes; the order alternates and reverses every other round; one
 discarded warm-up round; medians, fastest sample, median of the paired ratios and rounds
@@ -40,6 +42,14 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(HERE)))
 OUT = os.path.join(ROOT, "out", "bench-sha2")
 DLEN = {"sha256": 32, "sha512": 64}
+SYSTEM_LIBCRYPTO = ["/usr/lib/libcrypto.so.3", "/usr/lib/aarch64-linux-gnu/libcrypto.so.3",
+                    "/usr/lib64/libcrypto.so.3"]
+# The `clever` row is built for the target's baseline CPU. Apple clang's default arm64 CPU
+# (apple-m1) already has the SHA2 / SHA512 extensions; a Linux aarch64 clang defaults to
+# plain armv8-a, so it is given the same extensions explicitly (Clever selects instructions
+# at C compile time, SPEC-v1 §8.1; Rust and OpenSSL detect them at run time).
+DEFAULT_ARCH = (["-march=armv8.2-a+sha2+sha3"]
+                if sys.platform.startswith("linux") and os.uname().machine == "aarch64" else [])
 RUST = [  # (label, target dir name, RUSTFLAGS)
     ("rust soft", "soft", '--cfg sha2_backend="soft"'),
     ("rust soft native", "soft-native", '--cfg sha2_backend="soft" -C target-cpu=native'),
@@ -77,10 +87,11 @@ def main(argv):
 
     # ---- build: one object or library per implementation, one executable per algorithm
     impls = []  # (label, {algo: (symbol, [link inputs])})
-    clever = [("clever", None, ["-O3"]), ("clever native", None, ["-O3", "-mcpu=native"])]
+    base_flags = ["-O3"] + DEFAULT_ARCH
+    clever = [("clever", None, base_flags), ("clever native", None, ["-O3", "-mcpu=native"])]
     for v in o.variant:
         label, path = v.split("=", 1)
-        clever.append((label, path, ["-O3"]))
+        clever.append((label, path, base_flags))
     for label, path, cflags in clever:
         per = {}
         for a in algos:
@@ -101,6 +112,10 @@ def main(argv):
             lib = os.path.join(OUT, "rust-" + tdir, "release", "libsha2_baseline.a")
             impls.append((label, {a: ("rust_" + a, [lib]) for a in algos}))
     libcrypto = os.path.join(o.openssl, "lib", "libcrypto.a")
+    if not os.path.exists(libcrypto) and sys.platform.startswith("linux"):
+        # Linux: the distribution's shared libcrypto (same assembly, same run-time
+        # feature detection); the shim declares the two functions if headers are missing.
+        libcrypto = next((p for p in SYSTEM_LIBCRYPTO if os.path.exists(p)), libcrypto)
     if os.path.exists(libcrypto):
         shim = os.path.join(OUT, "openssl_shim.o")
         sh([o.cc, "-O2", "-I", os.path.join(o.openssl, "include"), "-c",
@@ -115,6 +130,7 @@ def main(argv):
 
     load = os.getloadavg()
     print(f"load average at start: {load[0]:.1f} {load[1]:.1f} {load[2]:.1f} (shared machine: noisy)")
+    print(f"clever C flags: {' '.join(base_flags)} (clever native: -O3 -mcpu=native)")
     print(f"toolchains: {sh([o.cc, '--version']).splitlines()[0]}; {sh(['rustc', '--version'], cwd=os.path.join(HERE, 'rust')).strip()}")
     report = {"load": load, "samples": o.samples, "rows": []}
     for a in algos:
