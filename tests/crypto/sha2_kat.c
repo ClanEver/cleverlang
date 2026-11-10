@@ -100,5 +100,7 @@ int main(void) {
     }
   }
   printf("ok %zu %zu\n", nmsg, nmonte);
+  free(msg);
+  free(line);
   return 0;
 }
