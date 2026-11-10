@@ -1,5 +1,6 @@
 import Clever.Flow.Base
 import Clever.Prim
+import Clever.Syntax.Token
 
 /-!
 # Clever.Flow.IR — Flow, the structured low-level IR
@@ -173,6 +174,17 @@ structure Addr where
   offset : Nat := 0
   deriving Repr, BEq, Inhabited
 
+/-- A trap site (SPEC-v2 §8 F1): the source position of the statement or expression that
+produced a check, the checked expression's text, the trap's reason, and the chain of
+functions it was inlined from (innermost first). Flow calls carry no position, so the chain
+names functions, not call positions. -/
+structure Site where
+  pos       : Pos := {}
+  text      : String := ""
+  reason    : TrapReason := .unreachable
+  inlinedAt : List String := []
+  deriving Repr, BEq, Inhabited
+
 /-- Direct call to a function of this module, or to an import. -/
 inductive CallKind where
   | direct | extern
@@ -231,7 +243,10 @@ inductive Inst where
   | fillBytes (dst : Addr) (byte : Operand) (n : Operand)
   /-- `dsts := callee(args)`. `dsts` match the callee's `results` in number and type. -/
   | call (kind : CallKind) (dsts : List LocalId) (callee : String) (args : List Operand)
-  | trap (reason : TrapReason)
+  /-- Abort with `reason`. `site` indexes `Module.sites` (SPEC-v2 §8 F1): where the check
+  came from. Backends ignore it; only the trust report, `clever checks` and the counting
+  build read it. -/
+  | trap (reason : TrapReason) (site : Nat)
   | block (label : String) (body : List Inst)
   | loop (label : String) (body : List Inst)
   /-- Condition true iff `cond ≠ 0`. -/
@@ -331,6 +346,8 @@ structure Module where
   datas   : List DataSeg := []
   /-- `none` straight out of Lower; `some t` after `legalize t`. -/
   target  : Option Target := none
+  /-- The trap sites (`Inst.trap _ site` indexes this table). -/
+  sites   : Array Site := #[]
   deriving Repr, BEq, Inhabited
 
 namespace Module
@@ -349,6 +366,21 @@ end Module
 target as skipped when the compiler fails with this text (SPEC-v1 §2 F6). -/
 def notInReference (what : String) : String :=
   s!"{what} is not supported by the reference wasm emitter (use clever wasm)"
+
+/-- Renumber the trap sites of `xs` by `f`. -/
+partial def mapSites (f : Nat → Nat) (xs : List Inst) : List Inst := xs.map fun i => match i with
+  | .trap r k => .trap r (f k)
+  | .block l b => .block l (mapSites f b)
+  | .loop l b => .loop l (mapSites f b)
+  | .ite c t e => .ite c (mapSites f t) (mapSites f e)
+  | i => i
+
+/-- The trap sites named in `xs`, in order. -/
+partial def siteIds (xs : List Inst) : List Nat := xs.flatMap fun i => match i with
+  | .trap _ k => [k]
+  | .block _ b | .loop _ b => siteIds b
+  | .ite _ t e => siteIds t ++ siteIds e
+  | _ => []
 
 /-- An expansion instruction (`Prim.expand?`) as the Flow instruction it stands for. -/
 def xinst : Prim.XInst → Inst

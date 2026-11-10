@@ -384,7 +384,7 @@ def tblSeg : DataSeg :=
 /-- Checked lookup into a data segment (`outOfBounds` trap). -/
 def tableLookup : Func := fn "table_lookup" [0] [.bv .w16]
   [mkLocal 0 "i" u32, mkLocal 1 "inb" bool_, mkLocal 2 "p" .ptr, mkLocal 3 "v" (.bv .w16)]
-  [.bin 1 .ult .w32 (lc 0) (i32 16), .ite (lc 1) [] [.trap .outOfBounds],
+  [.bin 1 .ult .w32 (lc 0) (i32 16), .ite (lc 1) [] [.trap .outOfBounds 0],
    .dataAddr 2 "tbl", .load 3 .w16 (atIx 2 (lc 0) 2), .ret [lc 3]]
 
 /-- A static (non-exported) helper with a name that needs mangling. -/
@@ -407,7 +407,7 @@ def mix : Func := fn "mix" [0, 1] [u64]
 def divmod2 : Func := fn "divmod2" [0, 1] [u64, u64]
   [mkLocal 0 "a" u64, mkLocal 1 "b" u64, mkLocal 2 "z" bool_, mkLocal 3 "q" u64,
    mkLocal 4 "r" u64]
-  [.bin 2 .eq .w64 (lc 1) (i64 0), .ite (lc 2) [.trap .divByZero] [],
+  [.bin 2 .eq .w64 (lc 1) (i64 0), .ite (lc 2) [.trap .divByZero 0] [],
    .bin 3 .udiv .w64 (lc 0) (lc 1), .bin 4 .urem .w64 (lc 0) (lc 1), .ret [lc 3, lc 4]]
 
 def useDivmod : Func := fn "use_divmod" [0, 1] [u64]
@@ -431,11 +431,11 @@ def shiftBytes : Func := fn "shift_bytes" [0] []
 def checkedAdd : Func := fn "checked_add" [0, 1] [u64]
   [mkLocal 0 "a" u64, mkLocal 1 "b" u64, mkLocal 2 "s" u64, mkLocal 3 "ov" bool_]
   [.bin 2 .add .w64 (lc 0) (lc 1), .bin 3 .ult .w64 (lc 2) (lc 0),
-   .ite (lc 3) [.trap .overflow] [], .ret [lc 2]]
+   .ite (lc 3) [.trap .overflow 0] [], .ret [lc 2]]
 
 def shlChecked : Func := fn "shl_checked" [0, 1] [u64]
   [mkLocal 0 "x" u64, mkLocal 1 "k" u64, mkLocal 2 "bad" bool_, mkLocal 3 "r" u64]
-  [.bin 2 .uge .w64 (lc 1) (i64 64), .ite (lc 2) [.trap .badShift] [],
+  [.bin 2 .uge .w64 (lc 1) (i64 64), .ite (lc 2) [.trap .badShift 0] [],
    .bin 3 .shl .w64 (lc 0) (lc 1), .ret [lc 3]]
 
 /-- Every path returns inside an `ite`; the printer must add a trailing trap. -/
@@ -443,7 +443,7 @@ def pick : Func := fn "pick" [0] [u64]
   [mkLocal 0 "x" u64, mkLocal 1 "c" bool_]
   [.bin 1 .ugt .w64 (lc 0) (i64 5), .ite (lc 1) [.ret [i64 1]] [.ret [i64 2]]]
 
-def alwaysTrap : Func := fn "always_trap" [] [u64] [] [.trap .unreachable]
+def alwaysTrap : Func := fn "always_trap" [] [u64] [] [.trap .unreachable 0]
 
 /-- 128-bit arithmetic: `rotl((a*b) / (b|1), 77)`. -/
 def u128Mix : Func := fn "u128_mix" [0, 1] [u128]
@@ -475,7 +475,7 @@ than 64 bits (`Flow.Addr`: they never execute, but must print as valid C): the f
 offsets wrap modulo 2^64 like `size_t` index arithmetic. -/
 def deadIndex : Func := fn "dead_index" [0] [u64]
   [mkLocal 0 "p" .ptr, mkLocal 1 "v" u64, mkLocal 2 "q" .ptr]
-  [.trap .outOfBounds,
+  [.trap .outOfBounds 0,
    .load 1 .w64 (atIx 0 (i64 (2 ^ 61)) 8),
    .store .w64 (atIx 0 (.imm .w128 (2 ^ 64 + 3)) 8 16) (lc 1),
    .addr 2 (atIx 0 (i64 (2 ^ 63)) 4),

@@ -76,7 +76,7 @@ def isErr : Except String α → Bool
 #guard isErr (emitWasm { target := some .c })
 #guard !isErr (emitWasm (wasmMod []))
 #guard isErr (emitWasm (wasmMod [mkFn "f" [(0, .bv .w8)] [] [] []]))          -- i8 local
-#guard isErr (emitWasm (wasmMod [mkFn "f" [] [.bv .w128] [] [.trap .unreachable]]))
+#guard isErr (emitWasm (wasmMod [mkFn "f" [] [.bv .w128] [] [.trap .unreachable 0]]))
 #guard isErr (emitWasm (wasmMod [mkFn "f" [] [] [] [.br "nowhere"]]))
 #guard isErr (emitWasm (wasmMod [mkFn "f" [] [i64t] [] [.ret []]]))
 #guard isErr (emitWasm (wasmMod [mkFn "f" [(0, i64t)] [i32t] [] [.ret [lo 0]]]))  -- type
@@ -217,10 +217,10 @@ def controlModule : Module := wasmMod [
   -- checked add: trap on overflow
   mkFn "addChecked" [(0, i64t), (1, i64t)] [i64t] [(2, i64t), (3, i32t)]
     [.bin 2 .add .w64 (lo 0) (lo 1), .bin 3 .ult .w64 (lo 2) (lo 0),
-     .ite (lo 3) [.trap .overflow] [], .ret [lo 2]],
+     .ite (lo 3) [.trap .overflow 0] [], .ret [lo 2]],
   -- unit function: falls off its end
   mkFn "nothing" [(0, i32t)] [] [] [.ite (lo 0) [.ret []] []],
-  mkFn "deadTail" [] [i32t] [] [.ret [c32 4], .trap .unreachable] ]
+  mkFn "deadTail" [] [i32t] [] [.ret [c32 4], .trap .unreachable 0] ]
 
 def controlCalls : List (String × List String) :=
   [("sumTo 0", ["0"]), ("sumTo 10", ["45"]), ("sumTo 100000", ["4999950000"]),

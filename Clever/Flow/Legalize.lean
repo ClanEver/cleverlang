@@ -235,7 +235,7 @@ where
       unless rs.length == ds.length do vfail s!"call of {callee}: result count"
       for (d, r) in ds.zip rs do
         unless (← dstTy d) == r do vfail s!"call of {callee}: result type"
-    | .trap _ => pure ()
+    | .trap .. => pure ()
     | .block l body => vInsts (l :: labels) body
     | .loop l body => vInsts (l :: labels) body
     | .ite c t el =>
@@ -917,7 +917,7 @@ partial def legInst (i : Inst) : LM Unit := do
     let args' ← args.mapM fun a => do pure (← rd a).flat
     let dsts' ← dsts.mapM fun d => do pure (← repOf d).flat
     emitL (.call kind dsts'.flatten callee args'.flatten)
-  | .trap r => emitL (.trap r)
+  | .trap r k => emitL (.trap r k)
   | .block l body =>
     let (_, b) ← collectL (body.forM legInst)
     emitL (.block l b)

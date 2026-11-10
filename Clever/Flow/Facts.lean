@@ -133,7 +133,7 @@ structure Elision where
 path)? -/
 partial def endsInTrapOrRet (xs : List Inst) : Bool :=
   match xs.getLast? with
-  | some (.trap _) | some (.ret _) => true
+  | some (.trap ..) | some (.ret _) => true
   | some (.ite _ t e) => endsInTrapOrRet t && endsInTrapOrRet e
   | _ => false
 

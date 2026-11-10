@@ -204,7 +204,7 @@ partial def execInst (m : Module) (fi : FInfo) (i : Inst) : FM Sig := do
       unless rs.length == ds.length do throw "result count"
       for (d, r) in ds.zip rs do setL fi d r
       pure .next
-  | .trap r => pure (.trap r)
+  | .trap r _ => pure (.trap r)
   | .block l b =>
     match ← execList m fi b with
     | .br l' => if l' == l then pure .next else pure (.br l')

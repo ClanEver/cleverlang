@@ -720,7 +720,7 @@ partial def emitInst : Inst → M Unit
     for (a, t) in args.zip c.params do emitOperand t a
     emitB Op.call; emitU c.idx
     for (d, t) in (dsts.zip c.results).reverse do setDst d t
-  | .trap _ => emitB Op.unreachable
+  | .trap .. => emitB Op.unreachable
   | .block l body => do
     beginBlock Op.block; withLabel (some l) (emitBody body); emitB Op.end_
   | .loop l body => do

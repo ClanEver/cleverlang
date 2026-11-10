@@ -567,7 +567,7 @@ private partial def cinst (e : CEnv) (labels : List String) : Inst → CM CInst
     for (d, t) in dsts.zip rts do
       expectTy e s!"result of `{callee}`" t (← defLocal e d)
     pure (mk dsts.toArray cargs.toArray)
-  | .trap r => pure (.trap r)
+  | .trap r _ => pure (.trap r)
   | .block l body => do
     newLabel e l
     pure (.block (← cbody e (l :: labels) body))

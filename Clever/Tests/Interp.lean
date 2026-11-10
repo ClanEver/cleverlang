@@ -122,7 +122,7 @@ def opMismatches : List String := Id.run do
 def fAddc : Func :=
   mkFn "addc" [0, 1] [.i64] [lc 0 .i64, lc 1 .i64, lc 2 .i64, lc 3 .i1]
     [.bin 2 .add .w64 (o 0) (o 1), .bin 3 .ult .w64 (o 2) (o 0),
-     .ite (o 3) [.trap .overflow] [], .ret [o 2]]
+     .ite (o 3) [.trap .overflow 0] [], .ret [o 2]]
 
 /-- `sum(n) = 0 + 1 + … + (n-1)` with a block/loop/brIf. -/
 def fSum : Func :=
@@ -323,8 +323,8 @@ def illFormed (f : Func) (fn : String := f.name) (args : List Val := []) : Strin
   expectHas "unknown local" (illFormed (mkFn "f" [] [] [] [.mov 3 (k64 0)])) "unknown local 3"
   expectHas "depth limit" (illFormed (mkFn "f" [] [] [] [.call .direct [] "f" []]))
     "call depth limit"
-  expect "trap reason" (illFormed (mkFn "f" [] [] [] [.trap .outOfBounds])) "trap: index out of bounds"
-  expect "unreachable" (illFormed (mkFn "f" [] [.i64] [] [.trap .unreachable, .ret [k64 1]]))
+  expect "trap reason" (illFormed (mkFn "f" [] [] [] [.trap .outOfBounds 0])) "trap: index out of bounds"
+  expect "unreachable" (illFormed (mkFn "f" [] [.i64] [] [.trap .unreachable 0, .ret [k64 1]]))
     "trap: unreachable"
   -- 128-bit: wraparound add, udiv by zero (SMT-LIB), shifts
   expect "i128 ops" (illFormed (mkFn "f" [] [.bv .w128, .bv .w128, .bv .w128, .i64]
@@ -394,7 +394,7 @@ def fIsz : Func :=
 def fAdd128 : Func :=
   mkFn "add128" [0, 1] [.bv .w128] [lc 0 (.bv .w128), lc 1 (.bv .w128), lc 2 (.bv .w128), lc 3 .i1]
     [.bin 2 .add .w128 (o 0) (o 1), .bin 3 .ult .w128 (o 2) (o 0),
-     .ite (o 3) [.trap .overflow] [], .ret [o 2]]
+     .ite (o 3) [.trap .overflow 0] [], .ret [o 2]]
 
 def fKeep : Func := mkFn "keep" [0, 1, 2] [] [lc 0 .ptr, lc 1 .ptr, lc 2 .ptr] []
 
@@ -415,7 +415,7 @@ def fAdd128W : Func :=
      .bin 7 .add .w64 (o 1) (o 3), .bin 8 .ult .w64 (o 7) (o 1),
      .bin 9 .add .w64 (o 7) (o 6), .bin 10 .ult .w64 (o 9) (o 7),
      .bin 11 .or .w32 (o 8) (o 10),
-     .ite (o 11) [.trap .overflow] [], .ret [o 4, o 9]]
+     .ite (o 11) [.trap .overflow 0] [], .ret [o 4, o 9]]
 
 def fTwistW : Func :=
   mkFn "twist" [0, 1] []

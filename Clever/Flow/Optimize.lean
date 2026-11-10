@@ -64,7 +64,7 @@ partial def rename (id : LocalId → LocalId) (label : String → String)
   | .br l => .br (label l)
   | .brIf c l => .brIf (op c) (label l)
   | .ret vs => .ret (vs.map op)
-  | .trap r => .trap r
+  | .trap r k => .trap r k
 
 partial def inlineReturns (ds : List LocalId) (exit : String) (xs : List Inst) : List Inst :=
   xs.flatMap fun i => match i with
@@ -86,6 +86,22 @@ structure InlineState where
   budget : Nat := 4000
   /-- Stack buffers of inlined callees, hoisted to the caller's prologue (`inlineAlways`). -/
   hoisted : List Inst := []
+  /-- The module's trap-site table, extended by every inlined copy (SPEC-v2 §8 F1). -/
+  sites : Array Site := #[]
+
+/-- Give the trap sites of an inlined copy of `callee`'s body new sites, each recording the
+callee in its inlining chain. -/
+def cloneSites (callee : String) (xs : List Inst) : StateM InlineState (List Inst) := do
+  let ids := (siteIds xs).eraseDups
+  if ids.isEmpty then return xs
+  let st ← get
+  let base := st.sites.size
+  let fresh := ids.map fun k =>
+    let s := st.sites[k]?.getD {}
+    { s with inlinedAt := s.inlinedAt ++ [callee] }
+  set { st with sites := st.sites ++ fresh.toArray }
+  let tbl : Std.HashMap Nat Nat := (ids.zipIdx).foldl (fun m (k, j) => m.insert k (base + j)) {}
+  return mapSites (fun k => tbl.getD k k) xs
 
 /-- Replace every `alloca` of an inlined body by a `memset` of the same bytes and collect the
 allocations, which move to the caller's prologue. An `alloca` is zero-filled where it
@@ -126,6 +142,7 @@ partial def inlineAlways (m : Module) (depth : Nat) (xs : List Inst) :
           set ({ st with locals := locals ++ newLocals, next := base + f.nextLocalId } : InlineState)
           let exit := s!"inl_{base}_exit"
           let body := rename (base + ·) (fun l => s!"inl_{base}_{l}") f.body
+          let body ← cloneSites name body
           let (body, hs) := hoistAllocas (inlineReturns ds exit body)
           modify fun s => { s with hoisted := s.hoisted ++ hs }
           let init := (f.params.zip args).map fun (p, a) => Inst.mov (base + p) a
@@ -154,9 +171,11 @@ partial def inlineBody (m : Module) (depth : Nat) (xs : List Inst) :
           let newLocals := f.locals.map fun l => { l with id := base + l.id }
           let locals := st.locals.map fun l =>
             if ds.contains l.id then { l with mutable := true } else l
-          set ({ locals := locals ++ newLocals, next := base + f.nextLocalId, budget := st.budget - cost f.body } : InlineState)
+          set ({ st with locals := locals ++ newLocals, next := base + f.nextLocalId,
+                         budget := st.budget - cost f.body } : InlineState)
           let exit := s!"opt_inline_{base}_exit"
           let body := rename (base + ·) (fun l => s!"opt_inline_{base}_{l}") f.body
+          let body ← cloneSites name body
           let body := inlineReturns ds exit body
           let init := (f.params.zip args).map fun (p, a) => Inst.mov (base + p) a
           let body ← inlineBody m (depth - 1) body
@@ -209,6 +228,7 @@ partial def inlineScalarBody (look : String → Option Func) (limit : Nat) (xs :
             set ({ st with locals := st.locals ++ newLocals, next := base + f.nextLocalId,
                            budget := st.budget - cost body } : InlineState)
             let body := rename (base + ·) (fun l => s!"opt_scalar_{base}_{l}") body
+            let body ← cloneSites name body
             let shift : Operand → Operand := fun | .local n => .local (base + n) | o => o
             let init := (f.params.zip args).map fun (p, a) => Inst.mov (base + p) a
             let fin := (ds.zip vs).map fun (d, v) => Inst.mov d (shift v)
@@ -235,18 +255,18 @@ def scalarLimit : Nat := 48
 /-- Flatten `name` callee first (memoized in the state). Recursive cycles are cut: a
 function under construction is never inlined into itself or its callees. -/
 partial def flattenFunc (m : Module) (visiting : List String) (name : String) :
-    StateM (Std.HashMap String Func) Unit := do
-  if (← get).contains name || visiting.contains name then return
+    StateM (Std.HashMap String Func × Array Site) Unit := do
+  if (← get).1.contains name || visiting.contains name then return
   let some f := m.findFunc? name | return
   for c in (directCallees f.body).eraseDups do flattenFunc m (name :: visiting) c
-  let done ← get
+  let (done, sites) ← get
   let (body, st) := (inlineScalarBody done.get? scalarLimit f.body).run
-    ⟨f.locals, f.nextLocalId, 2000, []⟩
-  modify (·.insert name { f with body, locals := st.locals })
+    { locals := f.locals, next := f.nextLocalId, budget := 2000, sites }
+  set (done.insert name { f with body, locals := st.locals }, st.sites)
 
 def inlineScalars (m : Module) : Module :=
-  let done := ((m.funcs.forM fun f => flattenFunc m [] f.name).run {}).2
-  { m with funcs := m.funcs.map fun f => (done.get? f.name).getD f }
+  let (done, sites) := ((m.funcs.forM fun f => flattenFunc m [] f.name).run ({}, m.sites)).2
+  { m with funcs := m.funcs.map (fun f => (done.get? f.name).getD f), sites }
 
 structure Range where
   lo : Nat := 0
@@ -510,7 +530,7 @@ partial def foldBody (f : Func) (xs : List Inst) : StateM Facts (List Inst) := d
       if let .imm _ n := c then
         -- a guard whose condition is known false is a removed check: log it (§6.4, §12)
         if n == 0 then
-          if let ([.trap r], []) := (t, e) then
+          if let ([.trap r _], []) := (t, e) then
             let just := match c0 with
               | .local id => (s.why.get? id).getD "range"
               | _ => "range"
@@ -756,9 +776,9 @@ def specArm (armCond : Operand) (xs : List Inst) :
       | .ite g t e => .ite (sub g) t e
       | i => i
     match i with
-    | .ite g [.trap r] [] =>
+    | .ite g [.trap r k] [] =>
       let gc ← freshConv (.bv .w1) "ifc_guard"
-      out := out.push (.bin gc .and .w1 armCond g) |>.push (.ite (.local gc) [.trap r] [])
+      out := out.push (.bin gc .and .w1 armCond g) |>.push (.ite (.local gc) [.trap r k] [])
     | _ =>
       unless speculatable i do return none
       let some d := dstOf? i | return none
@@ -781,7 +801,7 @@ partial def ifConvertBody (xs : List Inst) : StateM ConvSt (List Inst) := do
       let e ← ifConvertBody e
       let keep := Inst.ite c t e
       let guardOnly := match t, e with
-        | [.trap _], [] => true
+        | [.trap ..], [] => true
         | _, _ => false
       if guardOnly || cost t > ifConvertLimit || cost e > ifConvertLimit then
         out := out.push keep; continue
@@ -815,28 +835,35 @@ def foldFunc (facts : Facts) (f : Func) : Func × List Elision :=
   let (body, st) := (foldBody f f.body).run facts
   ({ f with body }, st.log.toList.map fun (r, by_) => { func := f.name, reason := r, by_ })
 
-def optimizeFunc (m : Module) (wasm : Bool) (f : Func) : Func × List Elision := Id.run do
+def optimizeFunc (m : Module) (wasm : Bool) (sites : Array Site) (f : Func) :
+    (Func × List Elision) × Array Site := Id.run do
   let facts : Facts := { boolSelect := wasm }
   -- `inline fun`s and `requires` wrappers first, so that everything below sees their bodies
-  let (body, st) := (inlineAlways m 64 f.body).run { locals := f.locals, next := f.nextLocalId }
+  let (body, st) := (inlineAlways m 64 f.body).run
+    { locals := f.locals, next := f.nextLocalId, sites }
   let f := { f with body := st.hoisted ++ body, locals := st.locals }
-  let (body, st) := (inlineBody m 2 f.body).run ⟨f.locals, f.nextLocalId, 4000, []⟩
+  let (body, st) := (inlineBody m 2 f.body).run
+    { locals := f.locals, next := f.nextLocalId, budget := 4000, sites := st.sites }
+  let sites := st.sites
   let f := { f with body, locals := st.locals }
   let (f, l1) := foldFunc facts f
   let f := promote (prune f)
   let (f, l2) := foldFunc facts f
   let f := prune f
-  if !wasm then return (f, l1 ++ l2)
+  if !wasm then return ((f, l1 ++ l2), sites)
   let f := ifConvert f
   let (f, l3) := foldFunc facts f
-  return (prune f, l1 ++ l2 ++ l3)
+  return ((prune f, l1 ++ l2 ++ l3), sites)
 
 /-- `optimize` with the elision log (SPEC-v1 §12): every trap site the optimizer removed,
 with the function it was in and the justification. -/
 def optimizeWithLog (m : Module) (wasm : Bool := false) : Except String (Module × List Elision) := do
   let m := if wasm then inlineScalars m else m
-  let rs := m.funcs.map (optimizeFunc m wasm)
-  let m := { m with funcs := rs.map (·.1) }
+  let (rs, sites) := m.funcs.foldl (fun (rs, sites) f =>
+    let (r, sites) := optimizeFunc m wasm sites f
+    (rs.push r, sites)) ((#[] : Array (Func × List Elision)), m.sites)
+  let rs := rs.toList
+  let m := { m with funcs := rs.map (·.1), sites }
   Legalize.validate none m
   return (m, rs.flatMap (·.2))
 
@@ -855,7 +882,7 @@ def cleanup (m : Module) : Except String Module := do
 
 /-- Number of `trap` instructions left in a function, by reason (SPEC-v1 §12). -/
 partial def trapSites (xs : List Inst) : List TrapReason := xs.flatMap fun i => match i with
-  | .trap r => [r]
+  | .trap r _ => [r]
   | .block _ b | .loop _ b => trapSites b
   | .ite _ t e => trapSites t ++ trapSites e
   | _ => []

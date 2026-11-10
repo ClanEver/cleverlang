@@ -144,6 +144,11 @@ structure St where
   notUsed  : Array (String × String) := #[]
   /-- Thunks of the `par for` loops of this function (`Flow/ParThunk.lean`). -/
   thunks   : Array Func := #[]
+  /-- Trap sites created so far (SPEC-v2 §8 F1), numbered from 0 within this function and
+  its thunks; `lowerProgramWith` renumbers them into `Module.sites`. -/
+  sites    : Array Site := #[]
+  /-- Position and text of the statement or expression whose checks are being emitted. -/
+  here     : Pos × String := ({}, "")
 
 abbrev M := ReaderT Ctx (StateT St (Except String))
 
@@ -214,7 +219,26 @@ def bin (op : BinOp) (w : W) (a b : Operand) (name : String := "t") : M Operand 
   emit (.bin d op w a b)
   pure (.local d)
 
-def trapIf (c : Operand) (r : TrapReason) : M Unit := emit (.ite c [.trap r] [])
+/-- A fresh trap site for a check with reason `r` at the current position (`St.here`). -/
+def newSite (r : TrapReason) : M Nat := do
+  let s ← get
+  set { s with sites := s.sites.push { pos := s.here.1, text := s.here.2, reason := r } }
+  pure s.sites.size
+
+/-- `trap r` with a fresh site. -/
+def trapNow (r : TrapReason) : M Unit := do emit (.trap r (← newSite r))
+
+def trapIf (c : Operand) (r : TrapReason) : M Unit := do
+  emit (.ite c [.trap r (← newSite r)] [])
+
+/-- Run `k` with `here` set to `(pos, text)` (when `pos` is a real position). -/
+def atSite {α : Type} (pos : Pos) (text : String) (k : M α) : M α := do
+  if pos.isNone then return (← k)
+  let saved := (← get).here
+  modify fun s => { s with here := (pos, text) }
+  let r ← k
+  modify fun s => { s with here := saved }
+  pure r
 
 def sizeOf (t : Ty) : M Nat := do pure (Core.Ty.sizeOf (← read).env t)
 def alignOf (t : Ty) : M Nat := do pure (max 1 (Core.Ty.alignOf (← read).env t))
@@ -441,6 +465,57 @@ partial def hasLoad : Core.Expr → Bool
   | _ => false
 end
 
+mutual
+/-- Source-like text of a Core expression, for trap sites (`clever checks`). Bounded: deep
+subterms are elided as `..`. -/
+partial def exprText (d : Nat) (e : Core.Expr) : String :=
+  if d == 0 then ".." else
+  match e with
+  | .lit _ n => toString n
+  | .boolLit _ b => toString b
+  | .unit _ => "()"
+  | .var _ n _ | .const _ n => n
+  | .unary _ op a => (if op == .bnot then "~" else "!") ++ exprText (d - 1) a
+  | .binary _ _ op l r =>
+    let side (x : Core.Expr) : String := match x with
+      | .binary .. => s!"({exprText (d - 1) x})"
+      | _ => exprText (d - 1) x
+    s!"{side l} {op.toString} {side r}"
+  | .cast _ _ a => exprText (d - 1) a
+  | .intrinsic _ op as => s!"{op.name}({", ".intercalate (as.map (exprText (d - 1)))})"
+  | .call _ _ f as => s!"{f}({", ".intercalate (as.map (argText (d - 1)))})"
+  | .field _ r _ n _ => s!"{exprText (d - 1) r}.{n}"
+  | .index _ _ a i _ => s!"{exprText (d - 1) a}[{exprText (d - 1) i}]"
+  | .ofPlace _ p => placeText (d - 1) p
+  | .sliceOp _ _ op ps as _ =>
+    let p := match ps with
+      | p :: _ => placeText (d - 1) p
+      | [] => ""
+    let nm := match op with
+      | .len => "len" | .load .. => "load" | .store .. => "store" | .copyFrom => "copyFrom"
+      | .fill => "fill" | .vload .. => "vload" | .vstore .. => "vstore" | _ => "disjoint"
+    if nm == "len" then s!"{p}.len"
+    else s!"{p}.{nm}({", ".intercalate (as.map (exprText (d - 1)))})"
+  | .ite _ c _ _ => s!"if ({exprText (d - 1) c}) .."
+  | .block _ _ r => "{ .. " ++ exprText (d - 1) r ++ " }"
+  | .unreachable _ => "unreachable"
+  | _ => ".."
+
+partial def placeText (d : Nat) (p : Core.Place) : String :=
+  if d == 0 then ".." else
+  match p with
+  | .var _ n _ | .const _ n => n
+  | .index _ _ b i _ => s!"{placeText (d - 1) b}[{exprText (d - 1) i}]"
+  | .field _ b _ n _ => s!"{placeText (d - 1) b}.{n}"
+  | .sub _ _ b o n _ => s!"{placeText (d - 1) b}.sub({exprText (d - 1) o}, {exprText (d - 1) n})"
+
+partial def argText (d : Nat) : Core.CallArg → String
+  | .val e => exprText d e
+  | .ref p => "&" ++ placeText d p
+  | .refMut p => "&mut " ++ placeText d p
+  | .refTemp e => "&" ++ exprText d e
+end
+
 /-- How a call of `f` is emitted. A function with `requires` clauses is called through its
 checking wrapper, which is a Flow function even for an `extern` (v1 §6.3). -/
 def callKind (f : Core.Func) : CallKind :=
@@ -543,7 +618,7 @@ partial def scalar (e : Core.Expr) : M (Option Operand) := do
     let d ← fresh (.bv w)
     emit (.not d w v)
     pure (some (.local d))
-  | .binary _ _ op l r => binary op l r
+  | .binary _ pos op l r => atSite pos (exprText 4 e) (binary op l r)
   | .cast t k a =>
     let v ← need (← scalar a)
     let tw ← wOfTy t
@@ -570,12 +645,12 @@ partial def scalar (e : Core.Expr) : M (Option Operand) := do
     | .rotl, [x, k] => some <$> bin .rotl tw x k
     | .rotr, [x, k] => some <$> bin .rotr tw x k
     | _, _ => fail s!"intrinsic {op.name}: wrong number of arguments"
-  | .call t _ callee args => callE t callee args none
+  | .call t pos callee args => atSite pos (exprText 4 e) (callE t callee args none)
   | .field t recv rname _ idx =>
     let a ← aggPtr recv
     loadTy t (addOffset a (← fieldOff rname idx))
-  | .index t _ arr idx chk =>
-    let a ← elemAddr arr idx chk
+  | .index t pos arr idx chk =>
+    let a ← atSite pos (exprText 4 e) (elemAddr arr idx chk)
     loadTy t a
   | .ite t c th el =>
     let cv ← need (← scalar c)
@@ -594,7 +669,7 @@ partial def scalar (e : Core.Expr) : M (Option Operand) := do
     ss.forM stmt
     scalar r
   | .unreachable t =>
-    emit (.trap .unreachable)
+    trapNow .unreachable
     dummy t
   | .record .. | .arrayLit .. | .arrayRepeat .. =>
     fail "aggregate expression in scalar position"
@@ -610,7 +685,7 @@ partial def scalar (e : Core.Expr) : M (Option Operand) := do
     | .mem a => loadTy t a
     | .val o => pure o
     | .slot id _ => pure (some (.local id))
-  | .sliceOp _ _ op places args chk => sliceOp op places args chk
+  | .sliceOp _ pos op places args chk => atSite pos (exprText 4 e) (sliceOp op places args chk)
 
 /-- Apply a primitive: one fresh temp per result. -/
 partial def primE (p : Prim) (args : List Core.Expr) : M (List Operand) := do
@@ -643,7 +718,7 @@ partial def multi (e : Core.Expr) : M (List Operand) := do
       ss.forM stmt
       multi r
     | .unreachable _ =>
-      emit (.trap .unreachable)
+      trapNow .unreachable
       (← ts.mapM dummy).mapM need
     | _ => fail "unsupported tuple-typed expression"
   | _ => do pure (← scalar e).toList
@@ -666,7 +741,7 @@ partial def callMulti (ts : List Ty) (callee : String) (args : List Core.CallArg
 expressions happen here, root first. -/
 partial def slicePlace (p : Core.Place) : M (Addr × Operand) := do
   match p with
-  | .sub _ _ base off n chk =>
+  | .sub _ pos base off n chk => atSite pos (placeText 4 p) do
     let (a, len) ← slicePlace base
     let some et := base.elemTy? | fail s!"`sub` of a non-slice of type {base.ty}"
     let o ← need (← scalar off)
@@ -926,7 +1001,7 @@ partial def aggPtr (e : Core.Expr) : M Addr := do
     ss.forM stmt
     aggPtr r
   | .unreachable t =>
-    emit (.trap .unreachable)
+    trapNow .unreachable
     pure { base := ← allocaTy t "dead" }
   | _ => aggCopy e
 
@@ -966,7 +1041,7 @@ partial def aggInto (e : Core.Expr) (dst : Addr) (isFresh : Bool) : M Unit := do
   | .block _ ss r =>
     ss.forM stmt
     aggInto r dst isFresh
-  | .unreachable _ => emit (.trap .unreachable)
+  | .unreachable _ => trapNow .unreachable
   | _ => fail "scalar expression in aggregate position"
 
 partial def elemInto (e : Core.Expr) (a : Addr) (isFresh : Bool) : M Unit := do
@@ -1110,7 +1185,7 @@ partial def placeLoc (p : Core.Place) : M Loc := do
   | .const t n =>
     if t.isAggregate then pure (.mem { base := ← dataPtr n })
     else pure (.val (← constOperand n))
-  | .index _ _ base idx chk =>
+  | .index _ pos base idx chk => atSite pos (placeText 4 p) do
     if let .slice et := base.ty then
       -- an element of a slice: the length is a run-time value
       let (a, len) ← slicePlace base
@@ -1165,7 +1240,19 @@ partial def retE (v : Core.Expr) : M Unit := do
       emit (.ret [])
     else emit (.ret (← multi v))
 
+/-- A statement; its checks get the statement's position unless an expression inside gives
+a more precise one. -/
 partial def stmt (s : Core.Stmt) : M Unit := do
+  let text := match s with
+    | .let _ n _ m e => s!"{if m then "var" else "val"} {n} = {exprText 3 e}"
+    | .assign _ p v => s!"{placeText 3 p} = {exprText 3 v}"
+    | .ret _ v => s!"return {exprText 3 v}"
+    | .expr _ e => exprText 3 e
+    | .forRange _ v _ lo hi _ => s!"for ({v} in {exprText 3 lo} until {exprText 3 hi})"
+    | _ => ""
+  atSite s.pos text (stmt1 s)
+
+partial def stmt1 (s : Core.Stmt) : M Unit := do
   match s with
   | .let _ name ty mutable init =>
     if ty.isUnit then
@@ -1324,7 +1411,7 @@ structure Notes where
   deriving Repr, Inhabited
 
 def lowerFunc (ctx : Ctx) (f : Core.Func) (name : String) (part : Part) (exported : Bool) :
-    Except String (Func × Notes × List Func) := do
+    Except String (Func × Notes × List Func × Array Site) := do
   let sret := f.ret.isAggregate
   -- the sret pointer, if any, is the first local allocated (id 0)
   let ctx := { ctx with sret := if sret then some (.local 0) else none, fname := name }
@@ -1369,8 +1456,9 @@ def lowerFunc (ctx : Ctx) (f : Core.Func) (name : String) (part : Part) (exporte
       retE b
     | .wrapper target kind =>
       for r in f.requires do
-        let c ← negated r.clause
-        trapIf c .contract
+        atSite (if r.pos.isNone then f.pos else r.pos) s!"requires {r.text}" do
+          let c ← negated r.clause
+          trapIf c .contract
       let rs ← (resultVTys f.ret).mapM fun t => fresh t "ret"
       emit (.call kind (if sret then [] else rs) target (ps.toList.map Operand.local))
       emit (.ret (if sret then [] else rs.map Operand.local))
@@ -1389,7 +1477,7 @@ def lowerFunc (ctx : Ctx) (f : Core.Func) (name : String) (part : Part) (exporte
     inline_ := f.isInline || (part matches .wrapper ..)
     hw := f.hw
     sret }, { assumed := st.assumed.toList.map (name, ·), notUsed := st.notUsed.toList },
-    st.thunks.toList)
+    st.thunks.toList, st.sites)
 
 /-- An `extern` function. An aggregate result uses the same hidden first `ptr` parameter as
 `Func.sret` (the `Import` record has no flag for it; see `notes/lower.md`). -/
@@ -1459,31 +1547,38 @@ def lowerProgramWith (p : Core.Program) (unroll : Bool := false) (unrollInnermos
     funcs := p.funcs.foldl (fun m f => m.insert f.name f) {}
     consts := p.consts.foldl (fun m c => m.insert c.name c) {} }
   let mut fs : Array (Func × Notes) := #[]
-  -- a function, then the thunks of its `par for` loops
-  let add (fs : Array (Func × Notes)) (r : Func × Notes × List Func) : Array (Func × Notes) :=
-    fs.push (r.1, r.2.1) ++ (r.2.2.map fun t => (t, ({} : Notes))).toArray
+  let mut sites : Array Site := #[]
+  -- a function, then the thunks of its `par for` loops; their trap sites are renumbered
+  -- into the module's table
+  let add (fs : Array (Func × Notes)) (sites : Array Site)
+      (r : Func × Notes × List Func × Array Site) : Array (Func × Notes) × Array Site :=
+    let base := sites.size
+    let sh (g : Func) : Func := { g with body := mapSites (base + ·) g.body }
+    (fs.push (sh r.1, r.2.1) ++ (r.2.2.1.map fun t => (sh t, ({} : Notes))).toArray,
+     sites ++ r.2.2.2)
   let mut imps : Array Import := #[]
   for f in p.funcs do
     if f.isExtern then
       imps := imps.push (lowerImport f)
       -- an extern with `requires` is called through a wrapper that checks them
       unless f.requires.isEmpty do
-        fs := add fs (← lowerFunc ctx f (callTarget f) (.wrapper f.name .extern) false)
+        (fs, sites) := add fs sites (← lowerFunc ctx f (callTarget f) (.wrapper f.name .extern) false)
     else match f.body with
       | some b =>
-        if f.requires.isEmpty then fs := add fs (← lowerFunc ctx f f.name (.body b) f.isExport)
+        if f.requires.isEmpty then
+          (fs, sites) := add fs sites (← lowerFunc ctx f f.name (.body b) f.isExport)
         else
           -- v1 §6.3: `f` checks the clauses and calls `f$impl`, the body; `f` keeps the
           -- export name
           let impl := Core.implName f.name
           if (p.findFunc? impl).isSome then
             throw s!"Lower: function name `{impl}` is reserved for the body of `{f.name}`"
-          fs := add fs (← lowerFunc ctx f f.name (.wrapper impl .direct) f.isExport)
-          fs := add fs (← lowerFunc ctx f impl (.body b) false)
+          (fs, sites) := add fs sites (← lowerFunc ctx f f.name (.wrapper impl .direct) f.isExport)
+          (fs, sites) := add fs sites (← lowerFunc ctx f impl (.body b) false)
       | none => throw s!"Lower: function `{f.name}` has no body"
   let datas := p.consts.filterMap fun c =>
     if c.ty.isAggregate then some (constSeg env c) else none
-  pure ({ funcs := fs.map (·.1) |>.toList, imports := imps.toList, datas },
+  pure ({ funcs := fs.map (·.1) |>.toList, imports := imps.toList, datas, sites },
         { assumed := fs.toList.flatMap (·.2.assumed)
           notUsed := (fs.toList.flatMap (·.2.notUsed)).eraseDups })
 

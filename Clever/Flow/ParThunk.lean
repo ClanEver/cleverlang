@@ -51,7 +51,7 @@ partial def localsOf (xs : List Inst) : List LocalId := xs.flatMap fun i =>
   | .ite c t e => op c ++ localsOf t ++ localsOf e
   | .brIf c _ => op c
   | .ret vs => vs.flatMap op
-  | .br _ | .trap _ => []
+  | .br _ | .trap .. => []
 
 /-- The locals an instruction list writes. -/
 partial def writesOf (xs : List Inst) : List LocalId := xs.flatMap fun i =>
@@ -95,7 +95,7 @@ partial def rename (id : LocalId → LocalId) (xs : List Inst) : List Inst := xs
   | .br l => .br l
   | .brIf c l => .brIf (op c) l
   | .ret vs => .ret (vs.map op)
-  | .trap r => .trap r
+  | .trap r k => .trap r k
 
 /-- Bytes a capture of type `t` takes in the context block: a multiple of 8, so every slot
 is 8-byte aligned (accesses need no alignment anyway). A pointer is one 8-byte slot. -/

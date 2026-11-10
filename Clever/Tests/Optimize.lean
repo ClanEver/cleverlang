@@ -115,10 +115,10 @@ private def wasmStepTests : IO Unit := do
   let some arm := opt.findFunc? "arm" | throw (IO.userError "arm missing")
   check (!hasCall arm.body) "scalar helpers were not flattened"
   check ((opt.findFunc? "chain").any fun f => !hasCall f.body) "nested helpers were not flattened"
-  check ((ites arm.body).all fun (t, e) => (t matches [.trap _]) && e.isEmpty)
+  check ((ites arm.body).all fun (t, e) => (t matches [.trap ..]) && e.isEmpty)
     "if-conversion left a branch that is not a trap guard"
   let some divs := opt.findFunc? "divs" | throw (IO.userError "divs missing")
-  check ((ites divs.body).any fun (t, _) => !(t matches [.trap _]))
+  check ((ites divs.body).any fun (t, _) => !(t matches [.trap ..]))
     "a division arm was speculated"
   let edge := [0, 1, 2, 2^32, 2^63, 2^64 - 2^32, 2^64 - 2, 2^64 - 1]
   for f in ["arm", "divs", "chain"] do

@@ -539,7 +539,7 @@ partial def inst (mc : MCtx) (fc : FCtx) (ind : String) (encl : List String) : I
       for (d, k) in ds.zipIdx do
         emit s!"{ind}  {d} = clv_r.r{k};"
       emit s!"{ind}}"
-  | .trap r => emit s!"{ind}__builtin_trap(); /* {r} */"
+  | .trap r _ => emit s!"{ind}__builtin_trap(); /* {r} */"
   | .block lab body => do
     let some cl := fc.labels.get? lab
       | fail s!"C backend: internal error (label {lab})"
@@ -636,14 +636,14 @@ partial def usesDefs : List Inst → List LocalId × List LocalId
                       (opLocals c ++ r1 ++ r2, w1 ++ w2)
       | .brIf c _ => (opLocals c, [])
       | .ret vs => (vs.flatMap opLocals, [])
-      | .trap _ | .br _ => ([], [])
+      | .trap .. | .br _ => ([], [])
     (r' ++ r, w' ++ w)
 
 /-- May control fall off the end of this instruction list? (Conservative: `true` unless the
 last instruction is `ret` / `trap` / `br`.) -/
 def mayFallOff (is : List Inst) : Bool :=
   match is.getLast? with
-  | some (.ret _) | some (.trap _) | some (.br _) => false
+  | some (.ret _) | some (.trap ..) | some (.br _) => false
   | _ => true
 
 /-- C prototype of a function. -/
