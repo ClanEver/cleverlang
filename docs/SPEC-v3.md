@@ -24,7 +24,8 @@ Contents: [0 Scope, ground rules, waves](#0-scope-ground-rules-waves) ·
 [12 quantus](#12-quantus-acceptance-stream) ·
 [13 Acceptance and order of work](#13-acceptance-and-order-of-work) ·
 [14 Not in v3](#14-not-in-v3) · [15 Amendments](#15-amendments) ·
-[Appendix A Decisions](#appendix-a-decisions) · [Appendix B Open risks](#appendix-b-open-risks)
+[Appendix A Decisions](#appendix-a-decisions) · [Appendix B Open risks](#appendix-b-open-risks) ·
+[Appendix C Review log](#appendix-c-review-log)
 
 ---
 
@@ -36,15 +37,24 @@ On `main`: v0 (scalars, arrays, records, total non-recursive functions, borrows,
 v1 (slices, tuples, carries, contracts, vectors, hardware intrinsics, secret data, CPU
 `par for`, `clever test / spec-mutate / equiv / prove / trust`) and v2 (proof-based check
 elimination, signed integers, `module`/`instance`/`const fun`, range views and record
-slices, `while`/`break`, scheduling and `lanes for`, `clever profile`/`checks`). Being
-landed by the kickoff stream `metal` (branch `work/metal`): `par(gpu) for` with
-`clever metal`, an MSL printer (`Clever/Backend/Metal.lean`), `Clever/Flow/GpuKernel.lean`
-and `runtime/clever_metal.m`, as described in that branch's SPEC-v1 §10.5. §5 builds on it.
+slices, `while`/`break`, scheduling and `lanes for`, `clever profile`/`checks`), and the
+Metal kickoff: `par(gpu) for` with `clever metal`, an MSL printer
+(`Clever/Backend/Metal.lean`), `Clever/Flow/GpuKernel.lean`, `Clever/Cli/Metal.lean`,
+`runtime/clever_metal.m` and `tests/metal/run.sh`, as described in SPEC-v1 §10.5 on
+`main`. §5 builds on it.
+
+Also on `main`, and kept dormant: a WGSL stub (`Clever/Backend/WGSL.lean`, which fails
+with "not implemented"), `Target.wgsl` (the 32-bit-limb legalization target in
+`Clever/Flow/IR.lean` and `LegalizeLimb.lean`) and the `clever wgsl` command. No v3 stream
+extends the stub; §11.1 renames the target and §5.8 says what happens to the command.
+Textual `import "file.clv"` (10 uses) and `clever expand F` (which inlines those imports)
+also exist; §8.1 says how they migrate.
 
 What does not exist, and what v3 adds: heap memory of any kind, sum types, `Option` and
-`Result`, type parameters, traits, closures, recursion, effects, capabilities, multi-file
-programs and packages, a canonical formatter, an LSP server, script mode, a JS target,
-Clever's own kernel, concurrency, and every tool that depends on those.
+`Result`, type parameters, traits, closures, recursion, effects, capabilities, packages
+(multi-file programs exist only through textual imports), a canonical formatter, an LSP
+server, script mode, a JS target, Clever's own kernel, concurrency, and every tool that
+depends on those.
 
 ### 0.2 Feature completeness: DESIGN.md coverage
 
@@ -115,23 +125,31 @@ measurement hygiene; hardware-intrinsic functions are opaque. In addition:
    the harness counts as a skip. What it compiles today must keep compiling and passing.
    The wasm-direct rows of this file's tables say "skip".
 3. **Metal is the only GPU target built in v3** (user decision, §5). No wgpu, no WGSL, no
-   CUDA code is written in this round; §5.8 specifies them as later targets.
+   CUDA code is written in this round; §5.8 specifies them as later targets. The existing
+   WGSL stub stays dormant (§0.1, §5.8).
 4. **Elaboration stays local.** Every construct elaborates in one pass over its own syntax
    plus table lookups keyed by names or type heads (DESIGN §9.2). No backtracking, no
    unification across statements, no instance search. Each section states its inference
    rule; anything that needs more is an error that asks for an annotation.
 5. **Generated code is printable.** Every desugaring (derive, templates, smart casts,
    defaults, state passing, coroutines) produces ordinary Core that `clever core F.clv`
-   prints and `clever expand F.clv` prints as surface Clever. A reviewer can always read
-   what runs.
+   prints and `clever expand --sugar F.clv` prints as surface Clever (plain
+   `clever expand F` keeps its current meaning, textual import expansion, until §8.1 PK1).
+   A reviewer can always read what runs.
 6. **Logic stays consistent.** No construct lets the logic fragment call the program
-   fragment (§4.1), and no construct adds a Lean `axiom` to an emitted model except the
-   `extern.*` axioms of §4.7, which the trust report lists as assumed and
-   `tools/proof_audit.lean` allows by name only.
+   fragment (§4.2), and no construct adds a Lean `axiom` to an emitted model except the
+   guarded `extern.*` axioms of §4.7 for externs without a satisfiability proof. The trust
+   report lists each as assumed, `tools/proof_audit.lean` allows them by name only, and
+   every law whose proof depends on one is reported `proven (assuming extern.f.ensures_k)`,
+   never plain `proven` (§4.7, §6.1).
 7. **New trap reasons** (foundation F4): `unwrap` (rendered `unwrapped an empty value`),
    `outOfMemory` (`out of memory`), `stackOverflow` (`stack overflow`), `recMeasure`
-   (`recursion measure did not decrease`). Like every trap, they are observable on C and
-   wasm only as "trapped".
+   (`recursion measure did not decrease`), `boundary` (`invalid value at a boundary`: an
+   export argument or extern result that violates a type invariant, §1.2, §4.8). The
+   existing `TrapReason.measure` (`loop measure did not decrease`) stays for `while`
+   loops; `recMeasure` is separate because the rendered text, which expected files
+   compare, names recursion. Like every trap, they are observable on C and wasm only as
+   "trapped".
 
 ### 0.4 Consensus builds and the frozen direct wasm emitter
 
@@ -192,9 +210,13 @@ quantus: Q0–Q1 start with wave 1 (oracles, harness adapter), Q2 needs data+byt
 Hard dependencies (a stage may not land before): `bytes` stage B3 (`Map`) after `poly`
 stage P2; `bytes` B4 (yield accessors) after `poly` P4 (templates); `data` stage D4 (recursive
 enums) after `bytes` B1 (heap); `effects` stage E3 (`cap class`) after `data` D2 and
-`bytes` B2; `gpu` G3 (reductions) after `poly` P3 (traits with laws); `trust` T3 (Mono
-validation) after `poly` P2; `packages` PK3 after `trust` T4 (hashes); `concurrency`
-after `effects` E2 and `bytes` B2. Everything else runs in parallel.
+`bytes` B3 (its `MapStorage` model is a `Map<Bytes, Bytes>`); `gpu` G3 (reductions) after
+`poly` P3 (traits with laws); `trust` T3 (Mono validation) after `poly` P2; `packages` PK3
+after `trust` T4 (hashes); `concurrency` after `effects` E2 and `bytes` B2; `quantus` Q2
+after `bytes` B3 and either `poly` P5 (derived codecs) or Q1's hand-written codecs.
+Structural recursion (§3.7, poly) may land after P1 but its tests over recursive enums
+(§3.10) land after `data` D4; until then it is tested on measures only. Everything else
+runs in parallel.
 
 ### 0.7 Interfaces between the wave-1 streams
 
@@ -203,8 +225,8 @@ which the foundation (§0.8) lands as declarations before any stream fills them 
 
 | Interface | Provided by | Used before the provider lands by | Interim rule |
 |---|---|---|---|
-| `Option<T>`, `Result<T, E>` as Core types with fixed layout and Lean mapping | foundation F5 (`data`) | bytes (`get` returns `T?`), effects (`Storage.get`), poly (trait laws) | built-in generic enums, the only generic types before `poly` P2; after P2 they become ordinary `enum Option<T>` in `lib/std/prelude.clv` with the same layout, rendering and Lean mapping (no output change) |
-| Heap types and `Ty.isHeap` | foundation F2 (`bytes`) | data (enum fields of heap type), effects (cap models) | `isHeap` is total from F2 on; heap values are rejected by every construct that does not yet handle them with `not implemented yet: heap values in <construct>` |
+| `Option<T>`, `Result<T, E>` as Core types with fixed layout and Lean mapping | foundation F5 (`data`) | bytes (`get` returns `T?`), effects (`Storage.get`), poly (trait laws) | built-in generic enums, the only generic *enums* before `poly` P2 (`Buf<T>` is the builtin generic heap type, row 3); after P2 they become ordinary `enum Option<T>` in `lib/std/prelude.clv` with the same layout and rendering; the Lean printer keeps an explicit special case keyed by the names `std.Option`/`std.Result` that maps them to Lean `Option` and `Clever.Result` (no output change) |
+| Heap and affine types: `Ty.isHeap env`, `Ty.isAffine env` | foundation F2 (`bytes`; `isAffine` with `effects`) | data (enum fields of heap type), effects (cap models) | both take the type environment and are computed once per declaration (a record or `adt` is heap or affine by its declaration); total from F2 on; heap values are rejected by every construct that does not yet handle them with `not implemented yet: heap values in <construct>` |
 | Generic signatures | foundation F2 (`Ty.tvar`) | bytes (`Buf<T>`, `Map<K,V>` builtin methods), data (`Option<T>`) | builtin generic types and their methods are typed by the per-type tables in `Clever/Core/Builtins.lean` with `tvar`s instantiated by first-order matching (§3.3); user generics wait for `poly` |
 | Effect bits on `Core.Func` | foundation F2 (`effects`) | poly (template effects), bytes (`partial` comptime) | every function is `{abort}` until `effects` E1 infers the bits |
 | Templates | `poly` P4 | bytes (yield accessors), data (none) | bytes ships `Map.get` / `Map.set` first; `update { }` waits |
@@ -216,44 +238,78 @@ before landing.
 ### 0.8 Foundation (lands first)
 
 Owner: `data`. Each bullet is one commit; until a construct's owner fills it in, it compiles
-to `not implemented yet: <construct>`. Others start in their own new files (§0.9) until F1–F3
-are on `main`.
+to `not implemented yet: <construct>`. Others start in their own new files (§0.9) until
+F0–F3b are on `main`.
 
+- **F0. Monads out of the hot files.** Move the elaborator's state and monad (`ElabM`,
+  `St`, `FState`, `Local` and the helpers `bindLocal`, `throwAt`, …, today inside
+  `Clever/Core/Elab.lean`) into `Clever/Core/Elab/Monad.lean`, and Lower's monad `M` and
+  its helpers into `Clever/Flow/Lower/Monad.lean`. Pure moves, no behaviour change. This is
+  what lets the owner files of F3/F3b import the monads without importing `Elab.lean` or
+  `Lower.lean`.
 - **F1. Grammar** of the whole wave-1 surface (§1.1, §2.1, §3.1, §4.1 grammar blocks), parsed
   to new AST constructors in `Clever/Syntax/AST.lean`. New keywords: `enum`, `value`,
   `null`, `is`, `trait`, `impl`, `operator`, `partial`, `cap`, `arena`, `where`, `this`,
   `This`. Contextual: `models`, `by`, `once`, `pure`, `it`. New tokens: `?`, `?.`, `?:`,
   `!!`, `->`, `::` (unused, reserved), byte-string literals `b"…"` and `x"…"`, string
-  literals with templates.
-- **F2. Types.** `Core.Ty` gains `adt (name : String) (args : List Ty)`,
+  literals with templates. The lexer takes the **longest match**, and `?.` is one token
+  only when the two characters are adjacent, so `e?.f` is always a safe call (§1.2 says
+  what it means on a `Result`).
+- **F2. Types and Core nodes.** `Core.Ty` gains `adt (name : String) (args : List Ty)`,
   `buf (elem : Ty)`, `tvar (name : String)`, `fn (params : List Ty) (res : Ty)
-  (eff : Eff) (once : Bool)`, `cap (name : String)`; `Core.Func` gains
-  `eff : Eff := {abort}` with `structure Eff where partial suspend abort : Bool`. `Ty.isHeap`
-  (true for `buf`, recursive `adt`, `cap` with a heap model, and anything containing them).
-  `Core.Value` gains `variant`, `bytes`, `buf`, `str`, `map` for host I/O.
-- **F3. Elab extension hooks.** `Clever/Core/ElabExt.lean` declares
-  `structure ElabHooks` (one field per owner: `data`, `bytes`, `poly`, `effects`), each a
-  record of functions taking the core elaborator's `elabExpr`/`elabStmt` as arguments
-  (open recursion, so the owner files do not import `Elab.lean` and there is no import
-  cycle). `Elab.lean` dispatches every new AST constructor to exactly one hook. After F3 an
-  owner edits only its own `Clever/Core/Elab/<Owner>.lean`.
+  (eff : Eff) (once : Bool)`, `cap (name : String)`, and the existing
+  `record (name)` gains `args : List Ty` (existing records use `[]`; this is what types
+  `data Pair<A, B>`, `Decoded<This>` and `Buf<Pair<K, V>>`). `Core.Func` gains
+  `eff : Eff := {abort}` with `structure Eff where partial suspend abort : Bool`,
+  deriving `Repr, BEq, Hashable` like `Ty`. `Ty.isHeap (env : TypeEnv)` (true for `buf`,
+  recursive `adt`, `cap` with a heap model, and anything containing them) and
+  `Ty.isAffine (env : TypeEnv)` (true for every `cap`, every `Perm` token of §11.4, and
+  anything containing one: values that move like heap values but have **no** `share()`,
+  §2.3, §4.4), both computed once per declaration and
+  cached in `env`. `Core.Value` gains `variant`, `bytes`, `buf`, `str`, `map`, `f32`,
+  `f64` for host I/O. **Every wave-1 Core `Expr`/`Stmt` constructor lands here**:
+  `construct`, `tag`, `match`, `variantField` (§1.4), `bufOp` (§2.9), `traitCall`, `lam`
+  (§3.8), `parReduce` (§5.5), and the statement forms they need, each with an arm in every
+  existing pass that fails with `not implemented yet: <construct>`. `Core/Walk.lean`'s
+  `foldExpr` becomes total over all constructors, and the other walks (`Ownership`,
+  `Secrecy`, `ParOutline`, `Instantiate`, `Flow/GpuKernel.stmtsHaveGpu`, `Flow/Checks`,
+  `LeanModel`, `Lower`) are routed through it or get explicit arms, so a later stream
+  never breaks a pass it does not own. Wave-2/3 constructors are added the same way (one
+  commit that adds the constructor and a failing arm everywhere).
+- **F3. Elab extension hooks.** `Clever/Core/ElabExt.lean` (importing only
+  `Elab/Monad.lean`) declares `structure ElabHooks` (one field per owner: `data`, `bytes`,
+  `poly`, `effects`), each a record of functions in `ElabM` taking the core elaborator's
+  `elabExpr`/`elabStmt` as arguments (open recursion, so the owner files do not import
+  `Elab.lean`). `Elab.lean` dispatches every new AST constructor to exactly one hook. After
+  F3 an owner edits only its own `Clever/Core/Elab/<Owner>.lean`.
+- **F3b. Lower extension hooks.** The same for Lower: `Clever/Flow/LowerExt.lean`
+  (importing only `Lower/Monad.lean`) declares `LowerHooks` with one record per owner,
+  taking `lowerExpr`/`lowerStmt` as arguments; `Lower.lean` dispatches every new Core
+  constructor to one hook, implemented in `Clever/Flow/Lower/<Owner>.lean`.
 - **F4. Flow additions** (semantics in §2.4, §2.5): `TrapReason.{unwrap, outOfMemory,
-  stackOverflow, recMeasure}`; `Inst.halloc`, `Inst.hfree`, `Inst.arenaEnter`,
-  `Inst.arenaExit`, `Inst.stackEnter`, `Inst.stackExit`; `Func.stackCost : Nat := 0`; `Module.limits : Limits`; pointer values
-  in memory (§2.4). Interpreter cases are filled by `bytes`; C and wasm printers print
-  `not implemented yet` until `bytes` B1.
+  stackOverflow, recMeasure, boundary}`; `Inst.halloc`, `Inst.hfree`, `Inst.arenaEnter`,
+  `Inst.arenaExit`, `Inst.stackEnter`, `Inst.stackExit`; `Inst.refAssert cond msg` (§1.5:
+  an interpreter-only assertion that is never a fact, is ignored by `Flow/Facts.lean` and
+  the optimizer, and prints as nothing on C, wasm and Metal); `Func.stackCost : Nat := 0`;
+  `Module.limits : Limits`; pointer values in memory (§2.4). Interpreter cases are filled
+  by `bytes`; C and wasm printers print `not implemented yet` until `bytes` B1.
 - **F5. `Option` and `Result`.** Built-in generic enums with the layout of §1.3, Lower,
   interp, C, wasm-c and Lean cases, constructors `Some`, `None`, `null`, `Ok`, `Err` and
   the `when`/`is` forms on them (the first users of §1). Rendering per F7.
 - **F6. Harness.** `tools/c_harness.py`, `tools/wasm_run.mjs` and `tools/clvsig.py` learn
   enums, `Option`, `Result`, value classes, `Bytes`, `String`, `Buf`, `Map` arguments and
-  results (heap arguments are built through the runtime's exported constructors, §2.4);
+  results (heap arguments are built through the runtime's exported constructors, §2.4),
+  and capability parameters in model mode (§4.6: the initial model value is passed in,
+  the final one read back as an extra result);
   `tools/expects/{data,bytes,poly,effects}.py` exist as empty registries; `tools/difftest.py`
   learns the lean skip reasons `resource trap` (§2.5) and `program fragment` (§4.2).
 - **F7. Rendering** (one function, `Core.Value.render`, used by every target): unit variant
   `E.V`; payload variant `E.V(a, b)` (positional, like records); `Some(x)`, `None`,
   `Ok(x)`, `Err(e)` without a type prefix; value class `C(x)`; `Bytes` as `x"0a0b"`;
-  `String` as a JSON string; `Buf` as `Buf[a, b]`; `Map` as `Map{k: v, ...}` in key order.
+  `String` as a JSON string; `Buf` as `Buf[a, b]`; `Map` as `Map{k: v, ...}` in key order;
+  `F32`/`F64` as their bit pattern, `f32:0x3fc00000` / `f64:0x3ff8000000000000` (lowercase
+  hex, after NaN canonicalisation, §5.7), so Python models produce expected values with
+  `struct` alone.
 
 ### 0.9 File ownership
 
@@ -264,11 +320,12 @@ the conflict. To keep the two hot spots small:
 
 | Shared file | Rule |
 |---|---|
-| `Clever/Core/Elab.lean` (2,900 lines) | after F3, a stream adds at most one dispatch arm per new AST constructor; all typing logic goes into `Clever/Core/Elab/<Owner>.lean` |
+| `Clever/Core/Elab.lean` (2,900 lines) | after F0/F3, a stream adds at most one dispatch arm per new AST constructor; all typing logic goes into `Clever/Core/Elab/<Owner>.lean` |
 | `Clever/Syntax/Parser.lean` | F1 lands the whole wave-1 grammar; afterwards only bug fixes; wave-2/3 grammar goes into `Clever/Syntax/Parse/<Owner>.lean` called from one hook per statement/expression/declaration position |
 | `Clever/Core/Core.lean`, `Clever/Core/Types.lean` | F2 lands all wave-1 constructors; later additions are additive |
+| `Clever/Core/{Walk,Ownership,Secrecy,ParOutline,Instantiate}.lean`, `Clever/Flow/{Checks,GpuKernel}.lean` | F2 gives every pass an arm for every wave-1 constructor; streams replace their own constructors' failing arms only (additive), e.g. `bytes` in `Ownership.lean` for use after move |
 | `Clever/Flow/IR.lean`, `Clever/Flow/Interp.lean` | F4 lands all v3 instructions; `bytes` fills interp; later additions additive |
-| `Clever/Flow/Lower.lean` | one `lower<Owner>` function per owner in `Clever/Flow/Lower/<Owner>.lean`; `Lower.lean` gets dispatch arms only |
+| `Clever/Flow/Lower.lean` | after F0/F3b, one hook record per owner in `Clever/Flow/Lower/<Owner>.lean`; `Lower.lean` gets dispatch arms only |
 | `Clever/Backend/{C,Wasm,LeanModel}.lean` | additive arms; Lean-model helpers per owner in `Clever/Backend/LeanModel/<Owner>.lean` |
 | `Clever/Driver.lean`, `Main.lean` | new passes and commands through the `Cli.<Owner>.dispatch` extension point (SPEC-v1 §2 F5) |
 | `tests/run.sh`, `tools/difftest.py` | F6, then additive |
@@ -366,10 +423,15 @@ writable in source.
   val first`). This is a syntactic rule on the arm, branch or block; there is no flow
   analysis beyond it.
 - **`T?`** is `Option<T>`. `null` has type `T?` for the expected `T?` (from an annotation,
-  parameter, return type or the other branch); with no expected type it is an error.
+  parameter, return type or the other branch; in `if`/`when`, a branch that is exactly
+  `null` is elaborated after the other branches, whose type is then the expected one);
+  with no expected type it is an error.
   `Some(x)`/`None` are the same values. `T??` is an error; `Option<Option<T>>` is allowed.
   `x?.f` is `when (x) { null -> null; is Some -> Some(x.value.f) }`, likewise `x?.m(args)`
-  (args evaluated only when `x` is not null). `x ?: e` is `x`'s value when not null, else
+  (args evaluated only when `x` is not null). `?.` is defined only on `T?`; on a `Result`
+  it is the error `?. needs an optional value; to propagate the error and then read the
+  field, write (e?).f` (the common decoder idiom is `(T.decode(b, off)?).value`).
+  `x ?: e` is `x`'s value when not null, else
   `e`; its type is `T` (`e : T` or `Nothing`). `x!!` is the value or the trap `unwrap`.
 - **`Result<T, E>`** has variants `Ok(val value: T)` and `Err(val error: E)`. Postfix `e?`
   on `e : Result<T, E>` inside a function whose result type is `Result<U, E>` (the **same**
@@ -408,10 +470,25 @@ writable in source.
   representation of `T` (Flow, C, ABI, Lean `structure` with one field). No implicit
   conversion either way; `C(e)` constructs, `c.v` reads. Its `requires` clauses are checked
   at every construction (trap `precondition failed`, SPEC-v1 §6) and become facts about
-  `c.v` wherever a `C` is in scope (v2 fact set). `==` exists when `T` has it.
+  `c.v` wherever a `C` is in scope (v2 fact set). `==` exists when `T` has it. Because
+  those facts remove checks, **every way a `C` can come into existence checks the
+  invariant**, not only the written constructor:
+  - export parameters of a type containing `C` (and host-built `Buf<C>`): checked at
+    export entry, trap `boundary`;
+  - results of externs and capability members (`--caps=host`): checked on return, trap
+    `boundary`;
+  - derived `decode` (§3.6): checked, a violation returns `Err(DecodeError.Invalid)`,
+    never a trap; derived `Arbitrary` generates through the checked constructor;
+  - `copy`, `by` delegation (§3.4) and every generated function that builds a `C` go
+    through the checked constructor;
+  - `store<C>` in `unsafe` code (§11.4) is a refinement obligation of the unsafe block.
+  A `C` with no `requires` costs nothing at these points. Enum tags and `Bool` bytes
+  received through an export are validated the same way (§1.3).
 - **Equality.** `==` / `!=` on enums, records and value classes is structural (same
   variant, fields equal in order) and exists exactly when every field type has `==`. After
-  `poly` lands it is the `Eq` instance that `@derive(Eq)` generates; before, builtin.
+  `poly` lands it is the `Eq` instance that `@derive(Eq)` generates; before, builtin. A
+  user `impl Eq` replaces it; the Lean model's `==` is always the Clever `Eq` method
+  (§1.4, §3.8).
 
 ### 1.3 Semantics and layout
 
@@ -424,7 +501,12 @@ any payload field; each variant's fields are laid out from `p` like a record; si
 to the current variant's fields is **zero** (a constructor writes the whole object), so
 exported enum memory is deterministic. `Option<T>` and `Result<T, E>` use exactly this
 layout (no niche optimisation in v3: layout must be computable without knowing which
-values are impossible).
+values are impossible). An enum value received from the host (export parameter, extern
+or capability-member result) is **validated** before use: its tag must be a declared
+discriminant and every `Bool` byte inside it 0 or 1, else trap `boundary` (otherwise an
+out-of-range tag would fall through the `ite` chain into the last arm and read the
+payload of the wrong variant, a value the Lean `inductive` cannot represent). Padding
+bytes of received values are not read and need not be zero.
 
 Evaluation: constructor arguments left to right (as written, §1.2), then the object is
 built. `when`: subject, then patterns in order (literal patterns compare, variant patterns
@@ -444,13 +526,15 @@ of the expressions involved.
 | C | as records; tag as `uint8_t`/`uint16_t`/repr type |
 | wasm-c | as records |
 | wasm-direct | skip (frozen); whatever compiles through its record path may pass |
-| lean | `enum E` ↦ `inductive E` with the same constructors and field names, `deriving Repr, BEq, DecidableEq, Inhabited`; payload variant `E.V` as smart-cast type ↦ the constructor's fields bound by `match`; `Option` ↦ Lean `Option`; `Result` ↦ `Clever.Result ε α` (`ok`/`err`, defined in the model prelude; Lean's `Except` stays reserved for traps); `when` ↦ `match` with arms in order; value class ↦ one-field `structure`; repr enums get `E.discriminant : E → UIntN` and `E.fromDiscriminant`; `unwrap` trap ↦ `throw Trap.unwrap` |
+| lean | `enum E` ↦ `inductive E` with the same constructors and field names, `deriving Repr, DecidableEq, Inhabited`, plus `BEq` derived **only** when `==` is the structural (derived or builtin) one; with a user `impl Eq` the model's `BEq` instance is that impl's method (§3.8); payload variant `E.V` as smart-cast type ↦ the constructor's fields bound by `match`; `Option` ↦ Lean `Option`; `Result` ↦ `Clever.Result ε α` (`ok`/`err`, defined in the model prelude; Lean's `Except` stays reserved for traps); `when` ↦ `match` with arms in order; value class ↦ one-field `structure`; repr enums get `E.discriminant : E → UIntN` and `E.fromDiscriminant`; `unwrap` trap ↦ `throw Trap.unwrap` |
 
 ### 1.5 Proven, tested, trusted
 
 | Claim | Status |
 |---|---|
-| Exhaustiveness, smart-cast soundness (a `variantField` is read only under its tag) | tested (Elab is not proven); the interpreter reports reading a field of another variant as an **error** (Lower emits an `assume tag == V` in debug interp builds) |
+| Exhaustiveness, smart-cast soundness (a `variantField` is read only under its tag) | tested (Elab is not proven); the interpreter reports reading a field of another variant as an **error**: Lower emits `Inst.refAssert (tag == V)` before every `variantField` in every build, the interpreter (which `tests/run.sh` runs on every case) fails on it, and it is never a fact and never reaches C, wasm or Metal, so an Elab bug cannot become a dropped check or `__builtin_assume` |
+| Enum tags and `Bool` bytes from the host are valid | checked (trap `boundary` at the boundary, §1.3) |
+| Value-class invariants hold for every value in scope | checked at every entry point listed in §1.2; tested (`adt_vc_boundary_*`) |
 | Layout identical on all targets | tested (`tools/clvsig.py` round-trips every enum case across C and wasm) |
 | `?`, `?.`, `?:` desugaring equals its definition | tested by `tests/cases/adt_sugar_*` comparing with the hand-written `when` |
 | Lean `inductive` equals Flow layout semantics | tested (lean target) |
@@ -467,8 +551,12 @@ order with side-effecting argument expressions (evaluation order observable thro
 `&mut` counter); defaults referring to earlier parameters; extension functions on `U64`,
 arrays, records, enums with `this`, `&this`, `&mut this`; value classes with and without
 `requires` (trap). Enums and `Option`/`Result` as `export` parameters and results on C and
-wasm-c. `err_adt_*.clv`: non-exhaustive `when`, unreachable arm, smart cast of a `var`,
-`null` without expected type, `T??`, `?` with a different `E`, `?` outside a
+wasm-c, including an out-of-range tag and a `Bool` byte of 2 passed by the host (trap
+`boundary`); `adt_vc_boundary_*`: a value class with `requires` used as an index, received
+through an export parameter, an extern result and a derived decoder with a violating
+value (trap `boundary`, trap `boundary`, `Err`). `err_adt_*.clv`: non-exhaustive `when`,
+unreachable arm, smart cast of a `var`, `null` without expected type, `T??`, `?.` on a
+`Result` (message suggests `(e?).f`), `?` with a different `E`, `?` outside a
 `Result`/`Option` function, field access without smart cast, duplicate extension,
 extension shadowing a builtin method, default referring to a later parameter, duplicate
 named argument, discriminant out of repr range, 65,537 variants. The derived-decoder
@@ -486,7 +574,7 @@ Files: `Clever/Core/Elab/Data.lean`, `Clever/Flow/Lower/Data.lean`,
 | D1 | enums, `when`, smart casts, equality, layout, all four backends |
 | D2 | `T?`, `?.`, `?:`, `!!`, `Result`, `?`; prelude methods |
 | D3 | named and default arguments, extension and member functions, value classes, `copy` on variants, `clever checks --input` |
-| D4 | recursive enums (needs `bytes` B1): a field whose type mentions the enum being declared is stored as a heap cell (RC, §2.3); the enum becomes a heap type; layout of the field is one pointer. No user-visible `Box` |
+| D4 | recursive enums (needs `bytes` B1): a field whose type mentions the enum being declared is stored as a heap cell (RC, §2.3); the enum becomes a heap type; layout of the field is one pointer. No user-visible `Box`. Drops of recursive types are iterative (§2.4) |
 
 ---
 
@@ -540,19 +628,31 @@ attribute `@limits(heap = N unit, stack = N unit)` with units `B`, `KiB`, `MiB`.
   borrows; heap `T` allowed). Logic meaning: `List<T>` (Lean `Array T`, §2.9).
 - **`Bytes`** in value position is `Buf<U8>`. In a **parameter position `&Bytes` and
   `&mut Bytes` keep their v1 meaning**: a borrowed byte view `(ptr, len)` of fixed length
-  (`Slice<U8>`), with v1's ABI. 182 uses in `lib/` and `tests/` keep their meaning
-  (SPEC-v1 §1.2 rule 7). An owned `Bytes` is a byte place, so it can be passed to them.
+  (`Slice<U8>`), with v1's ABI. The 192 uses in `lib/`, `tests/` and `examples/` keep
+  their meaning (SPEC-v1 §1.2 rule 7). An owned `Bytes` is a byte place, so it can be
+  passed to them; passing it as `&mut Bytes` **first makes it unique** (§2.3).
   To grow a buffer through a borrow, the parameter is `&mut Buf<U8>` (or `&mut Buf<T>`).
   `&Buf<T>` is a read borrow of the handle (rarely needed; `&Slice<T>` is preferred).
-- **`String`**: `value class String(val utf8: Bytes)` in `lib/std/string.clv`, valid UTF-8
-  by construction. Literals and templates build it; `String.fromUtf8(b: Bytes): String?`
-  validates; `s.len` is the byte length; `s.utf8` the bytes; `codepoints()` iterates `U32`s;
-  `==`, `compareTo` (bytewise = codepoint order). No indexing by character.
+- **`String`**: `value class String(val utf8: Bytes) requires isUtf8(utf8)` in
+  `lib/std/string.clv`, so every construction validates (§1.2: `String(x"ff")` traps
+  `precondition failed`; a literal is validated at compile time). Literals and templates
+  build it without a run-time check (their bytes are valid by construction, and the
+  elaborator proves `isUtf8` of each piece's formatter output by a lemma of the prelude);
+  `String.fromUtf8(b: Bytes): String?` validates; `s.len` is the byte length; `s.utf8` the
+  bytes; `codepoints()` iterates `U32`s; `==`, `compareTo` (bytewise = codepoint order).
+  No indexing by character.
 - **`Map<K, V>`**: ordered map; iteration in ascending key order; `K` must have the builtin
   order (integers, `Bool`, `Bytes`/`String` lexicographic, arrays, records, enums and value
   classes lexicographically by fields, variants by discriminant) or, after `poly`, an `Ord`
-  impl. **No hash map exists in v3** (deterministic iteration, no hash-flooding). `Set<K>`
-  is `Map<K, Unit>` with set methods.
+  impl whose total-order laws are proven (§3.4; the sortedness lemmas of §2.10 depend on
+  them). Floats are never keys (they have no `Ord`, §5.7). **No hash map exists in v3**
+  (deterministic iteration, no hash-flooding). `Set<K>` is `Map<K, Unit>` with set
+  methods.
+- **Affine elements.** `Buf`, `Map` and `Set` take only non-affine element, key and value
+  types (`Ty.isAffine` false: no capabilities, no `Perm`; ordinary heap types are fine,
+  since `share()` is defined on them). Operations that return
+  a second reference to an element (`get`, `resize(n, fill)`, `copyRange`, `toBuf`,
+  `Map.get`) would otherwise duplicate an affine value.
 
 | `Buf<T>` / `Bytes` method | Result | Traps |
 |---|---|---|
@@ -565,8 +665,8 @@ attribute `@limits(heap = N unit, stack = N unit)` with units `B`, `KiB`, `MiB`.
 | `b.truncate(n)`, `b.clear()` | `Unit` (truncate to `min(n, len)`) | |
 | `b.copyRange(off, n)` | `Buf<T>?` (`None` if out of range) | `out of memory` |
 | `b.share()` | a second reference to the same contents | |
-| `b.toArray<N>()`, `a.toBuf()` | `Array<T, N>?`, `Buf<T>` | `out of memory` (toBuf) |
-| byte only: `getLe16/32/64/128(off)`, `getBe16/32/64/128(off)` | `U16?`..`U128?` | |
+| `b.toArray()`, `a.toBuf()` | `Array<T, N>?` with `N` taken from the expected type (an annotation or parameter; a builtin rule, since §3.2 has no constant type parameters), `Buf<T>` | `out of memory` (toBuf) |
+| byte only, also on `&Slice<U8>`/`&Bytes` views: `getLe16/32/64/128(off)`, `getBe16/32/64/128(off)` | `U16?`..`U128?` | |
 | byte only: `pushLe16..128(v)`, `pushBe16..128(v)` | `Unit` | `out of memory` |
 | byte only: `b.sub(off, n)` etc. | the v1 slice place operations | v1 |
 | `==`, `<` (Ord) | lexicographic | |
@@ -580,23 +680,47 @@ attribute `@limits(heap = N unit, stack = N unit)` with units `B`, `KiB`, `MiB`.
 
 - A **heap type** is `Buf`, `Bytes`, `String`, `Map`, `Set`, a recursive enum (§1.7 D4), a
   capability with a heap model (§4.4), or any record, enum, array or tuple containing one.
-- Heap values are **affine**: assignment, passing by value and returning **move** them.
+- Heap values **move**: assignment, passing by value and returning move them.
   Using a moved name is an error: `x was moved at line:col; write x.share() before the
   move to keep a second reference`. `share()` is the only way to get a second reference;
-  it is O(1) (an RC increment). There is no implicit copy. (Script mode relaxes this, §7.1.)
+  it is O(1) (an RC increment). There is no implicit copy. (Script mode relaxes this for
+  non-affine types, §7.1.) **Affine** types (`Ty.isAffine`: capabilities, `Perm` tokens
+  and anything containing one) move the same way and have **no** `share()` at all; a
+  generic `T` has `share()` only under the bound `T: Share`, which the builtin marker
+  trait `Share` satisfies exactly for non-affine types (a table lookup, §3.4).
+- **Fields are not moved out piecemeal.** Reading a field of heap or affine type
+  (`rec.f`, or `xs.next` under a smart cast) is a **borrow** of that place: it may be
+  passed to a `&`/`&mut` parameter, read, or `share()`d (when not affine), but not moved;
+  moving it is the error `cannot move field f out of rec; borrow it (&rec.f), share it
+  (rec.f.share()), or destructure rec`. **Destructuring** `val (a, b) = rec` (a record, or
+  a smart-cast payload variant, by field position, as v1 does for tuple results) moves
+  every field out and consumes `rec`, so there are no partial moves and drop flags stay
+  per name. `for (x in b)` and `for ((k, v) in m)` bind `&` borrows of the elements.
 - **Drops are implicit and exact**: a heap value that is not moved is dropped at the end
   of its scope, in reverse declaration order; a value overwritten by assignment is dropped
   first; a value moved on some paths only gets a *drop flag*. Drop order is part of the
   semantics only through memory accounting (§2.5).
 - Borrows of heap values follow v0/v1: `&` and `&mut` parameters, never stored or returned.
-  `&mut` grants element writes (in place when unique, else copy first: **copy-on-write**)
-  and, for `&mut Buf`, growth.
+  `&mut` grants element writes and, for `&mut Buf`, growth.
+- **Copy-on-write happens when a mutable view is created.** Creating any `&mut` access to
+  an owned heap value (passing it as `&mut Buf<T>`, `&mut Bytes`, `&mut Slice<T>`, a
+  `&mut this` receiver, `withSlice` §2.8, `update` §2.8, or as the source of a `par for`
+  / `par(gpu) for` / `par reduce`) **first makes it unique**: if `rc != 1` (or the block
+  is immortal) the contents are copied to a fresh block and the old one's `rc` is
+  decremented. Writes through the view are then in place. So `val c = b.share();
+  f(&mut b, &c)` never changes `c`, which is what the Lean model (`share` = identity) says,
+  and the C `restrict` qualifiers on the two parameters stay valid. A slice view
+  (`&mut Bytes`, `&mut Slice<T>`) has no `share()` (slices are not heap values), so it
+  stays unique for its lifetime; through a `&mut Buf<T>` handle a callee may `share()`,
+  so element writes and growth through a handle check `rc` again and copy first when it
+  is not 1 (the handle is a place, so the new block replaces it).
 - **Static values.** `const` and literal `Bytes`/`String` live in data segments and are
   *immortal* (§2.4); sharing and dropping them costs one compare.
-- **No heap allocation inside `par for` / `par(gpu) for` bodies** (transitively): the
-  allocation order would change the `out of memory` point between runs. Error:
-  `par for bodies may not allocate (line:col: <what allocates>)`. Bodies may read captured
-  heap values through `&`; `share()` and drops of captured values are errors.
+- **No heap allocation inside `par for` / `par(gpu) for` / `par reduce` bodies or parallel
+  `let` components** (transitively): the allocation order would change the `out of
+  memory` point between runs. Error: `par for bodies may not allocate (line:col: <what
+  allocates>)`. Bodies may read captured heap values through `&`; `share()` and drops of
+  captured values are errors (so reference counts are never touched from two threads).
 
 ### 2.4 Reference semantics in Flow
 
@@ -615,8 +739,11 @@ Flow gains (foundation F4), with these interpreter semantics:
 Addresses are not observable (no surface operation compares, prints or hashes them), so
 each backend may place blocks anywhere; the interpreter uses its own allocator.
 
-**Heap blocks.** Every block begins with a 32-byte header `{rc : U64, len : U64, cap : U64,
-flags : U64}` (only `rc` for non-`Buf` cells); data starts at offset 32. `rc >= 2^62`
+**Heap blocks.** Every block, of every kind, begins with the same 32-byte header
+`{rc : U64, len : U64, cap : U64, flags : U64}` (`len`, `cap` and `flags` are zero and
+unused in non-`Buf` cells such as recursive-enum cells and environments); data starts at
+offset 32, and Lower always requests `size = 32 + payload bytes` from `halloc`, so
+`cost(size)` includes the header for every block. `rc >= 2^62`
 means *immortal* (static data). RC operations, COW and growth are **ordinary Flow code
 generated by Lower** (helpers `clv$rc$inc`, `clv$rc$dec`, `clv$buf$reserve`,
 `clv$drop$<T>`, ...) built from loads, stores, `halloc`, `hfree` and calls; backends need
@@ -625,9 +752,16 @@ nothing beyond the four instructions. Exact rules:
 - `share(p)`: if `rc < 2^62`, `rc += 1` (no overflow possible below 2^62 within any heap
   limit).
 - `drop(p)`: if `rc >= 2^62` nothing; else `rc -= 1`; if it reaches 0, drop each heap
-  field/element in index order, then `hfree p`.
+  field/element in index order, then `hfree p`. For **recursive types** the generated
+  `clv$drop$<T>` is iterative, not recursive: blocks whose count reaches 0 are pushed on a
+  worklist threaded through the freed blocks' own `flags` words (no allocation, constant
+  real stack). The order of `hfree`s inside one drop is not observable (no `halloc`
+  happens during a drop, so `heapUsed` is the same at the next allocation), so the
+  worklist order is free. A drop of a 10^6-deep chain therefore cannot overflow the real
+  stack, and the accounting is unchanged.
 - A write through a unique owner (`rc == 1`) is in place; otherwise the contents are
-  copied to a new block (`rc` of the old one decremented) first.
+  copied to a new block (`rc` of the old one decremented) first (§2.3 says where this
+  check happens).
 - **Growth policy** (affects accounting, so it is specified): a `Buf` needing capacity
   `need` elements with current `cap` gets `newCap = max(need, 2 * cap, ceil(32 / size(T)))`;
   `Buf()` allocates nothing until the first push (`ptr` = the shared immortal empty block).
@@ -639,9 +773,24 @@ its block; the C header and wasm exports provide `clv_bytes_new(len) -> ptr`,
 a parameter passes to Clever, of a result to the host. `&Bytes` parameters keep the
 `(ptr, len)` ABI of v1.
 
+**Traps in a long-running host, and reset.** By default a C or wasm-c trap is
+`__builtin_trap()` and ends the process or instance. A host that keeps serving after a
+failed request (the quantus native STF, §12.2) builds with **`--trap=return`**: every
+export returns a status word (0 = ok, else the trap reason's index) in addition to its
+results, implemented with a per-module trap flag checked after each call on the C side
+(no `setjmp`, so it also works freestanding on wasm). After a trap the heap may hold
+leaked blocks and `heapUsed`/`stackUsed` are stale, so the module exports
+**`clv_reset()`**, which frees every live block (it keeps a list of live blocks in this
+mode), restores `heapUsed` and `stackUsed` to their values right after initialisation,
+and must be called by the host after any trap before the next call (calling an export
+in the trapped state returns the status `trapped, reset required`). So the `out of
+memory` point of a request never depends on earlier failed requests. The host's
+obligation to call `clv_reset` is printed in the header and listed in the trust report.
+
 **Allocators.** C: `runtime/clever_heap.c` on `malloc`/`free` with the abstract
-accounting in a global counter (`_Thread_local` is not needed: no allocation in parallel
-regions). wasm-c: the same file compiled freestanding with a first-fit free-list allocator
+accounting in a counter that belongs to the current task (one counter per task and actor
+under `concurrency`, §10.2; a single global otherwise: there is no allocation in parallel
+regions, §2.3). wasm-c: the same file compiled freestanding with a first-fit free-list allocator
 over `__builtin_wasm_memory_grow`; with `--heap=host` (Substrate) it calls the imports
 `ext_allocator_malloc_version_1` / `ext_allocator_free_version_1` instead. The abstract
 accounting is the same in every variant, so `out of memory` happens at the same allocation
@@ -665,7 +814,8 @@ every backend computes identically:
   Lower sets `Func.stackCost = chainCost(f)` for check points and 0 elsewhere. A program
   without recursion therefore checks once per export call, against a bound computed at
   compile time.
-- Costs are computed on Core, before optimization, and carried by the function through
+- Costs are computed on Core **after Mono** (generic frames have no size before it) and
+  before optimization, and carried by the function through
   inlining (the optimizer keeps the entry check of an inlined check point as an
   `Inst.stackEnter`/`stackExit` pair, an F4 addition used only by the optimizer), so the
   optimized and reference paths trap at the same call.
@@ -684,7 +834,13 @@ every backend computes identically:
 
 `arena { body }` is a block expression. Rules (compile errors otherwise): its result type
 and the type of every assignment inside it to a place declared outside it are **heap-free**;
-no `share()` of a value created inside is stored outside. Inside, heap values work as
+no `share()` of a value created inside is stored outside; and **no heap place reachable
+from outside the arena is mutated inside it**: no element write, growth (`push`,
+`append`, `resize`, …), `Map.set`/`remove`, or other `&mut` access to a heap value
+declared outside or reached through a `&mut` parameter, because each of those may
+allocate (growth, or the copy of §2.3) and the new block would belong to the arena
+(error: `cannot mutate outer heap value x inside arena; do it before or after the
+arena`). Reading outer heap values through `&` is allowed. Inside, heap values work as
 everywhere (RC, COW). Semantics: `arenaEnter` before, `arenaExit` after; every block
 allocated inside belongs to the arena and is released at exit. Drops inside still run
 (so heap values from outside that were moved in are released correctly); only the memory
@@ -708,7 +864,8 @@ Lending out of a structure without lifetimes (DESIGN §6) uses templates (§3.4)
 `m.update(k) { v -> v.free = v.free - x }` calls the lambda with `&mut V` for the value at
 `k`, if present, and returns `Bool` (whether it was present); `b.withSlice(off, n) { s ->
 .. }` lends `&mut Slice<T>`. The lambda cannot store the borrow (template rules), so no
-lifetime is needed. `Map.update` on a shared map copies first (COW).
+lifetime is needed. Both make the structure unique before lending (§2.3), so neither can
+write into a block another reference sees.
 
 ### 2.9 Lowering
 
@@ -720,7 +877,7 @@ lifetime is needed. `Map.update` on a shared map copies first (COW).
 | C | `runtime/clever_heap.{c,h}`; helpers are plain C functions from Flow |
 | wasm-c | the same runtime, freestanding; `--heap=builtin` (default) or `--heap=host` |
 | wasm-direct | skip (frozen) |
-| lean | `Buf T` ↦ `Array T`; `Bytes` ↦ `Array UInt8` (with `toList` lemmas: the logic meaning is `List UInt8`); `String` ↦ one-field `structure`; `Map K V` ↦ `Clever.Map K V := List (K × V)` kept strictly sorted by every operation (sortedness is a proven lemma of the model prelude, not a subtype); `share` ↦ identity; drops, arenas, limits erased; growth policy invisible |
+| lean | `Buf T` ↦ `Array T`; `Bytes` ↦ `Array UInt8` (with `toList` lemmas: the logic meaning is `List UInt8`); `String` ↦ one-field `structure` with the `isUtf8` invariant as a field; `Map K V` ↦ `Clever.Map K V := { l : List (K × V) // l.StrictlySorted }` (a subtype, so laws quantify only over maps that can exist; every operation returns the subtype, given the lawful `Ord` of `K`); `share` ↦ identity; drops, arenas, limits erased; growth policy invisible |
 
 ### 2.10 Proven, tested, trusted
 
@@ -730,13 +887,19 @@ lifetime is needed. `Map.update` on a shared map copies first (COW).
 | The heap runtime (Flow helpers + allocator) refines the `Array T` model | tested (differential); proof target of §11.4 (until then the trust report lists `heap runtime refines model: tested`) |
 | `out of memory` and `stack overflow` at the same point on every backend | tested (`tests/cases/mem_limit_*` on interp, C, wasm-c with `-O0` and `-O3`) |
 | Real stack ≥ abstract stack | checked per build by `--check-stack` (§6.6), else tested |
-| `Map` operations keep keys sorted; `get` after `set` | proven in the model prelude (`Clever.Map` lemmas) and laws in `lib/std/map.clv` |
+| `Map` operations keep keys sorted; `get` after `set` | proven in the model prelude (`Clever.Map` lemmas, under the hypothesis that `K`'s `Ord` is a lawful total order, which a `Map<K, _>` requires to be proven, §2.2) and laws in `lib/std/map.clv` |
+| `--trap=return` + `clv_reset` restores the post-init state | tested (`tests/heap/reset/`) |
 
 ### 2.11 Required tests
 
 `tests/cases/heap_*.clv` with models in `tools/expects/bytes.py`: push/pop/append/resize
 around capacity boundaries (growth policy visible through `withCapacity` + accounting);
-COW after `share` (write to one, read the other); immortal literals shared and dropped
+COW after `share` (write to one, read the other), including a write through every kind
+of `&mut` view (`&mut Bytes`, `&mut Slice`, `&mut Buf`, `withSlice`, `update`, a `par for`
+source) of a value whose share is passed alongside or captured, reading the share
+afterwards; field borrows and destructuring of records with `Bytes` fields; a 10^6-deep
+recursive enum dropped (iterative drop, no real stack overflow) on interp, C and wasm-c;
+immortal literals shared and dropped
 10^6 times; nested heap values (`Buf<Bytes>`, `Map<Bytes, Buf<U32>>`) dropped in order;
 drop flags (moved on one branch); arenas with heavy allocation; every getter at offsets
 `len-k` for `k` in 0..17 returning `None` correctly; `String.fromUtf8` on the Unicode test
@@ -745,10 +908,16 @@ vectors (overlong, surrogates, truncated sequences); templates of every formatte
 `remove`; `Set`. `mem_limit_*`: `out of memory` exactly at the allocation the Python model
 predicts, for heap limits 1 KiB..1 MiB; `stack overflow` for recursion at depth limits;
 both traps identical across interp, C and wasm-c. `err_heap_*.clv`: use after move,
-`share` of a moved value, heap value escaping an arena (result and assignment), allocation
-in a `par for` body (direct and through a call), `&mut Bytes` used to `push` (error points
-to `&mut Buf<U8>`). Export tests passing and returning `Bytes` on C and wasm-c (host
-frees). `--heap=host` linked against a stub Substrate allocator in `tests/heap/host/`.
+`share` of a moved value, moving a field out of a record, heap value escaping an arena
+(result and assignment), `push` to an outer `&mut Buf` inside an arena, allocation in a
+`par for` body (direct and through a call), `&mut Bytes` used to `push` (error points to
+`&mut Buf<U8>`), `Buf<Out>` (affine element), `String(x"ff")` (trap). Export tests passing
+and returning `Bytes` on C and wasm-c (host frees). `--heap=host` linked against a stub
+Substrate allocator in `tests/heap/host/`. `tests/heap/reset/`: a C and a wasm-c host
+that makes an export trap `out of memory` (with `--trap=return`), calls `clv_reset`, and
+then sees the same `out of memory` point on the next request as on a fresh instance.
+The `mem_limit_*` Python model reimplements the drop order, growth policy and the 32-byte
+header cost of §2.4 independently.
 
 ### 2.12 Files and stages
 
@@ -761,7 +930,7 @@ err_heap,mem_limit}_*`, `tests/heap/`, `tools/expects/bytes.py`.
 |---|---|
 | B0 | Python models; interp heap (F4 filled) |
 | B1 | `Buf<T>`, `Bytes`, `share`, drops, COW, literals, all backends, ABI |
-| B2 | limits and check points (§2.5), arenas, `--heap=host` |
+| B2 | limits and check points (§2.5), arenas, `--heap=host`, `--trap=return` and `clv_reset` |
 | B3 | `Map`, `Set` (after poly P2), `String` and templates |
 | B4 | yield accessors (after poly P4), `Show` formatting |
 
@@ -810,9 +979,9 @@ fun sumAmounts(xs: &Buf<Transfer>): U128 {
 
 operator fun Fp.plus(this, other: Fp): Fp = add(this, other)
 
-fun len(xs: Chain): U64 = when (xs) {                                // structural recursion
+fun len(xs: &Chain): U64 = when (xs) {                               // structural recursion
   Chain.End -> 0u64
-  is Chain.Link -> 1u64 + len(xs.next)
+  is Chain.Link -> 1u64 + len(&xs.next)                              // field borrow, §2.3
 }
 
 fun gcd(a: U64, b: U64): U64 decreases (b) = if (b == 0u64) a else gcd(b, a % b)
@@ -852,24 +1021,43 @@ without an annotation is therefore an error; `val b: Buf<U8> = Buf()` and `Buf<U
   implementing type, associated constants `const SIZE: U64`, and `law`s. Supertraits:
   `trait Ord : Eq`. No associated types, no trait type parameters except formats in
   `Codec<F>` (a trait may take type parameters that are only used as markers, §3.6).
+  A static trait method (no receiver, e.g. `decode`, `empty`) is called on a concrete type
+  as `U32.decode(..)` and on a type parameter as `T.decode(..)`, legal when `T`'s bounds
+  include the trait (resolution as below, after Mono).
 - `impl Trait for Head<params>` gives every method without default, may override
   defaults, and proves (or leaves unproven) each law; an unproven trait law is reported
   like any law (tested by `clever test`, or `assumed`).
 - **Coherence rules** (each checked at the `impl`, error otherwise):
-  1. at most one impl per (trait, head type constructor) in the whole program;
+  1. at most one impl per (trait, marker arguments, head type constructor) in the whole
+     program: `Codec<Scale> for U32` and `Codec<Le> for U32` coexist, two
+     `Codec<Scale> for U32` do not (marker arguments are concrete types, compared exactly);
   2. **orphan rule**: the impl is in the package (file before `packages`) of the trait or
      of the head type;
   3. no blanket impls (`impl<T> Tr for T`);
   4. a generic impl's bounds are on the head's own parameters only.
-- **Resolution** of `T: Tr` for a concrete `T` is a table lookup by (trait, head of `T`),
+- **Resolution** of `T: Tr` for a concrete `T` is a table lookup by (trait, marker
+  arguments, head of `T`),
   then the same for each bound of that impl on `T`'s arguments; the argument types are
   strictly smaller, so this terminates and never backtracks. There are no trait objects:
   every call is static after Mono.
 - **Builtin impls**: `Eq`, `Ord`, `Show` for integers, `Bool`, `Unit`, `Bytes`, `String`,
-  arrays and tuples; `Monoid`/`CommMonoid` instances are never builtin (they need laws).
-- **`by` delegation**: `value class C(val v: T) : Tr by v` and `data D(..., val f: T) : Tr
-  by f` generate an impl whose methods unwrap `This` and call `T`'s impl; laws carry over by
-  a generated proof (`simp` on the unwrapping).
+  arrays and tuples (not for floats, §5.7); the marker `Share` for every non-affine type
+  (§2.3); `Monoid`/`CommMonoid` instances are never builtin (they need laws).
+- **Lawful equality and order.** Every `Eq` impl carries the model-level obligation
+  `Eq.lawful` (Lean `LawfulBEq`: `a == b ↔ a = b`, stated in the generated model, not in
+  Clever surface), and `trait Ord` the total-order laws; builtin and derived impls prove
+  them. A user
+  `impl Eq`/`impl Ord` may leave them unproven, but every use that relies on them
+  (`Map`/`Set` keys §2.2, the rewrites licensed by `CommMonoid` in §5.4, generic proofs
+  that turn `==` into equality) requires them **proven**, checked like §5.4's rule.
+- **`by` delegation** is allowed only on value classes (and `data` with a single field):
+  `value class C(val v: T) : Tr by v` generates an impl whose methods unwrap `This` and call
+  `T`'s impl, and rewrap every `This` result **through the checked constructor** (so a
+  `requires` on `C` is re-checked, §1.2). Laws carry over by a generated proof (`simp` on
+  the unwrapping) when `C` has no `requires`; with a `requires`, the delegated laws hold
+  only for runs that do not trap, and they are reported `tested` unless proven by hand.
+  A trait with a method that builds a `This` other than through such a result (a static
+  method returning a container of `This`) cannot be delegated (error).
 - **Operators**: `operator fun T.plus(this, other: U): R` and likewise `minus`, `times`,
   `div`, `rem`, `unaryMinus`, `get` (`a[i]`), `set` (`a[i] = v`); `==`/`!=` use `Eq`;
   `< <= > >=` use `Ord.compare`. Resolution by the left operand's type head, exact; no
@@ -889,10 +1077,13 @@ without an annotation is therefore an error; `val b: Buf<U8> = Buf()` and `Buf<U
 - **Captures** are by borrow: a name read inside is a `&` capture, a `var` assigned inside
   is a `&mut` capture. The aliasing rules of call arguments apply to captures for the
   duration of the template call (a `&mut`-captured root may not be another argument).
-  An owned heap value moved inside the lambda makes it `once`: the template parameter must
-  be declared `once (..) -> R` and the template body may call it at most once on every path
-  (checked syntactically: one call, not inside a loop). This is the affine closure of
-  DESIGN §4.
+  An owned heap or affine value moved inside the lambda makes it `once`: the template
+  parameter must be declared `once (..) -> R`, and in the template body a `once` parameter
+  is **used** at most once on every path, where a use is either a call or passing it on;
+  it may be passed on only to another `once` parameter (passing it to a non-`once`
+  parameter is an error), no use may be inside a loop, and a template with a `once`
+  parameter may not be recursive (directly or through its SCC). All three are syntactic
+  checks. This is the affine closure of DESIGN §4.
 - Lambdas may not `return`, `break` or use `?` out of the enclosing function (error:
   `non-local exit from a lambda`); their value is their last expression.
 - **Mono** specialises each template per call site: the lambda becomes a function
@@ -911,11 +1102,15 @@ by `clever expand --derive F.clv`:
 
 | Derive | Generates | Laws |
 |---|---|---|
-| `Eq` | structural `==` | reflexivity, symmetry (proven by the generated `decide`/`simp` script) |
+| `Eq` | structural `==` | reflexivity, symmetry, `Eq.lawful` (proven by the generated `decide`/`simp` script) |
 | `Ord` | lexicographic by field order, variants by discriminant | total order laws (proven) |
 | `Show` | rendering of §0.8 F7 | none |
 | `Arbitrary` | generator for `clever test` (§7.2) | none |
-| `Codec<F>` | `encode(&this, out: &mut Buf<U8>)`, `decode(b: &Bytes, off: U64): Result<Decoded<This>, DecodeError>` composed field by field from each field type's `Codec<F>` impl; enums encode the tag with `F.encodeTag` | `roundtrip`, `canonical` (below) |
+| `Codec<F>` | `encode(&this, out: &mut Buf<U8>)`, `decode(b: &Bytes, off: U64): Result<Decoded<This>, DecodeError>` composed field by field from each field type's `Codec<F>` impl; enums encode the tag with `F.encodeTag`; value-class invariants re-checked (§1.2) | `roundtrip`, `canonical` (below) |
+
+Derive is rejected (error at the attribute) on a type with an affine field (§2.3: it would
+build or duplicate capabilities), `Eq`/`Ord`/`Codec` on a type with a float field (§5.7),
+and `Codec<Scale>` on an enum with more than 256 variants (SCALE's tag is one byte).
 
 `trait Codec<F>` is declared in `lib/std/codec.clv`; formats are marker types
 (`data Le`, `data Scale` in `lib/std/codec/{le,scale}.clv`) with impls for the primitive
@@ -946,7 +1141,8 @@ check with `clever checks`.
      syntactically.
   2. **Measure**: `decreases (m)` after the signature, `m` an unsigned integer expression
      or a tuple `(m1, m2)` (lexicographic) over the parameters, given on every function of
-     the SCC. At each recursive call Lower evaluates the callee's measure on the new
+     the SCC. A measure may call only logic functions outside the SCC (no member of its
+     own SCC, nothing `partial`), so it is well defined before the recursion is. At each recursive call Lower evaluates the callee's measure on the new
      arguments and traps `recMeasure` unless it is strictly smaller (lexicographically) than
      the caller's. The check is a trap site like any other and leaves only by proof (the
      v2 `checks` engine handles it like a `while` measure).
@@ -962,16 +1158,16 @@ check with `clever checks`.
 | Mono | instances, impl selection, template specialisation, derived code (already Core) |
 | Flow, interp, C, wasm-c | unchanged (monomorphic, first-order); recursion is ordinary calls with `stackCost`; `recMeasure` checks are ordinary guards |
 | wasm-direct | skip (frozen) for programs using heap or recursion; monomorphic scalar code may pass |
-| lean | **generic** definitions: a trait ↦ Lean `class` (methods and laws as fields of the class or as separate theorems over the class), an impl ↦ `instance` (Lean's instance resolution is used only inside the model, where coherence is already guaranteed), a generic function ↦ a Lean def with instance-implicit arguments, so laws can be stated and proven generically. Each Mono instance used by the program also gets `theorem f$U64.mono : f$U64 = @f UInt64 _ := rfl` (§6.3). Structural recursion ↦ Lean structural recursion; `decreases` ↦ `termination_by` with `decreasing_by` discharged from the `recMeasure` guard (`if h : m' < m then .. else throw Trap.recMeasure`); templates ↦ Lean higher-order functions (the lambda is a Lean `fun`), `&mut` captures by state passing through the lambda's result |
+| lean | **generic** definitions: a trait ↦ Lean `class` whose fields are the methods only; each trait law ↦ a separate generic theorem statement, and an impl's law ↦ a theorem about that instance, emitted only when proven (an unproven law is a statement listed as tested/assumed, never a class field filled with `sorry`); an impl ↦ `instance` (Lean's instance resolution is used only inside the model, where coherence is already guaranteed); `==` ↦ the `BEq` instance built from the Clever `Eq` method, and `Eq.lawful` ↦ `LawfulBEq`; a generic function ↦ a Lean def with instance-implicit arguments, so laws can be stated and proven generically. Each Mono instance used by the program also gets its own definition `f$U64`, **printed from Mono's output Core** (never an abbreviation of the generic), and a theorem `f$U64.mono : f$U64 = @f UInt64 _` (§6.3): proven by `rfl` for non-recursive definitions, by `funext` and the equation lemmas (`f.eq_def`/`unfold`, functional induction for structural and well-founded recursion) otherwise. Structural recursion ↦ Lean structural recursion; `decreases` ↦ `termination_by` with `decreasing_by` discharged from the `recMeasure` guard (`if h : m' < m then .. else throw Trap.recMeasure`); templates ↦ Lean higher-order functions (the lambda is a Lean `fun`), `&mut` captures by state passing through the lambda's result |
 
 ### 3.9 Proven, tested, trusted
 
 | Claim | Status |
 |---|---|
-| Mono preserves meaning | proven per instance in the Lean model by the `rfl` theorems (§6.3) for logic-fragment code; Mono itself (the pass) is tested |
+| Mono preserves meaning | proven per instance in the Lean model by the `.mono` theorems (§6.3), which compare the instance printed from Mono's output with the generic definition, for logic-fragment code; Mono itself (the pass) is tested |
 | Coherence and resolution terminate | tested (the rules are syntactic) |
 | Derived laws | proven when the field laws are (generated scripts); status otherwise as §3.6 |
-| Template specialisation | tested; the Lean model uses the unspecialised higher-order form, so a law is about the template, linked by the `rfl` theorem of the instance |
+| Template specialisation | tested; the Lean model uses the unspecialised higher-order form, so a law is about the template, linked by the `.mono` theorem of the instance |
 | Termination of recursion | structural: proven (Lean accepts the definition); measures: checked (trap), proven when the check is discharged |
 
 ### 3.10 Required tests
@@ -980,7 +1176,11 @@ check with `clever checks`.
 inference from arguments, from the expected type, and explicit; bounds with defaults and
 overrides; supertraits; generic impls (`Ord for Option<T>`); associated constants; `by`
 delegation; every operator; templates with `&` and `&mut` captures, `it`, trailing lambdas,
-nested templates, `once` lambdas moving a `Bytes`; derive of each kind on records, enums
+nested templates, `once` lambdas moving a `Bytes` (and passed on to another `once`
+parameter); `Codec<Scale>` and `Codec<Le>` impls for the same type; `T.decode(..)` on a
+type parameter; a user `impl Eq` whose `==` differs from structural equality (the Lean
+model uses it); `.mono` theorems for a generic function with structural recursion and one
+with `decreases`; derive of each kind on records, enums
 and value classes; `Codec<Scale>` against the vectors of `parity-scale-codec` (compact
 integers at every boundary 2^6, 2^14, 2^30, 2^64-1, `Vec<u8>` lengths, `Option`, enums)
 recorded in `tests/vectors/scale/` from the Rust crate (the quantus `scale/` oracle), and
@@ -989,9 +1189,13 @@ enum of depth 10^4; mutual recursion; `decreases` with lexicographic measures; a
 that does not decrease (trap). `err_poly_*.clv`: uninferable type argument, body using an
 operation not in its bounds, two impls for one head, orphan impl, blanket impl, operator on
 `U64`, storing a lambda, returning a lambda, non-local `return` in a lambda, a `once`
-lambda called twice or in a loop, `&mut` capture aliasing another argument, recursion
-without justification, structural recursion on a non-subterm, polymorphic recursion. The
-`.mono` theorems check in `tests/leanmodel/` for every `poly_*` case.
+lambda called twice or in a loop, a `once` parameter passed to a non-`once` parameter, a
+recursive template with a `once` parameter, `&mut` capture aliasing another argument,
+recursion without justification, structural recursion on a non-subterm, a measure calling
+its own SCC, polymorphic recursion, `by` on a multi-field `data`, derive on a type with a
+capability field, `Codec<Scale>` derive on a 257-variant enum. The `.mono` theorems check
+in `tests/leanmodel/` for every `poly_*` case. Structural recursion over recursive enums
+(depth 10^4) lands with `data` D4 (§0.6).
 
 ### 3.11 Files and stages
 
@@ -1008,7 +1212,7 @@ Files: `Clever/Core/Elab/Poly.lean`, `Clever/Core/Mono.lean`, `Clever/Core/Trait
 | P2 | generic `data`/`enum` (then `Option`/`Result` move to the prelude, §0.7), extension functions on generic heads |
 | P3 | traits, impls, coherence, laws in traits, `by`, operators, Lean classes |
 | P4 | templates, lambdas, trailing lambdas, `once` |
-| P5 | derive (`Eq`, `Ord`, `Show`, `Arbitrary`, `Codec<F>`) with laws; recursion (§3.7) may land any time after P1 |
+| P5 | derive (`Eq`, `Ord`, `Show`, `Arbitrary`, `Codec<F>`) with laws; recursion (§3.7) may land any time after P1, its structural tests over recursive enums after `data` D4 |
 | P6 | stored closures (defunctionalised); needed only by `concurrency` |
 
 ---
@@ -1037,16 +1241,16 @@ fun transfer(s: &mut HostStorage, from: AccountId, to: AccountId, amount: U128):
 { ... }
 
 law transfer_conserves(s: MapStorage, f: AccountId, t: AccountId, x: U128):
-  total(s) == total(transferM(s, f, t, x).state)     // transferM: the model instance, §4.6
+  total(s) == total(transfer(s, f, t, x).after.s)    // model instance and post-state, §4.6
   proof by ...
 
 pure extern fun blake2b256(data: &Bytes): Array<U8, 32> models Blake2b.hash256  // C accelerator
 
-partial fun serve(io: &mut Io) { while (true) { ... } }   // program fragment: may diverge
+partial fun serve(out: &mut Out, inp: &mut In) { while (true) { ... } }  // may diverge
 
 fun main(io: Io) {                                        // the only root of authority
-  val out = io.stdout()
-  out.println("hello")
+  val (out, err, inp, fs, clock, rng, net, args) = io     // Io is a record of capabilities
+  out.println("hello")                                    // println takes &mut this
 }
 ```
 
@@ -1065,10 +1269,16 @@ fun main(io: Io) {                                        // the only root of au
 - Capabilities (§4.4) are values and are usable in **both** fragments: their effects are
   modelled by state passing, so they do not make code partial.
 - **Lean model**: logic functions are `def`s as today. Program-fragment functions are
-  emitted as `partial def` (executable by the lean target, opaque to proofs): proofs see
-  them only through their contracts (`requires`/`ensures` become hypotheses of the laws
-  that mention them, as for `extern`). A program-fragment function that the lean target
-  cannot run (`suspend`, world I/O) is reported `skip: program fragment`.
+  emitted as `partial def` (executable by the lean target, opaque to proofs). Since laws
+  are logic and cannot mention them, no proof ever depends on them, and they may not
+  carry `ensures` (error: `ensures on a partial fun can be neither proven nor checked`);
+  their `requires` is a run-time check as everywhere (SPEC-v1 §6). A program-fragment
+  function that the lean target cannot run (`suspend`, world I/O) is reported
+  `skip: program fragment`.
+- **comptime** is logic in what it may observe, but `comptime partial fun` (§7.3) may run
+  in it; the Lean model then receives the **computed literal** (the value the reference
+  interpreter produced), never a call to the `partial def`, so no definition in the
+  logic unfolds to program-fragment code.
 
 ### 4.3 Effects in types
 
@@ -1082,22 +1292,49 @@ function type. `clever check --effects F.clv` prints every function's set.
 `@noabort` on a declaration is an obligation: after the v2 `checks` engine has run with the
 proof manifest, the function and everything it calls must have **no remaining trap site**
 (every check removed by proof or analysis, no `!!`, no `trap`). It is checked by
-`clever prove` and `clever trust`, not by `clever check` (which cannot see proofs), and the
-trust report lists it as `noabort: proven` or `noabort: FAILED (sites ...)`. `clever c`
-with `--require-noabort` fails the build on a failed obligation.
+`clever prove` and `clever trust`, not by `clever check` (which cannot see proofs). It
+does **not** cover resource traps (`out of memory` at a `halloc`, `stack overflow` at a
+check point, §2.5), `boundary` traps, or traps inside host externs and capability
+members, so the trust report states exactly that: `noabort (excluding resource, boundary
+and host traps): proven`, followed by the count of each excluded kind of site the function
+can reach (`allocates: yes/no`, `check points: n`, `host calls: n`), or
+`noabort: FAILED (sites ...)`. `@noabort(strict)` additionally requires all three counts
+to be zero, and only then is the report line plain `noabort: proven`. `clever c` with
+`--require-noabort` fails the build on a failed obligation.
 
 ### 4.4 Capabilities
 
 - A **capability** is a value of a `cap class` type. User code can never construct one: a
   `cap class` has no constructor. Capabilities enter a program only as parameters of `main`
   and of `export` functions (§4.5), and are passed down by value (moved), by `&` or by
-  `&mut`. A `share()` of a capability is allowed only for capabilities with no model state
-  (`Out`, `Clock`); state capabilities are affine.
+  `&mut`.
+- **One host resource, one model value.** State passing is sound only if every host
+  resource is represented by exactly one model value at any time. So:
+  - every capability is **affine** (`Ty.isAffine`, §2.3), whatever its model, and so is
+    anything containing one; there is **no** `share()` of a capability (a capability whose
+    model is `Unit` gains nothing from one either); script mode never inserts one (§7.1);
+  - capabilities are never elements of `Buf`/`Map`/`Set` (§2.2) and never fields of a
+    type with a `derive` (§3.6); concurrent tasks use them only as §10.2 allows;
+  - every member whose model function changes the model (state writes, and every read of
+    an oracle, which consumes an answer) takes `&mut this`; `&this` is allowed only when
+    the model function does not change the model (such as `HostStorage.get`);
+  - an **attenuation consumes its parent** (`fun under(this, path: Path): Fs`): the
+    result's model is the parent's model together with the restriction, so it still is
+    the one model value of that resource. Code that needs the parent back uses the
+    template form `fs.withUnder(path) { sub -> .. }` (after poly P4), which lends the
+    attenuated view of the `&mut` parent for the call;
+  - `Io` is a record of capabilities, not a factory: `data Io(val out: Out, val err:
+    Out, val inp: In, val fs: Fs, val clock: Clock, val rng: Rng, val net: Net, val args:
+    Buf<String>)` with a private constructor; `main` destructures it or borrows its fields (`&mut io.out`), so
+    each stream exists once;
+  - an oracle is split for concurrent use by consuming it: `net.split(): (Net, Net)`,
+    whose model divides the answer sequence into two independent sequences (§10.2).
 - `cap class C models M { members }`: `M` is an ordinary data type (the **model**). Every
   member is an `extern fun` with a `this`/`&this`/`&mut this` receiver and a host symbol, or
-  an ordinary function (an *attenuation*: it returns another capability built from this
-  one). For every `extern` member, an extension function of `M` with the same name and the
-  same signature (with `M` for `C`) must exist: it is the member's meaning.
+  an ordinary function (an *attenuation*: it consumes this capability and returns another
+  built from it, as above). For every `extern` member, an extension function of `M` with
+  the same name and the same signature (with `M` for `C`) must exist: it is the member's
+  meaning.
 - **Two kinds of model**:
   - *state* models (storage, output logs, counters): the model is the state itself
     (`MapStorage`); the host implementation is assumed to refine it (§4.7).
@@ -1105,10 +1342,10 @@ with `--require-noabort` fails the build on a failed obligation.
     answers the outside world will give (`data ClockModel(val readings: Buf<U64>, val
     next: U64)`); reading consumes one. Code that uses an oracle is deterministic given the
     oracle, so laws quantify over it.
-- **Standard capabilities** (`lib/std/cap.clv`): `Io` (root; members `stdout(): Out`,
-  `stderr(): Out`, `stdin(): In`, `args(): Buf<String>`, `fs(): Fs`, `clock(): Clock`,
-  `rng(): Rng`, `net(): Net`, `gpu(): Gpu` reserved), `Fs` (attenuations `under(path)`,
-  `readOnly()`), `Out`, `In`, `Clock`, `Rng`, `Net`. Their externs are provided by
+- **Standard capabilities** (`lib/std/cap.clv`): `Io` (root; the record above; a `gpu:
+  Gpu` field is reserved), `Fs` (attenuations
+  `under(path)`, `readOnly()`, consuming), `Out`, `In`, `Clock`, `Rng`, `Net` (with
+  `split()`). Their externs are provided by
   `runtime/clever_io.c` (C), by the interpreter (`clever run` with a sandbox root and
   seeded oracles: `--clock`, `--seed`), and by host imports on wasm.
 
@@ -1116,10 +1353,15 @@ with `--require-noabort` fails the build on a failed obligation.
 
 1. Only `main(io: Io)` receives `Io`. `main` exists only in programs built as executables
    (`clever c --exe`, `clever run`, scripts).
-2. An `export` may take capability parameters of any `cap class` except `Io`; on the ABI
-   they take no argument (the host is the authority for the module it loads), and the
-   module's export table lists them (`clever trust` prints them per export; the lockfile
-   records them, §8.4).
+2. An `export` may take capability parameters of any `cap class` except `Io`, **at most one
+   per `cap class`** (in host mode two parameters of one class would be the same host
+   resource behind two independent model values, and the alias check could not see it).
+   In host mode they take no argument on the ABI (the host is the authority for the
+   module it loads). In model mode (tests, difftest) a capability parameter is passed as
+   its model value (a heap handle), and the final model value is returned as an extra
+   result after the declared ones, so the harness can supply the initial state and read
+   the final one (F6). The module's export table lists them (`clever trust` prints them
+   per export; the lockfile records them, §8.4).
 3. Every `extern fun` that is not a capability member must be `pure extern`: deterministic,
    no side effects, its meaning given by `models f` (a Clever function with the same
    signature) or by `ensures` clauses. An effectful extern outside a `cap class` is a
@@ -1137,8 +1379,15 @@ is, in the model, `transfer : MapStorage → AccountId → AccountId → BitVec 
 Except Trap (Clever.Result Unit Error × MapStorage)`, and laws about it are laws about the
 STF. The surface name for the model instance in laws is `f` itself with model-typed
 arguments: a law parameter of type `MapStorage` where `f` takes `&mut HostStorage` is
-accepted (the elaborator applies the model substitution); the `transferM` spelling in the
-sketch above is not needed.
+accepted (the elaborator applies the model substitution).
+
+**Post-states in laws.** In a law (and only there), a call of a function with `&mut`
+parameters on values, `f(s, a)`, has the generated record type `Post<R, ..>` with
+`.result : R` and `.after.<p>` for each `&mut` parameter `p` (its final value), so
+`transfer(s, f, t, x).after.s` is the storage after the transfer. Elaboration is local
+(the callee's signature gives the record). Properties of one function can equally be
+written as `ensures` with `old(s)` on the function itself (SPEC-v1 §6), which `clever
+prove` proves like a law.
 
 Execution modes: `clever run`, `tests/run.sh` and every backend by default link the
 **model** (the capability value is a model value, members call the model functions;
@@ -1151,10 +1400,22 @@ against the runtime.
 
 - `pure extern fun f(...) models g`: in the Lean model and in `--caps=model` builds, `f` is
   `g` (no axiom). In C/wasm `--caps=host` builds it is the foreign symbol. Assumed: `f = g`.
-- `pure extern fun f(...) ensures P` (v1 forbade `ensures` on externs; v3 allows it): the
-  Lean model declares `opaque f` and `axiom extern.f.ensures_k : ∀ args, P` — the only
-  axioms an emitted model may contain, listed as assumed in the trust report and allowed by
-  name in the axiom audit.
+- `pure extern fun f(...) requires R ensures P` (v1 forbade `ensures` on externs; v3
+  allows it). Two forms:
+  - **With a satisfiability proof** (`ensures P exists by <proof>`, a proof of `∀ args,
+    R → ∃ r, P`): the Lean model declares `opaque f_impl : (args) → {r // R → P}` (Lean
+    requires the `Nonempty` witness, which the proof provides) and `f args :=
+    (f_impl args).1`. **No axiom**; inconsistency is impossible. The assumption that the
+    foreign code meets `P` is still listed (assumed), but no law's status changes.
+  - **Without one**: the model declares `opaque f` and the **guarded** axiom
+    `axiom extern.f.ensures_k : ∀ args, R → P` (guarded by the extern's `requires`, so a
+    correct extern whose `ensures` only holds inside its precondition is not a false
+    axiom). These are the only axioms an emitted model may contain; each is listed as
+    assumed, allowed by name in the axiom audit, and `tools/proof_audit.lean` reports
+    for every law the `extern.*` axioms it depends on: such a law's status is
+    `proven (assuming extern.f.ensures_k)`, never plain `proven`. An unsatisfiable
+    `ensures` would make those laws vacuous, which is exactly what the qualified status
+    says.
 - Capability members take their meaning from the model (§4.4); the refinement is assumed.
 - `requires` on externs is checked as in v1 (§6.3 of SPEC-v1).
 
@@ -1171,8 +1432,25 @@ against the runtime.
   links the C that `clever c` emits (built by its own `build.rs`, outside Clever's
   hermetic build).
 - **Contracts at the boundary**: every export's host obligations (valid non-overlapping
-  buffers, ownership transfer of heap values, discard after trap) are printed in the
-  generated header as comments and listed in the trust report as assumed.
+  buffers, ownership transfer of heap values, discard the instance or call `clv_reset`
+  after a trap, §2.4) are printed in the generated header as comments and listed in the
+  trust report as assumed. What Clever can check at the boundary it checks: enum tags and
+  `Bool` bytes (§1.3) and value-class invariants (§1.2) of export arguments and of extern
+  results, trap `boundary`.
+- **Host functions with a foreign ABI (Substrate).** A host import whose ABI is not the
+  Clever one, such as `ext_storage_get_version_1` (an `i64` packed `(ptr, len)` argument,
+  an `i64` result pointing at a SCALE-encoded `Option<Vec<u8>>` allocated with
+  `ext_allocator_malloc_version_1`), is never bound directly to a capability member.
+  It is declared as a **raw import** (`@raw extern fun ext_storage_get_version_1(key:
+  U64): U64`, allowed only inside a `cap class` body, private to it, and linked only with
+  `--caps=host`), and the member is an ordinary Clever function over it that
+  decodes the result into the Clever value (`Bytes?` with the §2.4 block layout) and
+  frees the host buffer with `ext_allocator_free_version_1`; who allocates and frees each
+  buffer is stated in the adapter's comment. The adapters for the Substrate storage,
+  transaction-layer and allocator imports live in `lib/std/substrate/host.clv` (Clever,
+  so they are differentially tested in model mode against `MapStorage`) with the raw
+  imports as their only trusted part; the trust report lists `substrate adapter: tested`
+  and each raw import as trusted.
 
 ### 4.9 Lowering
 
@@ -1184,7 +1462,7 @@ against the runtime.
 | C | model mode by default; `--caps=host` declares and calls the externs; `runtime/clever_io.c` for `Io` |
 | wasm-c | model mode by default; `--caps=host` imports the externs (module `env`) |
 | wasm-direct | skip (frozen) |
-| lean | capability ↦ model type; members ↦ model functions; `pure extern models g` ↦ `g`; `ensures` externs ↦ `opaque` + `axiom extern.*`; program fragment ↦ `partial def` |
+| lean | capability ↦ model type; members ↦ model functions; `pure extern models g` ↦ `g`; `ensures` externs ↦ `opaque` subtype (with `exists by`) or `opaque` + guarded `axiom extern.*`; program fragment ↦ `partial def` |
 
 ### 4.10 Proven, tested, trusted
 
@@ -1193,9 +1471,10 @@ against the runtime.
 | Logic never calls program; effect sets correct | tested (Elab); the rule's soundness for the logic is a Gate 0 question (DESIGN §14) |
 | No ambient authority | tested (typing rules §4.5); a capability cannot be forged by typing |
 | Host capability refines its model | **assumed**, listed per capability and per member |
-| `pure extern` equals its model / satisfies its `ensures` | **assumed**, listed |
-| `@noabort` | proven when the obligation holds (it rests on the proofs that removed each site) |
-| Laws about STFs written with `&mut Storage` | proven about the model (state passing); hold for the deployed code modulo the assumed refinement |
+| `pure extern` equals its model / satisfies its `ensures` | **assumed**, listed; laws that use a guarded `extern.*` axiom are reported `proven (assuming …)` |
+| One model value per host resource (affinity of capabilities, consuming attenuations, one capability per class per export) | tested (typing rules); it is what makes the next row meaningful |
+| `@noabort` | proven when the obligation holds (it rests on the proofs that removed each site), excluding resource, boundary and host traps unless `strict` (§4.3) |
+| Laws about STFs written with `&mut Storage` | proven about the model (state passing); hold for the deployed code modulo the assumed refinement and the Substrate adapter (tested) |
 
 ### 4.11 Required tests
 
@@ -1209,20 +1488,27 @@ with `models` in both modes; `clever header` and `clever rust` outputs compiled 
 and a Rust test driver (`tests/interop/`), with layout assertions. `err_eff_*.clv`: logic
 calling `partial`, constructing a capability, `Io` in a non-`main` function signature,
 effectful `extern` outside a `cap class`, missing model function, model signature mismatch,
-`share` of a state capability, `@noabort` with a remaining site (via `clever prove`).
+`share` of any capability (including `Out` and `Clock`), using `fs` after `fs.under(p)`,
+using `io` after destructuring it, an oracle read through `&this`, two `&mut HostStorage`
+parameters on one export, a capability as a `Buf` element, `ensures` on a `partial fun`,
+`@noabort` with a remaining site (via `clever prove`). Also: a law using a guarded
+`extern.*` axiom reported `proven (assuming …)`; an `ensures` extern with `exists by`
+emitting no axiom (checked by `proof_audit`); the Substrate adapter in model mode against
+`MapStorage` and in host mode against `tests/caps/substrate_stub.c`.
 
 ### 4.12 Files and stages
 
 Files: `Clever/Core/Elab/Effects.lean`, `Clever/Core/Effects.lean` (inference, fragment
 rule), `Clever/Core/Caps.lean`, `Clever/Backend/LeanModel/Effects.lean`,
 `Clever/Cli/Interop.lean` (`header`, `rust`), `lib/std/cap.clv`, `runtime/clever_io.{c,h}`,
-`tests/cases/{eff,err_eff}_*`, `tests/caps/`, `tests/interop/`, `tools/expects/effects.py`.
+`lib/std/substrate/host.clv`, `tests/cases/{eff,err_eff}_*`, `tests/caps/`,
+`tests/interop/`, `tools/expects/effects.py`.
 
 | Stage | Content |
 |---|---|
 | E1 | `partial fun`, effect inference, fragment rule, `@noabort`, Lean `partial def` |
 | E2 | `pure extern` with `models`/`ensures`, `main(io: Io)`, standard capabilities on interp and C |
-| E3 | `cap class` with models, model/host modes, export capability parameters (needs data D2, bytes B2) |
+| E3 | `cap class` with models, affinity, attenuation, model/host modes, export capability parameters and their model-mode ABI, `@raw` imports and the Substrate adapter (needs data D2, bytes B3) |
 | E4 | `clever header`, `clever rust`, `tests/interop` |
 
 ---
@@ -1230,9 +1516,10 @@ rule), `Clever/Core/Caps.lean`, `Clever/Backend/LeanModel/Effects.lean`,
 ## 5. gpu: Metal first
 
 Owner: `gpu`. **User decision: Metal is the first and, in v3, the only GPU target.** All
-of this section is built on the kickoff stream `metal` (`par(gpu) for`, `clever metal`,
-`Clever/Flow/GpuKernel.lean`, `Clever/Backend/Metal.lean`, `runtime/clever_metal.m`,
-`tests/metal/run.sh`) and starts after it is on `main`. Everything is built and measured on
+of this section builds on the Metal kickoff, which is on `main` (`par(gpu) for`,
+`clever metal`, `Clever/Flow/GpuKernel.lean`, `Clever/Backend/Metal.lean`,
+`Clever/Cli/Metal.lean`, `runtime/clever_metal.m`, `tests/metal/run.sh`; SPEC-v1 §10.5 on
+`main` describes it as built). Everything is built and measured on
 the macOS host (`mac sh -c ...`); the Linux VM has no Metal and runs only the
 interp/C/wasm-c meaning of each construct.
 
@@ -1248,6 +1535,7 @@ export fun run(out: &mut Slice<U32>, a: &Slice<U32>, k: U32) {
 }
 
 value class MaxU64(val v: U64)
+impl Monoid for MaxU64 { ... }                         // empty, combine; laws optional
 impl CommMonoid for MaxU64 { ... law comm(..) proof by ...; law assoc ...; law unit ... }
 
 fun maxOf(xs: &Slice<U64>): U64 =
@@ -1281,53 +1569,66 @@ and ordinary functions that pass the profile.
   launch (today's `newLibraryWithSource`) stays available as `--msl-source` for machines
   without the toolchain and is reported in the trust report as `runtime MSL compilation`.
 
-### 5.4 Reductions over proven commutative monoids
+### 5.4 Reductions: a fixed tree; proven monoids license more
 
 `par reduce for (i, c ...) { body }` and `par(gpu) reduce for (...) { body }` are
-expressions of the body's type `M`, which must have an impl of `CommMonoid`
-(`lib/std/algebra.clv`: `trait CommMonoid : Monoid { law comm(a: This, b: This):
-combine(a, b) == combine(b, a) }`). Value classes make this cheap: `MaxU64(x)` is a `U64`.
-Rules:
+expressions of the body's type `M`, which must have an impl of `Monoid` (`empty`,
+`combine`; `lib/std/algebra.clv`). Laws are **not** needed for the construct to have a
+meaning or to run in parallel; they license further rewrites. Value classes make this
+cheap: `MaxU64(x)` is a `U64`.
 
-- `M`'s `assoc`, `unit` and `comm` laws must be **proven** (status `proven` in the
-  manifest given with `--use-proofs`, or proven in the same build); a tested or assumed law
-  is a compile error `reduce needs a proven commutative monoid: M.comm is tested`. On the
-  reference path (interp, `--no-opt`) and on CPU without proofs, the construct still means
-  its sequential fold, so programs run everywhere; only the parallel lowering requires the
-  proof.
-- `combine` must be a total `kernel fun` (no trap site after analysis), so evaluation order
-  cannot change which trap fires. A checked sum is written with a wider accumulator and
-  `+%`, then checked once.
-- **Meaning**: `acc = empty(); for i in order: acc = combine(acc, body(i))`.
-- **Order independence is a theorem**: `lib/std/algebra.clv` proves, in its Lean model,
-  that any bracketing and any permutation of a fold over a proven commutative monoid gives
-  the sequential result (`CommMonoid.fold_perm`, `fold_tree`). The lowering only uses
-  bracketings and permutations.
-- **Lowering**: CPU `par reduce`: each grain folds its range in order, the caller folds the
-  grain results in grain order. Metal: per-thread values, a threadgroup tree reduction in
-  threadgroup memory, one partial per threadgroup written to a buffer, partials folded by
-  the host in index order. Hardware atomics are used **only** when `combine` is recognised
-  as one of `+%`, `min`, `max`, `&`, `|`, `^` on `U32` (Metal `atomic_uint`), as an
-  optimisation with the same meaning (the theorem covers it).
+- **Meaning: a fixed, specified tree.** The grain size `G` is a compile-time power of two
+  (`par reduce(grain = G)`, default 1024). The `n` indices are split into `⌈n / G⌉`
+  consecutive grains; each grain is folded in index order (`acc = empty(); acc =
+  combine(acc, body(i))`); the grain results are then combined by a **balanced pairwise
+  tree in index order**: at each level, adjacent pairs `(r0, r1), (r2, r3), ...` become
+  `combine(left, right)`, and an odd last element is carried to the next level unchanged,
+  until one value remains. An empty range gives `empty()`. This value does not depend on
+  the thread count, the threadgroup size or the schedule, and **every target computes
+  exactly this tree**: interp, C and wasm-c sequentially, the Lean model as
+  `Clever.treeFold G`, CPU `par reduce` with grains on the pool and the levels in the
+  caller, Metal with one thread per grain, the first `log2 T` levels in threadgroup memory
+  (threadgroups of `T` grains, `T` a power of two, start at multiples of `T`, so their
+  pairs are exactly the global pairs and the odd carry happens only in the last group),
+  and the host continuing the same pairwise levels on the per-threadgroup partials. So
+  `tests/run.sh`, which runs without a proof manifest, exercises the parallel meaning on
+  every target, and a non-associative `combine` (for example projective elliptic-curve
+  point addition, where different bracketings give different but equivalent
+  coordinates) still has one deterministic result.
+- `combine` must be a total `kernel fun` (no trap site after analysis), so the trap
+  behaviour of a parallel run cannot differ from the reference.
+- **What proven laws add.** When `M` has a `CommMonoid` impl (`trait CommMonoid : Monoid {
+  law comm(a: This, b: This): combine(a, b) == combine(b, a) }`) whose `assoc`, `unit`,
+  `comm` and `Eq.lawful` (§3.4) are all **proven** (status `proven` in the manifest given
+  with `--use-proofs`, or in the same build), then (a) the tree equals the sequential fold
+  `acc = empty(); for i in order: acc = combine(acc, body(i))` (`CommMonoid.treeFold_eq_foldl`,
+  which needs only `assoc`, `unit` and `Eq.lawful`), so laws may use the sequential
+  meaning, and (b) the lowering may use any bracketing, permutation or run-time grain size
+  and hardware atomics (`CommMonoid.fold_perm`, `fold_tree`). Atomics are used only when
+  `combine` is recognised as one of `+%`, `min`, `max`, `&`, `|`, `^` on `U32` (Metal
+  `atomic_uint`), whose laws the prelude proves. With any of these laws merely tested or
+  assumed, the build uses the fixed tree; nothing is an error, and `clever trust` reports
+  which reductions ran as the fixed tree and which used the licence.
 
 ### 5.5 Lowering
 
 | Stage | Lowering |
 |---|---|
-| Core | `Func.kernel : Bool`; `Stmt.parFor` with mode `gpu`; `Expr.parReduce monoid mode src body` |
-| Flow | as `metal` (kernel outlining by `GpuKernel.extract`); reductions add a partials buffer and a host fold |
-| interp | sequential loop / sequential fold |
-| C, wasm-c | sequential loop / fold (`par reduce` on CPU through `clv_par_reduce` in `runtime/clever_rt.c`, C only) |
+| Core | `Func.kernel : Bool`; `Stmt.parFor` with mode `gpu`; `Expr.parReduce monoid grain mode src body` |
+| Flow | as `metal` (kernel outlining by `GpuKernel.extract`); reductions add a partials buffer and the host's remaining pairwise levels (§5.4) |
+| interp | sequential loop / the fixed tree computed sequentially |
+| C, wasm-c | sequential loop / fixed tree (`par reduce` on CPU through `clv_par_reduce` in `runtime/clever_rt.c`, C only, same tree) |
 | metal | MSL printer + launch stub + AOT metallib; reductions as above |
 | wasm-direct | skip (frozen) |
-| lean | sequential `for` loop / fold (`List.foldl` over the index range); the order-independence theorem lives in the algebra prelude |
+| lean | sequential `for` loop / `Clever.treeFold G` over the index range; `treeFold_eq_foldl` and the order-independence theorems live in the algebra prelude |
 
 ### 5.6 Proven, tested, trusted
 
 | Claim | Status |
 |---|---|
 | `par(gpu) for` equals the sequential loop | tested (`tests/metal/run.sh` on the host); rests on the profile and capture rules (tested) and MSL printer, Metal compiler and driver (**trusted**) |
-| Reduction equals the sequential fold | proven at the algebra level (`fold_perm`, `fold_tree`) given proven monoid laws; that the lowering is a bracketing/permutation is tested |
+| Every target computes the fixed tree of §5.4 | tested (difftest on every target, Metal on the host) |
+| Reduction equals the sequential fold | proven at the algebra level (`treeFold_eq_foldl`, `fold_perm`, `fold_tree`) when the monoid's laws and `Eq.lawful` are proven; otherwise not claimed (the meaning is the tree); that a licensed lowering is a bracketing/permutation is tested |
 | Kernel profile | tested (compile-time rules) |
 
 ### 5.7 Floats
@@ -1341,10 +1642,29 @@ Owner `gpu` (floats matter first on GPUs). Types `F32`, `F64`; literals `1.5f32`
 - **Deterministic mode (default)**: IEEE 754 binary32/binary64, round to nearest even, no
   contraction (`-ffp-contract=off`, no fast math), `fma` only when written; `toBits` of a
   NaN returns the canonical quiet NaN (`0x7FC00000` / `0x7FF8000000000000`), so NaN
-  payloads are never observable. On Metal, deterministic mode compiles with fast math off
-  (`MTLMathModeSafe`) and allows only `+ - * fma`, comparisons and conversions in kernels
-  (operations Metal specifies as correctly rounded); `/` and `sqrt` in a deterministic
-  kernel are a compile error.
+  payloads are never observable. On Metal, deterministic mode allows only `+ - * fma`,
+  comparisons and conversions in kernels (operations Metal specifies as correctly
+  rounded); `/` and `sqrt` in a deterministic kernel are a compile error. Fast math must be
+  off on **both** routes, because the `metal` compiler enables it by default: the AOT
+  route (§5.3) passes `-fno-fast-math` (and, where the installed compiler accepts them,
+  `-fmetal-math-mode=safe` and `-ffp-contract=off`; G4 records on the host which flags
+  the toolchain accepts, in §15), and the `--msl-source` route sets the math mode
+  explicitly in `MTLCompileOptions` (`mathMode = MTLMathModeSafe` where available, else
+  `fastMathEnabled = NO`). A test checks that AOT and source builds give bit-identical
+  results on the float kernels.
+- **No `F64` on the GPU.** Apple GPUs have no `double` in MSL, so `F64` anywhere in a
+  `kernel fun` or `par(gpu)` body is a compile error (`F64 is not available in Metal
+  kernels`). `F32` only.
+- **Subnormals on Metal** are measured, not assumed: G4 runs the `flt_*` subnormal cases
+  as Metal kernels on the device in safe mode. If they are preserved, deterministic
+  kernels are bit-identical to C on them. If the device flushes them to zero, F32
+  arithmetic in deterministic kernels is rejected (compile error naming the measurement
+  in §15) and only `@fast` kernels, compared within tolerance, may use floats. The
+  outcome is recorded in §15 either way.
+- **No `Eq`/`Ord` impl for floats.** The comparison operators exist as IEEE primitives,
+  but floats implement neither `Eq` nor `Ord` (NaN breaks reflexivity and totality), so
+  they cannot be `Map`/`Set` keys, and derive rejects float fields for `Eq`, `Ord` and
+  `Codec` (§3.6).
 - **Fast mode**: `@fast` on a function permits contraction and Metal fast math; results
   may differ between targets, so `tools/difftest.py` compares `@fast` results only within
   the tolerance stated by the test (`expect` lines with `~ulp N`), and the trust report
@@ -1356,9 +1676,12 @@ Owner `gpu` (floats matter first on GPUs). Types `F32`, `F64`; literals `1.5f32`
 
 ### 5.8 Later targets (specified, not built in v3)
 
-No wgpu, WGSL or CUDA code is written in this round.
+No wgpu, WGSL or CUDA code is written in this round. The WGSL stub on `main` stays
+dormant: `clever wgsl` is changed (by `js` J1, with the target rename of §11.1) to fail
+with `WGSL is not built in v3 (SPEC-v3 §5.8)`, and `Clever/Backend/WGSL.lean` is not
+extended.
 
-- **WGSL**: `Target.wgsl` legalizes to 32-bit limbs (`bv 32` and `bv 1` only); `U64`
+- **WGSL**: `Target.w32` (today's `Target.wgsl`, renamed in §11.1) legalizes to 32-bit limbs (`bv 32` and `bv 1` only); `U64`
   becomes a `vec2<u32>` pair through the same limb rewrites as the JS target (§11.1), so
   the proofs of §6.2 cover both; `U128` four limbs. A static **uniformity** analysis
   rejects barriers and workgroup-uniform builtins under non-uniform control flow (WGSL's
@@ -1374,28 +1697,36 @@ No wgpu, WGSL or CUDA code is written in this round.
 On the host, through `tests/metal/run.sh` (skips without a device): `gpu_*` cases for
 `elements()`, slice/array/record captures, constant tables, chunk sizes 1..64, counts that
 are not multiples of the threadgroup width, traps in one thread; `reduce` with `+%`, `min`,
-`max`, `^` on `U32` (atomic path) and `U64` (tree path), a user monoid on records, empty
-ranges (result `empty()`), 1 and 2^24 elements; AOT and `--msl-source` builds identical;
-`kernel fun` called from CPU code. `err_gpu_*`: profile violations at the declaration,
-`&mut` capture from outside, `reduce` with a tested-only law, a trapping `combine`,
-allocation in a kernel. Floats: `flt_*` cases against Python `struct`/`math` models
-(edge values, NaN canonicalisation, signed zeros, subnormals, overflow to infinity,
-`truncU32` traps), deterministic Metal kernels bit-identical to C; `err_flt_*`: floats in a
-`@consensus` module, `/` in a deterministic kernel.
+`max`, `^` on `U32` (atomic path) and `U64` (tree path), a user monoid on records, a
+**non-associative** `combine` without laws (its result must equal a Python model of the
+fixed tree of §5.4, not the sequential fold), grain sizes 1, 2, 1024, counts that are not
+multiples of the grain or of the threadgroup, empty ranges (result `empty()`), 1 and 2^24
+elements, on interp, C, wasm-c (in `tests/run.sh`) and Metal; the expected values of every
+user-monoid case come from a Python fold model in `tools/expects/gpu.py`; AOT and
+`--msl-source` builds identical; `kernel fun` called from CPU code. `err_gpu_*`: profile
+violations at the declaration, `&mut` capture from outside, a trapping `combine`,
+allocation in a kernel, `F64` in a kernel. Floats: `flt_*` cases against Python
+`struct`/`math` models (edge values, NaN canonicalisation, signed zeros, subnormals,
+overflow to infinity, `truncU32` traps), deterministic Metal kernels bit-identical to C
+including the subnormal cases run on the device (or the rejection of §5.7 if it flushes),
+AOT and `--msl-source` float kernels bit-identical (fast math really off); `err_flt_*`:
+floats in a `@consensus` module, `/` in a deterministic kernel, a float `Map` key, derive
+`Eq` on a record with a float field.
 
 ### 5.10 Files and stages
 
 Files: `Clever/Core/Kernel.lean` (profile at declarations; not to be confused with §9's
 `Clever/Kernel/`), `Clever/Flow/Reduce.lean`, additions to `Clever/Backend/Metal.lean`
 and `runtime/clever_metal.m` (owned by `gpu` once `metal` has landed), `lib/std/algebra.clv`,
-`Clever/Core/Elab/Float.lean`, `tests/cases/{gpu,err_gpu,flt,err_flt}_*`.
+`Clever/Core/Elab/Float.lean`, `tests/cases/{gpu,err_gpu,flt,err_flt}_*`,
+`tools/expects/gpu.py`.
 
 | Stage | Content |
 |---|---|
 | G1 | `kernel fun`, `elements()`, read-only captures |
 | G2 | AOT metallib |
-| G3 | reductions (after poly P3), CPU `par reduce` |
-| G4 | floats, `@consensus`, `@fast` |
+| G3 | reductions as the fixed tree, the proven-law licence (after poly P3), CPU `par reduce` |
+| G4 | floats, `@consensus`, `@fast`, the Metal math flags and the subnormal measurement (§5.7) |
 
 ---
 
@@ -1411,16 +1742,32 @@ and adds, per build:
 ```
 build    sha256:4c1e…  (Core hash of the program, §6.4)   compiler sha256:91aa…
 target   wasm-c (consensus route, §0.4)   limits heap 64 MiB, stack 1 MiB
-proven     laws 41, removed checks 212, noabort 3, mono instances 17 (rfl), derived laws 12
-checked    trap sites 88 (overflow 40, bounds 31, unwrap 0, out of memory 9, stack 1, ...)
-tested     laws 6 (clever test), passes: Elab, Ownership, Drops, Mono, Lower, Optimize, ...
+proven     laws 41 (of which 2 assuming extern.f.ensures_1), removed checks 212,
+           noabort 3 (excluding resource, boundary and host traps; strict 1),
+           mono instances 17, derived laws 12
+           (all about the model: no resource traps, program fragment opaque, §2.5, §4.2)
+checked    trap sites 88 (overflow 40, bounds 31, unwrap 0, out of memory 9, stack 1,
+           boundary 3, ...)
+tested     laws 6 (clever test); passes: Elab, Ownership, Drops, Mono, Lower, Optimize, ...;
+           LeanModel printer (links "proven about the model" to the code);
+           heap runtime refines model; Substrate adapter; reductions as fixed tree 1
 assumed    extern contracts 4 (blake2b256 models Blake2b.hash256, ...)
            capability refinements 2 (HostStorage ⊑ MapStorage: get, set)
-           host obligations per export 5, axioms extern.* 1
-trusted    Lean kernel; Lean compiler (bv_decide native: 3 laws); clang 21.0.0 sha256:…;
-           wasm-ld; Metal compiler 27.1 (AOT); legalization rewrites without lemma: 2
+           host obligations per export 5 (incl. clv_reset after a trap), axioms extern.* 1
+trusted    Lean kernel; Lean compiler (bv_decide native: 3 laws); Lean Float in the
+           interpreter (floats only);
+           clang 21.0.0 sha256:… (VM) / Apple clang … sha256:… (host), each where used;
+           wasm-ld; the runtimes clever_rt.c, clever_heap.c, clever_io.c, clever_sched.c,
+           clever_metal.m (incl. the host levels of GPU reductions); libc malloc and
+           thread stacks; Metal compiler 27.1 (AOT) and xcrun metallib; Metal driver and
+           GPU; host wasm engine / Substrate executor and its allocator imports
+           (consensus builds); raw host imports 6; legalization rewrites without lemma: 2
 size       code 118,402 B (budget 200 KiB), per function in --json
 ```
+
+Rows appear only when the build uses the component (no Metal rows for a wasm-c build).
+Each proven law's row in `--json` names the `extern.*` axioms it depends on (from
+`tools/proof_audit.lean`) and states that it is a statement about the model.
 
 Every row links to items (`--json`). The three DESIGN §13 headings map to the vocabulary:
 *Proven* = proven; *Assumed* = assumed (incl. unproven laws, which are `tested` or
@@ -1444,9 +1791,14 @@ lemmas a build used and every rewrite that has none as `trusted (no lemma)`. Pro
 
 ### 6.3 Mono validation and erasure
 
-- **Mono**: for every instance the program uses, the Lean model emits
-  `theorem <inst>.mono : <inst> = @<generic> <args> _ := rfl` (§3.8); the build fails if one
-  does not check. Monomorphisation is then **proven per build** for the logic fragment.
+- **Mono**: for every instance the program uses, the Lean model emits the instance's own
+  definition, **printed from Mono's output Core** (not an abbreviation of the generic, which
+  would make the theorem vacuous), and `theorem <inst>.mono : <inst> = @<generic> <args> _`
+  (§3.8), proven by `rfl` for non-recursive definitions and by `funext` plus the equation
+  lemmas or functional induction for structural and well-founded (`decreases`) recursion,
+  where `rfl` fails because Lean makes those definitions irreducible. The build fails if
+  one does not check. Monomorphisation is then **proven per build** for the logic
+  fragment.
 - **Erasure**: types, laws, contracts' ghost parts, `Secret` labels and permission tokens
   (§11.4) have no Flow representation by construction (Lower has no case for them; a Core
   node of ghost type reaching Lower is an internal error). Tested.
@@ -1458,11 +1810,15 @@ lemmas a build used and every rewrite that has none as `trusted (no lemma)`. Pro
   **elaborated Core** (after Elab, before Mono): constructors tagged, integers in LEB128,
   local variables as de Bruijn indices (names do not matter), source positions, comments
   and formatting excluded, references to other definitions replaced by **their** hashes
-  (a Merkle DAG; a recursive SCC is hashed as one unit, members by index). Laws and
-  contracts of a function are part of a separate *spec hash*, so a proof change does not
-  change the code's identity, and a law change does not change the code's.
-- `clever hash F.clv` prints `name sha256:… spec sha256:…` per definition. SHA-256 is
-  implemented in Lean (`Clever/Hash/Sha256.lean`) and tested against Python `hashlib`.
+  (a Merkle DAG; a recursive SCC is hashed as one unit, members by index). The **code
+  hash covers everything that affects run-time behaviour**, including `requires` (it
+  compiles to a run-time check) and value-class invariants. Laws, `ensures` and proofs
+  are in a separate *spec hash*, so editing a proof or a law does not change the code's
+  identity. That is not enough for caching, because proofs decide which checks are
+  dropped; §6.5 adds them to the cache key.
+- `clever hash F.clv` prints `name sha256:… spec sha256:…` per definition. SHA-256 is the
+  existing, tested `Clever/Proof/Sha256.lean` (moved, not rewritten, if a shared location
+  is wanted).
 - Invariance tests: reformatting (`clever fmt`), renaming locals, reordering declarations
   and adding comments do not change any hash; changing one literal changes exactly the
   hashes of that definition and its dependents.
@@ -1470,9 +1826,13 @@ lemmas a build used and every rewrite that has none as `trusted (no lemma)`. Pro
 ### 6.5 Separate compilation
 
 - The compilation unit is a definition hash. A cache (`$CLEVER_CACHE`, default
-  `~/.cache/clever`) stores, per (definition hash, compiler hash, target, options), its
-  Mono instances, Flow and generated C. The optimizer records which callees it inlined;
-  their hashes are part of the key.
+  `~/.cache/clever`) stores, per key, its Mono instances, Flow and generated C. The key is
+  (definition code hash, compiler hash, target, options) **plus everything the output
+  depends on that the code hash does not cover**: the code hashes of the callees the
+  optimizer inlined; the code hashes of the impls Mono resolved for that instance (an
+  impl is found by table lookup, not referenced by hash); the spec hash and proof status
+  of every callee whose `ensures` facts were used to drop a check; and the hash of the
+  `--use-proofs` manifest entries consulted. Each unit records this dependency list.
 - A build is the link of cached units plus the units it has to build; the C backend emits
   one translation unit per SCC under `--split`, so clang work is also incremental.
 - Required: a cached build is **byte-identical** to a clean build (test on every example
@@ -1508,19 +1868,23 @@ changes.
 ### 6.9 Required tests and stages
 
 Tests: golden trust reports (text and JSON) for `examples/goldilocks_contracts.clv`, a
-data/bytes/effects program and the quantus core (§12); hash invariance (§6.4); cache
-byte-identity and incrementality (§6.5); `#line` mapping (a trap's DWARF line equals the
+data/bytes/effects program and the quantus core (§12) (these goldens are produced by
+Clever, so they are **regression tests**, reviewed by hand when they change, not
+oracles); hash invariance (§6.4); cache byte-identity and incrementality (§6.5),
+including a rebuild after editing only a `requires`, only a proof status in the
+manifest, and only an impl body used through a bound, each of which must change the
+output exactly as a clean build does; `#line` mapping (a trap's DWARF line equals the
 site's line); `--check-stack` failing on a planted deep frame; the budget failing.
 
 Files: `Clever/Trust/{Report,Json}.lean` (replacing the v1 report code, which moves),
-`Clever/Hash/{Sha256,Canon}.lean`, `Clever/Build/Cache.lean`, `Clever/Cli/Trust.lean`,
+`Clever/Hash/Canon.lean` (using `Clever/Proof/Sha256.lean`), `Clever/Build/Cache.lean`, `Clever/Cli/Trust.lean`,
 `Clever/Flow/LegalizeProofs.lean` (extended), `Clever/Wasm/{Sem,Validate}.lean` (T6).
 
 | Stage | Content |
 |---|---|
 | T1 | report v3 (all rows from the streams that exist; new rows appear as streams land) |
 | T2 | legalization lemmas (§6.2) |
-| T3 | Mono `rfl` theorems (after poly P2) |
+| T3 | Mono `.mono` theorems (after poly P2) |
 | T4 | content hashes; `clever hash` |
 | T5 | separate compilation, `-g`, profiler attribution, `--check-stack`, budget |
 | T6 | wasm translation-validation feasibility |
@@ -1535,9 +1899,12 @@ Owner: `script`.
 
 - Same language; a `.clvs` file may have **top-level statements**, which form an implicit
   `main(io: Io)` with `io` in scope. Declarations may be mixed with statements.
-- **Relaxed ownership**: where Clever would report "used after move" for a heap value, a
-  script inserts `share()` at the move instead and continues (Perceus dup). Borrow rules
-  and everything else are unchanged.
+- **Relaxed ownership**: where Clever would report "used after move" for a value of a
+  non-affine heap type, a script inserts `share()` at the move instead and continues
+  (Perceus dup). For affine types (capabilities, anything containing one, §2.3) it never
+  does: the move error is reported as in `.clv`, because a second reference would be a
+  second model value of one host resource (§4.4). Borrow rules and everything else are
+  unchanged.
 - **Literal defaults**: an unsuffixed integer literal with no expected type is `U64`
   (an error in `.clv`).
 - `clever script F.clvs [args...]` runs it in the interpreter; compiled Flow is cached by
@@ -1563,7 +1930,9 @@ a module argument may call any **logic** function whose transitive callees use n
 capability (there is no way to obtain one: comptime code gets **zero capabilities**),
 including heap types, loops and recursion; `comptime partial fun` may diverge and is
 stopped by the budget (10^8 Flow instructions per constant, v2 §3.2). Heap results become
-immortal static data. Evaluation is by the reference interpreter, so the value is by
+immortal static data. The Lean model and every backend receive the computed value as a
+literal, never a call to the comptime function (§4.2), so a `partial` comptime function
+never reaches the logic. Evaluation is by the reference interpreter, so the value is by
 definition the reference value. This replaces `tools/gen_poseidon2_consts.py`: the
 Poseidon2 round constants are computed by a `const` initializer in `examples/poseidon2.clv`
 (acceptance for this stage: the generator script is deleted and the C/wasm output is
@@ -1607,7 +1976,8 @@ effect set and the status of each law from the last `clever prove` manifest);
 `definition` (the declaration site, across files after `packages`); `documentSymbol`.
 Elab records a position index (`Clever/Core/Index.lean`: ranges → type, definition) behind
 a flag, at no cost when off. Tested by a scripted LSP session (`tests/lsp/`, JSON
-transcripts).
+transcripts; the transcripts are Clever's own output, so they are regression goldens,
+with the diagnostics' positions and types checked by hand when first recorded).
 
 ### 7.7 Law-quality tools
 
@@ -1621,7 +1991,8 @@ transcripts).
   laws over the Lean model, printing the model's counterexample as Clever values.
 - `--explain`: a deterministic plain-language rendering of each law from its AST
   ("for all a, b of type U64: if a < P and b < P, then add(a, b) as a 128-bit number equals
-  (a + b) mod P"). Template-based, no language model; golden-tested.
+  (a + b) mod P"). Template-based, no language model; golden-tested (regression goldens,
+  not oracles).
 
 ### 7.8 Required tests and stages
 
@@ -1657,10 +2028,24 @@ Owner: `packages`.
   file, `internal` to the package.
 - **Opacity** (DESIGN §10): across packages, a function's body is opaque to **proofs**:
   laws in another package see its signature, contracts and laws, not its definition, unless
-  the function is declared `transparent fun`. The Lean model emits cross-package functions
-  as `@[irreducible] def`. Code generation is unaffected (inlining still happens).
+  the function is declared `transparent fun`. `@[irreducible]` would not enforce this
+  (proof text can still `unfold`, `delta`, `simp [f]`, `unseal` or use
+  `with_unfolding_all`), so the Lean model emits each package as a Lean **module** (the
+  module system of Lean v4.34: a file starting with `module`), in which a definition's
+  body is not exported to importing modules unless marked `@[expose]`; `transparent fun`
+  is emitted with `@[expose]`. Proof text in another package then cannot unfold the body
+  by any tactic, because the importing module does not have it. PK2 first verifies this
+  on the toolchain with a test that tries each of the tactics above; if any of them
+  succeeds, the fallback is that `tools/proof_audit.lean` rejects proof text that
+  unfolds a cross-package name, and §15 records the outcome. Code generation is
+  unaffected (inlining still happens).
 - `lib/std` becomes package `std`, imported implicitly (`std.prelude.*`); until this stage
   lands, wave-1 streams use the prelude concatenation (as the `@hw` prelude works today).
+- **Existing textual imports.** The 10 uses of `import "file.clv"` on `main` are migrated
+  to package imports in PK1's commit; afterwards the textual form is an error naming the
+  package import to write. `clever expand F` (which inlines textual imports today) then
+  prints the package-expanded program, and the desugared view is `clever expand --sugar`
+  (§0.3 rule 5).
 
 ### 8.2 Manifest
 
@@ -1683,7 +2068,9 @@ consensus = true
 A dependency is resolved to a store entry `~/.clever/store/sha256-<hash>` (the package's
 sources). What a program depends on is the set of **definition hashes** (§6.4) it uses,
 transitively; `clever.lock` records them. An update of a dependency that changes none of
-the used definitions' hashes (code or spec) is a no-op for the build and the review.
+the used definitions' hashes (code or spec), the impls Mono resolves for them, or the
+proof statuses their callers' facts rely on (the dependency lists of §6.5) is a no-op for
+the build and the review.
 
 ### 8.4 The lockfile records the trust surface
 
@@ -1762,17 +2149,29 @@ that ships (§6.4 hashes identify them), not a copy.
 ```lean
 -- Clever/Kernel/Calculus.lean
 class Calculus where
-  Term   : Type
-  Ctx    : Type
-  Typing : Ctx → Term → Term → Prop                 -- the declarative rules (Gate 0)
-  infer  : Ctx → Term → Except KErr Term            -- the kernel (executable)
-  defEq  : Ctx → Term → Term → Bool
-  sound  : infer Γ t = .ok T → Typing Γ t T          -- proven in Lean
-  consistent : ¬ ∃ t, Typing [] t falseTy           -- proven in Lean (Gate 0)
+  Term    : Type
+  Ctx     : Type
+  empty   : Ctx
+  falseTy : Term                                     -- the empty type (Gate 0)
+  Axioms  : Ctx → Prop                               -- ctx holds only allowed axioms (§9.4)
+  Typing  : Ctx → Term → Term → Prop                 -- the declarative rules (Gate 0)
+  infer   : Ctx → Term → Except KErr Term            -- the kernel (executable)
+  defEq   : Ctx → Term → Term → Bool
+
+class LawfulCalculus extends Calculus where
+  sound      : ∀ Γ t T, infer Γ t = .ok T → Typing Γ t T          -- proven in Lean
+  consistent : ∀ Γ, Axioms Γ → ¬ ∃ t, Typing Γ t falseTy           -- proven (Gate 0)
 
 -- Clever/Kernel/FromCore.lean
 def fromCore [Calculus] : Core.Program → Except String (List (Name × Term × Term))
 ```
+
+The split matters: K0's `infer` calls Lean's kernel externally, so neither `sound` nor
+`consistent` can be proven for it without `sorry`. K0 is therefore a `Calculus` instance
+only, with status `trusted (Lean kernel)`; only a calculus that is a `LawfulCalculus`
+instance yields the status `proven (clever kernel)`. Consistency is stated for every
+context made only of allowed axioms (`Axioms`: Gate 0's choice, function extensionality,
+and the guarded `extern.*` axioms of §4.7 if any), not only the empty one.
 
 Gate 0 decides, and this section takes as parameters: the universe structure (DESIGN §1.1:
 `Type : Type` guarded by a live/dead wall, or a hierarchy); whether the logic is affine;
@@ -1785,7 +2184,7 @@ whether acceleration agreement (§9.5) is stated per type or per operation (DESI
 
 | Stage | Content | Depends on |
 |---|---|---|
-| K0 | `Calculus` interface; an instance that *is* today's route (Lean export: `infer` calls Lean's kernel on the emitted model), so `clever prove` goes through the interface with no behaviour change | — (wave 2) |
+| K0 | `Calculus`/`LawfulCalculus` interface; a `Calculus` (not lawful) instance that *is* today's route (Lean export: `infer` calls Lean's kernel on the emitted model), so `clever prove` goes through the interface with no behaviour change | — (wave 2) |
 | K1 | `fromCore` for the logic fragment of v0–v3 Core to Gate 0's terms; the kernel type-checks every definition of `lib/` and `examples/` | GATE0.md |
 | K2 | Clever proof terms and a small tactic layer producing them (`intro`, `exact`, `cases`, `induction`, `rewrite`, `simp` with a fixed lemma set, `decide`, `bv` = certificate-checked bit-blasting where feasible); `proof by` text is Clever unless it starts with `lean:`, which keeps the export route | K1 |
 | K3 | fast checker (optimised, not proven, in Lean) whose results the small kernel rechecks; **Gate 1 measurement**: within ~3x of Bend's checker on comparable input (the corpus is `lib/`, `examples/` and the quantus port, ≥ 10,000 definitions; Bend's 12,800-definition figure is the reference point, re-measured on the host in the same session where Bend is available) | K2 |
@@ -1814,7 +2213,10 @@ facts and `2^64` arithmetic checkable by evaluation.
 
 New status word `proven (clever kernel)`, with the trusted base: Lean's kernel (for the
 metatheory), the Clever kernel implementation (tested until `sound` is proven, then
-proven), the accelerators' agreement proofs. Tests: every `lib/` law proven both ways
+proven), the accelerators' agreement proofs, and `fromCore` (the Core → Term translation;
+**tested** and trusted: a wrong translation would prove laws about a different
+definition, so it is differentially tested by evaluating translated terms against the
+interpreter on every `lib/` and `examples/` function). Tests: every `lib/` law proven both ways
 during K3–K4 (results must agree); planted false lemmas rejected; the Gate 1 benchmark
 script `tools/bench_checker.py` with the same-session rule. Files: `Clever/Kernel/*.lean`,
 `Clever/Proof/Tactic/*.lean`, `tests/kernel/`.
@@ -1828,9 +2230,10 @@ Owner: `concurrency`.
 ### 10.1 Surface
 
 ```kotlin
-suspend fun fetchBoth(net: &Net, a: Url, b: Url): (Bytes, Bytes) = scope {
-  val x = spawn { net.get(a) }                  // Task<Bytes>
-  val y = spawn { net.get(b) }
+suspend fun fetchBoth(net: Net, a: Url, b: Url): (Bytes, Bytes) = scope {
+  val (n1, n2) = net.split()                    // one oracle per task, §4.4
+  val x = spawn { n1.get(a) }                   // Task<Bytes>; n1 moved in (once)
+  val y = spawn { n2.get(b) }
   (x.await(), y.await())
 }
 
@@ -1856,18 +2259,30 @@ fun hashBoth(a: &Bytes, b: &Bytes): (Array<U8, 32>, Array<U8, 32>) =
 - **Structured concurrency**: `spawn` is only legal directly inside a `scope { }`; a scope
   returns only after every task spawned in it has finished; a task's lambda captures like a
   template lambda (§3.5) with the scope as its extent: `&` captures may be shared between
-  tasks, a `&mut` capture belongs to one task, owned values are moved in (`once`). So tasks
-  of one scope never share mutable state, and a scope's result does not depend on the
-  schedule.
+  tasks, a `&mut` capture belongs to one task, owned values are moved in (`once`). A
+  capability is used by at most one task: it is moved in or `&mut`-captured, never
+  `&`-captured by two tasks (an oracle read consumes an answer, §4.4, so even reads are
+  mutations); concurrent tasks get split capabilities (`net.split()`) or go through an
+  actor. So tasks of one scope never share mutable state, including model state of
+  capabilities, and a scope's result does not depend on the schedule.
+- **Reference counts across threads.** Inside a task, `share()` and drops of a value
+  captured by `&` are errors (as in `par for`, §2.3), so a non-atomic count is only ever
+  touched by the task that owns the value; values moved into a task belong to it. The one
+  heap value shared across tasks is `ActorRef<A>`, whose count is **atomic**
+  (`clv_rc_atomic_inc/dec` in `runtime/clever_sched.c`; `Clever/Flow/Heap.lean` generates
+  atomic helpers for that type only). Coroutine frames and task-local allocations are
+  ordinary blocks of the task's own heap.
 - **Actors**: `actor class` state is owned by the actor; `start()` returns an
   `ActorRef<A>` (shareable, RC); calling a member through the ref sends a message and is a
   `suspend` call; members run one at a time in mailbox (FIFO per sender) order; arguments
   and results are moved (no borrows across actors). Actors are where nondeterminism lives:
   messages from different senders interleave.
 - **Channels**: `Channel<T>(capacity)` with `send`/`receive` (`suspend`), bounded.
-- **Heap and limits**: every task and actor has its own heap budget (`spawn(heap = 1 MiB)`,
-  default: the remaining parent budget split evenly at spawn) and its own abstract stack,
-  so `out of memory` is per task and deterministic given the schedule.
+- **Heap and limits**: every task and actor has its own heap budget and its own
+  `heapUsed` counter (`spawn(heap = 1 MiB)`; default: **half of the parent's remaining
+  budget** at the moment of the spawn, which the parent loses until the task ends) and its
+  own abstract stack, so `out of memory` is per task and deterministic given the
+  schedule; the C runtime keeps the counter in the task, not in a global (§2.4).
 
 ### 10.3 Semantics
 
@@ -1875,15 +2290,20 @@ The reference is the interpreter with a **deterministic scheduler**: runnable ta
 queue, the next one chosen by `splitmix64` from a seed (`clever run --seed S`, default 0);
 time and network come from the `Clock`/`Net` oracle models (§4.4). A run is determined by
 (program, inputs, seed, oracles). Claims: for programs without actors and channels, the
-result is the same for every seed (structured concurrency, no shared mutation); a real
-runtime execution of any program corresponds to *some* schedule.
+result is the same for every seed (structured concurrency, no shared mutation, and no
+capability used by two tasks, §10.2); a real runtime execution of any program corresponds
+to *some* schedule.
 
 ### 10.4 Parallel `let` and `par` blocks (CPU)
 
-`par(e1, ..., en)` evaluates to the tuple `(e1, ..., en)`; its meaning is left-to-right
-sequential evaluation. Each `ei` may read captured places through `&` and may not assign
-outer places, allocate on the heap, or call `extern`s (the rules of SPEC-v1 §10.2 and
-§2.3). The C runtime runs the components on the `par for` pool; other targets run them in
+`par(e1, ..., en)` with **n ≥ 2** evaluates to the tuple `(e1, ..., en)`; its meaning is
+left-to-right sequential evaluation. `par` becomes a contextual keyword: followed by `(`
+it starts either `par(gpu) for` (exactly one component, the word `gpu`, then `for`, as
+parsed today in `Parser.lean`) or a parallel `let` (at least two components), so the two
+never overlap; a variable named `par` stays legal elsewhere. Each `ei` may read captured
+places through `&` and may not assign outer places, allocate on the heap, use a
+capability, or call non-`pure` `extern`s (`pure extern` calls such as `sha256` are
+allowed; the rules of SPEC-v1 §10.2 and §2.3). The C runtime runs the components on the `par for` pool; other targets run them in
 order. Trap: the first trap in sequential order is the meaning; in a parallel run any trap
 aborts (unobservable, as SPEC-v1 §10.3).
 
@@ -1914,8 +2334,10 @@ the coroutine transformation is tested (differential: a `suspend` program with o
 equals its synchronous version); the C executor is trusted and tested under TSan.
 Tests `tests/cases/conc_*`, `tests/sim/` (a bank-transfer actor system with a planted
 interleaving bug that `clever sim` must find within 1,000 seeds), `err_conc_*` (spawn
-outside scope, `&mut` captured by two tasks, borrow sent to an actor, suspend call from
-logic). Files: `Clever/Core/Coro.lean`, `lib/std/{task,sched,actor,channel}.clv`,
+outside scope, `&mut` captured by two tasks, a capability `&`-captured by two tasks,
+`share()` of a captured value in a task, borrow sent to an actor, suspend call from
+logic, `par(x)` with one component). The C executor runs the `conc_*` cases under TSan,
+including `ActorRef`s dropped concurrently from several workers. Files: `Clever/Core/Coro.lean`, `lib/std/{task,sched,actor,channel}.clv`,
 `runtime/clever_sched.c`, `Clever/Cli/Sim.lean`.
 
 | Stage | Content |
@@ -1934,11 +2356,14 @@ Owner: `js`.
 
 ### 11.1 The 32-bit limb legalization
 
-New `Target.w32` (shared with WGSL later, §5.8): only `bv 32`, `bv 1` (conditions) and
-`ptr` (32-bit); `bv 8/16` widened with masking as for wasm; `bv 64` as `(lo, hi)` and
-`bv 128` as four 32-bit limbs; `mulhiU 32` expanded through 16-bit halves; division and
-shifts on limbs. The rewrites are the width-generic pair algorithms of §6.2 instantiated at
-32, so their proofs are shared.
+The existing `Target.wgsl` (only `bv 32` and `bv 1`; 64/128-bit split into 32-bit limbs)
+is **renamed `Target.w32`** (shared with WGSL later, §5.8) and gains `ptr` (32-bit) for JS;
+`bv 8/16` widened with masking as for wasm; `bv 64` as `(lo, hi)` and `bv 128` as four
+32-bit limbs; `mulhiU 32` expanded through 16-bit halves; division and shifts on limbs.
+No new legalization file: `Clever/Flow/LegalizeLimb.lean` is already generic in the limb
+width (`LimbOps.bits`), so J1 extends it with the missing cases and instantiates it at
+32; the proofs of §6.2 are stated over the generic `LimbOps` and shared. The rename
+updates `clever flow --target`, and `clever wgsl` fails as §5.8 says.
 
 ### 11.2 The JS printer
 
@@ -1976,13 +2401,17 @@ unsafe fun bufPush(p: RawPtr, perm: Perm, v: U8): Perm      // perm: the right t
   positive rational ≤ 1) is an **erased affine ghost value**: every `load`/`store` needs
   a token covering the bytes (full for `store`, any fraction for `load`); `alloc` returns
   `Perm<p, n, 1>`, `free` consumes it; tokens split and join (`perm.split(at)`,
-  `join(a, b)`, `frac(q)`). Affinity (the existing ownership checker) makes this separation
-  logic: holding a full token is exclusive access. Tokens erase at Mono (§6.3).
+  `join(a, b)`, `frac(q)`). Tokens are affine (`Ty.isAffine`, §0.8 F2, §2.3: moved, never
+  shared or copied, checked by the ownership checker extended to affine non-heap types in
+  `bytes` B1), which makes this separation logic: holding a full token is exclusive
+  access. Tokens erase at Mono (§6.3).
 - **Fractional permissions model RC**: a heap block with `rc = k` has its permission split
   in `k` fractions; `rc == 1` implies the holder has the full permission, so the in-place
-  update of COW (§2.4) is sound.
+  update of COW (§2.4) is sound. This depends on §2.3's rule that every `&mut` view is
+  created only after the block is made unique: a view of a shared block would hold write
+  access with only a fraction of the permission.
 - **Refinement proofs**: an unsafe implementation is proven to refine a safe model:
-  `law refines_push(m: Array<U8>, ...): abs(bufPush(...)) == m.push(v)` with an abstraction
+  `law refines_push(m: Buf<U8>, ...): abs(bufPush(...)) == m.push(v)` with an abstraction
   function from (memory, token) to the model. The Lean model of unsafe code runs over an
   explicit memory `Mem := Nat → UInt8` with tokens as predicates over it.
 - **Target**: rewrite the heap runtime's `Buf<U8>` helpers (§2.4, today Flow generated by
@@ -2005,13 +2434,13 @@ within 10 minutes. If it fails, record the result in §15 and stop; assembly sta
 
 ### 11.6 Files and stages
 
-Files: `Clever/Flow/LegalizeW32.lean`, `Clever/Backend/Js.lean`, `runtime/clever_rt.mjs`,
+Files: `Clever/Flow/LegalizeLimb.lean` (extended), `Clever/Backend/Js.lean`, `runtime/clever_rt.mjs`,
 `Clever/Core/Unsafe.lean`, `Clever/Backend/LeanModel/Mem.lean`, `lib/std/unsafe/`,
 `Clever/Asm/*.lean`, `tests/{js,unsafe,asm-tv}/`.
 
 | Stage | Content |
 |---|---|
-| J1 | `w32` legalization with lemmas, interp on it |
+| J1 | rename `wgsl` to `w32`, `w32` legalization completed in `LegalizeLimb` with lemmas, interp on it, `clever wgsl` disabled (§5.8) |
 | J2 | JS printer, difftest target |
 | J3 | unsafe U1–U3 (U1 after poly P2) |
 | J4 | assembly validation feasibility |
@@ -2034,9 +2463,15 @@ compact tip, mode, call `Balances.transfer_keep_alive`/`transfer_allow_death` wi
 withdraw; the transfer with existential deposit, reaping and new-account creation; events;
 declared and actual weights, fee computation and refund, `TotalIssuance` and
 `MiningRewards` updates; `BlockWeight`/`AllExtrinsicsLen` bookkeeping; the
-`ApplyExtrinsicResult` output. Not ported in v3 (stays in Bend and is called): ML-DSA-87
-signature verification and the Poseidon2 account-id hash (the Clever path receives the
-verdict), wormhole proof verification, governance, multisig, reversible transfers,
+`ApplyExtrinsicResult` output; and **step 5 of the README pipeline, the wormhole
+post-dispatch** (on `Ok` only): the extra block weight `8e6 + 1e6 * EventCount + 1e4 *
+len(Events)` (the event-scan weight, which depends on the event count and bytes so far)
+is ported, and `T.record` (TransferCount, the ZkTree leaf with its Poseidon2 hash,
+LeafInserted, NativeTransferred) stays in Bend and is called back from the Clever core
+as a host effect with the transfer's `(from, to, amount)`, so the event order and weights
+match. Not ported in v3 (stays in Bend and is called): ML-DSA-87 signature verification
+and the Poseidon2 account-id hash (the Clever path receives the verdict), `T.record` as
+above, wormhole proof verification, governance, multisig, reversible transfers,
 scheduler.
 
 ### 12.2 How it links
@@ -2046,8 +2481,28 @@ linked by clang for wasm32 (`quantus/stf/build.sh`, `wasm/subrt.c`); the Clever 
 compiled by `clever wasm-c` (with `--caps=host --heap=host`) and linked into the same
 blob. The Bend side calls the Clever entry points as host effects (the pattern of
 `stf/host/eff_*.c`); the Clever side reaches storage through `cap class HostStorage`
-whose externs are Substrate's `ext_storage_*` imports (and the `ext_storage_start/commit/
-rollback_transaction` layers), and allocates through `ext_allocator_*`.
+whose members are the Clever adapters of §4.8 over Substrate's `ext_storage_*` imports
+(and the `ext_storage_start/commit/rollback_transaction` layers), and allocates through
+`ext_allocator_*`. The core is built with `--trap=return` where the host keeps serving
+after a failed extrinsic (§2.4).
+
+**Native build.** The node also runs the STF natively (`quantus/native`: Bend → C
+compiled by clang and linked with the native host into `build/qnative`, where every
+effect is an `nh_*` function instead of an `env.ext_*` import, and recent quantus commits
+keep a native twin of every effect). The Clever core therefore also has a **native host
+mode**: `clever c --caps=host --heap=host --trap=return --host-abi=native` emits C whose
+raw imports are bound to the `nh_*` symbols by a symbol map in
+`ports/quantus/native.map` (one line per raw import; trusted, listed in the trust report),
+linked into `qnative` by quantus's `link.sh`. A trap marks the request failed, the host
+calls `clv_reset` (§2.4), and the process keeps serving, as `native/README.md` requires.
+
+**Cache coherence.** The Bend side keeps its own storage caches and modes (`PV.append`,
+`read_from`, the pre-verified mode). A Clever write through `ext_storage_*` (or `nh_*`)
+bypasses any Bend-side cache of the same key. Q0 lists every such cache on the transfer
+path and, for each, how coherence is kept (the Clever core reads and writes only keys
+the Bend side does not cache during the call, or the Bend side invalidates the keys the
+Clever call reports as written); Q3 tests it with a block that reads a key from Bend
+after Clever wrote it.
 
 ### 12.3 Acceptance criteria
 
@@ -2056,7 +2511,8 @@ rollback_transaction` layers), and allocates through `ext_allocator_*`.
    `wasm/diffexec` (18/18), `diffrun` (20 blocks), `wasm/diffexec2` (465/465, validate
    89/89, 22 real-built blocks executed), `diffexec_canon` (14/14), `diffexec_rt`
    (543/543), `diffexec_ms` (339/339), `diffexec_gov` (705/705), `diffexec_misc` (320/320,
-   4/4), `diffexec_wh` (240 steps). (ROADMAP's 598/543/355/755 are the earlier counts; the
+   4/4), `diffexec_wh` (240 steps); and natively, `qnative.py check` on `t1`, `t10`,
+   `t100`, `mix` (Q3n). (ROADMAP's 598/543/355/755 are the earlier counts; the
    current README's are the gate.) Non-canonical inputs trap exactly where the real blob
    traps (consensus parity overrides §1.2's "reject, do not trap" for those entry points:
    the trap is the specified behaviour there, written as an explicit `trap` with a
@@ -2086,17 +2542,18 @@ rollback_transaction` layers), and allocates through `ext_allocator_*`.
 | effects | `cap class HostStorage models MapStorage` with transaction layers; `pure extern` hashes (`blake2_128/256`, `twox_64/128`) with Clever models; export capability parameters; `@noabort` | E1–E3 |
 | trust | trust report of the blob; consensus route (§0.4) | T1, T4 |
 | script | fixture and vector generation as scripts (replacing Python generators where Clever can do it) | S3 |
-| crypto (in `lib/`, by `quantus`) | Blake2b-256/128 and xxHash64 (twox) in Clever, bit-exact against `quantus/chain` and `quantus/storage` vectors; Poseidon2 exists | Q1 |
+| crypto (in `lib/`, by `quantus`) | BLAKE2b with the full RFC 7693 parameter block (output length 1..64, key, salt, 16-byte personalization, incremental update), of which Blake2b-256/128 are instances, and xxHash64 (twox) in Clever, bit-exact against RFC 7693, the official keyed BLAKE2b KAT, and the `quantus/chain` and `quantus/storage` vectors; Poseidon2 exists | Q1 |
 | packages, gpu, kernel, concurrency, js | nothing for acceptance | — |
 
 ### 12.5 Stages
 
 | Stage | Content | Can start |
 |---|---|---|
-| Q0 | inventory of the Bend transfer path; a harness adapter that runs any blob through the harnesses and prints the counts; Python models of fee/weight arithmetic from the README's constants table | wave 1, now |
+| Q0 | inventory of the Bend transfer path (including the wormhole post-dispatch step and every Bend-side storage cache, §12.2); a harness adapter that runs any blob through the harnesses and prints the counts; Python models of fee/weight arithmetic from the README's constants table | wave 1, now |
 | Q1 | `lib/crypto/{blake2b,xxhash}.clv`; SCALE codecs for the transfer types (hand-written first, derive when P5 lands) against the quantus `scale/` oracle vectors | wave 1 |
-| Q2 | the transfer core over `MapStorage` (model mode), differential against recorded real traces (storage key/value diffs per extrinsic) | after data D2, bytes B2, poly P3, effects E3 |
-| Q3 | host mode, linked into `runtime_tx.wasm`; full harness parity (§12.3.1) | after Q2 |
+| Q2 | the transfer core over `MapStorage` (model mode), differential against recorded real traces (storage key/value diffs per extrinsic) | after data D2, bytes B3, poly P3 (and P5, or Q1's hand-written codecs), effects E3 |
+| Q3 | host mode, linked into `runtime_tx.wasm`; full harness parity (§12.3.1); cache-coherence test | after Q2 |
+| Q3n | native host mode linked into `qnative` (§12.2); `qnative.py check` parity on `t1`, `t10`, `t100` and `mix` in both `--mode full` and `--mode pv`, and a trap-then-continue request sequence | after Q3, bytes B2 (`--trap=return`) |
 | Q4 | proofs and check removal (§12.3.2) | after Q3 |
 | Q5 | measurement (§12.3.3) | after Q4 |
 
@@ -2126,7 +2583,7 @@ Order (columns run in parallel; a row is roughly a week of one stream, an estima
 
 | Step | data | bytes | poly | effects | quantus | wave 2 / 3 |
 |---|---|---|---|---|---|---|
-| 0 | foundation F1–F7 | models, interp heap | models, SCALE vectors | models | Q0 | `metal` kickoff lands; trust T1, script S1 |
+| 0 | foundation F0–F7, F3b | models, interp heap | models, SCALE vectors | models | Q0 | `metal` kickoff lands; trust T1, script S1 |
 | 1 | D1 enums, `when` | B1 `Buf`, `Bytes` | P1 generic funs | E1 fragments | Q1 | trust T2, kernel K0 |
 | 2 | D2 `T?`, `Result` | B2 limits, arenas | P2 generic data | E2 externs, `main` | Q1 | gpu G1–G2, trust T3–T4 |
 | 3 | D3 ergonomics | B3 `Map`, strings | P3 traits | E3 `cap class` | Q2 | packages PK1–PK3, script S2–S3, js J1–J2 |
@@ -2170,6 +2627,13 @@ in the commit.
 
 - 2026-11-10: first version (stream `spec3`). DESIGN.md §0, §2.3, §5, §8, §14 and ROADMAP.md
   (Gate 3, risks) updated for §0.4 and the Metal-first decision.
+- 2026-11-10: revision after two adversarial reviews (soundness and buildability; stream
+  `spec3fix`); every accepted defect is fixed in place and Appendix C logs each one,
+  with a one-line rationale for each rejection. ROADMAP.md week 4 now targets Metal.
+  Affects every owner; the larger changes: §0.8 (F0, F2 Core nodes, F3b), §2.3–§2.6
+  (moves, COW at view creation, arenas, header, iterative drops, trap reset), §4.4–§4.8
+  (affine capabilities, export ABI in model mode, guarded externs, Substrate adapters),
+  §5.4 (fixed-tree reductions), §5.7 (Metal floats), §6.1, §6.5, §8.1, §9.2, §10.2, §12.
 
 ---
 
@@ -2180,42 +2644,119 @@ Choices this specification makes that the design documents left open, with the r
 | # | Decision | Why |
 |---|---|---|
 | A1 | Consensus builds use wasm-c; LLVM trusted until translation validation; direct emitter frozen as an oracle, its proof withdrawn (§0.4) | resolves DESIGN §5 vs the user's freeze; keeps one tuned wasm route |
-| A2 | `&Bytes`/`&mut Bytes` keep the v1 slice meaning; owned `Bytes` is `Buf<U8>`; growth through a borrow is `&mut Buf<U8>` (§2.2) | 182 existing uses keep meaning and ABI (SPEC-v1 §1.2 rule 7); mirrors Rust's `&mut [u8]` vs `&mut Vec<u8>` |
-| A3 | Heap values are affine with explicit `share()`; drops implicit and exact; script mode inserts shares (§2.3, §7.1) | DESIGN §6 "one owner unless explicitly shared", and "RC only for shared values" falls out |
+| A2 | `&Bytes`/`&mut Bytes` keep the v1 slice meaning; owned `Bytes` is `Buf<U8>`; growth through a borrow is `&mut Buf<U8>`; a `&mut` view is created only after making the value unique (§2.2, §2.3) | 192 existing uses keep meaning and ABI (SPEC-v1 §1.2 rule 7); mirrors Rust's `&mut [u8]` vs `&mut Vec<u8>`; COW at view creation keeps `restrict` and the model's `share` = identity valid |
+| A3 | Heap values move, with explicit `share()`; capabilities and `Perm` are affine with no `share()`; no partial moves (field reads borrow, destructuring moves all); drops implicit and exact; script mode inserts shares for non-affine types only (§2.3, §7.1) | DESIGN §6 "one owner unless explicitly shared", and "RC only for shared values" falls out; one model value per host resource |
 | A4 | RC, COW and growth are Lower-generated Flow; backends add only `halloc`/`hfree`/arena/stack instructions (§2.4) | every backend agrees by construction; the refinement target of §11.4 is Clever code |
 | A5 | Resource limits are abstract quantities with specified costs and check points (§2.5) | the only way "every node fails the same way" survives different allocators, stacks and optimisation |
-| A6 | No heap allocation in parallel regions (§2.3, §10.4) | allocation order would make the `out of memory` point schedule-dependent |
+| A6 | No heap allocation in parallel regions (§2.3, §10.4); tasks allocate from their own budgets; only `ActorRef` has an atomic count (§10.2) | allocation order would make the `out of memory` point schedule-dependent; non-atomic counts are touched by one thread only |
 | A7 | Enum layout fixed, no niche optimisation (§1.3) | layout computable locally and identical on every target and ABI |
 | A8 | Smart casts only on immutable names, syntactic scopes (§1.2) | no flow analysis, DESIGN §9.2 |
 | A9 | Generic bodies checked once against bounds; first-order local inference; coherence by head-keyed table with orphan rule (§3.2–§3.4) | no search, errors at definitions, deterministic resolution |
 | A10 | Lambdas are second-class templates; stored closures defunctionalised (§3.5) | no closure objects or indirect calls; Flow stays first-order |
-| A11 | Lean model keeps generics as classes, with per-instance `rfl` theorems linking Mono (§3.8, §6.3) | laws can be generic, and Mono is validated per build for free |
-| A12 | Capabilities usable in the logic fragment via state/oracle models; only divergence and suspension are program-fragment (§4.2, §4.4) | makes STFs and I/O code provable; DESIGN §4's state-passing promise generalised |
-| A13 | Effectful externs only as capability members; others `pure extern` with a model or `ensures` axioms (§4.5, §4.7) | no ambient authority by typing; the only axioms in models are named and listed |
-| A14 | `abort` inferred, `@noabort` as a prove-time obligation (§4.3) | almost every function can trap (checked arithmetic); writing `abort` everywhere would be noise |
+| A11 | Lean model keeps generics as classes (methods only; laws as separate theorems), with per-instance `.mono` theorems linking the instance printed from Mono's output to the generic (§3.8, §6.3) | laws can be generic, Mono is validated per build, and no unproven law needs `sorry` |
+| A12 | Capabilities usable in the logic fragment via state/oracle models, affine, attenuations consuming, `Io` a record of capabilities; only divergence and suspension are program-fragment (§4.2, §4.4) | makes STFs and I/O code provable; one model value per host resource keeps state passing sound |
+| A13 | Effectful externs only as capability members; others `pure extern` with a model, an `ensures` with a satisfiability proof (no axiom), or a `requires`-guarded `ensures` axiom whose dependent laws are reported conditional (§4.5, §4.7) | no ambient authority by typing; no axiom can silently make the model inconsistent |
+| A14 | `abort` inferred, `@noabort` as a prove-time obligation excluding resource, boundary and host traps, `@noabort(strict)` including them (§4.3) | almost every function can trap (checked arithmetic); writing `abort` everywhere would be noise; the label says exactly what is excluded |
 | A15 | Metal AOT through `xcrun metal`/`metallib`; runtime source compile as an option (§5.3) | DESIGN §8 "no runtime JIT"; the toolchain exists on the host |
-| A16 | Reductions only over `CommMonoid` impls with **proven** laws and total `combine` (§5.4) | order independence is then a theorem, and traps cannot depend on order |
+| A16 | A reduction means a fixed pairwise tree over fixed-size grains, for any `Monoid` with a total `combine`; proven `CommMonoid` laws (with lawful `==`) license the sequential meaning, other bracketings and atomics (§5.4) | deterministic for every thread count with or without proofs; difftest exercises the parallel meaning; non-associative operations such as projective curve addition still work |
 | A17 | Floats owned by `gpu`; NaN canonicalised at `toBits`; deterministic Metal kernels restricted to correctly rounded ops (§5.7) | determinism across C, wasm, Metal without slowing every op |
-| A18 | Definition identity hashes code and spec separately, locals de Bruijn (§6.4) | proof and law edits do not invalidate code caches and vice versa; formatting is identity-neutral |
+| A18 | Definition identity hashes code (including `requires`) and spec separately, locals de Bruijn; the cache key adds resolved impls, used callee facts and proof statuses (§6.4, §6.5) | formatting is identity-neutral, and a cached unit is never stale |
 | A19 | Macros return source text, materialised in checked-in `.gen.clv` files (§7.4) | generated code is reviewed as text; builds stay hermetic; no AST API to stabilise |
 | A20 | Maps are sorted arrays in v3.0 behind a stable API and model (§2.9) | simplest correct implementation in Clever; replaceable without changing semantics |
 | A21 | Cross-package bodies opaque to proofs, `transparent fun` to unfold (§8.1) | DESIGN §10 modules opaque by default |
 | A22 | Kernel interface parametric (`Calculus` class) with a K0 instance that is today's Lean route (§9.2) | lets Gate 1 work start before Gate 0 lands without guessing the calculus |
-| A23 | JS via a shared 32-bit-limb legalization (§11.1) | one set of proofs for JS and the later WGSL |
+| A23 | JS via the existing width-generic limb legalization, its 32-bit target renamed `w32` (§11.1) | one set of proofs for JS and the later WGSL; no duplicate legalization file |
 | A24 | `quantus` parity gate uses the current harness counts; speed is re-measured for both blobs in one session (§12.3) | ROADMAP's numbers come from different harnesses |
+| A25 | Foundation lands every wave-1 Core constructor with failing arms in every pass, and moves the Elab and Lower monads out first (F0, F2, F3b) | streams add no constructor that breaks another stream's pass, and hook files avoid import cycles |
+| A26 | Boundary validation: enum tags, `Bool` bytes and value-class invariants are checked where values enter from the host (trap `boundary`) or from decoders (`Err`) (§1.2, §1.3) | facts derived from invariants remove checks, so every entry point must establish them |
+| A27 | `--trap=return` and `clv_reset` for hosts that keep serving after a trap (§2.4) | the `out of memory` point must not depend on earlier failed requests |
+| A28 | Substrate host functions reached through Clever adapters over `@raw` imports (§4.8) | their ABI is not Clever's; the adapter is testable in model mode |
+| A29 | Cross-package opacity through the Lean module system (`@[expose]` for `transparent fun`) (§8.1) | `@[irreducible]` can be unfolded by tactics |
+| A30 | `Calculus` split from `LawfulCalculus`; K0 is unlawful and trusted (§9.2) | K0 cannot prove `sound` or `consistent` without `sorry` |
 
 ## Appendix B. Open risks
 
 | Risk | Why it matters | Mitigation |
 |---|---|---|
-| Wave-1 merge pressure on `Elab.lean`, `Parser.lean`, `Lower.lean` | four streams edit the same files | foundation lands the whole grammar and the hook records first (§0.8 F1, F3); owner files per stream (§0.9) |
+| Wave-1 merge pressure on `Elab.lean`, `Parser.lean`, `Lower.lean` and the Core passes | four streams edit the same files | foundation moves the monads out (F0), lands the whole grammar, every wave-1 Core constructor with failing arms in every pass, and the Elab and Lower hook records first (§0.8 F1–F3b); owner files per stream (§0.9) |
 | Heap correctness (RC, drop flags, COW) is tested, not proven | a use-after-free in generated code would be a memory-safety bug | interp checks every free, escape and leak on every test; sanitizer builds of C heap tests; refinement proofs (§11.4) |
 | Abstract stack bound vs real stack | clang frames can exceed the abstract cost | real stack sized at 8x plus `--check-stack` per build (§2.5, §6.6) |
 | Lean model gaps: resource traps, program fragment, floats | proofs say nothing about those runs | stated per law in the trust report; lean target reports `skip` with the reason, never pass |
 | Gate 0 may change the fragment or state-passing rules | §4.2/§4.6 assume they are sound | kernel stays parametric; if Gate 0 rejects a rule, §4 is amended before E3 lands |
 | SCALE parity requires traps where DESIGN prefers `Err` | consensus parity wins over style | explicit, commented traps at the cited entry points (§12.3) |
 | quantus speed gate may not be reachable while ML-DSA stays in Bend | ML-DSA dominates block time | report the transfer path alone too; porting ML-DSA (a `mlkem`-style stream) is the follow-up |
-| Metal deterministic math restrictions may block useful kernels | `/` and `sqrt` refused in deterministic kernels | `@fast` with tolerance tests; integer kernels unaffected |
+| Metal deterministic math restrictions may block useful kernels | `/` and `sqrt` refused in deterministic kernels, no `F64` on the GPU, F32 refused entirely if the device flushes subnormals | `@fast` with tolerance tests; integer kernels unaffected; the subnormal outcome is measured in G4 and recorded |
 | Translation validation of LLVM output may be infeasible | clang stays in the consensus TCB | feasibility gate with a recorded outcome (§6.8); the decision of §0.4 does not depend on it |
 | Template specialisation can blow up code size | one copy per call site | code-size budget (§6.7); Mono instance limit |
-| Mono `rfl` theorems may be slow for large programs | build time | they are checked with the Lean model, per instance, cached by hash (§6.5) |
+| Mono `.mono` theorems may be slow for large programs, and the recursive ones need equation-lemma proofs | build time; a generator bug would fail builds | they are checked with the Lean model, per instance, cached by hash (§6.5); the recursive forms are tested in `poly_*` first |
+| `Map` is a sorted array with O(n) insert in v3.0 | quadratic for sets of 10^6 or more keys (nullifier or UTXO sets of a future consumer) | the API and Lean model are fixed so a B-tree can replace it without semantic change; a consumer that needs it waits for that replacement |
+| Capability rules are stricter than v3's first draft (no `share()` of `Out`, consuming attenuations, `Io` destructured) | some I/O code gets more verbose | the price of one model value per host resource; template forms such as `withUnder` recover the common cases |
+| Lean module system behaviour may not hide bodies from every tactic | §8.1 opacity would then not be enforced by the kernel | PK2 tests each tactic first; fallback is a `proof_audit` rejection, outcome recorded in §15 |
+
+## Appendix C. Review log
+
+Two adversarial reviews of the first version (main at 9f56a77): a soundness and
+consistency review (S1–S24) and a buildability review (B1–B19 and a list of needs of a
+further consumer, Z). Each item: the outcome and where it is fixed, or why it is rejected.
+
+| Item | Outcome |
+|---|---|
+| S1 one capability as several model values | fixed: `Ty.isAffine`, no `share()` of capabilities, affine collections/derive banned, script mode never shares affine values, consuming attenuations, `Io` as a record, one capability per class per export (§0.8 F2, §2.2, §2.3, §3.6, §4.4, §4.5, §7.1) |
+| S2 `&mut` view of a shared buffer skips COW | fixed: every `&mut` view is created after making the value unique (§2.3, §2.8, §11.4); tests in §2.11 |
+| S3 arenas leave outer buffers dangling | fixed: mutating any outer heap place inside an arena is a compile error (§2.6) |
+| S4 `extern.*` axioms can be inconsistent | fixed: `exists by` form with an `opaque` subtype and no axiom; otherwise `requires`-guarded axioms with dependent laws reported `proven (assuming …)` (§0.3 rule 6, §4.7, §6.1) |
+| S5 hash and cache key miss dependencies | fixed: `requires` in the code hash; cache key adds inlined callees, resolved impls, used facts' spec hashes and proof statuses, manifest entries; §8.3 no-op narrowed (§6.4, §6.5, §8.3) |
+| S6 value-class facts unsound at boundaries; `String` unchecked | fixed: invariants checked at export entry, extern results, decoders, `copy`, `by`, generated code; `String` has `requires isUtf8` (§1.2, §2.2, §3.4, §3.6) |
+| S7 `==` in laws may differ from what runs; NaN | fixed: model `==` is the Clever `Eq` method, `BEq` derived only for structural equality, `Eq.lawful`/lawful `Ord` required where relied on, no `Eq`/`Ord` for floats (§1.2, §1.4, §3.4, §3.8, §5.4, §5.7) |
+| S8 `once` lambdas can run twice | fixed: a use is a call or a pass, `once` passes only to `once`, no recursive `once` templates (§3.5) |
+| S9 partial moves unspecified | fixed: field reads borrow, destructuring moves all fields; example rewritten with `&Chain` (§2.3, §3.1) |
+| S10 concurrency vs heap runtime | fixed: per-task heap counters, no `share()`/drop of `&` captures in tasks, atomic count for `ActorRef` only, capabilities used by one task, `net.split()` (§2.4, §10.1–§10.3) |
+| S11 `@noabort` label | fixed: the label names the excluded resource, boundary and host traps; `@noabort(strict)` for none (§4.3, §4.10) |
+| S12 Mono `rfl` theorems | fixed: instances printed from Mono output, equation-lemma proofs for recursion, laws as separate theorems emitted only when proven (§3.8, §6.3) |
+| S13 `assume tag == V` hides bugs | fixed: `Inst.refAssert`, interpreter-only, never a fact, in every build difftest runs (§0.8 F4, §1.5) |
+| S14 fragment rule contradictions | fixed: `ensures` on `partial fun` is an error; comptime results enter the model as literals; measures may not call their SCC or `partial` code (§3.7, §4.2, §7.3) |
+| S15 `Calculus` not instantiable | fixed: `Calculus`/`LawfulCalculus`, `falseTy` a field, consistency relative to allowed axioms, K0 trusted, `fromCore` listed as tested and trusted (§9.2, §9.3, §9.6) |
+| S16 opacity not enforced | fixed: Lean module system with `@[expose]`, verified by a test in PK2, `proof_audit` fallback (§8.1) |
+| S17 trust report omits components | fixed: runtimes, Metal compiler/driver/GPU, `metallib`, Lean `Float`, LeanModel printer, wasm engine/executor and allocator imports, libc and thread stacks, heap refinement row, both clang identities, per-law axiom dependence and model-only scope (§6.1) |
+| S18 Metal floats | fixed: AOT and source math flags, AOT/source agreement test, `F64` rejected in kernels, subnormals measured (§5.7, §5.9) |
+| S19 `by` delegation | fixed: only value classes and single-field `data`, results through the checked constructor, laws `tested` when a `requires` exists (§3.4) |
+| S20 exported enum tags | fixed: tags and `Bool` bytes validated at the boundary, trap `boundary` (§1.3) |
+| S21 §5.4 self-contradictory | fixed: the meaning is the fixed tree with or without proofs; laws only license more (§5.4) |
+| S22 Codec tag over 256 variants | fixed: derive rejected (§3.6) |
+| S23 Lean `Map` not a subtype | fixed: subtype (§2.9) |
+| S24 small errors | fixed: rule 6 cites §4.2; SHA-256 reuses `Clever/Proof/Sha256.lean` (§0.3, §6.4, §6.9) |
+| S, WGSL stub note | fixed: rule 3 and §5.8 say the stub stays dormant |
+| B1 parallel wave-1 interfaces | fixed: F0 monad moves, all wave-1 Core constructors with failing arms in F2, total `foldExpr`, F3b Lower hooks, more shared files in §0.9 (§0.8, §0.9) |
+| B2 generic records, `isHeap` | fixed: `record` gains `args`; `isHeap env`/`isAffine env`; `Eff` derives; Option/Result special case explicit (§0.7, §0.8) |
+| B3 reductions vs MSM | fixed: fixed-tree meaning without laws (§5.4) |
+| B4 trap and reset contract | fixed: `--trap=return`, `clv_reset` (§2.4, §4.8, §2.11) |
+| B5 Substrate ABI | fixed: `@raw` imports and Clever adapters, buffer ownership stated, adapter in the trust report (§4.8, §12.2) |
+| B6 quantus pipeline gaps | fixed: wormhole post-dispatch step, native host mode and stage Q3n, cache-coherence inventory and test (§12.1, §12.2, §12.5) |
+| B7 WGSL leftovers, stale Metal text | fixed: stub dormant and `clever wgsl` disabled in J1, `.wgsl` renamed `.w32` and `LegalizeLimb` extended, ROADMAP week 4 targets Metal, §0.1 and §5 state that the kickoff is on `main` (§0.1, §5, §5.8, §11.1, ROADMAP) |
+| B8 Metal floats, rendering | fixed with S18; floats render as bit patterns (§0.8 F7) |
+| B9 `?.` vs `?` | fixed: longest match stated; `?.` on a `Result` is an error suggesting `(e?).f` (§0.8 F1, §1.2). Rejected alternative: making `e?.f` propagate on `Result` would give one spelling two meanings by type |
+| B10 coherence breaks `Codec<F>` | fixed: impls keyed by marker arguments; static calls `T.decode` (§3.4) |
+| B11 dependency graph | fixed: E3 and Q2 after B3, Q2 after P5 or hand codecs, structural-recursion tests after D4 (§0.6, §3.10, §3.11, §12.5) |
+| B12 recursive drops overflow the stack | fixed: iterative drops for recursive types, 10^6-deep test (§2.4, §2.11) |
+| B13 moving out of a record field | fixed with S9; `for` binds borrows (§2.3) |
+| B14 header size ambiguous | fixed: 32 bytes for every block, `size` includes it (§2.4) |
+| B15 Mono `rfl` | fixed with S12 |
+| B16 capability sharing contradictions | fixed with S1 and S10 |
+| B17 export capabilities in model mode | fixed: passed as model values, final value returned as an extra result (§4.5, F6) |
+| B18 laws cannot name the post-state | fixed: `Post` record in laws (`.result`, `.after.p`) or `ensures … old(s)` (§4.1, §4.6) |
+| B19 `par` parsing | fixed: contextual keyword, at least two components, `pure extern` allowed (§10.4) |
+| B19 stack costs before Mono | fixed: computed after Mono (§2.5) |
+| B19 `toArray<N>()` | fixed: `N` from the expected type, builtin rule (§2.2) |
+| B19 `Array<U8>` in §11.4 | fixed: `Buf<U8>` |
+| B19 slice getters | fixed: listed on `&Slice<U8>`/`&Bytes` (§2.2) |
+| B19 use count | fixed: 192 (§2.2, A2) |
+| B19 existing imports and `clever expand` | fixed: migration in PK1, `clever expand --sugar` (§0.1, §0.3 rule 5, §8.1) |
+| B19 `recMeasure` duplicates `measure` | rejected: kept separate because the rendered text, which expected files compare, names recursion rather than a loop; rationale stated in §0.3 rule 7 |
+| B19 heap split at spawn | fixed: half of the remaining budget (§10.2) |
+| B19 `null` branch order | fixed: elaborated after the other branches (§1.2) |
+| B tests: Clever-produced goldens | fixed: trust reports, LSP transcripts and `laws --explain` labelled regression goldens (§6.9, §7.6, §7.7) |
+| B tests: `mem_limit_*` model, user-monoid oracle | fixed: independent Python model of drops, growth and header (§2.11); Python fold/tree model in `tools/expects/gpu.py` (§5.9) |
+| Z BLAKE2b parameter block | accepted: Q1's BLAKE2b is the full RFC 7693 function with key, salt, personalization and incremental update (§12.4) |
+| Z deterministic reduction for MSM | accepted with B3 (§5.4) |
+| Z O(log n) map | rejected for v3: the sorted-array `Map` stays (A20); recorded as a risk (Appendix B) because no v3 consumer needs 10^6-key maps |
+| Z CompactSize `Codec` format | rejected for v3: no consumer named in DESIGN.md, ROADMAP.md or §12; any package can add it as a `Codec` marker with its canonicality law without a spec change |

@@ -73,8 +73,9 @@ Lean is the proof engine for v0: laws are emitted as Lean theorems. Language sub
 
 **Exit**: 50-transfer wasm block faster than Rust's 27.0 ms (Bend today: 46.4–48.3 ms).
 
-### Week 4 — web GPU and scorecard
-- WGSL backend; Poseidon2 on WebGPU in a browser.
+### Week 4 — GPU (Metal) and scorecard
+- Metal first (SPEC-v3 §5): Poseidon2 as AOT-compiled Metal kernels on the host, bit-identical
+  to the CPU build. WGSL/WebGPU is specified (SPEC-v3 §5.8) and built later.
 - Publish a scorecard: correctness (harness parity), proofs (count, what is assumed), speed vs
   Rust, code size, trust report.
 
