@@ -132,9 +132,46 @@ private def wasmStepTests : IO Unit := do
     "the wasm-only steps ran without the wasm flag"
   IO.println "wasm optimizer steps: ok"
 
+/-- The interval of a loop counter is refined from the loop test, also when the bound only
+becomes a constant after inlining, and the refinement dies when the counter is written. -/
+private def loopBoundTests : IO Unit := do
+  let src :=
+    "inline fun sumTo(a: &Array<U32, 8>, n: U32): U32 {\n" ++
+    "  var t = 0u32\n" ++
+    "  for (i in 0u32 until n) { t = t +% a[i] }\n" ++
+    "  t\n" ++
+    "}\n" ++
+    "export fun sum6(a: &Array<U32, 8>): U32 = sumTo(a, 6)\n" ++
+    "export fun sum9(a: &Array<U32, 8>): U32 = sumTo(a, 9)\n" ++
+    "export fun skip(a: &Array<U32, 8>): U32 {\n" ++
+    "  var t = 0u32\n" ++
+    "  var j = 0u32\n" ++
+    "  for (i in 0u32 until 4) {\n" ++
+    "    if (j < 8) { j = j + 5; t = t +% a[j] }\n" ++
+    "  }\n" ++
+    "  t\n" ++
+    "}\n"
+  let .ok core := Clever.Driver.frontend src | throw (IO.userError "frontend failed")
+  let .ok raw := Lower.lowerProgram core | throw (IO.userError "raw lowering failed")
+  let .ok built := Clever.Driver.buildFlow core .c | throw (IO.userError "C pipeline failed")
+  let traps (name : String) : Nat :=
+    ((built.module.findFunc? name).map fun f => (Optimize.trapSites f.body).length).getD 999
+  check (traps "sum6" == 0) s!"sum6: the inlined loop keeps {traps "sum6"} trap sites"
+  check (traps "sum9" ≥ 1) "sum9: the bounds check of a[8] was removed"
+  check (traps "skip" ≥ 1) "skip: a check on a counter written after its test was removed"
+  let arr (xs : List Nat) : ByteArray :=
+    xs.foldl (fun b x => (List.range 4).foldl (fun b k => b.push (UInt8.ofNat (x >>> (8 * k)))) b)
+      ByteArray.empty
+  let mem := arr [1, 2, 3, 4, 5, 6, 7, 8]
+  for f in ["sum6", "sum9", "skip"] do
+    check (same (Interp.callFunc raw f [.ptr 0] mem)
+      (Interp.callFunc built.module f [.ptr 0] mem)) s!"loop-bound refinement changed {f}"
+  IO.println "loop counter intervals: ok"
+
 def main : IO Unit := do
   memoryTests
   intervalTests
   pipelineTests
   wasmStepTests
+  loopBoundTests
   IO.println "optimizer tests: ALL OK"

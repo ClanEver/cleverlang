@@ -303,11 +303,20 @@ def addFact (s : Facts) (c : Operand) (truth : Bool) (origin : String) : Facts :
     | none => s
   | _ => s
 
-/-- Only immutable operands may occur in saved comparisons: a later assignment must not
-make an earlier comparison describe a new value. Intervals are never refined on memory. -/
+/-- Refine the interval of `x` from a comparison `x op n` with a constant that is known to
+be `truth`. A later assignment must not make an earlier comparison describe a new value:
+`comparisons` holds comparisons of immutable operands only, and `cmps` holds a comparison
+of a mutable local (a loop counter) only until that local is written (`forget`), which
+also drops the refined interval. Intervals are never refined on memory. -/
 def refine (s : Facts) (c : Operand) (truth : Bool) : Facts := Id.run do
   let .local id := c | return s
-  let some (k, w, .local x, .imm _ n) := s.comparisons.get? id | return s
+  let cmp : Option (BinOp × W × LocalId × Nat) := match s.comparisons.get? id with
+    | some (k, w, .local x, .imm _ n) => some (k, w, x, n)
+    | some _ => none
+    | none => match s.cmps.get? id with
+      | some (k, .local x, .imm w n) => some (k, w, x, n)
+      | _ => none
+  let some (k, w, x, n) := cmp | return s
   let r := range s w (.local x)
   let r' := match k, truth with
     | .ult, true | .uge, false => if n == 0 then r else ⟨r.lo, min r.hi (n - 1)⟩
@@ -537,8 +546,10 @@ partial def foldBody (f : Func) (xs : List Inst) : StateM Facts (List Inst) := d
       | .imm _ _ => emitted := [.br l]
       | c =>
         emitted := [.brIf c l]
-        -- falling through means the condition was false (the test of a `for` loop)
-        set (addFact s c false "loop")
+        -- falling through means the condition was false (the test of a `for` loop); the
+        -- counter's interval is refined too, so `for (i in 0 until n)` with a constant
+        -- `n` that only appears after inlining still bounds `i`
+        set (addFact (refine s c false) c false "loop")
     | .ret vs => emitted := [.ret (vs.map op)]
     | .alloca d .. | .dataAddr d .. => set (forget s [d])
     | _ => pure ()
