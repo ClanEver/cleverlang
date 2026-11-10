@@ -14,6 +14,7 @@ import Clever.Core.Elab
 import Clever.Core.Ownership
 import Clever.Core.Secrecy
 import Clever.Core.ParOutline
+import Clever.Core.Walk
 import Clever.Flow.IR
 import Clever.Flow.Lower
 import Clever.Flow.LegalizeLimb
@@ -34,5 +35,8 @@ import Clever.Proof.Prove
 import Clever.Cli.Core
 import Clever.Cli.Vector
 import Clever.Cli.Safety
+import Clever.Tools.Gen
+import Clever.Tools.Test
+import Clever.Cli.Tools
 
 /-! # Clever Zero compiler — library root (imports every module). -/
