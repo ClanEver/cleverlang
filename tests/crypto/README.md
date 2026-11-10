@@ -16,6 +16,7 @@ files; it refuses to write them unless the model reproduces every published vect
 | `vectors/x25519_test.json`, `vectors/ed25519_test.json` | Project Wycheproof, `testvectors_v1/`, github.com/C2SP/wycheproof at commit d5f724a21e449bbf8f142e032a6bf86884f2851c (Apache-2.0), unmodified |
 | `x25519_ref.py` | RFC 7748 §5.2 (two function vectors, the iteration after 1 and 1000 steps) and §6.1 (the Diffie-Hellman example); the model is the RFC's pseudocode |
 | `vectors/rfc8032_ed25519.json` | RFC 8032 §7.1, the five Ed25519 vectors, extracted from https://www.rfc-editor.org/rfc/rfc8032.txt |
+| `pasta_ref.py` | Python integers modulo the two Pasta primes: multiply, square, add and subtract on edge values and seeded random values (no published vectors exist for bare field arithmetic) |
 | `ed25519_ref.py` | The RFC 8032 and Wycheproof vectors above; FIPS 180-4 SHA-512 examples and Python's `hashlib`; the model is the reference code of RFC 8032 §6. It also prints the constant tables of `lib/crypto/ed25519.clv` (`consts`) |
 
 Wycheproof's Ed25519 set has 210 cases. Twelve have a signature that is not 64 bytes long
