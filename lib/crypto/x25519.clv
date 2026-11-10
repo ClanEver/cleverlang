@@ -1,0 +1,210 @@
+// X25519 (RFC 7748): the Diffie-Hellman function on Curve25519.
+//
+// Field elements mod p = 2^255 - 19 are five 51-bit limbs, value = sum l[i] * 2^(51 i).
+// Limbs may exceed 51 bits between operations ("loose"): feMul and feSq accept limbs below
+// 2^54 and return limbs below 2^52. Every operation uses wrapping arithmetic (`+%`, `*%`),
+// so nothing in this file can trap on a secret; that the wrapping operations never actually
+// wrap for in-range inputs is part of the field laws (PROOF_STATUS.md).
+//
+// The scalar and the shared secret are secret data. The ladder is constant time on the
+// reference semantics: no branch, index or trap depends on the scalar or on a field element.
+// (SPEC-v1 §9 `Secret<..>` types have not landed; when they do, `k`, the limbs and `out`
+// take the label and the compiler checks this claim instead of the reader.)
+
+// BEGIN FIELD
+const MASK51: U64 = 0x7FFFFFFFFFFFF
+
+// Carry five 128-bit column sums into five limbs below 2^52 (for columns below 2^115).
+inline fun feCarryWide(c0: U128, c1: U128, c2: U128, c3: U128, c4: U128): Array<U64, 5> {
+  val d1 = c1 +% (c0 >> 51)
+  val d2 = c2 +% (d1 >> 51)
+  val d3 = c3 +% (d2 >> 51)
+  val d4 = c4 +% (d3 >> 51)
+  val top = (d4 >> 51).truncU64()
+  val r0 = (c0.truncU64() & MASK51) +% top *% 19
+  val r1 = (d1.truncU64() & MASK51) +% (r0 >> 51)
+  [r0 & MASK51, r1, d2.truncU64() & MASK51, d3.truncU64() & MASK51, d4.truncU64() & MASK51]
+}
+
+// a * b mod p. Limbs of a and b below 2^54; result limbs below 2^52.
+fun feMul(a: Array<U64, 5>, b: Array<U64, 5>): Array<U64, 5> {
+  val b1 = b[1] *% 19
+  val b2 = b[2] *% 19
+  val b3 = b[3] *% 19
+  val b4 = b[4] *% 19
+  val c0 = mulWide(a[0], b[0]) +% mulWide(a[4], b1) +% mulWide(a[3], b2) +% mulWide(a[2], b3) +% mulWide(a[1], b4)
+  val c1 = mulWide(a[1], b[0]) +% mulWide(a[0], b[1]) +% mulWide(a[4], b2) +% mulWide(a[3], b3) +% mulWide(a[2], b4)
+  val c2 = mulWide(a[2], b[0]) +% mulWide(a[1], b[1]) +% mulWide(a[0], b[2]) +% mulWide(a[4], b3) +% mulWide(a[3], b4)
+  val c3 = mulWide(a[3], b[0]) +% mulWide(a[2], b[1]) +% mulWide(a[1], b[2]) +% mulWide(a[0], b[3]) +% mulWide(a[4], b4)
+  val c4 = mulWide(a[4], b[0]) +% mulWide(a[3], b[1]) +% mulWide(a[2], b[2]) +% mulWide(a[1], b[3]) +% mulWide(a[0], b[4])
+  feCarryWide(c0, c1, c2, c3, c4)
+}
+
+// a * a mod p. Limbs of a below 2^54; result limbs below 2^52.
+fun feSq(a: Array<U64, 5>): Array<U64, 5> {
+  val a3 = a[3] *% 19
+  val a4 = a[4] *% 19
+  val c0 = mulWide(a[0], a[0]) +% ((mulWide(a[1], a4) +% mulWide(a[2], a3)) << 1)
+  val c1 = mulWide(a[3], a3) +% ((mulWide(a[0], a[1]) +% mulWide(a[2], a4)) << 1)
+  val c2 = mulWide(a[1], a[1]) +% ((mulWide(a[0], a[2]) +% mulWide(a[4], a3)) << 1)
+  val c3 = mulWide(a[4], a4) +% ((mulWide(a[0], a[3]) +% mulWide(a[1], a[2])) << 1)
+  val c4 = mulWide(a[2], a[2]) +% ((mulWide(a[0], a[4]) +% mulWide(a[1], a[3])) << 1)
+  feCarryWide(c0, c1, c2, c3, c4)
+}
+
+// a^(2^n) for n >= 1.
+fun feSqN(a: Array<U64, 5>, n: U32): Array<U64, 5> {
+  var r = feSq(a)
+  for (i in 1u32 until n) { r = feSq(r) }
+  r
+}
+
+// One carry pass: limbs below 2^64 in, limbs below 2^52 out, same value mod p.
+inline fun feWeak(a: Array<U64, 5>): Array<U64, 5> =
+  [(a[0] & MASK51) +% (a[4] >> 51) *% 19,
+   (a[1] & MASK51) +% (a[0] >> 51),
+   (a[2] & MASK51) +% (a[1] >> 51),
+   (a[3] & MASK51) +% (a[2] >> 51),
+   (a[4] & MASK51) +% (a[3] >> 51)]
+
+// a + b without carrying: limbs add.
+inline fun feAdd(a: Array<U64, 5>, b: Array<U64, 5>): Array<U64, 5> =
+  [a[0] +% b[0], a[1] +% b[1], a[2] +% b[2], a[3] +% b[3], a[4] +% b[4]]
+
+// a - b mod p as a + 16 p - b, then one carry pass. Limbs of a below 2^63, of b below
+// 2^55; result limbs below 2^52.
+inline fun feSub(a: Array<U64, 5>, b: Array<U64, 5>): Array<U64, 5> =
+  feWeak([(a[0] +% 0x7FFFFFFFFFFED0) -% b[0],
+          (a[1] +% 0x7FFFFFFFFFFFF0) -% b[1],
+          (a[2] +% 0x7FFFFFFFFFFFF0) -% b[2],
+          (a[3] +% 0x7FFFFFFFFFFFF0) -% b[3],
+          (a[4] +% 0x7FFFFFFFFFFFF0) -% b[4]])
+
+// 1 / z mod p (0 for z = 0), as z^(p - 2) = z^(2^255 - 21): 254 squarings, 11 multiplies.
+fun feInvert(z: Array<U64, 5>): Array<U64, 5> {
+  val z2 = feSq(z)
+  val z9 = feMul(z, feSqN(z2, 2))
+  val z11 = feMul(z2, z9)
+  val e5 = feMul(z9, feSq(z11))                  // z^(2^5 - 1)
+  val e10 = feMul(feSqN(e5, 5), e5)              // z^(2^10 - 1)
+  val e20 = feMul(feSqN(e10, 10), e10)
+  val e40 = feMul(feSqN(e20, 20), e20)
+  val e50 = feMul(feSqN(e40, 10), e10)
+  val e100 = feMul(feSqN(e50, 50), e50)
+  val e200 = feMul(feSqN(e100, 100), e100)
+  val e250 = feMul(feSqN(e200, 50), e50)         // z^(2^250 - 1)
+  feMul(feSqN(e250, 5), z11)
+}
+
+// The little-endian 32 bytes as a field element; bit 255 is ignored (RFC 7748 §5).
+fun feFromBytes(b: &Array<U8, 32>): Array<U64, 5> {
+  val w0 = b.loadLe64(0)
+  val w1 = b.loadLe64(8)
+  val w2 = b.loadLe64(16)
+  val w3 = b.loadLe64(24)
+  [w0 & MASK51,
+   ((w0 >> 51) | (w1 << 13)) & MASK51,
+   ((w1 >> 38) | (w2 << 26)) & MASK51,
+   ((w2 >> 25) | (w3 << 39)) & MASK51,
+   (w3 >> 12) & MASK51]
+}
+
+// The canonical encoding: the unique representative below p, little endian.
+fun feToBytes(out: &mut Array<U8, 32>, a: Array<U64, 5>) {
+  val t = feWeak(a)
+  // q = 1 iff t >= p, computed as the carry out of t + 19
+  var q = (t[0] +% 19) >> 51
+  q = (t[1] +% q) >> 51
+  q = (t[2] +% q) >> 51
+  q = (t[3] +% q) >> 51
+  q = (t[4] +% q) >> 51
+  val l0 = t[0] +% 19 *% q
+  val l1 = t[1] +% (l0 >> 51)
+  val l2 = t[2] +% (l1 >> 51)
+  val l3 = t[3] +% (l2 >> 51)
+  val l4 = (t[4] +% (l3 >> 51)) & MASK51        // the carry out of limb 4 is 2^255: dropped
+  val m0 = l0 & MASK51
+  val m1 = l1 & MASK51
+  val m2 = l2 & MASK51
+  val m3 = l3 & MASK51
+  out.storeLe64(0, m0 | (m1 << 51))
+  out.storeLe64(8, (m1 >> 13) | (m2 << 38))
+  out.storeLe64(16, (m2 >> 26) | (m3 << 25))
+  out.storeLe64(24, (m3 >> 39) | (l4 << 12))
+}
+// END FIELD
+
+// a * 121666 mod p ((A + 2) / 4 for A = 486662). Limbs of a below 2^64.
+inline fun feMul121666(a: Array<U64, 5>): Array<U64, 5> =
+  feCarryWide(mulWide(a[0], 121666), mulWide(a[1], 121666), mulWide(a[2], 121666),
+              mulWide(a[3], 121666), mulWide(a[4], 121666))
+
+// Swap a and b iff bit = 1, without branching on it.
+inline fun feCswap(bit: U64, a: &mut Array<U64, 5>, b: &mut Array<U64, 5>) {
+  val m = 0u64 -% bit
+  for (i in 0u32 until 5) {
+    val t = m & (a[i] ^ b[i])
+    a[i] = a[i] ^ t
+    b[i] = b[i] ^ t
+  }
+}
+
+// out = X25519(k, u) (RFC 7748 §5): clamp k, run the Montgomery ladder on the u-coordinate,
+// encode x2 / z2. Works for every u, including the points of small order (the result is
+// then all zero; the caller decides what to do with that, RFC 7748 §6.1).
+export fun x25519(out: &mut Array<U8, 32>, k: &Array<U8, 32>, u: &Array<U8, 32>) {
+  val x1 = feFromBytes(u)
+  var x2: Array<U64, 5> = [1, 0, 0, 0, 0]
+  var z2: Array<U64, 5> = [0, 0, 0, 0, 0]
+  var x3 = x1
+  var z3: Array<U64, 5> = [1, 0, 0, 0, 0]
+  var swap = 0u64
+  for (i in 0u32 until 255) {
+    val t = 254 - i
+    // clamped scalar bit t: bits 0..2 cleared, bit 254 set (bit 255 is never read)
+    val raw = ((k[t >> 3] >> (t & 7).truncU8()) & 1).toU64()
+    val bit = if (t < 3) { 0u64 } else { if (t == 254) { 1u64 } else { raw } }
+    swap = swap ^ bit
+    feCswap(swap, x2, x3)
+    feCswap(swap, z2, z3)
+    swap = bit
+    val a = feAdd(x2, z2)
+    val b = feSub(x2, z2)
+    val c = feAdd(x3, z3)
+    val d = feSub(x3, z3)
+    val aa = feSq(a)
+    val bb = feSq(b)
+    val e = feSub(aa, bb)
+    val da = feMul(d, a)
+    val cb = feMul(c, b)
+    x3 = feSq(feAdd(da, cb))
+    z3 = feMul(x1, feSq(feSub(da, cb)))
+    x2 = feMul(aa, bb)
+    z2 = feMul(e, feAdd(bb, feMul121666(e)))
+  }
+  feCswap(swap, x2, x3)
+  feCswap(swap, z2, z3)
+  feToBytes(out, feMul(x2, feInvert(z2)))
+}
+
+// out = X25519(k, 9): the public key for the secret key k.
+export fun x25519_base(out: &mut Array<U8, 32>, k: &Array<U8, 32>) {
+  val base: Array<U8, 32> = [9, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+                             0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+  x25519(out, k, base)
+}
+
+// The iteration of RFC 7748 §5.2: start from k = u = 9 and repeat (k, u) <- (X25519(k, u), k)
+// n times; out = k. The RFC publishes k after 1, 1000 and 1000000 iterations.
+export fun x25519_iter(out: &mut Array<U8, 32>, n: U32) {
+  var k: Array<U8, 32> = [9, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+                          0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+  var u = k
+  for (i in 0u32 until n) {
+    var r = [0u8; 32]
+    x25519(r, k, u)
+    u = k
+    k = r
+  }
+  out.copyFrom(k)
+}
