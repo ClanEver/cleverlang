@@ -13,12 +13,19 @@
 #   451; 0b9773c (records, safegcd) 432. The per-function pins below and in vesta.toml
 #   (roundBuckets 37, finishLevel 9) and every count pin are unchanged or lower.
 # - pasta 10 -> 0, x25519 5 -> 0: every remaining site was in a function no export reaches.
+# Re-pinned 2026-11-10 (perf): vesta 432 -> 793, new exports only. vesta_msm's body moved into
+# msmWindows (86 -> 84 sites) and vesta_msm_fixed's into fixedSum (45 -> 45); the rest is new
+# code: vesta_msm_par (two `par for`s: the per-base halves and points, then the jobs) and
+# vesta_msm_fixed_par with their bodies, scratch-length
+# functions and test wrappers (vesta_msm_par_canon, vesta_msm_fixed_par_canon), and
+# vesta_fq_inv_var. The per-function pins (roundBuckets 37, finishLevel 9) and every count
+# pin are unchanged.
 
 [[expect]]
 name  = "vesta static trap sites"
 kind  = "static"
 build = "clever c lib/crypto/vesta.clv"
-value = 432
+value = 793
 tolerance = 0
 
 [[expect]]
@@ -35,6 +42,11 @@ build = "clever c lib/crypto/pasta.clv"
 value = 0
 tolerance = 0
 
+# Re-pinned 2026-11-10 (perf): 923,090 -> 923,094. vesta_msm now calls msmWindows (the
+# windows of one MSM, shared with vesta_msm_par), whose contract (scratchLen(n, c) <= s.len
+# with its overflow checks, wlo < whi) is evaluated once at that call, less the window
+# arithmetic of the round loop that no longer needs checks: +4 per MSM. The checks inside
+# the bucket and running-sum loops are unchanged (roundBuckets 363).
 [[expect]]
 name  = "vesta msm 2048 c=9 check executions"
 kind  = "count"
@@ -43,5 +55,5 @@ driver = "tests/perf/drivers/vesta_msm.c"
 setup = "python3 bench/crypto/pasta/msm_census.py --data-only --n 2048"
 args  = ["{setup}", "2048", "9"]
 stdout = "{setup}.expect"
-value = 923090
+value = 923094
 tolerance = 0

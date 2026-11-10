@@ -640,19 +640,21 @@ fun windowTotal(chn: &Slice<Chain>, acc: &Slice<Point>, k0: U64, lgg: U64, lg: U
   tot
 }
 
-// out = sum_i k_i P_i. bases: n affine points (x, y), Fq Montgomery, (0, 0) for the
-// identity (not a curve point: 0 = 0^3 + 5 fails); scalars: n canonical Fp values. Returns
-// true (out untouched) if the sum is the identity; otherwise out is the affine sum, canonical (not Montgomery). c: the window, 2 .. 16.
-export fun vesta_msm(out: &mut Array<U64, 8>, bases: &Slice<U64>, scalars: &Slice<U64>,
-                     s: &mut Slice<U64>, n: U64, c: U64): Bool
+// sum_w 2^(c (w - wlo)) S_w over the windows wlo .. whi - 1 of the MSM of n terms (S_w: the
+// sum of window w's buckets weighted by their digits), Jacobian. vesta_msm takes all
+// windows; vesta_msm_par splits them (and the terms) between threads.
+fun msmWindows(bases: &Slice<U64>, scalars: &Slice<U64>, s: &mut Slice<U64>, n: U64, c: U64,
+               wlo: U64, whi: U64, prepared: Bool): Array<U64, 12>
   requires 2 <= c && c <= 16 && scratchLen(n, c) <= s.len && 8 * n <= bases.len &&
-           4 * n <= scalars.len
+           4 * n <= scalars.len && wlo < whi && whi <= windowsOf(c) && 1 <= n
 {
-  if (n == 0) { return true }
-  prepare(bases.records<Point>(0, n), scalars, s.records<Half>(0, 2 * n),
-          s.records<Point>(6 * n, 2 * n), n)
+  if (!prepared) {
+    prepare(bases.records<Point>(0, n), scalars, s.records<Half>(0, 2 * n),
+            s.records<Point>(6 * n, 2 * n), n)
+  }
   val nb = bucketsOf(c)
   val windows = windowsOf(c)
+  val nwin = whi - wlo
   // 2^lgg running-sum groups per window: up to 8 below 1,024 terms and 16 from there
   // (measured: 8 is 4% faster at 256 terms, 16 and 8 tie at 2,048, 32 and 16 tie at
   // 16,384), at most the number of buckets, and few enough that two windows' chains fit
@@ -676,12 +678,12 @@ export fun vesta_msm(out: &mut Array<U64, 8>, bases: &Slice<U64>, scalars: &Slic
   // windows at a time), then the running sums of the round, then Horner
   var total = J_ID
   var done = 0u64
-  for (r in 0u64 until (windows + h - 1) / h) {
-    val nw = min64(h, windows - done)
+  for (r in 0u64 until (nwin + h - 1) / h) {
+    val nw = min64(h, nwin - done)
     var q = 0u64
     for (tr in 0u64 until (nw + ht - 1) / ht) {
       val nt = min64(ht, nw - q)
-      val pts = roundBuckets(s, n, c, windows - 1 - done - q, nt)
+      val pts = roundBuckets(s, n, c, whi - 1 - done - q, nt)
       for (j in 0u64 until nt) {
         collectBuckets(s.sub(cnt + j * nb, nb + 1), s.records<Point>(pts, 2 * n * nt),
                        s.sub(bid, h * kw), s.records<Point>(bpt, h * kw),
@@ -699,6 +701,12 @@ export fun vesta_msm(out: &mut Array<U64, 8>, bases: &Slice<U64>, scalars: &Slic
     }
     done = done + nw
   }
+  total
+}
+
+// Affine and canonical: out = (x, y) of the Jacobian sum, false; or true (out untouched) for
+// the identity.
+fun finish(out: &mut Array<U64, 8>, total: Array<U64, 12>): Bool {
   val z = jZ(total)
   if (Fq.isZero(z)) { return true }
   val zi = fqInv(z)
@@ -710,6 +718,84 @@ export fun vesta_msm(out: &mut Array<U64, 8>, bases: &Slice<U64>, scalars: &Slic
     out[i + 4] = y[i]
   }
   false
+}
+
+// out = sum_i k_i P_i. bases: n affine points (x, y), Fq Montgomery, (0, 0) for the
+// identity (not a curve point: 0 = 0^3 + 5 fails); scalars: n canonical Fp values. Returns
+// true (out untouched) if the sum is the identity; otherwise out is the affine sum, canonical (not Montgomery). c: the window, 2 .. 16.
+export fun vesta_msm(out: &mut Array<U64, 8>, bases: &Slice<U64>, scalars: &Slice<U64>,
+                     s: &mut Slice<U64>, n: U64, c: U64): Bool
+  requires 2 <= c && c <= 16 && scratchLen(n, c) <= s.len && 8 * n <= bases.len &&
+           4 * n <= scalars.len
+{
+  if (n == 0) { return true }
+  finish(out, msmWindows(bases, scalars, s, n, c, 0, windowsOf(c), false))
+}
+
+// ---------------------------------------------------------------------------------------
+// Several threads (`par for`, SPEC-v1 §10). First every base's two halves and two points
+// (what `prepare` makes) into pre, 22 words per base, one `par for` index per base. Then the
+// terms are cut into tp parts of ceil(n / tp) and the windows into wp ranges; each of the
+// tp wp jobs copies its part's halves and points into its own piece of the scratch, runs
+// msmWindows on its windows there and leaves its Jacobian sum in the piece's first 12 words.
+// Cutting the terms costs work (every part has all the buckets), cutting the windows does
+// not but gives at most W jobs; the caller picks tp and wp for its thread count. The parts
+// are combined here: per window range the sum over the term parts, then the ranges by
+// Horner from the top (c doublings per window).
+
+inline fun parPiece(n: U64, c: U64, tp: U64): U64 = 12 + scratchLen((n + tp - 1) / tp, c)
+export fun vesta_msm_par_scratch_len(n: U64, c: U64, tp: U64, wp: U64): U64 =
+  tp * wp * parPiece(n, c, tp)
+export fun vesta_msm_par_pre_len(n: U64): U64 = 22 * n
+
+// the first window of range r of wp
+inline fun rangeLo(windows: U64, wp: U64, r: U64): U64 = windows * r / wp
+
+// The same result as vesta_msm, from tp wp jobs on several threads. pre: 22 n words
+// (vesta_msm_par_pre_len), s: vesta_msm_par_scratch_len words. 1 <= wp <= W.
+export fun vesta_msm_par(out: &mut Array<U64, 8>, bases: &Slice<U64>, scalars: &Slice<U64>,
+                         pre: &mut Slice<U64>, s: &mut Slice<U64>, n: U64, c: U64, tp: U64,
+                         wp: U64): Bool
+  requires 2 <= c && c <= 16 && 1 <= tp && tp <= 1024 && 1 <= wp && wp <= windowsOf(c) &&
+           n <= 0xFFFFFFFF && tp * wp * parPiece(n, c, tp) <= s.len && 22 * n <= pre.len &&
+           8 * n <= bases.len && 4 * n <= scalars.len
+{
+  if (n == 0) { return true }
+  par for (i, x in pre.sub(0, 22 * n).chunksExact(22)) {
+    prepare(bases.records<Point>(8 * i, 1), scalars.sub(4 * i, 4), x.records<Half>(0, 2),
+            x.records<Point>(6, 2), 1)
+  }
+  val piece = parPiece(n, c, tp)
+  val per = (n + tp - 1) / tp
+  val windows = windowsOf(c)
+  par for (i, sc in s.sub(0, tp * wp * piece).chunks(piece)) {
+    val lo = (i / wp) * per
+    val r = i % wp
+    var part = J_ID
+    if (lo < n) {
+      val m = min64(per, n - lo)
+      for (j in 0u64 until m) {
+        sc.sub(12 + 6 * j, 6).copyFrom(pre.sub(22 * (lo + j), 6))
+        sc.sub(12 + 6 * m + 16 * j, 16).copyFrom(pre.sub(22 * (lo + j) + 6, 16))
+      }
+      part = msmWindows(bases.sub(8 * lo, 8 * m), scalars.sub(4 * lo, 4 * m), sc.sub(12, piece - 12), m, c,
+                        rangeLo(windows, wp, r), rangeLo(windows, wp, r + 1), true)
+    }
+    for (k in 0u64 until 12) { sc[k] = part[k] }
+  }
+  var total = J_ID
+  for (j in 0u64 until wp) {
+    val r = wp - 1 - j
+    if (j != 0) {
+      for (k in 0u64 until c * (rangeLo(windows, wp, r + 1) - rangeLo(windows, wp, r))) { total = jDbl(total) }
+    }
+    for (t in 0u64 until tp) {
+      val at = (t * wp + r) * piece
+      total = jAdd(total, [s[at], s[at + 1], s[at + 2], s[at + 3], s[at + 4], s[at + 5], s[at + 6],
+                           s[at + 7], s[at + 8], s[at + 9], s[at + 10], s[at + 11]])
+    }
+  }
+  finish(out, total)
 }
 
 // ---------------------------------------------------------------------------------------
@@ -845,14 +931,13 @@ fun placeFixed(tab: &Slice<Entry>, dig: &Slice<U64>, pos: &mut Slice<U64>, pts: 
   }
 }
 
-// out = sum_i k_i P_i for the bases of a table made by vesta_prepare with the same n and c;
-// scalars and the result as for vesta_msm.
-export fun vesta_msm_fixed(out: &mut Array<U64, 8>, table: &Slice<U64>, scalars: &Slice<U64>,
-                           s: &mut Slice<U64>, n: U64, c: U64): Bool
+// sum_i k_i P_i (Jacobian) for the n bases of a table made by vesta_prepare with the same n
+// and c; vesta_msm_fixed and vesta_msm_fixed_par below.
+fun fixedSum(table: &Slice<U64>, scalars: &Slice<U64>, s: &mut Slice<U64>, n: U64,
+             c: U64): Array<U64, 12>
   requires 2 <= c && c <= 16 && fixedTableLen(n, c) <= table.len && 4 * n <= scalars.len &&
-           fixedScratchLen(n, c) <= s.len
+           fixedScratchLen(n, c) <= s.len && 1 <= n
 {
-  if (n == 0) { return true }
   val windows = windowsOf(c)
   val nb = bucketsOf(c)
   val np = 2 * n * windows
@@ -890,19 +975,55 @@ export fun vesta_msm_fixed(out: &mut Array<U64, 8>, table: &Slice<U64>, scalars:
   runningSums(s.sub(bid, kw), s.records<Point>(bpt, kw), s.records<Chain>(chn, 1u64 << lgg),
               s.records<Point>(acc, 2u64 << lgg), s.records<Pending>(pend, np / 2 + 1), 1, lgg,
               lg, kw)
-  val total = windowTotal(s.records<Chain>(chn, 1u64 << lgg), s.records<Point>(acc, 2u64 << lgg),
+  windowTotal(s.records<Chain>(chn, 1u64 << lgg), s.records<Point>(acc, 2u64 << lgg),
                           0, lgg, lg)
-  val z = jZ(total)
-  if (Fq.isZero(z)) { return true }
-  val zi = fqInv(z)
-  val zi2 = Fq.sq(zi)
-  val x = Fq.fromMont(Fq.mul(jX(total), zi2))
-  val y = Fq.fromMont(Fq.mul(jY(total), Fq.mul(zi2, zi)))
-  for (i in 0u32 until 4) {
-    out[i] = x[i]
-    out[i + 4] = y[i]
+}
+
+// out = sum_i k_i P_i for the bases of a table made by vesta_prepare with the same n and c;
+// scalars and the result as for vesta_msm.
+export fun vesta_msm_fixed(out: &mut Array<U64, 8>, table: &Slice<U64>, scalars: &Slice<U64>,
+                           s: &mut Slice<U64>, n: U64, c: U64): Bool
+  requires 2 <= c && c <= 16 && fixedTableLen(n, c) <= table.len && 4 * n <= scalars.len &&
+           fixedScratchLen(n, c) <= s.len
+{
+  if (n == 0) { return true }
+  finish(out, fixedSum(table, scalars, s, n, c))
+}
+
+// Several threads: the bases in tp parts of ceil(n / tp), each part a fixed-base MSM of its
+// own (its rows of the table, the table made for all n bases) in its own piece of the
+// scratch, its Jacobian sum left in the piece's first 12 words; then the sum of the parts.
+// Each part has all 2^(c-1) buckets, so more parts want a smaller c (a table made for it).
+inline fun fixedPiece(n: U64, c: U64, tp: U64): U64 = 12 + fixedScratchLen((n + tp - 1) / tp, c)
+export fun vesta_msm_fixed_par_scratch_len(n: U64, c: U64, tp: U64): U64 = tp * fixedPiece(n, c, tp)
+
+export fun vesta_msm_fixed_par(out: &mut Array<U64, 8>, table: &Slice<U64>, scalars: &Slice<U64>,
+                               s: &mut Slice<U64>, n: U64, c: U64, tp: U64): Bool
+  requires 2 <= c && c <= 16 && 1 <= tp && tp <= 1024 && n <= 0xFFFFFFFF &&
+           fixedTableLen(n, c) <= table.len && 4 * n <= scalars.len &&
+           tp * fixedPiece(n, c, tp) <= s.len
+{
+  if (n == 0) { return true }
+  val piece = fixedPiece(n, c, tp)
+  val per = (n + tp - 1) / tp
+  val rows = 12 * windowsOf(c)                              // table words per base
+  par for (i, sc in s.sub(0, tp * piece).chunks(piece)) {
+    val lo = i * per
+    var part = J_ID
+    if (lo < n) {
+      val m = min64(per, n - lo)
+      part = fixedSum(table.sub(rows * lo, rows * m), scalars.sub(4 * lo, 4 * m), sc.sub(12, piece - 12),
+                      m, c)
+    }
+    for (k in 0u64 until 12) { sc[k] = part[k] }
   }
-  false
+  var total = J_ID
+  for (t in 0u64 until tp) {
+    val at = t * piece
+    total = jAdd(total, [s[at], s[at + 1], s[at + 2], s[at + 3], s[at + 4], s[at + 5], s[at + 6],
+                         s[at + 7], s[at + 8], s[at + 9], s[at + 10], s[at + 11]])
+  }
+  finish(out, total)
 }
 
 // Converts n affine points from canonical to Montgomery form, in place.
@@ -937,4 +1058,29 @@ export fun vesta_msm_fixed_canon(out: &mut Array<U64, 8>, bases: &Slice<U64>,
   var scratch: Array<U64, 5120> = [0; 5120]
   vesta_prepare(table, pts, scratch, n, c)
   vesta_msm_fixed(out, table, scalars, scratch, n, c)
+}
+
+// For tests: vesta_msm_par on canonical bases, at most 16 terms, scratch at most 6144
+// words, memory local.
+export fun vesta_msm_par_canon(out: &mut Array<U64, 8>, bases: &Slice<U64>, scalars: &Slice<U64>,
+                               n: U64, c: U64, tp: U64, wp: U64): Bool {
+  var pts: Array<U64, 128> = [0; 128]
+  for (i in 0u64 until 8 * n) { pts[i] = bases[i] }
+  vesta_to_mont(pts, n)
+  var pre: Array<U64, 352> = [0; 352]
+  var scratch: Array<U64, 6144> = [0; 6144]
+  vesta_msm_par(out, pts, scalars, pre, scratch, n, c, tp, wp)
+}
+
+// For tests: vesta_prepare then vesta_msm_fixed_par, table at most 1024 words, scratch at
+// most 6144, bases canonical, memory local.
+export fun vesta_msm_fixed_par_canon(out: &mut Array<U64, 8>, bases: &Slice<U64>,
+                                     scalars: &Slice<U64>, n: U64, c: U64, tp: U64): Bool {
+  var pts: Array<U64, 64> = [0; 64]
+  for (i in 0u64 until 8 * n) { pts[i] = bases[i] }
+  vesta_to_mont(pts, n)
+  var table: Array<U64, 1024> = [0; 1024]
+  var scratch: Array<U64, 6144> = [0; 6144]
+  vesta_prepare(table, pts, scratch, n, c)
+  vesta_msm_fixed_par(out, table, scalars, scratch, n, c, tp)
 }

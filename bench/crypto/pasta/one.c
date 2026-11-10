@@ -4,13 +4,20 @@
      one gen DATA n                      write n points ([s]G, Zakura) and n scalars to DATA
      one field IMPL F OP N               IMPL clever|zakura, F fp|fq, OP mul|sq|tput:
                                          N operations, prints `- <ns per operation>`
-     one msm IMPL DATA n c reps          IMPL clever|zakura|prepared: one warm-up MSM, then
-                                         reps timed; prints `<result checksum> <ns per MSM>`
+     one msm IMPL DATA n c reps [tp wp]  IMPL clever|fixed|par|fixedpar|zakura|prepared: one
+                                         warm-up MSM, then reps timed; prints `<result
+                                         checksum> <ns per MSM>`. fixed: vesta_prepare
+                                         (window c) outside the timing, then vesta_msm_fixed.
+                                         par: vesta_msm_par with tp term parts and wp window
+                                         ranges; fixedpar: vesta_msm_fixed_par with tp parts
+                                         (threads: CLEVER_THREADS, Zakura RAYON_NUM_THREADS)
      one icount IMPL DATA n c            one MSM between two SIGUSR1 (ICOUNT_MARK=1 icount ...)
 
    The Clever object (lib/crypto/vesta.clv, which imports pasta.clv) and Zakura's static
-   library (bench/crypto/pasta/rust) are linked into every binary; c is ignored by Zakura,
-   which chooses its own window. Run with RAYON_NUM_THREADS=1 (bench.py does). */
+   library (bench/crypto/pasta/rust) are linked into every binary, with runtime/clever_rt.c
+   (build with -DCLEVER_RT_FORCE_PTHREAD on macOS so that CLEVER_THREADS is the thread
+   count); c is ignored by Zakura, which chooses its own window. bench.py sets
+   RAYON_NUM_THREADS and CLEVER_THREADS to its --threads (1 by default). */
 #include <signal.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -30,6 +37,16 @@ uint64_t vesta_msm_scratch_len(uint64_t, uint64_t);
 _Bool vesta_msm(uint64_t*, const uint64_t*, uint64_t, const uint64_t*, uint64_t, uint64_t*,
                 uint64_t, uint64_t, uint64_t);
 void vesta_to_mont(uint64_t*, uint64_t, uint64_t);
+uint64_t vesta_fixed_table_len(uint64_t, uint64_t); uint64_t vesta_fixed_scratch_len(uint64_t, uint64_t);
+void vesta_prepare(uint64_t*, uint64_t, const uint64_t*, uint64_t, uint64_t*, uint64_t, uint64_t, uint64_t);
+_Bool vesta_msm_fixed(uint64_t*, const uint64_t*, uint64_t, const uint64_t*, uint64_t, uint64_t*, uint64_t,
+                      uint64_t, uint64_t);
+uint64_t vesta_msm_par_scratch_len(uint64_t, uint64_t, uint64_t, uint64_t);
+_Bool vesta_msm_par(uint64_t*, const uint64_t*, uint64_t, const uint64_t*, uint64_t, uint64_t*, uint64_t,
+                    uint64_t*, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+uint64_t vesta_msm_fixed_par_scratch_len(uint64_t, uint64_t, uint64_t);
+_Bool vesta_msm_fixed_par(uint64_t*, const uint64_t*, uint64_t, const uint64_t*, uint64_t, uint64_t*,
+                          uint64_t, uint64_t, uint64_t, uint64_t);
 void rs_vesta_points(uint64_t*, size_t, uint64_t);
 double rs_vesta_msm_bench(uint64_t*, const uint64_t*, const uint64_t*, size_t, uint32_t);
 double rs_vesta_prepared_bench(uint64_t*, const uint64_t*, const uint64_t*, size_t, uint32_t);
@@ -128,6 +145,48 @@ int main(int argc, char** argv) {
       for (uint32_t r = 0; r < reps; r++) vesta_msm(out, pm, 8 * n, s, 4 * n, sc, L, n, c);
       t = (now() - t) / reps;
     }
+  } else if (!strcmp(impl, "fixed")) {
+    uint64_t* pm = malloc(64 * n);
+    memcpy(pm, p, 64 * n);
+    vesta_to_mont(pm, 8 * n, n);
+    uint64_t T = vesta_fixed_table_len(n, c), L = vesta_fixed_scratch_len(n, c);
+    uint64_t *tb = calloc(T, 8), *sc = calloc(L, 8);
+    vesta_prepare(tb, T, pm, 8 * n, sc, L, n, c);
+    if (icount) {
+      mark();
+      id = vesta_msm_fixed(out, tb, T, s, 4 * n, sc, L, n, c);
+      mark();
+    } else {
+      id = vesta_msm_fixed(out, tb, T, s, 4 * n, sc, L, n, c);
+      t = now();
+      for (uint32_t r = 0; r < reps; r++) vesta_msm_fixed(out, tb, T, s, 4 * n, sc, L, n, c);
+      t = (now() - t) / reps;
+    }
+  } else if (!strcmp(impl, "par")) {
+    uint64_t tp = argc > 7 ? strtoull(argv[7], 0, 10) : 1, wp = argc > 8 ? strtoull(argv[8], 0, 10) : 1;
+    uint64_t* pm = malloc(64 * n);
+    memcpy(pm, p, 64 * n);
+    vesta_to_mont(pm, 8 * n, n);
+    uint64_t L = vesta_msm_par_scratch_len(n, c, tp, wp);
+    uint64_t *sc = calloc(L, 8), *pre = calloc(22 * n, 8);
+    id = vesta_msm_par(out, pm, 8 * n, s, 4 * n, pre, 22 * n, sc, L, n, c, tp, wp);
+    t = now();
+    for (uint32_t r = 0; r < reps; r++)
+      vesta_msm_par(out, pm, 8 * n, s, 4 * n, pre, 22 * n, sc, L, n, c, tp, wp);
+    t = (now() - t) / reps;
+  } else if (!strcmp(impl, "fixedpar")) {
+    uint64_t tp = argc > 7 ? strtoull(argv[7], 0, 10) : 1;
+    uint64_t* pm = malloc(64 * n);
+    memcpy(pm, p, 64 * n);
+    vesta_to_mont(pm, 8 * n, n);
+    uint64_t T = vesta_fixed_table_len(n, c), L0 = vesta_fixed_scratch_len(n, c);
+    uint64_t L = vesta_msm_fixed_par_scratch_len(n, c, tp);
+    uint64_t *tb = calloc(T, 8), *sc = calloc(L > L0 ? L : L0, 8);
+    vesta_prepare(tb, T, pm, 8 * n, sc, L0, n, c);
+    id = vesta_msm_fixed_par(out, tb, T, s, 4 * n, sc, L, n, c, tp);
+    t = now();
+    for (uint32_t r = 0; r < reps; r++) vesta_msm_fixed_par(out, tb, T, s, 4 * n, sc, L, n, c, tp);
+    t = (now() - t) / reps;
   } else if (!strcmp(impl, "zakura") || !strcmp(impl, "prepared")) {
     int prep = !strcmp(impl, "prepared");
     if (icount) {

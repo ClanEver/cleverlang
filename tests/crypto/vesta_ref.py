@@ -118,6 +118,31 @@ def case_fixed(points, scalars, c):
     return text.replace(">>> vesta_msm_canon ", ">>> vesta_msm_fixed_canon ", 1)
 
 
+def case_fixed_par(points, scalars, c, tp):
+    """The same sum through vesta_prepare + vesta_msm_fixed_par (vesta_msm_fixed_par_canon)."""
+    n = len(points)
+    per = (n + tp - 1) // tp
+    table, _ = fixed_len(n, c)
+    _, piece = fixed_len(per, c)
+    assert n <= 8 and table <= 1024 and tp * (12 + piece) <= 6144 and fixed_len(n, c)[1] <= 6144
+    text = case(points, scalars, c, check=False)
+    first, rest = text.split("\n", 1)
+    return first.replace(">>> vesta_msm_canon ", ">>> vesta_msm_fixed_par_canon ", 1) + f" {tp}\n" + rest
+
+
+def par_len(n, c, tp, wp):
+    return tp * wp * (12 + scratch_len((n + tp - 1) // tp, c))
+
+
+def case_par(points, scalars, c, tp, wp):
+    """The same sum through vesta_msm_par (vesta_msm_par_canon): tp term parts, wp window
+    ranges."""
+    assert len(points) <= 16 and 1 <= wp <= 127 // c + 1 and par_len(len(points), c, tp, wp) <= 6144
+    text = case(points, scalars, c, check=False)
+    first, rest = text.split("\n", 1)
+    return first.replace(">>> vesta_msm_canon ", ">>> vesta_msm_par_canon ", 1) + f" {tp} {wp}\n" + rest
+
+
 def main():
     mode = sys.argv[1] if len(sys.argv) > 1 else "expect"
     g = [lift(x) for x in (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12)]
@@ -130,6 +155,10 @@ def main():
         lines.append(case([g[0], neg], [9, 9], 4))                     # cancels
         lines.append(case(g[:4], [3, P - 3, 2**200 + 1, 1], 5))
         lines.append(case_fixed(g[:3], [3, P - 3, 2**200 + 1], 9))
+        # several threads: term parts and window ranges, including empty parts (tp > n)
+        lines.append(case_par(g[:4], [3, P - 3, 2**200 + 1, 1], 5, 2, 2))
+        lines.append(case_par([g[0], neg], [9, 9], 4, 2, 1))
+        lines.append(case_fixed_par(g[:3], [3, P - 3, 2**200 + 1], 5, 2))
         # the variable-time inversion (fqInvVar) on its own, canonical in and out
         rng = random.Random("vesta-inv")
         for a in [0, 1, 2, 3, Q - 1, Q - 2, 1 << 200, (1 << 254) - 1, 3 << 120, 5 ** 100 % Q] + \
@@ -183,6 +212,19 @@ def main():
         lines.append(case_fixed([p32, p], [3, 3 * 32], 5))
         lines.append(case_fixed([(p32[0], Q - p32[1]), p], [3, 3 * 32], 5))
         lines.append(case_fixed([p32, p, q], [3, 3 * 32, 0], 5))       # and a zero scalar
+        # several threads (vesta_msm_par): term parts x window ranges, parts beyond n empty,
+        # one window per range, a range of all windows, results that cancel across parts
+        for n, c, tp, wp in ((12, 4, 3, 2), (5, 2, 2, 8), (5, 3, 8, 3), (16, 5, 4, 2),
+                             (16, 4, 1, 2), (9, 6, 3, 1), (1, 6, 2, 10)):
+            pts = [rng.choice(g) for _ in range(n)]
+            lines.append(case_par(pts, [rng.randrange(P) for _ in range(n)], c, tp, wp))
+        lines.append(case_par([p, mp, p, mp], [k, k, 5, 5], 4, 2, 3))     # parts cancel
+        lines.append(case_par([p, None, q, mp], [3, 9, 2**200 + 7, 3], 5, 4, 2))
+        for n, c, tp in ((3, 5, 2), (2, 5, 2), (2, 7, 2), (3, 5, 3), (2, 4, 2), (2, 8, 2)):
+            pts = [rng.choice(g) for _ in range(n)]
+            lines.append(case_fixed_par(pts, [rng.randrange(P) for _ in range(n)], c, tp))
+        lines.append(case_fixed_par([p, mp], [k, k], 5, 2))          # the parts cancel
+        lines.append(case_fixed_par([p, None, q], [7, 9, 2], 5, 3))  # an identity base alone
         # 16 terms: the bucket trees of two windows at a time
         for c in (3, 4, 5):
             pts = [rng.choice(g) for _ in range(16)]

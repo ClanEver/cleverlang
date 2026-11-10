@@ -17,11 +17,21 @@ features as Zakura deploys them on aarch64, assembly field multiply) into one.c.
                      like for like. Zakura offers no preparation at 16,384 terms; the row
                      is left out there.
 
+  Clever fixed       --fixed: vesta_prepare (outside the timing) + vesta_msm_fixed, window
+                     FIXED_C (Clever's own fixed-base table; compare with Zakura prepared)
+
 Workloads: Fp and Fq multiply latency, square latency and multiply throughput (four
 independent chains), ns per operation; the MSM at n = 256, 2048, 16384 terms with Clever's
 window c = 8, 10, 13 (Zakura picks its own; --window LABEL=7,9,12 gives a row other windows,
-one per size in --sizes order), ns per MSM, one thread (RAYON_NUM_THREADS=1).
+one per size in --sizes order), ns per MSM.
 Every MSM row must print the same result checksum.
+
+Threads: `--threads T` (default 1) runs every row with T threads: RAYON_NUM_THREADS=T for
+Zakura (its multiexp splits the windows between rayon tasks), CLEVER_THREADS=T for Clever,
+whose rows then call vesta_msm_par (window MSM_PAR_C, tp = ceil(T / W) term parts x
+wp = min(T, W) window ranges, W the number of windows) and vesta_msm_fixed_par (tp = T base parts, window
+FIXED_C_PAR), linked with the pthread pool of runtime/clever_rt.c (-DCLEVER_RT_FORCE_PTHREAD
+on macOS, so that T is the thread count there too).
 
 Protocol: fresh processes, the order alternates and reverses every other round, one
 discarded warm-up round; medians, fastest sample, median of the paired ratios against the
@@ -52,6 +62,13 @@ OUT = os.path.join(ROOT, "out", "bench-pasta")
 # n: (c, reps); c is the best window of the current lib/crypto/vesta.clv (bench/crypto/pasta/
 # msm.c tries them all); rows of code with another best window take --window
 MSM = {256: (8, 20), 1024: (9, 10), 2048: (10, 8), 4096: (11, 4), 16384: (13, 2)}
+# fixed-base windows (docs/perf/VESTA-GAP.md): one thread, and T > 1 (every base part has all
+# the 2^(c-1) buckets, so more parts want a smaller window)
+FIXED_C = {256: 10, 1024: 12, 2048: 13, 4096: 14, 16384: 16}
+# vesta_msm_par's window for T > 1 (host sweep, docs/perf/VESTA-GAP.md: one less than one
+# thread's at 16,384 terms, where the windows are the jobs)
+MSM_PAR_C = {256: 8, 1024: 9, 2048: 10, 4096: 11, 16384: 12}
+FIXED_C_PAR = {256: 8, 1024: 9, 2048: 10, 4096: 11, 16384: 13}
 FIELD_OPS = 2_000_000
 
 
@@ -83,6 +100,8 @@ def main(argv):
     ap.add_argument("--cc", default=os.environ.get("CC", "clang"))
     ap.add_argument("--json", default=None)
     ap.add_argument("--icount", type=int, default=0, metavar="N")
+    ap.add_argument("--threads", type=int, default=1, metavar="T")
+    ap.add_argument("--fixed", action="store_true")
     o = ap.parse_args(argv)
     if o.samples < 5:
         ap.error("at least 5 samples")
@@ -99,6 +118,7 @@ def main(argv):
        env=dict(os.environ, CARGO_TARGET_DIR=tdir))
     rlib = os.path.join(tdir, "release", "libpasta_baseline.a")
     libs = ["-lpthread", "-ldl", "-lm"] if platform.system() == "Linux" else []
+    rt = ["-DCLEVER_RT_FORCE_PTHREAD", os.path.join(ROOT, "runtime", "clever_rt.c")]
 
     # (label, compiler, source, extra clever flags)
     builds = [("Clever", o.clever, os.path.join(ROOT, "lib", "crypto", "vesta.clv"), [])]
@@ -120,10 +140,11 @@ def main(argv):
         obj = cfile[:-2] + ".o"
         sh([o.cc, "-std=c11", "-O3", "-mcpu=native", "-w", "-c", cfile, "-o", obj])
         exe = os.path.join(OUT, f"one-{slug}")
-        sh([o.cc, "-O2", os.path.join(HERE, "one.c"), obj, rlib, *libs, "-o", exe])
+        sh([o.cc, "-O2", os.path.join(HERE, "one.c"), obj, *rt, rlib, *libs, "-o", exe])
         exes[label] = exe
     first = exes["Clever"]
-    env = dict(os.environ, RAYON_NUM_THREADS="1")
+    T = o.threads
+    env = dict(os.environ, RAYON_NUM_THREADS=str(T), CLEVER_THREADS=str(T))
 
     if o.icount:
         return icount(o, builds, exes, env)
@@ -142,18 +163,32 @@ def main(argv):
             data = os.path.join(OUT, f"msm-{n}.bin")
             if not os.path.exists(data):
                 sh([first, "gen", data, str(n)])
-            rows = [(b[0], [exes[b[0]], "msm", "clever", data, str(n), str(windows.get((b[0], n), c)),
-                            str(reps)]) for b in builds]
+            cc = lambda b: windows.get((b[0], n), c if T == 1 else MSM_PAR_C[n])
+            if T == 1:
+                rows = [(b[0], [exes[b[0]], "msm", "clever", data, str(n), str(cc(b)), str(reps)])
+                        for b in builds]
+            else:
+                def grid(b):
+                    w = 127 // cc(b) + 1
+                    return [str(-(-T // w)), str(min(T, w))]
+                rows = [(b[0], [exes[b[0]], "msm", "par", data, str(n), str(cc(b)), str(reps), *grid(b)])
+                        for b in builds]
+            if o.fixed:
+                fc = FIXED_C[n] if T == 1 else FIXED_C_PAR[n]
+                rows.append(("Clever fixed", [first, "msm", "fixed" if T == 1 else "fixedpar", data, str(n),
+                                              str(fc), str(reps), str(T)]))
             rows.append(("Zakura", [first, "msm", "zakura", data, str(n), str(c), str(reps)]))
             if not o.no_prepared and n < 16384:
                 rows.append(("Zakura prepared", [first, "msm", "prepared", data, str(n), str(c), str(reps)]))
-            work.append((f"Vesta MSM, {n} terms (Clever c = {c}), us per MSM", rows))
+            work.append((f"Vesta MSM, {n} terms (Clever c = {c if T == 1 else MSM_PAR_C[n]}), {T} thread{'s' if T > 1 else ''}, "
+                         f"us per MSM", rows))
 
     load0 = os.getloadavg()
     print(f"machine: {machine()}; {sh([o.cc, '--version']).splitlines()[0]}; "
           f"{sh(['rustc', '--version']).strip()}")
-    print(f"load average at start: {load0[0]:.1f} {load0[1]:.1f} {load0[2]:.1f}")
-    report = {"machine": machine(), "load_start": load0, "samples": o.samples, "work": []}
+    print(f"load average at start: {load0[0]:.1f} {load0[1]:.1f} {load0[2]:.1f}; threads {T} "
+          f"(RAYON_NUM_THREADS, CLEVER_THREADS)")
+    report = {"machine": machine(), "load_start": load0, "samples": o.samples, "threads": T, "work": []}
     for title, rows in work:
         names = [r for r, _ in rows]
         times = {r: [] for r in names}

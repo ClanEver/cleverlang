@@ -15,5 +15,6 @@ uptime
 $OUT/field
 .lake/build/bin/clever c lib/crypto/vesta.clv -o $OUT/vesta.c
 ${CC:-clang} -std=c11 -O3 -mcpu=native -c $OUT/vesta.c -o $OUT/vesta.o
-${CC:-clang} -O2 bench/crypto/pasta/msm.c $OUT/vesta.o $OUT/rust/release/libpasta_baseline.a $LIBS -o $OUT/msm
+${CC:-clang} -O2 -DCLEVER_RT_FORCE_PTHREAD bench/crypto/pasta/msm.c $OUT/vesta.o runtime/clever_rt.c \
+  $OUT/rust/release/libpasta_baseline.a $LIBS -o $OUT/msm
 RAYON_NUM_THREADS=1 $OUT/msm

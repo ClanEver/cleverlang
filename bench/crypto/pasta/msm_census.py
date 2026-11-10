@@ -33,6 +33,9 @@ import sys
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", ".."))
 HERE = os.path.dirname(os.path.abspath(__file__))
+# vesta.clv has `par for` (vesta_msm_par): its C calls the thread runtime (SPEC-v1 §10.4)
+RT = [os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(HERE))), "runtime", "clever_rt.c")] + \
+    (["-lpthread"] if platform.system() == "Linux" else [])
 
 
 def model():
@@ -157,7 +160,7 @@ def main():
     open(ifile, "w").write(inst)
     exe = os.path.join(a.out, "msm_census_counts")
     flags = ["-std=c11", "-O2", "-w"]
-    sh([cc, *flags, ifile, os.path.join(HERE, "msm_census.c"), "-o", exe])
+    sh([cc, *flags, ifile, os.path.join(HERE, "msm_census.c"), *RT, "-o", exe])
     cpath = os.path.join(a.out, "census.txt")
     r = sh([exe, dpath, str(a.n), str(a.c)], env={**os.environ, "CLV_CENSUS": cpath})
     if r.stdout.strip() != want:
@@ -176,7 +179,7 @@ def main():
     if a.icount:
         exe = os.path.join(a.out, "msm_census")
         sh([cc, "-std=c11", "-O3", "-mcpu=native", "-w", cfile,
-            os.path.join(HERE, "msm_census.c"), "-o", exe])
+            os.path.join(HERE, "msm_census.c"), *RT, "-o", exe])
         if platform.system() == "Linux":
             ic = os.path.join(a.out, "icount")
             sh([cc, "-O2", os.path.join(HERE, "icount.c"), "-o", ic])
