@@ -124,3 +124,35 @@ def register(m):
         ("twice", lambda n: mul(64, n, 2), [[21], [2**63 - 1], [2**63]]),
         ("local", lambda x: wadd(64, 3, x), [[1], [M64]]),
     ]
+
+    # ------------------------------------------------------------- gen_safegcd
+    # lib/crypto/safegcd.clv's `Safegcd(M)`: 1 / a mod m in [0, m), 0 for a = 0, and the
+    # constants it derives from M at compile time
+    def limbs(x, n):
+        return [(x >> (64 * i)) & M64 for i in range(n)]
+
+    def signed62(x):
+        return [(x >> (62 * i)) & (2**62 - 1) for i in range(4)] + [x >> 248]
+
+    def inv_case(mod):
+        def f(a):
+            x = sum(v << (64 * i) for i, v in enumerate(a))
+            return limbs(pow(x, -1, mod) if x else 0, 4)
+        rng = __import__("random").Random(f"safegcd-{mod}")
+        vals = [0, 1, 2, 3, mod - 1, mod - 2, mod // 2, 2**64 - 1, 2**64, 2**126 + 7, 2**62]
+        vals = [v for v in vals if v < mod] + [rng.randrange(1, mod) for _ in range(8)]
+        return f, [[limbs(v, 4)] for v in vals]
+
+    P25519 = 2**255 - 19
+    Q = 0x40000000000000000000000000000000224698fc0994a8dd8c46eb2100000001
+    M127 = 2**127 - 1
+    f25519, a25519 = inv_case(P25519)
+    fq, aq = inv_case(Q)
+    fs, asm = inv_case(M127)
+    CASE["gen_safegcd"] = [
+        ("inv25519", f25519, a25519),
+        ("invq", fq, aq),
+        ("invsmall", fs, asm),
+        ("consts25519", lambda: [pow(P25519, -1, 2**62)] + signed62(P25519), [[]]),
+        ("constsq", lambda: [pow(Q, -1, 2**62)] + signed62(Q), [[]]),
+    ]

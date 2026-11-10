@@ -22,6 +22,11 @@ files; it refuses to write them unless the model reproduces every published vect
 | `sha256_ref.py`, `sha512_ref.py` | Both through `sha2_model.py`: every ShortMsg vector and four LongMsg ones (checked against hashlib), block-boundary lengths through the one-shot, specification-style and portable exports, and streaming sequences whose context bytes come from a FIPS 180-4 model checked against hashlib. `sha2_kat.py` runs the complete NIST files, every length up to three blocks and the 100,000-hash Monte Carlo test on C (also under ASan and UBSan; on arm64 also with the SHA instructions and with `-DCLEVER_NO_HW`, SPEC-v1 §8.4) and wasm |
 | `ed25519_ref.py` | The RFC 8032 and Wycheproof vectors above; FIPS 180-4 SHA-512 examples and Python's `hashlib`; the model is the reference code of RFC 8032 §6. It also prints the constant tables of `lib/crypto/ed25519.clv` (`consts`) |
 
+`lib/crypto/safegcd.clv` defines only `module Safegcd` and has no exports, so
+`tests/crypto/safegcd.expect` holds no calls. Its instances are tested by
+`tests/cases/gen_safegcd` (three moduli, both inversions, against Python's `pow`, model in
+`tools/expects/generics.py`) and through `x25519.clv` and `vesta.clv`.
+
 Wycheproof's Ed25519 set has 210 cases. Twelve have a signature that is not 64 bytes long
 and cannot be passed to an export that takes `&Array<U8, 64>`; the other 198 run. The 29
 cases it marks `acceptable` (public keys of small or mixed order) are valid under RFC 8032
