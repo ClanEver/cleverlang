@@ -118,3 +118,24 @@ pub extern "C" fn rs_vesta_msm_bench(out: *mut u64, points: *const u64, scalars:
     for _ in 0..reps { rs_vesta_msm_prepared(out, &bases, &coeffs); }
     t.elapsed().as_nanos() as f64 / reps as f64
 }
+
+/// Zakura's verifier path for the fixed bases: CurveExt::try_prepare_zero_check over the n
+/// points, then the exact MSM on the prepared bases (msm_with_terms_vartime). Preparation is
+/// done once, outside the timed loop (Zakura caches it in its params); returns ns per MSM,
+/// or -1 if no preparation is available.
+#[no_mangle]
+pub extern "C" fn rs_vesta_prepared_bench(out: *mut u64, points: *const u64, scalars: *const u64, n: usize, reps: u32) -> f64 {
+    let bases: Vec<vesta::Affine> = (0..n).map(|i| load_point(unsafe { points.add(8 * i) })).collect();
+    let coeffs: Vec<Fp> = (0..n).map(|i| load_p(unsafe { scalars.add(4 * i) })).collect();
+    let Some(prep) = vesta::Point::try_prepare_zero_check(&bases) else { return -1.0 };
+    let mut r = vesta::Point::identity();
+    let t = std::time::Instant::now();
+    for _ in 0..reps { r = prep.multiexp_with_terms_vartime(&coeffs, &[]); }
+    let ns = t.elapsed().as_nanos() as f64 / reps as f64;
+    if !bool::from(r.is_identity()) {
+        let c = r.to_affine().coordinates().unwrap();
+        store_q(out, *c.x());
+        store_q(unsafe { out.add(4) }, *c.y());
+    }
+    ns
+}
