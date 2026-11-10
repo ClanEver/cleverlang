@@ -2370,6 +2370,92 @@ output. Files: `Clever/Pkg/*.lean`, `Clever/Cli/Pkg.lean`.
 | PK4 | trust surface in the lock; build blocking; `--accept` |
 | PK5 | hermetic build checks; update review |
 
+### 8.9 Status (stream `packages`)
+
+Built (interp, C, wasm-c and the Lean model all compile package programs; wasm-direct too):
+PK1, PK3 with an interim hash, PK4, PK5, and PK2's feasibility test. Not built: PK2's
+emission of packages as Lean modules (below), the implicit import of `std` (it is listed in
+`[deps]` and imported like any package), tarball `url`
+sources, the `[build]` limits and budget of the manifest (parsed, not applied).
+
+- **Files** (PK1). `Clever/Syntax/Parse/Packages.lean` (the `package`/`import` header and
+  the `private`/`internal`/`transparent` modifiers, a token pass before the shared parser),
+  `Clever/Pkg/Manifest.lean` (the TOML subset of §8.2; unknown keys are errors),
+  `Clever/Pkg/Load.lean` (IO: manifests, dependencies, the store), `Clever/Pkg/Resolve.lean`
+  (pure: names, visibility, what a program contains), `Clever/Pkg/Lock.lean` and
+  `Clever/Cli/Pkg.lean` (`build`, `lock`, `fetch`, `update`).
+- **Which package a file is in.** A file starting with `package a.b` is in the package of
+  the `clever.toml` in its own directory, which must say `name = "a.b"`; every `.clv` file of
+  that directory is in it. A file without a header that has `import` lines is a single-file
+  program whose imports name the dependencies of the nearest `clever.toml` above it (a
+  *workspace manifest*: `[deps]` without `[package]`; `tests/clever.toml` is one). A file
+  with neither is an ordinary single-file program, unchanged.
+- **The program of a file** is that file's declarations and every declaration they reach,
+  transitively, across the files of its package and its dependencies; an `impl` comes with
+  its type (for a built-in type, with any kept declaration of its package), an extension
+  function or operator with its receiver type. Only the entry file's `export`s are exports.
+  Another file's laws are not part of it and its `ensures` proofs are dropped (the claims
+  stay): proofs are checked where they are written, when that file is the entry. `clever
+  build` builds a whole package: every file is a root and every file's exports are exports.
+- **Names.** The entry file keeps its source names, so single-file programs compile exactly
+  as before. Every other declaration is `pkg::name` (`pkg::file::name` when `private`; a
+  dotted package `a.b` is written `a/b`, because later passes read `.` as `X.d` or `E.V`),
+  except externs, which keep their symbol. C prints `::` as `__`, the Lean model quotes the
+  name, `clever run` renders a record or variant by its source name.
+- **Resolution order** in a file: locals; the file's own declarations (a `private` one
+  shadows the package's); the package's other files (public or `internal`); explicit
+  imports; `.*` imports (a name public in two of them is an error where used). A public or
+  `internal` name is declared once per package; `private` names are per file. Importing a
+  name that the package also declares, importing the own package, and importing a package
+  that is not in `[deps]` are errors.
+- **Migration.** `lib/crypto` is package `crypto`, `examples` package `examples`; names that
+  repeated across their files are `private` (SHA-2's `compressHw` is public as
+  `sha256CompressHw` / `sha512CompressHw`, `poseidon2_lazy`'s `permuteFast` is
+  `permuteLazy`); `lib/std` is package `std`, whose public declarations keep their source
+  names in every program (they are the language's: `par reduce` looks up `Monoid`). The textual `import "file.clv"` is an error naming the package import to
+  write; `clever expand F` prints the entry file followed by every other file of its build
+  after a `// ---- clever ...` marker line.
+- **Store** (PK3). A package's content hash is SHA-256 over its `clever.toml`, `.clv` files
+  and `[link]` C files, sorted by relative path, each `path NUL size NUL bytes`; a `hash` in
+  `[deps]` is checked against it, and a dependency with only a `hash` is read from
+  `$CLEVER_CACHE/store/sha256-<hex>` (else `~/.clever/store`). `clever fetch` fills it from a
+  `path` or from `git` + `rev`.
+- **Interim definition hash** (until trust's §6.4 lands): SHA-256 of the definition's
+  elaborated Core printed by `repr` without source positions or clause texts, references by
+  name. Because the lock lists every used definition, a callee's change shows on its own
+  line; switching to §6.4 changes the hash values, not the lock's shape.
+- **The lock** (PK4) is line-based: `toolchain <tool> <identity>` (the compiler binary's
+  hash; the C compiler's hash and version line when the build has `[link]` objects), then per
+  dependency `def` (code hash, spec hash, signature), `requires`/`ensures` (text as written),
+  `extern` (purity, `models`, signature), `cap` (model), `intrinsic` (`@hw` intrinsics,
+  `mulHi`-style intrinsics and primitive families) and `law` (`proven` when it has a proof,
+  `tested` otherwise, and its statement), for what the package uses. Floats, `@fast`,
+  `unsafe`, comptime and macros join when their streams land. `clever build` prints one line
+  per difference (`dep: new extern ext_foo_version_1`, `dep: law dep::scale_zero changed from
+  proven to tested`) and fails; a change to an unused definition is no difference.
+- **Hermetic** (PK5): the build reads `CLEVER_CC`, `CLEVER_CACHE`, `HOME` (default store) and
+  `PATH` only; `[link]` C is compiled in its package directory with fixed flags
+  (`-O2 -std=c11 -ffreestanding -fno-ident -c`). Tested: the same workspace in two
+  directories, without network and with different environments, gives byte-identical
+  locks, C and objects.
+- **Update review**: `clever update DEP --to PATH --review` prints the surface difference and
+  re-proves the new version's laws with `clever prove`; `--accept` writes the lock and points
+  `DEP` in `clever.toml` at `PATH` with its content hash.
+- **Opacity** (PK2). Tested on Lean 4.34 (`tests/packages/opacity/check.sh`): from a module
+  that imports (and `meta import`s, to `#eval`) a module, `rfl`, `decide`, `unfold`, `delta`,
+  `simp [f]`, `f.eq_1`, `f.eq_def`, `with_unfolding_all` and `unseal` cannot see an
+  unexposed body; `@[expose]` (for `transparent fun`) can; theorems proven inside the module
+  are usable. `native_decide` succeeds (it runs compiled code) and stays `proven-native`.
+  A non-module importer sees bodies, so the importing model must be a module too. **Not
+  built:** emitting each package's model as such a module (`clever lean` writes one file
+  today, so a package program's model contains its dependencies' bodies and a law in the
+  entry file can still unfold them); `transparent` is parsed and recorded but has no
+  effect yet. What remains: one Lean module per package of the build, with dotted Lean
+  names (`geom.area`, so a package's proof text resolves inside its namespace), its laws
+  and `ensures` proofs kept and checked there; the entry model a module that imports them;
+  the lean target of `tools/difftest.py` and `clever prove` compiling the dependency
+  modules first.
+
 ---
 
 ## 9. kernel: Gate 1
@@ -2930,6 +3016,12 @@ in the commit.
 - 2026-11-11: §3.4, §3.11 (stream `poly`, P3 core): the representation of trait methods
   and impls as generic functions and their instances, the Lean class shape (every field
   `Except Trap`), and the status of §3 written down.
+- 2026-11-11: §8 (stream `packages`, §8.9): what a program of a package contains (the
+  entry file and what it reaches; other files' laws are checked where they are written);
+  the `pkg::name` naming; workspace manifests for single files that import packages; the
+  content hash covers `[link]` C files; the lock's line format and the interim definition
+  hash until §6.4; the outcome of PK2's opacity test (the module system hides bodies from
+  every kernel tactic; `native_decide` is accepted and stays `proven-native`).
 ---
 
 ## Appendix A. Decisions
