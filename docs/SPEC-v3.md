@@ -2183,6 +2183,8 @@ Built (2026-11-11), on every route the report covers (`c`, `wasm-c`, `wasm-direc
   reordering and comments change no hash; one literal (or a `requires`) changes exactly the
   definition and its dependents (hand-written sets); an edit of a recursive group changes
   every member; an `ensures` edit changes only the spec hash.
+  `clever.lock` (§8.3) records these hashes (`Pkg.defHashes`), replacing the packages
+  stream's interim hash.
 
 - **T5, the budget only.** `@budget(code = N B|KiB|MiB)` (one per program): `clever wasm -o`
   measures the code section of the linked module, `clever c -o` the text of the object

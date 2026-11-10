@@ -1,5 +1,6 @@
 import Clever.Core.Walk
 import Clever.Proof.Sha256
+import Clever.Hash.Canon
 import Clever.Pkg.Resolve
 
 /-!
@@ -28,12 +29,9 @@ law <name> <proven|tested> <statement>                               its laws ab
 --review` re-runs); `tested` that it has none. `unsafe` blocks, comptime, macros, floats and
 `@fast` (§8.4) are added by the streams that build them (§15).
 
-**Hashes.** Until the trust stream's canonical hash (§6.4, `clever hash`) is on `main`, a
-definition's code hash is SHA-256 of its elaborated Core printed by `repr`, with every source
-position and the source text of clauses removed, and with references by name; its spec hash
-covers `ensures` and proofs. Because every used definition is listed, a change in a callee
-shows as that callee's line even without a Merkle hash. Replacing `defHashes` by the §6.4
-hash changes the lock's hash values, not its shape.
+**Hashes.** A definition's code and spec hashes are the content hashes of §6.4
+(`Hash.hashProgram`, what `clever hash` prints): Merkle hashes, so a change in a callee also
+changes its callers' code hashes.
 -/
 
 namespace Clever.Pkg
@@ -64,16 +62,16 @@ def funcCode (f : Func) : Func :=
 def funcSpec (f : Func) : List Ensures × Bool × Bool :=
   (f.ensures.map fun e => { e with text := "" }, f.noabort, f.noabortStrict)
 
-/-- `(name, kind, code, spec)` for every definition of a program. -/
+/-- `(name, kind, code, spec)` for every definition of a program: the content hashes of
+SPEC-v3 §6.4 (`Hash.hashProgram`, the same as `clever hash`). -/
 def defHashes (p : Program) : List (String × String × String × String) :=
-  let fs := (p.funcs ++ p.generics).map fun f =>
-    (f.name, (if f.isExtern then "extern" else if f.tparams.isEmpty then "fun" else "generic"),
-     codeHashOf (funcCode f), codeHashOf (funcSpec f))
-  let cs := p.consts.map fun c => (c.name, "const", codeHashOf { c with pos := {} }, codeHashOf ())
-  let ds := p.datas.map fun d => (d.name, "data", codeHashOf d, codeHashOf ())
-  let ls := p.laws.map fun l => (l.name, "law", codeHashOf ({ l with pos := {}, proof := none, proofPos := {} }),
-    codeHashOf l.proof)
-  fs ++ cs ++ ds ++ ls
+  let kindOf (n k : String) : String :=
+    if k == "fun" || k == "generic" then
+      match (p.funcs ++ p.generics).find? (·.name == n) with
+      | some f => if f.isExtern then "extern" else if f.tparams.isEmpty then "fun" else "generic"
+      | none => k
+    else k
+  (Hash.hashProgram p).map fun e => (e.name, kindOf e.name e.kind, "sha256:" ++ e.code, "sha256:" ++ e.spec)
 
 /-- `(T1, &T2, &mut T3): R` -/
 def sigOf (f : Func) : String :=
