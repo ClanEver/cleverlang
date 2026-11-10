@@ -86,12 +86,10 @@ def wTy : W → String
   | .w1 => "bool" | .w8 => "uint8_t" | .w16 => "uint16_t" | .w32 => "uint32_t"
   | .w64 => "uint64_t" | .w128 => "clv_u128"
 
-/-- C type of a vector: `clv_v<n>u<bits>`, a `vector_size` typedef (`vecTypedef`). -/
-def vecTy (lane : W) (n : Nat) : String := s!"clv_v{n}u{lane.bits}"
+/-- C type of a vector: `clv_v<n>u<bits>`, a `vector_size` typedef
+(`VecPrim.cTypedefs`, printed for every vector shape a module uses). -/
+def vecTy (lane : W) (n : Nat) : String := VecPrim.cTy lane n
 
-/-- `typedef uint32_t clv_v4u32 __attribute__((vector_size(16)));` -/
-def vecTypedef (lane : W) (n : Nat) : String :=
-  s!"typedef {wTy lane} {vecTy lane n} __attribute__((vector_size({n * lane.bytes})));"
 
 /-- C type of a Flow value type. -/
 def vTy : VTy → String
@@ -974,7 +972,13 @@ def emitCWith (dialect : Dialect) (m : Flow.Module) : Except String String := do
       else
         protos := protos ++ [sig ++ ";"]
         exportSigs := exportSigs ++ [sig ++ ";" ++ (if f.sret then "  (sret)" else "")]
-    | none => protos := protos ++ ["static " ++ sig ++ " __attribute__((unused));"]
+    | none =>
+      -- a function that takes or returns a `Vec` is always inlined (SPEC-v1 §4.7): a call
+      -- would pass vectors through the ABI and hide them from the caller's schedule
+      let isVec (t : VTy) : Bool := t matches .vec ..
+      if f.results.any isVec || f.paramTys.any isVec then
+        protos := protos ++ ["static inline " ++ sig ++ " __attribute__((unused, always_inline));"]
+      else protos := protos ++ ["static " ++ sig ++ " __attribute__((unused));"]
   let importSig (im : Import) (cname : String) : String :=
     let ps := if im.params.isEmpty then "void"
       else ", ".intercalate (im.params.zipIdx.map fun (t, k) => declare t s!"a{k}")
@@ -1002,12 +1006,14 @@ def emitCWith (dialect : Dialect) (m : Flow.Module) : Except String String := do
   -- v1 extras, printed only for modules that use them (v0 programs print as before)
   let allInsts := m.funcs.flatMap fun f => flatInsts f.body
   let prims := (allInsts.filterMap fun | .prim _ p _ => some p | _ => none).eraseDups
-  let vecTys := (m.funcs.flatMap fun f => f.locals.filterMap fun l => match l.ty with
-    | .vec lane n => some (lane, n) | _ => none).eraseDups
+  let vecPrims := prims.filterMap fun | .vec p => some p | _ => none
+  let vecTys := ((m.funcs.flatMap fun f => f.locals.filterMap fun l => match l.ty with
+    | .vec lane n => some (lane, n) | _ => none) ++ vecPrims.flatMap VecPrim.cTypes).eraseDups
   let parFns := (allInsts.filterMap fun | .par c _ _ => some c | _ => none).eraseDups
   let parNames := parFns.filterMap fun c => (funcs.get? c).map (·.1)
   let extras :=
-    (if vecTys.isEmpty then [] else vecTys.map (fun (l, n) => vecTypedef l n) ++ [""]) ++
+    (if vecTys.isEmpty then [] else
+      vecTys.flatMap (fun (l, n) => VecPrim.cTypedefs l n) ++ [""]) ++
     (let p := Prim.cPrelude wasm prims; if p.isEmpty then [] else p ++ [""]) ++
     (if allInsts.any (· matches .assume ..) then assumePrelude ++ [""] else []) ++
     (if parNames.isEmpty || wasm then [] else parPrelude ++ [""])

@@ -3,9 +3,13 @@ import Clever.Prim.Base
 /-!
 # Clever.Prim.Vec — vector primitives (SPEC-v1 §7)
 
-Owner: Vector. **Stub**: no vector primitive exists yet. The Vector implementer replaces the
-empty inductive and the functions below (the interface is the one `Clever/Prim.lean` lists);
-no other file needs to change when a primitive is added.
+Owner: Vector. Every operation on `Vec<T, N>` except the loads and stores (which touch
+memory and are `Core.SliceOp.vload` / `vstore`) is a primitive of this family: pure, total,
+never traps. `eval` is **the reference semantics**; `emitC` (clang vector extensions, NEON
+intrinsics only inside `#if` blocks with the portable expression as the other arm) and
+`emitLean` are tested against it per primitive (`tests/vec/run.sh`).
+
+There is no `expand?`: the reference wasm emitter rejects `Vec` (§7.4).
 -/
 
 namespace Clever
@@ -13,25 +17,633 @@ namespace Clever
 open Clever.Flow (W VTy LocalId Operand)
 open Clever.Prim
 
-/-- The vector primitives (none yet). -/
+/-- Lanewise binary operations. -/
+inductive VBin where
+  | add | sub | mul | and | or | xor
+  /-- All ones if equal / unsigned less, else 0. -/
+  | eq | lt
+  /-- High half of the unsigned lane product (`T <= U32`). -/
+  | mulHi
+  /-- Lanes read as two's complement: `sat((2ab) >> bits)`, and the rounding form
+  `sat((2ab + 2^(bits-1)) >> bits)` (`T` is `U16` or `U32`). -/
+  | mulHiDbl | mulHiDblRound
+  deriving Repr, BEq, Inhabited
+
+/-- Lanewise operations with a constant amount `k < bits`. -/
+inductive VShift where
+  | shl | shr | sar | rotl | rotr
+  deriving Repr, BEq, Inhabited
+
+/-- The vector primitives. `l` is the lane width and `n` the lane count of the (first)
+operand. Constant arguments (shift amounts, lane and shuffle indices) are part of the
+primitive. -/
 inductive VecPrim where
-  deriving Repr, BEq
+  /-- `Vec<T,N>(e0, .., eN-1)`: `n` scalars to a vector, lane 0 first. -/
+  | cons (l : W) (n : Nat)
+  /-- `Vec<T,N>.splat(x)`. -/
+  | splat (l : W) (n : Nat)
+  | bin (op : VBin) (l : W) (n : Nat)
+  /-- `~a`. -/
+  | not (l : W) (n : Nat)
+  | shift (op : VShift) (l : W) (n : Nat) (k : Nat)
+  /-- `mulWideLo` / `mulWideHi`: full products of lanes `0..n/2-1` / `n/2..n-1`, as
+  `n/2` lanes of twice the width. -/
+  | mulWide (hi : Bool) (l : W) (n : Nat)
+  /-- `a.lane(i)`. -/
+  | lane (l : W) (n : Nat) (i : Nat)
+  /-- `a.withLane(i, x)`. -/
+  | withLane (l : W) (n : Nat) (i : Nat)
+  /-- `a.shuffle(i0, ..)`: result lane `j` is lane `idx[j]` of `a`. -/
+  | shuffle (l : W) (n : Nat) (idx : List Nat)
+  /-- `shuffle2(a, b, i0, ..)`: an index `< n` picks from `a`, `n..2n-1` from `b`. -/
+  | shuffle2 (l : W) (n : Nat) (idx : List Nat)
+  /-- `Vec<U,M>.from(a)`: reinterpret the little-endian byte image as `n2` lanes of `l2`. -/
+  | cast (l : W) (n : Nat) (l2 : W) (n2 : Nat)
+  /-- `eor3(a, b, c) = a ^ b ^ c` on `Vec<U64, 2>`. -/
+  | eor3
+  /-- `rax1(a, b) = a ^ rotl(b, 1)`. -/
+  | rax1
+  /-- `xar(a, b, k) = rotr(a ^ b, k)`. -/
+  | xar (k : Nat)
+  /-- `bcax(a, b, c) = a ^ (b & ~c)`. -/
+  | bcax
+  deriving Repr, BEq, Inhabited
 
 namespace VecPrim
 
-def names : List String := []
-def name (p : VecPrim) : String := nomatch p
-def typeOf (_name : String) (_form : Form) (_args : List ArgInfo) :
-    Option (Except String (Typing VecPrim)) := none
-def flowSig (p : VecPrim) : Sig := nomatch p
-def eval (p : VecPrim) (_args : List PVal) : List PVal := nomatch p
-def emitC (p : VecPrim) (_wasm : Bool) (_dsts _args : List String) :
-    Except String (List String) := nomatch p
-def cPrelude (_wasm : Bool) (_used : List VecPrim) : List String := []
-def emitLean (p : VecPrim) (_args : List String) : String := nomatch p
-def leanPrelude (_used : List VecPrim) : List String := []
-def expand? (p : VecPrim) (_dsts : List LocalId) (_args : List Operand) (_fresh : LocalId) :
-    Option Expansion := nomatch p
+/-- Reserved function names (call form). Operators and methods are not identifiers a user
+could declare, so they are not listed. -/
+def names : List String :=
+  ["mulWideLo", "mulWideHi", "mulHiDbl", "mulHiDblRound", "sar", "shuffle2",
+   "eor3", "rax1", "xar", "bcax"]
+
+def binName : VBin → String
+  | .add => "+%" | .sub => "-%" | .mul => "*%" | .and => "&" | .or => "|" | .xor => "^"
+  | .eq => "eq" | .lt => "lt" | .mulHi => "mulHi" | .mulHiDbl => "mulHiDbl"
+  | .mulHiDblRound => "mulHiDblRound"
+
+def shiftName : VShift → String
+  | .shl => "<<" | .shr => ">>" | .sar => "sar" | .rotl => "rotl" | .rotr => "rotr"
+
+def name : VecPrim → String
+  | .cons .. => "Vec" | .splat .. => "splat" | .bin op .. => binName op | .not .. => "~"
+  | .shift op .. => shiftName op
+  | .mulWide hi .. => if hi then "mulWideHi" else "mulWideLo"
+  | .lane .. => "lane" | .withLane .. => "withLane" | .shuffle .. => "shuffle"
+  | .shuffle2 .. => "shuffle2" | .cast .. => "from" | .eor3 => "eor3" | .rax1 => "rax1"
+  | .xar _ => "xar" | .bcax => "bcax"
+
+/-- Flow width ↦ Core width (lanes are never `w1`). -/
+def cw : W → Core.Width
+  | .w8 | .w1 => .w8 | .w16 => .w16 | .w32 => .w32 | .w64 => .w64 | .w128 => .w128
+
+/-- The width with twice the bits. -/
+def dbl : W → W
+  | .w1 | .w8 => .w16 | .w16 => .w32 | .w32 => .w64 | .w64 | .w128 => .w128
+
+private def vty (l : W) (n : Nat) : Core.Ty := .vec (cw l) n
+
+private def vecOf? (a : ArgInfo) : Option (W × Nat) :=
+  match a.ty with
+  | some (.vec l n) => some (wOf l, n)
+  | _ => none
+
+private def tyName (a : ArgInfo) : String :=
+  match a.ty with
+  | some t => toString t
+  | none => "an integer literal"
+
+private abbrev R := Option (Except String (Typing VecPrim))
+
+private def ok (p : VecPrim) (argTys : List Core.Ty) (ret : Core.Ty) : R :=
+  some (.ok { prim := p, argTys, constArgs := argTys.map fun _ => false, ret })
+
+/-- Like `ok`, with the arguments that are compile-time constants marked. -/
+private def okC (p : VecPrim) (argTys : List Core.Ty) (ret : Core.Ty) (consts : List Bool) : R :=
+  some (.ok { prim := p, argTys, constArgs := consts, ret })
+
+private def err (m : String) : R := some (.error m)
+
+/-- The values of constant arguments, all `< bound`. -/
+private def constsBelow (as : List ArgInfo) (bound : Nat) (what : String) :
+    Except String (List Nat) :=
+  as.mapM fun a => match a.const with
+    | some k =>
+      if k < bound then .ok k else .error s!"{what} {k} is out of range (must be < {bound})"
+    | none => .error s!"{what} must be a literal or a `const`"
+
+/-- The two-vector forms: both operands have the same vector type. `none` if neither
+operand is a vector. -/
+private def same2 (args : List ArgInfo) (what : String) (k : W → Nat → R) : R :=
+  match args with
+  | [a, b] =>
+    match vecOf? a, vecOf? b with
+    | some (l, n), some (l2, n2) =>
+      if l == l2 && n == n2 then k l n
+      else err s!"type mismatch: {what} needs two vectors of the same type, found {tyName a} and {tyName b}"
+    | some _, none | none, some _ =>
+      err s!"{what} needs two vectors of the same type, found {tyName a} and {tyName b}; there is no implicit splat (write `Vec<T, N>.splat(x)`)"
+    | none, none => none
+  | _ => err s!"{what} takes 2 arguments, got {args.length}"
+
+private def binOp (args : List ArgInfo) (op : VBin) : R :=
+  same2 args s!"`{binName op}`" fun l n =>
+    let t := vty l n
+    match op with
+    | .mulHi =>
+      if l.bits ≤ 32 then ok (.bin op l n) [t, t] t
+      else err s!"`mulHi` on a vector needs lanes of at most 32 bits, found {t}"
+    | .mulHiDbl | .mulHiDblRound =>
+      if l == .w16 || l == .w32 then ok (.bin op l n) [t, t] t
+      else err s!"`{binName op}` needs U16 or U32 lanes, found {t}"
+    | _ => ok (.bin op l n) [t, t] t
+
+private def shiftOp (args : List ArgInfo) (op : VShift) : R :=
+  match args with
+  | [a, k] =>
+    match vecOf? a with
+    | some (l, n) =>
+      match constsBelow [k] l.bits s!"the amount of `{shiftName op}` on a vector" with
+      | .ok [k] => okC (.shift op l n k) [vty l n, .uint (cw l)] (vty l n) [false, true]
+      | .ok _ => err "internal error: shift amount"
+      | .error m => err m
+    | none => if op == .sar then err s!"`sar` needs a vector, found {tyName a}" else none
+  | _ => err s!"`{shiftName op}` takes 2 arguments, got {args.length}"
+
+private def u64x2 : Core.Ty := .vec .w64 2
+
+private def sha3 (name : String) (args : List ArgInfo) (p : VecPrim) (k : Nat) : R :=
+  if args.length != k then err s!"`{name}` takes {k} arguments, got {args.length}"
+  else if args.all fun a => a.ty == some u64x2 then ok p (args.map fun _ => u64x2) u64x2
+  else err s!"`{name}` needs Vec<U64, 2> operands, found {", ".intercalate (args.map tyName)}"
+
+private def hasVec (args : List ArgInfo) : Bool := args.any fun a => (vecOf? a).isSome
+
+/-- Type an application (`none`: not a vector primitive). -/
+def typeOf (name : String) (form : Form) (args : List ArgInfo) : R :=
+  match form with
+  | .vecStatic lw n =>
+    let l := wOf lw
+    let t := vty l n
+    match name with
+    | "" =>
+      if args.length == n then ok (.cons l n) (List.replicate n (.uint lw)) t
+      else err s!"`{t}(..)` takes {n} lanes, got {args.length}"
+    | "splat" =>
+      if args.length == 1 then ok (.splat l n) [.uint lw] t
+      else err s!"`{t}.splat` takes 1 argument, got {args.length}"
+    | "from" =>
+      match args with
+      | [a] =>
+        match vecOf? a with
+        | some (l1, n1) =>
+          if l1.bits * n1 == l.bits * n then ok (.cast l1 n1 l n) [vty l1 n1] t
+          else err s!"`{t}.from` needs a vector of {l.bits * n} bits, found {tyName a}"
+        | none => err s!"`{t}.from` needs a vector, found {tyName a}"
+      | _ => err s!"`{t}.from` takes 1 argument, got {args.length}"
+    | m => err s!"unknown constructor `{t}.{m}` (known: splat, from, loadLe, loadBe, load)"
+  | .method =>
+    match args with
+    | recv :: rest =>
+      match vecOf? recv with
+      | none => none
+      | some (l, n) =>
+        let t := vty l n
+        match name with
+        | "eq" => binOp args .eq
+        | "lt" => binOp args .lt
+        | "lane" =>
+          match rest with
+          | [i] =>
+            match constsBelow [i] n "the lane index" with
+            | .ok [i] => okC (.lane l n i) [t, .u64] (.uint (cw l)) [false, true]
+            | .ok _ => err "internal error: lane index"
+            | .error m => err m
+          | _ => err s!"`lane` takes 1 argument, got {rest.length}"
+        | "withLane" =>
+          match rest with
+          | [i, _] =>
+            match constsBelow [i] n "the lane index" with
+            | .ok [i] => okC (.withLane l n i) [t, .u64, .uint (cw l)] t [false, true, false]
+            | .ok _ => err "internal error: lane index"
+            | .error m => err m
+          | _ => err s!"`withLane` takes 2 arguments, got {rest.length}"
+        | "shuffle" =>
+          if rest.length != n then err s!"`shuffle` on {t} takes {n} indices, got {rest.length}"
+          else match constsBelow rest n "a shuffle index" with
+            | .ok idx => okC (.shuffle l n idx) (t :: rest.map fun _ => .u64) t
+                (false :: rest.map fun _ => true)
+            | .error m => err m
+        | m => err s!"unknown method `{m}` on {t}"
+    | [] => none
+  | .call =>
+    match name with
+    | "+%" => binOp args .add | "-%" => binOp args .sub | "*%" => binOp args .mul
+    | "&" => binOp args .and | "|" => binOp args .or | "^" => binOp args .xor
+    | "mulHi" => binOp args .mulHi
+    | "mulHiDbl" | "mulHiDblRound" =>
+      match binOp args (if name == "mulHiDbl" then .mulHiDbl else .mulHiDblRound) with
+      | some r => some r
+      | none => err s!"`{name}` needs two vectors, found {", ".intercalate (args.map tyName)}"
+    | "+" | "-" | "*" =>
+      if hasVec args then
+        err s!"checked `{name}` is not defined on Vec values; use the wrapping `{name}%`"
+      else none
+    | "/" | "%" =>
+      if hasVec args then err s!"`{name}` is not defined on Vec values" else none
+    | "mulWide" =>
+      if hasVec args then
+        err "`mulWide` is not defined on Vec values; use `mulWideLo` / `mulWideHi`"
+      else none
+    | "~" =>
+      match args with
+      | [a] => match vecOf? a with
+        | some (l, n) => ok (.not l n) [vty l n] (vty l n)
+        | none => none
+      | _ => none
+    | "<<" => shiftOp args .shl | ">>" => shiftOp args .shr | "sar" => shiftOp args .sar
+    | "rotl" => shiftOp args .rotl | "rotr" => shiftOp args .rotr
+    | "mulWideLo" | "mulWideHi" =>
+      match same2 args s!"`{name}`" (fun l n =>
+          if l.bits ≤ 32 then
+            ok (.mulWide (name == "mulWideHi") l n) [vty l n, vty l n] (vty (dbl l) (n / 2))
+          else err s!"`{name}` needs lanes of at most 32 bits, found {vty l n}") with
+      | some r => some r
+      | none => err s!"`{name}` needs two vectors, found {", ".intercalate (args.map tyName)}"
+    | "shuffle2" =>
+      match args with
+      | a :: b :: rest =>
+        match vecOf? a, vecOf? b with
+        | some (l, n), some (l2, n2) =>
+          let t := vty l n
+          if !(l == l2 && n == n2) then
+            err s!"type mismatch: `shuffle2` needs two vectors of the same type, found {tyName a} and {tyName b}"
+          else if rest.length != n then
+            err s!"`shuffle2` on {t} takes {n} indices, got {rest.length}"
+          else match constsBelow rest (2 * n) "a shuffle index" with
+            | .ok idx => okC (.shuffle2 l n idx) (t :: t :: rest.map fun _ => .u64) t
+                (false :: false :: rest.map fun _ => true)
+            | .error m => err m
+        | _, _ => err s!"`shuffle2` needs two vectors, found {tyName a} and {tyName b}"
+      | _ => err "`shuffle2` takes two vectors and one index per lane"
+    | "eor3" => sha3 name args .eor3 3
+    | "rax1" => sha3 name args .rax1 2
+    | "bcax" => sha3 name args .bcax 3
+    | "xar" =>
+      match args with
+      | [a, b, k] =>
+        if a.ty == some u64x2 && b.ty == some u64x2 then
+          match constsBelow [k] 64 "the amount of `xar`" with
+          | .ok [k] => okC (.xar k) [u64x2, u64x2, .u64] u64x2 [false, false, true]
+          | .ok _ => err "internal error: xar amount"
+          | .error m => err m
+        else err s!"`xar` needs Vec<U64, 2> operands, found {tyName a} and {tyName b}"
+      | _ => err s!"`xar` takes 3 arguments, got {args.length}"
+    | _ => none
+
+def flowSig : VecPrim → Sig
+  | .cons l n => ⟨List.replicate n (.bv l), [.vec l n]⟩
+  | .splat l n => ⟨[.bv l], [.vec l n]⟩
+  | .bin _ l n => ⟨[.vec l n, .vec l n], [.vec l n]⟩
+  | .not l n => ⟨[.vec l n], [.vec l n]⟩
+  | .shift _ l n _ => ⟨[.vec l n], [.vec l n]⟩
+  | .mulWide _ l n => ⟨[.vec l n, .vec l n], [.vec (dbl l) (n / 2)]⟩
+  | .lane l n _ => ⟨[.vec l n], [.bv l]⟩
+  | .withLane l n _ => ⟨[.vec l n, .bv l], [.vec l n]⟩
+  | .shuffle l n _ => ⟨[.vec l n], [.vec l n]⟩
+  | .shuffle2 l n _ => ⟨[.vec l n, .vec l n], [.vec l n]⟩
+  | .cast l n l2 n2 => ⟨[.vec l n], [.vec l2 n2]⟩
+  | .eor3 | .bcax => ⟨List.replicate 3 (.vec .w64 2), [.vec .w64 2]⟩
+  | .rax1 | .xar _ => ⟨List.replicate 2 (.vec .w64 2), [.vec .w64 2]⟩
+
+/-! ## Reference semantics -/
+
+/-- The two's-complement value of a `bits`-wide lane. -/
+def toSigned (bits x : Nat) : Int := if x < 2 ^ (bits - 1) then x else (x : Int) - 2 ^ bits
+
+/-- The lane holding the integer `x` modulo `2^bits`. -/
+def ofSigned (bits : Nat) (x : Int) : Nat := (x % (2 ^ bits : Int)).toNat
+
+def rotlNat (bits x k : Nat) : Nat :=
+  let k := k % bits
+  ((x <<< k) ||| (x >>> (bits - k))) % 2 ^ bits
+
+/-- One lane of a binary operation. -/
+def evalBin (op : VBin) (bits a b : Nat) : Nat :=
+  let m := 2 ^ bits
+  match op with
+  | .add => (a + b) % m
+  | .sub => (a + m - b) % m
+  | .mul => (a * b) % m
+  | .and => a &&& b
+  | .or => a ||| b
+  | .xor => a ^^^ b
+  | .eq => if a == b then m - 1 else 0
+  | .lt => if a < b then m - 1 else 0
+  | .mulHi => (a * b) >>> bits
+  | .mulHiDbl | .mulHiDblRound =>
+    let rnd : Int := if op == .mulHiDblRound then 2 ^ (bits - 1) else 0
+    let r := Int.fdiv (2 * toSigned bits a * toSigned bits b + rnd) (2 ^ bits)
+    let hi : Int := 2 ^ (bits - 1) - 1
+    let lo : Int := -(2 ^ (bits - 1))
+    ofSigned bits (if r > hi then hi else if r < lo then lo else r)
+
+/-- One lane of a constant shift (`k < bits`). -/
+def evalShift (op : VShift) (bits k a : Nat) : Nat :=
+  match op with
+  | .shl => (a <<< k) % 2 ^ bits
+  | .shr => a >>> k
+  | .sar => ofSigned bits (Int.fdiv (toSigned bits a) (2 ^ k))
+  | .rotl => rotlNat bits a k
+  | .rotr => rotlNat bits a (bits - k % bits)
+
+/-- The little-endian byte image of a vector, as one number. -/
+def image (bits : Nat) (xs : Array Nat) : Nat :=
+  (xs.toList.zipIdx.map fun (x, i) => x <<< (i * bits)).foldl (· + ·) 0
+
+/-- **Reference semantics.** Ill-typed argument lists give `[]` (the interpreter's checker
+rules them out). -/
+def eval : VecPrim → List PVal → List PVal
+  | .cons l n, args =>
+    let xs := args.filterMap fun | .bv _ x => some x | _ => none
+    if xs.length == n && args.length == n then [.vec l xs.toArray] else []
+  | .splat l n, [.bv _ x] => [.vec l (Array.replicate n x)]
+  | .bin op l _, [.vec _ a, .vec _ b] => [.vec l (Array.zipWith (evalBin op l.bits) a b)]
+  | .not l _, [.vec _ a] => [.vec l (a.map fun x => l.modulus - 1 - x)]
+  | .shift op l _ k, [.vec _ a] => [.vec l (a.map (evalShift op l.bits k))]
+  | .mulWide hi l n, [.vec _ a, .vec _ b] =>
+    let h := n / 2
+    let base := if hi then h else 0
+    [.vec (dbl l) ((Array.range h).map fun i => a[base + i]! * b[base + i]!)]
+  | .lane l _ i, [.vec _ a] => [.bv l a[i]!]
+  | .withLane l _ i, [.vec _ a, .bv _ x] => [.vec l (a.set! i x)]
+  | .shuffle l _ idx, [.vec _ a] => [.vec l (idx.map (a[·]!)).toArray]
+  | .shuffle2 l n idx, [.vec _ a, .vec _ b] =>
+    [.vec l (idx.map fun i => if i < n then a[i]! else b[i - n]!).toArray]
+  | .cast l _ l2 n2, [.vec _ a] =>
+    let img := image l.bits a
+    [.vec l2 ((Array.range n2).map fun j => (img >>> (j * l2.bits)) % l2.modulus)]
+  | .eor3, [.vec _ a, .vec _ b, .vec _ c] =>
+    [.vec .w64 ((Array.range 2).map fun i => a[i]! ^^^ b[i]! ^^^ c[i]!)]
+  | .rax1, [.vec _ a, .vec _ b] =>
+    [.vec .w64 ((Array.range 2).map fun i => a[i]! ^^^ rotlNat 64 b[i]! 1)]
+  | .xar k, [.vec _ a, .vec _ b] =>
+    [.vec .w64 ((Array.range 2).map fun i => rotlNat 64 (a[i]! ^^^ b[i]!) (64 - k % 64))]
+  | .bcax, [.vec _ a, .vec _ b, .vec _ c] =>
+    [.vec .w64 ((Array.range 2).map fun i =>
+      a[i]! ^^^ (b[i]! &&& (W.w64.modulus - 1 - c[i]!)))]
+  | _, _ => []
+
+/-! ## C -/
+
+/-- C type of a lane. -/
+def cLane (l : W) : String := s!"uint{l.bits}_t"
+
+/-- C vector types: `clv_v4u32` (unsigned lanes) and `clv_v4i32` (the same bits, signed
+lanes, for `sar` and the doubling multiplies). The C printer emits both typedefs for every
+shape a module's locals use and for `cTypes` of its primitives. -/
+def cTy (l : W) (n : Nat) : String := s!"clv_v{n}u{l.bits}"
+def cTyS (l : W) (n : Nat) : String := s!"clv_v{n}i{l.bits}"
+
+/-- The typedefs of one vector shape. -/
+def cTypedefs (l : W) (n : Nat) : List String :=
+  [s!"typedef uint{l.bits}_t {cTy l n} __attribute__((vector_size({n * l.bytes})));",
+   s!"typedef int{l.bits}_t {cTyS l n} __attribute__((vector_size({n * l.bytes})));"]
+
+/-- Vector shapes a primitive's C needs beyond the types of the module's locals. -/
+def cTypes : VecPrim → List (W × Nat)
+  | .bin .mulHi l n | .bin .mulHiDbl l n | .bin .mulHiDblRound l n => [(l, n), (dbl l, n)]
+  | .mulWide _ l n => [(l, n), (dbl l, n / 2)]
+  | .cast l n l2 n2 => [(l, n), (l2, n2)]
+  | _ => []
+
+private def commas (xs : List String) : String := ", ".intercalate xs
+
+/-- Name of the helper function of a lanewise multiply. -/
+private def helperName (op : VBin) (l : W) (n : Nat) : String :=
+  let base := match op with
+    | .mulHi => "mulhi" | .mulHiDbl => "mulhidbl" | _ => "mulhidblr"
+  s!"clv_{base}_{n}u{l.bits}"
+
+/-- Does the primitive's C use a NEON intrinsic (inside an `#if`)? -/
+def usesNeon : VecPrim → Bool
+  | .bin .mulHiDbl l n | .bin .mulHiDblRound l n => l.bits * n == 128
+  | .eor3 | .rax1 | .xar _ | .bcax => true
+  | _ => false
+
+/-- C statements computing `dsts` from `args` (C expressions of the Flow types; in the
+`wasm32` dialect a narrow scalar is a `uint32_t` holding the value, so scalar arguments are
+cast to the lane type). -/
+def emitC (p : VecPrim) (_wasm : Bool) (dsts args : List String) : Except String (List String) :=
+  let bad : Except String (List String) :=
+    .error s!"C backend: primitive {p.name}: wrong number of operands"
+  match p, dsts, args with
+  | .cons l n, [d], xs =>
+    if xs.length != n then bad else
+    .ok [s!"{d} = ({cTy l n})\{{commas (xs.map fun x => s!"({cLane l})({x})")}};"]
+  | .splat l n, [d], [x] =>
+    .ok [s!"{d} = ({cTy l n})\{{commas (List.replicate n s!"({cLane l})({x})")}};"]
+  | .bin op l n, [d], [a, b] =>
+    let t := cTy l n
+    .ok [match op with
+      | .add => s!"{d} = {a} + {b};"
+      | .sub => s!"{d} = {a} - {b};"
+      | .mul => s!"{d} = {a} * {b};"
+      | .and => s!"{d} = {a} & {b};"
+      | .or => s!"{d} = {a} | {b};"
+      | .xor => s!"{d} = {a} ^ {b};"
+      | .eq => s!"{d} = ({t})({a} == {b});"
+      | .lt => s!"{d} = ({t})({a} < {b});"
+      | .mulHi | .mulHiDbl | .mulHiDblRound => s!"{d} = {helperName op l n}({a}, {b});"]
+  | .not _ _, [d], [a] => .ok [s!"{d} = ~{a};"]
+  | .shift op l n k, [d], [a] =>
+    let rot (k : Nat) : String :=
+      if k % l.bits == 0 then s!"{d} = {a};"
+      else s!"{d} = ({a} << {k % l.bits}) | ({a} >> {l.bits - k % l.bits});"
+    .ok [match op with
+      | .shl => if k == 0 then s!"{d} = {a};" else s!"{d} = {a} << {k};"
+      | .shr => if k == 0 then s!"{d} = {a};" else s!"{d} = {a} >> {k};"
+      | .sar => if k == 0 then s!"{d} = {a};" else s!"{d} = ({cTy l n})(({cTyS l n}){a} >> {k});"
+      | .rotl => rot k
+      | .rotr => rot (l.bits - k % l.bits)]
+  | .mulWide hi l n, [d], [a, b] =>
+    let h := n / 2
+    let idx := commas ((List.range h).map fun i => toString ((if hi then h else 0) + i))
+    let t := cTy (dbl l) h
+    .ok [s!"{d} = __builtin_convertvector(__builtin_shufflevector({a}, {a}, {idx}), {t}) * " ++
+         s!"__builtin_convertvector(__builtin_shufflevector({b}, {b}, {idx}), {t});"]
+  | .lane _ _ i, [d], [a] => .ok [s!"{d} = {a}[{i}];"]
+  | .withLane l _ i, [d], [a, x] => .ok [s!"{d} = {a};", s!"{d}[{i}] = ({cLane l})({x});"]
+  | .shuffle _ _ idx, [d], [a] =>
+    .ok [s!"{d} = __builtin_shufflevector({a}, {a}, {commas (idx.map toString)});"]
+  | .shuffle2 _ _ idx, [d], [a, b] =>
+    .ok [s!"{d} = __builtin_shufflevector({a}, {b}, {commas (idx.map toString)});"]
+  | .cast _ _ l2 n2, [d], [a] => .ok [s!"{d} = ({cTy l2 n2}){a};"]
+  | .eor3, [d], [a, b, c] => .ok [s!"{d} = clv_eor3({a}, {b}, {c});"]
+  | .rax1, [d], [a, b] => .ok [s!"{d} = clv_rax1({a}, {b});"]
+  | .xar k, [d], [a, b] => .ok [s!"{d} = CLV_XAR({a}, {b}, {k});"]
+  | .bcax, [d], [a, b, c] => .ok [s!"{d} = clv_bcax({a}, {b}, {c});"]
+  | _, _, _ => bad
+
+private def inl : String := "static inline __attribute__((always_inline, unused))"
+
+/-- The condition of every NEON arm. `-DCLEVER_NO_HW` selects the portable arm, which is
+how the two are tested against each other. -/
+def neonIf : String := "#if defined(__ARM_NEON) && !defined(CLEVER_NO_HW)"
+def sha3If : String := "#if defined(__ARM_FEATURE_SHA3) && !defined(CLEVER_NO_HW)"
+
+/-- `#include <arm_neon.h>` under its feature test. -/
+def neonInclude : List String := [neonIf, "#include <arm_neon.h>", "#endif"]
+
+private def mulHelper (op : VBin) (l : W) (n : Nat) : List String :=
+  let t := cTy l n
+  let tw := cTy (dbl l) n
+  let b := l.bits
+  let head := s!"{inl} {t} {helperName op l n}({t} a, {t} b) \{"
+  match op with
+  | .mulHi =>
+    [head,
+     s!"  return __builtin_convertvector((__builtin_convertvector(a, {tw}) * __builtin_convertvector(b, {tw})) >> {b}, {t});",
+     "}"]
+  | _ =>
+    let round := op == .mulHiDblRound
+    let minLane := s!"({cLane l}){2 ^ (b - 1)}u"
+    let mins := s!"({t})\{{commas (List.replicate n minLane)}}"
+    let sx (x : String) : String :=
+      s!"({tw})__builtin_convertvector(({cTyS l n}){x}, {cTyS (dbl l) n})"
+    let portable :=
+      [s!"  {tw} x = {sx "a"}, y = {sx "b"};",
+       s!"  {tw} t = ((x * y) << 1){if round then s!" + ({cLane (dbl l)}){2 ^ (b - 1)}u" else ""};",
+       s!"  {t} r = __builtin_convertvector(t >> {b}, {t});",
+       s!"  return r ^ ({t})((a == {mins}) & (b == {mins}));"]
+    if b * n == 128 then
+      let q := s!"vq{if round then "r" else ""}dmulhq_s{b}"
+      let nt := s!"int{b}x{n}_t"
+      [head, neonIf, s!"  return ({t}){q}(({nt})a, ({nt})b);", "#else"] ++ portable ++
+      ["#endif", "}"]
+    else [head] ++ portable ++ ["}"]
+
+/-- C definitions the emitted statements need (helper functions; the typedefs come from the
+C printer, see `cTypes`). -/
+def cPrelude (_wasm : Bool) (used : List VecPrim) : List String :=
+  let incl := if used.any usesNeon then neonInclude else []
+  let muls := used.flatMap fun
+    | .bin op l n => if op == .mulHi || op == .mulHiDbl || op == .mulHiDblRound
+        then mulHelper op l n else []
+    | _ => []
+  let t := cTy .w64 2
+  let nv (x : String) : String := s!"(uint64x2_t){x}"
+  let fn3 (name neon portable : String) : List String :=
+    [s!"{inl} {t} clv_{name}({t} a, {t} b, {t} c) \{", sha3If,
+     s!"  return ({t}){neon}({nv "a"}, {nv "b"}, {nv "c"});", "#else",
+     s!"  return {portable};", "#endif", "}"]
+  let eor3 := if used.contains .eor3 then fn3 "eor3" "veor3q_u64" "a ^ b ^ c" else []
+  let bcax := if used.contains .bcax then fn3 "bcax" "vbcaxq_u64" "a ^ (b & ~c)" else []
+  let rax1 := if used.contains .rax1 then
+    [s!"{inl} {t} clv_rax1({t} a, {t} b) \{", sha3If,
+     s!"  return ({t})vrax1q_u64({nv "a"}, {nv "b"});", "#else",
+     "  return a ^ ((b << 1) | (b >> 63));", "#endif", "}"] else []
+  let xar := if used.any (· matches .xar _) then
+    [s!"{inl} {t} clv_xar({t} a, {t} b, unsigned k) \{",
+     s!"  {t} x = a ^ b;",
+     "  return (x >> (k & 63)) | (x << ((64 - k) & 63));", "}",
+     sha3If,
+     s!"#define CLV_XAR(a, b, k) (({t})vxarq_u64((uint64x2_t)(a), (uint64x2_t)(b), (k)))",
+     "#else",
+     "#define CLV_XAR(a, b, k) clv_xar((a), (b), (k))",
+     "#endif"] else []
+  incl ++ muls ++ eor3 ++ rax1 ++ xar ++ bcax
+
+/-! ## Lean model -/
+
+private def lu (l : W) : String := s!"UInt{l.bits}"
+private def lvec (l : W) (n : Nat) : String := s!"(Vector {lu l} {n})"
+
+/-- Model term for an application: a `Vector UIntN n` (or a lane). The terms use only core
+`Vector` functions, the model's `idxU` / `vset` and the helpers of `leanPrelude`. -/
+def emitLean (p : VecPrim) (args : List String) : String :=
+  let zip (u f a b : String) : String :=
+    s!"(Vector.zipWith (fun (x y : {u}) => {f}) {a} {b})"
+  match p, args with
+  | .cons l n, xs => s!"(#v[{commas xs}] : {lvec l n})"
+  | .splat l n, [x] => s!"(Vector.replicate {n} {x} : {lvec l n})"
+  | .bin op l _, [a, b] =>
+    let u := lu l
+    zip u (match op with
+      | .add => "x + y"
+      | .sub => "x - y"
+      | .mul => "x * y"
+      | .and => "x &&& y"
+      | .or => "x ||| y"
+      | .xor => "x ^^^ y"
+      | .eq => s!"if x == y then ~~~(0 : {u}) else 0"
+      | .lt => s!"if x < y then ~~~(0 : {u}) else 0"
+      | .mulHi => s!"{u}.ofNat ((x.toNat * y.toNat) >>> {l.bits})"
+      | .mulHiDbl => s!"{u}.ofNat (clvMulHiDbl {l.bits} false x.toNat y.toNat)"
+      | .mulHiDblRound => s!"{u}.ofNat (clvMulHiDbl {l.bits} true x.toNat y.toNat)") a b
+  | .not l _, [a] => s!"(Vector.map (fun (x : {lu l}) => ~~~x) {a})"
+  | .shift op l _ k, [a] =>
+    let u := lu l
+    let map (f : String) : String := s!"(Vector.map (fun (x : {u}) => {f}) {a})"
+    let rot (k : Nat) : String :=
+      if k % l.bits == 0 then a
+      else map s!"(x <<< ({k % l.bits} : {u})) ||| (x >>> ({l.bits - k % l.bits} : {u}))"
+    match op with
+    | .shl => map s!"x <<< ({k} : {u})"
+    | .shr => map s!"x >>> ({k} : {u})"
+    | .sar => map s!"{u}.ofNat (clvSar {l.bits} {k} x.toNat)"
+    | .rotl => rot k
+    | .rotr => rot (l.bits - k % l.bits)
+  | .mulWide hi l n, [a, b] =>
+    let h := n / 2
+    let base := if hi then h else 0
+    let u2 := lu (dbl l)
+    let lanes := (List.range h).map fun i =>
+      s!"{u2}.ofNat ((idxU va {base + i}).toNat * (idxU vb {base + i}).toNat)"
+    s!"(let va := {a}; let vb := {b}; (#v[{commas lanes}] : {lvec (dbl l) h}))"
+  | .lane _ _ i, [a] => s!"(idxU {a} {i})"
+  | .withLane _ _ i, [a, x] => s!"(vset {a} {i} {x})"
+  | .shuffle l n idx, [a] =>
+    s!"(let va := {a}; (#v[{commas (idx.map fun i => s!"idxU va {i}")}] : {lvec l n}))"
+  | .shuffle2 l n idx, [a, b] =>
+    let pick (i : Nat) : String := if i < n then s!"idxU va {i}" else s!"idxU vb {i - n}"
+    s!"(let va := {a}; let vb := {b}; (#v[{commas (idx.map pick)}] : {lvec l n}))"
+  | .cast l _ l2 n2, [a] =>
+    let lanes := (List.range n2).map fun j => s!"{lu l2}.ofNat (img >>> {j * l2.bits})"
+    s!"(let img := clvImage {l.bits} ({a}.toList.map (·.toNat)); (#v[{commas lanes}] : {lvec l2 n2}))"
+  | .eor3, [a, b, c] => zip "UInt64" "x ^^^ y" (zip "UInt64" "x ^^^ y" a b) c
+  | .rax1, [a, b] => zip "UInt64" "x ^^^ ((y <<< (1 : UInt64)) ||| (y >>> (63 : UInt64)))" a b
+  | .xar k, [a, b] =>
+    if k % 64 == 0 then zip "UInt64" "x ^^^ y" a b
+    else zip "UInt64"
+      s!"((x ^^^ y) >>> ({k} : UInt64)) ||| ((x ^^^ y) <<< ({64 - k} : UInt64))" a b
+  | .bcax, [a, b, c] => zip "UInt64" "x ^^^ y" a (zip "UInt64" "x &&& ~~~y" b c)
+  | _, _ => "sorry"
+
+/-- Model prelude for programs that use a vector primitive. The helpers work on naturals
+and are written differently from `eval` (no `Int`), so the differential test of the model
+against `eval` compares two independent definitions. -/
+def leanPrelude (used : List VecPrim) : List String :=
+  if used.isEmpty then [] else
+  ["/-- The little-endian byte image of the lanes `xs` (each `bits` wide). -/",
+   "def clvImage (bits : Nat) (xs : List Nat) : Nat :=",
+   "  xs.foldr (fun x acc => x + (acc <<< bits)) 0",
+   "",
+   "/-- Arithmetic shift right of a `bits`-wide two's-complement lane. -/",
+   "def clvSar (bits k x : Nat) : Nat :=",
+   "  if x < 2 ^ (bits - 1) then x >>> k else (x >>> k) ||| (2 ^ bits - 2 ^ (bits - k))",
+   "",
+   "/-- `sat((2ab [+ 2^(bits-1)]) >> bits)` on two's-complement lanes: the product is taken",
+   "modulo `2^(2 bits)` of the sign-extended operands; only `a = b = -2^(bits-1)` saturates. -/",
+   "def clvMulHiDbl (bits : Nat) (round : Bool) (a b : Nat) : Nat :=",
+   "  let m := 2 ^ (2 * bits)",
+   "  let sx := fun (x : Nat) => if x < 2 ^ (bits - 1) then x else x + m - 2 ^ bits",
+   "  let t := (2 * (sx a * sx b) + (if round then 2 ^ (bits - 1) else 0)) % m",
+   "  if a == 2 ^ (bits - 1) && b == 2 ^ (bits - 1) then 2 ^ (bits - 1) - 1",
+   "  else (t >>> bits) % 2 ^ bits"]
+
+def expand? (_p : VecPrim) (_dsts : List LocalId) (_args : List Operand) (_fresh : LocalId) :
+    Option Expansion := none
 
 end VecPrim
 end Clever
