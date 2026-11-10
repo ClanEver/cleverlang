@@ -77,6 +77,10 @@ lake env lean --run Clever/Tests/Linear.lean | tail -n 1
 echo "== while loops: the Lean model's fuel is never exhausted (SPEC-v2 §5.4)"
 lake env lean Clever/Tests/LoopsProofs.lean
 
+echo "== signed overflow tests and view checks: proofs (SPEC-v2 §2.5, §4.6)"
+lake env lean Clever/Tests/SignedProofs.lean
+lake env lean Clever/Tests/ViewsProofs.lean
+
 echo "== scheduler: validator cases, interpreter agreement, every suite function (SPEC-v2 §6.6)"
 lake env lean --run Clever/Tests/Sched.lean | tail -n 1
 
