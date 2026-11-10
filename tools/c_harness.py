@@ -229,51 +229,51 @@ def call_code(s):
     for i, ((name, mode, _), ty) in enumerate(zip(s.params, s.ptypes)):
         bad = f"{{ sprintf(clvh_out, \"bad argument %s\", argv[{i}]); return 0; }}"
         if ty[0] == "scalar":
-            out.append(f"    clvh_u128 a{i}; if (!clvh_parse(argv[{i}], {bits_of(ty[1])}, &a{i})) {bad}")
-            args.append(f"({CTYPE[ty[1]]})a{i}")
+            out.append(f"    clvh_u128 clvh_a{i}; if (!clvh_parse(argv[{i}], {bits_of(ty[1])}, &clvh_a{i})) {bad}")
+            args.append(f"({CTYPE[ty[1]]})clvh_a{i}")
             continue
         elem, total = sig.elem_of(ty)
-        out.append(f"    uint8_t *p{i}; size_t n{i}; "
-                   f"if (!clvh_parse_list(argv[{i}], {bits_of(elem)}, &p{i}, &n{i})) {bad}")
+        out.append(f"    uint8_t *clvh_p{i}; size_t clvh_n{i}; "
+                   f"if (!clvh_parse_list(argv[{i}], {bits_of(elem)}, &clvh_p{i}, &clvh_n{i})) {bad}")
         if ty[0] == "array":
-            out.append(f"    if (n{i} != {total}) {bad}")
-            args.append(f"p{i}")
+            out.append(f"    if (clvh_n{i} != {total}) {bad}")
+            args.append(f"clvh_p{i}")
             dims = sig.dims_of(ty)
-            dimdecl = f"static const size_t d{i}[] = {{{', '.join(map(str, dims))}}};"
-            render = f"clvh_render_arr(o, p{i}, {bits_of(elem)}, d{i}, {len(dims)})"
+            dimdecl = f"static const size_t clvh_d{i}[] = {{{', '.join(map(str, dims))}}};"
+            render = f"clvh_render_arr(clvh_o, clvh_p{i}, {bits_of(elem)}, clvh_d{i}, {len(dims)})"
         elif ty[0] == "rslice":
             # a record slice arrives as the bytes of its records; its length counts records
-            out.append(f"    if (n{i} % {ty[2]} != 0) {bad}")
-            args += [f"p{i}", f"(uint64_t)(n{i} / {ty[2]})"]
-            dimdecl = f"size_t d{i}[1]; d{i}[0] = n{i};"
-            render = f"clvh_render_arr(o, p{i}, 8, d{i}, 1)"
+            out.append(f"    if (clvh_n{i} % {ty[2]} != 0) {bad}")
+            args += [f"clvh_p{i}", f"(uint64_t)(clvh_n{i} / {ty[2]})"]
+            dimdecl = f"size_t clvh_d{i}[1]; clvh_d{i}[0] = clvh_n{i};"
+            render = f"clvh_render_arr(clvh_o, clvh_p{i}, 8, clvh_d{i}, 1)"
         else:
-            args += [f"p{i}", f"(uint64_t)n{i}"]
-            dimdecl = f"size_t d{i}[1]; d{i}[0] = n{i};"
-            render = f"clvh_render_arr(o, p{i}, {bits_of(elem)}, d{i}, 1)"
+            args += [f"clvh_p{i}", f"(uint64_t)clvh_n{i}"]
+            dimdecl = f"size_t clvh_d{i}[1]; clvh_d{i}[0] = clvh_n{i};"
+            render = f"clvh_render_arr(clvh_o, clvh_p{i}, {bits_of(elem)}, clvh_d{i}, 1)"
         if mode == "&mut":
-            after.append(f"    {{ {dimdecl} o += sprintf(o, \" ; {name} = \"); o = {render}; }}")
+            after.append(f"    {{ {dimdecl} clvh_o += sprintf(clvh_o, \" ; {name} = \"); clvh_o = {render}; }}")
     call = f"{s.name}({', '.join(args)})"
-    out.append("    char *o = clvh_out;")
+    out.append("    char *clvh_o = clvh_out;")
     if s.rtype[0] == "unit":
-        out.append(f"    {call}; o += sprintf(o, \"()\");")
+        out.append(f"    {call}; clvh_o += sprintf(clvh_o, \"()\");")
     elif s.rtype[0] == "scalar":
         b = bits_of(s.rtype[1])
-        out.append(f"    {{ clvh_u128 r = (clvh_u128){call}; uint8_t rb[16]; "
-                   f"for (int j = 0; j < 16; j++) rb[j] = (uint8_t)(r >> (8 * j)); "
-                   f"o = clvh_render_val(o, rb, {b}); }}")
+        out.append(f"    {{ clvh_u128 clvh_r = (clvh_u128){call}; uint8_t clvh_rb[16]; "
+                   f"for (int clvh_j = 0; clvh_j < 16; clvh_j++) clvh_rb[clvh_j] = (uint8_t)(clvh_r >> (8 * clvh_j)); "
+                   f"clvh_o = clvh_render_val(clvh_o, clvh_rb, {b}); }}")
     elif s.rtype[0] == "tuple":
-        out.append(f"    {{ struct clvh_ret_{s.name} r = {call}; uint8_t rb[16]; clvh_u128 v; *o++ = '(';")
+        out.append(f"    {{ struct clvh_ret_{s.name} clvh_r = {call}; uint8_t clvh_rb[16]; clvh_u128 clvh_v; *clvh_o++ = '(';")
         for k, e in enumerate(s.rtype[1]):
-            sep = "*o++ = ','; *o++ = ' '; " if k else ""
-            out.append(f"      {sep}v = (clvh_u128)r.r{k}; for (int j = 0; j < 16; j++) "
-                       f"rb[j] = (uint8_t)(v >> (8 * j)); o = clvh_render_val(o, rb, {bits_of(e[1])});")
-        out.append("      *o++ = ')'; *o = 0; }")
+            sep = "*clvh_o++ = ','; *clvh_o++ = ' '; " if k else ""
+            out.append(f"      {sep}clvh_v = (clvh_u128)clvh_r.r{k}; for (int clvh_j = 0; clvh_j < 16; clvh_j++) "
+                       f"clvh_rb[clvh_j] = (uint8_t)(clvh_v >> (8 * clvh_j)); clvh_o = clvh_render_val(clvh_o, clvh_rb, {bits_of(e[1])});")
+        out.append("      *clvh_o++ = ')'; *clvh_o = 0; }")
     else:
         elem, _ = sig.elem_of(s.rtype)
         dims = sig.dims_of(s.rtype)
-        out.append(f"    {{ static const size_t dr[] = {{{', '.join(map(str, dims))}}}; {call}; "
-                   f"o = clvh_render_arr(o, clvh_sret, {bits_of(elem)}, dr, {len(dims)}); }}")
+        out.append(f"    {{ static const size_t clvh_dr[] = {{{', '.join(map(str, dims))}}}; {call}; "
+                   f"clvh_o = clvh_render_arr(clvh_o, clvh_sret, {bits_of(elem)}, clvh_dr, {len(dims)}); }}")
     return out + after
 
 

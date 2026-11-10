@@ -1,0 +1,9 @@
+// The C test harness's generated locals once shared names with exports: an export named
+// `o` made clang reject the harness (`called object type 'char *' is not a function`).
+export fun o(x: U64): U64 = x +% 1
+export fun r(x: U64, y: U64): (U64, U64) = (y, x)
+export fun v(a: &Array<U64, 2>): U64 = a[0] +% a[1]
+export fun j(s: &mut Slice<U64>): U64 {
+  s[0] = 7
+  s.len
+}
