@@ -122,7 +122,9 @@ partial def exprText : Syntax.Expr → String
   | .boolLit _ b => if b then "true" else "false"
   | .unitLit _ => "()"
   | .ident _ n => n
-  | .unary _ op a => (match op with | .neg => "-" | .not => "!" | .bnot => "~") ++ exprText a
+  | .unary _ op a =>
+    (match op with | .neg => "-" | .not => "!" | .bnot => "~") ++
+      (match a with | .binary .. => s!"({exprText a})" | _ => exprText a)
   | .binary _ op l r =>
     let par (e : Syntax.Expr) : String := match e with
       | .binary _ o .. => if o.prec < op.prec || (o.prec == op.prec && o != op) then s!"({exprText e})" else exprText e
