@@ -1,7 +1,9 @@
 import Std.Data.HashMap
 import Std.Data.HashSet
 import Clever.Core.Core
+import Clever.Core.ParOutline
 import Clever.Flow.IR
+import Clever.Flow.ParThunk
 
 /-!
 # Clever.Flow.Lower — typed Core → Flow
@@ -140,6 +142,8 @@ structure St where
   assumed  : Array String := #[]
   /-- `(law, reason)` for proven `ensures` conjuncts that are not usable as assumptions. -/
   notUsed  : Array (String × String) := #[]
+  /-- Thunks of the `par for` loops of this function (`Flow/ParThunk.lean`). -/
+  thunks   : Array Func := #[]
 
 abbrev M := ReaderT Ctx (StateT St (Except String))
 
@@ -315,6 +319,45 @@ def dummy (t : Ty) : M (Option Operand) := do
   -- there is no vector immediate: a temp that is never written (the point is unreachable)
   | some vt => do pure (some (.local (← fresh vt "dead")))
   | none => if t.isUnit then pure none else fail s!"dummy of aggregate type {t}"
+
+/-- A `par for` (v1 §10.4): run `body i` for `i = 0 .. count-1` through `Inst.par`.
+
+The loop is lowered here, in the enclosing function, over a range `lo .. hi-1`; then
+`ParThunk.build` moves it into `f$thunkK(ctx, lo, hi)` and tells us which locals of this
+function it captured. They are stored into a context block, and `Inst.par thunk ctx count`
+runs the thunk. Everything the loop created (locals, allocas, data addresses, variable
+bindings) leaves this function with it. -/
+def parRegion (count : Operand) (idxName : String) (body : Operand → M Unit) : M Unit := do
+  let s0 ← get
+  let outer := s0.locals.size
+  let lo ← fresh (.bv .w64) "lo"
+  let hi ← fresh (.bv .w64) "hi"
+  let i ← fresh (.bv .w64) idxName true
+  let exit ← newLabel "par_end"
+  let lp ← newLabel "par"
+  let (_, code) ← collect do
+    emit (.mov i (.local lo))
+    let (_, b) ← collect do
+      let c ← bin .uge .w64 (.local i) (.local hi)
+      emit (.brIf c exit)
+      body (.local i)
+      -- cannot wrap: i < hi ≤ 2^64 - 1
+      emit (.bin i .add .w64 (.local i) (.imm .w64 1))
+      emit (.br lp)
+    emit (.block exit [.loop lp b])
+  let s1 ← get
+  let name := s!"{(← read).fname}$thunk{s1.thunks.size}"
+  let moved := (s1.prologue.extract s0.prologue.size s1.prologue.size).toList
+  let t ← match ParThunk.build name s1.locals outer lo hi moved code with
+    | .ok t => pure t
+    | .error e => throw e
+  set { s1 with locals := s1.locals.extract 0 outer, prologue := s0.prologue, vars := s0.vars
+                varSlots := s0.varSlots, dataPtrs := s0.dataPtrs
+                thunks := s1.thunks.push t.func }
+  let ctx ← fresh .ptr "parctx"
+  modify fun s => { s with prologue := s.prologue.push (.alloca ctx t.size 16) }
+  (t.pack (.local ctx)).forM emit
+  emit (.par name (.local ctx) count)
 
 mutual
 /-- Can evaluating `e` write a local slot? (`false` is conservative: calls and blocks.) -/
@@ -1126,7 +1169,7 @@ partial def stmt (s : Core.Stmt) : M Unit := do
     let vs ← multi init
     for ((n?, _), v) in names.zip vs do
       if let some n := n? then bindVar n (.val (some (← stabilize v)))
-  | .forChunks _ _ idx srcs body =>
+  | .forChunks _ par idx srcs body =>
     -- the places, left to right; then one comparison of the chunk counts; no check per
     -- iteration (v1 §3.3)
     let mut bases : List (Core.ChunkBind × Operand × Nat) := []
@@ -1142,6 +1185,16 @@ partial def stmt (s : Core.Stmt) : M Unit := do
       bases := bases ++ [(s, base, s.n * (← sizeOf s.elem))]
     for c in checks do trapIf c .outOfBounds
     let some hv := count | fail "chunk loop without a source"
+    if par then
+      -- v1 §10.4: the same loop, as a thunk the runtime may run in pieces
+      parRegion hv idx fun i => do
+        bindVar idx (.val (some i))
+        for (s, base, stride) in bases do
+          let p ← fresh .ptr s.name
+          emit (.addr p { base, index := some i, scale := stride })
+          bindVar s.name (.mem (.local p))
+        body.forM stmt
+      return
     let i ← fresh (.bv .w64) idx true
     emit (.mov i (.imm .w64 0))
     let exit ← newLabel "chunk_end"
@@ -1166,6 +1219,12 @@ partial def stmt (s : Core.Stmt) : M Unit := do
     let lv ← if pureE hi then pure lv else stabilize lv
     let hv ← need (← scalar hi)
     let hv ← stabilize hv
+    -- the loop `ParOutline` leaves for `par for (i, c in X.chunks(n))` (v1 §10.4)
+    if Core.ParOutline.isParBody body && w == .w64 && lv == .imm .w64 0 then
+      parRegion hv var fun i => do
+        bindVar var (.val (some i))
+        body.forM stmt
+      return
     if (← read).unroll then
       if let .imm _ a := lv then
         if let .imm _ b := hv then
@@ -1245,7 +1304,7 @@ structure Notes where
   deriving Repr, Inhabited
 
 def lowerFunc (ctx : Ctx) (f : Core.Func) (name : String) (part : Part) (exported : Bool) :
-    Except String (Func × Notes) := do
+    Except String (Func × Notes × List Func) := do
   let sret := f.ret.isAggregate
   -- the sret pointer, if any, is the first local allocated (id 0)
   let ctx := { ctx with sret := if sret then some (.local 0) else none, fname := name }
@@ -1308,7 +1367,8 @@ def lowerFunc (ctx : Ctx) (f : Core.Func) (name : String) (part : Part) (exporte
     -- an `inline fun`, and the checking wrapper of a function with `requires`, whose
     -- guards the optimized pipeline moves into the callers (v1 §4.7, §6.4)
     inline_ := f.isInline || (part matches .wrapper ..)
-    sret }, { assumed := st.assumed.toList.map (name, ·), notUsed := st.notUsed.toList })
+    sret }, { assumed := st.assumed.toList.map (name, ·), notUsed := st.notUsed.toList },
+    st.thunks.toList)
 
 /-- An `extern` function. An aggregate result uses the same hidden first `ptr` parameter as
 `Func.sret` (the `Import` record has no flag for it; see `notes/lower.md`). -/
@@ -1378,24 +1438,27 @@ def lowerProgramWith (p : Core.Program) (unroll : Bool := false) (unrollInnermos
     funcs := p.funcs.foldl (fun m f => m.insert f.name f) {}
     consts := p.consts.foldl (fun m c => m.insert c.name c) {} }
   let mut fs : Array (Func × Notes) := #[]
+  -- a function, then the thunks of its `par for` loops
+  let add (fs : Array (Func × Notes)) (r : Func × Notes × List Func) : Array (Func × Notes) :=
+    fs.push (r.1, r.2.1) ++ (r.2.2.map fun t => (t, ({} : Notes))).toArray
   let mut imps : Array Import := #[]
   for f in p.funcs do
     if f.isExtern then
       imps := imps.push (lowerImport f)
       -- an extern with `requires` is called through a wrapper that checks them
       unless f.requires.isEmpty do
-        fs := fs.push (← lowerFunc ctx f (callTarget f) (.wrapper f.name .extern) false)
+        fs := add fs (← lowerFunc ctx f (callTarget f) (.wrapper f.name .extern) false)
     else match f.body with
       | some b =>
-        if f.requires.isEmpty then fs := fs.push (← lowerFunc ctx f f.name (.body b) f.isExport)
+        if f.requires.isEmpty then fs := add fs (← lowerFunc ctx f f.name (.body b) f.isExport)
         else
           -- v1 §6.3: `f` checks the clauses and calls `f$impl`, the body; `f` keeps the
           -- export name
           let impl := Core.implName f.name
           if (p.findFunc? impl).isSome then
             throw s!"Lower: function name `{impl}` is reserved for the body of `{f.name}`"
-          fs := fs.push (← lowerFunc ctx f f.name (.wrapper impl .direct) f.isExport)
-          fs := fs.push (← lowerFunc ctx f impl (.body b) false)
+          fs := add fs (← lowerFunc ctx f f.name (.wrapper impl .direct) f.isExport)
+          fs := add fs (← lowerFunc ctx f impl (.body b) false)
       | none => throw s!"Lower: function `{f.name}` has no body"
   let datas := p.consts.filterMap fun c =>
     if c.ty.isAggregate then some (constSeg env c) else none

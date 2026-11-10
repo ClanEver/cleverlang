@@ -2087,13 +2087,38 @@ partial def elabStmt (s : Syntax.Stmt) : ElabM (List Stmt) := withTupleOk false 
       | none => names := names ++ [(none, t)]
     pure [.letTuple p names init']
   | .forChunks p par idx srcs body =>
-    if par then throwAt p "not implemented yet: par for"
     if srcs.isEmpty || srcs.length > 3 then
       throwAt p s!"a chunk loop takes one to three sources, found {srcs.length}"
+    -- `par for (i, c in X.chunks(n))` (v1 §10.1): a run-time chunk size; `c` is a
+    -- `&mut Slice<T>`. Core has no node of its own for it: a `ChunkBind` with `n = 0` whose
+    -- source is the place `X.sub(0, n)` carries `X` and `n` to `ParOutline`, which turns the
+    -- loop into plain Core.
+    if let [s] := srcs then
+      if par && !s.exact then
+        unless ← isPlaceSyntax s.src do
+          throwAt s.src.pos "a chunk loop source must be a slice or array place"
+        let (pl, k) ← elabPlaceExpr s.src
+        let some et := pl.elemTy?
+          | throwAt s.src.pos s!"`chunks` needs a slice or an array, found {pl.ty}"
+        unless sliceElem et do
+          throwAt s.src.pos s!"`chunks` needs elements of type U8, U16, U32 or U64, found {et}"
+        unless (match k with | some .var | some (.param .refMut) => true | _ => false) do
+          throwAt s.src.pos "the source of a `par for` must be writable (a `var` or a `&mut` parameter)"
+        let ne ← elabExpr s.size (some .u64)
+        pushScope
+        let il ← bindLocal p idx .u64 .forVar
+        let l ← bindLocal s.pos s.name (.slice et) (.param .refMut)
+        pushScope
+        let body' ← elabStmtList body
+        popScope
+        popScope
+        return [.forChunks p true il.uname
+          [.mk l.uname (.sub (.slice et) s.pos pl (.lit .u64 0) ne false) et 0 .refMut] body']
     let mut binds : List (Pos × String × Place × Ty × Nat × BorrowMode) := []
     for s in srcs do
       unless s.exact do
-        throwAt s.pos "`chunks(n)` is only available after `par for`; a sequential chunk loop uses `chunksExact(N)`"
+        throwAt s.pos (if par then "`chunks(n)` takes the only source of a `par for`; with several sources use `chunksExact(N)`"
+          else "`chunks(n)` is only available after `par for`; a sequential chunk loop uses `chunksExact(N)`")
       unless ← isPlaceSyntax s.src do
         throwAt s.src.pos "a chunk loop source must be a slice or array place"
       let (pl, k) ← elabPlaceExpr s.src
@@ -2119,7 +2144,7 @@ partial def elabStmt (s : Syntax.Stmt) : ElabM (List Stmt) := withTupleOk false 
     let body' ← elabStmtList body
     popScope
     popScope
-    pure [.forChunks p false il.uname cbs body']
+    pure [.forChunks p par il.uname cbs body']
   | .valDecl p n ty init => elabLet p n ty init false
   | .varDecl p n ty init => elabLet p n ty init true
   | .assign p lv none v =>

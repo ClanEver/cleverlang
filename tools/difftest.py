@@ -48,6 +48,7 @@ import time
 
 TOOLS = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(TOOLS)
+RUNTIME = os.path.join(ROOT, "runtime", "clever_rt.c")
 sys.path.insert(0, TOOLS)
 import c_harness  # noqa: E402
 import clvsig  # noqa: E402
@@ -187,8 +188,11 @@ class Runner:
         externs = [s for s in sigs.values() if s.kind == "extern"]
         hfile = os.path.join(self.out, name + "_harness.c")
         open(hfile, "w").write(c_harness.generate(exports, externs))
+        # a module with `par for` runs its loops through the thread runtime (SPEC-v1 §10.4)
+        ctext = open(cfile).read()
+        rt = [RUNTIME] if "clv_par_for(" in ctext else []
         exe = os.path.join(self.out, name + "_c")
-        code, so, se = sh([self.o.cc, "-std=c11", "-O2", "-w", hfile, obj, "-o", exe])
+        code, so, se = sh([self.o.cc, "-std=c11", "-O2", "-w", hfile, obj, *rt, "-o", exe])
         if code != 0:
             return cell.err(f"clang (harness): {short(se)}")
         # Extra builds of the same C that must give the same results: every assumption
@@ -196,14 +200,17 @@ class Runner:
         # buffers (§2 F6). A sanitizer report is an `ERROR` line, never a trap.
         builds = [("", exe)]
         variants = []
-        if "CLV_ASSUME(" in open(cfile).read():
+        if "CLV_ASSUME(" in ctext:
             variants.append(("assumes checked", ["-DCLEVER_CHECK_ASSUMES"], "_c_chk"))
         if (os.path.basename(src).startswith(SANITIZED) or "examples" in src.split(os.sep)
                 or "lib" in src.split(os.sep)):
             variants.append(("ASan+UBSan", SANITIZE, "_c_san"))
+        if rt:
+            # the runtime's threads must not race with each other or with the loop bodies
+            variants.append(("TSan", ["-fsanitize=thread"], "_c_tsan"))
         for label, flags, suffix in variants:
             vexe = os.path.join(self.out, name + suffix)
-            code, so, se = sh([self.o.cc, "-std=c11", "-O1", "-w", *flags, hfile, cfile, "-o", vexe])
+            code, so, se = sh([self.o.cc, "-std=c11", "-O1", "-w", *flags, hfile, cfile, *rt, "-o", vexe])
             if code != 0:
                 return cell.err(f"clang ({label}): {short(se)}")
             builds.append((label, vexe))
