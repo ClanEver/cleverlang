@@ -1,0 +1,448 @@
+{
+ "load": [
+  3.26123046875,
+  4.52001953125,
+  4.33154296875
+ ],
+ "samples": 21,
+ "rows": [
+  {
+   "algo": "sha256",
+   "size": 64,
+   "impl": "clever",
+   "median_ns": 50.453,
+   "fastest_ns": 46.656
+  },
+  {
+   "algo": "sha256",
+   "size": 64,
+   "impl": "clever native",
+   "median_ns": 50.501,
+   "fastest_ns": 46.923,
+   "paired_ratio": 0.9990307969222858,
+   "won": 14,
+   "rounds": 21,
+   "verdict": "tie"
+  },
+  {
+   "algo": "sha256",
+   "size": 64,
+   "impl": "rust soft",
+   "median_ns": 212.539,
+   "fastest_ns": 197.695,
+   "paired_ratio": 0.23699343211778964,
+   "won": 21,
+   "rounds": 21,
+   "verdict": "win"
+  },
+  {
+   "algo": "sha256",
+   "size": 64,
+   "impl": "rust soft native",
+   "median_ns": 213.632,
+   "fastest_ns": 196.967,
+   "paired_ratio": 0.23328939152154307,
+   "won": 21,
+   "rounds": 21,
+   "verdict": "win"
+  },
+  {
+   "algo": "sha256",
+   "size": 64,
+   "impl": "rust hw",
+   "median_ns": 59.414,
+   "fastest_ns": 55.145,
+   "paired_ratio": 0.8493088334457182,
+   "won": 21,
+   "rounds": 21,
+   "verdict": "win"
+  },
+  {
+   "algo": "sha256",
+   "size": 64,
+   "impl": "rust hw native",
+   "median_ns": 47.794,
+   "fastest_ns": 44.389,
+   "paired_ratio": 1.0547973446583927,
+   "won": 1,
+   "rounds": 21,
+   "verdict": "loss"
+  },
+  {
+   "algo": "sha256",
+   "size": 64,
+   "impl": "openssl",
+   "median_ns": 148.099,
+   "fastest_ns": 138.095,
+   "paired_ratio": 0.33936612109865183,
+   "won": 21,
+   "rounds": 21,
+   "verdict": "win"
+  },
+  {
+   "algo": "sha256",
+   "size": 1024,
+   "impl": "clever",
+   "median_ns": 336.678,
+   "fastest_ns": 320.702
+  },
+  {
+   "algo": "sha256",
+   "size": 1024,
+   "impl": "clever native",
+   "median_ns": 334.538,
+   "fastest_ns": 320.968,
+   "paired_ratio": 1.0035273568963803,
+   "won": 9,
+   "rounds": 21,
+   "verdict": "tie"
+  },
+  {
+   "algo": "sha256",
+   "size": 1024,
+   "impl": "rust soft",
+   "median_ns": 1716.489,
+   "fastest_ns": 1658.17,
+   "paired_ratio": 0.19553632877789795,
+   "won": 21,
+   "rounds": 21,
+   "verdict": "win"
+  },
+  {
+   "algo": "sha256",
+   "size": 1024,
+   "impl": "rust soft native",
+   "median_ns": 1729.242,
+   "fastest_ns": 1662.758,
+   "paired_ratio": 0.19456590611100305,
+   "won": 21,
+   "rounds": 21,
+   "verdict": "win"
+  },
+  {
+   "algo": "sha256",
+   "size": 1024,
+   "impl": "rust hw",
+   "median_ns": 347.975,
+   "fastest_ns": 329.764,
+   "paired_ratio": 0.9645446252820585,
+   "won": 19,
+   "rounds": 21,
+   "verdict": "tie"
+  },
+  {
+   "algo": "sha256",
+   "size": 1024,
+   "impl": "rust hw native",
+   "median_ns": 338.275,
+   "fastest_ns": 318.733,
+   "paired_ratio": 1.0033397405794522,
+   "won": 9,
+   "rounds": 21,
+   "verdict": "tie"
+  },
+  {
+   "algo": "sha256",
+   "size": 1024,
+   "impl": "openssl",
+   "median_ns": 438.194,
+   "fastest_ns": 413.938,
+   "paired_ratio": 0.7680396588831756,
+   "won": 21,
+   "rounds": 21,
+   "verdict": "win"
+  },
+  {
+   "algo": "sha256",
+   "size": 1048576,
+   "impl": "clever",
+   "median_ns": 321307.107,
+   "fastest_ns": 319254.289
+  },
+  {
+   "algo": "sha256",
+   "size": 1048576,
+   "impl": "clever native",
+   "median_ns": 320758.086,
+   "fastest_ns": 318267.652,
+   "paired_ratio": 1.002693439430391,
+   "won": 5,
+   "rounds": 21,
+   "verdict": "tie"
+  },
+  {
+   "algo": "sha256",
+   "size": 1048576,
+   "impl": "rust soft",
+   "median_ns": 1656693.08,
+   "fastest_ns": 1644628.182,
+   "paired_ratio": 0.19405677871072763,
+   "won": 21,
+   "rounds": 21,
+   "verdict": "win"
+  },
+  {
+   "algo": "sha256",
+   "size": 1048576,
+   "impl": "rust soft native",
+   "median_ns": 1658541.128,
+   "fastest_ns": 1643215.963,
+   "paired_ratio": 0.19364475548931073,
+   "won": 21,
+   "rounds": 21,
+   "verdict": "win"
+  },
+  {
+   "algo": "sha256",
+   "size": 1048576,
+   "impl": "rust hw",
+   "median_ns": 320195.021,
+   "fastest_ns": 318801.299,
+   "paired_ratio": 1.00321274270105,
+   "won": 8,
+   "rounds": 21,
+   "verdict": "tie"
+  },
+  {
+   "algo": "sha256",
+   "size": 1048576,
+   "impl": "rust hw native",
+   "median_ns": 320367.481,
+   "fastest_ns": 318001.16,
+   "paired_ratio": 1.0033240810074049,
+   "won": 8,
+   "rounds": 21,
+   "verdict": "tie"
+  },
+  {
+   "algo": "sha256",
+   "size": 1048576,
+   "impl": "openssl",
+   "median_ns": 322292.626,
+   "fastest_ns": 319084.053,
+   "paired_ratio": 0.9992343974065718,
+   "won": 13,
+   "rounds": 21,
+   "verdict": "tie"
+  },
+  {
+   "algo": "sha512",
+   "size": 64,
+   "impl": "clever",
+   "median_ns": 82.258,
+   "fastest_ns": 80.051
+  },
+  {
+   "algo": "sha512",
+   "size": 64,
+   "impl": "clever native",
+   "median_ns": 82.301,
+   "fastest_ns": 80.169,
+   "paired_ratio": 1.004598698481562,
+   "won": 8,
+   "rounds": 21,
+   "verdict": "tie"
+  },
+  {
+   "algo": "sha512",
+   "size": 64,
+   "impl": "rust soft",
+   "median_ns": 140.934,
+   "fastest_ns": 135.739,
+   "paired_ratio": 0.5836632750081598,
+   "won": 21,
+   "rounds": 21,
+   "verdict": "win"
+  },
+  {
+   "algo": "sha512",
+   "size": 64,
+   "impl": "rust soft native",
+   "median_ns": 142.06,
+   "fastest_ns": 135.985,
+   "paired_ratio": 0.5850629979293159,
+   "won": 21,
+   "rounds": 21,
+   "verdict": "win"
+  },
+  {
+   "algo": "sha512",
+   "size": 64,
+   "impl": "rust hw",
+   "median_ns": 82.955,
+   "fastest_ns": 81.227,
+   "paired_ratio": 0.9858411385476221,
+   "won": 15,
+   "rounds": 21,
+   "verdict": "tie"
+  },
+  {
+   "algo": "sha512",
+   "size": 64,
+   "impl": "rust hw native",
+   "median_ns": 83.289,
+   "fastest_ns": 81.063,
+   "paired_ratio": 0.9855621020055944,
+   "won": 15,
+   "rounds": 21,
+   "verdict": "tie"
+  },
+  {
+   "algo": "sha512",
+   "size": 64,
+   "impl": "openssl",
+   "median_ns": 202.261,
+   "fastest_ns": 192.514,
+   "paired_ratio": 0.411050743829169,
+   "won": 21,
+   "rounds": 21,
+   "verdict": "win"
+  },
+  {
+   "algo": "sha512",
+   "size": 1024,
+   "impl": "clever",
+   "median_ns": 657.461,
+   "fastest_ns": 643.665
+  },
+  {
+   "algo": "sha512",
+   "size": 1024,
+   "impl": "clever native",
+   "median_ns": 659.589,
+   "fastest_ns": 643.128,
+   "paired_ratio": 1.0004623243777693,
+   "won": 9,
+   "rounds": 21,
+   "verdict": "tie"
+  },
+  {
+   "algo": "sha512",
+   "size": 1024,
+   "impl": "rust soft",
+   "median_ns": 1154.633,
+   "fastest_ns": 1133.124,
+   "paired_ratio": 0.568322233047072,
+   "won": 21,
+   "rounds": 21,
+   "verdict": "win"
+  },
+  {
+   "algo": "sha512",
+   "size": 1024,
+   "impl": "rust soft native",
+   "median_ns": 1157.576,
+   "fastest_ns": 1136.587,
+   "paired_ratio": 0.567804404325252,
+   "won": 21,
+   "rounds": 21,
+   "verdict": "win"
+  },
+  {
+   "algo": "sha512",
+   "size": 1024,
+   "impl": "rust hw",
+   "median_ns": 635.704,
+   "fastest_ns": 621.996,
+   "paired_ratio": 1.0343704078246716,
+   "won": 2,
+   "rounds": 21,
+   "verdict": "tie"
+  },
+  {
+   "algo": "sha512",
+   "size": 1024,
+   "impl": "rust hw native",
+   "median_ns": 638.926,
+   "fastest_ns": 629.097,
+   "paired_ratio": 1.0297333318715947,
+   "won": 2,
+   "rounds": 21,
+   "verdict": "tie"
+  },
+  {
+   "algo": "sha512",
+   "size": 1024,
+   "impl": "openssl",
+   "median_ns": 740.514,
+   "fastest_ns": 727.865,
+   "paired_ratio": 0.8876218472924104,
+   "won": 21,
+   "rounds": 21,
+   "verdict": "win"
+  },
+  {
+   "algo": "sha512",
+   "size": 1048576,
+   "impl": "clever",
+   "median_ns": 583898.175,
+   "fastest_ns": 577656.243
+  },
+  {
+   "algo": "sha512",
+   "size": 1048576,
+   "impl": "clever native",
+   "median_ns": 584982.718,
+   "fastest_ns": 580012.641,
+   "paired_ratio": 0.9975636360841331,
+   "won": 13,
+   "rounds": 21,
+   "verdict": "tie"
+  },
+  {
+   "algo": "sha512",
+   "size": 1048576,
+   "impl": "rust soft",
+   "median_ns": 1030844.612,
+   "fastest_ns": 1017401.981,
+   "paired_ratio": 0.5659999086670536,
+   "won": 21,
+   "rounds": 21,
+   "verdict": "win"
+  },
+  {
+   "algo": "sha512",
+   "size": 1048576,
+   "impl": "rust soft native",
+   "median_ns": 1030581.252,
+   "fastest_ns": 1012382.942,
+   "paired_ratio": 0.565916790382142,
+   "won": 21,
+   "rounds": 21,
+   "verdict": "win"
+  },
+  {
+   "algo": "sha512",
+   "size": 1048576,
+   "impl": "rust hw",
+   "median_ns": 562786.019,
+   "fastest_ns": 554107.165,
+   "paired_ratio": 1.038831799218413,
+   "won": 1,
+   "rounds": 21,
+   "verdict": "tie"
+  },
+  {
+   "algo": "sha512",
+   "size": 1048576,
+   "impl": "rust hw native",
+   "median_ns": 562709.961,
+   "fastest_ns": 554491.874,
+   "paired_ratio": 1.0386320712157353,
+   "won": 1,
+   "rounds": 21,
+   "verdict": "tie"
+  },
+  {
+   "algo": "sha512",
+   "size": 1048576,
+   "impl": "openssl",
+   "median_ns": 564949.049,
+   "fastest_ns": 556010.087,
+   "paired_ratio": 1.0320182970876315,
+   "won": 0,
+   "rounds": 21,
+   "verdict": "tie"
+  }
+ ]
+}

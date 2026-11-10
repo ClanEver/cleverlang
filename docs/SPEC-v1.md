@@ -761,7 +761,7 @@ Store evaluates the vector, then the place and offset, then checks, then writes.
 | Flow | Locals of `VTy.vec`; `prim` for operations; `vload` / `vstore` after the usual bounds check; big-endian forms add a byte shuffle |
 | C | `typedef uint32_t clv_v4u32 __attribute__((vector_size(16)));` and the like. Operators and `__builtin_shufflevector`, `__builtin_convertvector`; lane access `v[i]`; load/store and `from` through `__builtin_memcpy`. `sar` is `>>` on the signed vector type. `mulHiDbl` / `mulHiDblRound` on 128-bit vectors use `vqdmulhq_s16/s32` / `vqrdmulhq_s16/s32` under `#if defined(__ARM_NEON)` and the plain widening expression otherwise (and for wider vectors). `eor3` / `rax1` / `xar` / `bcax` use `veor3q_u64` etc. under `#if defined(__ARM_FEATURE_SHA3)` and the plain expression otherwise. The file `#error`s on a big-endian target. No NEON intrinsic appears outside such `#if` blocks |
 | wasm-c | The same C; `-msimd128` is added to the clang flags **only** for modules that contain a `Vec`, so scalar modules stay wasm MVP. Wider vectors are split by LLVM |
-| wasm-direct | v1: compile error `Vec is not supported by the reference wasm emitter (use clever wasm)`; the test runner counts a skip. Later, optional: `VecPrim.expand?` scalarizes every lane in Legalize |
+| wasm-direct | `Flow/Scalarize.lean`, before the wasm legalizer: every `vec l n` local, parameter and result becomes `n` scalar lanes, `vload` / `vstore` one access per lane, each primitive its `VecPrim.eval` lane by lane (implemented with §8; until then a compile error `Vec is not supported by the reference wasm emitter`) |
 | lean | `Vector UIntN n`; operations are `Vector.zipWith` / `map` helpers in the model prelude; `from` goes through `BitVec` |
 | interp | `PVal.vec`, `VecPrim.eval`, `vload` / `vstore` per §2 F4 |
 
@@ -842,8 +842,22 @@ is the first variable named.
 | `clmulHi(a, b)` | same | the same for lane 1 of each | `vmull_high_p64` | `__ARM_FEATURE_AES` |
 | `sha256Rounds4(abcd, efgh, wk)` | `(Vec<U32,4>)³ → (Vec<U32,4>, Vec<U32,4>)` | four rounds of FIPS 180-4 §6.2.2 step 3 with `wk` lane `i` = `W[t+i] + K[t+i]`; returns the new `(abcd, efgh)` | `vsha256hq_u32(abcd, efgh, wk)`, `vsha256h2q_u32(efgh, abcd, wk)` | `__ARM_FEATURE_SHA2` |
 | `sha256Sched4(w0, w1, w2, w3)` | `(Vec<U32,4>)⁴ → Vec<U32,4>` | `W[16..19]` from `w_i = W[4i..4i+3]` (§6.2.2 step 1) | `vsha256su1q_u32(vsha256su0q_u32(w0, w1), w2, w3)` | `__ARM_FEATURE_SHA2` |
-| `sha512Rounds2(ab, cd, ef, gh, wk)` | `(Vec<U64,2>)⁵ → (Vec<U64,2>)⁴` | two rounds of FIPS 180-4 §6.4.2 step 3 with `wk` lane `i` = `W[t+i] + K[t+i]`; returns the new `(ab, cd, ef, gh)` | built from `vsha512hq_u64`, `vsha512h2q_u64` and `vextq_u64`; derive it from the ACLE definitions | `__ARM_FEATURE_SHA512` |
+| `sha512Rounds2(ab, cd, ef, gh, wk)` | `(Vec<U64,2>)⁵ → (Vec<U64,2>)⁴` | two rounds of FIPS 180-4 §6.4.2 step 3 with `wk` lane `i` = `W[t+i] + K[t+i]`; returns the new `(ab, cd, ef, gh)` | `x = vaddq_u64(vextq_u64(wk, wk, 1), gh)`, `T = vsha512hq_u64(x, vextq_u64(ef, gh, 1), vextq_u64(cd, ef, 1))`; result `(vsha512h2q_u64(T, cd, ab), ab, vaddq_u64(cd, T), ef)` (derivation below) | `__ARM_FEATURE_SHA512` |
 | `sha512Sched2(w0, w1, w4, w5, w7)` | `(Vec<U64,2>)⁵ → Vec<U64,2>` | `W[16..17]` from `w_i = W[2i..2i+1]` (§6.4.2 step 1) | `vsha512su1q_u64(vsha512su0q_u64(w0, w1), w7, vextq_u64(w4, w5, 1))` | `__ARM_FEATURE_SHA512` |
+
+**The SHA lowerings** (confirmed by §8.4 on the M5). ACLE passes SHA512H / SHA512H2
+`Qd, Qn, Vm.2D` as `vsha512h(2)q_u64(x, n, m)`, the accumulator `x` first. From the Arm ARM
+pseudocode, with lane 0 the low half: SHA512H computes `hi = x.hi + Σ1(m.hi) + Ch(m.hi,
+n.lo, n.hi)`, then `u = hi + m.lo` and `lo = x.lo + Σ1(u) + Ch(u, m.hi, n.lo)`; SHA512H2
+computes `hi = x.hi + Σ0(m.lo) + Maj(n.lo, m.hi, m.lo)` and `lo = x.lo + Σ0(hi) + Maj(hi,
+m.lo, m.hi)`. Take `m = ext(cd, ef) = (d, e)`, `n = ext(ef, gh) = (f, g)` and `x = (wk[1] +
+g, wk[0] + h)`. Then SHA512H's high lane is round `t`'s `T1`, `u = d + T1` is the new `e`,
+and its low lane is round `t+1`'s `T1'` (that round's `e, f, g, h` are `u, e, f, g`). So
+`T = (T1', T1)`, `cd + T = (c + T1', d + T1)` is `(e, f)` after two rounds, and SHA512H2 on
+`(T, cd, ab)` gives `(a'', a')`, the new `(a, b)`. After two rounds the new `(c, d)` is the
+old `(a, b)` and the new `(g, h)` the old `(e, f)`. SHA-256 needs no such work:
+`vsha256hq_u32(abcd, efgh, wk)` and `vsha256h2q_u32(efgh, abcd, wk)` are four rounds on the
+named state, both from the old `abcd`.
 
 The AES shape is the x86 one (round key added last) so one source maps to both instruction
 sets. On arm64 the extra `eor` should fold into the next `aese` (LLVM has that combine);
@@ -883,9 +897,32 @@ a secret-AES program fails to compile with `-DCLEVER_NO_HW` alone.
 
 | Claim | Status |
 |---|---|
-| Reference body is the AES / SHA / GHASH primitive | tested against published vectors |
-| Instruction equals reference | **assumed**, tested as below |
+| Reference body is the AES / SHA / GHASH primitive | SHA: tested against an independent FIPS 180-4 model and, through `lib/crypto`, the NIST vectors. AES, GHASH: not implemented |
+| Instruction equals reference | **assumed**, tested as below; listed by `clever trust` (C target) |
 | Fallback is used when the feature is absent | tested with `-DCLEVER_NO_HW` |
+
+**Landed (SHA only).** The prelude `Clever/Prelude/hw.clv` holds `sha256Rounds4`,
+`sha256Sched4`, `sha512Rounds2` and `sha512Sched2`; `Clever/Prim/Hw.lean` holds their C arms.
+`lib/crypto/sha256.clv` and `sha512.clv` use them in `compressHw`, which the exports call;
+the scalar `compress` stays as the portable reference (`sha256_portable`,
+`sha512_portable`, law `compressHw_spec`, tested). On the M5 (OrbStack Linux VM) the hardware
+path hashes 1 MiB 5.7x (SHA-256) and 2.0x (SHA-512) faster than the scalar code and ties
+Rust's `sha2` with its hardware backend and OpenSSL (`docs/perf/SHA2.md`). Where the target has no feature macro the reference
+body runs at the speed of the scalar code. Status of the tests below:
+
+- `tests/hw/run.sh` (and `tests/run.sh`): `Clever/Tests/Hw.lean` (prelude and table agree,
+  no trap site after `Optimize`, `Secrecy` with every value secret, `@hw` rejected in user
+  files), `tests/hw/check.py` (both builds and a Python model agree on 10,000 seeded inputs
+  per intrinsic, the interpreter on 200; the `CLEVER_HW_REPORT` messages name the arm each
+  build took), `tests/crypto/sha2_kat.py` (the full NIST files and Monte Carlo through
+  `lib/crypto` with the instructions, with `-DCLEVER_NO_HW` and on wasm), and
+  `tests/asm/sha256_hw.toml`, `sha512_hw.toml` (exact `sha256h/h2/su0/su1` and
+  `sha512h/h2/su0/su1` counts of one block). The known answers use `lib/crypto` instead of
+  separate `examples/sha*_hw.clv`.
+- On Linux aarch64 clang targets plain armv8-a, so the hardware builds name
+  `-march=armv8.2-a+sha2+sha3`; Apple clang's default arm64 CPU has the extensions.
+- Not done: the AES and GHASH intrinsics, their vectors and the secret-AES guard; x86
+  mappings.
 
 `tests/hw/run.sh`: every intrinsic is exported through a byte-buffer wrapper and built
 twice, default and `-DCLEVER_NO_HW`. Both builds must agree with each other on 10,000 seeded
@@ -1591,6 +1628,19 @@ the text: if a rule turns out wrong or unimplementable, amend first, then implem
     the runtime, under ASan + UBSan and under TSan. `tests/par/run.sh` also runs a unit
     test of the runtime (`tests/par/rt_test.c`): every index exactly once around the grain
     boundaries, counts near 2^64, a nested launch, and four host threads at once.
+
+- 2026-11-10 (Vector, the SHA intrinsics of §8). What the implementation does where it
+  differs from §7.4 and §8:
+  - §8.1: `@hw("name")` is one lexer token; `Driver.parse` rejects it outside the prelude
+    and appends the prelude declarations a program names (by identifier tokens), with
+    their helpers. A program that declares an intrinsic's name keeps its own declaration;
+    one that declares a helper's name while using the intrinsic is an error.
+  - §8.2: the `sha512Rounds2` lowering is derived above from the Arm ARM pseudocode and
+    confirmed on the M5.
+  - §8.4: the SHA known answers go through `lib/crypto` (`sha2_kat.py`, built with and
+    without the instructions) rather than `examples/sha*_hw.clv`.
+  - §7.4: wasm-direct scalarizes vectors (`Flow/Scalarize.lean`) instead of rejecting
+    them, so the programs that use the prelude run on all five targets.
 
 ---
 
