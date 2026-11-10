@@ -1,5 +1,6 @@
 import Clever.Tools.Test
 import Clever.Tools.Mutate
+import Clever.Tools.Equiv
 
 /-!
 # Clever.Cli.Tools — the law tools (SPEC-v1 §11.1–§11.3)
@@ -7,6 +8,7 @@ import Clever.Tools.Mutate
     clever test F.clv [--law NAME] [--n 1000] [--seed S] [--json]
     clever spec-mutate F.clv [--fn NAME] [--max 200] [--n 300] [--seed S] [--fuel N]
                              [--vectors F.expect | --no-vectors] [--all] [-o R.json]
+    clever equiv F.clv f g [--n 10000] [--seed S] [--timeout 60]
 
 `Main.lean` asks `dispatch` about a command line before the compiler commands.
 Exit codes (§11): 0 success; 1 compile error; 2 usage or I/O error; 4 counterexample;
@@ -19,7 +21,8 @@ namespace Clever.Cli.Tools
 
 def usage : List String :=
   ["clever test F [--law NAME] [--n 1000] [--seed S] [--json]",
-   "clever spec-mutate F [--fn NAME] [--max 200] [--n 300] [--seed S] [--fuel N] [--vectors E | --no-vectors] [--all] [-o R.json]"]
+   "clever spec-mutate F [--fn NAME] [--max 200] [--n 300] [--seed S] [--fuel N] [--vectors E | --no-vectors] [--all] [-o R.json]",
+   "clever equiv F f g [--n 10000] [--seed S] [--timeout 60]"]
 
 /-- Options of a tool command: `--name value` pairs, `--flag`s and positional arguments. -/
 structure Args where
@@ -73,6 +76,13 @@ def dispatch (argv : List String) : Option (IO UInt32) :=
           (a.flag "--no-vectors") (a.flag "--all") (a.opt "-o")
       | _, _, _, _, _ => usageError usage[1]!
     | none => usageError usage[1]!
+  | "equiv" :: rest => some <|
+    match parseArgs ["--n", "--seed", "--timeout"] [] rest with
+    | some a =>
+      match a.pos, a.nat "--n" 10000, a.nat "--seed" 1, a.nat "--timeout" 60 with
+      | [file, f, g], some n, some seed, some t => Tools.cmdEquiv file f g n seed t
+      | _, _, _, _ => usageError usage[2]!
+    | none => usageError usage[2]!
   | _ => none
 
 end Clever.Cli.Tools

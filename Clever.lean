@@ -38,6 +38,8 @@ import Clever.Cli.Safety
 import Clever.Tools.Gen
 import Clever.Tools.Test
 import Clever.Tools.Mutate
+import Clever.Tools.Proc
+import Clever.Tools.Equiv
 import Clever.Cli.Tools
 
 /-! # Clever Zero compiler — library root (imports every module). -/
