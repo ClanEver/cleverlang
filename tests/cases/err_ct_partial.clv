@@ -1,0 +1,8 @@
+// SPEC-v3 §7.3: only a `comptime partial fun` may diverge at compile time.
+partial fun spin(x: U64): U64 {
+  var y = x
+  while (y != 0u64) { y = y - 1u64 }
+  y
+}
+const S: U64 = spin(3u64)
+export fun f(): U64 = S

@@ -30,7 +30,7 @@ if [[ "${SKIP_BUILD:-0}" != 1 ]]; then
 fi
 
 echo "== consistency of generated test data"
-python3 tools/gen_poseidon2_consts.py --check
+python3 tools/check_poseidon2_consts.py
 python3 tools/gen_case_expects.py --check
 lake env lean --run tools/gen_lean_keywords.lean --check
 python3 tools/goldilocks_ref.py expect | diff -q - examples/goldilocks.expect >/dev/null \

@@ -8,8 +8,8 @@ package examples
 // the scalar test entry points used by tests/run.sh (C and wasm harnesses call them).
 //
 // Reference model (same algorithm, line by line): tools/goldilocks_ref.py.
-// Lines between BEGIN FIELD / END FIELD are copied into examples/poseidon2.clv by
-// tools/gen_poseidon2_consts.py; keep them self-contained.
+// Lines between BEGIN FIELD / END FIELD are copied verbatim into examples/poseidon2.clv
+// (tests/run.sh compares the two); keep them self-contained.
 
 // BEGIN FIELD
 private const P: U64 = 0xFFFF_FFFF_0000_0001

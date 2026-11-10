@@ -2181,6 +2181,25 @@ Poseidon2 round constants are computed by a `const` initializer in `examples/pos
 (acceptance for this stage: the generator script is deleted and the C/wasm output is
 byte-identical).
 
+As built (S2, `Clever/Comptime.lean`): `comptime fun` and `comptime partial fun` are
+declarations (the contextual prefix `comptime`); only constant initializers (so array
+sizes and module arguments) and other comptime functions may call them, and
+`Driver.frontend` removes them after every check has run, so no backend and no model
+sees one. A constant initializer may now call any function except an `extern` (also a
+`pure extern`: the interpreter has no meaning for it), a capability member and a
+non-comptime `partial fun`, checked over everything the evaluation reaches; recursion is
+allowed (each reached function is elaborated once). A constant computed through a
+comptime function gets no `#guard` in the Lean model (v2 §3.2 had one per `const fun`
+constant), since its initializer calls a function the model does not have. A heap value
+may be used inside the evaluation; a constant *of* heap type is still rejected (§2.12).
+`clever const F NAME` prints a constant's value. The Poseidon2 round constants are
+`comptime fun`s in `examples/poseidon2_rc.clv` (ChaCha20Rng seeded through PCG32 and
+Plonky3's rejection sampler, as the crate draws them), a file of the `examples` package
+that both Poseidon2 examples call; `tools/check_poseidon2_consts.py` compares them, the DIAG table and the Lean
+table of `Clever/Tests/LazyFieldConstants.lean` with `ref/poseidon2_constants.json`, and
+the generator is deleted. The C, wasm-c and Lean outputs of `examples/poseidon2.clv` and
+`examples/poseidon2_lazy.clv` are byte-identical to the generated version's.
+
 ### 7.4 Macros
 
 ```kotlin

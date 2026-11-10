@@ -5,6 +5,8 @@ import Clever.Fmt.Format
 # Clever.Cli.Script — the commands of the `script` stream (SPEC-v3 §7)
 
     clever fmt [--check | --stdout] F...   the canonical layout (§7.5)
+    clever const F NAME                    the value of constant NAME, computed at compile
+                                           time (§7.3), rendered like `clever run`
 
 Owner: `script`.
 -/
@@ -12,7 +14,18 @@ Owner: `script`.
 namespace Clever.Cli.Script
 
 def usage : List String :=
-  ["clever fmt [--check | --stdout] F..."]
+  ["clever fmt [--check | --stdout] F...", "clever const F NAME"]
+
+/-- `clever const F NAME`: the value of a constant (SPEC-v3 §7.3). -/
+def cmdConst (file name : String) : IO UInt32 := do
+  let src ← try Driver.loadSource file catch e =>
+    IO.eprintln s!"clever: cannot read {file}: {e}"; return 2
+  match Driver.frontend src with
+  | .error e => IO.eprintln (Driver.formatError file e); return 1
+  | .ok core =>
+    match core.consts.find? (·.name == name) with
+    | some c => IO.println (Core.Value.render c.value); return 0
+    | none => IO.eprintln s!"{file}: no constant named `{name}`"; return 1
 
 /-- `clever fmt`: rewrite each file in place; `--check` exits 1 if any file would change
 (and names it); `--stdout` prints the formatted text instead. -/
@@ -44,6 +57,7 @@ def cmdFmt (args : List String) : IO UInt32 := do
 def dispatch (argv : List String) : Option (IO UInt32) :=
   match argv with
   | "fmt" :: rest => some (cmdFmt rest)
+  | ["const", file, name] => some (cmdConst file name)
   | _ => none
 
 end Clever.Cli.Script

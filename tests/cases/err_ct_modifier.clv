@@ -1,0 +1,2 @@
+// SPEC-v3 §7.3: `comptime` marks a plain or `partial` function, never an export.
+comptime export fun f(): U64 = 1u64

@@ -1,0 +1,1 @@
+3:23: `seven` is a `comptime fun`: only constant initializers, array sizes, module arguments and other comptime functions can call it

@@ -1,1 +1,1 @@
-6:16: function calls are not allowed in constant initializers, except of a `const fun` (call to `two`) (in instance A)
+8:16: `two` is an `extern fun`; compile-time code has no capabilities and calls no host function (SPEC-v3 §7.3) (in instance A)

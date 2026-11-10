@@ -1,0 +1,63 @@
+// SPEC-v3 §7.3: constants computed at compile time by comptime functions (loops, recursion,
+// a diverging-capable `comptime partial fun`, heap values) and by ordinary logic functions.
+// Every backend and the Lean model see only the values.
+
+// the first 16 primes, by trial division in a `comptime partial fun` (unmeasured `while`)
+comptime partial fun primes(): Array<U64, 16> {
+  var out: Array<U64, 16> = [0; 16]
+  var n = 0u64
+  var k = 2u64
+  while (n < 16u64) {
+    var d = 2u64
+    var prime = true
+    while (d * d <= k) {
+      if (k % d == 0u64) { prime = false }
+      d = d + 1u64
+    }
+    if (prime) {
+      out[n] = k
+      n = n + 1u64
+    }
+    k = k + 1u64
+  }
+  out
+}
+
+// recursion with a measure (SPEC-v3 §3.7)
+comptime fun fib(n: U64): U64
+  decreases (n)
+  = if (n < 2u64) n else fib(n - 1u64) + fib(n - 2u64)
+
+// heap values inside a comptime function
+comptime fun heapLen(k: U64): U64 {
+  var b = Bytes()
+  for (i in 0u64 until k) { b.push(i.truncU8()) }
+  b.push(7u8)
+  b.len
+}
+
+// an ordinary function: callable at run time and at compile time
+fun cube(x: U64): U64 = x * x * x
+
+const PRIMES: Array<U64, 16> = primes()
+const FIB30: U64 = fib(30u64)
+const LEN: U64 = heapLen(5u64)
+const C27: U64 = cube(3u64)
+// a compile-time value as an array size
+const N: U64 = heapLen(2u64)
+const ZEROS: Array<U32, N> = [0; N]
+
+// a module argument computed by an ordinary function (v2 required a `const fun`)
+module Scaled(K: U64) {
+  fun scale(x: U64): U64 = x * K
+}
+fun two(): U64 = 2u64
+instance Twice = Scaled(two())
+
+export fun prime(i: U64): U64 = PRIMES[i]
+export fun fib30(): U64 = FIB30
+export fun len(): U64 = LEN
+export fun c27(): U64 = C27
+export fun cubeAt(x: U64): U64 = cube(x)
+export fun zerosLen(): U64 = N
+export fun twice(x: U64): U64 = Twice.scale(x)

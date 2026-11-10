@@ -1,0 +1,3 @@
+// SPEC-v3 §7.3: a comptime function exists only at compile time.
+comptime fun seven(): U64 = 7u64
+export fun f(): U64 = seven()

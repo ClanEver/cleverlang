@@ -1,0 +1,5 @@
+// SPEC-v3 §7.3: compile-time code has zero capabilities; it calls no host function.
+pure extern fun hostSeed(): U64
+fun seed(): U64 = hostSeed() + 1u64
+const S: U64 = seed()
+export fun f(): U64 = S

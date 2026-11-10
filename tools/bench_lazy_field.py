@@ -62,6 +62,10 @@ def main():
     lazy = source.read_text()
     field = old[old.index('const P:'):old.index('// END FIELD')]
     consts = old[old.index('// BEGIN CONSTANTS'):old.index('// END CONSTANTS') + len('// END CONSTANTS')]
+    # the round constants are computed by the comptime functions of poseidon2_rc.clv, a
+    # file of the `examples` package (SPEC-v3 §7.3, §8.1): bring them along without the header
+    rc = (ROOT / 'examples/poseidon2_rc.clv').read_text().replace('package examples\n', '', 1)
+    consts = consts + '\n' + rc
     tail = lazy[lazy.index('fun reduceW('):].replace('reduceRaw(', 'reduce128(')
     tail = tail.replace('exp7Raw(addRoundConstant(', 'exp7(add(')
     canonical = out / 'canonical.clv'

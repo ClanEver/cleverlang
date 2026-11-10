@@ -1,5 +1,6 @@
 import Clever.Syntax.AST
 import Clever.Core.Types
+import Clever.Comptime
 import Clever.Core.Core
 import Clever.Core.Ownership
 import Clever.Core.Instantiate
@@ -839,6 +840,8 @@ structure FState where
   narrow : List (String × Narrow) := []
   /-- Elaborating the body of a `partial fun` (SPEC-v3 §4.2): unmeasured `while` allowed. -/
   inPartial : Bool := false
+  /-- Elaborating the body of a `comptime fun` (SPEC-v3 §7.3): may call comptime functions. -/
+  inComptime : Bool := false
   deriving Inhabited
 
 structure FunSig where
@@ -1500,17 +1503,20 @@ partial def evalAtCompileTime (c : String) (pos : Pos) (ty : Ty) (init : Expr)
   -- the functions reached from the initializer, elaborated; a call back into a function
   -- being elaborated (or a recursion) is a cycle
   let mut seen : List String := []
+  let mut usesComptime := false
   let mut todo : List (String × List String) := roots.eraseDups.map (·, [c])
   while !todo.isEmpty do
     let (f, path) := todo.head!
     todo := todo.tail
-    if path.contains f then
-      throwAt pos s!"compile-time evaluation of `{c}` is recursive ({" → ".intercalate ((f :: path).reverse)})"
+    -- recursion is allowed (SPEC-v3 §7.3): each function is elaborated once
     if seen.contains f then continue
     seen := f :: seen
     if (← get).funBusy.contains f then
       throwAt pos s!"cyclic constant: `{c}` calls `{f}`, which uses `{c}` ({" → ".intercalate ((f :: path).reverse ++ [c])})"
     let some (.func d) ← findDecl? f | throwAt pos s!"unknown function `{f}`"
+    if let some why := Comptime.notCallable d then
+      throwAt pos s!"compile-time evaluation of `{c}` reaches `{f}`: {why}"
+    if d.isComptime then usesComptime := true
     modify fun s => { s with ctStack := f :: s.ctStack }
     elabFunc d
     modify fun s => { s with ctStack := s.ctStack.erase f }
@@ -1526,7 +1532,10 @@ partial def evalAtCompileTime (c : String) (pos : Pos) (ty : Ty) (init : Expr)
     Flow.Interp.runFunctionWith { fuel := 100000000 } prog m fn.name []
   match res with
   | .ok { outcome := .ok v, .. } =>
-    modify fun s => { s with ctFuncs := s.ctFuncs ++ [(c, fn)] }
+    -- the Lean model checks the value against the initializer (`#guard`) unless a comptime
+    -- function computed it: those exist only at compile time (SPEC-v3 §7.3)
+    unless usesComptime do
+      modify fun s => { s with ctFuncs := s.ctFuncs ++ [(c, fn)] }
     pure v
   | .ok { outcome := .error r, .. } => throwAt pos s!"compile-time evaluation trapped: {r}"
   | .error e =>
@@ -1694,7 +1703,8 @@ partial def elabFunc (d : Syntax.FunDecl) : ElabM Unit := do
   if d.isExtern && d.isExport then
     throwAt d.pos s!"function `{d.name}` cannot be both `extern` and `export`"
   let (body, ret, calls, bindLabels) ← withFState
-      { ctx := .func, ret := retAnn, inConstFun := d.isConst, inPartial := d.isPartial } do
+      { ctx := .func, ret := retAnn, inConstFun := d.isConst, inPartial := d.isPartial,
+        inComptime := d.isComptime } do
     for q in params do
       let _ ← bindLocal q.pos q.name q.ty (.param q.mode)
     match d.body with
@@ -1765,7 +1775,7 @@ partial def elabFunc (d : Syntax.FunDecl) : ElabM Unit := do
                      hw := d.hw, requires, ensures, bindLabels, decreases, tparams,
                      isPartial := d.isPartial, isKernel := d.isKernel,
                      noabort := d.noabort, noabortStrict := d.noabortStrict,
-                     isPure := d.isPure, models := d.models.map (·.2),
+                     isPure := d.isPure, models := d.models.map (·.2), comptime := d.isComptime,
                      eff := { «partial» := d.isPartial },
                      bounds := d.bounds,
                      retLabels := (retAnnL.map (·.2)).getD .pub }
@@ -2292,8 +2302,12 @@ partial def elabCall (p : Pos) (f : String) (args : List Syntax.Arg) (exp : Opti
 
 partial def elabFunCall (p : Pos) (d : Syntax.FunDecl) (args : List Syntax.Arg)
     (exp : Option Ty) (tyArgs : Option (List Syntax.TypeExpr) := none) : ElabM Expr := do
-  if (← get).f.ctx == .constInit && !d.isConst then
-    throwAt p s!"function calls are not allowed in constant initializers, except of a `const fun` (call to `{d.name}`)"
+  -- SPEC-v3 §7.3: a constant initializer may call any logic function (its callees are
+  -- checked when it is evaluated, `evalAtCompileTime`); comptime functions only there
+  if (← get).f.ctx == .constInit then
+    if let some why := Comptime.notCallable d then throwAt p why
+  if d.isComptime && (← get).f.ctx != .constInit && !(← get).f.inComptime then
+    throwAt p s!"`{d.name}` is a `comptime fun`: only constant initializers, array sizes, module arguments and other comptime functions can call it"
   if (← get).f.inConstFun && !d.isConst then
     throwAt p s!"a `const fun` may call only `const fun`s and builtins (call to `{d.name}`)"
   let sg ← getSig p d

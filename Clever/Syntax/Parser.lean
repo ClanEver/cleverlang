@@ -1,6 +1,7 @@
 import Clever.Syntax.Token
 import Clever.Syntax.AST
 import Clever.Syntax.Lexer
+import Clever.Syntax.Parse.Script
 
 /-!
 # Clever.Syntax.Parser — tokens → surface AST
@@ -1335,6 +1336,10 @@ partial def parseDecl : P Decl := do
       bump_
       return .func { (← parseFun t.pos false false) with isKernel := true }
     expected "a declaration (`kernel` must be followed by `fun`)"
+  | .ident "comptime" =>
+    -- `comptime fun` / `comptime partial fun` (SPEC-v3 §7.3; owner `script`)
+    bump_
+    Parse.Script.markComptime t.pos (← parseDecl)
   | .ident "partial" =>
     -- `partial fun` (SPEC-v3 §4.2); `partial` is contextual here
     let s ← get

@@ -15,7 +15,7 @@ Test and benchmark tooling for Clever Zero. Python 3.9+, Node 24, clang.
 | `goldilocks_ref.py` | line-by-line model of `examples/goldilocks.clv` (`selftest`: model == modular arithmetic on ~90k inputs; `expect`: prints `examples/goldilocks.expect`) |
 | `u128_ref.py` | model of `examples/u128.clv`; prints `examples/u128.expect` |
 | `poseidon2_ref.py` | Poseidon2 reference (`check` against `ref/poseidon2_perm_vectors.txt`, `perm N`, `expect` prints `examples/poseidon2.expect`) |
-| `gen_poseidon2_consts.py` | fills the generated FIELD / CONSTANTS sections of `examples/poseidon2.clv` (`--check` verifies) |
+| `check_poseidon2_consts.py` | the Poseidon2 round constants that `examples/poseidon2_rc.clv` computes at compile time (SPEC-v3 §7.3), the Lean constant table and the copied FIELD section agree with `ref/poseidon2_constants.json` and `examples/goldilocks.clv` (replaces the deleted generator `gen_poseidon2_consts.py`) |
 | `measure.py` | behind `clever profile` (build with a driver and `runtime/clever_prof.c`, N fresh runs: wall / CPU / max RSS from the parent, hardware counters or why not, SIGPROF samples by Clever function, the machine label) and `clever asm` (instruction-class histogram and size of one function, optionally side by side with a symbol of an object or `.a`); SPEC-v2 §7.1, §7.4 |
 | `perf_expect.py` | evaluates the pins in `tests/perf/expect/*.toml` (kinds `static`, `count`, `instructions`, `time-ratio`); run by hand (`--kinds static,count` for the deterministic ones); `--timed` adds the time ratios; SPEC-v2 §7.5 |
 | `ablate.py` | builds a program with each named optimizer phase off (`clever c --opt-off P`), runs the builds alternating and prints each phase's paired median time ratio and static trap sites; SPEC-v2 §7.2 |

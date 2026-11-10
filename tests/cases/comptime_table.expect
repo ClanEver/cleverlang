@@ -1,0 +1,36 @@
+>>> prime 0
+2
+>>> prime 5
+13
+>>> prime 15
+53
+>>> prime 16
+trap: index out of bounds
+>>> prime 18446744073709551615
+trap: index out of bounds
+>>> fib30
+832040
+>>> len
+6
+>>> c27
+27
+>>> cubeAt 0
+0
+>>> cubeAt 3
+27
+>>> cubeAt 2642245
+18446724184312856125
+>>> cubeAt 2642246
+trap: overflow
+>>> cubeAt 4294967296
+trap: overflow
+>>> zerosLen
+3
+>>> twice 0
+0
+>>> twice 21
+42
+>>> twice 9223372036854775807
+18446744073709551614
+>>> twice 9223372036854775808
+trap: overflow

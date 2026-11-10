@@ -692,6 +692,9 @@ structure Func where
   /-- `kernel fun` (SPEC-v3 §5.2): the body and everything it calls satisfy the GPU kernel
   profile, checked at the declaration (`Core.Kernel`, `Flow.GpuKernel.checkKernelFuns`). -/
   isKernel : Bool := false
+  /-- `comptime fun` (SPEC-v3 §7.3): removed from the program after the checks
+  (`Driver.frontend`), so no backend and no model sees it. -/
+  comptime : Bool := false
   /-- `@noabort` (SPEC-v3 §4.3): checked by `clever prove` / `clever trust`. -/
   noabort  : Bool := false
   /-- `@noabort(strict)` (SPEC-v3 §4.3). -/

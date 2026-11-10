@@ -1,0 +1,1 @@
+4:16: compile-time evaluation of `S` reaches `hostSeed`: `hostSeed` is an `extern fun`; compile-time code has no capabilities and calls no host function (SPEC-v3 §7.3)

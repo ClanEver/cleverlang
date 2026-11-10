@@ -1,0 +1,1 @@
+7:16: `spin` is a `partial fun` (the program fragment); only a `comptime partial fun` may run at compile time (SPEC-v3 §7.3)

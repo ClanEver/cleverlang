@@ -1,0 +1,9 @@
+// SPEC-v3 §7.3: a `comptime partial fun` that does not stop is stopped by the budget of
+// 10^8 Flow instructions per constant.
+comptime partial fun forever(): U64 {
+  var x = 0u64
+  while (true) { x = x +% 1u64 }
+  x
+}
+const C: U64 = forever()
+export fun f(): U64 = C

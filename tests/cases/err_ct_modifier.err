@@ -1,0 +1,1 @@
+2:1: `comptime` applies to a `fun` or `partial fun` only, not to an `export`, `extern`, `const fun` or member

@@ -338,6 +338,10 @@ structure FunDecl where
   isPartial : Bool := false
   /-- `kernel fun` (SPEC-v3 §5.2): the body and its callees satisfy the GPU kernel profile. -/
   isKernel : Bool := false
+  /-- `comptime fun` (SPEC-v3 §7.3): exists only at compile time (constant initializers,
+  array sizes, module arguments and other comptime functions call it); no backend and no
+  Lean model sees it. -/
+  isComptime : Bool := false
   /-- `@noabort` (SPEC-v3 §4.3): an obligation that no trap site remains. -/
   noabort  : Bool := false
   /-- `@noabort(strict)`: also no allocation, check point or host call (SPEC-v3 §4.3). -/

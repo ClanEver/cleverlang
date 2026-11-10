@@ -140,7 +140,8 @@ def buildMetal (core : Core.Program) (optimize : Bool := true)
     pure (k, ← Backend.Metal.emitMSL k km)
   pure (host, ks)
 
-/-- The checks of `frontend` after parsing: surface AST → checked Core. -/
+/-- The checks of `frontend` after parsing: surface AST → checked Core. Comptime functions
+(SPEC-v3 §7.3) are removed at the end. -/
 def checkAst (ast : Syntax.Program) : Except String Core.Program := do
   let core ← Core.Elab.elabProgram ast
   Core.Kernel.check core
@@ -163,7 +164,8 @@ def checkAst (ast : Syntax.Program) : Except String Core.Program := do
     let (m, _) ← Flow.Lower.lowerProgramWith core false false false []
     for f in core.funcs do
       if f.isKernel then Backend.Metal.checkKernelFun m f
-  pure core
+  -- comptime functions (SPEC-v3 §7.3) have been checked and run; nothing after this sees them
+  pure { core with funcs := core.funcs.filter (!·.comptime) }
 
 /-- SPEC-v3 §8.1 opacity: in a package build, the functions of other packages that are not
 `transparent fun` are `sealed`, so the Lean model hides their bodies from this program's
