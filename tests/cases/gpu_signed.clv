@@ -1,0 +1,64 @@
+// par(gpu) for (SPEC-v1 §10.5) over signed integers (SPEC-v2 §2): truncating division and
+// remainder, arithmetic shifts, signed comparisons, the signed high product, and the
+// sign extension from I32 to I64. On every target but `clever metal` the loop is the
+// sequential chunk loop; tests/metal/run.sh runs the same calls on the GPU.
+
+fun flags32(x: I32, y: I32): I32 {
+  var f: I32 = 0
+  if (x < y) { f = f | 1 }
+  if (x <= y) { f = f | 2 }
+  if (x > y) { f = f | 4 }
+  if (x >= y) { f = f | 8 }
+  f
+}
+
+fun flags64(x: I64, y: I64): I64 {
+  var f: I64 = 0
+  if (x < y) { f = f | 1 }
+  if (x <= y) { f = f | 2 }
+  if (x > y) { f = f | 4 }
+  if (x >= y) { f = f | 8 }
+  f
+}
+
+// every chunk: (x / y, x % y, x >> 1, x >> 31, mulHi(x, y), flags, x *% y +% y)
+export fun ops32(out: &mut Slice<I32>, a: &Slice<I32>) {
+  par(gpu) for (i, o in out.chunksExact(7), p in a.chunksExact(2)) {
+    val x = p[0]
+    val y = p[1]
+    o[0] = x / y
+    o[1] = x % y
+    o[2] = x >> 1
+    o[3] = x >> 31
+    o[4] = mulHi(x, y)
+    o[5] = flags32(x, y)
+    o[6] = x *% y +% y
+  }
+}
+
+export fun ops64(out: &mut Slice<I64>, a: &Slice<I64>) {
+  par(gpu) for (i, o in out.chunksExact(7), p in a.chunksExact(2)) {
+    val x = p[0]
+    val y = p[1]
+    o[0] = x / y
+    o[1] = x % y
+    o[2] = x >> 1
+    o[3] = x >> 63
+    o[4] = mulHi(x, y)
+    o[5] = flags64(x, y)
+    o[6] = x *% y +% y
+  }
+}
+
+// a run-time shift amount, checked against the width
+export fun shiftBy(buf: &mut Slice<I64>, by: &Bytes) {
+  par(gpu) for (i, c in buf.chunksExact(1), s in by.chunksExact(1)) { c[0] = c[0] >> s[0] }
+}
+
+// I32 → I64 sign extension, the wide product and checked addition
+export fun widen(out: &mut Slice<I64>, a: &Slice<I32>) {
+  par(gpu) for (i, o in out.chunksExact(2), p in a.chunksExact(2)) {
+    o[0] = p[0].toI64() + p[1].toI64()
+    o[1] = mulWide(p[0], p[1])
+  }
+}

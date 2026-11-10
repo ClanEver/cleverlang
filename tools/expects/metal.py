@@ -431,3 +431,88 @@ def register(m):
         ("square", square128, [[[0] * 4, [0, 5, 0, M64]], [[0] * 4, [0, M64, 1, 0]],
                                [[0] * 2, [0, 1 << 63]], [[0] * 6, [0, 3, 0, 4, 0, 1 << 32]]]),
     ]
+
+    # ------------------------------------------------------------------ gpu_signed
+
+    def smin(w):
+        return -(1 << (w - 1))
+
+    def smax(w):
+        return (1 << (w - 1)) - 1
+
+    def swrap(w, v):
+        return ((v + (1 << (w - 1))) % (1 << w)) - (1 << (w - 1))
+
+    def schk(w, v):
+        if not smin(w) <= v <= smax(w):
+            raise Trap(OVF)
+        return v
+
+    def stdiv(w, a, b):
+        """Truncating division; traps on a zero divisor and on MIN / -1."""
+        if b == 0:
+            raise Trap(DIV0)
+        if a == smin(w) and b == -1:
+            raise Trap(OVF)
+        q = abs(a) // abs(b)
+        return -q if (a < 0) != (b < 0) else q
+
+    def sflags(x, y):
+        return (1 if x < y else 0) | (2 if x <= y else 0) | (4 if x > y else 0) | (8 if x >= y else 0)
+
+    def sops(w):
+        def run(out, a):
+            out = list(out)
+            n = count(len(out) // 7, len(a) // 2)
+            for i in range(n):
+                x, y = a[2 * i], a[2 * i + 1]
+                q = stdiv(w, x, y)
+                r = x - y * stdiv(w, x, y)
+                # Python's >> on a negative number is the arithmetic shift
+                out[7 * i:7 * i + 7] = [q, r, x >> 1, x >> (w - 1), (x * y) >> w,
+                                        sflags(x, y), swrap(w, swrap(w, x * y) + y)]
+            return Out(None, ("out", out))
+        return run
+
+    def shift_by(buf, by):
+        buf = list(buf)
+        n = count(len(buf), len(by))
+        for i in range(n):
+            if by[i] >= 64:
+                raise Trap(SHIFT)
+            buf[i] = buf[i] >> by[i]
+        return Out(None, ("buf", buf))
+
+    def widen(out, a):
+        out = list(out)
+        n = count(len(out) // 2, len(a) // 2)
+        for i in range(n):
+            x, y = a[2 * i], a[2 * i + 1]
+            out[2 * i:2 * i + 2] = [schk(64, x + y), x * y]
+        return Out(None, ("out", out))
+
+    def sgrid(w):
+        return [smin(w), smin(w) + 1, -7, -2, -1, 0, 1, 2, 7, smax(w) - 1, smax(w)]
+
+    def no_zero_pairs(w):
+        """Every grid pair with a nonzero divisor that is not MIN / -1, flattened."""
+        g = sgrid(w)
+        return [v for x in g for y in g if y != 0 and not (x == smin(w) and y == -1)
+                for v in (x, y)]
+
+    def ops_calls(w):
+        ok = no_zero_pairs(w)
+        return [[[0] * (7 * (len(ok) // 2)), ok], [[], []], [[0] * 7, [-7, 2]],
+                [[0] * 21, [5, 3, -9, 0, 1, 1]],          # division by zero in chunk 1
+                [[0] * 14, [1, 1, smin(w), -1]],          # MIN / -1 overflows
+                [[0] * 14, [1, 2, 3, 4, 5, 6]]]           # unequal chunk counts
+
+    CASE["gpu_signed"] = [
+        ("ops32", sops(32), ops_calls(32)),
+        ("ops64", sops(64), ops_calls(64)),
+        ("shiftBy", shift_by, [[[smin(64), -1, -1000, smax(64), 12345, -12345],
+                                [0, 63, 3, 62, 1, 7]],
+                               [[-8, -8], [3, 64]], [[], []]]),
+        ("widen", widen, [[[0] * 22, sgrid(32)], [[0] * 4, [smin(32), smin(32), smax(32), smax(32)]],
+                          [[], []], [[0] * 2, [-1, 1]]]),
+    ]
