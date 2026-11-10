@@ -362,7 +362,11 @@ def storeStmt (fc : FCtx) (w : W) (a : Addr) (v : String) : M String := do
   else fail s!"`{fc.fname}`: internal error: store of {w} to elements of {p.elem} bytes"
 
 def cmpOp : BinOp → String
-  | .eq => "==" | .ne => "!=" | .ult => "<" | .ule => "<=" | .ugt => ">" | _ => ">="
+  | .eq => "==" | .ne => "!=" | .ult | .slt => "<" | .ule | .sle => "<=" | .ugt | .sgt => ">"
+  | _ => ">="
+
+/-- The signed MSL type of the same width as `uint` / `ulong`. -/
+def sTyOf (t : String) : String := if t == "ulong" then "long" else "int"
 
 def binExpr (fc : FCtx) (op : BinOp) (w : W) (a b : Operand) : M String := do
   let t ← liftM (m := Except String) (bvTy fc.fname w)
@@ -374,6 +378,13 @@ def binExpr (fc : FCtx) (op : BinOp) (w : W) (a b : Operand) : M String := do
   | .sub => pure s!"{x} - {y}"
   | .mul => pure s!"{x} * {y}"
   | .mulhiU => pure s!"mulhi(({t}){x}, ({t}){y})"
+  -- signed (SPEC-v2 §2.3), through `int` / `long`: Flow guarantees `y ≠ 0`, not
+  -- `MIN / -1` and `amount < w`, so no MSL operation below overflows
+  | .mulhiS => pure s!"({t})mulhi(({sTyOf t}){x}, ({sTyOf t}){y})"
+  | .sdiv => pure s!"({t})(({sTyOf t}){x} / ({sTyOf t}){y})"
+  | .srem => pure s!"({t})(({sTyOf t}){x} % ({sTyOf t}){y})"
+  | .ashr => pure s!"({t})(({sTyOf t}){x} >> {y})"
+  | .slt | .sle | .sgt | .sge => pure s!"({sTyOf t}){x} {cmpOp op} ({sTyOf t}){y}"
   | .udiv => pure s!"{x} / {y}"
   | .urem => pure s!"{x} % {y}"
   | .and => pure s!"{x} & {y}"
@@ -452,6 +463,10 @@ partial def inst (fc : FCtx) (frames : List Frame) (ind : String) : Inst → M U
     else emit s!"{ind}l{d} = {e};"
   | .not d _ a => emit s!"{ind}l{d} = ~{opnd fc a};"
   | .zext d _ _ a => do emit s!"{ind}l{d} = ({← opTy fc (.local d)}){opnd fc a};"
+  | .sext d f t a => do
+    -- after `legalizeWasmC` the only sign extension is 32 → 64 bits
+    unless f == .w32 && t == .w64 do fail s!"`{fc.fname}`: sext from {f} to {t} survived legalization"
+    emit s!"{ind}l{d} = (ulong)(long)(int){opnd fc a};"
   | .trunc d _ t a => do
     let ty ← opTy fc (.local d)
     if t == .w32 || t == .w64 then emit s!"{ind}l{d} = ({ty}){opnd fc a};"
@@ -520,7 +535,7 @@ partial def inst (fc : FCtx) (frames : List Frame) (ind : String) : Inst → M U
       let gets := ds.zipIdx.map fun (d, i) => s!"l{d} = clv_rv.r{i};"
       emit (ind ++ "{ " ++ s!"{t} clv_rv = {call}; " ++ " ".intercalate gets ++ " }")
     if canTrap then emit s!"{ind}if (*clv_tf != 0u) {fc.retZero}"
-  | .trap _ => emit s!"{ind}\{ *clv_tf = 1u; {fc.retZero} }"
+  | .trap .. => emit s!"{ind}\{ *clv_tf = 1u; {fc.retZero} }"
   | .block l [.loop lp body] => do
     emit s!"{ind}for (;;) \{"
     insts fc (.merged l lp :: frames) (ind ++ "  ") body
@@ -557,7 +572,7 @@ def trapSet (m : Module) : Std.HashSet String := Id.run do
     for f in m.funcs do
       if s.contains f.name then continue
       if (flat f.body).any (fun
-          | .trap _ => true
+          | .trap .. => true
           | .call .direct _ c _ => s.contains c
           | _ => false) then
         s := s.insert f.name

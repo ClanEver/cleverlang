@@ -77,6 +77,8 @@ mutual
 partial def stmtsHaveGpu (ss : List Core.Stmt) : Bool := ss.any fun
   | .forChunks _ par _ _ body => par == .gpu || stmtsHaveGpu body
   | .forRange _ _ _ lo hi body => exprHasGpu lo || exprHasGpu hi || stmtsHaveGpu body
+  | .while _ c m body => exprHasGpu c || exprHasGpu m || stmtsHaveGpu body
+  | .brk _ => false
   | .let _ _ _ _ e | .assign _ _ e | .ret _ e | .expr _ e | .letTuple _ _ e => exprHasGpu e
 
 partial def exprHasGpu : Core.Expr → Bool
@@ -110,7 +112,7 @@ partial def usesDefs (is : List Inst) : List LocalId × List LocalId :=
   is.foldl (fun (r, w) i =>
     let (r', w') : List LocalId × List LocalId := match i with
       | .bin d _ _ a b => (opLocals a ++ opLocals b, [d])
-      | .not d _ a | .zext d _ _ a | .trunc d _ _ a => (opLocals a, [d])
+      | .not d _ a | .zext d _ _ a | .trunc d _ _ a | .sext d _ _ a => (opLocals a, [d])
       | .select d _ c a b => (opLocals c ++ opLocals a ++ opLocals b, [d])
       | .mov d s => (opLocals s, [d])
       | .alloca d _ _ | .dataAddr d _ => ([], [d])
@@ -131,7 +133,7 @@ partial def usesDefs (is : List Inst) : List LocalId × List LocalId :=
                       (opLocals c ++ r1 ++ r2, w1 ++ w2)
       | .brIf c _ => (opLocals c, [])
       | .ret vs => (vs.flatMap opLocals, [])
-      | .trap _ | .br _ => ([], [])
+      | .trap .. | .br _ => ([], [])
     (r ++ r', w ++ w')) ([], [])
 
 /-- Every instruction, nested bodies included. -/
@@ -298,7 +300,7 @@ def outline (m : Module) (loops : List Lower.GpuLoop) (f : Func) (g : Lower.GpuL
   for c in callees do
     if loops.any (·.func == c.name) then
       err s!"the body calls `{c.name}`, which contains a `par(gpu) for` (§10.2: no nested launch)"
-  let km : Module := { funcs := kf :: callees, imports := [], datas := m.datas }
+  let km : Module := { funcs := kf :: callees, imports := [], datas := m.datas, sites := m.sites }
   checkProfile g.pos km
   let name := s!"clever_metal_{sanitize f.name}_k{k}"
   let kernel : Kernel := {
