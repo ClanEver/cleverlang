@@ -853,6 +853,15 @@ partial def legInst (i : Inst) : LM Unit := do
     | .ptr _ => lfail "store of a pointer"
   | .memcpy d s n => emitL (.memcpy (← legAddr d) (← legAddr s) n)
   | .memset d b n => emitL (.memset (← legAddr d) b n)
+  | .prim [d] (.ct .ctBool) [a] =>
+    -- the value barrier (v1 §9.5): the wasm C dialect keeps it (clang accepts the empty
+    -- `asm` for wasm32); for the reference emitter it is the zero extension it means
+    let cv ← cond a
+    match ← repOf d with
+    | .one d' w =>
+      if c.keepMulhi then emitL (.prim [d'] (.ct .ctBool) [cv])
+      else emitL (.zext d' c.boolW w cv)
+    | _ => lfail "ctBool: result is not a single value"
   | .prim _ p _ => lfail (notInReference s!"primitive `{p.name}`")
   | .vload .. | .vstore .. => lfail (notInReference "Vec")
   | .assume cnd origin => emitL (.assume (← cond cnd) origin)

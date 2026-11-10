@@ -1,17 +1,551 @@
 import Clever.Core.Core
+import Std.Data.HashMap
 
 /-!
 # Clever.Core.Secrecy — secret-data checker (SPEC-v1 §9)
 
-Owner: Safety/Parallel. **Stub**: accepts every program unchanged. `Driver.frontend` runs
-`check` after Elab; the pass infers labels from `Param.labels`, `Func.retLabels`,
-`Func.bindLabels` and `FieldDef.labels`, enforces §9.2 and inserts the `ctBool` /
-`ctSelect` primitives (§9.5).
+Owner: Safety/Parallel. `Driver.frontend` runs `check` after Elab. Elab erased `Secret<..>`
+from every type and kept the declared labels beside it (`Param.labels`, `Func.retLabels`,
+`Func.bindLabels`, `FieldDef.labels`). This pass
+
+1. infers a label for every expression (two labels, `public ⊑ secret`; an array, slice or
+   tuple has one label per element type / component; a record's labels are those of its
+   declaration);
+2. rejects what §9.2 forbids, each message naming the rule:
+   *no secret control flow*, *no secret addresses*, *no secret traps*,
+   *no secret in `requires`*, *no leak by typing*;
+3. removes `declassify` (the identity) and gives the result the public label;
+4. rewrites the two places where a secret `Bool` turns into data (§9.5):
+   `select(c, a, b)` with a secret `c` becomes `ctSelect(ctBool(c), a, b)`, and
+   `c.toUN()` becomes `ctBool(c)` (truncated or extended to `UN`).
+   When `c` is a `val`, a by-value parameter or a tuple component, the barrier is a new
+   `val c$ct = ctBool(c)` at its definition, so a loop that selects on one condition pays
+   for one barrier.
+
+A `Bool` can reach data only through `select` or a cast (`if`, `when`, `&&`, `||` on a
+secret are rejected), so barriers at those two points cover hand-written masks too
+(`0u64 -% (x < y).toU64()`). The result of a secret comparison is **not** separately
+barriered: `ctBool` returns a `U64` that must stay wide to be opaque (`Clever/Prim/Ct.lean`),
+and a comparison result is consumed as a `Bool`.
+
+Inside `law` claims and `ensures` clauses nothing is rejected and no barrier is inserted (a
+claim is not executed); `declassify` is still removed. A `requires` clause is executed at
+every call, so it may not mention a secret at all.
+
+`&mut` borrows are invariant: the argument must have exactly the declared labels. A public
+buffer passed as `&mut Slice<Secret<U8>>` would receive secrets, and a secret one passed as
+`&mut Bytes` would be read as public.
+
+Not proven. What the checker guarantees is stated in §9.4 and tested (`tests/cases/sec_*`,
+`err_sec_*`, `tests/sec/run.sh`).
 -/
 
 namespace Clever.Core.Secrecy
 
-/-- Check the secrecy rules and return the program with the barriers inserted. -/
-def check (p : Program) : Except String Program := pure p
+open Clever (Pos)
+
+/-! ## Labels -/
+
+partial def anySecret : Labels → Bool
+  | .leaf s => s
+  | .elems e => anySecret e
+  | .tuple es => es.any anySecret
+
+/-- Give `l` the shape of `ty`: a leaf on an aggregate labels every element; a record's
+labels come from its declaration, so a record value itself is a public leaf. -/
+partial def norm (ty : Ty) (l : Labels) : Labels :=
+  match ty, l with
+  | .array e _, .elems x | .slice e, .elems x => .elems (norm e x)
+  | .array e _, .leaf s | .slice e, .leaf s => .elems (norm e (.leaf s))
+  | .tuple ts, .tuple ls =>
+    .tuple ((ts.zip (ls ++ List.replicate (ts.length - ls.length) Labels.pub)).map
+      fun (t, x) => norm t x)
+  | .tuple ts, .leaf s => .tuple (ts.map (norm · (.leaf s)))
+  | .record _, _ | .unit, _ => .leaf false
+  | _, l => .leaf (anySecret l)
+
+partial def join : Labels → Labels → Labels
+  | .leaf a, .leaf b => .leaf (a || b)
+  | .elems a, .elems b => .elems (join a b)
+  | .tuple as, .tuple bs => .tuple ((as.zip bs).map fun (a, b) => join a b)
+  | .leaf false, x | x, .leaf false => x
+  | a, b => .leaf (anySecret a || anySecret b)
+
+/-- `a ⊑ b`: a value labelled `a` may be used where `b` is declared. -/
+partial def le : Labels → Labels → Bool
+  | .leaf a, .leaf b => !a || b
+  | .elems a, .elems b => le a b
+  | .tuple as, .tuple bs => as.length == bs.length && (as.zip bs).all fun (a, b) => le a b
+  | a, _ => !anySecret a
+
+def elemOf : Labels → Labels
+  | .elems x => x
+  | l => l
+
+def sec (l : Labels) : Bool := anySecret l
+
+def displayName (n : String) : String := (n.splitOn "'").headD n
+
+/-- Name of the mask variable of a `Bool` binder. `$` cannot occur in a source name. -/
+def maskName (n : String) : String := n ++ "$ct"
+
+/-! ## The pass -/
+
+structure Ctx where
+  prog    : Program
+  fname   : String := ""
+  /-- Inside a claim (`law`, `ensures`) or a `requires` clause: reject nothing, insert no
+  barrier. -/
+  lenient : Bool := false
+  retTy   : Ty := .unit
+  retL    : Labels := .pub
+  /-- Declared labels of annotated bindings. -/
+  bind    : List (String × Labels) := []
+  /-- `none`: give every secret `Bool` binder a mask variable (first run, to learn which
+  are used). `some s`: only those in `s`. -/
+  hoist   : Option (List String) := none
+
+structure St where
+  env  : Std.HashMap String Labels := {}
+  /-- `Bool` binder ↦ its mask variable. -/
+  mask : Std.HashMap String String := {}
+  /-- Binders whose mask variable was read. -/
+  used : List String := []
+  /-- A secret scalar was evaluated (for `requires`). -/
+  sawSecret : Bool := false
+  pos  : Pos := {}
+  /-- Positions (of the enclosing statement or call) of the `declassify`s removed. -/
+  declass : List Pos := []
+  /-- Barriers (`ctBool`) and masked selects (`ctSelect`) inserted. -/
+  barriers : Nat := 0
+  ctSelects : Nat := 0
+
+abbrev M := ReaderT Ctx (StateT St (Except String))
+
+def fail {α : Type} (rule msg : String) : M α := do
+  throw ((← get).pos.errorAt s!"{rule}: {msg} (in `{(← read).fname}`)")
+
+/-- Reject unless in a claim. -/
+def reject (rule msg : String) : M Unit := do
+  unless (← read).lenient do fail rule msg
+
+def setPos (p : Pos) : M Unit := modify fun s => { s with pos := p }
+
+def labelOf (n : String) : M Labels := do pure (((← get).env[n]?).getD .pub)
+
+def bind (n : String) (ty : Ty) (l : Labels) : M Unit :=
+  modify fun s => { s with env := s.env.insert n (norm ty l) }
+
+def note (ty : Ty) (l : Labels) : M Unit := do
+  if sec l && !ty.isAggregate && !ty.isSlice && !ty.isTuple then
+    modify fun s => { s with sawSecret := true }
+
+def fieldLabels (r : String) (idx : Nat) (ty : Ty) : M Labels := do
+  match (← read).prog.findData? r with
+  | some d => pure (norm ty ((d.fields[idx]?.map (·.labels)).getD .pub))
+  | none => pure .pub
+
+/-- The `U64` mask of the secret `Bool` expression `c`: its mask variable if it has one,
+otherwise a barrier here. -/
+def maskExpr (c : Expr) : M Expr := do
+  match c with
+  | .prim _ (.ct .ctBool) _ => pure c
+  | .var _ n _ =>
+    match (← get).mask[n]? with
+    | some m =>
+      modify fun s => { s with used := if s.used.contains n then s.used else n :: s.used }
+      pure (.var .u64 m .own)
+    | none => barrier c
+  | _ => barrier c
+where
+  barrier (c : Expr) : M Expr := do
+    modify fun s => { s with barriers := s.barriers + 1 }
+    pure (.prim .u64 (.ct .ctBool) [c])
+
+/-- Should the binder `n` (a secret `Bool`) get a mask variable? If so, register it and
+return the statement that defines it. -/
+def hoistMask (n : String) : M (List Stmt) := do
+  if (← read).lenient then return []
+  let want := match (← read).hoist with
+    | none => true
+    | some s => s.contains n
+  if !want then return []
+  let m := maskName n
+  modify fun s => { s with mask := s.mask.insert n m, barriers := s.barriers + 1 }
+  pure [.let (← get).pos m .u64 false (.prim .u64 (.ct .ctBool) [.var .bool n .own])]
+
+private def opName : BinOp → String := BinOp.toString
+
+mutual
+
+partial def expr (e : Expr) : M (Expr × Labels) := do
+  let (e', l) ← exprCore e
+  note e.ty l
+  pure (e', l)
+
+partial def exprCore (e : Expr) : M (Expr × Labels) := do
+  match e with
+  | .lit .. | .boolLit .. | .unit .. | .const .. | .unreachable .. => pure (e, .pub)
+  | .var t n _ => pure (e, norm t (← labelOf n))
+  | .unary t op a =>
+    let (a', l) ← expr a
+    pure (.unary t op a', l)
+  | .binary t p op a b =>
+    setPos p
+    let (a', la) ← expr a
+    let (b', lb) ← expr b
+    setPos p
+    let l := join la lb
+    if sec l then
+      match op with
+      | .addChecked | .subChecked | .mulChecked =>
+        reject "no secret traps" s!"checked `{opName op}` with a secret operand; write `{opName op}%`"
+      | .udivChecked | .uremChecked | .udivNZ | .uremNZ =>
+        reject "no secret traps" s!"`{opName op}` with a secret operand (it traps on zero and its time depends on the operands)"
+      | .shlChecked | .lshrChecked | .shlInRange | .lshrInRange =>
+        if sec lb then
+          reject "no secret traps" s!"`{opName op}` by a secret amount"
+      | .and | .or =>
+        reject "no secret control flow" s!"`{opName op}` with a secret operand; write `{if op == .and then "&" else "|"}`, which evaluates both sides"
+      | _ => pure ()
+    pure (.binary t p op a' b', norm t l)
+  | .cast t k a =>
+    let (a', l) ← expr a
+    if k == .boolToUInt && sec l && !(← read).lenient then
+      -- (c) of §9.5: the bit leaves the barrier as a U64 and never becomes a `Bool` again
+      let m ← maskExpr a'
+      let r := match t with
+        | .uint .w64 => m
+        | .uint .w128 => .cast t .zext m
+        | _ => .cast t .trunc m
+      pure (r, norm t l)
+    else pure (.cast t k a', norm t l)
+  | .intrinsic t op args =>
+    let rs ← args.mapM expr
+    let l := rs.foldl (fun acc r => join acc (.leaf (sec r.2))) .pub
+    if (op == .rotl || op == .rotr) then
+      if let some r := rs[1]? then
+        if sec r.2 then reject "no secret traps" s!"`{op.name}` by a secret amount"
+    pure (.intrinsic t op (rs.map (·.1)), norm t l)
+  | .call t p callee args =>
+    setPos p
+    let some f := (← read).prog.findFunc? callee
+      | throw (p.errorAt s!"Secrecy: unknown function {callee}")
+    let mut out : List CallArg := []
+    for (a, q) in args.zip f.params do
+      let want := norm q.ty q.labels
+      let leak (got : Labels) : M Unit := do
+        setPos p
+        unless le got want do
+          reject "no leak by typing" s!"secret argument for the public parameter `{displayName q.name}` of `{callee}`"
+      match a with
+      | .val x =>
+        let (x', l) ← expr x
+        leak (norm q.ty l)
+        out := out ++ [.val x']
+      | .refTemp x =>
+        let (x', l) ← expr x
+        leak (norm q.ty l)
+        out := out ++ [.refTemp x']
+      | .ref pl =>
+        let (pl', l) ← place pl
+        leak (norm q.ty l)
+        out := out ++ [.ref pl']
+      | .refMut pl =>
+        let (pl', l) ← place pl
+        setPos p
+        let got := norm q.ty l
+        unless le got want do
+          reject "no leak by typing" s!"secret memory borrowed as the public `&mut` parameter `{displayName q.name}` of `{callee}`"
+        unless le want got do
+          reject "no leak by typing" s!"public memory borrowed as the `&mut` parameter `{displayName q.name}` of `{callee}`, which is declared secret: the callee could store secrets in it (declare the memory Secret<..>)"
+        out := out ++ [.refMut pl']
+    setPos p
+    pure (.call t p callee out, norm t f.retLabels)
+  | .field t recv r name idx =>
+    let (recv', _) ← expr recv
+    pure (.field t recv' r name idx, ← fieldLabels r idx t)
+  | .index t p arr idx chk =>
+    setPos p
+    let (arr', la) ← expr arr
+    let (idx', li) ← expr idx
+    setPos p
+    if sec li then reject "no secret addresses" "secret index"
+    pure (.index t p arr' idx' chk, norm t (elemOf la))
+  | .record t name fields =>
+    let mut out : List Expr := []
+    let mut k := 0
+    for fe in fields do
+      let (fe', l) ← expr fe
+      let want ← fieldLabels name k fe.ty
+      unless le (norm fe.ty l) want do
+        reject "no leak by typing" s!"secret value for a public field of `{name}` (field {k})"
+      out := out ++ [fe']
+      k := k + 1
+    pure (.record t name out, .pub)
+  | .arrayLit t es =>
+    let rs ← es.mapM expr
+    let l := rs.foldl (fun acc r => join acc r.2) .pub
+    pure (.arrayLit t (rs.map (·.1)), norm t (.elems l))
+  | .arrayRepeat t x n =>
+    let (x', l) ← expr x
+    pure (.arrayRepeat t x' n, norm t (.elems l))
+  | .ite t c a b =>
+    let (c', lc) ← expr c
+    if sec lc then
+      reject "no secret control flow" "secret condition of `if` / `when`; use `select(c, a, b)`"
+    let (a', la) ← expr a
+    let (b', lb) ← expr b
+    pure (.ite t c' a' b', norm t (join la lb))
+  | .block t ss r =>
+    let ss' ← stmts ss
+    let (r', l) ← expr r
+    pure (.block t ss' r', l)
+  | .prim t p args =>
+    let rs ← args.mapM expr
+    let args' := rs.map (·.1)
+    let all := rs.foldl (fun acc r => acc || sec r.2) false
+    match p, args', rs with
+    | .ct (.declassify _), [a], _ =>
+      unless (← read).lenient do
+        modify fun s => { s with declass := s.declass ++ [s.pos] }
+      pure (a, norm t .pub)
+    | .scalar (.select vt), [c, a, b], (_, lc) :: _ =>
+      if sec lc && !(← read).lenient then
+        modify fun s => { s with ctSelects := s.ctSelects + 1 }
+        pure (.prim t (.ct (.ctSelect vt)) [← maskExpr c, a, b], norm t (.leaf true))
+      else pure (.prim t p args', norm t (.leaf all))
+    | _, _, _ => pure (.prim t p args', norm t (.leaf all))
+  | .tuple t es =>
+    let rs ← es.mapM expr
+    pure (.tuple t (rs.map (·.1)), .tuple (rs.map (·.2)))
+  | .ofPlace t pl =>
+    let (pl', l) ← place pl
+    pure (.ofPlace t pl', norm t l)
+  | .sliceOp t p op places args chk =>
+    setPos p
+    let prs ← places.mapM place
+    let ars ← args.mapM expr
+    setPos p
+    let e' := Expr.sliceOp t p op (prs.map (·.1)) (ars.map (·.1)) chk
+    let pl (k : Nat) : Labels := elemOf ((prs[k]?.map (·.2)).getD .pub)
+    let al (k : Nat) : Labels := (ars[k]?.map (·.2)).getD .pub
+    match op with
+    | .len => pure (e', .pub)
+    | .load .. =>
+      if sec (al 0) then reject "no secret addresses" "secret load offset"
+      pure (e', norm t (pl 0))
+    | .store .. =>
+      if sec (al 0) then reject "no secret addresses" "secret store offset"
+      unless le (.leaf (sec (al 1))) (.leaf (sec (pl 0))) do
+        reject "no leak by typing" "secret value stored into public memory"
+      pure (e', .pub)
+    | .copyFrom =>
+      unless le (.leaf (sec (pl 1))) (.leaf (sec (pl 0))) do
+        reject "no leak by typing" "secret memory copied into public memory"
+      pure (e', .pub)
+    | .fill =>
+      unless le (.leaf (sec (al 0))) (.leaf (sec (pl 0))) do
+        reject "no leak by typing" "secret value stored into public memory"
+      pure (e', .pub)
+
+partial def place (p : Place) : M (Place × Labels) := do
+  match p with
+  | .var t n _ => pure (p, norm t (← labelOf n))
+  | .const .. => pure (p, .pub)
+  | .index t pos base idx chk =>
+    let (base', lb) ← place base
+    let (idx', li) ← expr idx
+    setPos pos
+    if sec li then reject "no secret addresses" "secret index"
+    pure (.index t pos base' idx' chk, norm t (elemOf lb))
+  | .field t base r name idx =>
+    let (base', _) ← place base
+    pure (.field t base' r name idx, ← fieldLabels r idx t)
+  | .sub t pos base off n chk =>
+    let (base', lb) ← place base
+    let (off', lo) ← expr off
+    let (n', ln) ← expr n
+    setPos pos
+    if sec lo || sec ln then reject "no secret addresses" "secret `sub` offset or length"
+    pure (.sub t pos base' off' n' chk, norm t lb)
+
+partial def stmts (ss : List Stmt) : M (List Stmt) := do
+  let mut out : List Stmt := []
+  for s in ss do out := out ++ (← stmt s)
+  pure out
+
+partial def stmt (s : Stmt) : M (List Stmt) := do
+  setPos s.pos
+  match s with
+  | .let p name ty mutable init =>
+    let (init', l) ← expr init
+    setPos p
+    let l := norm ty l
+    let l ← match (← read).bind.lookup name with
+      | some d =>
+        let d := norm ty d
+        unless le l d do
+          reject "no leak by typing" s!"secret value for `{displayName name}`, which is declared public; declare it Secret<..>"
+        pure d
+      | none => pure l
+    bind name ty l
+    let extra ← if !mutable && ty == .bool && sec l then hoistMask name else pure []
+    pure (.let p name ty mutable init' :: extra)
+  | .letTuple p names init =>
+    let (init', l) ← expr init
+    setPos p
+    let ls := match l with
+      | .tuple ls => ls
+      | l => names.map fun _ => l
+    let mut extra : List Stmt := []
+    for ((n?, t), l) in names.zip ls do
+      if let some n := n? then
+        bind n t l
+        if t == .bool && sec l then extra := extra ++ (← hoistMask n)
+    pure (.letTuple p names init' :: extra)
+  | .assign p pl v =>
+    let (pl', lp) ← place pl
+    let (v', lv) ← expr v
+    setPos p
+    unless le (norm pl.ty lv) lp do
+      let r := pl.root
+      let declared := ((← read).bind.lookup r).isSome
+      let isParam := match pl with
+        | .var _ _ m => m != .own
+        | _ => pl.rootMode != .own
+      if declared || isParam then
+        reject "no leak by typing" s!"secret value stored into `{displayName r}`, which is declared public"
+      else
+        reject "no leak by typing" s!"secret value assigned to `{displayName r}`, whose label was inferred public; annotate the variable as Secret<..>"
+    pure [.assign p pl' v']
+  | .forRange p var w lo hi body =>
+    let (lo', ll) ← expr lo
+    let (hi', lh) ← expr hi
+    setPos p
+    if sec ll || sec lh then reject "no secret control flow" "secret `for` bound"
+    bind var (.uint w) .pub
+    pure [.forRange p var w lo' hi' (← stmts body)]
+  | .ret p v =>
+    let (v', l) ← expr v
+    setPos p
+    let c ← read
+    unless le (norm c.retTy l) c.retL do
+      reject "no leak by typing" s!"secret value returned from `{c.fname}`, whose result is public; declare the result Secret<..> or use `declassify`"
+    pure [.ret p v']
+  | .expr p e =>
+    let (e', _) ← expr e
+    pure [.expr p e']
+  | .forChunks p par idx srcs body =>
+    let mut srcs' : List ChunkBind := []
+    for c in srcs do
+      match c with
+      | .mk name src elem n mode =>
+        let (src', l) ← match n, src with
+          -- the run-time chunk size of `par for (i, c in X.chunks(n))` (see `ParOutline`)
+          | 0, .sub t sp base off size chk => do
+            let (base', lb) ← place base
+            let (size', ls) ← expr size
+            setPos p
+            if sec ls then reject "no secret control flow" "secret `chunks` size"
+            pure (Place.sub t sp base' off size' chk, lb)
+          | _, _ => place src
+        bind name (if n == 0 then .slice elem else .array elem n) (.elems (elemOf l))
+        srcs' := srcs' ++ [.mk name src' elem n mode]
+    bind idx .u64 .pub
+    pure [.forChunks p par idx srcs' (← stmts body)]
+
+end
+
+/-- What the pass did to one function (for `clever secrets` and the trust report, §12). -/
+structure FuncReport where
+  name : String
+  /-- Parameters with a secret label, and whether the result has one. -/
+  secretParams : List String := []
+  secretResult : Bool := false
+  /-- Every `declassify`, by the position of its statement or call. Each one is an
+  assumption: nothing checks that the value may be public. -/
+  declassify : List Pos := []
+  barriers : Nat := 0
+  ctSelects : Nat := 0
+  deriving Repr, Inhabited
+
+/-- Run the pass over one function body. Returns the new function, the `Bool` binders
+whose mask variable was read, and the report. -/
+def runFunc (prog : Program) (f : Func) (hoist : Option (List String)) :
+    Except String (Func × List String × FuncReport) := do
+  let ctx : Ctx := { prog, fname := f.name, retTy := f.ret, retL := norm f.ret f.retLabels,
+                     bind := f.bindLabels, hoist }
+  let act : M Func := do
+    setPos f.pos
+    for q in f.params do bind q.name q.ty q.labels
+    -- a `requires` clause runs at every call: it may not mention a secret (§9.2)
+    let mut reqs : List Requires := []
+    for r in f.requires do
+      setPos r.pos
+      modify fun s => { s with sawSecret := false }
+      let (c, _) ← withReader (fun c => { c with lenient := true }) (expr r.clause)
+      if (← get).sawSecret then
+        setPos r.pos
+        fail "no secret in `requires`" s!"the clause `{r.text}` mentions a secret value"
+      reqs := reqs ++ [{ r with clause := c }]
+    -- claims: labels are inferred, nothing is rejected, no barrier is inserted
+    let mut enss : List Ensures := []
+    for e in f.ensures do
+      let saved := (← get).env
+      let (c, _) ← withReader (fun c => { c with lenient := true }) (expr e.claim)
+      modify fun s => { s with env := saved }
+      enss := enss ++ [{ e with claim := c }]
+    let body ← match f.body with
+      | none => pure none
+      | some b =>
+        setPos f.pos
+        -- barriers of secret by-value `Bool` parameters go at function entry
+        let mut entry : List Stmt := []
+        for q in f.params do
+          if q.mode == .own && q.ty == .bool && sec (norm q.ty q.labels) then
+            entry := entry ++ (← hoistMask q.name)
+        let (b', l) ← expr b
+        setPos f.pos
+        unless le (norm f.ret l) (norm f.ret f.retLabels) do
+          reject "no leak by typing" s!"secret value returned from `{f.name}`, whose result is public; declare the result Secret<..> or use `declassify`"
+        let b' := if entry.isEmpty then b' else match b' with
+          | .block t ss r => .block t (entry ++ ss) r
+          | e => .block e.ty entry e
+        pure (some b')
+    pure { f with body, requires := reqs, ensures := enss }
+  let (f', st) ← (act.run ctx).run {}
+  let rep : FuncReport := {
+    name := f.name
+    secretParams := (f.params.filter fun q => sec (norm q.ty q.labels)).map (displayName ·.name)
+    secretResult := sec (norm f.ret f.retLabels)
+    declassify := st.declass, barriers := st.barriers, ctSelects := st.ctSelects }
+  pure (f', st.used, rep)
+
+def checkFunc (prog : Program) (f : Func) : Except String (Func × FuncReport) := do
+  -- first run: every secret `Bool` binder gets a mask variable; keep those that are read
+  let (_, used, _) ← runFunc prog f none
+  let (f', _, rep) ← runFunc prog f (some used)
+  pure (f', rep)
+
+def checkLaw (prog : Program) (l : Law) : Except String Law := do
+  let ctx : Ctx := { prog, fname := l.name, lenient := true }
+  let act : M Law := do
+    for q in l.params do bind q.name q.ty q.labels
+    let (c, _) ← expr l.claim
+    pure { l with claim := c }
+  let (l', _) ← (act.run ctx).run {}
+  pure l'
+
+/-- Check the secrecy rules and return the program with `declassify` removed and the
+barriers inserted, and what was done per function. A program without any `Secret<..>` and
+without `declassify` comes back unchanged. -/
+def checkWithReport (p : Program) : Except String (Program × List FuncReport) := do
+  let rs ← p.funcs.mapM (checkFunc p)
+  let laws ← p.laws.mapM (checkLaw p)
+  pure ({ p with funcs := rs.map (·.1), laws }, rs.map (·.2))
+
+def check (p : Program) : Except String Program := do
+  pure (← checkWithReport p).1
 
 end Clever.Core.Secrecy

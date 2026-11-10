@@ -1943,9 +1943,10 @@ partial def elabLet (p : Pos) (n : String) (tyE : Option Syntax.TypeExpr) (init 
   let init' ← elabExpr init (tl?.map (·.1))
   checkTyUse p use init'.ty
   let l ← bindLocal p n init'.ty (if mutable then .var else .val)
+  -- every annotated binding is recorded, a public one too: `val x: U8 = secret` is an error
+  -- of the secrecy checker, which must tell it from an unannotated binding (§9.2)
   if let some (_, labels) := tl? then
-    if labels != .pub then
-      modifyF fun f => { f with bindLabels := f.bindLabels ++ [(l.uname, labels)] }
+    modifyF fun f => { f with bindLabels := f.bindLabels ++ [(l.uname, labels)] }
   if !mutable then setRangeOf l.uname init'
   pure [.let p l.uname init'.ty mutable init']
 
