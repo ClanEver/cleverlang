@@ -1,0 +1,40 @@
+// Fixtures for `clever equiv` (SPEC-v1 §11.3, §11.6).
+
+const P: U64 = 0xFFFF_FFFF_0000_0001
+const EPSILON: U64 = 0xFFFF_FFFF
+
+fun canon(x: U64): U64 = if (x >= P) { x - P } else { x }
+
+// canon rewritten: the other branch first, a wrapping subtraction (proven equal)
+fun canonRewritten(x: U64): U64 = if (x < P) { x } else { x -% P }
+
+// canon without a branch: a mask from the comparison (proven equal, needs bit reasoning)
+fun canonMasked(x: U64): U64 {
+  val m = 0u64 -% (x >= P).toU64()
+  x -% (m & P)
+}
+
+fun add(a: U64, b: U64): U64 {
+  val s = a +% b
+  if (s < a) { s + EPSILON } else { canon(s) }
+}
+
+// not the same function: the result is not canonical (random inputs find it)
+fun addRaw(a: U64, b: U64): U64 {
+  val s = a +% b
+  val t = s +% ((s < a).toU64() *% EPSILON)
+  t +% ((t < s).toU64() *% EPSILON)
+}
+
+fun twice(x: U64): U64 = x +% x
+
+// differs from `twice` on exactly one input, which no generated input hits: only the
+// SAT solver behind bv_decide finds it, and the interpreter confirms it
+fun twiceBut(x: U64): U64 = if (x *% 3 == 5) { 0 } else { x << 1 }
+
+fun other(x: U32): U64 = x.toU64()
+
+fun triple(x: U64): U64 = x *% 3
+
+// equal, but only a SAT proof shows it here: reported as native (Lean compiler trusted)
+fun tripleShift(x: U64): U64 = (x << 1) +% x

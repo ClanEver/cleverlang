@@ -153,7 +153,37 @@ def section_mutate():
           out[-300:])
 
 
-SECTIONS = {"test": section_test, "mutate": section_mutate}
+def section_equiv():
+    print("== clever equiv")
+    fx = f"{CASES}/equiv.clv"
+
+    def equiv(src, f, g, *extra, timeout="30"):
+        return sh([CLEVER, "equiv", src, f, g, "--timeout", timeout, *extra])
+
+    code, out, _ = equiv(fx, "canon", "canonRewritten")
+    check("canon against a rewritten canon is proven", code == 0 and out.startswith("proven by "), out)
+    check("a kernel-only proof is not reported as native", "native" not in out, out)
+    code, out, _ = equiv(fx, "canon", "canonMasked")
+    check("canon against a branch-free canon is proven", code == 0 and out.startswith("proven by "), out)
+    code, out, _ = equiv(fx, "triple", "tripleShift")
+    check("a bv_decide proof is reported as native",
+          code == 0 and "(native: the Lean compiler is trusted)" in out, out)
+    code, out, _ = equiv(fx, "add", "addRaw")
+    check("add against addRaw: counterexample", code == 4 and "counterexample: add and addRaw differ" in out, out)
+    code, out, _ = equiv(fx, "twice", "twiceBut")
+    check("a difference only the SAT solver finds is confirmed in the interpreter",
+          code == 4 and "x = 6148914691236517207" in out, out)
+    code, _, err = equiv(fx, "canon", "other")
+    check("different signatures are a usage error", code == 2 and "different signatures" in err, err)
+    a = equiv(fx, "add", "addRaw", "--seed", "7")
+    b = equiv(fx, "add", "addRaw", "--seed", "7")
+    check("seeds are reproducible", a == b)
+    for f, g in (("perm_chain_out", "perm_chain_out_fast"), ("perm_chain_xor", "perm_chain_xor_fast")):
+        code, out, _ = equiv("examples/poseidon2.clv", f, g, "--n", "200", timeout="20")
+        check(f"Poseidon2 {f} against {g}: unknown", code == 6 and out.startswith("unknown: "), out)
+
+
+SECTIONS = {"test": section_test, "mutate": section_mutate, "equiv": section_equiv}
 
 
 def main():
