@@ -1,0 +1,1 @@
+3:18: module `M` uses its own instance `A`; a module cannot use itself (cycle)

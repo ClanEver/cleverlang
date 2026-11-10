@@ -1,0 +1,7 @@
+// SPEC-v2 §3.1: an instance argument is a constant expression; `two` is not a `const fun`.
+module M(K: U64) {
+  fun f(): U64 = K
+}
+fun two(): U64 = 2
+instance A = M(two())
+export fun g(): U64 = A.f()

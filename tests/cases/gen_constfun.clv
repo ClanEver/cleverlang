@@ -1,0 +1,55 @@
+// SPEC-v2 §3: constants and an instance argument computed by `const fun`s at compile time
+// (by the reference interpreter), and the same `const fun`s called at run time.
+
+// -m0^-1 mod 2^64 for odd m0: Newton's iteration for the inverse, then negate.
+const fun negInv64(m0: U64): U64 {
+  var x = 1u64
+  for (i in 0u32 until 6) { x = x *% (2 -% m0 *% x) }
+  0 -% x
+}
+
+// 2^k mod m by doubling (m = 0 traps: division by zero).
+const fun pow2Mod(k: U32, m: U64): U64 {
+  var x = 1 % m
+  for (i in 0u32 until k) {
+    val (y, c) = addCarry(x, x, false)
+    x = if (c || y >= m) { y -% m } else { y }
+  }
+  x
+}
+
+const fun limbs(x: U128): Array<U64, 2> = [x.truncU64(), (x >> 64).truncU64()]
+
+// Montgomery arithmetic mod an odd M, R = 2^64; R2 = R^2 mod M.
+module Mont(M: U64, R2: U64) {
+  const NINV: U64 = negInv64(M)
+  const ONE: U64 = pow2Mod(64, M)
+
+  // t / R mod M, canonical, for t < M R
+  fun redc(t: U128): U64 {
+    val lo = t.truncU64()
+    val hi = (t >> 64).truncU64()
+    val m = lo *% NINV
+    val mm = mulWide(m, M)
+    val (_, c) = addCarry(lo, mm.truncU64(), false)
+    val (s, c2) = addCarry(hi, (mm >> 64).truncU64(), c)
+    val (d, b) = subBorrow(s, M, false)
+    if (c2 || !b) { d } else { s }
+  }
+
+  fun mul(a: U64, b: U64): U64 = redc(mulWide(a, b))
+  fun toMont(a: U64): U64 = redc(mulWide(a, R2))
+  fun fromMont(a: U64): U64 = redc(a.toU128())
+}
+
+instance P = Mont(0xFFFFFFFF00000001, pow2Mod(128, 0xFFFFFFFF00000001))
+instance Q = Mont(1000000007, pow2Mod(128, 1000000007))
+
+const BIG: Array<U64, 2> = limbs(0x0123456789ABCDEFFEDCBA9876543210u128)
+
+export fun pmul(a: U64, b: U64): U64 = P.fromMont(P.mul(P.toMont(a), P.toMont(b)))
+export fun qmul(a: U64, b: U64): U64 = Q.fromMont(Q.mul(Q.toMont(a), Q.toMont(b)))
+export fun consts(): Array<U64, 8> =
+  [P.NINV, P.ONE, P.R2, Q.NINV, Q.ONE, Q.R2, BIG[0], BIG[1]]
+export fun runtimePow(k: U32, m: U64): U64 = pow2Mod(k, m)
+export fun runtimeInv(m: U64): U64 = negInv64(m)

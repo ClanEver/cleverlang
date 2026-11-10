@@ -1,0 +1,126 @@
+"""Expected outputs of the `generics` cases of SPEC-v2 §3 (`tests/cases/gen_*`): modules
+instantiated with different constants, and constants computed by `const fun`s at compile
+time. Loaded by tools/gen_case_expects.py, which calls `register`.
+
+Each instance is modelled as the module's functions applied to that instance's parameters,
+operation by operation in Clever's evaluation order, raising `Trap` where the program traps.
+Constants that the compiler computes with a `const fun` are computed here from their
+mathematical definition (Python's `pow`), not by running the `const fun`. Nothing here is
+derived from `clever run`.
+"""
+
+M64 = 2**64 - 1
+PRE = "precondition failed"
+
+
+def register(m):
+    Trap = m.Trap
+    add, mul, wadd, wsub, wmul = m.add, m.mul, m.wadd, m.wsub, m.wmul
+    idx, CASE = m.idx, m.CASE
+
+    def rem(a, b):
+        if b == 0:
+            raise Trap(m.DIV0)
+        return a % b
+
+    # ------------------------------------------------------------- gen_instances
+    SMALL = (7, 3, [1, 2, 3])
+    BIG = (1000003, 5, [5, 6, M64])
+
+    def add_mod(inst, a, b):
+        mod = inst[0]
+        if not (a < mod and b < mod):
+            raise Trap(PRE)
+        s = add(64, a, b)
+        return s - mod if s >= mod else s
+
+    def dot(inst, xs):
+        mod, n, w = inst
+        acc = 0
+        for i in range(n):
+            acc = add_mod(inst, acc, rem(wmul(64, idx(xs, i), idx(w, i % 3)), mod))
+        return acc
+
+    def last(inst, xs):
+        return idx(xs, inst[1] - 1)
+
+    def mix(inst, a, b):
+        return (a ^ b) & (inst[0] | inst[2][0])
+
+    CASE["gen_instances"] = [
+        ("addSmall", lambda a, b: add_mod(SMALL, a, b),
+         [[0, 0], [3, 3], [6, 6], [6, 1], [7, 0], [0, 7], [M64, 1]]),
+        ("addBig", lambda a, b: add_mod(BIG, a, b),
+         [[6, 6], [1000002, 1000002], [1000002, 1], [1000003, 0], [500000, 500003]]),
+        ("dotSmall", lambda xs: dot(SMALL, xs),
+         [[[1, 2, 3]], [[6, 6, 6]], [[M64, M64, M64]], [[0, 0, 0]]]),
+        ("dotBig", lambda xs: dot(BIG, xs),
+         [[[1, 2, 3, 4, 5]], [[M64, M64, M64, M64, M64]], [[10**9, 7, 2**63, 0, 1]]]),
+        ("lasts", lambda a, b: wadd(64, last(SMALL, a), last(BIG, b)),
+         [[[1, 2, 3], [4, 5, 6, 7, 8]], [[0, 0, M64], [0, 0, 0, 0, 1]]]),
+        ("mixes", lambda a, b: wadd(64, mix(SMALL, a, b), mix(BIG, a, b)),
+         [[0, 0], [M64, 0], [0x123456789, 0xFEDCBA987], [M64, M64]]),
+        ("params", lambda: [7, 1000003, M64, 4], [[]]),
+    ]
+
+    # ------------------------------------------------------------- gen_constfun
+    PM = 0xFFFFFFFF00000001
+    QM = 1000000007
+
+    def mont(mod):
+        """(NINV, ONE, R2) of `module Mont` for modulus `mod`, from their definitions."""
+        return [(-pow(mod, -1, 2**64)) % 2**64, 2**64 % mod, 2**128 % mod]
+
+    def pow2_mod(k, mod):
+        x = rem(1, mod)
+        for _ in range(k):
+            y = x + x
+            x = (y - mod) % 2**64 if y > M64 or y >= mod else y
+        return x
+
+    def neg_inv64(m0):
+        x = 1
+        for _ in range(6):
+            x = wmul(64, x, wsub(64, 2, wmul(64, m0, x)))
+        return wsub(64, 0, x)
+
+    big = 0x0123456789ABCDEFFEDCBA9876543210
+    CASE["gen_constfun"] = [
+        # the Montgomery product of the Montgomery forms, converted back: a b mod M
+        ("pmul", lambda a, b: a * b % PM,
+         [[0, 0], [1, 1], [2, 3], [PM - 1, PM - 1], [PM, 5], [M64, M64],
+          [M64, 12345678901234567]]),
+        ("qmul", lambda a, b: a * b % QM,
+         [[2, 3], [QM - 1, QM - 1], [M64, M64], [123456789, 987654321]]),
+        ("consts", lambda: mont(PM) + mont(QM) + [big % 2**64, big >> 64], [[]]),
+        ("runtimePow", pow2_mod,
+         [[0, 7], [3, 7], [64, 1000000007], [128, PM], [200, M64], [5, 1], [5, 0]]),
+        ("runtimeInv", neg_inv64, [[1], [PM], [QM], [M64], [2]]),
+    ]
+    # the compile-time constants agree with the run-time `const fun`s
+    assert [pow2_mod(64, PM), pow2_mod(128, PM), neg_inv64(PM)] == \
+        [mont(PM)[1], mont(PM)[2], mont(PM)[0]]
+
+    # ------------------------------------------------------------- gen_nested
+    def fadd(mod, a, b):
+        return rem(add(64, rem(a, mod), rem(b, mod)), mod)
+
+    def fmul(mod, a, b):
+        return rem(mul(128, rem(a, mod), rem(b, mod)), mod)
+
+    def ev(n, c, x):
+        acc = 0
+        for i in range(n):
+            acc = fadd(97, fmul(97, acc, x), idx(c, n - 1 - i))
+        return acc
+
+    CASE["gen_nested"] = [
+        ("ev3", lambda c, x: ev(3, c, x), [[[1, 2, 3], 10], [[96, 96, 96], 96], [[M64, 0, 1], 5]]),
+        ("ev4", lambda c, x: ev(4, c, x), [[[1, 2, 3, 4], 10], [[0, 0, 0, 1], M64]]),
+        ("swapped", lambda c, x: ev(3, c, x), [[[5, 6, 7], 2], [[0, 0, 0], 0]]),
+        ("f17", lambda a, b: wadd(64, fadd(17, a, b), (fmul(17, a, b) << 8) % 2**64),
+         [[3, 5], [16, 16], [M64, M64]]),
+        ("ones", lambda: wadd(64, wadd(64, 1, 1), ev(4, [1, 1, 1, 1], 2)), [[]]),
+        ("twice", lambda n: mul(64, n, 2), [[21], [2**63 - 1], [2**63]]),
+        ("local", lambda x: wadd(64, 3, x), [[1], [M64]]),
+    ]

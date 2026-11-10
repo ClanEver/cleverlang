@@ -1,0 +1,1 @@
+6:16: function calls are not allowed in constant initializers, except of a `const fun` (call to `two`) (in instance A)

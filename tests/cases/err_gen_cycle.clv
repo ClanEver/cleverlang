@@ -1,0 +1,4 @@
+// SPEC-v2 §3.2: a constant whose compile-time evaluation needs itself is a cycle.
+const fun next(): U64 = C + 1
+const C: U64 = next()
+export fun h(): U64 = C

@@ -1,0 +1,3 @@
+// SPEC-v2 §3.1: the parameters of a `const fun` are by value.
+const fun first(a: &Array<U64, 2>): U64 = a[0]
+export fun h(): U64 = 0

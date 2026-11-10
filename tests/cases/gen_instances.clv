@@ -1,0 +1,39 @@
+// SPEC-v2 §3: one module, two instances with different constants and array sizes; a law
+// proven in both instances; a `requires` that mentions a module parameter.
+
+module Acc(M: U64, N: U32, W: Array<U64, 3>) {
+  const LAST: U32 = N - 1
+
+  // a + b mod M, for a, b below M
+  fun addMod(a: U64, b: U64): U64
+    requires a < M && b < M
+  {
+    val s = a + b
+    if (s >= M) { s - M } else { s }
+  }
+
+  // sum of xs[i] * W[i % 3] mod M
+  fun dot(xs: Array<U64, N>): U64 {
+    var acc = 0u64
+    for (i in 0u32 until N) { acc = addMod(acc, (xs[i] *% W[i % 3]) % M) }
+    acc
+  }
+
+  fun last(xs: Array<U64, N>): U64 = xs[LAST]
+
+  fun mix(a: U64, b: U64): U64 = (a ^ b) & (M | W[0])
+
+  law mix_comm(a: U64, b: U64): mix(a, b) == mix(b, a)
+    proof by intro a b; simp only [mix]; bv_decide
+}
+
+instance Small = Acc(7, 3, [1, 2, 3])
+instance Big = Acc(1000003, 5, [5, 6, 0xFFFFFFFFFFFFFFFF])
+
+export fun addSmall(a: U64, b: U64): U64 = Small.addMod(a, b)
+export fun addBig(a: U64, b: U64): U64 = Big.addMod(a, b)
+export fun dotSmall(xs: Array<U64, 3>): U64 = Small.dot(xs)
+export fun dotBig(xs: Array<U64, 5>): U64 = Big.dot(xs)
+export fun lasts(a: Array<U64, 3>, b: Array<U64, 5>): U64 = Small.last(a) +% Big.last(b)
+export fun mixes(a: U64, b: U64): U64 = Small.mix(a, b) +% Big.mix(a, b)
+export fun params(): Array<U64, 4> = [Small.M, Big.M, Big.W[2], Big.LAST.toU64()]

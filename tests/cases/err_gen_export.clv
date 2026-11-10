@@ -1,0 +1,4 @@
+// SPEC-v2 §3.1: exports are written at top level, not inside a module.
+module M(K: U64) {
+  export fun f(): U64 = K
+}

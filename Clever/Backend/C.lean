@@ -127,10 +127,13 @@ def tyTag : VTy → String
 
 /-- Keep `[A-Za-z0-9_]`, map everything else to `_`. -/
 def sanitize (s : String) : String :=
-  String.ofList (s.toList.map fun c => if c.isAlphanum || c == '_' then c else '_')
+  -- `X.d`, a member of instance `X`, becomes `X__d` (SPEC-v2 §3.3)
+  String.ofList (s.toList.flatMap fun c =>
+    if c.isAlphanum || c == '_' then [c] else if c == '.' then ['_', '_'] else ['_'])
 
 /-- Text safe inside a C block comment. -/
-def commentSafe (s : String) : String := sanitize s
+def commentSafe (s : String) : String :=
+  String.ofList (s.toList.map fun c => if c.isAlphanum || c == '_' then c else '_')
 
 def hexNat (n : Nat) : String := "0x" ++ String.ofList (Nat.toDigits 16 n)
 

@@ -1,0 +1,46 @@
+// SPEC-v2 §3: a module that uses another module's instance, a record of an instance used
+// as a type outside it (`P3.Pt`), constant arrays sized by a parameter, and locals that
+// shadow members.
+
+module Field(M: U64) {
+  fun add(a: U64, b: U64): U64 = (a % M + b % M) % M
+  fun mul(a: U64, b: U64): U64 = ((a % M).toU128() * (b % M).toU128() % M.toU128()).truncU64()
+}
+
+instance F17 = Field(17)
+instance F97 = Field(97)
+
+module Poly(N: U32) {
+  data Pt(val x: U64, val y: U64)
+  const ONES: Array<U64, N> = [1; N]
+
+  // Horner's rule over F97: c[0] + c[1] x + ... + c[N-1] x^(N-1)
+  fun eval(c: Array<U64, N>, x: U64): U64 {
+    var acc = 0u64
+    for (i in 0u32 until N) { acc = F97.add(F97.mul(acc, x), c[N - 1 - i]) }
+    acc
+  }
+
+  fun point(c: Array<U64, N>, x: U64): Pt = Pt(x, eval(c, x))
+
+  // the parameter `N` shadows the module parameter `N`
+  fun twice(N: U64): U64 = N * 2
+
+  fun onesAt(x: U64): U64 {
+    val eval = 3u64   // a local named like a member
+    eval +% x
+  }
+}
+
+instance P3 = Poly(3)
+instance P4 = Poly(4)
+
+fun swap(p: P3.Pt): P3.Pt = P3.Pt(p.y, p.x)
+
+export fun ev3(c: Array<U64, 3>, x: U64): U64 = P3.eval(c, x)
+export fun ev4(c: Array<U64, 4>, x: U64): U64 = P4.eval(c, x)
+export fun swapped(c: Array<U64, 3>, x: U64): U64 = swap(P3.point(c, x)).x
+export fun f17(a: U64, b: U64): U64 = F17.add(a, b) +% (F17.mul(a, b) << 8)
+export fun ones(): U64 = P3.ONES[2] +% P4.ONES[3] +% P4.eval(P4.ONES, 2)
+export fun twice(n: U64): U64 = P3.twice(n)
+export fun local(x: U64): U64 = P4.onesAt(x)

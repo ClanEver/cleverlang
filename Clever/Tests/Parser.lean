@@ -100,14 +100,15 @@ def showMode : BorrowKind → String
 def showParams (ps : List Param) : String :=
   ", ".intercalate (ps.map fun p => s!"{p.name}: {showMode p.mode}{showTy p.ty}")
 
-def showDecl : Decl → String
+partial def showDecl : Decl → String
   | .const d => s!"(const {d.name}: {showTy d.ty} {showExpr d.value})"
   | .data d =>
     let fs := d.fields.map fun f =>
       s!"{if f.mutable then "var" else "val"} {f.name}: {showTy f.ty}"
     s!"(data {d.name}({", ".intercalate fs}))"
   | .func d =>
-    let mods := (if d.isExport then "export " else "") ++ (if d.isExtern then "extern " else "")
+    let mods := (if d.isExport then "export " else "") ++ (if d.isExtern then "extern " else "") ++
+      (if d.isConst then "const " else "")
     let ret := match d.ret with | some t => s!": {showTy t}" | none => ""
     let body := match d.body with
       | .expr e => s!" = {showExpr e}"
@@ -117,6 +118,8 @@ def showDecl : Decl → String
   | .law d =>
     let pr := match d.proof with | some p => s!" proof[{p}]" | none => ""
     s!"(law {d.name}({showParams d.params}): {showExpr d.claim}{pr})"
+  | .module _ n ps ds => s!"(module {n}({showParams ps}) {"{"}{"; ".intercalate (ds.map showDecl)}})"
+  | .inst d => s!"(instance {d.name} = {d.module}({", ".intercalate (d.args.map showExpr)}))"
 
 /-! ## Helpers -/
 
@@ -413,6 +416,12 @@ def firstDecl (src : String) : Option Decl :=
 
 #guard prog "const P: U64 = 0xFFFF_FFFF_0000_0001u64" == "(const P: U64 18446744069414584321:u64)"
 #guard prog "const RC: Array<U64, 3> = [\n  1,\n  2,\n  3,\n]" == "(const RC: Array<U64, 3> [1, 2, 3])"
+
+-- v2 §3: `module`, `instance`, `const fun`, dotted type names and array lengths
+#guard prog "module F(M: U64) {\n  const H: U64 = M\n  fun f(x: F2.R): Array<U64, F2.N> = x\n}\ninstance Fp = F(7)\nconst fun g(x: U64): U64 = x" ==
+  "(module F(M: U64) {(const H: U64 M); (fun f(x: F2.R): Array<U64, F2.N> = x)})\n(instance Fp = F(7))\n(const fun g(x: U64): U64 = x)"
+#guard prog "module F(M: U64) {\n  export fun f(): U64 = M\n}" ==
+  "ERR 2:3: `export` is not allowed inside a module: write the export at top level and call `X.f`"
 #guard prog "data Pt(val x: U64, val y: U64)" == "(data Pt(val x: U64, val y: U64))"
 #guard prog "data S(\n  val a: Array<U64, 12>,\n  val b: Bool,\n)" ==
   "(data S(val a: Array<U64, 12>, val b: Bool))"
@@ -529,7 +538,7 @@ def funBodyStmts (src : String) : List Stmt :=
 #guard perr "extern fun g() = 1" == "1:16: `extern fun g` cannot have a body"
 #guard perr "export extern fun g()" == "1:8: expected `fun` after `export`, got `extern`"
 #guard perr "val x = 1" == "1:1: top-level `val`/`var` is not supported; use `const NAME: T = value`"
-#guard perr "x = 1" == "1:1: expected a declaration (`const`, `data`, `fun`, `export fun`, `extern fun` or `law`), got identifier `x`"
+#guard perr "x = 1" == "1:1: expected a declaration (`const`, `data`, `fun`, `export fun`, `extern fun`, `law`, `module` or `instance`), got identifier `x`"
 #guard perr "const N = 1" == "1:9: expected `:` and a type after `const N` (constants need a type), got `=`"
 #guard perr "const N: U64" == "1:13: expected `=` and a value for `const N`, got end of file"
 #guard perr "data P(x: U64)" == "1:8: expected `val` before record field `x` (write `val x: T`)"

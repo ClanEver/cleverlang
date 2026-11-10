@@ -1,0 +1,8 @@
+// SPEC-v2 §3.2: each constant gets 10^8 Flow instructions of compile-time evaluation.
+const fun spin(): U64 {
+  var x = 0u64
+  for (i in 0u64 until 0xFFFFFFFFFFFF) { x = x +% i }
+  x
+}
+const C: U64 = spin()
+export fun h(): U64 = C

@@ -627,6 +627,10 @@ structure Program where
   datas  : List DataDef := []
   funcs  : List Func := []
   laws   : List Law := []
+  /-- Constants computed at compile time by a `const fun` (v2 §3.2), each with the function
+  `C$ct` whose body is its initializer; the Lean model checks them (`#guard`). Not part of
+  the compiled program. -/
+  ctFuncs : List (String × Func) := []
   deriving Repr, BEq, Inhabited
 
 namespace Program

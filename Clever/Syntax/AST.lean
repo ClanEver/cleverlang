@@ -272,6 +272,8 @@ structure FunDecl where
   /-- `@hw("name")`: a hardware intrinsic's reference implementation (v1 §8). Only the
   compiler's prelude `Clever/Prelude/hw.clv` may carry it (`Driver.parse`). -/
   hw       : Option String := none
+  /-- `const fun` (v2 §3.1): may also be evaluated at compile time. -/
+  isConst  : Bool := false
   deriving Repr, BEq, Inhabited
 
 /-- `law name(params): claim  proof by <tactics>`. `claim` must elaborate to `Bool`.
@@ -300,19 +302,35 @@ structure DataDecl where
   fields : List FieldDecl
   deriving Repr, BEq, Inhabited
 
-/-- A top-level declaration. -/
+/-- `instance X = Name(e1, ..., ek)` (v2 §3.1). -/
+structure InstanceDecl where
+  pos       : Pos
+  name      : String
+  modulePos : Pos
+  module    : String
+  args      : List Expr
+  deriving Repr, BEq, Inhabited
+
+/-- A top-level declaration. `module` and `instance` (v2 §3) exist only between the parser
+and `Core.Instantiate`, which replaces them by the instances' copies. -/
 inductive Decl where
   | const (d : ConstDecl)
   | data (d : DataDecl)
   | func (d : FunDecl)
   | law (d : LawDecl)
+  /-- `module Name(P1: T1, ...) { decls }`: the members are `const`, `data`, `fun` and `law`
+  declarations. -/
+  | module (pos : Pos) (name : String) (params : List Param) (decls : List Decl)
+  | inst (d : InstanceDecl)
   deriving Repr, BEq, Inhabited
 
 def Decl.name : Decl → String
   | .const d => d.name | .data d => d.name | .func d => d.name | .law d => d.name
+  | .module _ n .. => n | .inst d => d.name
 
 def Decl.pos : Decl → Pos
   | .const d => d.pos | .data d => d.pos | .func d => d.pos | .law d => d.pos
+  | .module p .. => p | .inst d => d.pos
 
 /-- A parsed `.clv` file: declarations in source order (declarations may refer to later ones). -/
 structure Program where

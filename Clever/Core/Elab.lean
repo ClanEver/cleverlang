@@ -2,6 +2,10 @@ import Clever.Syntax.AST
 import Clever.Core.Types
 import Clever.Core.Core
 import Clever.Core.Ownership
+import Clever.Core.Instantiate
+import Clever.Flow.Lower
+import Clever.Flow.Legalize
+import Clever.Flow.Interp
 
 /-!
 # Clever.Core.Elab — surface AST → typed Core
@@ -783,6 +787,8 @@ structure FState where
   bindLabels : List (String × Labels) := []
   /-- The loops around the current statement, innermost first (`break`, SPEC-v2 §5.1). -/
   loops : List LoopKind := []
+  /-- Elaborating the body of a `const fun` (v2 §3.1): calls only `const fun`s. -/
+  inConstFun : Bool := false
   deriving Inhabited
 
 structure FunSig where
@@ -801,6 +807,11 @@ structure St where
   funBusy   : List String := []
   callGraph : List (String × List (String × Pos)) := []
   f         : FState := {}
+  /-- The functions evaluated at compile time for constants (`Program.ctFuncs`). -/
+  ctFuncs   : List (String × Func) := []
+  /-- Constants being folded and the functions their compile-time evaluation is elaborating,
+  innermost first (to name a cycle). -/
+  ctStack   : List String := []
   deriving Inhabited
 
 abbrev ElabM := StateT St (Except String)
@@ -808,6 +819,20 @@ abbrev ElabM := StateT St (Except String)
 instance {α} : Inhabited (ElabM α) := ⟨throw "internal error"⟩
 
 def throwAt {α} (p : Pos) (msg : String) : ElabM α := throw (p.errorAt msg)
+
+/-- Does a written type mention `Secret`? -/
+partial def mentionsSecret : Syntax.TypeExpr → Bool
+  | .app _ n as => n == "Secret" || as.any mentionsSecret
+  | .array _ e _ => mentionsSecret e
+  | .tuple _ ts => ts.any mentionsSecret
+  | _ => false
+
+/-- Errors inside the copy `X.d` of a module declaration (v2 §3.2) name the instance. -/
+def inInstance {α} (n : String) (act : ElabM α) : ElabM α :=
+  match n.splitOn "." with
+  | [x, _] => tryCatch act fun e =>
+      throw (if (e.splitOn "(in instance ").length > 1 then e else e ++ s!" (in instance {x})")
+  | _ => act
 
 def findDecl? (n : String) : ElabM (Option Syntax.Decl) := do
   return (← get).decls.find? (·.name == n)
@@ -1282,20 +1307,71 @@ partial def resolveLen : Syntax.ArrayLen → ElabM Nat
       | _ => throwAt p s!"array length `{n}` must be an integer constant, but it has type {c.ty}"
     | _ => throwAt p s!"array length `{n}` is not a constant"
 
+/-- Compile-time evaluation (v2 §3.2) of constant `c`, whose initializer `init` (of type
+`ty`) calls the `const fun`s `roots`: the functions it reaches are elaborated, the
+initializer becomes the body of the function `c$ct`, and the reference interpreter runs the
+Flow that `Lower` produces for them, unoptimized, with a budget of 10^8 instructions. -/
+partial def evalAtCompileTime (c : String) (pos : Pos) (ty : Ty) (init : Expr)
+    (roots : List String) : ElabM Value := do
+  -- the functions reached from the initializer, elaborated; a call back into a function
+  -- being elaborated (or a recursion) is a cycle
+  let mut seen : List String := []
+  let mut todo : List (String × List String) := roots.eraseDups.map (·, [c])
+  while !todo.isEmpty do
+    let (f, path) := todo.head!
+    todo := todo.tail
+    if path.contains f then
+      throwAt pos s!"compile-time evaluation of `{c}` is recursive ({" → ".intercalate ((f :: path).reverse)})"
+    if seen.contains f then continue
+    seen := f :: seen
+    if (← get).funBusy.contains f then
+      throwAt pos s!"cyclic constant: `{c}` calls `{f}`, which uses `{c}` ({" → ".intercalate ((f :: path).reverse ++ [c])})"
+    let some (.func d) ← findDecl? f | throwAt pos s!"unknown function `{f}`"
+    modify fun s => { s with ctStack := f :: s.ctStack }
+    elabFunc d
+    modify fun s => { s with ctStack := s.ctStack.erase f }
+    for (g, _) in ((← get).callGraph.lookup f).getD [] do
+      todo := todo ++ [(g, f :: path)]
+  let s ← get
+  let fn : Func := { pos, name := c ++ "$ct", params := [], ret := ty, body := some init }
+  let prog : Program := { consts := s.consts, datas := s.datas,
+                          funcs := s.funcs.filter (seen.contains ·.name) ++ [fn] }
+  let res : Except String Flow.Interp.RunResult := do
+    let (m, _) ← Flow.Lower.lowerProgramWith prog
+    let m ← Flow.Legalize.legalize .interp m true
+    Flow.Interp.runFunctionWith { fuel := 100000000 } prog m fn.name []
+  match res with
+  | .ok { outcome := .ok v, .. } =>
+    modify fun s => { s with ctFuncs := s.ctFuncs ++ [(c, fn)] }
+    pure v
+  | .ok { outcome := .error r, .. } => throwAt pos s!"compile-time evaluation trapped: {r}"
+  | .error e =>
+    if e.startsWith "Interp: out of fuel" then
+      throwAt pos s!"compile-time evaluation of `{c}` exceeded its budget of 10^8 instructions"
+    else throwAt pos s!"compile-time evaluation of `{c}` failed: {e}"
+
 partial def getConst (p : Pos) (n : String) : ElabM Const := do
   let s ← get
   if let some c := s.consts.find? (·.name == n) then return c
-  if s.constBusy.contains n then throwAt p s!"constant `{n}` is defined in terms of itself"
+  if s.constBusy.contains n then
+    let cyc := (s.ctStack.reverse.dropWhile (· != n)) ++ [n]
+    throwAt p s!"constant `{n}` is defined in terms of itself ({" → ".intercalate cyc})"
   let some (.const d) ← findDecl? n | throwAt p s!"unknown constant `{n}`"
-  modify fun s => { s with constBusy := n :: s.constBusy }
+  inInstance n do
+  modify fun s => { s with constBusy := n :: s.constBusy, ctStack := n :: s.ctStack }
   let (ty, _) ← resolveTyAt .constTy d.ty
-  let init ← withFState { ctx := .constInit } (elabExpr d.value (some ty))
-  let cvals := (← get).consts.map fun c => (c.name, c.value)
-  let value ← match Eval.evalClosed cvals init with
-    | .ok v => pure v
-    | .error e => throwAt d.pos s!"cannot evaluate constant `{n}` at compile time: {e}"
+  let (init, calls) ← withFState { ctx := .constInit } do
+    let e ← elabExpr d.value (some ty)
+    pure (e, (← get).f.calls)
+  let value ← if calls.isEmpty then
+      let cvals := (← get).consts.map fun c => (c.name, c.value)
+      match Eval.evalClosed cvals init with
+      | .ok v => pure v
+      | .error e => throwAt d.pos s!"cannot evaluate constant `{n}` at compile time: {e}"
+    else evalAtCompileTime n d.value.pos ty init (calls.map (·.1))
   let c : Const := { pos := d.pos, name := n, ty, init, value }
-  modify fun s => { s with consts := s.consts ++ [c], constBusy := s.constBusy.erase n }
+  modify fun s => { s with consts := s.consts ++ [c], constBusy := s.constBusy.erase n,
+                           ctStack := s.ctStack.erase n }
   return c
 
 partial def getData (p : Pos) (n : String) : ElabM DataDef := do
@@ -1351,7 +1427,17 @@ partial def getSig (p : Pos) (d : Syntax.FunDecl) : ElabM FunSig := do
 
 partial def elabFunc (d : Syntax.FunDecl) : ElabM Unit := do
   if (← get).funcs.any (·.name == d.name) then return
+  inInstance d.name do
   modify fun s => { s with funBusy := d.name :: s.funBusy }
+  if d.isConst then
+    -- v2 §3.1: by-value parameters, nothing secret; the body calls only `const fun`s
+    for q in d.params do
+      if q.mode != .own then
+        throwAt q.pos s!"parameter `{q.name}` of `const fun {d.name}` must be passed by value"
+    if d.hw.isSome then throwAt d.pos s!"`const fun {d.name}` cannot be an intrinsic"
+    let tys := d.params.map (·.ty) ++ d.ret.toList
+    if tys.any mentionsSecret then
+      throwAt d.pos s!"`const fun {d.name}` cannot take or return `Secret` values"
   let host := d.isExport || d.isExtern
   let params ← resolveParams d.params host
   let retAnnL ← match d.ret with
@@ -1375,7 +1461,7 @@ partial def elabFunc (d : Syntax.FunDecl) : ElabM Unit := do
   | _ => if d.isExtern then throwAt d.pos s!"extern function `{d.name}` cannot have a body"
   if d.isExtern && d.isExport then
     throwAt d.pos s!"function `{d.name}` cannot be both `extern` and `export`"
-  let (body, ret, calls, bindLabels) ← withFState { ctx := .func, ret := retAnn } do
+  let (body, ret, calls, bindLabels) ← withFState { ctx := .func, ret := retAnn, inConstFun := d.isConst } do
     for q in params do
       let _ ← bindLocal q.pos q.name q.ty (.param q.mode)
     match d.body with
@@ -1436,7 +1522,7 @@ partial def elabFunc (d : Syntax.FunDecl) : ElabM Unit := do
     callGraph := (d.name, (ccalls ++ calls).reverse) :: s.callGraph
     funBusy := s.funBusy.erase d.name }
 
-partial def elabLaw (d : Syntax.LawDecl) : ElabM Law := do
+partial def elabLaw (d : Syntax.LawDecl) : ElabM Law := inInstance d.name do
   let params ← resolveParams d.params false true
   for q in params do
     if q.mode != .own then throwAt q.pos s!"law parameter `{q.name}` must be passed by value"
@@ -1593,6 +1679,7 @@ partial def elabIdent (p : Pos) (n : String) (exp : Option Ty) : ElabM Expr := d
     | some (.func _) => throwAt p s!"function `{n}` cannot be used as a value; call it: `{n}(...)`"
     | some (.data _) => throwAt p s!"record type `{n}` cannot be used as a value; construct it: `{n}(...)`"
     | some (.law _) => throwAt p s!"law `{n}` cannot be used as a value"
+    | some _ => throwAt p s!"`{n}` cannot be used as a value"
     | none =>
       if n == "result" then
         if (← get).f.inEnsures then
@@ -1854,14 +1941,17 @@ partial def elabCall (p : Pos) (f : String) (args : List Syntax.Arg) (exp : Opti
   | some (.data d) => elabRecordCons p d.name args exp
   | some (.const _) => throwAt p s!"constant `{f}` is not a function"
   | some (.law _) => throwAt p s!"law `{f}` cannot be called"
+  | some _ => throwAt p s!"`{f}` cannot be called"
   | none =>
     if (convTarget? f).isSome then throwAt p s!"`{f}` is a method: write `x.{f}()`"
     else throwAt p s!"unknown function `{f}`"
 
 partial def elabFunCall (p : Pos) (d : Syntax.FunDecl) (args : List Syntax.Arg)
     (exp : Option Ty) : ElabM Expr := do
-  if (← get).f.ctx == .constInit then
-    throwAt p s!"function calls are not allowed in constant initializers (call to `{d.name}`)"
+  if (← get).f.ctx == .constInit && !d.isConst then
+    throwAt p s!"function calls are not allowed in constant initializers, except of a `const fun` (call to `{d.name}`)"
+  if (← get).f.inConstFun && !d.isConst then
+    throwAt p s!"a `const fun` may call only `const fun`s and builtins (call to `{d.name}`)"
   let sg ← getSig p d
   modifyF fun f => { f with calls := (d.name, p) :: f.calls }
   let names := sg.params.map (·.name)
@@ -2432,6 +2522,8 @@ partial def elabStmtList (ss : List Syntax.Stmt) : ElabM (List Stmt) := do
 partial def elabLet (p : Pos) (n : String) (tyE : Option Syntax.TypeExpr) (init : Syntax.Expr)
     (mutable : Bool) : ElabM (List Stmt) := do
   let use : TyUse := if mutable then .localVar else .localVal
+  if (← get).f.inConstFun && (tyE.map mentionsSecret).getD false then
+    throwAt p "a `const fun` cannot use `Secret` values"
   let tl? ← tyE.mapM (resolveTyAt use)
   let init' ← elabExpr init (tl?.map (·.1))
   checkTyUse p use init'.ty
@@ -2527,6 +2619,7 @@ partial def elabStmt (s : Syntax.Stmt) : ElabM (List Stmt) := withTupleOk false 
       | none => names := names ++ [(none, t)]
     pure [.letTuple p names init']
   | .forChunks p par idx srcs body =>
+    if par && (← get).f.inConstFun then throwAt p "a `const fun` cannot contain `par for`"
     if srcs.isEmpty || srcs.length > 3 then
       throwAt p s!"a chunk loop takes one to three sources, found {srcs.length}"
     -- `par for (i, c in X.chunks(n))` (v1 §10.1): a run-time chunk size; `c` is a
@@ -2744,6 +2837,7 @@ Responsibilities:
 
 Errors are `"line:col: message"`. -/
 def elabProgram (prog : Syntax.Program) : Except String Program := do
+  let prog ← Instantiate.run prog
   let act : ElabM Program := do
     let mut seen : List (String × Pos) := []
     for d in prog.decls do
@@ -2779,7 +2873,8 @@ def elabProgram (prog : Syntax.Program) : Except String Program := do
         | .data dd => (s.datas.find? (·.name == dd.name)).toList | _ => []
       funcs := prog.decls.flatMap fun d => match d with
         | .func f => (s.funcs.find? (·.name == f.name)).toList | _ => []
-      laws }
+      laws
+      ctFuncs := s.ctFuncs }
   act.run' { decls := prog.decls }
 
 end Clever.Core.Elab

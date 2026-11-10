@@ -1,0 +1,6 @@
+// SPEC-v2 §3.1: a module parameter is a Bool, an integer or an array of one.
+data P(val x: U64)
+module M(K: P) {
+  fun f(): U64 = K.x
+}
+export fun h(): U64 = 0

@@ -1,0 +1,6 @@
+// SPEC-v2 §3.1: a module may not use an instance of itself.
+module M(K: U64) {
+  fun f(): U64 = A.f()
+}
+instance A = M(1)
+export fun h(): U64 = A.f()

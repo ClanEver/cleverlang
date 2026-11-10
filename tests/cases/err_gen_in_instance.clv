@@ -1,0 +1,6 @@
+// SPEC-v2 §3.2: a type error inside a module is reported in the instance that has it.
+module M(K: U64) {
+  fun f(): U64 = K + true
+}
+instance Fq = M(1)
+export fun h(): U64 = Fq.f()

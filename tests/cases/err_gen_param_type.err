@@ -1,0 +1,1 @@
+3:13: module parameter `K` must have type `Bool`, an integer type, or an `Array` of one with a literal size

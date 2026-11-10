@@ -1076,10 +1076,20 @@ def buildNames (p : Program) (moduleName : String) :
   let mut used : List String := reservedNames ++ [moduleName]
   let mut gn : List (String × String) := []
   for g in globals do
-    let base := if used.contains g then "u_" ++ g else g
-    let l := freshName used base
-    used := l :: used
-    gn := gn ++ [(g, quoteIdent l)]
+    match g.splitOn "." with
+    | [x, d] =>
+      -- `X.d`, a member of instance `X` (v2 §3.3): declared as `X.d`, so that inside it the
+      -- namespace `X` is open and proof text can name the instance's members unqualified
+      let base := if reservedNames.contains d || d == x then "u_" ++ d else d
+      let l := freshName used s!"{x}.{base}"
+      used := l :: used
+      let comp := (l.drop (x.length + 1)).toString
+      gn := gn ++ [(g, s!"{quoteIdent x}.{quoteIdent comp}")]
+    | _ =>
+      let base := if used.contains g then "u_" ++ g else g
+      let l := freshName used base
+      used := l :: used
+      gn := gn ++ [(g, quoteIdent l)]
   let mut fn : List ((String × String) × String) := []
   for d in p.datas do
     let mut fused : List String := reservedFields
@@ -1894,6 +1904,9 @@ def ModelParts.render (m : ModelParts) (skeleton : Bool := false) : String :=
 module documentation for the encoding. -/
 def modelParts (p : Core.Program) (moduleName : String) : Except String ModelParts := do
   let modName := quoteIdent moduleName
+  -- the functions of constants computed at compile time are modelled too (v2 §3.3)
+  let pc := p
+  let p : Core.Program := { p with funcs := p.funcs ++ p.ctFuncs.map (·.2) }
   let (env, funcs) ← buildEnv p moduleName
   let recOrder ← topoSort (p.datas.map (·.name))
     (fun r => ((p.findData? r).map (·.fields.flatMap (tyRecords ·.ty))).getD []) "record"
@@ -1909,6 +1922,13 @@ def modelParts (p : Core.Program) (moduleName : String) : Except String ModelPar
   let ens ← p.funcs.flatMapM fun f => f.ensures.zipIdx.mapM fun (e, k) => emitEnsures env f k e
   let laws := laws ++ ens
   let runs := (funcs.filter (!·.isExtern)).map (emitRun env)
+  -- each constant computed by a `const fun` equals the model's evaluation of its
+  -- initializer (tested, not proven: SPEC-v2 §3.4)
+  let guards := pc.ctFuncs.filterMap fun (c, fn) => do
+    let cst ← pc.findConst? c
+    let sig ← env.sig? fn.name
+    pure s!"#guard {sig.lname}.run == {renderFor cst.ty (env.gname c)}\n"
+  let p := pc
   let unproved := unprovedLaws p
   let unprovedStr := "[" ++ ", ".intercalate (unproved.map fun n => s!"\"{n}\"") ++ "]"
   -- the header names the theorems as they are declared (the test runner matches them with
@@ -1946,7 +1966,8 @@ namespace {modName}
     s!"/-- Laws stated with `by sorry`. -/\ndef unprovedLaws : List String := {unprovedStr}\n"
   return { header, prelude, laws
            decls := sec "Records" records ++ sec "Constants" consts ++ sec "Functions" fs
-           tail := sec "Evaluation helpers" (runs ++ [unprovedDef]) ++ s!"end {modName}\n" }
+           tail := sec "Evaluation helpers" (runs ++ [unprovedDef]) ++
+             sec "Constants computed at compile time" guards ++ s!"end {modName}\n" }
 
 /-- Emit a Lean 4 source file (namespace `moduleName`) modelling the program. -/
 def emitLeanModel (p : Core.Program) (moduleName : String) : Except String String := do

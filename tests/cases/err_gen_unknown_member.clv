@@ -1,0 +1,6 @@
+// SPEC-v2 §3.1: `Fq.nope` names no member of the instance.
+module Field(K: U64) {
+  fun f(): U64 = K
+}
+instance Fq = Field(1)
+export fun h(): U64 = Fq.nope()

@@ -208,7 +208,15 @@ def parseArrayLen : P ArrayLen := do
   let t ← peek
   match t.tok with
   | .intLit v _ _ => bump_; return .lit v
-  | .ident n => bump_; return .name t.pos n
+  | .ident n =>
+    bump_
+    -- `X.N`: a constant of instance `X` (v2 §3.1)
+    if (← peekTok) == .dot then
+      let s ← get
+      if let .ident m := (tokAt s (s.i + 1)).tok then
+        bump_; bump_
+        return .name t.pos s!"{n}.{m}"
+    return .name t.pos n
   | _ => expected "an array length (an integer literal or a constant name)"
 
 mutual
@@ -244,6 +252,12 @@ partial def parseType : P TypeExpr := do
       return .array t.pos elem len
   | .ident n =>
     bump_
+    -- `X.R`: a record of instance `X` (v2 §3.1)
+    if (← peekTok) == .dot then
+      let s ← get
+      if let .ident m := (tokAt s (s.i + 1)).tok then
+        bump_; bump_
+        return .named t.pos s!"{n}.{m}"
     if (← peekTok) != .lt then return .named t.pos n
     -- `Slice<T>`, `Vec<T, N>`, `Secret<T>` (v1)
     bump_
@@ -785,10 +799,56 @@ def parseLaw : P LawDecl := do
     return { pos := t.pos, name, params, claim, proof := some txt, proofPos := n.pos }
   | _ => return { pos := t.pos, name, params, claim }
 
-def parseDecl : P Decl := do
+/-- `instance X = Name(e1, ..., ek)` (v2 §3.1; `instance` already seen, not consumed). -/
+def parseInstance : P InstanceDecl := do
+  let t ← bump
+  let (_, name) ← expectIdent "an instance name after `instance`"
+  expect_ .assign s!"`=` and a module application (`instance {name} = Module(args)`)"
+  skipNls
+  let (mp, module) ← expectIdent "a module name"
+  expect_ .lparen s!"`(` and the arguments of module `{module}`"
+  let args ← withNl true (commaList .rparen parseExpr)
+  return { pos := t.pos, name, modulePos := mp, module, args }
+
+partial def parseDecl : P Decl := do
   let t ← peek
   match t.tok with
-  | .kw .const => return .const (← parseConst)
+  | .kw .const =>
+    -- `const fun` (v2 §3.1)
+    let s ← get
+    if (tokAt s (s.i + 1)).tok == .kw .fun then
+      bump_
+      return .func { (← parseFun t.pos false false) with isConst := true }
+    return .const (← parseConst)
+  | .ident "module" =>
+    -- `module Name(params) { decls }` (v2 §3.1); `module` is contextual
+    bump_
+    let (_, name) ← expectIdent "a module name after `module`"
+    let params ← parseParams
+    skipNls
+    expect_ .lbrace s!"`{"{"}` and the declarations of module `{name}`"
+    let mut ds : Array Decl := #[]
+    repeat
+      skipSeps
+      let n ← peek
+      if n.tok == .rbrace then bump_; break
+      if n.tok == .eof then failAt n.pos s!"expected `{"}"}` to close module `{name}`"
+      let d ← parseDecl
+      match d with
+      | .module p .. => failAt p "a module cannot contain another `module`"
+      | .inst d => failAt d.pos "`instance` is only allowed at top level, not inside a module"
+      | .func f =>
+        if f.isExport then
+          failAt f.pos s!"`export` is not allowed inside a module: write the export at top level and call `X.{f.name}`"
+        if f.isExtern then failAt f.pos "`extern` is not allowed inside a module"
+      | _ => pure ()
+      ds := ds.push d
+      let n ← peek
+      match n.tok with
+      | .newline | .semi | .rbrace => pure ()
+      | _ => failAt n.pos s!"expected a newline after the declaration, got {n.tok.describe}"
+    return .module t.pos name params ds.toList
+  | .ident "instance" => return .inst (← parseInstance)
   | .kw .data => return .data (← parseData)
   | .kw .fun => return .func (← parseFun t.pos false false)
   | .kw .export => bump_; return .func (← parseFun t.pos true false)
@@ -813,7 +873,7 @@ def parseDecl : P Decl := do
   | .kw .val | .kw .var =>
     failAt t.pos "top-level `val`/`var` is not supported; use `const NAME: T = value`"
   | .proofText _ => failAt t.pos "`proof by` must directly follow the claim of a `law`"
-  | _ => expected "a declaration (`const`, `data`, `fun`, `export fun`, `extern fun` or `law`)"
+  | _ => expected "a declaration (`const`, `data`, `fun`, `export fun`, `extern fun`, `law`, `module` or `instance`)"
 
 def parseProgramP : P Program := do
   let mut ds : Array Decl := #[]

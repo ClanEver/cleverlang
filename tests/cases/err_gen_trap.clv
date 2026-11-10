@@ -1,0 +1,4 @@
+// SPEC-v2 §3.2: a trap during compile-time evaluation is a compile error.
+const fun pred(x: U64): U64 = x - 1
+const C: U64 = pred(0)
+export fun h(): U64 = C
