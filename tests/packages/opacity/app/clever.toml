@@ -1,0 +1,4 @@
+[package]
+name = "opq.app"
+[deps]
+geom = { path = "../../ws/geom" }

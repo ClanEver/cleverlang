@@ -1,0 +1,20 @@
+package opq.app
+
+import geom.{area, Shape, double}
+
+// SPEC-v3 §8.1: a law of this package sees another package's functions by their signature
+// only, unless they are `transparent fun`. tests/packages/opacity/app.prove is what
+// `clever prove` must report.
+
+// geom's `area` is opaque here: unfolding it fails
+law area_square: area(Shape.Square(3u64)) == 9u64
+  proof by decide
+
+// geom's `double` is transparent: its body can be used
+law double_four: double(4u64) == 8u64
+  proof by decide
+
+// this package's own function can be unfolded as usual
+fun triple(x: U64): U64 = x * 3
+law triple_two: triple(2u64) == 6u64
+  proof by decide

@@ -1,5 +1,6 @@
 import Clever.Syntax.Parser
 import Clever.Pkg.Load
+import Clever.Pkg.Lock
 import Clever.Core.Elab
 import Clever.Core.Effects
 import Clever.Core.Caps
@@ -164,12 +165,27 @@ def checkAst (ast : Syntax.Program) : Except String Core.Program := do
       if f.isKernel then Backend.Metal.checkKernelFun m f
   pure core
 
+/-- SPEC-v3 §8.1 opacity: in a package build, the functions of other packages that are not
+`transparent fun` are `sealed`, so the Lean model hides their bodies from this program's
+proofs (`LeanModel.sealFunc`). Generic functions, their instances and recursive functions
+are not sealed yet (§8.9). -/
+def sealPackages (src : String) (core : Core.Program) : Except String Core.Program := do
+  if !Pkg.isCombined src then return core
+  let r ← Pkg.resolve src
+  let sealed := core.funcs.filterMap fun f =>
+    if f.isExtern || f.body.isNone || !f.tparams.isEmpty || f.instOf.isSome ||
+        !f.recGroup.isEmpty || r.transparent.contains f.name then none
+    else match Pkg.pkgOf r.owner f.name with
+      | some k => if k != r.rootPkg then some f.name else none
+      | none => none
+  return { core with sealed }
+
 /-- Source → checked Core: parse, elaborate, `Secrecy.check` (SPEC-v1 §9), `ParOutline.run`
 (§10), ownership check, in that order (§2 F5). A program with a `par(gpu) for` must also
 compile for Metal, on every target: a body outside the kernel profile is a compile error
 (§10.5), not something only `clever metal` finds. -/
 def frontend (src : String) : Except String Core.Program :=
-  (do checkAst (← parse src)).mapError (Pkg.relocate src)
+  (do sealPackages src (← checkAst (← parse src))).mapError (Pkg.relocate src)
 
 /-- A compiled module with what the trust report needs (SPEC-v1 §12): the assumptions
 Lower emitted, the proven `ensures` conjuncts it could not use, and every trap site the

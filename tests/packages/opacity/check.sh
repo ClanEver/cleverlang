@@ -32,4 +32,22 @@ while read -r name rest; do
   n=$((n + 1))
 done < "$SRC/expect.txt"
 echo "opacity (Lean module system): $n tactics as expected"
+
+# What the models of package programs do today (SPEC-v3 §8.9): another package's function is
+# sealed (`Classical.choose` with `@[implemented_by]` its body), unless `transparent fun`.
+# app/main.clv's laws: one needs geom's opaque `area` (must fail), one geom's transparent
+# `double` and one its own function (both proven). app.prove is the expected report.
+C=${CLEVER:-$SRC/../../../.lake/build/bin/clever}
+set +e
+"$C" prove "$SRC/app/main.clv" -o "$T/app.proofs.json" --cache "$T/cache" > "$T/app.log" 2>&1
+code=$?
+set -e
+got=$( { echo "exit $code"; grep -E '^(proven |FAILED |unproven )' "$T/app.log" \
+  | sed -E 's/^(proven|FAILED|unproven) +([^ ]+).*/\1         \2/' | sed -E 's/^(proven|FAILED|unproven)( +)/\1/' ; } )
+want=$(sed -E 's/^(proven|FAILED|unproven)( +)/\1/' "$SRC/app.prove")
+if [[ "$got" != "$want" ]]; then
+  echo "FAIL opacity/app: clever prove reports"; echo "$got"; cat "$T/app.log"; fail=1
+else
+  echo "opacity (sealed functions of other packages): clever prove as expected"
+fi
 exit $fail

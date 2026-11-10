@@ -1542,6 +1542,23 @@ def emitFunc (env : Env) (f : Func) : Except String String := do
   pure (body ++ s!"termination_by {sig.lname}.measure{tyArgs}{if args.isEmpty then "" else " " ++ args}\n" ++
     "decreasing_by all_goals assumption\n")
 
+/-- SPEC-v3 §8.1 opacity (§8.9): a function of another package, sealed. Its definition is
+emitted as `f.impl`, and `f` itself is a constant of the same type chosen by
+`Classical.choose`, so no tactic can see the body (the kernel has no definition to unfold),
+while `#eval` and `#guard` run `f.impl` (`@[implemented_by]`), so the model still computes
+what the program computes. -/
+def sealFunc (env : Env) (f : Func) : Except String String := do
+  let text ← emitFunc env f
+  let some sig := env.sig? f.name | throw s!"LeanModel: internal error ({f.name})"
+  let impl := sig.lname ++ ".impl"
+  match text.splitOn s!"def {sig.lname} " with
+  | [pre, post] =>
+    pure (pre ++ s!"def {impl} " ++ post ++
+      s!"/-- Clever: `{f.name}` of another package, opaque to this program's proofs. -/\n" ++
+      s!"@[implemented_by {impl}]\nnoncomputable def {sig.lname} : type_of% {impl} :=\n" ++
+      s!"  Classical.choose (⟨{impl}, trivial⟩ : ∃ _g : type_of% {impl}, True)\n")
+  | _ => throw s!"LeanModel: cannot seal `{f.name}` (SPEC-v3 §8.1)"
+
 /-- Re-indent captured proof text: the first line is already trimmed; continuation lines keep
 their indentation relative to the least-indented one. -/
 def proofLines (text : String) : List String :=
@@ -2462,7 +2479,7 @@ def modelParts (p : Core.Program) (moduleName : String) : Except String ModelPar
     -- a trait method without a default is only its class's field
     if (traitMethod? p f.name).isSome && f.body.isNone then continue
     if f.recGroup.isEmpty then
-      fs := fs ++ [← emitFunc env f]
+      fs := fs ++ [← if p.sealed.contains f.name then sealFunc env f else emitFunc env f]
       continue
     let members := f.recGroup.filterMap fun n => funcs.find? (·.name == n)
     done := done ++ f.recGroup

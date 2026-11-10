@@ -771,6 +771,9 @@ structure Program where
   /-- Every `par reduce` (SPEC-v3 §5.4) with the `combine` function of its monoid, which
   must not trap (`Driver.frontend` checks it after effect inference). -/
   reduces : List (Pos × String) := []
+  /-- Functions of other packages whose bodies the Lean model hides from this program's
+  proofs (SPEC-v3 §8.1 opacity, §8.9); set by `Driver.frontend` for a package build. -/
+  sealed : List String := []
   deriving Repr, BEq, Inhabited
 
 namespace Program

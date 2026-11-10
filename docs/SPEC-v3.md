@@ -2373,8 +2373,8 @@ output. Files: `Clever/Pkg/*.lean`, `Clever/Cli/Pkg.lean`.
 ### 8.9 Status (stream `packages`)
 
 Built (interp, C, wasm-c and the Lean model all compile package programs; wasm-direct too):
-PK1, PK3 with an interim hash, PK4, PK5, and PK2's feasibility test. Not built: PK2's
-emission of packages as Lean modules (below), the implicit import of `std` (it is listed in
+PK1, PK3 with an interim hash, PK4, PK5, PK2's feasibility test and opacity by sealing
+in a one-file model. Not built: PK2's emission of packages as Lean modules (below), the implicit import of `std` (it is listed in
 `[deps]` and imported like any package), tarball `url`
 sources, the `[build]` limits and budget of the manifest (parsed, not applied).
 
@@ -2446,15 +2446,24 @@ sources, the `[build]` limits and budget of the manifest (parsed, not applied).
   `simp [f]`, `f.eq_1`, `f.eq_def`, `with_unfolding_all` and `unseal` cannot see an
   unexposed body; `@[expose]` (for `transparent fun`) can; theorems proven inside the module
   are usable. `native_decide` succeeds (it runs compiled code) and stays `proven-native`.
-  A non-module importer sees bodies, so the importing model must be a module too. **Not
-  built:** emitting each package's model as such a module (`clever lean` writes one file
-  today, so a package program's model contains its dependencies' bodies and a law in the
-  entry file can still unfold them); `transparent` is parsed and recorded but has no
-  effect yet. What remains: one Lean module per package of the build, with dotted Lean
-  names (`geom.area`, so a package's proof text resolves inside its namespace), its laws
-  and `ensures` proofs kept and checked there; the entry model a module that imports them;
-  the lean target of `tools/difftest.py` and `clever prove` compiling the dependency
-  modules first.
+  A non-module importer sees bodies, so the importing model must be a module too.
+  **Built instead, for now: sealing in one file.** `clever lean` still writes one file, so
+  in a package program's model every non-generic, non-recursive function of another package
+  that is not `transparent fun` is *sealed* (`Driver.sealPackages`, `LeanModel.sealFunc`):
+  its body becomes `f.impl` and `f` is `Classical.choose (⟨f.impl, trivial⟩ : ∃ _g, True)`
+  with `@[implemented_by f.impl]`. The kernel has no definition of `f` to unfold, so no
+  tactic sees the body (`native_decide` included: `f` is noncomputable), while `#eval` and
+  `#guard` run `f.impl`, so the lean target still computes what the program computes.
+  Tested by `tests/packages/opacity/app` (a law needing geom's `area` fails; one using the
+  `transparent` `double`, and one using the package's own function, are proven). Limits of
+  sealing: the other package's contracts are not usable either (their proofs are checked
+  in their own package, and here they stay unproved); generic functions, their instances
+  and recursive functions are not sealed. **Not built:** the module emission that removes
+  those limits: one Lean module per package of the build, with dotted Lean names
+  (`geom.area`, so a package's proof text resolves inside its namespace), its laws and
+  `ensures` proofs kept and checked there; the entry model a module that imports them; the
+  lean target of `tools/difftest.py` and `clever prove` compiling the dependency modules
+  first.
 
 ---
 

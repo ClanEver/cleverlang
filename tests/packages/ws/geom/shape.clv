@@ -36,3 +36,7 @@ impl Measure for Point {
 }
 
 operator fun Point.plus(this, o: Point): Point = Point(this.x + o.x, this.y + o.y)
+
+// `transparent`: a law in another package may unfold it (SPEC-v3 §8.1;
+// tests/packages/opacity/app)
+transparent fun double(x: U64): U64 = x + x
