@@ -533,19 +533,18 @@ fun msmWindow(s: &mut Slice<U64>, bases: &Slice<U64>, n: U64, c: U64, w: U64): A
       st4(s, pts + 8 * at + 4, yy)
     }
   }
-  // levels: pair up consecutive points of each bucket; s[cnt ..] holds this level's offsets
-  // and s[pos ..] receives the next level's
+  // levels: pair up consecutive points of each bucket until no bucket has two left;
+  // s[cnt ..] holds this level's offsets and s[pos ..] receives the next level's
   for (level in 0u32 until 40) {
     var any = false
-    for (b in 0u64 until nb) { if (s[cnt + b + 1] - s[cnt + b] > 1) { any = true } }
-    if (any) {
-      pairLevel(s.sub(cnt, nb + 1), s.sub(pos, nb + 1), s.records<Point>(pts, 2 * n),
-                s.records<Point>(nxt, 2 * n), s.records<Pending>(pend, n), nb)
-      for (b in 0u64 until nb + 1) { s[cnt + b] = s[pos + b] }
-      val tmp = pts
-      pts = nxt
-      nxt = tmp
-    }
+    for (b in 0u64 until nb) { if (s[cnt + b + 1] - s[cnt + b] > 1) { any = true; break } }
+    if (!any) { break }
+    pairLevel(s.sub(cnt, nb + 1), s.sub(pos, nb + 1), s.records<Point>(pts, 2 * n),
+              s.records<Point>(nxt, 2 * n), s.records<Pending>(pend, n), nb)
+    for (b in 0u64 until nb + 1) { s[cnt + b] = s[pos + b] }
+    val tmp = pts
+    pts = nxt
+    nxt = tmp
   }
   // running sum over the buckets, from the largest magnitude down
   var running = J_ID
