@@ -3373,7 +3373,8 @@ pass (`bv 1/8/16` widened, `bv 128` split into `bv 64` pairs, `mulhiU 64` kept),
 `w32Cfg`, which splits every `bv 64` into `(lo, hi) : bv 32` with the same `LegalizeLimb`
 definitions at limb width 32. So a `bv 128` is four 32-bit limbs and the wasm
 `__clever_udivmod128` helper is itself split; `mulhiU 64` is the high pair of a 4-limb
-product, `mulhiU 32` uses 16-bit halves, signed ops and `sext` at 64 bits are desugared
+product, `mulhiU 32` stays one instruction (the JS printer computes it exactly with two
+float products below 2^48, the interpreter natively), signed ops and `sext` at 64 bits are desugared
 first. In the second pass a `par` becomes a call of its body over the whole range (JS runs
 `par for` sequentially), and the counts of `copyBytes`/`fillBytes` and the size of
 `halloc` are their low limb (`halloc`: `2^32 - 1` when the high limb is not zero, which
@@ -3399,7 +3400,20 @@ at the first allocation]`, as on wasm32; the heap is size-class free lists with 
 §2.4 accounting. The JS pipeline is optimized like wasm but without loop expansion, the
 heuristic inliner, and `inline fun`s whose Flow body costs more than 60 instructions
 (`Optimize.Options.inlineCap`): with 32-bit limbs that code is four times larger, and
-V8 needed over 6 GB to compile the expanded ed25519 module. difftest's `js` target runs
+V8 needed over 6 GB to compile the expanded ed25519 module. The cost of an `inline fun` is
+counted with the `inline fun`s it calls inlined (`Optimize.inlinedCost`), so no generated
+function exceeds what V8's optimizing tier accepts (60 KiB of bytecode). Inside the
+module every value is a JS `int32` (unboxed in V8); the sign-sensitive operations read
+`x >>> 0`, the exports convert to and from the `uint32` w32 ABI, memory is capped at 2 GiB
+so every address is a non-negative `int32`, rotations by constants are inline, and a
+function returns its extra results in instance variables `R1`, `R2`, … (no array per
+call); no `bigint` is on a hot path. `node f.mjs FN ARGS...` runs the module as a script:
+it prints what `clever run F.clv FN ARGS...` prints (exit 3 after a trap), for the exports
+of the typed API. Speed (`tools/bench_js/`, docs/perf/JS.md, host, node 24, one thread): JS
+is 1.6x to 45x the time of the same source on wasm-c; against @noble 2.4 it ties on
+SHA-256, wins on BLAKE2b (0.94x), SHA3-256 (0.59x) and Keccak-f (0.54x), and loses on
+X25519 (1.74x) and Ed25519 verify (5.1x), whose 64-bit field code runs as 32-bit limbs
+while @noble uses `bigint`. difftest's `js` target runs
 every program (traps compared with the interpreter's reason, exactly), and the optional
 `interp-w32` target runs the interpreter on the w32 module (`tests/js/run.sh` runs it on
 the programs with limbs, narrow and signed widths, the heap and `par for`). Node runs with
@@ -3422,7 +3436,9 @@ keeps its value, copy-on-write included), `push_inv`/`share_inv`/`drop_inv` (the
 invariant is kept), `share_abs`, `drop_abs`, `len_refines`, `get_refines`; only
 `propext`, `Classical.choice`, `Quot.sound` (`tests/unsafe/check.sh`). **Not built:**
 U1 (`unsafe fun`, `unsafe { }`, `RawPtr` and its operations, `Perm` as an affine Clever
-type erased at Mono; it was to follow poly P2, which has not landed), so the operations
+type erased at Mono). §0.6 orders it after poly P2 (generic `data`, which `load<T>` /
+`store<T>` and `Perm<p, n, q>` build on), and P2 has not landed (§3 Status), so U1 is
+still blocked. So the operations
 above are a Lean transcription of the Flow helpers rather than a Clever module
 `lib/std/unsafe/buf.clv`, Lower does not call such a module, the agreement between the
 transcription and the Flow helpers is by reading (each definition cites the helper it
@@ -3815,6 +3831,11 @@ in the commit.
   transcription of the heap helpers before U1 (the surface) exists; a reference's
   permission is the fraction `1 / rc` of its block. J4 recorded as not attempted (LNSym
   needs Lean v4.35.0).
+- 2026-11-11 (`js`): §11.1, §11.2, §11.7: `mulhiU 32` stays one instruction on w32; the JS
+  module keeps values as `int32` inside (the w32 ABI stays `uint32`), caps memory at 2 GiB,
+  counts `inline fun` costs transitively for the cap, and runs as a script
+  (`node f.mjs FN ARGS`); the speed against wasm-c and @noble is reported in
+  docs/perf/JS.md. U1 stays blocked on poly P2.
 ---
 
 ## Appendix A. Decisions
