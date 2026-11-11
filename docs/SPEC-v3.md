@@ -1756,15 +1756,34 @@ Landed (interp, C, wasm-c, Lean model; wasm-direct passes too):
   `tests/cases/eff_stf.clv` is a transfer STF over `&mut Storage` whose conservation law
   (`ensures total(s) == total(old(s))`) `clever prove` proves (`tests/effects/check.sh`).
 
-Not built yet, in order of dependence: `exists by` on extern `ensures` (opaque subtype, no
-axiom); `Post<..>` / `.after.p` in laws (laws use `ensures` with `old(..)` meanwhile);
-capabilities passed by value (moves), attenuations and `withUnder`; the member host symbol
-(`= "sym"`) and `--caps=host` with `tests/caps/` (C hash-map storage, 1,000 random
-sequences); `main(io: Io)`, `lib/std/cap.clv`, `runtime/clever_io.{c,h}` and the
-interpreter's `Io` (need `bytes` strings and `Buf`); `@raw` imports and the Substrate
-adapter (needs bytes B3 `Map`/`Bytes`); templates with `partial` lambdas (needs poly P4);
-`suspend` (concurrency); E4 `clever header` / `clever rust` / `tests/interop`. The capability model is a plain record until `bytes` lands
-`Map<Bytes, Bytes>`; then `MapStorage` of §4.1 is an ordinary model.
+Landed by stream `v3c-effects` (2026-11-11):
+
+- **E2 `exists by`.** `ensures P exists by <tactics>` after the last clause of a `pure
+  extern` proves the clauses satisfiable; the model then has no axiom for them (§4.7 as
+  amended in §15): the law `f.exists` is checked by `clever prove`, the clauses
+  `extern.f.ensures_k` are theorems, and a law resting on them is plain `proven` exactly
+  when `f.exists` is (`tests/effects/extern_exists*.clv`).
+- **E3 host mode.** `clever c|wasm|wasm-c --caps=host` (`Core/Caps.lean`, `runHost`):
+  capability parameters and arguments are erased, a member call is a call of its host
+  symbol, given by `@symbol("sym")` on the member (default `C_m`); an `ensures` that names
+  a capability parameter is dropped, a `requires` that does is an error, laws are left out.
+  `tests/caps/run.sh`: `tests/cases/eff_storage.clv` (a storage over a 16-entry table
+  model) in model mode and in host mode against `tests/caps/storage_host.c` (a C hash map)
+  and a JS map on wasm agree on 1,000 random operation sequences.
+- **§2.4 for long-running hosts** (the B2 items assigned to this stream): `--trap=return`,
+  `clv_trap_status`, `clv_reset` (C and wasm-c) and `--heap=host` (wasm-c, the Substrate
+  allocator imports), `runtime/clever_heap_host.h`; `tests/heap/reset/run.sh`.
+
+Not built yet, in order of dependence: `Post<..>` / `.after.p` in laws (laws use `ensures`
+with `old(..)` meanwhile); capabilities passed by value (moves), attenuations and
+`withUnder`; the `= "sym"` form of a member's host symbol (needs string literals; `@symbol`
+meanwhile); `main(io: Io)`, `lib/std/cap.clv`, `runtime/clever_io.{c,h}` and the
+interpreter's `Io`; `@raw` imports and the Substrate adapter (needs `Bytes?` results and
+`Map`); templates with `partial` lambdas (needs poly P4); `suspend` (concurrency); E4
+`clever header` / `clever rust` / `tests/interop`; the trust report's rows for host builds
+(the `clv_reset` obligation is printed in the generated C only). The capability model is a
+plain record until `bytes` lands `Map<Bytes, Bytes>`; then `MapStorage` of §4.1 is an
+ordinary model.
 
 ---
 
@@ -3607,6 +3626,19 @@ in the commit.
   structural on records as well; defaults are elaborated per call in a scope of the
   earlier parameters' temporaries, and a borrowed parameter cannot have one; extension
   receivers with type arguments are written in full (`fun Array<U32, 4>.sum(&this)`).
+- 2026-11-11 (`v3c-effects`): §4.7, §4.13. A satisfiable extern contract (`exists by`) is
+  modelled as `opaque f.host : Except Trap {r // f.pre args = .ok () → f.post args r}` rather
+  than a value subtype: the foreign function may still trap, the opaque needs no `Nonempty`
+  witness (its default is a trap), and the existence proof `f.satisfiable` is a law that the
+  clause theorems mention, which keeps a law that uses an unproven contract from being
+  `proven`. A member's host symbol is `@symbol("sym")` on the member until string literals
+  exist. `--trap=return` (§2.4) returns the status from a wrapper export that writes its
+  results through a last pointer parameter; the statuses are 1 overflow, 2 division by zero,
+  3 index out of bounds, 4 shift, 5 unreachable, 6 precondition, 7 overlap, 8 loop measure,
+  9 recursion measure, 10 unwrap, 11 out of memory, 12 deadlock and 255 "trapped, reset
+  required"; the heap ABI functions (`clv_bytes_new`, ...) keep their signatures and return 0
+  after a trap. `--heap=host` is a wasm-c option only (on native C there is no Substrate
+  allocator). Building in host mode drops the program's laws: they are about the model.
 - 2026-11-11 (`concurrency`): §10.8 records what C1-C4 built. Changes to the contract: the
   coroutine transformation is a Flow pass (`Flow/Coro.lean`) and the scheduler generated
   Flow (`Flow/Executor.lean`), not Core and `lib/std/*.clv`; a new trap `deadlock`;
