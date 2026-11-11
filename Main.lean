@@ -65,7 +65,8 @@ def usage : String :=
   clever lean F [-o Model.lean] [--calls CALLS]
   clever js F [-o out.mjs] [--no-opt] [--opt-off P1,P2,...]
   clever ast F | clever core F | clever flow F [--target c|wasm|w32|interp] [--no-opt]
-  clever expand F"
+  clever expand F
+    --opt-off phases: inline, fold, facts, linear, promote, expand, sched (SPEC-v2 §7.2)"
 
 /-- Options given anywhere on the command line. -/
 structure Opts where
@@ -206,6 +207,7 @@ def cmdCheck (file : String) : IO UInt32 :=
   withSource file fun src => do
     match Driver.frontend src with
     | .ok core =>
+      for w in Driver.frontWarnings file src core do IO.eprintln w
       IO.println s!"ok: {core.funcs.length} functions, {core.laws.length} laws"
       return 0
     | .error e => reportError file e
@@ -479,8 +481,15 @@ def mainCompiler (argv : List String) : IO UInt32 := do
     cmdRun file fnName args target optimize useProofs opts engine o.stats
   | ["c", file] =>
     if o.exe then cmdExe file out optimize useProofs opts host o.links
-    else emitProven file out useProofs fun src proven =>
-      Driver.compileC src optimize proven opts countChecks host
+    else withSource file fun src => do
+      match ← provenOf file src useProofs with
+      | .error e => IO.eprintln e; return 1
+      | .ok proven =>
+        match Driver.compileCWarn file src optimize proven opts countChecks host with
+        | .ok (c, ws) =>
+          for w in ws do IO.eprintln w
+          writeText out c
+        | .error e => reportError file e
   | ["wasm", file] =>
     if viaC && direct then do
       IO.eprintln "clever wasm: --via-c and --direct are mutually exclusive"

@@ -23,3 +23,27 @@ if not any(r["func"] == "mix" and r["kind"] == "overflow" for r in every):
 print(f"checks --input ({t}): the 2 input-dependent sites of decodeTrapping, mix left out")
 PY
 done
+
+# A check that fails whenever it is reached is a warning of `clever c` with its position
+# (SPEC-v1 §12.1), not an error; the C has one zeroing per `[0; N]` and compiles without
+# -Wall warnings (no `x != x` guards).
+"$C" c tests/checks/always.clv -o out/checks_always.c 2> out/checks_always.err
+got=$(grep -o '^tests/checks/always.clv:[0-9]*:[0-9]*: warning: .* always fails its bounds check' out/checks_always.err | cut -d: -f2,3 | tr '\n' ' ')
+if [ "$got" != "5:46 10:38 " ]; then
+  echo "clever c warnings: got '$got', want '5:46 10:38 '"; cat out/checks_always.err; exit 1
+fi
+${CC:-clang} -std=c11 -O3 -Wall -Wextra -Werror -c out/checks_always.c -o out/checks_always.o
+zeroed=$(awk '/Flow function zeroed_impl /{p=1; next} /Flow function/{p=0} p' out/checks_always.c)
+fills=$(grep -c '__builtin_memset' <<< "$zeroed")
+if [ "$fills" != 2 ] || grep -q 'rep_end' <<< "$zeroed"; then
+  echo "zeroing: want one memset per buffer of zeroed and no element loop"; exit 1
+fi
+echo "clever c: 2 always-failing checks warned, guarded one not; clean C, one zeroing per buffer"
+
+# A `val` that shadows an outer `var` of the same name is a warning (SPEC-v1 §12.1).
+"$C" check tests/checks/shadow.clv 2> out/checks_shadow.err > /dev/null
+want='tests/checks/shadow.clv:6:5: warning: `val acc` shadows the `var acc` declared at 4:3; to update that variable write `acc = …`'
+if [ "$(cat out/checks_shadow.err)" != "$want" ]; then
+  echo "clever check shadow.clv: got"; cat out/checks_shadow.err; echo "want"; echo "$want"; exit 1
+fi
+echo "clever check: a val shadowing a var is warned, a val shadowing a val is not"

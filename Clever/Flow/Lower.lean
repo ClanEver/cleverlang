@@ -1657,14 +1657,25 @@ partial def elemInto (e : Core.Expr) (a : Addr) (isFresh : Bool) : M Unit := do
   else storeTy e.ty a (← scalar e)
 
 /-- `[elem; n]`: evaluate `elem` once into element 0, then copy it to the others (unrolled up
-to 16 copies, a loop beyond). -/
+to 16 copies, a loop beyond). A constant whose bytes are all equal is one `memset`. -/
 partial def repeatInto (elem : Core.Expr) (n : Nat) (dst : Addr) (isFresh : Bool) : M Unit := do
   if n == 0 then effect elem
   else
     let sz ← sizeOf elem.ty
     let agg := elem.ty.isAggregate
     let v ← if agg then do aggInto elem dst isFresh; pure none
-            else do let v ← scalar elem; storeTy elem.ty dst v; pure v
+            else scalar elem
+    -- a constant whose bytes are all equal (`[0u32; 128]`): one memset of the whole array
+    let fill : Option Nat := match v with
+      | some (.imm w k) =>
+        let b := k % 256
+        if !agg && w.bits % 8 == 0 && w.bytes == sz &&
+            (List.range sz).all (fun j => (k >>> (8 * j)) % 256 == b) then some b else none
+      | _ => none
+    if let some b := fill then
+      emit (.memset dst b (n * sz))
+      return
+    if !agg then storeTy elem.ty dst v
     if sz == 0 || n == 1 then pure ()
     else if n ≤ 17 then
       for k in [1:n] do

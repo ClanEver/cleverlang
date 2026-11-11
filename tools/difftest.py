@@ -272,7 +272,11 @@ class Runner:
         if code != 0:
             return cell.err(f"clever c: {short(se or so)}")
         obj = os.path.join(self.out, name + ".o")
-        code, so, se = sh([self.o.cc, "-std=c11", "-O2", "-c", cfile, "-o", obj])
+        # the optimized C must compile without -Wall warnings (no `x != x` guards, ...);
+        # an export may share a C library function's name (`remainder`): that is the
+        # program's choice, not the printer's
+        warn = [] if self.o.no_opt else ["-Wall", "-Werror", "-Wno-incompatible-library-redeclaration"]
+        code, so, se = sh([self.o.cc, "-std=c11", "-O2", *warn, "-c", cfile, "-o", obj])
         if code != 0:
             return cell.err(f"clang (emitted C): {short(se)}")
         exports = [s for s in sigs.values() if s.kind == "export" and s.native]

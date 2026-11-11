@@ -1,0 +1,35 @@
+// `clever c` warns about a check that fails whenever it is reached (SPEC-v1 §12.1) and still
+// compiles the program (reaching it traps). tests/checks/run.sh pins the warnings.
+
+// warned: offset 640 + 8 bytes past a 640-byte array
+export fun past(inp: &Array<U8, 640>): U64 = inp.loadLe64(640u64)
+
+// warned: a constant index past the end, in a loop body
+export fun inLoop(a: &Array<U32, 4>, n: U64): U32 {
+  var s = 0u32
+  for (i in 0u64 until n) { s = s +% a[4u64] }
+  s
+}
+
+// not warned: the short circuit makes the failing check dead (an expanded loop)
+export fun guarded(limit: U32, target: U64): U32 {
+  val table: Array<U64, 5> = [3, 1, 4, 1, 5]
+  var found = 5u32
+  for (i in 0u32 until 8u32) {
+    if (found == 5 && i < limit && i < 5 && table[i] == target) { found = i }
+  }
+  found
+}
+
+// one zeroing of x and no self-comparison guard (`p.len != p.len`) in the C
+export fun zeroed(o: &mut Bytes, p: &Bytes): U32
+  requires o.len == p.len && p.len <= 64
+{
+  val n = p.len
+  var x = [0u32; 128]
+  var b = [0u8; 64]
+  b.sub(0, n).copyFrom(p)
+  o.copyFrom(b.sub(0, n))
+  x[n] = 7u32
+  x[n] +% x[127]
+}

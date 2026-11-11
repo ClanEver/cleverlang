@@ -322,6 +322,13 @@ structure Facts where
   why : Std.HashMap LocalId String := {}
   /-- Trap sites removed so far in this function (`Elision.func` is filled in later). -/
   log : Array (TrapReason × String) := #[]
+  /-- Trap sites whose guard folded to "always traps": the check fails whenever execution
+  reaches it (reported as a warning, SPEC-v1 §12.1). -/
+  always : Array Nat := #[]
+  /-- Inside an arm of an `ite` whose condition is not a constant: a failing check here is
+  not reported (`always`), since the arm may be dead in a way the folder cannot see (the
+  short-circuit `i < 5 && t[i]` of an expanded loop). -/
+  inArm : Bool := false
 
 def resolve (s : Facts) (o : Operand) : Operand := match o with
   | .local id => (s.values.get? id).getD o
@@ -434,9 +441,19 @@ partial def foldBody (f : Func) (xs : List Inst) : StateM Facts (List Inst) := d
           | some (.bv dw) => dw
           | _ => W.w1
         else w
-      let v := match a, b with
-        | .imm _ x, .imm _ y => some (Operand.imm rw (Interp.binNat k w x y))
-        | _, _ => if r.lo == r.hi then some (.imm rw r.lo) else none
+      -- both operands the same local: `x != x` is false, `x - x` is 0 (and so on), whatever
+      -- `x` holds (the C printer would otherwise emit a self-comparison clang warns about)
+      let same : Option Nat := match a, b with
+        | .local x, .local y =>
+          if x != y then none else match k with
+            | .eq | .ule | .uge | .sle | .sge => some 1
+            | .ne | .ult | .ugt | .slt | .sgt | .sub | .xor => some 0
+            | _ => none
+        | _, _ => none
+      let v := match a, b, same with
+        | .imm _ x, .imm _ y, _ => some (Operand.imm rw (Interp.binNat k w x y))
+        | _, _, some n => some (.imm rw n)
+        | _, _, none => if r.lo == r.hi then some (.imm rw r.lo) else none
       -- a comparison the intervals do not settle may follow from the fact set (§6.5)
       let byFact := if s.useFacts && k.isComparison then s.fs.decide k a b else none
       let v := match v, byFact with
@@ -574,13 +591,17 @@ partial def foldBody (f : Func) (xs : List Inst) : StateM Facts (List Inst) := d
               | .local id => (s.why.get? id).getD "range"
               | _ => "range"
             set { s with log := s.log.push (r, just) }
+        else if let ([.trap _ k], []) := (t, e) then
+          unless s.inArm do set { s with always := s.always.push k }
         emitted ← foldBody f (if n == 0 then e else t)
       else
-        let (t', st) := (foldBody f t).run (addFact (refine s c true) c true "branch")
+        let (t', st) := (foldBody f t).run
+          (addFact (refine { s with inArm := true } c true) c true "branch")
         let (e', se) := (foldBody f e).run
-          (addFact (refine { s with log := st.log } c false) c false "branch")
+          (addFact (refine { s with log := st.log, always := st.always, inArm := true } c false)
+            c false "branch")
         emitted := [.ite c t' e']
-        let s' := { (forget s (writes t ++ writes e)) with log := se.log }
+        let s' := { (forget s (writes t ++ writes e)) with log := se.log, always := se.always }
         -- §6.5: what was added inside an arm is dropped, except that when one arm ends in
         -- `trap` or `ret` on every path the facts at the end of the other arm survive
         -- (the guard `if (!c) trap` leaves `c`)
@@ -594,12 +615,12 @@ partial def foldBody (f : Func) (xs : List Inst) : StateM Facts (List Inst) := d
       let s := forget s (writes b)
       let (b', sb) := (foldBody f b).run s
       emitted := [.loop l b']
-      set { s with log := sb.log }
+      set { s with log := sb.log, always := sb.always }
     | .block l b =>
       -- Branches can skip writes, so facts from the lexical tail do not escape a block.
       let (b', sb) := (foldBody f b).run s
       emitted := [.block l b']
-      set { (forget s (writes b)) with log := sb.log }
+      set { (forget s (writes b)) with log := sb.log, always := sb.always }
     | .brIf c l =>
       match op c with
       | .imm _ 0 => emitted := []
@@ -946,6 +967,123 @@ partial def stripGhost (xs : List Inst) : List Inst := xs.filterMap fun i => mat
   | .ite c t e => some (.ite c (stripGhost t) (stripGhost e))
   | i => some i
 
+/-! ## Redundant zero fills
+
+An `alloca` is zero-filled where it executes, and `[0u32; 128]` lowers to a `memset` of the
+whole buffer, so `var x = [0u32; 128]` zeroed the buffer twice (the inliner's hoisted
+`alloca`s become `memset`s too). A whole-buffer `memset 0` of a buffer that is still all zero
+is dropped. Only buffers whose pointer never leaves the address operands of memory
+instructions qualify (no copy, no call argument: no alias can write them unseen); a buffer
+stays zero until an instruction writes through it. Loops and branches are conservative. -/
+
+/-- `x := d` or `x := &d[…]` (a sub-view of a buffer) defines a pointer into `d`. -/
+partial def derivations (xs : List Inst) : List (LocalId × LocalId) := xs.flatMap fun i =>
+  match i with
+  | .addr x { base := .local d, .. } | .mov x (.local d) => [(x, d)]
+  | .block _ b | .loop _ b => derivations b
+  | .ite _ t e => derivations t ++ derivations e
+  | _ => []
+
+/-- The locals used anywhere except as the base of a memory instruction's address or as
+the source of a pointer derivation in `alias`. -/
+partial def nonBaseUses (alias : Std.HashMap LocalId LocalId) (xs : List Inst) :
+    List LocalId := xs.flatMap fun i =>
+  let loc : Operand → List LocalId := fun | .local id => [id] | _ => []
+  let idx (a : Addr) := a.index.toList.flatMap loc
+  match i with
+  | .load _ _ a | .memset a .. | .vload _ _ _ a => idx a
+  | .store _ a v | .vstore _ _ a v => idx a ++ loc v
+  | .memcpy a b _ => idx a ++ idx b
+  | .copyBytes a b n => idx a ++ idx b ++ loc n
+  | .fillBytes a b n => idx a ++ loc b ++ loc n
+  | .addr x a => if alias.contains x then idx a else reads [i] ++ writes [i]
+  | .mov x _ => if alias.contains x then [] else reads [i] ++ writes [i]
+  | .alloca .. => []
+  | .block _ b | .loop _ b => nonBaseUses alias b
+  | .ite c t e => loc c ++ nonBaseUses alias t ++ nonBaseUses alias e
+  | i => reads [i] ++ writes [i]
+
+/-- The buffers `xs` may write (an alias's writes count for its buffer, `root`). -/
+partial def bufWrites (root : LocalId → LocalId) (xs : List Inst) : List LocalId :=
+  xs.flatMap fun i =>
+  let base (a : Addr) : List LocalId := match a.base with | .local id => [root id] | _ => []
+  match i with
+  | .store _ a _ | .vstore _ _ a _ | .memset a .. | .fillBytes a .. => base a
+  | .memcpy a .. | .copyBytes a .. => base a
+  | .block _ b | .loop _ b => bufWrites root b
+  | .ite _ t e => bufWrites root t ++ bufWrites root e
+  | _ => []
+
+/-- Walk `xs` with `z`, the buffers known to be all zero here. -/
+partial def zeroFillsBody (sizes : Std.HashMap LocalId Nat) (root : LocalId → LocalId)
+    (z : List LocalId) (xs : List Inst) : List Inst × List LocalId := Id.run do
+  let mut z := z
+  let mut out : Array Inst := #[]
+  for i in xs do
+    let wr (xs : List Inst) (z : List LocalId) : List LocalId :=
+      let w := bufWrites root xs
+      if w.isEmpty then z else z.filter (!w.contains ·)
+    match i with
+    | .alloca d .. =>
+      out := out.push i
+      if sizes.contains d then z := d :: z
+    | .memset { base := .local d, index := none, offset := 0, .. } 0 n =>
+      -- the whole buffer, named by the buffer itself (an alias may start inside it)
+      if sizes.get? d == some n then
+        if z.contains d then continue
+        out := out.push i
+        z := d :: z
+      else
+        out := out.push i
+        z := wr [i] z
+    | .block l b =>
+      -- a `br` out of the block may skip a fill inside it: afterwards only the buffers zero
+      -- at the entry that nothing in the block writes
+      let (b', _) := zeroFillsBody sizes root z b
+      out := out.push (.block l b')
+      z := wr b z
+    | .loop l b =>
+      z := wr b z
+      let (b', _) := zeroFillsBody sizes root z b
+      out := out.push (.loop l b')
+    | .ite c t e =>
+      let (t', _) := zeroFillsBody sizes root z t
+      let (e', _) := zeroFillsBody sizes root z e
+      out := out.push (.ite c t' e')
+      z := wr [i] z
+    | _ =>
+      out := out.push i
+      z := wr [i] z
+  return (out.toList, z)
+
+/-- Drop the whole-buffer `memset 0`s of stack buffers that are already all zero. -/
+def dropZeroFills (f : Func) : Func := Id.run do
+  let rec allocas : List Inst → List (LocalId × Nat)
+    | [] => []
+    | .alloca d n _ :: rest => (d, n) :: allocas rest
+    | _ :: rest => allocas rest
+  let found := allocas f.body
+  if found.isEmpty then return f
+  -- pointer derivations whose target is defined exactly once
+  let defs := (writes f.body).foldl (fun m d => m.insert d (m.getD d 0 + 1))
+    ({} : Std.HashMap LocalId Nat)
+  let alias : Std.HashMap LocalId LocalId := (derivations f.body).foldl (fun m (x, d) =>
+    if defs.getD x 0 == 1 && x != d then m.insert x d else m) {}
+  let root (x : LocalId) : LocalId := Id.run do
+    let mut r := x
+    for _ in [:64] do
+      match alias.get? r with
+      | some d => r := d
+      | none => break
+    return r
+  let escaped := (nonBaseUses alias f.body).map root
+  let mut sizes : Std.HashMap LocalId Nat := {}
+  for (d, n) in found do
+    if (found.filter (·.1 == d)).length == 1 && !escaped.contains d && root d == d then
+      sizes := sizes.insert d n
+  if sizes.isEmpty then return f
+  return { f with body := (zeroFillsBody sizes root [] f.body).1 }
+
 /-- Options of the optimized pipeline that change what it removes or how. -/
 structure Options where
   /-- Keep every guard the linear engine removes as `assume(¬c)` (SPEC-v2 §1.7). -/
@@ -974,23 +1112,32 @@ def phases : List String := ["inline", "fold", "facts", "linear", "promote", "ex
 def Options.on (o : Options) (p : String) : Bool :=
   !o.off.contains p && (p != "sched" || o.sched)
 
+/-- One folding pass over `f`; returns the function, the trap sites it removed and the
+sites whose check now always fails (`Facts.always`). -/
+def foldFuncAlways (facts : Facts) (f : Func) : (Func × List Elision) × List Nat :=
+  let (body, st) := (foldBody f f.body).run facts
+  (({ f with body }, st.log.toList.map fun (r, by_) => { func := f.name, reason := r, by_ }),
+    st.always.toList)
+
 /-- One folding pass over `f`; returns the function and the trap sites it removed. -/
 def foldFunc (facts : Facts) (f : Func) : Func × List Elision :=
-  let (body, st) := (foldBody f f.body).run facts
-  ({ f with body }, st.log.toList.map fun (r, by_) => { func := f.name, reason := r, by_ })
+  (foldFuncAlways facts f).1
 
 /-- What the linear engine reports for a module: why each guard it saw stayed, and its
 internal errors (a rejected certificate). -/
 structure LinearLog where
   kept   : List (String × Nat × Linear.Kept) := []
   errors : List String := []
+  /-- `(function, site)`: a check that fails whenever it is reached (`Facts.always`); the
+  driver prints a warning for each (SPEC-v1 §12.1). Not from the linear engine: the folder. -/
+  always : List (String × Nat) := []
 
 def optimizeFunc (m : Module) (wasm : Bool) (opts : Options) (sites : Array Site) (f : Func) :
     ((Func × List Elision) × LinearLog) × Array Site := Id.run do
   let facts : Facts := { boolSelect := wasm, useFacts := opts.on "facts" }
   -- `--opt-off fold` skips the folding passes (SPEC-v2 §7.2)
   let foldFunc := fun (facts : Facts) (f : Func) =>
-    if opts.on "fold" then foldFunc facts f else (f, [])
+    if opts.on "fold" then foldFuncAlways facts f else ((f, []), [])
   -- `inline fun`s and `requires` wrappers first, so that everything below sees their bodies
   -- (always: `--opt-off inline` turns off only the heuristic inliner below)
   let (body, st) := (inlineAlways m 64 f.body).run
@@ -1001,10 +1148,10 @@ def optimizeFunc (m : Module) (wasm : Bool) (opts : Options) (sites : Array Site
     else (f.body, st)
   let sites := st.sites
   let f := { f with body, locals := st.locals }
-  let (f, l1) := foldFunc facts f
+  let ((f, l1), a1) := foldFunc facts f
   let f := prune f
   let f := if opts.on "promote" then promote f else f
-  let (f, l2) := foldFunc facts f
+  let ((f, l2), a2) := foldFunc facts f
   let f := prune f
   -- SPEC-v2 §1: the linear fact engine, for the guards interval analysis and the fact set
   -- left; then the ghost `requires` code goes and the folder cleans up after it
@@ -1015,13 +1162,15 @@ def optimizeFunc (m : Module) (wasm : Bool) (opts : Options) (sites : Array Site
         ({ kept := r.kept.map fun (k, kp) => (f.name, k, kp), errors := r.errors } : LinearLog))
     else (f, [], {})
   let f := { f with body := stripGhost f.body }
-  let (f, l3) := foldFunc facts f
+  let ((f, l3), a3) := foldFunc facts f
   let f := prune f
+  let f := if opts.on "fold" then dropZeroFills f else f
   let ls := l1 ++ l2 ++ ll ++ l3
+  let lg := { lg with always := (a1 ++ a2 ++ a3).map (f.name, ·) }
   if !wasm then return (((f, ls), lg), sites)
   let f := ifConvert f
-  let (f, l4) := foldFunc facts f
-  return (((prune f, ls ++ l4), lg), sites)
+  let ((f, l4), a4) := foldFunc facts f
+  return (((prune f, ls ++ l4), { lg with always := lg.always ++ a4.map (f.name, ·) }), sites)
 
 /-- `optimize` with the elision log (SPEC-v1 §12): every trap site the optimizer removed,
 with the function it was in and the justification. -/
@@ -1033,7 +1182,8 @@ def optimizeFull (m : Module) (wasm : Bool := false) (opts : Options := {}) :
     (rs.push r, sites)) ((#[] : Array ((Func × List Elision) × LinearLog)), m.sites)
   let rs := rs.toList
   let m := { m with funcs := rs.map (·.1.1), sites }
-  let lg : LinearLog := { kept := rs.flatMap (·.2.kept), errors := rs.flatMap (·.2.errors) }
+  let lg : LinearLog := { kept := rs.flatMap (·.2.kept), errors := rs.flatMap (·.2.errors),
+                          always := rs.flatMap (·.2.always) }
   unless lg.errors.isEmpty do
     throw s!"internal error: {lg.errors.headD ""}"
   Legalize.validate none m

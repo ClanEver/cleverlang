@@ -1145,7 +1145,9 @@ the ghost `requires` code depends on it); `fold` every folding pass (constant an
 folding, guard removal by intervals and the fact set); `facts` only the fact-set decisions
 inside folding (SPEC-v1 §6.5); `linear` the §1 engine; `promote` stack-slot promotion;
 `expand` the unrolling of small literal loops in Lower (C and both wasm routes); `sched`
-the §6 scheduler on the C path (`Options.sched`).
+the §6 scheduler on the C path (`Options.sched`). `fold` also covers dropping redundant
+zero fills of stack buffers (docs/OPTIMIZER.md) and finding the always-failing checks
+`clever c` warns about (SPEC-v1 §12.1). The usage text (`clever` alone) lists the names.
 `ablate.py` times the region (else the whole process), adds an instruction-count ratio
 where counters exist, prints each build's static trap sites, and fails when a build prints a
 different result than the baseline.

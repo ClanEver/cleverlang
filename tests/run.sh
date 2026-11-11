@@ -175,7 +175,7 @@ tests/script/run.sh
 inputs: tests/macro/
 tests/macro/run.sh
 
-@@ input-dependent trap sites: `clever checks --input` (SPEC-v3 §1.2)
+@@ trap sites: `clever checks --input` (SPEC-v3 §1.2), always-failing checks (SPEC-v1 §12.1)
 inputs: tests/checks/
 tests/checks/run.sh
 

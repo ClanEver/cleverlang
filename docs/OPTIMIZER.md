@@ -27,6 +27,19 @@ compares optimized code against an unoptimized oracle.
   scalar locals only if every access has a known, aligned, in-range offset and the pointer
   does not escape. Dynamic indices, memcpy/memset, escaping aliases and differently sized or
   overlapping accesses keep the memory form. Zero initialization is preserved.
+- **Self operations**: `x != x`, `x < x`, `x - x`, `x ^ x` (and their duals) fold to
+  constants whatever `x` holds, so no self-comparison guard reaches the C (clang's
+  `-Wtautological-compare`; the differential run compiles the optimized C with `-Wall
+  -Werror`).
+- **Redundant zero fills** (`dropZeroFills`, with the `fold` phase): `[c; N]` with a
+  constant whose bytes are all equal lowers to one `memset` (Lower); a whole-buffer
+  `memset 0` of a stack buffer that is still all zero (just allocated, or zeroed before
+  and not written since) is dropped. Only buffers whose pointer never leaves the address
+  operands of memory instructions (and of `x := &buf[…]` sub-views) qualify; loops and
+  branches are conservative.
+- **Always-failing checks** are reported, not removed: a guard the folder reduces to
+  "traps" outside an undecided branch is a `clever c` warning with its position (SPEC-v1
+  §12.1).
 - **Dead scalar definitions** are removed (pure definitions only; loads, stores, calls and
   control flow are kept).
 - **Wasm post-legalization folding** (`Optimize.cleanup`): constant limbs and the generated

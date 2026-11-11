@@ -1,0 +1,18 @@
+// `val acc = …` in an inner scope declares a new `acc` and leaves the outer `var` alone: a
+// warning of `clever check` (SPEC-v1 §12.1), checked by tests/checks/run.sh.
+export fun sum(n: U64): U64 {
+  var acc = 0u64
+  for (i in 0u64 until n) {
+    val acc = acc +% i
+  }
+  acc
+}
+
+// no warning: the outer `acc` is a `val`, and `val` inside its own scope is new
+export fun fine(n: U64): U64 {
+  val acc = n
+  for (i in 0u64 until n) {
+    val acc = acc +% i
+  }
+  acc
+}

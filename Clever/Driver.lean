@@ -368,6 +368,42 @@ def compileC (src : String) (optimize : Bool := true)
   let core ← frontend src host.caps
   Backend.C.emitCWith .native (← toFlow core .c optimize proven opts) count host
 
+/-- The warnings of a build (SPEC-v1 §12.1): every check the optimizer proved fails whenever
+execution reaches it (an index or offset that is always out of bounds, a `requires` a call
+always violates, …), as `FILE:LINE:COL: warning: …`, once per source position. The program
+still compiles: reaching the check traps, as the reference semantics says. -/
+def Built.warnings (b : Built) (file : String) : List String := Id.run do
+  let kind : Flow.TrapReason → String
+    | .outOfBounds => "bounds" | .overflow => "overflow" | .divByZero => "division"
+    | .badShift => "shift" | .contract => "precondition" | r => toString r
+  let mut seen : List (Pos × String) := []
+  let mut out := #[]
+  for (fn, k) in b.linear.always do
+    let some site := b.module.sites[k]? | continue
+    if site.pos.line == 0 || seen.contains (site.pos, site.text) then continue
+    seen := (site.pos, site.text) :: seen
+    let what := if site.text.isEmpty then "this code" else s!"`{site.text}`"
+    let via := if site.inlinedAt.isEmpty then "" else
+      s!" via {", ".intercalate site.inlinedAt.reverse}"
+    let fn := (fn.splitOn "$impl").headD fn
+    out := out.push (s!"{file}:{site.pos.line}:{site.pos.col}: warning: {what} always fails its " ++
+      s!"{kind site.reason} check: it traps whenever it runs (in {fn}{via})")
+  return out.toList
+
+/-- The front end's warnings (`Core.Program.warnings`) as `FILE:LINE:COL: warning: …`. -/
+def frontWarnings (file src : String) (core : Core.Program) : List String :=
+  core.warnings.map fun w => formatError file (Pkg.relocate src w)
+
+/-- `compileC` and the build's warnings (`frontWarnings`, `Built.warnings`). -/
+def compileCWarn (file src : String) (optimize : Bool := true)
+    (proven : List (String × Nat × String) := []) (opts : Flow.Optimize.Options := {})
+    (count : Bool := false) (host : Backend.C.HostOpts := {}) :
+    Except String (String × List String) := do
+  let core ← frontend src host.caps
+  let b ← buildFlow core .c optimize proven opts
+  pure (← Backend.C.emitCWith .native b.module count host,
+    frontWarnings file src core ++ b.warnings file)
+
 /-- Core → Flow for the LLVM wasm route (`clever wasm`, the default): lowered like the C path
 (small literal loops expanded, since clang schedules straight-line code well), optimized,
 legalized for `.wasm` keeping `mulhiU 64` (`Legalize.legalizeWasmC`: no 128-bit values,

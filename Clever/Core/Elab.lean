@@ -1002,6 +1002,8 @@ structure St where
   /-- Templates with a `once` parameter whose copy is being elaborated (§3.5: such a
   template cannot be recursive). -/
   tplBusy   : List String := []
+  /-- Warnings, `LINE:COL: warning: …` (`Program.warnings`). -/
+  warnings  : List String := []
   deriving Inhabited
 
 abbrev ElabM := StateT St (Except String)
@@ -1142,6 +1144,14 @@ def bindLocal (p : Pos) (n : String) (ty : Ty) (kind : LocalKind) : ElabM Local 
   let scopes := (← get).f.scopes
   let cur := scopes.headD []
   if (cur.lookup n).isSome then throwAt p s!"`{n}` is already declared in this scope"
+  -- `val acc = acc +% i` in a loop body declares a new `acc` instead of updating the outer
+  -- `var` (SPEC-v1 §12.1): legal, and almost always meant as `acc = …`
+  if kind == .val && !p.isNone then
+    if let some outer := scopes.tail.findSome? (·.lookup n) then
+      if outer.kind == .var then
+        let w := p.errorAt (s!"warning: `val {n}` shadows the `var {n}` declared at " ++
+          s!"{outer.pos.line}:{outer.pos.col}; to update that variable write `{n} = …`")
+        modify fun s => if s.warnings.contains w then s else { s with warnings := s.warnings ++ [w] }
   let u ← freshName n
   let l : Local := { uname := u, ty, kind, pos := p }
   modifyF fun f => { f with scopes := ((n, l) :: cur) :: f.scopes.tail }
@@ -6846,7 +6856,8 @@ def elabProgramWith (prog : Syntax.Program) (index : Bool)
         pure (i.trait, ← resolveTy i.headTy)
       genericImpls := ← (implInfos.filter (!·.tparams.isEmpty)).mapM fun i => do
         pure (i.trait, ← withTvars i.tparams (resolveTy i.headTy), i.tparams, ← closeBounds i.bounds)
-      reduces := s.reduces }
+      reduces := s.reduces
+      warnings := s.warnings }
     -- Mono (SPEC-v3 §3.2): one instance per use; Flow and the backends see no generics
     let p1 ← match Mono.run p0 >>= Mono.runData with
       | .ok p => pure p

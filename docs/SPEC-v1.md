@@ -1454,6 +1454,43 @@ Required test: a golden-file test of the report for `examples/goldilocks_contrac
 and without `--use-proofs`, and a check that the counts of remaining trap sites equal the
 number of `__builtin_trap()` reachable sites in the emitted C for three programs.
 
+### 12.1 Warnings
+
+Warnings go to standard error as `FILE:LINE:COL: warning: …` and never fail a build. There
+are two.
+
+**A `val` that shadows a `var`.** `val acc = acc +% i` in a loop body declares a new `acc`
+for the rest of the body and leaves the outer `var acc` unchanged; it is legal (an inner
+scope may redeclare a name) and is almost always meant as `acc = acc +% i`. `clever check`
+and `clever c` warn when a `val` declares the name of a `var` of an enclosing scope of the
+same function (not for a `val` over a `val` or a parameter):
+
+```
+f.clv:6:5: warning: `val acc` shadows the `var acc` declared at 4:3; to update that variable write `acc = …`
+```
+
+Test: `tests/checks/run.sh` (`tests/checks/shadow.clv`).
+
+**A check that always fails.** A trap is defined behaviour (§1.2): a program whose check fails whenever it is reached is
+still a valid program, it compiles, and reaching the check traps exactly as the interpreter
+does. Such a check is almost always a mistake (`inp.loadLe64(640)` on a 640-byte array), so
+`clever c` reports it as a **warning** on standard error, one per source position:
+
+```
+aead.clv:41:12: warning: `inp.load(640)` always fails its bounds check: it traps whenever it runs (in seal)
+```
+
+The rule: the optimizer's folder (`Flow/Optimize.foldBody`, the `fold` phase) reduces the
+check's condition to the constant "fails" at a point that is not inside an arm of a
+conditional it could not decide. Checks in such arms are not reported (the arm may be dead:
+`i < 5 && t[i]` in an expanded loop); a check in a loop body is reported even though the
+loop may run zero times (the warning says "whenever it runs"). It is a warning, not an error,
+because the folder sees inlined bodies and constant arguments that are not in the source of
+the function holding the check, and because rejecting a program for a trap on a path that
+never runs would make the language depend on the optimizer. `clever check` runs no
+optimizer and prints no such warning. Test: `tests/checks/run.sh` (two warned sites, one
+guarded site not warned).
+
 ---
 
 ## 13. File ownership
