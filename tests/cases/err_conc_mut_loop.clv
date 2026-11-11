@@ -1,0 +1,11 @@
+// SPEC-v3 §10.2: a task spawned in a loop runs once per iteration, so a `&mut` capture would
+// be shared by all of them
+export suspend fun f(n: U64): U64 {
+  var acc = [0u64; 4]
+  scope {
+    for (i in 0u64 until n) {
+      spawn { acc[0] = acc[0] + i }
+    }
+  }
+  acc[0]
+}

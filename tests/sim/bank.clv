@@ -1,0 +1,58 @@
+// SPEC-v3 §10.6: a bank actor and two concurrent transfers. `racy` moves money with a
+// read-modify-write spread over several messages, so another transfer can interleave
+// between them and money appears out of nothing: the conservation check fails for some
+// schedules, and `clever sim` must find one within 1,000 seeds. `atomic` makes each transfer
+// one message, and every schedule conserves the total.
+
+actor class Bank(var a: U64, var b: U64) {
+  fun balance(which: U64): U64 = if (which == 0u64) { a } else { b }
+  fun set(which: U64, v: U64) {
+    if (which == 0u64) { a = v } else { b = v }
+  }
+  fun move(x: U64): Bool {
+    if (a < x) { return false }
+    a = a - x
+    b = b + x
+    true
+  }
+  fun total(): U64 = a + b
+}
+
+// the assertion: a failed `requires` traps
+fun conserved(t: U64, want: U64): U64
+  requires t == want
+{
+  t
+}
+
+export suspend fun racy(x: U64): U64 {
+  val bank = Bank(100u64, 0u64).start()
+  scope {
+    spawn {
+      val ba = bank.balance(0u64)
+      if (ba >= x) {
+        bank.set(0u64, ba - x)
+        val bb = bank.balance(1u64)
+        bank.set(1u64, bb + x)
+      }
+    }
+    spawn {
+      val ba = bank.balance(0u64)
+      if (ba >= x) {
+        bank.set(0u64, ba - x)
+        val bb = bank.balance(1u64)
+        bank.set(1u64, bb + x)
+      }
+    }
+  }
+  conserved(bank.total(), 100u64)
+}
+
+export suspend fun atomic(x: U64): U64 {
+  val bank = Bank(100u64, 0u64).start()
+  scope {
+    spawn { bank.move(x) }
+    spawn { bank.move(x) }
+  }
+  conserved(bank.total(), 100u64)
+}

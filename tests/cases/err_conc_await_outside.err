@@ -1,0 +1,1 @@
+err_conc_await_outside.clv:2:29: `scope { }` is only available in a `suspend fun` (SPEC-v3 §10.2)

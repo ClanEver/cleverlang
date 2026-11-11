@@ -1,0 +1,1 @@
+err_conc_partial_calls_suspend.clv:4:37: partial fun f cannot call suspend fun one: only a suspend fun can (SPEC-v3 §10.2)

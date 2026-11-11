@@ -284,11 +284,15 @@ class Runner:
         return self.wasm(name, src, sigs, calls, cell, direct=True)
 
     # -- Lean model
-    def lean(self, name, src, calls, cell):
+    def lean(self, name, src, calls, cell, fragment=frozenset()):
         # SPEC-v3 §2.5: the model does not model resources, so a call whose expected
-        # result is a resource trap is not run there (`skip: resource trap`)
-        kept = [c for c in calls if c[2] not in RESOURCE_TRAPS]
+        # result is a resource trap is not run there (`skip: resource trap`); SPEC-v3 §10.5:
+        # a `suspend` export is the program fragment, which the model leaves out
+        # (`skip: program fragment`)
+        kept = [c for c in calls if c[2] not in RESOURCE_TRAPS and c[0] not in fragment]
         if calls and not kept:
+            if any(c[0] in fragment for c in calls):
+                return cell.skip("program fragment")
             return cell.skip("resource trap")
         calls = kept
         d = os.path.join(self.out, "lean")
@@ -539,7 +543,8 @@ def main(argv):
             else:
                 cells[t].skip()
         if "lean" in targets:
-            lean_jobs.append(lean_pool.submit(r.lean, name, rel, calls, cells["lean"]))
+            fragment = frozenset(n for n, s in sigs.items() if getattr(s, "suspend", False))
+            lean_jobs.append(lean_pool.submit(r.lean, name, rel, calls, cells["lean"], fragment))
         else:
             cells["lean"].skip()
         rows.append((rel, "run", cells))

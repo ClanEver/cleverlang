@@ -1,0 +1,4 @@
+// SPEC-v3 §10.2: logic code cannot call a suspend fun
+suspend fun one(a: U64): U64 = a + 1
+
+export fun f(a: U64): U64 = one(a)

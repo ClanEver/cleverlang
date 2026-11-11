@@ -1,0 +1,2 @@
+// SPEC-v3 §10.2: `scope { }` (and with it `await`) only in a suspend fun
+export fun f(a: U64): U64 = scope { a + 1 }

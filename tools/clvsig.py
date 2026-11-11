@@ -379,7 +379,7 @@ class Sig:
                 "names": [n for n, _, _ in self.params], "ret": self.rtype}
 
 
-HEADER = re.compile(r"\b(export|extern)\s+(?:partial\s+)?fun\s+(\w+)\s*\(")
+HEADER = re.compile(r"\b(export|extern)\s+(partial\s+|suspend\s+)?fun\s+(\w+)\s*\(")
 
 
 def signatures(src):
@@ -390,7 +390,9 @@ def signatures(src):
     caps = dict(re.findall(r"\bcap\s+class\s+(\w+)\s+models\s+(\w+)", src))
     sigs = {}
     for m in HEADER.finditer(src):
-        kind, name = m.group(1), m.group(2)
+        kind, name = m.group(1), m.group(3)
+        # `export suspend fun` (SPEC-v3 §10.2): the program fragment, not in the Lean model
+        suspend = (m.group(2) or "").strip() == "suspend"
         # find the matching ')'
         i, depth = m.end(), 1
         while i < len(src) and depth:
@@ -424,4 +426,5 @@ def signatures(src):
             # block body (or extern without result): Unit; expression body: inferred (unknown)
             ret = None if em and em.group(1) == "=" else "Unit"
         sigs[name] = Sig(name, params, ret, kind, consts, recs)
+        sigs[name].suspend = suspend
     return sigs

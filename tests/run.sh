@@ -115,6 +115,9 @@ tests/macro/run.sh
 echo "== effect inference: \`clever check --effects\` (SPEC-v3 §4.3)"
 tests/effects/check.sh
 
+echo "== concurrency: deterministic simulation, seeds replayed natively, parallel let under TSan (SPEC-v3 §10)"
+tests/sim/run.sh
+
 echo "== packages: imports, visibility, lock, update review, fetch, hermetic builds (SPEC-v3 §8)"
 tests/packages/run.sh
 

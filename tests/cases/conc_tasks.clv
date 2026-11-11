@@ -1,0 +1,106 @@
+// SPEC-v3 §10.2: `suspend fun`, `scope { }`, `spawn { }` and `await()` under the seeded
+// scheduler of §10.3. Without actors and channels the result does not depend on the
+// schedule, so each export means its sequential reading: tasks run to completion where they
+// are spawned.
+
+fun sq(x: U64): U64 = x * x
+
+suspend fun twice(x: U64): U64 {
+  val y = sq(x)
+  y + y
+}
+
+// a suspend fun that waits on tasks of its own
+suspend fun both(a: U64, b: U64): U64 = scope {
+  val x = spawn { sq(a) }
+  val y = spawn { twice(b) }
+  x.await() + y.await()
+}
+
+export suspend fun pair(a: U64, b: U64): U64 = both(a, b)
+
+// the synchronous version of `pair`: the same result for every argument
+export fun pairSync(a: U64, b: U64): U64 = sq(a) + sq(b) + sq(b)
+
+// `&mut` captures: each task fills its own array; the parent reads them after the scope
+export suspend fun fill(n: U64): U64 {
+  var left = [0u64; 4]
+  var right = [0u64; 4]
+  scope {
+    spawn {
+      for (i in 0u64 until 4) {
+        left[i] = n + i
+      }
+    }
+    spawn {
+      for (i in 0u64 until 4) {
+        right[i] = n * i
+      }
+    }
+  }
+  left[0] + left[3] + right[1] + right[3]
+}
+
+// one array shared by two tasks through `&` captures
+export suspend fun shared(a: U64): U64 {
+  val t = [a, a + 1, a + 2, a + 3]
+  scope {
+    val x = spawn { t[0] + t[1] }
+    val y = spawn { t[2] * t[3] }
+    x.await() + y.await()
+  }
+}
+
+// tasks spawned in a loop, each awaited in its iteration; the parent updates its own `var`
+export suspend fun fan(n: U64): U64 {
+  var total = 0u64
+  scope {
+    for (i in 0u64 until n) {
+      val t = spawn { sq(i) + 1 }
+      total = total + t.await()
+    }
+  }
+  total
+}
+
+// a scope per iteration, nested suspend calls inside tasks, Bool and Unit tasks
+export suspend fun nested(n: U64): U64 {
+  var acc = 0u64
+  for (i in 0u64 until n) {
+    val v = scope {
+      val a = spawn { both(i, i + 1) }
+      val odd = spawn { i % 2 == 1 }
+      val skip = spawn { twice(i) }
+      if (odd.await()) { a.await() } else { a.await() + skip.await() }
+    }
+    acc = acc + v
+  }
+  acc
+}
+
+// a trap in a task aborts the whole run
+export suspend fun boom(a: U64): U64 = scope {
+  val x = spawn { a * a }
+  val y = spawn { a + 1 }
+  x.await() + y.await()
+}
+
+// tasks that are never awaited still finish before their scope ends
+export suspend fun unawaited(a: U64): U64 {
+  var o0 = [0u64; 1]
+  var o1 = [0u64; 1]
+  scope {
+    spawn { o0[0] = twice(a) }
+    spawn { o1[0] = sq(a) }
+  }
+  o0[0] + o1[0]
+}
+
+// a heap value of the parent read by a task through a `&` capture
+export suspend fun heapRead(n: U64): U64 {
+  val b = Bytes.zeros(n)
+  scope {
+    val t = spawn { b.len + 1 }
+    t.await()
+  }
+}

@@ -77,3 +77,93 @@ def register(m):
                           [5, 2, 255], [M32, M32, 1]]),
         ("loopy", loopy, [[[3, 4], 5], [[0, 0], 0], [[10, 999], 3], [[90, 2**33], 1]]),
     ]
+
+    # ------------------------------------------------------------------ conc_tasks
+    # §10.3: without actors and channels every schedule gives the sequential result.
+
+    def twice(x):
+        y = sq(x)
+        return add(64, y, y)
+
+    def both(a, b):
+        x = sq(a)
+        y = twice(b)
+        return add(64, x, y)
+
+    def fill(n):
+        left = [add(64, n, i) for i in range(4)]
+        right = [mul(64, n, i) for i in range(4)]
+        return add(64, add(64, add(64, left[0], left[3]), right[1]), right[3])
+
+    def shared(a):
+        t = [a, add(64, a, 1), add(64, a, 2), add(64, a, 3)]
+        return add(64, add(64, t[0], t[1]), mul(64, t[2], t[3]))
+
+    def fan(n):
+        total = 0
+        for i in range(n):
+            total = add(64, total, add(64, sq(i), 1))
+        return total
+
+    def nested(n):
+        acc = 0
+        for i in range(n):
+            a = both(i, add(64, i, 1))
+            odd = rem(i, 2) == 1
+            skip = twice(i)
+            v = a if odd else add(64, a, skip)
+            acc = add(64, acc, v)
+        return acc
+
+    def boom(a):
+        x = sq(a)
+        y = add(64, a, 1)
+        return add(64, x, y)
+
+    def unawaited(a):
+        o0 = twice(a)
+        o1 = sq(a)
+        return add(64, o0, o1)
+
+    big = 2**32
+    CASE["conc_tasks"] = [
+        ("pair", both, [[3, 4], [0, 0], [big - 1, 5], [big, 1], [1, 3037000500]]),
+        ("pairSync", both, [[3, 4], [0, 0], [big - 1, 5], [big, 1], [1, 3037000500]]),
+        ("fill", fill, [[5], [0], [2**64 - 4], [2**62]]),
+        ("shared", shared, [[1], [0], [big], [2**64 - 4]]),
+        ("fan", fan, [[0], [1], [5], [20]]),
+        ("nested", nested, [[0], [1], [4], [9]]),
+        ("boom", boom, [[7], [big - 1], [big], [2**64 - 1]]),
+        ("unawaited", unawaited, [[3], [big - 1], [big]]),
+        ("heapRead", lambda n: add(64, n, 1), [[0], [5], [300]]),
+    ]
+
+    # ------------------------------------------------------------------ conc_actors
+
+    def count(a, b):
+        n = add(64, add(64, add(64, 0, a), b), 1)
+        return add(64, mul(64, n, 1000), 3)
+
+    def count_trap(a, b):
+        # the three increments commute; an overflow happens in whichever comes last
+        return count(a, b)
+
+    def pipe(n):
+        s = 0
+        last = 0
+        for i in range(n):
+            v = mul(64, i, i)
+            if v < last:
+                s = add(64, s, 1000000)
+            last = v
+            s = add(64, s, v)
+        return s
+
+    def stuck(a):
+        raise Trap("deadlock")
+
+    CASE["conc_actors"] = [
+        ("count", count_trap, [[1, 2], [0, 0], [5, 7], [2**64 - 2, 1], [2**64 - 1, 1]]),
+        ("pipeline", pipe, [[0], [1], [5], [40]]),
+        ("stuck", stuck, [[1]]),
+    ]

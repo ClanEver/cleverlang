@@ -514,6 +514,15 @@ partial def parsePrimary : P Expr := do
       unless (← peekTok) == .lbrace do expected "the `{ ... }` body of `par reduce for`"
       let (bp, ss) ← parseBlock
       return .parReduce t.pos gpuRed grain idx srcs (.block bp ss)
+  -- `scope { .. }` and `spawn { .. }` (SPEC-v3 §10.1): a call of `scope` / `spawn` with the
+  -- block as its one argument; `scope` and `spawn` are otherwise ordinary identifiers
+  if t.tok == .ident "scope" || t.tok == .ident "spawn" then
+    let s ← get
+    if (tokAt s (s.i + 1)).tok == .lbrace then
+      bump_
+      let (bp, ss) ← parseBlock
+      let .ident n := t.tok | failAt t.pos "internal"
+      return .call t.pos n [.mk bp none (.block bp ss)]
   match t.tok with
   | .intLit v suf _ => bump_; return .intLit t.pos v suf
   | .bytesLit bs => bump_; return .bytesLit t.pos bs
@@ -1247,6 +1256,10 @@ partial def parseDecl : P Decl := do
     if (tokAt s s.i).tok == .ident "partial" && (tokAt s (s.i + 1)).tok == .kw .fun then
       bump_
       return .func { (← parseFun t.pos true false) with isPartial := true }
+    -- `export suspend fun` (SPEC-v3 §10.2)
+    if (tokAt s s.i).tok == .ident "suspend" && (tokAt s (s.i + 1)).tok == .kw .fun then
+      bump_
+      return .func { (← parseFun t.pos true false) with isSuspend := true }
     return .func (← parseFun t.pos true false)
   | .kw .extern => bump_; return .func (← parseFun t.pos false true)
   | .kw .law => return .law (← parseLaw)
@@ -1338,6 +1351,27 @@ partial def parseDecl : P Decl := do
       unless ok do failAt f.pos s!"member `{f.name}` of `cap class {name}` needs the receiver `this`, `&this` or `&mut this` first"
       ms := ms.push { f with capOf := some name }
     return .data { pos := t.pos, name, fields := [], capModel := some (mp, model), capMembers := ms.toList }
+  | .ident "actor" =>
+    -- `actor class Name(var f: T, ..) { fun m(..) .. }` (SPEC-v3 §10.1)
+    let s ← get
+    unless (tokAt s (s.i + 1)).tok == .ident "class" do
+      expected "a declaration (`actor` must be followed by `class`)"
+    bump_; bump_
+    let (_, name) ← expectIdent "an actor class name after `actor class`"
+    expect_ .lparen s!"`(` and the state of `actor class {name}` (`actor class {name}(var f: T, ...)`)"
+    let fields ← withNl true (commaList .rparen parseField)
+    skipNls
+    expect_ .lbrace s!"`{"{"}` and the members of `actor class {name}`"
+    let mut ms : Array FunDecl := #[]
+    repeat
+      skipSeps
+      let n ← peek
+      if n.tok == .rbrace then bump_; break
+      if n.tok == .eof then failAt n.pos s!"expected `{"}"}` to close `actor class {name}`"
+      unless n.tok == .kw .fun do
+        failAt n.pos s!"a member of `actor class {name}` is `fun m(..)`"
+      ms := ms.push (← parseFun n.pos false false)
+    return .data { pos := t.pos, name, fields, isActor := true, actorMembers := ms.toList }
   | .ident "pure" =>
     -- `pure extern fun` (SPEC-v3 §4.5); `pure` is contextual here
     let s ← get
@@ -1370,6 +1404,13 @@ partial def parseDecl : P Decl := do
       bump_
       return .func { (← parseFun t.pos false false) with isPartial := true }
     expected "a declaration (`partial` must be followed by `fun`)"
+  | .ident "suspend" =>
+    -- `suspend fun` (SPEC-v3 §10.2); `suspend` is contextual here
+    let s ← get
+    if (tokAt s (s.i + 1)).tok == .kw .fun then
+      bump_
+      return .func { (← parseFun t.pos false false) with isSuspend := true }
+    expected "a declaration (`suspend` must be followed by `fun`)"
   | .attr n _ => failAt t.pos s!"unknown attribute `@{n}`"
   | .ident "inline" =>
     -- `inline fun` (v1 §4.7); `inline` is otherwise an ordinary identifier
@@ -1405,8 +1446,9 @@ def startsDecl : P Bool := do
   | .kw .const | .kw .data | .kw .fun | .kw .export | .kw .extern | .kw .law | .kw .enum
   | .attr .. => true
   | .ident "module" | .ident "instance" | .ident "trait" | .ident "impl" => (n matches .ident _)
+  | .ident "actor" => n == .ident "class"
   | .ident "partial" | .ident "inline" | .ident "pure" | .ident "comptime"
-  | .ident "operator" | .ident "macro" => n == .kw .fun || n == .kw .extern || n == .ident "partial"
+  | .ident "operator" | .ident "macro" | .ident "suspend" => n == .kw .fun || n == .kw .extern || n == .ident "partial"
   | _ => false
 
 /-- Script mode (SPEC-v3 §7.1, owner `script`): declarations and top-level statements may

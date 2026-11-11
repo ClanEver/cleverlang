@@ -336,6 +336,8 @@ structure FunDecl where
   decreasesPos : Pos := {}
   /-- `partial fun` (SPEC-v3 §4.2): the program fragment; may diverge. -/
   isPartial : Bool := false
+  /-- `suspend fun` (SPEC-v3 §10.2): the program fragment; may suspend (await, scopes). -/
+  isSuspend : Bool := false
   /-- `kernel fun` (SPEC-v3 §5.2): the body and its callees satisfy the GPU kernel profile. -/
   isKernel : Bool := false
   /-- `comptime fun` (SPEC-v3 §7.3): exists only at compile time (constant initializers,
@@ -397,6 +399,10 @@ structure DataDecl where
   functions named `Name$member`. -/
   capModel : Option (Pos × String) := none
   capMembers : List FunDecl := []
+  /-- `actor class Name(var f: T, ..) { fun m(..) .. }` (SPEC-v3 §10.2): the state is
+  `fields` (each `var`), the members read and assign them by name. -/
+  isActor : Bool := false
+  actorMembers : List FunDecl := []
   deriving Repr, BEq, Inhabited
 
 /-- One variant of an `enum`: `Name`, `Name(val f: T, ...)`, `Name = 3`. -/

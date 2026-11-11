@@ -1,0 +1,72 @@
+>>> pair 3 4
+41
+>>> pair 0 0
+0
+>>> pair 4294967295 5
+18446744065119617075
+>>> pair 4294967296 1
+trap: overflow
+>>> pair 1 3037000500
+trap: overflow
+>>> pairSync 3 4
+41
+>>> pairSync 0 0
+0
+>>> pairSync 4294967295 5
+18446744065119617075
+>>> pairSync 4294967296 1
+trap: overflow
+>>> pairSync 1 3037000500
+trap: overflow
+>>> fill 5
+33
+>>> fill 0
+3
+>>> fill 18446744073709551612
+trap: overflow
+>>> fill 4611686018427387904
+trap: overflow
+>>> shared 1
+15
+>>> shared 0
+7
+>>> shared 4294967296
+trap: overflow
+>>> shared 18446744073709551612
+trap: overflow
+>>> fan 0
+0
+>>> fan 1
+1
+>>> fan 5
+35
+>>> fan 20
+2490
+>>> nested 0
+0
+>>> nested 1
+2
+>>> nested 4
+82
+>>> nested 9
+1014
+>>> boom 7
+57
+>>> boom 4294967295
+18446744069414584321
+>>> boom 4294967296
+trap: overflow
+>>> boom 18446744073709551615
+trap: overflow
+>>> unawaited 3
+27
+>>> unawaited 4294967295
+trap: overflow
+>>> unawaited 4294967296
+trap: overflow
+>>> heapRead 0
+1
+>>> heapRead 5
+6
+>>> heapRead 300
+301

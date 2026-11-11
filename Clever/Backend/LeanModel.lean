@@ -2440,9 +2440,16 @@ def ModelParts.render (m : ModelParts) (skeleton : Bool := false) : String :=
     sec "Law statements" (laws.map fun l => if l.extra.isEmpty then l.stmt else l.stmt ++ "\n" ++ l.extra) ++
     sec "Laws" (laws.map (·.theorem)) ++ m.tail
 
+/-- SPEC-v3 §10.5: `suspend` functions, task bodies and scheduler operations are the
+program fragment of concurrency; the model leaves them out (difftest reports their calls as
+`skip: program fragment`), and models the logic they call as usual. -/
+def dropSuspend (p : Core.Program) : Core.Program :=
+  if p.funcs.any (·.isSuspend) then { p with funcs := p.funcs.filter (!·.isSuspend) } else p
+
 /-- Build the parts of the Lean 4 model (namespace `moduleName`) of the program; see the
 module documentation for the encoding. -/
 def modelParts (p : Core.Program) (moduleName : String) : Except String ModelParts := do
+  let p := dropSuspend p
   let modName := quoteIdent moduleName
   -- the functions of constants computed at compile time are modelled too (v2 §3.3)
   let pc := p
@@ -2586,13 +2593,13 @@ def emitLeanModel (p : Core.Program) (moduleName : String) : Except String Strin
 
 /-- Lean term for a Core value of program `p` (e.g. a `clever run` argument). -/
 def argTerm (p : Program) (moduleName : String) (v : Value) : Except String String := do
-  let (env, _) ← buildEnv p moduleName
+  let (env, _) ← buildEnv (dropSuspend p) moduleName
   return valueTerm env v
 
 /-- The call `M.fn.run args` as a Lean term (for `#eval` / `#guard`). -/
 def runTerm (p : Program) (moduleName : String) (fn : String) (args : List Value) :
     Except String String := do
-  let (env, _) ← buildEnv p moduleName
+  let (env, _) ← buildEnv (dropSuspend p) moduleName
   let some sig := env.sig? fn | throw s!"LeanModel: no function `{fn}`"
   if sig.isExtern then throw s!"LeanModel: `{fn}` is extern"
   if args.length != sig.params.length then

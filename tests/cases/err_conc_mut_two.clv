@@ -1,0 +1,9 @@
+// SPEC-v3 §10.2: a `&mut` capture belongs to one task
+export suspend fun f(a: U64): U64 {
+  var acc = [0u64; 2]
+  scope {
+    spawn { acc[0] = a }
+    spawn { acc[1] = a + 1 }
+  }
+  acc[0] + acc[1]
+}

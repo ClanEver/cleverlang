@@ -90,4 +90,10 @@ import Clever.Trust.Legalize
 import Clever.Trust.Report
 import Clever.Cli.Trust
 
+import Clever.Core.Tasks
+import Clever.Core.Actors
+import Clever.Flow.Executor
+import Clever.Flow.Coro
+import Clever.Cli.Sim
+
 /-! # Clever Zero compiler — library root (imports every module). -/

@@ -935,6 +935,9 @@ structure Options where
   `facts`, `linear`, `promote`, `expand`, `sched`. A phase only ever removes checks, so
   turning one off can keep checks but never drops one. -/
   off : List String := []
+  /-- The seed of the deterministic task scheduler (SPEC-v3 §10.3, `--seed S`); not an
+  optimizer option, but carried with the build options to `Lower`. -/
+  seed : Nat := 0
 
 /-- The phase names `--opt-off` accepts (SPEC-v2 §7.2). -/
 def phases : List String := ["inline", "fold", "facts", "linear", "promote", "expand", "sched"]

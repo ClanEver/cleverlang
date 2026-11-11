@@ -1,0 +1,1 @@
+err_conc_mut_loop.clv:7:7: `acc` is captured by two tasks while one may change it: a `&mut` capture, or a capability, belongs to one task of a scope (SPEC-v3 §10.2); a task spawned in a loop counts once per iteration

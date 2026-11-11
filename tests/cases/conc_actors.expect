@@ -1,0 +1,20 @@
+>>> count 1 2
+4003
+>>> count 0 0
+1003
+>>> count 5 7
+13003
+>>> count 18446744073709551614 1
+trap: overflow
+>>> count 18446744073709551615 1
+trap: overflow
+>>> pipeline 0
+0
+>>> pipeline 1
+0
+>>> pipeline 5
+30
+>>> pipeline 40
+20540
+>>> stuck 1
+trap: deadlock

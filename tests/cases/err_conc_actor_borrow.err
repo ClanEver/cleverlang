@@ -1,0 +1,1 @@
+err_conc_actor_borrow.clv:11:3: a message moves its arguments: parameter `xs` of `Sum.add` is a borrow, which cannot be sent to an actor (SPEC-v3 §10.2)

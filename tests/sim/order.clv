@@ -1,0 +1,27 @@
+// SPEC-v3 §10.6: a program whose result depends on the schedule. Three producers send their
+// numbers through one channel; the consumer folds them in arrival order, so the result
+// records the interleaving the seed chose. The interpreter, the C build and the wasm build
+// must agree for every seed.
+
+export suspend fun order(base: U64): U64 {
+  val ch = Channel<U64>(1u64)
+  scope {
+    spawn {
+      ch.send(base + 1)
+      ch.send(base + 4)
+    }
+    spawn {
+      ch.send(base + 2)
+      ch.send(base + 5)
+    }
+    spawn { ch.send(base + 3) }
+    val r = spawn {
+      var acc = 0u64
+      for (i in 0u64 until 5u64) {
+        acc = acc * 10 + ch.receive() - base
+      }
+      acc
+    }
+    r.await()
+  }
+}

@@ -1,0 +1,4 @@
+// SPEC-v3 §10.2: a partial fun is in the program fragment but cannot suspend
+suspend fun one(a: U64): U64 = a + 1
+
+export partial fun f(a: U64): U64 = one(a)

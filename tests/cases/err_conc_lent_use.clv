@@ -1,0 +1,11 @@
+// SPEC-v3 §10.2: the parent may not even read what it lent `&mut` to a task before the scope
+// ends
+export suspend fun f(a: U64): U64 {
+  var acc = [0u64; 2]
+  var r = 0u64
+  scope {
+    spawn { acc[0] = a }
+    r = acc[0] + 1
+  }
+  r
+}

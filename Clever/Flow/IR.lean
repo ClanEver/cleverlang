@@ -159,6 +159,8 @@ inductive TrapReason where
   | unwrap
   /-- A heap allocation would exceed the program's heap limit (SPEC-v3 §2.5). -/
   | outOfMemory
+  /-- Every live task is blocked: no schedule can make progress (SPEC-v3 §10.3). -/
+  | deadlock
   deriving Repr, BEq, Inhabited, DecidableEq
 
 def TrapReason.toString : TrapReason → String
@@ -171,6 +173,7 @@ def TrapReason.toString : TrapReason → String
   | .recMeasure => "recursion measure did not decrease"
   | .unwrap => "unwrapped an empty value"
   | .outOfMemory => "out of memory"
+  | .deadlock => "deadlock"
 
 instance : ToString TrapReason := ⟨TrapReason.toString⟩
 

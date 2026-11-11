@@ -10,6 +10,9 @@ import Clever.Core.Recursion
 import Clever.Core.Caps
 import Clever.Core.Mono
 import Clever.Core.Traits
+import Clever.Core.Tasks
+import Clever.Core.Walk
+import Clever.Core.Actors
 import Clever.Flow.Lower
 import Clever.Flow.Legalize
 import Clever.Flow.Interp
@@ -846,6 +849,13 @@ structure FState where
   inPartial : Bool := false
   /-- Elaborating the body of a `comptime fun` (SPEC-v3 §7.3): may call comptime functions. -/
   inComptime : Bool := false
+  /-- The function being elaborated (names the task functions lifted from it, §10.2). -/
+  fname : String := ""
+  /-- Elaborating a `suspend fun` or a `spawn { }` body (SPEC-v3 §10.2). -/
+  inSuspend : Bool := false
+  /-- The `scope { }` blocks around the current expression in this function or task body,
+  innermost first, by the variable holding the scope's id (SPEC-v3 §10.2). -/
+  concScopes : List String := []
   deriving Inhabited
 
 structure FunSig where
@@ -887,6 +897,16 @@ structure St where
   index     : Option (Array Index.Entry) := none
   /-- Script mode (`.clvs`, SPEC-v3 §7.1): `some` with the script's tokens. -/
   script    : Option Script.Info := none
+  /-- Task functions lifted from `spawn { }` so far (SPEC-v3 §10.2). -/
+  taskNext  : Nat := 0
+  /-- Spawn functions with their borrowed captures (`Tasks.checkLending`). -/
+  spawnTbl  : Tasks.SpawnTable := []
+  /-- The `Task$T` records made so far, with their result type `T`. -/
+  taskTys   : List (String × Ty) := []
+  /-- The `ActorRef$A` records made so far, with their actor class `A` (SPEC-v3 §10.2). -/
+  actorRefs : List (String × String) := []
+  /-- The `Channel$T` records made so far, with their element type `T`. -/
+  chanTys   : List (String × Ty) := []
   deriving Inhabited
 
 abbrev ElabM := StateT St (Except String)
@@ -1717,9 +1737,10 @@ partial def elabFunc (d : Syntax.FunDecl) : ElabM Unit := do
   | _ => if d.isExtern then throwAt d.pos s!"extern function `{d.name}` cannot have a body"
   if d.isExtern && d.isExport then
     throwAt d.pos s!"function `{d.name}` cannot be both `extern` and `export`"
+  if d.isSuspend then checkSuspendDecl d
   let (body, ret, calls, bindLabels) ← withFState
       { ctx := .func, ret := retAnn, inConstFun := d.isConst, inPartial := d.isPartial,
-        inComptime := d.isComptime } do
+        inComptime := d.isComptime, fname := d.name, inSuspend := d.isSuspend } do
     for q in params do
       let _ ← bindLocal q.pos q.name q.ty (.param q.mode)
     match d.body with
@@ -1788,12 +1809,17 @@ partial def elabFunc (d : Syntax.FunDecl) : ElabM Unit := do
   let fn : Func := { pos := d.pos, name := d.name, params, ret, body,
                      isExport := d.isExport, isExtern := d.isExtern, isInline := d.isInline,
                      hw := d.hw, requires, ensures, bindLabels, decreases, tparams,
-                     isPartial := d.isPartial, isKernel := d.isKernel,
+                     isPartial := d.isPartial, isKernel := d.isKernel, isSuspend := d.isSuspend,
                      noabort := d.noabort, noabortStrict := d.noabortStrict,
                      isPure := d.isPure, models := d.models.map (·.2), comptime := d.isComptime,
                      eff := { «partial» := d.isPartial },
                      bounds := d.bounds,
                      retLabels := (retAnnL.map (·.2)).getD .pub }
+  if d.isSuspend then
+    if let some b := body then
+      match Tasks.checkLending (← get).spawnTbl b with
+      | .ok () => pure ()
+      | .error e => throw e
   modify fun s => { s with
     sigs := (d.name, { params, ret, tparams }) :: s.sigs.filter (·.1 != d.name)
     funcs := s.funcs ++ [fn]
@@ -1848,6 +1874,9 @@ partial def elabExprCore (e : Syntax.Expr) (exp : Option Ty) : ElabM Expr := do
     if (← lookupLocal? f).isSome then throwAt p s!"`{f}` is a variable, not a function"
     match ← findDecl? f with
     | some (.func d) => elabFunCall p d args exp (some tas)
+    | none =>
+      if f == "Channel" then elabChannelNew p tas args exp
+      else throwAt p s!"`{f}` is not a generic function; it takes no type arguments"
     | _ => throwAt p s!"`{f}` is not a generic function; it takes no type arguments"
   | .methodCall p r m args => elabMethod p r m args exp
   | .tuple p es => do
@@ -2379,6 +2408,276 @@ partial def elabParLet (p : Pos) (args : List Syntax.Arg) (exp : Option Ty) : El
   expectTy p exp ty
   pure (.block ty ss (.tuple ty reads))
 
+-- ### Structured concurrency (SPEC-v3 §10.2, owner `concurrency`)
+
+/-- The declaration rules of a `suspend fun` (SPEC-v3 §10.2). -/
+partial def checkSuspendDecl (d : Syntax.FunDecl) : ElabM Unit := do
+  let bad (what : String) : ElabM Unit :=
+    throwAt d.pos s!"`suspend fun {d.name}` cannot be {what}"
+  if d.isExtern then bad "`extern`"
+  if d.isPartial then bad "`partial` as well (a suspend fun is already in the program fragment)"
+  if d.isInline then bad "`inline`"
+  if d.isKernel then bad "a `kernel fun`"
+  if d.isConst then bad "a `const fun`"
+  if d.isComptime then bad "`comptime`"
+  if !d.tparams.isEmpty then throwAt d.pos "not implemented yet: generic suspend functions"
+  if !d.decreases.isEmpty then throwAt d.pos "not implemented yet: recursive suspend functions"
+  if let some e := d.ensures.head? then
+    throwAt e.pos s!"`ensures` on `suspend fun {d.name}`: a suspend fun is in the program fragment; its result is not a function of its arguments (SPEC-v3 §4.2)"
+  if let some (rp, _) := d.requires.head? then
+    throwAt rp s!"not implemented yet: `requires` on a suspend fun"
+
+/-- The tag of a task result type in its `Task$T` record name. -/
+partial def taskTag : Ty → Option String
+  | .bool => some "Bool" | .unit => some "Unit"
+  | .uint w => some s!"U{w.bits}" | .sint w => some s!"I{w.bits}"
+  | _ => none
+
+/-- An extern standing for a scheduler operation (`Flow.Coro` replaces every call). -/
+partial def addConcExtern (name : String) (params : List Param) (ret : Ty) : ElabM Unit := do
+  unless (← get).funcs.any (·.name == name) do
+    let fn : Func := { name := name, params := params, ret := ret, body := none,
+                       isExtern := true, isSuspend := true }
+    modify fun s => { s with funcs := s.funcs ++ [fn] }
+
+/-- `Task$T` (SPEC-v3 §10.1 `Task<T>`): a record holding the task's id. -/
+partial def taskData (p : Pos) (t : Ty) : ElabM String := do
+  let some tag := taskTag t
+    | throwAt p s!"not implemented yet: a task whose result has type {t} (a task returns a scalar or Unit)"
+  let n := s!"Task${tag}"
+  unless (← get).datas.any (·.name == n) do
+    modify fun s => { s with datas := s.datas ++ [{ name := n, fields := [{ name := "id", ty := .u64 }] }]
+                             taskTys := s.taskTys ++ [(n, t)] }
+  addConcExtern s!"clv$await${tag}" [{ name := "id", ty := .u64 }] t
+  pure n
+
+/-- Does a type contain a `Task$T` record? -/
+partial def hasTaskTy (tys : List (String × Ty)) : Ty → Bool
+  | .record n => (tys.lookup n).isSome
+  | .array e _ => hasTaskTy tys e
+  | .tuple ts => ts.any (hasTaskTy tys)
+  | _ => false
+
+/-- `scope { body }` (SPEC-v3 §10.2): its value is the body's; it returns only after every
+task spawned in it (directly) has finished. Core:
+`{ val s = clv$scopeBegin(); val r = body; clv$scopeEnd(s); r }`. -/
+partial def elabScope (p : Pos) (b : Syntax.Expr) (exp : Option Ty) : ElabM Expr := do
+  unless (← get).f.inSuspend do
+    throwAt p "`scope { }` is only available in a `suspend fun` (SPEC-v3 §10.2)"
+  if (← get).f.ctx != .func || (← get).f.inEnsures then
+    throwAt p "`scope { }` is not allowed in a contract, law or constant"
+  addConcExtern "clv$scopeBegin" [] .u64
+  addConcExtern "clv$scopeEnd" [{ name := "s", ty := .u64 }] .unit
+  let sv ← freshFrom "scope$s"
+  let saved := (← get).f
+  modifyF fun f => { f with concScopes := sv :: f.concScopes, loops := [] }
+  -- a scope whose last statement is a `spawn` is a statement: its value is `Unit`
+  let tailSpawn := match b with
+    | .block _ ss => match ss.getLast? with
+      | some (.expr _ (.call _ "spawn" _)) => true
+      | _ => false
+    | _ => false
+  let body ← elabExpr b (if tailSpawn then some .unit else exp)
+  modifyF fun f => { f with concScopes := saved.concScopes, loops := saved.loops }
+  if (ParOutline.evE body).any (· matches .ret) then
+    throwAt p "`return` inside `scope { }`: a scope ends only after its tasks; return after it"
+  let t := body.ty
+  if hasTaskTy (← get).taskTys t then
+    throwAt p "a task cannot leave its `scope { }`: await it inside the scope"
+  let begin := Stmt.let p sv .u64 false (.call .u64 p "clv$scopeBegin" [])
+  let fin := Stmt.expr p (.call .unit p "clv$scopeEnd" [.val (.var .u64 sv .own)])
+  if t == .unit then
+    pure (.block .unit [begin, .expr p body, fin] (.unit .unit))
+  else
+    let rv ← freshFrom "scope$r"
+    pure (.block t [begin, .let p rv t false body, fin] (.var t rv .own))
+
+/-- `spawn { body }` (SPEC-v3 §10.2): a `Task<T>` running `body` concurrently with the rest
+of the innermost `scope { }`. The body is elaborated here, then lifted into
+`f$taskK(captures..)` (`Tasks.captures`); the spawn is the call
+`Task$T(f$taskK$spawn(scope, captures..))`, which `Flow.Coro` turns into a new task. -/
+partial def elabSpawn (p : Pos) (b : Syntax.Expr) (exp : Option Ty) : ElabM Expr := do
+  let f0 := (← get).f
+  let some sv := f0.concScopes.head?
+    | throwAt p "`spawn` is only legal directly inside a `scope { }` (SPEC-v3 §10.2)"
+  modifyF fun f => { f with concScopes := [], loops := [] }
+  let body ← elabExpr b none
+  modifyF fun f => { f with concScopes := f0.concScopes, loops := f0.loops }
+  let t := body.ty
+  let dn ← taskData p t
+  let mut isCapName : List String := []
+  for e in ParOutline.evE body do
+    if let .use _ (.record n) _ := e then
+      if !isCapName.contains n && (← capModelOf? n).isSome then isCapName := isCapName ++ [n]
+  let isCap : Ty → Bool := fun ty => match ty with
+    | .record n => isCapName.contains n
+    | _ => false
+  let caps ← match Tasks.captures isCap body with
+    | .ok c => pure c
+    | .error e => throwAt p e
+  -- §10.2: a captured heap value's reference count belongs to the parent
+  let shared := foldExpr (fun acc e => match e with
+    | .sliceOp _ _ .bufShare [pl] _ _ => acc ++ [pl.root]
+    | _ => acc) [] body
+  if let some c := caps.find? (fun c => shared.contains c.name) then
+    throwAt p s!"`{Tasks.display c.name}` is captured by this task; `share()` of it inside the task would change its parent's reference count from another task (SPEC-v3 §10.2)"
+  for c in caps do
+    if c.ty.isHeap && c.mode == .refMut then
+      throwAt p s!"not implemented yet: a task that changes the heap value `{Tasks.display c.name}` of its parent"
+  let k := (← get).taskNext
+  let base := if f0.fname.isEmpty then "task" else f0.fname
+  let name := s!"{base}$task{k}"
+  modify fun s => { s with taskNext := k + 1 }
+  -- the body with each captured variable read through its new parameter
+  let mut modes : Std.HashMap String BorrowMode := {}
+  for c in caps do
+    if c.mode != .own then modes := modes.insert c.name c.mode
+  let body' ← match ((ParOutline.rwE body).run { info := {}, fname := name }).run { modes } with
+    | .ok (e, _) => pure e
+    | .error e => throw e
+  let params : List Param := caps.map fun c => { pos := p, name := c.name, ty := c.ty, mode := c.mode }
+  match Tasks.checkLending (← get).spawnTbl body' with
+  | .ok () => pure ()
+  | .error e => throw e
+  let tf : Func := { pos := p, name := name, params := params, ret := t, body := some body',
+                     isSuspend := true }
+  modify fun s => { s with funcs := s.funcs ++ [tf] }
+  addConcExtern (name ++ "$spawn") ({ name := "scope", ty := .u64 } :: params) .u64
+  modify fun s => { s with spawnTbl := s.spawnTbl ++
+    [(name ++ "$spawn", (caps.filter (·.mode != .own)).map fun c => (c.name, c.excl))] }
+  let args : List CallArg := caps.map fun c => match c.mode with
+    | .refMut => .refMut (.var c.ty c.name c.binder)
+    | .ref => .ref (.var c.ty c.name c.binder)
+    | .own => .val (.var c.ty c.name .own)
+  let tt := Ty.record dn
+  expectTy p exp tt
+  pure (.record tt dn [.call .u64 p (name ++ "$spawn") (.val (.var .u64 sv .own) :: args)])
+
+/-- A record of one `id : U64` field standing for a scheduler object (`Task<T>`,
+`ActorRef<A>`, `Channel<T>`). -/
+partial def handleData (n : String) : ElabM Unit := do
+  unless (← get).datas.any (·.name == n) do
+    modify fun s => { s with datas := s.datas ++ [{ name := n, fields := [{ name := "id", ty := .u64 }] }] }
+
+/-- `A(..).start()` for an `actor class A` (SPEC-v3 §10.2): an `ActorRef<A>`, the actor
+running as a task of its own with that initial state. -/
+partial def elabActorStart? (p : Pos) (recv : Syntax.Expr) (args : List Syntax.Arg) (exp : Option Ty) :
+    ElabM (Option Expr) := do
+  let .call _ a _ := recv | return none
+  let some (.data dd) ← findDecl? a | return none
+  unless dd.isActor do return none
+  unless args.isEmpty do throwAt p "`start()` takes no arguments"
+  unless (← get).f.inSuspend do
+    throwAt p "an actor is started in a `suspend fun` (SPEC-v3 §10.2)"
+  let st ← elabExpr recv (some (.record a))
+  let d ← getData p a
+  for f in d.fields do
+    if f.ty.isHeap then throwAt p s!"not implemented yet: heap values in the state of an actor (`{a}.{f.name}`)"
+  let rn := s!"ActorRef${a}"
+  handleData rn
+  modify fun s => { s with actorRefs := if (s.actorRefs.lookup rn).isSome then s.actorRefs
+                                       else s.actorRefs ++ [(rn, a)] }
+  addConcExtern s!"clv$start${a}" [{ name := "state", ty := .record a }] .u64
+  let tt := Ty.record rn
+  expectTy p exp tt
+  pure (some (.record tt rn [.call .u64 p s!"clv$start${a}" [.val st]]))
+
+/-- `r.m(args)` on an `ActorRef<A>`: a message to the actor; the sender suspends until the
+actor has run member `m` (SPEC-v3 §10.2). Arguments and results are moved: no borrows. -/
+partial def elabActorSend? (p : Pos) (recv : Syntax.Expr) (m : String) (args : List Syntax.Arg)
+    (exp : Option Ty) : ElabM (Option Expr) := do
+  let .ident _ n := recv | return none
+  let some l ← lookupLocal? n | return none
+  let .record rn := l.ty | return none
+  let some a := (← get).actorRefs.lookup rn | return none
+  let some (.func md) ← findDecl? s!"{a}${m}"
+    | throwAt p s!"`actor class {a}` has no member `{m}`"
+  unless (← get).f.inSuspend do
+    throwAt p s!"a message to an actor suspends the sender: only a `suspend fun` can send `{m}` (SPEC-v3 §10.2)"
+  let d ← getData p a
+  let sg ← getSig p md
+  let ps := sg.params.drop d.fields.length
+  for q in ps do
+    if q.mode != .own then
+      throwAt p s!"a message moves its arguments: parameter `{q.name}` of `{a}.{m}` is a borrow, which cannot be sent to an actor (SPEC-v3 §10.2)"
+    unless q.ty.isScalar do
+      throwAt p s!"not implemented yet: a message argument of type {q.ty} (`{a}.{m}`)"
+  unless sg.ret.isScalar do
+    throwAt p s!"not implemented yet: a message result of type {sg.ret} (`{a}.{m}`)"
+  if args.any (·.name.isSome) then throwAt p "a message takes positional arguments"
+  if args.length != ps.length then
+    throwAt p s!"`{a}.{m}` takes {ps.length} arguments, found {args.length}"
+  let as ← (ps.zip args).mapM fun (q, x) => elabExpr x.value (some q.ty)
+  let r ← elabExpr recv none
+  let ext := s!"clv$send${a}${m}"
+  addConcExtern ext ({ name := "actor", ty := .u64 } :: ps) sg.ret
+  expectTy p exp sg.ret
+  modifyF fun f => { f with calls := (md.name, p) :: f.calls }
+  pure (some (.call sg.ret p ext (.val (.field .u64 r rn "id" 0) :: as.map .val)))
+
+/-- `Channel<T>(capacity)` (SPEC-v3 §10.2): a bounded FIFO channel of scalars. -/
+partial def elabChannelNew (p : Pos) (tas : List Syntax.TypeExpr) (args : List Syntax.Arg)
+    (exp : Option Ty) : ElabM Expr := do
+  let [te] := tas | throwAt p "`Channel<T>(capacity)` takes one type argument"
+  let t ← resolveTy te
+  let some tag := taskTag t
+    | throwAt p s!"not implemented yet: a channel of {t} (a channel carries scalars)"
+  if t == .unit then throwAt p "a channel of Unit carries nothing; use a scalar"
+  unless (← get).f.inSuspend do
+    throwAt p "a channel is made in a `suspend fun` (SPEC-v3 §10.2)"
+  let [.mk _ none ce] := args | throwAt p "`Channel<T>(capacity)` takes the capacity"
+  let c ← elabExpr ce (some .u64)
+  if let some 0 ← constNat? c then throwAt ce.pos "a channel's capacity must be at least 1"
+  let rn := s!"Channel${tag}"
+  handleData rn
+  modify fun s => { s with chanTys := if (s.chanTys.lookup rn).isSome then s.chanTys
+                                     else s.chanTys ++ [(rn, t)] }
+  addConcExtern "clv$channel$new" [{ name := "capacity", ty := .u64 }] .u64
+  let tt := Ty.record rn
+  expectTy p exp tt
+  pure (.record tt rn [.call .u64 p "clv$channel$new" [.val c]])
+
+/-- `ch.send(v)` / `ch.receive()` on a `Channel<T>`: suspend while the channel is full /
+empty (SPEC-v3 §10.2). -/
+partial def elabChannelOp? (p : Pos) (recv : Syntax.Expr) (m : String) (args : List Syntax.Arg)
+    (exp : Option Ty) : ElabM (Option Expr) := do
+  let .ident _ n := recv | return none
+  let some l ← lookupLocal? n | return none
+  let .record rn := l.ty | return none
+  let some t := (← get).chanTys.lookup rn | return none
+  unless (← get).f.inSuspend do
+    throwAt p s!"`{m}` on a channel suspends: only a `suspend fun` can call it (SPEC-v3 §10.2)"
+  let some tag := taskTag t | throwAt p "internal: channel tag"
+  let r ← elabExpr recv none
+  let id := Expr.field .u64 r rn "id" 0
+  if m == "send" then
+    let [.mk _ none ve] := args | throwAt p "`send` takes the value"
+    let v ← elabExpr ve (some t)
+    addConcExtern s!"clv$chsend${tag}" [{ name := "ch", ty := .u64 }, { name := "v", ty := t }] .unit
+    expectTy p exp .unit
+    pure (some (.call .unit p s!"clv$chsend${tag}" [.val id, .val v]))
+  else
+    unless args.isEmpty do throwAt p "`receive()` takes no arguments"
+    addConcExtern s!"clv$chrecv${tag}" [{ name := "ch", ty := .u64 }] t
+    expectTy p exp t
+    pure (some (.call t p s!"clv$chrecv${tag}" [.val id]))
+
+/-- `t.await()` on a task (SPEC-v3 §10.2): suspends until the task has finished, then its
+result (again on every later `await`). -/
+partial def elabAwait? (p : Pos) (recv : Syntax.Expr) (args : List Syntax.Arg) (exp : Option Ty) :
+    ElabM (Option Expr) := do
+  let .ident _ n := recv | return none
+  let some l ← lookupLocal? n | return none
+  let .record dn := l.ty | return none
+  let some t := (← get).taskTys.lookup dn | return none
+  unless args.isEmpty do throwAt p "`await()` takes no arguments"
+  unless (← get).f.inSuspend do
+    throwAt p "`await()` is only available in a `suspend fun` (SPEC-v3 §10.2)"
+  let some tag := taskTag t | throwAt p "internal: task tag"
+  expectTy p exp t
+  let r ← elabExpr recv none
+  pure (some (.call t p s!"clv$await${tag}" [.val (.field .u64 r dn "id" 0)]))
+
 -- ### Calls, records, intrinsics, methods
 
 partial def elabCall (p : Pos) (f : String) (args : List Syntax.Arg) (exp : Option Ty) :
@@ -2398,6 +2697,11 @@ partial def elabCall (p : Pos) (f : String) (args : List Syntax.Arg) (exp : Opti
     expectTy p exp (.buf .u8)
     return .sliceOp (.buf .u8) p .bufNew [] [] false
   if f == "par" && (← findDecl? f).isNone then return ← elabParLet p args exp
+  if (f == "scope" || f == "spawn") && (← findDecl? f).isNone then
+    match args with
+    | [.mk _ none b@(.block ..)] =>
+      return ← (if f == "scope" then elabScope p b exp else elabSpawn p b exp)
+    | _ => throwAt p s!"`{f}` takes a block: `{f} {"{"} .. {"}"}`"
   if let some op := Intrinsic.ofName? f then return ← elabIntrinsic p op args exp
   if Prim.names.contains f then
     if args.any (·.name.isSome) then throwAt p s!"`{f}` takes positional arguments"
@@ -3411,6 +3715,13 @@ partial def elabExtMethod? (p : Pos) (recv : Syntax.Expr) (m : String) (args : L
 
 partial def elabMethod (p : Pos) (recv : Syntax.Expr) (m : String) (args : List Syntax.Arg)
     (exp : Option Ty) : ElabM Expr := do
+  if m == "await" then
+    if let some e ← elabAwait? p recv args exp then return e
+  if m == "start" then
+    if let some e ← elabActorStart? p recv args exp then return e
+  if let some e ← elabActorSend? p recv m args exp then return e
+  if m == "send" || m == "receive" then
+    if let some e ← elabChannelOp? p recv m args exp then return e
   if let some e ← elabTraitMethod? p recv m args exp then return e
   if let some e ← elabExtMethod? p recv m args exp then return e
   if m == "copy" then return ← elabCopy p recv args exp
@@ -4362,6 +4673,7 @@ def elabProgramWith (prog : Syntax.Program) (index : Bool)
     Except String (Program × Array Index.Entry) := do
   let prog ← Instantiate.run prog
   let prog ← Caps.desugar prog
+  let prog ← Actors.desugar prog
   -- traits and impls become functions (SPEC-v3 §3.4)
   let (prog, traitInfos, implInfos) ← Traits.desugar prog
   let act : ElabM Program := do
@@ -4409,6 +4721,9 @@ def elabProgramWith (prog : Syntax.Program) (index : Bool)
     let ordered := prog.decls.filterMap fun d => match d with
       | .func f => st.funcs.find? (·.name == f.name)
       | _ => none
+    -- task bodies lifted from `spawn { }` and the scheduler operations (SPEC-v3 §10.2)
+    let ordered := ordered ++ st.funcs.filter fun f =>
+      f.isSuspend && !ordered.any (·.name == f.name)
     let norm (c : String) : String := ((st.instances.find? (·.1 == c)).map (·.2.1)).getD c
     let generics ← match Recursion.check (ordered.filter (!·.tparams.isEmpty)) norm with
       | .ok fs => pure fs
@@ -4434,10 +4749,11 @@ def elabProgramWith (prog : Syntax.Program) (index : Bool)
       heapLimit, codeBudget
       consts := prog.decls.flatMap fun d => match d with
         | .const c => (s.consts.find? (·.name == c.name)).toList | _ => []
-      datas := prog.decls.flatMap fun d => match d with
+      datas := (prog.decls.flatMap fun d => match d with
         | .data dd => (s.datas.find? (·.name == dd.name)).toList
         | .enum ed => (s.datas.find? (·.name == ed.name)).toList
-        | _ => []
+        | _ => []) ++ s.datas.filter (fun d =>
+          d.name.startsWith "Task$" || d.name.startsWith "ActorRef$" || d.name.startsWith "Channel$")
       funcs := ordered.filter (·.tparams.isEmpty)
       laws
       ctFuncs := s.ctFuncs
@@ -4469,6 +4785,7 @@ functions the call reaches are elaborated. -/
 def evalMacroCall (prog : Syntax.Program) (e : Syntax.Expr) : Except String Value := do
   let prog ← Instantiate.run prog
   let prog ← Caps.desugar prog
+  let prog ← Actors.desugar prog
   let (prog, traitInfos, implInfos) ← Traits.desugar prog
   let act : ElabM Value := do
     let ty : Ty := .buf .u8

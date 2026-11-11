@@ -74,6 +74,8 @@ structure Opts where
   countChecks : Bool := false
   /-- `--opt-off P1,P2,...` (SPEC-v2 §7.2): optimizer phases to turn off. -/
   optOff : List String := []
+  /-- `--seed S` (SPEC-v3 §10.3): the seed of the deterministic task scheduler. -/
+  seed : Nat := 0
 
 /-- Split `-o path` / `--target t` / `--calls file` / `--no-opt` / `--via-c` / `--direct` options from
 positional arguments. -/
@@ -90,6 +92,8 @@ where
     | "--use-proofs" :: m :: rest, pos, o => go rest pos { o with useProofs := some m }
     | "--check-elisions" :: rest, pos, o => go rest pos { o with checkElisions := true }
     | "--count-checks" :: rest, pos, o => go rest pos { o with countChecks := true }
+    | "--seed" :: s :: rest, pos, o =>
+      go rest pos { o with seed := (Driver.parseNat? s).getD o.seed }
     | "--opt-off" :: ps :: rest, pos, o =>
       go rest pos { o with optOff := o.optOff ++ (ps.splitOn ",").filter (· != "") }
     | a :: rest, pos, o => go rest (pos ++ [a]) o
@@ -265,7 +269,7 @@ def mainCompiler (argv : List String) : IO UInt32 := do
     IO.eprintln s!"clever: unknown phase {p} for --opt-off (phases: {", ".intercalate Flow.Optimize.phases})"
     return 2
   let opts : Flow.Optimize.Options :=
-    { checkElisions, off := optOff, sched := !optOff.contains "sched" }
+    { checkElisions, off := optOff, sched := !optOff.contains "sched", seed := o.seed }
   if countChecks && pos.head? != some "c" then
     IO.eprintln "clever: --count-checks is an option of `clever c` (SPEC-v2 §7.3)"
     return 2
@@ -305,7 +309,7 @@ def mainCompiler (argv : List String) : IO UInt32 := do
         | some act => act
         | none => do
           IO.eprintln usage
-          for l in Cli.Core.usage ++ Cli.Checks.usage ++ Cli.Measure.usage ++ Cli.Tools.usage ++ Cli.Vector.usage ++ Cli.Safety.usage ++ Cli.Metal.usage ++ Cli.Effects.usage ++ Cli.Pkg.usage ++ Cli.Script.usage ++ Cli.Trust.usage do
+          for l in Cli.Core.usage ++ Cli.Checks.usage ++ Cli.Measure.usage ++ Cli.Tools.usage ++ Cli.Vector.usage ++ Cli.Safety.usage ++ Cli.Metal.usage ++ Cli.Effects.usage ++ Cli.Pkg.usage ++ Cli.Script.usage ++ Cli.Trust.usage ++ Cli.Sim.usage do
             IO.eprintln ("  " ++ l)
           return 2
 
@@ -331,6 +335,9 @@ def main (argv : List String) : IO UInt32 :=
   | some act => act
   | none =>
   match Cli.Script.dispatch argv with
+  | some act => act
+  | none =>
+  match Cli.Sim.dispatch argv with
   | some act => act
   | none =>
     match Cli.Tools.dispatch argv with

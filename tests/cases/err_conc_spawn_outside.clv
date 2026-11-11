@@ -1,0 +1,7 @@
+// SPEC-v3 §10.2: `spawn` is only legal directly inside a `scope { }`
+suspend fun one(a: U64): U64 = a + 1
+
+export suspend fun f(a: U64): U64 {
+  val t = spawn { one(a) }
+  t.await()
+}

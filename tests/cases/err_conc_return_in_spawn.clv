@@ -1,0 +1,8 @@
+// SPEC-v3 §10.2: a task ends at the end of its body
+export suspend fun f(a: U64): U64 = scope {
+  val t = spawn {
+    if (a > 3) { return 1 }
+    a
+  }
+  t.await()
+}

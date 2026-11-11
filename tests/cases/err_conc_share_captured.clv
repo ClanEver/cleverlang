@@ -1,0 +1,12 @@
+// SPEC-v3 §10.2: inside a task, `share()` of a value captured by `&` is an error: its
+// reference count belongs to the parent
+export suspend fun f(n: U64): U64 {
+  val b = Bytes.zeros(n)
+  scope {
+    val t = spawn {
+      val c = b.share()
+      c.len
+    }
+    t.await()
+  }
+}

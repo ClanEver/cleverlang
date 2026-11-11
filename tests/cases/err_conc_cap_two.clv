@@ -1,0 +1,13 @@
+// SPEC-v3 §10.2: a capability is used by at most one task, even when only read
+data Readings(val readings: Array<U64, 4>, val next: U64)
+fun Readings.peek(&this): U64 = this.readings[0]
+
+cap class Clock models Readings {
+  extern fun peek(&this): U64
+}
+
+export suspend fun f(clock: &mut Clock): U64 = scope {
+  val a = spawn { clock.peek() }
+  val b = spawn { clock.peek() }
+  a.await() + b.await()
+}

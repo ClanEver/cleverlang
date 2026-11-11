@@ -246,6 +246,7 @@ the interpreter target and `--no-opt` are the reference path and get none. -/
 def buildFlow (core : Core.Program) (t : Target) (optimize : Bool := true)
     (proven : List (String × Nat × String) := []) (opts : Flow.Optimize.Options := {}) :
     Except String Built := do
+  let core := { core with concSeed := opts.seed }
   let enabled := optimize && t != .interp
   let (m, notes) ← Flow.Lower.lowerProgramWith core
     (enabled && (t == .c || t == .wasm) && opts.on "expand") (t == .wasm) enabled (if enabled then proven else [])
@@ -276,6 +277,7 @@ legalized for `.wasm` keeping `mulhiU 64` (`Legalize.legalizeWasmC`: no 128-bit 
 def toFlowWasmC (core : Core.Program) (optimize : Bool := true)
     (proven : List (String × Nat × String) := []) (opts : Flow.Optimize.Options := {}) :
     Except String Flow.Module := do
+  let core := { core with concSeed := opts.seed }
   let (m, _) ← Flow.Lower.lowerProgramWith core (optimize && opts.on "expand") false optimize
     (if optimize then proven else [])
   let m ← if optimize then Flow.Optimize.optimize m false opts else pure m

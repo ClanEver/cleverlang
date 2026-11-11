@@ -1,0 +1,1 @@
+err_conc_logic_calls_suspend.clv:4:29: fun f is logic and cannot call suspend fun one (only a suspend fun can, SPEC-v3 §10.2)

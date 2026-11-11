@@ -689,6 +689,10 @@ structure Func where
   eff      : Eff := {}
   /-- `partial fun` as declared (the program fragment, SPEC-v3 §4.2). -/
   isPartial : Bool := false
+  /-- `suspend fun` as declared, a task body lifted from `spawn { }`, or a scheduler
+  operation (`clv$...`, an extern standing for one) (SPEC-v3 §10.2): the program fragment;
+  `Flow.Coro` makes it a state machine and the Lean model leaves it out (§10.5). -/
+  isSuspend : Bool := false
   /-- `kernel fun` (SPEC-v3 §5.2): the body and everything it calls satisfy the GPU kernel
   profile, checked at the declaration (`Core.Kernel`, `Flow.GpuKernel.checkKernelFuns`). -/
   isKernel : Bool := false
@@ -756,6 +760,9 @@ structure Program where
   ctFuncs : List (String × Func) := []
   /-- The heap limit of `@limits(heap = ..)` in bytes (SPEC-v3 §2.5); `none`: the default. -/
   heapLimit : Option Nat := none
+  /-- The seed of the deterministic scheduler for the exported `suspend` functions
+  (SPEC-v3 §10.3: `clever run --seed S`, default 0). -/
+  concSeed : Nat := 0
   /-- The code-size budget of `@budget(code = ..)` in bytes (SPEC-v3 §6.7). -/
   codeBudget : Option Nat := none
   /-- Capability classes and their models, `(C, M)` (SPEC-v3 §4.4); `Core.Caps.run`

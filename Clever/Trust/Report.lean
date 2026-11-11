@@ -117,7 +117,7 @@ def reasonName : Flow.TrapReason → String
   | .overflow => "overflow" | .divByZero => "div" | .outOfBounds => "bounds"
   | .badShift => "shift" | .unreachable => "unreachable" | .contract => "precondition"
   | .overlap => "overlap" | .measure => "measure" | .recMeasure => "recursion measure"
-  | .unwrap => "unwrap" | .outOfMemory => "out of memory"
+  | .unwrap => "unwrap" | .outOfMemory => "out of memory" | .deadlock => "deadlock"
 
 /-- `overflow 3, bounds 2` in first-occurrence order; `none` for nothing. -/
 def countBy (xs : List String) : String :=

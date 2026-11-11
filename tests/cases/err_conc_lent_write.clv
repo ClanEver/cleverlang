@@ -1,0 +1,9 @@
+// SPEC-v3 §10.2: the parent may not change what a task reads through `&` before the scope ends
+export suspend fun f(a: U64): U64 {
+  var t = [a, a]
+  scope {
+    val x = spawn { t[0] + t[1] }
+    t[0] = 5
+    x.await()
+  }
+}

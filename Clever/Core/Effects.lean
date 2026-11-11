@@ -11,8 +11,9 @@ Runs on elaborated Core, after `Elab` and before every other pass (`Driver.front
   trap site remains in the function's Core (a checked operation, checked cast or index, a
   checked slice operation, a `while` measure check, the count check of a multi-source chunk
   loop, a `requires` clause) or a callee has `abort`; externs always have `abort`;
-  `partial` from the declaration (`partial fun`) and from callees. `suspend` stays false
-  until `concurrency` adds `suspend fun`.
+  `partial` from the declaration (`partial fun`) and from callees; `suspend` from the
+  declaration (`suspend fun`, a task body, a scheduler operation, SPEC-v3 §10.2) and from
+  callees.
 * **The fragment rule.** Logic never calls program: a function not declared `partial`, every
   `requires` / `ensures` clause and every law is logic, and a call from logic to a function
   whose set has `partial` is an error at the call. The declared form bounds the inferred
@@ -107,7 +108,7 @@ above (iterating to a fixpoint handles strongly connected components together). 
 def infer (p : Program) : List (String × Eff) := Id.run do
   let locals := p.funcs.map fun f => (f.name, f, localOf f)
   let mut cur : List (String × Eff) := locals.map fun (n, f, l) =>
-    (n, { «partial» := f.isPartial, suspend := false, abort := l.traps })
+    (n, { «partial» := f.isPartial, suspend := f.isSuspend, abort := l.traps })
   let mut changed := true
   let mut fuel := p.funcs.length + 1
   while changed && fuel > 0 do
@@ -133,15 +134,26 @@ private def checkLogicCalls (eff : List (String × Eff)) (what : String) (calls 
   for (c, p) in calls do
     if ((eff.lookup c).map (·.partial)).getD false then
       throw (errAt p s!"{what} is logic and cannot call partial fun {c}")
+    if ((eff.lookup c).map (·.suspend)).getD false then
+      throw (errAt p s!"{what} is logic and cannot call suspend fun {c} (only a suspend fun can, SPEC-v3 §10.2)")
+
+/-- A `partial fun` is in the program fragment but cannot suspend (SPEC-v3 §10.2). -/
+private def checkPartialCalls (eff : List (String × Eff)) (f : String) (calls : List (String × Pos)) :
+    Except String Unit := do
+  for (c, p) in calls do
+    if ((eff.lookup c).map (·.suspend)).getD false then
+      throw (errAt p s!"partial fun {f} cannot call suspend fun {c}: only a suspend fun can (SPEC-v3 §10.2)")
 
 /-- Infer every function's effects, store them in `Func.eff`, and check the fragment rule. -/
 def run (p : Program) : Except String Program := do
   let eff := infer p
   for f in p.funcs do
     -- the body of a logic function
-    unless f.isPartial do
+    unless f.isPartial || f.isSuspend do
       let l := (f.body.map (sumE {})).getD {}
       checkLogicCalls eff s!"fun {f.name}" l.calls
+    if f.isPartial then
+      checkPartialCalls eff f.name ((f.body.map (sumE {})).getD {}).calls
     -- contracts are logic, also on a `partial fun`
     for r in f.requires do
       checkLogicCalls eff s!"the `requires` clause of {f.name}" (sumE {} r.clause).calls
@@ -157,7 +169,8 @@ def run (p : Program) : Except String Program := do
 /-- `clever check --effects`: one line per function, `name: {partial, abort}`. -/
 def render (p : Program) : String :=
   String.join (p.funcs.map fun f =>
-    let kw := if f.isPartial then "partial fun" else if f.isExtern then "extern fun" else "fun"
+    let kw := if f.isPartial then "partial fun" else if f.isSuspend && !f.isExtern then "suspend fun"
+      else if f.isExtern then "extern fun" else "fun"
     s!"{kw} {f.name}: {f.eff.render}\n")
 
 end Clever.Core.Effects

@@ -6,6 +6,7 @@ import Clever.Core.Walk
 import Clever.Flow.IR
 import Clever.Flow.ParThunk
 import Clever.Flow.Heap
+import Clever.Flow.Coro
 
 /-!
 # Clever.Flow.Lower — typed Core → Flow
@@ -2351,7 +2352,21 @@ def lowerProgramWith (p : Core.Program) (unroll : Bool := false) (unrollInnermos
     match p.heapLimit with
     | some h => { heap := h }
     | none => {}
-  pure ({ funcs := fs.map (·.1) |>.toList, imports := imps.toList, datas, sites, limits },
+  let m : Module := { funcs := fs.map (·.1) |>.toList, imports := imps.toList, datas, sites, limits }
+  -- SPEC-v3 §10.5: `suspend` functions become state machines run by the seeded scheduler
+  let susp := (p.funcs.filter fun f => f.isSuspend && !f.isExtern).map (·.name)
+  let tasks := susp.filter fun n => p.funcs.any (·.name == n ++ "$spawn")
+  let actors : List Coro.ActorInfo := p.funcs.filterMap fun f =>
+    if f.isExtern && f.name.startsWith "clv$start$" then
+      let a := String.ofList (f.name.toList.drop "clv$start$".length)
+      let pre := s!"clv$send${a}$"
+      (p.findData? a).map fun d =>
+        { name := a, size := Core.Ty.sizeOf env (.record a), offsets := Core.fieldOffsets env d
+          members := p.funcs.filterMap fun g =>
+            if g.name.startsWith pre then some (String.ofList (g.name.toList.drop pre.length)) else none }
+    else none
+  let m ← Coro.run m susp tasks p.concSeed actors
+  pure (m,
         { assumed := fs.toList.flatMap (·.2.assumed)
           notUsed := (fs.toList.flatMap (·.2.notUsed)).eraseDups
           gpuLoops := fs.toList.flatMap (·.2.gpuLoops) })

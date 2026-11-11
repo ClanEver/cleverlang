@@ -1,0 +1,54 @@
+// SPEC-v3 §10.2: actors and channels under the seeded scheduler (§10.3). Each export's
+// result is the same for every schedule: the actor's updates commute, and a channel
+// delivers in order.
+
+actor class Counter(var n: U64, var calls: U64) {
+  fun inc(by: U64) {
+    n = n + by
+    calls = calls + 1
+  }
+  fun get(): U64 = n * 1000 + calls
+}
+
+// two tasks message one actor; the parent reads it after the scope
+export suspend fun count(a: U64, b: U64): U64 {
+  val c = Counter(0u64, 0u64).start()
+  scope {
+    spawn { c.inc(a) }
+    spawn {
+      c.inc(b)
+      c.inc(1u64)
+    }
+  }
+  c.get()
+}
+
+// a producer and a consumer through a channel of capacity 2
+export suspend fun pipeline(n: U64): U64 {
+  val ch = Channel<U64>(2u64)
+  scope {
+    spawn {
+      for (i in 0u64 until n) {
+        ch.send(i * i)
+      }
+    }
+    val cons = spawn {
+      var s = 0u64
+      var last = 0u64
+      for (i in 0u64 until n) {
+        val v = ch.receive()
+        if (v < last) { s = s + 1000000 }
+        last = v
+        s = s + v
+      }
+      s
+    }
+    cons.await()
+  }
+}
+
+// a receive nothing will ever answer: every task is blocked
+export suspend fun stuck(a: U64): U64 {
+  val ch = Channel<U64>(1u64)
+  ch.receive() + a
+}

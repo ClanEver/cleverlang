@@ -1,0 +1,13 @@
+// SPEC-v3 §10.2: arguments of a message are moved; a borrow cannot be sent to an actor
+actor class Sum(var total: U64) {
+  fun add(xs: &Array<U64, 2>) {
+    total = total + xs[0] + xs[1]
+  }
+}
+
+export suspend fun f(a: U64): U64 {
+  val s = Sum(0u64).start()
+  val xs = [a, a]
+  s.add(xs)
+  a
+}
