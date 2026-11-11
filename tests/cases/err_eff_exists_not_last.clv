@@ -1,0 +1,7 @@
+// SPEC-v3 §4.7: `exists by` covers every `ensures` clause, so it follows the last one
+pure extern fun g(x: U64): U64
+  ensures result >= x
+    exists by
+      intro x h
+      exact ⟨x, by simp⟩
+  ensures result <= x

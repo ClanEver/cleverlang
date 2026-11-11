@@ -15,6 +15,7 @@ Implementation notes (refinements of the contract):
   digits) and a suffix that must be exactly `u8 .. u128` or `i8 .. i128`. Anything else is an error
   ("invalid digit", "invalid suffix", ...). So `0xFFu8` is fine but `12abc` is rejected.
 * Law proofs: `proof` followed (on the same line) by the word `by` is lexed as `Tok.proofText`
+  (and `exists` followed by `by`, SPEC-v3 §4.7: the payload then starts with `existsMark`)
   only while inside a `law` declaration, i.e. after the keyword `law` and before the next
   `const`/`data`/`fun`/`export`/`extern`/`law` keyword, or after the word `ensures` (a
   contract clause of a function, v1 §6) until the proof text it enables has been read. The payload is the rest of the line
@@ -195,9 +196,9 @@ partial def skipH (src : Array Char) (k : Nat) : Nat :=
 
 /-- If the identifier `proof` at index `i` is followed on the same line by the word `by`,
 return the index just past `by`. -/
-def proofByEnd? (src : Array Char) (i : Nat) : Option Nat :=
-  let k := skipH src (i + 5)
-  if k == i + 5 then none  -- need whitespace between `proof` and `by`
+def proofByEnd? (src : Array Char) (i : Nat) (len : Nat := 5) : Option Nat :=
+  let k := skipH src (i + len)
+  if k == i + len then none  -- need whitespace between `proof` and `by`
   else if src[k]? == some 'b' && src[k + 1]? == some 'y' &&
       !((src[k + 2]?).map isIdentChar).getD false then
     some (k + 2)
@@ -218,6 +219,9 @@ def lexProof (s : LState) (afterBy : Nat) : LState :=
   let s := s.advTo endIdx
   { s.push (.proofText text) p with inLaw := false }
 
+/-- The start of the payload of an `exists by` proof text (SPEC-v3 §4.7). -/
+def existsMark : String := "\x00exists "
+
 /-- Lex an identifier or keyword. -/
 def lexWord (s : LState) : LState :=
   let p := s.pos
@@ -226,6 +230,19 @@ def lexWord (s : LState) : LState :=
   if w == "proof" && s.inLaw then
     match proofByEnd? s.src s.i with
     | some k => lexProof s k
+    | none => (s.advTo j).push (.ident w) p
+  -- SPEC-v3 §4.7: `ensures P exists by <tactics>` on a `pure extern`: the word `exists`,
+  -- then the tactic text as a proof token
+  else if w == "exists" && s.inLaw then
+    match proofByEnd? s.src s.i 6 with
+    | some k =>
+      let s' := lexProof s k
+      -- one token, so that the formatter keeps the block verbatim like `proof by`; the
+      -- payload starts with `existsMark`, which no tactic text can
+      match s'.toks.back? with
+      | some t@{ tok := .proofText txt, .. } =>
+        { s' with toks := s'.toks.pop.push { t with tok := .proofText (existsMark ++ txt) } }
+      | _ => s'
     | none => (s.advTo j).push (.ident w) p
   else
     let s' := s.advTo j

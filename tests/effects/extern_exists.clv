@@ -1,0 +1,31 @@
+// SPEC-v3 §4.7: a `pure extern` whose `ensures` carries a satisfiability proof
+// (`exists by`). The Lean model declares no axiom: the foreign function is an opaque value
+// together with the proof that it meets the clauses, which `bump.exists` makes possible.
+// The clauses are theorems, so the law of `viaHost` is plain `proven`.
+
+pure extern fun bump(x: U64): U64
+  requires x < 1000
+  ensures result > x
+  ensures result <= x + 1000
+    exists by
+      intro x h
+      -- `delta`, not `simp [f]`: no equation lemmas (a proof may not add declarations)
+      delta bump.pre at h
+      simp [chkReq] at h
+      have hx : x.toNat < 1000 := by simpa [UInt64.lt_iff_toNat_lt] using h
+      refine ⟨x + 1, ?_, ?_⟩
+      · delta bump.post_0
+        simp only [decide_eq_true_eq, UInt64.lt_iff_toNat_lt, UInt64.toNat_add]
+        simp; omega
+      · delta bump.post_1
+        simp [U64.addC, UInt64.le_iff_toNat_le, UInt64.toNat_add]
+        have : ¬ (x.toNat + 1000 ≥ 2 ^ 64) := by omega
+        simp [BitVec.uaddOverflow, this]
+        omega
+
+export fun viaHost(x: U64): U64
+  ensures result > x
+    proof by
+      intro x r h
+      exact «extern».bump.ensures_0 x r h
+  = bump(x)

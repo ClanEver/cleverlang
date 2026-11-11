@@ -712,6 +712,9 @@ structure Func where
   /-- `pure extern fun f(..) models g` (SPEC-v3 §4.7): in model mode (the default) every
   call of `f` is a call of `g` (`Core.Effects.run`); in host mode the foreign symbol. -/
   models   : Option String := none
+  /-- `ensures .. exists by <tactics>` (SPEC-v3 §4.7): the satisfiability proof of a
+  `pure extern`'s `ensures` clauses; the Lean model then needs no axiom for them. -/
+  existsProof : Option String := none
   /-- Type parameters (SPEC-v3 §3.2): `[]` for a monomorphic function. A generic function
   is kept in `Program.generics`; `Program.funcs` holds its instances, made by Mono. -/
   tparams : List String := []

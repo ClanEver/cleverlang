@@ -370,6 +370,9 @@ structure FunDecl where
   isPure   : Bool := false
   /-- `models g` on a `pure extern` (SPEC-v3 §4.7): `g` is its meaning. -/
   models   : Option (Pos × String) := none
+  /-- `ensures P exists by <tactics>` on a `pure extern` (SPEC-v3 §4.7): the proof that a
+  result satisfying every `ensures` clause exists whenever the `requires` hold. -/
+  existsProof : Option (Pos × String) := none
   /-- A member of `cap class C` (SPEC-v3 §4.4): `some C`. Its first parameter is the
   receiver `this`. -/
   capOf    : Option String := none

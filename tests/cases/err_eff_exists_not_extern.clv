@@ -1,0 +1,8 @@
+// SPEC-v3 §4.7: `exists by` proves an extern's contract satisfiable; a function with a
+// body proves its `ensures` with `proof by`
+export fun f(x: U64): U64
+  ensures result >= x
+    exists by
+      intro x
+      exact ⟨x, by simp⟩
+  = x

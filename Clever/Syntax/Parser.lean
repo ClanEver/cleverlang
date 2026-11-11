@@ -1133,6 +1133,7 @@ def parseFun (start : Pos) (isExport isExtern : Bool) (isInline : Bool := false)
     else pure none
   let mut reqs : Array (Pos × Expr) := #[]
   let mut enss : Array EnsuresDecl := #[]
+  let mut existsProof : Option (Pos × String) := none
   let mut dec : List Expr := []
   let mut decPos : Pos := {}
   repeat
@@ -1155,10 +1156,23 @@ def parseFun (start : Pos) (isExport isExtern : Bool) (isInline : Bool := false)
       skipNls
       reqs := reqs.push (c.pos, ← parseExpr)
     | .ident "ensures" =>
+      if let some (ep, _) := existsProof then
+        failAt ep "`exists by` must follow the last `ensures` clause: it proves that a result meeting all of them exists"
       jumpTo (k + 1)
       skipNls
       let claim ← parseExpr
       let (pt, kp) ← peekPastNl
+      -- `ensures P exists by <tactics>` (SPEC-v3 §4.7), on a `pure extern` only
+      if let .proofText txt := pt.tok then
+        if txt.startsWith Lexer.existsMark then
+          let txt := (txt.drop Lexer.existsMark.length).toString
+          unless isExtern do
+            failAt pt.pos "`exists by` proves an extern's `ensures` satisfiable; it is only allowed on a `pure extern fun`"
+          if txt.isEmpty then failAt pt.pos "expected Lean tactics after `exists by`"
+          jumpTo (kp + 1)
+          enss := enss.push { pos := c.pos, claim }
+          existsProof := some (pt.pos, txt)
+          continue
       match pt.tok with
       | .proofText txt =>
         jumpTo (kp + 1)
@@ -1173,7 +1187,7 @@ def parseFun (start : Pos) (isExport isExtern : Bool) (isInline : Bool := false)
     if n.tok == .lbrace || n.tok == .assign then
       failAt n.pos s!"`extern fun {name}` cannot have a body"
     return { pos := start, name, params, ret, body := .none, isExport, isExtern, requires, ensures,
-             decreases := dec, decreasesPos := decPos, models, tparams, bounds }
+             decreases := dec, decreasesPos := decPos, models, tparams, bounds, existsProof }
   if let some (gp, _) := models then failAt gp "`models` is only allowed on a `pure extern fun`"
   -- a trait method without a default body (SPEC-v3 §3.4)
   if inTrait && n.tok != .assign && n.tok != .lbrace then
@@ -1321,6 +1335,8 @@ def parseLaw : P LawDecl := do
   let (n, j) ← peekPastNl
   match n.tok with
   | .proofText txt =>
+    if txt.startsWith Lexer.existsMark then
+      failAt n.pos "`exists by` follows the `ensures` of a `pure extern fun`; a law is proven with `proof by`"
     jumpTo (j + 1)
     if txt.isEmpty then failAt n.pos "expected Lean tactics after `proof by`"
     return { pos := t.pos, name, params, claim, proof := some txt, proofPos := n.pos }

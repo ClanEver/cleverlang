@@ -233,6 +233,9 @@ def externModels (p : Program) : Except String Program := do
 /-- Check the members' model functions and affinity, then substitute the models
 (model mode). `p.caps` lists `(capability, model)`. -/
 def run (p : Program) : Except String Program := do
+  for f in p.funcs do
+    if f.existsProof.isSome && !f.isPure then
+      throw (f.pos.errorAt s!"extern fun {f.name}: `exists by` is only allowed on a `pure extern fun` (SPEC-v3 §4.7)")
   let p ← externModels p
   if p.caps.isEmpty then return p
   let caps := p.caps

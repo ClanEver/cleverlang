@@ -1628,6 +1628,17 @@ structure LawPart where
   unproved : Bool
   /-- Declarations that go with the statements (`L.check`). -/
   extra    : String := ""
+  /-- For an `ensures` law: its binders, the result's binder and type, and the claim
+  (`def L.stmt : Prop := ∀ bs (r : T), f args = .ok r → claim`), which a satisfiable
+  extern contract reuses (SPEC-v3 §4.7). -/
+  binders  : String := ""
+  resName  : String := ""
+  resTy    : String := ""
+  claim    : String := ""
+  /-- Printed at the marker `-- clever:law <lean>` inside the declarations rather than with
+  the other laws: the existence proof of an extern contract, which the extern's model
+  needs (SPEC-v3 §4.7). -/
+  early    : Bool := false
   deriving Inhabited
 
 /-- The theorem of a law: after all statements. -/
@@ -1740,7 +1751,94 @@ def emitEnsures (env : Env) (f : Func) (k : Nat) (e : Ensures) : Except String L
     s!"{if unproved then " (unproved)" else ""}. -/\n" ++
     s!"def {lean}.stmt : Prop :={allBs}{claim}\n"
   return { name := ensuresName f.name k, lean, kind := "ensures", function := some f.name,
-           index := k, stmt := stmtDef, proof, unproved }
+           index := k, stmt := stmtDef, proof, unproved,
+           binders := bs, resName := binder "_r", resTy, claim }
+
+/-- Lean names of the satisfiable contract of extern `f` (SPEC-v3 §4.7). -/
+def existsLean (env : Env) (f : String) : String := s!"{env.gname f}.satisfiable"
+
+/-- The model of a `pure extern` whose `ensures` clauses carry `exists by` (SPEC-v3 §4.7):
+no axiom. `f.pre` runs the `requires` checks and `f.post` is the conjunction of the clauses.
+The law `f.satisfiable` (the user's proof) says that a result meeting them exists whenever
+the checks pass. The foreign function is the opaque `f.host`: it traps, or returns a result
+together with the proof that it meets the clauses when the checks passed (the opaque needs
+no instance: its default is a trap). `f` checks, then calls the host. The clauses
+`extern.f.ensures_k` are theorems, printed in place of the axioms; their proofs mention
+`f.satisfiable`, so a law that rests on them is proven only when the existence proof is,
+and a vacuous contract (one no result meets) cannot be proven satisfiable. -/
+def emitExternExists (env : Env) (f : Func) : Except String (String × LawPart × List String) := do
+  let some sig := env.sig? f.name | throw s!"LeanModel: internal error ({f.name})"
+  let some txt := f.existsProof | throw s!"LeanModel: internal error ({f.name})"
+  if f.ensures.isEmpty then throw s!"extern fun {f.name}: `exists by` needs `ensures` clauses"
+  let parts ← f.ensures.zipIdx.mapM fun (e, k) => emitEnsures env f k e
+  let s := f.requires.foldl (fun s r => sumExpr s r.clause) {}
+  let locals := localNames env (f.params.map (·.name) ++ s.binders)
+  let bs := binderStr env locals f.params
+  let bs' := if bs.isEmpty then "" else " " ++ bs
+  let args := " ".intercalate (f.params.map fun p => (locals.lookup p.name).getD p.name)
+  let app (n : String) := if args.isEmpty then n else s!"({n} {args})"
+  let resTy := tupleTy env (resultTys f.ret f.params)
+  let ln := sig.lname
+  let fc : FCtx := { env, locals, assigned := s.assigned, mutParams := [], retTy := f.ret }
+  let act : CM (List DoS) := do
+    let mut req : List DoS := []
+    for r in f.requires do
+      let c ← compileExpr fc r.clause
+      req := req ++ c.lines ++ [.line s!"chkReq {c.term}"]
+    pure req
+  let (req, _) ← act.run 0
+  let nl := "\n"
+  let pre := s!"/-- The `requires` checks of extern `{f.name}`. -/{nl}" ++
+    s!"def {ln}.pre{bs'} : Except Trap Unit := do{nl}" ++
+    renderBody "  " (req ++ [.line "pure ()"]) ++ nl
+  let posts := parts.zipIdx.map fun (l, k) =>
+    let pbs := if l.binders.isEmpty then "" else " " ++ l.binders
+    s!"def {ln}.post_{k}{pbs} ({l.resName} : {l.resTy}) : Prop :={l.claim}{nl}"
+  let conj := " ∧ ".intercalate ((List.range parts.length).map fun k =>
+    if args.isEmpty then s!"{ln}.post_{k} r" else s!"{ln}.post_{k} {args} r")
+  let post := s!"/-- The `ensures` clauses of extern `{f.name}`. -/{nl}" ++ String.join posts ++
+    s!"def {ln}.post{bs'} (r : {resTy}) : Prop := {conj}{nl}"
+  let lean := existsLean env f.name
+  let allBs := if bs.isEmpty then "" else s!" ∀ {bs},"
+  let law : LawPart :=
+    { name := s!"{f.name}.exists", lean, kind := "exists", function := some f.name,
+      stmt := s!"/-- Clever: the `ensures` of extern `{f.name}` are satisfiable. -/{nl}" ++
+        s!"def {lean}.stmt : Prop :={allBs} {app s!"{ln}.pre"} = .ok () → ∃ (r : {resTy}), {app s!"{ln}.post"} r{nl}",
+      proof := proofLines txt, unproved := txt.toList.all (·.isWhitespace), early := true }
+  let sub := "{r : " ++ resTy ++ " // " ++ app s!"{ln}.pre" ++ " = .ok () → " ++ app s!"{ln}.post" ++ " r}"
+  let host := s!"/-- The foreign function: it traps, or returns a result that meets the clauses when{nl}" ++
+    s!"the checks passed. -/{nl}opaque {ln}.host{bs'} : Except Trap {sub} := .error .unreachable{nl}"
+  let def_ := s!"/-- Clever: `{docSig f}` (SPEC-v3 §4.7: a satisfiable contract, no axiom) -/{nl}" ++
+    s!"def {ln}{bs'} : Except Trap {resTy} := do{nl}  {app s!"{ln}.pre"}{nl}" ++
+    s!"  let v ← {app s!"{ln}.host"}{nl}  pure v.1{nl}"
+  -- the clauses as theorems
+  let names := (List.range f.params.length).map fun k => s!"a{k}"
+  let iargs := " ".intercalate names
+  let iapp (n : String) := if names.isEmpty then n else s!"({n} {iargs})"
+  let n := parts.length
+  let thms := parts.zipIdx.map fun (l, k) =>
+    let pr := if n == 1 then "" else if k + 1 == n then String.join (List.replicate k ".2")
+      else String.join (List.replicate k ".2") ++ ".1"
+    s!"/-- `{f.name}` meets `ensures {(f.ensures.getD k default).text}`: proven from `{lean}` (SPEC-v3 §4.7). -/{nl}" ++
+    s!"theorem {externAxiomLean env f.name k} : {l.lean}.stmt := by{nl}" ++
+    s!"  have _sat := @{lean}{nl}" ++
+    s!"  unfold {l.lean}.stmt{nl}" ++
+    s!"  intro {iargs}{if names.isEmpty then "" else " "}r h{nl}" ++
+    s!"  unfold {ln} at h{nl}" ++
+    s!"  cases hq : {iapp s!"{ln}.pre"} with{nl}" ++
+    s!"  | error e => simp [hq, bind, Except.bind] at h{nl}" ++
+    s!"  | ok u =>{nl}" ++
+    s!"    cases u{nl}" ++
+    s!"    cases hh : {iapp s!"{ln}.host"} with{nl}" ++
+    s!"    | error e => simp [hq, hh, bind, Except.bind] at h{nl}" ++
+    s!"    | ok v =>{nl}" ++
+    s!"      simp [hq, hh, bind, Except.bind, pure, Except.pure] at h{nl}" ++
+    s!"      subst h{nl}" ++
+    s!"      exact (v.2 hq){pr}{nl}"
+  let stmts := parts.map fun l =>
+    (l.stmt.replace "Clever law" "Clever extern contract").replace " (unproved)" ""
+  pure (pre ++ nl ++ post ++ nl ++ s!"-- clever:law {lean}{nl}{nl}" ++ host ++ nl ++ def_,
+    law, stmts.zip thms |>.map fun (a, b) => a ++ b)
 
 /-- `f.run`: render a call like `clever run`. -/
 def emitRun (env : Env) (f : Func) : String :=
@@ -2491,7 +2589,11 @@ def ModelParts.render (m : ModelParts) (skeleton : Bool := false) : String :=
   let sec (title : String) (xs : List String) : String :=
     if xs.isEmpty then "" else s!"/-! ## {title} -/\n\n" ++ "\n".intercalate xs ++ "\n"
   let laws := if skeleton then m.laws.map fun l => { l with unproved := true } else m.laws
-  m.header ++ "/-! ## Prelude -/\n\n" ++ m.prelude ++ "\n" ++ m.decls ++
+  -- SPEC-v3 §4.7: an early law sits at its marker in the declarations
+  let decls := (laws.filter (·.early)).foldl (fun d l =>
+    d.replace s!"-- clever:law {l.lean}\n" (l.stmt ++ "\n" ++ l.theorem)) m.decls
+  let laws := laws.filter (!·.early)
+  m.header ++ "/-! ## Prelude -/\n\n" ++ m.prelude ++ "\n" ++ decls ++
     sec "Law statements" (laws.map fun l => if l.extra.isEmpty then l.stmt else l.stmt ++ "\n" ++ l.extra) ++
     sec "Laws" (laws.map (·.theorem)) ++ m.tail
 
@@ -2528,6 +2630,7 @@ def modelParts (p : Core.Program) (moduleName : String) : Except String ModelPar
   -- there are several)
   let mut fs : List String := []
   let mut done : List String := []
+  let mut earlyLaws : List LawPart := []
   -- SPEC-v3 §3.8: a trait is a class of its methods (all `Except Trap`)
   for (tr, ms) in p.traits do
     let mut fields : List String := []
@@ -2555,6 +2658,12 @@ def modelParts (p : Core.Program) (moduleName : String) : Except String ModelPar
     if done.contains f.name then continue
     -- a trait method without a default is only its class's field
     if (traitMethod? p f.name).isSome && f.body.isNone then continue
+    -- SPEC-v3 §4.7: a satisfiable extern contract
+    if f.isExtern && f.existsProof.isSome then
+      let (text, law, _) ← emitExternExists env f
+      fs := fs ++ [text]
+      earlyLaws := earlyLaws ++ [law]
+      continue
     if f.recGroup.isEmpty then
       fs := fs ++ [← if p.sealed.contains f.name then sealFunc env f else emitFunc env f]
       emitted := f.name :: emitted
@@ -2587,13 +2696,16 @@ def modelParts (p : Core.Program) (moduleName : String) : Except String ModelPar
   let laws ← p.laws.mapM (emitLaw env)
   let ens ← (p.funcs.filter (!·.isExtern)).flatMapM fun f =>
     f.ensures.zipIdx.mapM fun (e, k) => emitEnsures env f k e
-  let laws := laws ++ ens
+  -- the existence proofs first: `clever prove` attributes an error to the last theorem
+  -- that starts before it, in this order
+  let laws := earlyLaws ++ laws ++ ens
   -- the `ensures` of a `pure extern` (SPEC-v3 §4.7): an assumption, the guarded axiom
   -- `extern.f.ensures_k : ∀ args r, f args = .ok r → P` (a result only exists when the
   -- extern's `requires` held, which its model checks first). It is consistent whatever P
   -- is (`f := fun _ => .error _` is a model of it); every law whose proof uses it is
   -- reported `proven (assuming extern.f.ensures_k)` by `clever prove`.
   let externAx ← (p.funcs.filter (·.isExtern)).flatMapM fun f =>
+    if f.existsProof.isSome then do pure (← emitExternExists env f).2.2 else
     f.ensures.zipIdx.mapM fun (e, k) => do
       let part ← emitEnsures env f k e
       let ax := externAxiomLean env f.name k

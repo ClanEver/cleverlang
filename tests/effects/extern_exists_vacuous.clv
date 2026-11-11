@@ -1,0 +1,22 @@
+// SPEC-v3 §4.7: an unsatisfiable `ensures` cannot be proven satisfiable. The `exists by`
+// proof below does not check, so `bump.exists` fails, and so does the law of `viaHost`,
+// whose proof rests on the clause: it is never reported `proven`.
+
+pure extern fun bump(x: U64): U64
+  ensures result > x
+  ensures result < x
+    exists by
+      intro x h
+      exact ⟨x, by decide⟩
+
+export fun viaHost(x: U64): U64
+  ensures result != x
+    proof by
+      intro x r h
+      have h0 := «extern».bump.ensures_0 x r h
+      simp at h0
+      simp [decide_eq_true_eq]
+      intro hr
+      subst hr
+      exact absurd h0 (by simp)
+  = bump(x)
