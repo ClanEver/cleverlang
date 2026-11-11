@@ -161,6 +161,9 @@ inductive TrapReason where
   | outOfMemory
   /-- Every live task is blocked: no schedule can make progress (SPEC-v3 §10.3). -/
   | deadlock
+  /-- A value received from the host violates its type (SPEC-v3 §1.3: an enum tag that is
+  no discriminant, a `Bool` byte above 1 inside an enum; §1.2: a value-class invariant). -/
+  | boundary
   deriving Repr, BEq, Inhabited, DecidableEq
 
 def TrapReason.toString : TrapReason → String
@@ -174,6 +177,7 @@ def TrapReason.toString : TrapReason → String
   | .unwrap => "unwrapped an empty value"
   | .outOfMemory => "out of memory"
   | .deadlock => "deadlock"
+  | .boundary => "invalid value at a boundary"
 
 instance : ToString TrapReason := ⟨TrapReason.toString⟩
 

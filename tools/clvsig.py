@@ -5,8 +5,11 @@ and wasm harnesses can call it: scalars (Bool, U8..U128, I8..I128) by value, arr
 value or borrowed, slices borrowed, and a scalar, Unit, tuple or array result (SPEC-v1 §2
 F6). A slice of a plain record (SPEC-v2 §4.4) is passed as the packed little-endian bytes of
 its records: the harnesses see `("rslice", R, size)` and a byte list, and `native_args` /
-`native_got` translate between that and `clever run`'s `[R(..), ..]`. Everything else
-(records by value, borrowed scalars) runs in the interpreter and the model only.
+`native_got` translate between that and `clever run`'s `[R(..), ..]`. Enums, `Option`, `Result`
+and value classes, and records holding them (SPEC-v3 §1.3), cross as their bytes with the
+layout `Layouts` models: the harnesses see a byte array (a parameter) or an array result,
+and `native_args` / `native_got` encode and decode the `clever run` syntax. Everything else
+(plain records by value, borrowed scalars) runs in the interpreter and the model only.
 """
 import os
 import re
@@ -300,8 +303,312 @@ def dims_of(ty):
     return d
 
 
+# ---------------------------------------------------------------------------------------
+# SPEC-v3 §1.3 layouts: enums, Option, Result, value classes and records holding them cross
+# the C and wasm ABI as their bytes (by-value aggregates are pointers to caller copies, an
+# aggregate result is a hidden first pointer). This is an independent model of the layout
+# of `Clever/Core/Types.lean`: scalars little-endian and naturally aligned (U128 to 16),
+# records like C structs; an enum has its tag (the repr type, else U8 for at most 256
+# variants, else U16) at offset 0, its payload at alignUp(tag, a) for the largest payload
+# alignment a, each variant laid out like a record from there, size alignUp(payload offset
+# + largest payload, max(tag, a)), every byte not in the current variant zero.
+
+ENUM = re.compile(r"\benum\s+(\w+)\s*(?::\s*(\w+))?\s*\{")
+VALUE_CLASS = re.compile(r"\bvalue\s+class\s+(\w+)\s*\(")
+INTS = {"U8": 1, "U16": 2, "U32": 4, "U64": 8, "U128": 16,
+        "I8": 1, "I16": 2, "I32": 4, "I64": 8, "I128": 16}
+
+
+def _close(src, i, open_="(", close=")"):
+    """Index just past the bracket matching the one before `i`."""
+    depth = 1
+    while i < len(src) and depth:
+        depth += {open_: 1, close: -1}.get(src[i], 0)
+        i += 1
+    return i
+
+
+def _fields(text):
+    out = []
+    for f in split_top(text):
+        fm = re.match(r"(?:val\s+|var\s+)?(\w+)\s*:\s*(.+?)(?:\s*=\s*.*)?$", f.strip(), re.S)
+        if fm:
+            out.append((fm.group(1), re.sub(r"\s+", " ", fm.group(2).strip())))
+    return out
+
+
+class Layouts:
+    """The records, value classes and enums of a source, laid out per SPEC-v3 §1.3."""
+
+    def __init__(self, src, consts=None):
+        self.consts = consts or {}
+        self.recs, self.values, self.enums = {}, set(), {}
+        for m in DATA.finditer(src):
+            self.recs[m.group(1)] = _fields(src[m.end():_close(src, m.end()) - 1])
+        for m in VALUE_CLASS.finditer(src):
+            self.recs[m.group(1)] = _fields(src[m.end():_close(src, m.end()) - 1])
+            self.values.add(m.group(1))
+        for m in ENUM.finditer(src):
+            body = src[m.end():_close(src, m.end(), "{", "}") - 1]
+            cut = re.search(r"\b(?:inline\s+)?fun\b", body)
+            body = body[:cut.start()] if cut else body
+            variants = []
+            for k, v in enumerate(x for x in split_top(body) if x):
+                vm = re.match(r"(\w+)\s*(\((.*)\))?\s*(?:=\s*([0-9xXa-fA-F_]+))?$", v.strip(), re.S)
+                if not vm:
+                    raise ValueError(f"cannot parse variant `{v}` of enum {m.group(1)}")
+                d = int(vm.group(4).replace("_", ""), 0) if vm.group(4) else k
+                variants.append((vm.group(1), d, _fields(vm.group(3) or "")))
+            self.enums[m.group(1)] = (m.group(2), variants)
+
+    def tree(self, t):
+        """A type string as a layout tree, or None."""
+        t = t.strip()
+        if t.endswith("?"):
+            e = self.tree(t[:-1])
+            return ("enum", "Option", (e,)) if e else None
+        if t == "Bool":
+            return ("bool",)
+        if t == "Unit":
+            return ("unit",)
+        if t in INTS:
+            return ("int", INTS[t], t.startswith("I"))
+        m = re.match(r"(\w+)\s*<(.*)>$", t, re.S)
+        if m:
+            args = [self.tree(a) for a in split_top(m.group(2))]
+            if m.group(1) == "Secret" and len(args) == 1:
+                return args[0]
+            if m.group(1) == "Array" and len(args) == 2:
+                parts = split_top(m.group(2))
+                n = parts[1].replace("_", "")
+                n = self.consts.get(n, n)
+                try:
+                    n = int(n, 0) if isinstance(n, str) else n
+                except ValueError:
+                    return None
+                e = self.tree(parts[0])
+                return ("array", e, n) if e else None
+            if m.group(1) in ("Option", "Result") and all(args):
+                if len(args) == (1 if m.group(1) == "Option" else 2):
+                    return ("enum", m.group(1), tuple(args))
+            return None
+        if t in self.enums:
+            return ("enum", t, ())
+        if t in self.recs:
+            return ("rec", t)
+        return None
+
+    def variants(self, tr):
+        """(tag bytes, [(name, discriminant, [field trees])]) of an enum tree."""
+        _, name, args = tr
+        if name == "Option":
+            return 1, [("None", 0, []), ("Some", 1, [args[0]])]
+        if name == "Result":
+            return 1, [("Ok", 0, [args[0]]), ("Err", 1, [args[1]])]
+        repr_, vs = self.enums[name]
+        out = [(v, d, [self.tree(ft) for _, ft in fs]) for v, d, fs in vs]
+        tag = INTS[repr_] if repr_ else (1 if len(vs) <= 256 else 2)
+        return tag, out
+
+    def fields(self, name):
+        return [self.tree(ft) for _, ft in self.recs[name]]
+
+    def align(self, tr):
+        k = tr[0]
+        if k == "int":
+            return tr[1]
+        if k in ("bool", "unit"):
+            return 1
+        if k == "array":
+            return self.align(tr[1])
+        if k == "rec":
+            return max([1] + [self.align(f) for f in self.fields(tr[1])])
+        tag, vs = self.variants(tr)
+        return max([tag] + [self.align(f) for _, _, fs in vs for f in fs])
+
+    def offsets(self, fs):
+        """Offsets of fields laid out like a record from 0, and the end offset."""
+        off, out = 0, []
+        for f in fs:
+            off = -(-off // self.align(f)) * self.align(f)
+            out.append(off)
+            off += self.size(f)
+        return out, off
+
+    def payload(self, tr):
+        tag, vs = self.variants(tr)
+        a = max([1] + [self.align(f) for _, _, fs in vs for f in fs])
+        return -(-tag // a) * a
+
+    def size(self, tr):
+        k = tr[0]
+        if k == "int":
+            return tr[1]
+        if k == "bool":
+            return 1
+        if k == "unit":
+            return 0
+        if k == "array":
+            return tr[2] * self.size(tr[1])
+        if k == "rec":
+            fs = self.fields(tr[1])
+            _, end = self.offsets(fs)
+            a = self.align(tr)
+            return -(-end // a) * a
+        tag, vs = self.variants(tr)
+        a = max([1] + [self.align(f) for _, _, fs in vs for f in fs])
+        end = self.payload(tr) + max([0] + [self.offsets(fs)[1] for _, _, fs in vs])
+        m = max(tag, a)
+        return -(-end // m) * m
+
+    def ok(self, tr):
+        """Can every part of the tree be laid out?"""
+        if tr is None:
+            return False
+        if tr[0] == "array":
+            return self.ok(tr[1])
+        if tr[0] == "rec":
+            return all(self.ok(f) for f in self.fields(tr[1]))
+        if tr[0] == "enum":
+            return all(self.ok(f) for _, _, fs in self.variants(tr)[1] for f in fs)
+        return True
+
+    def blob(self, tr):
+        """Does the tree cross the ABI as bytes here (it holds an enum or a value class)?"""
+        if tr[0] == "array":
+            return self.blob(tr[1])
+        if tr[0] == "rec":
+            return tr[1] in self.values or any(self.blob(f) for f in self.fields(tr[1]))
+        return tr[0] == "enum"
+
+    # -- values: the `clever run` syntax (SPEC-v3 §0.8 F7) to bytes and back
+
+    def encode(self, v, tr):
+        out = bytearray(self.size(tr))
+        self._put(out, 0, v, tr)
+        return list(out)
+
+    def _put(self, out, at, v, tr):
+        k = tr[0]
+        if k == "bool":
+            out[at] = {"true": 1, "false": 0}[v]
+        elif k == "int":
+            n = _int(v)
+            out[at:at + tr[1]] = (n % (1 << (8 * tr[1]))).to_bytes(tr[1], "little")
+        elif k == "array":
+            if not isinstance(v, list) or len(v) != tr[2]:
+                raise ValueError(f"bad array {v!r}")
+            for i, x in enumerate(v):
+                self._put(out, at + i * self.size(tr[1]), x, tr[1])
+        elif k == "rec":
+            name, args = v if isinstance(v, tuple) else (v, [])
+            if name not in ("", tr[1]):
+                raise ValueError(f"expected a {tr[1]}, got {name}")
+            fs = self.fields(tr[1])
+            for o, f, x in zip(self.offsets(fs)[0], fs, args):
+                self._put(out, at + o, x, f)
+        elif k == "enum":
+            name, args = v if isinstance(v, tuple) else (v, [])
+            vn = name if tr[1] in ("Option", "Result") else name.split(".", 1)[-1]
+            tag, vs = self.variants(tr)
+            vd = next((x for x in vs if x[0] == vn), None)
+            if vd is None or len(vd[2]) != len(args):
+                raise ValueError(f"bad value {name} of {tr[1]}")
+            out[at:at + tag] = vd[1].to_bytes(tag, "little")
+            p = self.payload(tr)
+            for o, f, x in zip(self.offsets(vd[2])[0], vd[2], args):
+                self._put(out, at + p + o, x, f)
+
+    def decode(self, bs, tr, at=0):
+        k = tr[0]
+        if k == "bool":
+            return {0: "false", 1: "true"}.get(bs[at], f"badbool({bs[at]})")
+        if k == "int":
+            n = int.from_bytes(bytes(bs[at:at + tr[1]]), "little")
+            if tr[2] and n >> (8 * tr[1] - 1):
+                n -= 1 << (8 * tr[1])
+            return str(n)
+        if k == "unit":
+            return "()"
+        if k == "array":
+            es = self.size(tr[1])
+            return "[" + ", ".join(self.decode(bs, tr[1], at + i * es) for i in range(tr[2])) + "]"
+        if k == "rec":
+            fs = self.fields(tr[1])
+            return tr[1] + "(" + ", ".join(self.decode(bs, f, at + o)
+                                           for o, f in zip(self.offsets(fs)[0], fs)) + ")"
+        tag, vs = self.variants(tr)
+        t = int.from_bytes(bytes(bs[at:at + tag]), "little")
+        vd = next((x for x in vs if x[1] == t), None)
+        if vd is None:
+            return f"badtag({t})"
+        pre = vd[0] if tr[1] in ("Option", "Result") else f"{tr[1]}.{vd[0]}"
+        if not vd[2]:
+            return pre
+        p = self.payload(tr)
+        return pre + "(" + ", ".join(self.decode(bs, f, at + p + o)
+                                     for o, f in zip(self.offsets(vd[2])[0], vd[2])) + ")"
+
+
+def _int(s):
+    neg = s.startswith("-")
+    t = s[1:] if neg else s
+    t = re.sub(r"[ui]\d+$", "", t.replace("_", ""))
+    n = int(t, 0)
+    return -n if neg else n
+
+
+def parse_run_value(text):
+    """A `clever run` argument as a tree: a string atom (`5`, `true`, `E.V`, `None`), a list,
+    or `(name, [args])` for `R(..)`, `E.V(..)`, `Some(..)`, `(..)`."""
+    pos = 0
+
+    def val():
+        nonlocal pos
+        while text[pos] == " ":
+            pos += 1
+        if text[pos] == "[":
+            pos += 1
+            return items("]")
+        if text[pos] == "(":
+            pos += 1
+            return ("", items(")"))
+        m = re.compile(r"-?[\w.]+").match(text, pos)
+        if not m:
+            raise ValueError(f"bad value {text!r}")
+        pos = m.end()
+        if pos < len(text) and text[pos] == "(":
+            pos += 1
+            return (m.group(0), items(")"))
+        return m.group(0)
+
+    def items(close):
+        nonlocal pos
+        out = []
+        while text[pos] == " ":
+            pos += 1
+        if text[pos] == close:
+            pos += 1
+            return out
+        while True:
+            out.append(val())
+            while text[pos] == " ":
+                pos += 1
+            c = text[pos]
+            pos += 1
+            if c == close:
+                return out
+            if c != ",":
+                raise ValueError(f"bad value {text!r}")
+
+    v = val()
+    if text[pos:].strip():
+        raise ValueError(f"bad value {text!r}")
+    return v
+
+
 class Sig:
-    def __init__(self, name, params, ret, kind, consts=None, recs=None):
+    def __init__(self, name, params, ret, kind, consts=None, recs=None, lays=None):
         self.name = name
         self.params = params  # [(name, mode, type)] mode in "", "&", "&mut"
         self.ret = ret        # type string; "Unit" if absent; None if unknown (expr body)
@@ -318,6 +625,20 @@ class Sig:
                 self.ptypes[k] = ("array", ("scalar", "U8"), lay_size(("rec", t), self.recs))
         self.rtype = None if ret is None else (("unit",) if ret == "Unit" else
                                                owned_bytes(ret, "") or parse_type(ret, consts))
+        # SPEC-v3 §1.3: enums, Option, Result and value classes (and records holding them)
+        # cross as their bytes: a parameter is a byte array, a result an array result
+        self.lays = lays
+        self.blobs, self.rblob = {}, None
+        if lays is not None:
+            for k, (_, mode, t) in enumerate(params):
+                tr = lays.tree(t)
+                if self.ptypes[k] is None and lays.ok(tr) and lays.blob(tr):
+                    self.blobs[k] = tr
+                    self.ptypes[k] = ("array", ("scalar", "U8"), lays.size(tr))
+            tr = lays.tree(ret) if ret not in (None, "Unit") else None
+            if self.rtype is None and ret is not None and lays.ok(tr) and lays.blob(tr):
+                self.rblob = tr
+                self.rtype = ("array", ("scalar", "U8"), lays.size(tr))
 
     @property
     def scalar(self):
@@ -346,7 +667,11 @@ class Sig:
         """The harness form of the `clever run` arguments: a record slice as its bytes."""
         out = []
         for k, (a, ty) in enumerate(zip(args, self.ptypes)):
-            if k in self.rrefs:
+            if k in self.blobs:
+                # a byte list is passed as it is: what a host may send (SPEC-v3 §1.3)
+                if not a.startswith("["):
+                    a = "[" + ",".join(map(str, self.lays.encode(parse_run_value(a), self.blobs[k]))) + "]"
+            elif k in self.rrefs:
                 bs = encode_value(parse_value(a), ("rec", self.rrefs[k]), self.recs)
                 a = "[" + ",".join(map(str, bs)) + "]"
             elif ty and ty[0] == "rslice":
@@ -361,9 +686,14 @@ class Sig:
         if not got.startswith("R "):
             return got
         parts = got.split(" ; ")
+        if self.rblob is not None:
+            parts[0] = "R " + self.lays.decode(parse_value(parts[0][2:]), self.rblob)
         muts = [(n, ty, j) for j, ((n, m, _), ty) in enumerate(zip(self.params, self.ptypes)) if m == "&mut"]
         for k, (n, ty, j) in enumerate(muts, 1):
-            if j in self.rrefs and k < len(parts) and parts[k].startswith(n + " = "):
+            if j in self.blobs and k < len(parts) and parts[k].startswith(n + " = "):
+                bs = parse_value(parts[k][len(n) + 3:])
+                parts[k] = f"{n} = " + self.lays.decode(bs, self.blobs[j])
+            elif j in self.rrefs and k < len(parts) and parts[k].startswith(n + " = "):
                 bs = parse_value(parts[k][len(n) + 3:])
                 parts[k] = f"{n} = " + decode_value(bs, ("rec", self.rrefs[j]), self.recs)[0]
             elif ty and ty[0] == "rslice" and k < len(parts) and parts[k].startswith(n + " = "):
@@ -386,6 +716,7 @@ def signatures(src):
     src = strip_comments(src)
     consts = {m.group(1): int(m.group(2).replace("_", ""), 0) for m in CONST.finditer(src)}
     recs = records_of(src, consts)
+    lays = Layouts(src, consts)
     # a capability parameter is passed as its model value (SPEC-v3 §4.5, model mode)
     caps = dict(re.findall(r"\bcap\s+class\s+(\w+)\s+models\s+(\w+)", src))
     sigs = {}
@@ -425,6 +756,6 @@ def signatures(src):
             em = re.match(r"\s*(=|\{|\n|$)", rest)
             # block body (or extern without result): Unit; expression body: inferred (unknown)
             ret = None if em and em.group(1) == "=" else "Unit"
-        sigs[name] = Sig(name, params, ret, kind, consts, recs)
+        sigs[name] = Sig(name, params, ret, kind, consts, recs, lays)
         sigs[name].suspend = suspend
     return sigs

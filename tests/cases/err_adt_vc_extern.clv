@@ -1,0 +1,6 @@
+// A value class with `requires` from an extern would need its invariant checked on return
+// (SPEC-v3 §1.2); until that is built this is an error, never an unchecked value.
+value class Percent(val v: U32) requires v <= 100u32
+
+pure extern fun rate(k: U32): Percent models rateModel
+fun rateModel(k: U32): Percent = Percent(k % 101u32)

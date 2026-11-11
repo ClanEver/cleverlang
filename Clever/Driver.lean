@@ -399,7 +399,7 @@ inductive ArgTree where
   | ctor (name : String) (xs : List ArgTree)
   deriving Repr, Inhabited
 
-private def isAtomChar (c : Char) : Bool := c.isAlphanum || c == '_'
+private def isAtomChar (c : Char) : Bool := c.isAlphanum || c == '_' || c == '.'
 
 mutual
 private partial def parseTree (cs : List Char) : Except String (ArgTree × List Char) :=
@@ -495,6 +495,19 @@ partial def treeToValue (env : RecordEnv) : Ty → ArgTree → Except String Val
     if xs.length != d.fields.length then
       .error s!"{r} has {d.fields.length} fields, got {xs.length}"
     pure (.record r (← (d.fields.zip xs).mapM fun (f, x) => treeToValue env f.ty x))
+  -- an enum value (SPEC-v3 §0.8 F7): `E.V`, `E.V(a, b)`; `Some(x)`, `None`, `Ok(x)`, `Err(e)`
+  | t@(.adt n _), x => do
+    let some d := env.enumDef? t | .error s!"unknown enum {t}"
+    let (name, xs) := match x with
+      | .atom a => (a, [])
+      | .ctor c xs => (c, xs)
+      | .list _ => ("", [])
+    let vn := if n == "Option" || n == "Result" then name
+      else if name.startsWith (n ++ ".") then (name.drop (n.length + 1)).toString else ""
+    let some (_, vd) := d.variant? vn | .error s!"expected a variant of {t}, got `{name}`"
+    if xs.length != vd.fields.length then
+      .error s!"{name} has {vd.fields.length} fields, got {xs.length}"
+    pure (.variant t vd.name (← (vd.fields.zip xs).mapM fun (f, x) => treeToValue env f.ty x))
   | t, x => .error s!"argument {repr x} does not match type {t}"
 
 /-- Parse one `clever run` argument for a parameter of type `ty`. -/

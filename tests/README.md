@@ -77,7 +77,10 @@ the table):
    print exactly the `.expect` block, trap reasons included.
 
 C and wasm run only calls of `export fun`s whose parameters are all by-value scalars (Bool,
-U8..U128) and whose result is scalar or Unit; the interpreter and the Lean model run every
+U8..U128) and whose result is scalar or Unit (and the other kinds `tools/clvsig.py` lists:
+arrays, slices, owned `Bytes`, and enums, `Option`, `Result` and value classes as their
+§1.3 bytes; a `NAME.native.expect` adds calls only C and wasm run, such as raw bytes no
+Clever value has); the interpreter and the Lean model run every
 call. Traps compare only as "trapped" on C and wasm (the reason is interpreter-only).
 Poseidon2 chained permutations run in the interpreter and the Lean model only up to
 `--interp-max-perms` (default 2). Generated files go to `out/` (git-ignored).

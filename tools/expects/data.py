@@ -618,3 +618,102 @@ def register(m):
         ("reorder", lambda k: msg_show(reorder(k)), [[0], [4], [7]]),
         ("bigger", bigger, [[0], [5], [2147483647], [2147483648]]),
     ]
+
+    # ------------------------------------------------------------------ adt_boundary
+    # Arguments are written in the `clever run` syntax; the C and wasm harnesses lay them
+    # out with tools/clvsig.py (SPEC-v3 §1.3). Shapes are ("Circle", r) | ("Rect", w, h,
+    # filled) | ("Empty",).
+
+    BND = "invalid value at a boundary"
+
+    def shape_area(s):
+        if s[0] == "Circle":
+            return mul(64, mul(64, 3, s[1]), s[1])
+        if s[0] == "Rect":
+            return mul(64, s[1], s[2]) if s[3] else 0
+        return 1
+
+    def shape_ref(s):
+        if s[0] == "Circle":
+            return s[1]
+        if s[0] == "Rect":
+            return add(64, s[1], s[2])
+        return 7
+
+    def mk_shape_b(k):
+        if k == 0:
+            return ("Empty",)
+        if k % 2 == 1:
+            return ("Circle", k)
+        return ("Rect", k, add(32, k, 1), k % 4 == 0)
+
+    def grow(s, by):
+        if s[0] == "Circle":
+            n = ("Circle", add(32, s[1], by))
+        elif s[0] == "Rect":
+            n = ("Rect", add(32, s[1], by), s[2], s[3])
+        else:
+            n = ("Circle", by)
+        return m.Out(None, ("s", show("Shape", n)))
+
+    PALLETS = {0: "System", 2: "Balances", 9: "Utility"}
+
+    def opt_add(a, b):
+        return "None" if a is None else f"Some({add(32, a, b)})"
+
+    def percent_b(v):
+        if not v <= 100:
+            raise Trap(BND)
+        return v
+
+    def fee_of(rate, mn, x):
+        c = mul(64, x, percent_b(rate)) // 100
+        return mn if c < mn else c
+
+    def slot(i, k):
+        if not i < 4:
+            raise Trap(BND)
+        return add(32, (i + 1) * 10, k)
+
+    shapes = [("Circle(2)", ("Circle", 2)), ("Circle(4294967295)", ("Circle", M32)),
+              ("Rect(2,3,true)", ("Rect", 2, 3, True)), ("Rect(2,3,false)", ("Rect", 2, 3, False)),
+              ("Rect(4294967295,4294967295,true)", ("Rect", M32, M32, True)), ("Empty", ("Empty",))]
+    entries = [
+        ("area", shape_area, [["Shape." + t] for t, _ in shapes], [[v] for _, v in shapes]),
+        ("areaRef", shape_ref, [["Shape." + t] for t, _ in shapes], [[v] for _, v in shapes]),
+        ("mkShape", lambda k: show("Shape", mk_shape_b(k)), [[0], [3], [4], [6], [M32]]),
+        ("grow", grow, [["Shape.Circle(1)", 2], ["Shape.Rect(1,2,false)", 5], ["Shape.Empty", 9],
+                        ["Shape.Circle(4294967295)", 1]],
+         [[("Circle", 1), 2], [("Rect", 1, 2, False), 5], [("Empty",), 9], [("Circle", M32), 1]]),
+        ("pallet", lambda d: d, [["Pallet." + n] for n in PALLETS.values()], [[d] for d in PALLETS]),
+        ("palletOf", lambda n: f"Some(Pallet.{PALLETS[n]})" if n in PALLETS else "None",
+         [[0], [1], [2], [9], [10], [255]]),
+        ("optAdd", opt_add, [["Some(4)", 5], ["None", 5], ["Some(4294967295)", 1]],
+         [[4, 5], [None, 5], [M32, 1]]),
+        ("resFlat", lambda r: r[1] if r[0] == "Ok" else add(64, 1000000, r[1]),
+         [["Ok(7)"], ["Err(3)"], ["Ok(18446744073709551615)"], ["Err(255)"]],
+         [[("Ok", 7)], [("Err", 3)], [("Ok", M64)], [("Err", 255)]]),
+        ("resMk", lambda k: f"Ok({k})" if k > 255 else f"Err({k & M8})", [[0], [255], [256], [M64]]),
+        ("pct", lambda p, x: mul(64, x, percent_b(p)) // 100,
+         [["Percent(50)", 9], ["Percent(100)", M64], ["Percent(101)", 9], ["Percent(4294967295)", 0]],
+         [[50, 9], [100, M64], [101, 9], [M32, 0]]),
+        ("feeOf", fee_of, [["Fee(Percent(10),5)", 1000], ["Fee(Percent(10),500)", 1000],
+                           ["Fee(Percent(200),5)", 1000]],
+         [[10, 5, 1000], [10, 500, 1000], [200, 5, 1000]]),
+        ("mkFee", lambda r: f"Fee(Percent({r}), 5)" if r <= 100 else (_ for _ in ()).throw(
+            Trap("precondition failed")), [[7], [100], [101]]),
+        ("slot", slot, [["Slot(0)", 0], ["Slot(3)", 1], ["Slot(4)", 1], ["Slot(3)", M32]],
+         [[0, 0], [3, 1], [4, 1], [3, M32]]),
+    ]
+
+    # entries with separate model arguments: one case per call (the texts are what
+    # `clever run` and the harnesses read, the models get the Python values)
+    out = []
+    for e in entries:
+        if len(e) == 3:
+            out.append(e)
+            continue
+        fn, f, texts, vals = e
+        for t, v in zip(texts, vals):
+            out.append((fn, lambda *_, f=f, v=v: f(*v), [t]))
+    CASE["adt_boundary"] = out

@@ -1306,8 +1306,6 @@ def checkTyUse (p : Pos) (u : TyUse) (t : Ty) : ElabM Unit := do
   -- a generic record (`Ty.adt` until Mono, SPEC-v3 §3.2) is a record here
   if tyHasAdt t && tyHasEnum (← get).datas t then
     match u with
-    | .paramOwn true | .paramRef true | .result true =>
-      throwAt p "not implemented yet: enums, Option and Result at an export or extern boundary (their tags are validated there, SPEC-v3 §1.3)"
     | .constTy => throwAt p "not implemented yet: constants of an enum, Option or Result type"
     | _ => pure ()
   match t with
@@ -1992,6 +1990,14 @@ partial def elabFunc (d : Syntax.FunDecl) : ElabM Unit := do
   if d.isExtern && !d.isPure && !d.ensures.isEmpty then
     throwAt (d.ensures.headD default).pos
       s!"`ensures` on `extern fun {d.name}`: nothing could justify it (only `requires` is allowed on an extern)"
+  -- SPEC-v3 §1.3: an enum from an extern would need its result checked (not built)
+  if d.isExtern && (params.any (tyHasAdt ·.ty) || (retAnn.any tyHasAdt)) then
+    throwAt d.pos "not implemented yet: enums, Option and Result at an extern boundary (their tags are validated there, SPEC-v3 §1.3)"
+  -- SPEC-v3 §1.2: a value class from an extern would need its invariant checked on return
+  if d.isExtern then
+    if let some r := retAnn then
+      unless (← hostValuePaths d.pos (.ident d.pos "result") r).isEmpty do
+        throwAt d.pos "not implemented yet: a value class with `requires` in the result of an extern (its invariant is checked on return, SPEC-v3 §1.2)"
   let tparams := tvs
   if let some r := retAnn then
     if ((← get).sigs.lookup d.name).isNone then
@@ -2030,7 +2036,16 @@ partial def elabFunc (d : Syntax.FunDecl) : ElabM Unit := do
     -- a capability parameter is seen as its model (SPEC-v3 §4.6)
     for q in params do
       let _ ← bindLocal q.pos q.name (← modelView q.ty) (.param q.mode)
+    -- SPEC-v3 §1.2: the value-class invariants of what the host passes to an export,
+    -- checked first (trap `boundary`)
     let mut reqs : List Requires := []
+    if d.isExport then
+      for q in d.params do
+        for path in ← hostValuePaths q.pos (.ident q.pos q.name) (← resolveTy q.ty) do
+          let (cn, e) := path
+          let ce ← elabExpr (.call q.pos (cn ++ "$ok") [.mk q.pos none e]) (some .bool)
+          reqs := reqs ++ [{ pos := q.pos, clause := ce, boundary := true,
+                             text := s!"{cn}$ok({exprText e})" }]
     for (rp, clause) in d.requires do
       for c in splitAnd clause do
         let ce ← elabExpr c (some .bool)
@@ -3373,6 +3388,36 @@ partial def elabFnParamCall (p : Pos) (g : String) (b : FnBind) (args : List Syn
   match b.target with
   | none => pure (.call b.ret p ("$tpl$" ++ g) cargs)
   | some tgt => withOverlapChecks b.ret p tgt (b.caps.map capArg ++ cargs)
+
+/-- The value classes with `requires` inside a value of type `t` (written `e`), outermost
+first (SPEC-v3 §1.2): each class's name and its field's place (`e.f.v`), what an export
+checks on the values the host passes. -/
+partial def hostValuePaths (p : Pos) (e : Syntax.Expr) (t : Ty) :
+    ElabM (List (String × Syntax.Expr)) := do
+  match t with
+  | .record rn =>
+    if (← capModelOf? rn).isSome then return []
+    let some (.data sd) ← findDecl? rn | return []
+    let dd ← getData p rn
+    let here := if sd.isValue && !sd.requires.isEmpty then
+        [(rn, Syntax.Expr.field p e ((dd.fields.headD default).name))] else []
+    let inner ← dd.fields.flatMapM fun f => hostValuePaths p (.field p e f.name) f.ty
+    pure (here ++ inner)
+  | .array et _ | .adt _ [et] =>
+    unless (← hostValuePaths p e et).isEmpty do
+      throwAt p s!"not implemented yet: a value class with `requires` inside {t} at an export boundary (SPEC-v3 §1.2)"
+    pure []
+  | .adt n ts =>
+    if let some d := RecordEnv.enumDef? (← get).datas t then
+      for vd in d.variants do
+        for f in vd.fields do
+          unless (← hostValuePaths p e f.ty).isEmpty do
+            throwAt p s!"not implemented yet: a value class with `requires` inside {n} at an export boundary (SPEC-v3 §1.2)"
+    for et in ts do
+      unless (← hostValuePaths p e et).isEmpty do
+        throwAt p s!"not implemented yet: a value class with `requires` inside {t} at an export boundary (SPEC-v3 §1.2)"
+    pure []
+  | _ => pure []
 
 /-- A call or construction that leaves out arguments with defaults (SPEC-v3 §1.2). The
 written arguments are evaluated in the order they are written (by-value ones into
@@ -5807,17 +5852,25 @@ def reservedNames : List String :=
 
 /-- The checked constructor `C$new(v: T): C` of every value class with `requires`
 (SPEC-v3 §1.2): its `requires` are the class's, its body builds the record. Every way a `C`
-is built in the program (`C(e)`, `copy`) calls it. -/
+is built in the program (`C(e)`, `copy`) calls it. Also `C$ok(v: T): Bool`, the conjunction
+of the clauses, which checks a `C` received from the host. -/
 def valueNews (prog : Syntax.Program) : Syntax.Program :=
   ⟨prog.decls.flatMap fun d => match d with
     | .data dd =>
       if dd.isValue && !dd.requires.isEmpty then
         let f := dd.fields.headD default
         let p := dd.pos
+        let conj := (dd.requires.map (·.2)).foldl (init := none) fun acc c => match acc with
+          | none => some c
+          | some a => some (Syntax.Expr.binary p .and a c)
         [d, .func { pos := p, name := dd.name ++ "$new", ret := some (.named p dd.name),
                     params := [{ pos := f.pos, name := f.name, ty := f.ty }],
                     requires := dd.requires,
-                    body := .expr (.call p dd.name [.mk p none (.ident p f.name)]) }]
+                    body := .expr (.call p dd.name [.mk p none (.ident p f.name)]) },
+            -- `C$ok(v)`: the invariant as a value, checked on values from the host
+            .func { pos := p, name := dd.name ++ "$ok", ret := some (.named p "Bool"),
+                    params := [{ pos := f.pos, name := f.name, ty := f.ty }],
+                    body := .expr (conj.getD (.boolLit p true)) }]
       else [d]
     | d => [d]⟩
 

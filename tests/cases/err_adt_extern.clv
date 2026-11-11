@@ -1,0 +1,7 @@
+// Enums are accepted at an export boundary, where the tags the host passes are checked
+// (SPEC-v3 §1.3, adt_boundary); an extern's enum result would need the same check on return,
+// which is not built: until then this is an error, never an unchecked value.
+enum E { A, B }
+
+pure extern fun pick(k: U32): E models pickModel
+fun pickModel(k: U32): E = if (k == 0u32) E.A else E.B

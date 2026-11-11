@@ -1,0 +1,113 @@
+>>> area Shape.Circle(2)
+12
+>>> area Shape.Circle(4294967295)
+trap: overflow
+>>> area Shape.Rect(2,3,true)
+6
+>>> area Shape.Rect(2,3,false)
+0
+>>> area Shape.Rect(4294967295,4294967295,true)
+18446744065119617025
+>>> area Shape.Empty
+1
+>>> areaRef Shape.Circle(2)
+2
+>>> areaRef Shape.Circle(4294967295)
+4294967295
+>>> areaRef Shape.Rect(2,3,true)
+5
+>>> areaRef Shape.Rect(2,3,false)
+5
+>>> areaRef Shape.Rect(4294967295,4294967295,true)
+8589934590
+>>> areaRef Shape.Empty
+7
+>>> mkShape 0
+Shape.Empty
+>>> mkShape 3
+Shape.Circle(3)
+>>> mkShape 4
+Shape.Rect(4, 5, true)
+>>> mkShape 6
+Shape.Rect(6, 7, false)
+>>> mkShape 4294967295
+Shape.Circle(4294967295)
+>>> grow Shape.Circle(1) 2
+()
+s = Shape.Circle(3)
+>>> grow Shape.Rect(1,2,false) 5
+()
+s = Shape.Rect(6, 2, false)
+>>> grow Shape.Empty 9
+()
+s = Shape.Circle(9)
+>>> grow Shape.Circle(4294967295) 1
+trap: overflow
+>>> pallet Pallet.System
+0
+>>> pallet Pallet.Balances
+2
+>>> pallet Pallet.Utility
+9
+>>> palletOf 0
+Some(Pallet.System)
+>>> palletOf 1
+None
+>>> palletOf 2
+Some(Pallet.Balances)
+>>> palletOf 9
+Some(Pallet.Utility)
+>>> palletOf 10
+None
+>>> palletOf 255
+None
+>>> optAdd Some(4) 5
+Some(9)
+>>> optAdd None 5
+None
+>>> optAdd Some(4294967295) 1
+trap: overflow
+>>> resFlat Ok(7)
+7
+>>> resFlat Err(3)
+1000003
+>>> resFlat Ok(18446744073709551615)
+18446744073709551615
+>>> resFlat Err(255)
+1000255
+>>> resMk 0
+Err(0)
+>>> resMk 255
+Err(255)
+>>> resMk 256
+Ok(256)
+>>> resMk 18446744073709551615
+Ok(18446744073709551615)
+>>> pct Percent(50) 9
+4
+>>> pct Percent(100) 18446744073709551615
+trap: overflow
+>>> pct Percent(101) 9
+trap: invalid value at a boundary
+>>> pct Percent(4294967295) 0
+trap: invalid value at a boundary
+>>> feeOf Fee(Percent(10),5) 1000
+100
+>>> feeOf Fee(Percent(10),500) 1000
+500
+>>> feeOf Fee(Percent(200),5) 1000
+trap: invalid value at a boundary
+>>> mkFee 7
+Fee(Percent(7), 5)
+>>> mkFee 100
+Fee(Percent(100), 5)
+>>> mkFee 101
+trap: precondition failed
+>>> slot Slot(0) 0
+10
+>>> slot Slot(3) 1
+41
+>>> slot Slot(4) 1
+trap: invalid value at a boundary
+>>> slot Slot(3) 4294967295
+trap: overflow

@@ -2107,6 +2107,62 @@ def negated (c : Core.Expr) : M Operand := do
     emit (.not d .w1 v)
     pure (.local d)
 
+/-- Does checking a value of type `t` received from the host emit code (SPEC-v3 §1.3)? It
+does for every enum inside it (its tag), and, inside an enum's payload (`inAdt`), for every
+`Bool` (its byte). `Bool`s outside enums are not checked (v0, unchanged). -/
+partial def hostChecks (env : RecordEnv) (inAdt : Bool) : Ty → Bool
+  | .adt .. => true
+  | .bool => inAdt
+  | .record r => match env.find? r with
+    | some d => d.fields.any (hostChecks env inAdt ·.ty)
+    | none => false
+  | .array e _ => hostChecks env inAdt e
+  | _ => false
+
+/-- Check a value of type `t` at `a` received from the host (SPEC-v3 §1.3): every enum tag in
+it is a declared discriminant and every `Bool` byte inside an enum is 0 or 1; otherwise trap
+`boundary`. The payload of a variant is checked only under its tag; padding is not read. -/
+partial def checkHostValue (inAdt : Bool) (t : Ty) (a : Addr) : M Unit := do
+  let env := (← read).env
+  unless hostChecks env inAdt t do return
+  match t with
+  | .bool =>
+    let b ← fresh (.bv .w8) "byte"
+    emit (.load b .w8 a)
+    trapIf (← bin .ugt .w8 (.local b) (.imm .w8 1) "bad") .boundary
+  | .record r =>
+    let some d := env.find? r | fail s!"unknown record {r}"
+    for (fd, o) in d.fields.zip (Core.fieldOffsets env d) do
+      checkHostValue inAdt fd.ty (addOffset a o)
+  | .array e n =>
+    let stride := Core.Ty.sizeOf env e
+    for i in List.range n do
+      checkHostValue inAdt e (addOffset a (i * stride))
+  | .adt .. =>
+    let d ← enumDef t
+    let tw := wOf d.tagWidth
+    let tag ← fresh (.bv tw) "tag"
+    emit (.load tag tw a)
+    let mut bad : Option Operand := none
+    for vd in d.variants do
+      let c ← bin .ne tw (.local tag) (.imm tw vd.discr) "bad"
+      bad ← match bad with
+        | none => pure (some c)
+        | some b0 => some <$> bin .and .w1 b0 c "bad"
+    trapIf (← need bad) .boundary
+    for vd in d.variants do
+      unless vd.fields.any (hostChecks env true ·.ty) do continue
+      let isV ← bin .eq tw (.local tag) (.imm tw vd.discr) "is"
+      let (_, code) ← collect do
+        for (fd, o) in vd.fields.zip (Core.variantFieldOffsets env d vd) do
+          checkHostValue true fd.ty (addOffset a o)
+      emit (.ite isV code [])
+  | _ => pure ()
+
+/-- Does the export `f` check what the host passes (enums inside its parameters)? -/
+def hostChecked (env : RecordEnv) (f : Core.Func) : Bool :=
+  f.isExport && f.params.any fun q => hostChecks env false q.ty
+
 /-- What a Flow function for `f` contains. -/
 inductive Part where
   /-- The body (a function without `requires`, or the `$impl` of one with). -/
@@ -2199,10 +2255,18 @@ def lowerFunc (ctx : Ctx) (f : Core.Func) (name : String) (part : Part) (exporte
           pure (← stabilize v, ← wOfTy m.ty)
         withReader ({ · with recGroup := f.recGroup, measure := ms }) (retE b)
     | .wrapper target kind =>
+      -- an export first checks the enums the host passed (SPEC-v3 §1.3)
+      if exported then
+        for q in f.params do
+          if hostChecks (← read).env false q.ty then
+            atSite f.pos s!"parameter {q.name} from the host" do
+              match (← get).vars[q.name]? with
+              | some (.mem ptr) => checkHostValue false q.ty { base := ptr }
+              | _ => fail s!"Lower: parameter {q.name} of {f.name} is not in memory"
       for r in f.requires do
         atSite (if r.pos.isNone then f.pos else r.pos) s!"requires {r.text}" do
           let c ← negated r.clause
-          trapIf c .contract
+          trapIf c (if r.boundary then .boundary else .contract)
       let rs ← (resultVTys f.ret).mapM fun t => fresh t "ret"
       emit (.call kind (if sret then [] else rs) target (ps.toList.map Operand.local))
       emit (.ret (if sret then [] else rs.map Operand.local))
@@ -2324,7 +2388,7 @@ def lowerProgramWith (p : Core.Program) (unroll : Bool := false) (unrollInnermos
         (fs, sites) := add fs sites (← lowerFunc ctx f (callTarget f) (.wrapper f.name .extern) false)
     else match f.body with
       | some b =>
-        if f.requires.isEmpty then
+        if f.requires.isEmpty && !hostChecked env f then
           (fs, sites) := add fs sites (← lowerFunc ctx f f.name (.body b) f.isExport)
         else
           -- v1 §6.3: `f` checks the clauses and calls `f$impl`, the body; `f` keeps the

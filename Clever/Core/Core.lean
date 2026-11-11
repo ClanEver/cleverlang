@@ -619,6 +619,10 @@ structure Requires where
   pos    : Pos := {}
   clause : Expr
   text   : String := ""
+  /-- A check of a value received from the host (SPEC-v3 §1.2: a value-class invariant of
+  an export parameter, `C$ok(x.v)`), made by Elab, not written: a false one traps
+  `boundary` instead of `precondition failed`. -/
+  boundary : Bool := false
   deriving Repr, BEq, Inhabited
 
 /-- One `ensures` clause (never split): the law `f.ensures.k`. In `claim`, a `&mut`

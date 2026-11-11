@@ -1,0 +1,45 @@
+Bytes a host may send that no Clever value has (C and wasm only; written by hand from the
+layout of SPEC-v3 §1.3: Shape is 16 bytes, tag at 0, payload at 4, Rect's `filled` at 12;
+Pallet is its U8 discriminant; U32? is 8 bytes, payload at 4; Result<U64, U8> is 16
+bytes, payload at 8). A tag that is no discriminant, or a Bool byte above 1 in the current
+variant, traps; the payload of another variant and padding are not read.
+>>> area [3,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0]
+trap: invalid value at a boundary
+>>> area [255,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0]
+trap: invalid value at a boundary
+>>> area [1,0,0,0,2,0,0,0,3,0,0,0,2,0,0,0]
+trap: invalid value at a boundary
+>>> area [1,0,0,0,2,0,0,0,3,0,0,0,1,0,0,0]
+6
+>>> area [0,0,0,0,2,0,0,0,3,0,0,0,2,0,0,0]
+12
+>>> area [1,9,9,9,2,0,0,0,3,0,0,0,1,7,7,7]
+6
+>>> area [2,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5]
+1
+>>> areaRef [4,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0]
+trap: invalid value at a boundary
+>>> areaRef [1,0,0,0,2,0,0,0,3,0,0,0,255,0,0,0]
+trap: invalid value at a boundary
+>>> grow [3,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0] 1
+trap: invalid value at a boundary
+>>> pallet [1]
+trap: invalid value at a boundary
+>>> pallet [10]
+trap: invalid value at a boundary
+>>> pallet [9]
+9
+>>> optAdd [2,0,0,0,4,0,0,0] 5
+trap: invalid value at a boundary
+>>> optAdd [1,0,0,0,4,0,0,0] 5
+Some(9)
+>>> optAdd [0,1,2,3,4,0,0,0] 5
+None
+>>> resFlat [2,0,0,0,0,0,0,0,7,0,0,0,0,0,0,0]
+trap: invalid value at a boundary
+>>> resFlat [1,0,0,0,0,0,0,0,7,0,0,0,0,0,0,0]
+1000007
+>>> pct [101,0,0,0] 9
+trap: invalid value at a boundary
+>>> slot [4,0,0,0] 1
+trap: invalid value at a boundary

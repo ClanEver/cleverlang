@@ -1466,7 +1466,7 @@ def emitFuncBody (env : Env) (f : Func) : Except String String := do
       let mut req : List DoS := []
       for r in f.requires do
         let c ← compileExpr fc r.clause
-        req := req ++ c.lines ++ [.line s!"chkReq {c.term}"]
+        req := req ++ c.lines ++ [.line s!"{if r.boundary then "chkBnd" else "chkReq"} {c.term}"]
       pure req
     let (req, _) ← act.run 0
     let args := " ".intercalate (f.params.map fun p => (locals.lookup p.name).getD p.name)
@@ -1489,7 +1489,7 @@ def emitFuncBody (env : Env) (f : Func) : Except String String := do
       let mut req : List DoS := []
       for r in f.requires do
         let c ← compileExpr fc r.clause
-        req := req ++ c.lines ++ [.line s!"chkReq {c.term}"]
+        req := req ++ c.lines ++ [.line s!"{if r.boundary then "chkBnd" else "chkReq"} {c.term}"]
       let ce ← compileExpr fc body
       pure { ce with lines := req ++ ce.lines }
     let (ce, _) ← act.run 0
@@ -2005,6 +2005,13 @@ def preludeContracts : String := "/-- A `requires` clause: `false` traps `precon
   if b then .ok () else .error .contract
 "
 
+/-- Prelude for values from the host (SPEC-v3 §1.2): the check of a value-class invariant
+of an export parameter. -/
+def preludeBoundary : String := "/-- A value from the host: `false` traps `invalid value at a boundary`. -/
+@[simp] def chkBnd (b : Bool) : Except Trap Unit :=
+  if b then .ok () else .error .boundary
+"
+
 /-- Prelude for slices (v1 §3): a slice is an `Array`; `sub` extracts and splices. -/
 def preludeSlices : String := "instance {α : Type} [Render α] : Render (Array α) :=
   ⟨fun v => \"[\" ++ \", \".intercalate (v.toList.map Render.render) ++ \"]\"⟩
@@ -2120,6 +2127,8 @@ structure Features where
   records   : Bool := false
   tuples    : Bool := false
   contracts : Bool := false
+  /-- Value-class checks of export parameters (SPEC-v3 §1.2): `chkBnd`, `Trap.boundary`. -/
+  boundary  : Bool := false
   /-- Signed types or checked conversions (SPEC-v2 §2). -/
   signed    : Bool := false
   /-- `while` loops (SPEC-v2 §5): `whileNat`, `WhileFuel`, `chkMeasure`. -/
@@ -2177,6 +2186,7 @@ def features (p : Program) : Features :=
     -- only a tuple *result* is rendered
     tuples := tys.any (tyHas (·.isTuple))
     contracts := p.funcs.any (!·.requires.isEmpty)
+    boundary := p.funcs.any (·.requires.any (·.boundary))
     records := tys.any (tyHas fun t => t matches .slice (.record _)) ||
       exprs.any (foldExpr (fun b e => b || exprRecords e) false)
     signed := tys.any (tyHas (·.isSInt)) ||
@@ -2617,11 +2627,18 @@ def modelParts (p : Core.Program) (moduleName : String) : Except String ModelPar
       "\n  | unwrap\n  deriving Repr, BEq, DecidableEq, Inhabited\n\ndef Trap.toString").replace
       ".measure => \"loop measure did not decrease\"\n"
       ".measure => \"loop measure did not decrease\"\n  | .unwrap => \"unwrapped an empty value\"\n"
+  -- SPEC-v3 §1.2: `Trap.boundary` only in models that check values from the host
+  let prelude := if !feat.boundary then prelude else
+    (prelude.replace "\n  deriving Repr, BEq, DecidableEq, Inhabited\n\ndef Trap.toString"
+      "\n  | boundary\n  deriving Repr, BEq, DecidableEq, Inhabited\n\ndef Trap.toString").replace
+      ".measure => \"loop measure did not decrease\"\n"
+      ".measure => \"loop measure did not decrease\"\n  | .boundary => \"invalid value at a boundary\"\n"
   -- SPEC-v3 §3.8: the `.mono` proofs unfold match auxiliaries, which the elaborator's
   -- `rfl` does not
   let hasGenerics := !p.generics.isEmpty
   let prelude := prelude ++ (if hasGenerics then "\n" ++ preludeMono else "") ++
     (if feat.contracts then "\n" ++ preludeContracts else "") ++
+    (if feat.boundary then "\n" ++ preludeBoundary else "") ++
     (if feat.signed then "\n" ++ preludeSigned else "") ++
     (if feat.loops then "\n" ++ preludeWhile else "") ++
     (if feat.adts then "\n" ++ preludeAdts else "") ++
