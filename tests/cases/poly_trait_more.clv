@@ -51,7 +51,7 @@ impl<T: Sized> Sized for Box<T> {
 impl Monoid for U32 {
   fun empty(): U32 = 0u32
   fun combine(this, other: U32): U32 = this +% other
-  law leftUnit proof by intro a; simp [«Monoid.empty$U32», «Monoid.combine$U32»]
+  law leftUnit proof by lean: intro a; simp [«Monoid.empty$U32», «Monoid.combine$U32»]
 }
 
 impl Monoid for U64 {

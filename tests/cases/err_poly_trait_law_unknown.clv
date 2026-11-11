@@ -7,5 +7,5 @@ trait Monoid {
 impl Monoid for U32 {
   fun empty(): U32 = 0u32
   fun combine(this, other: U32): U32 = this +% other
-  law rightUnit proof by simp
+  law rightUnit proof by lean: simp
 }
