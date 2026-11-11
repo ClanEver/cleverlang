@@ -24,7 +24,10 @@ python3 tools/fuzz/gen.py SEED [PROFILE]                               # print o
 
 Every call is run on
 
-* `interp`: `clever run` (the reference semantics, `Clever/Flow/Interp.lean`);
+* `interp`: `clever run` (the fast interpreter, `Clever/Flow/InterpFast.lean`, SPEC-v3 §6.11);
+* `ispec`: `clever run --interp=check`, the reference semantics (`Clever/Flow/Interp.lean`)
+  after the fast interpreter's whole result (outcome, memory, steps, heap, output) was
+  compared with it; it must print exactly the `interp` text;
 * `c0`, `c2`: `clever c` + clang `-O0` / `-O2` + the `tools/c_harness.py` driver;
 * `csan`: the same at `-O1 -fsanitize=address,undefined -fno-sanitize-recover=all`
   (undefined behaviour or a memory error in the emitted C is reported, not hidden);

@@ -7,7 +7,11 @@ compiled targets run), tests/sched/NAME.clv (SPEC-v2 §6) and tests/fuzz/regress
 the open regressions listed in tests/fuzz/regressions/OPEN, whose bug is not fixed yet):
   * NAME.err present: `clever check` must fail and its stderr must contain the .err text;
   * otherwise `clever check` must succeed, and every `>>> fn args` call in NAME.expect is run
-      - interp: `clever run NAME.clv fn args` must print exactly the expected block;
+      - interp: `clever run NAME.clv fn args` must print exactly the expected block (the
+                fast interpreter, SPEC-v3 §6.11);
+      - interp-spec: the same with `--interp=check`: the reference interpreter's result,
+                after the fast one's has been compared with it in every part (outcome,
+                memory, step count, heap, output; SPEC-v3 §6.11);
       - c:      `clever c` + clang + a generated driver (tools/c_harness.py): exports whose
                 parameters are scalars, arrays of scalars or slices and whose result is a
                 scalar, Unit, a tuple or an array (records stay interpreter-only);
@@ -66,7 +70,7 @@ ORACLE = os.path.expanduser("~/.cache/quantus-m5/oracle-target/release/quantus-o
 MVP_MULTIVALUE = ["--disable-bulk-memory", "--disable-sign-extension", "--disable-mutable-globals",
                   "--disable-saturating-float-to-int", "--disable-reference-types",
                   "--disable-simd", "--disable-tail-call"]
-TARGETS = ["interp", "c", "wasm", "wasm-direct", "js", "lean"]
+TARGETS = ["interp", "interp-spec", "c", "wasm", "wasm-direct", "js", "lean"]
 # Not run by default: the interpreter on the Flow `clever js` prints (legalized for w32,
 # SPEC-v3 §11.2 interp row), so the 32-bit limb rewrites are tested in the reference
 # semantics, trap reasons included (tests/js/run.sh).
@@ -689,6 +693,11 @@ def main(argv):
             work.append(lambda: timed(rel, "interp", r.interp, rel, calls, cells["interp"]))
         else:
             cells["interp"].skip()
+        if "interp-spec" in targets:
+            work.append(lambda: timed(rel, "interp-spec", r.interp, rel, calls, cells["interp-spec"],
+                                      ["--interp=check"]))
+        else:
+            cells["interp-spec"].skip()
         if "interp-w32" in targets:
             work.append(lambda: timed(rel, "interp-w32", r.interp, rel, calls, cells["interp-w32"], ["--target", "js"]))
         for t, fn in (("c", r.c), ("wasm", r.wasm), ("wasm-direct", r.wasm_direct), ("js", r.js)):
@@ -714,6 +723,10 @@ def main(argv):
                 r.interp(rel, esmall, ec["interp"])
             else:
                 ec["interp"].skip()
+            if "interp-spec" in targets:
+                r.interp(rel, esmall, ec["interp-spec"], ["--interp=check"])
+            else:
+                ec["interp-spec"].skip()
             if "interp-w32" in targets:
                 r.interp(rel, esmall, ec["interp-w32"], ["--target", "js"])
             for t, fn in (("c", r.c), ("wasm", r.wasm), ("wasm-direct", r.wasm_direct), ("js", r.js)):

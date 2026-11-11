@@ -198,6 +198,15 @@ if ! aout=$(lake env lean --run proofs/legalize_audit.lean 2>&1); then
 fi
 grep -E '_correct|theorems$' <<<"$aout"
 echo "ok"
+# ---- the fast interpreter's word paths = the Nat specification (SPEC-v3 §6.11) ----
+echo "== lake build Clever.Flow.InterpFastProofs"
+lake build Clever.Flow.InterpFastProofs 2>&1 | tail -n 1
+echo "== axiom audit (proofs/interpfast_audit.lean)"
+if ! fout=$(lake env lean --run proofs/interpfast_audit.lean 2>&1); then
+  echo "$fout"; echo "FAIL: a fast-interpreter theorem is missing or depends on an unexpected axiom"; exit 1
+fi
+grep -E 'theorems$' <<<"$fout"
+echo "ok"
 if [[ $MUTANTS -eq 1 ]]; then
   echo "== mutants of Clever/Flow/LegalizeLimb.lean (each must break a proof)"
   # The proofs are checked against a mutated copy of the definitions the compiler runs:

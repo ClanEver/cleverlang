@@ -2,7 +2,10 @@
 
 Targets (all compared with the reference interpreter, which is compared with the model):
 
-  interp  `clever run` per call (exact output, trap reasons included)
+  interp  `clever run` per call (exact output, trap reasons included; the fast
+          interpreter, SPEC-v3 §6.11)
+  ispec   `clever run --interp=check`: the reference interpreter, after the fast one's
+          whole result was compared with it. Compared exactly with `interp`.
   c0      `clever c` + clang -O0 + the tools/c_harness.py driver
   c2      the same at -O2
   csan    the same at -O1 with -fsanitize=address,undefined (UB or a memory error in the
@@ -52,8 +55,8 @@ CLEVER = os.environ.get("CLEVER", os.path.join(ROOT, ".lake", "build", "bin", "c
 CC = os.environ.get("CC", "clang")
 NODE = os.environ.get("NODE", "node")
 LAKE = os.environ.get("LAKE", os.path.join(os.path.expanduser("~"), ".elan", "bin", "lake"))
-ALL_TARGETS = ("interp", "c0", "c2", "csan", "wasm", "wasm-direct")
-OPT_TARGETS = ("interp", "iopt", "iwopt", "c0", "c2", "csan", "wasm", "wasm-direct",
+ALL_TARGETS = ("interp", "ispec", "c0", "c2", "csan", "wasm", "wasm-direct")
+OPT_TARGETS = ("interp", "ispec", "iopt", "iwopt", "c0", "c2", "csan", "wasm", "wasm-direct",
                "c0n", "c2n", "wasmn", "wasm-directn")
 # wasm targets: name -> extra `clever wasm` flags. A failing compile is reported under
 # the stage "clever wasm" + flags.
@@ -66,14 +69,15 @@ C_FLAGS = {"c0": ["-O0"], "c2": ["-O2"],
            "c0n": ["-O0"], "c2n": ["-O2"]}
 NO_OPT = {"c0n", "c2n", "wasmn", "wasm-directn"}
 # `clever run --target T` targets: the interpreter on the optimized Flow of target T.
-FLOW_INTERP = {"iopt": ["--target", "c"], "iwopt": ["--target", "wasm"],
+FLOW_INTERP = {"ispec": ["--interp=check"],
+               "iopt": ["--target", "c"], "iwopt": ["--target", "wasm"],
                "ielide": ["--target", "c", "--check-elisions"],
                "iwelide": ["--target", "wasm", "--check-elisions"]}
 # `fuzz.py --targets v2` (with `--profile v2`): the optimizer's removals checked as assumptions
-V2_TARGETS = ("interp", "iopt", "iwopt", "ielide", "iwelide", "c0", "c2", "csan", "wasm",
+V2_TARGETS = ("interp", "ispec", "iopt", "iwopt", "ielide", "iwelide", "c0", "c2", "csan", "wasm",
               "wasm-direct")
 NATIVE = ("c0", "c2", "csan", "c0n", "c2n") + tuple(WASM_TARGETS)
-EXACT = ("lean", "iopt", "iwopt", "ielide", "iwelide")
+EXACT = ("lean", "ispec", "iopt", "iwopt", "ielide", "iwelide")
 
 
 def sh(cmd, inp=None, timeout=60):

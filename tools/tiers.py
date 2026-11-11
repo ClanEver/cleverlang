@@ -16,7 +16,7 @@ import subprocess
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
-ALL_TARGETS = ("interp", "c", "wasm", "wasm-direct", "js", "lean")
+ALL_TARGETS = ("interp", "interp-spec", "c", "wasm", "wasm-direct", "js", "lean")
 LAND_TARGETS = ("interp", "c")
 
 # Files that change nothing a test runs.
@@ -33,6 +33,9 @@ EVERYTHING = ("tests/run.sh", "tools/run_sections.py", "tools/tiers.py", "tools/
 COMPILER = ("Clever/", "Main.lean", "runtime/")
 COMPILER_EXCLUDED = ("Clever/Tests/",)  # Lean unit tests: the sections that run them
 BACKEND_TARGETS = (
+    # the reference interpreter checked against the fast one (SPEC-v3 §6.11)
+    ("Clever/Flow/Interp.lean", ("interp-spec",)),
+    ("Clever/Flow/InterpFast.lean", ("interp-spec",)),
     ("Clever/Backend/C.lean", ("wasm",)),            # the LLVM wasm route prints C
     ("Clever/Backend/Wasm.lean", ("wasm-direct",)),
     ("Clever/Backend/Js.lean", ("js",)),

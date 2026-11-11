@@ -32,7 +32,12 @@ Bitvectors of width `w ≤ 64` are held in one `UInt64` (`RV.v lo 0`), `w = 128`
 so ops can assume in-range operands. A local that was never written holds `RV.undef`; reading
 it is an error (it means Lower/Legalize broke the dominance rule). The readable `Nat`
 definitions `binNat` / `notNat` are the specification of every op (SMT-LIB `QF_BV`); the fast
-`UInt64` paths are tested against them (`Clever/Tests/Interp.lean`).
+`UInt64` paths are tested against them (`Clever/Tests/Interp.lean`), and proved equal for the
+ops `Clever/Flow/InterpFastProofs.lean` lists.
+
+This machine is the reference. `clever run`, comptime and scripts run the same programs on the
+fast interpreter, `Clever/Flow/InterpFast.lean` (SPEC-v3 §6.11), which gives every call it
+does not finish itself back to `callFuncWith` here; `clever run --interp=spec` runs this one.
 
 ## Memory model
 One flat little-endian byte memory: `[0, mem.size)` holds the caller's buffers (the `mem`
@@ -269,7 +274,8 @@ end RV
   let mid := (p00 >>> 32) + (p01 &&& 0xFFFFFFFF) + (p10 &&& 0xFFFFFFFF)
   p11 + (p01 >>> 32) + (p10 >>> 32) + (mid >>> 32)
 
-@[inline] private def b2u (b : Bool) : UInt64 := if b then 1 else 0
+/-- A Boolean as a word (0 or 1). -/
+@[inline] def b2u (b : Bool) : UInt64 := if b then 1 else 0
 
 /-- `op` at width `w ≤ 64` on in-range operands (agrees with `binNat`). -/
 def bin64 (op : BinOp) (w : W) (a b : UInt64) : UInt64 :=
@@ -1388,6 +1394,8 @@ structure RunResult where
   /-- What a run of `main` wrote to standard output and standard error (SPEC-v3 §4.4). -/
   out : ByteArray := .empty
   err : ByteArray := .empty
+  /-- Instructions executed (fuel units used, `CallResult.steps`). -/
+  steps : Nat := 0
   deriving Inhabited
 
 /-- Stable textual rendering used by `clever run` and test expectations:
@@ -1583,10 +1591,16 @@ def hostDrop (M : Mem) (h : Nat) : Except String Mem := do
 
 end Marshal
 
+/-- A low-level call: `callFuncWith`'s signature (the reference, or the fast machine of
+`Clever/Flow/InterpFast.lean`, SPEC-v3 §6.11). -/
+abbrev CallFn := Config → Module → String → List Val → ByteArray → Heap → List Nat →
+  Except String CallResult
+
 open Marshal in
-/-- `runFunction` with an explicit configuration (fuel, host functions, depth limit). -/
-def runFunctionWith (cfg : Config) (core : Core.Program) (m : Module) (fn : String)
-    (args : List Core.Value) : Except String RunResult := do
+/-- `runFunctionWith` with the low-level call `call` (the marshalling is the same for every
+engine). -/
+def runFunctionVia (call : CallFn) (cfg : Config) (core : Core.Program) (m : Module)
+    (fn : String) (args : List Core.Value) : Except String RunResult := do
   let env := core.recordEnv
   let some cf := core.findFunc? fn | throw s!"no function named `{fn}`"
   if cf.isExtern then throw s!"`{fn}` is extern; cannot run it"
@@ -1651,9 +1665,10 @@ def runFunctionWith (cfg : Config) (core : Core.Program) (m : Module) (fn : Stri
   for (c, a) in cells do
     M ← encode env .u64 (.uint .w64 a) M c
   let flowArgs ← adaptArgs fn logical ff.paramTys
-  let r ← callFuncWith cfg m fn flowArgs M heap (cells.map (·.1))
+  let r ← call cfg m fn flowArgs M heap (cells.map (·.1))
   match r.outcome with
-  | .trapped reason => pure { outcome := .error reason, out := r.final.out, err := r.final.err }
+  | .trapped reason =>
+    pure { outcome := .error reason, out := r.final.out, err := r.final.err, steps := r.steps }
   | .returned vals =>
     let mut final := r.final
     let value ← if retAgg then
@@ -1696,7 +1711,14 @@ def runFunctionWith (cfg : Config) (core : Core.Program) (m : Module) (fn : Stri
     unless live.isEmpty && final.h.used == 0 do
       throw s!"Interp: heap leak: {live.length} block(s) still live after `{fn}` returned \
         (heapUsed {final.h.used}; a compiler bug)"
-    pure { outcome := .ok value, mutated, out := final.out, err := final.err }
+    pure { outcome := .ok value, mutated, out := final.out, err := final.err, steps := r.steps }
+
+/-- `runFunction` with an explicit configuration (fuel, host functions, depth limit), on the
+reference machine. -/
+def runFunctionWith (cfg : Config) (core : Core.Program) (m : Module) (fn : String)
+    (args : List Core.Value) : Except String RunResult :=
+  runFunctionVia (fun cfg m fn args mem heap cells => callFuncWith cfg m fn args mem heap cells)
+    cfg core m fn args
 
 /-- Default instruction budget of `runFunction` (10^9). -/
 def runFuel : Nat := 1000000000

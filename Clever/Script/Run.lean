@@ -94,8 +94,9 @@ def readScript (file : String) : IO (Option String) := do
     IO.eprintln s!"clever: cannot read {file}: {e}"
     return none
 
-/-- `clever script F.clvs`: run `main`, print its result (exit 3 on a trap). -/
-def cmdRun (file : String) : IO UInt32 := do
+/-- `clever script F.clvs`: run `main`, print its result (exit 3 on a trap). The fast
+interpreter runs it (SPEC-v3 §6.11); `--interp=spec` the reference. -/
+def cmdRun (file : String) (engine : Flow.InterpFast.Engine := .fast) : IO UInt32 := do
   let some src ← readScript file | return 2
   match elaborate src with
   | .error e => IO.eprintln (Driver.formatError file e); return 1
@@ -104,7 +105,7 @@ def cmdRun (file : String) : IO UInt32 := do
       IO.eprintln s!"{file}: nothing to run: no top-level statements and no `main`"
       return 2
     match Driver.toFlow el.core .interp >>= fun m =>
-        Flow.Interp.runFunctionWith { fuel := 1000000000 } el.core m "main" [] with
+        Flow.InterpFast.runFunctionWith engine { fuel := 1000000000 } el.core m "main" [] with
     | .error e => IO.eprintln (Driver.formatError file e); return 1
     | .ok r =>
       IO.println r.render

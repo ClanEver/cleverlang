@@ -40,6 +40,7 @@ import Clever.Flow.SchedCheck
 import Clever.Flow.Sched
 import Clever.Flow.SchedProofs
 import Clever.Flow.Interp
+import Clever.Flow.InterpFast
 import Clever.Backend.C
 import Clever.Backend.Wasm
 import Clever.Backend.LeanKeywords

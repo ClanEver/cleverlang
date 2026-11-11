@@ -2470,6 +2470,116 @@ clang/LLVM stay trusted); `clever trust --surface`; the `stack` limit row (no st
 yet); per-law `extern.*` axioms come from the manifest's axiom lists (written by
 `tools/proof_audit.lean`), so they appear only with `--use-proofs`.
 
+### 6.11 The fast interpreter (stream `interp-fast`)
+
+The reference interpreter (`Clever/Flow/Interp.lean`) stays **the semantics** (§0.3): a
+tree walk over checked Flow with boxed values. Programs, comptime and scripts run on a
+second machine with the same meaning, `Clever/Flow/InterpFast.lean`, that is exact by
+construction where it runs and hands everything else back to the reference.
+
+**6.11.1 Engines.** `Flow.InterpFast.Engine`: `fast` (the default of `clever run`,
+`clever run F main`, `clever script`, comptime evaluation, and therefore of the difftest
+`interp` column and the fuzzer's `interp` target), `spec` (the reference: `clever run
+--interp=spec`, `clever script --interp=spec`), `check` (the reference's result, after the
+fast machine's result was compared with it in every part: outcome, caller memory, step
+count, final flat memory, heap blocks and accounting, output; a difference is an error
+naming the part), `fast-only` (no fallback; a call the fast machine gives up on is an error:
+the diagnostic that shows which calls it runs itself). `clever run --stats` prints the
+engine, the instructions executed (the reference's fuel units), the time of the run (after
+compilation) and the time per instruction on standard error. Comptime has no switch: it is
+exact by the fallback below.
+
+**6.11.2 The machine.** Each function of the checked module (`compileModule`, shared with
+the reference, so every ill-formed-Flow error is the reference's) is translated once into
+flat bytecode: structured control becomes jumps with resolved targets; locals get byte
+offsets into a register window (8-byte slots in one `ByteArray`, two slots for `bv 128`,
+vectors in a side array); immediates become constant slots written at frame entry; calls
+push a frame record and open the callee's window above the caller's. Memory is the
+reference's (flat `ByteArray`, heap blocks, the same stack and growth rules), accessed in
+place. Superinstructions (`peephole`): compare-and-trap (`ite c [trap] []` with the
+comparison that computes `c`), compare-and-branch, zero extension to 128 bits, and the
+widening product `zext; zext; mul 128`; `addCarry`/`subBorrow`/`select` at word widths are
+single instructions; checks whose then-arm is only a trap do not end a basic block.
+
+**6.11.3 Exactness.** Fuel is charged once per basic block: the number of reference
+instructions on the block's path, plus one per loop back edge, exactly as the reference
+counts. When a block's charge exceeds the remaining fuel the fast machine gives up, before
+running any of it. It also gives up on every error of the reference (a read of a local not
+proved written, an invalid memory access, a `w1` load of a byte above 1, a violated
+`assume`, an overlapping `copyBytes`, a heap free of a non-block, a heap block of 2^32
+bytes or more, the depth limit, falling off a function with results, a host or capability
+error), on an address or `alloca` that does not fit its 64-bit fast path, and on host
+values that do not fit their registers. Giving up re-runs the whole call on the reference,
+which is deterministic and whose hosts are pure, so the outcome, memory, step count and
+error message are the reference's. When the fast machine does not give up it never ran
+short of fuel, so neither does the reference (which charges the same instructions no
+earlier), and the step counts agree: a trap in the middle of a block refunds the block's
+remaining charge (per instruction, `FFunc.rest`, summed over the frames being unwound).
+Reads of uninitialized locals: a forward must-analysis over the structured code proves
+which reads see a written local (in compiler output, all of them, by the dominance rule of
+`IR.lean`); a read it cannot prove gets a flag slot (cleared at frame entry, set after each
+write, tested before the read).
+
+**6.11.4 Tested.** The difftest `interp` column runs the fast machine and the `interp-spec`
+column `--interp=check` (the reference's text, after the whole-result comparison) on every
+suite program and call; the fuzzer's `ispec` target is the same, compared exactly with
+`interp` (and `interp` with the model). Before landing, the suite also ran with
+`--interp=fast-only`: the fast machine runs every call of the suite itself.
+
+**6.11.5 Proven, trusted.** `Clever/Flow/InterpFastProofs.lean` (axiom audit
+`proofs/interpfast_audit.lean`, in `proofs/check.sh`): for all inputs in range, `bin64`
+equals `binNat` for `add sub mul and or xor shl lshr eq ne ult ule ugt uge` at every width
+below 128 and for `mulhiU` at every width (`mulhi64`, the schoolbook 64-bit high product,
+is `⌊a·b / 2^64⌋`); `notRV` equals `notNat`; the `trunc` mask is `mod 2^w`; the 128-bit
+limb `add`, `sub` and `mul` of the fast machine equal `binNat` at `w128`; its 64-bit
+`addCarry`/`subBorrow` equal `ScalarPrim.eval`. Tested only (differentially): the 128-bit
+shifts, rotations, the signed ops, division, `sext`, and the translation and machine
+themselves.
+Trusted: the register and memory accessors are `@[extern c inline]` functions (an 8-, 16-,
+32- or 64-bit little-endian load or store, `memset`, `memmove` on a `ByteArray`) whose Lean
+bodies are their specification and which the machine only calls on in-bounds offsets
+(register slots are below the window size; memory accesses are checked against the stack
+top or the heap block first); and the Lean compiler, as for every compiled part of Clever.
+
+**6.11.6 The trust report.** The interpreter is not part of a compiled build, but comptime
+constants are computed by it. Until the simulation proof below exists, a build whose
+constants were evaluated at compile time reports under `tested`: `comptime: the fast
+interpreter (SPEC-v3 §6.11), tested against the reference interpreter; exact by fallback`.
+
+**6.11.7 Plan: the simulation proof and the `@[csimp]` switch.** The goal is the theorem
+`InterpFast.callFuncWith = Interp.callFuncWith` (as functions), registered with
+`@[csimp]`, so that compiled code calling the reference runs the fast machine and the
+report can say `proven` instead of `tested`. Steps, in order:
+1. make both machines total: the reference's `exec`/`runLoop`/`callF` and the fast `go` are
+   `partial`; recast each as structural recursion on a step budget (the fuel already bounds
+   every run: each basic block, back edge and call costs at least one unit), with the
+   current definitions as the compiled implementations of the total ones;
+2. state the invariant relating the states: the register window holds, for every local
+   the reference has written, its value (`RV.v lo hi` as one or two slots, vectors in the
+   side array); every local the analysis of 6.11.3 proves written is written in the
+   reference; memory, heap, output and the stack pointer are equal; the fast fuel is the
+   reference fuel minus the charged-but-unexecuted rest of the current block (and of each
+   frame's block);
+3. prove `translate` correct by induction on the structured body: each `CInst` maps to a
+   code segment whose execution from the segment start, under the invariant, ends at the
+   segment end (or at the label the reference's `br k` names, or in a `ret`/`trap`) in a
+   related state; the peephole fusions are local lemmas (each superinstruction equals the
+   sequence it replaces);
+4. per instruction, the word paths: the lemmas of 6.11.5 plus the open ones (128-bit
+   shifts, rotations, signed ops, division) — the remaining `binNat` agreement;
+5. the fallback: every `bail` is either an error of the reference or a total re-run, so
+   `callFuncWith` is the reference's result whenever the fast run gives up;
+6. the raw accessors: replace the `extern c inline` bodies by Lean's `ByteArray.uget`
+   compositions if the compiled speed allows it, or keep them as a stated trusted item.
+
+**6.11.8 Status (stream `interp-fast`, 2026-11-11).** Built: 6.11.1–6.11.5 as described;
+the `--interp` switch for `clever run` and `clever script`; comptime on `fast`. Not built:
+the 6.11.6 trust-report row (the report does not list comptime yet); 6.11.7 (the plan);
+the open lemmas of 6.11.5. Measured on the macOS host (Apple M5 Max), single thread, time of
+the run after compilation (`--stats`):
+
+NUMBERS_TABLE
+
 ---
 
 ## 7. script: CleverScript, comptime, tools
@@ -3947,6 +4057,17 @@ in the commit.
   documented in tests/README.md). Not built: a result cache keyed by the binary's and the
   program's hashes (task item 4), which would let an unchanged (program, target) pair skip a
   rerun; the Lean model already runs one process per program.
+- 2026-11-11 (`interp-fast`): new §6.11, the fast interpreter
+  (`Clever/Flow/InterpFast.lean`): a register bytecode translated once per function, an
+  unboxed register file, fuel per basic block, superinstructions, exact by falling back to
+  the reference for every call it does not finish. It is the default of `clever run`,
+  `clever script`, comptime and the difftest/fuzzer `interp` column; `--interp=spec` runs
+  the reference, `--interp=check` compares the two in every part (the new difftest column
+  `interp-spec` and fuzzer target `ispec`), `clever run --stats` reports instructions and
+  time. `Clever/Flow/InterpFastProofs.lean` proves the word paths of the common ops equal
+  `binNat` (audited by `proofs/check.sh`). Not built: the comptime row of the trust report
+  (§6.11.6), the simulation proof and `@[csimp]` switch (§6.11.7, the plan), the lemmas for
+  128-bit shifts, rotations, signed ops and division.
 ---
 
 ## Appendix A. Decisions

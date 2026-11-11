@@ -65,7 +65,11 @@ the table):
    in chunks of at least 24 (the program is elaborated once per chunk; each call's block,
    exit code and time are what a separate `clever run NAME.clv fn args` gives, and the
    120 s limit per call still holds); a call a batch does not answer is rerun on its own.
-   `--no-batch` runs one process per call.
+   `--no-batch` runs one process per call. `clever run` is the fast interpreter
+   (`Clever/Flow/InterpFast.lean`, SPEC-v3 §6.11).
+   **interp-spec**: the same calls with `--interp=check`: the reference interpreter's text,
+   after the fast interpreter's whole result (outcome, memory, step count, heap, output) was
+   compared with the reference's.
 3. **C**: `clever c NAME.clv -o out/difftest/NAME.c`, compile with a generated harness
    (`clang -std=c11 -O2`), run each call; a trap must abort (fatal signal), otherwise the
    printed value must match.
@@ -117,7 +121,8 @@ the failures with the end of the first failure's output.
     `.err`; for `lib/` and package programs any file of `lib/` or `tests/packages/`), and
     for every program when a compiler file those targets read changed: `Backend/C.lean`
     adds wasm, `Backend/Wasm.lean` wasm-direct, `Backend/Js.lean` js, `Backend/LeanModel*`
-    lean, and **any other compiler file** (`Clever/` outside `Clever/Tests/`, `Main.lean`,
+    lean, `Flow/Interp.lean` and `Flow/InterpFast.lean` interp-spec, and **any other
+    compiler file** (`Clever/` outside `Clever/Tests/`, `Main.lean`,
     `runtime/`) adds every target;
   - every other section whose inputs (its `inputs:` line) changed; a compiler change
     runs every section;

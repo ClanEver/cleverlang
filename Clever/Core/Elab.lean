@@ -18,6 +18,7 @@ import Clever.Core.Walk
 import Clever.Core.Actors
 import Clever.Flow.Lower
 import Clever.Flow.Legalize
+import Clever.Flow.InterpFast
 import Clever.Flow.Interp
 
 /-!
@@ -1922,7 +1923,8 @@ partial def evalAtCompileTime (c : String) (pos : Pos) (ty : Ty) (init : Expr)
   let res : Except String Flow.Interp.RunResult := do
     let (m, _) ← Flow.Lower.lowerProgramWith prog
     let m ← Flow.Legalize.legalize .interp m true
-    Flow.Interp.runFunctionWith { fuel := 100000000 } prog m fn.name []
+    -- the fast interpreter (SPEC-v3 §6.11), exact: it falls back to the reference itself
+    Flow.InterpFast.runFunctionWith .fast { fuel := 100000000 } prog m fn.name []
   match res with
   | .ok { outcome := .ok v, .. } =>
     -- the Lean model checks the value against the initializer (`#guard`) unless a comptime

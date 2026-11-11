@@ -5,7 +5,12 @@ import Clever
 
 ```
 clever check F                 parse + elaborate + ownership check; prints `ok`
-clever run F fn args...        run `fn` in the reference interpreter (args: see Driver)
+clever run F fn args...        run `fn` in the interpreter (args: see Driver)
+clever run ... --interp=spec   run it in the reference interpreter (default: the fast one,
+                               SPEC-v3 §6.11); `check`: the reference's result, after comparing
+                               the fast one's with it (outcome, memory, steps, heap, output);
+                               `fast-only`: no fallback to the reference. --stats prints
+                               instructions, time and ns per instruction on standard error
 clever run F --calls CALLS     every `fn args...` line of CALLS, the program compiled once; per
                                call a header `>>> CODE NOUT NERR` then the lines `clever run F fn
                                args...` prints on stdout and stderr (CODE: its exit code)
@@ -49,8 +54,8 @@ open Clever
 def usage : String :=
 "usage:
   clever check F
-  clever run F fn args... [--target c|wasm|js [--no-opt]]
-  clever run F --calls CALLS [--target c|wasm|js [--no-opt]]
+  clever run F fn args... [--target c|wasm|js [--no-opt]] [--interp=fast|spec] [--stats]
+  clever run F --calls CALLS [--target c|wasm|js [--no-opt]] [--interp=fast|spec]
   clever c F [-o out.c] [--no-opt] [--opt-off P1,P2,...] [--count-checks]
   clever wasm F -o out.wasm [--no-opt] [--opt-off P1,P2,...] [--direct | --via-c]
   clever wasm-c F [-o out.c] [--no-opt]
@@ -95,6 +100,12 @@ structure Opts where
   /-- `--link F` (with `--exe`): more C sources or objects for `$CC`, such as the host of a
   `--caps=host` capability. -/
   links : List String := []
+  /-- `--interp=fast|spec` (SPEC-v3 §6.11): the engine of `clever run`; `spec` is the reference
+  interpreter (`Clever/Flow/Interp.lean`). -/
+  interp : Option String := none
+  /-- `--stats` (with `clever run`): print the instructions executed, the time and the time
+  per instruction on standard error. -/
+  stats : Bool := false
 
 /-- Split `-o path` / `--target t` / `--calls file` / `--no-opt` / `--via-c` / `--direct` options from
 positional arguments. -/
@@ -120,12 +131,15 @@ where
     | "--clock" :: s :: rest, pos, o =>
       go rest pos { o with clock := (Driver.parseNat? s).getD o.clock }
     | "--exe" :: rest, pos, o => go rest pos { o with exe := true }
+    | "--stats" :: rest, pos, o => go rest pos { o with stats := true }
     | "--link" :: f :: rest, pos, o => go rest pos { o with links := o.links ++ [f] }
     | "--seed" :: s :: rest, pos, o =>
       go rest pos { o with seed := (Driver.parseNat? s).getD o.seed }
     | "--opt-off" :: ps :: rest, pos, o =>
       go rest pos { o with optOff := o.optOff ++ (ps.splitOn ",").filter (· != "") }
-    | a :: rest, pos, o => go rest (pos ++ [a]) o
+    | a :: rest, pos, o =>
+      if a.startsWith "--interp=" then go rest pos { o with interp := some (a.drop 9).toString }
+      else go rest (pos ++ [a]) o
     | [], pos, o => (pos, o)
 
 def readSource (file : String) : IO (Option String) := do
@@ -207,10 +221,11 @@ partial def readStdin : IO ByteArray := do
 /-- `clever run F main [--clock T] [--seed S]` (SPEC-v3 §4.5): the program in the reference
 interpreter, with this process's standard input; prints what it writes. Exit 3 on a trap
 (the trap line goes to standard error). -/
-def cmdRunMain (file : String) (clock seed : Nat) : IO UInt32 :=
+def cmdRunMain (file : String) (clock seed : Nat) (engine : Flow.InterpFast.Engine := .fast) :
+    IO UInt32 :=
   withSource file fun src => do
     let input ← readStdin
-    match Driver.runMain src { input, clock, seed } with
+    match Driver.runMain src { input, clock, seed } engine with
     | .ok r =>
       let out ← IO.getStdout
       out.write r.out
@@ -224,7 +239,8 @@ def cmdRunMain (file : String) (clock seed : Nat) : IO UInt32 :=
 
 def cmdRun (file fnName : String) (args : List String) (target : Option String)
     (optimize : Bool) (manifest : Option String := none)
-    (opts : Flow.Optimize.Options := {}) : IO UInt32 :=
+    (opts : Flow.Optimize.Options := {}) (engine : Flow.InterpFast.Engine := .fast)
+    (stats : Bool := false) : IO UInt32 :=
   withSource file fun src => do
     let t ← match target with
       | none => pure Flow.Target.interp
@@ -234,7 +250,23 @@ def cmdRun (file fnName : String) (args : List String) (target : Option String)
     let proven ← match ← provenOf file src manifest with
       | .ok p => pure p
       | .error e => IO.eprintln e; return 1
-    match Driver.run src fnName args t optimize proven opts with
+    let res ← if !stats then pure (Driver.run src fnName args t optimize proven opts engine)
+      else match Driver.prepareRun src fnName args t optimize proven opts with
+        | .error e => pure (.error e)
+        | .ok (core, m, vals) => do
+          let t0 ← IO.monoNanosNow
+          -- `t0 - t0` keeps the run after the first clock reading
+          let r := Driver.runPrepared engine core m fnName (vals.take (vals.length + (t0 - t0)))
+          match r with
+          | .error e => pure (.error e)
+          | .ok r =>
+            let t1 ← IO.monoNanosNow
+            let ns := t1 - t0
+            let per := if r.steps == 0 then 0 else ns * 100 / r.steps
+            IO.eprintln s!"stats: engine {engine.name}, \
+              {r.steps} instructions, {ns / 1000} us, {per / 100}.{toString (per % 100 + 100) |>.drop 1} ns/instruction"
+            pure (.ok r)
+    match res with
     | .ok r =>
       IO.println r.render
       return (if r.outcome matches .ok _ then 0 else 3)
@@ -248,7 +280,8 @@ with CODE its exit code (0 returned, 3 trapped, 1 compile or argument error) and
 time in milliseconds (so a test runner can keep a per-call time limit). Exits 0 when every call
 was answered (traps included). -/
 def cmdRunCalls (file callsFile : String) (target : Option String) (optimize : Bool)
-    (manifest : Option String := none) (opts : Flow.Optimize.Options := {}) : IO UInt32 :=
+    (manifest : Option String := none) (opts : Flow.Optimize.Options := {})
+    (engine : Flow.InterpFast.Engine := .fast) : IO UInt32 :=
   withSource file fun src => do
     let some text ← readSource callsFile | return 2
     let calls := (text.splitOn "\n").filterMap fun line =>
@@ -282,7 +315,7 @@ def cmdRunCalls (file callsFile : String) (target : Option String) (optimize : B
       -- the lowering is shared: its time is charged to the first call, as in `run`
       let mut start := t0
       for (fn, args) in calls do
-        let r := Driver.runCall core m fn args
+        let r := Driver.runCall core m fn args engine
         match r with
         | .ok r =>
           let now ← IO.monoMsNow
@@ -421,6 +454,14 @@ def mainCompiler (argv : List String) : IO UInt32 := do
   if hostSet && direct then
     IO.eprintln (Flow.notInReference "--caps=host, --trap=return and --heap=host")
     return 1
+  let engine ← match o.interp with
+    | none => pure Flow.InterpFast.Engine.fast
+    | some s => match Flow.InterpFast.Engine.ofString? s with
+      | some e => pure e
+      | none => IO.eprintln s!"clever: unknown interpreter {s} (--interp=fast, spec, check or fast-only)"; return 2
+  if (o.interp.isSome || o.stats) && pos.head? != some "run" then
+    IO.eprintln "clever: --interp and --stats are options of `clever run`"
+    return 2
   match pos with
   | ["check", file] => cmdCheck file
   | ["run", file, "main"] =>
@@ -428,13 +469,14 @@ def mainCompiler (argv : List String) : IO UInt32 := do
     let plain ← (do
       let src ← Driver.loadSource file
       pure (match Driver.hasIoMain src with | .ok b => !b | .error _ => false)) <|> pure false
-    if plain then cmdRun file "main" [] target optimize useProofs opts
-    else cmdRunMain file o.clock o.seed
+    if plain then cmdRun file "main" [] target optimize useProofs opts engine o.stats
+    else cmdRunMain file o.clock o.seed engine
   | ["run", file] =>
     match calls with
-    | some cf => cmdRunCalls file cf target optimize useProofs opts
+    | some cf => cmdRunCalls file cf target optimize useProofs opts engine
     | none => do IO.eprintln usage; return 2
-  | "run" :: file :: fnName :: args => cmdRun file fnName args target optimize useProofs opts
+  | "run" :: file :: fnName :: args =>
+    cmdRun file fnName args target optimize useProofs opts engine o.stats
   | ["c", file] =>
     if o.exe then cmdExe file out optimize useProofs opts host o.links
     else emitProven file out useProofs fun src proven =>

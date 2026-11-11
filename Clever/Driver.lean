@@ -14,6 +14,7 @@ import Clever.Flow.Legalize
 import Clever.Flow.Optimize
 import Clever.Flow.Sched
 import Clever.Flow.Interp
+import Clever.Flow.InterpFast
 import Clever.Backend.C
 import Clever.Backend.Wasm
 import Clever.Backend.LeanModel
@@ -664,6 +665,26 @@ def parseCall (core : Core.Program) (fn : String) (args : List String) :
     | .ok v => .ok v
     | .error e => .error s!"parameter `{p.name}`: {e}"
 
+/-- The compiled program, Flow module and arguments of a `clever run` call. -/
+def prepareRun (src : String) (fn : String) (args : List String) (t : Target := .interp)
+    (optimize : Bool := true) (proven : List (String × Nat × String) := [])
+    (opts : Flow.Optimize.Options := {}) :
+    Except String (Core.Program × Flow.Module × List Value) := do
+  let core ← frontend src
+  let vals ← parseCall core fn args
+  let m ← toFlow core t optimize proven opts
+  pure (core, m, vals)
+
+/-- Run a prepared call on `engine` (SPEC-v3 §6.11: the fast interpreter by default, the
+reference with `--interp=spec`). -/
+def runPrepared (engine : Flow.InterpFast.Engine) (core : Core.Program) (m : Flow.Module)
+    (fn : String) (vals : List Value) : Except String Flow.Interp.RunResult := do
+  let r ← Flow.InterpFast.runFunction engine core m fn vals
+  -- a `String` result is rendered as a string (SPEC-v3 §0.8 F7)
+  match (core.findFunc? fn).bind (·.hostSig) with
+  | some (_, rt) => pure { r with outcome := r.outcome.map (Core.Value.asHost rt) }
+  | none => pure r
+
 /-- `clever run`: compile `src` for the interpreter and call `fn` with the given arguments.
 
 With `t = .c` or `.wasm` the interpreter instead runs the Flow module that target's backend
@@ -672,28 +693,20 @@ this to compare the optimizer's output with the reference text exactly, trap rea
 included, rather than only `value` / `TRAP` as seen through a backend. -/
 def run (src : String) (fn : String) (args : List String) (t : Target := .interp)
     (optimize : Bool := true) (proven : List (String × Nat × String) := [])
-    (opts : Flow.Optimize.Options := {}) :
+    (opts : Flow.Optimize.Options := {}) (engine : Flow.InterpFast.Engine := .fast) :
     Except String Flow.Interp.RunResult := do
-  let core ← frontend src
-  let vals ← parseCall core fn args
-  let m ← toFlow core t optimize proven opts
-  let r ← Flow.Interp.runFunction core m fn vals
-  -- a `String` result is rendered as a string (SPEC-v3 §0.8 F7)
-  match (core.findFunc? fn).bind (·.hostSig) with
-  | some (_, rt) => pure { r with outcome := r.outcome.map (Core.Value.asHost rt) }
-  | none => pure r
+  let (core, m, vals) ← prepareRun src fn args t optimize proven opts
+  runPrepared engine core m fn vals
 
 /-- One call of `clever run F --calls CALLS` against a program elaborated once (`core`) and
 lowered once (`m`, kept as the lowering's result): the result `run src fn args t ...` gives, in
 `run`'s error order (a call that does not parse reports that before a lowering error). -/
 def runCall (core : Core.Program) (m : Except String Flow.Module) (fn : String)
-    (args : List String) : Except String Flow.Interp.RunResult := do
+    (args : List String) (engine : Flow.InterpFast.Engine := .fast) :
+    Except String Flow.Interp.RunResult := do
   let vals ← parseCall core fn args
   let m ← m
-  let r ← Flow.Interp.runFunction core m fn vals
-  match (core.findFunc? fn).bind (·.hostSig) with
-  | some (_, rt) => pure { r with outcome := r.outcome.map (Core.Value.asHost rt) }
-  | none => pure r
+  runPrepared engine core m fn vals
 
 /-! ## Programs with `main(io: Io)` (SPEC-v3 §4.5) -/
 
@@ -736,11 +749,13 @@ def hasIoMain (src : String) : Except String Bool := do
 
 /-- `clever run F main`: run the program in the reference interpreter with the world `w`
 (standard input, clock and seed). The result carries what it wrote. -/
-def runMain (src : String) (w : Flow.Interp.World) : Except String Flow.Interp.RunResult := do
+def runMain (src : String) (w : Flow.Interp.World) (engine : Flow.InterpFast.Engine := .fast) :
+    Except String Flow.Interp.RunResult := do
   let core ← frontend src
   let args ← mainArgs core
   let m ← toFlow core .interp
-  Flow.Interp.runFunctionWith { fuel := Flow.Interp.runFuel, world := some w } core m "clever_main" args
+  Flow.InterpFast.runFunctionWith engine { fuel := Flow.Interp.runFuel, world := some w } core m
+    "clever_main" args
 
 /-- `runtime/clever_io.c`: the C host of the standard capabilities. -/
 def ioRuntimeC : String := include_str "../runtime/clever_io.c"

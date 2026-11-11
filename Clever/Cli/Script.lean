@@ -28,7 +28,7 @@ def usage : List String :=
   ["clever fmt [--check | --stdout] F...", "clever lsp", "clever const F NAME",
    "clever gen [--update] F.clv",
    "clever laws F (--explain | --vacuity | --cex) [-n N] [--seed S]",
-   "clever script [--test | --native] F.clvs", "clever promote F.clvs [-o F.clv]"]
+   "clever script [--test | --native | --interp=spec] F.clvs", "clever promote F.clvs [-o F.clv]"]
 
 /-- `clever gen [--update] F.clv` (SPEC-v3 §7.4): print the expansions of the `generate`
 lines of F.clv, or write them to F.gen.clv. -/
@@ -89,6 +89,8 @@ def dispatch (argv : List String) : Option (IO UInt32) :=
   | ["gen", "--update", file] | ["gen", file, "--update"] => some (cmdGen file true)
   | "laws" :: file :: rest => some (Tools.Laws.cmdLaws file rest)
   | ["script", file] => some (Script.cmdRun file)
+  | ["script", "--interp=spec", file] | ["script", file, "--interp=spec"] =>
+    some (Script.cmdRun file .spec)
   | ["script", "--native", file] | ["script", file, "--native"] => some (Script.Native.cmdRun file)
   | "script" :: "--test" :: file :: rest =>
     some (Script.cmdTest file (Tools.Laws.natOpt rest "-n" 1000) (Tools.Laws.natOpt rest "--seed" 1))
