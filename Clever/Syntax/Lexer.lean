@@ -60,9 +60,17 @@ def advN (s : LState) : Nat → LState
 partial def advTo (s : LState) (j : Nat) : LState :=
   if s.i < j && s.i < s.src.size then (s.adv).advTo j else s
 
-/-- Append a token that started at `p` and ends at the current position. -/
+/-- Append a token that started at `p` and ends at the current position.
+
+The token array is taken out of `s` before the push so that it has one reference and
+`Array.push` appends in place. Written as `{ s with toks := s.toks.push { .., stop := s.pos } }`,
+`s` is still alive at the push, the array is shared, and every push copies it: lexing was
+quadratic in the token count (about 3 s for a 4 KB prelude file). -/
 def push (s : LState) (t : Tok) (p : Pos) : LState :=
-  { s with toks := s.toks.push { tok := t, pos := p, stop := s.pos } }
+  let stop := s.pos
+  let toks := s.toks
+  let s := { s with toks := #[] }
+  { s with toks := toks.push { tok := t, pos := p, stop } }
 
 def lastIsNewline (s : LState) : Bool :=
   match s.toks.back? with
@@ -72,7 +80,11 @@ def lastIsNewline (s : LState) : Bool :=
 /-- Emit a newline token at `p` (stop = `stopP`) unless the previous token is a newline. -/
 def pushNewline (s : LState) (p stopP : Pos) : LState :=
   if s.lastIsNewline then s
-  else { s with toks := s.toks.push { tok := .newline, pos := p, stop := stopP } }
+  else
+    -- the array is taken out of `s` first, as in `push`
+    let toks := s.toks
+    let s := { s with toks := #[] }
+    { s with toks := toks.push { tok := .newline, pos := p, stop := stopP } }
 
 end LState
 
@@ -254,7 +266,11 @@ def lexWord (s : LState) : LState :=
       | .const | .data | .fun | .export | .extern => { s' with inLaw := false }
       | _ => s'
     -- `ensures` is a contextual keyword (v1 §6): its clause may carry a `proof by` block
-    | none => { s'.push (.ident w) p with inLaw := s'.inLaw || w == "ensures" }
+    | none =>
+      -- read `inLaw` before the push: `s'` must be dead when `push` runs, or the token
+      -- array is shared and every identifier copies it (see `LState.push`)
+      let inLaw := s'.inLaw || w == "ensures"
+      { s'.push (.ident w) p with inLaw }
 
 /-- Lex a byte-string literal (SPEC-v3 §2.1) starting at its prefix letter (index `s.i`):
 `b"text"` is the UTF-8 bytes of `text` with the escapes `\n \t \r \0 \\ \" \xHH`;
