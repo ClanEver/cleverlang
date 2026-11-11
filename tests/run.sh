@@ -57,6 +57,8 @@ if [[ "${SKIP_BUILD:-0}" != 1 ]]; then
   echo "== lake build clever"
   lake build clever 2>&1 | tail -n 3
 fi
+# the Lean unit tests that run code, compiled (`lake env lean --run` interprets the compiler)
+lake build test-sched test-optimize test-linear 2>&1 | tail -n 1
 
 # the arguments reach the section scripts through the environment, quoted
 DT_ARGS=$(printf '%q ' "${dt_args[@]}")
@@ -121,11 +123,11 @@ python3 tests/hw/check.py
 
 @@ Flow optimizer: interval samples, promotion, the wasm steps (docs/OPTIMIZER.md)
 inputs: Clever/Tests/Optimize.lean
-lake env lean --run Clever/Tests/Optimize.lean | tail -n 1
+.lake/build/bin/test-optimize | tail -n 1
 
 @@ linear fact engine: certificates, fact rules, removals (SPEC-v2 §1.12)
 inputs: Clever/Tests/Linear.lean
-lake env lean --run Clever/Tests/Linear.lean | tail -n 1
+.lake/build/bin/test-linear | tail -n 1
 
 @@ while loops: the Lean model's fuel is never exhausted (SPEC-v2 §5.4)
 inputs: Clever/Tests/LoopsProofs.lean
@@ -133,8 +135,11 @@ lake env lean Clever/Tests/LoopsProofs.lean
 
 @@ signed overflow tests and view checks: proofs (SPEC-v2 §2.5, §4.6)
 inputs: Clever/Tests/SignedProofs.lean Clever/Tests/ViewsProofs.lean
-lake env lean Clever/Tests/SignedProofs.lean
+exclusive: yes
+lake env lean Clever/Tests/SignedProofs.lean &
+p=$!
 lake env lean Clever/Tests/ViewsProofs.lean
+wait $p
 
 @@ Gate 0 metatheory model: build and axiom audit (docs/GATE0.md)
 inputs: proofs/gate0/ docs/GATE0.md
@@ -142,7 +147,7 @@ proofs/gate0/check.sh --no-mutants | tail -n 1
 
 @@ scheduler: validator cases, interpreter agreement, every suite function (SPEC-v2 §6.6)
 inputs: Clever/Tests/Sched.lean tests/sched/
-lake env lean --run Clever/Tests/Sched.lean | tail -n 1
+.lake/build/bin/test-sched | tail -n 1
 
 @@ SHA-2 known answers on C and wasm: full NIST files, Monte Carlo (tests/crypto)
 inputs: tests/crypto/ lib/crypto/ ref/

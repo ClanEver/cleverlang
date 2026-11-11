@@ -186,6 +186,7 @@ class Cell:
 # ---------------------------------------------------------------- per-target runners
 
 TIMINGS = []  # (seconds, row label, target): the slowest are listed with --slowest
+TIMES_FILE = os.path.join(ROOT, "out", "difftest-times.json")
 
 
 def timed(label, target, fn, *args):
@@ -606,7 +607,7 @@ def main(argv):
     t_start = time.time()
     # Lean models take a second or more each: check them in the background while the other
     # targets run, and wait for all of them before printing the table.
-    lean_pool = cf.ThreadPoolExecutor(max(1, o.jobs // 2))
+    lean_pool = cf.ThreadPoolExecutor(max(2, o.jobs // 2))
     lean_jobs = []
     notes = []  # row-level reasons (skipped or failed reference checks), printed once
     progs, open_regs = collect(o)
@@ -676,22 +677,28 @@ def main(argv):
                     ec[t].err("check failed") if t in targets else ec[t].skip()
                 rows.append((label, "run", ec))
             return rows, notes
-        if "interp" in targets:
-            timed(rel, "interp", r.interp, rel, calls, cells["interp"])
-        else:
-            cells["interp"].skip()
-        if "interp-w32" in targets:
-            r.interp(rel, calls, cells["interp-w32"], ["--target", "js"])
-        for t, fn in (("c", r.c), ("wasm", r.wasm), ("wasm-direct", r.wasm_direct), ("js", r.js)):
-            if t in targets:
-                timed(rel, t, fn, name, rel, sigs, native, cells[t])
-            else:
-                cells[t].skip()
+        # the Lean model first (it is often the slowest), then the other targets side by
+        # side: each writes its own files under out/
         if "lean" in targets:
             fragment = frozenset(n for n, s in sigs.items() if getattr(s, "suspend", False))
             lean_jobs.append(lean_pool.submit(timed, rel, "lean", r.lean, name, rel, calls, cells["lean"], fragment))
         else:
             cells["lean"].skip()
+        work = []
+        if "interp" in targets:
+            work.append(lambda: timed(rel, "interp", r.interp, rel, calls, cells["interp"]))
+        else:
+            cells["interp"].skip()
+        if "interp-w32" in targets:
+            work.append(lambda: timed(rel, "interp-w32", r.interp, rel, calls, cells["interp-w32"], ["--target", "js"]))
+        for t, fn in (("c", r.c), ("wasm", r.wasm), ("wasm-direct", r.wasm_direct), ("js", r.js)):
+            if t in targets:
+                work.append(lambda t=t, fn=fn: timed(rel, t, fn, name, rel, sigs, native, cells[t]))
+            else:
+                cells[t].skip()
+        with cf.ThreadPoolExecutor(max(1, len(work))) as tex:
+            for f in [tex.submit(w) for w in work]:
+                f.result()
         rows.append((rel, "run", cells))
         for label, ecalls, esmall, problem in extra:
             ec = {k: Cell() for k in ["check"] + cols_all}
@@ -725,13 +732,33 @@ def main(argv):
     rows = []  # (label, kind, {"check": Cell, target: Cell})
     # programs run in parallel (each child process takes one of the --jobs slots); rows keep
     # the programs' order
+    # the programs that took longest last time start first (out/difftest-times.json), so a
+    # slow one does not start near the end
+    try:
+        last = json.load(open(TIMES_FILE))
+    except (OSError, ValueError):
+        last = {}
+    rels = [os.path.relpath(p, ROOT) for p in progs]
+    order = sorted(range(len(progs)), key=lambda i: -last.get(rels[i], 1e9))
     with cf.ThreadPoolExecutor(max(1, o.jobs)) as ex:
-        for prog_rows, prog_notes in ex.map(program, progs, names):
+        futs = {i: ex.submit(program, progs[i], names[i]) for i in order}
+        for i in range(len(progs)):
+            prog_rows, prog_notes = futs[i].result()
             rows += prog_rows
             notes += prog_notes
     for j in lean_jobs:
         j.result()
     lean_pool.shutdown()
+    took = dict(last)
+    for rel in set(rels):
+        took[rel] = 0.0
+    for dt, label, _ in TIMINGS:
+        if label in took:
+            took[label] = max(took[label], round(dt, 1))
+    try:
+        json.dump(took, open(TIMES_FILE, "w"), indent=0, sort_keys=True)
+    except OSError:
+        pass
 
     # ---- table
     w = max([len(l) for l, _, _ in rows] + [8])

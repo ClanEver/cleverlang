@@ -13,3 +13,17 @@ root = "Main"
 [[lean_lib]]
 name = "Gate0"
 srcDir = "proofs/gate0"
+
+# Lean unit tests built as executables (tests/run.sh): `lake env lean --run` interprets the
+# compiler code they call, which made the scheduler's suite check take 15 minutes
+[[lean_exe]]
+name = "test-sched"
+root = "Clever.Tests.Sched"
+
+[[lean_exe]]
+name = "test-optimize"
+root = "Clever.Tests.Optimize"
+
+[[lean_exe]]
+name = "test-linear"
+root = "Clever.Tests.Linear"

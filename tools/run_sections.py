@@ -6,6 +6,8 @@ Reads the section table on standard input:
     @@ TITLE
     inputs: PATTERN...          (optional; tools/tiers.py patterns: dir/, glob or path)
     weight: N                   (optional; with no recorded time, the expected seconds)
+    exclusive: yes              (optional; runs alone, before the others: for checks with a
+                                 wall-clock limit, such as `bv_decide`'s SAT timeout)
     COMMAND LINES...            (a bash script, run with `set -euo pipefail` at the repo root)
 
 Every section runs as its own bash process, at most --jobs at a time, longest first (by the
@@ -39,13 +41,16 @@ def parse(text):
     cur = None
     for line in text.splitlines():
         if line.startswith("@@ "):
-            cur = {"title": line[3:].strip(), "inputs": [], "weight": 1.0, "script": []}
+            cur = {"title": line[3:].strip(), "inputs": [], "weight": 1.0, "exclusive": False,
+                   "script": []}
             sections.append(cur)
         elif cur is None:
             if line.strip():
                 raise SystemExit(f"run_sections: text before the first section: {line!r}")
         elif not cur["script"] and line.startswith("inputs:"):
             cur["inputs"] += line[len("inputs:"):].split()
+        elif not cur["script"] and line.startswith("exclusive:"):
+            cur["exclusive"] = line[len("exclusive:"):].strip() == "yes"
         elif not cur["script"] and line.startswith("weight:"):
             cur["weight"] = float(line[len("weight:"):])
         else:
@@ -99,8 +104,11 @@ def main(argv):
                   f" [{time.time() - t0:.0f}s elapsed]")
             sys.stdout.flush()
 
+    for s in order:
+        if s["exclusive"]:
+            one(s)
     with cf.ThreadPoolExecutor(max(1, o.jobs)) as ex:
-        list(ex.map(one, order))
+        list(ex.map(one, [s for s in order if not s["exclusive"]]))
 
     for s in run:
         times[s["title"]] = round(results[s["title"]][1], 1)
