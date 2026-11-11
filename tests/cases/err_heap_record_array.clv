@@ -1,0 +1,2 @@
+data Acc(val name: Bytes, val bal: U64)
+fun f(a: &Array<Acc, 2>): U64 = 1u64

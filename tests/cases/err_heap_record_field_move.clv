@@ -1,0 +1,5 @@
+data Acc(val name: Bytes, val bal: U64)
+fun f(a: Acc): U64 {
+  val n = a.name
+  n.len
+}

@@ -1,0 +1,52 @@
+// `Show` (SPEC-v3 §3.4, §3.6): appends the text of a value to `out`, rendered as SPEC-v3
+// §0.8 F7 renders values (`clever run` output). Embedded in the compiler: a program that
+// names `Show` (or derives it) gets these declarations, unless it declares `Show` itself.
+// Templates format a value of a type with a `Show` impl through it (§2.7).
+
+trait Show {
+  fun show(&this, out: &mut Buf<U8>)
+}
+
+impl Show for Bool {
+  fun show(&this, out: &mut Buf<U8>) { strFmtBool(out, this) }
+}
+
+impl Show for U8 {
+  fun show(&this, out: &mut Buf<U8>) { strFmtU64(out, this.toU64()) }
+}
+
+impl Show for U16 {
+  fun show(&this, out: &mut Buf<U8>) { strFmtU64(out, this.toU64()) }
+}
+
+impl Show for U32 {
+  fun show(&this, out: &mut Buf<U8>) { strFmtU64(out, this.toU64()) }
+}
+
+impl Show for U64 {
+  fun show(&this, out: &mut Buf<U8>) { strFmtU64(out, this) }
+}
+
+impl Show for U128 {
+  fun show(&this, out: &mut Buf<U8>) { strFmtU128(out, this) }
+}
+
+impl Show for I8 {
+  fun show(&this, out: &mut Buf<U8>) { strFmtI64(out, this.toI64()) }
+}
+
+impl Show for I16 {
+  fun show(&this, out: &mut Buf<U8>) { strFmtI64(out, this.toI64()) }
+}
+
+impl Show for I32 {
+  fun show(&this, out: &mut Buf<U8>) { strFmtI64(out, this.toI64()) }
+}
+
+impl Show for I64 {
+  fun show(&this, out: &mut Buf<U8>) { strFmtI64(out, this) }
+}
+
+impl Show for I128 {
+  fun show(&this, out: &mut Buf<U8>) { strFmtI128(out, this) }
+}

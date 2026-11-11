@@ -1,0 +1,126 @@
+// Records holding heap values (SPEC-v3 §2.3): `Bytes` and `String` fields, nested heap
+// records; construction moves the fields in, passing and returning move the record,
+// reading a field reads it in place, and every handle is dropped exactly once (the
+// interpreter reports a leak or a double free as an error on every call).
+
+data Acc(val name: Bytes, val bal: U64)
+data Tagged(val acc: Acc, val tag: String)
+data Two(val a: Bytes, val b: Bytes)
+data User(val name: String, val id: U32)
+data Box<T>(val v: T, val k: U32)
+
+fun mk(n: U64): Acc {
+  var b = Bytes()
+  b.push(n.truncU8())
+  b.push(7u8)
+  Acc(b, n)
+}
+
+fun total(a: &Acc): U64 = a.name.len + a.bal
+
+fun consume(a: Acc): U64 = a.name.len * 100u64 + a.bal
+
+fun grow(a: &mut Acc) { a.name.push(1u8) }
+
+export fun basic(n: U64): U64 {
+  var a = mk(n)
+  val t1 = total(a)
+  grow(a)
+  val t2 = total(a)
+  val c = a.name.share()
+  val q = Tagged(a, "x$n")
+  val t3 = q.acc.name.len + q.tag.len
+  val t4 = consume(mk(n + 1u64))
+  mk(3u64)
+  var z = mk(1u64)
+  z = mk(2u64)
+  val t5 = mk(9u64).bal
+  t1 * 1000000u64 + t2 * 10000u64 + t3 * 100u64 + c.len + t4 + z.bal + t5
+}
+
+export fun reads(n: U64): U64 {
+  val a = Acc(b"hey", n)
+  var s = 0u64
+  for (i in 0u64 until a.name.len) { s = s + a.name[i].toU64() }
+  val eq = if (a.name == b"hey") 1u64 else 0u64
+  s + a.bal + eq + (a.name.getLe16(0u64) ?: 0u16).toU64()
+}
+
+fun greet(u: &User): String = "hi ${u.name} #${u.id}"
+
+export fun strings(n: U32): String {
+  val u = User("ann$n", n)
+  val same = if (u.name == "ann$n") 1u32 else 0u32
+  val b = u.name.utf8
+  val g = greet(u)
+  "$g ${same} ${b.len} ${u.name.len}"
+}
+
+fun swap(p: Two): Two = Two(p.b.share(), p.a.share())
+
+export fun swapped(n: U64): U64 {
+  var a = Bytes.zeros(n)
+  a.push(1u8)
+  val t = swap(Two(a, b"xy"))
+  t.a.len * 1000u64 + t.b.len
+}
+
+fun pick(c: Bool, n: U64): Acc = if (c) mk(n) else Acc(Bytes.zeros(n), 0u64)
+
+export fun loops(n: U64): U64 {
+  var s = 0u64
+  for (i in 0u64 until n) {
+    val a = pick(i % 2u64 == 0u64, i)
+    if (i == 7u64) break
+    val held = Tagged(a, "t")
+    s = s + total(held.acc) + held.tag.len
+    if (i == 5u64) {
+      val extra = mk(i)
+      s = s + consume(extra)
+    }
+  }
+  s
+}
+
+fun early(n: U64): U64 {
+  val a = mk(n)
+  val b = mk(n + 1u64)
+  if (n > 3u64) return total(b)
+  consume(a)
+}
+
+export fun returns(n: U64): U64 = early(n) * 1000u64 + early(n + 5u64)
+
+export fun generic(n: U32): U64 {
+  val b = Box(Bytes.zeros(n.toU64()), n)
+  val c = Box(b, 2u32)
+  c.v.v.len + c.k.toU64() * 100u64 + c.v.k.toU64() * 10000u64
+}
+
+data Card(val name: String, val key: Bytes, val bal: U64)
+
+fun card(n: U64): Card = Card("acc$n", Bytes.zeros(n), n)
+
+fun deposit(a: &Card, x: U64): Card = a.copy(bal = a.bal + x)
+
+// `copy` reads the record in place and shares the heap fields it keeps
+export fun copies(n: U64): String {
+  val a = card(n)
+  val b = a.copy(bal = 1u64)
+  val c = b.copy(name = "renamed", key = b"zz")
+  val d = card(2u64).copy(bal = 9u64)
+  val e = deposit(c, 5u64)
+  "${a.name} ${a.bal} ${b.name} ${b.key.len} ${b.bal} ${c.name} ${c.key.len} ${d.name} ${d.bal} ${e.bal} ${e.name}"
+}
+
+data Pt(val x: U32, val y: U32)
+
+// `val (a, b) = r` consumes `r`: each name is a field, a heap field a second reference
+export fun destructure(n: U64): String {
+  val a = card(n)
+  val (name, key, bal) = a
+  val (_, k2, _) = card(2u64)
+  val (x, y) = Pt(3u32, 4u32)
+  val (bv, bw) = Box(b"xyz", 7u32)
+  "$name ${key.len} $bal ${k2.len} $x $y ${bv.len} $bw"
+}

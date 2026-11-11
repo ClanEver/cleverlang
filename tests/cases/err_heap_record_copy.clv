@@ -1,0 +1,3 @@
+data Acc(val name: Bytes, val bal: U64)
+data Outer(val inner: Acc, val k: U32)
+fun f(o: Outer): Outer = o.copy(k = 1u32)

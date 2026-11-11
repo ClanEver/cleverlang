@@ -1,0 +1,28 @@
+>>> points 0 0
+"Point(0, 0)"
+>>> points -5 9
+"Point(-5, 9)"
+>>> points -2147483648 18446744073709551615
+"Point(-2147483648, 18446744073709551615)"
+>>> shapes 2 9 0
+"Shape.Dot"
+>>> shapes 2 9 1
+"Shape.Circle(Point(2, 1), 9)"
+>>> shapes -7 0 1
+"Shape.Circle(Point(-7, 1), 0)"
+>>> shapes 0 5 2
+"Shape.Tagged(false)"
+>>> shapes 0 6 9
+"Shape.Tagged(true)"
+>>> users 5 9
+"User(\"q\\\"\\n5\", x\"01ff\", [1, 2, 3], None); User(\"é\\t\", x\"\", [0, 65535, 0], Some(9))"
+>>> users -12 0
+"User(\"q\\\"\\n-12\", x\"01ff\", [1, 2, 3], None); User(\"é\\t\", x\"\", [0, 65535, 0], Some(0))"
+>>> users 0 4294967295
+"User(\"q\\\"\\n0\", x\"01ff\", [1, 2, 3], None); User(\"é\\t\", x\"\", [0, 65535, 0], Some(4294967295))"
+>>> generic true -3
+"Box(Box(true)) <-3C> <-3> <Box(Point(1, 2))>"
+>>> generic false 32767
+"Box(Box(false)) <32767C> <32767> <Box(Point(1, 2))>"
+>>> generic true -32768
+"Box(Box(true)) <-32768C> <-32768> <Box(Point(1, 2))>"

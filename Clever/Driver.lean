@@ -105,8 +105,13 @@ when it has a template, the UTF-8 checks when it names `String`. -/
 def implicitPreludeNames (toks : Array Syntax.Token) : List String :=
   let tpl := toks.any fun t => match t.tok with | .strLit _ (_ :: _) => true | _ => false
   let str := toks.any fun t => t.tok == .ident "String" || t.tok == .ident "isUtf8"
-  (if tpl then ["strFmtU64", "strFmtU128", "strFmtI64", "strFmtI128", "strFmtBool", "strFmtHex"]
-   else []) ++ (if str then ["strIsUtf8", "strCheckUtf8"] else [])
+  let wantShow := toks.any fun t => match t.tok with
+    | .ident "Show" => true
+    | .attr "derive" (some a) => (a.splitOn ",").any (·.trim == "Show")
+    | _ => false
+  (if tpl || wantShow then ["strFmtU64", "strFmtU128", "strFmtI64", "strFmtI128", "strFmtBool", "strFmtHex"]
+   else []) ++ (if str then ["strIsUtf8", "strCheckUtf8"] else []) ++
+  (if wantShow then ["strFmtJson"] else [])
 
 /-- `prog` with the prelude declarations it uses appended. `src` is its source text. -/
 def withPrelude (prog : Syntax.Program) (src : String) : Except String Syntax.Program := do
@@ -167,6 +172,23 @@ def withOrdPrelude (prog : Syntax.Program) (src : String) : Except String Syntax
   let pre ← (Syntax.Parser.parseProgram ordPrelude).mapError (s!"Clever/Prelude/ord.clv:" ++ ·)
   return ⟨prog.decls ++ pre.decls⟩
 
+/-- The text of `Clever/Prelude/show.clv`: `Show` and its impls for integers and `Bool`
+(SPEC-v3 §3.4, §3.6). -/
+def showPrelude : String := include_str "Prelude/show.clv"
+
+/-- `prog` with `Clever/Prelude/show.clv` appended when it names `Show` (a derive does) and
+does not declare it; other programs are unchanged. -/
+def withShowPrelude (prog : Syntax.Program) (src : String) : Except String Syntax.Program := do
+  if prog.decls.any (·.name == "Show") then return prog
+  let derives := prog.decls.any fun d => match d with
+    | .data dd => dd.derives.any (·.2 == "Show")
+    | .enum ed => ed.derives.any (·.2 == "Show")
+    | _ => false
+  let userToks ← Syntax.Lexer.tokenize src
+  unless derives || (identsOf userToks).contains "Show" do return prog
+  let pre ← (Syntax.Parser.parseProgram showPrelude).mapError (s!"Clever/Prelude/show.clv:" ++ ·)
+  return ⟨prog.decls ++ pre.decls⟩
+
 /-- The text of `Clever/Prelude/io.clv`: the standard capabilities and `Io` (SPEC-v3 §4.4). -/
 def ioPrelude : String := include_str "Prelude/io.clv"
 
@@ -193,7 +215,7 @@ def finishParse (prog : Syntax.Program) (src : String) : Except String Syntax.Pr
     if let .data dd := d then
       if dd.capWorld then
         throw (dd.pos.errorAt "`@world` is reserved for the standard capabilities (Clever/Prelude/io.clv)")
-  withOrdPrelude (← withIoPrelude (← withPrelude prog src) src) src
+  withOrdPrelude (← withShowPrelude (← withIoPrelude (← withPrelude prog src) src) src) src
 
 /-- Source → surface AST, with the prelude declarations the program uses. A combined
 package source (SPEC-v3 §8.1) is resolved by `Pkg.resolve` first. -/

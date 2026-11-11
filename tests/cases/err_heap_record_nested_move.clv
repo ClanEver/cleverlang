@@ -1,0 +1,4 @@
+data Acc(val name: Bytes, val bal: U64)
+data Outer(val inner: Acc, val k: U32)
+fun g(a: Acc): U64 = a.bal
+fun f(o: Outer): U64 = g(o.inner)

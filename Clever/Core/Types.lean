@@ -518,6 +518,31 @@ def fieldOffsets (env : RecordEnv) (d : DataDef) : List Nat :=
 def fieldOffset (env : RecordEnv) (d : DataDef) (idx : Nat) : Nat :=
   (fieldOffsets env d).getD idx 0
 
+/-- The byte offsets of the heap handles inside a value of type `t` (SPEC-v3 §2.3): `[0]` for
+a handle (`Buf`, `Bytes`, `String`, `Map`, `Set`), the handles of every field (nested
+records included) for a record, nothing for any other type (heap values in arrays, tuples
+and enums are rejected by Elab). A record with a handle is a *heap record*: it moves, and
+dropping it drops each handle. -/
+partial def RecordEnv.handleOffsets (env : RecordEnv) (t : Ty) : List Nat :=
+  if t.isHeap then [0]
+  else match t with
+    | .record n => match env.find? n with
+      | some d =>
+        if d.isEnum then []
+        else (d.fields.zip (fieldOffsets env d)).flatMap fun (f, o) =>
+          (env.handleOffsets f.ty).map (o + ·)
+      | none => []
+    | _ => []
+
+/-- A record holding a heap value, directly or in a nested record (SPEC-v3 §2.3). -/
+def RecordEnv.isHeapRecord (env : RecordEnv) (t : Ty) : Bool :=
+  match t with
+  | .record _ => !(env.handleOffsets t).isEmpty
+  | _ => false
+
+/-- A heap value of any kind: a handle or a heap record. -/
+def RecordEnv.isHeapTy (env : RecordEnv) (t : Ty) : Bool := t.isHeap || env.isHeapRecord t
+
 /-! ## Values -/
 
 /-- Fully evaluated values: folded constants, interpreter arguments and results.

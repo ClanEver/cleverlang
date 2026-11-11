@@ -1,0 +1,5 @@
+// A field type without a `Show` rendering (SPEC-v3 §3.6): here a record without an impl.
+data Inner(val a: U32)
+@derive(Show)
+data Outer(val i: Inner)
+export fun f(): String = "${Outer(Inner(1u32))}"

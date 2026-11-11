@@ -1,2 +1,0 @@
-// records with heap fields come with a later stage
-data R(val b: Bytes)

@@ -480,6 +480,33 @@ def newCell (h : Operand) (name : String) : M Operand := do
     | [] => [#[cell]] }
   pure cell
 
+/-! A *heap record* (a record holding heap handles, `RecordEnv.isHeapRecord`) lives in
+memory like any record; each handle slot inside it is a cell of the scope that owns the
+record (a binding, a by-value parameter, a temporary), so it is dropped like one. Moving
+the record copies it and leaves the shared empty block in every slot of the source. -/
+
+/-- Is `t` a record holding heap handles? -/
+def isHeapRec (t : Ty) : M Bool := do pure ((← read).env.isHeapRecord t)
+
+/-- Make the handle slots of the heap record at `a` cells of the innermost scope. -/
+def registerSlots (a : Addr) (t : Ty) : M Unit := do
+  for o in (← read).env.handleOffsets t do
+    let c ← fresh .ptr "slot"
+    emit (.addr c (addOffset a o))
+    modify fun s => { s with heapScopes := match s.heapScopes with
+      | sc :: rest => sc.push (.local c) :: rest
+      | [] => [#[.local c]] }
+
+/-- Leave the shared empty block in every handle slot of the heap record at `a` (it moved). -/
+def resetSlots (a : Addr) (t : Ty) : M Unit := do
+  for o in (← read).env.handleOffsets t do
+    emit (.store .w64 (addOffset a o) (← emptyBlock))
+
+/-- Drop every handle of the heap record at `a`. -/
+def dropSlots (a : Addr) (t : Ty) : M Unit := do
+  for o in (← read).env.handleOffsets t do
+    dropHandle (← cellHandle (addOffset a o))
+
 /-- Drop the cells of the `n` innermost scopes (without closing them): before a `break`
 (`n` scopes inside the loop) or a `return` (all of them). -/
 def dropScopes (n : Nat) : M Unit := do
@@ -1549,12 +1576,22 @@ partial def aggPtr (e : Core.Expr) : M Addr := do
   | .unreachable t =>
     trapNow .unreachable
     pure { base := ← allocaTy t "dead" }
-  | _ => aggCopy e
+  | _ =>
+    let a ← aggCopy e
+    -- a heap record computed here is a temporary owned by the innermost scope
+    if ← isHeapRec e.ty then registerSlots a e.ty
+    pure a
 
 /-- Evaluate aggregate `e` into memory at `dst`. `fresh`: nothing else can read `dst` (so it
 may be built in place, e.g. passed as a callee's `sret`). -/
 partial def aggInto (e : Core.Expr) (dst : Addr) (isFresh : Bool) : M Unit := do
   match e with
+  | .var t _ .own =>
+    let src ← aggPtr e
+    let n ← sizeOf e.ty
+    if n > 0 then emit (.memcpy dst src n)
+    -- a heap record moves (SPEC-v3 §2.3): its slots keep the shared empty block
+    if ← isHeapRec t then resetSlots src t
   | .var .. | .const .. | .field .. | .index .. | .ofPlace .. | .variantField .. =>
     let src ← aggPtr e
     let n ← sizeOf e.ty
@@ -1651,7 +1688,11 @@ partial def repeatInto (elem : Core.Expr) (n : Nat) (dst : Addr) (isFresh : Bool
 
 /-- Evaluate for effects only. -/
 partial def effect (e : Core.Expr) : M Unit := do
-  if e.ty.isAggregate then let _ ← aggPtr e
+  if ← isHeapRec e.ty then
+    -- a heap record nobody takes is dropped right away (SPEC-v3 §2.3)
+    let a ← aggCopy e
+    dropSlots a e.ty
+  else if e.ty.isAggregate then let _ ← aggPtr e
   else if e.ty.isTuple then let _ ← multi e
   else if e.ty.isHeap then
     -- a heap value nobody takes is dropped right away (SPEC-v3 §2.3)
@@ -1763,8 +1804,10 @@ partial def callArgs : List (Core.Param × Core.CallArg) → M (List Operand × 
           if e.ty.isAggregate then aggInto e { base := tmp } true
           else storeTy e.ty { base := tmp } (← scalar e)
           -- a heap temporary lent to the call is dropped after it (SPEC-v3 §2.3)
+          let hr ← isHeapRec e.ty
           let (_, post) ← collect do
             if e.ty.isHeap then dropHandle (← cellHandle { base := tmp })
+            if hr then dropSlots { base := tmp } e.ty
           pure ([tmp], post)
     let (ops, post') ← callArgs rest
     pure (here ++ ops, post ++ post')
@@ -1843,6 +1886,14 @@ partial def assign (p : Core.Place) (v : Core.Expr) : M Unit := do
     dropHandle (← cellHandle a)
     emit (.store .w64 a h)
     return
+  if ← isHeapRec p.ty then
+    -- a whole heap record: the new value, then the old one's handles are dropped
+    let .mem a ← placeLoc p true | fail "heap place that is not in memory"
+    let tmp ← aggCopy v
+    dropSlots a p.ty
+    let n ← sizeOf p.ty
+    if n > 0 then emit (.memcpy a tmp n)
+    return
   let loc ← placeLoc p true
   if p.ty.isUnit then effect v
   else match loc with
@@ -1904,6 +1955,7 @@ partial def stmt1 (s : Core.Stmt) : M Unit := do
     else if ty.isAggregate then
       let p ← allocaTy ty name
       aggInto init { base := p } true
+      if ← isHeapRec ty then registerSlots { base := p } ty
       bindVar name (.mem p)
     else
       let v ← need (← scalar init)
@@ -2218,6 +2270,8 @@ def lowerFunc (ctx : Ctx) (f : Core.Func) (name : String) (part : Part) (exporte
         let id ← fresh .ptr p.name
         bindVar p.name (.mem (.local id))
         ps := ps.push id
+        -- a by-value heap record belongs to the callee (SPEC-v3 §2.3)
+        if p.mode == .own && (← isHeapRec p.ty) then registerSlots { base := .local id } p.ty
         let sz ← sizeOf p.ty
         modify fun s => { s with ptrExtents := s.ptrExtents.push (id, .imm .w64 1, sz) }
         -- `&` parameters are never written through (the C printer declares them `const`)
@@ -2328,9 +2382,10 @@ def constSeg (env : RecordEnv) (c : Core.Const) : DataSeg :=
 
 /-- Does the program use heap values (SPEC-v3 §2)? -/
 def usesHeap (p : Core.Program) : Bool :=
+  let h := RecordEnv.isHeapTy p.datas
   p.funcs.any fun f =>
-    f.ret.isHeap || f.params.any (·.ty.isHeap) ||
-      f.codeExprs.any (Core.foldExpr (fun b e => b || e.ty.isHeap) false)
+    h f.ret || f.params.any (h ·.ty) ||
+      f.codeExprs.any (Core.foldExpr (fun b e => b || h e.ty) false)
 
 /-- The contents of every `Bytes` literal, each once, in order of first occurrence. -/
 def bytesLiterals (p : Core.Program) : List (List Nat) :=

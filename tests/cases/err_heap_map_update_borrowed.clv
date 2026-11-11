@@ -1,0 +1,1 @@
+fun f(m: &Map<U32, U64>): Bool = m.update(1u32) { v -> v = 1u64 }

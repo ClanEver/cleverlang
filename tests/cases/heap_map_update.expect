@@ -1,0 +1,26 @@
+>>> bump 5 0
+1009051
+>>> bump 5 3
+1009201
+>>> bump 5 4
+9000
+>>> bump 1 27
+1009281
+>>> bump 0 30
+9000
+>>> bump 368934881474191032 27
+trap: overflow
+>>> bump 18446744073709551615 3
+trap: overflow
+>>> twice 1
+2007
+>>> twice 200
+528
+>>> twice 3
+507
+>>> flags 4
+113
+>>> flags 9
+102
+>>> flags 5
+3

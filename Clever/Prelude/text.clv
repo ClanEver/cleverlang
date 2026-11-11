@@ -69,6 +69,44 @@ fun strFmtHex(out: &mut Buf<U8>, b: &Bytes) {
 
 // ---- UTF-8 (RFC 3629 §4): shortest form, no surrogates, at most U+10FFFF -----------------
 
+// a JSON string of the UTF-8 bytes `b` (SPEC-v3 §0.8 F7: `"`, `\`, `\n`, `\r`, `\t`, `\b`, `\f`
+// escaped, other bytes below 0x20 as `\u00xx`, everything else as it is)
+fun strFmtJson(out: &mut Buf<U8>, b: &Bytes) {
+  out.push(34u8)
+  for (i in 0u64 until b.len) {
+    val c = b[i]
+    if (c == 34u8 || c == 92u8) {
+      out.push(92u8)
+      out.push(c)
+    } else if (c == 10u8) {
+      out.push(92u8)
+      out.push(110u8)
+    } else if (c == 13u8) {
+      out.push(92u8)
+      out.push(114u8)
+    } else if (c == 9u8) {
+      out.push(92u8)
+      out.push(116u8)
+    } else if (c == 8u8) {
+      out.push(92u8)
+      out.push(98u8)
+    } else if (c == 12u8) {
+      out.push(92u8)
+      out.push(102u8)
+    } else if (c < 32u8) {
+      out.push(92u8)
+      out.push(117u8)
+      out.push(48u8)
+      out.push(48u8)
+      out.push(strHexDigit(c >> 4u8))
+      out.push(strHexDigit(c & 15u8))
+    } else {
+      out.push(c)
+    }
+  }
+  out.push(34u8)
+}
+
 fun strByteIn(b: &Bytes, j: U64, lo: U8, hi: U8): Bool = j < b.len && b[j] >= lo && b[j] <= hi
 
 fun strIsUtf8(b: &Bytes): Bool {

@@ -973,3 +973,112 @@ def register(m):
         ("setOps", set_ops, [[0], [1], [10], [100]]),
         ("cleared", cleared, [[0], [10]]),
     ]
+
+    # ------------------------------------------------------------------ heap_records
+    # Records holding heap values (SPEC-v3 §2.3). Lengths and sums only; the drops are
+    # checked by the interpreter on every call (a leak or a double free is an error).
+    M64 = (1 << 64) - 1
+    add, mul = m.add, m.mul
+
+    def hr_mk(n):
+        return ([n & 255, 7], n)
+
+    def hr_total(a):
+        return add(64, len(a[0]), a[1])
+
+    def hr_consume(a):
+        return add(64, mul(64, len(a[0]), 100), a[1])
+
+    def hr_basic(n):
+        a = hr_mk(n)
+        t1 = hr_total(a)
+        a = (a[0] + [1], a[1])
+        t2 = hr_total(a)
+        c = len(a[0])
+        tag = b"x" + dec(n)
+        t3 = len(a[0]) + len(tag)
+        t4 = hr_consume(hr_mk(add(64, n, 1)))
+        z = hr_mk(2)
+        t5 = 9
+        r = add(64, mul(64, t1, 1000000), mul(64, t2, 10000))
+        r = add(64, r, mul(64, t3, 100))
+        for x in (c, t4, z[1], t5):
+            r = add(64, r, x)
+        return r
+
+    def hr_reads(n):
+        s = sum(b"hey")
+        r = add(64, s, n)
+        return add(64, add(64, r, 1), int.from_bytes(b"he", "little"))
+
+    def hr_strings(n):
+        name = b"ann" + dec(n)
+        g = b"hi " + name + b" #" + dec(n)
+        return StrV(g + b" 1 " + dec(len(name)) + b" " + dec(len(name)))
+
+    def hr_pick(c, n):
+        return hr_mk(n) if c else ([0] * n, 0)
+
+    def hr_loops(n):
+        s = 0
+        for i in range(n):
+            a = hr_pick(i % 2 == 0, i)
+            if i == 7:
+                break
+            s = add(64, s, add(64, hr_total(a), 1))
+            if i == 5:
+                s = add(64, s, hr_consume(hr_mk(i)))
+        return s
+
+    def hr_early(n):
+        if n > 3:
+            return hr_total(hr_mk(add(64, n, 1)))
+        return hr_consume(hr_mk(n))
+
+    CASE["heap_records"] = [
+        ("basic", hr_basic, [[0], [5], [255], [M64 // 1000000 - 10]]),
+        ("reads", hr_reads, [[0], [1], [M64 - 26000], [M64]]),
+        ("strings", hr_strings, [[0], [7], [4294967295]]),
+        ("swapped", lambda n: add(64, 2 * 1000, n + 1), [[0], [3], [1000]]),
+        ("loops", hr_loops, [[0], [4], [6], [10], [100]]),
+        ("returns", lambda n: add(64, mul(64, hr_early(n), 1000), hr_early(add(64, n, 5))),
+         [[0], [1], [3], [4], [100]]),
+        ("generic", lambda n: n + 2 * 100 + n * 10000, [[0], [3], [1000]]),
+        ("copies", lambda n: StrV(b"acc%d %d acc%d %d 1 renamed 2 acc2 9 6 renamed" % (n, n, n, n)),
+         [[0], [3], [100]]),
+        ("destructure", lambda n: StrV(b"acc%d %d %d 2 3 4 3 7" % (n, n, n)), [[0], [5], [64]]),
+    ]
+
+    # ------------------------------------------------------------------ heap_map_update
+    # `m.update(k) { .. }` (SPEC-v3 §2.8): the lambda changes the value at `k` in place.
+
+    def mu_bump(n, k):
+        m = {i * 3: i for i in range(10)}
+        hits = 0
+        found = k in m
+        if found:
+            m[k] = add(64, m[k], n)
+            hits += 1
+        s = 0
+        for key in sorted(m):
+            s = add(64, s, mul(64, m[key], key + 1))
+        return add(64, add(64, mul(64, s, 10), hits), 1000000 if found else 0)
+
+    def mu_twice(k):
+        m = {1: 5, 200: 7}
+        if k in m:
+            m[k] = m[k] * 4
+        return m[1] * 100 + m[200]
+
+    def mu_flags(k):
+        m = {4: False, 9: True}
+        r = k in m
+        if r:
+            m[k] = not m[k]
+        return (10 if m[4] else 0) + (1 if m[9] else 0) + (100 if r else 0) + len(m)
+
+    CASE["heap_map_update"] = [
+        ("bump", mu_bump, [[5, 0], [5, 3], [5, 4], [1, 27], [0, 30], [M64 // 50, 27], [M64, 3]]),
+        ("twice", mu_twice, [[1], [200], [3]]),
+        ("flags", mu_flags, [[4], [9], [5]]),
+    ]

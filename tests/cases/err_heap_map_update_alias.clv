@@ -1,0 +1,5 @@
+fun f(n: U64): U64 {
+  var m = Map<U32, U64>()
+  m.update(1u32) { v -> v = m.len }
+  0u64
+}

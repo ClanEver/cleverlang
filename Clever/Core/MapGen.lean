@@ -195,6 +195,19 @@ fun {P}remove(m: &mut Buf<U8>, k: {k}): {vt}? \{
     null
   }
 }
+
+// SPEC-v3 §2.8: lend the value at `k` to `f` as `&mut`, if present; whether it was
+fun {P}update(m: &mut Buf<U8>, k: {k}, f: (&mut {vt}) -> Unit): Bool \{
+  val i = {P}find(m, k)
+  if (i < m.len / {E} && {key "i"} == k) \{
+    var v = {load vt "m" s!"i * {E} + {ks}u64"}
+    f(v)
+    {store vt "m" s!"i * {E} + {ks}u64" "v"}
+    true
+  } else \{
+    false
+  }
+}
 "
 
 /-- The map and set types a program names, from its tokens: `Map<K, V>` and `Set<K>` with

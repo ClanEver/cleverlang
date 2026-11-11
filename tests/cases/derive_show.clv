@@ -1,0 +1,47 @@
+// `Show` (SPEC-v3 §3.4, §3.6, §2.7): `@derive(Show)` renders like §0.8 F7 (`clever run`
+// output), and a string template formats a value of a type with a `Show` impl through it.
+
+@derive(Show)
+data Point(val x: I32, val y: U64)
+
+@derive(Show)
+enum Shape { Dot, Circle(val c: Point, val r: U32), Tagged(val ok: Bool) }
+
+@derive(Show)
+data User(val name: String, val key: Bytes, val pts: Array<U16, 3>, val best: U32?)
+
+@derive(Show)
+data Box<T>(val v: T)
+
+data Celsius(val deg: I16)
+
+impl Show for Celsius {
+  fun show(&this, out: &mut Buf<U8>) {
+    deg.show(out)
+    out.push(67u8)
+  }
+}
+
+fun <T: Show> angle(x: T): String = "<$x>"
+
+export fun points(a: I32, b: U64): String = "${Point(a, b)}"
+
+export fun shapes(a: I32, r: U32, k: U8): String {
+  val s = when (k) {
+    0u8 -> Shape.Dot
+    1u8 -> Shape.Circle(Point(a, 1u64), r)
+    else -> Shape.Tagged(r > 5u32)
+  }
+  "$s"
+}
+
+export fun users(n: I32, best: U32): String {
+  val u = User("q\"\n$n", b"\x01\xff", [1u16, 2u16, 3u16], null)
+  val v = User("é\t", Bytes(), [0u16, 65535u16, 0u16], best)
+  "$u; $v"
+}
+
+export fun generic(a: Bool, c: I16): String {
+  val bx = Box(Box(a))
+  "$bx ${angle(Celsius(c))} ${angle(c)} ${angle(Box(Point(1i32, 2u64)))}"
+}

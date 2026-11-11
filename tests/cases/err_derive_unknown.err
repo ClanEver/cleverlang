@@ -1,1 +1,1 @@
-err_derive_unknown.clv:2:1: `Hash` cannot be derived; derivable traits are Eq and Ord (SPEC-v3 §3.6)
+err_derive_unknown.clv:2:1: `Hash` cannot be derived; derivable traits are Eq, Ord and Show (SPEC-v3 §3.6)

@@ -1108,8 +1108,9 @@ for the host interface (a `String` argument or result is a JSON string for `clev
 and the Lean model's `run`, and its UTF-8 bytes on the C and wasm ABI). So the Lean model
 of a `String` is its `Array UInt8`, without the `isUtf8` field of §2.9 (not yet).
 `tests/cases/heap_string.clv` (RFC 3629 vectors: overlong, surrogates, truncated, above
-U+10FFFF); `for (c in s.codepoints())` gives the `U32` scalar values. Not built: `Show`
-formatting, `String` in records and other heap places.
+U+10FFFF); `for (c in s.codepoints())` gives the `U32` scalar values. `Show` formatting in
+templates: §3.11 (2026-11-11). Not built: `String` in heap places other than records
+(records: below).
 `Map` and `Set` (B3 part, 2026-11-11, `v3c-bytes`): `Map<K, V>()`, `m.len`, `get` (`V?`),
 `contains`, `set`, `remove` (`V?`), `first()` / `last()` (`K?`), `clear()`, `share()`,
 `for ((k, v) in m)` and `for ((k, v) in m.range(lo, hi))` in ascending key order;
@@ -1120,10 +1121,35 @@ O(n) insert and remove; the operations are Clever functions generated per key/va
 (`Core/MapGen.lean`) and appended like the prelude; Elab types a map `adt "std$Map" [K, V]`
 and erases it to `Bytes` with `String`, so moves, drops, `share()` and copy-on-write are
 those of `Bytes` (`tests/cases/heap_map.clv`, `err_heap_map_*`). Not built: other key and
-value types (`Bytes`/`String` keys, heap values: they need heap elements), `m.update(k) { }`
-(B4), a `Map` at the host ABI, the `Clever.Map` sorted-list model and its lemmas (the Lean
+value types (`Bytes`/`String` keys, heap values: they need heap elements), a `Map` at the host ABI, the `Clever.Map` sorted-list model and its lemmas (the Lean
 model of a map is its bytes, so map laws are not stated yet; laws cannot take heap
 parameters).
+`m.update(k) { v -> .. }` (B4 part, stream `core-gaps`, 2026-11-11): a generated template
+`update(m: &mut Buf<U8>, k: K, f: (&mut V) -> Unit): Bool` per map type, so the lambda is
+an ordinary template argument (captures, the aliasing rule that keeps it from touching `m`,
+no non-local exits); it returns whether `k` was present (`tests/cases/heap_map_update`,
+`err_heap_map_update_*`). `b.withSlice(off, n) { }` is not built.
+Heap values in records (stream `core-gaps`, 2026-11-11): a record field may be a `Bytes`,
+`Buf<T>`, `String`, `Map`, `Set` or another record holding one (a *heap record*, generic
+records at heap arguments included). A heap record moves like a handle (assignment, by-value
+argument, result; use after move is the §2.3 error, and so is moving one out of a borrowed
+parameter); reading a field reads the record in place, so `r.f.len`, `r.f[i]`, `r.f.get..`,
+`r.f.share()`, `r.f.push(..)` through a `var` or `&mut`, `&r.f`, `"${r.name}"`, `r.name.utf8`
+and `r.name == ..` work, while moving a heap field out (`val x = r.f`, passing it by value)
+is the error `cannot move field f out of its record`. Lower keeps a heap record in memory
+like any record and makes each handle slot inside it a cell of the owning scope (a binding,
+a by-value parameter, a temporary), so it is dropped exactly once; a move copies the record
+and leaves the shared empty block in the source's slots; assignment of a whole record drops
+the old handles after the new value is computed; a value nobody takes is dropped at once.
+Programs without heap records compile to the same Flow (the C of `lib/crypto` and
+`examples` is byte-identical). `tests/cases/heap_records` (interp, C, wasm-c, JS, Lean
+model), `err_heap_record_*`. `r.copy(f = v)` reads `r` in place and shares each heap field
+it keeps (a nested heap record must be given a new value). `val (a, b) = r` destructures a
+record (any record, a generic one included) by field position and consumes it; a heap field
+is bound to a second reference and the record is dropped with the scope (a nested heap
+record field cannot be destructured yet; smart-cast payload variants neither). Not built:
+`==` of a heap record, heap records in arrays, tuples, enums (and `Option`/`Result` payloads),
+`Buf` elements, constants, laws and at the host boundary (each `not implemented yet`).
 | B2 | limits and check points (§2.5), arenas, `--heap=host`, `--trap=return` and `clv_reset` |
 | B3 | `Map`, `Set` (after poly P2), `String` and templates |
 | B4 | yield accessors (after poly P4), `Show` formatting |
@@ -1475,11 +1501,19 @@ arguments (structural; a field whose type is a type parameter compares through `
 `T: Eq` is needed), and `==`, `!=`, `<`, `<=`, `>`, `>=` on arrays (element by element, the
 first differing element decides; elements are anything with the operator: integers,
 records, enums, nested arrays), desugared by Elab to a loop over the two operands
-(`tests/cases/poly_eq_values`, `err_poly_array_order_bool`). **Not built yet:** `Option`/`Result` as
+(`tests/cases/poly_eq_values`, `err_poly_array_order_bool`). `Show` (stream `core-gaps`,
+2026-11-11): `trait Show { fun show(&this, out: &mut Buf<U8>) }` with impls for integers and
+`Bool` in the compiler prelude `Clever/Prelude/show.clv` (appended when a program names or
+derives `Show`); `@derive(Show)` on records, enums and generic types renders like §0.8 F7
+(`R(a, b)`, `E.V(a)`, `Some(x)`/`None`, `x"hex"`, JSON strings, `[a, b]`), each field of an
+integer, `Bool`, `String`, `Bytes`, array, `T?`, record, enum or type-parameter type (the
+last three through their own `Show`); a string template formats any value whose type has a
+`Show` impl (a type parameter needs `T: Show`) (`tests/cases/derive_show`,
+`err_derive_show_field`). **Not built yet:** `Option`/`Result` as
 ordinary prelude enums (they stay the built-in generic enums of §0.7, which behave the same;
 the move is cosmetic and waits for a prelude file), the generic statement of a trait law (each impl's instance is stated) and laws
 of generic impls, `Eq.lawful` and the derived laws (reflexivity, symmetry, the total-order
-laws), `Show` (it needs `String`), `Arbitrary`, `Codec<F>` and the SCALE codecs, `Eq`/`Ord`
+laws), `Arbitrary`, `Codec<F>` and the SCALE codecs, `Eq`/`Ord`
 impls for arrays and tuples (the operators on arrays exist; a type parameter cannot be
 instantiated at an array where `T: Eq` is required, and tuples, which are only results,
 have no `==`), `by` on value classes (they wait for `data` D3) and on generic records,
@@ -3872,6 +3906,17 @@ in the commit.
   arrays (lexicographic). A `String`, `Map` or `Set` record field is now rejected like a
   `Bytes` one (`not implemented yet: heap values in records`): it was accepted and never
   dropped (a leak the interpreter reported only at run time).
+- 2026-11-11 (`core-gaps`): §2.12: heap values in records (records holding `Bytes`,
+  `String`, `Map`, `Set` or such records), with moves, in-place field reads, and drops of
+  each handle slot as a cell of the owning scope; `Ty.isHeap` keeps meaning "a handle", and
+  `RecordEnv.handleOffsets` / `isHeapRecord` (on the record environment, as §0.7's
+  `Ty.isHeap env` intended) say where a record's handles are.
+  `m.update(k) { v -> .. }` on maps (§2.8) as a generated template per map type.
+  `Show` (§3.4, §3.6, §2.7): the trait and its integer and `Bool` impls are the compiler
+  prelude `Clever/Prelude/show.clv`, not `lib/std/show.clv`, and its method appends to a
+  buffer (`show(&this, out: &mut Buf<U8>)`) rather than returning a `String`, so nested
+  values render without intermediate strings; `Buf`, `Map`, `Set` and `Result` fields are
+  not derived yet.
 - 2026-11-11 (`scoreboard`): §0.3 rule 8, the speed guard: `bench/scoreboard.py` times
   every crypto workload (SHA-256, SHA-512, BLAKE2b, SHA3-256, X25519, Ed25519 verify,
   ML-KEM-768, Poseidon2, the Pasta fields, the Vesta MSM and fixed-base MSM, one thread)

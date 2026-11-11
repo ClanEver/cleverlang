@@ -1,0 +1,66 @@
+>>> basic 0
+2030715
+>>> basic 5
+7080720
+>>> basic 255
+259581170
+>>> basic 18446744073699
+trap: overflow
+>>> reads 0
+26287
+>>> reads 1
+26288
+>>> reads 18446744073709525615
+trap: overflow
+>>> reads 18446744073709551615
+trap: overflow
+>>> strings 0
+"hi ann0 #0 1 4 4"
+>>> strings 7
+"hi ann7 #7 1 4 4"
+>>> strings 4294967295
+"hi ann4294967295 #4294967295 1 13 13"
+>>> swapped 0
+2001
+>>> swapped 3
+2004
+>>> swapped 1000
+3001
+>>> loops 0
+0
+>>> loops 4
+14
+>>> loops 6
+232
+>>> loops 10
+241
+>>> loops 100
+241
+>>> returns 0
+200008
+>>> returns 1
+201009
+>>> returns 3
+203011
+>>> returns 4
+7012
+>>> returns 100
+103108
+>>> generic 0
+200
+>>> generic 3
+30203
+>>> generic 1000
+10001200
+>>> copies 0
+"acc0 0 acc0 0 1 renamed 2 acc2 9 6 renamed"
+>>> copies 3
+"acc3 3 acc3 3 1 renamed 2 acc2 9 6 renamed"
+>>> copies 100
+"acc100 100 acc100 100 1 renamed 2 acc2 9 6 renamed"
+>>> destructure 0
+"acc0 0 0 2 3 4 3 7"
+>>> destructure 5
+"acc5 5 5 2 3 4 3 7"
+>>> destructure 64
+"acc64 64 64 2 3 4 3 7"

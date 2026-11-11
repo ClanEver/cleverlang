@@ -1,0 +1,6 @@
+data Acc(val name: String, val bal: U64)
+fun f(n: U64): U64 {
+  val a = Acc("x", n)
+  val (nm, b) = a
+  a.bal + b
+}

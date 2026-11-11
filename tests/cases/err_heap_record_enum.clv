@@ -1,0 +1,2 @@
+enum E { A(val b: Bytes), B }
+fun f(e: E): U32 = 1u32

@@ -942,6 +942,10 @@ structure FunSig where
   deriving Inhabited
 
 structure St where
+  /-- The next field read is the receiver of another field read (`elabFieldRecv`). -/
+  fieldRecv : Bool := false
+  /-- `peekTy?` is elaborating only for a type. -/
+  peeking : Bool := false
   decls     : List Syntax.Decl
   consts    : List Const := []
   constBusy : List String := []
@@ -1396,12 +1400,8 @@ def checkTyUse (p : Pos) (u : TyUse) (t : Ty) : ElabM Unit := do
   | .array e _ =>
     if tyHasVec e then
       unless u == .localVar && e.isVec do throwAt p vecMsg
-  | .str | .adt "std$Map" _ | .adt "std$Set" _ =>
-    -- a `String`, `Map` or `Set` field would never be dropped (as a `Bytes` field)
-    if u == .field then throwAt p "not implemented yet: heap values in records"
   | .buf _ =>
     match u with
-    | .field => throwAt p "not implemented yet: heap values in records"
     | .constTy => throwAt p "not implemented yet: heap constants (write the literal `b\"..\"` where it is used)"
     | .lawParam => throwAt p "not implemented yet: heap values as law parameters"
     | _ => pure ()
@@ -1772,7 +1772,7 @@ partial def resolveTyL : Syntax.TypeExpr → ElabM (Ty × Labels)
       throwAt p "`T??` is not allowed; write `Option<Option<T>>` if you mean it"
     let (t, l) ← resolveTyL a
     if l != .pub then throwAt p "the payload of an optional value is public (no `Secret`)"
-    if t.isHeap then
+    if ← heapTyE t then
       throwAt p s!"not implemented yet: optional heap values (`{t}?`): they are not dropped yet (SPEC-v3 §2.12)"
     checkPayload a.pos t
     pure (.adt "Option" [t], .pub)
@@ -1832,7 +1832,49 @@ partial def resolveTyAt (u : TyUse) (te : Syntax.TypeExpr) : ElabM (Ty × Labels
   if let (.paramRef _, .named _ "Bytes") := (u, te) then return (.slice .u8, .pub)
   let (t, l) ← resolveTyL te
   checkTyUse te.pos u t
+  checkHeapRecUse te.pos u t
   pure (t, l)
+
+/-- A record holding a heap value, directly or in a nested record (SPEC-v3 §2.3): it moves
+like a heap value and dropping it drops each one. -/
+partial def heapRecE (t : Ty) : ElabM Bool := do
+  match t with
+  | .record n =>
+    -- a record being resolved (a cycle) is reported by its own check, not here
+    if (← get).dataBusy.contains n then return false
+    match ← findDecl? n with
+    | some (.data _) =>
+      let dd ← getData default n
+      dd.fields.anyM fun f => heapTyE f.ty
+    | _ => pure false
+  | .adt _ (_ :: _) =>
+    match RecordEnv.genericRecord? (← get).datas t with
+    | some dd => dd.fields.anyM fun f => heapTyE f.ty
+    | none => pure false
+  | _ => pure false
+
+/-- A heap value of any kind: a handle (`Buf`, `Bytes`, `String`, `Map`, `Set`) or a heap
+record. -/
+partial def heapTyE (t : Ty) : ElabM Bool := do
+  if t.isHeap then return true
+  heapRecE t
+
+/-- Where a heap record may not be written yet (SPEC-v3 §2.12): constants, law parameters,
+the host boundary, arrays, tuples. -/
+partial def checkHeapRecUse (p : Pos) (u : TyUse) (t : Ty) : ElabM Unit := do
+  let rec inside : Ty → ElabM Bool
+    | .array e _ => heapRecE e
+    | .tuple ts => ts.anyM heapRecE
+    | _ => pure false
+  if ← inside t then
+    throwAt p s!"not implemented yet: a record holding heap values inside an array or a tuple ({t})"
+  if (← heapRecE t) then
+    match u with
+    | .constTy => throwAt p s!"not implemented yet: constants of {t}, a record holding heap values"
+    | .lawParam => throwAt p "not implemented yet: heap values as law parameters"
+    | .paramOwn true | .paramRef true | .result true =>
+      throwAt p s!"not implemented yet: {t}, a record holding heap values, at an export or extern boundary"
+    | _ => pure ()
 
 partial def resolveLen : Syntax.ArrayLen → ElabM Nat
   | .lit n => pure n
@@ -2337,13 +2379,21 @@ partial def elabExprCore (e : Syntax.Expr) (exp : Option Ty) : ElabM Expr := do
       let (pl, _) ← elabPlaceExpr e
       expectTy p exp pl.ty
       return .ofPlace pl.ty pl
-    let r' ← elabExpr r none
+    -- the receiver is read in place, so a heap record is not moved by reading its field
+    let asRecv := (← get).fieldRecv
+    modify fun s => { s with fieldRecv := false }
+    let r' ← elabFieldRecv r
     if untypedDiv r' then return retype r' (exp.getD .unit)
+    -- a heap field is not moved out of its record (SPEC-v3 §2.3)
+    let noMoveOut (ft : Ty) : ElabM Unit := do
+      if !asRecv && !(← get).peeking && (← heapTyE ft) then
+        throwAt p s!"cannot move field {n} out of its record; borrow it (`&r.{n}`), share it (`r.{n}.share()`), or read through it (`r.{n}.len`)"
     if let some dd := RecordEnv.genericRecord? (← get).datas r'.ty then
       -- a field of a generic record (SPEC-v3 §3.2): `Expr.field` names the generic; Mono
       -- renames it to the instance
       let some (i, ft) := dd.field? n | throwAt p s!"record `{dd.name}` has no field `{n}`"
       expectTy p exp ft
+      noMoveOut ft
       return .field ft r' dd.name n i
     if r'.ty.isAdt then return ← elabAdtField p r r' n exp
     let .record rn := r'.ty | throwAt p s!"cannot read field `{n}` of a value of type {r'.ty}"
@@ -2351,6 +2401,7 @@ partial def elabExprCore (e : Syntax.Expr) (exp : Option Ty) : ElabM Expr := do
     let dd ← getData p rn
     let some (i, ft) := dd.field? n | throwAt p s!"record `{rn}` has no field `{n}`"
     expectTy p exp ft
+    noMoveOut ft
     pure (.field ft r' rn n i)
   | .index p a i => do
     -- `a[i]` with an `operator fun H.get` for the type of `a` (SPEC-v3 §3.4)
@@ -2431,6 +2482,23 @@ partial def elabIntLit (p : Pos) (v : Nat) (suf : Option Syntax.IntSuffix) (exp 
     if !w.fits v then throwAt p s!"integer literal {v} does not fit in {w} (max {w.maxVal})"
     pure (.lit t v)
 
+/-- The receiver of a field read `r.f`: a local heap record is read in place (not moved, and
+also when it is a borrowed parameter); a field of one likewise. -/
+partial def elabFieldRecv (r : Syntax.Expr) : ElabM Expr := do
+  match r with
+  | .ident q x =>
+    if let some l ← lookupLocal? x then
+      if (← heapRecE l.ty) then
+        recordIx { pos := q, defPos := some l.pos, what := "local", name := x }
+        return .var l.ty l.uname l.mode
+    elabExpr r none
+  | .field .. =>
+    modify fun s => { s with fieldRecv := true }
+    let e ← elabExpr r none
+    modify fun s => { s with fieldRecv := false }
+    pure e
+  | _ => elabExpr r none
+
 partial def elabIdent (p : Pos) (n : String) (exp : Option Ty) : ElabM Expr := do
   if (← lookupLocal? n).isNone && ((← get).f.fnParams.lookup n).isSome then
     throwAt p s!"`{n}` is a function parameter: a function-typed value is second class, it can be called or passed on to a template, not stored, returned or used as a value (SPEC-v3 §3.5)"
@@ -2438,7 +2506,7 @@ partial def elabIdent (p : Pos) (n : String) (exp : Option Ty) : ElabM Expr := d
   | some l =>
     recordIx { pos := p, defPos := some l.pos, what := "local", name := n }
     if l.ty.isSlice then throwAt p sliceMsg
-    if l.ty.isHeap then
+    if ← heapTyE l.ty then
       -- reading a heap variable as a value moves it (SPEC-v3 §2.3)
       if l.mode != .own then
         throwAt p s!"cannot move `{n}` out of a borrowed parameter; write `{n}.share()` for a second reference"
@@ -2577,6 +2645,10 @@ partial def elabBinary (p : Pos) (op : Syntax.BinOp) (l r : Syntax.Expr) (exp : 
   | .eq | .ne | .lt | .le | .gt | .ge =>
     expectTy p exp .bool
     if let some e ← elabBufCompare? p op l r then return e
+    if let .ident _ x := l then
+      if let some lv ← lookupLocal? x then
+        if ← heapRecE lv.ty then
+          throwAt p s!"not implemented yet: `{op.toString}` on {lv.ty}, a record holding heap values"
     -- SPEC-v3 §3.4: `==` through `Eq`, `<` through `Ord`, on a record, an enum with an impl,
     -- or a type parameter with the bound
     if let some e ← elabCmpTrait? p op l r then return e
@@ -2817,7 +2889,7 @@ partial def elabParComponents (p : Pos) (args : List Syntax.Arg) (exps : List (O
   for (a, t) in args.zip exps do
     let e ← inLoop .par (elabExpr a.value t)
     if e.ty.isTuple then throwAt a.pos "a component of `par(..)` cannot be a tuple"
-    if e.ty.isHeap then
+    if ← heapTyE e.ty then
       throwAt a.pos s!"a component of `par(..)` cannot have a heap type ({e.ty}): the components may not allocate (SPEC-v3 §10.4)"
     if let some c ← capInTy? e.ty then
       throwAt a.pos s!"a component of `par(..)` cannot produce the capability `{c}` (SPEC-v3 §10.4)"
@@ -2978,7 +3050,7 @@ partial def elabSpawn (p : Pos) (b : Syntax.Expr) (exp : Option Ty) : ElabM Expr
   if let some c := caps.find? (fun c => shared.contains c.name) then
     throwAt p s!"`{Tasks.display c.name}` is captured by this task; `share()` of it inside the task would change its parent's reference count from another task (SPEC-v3 §10.2)"
   for c in caps do
-    if c.ty.isHeap && c.mode == .refMut then
+    if (← heapTyE c.ty) && c.mode == .refMut then
       throwAt p s!"not implemented yet: a task that changes the heap value `{Tasks.display c.name}` of its parent"
   let k := (← get).taskNext
   let base := if f0.fname.isEmpty then "task" else f0.fname
@@ -3459,13 +3531,19 @@ partial def elabLambda (lp : Pos) (ps? : Option (List (Pos × String))) (body : 
     | .error m => throwAt lp m
   -- an owned heap value read as a value inside is moved into the lambda: captured by value,
   -- which makes the lambda `once` (§3.5)
-  let moved := foldExpr (fun acc x => match x with
-    | .var t n .own => if t.isHeap then n :: acc else acc
+  let ownVars := foldExpr (fun acc x => match x with
+    | .var t n .own => (n, t) :: acc
     | _ => acc) [] e
+  let mut moved : List String := []
+  for (n, t) in ownVars do
+    if ← heapTyE t then moved := n :: moved
   let caps := caps.map fun c =>
     if moved.contains c.name && c.binder == .own && c.mode != .refMut then { c with mode := .own }
     else c
-  if let some c := caps.find? (fun c => c.mode == .own && c.ty.isHeap) then
+  let mut ownHeap : Option _ := none
+  for c in caps do
+    if ownHeap.isNone && c.mode == .own && (← heapTyE c.ty) then ownHeap := some c
+  if let some c := ownHeap then
     unless want.once do
       throwAt lp s!"this lambda moves `{Tasks.display c.name}` into itself, so it can run only once: the function parameter must be `once {wantS}` (SPEC-v3 §3.5)"
   let base := if f0.fname.isEmpty then "lambda" else f0.fname
@@ -3954,7 +4032,11 @@ partial def isPlaceSyntax : Syntax.Expr → ElabM Bool
     -- a variant field of a smart-cast enum is a value, not a place (SPEC-v3 §1.4)
     if let .ident _ n := b then
       if let some l ← lookupLocal? n then
-        if l.ty.isAdt then return false
+        if l.ty.isAdt && (RecordEnv.genericRecord? (← get).datas l.ty).isNone then return false
+    if f == "utf8" then
+      -- `s.utf8` of a `String` place is a value (a second reference), not a place
+      let bt ← tryCatch (do pure (some (← elabPlaceExpr b).1.ty)) (fun _ => pure none)
+      return bt != some .str
     if f != "len" then return true
     -- `X.len` of a slice or array place is a value, not a place
     let bt ← tryCatch (do pure (some (← elabPlaceExpr b).1.ty)) (fun _ => pure none)
@@ -3970,7 +4052,10 @@ partial def isPlaceSyntax : Syntax.Expr → ElabM Bool
 /-- Does the syntactic place go through a slice (a slice parameter or a `sub`)? -/
 partial def viaSliceSyntax : Syntax.Expr → ElabM Bool
   | .ident _ n => do pure ((← lookupLocal? n).any fun l => l.ty.isSlice || l.ty.isBuf)
-  | .index _ b _ | .field _ b _ => viaSliceSyntax b
+  | .index _ b _ => viaSliceSyntax b
+  | e@(.field _ b _) => do
+    if ← viaSliceSyntax b then return true
+    bufFieldSyntax? e
   | .methodCall _ r "sub" _ => isPlaceSyntax r
   | .methodCall _ r m _ => if m.startsWith "records<" then isPlaceSyntax r else pure false
   | .call _ "old" [a] => do
@@ -4446,7 +4531,8 @@ partial def elabCopy (p : Pos) (recv : Syntax.Expr) (args : List Syntax.Arg) (ex
     if let some l ← lookupLocal? x then
       if let (some (.variant v), true) := ((← get).f.narrow.lookup l.uname, l.ty.isAdt) then
         return ← elabVariantCopy p l v args exp
-  let r ← elabExpr recv none
+  -- a heap record in a local is read in place: `copy` shares its unchanged heap fields
+  let r ← elabFieldRecv recv
   -- a generic record (SPEC-v3 §3.2): its definition at the receiver's type arguments
   let (rn, dd) ← match RecordEnv.genericRecord? (← get).datas r.ty with
     | some dd => pure (dd.name, dd)
@@ -4455,6 +4541,7 @@ partial def elabCopy (p : Pos) (recv : Syntax.Expr) (args : List Syntax.Arg) (ex
       pure (rn, ← getData p rn)
   if (← capModelOf? rn).isSome || (← holdsCap? rn).isSome then
     throwAt p s!"cannot copy capability `{rn}`: a capability is affine (SPEC-v3 §4.4)"
+  let heapRec ← heapRecE r.ty
   expectTy p exp r.ty
   let mut idxs : List Nat := []
   for a in args do
@@ -4462,9 +4549,14 @@ partial def elabCopy (p : Pos) (recv : Syntax.Expr) (args : List Syntax.Arg) (ex
     let some k := dd.fields.findIdx? (·.name == n) | throwAt a.pos s!"record `{rn}` has no field `{n}`"
     if idxs.contains k then throwAt a.pos s!"field `{n}` is given twice"
     idxs := idxs ++ [k]
-  let tmp ← freshTemp
-  let tmpE := Expr.var r.ty tmp .own
-  let mut lets : List Stmt := [.let p tmp r.ty false r]
+  -- the record copied: a heap record held in a local is read in place (not moved); any
+  -- other receiver is evaluated into a temporary first
+  let (tmpE, lets0) ← match heapRec, r with
+    | true, .var .. => pure (r, [])
+    | _, _ => do
+      let tmp ← freshTemp
+      pure (Expr.var r.ty tmp .own, [Stmt.let p tmp r.ty false r])
+  let mut lets : List Stmt := lets0
   let mut given : List (Nat × Expr) := []
   let sorted := idxs == idxs.mergeSort (· ≤ ·)
   for (k, a) in idxs.zip args do
@@ -4476,8 +4568,22 @@ partial def elabCopy (p : Pos) (recv : Syntax.Expr) (args : List Syntax.Arg) (ex
       setRangeOf n e
       lets := lets ++ [.let a.pos n f.ty false e]
       given := given ++ [(k, .var f.ty n .own)]
-  let fs := ((List.range dd.fields.length).zip dd.fields).map fun (k, f) =>
-    (given.lookup k).getD (.field f.ty tmpE rn f.name k)
+  -- an unchanged heap field is shared (SPEC-v3 §2.3): the copy and the original each hold a
+  -- reference
+  let basePl? : Option Place := match tmpE with
+    | .var t n m => some (.var t n m)
+    | _ => none
+  let mut fs : List Expr := []
+  for (k, f) in (List.range dd.fields.length).zip dd.fields do
+    match given.lookup k with
+    | some e => fs := fs ++ [e]
+    | none =>
+      if f.ty.isHeap then
+        let some bp := basePl? | throwAt p "internal error: copy without a base place"
+        fs := fs ++ [.sliceOp f.ty p .bufShare [.field f.ty bp rn f.name k] [] false]
+      else if ← heapRecE f.ty then
+        throwAt p s!"not implemented yet: `copy` that keeps the field `{f.name}` of type {f.ty}, a record holding heap values (give it a new value)"
+      else fs := fs ++ [.field f.ty tmpE rn f.name k]
   -- a value class's copy goes through its checked constructor (SPEC-v3 §1.2)
   let some (.data sd) ← findDecl? rn | throwAt p s!"internal error: no declaration of `{rn}`"
   if sd.isValue && !sd.requires.isEmpty then
@@ -4654,8 +4760,13 @@ partial def elabBufMethod (p : Pos) (recv : Syntax.Expr) (m : String) (args : Li
     | if pl.ty == .slice .u8 && m != "share" then
         throwAt p s!"cannot grow `{syntaxRoot recv}` with `{m}`: `&mut Bytes` is a byte view of fixed length; declare the parameter `&mut Buf<U8>` to grow it"
       else throwAt p s!"`{m}` needs a Buf (`Bytes`, `Buf<T>`), found {pl.ty}"
-  unless pl matches .var .. do
-    throwAt p s!"`{m}` needs a whole Buf variable or parameter"
+  -- a variable, a parameter, or a field of a record held in one (SPEC-v3 §2.3)
+  let rec wholeBuf : Place → Bool
+    | .var .. => true
+    | .field _ b .. => wholeBuf b
+    | _ => false
+  unless wholeBuf pl do
+    throwAt p s!"`{m}` needs a whole Buf variable, parameter or record field"
   let needWritable : ElabM Unit :=
     match k with
     | some .var | some (.param .refMut) => pure ()
@@ -4720,7 +4831,34 @@ partial def bufPlaceSyntax? (e : Syntax.Expr) : ElabM Bool := do
     match ← lookupLocal? n with
     | some l => pure (l.ty.isBuf || l.ty.isSlice)
     | none => pure false
+  | .field .. => bufFieldSyntax? e
   | _ => pure false
+
+/-- The type of a `Buf` or slice place: a local, or a `Buf` field of a record held in one. -/
+partial def bufPlaceTy? (e : Syntax.Expr) : ElabM (Option Ty) := do
+  match e with
+  | .ident _ n => pure ((← lookupLocal? n).map (·.ty))
+  | .field .. =>
+    unless ← bufFieldSyntax? e do return none
+    let st ← get
+    let t ← tryCatch (do pure (some (← elabPlaceExpr e).1.ty)) (fun _ => pure none)
+    set st
+    pure t
+  | _ => pure none
+
+/-- `r.f` (or `r.g.f`) with `r` a local and `f` a `Buf` field: a Buf place inside a record
+(SPEC-v3 §2.3). -/
+partial def bufFieldSyntax? (e : Syntax.Expr) : ElabM Bool := do
+  let rec rooted : Syntax.Expr → ElabM Bool
+    | .ident _ n => do pure (← lookupLocal? n).isSome
+    | .field _ b _ => rooted b
+    | _ => pure false
+  let .field _ b _ := e | return false
+  unless ← rooted b do return false
+  let st ← get
+  let t ← tryCatch (do pure (some (← elabPlaceExpr e).1.ty)) (fun _ => pure none)
+  set st
+  pure (t.any (·.isBuf))
 
 /-- A `String` place read as the place of its bytes (SPEC-v3 §2.2). -/
 partial def strView : Place → Place
@@ -4735,6 +4873,8 @@ partial def tyElem? : Ty → Option Ty
 /-- The type of `e` without keeping its elaboration (`none` if it does not elaborate). -/
 partial def peekTy? (e : Syntax.Expr) : ElabM (Option Ty) := do
   let st ← get
+  -- only the type is wanted: a heap field read as a value is not an error here
+  modify fun s => { s with peeking := true }
   let t ← tryCatch (do let r ← elabExpr e none; pure (some r.ty)) (fun _ => pure none)
   set st
   pure t
@@ -4756,13 +4896,13 @@ partial def elabBufRead? (p : Pos) (recv : Syntax.Expr) (m : String) (args : Lis
     -- `b.isUtf8()`: whether `String(b)` would succeed (SPEC-v3 §2.2)
     unless args.isEmpty do throwAt p "`isUtf8` takes no arguments"
     return some (← elabExpr (.call p "strIsUtf8" [.mk p none recv]) exp)
-  let .ident rp n := recv | return none
+  let rp := recv.pos
+  let some lty ← bufPlaceTy? recv | return none
   let vals := args.map (·.value)
   let I (x : String) : Syntax.Expr := .ident p x
   let N (k : Nat) : Syntax.Expr := .intLit p k (some .u64)
   let len : Syntax.Expr := .field rp recv "len"
-  let some l ← lookupLocal? n | return none
-  let some et := tyElem? l.ty | return none
+  let some et := tyElem? lty | return none
   match m with
   | "get" =>
     -- `{ val i = arg; if (i < b.len) Some(b[i]) else null }`
@@ -4775,7 +4915,7 @@ partial def elabBufRead? (p : Pos) (recv : Syntax.Expr) (m : String) (args : Lis
   | "pop" =>
     -- `{ val n = b.len; if (n > 0) { val x = b[n - 1]; b.truncate(n - 1); Some(x) } else null }`
     unless vals.isEmpty do throwAt p "`pop` takes no arguments"
-    unless l.ty.isBuf do throwAt p s!"`pop` needs a Buf (`Bytes`, `Buf<T>`), found {l.ty}"
+    unless lty.isBuf do throwAt p s!"`pop` needs a Buf (`Bytes`, `Buf<T>`), found {lty}"
     let body : Syntax.Expr := .block p [
       .valDecl p "pop$n" none len,
       .expr p (.ifE p (.binary p .gt (I "pop$n") (N 0))
@@ -4792,7 +4932,7 @@ partial def elabBufRead? (p : Pos) (recv : Syntax.Expr) (m : String) (args : Lis
   | _ =>
     let some (be, w) := bufGetInt? m | return none
     let [o] := vals | throwAt p s!"`{m}` takes 1 argument: `b.{m}(off)`"
-    unless et == .u8 do throwAt p s!"`{m}` reads bytes, found {l.ty}"
+    unless et == .u8 do throwAt p s!"`{m}` reads bytes, found {lty}"
     let k := w.bits / 8
     -- `{ val o = off; if (o <= b.len && k <= b.len - o) Some(b.loadLe<w>(o)) else null }`
     let load (bits : Nat) (off : Syntax.Expr) : Syntax.Expr :=
@@ -4883,6 +5023,13 @@ partial def elabBufCompare? (p : Pos) (op : Syntax.BinOp) (l r : Syntax.Expr) :
   let elemOf (e : Syntax.Expr) : ElabM (Option Ty) := do
     match e with
     | .ident _ n => pure ((← lookupLocal? n).bind (tyElem? ·.ty))
+    | .field .. =>
+      if ← bufFieldSyntax? e then
+        let st ← get
+        let t ← tryCatch (do pure (some (← elabPlaceExpr e).1.ty)) (fun _ => pure none)
+        set st
+        pure (t.bind tyElem?)
+      else pure ((← peekTy? e).bind tyElem?)
     | _ => pure ((← peekTy? e).bind tyElem?)
   let (some el, some er) := (← elemOf l, ← elemOf r)
     | throwAt p s!"`{op.toString}` compares two buffers or byte views (`Bytes`, `Buf<T>`, `&Bytes`, `&Slice<T>`)"
@@ -4913,6 +5060,16 @@ partial def strOperand (p : Pos) (e : Syntax.Expr) (n : String) : ElabM (List St
       if l.ty == .str then
         bindStrView n l
         return []
+  -- a `String` field of a record held in a local: a second reference to its bytes
+  if let .field .. := e then
+    if ← isPlaceSyntax e then
+      let st ← get
+      let pt ← tryCatch (do pure (some (← elabPlaceExpr e).1.ty)) (fun _ => pure none)
+      set st
+      if pt == some .str then
+        let (pl, _) ← elabPlaceExpr e
+        let t ← bindLocal p n (.buf .u8) .val
+        return [.let p t.uname (.buf .u8) false (.sliceOp (.buf .u8) p .bufShare [pl] [] false)]
   let e' ← elabExpr e (some .str)
   unless e'.ty == .str || untypedDiv e' do throwAt e.pos s!"expected a String, found {e'.ty}"
   let t ← bindLocal p n (.buf .u8) .val
@@ -4933,6 +5090,17 @@ partial def elabStrCompare (p : Pos) (op : Option Syntax.BinOp) (a b : Syntax.Ex
 
 /-- `s.utf8`: the bytes of a `String` variable, as a second reference (O(1), SPEC-v3 §2.2). -/
 partial def elabStrUtf8? (p : Pos) (r : Syntax.Expr) (exp : Option Ty) : ElabM (Option Expr) := do
+  -- a `String` field of a record held in a local (SPEC-v3 §2.3)
+  if let .field .. := r then
+    if ← isPlaceSyntax r then
+      let st ← get
+      let pt ← tryCatch (do pure (some (← elabPlaceExpr r).1)) (fun _ => pure none)
+      set st
+      if let some pl0 := pt then
+        if pl0.ty == .str then
+          let (pl, _) ← elabPlaceExpr r
+          expectTy p exp (.buf .u8)
+          return some (.sliceOp (.buf .u8) p .bufShare [pl] [] false)
   let .ident _ x := r | return none
   let some l ← lookupLocal? x | return none
   unless l.ty == .str do return none
@@ -5039,7 +5207,12 @@ partial def elabTemplate (p : Pos) (texts : List (List Nat)) (es : List Syntax.E
     | some .unit =>
       ss := ss ++ [.expr p (← elabExpr e (some .unit))] ++
         ([40, 41].map fun b => .expr p (.sliceOp .unit p .bufPush [outPl] [.lit .u8 b] false))
-    | some t => throwAt e.pos s!"a string template formats integers, Bool, String, Bytes (as hex) and Unit, found {t}"
+    | some t =>
+      -- a type with a `Show` impl (SPEC-v3 §2.7): its `show` appends the text
+      if (← findDecl? "Show.show").isSome && (← implements t "Show") then
+        ss := ss ++ [.expr p (← elabExpr (.call e.pos "Show.show" [.mk p none e, .mk p none O]) (some .unit))]
+      else
+        throwAt e.pos s!"a string template formats integers, Bool, String, Bytes (as hex), Unit and types with a `Show` impl, found {t}"
     | none => let _ ← elabExpr e none; throwAt e.pos "cannot format this expression in a string template"
   popScope
   pure (.block .str ss (.var (.buf .u8) out.uname .own))
@@ -5086,7 +5259,7 @@ partial def elabMapMethod? (p : Pos) (recv : Syntax.Expr) (m : String) (args : L
   let V : Syntax.Expr := .ident rp "map$view"
   let call (f : String) (xs : List Syntax.Expr) : Syntax.Expr :=
     .call p (pre ++ f) ((V :: xs).map (.mk p none ·))
-  let writes := ["set", "remove", "add", "clear"]
+  let writes := ["set", "remove", "add", "clear", "update"]
   if writes.contains m then
     match l.kind with
     | .var | .param .refMut => pure ()
@@ -5106,11 +5279,12 @@ partial def elabMapMethod? (p : Pos) (recv : Syntax.Expr) (m : String) (args : L
     | "get", false => do arity 1 "m.get(k)"; pure (call "get" vals)
     | "contains", _ => do arity 1 "m.contains(k)"; pure (call "has" vals)
     | "set", false => do arity 2 "m.set(k, v)"; pure (call "set" vals)
+    | "update", false => do arity 2 "m.update(k) { v -> .. }"; pure (call "update" vals)
     | "remove", _ => do arity 1 "m.remove(k)"; pure (call "remove" vals)
     | "add", true => do arity 1 "s.add(k)"; pure (call "add" vals)
     | "first", _ => do arity 0 "m.first()"; pure (call "first" [])
     | "last", _ => do arity 0 "m.last()"; pure (call "last" [])
-    | _, _ => throwAt p s!"unknown method `{m}` on {l.ty} (a map has `len`, `get`, `contains`, `set`, `remove`, `first`, `last`, `clear`, `share`; a set `add`, `remove`, `contains`, `first`, `last`)"
+    | _, _ => throwAt p s!"unknown method `{m}` on {l.ty} (a map has `len`, `get`, `contains`, `set`, `update`, `remove`, `first`, `last`, `clear`, `share`; a set `add`, `remove`, `contains`, `first`, `last`)"
   pushScope
   bindMapView "map$view" l
   let r ← elabExpr e exp
@@ -5470,6 +5644,8 @@ partial def getEnum (p : Pos) (n : String) : ElabM DataDef := do
       let (t, labels) ← resolveTyAt .field f.ty
       if labels != .pub then
         throwAt f.pos s!"field `{f.name}` of `{n}.{v.name}`: enum fields are public (no `Secret`)"
+      if ← heapTyE t then
+        throwAt f.pos s!"not implemented yet: heap values in enums (field `{f.name}` of `{n}.{v.name}` has type {t})"
       fields := fields ++ [{ name := f.name, ty := t }]
     if v.fields.any (·.default.isSome) then
       checkDefaults s!"`{n}.{v.name}`" ((v.fields.zip fields).map fun (q, f) =>
@@ -5619,7 +5795,7 @@ partial def elabBuiltinCons (p : Pos) (f : String) (args : List Syntax.Arg) (exp
   if a.name.isSome then throwAt a.pos s!"`{f}` takes a positional argument"
   match f, exp with
   | "Some", some t@(.adt "Option" [u]) =>
-    if u.isHeap then
+    if ← heapTyE u then
       throwAt p s!"not implemented yet: optional heap values (`{u}?`): they are not dropped yet (SPEC-v3 §2.12)"
     pure (.construct t 1 [← elabExpr a.value (some u)])
   | "Some", none =>
@@ -6163,8 +6339,35 @@ partial def elabCompound (p : Pos) (op : Syntax.BinOp) (cur : Expr) (v : Syntax.
 partial def elabValTuple (p : Pos) (pats : List (Option String)) (init : Syntax.Expr) :
     ElabM (List Stmt) := do
     let init' ← withTupleOk true (elabExpr init none)
+    -- a record (SPEC-v3 §2.3): destructuring consumes it; each name is bound to a field, by
+    -- position, a heap field to a second reference (the record itself is dropped with the
+    -- scope, so every reference is dropped exactly once)
+    let recDef? : Option (String × DataDef) ← match init'.ty with
+      | .record rn => do
+        match ← findDecl? rn with
+        | some (.data _) => pure (some (rn, ← getData p rn))
+        | _ => pure none
+      | t => pure ((RecordEnv.genericRecord? (← get).datas t).map fun dd => (dd.name, dd))
+    if let some (rn, dd) := recDef? then
+      if (← capModelOf? rn).isSome || (← holdsCap? rn).isSome then
+        throwAt p s!"cannot destructure capability `{rn}`"
+      if dd.fields.length != pats.length then
+        throwAt p s!"the pattern has {pats.length} names but `{rn}` has {dd.fields.length} fields"
+      let tmp ← freshTemp
+      let tmpE := Expr.var init'.ty tmp .own
+      let mut out : List Stmt := [.let p tmp init'.ty false init']
+      for ((n?, f), k) in (pats.zip dd.fields).zipIdx do
+        let some n := n? | continue
+        let e ← if f.ty.isHeap then
+            pure (Expr.sliceOp f.ty p .bufShare [.field f.ty (.var init'.ty tmp .own) rn f.name k] [] false)
+          else if ← heapRecE f.ty then
+            throwAt p s!"not implemented yet: destructuring the field `{f.name}` of type {f.ty}, a record holding heap values"
+          else pure (Expr.field f.ty tmpE rn f.name k)
+        let l ← bindLocal p n f.ty .val
+        out := out ++ [.let p l.uname f.ty false e]
+      return out
     let .tuple ts := init'.ty
-      | throwAt p s!"`val (..) = e` needs a tuple-valued expression, found {init'.ty}"
+      | throwAt p s!"`val (..) = e` needs a tuple-valued expression or a record, found {init'.ty}"
     if ts.length != pats.length then
       throwAt p s!"the pattern has {pats.length} names but the value has {ts.length} components"
     let mut names : List (Option String × Ty) := []

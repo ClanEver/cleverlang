@@ -131,6 +131,7 @@ def register(m):
     register_by(m)
     register_eq_values(m)
     register_defaults(m)
+    register_show(m)
 
 
 def register_generic(m):
@@ -659,4 +660,53 @@ def register_defaults(m):
         ("boxNamed", lambda a: add(32, mul(32, a, 10), 4), [[0], [42], [429496729]]),
         ("slotDefault", lambda a: 3, [[0], [M8]]),
         ("slotGiven", lambda a, w: add(32, w, a), [[1, 2], [M8, M32 - M8], [M8, M32 - M8 + 1]]),
+    ]
+
+
+def register_show(m):
+    """derive_show: SPEC-v3 §0.8 F7 rendering, written out here: records `R(a, b)`, enum
+    variants `E.V` / `E.V(a)`, `Some(x)` / `None`, `Bytes` as `x"hex"`, `String` as a JSON
+    string (Python's json.dumps with ensure_ascii=False), arrays `[a, b]`. A `String`
+    result is itself printed as a JSON string."""
+    import json
+    CASE = m.CASE
+
+    class S:
+        def __init__(self, text):
+            self.text = text
+
+        def __str__(self):
+            return json.dumps(self.text, ensure_ascii=False)
+
+    def js(t):
+        return json.dumps(t, ensure_ascii=False)
+
+    def point(x, y):
+        return f"Point({x}, {y})"
+
+    def shape(a, r, k):
+        if k == 0:
+            return "Shape.Dot"
+        if k == 1:
+            return f"Shape.Circle({point(a, 1)}, {r})"
+        return f"Shape.Tagged({'true' if r > 5 else 'false'})"
+
+    def user(name, key, pts, best):
+        b = "None" if best is None else f"Some({best})"
+        return f"User({js(name)}, x\"{key.hex()}\", [{', '.join(map(str, pts))}], {b})"
+
+    def users(n, best):
+        u = user('q"\n' + str(n), bytes([1, 255]), [1, 2, 3], None)
+        v = user("é\t", b"", [0, 65535, 0], best)
+        return S(f"{u}; {v}")
+
+    def generic(a, c):
+        bx = f"Box(Box({'true' if a else 'false'}))"
+        return S(f"{bx} <{c}C> <{c}> <Box({point(1, 2)})>")
+
+    CASE["derive_show"] = [
+        ("points", lambda a, b: S(point(a, b)), [[0, 0], [-5, 9], [-2147483648, 2**64 - 1]]),
+        ("shapes", lambda a, r, k: S(shape(a, r, k)), [[2, 9, 0], [2, 9, 1], [-7, 0, 1], [0, 5, 2], [0, 6, 9]]),
+        ("users", users, [[5, 9], [-12, 0], [0, 4294967295]]),
+        ("generic", generic, [[True, -3], [False, 32767], [True, -32768]]),
     ]
