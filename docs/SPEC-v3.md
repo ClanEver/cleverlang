@@ -588,6 +588,85 @@ Files: `Clever/Core/Elab/Data.lean`, `Clever/Flow/Lower/Data.lean`,
 | D3 | named and default arguments, extension and member functions, value classes, `copy` on variants, `clever checks --input` |
 | D4 | recursive enums (needs `bytes` B1): a field whose type mentions the enum being declared is stored as a heap cell (RC, §2.3); the enum becomes a heap type; layout of the field is one pointer. No user-visible `Box`. Drops of recursive types are iterative (§2.4) |
 
+### 1.8 Status (stream `data`, 2026-11-11)
+
+**Built (D1, D2, D3):** enums, `when`, smart casts,
+`Option`/`T?`, `Result`/`?` and the sugar (§15, 2026-11-10); and now:
+
+- **Named and default arguments** on functions and record constructors. A default is an
+  expression over constants and the earlier by-value parameters (fields), type-checked once
+  at the declaration (`checkDefaults`); a default that names a later parameter, a default on
+  a borrowed parameter, and a missing argument without a default are errors. A call that
+  leaves arguments out evaluates the written ones in source order into temporaries (borrowed
+  ones as places), then each missing default in parameter order, elaborated in a scope that
+  holds only the earlier parameters' temporaries (the caller's locals are invisible), so
+  Core shows the default copied into the call (`elabWithDefaults`). Calls that give every
+  argument are elaborated exactly as before. Not built: defaults on generic functions
+  (`not implemented yet`) and on enum variant fields.
+- **Extension and member functions** `fun H.f(this | &this | &mut this, ..)` for every head:
+  `U8`..`U128`, `I8`..`I128`, `Bool`, `Array` (the receiver type written in full,
+  `fun Array<U32, 4>.sum(&this)`), `Bytes`, `Buf`, records, value classes, enums, `Option`
+  and `Result`. Members written in a `data`, `enum` (after the variants) or `value class`
+  body are lifted by the parser to the top-level functions `H$f` (`Decl.expandMembers`).
+  Inside a function whose receiver is a record or value class, a field is reachable
+  unqualified; it hides a constant of the same name (locals hide it). A duplicate extension
+  and an extension named like a built-in method of its head (`U64.toU32`, `copy`, the slice
+  and `Buf` methods, ...) are errors at the declaration. Member *calls* still need the
+  receiver (`this.copy(..)`, not `copy(..)`).
+- **Value classes** `value class C(val v: T) requires .. { .. }`: a distinct one-field record
+  type (`C(x)` renders like a record). Every construction (`C(e)`, `copy`) goes through the
+  generated checked constructor `C$new` whose `requires` are the class's (trap
+  `precondition failed`); a class without `requires` costs nothing. `==` and `!=` are
+  structural on records and value classes (new for records too) and on enums with record
+  fields.
+- **`copy` on an enum payload variant** under a smart cast (`e.copy(tag = 1u8)`, type `E`).
+- **Enums, `Option`, `Result` and value classes at `export` boundaries** (F6 for `data`),
+  by value, `&` and `&mut`, as parameters and results, on interp, C, wasm-c, wasm-direct and
+  the Lean model. They cross with the §1.3 layout (by-value aggregates are pointers, an
+  aggregate result an `sret` pointer). An export whose parameters hold an enum is lowered as
+  a checking wrapper (like a function with `requires`) that loads every tag the host passed
+  and every `Bool` byte inside the current variant's payload, and traps `boundary` on a tag
+  that is no discriminant or a byte above 1 (`Lower.checkHostValue`; padding and other
+  variants' payloads are not read). A value class with `requires` inside an export parameter
+  (directly or in record fields) is checked by `C$ok(x.v)`, a generated function holding the
+  conjunction of the clauses, as a `Requires` with `boundary := true` (trap `boundary`; the
+  Lean model's `chkBnd` and `Trap.boundary`). New trap reason `TrapReason.boundary`
+  (`invalid value at a boundary`).
+- **Harness:** `tools/clvsig.py` has an independent model of the §1.3 layout (`Layouts`):
+  enums (declared reprs and discriminants), `Option`, `Result`, `T?`, value classes and
+  records holding them cross the C and wasm harnesses as their bytes, encoded from and
+  decoded back to the `clever run` syntax; a byte list given for such a parameter is passed
+  as it is (what a host may send). `clever run` reads enum arguments (`E.V(..)`, `Some(x)`,
+  `None`, `Ok(x)`, `Err(e)`).
+- **`clever checks --input`**: only the surviving trap sites whose condition is
+  data-dependent on the parameters of an export (`Flow/InputDeps.lean`: a may-analysis,
+  flow insensitive inside a function, memory as one cell, a fixpoint over calls; control
+  dependence is not followed). Tested by `tests/checks/run.sh` on C and wasm.
+- Tests: `adt_named`, `adt_ext`, `adt_value`, `adt_copy`, `adt_boundary` (with
+  `adt_boundary.native.expect`: out-of-range tags, a `Bool` byte of 2, an invalid value
+  class, garbage in padding and in other variants' payloads), and the errors
+  `err_adt_{default_later,default_borrowed,default_type,missing_arg,named_twice,
+  ext_duplicate,ext_builtin,ext_field_unqualified,value_two_fields,value_mixed,copy_nocast,
+  extern,vc_extern}`. Models in `tools/expects/data.py`.
+
+**Not built (remaining for `data`):**
+
+- **The representation of `T`** for a value class in Flow, C and the ABI: a value class is a
+  one-field record, so it is passed by pointer like one (a `Percent` export parameter is a
+  pointer to 4 bytes, not a `uint32_t`). The Lean model's one-field `structure` is built.
+- **Value-class invariants as facts** about `c.v` in the v2 fact set (checks that the
+  invariant implies are not removed yet).
+- **Boundary checks on extern and capability-member results** (`--caps=host`): an extern
+  whose signature holds an enum, `Option` or `Result` is rejected (`not implemented yet`,
+  `err_adt_extern`). A value class with `requires` inside an array, an enum, `Option` or
+  `Result` export parameter is rejected likewise. Derived `decode`/`Arbitrary` (§3.6),
+  `by` delegation (§3.4) and `store<C>` in `unsafe` (§11.4) are their owners' work and must
+  build a `C` through `C$new`.
+- The host checks of an export run on internal calls of that export too (they are part of
+  its wrapper, as `requires` are); they always pass there.
+- The `Inst.refAssert` before every `variantField` (§1.5),
+  enum constants, **D4** (recursive enums), and the 65,537-variant error test.
+
 ---
 
 ## 2. bytes: heap, memory model and collections
@@ -3518,6 +3597,16 @@ in the commit.
   uses a `pure extern`), and a constant computed through a comptime function has no
   `#guard` in the Lean model; a macro returns `Bytes` until `String` exists; the "Core hash"
   invariance of `fmt` is tested on the Lean model text until §6.4's hash lands.
+- 2026-11-11 (`data`, §1.8): D3, and enums, `Option`,
+  `Result` and value classes at export boundaries with the harness support of F6. Changes to
+  the contract: a value class is a one-field record in Core and Flow (the representation of
+  `T` in Flow and the ABI is not built); its invariant is checked by the generated `C$new`
+  (constructions) and `C$ok` (export parameters, a `Requires` with `boundary`), and the
+  host checks of an export are part of its wrapper, so they also run on internal calls;
+  inside a member or extension function a field hides a constant of the same name; `==` is
+  structural on records as well; defaults are elaborated per call in a scope of the
+  earlier parameters' temporaries, and a borrowed parameter cannot have one; extension
+  receivers with type arguments are written in full (`fun Array<U32, 4>.sum(&this)`).
 - 2026-11-11 (`concurrency`): §10.8 records what C1-C4 built. Changes to the contract: the
   coroutine transformation is a Flow pass (`Flow/Coro.lean`) and the scheduler generated
   Flow (`Flow/Executor.lean`), not Core and `lib/std/*.clv`; a new trap `deadlock`;
