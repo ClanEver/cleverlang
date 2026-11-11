@@ -2,7 +2,7 @@ build      program                  sha256:43cf8402e4cf052dad8cfdc896476f586a066
 target     route                    c (native; C printed for the host's C compiler)
 proven     removed checks           204 (bounds 148, overflow 48, div 8)
 checked    trap sites               44 (bounds 36, div 2, overflow 6)
-           scheduled order          90 regions reordered, each validated against the dependency table at compile time (SPEC-v2 §6)
+           scheduled order          52 regions reordered, each validated against the dependency table at compile time (SPEC-v2 §6)
 tested     passes                   Parser, Elab, Effects, Secrecy, Ownership, Moves, Lower, Optimize, Sched, Legalize, C printer (differential: interp, c, wasm, lean)
 assumed    host obligations         9 exports: valid, non-overlapping buffers; discard `&mut` memory (and the wasm instance) after a trap
            intrinsics               4: the instruction computes its reference body (tests/hw)
@@ -59,51 +59,27 @@ function shake256Block  (lib/crypto/keccak.clv:209)
   checks      remaining      none
               removed        bounds (range) 3
   schedule    reordered      1 regions (5 items), validated
-function hwSha256Maj  (lib/crypto/keccak.clv:18)
+function hwSha256Ch  (lib/crypto/keccak.clv:17)
   checks      remaining      none
-  schedule    reordered      1 regions (5 items), validated
-function hwSha256BigSigma0  (lib/crypto/keccak.clv:19)
-  checks      remaining      none
-  schedule    reordered      1 regions (5 items), validated
-function hwSha256BigSigma1  (lib/crypto/keccak.clv:20)
-  checks      remaining      none
-  schedule    reordered      1 regions (5 items), validated
-function hwSha256SmallSigma0  (lib/crypto/keccak.clv:21)
-  checks      remaining      none
-  schedule    reordered      1 regions (5 items), validated
-function hwSha256SmallSigma1  (lib/crypto/keccak.clv:22)
-  checks      remaining      none
-  schedule    reordered      1 regions (5 items), validated
+  schedule    reordered      1 regions (4 items), validated
 function hwSha256Round  (lib/crypto/keccak.clv:26)
   checks      remaining      none
-  schedule    reordered      4 regions (28 items), validated
+  schedule    reordered      2 regions (15 items), validated
 function sha256Rounds4  (lib/crypto/keccak.clv:44)
   checks      remaining      none
-  schedule    reordered      17 regions (150 items), validated
+  schedule    reordered      8 regions (68 items), validated
 function sha256Sched4  (lib/crypto/keccak.clv:67)
   checks      remaining      none
-  schedule    reordered      9 regions (83 items), validated
-function hwSha512Maj  (lib/crypto/keccak.clv:81)
+  schedule    reordered      1 regions (35 items), validated
+function hwSha512Ch  (lib/crypto/keccak.clv:80)
   checks      remaining      none
-  schedule    reordered      1 regions (5 items), validated
-function hwSha512BigSigma0  (lib/crypto/keccak.clv:82)
-  checks      remaining      none
-  schedule    reordered      1 regions (5 items), validated
-function hwSha512BigSigma1  (lib/crypto/keccak.clv:83)
-  checks      remaining      none
-  schedule    reordered      1 regions (5 items), validated
-function hwSha512SmallSigma0  (lib/crypto/keccak.clv:84)
-  checks      remaining      none
-  schedule    reordered      1 regions (5 items), validated
-function hwSha512SmallSigma1  (lib/crypto/keccak.clv:85)
-  checks      remaining      none
-  schedule    reordered      1 regions (5 items), validated
+  schedule    reordered      1 regions (4 items), validated
 function hwSha512Round  (lib/crypto/keccak.clv:88)
   checks      remaining      none
-  schedule    reordered      4 regions (28 items), validated
+  schedule    reordered      2 regions (15 items), validated
 function sha512Rounds2  (lib/crypto/keccak.clv:107)
   checks      remaining      none
-  schedule    reordered      9 regions (76 items), validated
+  schedule    reordered      4 regions (34 items), validated
 function sha512Sched2  (lib/crypto/keccak.clv:130)
   checks      remaining      none
-  schedule    reordered      5 regions (43 items), validated
+  schedule    reordered      1 regions (19 items), validated

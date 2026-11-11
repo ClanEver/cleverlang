@@ -4,7 +4,7 @@ proven     laws                     3 (of which 0 assuming extern axioms, 0 nati
            removed checks           1 (bounds 1)
            preconditions            13 discharged at the call site
 checked    trap sites               13 (precondition 13)
-           scheduled order          4 regions reordered, each validated against the dependency table at compile time (SPEC-v2 §6)
+           scheduled order          5 regions reordered, each validated against the dependency table at compile time (SPEC-v2 §6)
 tested     passes                   Parser, Elab, Effects, Secrecy, Ownership, Moves, Lower, Optimize, Sched, Legalize, C printer (differential: interp, c, wasm, lean)
            LeanModel printer        links "proven about the model" to the code (the model runs every test call)
 assumed    host obligations         1 exports: valid, non-overlapping buffers; discard `&mut` memory (and the wasm instance) after a trap
@@ -45,3 +45,4 @@ function sumFirst  (examples/goldilocks_contracts.clv:89)
               removed        bounds (loop, requires n <= xs.len) 1
   preconds    discharged     by ensures canon.ensures.0 [sha256:19e67f1b7c6b73608266d21ecd8bf3cc3490b17fbaaa65cce33c97e58b030b04] 1
   assumptions emitted        requires n <= xs.len; ensures canon.ensures.0 [sha256:19e67f1b7c6b73608266d21ecd8bf3cc3490b17fbaaa65cce33c97e58b030b04]; ensures add.ensures.0 [sha256:27b0edf1acce73539664e73b6caf1c4810bdcc20f21ddde4fb2f1bf64493f3cf]
+  schedule    reordered      1 regions (10 items), validated

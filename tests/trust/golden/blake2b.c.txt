@@ -4,7 +4,7 @@ target     route                    c (native; C printed for the host's C compil
 proven     removed checks           2338 (bounds 2334, overflow 4)
            preconditions            2 discharged at the call site
 checked    trap sites               206 (bounds 198, precondition 7, out of memory 1)
-           scheduled order          176 regions reordered, each validated against the dependency table at compile time (SPEC-v2 §6)
+           scheduled order          139 regions reordered, each validated against the dependency table at compile time (SPEC-v2 §6)
 tested     passes                   Parser, Elab, Effects, Secrecy, Ownership, Moves, Lower, Optimize, Sched, Legalize, C printer (differential: interp, c, wasm, lean)
            heap runtime             refines the model (Flow helpers and allocator; differential and sanitizer builds)
 assumed    host obligations         3 exports: valid, non-overlapping buffers; discard `&mut` memory (and the wasm instance) after a trap
@@ -31,65 +31,44 @@ function hashWords  (lib/crypto/blake2b.clv:88)
 function blake2bInto  (lib/crypto/blake2b.clv:121)
   checks      remaining      precondition 3
               removed        bounds (linear (4 facts, certificate checked)) 2
-  schedule    reordered      6 regions (49 items), validated
+  schedule    reordered      5 regions (42 items), validated
 function blake2b  (lib/crypto/blake2b.clv:132)
   checks      remaining      none
   schedule    reordered      1 regions (13 items), validated
+function blake2bKeyed  (lib/crypto/blake2b.clv:139)
+  checks      remaining      none
+  schedule    reordered      1 regions (8 items), validated
 function blake2b512  (lib/crypto/blake2b.clv:150)
   checks      remaining      precondition 1
   preconds    discharged     by range 2
   schedule    reordered      1 regions (31 items), validated
 function selftestSeq  (lib/crypto/blake2b.clv:158)
   checks      remaining      none
-  schedule    reordered      3 regions (24 items), validated
+  schedule    reordered      3 regions (26 items), validated
 function selftest  (lib/crypto/blake2b.clv:174)
   checks      remaining      none
   schedule    reordered      1 regions (538 items), validated
-function hwSha256Maj  (lib/crypto/blake2b.clv:18)
+function hwSha256Ch  (lib/crypto/blake2b.clv:17)
   checks      remaining      none
-  schedule    reordered      1 regions (5 items), validated
-function hwSha256BigSigma0  (lib/crypto/blake2b.clv:19)
-  checks      remaining      none
-  schedule    reordered      1 regions (5 items), validated
-function hwSha256BigSigma1  (lib/crypto/blake2b.clv:20)
-  checks      remaining      none
-  schedule    reordered      1 regions (5 items), validated
-function hwSha256SmallSigma0  (lib/crypto/blake2b.clv:21)
-  checks      remaining      none
-  schedule    reordered      1 regions (5 items), validated
-function hwSha256SmallSigma1  (lib/crypto/blake2b.clv:22)
-  checks      remaining      none
-  schedule    reordered      1 regions (5 items), validated
+  schedule    reordered      1 regions (4 items), validated
 function hwSha256Round  (lib/crypto/blake2b.clv:26)
   checks      remaining      none
-  schedule    reordered      4 regions (28 items), validated
+  schedule    reordered      2 regions (15 items), validated
 function sha256Rounds4  (lib/crypto/blake2b.clv:44)
   checks      remaining      none
-  schedule    reordered      17 regions (150 items), validated
+  schedule    reordered      8 regions (68 items), validated
 function sha256Sched4  (lib/crypto/blake2b.clv:67)
   checks      remaining      none
-  schedule    reordered      9 regions (83 items), validated
-function hwSha512Maj  (lib/crypto/blake2b.clv:81)
+  schedule    reordered      1 regions (35 items), validated
+function hwSha512Ch  (lib/crypto/blake2b.clv:80)
   checks      remaining      none
-  schedule    reordered      1 regions (5 items), validated
-function hwSha512BigSigma0  (lib/crypto/blake2b.clv:82)
-  checks      remaining      none
-  schedule    reordered      1 regions (5 items), validated
-function hwSha512BigSigma1  (lib/crypto/blake2b.clv:83)
-  checks      remaining      none
-  schedule    reordered      1 regions (5 items), validated
-function hwSha512SmallSigma0  (lib/crypto/blake2b.clv:84)
-  checks      remaining      none
-  schedule    reordered      1 regions (5 items), validated
-function hwSha512SmallSigma1  (lib/crypto/blake2b.clv:85)
-  checks      remaining      none
-  schedule    reordered      1 regions (5 items), validated
+  schedule    reordered      1 regions (4 items), validated
 function hwSha512Round  (lib/crypto/blake2b.clv:88)
   checks      remaining      none
-  schedule    reordered      4 regions (28 items), validated
+  schedule    reordered      2 regions (15 items), validated
 function sha512Rounds2  (lib/crypto/blake2b.clv:107)
   checks      remaining      none
-  schedule    reordered      9 regions (76 items), validated
+  schedule    reordered      4 regions (34 items), validated
 function sha512Sched2  (lib/crypto/blake2b.clv:130)
   checks      remaining      none
-  schedule    reordered      5 regions (43 items), validated
+  schedule    reordered      1 regions (19 items), validated

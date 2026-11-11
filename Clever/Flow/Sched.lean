@@ -5,7 +5,8 @@ import Clever.Flow.SchedCheck
 
 Runs on the C path after `Optimize` and before `Legalize`. Inside every region (a maximal
 run of items: straight-line instructions, guards and units, see `SchedCheck`) it reorders
-the items, top down, against a simple issue model: items issue in order, `issueWidth`
+the items, top down, by one of two policies (`policyOf`). A region with a multiply is
+ordered against a simple issue model: items issue in order, `issueWidth`
 instructions a cycle, and an item starts once its predecessors have finished (latency
 `mul`/`mulhiU`/`mulhiS` 3, `load`/`vload` 4, a unit its internal critical path, everything
 else 1). The next item is the first one **in input order** that can start without waiting;
@@ -15,6 +16,9 @@ already keeps the machine busy stays as written, and a stall is filled with inde
 work. The bodies of units that have a unit of another data component beside them (lanes:
 `lanes for` copies, independent field operations) keep their own order: the C compiler
 interleaves such units itself, and reordering inside them costs registers (SPEC-v2 §6.1).
+A region without a multiply is ordered highest first, ties to the item whose data component
+was scheduled least recently, then to input order (the pass before 37aa90b): that
+interleaves the independent chains of Keccak-f and keeps clang's spills down there.
 Nothing else changes, and every scheduled function is checked by the independent validator
 `SchedCheck.checkFunc` before it is used.
 
@@ -61,9 +65,75 @@ private partial def find (parent : Array Nat) (x : Nat) : Nat :=
   let p := parent[x]!
   if p == x then x else find parent p
 
+/-- How a region is ordered (SPEC-v2 §6.1). `issue`: the in-order issue model (the next item
+is the first in input order that can start without waiting). `height`: highest first, ties
+to the data component scheduled least recently, then input order (the pass before 37aa90b). -/
+inductive Policy where
+  | issue
+  | height
+  deriving BEq, Repr, Inhabited
+
+/-- The data components of a region: classes of items connected by data dependencies. -/
+def dataComps (env : Env) (items : Array Inst) : Array Nat := Id.run do
+  let n := items.size
+  let mut parent : Array Nat := Array.range n
+  let mut lastWrite : Std.HashMap LocalId Nat := {}
+  let mut readsSince : Std.HashMap LocalId (Array Nat) := {}
+  for b in [0:n] do
+    let ib := info env items[b]!
+    let mut ps : Array Nat := #[]
+    for r in ib.reads do
+      if let some a := lastWrite.get? r then ps := ps.push a
+    for w in ib.writes do
+      if let some a := lastWrite.get? w then ps := ps.push a
+      ps := ps ++ readsSince.getD w #[]
+    for a in ps do
+      if a != b then
+        let ra := find parent a
+        let rb := find parent b
+        if ra != rb then parent := parent.set! ra rb
+    for w in ib.writes do
+      lastWrite := lastWrite.insert w b
+      readsSince := readsSince.insert w #[]
+    for r in ib.reads do
+      readsSince := readsSince.insert r ((readsSince.getD r #[]).push b)
+  return (Array.range n).map (find parent)
+
+/-- The `height` policy: list scheduling, top down, highest first; ties go to the item whose
+data component was scheduled least recently, then to input order. -/
+def heightOrder (succs : Array (Array Nat)) (npreds0 : Array Nat) (height : Array Nat)
+    (comp : Array Nat) : Array Nat := Id.run do
+  let n := succs.size
+  let mut npreds := npreds0
+  let mut lastTime : Array Int := Array.replicate n (-1)
+  let mut ready : Array Nat := (Array.range n).filter (npreds[·]! == 0)
+  let mut order : Array Nat := Array.mkEmpty n
+  let mut time : Int := 0
+  while !ready.isEmpty do
+    let mut best := 0
+    for k in [1:ready.size] do
+      let x := ready[k]!
+      let y := ready[best]!
+      let hx := height[x]!
+      let hy := height[y]!
+      let tx := lastTime[comp[x]!]!
+      let ty := lastTime[comp[y]!]!
+      if hx > hy || (hx == hy && (tx < ty || (tx == ty && x < y))) then best := k
+    let x := ready[best]!
+    ready := ready.swapAt! best ready.back! |>.2 |>.pop
+    order := order.push x
+    lastTime := lastTime.set! comp[x]! time
+    time := time + 1
+    for s in succs[x]! do
+      npreds := npreds.modify s (· - 1)
+      if npreds[s]! == 0 then ready := ready.push s
+  if order.size != n then return Array.range n
+  return order
+
 /-- The scheduled order of one region (a permutation of `0..n`) and its critical path.
 `lats` are the items' latencies, `sizes` their instruction counts. -/
-def scheduleRegion (env : Env) (items : Array Inst) (lats sizes : Array Nat) : Array Nat × Nat :=
+def scheduleRegion (env : Env) (items : Array Inst) (lats sizes : Array Nat)
+    (policy : Policy := .issue) : Array Nat × Nat :=
   Id.run do
   let n := items.size
   let infos := items.map (info env)
@@ -145,6 +215,8 @@ def scheduleRegion (env : Env) (items : Array Inst) (lats sizes : Array Nat) : A
   let mut preds : Array (Array Nat) := Array.replicate n #[]
   for a in [0:n] do
     for b in succs[a]! do preds := preds.modify b (·.push a)
+  if policy == .height then
+    return (heightOrder succs npreds height (dataComps env items), crit)
   -- list scheduling, top down, against the issue model (times in 1/issueWidth cycles)
   let w := issueWidth
   let mut fin : Array Nat := Array.replicate n 0
@@ -183,31 +255,21 @@ partial def instCount : Inst → Nat
   | .ite _ t e => 1 + (t ++ e).foldl (fun n j => n + instCount j) 0
   | _ => 1
 
-/-- The data components of a region: classes of items connected by data dependencies. -/
-def dataComps (env : Env) (items : Array Inst) : Array Nat := Id.run do
-  let n := items.size
-  let mut parent : Array Nat := Array.range n
-  let mut lastWrite : Std.HashMap LocalId Nat := {}
-  let mut readsSince : Std.HashMap LocalId (Array Nat) := {}
-  for b in [0:n] do
-    let ib := info env items[b]!
-    let mut ps : Array Nat := #[]
-    for r in ib.reads do
-      if let some a := lastWrite.get? r then ps := ps.push a
-    for w in ib.writes do
-      if let some a := lastWrite.get? w then ps := ps.push a
-      ps := ps ++ readsSince.getD w #[]
-    for a in ps do
-      if a != b then
-        let ra := find parent a
-        let rb := find parent b
-        if ra != rb then parent := parent.set! ra rb
-    for w in ib.writes do
-      lastWrite := lastWrite.insert w b
-      readsSince := readsSince.insert w #[]
-    for r in ib.reads do
-      readsSince := readsSince.insert r ((readsSince.getD r #[]).push b)
-  return (Array.range n).map (find parent)
+/-- Whether `i` multiplies, recursively. -/
+partial def hasMul : Inst → Bool
+  | .bin _ .mul .. | .bin _ .mulhiU .. | .bin _ .mulhiS .. => true
+  | .block _ b | .loop _ b => b.any hasMul
+  | .ite _ t e => t.any hasMul || e.any hasMul
+  | _ => false
+
+/-- The policy of a region: `issue` where it multiplies, `height` where it does not. The
+issue model was made for multiply-heavy limb code (the X25519 ladder, the Pasta and Vesta
+kernels), where the highest-first order made clang spill; on code without a multiply
+(Keccak-f, ML-KEM's sampling and coding) the highest-first order is the faster one, and
+input order costs clang registers instead: SHA3-256 0.85x and ML-KEM-768 keygen 0.64x with
+`height` there, every multiply-heavy row the same (docs/perf/SCOREBOARD.md). -/
+def policyOf (items : Array Inst) : Policy :=
+  if items.any hasMul then .issue else .height
 
 mutual
 /-- Schedule every region of `xs`; returns the new list and its critical path. -/
@@ -251,7 +313,7 @@ partial def schedList (env : Env) (xs : List Inst) (keep : Bool := false) :
         out := out ++ items'
         crit := crit + items'.size
       else
-        let (order, c) := scheduleRegion env items' lats sizes
+        let (order, c) := scheduleRegion env items' lats sizes (policyOf items')
         if order != Array.range items'.size then
           modify fun g => { g with regions := g.regions + 1, items := g.items + items'.size }
         out := out ++ order.map (items'[·]!)

@@ -2,7 +2,7 @@ build      program                  sha256:7d7ebd0f229255654cdbc752db3b9bc62570a
 target     route                    c (native; C printed for the host's C compiler)
 proven     removed checks           463 (overflow 193, bounds 242, div 28)
 checked    trap sites               59 (div 4, overflow 15, bounds 40)
-           scheduled order          166 regions reordered, each validated against the dependency table at compile time (SPEC-v2 §6)
+           scheduled order          123 regions reordered, each validated against the dependency table at compile time (SPEC-v2 §6)
 tested     passes                   Parser, Elab, Effects, Secrecy, Ownership, Moves, Lower, Optimize, Sched, Legalize, C printer (differential: interp, c, wasm, lean)
 assumed    laws                     7 not proven (not checked 7)
            host obligations         5 exports: valid, non-overlapping buffers; discard `&mut` memory (and the wasm instance) after a trap
@@ -84,15 +84,14 @@ function mlkemSubToMessage  (lib/crypto/mlkem768.clv:441)
 function mlkemPkeKeygen  (lib/crypto/mlkem768.clv:454)
   checks      remaining      none
               removed        bounds (range) 5, overflow (range) 1
-  schedule    reordered      3 regions (19 items), validated
+  schedule    reordered      1 regions (8 items), validated
 function mlkemPkeEncrypt  (lib/crypto/mlkem768.clv:483)
   checks      remaining      none
               removed        bounds (range) 3, overflow (range) 1
-  schedule    reordered      4 regions (21 items), validated
+  schedule    reordered      2 regions (11 items), validated
 function mlkemPkeDecrypt  (lib/crypto/mlkem768.clv:521)
   checks      remaining      none
               removed        bounds (range) 1
-  schedule    reordered      1 regions (7 items), validated
 function mlkem768Keygen  (lib/crypto/mlkem768.clv:541)
   checks      remaining      none
               removed        bounds (range) 3
@@ -103,7 +102,7 @@ function mlkem768Encaps  (lib/crypto/mlkem768.clv:552)
 function mlkem768Decaps  (lib/crypto/mlkem768.clv:568)
   checks      remaining      none
               removed        bounds (range) 4
-  schedule    reordered      3 regions (25 items), validated
+  schedule    reordered      3 regions (27 items), validated
 function mlkem768CheckEk  (lib/crypto/mlkem768.clv:591)
   checks      remaining      none
   schedule    reordered      1 regions (21 items), validated
@@ -156,51 +155,27 @@ function crypto::shake256Block  (lib/crypto/mlkem768.clv:1974)
   checks      remaining      none
               removed        bounds (range) 3
   schedule    reordered      1 regions (5 items), validated
-function hwSha256Maj  (lib/crypto/mlkem768.clv:18)
+function hwSha256Ch  (lib/crypto/mlkem768.clv:17)
   checks      remaining      none
-  schedule    reordered      1 regions (5 items), validated
-function hwSha256BigSigma0  (lib/crypto/mlkem768.clv:19)
-  checks      remaining      none
-  schedule    reordered      1 regions (5 items), validated
-function hwSha256BigSigma1  (lib/crypto/mlkem768.clv:20)
-  checks      remaining      none
-  schedule    reordered      1 regions (5 items), validated
-function hwSha256SmallSigma0  (lib/crypto/mlkem768.clv:21)
-  checks      remaining      none
-  schedule    reordered      1 regions (5 items), validated
-function hwSha256SmallSigma1  (lib/crypto/mlkem768.clv:22)
-  checks      remaining      none
-  schedule    reordered      1 regions (5 items), validated
+  schedule    reordered      1 regions (4 items), validated
 function hwSha256Round  (lib/crypto/mlkem768.clv:26)
   checks      remaining      none
-  schedule    reordered      4 regions (28 items), validated
+  schedule    reordered      2 regions (15 items), validated
 function sha256Rounds4  (lib/crypto/mlkem768.clv:44)
   checks      remaining      none
-  schedule    reordered      17 regions (150 items), validated
+  schedule    reordered      8 regions (68 items), validated
 function sha256Sched4  (lib/crypto/mlkem768.clv:67)
   checks      remaining      none
-  schedule    reordered      9 regions (83 items), validated
-function hwSha512Maj  (lib/crypto/mlkem768.clv:81)
+  schedule    reordered      1 regions (35 items), validated
+function hwSha512Ch  (lib/crypto/mlkem768.clv:80)
   checks      remaining      none
-  schedule    reordered      1 regions (5 items), validated
-function hwSha512BigSigma0  (lib/crypto/mlkem768.clv:82)
-  checks      remaining      none
-  schedule    reordered      1 regions (5 items), validated
-function hwSha512BigSigma1  (lib/crypto/mlkem768.clv:83)
-  checks      remaining      none
-  schedule    reordered      1 regions (5 items), validated
-function hwSha512SmallSigma0  (lib/crypto/mlkem768.clv:84)
-  checks      remaining      none
-  schedule    reordered      1 regions (5 items), validated
-function hwSha512SmallSigma1  (lib/crypto/mlkem768.clv:85)
-  checks      remaining      none
-  schedule    reordered      1 regions (5 items), validated
+  schedule    reordered      1 regions (4 items), validated
 function hwSha512Round  (lib/crypto/mlkem768.clv:88)
   checks      remaining      none
-  schedule    reordered      4 regions (28 items), validated
+  schedule    reordered      2 regions (15 items), validated
 function sha512Rounds2  (lib/crypto/mlkem768.clv:107)
   checks      remaining      none
-  schedule    reordered      9 regions (76 items), validated
+  schedule    reordered      4 regions (34 items), validated
 function sha512Sched2  (lib/crypto/mlkem768.clv:130)
   checks      remaining      none
-  schedule    reordered      5 regions (43 items), validated
+  schedule    reordered      1 regions (19 items), validated

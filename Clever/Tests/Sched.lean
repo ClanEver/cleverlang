@@ -12,7 +12,8 @@ import Clever
    moves the table allows (pure operations past guards, accesses to distinct roots, to
    disjoint offsets of one base, loads of a data segment past a store).
 2. The scheduler interleaves two independent chains of equal height, and moves a pure
-   operation above a guard but never a load.
+   operation above a guard but never a load; a region without a multiply is ordered
+   highest first.
 3. Scheduled and unscheduled hand-built functions agree in the interpreter (results,
    memory, and the reason of the first trap).
 4. The validator accepts the scheduler's output for every function of `tests/cases`,
@@ -150,7 +151,20 @@ def schedulerTests : IO Unit := do
   check (out.idxOf (.bin 8 .add .w64 (l 1) (l 1)) < out.idxOf (.bin 7 .mul .w64 (l 6) (l 6)))
     s!"pure op not hoisted into the stall: {repr out}"
   check (out.idxOf (grd 40) < out.idxOf (ld 5 100)) "load moved above its guard"
-  IO.println "scheduler: chains interleave, stalls filled, guards respected"
+  -- without a multiply the region is ordered highest first (`policyOf`): of two chains
+  -- written one after the other, the longer one starts, then the two interleave
+  let xa := [Inst.bin 1 .xor .w64 (l 0) (l 0), .bin 2 .xor .w64 (l 1) (l 1),
+    .bin 3 .xor .w64 (l 2) (l 2)]
+  let xb := [Inst.bin 11 .xor .w64 (l 10) (l 10), .bin 12 .xor .w64 (l 11) (l 11),
+    .bin 13 .xor .w64 (l 12) (l 12), .bin 14 .xor .w64 (l 13) (l 13)]
+  check (policyOf (xa ++ xb).toArray == .height && policyOf (chainA ++ xb).toArray == .issue)
+    "policyOf"
+  let out := schedBody (xa ++ xb)
+  check (out == [xb[0]!, xa[0]!, xb[1]!, xa[1]!, xb[2]!, xa[2]!, xb[3]!])
+    s!"multiply-free chains not ordered highest first: {repr out}"
+  let f := mkFunc (xa ++ xb)
+  check (checkFunc (modOf f) f { f with body := out }).isOk "own height output rejected"
+  IO.println "scheduler: chains interleave, stalls filled, guards respected, height policy"
 
 /-! ## 3. Interpreter agreement on hand-built functions -/
 

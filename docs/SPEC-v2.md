@@ -990,6 +990,15 @@ hand-ordered ladder and the throughput kernels; docs/perf/VESTA-GAP.md. A regist
 limit in the old priority was tried first and did not help: spills are cheap on the M5,
 interleaving is not.)
 
+**Regions without a multiply** (no `mul`, `mulhiU`, `mulhiS`, also inside units) keep the
+old priority: highest first, ties to the item whose data component was scheduled least
+recently, then input order. (2026-11-11, `crypto-speed`: the issue model made Keccak-f and
+ML-KEM 10-47% slower than before it, and `--opt-off sched` did not restore them because
+input order is the slow order there: with the old priority on multiply-free regions only,
+SHA3-256 is 0.85x and ML-KEM-768 keygen / encaps / decaps 0.64x / 0.89x / 0.91x the time of
+the issue model everywhere, and the X25519, Pasta and MSM rows are unchanged;
+docs/perf/SCOREBOARD.md.)
+
 Regions with more than 20,000 items are left unchanged (logged). `--opt-off sched`
 (§7.2) disables the pass.
 

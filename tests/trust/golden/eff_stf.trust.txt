@@ -3,7 +3,7 @@ target     route                    c (native; C printed for the host's C compil
 proven     laws                     1 (of which 0 assuming extern axioms, 0 native); statements about the model: no resource traps, program fragment opaque
            removed checks           9 (bounds 8, overflow 1)
 checked    trap sites               4 (overflow 4)
-           scheduled order          7 regions reordered, each validated against the dependency table at compile time (SPEC-v2 §6)
+           scheduled order          8 regions reordered, each validated against the dependency table at compile time (SPEC-v2 §6)
 tested     passes                   Parser, Elab, Caps, Effects, Secrecy, Ownership, Moves, Lower, Optimize, Sched, Legalize, C printer (differential: interp, c, wasm, lean)
            LeanModel printer        links "proven about the model" to the code (the model runs every test call)
 assumed    capability refinements   1: Storage ⊑ Ledger
@@ -31,4 +31,4 @@ function transfer  (tests/cases/eff_stf.clv:30)
 function twoTransfers  (tests/cases/eff_stf.clv:60)
   checks      remaining      overflow 3
               removed        bounds (branch) 4, overflow (range) 1
-  schedule    reordered      4 regions (20 items), validated
+  schedule    reordered      5 regions (22 items), validated

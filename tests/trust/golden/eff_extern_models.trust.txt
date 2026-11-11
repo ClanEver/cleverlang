@@ -1,7 +1,7 @@
 build      program                  sha256:9f950c715f81c374891b7971906f7adb109b480d58bdb4261dd9055ec53ef000  (Core hash of the program, SPEC-v3 §6.4; `clever hash` per definition)
 target     route                    c (native; C printed for the host's C compiler)
 checked    trap sites               2 (overflow 2)
-           scheduled order          3 regions reordered, each validated against the dependency table at compile time (SPEC-v2 §6)
+           scheduled order          2 regions reordered, each validated against the dependency table at compile time (SPEC-v2 §6)
 tested     passes                   Parser, Elab, Effects, Secrecy, Ownership, Moves, Lower, Optimize, Sched, Legalize, C printer (differential: interp, c, wasm, lean)
 assumed    extern contracts         2: hw_popcount models popcountRef, hw_sum4 models sumRef
            host obligations         1 exports: valid, non-overlapping buffers; discard `&mut` memory (and the wasm instance) after a trap
@@ -10,7 +10,6 @@ trusted    C compiler               the host's C compiler (identity left out: --
 
 function popcountRef  (tests/cases/eff_extern_models.clv:6)
   checks      remaining      overflow 1
-  schedule    reordered      1 regions (7 items), validated
 function sumRef  (tests/cases/eff_extern_models.clv:16)
   checks      remaining      none
   schedule    reordered      1 regions (7 items), validated
