@@ -1,0 +1,46 @@
+>>> points 1 2 1 2
+101001
+>>> points 1 2 1 3
+1110
+>>> points 1 -5 1 3
+1110
+>>> points 2 0 1 9
+110010
+>>> points 0 -32768 0 32767
+1110
+>>> points 4294967295 0 0 0
+110010
+>>> shapes 0 1 2 0 3 4
+11
+>>> shapes 0 0 0 1 0 0
+0
+>>> shapes 1 5 0 1 5 9
+11
+>>> shapes 1 6 0 1 5 0
+20
+>>> shapes 2 1 2 2 1 3
+0
+>>> shapes 2 1 2 1 9 9
+20
+>>> shapes 2 7 7 2 7 7
+11
+>>> boxes 3 9
+18
+>>> boxes 9 3
+18
+>>> boxes 0 0
+0
+>>> boxes 9223372036854775808 9223372036854775807
+trap: overflow
+>>> loose 1 257
+true
+>>> loose 1 2
+false
+>>> loose 0 4294967040
+true
+>>> maxPoint 1 -2 1 3
+Point(1, 3)
+>>> maxPoint 5 0 4 100
+Point(5, 0)
+>>> maxPoint 0 -1 0 -2
+Point(0, -1)

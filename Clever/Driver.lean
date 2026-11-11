@@ -123,6 +123,25 @@ def withPrelude (prog : Syntax.Program) (src : String) : Except String Syntax.Pr
   if taken.isEmpty then return prog
   return ⟨prog.decls ++ (decls.filter fun (d, _) => taken.contains d.name).map (·.1)⟩
 
+/-- The text of `Clever/Prelude/ord.clv`: `Ordering`, `Eq`, `Ord` and their impls for
+integers and `Bool` (SPEC-v3 §3.4, §3.6). -/
+def ordPrelude : String := include_str "Prelude/ord.clv"
+
+/-- `prog` with `Clever/Prelude/ord.clv` appended when it names `Eq`, `Ord` or `Ordering` or
+derives a trait, and declares none of the three itself; a program that does neither is
+unchanged. -/
+def withOrdPrelude (prog : Syntax.Program) (src : String) : Except String Syntax.Program := do
+  let names := ["Eq", "Ord", "Ordering"]
+  if prog.decls.any fun d => names.contains d.name then return prog
+  let derives := prog.decls.any fun d => match d with
+    | .data dd => !dd.derives.isEmpty
+    | .enum ed => !ed.derives.isEmpty
+    | _ => false
+  let userToks ← Syntax.Lexer.tokenize src
+  unless derives || (identsOf userToks).any names.contains do return prog
+  let pre ← (Syntax.Parser.parseProgram ordPrelude).mapError (s!"Clever/Prelude/ord.clv:" ++ ·)
+  return ⟨prog.decls ++ pre.decls⟩
+
 /-- A resolved package build (`Pkg.resolve`) as a surface AST with the prelude
 declarations it uses, checked for `@hw` outside the prelude. -/
 def finishParse (prog : Syntax.Program) (src : String) : Except String Syntax.Program := do
@@ -130,7 +149,7 @@ def finishParse (prog : Syntax.Program) (src : String) : Except String Syntax.Pr
     if let .func f := d then
       if f.hw.isSome then
         throw (f.pos.errorAt "`@hw` is reserved for the compiler's intrinsic prelude (Clever/Prelude/hw.clv)")
-  withPrelude prog src
+  withOrdPrelude (← withPrelude prog src) src
 
 /-- Source → surface AST, with the prelude declarations the program uses. A combined
 package source (SPEC-v3 §8.1) is resolved by `Pkg.resolve` first. -/

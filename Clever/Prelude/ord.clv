@@ -1,0 +1,114 @@
+// The standard `Eq`, `Ord` and `Ordering` (SPEC-v3 §3.4, §3.6). Embedded in the compiler
+// (`Driver.withOrdPrelude`): a program that names `Eq`, `Ord` or `Ordering`, or derives a
+// trait, gets these declarations, unless it declares one of the names itself. `==` and `<`
+// on records, enums with an `Eq`/`Ord` impl and type parameters go through them; on
+// integers and `Bool` they stay the built-in operators, which these impls call.
+
+enum Ordering { Less, Equal, Greater }
+
+trait Eq {
+  fun eq(&this, other: &This): Bool
+}
+
+trait Ord: Eq {
+  fun compare(&this, other: &This): Ordering
+}
+
+impl Eq for Bool {
+  fun eq(&this, other: &Bool): Bool = this == other
+}
+
+impl Ord for Bool {
+  fun compare(&this, other: &Bool): Ordering =
+    if (this == other) Ordering.Equal else if (other) Ordering.Less else Ordering.Greater
+}
+
+impl Eq for U8 {
+  fun eq(&this, other: &U8): Bool = this == other
+}
+
+impl Ord for U8 {
+  fun compare(&this, other: &U8): Ordering =
+    if (this < other) Ordering.Less else if (this == other) Ordering.Equal else Ordering.Greater
+}
+
+impl Eq for U16 {
+  fun eq(&this, other: &U16): Bool = this == other
+}
+
+impl Ord for U16 {
+  fun compare(&this, other: &U16): Ordering =
+    if (this < other) Ordering.Less else if (this == other) Ordering.Equal else Ordering.Greater
+}
+
+impl Eq for U32 {
+  fun eq(&this, other: &U32): Bool = this == other
+}
+
+impl Ord for U32 {
+  fun compare(&this, other: &U32): Ordering =
+    if (this < other) Ordering.Less else if (this == other) Ordering.Equal else Ordering.Greater
+}
+
+impl Eq for U64 {
+  fun eq(&this, other: &U64): Bool = this == other
+}
+
+impl Ord for U64 {
+  fun compare(&this, other: &U64): Ordering =
+    if (this < other) Ordering.Less else if (this == other) Ordering.Equal else Ordering.Greater
+}
+
+impl Eq for U128 {
+  fun eq(&this, other: &U128): Bool = this == other
+}
+
+impl Ord for U128 {
+  fun compare(&this, other: &U128): Ordering =
+    if (this < other) Ordering.Less else if (this == other) Ordering.Equal else Ordering.Greater
+}
+
+impl Eq for I8 {
+  fun eq(&this, other: &I8): Bool = this == other
+}
+
+impl Ord for I8 {
+  fun compare(&this, other: &I8): Ordering =
+    if (this < other) Ordering.Less else if (this == other) Ordering.Equal else Ordering.Greater
+}
+
+impl Eq for I16 {
+  fun eq(&this, other: &I16): Bool = this == other
+}
+
+impl Ord for I16 {
+  fun compare(&this, other: &I16): Ordering =
+    if (this < other) Ordering.Less else if (this == other) Ordering.Equal else Ordering.Greater
+}
+
+impl Eq for I32 {
+  fun eq(&this, other: &I32): Bool = this == other
+}
+
+impl Ord for I32 {
+  fun compare(&this, other: &I32): Ordering =
+    if (this < other) Ordering.Less else if (this == other) Ordering.Equal else Ordering.Greater
+}
+
+impl Eq for I64 {
+  fun eq(&this, other: &I64): Bool = this == other
+}
+
+impl Ord for I64 {
+  fun compare(&this, other: &I64): Ordering =
+    if (this < other) Ordering.Less else if (this == other) Ordering.Equal else Ordering.Greater
+}
+
+impl Eq for I128 {
+  fun eq(&this, other: &I128): Bool = this == other
+}
+
+impl Ord for I128 {
+  fun compare(&this, other: &I128): Ordering =
+    if (this < other) Ordering.Less else if (this == other) Ordering.Equal else Ordering.Greater
+}

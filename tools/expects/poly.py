@@ -127,6 +127,7 @@ def register(m):
     register_template(m)
     register_template_once(m)
     register_trait_more(m)
+    register_derive(m)
 
 
 def register_generic(m):
@@ -541,4 +542,45 @@ def register_trait_more(m):
         ("boxes", boxes, [[3], [0], [2**32 - 1]]),
         ("monoids", monoids, [[1, 2, 3], [2**32 - 1, 1, 2**32 - 1], [0, 0, 0]]),
         ("grid", grid, [[1, 7], [0, 9], [5, 2**32 - 6], [2, 2**32 - 5]]),
+    ]
+
+
+def register_derive(m):
+    """derive_eq_ord: derived Eq/Ord are Python tuple comparison (fields in order; an enum
+    as (variant index, fields)); `I16` arguments are signed values."""
+    CASE = m.CASE
+    add, mul = m.add, m.mul
+
+    def cmp(a, b):
+        return 0 if a < b else 1 if a == b else 2
+
+    def points(ax, ay, bx, by):
+        a, b = (ax, ay), (bx, by)
+        r = 0
+        for cond, k in ((a == b, 1), (a != b, 10), (a < b, 100), (a <= b, 1000),
+                        (a > b, 10000), (a >= b, 100000)):
+            if cond:
+                r += k
+        return r
+
+    def shape(k, a, b):
+        return (0,) if k == 0 else (1, a) if k == 1 else (2, a, b)
+
+    def shapes(k1, a1, b1, k2, a2, b2):
+        x, y = shape(k1, a1, b1), shape(k2, a2, b2)
+        return add(32, mul(32, cmp(x, y), 10), 1 if x == y else 0)
+
+    def boxes(a, b):
+        return add(64, max(a, b), max(a, b))
+
+    CASE["derive_eq_ord"] = [
+        ("points", points, [[1, 2, 1, 2], [1, 2, 1, 3], [1, -5, 1, 3], [2, 0, 1, 9],
+                            [0, -32768, 0, 32767], [4294967295, 0, 0, 0]]),
+        ("shapes", shapes, [[0, 1, 2, 0, 3, 4], [0, 0, 0, 1, 0, 0], [1, 5, 0, 1, 5, 9],
+                            [1, 6, 0, 1, 5, 0], [2, 1, 2, 2, 1, 3], [2, 1, 2, 1, 9, 9],
+                            [2, 7, 7, 2, 7, 7]]),
+        ("boxes", boxes, [[3, 9], [9, 3], [0, 0], [2**63, 2**63 - 1]]),
+        ("loose", lambda a, b: (a & 255) == (b & 255), [[1, 257], [1, 2], [0, 4294967040]]),
+        ("maxPoint", lambda ax, ay, bx, by: ("Point", *max((ax, ay), (bx, by))),
+         [[1, -2, 1, 3], [5, 0, 4, 100], [0, -1, 0, -2]]),
     ]

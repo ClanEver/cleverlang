@@ -418,6 +418,8 @@ structure DataDecl where
   actorMembers : List FunDecl := []
   /-- `data Pair<A, B>(..)` (SPEC-v3 §3.2): the type parameters, with their positions. -/
   tparams : List (Pos × String) := []
+  /-- `@derive(Eq, Ord)` (SPEC-v3 §3.6): the traits to derive, with the attribute's position. -/
+  derives : List (Pos × String) := []
   deriving Repr, BEq, Inhabited
 
 /-- One variant of an `enum`: `Name`, `Name(val f: T, ...)`, `Name = 3`. -/
@@ -436,6 +438,8 @@ structure EnumDecl where
   variants : List VariantDecl
   /-- `enum E<T> { .. }` (SPEC-v3 §3.2): the type parameters, with their positions. -/
   tparams : List (Pos × String) := []
+  /-- `@derive(Eq, Ord)` (SPEC-v3 §3.6): the traits to derive, with the attribute's position. -/
+  derives : List (Pos × String) := []
   deriving Repr, BEq, Inhabited
 
 /-- `instance X = Name(e1, ..., ek)` (v2 §3.1). -/

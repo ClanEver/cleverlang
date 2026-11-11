@@ -1,0 +1,3 @@
+// Only Eq and Ord can be derived in this stage (SPEC-v3 §3.6).
+@derive(Hash)
+data P(val x: U32)

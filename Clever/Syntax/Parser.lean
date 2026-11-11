@@ -1476,6 +1476,17 @@ partial def parseDecl : P Decl := do
       | _ => failAt u s!"unknown unit `{unit}` (`B`, `KiB` or `MiB`)"
     expect_ .rparen "`)` to close `@budget(..)`"
     return .budget t.pos (v * mult)
+  | .attr "derive" arg =>
+    -- `@derive(Eq, Ord)` on the next `data` or `enum` (SPEC-v3 §3.6)
+    bump_
+    let names := ((arg.getD "").splitOn ",").map (·.trimAscii.toString) |>.filter (· != "")
+    if names.isEmpty then failAt t.pos "`@derive(..)` names at least one trait"
+    let ds := names.map (t.pos, ·)
+    skipNls
+    match ← parseDecl with
+    | .data d => return .data { d with derives := d.derives ++ ds }
+    | .enum d => return .enum { d with derives := d.derives ++ ds }
+    | d => failAt d.pos "`@derive` must be followed by a `data` or `enum` declaration"
   | .attr "noabort" arg =>
     -- `@noabort` / `@noabort(strict)` on the next function declaration (SPEC-v3 §4.3)
     bump_

@@ -10,6 +10,7 @@ import Clever.Core.Recursion
 import Clever.Core.Caps
 import Clever.Core.Mono
 import Clever.Core.Traits
+import Clever.Core.Derive
 import Clever.Core.Tasks
 import Clever.Core.Walk
 import Clever.Core.Actors
@@ -2399,6 +2400,9 @@ partial def elabBinary (p : Pos) (op : Syntax.BinOp) (l r : Syntax.Expr) (exp : 
   | .eq | .ne | .lt | .le | .gt | .ge =>
     expectTy p exp .bool
     if let some e ← elabBufCompare? p op l r then return e
+    -- SPEC-v3 §3.4: `==` through `Eq`, `<` through `Ord`, on a record, an enum with an impl,
+    -- or a type parameter with the bound
+    if let some e ← elabCmpTrait? p op l r then return e
     let (l', r') ← elabPair l r none
     -- both operands diverge untyped: the comparison is never reached
     if untypedDiv l' && untypedDiv r' then return retype l' .bool
@@ -3411,6 +3415,36 @@ partial def elabOperator? (p : Pos) (on : String) (args : List Syntax.Expr) (exp
     if !d.isOperator then return none
     some <$> elabFunCall p d (args.map fun e => Syntax.Arg.mk e.pos none e) exp
   | _ => return none
+
+/-- `l op r` through the `Eq`/`Ord` impl of the operands' type (SPEC-v3 §3.4): `l == r` is
+`Eq.eq(l, r)`, `l < r` is `Ord.compare(l, r) == Ordering.Less`, `<=` is `!= Greater`, `>` is
+`== Greater`, `>=` is `!= Less`. `none` for integers, `Bool`, vectors, `Option`, `Result`,
+and a record or enum without the impl (whose built-in rules then apply). -/
+partial def elabCmpTrait? (p : Pos) (op : Syntax.BinOp) (l r : Syntax.Expr) :
+    ElabM (Option Expr) := do
+  if needsContext l then return none
+  let tr := if op == .eq || op == .ne then "Eq" else "Ord"
+  unless (← findDecl? s!"{tr}.{if tr == "Eq" then "eq" else "compare"}").isSome do return none
+  let saved ← get
+  let t? ← try pure (some (← elabExpr l none).ty) catch _ => pure none
+  set saved
+  let some t := t? | return none
+  let ok := match t with
+    | .record _ | .tvar _ => true
+    | .adt n _ => n != "Option" && n != "Result"
+    | _ => false
+  unless ok do return none
+  unless ← implements t tr do return none
+  let call (m : String) : Syntax.Expr := .call p m [.mk l.pos none l, .mk r.pos none r]
+  let ordering (v : String) : Syntax.Expr := .field p (.ident p "Ordering") v
+  let e : Syntax.Expr := match op with
+    | .eq => call "Eq.eq"
+    | .ne => .unary p .not (call "Eq.eq")
+    | .lt => .binary p .eq (call "Ord.compare") (ordering "Less")
+    | .le => .binary p .ne (call "Ord.compare") (ordering "Greater")
+    | .gt => .binary p .eq (call "Ord.compare") (ordering "Greater")
+    | _ => .binary p .ne (call "Ord.compare") (ordering "Less")
+  some <$> elabExpr e (some .bool)
 
 /-- `a[i] = v` where `a`'s type has an `operator fun H.set(&mut this, i, v)`: the call
 `H$set(&mut a, i, v)`; `none` when there is no such operator. -/
@@ -5568,7 +5602,8 @@ def elabProgramWith (prog : Syntax.Program) (index : Bool)
   let prog ← Instantiate.run prog
   let prog ← Caps.desugar prog
   let prog ← Actors.desugar prog
-  -- traits and impls become functions (SPEC-v3 §3.4)
+  -- derived impls (SPEC-v3 §3.6), then traits and impls become functions (§3.4)
+  let prog ← Derive.run prog
   let (prog, traitInfos, implInfos) ← Traits.desugar prog
   let act : ElabM Program := do
     let mut seen : List (String × Pos) := []
@@ -5686,6 +5721,7 @@ def evalMacroCall (prog : Syntax.Program) (e : Syntax.Expr) : Except String Valu
   let prog ← Instantiate.run prog
   let prog ← Caps.desugar prog
   let prog ← Actors.desugar prog
+  let prog ← Derive.run prog
   let (prog, traitInfos, implInfos) ← Traits.desugar prog
   let act : ElabM Value := do
     let ty : Ty := .buf .u8

@@ -1,0 +1,7 @@
+// A type with a capability field cannot derive (SPEC-v3 §3.6); a capability is affine.
+data Model(val n: U64)
+cap class Disk models Model {
+  extern fun read(&this): U64
+}
+@derive(Eq)
+data Holder(val d: Disk)

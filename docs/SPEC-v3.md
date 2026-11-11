@@ -1331,17 +1331,23 @@ its head, cycles are errors), associated constants (`const W: U64` in a trait, `
 `Tr.law<H>`, proven by the impl's `law name proof by ..` or else tested like any law), generic
 impls `impl<T: B> Tr for H<T>` with rules 1, 3 and 4 and resolution through their bounds,
 unqualified calls of a trait's own methods in its default bodies and laws, `This` inside an
-impl, and the operators `get` (`a[i]`) and `set` (`a[i] = v`, `a[i] op= v`). **Not built yet:** `Option`/`Result` as
+impl, and the operators `get` (`a[i]`) and `set` (`a[i] = v`, `a[i] op= v`). P5 part
+(2026-11-11): `Ordering`, `Eq`, `Ord` and their impls for integers and `Bool` (a prelude, §15);
+`==`/`!=` through `Eq` and `<`/`<=`/`>`/`>=` through `Ord` on records, enums with an impl
+and bounded type parameters (a user `impl Eq` is what `==` means, in every target and the
+Lean model); `@derive(Eq, Ord)` on records, enums and generic types (fields in order,
+variants in declaration order; a generic type gets `impl<T: Eq> Eq for H<T>`). **Not built yet:** `Option`/`Result` as
 ordinary prelude enums (they stay the built-in generic enums of §0.7, which behave the same;
 the move is cosmetic and waits for a prelude file), `==` on generic records (records have no
 `==` yet), the generic statement of a trait law (each impl's instance is stated) and laws
-of generic impls, `Eq.lawful`, builtin `Eq`/`Ord`/`Show` impls and `==`/`<` through them,
-`by` delegation, trait type parameters (`Codec<F>`), associated constants in constant
+of generic impls, `Eq.lawful` and the derived laws (reflexivity, symmetry, the total-order
+laws), `Show` (it needs `String`), `Arbitrary`, `Codec<F>` and the SCALE codecs (they also need
+the `T?` getters of `bytes`), `Eq`/`Ord` for arrays and tuples, `by` delegation, trait type parameters (`Codec<F>`), associated constants in constant
 expressions (they are methods), static methods called unqualified inside a generic impl;
 for P4: `partial`/`suspend` function
 types, templates in constant initializers, trait methods and operators that are templates,
-`Secret` in function types, and the higher-order Lean form of a template (§15); P5 derive
-and the SCALE codecs; P6 stored closures; `clever expand --sugar` (no stream has built it).
+`Secret` in function types, and the higher-order Lean form of a template (§15); P6 stored
+closures; `clever expand --sugar` (no stream has built it).
 
 ---
 
@@ -3356,6 +3362,15 @@ in the commit.
   instance with the impl's binders, before the functions that use it. In a trait's default
   bodies and laws an unqualified call of one of its (or its supertraits') methods is that
   method (`compare(this, o)` is `this.compare(o)`, `empty()` is `This.empty()`).
+- 2026-11-11: §3.4, §3.6, §3.11 (stream `poly`, P5 part): `Ordering`, `Eq` and `Ord` (with
+  impls for integers and `Bool`, which call the built-in operators) live in
+  `Clever/Prelude/ord.clv`, embedded in the compiler, not `lib/std/{prelude,ord}.clv`; a
+  program gets it when it names `Eq`, `Ord` or `Ordering` or derives a trait and declares none
+  of the three, so other programs are unchanged. `trait Ord: Eq` has only `compare`; `l < r`
+  is `Ord.compare(l, r) == Ordering.Less` (and so on) for a type with an `Ord` impl, `l == r`
+  is `Eq.eq(l, r)` for one with an `Eq` impl; integers and `Bool` keep the built-in operators,
+  and an enum without an impl keeps structural `==`. `@derive` is expanded on the surface AST
+  (`Core/Derive.lean`) into ordinary impls.
 - 2026-11-11: §8 (stream `packages`, §8.9): what a program of a package contains (the
   entry file and what it reaches; other files' laws are checked where they are written);
   the `pkg::name` naming; workspace manifests for single files that import packages; the

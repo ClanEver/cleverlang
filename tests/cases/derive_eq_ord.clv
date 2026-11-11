@@ -1,0 +1,56 @@
+// `@derive(Eq, Ord)` (SPEC-v3 §3.6) on records, enums and a generic record: `==` and `!=`
+// through `Eq`, `<`, `<=`, `>`, `>=` through `Ord` (fields in order, variants in declaration
+// order), generic code bounded by `T: Ord`, a user `impl Eq` whose `==` differs from
+// structural equality, and `Ordering` values.
+
+@derive(Eq, Ord)
+data Point(val x: U32, val y: I16)
+
+@derive(Eq, Ord)
+enum Shape { Dot, Circle(val r: U32), Rect(val w: U32, val h: U32) }
+
+@derive(Eq, Ord)
+data Box<T>(val inner: T)
+
+// equal when the low bytes agree
+data Loose(val v: U32)
+impl Eq for Loose {
+  fun eq(&this, other: &Loose): Bool = (this.v & 255u32) == (other.v & 255u32)
+}
+
+fun <T: Ord> maxOf(a: T, b: T): T = if (a < b) b else a
+fun <T: Ord> rank(a: &T, b: &T): U32 = when (a.compare(b)) {
+  Ordering.Less -> 0u32
+  Ordering.Equal -> 1u32
+  Ordering.Greater -> 2u32
+}
+
+export fun points(ax: U32, ay: I16, bx: U32, by: I16): U32 {
+  val a = Point(ax, ay)
+  val b = Point(bx, by)
+  var r = 0u32
+  if (a == b) { r = r + 1u32 }
+  if (a != b) { r = r + 10u32 }
+  if (a < b) { r = r + 100u32 }
+  if (a <= b) { r = r + 1000u32 }
+  if (a > b) { r = r + 10000u32 }
+  if (a >= b) { r = r + 100000u32 }
+  r
+}
+
+fun shape(k: U32, a: U32, b: U32): Shape = when (k) {
+  0u32 -> Shape.Dot
+  1u32 -> Shape.Circle(a)
+  else -> Shape.Rect(a, b)
+}
+
+export fun shapes(k1: U32, a1: U32, b1: U32, k2: U32, a2: U32, b2: U32): U32 =
+  rank(shape(k1, a1, b1), shape(k2, a2, b2)) * 10u32 +
+  (if (shape(k1, a1, b1) == shape(k2, a2, b2)) 1u32 else 0u32)
+
+export fun boxes(a: U64, b: U64): U64 =
+  maxOf(Box(a), Box(b)).inner + maxOf(Box(Box(b)), Box(Box(a))).inner.inner
+
+export fun loose(a: U32, b: U32): Bool = Loose(a) == Loose(b)
+
+export fun maxPoint(ax: U32, ay: I16, bx: U32, by: I16): Point = maxOf(Point(ax, ay), Point(bx, by))

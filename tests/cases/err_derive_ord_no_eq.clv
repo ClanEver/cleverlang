@@ -1,0 +1,3 @@
+// `Ord` has the supertrait `Eq`: deriving `Ord` alone leaves `Eq` missing (SPEC-v3 §3.4).
+@derive(Ord)
+data P(val x: U32)
