@@ -145,6 +145,22 @@ def expect():
             st = keccak_f(st)
             c.call("shake256Block", [arr(keccak_f_inv_check(st)), arr([1] * 136)],
                    [("s", show(st)), ("out", show(want[136 * k:136 * k + 136]))])
+    # two states at once (keccakF1600x2): each state is the permutation of its own
+    for s0, s1 in ((z, dense), (dense, p1), (p1, p1)):
+        c.call("keccakF1600x2", [arr(s0), arr(s1)],
+               [("s0", show(keccak_f(s0))), ("s1", show(keccak_f(s1)))])
+    m0, m1 = msg(34, 6), msg(34, 7)
+    st0, st1 = keccak_f(absorbed(m0, 168)), keccak_f(absorbed(m1, 168))
+    c.call("shake128Block2", [arr(absorbed(m0, 168)), arr(absorbed(m1, 168)), arr([1] * 168),
+                              arr([2] * 168)],
+           [("s0", show(st0)), ("s1", show(st1)), ("out0", show(hashlib.shake_128(m0).digest(168))),
+            ("out1", show(hashlib.shake_128(m1).digest(168)))])
+    m0, m1 = msg(33, 8), msg(33, 9)
+    st0, st1 = keccak_f(absorbed(m0, 136)), keccak_f(absorbed(m1, 136))
+    c.call("shake256Block2", [arr(absorbed(m0, 136)), arr(absorbed(m1, 136)), arr([1] * 136),
+                              arr([2] * 136)],
+           [("s0", show(st0)), ("s1", show(st1)), ("out0", show(hashlib.shake_256(m0).digest(136))),
+            ("out1", show(hashlib.shake_256(m1).digest(136)))])
     return c.text()
 
 

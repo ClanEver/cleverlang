@@ -930,6 +930,18 @@ body runs at the speed of the scalar code. Status of the tests below:
   separate `examples/sha*_hw.clv`.
 - On Linux aarch64 clang targets plain armv8-a, so the hardware builds name
   `-march=armv8.2-a+sha2+sha3`; Apple clang's default arm64 CPU has the extensions.
+- **Keccak (2026-11-11, `crypto-speed`).** `keccakP1600(s)` and `keccakP1600x2(s0, s1)`
+  on `&mut Array<U64, 25>`: reference body the scalar FIPS 202 round; C arm (under
+  `__ARM_FEATURE_SHA3`) one `uint64x2_t` per lane, a round in 10 EOR3, 5 RAX1, 24 XAR, 25
+  BCAX and 2 EOR, the second state of `x2` in the upper halves. `lib/crypto/keccak.clv`'s
+  `keccakF1600` and `keccakF1600x2` are these intrinsics; ML-KEM-768 samples its matrix and
+  noise two polynomials at a time. Tested by `tests/hw/keccak.py` (both builds and the
+  FIPS 202 model of `tests/crypto/keccak_ref.py` on 10,000 pairs of states, the
+  interpreter on 10, the arm each build took) and `tests/asm/keccak_x1.toml`,
+  `keccak_x2.toml` (the instruction counts of a round). These are intrinsics with
+  `&mut` array parameters rather than the one-line vector primitives the paragraph above
+  §8.3 names: a reference body that is the scalar round keeps wasm, JS and the Lean model
+  on exactly the code they had (the vector primitives' fallbacks cost 2x there).
 - Not done: the AES and GHASH intrinsics, their vectors and the secret-AES guard; x86
   mappings.
 

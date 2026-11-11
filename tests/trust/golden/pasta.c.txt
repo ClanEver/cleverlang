@@ -1,11 +1,11 @@
-build      program                  sha256:128da2c1493f6b20fd07e7025862f960324e088a0b454387c388e848a5e600a6  (Core hash of the program, SPEC-v3 §6.4; `clever hash` per definition)
+build      program                  sha256:e412bb12e7a3addd4fe5def76c15d2fb9099f0111fb4953f5767fc72badd5d26  (Core hash of the program, SPEC-v3 §6.4; `clever hash` per definition)
 target     route                    c (native; C printed for the host's C compiler)
 proven     removed checks           4398 (overflow 2562, bounds 1836)
 checked    trap sites               13 (bounds 10, precondition 3)
-           scheduled order          263 regions reordered, each validated against the dependency table at compile time (SPEC-v2 §6)
+           scheduled order          271 regions reordered, each validated against the dependency table at compile time (SPEC-v2 §6)
 tested     passes                   Parser, Elab, Effects, Secrecy, Ownership, Moves, Lower, Optimize, Sched, Legalize, C printer (differential: interp, c, wasm, lean)
 assumed    host obligations         14 exports: valid, non-overlapping buffers; discard `&mut` memory (and the wasm instance) after a trap
-           intrinsics               4: the instruction computes its reference body (tests/hw)
+           intrinsics               6: the instruction computes its reference body (tests/hw)
 trusted    C compiler               the host's C compiler (identity left out: --no-env)
            CPU                      executes the instructions as documented
 
@@ -220,3 +220,12 @@ function sha512Rounds2  (lib/crypto/pasta.clv:107)
 function sha512Sched2  (lib/crypto/pasta.clv:130)
   checks      remaining      none
   schedule    reordered      1 regions (19 items), validated
+function hwKeccakF1600  (lib/crypto/pasta.clv:164)
+  checks      remaining      none
+  schedule    reordered      2 regions (234 items), validated
+function keccakP1600  (lib/crypto/pasta.clv:243)
+  checks      remaining      none
+  schedule    reordered      2 regions (234 items), validated
+function keccakP1600x2  (lib/crypto/pasta.clv:247)
+  checks      remaining      none
+  schedule    reordered      4 regions (468 items), validated

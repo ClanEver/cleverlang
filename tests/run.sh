@@ -120,6 +120,7 @@ python3 tools/check_asm.py
 inputs: Clever/Tests/Hw.lean tests/hw/
 lake env lean Clever/Tests/Hw.lean
 python3 tests/hw/check.py
+python3 tests/hw/keccak.py
 
 @@ Flow optimizer: interval samples, promotion, the wasm steps (docs/OPTIMIZER.md)
 inputs: Clever/Tests/Optimize.lean

@@ -260,10 +260,37 @@ fun mlkemAdd(r: &mut Array<U16, 256>, a: &Array<U16, 256>) {
 
 // ---- sampling ----
 
+// One SHAKE128 block of SampleNTT (FIPS 203 Algorithm 7): the 12-bit candidates of `buf`
+// below q are appended to p[n..] while it is not full; returns the new count. Public data
+// (the matrix), so the branches are fine.
+inline fun mlkemRejBlock(p: &mut Array<U16, 256>, buf: &Array<U8, 168>, n0: U32): U32 {
+  var n = n0
+  for (i in 0u32 until 56) {
+    val b0 = buf[3 * i].toU16()
+    val b1 = buf[3 * i + 1].toU16()
+    val b2 = buf[3 * i + 2].toU16()
+    val d1 = b0 | ((b1 & 15) << 8)
+    val d2 = (b1 >> 4) | (b2 << 4)
+    if (d1 < MLKEM_Q) {
+      if (n < 256) {
+        p[n] = d1
+        n = n + 1
+      }
+    }
+    if (d2 < MLKEM_Q) {
+      if (n < 256) {
+        p[n] = d2
+        n = n + 1
+      }
+    }
+  }
+  n
+}
+
 // SampleNTT (FIPS 203 Algorithm 7): a uniform polynomial from SHAKE128(seed) by
-// rejection, 12 bits at a time. Public data (the matrix), so the branches are fine.
-// FIPS 203's loop has no bound; here it is 2^32 - 1 blocks, which no run reaches (the
-// chance that a block yields no coefficient at all is below 2^-250).
+// rejection, 12 bits at a time. FIPS 203's loop has no bound; here it is 2^32 - 1
+// blocks, which no run reaches (the chance that a block yields no coefficient at all is
+// below 2^-250).
 fun mlkemSampleNtt(p: &mut Array<U16, 256>, seed: &Array<U8, 34>) {
   var s: Array<U64, 25> = [0; 25]
   var buf: Array<U8, 168> = [0; 168]
@@ -271,42 +298,55 @@ fun mlkemSampleNtt(p: &mut Array<U16, 256>, seed: &Array<U8, 34>) {
   var n = 0u32
   for (blk in 0u32 until 0xFFFF_FFFF) {
     shake128Block(s, buf)
-    for (i in 0u32 until 56) {
-      val b0 = buf[3 * i].toU16()
-      val b1 = buf[3 * i + 1].toU16()
-      val b2 = buf[3 * i + 2].toU16()
-      val d1 = b0 | ((b1 & 15) << 8)
-      val d2 = (b1 >> 4) | (b2 << 4)
-      if (d1 < MLKEM_Q) {
-        if (n < 256) {
-          p[n] = d1
-          n = n + 1
-        }
-      }
-      if (d2 < MLKEM_Q) {
-        if (n < 256) {
-          p[n] = d2
-          n = n + 1
-        }
-      }
-    }
+    n = mlkemRejBlock(p, buf, n)
     if (n == 256) { return }
   }
 }
 
+// SampleNTT of two seeds at once, the two SHAKE128 states permuted together
+// (keccakF1600x2). Each polynomial is exactly mlkemSampleNtt of its seed: a state keeps
+// being permuted after its polynomial is full, but its later blocks are not parsed.
+fun mlkemSampleNtt2(p0: &mut Array<U16, 256>, p1: &mut Array<U16, 256>,
+  seed0: &Array<U8, 34>, seed1: &Array<U8, 34>) {
+  var s0: Array<U64, 25> = [0; 25]
+  var s1: Array<U64, 25> = [0; 25]
+  var buf0: Array<U8, 168> = [0; 168]
+  var buf1: Array<U8, 168> = [0; 168]
+  shake128Start(s0, seed0)
+  shake128Start(s1, seed1)
+  var n0 = 0u32
+  var n1 = 0u32
+  for (blk in 0u32 until 0xFFFF_FFFF) {
+    shake128Block2(s0, s1, buf0, buf1)
+    if (n0 < 256) { n0 = mlkemRejBlock(p0, buf0, n0) }
+    if (n1 < 256) { n1 = mlkemRejBlock(p1, buf1, n1) }
+    if (n0 == 256 && n1 == 256) { return }
+  }
+}
+
+// The seed of matrix entry k = 3 i + j: rho || j || i, or rho || i || j with `transpose`.
+inline fun mlkemMatrixSeed(seed: &mut Array<U8, 34>, k: U32, transpose: Bool) {
+  val i = (k / 3).truncU8()
+  val j = (k % 3).truncU8()
+  seed[32] = if (transpose) { i } else { j }
+  seed[33] = if (transpose) { j } else { i }
+}
+
 // The matrix A-hat (FIPS 203 Algorithm 13 steps 3-7): entry (i, j) at offset
 // 256 (3 i + j), sampled from rho || j || i; with `transpose`, entry (i, j) holds
-// A-hat[j][i] instead.
+// A-hat[j][i] instead. Entries are sampled two at a time (0 and 1, ..., 6 and 7), then 8.
 fun mlkemMatrix(a: &mut Array<U16, 2304>, rho: &Array<U8, 32>, transpose: Bool) {
-  var seed: Array<U8, 34> = [0; 34]
-  seed.sub(0, 32).copyFrom(rho)
-  for (i in 0u32 until 3) {
-    for (j in 0u32 until 3) {
-      seed[32] = if (transpose) { i.truncU8() } else { j.truncU8() }
-      seed[33] = if (transpose) { j.truncU8() } else { i.truncU8() }
-      mlkemSampleNtt(a.sub((3 * i + j).toU64() * 256, 256), seed)
-    }
+  var seed0: Array<U8, 34> = [0; 34]
+  var seed1: Array<U8, 34> = [0; 34]
+  seed0.sub(0, 32).copyFrom(rho)
+  seed1.sub(0, 32).copyFrom(rho)
+  for (k, pair in a.sub(0, 2048).chunksExact(512)) {
+    mlkemMatrixSeed(seed0, 2 * k.truncU32(), transpose)
+    mlkemMatrixSeed(seed1, 2 * k.truncU32() + 1, transpose)
+    mlkemSampleNtt2(pair.sub(0, 256), pair.sub(256, 256), seed0, seed1)
   }
+  mlkemMatrixSeed(seed0, 8, transpose)
+  mlkemSampleNtt(a.sub(2048, 256), seed0)
 }
 
 // SamplePolyCBD_2 (FIPS 203 Algorithm 8) of 128 secret bytes: coefficient i is
@@ -333,6 +373,25 @@ fun mlkemNoise(p: &mut Array<U16, 256>, sigma: &Array<U8, 32>, nonce: U8) {
   shake256Start(s, seed)
   shake256Block(s, buf)
   mlkemCbd2(p, buf.sub(0, 128))
+}
+
+// Two noise polynomials at once (the two SHAKE256 states permuted together):
+// p0 = mlkemNoise(sigma, nonce0), p1 = mlkemNoise(sigma, nonce1).
+fun mlkemNoise2(p0: &mut Array<U16, 256>, p1: &mut Array<U16, 256>, sigma: &Array<U8, 32>,
+  nonce0: U8, nonce1: U8) {
+  var s0: Array<U64, 25> = [0; 25]
+  var s1: Array<U64, 25> = [0; 25]
+  var seed: Array<U8, 33> = [0; 33]
+  var buf0: Array<U8, 136> = [0; 136]
+  var buf1: Array<U8, 136> = [0; 136]
+  seed.sub(0, 32).copyFrom(sigma)
+  seed[32] = nonce0
+  shake256Start(s0, seed)
+  seed[32] = nonce1
+  shake256Start(s1, seed)
+  shake256Block2(s0, s1, buf0, buf1)
+  mlkemCbd2(p0, buf0.sub(0, 128))
+  mlkemCbd2(p1, buf1.sub(0, 128))
 }
 
 // ---- compression and encoding ----
@@ -456,24 +515,25 @@ fun mlkemPkeKeygen(ek: &mut Array<U8, 1184>, dk: &mut Array<U8, 1152>, d: &Array
   var g: Array<U8, 64> = [0; 64]
   var a: Array<U16, 2304> = [0; 2304]
   var s: Array<U16, 768> = [0; 768]
-  var e: Array<U16, 256> = [0; 256]
+  var e: Array<U16, 768> = [0; 768]
   var t: Array<U16, 256> = [0; 256]
   var acc: Array<U32, 256> = [0; 256]
   gin.sub(0, 32).copyFrom(d)
   gin[32] = 3
   sha3_512(g, gin)                                  // (rho, sigma) = G(d || k)
   mlkemMatrix(a, g.sub(0, 32), false)
-  for (i, si in s.chunksExact(256)) {               // s-hat = NTT(s)
-    mlkemNoise(si, g.sub(32, 32), i.truncU8())
-    mlkemNtt(si)
-  }
+  // s[i] with nonce i, e[i] with nonce 3 + i, two at a time
+  mlkemNoise2(s.sub(0, 256), s.sub(256, 256), g.sub(32, 32), 0, 1)
+  mlkemNoise2(s.sub(512, 256), e.sub(0, 256), g.sub(32, 32), 2, 3)
+  mlkemNoise2(e.sub(256, 256), e.sub(512, 256), g.sub(32, 32), 4, 5)
+  for (i, si in s.chunksExact(256)) { mlkemNtt(si) }   // s-hat = NTT(s)
   for (i, o in dk.chunksExact(384), si in s.chunksExact(256)) { mlkemEncode12(o, si) }
-  for (i, o in ek.sub(0, 1152).chunksExact(384), row in a.chunksExact(768)) {
+  for (i, o in ek.sub(0, 1152).chunksExact(384), row in a.chunksExact(768),
+    ei in e.chunksExact(256)) {
     acc.fill(0)                                     // t-hat[i] = A-hat[i] . s-hat + e-hat[i]
     for (j, aij in row.chunksExact(256), sj in s.chunksExact(256)) { mlkemMulAcc(acc, aij, sj) }
-    mlkemNoise(e, g.sub(32, 32), i.truncU8() + 3)
-    mlkemNtt(e)
-    mlkemAccReduceAdd(t, acc, e)
+    mlkemNtt(ei)
+    mlkemAccReduceAdd(t, acc, ei)
     mlkemEncode12(o, t)
   }
   ek.sub(1152, 32).copyFrom(g.sub(0, 32))
@@ -486,22 +546,24 @@ fun mlkemPkeEncrypt(ct: &mut Array<U8, 1088>, ek: &Array<U8, 1184>, m: &Array<U8
   var y: Array<U16, 768> = [0; 768]
   var t: Array<U16, 256> = [0; 256]
   var u: Array<U16, 256> = [0; 256]
+  var e1: Array<U16, 768> = [0; 768]
   var e: Array<U16, 256> = [0; 256]
   var acc: Array<U32, 256> = [0; 256]
   var vacc: Array<U32, 256> = [0; 256]
   mlkemMatrix(a, ek.sub(1152, 32), true)            // a holds the transpose of A-hat
-  for (i, yi in y.chunksExact(256)) {               // y-hat = NTT(y)
-    mlkemNoise(yi, r, i.truncU8())
-    mlkemNtt(yi)
-  }
+  // y[i] with nonce i, e1[i] with nonce 3 + i, two at a time; e2 (nonce 6) below
+  mlkemNoise2(y.sub(0, 256), y.sub(256, 256), r, 0, 1)
+  mlkemNoise2(y.sub(512, 256), e1.sub(0, 256), r, 2, 3)
+  mlkemNoise2(e1.sub(256, 256), e1.sub(512, 256), r, 4, 5)
+  for (i, yi in y.chunksExact(256)) { mlkemNtt(yi) }   // y-hat = NTT(y)
   // u[i] = NTT^-1(A-hat^T[i] . y-hat) + e1[i];  c1 = ByteEncode_10(Compress_10(u))
-  for (i, o in ct.sub(0, 960).chunksExact(320), row in a.chunksExact(768)) {
+  for (i, o in ct.sub(0, 960).chunksExact(320), row in a.chunksExact(768),
+    ei in e1.chunksExact(256)) {
     acc.fill(0)
     for (j, aij in row.chunksExact(256), yj in y.chunksExact(256)) { mlkemMulAcc(acc, aij, yj) }
     mlkemAccReduce(u, acc)
     mlkemInvNttMont(u)
-    mlkemNoise(e, r, i.truncU8() + 3)
-    mlkemAdd(u, e)
+    mlkemAdd(u, ei)
     mlkemCompressEncode10(o, u)
   }
   // v = NTT^-1(t-hat . y-hat) + e2 + mu;  c2 = ByteEncode_4(Compress_4(v))

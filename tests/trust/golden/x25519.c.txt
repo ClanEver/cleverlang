@@ -1,11 +1,11 @@
-build      program                  sha256:023070869fb6352079c555eae9b5f5c22abb7ab5ca28f49547972b8b5f8bbc08  (Core hash of the program, SPEC-v3 §6.4; `clever hash` per definition)
+build      program                  sha256:5b28850955d8a03f537101c0f73c1948c0a3154a3f92e15f224a2f23ac461808  (Core hash of the program, SPEC-v3 §6.4; `clever hash` per definition)
 target     route                    c (native; C printed for the host's C compiler)
 proven     removed checks           2479 (overflow 1449, bounds 1030)
 checked    trap sites               5 (bounds 5)
-           scheduled order          66 regions reordered, each validated against the dependency table at compile time (SPEC-v2 §6)
+           scheduled order          74 regions reordered, each validated against the dependency table at compile time (SPEC-v2 §6)
 tested     passes                   Parser, Elab, Effects, Secrecy, Ownership, Moves, Lower, Optimize, Sched, Legalize, C printer (differential: interp, c, wasm, lean)
 assumed    host obligations         3 exports: valid, non-overlapping buffers; discard `&mut` memory (and the wasm instance) after a trap
-           intrinsics               4: the instruction computes its reference body (tests/hw)
+           intrinsics               6: the instruction computes its reference body (tests/hw)
 trusted    C compiler               the host's C compiler (identity left out: --no-env)
            C semantics              signed conversion and `>>` are two's complement (clang)
            CPU                      executes the instructions as documented
@@ -45,13 +45,13 @@ function feCanon  (lib/crypto/x25519.clv:159)
 function feToBytes  (lib/crypto/x25519.clv:181)
   checks      remaining      none
   schedule    reordered      2 regions (37 items), validated
-function Inv.updateDe  (lib/crypto/x25519.clv:2648)
+function Inv.updateDe  (lib/crypto/x25519.clv:2649)
   checks      remaining      none
   schedule    reordered      1 regions (215 items), validated
-function Inv.normalize  (lib/crypto/x25519.clv:2676)
+function Inv.normalize  (lib/crypto/x25519.clv:2677)
   checks      remaining      none
   schedule    reordered      1 regions (88 items), validated
-function Inv.inv  (lib/crypto/x25519.clv:2702)
+function Inv.inv  (lib/crypto/x25519.clv:2703)
   checks      remaining      none
   schedule    reordered      12 regions (1502 items), validated
 function feInvert  (lib/crypto/x25519.clv:194)
@@ -68,13 +68,13 @@ function x25519  (lib/crypto/x25519.clv:217)
   checks      remaining      none
               removed        overflow (range) 1176, bounds (range) 840
   schedule    reordered      3 regions (123 items), validated
-function crypto::signed62  (lib/crypto/x25519.clv:2575)
+function crypto::signed62  (lib/crypto/x25519.clv:2576)
   checks      remaining      none
   schedule    reordered      1 regions (27 items), validated
-function crypto::gcdSteps  (lib/crypto/x25519.clv:2590)
+function crypto::gcdSteps  (lib/crypto/x25519.clv:2591)
   checks      remaining      none
   schedule    reordered      1 regions (38 items), validated
-function crypto::gcdUpdateFg  (lib/crypto/x25519.clv:2621)
+function crypto::gcdUpdateFg  (lib/crypto/x25519.clv:2622)
   checks      remaining      none
   schedule    reordered      1 regions (140 items), validated
 function hwSha256Ch  (lib/crypto/x25519.clv:17)
@@ -101,3 +101,12 @@ function sha512Rounds2  (lib/crypto/x25519.clv:107)
 function sha512Sched2  (lib/crypto/x25519.clv:130)
   checks      remaining      none
   schedule    reordered      1 regions (19 items), validated
+function hwKeccakF1600  (lib/crypto/x25519.clv:164)
+  checks      remaining      none
+  schedule    reordered      2 regions (234 items), validated
+function keccakP1600  (lib/crypto/x25519.clv:243)
+  checks      remaining      none
+  schedule    reordered      2 regions (234 items), validated
+function keccakP1600x2  (lib/crypto/x25519.clv:247)
+  checks      remaining      none
+  schedule    reordered      4 regions (468 items), validated

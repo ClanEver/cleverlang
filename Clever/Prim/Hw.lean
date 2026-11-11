@@ -95,7 +95,89 @@ def sha512Sched2 : Intrinsic where
       [s!"  return (clv_v2u64)vsha512su1q_u64(vsha512su0q_u64({u64x2 w0}, {u64x2 w1}), {u64x2 w7}, vextq_u64({u64x2 w4}, {u64x2 w5}, 1));"]
     | _ => ["#error \"sha512Sched2: wrong arity\""]
 
-def table : List Intrinsic := [sha256Rounds4, sha256Sched4, sha512Rounds2, sha512Sched2]
+/-! ### Keccak-f[1600] on the SHA-3 instructions
+
+Lane (x, y) of the state (index x + 5y) is one `uint64x2_t`: the state in its low half
+(`keccakP1600`), or two states in the two halves (`keccakP1600x2`). A round is
+
+* theta: `c[x] = EOR3(EOR3(a[x,0], a[x,1], a[x,2]), a[x,3], a[x,4])`,
+  `d[x] = RAX1(c[x-1], c[x+1]) = c[x-1] ^ rotl(c[x+1], 1)`;
+* rho and pi: `b[y, 2x+3y] = XAR(a[x,y], d[x], 64 - r[x,y]) = rotl(a[x,y] ^ d[x], r[x,y])`
+  (`EOR` for lane (0, 0), whose offset is 0);
+* chi: `a[x,y] = BCAX(b[x,y], b[x+2,y], b[x+1,y]) = b[x,y] ^ (~b[x+1,y] & b[x+2,y])`;
+* iota: `a[0,0] ^= RC[round]`.
+
+ACLE (Crypto, SHA-3): `veor3q_u64(a, b, c) = a ^ b ^ c`, `vrax1q_u64(a, b) = a ^ rotl(b, 1)`,
+`vxarq_u64(a, b, k) = rotr(a ^ b, k)`, `vbcaxq_u64(a, b, c) = a ^ (b & ~c)`. -/
+
+/-- The rho offsets r[x][y] (FIPS 202 Table 2). -/
+def keccakRho : Array (Array Nat) :=
+  #[#[0, 36, 3, 41, 18], #[1, 44, 10, 45, 2], #[62, 6, 43, 15, 61], #[28, 55, 25, 21, 56],
+    #[27, 20, 39, 8, 14]]
+
+/-- The round constants (FIPS 202 §3.2.5). -/
+def keccakRC : List String :=
+  ["0x0000000000000001", "0x0000000000008082", "0x800000000000808a", "0x8000000080008000",
+   "0x000000000000808b", "0x0000000080000001", "0x8000000080008081", "0x8000000000008009",
+   "0x000000000000008a", "0x0000000000000088", "0x0000000080008009", "0x000000008000000a",
+   "0x000000008000808b", "0x800000000000008b", "0x8000000000008089", "0x8000000000008003",
+   "0x8000000000008002", "0x8000000000000080", "0x000000000000800a", "0x800000008000000a",
+   "0x8000000080008081", "0x8000000000008080", "0x0000000080000001", "0x8000000080008008"]
+
+/-- The 24 rounds on `hw_a0 .. hw_a24` (declared by the caller). -/
+def keccakRounds : List String := Id.run do
+  let a (i : Nat) := s!"hw_a{i}"
+  let mut out : Array String := #[
+    s!"  static const uint64_t hw_rc[24] = \{{", ".intercalate keccakRC}};",
+    "  for (int hw_r = 0; hw_r < 24; hw_r++) {"]
+  for x in [0:5] do
+    out := out.push s!"    uint64x2_t hw_c{x} = veor3q_u64(veor3q_u64({a x}, {a (x+5)}, {a (x+10)}), {a (x+15)}, {a (x+20)});"
+  for x in [0:5] do
+    out := out.push s!"    uint64x2_t hw_d{x} = vrax1q_u64(hw_c{(x+4)%5}, hw_c{(x+1)%5});"
+  -- b[y + 5 ((2x + 3y) mod 5)] from a[x + 5y]
+  let mut bs : Array String := Array.replicate 25 ""
+  for x in [0:5] do
+    for y in [0:5] do
+      let r := keccakRho[x]![y]!
+      let dst := y + 5 * ((2 * x + 3 * y) % 5)
+      let e := if r == 0 then s!"veorq_u64({a (x + 5*y)}, hw_d{x})"
+        else s!"vxarq_u64({a (x + 5*y)}, hw_d{x}, {64 - r})"
+      bs := bs.set! dst s!"    uint64x2_t hw_b{dst} = {e};"
+  out := out ++ bs
+  for y in [0:5] do
+    for x in [0:5] do
+      out := out.push s!"    {a (x + 5*y)} = vbcaxq_u64(hw_b{x + 5*y}, hw_b{(x+2)%5 + 5*y}, hw_b{(x+1)%5 + 5*y});"
+  out := out.push "    hw_a0 = veorq_u64(hw_a0, vdupq_n_u64(hw_rc[hw_r]));"
+  out := out.push "  }"
+  return out.toList
+
+def keccakP1600 : Intrinsic where
+  name := "keccakP1600"
+  feature := "__ARM_FEATURE_SHA3"
+  uses := ["veor3q_u64", "vrax1q_u64", "vxarq_u64", "vbcaxq_u64"]
+  body ps _ := match ps with
+    | [s] =>
+      (List.range 25).map (fun i => s!"  uint64x2_t hw_a{i} = vdupq_n_u64(clv_ld64({s} + {8*i}));") ++
+      keccakRounds ++
+      (List.range 25).map (fun i => s!"  clv_st64({s} + {8*i}, vgetq_lane_u64(hw_a{i}, 0));")
+    | _ => ["#error \"keccakP1600: wrong arity\""]
+
+def keccakP1600x2 : Intrinsic where
+  name := "keccakP1600x2"
+  feature := "__ARM_FEATURE_SHA3"
+  uses := ["veor3q_u64", "vrax1q_u64", "vxarq_u64", "vbcaxq_u64"]
+  body ps _ := match ps with
+    | [s0, s1] =>
+      (List.range 25).map (fun i =>
+        s!"  uint64x2_t hw_a{i} = vcombine_u64(vcreate_u64(clv_ld64({s0} + {8*i})), vcreate_u64(clv_ld64({s1} + {8*i})));") ++
+      keccakRounds ++
+      (List.range 25).flatMap (fun i =>
+        [s!"  clv_st64({s0} + {8*i}, vgetq_lane_u64(hw_a{i}, 0));",
+         s!"  clv_st64({s1} + {8*i}, vgetq_lane_u64(hw_a{i}, 1));"])
+    | _ => ["#error \"keccakP1600x2: wrong arity\""]
+
+def table : List Intrinsic :=
+  [sha256Rounds4, sha256Sched4, sha512Rounds2, sha512Sched2, keccakP1600, keccakP1600x2]
 
 def find? (name : String) : Option Intrinsic := table.find? (·.name == name)
 

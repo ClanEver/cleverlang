@@ -1,24 +1,24 @@
-build      program                  sha256:6946df86cc94375f23e8d78d640572ea295162c56fc4ce4f2e431b3ed874f059  (Core hash of the program, SPEC-v3 §6.4; `clever hash` per definition)
+build      program                  sha256:9a40df25f5663b3e4b51e461a7dfbac7a65a7d40c78ed266179c648f0b7e5aac  (Core hash of the program, SPEC-v3 §6.4; `clever hash` per definition)
 target     route                    c (native; C printed for the host's C compiler)
 proven     removed checks           10926 (overflow 6353, bounds 4275, shift 133, div 140, overlap 25)
            preconditions            80 discharged at the call site
 checked    trap sites               1006 (shift 27, overflow 583, div 29, precondition 132, bounds 193, overlap 42)
-           scheduled order          404 regions reordered, each validated against the dependency table at compile time (SPEC-v2 §6)
+           scheduled order          412 regions reordered, each validated against the dependency table at compile time (SPEC-v2 §6)
 tested     passes                   Parser, Elab, Effects, Secrecy, ParOutline, Ownership, Moves, Lower, Optimize, Sched, Legalize, C printer (differential: interp, c, wasm, lean)
 assumed    host obligations         11 exports: valid, non-overlapping buffers; discard `&mut` memory (and the wasm instance) after a trap
-           intrinsics               4: the instruction computes its reference body (tests/hw)
+           intrinsics               6: the instruction computes its reference body (tests/hw)
 trusted    C compiler               the host's C compiler (identity left out: --no-env)
            C semantics              signed conversion and `>>` are two's complement (clang)
            runtimes                 clever_rt.c
            CPU                      executes the instructions as documented
 
-function QInv.updateDe  (lib/crypto/vesta.clv:3478)
+function QInv.updateDe  (lib/crypto/vesta.clv:3479)
   checks      remaining      none
   schedule    reordered      1 regions (215 items), validated
-function QInv.normalize  (lib/crypto/vesta.clv:3506)
+function QInv.normalize  (lib/crypto/vesta.clv:3507)
   checks      remaining      none
   schedule    reordered      1 regions (88 items), validated
-function QInv.inv  (lib/crypto/vesta.clv:3532)
+function QInv.inv  (lib/crypto/vesta.clv:3533)
   checks      remaining      none
   schedule    reordered      12 regions (1502 items), validated
 function fqInv  (lib/crypto/vesta.clv:43)
@@ -331,88 +331,88 @@ function vesta_msm_fixed_par_canon  (lib/crypto/vesta.clv:1101)
               removed        bounds (range) 5, shift (range) 6, overflow (range) 7, overflow (linear (2 facts, certificate checked)) 15, bounds (linear (2 facts, certificate checked)) 3, overflow (linear (3 facts, certificate checked)) 6, div (linear (2 facts, certificate checked)) 9, overflow (linear (1 facts, certificate checked)) 1, bounds (linear (3 facts, certificate checked)) 1, overlap (linear (1 facts, certificate checked)) 1
   preconds    discharged     by branch 2, by linear (2 facts, certificate checked) 5, by linear (1 facts, certificate checked) 1
   schedule    reordered      2 regions (8 items), validated
-function crypto::Fq.row  (lib/crypto/vesta.clv:3117)
+function crypto::Fq.row  (lib/crypto/vesta.clv:3118)
   checks      remaining      bounds 5
               removed        overflow (linear (1 facts, certificate checked)) 21, bounds (linear (2 facts, certificate checked)) 10
   schedule    reordered      1 regions (71 items), validated
-function crypto::Fq.round  (lib/crypto/vesta.clv:3138)
+function crypto::Fq.round  (lib/crypto/vesta.clv:3139)
   checks      remaining      none
   schedule    reordered      1 regions (26 items), validated
-function crypto::Fq.canon  (lib/crypto/vesta.clv:3157)
+function crypto::Fq.canon  (lib/crypto/vesta.clv:3158)
   checks      remaining      none
   schedule    reordered      1 regions (20 items), validated
-function crypto::Fq.reduce  (lib/crypto/vesta.clv:3168)
+function crypto::Fq.reduce  (lib/crypto/vesta.clv:3169)
   checks      remaining      none
   schedule    reordered      6 regions (140 items), validated
-function crypto::Fq.mul  (lib/crypto/vesta.clv:3179)
+function crypto::Fq.mul  (lib/crypto/vesta.clv:3180)
   checks      remaining      none
               removed        overflow (range) 84, bounds (range) 60
   schedule    reordered      11 regions (313 items), validated
-function crypto::Fq.sq  (lib/crypto/vesta.clv:3186)
+function crypto::Fq.sq  (lib/crypto/vesta.clv:3187)
   checks      remaining      none
   schedule    reordered      7 regions (255 items), validated
-function crypto::Fq.add  (lib/crypto/vesta.clv:3220)
+function crypto::Fq.add  (lib/crypto/vesta.clv:3221)
   checks      remaining      none
   schedule    reordered      2 regions (25 items), validated
-function crypto::Fq.sub  (lib/crypto/vesta.clv:3229)
+function crypto::Fq.sub  (lib/crypto/vesta.clv:3230)
   checks      remaining      none
   schedule    reordered      1 regions (25 items), validated
-function crypto::Fq.toMont  (lib/crypto/vesta.clv:3243)
+function crypto::Fq.toMont  (lib/crypto/vesta.clv:3244)
   checks      remaining      none
               removed        overflow (range) 84, bounds (range) 60
   schedule    reordered      11 regions (309 items), validated
-function crypto::Fq.fromMont  (lib/crypto/vesta.clv:3244)
+function crypto::Fq.fromMont  (lib/crypto/vesta.clv:3245)
   checks      remaining      none
               removed        overflow (range) 84, bounds (range) 60
   schedule    reordered      11 regions (277 items), validated
-function crypto::Fq.isZero  (lib/crypto/vesta.clv:3246)
+function crypto::Fq.isZero  (lib/crypto/vesta.clv:3247)
   checks      remaining      none
   schedule    reordered      1 regions (8 items), validated
-function crypto::Fq.eq  (lib/crypto/vesta.clv:3247)
+function crypto::Fq.eq  (lib/crypto/vesta.clv:3248)
   checks      remaining      none
   schedule    reordered      1 regions (16 items), validated
-function crypto::Fq.neg  (lib/crypto/vesta.clv:3249)
+function crypto::Fq.neg  (lib/crypto/vesta.clv:3250)
   checks      remaining      none
   schedule    reordered      1 regions (21 items), validated
-function crypto::Fq.dbl  (lib/crypto/vesta.clv:3250)
+function crypto::Fq.dbl  (lib/crypto/vesta.clv:3251)
   checks      remaining      none
   schedule    reordered      2 regions (25 items), validated
-function crypto::Fq.mulPlain  (lib/crypto/vesta.clv:3253)
+function crypto::Fq.mulPlain  (lib/crypto/vesta.clv:3254)
   checks      remaining      none
               removed        overflow (range) 84, bounds (range) 60
-function crypto::Fq.addPlain  (lib/crypto/vesta.clv:3260)
+function crypto::Fq.addPlain  (lib/crypto/vesta.clv:3261)
   checks      remaining      none
   schedule    reordered      3 regions (28 items), validated
-function crypto::Fq.subPlain  (lib/crypto/vesta.clv:3265)
+function crypto::Fq.subPlain  (lib/crypto/vesta.clv:3266)
   checks      remaining      none
   schedule    reordered      2 regions (16 items), validated
-function crypto::Fq.mulChain  (lib/crypto/vesta.clv:3273)
+function crypto::Fq.mulChain  (lib/crypto/vesta.clv:3274)
   checks      remaining      none
               removed        overflow (range) 84, bounds (range) 60
   schedule    reordered      12 regions (314 items), validated
-function crypto::Fq.sqChain  (lib/crypto/vesta.clv:3279)
+function crypto::Fq.sqChain  (lib/crypto/vesta.clv:3280)
   checks      remaining      none
   schedule    reordered      9 regions (263 items), validated
-function crypto::Fq.mulTput  (lib/crypto/vesta.clv:3284)
+function crypto::Fq.mulTput  (lib/crypto/vesta.clv:3285)
   checks      remaining      none
               removed        overflow (range) 336, bounds (range) 244
   schedule    reordered      3 regions (36 items), validated
-function crypto::pastaShape  (lib/crypto/vesta.clv:3302)
+function crypto::pastaShape  (lib/crypto/vesta.clv:3303)
   checks      remaining      precondition 3
   schedule    reordered      1 regions (11 items), validated
-function crypto::pow2Mod  (lib/crypto/vesta.clv:3316)
+function crypto::pow2Mod  (lib/crypto/vesta.clv:3317)
   checks      remaining      none
   schedule    reordered      1 regions (36 items), validated
-function crypto::ld  (lib/crypto/vesta.clv:3339)
+function crypto::ld  (lib/crypto/vesta.clv:3340)
   checks      remaining      none
   schedule    reordered      1 regions (8 items), validated
-function crypto::signed62  (lib/crypto/vesta.clv:3405)
+function crypto::signed62  (lib/crypto/vesta.clv:3406)
   checks      remaining      none
   schedule    reordered      1 regions (27 items), validated
-function crypto::gcdSteps  (lib/crypto/vesta.clv:3420)
+function crypto::gcdSteps  (lib/crypto/vesta.clv:3421)
   checks      remaining      none
   schedule    reordered      1 regions (38 items), validated
-function crypto::gcdUpdateFg  (lib/crypto/vesta.clv:3451)
+function crypto::gcdUpdateFg  (lib/crypto/vesta.clv:3452)
   checks      remaining      none
   schedule    reordered      1 regions (140 items), validated
 function hwSha256Ch  (lib/crypto/vesta.clv:17)
@@ -439,3 +439,12 @@ function sha512Rounds2  (lib/crypto/vesta.clv:107)
 function sha512Sched2  (lib/crypto/vesta.clv:130)
   checks      remaining      none
   schedule    reordered      1 regions (19 items), validated
+function hwKeccakF1600  (lib/crypto/vesta.clv:164)
+  checks      remaining      none
+  schedule    reordered      2 regions (234 items), validated
+function keccakP1600  (lib/crypto/vesta.clv:243)
+  checks      remaining      none
+  schedule    reordered      2 regions (234 items), validated
+function keccakP1600x2  (lib/crypto/vesta.clv:247)
+  checks      remaining      none
+  schedule    reordered      4 regions (468 items), validated

@@ -1,12 +1,12 @@
-build      program                  sha256:3ba41b1d5fa21222a9d2274ce6ef64e9efc5d42c64f6d0044e091d1a21088459  (Core hash of the program, SPEC-v3 §6.4; `clever hash` per definition)
+build      program                  sha256:e05a0655fc4e9ef7bc166e6e0dbf66f2fe467f4f6f361caadb3237ab1accf4f5  (Core hash of the program, SPEC-v3 §6.4; `clever hash` per definition)
 target     route                    c (native; C printed for the host's C compiler)
 proven     removed checks           27 (bounds 22, overflow 5)
 checked    trap sites               12 (bounds 7, overflow 5)
-           scheduled order          237 regions reordered, each validated against the dependency table at compile time (SPEC-v2 §6)
+           scheduled order          245 regions reordered, each validated against the dependency table at compile time (SPEC-v2 §6)
 tested     passes                   Parser, Elab, Effects, Secrecy, Ownership, Moves, Lower, Optimize, Sched, Legalize, C printer (differential: interp, c, wasm, lean)
 assumed    laws                     10 not proven (not checked 10)
            host obligations         6 exports: valid, non-overlapping buffers; discard `&mut` memory (and the wasm instance) after a trap
-           intrinsics               4: the instruction computes its reference body (tests/hw)
+           intrinsics               6: the instruction computes its reference body (tests/hw)
 trusted    C compiler               the host's C compiler (identity left out: --no-env)
            CPU                      executes the instructions as documented
 
@@ -104,3 +104,12 @@ function sha512Rounds2  (lib/crypto/sha256.clv:107)
 function sha512Sched2  (lib/crypto/sha256.clv:130)
   checks      remaining      none
   schedule    reordered      1 regions (19 items), validated
+function hwKeccakF1600  (lib/crypto/sha256.clv:164)
+  checks      remaining      none
+  schedule    reordered      2 regions (234 items), validated
+function keccakP1600  (lib/crypto/sha256.clv:243)
+  checks      remaining      none
+  schedule    reordered      2 regions (234 items), validated
+function keccakP1600x2  (lib/crypto/sha256.clv:247)
+  checks      remaining      none
+  schedule    reordered      4 regions (468 items), validated

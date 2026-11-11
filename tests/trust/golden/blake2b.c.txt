@@ -1,14 +1,14 @@
-build      program                  sha256:e963a5f1eff4fd2d5839c02b3e7620eff5ef4b23cd2674ef31d4437f216b05e1  (Core hash of the program, SPEC-v3 §6.4; `clever hash` per definition)
+build      program                  sha256:62cbff28c6e94a0f6984baf1e0a2308a971dd38103bf4d1bfbe042b751d41707  (Core hash of the program, SPEC-v3 §6.4; `clever hash` per definition)
 target     route                    c (native; C printed for the host's C compiler)
            limits                   heap 64 MiB (SPEC-v3 §2.5)
 proven     removed checks           2338 (bounds 2334, overflow 4)
            preconditions            2 discharged at the call site
 checked    trap sites               206 (bounds 198, precondition 7, out of memory 1)
-           scheduled order          139 regions reordered, each validated against the dependency table at compile time (SPEC-v2 §6)
+           scheduled order          147 regions reordered, each validated against the dependency table at compile time (SPEC-v2 §6)
 tested     passes                   Parser, Elab, Effects, Secrecy, Ownership, Moves, Lower, Optimize, Sched, Legalize, C printer (differential: interp, c, wasm, lean)
            heap runtime             refines the model (Flow helpers and allocator; differential and sanitizer builds)
 assumed    host obligations         3 exports: valid, non-overlapping buffers; discard `&mut` memory (and the wasm instance) after a trap
-           intrinsics               4: the instruction computes its reference body (tests/hw)
+           intrinsics               6: the instruction computes its reference body (tests/hw)
 trusted    C compiler               the host's C compiler (identity left out: --no-env)
            runtimes                 clever_heap.h
            libc                     calloc and free
@@ -72,3 +72,12 @@ function sha512Rounds2  (lib/crypto/blake2b.clv:107)
 function sha512Sched2  (lib/crypto/blake2b.clv:130)
   checks      remaining      none
   schedule    reordered      1 regions (19 items), validated
+function hwKeccakF1600  (lib/crypto/blake2b.clv:164)
+  checks      remaining      none
+  schedule    reordered      2 regions (234 items), validated
+function keccakP1600  (lib/crypto/blake2b.clv:243)
+  checks      remaining      none
+  schedule    reordered      2 regions (234 items), validated
+function keccakP1600x2  (lib/crypto/blake2b.clv:247)
+  checks      remaining      none
+  schedule    reordered      4 regions (468 items), validated
