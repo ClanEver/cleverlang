@@ -1,0 +1,23 @@
+[package]
+name = "scoreboard-hash"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "BLAKE2b (blake2b_simd) and SHA-3 (RustCrypto sha3) baselines for bench/scoreboard.py"
+
+[workspace]
+
+[lib]
+crate-type = ["staticlib"]
+
+[dependencies]
+blake2b_simd = { version = "=1.0.3", default-features = false }
+# `asm`: Keccak-f[1600] in ARMv8 SHA-3 assembly (EOR3/RAX1/BCAX/XAR) where the CPU has it,
+# the crate's fastest configuration on Apple cores.
+sha3 = { version = "=0.10.8", default-features = false, features = ["asm"] }
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+panic = "abort"

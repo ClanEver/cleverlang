@@ -1,0 +1,22 @@
+[package]
+name = "scoreboard-mlkem"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "ML-KEM-768 baseline (libcrux-ml-kem, NEON instantiation) for bench/scoreboard.py"
+
+[workspace]
+
+[lib]
+crate-type = ["staticlib"]
+
+[dependencies]
+# simd128: the NEON instantiation (libcrux_ml_kem::mlkem768::neon), libcrux's fastest
+# code on aarch64.
+libcrux-ml-kem = { version = "=0.0.11", default-features = false, features = ["mlkem768", "simd128"] }
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+panic = "abort"

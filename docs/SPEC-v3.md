@@ -151,6 +151,15 @@ measurement hygiene; hardware-intrinsic functions are opaque. In addition:
    loops; `recMeasure` is separate because the rendered text, which expected files
    compare, names recursion. Like every trap, they are observable on C and wasm only as
    "trapped".
+8. **Speed guard** (user decision: no feature may make existing code slower). A change
+   that touches Lower, Optimize, Sched, Linear, a backend or the runtime lands only after
+   `bench/scoreboard.py` (docs/perf/SCOREBOARD.md) has timed the rows it can affect against
+   a checkout of main, on the macOS host, in one alternating session under the host
+   benchmark lock: `python3 bench/scoreboard.py --rows PATTERNS --checkout main=DIR
+   --guard`. A Clever row more than 5% slower than main (the median of the paired ratios
+   above 1.05, losing at least two thirds of the rounds: `REGRESSION`, exit status 3)
+   blocks landing until fixed; a difference under 5% is a tie. `tests/run.sh` checks only
+   that every row still names an existing export (`--check`).
 
 ### 0.4 Consensus builds and the frozen direct wasm emitter
 
@@ -3836,6 +3845,17 @@ in the commit.
   counts `inline fun` costs transitively for the cap, and runs as a script
   (`node f.mjs FN ARGS`); the speed against wasm-c and @noble is reported in
   docs/perf/JS.md. U1 stays blocked on poly P2.
+- 2026-11-11 (`scoreboard`): §0.3 rule 8, the speed guard: `bench/scoreboard.py` times
+  every crypto workload (SHA-256, SHA-512, BLAKE2b, SHA3-256, X25519, Ed25519 verify,
+  ML-KEM-768, Poseidon2, the Pasta fields, the Vesta MSM and fixed-base MSM, one thread)
+  for Clever at several checkouts and, with `--competitors`, the state of the art in its
+  fastest configuration; results in docs/perf/SCOREBOARD.md. Its first run found one
+  regression of more than 5% between the start of wave 1 and now, bisected to 37aa90b
+  (`sched: keep the input order unless an item would stall`): SHA3-256 1.17-1.19x and
+  ML-KEM-768 1.10-1.21x slower, while the same commit made X25519, the Pasta multiply
+  throughput and the Vesta MSM 6-10% faster; wave 2 and wave 3 changed no row by more
+  than 5%. The fix belongs to the Sched owner and is not made here (SCOREBOARD.md states
+  the cause). Not covered yet: the threaded MSMs, the Metal kernels, SHAKE and SHA3-512.
 ---
 
 ## Appendix A. Decisions

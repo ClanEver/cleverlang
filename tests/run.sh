@@ -151,5 +151,8 @@ tests/js/run.sh
 echo "== unsafe code: memory model, permission tokens, Buf<U8> refinement (SPEC-v3 §11.4)"
 tests/unsafe/check.sh
 
+echo "== speed guard: every bench/scoreboard.py row names an existing export (docs/perf/SCOREBOARD.md)"
+python3 bench/scoreboard.py --check
+
 echo "== differential run"
 exec python3 tools/difftest.py "$@"
