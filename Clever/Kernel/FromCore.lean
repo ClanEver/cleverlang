@@ -304,7 +304,7 @@ partial def expr (cx : Ctx) (e : Expr) : M (Option KT) := do
     | some (.bv w) => pure (some (lit w 0))
     | some .bool => pure (some ⟨.bool, .blit false⟩)
     | none => pure none
-  | _ => refuse "this expression (arrays, records, tuples, slices, enums and heap values are not translated)"
+  | _ => refuse "this expression (arrays, records, tuples, slices, enums, heap values and Vec operations are not translated; a law over them is tested by `clever test`, not proven)"
 
 /-- Unfold a call: arguments are evaluated in order (their traps are effects), then the
 callee's `requires` (each traps when false), then its body. -/

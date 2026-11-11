@@ -4682,6 +4682,15 @@ partial def elabPrimMixed (p : Pos) (name : String) (form : Prim.Form)
     (args : List (Sum Syntax.Expr Expr)) (exp : Option Ty) (what : String := "")
     (unknown : String := "") : ElabM Expr := do
   let what := if what.isEmpty then s!"`{name}`" else what
+  -- `shuffle2(a, b, [1, 2, 3, 0])`: the indices are separate constant arguments (§7.1)
+  if name == "shuffle" || name == "shuffle2" then
+    for a in args do
+      if let .inl (.arrayLit q es) := a then
+        let ix := ", ".intercalate (es.map fun
+          | .intLit _ v _ => toString v
+          | _ => "…")
+        let call := if name == "shuffle" then s!"a.shuffle({ix})" else s!"shuffle2(a, b, {ix})"
+        throwAt q s!"the indices of `{name}` are separate constant arguments, not an array: write `{call}` (SPEC-v1 §7.1)"
   let pre : List (Option Expr × Option Nat) ← args.mapM fun
     | .inr e => do pure (some e, ← constNat? e)
     | .inl s => do
@@ -5613,8 +5622,11 @@ partial def elabMethod (p : Pos) (recv : Syntax.Expr) (m : String) (args : List 
       return ← elabVecStore p recv m args exp
     -- a method of the primitive registry (`x.lane(i)`, `a.eq(b)`, ...)
     if args.any (·.name.isSome) then throwAt p s!"unknown method `{m}`"
+    let hint := if ["rotl", "rotr", "mulWide", "mulHi", "addCarry", "subBorrow", "select",
+        "clz", "ctz", "byteSwap"].contains m then
+        s!" (`{m}` is a function: write `{m}(x, ...)`)" else ""
     elabPrimMixed p m .method (.inl recv :: args.map (.inl ·.value)) exp s!"method `{m}`"
-      s!"unknown method `{m}`"
+      s!"unknown method `{m}`{hint}"
 
 -- ### Sum types (SPEC-v3 §1, owner `data`)
 

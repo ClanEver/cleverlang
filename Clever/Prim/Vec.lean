@@ -234,7 +234,12 @@ def typeOf (name : String) (form : Form) (args : List ArgInfo) : R :=
             | .ok idx => okC (.shuffle l n idx) (t :: rest.map fun _ => .u64) t
                 (false :: rest.map fun _ => true)
             | .error m => err m
-        | m => err s!"unknown method `{m}` on {t}"
+        | m =>
+          -- the functions of SPEC-v1 §7.1 are not methods: say how to write them
+          if ["rotl", "rotr", "sar", "mulHi", "mulWideLo", "mulWideHi", "mulHiDbl",
+              "mulHiDblRound", "shuffle2", "eor3", "rax1", "xar", "bcax", "select"].contains m then
+            err s!"`{m}` on {t} is a function, not a method: write `{m}(a, ...)` (SPEC-v1 §7.1)"
+          else err s!"unknown method `{m}` on {t}"
     | [] => none
   | .call =>
     match name with

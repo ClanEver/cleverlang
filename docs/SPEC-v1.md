@@ -733,6 +733,11 @@ Lane 0 is the lowest-addressed lane in memory.
 | `Vec<T,N>.load(s, i)`, `a.store(s, i)` | | lanes ↔ elements `i..i+N-1` of a slice place of `T` |
 | `eor3(a, b, c)`, `rax1(a, b)`, `xar(a, b, k)`, `bcax(a, b, c)` | `Vec<U64, 2>` | `a^b^c`; `a ^ rotl(b, 1)`; `rotr(a ^ b, k)`, constant `k`; `a ^ (b & ~c)` |
 
+The spellings are exactly these: the forms written `f(a, …)` are functions, not methods
+(`a.rotl(7)` is a compile error that names `rotl(a, 7)`), and shuffle indices are separate
+constant arguments, not an array (`shuffle2(a, b, [1, 2, 3, 0])` is a compile error that
+names `shuffle2(a, b, 1, 2, 3, 0)`; tests `err_vec_rotl_method`, `err_vec_shuffle2_array`).
+
 ### 7.2 Typing
 
 - `Vec` is a value type. Allowed: `val` / `var`, by-value parameters and results of
@@ -781,7 +786,9 @@ programmer asked for.
 
 All tested. "The C vector operation equals `VecPrim.eval`" is tested per primitive. Proofs
 about vector code are expected to go through `clever equiv` against a scalar version (random
-testing first); tactic support for `Vector` goals is not promised.
+testing first); tactic support for `Vector` goals is not promised. A `law` over vector values is **tested
+only** (`clever test`): vector operations are outside the Clever kernel's fragment (SPEC-v3
+§9), so `proof by bv` on such a law fails with `not in the kernel fragment`, naming `Vec`.
 
 ### 7.6 Required tests
 
