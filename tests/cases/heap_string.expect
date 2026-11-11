@@ -1,0 +1,194 @@
+>>> greet "bob" 3
+"hello bob, you have 3 messages"
+>>> greet "" 0
+"hello , you have 0 messages"
+>>> greet "Zo\u00eb\u0020\u2713" 4294967295
+"hello Zoë ✓, you have 4294967295 messages"
+>>> literal
+"héllo \"q\"\t$5 \\ ✓"
+>>> empty
+""
+>>> byteLen ""
+0
+>>> byteLen "abc"
+3
+>>> byteLen "h\u00e9llo"
+6
+>>> byteLen "\ud83d\ude00\u2713"
+7
+>>> cmp "ab" "b"
+-1
+>>> cmp "b" "ab"
+1
+>>> cmp "ab" "ab"
+0
+>>> cmp "" "a"
+-1
+>>> cmp "\u00e9" "z"
+1
+>>> cmp "a" ""
+1
+>>> order "key" "kez"
+10110
+>>> order "key" "key"
+11001
+>>> order "z" "key"
+1010
+>>> order "" ""
+1001
+>>> ints 0 0 0 0
+"0|0|0|0"
+>>> ints 255 65535 18446744073709551615 340282366920938463463374607431768211455
+"255|65535|18446744073709551615|340282366920938463463374607431768211455"
+>>> ints 9 10 99 100
+"9|10|99|100"
+>>> ints 7 1000 10000000000000000000 100000000000000000000000000000000000000
+"7|1000|10000000000000000000|100000000000000000000000000000000000000"
+>>> signedInts 0 0 0 0
+"0|0|0|0"
+>>> signedInts -128 -2147483648 -9223372036854775808 -170141183460469231731687303715884105728
+"-128|-2147483648|-9223372036854775808|-170141183460469231731687303715884105728"
+>>> signedInts 127 2147483647 9223372036854775807 170141183460469231731687303715884105727
+"127|2147483647|9223372036854775807|170141183460469231731687303715884105727"
+>>> signedInts -1 -10 -99 -100
+"-1|-10|-99|-100"
+>>> mixed false [0,255] "\u00fc"
+"f=false z=00ff s=ü u=() n=2"
+>>> mixed true [] ""
+"f=true z= s= u=() n=0"
+>>> mixed true [0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19] "a\u0020b"
+"f=true z=000102030405060708090a0b0c0d0e0f10111213 s=a b u=() n=3"
+>>> nested 42
+"<42><42>[x]"
+>>> nested 0
+"<0><0>[x]"
+>>> build 30
+"abcdefghijklmnopqrstuvwxyzabcd:30"
+>>> build 0
+":0"
+>>> build 1
+"a:1"
+>>> valid [128]
+false
+>>> valid [191]
+false
+>>> valid [192,128]
+false
+>>> valid [193,191]
+false
+>>> valid [194]
+false
+>>> valid [194,65]
+false
+>>> valid [223,192]
+false
+>>> valid [224,128,128]
+false
+>>> valid [224,159,191]
+false
+>>> valid [224,160]
+false
+>>> valid [237,160,128]
+false
+>>> valid [237,191,191]
+false
+>>> valid [239,191]
+false
+>>> valid [240,128,128,128]
+false
+>>> valid [240,143,191,191]
+false
+>>> valid [244,144,128,128]
+false
+>>> valid [245,128,128,128]
+false
+>>> valid [255]
+false
+>>> valid [254]
+false
+>>> valid [65,226,130]
+false
+>>> valid [240,159,152]
+false
+>>> valid [97,128,98]
+false
+>>> valid []
+true
+>>> valid [0]
+true
+>>> valid [127]
+true
+>>> valid [194,128]
+true
+>>> valid [223,191]
+true
+>>> valid [224,160,128]
+true
+>>> valid [237,159,191]
+true
+>>> valid [238,128,128]
+true
+>>> valid [239,191,191]
+true
+>>> valid [240,144,128,128]
+true
+>>> valid [244,143,191,191]
+true
+>>> valid [226,130,172,65]
+true
+>>> valid [240,159,152,128,10]
+true
+>>> decode [128]
+"invalid"
+>>> decode [191]
+"invalid"
+>>> decode [192,128]
+"invalid"
+>>> decode [193,191]
+"invalid"
+>>> decode [194]
+"invalid"
+>>> decode [194,65]
+"invalid"
+>>> decode []
+""
+>>> decode [0]
+"\u0000"
+>>> decode [127]
+""
+>>> decode [194,128]
+""
+>>> decode [223,191]
+"߿"
+>>> decode [224,160,128]
+"ࠀ"
+>>> decode [237,159,191]
+"퟿"
+>>> decode [238,128,128]
+""
+>>> decode [239,191,191]
+"￿"
+>>> decode [240,144,128,128]
+"𐀀"
+>>> decode [244,143,191,191]
+"􏿿"
+>>> decode [226,130,172,65]
+"€A"
+>>> decode [240,159,152,128,10]
+"😀\n"
+>>> strict [255]
+trap: precondition failed
+>>> strict [65]
+1
+>>> strict [237,160,128]
+trap: precondition failed
+>>> strict [226,130,172]
+3
+>>> roundTrip "h\u00e9llo"
+x"68c3a96c6c6f"
+>>> roundTrip ""
+x""
+>>> shared "a"
+"a/a"
+>>> shared ""
+"/"

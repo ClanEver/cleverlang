@@ -108,6 +108,10 @@ inductive Ty where
   /-- A type parameter `T` of a generic function (SPEC-v3 §3.2). Only in generic
   definitions; Mono (`Core/Mono.lean`) substitutes it away before Ownership and Lower. -/
   | tvar (name : String)
+  /-- `String` (SPEC-v3 §2.2): UTF-8 bytes, the value class `String(val utf8: Bytes)`. Only
+  Elab sees it: `Core/Strings.lean` erases it to `buf u8` before every later pass (the host
+  interface keeps it in `Func.hostSig`). -/
+  | str
   deriving Repr, BEq, Inhabited, Hashable
 
 namespace Ty
@@ -202,7 +206,7 @@ def buf? : Ty → Option Ty
 /-- A heap type (SPEC-v3 §2.3): a `Buf` (so `Bytes`), or anything containing one. Heap
 values are affine: they move, `share()` makes a second reference, drops are implicit. -/
 partial def isHeap : Ty → Bool
-  | .buf _ => true
+  | .buf _ | .str => true
   | .array e _ | .slice e => isHeap e
   | .tuple ts => ts.any isHeap
   | _ => false
@@ -241,6 +245,7 @@ partial def toString : Ty → String
   | .buf (.uint .w8) => "Bytes"
   | .buf e => s!"Buf<{toString e}>"
   | .tvar n => n
+  | .str => "String"
 
 instance : ToString Ty := ⟨toString⟩
 
@@ -441,7 +446,7 @@ partial def Ty.sizeOf (env : RecordEnv) : Ty → Nat
   | .vec l n => n * l.bytes
   | .slice _ | .tuple _ | .tvar _ => 0
   -- a heap handle is an address in an 8-byte slot on every target (SPEC-v3 §2.4)
-  | .buf _ => 8
+  | .buf _ | .str => 8
   | .record r =>
     match env.find? r with
     | none => 0
@@ -474,7 +479,7 @@ partial def Ty.alignOf (env : RecordEnv) : Ty → Nat
   | .array e _ => Ty.alignOf env e
   | .vec l _ => l.bytes
   | .slice _ | .tuple _ | .tvar _ => 1
-  | .buf _ => 8
+  | .buf _ | .str => 8
   | .record r =>
     match env.find? r with
     | none => 1
@@ -535,6 +540,8 @@ inductive Value where
   /-- The contents of a `Buf<elemTy>` (`Bytes` when `elemTy = U8`), SPEC-v3 §2.2: a heap
   argument or result of the host interface. -/
   | buf (elemTy : Ty) (elems : List Value)
+  /-- A `String` argument or result of the host interface (SPEC-v3 §2.2): its UTF-8 bytes. -/
+  | str (bytes : List Nat)
   deriving Repr, BEq, Inhabited
 
 namespace Value
@@ -551,6 +558,7 @@ def ty : Value → Ty
   | .tuple xs => .tuple (xs.map ty)
   | .variant t _ _ => t
   | .buf e _ => .buf e
+  | .str _ => .str
 
 /-- Does the value fit the type (widths in range, array lengths, record field types)? -/
 partial def hasType (env : RecordEnv) : Value → Ty → Bool
@@ -574,6 +582,7 @@ partial def hasType (env : RecordEnv) : Value → Ty → Bool
         | some (_, vd) => fs.length == vd.fields.length &&
             (fs.zip vd.fields).all (fun (v, f) => hasType env v f.ty)
   | .buf e xs, .buf e' => e == e' && xs.all (hasType env · e)
+  | .str bs, .str => bs.all (· < 256)
   | _, _ => false
 
 /-- The zero value of a type (`false`, `0`, `()`, arrays/records of zeros). -/
@@ -598,6 +607,7 @@ partial def zero (env : RecordEnv) : Ty → Value
     | none => .variant t "" []
   | .buf e => .buf e []
   | .tvar _ => .unit
+  | .str => .str []
 
 /-- The source name of a declaration: another package's `pkg::Name` (SPEC-v3 §8.1) renders
 as `Name`. -/
@@ -629,10 +639,32 @@ partial def render : Value → String
       | .uint _ n => hex2 n
       | _ => "??") ++ "\""
   | .buf _ xs => "Buf[" ++ ", ".intercalate (xs.map render) ++ "]"
+  -- SPEC-v3 §0.8 F7: `String` as a JSON string (Python's `json.dumps(s, ensure_ascii=False)`)
+  | .str bs => jsonString bs
 where
+  jsonString (bs : List Nat) : String :=
+    let s := (String.fromUTF8? (ByteArray.mk (bs.map (·.toUInt8)).toArray)).getD "\ufffd"
+    let esc (c : Char) : String :=
+      match c with
+      | '"' => "\\\"" | '\\' => "\\\\" | '\n' => "\\n" | '\r' => "\\r" | '\t' => "\\t"
+      | '\x08' => "\\b" | '\x0c' => "\\f"
+      | c => if c.toNat < 32 then "\\u00" ++ hex2 c.toNat else c.toString
+    "\"" ++ String.join (s.toList.map esc) ++ "\""
   hex2 (n : Nat) : String :=
     let d (k : Nat) : Char := "0123456789abcdef".toList.getD k '0'
     String.ofList [d (n / 16 % 16), d (n % 16)]
+
+/-- A host-interface value of the declared type `t` (SPEC-v3 §2.2): the bytes of a `String`
+(which the program sees as `Bytes`) become a `str`, wherever `t` has one. -/
+partial def asHost : Ty → Value → Value
+  | .str, .buf _ xs => .str (xs.map fun | .uint _ n => n | _ => 0)
+  | .adt n ts, .variant t v fs =>
+    match (RecordEnv.enumDef? [] (.adt n ts)).bind (·.variant? v) with
+    | some (_, vd) => .variant t v ((vd.fields.zip fs).map fun (f, x) => asHost f.ty x)
+    | none => .variant t v fs
+  | .tuple ts, .tuple xs => .tuple ((ts.zip xs).map fun (t, x) => asHost t x)
+  | .array e _, .array t xs => .array t (xs.map (asHost e))
+  | _, v => v
 
 instance : ToString Value := ⟨render⟩
 

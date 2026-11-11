@@ -544,6 +544,19 @@ partial def parsePrimary : P Expr := do
   match t.tok with
   | .intLit v suf _ => bump_; return .intLit t.pos v suf
   | .bytesLit bs => bump_; return .bytesLit t.pos bs
+  | .strLit texts codes =>
+    bump_
+    -- each template's code is lexed and parsed on its own, at its place in the file
+    let es ← codes.mapM fun (src, line, col) => do
+      let toks ← match Lexer.tokenizeAt src line col with
+        | .ok ts => pure ts
+        | .error e => throw e
+      match ((do let e ← parseExpr; skipNls; pure (e, ← peek)) : P _).run' { toks, ignoreNl := true } with
+      | .ok (e, n) =>
+        if n.tok != .eof then failAt n.pos s!"unexpected {n.tok.describe} in a string template"
+        pure e
+      | .error e => throw e
+    return .strLit t.pos texts es
   | .kw .true => bump_; return .boolLit t.pos true
   | .kw .false => bump_; return .boolLit t.pos false
   | .kw .null => bump_; return .null t.pos

@@ -1,0 +1,55 @@
+// Strings and templates (SPEC-v3 §2.2, §2.7): `String` is UTF-8 bytes that are valid by
+// construction (literals, templates) or checked (`String(b)`, `String.fromUtf8(b)`);
+// templates format integers in decimal, Bool, String, Bytes as hex and Unit.
+
+export fun greet(name: String, n: U32): String = "hello ${name}, you have $n messages"
+
+export fun literal(): String = "héllo \"q\"\t\$5 \\ ✓"
+
+export fun empty(): String = ""
+
+export fun byteLen(s: String): U64 = s.len
+
+export fun cmp(a: String, b: String): I32 = a.compareTo(b)
+
+export fun order(a: String, b: String): U64 {
+  var r = 0u64
+  if (a == b) { r = r + 1u64 }
+  if (a != b) { r = r + 10u64 }
+  if (a < b) { r = r + 100u64 }
+  if (a >= b) { r = r + 1000u64 }
+  if (a == "key") { r = r + 10000u64 }
+  r
+}
+
+export fun ints(a: U8, b: U16, c: U64, d: U128): String = "$a|$b|$c|$d"
+
+export fun signedInts(a: I8, b: I32, c: I64, d: I128): String = "$a|$b|$c|$d"
+
+export fun mixed(f: Bool, z: Bytes, s: String): String = "f=$f z=$z s=$s u=${()} n=${s.len}"
+
+export fun nested(n: U32): String {
+  val inner = "<$n>"
+  val x = "x"
+  "${inner}${inner}[${x}]"
+}
+
+export fun build(n: U32): String {
+  var b = Bytes()
+  for (i in 0u32 until n) { b.push(97u8 + (i % 26u32).truncU8()) }
+  val s = String(b)
+  "${s}:${s.len}"
+}
+
+export fun valid(b: Bytes): Bool = b.isUtf8()
+
+export fun decode(b: Bytes): String = String.fromUtf8(b) ?: "invalid"
+
+export fun strict(b: Bytes): U64 = String(b).len
+
+export fun roundTrip(s: String): Bytes = s.utf8
+
+export fun shared(s: String): String {
+  val t = s.share()
+  "$s/$t"
+}

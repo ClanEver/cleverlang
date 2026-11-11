@@ -1,0 +1,2 @@
+// A String compares only with a String (SPEC-v3 §2.2).
+export fun f(s: String, b: Bytes): Bool = s == b

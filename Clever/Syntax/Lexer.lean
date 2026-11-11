@@ -301,6 +301,72 @@ def lexBytes (s : LState) : Except String LState := do
   unless digits.isEmpty do throw (p.errorAt "a hex literal needs an even number of digits")
   pure ((s.advTo (k + 1)).push (.bytesLit out.toList) p)
 
+/-- Lex a string literal (SPEC-v3 §2.1, §2.7) starting at its `"` (index `s.i`): text with
+the escapes `\n \t \r \0 \\ \" \$ \xHH` (`\xHH` below 0x80, so the text stays UTF-8),
+`$name` and `${expr}` templates (`expr` up to the matching `}`, without string literals of
+its own). On one line. -/
+def lexString (s : LState) : Except String LState := do
+  let p := s.pos
+  let src := s.src
+  let mut k := s.i + 1
+  let mut col := p.col + 1
+  let mut cur : Array Nat := #[]
+  let mut texts : Array (List Nat) := #[]
+  let mut codes : Array (String × Nat × Nat) := #[]
+  repeat
+    match src[k]? with
+    | none | some '\n' => throw (p.errorAt "unterminated string literal")
+    | some '"' => break
+    | some '\\' =>
+      match src[k + 1]? with
+      | some 'n' => cur := cur.push 10; k := k + 2; col := col + 2
+      | some 't' => cur := cur.push 9; k := k + 2; col := col + 2
+      | some 'r' => cur := cur.push 13; k := k + 2; col := col + 2
+      | some '0' => cur := cur.push 0; k := k + 2; col := col + 2
+      | some '\\' => cur := cur.push 92; k := k + 2; col := col + 2
+      | some '"' => cur := cur.push 34; k := k + 2; col := col + 2
+      | some '$' => cur := cur.push 36; k := k + 2; col := col + 2
+      | some 'x' =>
+        match (src[k + 2]?).bind hexVal?, (src[k + 3]?).bind hexVal? with
+        | some a, some b =>
+          if a * 16 + b ≥ 128 then
+            throw (Pos.errorAt ⟨p.line, col⟩ "`\\x` in a string literal must be below 0x80 (a string is UTF-8; write the character itself)")
+          cur := cur.push (a * 16 + b); k := k + 4; col := col + 4
+        | _, _ => throw (Pos.errorAt ⟨p.line, col⟩ "`\\x` needs two hex digits")
+      | _ => throw (Pos.errorAt ⟨p.line, col⟩ "unknown escape in a string literal (\\n \\t \\r \\0 \\\\ \\\" \\$ \\xHH)")
+    | some '$' =>
+      if src[k + 1]? == some '{' then
+        -- `${expr}`: up to the matching `}`
+        let start := k + 2
+        let mut j := start
+        let mut depth := 1
+        repeat
+          match src[j]? with
+          | none | some '\n' => throw (Pos.errorAt ⟨p.line, col⟩ "unterminated `${` in a string literal")
+          | some '"' => throw (Pos.errorAt ⟨p.line, col⟩ "a string literal inside `${..}` is not supported; bind it to a name first")
+          | some '{' => depth := depth + 1; j := j + 1
+          | some '}' =>
+            depth := depth - 1
+            if depth == 0 then break
+            j := j + 1
+          | some _ => j := j + 1
+        let code := sliceStr src start j
+        if code.trimAscii.isEmpty then throw (Pos.errorAt ⟨p.line, col⟩ "empty `${}` in a string literal")
+        texts := texts.push cur.toList; cur := #[]
+        codes := codes.push (code, p.line, col + 2)
+        col := col + (j + 1 - k); k := j + 1
+      else if ((src[k + 1]?).map isIdentStart).getD false then
+        let j := wordEnd src (k + 1)
+        texts := texts.push cur.toList; cur := #[]
+        codes := codes.push (sliceStr src (k + 1) j, p.line, col + 1)
+        col := col + (j - k); k := j
+      else throw (Pos.errorAt ⟨p.line, col⟩ "`$` in a string literal starts a template (`$name`, `${expr}`); write `\\$` for a dollar sign")
+    | some c =>
+      cur := cur ++ (String.singleton c).toUTF8.toList.toArray.map (·.toNat)
+      k := k + 1; col := col + 1
+  texts := texts.push cur.toList
+  pure ((s.advTo (k + 1)).push (.strLit texts.toList codes.toList) p)
+
 /-- Lex an attribute `@name` or `@name("text")` starting at the `@` (index `s.i`). -/
 def lexAttr (s : LState) : Except String LState :=
   let p := s.pos
@@ -403,6 +469,10 @@ partial def go (s : LState) : Except String (Array Token) :=
       match lexBytes s with
       | .ok s' => go s'
       | .error e => .error e
+    else if c == '"' then
+      match lexString s with
+      | .ok s' => go s'
+      | .error e => .error e
     else if isIdentStart c then go (lexWord s)
     else if c == '@' then
       match lexAttr s with
@@ -425,5 +495,10 @@ partial def go (s : LState) : Except String (Array Token) :=
   as `"line:col: message"` (see `Pos.errorAt`). -/
 def tokenize (src : String) : Except String (Array Token) :=
   go { src := src.toList.toArray }
+
+/-- Tokenize a piece of source that starts at `line:col` of its file (the code of a string
+template, SPEC-v3 §2.7). -/
+def tokenizeAt (src : String) (line col : Nat) : Except String (Array Token) :=
+  go { src := src.toList.toArray, line, col }
 
 end Clever.Syntax.Lexer

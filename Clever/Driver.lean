@@ -94,20 +94,37 @@ def hwPrelude : String := include_str "Prelude/hw.clv"
 def identsOf (toks : Array Syntax.Token) : List String :=
   toks.toList.filterMap fun t => match t.tok with | .ident n => some n | _ => none
 
+/-- The text of `Clever/Prelude/text.clv`: the string formatters and UTF-8 checks (SPEC-v3
+§2.2, §2.7). It is part of the same prelude; a program that has a string template or names
+`String` uses the functions its desugaring calls. -/
+def textPrelude : String := include_str "Prelude/text.clv"
+
+/-- The prelude functions a program uses without naming them: the template formatters
+when it has a template, the UTF-8 checks when it names `String`. -/
+def implicitPreludeNames (toks : Array Syntax.Token) : List String :=
+  let tpl := toks.any fun t => match t.tok with | .strLit _ (_ :: _) => true | _ => false
+  let str := toks.any fun t => t.tok == .ident "String" || t.tok == .ident "isUtf8"
+  (if tpl then ["strFmtU64", "strFmtU128", "strFmtI64", "strFmtI128", "strFmtBool", "strFmtHex"]
+   else []) ++ (if str then ["strIsUtf8", "strCheckUtf8"] else [])
+
 /-- `prog` with the prelude declarations it uses appended. `src` is its source text. -/
 def withPrelude (prog : Syntax.Program) (src : String) : Except String Syntax.Program := do
   let userToks ← Syntax.Lexer.tokenize src
-  let toks ← Syntax.Lexer.tokenize hwPrelude
-  let pre ← (Syntax.Parser.parseTokens toks).mapError (s!"Clever/Prelude/hw.clv:" ++ ·)
+  let hwToks ← Syntax.Lexer.tokenize hwPrelude
+  let textToks ← Syntax.Lexer.tokenize textPrelude
+  let hwPre ← (Syntax.Parser.parseTokens hwToks).mapError (s!"Clever/Prelude/hw.clv:" ++ ·)
+  let textPre ← (Syntax.Parser.parseTokens textToks).mapError (s!"Clever/Prelude/text.clv:" ++ ·)
   -- the identifiers of each prelude declaration: its tokens up to the next declaration
-  let starts := pre.decls.map (·.pos)
-  let ends := (starts.drop 1).map some ++ [none]
-  let decls := (pre.decls.zip ends).map fun ((d : Syntax.Decl), (stop : Option Pos)) =>
-    let inside := toks.filter fun (t : Syntax.Token) =>
-      !t.pos.lt d.pos && (stop.map fun p => t.pos.lt p).getD true
-    (d, identsOf inside)
+  let declIdents (toks : Array Syntax.Token) (pre : Syntax.Program) : List (Syntax.Decl × List String) :=
+    let starts := pre.decls.map (·.pos)
+    let ends := (starts.drop 1).map some ++ [none]
+    (pre.decls.zip ends).map fun ((d : Syntax.Decl), (stop : Option Pos)) =>
+      let inside := toks.filter fun (t : Syntax.Token) =>
+        !t.pos.lt d.pos && (stop.map fun p => t.pos.lt p).getD true
+      (d, identsOf inside)
+  let decls := declIdents hwToks hwPre ++ declIdents textToks textPre
   let own := prog.decls.map (·.name)
-  let mut want := (identsOf userToks).eraseDups.filter fun n =>
+  let mut want := ((identsOf userToks) ++ implicitPreludeNames userToks).eraseDups.filter fun n =>
     !own.contains n && decls.any (·.1.name == n)
   let mut taken : List String := []
   while !want.isEmpty do
@@ -417,7 +434,52 @@ inductive ArgTree where
   | atom (s : String)
   | list (xs : List ArgTree)
   | ctor (name : String) (xs : List ArgTree)
+  /-- A JSON string (a `String` argument, SPEC-v3 §2.2): its UTF-8 bytes. -/
+  | str (bytes : List Nat)
   deriving Repr, Inhabited
+
+/-- The rest of a JSON string after its opening `"`: the UTF-8 bytes and what follows the
+closing `"`. Escapes `\" \\ \/ \b \f \n \r \t \uXXXX` (surrogate pairs combined). -/
+private partial def parseJsonStr (cs : List Char) (acc : Array Char := #[]) :
+    Except String (List Nat × List Char) :=
+  let hex4 (h : List Char) : Option Nat :=
+    if h.length < 4 then none else
+    (h.take 4).foldlM (fun n c =>
+      if c.isDigit then some (n * 16 + (c.toNat - '0'.toNat))
+      else if 'a' ≤ c && c ≤ 'f' then some (n * 16 + (c.toNat - 'a'.toNat + 10))
+      else if 'A' ≤ c && c ≤ 'F' then some (n * 16 + (c.toNat - 'A'.toNat + 10))
+      else none) 0
+  match cs with
+  | [] => .error "unterminated string argument"
+  | '"' :: rest => pure ((String.ofList acc.toList).toUTF8.toList.map (·.toNat), rest)
+  | '\\' :: c :: rest =>
+    match c with
+    | '"' => parseJsonStr rest (acc.push '"')
+    | '\\' => parseJsonStr rest (acc.push '\\')
+    | '/' => parseJsonStr rest (acc.push '/')
+    | 'b' => parseJsonStr rest (acc.push (Char.ofNat 8))
+    | 'f' => parseJsonStr rest (acc.push (Char.ofNat 12))
+    | 'n' => parseJsonStr rest (acc.push '\n')
+    | 'r' => parseJsonStr rest (acc.push '\r')
+    | 't' => parseJsonStr rest (acc.push '\t')
+    | 'u' =>
+      match hex4 rest with
+      | none => .error "bad `\\u` escape in a string argument"
+      | some hi =>
+        if 0xD800 ≤ hi && hi < 0xDC00 then
+          match rest.drop 4 with
+          | '\\' :: 'u' :: r2 =>
+            match hex4 r2 with
+            | some lo =>
+              if 0xDC00 ≤ lo && lo < 0xE000 then
+                parseJsonStr (r2.drop 4) (acc.push (Char.ofNat (0x10000 + (hi - 0xD800) * 0x400 + (lo - 0xDC00))))
+              else .error "unpaired surrogate in a string argument"
+            | none => .error "bad `\\u` escape in a string argument"
+          | _ => .error "unpaired surrogate in a string argument"
+        else if 0xDC00 ≤ hi && hi < 0xE000 then .error "unpaired surrogate in a string argument"
+        else parseJsonStr (rest.drop 4) (acc.push (Char.ofNat hi))
+    | c => .error s!"unknown escape `\\{c}` in a string argument"
+  | c :: rest => parseJsonStr rest (acc.push c)
 
 private def isAtomChar (c : Char) : Bool := c.isAlphanum || c == '_' || c == '.'
 
@@ -430,6 +492,9 @@ private partial def parseTree (cs : List Char) : Except String (ArgTree × List 
   | '(' :: rest => do
     let (xs, rest) ← parseSeq rest ')'
     pure (.ctor "" xs, rest)
+  | '"' :: rest => do
+    let (bs, rest) ← parseJsonStr rest
+    pure (.str bs, rest)
   | cs =>
     -- a leading `-` belongs to a negative integer atom
     let (sign, cs') := match cs with
@@ -509,6 +574,10 @@ partial def treeToValue (env : RecordEnv) : Ty → ArgTree → Except String Val
   | .slice e, .list xs => do pure (.slice e (← xs.mapM (treeToValue env e)))
   -- a `Buf<T>` / `Bytes` argument is written like a slice (SPEC-v3 §2.2)
   | .buf e, .list xs => do pure (.buf e (← xs.mapM (treeToValue env e)))
+  -- a `String` (SPEC-v3 §2.2) is passed as its bytes, the representation after erasure
+  | .str, .str bs => pure (.buf .u8 (bs.map (.uint .w8 ·)))
+  | .adt "Option" [t], .ctor "Some" [x] => do pure (.variant (.adt "Option" [t]) "Some" [← treeToValue env t x])
+  | .adt "Option" [t], .atom "None" => pure (.variant (.adt "Option" [t]) "None" [])
   | .record r, .ctor name xs => do
     if name != "" && name != r then .error s!"expected a {r}, got {name}(..)"
     let some d := env.find? r | .error s!"unknown record {r}"
@@ -521,7 +590,7 @@ partial def treeToValue (env : RecordEnv) : Ty → ArgTree → Except String Val
     let (name, xs) := match x with
       | .atom a => (a, [])
       | .ctor c xs => (c, xs)
-      | .list _ => ("", [])
+      | .list _ | .str _ => ("", [])
     let vn := if n == "Option" || n == "Result" then name
       else if name.startsWith (n ++ ".") then (name.drop (n.length + 1)).toString else ""
     let some (_, vd) := d.variant? vn | .error s!"expected a variant of {t}, got `{name}`"
@@ -544,8 +613,12 @@ def parseCall (core : Core.Program) (fn : String) (args : List String) :
   if f.isExtern then .error s!"`{fn}` is extern; cannot run it"
   if args.length != f.params.length then
     .error s!"`{fn}` takes {f.params.length} arguments, got {args.length}"
-  (f.params.zip args).mapM fun (p, a) =>
-    match parseValue core.recordEnv p.ty a with
+  -- a function with `String`s in its signature reads them as declared (SPEC-v3 §2.2)
+  let tys := match f.hostSig with
+    | some (ts, _) => ts
+    | none => f.params.map (·.ty)
+  ((f.params.zip tys).zip args).mapM fun ((p, ty), a) =>
+    match parseValue core.recordEnv ty a with
     | .ok v => .ok v
     | .error e => .error s!"parameter `{p.name}`: {e}"
 
@@ -562,7 +635,11 @@ def run (src : String) (fn : String) (args : List String) (t : Target := .interp
   let core ← frontend src
   let vals ← parseCall core fn args
   let m ← toFlow core t optimize proven opts
-  Flow.Interp.runFunction core m fn vals
+  let r ← Flow.Interp.runFunction core m fn vals
+  -- a `String` result is rendered as a string (SPEC-v3 §0.8 F7)
+  match (core.findFunc? fn).bind (·.hostSig) with
+  | some (_, rt) => pure { r with outcome := r.outcome.map (Core.Value.asHost rt) }
+  | none => pure r
 
 /-! ## Programs with `main(io: Io)` (SPEC-v3 §4.5) -/
 

@@ -134,6 +134,7 @@ partial def ty : Ty → W Unit
   | .tuple ts => do tag "T.tuple"; list ts ty
   | .adt n as => do tag "T.adt"; ref n; list as ty
   | .buf e => do tag "T.buf"; ty e
+  | .str => tag "T.str"
   | .tvar n => do
     tag "T.tvar"
     match (← get).tvars.idxOf? n with
@@ -156,6 +157,7 @@ partial def value : Value → W Unit
   | .tuple xs => do tag "V.tuple"; list xs value
   | .variant t v fs => do tag "V.variant"; ty t; text v; list fs value
   | .buf e xs => do tag "V.buf"; ty e; list xs value
+  | .str bs => do tag "V.str"; list bs (fun n => tag (toString n))
 
 def mode (m : BorrowMode) : W Unit := rp m
 

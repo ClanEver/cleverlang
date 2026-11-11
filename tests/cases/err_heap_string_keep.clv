@@ -1,0 +1,5 @@
+// A `String?` must be unwrapped at once until optional heap values are dropped (SPEC-v3 §2.12).
+export fun f(b: Bytes): U64 {
+  val s = String.fromUtf8(b)
+  0u64
+}

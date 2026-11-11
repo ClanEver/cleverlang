@@ -1,0 +1,104 @@
+// Strings (SPEC-v3 §2.2, §2.7). Embedded in the compiler like `hw.clv`: a program gets these
+// functions when it names them, when it has a string template (the formatters) or when it
+// names `String` (the UTF-8 checks). User code should not call them by these names.
+
+// ---- template formatters: append the text of a value to `out` ----------------------------
+
+// decimal, most significant digit first
+fun strFmtU64(out: &mut Buf<U8>, v: U64) {
+  var p = 1u64
+  var k = 0u64
+  while (v / p >= 10u64) decreases (20u64 - k) {
+    p = p * 10u64
+    k = k + 1u64
+  }
+  var x = v
+  var r = k + 1u64
+  while (r > 0u64) decreases (r) {
+    out.push((x / p).truncU8() + 48u8)
+    x = x % p
+    p = p / 10u64
+    r = r - 1u64
+  }
+}
+
+fun strFmtU128(out: &mut Buf<U8>, v: U128) {
+  var p = 1u128
+  var k = 0u64
+  while (v / p >= 10u128) decreases (40u64 - k) {
+    p = p * 10u128
+    k = k + 1u64
+  }
+  var x = v
+  var r = k + 1u64
+  while (r > 0u64) decreases (r) {
+    out.push((x / p).truncU8() + 48u8)
+    x = x % p
+    p = p / 10u128
+    r = r - 1u64
+  }
+}
+
+fun strFmtI64(out: &mut Buf<U8>, v: I64) {
+  if (v < 0i64) { out.push(45u8) }
+  strFmtU64(out, uabs(v))
+}
+
+fun strFmtI128(out: &mut Buf<U8>, v: I128) {
+  if (v < 0i128) { out.push(45u8) }
+  strFmtU128(out, uabs(v))
+}
+
+fun strFmtBool(out: &mut Buf<U8>, b: Bool) {
+  if (b) {
+    out.push(116u8); out.push(114u8); out.push(117u8); out.push(101u8)
+  } else {
+    out.push(102u8); out.push(97u8); out.push(108u8); out.push(115u8); out.push(101u8)
+  }
+}
+
+fun strHexDigit(d: U8): U8 = if (d < 10u8) { d + 48u8 } else { d + 87u8 }
+
+// lowercase hex, two digits per byte
+fun strFmtHex(out: &mut Buf<U8>, b: &Bytes) {
+  for (x in b) {
+    out.push(strHexDigit(x >> 4))
+    out.push(strHexDigit(x & 15u8))
+  }
+}
+
+// ---- UTF-8 (RFC 3629 §4): shortest form, no surrogates, at most U+10FFFF -----------------
+
+fun strByteIn(b: &Bytes, j: U64, lo: U8, hi: U8): Bool = j < b.len && b[j] >= lo && b[j] <= hi
+
+fun strIsUtf8(b: &Bytes): Bool {
+  var i = 0u64
+  var ok = true
+  while (ok && i < b.len) decreases (b.len - i) {
+    val c = b[i]
+    if (c < 0x80u8) {
+      i = i + 1u64
+    } else if (c >= 0xc2u8 && c <= 0xdfu8) {
+      ok = strByteIn(b, i + 1u64, 0x80u8, 0xbfu8)
+      if (ok) { i = i + 2u64 }
+    } else if (c >= 0xe0u8 && c <= 0xefu8) {
+      val lo = if (c == 0xe0u8) { 0xa0u8 } else { 0x80u8 }
+      val hi = if (c == 0xedu8) { 0x9fu8 } else { 0xbfu8 }
+      ok = strByteIn(b, i + 1u64, lo, hi) && strByteIn(b, i + 2u64, 0x80u8, 0xbfu8)
+      if (ok) { i = i + 3u64 }
+    } else if (c >= 0xf0u8 && c <= 0xf4u8) {
+      val lo = if (c == 0xf0u8) { 0x90u8 } else { 0x80u8 }
+      val hi = if (c == 0xf4u8) { 0x8fu8 } else { 0xbfu8 }
+      ok = strByteIn(b, i + 1u64, lo, hi) && strByteIn(b, i + 2u64, 0x80u8, 0xbfu8) &&
+        strByteIn(b, i + 3u64, 0x80u8, 0xbfu8)
+      if (ok) { i = i + 4u64 }
+    } else {
+      ok = false
+    }
+  }
+  ok
+}
+
+// `String(b)`: the precondition of the value class (SPEC-v3 §2.2)
+fun strCheckUtf8(b: &Bytes) requires strIsUtf8(b) {
+}

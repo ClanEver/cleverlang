@@ -11,6 +11,7 @@ layout `Layouts` models: the harnesses see a byte array (a parameter) or an arra
 and `native_args` / `native_got` encode and decode the `clever run` syntax. Everything else
 (plain records by value, borrowed scalars) runs in the interpreter and the model only.
 """
+import json
 import os
 import re
 import subprocess
@@ -277,7 +278,9 @@ def owned_bytes(t, mode):
     """`("bytes",)` for an owned `Bytes` / `Buf<U8>` (SPEC-v3 §2.4: a heap handle made with
     `clv_bytes_new`); `&Bytes` / `&mut Bytes` stay byte views (slices)."""
     t = re.sub(r"\s+", "", t)
-    if t == "Buf<U8>" or (t == "Bytes" and mode == ""):
+    # an owned `String` (SPEC-v3 §2.2) crosses as its UTF-8 bytes: `native_args` and
+    # `native_got` translate from and to the JSON strings of `clever run`
+    if t == "Buf<U8>" or (t in ("Bytes", "String") and mode == ""):
         return ("bytes",)
     return None
 
@@ -623,6 +626,8 @@ class Sig:
             if mode in ("&", "&mut") and t in self.recs:
                 self.rrefs[k] = t
                 self.ptypes[k] = ("array", ("scalar", "U8"), lay_size(("rec", t), self.recs))
+        self.strs = {k for k, (_, m, t) in enumerate(params) if m == "" and t.strip() == "String"}
+        self.strret = ret is not None and ret.strip() == "String"
         self.rtype = None if ret is None else (("unit",) if ret == "Unit" else
                                                owned_bytes(ret, "") or parse_type(ret, consts))
         # SPEC-v3 §1.3: enums, Option, Result and value classes (and records holding them)
@@ -667,7 +672,9 @@ class Sig:
         """The harness form of the `clever run` arguments: a record slice as its bytes."""
         out = []
         for k, (a, ty) in enumerate(zip(args, self.ptypes)):
-            if k in self.blobs:
+            if k in self.strs:
+                a = "[" + ",".join(map(str, json.loads(a).encode("utf-8"))) + "]"
+            elif k in self.blobs:
                 # a byte list is passed as it is: what a host may send (SPEC-v3 §1.3)
                 if not a.startswith("["):
                     a = "[" + ",".join(map(str, self.lays.encode(parse_run_value(a), self.blobs[k]))) + "]"
@@ -683,6 +690,10 @@ class Sig:
 
     def native_got(self, got):
         """A harness output line with each `&mut` record slice decoded from its bytes."""
+        if self.strret and got.startswith('R x"'):
+            raw = got[4:].split('"', 1)
+            text = json.dumps(bytes.fromhex(raw[0]).decode("utf-8", "replace"), ensure_ascii=False)
+            got = "R " + text + raw[1]
         if not got.startswith("R "):
             return got
         parts = got.split(" ; ")

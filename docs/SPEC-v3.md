@@ -1072,6 +1072,19 @@ Added 2026-11-11 (stream `v3c-bytes`, on the macOS host): `for (x in b)` over a 
 (`Bool` elements: `==`/`!=` only). All are desugared to surface code over the v1 slice
 operations, so interp, C, wasm-c and the Lean model get them unchanged
 (`tests/cases/heap_iter.clv`, `err_heap_forin_write`, `err_heap_compare_elem`).
+`String` and templates (B3 part, 2026-11-11, `v3c-bytes`): string literals (escapes
+`\n \t \r \0 \\ \" \$ \xHH` below 0x80), templates `$name` / `${expr}` (no string literal
+inside `${..}`), `String(b)` (traps `precondition failed` unless UTF-8), `b.isUtf8()`,
+`String.fromUtf8(b)` (only as the operand of `?:` or `!!` until optional heap values are
+dropped), `s.len`, `s.utf8` (a share), `s.share()`, `==`, `!=`, `<`.. and `compareTo`
+(bytewise), and the formatters of §2.7 (integers, `Bool`, `String`, `Bytes` as hex, `Unit`)
+as functions of `Clever/Prelude/text.clv`. Elab types a string `Ty.str`; `Core/Strings.lean`
+erases it to `Bytes` after elaboration and keeps the declared signature in `Func.hostSig`
+for the host interface (a `String` argument or result is a JSON string for `clever run`
+and the Lean model's `run`, and its UTF-8 bytes on the C and wasm ABI). So the Lean model
+of a `String` is its `Array UInt8`, without the `isUtf8` field of §2.9 (not yet).
+`tests/cases/heap_string.clv` (RFC 3629 vectors: overlong, surrogates, truncated, above
+U+10FFFF). Not built: `codepoints()`, `Show` formatting, `String` in records.
 | B2 | limits and check points (§2.5), arenas, `--heap=host`, `--trap=return` and `clv_reset` |
 | B3 | `Map`, `Set` (after poly P2), `String` and templates |
 | B4 | yield accessors (after poly P4), `Show` formatting |
@@ -3695,6 +3708,12 @@ in the commit.
   the inputs are not comparable), compile time without proofs unchanged (0.995, identical C),
   and `fromCore` refusing `suspend` functions (found by `clever kernel diff` on
   `tests/cases/conc_tasks.clv`, which landed with §10).
+- 2026-11-11 (`bytes`, `v3c-bytes`): `String` is a builtin type erased to `Bytes` after Elab
+  (`Core/Strings.lean`, `Func.hostSig`) rather than a library value class, until value
+  classes over heap fields exist; its Lean model is `Array UInt8` (no `isUtf8` field yet);
+  `T?` of a heap type is rejected (`not implemented yet`) except `String.fromUtf8(b)` as the
+  operand of `?:` / `!!`, because optional heap values are not dropped yet; `b.isUtf8()`
+  added; `${..}` holds no string literal.
 ---
 
 ## Appendix A. Decisions

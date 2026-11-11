@@ -1279,10 +1279,15 @@ partial def bufOp (ty : Ty) (op : Core.SliceOp) (places : List Core.Place) (args
     let h ← reserveH h total et
     emit (.store .w64 cell h)
     let esz ← elemSize et
-    let bytes ← if esz == 1 then pure slen else bin .mul .w64 slen (.imm .w64 esz) "nbytes"
-    let dst ← materialize (← elemAddr h len et)
-    emit (.copyBytes { base := dst } { base := sp } bytes)
-    emit (.store .w64 { base := h, offset := Heap.offLen } total)
+    -- nothing to write when the source is empty: `h` may then be the immortal empty block
+    -- (`reserve(empty, 0)` is the block itself, §2.4), whose header must not be stored to
+    let some_ ← bin .ne .w64 slen (.imm .w64 0) "nonempty"
+    let (_, body) ← collect do
+      let bytes ← if esz == 1 then pure slen else bin .mul .w64 slen (.imm .w64 esz) "nbytes"
+      let dst ← materialize (← elemAddr h len et)
+      emit (.copyBytes { base := dst } { base := sp } bytes)
+      emit (.store .w64 { base := h, offset := Heap.offLen } total)
+    emit (.ite some_ body [])
     pure none
   | .bufResize, [p], [n, fill] =>
     let et ← elemOf p.ty
@@ -2313,7 +2318,7 @@ partial def writeValue (env : RecordEnv) (buf : Array UInt8) (off : Nat) (v : Va
     | some d =>
       (fs.zip (Core.fieldOffsets env d)).foldl (fun b (x, o) => writeValue env b (off + o) x) buf
   -- never the value of a `const`
-  | .slice .. | .tuple .. | .variant .. | .buf .. => buf
+  | .slice .. | .tuple .. | .variant .. | .buf .. | .str .. => buf
 
 def constSeg (env : RecordEnv) (c : Core.Const) : DataSeg :=
   let size := Core.Ty.sizeOf env c.ty

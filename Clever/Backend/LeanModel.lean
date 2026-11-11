@@ -493,6 +493,7 @@ partial def tyStr (env : Env) : Ty → String
   | .adt n as => s!"({env.rname n} {" ".intercalate (as.map (tyStr env))})"
   -- SPEC-v3 §2.9: `Buf T ↦ Array T` (`Bytes ↦ Array UInt8`)
   | .buf e => s!"(Array {tyStr env e})"
+  | .str => "(Array UInt8)"
   -- a type parameter of a generic definition (SPEC-v3 §3.8): its Lean binder
   | .tvar n => quoteIdent n
 
@@ -519,6 +520,7 @@ partial def valueTerm (env : Env) : Value → String
     let inner := if fs.isEmpty then c else s!"{c} {" ".intercalate (fs.map (valueTerm env))}"
     s!"(({inner}) : {tyStr env t})"
   | .buf e xs => s!"(#[{", ".intercalate (xs.map (valueTerm env))}] : Array {tyStr env e})"
+  | .str bs => s!"(#[{", ".intercalate (bs.map toString)}] : Array UInt8)"
 
 /-- Components of a function result: the return type unless `Unit`, then every `&mut`
 parameter. -/
@@ -626,6 +628,8 @@ def litOf (t : Ty) (n : Nat) : CM String := do
 
 /-- Lean term rendering the value `x` of Core type `t` like `clever run`. -/
 partial def renderFor (t : Ty) (x : String) : String :=
+  -- a `String` of the host interface (`Func.hostSig`, SPEC-v3 §2.2): its bytes, as a string
+  if t == .str then s!"(renderStr {x})" else
   -- SPEC-v3 §0.8 F7: `Bytes` as `x"0a0b"`, any other `Buf` as `Buf[a, b]`
   if let .buf e := t then
     if e == .u8 then s!"(renderBytes {x})"
@@ -1850,7 +1854,8 @@ def emitRun (env : Env) (f : Func) : String :=
     let n := (resultTys f.ret f.params).length
     let muts := f.params.filter (·.mode == .refMut)
     let base := if f.ret.isUnit then 0 else 1
-    let valPart := if f.ret.isUnit then "\"()\"" else renderFor f.ret (proj "_r" 0 n)
+    let valPart := if f.ret.isUnit then "\"()\"" else
+      renderFor ((f.hostSig.map (·.2)).getD f.ret) (proj "_r" 0 n)
     let mutParts := muts.zipIdx.map fun (p, k) =>
       s!" ++ \"\\n{p.name} = \" ++ {renderFor p.ty (proj "_r" (base + k) n)}"
     let render := valPart ++ String.join mutParts
@@ -2214,6 +2219,18 @@ def bufPushBe (a : Array UInt8) (k v : Nat) : Array UInt8 :=
 /-- `b.resize(n, fill)`. -/
 def bufResize {α : Type} (a : Array α) (n : Nat) (x : α) : Array α :=
   if n ≤ a.size then a.extract 0 n else a ++ Array.replicate (n - a.size) x
+
+/-- `String` renders as a JSON string (SPEC-v3 §0.8 F7). -/
+def renderStr (a : Array UInt8) : String :=
+  let s := (String.fromUTF8? (ByteArray.mk a)).getD \"\"
+  let d (k : Nat) : Char := \"0123456789abcdef\".toList.getD k '0'
+  let esc (c : Char) : String :=
+    if c == '\"' then \"\\\\\\\"\" else if c == '\\\\' then \"\\\\\\\\\" else if c == '\\n' then \"\\\\n\"
+    else if c == '\\r' then \"\\\\r\" else if c == '\\t' then \"\\\\t\" else if c.toNat == 8 then \"\\\\b\"
+    else if c.toNat == 12 then \"\\\\f\"
+    else if c.toNat < 32 then \"\\\\u00\" ++ String.ofList [d (c.toNat / 16), d (c.toNat % 16)]
+    else c.toString
+  \"\\\"\" ++ String.join (s.toList.map esc) ++ \"\\\"\"
 "
 
 /-- Which optional prelude parts a program needs. v0 programs need none, so their model is

@@ -1,0 +1,2 @@
+// A String has no indexing: it is text, not bytes (SPEC-v3 §2.2); `s.utf8` is its bytes.
+export fun f(s: String): U8 = s[0u64]

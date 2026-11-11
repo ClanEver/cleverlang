@@ -1,0 +1,2 @@
+// A template's `${..}` holds no string literal (SPEC-v3 §2.7): bind it to a name first.
+export fun f(n: U32): String = "a ${if (n > 0u32) "x" else "y"} b"

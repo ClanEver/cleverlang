@@ -1,0 +1,56 @@
+import Clever.Core.Mono
+
+/-!
+# Clever.Core.Strings — `String` after elaboration (SPEC-v3 §2.2, §2.7; owner `bytes`)
+
+`String` is the value class `String(val utf8: Bytes) requires isUtf8(utf8)`: Elab types
+it `Ty.str`, so a `String` is never a `Bytes` (no indexing, no growth, no `==` with a
+`Bytes`), checks the invariant where a `String` is made from bytes (`String(b)`,
+`String.fromUtf8(b)`) and knows that literals and templates are valid by construction.
+Once the program is elaborated the class is erased: `erase` replaces `Ty.str` by `Bytes`
+(`Ty.buf u8`) everywhere, so Ownership, Moves, Lower, every backend and the Lean model see
+an ordinary owned `Bytes` with its moves, drops and copy-on-write. Only the host interface
+needs to know: a function whose signature mentions `String` keeps the original in
+`Func.hostSig`, which `clever run`, the harnesses and the Lean model's `run` use to read
+and render the value as a JSON string (§0.8 F7).
+-/
+
+namespace Clever.Core.Strings
+
+/-- `Ty.str` replaced by `Bytes`, inside any type. -/
+partial def eraseTy : Ty → Ty
+  | .str => .buf .u8
+  | .array e n => .array (eraseTy e) n
+  | .slice e => .slice (eraseTy e)
+  | .tuple ts => .tuple (ts.map eraseTy)
+  | .adt n as => .adt n (as.map eraseTy)
+  | .buf e => .buf (eraseTy e)
+  | t => t
+
+/-- Does the type mention `String`? -/
+partial def hasStr : Ty → Bool
+  | .str => true
+  | .array e _ | .slice e | .buf e => hasStr e
+  | .tuple ts | .adt _ ts => ts.any hasStr
+  | _ => false
+
+def eraseFunc (f : Func) : Func :=
+  let sig := f.params.map (·.ty)
+  let f' := Mono.mapFunc eraseTy id f
+  if sig.any hasStr || hasStr f.ret then
+    { f' with hostSig := some (sig, f.ret) }
+  else f'
+
+/-- The program with `String` erased to `Bytes` (see the module comment). -/
+def erase (p : Program) : Program :=
+  { p with
+    funcs := p.funcs.map eraseFunc
+    generics := p.generics.map eraseFunc
+    ctFuncs := p.ctFuncs.map fun (n, f) => (n, eraseFunc f)
+    consts := p.consts.map fun c => { c with ty := eraseTy c.ty, init := Mono.mapExpr eraseTy id c.init }
+    laws := p.laws.map fun l => { l with
+      params := l.params.map fun q => { q with ty := eraseTy q.ty }
+      claim := Mono.mapExpr eraseTy id l.claim }
+    instances := p.instances.map fun (i, g, ts) => (i, g, ts.map eraseTy) }
+
+end Clever.Core.Strings

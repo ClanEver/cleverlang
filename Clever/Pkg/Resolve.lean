@@ -282,6 +282,7 @@ partial def Env.expr (env : Env) : Expr → R Expr
   | .unitLit p => pure (.unitLit p)
   | .null p => pure (.null p)
   | .bytesLit p bs => pure (.bytesLit p bs)
+  | .strLit p ts es => return .strLit p ts (← es.mapM env.expr)
   | .ident p n => return .ident p (← env.name p n)
   | .unary p op a => return .unary p op (← env.expr a)
   | .binary p op a b => return .binary p op (← env.expr a) (← env.expr b)

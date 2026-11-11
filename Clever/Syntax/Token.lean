@@ -138,6 +138,10 @@ inductive Tok where
   | attr (name : String) (arg : Option String)
   /-- `b"text"` / `x"0a0b"` (SPEC-v3 §2.1): the bytes, each `< 256`. -/
   | bytesLit (bytes : List Nat)
+  /-- `"text $name ${expr} text"` (SPEC-v3 §2.1, §2.7): the UTF-8 bytes of the text pieces
+  (one more than the code pieces) and each code piece's source text with the line and
+  column where it starts (`$name` is the code `name`). -/
+  | strLit (texts : List (List Nat)) (codes : List (String × Nat × Nat))
   -- brackets
   | lparen | rparen | lbrace | rbrace | lbracket | rbracket
   -- punctuation
@@ -171,6 +175,7 @@ def Tok.describe : Tok → String
   | .proofText _ => "proof text"
   | .attr n _ => s!"attribute `@{n}`"
   | .bytesLit _ => "byte-string literal"
+  | .strLit .. => "string literal"
   | .lparen => "`(`" | .rparen => "`)`" | .lbrace => "`{`" | .rbrace => "`}`"
   | .lbracket => "`[`" | .rbracket => "`]`"
   | .comma => "`,`" | .colon => "`:`" | .semi => "`;`" | .dot => "`.`" | .arrow => "`->`"

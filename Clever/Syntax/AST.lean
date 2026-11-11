@@ -144,6 +144,9 @@ inductive Expr where
       (args : List Arg)
   /-- `b"text"` / `x"0a0b"` (SPEC-v3 §2.1): a static `Bytes`. -/
   | bytesLit (pos : Pos) (bytes : List Nat)
+  /-- `"text ${e} text"` (SPEC-v3 §2.7): the UTF-8 bytes of the text pieces, one more than
+  the template expressions, which come between them in order. -/
+  | strLit (pos : Pos) (texts : List (List Nat)) (exprs : List Expr)
   /-- `Buf<T>(args)` (`method = none`) and `Buf<T>.method(args)` (SPEC-v3 §2.2). -/
   | bufCons (pos : Pos) (elem : TypeExpr) (method : Option String) (args : List Arg)
   /-- `null` (SPEC-v3 §1.2): `None` of the expected `T?`. -/
@@ -248,7 +251,7 @@ def Expr.pos : Expr → Pos
   | .call p .. | .tyCall p .. | .methodCall p .. | .field p .. | .index p .. | .ifE p .. | .whenE p ..
   | .block p .. | .arrayLit p .. | .arrayRepeat p .. | .tuple p .. | .tupleField p ..
   | .vecCons p .. | .null p | .safeMember p .. | .elvis p .. | .tryE p .. | .unwrap p ..
-  | .isE p .. | .whenS p .. | .bytesLit p .. | .bufCons p .. | .parReduce p .. | .lambda p .. => p
+  | .isE p .. | .whenS p .. | .bytesLit p .. | .strLit p .. | .bufCons p .. | .parReduce p .. | .lambda p .. => p
 
 def WhenSArm.pos : WhenSArm → Pos | .mk p _ _ => p
 def WhenSArm.pats : WhenSArm → List WhenPat | .mk _ ps _ => ps

@@ -769,3 +769,108 @@ def register(m):
         ("eqLit", lambda a: a == [1, 2], [[[1, 2]], [[1]], [[1, 2, 0]], [[]]]),
         ("eqWords", eq_words, [[5, 5], [5, 6], [3, 2], [0, 0], [0, 1]]),
     ]
+
+    # ------------------------------------------------------------------ heap_string
+    # `String` and templates (SPEC-v3 §2.2, §2.7). A `String` argument is written as a JSON
+    # string (spaces as  , since call lines split on whitespace); a result renders
+    # as a JSON string, like Python's `json.dumps(s, ensure_ascii=False)`.
+    import json
+
+    class StrV:
+        def __init__(self, b):
+            self.b = bytes(b)
+
+        def __str__(self):
+            return json.dumps(self.b.decode("utf-8"), ensure_ascii=False)
+
+    def js(text):
+        """A `String` argument in `clever run` syntax."""
+        return json.dumps(text).replace(" ", "\\u0020")
+
+    def u(a):
+        """The UTF-8 bytes of a `String` argument."""
+        return json.loads(a).encode("utf-8")
+
+    def is_utf8(b):
+        # RFC 3629: Python's strict decoder rejects overlong forms, surrogates, > U+10FFFF
+        try:
+            bytes(b).decode("utf-8", "strict")
+            return True
+        except UnicodeDecodeError:
+            return False
+
+    def dec(n):
+        return str(n).encode()
+
+    def hx(b):
+        return bytes(b).hex().encode()
+
+    def cmp3(a, b):
+        return (a > b) - (a < b)
+
+    def order(a, b):
+        a, b = u(a), u(b)
+        r = 0
+        for flag, w in ((a == b, 1), (a != b, 10), (a < b, 100), (a >= b, 1000), (a == b"key", 10000)):
+            if flag:
+                r += w
+        return r
+
+    def bool_(b):
+        return b"true" if b else b"false"
+
+    def nested(n):
+        inner = b"<" + dec(n) + b">"
+        return StrV(inner + inner + b"[x]")
+
+    def build(n):
+        s = bytes(97 + (i % 26) for i in range(n))
+        return StrV(s + b":" + dec(len(s)))
+
+    def strict(b):
+        if not is_utf8(b):
+            raise Trap("precondition failed")
+        return len(b)
+
+    LIT = "héllo \"q\"\t$5 \\ ✓"
+    BAD_UTF8 = [
+        [0x80], [0xbf], [0xc0, 0x80], [0xc1, 0xbf], [0xc2], [0xc2, 0x41], [0xdf, 0xc0],
+        [0xe0, 0x80, 0x80], [0xe0, 0x9f, 0xbf], [0xe0, 0xa0], [0xed, 0xa0, 0x80],
+        [0xed, 0xbf, 0xbf], [0xef, 0xbf], [0xf0, 0x80, 0x80, 0x80], [0xf0, 0x8f, 0xbf, 0xbf],
+        [0xf4, 0x90, 0x80, 0x80], [0xf5, 0x80, 0x80, 0x80], [0xff], [0xfe],
+        [0x41, 0xe2, 0x82], [0xf0, 0x9f, 0x98], [0x61, 0x80, 0x62],
+    ]
+    GOOD_UTF8 = [
+        [], [0x00], [0x7f], [0xc2, 0x80], [0xdf, 0xbf], [0xe0, 0xa0, 0x80], [0xed, 0x9f, 0xbf],
+        [0xee, 0x80, 0x80], [0xef, 0xbf, 0xbf], [0xf0, 0x90, 0x80, 0x80],
+        [0xf4, 0x8f, 0xbf, 0xbf], [0xe2, 0x82, 0xac, 0x41], [0xf0, 0x9f, 0x98, 0x80, 0x0a],
+    ]
+    CASE["heap_string"] = [
+        ("greet", lambda s, n: StrV(b"hello " + u(s) + b", you have " + dec(n) + b" messages"),
+         [[js("bob"), 3], [js(""), 0], [js("Zoë ✓"), 4294967295]]),
+        ("literal", lambda: StrV(LIT.encode()), [[]]),
+        ("empty", lambda: StrV(b""), [[]]),
+        ("byteLen", lambda s: len(u(s)), [[js("")], [js("abc")], [js("héllo")], [js("😀✓")]]),
+        ("cmp", lambda a, b: cmp3(u(a), u(b)),
+         [[js("ab"), js("b")], [js("b"), js("ab")], [js("ab"), js("ab")], [js(""), js("a")],
+          [js("é"), js("z")], [js("a"), js("")]]),
+        ("order", order, [[js("key"), js("kez")], [js("key"), js("key")], [js("z"), js("key")],
+                          [js(""), js("")]]),
+        ("ints", lambda a, b, c, d: StrV(b"|".join(dec(x) for x in (a, b, c, d))),
+         [[0, 0, 0, 0], [255, 65535, (1 << 64) - 1, (1 << 128) - 1], [9, 10, 99, 100],
+          [7, 1000, 10**19, 10**38]]),
+        ("signedInts", lambda a, b, c, d: StrV(b"|".join(dec(x) for x in (a, b, c, d))),
+         [[0, 0, 0, 0], [-128, -2**31, -2**63, -2**127], [127, 2**31 - 1, 2**63 - 1, 2**127 - 1],
+          [-1, -10, -99, -100]]),
+        ("mixed", lambda f, z, s: StrV(b"f=" + bool_(f) + b" z=" + hx(z) + b" s=" + u(s) +
+                                       b" u=() n=" + dec(len(u(s)))),
+         [[False, [0, 255], js("ü")], [True, [], js("")], [True, list(range(20)), js("a b")]]),
+        ("nested", nested, [[42], [0]]),
+        ("build", build, [[30], [0], [1]]),
+        ("valid", is_utf8, [[b] for b in BAD_UTF8 + GOOD_UTF8]),
+        ("decode", lambda b: StrV(bytes(b)) if is_utf8(b) else StrV(b"invalid"),
+         [[b] for b in BAD_UTF8[:6] + GOOD_UTF8]),
+        ("strict", strict, [[[0xff]], [[0x41]], [[0xed, 0xa0, 0x80]], [[0xe2, 0x82, 0xac]]]),
+        ("roundTrip", lambda s: BytesV(list(u(s))), [[js("héllo")], [js("")]]),
+        ("shared", lambda s: StrV(u(s) + b"/" + u(s)), [[js("a")], [js("")]]),
+    ]

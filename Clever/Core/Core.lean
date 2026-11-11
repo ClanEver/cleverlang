@@ -724,6 +724,10 @@ structure Func where
   instOf : Option (String × List Ty) := none
   /-- `<T: A + B>` (SPEC-v3 §3.4): the traits each type parameter implements. -/
   bounds : List (String × List String) := []
+  /-- The parameter and result types as declared, when they mention `String` (SPEC-v3 §2.2):
+  `Core.Strings.erase` makes them `Bytes` for every pass; the host interface (`clever run`,
+  the harnesses, the Lean model's `run`) reads and renders the strings from this. -/
+  hostSig : Option (List Ty × Ty) := none
   deriving Repr, BEq, Inhabited
 
 /-- Name of the Flow function holding the body of a function with `requires` clauses; the

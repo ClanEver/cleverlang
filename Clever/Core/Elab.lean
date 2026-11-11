@@ -9,6 +9,7 @@ import Clever.Core.Instantiate
 import Clever.Core.Recursion
 import Clever.Core.Caps
 import Clever.Core.Mono
+import Clever.Core.Strings
 import Clever.Core.Traits
 import Clever.Core.Derive
 import Clever.Core.Tasks
@@ -185,6 +186,7 @@ partial def exprText : Syntax.Expr → String
       let d (k : Nat) : Char := "0123456789abcdef".toList.getD k '0'
       String.ofList [d (b / 16), d (b % 16)]) ++ "\""
   | .bufCons .. => "Buf<..>(..)"
+  | .strLit .. => "\"..\""
 
 /-- The conjuncts of a top-level `&&` chain, left to right (`requires a && b` is two
 clauses, SPEC-v1 §6.1). -/
@@ -912,6 +914,10 @@ structure FState where
   narrow : List (String × Narrow) := []
   /-- Elaborating the body of a `partial fun` (SPEC-v3 §4.2): unmeasured `while` allowed. -/
   inPartial : Bool := false
+  /-- The expression being elaborated is the operand of `?:` or `!!`, which takes the payload
+  out of a `T?` at once: only there may a `T?` hold a heap value (`String.fromUtf8`), since
+  an optional heap value is not dropped yet (SPEC-v3 §2.12). -/
+  heapOptOk : Bool := false
   /-- Elaborating the body of a `comptime fun` (SPEC-v3 §7.3): may call comptime functions. -/
   inComptime : Bool := false
   /-- The function being elaborated (names the task functions lifted from it, §10.2). -/
@@ -1678,6 +1684,8 @@ partial def resolveTyL : Syntax.TypeExpr → ElabM (Ty × Labels)
       -- `Bytes` in value position is `Buf<U8>` (SPEC-v3 §2.2); `&Bytes` parameters keep
       -- their v1 meaning (`resolveTyAt`)
       if n == "Bytes" then return (.buf .u8, .pub)
+      -- `String` (SPEC-v3 §2.2), unless the program declares its own
+      if n == "String" && (← findDecl? n).isNone then return (.str, .pub)
       match ← findDecl? n with
       | some (.data d) =>
         unless d.tparams.isEmpty do
@@ -1755,6 +1763,8 @@ partial def resolveTyL : Syntax.TypeExpr → ElabM (Ty × Labels)
       throwAt p "`T??` is not allowed; write `Option<Option<T>>` if you mean it"
     let (t, l) ← resolveTyL a
     if l != .pub then throwAt p "the payload of an optional value is public (no `Secret`)"
+    if t.isHeap then
+      throwAt p s!"not implemented yet: optional heap values (`{t}?`): they are not dropped yet (SPEC-v3 §2.12)"
     checkPayload a.pos t
     pure (.adt "Option" [t], .pub)
   | .app p n args => do
@@ -2268,6 +2278,7 @@ partial def elabExprCore (e : Syntax.Expr) (exp : Option Ty) : ElabM Expr := do
       return ← elabVecLoad p w n (m.getD "") args exp
     elabPrim p (m.getD "") (.vecStatic w n) (args.map (·.value)) exp
       (if m.isSome then s!"`Vec<{lt}, {n}>.{m.getD ""}`" else s!"`Vec<{lt}, {n}>(..)`")
+  | .strLit p texts es => elabTemplate p texts es exp
   | .field p r n => do
     -- an associated constant `T.SIZE` / `H.SIZE` (SPEC-v3 §3.4)
     if let .ident _ x := r then
@@ -2277,8 +2288,23 @@ partial def elabExprCore (e : Syntax.Expr) (exp : Option Ty) : ElabM Expr := do
     if (← get).f.ctx == .law then
       if let some e ← postState? p r n then return ← elabExpr e exp
     if let some e ← elabEnumMember? p r n none exp then return e
+    if n == "utf8" then
+      if let some e ← elabStrUtf8? p r exp then return e
     if n == "len" then
       if let some e ← elabLen p r exp then return e
+      -- the length of a heap value that is not in a variable: held in a temporary for the
+      -- read, then dropped (SPEC-v3 §2.2)
+      if !(← isPlaceSyntax r) then
+        if let some t ← peekTy? r then
+          if t.isBuf || t == .str then
+            expectTy p exp .u64
+            let r' ← elabExpr r (some t)
+            pushScope
+            let tmp ← bindLocal p "len$v" (.buf .u8) .val
+            popScope
+            let tb := if t == .str then Ty.buf .u8 else t
+            return .block .u64 [.let p tmp.uname tb false r']
+              (.sliceOp .u64 p .len [.var tb tmp.uname .own] [] false)
     if n == "SIZE" then
       if let .ident q rn := r then
         if (← lookupLocal? rn).isNone then
@@ -3093,6 +3119,8 @@ partial def elabCall (p : Pos) (f : String) (args : List Syntax.Arg) (exp : Opti
     if pl.ty.isSlice then throwAt p sliceMsg
     expectTy p exp pl.ty
     return placeExpr pl
+  if f == "String" && (← findDecl? f).isNone then
+    return ← elabStrOfBytes p args exp false
   if f == "Bytes" && (← findDecl? f).isNone then
     -- `Bytes()`: empty, no allocation (SPEC-v3 §2.2)
     unless args.isEmpty do
@@ -3908,6 +3936,10 @@ partial def elabLen (p : Pos) (r : Syntax.Expr) (exp : Option Ty) : ElabM (Optio
   | .slice _ | .buf _ =>
     expectTy p exp .u64
     pure (some (.sliceOp .u64 p .len [pl] [] false))
+  | .str =>
+    -- the byte length (SPEC-v3 §2.2)
+    expectTy p exp .u64
+    pure (some (.sliceOp .u64 p .len [strView pl] [] false))
   | .array _ n =>
     expectTy p exp .u64
     -- the length is a constant; keep the place only for the traps of its index expressions
@@ -4588,6 +4620,11 @@ partial def bufPlaceSyntax? (e : Syntax.Expr) : ElabM Bool := do
     | none => pure false
   | _ => pure false
 
+/-- A `String` place read as the place of its bytes (SPEC-v3 §2.2). -/
+partial def strView : Place → Place
+  | .var .str n m => .var (.buf .u8) n m
+  | pl => pl
+
 /-- The element type of a `Buf` or slice type. -/
 partial def tyElem? : Ty → Option Ty
   | .buf e | .slice e => some e
@@ -4610,8 +4647,13 @@ partial def bufGetInt? (m : String) : Option (Bool × Width) :=
 or slice variable (SPEC-v3 §2.2); `none`: not one of them. -/
 partial def elabBufRead? (p : Pos) (recv : Syntax.Expr) (m : String) (args : List Syntax.Arg)
     (exp : Option Ty) : ElabM (Option Expr) := do
-  unless m == "get" || m == "pop" || m == "compareTo" || (bufGetInt? m).isSome do return none
+  unless m == "get" || m == "pop" || m == "compareTo" || m == "isUtf8" || (bufGetInt? m).isSome do
+    return none
   unless ← bufPlaceSyntax? recv do return none
+  if m == "isUtf8" then
+    -- `b.isUtf8()`: whether `String(b)` would succeed (SPEC-v3 §2.2)
+    unless args.isEmpty do throwAt p "`isUtf8` takes no arguments"
+    return some (← elabExpr (.call p "strIsUtf8" [.mk p none recv]) exp)
   let .ident rp n := recv | return none
   let vals := args.map (·.value)
   let I (x : String) : Syntax.Expr := .ident p x
@@ -4719,6 +4761,16 @@ partial def bufCompareSyntax (p : Pos) (op : Option Syntax.BinOp) (a b : Syntax.
 operand is). -/
 partial def elabBufCompare? (p : Pos) (op : Syntax.BinOp) (l r : Syntax.Expr) :
     ElabM (Option Expr) := do
+  let isStr (e : Syntax.Expr) : ElabM Bool := do
+    match e with
+    | .strLit .. => pure true
+    | .ident _ n => pure ((← lookupLocal? n).any (·.ty == .str))
+    | .intLit .. | .boolLit .. | .bytesLit .. => pure false
+    | _ => pure ((← peekTy? e) == some .str)
+  if (← isStr l) || (← isStr r) then
+    unless (← isStr l) && (← isStr r) do
+      throwAt p s!"`{op.toString}` compares two strings; convert the other operand (`s.utf8` is a string's bytes)"
+    return some (← elabStrCompare p (some op) l r)
   let isBuf (e : Syntax.Expr) : ElabM Bool := do
     if ← bufPlaceSyntax? e then return true
     match e with
@@ -4736,6 +4788,159 @@ partial def elabBufCompare? (p : Pos) (op : Syntax.BinOp) (l r : Syntax.Expr) :
   unless el.isInt || (el.isBool && (op == .eq || op == .ne)) do
     throwAt p s!"`{op.toString}` on buffers needs integer elements{if el.isBool then " (Bool elements have `==` and `!=` only)" else ""}, found {el}"
   some <$> elabExpr (← bufCompareSyntax p (some op) l r) (some .bool)
+
+-- #### Strings (SPEC-v3 §2.2, §2.7)
+-- A `String` is typed `Ty.str` here and erased to `Bytes` after elaboration
+-- (`Core/Strings.lean`); its places are read as byte places through `strView`.
+
+/-- Bind the name `n` in the current scope to the storage of the `String` local `l`, typed as
+its bytes (read-only), so desugared code can index and measure it. -/
+partial def bindStrView (n : String) (l : Local) : ElabM Unit := do
+  let kind : LocalKind := match l.kind with
+    | .param m => .param (if m == .refMut then .ref else m)
+    | _ => .val
+  let v : Local := { l with ty := .buf .u8, kind }
+  modifyF fun f => { f with scopes := ((n, v) :: f.scopes.headD []) :: f.scopes.tail }
+
+/-- A `String` operand of a comparison or template as a name `n` bound to its bytes: a
+`String` variable is viewed in place; any other `String` expression is evaluated into a
+temporary (the returned statement, to run first). -/
+partial def strOperand (p : Pos) (e : Syntax.Expr) (n : String) : ElabM (List Stmt) := do
+  if let .ident _ x := e then
+    if let some l ← lookupLocal? x then
+      if l.ty == .str then
+        bindStrView n l
+        return []
+  let e' ← elabExpr e (some .str)
+  unless e'.ty == .str || untypedDiv e' do throwAt e.pos s!"expected a String, found {e'.ty}"
+  let t ← bindLocal p n (.buf .u8) .val
+  pure [.let p t.uname (.buf .u8) false e']
+
+/-- `a op b` (`op = some _`) or `a.compareTo(b)` (`op = none`) on strings: bytewise, which
+is codepoint order for UTF-8. -/
+partial def elabStrCompare (p : Pos) (op : Option Syntax.BinOp) (a b : Syntax.Expr) :
+    ElabM Expr := do
+  pushScope
+  let sa ← strOperand p a "cmp$sa"
+  let sb ← strOperand p b "cmp$sb"
+  let s ← bufCompareSyntax p op (.ident p "cmp$sa") (.ident p "cmp$sb")
+  let ty : Ty := if op.isSome then .bool else .sint .w32
+  let r ← elabExpr s (some ty)
+  popScope
+  pure (if sa.isEmpty && sb.isEmpty then r else .block ty (sa ++ sb) r)
+
+/-- `s.utf8`: the bytes of a `String` variable, as a second reference (O(1), SPEC-v3 §2.2). -/
+partial def elabStrUtf8? (p : Pos) (r : Syntax.Expr) (exp : Option Ty) : ElabM (Option Expr) := do
+  let .ident _ x := r | return none
+  let some l ← lookupLocal? x | return none
+  unless l.ty == .str do return none
+  expectTy p exp (.buf .u8)
+  pure (some (.sliceOp (.buf .u8) p .bufShare [.var (.buf .u8) l.uname l.mode] [] false))
+
+/-- `String(b)` (traps `precondition failed` unless `b` is UTF-8) and `String.fromUtf8(b)`
+(`null` unless it is), SPEC-v3 §2.2: the bytes become the string without a copy. -/
+partial def elabStrOfBytes (p : Pos) (args : List Syntax.Arg) (exp : Option Ty) (opt : Bool) :
+    ElabM Expr := do
+  let what := if opt then "String.fromUtf8" else "String"
+  let [b] := args.map (·.value) | throwAt p s!"`{what}` takes 1 argument: the bytes"
+  let resTy : Ty := if opt then .adt "Option" [.str] else .str
+  expectTy p exp resTy
+  if opt then
+    unless (← get).f.heapOptOk do
+      throwAt p "not implemented yet: a `String?` that is kept (optional heap values are not dropped yet, SPEC-v3 §2.12); unwrap it at once: `String.fromUtf8(b) ?: default` or `String.fromUtf8(b)!!`"
+    modifyF fun f => { f with heapOptOk := false }
+  let b' ← elabExpr b (some (.buf .u8))
+  unless b'.ty == .buf .u8 || untypedDiv b' do
+    throwAt b.pos s!"`{what}` takes Bytes, found {b'.ty}"
+  pushScope
+  let t ← bindLocal p "str$b" (.buf .u8) .val
+  let check ← elabExpr (.call p (if opt then "strIsUtf8" else "strCheckUtf8")
+    [.mk p none (.ident p "str$b")]) none
+  popScope
+  let bind : Stmt := .let p t.uname (.buf .u8) false b'
+  let v : Expr := .var (.buf .u8) t.uname .own
+  if opt then
+    pure (.block resTy [bind] (.ite resTy check (.construct resTy 1 [v]) (.construct resTy 0 [])))
+  else
+    pure (.block resTy [bind, .expr p check] v)
+
+/-- Methods of a `String` value: `share()`, `compareTo(o)`; `none`: not a `String` receiver. -/
+partial def elabStrMethod? (p : Pos) (recv : Syntax.Expr) (m : String) (args : List Syntax.Arg)
+    (exp : Option Ty) : ElabM (Option Expr) := do
+  let isStr ← match recv with
+    | .ident _ x => pure ((← lookupLocal? x).any (·.ty == .str))
+    | .strLit .. => pure true
+    | _ => pure false
+  unless isStr do return none
+  match m, args.map (·.value) with
+  | "share", [] =>
+    let .ident _ x := recv | throwAt p "`share` needs a String variable"
+    let some l ← lookupLocal? x | return none
+    expectTy p exp .str
+    pure (some (.sliceOp .str p .bufShare [.var (.buf .u8) l.uname l.mode] [] false))
+  | "compareTo", [o] =>
+    expectTy p exp (.sint .w32)
+    some <$> elabStrCompare p none recv o
+  | _, _ => throwAt p s!"unknown method `{m}` on String (a String has `len`, `utf8`, `share()`, `compareTo(o)`, `==` and `<`)"
+
+/-- A string literal or template `"a ${e} b"` (SPEC-v3 §2.7): a literal is a static string;
+a template appends each text piece and each value's formatter output to a new `Bytes`,
+left to right, which becomes the string (valid UTF-8 by construction: the text is, and so
+is every formatter's output). -/
+partial def elabTemplate (p : Pos) (texts : List (List Nat)) (es : List Syntax.Expr)
+    (exp : Option Ty) : ElabM Expr := do
+  expectTy p exp .str
+  if es.isEmpty then
+    return .sliceOp .str p (.bufLit (texts.headD [])) [] [] false
+  pushScope
+  let out ← bindLocal p "tpl$out" (.buf .u8) .var
+  let outPl : Place := .var (.buf .u8) out.uname .own
+  let O : Syntax.Expr := .ident p "tpl$out"
+  let mut ss : List Stmt := [.let p out.uname (.buf .u8) true (.sliceOp (.buf .u8) p .bufNew [] [] false)]
+  for (t, k) in texts.zipIdx do
+    if t.length > 0 && t.length ≤ 4 then
+      for b in t do ss := ss ++ [.expr p (.sliceOp .unit p .bufPush [outPl] [.lit .u8 b] false)]
+    else if t.length > 4 then
+      let l ← bindLocal p s!"tpl$lit{k}" (.buf .u8) .val
+      ss := ss ++ [.let p l.uname (.buf .u8) false (.sliceOp (.buf .u8) p (.bufLit t) [] [] false),
+        .expr p (.sliceOp .unit p .bufAppend [outPl, .var (.buf .u8) l.uname .own] [] false)]
+    let some e := es[k]? | continue
+    let call (f : String) (x : Syntax.Expr) : ElabM Stmt := do
+      pure (.expr p (← elabExpr (.call e.pos f [.mk p none O, .mk p none x]) (some .unit)))
+    let ty ← match e with
+      | .ident _ x => do
+        match ← lookupLocal? x with
+        | some l => pure (some l.ty)
+        | none => peekTy? e
+      | _ => peekTy? e
+    match ty with
+    | some .str =>
+      let v := s!"tpl$v{k}"
+      let pre ← strOperand e.pos e v
+      let some l ← lookupLocal? v | throwAt p "internal: template view"
+      ss := ss ++ pre ++ [.expr p (.sliceOp .unit p .bufAppend [outPl, .var (.buf .u8) l.uname l.mode] [] false)]
+    | some (.buf .u8) =>
+      match e with
+      | .ident .. => ss := ss ++ [← call "strFmtHex" e]
+      | _ =>
+        let v := s!"tpl$b{k}"
+        let e' ← elabExpr e (some (.buf .u8))
+        let l ← bindLocal p v (.buf .u8) .val
+        ss := ss ++ [.let p l.uname (.buf .u8) false e', ← call "strFmtHex" (.ident p v)]
+    | some (.uint w) =>
+      ss := ss ++ [← if w == .w128 then call "strFmtU128" e
+        else call "strFmtU64" (.methodCall e.pos e "toU64" [])]
+    | some (.sint w) =>
+      ss := ss ++ [← if w == .w128 then call "strFmtI128" e
+        else call "strFmtI64" (.methodCall e.pos e "toI64" [])]
+    | some .bool => ss := ss ++ [← call "strFmtBool" e]
+    | some .unit =>
+      ss := ss ++ [.expr p (← elabExpr e (some .unit))] ++
+        ([40, 41].map fun b => .expr p (.sliceOp .unit p .bufPush [outPl] [.lit .u8 b] false))
+    | some t => throwAt e.pos s!"a string template formats integers, Bool, String, Bytes (as hex) and Unit, found {t}"
+    | none => let _ ← elabExpr e none; throwAt e.pos "cannot format this expression in a string template"
+  popScope
+  pure (.block .str ss (.var (.buf .u8) out.uname .own))
 
 /-- The slice methods of v1 §3.1 (`none`: `m` is not one of them). -/
 partial def elabSliceMethod (p : Pos) (recv : Syntax.Expr) (m : String)
@@ -4895,6 +5100,11 @@ partial def elabMethod (p : Pos) (recv : Syntax.Expr) (m : String) (args : List 
   if let .ident _ "Bytes" := recv then
     if (← lookupLocal? "Bytes").isNone && (← findDecl? "Bytes").isNone then
       return ← elabBufStatic p .u8 m args exp
+  if let .ident _ "String" := recv then
+    if (← lookupLocal? "String").isNone && (← findDecl? "String").isNone then
+      if m == "fromUtf8" then return ← elabStrOfBytes p args exp true
+      throwAt p s!"unknown function `String.{m}` (strings are made by literals, templates, `String(bytes)` and `String.fromUtf8(bytes)`)"
+  if let some e ← elabStrMethod? p recv m args exp then return e
   if let some e ← elabBufMethod p recv m args exp then return e
   if let some e ← elabBufRead? p recv m args exp then return e
   if let some e ← elabEnumMember? p recv m (some args) exp then return e
@@ -5140,7 +5350,10 @@ partial def elabBuiltinCons (p : Pos) (f : String) (args : List Syntax.Arg) (exp
   let [a] := args | throwAt p s!"`{f}` takes one argument"
   if a.name.isSome then throwAt a.pos s!"`{f}` takes a positional argument"
   match f, exp with
-  | "Some", some t@(.adt "Option" [u]) => pure (.construct t 1 [← elabExpr a.value (some u)])
+  | "Some", some t@(.adt "Option" [u]) =>
+    if u.isHeap then
+      throwAt p s!"not implemented yet: optional heap values (`{u}?`): they are not dropped yet (SPEC-v3 §2.12)"
+    pure (.construct t 1 [← elabExpr a.value (some u)])
   | "Some", none =>
     let x ← elabExpr a.value none
     if x.ty.isUnit && divE x then return x
@@ -5180,9 +5393,17 @@ partial def elabIs (p : Pos) (e : Syntax.Expr) (neg : Bool) (q : String) (exp : 
     return .block .bool [.expr p e'] (.boolLit .bool !neg)
   pure (.cases .bool e' [.mk [v] (.boolLit .bool !neg)] (some (.boolLit .bool neg)))
 
+/-- Run `k` (the elaboration of `e`) with `heapOptOk` when `e` is `String.fromUtf8(..)`. -/
+partial def withHeapOpt {α : Type} (e : Syntax.Expr) (k : ElabM α) : ElabM α := do
+  let .methodCall _ (.ident _ "String") "fromUtf8" _ := e | k
+  modifyF fun f => { f with heapOptOk := true }
+  let r ← k
+  modifyF fun f => { f with heapOptOk := false }
+  pure r
+
 /-- `a ?: b` (SPEC-v3 §1.2): `a`'s value when not null, else `b`. -/
 partial def elabElvis (p : Pos) (a b : Syntax.Expr) (exp : Option Ty) : ElabM Expr := do
-  let a' ← elabExpr a (exp.map Ty.option)
+  let a' ← withHeapOpt a (elabExpr a (exp.map Ty.option))
   let some t := a'.ty.option?
     | throwAt p s!"`?:` needs an optional value (T?) on its left, found {a'.ty}"
   let (x, lets) ← bindTmp p a'
@@ -5192,7 +5413,7 @@ partial def elabElvis (p : Pos) (a b : Syntax.Expr) (exp : Option Ty) : ElabM Ex
 
 /-- `e!!`: the value, or the trap `unwrap`. -/
 partial def elabUnwrap (p : Pos) (e : Syntax.Expr) (exp : Option Ty) : ElabM Expr := do
-  let e' ← elabExpr e (if needsContext e then exp.map Ty.option else none)
+  let e' ← withHeapOpt e (elabExpr e (if needsContext e then exp.map Ty.option else none))
   let (x, lets) ← bindTmp p e'
   match e'.ty with
   | .adt "Option" [t] =>
@@ -6083,7 +6304,8 @@ def elabProgramWith (prog : Syntax.Program) (index : Bool)
     let funcs ← match Recursion.check p1.funcs with
       | .ok fs => pure fs
       | .error e => throw e
-    pure { p1 with funcs }
+    -- `String` becomes `Bytes` for everything after elaboration (SPEC-v3 §2.2)
+    pure (Strings.erase { p1 with funcs })
   let (p, s) ← act.run { decls := prog.decls, traits := traitInfos, impls := implInfos,
                          index := if index || script.isSome then some #[] else none, script }
   pure (p, s.index.getD #[])
