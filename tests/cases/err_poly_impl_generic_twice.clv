@@ -1,0 +1,5 @@
+// At most one impl per trait and head type constructor, generic or not (SPEC-v3 §3.4 rule 1).
+data Box<T>(val inner: T)
+trait Sized { fun weight(&this): U64 }
+impl<T> Sized for Box<T> { fun weight(&this): U64 = 1u64 }
+impl Sized for Box<U32> { fun weight(&this): U64 = 2u64 }

@@ -126,6 +126,7 @@ def register(m):
     register_generic_data(m)
     register_template(m)
     register_template_once(m)
+    register_trait_more(m)
 
 
 def register_generic(m):
@@ -497,4 +498,47 @@ def register_template_once(m):
         ("moved", lambda n: add(64, n, 1), [[5], [0]]),
         ("borrowed", lambda n: add(64, add(64, n, n), n), [[5], [0], [100]]),
         ("chosen", lambda n, which: n if which else add(64, n, 1), [[3, True], [3, False], [0, False]]),
+    ]
+
+
+def register_trait_more(m):
+    """poly_trait_more: Cell weighs v, a U32 weighs 2v; widths 10 (Cell), 4 (U32), 100 (Box);
+    ranks 1 (Cell), 2 (U32); a Box weighs its inner weight + 1. Checked arithmetic."""
+    CASE = m.CASE
+    add, mul, wadd = m.add, m.mul, m.wadd
+
+    def best(wx, wy, rank, width):
+        # heavier: weight(x) > weight(y); score = rank * WIDTH + weight
+        w = wx if wx > wy else wy
+        return add(64, mul(64, rank, width), w)
+
+    def cells(a, b):
+        return best(a, b, 1, 10)
+
+    def ints(a, b):
+        return best(mul(64, a, 2), mul(64, b, 2), 2, 4)
+
+    def boxes(a):
+        u = add(64, add(64, add(64, mul(64, a, 2), 1), 1), 100)
+        c = add(64, add(64, add(64, a, 1), 1), 100)
+        return add(64, u, c)
+
+    def monoids(a, b, c):
+        s32 = wadd(32, wadd(32, wadd(32, a, b), c), 0)
+        s64 = wadd(64, wadd(64, wadd(64, a, b), (c << 32) & (2**64 - 1)), 0)
+        return wadd(64, s32, s64)
+
+    def grid(i, v):
+        g = [1, 2, 3]
+        g[0 if i == 0 else 1 if i == 1 else 2] = v
+        g[2] = add(32, g[2], 5)
+        return add(32, add(32, mul(32, g[0], 100), mul(32, g[1], 10)), g[2])
+
+    CASE["poly_trait_more"] = [
+        ("cells", cells, [[3, 5], [5, 3], [2**32 - 1, 0]]),
+        ("ints", ints, [[3, 5], [9, 1], [2**32 - 1, 2**32 - 1]]),
+        ("widths", lambda: 10018, [[]]),
+        ("boxes", boxes, [[3], [0], [2**32 - 1]]),
+        ("monoids", monoids, [[1, 2, 3], [2**32 - 1, 1, 2**32 - 1], [0, 0, 0]]),
+        ("grid", grid, [[1, 7], [0, 9], [5, 2**32 - 6], [2, 2**32 - 5]]),
     ]

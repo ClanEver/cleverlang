@@ -1324,12 +1324,21 @@ function parameter on, lambdas inside templates, recursive templates, generic te
 templates called from generic functions; the `once` rules (a use per path, none in a loop
 or a lambda, passed on only to `once`, no recursion) and the errors for storing, returning
 or using a function value, and for `return`, `break` and `?` out of a lambda. Each call site
-calls a copy of the template made by Elab (§15). **Not built yet:** `Option`/`Result` as
+calls a copy of the template made by Elab (§15). P3 rest (2026-11-11): supertraits (a bound
+`T: Ord` gives the methods of `Ord`'s supertraits, an impl needs impls of the supertraits for
+its head, cycles are errors), associated constants (`const W: U64` in a trait, `const W: U64
+= e` in an impl, read `T.W` / `H.W`), laws in traits (stated for each plain impl as the law
+`Tr.law<H>`, proven by the impl's `law name proof by ..` or else tested like any law), generic
+impls `impl<T: B> Tr for H<T>` with rules 1, 3 and 4 and resolution through their bounds,
+unqualified calls of a trait's own methods in its default bodies and laws, `This` inside an
+impl, and the operators `get` (`a[i]`) and `set` (`a[i] = v`, `a[i] op= v`). **Not built yet:** `Option`/`Result` as
 ordinary prelude enums (they stay the built-in generic enums of §0.7, which behave the same;
 the move is cosmetic and waits for a prelude file), `==` on generic records (records have no
-`==` yet), supertraits, associated constants, laws in traits and `Eq.lawful`, builtin
-`Eq`/`Ord`/`Show` impls and `==`/`<` through them, generic impls, `by` delegation, trait
-type parameters (`Codec<F>`), operators `get`/`set`; for P4: `partial`/`suspend` function
+`==` yet), the generic statement of a trait law (each impl's instance is stated) and laws
+of generic impls, `Eq.lawful`, builtin `Eq`/`Ord`/`Show` impls and `==`/`<` through them,
+`by` delegation, trait type parameters (`Codec<F>`), associated constants in constant
+expressions (they are methods), static methods called unqualified inside a generic impl;
+for P4: `partial`/`suspend` function
 types, templates in constant initializers, trait methods and operators that are templates,
 `Secret` in function types, and the higher-order Lean form of a template (§15); P5 derive
 and the SCALE codecs; P6 stored closures; `clever expand --sugar` (no stream has built it).
@@ -3336,6 +3345,17 @@ in the commit.
   laws are stated about uses of a template, not about the template (the higher-order
   form of §3.8 and its `.mono` link are not built). A `once` parameter's rules are checked
   on the template's syntax; a template with one is rejected if it reaches itself.
+- 2026-11-11: §3.4 (stream `poly`, P3): an associated constant is a method without receiver
+  (`const W: U64` declares `W()`; an impl's `const W: U64 = e` defines it) read as `T.W`, so
+  it is not a constant expression. A trait law is stated once per plain impl, as the law
+  `Tr.law<H>` with `This` = `H`, and an impl proves it with `law name proof by ..` (no
+  claim: the trait's); the generic statement over a class is not emitted. A generic impl's
+  methods are generic functions named like their instance at the written head,
+  `Tr.m<Box<T>>`, and it gets the trait's default bodies as methods of its own; Mono finds
+  the impl by matching the head (`Program.genericImpls`), and the Lean model emits it as an
+  instance with the impl's binders, before the functions that use it. In a trait's default
+  bodies and laws an unqualified call of one of its (or its supertraits') methods is that
+  method (`compare(this, o)` is `this.compare(o)`, `empty()` is `This.empty()`).
 - 2026-11-11: §8 (stream `packages`, §8.9): what a program of a package contains (the
   entry file and what it reaches; other files' laws are checked where they are written);
   the `pkg::name` naming; workspace manifests for single files that import packages; the

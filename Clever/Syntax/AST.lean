@@ -377,6 +377,9 @@ structure FunDecl where
   /-- `operator fun H.plus(this, other: ..)` (SPEC-v3 §3.4): the function `H$plus`, which
   `a + b` calls when `a` has type `H`. -/
   isOperator : Bool := false
+  /-- An associated constant of a trait or impl, `const SIZE: U64 [= e]` (SPEC-v3 §3.4): a
+  method `SIZE()` without receiver, read as `T.SIZE`. -/
+  assocConst : Bool := false
   deriving Repr, BEq, Inhabited
 
 /-- `law name(params): claim  proof by <tactics>`. `claim` must elaborate to `Bool`.
@@ -450,6 +453,10 @@ structure TraitDecl where
   pos     : Pos
   name    : String
   methods : List FunDecl
+  /-- `trait Ord : Eq` (SPEC-v3 §3.4): the supertraits. -/
+  supers  : List String := []
+  /-- `law name(params): claim` over `This` (SPEC-v3 §3.4). -/
+  laws    : List LawDecl := []
   deriving Repr, BEq, Inhabited
 
 /-- `impl Trait for Head { fun m(..) = .. }` (SPEC-v3 §3.4). -/
@@ -458,6 +465,11 @@ structure ImplDecl where
   trait   : String
   head    : TypeExpr
   methods : List FunDecl
+  /-- `impl<T: B> Tr for H<T>` (SPEC-v3 §3.4): a generic impl's type parameters and bounds. -/
+  tparams : List (Pos × String) := []
+  bounds  : List (String × List String) := []
+  /-- `law name proof by ..`: the proofs this impl gives for the trait's laws. -/
+  laws    : List (Pos × String × String × Pos) := []
   deriving Repr, BEq, Inhabited
 
 /-- A top-level declaration. `module` and `instance` (v2 §3) exist only between the parser

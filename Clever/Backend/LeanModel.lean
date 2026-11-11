@@ -390,8 +390,13 @@ def traitMethod? (p : Program) (n : String) : Option (String × String) :=
 /-- Is `n` an impl's method or an instance of a trait method (`Tr.m<H>`)? Those return
 `Except Trap` always, like the class field they fill. -/
 def traitImplFunc (p : Program) (n : String) : Bool :=
-  p.impls.any fun (tr, h) => ((p.traits.lookup tr).getD []).any fun (m, _) =>
-    n == s!"{tr}.{m}<{h}>"
+  let isImplFn (n : String) : Bool :=
+    (p.impls.any fun (tr, h) => ((p.traits.lookup tr).getD []).any fun (m, _) =>
+      n == s!"{tr}.{m}<{h}>") ||
+    -- a generic impl's method (SPEC-v3 §3.4), and the instances Mono made of it
+    p.genericImpls.any fun (tr, h, _, _) => ((p.traits.lookup tr).getD []).any fun (m, _) =>
+      n == s!"{tr}.{m}<{h}>"
+  isImplFn n || ((p.findFunc? n).bind (·.instOf)).any fun (g, _) => isImplFn g
 
 /-- The positions of the parameters a function's `decreases` measure reads (SPEC-v3 §3.7;
 by-value scalars only, `Recursion.measureProblem`). `f.measure` takes exactly these, so a
@@ -2204,7 +2209,13 @@ def buildEnv (p : Program) (moduleName : String) : Except String (Env × List Fu
   -- the `requires` clauses are part of the function (checked at entry); `ensures` are not
   let sums := p.funcs.map fun f =>
     (f.name, f.requires.foldl (fun s r => sumExpr s r.clause) ((f.body.map (sumExpr {})).getD {}))
-  let deps (n : String) := ((sums.lookup n).map (·.calls.map (normCallee p))).getD []
+  -- a call of a trait method may go through a generic impl's instance (SPEC-v3 §3.4): it
+  -- needs that impl's methods (and so its instance) first
+  let implFns (tr : String) : List String := p.genericImpls.flatMap fun (t, h, _, _) =>
+    if t != tr then [] else ((p.traits.lookup t).getD []).map fun (m, _) => s!"{t}.{m}<{toString h}>"
+  let deps (n : String) := ((sums.lookup n).map (·.calls.flatMap fun c =>
+    let c' := normCallee p c
+    c' :: (((traitMethod? p c').map fun (tr, _) => implFns tr).getD []))).getD []
   for (fn, s) in sums do
     for c in s.calls do
       unless (p.findFunc? (normCallee p c)).isSome do throw s!"LeanModel: `{fn}` calls unknown function `{c}`"
@@ -2512,19 +2523,40 @@ def modelParts (p : Core.Program) (moduleName : String) : Except String ModelPar
       fields := fields ++ [s!"  {quoteIdent m} : {String.join (ps.map (· ++ " → "))}Except Trap {res}"]
     fs := fs ++ [s!"/-- Clever: `trait {tr}` (SPEC-v3 §3.4). -/\nclass {quoteIdent tr} (This : Type) where\n" ++
       "\n".intercalate fields ++ "\n"]
+  -- a generic impl is an instance with the impl's type parameters and bounds (SPEC-v3
+  -- §3.4), emitted right after its last method, before any function that uses it
+  let genInst (tr : String) (h : Ty) (tps : List String) (bs : List (String × List String)) :
+      String :=
+    let ms := (p.traits.lookup tr).getD []
+    -- the impl's type parameters given by name: a method may not mention them (`WIDTH`)
+    let targs := String.join (tps.map fun v => s!" ({quoteIdent v} := {quoteIdent v})")
+    let fields := ms.map fun (m, _) =>
+      s!"  {quoteIdent m} := {env.gname s!"{tr}.{m}<{toString h}>"}{targs}"
+    s!"instance {tparamBinders tps bs} : {quoteIdent tr} {tyStr env h} where\n" ++
+      "\n".intercalate fields ++ "\n"
+  let mut emitted : List String := []
+  let mut instDone : List Nat := []
   for f in funcs do
     if done.contains f.name then continue
     -- a trait method without a default is only its class's field
     if (traitMethod? p f.name).isSome && f.body.isNone then continue
     if f.recGroup.isEmpty then
       fs := fs ++ [← if p.sealed.contains f.name then sealFunc env f else emitFunc env f]
-      continue
-    let members := f.recGroup.filterMap fun n => funcs.find? (·.name == n)
-    done := done ++ f.recGroup
-    let ms ← members.mapM (emitMeasure env)
-    let bodies ← members.mapM (emitFunc env)
-    if members.length == 1 then fs := fs ++ ms ++ bodies
-    else fs := fs ++ ms ++ ["mutual\n" ++ "\n".intercalate bodies ++ "end\n"]
+      emitted := f.name :: emitted
+    else
+      let members := f.recGroup.filterMap fun n => funcs.find? (·.name == n)
+      done := done ++ f.recGroup
+      let ms ← members.mapM (emitMeasure env)
+      let bodies ← members.mapM (emitFunc env)
+      if members.length == 1 then fs := fs ++ ms ++ bodies
+      else fs := fs ++ ms ++ ["mutual\n" ++ "\n".intercalate bodies ++ "end\n"]
+      emitted := f.recGroup ++ emitted
+    for ((tr, h, tps, bs), k) in p.genericImpls.zipIdx do
+      if instDone.contains k then continue
+      let names := ((p.traits.lookup tr).getD []).map fun (m, _) => s!"{tr}.{m}<{toString h}>"
+      if names.all emitted.contains then
+        fs := fs ++ [genInst tr h tps bs]
+        instDone := k :: instDone
   -- SPEC-v3 §3.8, §6.3: each instance, printed from Mono's output, equals its generic at
   -- the type arguments
   -- each impl is an instance of its class, filled with the impl's functions and the
@@ -2534,6 +2566,7 @@ def modelParts (p : Core.Program) (moduleName : String) : Except String ModelPar
     let fields := ms.map fun (m, _) =>
       s!"  {quoteIdent m} := {env.gname s!"{tr}.{m}<{toString h}>"}"
     fs := fs ++ [s!"instance : {quoteIdent tr} {tyStr env h} where\n" ++ "\n".intercalate fields ++ "\n"]
+
   let monos ← emitMonos env funcs
   fs := fs ++ monos
   let laws ← p.laws.mapM (emitLaw env)

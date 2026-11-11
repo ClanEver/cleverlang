@@ -780,6 +780,10 @@ structure Program where
   traits : List (String × List (String × Bool)) := []
   /-- Impls: (trait, type). The method `m` is the function `Tr.m<H>` in `funcs`. -/
   impls : List (String × Ty) := []
+  /-- Generic impls `impl<T: B> Tr for Box<T>` (SPEC-v3 §3.4): trait, head (with the type
+  parameters as `Ty.tvar`), type parameters, bounds. The method `m` is the generic function
+  `Tr.m<Box<T>>` in `generics`; Mono instantiates it for `Tr.m<Box<U32>>`. -/
+  genericImpls : List (String × Ty × List String × List (String × List String)) := []
   /-- Every `par reduce` (SPEC-v3 §5.4) with the `combine` function of its monoid, which
   must not trap (`Driver.frontend` checks it after effect inference). -/
   reduces : List (Pos × String) := []

@@ -1,0 +1,1 @@
+err_poly_impl_generic_twice.clv:5:1: a second `impl Sized for Box` (the first is at 4:1); at most one impl per trait and type (SPEC-v3 §3.4 rule 1)

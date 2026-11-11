@@ -1311,10 +1311,8 @@ partial def parseDecl : P Decl := do
     let headName := (f.name.take k).toString
     if ["Bool", "U8", "U16", "U32", "U64", "U128", "I8", "I16", "I32", "I64", "I128", "Vec"].contains headName then
       failAt f.pos s!"no operator may be declared for the built-in type `{headName}` (SPEC-v3 §3.4)"
-    let ops := ["plus", "minus", "times", "div", "rem", "unaryMinus"]
+    let ops := ["plus", "minus", "times", "div", "rem", "unaryMinus", "get", "set"]
     unless ops.contains opName do
-      if opName == "get" || opName == "set" then
-        failAt f.pos s!"not implemented yet: `operator fun ..{opName}` (indexing, SPEC-v3 §3.4)"
       failAt f.pos s!"`{opName}` is not an overloadable operator; they are {ops} (`==` comes from `Eq`, `<` from `Ord`)"
     return .func { f with isOperator := true }
   | .ident "trait" =>
@@ -1323,57 +1321,97 @@ partial def parseDecl : P Decl := do
     let (_, name) ← expectIdent "a trait name after `trait`"
     if (← peekTok) == .lt then
       failAt (← peek).pos "not implemented yet: trait type parameters (`Codec<F>`, SPEC-v3 §3.4)"
+    -- `trait Ord : Eq + Show` (SPEC-v3 §3.4)
+    let mut supers : List String := []
     if (← peekTok) == .colon then
-      failAt (← peek).pos "not implemented yet: supertraits (SPEC-v3 §3.4)"
+      bump_
+      supers := [(← expectIdent "a supertrait name after `:`").2]
+      while (← peekTok) == .plus do
+        bump_
+        supers := supers ++ [(← expectIdent "a supertrait name after `+`").2]
     skipNls
     expect_ .lbrace s!"`{"{"}` and the methods of trait `{name}`"
     let mut ms : Array FunDecl := #[]
+    let mut laws : Array LawDecl := #[]
     repeat
       skipSeps
       let n ← peek
       if n.tok == .rbrace then bump_; break
       match n.tok with
       | .kw .fun => ms := ms.push (← parseFun n.pos false false false none true)
-      | _ => failAt n.pos s!"expected `fun` or `{"}"}` in trait `{name}`, got {n.tok.describe} (laws and constants in traits are not implemented yet)"
-    return .trait { pos := t.pos, name, methods := ms.toList }
+      | .kw .law => laws := laws.push (← parseLaw)
+      | .kw .const =>
+        -- `const SIZE: U64` (SPEC-v3 §3.4): the method `SIZE()` every impl gives
+        bump_
+        let (cp, cn) ← expectIdent "a constant name"
+        expect_ .colon s!"`:` and the type of `const {cn}`"
+        let ty ← parseType
+        ms := ms.push { pos := cp, name := cn, params := [], ret := some ty, body := .none,
+                        traitReq := true, assocConst := true }
+      | _ => failAt n.pos s!"expected `fun`, `const`, `law` or `{"}"}` in trait `{name}`, got {n.tok.describe}"
+    return .trait { pos := t.pos, name, methods := ms.toList, supers, laws := laws.toList }
   | .ident "impl" =>
     -- `impl Trait for Head { fun .. }` (SPEC-v3 §3.4)
     bump_
-    if (← peekTok) == .lt then
-      -- `impl<T> Tr for T` is a blanket impl (never allowed); `impl<T: Tr> Tr for H<T>` a
-      -- generic impl (not built yet)
-      let lt ← peek
+    -- `impl<T: B> Tr for H<T>` (SPEC-v3 §3.4): a generic impl; `impl<T> Tr for T` is a
+    -- blanket impl (never allowed)
+    let mut tps : List (Pos × String) := []
+    let mut bounds : List (String × List String) := []
+    let lt ← peek
+    if lt.tok == .lt then
       bump_
-      let mut tps : List String := []
       repeat
-        tps := tps ++ [(← expectIdent "a type parameter name").2]
+        let (tp, tn) ← expectIdent "a type parameter name"
+        tps := tps ++ [(tp, tn)]
         if (← peekTok) == .colon then
           bump_
-          let _ ← expectIdent "a trait name"
-          while (← peekTok) == .plus do bump_; let _ ← expectIdent "a trait name"
+          let mut bs : List String := [(← expectIdent "a trait name").2]
+          while (← peekTok) == .plus do
+            bump_
+            bs := bs ++ [(← expectIdent "a trait name").2]
+          bounds := bounds ++ [(tn, bs)]
         if (← peekTok) == .comma then bump_ else break
       expectCloseAngle "`>` to close the impl's type parameters"
-      let (_, tr) ← expectIdent "a trait name"
-      expect_ (.kw .for) s!"`for` and the implementing type in `impl {tr}`"
-      let head ← parseType
-      if let .named _ h := head then
-        if tps.contains h then
-          failAt lt.pos s!"`impl {tr} for {h}` with `{h}` a type parameter is a blanket impl; blanket impls are never allowed (SPEC-v3 §3.4 rule 3)"
-      failAt lt.pos "not implemented yet: generic impls (`impl<T: Tr> Tr for H<T>`, SPEC-v3 §3.4)"
     let (_, tr) ← expectIdent "a trait name after `impl`"
     expect_ (.kw .for) s!"`for` and the implementing type in `impl {tr}`"
     let head ← parseType
+    if let .named _ h := head then
+      if tps.any (·.2 == h) then
+        failAt lt.pos s!"`impl {tr} for {h}` with `{h}` a type parameter is a blanket impl; blanket impls are never allowed (SPEC-v3 §3.4 rule 3)"
     skipNls
     expect_ .lbrace s!"`{"{"}` and the methods of `impl {tr}`"
     let mut ms : Array FunDecl := #[]
+    let mut laws : Array (Pos × String × String × Pos) := #[]
     repeat
       skipSeps
       let n ← peek
       if n.tok == .rbrace then bump_; break
       match n.tok with
       | .kw .fun => ms := ms.push (← parseFun n.pos false false)
-      | _ => failAt n.pos s!"expected `fun` or `{"}"}` in `impl {tr}`, got {n.tok.describe}"
-    return .impl { pos := t.pos, trait := tr, head, methods := ms.toList }
+      | .kw .const =>
+        -- `const SIZE: U64 = e` (SPEC-v3 §3.4): the method `SIZE()` of this impl
+        bump_
+        let (cp, cn) ← expectIdent "a constant name"
+        expect_ .colon s!"`:` and the type of `const {cn}`"
+        let ty ← parseType
+        expect_ .assign s!"`=` and the value of `const {cn}`"
+        skipNls
+        let v ← parseExpr
+        ms := ms.push { pos := cp, name := cn, params := [], ret := some ty, body := .expr v,
+                        assocConst := true }
+      | .kw .law =>
+        -- `law name proof by ..`: the proof of a trait law for this impl
+        bump_
+        let (lp, ln) ← expectIdent "the name of a law of the trait"
+        let pt ← peek
+        match pt.tok with
+        | .proofText txt =>
+          bump_
+          laws := laws.push (lp, ln, txt, pt.pos)
+        | _ => failAt pt.pos s!"expected `proof by <tactics>` after `law {ln}` in `impl {tr}` (the claim is the trait's)"
+      | _ => failAt n.pos s!"expected `fun`, `const`, `law` or `{"}"}` in `impl {tr}`, got {n.tok.describe}"
+    return .impl { pos := t.pos, trait := tr, head, methods := ms.toList, tparams := tps,
+                   bounds, laws := laws.toList }
   | .kw .data => return .data (← parseData)
   | .kw .enum => return .enum (← parseEnum)
   | .kw .fun => return .func (← parseFun t.pos false false)

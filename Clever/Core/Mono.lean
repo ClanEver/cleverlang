@@ -177,7 +177,18 @@ partial def run (p : Program) : Except String Program := do
       throw s!"more than {maxInstances} generic instances (SPEC-v3 §3.2); the last: {n}"
     if args.any Ty.hasTvar then
       throw s!"Mono: internal error: instance `{n}` of monomorphic code mentions a type parameter"
-    let some gf := p.generics.find? (·.name == g)
+    -- a trait method at a type whose impl is generic (SPEC-v3 §3.4): the impl's generic
+    -- method, at the arguments its head matches
+    let viaImpl : Option (Func × List (String × Ty)) := match args with
+      | [h] => p.genericImpls.findSome? fun (tr, pat, tps, _) =>
+          match matchTy tps [] pat h with
+          | some σ =>
+            if g.startsWith (tr ++ ".") then
+              (p.generics.find? (·.name == s!"{g}<{toString pat}>")).map (·, σ)
+            else none
+          | none => none
+      | _ => none
+    let some gf := (viaImpl.map (·.1)) <|> p.generics.find? (·.name == g)
       | throw s!"Mono: internal error: unknown generic function `{g}`"
     -- polymorphic recursion: an ancestor instance of the same generic with smaller arguments
     let total (as : List Ty) : Nat := (as.map Ty.size).foldl (· + ·) 0
@@ -191,13 +202,18 @@ partial def run (p : Program) : Except String Program := do
       throw (gf.pos.errorAt s!"polymorphic recursion: the instances of `{g}` grow without end ({shown}); a generic function may call itself only at its own type parameters")
     if gf.body.isNone then
       throw s!"Mono: internal error: `{n}` needs an impl's `{g}` and there is none"
-    let σ := gf.tparams.zip args
+    let σ := match viaImpl with
+      | some (_, σ') => σ'
+      | none => gf.tparams.zip args
     let rename (c : String) : String :=
       match table.find? (·.1 == c) with
       | some (_, h, hargs) => instName h (hargs.map (Ty.subst σ))
       | none => c
     let inst := mapFunc (Ty.subst σ) rename gf
-    out := out.push { inst with name := n, tparams := [], instOf := some (g, args), recGroup := [],
+    let instOf := match viaImpl with
+      | some (f, σ') => (f.name, f.tparams.map fun v => (σ'.lookup v).getD (.tvar v))
+      | none => (g, args)
+    out := out.push { inst with name := n, tparams := [], instOf := some instOf, recGroup := [],
                                 bounds := [] }
     for c in funcCalls gf do
       if let some (_, h, hargs) := table.find? (·.1 == c) then

@@ -1,0 +1,1 @@
+err_poly_trait_super.clv:5:1: `impl Ordered for Cell` needs `impl Sized for Cell`: `Sized` is a supertrait of `Ordered`

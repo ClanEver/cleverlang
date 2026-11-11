@@ -1,0 +1,8 @@
+// A generic impl holds only where its bounds hold: `Box<Cell>` is not `Sized` because `Cell`
+// is not (SPEC-v3 §3.4).
+data Cell(val v: U32)
+data Box<T>(val inner: T)
+trait Sized { fun weight(&this): U64 }
+impl<T: Sized> Sized for Box<T> { fun weight(&this): U64 = this.inner.weight() + 1u64 }
+fun <T: Sized> w(x: &T): U64 = x.weight()
+export fun f(a: U32): U64 = w(Box(Cell(a)))

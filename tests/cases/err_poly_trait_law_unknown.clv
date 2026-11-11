@@ -1,0 +1,11 @@
+// An impl proves only the laws its trait declares (SPEC-v3 §3.4).
+trait Monoid {
+  fun empty(): This
+  fun combine(this, other: This): This
+  law leftUnit(a: This): combine(empty(), a) == a
+}
+impl Monoid for U32 {
+  fun empty(): U32 = 0u32
+  fun combine(this, other: U32): U32 = this +% other
+  law rightUnit proof by simp
+}

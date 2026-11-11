@@ -1462,6 +1462,12 @@ def describeKind : Option LocalKind → String
   | some (.param .refMut) => "a `&mut` parameter"
   | none => "a constant"
 
+/-- An assignment target read as an expression (`a[i]`, `r.f`). -/
+def lvalueExpr : Syntax.LValue → Syntax.Expr
+  | .var p n => .ident p n
+  | .index p b i => .index p (lvalueExpr b) i
+  | .field p b n => .field p (lvalueExpr b) n
+
 /-! ## Templates (SPEC-v3 §3.5) -/
 
 /-- Is `d` a template: a function with a function-typed parameter? -/
@@ -1877,6 +1883,17 @@ partial def elabFunc (d : Syntax.FunDecl) : ElabM Unit := do
     match tpl with
     | some c => (c.tvars, c.bounds, c.tsubst)
     | none => (d.tparams.map (·.2), d.bounds, [])
+  let tbs ← closeBounds tbs
+  -- an impl's method may name its head `This` (SPEC-v3 §3.4)
+  let st0 ← get
+  let implOf := st0.impls.find? fun i =>
+    (st0.traits.find? (·.name == i.trait)).any fun ti =>
+      ti.methods.any fun (m, _) => d.name == Traits.implName i.trait m i.headName
+  let tsub ← match tpl, implOf with
+    | none, some i => do
+      let ht ← withTvars tvs (resolveTy i.headTy)
+      pure [("This", ht)]
+    | _, _ => pure tsub
   withTvars tvs (bounds := tbs) (tsubst := tsub) do
   -- SPEC-v3 §3.4: every bound names a trait
   for (v, bs) in d.bounds do
@@ -2134,6 +2151,10 @@ partial def elabExprCore (e : Syntax.Expr) (exp : Option Ty) : ElabM Expr := do
     elabPrim p (m.getD "") (.vecStatic w n) (args.map (·.value)) exp
       (if m.isSome then s!"`Vec<{lt}, {n}>.{m.getD ""}`" else s!"`Vec<{lt}, {n}>(..)`")
   | .field p r n => do
+    -- an associated constant `T.SIZE` / `H.SIZE` (SPEC-v3 §3.4)
+    if let .ident _ x := r then
+      if (← lookupLocal? x).isNone && (← get).traits.any (·.consts.contains n) then
+        if let some e ← elabTraitMethod? p r n [] exp then return e
     if let some e ← elabEnumMember? p r n none exp then return e
     if n == "len" then
       if let some e ← elabLen p r exp then return e
@@ -2167,6 +2188,8 @@ partial def elabExprCore (e : Syntax.Expr) (exp : Option Ty) : ElabM Expr := do
     expectTy p exp ft
     pure (.field ft r' rn n i)
   | .index p a i => do
+    -- `a[i]` with an `operator fun H.get` for the type of `a` (SPEC-v3 §3.4)
+    if let some e ← elabOperator? p "get" [a, i] exp then return e
     if ← viaSliceSyntax a then
       -- an element of a slice place: evaluate the place, then load (Core invariant 10)
       let (pl, _) ← elabPlaceExpr e
@@ -3389,21 +3412,66 @@ partial def elabOperator? (p : Pos) (on : String) (args : List Syntax.Expr) (exp
     some <$> elabFunCall p d (args.map fun e => Syntax.Arg.mk e.pos none e) exp
   | _ => return none
 
-/-- The head name of a type an impl can be for (a record, an enum, a scalar). -/
+/-- `a[i] = v` where `a`'s type has an `operator fun H.set(&mut this, i, v)`: the call
+`H$set(&mut a, i, v)`; `none` when there is no such operator. -/
+partial def elabSetOperator? (p : Pos) (lv : Syntax.LValue) (v : Syntax.Expr) :
+    ElabM (Option Expr) := do
+  let .index _ base idx := lv | return none
+  unless (← get).decls.any fun d => match d with
+      | .func f => f.isOperator && f.name.endsWith "$set"
+      | _ => false do return none
+  let be := lvalueExpr base
+  let saved ← get
+  let t? ← try pure (some (← elabExpr be none).ty) catch _ => pure none
+  set saved
+  let some t := t? | return none
+  let h ← match t with
+    | .record r => pure r
+    | .adt n [] => pure n
+    | _ => return none
+  match ← findDecl? (h ++ "$set") with
+  | some (.func d) =>
+    if !d.isOperator then return none
+    some <$> elabFunCall p d ([be, idx, v].map fun e => Syntax.Arg.mk e.pos none e) none
+  | _ => return none
+
+/-- The head name of a type an impl can be for (a record, an enum, a scalar, a generic type
+at arguments). -/
 partial def implHead? : Ty → Option String
   | .record r => some r
   | .adt n [] => some n
+  | .adt n _ => if n == "Option" || n == "Result" then none else some n
   | t@(.bool) | t@(.uint _) | t@(.sint _) => some (toString t)
   | _ => none
 
-/-- Does `t` implement trait `tr` (SPEC-v3 §3.4)? A type parameter by its bounds, any other
-type by the impl table. -/
+/-- Bounds with every supertrait added (SPEC-v3 §3.4: `T: Ord` gives `T: Eq` when
+`trait Ord : Eq`). -/
+partial def closeBounds (bs : List (String × List String)) : ElabM (List (String × List String)) := do
+  let traits := (← get).traits
+  pure (bs.map fun (v, trs) => (v, (trs.flatMap fun tr =>
+    ((traits.find? (·.name == tr)).map (·.supers)).getD [] ++ [tr]).eraseDups))
+
+/-- Does `t` implement trait `tr` (SPEC-v3 §3.4)? A type parameter by its bounds (and their
+supertraits), any other type by the impl table: the impl for its head, and for a generic
+impl each of its bounds on the head's arguments (strictly smaller types, so this ends). -/
 partial def implements (t : Ty) (tr : String) : ElabM Bool := do
   match t with
-  | .tvar u => pure (((← get).tbounds.lookup u).getD [] |>.contains tr)
+  | .tvar u =>
+    let bs ← closeBounds [(u, ((← get).tbounds.lookup u).getD [])]
+    pure ((bs.head?.map (·.2)).getD [] |>.contains tr)
   | _ =>
     match implHead? t with
-    | some h => pure ((← get).impls.any fun i => i.trait == tr && i.head == h)
+    | some h =>
+      match (← get).impls.find? fun i => i.trait == tr && i.head == h with
+      | none => pure false
+      | some i =>
+        if i.tparams.isEmpty then return true
+        let pat ← withTvars i.tparams (resolveTy i.headTy)
+        let some σ := Mono.matchTy i.tparams [] pat t | return false
+        for (v, bs) in i.bounds do
+          for b in bs do
+            unless ← implements ((σ.lookup v).getD (.tvar v)) b do return false
+        return true
     | none => pure false
 
 /-- `recv.m(args)` / `T.m(args)` on a trait method (SPEC-v3 §3.4): the trait is the one
@@ -5300,10 +5368,19 @@ partial def elabStmt (s : Syntax.Stmt) : ElabM (List Stmt) := withTupleOk false 
   | .valDecl p n ty init => elabLet p n ty init false
   | .varDecl p n ty init => elabLet p n ty init true
   | .assign p lv none v =>
+    -- `a[i] = v` with an `operator fun H.set` for the type of `a` (SPEC-v3 §3.4)
+    if let some e ← elabSetOperator? p lv v then return [.expr p e]
     let pl ← elabLValue lv
     let v' ← elabExpr v (some pl.ty)
     pure [.assign p pl v']
   | .assign p lv (some op) v =>
+    -- `a[i] op= v` through `get` and `set` (each index expression evaluated twice is not
+    -- allowed: it must be a variable or a literal)
+    if let .index _ base idx := lv then
+      if let some e ← elabSetOperator? p lv (.binary p op (.index p (lvalueExpr base) idx) v) then
+        unless idx matches .ident .. || idx matches .intLit .. do
+          throwAt p "with an `operator fun ..set`, the index of a compound assignment must be a variable or a literal"
+        return [.expr p e]
     let pl ← elabLValue lv
     let (pre, pl) ← hoistPlace pl
     let rhs ← elabCompound p op (placeExpr pl) v
@@ -5519,17 +5596,17 @@ def elabProgramWith (prog : Syntax.Program) (index : Bool)
       if let .law l := d then laws := laws ++ [← elabLaw l]
     -- SPEC-v3 §3.4: an impl method has its trait method's signature with `This` = the head
     for i in implInfos do
-      let headTy ← resolveTy (.named i.pos i.head)
+      let headTy ← withTvars i.tparams (resolveTy i.headTy)
       let some ti := traitInfos.find? (·.name == i.trait) | continue
       for (m, _) in ti.methods do
-        let some im := (← get).funcs.find? (·.name == Traits.implName i.trait m i.head) | continue
+        let some im := (← get).funcs.find? (·.name == Traits.implName i.trait m i.headName) | continue
         let some tm := (← get).sigs.lookup s!"{i.trait}.{m}" | continue
         let want := tm.params.map fun q => (q.mode, q.ty.subst [("This", headTy)])
         let have_ := im.params.map fun q => (q.mode, q.ty)
         if want != have_ || tm.ret.subst [("This", headTy)] != im.ret then
           let show_ (ps : List (BorrowMode × Ty)) (r : Ty) : String :=
             "(" ++ ", ".intercalate (ps.map fun (md, t) => s!"{md.toString}{t}") ++ s!"): {r}"
-          throwAt im.pos s!"`{m}` of `impl {i.trait} for {i.head}` has the signature {show_ have_ im.ret}; trait `{i.trait}` declares {show_ want (tm.ret.subst [("This", headTy)])}"
+          throwAt im.pos s!"`{m}` of `impl {i.trait} for {i.headName}` has the signature {show_ have_ im.ret}; trait `{i.trait}` declares {show_ want (tm.ret.subst [("This", headTy)])}"
 
     -- recursion (SPEC-v3 §3.7): every recursive group is justified; `recGroup` is set.
     -- Generic functions first, among themselves (an instance call `g<T>` is a call of
@@ -5582,7 +5659,10 @@ def elabProgramWith (prog : Syntax.Program) (index : Bool)
       generics
       instances := s.instances
       traits := traitInfos.map fun t => (t.name, t.methods)
-      impls := ← implInfos.mapM fun i => do pure (i.trait, ← resolveTy (.named i.pos i.head))
+      impls := ← (implInfos.filter (·.tparams.isEmpty)).mapM fun i => do
+        pure (i.trait, ← resolveTy i.headTy)
+      genericImpls := ← (implInfos.filter (!·.tparams.isEmpty)).mapM fun i => do
+        pure (i.trait, ← withTvars i.tparams (resolveTy i.headTy), i.tparams, ← closeBounds i.bounds)
       reduces := s.reduces }
     -- Mono (SPEC-v3 §3.2): one instance per use; Flow and the backends see no generics
     let p1 ← match Mono.run p0 >>= Mono.runData with

@@ -1,0 +1,5 @@
+// An impl of a trait needs impls of its supertraits for the same type (SPEC-v3 §3.4).
+data Cell(val v: U32)
+trait Sized { fun weight(&this): U64 }
+trait Ordered: Sized { fun rank(&this): U64 }
+impl Ordered for Cell { fun rank(&this): U64 = 1u64 }

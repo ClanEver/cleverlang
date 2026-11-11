@@ -1,0 +1,92 @@
+// More of SPEC-v3 §3.4: supertraits (a bound `T: Ordered` gives the methods of `Sized`),
+// associated constants read as `T.WIDTH` and `H.WIDTH`, generic impls with a bound on the
+// head's parameter (resolution checks the bound on the argument), laws in traits stated for
+// each impl (proven where the impl gives a proof, tested otherwise), unqualified calls of a trait's own methods
+// in default bodies and laws, `This` in an impl, and the operators `get` and `set`.
+
+data Cell(val v: U32)
+data Box<T>(val inner: T)
+data Grid(val a: U32, val b: U32, val c: U32)
+
+trait Sized {
+  const WIDTH: U64
+  fun weight(&this): U64
+}
+
+trait Ordered: Sized {
+  fun rank(&this): U64
+  fun heavier(&this, other: &This): Bool = weight(this) > weight(other)
+  fun score(&this): U64 = rank(this) * This.WIDTH + weight(this)
+}
+
+trait Monoid {
+  fun empty(): This
+  fun combine(this, other: This): This
+  law leftUnit(a: This): combine(empty(), a) == a
+  law sizes(a: This, b: This): combine(a, b) == combine(b, a)
+}
+
+impl Sized for Cell {
+  const WIDTH: U64 = 10u64
+  fun weight(&this): U64 = this.v.toU64()
+}
+impl Ordered for Cell {
+  fun rank(&this): U64 = 1u64
+}
+
+impl Sized for U32 {
+  const WIDTH: U64 = 4u64
+  fun weight(&this): U64 = this.toU64() * 2u64
+}
+impl Ordered for U32 {
+  fun rank(&this): U64 = 2u64
+}
+
+// a generic impl: `Box<T>` is sized when `T` is
+impl<T: Sized> Sized for Box<T> {
+  const WIDTH: U64 = 100u64
+  fun weight(&this): U64 = this.inner.weight() + 1u64
+}
+
+impl Monoid for U32 {
+  fun empty(): U32 = 0u32
+  fun combine(this, other: U32): U32 = this +% other
+  law leftUnit proof by intro a; simp [«Monoid.empty$U32», «Monoid.combine$U32»]
+}
+
+impl Monoid for U64 {
+  fun empty(): This = 0u64
+  fun combine(this, other: U64): U64 = this +% other
+}
+
+operator fun Grid.get(&this, i: U64): U32 = when (i) {
+  0u64 -> this.a
+  1u64 -> this.b
+  else -> this.c
+}
+operator fun Grid.set(&mut this, i: U64, v: U32) {
+  val g = this
+  this = when (i) {
+    0u64 -> Grid(v, g.b, g.c)
+    1u64 -> Grid(g.a, v, g.c)
+    else -> Grid(g.a, g.b, v)
+  }
+}
+
+fun <T: Ordered> best(x: &T, y: &T): U64 = if (x.heavier(y)) x.score() else y.score()
+fun <T: Sized> widthOf(): U64 = T.WIDTH
+fun <T: Sized> boxed(x: T): U64 = Box(Box(x)).weight() + widthOf<Box<T>>()
+fun <T: Monoid> sum3(a: T, b: T, c: T): T = a.combine(b).combine(c).combine(T.empty())
+
+export fun cells(a: U32, b: U32): U64 = best(Cell(a), Cell(b))
+export fun ints(a: U32, b: U32): U64 = best(a, b)
+export fun widths(): U64 = widthOf<Cell>() * 1000u64 + widthOf<U32>() + Cell.WIDTH + U32.WIDTH
+export fun boxes(a: U32): U64 = boxed(a) + boxed(Cell(a))
+export fun monoids(a: U32, b: U32, c: U32): U64 =
+  sum3(a, b, c).toU64() +% sum3(a.toU64(), b.toU64(), c.toU64() << 32u64)
+export fun grid(i: U64, v: U32): U32 {
+  var g = Grid(1u32, 2u32, 3u32)
+  g[i] = v
+  g[2u64] += 5u32
+  g[0u64] * 100u32 + g[1u64] * 10u32 + g[2u64]
+}

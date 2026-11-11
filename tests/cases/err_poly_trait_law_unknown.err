@@ -1,0 +1,1 @@
+err_poly_trait_law_unknown.clv:10:7: trait `Monoid` has no law `rightUnit`

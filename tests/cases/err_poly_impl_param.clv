@@ -1,0 +1,4 @@
+// A generic impl's type parameters are the head's (SPEC-v3 §3.4 rule 4).
+data Box<T>(val inner: T)
+trait Sized { fun weight(&this): U64 }
+impl<T> Sized for Box<U32> { fun weight(&this): U64 = 1u64 }

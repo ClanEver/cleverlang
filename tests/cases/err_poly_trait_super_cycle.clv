@@ -1,0 +1,3 @@
+// A trait cannot be its own supertrait (SPEC-v3 §3.4).
+trait A: B { fun a(&this): U64 }
+trait B: A { fun b(&this): U64 }
