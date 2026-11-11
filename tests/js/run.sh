@@ -3,6 +3,7 @@
 # target; this script checks what the table does not:
 #  * runtime/clever_rt.mjs is a valid ES module, and every emitted module of this script
 #    passes `node --check`;
+#  * the module run as a script (`node f.mjs FN ARGS...`) prints what `clever run` prints;
 #  * the typed API (`instantiate(..).api`: number, bigint, Uint8Array) of tests/js/api.clv
 #    against BigInt arithmetic in tests/js/api_test.mjs, traps as `CleverTrap` with the
 #    interpreter's reason;
@@ -24,6 +25,36 @@ mkdir -p "$out"
 "$C" js tests/js/api.clv -o "$out/api.mjs"
 "$NODE" --check "$out/api.mjs"
 "$NODE" tests/js/api_test.mjs "$out/api.mjs"
+
+# the module as a script: `node api.mjs FN ARGS...` prints what `clever run` prints, with
+# the same exit code (0, or 3 after a trap)
+while IFS='|' read -r fn args; do
+  # shellcheck disable=SC2086
+  set +e
+  want=$("$C" run tests/js/api.clv "$fn" $args); wc=$?
+  got=$("$NODE" "$out/api.mjs" "$fn" $args); gc=$?
+  set -e
+  if [[ "$want" != "$got" || $wc != "$gc" ]]; then
+    echo "script $fn $args: node printed '$got' (exit $gc), clever run '$want' (exit $wc)"; exit 1
+  fi
+done <<'CALLS'
+add8|200 100
+neg32|-5
+neg32|-2147483648
+mul64|3 0xffffffffffffffff
+sub64|-9223372036854775808 1
+mul128|0xffffffffffffffffffffffffffffffff 0xffffffffffffffffffffffffffffffff
+div128|340282366920938463463374607431768211455 7
+div128|7 0
+shr128|0x80000000000000000000000000000000 127
+isOdd|1_000_001
+not|true
+addChecked|4294967295 1
+sumBytes|[1,2,250]
+reverse|[1,2,3,4,5]
+extend|[10,11] 3
+CALLS
+echo "ok script entry"
 
 "$C" flow tests/js/api.clv --target w32 | grep -q "target := some (Clever.Flow.Target.w32)" \
   || { echo "clever flow --target w32: module not legalized for w32"; exit 1; }

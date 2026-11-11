@@ -59,6 +59,39 @@ for (const a of [...edges(128), ...Array.from({ length: 200 }, () => rnd(128))])
   eq(`shr128 ${a} ${n}`, api.shr128(a, n), a >> BigInt(n));
 }
 
+// 32-bit words: values of 2^31 and above, where the int32 representation differs
+const trapOf = (f) => {
+  try { return f(); } catch (e) { return e instanceof mod.CleverTrap ? `trap: ${e.reason}` : `error: ${e}`; }
+};
+const rotr = (a, n) => ((a >> BigInt(n % 32)) | (a << BigInt((32 - (n % 32)) % 32))) & M(32);
+for (const a of [...edges(32), ...Array.from({ length: 200 }, () => rnd(32))]) {
+  for (const b of [0n, 1n, 0x7fffffffn, 0x80000000n, M(32), rnd(32), rnd(32)]) {
+    const na = Number(a), nb = Number(b);
+    eq(`mulhi32 ${a} ${b}`, api.mulhi32(na, nb), Number((a * b) >> 32n));
+    eq(`div32 ${a} ${b}`, trapOf(() => api.div32(na, nb)), b === 0n ? "trap: division by zero" : Number(a / b));
+    eq(`rem32 ${a} ${b}`, trapOf(() => api.rem32(na, nb)), b === 0n ? "trap: division by zero" : Number(a % b));
+    eq(`lt32 ${a} ${b}`, api.lt32(na, nb), a < b);
+    eq(`ge32 ${a} ${b}`, api.ge32(na, nb), a >= b);
+    const sa = BigInt.asIntN(32, a), sb = BigInt.asIntN(32, b);
+    const q = sb === 0n ? "trap: division by zero"
+      : sa === -(1n << 31n) && sb === -1n ? "trap: overflow" : Number(sa / sb);
+    eq(`sdiv32 ${sa} ${sb}`, trapOf(() => api.sdiv32(Number(sa), Number(sb))), q);
+    eq(`slt32 ${sa} ${sb}`, api.slt32(Number(sa), Number(sb)), sa < sb);
+  }
+  const b64 = rnd(64);
+  const a64 = (a << 32n) | rnd(32);
+  eq(`mulhi64 ${a64} ${b64}`, api.mulhi64(a64, b64), (a64 * b64) >> 64n);
+  for (const n of [0, 1, 7, 31, 32, 33, 63]) eq(`rotr32 ${a} ${n}`, api.rotr32(Number(a), n), Number(rotr(a, n)));
+  eq(`rotl7 ${a}`, api.rotl7(Number(a)), Number(rotr(a, 25)));
+  const sa = BigInt.asIntN(32, a);
+  for (const n of [0, 1, 16, 31, 32]) {
+    eq(`shr32 ${a} ${n}`, trapOf(() => api.shr32(Number(a), n)), n >= 32 ? "trap: shift amount out of range" : Number(a >> BigInt(n)));
+    eq(`sar32 ${sa} ${n}`, trapOf(() => api.sar32(Number(sa), n)), n >= 32 ? "trap: shift amount out of range" : Number(sa >> BigInt(n)));
+  }
+  eq(`bigConst ${a}`, api.bigConst(Number(a)), a > 0x90000000n);
+  eq(`addK ${a}`, api.addK(Number(a)), Number((a + 0xdeadbeefn) & M(32)));
+}
+
 eq("not true", api.not(true), false);
 eq("not false", api.not(false), true);
 

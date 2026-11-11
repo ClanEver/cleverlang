@@ -1309,7 +1309,9 @@ def legalize (t : Target) (m : Module) (shortMulhi : Bool := true) : Except Stri
     if m.limits.heap ≥ 2 ^ 32 then
       throw s!"Legalize (w32): a heap limit of {m.limits.heap} bytes does not fit a 32-bit target"
     let m1 ← legalizeWith { wasmCfg with shortMulhi, keepMulhi := true } (← Scalarize.run m)
-    let m' ← legalizeWith { w32Cfg with shortMulhi } m1
+    -- `mulhiU 32` stays one instruction: the JS printer computes it exactly with two
+    -- float products (`Backend.Js.binExpr`), the interpreter natively
+    let m' ← legalizeWith { w32Cfg with shortMulhi, keepMulhi := true } m1
     validate (some .w32) m'
     pure m'
 

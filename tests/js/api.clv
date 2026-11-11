@@ -44,3 +44,20 @@ export fun extend(x: Bytes, n: U32): Bytes {
   for (i in 0u32 until n) { y.push((i + 1u32).truncU8()) }
   y
 }
+
+// 32-bit words (the generated code keeps them as int32: the sign-sensitive operations and
+// immediates of 2^31 and above)
+export fun mulhi32(a: U32, b: U32): U32 = mulHi(a, b)
+export fun mulhi64(a: U64, b: U64): U64 = mulHi(a, b)
+export fun div32(a: U32, b: U32): U32 = a / b
+export fun rem32(a: U32, b: U32): U32 = a % b
+export fun lt32(a: U32, b: U32): Bool = a < b
+export fun ge32(a: U32, b: U32): Bool = a >= b
+export fun rotr32(a: U32, n: U32): U32 = rotr(a, n)
+export fun rotl7(a: U32): U32 = rotl(a, 7)
+export fun shr32(a: U32, n: U8): U32 = a >> n
+export fun sar32(a: I32, n: U8): I32 = a >> n
+export fun sdiv32(a: I32, b: I32): I32 = a / b
+export fun slt32(a: I32, b: I32): Bool = a < b
+export fun bigConst(a: U32): Bool = a > 0x90000000u32
+export fun addK(a: U32): U32 = a +% 0xdeadbeefu32

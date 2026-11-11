@@ -45,13 +45,14 @@ function clvRotr(x, k) {
   return ((x >>> k) | (x << ((32 - k) & 31))) >>> 0;
 }
 
-/** High 32 bits of the 64-bit product (w32 legalization expands `mulhiU`; kept for
- * modules legalized with `--no-opt` variants that leave it). */
+/** High 32 bits of the 64-bit product of two 32-bit values (`int32` or `uint32` bits),
+ * as an `int32` (w32 legalization expands `mulhiU`; kept for modules that leave it). */
 function clvMulhi(a, b) {
+  a >>>= 0; b >>>= 0;
   const al = a & 0xffff, ah = a >>> 16, bl = b & 0xffff, bh = b >>> 16;
   const t = ah * bl + ((al * bl) >>> 16);
   const u = al * bh + (t & 0xffff);
-  return (ah * bh + Math.floor(t / 65536) + Math.floor(u / 65536)) >>> 0;
+  return (ah * bh + Math.floor(t / 65536) + Math.floor(u / 65536)) | 0;
 }
 
 // Conversions of the typed API (`instantiate(..).api`, SPEC-v3 §11.2): a JS value to the
@@ -84,6 +85,89 @@ function clvRes(r, bits, signed) {
   return signed ? BigInt.asIntN(bits, x) : x;
 }
 
+// Running a module as a script (`node f.mjs FN ARGS...`): the export FN of the typed API is
+// called on ARGS written as for `clever run` (`42`, `0xff`, `-5`, `1_000`, `true`, `()`, and
+// for bytes `[1, 2, 3]`), and the output is `clever run`'s: the result (`Value.render`:
+// decimal, `true`, `()`, an owned `Bytes` as `x"0a0b"`), then `name = value` per `&mut`
+// parameter (bytes as `[1, 2]`); a trap prints `trap: REASON` and exits with 3.
+
+/** One argument of kind `k` ("bool", "uN", "iN", "bytes", "mbytes", "unit") from its text. */
+function clvParseArg(k, s) {
+  s = s.trim();
+  if (k === "bool") {
+    if (s === "true" || s === "false") return s === "true";
+  } else if (/^[ui][0-9]+$/.test(k)) {
+    // an integer of the type's range: `uN` in [0, 2^N), `iN` in [-2^(N-1), 2^(N-1))
+    const t = s.replaceAll("_", "");
+    const bits = BigInt(k.slice(1));
+    if (/^-?(0x[0-9a-fA-F]+|[0-9]+)$/.test(t)) {
+      const v = t.startsWith("-") ? -BigInt(t.slice(1)) : BigInt(t);
+      const lo = k[0] === "u" ? 0n : -(1n << (bits - 1n));
+      const hi = k[0] === "u" ? 1n << bits : 1n << (bits - 1n);
+      if (v >= lo && v < hi) return v;
+    }
+  } else if (k === "bytes" || k === "mbytes") {
+    if (s.startsWith("[") && s.endsWith("]")) {
+      const xs = s.slice(1, -1).split(",").map((x) => x.trim()).filter((x) => x !== "");
+      if (xs.every((x) => /^(0x[0-9a-fA-F]+|[0-9]+)$/.test(x.replaceAll("_", "")) &&
+          Number(x.replaceAll("_", "")) < 256)) {
+        return Uint8Array.from(xs.map((x) => Number(x.replaceAll("_", ""))));
+      }
+    }
+  } else if (k === "unit") {
+    if (s === "()") return undefined;
+  }
+  throw new Error(`clever: cannot read ${JSON.stringify(s)} as ${k}`);
+}
+
+/** `Value.render` of a typed-API value of kind `k`. */
+function clvRender(k, v) {
+  if (k === "unit") return "()";
+  if (k === "bool") return v ? "true" : "false";
+  if (k === "mbytes") return "[" + Array.from(v).join(", ") + "]"; // a slice
+  if (k === "bytes") {
+    return 'x"' + Array.from(v, (b) => b.toString(16).padStart(2, "0")).join("") + '"';
+  }
+  return String(v);
+}
+
+/** The script entry: `sigs[name] = [[[param, kind], ...], resultKind]`. */
+function clvRunMain(instantiate, sigs, argv) {
+  const [fn, ...args] = argv;
+  const sig = fn === undefined ? undefined : sigs[fn];
+  if (sig === undefined) {
+    console.error(`usage: node MODULE.mjs FN ARGS...; FN one of: ${Object.keys(sigs).join(", ")}`);
+    return 2;
+  }
+  const [ps, rk] = sig;
+  if (args.length !== ps.length) {
+    console.error(`clever: ${fn} takes ${ps.length} arguments, got ${args.length}`);
+    return 2;
+  }
+  let vals;
+  try {
+    vals = ps.map(([, k], i) => clvParseArg(k, args[i]));
+  } catch (e) {
+    console.error(e.message);
+    return 2;
+  }
+  const { api } = instantiate();
+  let r;
+  try {
+    r = api[fn](...vals);
+  } catch (e) {
+    if (e instanceof CleverTrap) {
+      console.log(`trap: ${e.reason}`);
+      return 3;
+    }
+    throw e;
+  }
+  const lines = [clvRender(rk, r)];
+  ps.forEach(([n, k], i) => { if (k === "mbytes") lines.push(`${n} = ${clvRender(k, vals[i])}`); });
+  console.log(lines.join("\n"));
+  return 0;
+}
+
 function clvInstanceTemplate(L) {
   // BEGIN INSTANCE
   let buf = new ArrayBuffer(L.initialBytes);
@@ -98,7 +182,8 @@ function clvInstanceTemplate(L) {
   function grow(bytes) {
     if (bytes <= buf.byteLength) return;
     const size = Math.ceil(bytes / 65536) * 65536;
-    if (size > 0xffff0000) throw new Error("clever: memory exhausted (4 GiB)");
+    // 2 GiB: every address is a non-negative `int32` (the generated code's representation)
+    if (size > 0x80000000) throw new Error("clever: memory exhausted (2 GiB)");
     const nb = new ArrayBuffer(size);
     new Uint8Array(nb).set(u8);
     buf = nb;
@@ -182,5 +267,5 @@ function clvInstanceTemplate(L) {
 
 export {
   clvInstanceTemplate as _clvInstanceTemplate, clvRotl as _clvRotl, clvRotr as _clvRotr,
-  clvMulhi as _clvMulhi, clvArg as _clvArg, clvRes as _clvRes,
+  clvMulhi as _clvMulhi, clvArg as _clvArg, clvRes as _clvRes, clvRunMain as _clvRunMain,
 };

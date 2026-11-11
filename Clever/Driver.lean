@@ -325,7 +325,7 @@ def buildFlow (core : Core.Program) (t : Target) (optimize : Bool := true)
   let opts := if t == .w32 then { opts with inlineCap := some 60, off := "inline" :: opts.off } else opts
   let (m, notes) ← Flow.Lower.lowerProgramWith core
     (enabled && (t == .c || t == .wasm) && opts.on "expand") (t == .wasm) enabled (if enabled then proven else [])
-  let (m, elisions, linear) ← if enabled then Flow.Optimize.optimizeFull m (t == .wasm) opts
+  let (m, elisions, linear) ← if enabled then Flow.Optimize.optimizeFull m wasmLike opts
     else pure (m, [], {})
   -- SPEC-v2 §6: the C path only, after `Optimize` and before `Legalize`
   let (m, sched) ← if enabled && t == .c && opts.sched then Flow.Sched.run m

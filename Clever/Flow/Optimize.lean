@@ -92,7 +92,7 @@ structure InlineState where
   hoisted : List Inst := []
   /-- The module's trap-site table, extended by every inlined copy (SPEC-v2 §8 F1). -/
   sites : Array Site := #[]
-  /-- `Options.inlineCap`: `inline fun`s costlier than this stay calls (`inlineAlways`). -/
+  /-- `Options.inlineCap`: `inline fun`s costlier than this (`inlinedCost`) stay calls. -/
   alwaysMax : Option Nat := none
 
 /-- Give the trap sites of an inlined copy of `callee`'s body new sites, each recording the
@@ -126,6 +126,22 @@ partial def hoistAllocas (xs : List Inst) : List Inst × List Inst :=
       (out ++ [.ite c t' e'], hs ++ h1 ++ h2)
     | i => (out ++ [i], hs)) ([], [])
 
+/-- The cost of `xs` after `inlineAlways` with the cap `cap` (`Options.inlineCap`): a call of
+an `inline fun` counts as that function's body, itself counted so, unless that exceeds
+`cap` (then it stays a call and counts 1). Counting stops once the total exceeds `cap`. -/
+partial def inlinedCost (m : Module) (cap : Nat) (depth : Nat) (xs : List Inst) : Nat :=
+  xs.foldl (fun n i => if n > cap then n else n + match i with
+    | .block _ b | .loop _ b => 1 + inlinedCost m cap depth b
+    | .ite _ t e => 1 + inlinedCost m cap depth t + inlinedCost m cap depth e
+    | .call .direct _ name _ => match m.findFunc? name with
+      | some f =>
+        if f.inline_ && f.hw.isNone && depth > 0 then
+          let c := inlinedCost m cap (depth - 1) f.body
+          if c > cap then 1 else c
+        else 1
+      | none => 1
+    | _ => 1) 0
+
 /-- Replace every call of a function marked `inline_` by its body (SPEC-v1 §4.7, §6.4):
 `inline fun`s and the checking wrappers of functions with `requires`. No size budget;
 bodies with loops and stack slots included. It runs before interval and fact analysis, so
@@ -141,7 +157,8 @@ partial def inlineAlways (m : Module) (depth : Nat) (xs : List Inst) :
       if let some f := m.findFunc? name then
         let isVec (t : VTy) : Bool := t matches .vec ..
         let capped := match (← get).alwaysMax with
-          | some cap => cost f.body > cap && !(f.paramTys.any isVec || f.results.any isVec)
+          | some cap => inlinedCost m cap depth f.body > cap &&
+              !(f.paramTys.any isVec || f.results.any isVec)
           | none => false
         if f.inline_ && f.hw.isNone && depth > 0 && !capped then
           let st : InlineState ← get
@@ -944,7 +961,8 @@ structure Options where
   /-- The seed of the deterministic task scheduler (SPEC-v3 §10.3, `--seed S`); not an
   optimizer option, but carried with the build options to `Lower`. -/
   seed : Nat := 0
-  /-- Keep an `inline fun` whose body costs more than this as a call (the JS target,
+  /-- Keep an `inline fun` whose body costs more than this, counted with the `inline fun`s
+  it calls inlined (`inlinedCost`), as a call (the JS target,
   SPEC-v3 §11.2: its 32-bit limb code is four times larger, and V8 compiles huge functions
   with gigabytes of memory). `none`: inline every one (SPEC-v1 §4.7). -/
   inlineCap : Option Nat := none

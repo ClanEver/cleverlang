@@ -24,7 +24,9 @@ pointers, `Clever/Flow/Legalize.lean`) as one self-contained ES module:
 The module exports `CleverTrap` and `instantiate(imports)`, which makes a fresh instance
 (memory, stack, heap) and returns `{ exports, memory }`. `exports` holds every exported
 function in the **w32 ABI**: one number per `bv 32` limb (a `U64` is `lo, hi`, a `U128`
-four limbs, lowest first; a slice is `ptr, len_lo, len_hi`), several results as an array;
+four limbs, lowest first; a slice is `ptr, len_lo, len_hi`), several results as an array
+(inside the module a function returns its first result and leaves the others in the
+instance variables `R1`, `R2`, …, so a call allocates nothing);
 plus `memory` (`.buffer`, `.grow(pages)`) and `__heap_base` (`.value`), so a harness drives
 it as it drives a wasm instance (`tools/wasm_run.mjs --js`). The typed API of SPEC-v3
 §11.2 (`number`, `bigint`, `Uint8Array`) is `Clever.Backend.Js.typedApi`, generated from the
@@ -36,7 +38,9 @@ namespace Clever.Backend.Js
 
 open Clever.Flow
 
-/-- The runtime (`runtime/clever_rt.mjs`): its module-level part and its instance part. -/
+/-- The runtime (`runtime/clever_rt.mjs`): its module-level part and its instance part.
+Lake does not track `include_str`: after editing the runtime, rebuild this file (any edit
+here, or `lake build` after removing its `.olean`). -/
 def runtimeText : String := include_str "../../runtime/clever_rt.mjs"
 
 def runtimeParts : String × String :=
@@ -91,8 +95,13 @@ def emit (ind : String) (line : String) : M Unit := modify (·.push (ind ++ line
 def jfail {α} (fc : FCtx) (msg : String) : M α :=
   throw s!"JS backend: in `{fc.f.name}`: {msg}"
 
+/-- A 32-bit value as the `int32` the generated code keeps it as (see `binExpr`). -/
+def snum (n : Nat) : String :=
+  let n := n % 2 ^ 32
+  if n < 2 ^ 31 then num n else "-" ++ num (2 ^ 32 - n)
+
 def opnd (fc : FCtx) : Operand → M String
-  | .imm _ n => pure (num n)
+  | .imm _ n => pure (snum n)
   | .local id => match fc.names.get? id with
     | some n => pure n
     | none => jfail fc s!"undeclared local {id}"
@@ -110,38 +119,63 @@ def addr (fc : FCtx) (a : Addr) : M String := do
   let off := if a.offset == 0 then "" else s!" + {num a.offset}"
   pure (b ++ idx ++ off)
 
-/-- The expression of `a op b` at 32 bits. -/
+/-- An operand read as unsigned (`uint32`): an immediate as written, a local `x >>> 0`. -/
+def uopnd (fc : FCtx) : Operand → M String
+  | .imm _ n => pure (num (n % 2 ^ 32))
+  | o => do pure s!"({← opnd fc o} >>> 0)"
+
+/-- The expression of `a op b` at 32 bits. Every local and intermediate value is kept as a
+JS `int32` (the bits of the `bv 32`, read as two's complement): V8 holds those unboxed, so
+the hot code allocates nothing, where `uint32` values of 2^31 and above are heap numbers.
+The operations whose meaning depends on the sign (unsigned comparisons, division and
+remainder, `mulhiU`) read their operands as `uint32` (`x >>> 0`), and every result is
+brought back into `int32` (`| 0`, or an operator that yields `int32`). Shift counts are
+masked to 5 bits by JS, as by the Flow semantics at 32 bits. -/
 def binExpr (fc : FCtx) (op : BinOp) (w : W) (a b : Operand) : M String := do
   unless w == .w32 do jfail fc s!"{op.mnemonic} at width {w} (module not legalized for w32)"
   let x ← opnd fc a
   let y ← opnd fc b
+  let ux ← uopnd fc a
+  let uy ← uopnd fc b
+  -- a rotation by a constant without the runtime helper (V8 does not inline helpers into
+  -- large functions)
+  let rot (l : Bool) : String := match b with
+    | .imm _ k =>
+      let k := k % 32
+      if k == 0 then x
+      else if l then s!"({x} << {k}) | ({x} >>> {32 - k})"
+      else s!"({x} >>> {k}) | ({x} << {32 - k})"
+    | _ => if l then s!"({x} << {y}) | ({x} >>> (32 - {y}))"
+      else s!"({x} >>> {y}) | ({x} << (32 - {y}))"
   pure <| match op with
-  | .add => s!"({x} + {y}) >>> 0"
-  | .sub => s!"({x} - {y}) >>> 0"
-  | .mul => s!"Math.imul({x}, {y}) >>> 0"
-  | .mulhiU => s!"clvMulhi({x}, {y})"
-  | .udiv => s!"({x} / {y}) >>> 0"
-  | .urem => s!"{x} % {y}"
-  | .and => s!"({x} & {y}) >>> 0"
-  | .or => s!"({x} | {y}) >>> 0"
-  | .xor => s!"({x} ^ {y}) >>> 0"
-  | .shl => s!"({x} << {y}) >>> 0"
-  | .lshr => s!"{x} >>> {y}"
-  | .rotl => s!"clvRotl({x}, {y})"
-  | .rotr => s!"clvRotr({x}, {y})"
+  | .add => s!"({x} + {y}) | 0"
+  | .sub => s!"({x} - {y}) | 0"
+  | .mul => s!"Math.imul({x}, {y})"
+  -- the high word of the 64-bit product: `x·(y mod 2^16)` and `x·⌊y / 2^16⌋` are below
+  -- 2^48, so these float operations are exact
+  | .mulhiU => s!"Math.floor(({ux} * ({y} >>> 16) + Math.floor({ux} * ({y} & 65535) / 65536)) / 65536) | 0"
+  | .udiv => s!"({ux} / {uy}) | 0"
+  | .urem => s!"({ux} % {uy}) | 0"
+  | .and => s!"{x} & {y}"
+  | .or => s!"{x} | {y}"
+  | .xor => s!"{x} ^ {y}"
+  | .shl => s!"{x} << {y}"
+  | .lshr => s!"({x} >>> {y}) | 0"
+  | .rotl => rot true
+  | .rotr => rot false
   | .eq => s!"+({x} === {y})"
   | .ne => s!"+({x} !== {y})"
-  | .ult => s!"+({x} < {y})"
-  | .ule => s!"+({x} <= {y})"
-  | .ugt => s!"+({x} > {y})"
-  | .uge => s!"+({x} >= {y})"
-  | .sdiv => s!"(({x} | 0) / ({y} | 0)) >>> 0"
-  | .srem => s!"(({x} | 0) % ({y} | 0)) >>> 0"
-  | .ashr => s!"(({x} | 0) >> {y}) >>> 0"
-  | .slt => s!"+(({x} | 0) < ({y} | 0))"
-  | .sle => s!"+(({x} | 0) <= ({y} | 0))"
-  | .sgt => s!"+(({x} | 0) > ({y} | 0))"
-  | .sge => s!"+(({x} | 0) >= ({y} | 0))"
+  | .ult => s!"+({ux} < {uy})"
+  | .ule => s!"+({ux} <= {uy})"
+  | .ugt => s!"+({ux} > {uy})"
+  | .uge => s!"+({ux} >= {uy})"
+  | .sdiv => s!"({x} / {y}) | 0"
+  | .srem => s!"({x} % {y}) | 0"
+  | .ashr => s!"{x} >> {y}"
+  | .slt => s!"+({x} < {y})"
+  | .sle => s!"+({x} <= {y})"
+  | .sgt => s!"+({x} > {y})"
+  | .sge => s!"+({x} >= {y})"
   | .mulhiS => "undefined"
 
 def cond (fc : FCtx) (o : Operand) : M String := do
@@ -167,7 +201,7 @@ where
   | .bin d op w a b => do
     if op == .mulhiS then jfail fc "mulhiS survived legalization"
     emit ind s!"{← lname fc d} = {← binExpr fc op w a b};"
-  | .not d _ a => do emit ind s!"{← lname fc d} = (~{← opnd fc a}) >>> 0;"
+  | .not d _ a => do emit ind s!"{← lname fc d} = ~{← opnd fc a};"
   | .zext d f t a | .trunc d f t a => do
     unless f == .w32 && t == .w32 do jfail fc s!"width conversion {f} to {t} survived legalization"
     emit ind s!"{← lname fc d} = {← opnd fc a};"
@@ -185,7 +219,7 @@ where
     let e := match w with
       | .w1 | .w8 => s!"dv.getUint8({x})"
       | .w16 => s!"dv.getUint16({x}, true)"
-      | _ => s!"dv.getUint32({x}, true)"
+      | _ => s!"dv.getInt32({x}, true)"
     -- `w64` only for a pointer slot: the address is its low half
     unless w.bits ≤ 32 || w == .w64 do jfail fc s!"load of width {w}"
     emit ind s!"{← lname fc d} = {e};"
@@ -196,10 +230,10 @@ where
     | .w1 => emit ind s!"dv.setUint8({x}, {y} & 1);"
     | .w8 => emit ind s!"dv.setUint8({x}, {y});"
     | .w16 => emit ind s!"dv.setUint16({x}, {y}, true);"
-    | .w32 => emit ind s!"dv.setUint32({x}, {y}, true);"
+    | .w32 => emit ind s!"dv.setInt32({x}, {y}, true);"
     | .w64 =>
       -- a pointer slot: the address in the low half
-      emit ind s!"dv.setUint32({x}, {y}, true);"
+      emit ind s!"dv.setInt32({x}, {y}, true);"
       emit ind s!"dv.setUint32({x} + 4, 0, true);"
     | _ => jfail fc s!"store of width {w}"
   | .memcpy d s n => do
@@ -210,10 +244,10 @@ where
     emit ind s!"u8.fill({b}, {d'}, {d'} + {n});"
   | .copyBytes d s n => do
     let s' ← addr fc s
-    emit ind s!"u8.copyWithin({← addr fc d}, {s'}, {s'} + {← opnd fc n});"
+    emit ind s!"u8.copyWithin({← addr fc d}, {s'}, {s'} + {← uopnd fc n});"
   | .fillBytes d b n => do
     let d' ← addr fc d
-    emit ind s!"u8.fill({← opnd fc b} & 255, {d'}, {d'} + {← opnd fc n});"
+    emit ind s!"u8.fill({← opnd fc b} & 255, {d'}, {d'} + {← uopnd fc n});"
   | .prim .. => jfail fc "a primitive survived legalization"
   | .vload .. | .vstore .. => jfail fc "vectors are not supported on w32"
   | .assume .. => pure ()
@@ -228,10 +262,15 @@ where
         | none => jfail fc s!"call of unknown import {callee}"
     let as ← args.mapM (opnd fc)
     let call := s!"{fname}({", ".intercalate as})"
-    match ds with
-    | [] => emit ind (call ++ ";")
-    | [d] => emit ind s!"{← lname fc d} = {call};"
-    | _ =>
+    match ds, kind with
+    | [], _ => emit ind (call ++ ";")
+    | [d], _ => emit ind s!"{← lname fc d} = {call};"
+    | d :: rest, .direct =>
+      -- a direct callee returns its first result and leaves the others in `R1`, `R2`, …
+      -- (no array per call on a hot path)
+      emit ind s!"{← lname fc d} = {call};"
+      for (d', k) in rest.zipIdx do emit ind s!"{← lname fc d'} = R{k + 1};"
+    | _, .extern =>
       emit ind s!"\{ const r = {call};"
       for (d, k) in ds.zipIdx do emit (ind ++ "  ") s!"{← lname fc d} = r[{k}];"
       emit ind "}"
@@ -263,8 +302,10 @@ where
     match xs with
     | [] => emit ind "return;"
     | [x] => emit ind s!"return {x};"
-    | _ => emit ind s!"return [{", ".intercalate xs}];"
-  | .halloc d n al => do emit ind s!"{← lname fc d} = halloc({← opnd fc n}, {al});"
+    | x :: rest =>
+      for (y, k) in rest.zipIdx do emit ind s!"R{k + 1} = {y};"
+      emit ind s!"return {x};"
+  | .halloc d n al => do emit ind s!"{← lname fc d} = halloc({← uopnd fc n}, {al});"
   | .hfree p => do emit ind s!"hfree({← opnd fc p});"
 
 partial def hasAlloca (is : List Inst) : Bool := is.any fun
@@ -398,6 +439,21 @@ def apiMethod (sig : ApiSig) : List String := Id.run do
     (if sig.ret == .unit then [] else ["return r;"])
   [s!"    {quote sig.name}({", ".intercalate ps}) \{"] ++ body.map ("      " ++ ·) ++ ["    },"]
 
+/-- The kind of a typed-API value for the script entry (`clvParseArg` in the runtime). -/
+def ApiTy.kind : ApiTy → String
+  | .bool => "bool"
+  | .int bits sg => (if sg then "i" else "u") ++ toString bits
+  | .bytesRef isMut => if isMut then "mbytes" else "bytes"
+  | .bytesOwn => "bytes"
+  | .unit => "unit"
+
+/-- The script entry's table of the typed API (`clvRunMain`). -/
+def scriptSigs (api : List ApiSig) : String :=
+  let one (sig : ApiSig) : String :=
+    let ps := sig.params.map fun (n, t) => s!"[{quote n}, {quote t.kind}]"
+    s!"  {quote sig.name}: [[{", ".intercalate ps}], {quote sig.ret.kind}],"
+  "\n".intercalate (["const clvSigs = {"] ++ api.map one ++ ["};"])
+
 /-! ## The module -/
 
 /-- What a host needs to place buffers and the stack: the data segments' addresses. -/
@@ -455,8 +511,15 @@ def emitJs (m : Module) (api : List ApiSig := []) : Except String String := do
     out := out.push s!"  const {n} = (...a) => \{"
     out := out.push s!"    const f = env[{quote i.name}];"
     out := out.push s!"    if (typeof f !== \"function\") throw new Error({quote s!"clever: extern {i.name} is not provided"});"
-    out := out.push "    return f(...a);"
+    -- the w32 ABI at the boundary: `uint32` arguments, results back to `int32`
+    out := out.push "    const r = f(...a.map((x) => x >>> 0));"
+    out := out.push "    return Array.isArray(r) ? r.map((x) => x | 0) : r | 0;"
     out := out.push "  };"
+  -- the results after the first of a multi-result function (see `.ret`)
+  let maxRes := m.funcs.foldl (fun n f => max n f.results.length) 0
+  if maxRes > 1 then
+    let rs := (List.range (maxRes - 1)).map fun k => s!"R{k + 1} = 0"
+    out := out.push s!"  let {", ".intercalate rs};"
   for f in m.funcs do
     let some jn := funcs.get? f.name | throw "JS backend: internal error"
     out := out.push ""
@@ -468,7 +531,17 @@ def emitJs (m : Module) (api : List ApiSig := []) : Except String String := do
     if let some e := f.export_ then
       if seen.contains e then throw s!"JS backend: duplicate export `{e}`"
       seen := e :: seen
-      exps := exps.push s!"    {quote e}: {funcs.getD f.name ""},"
+      let jn := funcs.getD f.name ""
+      -- the w32 ABI: `uint32` numbers in and out (inside, `int32`; see `binExpr`), several
+      -- results as an array
+      let ps := (List.range f.params.length).map fun k => s!"a{k}"
+      let call := s!"{jn}({", ".intercalate (ps.map (· ++ " | 0"))})"
+      let rs := (List.range (f.results.length - 1)).map fun k => s!"R{k + 1} >>> 0"
+      let body := match f.results.length with
+        | 0 => call
+        | 1 => s!"{call} >>> 0"
+        | _ => s!"[{call} >>> 0, {", ".intercalate rs}]"
+      exps := exps.push s!"    {quote e}: ({", ".intercalate ps}) => {body},"
   out := out.push "  const exports = {"
   out := out ++ exps
   out := out.push s!"    __heap_base: \{ value: {lay.heapBase} },"
@@ -480,6 +553,14 @@ def emitJs (m : Module) (api : List ApiSig := []) : Except String String := do
     if seen.contains sig.name then out := out ++ (apiMethod sig).toArray
   out := out.push "  };"
   out := out.push "  return { exports, memory, api };"
+  out := out.push "}"
+  -- the script entry: `node f.mjs FN ARGS...` prints what `clever run F FN ARGS...` prints
+  let api := api.filter fun sig => seen.contains sig.name
+  out := out.push ""
+  out := out.push (scriptSigs api)
+  out := out.push "if (typeof process === \"object\" && (import.meta.main ??"
+  out := out.push "    (import.meta.filename !== undefined && import.meta.filename === process.argv?.[1]))) {"
+  out := out.push "  process.exitCode = clvRunMain(instantiate, clvSigs, process.argv.slice(2));"
   out := out.push "}"
   pure ("\n".intercalate out.toList ++ "\n")
 
