@@ -70,7 +70,7 @@ python3 tools/run_sections.py --jobs "$section_jobs" --tier "$tier" --base "$bas
 inputs: *
 weight: 1000
 eval "set -- $DT_ARGS"
-python3 tools/difftest.py "$@"
+python3 tools/difftest.py --slowest 15 "$@"
 
 @@ consistency of generated test data
 inputs: tools/check_poseidon2_consts.py tools/gen_case_expects.py tools/gen_lean_keywords.lean tools/*_ref.py tools/expects/ examples/ tests/crypto/ lib/crypto/ ref/ tests/cases/
