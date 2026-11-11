@@ -1027,6 +1027,40 @@ def capModelOf? (n : String) : ElabM (Option String) := do
   | some (.data d) => pure (d.capModel.map (·.2))
   | _ => pure none
 
+/-- Post-states in laws (SPEC-v3 §4.6): in a law, a call `f(args)` of a function with `&mut`
+parameters stands for the record of its result and the final values of those parameters:
+`f(args).result` is the result and `f(args).after.q` the final value of the `&mut`
+parameter `q`. Elaborated locally as the block that copies each `&mut` argument into a
+fresh `var`, makes the call and yields the projection (the record itself is never built,
+so these two projections, applied to the call itself, are the forms there are). -/
+def postState? (p : Pos) (r : Syntax.Expr) (n : String) : ElabM (Option Syntax.Expr) := do
+  let (call, proj?) : Option (Syntax.Expr) × Option String := match r, n with
+    | .field _ c@(.call ..) "after", q => (some c, some q)
+    | c@(.call ..), "result" => (some c, none)
+    | _, _ => (none, none)
+  let some (.call cp f args) := call | return none
+  let some (.func d) ← findDecl? f | return none
+  let muts := d.params.zipIdx.filter fun (q, _) => q.mode == .refMut
+  if muts.isEmpty then return none
+  if args.any (fun (.mk _ nm _) => nm.isSome) then
+    throwAt cp s!"`{f}(..).{proj?.map (fun _ => "after") |>.getD "result"}`: write the arguments of `{f}` positionally"
+  if args.length != d.params.length then return none
+  let tmp (q : String) := s!"post${p.line}${p.col}${q}"
+  let vars := muts.filterMap fun (q, i) => args[i]?.map fun (.mk ap _ v) =>
+    Syntax.Stmt.varDecl ap (tmp q.name) none v
+  let args' := args.zipIdx.map fun (a, i) => match a with
+    | .mk ap nm v => match muts.find? (·.2 == i) with
+      | some (q, _) => Syntax.Arg.mk ap nm (.ident ap (tmp q.name))
+      | none => .mk ap nm v
+  let c' := Syntax.Expr.call cp f args'
+  match proj? with
+  | some q =>
+    unless muts.any (·.1.name == q) do
+      throwAt p s!"`{f}(..).after.{q}`: `{f}` has no `&mut` parameter `{q}`"
+    return some (.block p (vars ++ [.expr cp c', .expr p (.ident p (tmp q))]))
+  | none =>
+    return some (.block p (vars ++ [.valDecl cp (tmp "result") none c', .expr p (.ident p (tmp "result"))]))
+
 /-- Is `n` a world capability (`@world cap class`, SPEC-v3 §4.4)? -/
 def capWorld (n : String) : ElabM Bool := do
   match ← findDecl? n with
@@ -2236,6 +2270,9 @@ partial def elabExprCore (e : Syntax.Expr) (exp : Option Ty) : ElabM Expr := do
     if let .ident _ x := r then
       if (← lookupLocal? x).isNone && (← get).traits.any (·.consts.contains n) then
         if let some e ← elabTraitMethod? p r n [] exp then return e
+    -- SPEC-v3 §4.6: post-states in laws, `f(args).after.p` and `f(args).result`
+    if (← get).f.ctx == .law then
+      if let some e ← postState? p r n then return ← elabExpr e exp
     if let some e ← elabEnumMember? p r n none exp then return e
     if n == "len" then
       if let some e ← elabLen p r exp then return e
@@ -3787,6 +3824,8 @@ partial def elabCallArgOpen (fname : String) (prm : Param) (a : Syntax.Arg) : El
 
 partial def elabCallArg (fname : String) (prm : Param) (a : Syntax.Arg) : ElabM CallArg := do
   let v := a.value
+  -- a law is stated over models: a capability parameter takes its model (SPEC-v3 §4.6)
+  let prm ← if (← get).f.ctx == .law then pure { prm with ty := ← modelView prm.ty } else pure prm
   match prm.mode with
   | .own => pure (.val (← elabExpr v (some prm.ty)))
   | .ref =>

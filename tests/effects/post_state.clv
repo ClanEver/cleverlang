@@ -1,0 +1,53 @@
+// SPEC-v3 §4.6: post-states in laws. In a law, `f(args).after.q` is the final value of the
+// `&mut` parameter `q` of a call and `f(args).result` its result, and a capability parameter
+// takes its model; `clever prove` proves them in the Lean model.
+
+data Ledger(val bal: Array<U64, 2>)
+
+fun Ledger.get(&this, k: U64): U64 = if (k < 2) { this.bal[k] } else { 0 }
+fun Ledger.set(&mut this, k: U64, v: U64) {
+  if (k < 2) {
+    var b = this.bal
+    b[k] = v
+    this = Ledger(b)
+  }
+}
+
+cap class Storage models Ledger {
+  extern fun get(&this, k: U64): U64
+  extern fun set(&mut this, k: U64, v: U64)
+}
+
+// move `x` from account 0 to account 1 (wrapping there); false when 0 holds less
+fun move(s: &mut Storage, x: U64): Bool {
+  val a = s.get(0)
+  if (a < x) { return false }
+  s.set(0, a - x)
+  s.set(1, s.get(1) +% x)
+  true
+}
+
+// the post-state of the storage, its model `Ledger` given for the capability
+law moveNeverRaises(l: Ledger, x: U64): move(l, x).after.s.bal[0] <= l.bal[0]
+  proof by
+    intro l x
+    rcases l with ⟨⟨⟨bs⟩, hl⟩⟩
+    match bs, hl with
+    | [b0, b1], _ =>
+      delta move «Ledger$get» «Ledger$set»
+      by_cases h : b0 < x
+      · simp [h]
+      · simp [h]
+        simp [UInt64.le_iff_toBitVec_le, UInt64.lt_iff_toBitVec_lt] at *
+        bv_omega
+
+// the result: a refused move changes nothing
+law refusedChangesNothing(l: Ledger, x: U64):
+  move(l, x).result || move(l, x).after.s.bal[0] == l.bal[0]
+  proof by
+    intro l x
+    rcases l with ⟨⟨⟨bs⟩, hl⟩⟩
+    match bs, hl with
+    | [b0, b1], _ =>
+      delta move «Ledger$get» «Ledger$set»
+      by_cases h : b0 < x <;> simp [h]

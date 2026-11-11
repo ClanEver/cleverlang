@@ -1,0 +1,4 @@
+// SPEC-v3 §4.6: `f(args).after.q` names a `&mut` parameter `q` of `f`
+data Box(val v: U64)
+fun put(b: &mut Box, x: U64) { b = Box(x) }
+law putSets(b: Box, x: U64): put(b, x).after.box.v == x
