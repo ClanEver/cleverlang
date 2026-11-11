@@ -92,6 +92,8 @@ structure InlineState where
   hoisted : List Inst := []
   /-- The module's trap-site table, extended by every inlined copy (SPEC-v2 §8 F1). -/
   sites : Array Site := #[]
+  /-- `Options.inlineCap`: `inline fun`s costlier than this stay calls (`inlineAlways`). -/
+  alwaysMax : Option Nat := none
 
 /-- Give the trap sites of an inlined copy of `callee`'s body new sites, each recording the
 callee in its inlining chain. -/
@@ -137,7 +139,11 @@ partial def inlineAlways (m : Module) (depth : Nat) (xs : List Inst) :
     match i with
     | .call .direct ds name args =>
       if let some f := m.findFunc? name then
-        if f.inline_ && f.hw.isNone && depth > 0 then
+        let isVec (t : VTy) : Bool := t matches .vec ..
+        let capped := match (← get).alwaysMax with
+          | some cap => cost f.body > cap && !(f.paramTys.any isVec || f.results.any isVec)
+          | none => false
+        if f.inline_ && f.hw.isNone && depth > 0 && !capped then
           let st : InlineState ← get
           let base := st.next
           let newLocals := f.locals.map fun l => { l with id := base + l.id }
@@ -938,6 +944,10 @@ structure Options where
   /-- The seed of the deterministic task scheduler (SPEC-v3 §10.3, `--seed S`); not an
   optimizer option, but carried with the build options to `Lower`. -/
   seed : Nat := 0
+  /-- Keep an `inline fun` whose body costs more than this as a call (the JS target,
+  SPEC-v3 §11.2: its 32-bit limb code is four times larger, and V8 compiles huge functions
+  with gigabytes of memory). `none`: inline every one (SPEC-v1 §4.7). -/
+  inlineCap : Option Nat := none
 
 /-- The phase names `--opt-off` accepts (SPEC-v2 §7.2). -/
 def phases : List String := ["inline", "fold", "facts", "linear", "promote", "expand", "sched"]
@@ -966,7 +976,7 @@ def optimizeFunc (m : Module) (wasm : Bool) (opts : Options) (sites : Array Site
   -- `inline fun`s and `requires` wrappers first, so that everything below sees their bodies
   -- (always: `--opt-off inline` turns off only the heuristic inliner below)
   let (body, st) := (inlineAlways m 64 f.body).run
-    { locals := f.locals, next := f.nextLocalId, sites }
+    { locals := f.locals, next := f.nextLocalId, sites, alwaysMax := opts.inlineCap }
   let f := { f with body := st.hoisted ++ body, locals := st.locals }
   let (body, st) := if opts.on "inline" then (inlineBody m 2 f.body).run
       { locals := f.locals, next := f.nextLocalId, budget := 4000, sites := st.sites }

@@ -4,14 +4,14 @@
 # (tests/fuzz/regressions/*.clv not listed in its OPEN file) through the interpreter
 # (`clever run`), the C path (`clever c` + clang + generated driver), the wasm path
 # (`clever wasm`, the LLVM route, + Node), the reference wasm emitter
-# (`clever wasm --direct` + Node) and the Lean
-# model (`clever lean --calls` + `lake env lean`),
+# (`clever wasm --direct` + Node), the JS printer (`clever js` + Node, SPEC-v3 §11.2) and the
+# Lean model (`clever lean --calls` + `lake env lean`),
 # compared with the .expect / .err files, the Poseidon2 reference vectors and the Rust
 # oracle. Prints a table; exits nonzero on any mismatch.
 #
 #   tests/run.sh                      # everything
 #   tests/run.sh goldilocks u128      # only programs whose name contains these
-#   tests/run.sh --targets interp     # one target (interp,c,wasm,wasm-direct,lean)
+#   tests/run.sh --targets interp     # one target (interp,c,wasm,wasm-direct,js,lean)
 #   tests/run.sh -v                   # list every failing call
 #   tests/run.sh --no-opt             # c / wasm / wasm-direct without the Flow optimizer
 #   tests/run.sh --interp-max-perms 10 --oracle-perms 1,3,100,100000
@@ -144,6 +144,9 @@ tests/kernel/run.sh | grep -E '^(ok|FAIL|KERNEL)'
 
 echo "== pinned performance expectations: static trap sites, check counts (SPEC-v2 §7.5)"
 python3 tools/perf_expect.py --kinds static,count
+
+echo "== JS target: typed API, w32 legalization in the interpreter, clever wgsl (SPEC-v3 §11)"
+tests/js/run.sh
 
 echo "== differential run"
 exec python3 tools/difftest.py "$@"

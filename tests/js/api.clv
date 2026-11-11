@@ -1,0 +1,46 @@
+// The typed API of the JS target (SPEC-v3 §11.2): `number` up to 32 bits, `bigint` for
+// 64 and 128 bits, `Uint8Array` for bytes. tests/js/api_test.mjs calls every export through
+// `instantiate(..).api` and checks it against BigInt arithmetic written in the test.
+
+export fun add8(a: U8, b: U8): U8 = a +% b
+
+export fun neg32(a: I32): I32 = 0i32 -% a
+
+export fun mul64(a: U64, b: U64): U64 = a *% b
+
+export fun sub64(a: I64, b: I64): I64 = a -% b
+
+export fun mul128(a: U128, b: U128): U128 = a *% b
+
+export fun div128(a: U128, b: U128): U128 = a / b
+
+export fun shr128(a: U128, n: U32): U128 = a >> n.toU128()
+
+export fun isOdd(a: U64): Bool = (a & 1u64) == 1u64
+
+export fun not(a: Bool): Bool = !a
+
+// a checked add: overflow is the trap `overflow`, thrown as a CleverTrap
+export fun addChecked(a: U32, b: U32): U32 = a + b
+
+export fun sumBytes(b: &Bytes): U64 {
+  var t = 0u64
+  for (i in 0u64 until b.len) { t = t + b[i].toU64() }
+  t
+}
+
+export fun reverse(b: &mut Bytes) {
+  val n = b.len
+  for (i in 0u64 until n / 2u64) {
+    val x = b[i]
+    b[i] = b[n - 1u64 - i]
+    b[n - 1u64 - i] = x
+  }
+}
+
+// an owned Bytes in and out: append `n` bytes 1, 2, .., n
+export fun extend(x: Bytes, n: U32): Bytes {
+  var y = x
+  for (i in 0u32 until n) { y.push((i + 1u32).truncU8()) }
+  y
+}

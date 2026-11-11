@@ -13,9 +13,9 @@ it fails on reads of undefined locals, operands wider than the instruction width
 do not fit their destination, out-of-frame memory accesses and non-0/1 booleans in memory.
 
 1. **Legalize**: hand-built Flow functions for every op × width, compared on edge and random
-   inputs between the original module and its wasm / wgsl legalization.
+   inputs between the original module and its wasm / w32 legalization.
 2. **Lower**: hand-built Core programs run through Lower (+ `validate none`), compared with
-   expected `clever run`-style output; every program is also run legalized for wasm (and wgsl
+   expected `clever run`-style output; every program is also run legalized for wasm (and w32
    where it has no memory) and must give the same output.
 -/
 
@@ -277,13 +277,15 @@ def runFlow (m : Module) (fn : String) (args : List Nat) :
 def flatVal (t : Option Target) (w : W) (n : Nat) : List Nat :=
   match t, w with
   | some .wasm, .w128 => [n % 2 ^ 64, n >>> 64]
-  | some .wgsl, .w64 => [n % 2 ^ 32, n >>> 32]
+  | some .w32, .w64 => [n % 2 ^ 32, n >>> 32]
+  | some .w32, .w128 => [n % 2 ^ 32, (n >>> 32) % 2 ^ 32, (n >>> 64) % 2 ^ 32, n >>> 96]
   | _, _ => [n]
 
 def flatCount (t : Option Target) (ty : VTy) : Nat :=
   match t, ty with
   | some .wasm, .bv .w128 => 2
-  | some .wgsl, .bv .w64 => 2
+  | some .w32, .bv .w64 => 2
+  | some .w32, .bv .w128 => 4
   | _, _ => 1
 
 def unflat (t : Option Target) (tys : List VTy) (vs : List Nat) : Except String (List Nat) :=
@@ -395,7 +397,7 @@ def argsFor (op : BinOp) (w : W) (seed : Nat) : List (List Nat) :=
     | _ => ys
   (pairsOf xs ys).map fun (a, b) => [a, b]
 
-def targetsFor (w : W) : List Target := if w == .w128 then [.wasm] else [.wasm, .wgsl]
+def targetsFor (_w : W) : List Target := [.wasm, .w32]
 
 def legalizeTests : Except String (List String) := do
   let mut log : Array String := #[]
@@ -431,7 +433,7 @@ def legalizeTests : Except String (List String) := do
   -- zext / trunc between every pair of widths
   for f in allW do
     for t' in allW do
-      for tg in (if f == .w128 || t' == .w128 then [Target.wasm] else [.wasm, .wgsl]) do
+      for tg in [Target.wasm, .w32] do
         let args := (values f.bits 8 16).map ([·])
         if f.bits ≤ t'.bits then
           let m : Module := { funcs := [mkFunc "f" [.bv f] [.bv t'] [tmp 1 (.bv t')]
@@ -476,24 +478,21 @@ def legalizeTests : Except String (List String) := do
       .ite (.local 6) [.ret [.local 2]] [.ret [.local 4]] ]
   total := total + (← diffOn .wasm { funcs := [g, f] } "f"
     ((values 128 21 20).zip (values 8 3 20) |>.map fun (a, b) => [a, b]))
-  -- the same at 64 bits for wgsl
+  -- the same at 64 bits for w32
   let g64 := mkFunc "g" [.bv .w64, .bv .w8] [.bv .w64] [tmp 2 (.bv .w64), tmp 3 (.bv .w64)]
     [ .zext 2 .w8 .w64 (.local 1), .bin 3 .add .w64 (.local 0) (.local 2), .ret [.local 3] ]
   let f64 := mkFunc "f" [.bv .w64, .bv .w8] [.bv .w64] [tmp 2 (.bv .w64), tmp 3 (.bv .w64)]
     [ .call .direct [2] "g" [.local 0, .local 1], .bin 3 .mulhiU .w64 (.local 2) (.local 0),
       .ret [.local 3] ]
-  for t in [Target.wasm, .wgsl] do
+  for t in [Target.wasm, .w32] do
     total := total + (← diffOn t { funcs := [g64, f64] } "f"
       ((values 64 9 20).zip (values 8 4 20) |>.map fun (a, b) => [a, b]))
   log := log.push s!"legalize: {total} differential runs agree"
-  -- wgsl rejections
+  -- w32 (SPEC-v3 §11.1) accepts memory and 128-bit values (four limbs)
   let mPtr : Module := { funcs := [mkFunc "f" [] [] [tmp 0 .ptr] [.alloca 0 8 8, .ret []]] }
-  match Legalize.legalize .wgsl mPtr with
-  | .ok _ => throw "wgsl accepted a pointer"
-  | .error e => log := log.push s!"wgsl rejects memory: {e}"
-  match Legalize.legalize .wgsl (binFunc .add .w128) with
-  | .ok _ => throw "wgsl accepted 128-bit values"
-  | .error e => log := log.push s!"wgsl rejects i128: {e}"
+  match Legalize.legalize .w32 mPtr with
+  | .ok _ => log := log.push "w32 accepts memory"
+  | .error e => throw s!"w32 rejected memory: {e}"
   match Legalize.legalize .c (binFunc .mulhiU .w128) with
   | .ok _ => throw "c accepted mulhiU at 128"
   | .error e => log := log.push s!"c rejects mulhiU 128: {e}"
@@ -609,7 +608,7 @@ def runCore (core : Core.Program) (m : Module) (fname : String) (args : List Val
   pure r
 
 /-- Lower `core`, validate, run each call on the unlegalized module and on its wasm (and, if it
-legalizes, wgsl) versions; all must print `expected`. -/
+legalizes, w32) versions; all must print `expected`. -/
 def checkProgram (name : String) (core : Core.Program)
     (calls : List (String × List Value × String)) : Except String (Nat × Bool) := do
   let m ← Flow.Lower.lowerProgram core
@@ -617,11 +616,11 @@ def checkProgram (name : String) (core : Core.Program)
   let mi ← Legalize.legalize .interp m
   let mc ← Legalize.legalize .c m
   let mw ← Legalize.legalize .wasm m
-  let mg? := (Legalize.legalize .wgsl m).toOption
+  let mg? := (Legalize.legalize .w32 m).toOption
   let mut n := 0
   for (fname, args, expected) in calls do
     for (tn, mm) in [("flow", m), ("interp", mi), ("c", mc), ("wasm", mw)] ++
-        (mg?.map (fun g => [("wgsl", g)])).getD [] do
+        (mg?.map (fun g => [("w32", g)])).getD [] do
       let got ← match runCore core mm fname args with
         | .ok s => pure s
         | .error e => throw s!"{name}/{tn}: {fname} {args.map Value.render}: error: {e}"
@@ -924,8 +923,8 @@ def lowerTests : Except String (List String) := do
        ("acc", [u64 5, u .w128 (2 ^ 40 + 7)],
          s!"{(List.range 5).foldl (fun s i => (s * (2 ^ 40 + 7) + i) % 2 ^ 128) 0}")])]
   for (name, core, calls) in progs do
-    let (n, wgsl) ← checkProgram name core calls
-    log := log.push s!"{name}: {n} runs ok{if wgsl then " (incl. wgsl)" else ""}"
+    let (n, w32) ← checkProgram name core calls
+    log := log.push s!"{name}: {n} runs ok{if w32 then " (incl. w32)" else ""}"
   -- structure: imports, exports, data segments, sret
   let m ← Flow.Lower.lowerProgram progExt
   Legalize.validate none m

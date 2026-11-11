@@ -18,6 +18,7 @@ import Clever.Backend.C
 import Clever.Backend.Wasm
 import Clever.Backend.LeanModel
 import Clever.Backend.WGSL
+import Clever.Backend.Js
 import Clever.Backend.Metal
 import Clever.Core.Kernel
 import Clever.Kernel.Script
@@ -317,6 +318,11 @@ def buildFlow (core : Core.Program) (t : Target) (optimize : Bool := true)
     Except String Built := do
   let core := { core with concSeed := opts.seed }
   let enabled := optimize && t != .interp
+  -- `w32` (the JS printer's target, SPEC-v3 §11.1) is optimized without the steps that
+  -- grow code (loop expansion, the wasm inlining): its 32-bit limb code is already large,
+  -- and V8 compiles huge functions slowly and with gigabytes of memory
+  let wasmLike := t == .wasm || t == .w32
+  let opts := if t == .w32 then { opts with inlineCap := some 60, off := "inline" :: opts.off } else opts
   let (m, notes) ← Flow.Lower.lowerProgramWith core
     (enabled && (t == .c || t == .wasm) && opts.on "expand") (t == .wasm) enabled (if enabled then proven else [])
   let (m, elisions, linear) ← if enabled then Flow.Optimize.optimizeFull m (t == .wasm) opts
@@ -325,7 +331,7 @@ def buildFlow (core : Core.Program) (t : Target) (optimize : Bool := true)
   let (m, sched) ← if enabled && t == .c && opts.sched then Flow.Sched.run m
     else pure (m, [])
   let m ← Flow.Legalize.legalize t m optimize
-  let m ← if enabled && t == .wasm then Flow.Optimize.cleanup m else pure m
+  let m ← if enabled && wasmLike then Flow.Optimize.cleanup m else pure m
   pure { module := m, notes, elisions, linear, sched }
 
 def toFlow (core : Core.Program) (t : Target) (optimize : Bool := true)
@@ -419,9 +425,17 @@ def compileMSL (src : String) (optimize : Bool := true)
   let (_, ks) ← buildMetal core optimize proven
   pure ("\n".intercalate (ks.map (·.2)))
 
-def compileWGSL (src : String) (optimize : Bool := true) : Except String String := do
+/-- `clever js` (SPEC-v3 §11.2): Core → Flow optimized as on the wasm path, legalized for
+`w32` (32-bit limbs), printed as an ES module (`Backend.Js.emitJs`). -/
+def compileJs (src : String) (optimize : Bool := true)
+    (proven : List (String × Nat × String) := []) (opts : Flow.Optimize.Options := {}) :
+    Except String String := do
   let core ← frontend src
-  Backend.WGSL.emitWGSL (← toFlow core .wgsl optimize)
+  Backend.Js.emitJs (← toFlow core .w32 optimize proven opts) (Backend.Js.apiSigs core)
+
+/-- `clever wgsl` is dormant (SPEC-v3 §5.8): WGSL is not built in v3. -/
+def compileWGSL (_src : String) (_optimize : Bool := true) : Except String String :=
+  .error "WGSL is not built in v3 (SPEC-v3 §5.8)"
 
 def compileLean (src : String) (moduleName : String) : Except String String := do
   let core ← frontend src

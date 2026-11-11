@@ -7,7 +7,7 @@ import Std.Data.HashMap
 # Clever.Flow.IR — Flow, the structured low-level IR
 
 Produced by `Lower.lowerProgram` (from Core), rewritten by `Legalize.legalize` (per target),
-consumed by `Interp` (reference semantics) and the C / wasm / WGSL backends.
+consumed by `Interp` (reference semantics) and the C / wasm / JS backends.
 
 ## Values
 Flow values are **bitvectors** `bv w` with `w ∈ {1, 8, 16, 32, 64, 128}` or **pointers**
@@ -127,8 +127,14 @@ byte count; the two ranges of a `copyBytes` never overlap.
   Loads/stores of width 1/8/16 stay narrow in memory and use the relaxed forms with a `bv 32`
   value (wasm `i32.load8_u`, `i32.store8`, etc.). `Inst.bin/not/zext/trunc` at widths 1/8/16
   do not appear (Legalize rewrites them at 32 bits with masking).
-* `wgsl` — only `bv 32` and `bv 1` (`bool`); 64/128-bit split into 32-bit limbs; no `ptr`
-  params except to kernel buffers (later).
+* `w32` — the 32-bit-limb target of the JS printer (SPEC-v3 §11.1; WGSL later, §5.8):
+  only `bv 32` and `ptr` (a 32-bit address) values. It is the wasm legalization followed by
+  a second limb split: `bv 1/8/16` widened to `bv 32` as for wasm, `bv 128` first split into
+  `bv 64` pairs, then every `bv 64` into `(lo, hi) : bv 32` pairs (so a `bv 128` is four
+  32-bit limbs, lowest first); `mulhiU 32` expanded through 16-bit halves; conditions and
+  comparison results are `bv 32`; `par` becomes a plain call of its body over the whole
+  range; the byte counts of `copyBytes`/`fillBytes` and the size of `halloc` are `bv 32`
+  (a size of 2^32 or more is clamped to `2^32 - 1`, which always exceeds the heap limit).
 * `interp` — everything; `legalize .interp` is the identity.
 -/
 
@@ -345,18 +351,18 @@ structure DataSeg where
 
 /-- Compilation targets for `Legalize`. -/
 inductive Target where
-  | c | wasm | wgsl | interp
+  | c | wasm | w32 | interp
   deriving Repr, BEq, Inhabited, DecidableEq
 
 namespace Target
 
 def toString : Target → String
-  | .c => "c" | .wasm => "wasm" | .wgsl => "wgsl" | .interp => "interp"
+  | .c => "c" | .wasm => "wasm" | .w32 => "w32" | .interp => "interp"
 
 instance : ToString Target := ⟨Target.toString⟩
 
 def ofString? : String → Option Target
-  | "c" => some .c | "wasm" => some .wasm | "wgsl" => some .wgsl | "interp" => some .interp
+  | "c" => some .c | "wasm" => some .wasm | "w32" => some .w32 | "interp" => some .interp
   | _ => none
 
 /-- Value types a legalized module for this target may use (see module doc). -/
@@ -366,13 +372,13 @@ def supports : Target → VTy → Bool
   | .wasm, .bv w => w == .w32 || w == .w64
   | .wasm, .ptr => true
   | .wasm, .vec .. => false
-  | .wgsl, .bv w => w == .w32 || w == .w1
-  | .wgsl, .ptr => false
-  | .wgsl, .vec .. => false
+  | .w32, .bv w => w == .w32
+  | .w32, .ptr => true
+  | .w32, .vec .. => false
 
 /-- Size of a pointer in bytes on the target (interp uses 8). -/
 def ptrBytes : Target → Nat
-  | .wasm => 4 | .wgsl => 4 | .c => 8 | .interp => 8
+  | .wasm => 4 | .w32 => 4 | .c => 8 | .interp => 8
 
 end Target
 

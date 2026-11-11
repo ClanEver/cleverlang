@@ -50,7 +50,7 @@ inductive VTy where
   | bv (w : W)
   | ptr
   /-- `n` lanes of `lane` bits each (v1 §7); every lane `< 2^lane.bits`. Lane 0 is the
-  lowest-addressed lane in memory. Not allowed for `Target.wasm` or `Target.wgsl`. -/
+  lowest-addressed lane in memory. Not allowed for `Target.wasm` or `Target.w32`. -/
   | vec (lane : W) (n : Nat)
   deriving Repr, BEq, Inhabited, DecidableEq, Hashable
 

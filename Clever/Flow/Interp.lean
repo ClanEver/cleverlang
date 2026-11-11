@@ -487,6 +487,11 @@ private def expectBv (e : CEnv) (what : String) : VTy → CM W
 private def expectTy (e : CEnv) (what : String) (want got : VTy) : CM Unit := do
   unless want == got do cerr e s!"{what}: expected {want}, got {got}"
 
+/-- A byte count or heap size: `bv 64`, or `bv 32` in a module legalized for `w32`
+(SPEC-v3 §11.1). -/
+private def expectCount (e : CEnv) (what : String) (got : VTy) : CM Unit := do
+  unless got == .bv .w64 || got == .bv .w32 do cerr e s!"{what}: expected bv 64, got {got}"
+
 private def caddr (e : CEnv) (a : Addr) : CM CAddr := do
   let (b, bt) ← cop e a.base
   expectTy e "address base" .ptr bt
@@ -629,13 +634,14 @@ private partial def cinst (e : CEnv) (labels : List String) : Inst → CM CInst
     pure (.call #[] i #[cc, .imm RV.zero, cn])
   | .copyBytes d s n => do
     let (cn, tn) ← cop e n
-    expectTy e "copyBytes count" (.bv .w64) tn
+    expectCount e "copyBytes count" tn
     pure (.copyBytes (← caddr e d) (← caddr e s) cn)
   | .fillBytes d b n => do
     let (cb, tb) ← cop e b
-    expectTy e "fillBytes byte" (.bv .w8) tb
+    -- exact form `bv 8`; legalized for wasm or w32 the byte is widened to `bv 32`
+    unless tb == .bv .w8 || tb == .bv .w32 do cerr e s!"fillBytes byte: expected bv 8, got {tb}"
     let (cn, tn) ← cop e n
-    expectTy e "fillBytes count" (.bv .w64) tn
+    expectCount e "fillBytes count" tn
     pure (.fillBytes (← caddr e d) cb cn)
   | .call kind dsts callee args => do
     let (pts, rts, mk) ← match kind with
@@ -663,7 +669,7 @@ private partial def cinst (e : CEnv) (labels : List String) : Inst → CM CInst
   | .trap r _ => pure (.trap r)
   | .halloc dst size align => do
     let (cs, ts) ← cop e size
-    expectTy e "halloc size" (.bv .w64) ts
+    expectCount e "halloc size" ts
     unless align ≥ 1 && align ≤ 16 do cerr e s!"halloc alignment {align} (must be 1..16)"
     expectTy e "halloc result" .ptr (← defLocal e dst)
     pure (.halloc dst cs)
@@ -1480,7 +1486,7 @@ where
 /-- Map logical (Lower-convention) arguments onto the actual Flow parameter types of a
 possibly legalized function: a `bv w` value goes into one wider-or-equal `bv v` parameter
 (widened booleans / small ints), or is split into `w / v` narrower `bv v` limbs, low first
-(wasm `i128 → (lo, hi)`, wgsl 32-bit limbs). -/
+(wasm `i128 → (lo, hi)`, w32 32-bit limbs). -/
 partial def adaptArgs (fn : String) : List Val → List VTy → Except String (List Val)
   | [], [] => pure []
   | .ptr a :: ls, .ptr :: ts => do pure (.ptr a :: (← adaptArgs fn ls ts))

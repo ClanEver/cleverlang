@@ -17,7 +17,12 @@ def required : List Name := [
   `mulhiSum_correct, `pairShl_correct, `pairShr_correct, `pairCmp_correct,
   `limb_add, `limb_sub, `limb_mul, `limb_and, `limb_or, `limb_shl, `limb_lshr, `limb_mulhi,
   `limb_eq, `limb_ne, `limb_ult, `limb_ule, `bool_and, `bool_or, `bool_zext,
-  `wide_add, `wide_sub, `wide_mul, `wide_shl, `wide_lshr, `wide_cmp]
+  `wide_add, `wide_sub, `wide_mul, `wide_shl, `wide_lshr, `wide_cmp,
+  -- the w32 limb width (SPEC-v3 §11.1, the JS target)
+  `pairAdd32_correct, `pairSub32_correct, `pairMul32_correct, `mulhiShort32_correct,
+  `mulhiSum32_correct, `pairShl32_correct, `pairShr32_correct, `pairCmp32_correct,
+  `pairBitwise32_correct, `limb32_add, `limb32_sub, `limb32_mul, `limb32_shl, `limb32_lshr,
+  `limb32_mulhi, `limb32_ult, `limb32_eq]
 
 def allowed : List Name := [``propext, ``Classical.choice, ``Quot.sound]
 

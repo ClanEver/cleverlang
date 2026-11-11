@@ -34,10 +34,16 @@ identities, bit extensionality for the shifts); none uses `bv_decide`, and
 `proofs/check.sh` audits that they depend only on `propext`, `Classical.choice`,
 `Quot.sound`.
 
+Section "The `w32` limb width" repeats the pair lemmas for the JS target's second pass
+(SPEC-v3 §11.1: limb `bv 32`, the same `LegalizeLimb` definitions): `pairAdd32_correct`,
+`pairSub32_correct`, `pairMul32_correct`, `mulhiShort32_correct`, `mulhiSum32_correct`,
+`pairShl32_correct`, `pairShr32_correct`, `pairCmp32_correct`, `pairBitwise32_correct`,
+and the agreement of `bvOps32` with `Interp.binNat` at `w32`.
+
 **Not proved here** (see `PROOF_STATUS.md`): that the instruction sequence emitted through
 `Legalize.limbOps` evaluates, in the interpreter, to what `bvOps` computes (temps are
 single-assignment and `ite2L` writes both slots on both arms, but that is argued, not
-proved); the wgsl widths (limb 32); rotates, division, the 4-limb high product,
+proved); rotates, division, the 4-limb high product (`mulhiU 64` on w32),
 narrow rotates, width conversions, loads/stores and calls.
 -/
 
@@ -613,5 +619,407 @@ theorem pairBitwise_correct (a b : BitVec 64 × BitVec 64) :
     by_cases h : i < 64 <;> simp [h] <;>
     simp [BitVec.getLsbD_of_ge _ i (show 64 ≤ i by omega)]
 end Narrow
+
+/-! ## The `w32` limb width (SPEC-v3 §11.1, stream `js`)
+
+The JS target's legalization runs the same `LegalizeLimb` definitions a second time with
+32-bit limbs (`Legalize.w32Cfg`: a `bv 64` becomes a `(lo, hi) : bv 32` pair, comparison
+results are `bv 32`). `bvOps32` is that configuration as bitvector functions, and each
+rewrite is proved equal to the 64-bit operation it replaces, as above for 64-bit limbs. -/
+
+section W32
+open Clever.Flow (W BinOp)
+open Clever.Flow.Interp (binNat)
+
+/-- The limb operations of `w32Cfg` (limb `bv 32`, booleans `bv 32`) as bitvector functions. -/
+def bvOps32 : LimbOps Id (BitVec 32) (BitVec 32) where
+  bits := 32
+  const n := BitVec.ofNat 32 n
+  same a b := a == b
+  add a b := a + b
+  sub a b := a - b
+  mul a b := a * b
+  and a b := a &&& b
+  or a b := a ||| b
+  shl a n := a <<< n.toNat
+  lshr a n := a >>> n.toNat
+  eq a b := ofB (a == b)
+  ne a b := ofB (a != b)
+  ult a b := ofB (a.ult b)
+  ule a b := ofB (a.ule b)
+  band a b := a &&& b
+  bor a b := a ||| b
+  ofBool c := c
+  ite2 c t e := if c != 0#32 then t else e
+
+/-- The pair `(lo, hi)` as the 64-bit value `hi·2^32 + lo`. -/
+def join32 (p : BitVec 32 × BitVec 32) : BitVec 64 :=
+  (p.2.setWidth 64 <<< 32) ||| p.1.setWidth 64
+
+theorem join32_toNat (p : BitVec 32 × BitVec 32) :
+    (join32 p).toNat = p.2.toNat * 4294967296 + p.1.toNat := by
+  have h1 := p.1.isLt
+  have h2 := p.2.isLt
+  unfold join32
+  rw [BitVec.toNat_or, BitVec.toNat_shiftLeft, BitVec.toNat_setWidth, BitVec.toNat_setWidth,
+    Nat.mod_eq_of_lt (a := p.2.toNat) (by omega), Nat.mod_eq_of_lt (a := p.1.toNat) (by omega),
+    Nat.shiftLeft_eq, Nat.mod_eq_of_lt (by simp only [Nat.reducePow]; omega),
+    ← Nat.shiftLeft_eq, Nat.shiftLeft_add_eq_or_of_lt h1, Nat.shiftLeft_eq]
+
+theorem ofB_toNat32 (c : Bool) : (ofB c).toNat = if c then 1 else 0 := by
+  cases c <;> rfl
+
+theorem pairAdd32_correct (a b : BitVec 32 × BitVec 32) :
+    join32 (Limb.pairAdd bvOps32 a b) = join32 a + join32 b := by
+  apply BitVec.eq_of_toNat_eq
+  rw [BitVec.toNat_add, join32_toNat, join32_toNat, join32_toNat]
+  have h1 := a.1.isLt
+  have h2 := a.2.isLt
+  have h3 := b.1.isLt
+  have h4 := b.2.isLt
+  simp only [Limb.pairAdd, bvOps32, bind, pure, BitVec.ult, BitVec.toNat_add, ofB_toNat32]
+  split <;> simp only [decide_eq_true_eq, Nat.reducePow] at * <;> omega
+
+theorem pairSub32_correct (a b : BitVec 32 × BitVec 32) :
+    join32 (Limb.pairSub bvOps32 a b) = join32 a - join32 b := by
+  apply BitVec.eq_of_toNat_eq
+  rw [BitVec.toNat_sub, join32_toNat, join32_toNat, join32_toNat]
+  have h1 := a.1.isLt
+  have h2 := a.2.isLt
+  have h3 := b.1.isLt
+  have h4 := b.2.isLt
+  simp only [Limb.pairSub, bvOps32, bind, pure, BitVec.ult, BitVec.toNat_sub, ofB_toNat32]
+  split <;> simp only [decide_eq_true_eq, Nat.reducePow] at * <;> omega
+
+/-! ### High limb of a 32-bit limb product (16-bit halves) -/
+
+theorem and_mask16 (x : Nat) : x &&& 65535 = x % 65536 :=
+  Nat.and_two_pow_sub_one_eq_mod x 16
+
+theorem shr16 (x : Nat) : x >>> 16 = x / 65536 := Nat.shiftRight_eq_div_pow x 16
+
+theorem expand16 (ah al bh bl : Nat) :
+    (ah * 65536 + al) * (bh * 65536 + bl)
+      = (ah * bh) * 4294967296 + (ah * bl + al * bh) * 65536 + al * bl := by
+  grind
+
+theorem split16 (x : Nat) : x / 65536 * 65536 + x % 65536 = x := by omega
+
+theorem mulhiShort32_nat (al ah bl bh ll lh hl hh : Nat)
+    (h1 : al < 65536) (h2 : ah < 65536) (h3 : bl < 65536) (h4 : bh < 65536)
+    (ell : ll = al * bl) (elh : lh = al * bh) (ehl : hl = ah * bl) (ehh : hh = ah * bh) :
+    ((hh % 4294967296 +
+        ((hl % 4294967296 + (ll % 4294967296) / 65536) % 4294967296) / 65536) % 4294967296 +
+      ((lh % 4294967296 +
+          ((hl % 4294967296 + (ll % 4294967296) / 65536) % 4294967296) % 65536) % 4294967296) / 65536)
+        % 4294967296
+      = (ah * 65536 + al) * (bh * 65536 + bl) / 4294967296 % 4294967296 := by
+  have b1 : al * bl ≤ 65535 * 65535 := Nat.mul_le_mul (by omega) (by omega)
+  have b2 : al * bh ≤ 65535 * 65535 := Nat.mul_le_mul (by omega) (by omega)
+  have b3 : ah * bl ≤ 65535 * 65535 := Nat.mul_le_mul (by omega) (by omega)
+  have b4 : ah * bh ≤ 65535 * 65535 := Nat.mul_le_mul (by omega) (by omega)
+  rw [expand16, ← ell, ← elh, ← ehl, ← ehh]
+  rw [← ell] at b1; rw [← elh] at b2; rw [← ehl] at b3; rw [← ehh] at b4
+  omega
+
+theorem mulhiSum32_nat (al ah bl bh ll lh hl hh : Nat)
+    (h1 : al < 65536) (h2 : ah < 65536) (h3 : bl < 65536) (h4 : bh < 65536)
+    (ell : ll = al * bl) (elh : lh = al * bh) (ehl : hl = ah * bl) (ehh : hh = ah * bh) :
+    (((hh % 4294967296 + lh % 4294967296 / 65536) % 4294967296 +
+          hl % 4294967296 / 65536) % 4294967296 +
+        ((ll % 4294967296 / 65536 + lh % 4294967296 % 65536)
+              % 4294967296 + hl % 4294967296 % 65536)
+            % 4294967296 / 65536) % 4294967296
+      = (ah * 65536 + al) * (bh * 65536 + bl) / 4294967296 % 4294967296 := by
+  have b1 : al * bl ≤ 65535 * 65535 := Nat.mul_le_mul (by omega) (by omega)
+  have b2 : al * bh ≤ 65535 * 65535 := Nat.mul_le_mul (by omega) (by omega)
+  have b3 : ah * bl ≤ 65535 * 65535 := Nat.mul_le_mul (by omega) (by omega)
+  have b4 : ah * bh ≤ 65535 * 65535 := Nat.mul_le_mul (by omega) (by omega)
+  rw [expand16, ← ell, ← elh, ← ehl, ← ehh]
+  rw [← ell] at b1; rw [← elh] at b2; rw [← ehl] at b3; rw [← ehh] at b4
+  omega
+
+/-- The high limb of the 64-bit product of two 32-bit limbs: what `mulhiU 32` computes. -/
+def mulhiSpec32 (a b : BitVec 32) : BitVec 32 :=
+  BitVec.ofNat 32 (a.toNat * b.toNat / 4294967296)
+
+theorem mulhiShort32_correct (a b : BitVec 32) :
+    Limb.mulhiShort bvOps32 a b = mulhiSpec32 a b := by
+  apply BitVec.eq_of_toNat_eq
+  have ha : a.toNat % 65536 < 65536 := Nat.mod_lt _ (by decide)
+  have hb : b.toNat % 65536 < 65536 := Nat.mod_lt _ (by decide)
+  have ha' : a.toNat / 65536 < 65536 := by have := a.isLt; omega
+  have hb' : b.toNat / 65536 < 65536 := by have := b.isLt; omega
+  by_cases hab : a = b
+  · subst hab
+    simp only [Limb.mulhiShort, mulhiSpec32, bvOps32, bind, pure, beq_self_eq_true, ite_true,
+      BitVec.toNat_add, BitVec.toNat_mul, BitVec.toNat_and, BitVec.toNat_ushiftRight,
+      BitVec.toNat_ofNat, Nat.reducePow, Nat.reduceMod, Nat.reduceDiv, Nat.reduceSub,
+      and_mask16, shr16]
+    have h := mulhiShort32_nat _ _ _ _ _ _ _ _ ha ha' ha ha' rfl rfl (Nat.mul_comm _ _) rfl
+    rw [split16] at h
+    exact h
+  · simp only [Limb.mulhiShort, mulhiSpec32, bvOps32, bind, pure, hab, beq_iff_eq, ite_false,
+      BitVec.toNat_add, BitVec.toNat_mul, BitVec.toNat_and, BitVec.toNat_ushiftRight,
+      BitVec.toNat_ofNat, Nat.reducePow, Nat.reduceMod, Nat.reduceDiv, Nat.reduceSub,
+      and_mask16, shr16]
+    have h := mulhiShort32_nat _ _ _ _ _ _ _ _ ha ha' hb hb' rfl rfl rfl rfl
+    rw [split16, split16] at h
+    exact h
+
+theorem mulhiSum32_correct (a b : BitVec 32) : Limb.mulhiSum bvOps32 a b = mulhiSpec32 a b := by
+  apply BitVec.eq_of_toNat_eq
+  have ha : a.toNat % 65536 < 65536 := Nat.mod_lt _ (by decide)
+  have hb : b.toNat % 65536 < 65536 := Nat.mod_lt _ (by decide)
+  have ha' : a.toNat / 65536 < 65536 := by have := a.isLt; omega
+  have hb' : b.toNat / 65536 < 65536 := by have := b.isLt; omega
+  simp only [Limb.mulhiSum, mulhiSpec32, bvOps32, bind,
+    BitVec.toNat_add, BitVec.toNat_mul, BitVec.toNat_and, BitVec.toNat_ushiftRight,
+    BitVec.toNat_ofNat, Nat.reducePow, Nat.reduceMod, Nat.reduceDiv, Nat.reduceSub,
+    and_mask16, shr16]
+  have h := mulhiSum32_nat _ _ _ _ _ _ _ _ ha ha' hb hb' rfl rfl rfl rfl
+  rw [split16, split16] at h
+  exact h
+
+/-! ### Multiplication -/
+
+theorem expand32' (a1 a0 b1 b0 : Nat) :
+    (a1 * 4294967296 + a0) * (b1 * 4294967296 + b0)
+      = (a1 * b1) * 18446744073709551616 + (a1 * b0 + a0 * b1) * 4294967296 + a0 * b0 := by
+  grind
+
+/-- `mul` on 32-bit-limb pairs, for any `mulhi` that computes the high limb of a limb
+product (`Limb.mulhiShort` or `Limb.mulhiSum` at 16-bit halves). -/
+theorem pairMul32_correct (mh : BitVec 32 → BitVec 32 → Id (BitVec 32))
+    (hmh : ∀ x y, mh x y = mulhiSpec32 x y) (a b : BitVec 32 × BitVec 32) :
+    join32 (Limb.pairMul bvOps32 mh a b) = join32 a * join32 b := by
+  apply BitVec.eq_of_toNat_eq
+  rw [BitVec.toNat_mul, join32_toNat, join32_toNat, join32_toNat]
+  have h1 := a.1.isLt
+  have h3 := b.1.isLt
+  have b0 : a.1.toNat * b.1.toNat ≤ 4294967295 * 4294967295 :=
+    Nat.mul_le_mul (by omega) (by omega)
+  simp only [Limb.pairMul, bvOps32, bind, pure, hmh, mulhiSpec32, BitVec.toNat_add,
+    BitVec.toNat_mul, BitVec.toNat_ofNat, Nat.reducePow]
+  rw [expand32']
+  generalize a.1.toNat * b.1.toNat = p00 at *
+  generalize a.1.toNat * b.2.toNat = p01 at *
+  generalize a.2.toNat * b.1.toNat = p10 at *
+  generalize a.2.toNat * b.2.toNat = p11 at *
+  omega
+
+/-! ### Comparisons -/
+
+/-- The comparison `op` on 64-bit values. -/
+def cmpSpec64 (op : Cmp) (x y : BitVec 64) : Bool :=
+  match op with
+  | .eq => x == y
+  | .ne => x != y
+  | .ult => x.ult y
+  | .ule => x.ule y
+  | .ugt => y.ult x
+  | .uge => y.ule x
+
+theorem join32_eq_iff (a b : BitVec 32 × BitVec 32) :
+    join32 a = join32 b ↔ a.1 = b.1 ∧ a.2 = b.2 := by
+  have h1 := a.1.isLt
+  have h3 := b.1.isLt
+  rw [← BitVec.toNat_inj, join32_toNat, join32_toNat, ← BitVec.toNat_inj, ← BitVec.toNat_inj]
+  omega
+
+theorem pairLess32_correct (orEq : Bool) (a b : BitVec 32 × BitVec 32) :
+    Limb.pairLess bvOps32 orEq a b
+      = ofB (if orEq then (join32 a).ule (join32 b) else (join32 a).ult (join32 b)) := by
+  have h1 := a.1.isLt
+  have h3 := b.1.isLt
+  cases orEq <;>
+    simp only [Limb.pairLess, bvOps32, bind, ofB_and, ofB_or, ite_true, ite_false,
+      Bool.false_eq_true] <;>
+    congr 1 <;> rw [Bool.eq_iff_iff] <;>
+    simp only [Bool.or_eq_true, Bool.and_eq_true, beq_iff_eq, BitVec.ult, BitVec.ule,
+      decide_eq_true_eq, join32_toNat, ← BitVec.toNat_inj] <;>
+    omega
+
+theorem pairCmp32_correct (op : Cmp) (a b : BitVec 32 × BitVec 32) :
+    Limb.pairCmp bvOps32 op a b = ofB (cmpSpec64 op (join32 a) (join32 b)) := by
+  cases op
+  · simp only [Limb.pairCmp, bvOps32, bind, ofB_and, cmpSpec64]
+    congr 1; rw [Bool.eq_iff_iff]
+    simp only [Bool.and_eq_true, beq_iff_eq, join32_eq_iff]
+  · simp only [Limb.pairCmp, bvOps32, bind, ofB_or, cmpSpec64]
+    congr 1; rw [Bool.eq_iff_iff]
+    simp only [Bool.or_eq_true, bne_iff_ne, ne_eq, join32_eq_iff]
+    by_cases h : a.1 = b.1 <;> simp [h]
+  all_goals simp only [Limb.pairCmp, pairLess32_correct, cmpSpec64, ite_true, ite_false,
+    Bool.false_eq_true]
+
+/-! ### Shifts -/
+
+set_option linter.unusedSimpArgs false
+
+theorem lsb_ge32 (x : BitVec 32) (i : Nat) (h : 32 ≤ i) : x.getLsbD i = false :=
+  BitVec.getLsbD_of_ge x i h
+theorem lsb_congr32 (x : BitVec 32) (i j : Nat) (h : i = j) : x.getLsbD i = x.getLsbD j := by
+  rw [h]
+
+theorem shl32_small (lo hi : BitVec 32) (k : Nat) (h0 : k ≠ 0) (hk : k < 32) :
+    join32 (lo <<< k, hi <<< k ||| lo >>> (32 - k)) = join32 (lo, hi) <<< k := by
+  apply BitVec.eq_of_getLsbD_eq
+  intro i hi'
+  simp only [join32, BitVec.getLsbD_or, BitVec.getLsbD_shiftLeft, BitVec.getLsbD_setWidth,
+    BitVec.getLsbD_ushiftRight, BitVec.getLsbD_zero, Bool.and_false, Bool.false_and,
+    Bool.or_false, Bool.false_or]
+  by_cases c1 : i < 32 <;> by_cases c2 : i < k <;> by_cases c3 : i - k < 32 <;>
+    simp (disch := omega) only [dec_true, dec_false, lsb_ge32, Bool.and_false, Bool.false_and,
+      Bool.or_false, Bool.false_or, Bool.true_and, Bool.and_true, Bool.not_true,
+      Bool.not_false] <;>
+    first
+    | done
+    | (apply lsb_congr32; omega)
+
+theorem shl32_big (lo hi : BitVec 32) (k : Nat) (h0 : 32 ≤ k) (hk : k < 64) :
+    join32 (0#32, lo <<< (k - 32)) = join32 (lo, hi) <<< k := by
+  apply BitVec.eq_of_getLsbD_eq
+  intro i hi'
+  simp only [join32, BitVec.getLsbD_or, BitVec.getLsbD_shiftLeft, BitVec.getLsbD_setWidth,
+    BitVec.getLsbD_ushiftRight, BitVec.getLsbD_zero, Bool.and_false, Bool.false_and,
+    Bool.or_false, Bool.false_or]
+  by_cases c1 : i < 32 <;> by_cases c2 : i < k <;> by_cases c3 : i - k < 32 <;>
+    simp (disch := omega) only [dec_true, dec_false, lsb_ge32, Bool.and_false, Bool.false_and,
+      Bool.or_false, Bool.false_or, Bool.true_and, Bool.and_true, Bool.not_true,
+      Bool.not_false] <;>
+    first
+    | done
+    | (apply lsb_congr32; omega)
+
+theorem shr32_small (lo hi : BitVec 32) (k : Nat) (_h0 : k ≠ 0) (hk : k < 32) :
+    join32 (lo >>> k ||| hi <<< (32 - k), hi >>> k) = join32 (lo, hi) >>> k := by
+  apply BitVec.eq_of_getLsbD_eq
+  intro i hi'
+  simp only [join32, BitVec.getLsbD_or, BitVec.getLsbD_shiftLeft, BitVec.getLsbD_setWidth,
+    BitVec.getLsbD_ushiftRight, BitVec.getLsbD_zero, Bool.and_false, Bool.false_and,
+    Bool.or_false, Bool.false_or]
+  by_cases c1 : i < 32 <;> by_cases c2 : k + i < 32 <;> by_cases c3 : k + i < 64 <;>
+    simp (disch := omega) only [dec_true, dec_false, lsb_ge32, Bool.and_false, Bool.false_and,
+      Bool.or_false, Bool.false_or, Bool.true_and, Bool.and_true, Bool.not_true,
+      Bool.not_false] <;>
+    first
+    | done
+    | (apply lsb_congr32; omega)
+
+theorem shr32_big (lo hi : BitVec 32) (k : Nat) (h0 : 32 ≤ k) (hk : k < 64) :
+    join32 (hi >>> (k - 32), 0#32) = join32 (lo, hi) >>> k := by
+  apply BitVec.eq_of_getLsbD_eq
+  intro i hi'
+  simp only [join32, BitVec.getLsbD_or, BitVec.getLsbD_shiftLeft, BitVec.getLsbD_setWidth,
+    BitVec.getLsbD_ushiftRight, BitVec.getLsbD_zero, Bool.and_false, Bool.false_and,
+    Bool.or_false, Bool.false_or]
+  by_cases c1 : i < 32 <;> by_cases c2 : k + i < 32 <;> by_cases c3 : k + i < 64 <;>
+    simp (disch := omega) only [dec_true, dec_false, lsb_ge32, Bool.and_false, Bool.false_and,
+      Bool.or_false, Bool.false_or, Bool.true_and, Bool.and_true, Bool.not_true,
+      Bool.not_false] <;>
+    first
+    | done
+    | (apply lsb_congr32; omega)
+
+theorem sub32 (n : BitVec 32) (h : n.toNat ≤ 32) : (32#32 - n).toNat = 32 - n.toNat := by
+  rw [BitVec.toNat_sub]; simp only [BitVec.toNat_ofNat, Nat.reducePow, Nat.reduceMod]; omega
+
+theorem sub32' (n : BitVec 32) (h : 32 ≤ n.toNat) : (n - 32#32).toNat = n.toNat - 32 := by
+  have := n.isLt
+  rw [BitVec.toNat_sub]; simp only [BitVec.toNat_ofNat, Nat.reducePow, Nat.reduceMod]; omega
+
+/-- `shl` on 32-bit-limb pairs, for an amount below 64 (read from the low limb). -/
+theorem pairShl32_correct (a : BitVec 32 × BitVec 32) (n : BitVec 32) (hn : n.toNat < 64) :
+    join32 (Limb.pairShift bvOps32 true a n) = join32 a <<< n.toNat := by
+  by_cases hz : n = 0#32
+  · subst hz
+    simp [Limb.pairShift, bvOps32, bind, pure, ofB]
+  have hz' : n.toNat ≠ 0 := fun h => hz (BitVec.eq_of_toNat_eq h)
+  simp only [Limb.pairShift, bvOps32, bind, pure, ofB]
+  by_cases hs : n.toNat < 32
+  · simp [hz, hs, BitVec.ult, sub32 n (by omega)]
+    exact shl32_small a.1 a.2 n.toNat hz' hs
+  · simp [hz, hs, BitVec.ult, sub32' n (by omega)]
+    exact shl32_big a.1 a.2 n.toNat (by omega) hn
+
+/-- `lshr` on 32-bit-limb pairs, for an amount below 64. -/
+theorem pairShr32_correct (a : BitVec 32 × BitVec 32) (n : BitVec 32) (hn : n.toNat < 64) :
+    join32 (Limb.pairShift bvOps32 false a n) = join32 a >>> n.toNat := by
+  by_cases hz : n = 0#32
+  · subst hz
+    simp [Limb.pairShift, bvOps32, bind, pure, ofB]
+  have hz' : n.toNat ≠ 0 := fun h => hz (BitVec.eq_of_toNat_eq h)
+  simp only [Limb.pairShift, bvOps32, bind, pure, ofB]
+  by_cases hs : n.toNat < 32
+  · simp [hz, hs, BitVec.ult, sub32 n (by omega)]
+    exact shr32_small a.1 a.2 n.toNat hz' hs
+  · simp [hz, hs, BitVec.ult, sub32' n (by omega)]
+    exact shr32_big a.1 a.2 n.toNat (by omega) hn
+
+theorem pairBitwise32_correct (a b : BitVec 32 × BitVec 32) :
+    join32 (a.1 &&& b.1, a.2 &&& b.2) = join32 a &&& join32 b ∧
+    join32 (a.1 ||| b.1, a.2 ||| b.2) = join32 a ||| join32 b ∧
+    join32 (a.1 ^^^ b.1, a.2 ^^^ b.2) = join32 a ^^^ join32 b := by
+  refine ⟨?_, ?_, ?_⟩ <;> ext i hi <;>
+    simp only [join32, BitVec.getElem_and, BitVec.getElem_or, BitVec.getElem_xor,
+      BitVec.getElem_shiftLeft, BitVec.getElem_setWidth] <;>
+    by_cases h : i < 32 <;> simp [h] <;>
+    simp [BitVec.getLsbD_of_ge _ i (show 32 ≤ i by omega)]
+
+/-! ### Agreement with the interpreter at 32-bit limbs -/
+
+theorem m32 : W.w32.modulus = 4294967296 := by decide
+
+theorem limb32_add (a b : BitVec 32) :
+    (bvOps32.add a b : BitVec 32).toNat = binNat .add .w32 a.toNat b.toNat := by
+  simp [bvOps32, binNat, m32]
+
+theorem limb32_sub (a b : BitVec 32) :
+    (bvOps32.sub a b : BitVec 32).toNat = binNat .sub .w32 a.toNat b.toNat := by
+  have := a.isLt; have := b.isLt
+  simp only [bvOps32, binNat, m32, BitVec.toNat_sub, Nat.reducePow]
+  omega
+
+theorem limb32_mul (a b : BitVec 32) :
+    (bvOps32.mul a b : BitVec 32).toNat = binNat .mul .w32 a.toNat b.toNat := by
+  simp [bvOps32, binNat, m32]
+
+theorem limb32_shl (a n : BitVec 32) :
+    (bvOps32.shl a n : BitVec 32).toNat = binNat .shl .w32 a.toNat n.toNat := by
+  simp only [bvOps32, binNat, m32, BitVec.toNat_shiftLeft]
+  split
+  · exact shl_ge _ _ 32 (by assumption)
+  · rfl
+
+theorem limb32_lshr (a n : BitVec 32) :
+    (bvOps32.lshr a n : BitVec 32).toNat = binNat .lshr .w32 a.toNat n.toNat := by
+  simp only [bvOps32, binNat, BitVec.toNat_ushiftRight]
+  split
+  · exact shr_ge _ _ 32 a.isLt (by assumption)
+  · rfl
+
+theorem limb32_mulhi (a b : BitVec 32) :
+    (mulhiSpec32 a b).toNat = binNat .mulhiU .w32 a.toNat b.toNat := by
+  simp [mulhiSpec32, binNat, m32]
+
+theorem limb32_ult (a b : BitVec 32) :
+    (bvOps32.ult a b : BitVec 32).toNat = binNat .ult .w32 a.toNat b.toNat := by
+  simp only [bvOps32, binNat, ofB_toNat, BitVec.ult]
+
+theorem limb32_eq (a b : BitVec 32) :
+    (bvOps32.eq a b : BitVec 32).toNat = binNat .eq .w32 a.toNat b.toNat := by
+  simp only [bvOps32, binNat, ofB_toNat]; congr 1; rw [Bool.eq_iff_iff]; simp [BitVec.toNat_inj]
+
+theorem m64' : W.w64.modulus = 18446744073709551616 := by decide
+
+theorem wide64_add (x y : BitVec 64) : (x + y).toNat = binNat .add .w64 x.toNat y.toNat := by
+  simp [binNat, m64']
+
+theorem wide64_mul (x y : BitVec 64) : (x * y).toNat = binNat .mul .w64 x.toNat y.toNat := by
+  simp [binNat, m64']
+
+end W32
+
 
 end Clever.Flow.Legalize.Proofs

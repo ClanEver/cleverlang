@@ -6,8 +6,9 @@ import Clever
 ```
 clever check F                 parse + elaborate + ownership check; prints `ok`
 clever run F fn args...        run `fn` in the reference interpreter (args: see Driver)
-clever run F fn args... --target c|wasm [--no-opt]
+clever run F fn args... --target c|wasm|js [--no-opt]
                                interpret the Flow that target's backend prints instead
+                               (`js`: the module legalized for `w32`, SPEC-v3 §11.1)
 clever c F [-o out.c]          emit C (stdout if no -o)
 clever c F --count-checks      the counting build (SPEC-v2 §7.3): a 64-bit counter before every
                                guard and at every function entry, written at exit to
@@ -24,12 +25,13 @@ clever lean F [-o Model.lean] [--calls CALLS]
                                emit the Lean model (namespace = output file stem, or Model);
                                with --calls, append an `#eval` per line `fn args...` of CALLS
                                that prints `>>> fn args...` and the call's `clever run` output
-clever wgsl F [-o out.wgsl]    emit WGSL
+clever js F [-o out.mjs]       emit an ES module (SPEC-v3 §11.2)
+clever wgsl F                  fails: WGSL is not built in v3 (SPEC-v3 §5.8)
 clever ast F | core F | flow F [--target T]   debug dumps (Repr)
 clever expand F                the program's source: for a file of a package (SPEC-v3 §8.1), the
                                entry file and every other file of its build after a marker line
 ```
-`c`, `wasm`, `wasm-c`, `wgsl` and `flow` run `Flow.Optimize` unless `--no-opt` is given;
+`c`, `wasm`, `wasm-c`, `js` and `flow` run `Flow.Optimize` unless `--no-opt` is given;
 `--no-opt` restores the unoptimized lowering. `--opt-off P1,P2,...` turns off optimizer phases
 (`inline`, `fold`, `facts`, `linear`, `promote`, `expand`, `sched`; SPEC-v2 §7.2): it can keep
 checks a phase would have removed, never drop one. `run` (the reference interpreter) and `lean` never
@@ -44,7 +46,7 @@ open Clever
 def usage : String :=
 "usage:
   clever check F
-  clever run F fn args... [--target c|wasm [--no-opt]]
+  clever run F fn args... [--target c|wasm|js [--no-opt]]
   clever c F [-o out.c] [--no-opt] [--opt-off P1,P2,...] [--count-checks]
   clever wasm F -o out.wasm [--no-opt] [--opt-off P1,P2,...] [--direct | --via-c]
   clever wasm-c F [-o out.c] [--no-opt]
@@ -52,8 +54,8 @@ def usage : String :=
   clever c F --exe -o prog [--link host.c ...]    a native executable of main(io: Io)
   clever run F main [--clock T] [--seed S]       main(io: Io) on this process's input
   clever lean F [-o Model.lean] [--calls CALLS]
-  clever wgsl F [-o out.wgsl] [--no-opt]
-  clever ast F | clever core F | clever flow F [--target c|wasm|wgsl|interp] [--no-opt]
+  clever js F [-o out.mjs] [--no-opt] [--opt-off P1,P2,...]
+  clever ast F | clever core F | clever flow F [--target c|wasm|w32|interp] [--no-opt]
   clever expand F"
 
 /-- Options given anywhere on the command line. -/
@@ -222,7 +224,7 @@ def cmdRun (file fnName : String) (args : List String) (target : Option String)
   withSource file fun src => do
     let t ← match target with
       | none => pure Flow.Target.interp
-      | some s => match Flow.Target.ofString? s with
+      | some s => match Flow.Target.ofString? (if s == "js" then "w32" else s) with
         | some t => pure t
         | none => IO.eprintln s!"clever run: unknown target {s}"; return 2
     let proven ← match ← provenOf file src manifest with
@@ -379,6 +381,8 @@ def mainCompiler (argv : List String) : IO UInt32 := do
   | ["wasm-c", file] => emitProven file out useProofs fun src proven =>
       Driver.compileWasmC src optimize proven opts host
   | ["lean", file] => cmdLean file out calls
+  | ["js", file] => emitProven file out useProofs fun src proven =>
+      Driver.compileJs src optimize proven opts
   | ["wgsl", file] => emitWith file out (Driver.compileWGSL · optimize)
   | ["expand", file] => emitWith file out fun src => pure src
   | ["ast", file] => emitWith file out fun src => do
@@ -386,7 +390,7 @@ def mainCompiler (argv : List String) : IO UInt32 := do
   | ["core", file] => emitWith file out fun src => do
       return s!"{repr (← Driver.frontend src)}\n"
   | ["flow", file] =>
-    let t := (target.bind Flow.Target.ofString?).getD .interp
+    let t := (target.bind fun s => Flow.Target.ofString? (if s == "js" then "w32" else s)).getD .interp
     emitWith file out fun src => do
       return s!"{repr (← Driver.toFlow (← Driver.frontend src) t optimize)}\n"
   | _ =>

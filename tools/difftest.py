@@ -15,6 +15,9 @@ the open regressions listed in tests/fuzz/regressions/OPEN, whose bug is not fix
                 (tools/wasm_run.mjs), the same exports;
       - wasm-direct: `clever wasm --direct` (the reference emitter) + Node, the same
                 harness and ABI as wasm;
+      - js:     `clever js` (SPEC-v3 §11.2, the module legalized for w32) + Node, the same
+                harness (tools/wasm_run.mjs with the w32 ABI); traps must give the
+                interpreter's reason exactly;
     both wasm modules are first checked with `wasm-validate` (WABT) restricted to MVP plus
     multi-value, when it is installed;
       - lean:   `clever lean --calls` + `lake env lean`: the Lean model must check (laws
@@ -60,7 +63,11 @@ ORACLE = os.path.expanduser("~/.cache/quantus-m5/oracle-target/release/quantus-o
 MVP_MULTIVALUE = ["--disable-bulk-memory", "--disable-sign-extension", "--disable-mutable-globals",
                   "--disable-saturating-float-to-int", "--disable-reference-types",
                   "--disable-simd", "--disable-tail-call"]
-TARGETS = ["interp", "c", "wasm", "wasm-direct", "lean"]
+TARGETS = ["interp", "c", "wasm", "wasm-direct", "js", "lean"]
+# Not run by default: the interpreter on the Flow `clever js` prints (legalized for w32,
+# SPEC-v3 §11.2 interp row), so the 32-bit limb rewrites are tested in the reference
+# semantics, trap reasons included (tests/js/run.sh).
+EXTRA_TARGETS = ["interp-w32"]
 
 
 # ---------------------------------------------------------------- helpers
@@ -164,10 +171,10 @@ class Runner:
         os.makedirs(self.out, exist_ok=True)
 
     # -- interp
-    def interp(self, src, calls, cell):
+    def interp(self, src, calls, cell, extra=()):
         def one(c):
             fn, args, want = c
-            code, so, se = sh([self.o.clever, "run", src, fn] + args, timeout=self.o.timeout)
+            code, so, se = sh([self.o.clever, "run", src, fn] + args + list(extra), timeout=self.o.timeout)
             got = so.rstrip("\n")
             good = got == want and (code == 3) == want.startswith("trap:") and code in (0, 3)
             detail = f"{fn} {' '.join(args)}: want {short(want, 120)!r}, got {short(got, 120)!r}"
@@ -283,6 +290,35 @@ class Runner:
 
     def wasm_direct(self, name, src, sigs, calls, cell):
         return self.wasm(name, src, sigs, calls, cell, direct=True)
+
+    # -- JS (SPEC-v3 §11.2): the ES module `clever js` prints, run by Node
+    def js(self, name, src, sigs, calls, cell):
+        jfile = os.path.join(self.out, name + ".mjs")
+        code, so, se = sh([self.o.clever, "js", src, *self.flags, "-o", jfile])
+        if code != 0:
+            return cell.err(f"clever js: {short(se or so)}")
+        if not calls:
+            code, so, se = sh([self.o.node, "--check", jfile])
+            if code != 0:
+                cell.err(f"invalid JS: {short(se)}")
+            return
+        spec = {"js": jfile, "sigs": {n: s.json() for n, s in sigs.items()},
+                "calls": [[fn, sigs[fn].native_args(a)] for fn, a, _ in calls]}
+        sfile = os.path.join(self.out, name + "_js.json")
+        json.dump(spec, open(sfile, "w"))
+        # recursion (SPEC-v3 §3.7) runs 10^4 deep: a 60 MB thread stack where the hard limit
+        # allows it (V8's own limit stays below it), else Node's default
+        code, so, se = sh(["bash", "-c", 'if ulimit -s 60000 2>/dev/null; then exec "$0" --stack-size=50000 "$@"; '
+                           'else exec "$0" "$@"; fi', self.o.node, os.path.join(TOOLS, "wasm_run.mjs"), sfile],
+                          timeout=self.o.timeout * max(1, len(calls) // 10))
+        if code != 0 and not so:
+            return cell.err(f"node: {short(se)}")
+        lines = so.splitlines()
+        for i, (fn, args, want) in enumerate(calls):
+            got = sigs[fn].native_got(lines[i]) if i < len(lines) else f"<missing> {short(se, 200)}"
+            # the trap reason is compared too: the JS target throws the interpreter's text
+            w = "TRAP " + want[len("trap: "):] if want.startswith("trap:") else native_expect(want)
+            cell.add(got == w, f"{fn} {' '.join(args)}: want {short(w, 120)!r}, got {short(got, 120)!r}")
 
     # -- Lean model
     def lean(self, name, src, calls, cell, fragment=frozenset()):
@@ -467,13 +503,14 @@ def main(argv):
     clvsig.CLEVER = o.clever
     targets = [t for t in o.targets.split(",") if t]
     for t in targets:
-        if t not in TARGETS:
+        if t not in TARGETS + EXTRA_TARGETS:
             ap.error(f"unknown target {t}")
+    cols_all = TARGETS + [t for t in EXTRA_TARGETS if t in targets]
     if not os.path.exists(o.clever):
         print(f"clever binary not found: {o.clever} (run `lake build` first)")
         return 2
     missing = [t for t, tool in (("c", o.cc), ("wasm", o.node), ("wasm-direct", o.node),
-                                 ("lean", o.lake))
+                                 ("js", o.node), ("lean", o.lake))
                if t in targets and not shutil.which(tool)]
     if missing:
         print(f"missing tools for targets {missing}")
@@ -492,14 +529,14 @@ def main(argv):
         name = os.path.splitext(os.path.basename(src))[0]
         stem = expect_stem(src)
         rel = os.path.relpath(src, ROOT)
-        cells = {k: Cell() for k in ["check"] + TARGETS}
+        cells = {k: Cell() for k in ["check"] + cols_all}
         code, so, se = sh([o.clever, "check", rel])
         if os.path.exists(stem + ".err"):
             want = open(stem + ".err").read().strip()
             good = code == 1 and want in se
             cells["check"].add(good, f"want exit 1 and stderr containing {want!r}; "
                                       f"got exit {code}, stderr {short(se or so, 200)!r}")
-            for t in TARGETS:
+            for t in cols_all:
                 cells[t].skip()
             rows.append((rel, "err", cells))
             continue
@@ -525,12 +562,12 @@ def main(argv):
         exported = {n for n, s in sigs.items() if s.kind == "export"}
         extra = poseidon_calls(name, o, exported) if name in POSEIDON_PROGRAMS else []
         if code != 0:
-            for t in TARGETS:
+            for t in cols_all:
                 cells[t].err("check failed") if t in targets else cells[t].skip()
             rows.append((rel, "run", cells))
             for label, *_ in extra:
-                ec = {k: Cell() for k in ["check"] + TARGETS}
-                for t in TARGETS:
+                ec = {k: Cell() for k in ["check"] + cols_all}
+                for t in cols_all:
                     ec[t].err("check failed") if t in targets else ec[t].skip()
                 rows.append((label, "run", ec))
             continue
@@ -538,7 +575,9 @@ def main(argv):
             r.interp(rel, calls, cells["interp"])
         else:
             cells["interp"].skip()
-        for t, fn in (("c", r.c), ("wasm", r.wasm), ("wasm-direct", r.wasm_direct)):
+        if "interp-w32" in targets:
+            r.interp(rel, calls, cells["interp-w32"], ["--target", "js"])
+        for t, fn in (("c", r.c), ("wasm", r.wasm), ("wasm-direct", r.wasm_direct), ("js", r.js)):
             if t in targets:
                 fn(name, rel, sigs, native, cells[t])
             else:
@@ -550,11 +589,11 @@ def main(argv):
             cells["lean"].skip()
         rows.append((rel, "run", cells))
         for label, ecalls, esmall, problem in extra:
-            ec = {k: Cell() for k in ["check"] + TARGETS}
+            ec = {k: Cell() for k in ["check"] + cols_all}
             ec["check"].skip()
             if problem is not None:
                 kind, why = problem
-                for t in TARGETS:
+                for t in cols_all:
                     ec[t].err(why) if kind == "ERR" and t in targets else ec[t].skip(why)
                 notes.append(f"[{label}] {'ERR' if kind == 'ERR' else 'skipped'}: {why}")
                 rows.append((label, "run", ec))
@@ -563,7 +602,9 @@ def main(argv):
                 r.interp(rel, esmall, ec["interp"])
             else:
                 ec["interp"].skip()
-            for t, fn in (("c", r.c), ("wasm", r.wasm), ("wasm-direct", r.wasm_direct)):
+            if "interp-w32" in targets:
+                r.interp(rel, esmall, ec["interp-w32"], ["--target", "js"])
+            for t, fn in (("c", r.c), ("wasm", r.wasm), ("wasm-direct", r.wasm_direct), ("js", r.js)):
                 if t in targets:
                     fn(name + "_extra", rel, sigs, ecalls, ec[t])
                 else:
@@ -580,7 +621,7 @@ def main(argv):
 
     # ---- table
     w = max([len(l) for l, _, _ in rows] + [8])
-    cols = ["check"] + TARGETS
+    cols = ["check"] + cols_all
     print(f"{'program':<{w}}  " + "  ".join(f"{c:<12}" for c in cols))
     print("-" * (w + 2 + 14 * len(cols)))
     nfail = 0

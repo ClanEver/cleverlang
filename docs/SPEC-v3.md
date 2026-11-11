@@ -3365,6 +3365,46 @@ Files: `Clever/Flow/LegalizeLimb.lean` (extended), `Clever/Backend/Js.lean`, `ru
 | J3 | unsafe U1–U3 (U1 after poly P2) |
 | J4 | assembly validation feasibility |
 
+### 11.7 Status (stream `js`)
+
+**J1 built.** `Target.wgsl` is renamed `Target.w32` (`clever flow --target w32`). The w32
+legalization is two passes of the existing rewrite (`Clever/Flow/Legalize.lean`): the wasm
+pass (`bv 1/8/16` widened, `bv 128` split into `bv 64` pairs, `mulhiU 64` kept), then
+`w32Cfg`, which splits every `bv 64` into `(lo, hi) : bv 32` with the same `LegalizeLimb`
+definitions at limb width 32. So a `bv 128` is four 32-bit limbs and the wasm
+`__clever_udivmod128` helper is itself split; `mulhiU 64` is the high pair of a 4-limb
+product, `mulhiU 32` uses 16-bit halves, signed ops and `sext` at 64 bits are desugared
+first. In the second pass a `par` becomes a call of its body over the whole range (JS runs
+`par for` sequentially), and the counts of `copyBytes`/`fillBytes` and the size of
+`halloc` are their low limb (`halloc`: `2^32 - 1` when the high limb is not zero, which
+exceeds every heap limit the target accepts; a heap limit of 4 GiB or more is refused).
+The interpreter accepts `bv 32` counts and sizes. `clever run --target js` interprets the
+w32 module. Lemmas in `LegalizeProofs.lean`, section "The `w32` limb width": add, sub,
+mul (for both high-product expansions at 16-bit halves), the six comparisons, shifts and
+bitwise ops on 32-bit-limb pairs, and the agreement of the 32-bit limb operations with
+`Interp.binNat` (`proofs/legalize_audit.lean` requires them). Not proved, as for the
+64-bit limbs: rotates, division, the 4-limb high product, and that the emitted
+instructions compute what the lemma's operations compute. `clever wgsl` fails with
+`WGSL is not built in v3 (SPEC-v3 §5.8)`.
+
+**J2 built.** `clever js F.clv -o f.mjs` (`Clever/Backend/Js.lean`, runtime
+`runtime/clever_rt.mjs` printed into the module). The module exports `CleverTrap` and
+`instantiate(imports)`, which returns `{ exports, memory, api }`: `exports` in the w32 ABI
+(one number per 32-bit limb, several results as an array; this is what
+`tools/wasm_run.mjs --js` drives, like a wasm instance), `api` the typed API of §11.2 for
+exports whose parameters and result are `Bool`, integers, `&Bytes`, `&mut Bytes`, owned
+`Bytes` or `Unit` (other exports are raw only). The layout is `[16 bytes unused][data
+segments][stack, Limits.stack bytes][__heap_base: host buffers][heap from the end of memory
+at the first allocation]`, as on wasm32; the heap is size-class free lists with the
+§2.4 accounting. The JS pipeline is optimized like wasm but without loop expansion, the
+heuristic inliner, and `inline fun`s whose Flow body costs more than 60 instructions
+(`Optimize.Options.inlineCap`): with 32-bit limbs that code is four times larger, and
+V8 needed over 6 GB to compile the expanded ed25519 module. difftest's `js` target runs
+every program (traps compared with the interpreter's reason, exactly), and the optional
+`interp-w32` target runs the interpreter on the w32 module (`tests/js/run.sh` runs it on
+the programs with limbs, narrow and signed widths, the heap and `par for`). Node runs with
+a 60 MB thread stack where the hard limit allows it, for 10^4-deep recursion.
+
 ---
 
 ## 12. quantus: acceptance stream
@@ -3734,6 +3774,11 @@ in the commit.
   `Buf<Pair<K, V>>` (no generic records, no heap or record `Buf` elements yet); scalar keys
   and values only; `Set.add`/`remove` return whether the set changed; the Lean model of a
   map is its bytes, so the `Clever.Map` model of §2.9 and its lemmas are not built.
+- 2026-11-11 (`js`): §11.1, §11.7: `w32` is the wasm legalization followed by a second
+  limb split, so `bv 128` is four limbs through `bv 64` pairs; `par` is a sequential call
+  and byte counts and heap sizes are `bv 32` on w32; the JS module's ABI and typed API
+  (`instantiate(..).exports` / `.api`) written down; the JS pipeline keeps calls (no loop
+  expansion, no heuristic inlining, `inline fun`s above 60 Flow instructions stay calls).
 ---
 
 ## Appendix A. Decisions

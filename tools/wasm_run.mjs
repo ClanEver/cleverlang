@@ -26,10 +26,19 @@
 //
 // With "bench": true, the single call is timed instead: prints `R <value>` then
 // `TIME <milliseconds>` (best of "reps" runs, default 5, after one warm-up run).
+//
+// SPEC = { "js": "out/x.mjs", ... } runs an ES module emitted by `clever js` (SPEC-v3
+// §11.2) instead, through its `instantiate`, with the w32 ABI: every value is a JS number
+// per 32-bit limb (a U64 is `lo, hi`, a U128 four limbs, lowest first; a slice length is a
+// U64), several results an array. A `CleverTrap` prints `TRAP <reason>` (the interpreter's
+// reason text, compared exactly); only a CleverTrap is a trap.
 import { readFileSync } from "node:fs";
+import { pathToFileURL } from "node:url";
 
 const spec = JSON.parse(readFileSync(process.argv[2], "utf8"));
-const bytes = readFileSync(spec.wasm);
+const JS = spec.js !== undefined;
+const jsModule = JS ? await import(pathToFileURL(spec.js).href) : null;
+const bytes = JS ? null : readFileSync(spec.wasm);
 
 const M64 = (1n << 64n) - 1n;
 
@@ -68,9 +77,17 @@ function scalarValue(name, s) {
   return n;
 }
 
+// A U64 or U128 as 32-bit limbs (the JS ABI), lowest first.
+function limbs(v, n) {
+  const out = [];
+  for (let k = 0; k < n; k++) out.push(Number((v >> BigInt(32 * k)) & 0xffffffffn));
+  return out;
+}
+
 function scalarArgs(name, v) {
   const bits = BITS[name];
   if (bits <= 32) return [Number(v)];
+  if (JS) return limbs(v, bits / 32);
   if (bits === 64) return [v];
   return [v & M64, v >> 64n];
 }
@@ -120,15 +137,24 @@ function renderArr(view, off, name, dims) {
 function takeScalar(name, vals) {
   const bits = BITS[name];
   if (bits <= 32) return BigInt.asUintN(bits === 1 ? 32 : bits, BigInt(vals.shift() >>> 0));
+  if (JS) {
+    let v = 0n;
+    for (let k = 0; k < bits / 32; k++) v |= BigInt(vals.shift() >>> 0) << BigInt(32 * k);
+    return v;
+  }
   if (bits === 64) return BigInt.asUintN(64, vals.shift());
   const lo = BigInt.asUintN(64, vals.shift());
   return (BigInt.asUintN(64, vals.shift()) << 64n) | lo;
 }
 
-const module = new WebAssembly.Module(bytes);
+const module = JS ? null : new WebAssembly.Module(bytes);
 
 function makeImports() {
   const imports = {};
+  if (JS) {
+    const env = new Proxy({}, { get: (_, name) => () => { throw new Error(`extern ${String(name)} called`); } });
+    return { env };
+  }
   for (const imp of WebAssembly.Module.imports(module)) {
     imports[imp.module] ??= {};
     if (imp.kind === "function") {
@@ -145,7 +171,7 @@ function callOnce(fn, args) {
   const sig = spec.sigs[fn];
   if (!sig) throw new Error(`no signature for ${fn}`);
   if (sig.params.length !== args.length) throw new Error(`${fn}: wrong argument count`);
-  const inst = new WebAssembly.Instance(module, makeImports());
+  const inst = JS ? jsModule.instantiate(makeImports()) : new WebAssembly.Instance(module, makeImports());
   const f = inst.exports[fn];
   if (typeof f !== "function") throw new Error(`no export ${fn}`);
   const memory = inst.exports.memory;
@@ -191,14 +217,15 @@ function callOnce(fn, args) {
       for (let j = 0; j < eb; j++) view.setUint8(at + k * eb + j, Number((v >> BigInt(8 * j)) & 0xffn));
     });
     wargs.push(at);
-    if (ty[0] === "slice") wargs.push(BigInt(vals.length));
+    const u64 = (n) => (JS ? [n, 0] : [BigInt(n)]);
+    if (ty[0] === "slice") wargs.push(...u64(vals.length));
     // a record slice arrives as the bytes of its records; its length counts records
-    if (ty[0] === "rslice") wargs.push(BigInt(vals.length / ty[2]));
+    if (ty[0] === "rslice") wargs.push(...u64(vals.length / ty[2]));
     const flat = ty[0] === "slice" || ty[0] === "rslice";
     if (p.mode === "&mut") outs.push([sig.names[i], at, elem, flat ? [vals.length] : dimsOf(ty)]);
   });
   for (const [at, vals] of pending) {
-    const h = inst.exports.clv_bytes_new(BigInt(vals.length));
+    const h = JS ? inst.exports.clv_bytes_new(vals.length, 0) : inst.exports.clv_bytes_new(BigInt(vals.length));
     const d = inst.exports.clv_bytes_data(h);
     const v = new Uint8Array(memory.buffer);
     vals.forEach((x, k) => { v[d + k] = Number(x); });
@@ -214,7 +241,8 @@ function callOnce(fn, args) {
   else if (ret[0] === "tuple") text = `(${ret[1].map((e) => renderScalar(e[1], takeScalar(e[1], flat))).join(", ")})`;
   else if (ret[0] === "bytes") {
     const h = flat[0];
-    const n = Number(inst.exports.clv_bytes_len(h));
+    const len = inst.exports.clv_bytes_len(h);
+    const n = JS ? len[0] + len[1] * 2 ** 32 : Number(len);
     const d = inst.exports.clv_bytes_data(h);
     const v = new Uint8Array(memory.buffer, d, n);
     text = `x"${Array.from(v, (b) => b.toString(16).padStart(2, "0")).join("")}"`;
@@ -242,7 +270,8 @@ if (spec.bench) {
       out.push(`R ${callOnce(fn, args)}`);
     } catch (e) {
       // only `unreachable` is a trap; a memory fault or anything else is a compiler bug
-      if (e instanceof WebAssembly.RuntimeError && e.message === "unreachable") out.push("TRAP");
+      if (JS && e instanceof jsModule.CleverTrap) out.push(`TRAP ${e.reason}`);
+      else if (!JS && e instanceof WebAssembly.RuntimeError && e.message === "unreachable") out.push("TRAP");
       else out.push(`ERROR ${String(e.message ?? e).replaceAll("\n", " ")}`);
     }
   }

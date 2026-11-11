@@ -29,22 +29,24 @@ Owner: legalization component. Each rewrite must preserve the interpreter semant
   - comparisons write `bv 32` (relaxed form) and every condition is a `bv 32`;
   - the `index` of every `Addr` is a `bv 32` (wider indices are truncated: Lower only uses
     bounds-checked indices, which are < the array length, hence < 2^32).
-* `wgsl` (partial) — values are `bv 32` and `bv 1` (`bool`):
-  - `bv 8/16` are widened to `bv 32` as for wasm; `bv 1` stays a native boolean (arithmetic
-    on `bv 1` is rewritten to `xor`/`and`/constants, orderings to `not`/`and`/`or`);
-  - `bv 64` becomes `(lo, hi) : bv 32` pairs with the same algorithms as wasm's 128-bit pairs
-    (including `mulhiU 64`, as the high half of a 4-limb product, and `udiv urem` via
-    `__clever_udivmod64`); `mulhiU 32` uses 16-bit halves; `rotl/rotr 32` are expanded;
-  - conditions and comparison results are `bv 1`;
-  - **not supported** (error): `bv 128` values, pointers and every memory instruction
-    (`alloca load store memcpy memset addr dataAddr`), i.e. any aggregate or borrow. The
-    helper `__clever_udivmod64` returns 4 values; the WGSL printer must map multi-result
-    functions to a struct (or reject them).
+* `w32` (SPEC-v3 §11.1, the JS printer's target) — values are `bv 32` and `ptr`. Two
+  passes of the same rewrite: first the wasm one (`wasmCfg`, keeping `mulhiU 64`), which
+  leaves `bv 32`, `bv 64` and `ptr`; then `w32Cfg`, which splits every `bv 64` into
+  `(lo, hi) : bv 32` pairs with the same `LegalizeLimb` algorithms at limb width 32. So a
+  `bv 128` is four 32-bit limbs, the wasm `__clever_udivmod128` helper is itself split, and
+  `udiv urem` at 64 bits go through `__clever_udivmod64`. `mulhiU 64` is the high pair of
+  a 4-limb product (`pairMulHi`), `mulhiU 32` uses 16-bit halves (`Limb.mulhiShort`).
+  `rotl/rotr 32` stay (JS prints them). Signed ops at 64 bits and `sext 32→64` are
+  desugared first (`desugarSigned`), as for any width the target lacks. In the second pass
+  `par` becomes a call of its body over the whole range (the JS target runs `par for`
+  sequentially), and the counts of `copyBytes`/`fillBytes` and the size of `halloc` are
+  narrowed to their low limb (`halloc`: clamped to `2^32 - 1` when the high limb is not
+  zero, which always exceeds the heap limit, and a heap limit of 4 GiB or more is refused).
 
 Shift amounts keep their precondition (`amount < w`, guaranteed by Lower's checks); the
 legalized shift code relies on it (for a pair it only reads `amount.lo`).
 
-After a wasm/wgsl rewrite the result is checked with `validate`.
+After a wasm/w32 rewrite the result is checked with `validate`.
 -/
 
 namespace Clever.Flow.Legalize
@@ -60,6 +62,9 @@ structure VEnv where
   exact  : Bool
   f      : Func
   tys    : Std.HashMap LocalId Local
+
+/-- Width of byte counts and heap sizes: `bv 32` on `w32`, else `bv 64`. -/
+def VEnv.countW (e : VEnv) : W := if e.t == some .w32 then .w32 else .w64
 
 abbrev VM := ReaderT VEnv (StateT (Std.HashMap LocalId Nat) (Except String))
 
@@ -96,12 +101,13 @@ def checkCond (c : Operand) : VM Unit := do
   if e.exact && w != .w1 then vfail s!"condition of width {w} in an exact-form module"
   match e.t with
   | some .wasm => unless w == .w32 do vfail s!"wasm condition of width {w}"
-  | some .wgsl => unless w == .w1 do vfail s!"wgsl condition of width {w}"
+  | some .w32 => unless w == .w32 do vfail s!"w32 condition of width {w}"
   | _ => pure ()
 
 def noNarrowOp (w : W) (what : String) : VM Unit := do
-  if (← read).t == some .wasm && (w == .w1 || w == .w8 || w == .w16) then
-    vfail s!"wasm: {what} at width {w}"
+  let t := (← read).t
+  if (t == some .wasm || t == some .w32) && (w == .w1 || w == .w8 || w == .w16) then
+    vfail s!"{t.getD .wasm}: {what} at width {w}"
 
 def checkAddr (a : Addr) : VM Unit := do
   expectTy a.base .ptr "address base"
@@ -109,7 +115,9 @@ def checkAddr (a : Addr) : VM Unit := do
   | none => pure ()
   | some i =>
     let w ← bvWidth i "address index"
-    if (← read).t == some .wasm && w != .w32 then vfail s!"wasm address index of width {w}"
+    let t := (← read).t
+    if (t == some .wasm || t == some .w32) && w != .w32 then
+      vfail s!"{t.getD .wasm} address index of width {w}"
 
 partial def vInsts (labels : List String) (is : List Inst) : VM Unit :=
   is.forM fun i => vInst labels i
@@ -119,7 +127,7 @@ where
     match i with
     | .bin d op w a b =>
       unless op.validAt w do vfail s!"{op.mnemonic} at width {w}"
-      if op.isSigned && (e.t == some .wasm || e.t == some .wgsl) then
+      if op.isSigned && (e.t == some .wasm || e.t == some .w32) then
         if op == .mulhiS then vfail s!"{op.mnemonic} survived legalization"
         unless w == .w32 || (w == .w64 && e.t == some .wasm) do
           vfail s!"{op.mnemonic} at width {w} survived legalization"
@@ -132,6 +140,7 @@ where
           if e.exact && dw != .w1 then vfail "comparison into a non-bv1 local"
           match e.t with
           | some .wasm => unless dw == .w32 || dw == .w64 do vfail s!"wasm comparison dst {dw}"
+          | some .w32 => unless dw == .w32 do vfail s!"w32 comparison dst {dw}"
           | _ => pure ()
         | _ => vfail "comparison into a ptr or vec"
       else
@@ -154,11 +163,11 @@ where
       if f.bits > t.bits || f == .w1 then vfail "sext to a narrower width or from bv1"
       match e.t with
       | some .wasm => unless f == .w32 && t == .w64 do vfail s!"wasm: sext from {f} to {t}"
-      | some .wgsl => vfail "wgsl: sext"
+      | some .w32 => vfail "w32: sext"
       | _ => pure ()
     | .select d ty c a b =>
       let _ ← bvWidth c "select condition"
-      if e.t == some .wgsl || e.t == some .wasm then checkCond c
+      if e.t == some .w32 || e.t == some .wasm then checkCond c
       else if e.exact then checkCond c
       expectTy a ty "select"
       expectTy b ty "select"
@@ -226,12 +235,12 @@ where
       expectTy count (.bv .w64) "par count"
     | .copyBytes a b n =>
       checkAddr a; checkAddr b
-      expectTy n (.bv .w64) "copyBytes count"
+      expectTy n (.bv e.countW) "copyBytes count"
     | .fillBytes a byte n =>
       checkAddr a
       let bw ← bvWidth byte "fillBytes byte"
       if e.exact then unless bw == .w8 do vfail "fillBytes: byte is not a bv 8 (exact form)"
-      expectTy n (.bv .w64) "fillBytes count"
+      expectTy n (.bv e.countW) "fillBytes count"
     | .call kind ds callee args =>
       let (ps, rs) ← match kind with
         | .direct =>
@@ -248,7 +257,7 @@ where
       for (d, r) in ds.zip rs do
         unless (← dstTy d) == r do vfail s!"call of {callee}: result type"
     | .halloc d n al =>
-      expectTy n (.bv .w64) "halloc size"
+      expectTy n (.bv e.countW) "halloc size"
       unless (← dstTy d) == .ptr do vfail "halloc: dst not ptr"
       unless al ≥ 1 && al ≤ 16 do vfail "halloc: alignment must be 1..16"
     | .hfree p => expectTy p .ptr "hfree operand"
@@ -289,7 +298,7 @@ def validateFunc (m : Module) (t : Option Target) (exact : Bool) (f : Func)
 /-- Structural / type check of a module: declared locals, operand and result types (exact
 forms if `t` is `none` or `c`, relaxed forms otherwise), call signatures, labels in scope,
 single static writes of temps, `mulhiU` widths, and (for `some t`) `Target.supports` plus the
-wasm/wgsl restrictions. Does not check dominance of temps. -/
+wasm/w32 restrictions. Does not check dominance of temps. -/
 def validate (t : Option Target) (m : Module) (allowVec : Bool := false) :
     Except String Unit := do
   let exact := t == none || t == some .c
@@ -303,7 +312,7 @@ end Validate
 
 /-! ## Rewriting machinery -/
 
-/-- Per-target configuration of the wasm/wgsl rewrite. -/
+/-- Per-target configuration of the wasm/w32 rewrite. -/
 structure Cfg where
   target : Target
   /-- Width of one limb of a split pair. -/
@@ -331,9 +340,11 @@ def wasmCfg : Cfg :=
   { target := .wasm, limb := .w64, wide := .w128, boolW := .w32,
     narrow := [.w1, .w8, .w16], native := [.w32, .w64] }
 
-def wgslCfg : Cfg :=
-  { target := .wgsl, limb := .w32, wide := .w64, boolW := .w1,
-    narrow := [.w8, .w16], native := [.w1, .w32] }
+/-- The second pass of the `w32` legalization, over a module already legalized for wasm
+(so only `bv 32`, `bv 64` and `ptr` remain). -/
+def w32Cfg : Cfg :=
+  { target := .w32, limb := .w32, wide := .w64, boolW := .w32,
+    narrow := [], native := [.w32] }
 
 inductive Cat where
   | narrow | native | pair
@@ -554,7 +565,7 @@ def pairSub (a b : Pair) : LM Pair := do Limb.pairSub (← limbOps) a b
 
 def pairMul (a b : Pair) : LM Pair := do Limb.pairMul (← limbOps) mulhiLimb a b
 
-/-- High pair of the 4-limb product (used for `mulhiU` at the split width on wgsl). -/
+/-- High pair of the 4-limb product (used for `mulhiU` at the split width on w32). -/
 def pairMulHi (a b : Pair) : LM Pair := do
   let L := (← read).limb
   let (a0, a1) := a
@@ -702,19 +713,23 @@ def legAddr (a : Addr) : LM Addr := do
       | .ptr _ | .vec .. => lfail "pointer or vector used as an address index"
   pure { a with base, index }
 
+/-- A byte count (`copyBytes`, `fillBytes`): on `w32` the low limb of a `bv 64` pair. The
+count of an access that runs is the size of a buffer in memory, below `2^32` on a 32-bit
+target, so the high limb is zero whenever the instruction executes. -/
+def countOf (n : Operand) : LM Operand := do
+  match ← rd n with
+  | .one x _ => pure x
+  | .two lo _ =>
+    if (← read).target == .w32 then pure lo else lfail "byte count is a pair"
+  | _ => lfail "byte count is a pointer or vector"
+
 /-- Comparison of two rewritten operands at original width `w`; returns a `boolW` value. -/
 def cmpLV (op : BinOp) (w : W) (A B : LV) : LM Operand := do
   let c ← read
   match A, B with
   | .two a0 a1, .two b0 b1 => pairCmp op (a0, a1) (b0, b1)
   | .one x p, .one y _ =>
-    if c.target == .wgsl && w == .w1 && op != .eq && op != .ne then
-      match op with
-      | .ult => do band (← notL .w1 x) y
-      | .ule => do bor (← notL .w1 x) y
-      | .ugt => do band x (← notL .w1 y)
-      | _ => do bor x (← notL .w1 y)
-    else bn op p x y
+    bn op p x y
   | _, _ => lfail s!"{op.mnemonic}: operand shapes differ"
 
 def nativeBin (d : LocalId) (op : BinOp) (w : W) (x y : Operand) : LM Unit := do
@@ -730,16 +745,6 @@ def nativeBin (d : LocalId) (op : BinOp) (w : W) (x y : Operand) : LM Unit := do
       emitL (.trunc d .w64 .w32 h)
     else if w == .w1 then emitL (.mov d (imm .w1 0))
     else lfail s!"mulhiU at {w}"
-  else if c.target == .wgsl && w == .w1 then
-    match op with
-    | .add | .sub | .xor => emitL (.bin d .xor .w1 x y)
-    | .mul | .and => emitL (.bin d .and .w1 x y)
-    | .or => emitL (.bin d .or .w1 x y)
-    | .udiv | .shl | .lshr | .rotl | .rotr => emitL (.mov d x)
-    | .urem => emitL (.mov d (imm .w1 0))
-    | _ => lfail s!"{op.mnemonic} on bv1"
-  else if c.target == .wgsl && (op == .rotl || op == .rotr) then
-    emitL (.mov d (← rotSingle (op == .rotl) w w x y))
   else emitL (.bin d op w x y)
 
 def narrowBin (d : LocalId) (op : BinOp) (w : W) (x y : Operand) : LM Unit := do
@@ -763,7 +768,7 @@ def pairBin (op : BinOp) (a b : Pair) : LM Pair := do
   | .sub => pairSub a b
   | .mul => pairMul a b
   | .mulhiU =>
-    if c.target == .wgsl then pairMulHi a b
+    if c.target == .w32 then pairMulHi a b
     else lfail s!"mulhiU at {c.wide} is ill-formed"
   | .udiv => do pure (← pairDivMod a b).1
   | .urem => do pure (← pairDivMod a b).2
@@ -904,6 +909,9 @@ partial def legInst (i : Inst) : LM Unit := do
     | .one d' w =>
       if c.keepMulhi then emitL (.prim [d'] (.ct .ctBool) [cv])
       else emitL (.zext d' c.boolW w cv)
+    | .two .. =>
+      -- w32: a 64-bit result (the second pass meets the barrier the wasm pass kept)
+      writeBool d cv
     | _ => lfail "ctBool: result is not a single value"
   | .prim ds p args =>
     -- a primitive without an `expand?` rewrite: the vector primitives, which only the LLVM
@@ -927,14 +935,19 @@ partial def legInst (i : Inst) : LM Unit := do
   | .assume cnd origin => emitL (.assume (← cond cnd) origin)
   | .par callee ctx count =>
     let .ptr cx ← rd ctx | lfail "par: context is not a pointer"
-    let (n, _) ← rdOne count
-    emitL (.par callee cx n)
+    if c.target == .w32 then
+      -- the JS target runs a `par for` sequentially: its body over the whole range
+      let n ← rd count
+      emitL (.call .direct [] callee (cx :: imm c.limb 0 :: imm c.limb 0 :: n.flat))
+    else
+      let (n, _) ← rdOne count
+      emitL (.par callee cx n)
   | .copyBytes d s n =>
-    let (n', _) ← rdOne n
+    let n' ← countOf n
     emitL (.copyBytes (← legAddr d) (← legAddr s) n')
   | .fillBytes d b n =>
     let (b', _) ← rdOne b
-    let (n', _) ← rdOne n
+    let n' ← countOf n
     emitL (.fillBytes (← legAddr d) b' n')
   | .call kind dsts callee args =>
     let args' ← args.mapM fun a => do pure (← rd a).flat
@@ -942,8 +955,16 @@ partial def legInst (i : Inst) : LM Unit := do
     emitL (.call kind dsts'.flatten callee args'.flatten)
   | .halloc dst n al =>
     let .ptr d ← repOf dst | lfail "halloc: dst"
-    let (n', _) ← rdOne n
-    emitL (.halloc d n' al)
+    match ← rd n with
+    | .two lo hi =>
+      -- w32: a size of 2^32 or more becomes 2^32 - 1, which exceeds every heap limit the
+      -- target accepts (`legalize .w32`), so it traps `out of memory` exactly as before
+      let big ← bn .ne c.limb hi (imm c.limb 0)
+      let sz ← selL (.bv c.limb) big (imm c.limb c.limb.mask) lo
+      emitL (.halloc d sz al)
+    | _ =>
+      let (n', _) ← rdOne n
+      emitL (.halloc d n' al)
   | .hfree p =>
     let .ptr x ← rd p | lfail "hfree: operand is not a pointer"
     emitL (.hfree x)
@@ -1270,8 +1291,7 @@ notes in `IR.lean`), and set `target := some t`.
   values; keep widened booleans 0/1; split `bv 128` values, params and results into
   `(lo, hi)` pairs of `bv 64` (params/results/imports included, lo first); expand 64-bit
   `mulhiU` and 128-bit ops (helper functions may be added to the module).
-* `.wgsl`: split 64/128-bit values into 32-bit limbs; reject what WGSL cannot express.
-  (v0: 64-bit split; 128-bit values and all memory/pointers are rejected — see module doc.)
+* `.w32`: the wasm rewrite, then every `bv 64` split into `bv 32` limbs (module doc).
 
 Errors are plain messages naming the function and the unsupported construct. -/
 def legalize (t : Target) (m : Module) (shortMulhi : Bool := true) : Except String Module :=
@@ -1285,9 +1305,12 @@ def legalize (t : Target) (m : Module) (shortMulhi : Bool := true) : Except Stri
     let m' ← legalizeWith { wasmCfg with shortMulhi } (← Scalarize.run m)
     validate (some .wasm) m'
     pure m'
-  | .wgsl => do
-    let m' ← legalizeWith { wgslCfg with shortMulhi } m
-    validate (some .wgsl) m'
+  | .w32 => do
+    if m.limits.heap ≥ 2 ^ 32 then
+      throw s!"Legalize (w32): a heap limit of {m.limits.heap} bytes does not fit a 32-bit target"
+    let m1 ← legalizeWith { wasmCfg with shortMulhi, keepMulhi := true } (← Scalarize.run m)
+    let m' ← legalizeWith { w32Cfg with shortMulhi } m1
+    validate (some .w32) m'
     pure m'
 
 end Clever.Flow.Legalize

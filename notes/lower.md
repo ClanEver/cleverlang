@@ -29,17 +29,18 @@
    `bv 128` params/results/call args are split into **two `bv 64`, lo first**. So
    `runFunction` on a module with `target = some .wasm` must flatten `U128` arguments into
    `(lo, hi)` and recombine results; `Bool`/`U8`/`U16` are passed as the same number.
-   **wgsl** likewise splits `bv 64` into two `bv 32` (lo first); `bv 1` stays.
+   **w32** (the JS target, SPEC-v3 §11.1) splits `bv 64` into two `bv 32` and `bv 128`
+   into four (lowest first); `bv 1/8/16` are widened to `bv 32` as for wasm.
 6. **wasm `Addr.index` is always `bv 32`** after legalization (wider indices truncated —
    only bounds-checked / proved-in-range indices exist).
 7. Legalize may **add helper functions**: `__clever_udivmod128` (wasm) / `__clever_udivmod64`
-   (wgsl), params `(alo, ahi, blo, bhi)`, **4 results** `(qlo, qhi, rlo, rhi)` (wasm
+   (w32, which also splits the wasm helper), params `(alo, ahi, blo, bhi)`, **4 results** `(qlo, qhi, rlo, rhi)` (wasm
    multi-value). Not exported; `export_ = none`.
-8. wgsl (partial): rejects `bv 128`, every pointer / memory instruction. Multi-result helper
-   above needs a struct in the WGSL printer.
+8. w32 is the wasm rewrite followed by a second limb split at 32 bits; `par` becomes a call
+   of its body over the whole range, byte counts and `halloc` sizes are `bv 32`.
 9. `Legalize.validate (t : Option Target) (m : Module)` is a public structural/type checker
-   (exact forms for `none`/`c`, relaxed otherwise, plus wasm/wgsl restrictions). Legalize
-   runs it on its wasm/wgsl output; backends/tests may use it on their inputs.
+   (exact forms for `none`/`c`, relaxed otherwise, plus wasm/w32 restrictions). Legalize
+   runs it on its wasm/w32 output; backends/tests may use it on their inputs.
 
 ## Tests
 `lake env lean Clever/Tests/Lower.lean` (a self-contained strict Flow interpreter; ~55k
