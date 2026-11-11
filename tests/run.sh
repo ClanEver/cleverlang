@@ -215,6 +215,10 @@ tests/trust/check.sh
 inputs: tests/kernel/ tests/cases/ tests/crypto/ examples/ lib/ proofs/
 tests/kernel/run.sh | grep -E '^(ok|FAIL|KERNEL)'
 
+@@ contracts end to end: clever prove (cached results need no Lean), --use-proofs (SPEC-v1 §6.7, §11.4)
+inputs: tests/contracts/ examples/goldilocks_contracts.clv examples/goldilocks_contracts.expect
+tests/contracts/run.sh
+
 @@ pinned performance expectations: static trap sites, check counts (SPEC-v2 §7.5)
 inputs: tools/perf_expect.py tests/perf/ tests/tools/ bench/crypto/ lib/
 python3 tools/perf_expect.py --kinds static,count

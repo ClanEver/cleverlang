@@ -45,12 +45,33 @@ def statusOf (axioms : List String) : String :=
 
 def leanCmd : IO String := do pure ((← IO.getEnv "CLEVER_LEAN").getD "lean")
 
-/-- `4.34.0` from `Lean (version 4.34.0, ...)`. -/
+/-- `4.34.0` from `Lean (version 4.34.0, ...)`; `.error why` when Lean cannot be run. -/
+def leanVersion? : IO (Except String String) := do
+  let cmd ← leanCmd
+  try
+    let o ← IO.Process.output { cmd, args := #["--version"] }
+    match o.stdout.splitOn "version " with
+    | _ :: rest :: _ =>
+      if o.exitCode == 0 then return .ok ((rest.splitOn ",").headD "unknown").trimAscii.toString
+      else return .error s!"`{cmd} --version` exited with {o.exitCode}: {o.stderr.trimAscii}"
+    | _ =>
+      let said := (o.stdout ++ o.stderr).trimAscii.toString
+      return Except.error (s!"`{cmd} --version` exited with {o.exitCode}" ++
+        (if said.isEmpty then " and printed nothing" else s!": {said}"))
+  catch e => return .error s!"`{cmd}` could not be started ({e})"
+
+/-- The error when a law needs Lean and Lean cannot be run. -/
+def leanNotFound (why : String) : String :=
+  s!"lean not found: {why}. `clever prove` runs Lean {Lean.versionString} (the version this \
+  clever was built with) on the laws it has no cached result for. Install it with elan \
+  (`elan toolchain install leanprover/lean4:v{Lean.versionString}`) and put `lean` on PATH, \
+  or set CLEVER_LEAN to a lean executable. Laws whose results are in the cache need no Lean."
+
+/-- `leanVersion?`, or the error `leanNotFound`. -/
 def leanVersion : IO String := do
-  let o ← IO.Process.output { cmd := ← leanCmd, args := #["--version"] }
-  match o.stdout.splitOn "version " with
-  | _ :: rest :: _ => pure ((rest.splitOn ",").headD "unknown").trimAscii.toString
-  | _ => throw (IO.userError s!"cannot read the Lean version from `lean --version`: {o.stdout}")
+  match ← leanVersion? with
+  | .ok v => pure v
+  | .error why => throw (IO.userError (leanNotFound why))
 
 /-- `tools/proof_audit.lean`: `CLEVER_PROOF_AUDIT`, the working directory, or beside the
 compiler's build tree. -/
@@ -100,7 +121,12 @@ def checkLaws (core : Core.Program) (cacheDir : System.FilePath) (verify : Bool)
   let parts ← match modelParts core modelName with
     | .ok p => pure p
     | .error e => throw (IO.userError e)
-  let ver ← leanVersion
+  -- without a runnable Lean the cache is still read, under the version clever was built
+  -- with (its results were checked by that Lean); a law missing from it then needs Lean
+  let found ← leanVersion?
+  let ver := match found with
+    | .ok v => v
+    | .error _ => Lean.versionString
   let ks := keys ver parts
   let entryOf (k : Keyed) (status : String) (axioms : List String) (message : String := "") : Entry :=
     { name := k.law.name, kind := k.law.kind, function := k.law.function, key := k.key,
@@ -121,6 +147,7 @@ def checkLaws (core : Core.Program) (cacheDir : System.FilePath) (verify : Bool)
         cached := cached ++ [(es.find? (·.key == k.key)).map fun e => entryOf k e.status axioms]
       else cached := cached ++ [none]
   if cached.all (·.isSome) then return (ver, cached.filterMap id, false)
+  if let .error why := found then throw (IO.userError (leanNotFound why))
   -- run Lean: the real model and the skeleton (every proof `sorry`)
   let tmp ← IO.FS.createTempDir
   let real := tmp / "real"

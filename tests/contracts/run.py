@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """See run.sh. Each check prints `ok` or `FAIL`; the exit code is the number of failures."""
+import shutil
 import os
 import re
 import subprocess
@@ -17,8 +18,8 @@ OUT = os.path.join(ROOT, "out", "contracts")
 fails = 0
 
 
-def sh(cmd, inp=None):
-    p = subprocess.run(cmd, input=inp, capture_output=True, text=True, cwd=ROOT)
+def sh(cmd, inp=None, env=None):
+    p = subprocess.run(cmd, input=inp, capture_output=True, text=True, cwd=ROOT, env=env)
     return p.returncode, p.stdout, p.stderr
 
 
@@ -68,6 +69,19 @@ def main():
           so.strip().splitlines()[-2] if so else se)
     code, so2, _ = sh([CLEVER, "prove", SRC, "-o", manifest, "--cache", os.path.join(OUT, "cache")])
     check("a second run does not start Lean", "was not started" in so2)
+    # cached results need no Lean at all; a law that needs Lean says how to get it
+    nolean = dict(os.environ, PATH="/usr/bin:/bin", CLEVER_LEAN="clever-no-such-lean")
+    code, so3, se3 = sh([CLEVER, "prove", SRC, "-o", os.path.join(OUT, "gc_nolean.json"),
+                         "--cache", os.path.join(OUT, "cache")], env=nolean)
+    check("cached proofs need no Lean on PATH",
+          code == 0 and "was not started" in so3 and
+          open(os.path.join(OUT, "gc_nolean.json")).read() == open(manifest).read(), se3.strip())
+    empty = os.path.join(OUT, "cache_empty")
+    shutil.rmtree(empty, ignore_errors=True)
+    code, _, se4 = sh([CLEVER, "prove", SRC, "-o", os.path.join(OUT, "gc_nolean2.json"),
+                       "--cache", empty], env=nolean)
+    check("without Lean and without a cached result: `lean not found` and how to install it",
+          code != 0 and "lean not found" in se4 and "CLEVER_LEAN" in se4, se4.strip())
 
     plain = compile_c(SRC, os.path.join(OUT, "plain.c"))
     proofs = compile_c(SRC, os.path.join(OUT, "proofs.c"), manifest)
@@ -89,6 +103,8 @@ def main():
           f"{traps(plain)} without, {traps(proofs)} with --use-proofs")
     # (d) editing one token of `add` makes its entry stop matching: the checks return
     edited = os.path.join(OUT, "edited.clv")
+    # the copy keeps `package examples` (SPEC-v3 §8.1): its directory is that package
+    open(os.path.join(OUT, "clever.toml"), "w").write('[package]\nname = "examples"\n')
     text = open(SRC).read()
     assert "if (s < a || s >= P) { s -% P } else { s }" in text
     open(edited, "w").write(text.replace("if (s < a || s >= P) { s -% P } else { s }",

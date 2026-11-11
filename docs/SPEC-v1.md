@@ -1367,7 +1367,11 @@ Owner: Core. Runs Lean on the model and writes the **proof manifest**.
   `failed`. This is the rule `proofs/check.sh` already applies.
 - **Run.** If every law's key has a cache entry (`--cache`, default `out/proof-cache/`),
   Lean is not started. Otherwise the whole model is checked once, then audited; error
-  messages are attributed to laws by position.
+  messages are attributed to laws by position. Cached results need no Lean at all: when
+  `lean --version` cannot be run, the keys are computed with the Lean version `clever` was
+  built with (the version a cache entry under that key was checked by), and only a law
+  missing from the cache fails, with `lean not found: …` naming the command that failed,
+  the version to install with elan and `CLEVER_LEAN` (test: `tests/contracts/run.sh`).
 - **Manifest.**
 
   ```json
