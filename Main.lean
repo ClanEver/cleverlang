@@ -366,7 +366,13 @@ def mainCompiler (argv : List String) : IO UInt32 := do
     return 1
   match pos with
   | ["check", file] => cmdCheck file
-  | ["run", file, "main"] => cmdRunMain file o.clock o.seed
+  | ["run", file, "main"] =>
+    -- `main(io: Io)` runs with the world; a plain `main()` is an ordinary function
+    let plain ← (do
+      let src ← Driver.loadSource file
+      pure (match Driver.hasIoMain src with | .ok b => !b | .error _ => false)) <|> pure false
+    if plain then cmdRun file "main" [] target optimize useProofs opts
+    else cmdRunMain file o.clock o.seed
   | "run" :: file :: fnName :: args => cmdRun file fnName args target optimize useProofs opts
   | ["c", file] =>
     if o.exe then cmdExe file out optimize useProofs opts host o.links

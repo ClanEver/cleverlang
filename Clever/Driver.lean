@@ -694,6 +694,12 @@ def mainArgs (core : Core.Program) : Except String (List Value) := do
         | _, x => x))
     | _, v => pure v
 
+/-- Does the program have the entry `main(io: Io)` (SPEC-v3 §4.5)? A program whose `main`
+takes no capability is run like any other function by `clever run F main`. -/
+def hasIoMain (src : String) : Except String Bool := do
+  let core ← frontend src
+  pure (core.findFunc? "clever_main").isSome
+
 /-- `clever run F main`: run the program in the reference interpreter with the world `w`
 (standard input, clock and seed). The result carries what it wrote. -/
 def runMain (src : String) (w : Flow.Interp.World) : Except String Flow.Interp.RunResult := do
