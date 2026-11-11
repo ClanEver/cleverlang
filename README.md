@@ -87,7 +87,10 @@ What is not done, and what comes next (per [docs/ROADMAP.md](docs/ROADMAP.md)):
   inline, where Rust calls `__multi3`. Native C ties Rust on the noncanonical source and is
   about 10% slower on the canonical one. No proven law removes a check yet.
   [docs/PERF.md](docs/PERF.md) is the single source for these numbers.
-- **WGSL** is wired into the CLI (`clever wgsl`) but not implemented.
+- **WGSL** is not built in v3 (`clever wgsl` says so, SPEC-v3 §5.8). **JS**: `clever js`
+  prints an ES module from the 32-bit-limb legalization (SPEC-v3 §11), run by every
+  differential test; `node f.mjs FN ARGS` runs it like `clever run`. Its speed against
+  wasm and @noble is in [docs/perf/JS.md](docs/perf/JS.md).
 - **Week 2**: add `Bytes`, enums, `Option` / `Result` and a `Storage`
   interface. Then port the quantus transfer core and reach parity on the
   existing quantus harnesses.
@@ -129,8 +132,9 @@ clever c F.clv -o out.c                    # C (build with clang -std=c11 -O3)
 clever wasm F.clv -o out.wasm              # wasm through wasm32 C + clang (CLEVER_CC)
 clever wasm F.clv -o out.wasm --direct     # wasm by the reference emitter, no clang
 clever wasm-c F.clv -o out.c               # the wasm32 C that `clever wasm` links
+clever js F.clv -o out.mjs                  # an ES module (32-bit limbs; SPEC-v3 §11.2)
 clever lean F.clv -o Model.lean [--calls CALLS]   # Lean model with laws as theorems
-clever ast F.clv | clever core F.clv | clever flow F.clv [--target c|wasm|wgsl|interp]
+clever ast F.clv | clever core F.clv | clever flow F.clv [--target c|wasm|w32|interp]
 ```
 
 `clever` is `.lake/build/bin/clever`. Arguments to `run` are decimal or hex

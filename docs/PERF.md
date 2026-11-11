@@ -4,6 +4,11 @@ This file is the single source of truth for Clever's performance claims. It repl
 `BENCH.md`, `WASM-PERFORMANCE.md` and `LAZY-FIELD-EXPERIMENT.md`; what those found is
 summarized under [History](#history), and their raw data is in `docs/perf/history/`.
 
+**JS target** (`clever js`, SPEC-v3 §11.2; macOS host, node 24, one thread, 2026-11-11;
+[docs/perf/JS.md](perf/JS.md)): against @noble 2.4, a tie on SHA-256, wins on BLAKE2b
+(0.94x), SHA3-256 (0.59x) and Keccak-f (0.54x), losses on X25519 (1.74x) and Ed25519 verify
+(5.1x); the same source on wasm-c is 1.6x to 45x faster than its JS.
+
 **Crypto, macOS host** (Apple M5 Max, Apple clang 21, C generated in the VM; 2026-11-10,
 the perf stream; [docs/perf/VESTA-GAP.md](perf/VESTA-GAP.md), [X25519.md](perf/X25519.md);
 the host is shared, load averages 7-11 recorded with each run; ratios are Clever's time over
