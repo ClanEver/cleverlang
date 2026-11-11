@@ -1,0 +1,117 @@
+// The standard capabilities (SPEC-v3 §4.4, §4.5). Embedded in the compiler: a program that
+// names any declaration of this file gets all of them (`Driver.parse`).
+//
+// `main(io: Io)` is the only root of authority: the runtime builds the one `Io` of a run and
+// passes it to `main` (as `&mut Io`, so `main` borrows its fields: `io.out.println(..)`).
+// Nothing else can make an `Io` or one of its capabilities.
+//
+// These are world capabilities (`@world`, allowed only here): on every target, model mode
+// included, a member call runs the host (the interpreter's host functions, runtime/clever_io.c,
+// or wasm imports of module `env`), which also keeps the model value up to date. The Lean
+// model replaces each member by its model function below (state passing), so laws about
+// functions over `&mut Out`, `&mut In`, .. are laws about these models. Output streams are
+// modelled by what was written to them (bytes and lines); input, clock and randomness are
+// oracles: the answers the world gives, as the opaque `pure extern` functions `ioInput`,
+// `ioClock` and `ioRandom` of the position or count, so laws quantify over them.
+
+// ---- output ---------------------------------------------------------------------------
+
+// an output stream (1 standard output, 2 standard error), and how much was written to it
+data OutLog(val stream: U64, val bytes: U64, val lines: U64)
+
+// decimal digits of `x`
+fun ioDigits(x: U64): U64 {
+  var n = 1u64
+  var y = x
+  while (y >= 10) decreases (y) {
+    y = y / 10
+    n = n + 1
+  }
+  n
+}
+
+fun OutLog.write(&mut this, b: &Bytes) {
+  this = OutLog(this.stream, this.bytes +% b.len, this.lines)
+}
+fun OutLog.println(&mut this, b: &Bytes) {
+  this = OutLog(this.stream, this.bytes +% b.len +% 1, this.lines +% 1)
+}
+fun OutLog.printU64(&mut this, x: U64) {
+  this = OutLog(this.stream, this.bytes +% ioDigits(x) +% 1, this.lines +% 1)
+}
+
+@world
+cap class Out models OutLog {
+  // the bytes of `b`
+  @symbol("clever_io_write")
+  extern fun write(&mut this, b: &Bytes)
+  // the bytes of `b` and a line break
+  @symbol("clever_io_println")
+  extern fun println(&mut this, b: &Bytes)
+  // `x` in decimal and a line break
+  @symbol("clever_io_print_u64")
+  extern fun printU64(&mut this, x: U64)
+}
+
+// ---- input ----------------------------------------------------------------------------
+
+// the world's input: the byte at position `pos` of input stream `stream`, or 256 when the
+// stream has ended there
+pure extern fun ioInput(stream: U64, pos: U64): U64
+
+// an input stream (0 standard input), and how many bytes were read from it
+data InPos(val stream: U64, val pos: U64)
+
+fun InPos.readByte(&mut this): U64 {
+  val b = ioInput(this.stream, this.pos)
+  if (b < 256) { this = InPos(this.stream, this.pos + 1) }
+  b
+}
+
+@world
+cap class In models InPos {
+  // the next byte, or 256 at the end of the input
+  @symbol("clever_io_read_byte")
+  extern fun readByte(&mut this): U64
+}
+
+// ---- time and randomness ----------------------------------------------------------------
+
+// the world's clock: the `n`-th reading (nanoseconds)
+pure extern fun ioClock(n: U64): U64
+
+data ClockAt(val next: U64)
+
+fun ClockAt.now(&mut this): U64 {
+  val t = ioClock(this.next)
+  this = ClockAt(this.next + 1)
+  t
+}
+
+@world
+cap class Clock models ClockAt {
+  @symbol("clever_io_clock_now")
+  extern fun now(&mut this): U64
+}
+
+// the world's randomness: the `n`-th random word
+pure extern fun ioRandom(n: U64): U64
+
+data RngAt(val next: U64)
+
+fun RngAt.nextU64(&mut this): U64 {
+  val r = ioRandom(this.next)
+  this = RngAt(this.next + 1)
+  r
+}
+
+@world
+cap class Rng models RngAt {
+  @symbol("clever_io_random")
+  extern fun nextU64(&mut this): U64
+}
+
+// ---- the root ---------------------------------------------------------------------------
+
+// what `main` receives (fs, net and args are not built yet, SPEC-v3 §4.13)
+data Io(val out: Out, val err: Out, val inp: In, val clock: Clock, val rng: Rng)

@@ -1,0 +1,8 @@
+// SPEC-v3 §4.4: world capabilities are the standard ones of the compiler's prelude
+data Count(val n: U64)
+fun Count.get(&this): U64 = this.n
+
+@world
+cap class Counter models Count {
+  extern fun get(&this): U64
+}

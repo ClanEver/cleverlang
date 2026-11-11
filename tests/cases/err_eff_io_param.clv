@@ -1,0 +1,4 @@
+// SPEC-v3 §4.5: only `main` receives `Io`; a helper takes the capability it needs
+fun greet(io: &mut Io) { io.out.println(b"hi") }
+
+fun main(io: Io) { greet(io) }

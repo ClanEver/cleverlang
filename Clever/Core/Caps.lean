@@ -36,6 +36,15 @@ def desugar (p : Syntax.Program) : Except String Syntax.Program := do
   let mut out : List Syntax.Decl := []
   for d in p.decls do
     match d with
+    | .func f =>
+      -- `fun main(io: Io)` (SPEC-v3 §4.5): the runtime lends the run's one `Io`, so `main`
+      -- borrows its fields (`io.out.println(..)`); the parameter is `&mut Io`
+      if f.name == "main" then
+        let params := f.params.map fun q => match q.ty, q.mode with
+          | .named _ "Io", .own => { q with mode := .refMut }
+          | _, _ => q
+        out := out ++ [.func { f with params }]
+      else out := out ++ [d]
     | .data dd =>
       match dd.capModel with
       | none => out := out ++ [d]
@@ -261,8 +270,7 @@ def mentionsCap (caps : List (String × String)) (f : Func) (e : Expr) : Bool :=
     | _ => false) false e
 
 /-- Check the members, then erase the capabilities (see above). -/
-def runHost (p : Program) : Except String Program := do
-  let caps := p.caps
+def runHost (p : Program) (caps : List (String × String)) : Except String Program := do
   let isMember (f : Func) : Option (String × String) :=
     caps.find? fun (c, _) => f.isExtern && f.name.startsWith (c ++ "$")
   let syms := p.funcs.filterMap fun f => (isMember f).map fun (c, _) => (f.name, hostSymbol c f)
@@ -289,6 +297,43 @@ def runHost (p : Program) : Except String Program := do
   pure { p with
     datas := p.datas.filter fun d => (caps.lookup d.name).isNone
     funcs, laws := [] }
+
+/-! ## World capabilities (SPEC-v3 §4.4: `Io` and its fields)
+
+On every target, model mode included, a member of a world capability runs the host: the
+member is the extern named by its host symbol, with its receiver (the model value, which
+the host keeps up to date) and the model type for the capability. `worldModels` records
+each symbol's model function, which the Lean model calls instead (state passing). `main`
+with an `Io` parameter is the program's entry, the export `clever_main`. -/
+
+def worldSubst (p : Program) (wc : List (String × String)) : Except String Program := do
+  let toModel : Ty → Ty := fun t => match t with
+    | .record n => .record ((wc.lookup n).getD n)
+    | t => t
+  let isMember (f : Func) : Option (String × String) :=
+    wc.find? fun (c, _) => f.isExtern && f.name.startsWith (c ++ "$")
+  let syms := p.funcs.filterMap fun f => (isMember f).map fun (c, m) =>
+    (f.name, hostSymbol c f, modelFn c m f.name)
+  let entry := p.funcs.find? fun f => f.name == "main" && f.params.any (·.ty == .record "Io")
+  let callee : String → String := fun n =>
+    if n == "main" && entry.isSome then "clever_main"
+    else ((syms.find? (·.1 == n)).map (·.2.1)).getD n
+  let rec_ : String → String := fun n => (wc.lookup n).getD n
+  let funcs := p.funcs.map fun f =>
+    let f' := substFunc toModel callee rec_ id f
+    match isMember f with
+    | some _ => { f' with name := callee f.name, isPure := false }
+    | none => if f.name == "main" && entry.isSome then { f' with name := "clever_main", isExport := true } else f'
+  let substField (fd : FieldDef) : FieldDef := { fd with ty := substTy toModel fd.ty }
+  pure { p with
+    datas := (p.datas.filter fun d => (wc.lookup d.name).isNone).map fun d =>
+      { d with fields := d.fields.map substField
+               variants := d.variants.map fun v => { v with fields := v.fields.map substField } }
+    funcs
+    laws := p.laws.map fun l => { l with
+      params := l.params.map fun q => { q with ty := substTy toModel q.ty }
+      claim := substE toModel callee rec_ id l.claim }
+    worldModels := syms.map fun (_, sym, g) => (sym, g) }
 
 /-- Check the members' model functions and affinity, then substitute the models
 (model mode). `p.caps` lists `(capability, model)`. -/
@@ -320,19 +365,31 @@ def run (p : Program) (host : Bool := false) : Except String Program := do
   -- affinity, in every body (contracts are specifications and see the model, §4.6)
   for f in p.funcs do
     if let some b := f.body then affineE caps f.name b
-  if host then return ← runHost p
+  -- SPEC-v3 §4.5 rule 1: only `main` receives `Io`
+  if !p.worldCaps.isEmpty then
+    for f in p.funcs do
+      if f.name != "main" && f.params.any (·.ty == .record "Io") then
+        throw (f.pos.errorAt s!"`{f.name}` takes an `Io`: only `main(io: Io)` receives it (SPEC-v3 §4.5); pass the capability it needs, such as `io.out` as `&mut Out`")
+  let world := caps.filter fun (c, _) => p.worldCaps.contains c
+  let caps := caps.filter fun (c, _) => !p.worldCaps.contains c
+  if host then return ← worldSubst (← runHost p caps) world
   -- model mode: `C` is `M`, members are their model functions
+  let toModel : Ty → Ty := fun t => match t with
+    | .record n => .record ((caps.lookup n).getD n)
+    | t => t
+  let isMember (f : Func) : Option (String × String) :=
+    caps.find? fun (c, _) => f.isExtern && f.name.startsWith (c ++ "$")
   let callee : String → String := fun n =>
     match caps.find? fun (c, _) => n.startsWith (c ++ "$") with
     | some (c, m) => modelFn c m n
     | none => n
   let rec_ : String → String := fun n => (caps.lookup n).getD n
   let funcs := p.funcs.filter (isMember · |>.isNone)
-  pure { p with
+  worldSubst { p with
     datas := p.datas.filter fun d => (caps.lookup d.name).isNone
     funcs := funcs.map (substFunc toModel callee rec_ id)
     laws := p.laws.map fun l => { l with
       params := l.params.map fun q => { q with ty := substTy toModel q.ty }
-      claim := substE toModel callee rec_ id l.claim } }
+      claim := substE toModel callee rec_ id l.claim } } world
 
 end Clever.Core.Caps

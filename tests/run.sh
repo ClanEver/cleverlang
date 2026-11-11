@@ -127,6 +127,9 @@ tests/heap/reset/run.sh
 echo "== C and Rust call Clever: clever header, clever rust (SPEC-v3 §4.8)"
 tests/interop/run.sh
 
+echo "== main(io: Io): interpreter, native and wasm hosts, the end-to-end example (SPEC-v3 §4.5)"
+tests/io/run.sh
+
 echo "== concurrency: deterministic simulation, seeds replayed natively, parallel let under TSan (SPEC-v3 §10)"
 tests/sim/run.sh
 

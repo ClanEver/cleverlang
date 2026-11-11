@@ -422,6 +422,9 @@ structure DataDecl where
   fields (so the capability has its model's layout) and lifts the members to top-level
   functions named `Name$member`. -/
   capModel : Option (Pos × String) := none
+  /-- `@world cap class` (SPEC-v3 §4.4; only in the compiler's `io.clv` prelude): members
+  always run the host, in model mode too; the Lean model uses the model functions. -/
+  capWorld : Bool := false
   capMembers : List FunDecl := []
   /-- `actor class Name(var f: T, ..) { fun m(..) .. }` (SPEC-v3 §10.2): the state is
   `fields` (each `var`), the members read and assign them by name. -/

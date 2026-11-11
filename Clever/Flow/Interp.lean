@@ -102,6 +102,15 @@ abbrev ExternFn := String → List Val → ByteArray → Except String (Outcome 
 def noHost : ExternFn := fun n _ _ =>
   .error s!"Interp: call of extern `{n}` (no host function provided)"
 
+/-- The world a run of `main` sees (SPEC-v3 §4.4, §4.9): the standard input, and the seeds
+of the deterministic clock and randomness (`clever run --clock T --seed S`). The members of
+the standard capabilities are the interpreter's host functions over it (`ioCall`). -/
+structure World where
+  input : ByteArray := .empty
+  clock : Nat := 0
+  seed  : Nat := 0
+  deriving Inhabited
+
 /-- Interpreter configuration. -/
 structure Config where
   /-- Maximum number of executed instructions. -/
@@ -110,6 +119,8 @@ structure Config where
   host     : ExternFn := noHost
   /-- Maximum call depth (nested Flow calls). -/
   maxDepth : Nat := 100000
+  /-- The world of a run of `main` (`none`: the standard capabilities are unavailable). -/
+  world    : Option World := none
 
 /-! ## Specification of the ops (SMT-LIB `QF_BV` on naturals)
 
@@ -431,6 +442,7 @@ structure Prog where
   heapLimit : Nat := (default : Limits).heap
   /-- The address of every data segment. -/
   dataAddrs : List (String × Nat) := []
+  world    : Option World := none
 
 /-! ## Static check and compilation -/
 
@@ -768,6 +780,9 @@ structure Heap where
 structure Mem where
   b : ByteArray
   h : Heap := {}
+  /-- What the program wrote to standard output and standard error (SPEC-v3 §4.4). -/
+  out : ByteArray := .empty
+  err : ByteArray := .empty
   deriving Inhabited
 
 /-- A host argument that stands for the shared empty heap block (`callFuncWith` replaces it
@@ -846,6 +861,71 @@ def write (M : Mem) (x : Nat) (bs : ByteArray) (sp roLo roHi : Nat) : Option Mem
   else none
 
 end Mem
+
+/-! ## The standard capabilities (SPEC-v3 §4.4)
+
+The host functions of `Clever/Prelude/io.clv`'s members. Each receives the address of its
+capability's model value and keeps it up to date, as runtime/clever_io.c does: `OutLog`
+`{stream, bytes, lines}`, `InPos {stream, pos}`, `ClockAt {next}`, `RngAt {next}`; a `&Bytes` is `(ptr, len)`. The clock's
+`n`-th reading is `clock + n`; the `n`-th random word is SplitMix64 of `seed + (n + 1) * γ`. -/
+
+def le64 (bs : ByteArray) (o : Nat) : Nat :=
+  (List.range 8).foldl (fun a k => a + (bs.get! (o + k)).toNat * 256 ^ k) 0
+
+def le64Bytes (n : Nat) : ByteArray :=
+  ⟨((List.range 8).map fun k => UInt8.ofNat (n / 256 ^ k % 256)).toArray⟩
+
+/-- SplitMix64 (Steele, Lea, Flood 2014): the `n`-th word of the stream seeded with `seed`. -/
+def splitMix64 (seed n : Nat) : Nat :=
+  let m := 2 ^ 64
+  let z := (seed + (n + 1) * 0x9E3779B97F4A7C15) % m
+  let z := (z ^^^ (z >>> 30)) * 0xBF58476D1CE4E5B9 % m
+  let z := (z ^^^ (z >>> 27)) * 0x94D049BB133111EB % m
+  z ^^^ (z >>> 31)
+
+def decimal (n : Nat) : ByteArray := (toString n).toUTF8
+
+/-- A call of a standard capability member, if `name` is one. -/
+def ioCall (w : World) (name : String) (args : List Val) (M : Mem) (sp roLo roHi : Nat) :
+    Option (Except String (Outcome × Mem)) :=
+  let rd (x n : Nat) : Except String ByteArray :=
+    match M.read x n sp with
+    | some b => pure b
+    | none => throw s!"Interp: {name}: address {x} is not readable"
+  let wr (M : Mem) (x : Nat) (bs : ByteArray) : Except String Mem :=
+    match M.write x bs sp roLo roHi with
+    | some M => pure M
+    | none => throw s!"Interp: {name}: address {x} is not writable"
+  let emit (M : Mem) (stream : Nat) (bs : ByteArray) : Mem :=
+    if stream == 2 then { M with err := M.err ++ bs } else { M with out := M.out ++ bs }
+  -- `OutLog` at `o`: write `bs`, counting `nl` more lines
+  let out (o : Nat) (bs : ByteArray) (nl : Nat) : Except String (Outcome × Mem) := do
+    let log ← rd o 24
+    let M := emit M (le64 log 0) bs
+    let M ← wr M (o + 8) (le64Bytes ((le64 log 8 + bs.size) % 2 ^ 64))
+    let M ← wr M (o + 16) (le64Bytes ((le64 log 16 + nl) % 2 ^ 64))
+    pure (.returned [], M)
+  -- a counter at `o` (the oracle's position): its value, and the model advanced by one
+  let next (o : Nat) : Except String (Nat × Mem) := do
+    let n := le64 (← rd o 8) 0
+    pure (n, ← wr M o (le64Bytes ((n + 1) % 2 ^ 64)))
+  match name, args with
+  | "clever_io_write", [.ptr o, .ptr d, .bv _ n] => some do out o (← rd d n) 0
+  | "clever_io_println", [.ptr o, .ptr d, .bv _ n] => some do out o ((← rd d n).push 10) 1
+  | "clever_io_print_u64", [.ptr o, .bv _ x] => some do out o ((decimal x).push 10) 1
+  | "clever_io_read_byte", [.ptr o] => some do
+    let st ← rd o 16
+    let pos := le64 st 8
+    if le64 st 0 != 0 || pos ≥ w.input.size then return (.returned [.bv .w64 256], M)
+    let M ← wr M (o + 8) (le64Bytes (pos + 1))
+    pure (.returned [.bv .w64 (w.input.get! pos).toNat], M)
+  | "clever_io_clock_now", [.ptr o] => some do
+    let (n, M) ← next o
+    pure (.returned [.bv .w64 ((w.clock + n) % 2 ^ 64)], M)
+  | "clever_io_random", [.ptr o] => some do
+    let (n, M) ← next o
+    pure (.returned [.bv .w64 (splitMix64 w.seed n)], M)
+  | _, _ => none
 
 /-! ## The machine -/
 
@@ -1120,6 +1200,12 @@ partial def exec (P : Prog) (f : CFunc) (depth : Nat) (body : Array CInst) (i : 
         let imp := P.imports[ii]!
         let size := M.b.size
         let vs := (imp.params.zip vals.toList).map fun (t, r) => r.toVal t
+        match P.world.bind (ioCall · imp.name vs M sp P.roLo P.roHi) with
+        | some (.error msg) => ⟨.err msg, L, M, sp, fuel⟩
+        | some (.ok (.trapped r, M')) => ⟨.trap r, L, M', sp, fuel⟩
+        | some (.ok (.returned rs, M')) =>
+          exec P f depth body (i + 1) (setDsts L dsts (rs.map RV.ofVal).toArray) M' sp fuel
+        | none =>
         match P.host imp.name vs M.b with
         | .error msg => ⟨.err msg, L, M, sp, fuel⟩
         | .ok (.trapped r, B') => ⟨.trap r, L, { M with b := B' }, sp, fuel⟩
@@ -1231,7 +1317,7 @@ def compileModule (cfg : Config) (m : Module) (mem : ByteArray) :
     let mut M := M
     for _ in [M.size:sp] do M := M.push 0
     M
-  pure ({ funcs := cfuncs, imports, host := cfg.host, roLo, roHi, maxDepth := cfg.maxDepth,
+  pure ({ funcs := cfuncs, imports, host := cfg.host, world := cfg.world, roLo, roHi, maxDepth := cfg.maxDepth,
           fuel0 := cfg.fuel, heapLimit := m.limits.heap, dataAddrs := addrs }, M, sp)
 
 /-- Full result of `callFuncWith`. -/
@@ -1293,6 +1379,9 @@ structure RunResult where
   /-- Final contents of every `&mut` argument, as `(parameter name, value)`, in parameter
   order (empty if the call trapped). -/
   mutated : List (String × Core.Value) := []
+  /-- What a run of `main` wrote to standard output and standard error (SPEC-v3 §4.4). -/
+  out : ByteArray := .empty
+  err : ByteArray := .empty
   deriving Inhabited
 
 /-- Stable textual rendering used by `clever run` and test expectations:
@@ -1558,7 +1647,7 @@ def runFunctionWith (cfg : Config) (core : Core.Program) (m : Module) (fn : Stri
   let flowArgs ← adaptArgs fn logical ff.paramTys
   let r ← callFuncWith cfg m fn flowArgs M heap (cells.map (·.1))
   match r.outcome with
-  | .trapped reason => pure { outcome := .error reason }
+  | .trapped reason => pure { outcome := .error reason, out := r.final.out, err := r.final.err }
   | .returned vals =>
     let mut final := r.final
     let value ← if retAgg then
@@ -1601,7 +1690,7 @@ def runFunctionWith (cfg : Config) (core : Core.Program) (m : Module) (fn : Stri
     unless live.isEmpty && final.h.used == 0 do
       throw s!"Interp: heap leak: {live.length} block(s) still live after `{fn}` returned \
         (heapUsed {final.h.used}; a compiler bug)"
-    pure { outcome := .ok value, mutated }
+    pure { outcome := .ok value, mutated, out := final.out, err := final.err }
 
 /-- Default instruction budget of `runFunction` (10^9). -/
 def runFuel : Nat := 1000000000

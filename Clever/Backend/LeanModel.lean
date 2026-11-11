@@ -1,5 +1,6 @@
 import Clever.Core.Core
 import Clever.Core.Walk
+import Clever.Core.Caps
 import Clever.Backend.LeanKeywords
 import Clever.Kernel.Script
 
@@ -2597,10 +2598,22 @@ def ModelParts.render (m : ModelParts) (skeleton : Bool := false) : String :=
     sec "Law statements" (laws.map fun l => if l.extra.isEmpty then l.stmt else l.stmt ++ "\n" ++ l.extra) ++
     sec "Laws" (laws.map (·.theorem)) ++ m.tail
 
+/-- SPEC-v3 §4.4, §4.6: the members of the standard (world) capabilities run the host on
+every target, but in the model each is its model function (state passing), so laws about
+code over `&mut Out`, `&mut In`, .. are laws about their models (`Program.worldModels`). -/
+def worldToModel (p : Core.Program) : Core.Program :=
+  if p.worldModels.isEmpty then p else
+  let callee : String → String := fun n => (p.worldModels.lookup n).getD n
+  { p with
+    funcs := (p.funcs.filter fun f => (p.worldModels.lookup f.name).isNone).map
+      (Caps.substFunc id callee id id)
+    laws := p.laws.map fun l => { l with claim := Caps.substE id callee id id l.claim } }
+
 /-- SPEC-v3 §10.5: `suspend` functions, task bodies and scheduler operations are the
 program fragment of concurrency; the model leaves them out (difftest reports their calls as
 `skip: program fragment`), and models the logic they call as usual. -/
 def dropSuspend (p : Core.Program) : Core.Program :=
+  let p := worldToModel p
   if p.funcs.any (·.isSuspend) then { p with funcs := p.funcs.filter (!·.isSuspend) } else p
 
 /-- Build the parts of the Lean 4 model (namespace `moduleName`) of the program; see the

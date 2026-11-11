@@ -1,0 +1,14 @@
+// SPEC-v3 §4.4: the clock and randomness oracles. Run with a fixed clock and seed
+// (`clever run --clock T --seed S`, CLEVER_CLOCK / CLEVER_SEED for a native or wasm build),
+// the readings are T, T + 1, .. and the words SplitMix64 of the seed (tests/io/run.sh
+// computes the expected lines in Python).
+fun main(io: Io) {
+  val t0 = io.clock.now()
+  val t1 = io.clock.now()
+  io.out.printU64(t0)
+  io.out.printU64(t1 - t0)
+  for (i in 0u64 until 3u64) {
+    val r = io.rng.nextU64()
+    io.out.printU64(r)
+  }
+}

@@ -1,0 +1,5 @@
+// SPEC-v3 §4.4: nothing but the runtime makes an `Io`
+fun main(io: Io) {
+  val other = Io(io.out, io.err, io.inp, io.clock, io.rng)
+  other.out.println(b"hi")
+}

@@ -49,6 +49,8 @@ def usage : String :=
   clever wasm F -o out.wasm [--no-opt] [--opt-off P1,P2,...] [--direct | --via-c]
   clever wasm-c F [-o out.c] [--no-opt]
     c, wasm, wasm-c: [--caps=host] [--trap=return] [--heap=host (wasm)]
+  clever c F --exe -o prog [--link host.c ...]    a native executable of main(io: Io)
+  clever run F main [--clock T] [--seed S]       main(io: Io) on this process's input
   clever lean F [-o Model.lean] [--calls CALLS]
   clever wgsl F [-o out.wgsl] [--no-opt]
   clever ast F | clever core F | clever flow F [--target c|wasm|wgsl|interp] [--no-opt]
@@ -80,6 +82,13 @@ structure Opts where
   /-- `--caps=host`, `--trap=return`, `--heap=host` (SPEC-v3 §2.4, §4.6): a build for a
   long-running host (`clever c`, `clever wasm`, `clever wasm-c`). -/
   host : Backend.C.HostOpts := {}
+  /-- `--clock T` (SPEC-v3 §4.4): the first reading of the interpreter's clock. -/
+  clock : Nat := 0
+  /-- `--exe` (SPEC-v3 §4.5): `clever c` builds a native executable of `main(io: Io)`. -/
+  exe : Bool := false
+  /-- `--link F` (with `--exe`): more C sources or objects for `$CC`, such as the host of a
+  `--caps=host` capability. -/
+  links : List String := []
 
 /-- Split `-o path` / `--target t` / `--calls file` / `--no-opt` / `--via-c` / `--direct` options from
 positional arguments. -/
@@ -102,6 +111,10 @@ where
     | "--trap=abort" :: rest, pos, o => go rest pos { o with host := { o.host with trapReturn := false } }
     | "--heap=host" :: rest, pos, o => go rest pos { o with host := { o.host with heapHost := true } }
     | "--heap=builtin" :: rest, pos, o => go rest pos { o with host := { o.host with heapHost := false } }
+    | "--clock" :: s :: rest, pos, o =>
+      go rest pos { o with clock := (Driver.parseNat? s).getD o.clock }
+    | "--exe" :: rest, pos, o => go rest pos { o with exe := true }
+    | "--link" :: f :: rest, pos, o => go rest pos { o with links := o.links ++ [f] }
     | "--seed" :: s :: rest, pos, o =>
       go rest pos { o with seed := (Driver.parseNat? s).getD o.seed }
     | "--opt-off" :: ps :: rest, pos, o =>
@@ -175,6 +188,32 @@ def cmdCheck (file : String) : IO UInt32 :=
     | .ok core =>
       IO.println s!"ok: {core.funcs.length} functions, {core.laws.length} laws"
       return 0
+    | .error e => reportError file e
+
+/-- Everything on standard input. -/
+partial def readStdin : IO ByteArray := do
+  let h ← IO.getStdin
+  let rec go (acc : ByteArray) : IO ByteArray := do
+    let b ← h.read 65536
+    if b.isEmpty then pure acc else go (acc ++ b)
+  go .empty
+
+/-- `clever run F main [--clock T] [--seed S]` (SPEC-v3 §4.5): the program in the reference
+interpreter, with this process's standard input; prints what it writes. Exit 3 on a trap
+(the trap line goes to standard error). -/
+def cmdRunMain (file : String) (clock seed : Nat) : IO UInt32 :=
+  withSource file fun src => do
+    let input ← readStdin
+    match Driver.runMain src { input, clock, seed } with
+    | .ok r =>
+      let out ← IO.getStdout
+      out.write r.out
+      out.flush
+      let err ← IO.getStderr
+      err.write r.err
+      match r.outcome with
+      | .ok _ => return 0
+      | .error reason => IO.eprintln s!"trap: {reason}"; return 3
     | .error e => reportError file e
 
 def cmdRun (file fnName : String) (args : List String) (target : Option String)
@@ -263,6 +302,37 @@ def cmdWasmViaC (file : String) (out : Option String) (optimize : Bool)
       finally
         try IO.FS.removeFile tmp catch _ => pure ()
 
+/-- `clever c F --exe -o prog` (SPEC-v3 §4.5): the program with its `main(io: Io)` entry and
+the C host of the standard capabilities, compiled by `$CC` (default `cc`) with `-O2`. -/
+def cmdExe (file : String) (out : Option String) (optimize : Bool) (manifest : Option String)
+    (opts : Flow.Optimize.Options) (host : Backend.C.HostOpts) (links : List String) : IO UInt32 :=
+  withSource file fun src => do
+    let some p := out | IO.eprintln "clever c --exe: -o prog is required"; return 2
+    let proven ← match ← provenOf file src manifest with
+      | .ok p => pure p
+      | .error e => IO.eprintln e; return 1
+    match Driver.compileExe src optimize proven opts host with
+    | .error e => reportError file e
+    | .ok csrc =>
+      let cc := ((← IO.getEnv "CC").filter (· != "")).getD "cc"
+      let cfile := p ++ ".c"
+      IO.FS.writeFile cfile csrc
+      -- `par for` needs the parallel runtime, beside the compiler's build tree
+      let rt ← if (csrc.splitOn "clv_par_for(").length > 1 then do
+          let app ← IO.appPath
+          let root := (app.parent.bind (·.parent) |>.bind (·.parent) |>.bind (·.parent))
+          match root with
+          | some r => pure [(r / "runtime" / "clever_rt.c").toString]
+          | none => pure []
+        else pure []
+      let ccArgs := #["-std=c11", "-O2", "-w", cfile] ++ rt.toArray ++ links.toArray ++ #["-o", p, "-lpthread"]
+      let r ← IO.Process.output { cmd := cc, args := ccArgs }
+      unless r.stderr.isEmpty do IO.eprint r.stderr
+      if r.exitCode != 0 then
+        IO.eprintln s!"clever c --exe: {cc} failed (exit {r.exitCode})"
+        return 2
+      return 0
+
 def cmdLean (file : String) (out calls : Option String) : IO UInt32 := do
   let name := leanModuleName out
   match calls with
@@ -294,8 +364,11 @@ def mainCompiler (argv : List String) : IO UInt32 := do
     return 1
   match pos with
   | ["check", file] => cmdCheck file
+  | ["run", file, "main"] => cmdRunMain file o.clock o.seed
   | "run" :: file :: fnName :: args => cmdRun file fnName args target optimize useProofs opts
-  | ["c", file] => emitProven file out useProofs fun src proven =>
+  | ["c", file] =>
+    if o.exe then cmdExe file out optimize useProofs opts host o.links
+    else emitProven file out useProofs fun src proven =>
       Driver.compileC src optimize proven opts countChecks host
   | ["wasm", file] =>
     if viaC && direct then do

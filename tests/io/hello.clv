@@ -1,0 +1,6 @@
+// SPEC-v3 §4.5: `main` receives the run's `Io` and prints through its output stream
+fun main(io: Io) {
+  io.out.println(b"hello, world")
+  io.out.printU64(42)
+  io.err.println(b"to standard error")
+}

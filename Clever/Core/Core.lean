@@ -777,6 +777,11 @@ structure Program where
   /-- Capability classes and their models, `(C, M)` (SPEC-v3 §4.4); `Core.Caps.run`
   substitutes the models (model mode). -/
   caps : List (String × String) := []
+  /-- The world capabilities among `caps` (`@world cap class`, the standard `Io` ones). -/
+  worldCaps : List String := []
+  /-- After `Caps.run`: each world member's host symbol and its model function, which the
+  Lean model calls instead (SPEC-v3 §4.6). -/
+  worldModels : List (String × String) := []
   /-- Generic functions as elaborated (SPEC-v3 §3.2), checked once against their bounds.
   Not compiled: Mono puts one instance per use into `funcs` (`Func.instOf`); the Lean model
   emits both and proves each instance equal to its generic (`.mono`). -/

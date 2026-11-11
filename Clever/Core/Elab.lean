@@ -1027,6 +1027,24 @@ def capModelOf? (n : String) : ElabM (Option String) := do
   | some (.data d) => pure (d.capModel.map (·.2))
   | _ => pure none
 
+/-- Is `n` a world capability (`@world cap class`, SPEC-v3 §4.4)? -/
+def capWorld (n : String) : ElabM Bool := do
+  match ← findDecl? n with
+  | some (.data d) => pure d.capWorld
+  | _ => pure false
+
+/-- A record that holds capabilities (`Io`, SPEC-v3 §4.4): the first such field's class.
+It is as affine as a capability: never constructed, copied, stored or returned. -/
+def holdsCap? (n : String) : ElabM (Option String) := do
+  match ← findDecl? n with
+  | some (.data d) =>
+    if d.capModel.isSome then return none
+    for f in d.fields do
+      if let .named _ c := f.ty then
+        if (← capModelOf? c).isSome then return some c
+    return none
+  | _ => pure none
+
 /-- A capability's fields are its model's, and nobody reads them (SPEC-v3 §4.4). -/
 def noCapFields (p : Pos) (rn : String) (f : String) : ElabM Unit := do
   if (← capModelOf? rn).isSome then
@@ -1285,7 +1303,9 @@ partial def tyHasEnum (env : RecordEnv) : Ty → Bool
 
 /-- The capability class a type is or contains (arrays, slices, tuples), if any. -/
 partial def capInTy? : Ty → ElabM (Option String)
-  | .record n => do pure (if (← capModelOf? n).isSome then some n else none)
+  | .record n => do
+    if (← capModelOf? n).isSome then return some n
+    return (← holdsCap? n).map fun _ => n
   | .array e _ | .slice e => capInTy? e
   | .tuple ts | .adt _ ts => ts.findSomeM? capInTy?
   | _ => pure none
@@ -1299,7 +1319,10 @@ def checkTyUse (p : Pos) (u : TyUse) (t : Ty) : ElabM Unit := do
     match u with
     | .paramRef _ | .paramOwn _ =>
       unless top do throwAt p s!"capability `{c}` cannot be an element of an array, a slice, a tuple or an enum (SPEC-v3 §4.4)"
-    | .field => throwAt p s!"capability `{c}` cannot be a field of a record (SPEC-v3 §4.4)"
+    | .field =>
+      -- the standard capabilities are the fields of `Io` (SPEC-v3 §4.4)
+      unless top && (← capWorld c) do
+        throwAt p s!"capability `{c}` cannot be a field of a record (SPEC-v3 §4.4)"
     | .result _ => throwAt p s!"capability `{c}` cannot be returned: a capability is affine (SPEC-v3 §4.4)"
     | .lawParam => throwAt p s!"a law over a capability is stated over its model: use the model type instead of `{c}` (SPEC-v3 §4.6)"
     | _ => throwAt p s!"capability `{c}` cannot be stored in a local: a capability is affine, borrow it (SPEC-v3 §4.4)"
@@ -1965,7 +1988,7 @@ partial def elabFunc (d : Syntax.FunDecl) : ElabM Unit := do
   let mut capsSeen : List String := []
   for q in params do
     if let .record n := q.ty then
-      if (← capModelOf? n).isSome then
+      if (← capModelOf? n).isSome || (← holdsCap? n).isSome then
         if q.mode == .own then
           throwAt q.pos s!"capability parameter `{q.name}` must be borrowed (`&{n}` or `&mut {n}`): capabilities passed by value are not implemented yet"
         if d.isExport && capsSeen.contains n then
@@ -4121,7 +4144,7 @@ partial def elabPlaceExpr : Syntax.Expr → ElabM (Place × Option LocalKind)
 
 partial def elabRecordCons (p : Pos) (rn : String) (args : List Syntax.Arg) (exp : Option Ty)
     (tyArgs : Option (List Syntax.TypeExpr) := none) : ElabM Expr := do
-  if (← capModelOf? rn).isSome then
+  if (← capModelOf? rn).isSome || (← holdsCap? rn).isSome then
     throwAt p s!"cannot construct capability `{rn}`: a capability enters a program only as a parameter of `main` or of an `export` (SPEC-v3 §4.4)"
   let dd ← getData p rn
   unless dd.tparams.isEmpty do return ← elabGenericCons p dd none args exp tyArgs
@@ -4254,7 +4277,7 @@ partial def elabCopy (p : Pos) (recv : Syntax.Expr) (args : List Syntax.Arg) (ex
     | none =>
       let .record rn := r.ty | throwAt p s!"`copy` needs a record, a value class or an enum variant under a smart cast (`is E.V`), found {r.ty}"
       pure (rn, ← getData p rn)
-  if (← capModelOf? rn).isSome then
+  if (← capModelOf? rn).isSome || (← holdsCap? rn).isSome then
     throwAt p s!"cannot copy capability `{rn}`: a capability is affine (SPEC-v3 §4.4)"
   expectTy p exp r.ty
   let mut idxs : List Nat := []
@@ -6001,6 +6024,8 @@ def elabProgramWith (prog : Syntax.Program) (index : Bool)
       ctFuncs := s.ctFuncs
       caps := prog.decls.filterMap (fun d => match d with
         | .data dd => dd.capModel.map fun (_, m) => (dd.name, m) | _ => none)
+      worldCaps := prog.decls.filterMap (fun d => match d with
+        | .data dd => if dd.capWorld then some dd.name else none | _ => none)
       generics
       instances := s.instances
       traits := traitInfos.map fun t => (t.name, t.methods)

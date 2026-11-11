@@ -1696,6 +1696,15 @@ partial def parseDecl : P Decl := do
       bump_
       return .func { (← parseFun t.pos false false) with isSuspend := true }
     expected "a declaration (`suspend` must be followed by `fun`)"
+  | .attr "world" _ =>
+    -- `@world cap class` (SPEC-v3 §4.4): only in the compiler's prelude (`Driver.parse`)
+    bump_
+    skipNls
+    match ← parseDecl with
+    | .data dd =>
+      if dd.capModel.isNone then failAt t.pos "`@world` must be followed by a `cap class`"
+      return .data { dd with capWorld := true }
+    | d => failAt d.pos "`@world` must be followed by a `cap class`"
   | .attr "symbol" _ =>
     failAt t.pos "`@symbol(\"sym\")` names the host symbol of a capability member; it is only allowed on an `extern fun` inside a `cap class` (SPEC-v3 §4.6)"
   | .attr n _ => failAt t.pos s!"unknown attribute `@{n}`"

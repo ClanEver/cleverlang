@@ -1,0 +1,116 @@
+// SPEC-v3 §4.5, §4.6: the end-to-end example of the effects stream. `main` reads commands
+// from standard input through `Io`, applies them to a `Storage` capability and prints the
+// results. `transfer` has a law, proven in model mode (`clever prove`): it never changes
+// the total. In model mode the storage starts as the zero `Ledger`; built with
+// `--caps=host` the storage is the host's (tests/io/ledger_host.c).
+//
+// Commands, numbers separated by blanks: `0 k x` deposits x into account k, `1 a b x`
+// moves x from a to b, `2` prints the total, `3 k` prints the balance of k.
+
+// the model of the storage: four balances
+data Ledger(val bal: Array<U64, 4>)
+
+// an absent account reads 0, a write to it is dropped
+fun Ledger.get(&this, k: U64): U64 = if (k < 4) { this.bal[k] } else { 0 }
+fun Ledger.set(&mut this, k: U64, v: U64) {
+  if (k < 4) {
+    var b = this.bal
+    b[k] = v
+    this = Ledger(b)
+  }
+}
+
+cap class Storage models Ledger {
+  extern fun get(&this, k: U64): U64
+  extern fun set(&mut this, k: U64, v: U64)
+}
+
+// the total supply, as U128 so that it cannot overflow
+fun total(l: &Ledger): U128 =
+  l.bal[0].toU128() + l.bal[1].toU128() + l.bal[2].toU128() + l.bal[3].toU128()
+
+// move `amount` from one account to another; false (and no change) when it cannot
+fun transfer(s: &mut Storage, from: U64, to: U64, amount: U64): Bool
+  ensures total(s) == total(old(s))
+    proof by
+      intro s f t a r h
+      rcases s with ⟨⟨⟨l⟩, hl⟩⟩
+      match l, hl with
+      | [x0, x1, x2, x3], hsz =>
+        have cases4 (u : UInt64) : u = 0 ∨ u = 1 ∨ u = 2 ∨ u = 3 ∨ 4 ≤ u := by
+          rw [UInt64.le_iff_toNat_le]; simp only [← UInt64.toNat_inj]; simp; omega
+        -- `delta`, not `simp [f]`: no equation lemmas (a proof may not add declarations)
+        delta transfer «Ledger$get» «Ledger$set» at h
+        delta total
+        rcases cases4 f with rfl | rfl | rfl | rfl | hf <;>
+          rcases cases4 t with rfl | rfl | rfl | rfl | ht <;>
+          simp_all <;>
+          (repeat' split at h) <;> (try simp_all) <;> subst h <;>
+          simp [UInt64.le_iff_toBitVec_le, UInt64.lt_iff_toBitVec_lt] at * <;>
+          clear cases4 hsz hl <;> bv_omega
+{
+  if (from >= 4 || to >= 4 || from == to) { return false }
+  val fb = s.get(from)
+  val tb = s.get(to)
+  val nt = tb +% amount
+  if (fb < amount || nt < tb) { return false }
+  s.set(from, fb - amount)
+  s.set(to, nt)
+  true
+}
+
+// add `amount` to account `k`; false when it is no account or the balance would overflow
+fun deposit(s: &mut Storage, k: U64, amount: U64): Bool {
+  if (k >= 4) { return false }
+  val b = s.get(k)
+  if (b +% amount < b) { return false }
+  s.set(k, b + amount)
+  true
+}
+
+// the next decimal number on the input, skipping blanks; null at the end of the input or
+// at a byte that is neither a digit nor a blank (and on overflow)
+partial fun readNumber(inp: &mut In): U64? {
+  var c = inp.readByte()
+  while (c == 32 || c == 10 || c == 9 || c == 13) { c = inp.readByte() }
+  if (c < 48 || c > 57) { return null }
+  var n = 0u64
+  while (c >= 48 && c <= 57) {
+    if (n > 1844674407370955161) { return null }
+    val d = c - 48
+    if (n * 10 > 18446744073709551615 - d) { return null }
+    n = n * 10 + d
+    c = inp.readByte()
+  }
+  n
+}
+
+// the total, read through the capability
+fun supply(s: &Storage): U128 =
+  s.get(0).toU128() + s.get(1).toU128() + s.get(2).toU128() + s.get(3).toU128()
+
+fun flag(b: Bool): U64 = if (b) { 1 } else { 0 }
+
+partial fun main(io: Io, s: &mut Storage) {
+  while (true) {
+    val op = readNumber(io.inp) ?: break
+    if (op == 0) {
+      val k = readNumber(io.inp) ?: break
+      val x = readNumber(io.inp) ?: break
+      io.out.printU64(flag(deposit(s, k, x)))
+    } else if (op == 1) {
+      val a = readNumber(io.inp) ?: break
+      val b = readNumber(io.inp) ?: break
+      val x = readNumber(io.inp) ?: break
+      io.out.printU64(flag(transfer(s, a, b, x)))
+    } else if (op == 2) {
+      io.out.printU64(supply(s).truncU64())
+    } else if (op == 3) {
+      val k = readNumber(io.inp) ?: break
+      io.out.printU64(s.get(k))
+    } else {
+      io.err.println(b"unknown command")
+      break
+    }
+  }
+}

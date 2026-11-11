@@ -143,6 +143,22 @@ def withOrdPrelude (prog : Syntax.Program) (src : String) : Except String Syntax
   let pre ← (Syntax.Parser.parseProgram ordPrelude).mapError (s!"Clever/Prelude/ord.clv:" ++ ·)
   return ⟨prog.decls ++ pre.decls⟩
 
+/-- The text of `Clever/Prelude/io.clv`: the standard capabilities and `Io` (SPEC-v3 §4.4). -/
+def ioPrelude : String := include_str "Prelude/io.clv"
+
+/-- `prog` with every declaration of the io prelude appended when it names any of them
+(they refer to each other through extension functions, so they come together). A program
+that declares one of those names itself keeps its own declarations and gets none. -/
+def withIoPrelude (prog : Syntax.Program) (src : String) : Except String Syntax.Program := do
+  let toks ← Syntax.Lexer.tokenize ioPrelude
+  let pre ← (Syntax.Parser.parseTokens toks).mapError (s!"Clever/Prelude/io.clv:" ++ ·)
+  let names := pre.decls.map (·.name)
+  let own := prog.decls.map (·.name)
+  if own.any names.contains then return prog
+  let used := (identsOf (← Syntax.Lexer.tokenize src)).any names.contains
+  if !used then return prog
+  return ⟨prog.decls ++ pre.decls⟩
+
 /-- A resolved package build (`Pkg.resolve`) as a surface AST with the prelude
 declarations it uses, checked for `@hw` outside the prelude. -/
 def finishParse (prog : Syntax.Program) (src : String) : Except String Syntax.Program := do
@@ -150,7 +166,10 @@ def finishParse (prog : Syntax.Program) (src : String) : Except String Syntax.Pr
     if let .func f := d then
       if f.hw.isSome then
         throw (f.pos.errorAt "`@hw` is reserved for the compiler's intrinsic prelude (Clever/Prelude/hw.clv)")
-  withOrdPrelude (← withPrelude prog src) src
+    if let .data dd := d then
+      if dd.capWorld then
+        throw (dd.pos.errorAt "`@world` is reserved for the standard capabilities (Clever/Prelude/io.clv)")
+  withOrdPrelude (← withIoPrelude (← withPrelude prog src) src) src
 
 /-- Source → surface AST, with the prelude declarations the program uses. A combined
 package source (SPEC-v3 §8.1) is resolved by `Pkg.resolve` first. -/
@@ -544,6 +563,80 @@ def run (src : String) (fn : String) (args : List String) (t : Target := .interp
   let vals ← parseCall core fn args
   let m ← toFlow core t optimize proven opts
   Flow.Interp.runFunction core m fn vals
+
+/-! ## Programs with `main(io: Io)` (SPEC-v3 §4.5) -/
+
+/-- The zero value of a model type (a capability parameter of `main` other than `Io` starts
+as its model's zero value in model mode). -/
+partial def zeroValue (env : RecordEnv) : Ty → Except String Value
+  | .bool => pure (.bool false)
+  | .uint w => pure (.uint w 0)
+  | .sint w => pure (.sint w 0)
+  | .unit => pure .unit
+  | .array e n => do pure (.array e (← (List.range n).mapM fun _ => zeroValue env e))
+  | .record r => do
+    let some d := env.find? r | throw s!"unknown record {r}"
+    pure (.record r (← d.fields.mapM (zeroValue env ·.ty)))
+  | t => throw s!"`main` cannot start with a zero value of type {t}"
+
+/-- The arguments of `clever_main`: the run's `Io` (standard output is stream 1, standard
+error stream 2, standard input stream 0, every counter 0), then the zero model value of
+every other capability parameter. -/
+def mainArgs (core : Core.Program) : Except String (List Value) := do
+  let some f := core.findFunc? "clever_main"
+    | throw "no `main(io: Io)` in this program"
+  let env := core.recordEnv
+  f.params.mapM fun q => do
+    let v ← zeroValue env q.ty
+    match q.ty, v with
+    | .record "Io", .record "Io" fs =>
+      let some d := env.find? "Io" | throw "no record Io"
+      pure (.record "Io" ((d.fields.zip fs).map fun (fd, x) => match fd.name, x with
+        | "out", .record r (_ :: rest) => .record r (.uint .w64 1 :: rest)
+        | "err", .record r (_ :: rest) => .record r (.uint .w64 2 :: rest)
+        | _, x => x))
+    | _, v => pure v
+
+/-- `clever run F main`: run the program in the reference interpreter with the world `w`
+(standard input, clock and seed). The result carries what it wrote. -/
+def runMain (src : String) (w : Flow.Interp.World) : Except String Flow.Interp.RunResult := do
+  let core ← frontend src
+  let args ← mainArgs core
+  let m ← toFlow core .interp
+  Flow.Interp.runFunctionWith { fuel := Flow.Interp.runFuel, world := some w } core m "clever_main" args
+
+/-- `runtime/clever_io.c`: the C host of the standard capabilities. -/
+def ioRuntimeC : String := include_str "../runtime/clever_io.c"
+
+/-- A native executable's C (`clever c F --exe`): the program's C, the standard
+capabilities' C host, and `main`, which builds the run's `Io` and the zero model value of
+every other capability parameter, calls `clever_main`, and exits 0. -/
+def compileExe (src : String) (optimize : Bool := true)
+    (proven : List (String × Nat × String) := []) (opts : Flow.Optimize.Options := {})
+    (host : Backend.C.HostOpts := {}) : Except String String := do
+  let core ← frontend src host.caps
+  let some f := core.findFunc? "clever_main"
+    | throw "--exe: the program has no `main(io: Io)` (SPEC-v3 §4.5)"
+  if !f.ret.isUnit then throw "--exe: `main` returns Unit"
+  let c ← Backend.C.emitCWith .native (← toFlow core .c optimize proven opts) false host
+  let env := core.recordEnv
+  let args ← mainArgs core
+  let mut decls : List String := []
+  let mut names : List String := []
+  for (q, k) in f.params.zipIdx do
+    let n := s!"clv_arg{k}"
+    let size := Ty.sizeOf env q.ty
+    let bytes := Flow.Lower.writeValue env (Array.replicate size 0) 0 ((args[k]?).getD .unit)
+    decls := decls ++ [s!"  static _Alignas(16) uint8_t {n}[{max size 1}] = \{" ++
+      ", ".intercalate (bytes.toList.map (toString ·.toNat)) ++ "};"]
+    names := names ++ [n]
+  let entry := ["", "/* clever c --exe (SPEC-v3 §4.5): the process entry point */",
+    "int main(void) {"] ++ decls ++
+    [s!"  clever_main({", ".intercalate names});", "  fflush(stdout);", "  return 0;", "}", ""]
+  pure (c ++ "
+/* runtime/clever_io.c */
+" ++ ioRuntimeC ++ "
+".intercalate entry)
 
 /-- `clever lean F --calls CALLS`: the Lean model followed by one `#eval` pair per call line
 `fn arg...` of `calls` (blank lines skipped): the first prints `>>> fn arg...`, the second
