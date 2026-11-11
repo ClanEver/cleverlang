@@ -3405,6 +3405,38 @@ every program (traps compared with the interpreter's reason, exactly), and the o
 the programs with limbs, narrow and signed widths, the heap and `par for`). Node runs with
 a 60 MB thread stack where the hard limit allows it, for 10^4-deep recursion.
 
+**J3: U2 and the proof half of U3 built; U1 not built.** `Clever/Backend/LeanModel/Mem.lean`
+holds the memory model `Mem := Nat → UInt8` (64-bit fields, copies, frame lemmas) and
+permission tokens `Perm` (a byte range with a fraction `num / den`) as predicates:
+`store8`/`store64` take a proof that the token is full and covers the bytes, so code
+written with them cannot write without the right. A `World` (memory, allocation frontier,
+the handle of every live reference) gives each reference the token `1 / rc` of its block,
+and the invariant `Inv` says each mortal block's `rc` counts its references, blocks are
+disjoint and below the frontier, `len ≤ cap < 2^40`. `tok_full_iff`: a reference's
+token is full exactly when it is the only reference (fractional permissions model RC,
+§11.4). The `Buf<U8>` operations of `Clever/Flow/Heap.lean` and Lower's push are
+transcribed over it (`push` writes in place only with the full token, else through
+`reserve`'s copy; `share`; `drop`; `len`; `get`), and proved to refine `Array UInt8`:
+`push_self` (`abs (push i v) i = (abs i).push v`), `push_other` (every other reference
+keeps its value, copy-on-write included), `push_inv`/`share_inv`/`drop_inv` (the
+invariant is kept), `share_abs`, `drop_abs`, `len_refines`, `get_refines`; only
+`propext`, `Classical.choice`, `Quot.sound` (`tests/unsafe/check.sh`). **Not built:**
+U1 (`unsafe fun`, `unsafe { }`, `RawPtr` and its operations, `Perm` as an affine Clever
+type erased at Mono; it was to follow poly P2, which has not landed), so the operations
+above are a Lean transcription of the Flow helpers rather than a Clever module
+`lib/std/unsafe/buf.clv`, Lower does not call such a module, the agreement between the
+transcription and the Flow helpers is by reading (each definition cites the helper it
+follows) and by the differential heap tests of §2, not proved; the trust report's `heap
+runtime refines model` row and the lockfile's record of `unsafe` blocks wait for U1. The
+model's allocator is a bump allocator (addresses are unobservable) and the `flags` field
+is not modeled.
+
+**J4 not attempted.** LNSym (`leanprover/LNSym`, main) needs Lean v4.35.0 and its own
+dependency set, while Clever is on v4.34.0, so it cannot be a dependency of this package
+without a toolchain change; the validation would be a separate project that consumes
+`clever asm` output and the Flow of `@hw` functions. Assembly stays trusted (through
+clang), as today.
+
 ---
 
 ## 12. quantus: acceptance stream
@@ -3779,6 +3811,10 @@ in the commit.
   and byte counts and heap sizes are `bv 32` on w32; the JS module's ABI and typed API
   (`instantiate(..).exports` / `.api`) written down; the JS pipeline keeps calls (no loop
   expansion, no heuristic inlining, `inline fun`s above 60 Flow instructions stay calls).
+- 2026-11-11 (`js`): §11.4, §11.7: U2 and the refinement proofs of U3 are built over a Lean
+  transcription of the heap helpers before U1 (the surface) exists; a reference's
+  permission is the fraction `1 / rc` of its block. J4 recorded as not attempted (LNSym
+  needs Lean v4.35.0).
 ---
 
 ## Appendix A. Decisions

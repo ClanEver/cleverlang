@@ -46,6 +46,7 @@ import Clever.Backend.LeanKeywords
 import Clever.Backend.LeanModel
 import Clever.Backend.WGSL
 import Clever.Backend.Js
+import Clever.Backend.LeanModel.Mem
 import Clever.Backend.Metal
 import Clever.Driver
 import Clever.Proof.Sha256

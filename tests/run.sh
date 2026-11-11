@@ -148,5 +148,8 @@ python3 tools/perf_expect.py --kinds static,count
 echo "== JS target: typed API, w32 legalization in the interpreter, clever wgsl (SPEC-v3 §11)"
 tests/js/run.sh
 
+echo "== unsafe code: memory model, permission tokens, Buf<U8> refinement (SPEC-v3 §11.4)"
+tests/unsafe/check.sh
+
 echo "== differential run"
 exec python3 tools/difftest.py "$@"
