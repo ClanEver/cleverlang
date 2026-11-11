@@ -1,0 +1,70 @@
+// Maps and sets with byte-string keys (SPEC-v3 §2.2): `Bytes` and `String` keys in bytewise
+// order (a prefix first), scalar values; every operation, iteration in key order, and many
+// insertions and removals in a scrambled order.
+
+export fun basics(n: U64): String {
+  var m = Map<Bytes, U64>()
+  m.set(b"banana", 1u64)
+  m.set(b"apple", 2u64)
+  m.set(b"cherry", 3u64)
+  m.set(b"app", 4u64)
+  m.set(b"", 5u64)
+  m.set(b"banana", 10u64 + n)
+  val g = m.get(b"banana") ?: 0u64
+  val r = m.remove(b"apple") ?: 0u64
+  val r2 = m.remove(b"apple") ?: 99u64
+  val u = m.update(b"cherry") { it = it * 100u64 }
+  val u2 = m.update(b"nope") { it = 0u64 }
+  val app = m.contains(b"app")
+  var out = ""
+  for ((k, v) in m) { out = "$out [$k=$v]" }
+  "$g $r $r2 $u $u2 $app ${m.len}$out"
+}
+
+export fun strings(k: U32): String {
+  var s = Set<String>()
+  s.add("zeta")
+  s.add("alpha")
+  val again = s.add("zeta")
+  s.add("é")
+  s.add("$k")
+  val gone = s.remove("alpha")
+  var names = ""
+  for (x in s) { names = "$names,$x" }
+  var ns = Map<String, U32>()
+  ns.set("x", 1u32)
+  ns.set("y$k", 2u32)
+  val y = ns.get("y$k") ?: 0u32
+  val z = ns.contains("z")
+  "$again $gone ${s.len}$names $y $z"
+}
+
+// keys `i * step % n` in decimal, then every third one removed
+export fun scrambled(n: U32, step: U32): String {
+  var m = Map<Bytes, U32>()
+  for (i in 0u32 until n) {
+    val k = i * step % n
+    val ks = "$k"
+    val key = ks.utf8
+    m.set(key, i)
+  }
+  for (i in 0u32 until n) {
+    if (i % 3u32 == 0u32) {
+      val ks = "$i"
+      val key = ks.utf8
+      m.remove(key)
+    }
+  }
+  var h = 0u32
+  var c = 0u32
+  for ((k, v) in m) {
+    for (j in 0u64 until k.len) { h = h *% 31u32 +% k[j].toU32() }
+    h = h *% 7u32 +% v
+    c = c + 1u32
+  }
+  val lo = b"1"
+  val hi = b"2"
+  var inRange = 0u32
+  for ((k, v) in m.range(lo, hi)) { inRange = inRange + 1u32 }
+  "$c $h ${m.len} $inRange"
+}

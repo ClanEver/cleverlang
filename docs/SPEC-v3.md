@@ -1121,9 +1121,18 @@ O(n) insert and remove; the operations are Clever functions generated per key/va
 (`Core/MapGen.lean`) and appended like the prelude; Elab types a map `adt "std$Map" [K, V]`
 and erases it to `Bytes` with `String`, so moves, drops, `share()` and copy-on-write are
 those of `Bytes` (`tests/cases/heap_map.clv`, `err_heap_map_*`). Not built: other key and
-value types (`Bytes`/`String` keys, heap values: they need heap elements), a `Map` at the host ABI, the `Clever.Map` sorted-list model and its lemmas (the Lean
+value types (heap values: they need heap elements), a `Map` at the host ABI, the `Clever.Map` sorted-list model and its lemmas (the Lean
 model of a map is its bytes, so map laws are not stated yet; laws cannot take heap
 parameters).
+`Bytes` and `String` keys (stream `core-gaps`, 2026-11-11): `Map<Bytes, V>`, `Map<String, V>`,
+`Set<Bytes>`, `Set<String>` with the scalar values above, bytewise key order (a prefix
+first, which is codepoint order for `String`). One byte buffer `[count: U64][slots][key
+bytes]`, a slot being the key's offset and length (`U32` each) and the value, in key order;
+binary search over the slots, O(size) insertion and removal (`MapGen.sourceBytes`). Every
+operation and `update` take the key as a borrow (a `String` key as its bytes); iteration
+binds each key as a copy (`Bytes`, or a `String`); `first()`/`last()` (they would return an
+optional heap value) and `range` on `String` keys are not built
+(`tests/cases/heap_map_bytes`).
 `m.update(k) { v -> .. }` (B4 part, stream `core-gaps`, 2026-11-11): a generated template
 `update(m: &mut Buf<U8>, k: K, f: (&mut V) -> Unit): Bool` per map type, so the lambda is
 an ordinary template argument (captures, the aliasing rule that keeps it from touching `m`,
@@ -3911,7 +3920,8 @@ in the commit.
   each handle slot as a cell of the owning scope; `Ty.isHeap` keeps meaning "a handle", and
   `RecordEnv.handleOffsets` / `isHeapRecord` (on the record environment, as §0.7's
   `Ty.isHeap env` intended) say where a record's handles are.
-  `m.update(k) { v -> .. }` on maps (§2.8) as a generated template per map type.
+  `m.update(k) { v -> .. }` on maps (§2.8) as a generated template per map type. `Bytes` and
+  `String` map and set keys, with their own layout (§2.12), not a `Buf<Pair<K, V>>`.
   `Show` (§3.4, §3.6, §2.7): the trait and its integer and `Bool` impls are the compiler
   prelude `Clever/Prelude/show.clv`, not `lib/std/show.clv`, and its method appends to a
   buffer (`show(&this, out: &mut Buf<U8>)`) rather than returning a `String`, so nested

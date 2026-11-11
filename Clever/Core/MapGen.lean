@@ -62,8 +62,208 @@ def info? : Clever.Core.Ty → Option (String × Nat)
     some (prefixOf (toString k) none, (sizeOf? (toString k)).getD 0)
   | _ => none
 
+/-- Is `k` a byte-string key type (`Bytes`, `String`)? -/
+def byteKey (k : String) : Bool := k == "Bytes" || k == "String"
+
+/-- The Clever source of the helpers of `Map<K, v>` / `Set<K>` with byte-string keys
+(`K` = `Bytes` or `String`, whose bytes are the key; SPEC-v3 §2.2). One byte buffer:
+`[count: U64][count slots][key bytes]`; slot `i` is `[key offset: U32][key length: U32]`
+followed by the value (`VS` bytes), in ascending key order (bytewise, a shorter prefix
+first); a key offset is relative to the start of the key bytes, which follow the slots in
+insertion order. Lookups are a binary search over the slots; insertion and removal move the
+bytes after the slot, O(size). An empty map is the empty buffer. -/
+def sourceBytes (k : String) (v : Option String) : String :=
+  let vs := (v.bind sizeOf?).getD 0
+  let ss := 8 + vs
+  let P := prefixOf k v
+  let S := s!"{ss}u64"
+  let common := s!"
+fun {P}count(m: &Bytes): U64 = if (m.len == 0u64) \{ 0u64 } else \{ m.loadLe64(0u64) }
+
+fun {P}len(m: &Bytes): U64 = {P}count(m)
+
+// the absolute offset and the length of key `i`
+fun {P}koff(m: &Bytes, i: U64): U64 =
+  8u64 + {P}count(m) * {S} + m.loadLe32(8u64 + i * {S}).toU64()
+
+fun {P}klen(m: &Bytes, i: U64): U64 = m.loadLe32(8u64 + i * {S} + 4u64).toU64()
+
+// key `i` against `k`, bytewise: -1, 0 or 1
+fun {P}cmp(m: &Bytes, i: U64, k: &Bytes): I32 \{
+  val o = {P}koff(m, i)
+  val n = {P}klen(m, i)
+  val l = if (n < k.len) \{ n } else \{ k.len }
+  var r = 0i32
+  var j = 0u64
+  while (j < l) decreases (l - j) \{
+    if (m[o + j] != k[j]) \{
+      r = if (m[o + j] < k[j]) \{ -1i32 } else \{ 1i32 }
+      j = l
+    } else \{
+      j = j + 1u64
+    }
+  }
+  if (r == 0i32) \{
+    r = if (n < k.len) \{ -1i32 } else \{ if (n > k.len) \{ 1i32 } else \{ 0i32 } }
+  }
+  r
+}
+
+// the first slot whose key is not below `k` (binary search)
+fun {P}find(m: &Bytes, k: &Bytes): U64 \{
+  var lo = 0u64
+  var hi = {P}count(m)
+  while (lo < hi) decreases (hi - lo) \{
+    val mid = lo + (hi - lo) / 2u64
+    if ({P}cmp(m, mid, k) < 0i32) \{ lo = mid + 1u64 } else \{ hi = mid }
+  }
+  lo
+}
+
+fun {P}has(m: &Bytes, k: &Bytes): Bool \{
+  val i = {P}find(m, k)
+  i < {P}count(m) && {P}cmp(m, i, k) == 0i32
+}
+
+// a copy of key `i`
+fun {P}key(m: &Bytes, i: U64): Bytes \{
+  val o = {P}koff(m, i)
+  val n = {P}klen(m, i)
+  var b = Bytes.withCapacity(n)
+  for (j in 0u64 until n) \{ b.push(m[o + j]) }
+  b
+}
+
+// move the bytes `[from, n)` of `s` up by `d` (backwards)
+fun {P}up(s: &mut Bytes, from: U64, n: U64, d: U64) \{
+  var j = n
+  while (j > from) decreases (j) \{
+    j = j - 1u64
+    s[j + d] = s[j]
+  }
+}
+
+// move the bytes `[to + d, n)` of `s` down to `to` (forwards)
+fun {P}down(s: &mut Bytes, to: U64, n: U64, d: U64) \{
+  var j = to
+  while (j + d < n) decreases (n - j) \{
+    s[j] = s[j + d]
+    j = j + 1u64
+  }
+}
+
+// a new slot `i` for the key `k` (its value bytes zero)
+fun {P}insert(m: &mut Buf<U8>, i: U64, k: &Bytes) \{
+  if (m.len == 0u64) \{ m.resize(8u64, 0u8) }
+  val c = m.loadLe64(0u64)
+  val n = m.len
+  val kl = k.len
+  m.resize(n + {S} + kl, 0u8)
+  {P}up(m, 8u64 + i * {S}, n, {S})
+  for (j in 0u64 until {S}) \{ m[8u64 + i * {S} + j] = 0u8 }
+  m.storeLe32(8u64 + i * {S}, (n - 8u64 - c * {S}).truncU32())
+  m.storeLe32(8u64 + i * {S} + 4u64, kl.truncU32())
+  for (j in 0u64 until kl) \{ m[n + {S} + j] = k[j] }
+  m.storeLe64(0u64, c + 1u64)
+}
+
+// remove slot `i` and its key bytes
+fun {P}erase(m: &mut Buf<U8>, i: U64) \{
+  val c = m.loadLe64(0u64)
+  if (c == 1u64) \{
+    m.truncate(0u64)
+  } else \{
+    val n = m.len
+    val rel = m.loadLe32(8u64 + i * {S})
+    val kl = {P}klen(m, i)
+    val ko = {P}koff(m, i)
+    for (j in 0u64 until c) \{
+      val r = m.loadLe32(8u64 + j * {S})
+      if (r > rel) \{ m.storeLe32(8u64 + j * {S}, r - kl.truncU32()) }
+    }
+    {P}down(m, ko, n, kl)
+    {P}down(m, 8u64 + i * {S}, n - kl, {S})
+    m.truncate(n - kl - {S})
+    m.storeLe64(0u64, c - 1u64)
+  }
+}
+"
+  match v with
+  | none => common ++ s!"
+// add `k`; false if it was there
+fun {P}add(m: &mut Buf<U8>, k: &Bytes): Bool \{
+  val i = {P}find(m, k)
+  if (i < {P}count(m) && {P}cmp(m, i, k) == 0i32) \{
+    false
+  } else \{
+    {P}insert(m, i, k)
+    true
+  }
+}
+
+// remove `k`; false if it was not there
+fun {P}remove(m: &mut Buf<U8>, k: &Bytes): Bool \{
+  val i = {P}find(m, k)
+  if (i < {P}count(m) && {P}cmp(m, i, k) == 0i32) \{
+    {P}erase(m, i)
+    true
+  } else \{
+    false
+  }
+}
+"
+  | some vt =>
+    let at_ (i : String) : String := s!"8u64 + {i} * {S} + 8u64"
+    common ++ s!"
+fun {P}value(m: &Bytes, i: U64): {vt} = {load vt "m" (at_ "i")}
+
+fun {P}get(m: &Bytes, k: &Bytes): {vt}? \{
+  val i = {P}find(m, k)
+  if (i < {P}count(m) && {P}cmp(m, i, k) == 0i32) \{
+    Some({load vt "m" (at_ "i")})
+  } else \{
+    null
+  }
+}
+
+// insert or replace
+fun {P}set(m: &mut Buf<U8>, k: &Bytes, v: {vt}) \{
+  val i = {P}find(m, k)
+  if (!(i < {P}count(m) && {P}cmp(m, i, k) == 0i32)) \{
+    {P}insert(m, i, k)
+  }
+  {store vt "m" (at_ "i") "v"}
+}
+
+fun {P}remove(m: &mut Buf<U8>, k: &Bytes): {vt}? \{
+  val i = {P}find(m, k)
+  if (i < {P}count(m) && {P}cmp(m, i, k) == 0i32) \{
+    val v = {load vt "m" (at_ "i")}
+    {P}erase(m, i)
+    Some(v)
+  } else \{
+    null
+  }
+}
+
+// SPEC-v3 §2.8: lend the value at `k` to `f` as `&mut`, if present; whether it was
+// (`k` is a `&Buf<U8>`: a template's arguments are matched without the view conversion)
+fun {P}update(m: &mut Buf<U8>, k: &Buf<U8>, f: (&mut {vt}) -> Unit): Bool \{
+  val i = {P}find(m, k)
+  if (i < {P}count(m) && {P}cmp(m, i, k) == 0i32) \{
+    var v = {load vt "m" (at_ "i")}
+    f(v)
+    {store vt "m" (at_ "i") "v"}
+    true
+  } else \{
+    false
+  }
+}
+"
+
 /-- The Clever source of the helpers of `Map<k, v>` (`v = none`: `Set<k>`). -/
 def source (k : String) (v : Option String) : String :=
+  if byteKey k then sourceBytes k v else
   let ks := (sizeOf? k).getD 8
   let vs := (v.bind sizeOf?).getD 0
   let es := ks + vs
@@ -218,10 +418,10 @@ def instancesOf (toks : Array Syntax.Token) : List (String × Option String) := 
   for i in [0:toks.size] do
     match t i, t (i + 1), t (i + 2), t (i + 3), t (i + 4), t (i + 5) with
     | .ident "Map", .lt, .ident k, .comma, .ident v, .gt =>
-      if (sizeOf? k).isSome && (sizeOf? v).isSome && !out.contains (k, some v) then
+      if ((sizeOf? k).isSome || byteKey k) && (sizeOf? v).isSome && !out.contains (k, some v) then
         out := out ++ [(k, some v)]
     | .ident "Set", .lt, .ident k, .gt, _, _ =>
-      if (sizeOf? k).isSome && !out.contains (k, none) then out := out ++ [(k, none)]
+      if ((sizeOf? k).isSome || byteKey k) && !out.contains (k, none) then out := out ++ [(k, none)]
     | _, _, _, _, _, _ => pure ()
   out
 

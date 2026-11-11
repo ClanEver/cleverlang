@@ -5222,8 +5222,8 @@ partial def elabTemplate (p : Pos) (texts : List (List Nat)) (es : List Syntax.E
 /-- `Map<k, v>` (`v = none`: `Set<k>`): keys and values of the types maps take. -/
 partial def mapTy (p : Pos) (k : Ty) (v : Option Ty) : ElabM Ty := do
   let ok (t : Ty) : Bool := (MapGen.sizeOf? (toString t)).isSome
-  unless ok k do
-    throwAt p s!"not implemented yet: map and set keys of type {k} (U8, U16, U32, U64 and Bool for now)"
+  unless ok k || k == .buf .u8 || k == .str do
+    throwAt p s!"not implemented yet: map and set keys of type {k} (U8, U16, U32, U64, Bool, Bytes and String for now)"
   match v with
   | some v =>
     unless ok v do
@@ -5255,7 +5255,18 @@ partial def elabMapMethod? (p : Pos) (recv : Syntax.Expr) (m : String) (args : L
   let some l ← lookupLocal? x | return none
   let some (pre, _) := MapGen.info? l.ty | return none
   let isSet := l.ty matches .adt "std$Set" _
-  let vals := args.map (·.value)
+  -- byte-string keys (SPEC-v3 §2.2): a `String` key is passed as its bytes
+  let keyTy : Ty := match l.ty with
+    | .adt _ (k :: _) => k
+    | _ => .unit
+  let strKey := keyTy == .str
+  let vals0 := args.map (·.value)
+  let keyed := ["get", "contains", "set", "remove", "add", "update"]
+  -- a `String` key is bound to its bytes first (`strOperand`), in the scope of the call
+  let strArg := strKey && keyed.contains m && !vals0.isEmpty
+  let vals := if strArg then (Syntax.Expr.ident rp "map$key") :: vals0.tail else vals0
+  if (keyTy == .buf .u8 || strKey) && (m == "first" || m == "last") then
+    throwAt p s!"not implemented yet: `{m}` of a map or set with {keyTy} keys (an optional heap value)"
   let V : Syntax.Expr := .ident rp "map$view"
   let call (f : String) (xs : List Syntax.Expr) : Syntax.Expr :=
     .call p (pre ++ f) ((V :: xs).map (.mk p none ·))
@@ -5287,9 +5298,10 @@ partial def elabMapMethod? (p : Pos) (recv : Syntax.Expr) (m : String) (args : L
     | _, _ => throwAt p s!"unknown method `{m}` on {l.ty} (a map has `len`, `get`, `contains`, `set`, `update`, `remove`, `first`, `last`, `clear`, `share`; a set `add`, `remove`, `contains`, `first`, `last`)"
   pushScope
   bindMapView "map$view" l
+  let pre ← if strArg then strOperand rp (vals0.headD default) "map$key" else pure []
   let r ← elabExpr e exp
   popScope
-  pure (some r)
+  pure (some (if pre.isEmpty then r else .block r.ty pre r))
 
 /-- `for (c in s.codepoints())` (SPEC-v3 §2.2): the Unicode scalar values of the string `s`
 as `U32`s, in order, decoded from its UTF-8 (which is valid, so every sequence is complete).
@@ -5352,8 +5364,14 @@ partial def elabMapFor (p : Pos) (vs : List String) (src : Syntax.Expr) (body : 
   let (lo, hi) := match range with
     | some (a, b) => (call "find" [a], call "find" [b])
     | none => ((.intLit p 0 (some .u64) : Syntax.Expr), call "len" [])
+  -- a byte-string key is a copy of its bytes (a `String` key: of a `String`)
+  let keyE : Syntax.Expr := match l.ty with
+    | .adt _ (.str :: _) => .call p "String" [.mk p none (call "key" [I "map$i"])]
+    | _ => call "key" [I "map$i"]
+  if range.isSome && (l.ty matches .adt _ (.str :: _)) then
+    throwAt src.pos "not implemented yet: `range` of a map with String keys (use Bytes keys)"
   let binds : List Syntax.Stmt :=
-    [.valDecl p (vs.headD "_") none (call "key" [I "map$i"])] ++
+    [.valDecl p (vs.headD "_") none keyE] ++
     (if isSet then [] else [.valDecl p (vs.getD 1 "_") none (call "value" [I "map$i"])])
   let u64 : Syntax.TypeExpr := .named p "U64"
   let loop : Syntax.Stmt := .forRange p "map$i" (some u64) (I "map$lo") (I "map$hi") (binds ++ body)

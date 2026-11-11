@@ -1082,3 +1082,46 @@ def register(m):
         ("twice", mu_twice, [[1], [200], [3]]),
         ("flags", mu_flags, [[4], [9], [5]]),
     ]
+
+    # ------------------------------------------------------------------ heap_map_bytes
+    # Maps and sets with byte-string keys (SPEC-v3 §2.2): bytewise key order (Python's
+    # `bytes` order is exactly that), keys formatted in templates as hex (`Bytes`) or as text.
+
+    def mb_basics(n):
+        m = {b"banana": 1, b"apple": 2, b"cherry": 3, b"app": 4, b"": 5}
+        m[b"banana"] = add(64, 10, n)
+        g = m[b"banana"]
+        r = m.pop(b"apple")
+        r2 = 99
+        u = b"cherry" in m
+        m[b"cherry"] = mul(64, m[b"cherry"], 100)
+        out = "".join(f" [{k.hex()}={m[k]}]" for k in sorted(m))
+        return StrV(f"{g} {r} {r2} true false true {len(m)}{out}".encode())
+
+    def mb_strings(k):
+        s = {b"zeta", b"alpha", "é".encode(), b"%d" % k}
+        s.discard(b"alpha")
+        names = "".join("," + x.decode() for x in sorted(s))
+        return StrV(f"false true {len(s)}{names} 2 false".encode())
+
+    def mb_scrambled(n, step):
+        m = {}
+        for i in range(n):
+            m[b"%d" % (i * step % n)] = i
+        for i in range(n):
+            if i % 3 == 0:
+                m.pop(b"%d" % i, None)
+        h = 0
+        for key in sorted(m):
+            for c in key:
+                h = (h * 31 + c) & M32
+            h = (h * 7 + m[key]) & M32
+        rng = sum(1 for key in m if b"1" <= key < b"2")
+        return StrV(f"{len(m)} {h} {len(m)} {rng}".encode())
+
+    M32 = (1 << 32) - 1
+    CASE["heap_map_bytes"] = [
+        ("basics", mb_basics, [[0], [5], [M64 - 10]]),
+        ("strings", mb_strings, [[7], [0], [4294967295]]),
+        ("scrambled", mb_scrambled, [[0, 1], [1, 1], [100, 37], [300, 7], [257, 256]]),
+    ]
