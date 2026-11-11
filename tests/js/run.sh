@@ -29,11 +29,13 @@ mkdir -p "$out"
 # the module as a script: `node api.mjs FN ARGS...` prints what `clever run` prints, with
 # the same exit code (0, or 3 after a trap)
 while IFS='|' read -r fn args; do
+  # `$args` is split into words on purpose; `set -f` keeps an argument like `[1,2,250]` from
+  # being read as a glob (a file named `0` in the working directory turned it into `0`)
   # shellcheck disable=SC2086
-  set +e
+  set +e -f
   want=$("$C" run tests/js/api.clv "$fn" $args); wc=$?
   got=$("$NODE" "$out/api.mjs" "$fn" $args); gc=$?
-  set -e
+  set -e +f
   if [[ "$want" != "$got" || $wc != "$gc" ]]; then
     echo "script $fn $args: node printed '$got' (exit $gc), clever run '$want' (exit $wc)"; exit 1
   fi
