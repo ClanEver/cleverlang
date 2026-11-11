@@ -463,6 +463,29 @@ def register(m):
         return add(64, add(64, f, mul(64, r, 1000)), mul(64, n, 1000000))
 
     small = [[0], [5], [99], [42949672]]
+    # ------------------------------------------------------------------ adt_variant_defaults
+
+    def vd_area(shape, a=None, b=None):
+        if shape == "Rect":
+            return mul(32, a, b)
+        return add(32, mul(32, a, 100), b)
+
+    def vd_ring(r=None, t=None):
+        if r is None:
+            r = 9
+        if t is None:
+            t = r // 3
+        return vd_area("Ring", r, t)
+
+    CASE["adt_variant_defaults"] = [
+        ("square", lambda w: vd_area("Rect", w, w), [[0], [7], [65535], [65536]]),
+        ("rect", lambda w, h: vd_area("Rect", w, h), [[3, 4], [0, M32], [65536, 65536]]),
+        ("rectNamed", lambda w, h: vd_area("Rect", w, h), [[3, 4], [2, M32]]),
+        ("ringDefault", lambda: vd_ring(), [[]]),
+        ("ringR", lambda r: vd_ring(r), [[0], [10], [42949672], [42949673]]),
+        ("ringT", lambda t: vd_ring(t=t), [[0], [5], [M32 - 900], [M32 - 899]]),
+    ]
+
     CASE["adt_named"] = [
         ("defaultsAll", lambda a: mix(a), small + [[42949673], [M32]]),
         ("defaultsLast", lambda a: mix(a, c=2), small + [[M32]]),

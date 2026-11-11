@@ -610,8 +610,13 @@ Files: `Clever/Core/Elab/Data.lean`, `Clever/Flow/Lower/Data.lean`,
   ones as places), then each missing default in parameter order, elaborated in a scope that
   holds only the earlier parameters' temporaries (the caller's locals are invisible), so
   Core shows the default copied into the call (`elabWithDefaults`). Calls that give every
-  argument are elaborated exactly as before. Not built: defaults on generic functions
-  (`not implemented yet`) and on enum variant fields.
+  argument are elaborated exactly as before. Defaults on enum variant fields, on generic
+  records and generic enum variants, and on generic functions (stream `core-gaps`,
+  2026-11-11; a generic call still takes its arguments in parameter order, so only a
+  trailing run of parameters can be left out; a default whose type mentions a type
+  parameter not fixed by the written arguments or the expected type fixes it) are built the
+  same way (`tests/cases/{adt_variant_defaults,poly_defaults}`, `err_poly_default_later`,
+  `err_adt_variant_default_type`).
 - **Extension and member functions** `fun H.f(this | &this | &mut this, ..)` for every head:
   `U8`..`U128`, `I8`..`I128`, `Bool`, `Array` (the receiver type written in full,
   `fun Array<U32, 4>.sum(&this)`), `Bytes`, `Buf`, records, value classes, enums, `Option`
@@ -1455,13 +1460,19 @@ Lean model); `@derive(Eq, Ord)` on records, enums and generic types (fields in o
 variants in declaration order; a generic type gets `impl<T: Eq> Eq for H<T>`); `by`
 delegation on a single-field `data` (`data C(val v: T): Tr by v`: `This` arguments unwrapped,
 a `This` result rebuilt with `C(..)`, static methods and constants to `T`'s impl, the trait's
-laws stated for `C` and tested). **Not built yet:** `Option`/`Result` as
+laws stated for `C` and tested). Stream `core-gaps` (2026-11-11): `==`/`!=` on generic records at their
+arguments (structural; a field whose type is a type parameter compares through `Eq.eq`, so
+`T: Eq` is needed), and `==`, `!=`, `<`, `<=`, `>`, `>=` on arrays (element by element, the
+first differing element decides; elements are anything with the operator: integers,
+records, enums, nested arrays), desugared by Elab to a loop over the two operands
+(`tests/cases/poly_eq_values`, `err_poly_array_order_bool`). **Not built yet:** `Option`/`Result` as
 ordinary prelude enums (they stay the built-in generic enums of §0.7, which behave the same;
-the move is cosmetic and waits for a prelude file), `==` on generic records (records have no
-`==` yet), the generic statement of a trait law (each impl's instance is stated) and laws
+the move is cosmetic and waits for a prelude file), the generic statement of a trait law (each impl's instance is stated) and laws
 of generic impls, `Eq.lawful` and the derived laws (reflexivity, symmetry, the total-order
 laws), `Show` (it needs `String`), `Arbitrary`, `Codec<F>` and the SCALE codecs, `Eq`/`Ord`
-for arrays and tuples, `by` on value classes (they wait for `data` D3) and on generic records,
+impls for arrays and tuples (the operators on arrays exist; a type parameter cannot be
+instantiated at an array where `T: Eq` is required, and tuples, which are only results,
+have no `==`), `by` on value classes (they wait for `data` D3) and on generic records,
 the generated proofs of delegated laws, trait type parameters (`Codec<F>`), associated constants in constant
 expressions (they are methods), static methods called unqualified inside a generic impl;
 for P4: `partial`/`suspend` function
@@ -3845,6 +3856,12 @@ in the commit.
   counts `inline fun` costs transitively for the cap, and runs as a script
   (`node f.mjs FN ARGS`); the speed against wasm-c and @noble is reported in
   docs/perf/JS.md. U1 stays blocked on poly P2.
+- 2026-11-11 (`core-gaps`): §1.8, §3.11: defaults on generic functions (a trailing run of
+  parameters, positional arguments only, as every generic call), on enum variant fields and
+  on generic records and variants; `==` on generic records; the comparison operators on
+  arrays (lexicographic). A `String`, `Map` or `Set` record field is now rejected like a
+  `Bytes` one (`not implemented yet: heap values in records`): it was accepted and never
+  dropped (a leak the interpreter reported only at run time).
 - 2026-11-11 (`scoreboard`): §0.3 rule 8, the speed guard: `bench/scoreboard.py` times
   every crypto workload (SHA-256, SHA-512, BLAKE2b, SHA3-256, X25519, Ed25519 verify,
   ML-KEM-768, Poseidon2, the Pasta fields, the Vesta MSM and fixed-base MSM, one thread)

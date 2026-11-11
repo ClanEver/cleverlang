@@ -1,0 +1,4 @@
+export fun f(a: Bool): Bool {
+  val x: Array<Bool, 1> = [a]
+  x < x
+}

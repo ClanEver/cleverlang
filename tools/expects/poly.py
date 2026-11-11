@@ -129,6 +129,8 @@ def register(m):
     register_trait_more(m)
     register_derive(m)
     register_by(m)
+    register_eq_values(m)
+    register_defaults(m)
 
 
 def register_generic(m):
@@ -602,4 +604,59 @@ def register_by(m):
         ("direct", twice, [[1, 2], [0, 0], [2**64 - 10, 1], [2**64 - 10, 2]]),
         ("delegated", twice, [[1, 2], [0, 0], [2**64 - 10, 1], [2**64 - 10, 2]]),
         ("statics", lambda a, b: (100 if a == b else 0) + 3, [[4, 4], [4, 5]]),
+    ]
+
+
+def register_eq_values(m):
+    """poly_eq_values: `==` on generic records is field by field; on arrays element by
+    element; `<` and friends on arrays are lexicographic (Python's list order is exactly
+    that for equal lengths)."""
+    CASE = m.CASE
+    M32 = 2**32 - 1
+
+    def generic_pair(a, b):
+        # samePair(x = (a, 1), y = (b, 1), z = (5, b)): z == (5, x.first) && x.second == y.second
+        return (5, b) == (5, a) and 1 == 1
+
+    def records_ne(a, b):
+        x = [(a, [1, 2, 3]), (1, [0, 0, 0])]
+        y = [(4, [1, 2, 3]), (1, [0, b, 0])]
+        return x != y
+
+    pairs = [[5, 5], [4, 5], [5, 4], [0, M32]]
+    CASE["poly_eq_values"] = [
+        ("pairEq", lambda a, b: (a, 7) == (b, 7), pairs),
+        ("pairNe", lambda a, b: ((a, True), b) != ((1, True), 2), [[1, 2], [1, 3], [2, 2]]),
+        ("genericPair", generic_pair, pairs),
+        ("arrEq", lambda a, b: [1, a, 9] == [1, b, 9], pairs),
+        ("arrLt", lambda a, b: [1, a, 9] < [1, b, 0], pairs + [[0, 0]]),
+        ("arrLe", lambda a, b: [a, 3] <= [b, 3], pairs),
+        ("arrGt", lambda a, b: [a, 0] > [b, 1], [[-1, -2], [-2, -1], [3, 3], [-2147483648, 2147483647]]),
+        ("nestedGe", lambda a, b: [[a, 1], [2, 3]] >= [[b, 1], [2, 3]], pairs),
+        ("recordsNe", records_ne, [[4, 0], [4, 5], [5, 0], [M32, 255]]),
+        ("boolArrays", lambda a, b: [a, True] == [b, True], [[True, True], [True, False], [False, False]]),
+    ]
+
+
+def register_defaults(m):
+    """poly_defaults: a parameter (field) left out takes its default, computed from the
+    earlier parameters (fields)."""
+    CASE = m.CASE
+    add, mul = m.add, m.mul
+    M8, M32, M64 = 2**8 - 1, 2**32 - 1, 2**64 - 1
+
+    def pad(a, b=None, n=2):
+        if b is None:
+            b = a
+        return add(64, add(64, a, mul(64, b, 3)), n)
+
+    CASE["poly_defaults"] = [
+        ("pickFirst", lambda a, b: a, [[1, 2], [M32, 0]]),
+        ("pickSecond", lambda a, b: b, [[1, 2], [M32, 0]]),
+        ("padDefault", lambda a: pad(a), [[0], [7], [2**62], [M64 // 4 + 1]]),
+        ("padGiven", lambda a, b: pad(a, b, 10), [[1, 2], [0, 0], [M64 - 10, 0], [M64 - 9, 0]]),
+        ("boxDefault", lambda a: add(32, mul(32, a, 10), 1), [[0], [42], [429496729], [429496730]]),
+        ("boxNamed", lambda a: add(32, mul(32, a, 10), 4), [[0], [42], [429496729]]),
+        ("slotDefault", lambda a: 3, [[0], [M8]]),
+        ("slotGiven", lambda a, w: add(32, w, a), [[1, 2], [M8, M32 - M8], [M8, M32 - M8 + 1]]),
     ]

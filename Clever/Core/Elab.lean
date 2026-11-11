@@ -1396,6 +1396,9 @@ def checkTyUse (p : Pos) (u : TyUse) (t : Ty) : ElabM Unit := do
   | .array e _ =>
     if tyHasVec e then
       unless u == .localVar && e.isVec do throwAt p vecMsg
+  | .str | .adt "std$Map" _ | .adt "std$Set" _ =>
+    -- a `String`, `Map` or `Set` field would never be dropped (as a `Bytes` field)
+    if u == .field then throwAt p "not implemented yet: heap values in records"
   | .buf _ =>
     match u with
     | .field => throwAt p "not implemented yet: heap values in records"
@@ -2172,8 +2175,6 @@ partial def elabFunc (d : Syntax.FunDecl) : ElabM Unit := do
   if d.isExtern && !decreases.isEmpty then
     throwAt d.decreasesPos s!"`extern fun {d.name}` cannot have a `decreases` measure"
   if d.params.any (·.default.isSome) then
-    if !d.tparams.isEmpty then
-      throwAt d.pos s!"not implemented yet: default arguments of the generic function `{d.name}`"
     checkDefaults s!"`{displayFn d.name}`" ((d.params.zip params).map fun (q, prm) =>
       (q.pos, q.name, q.default, prm))
   let fn : Func := { pos := d.pos, name := d.name, params, ret, body,
@@ -2583,8 +2584,19 @@ partial def elabBinary (p : Pos) (op : Syntax.BinOp) (l r : Syntax.Expr) (exp : 
     -- both operands diverge untyped: the comparison is never reached
     if untypedDiv l' && untypedDiv r' then return retype l' .bool
     let ordering := !(op == .eq || op == .ne)
-    if (RecordEnv.genericRecord? (← get).datas l'.ty).isSome then
-      throwAt p s!"cannot compare values of type {l'.ty} with `{op.toString}`"
+    if let some dd := RecordEnv.genericRecord? (← get).datas l'.ty then
+      -- structural equality of a generic record at its arguments (SPEC-v3 §1.2)
+      if ordering then throwAt p s!"`{op.toString}` needs integers, found {l'.ty}"
+      expectTy p (some l'.ty) r'.ty
+      let (a, la) ← bindTmp p l'
+      let (b, lb) ← bindTmp p r'
+      let eq ← recordEqDef p dd a b
+      let r := if op == .eq then eq else Expr.unary .bool .not eq
+      return withLets (la ++ lb) r
+    if let .array _ _ := l'.ty then
+      -- arrays: element by element, lexicographic for the order (SPEC-v3 §3.4)
+      expectTy p (some l'.ty) r'.ty
+      return ← elabArrayCompare p op l' r'
     if l'.ty.isAdt then
       if ordering then throwAt p s!"`{op.toString}` needs integers, found {l'.ty}"
       -- structural equality (SPEC-v3 §1.2): same variant, fields equal in order; against a
@@ -3606,7 +3618,7 @@ partial def elabGenericCall (p : Pos) (d : Syntax.FunDecl) (sg : FunSig) (args :
       checkTyArg te.pos d.name v t
       σ := σ ++ [(v, t)]
   let names := sg.params.map (·.name)
-  let order ← matchArgs p s!"`{d.name}`" names args
+  let order ← matchArgs p s!"`{d.name}`" names args (d.params.map (·.default.isSome))
   if order != List.range order.length then
     throwAt p s!"arguments of the generic function `{d.name}` must be given in parameter order"
   let closed (t : Ty) (σ : List (String × Ty)) : Bool :=
@@ -3633,7 +3645,42 @@ partial def elabGenericCall (p : Pos) (d : Syntax.FunDecl) (sg : FunSig) (args :
     let carg ← elabGenericArg d.name vars σ prm a
     σ := carg.2
     cargs := cargs.set! k (some carg.1)
-  let cargsL := cargs.toList.filterMap id
+  let mut cargsL := cargs.toList.filterMap id
+  -- parameters left out take their defaults (SPEC-v3 §1.2): the written by-value arguments
+  -- are evaluated into temporaries first, then each default in parameter order, in a scope
+  -- holding only the earlier parameters
+  let mut dlets : List Stmt := []
+  if order.length < sg.params.length then
+    let mut given : List CallArg := []
+    for (c, k) in cargsL.zipIdx do
+      match c with
+      | .val e =>
+        let n ← freshTemp
+        setRangeOf n e
+        dlets := dlets ++ [.let ((args.getD k default).pos) n e.ty false e]
+        given := given ++ [.val (.var e.ty n .own)]
+      | c => given := given ++ [c]
+    for k in List.range sg.params.length |>.drop order.length do
+      let prm := sg.params.getD k default
+      let some dflt := (d.params.getD k default).default
+        | throwAt p s!"internal error: no default for `{prm.name}` of `{d.name}`"
+      let binds : List (String × Local) := (sg.params.take k).zipIdx.filterMap fun (q, j) =>
+        match given.getD j (.val (.unit .unit)) with
+        | .val (.var t u .own) => some (q.name, { uname := u, ty := t, kind := .val })
+        | _ => none
+      let saved := (← get).f
+      modifyF fun f => { f with scopes := [binds], narrow := [] }
+      let closedNow := (Ty.tvarsOf prm.ty).all fun v => !vars.contains v || (σ.lookup v).isSome
+      let e ← elabExpr dflt (if closedNow then some (prm.ty.subst σ) else none)
+      modifyF fun f => { f with scopes := saved.scopes, narrow := saved.narrow }
+      match Mono.matchTy vars σ prm.ty e.ty with
+      | some σ' => σ := σ'
+      | none => throwAt dflt.pos s!"type mismatch: the default of `{prm.name}` of `{d.name}` has type {e.ty}, expected {prm.ty.subst σ}"
+      let n ← freshTemp
+      setRangeOf n e
+      dlets := dlets ++ [.let dflt.pos n e.ty false e]
+      given := given ++ [.val (.var e.ty n .own)]
+    cargsL := given
   let mut targs : List Ty := []
   for v in vars do
     match σ.lookup v with
@@ -3655,7 +3702,7 @@ partial def elabGenericCall (p : Pos) (d : Syntax.FunDecl) (sg : FunSig) (args :
       else s.instances ++ [(inst, d.name, targs)] }
   let r ← withOverlapChecks ret p inst cargsL
   expectTy p exp ret
-  pure r
+  pure (if dlets.isEmpty then r else .block ret dlets r)
 
 /-- One argument of a generic call: elaborated (with the parameter type as expected type
 when it is closed under `σ`) and matched, extending `σ`. -/
@@ -4303,7 +4350,14 @@ partial def elabGenericCons (p : Pos) (d : DataDef) (variant : Option (Nat × Va
   let fields := match variant with
     | some (_, vd) => vd.fields
     | none => d.fields
-  let order ← matchArgs p s!"`{what}`" (fields.map (·.name)) args
+  -- the declared defaults of the fields (SPEC-v3 §1.2)
+  let defaults : List (Option Syntax.Expr) ← match ← findDecl? d.name, variant with
+    | some (.data sd), none => pure (sd.fields.map (·.default))
+    | some (.enum ed), some (_, vd) => pure (match ed.variants.find? (·.name == vd.name) with
+      | some sv => sv.fields.map (·.default)
+      | none => [])
+    | _, _ => pure []
+  let order ← matchArgs p s!"`{what}`" (fields.map (·.name)) args (defaults.map (·.isSome))
   let closed (t : Ty) (σ : List (String × Ty)) : Bool :=
     (Ty.tvarsOf t).all fun v => !vars.contains v || (σ.lookup v).isSome
   -- arguments in the order written; one needing an expected type waits for the others
@@ -4326,6 +4380,36 @@ partial def elabGenericCons (p : Pos) (d : DataDef) (variant : Option (Nat × Va
     unless closed f.ty σ do
       throwAt a.value.pos s!"cannot infer the type of field `{f.name}` of `{what}`: add a suffix (e.g. `5u64`) or write `{d.name}<{", ".intercalate vars}>`"
     es := es.set! k (some (← elabExpr a.value (some (f.ty.subst σ))))
+  -- fields left out: the written arguments are bound to temporaries in the order written,
+  -- then each default in field order, in a scope holding only the earlier fields
+  let mut dlets : List Stmt := []
+  if order.length < fields.length then
+    for (k, a) in order.zip args do
+      let e := (es.getD k none).getD default
+      let n ← freshTemp
+      setRangeOf n e
+      dlets := dlets ++ [.let a.pos n e.ty false e]
+      es := es.set! k (some (.var e.ty n .own))
+    for k in List.range fields.length do
+      if order.contains k then continue
+      let f := fields.getD k default
+      let some dflt := defaults.getD k none
+        | throwAt p s!"internal error: no default for `{f.name}` of `{what}`"
+      let binds : List (String × Local) := (List.range k).filterMap fun j =>
+        match es.getD j none with
+        | some (.var t u .own) => some ((fields.getD j default).name, { uname := u, ty := t, kind := .val })
+        | _ => none
+      let saved := (← get).f
+      modifyF fun fs => { fs with scopes := [binds], narrow := [] }
+      let e ← elabExpr dflt (if closed f.ty σ then some (f.ty.subst σ) else none)
+      modifyF fun fs => { fs with scopes := saved.scopes, narrow := saved.narrow }
+      match Mono.matchTy vars σ f.ty e.ty with
+      | some σ' => σ := σ'
+      | none => throwAt dflt.pos s!"type mismatch: the default of `{f.name}` of `{what}` has type {e.ty}, expected {f.ty.subst σ}"
+      let n ← freshTemp
+      setRangeOf n e
+      dlets := dlets ++ [.let dflt.pos n e.ty false e]
+      es := es.set! k (some (.var e.ty n .own))
   let mut targs : List Ty := []
   for v in vars do
     match σ.lookup v with
@@ -4343,6 +4427,7 @@ partial def elabGenericCons (p : Pos) (d : DataDef) (variant : Option (Nat × Va
   let build (xs : List Expr) : Expr := match variant with
     | some (v, _) => .construct t v xs
     | none => .record t d.name xs
+  if !dlets.isEmpty then return .block t dlets (build vals)
   if order == List.range order.length then return build vals
   let mut lets : List Stmt := []
   let mut tmps : List (Nat × Expr) := []
@@ -5386,6 +5471,9 @@ partial def getEnum (p : Pos) (n : String) : ElabM DataDef := do
       if labels != .pub then
         throwAt f.pos s!"field `{f.name}` of `{n}.{v.name}`: enum fields are public (no `Secret`)"
       fields := fields ++ [{ name := f.name, ty := t }]
+    if v.fields.any (·.default.isSome) then
+      checkDefaults s!"`{n}.{v.name}`" ((v.fields.zip fields).map fun (q, f) =>
+        (q.pos, q.name, q.default, ({ name := f.name, ty := f.ty, mode := .own } : Param)))
     vs := vs ++ [{ name := v.name, fields, discr }]
     k := k + 1
   let dd : DataDef := { name := n, fields := [], isEnum := true, variants := vs, repr,
@@ -5493,7 +5581,22 @@ partial def elabBranchesN (bs : List (Syntax.Expr × List (String × Narrow))) (
 /-- Construct variant `v` of `t` from call arguments (positional, then named). -/
 partial def elabVariantCons (p : Pos) (t : Ty) (v : Nat) (vd : VariantDef)
     (args : List Syntax.Arg) : ElabM Expr := do
+  -- the declared defaults of the variant's fields (SPEC-v3 §1.2)
+  let defaults : List (Option Syntax.Expr) ← match t with
+    | .adt en _ => do
+      match ← findDecl? en with
+      | some (.enum ed) => pure (match ed.variants.find? (·.name == vd.name) with
+        | some sv => sv.fields.map (·.default)
+        | none => [])
+      | _ => pure []
+    | _ => pure []
   let order ← matchArgs p s!"variant `{vd.name}`" (vd.fields.map (·.name)) args
+    (defaults.map (·.isSome))
+  if order.length < vd.fields.length then
+    let prms : List Param := vd.fields.map fun f => { name := f.name, ty := f.ty, mode := .own }
+    let (lets, cargs) ← elabWithDefaults s!"variant `{vd.name}`" prms defaults order args
+    let es := cargs.map fun c => match c with | .val e => e | _ => default
+    return .block t lets (.construct t v es)
   if order == List.range order.length then
     let es ← (vd.fields.zip args).mapM fun (f, a) => elabExpr a.value (some f.ty)
     pure (.construct t v es)
@@ -5644,10 +5747,24 @@ partial def elabSafeMember (p : Pos) (r : Syntax.Expr) (n : String)
 /-- `==` of two field values of type `t` (both pure reads): integers and `Bool` compare,
 enums, records and value classes structurally; `none` for a type without `==`. -/
 partial def fieldEq? (p : Pos) (t : Ty) (fa fb : Expr) : ElabM (Option Expr) := do
+  -- a type parameter with the bound `Eq` (SPEC-v3 §3.4): `Eq.eq(a, b)`
+  if let .tvar _ := t then
+    unless ← implements t "Eq" do return none
+    pushScope
+    let la ← bindLocal p "feq$a" t .val
+    let lb ← bindLocal p "feq$b" t .val
+    let e ← elabExpr (.call p "Eq.eq" [.mk p none (.ident p "feq$a"), .mk p none (.ident p "feq$b")])
+      (some .bool)
+    popScope
+    return some (.block .bool [.let p la.uname t false fa, .let p lb.uname t false fb] e)
   match t with
   | .bool | .uint _ | .sint _ => some <$> mkBinary p .eq fa fb
   | .unit => pure (some (.boolLit .bool true))
   | .adt .. =>
+    if let some dd := RecordEnv.genericRecord? (← get).datas t then
+      let (xa, la) ← bindTmp p fa
+      let (xb, lb) ← bindTmp p fb
+      return some (withLets (la ++ lb) (← recordEqDef p dd xa xb))
     let (xa, la) ← bindTmp p fa
     let (xb, lb) ← bindTmp p fb
     pure (some (withLets (la ++ lb) (← adtEq p t xa xb)))
@@ -5669,7 +5786,12 @@ partial def fieldEq? (p : Pos) (t : Ty) (fa fb : Expr) : ElabM (Option Expr) := 
 /-- Structural `==` of two values of the record (or value class) `rn`, both bound to
 variables (SPEC-v3 §1.2): fields equal in declaration order. -/
 partial def recordEq (p : Pos) (rn : String) (a b : Expr) : ElabM Expr := do
-  let dd ← getData p rn
+  recordEqDef p (← getData p rn) a b
+
+/-- Structural `==` of two values of the record `dd` (a generic record's definition is
+instantiated at its arguments; its fields are named on the generic, as Mono expects). -/
+partial def recordEqDef (p : Pos) (dd : DataDef) (a b : Expr) : ElabM Expr := do
+  let rn := dd.name
   let mut conj : Option Expr := none
   for (fd, k) in dd.fields.zipIdx do
     let fa := Expr.field fd.ty a rn fd.name k
@@ -5678,6 +5800,45 @@ partial def recordEq (p : Pos) (rn : String) (a b : Expr) : ElabM Expr := do
       | throwAt p s!"`==` on {rn} needs `==` on its field `{fd.name}` of type {fd.ty}"
     conj := some (match conj with | none => c | some c0 => .binary .bool p .and c0 c)
   pure (conj.getD (.boolLit .bool true))
+
+/-- `a op b` on two arrays of one type (SPEC-v3 §3.4): `==`/`!=` element by element,
+`<`, `<=`, `>`, `>=` lexicographically (the first differing element decides). Desugared to
+surface code over the two operands bound to names, so each element comparison is the
+ordinary one for the element type (integers, records, enums, nested arrays). -/
+partial def elabArrayCompare (p : Pos) (op : Syntax.BinOp) (l r : Expr) : ElabM Expr := do
+  let .array _ n := l.ty | throwAt p "internal error: not an array"
+  let I (x : String) : Syntax.Expr := .ident p x
+  let N (k : Nat) : Syntax.Expr := .intLit p k (some .u64)
+  let S (k : Int) : Syntax.Expr :=
+    if k < 0 then .unary p .neg (.intLit p k.natAbs (some .i32)) else .intLit p k.natAbs (some .i32)
+  pushScope
+  let la ← bindLocal p "acmp$a" l.ty .val
+  let lb ← bindLocal p "acmp$b" r.ty .val
+  let elt (x : String) : Syntax.Expr := .index p (I x) (I "acmp$i")
+  let body : Syntax.Expr ← if op == .eq || op == .ne then
+      -- `{ var r = true; for (i ..) { if (a[i] != b[i]) { r = false; break } }; r }`
+      let e : Syntax.Expr := .block p [
+        .varDecl p "acmp$r" none (.boolLit p true),
+        .forRange p "acmp$i" (some (.named p "U64")) (N 0) (N n) [
+          .expr p (.ifE p (.binary p .ne (elt "acmp$a") (elt "acmp$b"))
+            (.block p [.assign p (.var p "acmp$r") none (.boolLit p false), .brk p]) none)],
+        .expr p (I "acmp$r")]
+      pure (if op == .ne then .unary p .not e else e)
+    else
+      -- `{ var r = 0; for (i ..) { if (a[i] != b[i]) { r = if (a[i] < b[i]) -1 else 1; break } }; r } op 0`
+      let c : Syntax.Expr := .block p [
+        .varDecl p "acmp$r" (some (.named p "I32")) (S 0),
+        .forRange p "acmp$i" (some (.named p "U64")) (N 0) (N n) [
+          .expr p (.ifE p (.binary p .ne (elt "acmp$a") (elt "acmp$b"))
+            (.block p [
+              .assign p (.var p "acmp$r") none
+                (.ifE p (.binary p .lt (elt "acmp$a") (elt "acmp$b")) (S (-1)) (some (S 1))),
+              .brk p]) none)],
+        .expr p (I "acmp$r")]
+      pure (.binary p op c (S 0))
+  let e ← elabExpr body (some .bool)
+  popScope
+  pure (.block .bool [.let p la.uname l.ty false l, .let p lb.uname r.ty false r] e)
 
 /-- Structural `==` of two values of the sum type `t` (both bound to variables). -/
 partial def adtEq (p : Pos) (t : Ty) (a b : Expr) : ElabM Expr := do

@@ -1,0 +1,2 @@
+enum E { A, B(val x: U32, val y: U64 = x) }
+export fun g(x: U32): U32 = 1u32

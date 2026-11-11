@@ -1,0 +1,36 @@
+>>> square 0
+0
+>>> square 7
+49
+>>> square 65535
+4294836225
+>>> square 65536
+trap: overflow
+>>> rect 3 4
+12
+>>> rect 0 4294967295
+0
+>>> rect 65536 65536
+trap: overflow
+>>> rectNamed 3 4
+12
+>>> rectNamed 2 4294967295
+trap: overflow
+>>> ringDefault
+903
+>>> ringR 0
+0
+>>> ringR 10
+1003
+>>> ringR 42949672
+trap: overflow
+>>> ringR 42949673
+trap: overflow
+>>> ringT 0
+900
+>>> ringT 5
+905
+>>> ringT 4294966395
+4294967295
+>>> ringT 4294966396
+trap: overflow

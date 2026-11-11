@@ -1,0 +1,51 @@
+// Defaults on generic functions, generic records and generic enum variants (SPEC-v3 §1.2):
+// a default may use the earlier parameters; the written arguments are evaluated first.
+
+data Box<T>(val v: T, val w: U32 = 1u32)
+
+enum Slot<T> { Empty, Full(val v: T, val weight: U32 = 3u32) }
+
+fun <T> pick(a: T, b: T, first: Bool = true): T = if (first) a else b
+
+fun <T> pad(a: T, b: T = a, n: U32 = 2u32): Pair2<T> = Pair2(a, b, n)
+
+data Pair2<T>(val x: T, val y: T, val n: U32)
+
+export fun pickFirst(a: U32, b: U32): U32 = pick(a, b)
+
+export fun pickSecond(a: U32, b: U32): U32 = pick(a, b, false)
+
+export fun padDefault(a: U64): U64 {
+  val p = pad(a)
+  p.x + p.y * 3u64 + p.n.toU64()
+}
+
+export fun padGiven(a: U64, b: U64): U64 {
+  val p = pad(a, b, 10u32)
+  p.x + p.y * 3u64 + p.n.toU64()
+}
+
+export fun boxDefault(a: U32): U32 {
+  val b = Box(a)
+  b.v * 10u32 + b.w
+}
+
+export fun boxNamed(a: U32): U32 {
+  val b = Box(w = 4u32, v = a)
+  b.v * 10u32 + b.w
+}
+
+fun <T> weight(s: Slot<T>): U32 = when (s) {
+  Slot.Empty -> 0u32
+  is Slot.Full -> s.weight
+}
+
+export fun slotDefault(a: U8): U32 {
+  val s: Slot<U8> = Slot.Full(a)
+  weight(s)
+}
+
+export fun slotGiven(a: U8, w: U32): U32 {
+  val s: Slot<U8> = Slot.Full(a, w)
+  weight(s) + a.toU32()
+}

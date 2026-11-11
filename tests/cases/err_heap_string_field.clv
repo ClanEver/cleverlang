@@ -1,0 +1,5 @@
+data Person(val name: String, val age: U32)
+export fun f(n: U32): U64 {
+  val p = Person("bob $n", n)
+  p.name.len + p.age.toU64()
+}

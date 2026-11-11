@@ -1,0 +1,26 @@
+// Defaults on enum variant fields (SPEC-v3 §1.2): a default may use the earlier fields of
+// its variant; written arguments are evaluated first, in the order written.
+
+enum Shape {
+  Dot,
+  Rect(val w: U32, val h: U32 = w),
+  Ring(val r: U32 = 9u32, val t: U32 = r / 3u32)
+}
+
+fun area(s: Shape): U32 = when (s) {
+  Shape.Dot -> 0u32
+  is Shape.Rect -> s.w * s.h
+  is Shape.Ring -> s.r * 100u32 + s.t
+}
+
+export fun square(w: U32): U32 = area(Shape.Rect(w))
+
+export fun rect(w: U32, h: U32): U32 = area(Shape.Rect(w, h))
+
+export fun rectNamed(w: U32, h: U32): U32 = area(Shape.Rect(h = h, w = w))
+
+export fun ringDefault(): U32 = area(Shape.Ring())
+
+export fun ringR(r: U32): U32 = area(Shape.Ring(r))
+
+export fun ringT(t: U32): U32 = area(Shape.Ring(t = t))

@@ -1,0 +1,57 @@
+// `==` on generic records and `==`, `<`, `<=`, `>`, `>=` on arrays (SPEC-v3 §1.2, §3.4):
+// structural for records, element by element and lexicographic for arrays.
+
+data Pair<A, B>(val first: A, val second: B)
+data Tag(val id: U32, val bytes: Array<U8, 3>)
+
+export fun pairEq(a: U32, b: U32): Bool = Pair(a, 7u64) == Pair(b, 7u64)
+
+export fun pairNe(a: U32, b: U64): Bool = Pair(Pair(a, true), b) != Pair(Pair(1u32, true), 2u64)
+
+fun <T: Eq> samePair(x: Pair<T, U8>, y: Pair<T, U8>, z: Pair<U32, T>): Bool =
+  z == Pair(5u32, x.first) && x.second == y.second
+
+export fun genericPair(a: U32, b: U32): Bool =
+  samePair(Pair(a, 1u8), Pair(b, 1u8), Pair(5u32, b))
+
+export fun arrEq(a: U32, b: U32): Bool {
+  val x: Array<U32, 3> = [1u32, a, 9u32]
+  val y: Array<U32, 3> = [1u32, b, 9u32]
+  x == y
+}
+
+export fun arrLt(a: U32, b: U32): Bool {
+  val x: Array<U32, 3> = [1u32, a, 9u32]
+  val y: Array<U32, 3> = [1u32, b, 0u32]
+  x < y
+}
+
+export fun arrLe(a: U32, b: U32): Bool {
+  val x: Array<U32, 2> = [a, 3u32]
+  val y: Array<U32, 2> = [b, 3u32]
+  x <= y
+}
+
+export fun arrGt(a: I32, b: I32): Bool {
+  val x: Array<I32, 2> = [a, 0i32]
+  val y: Array<I32, 2> = [b, 1i32]
+  x > y
+}
+
+export fun nestedGe(a: U32, b: U32): Bool {
+  val x: Array<Array<U32, 2>, 2> = [[a, 1u32], [2u32, 3u32]]
+  val y: Array<Array<U32, 2>, 2> = [[b, 1u32], [2u32, 3u32]]
+  x >= y
+}
+
+export fun recordsNe(a: U32, b: U8): Bool {
+  val x: Array<Tag, 2> = [Tag(a, [1u8, 2u8, 3u8]), Tag(1u32, [0u8, 0u8, 0u8])]
+  val y: Array<Tag, 2> = [Tag(4u32, [1u8, 2u8, 3u8]), Tag(1u32, [0u8, b, 0u8])]
+  x != y
+}
+
+export fun boolArrays(a: Bool, b: Bool): Bool {
+  val x: Array<Bool, 2> = [a, true]
+  val y: Array<Bool, 2> = [b, true]
+  x == y
+}

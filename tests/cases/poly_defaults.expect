@@ -1,0 +1,48 @@
+>>> pickFirst 1 2
+1
+>>> pickFirst 4294967295 0
+4294967295
+>>> pickSecond 1 2
+2
+>>> pickSecond 4294967295 0
+0
+>>> padDefault 0
+2
+>>> padDefault 7
+30
+>>> padDefault 4611686018427387904
+trap: overflow
+>>> padDefault 4611686018427387904
+trap: overflow
+>>> padGiven 1 2
+17
+>>> padGiven 0 0
+10
+>>> padGiven 18446744073709551605 0
+18446744073709551615
+>>> padGiven 18446744073709551606 0
+trap: overflow
+>>> boxDefault 0
+1
+>>> boxDefault 42
+421
+>>> boxDefault 429496729
+4294967291
+>>> boxDefault 429496730
+trap: overflow
+>>> boxNamed 0
+4
+>>> boxNamed 42
+424
+>>> boxNamed 429496729
+4294967294
+>>> slotDefault 0
+3
+>>> slotDefault 255
+3
+>>> slotGiven 1 2
+3
+>>> slotGiven 255 4294967040
+4294967295
+>>> slotGiven 255 4294967041
+trap: overflow

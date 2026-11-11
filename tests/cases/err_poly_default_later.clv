@@ -1,0 +1,2 @@
+fun <T> f(a: T, b: U32 = c, c: U32 = 1u32): U32 = b + c
+export fun g(x: U32): U32 = f(x)
