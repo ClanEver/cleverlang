@@ -1,0 +1,7 @@
+// A map is not changed while it is iterated (SPEC-v3 §2.3).
+export fun f(n: U64): U64 {
+  var m = Map<U64, U64>()
+  m.set(n, 1u64)
+  for ((k, v) in m) { m.set(k + 1u64, v) }
+  m.len
+}

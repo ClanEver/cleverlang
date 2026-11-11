@@ -874,3 +874,91 @@ def register(m):
         ("roundTrip", lambda s: BytesV(list(u(s))), [[js("héllo")], [js("")]]),
         ("shared", lambda s: StrV(u(s) + b"/" + u(s)), [[js("a")], [js("")]]),
     ]
+
+    # ------------------------------------------------------------------ heap_map
+    # `Map` and `Set` (SPEC-v3 §2.2): a Python dict iterated in sorted key order
+
+    M64 = (1 << 64) - 1
+
+    def next_key(x):
+        return ((x * 6364136223846793005 + 1442695040888963407) & M64) >> 40
+
+    def fill(n, seed):
+        mp, x = {}, seed
+        for i in range(n):
+            x = next_key(x)
+            mp[x % 1000] = i
+        h = 0
+        for k in sorted(mp):
+            h = (h * 31 + k * 7 + mp[k]) & M64
+        return (h * 1000003 + len(mp)) & M64
+
+    def sorted_(n):
+        return 1000000 + n
+
+    def lookups(n, q):
+        mp = {i * 3: i + 100 for i in range(n)}
+        r = mp.get(q, 0)
+        return r + 1000 if q in mp else r
+
+    def removes(n, k):
+        mp = {}
+        for i in range(n):
+            mp[i & 0xFF] = (i * 3) & 0xFFFF
+        old = mp.pop(k, None)
+        again = mp.pop(k, None)
+        t = sum(key * v for key, v in mp.items())
+        return m.add(64, m.mul(64, t, 10), (0 if old is None else 1) + (0 if again is None else 5))
+
+    def replace(k):
+        mp = {k: True, (k + 1) & 0xFFFF: False}
+        return (1 if mp[k] else 0) * 10 + len(mp)
+
+    def ends(n):
+        ks = {(i * 7) % 101 for i in range(n)}
+        lo = min(ks) if ks else 999
+        hi = max(ks) if ks else 999
+        return lo * 1000 + hi
+
+    def window(n, lo, hi):
+        mp = {i * 2: i for i in range(n)}
+        sel = [k for k in sorted(mp) if lo <= k < hi]
+        return len(sel) * 1000000 + sum(k + mp[k] for k in sel)
+
+    def cow(n):
+        b = {i: i for i in range(n)}
+        a = dict(b)
+        a[0] = 77
+        a[n] = 5
+        return b.get(0, 9) * 1000 + len(b) * 10 + len(a)
+
+    def set_ops(n):
+        s, added = set(), 0
+        for i in range(n):
+            k = (i * i % 37) & 0xFFFF
+            if k not in s:
+                added += 1
+                s.add(k)
+        gone = 0 in s
+        s.discard(0)
+        h = 0
+        for k in sorted(s):
+            h = (h * 37 + k) & M64
+        return (h % 1000000007) * 1000 + added * 10 + (1 if gone else 0)
+
+    def cleared(n):
+        return 100 + 2
+
+    CASE["heap_map"] = [
+        ("fill", fill, [[0, 1], [1, 1], [10, 7], [1000, 3], [3000, 12345]]),
+        ("sorted", sorted_, [[0], [1], [257]]),
+        ("lookups", lookups, [[10, 9], [10, 10], [10, 27], [10, 30], [0, 0], [1000, 2997]]),
+        ("removes", removes, [[10, 3], [10, 10], [300, 255], [0, 0], [256, 0]]),
+        ("replace", replace, [[0], [65535], [7]]),
+        ("ends", ends, [[0], [1], [30], [200]]),
+        ("window", window, [[10, 3, 9], [10, 0, 100], [10, 20, 30], [10, 9, 3], [0, 0, 5],
+                            [100, 50, 51]]),
+        ("cow", cow, [[3], [1], [100]]),
+        ("setOps", set_ops, [[0], [1], [10], [100]]),
+        ("cleared", cleared, [[0], [10]]),
+    ]

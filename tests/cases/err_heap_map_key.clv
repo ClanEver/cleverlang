@@ -1,0 +1,5 @@
+// Map keys are integers and Bool for now (SPEC-v3 §2.12).
+export fun f(): U64 {
+  var m = Map<String, U64>()
+  m.len
+}

@@ -19,7 +19,7 @@ namespace Clever.Core.Strings
 
 /-- `Ty.str` replaced by `Bytes`, inside any type. -/
 partial def eraseTy : Ty → Ty
-  | .str => .buf .u8
+  | .str | .adt "std$Map" _ | .adt "std$Set" _ => .buf .u8
   | .array e n => .array (eraseTy e) n
   | .slice e => .slice (eraseTy e)
   | .tuple ts => .tuple (ts.map eraseTy)
@@ -29,7 +29,7 @@ partial def eraseTy : Ty → Ty
 
 /-- Does the type mention `String`? -/
 partial def hasStr : Ty → Bool
-  | .str => true
+  | .str | .adt "std$Map" _ | .adt "std$Set" _ => true
   | .array e _ | .slice e | .buf e => hasStr e
   | .tuple ts | .adt _ ts => ts.any hasStr
   | _ => false

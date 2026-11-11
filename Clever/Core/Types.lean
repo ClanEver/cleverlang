@@ -206,7 +206,7 @@ def buf? : Ty → Option Ty
 /-- A heap type (SPEC-v3 §2.3): a `Buf` (so `Bytes`), or anything containing one. Heap
 values are affine: they move, `share()` makes a second reference, drops are implicit. -/
 partial def isHeap : Ty → Bool
-  | .buf _ | .str => true
+  | .buf _ | .str | .adt "std$Map" _ | .adt "std$Set" _ => true
   | .array e _ | .slice e => isHeap e
   | .tuple ts => ts.any isHeap
   | _ => false
@@ -240,6 +240,8 @@ partial def toString : Ty → String
   | .slice e => s!"Slice<{toString e}>"
   | .tuple ts => "(" ++ ", ".intercalate (ts.map toString) ++ ")"
   | .adt "Option" [t] => toString t ++ "?"
+  | .adt "std$Map" [k, v] => s!"Map<{toString k}, {toString v}>"
+  | .adt "std$Set" [k] => s!"Set<{toString k}>"
   | .adt n [] => n
   | .adt n as => n ++ "<" ++ ", ".intercalate (as.map toString) ++ ">"
   | .buf (.uint .w8) => "Bytes"

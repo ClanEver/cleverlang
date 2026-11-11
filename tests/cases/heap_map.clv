@@ -1,0 +1,108 @@
+// Ordered maps and sets (SPEC-v3 §2.2): `Map<K, V>` keeps its keys sorted, iteration is in
+// ascending key order, `get` and `remove` return `V?`; `Set<K>` is the keys alone.
+
+// keys from a linear congruential sequence (random order, repeats)
+fun nextKey(x: U64): U64 = (x *% 6364136223846793005u64 +% 1442695040888963407u64) >> 40
+
+export fun fill(n: U32, seed: U64): U64 {
+  var m = Map<U64, U32>()
+  var x = seed
+  for (i in 0u32 until n) {
+    x = nextKey(x)
+    m.set(x % 1000u64, i)
+  }
+  // a digest of the iteration: order and contents
+  var h = 0u64
+  for ((k, v) in m) { h = h *% 31u64 +% k *% 7u64 +% v.toU64() }
+  h *% 1000003u64 +% m.len
+}
+
+export fun sorted(n: U32): U64 {
+  var m = Map<U32, U32>()
+  for (i in 0u32 until n) { m.set(i, i * 2u32) }
+  var prev = 0u32
+  var ok = 1u64
+  var first = true
+  for ((k, v) in m) {
+    if (!first && k <= prev) { ok = 0u64 }
+    if (v != k * 2u32) { ok = 0u64 }
+    prev = k
+    first = false
+  }
+  ok * 1000000u64 + m.len
+}
+
+export fun lookups(n: U32, q: U64): U64 {
+  var m = Map<U64, U64>()
+  for (i in 0u32 until n) { m.set(i.toU64() * 3u64, i.toU64() + 100u64) }
+  val g = m.get(q) ?: 0u64
+  var r = g
+  if (m.contains(q)) { r = r + 1000u64 }
+  r
+}
+
+export fun removes(n: U32, k: U8): U64 {
+  var m = Map<U8, U16>()
+  for (i in 0u32 until n) { m.set(i.truncU8(), (i * 3u32).truncU16()) }
+  val old = m.remove(k)
+  val again = m.remove(k)
+  var t = 0u64
+  for ((key, v) in m) { t = t + key.toU64() * v.toU64() }
+  t * 10u64 + (if (old == null) { 0u64 } else { 1u64 }) +
+    (if (again == null) { 0u64 } else { 5u64 })
+}
+
+export fun replace(k: U16): U64 {
+  var m = Map<U16, Bool>()
+  m.set(k, false)
+  m.set(k, true)
+  m.set(k +% 1u16, false)
+  (if (m.get(k) ?: false) { 1u64 } else { 0u64 }) * 10u64 + m.len
+}
+
+export fun ends(n: U32): U64 {
+  var m = Map<U32, U8>()
+  for (i in 0u32 until n) { m.set((i * 7u32) % 101u32, 1u8) }
+  (m.first() ?: 999u32).toU64() * 1000u64 + (m.last() ?: 999u32).toU64()
+}
+
+export fun window(n: U32, lo: U64, hi: U64): U64 {
+  var m = Map<U64, U64>()
+  for (i in 0u32 until n) { m.set(i.toU64() * 2u64, i.toU64()) }
+  var c = 0u64
+  var s = 0u64
+  for ((k, v) in m.range(lo, hi)) {
+    c = c + 1u64
+    s = s + k + v
+  }
+  c * 1000000u64 + s
+}
+
+export fun cow(n: U32): U64 {
+  var a = Map<U32, U32>()
+  for (i in 0u32 until n) { a.set(i, i) }
+  val b = a.share()
+  a.set(0u32, 77u32)
+  a.set(n, 5u32)
+  (b.get(0u32) ?: 9u32).toU64() * 1000u64 + b.len * 10u64 + a.len
+}
+
+export fun setOps(n: U32): U64 {
+  var s = Set<U16>()
+  var added = 0u64
+  for (i in 0u32 until n) {
+    if (s.add((i * i % 37u32).truncU16())) { added = added + 1u64 }
+  }
+  val gone = s.remove(0u16)
+  var h = 0u64
+  for (k in s) { h = h *% 37u64 +% k.toU64() }
+  h % 1000000007u64 * 1000u64 + added * 10u64 + (if (gone) { 1u64 } else { 0u64 })
+}
+
+export fun cleared(n: U32): U64 {
+  var m = Map<U64, U8>()
+  for (i in 0u32 until n) { m.set(i.toU64(), 1u8) }
+  m.clear()
+  m.set(5u64, 2u8)
+  m.len * 100u64 + (m.get(5u64) ?: 0u8).toU64()
+}

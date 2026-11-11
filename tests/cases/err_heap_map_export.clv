@@ -1,0 +1,2 @@
+// A Map does not cross the host ABI yet (SPEC-v3 §2.4).
+export fun f(m: Map<U64, U64>): U64 = m.len

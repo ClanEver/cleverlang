@@ -10,6 +10,7 @@ import Clever.Core.Recursion
 import Clever.Core.Caps
 import Clever.Core.Mono
 import Clever.Core.Strings
+import Clever.Core.MapGen
 import Clever.Core.Traits
 import Clever.Core.Derive
 import Clever.Core.Tasks
@@ -1366,6 +1367,11 @@ def checkTyUse (p : Pos) (u : TyUse) (t : Ty) : ElabM Unit := do
     | .result _ => throwAt p s!"capability `{c}` cannot be returned: a capability is affine (SPEC-v3 §4.4)"
     | .lawParam => throwAt p s!"a law over a capability is stated over its model: use the model type instead of `{c}` (SPEC-v3 §4.6)"
     | _ => throwAt p s!"capability `{c}` cannot be stored in a local: a capability is affine, borrow it (SPEC-v3 §4.4)"
+  if (MapGen.info? t).isSome then
+    match u with
+    | .paramOwn true | .paramRef true | .result true =>
+      throwAt p s!"not implemented yet: {t} at an export or extern boundary (SPEC-v3 §2.4)"
+    | _ => pure ()
   -- a generic record (`Ty.adt` until Mono, SPEC-v3 §3.2) is a record here
   if tyHasAdt t && tyHasEnum (← get).datas t then
     match u with
@@ -1768,11 +1774,20 @@ partial def resolveTyL : Syntax.TypeExpr → ElabM (Ty × Labels)
     checkPayload a.pos t
     pure (.adt "Option" [t], .pub)
   | .app p n args => do
-    -- a generic `data` / `enum` at type arguments (SPEC-v3 §3.2): `Ty.adt n args` until Mono
+    -- a generic `data` / `enum` at type arguments (SPEC-v3 §3.2): `Ty.adt n args` until Mono;
+    -- a program's own generic `Map` / `Set` hides the builtin ones
     let tps? : Option (List (Pos × String)) ← match ← findDecl? n with
       | some (.data d) => pure (some d.tparams)
       | some (.enum d) => pure (some d.tparams)
       | _ => pure none
+    if n == "Map" || n == "Set" then
+      if (← findDecl? n).isSome && !(tps?.any (!·.isEmpty)) then
+        throwAt p s!"`{n}` is declared by the program; it has no type arguments"
+      if tps?.isNone then
+        match n, args with
+        | "Map", [k, v] => return (← mapTy p (← resolveTy k) (some (← resolveTy v)), .pub)
+        | "Set", [k] => return (← mapTy p (← resolveTy k) none, .pub)
+        | _, _ => pure ()
     if let some tps := tps? then
       if tps.isEmpty then throwAt p s!"`{n}` does not take type arguments ({args.length} given)"
       if tps.length != args.length then
@@ -2241,6 +2256,7 @@ partial def elabExprCore (e : Syntax.Expr) (exp : Option Ty) : ElabM Expr := do
       elabRecordCons p d.name args exp (some tas)
     | none =>
       if f == "Channel" then elabChannelNew p tas args exp
+      else if f == "Map" || f == "Set" then elabMapNew p f tas args exp
       else throwAt p s!"`{f}` is not a generic function; it takes no type arguments"
     | _ => throwAt p s!"`{f}` is not a generic function; it takes no type arguments"
   | .methodCall p r m args => elabMethod p r m args exp
@@ -2291,6 +2307,7 @@ partial def elabExprCore (e : Syntax.Expr) (exp : Option Ty) : ElabM Expr := do
     if n == "utf8" then
       if let some e ← elabStrUtf8? p r exp then return e
     if n == "len" then
+      if let some e ← elabMapMethod? p r "len" [] exp then return e
       if let some e ← elabLen p r exp then return e
       -- the length of a heap value that is not in a variable: held in a temporary for the
       -- read, then dropped (SPEC-v3 §2.2)
@@ -4942,6 +4959,116 @@ partial def elabTemplate (p : Pos) (texts : List (List Nat)) (es : List Syntax.E
   popScope
   pure (.block .str ss (.var (.buf .u8) out.uname .own))
 
+-- #### Maps and sets (SPEC-v3 §2.2, `Core/MapGen.lean`)
+
+/-- `Map<k, v>` (`v = none`: `Set<k>`): keys and values of the types maps take. -/
+partial def mapTy (p : Pos) (k : Ty) (v : Option Ty) : ElabM Ty := do
+  let ok (t : Ty) : Bool := (MapGen.sizeOf? (toString t)).isSome
+  unless ok k do
+    throwAt p s!"not implemented yet: map and set keys of type {k} (U8, U16, U32, U64 and Bool for now)"
+  match v with
+  | some v =>
+    unless ok v do
+      throwAt p s!"not implemented yet: map values of type {v} (U8, U16, U32, U64 and Bool for now)"
+    pure (.adt "std$Map" [k, v])
+  | none => pure (.adt "std$Set" [k])
+
+/-- `Map<K, V>()`, `Set<K>()`: empty, no allocation. -/
+partial def elabMapNew (p : Pos) (f : String) (tas : List Syntax.TypeExpr)
+    (args : List Syntax.Arg) (exp : Option Ty) : ElabM Expr := do
+  unless args.isEmpty do throwAt p s!"`{f}<..>()` takes no arguments"
+  let t ← match f, tas with
+    | "Map", [k, v] => mapTy p (← resolveTy k) (some (← resolveTy v))
+    | "Set", [k] => mapTy p (← resolveTy k) none
+    | _, _ => throwAt p (if f == "Map" then "`Map` takes two type arguments: `Map<K, V>()`"
+        else "`Set` takes one type argument: `Set<K>()`")
+  expectTy p exp t
+  pure (.sliceOp t p .bufNew [] [] false)
+
+/-- Bind `n` to the bytes of the map or set variable `l` (writable when `l` is). -/
+partial def bindMapView (n : String) (l : Local) : ElabM Unit := do
+  let v : Local := { l with ty := .buf .u8 }
+  modifyF fun f => { f with scopes := ((n, v) :: f.scopes.headD []) :: f.scopes.tail }
+
+/-- The methods of a map or set variable; `none`: not one. -/
+partial def elabMapMethod? (p : Pos) (recv : Syntax.Expr) (m : String) (args : List Syntax.Arg)
+    (exp : Option Ty) : ElabM (Option Expr) := do
+  let .ident rp x := recv | return none
+  let some l ← lookupLocal? x | return none
+  let some (pre, _) := MapGen.info? l.ty | return none
+  let isSet := l.ty matches .adt "std$Set" _
+  let vals := args.map (·.value)
+  let V : Syntax.Expr := .ident rp "map$view"
+  let call (f : String) (xs : List Syntax.Expr) : Syntax.Expr :=
+    .call p (pre ++ f) ((V :: xs).map (.mk p none ·))
+  let writes := ["set", "remove", "add", "clear"]
+  if writes.contains m then
+    match l.kind with
+    | .var | .param .refMut => pure ()
+    | _ => throwAt p s!"cannot change `{x}` with `{m}`: it is not a `var` or a `&mut` parameter"
+  let arity (n : Nat) (form : String) : ElabM Unit :=
+    unless vals.length == n do throwAt p s!"`{m}` takes {n} argument{if n == 1 then "" else "s"}: `{form}`"
+  if m == "share" then
+    arity 0 "m.share()"
+    expectTy p exp l.ty
+    return some (.sliceOp l.ty p .bufShare [.var (.buf .u8) l.uname l.mode] [] false)
+  if m == "clear" then
+    arity 0 "m.clear()"
+    expectTy p exp .unit
+    return some (.sliceOp .unit p .bufTruncate [.var (.buf .u8) l.uname l.mode] [.lit .u64 0] false)
+  let e : Syntax.Expr ← match m, isSet with
+    | "len", _ => pure (call "len" [])
+    | "get", false => do arity 1 "m.get(k)"; pure (call "get" vals)
+    | "contains", _ => do arity 1 "m.contains(k)"; pure (call "has" vals)
+    | "set", false => do arity 2 "m.set(k, v)"; pure (call "set" vals)
+    | "remove", _ => do arity 1 "m.remove(k)"; pure (call "remove" vals)
+    | "add", true => do arity 1 "s.add(k)"; pure (call "add" vals)
+    | "first", _ => do arity 0 "m.first()"; pure (call "first" [])
+    | "last", _ => do arity 0 "m.last()"; pure (call "last" [])
+    | _, _ => throwAt p s!"unknown method `{m}` on {l.ty} (a map has `len`, `get`, `contains`, `set`, `remove`, `first`, `last`, `clear`, `share`; a set `add`, `remove`, `contains`, `first`, `last`)"
+  pushScope
+  bindMapView "map$view" l
+  let r ← elabExpr e exp
+  popScope
+  pure (some r)
+
+/-- `for ((k, v) in m)`, `for (k in s)` and `for ((k, v) in m.range(lo, hi))` (keys
+`lo <= k < hi`), in ascending key order (SPEC-v3 §2.2): an index loop over the entries.
+The body may not change the map. -/
+partial def elabMapFor (p : Pos) (vs : List String) (src : Syntax.Expr) (body : List Syntax.Stmt) :
+    ElabM (List Stmt) := do
+  let (x, range) ← match src with
+    | .ident _ x => pure (x, none)
+    | .methodCall _ (.ident _ x) "range" [lo, hi] => pure (x, some (lo.value, hi.value))
+    | _ => throwAt src.pos "`for (.. in e)` iterates a Map or Set variable, or `m.range(lo, hi)`"
+  let some l ← lookupLocal? x | throwAt src.pos s!"unknown variable `{x}`"
+  let some (pre, _) := MapGen.info? l.ty
+    | throwAt src.pos s!"`.. in {x}{if range.isSome then ".range(..)" else ""}` needs a Map or Set, found {l.ty}"
+  let isSet := l.ty matches .adt "std$Set" _
+  match isSet, vs with
+  | true, [_] | false, [_, _] => pure ()
+  | true, _ => throwAt p "a Set is iterated by its keys: `for (k in s)`"
+  | false, _ => throwAt p "a Map is iterated by key and value: `for ((k, v) in m)`"
+  let I (n : String) : Syntax.Expr := .ident p n
+  let V := I "map$view"
+  let call (f : String) (xs : List Syntax.Expr) : Syntax.Expr :=
+    .call p (pre ++ f) ((V :: xs).map (.mk p none ·))
+  let (lo, hi) := match range with
+    | some (a, b) => (call "find" [a], call "find" [b])
+    | none => ((.intLit p 0 (some .u64) : Syntax.Expr), call "len" [])
+  let binds : List Syntax.Stmt :=
+    [.valDecl p (vs.headD "_") none (call "key" [I "map$i"])] ++
+    (if isSet then [] else [.valDecl p (vs.getD 1 "_") none (call "value" [I "map$i"])])
+  let u64 : Syntax.TypeExpr := .named p "U64"
+  let loop : Syntax.Stmt := .forRange p "map$i" (some u64) (I "map$lo") (I "map$hi") (binds ++ body)
+  pushScope
+  bindMapView "map$view" { l with kind := .val }
+  let ss ← elabStmtList [.valDecl p "map$lo" (some u64) lo, .valDecl p "map$hi" (some u64) hi, loop]
+  popScope
+  if ss.any (writesRootS l.uname) then
+    throwAt src.pos s!"`{x}` cannot be changed inside `for (.. in {x})`: collect the changes and apply them after the loop"
+  pure [.expr p (.block .unit ss (.unit .unit))]
+
 /-- The slice methods of v1 §3.1 (`none`: `m` is not one of them). -/
 partial def elabSliceMethod (p : Pos) (recv : Syntax.Expr) (m : String)
     (args : List Syntax.Arg) (exp : Option Ty) : ElabM (Option Expr) := do
@@ -5105,6 +5232,7 @@ partial def elabMethod (p : Pos) (recv : Syntax.Expr) (m : String) (args : List 
       if m == "fromUtf8" then return ← elabStrOfBytes p args exp true
       throwAt p s!"unknown function `String.{m}` (strings are made by literals, templates, `String(bytes)` and `String.fromUtf8(bytes)`)"
   if let some e ← elabStrMethod? p recv m args exp then return e
+  if let some e ← elabMapMethod? p recv m args exp then return e
   if let some e ← elabBufMethod p recv m args exp then return e
   if let some e ← elabBufRead? p recv m args exp then return e
   if let some e ← elabEnumMember? p recv m (some args) exp then return e
@@ -6016,11 +6144,13 @@ partial def elabStmt (s : Syntax.Stmt) : ElabM (List Stmt) := withTupleOk false 
     -- slice `b` in order; it is `for (i in 0u64 until b.len) { val x = b[i]; body }`, and
     -- the body may not write `b`
     let .ident sp n := src
-      | throwAt src.pos "`for (x in e)` iterates a Buf, Bytes or slice held in a variable or parameter; bind the value to a name first"
+      | if let .methodCall .. := src then return ← elabMapFor p [x] src body
+        else throwAt src.pos "`for (x in e)` iterates a Buf, Bytes or slice held in a variable or parameter; bind the value to a name first"
     let some l ← lookupLocal? n
       | throwAt sp s!"unknown variable `{n}`"
+    if (MapGen.info? l.ty).isSome then return ← elabMapFor p [x] src body
     unless l.ty.isBuf || l.ty.isSlice do
-      throwAt sp s!"`for (x in {n})` iterates a Buf, Bytes or slice, found {l.ty}; write `for (i in lo until hi)` for a range"
+      throwAt sp s!"`for (x in {n})` iterates a Buf, Bytes, slice, Map or Set, found {l.ty}; write `for (i in lo until hi)` for a range"
     let idx := s!"for${x}"
     let u64 : Syntax.TypeExpr := .named p "U64"
     let desugared : Syntax.Stmt := .forRange p idx (some u64) (.intLit p 0 (some .u64))
@@ -6029,8 +6159,7 @@ partial def elabStmt (s : Syntax.Stmt) : ElabM (List Stmt) := withTupleOk false 
     if ss.any (writesRootS l.uname) then
       throwAt sp s!"`{n}` cannot be changed inside `for (.. in {n})`: the loop variable borrows its elements; collect the changes and apply them after the loop"
     pure ss
-  | .forIn p vs _ _ =>
-    throwAt p s!"not implemented yet: `for (({", ".intercalate vs}) in ..)` over a Map (SPEC-v3 §2.2)"
+  | .forIn p vs src body => elabMapFor p vs src body
   | .forRange p n ty lo hi body =>
     let t? ← ty.mapM resolveTy
     let (lo', hi') ← match t? with

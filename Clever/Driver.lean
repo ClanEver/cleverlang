@@ -138,8 +138,14 @@ def withPrelude (prog : Syntax.Program) (src : String) : Except String Syntax.Pr
         if own.contains m then
           throw s!"`{m}` is declared by the intrinsic prelude (Clever/Prelude/hw.clv) and used by `{n}`; rename the program's `{m}`"
         want := want ++ [m]
-  if taken.isEmpty then return prog
-  return ⟨prog.decls ++ (decls.filter fun (d, _) => taken.contains d.name).map (·.1)⟩
+  -- the helpers of each `Map<K, V>` / `Set<K>` the program names (SPEC-v3 §2.2)
+  let mut maps : List Syntax.Decl := []
+  for (k, v) in Core.MapGen.instancesOf userToks do
+    let p ← (Syntax.Parser.parseProgram (Core.MapGen.source k v)).mapError
+      (s!"internal error in the helpers of {if v.isSome then "Map" else "Set"}<{k}, ..>: " ++ ·)
+    maps := maps ++ p.decls
+  if taken.isEmpty && maps.isEmpty then return prog
+  return ⟨prog.decls ++ (decls.filter fun (d, _) => taken.contains d.name).map (·.1) ++ maps⟩
 
 /-- The text of `Clever/Prelude/ord.clv`: `Ordering`, `Eq`, `Ord` and their impls for
 integers and `Bool` (SPEC-v3 §3.4, §3.6). -/

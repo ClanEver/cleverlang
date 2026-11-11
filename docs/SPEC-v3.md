@@ -1085,6 +1085,20 @@ and the Lean model's `run`, and its UTF-8 bytes on the C and wasm ABI). So the L
 of a `String` is its `Array UInt8`, without the `isUtf8` field of §2.9 (not yet).
 `tests/cases/heap_string.clv` (RFC 3629 vectors: overlong, surrogates, truncated, above
 U+10FFFF). Not built: `codepoints()`, `Show` formatting, `String` in records.
+`Map` and `Set` (B3 part, 2026-11-11, `v3c-bytes`): `Map<K, V>()`, `m.len`, `get` (`V?`),
+`contains`, `set`, `remove` (`V?`), `first()` / `last()` (`K?`), `clear()`, `share()`,
+`for ((k, v) in m)` and `for ((k, v) in m.range(lo, hi))` in ascending key order;
+`Set<K>()` with `add` / `remove` (`Bool`: whether it changed), `contains`, `first`, `last`,
+`for (k in s)`. Keys `U8`..`U64` and `Bool`, values `Bool` and `U8`..`U64`. Map v3.0 as
+§2.9 says: one byte buffer of sorted entries (key then value, little-endian), binary search,
+O(n) insert and remove; the operations are Clever functions generated per key/value pair
+(`Core/MapGen.lean`) and appended like the prelude; Elab types a map `adt "std$Map" [K, V]`
+and erases it to `Bytes` with `String`, so moves, drops, `share()` and copy-on-write are
+those of `Bytes` (`tests/cases/heap_map.clv`, `err_heap_map_*`). Not built: other key and
+value types (`Bytes`/`String` keys, heap values: they need heap elements), `m.update(k) { }`
+(B4), a `Map` at the host ABI, the `Clever.Map` sorted-list model and its lemmas (the Lean
+model of a map is its bytes, so map laws are not stated yet; laws cannot take heap
+parameters).
 | B2 | limits and check points (§2.5), arenas, `--heap=host`, `--trap=return` and `clv_reset` |
 | B3 | `Map`, `Set` (after poly P2), `String` and templates |
 | B4 | yield accessors (after poly P4), `Show` formatting |
@@ -3714,6 +3728,11 @@ in the commit.
   `T?` of a heap type is rejected (`not implemented yet`) except `String.fromUtf8(b)` as the
   operand of `?:` / `!!`, because optional heap values are not dropped yet; `b.isUtf8()`
   added; `${..}` holds no string literal.
+- 2026-11-11 (`bytes`, `v3c-bytes`): `Map`/`Set` are generated Clever functions over a byte
+  buffer of sorted entries (`Core/MapGen.lean`), not `lib/std/map.clv` over
+  `Buf<Pair<K, V>>` (no generic records, no heap or record `Buf` elements yet); scalar keys
+  and values only; `Set.add`/`remove` return whether the set changed; the Lean model of a
+  map is its bytes, so the `Clever.Map` model of §2.9 and its lemmas are not built.
 ---
 
 ## Appendix A. Decisions
