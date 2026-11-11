@@ -444,6 +444,15 @@ def operators : List (String × Tok) :=
 def matchesAt (src : Array Char) (i : Nat) (op : String) : Bool :=
   (op.toList.zipIdx).all fun (c, k) => src[i + k]? == some c
 
+/-- `operators` with their characters unpacked once (the lexer tried every operator as a
+fresh list at every operator character). -/
+def opTable : Array (Array Char × Tok) := operators.toArray.map fun (op, t) => (op.toList.toArray, t)
+
+/-- The longest operator at `i`: its length and token. -/
+def opAt? (src : Array Char) (i : Nat) : Option (Nat × Tok) :=
+  opTable.findSome? fun (cs, t) =>
+    if (List.range cs.size).all (fun k => src[i + k]? == cs[k]?) then some (cs.size, t) else none
+
 /-- Skip the body of a (nestable) block comment; `s` is just past an opening `/*`. -/
 partial def skipBlockBody (p : Pos) (s : LState) (depth : Nat) (nl : Bool) :
     Except String (LState × Bool) :=
@@ -495,10 +504,10 @@ partial def go (s : LState) : Except String (Array Token) :=
       | .ok s' => go s'
       | .error e => .error e
     else
-      match operators.find? (fun (op, _) => matchesAt s.src s.i op) with
-      | some (op, t) =>
+      match opAt? s.src s.i with
+      | some (n, t) =>
         let p := s.pos
-        go ((s.advN op.length).push t p)
+        go ((s.advN n).push t p)
       | none =>
         let shown := if c.toNat < 32 || c.toNat == 127 then s!"U+{c.toNat}" else c.toString
         .error (s.pos.errorAt s!"unexpected character `{shown}`")

@@ -115,8 +115,11 @@ def implicitPreludeNames (toks : Array Syntax.Token) : List String :=
   (if wantShow then ["strFmtJson"] else [])
 
 /-- `prog` with the prelude declarations it uses appended. `src` is its source text. -/
-def withPrelude (prog : Syntax.Program) (src : String) : Except String Syntax.Program := do
-  let userToks ← Syntax.Lexer.tokenize src
+def withPrelude (prog : Syntax.Program) (src : String)
+    (toks? : Option (Array Syntax.Token) := none) : Except String Syntax.Program := do
+  let userToks ← match toks? with
+    | some t => pure t
+    | none => Syntax.Lexer.tokenize src
   let hwToks ← Syntax.Lexer.tokenize hwPrelude
   let textToks ← Syntax.Lexer.tokenize textPrelude
   let hwPre ← (Syntax.Parser.parseTokens hwToks).mapError (s!"Clever/Prelude/hw.clv:" ++ ·)
@@ -161,14 +164,17 @@ def ordPrelude : String := include_str "Prelude/ord.clv"
 /-- `prog` with `Clever/Prelude/ord.clv` appended when it names `Eq`, `Ord` or `Ordering` or
 derives a trait, and declares none of the three itself; a program that does neither is
 unchanged. -/
-def withOrdPrelude (prog : Syntax.Program) (src : String) : Except String Syntax.Program := do
+def withOrdPrelude (prog : Syntax.Program) (src : String)
+    (toks? : Option (Array Syntax.Token) := none) : Except String Syntax.Program := do
   let names := ["Eq", "Ord", "Ordering"]
   if prog.decls.any fun d => names.contains d.name then return prog
   let derives := prog.decls.any fun d => match d with
     | .data dd => !dd.derives.isEmpty
     | .enum ed => !ed.derives.isEmpty
     | _ => false
-  let userToks ← Syntax.Lexer.tokenize src
+  let userToks ← match toks? with
+    | some t => pure t
+    | none => Syntax.Lexer.tokenize src
   unless derives || (identsOf userToks).any names.contains do return prog
   let pre ← (Syntax.Parser.parseProgram ordPrelude).mapError (s!"Clever/Prelude/ord.clv:" ++ ·)
   return ⟨prog.decls ++ pre.decls⟩
@@ -179,13 +185,16 @@ def showPrelude : String := include_str "Prelude/show.clv"
 
 /-- `prog` with `Clever/Prelude/show.clv` appended when it names `Show` (a derive does) and
 does not declare it; other programs are unchanged. -/
-def withShowPrelude (prog : Syntax.Program) (src : String) : Except String Syntax.Program := do
+def withShowPrelude (prog : Syntax.Program) (src : String)
+    (toks? : Option (Array Syntax.Token) := none) : Except String Syntax.Program := do
   if prog.decls.any (·.name == "Show") then return prog
   let derives := prog.decls.any fun d => match d with
     | .data dd => dd.derives.any (·.2 == "Show")
     | .enum ed => ed.derives.any (·.2 == "Show")
     | _ => false
-  let userToks ← Syntax.Lexer.tokenize src
+  let userToks ← match toks? with
+    | some t => pure t
+    | none => Syntax.Lexer.tokenize src
   unless derives || (identsOf userToks).contains "Show" do return prog
   let pre ← (Syntax.Parser.parseProgram showPrelude).mapError (s!"Clever/Prelude/show.clv:" ++ ·)
   return ⟨prog.decls ++ pre.decls⟩
@@ -196,13 +205,17 @@ def ioPrelude : String := include_str "Prelude/io.clv"
 /-- `prog` with every declaration of the io prelude appended when it names any of them
 (they refer to each other through extension functions, so they come together). A program
 that declares one of those names itself keeps its own declarations and gets none. -/
-def withIoPrelude (prog : Syntax.Program) (src : String) : Except String Syntax.Program := do
+def withIoPrelude (prog : Syntax.Program) (src : String)
+    (toks? : Option (Array Syntax.Token) := none) : Except String Syntax.Program := do
   let toks ← Syntax.Lexer.tokenize ioPrelude
   let pre ← (Syntax.Parser.parseTokens toks).mapError (s!"Clever/Prelude/io.clv:" ++ ·)
   let names := pre.decls.map (·.name)
   let own := prog.decls.map (·.name)
   if own.any names.contains then return prog
-  let used := (identsOf (← Syntax.Lexer.tokenize src)).any names.contains
+  let userToks ← match toks? with
+    | some t => pure t
+    | none => Syntax.Lexer.tokenize src
+  let used := (identsOf userToks).any names.contains
   if !used then return prog
   return ⟨prog.decls ++ pre.decls⟩
 
@@ -216,14 +229,23 @@ def finishParse (prog : Syntax.Program) (src : String) : Except String Syntax.Pr
     if let .data dd := d then
       if dd.capWorld then
         throw (dd.pos.errorAt "`@world` is reserved for the standard capabilities (Clever/Prelude/io.clv)")
-  withOrdPrelude (← withShowPrelude (← withIoPrelude (← withPrelude prog src) src) src) src
+  -- the source is lexed once for the four preludes
+  let toks ← Syntax.Lexer.tokenize src
+  withOrdPrelude (← withShowPrelude (← withIoPrelude (← withPrelude prog src toks) src toks) src toks)
+    src toks
+
+/-- `parse`, also returning the package resolution of a combined source (`sealPackages`
+needs it; resolving lexes and parses every file again). -/
+def parseResolved (src : String) : Except String (Syntax.Program × Option Pkg.Resolved) := do
+  if Pkg.isCombined src then
+    let r ← Pkg.resolve src
+    pure (← finishParse r.prog src, some r)
+  else pure (← finishParse (← Syntax.Parser.parseProgram src) src, none)
 
 /-- Source → surface AST, with the prelude declarations the program uses. A combined
 package source (SPEC-v3 §8.1) is resolved by `Pkg.resolve` first. -/
 def parse (src : String) : Except String Syntax.Program := do
-  let prog ← if Pkg.isCombined src then pure (← Pkg.resolve src).prog
-    else Syntax.Parser.parseProgram src
-  finishParse prog src
+  pure (← parseResolved src).1
 
 /-- The Metal build of a checked program (SPEC-v1 §10.5): the host module, in which every
 `par(gpu) for` is a call of its launch stub, and each kernel with its MSL text. The host
@@ -296,9 +318,12 @@ def frontendWith (src : String) (index : Bool) :
 `transparent fun` are `sealed`, so the Lean model hides their bodies from this program's
 proofs (`LeanModel.sealFunc`). Generic functions, their instances and recursive functions
 are not sealed yet (§8.9). -/
-def sealPackages (src : String) (core : Core.Program) : Except String Core.Program := do
+def sealPackages (src : String) (core : Core.Program) (r? : Option Pkg.Resolved := none) :
+    Except String Core.Program := do
   if !Pkg.isCombined src then return core
-  let r ← Pkg.resolve src
+  let r ← match r? with
+    | some r => pure r
+    | none => Pkg.resolve src
   let sealed := core.funcs.filterMap fun f =>
     if f.isExtern || f.body.isNone || !f.tparams.isEmpty || f.instOf.isSome ||
         !f.recGroup.isEmpty || r.transparent.contains f.name then none
@@ -312,7 +337,9 @@ def sealPackages (src : String) (core : Core.Program) : Except String Core.Progr
 compile for Metal, on every target: a body outside the kernel profile is a compile error
 (§10.5), not something only `clever metal` finds. -/
 def frontend (src : String) (hostCaps : Bool := false) : Except String Core.Program :=
-  (do sealPackages src (← checkAst (← parse src) hostCaps)).mapError (Pkg.relocate src)
+  (do
+    let (ast, r?) ← parseResolved src
+    sealPackages src (← checkAst ast hostCaps) r?).mapError (Pkg.relocate src)
 
 /-- A compiled module with what the trust report needs (SPEC-v1 §12): the assumptions
 Lower emitted, the proven `ensures` conjuncts it could not use, and every trap site the
