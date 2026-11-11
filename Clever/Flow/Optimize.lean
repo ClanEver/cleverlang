@@ -415,7 +415,18 @@ def foldAddr (s : Facts) (a : Addr) : Addr :=
   | some (.imm _ n) => { a with index := none, offset := a.offset + n * a.scale }
   | _ => a
 
-def known (f : Func) (s : Facts) (d : LocalId) (v : Operand) (r : Option Range := none) : Facts := Id.run do
+/-- The locals of a function by id, for the folder's per-instruction lookups (a `Func`
+keeps its locals in a list; searching it at every instruction made folding quadratic in
+the function's size). -/
+structure LocalIx where
+  map : Std.HashMap LocalId Local
+
+def LocalIx.of (f : Func) : LocalIx :=
+  ⟨f.locals.foldl (fun m l => if m.contains l.id then m else m.insert l.id l) {}⟩
+
+def LocalIx.findLocal? (f : LocalIx) (id : LocalId) : Option Local := f.map.get? id
+
+def known (f : LocalIx) (s : Facts) (d : LocalId) (v : Operand) (r : Option Range := none) : Facts := Id.run do
   let mut s := forget s [d]
   let stable : Bool := match v with
     | .imm .. => true
@@ -424,8 +435,8 @@ def known (f : Func) (s : Facts) (d : LocalId) (v : Operand) (r : Option Range :
   if let some r := r then s := { s with ranges := s.ranges.insert d r }
   return s
 
-partial def foldBody (f : Func) (xs : List Inst) : StateM Facts (List Inst) := do
-  let mut out := []
+partial def foldBody (f : LocalIx) (xs : List Inst) : StateM Facts (List Inst) := do
+  let mut out : Array Inst := #[]
   for i in xs do
     let s ← get
     let op := resolve s
@@ -635,7 +646,7 @@ partial def foldBody (f : Func) (xs : List Inst) : StateM Facts (List Inst) := d
     | .alloca d .. | .dataAddr d .. => set (forget s [d])
     | _ => pure ()
     out := out ++ emitted
-  return out
+  return out.toList
 
 def mentions (id : LocalId) (o : Operand) : Bool := o == .local id
 def addrMentions (id : LocalId) (a : Addr) : Bool :=
@@ -665,6 +676,12 @@ partial def reads (xs : List Inst) : List LocalId := xs.flatMap fun i =>
     | .ite _ t e => reads t ++ reads e
     | _ => []
 
+/-- The number of instructions, nested ones included. -/
+partial def instCount (xs : List Inst) : Nat := xs.foldl (fun n i => n + 1 + match i with
+  | .block _ b | .loop _ b => instCount b
+  | .ite _ t e => instCount t + instCount e
+  | _ => 0) 0
+
 partial def pruneBody (live : Std.HashSet LocalId) (xs : List Inst) : List Inst :=
   xs.filterMap fun i => match i with
   | .bin d .. | .not d .. | .zext d .. | .trunc d .. | .sext d .. | .mov d ..
@@ -680,98 +697,151 @@ partial def pruneBody (live : Std.HashSet LocalId) (xs : List Inst) : List Inst 
 /-- Remove dead scalar definitions, including pointer snapshots left by inlining. -/
 def prune (f : Func) : Func := Id.run do
   let mut body := f.body
+  let mut size := instCount body
   for _ in [:8] do
     let live := (reads body).foldl (fun s id => s.insert id) ({} : Std.HashSet LocalId)
     body := pruneBody live body
+    -- a pass that removed nothing leaves the same live set: the next ones would too
+    let size' := instCount body
+    if size' == size then break
+    size := size'
   return { f with body }
 
-/-- Reject any use except exact fixed-offset scalar loads/stores into this buffer. -/
-partial def accesses (isPtr : Operand → Bool) (id size : Nat) (xs : List Inst) :
-    Option (List (Nat × W)) := do
-  let mut out := []
+/-- The uses of the candidate stack buffers (prologue `alloca`s of at most 256 bytes), all
+in one walk: for each buffer its fixed-offset scalar loads and stores (`out`, in program
+order, reversed within each sequence), and the buffers some other use rules out (`bad`):
+an address with an index, a misaligned or out-of-range offset, a pointer stored or loaded,
+the buffer's address used as a value, a partial `memset`. (Checking one buffer at a time
+walked the whole function once per buffer.) -/
+structure AccSt where
+  out : Std.HashMap LocalId (List (Nat × W)) := {}
+  bad : Std.HashSet LocalId := {}
+
+partial def accessesAll (isPtr : Operand → Bool) (size : Std.HashMap LocalId Nat)
+    (xs : List Inst) : StateM AccSt Unit := do
+  let cand (o : Operand) : Option LocalId := match o with
+    | .local x => if size.contains x then some x else none
+    | _ => none
+  let bad (o : Operand) : StateM AccSt Unit := do
+    if let some c := cand o then modify fun s => { s with bad := s.bad.insert c }
+  let badAddr (a : Addr) : StateM AccSt Unit := do
+    bad a.base
+    if let some x := a.index then bad x
   for i in xs do
     match i with
-    | .alloca d .. => if d == id then pure ()
     | .load _ w a | .store w a _ =>
-      if addrMentions id a then
-        -- a pointer slot (a heap handle, SPEC-v3 §2.4) stays in memory: a slot local has
-        -- a `bv` type
-        match i with
-        | .load d _ _ => if isPtr (.local d) then none
-        | .store _ _ v => if isPtr v then none
-        | _ => pure ()
-        unless a.base == .local id && a.index.isNone &&
-            a.offset % w.bytes == 0 && a.offset + w.bytes ≤ size do none
-        out := (a.offset, w) :: out
-      if let .store _ _ v := i then
-        if mentions id v then none
-    | .block _ b | .loop _ b => out := out ++ (← accesses isPtr id size b)
+      -- the buffers the address names: its base and its index
+      for o in addrReads a do
+        let some c := cand o | continue
+        let ptr := match i with
+          | .load d _ _ => isPtr (.local d)
+          | .store _ _ v => isPtr v
+          | _ => false
+        if ptr || !(a.base == .local c && a.index.isNone &&
+            a.offset % w.bytes == 0 && a.offset + w.bytes ≤ size.getD c 0) then
+          modify fun s => { s with bad := s.bad.insert c }
+        else modify fun s => { s with out := s.out.insert c ((a.offset, w) :: s.out.getD c []) }
+      if let .store _ _ v := i then bad v
+    | .block _ b | .loop _ b => nest b
     | .ite c t e =>
-      if mentions id c then none
-      out := out ++ (← accesses isPtr id size t) ++ (← accesses isPtr id size e)
-    | .bin _ _ _ a b => if mentions id a || mentions id b then none
-    | .not _ _ a | .zext _ _ _ a | .trunc _ _ _ a | .sext _ _ _ a | .mov _ a =>
-      if mentions id a then none
+      bad c
+      nest t
+      nest e
+    | .bin _ _ _ a b => bad a; bad b
+    | .not _ _ a | .zext _ _ _ a | .trunc _ _ _ a | .sext _ _ _ a | .mov _ a => bad a
     | .memset a b n =>
-      -- re-zeroing the whole buffer (a hoisted `alloca` of an inlined callee) is fine
-      if addrMentions id a then
-        unless a.base == .local id && a.index.isNone && a.offset == 0 && b == 0 && n == size do none
-    | .addr _ a | .vload _ _ _ a => if addrMentions id a then none
-    | .vstore _ _ a v => if addrMentions id a || mentions id v then none
-    | .memcpy a b _ => if addrMentions id a || addrMentions id b then none
-    | .copyBytes a b n =>
-      if addrMentions id a || addrMentions id b || mentions id n then none
-    | .fillBytes a b n => if addrMentions id a || mentions id b || mentions id n then none
-    | .halloc _ n _ => if mentions id n then none
-    | .hfree p => if mentions id p then none
-    | .par _ c n => if mentions id c || mentions id n then none
-    | .assume c _ => if mentions id c then none
-    | .call _ _ _ vs | .ret vs | .prim _ _ vs => if vs.any (mentions id) then none
-    | .select _ _ c a b => if [c, a, b].any (mentions id) then none
-    | .brIf c _ => if mentions id c then none
+      for o in addrReads a do
+        let some c := cand o | continue
+        unless a.base == .local c && a.index.isNone && a.offset == 0 && b == 0 &&
+            n == size.getD c 0 do
+          modify fun s => { s with bad := s.bad.insert c }
+    | .addr _ a | .vload _ _ _ a => badAddr a
+    | .vstore _ _ a v => badAddr a; bad v
+    | .memcpy a b _ => badAddr a; badAddr b
+    | .copyBytes a b n => badAddr a; badAddr b; bad n
+    | .fillBytes a b n => badAddr a; bad b; bad n
+    | .halloc _ n _ => bad n
+    | .hfree p => bad p
+    | .par _ c n => bad c; bad n
+    | .assume c _ => bad c
+    | .call _ _ _ vs | .ret vs | .prim _ _ vs => for v in vs do bad v
+    | .select _ _ c a b => bad c; bad a; bad b
+    | .brIf c _ => bad c
     | _ => pure ()
-  return out.eraseDups
+where
+  /-- A nested sequence's accesses go after the ones before it. -/
+  nest (b : List Inst) : StateM AccSt Unit := do
+    let before := (← get).out
+    modify fun s => { s with out := {} }
+    accessesAll isPtr size b
+    let inner := (← get).out
+    modify fun s => { s with out := inner.fold (fun m c l => m.insert c (m.getD c [] ++ l)) before }
 
-partial def promoteBody (id : LocalId) (slots : List (Nat × W × LocalId))
+/-- Replace the loads and stores of each promoted buffer by its scalar slots, and its
+`alloca` and whole-buffer `memset` by zeroing them. -/
+partial def promoteAll (slots : Std.HashMap LocalId (List (Nat × W × LocalId)))
     (xs : List Inst) : List Inst := xs.flatMap fun i => match i with
-  | .alloca d .. => if d == id then
-      slots.map (fun (_, w, s) => Inst.mov s (.imm w 0)) else [i]
-  | .memset a .. => if a.base == .local id then
-      slots.map (fun (_, w, s) => Inst.mov s (.imm w 0)) else [i]
-  | .load d w a => if a.base == .local id then
-      match slots.find? (fun (o, v, _) => o == a.offset && v == w) with
-      | some (_, _, s) => [.mov d (.local s)]
+  | .alloca d .. => match slots.get? d with
+    | some ss => ss.map (fun (_, w, s) => Inst.mov s (.imm w 0))
+    | none => [i]
+  | .memset a .. => match a.base with
+    | .local c => match slots.get? c with
+      | some ss => ss.map (fun (_, w, s) => Inst.mov s (.imm w 0))
       | none => [i]
-    else [i]
-  | .store w a v => if a.base == .local id then
-      match slots.find? (fun (o, t, _) => o == a.offset && t == w) with
-      | some (_, _, s) => [.mov s v]
+    | _ => [i]
+  | .load d w a => match a.base with
+    | .local c => match slots.get? c with
+      | some ss => match ss.find? (fun (o, v, _) => o == a.offset && v == w) with
+        | some (_, _, s) => [.mov d (.local s)]
+        | none => [i]
       | none => [i]
-    else [i]
-  | .block l b => [.block l (promoteBody id slots b)]
-  | .loop l b => [.loop l (promoteBody id slots b)]
-  | .ite c t e => [.ite c (promoteBody id slots t) (promoteBody id slots e)]
+    | _ => [i]
+  | .store w a v => match a.base with
+    | .local c => match slots.get? c with
+      | some ss => match ss.find? (fun (o, t, _) => o == a.offset && t == w) with
+        | some (_, _, s) => [.mov s v]
+        | none => [i]
+      | none => [i]
+    | _ => [i]
+  | .block l b => [.block l (promoteAll slots b)]
+  | .loop l b => [.loop l (promoteAll slots b)]
+  | .ite c t e => [.ite c (promoteAll slots t) (promoteAll slots e)]
   | _ => [i]
 
 def promote (f : Func) : Func := Id.run do
-  let mut f := f
   -- Lower puts stack allocations in the prologue. Do not promote nested allocations.
-  for i in f.body do
-    if let .alloca id size _ := i then
-      if size == 0 || size > 256 then continue
-      let isPtr : Operand → Bool := fun
-        | .local x => (f.findLocal? x).any (·.ty == .ptr)
-        | _ => false
-      let some fields := accesses isPtr id size f.body | continue
-      -- Different widths or partially overlapping accesses must stay in memory.
-      if fields.any (fun (a, w) => fields.any fun (b, v) =>
-          (a != b || w != v) && a < b + v.bytes && b < a + w.bytes) then continue
-      let start := f.nextLocalId
-      let slots := fields.zipIdx |>.map fun ((off, w), k) => (off, w, start + k)
-      let locals := slots.map fun (off, w, id) =>
-        ({ id, name := s!"scalar_{off}", ty := .bv w, mutable := true } : Local)
-      f := { f with locals := f.locals ++ locals, body := promoteBody id slots f.body }
-  return f
+  let cands : List (LocalId × Nat) := f.body.filterMap fun
+    | .alloca id size _ => if size == 0 || size > 256 then none else some (id, size)
+    | _ => none
+  if cands.isEmpty then return f
+  let size : Std.HashMap LocalId Nat := cands.foldl (fun m (id, n) =>
+    if m.contains id then m else m.insert id n) {}
+  -- a local's first declaration decides its type (as for `findLocal?`)
+  let ptrs := f.locals.foldl (fun (s, seen) (l : Local) =>
+    if seen.contains l.id then (s, seen)
+    else ((if l.ty == .ptr then s.insert l.id else s), seen.insert l.id))
+    (({} : Std.HashSet LocalId), ({} : Std.HashSet LocalId)) |>.1
+  let isPtr : Operand → Bool := fun
+    | .local x => ptrs.contains x
+    | _ => false
+  let ((), acc) := (accessesAll isPtr size f.body).run {}
+  let mut next := f.nextLocalId
+  let mut locals := f.locals
+  let mut slots : Std.HashMap LocalId (List (Nat × W × LocalId)) := {}
+  for (id, _) in cands do
+    if acc.bad.contains id || slots.contains id then continue
+    -- (an unused buffer has no fields: its `alloca` just goes)
+    let fields := (acc.out.getD id []).eraseDups
+    -- Different widths or partially overlapping accesses must stay in memory.
+    if fields.any (fun (a, w) => fields.any fun (b, v) =>
+        (a != b || w != v) && a < b + v.bytes && b < a + w.bytes) then continue
+    let ss := fields.zipIdx |>.map fun ((off, w), k) => (off, w, next + k)
+    locals := locals ++ ss.map fun (off, w, id) =>
+      ({ id, name := s!"scalar_{off}", ty := .bv w, mutable := true } : Local)
+    next := next + ss.length
+    slots := slots.insert id ss
+  if slots.isEmpty then return f
+  return { f with locals, body := promoteAll slots f.body }
 
 /-! ## If-conversion (wasm)
 
@@ -1115,7 +1185,7 @@ def Options.on (o : Options) (p : String) : Bool :=
 /-- One folding pass over `f`; returns the function, the trap sites it removed and the
 sites whose check now always fails (`Facts.always`). -/
 def foldFuncAlways (facts : Facts) (f : Func) : (Func × List Elision) × List Nat :=
-  let (body, st) := (foldBody f f.body).run facts
+  let (body, st) := (foldBody (LocalIx.of f) f.body).run facts
   (({ f with body }, st.log.toList.map fun (r, by_) => { func := f.name, reason := r, by_ }),
     st.always.toList)
 
