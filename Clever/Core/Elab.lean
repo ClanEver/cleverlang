@@ -1434,6 +1434,9 @@ partial def lanesForbiddenE (inLoop : Bool) : Syntax.Expr → Option (Pos × Str
   | _ => none
 end
 
+-- the elaborator is one large mutual block: its compilation needs more than the default
+-- heartbeats once every stream has added its arms
+set_option maxHeartbeats 800000 in
 mutual
 
 /-- Resolve a type with its secrecy labels: `Secret<T>` is erased to `T` and recorded in
