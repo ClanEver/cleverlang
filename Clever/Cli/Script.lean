@@ -3,6 +3,7 @@ import Clever.Fmt.Format
 import Clever.Lsp.Server
 import Clever.Tools.Laws
 import Clever.Script.Run
+import Clever.Script.Native
 
 /-!
 # Clever.Cli.Script — the commands of the `script` stream (SPEC-v3 §7)
@@ -15,6 +16,7 @@ import Clever.Script.Run
                                            time (§7.3), rendered like `clever run`
     clever laws F --explain|--vacuity|--cex   law-quality tools (§7.7)
     clever script [--test] F.clvs          run a script's top-level statements (§7.1)
+    clever script --native F.clvs          the same, built through C (binary cached by content)
     clever promote F.clvs [-o F.clv]       the typed program of a script (§7.1)
 
 Owner: `script`.
@@ -26,7 +28,7 @@ def usage : List String :=
   ["clever fmt [--check | --stdout] F...", "clever lsp", "clever const F NAME",
    "clever gen [--update] F.clv",
    "clever laws F (--explain | --vacuity | --cex) [-n N] [--seed S]",
-   "clever script [--test] F.clvs", "clever promote F.clvs [-o F.clv]"]
+   "clever script [--test | --native] F.clvs", "clever promote F.clvs [-o F.clv]"]
 
 /-- `clever gen [--update] F.clv` (SPEC-v3 §7.4): print the expansions of the `generate`
 lines of F.clv, or write them to F.gen.clv. -/
@@ -87,6 +89,7 @@ def dispatch (argv : List String) : Option (IO UInt32) :=
   | ["gen", "--update", file] | ["gen", file, "--update"] => some (cmdGen file true)
   | "laws" :: file :: rest => some (Tools.Laws.cmdLaws file rest)
   | ["script", file] => some (Script.cmdRun file)
+  | ["script", "--native", file] | ["script", file, "--native"] => some (Script.Native.cmdRun file)
   | "script" :: "--test" :: file :: rest =>
     some (Script.cmdTest file (Tools.Laws.natOpt rest "-n" 1000) (Tools.Laws.natOpt rest "--seed" 1))
   | ["promote", file] => some (Script.cmdPromote file none)

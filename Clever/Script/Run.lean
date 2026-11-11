@@ -20,8 +20,8 @@ A script is the same language with three relaxations:
 F.clvs` runs `clever test` on the script's laws. `clever promote F.clvs -o F.clv` writes the
 typed program: every inserted `share()` and literal suffix written out, the top-level
 statements moved into `fun main(): T { .. }`, the result formatted by `clever fmt`; it is
-an error if the result does not check. Not built: the content-hash cache of compiled Flow
-(it needs `trust`'s hashes, §6.5) and `--native`.
+an error if the result does not check. `clever script --native` is `Script.Native`. Not
+built: the content-hash cache of compiled Flow (it needs `trust`'s hashes, §6.5).
 
 Owner: `script`.
 -/

@@ -2237,8 +2237,14 @@ Owner: `script`.
   count more: heap values are copy-on-write). No heap type is affine yet, so nothing
   affine is ever shared. `--test` runs `clever test` on the script's laws; generators for
   heap types and `@derive(Arbitrary)` are not built (laws over heap values do not
-  elaborate yet, §2.12). A script cannot be part of a package or import one yet. Not
-  built: the content-hash cache of compiled Flow (needs §6.5) and `--native`.
+  elaborate yet, §2.12). A script cannot be part of a package or import one yet.
+  `--native` (`Script/Native.lean`) exports `main` as `clever_script_main`, appends a C
+  `main` that prints the result like `clever run` (results of type `Bool`, `U8`..`U128`,
+  `I8`..`I128`, `Unit`; others are refused), compiles with `$CC -O2` and caches the binary
+  under `$CLEVER_CACHE` (else `~/.cache/clever/script`) keyed by a hash of the compiler
+  command and the C text; a hit also compares the stored C text, so a collision rebuilds.
+  A native trap is `__builtin_trap()` and carries no reason: it prints `trap` and exits 3.
+  Not built: the content-hash cache of compiled *Flow* for interpreted runs (needs §6.5).
 
 ### 7.2 Generators for property tests
 
@@ -2407,7 +2413,7 @@ Built (each on interp, C, wasm-c and the Lean model where it produces code; wasm
 passes what it supports): **S1** `clever fmt` and the formatted repository (§7.5, checked by
 `tests/fmt/run.sh` in `tests/run.sh`); **S2** comptime, with the Poseidon2 round constants
 computed by `examples/poseidon2_rc.clv` and `tools/gen_poseidon2_consts.py` deleted (§7.3);
-**S3** `.clvs` scripts, `clever script [--test]` and `clever promote` (§7.1); **S4** macros
+**S3** `.clvs` scripts, `clever script [--test | --native]` and `clever promote` (§7.1); **S4** macros
 with checked-in `F.gen.clv` (§7.4); **S5** `clever lsp` (§7.6); **S6** `clever laws
 --explain/--vacuity/--cex` (§7.7). Each subsection's "As built" paragraph records the
 details and deviations.
@@ -2415,8 +2421,9 @@ details and deviations.
 Not built:
 
 - `main(io: Io)` for scripts (needs `Io`, §4.13): a script's `main()` returns its value,
-  which `clever script` prints. The content-hash cache of compiled scripts (needs §6.5) and
-  `--native`.
+  which `clever script` prints. The cache of compiled Flow for interpreted runs (needs §6.5;
+  `--native` caches its binary by a hash of its C text), and `--native` results other than
+  scalars and `Unit`.
 - `@derive(Arbitrary)` and generators for `Bytes`, `String`, `Buf`, `Map` (§7.2): laws over
   heap values do not elaborate yet (§2.12), so `--test` covers scalars, arrays and records.
 - `String` results for macros (a macro returns `Bytes` until bytes B3), macros and scripts in
@@ -3214,7 +3221,6 @@ in the commit.
   `#guard` in the Lean model; a macro returns `Bytes` until `String` exists; the "Core hash"
   invariance of `fmt` is tested on the Lean model text until §6.4's hash lands.
 ---
-
 
 ## Appendix A. Decisions
 

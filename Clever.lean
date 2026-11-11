@@ -82,6 +82,7 @@ import Clever.Lsp.Server
 import Clever.Tools.Laws
 import Clever.Script.Mode
 import Clever.Script.Run
+import Clever.Script.Native
 import Clever.Cli.Script
 import Clever.Hash.Canon
 import Clever.Trust.Json
