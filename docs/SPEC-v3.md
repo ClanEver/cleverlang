@@ -1774,16 +1774,40 @@ Landed by stream `v3c-effects` (2026-11-11):
   `clv_trap_status`, `clv_reset` (C and wasm-c) and `--heap=host` (wasm-c, the Substrate
   allocator imports), `runtime/clever_heap_host.h`; `tests/heap/reset/run.sh`.
 
-Not built yet, in order of dependence: `Post<..>` / `.after.p` in laws (laws use `ensures`
-with `old(..)` meanwhile); capabilities passed by value (moves), attenuations and
-`withUnder`; the `= "sym"` form of a member's host symbol (needs string literals; `@symbol`
-meanwhile); `main(io: Io)`, `lib/std/cap.clv`, `runtime/clever_io.{c,h}` and the
-interpreter's `Io`; `@raw` imports and the Substrate adapter (needs `Bytes?` results and
-`Map`); templates with `partial` lambdas (needs poly P4); `suspend` (concurrency); E4
-`clever header` / `clever rust` / `tests/interop`; the trust report's rows for host builds
-(the `clv_reset` obligation is printed in the generated C only). The capability model is a
-plain record until `bytes` lands `Map<Bytes, Bytes>`; then `MapStorage` of §4.1 is an
-ordinary model.
+- **E2 `main(io: Io)`.** The standard capabilities are the compiler's prelude
+  `Clever/Prelude/io.clv` (appended to a program that names any of its declarations):
+  `Out` (`write`, `println`, `printU64`; model `OutLog(stream, bytes, lines)`), `In`
+  (`readByte`; model `InPos(stream, pos)` over the opaque oracle `ioInput`), `Clock` and
+  `Rng` (oracles `ioClock`, `ioRandom`) and `data Io(out, err, inp, clock, rng)`. They are
+  *world* capabilities (`@world cap class`, allowed only there): on every target a member
+  runs the host, which keeps the model value up to date, and the Lean model calls the model
+  functions instead (`Program.worldModels`). `main` borrows the run's one `Io`; an `Io`
+  cannot be made, copied, stored, or passed to anything but `main`; `main` may take further
+  capability parameters (their model's zero value in model mode, the host's with
+  `--caps=host`). Hosts: the interpreter (`clever run F main [--clock T] [--seed S]`),
+  `runtime/clever_io.c` (`clever c F --exe -o prog [--link host.c]`) and wasm imports
+  (`tests/io/main.mjs`). `tests/io/run.sh` runs hello, the oracles and the end-to-end example
+  `tests/io/ledger.clv` (commands read through `io.inp` drive a `Storage` capability, results
+  printed through `io.out`) on all of them and native `--caps=host`; the example's transfer
+  law is proven in model mode.
+- **Post-states in laws (§4.6).** `f(args).result` and `f(args).after.q` in a law; a
+  capability parameter takes its model there (`tests/effects/post_state.clv`, proven).
+- **E4.** `clever header` and `clever rust` (`Clever/Cli/Interop.lean`, also for
+  `--caps=host` / `--trap=return`); `tests/interop/run.sh` builds a C and a Rust driver
+  against them and the C of `clever c`.
+- The trust report of a host build (`--caps=host`, `--trap=return`, `--heap=host`) lists the
+  reset obligation, the host symbols and the allocator.
+
+Not built yet: capabilities passed by value (moves), attenuations and `withUnder`, `Fs`,
+`Net` with `split()`, and `Io.args` (they need strings, `Buf<String>` and moves of
+capabilities; `Io` has `out, err, inp, clock, rng` meanwhile); destructuring `val (..) = io`
+(`main` borrows the fields instead); the `= "sym"` form of a member's host symbol (needs
+string literals; `@symbol` meanwhile); `Post<..>` as a value (only the two projections,
+applied to the call itself, exist); `@raw` imports and the Substrate adapter (needs `Bytes?`
+results and `Map`); templates with `partial` lambdas (needs poly P4); `suspend` (concurrency);
+enums at the boundary of `clever header` (needs the tag validation of §1.3). The capability
+model is a plain record until `bytes` lands `Map<Bytes, Bytes>`; then `MapStorage` of §4.1 is
+an ordinary model.
 
 ---
 
@@ -3639,6 +3663,14 @@ in the commit.
   required"; the heap ABI functions (`clv_bytes_new`, ...) keep their signatures and return 0
   after a trap. `--heap=host` is a wasm-c option only (on native C there is no Substrate
   allocator). Building in host mode drops the program's laws: they are about the model.
+  The standard capabilities are a compiler prelude (`Clever/Prelude/io.clv`) rather than
+  `lib/std/cap.clv`, because every program with a `main` needs them without a package
+  dependency; they are *world* capabilities, whose members run the host on every target,
+  model mode included (§4.9's "model mode always" for the interpreter's `Io`), while the Lean
+  model uses their model functions. `main(io: Io)` borrows its `Io` (the parameter is
+  `&mut Io`), and the host symbols of the standard members are `clever_io_*`. An `&Bytes`
+  argument of an extern is `(ptr, len)` as in v1. `Post<..>` exists only as the projections
+  `f(args).result` and `f(args).after.q` of a call written in a law.
 - 2026-11-11 (`concurrency`): §10.8 records what C1-C4 built. Changes to the contract: the
   coroutine transformation is a Flow pass (`Flow/Coro.lean`) and the scheduler generated
   Flow (`Flow/Executor.lean`), not Core and `lib/std/*.clv`; a new trap `deadlock`;
