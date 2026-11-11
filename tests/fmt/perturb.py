@@ -3,7 +3,7 @@
 `clever fmt` tests (SPEC-v3 §7.5): `fmt(perturb(x)) == fmt(x)` must hold for every file.
 
 Only lines that hold code and nothing the formatter keeps verbatim are touched: lines with
-a comment, a string or byte-string literal, an attribute, or inside a `proof by` block or a
+a comment, a string or byte-string literal, an attribute, or inside a `proof by` (or `exists by`) block or a
 block comment are left alone. On the others the indentation becomes 0..9 spaces and every
 run of spaces inside the line becomes 1..3 spaces (whitespace is only ever widened or
 moved, never removed between two tokens, so no two tokens can merge).
@@ -50,7 +50,8 @@ def perturb(text, seed):
                     k += 1
             out.append(line)
             continue
-        if re.match(r"\s*proof\s+by\b", line) or re.search(r"\bproof\s+by\b", line):
+        # `exists by` (SPEC-v3 §4.7) starts a proof block like `proof by`
+        if re.search(r"\b(proof|exists)\s+by\b", line):
             proof_indent = indent
             out.append(line)
             continue
