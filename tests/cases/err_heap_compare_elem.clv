@@ -1,0 +1,8 @@
+// Buffers compare lexicographically by integer elements; Bool buffers have `==` only
+// (SPEC-v3 §2.2).
+export fun f(n: U32): Bool {
+  var a = Buf<Bool>()
+  var b = Buf<Bool>()
+  a.push(n == 0u32)
+  a < b
+}

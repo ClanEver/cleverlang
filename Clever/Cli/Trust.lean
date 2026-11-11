@@ -181,7 +181,8 @@ def cCodeSize (cfile : String) : IO (Except String Nat) := do
     try IO.FS.removeFile obj catch _ => pure ()
     match (sz.stdout.splitOn "\n")[1]? with
     | some l =>
-      match ((l.splitOn " ").filter (· != "")).head? >>= (·.trimAscii.toString.toNat?) with
+      -- columns are separated by spaces (GNU) or tabs (macOS)
+      match ((l.split Char.isWhitespace).toList.map (·.toString) |>.filter (· != "")).head? >>= (·.toNat?) with
       | some n => return .ok n
       | none => return .error s!"cannot read `size` output: {sz.stdout}"
     | none => return .error s!"cannot read `size` output: {sz.stdout}"

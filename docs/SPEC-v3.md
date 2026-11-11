@@ -985,6 +985,14 @@ of recursive values (none exist before `data` D4); `@limits(stack = ..)` and sta
 points, arenas, `--heap=host`, `--trap=return` and `clv_reset` (B2); `Map`, `Set`,
 `String` and templates (B3); yield accessors (B4). Each is rejected with `not implemented
 yet: ..` where the surface allows writing it.
+Added 2026-11-11 (stream `v3c-bytes`, on the macOS host): `for (x in b)` over a `Buf`,
+`Bytes` or slice variable (desugared to an index loop; the body may not write `b`:
+`` `b` cannot be changed inside `for (.. in b)` ``); `b.get(i)`, `b.pop()` and
+`getLe16..128` / `getBe16..128` returning `T?`; `==`, `!=`, `<`, `<=`, `>`, `>=` and
+`compareTo` (`I32` -1/0/1) on buffers and byte views, lexicographic over integer elements
+(`Bool` elements: `==`/`!=` only). All are desugared to surface code over the v1 slice
+operations, so interp, C, wasm-c and the Lean model get them unchanged
+(`tests/cases/heap_iter.clv`, `err_heap_forin_write`, `err_heap_compare_elem`).
 | B2 | limits and check points (§2.5), arenas, `--heap=host`, `--trap=return` and `clv_reset` |
 | B3 | `Map`, `Set` (after poly P2), `String` and templates |
 | B4 | yield accessors (after poly P4), `Show` formatting |
@@ -3313,6 +3321,9 @@ in the commit.
   `ActorRef` is a task id with run-scoped lifetime instead of an atomically counted heap
   value; a tuple-valued `par(..)` has scalar components (destructuring takes any); a scope
   whose last statement is a `spawn` has value `Unit`.
+- 2026-11-11 (`bytes`, stream `v3c-bytes`): `for (x in b)`, the `T?` reads and buffer
+  comparison are surface desugarings (§2.12); `compareTo` returns `I32`; `for ((k, v) in
+  m)` parses and is rejected with `not implemented yet` until `Map`.
 ---
 
 ## Appendix A. Decisions

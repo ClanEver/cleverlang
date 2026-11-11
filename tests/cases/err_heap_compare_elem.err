@@ -1,0 +1,1 @@
+err_heap_compare_elem.clv:7:3: `<` on buffers needs integer elements (Bool elements have `==` and `!=` only)

@@ -16,8 +16,10 @@ C=${CLEVER:-.lake/build/bin/clever}
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 
-mapfile -t files < <(git ls-files '*.clv' '*.clvs' | grep -vxF -f tests/fmt/unlexable.txt \
-  | grep -v '^tests/fmt/cases/.*\.in\.clv$')
+# (a `while read` loop rather than `mapfile`, which the macOS bash 3.2 does not have)
+files=()
+while IFS= read -r f; do files+=("$f"); done < <(git ls-files '*.clv' '*.clvs' \
+  | grep -vxF -f tests/fmt/unlexable.txt | grep -v '^tests/fmt/cases/.*\.in\.clv$')
 "$C" fmt --check "${files[@]}"
 
 for in in tests/fmt/cases/*.in.clv; do

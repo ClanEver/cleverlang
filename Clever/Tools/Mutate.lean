@@ -195,6 +195,8 @@ partial def mutStmt : Stmt → List (Change × Stmt)
   | .brk _ => []
   | .lanesFor p fp x t lo hi body =>
     (mutStmts body).map fun (c, b') => (c, .lanesFor p fp x t lo hi b')
+  | .forIn p vs src body =>
+    (mutStmts body).map fun (c, b') => (c, .forIn p vs src b')
 
 /-- Mutants of a statement list: each statement changed, and each assignment or call
 statement deleted (a block's last expression is its value and stays). -/

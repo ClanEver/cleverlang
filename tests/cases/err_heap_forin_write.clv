@@ -1,0 +1,9 @@
+// The loop variable of `for (x in b)` borrows an element of `b`: the body may not change `b`
+// (SPEC-v3 §2.3).
+export fun f(n: U32): U64 {
+  var b = Bytes.zeros(n.toU64())
+  for (x in b) {
+    if (x == 0u8) { b.push(1u8) }
+  }
+  b.len
+}

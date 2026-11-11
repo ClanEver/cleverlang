@@ -19,8 +19,9 @@ changed() {
   local f=$2
   local src="$1.clv"; [[ -f $src ]] || src="$tmp/$1.clv"
   "$CLEVER" hash "$src" > "$tmp/$1"
-  join <(awk -v f="$f" '{print $1, $f}' "$tmp/base" | sort) \
-       <(awk -v f="$f" '{print $1, $f}' "$tmp/$1" | sort) -a1 -a2 \
+  # (options before the files: BSD join, on macOS, takes no options after them)
+  join -a1 -a2 <(awk -v f="$f" '{print $1, $f}' "$tmp/base" | sort) \
+       <(awk -v f="$f" '{print $1, $f}' "$tmp/$1" | sort) \
     | awk 'NF != 3 || $2 != $3 {print $1}' | sort | tr '\n' ' ' | sed 's/ $//'
 }
 expect() {  # expect <variant> <code|spec> <names...>

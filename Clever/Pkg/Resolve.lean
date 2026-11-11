@@ -343,6 +343,8 @@ partial def Env.stmt (env : Env) : Stmt → R (Stmt × List String)
       (← (env.bind [v]).stmts body), [])
   | .whileLoop p c m body =>
     return (.whileLoop p (← env.expr c) (← m.mapM env.expr) (← env.stmts body), [])
+  | .forIn p vs src body =>
+    return (.forIn p vs (← env.expr src) (← (env.bind vs).stmts body), [])
   | .brk p => pure (.brk p, [])
   | .ret p v => return (.ret p (← v.mapM env.expr), [])
   | .expr p e => return (.expr p (← env.expr e), [])

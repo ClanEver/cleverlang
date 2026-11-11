@@ -255,7 +255,8 @@ class Runner:
             # a module that holds a `Vec` is built with -msimd128 (SPEC-v1 §7.4); every
             # other module must stay MVP plus multi-value
             feats = MVP_MULTIVALUE
-            if not direct and "Vec<" in open(src).read():
+            # (the whole build: a package program reaches `Vec`s through its imports)
+            if not direct and "Vec<" in clvsig.load_source(src):
                 feats = [f for f in feats if f != "--disable-simd"]
             code, so, se = sh([self.wasm_validate, *feats, wfile])
             if code != 0:

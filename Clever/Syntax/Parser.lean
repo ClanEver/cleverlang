@@ -890,19 +890,41 @@ partial def parseFor (par : ParMode) : P Stmt := do
     return .forChunks t.pos par idx srcs body
   if par != .seq then
     failAt t.pos "`par for` needs a chunk loop: `par for (i, c in X.chunksExact(N)) { ... }`"
-  let (v, ty, lo, hi) ← withNl true do
+  -- `for ((k, v) in m)` (SPEC-v3 §2.1)
+  if (← peekTok) == .lparen then
+    let (vs, src) ← withNl true do
+      bump_
+      let (_, k) ← expectIdent "a key variable name"
+      expect_ .comma "`,` between the key and the value names"
+      let (_, v) ← expectIdent "a value variable name"
+      expect_ .rparen "`)` to close the `(key, value)` pattern"
+      expect_ (.kw .in) "`in`"
+      let src ← parseExpr
+      expect_ .rparen "`)` to close the `for` header"
+      pure ([k, v], src)
+    skipNls
+    let body ← if (← peekTok) == .lbrace then (·.2) <$> parseBlock
+      else do let st ← parseStmt; pure [st]
+    return .forIn t.pos vs src body
+  let (v, ty, lo, hi?) ← withNl true do
     let (_, v) ← expectIdent "a loop variable name"
     let ty ← if (← peekTok) == .colon then bump_; some <$> parseType else pure none
     expect_ (.kw .in) "`in`"
     let lo ← parseExpr
-    expect_ (.kw .until) "`until` (loops are written `for (i in lo until hi)`)"
+    -- `for (x in e)` iterates a buffer or map (SPEC-v3 §2.1)
+    if ty.isNone && (← peekTok) == .rparen then
+      bump_
+      return (v, ty, lo, none)
+    expect_ (.kw .until) "`until` (loops are written `for (i in lo until hi)` or `for (x in buffer)`)"
     let hi ← parseExpr
     expect_ .rparen "`)` to close the `for` header"
-    pure (v, ty, lo, hi)
+    pure (v, ty, lo, some hi)
   skipNls
   let body ← if (← peekTok) == .lbrace then (·.2) <$> parseBlock
     else do let st ← parseStmt; pure [st]
-  return .forRange t.pos v ty lo hi body
+  match hi? with
+  | some hi => return .forRange t.pos v ty lo hi body
+  | none => return .forIn t.pos [v] lo body
 
 /-- `while (c) decreases (m) body` (SPEC-v2 §5.1); `decreases` is a contextual keyword. Without
 the clause the loop is unmeasured (`measure = none`), which Elab accepts only in a

@@ -24,6 +24,7 @@ this tool does not change (SPEC-v1 §13.2).
 import glob
 import os
 import platform
+import re
 import subprocess
 import sys
 import tomllib
@@ -73,7 +74,9 @@ def check(path, show=False):
         return name, "FAIL", f"function {spec['function']} not found in the assembly"
     if show:
         print("\n".join("    " + l for l in body))
-    mn = [l.split()[0] for l in body]
+    # Apple's assembler writes the vector arrangement into some mnemonics
+    # (`sha256h.4s`, `ld1.16b`) where GNU syntax puts it on the operands (`sha256h`)
+    mn = [re.sub(r"\.\d+[bhsdq]$", "", l.split()[0]) for l in body]
     bad = []
     for m, n in spec.get("count", {}).items():
         if mn.count(m) != n:

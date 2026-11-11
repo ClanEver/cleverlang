@@ -221,6 +221,9 @@ inductive Stmt where
   /-- `lanes for (l in a until b) { body }` (SPEC-v2 §6.3): `pos` is the `lanes` keyword,
   `forPos` the `for`; the rest as in `forRange`. -/
   | lanesFor (pos forPos : Pos) (var : String) (ty : Option TypeExpr) (lo hi : Expr) (body : List Stmt)
+  /-- `for (x in e) body` or `for ((k, v) in e) body` (SPEC-v3 §2.1): iterate a `Buf`,
+  `Bytes` or slice (one name) or a `Map` (two names). -/
+  | forIn (pos : Pos) (vars : List String) (src : Expr) (body : List Stmt)
 end
 
 deriving instance Repr for Expr, WhenPat, WhenSArm, Arg, WhenArm, ChunkSrc, LValue, Stmt
@@ -266,7 +269,7 @@ def LValue.root : LValue → String
 
 def Stmt.pos : Stmt → Pos
   | .valDecl p .. | .varDecl p .. | .assign p .. | .forRange p .. | .ret p .. | .expr p ..
-  | .valTuple p .. | .forChunks p .. | .whileLoop p .. | .brk p | .lanesFor p .. => p
+  | .valTuple p .. | .forChunks p .. | .whileLoop p .. | .brk p | .lanesFor p .. | .forIn p .. => p
 
 def ChunkSrc.pos : ChunkSrc → Pos | .mk p .. => p
 def ChunkSrc.name : ChunkSrc → String | .mk _ n .. => n

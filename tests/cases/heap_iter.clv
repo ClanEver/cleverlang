@@ -1,0 +1,99 @@
+// Iterating and comparing buffers (SPEC-v3 §2.1, §2.2): `for (x in b)` over a Buf, Bytes
+// or byte view; `get`, `pop` and the `getLe…`/`getBe…` getters return `T?`; `==`, `<`
+// and `compareTo` are lexicographic.
+
+fun build(n: U32, k: U32): Bytes {
+  var b = Bytes()
+  for (i in 0u32 until n) { b.push((i * k).truncU8()) }
+  b
+}
+
+export fun sumIn(n: U32): U64 {
+  val b = build(n, 1u32)
+  var t = 0u64
+  for (x in b) { t = t + x.toU64() }
+  t
+}
+
+fun weigh(s: &Bytes): U64 {
+  var t = 0u64
+  for (x in s) { t = t * 3u64 +% x.toU64() }
+  t
+}
+
+export fun viewIn(n: U32): U64 = weigh(build(n, 7u32))
+
+export fun pairs(n: U32): U64 {
+  var b = Buf<U32>()
+  for (i in 0u32 until n) { b.push(i * 7u32 % 5u32) }
+  var t = 0u64
+  for (x in b) {
+    for (y in b) {
+      if (x < y) { t = t + 1u64 }
+    }
+  }
+  t
+}
+
+export fun firstOver(n: U32, k: U8): U64 {
+  val b = build(n, 3u32)
+  var i = 0u64
+  for (x in b) {
+    if (x > k) { break }
+    i = i + 1u64
+  }
+  i
+}
+
+export fun getAt(n: U32, i: U64): U64 {
+  val b = build(n, 5u32)
+  val v = b.get(i)
+  if (v == null) { 1000u64 } else { v.toU64() }
+}
+
+export fun popAll(n: U32): U64 {
+  var b = Buf<U16>()
+  for (i in 0u32 until n) { b.push((i + 1u32).truncU16()) }
+  var t = 0u64
+  var more = true
+  while (more) decreases (b.len) {
+    val x = b.pop()
+    if (x == null) { more = false } else { t = t * 2u64 + x.toU64() }
+  }
+  t * 1000u64 + b.len
+}
+
+export fun getters(x: Bytes, off: U64): U64 {
+  var t = 0u64
+  t = t + (x.getLe16(off) ?: 7u16).toU64()
+  t = t + (x.getBe32(off) ?: 11u32).toU64()
+  t = t + (x.getLe64(off) ?: 13u64)
+  t = t + (x.getBe128(off) ?: 17u128).truncU64()
+  t
+}
+
+export fun eqBytes(a: Bytes, b: Bytes): U64 {
+  var r = 0u64
+  if (a == b) { r = r + 1u64 }
+  if (a != b) { r = r + 10u64 }
+  if (a < b) { r = r + 100u64 }
+  if (a <= b) { r = r + 1000u64 }
+  if (a > b) { r = r + 10000u64 }
+  if (a >= b) { r = r + 100000u64 }
+  r
+}
+
+export fun cmpBytes(a: Bytes, b: Bytes): I32 = a.compareTo(b)
+
+export fun eqLit(a: Bytes): Bool = a == x"0102"
+
+export fun eqWords(n: U32, m: U32): U64 {
+  var a = Buf<U64>()
+  var b = Buf<U64>()
+  for (i in 0u32 until n) { a.push(i.toU64() * 1000000007u64) }
+  for (i in 0u32 until m) { b.push(i.toU64() * 1000000007u64) }
+  var r = 0u64
+  if (a == b) { r = r + 1u64 }
+  if (a < b) { r = r + 10u64 }
+  r + (a.compareTo(b) + 5i32).checkedU64() * 100u64
+}

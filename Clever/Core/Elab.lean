@@ -224,6 +224,36 @@ partial def writesAnyS : Stmt → Bool
   | .brk _ => false
 end
 
+mutual
+/-- Does the statement write the variable `r` or anything reached through it (an
+assignment rooted at `r`, a writing slice or `Buf` operation on it, a `&mut` borrow of it,
+a writable chunk of it)? `for (x in r)` forbids this in its body (SPEC-v3 §2.3: the loop
+variable borrows an element of `r`). -/
+partial def writesRootS (r : String) : Stmt → Bool
+  | .assign _ p v => p.root == r || writesRootP r p || writesRootE r v
+  | .let _ _ _ _ e | .ret _ e | .expr _ e | .letTuple _ _ e => writesRootE r e
+  | .forRange _ _ _ lo hi b => writesRootE r lo || writesRootE r hi || b.any (writesRootS r)
+  | .forChunks _ _ _ srcs b =>
+    srcs.any (fun c => (c.src.root == r && c.mode == .refMut) || writesRootP r c.src) ||
+      b.any (writesRootS r)
+  | .while _ c m b => writesRootE r c || m.any (writesRootE r) || b.any (writesRootS r)
+  | .brk _ => false
+
+partial def writesRootP (r : String) (p : Place) : Bool :=
+  foldPlace (fun acc x => acc || writesRootHit r x) false p
+
+partial def writesRootE (r : String) (e : Expr) : Bool :=
+  foldExpr (fun acc x => acc || writesRootHit r x) false e
+
+partial def writesRootHit (r : String) : Expr → Bool
+  | .sliceOp _ _ op ps _ _ => op.writes && ps.head?.any (·.root == r)
+  | .call _ _ _ args => args.any fun
+    | .refMut p => p.root == r
+    | _ => false
+  | .block _ ss _ => ss.any (writesRootS r)
+  | _ => false
+end
+
 /-- Give a diverging expression the type `t` (invariant 8). Identity if it already has it. -/
 partial def retype (e : Expr) (t : Ty) : Expr :=
   if e.ty == t then e else
@@ -1388,7 +1418,7 @@ partial def lanesForbidden (inLoop : Bool) (ss : List Syntax.Stmt) : Option (Pos
   | .forChunks q .cpu .. => some (q, "`par for`")
   | .forChunks q .gpu .. => some (q, "`par(gpu) for`")
   | .lanesFor q .. => some (q, "a nested `lanes for`")
-  | .forRange _ _ _ _ _ b | .forChunks _ _ _ _ b => lanesForbidden true b
+  | .forRange _ _ _ _ _ b | .forChunks _ _ _ _ b | .forIn _ _ _ b => lanesForbidden true b
   | .whileLoop _ c m b => lanesForbiddenE inLoop c <|> m.bind (lanesForbiddenE inLoop) <|>
     lanesForbidden true b
   | .expr _ e | .valDecl _ _ _ e | .varDecl _ _ _ e | .valTuple _ _ e | .assign _ _ _ e =>
@@ -2147,6 +2177,7 @@ partial def elabBinary (p : Pos) (op : Syntax.BinOp) (l r : Syntax.Expr) (exp : 
     mkBinary p (arithOp op) l' r'
   | .eq | .ne | .lt | .le | .gt | .ge =>
     expectTy p exp .bool
+    if let some e ← elabBufCompare? p op l r then return e
     let (l', r') ← elabPair l r none
     -- both operands diverge untyped: the comparison is never reached
     if untypedDiv l' && untypedDiv r' then return retype l' .bool
@@ -3572,6 +3603,169 @@ partial def elabBufMethod (p : Pos) (recv : Syntax.Expr) (m : String) (args : Li
     expectTy p exp .unit
     pure (some (.sliceOp .unit p (.bufPushInt w be) [pl] [v'] false))
 
+-- #### Buffer reads with optional results and comparisons (SPEC-v3 §2.2)
+-- These are desugared to ordinary surface code over the v1 slice operations and elaborated
+-- like it, so every backend and the Lean model get them from what they already have.
+
+/-- Is `e` a variable or parameter holding a `Buf` or a slice (a place the desugarings
+below may name twice)? -/
+partial def bufPlaceSyntax? (e : Syntax.Expr) : ElabM Bool := do
+  match e with
+  | .ident _ n =>
+    match ← lookupLocal? n with
+    | some l => pure (l.ty.isBuf || l.ty.isSlice)
+    | none => pure false
+  | _ => pure false
+
+/-- The element type of a `Buf` or slice type. -/
+partial def tyElem? : Ty → Option Ty
+  | .buf e | .slice e => some e
+  | _ => none
+
+/-- The type of `e` without keeping its elaboration (`none` if it does not elaborate). -/
+partial def peekTy? (e : Syntax.Expr) : ElabM (Option Ty) := do
+  let st ← get
+  let t ← tryCatch (do let r ← elabExpr e none; pure (some r.ty)) (fun _ => pure none)
+  set st
+  pure t
+
+/-- `getLe32` ↦ `(false, w32)`, `getBe16` ↦ `(true, w16)`. -/
+partial def bufGetInt? (m : String) : Option (Bool × Width) :=
+  [Width.w16, .w32, .w64, .w128].findSome? fun w =>
+    if m == s!"getLe{w.bits}" then some (false, w)
+    else if m == s!"getBe{w.bits}" then some (true, w) else none
+
+/-- `b.get(i)`, `b.pop()`, `b.getLe32(off)` (…`getBe128`) and `a.compareTo(b)` on a `Buf`
+or slice variable (SPEC-v3 §2.2); `none`: not one of them. -/
+partial def elabBufRead? (p : Pos) (recv : Syntax.Expr) (m : String) (args : List Syntax.Arg)
+    (exp : Option Ty) : ElabM (Option Expr) := do
+  unless m == "get" || m == "pop" || m == "compareTo" || (bufGetInt? m).isSome do return none
+  unless ← bufPlaceSyntax? recv do return none
+  let .ident rp n := recv | return none
+  let vals := args.map (·.value)
+  let I (x : String) : Syntax.Expr := .ident p x
+  let N (k : Nat) : Syntax.Expr := .intLit p k (some .u64)
+  let len : Syntax.Expr := .field rp recv "len"
+  let some l ← lookupLocal? n | return none
+  let some et := tyElem? l.ty | return none
+  match m with
+  | "get" =>
+    -- `{ val i = arg; if (i < b.len) Some(b[i]) else null }`
+    let [i] := vals | throwAt p "`get` takes 1 argument: `b.get(i)`"
+    let body : Syntax.Expr := .block p [
+      .valDecl p "get$i" (some (.named p "U64")) i,
+      .expr p (.ifE p (.binary p .lt (I "get$i") len)
+        (.call p "Some" [.mk p none (.index p recv (I "get$i"))]) (some (.null p)))]
+    some <$> elabExpr body (some (exp.getD (.adt "Option" [et])))
+  | "pop" =>
+    -- `{ val n = b.len; if (n > 0) { val x = b[n - 1]; b.truncate(n - 1); Some(x) } else null }`
+    unless vals.isEmpty do throwAt p "`pop` takes no arguments"
+    unless l.ty.isBuf do throwAt p s!"`pop` needs a Buf (`Bytes`, `Buf<T>`), found {l.ty}"
+    let body : Syntax.Expr := .block p [
+      .valDecl p "pop$n" none len,
+      .expr p (.ifE p (.binary p .gt (I "pop$n") (N 0))
+        (.block p [
+          .valDecl p "pop$x" none (.index p recv (.binary p .sub (I "pop$n") (N 1))),
+          .expr p (.methodCall p recv "truncate" [.mk p none (.binary p .sub (I "pop$n") (N 1))]),
+          .expr p (.call p "Some" [.mk p none (I "pop$x")])])
+        (some (.null p)))]
+    some <$> elabExpr body (some (exp.getD (.adt "Option" [et])))
+  | "compareTo" =>
+    let [o] := vals | throwAt p "`compareTo` takes 1 argument: `a.compareTo(b)`"
+    expectTy p exp (.sint .w32)
+    some <$> elabExpr (← bufCompareSyntax p none recv o) (some (.sint .w32))
+  | _ =>
+    let some (be, w) := bufGetInt? m | return none
+    let [o] := vals | throwAt p s!"`{m}` takes 1 argument: `b.{m}(off)`"
+    unless et == .u8 do throwAt p s!"`{m}` reads bytes, found {l.ty}"
+    let k := w.bits / 8
+    -- `{ val o = off; if (o <= b.len && k <= b.len - o) Some(b.loadLe<w>(o)) else null }`
+    let load (bits : Nat) (off : Syntax.Expr) : Syntax.Expr :=
+      .methodCall p recv ((if be then "loadBe" else "loadLe") ++ toString bits) [.mk p none off]
+    -- 128 bits: two 64-bit loads (the v1 loads stop at 64)
+    let value : Syntax.Expr := if w != .w128 then load w.bits (I "get$o") else
+      let lo := load 64 (if be then .binary p .add (I "get$o") (N 8) else I "get$o")
+      let hi := load 64 (if be then I "get$o" else .binary p .add (I "get$o") (N 8))
+      .binary p .bor (.methodCall p lo "toU128" [])
+        (.binary p .shl (.methodCall p hi "toU128" []) (.intLit p 64 (some .u128)))
+    let body : Syntax.Expr := .block p [
+      .valDecl p "get$o" (some (.named p "U64")) o,
+      .expr p (.ifE p (.binary p .and (.binary p .le (I "get$o") len)
+          (.binary p .le (N k) (.binary p .sub len (I "get$o"))))
+        (.call p "Some" [.mk p none value])
+        (some (.null p)))]
+    some <$> elabExpr body (some (exp.getD (.adt "Option" [.uint w])))
+
+/-- The lexicographic comparison of two buffers or byte views as surface code: with
+`op = none` the `I32` `-1`, `0` or `1` of `a.compareTo(b)`, else the `Bool` of `a op b`
+(SPEC-v3 §2.2). An operand that is not a variable is bound to a temporary first. -/
+partial def bufCompareSyntax (p : Pos) (op : Option Syntax.BinOp) (a b : Syntax.Expr) :
+    ElabM Syntax.Expr := do
+  let I (x : String) : Syntax.Expr := .ident p x
+  let N (k : Nat) : Syntax.Expr := .intLit p k (some .u64)
+  let S (k : Int) : Syntax.Expr :=
+    if k < 0 then .unary p .neg (.intLit p k.natAbs (some .i32)) else .intLit p k.natAbs (some .i32)
+  let mut pre : List Syntax.Stmt := []
+  let mut a' := a
+  let mut b' := b
+  unless ← bufPlaceSyntax? a do
+    pre := pre ++ [.valDecl p "cmp$a" none a]; a' := I "cmp$a"
+  unless ← bufPlaceSyntax? b do
+    pre := pre ++ [.valDecl p "cmp$b" none b]; b' := I "cmp$b"
+  let la : Syntax.Expr := .field p a' "len"
+  let lb : Syntax.Expr := .field p b' "len"
+  let elt (x : Syntax.Expr) : Syntax.Expr := .index p x (I "cmp$i")
+  if op == some .eq || op == some .ne then
+    -- `{ var r = a.len == b.len; if (r) { for (i ..) { if (a[i] != b[i]) { r = false; break } } }; r }`
+    let r : Syntax.Expr := .block p (pre ++ [
+      .varDecl p "cmp$r" none (.binary p .eq la lb),
+      .expr p (.ifE p (I "cmp$r") (.block p [
+        .forRange p "cmp$i" (some (.named p "U64")) (N 0) la [
+          .expr p (.ifE p (.binary p .ne (elt a') (elt b'))
+            (.block p [.assign p (.var p "cmp$r") none (.boolLit p false), .brk p]) none)]])
+        none),
+      .expr p (I "cmp$r")])
+    return if op == some .ne then .unary p .not r else r
+  -- `{ val n = min(a.len, b.len); var r = 0; for (i in 0 until n) { if (a[i] != b[i]) {
+  --   r = if (a[i] < b[i]) -1 else 1; break } }; if (r == 0) { r = sign(a.len - b.len) }; r }`
+  let c : Syntax.Expr := .block p (pre ++ [
+    .valDecl p "cmp$n" none (.ifE p (.binary p .lt la lb) la (some lb)),
+    .varDecl p "cmp$r" (some (.named p "I32")) (S 0),
+    .forRange p "cmp$i" (some (.named p "U64")) (N 0) (I "cmp$n") [
+      .expr p (.ifE p (.binary p .ne (elt a') (elt b'))
+        (.block p [
+          .assign p (.var p "cmp$r") none (.ifE p (.binary p .lt (elt a') (elt b')) (S (-1)) (some (S 1))),
+          .brk p]) none)],
+    .expr p (.ifE p (.binary p .eq (I "cmp$r") (S 0)) (.block p [
+      .assign p (.var p "cmp$r") none (.ifE p (.binary p .lt la lb) (S (-1))
+        (some (.ifE p (.binary p .gt la lb) (S 1) (some (S 0)))))]) none),
+    .expr p (I "cmp$r")])
+  match op with
+  | none => pure c
+  | some o => pure (.binary p o c (S 0))
+
+/-- `a op b` with a comparison `op` where an operand is a `Buf` or byte view (`none`: no
+operand is). -/
+partial def elabBufCompare? (p : Pos) (op : Syntax.BinOp) (l r : Syntax.Expr) :
+    ElabM (Option Expr) := do
+  let isBuf (e : Syntax.Expr) : ElabM Bool := do
+    if ← bufPlaceSyntax? e then return true
+    match e with
+    | .bytesLit .. => pure true
+    | .ident .. | .intLit .. | .boolLit .. => pure false
+    | _ => pure ((← peekTy? e).any (·.isBuf))
+  unless (← isBuf l) || (← isBuf r) do return none
+  let elemOf (e : Syntax.Expr) : ElabM (Option Ty) := do
+    match e with
+    | .ident _ n => pure ((← lookupLocal? n).bind (tyElem? ·.ty))
+    | _ => pure ((← peekTy? e).bind tyElem?)
+  let (some el, some er) := (← elemOf l, ← elemOf r)
+    | throwAt p s!"`{op.toString}` compares two buffers or byte views (`Bytes`, `Buf<T>`, `&Bytes`, `&Slice<T>`)"
+  unless el == er do throwAt p s!"`{op.toString}`: the element types differ ({el} and {er})"
+  unless el.isInt || (el.isBool && (op == .eq || op == .ne)) do
+    throwAt p s!"`{op.toString}` on buffers needs integer elements{if el.isBool then " (Bool elements have `==` and `!=` only)" else ""}, found {el}"
+  some <$> elabExpr (← bufCompareSyntax p (some op) l r) (some .bool)
+
 /-- The slice methods of v1 §3.1 (`none`: `m` is not one of them). -/
 partial def elabSliceMethod (p : Pos) (recv : Syntax.Expr) (m : String)
     (args : List Syntax.Arg) (exp : Option Ty) : ElabM (Option Expr) := do
@@ -3729,6 +3923,7 @@ partial def elabMethod (p : Pos) (recv : Syntax.Expr) (m : String) (args : List 
     if (← lookupLocal? "Bytes").isNone && (← findDecl? "Bytes").isNone then
       return ← elabBufStatic p .u8 m args exp
   if let some e ← elabBufMethod p recv m args exp then return e
+  if let some e ← elabBufRead? p recv m args exp then return e
   if let some e ← elabEnumMember? p recv m (some args) exp then return e
   if ["isSome", "isNull", "isOk", "isErr", "ok", "unwrapOr"].contains m then
     let r' ← elabExpr recv none
@@ -4551,6 +4746,26 @@ partial def elabStmt (s : Syntax.Stmt) : ElabM (List Stmt) := withTupleOk false 
       popScope
       out := out ++ [.let fp l.uname lo'.ty false (.lit lo'.ty k)] ++ body'
     pure out
+  | .forIn p [x] src body =>
+    -- `for (x in b)` (SPEC-v3 §2.1, §2.3): `x` borrows each element of the Buf, Bytes or
+    -- slice `b` in order; it is `for (i in 0u64 until b.len) { val x = b[i]; body }`, and
+    -- the body may not write `b`
+    let .ident sp n := src
+      | throwAt src.pos "`for (x in e)` iterates a Buf, Bytes or slice held in a variable or parameter; bind the value to a name first"
+    let some l ← lookupLocal? n
+      | throwAt sp s!"unknown variable `{n}`"
+    unless l.ty.isBuf || l.ty.isSlice do
+      throwAt sp s!"`for (x in {n})` iterates a Buf, Bytes or slice, found {l.ty}; write `for (i in lo until hi)` for a range"
+    let idx := s!"for${x}"
+    let u64 : Syntax.TypeExpr := .named p "U64"
+    let desugared : Syntax.Stmt := .forRange p idx (some u64) (.intLit p 0 (some .u64))
+      (.field sp src "len") (.valDecl p x none (.index sp src (.ident p idx)) :: body)
+    let ss ← elabStmt desugared
+    if ss.any (writesRootS l.uname) then
+      throwAt sp s!"`{n}` cannot be changed inside `for (.. in {n})`: the loop variable borrows its elements; collect the changes and apply them after the loop"
+    pure ss
+  | .forIn p vs _ _ =>
+    throwAt p s!"not implemented yet: `for (({", ".intercalate vs}) in ..)` over a Map (SPEC-v3 §2.2)"
   | .forRange p n ty lo hi body =>
     let t? ← ty.mapM resolveTy
     let (lo', hi') ← match t? with

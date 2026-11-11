@@ -670,3 +670,102 @@ def register(m):
         ("resizes", ml_resizes, [[10, 5], [5, 10], [304, 305], [305, 306], [600, 300],
                                  [0, 0], [976, 976]]),
     ]
+
+    # ------------------------------------------------------------------ heap_iter
+    # `for (x in b)`, the `T?` reads and lexicographic comparison (SPEC-v3 §2.1, §2.2)
+
+    def ibuild(n, k):
+        return [m.mul(32, i, k) & 0xFF for i in range(n)]
+
+    def sum_in(n):
+        t = 0
+        for x in ibuild(n, 1):
+            t = m.add(64, t, x)
+        return t
+
+    def view_in(n):
+        t = 0
+        for x in ibuild(n, 7):
+            t = (m.mul(64, t, 3) + x) % (1 << 64)
+        return t
+
+    def pairs(n):
+        b = [m.mul(32, i, 7) % 5 for i in range(n)]
+        t = 0
+        for x in b:
+            for y in b:
+                if x < y:
+                    t = m.add(64, t, 1)
+        return t
+
+    def first_over(n, k):
+        i = 0
+        for x in ibuild(n, 3):
+            if x > k:
+                break
+            i = m.add(64, i, 1)
+        return i
+
+    def get_at(n, i):
+        b = ibuild(n, 5)
+        return b[i] if i < len(b) else 1000
+
+    def pop_all(n):
+        b = [(i + 1) & 0xFFFF for i in range(n)]
+        t = 0
+        while b:
+            t = m.add(64, m.mul(64, t, 2), b.pop())
+        return m.add(64, m.mul(64, t, 1000), len(b))
+
+    def get_int(x, off, k, be):
+        if off <= len(x) and k <= len(x) - off:
+            return int.from_bytes(bytes(x[off:off + k]), "big" if be else "little")
+        return None
+
+    def getters(x, off):
+        t = 0
+        for k, be, dflt in ((2, False, 7), (4, True, 11), (8, False, 13), (16, True, 17)):
+            v = get_int(x, off, k, be)
+            v = dflt if v is None else v
+            t = m.add(64, t, v & ((1 << 64) - 1))
+        return t
+
+    def lex(a, b):
+        return (a > b) - (a < b)   # Python compares lists lexicographically
+
+    def eq_bytes(a, b):
+        r = 0
+        for flag, w in ((a == b, 1), (a != b, 10), (lex(a, b) < 0, 100), (lex(a, b) <= 0, 1000),
+                        (lex(a, b) > 0, 10000), (lex(a, b) >= 0, 100000)):
+            if flag:
+                r += w
+        return r
+
+    def eq_words(n, mm):
+        a = [i * 1000000007 for i in range(n)]
+        b = [i * 1000000007 for i in range(mm)]
+        r = 0
+        if a == b:
+            r += 1
+        if lex(a, b) < 0:
+            r += 10
+        return r + (lex(a, b) + 5) * 100
+
+    B = [1, 2]
+    CASE["heap_iter"] = [
+        ("sumIn", sum_in, [[300], [0], [5]]),
+        ("viewIn", view_in, [[9], [0], [100]]),
+        ("pairs", pairs, [[7], [0], [1], [20]]),
+        ("firstOver", first_over, [[50, 100], [50, 255], [0, 0], [3, 0]]),
+        ("getAt", get_at, [[10, 3], [10, 9], [10, 10], [0, 0], [10, (1 << 64) - 1]]),
+        ("popAll", pop_all, [[5], [0], [1], [40]]),
+        ("getters", getters, [[list(range(1, 17)), 0], [list(range(1, 17)), 1],
+                              [list(range(1, 17)), 8], [[1, 2, 3, 4], 1], [[1, 2, 3, 4], 0],
+                              [[], 0], [list(range(20)), 3], [list(range(20)), 21],
+                              [list(range(20)), (1 << 64) - 1]]),
+        ("eqBytes", eq_bytes, [[B, B], [B, [1, 2, 3]], [[2], [1, 3]], [[], []], [[], [0]],
+                               [[1, 3], [1, 2, 255]], [[255], [0, 0]]]),
+        ("cmpBytes", lex, [[[], [0]], [[0], []], [[5, 6], [5, 6]], [[5, 7], [5, 6, 0]]]),
+        ("eqLit", lambda a: a == [1, 2], [[[1, 2]], [[1]], [[1, 2, 0]], [[]]]),
+        ("eqWords", eq_words, [[5, 5], [5, 6], [3, 2], [0, 0], [0, 1]]),
+    ]
