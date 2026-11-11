@@ -1,0 +1,152 @@
+"""Test tiers (tests/README.md, SPEC-v3 §0.3): which files a change touches, and what the
+`land` tier of tests/run.sh runs for them.
+
+The `full` tier runs everything. The `land` tier runs, for the files changed since the
+merge-base with main (committed, staged, unstaged and untracked):
+  * every section of tests/run.sh whose inputs changed (`section_selected`);
+  * the differential run on every program: `clever check` (every err_ case) and the
+    interpreter and C targets always; the Lean model and the wasm / JS routes for a program
+    whose own files changed, and for every program when a compiler file those targets
+    depend on changed (`difftest_plan`).
+The mapping is conservative: a changed file that no rule claims runs everything.
+"""
+import fnmatch
+import os
+import subprocess
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+ALL_TARGETS = ("interp", "c", "wasm", "wasm-direct", "js", "lean")
+LAND_TARGETS = ("interp", "c")
+
+# Files that change nothing a test runs.
+INERT = ("docs/", "notes/", "bench/", "ports/", "work/", "*.md", ".gitignore")
+
+# The test harness itself and the tools every target shares: a change runs everything.
+EVERYTHING = ("tests/run.sh", "tools/run_sections.py", "tools/tiers.py", "tools/difftest.py",
+              "tools/c_harness.py", "tools/clvsig.py", "tools/wasm_run.mjs",
+              "lakefile.toml", "lake-manifest.json", "lean-toolchain", "Clever.lean")
+
+# Compiler files: every section uses the compiler, so a change runs every section. For the
+# differential run the four emitters below only add their own targets (the interpreter and C
+# always run); any other compiler file adds every target.
+COMPILER = ("Clever/", "Main.lean", "runtime/")
+COMPILER_EXCLUDED = ("Clever/Tests/",)  # Lean unit tests: the sections that run them
+BACKEND_TARGETS = (
+    ("Clever/Backend/C.lean", ("wasm",)),            # the LLVM wasm route prints C
+    ("Clever/Backend/Wasm.lean", ("wasm-direct",)),
+    ("Clever/Backend/Js.lean", ("js",)),
+    ("Clever/Backend/LeanModel.lean", ("lean",)),
+    ("Clever/Backend/LeanModel/", ("lean",)),
+    ("Clever/Backend/LeanKeywords.lean", ("lean",)),
+    ("runtime/clever_rt.mjs", ("js", "wasm")),
+)
+
+
+def matches(path, pattern):
+    """`pattern` is a directory prefix (ending in /), a glob, or an exact path."""
+    if pattern.endswith("/"):
+        return path.startswith(pattern)
+    if any(ch in pattern for ch in "*?["):
+        return fnmatch.fnmatch(path, pattern) or fnmatch.fnmatch(os.path.basename(path), pattern)
+    return path == pattern
+
+
+def any_match(path, patterns):
+    return any(matches(path, p) for p in patterns)
+
+
+def is_compiler(path):
+    return any_match(path, COMPILER) and not any_match(path, COMPILER_EXCLUDED)
+
+
+def git(*args):
+    p = subprocess.run(["git", *args], cwd=ROOT, capture_output=True, text=True)
+    if p.returncode != 0:
+        raise RuntimeError(f"git {' '.join(args)}: {p.stderr.strip()}")
+    return p.stdout
+
+
+def changed_files(base="main"):
+    """Paths changed since the merge-base of HEAD and `base`, including uncommitted and
+    untracked files. None when that cannot be computed (then everything runs)."""
+    try:
+        mb = git("merge-base", "HEAD", base).strip()
+        files = set(git("diff", "--name-only", mb).split())
+        files |= set(git("ls-files", "--others", "--exclude-standard").split())
+        return sorted(files)
+    except (RuntimeError, OSError):
+        return None
+
+
+def run_everything(changed):
+    """True when the change set cannot be narrowed: unknown, or the harness changed."""
+    return changed is None or any(any_match(f, EVERYTHING) for f in changed)
+
+
+def section_selected(inputs, changed, claimed_by_any):
+    """Does the land tier run a section with these input patterns? `claimed_by_any` is
+    every section's patterns together: a changed file nothing claims runs everything."""
+    if run_everything(changed):
+        return True
+    for f in changed:
+        if is_compiler(f) or any_match(f, inputs):
+            return True
+        if any_match(f, INERT) or any_match(f, claimed_by_any) or any_match(f, DIFFTEST_INPUTS):
+            continue
+        return True  # nobody claims it: when unsure, run everything
+    return False
+
+
+# Files the differential run reads besides compiler files: programs and their expectations.
+DIFFTEST_INPUTS = ("tests/cases/", "examples/", "lib/", "tests/crypto/", "tests/sched/",
+                   "tests/packages/", "tests/fuzz/regressions/", "ref/")
+
+
+# Files only the sections (and the programs' own expectations) read: no target of the
+# differential run depends on them as a whole.
+SECTION_ONLY = ("tests/", "proofs/", "Clever/Tests/", "tools/check_asm.py", "tools/perf_expect.py",
+                "tools/*_ref.py", "tools/expects/", "tools/gen_case_expects.py",
+                "tools/gen_lean_keywords.lean", "tools/check_poseidon2_consts.py", "tools/fuzz/")
+
+
+def program_files(src):
+    """Repository paths whose change makes a program `changed` for the land tier: its own
+    source and expectation files, and for a library or package program its whole tree."""
+    rel = os.path.relpath(src, ROOT)
+    stem = rel[:-4]
+    name = os.path.basename(stem)
+    pats = [rel, stem + ".*"]
+    if rel.startswith("lib/"):
+        pats += ["lib/", f"tests/crypto/{name}.*", f"tests/crypto/{name}_*"]
+    if rel.startswith("tests/packages/"):
+        pats += ["tests/packages/", "lib/"]
+    if name.startswith("poseidon2"):
+        pats += ["ref/"]
+    return pats
+
+
+def difftest_plan(changed):
+    """(targets for every program, predicate `src -> True` for programs that run every
+    target) for the land tier."""
+    if run_everything(changed):
+        return set(ALL_TARGETS), lambda src: True
+    every = set(LAND_TARGETS)
+    for f in changed:
+        if any_match(f, INERT) or any_match(f, SECTION_ONLY):
+            continue
+        if not is_compiler(f):
+            every |= set(ALL_TARGETS)  # nobody claims it: when unsure, run everything
+            continue
+        hit = [ts for pat, ts in BACKEND_TARGETS if matches(f, pat)]
+        if hit:
+            for ts in hit:
+                every |= set(ts)
+        else:
+            every |= set(ALL_TARGETS)
+    changed_set = list(changed)
+
+    def full(src):
+        pats = program_files(src)
+        return any(any_match(f, pats) for f in changed_set)
+    return every, full

@@ -49,6 +49,8 @@ import os
 import shutil
 import subprocess
 import sys
+import tempfile
+import threading
 import time
 
 TOOLS = os.path.dirname(os.path.abspath(__file__))
@@ -56,6 +58,7 @@ ROOT = os.path.dirname(TOOLS)
 RUNTIME = os.path.join(ROOT, "runtime", "clever_rt.c")
 sys.path.insert(0, TOOLS)
 import c_harness  # noqa: E402
+import tiers  # noqa: E402
 import clvsig  # noqa: E402
 
 ORACLE = os.path.expanduser("~/.cache/quantus-m5/oracle-target/release/quantus-oracle")
@@ -72,15 +75,21 @@ EXTRA_TARGETS = ["interp-w32"]
 
 # ---------------------------------------------------------------- helpers
 
+# At most --jobs child processes at a time, however many programs and call chunks are in
+# flight (set by main).
+SLOTS = threading.BoundedSemaphore(os.cpu_count() or 4)
+
+
 def sh(cmd, inp=None, timeout=600, cwd=ROOT):
-    try:
-        p = subprocess.run(cmd, input=inp, capture_output=True, text=True, timeout=timeout,
-                           cwd=cwd)
-        return p.returncode, p.stdout, p.stderr
-    except subprocess.TimeoutExpired:
-        return -999, "", f"timeout after {timeout}s: {' '.join(cmd)}"
-    except OSError as e:
-        return -998, "", f"{e}"
+    with SLOTS:
+        try:
+            p = subprocess.run(cmd, input=inp, capture_output=True, text=True, timeout=timeout,
+                               cwd=cwd)
+            return p.returncode, p.stdout, p.stderr
+        except subprocess.TimeoutExpired:
+            return -999, "", f"timeout after {timeout}s: {' '.join(cmd)}"
+        except OSError as e:
+            return -998, "", f"{e}"
 
 
 def short(s, n=300):
@@ -106,6 +115,17 @@ def parse_expect_lines(lines):
     return [(fn, args, "\n".join(lines).rstrip("\n")) for fn, args, lines in calls]
 
 
+def judge_interp(call, code, so, se):
+    """(good, detail) for one `clever run` call that exited `code` printing `so` / `se`."""
+    fn, args, want = call
+    got = so.rstrip("\n")
+    good = got == want and (code == 3) == want.startswith("trap:") and code in (0, 3)
+    detail = f"{fn} {' '.join(args)}: want {short(want, 120)!r}, got {short(got, 120)!r}"
+    if code not in (0, 3):
+        detail += f" (exit {code}: {short(se, 200)})"
+    return good, detail
+
+
 def native_expect(text):
     """What a C / wasm harness line must be for an expected `clever run` block: the lines
     of the block (the result, then each `&mut` parameter) joined by ` ; `."""
@@ -119,6 +139,9 @@ SANITIZE = ["-fsanitize=address,undefined", "-fno-sanitize-recover=all"]
 REFERENCE_ONLY = "not supported by the reference wasm emitter"
 # Traps the Lean model does not model (SPEC-v3 §2.5): those calls are skipped there.
 RESOURCE_TRAPS = ("trap: out of memory", "trap: stack overflow")
+# Interpreter calls per `clever run --calls` process, at least (a program's calls are split in
+# up to --jobs chunks of this size or more, so long call lists still run in parallel).
+INTERP_CHUNK = 24
 
 
 class Cell:
@@ -162,6 +185,17 @@ class Cell:
 
 # ---------------------------------------------------------------- per-target runners
 
+TIMINGS = []  # (seconds, row label, target): the slowest are listed with --slowest
+
+
+def timed(label, target, fn, *args):
+    t = time.time()
+    try:
+        return fn(*args)
+    finally:
+        TIMINGS.append((time.time() - t, label, target))
+
+
 class Runner:
     def __init__(self, opts):
         self.o = opts
@@ -169,21 +203,62 @@ class Runner:
         self.flags = ["--no-opt"] if opts.no_opt else []
         self.wasm_validate = shutil.which("wasm-validate")
         os.makedirs(self.out, exist_ok=True)
+        self.calls_dir = os.path.join(self.out, "calls")
+        os.makedirs(self.calls_dir, exist_ok=True)
 
     # -- interp
     def interp(self, src, calls, cell, extra=()):
-        def one(c):
-            fn, args, want = c
-            code, so, se = sh([self.o.clever, "run", src, fn] + args + list(extra), timeout=self.o.timeout)
-            got = so.rstrip("\n")
-            good = got == want and (code == 3) == want.startswith("trap:") and code in (0, 3)
-            detail = f"{fn} {' '.join(args)}: want {short(want, 120)!r}, got {short(got, 120)!r}"
-            if code not in (0, 3):
-                detail += f" (exit {code}: {short(se, 200)})"
-            return good, detail
-        with cf.ThreadPoolExecutor(self.o.jobs) as ex:
-            for good, detail in ex.map(one, calls):
-                cell.add(good, detail)
+        """Every call through `clever run SRC --calls FILE` (the program elaborated once per
+        chunk of calls), judged exactly as one `clever run SRC fn args` per call would be:
+        same stdout, same exit code, and the same per-call time limit (the batch reports
+        each call's time). Calls a batch does not answer (a crash, a timeout) are rerun one
+        process per call."""
+        if not calls:
+            return
+        n = len(calls)
+        k = max(1, min(self.o.jobs, n // INTERP_CHUNK))
+        size = -(-n // k)
+        chunks = [calls[i:i + size] for i in range(0, n, size)]
+        with cf.ThreadPoolExecutor(len(chunks)) as ex:
+            for res in ex.map(lambda ch: self.interp_chunk(src, ch, extra), chunks):
+                for good, detail in res:
+                    cell.add(good, detail)
+
+    def interp_one(self, src, call, extra):
+        fn, args, _ = call
+        return sh([self.o.clever, "run", src, fn] + args + list(extra), timeout=self.o.timeout)
+
+    def interp_chunk(self, src, calls, extra):
+        results = []  # (code, stdout, stderr) per call answered by the batch
+        if self.o.batch:
+            fd, cfile = tempfile.mkstemp(suffix=".calls", dir=self.calls_dir)
+            with os.fdopen(fd, "w") as f:
+                f.write("".join(f"{fn} {' '.join(a)}\n" for fn, a, _ in calls))
+            code, so, se = sh([self.o.clever, "run", src, "--calls", cfile] + list(extra),
+                              timeout=self.o.timeout * len(calls))
+            os.unlink(cfile)
+            lines = so.split("\n")
+            i = 0
+            while len(results) < len(calls) and i < len(lines) and lines[i].startswith(">>> "):
+                head = lines[i][4:].split()
+                if len(head) != 4:
+                    break
+                c, nout, nerr, ms = map(int, head)
+                body = lines[i + 1:i + 1 + nout + nerr]
+                if len(body) != nout + nerr:
+                    break
+                i += 1 + nout + nerr
+                out = "".join(l + "\n" for l in body[:nout])
+                err = "".join(l + "\n" for l in body[nout:])
+                if ms > self.o.timeout * 1000:
+                    fn, args, _ = calls[len(results)]
+                    c, out, err = -999, "", f"timeout after {self.o.timeout}s: clever run {src} {fn} {' '.join(args)}"
+                results.append((c, out, err))
+            if code != 0 and len(results) == len(calls):
+                results = []  # not a clean batch: trust none of it
+        # whatever the batch left unanswered: one process per call, as before
+        results += [self.interp_one(src, c, extra) for c in calls[len(results):]]
+        return [judge_interp(c, *r) for c, r in zip(calls, results)]
 
     # -- C
     def c(self, name, src, sigs, calls, cell):
@@ -498,6 +573,15 @@ def main(argv):
     ap.add_argument("--no-oracle", action="store_true")
     ap.add_argument("--no-opt", action="store_true",
                     help="compile c / wasm / wasm-direct with `--no-opt` (unoptimized Flow)")
+    ap.add_argument("--tier", choices=["full", "land"], default="full",
+                    help="land: every program on interp and c, the other targets only where "
+                         "the change since the merge-base with --base can reach them "
+                         "(tools/tiers.py)")
+    ap.add_argument("--base", default="main", help="the branch the land tier compares with")
+    ap.add_argument("--no-batch", dest="batch", action="store_false",
+                    help="one `clever run` process per interpreter call (no `--calls` batches)")
+    ap.add_argument("--slowest", type=int, default=0, metavar="N",
+                    help="list the N slowest (program, target) pairs")
     ap.add_argument("-v", "--verbose", action="store_true", help="list every failing call")
     o = ap.parse_args(argv)
     clvsig.CLEVER = o.clever
@@ -516,8 +600,9 @@ def main(argv):
         print(f"missing tools for targets {missing}")
         return 2
 
+    global SLOTS
+    SLOTS = threading.BoundedSemaphore(max(1, o.jobs))
     r = Runner(o)
-    rows = []  # (label, kind, {"check": Cell, target: Cell})
     t_start = time.time()
     # Lean models take a second or more each: check them in the background while the other
     # targets run, and wait for all of them before printing the table.
@@ -525,8 +610,28 @@ def main(argv):
     lean_jobs = []
     notes = []  # row-level reasons (skipped or failed reference checks), printed once
     progs, open_regs = collect(o)
+    # Lean module names are file stems: two programs with one stem get distinct ones
+    names, seen = [], {}
     for src in progs:
-        name = os.path.splitext(os.path.basename(src))[0]
+        stem = os.path.splitext(os.path.basename(src))[0]
+        seen[stem] = seen.get(stem, 0) + 1
+        names.append(stem if seen[stem] == 1 else f"{stem}_{seen[stem]}")
+
+    # the land tier (tools/tiers.py): every program on the interpreter and C, the other
+    # targets where the change can reach them
+    all_targets = targets
+    if o.tier == "land":
+        land_every, land_full = tiers.difftest_plan(tiers.changed_files(o.base))
+    land_narrowed = []
+
+    def program(src, name):
+        """(rows, notes) of one program; its Lean jobs go to lean_jobs."""
+        rows, notes = [], []
+        targets = all_targets
+        if o.tier == "land" and not land_full(src):
+            targets = [t for t in all_targets if t in land_every or t not in TARGETS]
+            if targets != all_targets:
+                land_narrowed.append(src)
         stem = expect_stem(src)
         rel = os.path.relpath(src, ROOT)
         cells = {k: Cell() for k in ["check"] + cols_all}
@@ -539,12 +644,12 @@ def main(argv):
             for t in cols_all:
                 cells[t].skip()
             rows.append((rel, "err", cells))
-            continue
+            return rows, notes
         cells["check"].add(code == 0, f"clever check: exit {code}: {short(se or so, 300)}")
         if not os.path.exists(stem + ".expect"):
             cells["check"].add(False, "missing .expect")
             rows.append((rel, "run", cells))
-            continue
+            return rows, notes
         calls = parse_expect(stem + ".expect")
         try:
             sigs = clvsig.signatures(clvsig.load_source(src))
@@ -570,21 +675,21 @@ def main(argv):
                 for t in cols_all:
                     ec[t].err("check failed") if t in targets else ec[t].skip()
                 rows.append((label, "run", ec))
-            continue
+            return rows, notes
         if "interp" in targets:
-            r.interp(rel, calls, cells["interp"])
+            timed(rel, "interp", r.interp, rel, calls, cells["interp"])
         else:
             cells["interp"].skip()
         if "interp-w32" in targets:
             r.interp(rel, calls, cells["interp-w32"], ["--target", "js"])
         for t, fn in (("c", r.c), ("wasm", r.wasm), ("wasm-direct", r.wasm_direct), ("js", r.js)):
             if t in targets:
-                fn(name, rel, sigs, native, cells[t])
+                timed(rel, t, fn, name, rel, sigs, native, cells[t])
             else:
                 cells[t].skip()
         if "lean" in targets:
             fragment = frozenset(n for n, s in sigs.items() if getattr(s, "suspend", False))
-            lean_jobs.append(lean_pool.submit(r.lean, name, rel, calls, cells["lean"], fragment))
+            lean_jobs.append(lean_pool.submit(timed, rel, "lean", r.lean, name, rel, calls, cells["lean"], fragment))
         else:
             cells["lean"].skip()
         rows.append((rel, "run", cells))
@@ -615,6 +720,15 @@ def main(argv):
             else:
                 ec["lean"].skip()
             rows.append((label, "run", ec))
+        return rows, notes
+
+    rows = []  # (label, kind, {"check": Cell, target: Cell})
+    # programs run in parallel (each child process takes one of the --jobs slots); rows keep
+    # the programs' order
+    with cf.ThreadPoolExecutor(max(1, o.jobs)) as ex:
+        for prog_rows, prog_notes in ex.map(program, progs, names):
+            rows += prog_rows
+            notes += prog_notes
     for j in lean_jobs:
         j.result()
     lean_pool.shutdown()
@@ -651,6 +765,12 @@ def main(argv):
                 and "wasm-direct" in targets and REFERENCE_ONLY in cells["wasm-direct"].note)
     if skips:
         print(f"{skips} program(s) skipped on wasm-direct: not supported by the reference wasm emitter")
+    if land_narrowed:
+        cut = sorted(set(all_targets) - set(land_every))
+        print(f"land tier: {', '.join(cut)} not run on {len(land_narrowed)} unchanged program(s) "
+              f"(tools/tiers.py; the full tier runs them)")
+    for dt, label, t in sorted(TIMINGS, reverse=True)[:o.slowest]:
+        print(f"slowest: {dt:7.1f}s  {label} / {t}")
     total = len(rows)
     print(f"{total - nfail}/{total} programs passed on all targets "
           f"({', '.join(targets)}) in {time.time() - t_start:.1f}s")
