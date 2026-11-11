@@ -76,7 +76,9 @@ check_model() {
   # rows of the table in the "## `<SRC>` ..." section only
   rows=$(awk -v h="## \`$SRC\`" '/^## /{on = (index($0, h) == 1)} on' PROOF_STATUS.md \
     | grep -E '^\| `[A-Za-z0-9_]+` \|' || true)
-  status_sorry=$(awk -F'|' '$3 ~ /\*\*sorry\*\*/ {print $2}' <<<"$rows" | tr -d ' `' | sort || true)
+  # **kernel** laws (`proof by bv`, SPEC-v3 §9) are stated with `sorry` in the Lean model too
+  status_sorry=$(awk -F'|' '$3 ~ /\*\*(sorry|kernel)\*\*/ {print $2}' <<<"$rows" | tr -d ' `' | sort || true)
+  status_kernel=$(awk -F'|' '$3 ~ /\*\*kernel\*\*/ {print $2}' <<<"$rows" | tr -d ' `' | sort || true)
   status_all=$(awk -F'|' '{print $2}' <<<"$rows" | tr -d ' `')
   missing=0
   for l in $laws; do
@@ -89,6 +91,17 @@ check_model() {
     exit 1
   fi
   echo "ok (sorry: [$(echo $unproved)])"
+
+  echo "== clever prove: the **kernel** rows are proven by the Clever kernel"
+  pout=$("$CLEVER" prove "$SRC" -o "$OUT/$NAME.proofs.json" --cache "$OUT/cache-$NAME" || true)
+  got_kernel=$(sed -n 's/^proven (clever kernel)  \([A-Za-z0-9_]*\) .*/\1/p' <<<"$pout" | sort || true)
+  if [[ "$got_kernel" != "$status_kernel" ]]; then
+    echo "$pout"
+    echo "FAIL: proven by the Clever kernel: [$(echo $got_kernel)]"
+    echo "      marked **kernel** in PROOF_STATUS.md: [$(echo $status_kernel)]"
+    exit 1
+  fi
+  echo "ok (kernel: [$(echo $got_kernel)])"
 
   echo "== axiom audit"
   audit=${MODEL%.lean}Axioms.lean
@@ -120,7 +133,11 @@ check_model() {
     for m in "${mutants[@]}"; do
       i=$((i + 1))
       IFS='|' read -r desc from to <<<"$m"
-      mclv=$OUT/$NAME.mutant$i.clv
+      # the mutant sits in a copy of its package (SPEC-v3 §8.1: clever.toml and the other files)
+      mdir=$OUT/$NAME-mutant$i
+      rm -rf "$mdir"; mkdir -p "$mdir"
+      cp "$(dirname "$SRC")"/clever.toml "$(dirname "$SRC")"/*.clv "$mdir"/
+      mclv=$mdir/$(basename "$SRC")
       python3 - "$SRC" "$mclv" "$from" "$to" <<'EOF'
 import sys
 src, dst, old, new = sys.argv[1:]
@@ -130,7 +147,15 @@ if text.count(old + "\n") != 1:
 open(dst, "w").write(text.replace(old + "\n", new + "\n"))
 EOF
       "$CLEVER" lean "$mclv" -o "$OUT/${NAME}Mutant$i.lean" >/dev/null
-      if mout=$(lake env lean "$OUT/${NAME}Mutant$i.lean" 2>&1) && ! grep -q 'error' <<<"$mout"; then
+      # the kernel laws first: a mutant they catch needs no Lean run
+      kfail=""
+      if [[ -n "$status_kernel" ]]; then
+        kfail=$("$CLEVER" prove "$mclv" -o "$OUT/${NAME}Mutant$i.proofs.json" --cache "$OUT/cache-${NAME}Mutant$i" \
+          | sed -n 's/^FAILED *\([A-Za-z0-9_.]*\) .*/\1/p' | grep -xF "$status_kernel" | head -1 || true)
+      fi
+      if [[ -n "$kfail" ]]; then
+        printf '  %-28s killed (first failing law: %s)\n' "$desc" "$kfail"
+      elif mout=$(lake env lean "$OUT/${NAME}Mutant$i.lean" 2>&1) && ! grep -q 'error' <<<"$mout"; then
         printf '  %-28s SURVIVED (no law caught it)\n' "$desc"; mfail=1
       else
         broke=$(grep -oE "${NAME}Mutant$i.lean:[0-9]+" <<<"$mout" | head -1 | cut -d: -f2)

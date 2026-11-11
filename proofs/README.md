@@ -1,15 +1,26 @@
 # Proofs
 
-Laws are claims written next to Clever code; `clever lean` turns each one into a Lean
-`theorem` about the generated model of the program, with the `proof by` text as its proof.
+Laws are claims written next to Clever code. A law has one of two kinds of proof
+(SPEC-v3 §9):
+
+* `proof by bv`: checked by **Clever's kernel** (`Clever/Kernel/`). The claim, with every
+  function it calls unfolded from the elaborated Core, is bit-blasted; CaDiCaL refutes its
+  negation and the kernel checks the LRAT certificate with Lean's verified checker. The
+  kernel's soundness and consistency are Lean theorems (`tests/kernel/audit.lean`).
+  `clever prove` reports `proven (clever kernel)`.
+* `proof by lean: …`: Lean tactic text. `clever lean` turns the law into a Lean `theorem`
+  about the generated model of the program, with that text as its proof.
+
 This directory holds the workflow for checking them. The status of every law is in
 `../PROOF_STATUS.md`.
 
-Current targets, all proven with no `sorry`, every proof checked by the Lean kernel using only
+Current targets, all proven with no `sorry` (the Lean model states the kernel laws with
+`sorry`, since they are not Lean proofs; `proofs/check.sh` requires `clever prove` to report
+them proven by the kernel), every Lean proof checked by the Lean kernel using only
 `propext`, `Classical.choice` and `Quot.sound`:
 
 * `examples/goldilocks_laws.clv` — ten laws about the canonical Goldilocks field code
-  (`canon`, `add`, `sub`, `mulHi`, `reduce128`, `mul`);
+  (`canon`, `add`, `sub`, `mulHi`, `reduce128`, `mul`), eight by the Clever kernel;
 * `examples/poseidon2_lazy.clv` — laws written in the kernel's own source: every
   noncanonical word operation (`canon`, `addRaw`, `addRoundConstant`, `reduceRaw`, `mulRaw`,
   `exp7Raw`) is congruent mod p to the exact result for all inputs, and so is every lane of
@@ -53,18 +64,26 @@ not from the code), so a model that checked but computed something else would sh
 
 ```
 law add_spec(a: U64, b: U64): a >= P || b >= P || add(a, b).toU128() == (a.toU128() + b.toU128()) % P.toU128()
-  proof by
-    intro a b
+  proof by bv
+
+law reduce128_spec(lo: U64, hi: U64): reduce128(lo, hi).toU128() == ...
+  proof by lean:
+    intro lo hi
     ...
 ```
+
+Try `bv` first: it works for claims a SAT solver can refute (bitwise identities, carries,
+comparisons, reduction by a constant at 64 bits); `bv(timeout = N)` allows `N` seconds.
+Wide multiplications compared with `%` at 128 bits (`reduce128_spec`, `mul_spec`) are out of
+its reach and keep Lean proofs.
 
 * The claim is a Clever `Bool` expression over the law's parameters. Preconditions are
   written `!pre || claim` (or `x >= P || …`): `||` short-circuits, so the claim — including
   "this call does not trap" — is only required where the precondition holds.
 * Nat statements are written in U128 when no operand can wrap there; the proof translates to
   `Nat` with `BitVec.toNat`.
-* The proof text is the rest of the `proof by` line plus the lines indented deeper than
-  `law`, verbatim Lean (`--` comments are fine). Laws are emitted in source order, so a
+* A Lean proof text is the rest of the `proof by lean:` line plus the lines indented deeper
+  than `law`, verbatim Lean (`--` comments are fine). Laws are emitted in source order, so a
   proof can use earlier laws as lemmas (`have h := reduce128_spec lo hi`).
 * To see the goal, generate the model and look at the `theorem`:
   `clever lean examples/goldilocks_laws.clv -o out/proofs/GoldilocksLaws.lean`. Iterate on

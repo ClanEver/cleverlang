@@ -39,7 +39,7 @@ fun exp7Raw(x: U64): U64 {
 
 // canon is the canonical representative: x mod p for every word (2^64 < 2p), no trap.
 law canon_spec(x: U64): canon(x).toU128() == x.toU128() % P.toU128()
-  proof by
+  proof by lean:
     intro x
     have hP : P.toNat = 18446744069414584321 := rfl
     have hx := x.toNat_lt
@@ -63,7 +63,7 @@ law canon_spec(x: U64): canon(x).toU128() == x.toU128() % P.toU128()
 // addRaw is a + b mod p for every pair of words (canonical or not).
 law addRaw_spec(a: U64, b: U64): addRaw(a, b).toU128() % P.toU128() ==
   (a.toU128() + b.toU128()) % P.toU128()
-  proof by
+  proof by lean:
     intro a b
     have hP : P.toNat = 18446744069414584321 := rfl
     have hE : EPSILON.toNat = 4294967295 := rfl
@@ -101,7 +101,7 @@ law addRaw_spec(a: U64, b: U64): addRaw(a, b).toU128() % P.toU128() ==
 // Clever/Tests/LazyFieldConstants.lean).
 law addRoundConstant_spec(a: U64, b: U64): b >= P ||
   addRoundConstant(a, b).toU128() % P.toU128() == (a.toU128() + b.toU128()) % P.toU128()
-  proof by
+  proof by lean:
     intro a b
     have hP : P.toNat = 18446744069414584321 := rfl
     have hE : EPSILON.toNat = 4294967295 := rfl
@@ -141,7 +141,7 @@ law addRoundConstant_spec(a: U64, b: U64): b >= P ||
 // reduceRaw folds any 128-bit value hi:lo to a word congruent to it mod p.
 law reduceRaw_spec(lo: U64, hi: U64): reduceRaw(lo, hi).toU128() % P.toU128() ==
   ((hi.toU128() << 64) | lo.toU128()) % P.toU128()
-  proof by
+  proof by lean:
     intro lo hi
     have hP : P.toNat = 18446744069414584321 := rfl
     have hE : EPSILON.toNat = 4294967295 := rfl
@@ -205,7 +205,7 @@ law reduceRaw_spec(lo: U64, hi: U64): reduceRaw(lo, hi).toU128() % P.toU128() ==
 // mulRaw is a * b mod p for every pair of words.
 law mulRaw_spec(a: U64, b: U64): mulRaw(a, b).toU128() % P.toU128() ==
   (a.toU128() * b.toU128()) % P.toU128()
-  proof by
+  proof by lean:
     intro a b
     have hP : P.toNat = 18446744069414584321 := rfl
     have ha := a.toNat_lt
@@ -253,7 +253,7 @@ law mulRaw_spec(a: U64, b: U64): mulRaw(a, b).toU128() % P.toU128() ==
 law exp7Raw_spec(x: U64): exp7Raw(x).toU128() % P.toU128() ==
   (((((x.toU128() * x.toU128() % P.toU128()) * x.toU128() % P.toU128()) * x.toU128() % P.toU128()) * x.toU128() % P.toU128()) * x.toU128() % P.toU128()) *
   x.toU128() % P.toU128()
-  proof by
+  proof by lean:
     intro x
     have hP : P.toNat = 18446744069414584321 := rfl
     -- mulRaw_spec over Nat
@@ -351,7 +351,7 @@ fun reduceWS(v: U128): U64 = reduceSmall(v.truncU64(), (v >> 64).truncU64())
 // reduceSmall folds hi:lo to a word congruent to it mod p when hi < 2^32.
 law reduceSmall_spec(lo: U64, hi: U64): hi >= 0x1_0000_0000u64 ||
   reduceSmall(lo, hi).toU128() % P.toU128() == ((hi.toU128() << 64) | lo.toU128()) % P.toU128()
-  proof by
+  proof by lean:
     intro lo hi
     have hP : P.toNat = 18446744069414584321 := rfl
     have hE : EPSILON.toNat = 4294967295 := rfl
@@ -400,7 +400,7 @@ law reduceSmall_spec(lo: U64, hi: U64): hi >= 0x1_0000_0000u64 ||
 // reduceWS folds a 128-bit value below 2^96 to a congruent word.
 law reduceWS_spec(v: U128): v >= 0x1_0000_0000_0000_0000_0000_0000u128 ||
   reduceWS(v).toU128() % P.toU128() == v % P.toU128()
-  proof by
+  proof by lean:
     intro v
     by_cases hbig : v ≥ 79228162514264337593543950336#128
     · simp [hbig]
@@ -438,7 +438,7 @@ law reduceWS_spec(v: U128): v >= 0x1_0000_0000_0000_0000_0000_0000u128 ||
 
 // reduceW folds any 128-bit value to a congruent word.
 law reduceW_spec(v: U128): reduceW(v).toU128() % P.toU128() == v % P.toU128()
-  proof by
+  proof by lean:
     intro v
     have split : ((UInt64.ofBitVec ((v >>> (64#128)).setWidth 64)).toBitVec.setWidth 128 <<< (64#128)
         ||| (UInt64.ofBitVec (v.setWidth 64)).toBitVec.setWidth 128) = v := by
@@ -497,7 +497,7 @@ law mat4_bound(
   x3
 ).y1 <= 0x6_FFFF_FFFF_FFFF_FFF9u128 && mat4(x0, x1, x2, x3).y2 <= 0x6_FFFF_FFFF_FFFF_FFF9u128 &&
   mat4(x0, x1, x2, x3).y3 <= 0x6_FFFF_FFFF_FFFF_FFF9u128
-  proof by
+  proof by lean:
     intro x0 x1 x2 x3
     have h0 := x0.toNat_lt
     have h1 := x1.toNat_lt
@@ -527,7 +527,7 @@ law extLane_spec(
     c,
     a
   ).toU128() % P.toU128() == (y +% c +% a.toU128()) % P.toU128())
-  proof by
+  proof by lean:
     intro y c a
     have ha := a.toNat_lt
     have w128 : (a.toBitVec.setWidth 128).toNat = a.toNat := by
@@ -604,7 +604,7 @@ fun extApply(s: Array<U64, 12>, a: &Array<U64, 12>): Array<U64, 12> {
 // Every lane of extLinearAdd is lane i of M_E s + a mod p, for every state and every a.
 law extLinearAdd_spec(s: Array<U64, 12>, a: Array<U64, 12>, i: U32): i >= 12u32 ||
   extApply(s, a)[i].toU128() % P.toU128() == extRef(s, a, i) % P.toU128()
-  proof by
+  proof by lean:
     intro s a i
     by_cases hi : i ≥ 12
     · simp [hi]
@@ -697,7 +697,7 @@ law intLane_spec(
   d,
   base
 ).toU128() % P.toU128() == (mulWide(x, d) +% base) % P.toU128())
-  proof by
+  proof by lean:
     intro x d base
     have hP : P.toNat = 18446744069414584321 := rfl
     have hx := x.toNat_lt
@@ -740,7 +740,7 @@ law intLane0_spec(
     rest,
     rc
   ).toU128() % P.toU128() == (mulWide(y, D0P1) +% (rest +% rc.toU128())) % P.toU128())
-  proof by
+  proof by lean:
     intro y rest rc
     have hP : P.toNat = 18446744069414584321 := rfl
     have hD : D0P1.toNat = 14102670999874605825 := rfl
@@ -852,7 +852,7 @@ fun intLaneRef(s: &Array<U64, 12>, y: U64, rc: U64, i: U32): U64 =
 
 law intRound_lanes(s: Array<U64, 12>, y: U64, rc: U64, i: U32): i >= 12u32 ||
   intApply(s, y, rc)[i] == intLaneRef(s, y, rc, i)
-  proof by
+  proof by lean:
     intro s y rc i
     by_cases hi : i ≥ 12
     · simp [hi]
@@ -882,7 +882,7 @@ law intRound_lanes(s: Array<U64, 12>, y: U64, rc: U64, i: U32): i >= 12u32 ||
 // all twelve terms is rest + y.
 law restSum_spec(s: Array<U64, 12>, y: U64): restSum(s) <= 0xA_FFFF_FFFF_FFFF_FFF5u128 &&
   intSum(s, y) == restSum(s) +% y.toU128()
-  proof by
+  proof by lean:
     intro s y
     have w128 : ∀ x : UInt64, (x.toBitVec.setWidth 128).toNat = x.toNat := fun x => by
       rw [BitVec.toNat_setWidth, UInt64.toNat_toBitVec]; exact Nat.mod_eq_of_lt (by have := x.toNat_lt; omega)
@@ -941,7 +941,7 @@ law restSum_spec(s: Array<U64, 12>, y: U64): restSum(s) <= 0xA_FFFF_FFFF_FFFF_FF
 
 // Every diagonal entry is canonical (intLane_spec needs d < p).
 law diag_lt(i: U32): i >= 12u32 || DIAG[i] < P
-  proof by
+  proof by lean:
     intro i
     by_cases hi : i ≥ 12
     · simp [hi]
@@ -967,7 +967,7 @@ law intRound_spec(
   i
 ) >= intTail(s, y, rc, i) &&
     intApply(s, y, rc)[i].toU128() % P.toU128() == intRef(s, y, rc, i) % P.toU128())
-  proof by
+  proof by lean:
     intro s y rc i
     by_cases hi : i ≥ 12
     · simp [hi]

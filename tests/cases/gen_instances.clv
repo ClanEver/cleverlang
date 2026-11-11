@@ -24,7 +24,7 @@ module Acc(M: U64, N: U32, W: Array<U64, 3>) {
   fun mix(a: U64, b: U64): U64 = (a ^ b) & (M | W[0])
 
   law mix_comm(a: U64, b: U64): mix(a, b) == mix(b, a)
-    proof by intro a b; simp only [mix]; bv_decide
+    proof by lean: intro a b; simp only [mix]; bv_decide
 }
 
 instance Small = Acc(7, 3, [1, 2, 3])

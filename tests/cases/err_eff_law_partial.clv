@@ -6,4 +6,4 @@ partial fun spin(n: U64): U64 {
 }
 
 law spinZero(n: U64): spin(n) == 0
-  proof by simp
+  proof by lean: simp

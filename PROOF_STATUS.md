@@ -1,11 +1,21 @@
 # Proof status
 
-Every `law` in the repository and how it is discharged in the generated Lean model
-(`clever lean`, core Lean 4.34, no Mathlib). A law with no `proof by` is emitted as
-`theorem … := by sorry`; BRIEF.md allows that only for laws listed here as **sorry**.
+Every `law` in the repository and how it is discharged. Two checkers exist (SPEC-v3 §9):
+
+* **proven**: `proof by lean: …`, Lean tactic text checked by Lean's kernel against the
+  generated Lean model (`clever lean`, core Lean 4.34, no Mathlib);
+* **kernel**: `proof by bv`, checked by Clever's own kernel (`Clever/Kernel/`): the claim,
+  translated from the elaborated Core with every call unfolded, is bit-blasted; CaDiCaL
+  refutes its negation and the kernel checks the LRAT certificate with Lean's verified
+  checker. `clever prove` reports `proven (clever kernel)`. The Lean model states these laws
+  with `sorry` (they are not Lean proofs).
+
+A law with no `proof by` is emitted as `theorem … := by sorry`; BRIEF.md allows that only for
+laws listed here as **sorry**.
 
 `proofs/check.sh` keeps the first table honest: it fails if the model's set of `sorry` laws
-differs from the rows marked **sorry** below, if a law has no row, or if a proved law depends
+differs from the rows marked **sorry** or **kernel** below, if `clever prove` does not report
+every **kernel** row `proven (clever kernel)`, if a law has no row, or if a proved law depends
 on any axiom other than `propext`, `Classical.choice`, `Quot.sound` (so: no `sorryAx`, and no
 `bv_decide`/native-code axioms). The workflow is in `proofs/README.md`.
 
@@ -17,18 +27,22 @@ a, b, because `||` short-circuits in Clever and in the model.
 
 | law | status | statement | method |
 |---|---|---|---|
-| `canon_lt` | proven | `canon(x) < P` for every U64 x | split + `omega` |
-| `canon_idem` | proven | `canon(canon(x)) == canon(x)` for every U64 x | split + `omega` |
-| `mulHi_spec` | proven | `mulHi(a, b) == (a * b) >> 64` in U128, i.e. ⌊a·b / 2^64⌋ over Nat, every a, b | `bv_decide` (closed by its rewriting preprocessor; no SAT call, no native axiom) |
-| `add_spec` | proven | canonical a, b: `add(a, b) == (a + b) mod p` over Nat, and `add` does not trap | split + Nat translation + `omega`, quotient witness |
-| `add_lt` | proven | canonical a, b: `add(a, b) < P` | corollary of `add_spec` |
-| `sub_spec` | proven | canonical a, b: `sub(a, b) == (a + (p - b)) mod p` over Nat, and `sub` does not trap | split + Nat translation + `omega`, quotient witness |
-| `sub_lt` | proven | canonical a, b: `sub(a, b) < P` | split + `omega` |
+| `canon_lt` | **kernel** | `canon(x) < P` for every U64 x | `bv` |
+| `canon_idem` | **kernel** | `canon(canon(x)) == canon(x)` for every U64 x | `bv` |
+| `mulHi_spec` | **kernel** | `mulHi(a, b) == (a * b) >> 64` in U128, i.e. ⌊a·b / 2^64⌋ over Nat, every a, b | `bv` |
+| `add_spec` | **kernel** | canonical a, b: `add(a, b) == (a + b) mod p` over Nat, and `add` does not trap | `bv` |
+| `add_lt` | **kernel** | canonical a, b: `add(a, b) < P` | `bv` |
+| `sub_spec` | **kernel** | canonical a, b: `sub(a, b) == (a + (p - b)) mod p` over Nat, and `sub` does not trap | `bv` |
+| `sub_lt` | **kernel** | canonical a, b: `sub(a, b) < P` | `bv` |
 | `reduce128_spec` | proven | every lo, hi: `reduce128(lo, hi) == (hi · 2^64 + lo) mod p`, and it does not trap | split + Nat translation + `omega`, with 2^96 ≡ -1 folded by an explicit quotient |
 | `mul_spec` | proven | every a, b (canonical or not): `mul(a, b) == (a * b) mod p` over Nat, no trap | `reduce128_spec` + `mulHi` / low-word recombination (`omega`) |
-| `mul_lt` | proven | every a, b: `mul(a, b) < P` | corollary of `mul_spec` |
+| `mul_lt` | **kernel** | every a, b: `mul(a, b) < P` | `bv` |
 
-All ten are proven; none uses `sorry`. The model checks in about 3 s (`proofs/check.sh`).
+Eight are proven by the Clever kernel (`bv`) and two by Lean (`reduce128_spec`, `mul_spec`:
+their 128-bit reduction mod p is out of reach of bit-blasting, CaDiCaL does not refute
+`reduce128_spec` in 10 minutes). Before SPEC-v3 §9 all ten had Lean proofs (in git
+history); the kernel now proves the same eight statements. The model checks in about 3 s and
+the kernel laws in about 3 s (`proofs/check.sh`).
 
 Notes on what is and is not claimed:
 
@@ -114,18 +128,18 @@ definition for all inputs. The same ten laws exist in both files (32-bit words i
 
 | law | status | statement | method |
 |---|---|---|---|
-| `ch_spec` | proven | `ch(x, y, z) == specCh(x, y, z)`: `z ^ (x & (y ^ z))` is `(x & y) ^ (~x & z)` | bit extensionality, then the eight cases of three bits |
-| `maj_spec` | proven | `maj(x, y, z) == specMaj(x, y, z)`: `(x & y) \| (z & (x \| y))` is `(x & y) ^ (x & z) ^ (y & z)` | as `ch_spec` |
-| `bigSigma0_spec`, `bigSigma1_spec` | proven | Σ0, Σ1 written with `rotr` equal (4.4), (4.5) / (4.10), (4.11) written with shifts | `rfl` (the model's `rotr` unfolds to the two shifts) |
-| `smallSigma0_spec`, `smallSigma1_spec` | proven | σ0, σ1 likewise, (4.6), (4.7) / (4.12), (4.13) | `rfl` |
-| `schedule_spec` | proven | the rolling-window schedule word equals `σ1(W[t-2]) + W[t-7] + σ0(W[t-15]) + W[t-16]` | the two σ laws, then `ac_rfl` |
-| `round.ensures.0` | proven | `round(a..h, kw)` returns `(d + T1, T1 + T2)` with `T1`, `T2` of §6.2.2 / §6.4.2 step 3 built from the `spec*` functions: the two values the standard assigns to `e` and `a` | the `ch`, `maj`, Σ laws, then rewriting |
+| `ch_spec` | **kernel** | `ch(x, y, z) == specCh(x, y, z)`: `z ^ (x & (y ^ z))` is `(x & y) ^ (~x & z)` | `bv` |
+| `maj_spec` | **kernel** | `maj(x, y, z) == specMaj(x, y, z)`: `(x & y) \| (z & (x \| y))` is `(x & y) ^ (x & z) ^ (y & z)` | `bv` |
+| `bigSigma0_spec`, `bigSigma1_spec` | **kernel** | Σ0, Σ1 written with `rotr` equal (4.4), (4.5) / (4.10), (4.11) written with shifts | `bv` |
+| `smallSigma0_spec`, `smallSigma1_spec` | **kernel** | σ0, σ1 likewise, (4.6), (4.7) / (4.12), (4.13) | `bv` |
+| `schedule_spec` | **kernel** | the rolling-window schedule word equals `σ1(W[t-2]) + W[t-7] + σ0(W[t-15]) + W[t-16]` | `bv` (operands of `+%` put in one order first) |
+| `round.ensures.0` | proven | `round(a..h, kw)` returns `(d + T1, T1 + T2)` with `T1`, `T2` of §6.2.2 / §6.4.2 step 3 built from the `spec*` functions: the two values the standard assigns to `e` and `a` | Lean: the `ch`, `maj`, Σ facts re-proved inside the proof (bit cases, `rfl`), then rewriting |
 | `compress_spec` | **sorry** | every output word of `compress(st, blk)` equals that of `specCompress(st, blk)`, for every state and block | no proof text: tested only (below) |
 | `compressHw_spec` | **sorry** | every output word of `compressHw(st, blk)` equals that of `compress(st, blk)` | no proof text: tested only (below) |
 
-Sixteen laws are proven, none uses `sorry`, and they depend only on `propext`,
-`Classical.choice` and `Quot.sound` (`clever prove`'s audit; no `bv_decide`, no native
-code). `python3 tests/crypto/sha2_proofs.py` (also run by `proofs/check.sh`) checks these
+Per file, seven laws are proven by the Clever kernel and `round.ensures.0` by Lean, using
+only `propext`, `Classical.choice` and `Quot.sound` (`clever prove`'s audit; no `bv_decide`,
+no native code). `python3 tests/crypto/sha2_proofs.py` (also run by `proofs/check.sh`) checks these
 statuses and that eight planted one-token bugs per file (a wrong operator in `ch` or `maj`,
 a wrong rotation or shift count in each Σ / σ, the wrong window word in `schedule`, `T2`
 for `T1` in `round`) each break a proof.
@@ -163,19 +177,20 @@ What is and is not claimed:
 ## `lib/crypto/mlkem768.clv` (ML-KEM-768 field arithmetic and compression, laws in the source)
 
 The reductions and the compression functions of ML-KEM-768 (q = 3329) are stated for every
-input in their range. All seven are proven by translating the 16/32/64-bit words to `Nat`
-(`toNat` lemmas) and `omega`, with the products of two variables and the quotients named
-explicitly where `omega` needs them.
+input in their range. Five are proven by the Clever kernel (`bv`); `fqShoup_spec` and
+`fqMontRed_spec` (whose products CaDiCaL does not refute in 60 s) by translating the words to
+`Nat` (`toNat` lemmas) and `omega`, with the products of two variables and the quotients
+named explicitly where `omega` needs them.
 
 | law | status | statement | method |
 |---|---|---|---|
-| `fqCsub_spec` | proven | `fqCsub(x) == x % q` for every `x < 2q` (the masked conditional subtraction) | case split on `x < q`, which fixes the sign bit of `x - q` |
-| `fqBarrett_spec` | proven | `fqBarrett(x) == x % q` for every 16-bit `x` | `t = floor(19 x / 2^16)` satisfies `0 <= x - t q < 2q`, then `fqCsub` |
+| `fqCsub_spec` | **kernel** | `fqCsub(x) == x % q` for every `x < 2q` (the masked conditional subtraction) | `bv` |
+| `fqBarrett_spec` | **kernel** | `fqBarrett(x) == x % q` for every 16-bit `x` | `bv` |
 | `fqShoup_spec` | proven | for every 16-bit `a`, every `w < q` and `ws = floor(w 2^16 / q)`: `fqShoup(a, w, ws) < 2q` and `fqShoup(a, w, ws) == a w (mod q)` | Shoup's bound: `2^16 (a w - t q) = q (a ws mod 2^16) + a (w 2^16 mod q) < 2^17 q` |
 | `fqMontRed_spec` | proven | for every `x < 2^16 q`: `fqMontRed(x) < 2q` and `fqMontRed(x) 2^16 == x (mod q)` | `x + m q` is divisible by `2^16` because `q * 3327 = -1 (mod 2^16)` |
-| `compress10_spec`, `compress4_spec`, `compress1_spec` | proven | for every `x < q`: the multiply-shift computes `Compress_d(x) = floor((2^(d+1) x + q) / 2q) mod 2^d` (FIPS 203 §4.2.1), d = 10, 4, 1 | write `2^d x + 1665 = k q + r`; for `r >= 2` the error of `m = round(2^s / q)` stays below one; `r = 0, 1` pin `x` |
+| `compress10_spec`, `compress4_spec`, `compress1_spec` | **kernel** | for every `x < q`: the multiply-shift computes `Compress_d(x) = floor((2^(d+1) x + q) / 2q) mod 2^d` (FIPS 203 §4.2.1), d = 10, 4, 1 | `bv` |
 
-The proofs use only `propext`, `Classical.choice` and `Quot.sound` (`clever prove`'s
+The Lean proofs use only `propext`, `Classical.choice` and `Quot.sound` (`clever prove`'s
 audit). `python3 tests/crypto/sha2_proofs.py mlkem768` (run by `proofs/check.sh`) checks
 the statuses and that seven planted bugs (the wrong constant in `fqCsub`, `fqShoup`,
 `fqBarrett` and `fqMontRed`, an off-by-one rounding constant or multiplier in each
@@ -192,13 +207,13 @@ constant-time discipline is by review.
 
 | law | file | status | why |
 |---|---|---|---|
-| `add_comm` | `examples/goldilocks.clv` | **sorry** | no proof text given; follows from `add_spec` (for `gl_add`, which canonicalizes first) but laws cannot reference another file yet |
-| `mul_comm` | `examples/goldilocks.clv` | **sorry** | no proof text given; follows from `mul_spec` |
-| `canon_lt` | `examples/goldilocks.clv` | **sorry** | no proof text given; same statement as the proven `canon_lt` above (via `gl_canon`) |
-| `mul_one` | `examples/goldilocks.clv` | **sorry** | no proof text given; follows from `mul_spec` and `canon_lt` |
-| `sub_add` | `examples/goldilocks.clv` | **sorry** | no proof text given; follows from `add_spec`, `sub_spec` |
-| `add_sub` | `examples/u128.clv` | **sorry** | no proof text given |
-| `make_split` | `examples/u128.clv` | **sorry** | no proof text given |
+| `add_comm` | `examples/goldilocks.clv` | **kernel** | `bv` |
+| `mul_comm` | `examples/goldilocks.clv` | **kernel** | `bv` (the kernel orders the operands of `*%` first, so `a * b` and `b * a` are one circuit) |
+| `canon_lt` | `examples/goldilocks.clv` | **kernel** | `bv` |
+| `mul_one` | `examples/goldilocks.clv` | **kernel** | `bv` |
+| `sub_add` | `examples/goldilocks.clv` | **kernel** | `bv` (about 30 s of SAT solving) |
+| `add_sub` | `examples/u128.clv` | **kernel** | `bv` |
+| `make_split` | `examples/u128.clv` | **kernel** | `bv` |
 | `double_is_add` | `tests/cases/laws.clv` | proven | `simp` |
 | `xor_self` | `tests/cases/laws.clv` | proven | `simp` |
 | `and_comm` | `tests/cases/laws.clv` | proven | `bv_decide` |

@@ -1,0 +1,1 @@
+err_kernel_tactic.clv:6:3: unknown Clever proof `simp [double]`: the Clever kernel knows `bv` and `bv(timeout = N)`; a Lean proof starts with `lean:`

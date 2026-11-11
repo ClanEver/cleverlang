@@ -1,6 +1,7 @@
 import Clever.Core.Core
 import Clever.Core.Walk
 import Clever.Backend.LeanKeywords
+import Clever.Kernel.Script
 
 /-!
 # Clever.Backend.LeanModel — typed Core → Lean 4 model
@@ -1600,7 +1601,11 @@ def proofLines (text : String) : List String :=
 def lawUnproved (l : Law) : Bool :=
   match l.proof with
   | none => true
-  | some t => t.toList.all (·.isWhitespace)
+  | some t => t.toList.all (·.isWhitespace) || (Kernel.leanProofText? t).isNone
+
+/-- The Lean text of a `proof by lean: …` (SPEC-v3 §9.3): the prefix removed. A Clever proof
+(any other text) is checked by Clever's kernel, not by Lean; the model states it unproved. -/
+def leanText (t : String) : String := (Kernel.leanProofText? t).getD t
 
 /-- One law of the emitted model (SPEC-v1 §11.4). The file lists every statement
 (`def L.stmt : Prop`) before any proof text, and only then the theorems
@@ -1649,7 +1654,7 @@ def emitLaw (env : Env) (l : Law) : Except String LawPart := do
       | none => s!"\n    (Id.run do\n{body "      "}) = true"
   let unproved := lawUnproved l
   let proof := match l.proof with
-    | some t => if unproved then ["sorry"] else proofLines t
+    | some t => if unproved then ["sorry"] else proofLines (leanText t)
     | none => ["sorry"]
   -- `Core.Law` is `∀ params, claim = true`: the binders are part of the statement, so proof
   -- text written for that shape (`intro x; simp`) works after `unfold L.stmt`.
@@ -1680,7 +1685,7 @@ def externAxiomLean (env : Env) (f : String) (k : Nat) : String :=
 def ensuresUnproved (e : Ensures) : Bool :=
   match e.proof with
   | none => true
-  | some t => t.toList.all (·.isWhitespace)
+  | some t => t.toList.all (·.isWhitespace) || (Kernel.leanProofText? t).isNone
 
 /-- The law of the `k`-th `ensures` clause of `f` (v1 §6.2, §6.3): for all arguments, if the
 call returns, the clause is true of the arguments, the result and the final values of the
@@ -1728,7 +1733,7 @@ def emitEnsures (env : Env) (f : Func) (k : Nat) (e : Ensures) : Except String L
     else if f.params.isEmpty then "" else s!" ∀ {bs},"
   let unproved := ensuresUnproved e
   let proof := match e.proof with
-    | some t => if unproved then ["sorry"] else proofLines t
+    | some t => if unproved then ["sorry"] else proofLines (leanText t)
     | none => ["sorry"]
   let lean := ensuresLean env f.name k
   let stmtDef := s!"/-- Clever law `{ensuresName f.name k}`: `{f.name}` ensures `{e.text}`" ++

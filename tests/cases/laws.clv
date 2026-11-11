@@ -4,15 +4,15 @@
 fun double(x: U32): U32 = x +% x
 
 law double_is_add(x: U32): double(x) == x +% x
-  proof by simp [double]
+  proof by lean: simp [double]
 
 law xor_self(x: U64): (x ^ x) == 0
-  proof by
+  proof by lean:
     intro x
     simp
 
 law and_comm(a: U64, b: U64): (a & b) == (b & a)
-  proof by bv_decide
+  proof by lean: bv_decide
 
 law wrap_add_comm(a: U8, b: U8): a +% b == b +% a
 

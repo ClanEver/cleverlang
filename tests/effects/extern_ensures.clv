@@ -8,7 +8,7 @@ pure extern fun bump(x: U64): U64
 
 export fun viaHost(x: U64): U64
   ensures result > x
-    proof by
+    proof by lean:
       intro x r h
       exact «extern».bump.ensures_0 x r h
   = bump(x)

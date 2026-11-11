@@ -264,7 +264,8 @@ def lawStatuses (core : Core.Program) (manifest : Option (String × String)) :
             (k.law.name, e.status, axs)
 
 def isProven (st : String) : Bool :=
-  st == "proven" || st == "proven-native" || st.startsWith "proven (assuming"
+  st == "proven" || st == "proven-native" || st.startsWith "proven (assuming" ||
+    st == "proven (clever kernel)"
 
 /-- Does Flow code use a signed op (SPEC-v2 §2.4)? Its C relies on clang's two's-complement
 conversions and arithmetic `>>`. -/
@@ -360,8 +361,10 @@ def rows (i : Input) (statuses : List (String × String × List String)) : List 
   unless proven.isEmpty do
     let ext := proven.filter (·.2.1.startsWith "proven (assuming")
     let native := proven.filter (·.2.1 == "proven-native")
+    let kernel := proven.filter (·.2.1 == "proven (clever kernel)")
+    let kernelNote := if kernel.isEmpty then "" else s!", {kernel.length} by the Clever kernel"
     rs := add { sec := "proven", label := "laws",
-                text := s!"{proven.length} (of which {ext.length} assuming extern axioms, {native.length} native); statements about the model: no resource traps, program fragment opaque",
+                text := s!"{proven.length} (of which {ext.length} assuming extern axioms, {native.length} native{kernelNote}); statements about the model: no resource traps, program fragment opaque",
                 items := proven.map fun (n, st, axs) =>
                   .obj [("name", .str n), ("status", .str st), ("axioms", .arr (axs.map .str)),
                         ("about", .str "model")] } rs
@@ -479,8 +482,11 @@ def rows (i : Input) (statuses : List (String × String × List String)) : List 
                   items := hw.map fun h => .str (Prim.Hw.trustLine h) } rs
   -- trusted
   let mut tr : List (String × String) := []
-  unless proven.isEmpty && !monoProven do
+  let kernelLaws := proven.filter (·.2.1 == "proven (clever kernel)")
+  unless (proven.length == kernelLaws.length) && !monoProven do
     tr := tr ++ [("Lean kernel", "checks every proof listed as proven")]
+  unless kernelLaws.isEmpty do
+    tr := tr ++ [("Clever kernel", s!"checks {kernelLaws.length} laws (SPEC-v3 §9): Lean's verified bit-blaster and LRAT checker, run compiled; the Core translation (fromCore) is tested, not proven")]
   let nativeLaws := proven.filter (·.2.1 == "proven-native")
   unless nativeLaws.isEmpty do
     tr := tr ++ [("Lean compiler", s!"bv_decide native: {nativeLaws.length} laws")]

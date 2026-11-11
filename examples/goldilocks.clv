@@ -111,10 +111,18 @@ export fun gl_sum_to(n: U32): U64 {
 // `+` in the carry branch (gl_add_raw(2^64-1, 2^64-1) traps).
 export fun gl_add_raw(a: U64, b: U64): U64 = add(a, b)
 
-// ---- laws (claims about the code above; checked by the Lean model) ----
+// ---- laws (claims about the code above; proved by the Clever kernel, SPEC-v3 §9) ----
+// `bv`: the claim, with every function it calls unfolded, is bit-blasted; a SAT solver
+// refutes its negation and the kernel checks the solver's LRAT certificate.
 
 law add_comm(a: U64, b: U64): gl_add(a, b) == gl_add(b, a)
+  proof by bv
 law mul_comm(a: U64, b: U64): gl_mul(a, b) == gl_mul(b, a)
+  proof by bv
 private law canon_lt(x: U64): gl_canon(x) < P
+  proof by bv
 law mul_one(x: U64): gl_mul(x, 1) == gl_canon(x)
+  proof by bv
+// the slowest: about 30 s of SAT solving
 law sub_add(a: U64, b: U64): gl_add(gl_sub(a, b), b) == gl_canon(a)
+  proof by bv(timeout = 600)

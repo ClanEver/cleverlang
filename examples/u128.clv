@@ -149,4 +149,6 @@ export fun mulmod128(a: U128, b: U128, m: U128): U128 {
 export fun max128(): U128 = MAX
 
 law add_sub(a: U128, b: U128): b > MAX - a || (a + b) - b == a
+  proof by bv
 law make_split(x: U128): make128(hi64(x), lo64(x)) == x
+  proof by bv

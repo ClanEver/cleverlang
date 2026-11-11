@@ -221,26 +221,26 @@ function vesta_msm_fixed_par_canon  (lib/crypto/vesta.clv:1101)
   checks      remaining      overflow 33, bounds 3, precondition 9
               removed        bounds (range) 5, shift (range) 6, overflow (range) 7, overflow (linear (2 facts, certificate checked)) 15, bounds (linear (2 facts, certificate checked)) 3, overflow (linear (3 facts, certificate checked)) 6, div (linear (2 facts, certificate checked)) 9, overflow (linear (1 facts, certificate checked)) 1, bounds (linear (3 facts, certificate checked)) 1, overlap (linear (1 facts, certificate checked)) 1
   preconds    discharged     by branch 2, by linear (2 facts, certificate checked) 5, by linear (1 facts, certificate checked) 1
-function crypto::Fq.row  (lib/crypto/vesta.clv:3270)
+function crypto::Fq.row  (lib/crypto/vesta.clv:3117)
   checks      remaining      bounds 5
               removed        overflow (linear (1 facts, certificate checked)) 21, bounds (linear (2 facts, certificate checked)) 10
-function crypto::Fq.mul  (lib/crypto/vesta.clv:3332)
+function crypto::Fq.mul  (lib/crypto/vesta.clv:3179)
   checks      remaining      none
               removed        overflow (range) 84, bounds (range) 60
-function crypto::Fq.toMont  (lib/crypto/vesta.clv:3396)
+function crypto::Fq.toMont  (lib/crypto/vesta.clv:3243)
   checks      remaining      none
               removed        overflow (range) 84, bounds (range) 60
-function crypto::Fq.fromMont  (lib/crypto/vesta.clv:3397)
+function crypto::Fq.fromMont  (lib/crypto/vesta.clv:3244)
   checks      remaining      none
               removed        overflow (range) 84, bounds (range) 60
-function crypto::Fq.mulPlain  (lib/crypto/vesta.clv:3406)
+function crypto::Fq.mulPlain  (lib/crypto/vesta.clv:3253)
   checks      remaining      none
               removed        overflow (range) 84, bounds (range) 60
-function crypto::Fq.mulChain  (lib/crypto/vesta.clv:3426)
+function crypto::Fq.mulChain  (lib/crypto/vesta.clv:3273)
   checks      remaining      none
               removed        overflow (range) 84, bounds (range) 60
-function crypto::Fq.mulTput  (lib/crypto/vesta.clv:3437)
+function crypto::Fq.mulTput  (lib/crypto/vesta.clv:3284)
   checks      remaining      none
               removed        overflow (range) 336, bounds (range) 244
-function crypto::pastaShape  (lib/crypto/vesta.clv:3455)
+function crypto::pastaShape  (lib/crypto/vesta.clv:3302)
   checks      remaining      precondition 3

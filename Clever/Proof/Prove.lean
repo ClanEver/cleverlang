@@ -1,6 +1,9 @@
 import Clever.Driver
 import Clever.Proof.Key
 import Clever.Flow.NoAbort
+import Clever.Kernel.FromCore
+import Clever.Kernel.Script
+import Clever.Proof.Tactic.BV
 
 /-!
 # Clever.Proof.Prove — `clever prove` (SPEC-v1 §11.4, §11.5)
@@ -196,6 +199,42 @@ def checkLaws (core : Core.Program) (cacheDir : System.FilePath) (verify : Bool)
         (e.json ++ "\n" ++ s!"\"axiomlist\": {jsonStr (" ".intercalate e.axioms)}\n")
   pure (ver, entries, true)
 
+/-- The status word of a law checked by Clever's kernel (SPEC-v3 §9.6). -/
+def kernelStatus : String := "proven (clever kernel)"
+
+/-- Laws and `ensures` clauses whose `proof by` text is a Clever proof (SPEC-v3 §9.3): the
+Lean model states them unproved, so `checkLaws` reported them `unproven`; here Clever's kernel
+checks them. The message records the solver and kernel times. -/
+def kernelEntries (core : Core.Program) (entries : List Entry) : IO (List Entry) := do
+  let mut out := []
+  for e in entries do
+    let proofText := if e.kind == "law" then (core.findLaw? e.name).bind (·.proof)
+      else match e.function with
+        | some f => (core.findFunc? f).bind fun fn =>
+            ((e.name.splitOn ".ensures.").getLast?.bind (·.toNat?)).bind fun k =>
+              (fn.ensures[k]?).bind (·.proof)
+        | none => none
+    match Kernel.route proofText with
+    | .error m => out := out ++ [{ e with status := "failed", axioms := [], message := m }]
+    | .ok (.clever (.bv timeout)) =>
+      if e.kind != "law" then
+        let m := "not implemented yet: Clever proofs of `ensures` clauses (write `proof by lean: …`)"
+        out := out ++ [{ e with status := "failed", axioms := [], message := m }]
+      else
+        let some l := core.findLaw? e.name | out := out ++ [e]
+        match Kernel.FromCore.law core l with
+        | .error m => out := out ++ [{ e with status := "failed", axioms := [], message := m }]
+        | .ok kl =>
+          let (r, ts, tk) ← Tactic.proveBV kl.claim timeout
+          match r with
+          | .ok () =>
+            if (← IO.getEnv "CLEVER_KERNEL_TIMES").isSome then
+              IO.eprintln s!"kernel: {e.name}: {kl.claim.sizeUpTo Kernel.FromCore.maxSize} nodes, solver {ts} ms, kernel {tk} ms"
+            out := out ++ [{ e with status := kernelStatus, axioms := [], message := "bv" }]
+          | .error m => out := out ++ [{ e with status := "failed", axioms := [], message := m }]
+    | .ok _ => out := out ++ [e]
+  pure out
+
 def describe (e : Entry) : String :=
   let key := s!"[{e.key.take 19}…"
   match e.status with
@@ -203,6 +242,7 @@ def describe (e : Entry) : String :=
   | "proven-native" =>
     s!"proven-native  {e.name}  {key}; axioms: {", ".intercalate e.axioms}] (Lean compiler trusted; licenses no assumption)"
   | "unproven" => s!"unproven       {e.name}"
+  | "proven (clever kernel)" => s!"proven (clever kernel)  {e.name}  {key}; {e.message}]"
   | st =>
     if st.startsWith "proven (assuming" then
       s!"{st}  {e.name}  {key}; axioms: {", ".intercalate e.axioms}]"
@@ -219,6 +259,7 @@ def cmdProve (file : String) (out cache verifyAgainst : Option String) : IO UInt
   let (ver, entries, ranLean) ← try
       checkLaws core cacheDir verifyAgainst.isSome
     catch e => IO.eprintln s!"clever prove: {e}"; return 1
+  let entries ← kernelEntries core entries
   for e in entries do IO.println (describe e)
   IO.println s!"{entries.length} laws; Lean {ver} {if ranLean then "ran" else "was not started (all keys cached)"}"
   -- `@noabort` obligations (SPEC-v3 §4.3), on the C pipeline with the laws just proven

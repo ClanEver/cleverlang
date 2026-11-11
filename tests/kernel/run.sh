@@ -1,0 +1,86 @@
+#!/usr/bin/env bash
+# Tests of Clever's kernel (SPEC-v3 §9.6). Run by tests/run.sh after the build.
+#
+#  1. the kernel's metatheory (soundness of `infer`, `checkBV`, `checkLaw`; consistency) uses
+#     only propext, Classical.choice and Quot.sound;
+#  2. the laws moved to the kernel are `proven (clever kernel)`: examples/goldilocks.clv and
+#     examples/u128.clv here (goldilocks_laws.clv, sha256, sha512 and mlkem768 are checked by
+#     proofs/check.sh and tests/crypto/sha2_proofs.py with their mutants);
+#  3. planted false laws are refused (tests/kernel/false_laws.clv vs .expect);
+#  4. a certificate is checked, not trusted: the solver's own certificate is accepted by
+#     `clever kernel check`; the same certificate with a step removed, and the certificate of
+#     another law, are rejected;
+#  5. fromCore is tested against the interpreter: `clever kernel diff` on every program of
+#     lib/, examples/ and tests/cases/ (every translatable function, 40 inputs each).
+set -euo pipefail
+export PATH="$HOME/.elan/bin:$PATH"
+cd "$(dirname "$0")/../.."
+CLEVER=.lake/build/bin/clever
+OUT=out/kernel
+rm -rf "$OUT"; mkdir -p "$OUT"
+fail=0
+
+echo "== kernel metatheory: axioms"
+aout=$(lake env lean tests/kernel/audit.lean 2>&1)
+n=$(grep -c "depends on axioms" <<<"$aout" || true)
+bad=$(grep "depends on axioms" <<<"$aout" | sed 's/.*\[\(.*\)\]/\1/' | tr ',' '\n' | tr -d ' ' \
+  | grep -vxE 'propext|Classical\.choice|Quot\.sound' || true)
+if [[ "$n" -lt 10 || -n "$bad" ]]; then echo "$aout"; echo "FAIL: kernel axioms"; fail=1
+else echo "ok ($n declarations)"; fi
+
+echo "== laws proven by the Clever kernel"
+for f in examples/goldilocks.clv examples/u128.clv; do
+  pout=$("$CLEVER" prove "$f" -o "$OUT/$(basename "$f" .clv).proofs.json" --cache "$OUT/cache" || true)
+  nk=$(grep -c '^proven (clever kernel)' <<<"$pout" || true)
+  nl=$(grep -cE '^(proven|FAILED|unproven)' <<<"$pout" || true)
+  if [[ "$nk" -eq 0 || "$nk" -ne "$nl" ]]; then echo "$pout"; echo "FAIL: $f"; fail=1
+  else echo "ok $f ($nk laws)"; fi
+done
+
+echo "== planted false laws are refused"
+pout=$("$CLEVER" prove tests/kernel/false_laws.clv -o "$OUT/false.proofs.json" --cache "$OUT/cache" || true)
+got=$(grep -E '^(proven|FAILED)' <<<"$pout" | sed 's/  \[sha256:[0-9a-f]*…/ [hash/')
+if ! diff <(echo "$got") tests/kernel/false_laws.expect; then echo "FAIL: false laws"; fail=1
+else echo "ok ($(grep -c '^FAILED' <<<"$got") refused)"; fi
+
+echo "== certificates are checked"
+cadical=$(lean --print-prefix)/bin/cadical
+"$CLEVER" kernel cnf examples/goldilocks.clv add_comm -o "$OUT/add_comm.cnf"
+"$CLEVER" kernel cnf examples/goldilocks.clv mul_one -o "$OUT/mul_one.cnf"
+for l in add_comm mul_one; do
+  "$cadical" "$OUT/$l.cnf" "$OUT/$l.lrat" --lrat --binary=false --quiet --unsat >/dev/null || true
+done
+check() {  # check LAW CERT WANT
+  local got
+  got=$("$CLEVER" kernel check examples/goldilocks.clv "$1" "$2" | cut -d: -f1 || true)
+  if [[ "$got" != "$3" ]]; then echo "FAIL: certificate $2 for $1: $got, expected $3"; fail=1
+  else echo "ok $1 $(basename "$2"): $got"; fi
+}
+check add_comm "$OUT/add_comm.lrat" accepted
+# the final step (the empty clause) keeps only its first hint, so it no longer follows
+lines=$(wc -l <"$OUT/add_comm.lrat")
+awk -v n="$lines" 'NR == n { print $1, 0, $3, 0; next } { print }' "$OUT/add_comm.lrat" >"$OUT/add_comm.cut.lrat"
+check add_comm "$OUT/add_comm.cut.lrat" rejected
+# the last line only (the empty clause, with its hints)
+tail -n 1 "$OUT/add_comm.lrat" >"$OUT/add_comm.last.lrat"
+check add_comm "$OUT/add_comm.last.lrat" rejected
+check add_comm "$OUT/mul_one.lrat" rejected
+check mul_one "$OUT/mul_one.lrat" accepted
+
+echo "== fromCore against the interpreter (clever kernel diff)"
+dbad=0; dfun=0; dcall=0
+for f in lib/crypto/*.clv examples/*.clv tests/cases/*.clv; do
+  case "$(basename "$f")" in err_*) continue ;; esac
+  out=$("$CLEVER" kernel diff "$f" 2>&1) || {
+    if grep -q MISMATCH <<<"$out"; then echo "$out" | head -20; dbad=1
+    fi
+    continue
+  }
+  s=$(tail -n 1 <<<"$out")
+  dfun=$((dfun + $(awk '{print $2}' <<<"$s")))
+  dcall=$((dcall + $(awk '{print $4}' <<<"$s")))
+done
+if [[ $dbad -ne 0 ]]; then echo "FAIL: fromCore disagrees with the interpreter"; fail=1
+else echo "ok ($dfun function translations, $dcall calls, 0 mismatches)"; fi
+
+[[ $fail -eq 0 ]] && echo "KERNEL OK" || { echo "KERNEL FAILED"; exit 1; }

@@ -617,59 +617,11 @@ export fun mlkem768CheckDk(dk: &Array<U8, 2400>): Bool {
 
 // fqCsub is x mod q on its whole input range x < 2q.
 law fqCsub_spec(x: U16): x >= MLKEM_2Q || fqCsub(x) == x % MLKEM_Q
-  proof by
-    have hQ : MLKEM_Q = 3329 := rfl
-    have hQ2 : MLKEM_2Q = 6658 := rfl
-    have hQi : MLKEM_QINV_NEG = 3327 := rfl
-    intro x
-    have hx := x.toNat_lt
-    by_cases h : x ≥ MLKEM_2Q
-    · simp [h]
-    simp only [h, decide_false, Bool.false_eq_true, ite_false, beq_iff_eq]
-    simp only [hQ2, ge_iff_le, UInt16.le_iff_toNat_le, Nat.not_le, UInt16.reduceToNat] at h
-    unfold fqCsub
-    apply UInt16.toNat_inj.mp
-    simp only [UInt16.toNat_add, UInt16.toNat_sub, UInt16.toNat_and, UInt16.toNat_shiftRight,
-      UInt16.toNat_mod, hQ, UInt16.reduceToNat, Nat.reducePow, Nat.reduceMod, Nat.reduceSub,
-      Nat.shiftRight_eq_div_pow]
-    rcases Nat.lt_or_ge x.toNat 3329 with hl | hl
-    · rw [show (65536 - 3329 + x.toNat) % 65536 / 2 ^ 15 = 1 by omega]; simp; omega
-    · rw [show (65536 - 3329 + x.toNat) % 65536 / 2 ^ 15 = 0 by omega]; simp; omega
+  proof by bv
 
 // fqBarrett is x mod q for every 16-bit x.
 law fqBarrett_spec(x: U16): fqBarrett(x) == x % MLKEM_Q
-  proof by
-    have hQ : MLKEM_Q = 3329 := rfl
-    have hQ2 : MLKEM_2Q = 6658 := rfl
-    have hQi : MLKEM_QINV_NEG = 3327 := rfl
-    have csub : ∀ b : Nat, b < 6658 →
-        ((65536 - 3329 + b) % 65536 + (3329 &&& (65536 - (65536 - 3329 + b) % 65536 / 2 ^ 15) % 65536)) % 65536 = b % 3329 := by
-      intro b hb
-      rcases Nat.lt_or_ge b 3329 with hl | hl
-      · rw [show (65536 - 3329 + b) % 65536 / 2 ^ 15 = 1 by omega]; simp; omega
-      · rw [show (65536 - 3329 + b) % 65536 / 2 ^ 15 = 0 by omega]; simp; omega
-    intro x
-    have hx := x.toNat_lt
-    simp only [beq_iff_eq]
-    unfold fqBarrett fqCsub
-    apply UInt16.toNat_inj.mp
-    simp only [UInt16.toNat_add, UInt16.toNat_sub, UInt16.toNat_mul, UInt16.toNat_and,
-      UInt16.toNat_shiftRight, UInt16.toNat_mod, UInt32.toNat_toUInt16, UInt32.toNat_shiftRight,
-      UInt32.toNat_mul, UInt16.toNat_toUInt32, hQ, UInt16.reduceToNat, UInt32.reduceToNat,
-      Nat.reducePow, Nat.reduceMod, Nat.reduceSub, Nat.shiftRight_eq_div_pow]
-    rw [Nat.mod_eq_of_lt (show x.toNat * 19 < 4294967296 by omega),
-      Nat.mod_eq_of_lt (show x.toNat * 19 / 65536 < 65536 by omega)]
-    obtain ⟨t, ht⟩ : ∃ t, t = x.toNat * 19 / 65536 := ⟨_, rfl⟩
-    have hd := Nat.div_add_mod (x.toNat * 19) 65536
-    have hm := Nat.mod_lt (x.toNat * 19) (show 65536 > 0 by decide)
-    rw [← ht] at hd
-    rw [← ht]
-    have hlo : t * 3329 ≤ x.toNat := by omega
-    have hhi : x.toNat - t * 3329 < 6658 := by omega
-    rw [show (65536 - t * 3329 % 65536 + x.toNat) % 65536 = x.toNat - t * 3329 by omega]
-    obtain ⟨b, hb⟩ : ∃ b, x.toNat = b + 3329 * t := ⟨x.toNat - t * 3329, by omega⟩
-    rw [show x.toNat - t * 3329 = b by omega, hb, Nat.add_mul_mod_self_left]
-    exact csub b (by omega)
+  proof by bv
 
 // fqShoup is below 2q and congruent to a * w, for every a, every w < q and its
 // companion ws = floor(w 2^16 / q).
@@ -682,7 +634,7 @@ law fqShoup_spec(
   w,
   ws
 ) < MLKEM_2Q && fqShoup(a, w, ws).toU32() % 3329 == (a.toU32() * w.toU32()) % 3329)
-  proof by
+  proof by lean:
     have hQ : MLKEM_Q = 3329 := rfl
     have hQ2 : MLKEM_2Q = 6658 := rfl
     have hQi : MLKEM_QINV_NEG = 3327 := rfl
@@ -739,7 +691,7 @@ law fqShoup_spec(
 // for x < 2^16 q.
 law fqMontRed_spec(x: U32): x >= 3329u32 << 16 ||
   (fqMontRed(x) < MLKEM_2Q && (fqMontRed(x).toU32() << 16) % 3329 == x % 3329)
-  proof by
+  proof by lean:
     have hQ : MLKEM_Q = 3329 := rfl
     have hQ2 : MLKEM_2Q = 6658 := rfl
     have hQi : MLKEM_QINV_NEG = 3327 := rfl
@@ -777,115 +729,10 @@ law fqMontRed_spec(x: U32): x >= 3329u32 << 16 ||
 // canonical x.
 law compress10_spec(x: U16): x >= MLKEM_Q ||
   mlkemCompress10(x).toU32() == ((x.toU32() << 11) + 3329) / 6658 % 1024
-  proof by
-    have hQ : MLKEM_Q = 3329 := rfl
-    have hQ2 : MLKEM_2Q = 6658 := rfl
-    have hQi : MLKEM_QINV_NEG = 3327 := rfl
-    intro x
-    have hx := x.toNat_lt
-    by_cases h : x ≥ MLKEM_Q
-    · simp [h]
-    simp only [h, decide_false, Bool.false_eq_true, ite_false, beq_iff_eq]
-    simp only [hQ, ge_iff_le, UInt16.le_iff_toNat_le, Nat.not_le, UInt16.reduceToNat] at h
-    unfold mlkemCompress10
-    apply UInt32.toNat_inj.mp
-    simp only [UInt16.toNat_toUInt32, UInt32.toNat_mod, UInt32.toNat_div, UInt32.toNat_add,
-      UInt32.toNat_shiftLeft, UInt16.toNat_and, UInt64.toNat_toUInt16, UInt64.toNat_shiftRight,
-      UInt64.toNat_mul, UInt64.toNat_add, UInt64.toNat_shiftLeft, UInt16.toNat_toUInt64,
-      UInt16.reduceToNat, UInt32.reduceToNat, UInt64.reduceToNat, Nat.reducePow, Nat.reduceMod,
-      Nat.shiftLeft_eq, Nat.shiftRight_eq_div_pow]
-    rw [show (1023 : Nat) = 2 ^ 10 - 1 from rfl, Nat.and_two_pow_sub_one_eq_mod]
-    have key : (x.toNat * 1024 + 1665) * 1290167 / 4294967296 = (x.toNat * 2048 + 3329) / 6658 := by
-      obtain ⟨r, hr0⟩ : ∃ r, r = (x.toNat * 1024 + 1665) % 3329 := ⟨_, rfl⟩
-      obtain ⟨k, hk0⟩ : ∃ k, k = (x.toNat * 1024 + 1665) / 3329 := ⟨_, rfl⟩
-      have hr : r + 3329 * k = x.toNat * 1024 + 1665 := by rw [hr0, hk0]; exact Nat.mod_add_div _ _
-      have hr2 : r < 3329 := by rw [hr0]; exact Nat.mod_lt _ (by decide)
-      clear hr0 hk0
-      rcases Nat.lt_or_ge r 2 with h2 | h2
-      · rcases Nat.lt_or_ge r 1 with h1 | h1
-        · omega
-        · have hx' : x.toNat = 2079 := by omega
-          rw [hx']
-      · have e : (x.toNat * 1024 + 1665) * 1290167 = 4294967296 * k + (1290167 * r - 1353 * k) := by omega
-        rw [e, Nat.mul_add_div (by decide), Nat.div_eq_of_lt (by omega)]
-        omega
-    have hm : (x.toNat * 2 ^ 10 % 18446744073709551616 + 1665) % 18446744073709551616 * 1290167 % 18446744073709551616
-        = (x.toNat * 1024 + 1665) * 1290167 := by omega
-    have hn : (x.toNat * 2 ^ 11 % 4294967296 + 3329) % 4294967296 = x.toNat * 2048 + 3329 := by omega
-    rw [hm, hn, key]
-    omega
+  proof by bv
 law compress4_spec(x: U16): x >= MLKEM_Q ||
   mlkemCompress4(x).toU32() == ((x.toU32() << 5) + 3329) / 6658 % 16
-  proof by
-    have hQ : MLKEM_Q = 3329 := rfl
-    have hQ2 : MLKEM_2Q = 6658 := rfl
-    have hQi : MLKEM_QINV_NEG = 3327 := rfl
-    intro x
-    have hx := x.toNat_lt
-    by_cases h : x ≥ MLKEM_Q
-    · simp [h]
-    simp only [h, decide_false, Bool.false_eq_true, ite_false, beq_iff_eq]
-    simp only [hQ, ge_iff_le, UInt16.le_iff_toNat_le, Nat.not_le, UInt16.reduceToNat] at h
-    unfold mlkemCompress4
-    apply UInt32.toNat_inj.mp
-    simp only [UInt16.toNat_toUInt32, UInt32.toNat_mod, UInt32.toNat_div, UInt32.toNat_add,
-      UInt32.toNat_shiftLeft, UInt8.toNat_and, UInt64.toNat_toUInt8, UInt8.toNat_toUInt32, UInt8.reduceToNat, UInt64.toNat_shiftRight,
-      UInt64.toNat_mul, UInt64.toNat_add, UInt64.toNat_shiftLeft, UInt16.toNat_toUInt64,
-      UInt16.reduceToNat, UInt32.reduceToNat, UInt64.reduceToNat, Nat.reducePow, Nat.reduceMod,
-      Nat.shiftLeft_eq, Nat.shiftRight_eq_div_pow]
-    rw [show (15 : Nat) = 2 ^ 4 - 1 from rfl, Nat.and_two_pow_sub_one_eq_mod]
-    have key : (x.toNat * 16 + 1665) * 80635 / 268435456 = (x.toNat * 32 + 3329) / 6658 := by
-      obtain ⟨r, hr0⟩ : ∃ r, r = (x.toNat * 16 + 1665) % 3329 := ⟨_, rfl⟩
-      obtain ⟨k, hk0⟩ : ∃ k, k = (x.toNat * 16 + 1665) / 3329 := ⟨_, rfl⟩
-      have hr : r + 3329 * k = x.toNat * 16 + 1665 := by rw [hr0, hk0]; exact Nat.mod_add_div _ _
-      have hr2 : r < 3329 := by rw [hr0]; exact Nat.mod_lt _ (by decide)
-      clear hr0 hk0
-      rcases Nat.lt_or_ge r 2 with h2 | h2
-      · rcases Nat.lt_or_ge r 1 with h1 | h1
-        · omega
-        · have hx' : x.toNat = 3225 := by omega
-          rw [hx']
-      · have e : (x.toNat * 16 + 1665) * 80635 = 268435456 * k + (80635 * r - 1541 * k) := by omega
-        rw [e, Nat.mul_add_div (by decide), Nat.div_eq_of_lt (by omega)]
-        omega
-    have hm : (x.toNat * 2 ^ 4 % 18446744073709551616 + 1665) % 18446744073709551616 * 80635 % 18446744073709551616
-        = (x.toNat * 16 + 1665) * 80635 := by omega
-    have hn : (x.toNat * 2 ^ 5 % 4294967296 + 3329) % 4294967296 = x.toNat * 32 + 3329 := by omega
-    rw [hm, hn, key]
-    omega
+  proof by bv
 law compress1_spec(x: U16): x >= MLKEM_Q ||
   mlkemCompress1(x).toU32() == ((x.toU32() << 2) + 3329) / 6658 % 2
-  proof by
-    have hQ : MLKEM_Q = 3329 := rfl
-    have hQ2 : MLKEM_2Q = 6658 := rfl
-    have hQi : MLKEM_QINV_NEG = 3327 := rfl
-    intro x
-    have hx := x.toNat_lt
-    by_cases h : x ≥ MLKEM_Q
-    · simp [h]
-    simp only [h, decide_false, Bool.false_eq_true, ite_false, beq_iff_eq]
-    simp only [hQ, ge_iff_le, UInt16.le_iff_toNat_le, Nat.not_le, UInt16.reduceToNat] at h
-    unfold mlkemCompress1
-    apply UInt32.toNat_inj.mp
-    simp only [UInt16.toNat_toUInt32, UInt32.toNat_mod, UInt32.toNat_div, UInt32.toNat_add,
-      UInt32.toNat_shiftLeft, UInt8.toNat_and, UInt64.toNat_toUInt8, UInt8.toNat_toUInt32, UInt8.reduceToNat, UInt64.toNat_shiftRight,
-      UInt64.toNat_mul, UInt64.toNat_add, UInt64.toNat_shiftLeft, UInt16.toNat_toUInt64,
-      UInt16.reduceToNat, UInt32.reduceToNat, UInt64.reduceToNat, Nat.reducePow, Nat.reduceMod,
-      Nat.shiftLeft_eq, Nat.shiftRight_eq_div_pow]
-    rw [Nat.and_one_is_mod]
-    have key : (x.toNat * 2 + 1665) * 80635 / 268435456 = (x.toNat * 4 + 3329) / 6658 := by
-      obtain ⟨r, hr0⟩ : ∃ r, r = (x.toNat * 2 + 1665) % 3329 := ⟨_, rfl⟩
-      obtain ⟨k, hk0⟩ : ∃ k, k = (x.toNat * 2 + 1665) / 3329 := ⟨_, rfl⟩
-      have hr : r + 3329 * k = x.toNat * 2 + 1665 := by rw [hr0, hk0]; exact Nat.mod_add_div _ _
-      have hr2 : r < 3329 := by rw [hr0]; exact Nat.mod_lt _ (by decide)
-      clear hr0 hk0
-      rcases Nat.lt_or_ge r 2 with h2 | h2
-      · rcases (by omega : k = 0 ∨ k = 1 ∨ k = 2) with rfl | rfl | rfl <;> omega
-      · have e : (x.toNat * 2 + 1665) * 80635 = 268435456 * k + (80635 * r - 1541 * k) := by omega
-        rw [e, Nat.mul_add_div (by decide), Nat.div_eq_of_lt (by omega)]
-        omega
-    have hm : (x.toNat * 2 ^ 1 % 18446744073709551616 + 1665) % 18446744073709551616 * 80635 % 18446744073709551616
-        = (x.toNat * 2 + 1665) * 80635 := by omega
-    have hn : (x.toNat * 2 ^ 2 % 4294967296 + 3329) % 4294967296 = x.toNat * 4 + 3329 := by omega
-    rw [hm, hn, key]
-    omega
+  proof by bv

@@ -309,7 +309,7 @@ def mainCompiler (argv : List String) : IO UInt32 := do
         | some act => act
         | none => do
           IO.eprintln usage
-          for l in Cli.Core.usage ++ Cli.Checks.usage ++ Cli.Measure.usage ++ Cli.Tools.usage ++ Cli.Vector.usage ++ Cli.Safety.usage ++ Cli.Metal.usage ++ Cli.Effects.usage ++ Cli.Pkg.usage ++ Cli.Script.usage ++ Cli.Trust.usage ++ Cli.Sim.usage do
+          for l in Cli.Core.usage ++ Cli.Checks.usage ++ Cli.Measure.usage ++ Cli.Tools.usage ++ Cli.Vector.usage ++ Cli.Safety.usage ++ Cli.Metal.usage ++ Cli.Effects.usage ++ Cli.Pkg.usage ++ Cli.Script.usage ++ Cli.Trust.usage ++ Cli.Sim.usage ++ Cli.Kernel.usage do
             IO.eprintln ("  " ++ l)
           return 2
 
@@ -338,6 +338,9 @@ def main (argv : List String) : IO UInt32 :=
   | some act => act
   | none =>
   match Cli.Sim.dispatch argv with
+  | some act => act
+  | none =>
+  match Cli.Kernel.dispatch argv with
   | some act => act
   | none =>
     match Cli.Tools.dispatch argv with

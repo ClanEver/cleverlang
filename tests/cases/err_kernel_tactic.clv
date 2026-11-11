@@ -1,0 +1,6 @@
+// A `proof by` text is a Clever proof unless it starts with `lean:` (SPEC-v3 §9.3); Lean
+// tactics without the prefix are refused, not silently ignored.
+fun double(x: U32): U32 = x +% x
+
+law double_is_shift(x: U32): double(x) == x << 1
+  proof by simp [double]

@@ -25,7 +25,7 @@ export fun f(a: U64, b: U64): U64 {
 fun g(x: U64): U64
   requires x < 10u64
   ensures result >= x
-    proof by
+    proof by lean:
       intro x h
       omega
   = x + 1

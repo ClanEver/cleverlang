@@ -1,0 +1,41 @@
+// Planted false laws (SPEC-v3 §9.6): each is false for some input, or traps, and the Clever
+// kernel must refuse every one. tests/kernel/run.sh compares `clever prove` with
+// false_laws.expect: each of them FAILED (the SAT solver finds inputs), `canon_lt` proven.
+
+const P: U64 = 0xFFFF_FFFF_0000_0001
+
+fun canon(x: U64): U64 = if (x >= P) { x - P } else { x }
+
+fun positive(x: U32): U32
+  requires x > 0
+{
+  x - 1
+}
+
+// off by one: canon(p - 1) = p - 1
+law canon_lt_pm1(x: U64): canon(x) < P - 1
+  proof by bv
+
+// the checked `+` traps on overflow, so the claim does not evaluate for a + b >= 2^64
+law add_no_trap(a: U64, b: U64): a + b >= a
+  proof by bv
+
+// division by zero traps
+law div_self(x: U8): x == 0 || x / x == 1 && x / (x - 1) >= 1
+  proof by bv
+
+// the bits shifted out are lost
+law shl_back(x: U32, n: U32): n >= 32 || (x << n) >> n == x
+  proof by bv
+
+// a `requires` that fails traps (the call's contract), so the claim is false at x = 0
+law contract(x: U32): positive(x) < x
+  proof by bv
+
+// wrapping addition is not monotone
+law wrap_monotone(a: U16, b: U16): a +% b >= a
+  proof by bv
+
+// a true law next to them, so the file is not all failures
+law canon_lt(x: U64): canon(x) < P
+  proof by bv

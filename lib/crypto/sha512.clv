@@ -143,12 +143,34 @@ private inline fun round(
 ): (U64, U64)
   ensures result.0 == d +% specT1(e, f, g, h, kw) &&
   result.1 == specT1(e, f, g, h, kw) +% specT2(a, b, c)
-    proof by
+    proof by lean:
       intro a b c d e f g h kw
-      have hc : ∀ x y z, ch x y z = specCh x y z := fun x y z => eq_of_beq (ch_spec x y z)
-      have hm : ∀ x y z, maj x y z = specMaj x y z := fun x y z => eq_of_beq (maj_spec x y z)
-      have s0 : ∀ x, bigSigma0 x = specBigSigma0 x := fun x => eq_of_beq (bigSigma0_spec x)
-      have s1 : ∀ x, bigSigma1 x = specBigSigma1 x := fun x => eq_of_beq (bigSigma1_spec x)
+      -- the laws ch_spec .. bigSigma1_spec are checked by the Clever kernel (`proof by bv`);
+      -- this Lean proof re-proves the facts it uses, so it does not depend on them
+      have hc : ∀ x y z, ch x y z = specCh x y z := by
+        intro x y z
+        unfold ch specCh
+        apply UInt64.eq_of_toBitVec_eq
+        apply BitVec.eq_of_getLsbD_eq
+        intro i hi
+        simp [hi]
+        generalize x.toBitVec[i] = p
+        generalize y.toBitVec[i] = q
+        generalize z.toBitVec[i] = r
+        cases p <;> cases q <;> cases r <;> rfl
+      have hm : ∀ x y z, maj x y z = specMaj x y z := by
+        intro x y z
+        unfold maj specMaj
+        apply UInt64.eq_of_toBitVec_eq
+        apply BitVec.eq_of_getLsbD_eq
+        intro i hi
+        simp [hi]
+        generalize x.toBitVec[i] = p
+        generalize y.toBitVec[i] = q
+        generalize z.toBitVec[i] = r
+        cases p <;> cases q <;> cases r <;> rfl
+      have s0 : ∀ x, bigSigma0 x = specBigSigma0 x := fun _ => rfl
+      have s1 : ∀ x, bigSigma1 x = specBigSigma1 x := fun _ => rfl
       have e1 : (round a b c d e f g h kw).1 = d + specT1 e f g h kw := by
         unfold round specT1
         simp only [hc, s1]
@@ -389,71 +411,33 @@ export fun sha512_final(ctx: &Array<U8, 200>, out: &mut Array<U8, 64>) {
 }
 
 // ---- laws: each optimized piece equals its definition in the standard, for all inputs ----
-// Proven laws are checked by Lean's kernel against the model `clever lean` emits for this
-// file (`clever prove`, tests/crypto/sha2_proofs.py); PROOF_STATUS.md lists every law.
+// `proof by bv` laws are checked by the Clever kernel (SPEC-v3 §9: bit-blasting and an LRAT
+// certificate the kernel checks); `proof by lean:` ones by Lean's kernel against the model
+// `clever lean` emits (`clever prove`, tests/crypto/sha2_proofs.py). PROOF_STATUS.md lists
+// every law.
 // The law for `round` is its `ensures` clause above.
 
 private law ch_spec(x: U64, y: U64, z: U64): ch(x, y, z) == specCh(x, y, z)
-  proof by
-    intro x y z
-    unfold ch specCh
-    simp only [beq_iff_eq]
-    apply UInt64.eq_of_toBitVec_eq
-    apply BitVec.eq_of_getLsbD_eq
-    intro i hi
-    simp [hi]
-    generalize x.toBitVec[i] = p
-    generalize y.toBitVec[i] = q
-    generalize z.toBitVec[i] = r
-    cases p <;> cases q <;> cases r <;> rfl
+  proof by bv
 
 private law maj_spec(x: U64, y: U64, z: U64): maj(x, y, z) == specMaj(x, y, z)
-  proof by
-    intro x y z
-    unfold maj specMaj
-    simp only [beq_iff_eq]
-    apply UInt64.eq_of_toBitVec_eq
-    apply BitVec.eq_of_getLsbD_eq
-    intro i hi
-    simp [hi]
-    generalize x.toBitVec[i] = p
-    generalize y.toBitVec[i] = q
-    generalize z.toBitVec[i] = r
-    cases p <;> cases q <;> cases r <;> rfl
+  proof by bv
 
 private law bigSigma0_spec(x: U64): bigSigma0(x) == specBigSigma0(x)
-  proof by
-    intro x
-    simp only [beq_iff_eq]
-    rfl
+  proof by bv
 
 private law bigSigma1_spec(x: U64): bigSigma1(x) == specBigSigma1(x)
-  proof by
-    intro x
-    simp only [beq_iff_eq]
-    rfl
+  proof by bv
 
 private law smallSigma0_spec(x: U64): smallSigma0(x) == specSmallSigma0(x)
-  proof by
-    intro x
-    simp only [beq_iff_eq]
-    rfl
+  proof by bv
 
 private law smallSigma1_spec(x: U64): smallSigma1(x) == specSmallSigma1(x)
-  proof by
-    intro x
-    simp only [beq_iff_eq]
-    rfl
+  proof by bv
 
 private law schedule_spec(w2: U64, w7: U64, w15: U64, w16: U64): schedule(w2, w7, w15, w16) ==
   specSchedule(w2, w7, w15, w16)
-  proof by
-    intro w2 w7 w15 w16
-    have s0 : ∀ x, smallSigma0 x = specSmallSigma0 x := fun x => eq_of_beq (smallSigma0_spec x)
-    have s1 : ∀ x, smallSigma1 x = specSmallSigma1 x := fun x => eq_of_beq (smallSigma1_spec x)
-    unfold schedule specSchedule
-    simp only [s0, s1, beq_iff_eq]
-    ac_rfl
+  proof by bv
 
 // The whole compression function, one output word at a time (laws compare scalars).
 // Not proven: it is tested on every vector through `sha512_spec` (tests/crypto).

@@ -50,6 +50,10 @@ import Clever.Driver
 import Clever.Proof.Sha256
 import Clever.Proof.Key
 import Clever.Proof.Prove
+import Clever.Kernel.Kernel
+import Clever.Kernel.FromCore
+import Clever.Kernel.LeanRoute
+import Clever.Cli.Kernel
 import Clever.Cli.Core
 import Clever.Cli.Vector
 import Clever.Cli.Safety

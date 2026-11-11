@@ -20,6 +20,7 @@ import Clever.Backend.LeanModel
 import Clever.Backend.WGSL
 import Clever.Backend.Metal
 import Clever.Core.Kernel
+import Clever.Kernel.Script
 
 /-!
 # Clever.Driver — pipeline wiring
@@ -205,6 +206,12 @@ def checkAstWith (ast : Syntax.Program) (index : Bool) (script : Option Script.I
     let (m, _) ← Flow.Lower.lowerProgramWith core false false false []
     for f in core.funcs do
       if f.isKernel then Backend.Metal.checkKernelFun m f
+  -- SPEC-v3 §9.3: a `proof by` text is a Clever proof unless it starts with `lean:`
+  for l in core.laws do
+    if let .error e := Kernel.route l.proof then throw (l.proofPos.errorAt e)
+  for f in core.funcs do
+    for e in f.ensures do
+      if let .error m := Kernel.route e.proof then throw (e.proofPos.errorAt m)
   -- comptime functions (SPEC-v3 §7.3) have been checked and run; nothing after this sees them
   pure ({ core with funcs := core.funcs.filter (!·.comptime) }, ix)
 

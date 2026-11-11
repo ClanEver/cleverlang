@@ -1,0 +1,7 @@
+FAILED         canon_lt_pm1  false: the SAT solver found inputs for which the claim is false or traps
+FAILED         add_no_trap  false: the SAT solver found inputs for which the claim is false or traps
+FAILED         div_self  false: the SAT solver found inputs for which the claim is false or traps
+FAILED         shl_back  false: the SAT solver found inputs for which the claim is false or traps
+FAILED         contract  false: the SAT solver found inputs for which the claim is false or traps
+FAILED         wrap_monotone  false: the SAT solver found inputs for which the claim is false or traps
+proven (clever kernel)  canon_lt [hash; bv]

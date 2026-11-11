@@ -14,7 +14,7 @@ private fun add(a: U64, b: U64): U64
   requires a < P
   requires b < P
   ensures result < P
-    proof by
+    proof by lean:
       intro a b r h
       have hP : P.toNat = 18446744069414584321 := rfl
       have ha := a.toNat_lt
@@ -38,7 +38,7 @@ private fun sub(a: U64, b: U64): U64
   requires a < P
   requires b < P
   ensures result < P
-    proof by
+    proof by lean:
       intro a b r h
       have hP : P.toNat = 18446744069414584321 := rfl
       have ha := a.toNat_lt
@@ -60,7 +60,7 @@ private fun sub(a: U64, b: U64): U64
 // x mod p for any x < 2^64 (one conditional subtraction, since 2p > 2^64)
 private fun canon(x: U64): U64
   ensures result < P
-    proof by
+    proof by lean:
       intro x
       have hP : P.toNat = 18446744069414584321 := rfl
       have hx := x.toNat_lt

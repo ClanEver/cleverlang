@@ -2,9 +2,11 @@
 """Proof check for the laws in lib/crypto/sha256.clv, sha512.clv and mlkem768.clv.
 
 For each file:
-  1. `clever prove` (Lean's kernel on the model `clever lean` emits, then the axiom audit of
-     tools/proof_audit.lean) must report exactly the statuses in EXPECTED below: `proven`
-     means kernel-checked with no axiom beyond propext, Classical.choice and Quot.sound;
+  1. `clever prove` must report exactly the statuses in EXPECTED below: `proven (clever
+     kernel)` for `proof by bv` (Clever's kernel checks an LRAT certificate, SPEC-v3 §9);
+     `proven` for `proof by lean:` (Lean's kernel on the model `clever lean` emits, then the
+     axiom audit of tools/proof_audit.lean: no axiom beyond propext, Classical.choice and
+     Quot.sound);
      `unproven` laws have no proof text and are listed in PROOF_STATUS.md as tested only.
   2. Mutants: one-token bugs planted in the optimized code must each make a law fail, so
      the laws do constrain the code (skip with --no-mutants).
@@ -23,13 +25,17 @@ ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)
 OUT = os.path.join(ROOT, "out", "crypto-proofs")
 CLEVER = os.path.join(ROOT, ".lake", "build", "bin", "clever")
 
+KERNEL = "proven (clever kernel)"  # `proof by bv`, checked by Clever's kernel (SPEC-v3 §9)
 PIECES = ["ch_spec", "maj_spec", "bigSigma0_spec", "bigSigma1_spec", "smallSigma0_spec",
-          "smallSigma1_spec", "schedule_spec", "round.ensures.0"]
+          "smallSigma1_spec", "schedule_spec"]
 EXPECTED = {
-    "sha256": {**{n: "proven" for n in PIECES}, "compress_spec": "unproven", "compressHw_spec": "unproven"},
-    "sha512": {**{n: "proven" for n in PIECES}, "compress_spec": "unproven", "compressHw_spec": "unproven"},
-    "mlkem768": {n: "proven" for n in ["fqCsub_spec", "fqBarrett_spec", "fqShoup_spec", "fqMontRed_spec",
-                                       "compress10_spec", "compress4_spec", "compress1_spec"]},
+    "sha256": {**{n: KERNEL for n in PIECES}, "round.ensures.0": "proven",
+               "compress_spec": "unproven", "compressHw_spec": "unproven"},
+    "sha512": {**{n: KERNEL for n in PIECES}, "round.ensures.0": "proven",
+               "compress_spec": "unproven", "compressHw_spec": "unproven"},
+    "mlkem768": {**{n: KERNEL for n in ["fqCsub_spec", "fqBarrett_spec", "compress10_spec",
+                                        "compress4_spec", "compress1_spec"]},
+                 "fqShoup_spec": "proven", "fqMontRed_spec": "proven"},
 }
 # (text in the source, replacement): each must occur exactly once and break a proof
 MUTANTS = {
@@ -83,10 +89,11 @@ def mutant(name, k, old, new):
     os.makedirs(d, exist_ok=True)
     path = os.path.join(d, name + ".clv")
     open(path, "w").write(text.replace(old, new))
-    # the files it imports, unchanged, next to it (import paths are relative)
-    for line in text.splitlines():
-        if line.startswith('import "'):
-            dep = line.split('"')[1]
+    # the package manifest (SPEC-v3 §8.1: a `package crypto` file needs its clever.toml)
+    open(os.path.join(d, "clever.toml"), "w").write(open(os.path.join(ROOT, "lib", "crypto", "clever.toml")).read())
+    # the rest of the package, unchanged, next to it (`import crypto.keccak`, ...)
+    for dep in os.listdir(os.path.join(ROOT, "lib", "crypto")):
+        if dep.endswith(".clv") and dep != name + ".clv":
             open(os.path.join(d, dep), "w").write(open(os.path.join(ROOT, "lib", "crypto", dep)).read())
     got = prove(path, f"{name}-mutant{k}")
     if isinstance(got, str):
@@ -111,7 +118,9 @@ def main(argv):
             print(f"  want {EXPECTED[name]}\n  got  {got}")
         else:
             n = sum(1 for s in got.values() if s == "proven")
-            print(f"{name}: ok  {n} laws proven (kernel only), {len(got) - n} unproven as listed")
+            k = sum(1 for s in got.values() if s == KERNEL)
+            print(f"{name}: ok  {n} laws proven by Lean (kernel axioms only), {k} by the Clever kernel, "
+                  f"{len(got) - n - k} unproven as listed")
         if "--no-mutants" in argv:
             continue
         with cf.ThreadPoolExecutor(4) as pool:

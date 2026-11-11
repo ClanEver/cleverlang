@@ -57,17 +57,17 @@
       "items": [
         {"function": "addSub$impl", "by": "requires a < P"},
         {"function": "addSub$impl", "by": "requires b < P"},
-        {"function": "addSub$impl", "by": "ensures add.ensures.0 [sha256:95241b91426d74406afb43ded80ae343cf472446482ee5813660d2f4852760e9]"},
+        {"function": "addSub$impl", "by": "ensures add.ensures.0 [sha256:27b0edf1acce73539664e73b6caf1c4810bdcc20f21ddde4fb2f1bf64493f3cf]"},
         {"function": "addSub$impl", "by": "requires c < P"},
         {"function": "sum4$impl", "by": "requires a < P"},
         {"function": "sum4$impl", "by": "requires b < P"},
         {"function": "sum4$impl", "by": "requires c < P"},
         {"function": "sum4$impl", "by": "requires d < P"},
-        {"function": "sum4$impl", "by": "ensures add.ensures.0 [sha256:95241b91426d74406afb43ded80ae343cf472446482ee5813660d2f4852760e9]"},
-        {"function": "sum4$impl", "by": "ensures add.ensures.0 [sha256:95241b91426d74406afb43ded80ae343cf472446482ee5813660d2f4852760e9]"},
-        {"function": "addAny", "by": "ensures canon.ensures.0 [sha256:c8f24d51f20cfee94bada3f0c84f2523dca78d584ac93f8d07904f9560f3e174]"},
-        {"function": "addAny", "by": "ensures canon.ensures.0 [sha256:c8f24d51f20cfee94bada3f0c84f2523dca78d584ac93f8d07904f9560f3e174]"},
-        {"function": "sumFirst$impl", "by": "ensures canon.ensures.0 [sha256:c8f24d51f20cfee94bada3f0c84f2523dca78d584ac93f8d07904f9560f3e174]"}
+        {"function": "sum4$impl", "by": "ensures add.ensures.0 [sha256:27b0edf1acce73539664e73b6caf1c4810bdcc20f21ddde4fb2f1bf64493f3cf]"},
+        {"function": "sum4$impl", "by": "ensures add.ensures.0 [sha256:27b0edf1acce73539664e73b6caf1c4810bdcc20f21ddde4fb2f1bf64493f3cf]"},
+        {"function": "addAny", "by": "ensures canon.ensures.0 [sha256:19e67f1b7c6b73608266d21ecd8bf3cc3490b17fbaaa65cce33c97e58b030b04]"},
+        {"function": "addAny", "by": "ensures canon.ensures.0 [sha256:19e67f1b7c6b73608266d21ecd8bf3cc3490b17fbaaa65cce33c97e58b030b04]"},
+        {"function": "sumFirst$impl", "by": "ensures canon.ensures.0 [sha256:19e67f1b7c6b73608266d21ecd8bf3cc3490b17fbaaa65cce33c97e58b030b04]"}
       ]
     },
     {
@@ -190,8 +190,8 @@
       "laws": [],
       "remaining": {"precondition": 3},
       "removed": [],
-      "discharged": ["requires a < P", "requires b < P", "ensures add.ensures.0 [sha256:95241b91426d74406afb43ded80ae343cf472446482ee5813660d2f4852760e9]", "requires c < P"],
-      "assumptions": ["requires a < P", "requires b < P", "requires c < P", "ensures add.ensures.0 [sha256:95241b91426d74406afb43ded80ae343cf472446482ee5813660d2f4852760e9]", "ensures sub.ensures.0 [sha256:0c33e0a2da0d0801770b912c5c08006467606bb6535ca6d73d1c8b3c418a0dcd]"],
+      "discharged": ["requires a < P", "requires b < P", "ensures add.ensures.0 [sha256:27b0edf1acce73539664e73b6caf1c4810bdcc20f21ddde4fb2f1bf64493f3cf]", "requires c < P"],
+      "assumptions": ["requires a < P", "requires b < P", "requires c < P", "ensures add.ensures.0 [sha256:27b0edf1acce73539664e73b6caf1c4810bdcc20f21ddde4fb2f1bf64493f3cf]", "ensures sub.ensures.0 [sha256:7b2ab28791128fa7f50c67d79a487b5c93b5f5bdfe98855240b0aef1ca72ada3]"],
       "notUsed": [],
       "scheduled": []
     },
@@ -201,8 +201,8 @@
       "laws": [],
       "remaining": {"precondition": 4},
       "removed": [],
-      "discharged": ["requires a < P", "requires b < P", "requires c < P", "requires d < P", "ensures add.ensures.0 [sha256:95241b91426d74406afb43ded80ae343cf472446482ee5813660d2f4852760e9]", "ensures add.ensures.0 [sha256:95241b91426d74406afb43ded80ae343cf472446482ee5813660d2f4852760e9]"],
-      "assumptions": ["requires a < P", "requires b < P", "requires c < P", "requires d < P", "ensures add.ensures.0 [sha256:95241b91426d74406afb43ded80ae343cf472446482ee5813660d2f4852760e9]"],
+      "discharged": ["requires a < P", "requires b < P", "requires c < P", "requires d < P", "ensures add.ensures.0 [sha256:27b0edf1acce73539664e73b6caf1c4810bdcc20f21ddde4fb2f1bf64493f3cf]", "ensures add.ensures.0 [sha256:27b0edf1acce73539664e73b6caf1c4810bdcc20f21ddde4fb2f1bf64493f3cf]"],
+      "assumptions": ["requires a < P", "requires b < P", "requires c < P", "requires d < P", "ensures add.ensures.0 [sha256:27b0edf1acce73539664e73b6caf1c4810bdcc20f21ddde4fb2f1bf64493f3cf]"],
       "notUsed": [],
       "scheduled": []
     },
@@ -212,8 +212,8 @@
       "laws": [],
       "remaining": {},
       "removed": [],
-      "discharged": ["ensures canon.ensures.0 [sha256:c8f24d51f20cfee94bada3f0c84f2523dca78d584ac93f8d07904f9560f3e174]", "ensures canon.ensures.0 [sha256:c8f24d51f20cfee94bada3f0c84f2523dca78d584ac93f8d07904f9560f3e174]"],
-      "assumptions": ["ensures canon.ensures.0 [sha256:c8f24d51f20cfee94bada3f0c84f2523dca78d584ac93f8d07904f9560f3e174]", "ensures add.ensures.0 [sha256:95241b91426d74406afb43ded80ae343cf472446482ee5813660d2f4852760e9]"],
+      "discharged": ["ensures canon.ensures.0 [sha256:19e67f1b7c6b73608266d21ecd8bf3cc3490b17fbaaa65cce33c97e58b030b04]", "ensures canon.ensures.0 [sha256:19e67f1b7c6b73608266d21ecd8bf3cc3490b17fbaaa65cce33c97e58b030b04]"],
+      "assumptions": ["ensures canon.ensures.0 [sha256:19e67f1b7c6b73608266d21ecd8bf3cc3490b17fbaaa65cce33c97e58b030b04]", "ensures add.ensures.0 [sha256:27b0edf1acce73539664e73b6caf1c4810bdcc20f21ddde4fb2f1bf64493f3cf]"],
       "notUsed": [],
       "scheduled": []
     },
@@ -225,8 +225,8 @@
       "removed": [
         {"reason": "bounds", "by": "loop, requires n <= xs.len"}
       ],
-      "discharged": ["ensures canon.ensures.0 [sha256:c8f24d51f20cfee94bada3f0c84f2523dca78d584ac93f8d07904f9560f3e174]"],
-      "assumptions": ["requires n <= xs.len", "ensures canon.ensures.0 [sha256:c8f24d51f20cfee94bada3f0c84f2523dca78d584ac93f8d07904f9560f3e174]", "ensures add.ensures.0 [sha256:95241b91426d74406afb43ded80ae343cf472446482ee5813660d2f4852760e9]"],
+      "discharged": ["ensures canon.ensures.0 [sha256:19e67f1b7c6b73608266d21ecd8bf3cc3490b17fbaaa65cce33c97e58b030b04]"],
+      "assumptions": ["requires n <= xs.len", "ensures canon.ensures.0 [sha256:19e67f1b7c6b73608266d21ecd8bf3cc3490b17fbaaa65cce33c97e58b030b04]", "ensures add.ensures.0 [sha256:27b0edf1acce73539664e73b6caf1c4810bdcc20f21ddde4fb2f1bf64493f3cf]"],
       "notUsed": [],
       "scheduled": []
     }

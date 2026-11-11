@@ -124,6 +124,9 @@ tests/packages/run.sh
 echo "== trust reports, content hashes, legalization lemmas (SPEC-v3 §6)"
 tests/trust/check.sh
 
+echo "== Clever kernel: metatheory axioms, kernel-proven laws, false laws, certificates, fromCore vs interpreter (SPEC-v3 §9)"
+tests/kernel/run.sh | grep -E '^(ok|FAIL|KERNEL)'
+
 echo "== pinned performance expectations: static trap sites, check counts (SPEC-v2 §7.5)"
 python3 tools/perf_expect.py --kinds static,count
 

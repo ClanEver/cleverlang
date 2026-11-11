@@ -14,4 +14,4 @@ cap class Storage models Ledger {
 }
 
 law l(s: Storage): true
-  proof by simp
+  proof by lean: simp

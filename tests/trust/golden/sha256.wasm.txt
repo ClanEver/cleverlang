@@ -14,21 +14,21 @@ trusted    clang/LLVM               clang/LLVM with the wasm32 target (identity 
 function round  (lib/crypto/sha256.clv:121)
   laws        round.ensures.0  not checked  (result.0 == d +% specT1(e, f, g, h, kw) && result.1 == specT1(e, f, g, h, kw) +% specT2(a, b, c))
   checks      remaining      none
-function pad  (lib/crypto/sha256.clv:246)
+function pad  (lib/crypto/sha256.clv:268)
   checks      remaining      bounds 1, overflow 1
               removed        bounds (range) 1, bounds (linear (2 facts, certificate checked)) 1
-function finish  (lib/crypto/sha256.clv:261)
+function finish  (lib/crypto/sha256.clv:283)
   checks      remaining      bounds 1, overflow 1
               removed        bounds (range) 1, bounds (linear (2 facts, certificate checked)) 1
-function sha256  (lib/crypto/sha256.clv:273)
+function sha256  (lib/crypto/sha256.clv:295)
   checks      remaining      none
               removed        overflow (linear (2 facts, certificate checked)) 1, bounds (linear (2 facts, certificate checked)) 1, bounds (linear (1 facts, certificate checked)) 1
-function sha256_portable  (lib/crypto/sha256.clv:282)
+function sha256_portable  (lib/crypto/sha256.clv:304)
   checks      remaining      bounds 1, overflow 1
               removed        bounds (range) 1, overflow (linear (2 facts, certificate checked)) 1, bounds (linear (2 facts, certificate checked)) 2, bounds (linear (1 facts, certificate checked)) 1
-function sha256_spec  (lib/crypto/sha256.clv:294)
+function sha256_spec  (lib/crypto/sha256.clv:316)
   checks      remaining      bounds 1, overflow 1
               removed        overflow (linear (2 facts, certificate checked)) 1, bounds (linear (2 facts, certificate checked)) 1, bounds (linear (1 facts, certificate checked)) 1
-function sha256_update  (lib/crypto/sha256.clv:320)
+function sha256_update  (lib/crypto/sha256.clv:342)
   checks      remaining      overflow 1, bounds 3
               removed        bounds (range) 3, bounds (branch) 1, bounds (linear (2 facts, certificate checked)) 3, bounds (linear (1 facts, certificate checked)) 3, overflow (linear (3 facts, certificate checked)) 2
