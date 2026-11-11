@@ -231,6 +231,8 @@ structure Input where
   optimize  : Bool := true
   /-- Code size of the linked output, when the command produced one. -/
   size      : Option (String × Nat) := none
+  /-- The host-build options (SPEC-v3 §2.4, §4.6). -/
+  host      : Backend.C.HostOpts := {}
 
 /-- `"axioms": ["a", "b"]` of a manifest line. -/
 def axiomsOfLine (l : String) : List String :=
@@ -353,6 +355,11 @@ def rows (i : Input) (statuses : List (String × String × List String)) : List 
                 items := [.str e.compiler] } rs
   rs := add { sec := "target", label := "route", text := i.route.describe,
               items := [.str i.route.name] } rs
+  let hostFlags := (if i.host.caps then ["--caps=host"] else []) ++
+    (if i.host.trapReturn then ["--trap=return"] else []) ++ (if i.host.heapHost then ["--heap=host"] else [])
+  unless hostFlags.isEmpty do
+    rs := add { sec := "target", label := "host build", text := " ".intercalate hostFlags ++ " (SPEC-v3 §2.4, §4.6)",
+                items := hostFlags.map .str } rs
   if heap then
     rs := add { sec := "target", label := "limits", text := s!"heap {mib m.limits.heap} (SPEC-v3 §2.5)",
                 items := [.obj [("heap", .num m.limits.heap)]] } rs
@@ -471,6 +478,16 @@ def rows (i : Input) (statuses : List (String × String × List String)) : List 
     rs := add { sec := "assumed", label := "host obligations",
                 text := s!"{hosts.length} exports: valid, non-overlapping buffers; discard `&mut` memory (and the wasm instance) after a trap",
                 items := hosts.map fun f => .str f.name } rs
+  if i.host.trapReturn then
+    let exps := core.funcs.filter (·.isExport)
+    rs := add { sec := "assumed", label := "reset after a trap",
+                text := s!"{exps.length} exports return a status; after a nonzero one the host calls clv_reset() before the next call (SPEC-v3 §2.4)",
+                items := exps.map fun f => .str f.name } rs
+  if i.host.caps && !core.caps.isEmpty then
+    let syms := core.funcs.filter fun f => f.isExtern && !f.isPure
+    rs := add { sec := "assumed", label := "host capabilities",
+                text := s!"{syms.length} host symbols implement their members' models: " ++ ", ".intercalate (syms.map (·.name)),
+                items := syms.map fun f => .str f.name } rs
   let axs := (statuses.flatMap (·.2.2)).filter isExternAxiom |>.eraseDups
   unless axs.isEmpty do
     rs := add { sec := "assumed", label := "axioms",
@@ -508,10 +525,12 @@ def rows (i : Input) (statuses : List (String × String × List String)) : List 
       | none => "the linker clang runs (identity left out: --no-env)"
     tr := tr ++ [("clang/LLVM", ccText ++ " (not validated: SPEC-v3 §6.8)"), ("wasm-ld", ldText)]
   | .wasmDirect => pure ()
-  let runtimes := (if heap then ["clever_heap.h"] else []) ++ (if par then ["clever_rt.c"] else [])
+  let runtimes := (if heap then [if i.host.trapReturn || i.host.heapHost then "clever_heap_host.h" else "clever_heap.h"] else []) ++ (if par then ["clever_rt.c"] else [])
   unless runtimes.isEmpty do
     tr := tr ++ [("runtimes", ", ".intercalate runtimes)]
   if heap && i.route == .c then tr := tr ++ [("libc", "calloc and free")]
+  if heap && i.host.heapHost then
+    tr := tr ++ [("host allocator", "ext_allocator_malloc_version_1 / ext_allocator_free_version_1 return usable, disjoint blocks")]
   if i.route != .c then
     tr := tr ++ [("wasm engine", "the host engine runs the module as the wasm specification says")]
   tr := tr ++ [("CPU", "executes the instructions as documented")]

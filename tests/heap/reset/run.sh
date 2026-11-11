@@ -50,4 +50,8 @@ fi
 if "$CLEVER" c "$src" --heap=host -o "$OUT/x.c" > /dev/null 2>&1; then
   echo "heap reset: clever c accepted --heap=host (wasm only)"; exit 1
 fi
+# the trust report lists the host's obligation and the runtime of the build
+"$CLEVER" trust "$src" --trap=return --no-env > "$OUT/trust.txt"
+grep -q "reset after a trap .*clv_reset()" "$OUT/trust.txt" && grep -q "runtimes .*clever_heap_host.h" "$OUT/trust.txt" \
+  || { echo "heap reset: the trust report of a --trap=return build lacks its rows:"; cat "$OUT/trust.txt"; exit 1; }
 echo "heap reset: --trap=return and clv_reset agree on C (plain, ASan+UBSan), wasm and wasm --heap=host"

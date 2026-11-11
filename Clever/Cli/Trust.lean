@@ -78,12 +78,14 @@ structure Opts where
   checkElisions : Bool := false
   /-- The linked output whose code size the report gives (`clever wasm -o`). -/
   output   : Option String := none
+  /-- `--caps=host`, `--trap=return`, `--heap=host` (SPEC-v3 §2.4, §4.6). -/
+  host     : Backend.C.HostOpts := {}
 
 /-- Build the report of `file` for `o`. -/
 def makeReport (file : String) (o : Opts) : IO (Except String String) := do
   let src ← try Driver.loadSource file
     catch e => return .error s!"clever: cannot read {file}: {e}"
-  let core ← match Driver.frontend src with
+  let core ← match Driver.frontend src o.host.caps with
     | .ok c => pure c
     | .error e => return .error (Driver.formatError file e)
   let (proven, manifest) ← match o.manifest with
@@ -110,11 +112,18 @@ def makeReport (file : String) (o : Opts) : IO (Except String String) := do
       catch _ => pure none
     | none => pure none
   let i : Input := { file, core, route := o.route, build := b, manifest, env, size,
-                     optimize := o.optimize }
+                     optimize := o.optimize, host := o.host }
   return .ok (report i o.json)
+
+/-- The host-build options of a command line (SPEC-v3 §2.4, §4.6). -/
+def hostOf (args : List String) : Backend.C.HostOpts :=
+  { caps := args.contains "--caps=host", trapReturn := args.contains "--trap=return",
+    heapHost := args.contains "--heap=host" }
 
 /-- `clever trust F ...`. -/
 def cmdTrust (args : List String) : IO UInt32 := do
+  let host := hostOf args
+  let args := args.filter fun a => !["--caps=host", "--trap=return", "--heap=host"].contains a
   let (t, args) := takeOpt "--target" args
   let (m, args) := takeOpt "--use-proofs" args
   let (off, args) := takeOpt "--opt-off" args
@@ -128,7 +137,7 @@ def cmdTrust (args : List String) : IO UInt32 := do
   let some route := (t.getD "c") |> Route.ofString?
     | IO.eprintln s!"clever trust: unknown target {t.getD ""} (c, wasm, wasm-direct)"; return 2
   let o : Opts := { route, manifest := m, json, noEnv, optimize := !noOpt, checkElisions := ce,
-                    optOff := ((off.getD "").splitOn ",").filter (· != "") }
+                    optOff := ((off.getD "").splitOn ",").filter (· != ""), host }
   match ← makeReport file o with
   | .ok s => IO.print s; return 0
   | .error e => IO.eprintln e; return 1
@@ -164,7 +173,7 @@ def withReport (argv : List String) (k : List String → IO UInt32) : IO UInt32 
                     optimize := !rest.contains "--no-opt",
                     checkElisions := rest.contains "--check-elisions",
                     optOff := ((off.getD "").splitOn ",").filter (· != ""),
-                    output := if route == .c then none else out }
+                    output := if route == .c then none else out, host := hostOf rest }
   match ← makeReport f o with
   | .ok s => IO.FS.writeFile path s; return 0
   | .error e => IO.eprintln e; return 1

@@ -42,4 +42,8 @@ grep -q "cannot be checked in a \`--caps=host\` build" "$OUT/req.log" \
 # the conservation STF of eff_stf.clv builds for a host: its `ensures` is about the model
 "$CLEVER" c tests/cases/eff_stf.clv --caps=host -o "$OUT/stf_host.c"
 "$CC" -std=c11 -O2 -c -Wall -Wextra -Werror "$OUT/stf_host.c" -o "$OUT/stf_host.o"
+# the trust report of a host build names the host symbols it assumes
+"$CLEVER" trust "$src" --caps=host --no-env > "$OUT/trust.txt"
+grep -q "host capabilities .*storage_get, storage_set, storage_remove" "$OUT/trust.txt" \
+  || { echo "caps: the trust report of a --caps=host build lacks its host symbols:"; cat "$OUT/trust.txt"; exit 1; }
 echo "caps: model mode = host mode (C hash map) = host mode (wasm, JS map) on $n sequences"
