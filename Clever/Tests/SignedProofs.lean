@@ -176,7 +176,9 @@ theorem neg_ovf (a : BitVec 16) : BitVec.ssubOverflow 0 a = (a == BitVec.intMin 
 theorem mul_ovf (a b : BitVec 16) :
     (a.signExtend 64 * b.signExtend 64 !=
       ((a.signExtend 64 * b.signExtend 64).setWidth 16).signExtend 64) =
-      BitVec.smulOverflow a b := by bv_decide
+      BitVec.smulOverflow a b := by
+  -- the SAT problem of a 64-bit product can take longer than the default 10 s on a loaded host
+  bv_decide (config := { timeout := 120 })
 
 theorem mul_res (a b : BitVec 16) : (a.signExtend 64 * b.signExtend 64).setWidth 16 = a * b := by
   bv_decide

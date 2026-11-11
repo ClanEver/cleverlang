@@ -20,6 +20,7 @@ trap 'rm -rf "$tmp"' EXIT
 files=()
 while IFS= read -r f; do files+=("$f"); done < <(git ls-files '*.clv' '*.clvs' \
   | grep -vxF -f tests/fmt/unlexable.txt | grep -v '^tests/fmt/cases/.*\.in\.clv$')
+[[ ${#files[@]} -gt 0 ]] || { echo "fmt: no files to check"; exit 1; }
 "$C" fmt --check "${files[@]}"
 
 for in in tests/fmt/cases/*.in.clv; do
