@@ -260,10 +260,12 @@ fun mlkemAdd(r: &mut Array<U16, 256>, a: &Array<U16, 256>) {
 
 // ---- sampling ----
 
-// One SHAKE128 block of SampleNTT (FIPS 203 Algorithm 7): the 12-bit candidates of `buf`
-// below q are appended to p[n..] while it is not full; returns the new count. Public data
-// (the matrix), so the branches are fine.
-inline fun mlkemRejBlock(p: &mut Array<U16, 256>, buf: &Array<U8, 168>, n0: U32): U32 {
+// One SHAKE128 block of SampleNTT (FIPS 203 Algorithm 7): every 12-bit candidate of `buf`
+// is written to t[n] and counted (n advances) when it is below q, so the accepted values
+// are t[0..n), in order. Without a branch on the candidates: the rejections are not
+// predictable (one candidate in five). Called only while n < 256, so n stays below
+// 256 + 112 = 368. Public data (the matrix).
+inline fun mlkemRejBlock(t: &mut Array<U16, 384>, buf: &Array<U8, 168>, n0: U32): U32 {
   var n = n0
   for (i in 0u32 until 56) {
     val b0 = buf[3 * i].toU16()
@@ -271,35 +273,31 @@ inline fun mlkemRejBlock(p: &mut Array<U16, 256>, buf: &Array<U8, 168>, n0: U32)
     val b2 = buf[3 * i + 2].toU16()
     val d1 = b0 | ((b1 & 15) << 8)
     val d2 = (b1 >> 4) | (b2 << 4)
-    if (d1 < MLKEM_Q) {
-      if (n < 256) {
-        p[n] = d1
-        n = n + 1
-      }
-    }
-    if (d2 < MLKEM_Q) {
-      if (n < 256) {
-        p[n] = d2
-        n = n + 1
-      }
-    }
+    t[n] = d1
+    n = n + (d1 < MLKEM_Q).toU32()
+    t[n] = d2
+    n = n + (d2 < MLKEM_Q).toU32()
   }
   n
 }
 
 // SampleNTT (FIPS 203 Algorithm 7): a uniform polynomial from SHAKE128(seed) by
-// rejection, 12 bits at a time. FIPS 203's loop has no bound; here it is 2^32 - 1
-// blocks, which no run reaches (the chance that a block yields no coefficient at all is
-// below 2^-250).
+// rejection, 12 bits at a time: the first 256 accepted candidates. FIPS 203's loop has no
+// bound; here it is 2^32 - 1 blocks, which no run reaches (the chance that a block yields
+// no coefficient at all is below 2^-250).
 fun mlkemSampleNtt(p: &mut Array<U16, 256>, seed: &Array<U8, 34>) {
   var s: Array<U64, 25> = [0; 25]
   var buf: Array<U8, 168> = [0; 168]
+  var t: Array<U16, 384> = [0; 384]
   shake128Start(s, seed)
   var n = 0u32
   for (blk in 0u32 until 0xFFFF_FFFF) {
     shake128Block(s, buf)
-    n = mlkemRejBlock(p, buf, n)
-    if (n == 256) { return }
+    n = mlkemRejBlock(t, buf, n)
+    if (n >= 256) {
+      p.copyFrom(t.sub(0, 256))
+      return
+    }
   }
 }
 
@@ -312,15 +310,21 @@ fun mlkemSampleNtt2(p0: &mut Array<U16, 256>, p1: &mut Array<U16, 256>,
   var s1: Array<U64, 25> = [0; 25]
   var buf0: Array<U8, 168> = [0; 168]
   var buf1: Array<U8, 168> = [0; 168]
+  var t0: Array<U16, 384> = [0; 384]
+  var t1: Array<U16, 384> = [0; 384]
   shake128Start(s0, seed0)
   shake128Start(s1, seed1)
   var n0 = 0u32
   var n1 = 0u32
   for (blk in 0u32 until 0xFFFF_FFFF) {
     shake128Block2(s0, s1, buf0, buf1)
-    if (n0 < 256) { n0 = mlkemRejBlock(p0, buf0, n0) }
-    if (n1 < 256) { n1 = mlkemRejBlock(p1, buf1, n1) }
-    if (n0 == 256 && n1 == 256) { return }
+    if (n0 < 256) { n0 = mlkemRejBlock(t0, buf0, n0) }
+    if (n1 < 256) { n1 = mlkemRejBlock(t1, buf1, n1) }
+    if (n0 >= 256 && n1 >= 256) {
+      p0.copyFrom(t0.sub(0, 256))
+      p1.copyFrom(t1.sub(0, 256))
+      return
+    }
   }
 }
 
