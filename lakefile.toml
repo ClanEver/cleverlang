@@ -27,3 +27,8 @@ root = "Clever.Tests.Optimize"
 [[lean_exe]]
 name = "test-linear"
 root = "Clever.Tests.Linear"
+
+# `clever c` time per phase and per function (Clever/Tools/PhaseProfile.lean); not a default target
+[[lean_exe]]
+name = "phase-profile"
+root = "Clever.Tools.PhaseProfile"
