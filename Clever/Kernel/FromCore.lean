@@ -23,7 +23,7 @@ non-recursive functions with by-value scalar parameters (their `requires` clause
 run time). Statements: `val`/`var`, assignment to a local, expression statements, `for` over
 literal bounds (unrolled, at most `maxUnroll` iterations), and `return` as the last
 statement of a function body. Everything else (arrays, records, slices, enums, heap values,
-`while`, early `return`, recursion, externs) is refused with
+`while`, early `return`, recursion, externs, `suspend` functions) is refused with
 `not in the kernel fragment: <construct>`.
 
 ## How effects are kept
@@ -313,6 +313,8 @@ partial def call (cx : Ctx) (callee : String) (args : List CallArg) : M (Option 
   if cx.depth ≥ maxDepth then refuse "calls nested deeper than 64"
   if !f.recGroup.isEmpty then refuse s!"recursive function {callee}"
   if f.isExtern then refuse s!"extern function {callee}"
+  -- the program fragment (SPEC-v3 §4.2, §10.5): the Lean model leaves it out as well
+  if f.isSuspend then refuse s!"suspend function {callee}"
   if f.hw.isSome && f.body.isNone then refuse s!"hardware intrinsic {callee}"
   let some body := f.body | refuse s!"function {callee} without a body"
   let mut vals : List KT := []

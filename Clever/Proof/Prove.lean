@@ -204,8 +204,14 @@ def kernelStatus : String := "proven (clever kernel)"
 
 /-- Laws and `ensures` clauses whose `proof by` text is a Clever proof (SPEC-v3 §9.3): the
 Lean model states them unproved, so `checkLaws` reported them `unproven`; here Clever's kernel
-checks them. The message records the solver and kernel times. -/
-def kernelEntries (core : Core.Program) (entries : List Entry) : IO (List Entry) := do
+checks them. `CLEVER_KERNEL_TIMES` prints the solver and kernel times.
+
+The certificate the kernel accepted is kept in `cacheDir` under the law's key
+(`<key>.lrat`, with `useCache`); a later run hands it to the kernel, which rechecks it, and
+starts the solver only if the kernel rejects it (SPEC-v3 §9.3 K3: the fast, untrusted side
+is skipped, the kernel's check never is). -/
+def kernelEntries (core : Core.Program) (entries : List Entry) (cacheDir : System.FilePath)
+    (useCache : Bool) : IO (List Entry) := do
   let mut out := []
   for e in entries do
     let proofText := if e.kind == "law" then (core.findLaw? e.name).bind (·.proof)
@@ -225,11 +231,19 @@ def kernelEntries (core : Core.Program) (entries : List Entry) : IO (List Entry)
         match Kernel.FromCore.law core l with
         | .error m => out := out ++ [{ e with status := "failed", axioms := [], message := m }]
         | .ok kl =>
-          let (r, ts, tk) ← Tactic.proveBV kl.claim timeout
+          let certFile := cacheDir / ((e.key.drop 7).toString ++ ".lrat")
+          let cached ← if useCache && (← certFile.pathExists) then
+              (some <$> IO.FS.readFile certFile) else pure none
+          let (r, ts, tk, cert) ← Tactic.proveBV kl.claim timeout cached
           match r with
           | .ok () =>
+            if useCache && cert != cached then
+              if let some c := cert then
+                IO.FS.createDirAll cacheDir
+                IO.FS.writeFile certFile c
             if (← IO.getEnv "CLEVER_KERNEL_TIMES").isSome then
-              IO.eprintln s!"kernel: {e.name}: {kl.claim.sizeUpTo Kernel.FromCore.maxSize} nodes, solver {ts} ms, kernel {tk} ms"
+              let how := if cert.isSome && cert == cached then "certificate from the cache" else s!"solver {ts} ms"
+              IO.eprintln s!"kernel: {e.name}: {kl.claim.sizeUpTo Kernel.FromCore.maxSize} nodes, {how}, kernel {tk} ms"
             out := out ++ [{ e with status := kernelStatus, axioms := [], message := "bv" }]
           | .error m => out := out ++ [{ e with status := "failed", axioms := [], message := m }]
     | .ok _ => out := out ++ [e]
@@ -259,7 +273,7 @@ def cmdProve (file : String) (out cache verifyAgainst : Option String) : IO UInt
   let (ver, entries, ranLean) ← try
       checkLaws core cacheDir verifyAgainst.isSome
     catch e => IO.eprintln s!"clever prove: {e}"; return 1
-  let entries ← kernelEntries core entries
+  let entries ← kernelEntries core entries cacheDir verifyAgainst.isNone
   for e in entries do IO.println (describe e)
   IO.println s!"{entries.length} laws; Lean {ver} {if ranLean then "ran" else "was not started (all keys cached)"}"
   -- `@noabort` obligations (SPEC-v3 §4.3), on the C pipeline with the laws just proven

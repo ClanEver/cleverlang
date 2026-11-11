@@ -70,21 +70,35 @@ def solve (claim : Tm .bool) (timeout : Nat) : IO SolverResult := do
   IO.FS.removeDirAll dir
   return res
 
-/-- Prove `claim` by `bv` and have the kernel check it. Returns the status message and the
-time spent in the solver and in the kernel (ms). -/
-def proveBV (claim : Tm .bool) (timeout : Nat) : IO (Except String Unit × Nat × Nat) := do
+/-- Have the kernel check a certificate; returns the verdict and the kernel time (ms). -/
+def recheck (claim : Tm .bool) (cert : String) : IO (Except String Unit × Nat) := do
+  let t0 ← IO.monoMsNow
+  let res := checkLaw claim (.bv cert)
+  -- force the check before reading the clock
+  let ok := match res with | .ok () => true | .error _ => false
+  let t1 ← IO.monoMsNow
+  return (if ok then res else res.mapError ("the kernel rejected the certificate: " ++ ·), t1 - t0)
+
+/-- Prove `claim` by `bv` and have the kernel check it. Returns the status message, the
+time spent in the solver and in the kernel (ms), and the certificate the kernel accepted.
+
+With `cached := some c` (a certificate an earlier run wrote) the kernel checks `c` first
+and the solver runs only if the kernel rejects it: the cache holds untrusted certificates,
+never verdicts, so a stale or corrupt entry costs a solver run and nothing else. -/
+def proveBV (claim : Tm .bool) (timeout : Nat) (cached : Option String := none) :
+    IO (Except String Unit × Nat × Nat × Option String) := do
+  if let some c := cached then
+    let (r, tk) ← recheck claim c
+    if r.isOk then return (r, 0, tk, some c)
   let t0 ← IO.monoMsNow
   let r ← solve claim timeout
   let t1 ← IO.monoMsNow
   match r with
-  | .timeout => return (.error s!"the SAT solver timed out after {timeout} s (the kernel was not asked)", t1 - t0, 0)
-  | .sat => return (.error "false: the SAT solver found inputs for which the claim is false or traps", t1 - t0, 0)
-  | .error m => return (.error m, t1 - t0, 0)
+  | .timeout => return (.error s!"the SAT solver timed out after {timeout} s (the kernel was not asked)", t1 - t0, 0, none)
+  | .sat => return (.error "false: the SAT solver found inputs for which the claim is false or traps", t1 - t0, 0, none)
+  | .error m => return (.error m, t1 - t0, 0, none)
   | .cert c =>
-    let res := checkLaw claim (.bv c)
-    -- force the check before reading the clock
-    let ok := match res with | .ok () => true | .error _ => false
-    let t2 ← IO.monoMsNow
-    return (if ok then res else res.mapError ("the kernel rejected the certificate: " ++ ·), t1 - t0, t2 - t1)
+    let (res, tk) ← recheck claim c
+    return (res, t1 - t0, tk, if res.isOk then some c else none)
 
 end Clever.Proof.Tactic

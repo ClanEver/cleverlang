@@ -13,6 +13,9 @@ clever kernel diff F [--n N]        evaluate every translated function with the 
 clever kernel eval F fn args...     the kernel's value of `fn` (`trap` when it traps)
 clever kernel cnf F law [-o OUT]    the DIMACS the kernel bit-blasts for `law`'s `bv` proof
 clever kernel check F law CERT      check an LRAT certificate for `law` with the kernel only
+clever kernel bench F...            time the checker on every `proof by bv` law of each F
+                                    (translation, solver, kernel) and the translation of every
+                                    function; one line per law, read by tools/bench_checker.py
 ```
 
 `diff` is the test of `fromCore` that §9.6 asks for: the translation is trusted, so it is
@@ -24,7 +27,7 @@ namespace Clever.Cli.Kernel
 open Clever.Kernel
 
 def usage : List String :=
-  ["clever kernel fragment F | diff F [--n N] | eval F fn args... | cnf F law [-o OUT] | check F law CERT"]
+  ["clever kernel fragment F | diff F [--n N] | eval F fn args... | cnf F law [-o OUT] | check F law CERT | bench F..."]
 
 def load (file : String) : IO (Except String Core.Program) := do
   let src ← Driver.loadSource file
@@ -190,6 +193,65 @@ def cmdCheck (file law cert : String) : IO UInt32 := do
       | .ok () => IO.println s!"accepted: {law}"; return 0
       | .error e => IO.println s!"rejected: {law}: {e}"; return 4
 
+/-- `p cnf V C` → `(V, C)`. -/
+def cnfSize (d : String) : Nat × Nat :=
+  match ((d.splitOn "\n").find? (·.startsWith "p cnf ")).map (·.splitOn " ") with
+  | some [_, _, v, c] => (v.toNat?.getD 0, c.trimAscii.toString.toNat?.getD 0)
+  | _ => (0, 0)
+
+def usSince (t0 : Nat) : IO Nat := do pure (((← IO.monoNanosNow) - t0) / 1000)
+
+/-- `clever kernel bench F...`: for each file, the time to translate every function and law
+(K1), then for each law proved `by bv`: the translation, the CNF the kernel rebuilds, the
+solver (untrusted) and the kernel's check of the solver's certificate. Times in microseconds.
+A law the solver or the kernel does not prove is reported and makes the exit code 4. -/
+def cmdBench (files : List String) : IO UInt32 := do
+  let mut bad := false
+  for file in files do
+    match ← load file with
+    | .error e => IO.eprintln (Driver.formatError file e); return 1
+    | .ok core =>
+      -- translation of every definition (the kernel's K1 input)
+      let t0 ← IO.monoNanosNow
+      let mut defs := 0
+      let mut nodes := 0
+      let fs := candidates core
+      for f in fs do
+        match FromCore.func core f.name with
+        | .ok (_, some k) => defs := defs + 1; nodes := nodes + k.2.sizeUpTo FromCore.maxSize
+        | .ok (_, none) => defs := defs + 1
+        | .error _ => pure ()
+      for l in core.laws do
+        if let .ok kl := FromCore.law core l then
+          defs := defs + 1; nodes := nodes + kl.claim.sizeUpTo FromCore.maxSize
+      let tt ← usSince t0
+      IO.println s!"translate {file} defs {defs} of {fs.length + core.laws.length} nodes {nodes} us {tt}"
+      for l in core.laws do
+        let .ok (.clever (.bv timeout)) := Kernel.route l.proof | continue
+        let t1 ← IO.monoNanosNow
+        let .ok kl := FromCore.law core l
+          | IO.println s!"law {file} {l.name} FAILED not in the kernel fragment"; bad := true
+        let n := kl.claim.sizeUpTo FromCore.maxSize
+        let ttr ← usSince t1
+        let t2 ← IO.monoNanosNow
+        let (v, c) := cnfSize (Proof.Tactic.dimacsOf kl.claim)
+        let tcnf ← usSince t2
+        let t3 ← IO.monoNanosNow
+        let r ← Proof.Tactic.solve kl.claim timeout
+        let tsolve ← usSince t3
+        match r with
+        | .cert cert =>
+          let t4 ← IO.monoNanosNow
+          let ok := (checkLaw kl.claim (.bv cert)).isOk
+          let tk ← usSince t4
+          let verdict := if ok then "proven" else "REJECTED"
+          if !ok then bad := true
+          IO.println s!"law {file} {l.name} {verdict} nodes {n} vars {v} clauses {c} lrat_bytes {cert.utf8ByteSize} translate_us {ttr} cnf_us {tcnf} solve_us {tsolve} kernel_us {tk}"
+        | _ =>
+          bad := true
+          IO.println s!"law {file} {l.name} FAILED solver did not refute nodes {n} vars {v} clauses {c} solve_us {tsolve}"
+  return (if bad then 4 else 0)
+
 def dispatch (argv : List String) : Option (IO UInt32) :=
   match argv with
   | ["kernel", "fragment", f] => some (cmdFragment f)
@@ -199,6 +261,7 @@ def dispatch (argv : List String) : Option (IO UInt32) :=
   | ["kernel", "cnf", f, l] => some (cmdCnf f l none)
   | ["kernel", "cnf", f, l, "-o", o] => some (cmdCnf f l (some o))
   | ["kernel", "check", f, l, c] => some (cmdCheck f l c)
+  | "kernel" :: "bench" :: fs@(_ :: _) => some (cmdBench fs)
   | "kernel" :: _ => some (do IO.eprintln s!"usage: {usage.headD ""}"; return 2)
   | _ => none
 

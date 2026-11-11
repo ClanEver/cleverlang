@@ -10,7 +10,9 @@
 #  4. a certificate is checked, not trusted: the solver's own certificate is accepted by
 #     `clever kernel check`; the same certificate with a step removed, and the certificate of
 #     another law, are rejected;
-#  5. fromCore is tested against the interpreter: `clever kernel diff` on every program of
+#  5. certificates cached by `clever prove` are rechecked by the kernel, and a wrong one makes
+#     the solver run again;
+#  6. fromCore is tested against the interpreter: `clever kernel diff` on every program of
 #     lib/, examples/ and tests/cases/ (every translatable function, 40 inputs each).
 set -euo pipefail
 export PATH="$HOME/.elan/bin:$PATH"
@@ -66,6 +68,27 @@ tail -n 1 "$OUT/add_comm.lrat" >"$OUT/add_comm.last.lrat"
 check add_comm "$OUT/add_comm.last.lrat" rejected
 check add_comm "$OUT/mul_one.lrat" rejected
 check mul_one "$OUT/mul_one.lrat" accepted
+
+echo "== cached certificates are rechecked, not trusted"
+# a first run leaves the certificates of u128.clv's two laws in the cache (<key>.lrat); a
+# second run hands them to the kernel and skips the solver; a cached certificate that does not
+# prove its law (here: the other law's) is rejected by the kernel and the solver runs again
+ktimes() { CLEVER_KERNEL_TIMES=1 "$CLEVER" prove examples/u128.clv -o "$OUT/u128.again.json" --cache "$OUT/ucache" 2>&1; }
+ktimes >/dev/null || true
+kout=$(ktimes || true)
+if [[ $(grep -c 'certificate from the cache' <<<"$kout") -ne 2 || $(grep -c '^proven (clever kernel)' <<<"$kout") -ne 2 ]]; then
+  echo "$kout"; echo "FAIL: cached certificates were not used"; fail=1
+else echo "ok (2 laws rechecked from the cache)"; fi
+certs=("$OUT"/ucache/*.lrat)
+if [[ ${#certs[@]} -ne 2 ]]; then echo "FAIL: expected 2 cached certificates, found ${#certs[@]}"; fail=1
+else
+  cp "${certs[1]}" "${certs[0]}"
+  kout=$(ktimes || true)
+  if [[ $(grep -c 'certificate from the cache' <<<"$kout") -ne 1 || $(grep -c 'kernel: .*solver [0-9]* ms' <<<"$kout") -ne 1 \
+      || $(grep -c '^proven (clever kernel)' <<<"$kout") -ne 2 ]]; then
+    echo "$kout"; echo "FAIL: a wrong cached certificate was not rejected"; fail=1
+  else echo "ok (a wrong cached certificate rejected, the solver ran again)"; fi
+fi
 
 echo "== fromCore against the interpreter (clever kernel diff)"
 dbad=0; dfun=0; dcall=0
