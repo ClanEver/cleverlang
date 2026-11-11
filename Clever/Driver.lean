@@ -661,6 +661,18 @@ def run (src : String) (fn : String) (args : List String) (t : Target := .interp
   | some (_, rt) => pure { r with outcome := r.outcome.map (Core.Value.asHost rt) }
   | none => pure r
 
+/-- One call of `clever run F --calls CALLS` against a program elaborated once (`core`) and
+lowered once (`m`, kept as the lowering's result): the result `run src fn args t ...` gives, in
+`run`'s error order (a call that does not parse reports that before a lowering error). -/
+def runCall (core : Core.Program) (m : Except String Flow.Module) (fn : String)
+    (args : List String) : Except String Flow.Interp.RunResult := do
+  let vals ← parseCall core fn args
+  let m ← m
+  let r ← Flow.Interp.runFunction core m fn vals
+  match (core.findFunc? fn).bind (·.hostSig) with
+  | some (_, rt) => pure { r with outcome := r.outcome.map (Core.Value.asHost rt) }
+  | none => pure r
+
 /-! ## Programs with `main(io: Io)` (SPEC-v3 §4.5) -/
 
 /-- The zero value of a model type (a capability parameter of `main` other than `Io` starts

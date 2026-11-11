@@ -6,6 +6,9 @@ import Clever
 ```
 clever check F                 parse + elaborate + ownership check; prints `ok`
 clever run F fn args...        run `fn` in the reference interpreter (args: see Driver)
+clever run F --calls CALLS     every `fn args...` line of CALLS, the program compiled once; per
+                               call a header `>>> CODE NOUT NERR` then the lines `clever run F fn
+                               args...` prints on stdout and stderr (CODE: its exit code)
 clever run F fn args... --target c|wasm|js [--no-opt]
                                interpret the Flow that target's backend prints instead
                                (`js`: the module legalized for `w32`, SPEC-v3 §11.1)
@@ -47,6 +50,7 @@ def usage : String :=
 "usage:
   clever check F
   clever run F fn args... [--target c|wasm|js [--no-opt]]
+  clever run F --calls CALLS [--target c|wasm|js [--no-opt]]
   clever c F [-o out.c] [--no-opt] [--opt-off P1,P2,...] [--count-checks]
   clever wasm F -o out.wasm [--no-opt] [--opt-off P1,P2,...] [--direct | --via-c]
   clever wasm-c F [-o out.c] [--no-opt]
@@ -236,6 +240,59 @@ def cmdRun (file fnName : String) (args : List String) (target : Option String)
       return (if r.outcome matches .ok _ then 0 else 3)
     | .error e => reportError file e
 
+/-- `clever run F --calls CALLS [--target T]`: every call of CALLS (one `fn args...` per
+line; blank lines skipped) against the program elaborated and lowered once (`Driver.runCall`).
+For each call it prints a header `>>> CODE NOUT NERR MS` and then NOUT lines of standard output
+and NERR lines of standard error: exactly what `clever run F fn args...` prints on each stream,
+with CODE its exit code (0 returned, 3 trapped, 1 compile or argument error) and MS the call's
+time in milliseconds (so a test runner can keep a per-call time limit). Exits 0 when every call
+was answered (traps included). -/
+def cmdRunCalls (file callsFile : String) (target : Option String) (optimize : Bool)
+    (manifest : Option String := none) (opts : Flow.Optimize.Options := {}) : IO UInt32 :=
+  withSource file fun src => do
+    let some text ← readSource callsFile | return 2
+    let calls := (text.splitOn "\n").filterMap fun line =>
+      match (line.split Char.isWhitespace).toList.map (·.toString) |>.filter (· != "") with
+      | [] => none
+      | fn :: args => some (fn, args)
+    let t ← match target with
+      | none => pure Flow.Target.interp
+      | some s => match Flow.Target.ofString? (if s == "js" then "w32" else s) with
+        | some t => pure t
+        | none => IO.eprintln s!"clever run: unknown target {s}"; return 2
+    let proven ← match ← provenOf file src manifest with
+      | .ok p => pure p
+      | .error e => IO.eprintln e; return 1
+    let lines (s : String) : List String := if s.isEmpty then [] else s.splitOn "\n"
+    let stdout ← IO.getStdout
+    let emit (code : Nat) (out err : List String) (ms : Nat) : IO Unit := do
+      stdout.putStrLn s!">>> {code} {out.length} {err.length} {ms}"
+      for l in out ++ err do stdout.putStrLn l
+      stdout.flush
+    let t0 ← IO.monoMsNow
+    let prepared := do
+      let core ← Driver.frontend src
+      pure (core, Driver.toFlow core t optimize proven opts)
+    match prepared with
+    | .error e =>
+      -- the program itself does not compile: every call reports it, as `run` would
+      let ms := (← IO.monoMsNow) - t0
+      for _ in calls do emit 1 [] (lines (Driver.formatError file e)) ms
+    | .ok (core, m) =>
+      -- the lowering is shared: its time is charged to the first call, as in `run`
+      let mut start := t0
+      for (fn, args) in calls do
+        let r := Driver.runCall core m fn args
+        match r with
+        | .ok r =>
+          let now ← IO.monoMsNow
+          emit (if r.outcome matches .ok _ then 0 else 3) (lines r.render) [] (now - start)
+        | .error e =>
+          let now ← IO.monoMsNow
+          emit 1 [] (lines (Driver.formatError file e)) (now - start)
+        start ← IO.monoMsNow
+    return 0
+
 /-- `clever wasm --direct`: the reference wasm binary emitter (`Driver.compileWasm`). -/
 def cmdWasmDirect (file : String) (out : Option String) (optimize : Bool)
     (manifest : Option String := none) (opts : Flow.Optimize.Options := {}) : IO UInt32 :=
@@ -373,6 +430,10 @@ def mainCompiler (argv : List String) : IO UInt32 := do
       pure (match Driver.hasIoMain src with | .ok b => !b | .error _ => false)) <|> pure false
     if plain then cmdRun file "main" [] target optimize useProofs opts
     else cmdRunMain file o.clock o.seed
+  | ["run", file] =>
+    match calls with
+    | some cf => cmdRunCalls file cf target optimize useProofs opts
+    | none => do IO.eprintln usage; return 2
   | "run" :: file :: fnName :: args => cmdRun file fnName args target optimize useProofs opts
   | ["c", file] =>
     if o.exe then cmdExe file out optimize useProofs opts host o.links
