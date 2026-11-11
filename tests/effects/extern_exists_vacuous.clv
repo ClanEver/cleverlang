@@ -11,7 +11,7 @@ pure extern fun bump(x: U64): U64
 
 export fun viaHost(x: U64): U64
   ensures result != x
-    proof by
+    proof by lean:
       intro x r h
       have h0 := «extern».bump.ensures_0 x r h
       simp at h0

@@ -29,7 +29,7 @@ fun move(s: &mut Storage, x: U64): Bool {
 
 // the post-state of the storage, its model `Ledger` given for the capability
 law moveNeverRaises(l: Ledger, x: U64): move(l, x).after.s.bal[0] <= l.bal[0]
-  proof by
+  proof by lean:
     intro l x
     rcases l with ⟨⟨⟨bs⟩, hl⟩⟩
     match bs, hl with
@@ -44,7 +44,7 @@ law moveNeverRaises(l: Ledger, x: U64): move(l, x).after.s.bal[0] <= l.bal[0]
 // the result: a refused move changes nothing
 law refusedChangesNothing(l: Ledger, x: U64):
   move(l, x).result || move(l, x).after.s.bal[0] == l.bal[0]
-  proof by
+  proof by lean:
     intro l x
     rcases l with ⟨⟨⟨bs⟩, hl⟩⟩
     match bs, hl with

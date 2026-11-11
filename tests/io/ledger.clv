@@ -32,7 +32,7 @@ fun total(l: &Ledger): U128 =
 // move `amount` from one account to another; false (and no change) when it cannot
 fun transfer(s: &mut Storage, from: U64, to: U64, amount: U64): Bool
   ensures total(s) == total(old(s))
-    proof by
+    proof by lean:
       intro s f t a r h
       rcases s with ⟨⟨⟨l⟩, hl⟩⟩
       match l, hl with
