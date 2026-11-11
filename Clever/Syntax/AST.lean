@@ -373,6 +373,9 @@ structure FunDecl where
   /-- `ensures P exists by <tactics>` on a `pure extern` (SPEC-v3 §4.7): the proof that a
   result satisfying every `ensures` clause exists whenever the `requires` hold. -/
   existsProof : Option (Pos × String) := none
+  /-- `@symbol("sym")` on a capability member (SPEC-v3 §4.4, §4.6): the host symbol a
+  `--caps=host` build calls (default `C_m` for member `m` of `cap class C`). -/
+  hostSymbol : Option String := none
   /-- A member of `cap class C` (SPEC-v3 §4.4): `some C`. Its first parameter is the
   receiver `this`. -/
   capOf    : Option String := none

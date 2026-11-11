@@ -118,6 +118,12 @@ tests/checks/run.sh
 echo "== effect inference: \`clever check --effects\` (SPEC-v3 §4.3)"
 tests/effects/check.sh
 
+echo "== capabilities in host mode: --caps=host against a C and a JS storage (SPEC-v3 §4.6)"
+tests/caps/run.sh
+
+echo "== hosts that keep serving: --trap=return, clv_reset, wasm --heap=host (SPEC-v3 §2.4)"
+tests/heap/reset/run.sh
+
 echo "== concurrency: deterministic simulation, seeds replayed natively, parallel let under TSan (SPEC-v3 §10)"
 tests/sim/run.sh
 

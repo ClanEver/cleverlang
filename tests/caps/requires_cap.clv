@@ -1,0 +1,13 @@
+// SPEC-v3 §4.6: a `requires` that reads a capability is checked against the model in model
+// mode, but cannot be checked against the host's resource: `clever c --caps=host` refuses it
+// (tests/caps/run.sh)
+data Count(val n: U64)
+fun Count.get(&this): U64 = this.n
+
+cap class Counter models Count {
+  extern fun get(&this): U64
+}
+
+export fun half(c: &Counter): U64
+  requires c.get() % 2 == 0
+  = c.get() / 2

@@ -2097,7 +2097,7 @@ partial def elabFunc (d : Syntax.FunDecl) : ElabM Unit := do
                      isPartial := d.isPartial, isKernel := d.isKernel, isSuspend := d.isSuspend,
                      noabort := d.noabort, noabortStrict := d.noabortStrict,
                      isPure := d.isPure, models := d.models.map (·.2), comptime := d.isComptime,
-                     existsProof := d.existsProof.map (·.2),
+                     existsProof := d.existsProof.map (·.2), hostSymbol := d.hostSymbol,
                      eff := { «partial» := d.isPartial },
                      bounds := tbs,
                      retLabels := (retAnnL.map (·.2)).getD .pub }

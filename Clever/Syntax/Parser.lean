@@ -1611,6 +1611,15 @@ partial def parseDecl : P Decl := do
       let n ← peek
       if n.tok == .rbrace then bump_; break
       if n.tok == .eof then failAt n.pos s!"expected `{"}"}` to close `cap class {name}`"
+      -- `@symbol("sym")`: the member's host symbol (SPEC-v3 §4.6)
+      let mut sym : Option String := none
+      let mut n := n
+      if let .attr "symbol" arg := n.tok then
+        let some a := arg | failAt n.pos "`@symbol` needs the host symbol: `@symbol(\"name\")`"
+        sym := some a
+        bump_
+        skipNls
+        n ← peek
       unless n.tok == .kw .extern do
         failAt n.pos s!"a member of `cap class {name}` is `extern fun m(&this, ...)` (attenuations are not implemented yet)"
       bump_
@@ -1619,7 +1628,7 @@ partial def parseDecl : P Decl := do
         | some q => q.name == "this"
         | none => false
       unless ok do failAt f.pos s!"member `{f.name}` of `cap class {name}` needs the receiver `this`, `&this` or `&mut this` first"
-      ms := ms.push { f with capOf := some name }
+      ms := ms.push { f with capOf := some name, hostSymbol := sym }
     return .data { pos := t.pos, name, fields := [], capModel := some (mp, model), capMembers := ms.toList }
   | .ident "value" =>
     -- `value class C(val v: T)` (SPEC-v3 §1.1); `value` is contextual here
@@ -1687,6 +1696,8 @@ partial def parseDecl : P Decl := do
       bump_
       return .func { (← parseFun t.pos false false) with isSuspend := true }
     expected "a declaration (`suspend` must be followed by `fun`)"
+  | .attr "symbol" _ =>
+    failAt t.pos "`@symbol(\"sym\")` names the host symbol of a capability member; it is only allowed on an `extern fun` inside a `cap class` (SPEC-v3 §4.6)"
   | .attr n _ => failAt t.pos s!"unknown attribute `@{n}`"
   | .ident "inline" =>
     -- `inline fun` (v1 §4.7); `inline` is otherwise an ordinary identifier

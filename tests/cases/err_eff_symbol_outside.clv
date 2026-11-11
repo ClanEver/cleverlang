@@ -1,0 +1,6 @@
+// SPEC-v3 §4.6: `@symbol("sym")` names the host symbol of a capability member, so it is
+// only allowed on a member inside a `cap class`
+@symbol("f_host")
+pure extern fun f(x: U64): U64 models id
+
+fun id(x: U64): U64 = x

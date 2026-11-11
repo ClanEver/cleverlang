@@ -1,5 +1,6 @@
 import Clever.Syntax.AST
 import Clever.Core.Core
+import Clever.Core.Walk
 
 /-!
 # Clever.Core.Caps — capabilities and their models (SPEC-v3 §4.4, §4.6)
@@ -53,6 +54,7 @@ def desugar (p : Syntax.Program) : Except String Syntax.Program := do
 
 section Subst
 variable (ty : Ty → Ty) (callee : String → String) (rec : String → String)
+  (args : List CallArg → List CallArg := id)
 
 partial def substTy : Ty → Ty
   | .array e n => .array (substTy e) n
@@ -72,7 +74,7 @@ partial def substE : Expr → Expr
   | .binary t p op l r => .binary (substTy ty t) p op (substE l) (substE r)
   | .cast t k a => .cast (substTy ty t) k (substE a)
   | .intrinsic t op as => .intrinsic (substTy ty t) op (as.map substE)
-  | .call t p c as => .call (substTy ty t) p (callee c) (as.map substA)
+  | .call t p c as => .call (substTy ty t) p (callee c) ((args as).map substA)
   | .field t r rn n i => .field (substTy ty t) (substE r) (rec rn) n i
   | .index t p a i c => .index (substTy ty t) p (substE a) (substE i) c
   | .record t n fs => .record (substTy ty t) (rec n) (fs.map substE)
@@ -124,9 +126,9 @@ def substFunc (f : Func) : Func :=
   { f with
     params := f.params.map fun q => { q with ty := substTy ty q.ty }
     ret := substTy ty f.ret
-    body := f.body.map (substE ty callee rec)
-    requires := f.requires.map fun r => { r with clause := substE ty callee rec r.clause }
-    ensures := f.ensures.map fun e => { e with claim := substE ty callee rec e.claim } }
+    body := f.body.map (substE ty callee rec args)
+    requires := f.requires.map fun r => { r with clause := substE ty callee rec args r.clause }
+    ensures := f.ensures.map fun e => { e with claim := substE ty callee rec args e.claim } }
 
 end Subst
 
@@ -227,12 +229,70 @@ def externModels (p : Program) : Except String Program := do
       throw (f.pos.errorAt s!"pure extern fun {f.name}: model signature mismatch: `{g}` must take {", ".intercalate (want.map fun (md, t) => md.toString ++ toString t)} and return {f.ret}")
   let callee : String → String := fun n => ((ms.find? (·.1.name == n)).map (·.2)).getD n
   pure { p with
-    funcs := p.funcs.map (substFunc id callee id)
-    laws := p.laws.map fun l => { l with claim := substE id callee id l.claim } }
+    funcs := p.funcs.map (substFunc id callee id id)
+    laws := p.laws.map fun l => { l with claim := substE id callee id id l.claim } }
+
+/-! ## Host mode (`--caps=host`, SPEC-v3 §4.6, §4.9)
+
+A capability is the host's: it has no value in the program. Every parameter of a capability
+type disappears (an export's capability parameters take no argument on the ABI: the host is
+the authority for the module it loads), so does every argument of one, and a member call is
+a call of the member's host symbol (`@symbol("sym")`, default `C_m`) without the receiver.
+Affinity guarantees that capabilities occur nowhere else. Contracts are about the model: an
+`ensures` that mentions a capability is dropped (it was proven of the model, §4.7), a
+`requires` that reads one cannot be checked against the host and is an error, and laws are
+left out (a host build is code only; they are proven in model mode). -/
+
+/-- The host symbol of member `C$m`. -/
+def hostSymbol (c : String) (f : Func) : String :=
+  f.hostSymbol.getD (c ++ "_" ++ (f.name.drop (c.length + 1)).toString)
+
+/-- Does contract clause `e` of `f` read a capability? Contracts see a capability
+parameter as its model (§4.6), so this asks whether `e` names such a parameter. -/
+def mentionsCap (caps : List (String × String)) (f : Func) (e : Expr) : Bool :=
+  let names := (f.params.filter fun q => (capIn caps q.ty).isSome).map (·.name)
+  let named : Place → Bool := fun p => names.contains (placeRoot p)
+  !names.isEmpty && foldExpr (fun acc x => acc || match x with
+    | .var _ n _ => names.contains n
+    | .ofPlace _ p => named p
+    | .call _ _ _ as => as.any fun
+      | .ref p | .refMut p => named p
+      | _ => false
+    | _ => false) false e
+
+/-- Check the members, then erase the capabilities (see above). -/
+def runHost (p : Program) : Except String Program := do
+  let caps := p.caps
+  let isMember (f : Func) : Option (String × String) :=
+    caps.find? fun (c, _) => f.isExtern && f.name.startsWith (c ++ "$")
+  let syms := p.funcs.filterMap fun f => (isMember f).map fun (c, _) => (f.name, hostSymbol c f)
+  for (n, sym) in syms do
+    if p.funcs.any (·.name == sym) || (syms.filter (·.2 == sym)).length > 1 then
+      let some f := p.findFunc? n | continue
+      throw (f.pos.errorAt s!"host symbol `{sym}` of `{n}` is also the name of another function or member")
+  let callee : String → String := fun n => (syms.lookup n).getD n
+  let keep : CallArg → Bool := fun
+    | .ref q | .refMut q => (capIn caps q.ty).isNone
+    | .val e | .refTemp e => (capIn caps e.ty).isNone
+  let args : List CallArg → List CallArg := (·.filter keep)
+  let mut funcs : List Func := []
+  for f in p.funcs do
+    for r in f.requires do
+      if mentionsCap caps f r.clause then
+        throw (r.pos.errorAt s!"function `{f.name}`: a `requires` that reads a capability cannot be checked in a `--caps=host` build (the capability is the host's)")
+    let f' := substFunc id callee id args { f with ensures := f.ensures.filter (!mentionsCap caps f ·.claim) }
+    let ensures := f'.ensures
+    let params := f'.params.filter fun q => (capIn caps q.ty).isNone
+    match isMember f with
+    | some _ => funcs := funcs ++ [{ f' with name := callee f.name, params, ensures, isPure := false }]
+    | none => funcs := funcs ++ [{ f' with params, ensures }]
+  pure { p with
+    datas := p.datas.filter fun d => (caps.lookup d.name).isNone
+    funcs, laws := [] }
 
 /-- Check the members' model functions and affinity, then substitute the models
 (model mode). `p.caps` lists `(capability, model)`. -/
-def run (p : Program) : Except String Program := do
+def run (p : Program) (host : Bool := false) : Except String Program := do
   for f in p.funcs do
     if f.existsProof.isSome && !f.isPure then
       throw (f.pos.errorAt s!"extern fun {f.name}: `exists by` is only allowed on a `pure extern fun` (SPEC-v3 §4.7)")
@@ -260,6 +320,7 @@ def run (p : Program) : Except String Program := do
   -- affinity, in every body (contracts are specifications and see the model, §4.6)
   for f in p.funcs do
     if let some b := f.body then affineE caps f.name b
+  if host then return ← runHost p
   -- model mode: `C` is `M`, members are their model functions
   let callee : String → String := fun n =>
     match caps.find? fun (c, _) => n.startsWith (c ++ "$") with
@@ -269,9 +330,9 @@ def run (p : Program) : Except String Program := do
   let funcs := p.funcs.filter (isMember · |>.isNone)
   pure { p with
     datas := p.datas.filter fun d => (caps.lookup d.name).isNone
-    funcs := funcs.map (substFunc toModel callee rec_)
+    funcs := funcs.map (substFunc toModel callee rec_ id)
     laws := p.laws.map fun l => { l with
       params := l.params.map fun q => { q with ty := substTy toModel q.ty }
-      claim := substE toModel callee rec_ l.claim } }
+      claim := substE toModel callee rec_ id l.claim } }
 
 end Clever.Core.Caps

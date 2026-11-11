@@ -178,6 +178,27 @@ def validSymbol (s : String) : Bool :=
 
 /-! ## Printer state -/
 
+/-- Options of a build for a long-running host (SPEC-v3 §2.4, §4.6): `--caps=host` (the
+capabilities are the host's: Core erases them, `Core.Caps.runHost`; the printer only names
+it), `--trap=return` (a trap returns a status from the export instead of ending the process)
+and `--heap=host` (wasm32: heap blocks come from the Substrate allocator imports). -/
+structure HostOpts where
+  caps       : Bool := false
+  trapReturn : Bool := false
+  heapHost   : Bool := false
+  deriving Inhabited
+
+/-- The status an export returns after a trap with `--trap=return` (SPEC-v3 §2.4): the
+trap's code, stable across releases (`0` is success); `255` is "trapped, reset required"
+(an export called while the module still holds an earlier trap). -/
+def _root_.Clever.Flow.TrapReason.status : TrapReason → Nat
+  | .overflow => 1 | .divByZero => 2 | .outOfBounds => 3 | .badShift => 4
+  | .unreachable => 5 | .contract => 6 | .overlap => 7 | .measure => 8
+  | .recMeasure => 9 | .unwrap => 10 | .outOfMemory => 11 | .deadlock => 12
+
+/-- The status of an export called while the module is in the trapped state. -/
+def statusResetRequired : Nat := 255
+
 /-- Per-function context. -/
 structure FCtx where
   fname   : String
@@ -191,6 +212,10 @@ structure FCtx where
   wasm    : Bool := false
   /-- `&` parameters, declared `const`: uses cast the qualifier away (they are only read). -/
   readOnly : List LocalId := []
+  /-- `--trap=return`: a trap sets the trap flag and returns; so does every call of a function
+  in `mayTrap` after the callee returned with the flag set. -/
+  trapRet : Bool := false
+  mayTrap : Std.HashMap String Unit := {}
 
 /-- Module-level context. -/
 structure MCtx where
@@ -205,6 +230,9 @@ structure MCtx where
   /-- The counting build (`clever c --count-checks`, SPEC-v2 §7.3): a counter increment
   before every guard and at every function entry. Function name ↦ entry-counter index. -/
   count   : Option (Std.HashMap String Nat) := none
+  /-- `--trap=return` (see `FCtx.trapRet`). -/
+  trapRet : Bool := false
+  mayTrap : Std.HashMap String Unit := {}
 
 structure PState where
   out       : Array String := #[]
@@ -374,6 +402,14 @@ def retTyName (rs : List VTy) : String :=
   | [] => "void"
   | [t] => vTy t
   | ts => "struct clv_ret_" ++ "_".intercalate (ts.map tyTag)
+
+/-- `return` with a zero value of the results (`--trap=return`: the value is never read). -/
+def zeroReturn (rs : List VTy) : String :=
+  match rs with
+  | [] => "return;"
+  | [.vec ..] => s!"return ({retTyName rs})\{0};"
+  | [_] => "return 0;"
+  | _ => s!"return ({retTyName rs})\{0};"
 
 def nextPow2 (n : Nat) : Nat := Id.run do
   let mut p := 1
@@ -554,6 +590,7 @@ partial def inst (mc : MCtx) (fc : FCtx) (ind : String) (encl : List String) : I
     -- wasm has no threads in v1: the thunk runs the whole range
     if fc.wasm then emit s!"{ind}{cname}({cx}, UINT64_C(0), {n});"
     else emit s!"{ind}clv_par_for({n}, {cx}, clv_par_{cname});"
+    if fc.trapRet && fc.mayTrap.contains callee then emit s!"{ind}if (CLV_TRAPPED) {zeroReturn fc.results}"
   | .copyBytes dst src n => do
     let d ← addrExpr fc dst
     let s ← addrExpr fc src
@@ -564,6 +601,7 @@ partial def inst (mc : MCtx) (fc : FCtx) (ind : String) (encl : List String) : I
   | .halloc dst size al => do
     let d ← expectDst fc dst .ptr "halloc"
     emit s!"{ind}{d} = clv_halloc((uint64_t){← plain fc size}, {al}u);"
+    if fc.trapRet then emit s!"{ind}if (CLV_TRAPPED) {zeroReturn fc.results}"
   | .hfree p => do
     emit s!"{ind}clv_hfree({← plain fc p});"
   | .call kind dsts callee args => do
@@ -586,7 +624,11 @@ partial def inst (mc : MCtx) (fc : FCtx) (ind : String) (encl : List String) : I
       for (d, k) in ds.zipIdx do
         emit s!"{ind}  {d} = clv_r.r{k};"
       emit s!"{ind}}"
-  | .trap r _ => emit s!"{ind}__builtin_trap(); /* {r} */"
+    if fc.trapRet && kind == .direct && fc.mayTrap.contains callee then
+      emit s!"{ind}if (CLV_TRAPPED) {zeroReturn fc.results}"
+  | .trap r _ =>
+    if fc.trapRet then emit s!"{ind}\{ clv_trap_set({r.status}u); {zeroReturn fc.results} } /* {r} */"
+    else emit s!"{ind}__builtin_trap(); /* {r} */"
   | .block lab body => do
     let some cl := fc.labels.get? lab
       | fail s!"C backend: internal error (label {lab})"
@@ -731,7 +773,7 @@ def emitFunc (mc : MCtx) (cname : String) (f : Func) : Except String (List Strin
     labels := labels.insert l s!"L{k}_{sanitize l}"
   let used : Std.HashMap String Unit := uses.foldl (fun m l => m.insert l ()) {}
   let fc : FCtx := { fname := f.name, locals, results := f.results, labels, used, wasm := mc.wasm,
-                     readOnly := f.readOnly }
+                     readOnly := f.readOnly, trapRet := mc.trapRet, mayTrap := mc.mayTrap }
   let body : M Unit := do
     if let some k := mc.count.bind (·.get? f.name) then emit s!"  __atomic_fetch_add(&clv_fcnt[{k}], 1, __ATOMIC_RELAXED);"
     insts mc fc "  " [] f.body
@@ -1075,6 +1117,77 @@ def dropUnreachable (m : Flow.Module) : Flow.Module := Id.run do
 def plainString (s : String) : Bool :=
   !s.isEmpty && s.all fun c => c.toNat ≥ 0x20 && c.toNat < 0x7f && c != '"' && c != '\\'
 
+/-- The heap runtime of `--trap=return` / `--heap=host` builds
+(`runtime/clever_heap_host.h`, SPEC-v3 §2.4). -/
+def heapHostRuntime : String := include_str "../../runtime/clever_heap_host.h"
+
+def heapHostPrelude (m : Flow.Module) (host : HostOpts) : List String :=
+  [s!"#define CLV_HEAP_LIMIT UINT64_C({m.limits.heap})"] ++
+    (if host.heapHost then ["#define CLV_HEAP_HOST 1"] else []) ++
+    (heapHostRuntime.splitOn "\n") ++ [""]
+
+/-- The trap flag of a `--trap=return` unit (SPEC-v3 §2.4). -/
+def trapPrelude (wasm : Bool) : List String :=
+  ["/* --trap=return (SPEC-v3 §2.4): a trap stores its status in clv_trapped and returns; every",
+   "   call of a function that can trap is followed by a check of the flag; each export returns",
+   "   the status (0 = ok, 1 overflow, 2 division by zero, 3 index out of bounds, 4 shift amount",
+   "   out of range, 5 unreachable, 6 precondition failed, 7 overlapping borrows, 8 loop measure,",
+   "   9 recursion measure, 10 unwrapped an empty value, 11 out of memory, 12 deadlock,",
+   s!"   {statusResetRequired} trapped, reset required) and writes its results through a last pointer parameter. */",
+   "#define CLV_TRAP_RETURN 1",
+   s!"#define CLV_STATUS_OUT_OF_MEMORY {TrapReason.outOfMemory.status}u",
+   "static uint32_t clv_trapped;"] ++
+  (if wasm then
+    ["#define CLV_TRAPPED __builtin_expect(clv_trapped != 0, 0)",
+     "static inline __attribute__((unused)) void clv_trap_set(uint32_t s) { if (!clv_trapped) clv_trapped = s; }"]
+   else
+    ["#define CLV_TRAPPED __builtin_expect(__atomic_load_n(&clv_trapped, __ATOMIC_RELAXED) != 0, 0)",
+     "static inline __attribute__((unused)) void clv_trap_set(uint32_t s) {",
+     "  uint32_t z = 0;",
+     "  __atomic_compare_exchange_n(&clv_trapped, &z, s, 0, __ATOMIC_RELAXED, __ATOMIC_RELAXED);",
+     "}"]) ++ [""]
+
+/-- The functions of `m` that can return with the trap flag set (`--trap=return`): those
+with a `trap` or a `halloc`, and their callers (direct calls and `par`). -/
+def trapClosure (m : Flow.Module) : Std.HashMap String Unit := Id.run do
+  let calls := m.funcs.map fun f =>
+    let is := flatInsts f.body
+    (f.name, is.any (fun | .trap .. | .halloc .. => true | _ => false),
+      is.filterMap fun | .call .direct _ c _ => some c | .par c _ _ => some c | _ => none)
+  let mut set : Std.HashMap String Unit :=
+    calls.foldl (fun h (n, t, _) => if t then h.insert n () else h) {}
+  let mut changed := true
+  while changed do
+    changed := false
+    for (n, _, cs) in calls do
+      if !set.contains n && cs.any set.contains then
+        set := set.insert n ()
+        changed := true
+  return set
+
+/-- The `--trap=return` wrapper named `name` of the export whose function is `cname`: it
+refuses to run in the trapped state, calls the function, and returns the status, writing
+the results through `clv_out` on success. Returns the prototype and the definition. -/
+def trapWrapper (name cname : String) (f : Func) : Except String (String × List String) := do
+  let locals : Std.HashMap LocalId Local := f.locals.foldl (fun h l => h.insert l.id l) {}
+  let ps ← f.params.mapM fun id => match locals.get? id with
+    | some l => .ok (declareParam l.ty (lname l) (f.readOnly.contains id), lname l)
+    | none => .error s!"C backend: function {f.name}: parameter {id} is not a declared local"
+  let out := match f.results with
+    | [] => []
+    | [t] => [declare t "*clv_out"]
+    | rs => [retTyName rs ++ " *clv_out"]
+  let decls := ps.map (·.1) ++ out
+  let sig := s!"uint32_t {name}({if decls.isEmpty then "void" else ", ".intercalate decls})"
+  let call := s!"{cname}({", ".intercalate (ps.map (·.2))})"
+  let body := match f.results with
+    | [] => [s!"  {call};"]
+    | rs => [s!"  {retTyName rs} clv_r = {call};"]
+  pure (sig, [s!"/* export {commentSafe f.name} (--trap=return) */", sig ++ " {",
+    s!"  if (clv_trapped) return {statusResetRequired}u;"] ++ body ++
+    ["  if (clv_trapped) return clv_trapped;"] ++
+    (if f.results.isEmpty then [] else ["  *clv_out = clv_r;"]) ++ ["  return 0;", "}", ""])
+
 /-- Print a legalized module as one self-contained C11 translation unit.
 
 `.native` (`emitC`): the module must be legalized for `Target.c`; compiles with
@@ -1097,15 +1210,28 @@ wasm names need not be C identifiers. Export names must be distinct and not `mem
 
 Errors if the module was not legalized for the dialect's target, or is ill-formed (see the
 module doc). -/
-def emitCWith (dialect : Dialect) (m : Flow.Module) (count : Bool := false) :
-    Except String String := do
+def emitCWith (dialect : Dialect) (m : Flow.Module) (count : Bool := false)
+    (host : HostOpts := {}) : Except String String := do
   let wasm := dialect == .wasm32
   if count && wasm then throw "C backend: --count-checks needs the native dialect"
+  if host.heapHost && !wasm then
+    throw "--heap=host is for the wasm targets (`clever wasm`, `clever wasm-c`): the heap comes from the Substrate allocator imports"
   if wasm then
     if m.target != some .wasm then throw "C backend (wasm32): module not legalized for target wasm"
   else if m.target != some .c then throw "C backend: module not legalized for target c"
   -- only what an export reaches: the unit is entered through its exports alone
   let m := dropUnreachable m
+  -- `--trap=return` (SPEC-v3 §2.4): each export becomes an internal function behind a
+  -- wrapper that returns the status; the heap ABI functions keep their signatures
+  let abiNames := ["clv_bytes_new", "clv_bytes_data", "clv_bytes_len", "clv_drop"]
+  let wrapped := if host.trapReturn then
+      m.funcs.filterMap fun f => f.export_.bind fun e =>
+        if abiNames.contains e then none else some (f.name, e)
+    else []
+  let m := if wrapped.isEmpty then m else
+    { m with funcs := m.funcs.map fun f =>
+        if (wrapped.lookup f.name).isSome then { f with export_ := none } else f }
+  let mayTrap := if host.trapReturn then trapClosure m else {}
   let mut globals : Std.HashMap String Unit := {}
   let mut imports : Std.HashMap String (String × Import) := {}
   for (im, k) in m.imports.zipIdx do
@@ -1149,7 +1275,8 @@ def emitCWith (dialect : Dialect) (m : Flow.Module) (count : Bool := false) :
     if datas.contains d.name then throw s!"C backend: duplicate data segment `{d.name}`"
     datas := datas.insert d.name s!"clv_d{k}_{sanitize d.name}"
   let fidx : Std.HashMap String Nat := m.funcs.zipIdx.foldl (fun h (f, k) => h.insert f.name k) {}
-  let mc : MCtx := { funcs, imports, datas, wasm, count := if count then some fidx else none }
+  let mc : MCtx := { funcs, imports, datas, wasm, count := if count then some fidx else none,
+                     trapRet := host.trapReturn, mayTrap }
   -- structs for multi-result functions / imports
   let multi := (m.funcs.map (·.results) ++ m.imports.map (·.results)).filter (·.length ≥ 2)
   let mut structNames : List String := []
@@ -1204,6 +1331,30 @@ def emitCWith (dialect : Dialect) (m : Flow.Module) (count : Bool := false) :
   for f in m.funcs do
     let some (cname, _) := funcs.get? f.name | throw "C backend: internal error"
     bodies := bodies ++ (← emitFunc mc cname f)
+  -- `--trap=return`: the export wrappers, `clv_trap_status` and `clv_reset`
+  if host.trapReturn then
+    for ((fname, e), k) in wrapped.zipIdx do
+      let some (cname, f) := funcs.get? fname | throw "C backend: internal error"
+      if !wasm && (!validSymbol e || globals.contains e) then
+        throw s!"C backend: export name `{e}` is not a usable C identifier (invalid, reserved or taken)"
+      let (sig, lines) ← trapWrapper (if wasm then s!"clv_x{k}_{sanitize e}" else e) cname f
+      if wasm then
+        bodies := bodies ++ [s!"__attribute__((export_name(\"{e}\"))) {sig};"] ++ lines
+        exportSigs := exportSigs ++ [s!"{e}: {sig};"]
+      else
+        bodies := bodies ++ lines
+        exportSigs := exportSigs ++ [sig ++ ";"]
+    let heapReset := (flatInsts (m.funcs.flatMap (·.body))).any fun
+      | .halloc .. | .hfree .. => true | _ => false
+    let attr (e : String) := if wasm then s!"__attribute__((export_name(\"{e}\"))) " else ""
+    bodies := bodies ++ [
+      "/* --trap=return (SPEC-v3 §2.4): the status of the trapped call, 0 when none */",
+      attr "clv_trap_status" ++ "uint32_t clv_trap_status(void) { return clv_trapped; }",
+      "/* the host must call this after a trap, before the next call: it frees every live heap",
+      "   block and restores the state right after initialisation */",
+      attr "clv_reset" ++ "void clv_reset(void) {" ++ (if heapReset then " clv_heap_reset();" else "") ++
+        " clv_trapped = 0; }", ""]
+    exportSigs := exportSigs ++ ["uint32_t clv_trap_status(void);", "void clv_reset(void);"]
   let header := if wasm then wasm32AbiComment exportSigs importDoc ++ wasm32Prelude
     else abiComment exportSigs importDoc ++ runtimePrelude
   -- v1 extras, printed only for modules that use them (v0 programs print as before)
@@ -1220,7 +1371,9 @@ def emitCWith (dialect : Dialect) (m : Flow.Module) (count : Bool := false) :
       vecTys.flatMap (fun (l, n) => VecPrim.cTypedefs l n) ++ [""]) ++
     (let p := Prim.cPrelude wasm prims; if p.isEmpty then [] else p ++ [""]) ++
     (if allInsts.any (· matches .assume ..) then assumePrelude ++ [""] else []) ++
-    (if allInsts.any (fun | .halloc .. | .hfree .. => true | _ => false) then heapPrelude m
+    (if host.trapReturn then trapPrelude wasm else []) ++
+    (if allInsts.any (fun | .halloc .. | .hfree .. => true | _ => false) then
+      if host.trapReturn || host.heapHost then heapHostPrelude m host else heapPrelude m
      else []) ++
     -- SPEC-v2 §1.7: a `--check-elisions` build is a test build; it must check its assumptions
     (if allInsts.any (fun | .assume _ o => o.startsWith "elided:" | _ => false) then

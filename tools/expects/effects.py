@@ -174,6 +174,104 @@ def register(m):
         ("seen", lambda out: out[2], [[LOG0], [("Log", 1, 7, 2)]]),
     ]
 
+    # ------------------------------------------------------------------ eff_storage
+    # The storage capability is its model in model mode: a `Table` of at most 16 entries,
+    # (keys, vals, n), a new key refused when it is full, a removal moving the last entry
+    # into the freed slot.
+
+    class Tab:
+        def __init__(self, t):
+            self.k, self.v, self.n = list(t[1]), list(t[2]), t[3]
+
+        def slot(self, k):
+            r = 16
+            for i in range(16):
+                if r == 16 and i < self.n and self.k[i] == k:
+                    r = i
+            return r
+
+        def get(self, k):
+            i = self.slot(k)
+            return self.v[i] if i < 16 else 0
+
+        def set(self, k, v):
+            i = self.slot(k)
+            if i < 16:
+                self.v[i] = v
+                return True
+            if self.n >= 16:
+                return False
+            self.k[self.n], self.v[self.n] = k, v
+            self.n = add(64, self.n, 1)
+            return True
+
+        def remove(self, k):
+            i = self.slot(k)
+            if i >= 16:
+                return False
+            last = sub(64, self.n, 1)
+            self.k[i], self.v[i] = self.k[last], self.v[last]
+            self.k[last], self.v[last] = 0, 0
+            self.n = last
+            return True
+
+        def out(self):
+            return ("s", ("Table", self.k, self.v, self.n))
+
+    def st_apply(s, op, k, v):
+        t = Tab(s)
+        if op == 0:
+            r = t.get(k)
+        elif op == 1:
+            r = int(t.set(k, v))
+        elif op == 2:
+            r = int(t.remove(k))
+        else:
+            r = int(t.set(k, wadd(64, t.get(k), v)))
+        return Out(r, t.out())
+
+    def st_move(s, a, b, x):
+        t = Tab(s)
+        if a == b:
+            return Out(False, t.out())
+        va, vb = t.get(a), t.get(b)
+        if va < x or wadd(64, vb, x) < vb:
+            return Out(False, t.out())
+        if not t.set(b, add(64, vb, x)):
+            return Out(False, t.out())
+        return Out(t.set(a, sub(64, va, x)), t.out())
+
+    def T(pairs):
+        ks = [k for k, _ in pairs] + [0] * (16 - len(pairs))
+        vs = [v for _, v in pairs] + [0] * (16 - len(pairs))
+        return ("Table", ks, vs, len(pairs))
+
+    FULL = T([(100 + i, i) for i in range(16)])
+    CASE["eff_storage"] = [
+        ("apply", st_apply, [
+            [T([]), 0, 5, 9],                   # get of an absent key
+            [T([]), 1, 5, 9],                   # set a new key
+            [T([(5, 9)]), 1, 5, 11],            # overwrite
+            [T([(5, 9), (6, 1)]), 0, 6, 0],
+            [T([(5, 9), (6, 1), (7, 2)]), 2, 5, 0],   # remove: the last entry moves
+            [T([(5, 9)]), 2, 6, 0],             # remove an absent key
+            [T([(5, M64)]), 3, 5, 2],           # add wraps
+            [T([]), 3, 8, 4],                   # add to an absent key
+            [FULL, 1, 7, 7],                    # full: a new key is refused
+            [FULL, 1, 103, 7],                  # full, but the key exists
+            [FULL, 2, 115, 0],                  # remove the last slot
+        ]),
+        ("move", st_move, [
+            [T([(1, 10), (2, 5)]), 1, 2, 4],
+            [T([(1, 10), (2, 5)]), 1, 2, 11],   # not enough
+            [T([(1, 10)]), 1, 2, 10],           # to a new key
+            [T([(1, 10), (2, M64 - 3)]), 1, 2, 4],    # would overflow
+            [T([(1, 10), (2, M64 - 3)]), 1, 2, 3],
+            [T([(1, 10)]), 1, 1, 1],            # to itself
+            [FULL, 100, 7, 0],                  # full: the receiver cannot be added
+        ]),
+    ]
+
     # ------------------------------------------------------------------ eff_extern_models
 
     def popcount(x):

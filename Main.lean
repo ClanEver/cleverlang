@@ -48,6 +48,7 @@ def usage : String :=
   clever c F [-o out.c] [--no-opt] [--opt-off P1,P2,...] [--count-checks]
   clever wasm F -o out.wasm [--no-opt] [--opt-off P1,P2,...] [--direct | --via-c]
   clever wasm-c F [-o out.c] [--no-opt]
+    c, wasm, wasm-c: [--caps=host] [--trap=return] [--heap=host (wasm)]
   clever lean F [-o Model.lean] [--calls CALLS]
   clever wgsl F [-o out.wgsl] [--no-opt]
   clever ast F | clever core F | clever flow F [--target c|wasm|wgsl|interp] [--no-opt]
@@ -76,6 +77,9 @@ structure Opts where
   optOff : List String := []
   /-- `--seed S` (SPEC-v3 §10.3): the seed of the deterministic task scheduler. -/
   seed : Nat := 0
+  /-- `--caps=host`, `--trap=return`, `--heap=host` (SPEC-v3 §2.4, §4.6): a build for a
+  long-running host (`clever c`, `clever wasm`, `clever wasm-c`). -/
+  host : Backend.C.HostOpts := {}
 
 /-- Split `-o path` / `--target t` / `--calls file` / `--no-opt` / `--via-c` / `--direct` options from
 positional arguments. -/
@@ -92,6 +96,12 @@ where
     | "--use-proofs" :: m :: rest, pos, o => go rest pos { o with useProofs := some m }
     | "--check-elisions" :: rest, pos, o => go rest pos { o with checkElisions := true }
     | "--count-checks" :: rest, pos, o => go rest pos { o with countChecks := true }
+    | "--caps=host" :: rest, pos, o => go rest pos { o with host := { o.host with caps := true } }
+    | "--caps=model" :: rest, pos, o => go rest pos { o with host := { o.host with caps := false } }
+    | "--trap=return" :: rest, pos, o => go rest pos { o with host := { o.host with trapReturn := true } }
+    | "--trap=abort" :: rest, pos, o => go rest pos { o with host := { o.host with trapReturn := false } }
+    | "--heap=host" :: rest, pos, o => go rest pos { o with host := { o.host with heapHost := true } }
+    | "--heap=builtin" :: rest, pos, o => go rest pos { o with host := { o.host with heapHost := false } }
     | "--seed" :: s :: rest, pos, o =>
       go rest pos { o with seed := (Driver.parseNat? s).getD o.seed }
     | "--opt-off" :: ps :: rest, pos, o =>
@@ -217,14 +227,15 @@ def findWasmCC : IO (Option String) := do
 /-- `clever wasm` (the default route, also `--via-c`): wasm32 C (`Driver.compileWasmC`)
 written to a temporary file and linked by clang with `Driver.wasmCFlags`. -/
 def cmdWasmViaC (file : String) (out : Option String) (optimize : Bool)
-    (manifest : Option String := none) (opts : Flow.Optimize.Options := {}) : IO UInt32 :=
+    (manifest : Option String := none) (opts : Flow.Optimize.Options := {})
+    (host : Backend.C.HostOpts := {}) : IO UInt32 :=
   withSource file fun src => do
     let some p := out
       | IO.eprintln "clever wasm: -o out.wasm is required"; return 2
     let proven ← match ← provenOf file src manifest with
       | .ok p => pure p
       | .error e => IO.eprintln e; return 1
-    match Driver.compileWasmC src optimize proven opts with
+    match Driver.compileWasmC src optimize proven opts host with
     | .error e => reportError file e
     | .ok csrc =>
       let some cc ← findWasmCC
@@ -273,19 +284,27 @@ def mainCompiler (argv : List String) : IO UInt32 := do
   if countChecks && pos.head? != some "c" then
     IO.eprintln "clever: --count-checks is an option of `clever c` (SPEC-v2 §7.3)"
     return 2
+  let host := o.host
+  let hostSet := host.caps || host.trapReturn || host.heapHost
+  if hostSet && !["c", "wasm", "wasm-c"].contains (pos.headD "") then
+    IO.eprintln "clever: --caps=host, --trap=return and --heap=host are options of `clever c`, `clever wasm` and `clever wasm-c` (the interpreter and the Lean model run model mode, SPEC-v3 §4.6)"
+    return 2
+  if hostSet && direct then
+    IO.eprintln (Flow.notInReference "--caps=host, --trap=return and --heap=host")
+    return 1
   match pos with
   | ["check", file] => cmdCheck file
   | "run" :: file :: fnName :: args => cmdRun file fnName args target optimize useProofs opts
   | ["c", file] => emitProven file out useProofs fun src proven =>
-      Driver.compileC src optimize proven opts countChecks
+      Driver.compileC src optimize proven opts countChecks host
   | ["wasm", file] =>
     if viaC && direct then do
       IO.eprintln "clever wasm: --via-c and --direct are mutually exclusive"
       return 2
     else if direct then cmdWasmDirect file out optimize useProofs opts
-    else cmdWasmViaC file out optimize useProofs opts
+    else cmdWasmViaC file out optimize useProofs opts host
   | ["wasm-c", file] => emitProven file out useProofs fun src proven =>
-      Driver.compileWasmC src optimize proven opts
+      Driver.compileWasmC src optimize proven opts host
   | ["lean", file] => cmdLean file out calls
   | ["wgsl", file] => emitWith file out (Driver.compileWGSL · optimize)
   | ["expand", file] => emitWith file out fun src => pure src

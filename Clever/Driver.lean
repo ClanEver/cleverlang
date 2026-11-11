@@ -183,11 +183,12 @@ def buildMetal (core : Core.Program) (optimize : Bool := true)
 /-- The checks of `frontend` after parsing: surface AST → checked Core. `index` turns on the
 position index (SPEC-v3 §7.6) and `script` script mode (§7.1). Comptime functions (§7.3)
 are removed at the end. -/
-def checkAstWith (ast : Syntax.Program) (index : Bool) (script : Option Script.Info := none) :
+def checkAstWith (ast : Syntax.Program) (index : Bool) (script : Option Script.Info := none)
+    (hostCaps : Bool := false) :
     Except String (Core.Program × Array Core.Index.Entry) := do
   let (core, ix) ← Core.Elab.elabProgramWith ast index script
   Core.Kernel.check core
-  let core ← Core.Caps.run core
+  let core ← Core.Caps.run core hostCaps
   let core ← Core.Effects.run core
   -- SPEC-v3 §5.4: a reduction's `combine` is total, so a parallel run traps exactly when
   -- the reference does
@@ -216,8 +217,8 @@ def checkAstWith (ast : Syntax.Program) (index : Bool) (script : Option Script.I
   pure ({ core with funcs := core.funcs.filter (!·.comptime) }, ix)
 
 /-- The checks of `frontend` after parsing: surface AST → checked Core. -/
-def checkAst (ast : Syntax.Program) : Except String Core.Program :=
-  (·.1) <$> checkAstWith ast false
+def checkAst (ast : Syntax.Program) (hostCaps : Bool := false) : Except String Core.Program :=
+  (·.1) <$> checkAstWith ast false none hostCaps
 
 /-- `frontend`, also returning the position index of the elaboration when `index` is set
 (SPEC-v3 §7.6; `clever lsp`). -/
@@ -244,8 +245,8 @@ def sealPackages (src : String) (core : Core.Program) : Except String Core.Progr
 (§10), ownership check, in that order (§2 F5). A program with a `par(gpu) for` must also
 compile for Metal, on every target: a body outside the kernel profile is a compile error
 (§10.5), not something only `clever metal` finds. -/
-def frontend (src : String) : Except String Core.Program :=
-  (do sealPackages src (← checkAst (← parse src))).mapError (Pkg.relocate src)
+def frontend (src : String) (hostCaps : Bool := false) : Except String Core.Program :=
+  (do sealPackages src (← checkAst (← parse src) hostCaps)).mapError (Pkg.relocate src)
 
 /-- A compiled module with what the trust report needs (SPEC-v1 §12): the assumptions
 Lower emitted, the proven `ensures` conjuncts it could not use, and every trap site the
@@ -292,9 +293,9 @@ def toFlow (core : Core.Program) (t : Target) (optimize : Bool := true)
 
 def compileC (src : String) (optimize : Bool := true)
     (proven : List (String × Nat × String) := []) (opts : Flow.Optimize.Options := {})
-    (count : Bool := false) : Except String String := do
-  let core ← frontend src
-  Backend.C.emitCWith .native (← toFlow core .c optimize proven opts) count
+    (count : Bool := false) (host : Backend.C.HostOpts := {}) : Except String String := do
+  let core ← frontend src host.caps
+  Backend.C.emitCWith .native (← toFlow core .c optimize proven opts) count host
 
 /-- Core → Flow for the LLVM wasm route (`clever wasm`, the default): lowered like the C path
 (small literal loops expanded, since clang schedules straight-line code well), optimized,
@@ -312,10 +313,10 @@ def toFlowWasmC (core : Core.Program) (optimize : Bool := true)
 
 /-- Freestanding wasm32 C for the LLVM wasm route (`Backend.C.emitCWith .wasm32`). -/
 def compileWasmC (src : String) (optimize : Bool := true)
-    (proven : List (String × Nat × String) := []) (opts : Flow.Optimize.Options := {}) :
-    Except String String := do
-  let core ← frontend src
-  Backend.C.emitCWith .wasm32 (← toFlowWasmC core optimize proven opts)
+    (proven : List (String × Nat × String) := []) (opts : Flow.Optimize.Options := {})
+    (host : Backend.C.HostOpts := {}) : Except String String := do
+  let core ← frontend src host.caps
+  Backend.C.emitCWith .wasm32 (← toFlowWasmC core optimize proven opts) false host
 
 /-- clang flags of the LLVM wasm route, except the optimization flags (`wasmCOptFlags`) and
 the input / output. The target is wasm MVP plus multi-value results, the feature set of the

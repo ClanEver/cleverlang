@@ -1,0 +1,85 @@
+// SPEC-v3 §4.4, §4.6: a key-value storage capability. Its model is a table of at most 16
+// entries (a new key is refused when it is full); the members' meaning is the model's
+// extension functions. Every target of the differential run links the model, so the
+// capability is its model value and the final table is printed. `tests/caps/run.sh` builds
+// the same program with `--caps=host` against `tests/caps/storage_host.c` (a C hash map
+// with the same capacity) and checks that the two agree on 1,000 random operation sequences.
+
+data Table(val keys: Array<U64, 16>, val vals: Array<U64, 16>, val n: U64)
+
+// the slot of key `k`, or 16 when it is absent
+fun Table.slot(&this, k: U64): U64 {
+  var r = 16u64
+  for (i in 0u64 until 16u64) {
+    if (r == 16 && i < this.n && this.keys[i] == k) { r = i }
+  }
+  r
+}
+
+fun Table.get(&this, k: U64): U64 {
+  val i = this.slot(k)
+  if (i < 16) { this.vals[i] } else { 0 }
+}
+
+// false (and no change) for a new key when the table is full
+fun Table.set(&mut this, k: U64, v: U64): Bool {
+  val i = this.slot(k)
+  if (i < 16) {
+    var vs = this.vals
+    vs[i] = v
+    this = Table(this.keys, vs, this.n)
+    return true
+  }
+  if (this.n >= 16) { return false }
+  var ks = this.keys
+  var vs = this.vals
+  ks[this.n] = k
+  vs[this.n] = v
+  this = Table(ks, vs, this.n + 1)
+  true
+}
+
+// the last entry moves into the freed slot
+fun Table.remove(&mut this, k: U64): Bool {
+  val i = this.slot(k)
+  if (i >= 16) { return false }
+  val last = this.n - 1
+  var ks = this.keys
+  var vs = this.vals
+  ks[i] = ks[last]
+  vs[i] = vs[last]
+  ks[last] = 0
+  vs[last] = 0
+  this = Table(ks, vs, last)
+  true
+}
+
+// the host's storage, refined by the table
+cap class Storage models Table {
+  @symbol("storage_get")
+  extern fun get(&this, k: U64): U64
+  @symbol("storage_set")
+  extern fun set(&mut this, k: U64, v: U64): Bool
+  @symbol("storage_remove")
+  extern fun remove(&mut this, k: U64): Bool
+}
+
+fun flag(b: Bool): U64 = if (b) { 1 } else { 0 }
+
+// one operation: 0 get, 1 set, 2 remove, 3 add `v` to the value of `k` (wrapping)
+export fun apply(s: &mut Storage, op: U64, k: U64, v: U64): U64 {
+  if (op == 0) { return s.get(k) }
+  if (op == 1) { return flag(s.set(k, v)) }
+  if (op == 2) { return flag(s.remove(k)) }
+  flag(s.set(k, s.get(k) +% v))
+}
+
+// move `x` from key `a` to key `b` when `a` holds at least `x` and `b` cannot overflow
+export fun move(s: &mut Storage, a: U64, b: U64, x: U64): Bool {
+  if (a == b) { return false }
+  val va = s.get(a)
+  val vb = s.get(b)
+  if (va < x || vb +% x < vb) { return false }
+  if (!s.set(b, vb + x)) { return false }
+  s.set(a, va - x)
+}

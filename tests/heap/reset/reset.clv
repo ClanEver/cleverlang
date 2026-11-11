@@ -1,0 +1,20 @@
+// SPEC-v3 §2.4: a module for a host that keeps serving after a trap. Built with
+// `--trap=return`, every export returns a status and `clv_reset` restores the state after
+// initialisation; tests/heap/reset/run.sh drives it from C and from Node.
+@limits(heap = 64 KiB)
+
+// a buffer of `n` bytes grown one push at a time: past the limit, `out of memory`
+export fun grow(n: U64): U64 {
+  var b = Bytes()
+  for (i in 0u64 until n) { b.push(7u8) }
+  b.len
+}
+
+// `overflow` when the sum does not fit
+export fun sum(a: U64, b: U64): U64 = a + b
+
+// no result; `index out of bounds` when `i >= 4`
+export fun poke(a: &mut Array<U64, 4>, i: U64) { a[i] = a[i] + 1 }
+
+// a two-word result
+export fun wide(a: U64, b: U64): U128 = a.toU128() * b.toU128()

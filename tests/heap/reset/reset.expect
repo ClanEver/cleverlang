@@ -1,0 +1,13 @@
+sum 2 3: ok 5
+sum max 1: status 1
+sum 2 3 before reset: status 255
+trap status: 1
+trap status after reset: 0
+sum 2 3: ok 5
+grow 32768: ok 32768
+grow 32769: status 11
+grow 32768: ok 32768
+poke 2: ok 4
+poke 4: status 3
+wide max max: ok fffffffffffffffe0000000000000001
+cycles: 100 of 100 trap at 32769 and then fit 32768
