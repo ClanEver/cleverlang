@@ -1222,6 +1222,14 @@ partial def tyHasAdt : Ty → Bool
   | .tuple ts => ts.any tyHasAdt
   | _ => false
 
+/-- Does `t` contain an enum, `Option` or `Result`? A generic record (`Ty.adt` until Mono,
+SPEC-v3 §3.2) is a record. -/
+partial def tyHasEnum (env : RecordEnv) : Ty → Bool
+  | t@(.adt _ as) => if (RecordEnv.genericRecord? env t).isSome then as.any (tyHasEnum env) else true
+  | .array e _ | .slice e => tyHasEnum env e
+  | .tuple ts => ts.any (tyHasEnum env)
+  | _ => false
+
 /-- The capability class a type is or contains (arrays, slices, tuples), if any. -/
 partial def capInTy? : Ty → ElabM (Option String)
   | .record n => do pure (if (← capModelOf? n).isSome then some n else none)
@@ -1242,7 +1250,8 @@ def checkTyUse (p : Pos) (u : TyUse) (t : Ty) : ElabM Unit := do
     | .result _ => throwAt p s!"capability `{c}` cannot be returned: a capability is affine (SPEC-v3 §4.4)"
     | .lawParam => throwAt p s!"a law over a capability is stated over its model: use the model type instead of `{c}` (SPEC-v3 §4.6)"
     | _ => throwAt p s!"capability `{c}` cannot be stored in a local: a capability is affine, borrow it (SPEC-v3 §4.4)"
-  if tyHasAdt t then
+  -- a generic record (`Ty.adt` until Mono, SPEC-v3 §3.2) is a record here
+  if tyHasAdt t && tyHasEnum (← get).datas t then
     match u with
     | .paramOwn true | .paramRef true | .result true =>
       throwAt p "not implemented yet: enums, Option and Result at an export or extern boundary (their tags are validated there, SPEC-v3 §1.3)"
@@ -1452,8 +1461,13 @@ partial def resolveTyL : Syntax.TypeExpr → ElabM (Ty × Labels)
       -- their v1 meaning (`resolveTyAt`)
       if n == "Bytes" then return (.buf .u8, .pub)
       match ← findDecl? n with
-      | some (.data _) => pure (.record n, .pub)
-      | some (.enum _) =>
+      | some (.data d) =>
+        unless d.tparams.isEmpty do
+          throwAt p s!"`{n}` takes {d.tparams.length} type argument(s): `{n}<{", ".intercalate (d.tparams.map (·.2))}>`"
+        pure (.record n, .pub)
+      | some (.enum d) =>
+        unless d.tparams.isEmpty do
+          throwAt p s!"`{n}` takes {d.tparams.length} type argument(s): `{n}<{", ".intercalate (d.tparams.map (·.2))}>`"
         let _ ← getEnum p n
         pure (.adt n [], .pub)
       | some _ => throwAt p s!"`{n}` is not a type"
@@ -1522,7 +1536,25 @@ partial def resolveTyL : Syntax.TypeExpr → ElabM (Ty × Labels)
     if l != .pub then throwAt p "the payload of an optional value is public (no `Secret`)"
     checkPayload a.pos t
     pure (.adt "Option" [t], .pub)
-  | .app p n args =>
+  | .app p n args => do
+    -- a generic `data` / `enum` at type arguments (SPEC-v3 §3.2): `Ty.adt n args` until Mono
+    let tps? : Option (List (Pos × String)) ← match ← findDecl? n with
+      | some (.data d) => pure (some d.tparams)
+      | some (.enum d) => pure (some d.tparams)
+      | _ => pure none
+    if let some tps := tps? then
+      if tps.isEmpty then throwAt p s!"`{n}` does not take type arguments ({args.length} given)"
+      if tps.length != args.length then
+        throwAt p s!"`{n}` takes {tps.length} type argument(s), found {args.length}"
+      let mut ts : List Ty := []
+      for (a, (_, v)) in args.zip tps do
+        let (t, l) ← resolveTyL a
+        if l != .pub then throwAt a.pos s!"the type arguments of `{n}` are public (no `Secret`)"
+        checkTyArg a.pos n v t
+        ts := ts ++ [t]
+      if let some (.enum _) ← findDecl? n then let _ ← getEnum p n
+      else let _ ← getData p n
+      return (.adt n ts, .pub)
     if n == "Option" || n == "Result" then
       throwAt p s!"`{n}` takes {if n == "Option" then "one type argument" else "two type arguments"}"
     else if n == "Slice" || n == "Secret" || n == "Buf" then throwAt p s!"`{n}` takes one type argument: `{n}<T>`"
@@ -1641,6 +1673,8 @@ partial def getData (p : Pos) (n : String) : ElabM DataDef := do
   if s.dataBusy.contains n then throwAt p s!"record `{n}` is defined in terms of itself"
   let some (.data d) ← findDecl? n | throwAt p s!"unknown record `{n}`"
   modify fun s => { s with dataBusy := n :: s.dataBusy }
+  withTvars (d.tparams.map (·.2)) do
+  checkTparams (d.tparams) s!"`{n}`"
   let mut fields : List FieldDef := []
   for f in d.fields do
     if fields.any (·.name == f.name) then throwAt f.pos s!"duplicate field `{f.name}` in `{n}`"
@@ -1648,9 +1682,18 @@ partial def getData (p : Pos) (n : String) : ElabM DataDef := do
       throwAt f.pos s!"field `{f.name}`: `var` fields are not supported in v0 (fields are `val`)"
     let (t, labels) ← resolveTyAt .field f.ty
     fields := fields ++ [{ name := f.name, ty := t, labels }]
-  let dd : DataDef := { name := n, fields }
+  let dd : DataDef := { name := n, fields, tparams := d.tparams.map (·.2) }
   modify fun s => { s with datas := s.datas ++ [dd], dataBusy := s.dataBusy.erase n }
   return dd
+
+/-- The type parameters of a generic type are distinct and are not type names. -/
+partial def checkTparams (tps : List (Pos × String)) (what : String) : ElabM Unit := do
+  for (tp, tn) in tps do
+    if (tps.filter (·.2 == tn)).length > 1 then
+      throwAt tp s!"type parameter `{tn}` of {what} is declared twice"
+    if (Ty.builtin? tn).isSome || (← findDecl? tn).isSome ||
+        ["Array", "Slice", "Bytes", "Vec", "Secret", "Option", "Result", "Buf", "This"].contains tn then
+      throwAt tp s!"type parameter `{tn}` of {what} has the name of a type"
 
 /-- `host`: the parameters of an `export` / `extern` function; `law`: of a law. -/
 partial def resolveParams (ps : List Syntax.Param) (host : Bool := false) (law : Bool := false) :
@@ -1907,6 +1950,9 @@ partial def elabExprCore (e : Syntax.Expr) (exp : Option Ty) : ElabM Expr := do
     if (← lookupLocal? f).isSome then throwAt p s!"`{f}` is a variable, not a function"
     match ← findDecl? f with
     | some (.func d) => elabFunCall p d args exp (some tas)
+    | some (.data d) =>
+      if d.tparams.isEmpty then throwAt p s!"`{f}` is not a generic record; it takes no type arguments"
+      elabRecordCons p d.name args exp (some tas)
     | none =>
       if f == "Channel" then elabChannelNew p tas args exp
       else throwAt p s!"`{f}` is not a generic function; it takes no type arguments"
@@ -1966,6 +2012,12 @@ partial def elabExprCore (e : Syntax.Expr) (exp : Option Ty) : ElabM Expr := do
       return .ofPlace pl.ty pl
     let r' ← elabExpr r none
     if untypedDiv r' then return retype r' (exp.getD .unit)
+    if let some dd := RecordEnv.genericRecord? (← get).datas r'.ty then
+      -- a field of a generic record (SPEC-v3 §3.2): `Expr.field` names the generic; Mono
+      -- renames it to the instance
+      let some (i, ft) := dd.field? n | throwAt p s!"record `{dd.name}` has no field `{n}`"
+      expectTy p exp ft
+      return .field ft r' dd.name n i
     if r'.ty.isAdt then return ← elabAdtField p r r' n exp
     let .record rn := r'.ty | throwAt p s!"cannot read field `{n}` of a value of type {r'.ty}"
     noCapFields p rn n
@@ -2185,6 +2237,8 @@ partial def elabBinary (p : Pos) (op : Syntax.BinOp) (l r : Syntax.Expr) (exp : 
     -- both operands diverge untyped: the comparison is never reached
     if untypedDiv l' && untypedDiv r' then return retype l' .bool
     let ordering := !(op == .eq || op == .ne)
+    if (RecordEnv.genericRecord? (← get).datas l'.ty).isSome then
+      throwAt p s!"cannot compare values of type {l'.ty} with `{op.toString}`"
     if l'.ty.isAdt then
       if ordering then throwAt p s!"`{op.toString}` needs integers, found {l'.ty}"
       -- structural equality (SPEC-v3 §1.2): same variant, fields equal in order; against a
@@ -3346,6 +3400,9 @@ partial def elabPlaceExpr : Syntax.Expr → ElabM (Place × Option LocalKind)
   | .call p "old" args => elabOld p args
   | .field p b f => do
     let (b', k) ← elabPlaceExpr b
+    if let some dd := RecordEnv.genericRecord? (← get).datas b'.ty then
+      let some (idx, ft) := dd.field? f | throwAt p s!"record `{dd.name}` has no field `{f}`"
+      return (.field ft b' dd.name f idx, k)
     let .record rn := b'.ty | throwAt p s!"cannot read field `{f}` of a value of type {b'.ty}"
     noCapFields p rn f
     let dd ← getData p rn
@@ -3353,11 +3410,12 @@ partial def elabPlaceExpr : Syntax.Expr → ElabM (Place × Option LocalKind)
     pure (.field ft b' rn f idx, k)
   | e => throwAt e.pos "internal error: not a place"
 
-partial def elabRecordCons (p : Pos) (rn : String) (args : List Syntax.Arg) (exp : Option Ty) :
-    ElabM Expr := do
+partial def elabRecordCons (p : Pos) (rn : String) (args : List Syntax.Arg) (exp : Option Ty)
+    (tyArgs : Option (List Syntax.TypeExpr) := none) : ElabM Expr := do
   if (← capModelOf? rn).isSome then
     throwAt p s!"cannot construct capability `{rn}`: a capability enters a program only as a parameter of `main` or of an `export` (SPEC-v3 §4.4)"
   let dd ← getData p rn
+  unless dd.tparams.isEmpty do return ← elabGenericCons p dd none args exp tyArgs
   let t := Ty.record rn
   expectTy p exp t
   let order ← matchArgs p s!"record `{rn}`" (dd.fields.map (·.name)) args
@@ -3377,13 +3435,92 @@ partial def elabRecordCons (p : Pos) (rn : String) (args : List Syntax.Arg) (exp
     let fs := (List.range dd.fields.length).map fun k => (tmps.lookup k).getD default
     pure (.block t lets (.record t rn fs))
 
+/-- `R<A..>(args)` / `E<A..>.V(args)` of a generic record or enum variant (SPEC-v3 §3.2,
+§3.3): the type arguments are the explicit ones, else those of the expected type, else
+inferred from the arguments by first-order matching (like a generic call); anything unfixed
+is an error. `variant = none`: the record `d`. -/
+partial def elabGenericCons (p : Pos) (d : DataDef) (variant : Option (Nat × VariantDef))
+    (args : List Syntax.Arg) (exp : Option Ty) (tyArgs : Option (List Syntax.TypeExpr)) :
+    ElabM Expr := do
+  let vars := d.tparams
+  let what := match variant with
+    | some (_, vd) => s!"{d.name}.{vd.name}"
+    | none => d.name
+  let mut σ : List (String × Ty) := []
+  if let some tas := tyArgs then
+    if tas.length != vars.length then
+      throwAt p s!"`{d.name}` takes {vars.length} type argument(s), found {tas.length}"
+    for (v, te) in vars.zip tas do
+      let t ← resolveTy te
+      checkTyArg te.pos d.name v t
+      σ := σ ++ [(v, t)]
+  else if let some (.adt n as) := exp then
+    if n == d.name && as.length == vars.length then σ := vars.zip as
+  let fields := match variant with
+    | some (_, vd) => vd.fields
+    | none => d.fields
+  let order ← matchArgs p s!"`{what}`" (fields.map (·.name)) args
+  let closed (t : Ty) (σ : List (String × Ty)) : Bool :=
+    (Ty.tvarsOf t).all fun v => !vars.contains v || (σ.lookup v).isSome
+  -- arguments in the order written; one needing an expected type waits for the others
+  let mut es : Array (Option Expr) := Array.replicate fields.length none
+  let mut deferred : List (Nat × Syntax.Arg) := []
+  for (k, a) in order.zip args do
+    let f := fields.getD k default
+    if !closed f.ty σ && needsContext a.value then
+      deferred := deferred ++ [(k, a)]
+      continue
+    let e ← elabExpr a.value (if closed f.ty σ then some (f.ty.subst σ) else none)
+    if untypedDiv e then
+      throwAt a.pos s!"cannot infer the type of field `{f.name}` of `{what}` from an expression that never returns"
+    match Mono.matchTy vars σ f.ty e.ty with
+    | some σ' => σ := σ'
+    | none => throwAt a.pos s!"type mismatch: field `{f.name}` of `{what}` expects {f.ty.subst σ}, found {e.ty}"
+    es := es.set! k (some e)
+  for (k, a) in deferred do
+    let f := fields.getD k default
+    unless closed f.ty σ do
+      throwAt a.value.pos s!"cannot infer the type of field `{f.name}` of `{what}`: add a suffix (e.g. `5u64`) or write `{d.name}<{", ".intercalate vars}>`"
+    es := es.set! k (some (← elabExpr a.value (some (f.ty.subst σ))))
+  let mut targs : List Ty := []
+  for v in vars do
+    match σ.lookup v with
+    | some t =>
+      checkTyArg p d.name v t
+      targs := targs ++ [t]
+    | none =>
+      let how := if variant.isSome then s!"annotate the expected type (`val x: {d.name}<{", ".intercalate vars}> = ..`)"
+        else s!"write `{d.name}<{", ".intercalate vars}>(..)` or annotate the expected type"
+      throwAt p s!"cannot infer {v} in `{what}`: {how}"
+  let t := Ty.adt d.name targs
+  expectTy p exp t
+  -- evaluation order is the order written: bind out-of-order arguments first
+  let vals := es.toList.map (·.getD default)
+  let build (xs : List Expr) : Expr := match variant with
+    | some (v, _) => .construct t v xs
+    | none => .record t d.name xs
+  if order == List.range order.length then return build vals
+  let mut lets : List Stmt := []
+  let mut tmps : List (Nat × Expr) := []
+  for (k, a) in order.zip args do
+    let e := vals.getD k default
+    let n ← freshTemp
+    lets := lets ++ [.let a.pos n e.ty false e]
+    tmps := tmps ++ [(k, .var e.ty n .own)]
+  let xs := (List.range fields.length).map fun k => (tmps.lookup k).getD default
+  pure (.block t lets (build xs))
+
 partial def elabCopy (p : Pos) (recv : Syntax.Expr) (args : List Syntax.Arg) (exp : Option Ty) :
     ElabM Expr := do
   let r ← elabExpr recv none
-  let .record rn := r.ty | throwAt p s!"`copy` needs a record, found {r.ty}"
+  -- a generic record (SPEC-v3 §3.2): its definition at the receiver's type arguments
+  let (rn, dd) ← match RecordEnv.genericRecord? (← get).datas r.ty with
+    | some dd => pure (dd.name, dd)
+    | none =>
+      let .record rn := r.ty | throwAt p s!"`copy` needs a record, found {r.ty}"
+      pure (rn, ← getData p rn)
   if (← capModelOf? rn).isSome then
     throwAt p s!"cannot copy capability `{rn}`: a capability is affine (SPEC-v3 §4.4)"
-  let dd ← getData p rn
   expectTy p exp r.ty
   let mut idxs : List Nat := []
   for a in args do
@@ -3902,7 +4039,13 @@ partial def elabExtMethod? (p : Pos) (recv : Syntax.Expr) (m : String) (args : L
   let st ← get
   let rt ← tryCatch (do let r ← elabExpr recv none; pure (some r.ty)) (fun _ => pure none)
   set st
-  let some (.record rn) := rt | return none
+  -- a record, or a generic record or enum (an extension `fun <T> Box<T>.m(..)`, SPEC-v3 §3.11
+  -- P2, is a generic function whose receiver fixes `T`)
+  let rn ← match rt with
+    | some (.record rn) => pure rn
+    | some (.adt n (_ :: _)) =>
+      if n == "Option" || n == "Result" then return none else pure n
+    | _ => return none
   match ← findDecl? (rn ++ "$" ++ m) with
   | some (.func d) => some <$> elabFunCall p d (Syntax.Arg.mk recv.pos none recv :: args) exp
   | _ =>
@@ -3990,7 +4133,10 @@ partial def enumDefOf (p : Pos) (t : Ty) : ElabM DataDef := do
     if n != "Option" && n != "Result" then let _ ← getEnum p n
   match (RecordEnv.enumDef? (← get).datas t) with
   | some d => pure d
-  | none => throwAt p s!"internal error: {t} is not an enum"
+  | none =>
+    if (RecordEnv.genericRecord? (← get).datas t).isSome then
+      throwAt p s!"{t} is a record, not an enum, Option or Result"
+    throwAt p s!"internal error: {t} is not an enum"
 
 /-- Resolve an `enum` declaration (SPEC-v3 §1.2), once. -/
 partial def getEnum (p : Pos) (n : String) : ElabM DataDef := do
@@ -4000,6 +4146,10 @@ partial def getEnum (p : Pos) (n : String) : ElabM DataDef := do
     throwAt p s!"not implemented yet: recursive enums (`{n}` contains itself; SPEC-v3 §1.7 D4)"
   let some (.enum d) ← findDecl? n | throwAt p s!"unknown enum `{n}`"
   modify fun s => { s with dataBusy := n :: s.dataBusy }
+  withTvars (d.tparams.map (·.2)) do
+  checkTparams d.tparams s!"`enum {n}`"
+  if !d.tparams.isEmpty && d.repr.isSome then
+    throwAt d.pos s!"a generic enum cannot have a repr type"
   if d.variants.length > 65536 then
     throwAt d.pos s!"`enum {n}` has {d.variants.length} variants; at most 65536 are allowed"
   let repr ← d.repr.mapM fun te => do
@@ -4036,7 +4186,8 @@ partial def getEnum (p : Pos) (n : String) : ElabM DataDef := do
       fields := fields ++ [{ name := f.name, ty := t }]
     vs := vs ++ [{ name := v.name, fields, discr }]
     k := k + 1
-  let dd : DataDef := { name := n, fields := [], isEnum := true, variants := vs, repr }
+  let dd : DataDef := { name := n, fields := [], isEnum := true, variants := vs, repr,
+                        tparams := d.tparams.map (·.2) }
   modify fun s => { s with datas := s.datas ++ [dd], dataBusy := s.dataBusy.erase n }
   return dd
 
@@ -4392,6 +4543,17 @@ partial def elabEnumMember? (p : Pos) (r : Syntax.Expr) (n : String)
   if (← lookupLocal? en).isSome then return none
   let some (.enum _) ← findDecl? en | return none
   let d ← getEnum q en
+  unless d.tparams.isEmpty do
+    -- a variant of a generic enum (SPEC-v3 §3.2): type arguments as for a generic record
+    if n == "fromDiscriminant" then
+      throwAt p s!"`fromDiscriminant` is not available on the generic enum `{en}`"
+    let some vr := d.variant? n | throwAt p s!"`enum {en}` has no variant `{n}`"
+    match args with
+    | none =>
+      unless vr.2.fields.isEmpty do
+        throwAt p s!"variant `{en}.{n}` has fields: construct it with `{en}.{n}(..)`"
+      return some (← elabGenericCons p d (some vr) [] exp none)
+    | some as => return some (← elabGenericCons p d (some vr) as exp none)
   let t := Ty.adt en []
   if n == "fromDiscriminant" then
     let some as := args | throwAt p s!"`{en}.fromDiscriminant` is a function: `{en}.fromDiscriminant(n)`"
@@ -4850,8 +5012,8 @@ end
 partial def tyRecords : Ty → List String
   | .record n => [n]
   | .array e _ => tyRecords e
-  | .adt n [] => if n == "Option" || n == "Result" then [] else [n]
-  | .adt _ as => as.flatMap tyRecords
+  | .adt n as =>
+    (if n == "Option" || n == "Result" then [] else [n]) ++ as.flatMap tyRecords
   | _ => []
 
 /-- Reject records that contain themselves (directly or through other records / arrays). -/
@@ -4983,7 +5145,7 @@ def elabProgramWith (prog : Syntax.Program) (index : Bool)
       impls := ← implInfos.mapM fun i => do pure (i.trait, ← resolveTy (.named i.pos i.head))
       reduces := s.reduces }
     -- Mono (SPEC-v3 §3.2): one instance per use; Flow and the backends see no generics
-    let p1 ← match Mono.run p0 with
+    let p1 ← match Mono.run p0 >>= Mono.runData with
       | .ok p => pure p
       | .error e => throw e
     let funcs ← match Recursion.check p1.funcs with

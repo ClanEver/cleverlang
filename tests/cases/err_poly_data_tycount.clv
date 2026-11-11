@@ -1,0 +1,7 @@
+// A generic record used with the wrong number of type arguments (SPEC-v3 §3.2).
+data Pair<A, B>(val first: A, val second: B)
+
+export fun f(x: U32): U32 {
+  val p: Pair<U32> = Pair(x, x)
+  p.first
+}

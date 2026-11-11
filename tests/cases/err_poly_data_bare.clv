@@ -1,0 +1,4 @@
+// A generic record named without its type arguments (SPEC-v3 §3.2).
+data Box<T>(val v: T)
+
+fun get(b: Box): U32 = 0u32

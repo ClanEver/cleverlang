@@ -1310,8 +1310,14 @@ instance, `Tr.m<H>`, so resolution is that name lookup; Mono copies a default bo
 impl that does not override it. The Lean model makes each trait a `class` whose fields all
 return `Except Trap` (a field's type cannot depend on which impl traps), each impl an
 `instance`, a default body the generic `Tr.m_default`, and bounded generics take
-`[Tr T]`. **Not built yet:** P2 (generic `data`/`enum`; `Option`/`Result` stay built-in),
-supertraits, associated constants, laws in traits and `Eq.lawful`, builtin `Eq`/`Ord`/`Show`
+`[Tr T]`. P2 (2026-11-11): generic `data` and `enum` with any number of
+type parameters, construction with explicit, expected or inferred type arguments (named
+arguments and `copy` included), field reads, `when`/`is` on generic enums, generic functions
+over them, constants of generic records, generic records at export boundaries, and extension
+functions on generic heads (`fun <T> Box<T>.get(this)`); Mono makes one record or enum per
+instance (§15). **Not built yet:** `Option`/`Result` as ordinary prelude enums (they stay
+the built-in generic enums of §0.7, which behave the same; the move is cosmetic and waits
+for a prelude file), `==` on generic records (records have no `==` yet), supertraits, associated constants, laws in traits and `Eq.lawful`, builtin `Eq`/`Ord`/`Show`
 impls and `==`/`<` through them, generic impls, `by` delegation, trait type parameters
 (`Codec<F>`), operators `get`/`set`, P4 templates and lambdas, P5 derive and the SCALE
 codecs, P6 stored closures.
@@ -3296,6 +3302,15 @@ in the commit.
 - 2026-11-11: §3.4, §3.11 (stream `poly`, P3 core): the representation of trait methods
   and impls as generic functions and their instances, the Lean class shape (every field
   `Except Trap`), and the status of §3 written down.
+- 2026-11-11: §3.2, §3.11 (stream `poly`, P2): until Mono a generic type at arguments is
+  `Ty.adt name args` (a generic record too; `Ty.record` keeps no arguments, so F2's `args`
+  on `record` is not needed); Mono then makes one instance per use, the record
+  `Ty.record "Pair<U32, U64>"` or the enum `Ty.adt "E<U32>" []`, whose `DataDef` has
+  `instOf = (generic, args)`. An instance renders as its generic (`Pair(1, 2)`,
+  `E.V(3)`). The Lean model emits one parametrised `structure`/`inductive` per generic type
+  and an instance is that type applied (`Pair UInt32 UInt64`), so the `.mono` theorems of
+  generic functions over generic types stay `rfl`. A generic enum has no repr type and no
+  `fromDiscriminant`; type parameters of a type take no bounds.
 - 2026-11-11: §8 (stream `packages`, §8.9): what a program of a package contains (the
   entry file and what it reaches; other files' laws are checked where they are written);
   the `pkg::name` naming; workspace manifests for single files that import packages; the

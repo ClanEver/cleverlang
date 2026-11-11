@@ -47,9 +47,14 @@ partial def mapExpr (ft : Ty → Ty) (fc : String → String) : Expr → Expr
   | .cast t k a => .cast (ft t) k (mapExpr ft fc a)
   | .intrinsic t op as => .intrinsic (ft t) op (as.map (mapExpr ft fc))
   | .call t p c as => .call (ft t) p (fc c) (as.map (mapArg ft fc))
-  | .field t r rn n i => .field (ft t) (mapExpr ft fc r) rn n i
+  | .field t r rn n i =>
+    -- a field of a generic record names the generic until its instance exists (§3.2)
+    let r' := mapExpr ft fc r
+    .field (ft t) r' (match r'.ty with | .record m => m | _ => rn) n i
   | .index t p a i c => .index (ft t) p (mapExpr ft fc a) (mapExpr ft fc i) c
-  | .record t n fs => .record (ft t) n (fs.map (mapExpr ft fc))
+  | .record t n fs =>
+    let t' := ft t
+    .record t' (match t' with | .record m => m | _ => n) (fs.map (mapExpr ft fc))
   | .arrayLit t es => .arrayLit (ft t) (es.map (mapExpr ft fc))
   | .arrayRepeat t e n => .arrayRepeat (ft t) (mapExpr ft fc e) n
   | .ite t c a b => .ite (ft t) (mapExpr ft fc c) (mapExpr ft fc a) (mapExpr ft fc b)
@@ -76,7 +81,9 @@ partial def mapPlace (ft : Ty → Ty) (fc : String → String) : Place → Place
   | .var t n m => .var (ft t) n m
   | .const t n => .const (ft t) n
   | .index t p b i c => .index (ft t) p (mapPlace ft fc b) (mapExpr ft fc i) c
-  | .field t b rn n i => .field (ft t) (mapPlace ft fc b) rn n i
+  | .field t b rn n i =>
+    let b' := mapPlace ft fc b
+    .field (ft t) b' (match b'.ty with | .record m => m | _ => rn) n i
   | .sub t p b o n c => .sub (ft t) p (mapPlace ft fc b) (mapExpr ft fc o) (mapExpr ft fc n) c
   | .records t p b o n c => .records (ft t) p (mapPlace ft fc b) (mapExpr ft fc o) (mapExpr ft fc n) c
 
@@ -203,5 +210,122 @@ partial def run (p : Program) : Except String Program := do
       (instName s!"{tr}.{m}" [h], s!"{tr}.{m}", [h])
   let instances := table ++ more.filter fun (n, _) => !(table.any (·.1 == n))
   return { p with funcs := p.funcs ++ out.toList, instances }
+
+/-! ## Generic types (SPEC-v3 §3.2, stage P2)
+
+After the functions are monomorphised, every use of a generic `data`/`enum` at concrete type
+arguments, `Ty.adt "Pair" [U32, U64]`, becomes its instance: the record
+`Ty.record "Pair<U32, U64>"` or the enum `Ty.adt "E<U32>" []`, whose `DataDef` (the generic's
+fields with the arguments substituted, `instOf` set) is added to `datas`. Record
+constructions and field reads take the instance's name. The generic definitions stay in
+`datas` (with their `tparams`) for the Lean model and the generic functions; nothing after
+Mono reads them. -/
+
+/-- The generic types of a program, by name. -/
+def genericDatas (p : Program) : List DataDef := p.datas.filter (!·.tparams.isEmpty)
+
+/-- A use of a generic type at concrete arguments ↦ its instance type (bottom up). -/
+partial def instTy (gs : List DataDef) : Ty → Ty
+  | .array e n => .array (instTy gs e) n
+  | .slice e => .slice (instTy gs e)
+  | .buf e => .buf (instTy gs e)
+  | .tuple ts => .tuple (ts.map (instTy gs))
+  | .adt n as =>
+    let as' := as.map (instTy gs)
+    match gs.find? (·.name == n) with
+    | some d =>
+      if as.any Ty.hasTvar then .adt n as'
+      else if d.isEnum then .adt (instName n as) [] else .record (instName n as)
+    | none => .adt n as'
+  | t => t
+
+/-- The concrete uses of generic types inside `t`, innermost first. -/
+partial def genericUses (gs : List DataDef) : Ty → List (String × List Ty)
+  | .array e _ | .slice e | .buf e => genericUses gs e
+  | .tuple ts => ts.flatMap (genericUses gs)
+  | .adt n as =>
+    let inner := as.flatMap (genericUses gs)
+    if gs.any (·.name == n) && !as.any Ty.hasTvar then inner ++ [(n, as)] else inner
+  | _ => []
+
+/-- Every type of a function's code: expression types, `let` types, parameters, result. -/
+def funcTys (f : Func) : List Ty :=
+  let fromE := fun (acc : List Ty) (e : Expr) =>
+    let acc := e.ty :: acc
+    match e with
+    | .block _ ss _ => ss.foldl (fun acc s => match s with
+        | .let _ _ t _ _ => t :: acc
+        | _ => acc) acc
+    | _ => acc
+  f.params.map (·.ty) ++ [f.ret] ++ (f.codeExprs ++ f.decreases).foldl (foldExpr fromE) []
+
+/-- A value of type `t` (before Mono) with its records and enums renamed to the instances. -/
+partial def instValue (gs : List DataDef) (env : RecordEnv) (t : Ty) (v : Value) : Value :=
+  match v, t with
+  | .array e xs, _ => .array (instTy gs e) (xs.map (instValue gs env e))
+  | .record n fs, _ =>
+    let fts := match env.genericRecord? t with
+      | some d => d.fields.map (·.ty)
+      | none => ((env.find? n).map fun d => d.fields.map (·.ty)).getD []
+    let n' := match instTy gs t with | .record m => m | _ => n
+    .record n' ((fs.zip (fts ++ List.replicate fs.length .unit)).map fun (x, ft) => instValue gs env ft x)
+  | .variant _ vn fs, _ =>
+    let fts := match env.enumDef? t with
+      | some d => match d.variant? vn with
+        | some (_, vd) => vd.fields.map (·.ty)
+        | none => []
+      | none => []
+    .variant (instTy gs t) vn
+      ((fs.zip (fts ++ List.replicate fs.length .unit)).map fun (x, ft) => instValue gs env ft x)
+  | .buf e xs, _ => .buf (instTy gs e) xs
+  | .slice e xs, _ => .slice (instTy gs e) xs
+  | v, _ => v
+
+/-- Replace every use of a generic type at concrete arguments by its instance (see above). -/
+partial def runData (p : Program) : Except String Program := do
+  let gs := genericDatas p
+  if gs.isEmpty then return p
+  let env : RecordEnv := p.datas
+  -- the instances needed: every concrete use in the program, and the uses inside the
+  -- instances' own fields
+  let progTys := p.funcs.flatMap funcTys ++ p.consts.map (·.ty) ++
+    p.consts.flatMap (fun c => foldExpr (fun acc e => e.ty :: acc) [] c.init) ++
+    p.laws.flatMap (fun l => l.params.map (·.ty) ++ foldExpr (fun acc e => e.ty :: acc) [] l.claim) ++
+    p.ctFuncs.flatMap (fun (_, f) => funcTys f) ++
+    (p.datas.filter (·.tparams.isEmpty)).flatMap fun d =>
+      (d.fields ++ d.variants.flatMap (·.fields)).map (·.ty)
+  let mut todo : List (String × List Ty) := progTys.flatMap (genericUses gs)
+  let mut made : List String := []
+  let mut out : Array DataDef := #[]
+  while !todo.isEmpty do
+    let (g, args) := todo.head!
+    todo := todo.tail!
+    let n := instName g args
+    if made.contains n then continue
+    made := n :: made
+    if made.length > maxInstances then
+      throw s!"more than {maxInstances} generic instances (SPEC-v3 §3.2); the last: {n}"
+    let some d := gs.find? (·.name == g) | continue
+    let di := d.instantiate args
+    let fieldTys := (di.fields ++ di.variants.flatMap (·.fields)).map (·.ty)
+    todo := todo ++ fieldTys.flatMap (genericUses gs)
+    let fix (f : FieldDef) : FieldDef := { f with ty := instTy gs f.ty }
+    out := out.push { di with name := n, tparams := [], instOf := some (g, args),
+                              fields := di.fields.map fix,
+                              variants := di.variants.map fun v => { v with fields := v.fields.map fix } }
+  let ft := instTy gs
+  let fixD (d : DataDef) : DataDef :=
+    if !d.tparams.isEmpty then d else
+    let fix (f : FieldDef) : FieldDef := { f with ty := ft f.ty }
+    { d with fields := d.fields.map fix,
+             variants := d.variants.map fun v => { v with fields := v.fields.map fix } }
+  return { p with
+    datas := p.datas.map fixD ++ out.toList
+    funcs := p.funcs.map (mapFunc ft id)
+    consts := p.consts.map fun c =>
+      { c with ty := ft c.ty, init := mapExpr ft id c.init, value := instValue gs env c.ty c.value }
+    laws := p.laws.map fun l =>
+      { l with params := l.params.map (fun q => { q with ty := ft q.ty }), claim := mapExpr ft id l.claim }
+    ctFuncs := p.ctFuncs.map fun (n, f) => (n, mapFunc ft id f) }
 
 end Clever.Core.Mono

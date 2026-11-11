@@ -1,0 +1,7 @@
+// A field whose type contradicts the type argument fixed by an earlier field (SPEC-v3 §3.3).
+data Twice<T>(val a: T, val b: T)
+
+export fun f(x: U32, y: U64): U32 {
+  val t = Twice(x, y)
+  t.a
+}

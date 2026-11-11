@@ -1,0 +1,58 @@
+>>> swapped 3 4
+7
+>>> swapped 0 18446744073709551615
+18446744073709551615
+>>> swapped 4294967295 18446744069414584320
+18446744073709551615
+>>> boxed 9
+9
+>>> boxed 65535
+65535
+>>> nested 5
+5
+>>> nested 255
+255
+>>> either 5 true
+5
+>>> either 4000000000 false
+8000000000
+>>> either 4294967295 true
+4294967295
+>>> maybe 5 true
+105
+>>> maybe 5 false
+7
+>>> maybe 4294967196 true
+trap: overflow
+>>> maybe 4294967295 true
+trap: overflow
+>>> named 2 3
+33
+>>> named 0 0
+3
+>>> named 5 429496729
+4294967293
+>>> triple 1 2 true
+1003
+>>> triple 255 65535 false
+65790
+>>> found 4
+16
+>>> found 11
+0
+>>> found 9
+81
+>>> found 0
+0
+>>> mk 4
+Pair(4, true)
+>>> mk 2
+Pair(2, false)
+>>> mk 4294967295
+Pair(4294967295, true)
+>>> ext 5 7
+12
+>>> ext 4294967295 0
+4294967295
+>>> ext 4294967295 1
+trap: overflow

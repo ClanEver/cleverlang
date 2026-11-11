@@ -1,0 +1,8 @@
+// A unit variant of a generic enum without an expected type: nothing fixes `T`
+// (SPEC-v3 §3.3).
+enum Maybe<T> { Nothing, Just(val x: T) }
+
+export fun f(x: U32): U32 {
+  val m = Maybe.Nothing
+  x
+}

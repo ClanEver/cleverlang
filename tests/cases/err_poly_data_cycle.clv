@@ -1,0 +1,4 @@
+// A generic record that contains itself has no finite size (SPEC-v3 §3.2).
+data Node<T>(val v: T, val next: Node<T>)
+
+export fun f(x: U32): U32 = x

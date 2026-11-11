@@ -1,0 +1,69 @@
+// Generic `data` and `enum` (SPEC-v3 §3.2, stage P2): one, two and three type parameters;
+// type arguments explicit, from the expected type and inferred from the fields; nested
+// instances; a generic enum matched with `when` and `is`; generic functions over generic
+// types; named arguments and `copy`; a constant; Option of a generic record. Mono makes one
+// record or enum per instance, `Pair<U32, U64>`, which renders as `Pair(..)`.
+
+data Pair<A, B>(val first: A, val second: B)
+data Box<T>(val v: T)
+data Triple<A, B, C>(val a: A, val b: B, val c: C)
+enum Either<L, R> { Left(val l: L), Right(val r: R) }
+enum Maybe<T> { Nothing, Just(val x: T) }
+
+const ORIGIN: Pair<U32, U32> = Pair(1u32, 2u32)
+
+fun <A, B> swap(p: Pair<A, B>): Pair<B, A> = Pair(p.second, p.first)
+fun <T> unbox(b: Box<T>): T = b.v
+fun <T> orDefault(m: Maybe<T>, d: T): T = when (m) {
+  Maybe.Nothing -> d
+  is Maybe.Just -> m.x
+}
+fun <T> isJust(m: &Maybe<T>): Bool = m is Maybe.Just
+
+fun pick(e: Either<U32, U64>): U64 = when (e) {
+  is Either.Left -> e.l.toU64()
+  is Either.Right -> e.r
+}
+
+fun find(x: U32): Pair<U32, U32>? = if (x < 10u32) Pair(x, x * x) else null
+
+export fun swapped(a: U32, b: U64): U64 {
+  val p = Pair(a, b)
+  val q = swap(p)
+  q.first + q.second.toU64()
+}
+export fun boxed(x: U16): U16 = unbox(Box(x))
+export fun nested(x: U8): U8 {
+  val b: Box<Box<U8>> = Box(Box(x))
+  b.v.v
+}
+export fun either(x: U32, left: Bool): U64 {
+  val e: Either<U32, U64> = if (left) Either.Left(x) else Either.Right(x.toU64() * 2u64)
+  pick(e)
+}
+export fun maybe(x: U32, has: Bool): U32 {
+  val m: Maybe<U32> = if (has) Maybe.Just(x) else Maybe.Nothing
+  val j = if (isJust(m)) 100u32 else 0u32
+  orDefault(m, 7u32) + j
+}
+export fun named(a: U32, b: U32): U32 {
+  val p = Pair<U32, U32>(second = a, first = b)
+  val q = p.copy(second = 1u32)
+  p.first * 10u32 + q.second + ORIGIN.second
+}
+export fun triple(a: U8, b: U16, c: Bool): U64 {
+  val t = Triple(a, b, Box(c))
+  val k: U64 = if (t.c.v) 1000u64 else 0u64
+  t.a.toU64() + t.b.toU64() + k
+}
+export fun found(x: U32): U32 = (find(x) ?: Pair(0u32, 0u32)).second
+export fun mk(a: U32): Pair<U32, Bool> = Pair(a, a > 3u32)
+
+// extension functions on generic heads: generic functions whose receiver fixes the arguments
+fun <T> Box<T>.get(this): T = this.v
+fun <A, B> Pair<A, B>.flip(&this): Pair<B, A> = Pair(this.second, this.first)
+
+export fun ext(x: U32, y: U16): U32 {
+  val p = Pair(x, y).flip()
+  p.second + Box(y).get().toU32()
+}

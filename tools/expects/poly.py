@@ -123,6 +123,7 @@ def register(m):
     register_generic_adt(m)
     register_trait(m)
     register_operator(m)
+    register_generic_data(m)
 
 
 def register_generic(m):
@@ -362,4 +363,51 @@ def register_operator(m):
         ("glPow", lambda a, e: pow_(a % PGL, e, PGL), [[3, 100], [7, PGL - 2], [M64, 2**63], [0, 5], [5, 0]]),
         ("fermat", lambda a: pow_(a % P61, P61 - 1, P61) == 1 and pow_(a % PGL, PGL - 1, PGL) == 1,
          [[12345], [1], [P61], [P61 * 3]]),
+    ]
+
+
+def register_generic_data(m):
+    """poly_generic_data: generic records are tuples ("Pair", first, second), enums are
+    ("Left", l) / ("Right", r) and None / ("Just", x); checked arithmetic as in Clever."""
+    CASE = m.CASE
+    add, mul = m.add, m.mul
+
+    def swapped(a, b):
+        p = ("Pair", a, b)
+        q = ("Pair", p[2], p[1])                  # swap
+        return add(64, q[1], q[2])
+
+    def either(x, left):
+        if left:
+            return x                              # Left(x), pick: e.l.toU64()
+        return mul(64, x, 2)                      # Right(x * 2), pick: e.r
+
+    def maybe(x, has):
+        j = 100 if has else 0                     # isJust(m)
+        return add(32, x if has else 7, j)        # orDefault(m, 7) + j
+
+    def named(a, b):
+        p = ("Pair", b, a)                        # second = a, first = b
+        q = ("Pair", p[1], 1)                     # copy(second = 1)
+        return add(32, add(32, mul(32, p[1], 10), q[2]), 2)   # + ORIGIN.second
+
+    def triple(a, b, c):
+        k = 1000 if c else 0
+        return add(64, add(64, a, b), k)
+
+    def found(x):
+        p = ("Pair", x, mul(32, x, x)) if x < 10 else None
+        return (p if p is not None else ("Pair", 0, 0))[2]
+
+    CASE["poly_generic_data"] = [
+        ("swapped", swapped, [[3, 4], [0, 2**64 - 1], [2**32 - 1, 2**64 - 2**32]]),
+        ("boxed", lambda x: x, [[9], [2**16 - 1]]),
+        ("nested", lambda x: x, [[5], [255]]),
+        ("either", either, [[5, True], [4000000000, False], [2**32 - 1, True]]),
+        ("maybe", maybe, [[5, True], [5, False], [2**32 - 100, True], [2**32 - 1, True]]),
+        ("named", named, [[2, 3], [0, 0], [5, 429496729]]),
+        ("triple", triple, [[1, 2, True], [255, 65535, False]]),
+        ("found", found, [[4], [11], [9], [0]]),
+        ("mk", lambda a: ("Pair", a, a > 3), [[4], [2], [2**32 - 1]]),
+        ("ext", lambda x, y: add(32, x, y), [[5, 7], [2**32 - 1, 0], [2**32 - 1, 1]]),
     ]

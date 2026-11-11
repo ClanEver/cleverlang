@@ -352,7 +352,18 @@ def Env.gname (env : Env) (n : String) : String :=
   | some l => l
   | none => quoteIdent n
 
+/-- An instance of a generic type made by Mono (`Pair<U32, U64>`, SPEC-v3 §3.2) stands for
+its generic: the Lean model has one parametrised `structure`/`inductive` per generic type,
+and the instance is that type applied to its arguments. -/
+def Env.generic (env : Env) (r : String) : String :=
+  match env.prog.findData? r with
+  | some d => match d.instOf with
+    | some (g, _) => g
+    | none => r
+  | none => r
+
 def Env.fname (env : Env) (r f : String) : String :=
+  let r := env.generic r
   match env.fnames.lookup (r, f) with
   | some l => l
   | none => quoteIdent f
@@ -399,7 +410,7 @@ def instLeanBase (n : String) : String :=
     if c == '<' || c == ',' then some '$' else if c == '>' || c == ' ' then none else some c)
 
 /-- The record name as a Lean name (for `R.mk`, `R.f`). -/
-def Env.rname (env : Env) (r : String) : String := env.gname r
+def Env.rname (env : Env) (r : String) : String := env.gname (env.generic r)
 
 /-- `R.f` accessor. -/
 def Env.accessor (env : Env) (r f : String) : String := s!"{env.rname r}.{env.fname r f}"
@@ -460,13 +471,19 @@ partial def tyStr (env : Env) : Ty → String
   | .sint w => s!"(BitVec {w.bits})"
   | .unit => "Unit"
   | .array e n => s!"(Vector {tyStr env e} {n})"
-  | .record r => env.rname r
+  | .record r => match env.prog.findData? r with
+    | some { instOf := some (g, as), .. } => s!"({env.rname g} {" ".intercalate (as.map (tyStr env))})"
+    | _ => env.rname r
   | .vec l n => s!"(Vector UInt{l.bits} {n})"
   | .slice e => s!"(Array {tyStr env e})"
   | .tuple ts => "(" ++ " × ".intercalate (ts.map (tyStr env)) ++ ")"
   | .adt "Option" [t] => s!"(Option {tyStr env t})"
   | .adt "Result" [t, e] => s!"(Result {tyStr env e} {tyStr env t})"
-  | .adt n _ => env.rname n
+  | .adt n [] => match env.prog.findData? n with
+    | some { instOf := some (g, as), .. } => s!"({env.rname g} {" ".intercalate (as.map (tyStr env))})"
+    | _ => env.rname n
+  -- a generic enum or record at type arguments, inside a generic definition (§3.8)
+  | .adt n as => s!"({env.rname n} {" ".intercalate (as.map (tyStr env))})"
   -- SPEC-v3 §2.9: `Buf T ↦ Array T` (`Bytes ↦ Array UInt8`)
   | .buf e => s!"(Array {tyStr env e})"
   -- a type parameter of a generic definition (SPEC-v3 §3.8): its Lean binder
@@ -1330,8 +1347,7 @@ partial def topoSort (names : List String) (deps : String → List String) (what
 partial def tyRecords : Ty → List String
   | .record r => [r]
   | .array e _ | .slice e => tyRecords e
-  | .adt n [] => if n == "Option" || n == "Result" then [] else [n]
-  | .adt _ as => as.flatMap tyRecords
+  | .adt n as => (if n == "Option" || n == "Result" then [] else [n]) ++ as.flatMap tyRecords
   | _ => []
 
 /-- Lean names for all globals and record fields. -/
@@ -2231,26 +2247,39 @@ def proofStatus (p : Program) (moduleName : String) : String :=
   s!"# Proof status: `{moduleName}`\n\n| law | status |\n|---|---|\n" ++
     String.join (p.laws.map (row · ++ "\n"))
 
+/-- The binders `(A : Type) (B : Type)` of a generic type, the type applied to them
+`(Pair A B)`, and the instance prefix `{A B} [Render A] [Render B]` of its rendering
+(SPEC-v3 §3.2, §3.8); a plain type has none of them. -/
+def genericParts (env : Env) (d : DataDef) : String × String × String :=
+  let rn := env.rname d.name
+  if d.tparams.isEmpty then ("", rn, "") else
+  let qs := d.tparams.map quoteIdent
+  (String.join (qs.map fun q => s!" ({q} : Type)"),
+   s!"({rn} {" ".intercalate qs})",
+   s!" \{{" ".intercalate qs}}" ++ String.join (qs.map fun q => s!" [Render {q}]"))
+
 def emitRecord (env : Env) (d : DataDef) : String :=
   let rn := env.rname d.name
+  let (binders, applied, rinst) := genericParts env d
   let fields := d.fields.map fun f => s!"  {env.fname d.name f.name} : {tyStr env f.ty}\n"
   let renders := d.fields.map fun f => renderFor f.ty s!"({env.accessor d.name f.name} r)"
   let renderBody := if d.fields.isEmpty then s!"\"{d.name}()\""
     else s!"\"{d.name}(\" ++ \", \".intercalate [{", ".intercalate renders}] ++ \")\""
-  s!"/-- Clever: `data {d.name}(…)` -/\nstructure {rn} where\n" ++ String.join fields ++
+  s!"/-- Clever: `data {d.name}(…)` -/\nstructure {rn}{binders} where\n" ++ String.join fields ++
     "  deriving Repr, BEq, DecidableEq, Inhabited\n\n" ++
-    s!"instance : Render {rn} where\n  render r := {renderBody}\n"
+    s!"instance{rinst} : Render {applied} where\n  render r := {renderBody}\n"
 
 /-- `enum E` ↦ `inductive E` with one constructor per variant, and its rendering
 (SPEC-v3 §1.4, §0.8 F7). -/
 def emitEnum (env : Env) (d : DataDef) : String :=
   let rn := env.rname d.name
+  let (binders, applied, rinst) := genericParts env d
   -- variants with fields first: Lean's runtime gives a constructor with fields a small
   -- tag (at most 244), the order of constructors means nothing else here
   let ordered := d.variants.filter (!·.fields.isEmpty) ++ d.variants.filter (·.fields.isEmpty)
   let ctors := ordered.map fun v =>
     let args := v.fields.map fun f => tyStr env f.ty ++ " → "
-    s!"  | {variantLean v.name} : {String.join args}{rn}\n"
+    s!"  | {variantLean v.name} : {String.join args}{applied}\n"
   let renders := d.variants.map fun v =>
     let xs := (List.range v.fields.length).map fun i => s!"_x{i}"
     let pat := if xs.isEmpty then s!".{variantLean v.name}" else s!".{variantLean v.name} {" ".intercalate xs}"
@@ -2259,9 +2288,9 @@ def emitEnum (env : Env) (d : DataDef) : String :=
         let parts := (v.fields.zip xs).map fun (f, x) => renderFor f.ty x
         s!"\"{d.name}.{v.name}(\" ++ \", \".intercalate [{", ".intercalate parts}] ++ \")\""
     s!"    | {pat} => {body}\n"
-  s!"/-- Clever: `enum {d.name}` -/\ninductive {rn} where\n" ++ String.join ctors ++
+  s!"/-- Clever: `enum {d.name}` -/\ninductive {rn}{binders} where\n" ++ String.join ctors ++
     "  deriving Repr, BEq, DecidableEq, Inhabited\n\n" ++
-    s!"instance : Render {rn} where\n  render\n" ++ String.join renders
+    s!"instance{rinst} : Render {applied} where\n  render\n" ++ String.join renders
 
 /-- Can a record be decoded from bytes (a plain record, v2 §4.3)? -/
 partial def codecTy (env : Env) : Ty → Bool
@@ -2456,9 +2485,11 @@ def modelParts (p : Core.Program) (moduleName : String) : Except String ModelPar
   -- generic definitions are modelled once each (SPEC-v3 §3.8), beside their instances
   let p : Core.Program := { p with funcs := p.funcs ++ p.ctFuncs.map (·.2) ++ p.generics }
   let (env, funcs) ← buildEnv p moduleName
-  let recOrder ← topoSort (p.datas.map (·.name))
+  -- an instance of a generic type is that type applied (`Env.generic`): not emitted
+  let recOrder ← topoSort ((p.datas.filter (·.instOf.isNone)).map (·.name))
     (fun r => ((p.findData? r).map fun d =>
-      (d.fields ++ d.variants.flatMap (·.fields)).flatMap (tyRecords ·.ty)).getD []) "record"
+      (d.fields ++ d.variants.flatMap (·.fields)).flatMap (tyRecords ·.ty)).getD []
+        |>.map env.generic) "record"
   let feat := features p
   let records := recOrder.filterMap p.findData? |>.map fun d =>
     if d.isEnum then emitEnum env d else

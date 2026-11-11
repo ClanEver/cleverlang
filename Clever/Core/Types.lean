@@ -330,6 +330,13 @@ structure DataDef where
   variants : List VariantDef := []
   /-- The declared repr type (`enum E: U8 { .. }`), if any. -/
   repr : Option Width := none
+  /-- `data Pair<A, B>` / `enum E<T>` (SPEC-v3 §3.2): the type parameters of a generic type;
+  its field types mention them as `Ty.tvar`. Before Mono a use of it is `Ty.adt name args`;
+  Mono replaces each use with concrete arguments by an instance (`instOf`). -/
+  tparams : List String := []
+  /-- An instance of a generic type made by Mono, named `Pair<U32, U64>`: the generic and
+  its type arguments. -/
+  instOf : Option (String × List Ty) := none
   deriving Repr, BEq, Inhabited
 
 namespace VariantDef
@@ -372,6 +379,23 @@ abbrev RecordEnv := List DataDef
 def RecordEnv.find? (env : RecordEnv) (name : String) : Option DataDef :=
   List.find? (·.name == name) env
 
+/-- A generic type's definition at the type arguments `args` (SPEC-v3 §3.2): its field types
+with the type parameters substituted. -/
+def DataDef.instantiate (d : DataDef) (args : List Ty) : DataDef :=
+  let σ := d.tparams.zip args
+  let sf := fun (f : FieldDef) => { f with ty := f.ty.subst σ }
+  { d with fields := d.fields.map sf,
+           variants := d.variants.map fun v => { v with fields := v.fields.map sf } }
+
+/-- A generic record used at `args` (`Ty.adt "Pair" [U32, U64]` before Mono, SPEC-v3 §3.2):
+its definition with the arguments substituted. -/
+def RecordEnv.genericRecord? (env : RecordEnv) : Ty → Option DataDef
+  | .adt n args@(_ :: _) => match env.find? n with
+    | some d => if !d.isEnum && d.tparams.length == args.length then some (d.instantiate args)
+      else none
+    | none => none
+  | _ => none
+
 /-- The definition of a sum type: a user enum, or `Option<T>` (`None`, `Some(val value: T)`)
 and `Result<T, E>` (`Ok(val value: T)`, `Err(val error: E)`) instantiated at their
 arguments (SPEC-v3 §0.7: the built-in generic enums). -/
@@ -386,6 +410,11 @@ def RecordEnv.enumDef? (env : RecordEnv) : Ty → Option DataDef
     some { name := "Result", fields := [], isEnum := true, variants := [ok, err] }
   | .adt n [] => match env.find? n with
     | some d => if d.isEnum then some d else none
+    | none => none
+  -- a generic enum at its type arguments (SPEC-v3 §3.2), before Mono
+  | .adt n args => match env.find? n with
+    | some d => if d.isEnum && d.tparams.length == args.length then some (d.instantiate args)
+      else none
     | none => none
   | _ => none
 
@@ -572,7 +601,10 @@ partial def zero (env : RecordEnv) : Ty → Value
 
 /-- The source name of a declaration: another package's `pkg::Name` (SPEC-v3 §8.1) renders
 as `Name`. -/
-def srcName (n : String) : String := (n.splitOn "::").getLastD n
+def srcName (n : String) : String :=
+  -- an instance of a generic type, `Pair<U32, U64>`, renders as its generic (SPEC-v3 §3.2)
+  let n := (n.splitOn "<").headD n
+  (n.splitOn "::").getLastD n
 
 /-- Surface-like rendering: `true`, `42`, `()`, `[1, 2]`, `R(1, 2)`. Used by `clever run`
 output and test expectations, so keep it stable. -/

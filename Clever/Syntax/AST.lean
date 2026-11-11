@@ -406,6 +406,8 @@ structure DataDecl where
   `fields` (each `var`), the members read and assign them by name. -/
   isActor : Bool := false
   actorMembers : List FunDecl := []
+  /-- `data Pair<A, B>(..)` (SPEC-v3 §3.2): the type parameters, with their positions. -/
+  tparams : List (Pos × String) := []
   deriving Repr, BEq, Inhabited
 
 /-- One variant of an `enum`: `Name`, `Name(val f: T, ...)`, `Name = 3`. -/
@@ -422,6 +424,8 @@ structure EnumDecl where
   name     : String
   repr     : Option TypeExpr := none
   variants : List VariantDecl
+  /-- `enum E<T> { .. }` (SPEC-v3 §3.2): the type parameters, with their positions. -/
+  tparams : List (Pos × String) := []
   deriving Repr, BEq, Inhabited
 
 /-- `instance X = Name(e1, ..., ek)` (v2 §3.1). -/
