@@ -19,18 +19,29 @@ fun name(p: T, q: &Array<U64, 12>, r: &mut Array<U64, 12>): T { ... }   // total
 fun name(p: T): T = expr                   // expression body
 export fun name(...)                       // exported (C symbol / wasm export)
 extern fun name(...): T                    // imported (C extern / wasm import "env")
-law name(x: U64, y: U64): <bool expr>      // a claim; emitted to the Lean model as a theorem
-  proof by <lean tactic text until end of line or indented block>
-import "dir/file.clv"                      // on a line of its own: include another source file
+law name(x: U64, y: U64): <bool expr>      // a claim; tested by `clever test`
+  proof by bv                              // proven by the Clever kernel (bit-blasting, SPEC-v3 §9)
+  proof by lean: <tactics>                 // or Lean tactics on the model, to end of line or an
+                                           // indented block (`clever prove`, SPEC-v1 §11.4)
+package app                                // first line of a package file; `import crypto.sha256` (SPEC-v3 §8.1)
 ```
-`import` is textual and resolved before parsing (`Driver.loadSource`): the path is relative
-to the importing file, every file is included once, and everything it declares (exports and
-laws too) becomes part of the program. `clever expand F` prints the combined source.
+The textual `import "dir/file.clv"` of v0 was replaced by packages: a directory with a
+`clever.toml` is a package, `package NAME` starts each of its files, and `import pkg.file`
+names another file (SPEC-v3 §8.1). `clever expand F` prints the combined source.
 Types: `Bool`, `U8`, `U16`, `U32`, `U64`, `U128`, `Unit`, `Array<T, N>` (fixed size N, value
-type), records from `data`. (Bytes, enums, Option come in week 2.)
+type), records from `data` (slices, `Bytes`, `Vec`, signed integers, enums, `Option` and the rest
+are in SPEC-v1, v2 and v3). A law without `proof by`
+is tested only. A law about `Vec` values is always tested only: vector operations are not in
+the Clever kernel's fragment (`clever kernel fragment F` lists what is), and `proof by bv`
+on one fails with `not in the kernel fragment`.
 
 Statements / expressions (strict, left-to-right evaluation):
-- `val x = e`, `val x: T = e`, `var x = e`, `x = e`, `a[i] = e` (on `var` or `&mut` arrays),
+- `val x = e`, `val x: T = e`, `var x = e`, `x = e`, `a[i] = e` (on `var` or `&mut` arrays).
+  A `val` may reuse the name of a local of an enclosing scope; over a `var` that is a
+  warning (`val acc = acc +% i` in a loop declares a new `acc`; `acc = acc +% i` updates it).
+- Array literals: `[a, b, c]` and the repeat form `[x; N]` (`N` a literal or `const`; `x`
+  evaluated once): `var buf = [0u8; 64]`, `val z: Array<U32, 16> = [0; 16]`.
+- `r.f` field read,
   `r.f` field read, `R(f1 = a, f2 = b)` construction (named or positional), `r.copy(f2 = b)`.
 - `if (c) { ... } else { ... }` and as expression; `when { c1 -> e1  c2 -> e2  else -> e3 }`.
 - `for (i in a until b) { ... }` (bounded loop, i: U32 or U64), `return e`.
@@ -38,8 +49,9 @@ Statements / expressions (strict, left-to-right evaluation):
   typed from context (error if ambiguous).
 - Arithmetic: `+ - *` are **checked** (trap on overflow); `+% -% *%` wrap; `/ %` trap on zero;
   `& | ^ ~ << >>` (shift amount must be < width, else trap); comparisons; `&& || !` (short-circuit).
-- Casts: `x.toU8()` ... `x.toU128()` (narrowing truncates explicitly: `x.truncU32()`), `b.toU64()`
-  for Bool. Intrinsics: `mulHi(a: U64, b: U64): U64` (high 64 bits of the 128-bit product),
+- Casts: `x.toU8()` ... `x.toU128()` widen only (a narrowing `toU8` is a compile error);
+  narrowing is explicit: `x.truncU8()` ... `x.truncU64()` keep the low bits,
+  `x.checkedU8()` ... trap when the value does not fit; `b.toU64()` for Bool. Intrinsics: `mulHi(a: U64, b: U64): U64` (high 64 bits of the 128-bit product),
   `mulWide(a, b): U128`, `rotl(x, k)`, `rotr(x, k)`.
 - Traps: overflow, div by zero, out-of-bounds index, bad shift → `abort` (C: `__builtin_trap()`,
   wasm: `unreachable`). A check is omitted only when the compiler can prove it (v0: constant

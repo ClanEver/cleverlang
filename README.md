@@ -166,18 +166,23 @@ fun add(a: U64, b: U64): U64 {
 }
 
 law canon_lt(x: U64): canon(x) < P
-  proof by
-    intro x
-    ...                                     // Lean tactics, checked against the model
+  proof by bv                               // the Clever kernel: bit-blasting, a checked certificate
 
 // For canonical inputs, add is (a + b) mod p over Nat and never traps.
 law add_spec(a: U64, b: U64): a >= P || b >= P || add(a, b).toU128() == (a.toU128() + b.toU128()) % P.toU128()
-  proof by
-    ...
+  proof by bv
+
+// reduce128_spec and mul_spec (128-bit reduction mod p) are out of reach of bit-blasting:
+law reduce128_spec(lo: U64, hi: U64): ...
+  proof by lean:
+    intro lo hi
+    ...                                     // Lean tactics, checked against the model
 ```
 
-`clever lean` turns each `law` into a Lean `theorem` about the generated
-model, and its `proof by` text becomes the proof. `proofs/check.sh` checks
+`proof by bv` is checked by the Clever kernel (SPEC-v3 §9); `proof by lean:` is Lean
+tactic text: `clever lean` turns each `law` into a Lean `theorem` about the generated
+model, and that text becomes the proof (`clever prove`). A law without `proof by` is tested
+by `clever test` only. `proofs/check.sh` checks
 the theorems, audits their axioms, and confirms that planted one-token bugs
 in the field code break them.
 
