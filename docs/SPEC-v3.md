@@ -2824,7 +2824,9 @@ not compile code; every program still runs on all four, and wasm-direct as befor
   with `not in the kernel fragment: …`. It is **trusted and tested**: `clever kernel diff`
   runs every translatable function of `lib/`, `examples/` and `tests/cases/` through `den`
   and through the interpreter on 40 inputs each (edge values, then pseudo-random):
-  647 function translations, 25,880 calls, no mismatch.
+  649 function translations, 25,960 calls, no mismatch. `suspend` functions (the program
+  fragment, which the Lean model leaves out as well) are refused: the interpreter runs them
+  only as state machines, so `diff` could not test their translation.
 - **Surface** (K2, part): `proof by bv` and `proof by bv(timeout = N)` (seconds, default 60)
   are Clever proofs; a text starting with `lean:` keeps the export route; anything else is a
   compile error naming both (`Driver.checkAstWith`, `Clever/Kernel/Script.lean`). Every
@@ -2852,10 +2854,33 @@ not compile code; every program still runs on all four, and wasm-direct as befor
   with their mutants by `proofs/check.sh` and `tests/crypto/sha2_proofs.py` (every mutant
   is still killed: 4 Goldilocks, 8 + 8 SHA-2, 7 ML-KEM); `tests/cases/err_kernel_tactic`.
 
-Observed in the VM (not a benchmark; a host measurement is not taken): a `bv` law checks
-in 30 ms to 6 s of kernel time (bit-blasting again plus LRAT checking), the solver taking
-about as long or up to 6x longer; `sub_add` of `goldilocks.clv` is the slowest (about 30 s
-of solving, 5 s of checking).
+- **The kernel recheck of cached certificates** (K3's "fast checker whose results the small
+  kernel rechecks"; the fast checker is CaDiCaL, unproven, outside Lean): `clever prove`
+  keeps the certificate the kernel accepted in the proof cache (`<key>.lrat`) and on a later
+  run hands it to the kernel, starting the solver only if the kernel rejects it. The cache
+  holds untrusted certificates, never verdicts: every run still checks every `bv` law with
+  the kernel. Tested by `tests/kernel/run.sh` (both laws of `u128.clv` rechecked from the
+  cache; a cached certificate replaced by the other law's is rejected and the solver runs
+  again). `CLEVER_KERNEL_TIMES=1` prints, per law, the solver or cache and the kernel time.
+- **The checker measurement** (K3, §9.6): `clever kernel bench F...` (per `bv` law: term
+  nodes, CNF size, certificate size, translation, solver and kernel time; and the
+  translation of every definition) and `tools/bench_checker.py`, which runs it over
+  `lib/crypto/` and `examples/`, Bend's checker on its `defs_12800` corpus in the same
+  session, and the compile-time comparison below.
+
+Measured on the host (Apple M5 Max, 2026-11-11, `tools/bench_checker.py --runs 3`, best of
+three, under the host lock): the 34 `bv` laws check in **5.66 s of kernel time** in all
+(median 10 ms per law; `goldilocks.sub_add` 3.30 s, `sha512.schedule_spec` 0.79 s, every other
+law under 0.3 s), after 17.64 s of solving (11.15 s of it `sub_add`); with the certificates
+cached, a re-run of `clever prove` costs the kernel time only. Translating the 294 of 748
+definitions of `lib/crypto/` and `examples/` that are in the kernel fragment takes 0.011 s
+(about 26,000 definitions/s). In the same session Bend's checker (`7dadf868`) checked
+`defs_12800` in 0.283 s (about 45,000 definitions/s). **No ratio is claimed** (see Not built).
+**Compile time without proofs**: `clever c` over the 19 compilable programs of the corpus,
+this branch against the commit before the kernel (`f651092`), alternating, best of three:
+31.07 s against 31.23 s (0.995; worst file `blake2b.clv`, 2.485 s against 2.467 s, +0.7%,
+within noise), with byte-identical C. The kernel is not on the compile path: `clever c` only
+checks that each `proof by` text is `lean:` or a known Clever tactic.
 
 **Not built**:
 
@@ -2865,10 +2890,12 @@ of solving, 5 s of checking).
 - **K2's other tactics** (`intro`, `exact`, `cases`, `induction`, `rewrite`, `simp`,
   `decide`), proof terms that combine laws (a law cannot use another law as a lemma), and
   Clever proofs of `ensures` clauses (refused with `not implemented yet`).
-- **K3's measurement against Bend.** The inputs are not comparable: this kernel rechecks
-  LRAT certificates of bit-vector laws; Bend's checker type-checks dependent definitions
-  (and cannot evaluate `2^16`, GATE0.md). No ratio is claimed. `tools/bench_checker.py` does
-  not exist.
+- **Gate 1's ratio against Bend.** Both checkers are measured in one session (above), but
+  on inputs that are not comparable: this kernel rechecks LRAT certificates of bit-vector
+  laws; Bend's checker type-checks dependent definitions (and cannot evaluate `2^16`,
+  GATE0.md), and neither can check the other's corpus. The corpus §9.3 names (≥ 10,000
+  definitions type-checked) needs K1 in full. No ratio is claimed, so Gate 1's kill criterion
+  is not evaluated. The fast checker is CaDiCaL (C++), not an optimised checker in Lean.
 - **K4.** `clever prove` uses the Clever kernel for `proof by bv` and Lean for `proof by
   lean:`; there is no `--via lean` cross-check of a kernel law.
 - **GATE0.md's Gate 1 design**: BendTT's calculus with `Lit` and the accelerator table, its
@@ -3507,6 +3534,13 @@ in the commit.
   GATE0.md does not arise). §9.3 K2: the Clever proof language has one tactic, `bv`; every
   existing Lean proof text now starts with `lean:`. New status word as in §9.6:
   `proven (clever kernel)`.
+- 2026-11-11 (`kernel`, second pass): §9.7 adds the kernel recheck of cached certificates
+  (`clever prove` caches the solver's certificate, never a verdict, and the kernel rechecks
+  it on every run), `clever kernel bench` and `tools/bench_checker.py` with host numbers
+  (34 laws, 5.66 s of kernel time; Bend's `defs_12800` 0.283 s in the same session; no ratio,
+  the inputs are not comparable), compile time without proofs unchanged (0.995, identical C),
+  and `fromCore` refusing `suspend` functions (found by `clever kernel diff` on
+  `tests/cases/conc_tasks.clv`, which landed with §10).
 ---
 
 ## Appendix A. Decisions

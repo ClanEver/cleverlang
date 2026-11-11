@@ -99,8 +99,11 @@ pitch) is at risk; investigate before building more surface language.
 (`Clever/Kernel/`), proved sound and consistent in Lean, and checks laws written
 `proof by bv` (bit-blasting with an LRAT certificate the kernel verifies); 34 laws of
 `examples/`, SHA-256, SHA-512 and ML-KEM-768 are proven by it. Its calculus is Gate 0's
-first-order semantic one, not BendTT. The speed comparison with Bend's checker was not made
-(no comparable input); the kill criterion is therefore not evaluated.
+first-order semantic one, not BendTT. Measured on the host (`tools/bench_checker.py`): the
+kernel rechecks the 34 laws' certificates in 5.66 s (median 10 ms per law), and Bend's checker
+does `defs_12800` in 0.283 s in the same session, but the inputs are not comparable (LRAT
+certificates of bit-vector laws against dependent definitions), so no ratio is claimed and the
+kill criterion is not evaluated. Builds that check no proofs are not slower (0.995).
 
 ## Gate 2 — STF wasm ≤ Rust
 
