@@ -1,8 +1,8 @@
 build      program                  sha256:e8a9564893270ff4b55778f36e710403a51e090aa8863a4024198b285478fad9  (Core hash of the program, SPEC-v3 §6.4; `clever hash` per definition)
 target     route                    wasm-c (consensus route, SPEC-v3 §0.4: wasm32 C linked by clang/LLVM)
-proven     removed checks           71 (overflow 33, bounds 33, shift 5)
+proven     removed checks           74 (overflow 33, bounds 36, shift 5)
            legalization             8 rewrites with a lemma: narrow compare, narrow masked op, narrow not, narrow unmasked op, pair add, pair lshr, pair mul, pair shl (the algorithm; its emission as Flow is tested)
-checked    trap sites               16 (bounds 8, overflow 6, shift 1, unreachable 1)
+checked    trap sites               13 (bounds 5, overflow 6, shift 1, unreachable 1)
 tested     passes                   Parser, Elab, Effects, Secrecy, Ownership, Moves, Lower, Optimize, Legalize, C printer (wasm32) (differential: interp, c, wasm, lean)
            legalization             4 rewrites without a lemma: narrow memory access (relaxed form), narrow width conversion, pair width conversion, primitive expansion
 assumed    host obligations         3 exports: valid, non-overlapping buffers; discard `&mut` memory (and the wasm instance) after a trap
@@ -15,11 +15,11 @@ function sha512Finish  (lib/crypto/ed25519.clv:481)
   checks      remaining      bounds 1
               removed        overflow (linear (1 facts, certificate checked)) 1
 function sha512  (lib/crypto/ed25519.clv:496)
-  checks      remaining      bounds 1
-              removed        overflow (linear (2 facts, certificate checked)) 1, bounds (linear (2 facts, certificate checked)) 1, bounds (linear (1 facts, certificate checked)) 1
+  checks      remaining      none
+              removed        bounds (range) 1, overflow (linear (2 facts, certificate checked)) 1, bounds (linear (2 facts, certificate checked)) 1, bounds (linear (1 facts, certificate checked)) 1
 function sha512Ram  (lib/crypto/ed25519.clv:506)
-  checks      remaining      bounds 2, overflow 1
-              removed        bounds (range) 6, bounds (branch) 2, overflow (range) 2, overflow (branch) 1, bounds (linear (1 facts, certificate checked)) 2, overflow (linear (2 facts, certificate checked)) 1, bounds (linear (2 facts, certificate checked)) 1
+  checks      remaining      overflow 1
+              removed        bounds (range) 8, bounds (branch) 2, overflow (range) 2, overflow (branch) 1, bounds (linear (1 facts, certificate checked)) 2, overflow (linear (2 facts, certificate checked)) 1, bounds (linear (2 facts, certificate checked)) 1
 function scNaf  (lib/crypto/ed25519.clv:612)
   checks      remaining      shift 1, overflow 1
               removed        overflow (range) 1, overflow (linear (2 facts, certificate checked)) 2, shift (linear (3 facts, certificate checked)) 1

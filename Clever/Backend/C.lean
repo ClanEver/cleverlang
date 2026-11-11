@@ -1072,8 +1072,9 @@ def emitData (cname : String) (d : DataSeg) : List String :=
       ("  " ++ ", ".intercalate ((bs.take 16).map fun b => hexNat b.toNat) ++ ",") ::
         chunks (bs.drop 16) fuel
   let body := if bytes.isEmpty then ["  0"] else chunks bytes bytes.length
+  -- `unused`: a table read only on one side of a `#if` (the SHA-3 instructions or not)
   [s!"/* data segment {commentSafe d.name} ({bytes.length} bytes) */",
-   s!"static _Alignas({al}) const uint8_t {cname}[{max bytes.length 1}] = \{"] ++ body ++
+   s!"static _Alignas({al}) __attribute__((unused)) const uint8_t {cname}[{max bytes.length 1}] = \{"] ++ body ++
    ["};", ""]
 
 partial def dataRefs : List Inst → List String

@@ -1,8 +1,8 @@
 build      program                  sha256:e05a0655fc4e9ef7bc166e6e0dbf66f2fe467f4f6f361caadb3237ab1accf4f5  (Core hash of the program, SPEC-v3 §6.4; `clever hash` per definition)
 target     route                    c (native; C printed for the host's C compiler)
-proven     removed checks           27 (bounds 22, overflow 5)
-checked    trap sites               12 (bounds 7, overflow 5)
-           scheduled order          245 regions reordered, each validated against the dependency table at compile time (SPEC-v2 §6)
+proven     removed checks           34 (bounds 29, overflow 5)
+checked    trap sites               5 (overflow 5)
+           scheduled order          244 regions reordered, each validated against the dependency table at compile time (SPEC-v2 §6)
 tested     passes                   Parser, Elab, Effects, Secrecy, Ownership, Moves, Lower, Optimize, Sched, Legalize, C printer (differential: interp, c, wasm, lean)
 assumed    laws                     10 not proven (not checked 10)
            host obligations         6 exports: valid, non-overlapping buffers; discard `&mut` memory (and the wasm instance) after a trap
@@ -27,7 +27,7 @@ function specSmallSigma1  (lib/crypto/sha256.clv:60)
   schedule    reordered      1 regions (9 items), validated
 function specCompress  (lib/crypto/sha256.clv:73)
   checks      remaining      none
-  schedule    reordered      5 regions (117 items), validated
+  schedule    reordered      5 regions (118 items), validated
 function maj  (lib/crypto/sha256.clv:112)
   checks      remaining      none
   schedule    reordered      1 regions (4 items), validated
@@ -45,12 +45,12 @@ function sha256CompressHw  (lib/crypto/sha256.clv:236)
   checks      remaining      none
   schedule    reordered      1 regions (83 items), validated
 function pad  (lib/crypto/sha256.clv:268)
-  checks      remaining      bounds 1, overflow 1
-              removed        bounds (range) 1, bounds (linear (2 facts, certificate checked)) 1
-  schedule    reordered      3 regions (16 items), validated
+  checks      remaining      overflow 1
+              removed        bounds (range) 2, bounds (linear (2 facts, certificate checked)) 1
+  schedule    reordered      3 regions (14 items), validated
 function finish  (lib/crypto/sha256.clv:283)
-  checks      remaining      bounds 1, overflow 1
-              removed        bounds (range) 1, bounds (linear (2 facts, certificate checked)) 1
+  checks      remaining      overflow 1
+              removed        bounds (range) 2, bounds (linear (2 facts, certificate checked)) 1
   schedule    reordered      1 regions (83 items), validated
 function writeDigest  (lib/crypto/sha256.clv:290)
   checks      remaining      none
@@ -60,23 +60,23 @@ function sha256  (lib/crypto/sha256.clv:295)
               removed        overflow (linear (2 facts, certificate checked)) 1, bounds (linear (2 facts, certificate checked)) 1, bounds (linear (1 facts, certificate checked)) 1
   schedule    reordered      3 regions (111 items), validated
 function sha256_portable  (lib/crypto/sha256.clv:304)
-  checks      remaining      bounds 1, overflow 1
-              removed        bounds (range) 1, overflow (linear (2 facts, certificate checked)) 1, bounds (linear (2 facts, certificate checked)) 2, bounds (linear (1 facts, certificate checked)) 1
-  schedule    reordered      4 regions (40 items), validated
+  checks      remaining      overflow 1
+              removed        bounds (range) 2, overflow (linear (2 facts, certificate checked)) 1, bounds (linear (2 facts, certificate checked)) 2, bounds (linear (1 facts, certificate checked)) 1
+  schedule    reordered      4 regions (38 items), validated
 function sha256_spec  (lib/crypto/sha256.clv:316)
-  checks      remaining      bounds 1, overflow 1
-              removed        overflow (linear (2 facts, certificate checked)) 1, bounds (linear (2 facts, certificate checked)) 1, bounds (linear (1 facts, certificate checked)) 1
+  checks      remaining      overflow 1
+              removed        bounds (range) 1, overflow (linear (2 facts, certificate checked)) 1, bounds (linear (2 facts, certificate checked)) 1, bounds (linear (1 facts, certificate checked)) 1
   schedule    reordered      2 regions (34 items), validated
 function sha256_init  (lib/crypto/sha256.clv:337)
   checks      remaining      none
   schedule    reordered      1 regions (19 items), validated
 function sha256_update  (lib/crypto/sha256.clv:342)
-  checks      remaining      overflow 1, bounds 3
-              removed        bounds (range) 3, bounds (branch) 1, bounds (linear (2 facts, certificate checked)) 3, bounds (linear (1 facts, certificate checked)) 3, overflow (linear (3 facts, certificate checked)) 2
-  schedule    reordered      7 regions (237 items), validated
+  checks      remaining      overflow 1
+              removed        bounds (range) 6, bounds (branch) 1, bounds (linear (2 facts, certificate checked)) 3, bounds (linear (1 facts, certificate checked)) 3, overflow (linear (3 facts, certificate checked)) 2
+  schedule    reordered      6 regions (220 items), validated
 function sha256_final  (lib/crypto/sha256.clv:370)
   checks      remaining      none
-  schedule    reordered      2 regions (53 items), validated
+  schedule    reordered      2 regions (46 items), validated
 function compressHwWord  (lib/crypto/sha256.clv:428)
   checks      remaining      none
   schedule    reordered      1 regions (83 items), validated

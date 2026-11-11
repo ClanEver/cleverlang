@@ -1,10 +1,10 @@
 build      program                  sha256:62cbff28c6e94a0f6984baf1e0a2308a971dd38103bf4d1bfbe042b751d41707  (Core hash of the program, SPEC-v3 §6.4; `clever hash` per definition)
 target     route                    wasm-c (consensus route, SPEC-v3 §0.4: wasm32 C linked by clang/LLVM)
            limits                   heap 64 MiB (SPEC-v3 §2.5)
-proven     removed checks           2338 (bounds 2334, overflow 4)
+proven     removed checks           2340 (bounds 2336, overflow 4)
            preconditions            2 discharged at the call site
            legalization             2 rewrites with a lemma: narrow compare, narrow unmasked op (the algorithm; its emission as Flow is tested)
-checked    trap sites               206 (bounds 198, precondition 7, out of memory 1)
+checked    trap sites               204 (bounds 196, precondition 7, out of memory 1)
 tested     passes                   Parser, Elab, Effects, Secrecy, Ownership, Moves, Lower, Optimize, Legalize, C printer (wasm32) (differential: interp, c, wasm, lean)
            legalization             2 rewrites without a lemma: narrow memory access (relaxed form), narrow width conversion
            heap runtime             refines the model (Flow helpers and allocator; differential and sanitizer builds)
@@ -22,8 +22,8 @@ function compress  (lib/crypto/blake2b.clv:60)
   checks      remaining      bounds 192
               removed        bounds (range) 2304
 function hashWords  (lib/crypto/blake2b.clv:88)
-  checks      remaining      precondition 3, bounds 2
-              removed        bounds (range) 3, overflow (range) 1, bounds (branch) 1, overflow (linear (1 facts, certificate checked)) 2, bounds (linear (4 facts, certificate checked)) 2, overflow (linear (3 facts, certificate checked)) 1, bounds (linear (3 facts, certificate checked)) 1, bounds (linear (1 facts, certificate checked)) 1
+  checks      remaining      precondition 3
+              removed        bounds (range) 5, overflow (range) 1, bounds (branch) 1, overflow (linear (1 facts, certificate checked)) 2, bounds (linear (4 facts, certificate checked)) 2, overflow (linear (3 facts, certificate checked)) 1, bounds (linear (3 facts, certificate checked)) 1, bounds (linear (1 facts, certificate checked)) 1
   assumptions emitted        requires outLen >= 1u64; requires outLen <= 64u64; requires key.len <= 64u64
 function blake2bInto  (lib/crypto/blake2b.clv:121)
   checks      remaining      precondition 3

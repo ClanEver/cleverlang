@@ -53,7 +53,7 @@ function Inv.normalize  (lib/crypto/x25519.clv:2681)
   schedule    reordered      1 regions (88 items), validated
 function Inv.inv  (lib/crypto/x25519.clv:2707)
   checks      remaining      none
-  schedule    reordered      12 regions (1502 items), validated
+  schedule    reordered      12 regions (1498 items), validated
 function feInvert  (lib/crypto/x25519.clv:194)
   checks      remaining      none
   schedule    reordered      1 regions (27 items), validated

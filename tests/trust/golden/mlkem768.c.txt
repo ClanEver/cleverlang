@@ -1,7 +1,7 @@
 build      program                  sha256:11668186de9560cf2ed6be9a393dbd1cfd88a7131c65302a7e48b065d01cd926  (Core hash of the program, SPEC-v3 §6.4; `clever hash` per definition)
 target     route                    c (native; C printed for the host's C compiler)
-proven     removed checks           487 (overflow 200, bounds 259, div 28)
-checked    trap sites               67 (div 4, overflow 15, bounds 48)
+proven     removed checks           495 (overflow 200, bounds 267, div 28)
+checked    trap sites               59 (div 4, overflow 15, bounds 40)
            scheduled order          137 regions reordered, each validated against the dependency table at compile time (SPEC-v2 §6)
 tested     passes                   Parser, Elab, Effects, Secrecy, Ownership, Moves, Lower, Optimize, Sched, Legalize, C printer (differential: interp, c, wasm, lean)
 assumed    laws                     7 not proven (not checked 7)
@@ -61,9 +61,11 @@ function mlkemCbd2  (lib/crypto/mlkem768.clv:358)
 function mlkemNoise  (lib/crypto/mlkem768.clv:371)
   checks      remaining      none
               removed        bounds (range) 1
+  schedule    reordered      1 regions (8 items), validated
 function mlkemNoise2  (lib/crypto/mlkem768.clv:384)
   checks      remaining      none
               removed        bounds (range) 1
+  schedule    reordered      1 regions (13 items), validated
 function mlkemEncode12  (lib/crypto/mlkem768.clv:423)
   checks      remaining      none
               removed        bounds (range) 1
@@ -99,31 +101,31 @@ function mlkemSubToMessage  (lib/crypto/mlkem768.clv:504)
 function mlkemPkeKeygen  (lib/crypto/mlkem768.clv:517)
   checks      remaining      none
               removed        bounds (range) 6
-  schedule    reordered      1 regions (15 items), validated
+  schedule    reordered      1 regions (22 items), validated
 function mlkemPkeEncrypt  (lib/crypto/mlkem768.clv:547)
   checks      remaining      none
               removed        bounds (range) 4
-  schedule    reordered      1 regions (10 items), validated
+  schedule    reordered      1 regions (18 items), validated
 function mlkemPkeDecrypt  (lib/crypto/mlkem768.clv:587)
   checks      remaining      none
               removed        bounds (range) 1
 function mlkem768Keygen  (lib/crypto/mlkem768.clv:607)
   checks      remaining      none
               removed        bounds (range) 3
-  schedule    reordered      1 regions (8 items), validated
+  schedule    reordered      1 regions (9 items), validated
 function mlkem768Encaps  (lib/crypto/mlkem768.clv:618)
   checks      remaining      none
               removed        bounds (range) 3
 function mlkem768Decaps  (lib/crypto/mlkem768.clv:634)
   checks      remaining      none
               removed        bounds (range) 4
-  schedule    reordered      3 regions (27 items), validated
+  schedule    reordered      3 regions (33 items), validated
 function mlkem768CheckEk  (lib/crypto/mlkem768.clv:657)
   checks      remaining      none
   schedule    reordered      1 regions (21 items), validated
 function mlkem768CheckDk  (lib/crypto/mlkem768.clv:671)
   checks      remaining      none
-  schedule    reordered      2 regions (11 items), validated
+  schedule    reordered      2 regions (12 items), validated
 function crypto::keccakXorLanes  (lib/crypto/mlkem768.clv:1870)
   checks      remaining      bounds 3
               removed        bounds (branch) 1
@@ -132,37 +134,37 @@ function crypto::keccakStoreLanes  (lib/crypto/mlkem768.clv:1875)
   checks      remaining      bounds 3
   schedule    reordered      1 regions (12 items), validated
 function crypto::keccakAbsorb  (lib/crypto/mlkem768.clv:1882)
-  checks      remaining      div 1, overflow 3, bounds 12
-              removed        bounds (branch) 2, bounds (range) 1, overflow (range) 2, overflow (linear (2 facts, certificate checked)) 1, bounds (linear (2 facts, certificate checked)) 2, bounds (linear (1 facts, certificate checked)) 1
-  schedule    reordered      6 regions (69 items), validated
+  checks      remaining      div 1, overflow 3, bounds 11
+              removed        bounds (branch) 2, bounds (range) 2, overflow (range) 2, overflow (linear (2 facts, certificate checked)) 1, bounds (linear (2 facts, certificate checked)) 2, bounds (linear (1 facts, certificate checked)) 1
+  schedule    reordered      5 regions (65 items), validated
 function crypto::keccakSqueeze  (lib/crypto/mlkem768.clv:1898)
-  checks      remaining      div 1, overflow 3, bounds 10
-              removed        bounds (range) 1, overflow (linear (2 facts, certificate checked)) 1, bounds (linear (2 facts, certificate checked)) 1, bounds (linear (1 facts, certificate checked)) 1
-  schedule    reordered      6 regions (56 items), validated
+  checks      remaining      div 1, overflow 3, bounds 9
+              removed        bounds (range) 2, overflow (linear (2 facts, certificate checked)) 1, bounds (linear (2 facts, certificate checked)) 1, bounds (linear (1 facts, certificate checked)) 1
+  schedule    reordered      6 regions (54 items), validated
 function crypto::sha3_256  (lib/crypto/mlkem768.clv:1916)
-  checks      remaining      bounds 1
-              removed        div (range) 1, bounds (range) 14, overflow (range) 4, overflow (linear (5 facts, certificate checked)) 1, bounds (linear (3 facts, certificate checked)) 2, overflow (linear (2 facts, certificate checked)) 1, bounds (linear (2 facts, certificate checked)) 3, bounds (linear (1 facts, certificate checked)) 1
-  schedule    reordered      2 regions (9 items), validated
+  checks      remaining      none
+              removed        div (range) 1, bounds (range) 15, overflow (range) 4, overflow (linear (5 facts, certificate checked)) 1, bounds (linear (3 facts, certificate checked)) 2, overflow (linear (2 facts, certificate checked)) 1, bounds (linear (2 facts, certificate checked)) 3, bounds (linear (1 facts, certificate checked)) 1
+  schedule    reordered      2 regions (13 items), validated
 function crypto::sha3_512  (lib/crypto/mlkem768.clv:1923)
-  checks      remaining      bounds 1
-              removed        div (range) 1, bounds (range) 14, overflow (range) 4, overflow (linear (5 facts, certificate checked)) 1, bounds (linear (3 facts, certificate checked)) 2, overflow (linear (2 facts, certificate checked)) 1, bounds (linear (2 facts, certificate checked)) 3, bounds (linear (1 facts, certificate checked)) 1
-  schedule    reordered      2 regions (9 items), validated
+  checks      remaining      none
+              removed        div (range) 1, bounds (range) 15, overflow (range) 4, overflow (linear (5 facts, certificate checked)) 1, bounds (linear (3 facts, certificate checked)) 2, overflow (linear (2 facts, certificate checked)) 1, bounds (linear (2 facts, certificate checked)) 3, bounds (linear (1 facts, certificate checked)) 1
+  schedule    reordered      2 regions (13 items), validated
 function crypto::shake256  (lib/crypto/mlkem768.clv:1936)
-  checks      remaining      bounds 2
-              removed        div (range) 2, bounds (range) 18, overflow (range) 6, overflow (linear (5 facts, certificate checked)) 2, bounds (linear (3 facts, certificate checked)) 4, overflow (linear (2 facts, certificate checked)) 2, bounds (linear (2 facts, certificate checked)) 5, bounds (linear (1 facts, certificate checked)) 2
-  schedule    reordered      4 regions (19 items), validated
+  checks      remaining      none
+              removed        div (range) 2, bounds (range) 20, overflow (range) 6, overflow (linear (5 facts, certificate checked)) 2, bounds (linear (3 facts, certificate checked)) 4, overflow (linear (2 facts, certificate checked)) 2, bounds (linear (2 facts, certificate checked)) 5, bounds (linear (1 facts, certificate checked)) 2
+  schedule    reordered      3 regions (18 items), validated
 function crypto::shake128Start  (lib/crypto/mlkem768.clv:1946)
-  checks      remaining      bounds 1
-              removed        div (range) 1, bounds (range) 11, overflow (range) 4, overflow (linear (5 facts, certificate checked)) 1, bounds (linear (3 facts, certificate checked)) 2, overflow (linear (2 facts, certificate checked)) 1, bounds (linear (2 facts, certificate checked)) 3, bounds (linear (1 facts, certificate checked)) 1
-  schedule    reordered      1 regions (4 items), validated
+  checks      remaining      none
+              removed        div (range) 1, bounds (range) 12, overflow (range) 4, overflow (linear (5 facts, certificate checked)) 1, bounds (linear (3 facts, certificate checked)) 2, overflow (linear (2 facts, certificate checked)) 1, bounds (linear (2 facts, certificate checked)) 3, bounds (linear (1 facts, certificate checked)) 1
+  schedule    reordered      1 regions (8 items), validated
 function crypto::shake128Block  (lib/crypto/mlkem768.clv:1951)
   checks      remaining      none
               removed        bounds (range) 3
   schedule    reordered      1 regions (5 items), validated
 function crypto::shake256Start  (lib/crypto/mlkem768.clv:1956)
-  checks      remaining      bounds 1
-              removed        div (range) 1, bounds (range) 11, overflow (range) 4, overflow (linear (5 facts, certificate checked)) 1, bounds (linear (3 facts, certificate checked)) 2, overflow (linear (2 facts, certificate checked)) 1, bounds (linear (2 facts, certificate checked)) 3, bounds (linear (1 facts, certificate checked)) 1
-  schedule    reordered      1 regions (4 items), validated
+  checks      remaining      none
+              removed        div (range) 1, bounds (range) 12, overflow (range) 4, overflow (linear (5 facts, certificate checked)) 1, bounds (linear (3 facts, certificate checked)) 2, overflow (linear (2 facts, certificate checked)) 1, bounds (linear (2 facts, certificate checked)) 3, bounds (linear (1 facts, certificate checked)) 1
+  schedule    reordered      1 regions (8 items), validated
 function crypto::shake256Block  (lib/crypto/mlkem768.clv:1961)
   checks      remaining      none
               removed        bounds (range) 3

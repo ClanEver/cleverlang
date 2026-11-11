@@ -2,7 +2,7 @@ build      program                  sha256:e412bb12e7a3addd4fe5def76c15d2fb9099f
 target     route                    c (native; C printed for the host's C compiler)
 proven     removed checks           4398 (overflow 2562, bounds 1836)
 checked    trap sites               13 (bounds 10, precondition 3)
-           scheduled order          271 regions reordered, each validated against the dependency table at compile time (SPEC-v2 §6)
+           scheduled order          261 regions reordered, each validated against the dependency table at compile time (SPEC-v2 §6)
 tested     passes                   Parser, Elab, Effects, Secrecy, Ownership, Moves, Lower, Optimize, Sched, Legalize, C printer (differential: interp, c, wasm, lean)
 assumed    host obligations         14 exports: valid, non-overlapping buffers; discard `&mut` memory (and the wasm instance) after a trap
            intrinsics               6: the instruction computes its reference body (tests/hw)
@@ -42,7 +42,7 @@ function Fp.toMont  (lib/crypto/pasta.clv:152)
 function Fp.fromMont  (lib/crypto/pasta.clv:153)
   checks      remaining      none
               removed        overflow (range) 84, bounds (range) 60
-  schedule    reordered      11 regions (277 items), validated
+  schedule    reordered      10 regions (256 items), validated
 function Fp.isZero  (lib/crypto/pasta.clv:155)
   checks      remaining      none
   schedule    reordered      1 regions (8 items), validated
@@ -108,7 +108,7 @@ function Fq.toMont  (lib/crypto/pasta.clv:152)
 function Fq.fromMont  (lib/crypto/pasta.clv:153)
   checks      remaining      none
               removed        overflow (range) 84, bounds (range) 60
-  schedule    reordered      11 regions (277 items), validated
+  schedule    reordered      10 regions (256 items), validated
 function Fq.isZero  (lib/crypto/pasta.clv:155)
   checks      remaining      none
   schedule    reordered      1 regions (8 items), validated
@@ -146,7 +146,7 @@ function pastaShape  (lib/crypto/pasta.clv:211)
   schedule    reordered      1 regions (11 items), validated
 function pow2Mod  (lib/crypto/pasta.clv:225)
   checks      remaining      none
-  schedule    reordered      1 regions (36 items), validated
+  schedule    reordered      1 regions (30 items), validated
 function ld  (lib/crypto/pasta.clv:248)
   checks      remaining      none
   schedule    reordered      1 regions (8 items), validated
@@ -155,41 +155,41 @@ function fp_mul  (lib/crypto/pasta.clv:250)
               removed        overflow (range) 84, bounds (range) 60
 function fp_add  (lib/crypto/pasta.clv:256)
   checks      remaining      none
-  schedule    reordered      4 regions (41 items), validated
+  schedule    reordered      3 regions (28 items), validated
 function fp_sub  (lib/crypto/pasta.clv:261)
   checks      remaining      none
-  schedule    reordered      3 regions (29 items), validated
+  schedule    reordered      2 regions (16 items), validated
 function fp_mul_chain  (lib/crypto/pasta.clv:266)
   checks      remaining      none
               removed        overflow (range) 84, bounds (range) 60
-  schedule    reordered      13 regions (322 items), validated
+  schedule    reordered      12 regions (314 items), validated
 function fp_sq_chain  (lib/crypto/pasta.clv:267)
   checks      remaining      none
-  schedule    reordered      10 regions (268 items), validated
+  schedule    reordered      9 regions (263 items), validated
 function fp_mul_tput  (lib/crypto/pasta.clv:268)
   checks      remaining      none
               removed        overflow (range) 336, bounds (range) 244
-  schedule    reordered      3 regions (50 items), validated
+  schedule    reordered      3 regions (36 items), validated
 function fq_mul  (lib/crypto/pasta.clv:270)
   checks      remaining      none
               removed        overflow (range) 84, bounds (range) 60
 function fq_add  (lib/crypto/pasta.clv:276)
   checks      remaining      none
-  schedule    reordered      4 regions (41 items), validated
+  schedule    reordered      3 regions (28 items), validated
 function fq_sub  (lib/crypto/pasta.clv:281)
   checks      remaining      none
-  schedule    reordered      3 regions (29 items), validated
+  schedule    reordered      2 regions (16 items), validated
 function fq_mul_chain  (lib/crypto/pasta.clv:286)
   checks      remaining      none
               removed        overflow (range) 84, bounds (range) 60
-  schedule    reordered      13 regions (322 items), validated
+  schedule    reordered      12 regions (314 items), validated
 function fq_sq_chain  (lib/crypto/pasta.clv:287)
   checks      remaining      none
-  schedule    reordered      10 regions (268 items), validated
+  schedule    reordered      9 regions (263 items), validated
 function fq_mul_tput  (lib/crypto/pasta.clv:288)
   checks      remaining      none
               removed        overflow (range) 336, bounds (range) 244
-  schedule    reordered      3 regions (50 items), validated
+  schedule    reordered      3 regions (36 items), validated
 function fp_consts  (lib/crypto/pasta.clv:291)
   checks      remaining      none
   schedule    reordered      1 regions (10 items), validated

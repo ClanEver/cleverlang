@@ -561,7 +561,7 @@ open Clever.Core in
 #guard contains (outOf progsModule) "extern uint64_t host_mix(uint64_t a0, uint32_t a1);"
 #guard contains (outOf progsModule) "__builtin_trap(); /* index out of bounds */"
 #guard contains (outOf progsModule) "__builtin_trap(); /* unreachable: fell off the end */"
-#guard contains (outOf progsModule) "static _Alignas(2) const uint8_t clv_d0_tbl[32]"
+#guard contains (outOf progsModule) "static _Alignas(2) __attribute__((unused)) const uint8_t clv_d0_tbl[32]"
 #guard !contains (outOf progsModule) "unused_seg"     -- unreferenced data is not printed
 #guard contains (outOf progsModule) "(uint64_t)(((clv_u128)v0_a * v1_b) >> 64)"
 #guard contains (outOf progsModule) "(((clv_u128)UINT64_C(0x1000000000) << 64) | UINT64_C(0x5))"

@@ -1,7 +1,7 @@
 build      program                  sha256:136d2952aa57e3c5b955e64eeccadc2da3d1da3e1e03313d7ed30de5325b9670  (Core hash of the program, SPEC-v3 §6.4; `clever hash` per definition)
 target     route                    wasm-c (consensus route, SPEC-v3 §0.4: wasm32 C linked by clang/LLVM)
-proven     removed checks           27 (bounds 22, overflow 5)
-checked    trap sites               8 (bounds 7, overflow 1)
+proven     removed checks           34 (bounds 29, overflow 5)
+checked    trap sites               1 (overflow 1)
 tested     passes                   Parser, Elab, Effects, Secrecy, Ownership, Moves, Lower, Optimize, Legalize, C printer (wasm32) (differential: interp, c, wasm, lean)
            legalization             2 rewrites without a lemma: narrow memory access (relaxed form), primitive expansion
 assumed    laws                     10 not proven (not checked 10)
@@ -15,20 +15,20 @@ function round  (lib/crypto/sha512.clv:133)
   laws        round.ensures.0  not checked  (result.0 == d +% specT1(e, f, g, h, kw) && result.1 == specT1(e, f, g, h, kw) +% specT2(a, b, c))
   checks      remaining      none
 function pad  (lib/crypto/sha512.clv:301)
-  checks      remaining      bounds 1
-              removed        bounds (range) 1, bounds (linear (2 facts, certificate checked)) 1
+  checks      remaining      none
+              removed        bounds (range) 2, bounds (linear (2 facts, certificate checked)) 1
 function finish  (lib/crypto/sha512.clv:317)
-  checks      remaining      bounds 1
-              removed        bounds (range) 1, bounds (linear (2 facts, certificate checked)) 1
+  checks      remaining      none
+              removed        bounds (range) 2, bounds (linear (2 facts, certificate checked)) 1
 function sha512  (lib/crypto/sha512.clv:329)
   checks      remaining      none
               removed        overflow (linear (2 facts, certificate checked)) 1, bounds (linear (2 facts, certificate checked)) 1, bounds (linear (1 facts, certificate checked)) 1
 function sha512_portable  (lib/crypto/sha512.clv:338)
-  checks      remaining      bounds 1
-              removed        bounds (range) 1, overflow (linear (2 facts, certificate checked)) 1, bounds (linear (2 facts, certificate checked)) 2, bounds (linear (1 facts, certificate checked)) 1
+  checks      remaining      none
+              removed        bounds (range) 2, overflow (linear (2 facts, certificate checked)) 1, bounds (linear (2 facts, certificate checked)) 2, bounds (linear (1 facts, certificate checked)) 1
 function sha512_spec  (lib/crypto/sha512.clv:350)
-  checks      remaining      bounds 1
-              removed        overflow (linear (2 facts, certificate checked)) 1, bounds (linear (2 facts, certificate checked)) 1, bounds (linear (1 facts, certificate checked)) 1
+  checks      remaining      none
+              removed        bounds (range) 1, overflow (linear (2 facts, certificate checked)) 1, bounds (linear (2 facts, certificate checked)) 1, bounds (linear (1 facts, certificate checked)) 1
 function sha512_update  (lib/crypto/sha512.clv:377)
-  checks      remaining      overflow 1, bounds 3
-              removed        bounds (range) 3, bounds (branch) 1, bounds (linear (2 facts, certificate checked)) 3, bounds (linear (1 facts, certificate checked)) 3, overflow (linear (3 facts, certificate checked)) 2
+  checks      remaining      overflow 1
+              removed        bounds (range) 6, bounds (branch) 1, bounds (linear (2 facts, certificate checked)) 3, bounds (linear (1 facts, certificate checked)) 3, overflow (linear (3 facts, certificate checked)) 2
