@@ -1,0 +1,55 @@
+>>> two 3 4
+25
+>>> two 0 0
+0
+>>> two 4294967295 1
+18446744065119617026
+>>> two 4294967296 1
+trap: overflow
+>>> two 1 4294967296
+trap: overflow
+>>> aggr 5
+54
+>>> aggr 0
+14
+>>> aggr 18446744073709551612
+trap: overflow
+>>> aggr 4294967296
+trap: overflow
+>>> recs 1 2
+124
+>>> recs 0 18446744073709551615
+trap: overflow
+>>> recs 1152921504606846976 0
+trap: overflow
+>>> tup 7 8
+16
+>>> tup 8 7
+9
+>>> tup 18446744073709551615 0
+trap: overflow
+>>> tup 9223372036854775808 18446744073709551615
+trap: overflow
+>>> order 10 3 4
+108
+>>> order 10 0 255
+trap: division by zero
+>>> order 65536 1 0
+trap: overflow
+>>> order 65536 0 0
+trap: division by zero
+>>> order 5 2 255
+trap: overflow
+>>> order 4294967295 4294967295 1
+trap: overflow
+>>> loopy [3,4] 5
+660
+acc = [44, 616]
+>>> loopy [0,0] 0
+0
+acc = [0, 0]
+>>> loopy [10,999] 3
+6
+acc = [5, 1]
+>>> loopy [90,8589934592] 1
+trap: overflow

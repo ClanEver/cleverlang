@@ -1,0 +1,11 @@
+// SPEC-v3 §10.4: a component may read outer places but not assign them
+fun bump(c: &mut U64): U64 {
+  c = c + 1
+  c
+}
+
+export fun f(a: U64): U64 {
+  var n = a
+  val (x, y) = par(bump(n), a * 2)
+  x + y
+}

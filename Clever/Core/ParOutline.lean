@@ -135,6 +135,8 @@ end
 /-- What the transitive rules need to know about a function of the original program. -/
 structure FInfo where
   isExtern : Bool
+  /-- `pure extern fun` (SPEC-v3 §4.5): allowed in a parallel `let` (§10.4). -/
+  isPure   : Bool := false
   hasPar   : Bool
   callees  : List String
 
@@ -265,9 +267,85 @@ partial def rwS (ss : List Stmt) : M (List Stmt) := do
     | .brk p => out := out ++ [.brk p]
   pure out
 
+/-- The arms of a parallel `let` as `Elab.parLetLoop` builds them: `(result, component)`. -/
+partial def parLetArms : Expr → Option (List (String × Expr))
+  | .block _ [.assign _ (.index _ _ (.var _ r _) _ _) e] _ => some [(r, e)]
+  | .ite _ _ (.block _ [.assign _ (.index _ _ (.var _ r _) _ _) e] _) rest =>
+    (parLetArms rest).map ((r, e) :: ·)
+  | _ => none
+
+/-- A parallel `let` (SPEC-v3 §10.4): Elab leaves `par for` without sources whose body
+writes component `k` into result `k` when the index is `k`. Each component may read what
+is declared outside it and may not write it, return, contain a `par for` or call a
+non-`pure` extern; it becomes `f$parK(k, &mut r1, .., &mut rn, captures..)` run for
+`k = 0 .. n-1`, which Lower runs through `Inst.par` like a `par for`. -/
+partial def outlineParLet (p : Pos) (idx : String) (body : List Stmt) : M (List Stmt) := do
+  let c ← read
+  let some arms := (match body with
+      | [.expr _ e] => parLetArms e
+      | _ => none)
+    | fail p "internal: malformed parallel `let`"
+  let results := arms.map (·.1)
+  let mut caps : List (String × Ty × BorrowMode) := []
+  let mut roots : List String := []
+  for (_, e) in arms do
+    let evs := evE e
+    if evs.any (· matches .par) then
+      fail p "a component of `par(..)` may not contain a `par for` or a parallel `let`"
+    if evs.any (· matches .ret) then
+      fail p "`return` inside a component of `par(..)`"
+    let bound := evs.filterMap fun | .bind n => some n | _ => none
+    for ev in evs do
+      match ev with
+      | .write r =>
+        unless bound.contains r do
+          fail p s!"`{displayName r}` is declared outside this `par(..)`: a component may read it, but not assign it, write through it or borrow it as `&mut` (SPEC-v3 §10.4)"
+      | .use n t m =>
+        unless bound.contains n || caps.any (·.1 == n) || results.contains n do
+          caps := caps ++ [(n, t, m)]
+      | .call f => roots := roots ++ [f]
+      | _ => pure ()
+  for (g, via) in reachable c.info roots.eraseDups do
+    let how := if via.isEmpty then "" else s!" (reached through `{via}`)"
+    match c.info[g]? with
+    | some i =>
+      if i.isExtern && !i.isPure then
+        fail p s!"call of the extern function `{g}` in a component of `par(..)`{how}: only `pure extern` functions may run in parallel (SPEC-v3 §10.4)"
+      if i.hasPar then
+        fail p s!"nested `par for`: `{g}`, called in a component of `par(..)`{how}, contains a `par for` or a parallel `let`"
+    | none => pure ()
+  let mut params : List Param := [{ pos := p, name := idx, ty := .u64 }]
+  let mut args : List CallArg := [.val (.var .u64 idx .own)]
+  for (r, e) in arms do
+    let ct := Ty.array e.ty 1
+    params := params ++ [{ pos := p, name := r, ty := ct, mode := .refMut }]
+    args := args ++ [.refMut (.var ct r .own)]
+  let mut modes : Std.HashMap String BorrowMode := {}
+  for (r, _) in arms do modes := modes.insert r .refMut
+  for (n, t, m) in caps do
+    if m == .own && !t.isAggregate && !t.isSlice && !t.isHeap then
+      params := params ++ [{ pos := p, name := n, ty := t }]
+      args := args ++ [.val (.var t n .own)]
+    else
+      params := params ++ [{ pos := p, name := n, ty := t, mode := .ref }]
+      args := args ++ [.ref (.var t n m)]
+      modes := modes.insert n .ref
+  let k := (← get).next
+  let name := s!"{c.fname}$par{k}"
+  modify fun s => { s with next := k + 1, modes }
+  let body' ← rwS body
+  modify fun s => { s with modes := {} }
+  let f : Func := { pos := p, name, params, ret := .unit
+                    body := some (.block .unit body' (.unit .unit)) }
+  modify fun s => { s with funcs := s.funcs.push f }
+  let u := Ty.u64
+  pure [.forRange p idx .w64 (.lit u 0) (.lit u arms.length)
+    [.expr p (.call .unit p name args)]]
+
 /-- Check §10.2 on one `par for` and outline its body. -/
 partial def outline (p : Pos) (idx : String) (srcs : List ChunkBind) (body : List Stmt) :
     M (List Stmt) := do
+  if srcs.isEmpty then return ← outlineParLet p idx body
   let c ← read
   let evs := evS body
   if evs.any (· matches .par) then
@@ -367,7 +445,7 @@ def run (p : Program) : Except String Program := do
   let all := p.funcs.map fun f => (f, evsOf f)
   unless all.any fun (_, evs) => evs.any (· matches .par) do return p
   let info : Std.HashMap String FInfo := all.foldl (fun m (f, evs) =>
-    m.insert f.name { isExtern := f.isExtern
+    m.insert f.name { isExtern := f.isExtern, isPure := f.isPure
                       hasPar := evs.any (· matches .par)
                       callees := (evs.filterMap fun | .call g => some g | _ => none).eraseDups }) {}
   let mut funcs : Array Func := #[]

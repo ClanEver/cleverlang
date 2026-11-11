@@ -1,0 +1,66 @@
+// SPEC-v3 §10.4: parallel `let`. `par(e1, ..., en)` means `(e1, ..., en)` evaluated left to
+// right; the C runtime runs the components on the `par for` pool. A trap is the first one in
+// that order.
+
+data Pt(val x: U64, val y: U64)
+
+fun sq(x: U64): U64 = x * x
+
+fun sum4(a: &Array<U64, 4>): U64 = a[0] + a[1] + a[2] + a[3]
+
+fun mix(p: &Pt, k: U64): U64 = p.x * k + p.y
+
+fun fib(n: U64): U64 {
+  var a = 0u64
+  var b = 1u64
+  for (i in 0u64 until n) {
+    val t = a + b
+    a = b
+    b = t
+  }
+  a
+}
+
+// two scalar components bound by destructuring
+export fun two(a: U64, b: U64): U64 {
+  val (x, y) = par(sq(a), sq(b))
+  x + y
+}
+
+// an array and a record captured by `&`, an aggregate component, an ignored component
+export fun aggr(a: U64): U64 {
+  val t = [a, a + 1, a + 2, a + 3]
+  val p = Pt(a, 7u64)
+  val (s, row, _, m) = par(sum4(t), [t[1]; 4], sq(a), mix(p, 3u64))
+  s + row[3] + m
+}
+
+// a record component
+export fun recs(a: U64, b: U64): U64 {
+  val (p, q) = par(Pt(a, b), Pt(b + 1, a))
+  p.x * 100 + p.y * 10 + q.x + q.y
+}
+
+// a tuple of scalars as a function result
+fun pair(a: U64, b: U64): (U64, Bool) = par(a + 1, b > a)
+
+export fun tup(a: U64, b: U64): U64 {
+  val (p, q) = pair(a, b)
+  if (q) { p * 2 } else { p }
+}
+
+// three components of different widths; the first trap in left-to-right order wins
+export fun order(a: U32, b: U32, c: U8): U64 {
+  val (x, y, z) = par(a / b, a * a, c + 1u8)
+  x.toU64() + y.toU64() + z.toU64()
+}
+
+// a `&mut` parameter is read (not written) by the components, in a loop
+export fun loopy(acc: &mut Array<U64, 2>, n: U64): U64 {
+  for (i in 0u64 until n) {
+    val (f, g) = par(fib(acc[0] + i), sq(acc[1]))
+    acc[0] = f % 50
+    acc[1] = g % 1000
+  }
+  acc[0] + acc[1]
+}

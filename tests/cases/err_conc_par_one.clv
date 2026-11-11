@@ -1,0 +1,5 @@
+// SPEC-v3 §10.4: a parallel `let` has at least two components
+export fun f(a: U64): U64 {
+  val x = par(a + 1)
+  x
+}

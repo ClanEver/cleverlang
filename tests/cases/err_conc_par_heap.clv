@@ -1,0 +1,10 @@
+// SPEC-v3 §10.4: the components may not allocate on the heap
+fun mk(n: U64): U64 {
+  val b = Bytes.zeros(n)
+  b.len
+}
+
+export fun f(a: U64): U64 {
+  val (x, y) = par(mk(a), a * 2)
+  x + y
+}

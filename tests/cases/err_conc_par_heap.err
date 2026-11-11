@@ -1,0 +1,1 @@
+err_conc_par_heap.clv:8:16: par for bodies may not allocate (they may not use heap values: a call of `mk`; SPEC-v3 §2.3)

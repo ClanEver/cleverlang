@@ -2295,6 +2295,90 @@ partial def elabArrayLit (p : Pos) (es : List Syntax.Expr) (exp : Option Ty) : E
     let (es', et) ← elabBranches es none
     pure (.arrayLit (.array et es.length) es')
 
+-- ### Parallel `let` (SPEC-v3 §10.4, owner `concurrency`)
+
+/-- A value of type `t` with every bit zero: the initial value of a `par(..)` result
+variable before its component writes it. `none` for a type that has no such value yet. -/
+partial def zeroOf (p : Pos) (t : Ty) : ElabM (Option Expr) := do
+  match t with
+  | .bool => pure (some (.boolLit .bool false))
+  | .uint _ | .sint _ => pure (some (.lit t 0))
+  | .unit => pure (some (.unit .unit))
+  | .array e n =>
+    match ← zeroOf p e with
+    | some z => pure (some (.arrayRepeat t z n))
+    | none => pure none
+  | .record n =>
+    let d ← getData p n
+    let mut fs : List Expr := []
+    for f in d.fields do
+      match ← zeroOf p f.ty with
+      | some z => fs := fs ++ [z]
+      | none => return none
+    pure (some (.record t n fs))
+  | _ => pure none
+
+/-- The components of `par(e1, ..., en)` (SPEC-v3 §10.4), elaborated left to right against
+`exps`. -/
+partial def elabParComponents (p : Pos) (args : List Syntax.Arg) (exps : List (Option Ty)) :
+    ElabM (List Expr) := do
+  if args.length < 2 then
+    throwAt p s!"`par(..)` needs at least two components, found {args.length}: a parallel `let` evaluates two or more expressions (SPEC-v3 §10.4)"
+  if let some a := args.find? (·.name.isSome) then
+    throwAt a.pos "the components of `par(..)` are positional"
+  if (← get).f.inConstFun then throwAt p "a `const fun` cannot contain `par(..)`"
+  if (← get).f.inEnsures then throwAt p "`par(..)` is not allowed in a contract"
+  let mut out : List Expr := []
+  for (a, t) in args.zip exps do
+    let e ← inLoop .par (elabExpr a.value t)
+    if e.ty.isTuple then throwAt a.pos "a component of `par(..)` cannot be a tuple"
+    if e.ty.isHeap then
+      throwAt a.pos s!"a component of `par(..)` cannot have a heap type ({e.ty}): the components may not allocate (SPEC-v3 §10.4)"
+    if let some c ← capInTy? e.ty then
+      throwAt a.pos s!"a component of `par(..)` cannot produce the capability `{c}` (SPEC-v3 §10.4)"
+    out := out ++ [e]
+  pure out
+
+/-- The Core of `par(..)`: a `par for` without sources over the component index, which
+`ParOutline` outlines and checks (SPEC-v3 §10.4). Component `k` is written into a cell
+`par$rK: Array<T, 1>` (memory, so the parallel run writes it through a pointer); the
+returned expressions read the cells back. -/
+partial def parLetLoop (p : Pos) (es : List Expr) : ElabM (List Stmt × List Expr) := do
+  let idx ← freshFrom "par$k"
+  let iv : Expr := .var .u64 idx .own
+  let mut lets : List Stmt := []
+  let mut cells : List (String × Ty) := []
+  for e in es do
+    let r ← freshFrom "par$r"
+    let some z ← zeroOf p e.ty
+      | throwAt p s!"not implemented yet: a `par(..)` component of type {e.ty}"
+    let ct := Ty.array e.ty 1
+    lets := lets ++ [.let p r ct true (.arrayRepeat ct z 1)]
+    cells := cells ++ [(r, ct)]
+  let arms := (es.zip cells).map fun (e, (r, ct)) =>
+    Expr.block .unit [.assign p (.index e.ty p (.var ct r .own) (.lit .u64 0) false) e] (.unit .unit)
+  let rec chain (k : Nat) : List Expr → Expr
+    | [] => .block .unit [] (.unit .unit)
+    | [a] => a
+    | a :: rest => .ite .unit (.binary .bool p .eq iv (.lit .u64 k)) a (chain (k + 1) rest)
+  let reads := (es.zip cells).map fun (e, (r, ct)) =>
+    Expr.index e.ty p (.var ct r .own) (.lit .u64 0) false
+  pure (lets ++ [.forChunks p .cpu idx [] [.expr p (chain 0 arms)]], reads)
+
+/-- `par(e1, ..., en)` as an expression: a tuple of scalar components (SPEC-v3 §10.4). -/
+partial def elabParLet (p : Pos) (args : List Syntax.Arg) (exp : Option Ty) : ElabM Expr := do
+  let exps : List (Option Ty) := match exp with
+    | some (.tuple ts) => if ts.length == args.length then ts.map some else args.map fun _ => none
+    | _ => args.map fun _ => none
+  let es ← elabParComponents p args exps
+  for (e, a) in es.zip args do
+    unless e.ty.isScalar do
+      throwAt a.pos s!"a component of type {e.ty} can only be bound by destructuring: `val (a, b) = par(..)` (a tuple holds scalars)"
+  let (ss, reads) ← parLetLoop p es
+  let ty := Ty.tuple (es.map (·.ty))
+  expectTy p exp ty
+  pure (.block ty ss (.tuple ty reads))
+
 -- ### Calls, records, intrinsics, methods
 
 partial def elabCall (p : Pos) (f : String) (args : List Syntax.Arg) (exp : Option Ty) :
@@ -2313,6 +2397,7 @@ partial def elabCall (p : Pos) (f : String) (args : List Syntax.Arg) (exp : Opti
       throwAt p "`Bytes()` takes no arguments; use `Bytes.zeros(n)` or `Bytes.withCapacity(n)`"
     expectTy p exp (.buf .u8)
     return .sliceOp (.buf .u8) p .bufNew [] [] false
+  if f == "par" && (← findDecl? f).isNone then return ← elabParLet p args exp
   if let some op := Intrinsic.ofName? f then return ← elabIntrinsic p op args exp
   if Prim.names.contains f then
     if args.any (·.name.isSome) then throwAt p s!"`{f}` takes positional arguments"
@@ -3987,9 +4072,8 @@ partial def elabCompound (p : Pos) (op : Syntax.BinOp) (cur : Expr) (v : Syntax.
     let v' ← elabExpr v (some cur.ty)
     mkBinary p (arithOp op) cur v'
 
-partial def elabStmt (s : Syntax.Stmt) : ElabM (List Stmt) := withTupleOk false do
-  match s with
-  | .valTuple p pats init =>
+partial def elabValTuple (p : Pos) (pats : List (Option String)) (init : Syntax.Expr) :
+    ElabM (List Stmt) := do
     let init' ← withTupleOk true (elabExpr init none)
     let .tuple ts := init'.ty
       | throwAt p s!"`val (..) = e` needs a tuple-valued expression, found {init'.ty}"
@@ -4003,6 +4087,25 @@ partial def elabStmt (s : Syntax.Stmt) : ElabM (List Stmt) := withTupleOk false 
         names := names ++ [(some l.uname, t)]
       | none => names := names ++ [(none, t)]
     pure [.letTuple p names init']
+
+partial def elabStmt (s : Syntax.Stmt) : ElabM (List Stmt) := withTupleOk false do
+  match s with
+  | .valTuple p pats (.call cp "par" args) => do
+    if (← findDecl? "par").isSome then
+      return ← elabValTuple p pats (.call cp "par" args)
+    -- `val (a, b) = par(e1, e2)` (SPEC-v3 §10.4): the names are the result variables, so
+    -- the components may be aggregates
+    if pats.length != args.length then
+      throwAt p s!"the pattern has {pats.length} names but `par(..)` has {args.length} components"
+    let es ← elabParComponents cp args (args.map fun _ => none)
+    let (ss, reads) ← parLetLoop cp es
+    let mut binds : List Stmt := []
+    for (n?, r) in pats.zip reads do
+      if let some n := n? then
+        let l ← bindLocal p n r.ty .val
+        binds := binds ++ [.let p l.uname r.ty false r]
+    pure (ss ++ binds)
+  | .valTuple p pats init => elabValTuple p pats init
   | .forChunks p par idx srcs body =>
     if par.isPar && (← get).f.inConstFun then throwAt p "a `const fun` cannot contain `par for`"
     if srcs.isEmpty || srcs.length > 3 then
