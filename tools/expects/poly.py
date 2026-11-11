@@ -128,6 +128,7 @@ def register(m):
     register_template_once(m)
     register_trait_more(m)
     register_derive(m)
+    register_by(m)
 
 
 def register_generic(m):
@@ -583,4 +584,22 @@ def register_derive(m):
         ("loose", lambda a, b: (a & 255) == (b & 255), [[1, 257], [1, 2], [0, 4294967040]]),
         ("maxPoint", lambda ax, ay, bx, by: ("Point", *max((ax, ay), (bx, by))),
          [[1, -2, 1, 3], [5, 0, 4, 100], [0, -1, 0, -2]]),
+    ]
+
+
+def register_by(m):
+    """poly_by: bump(n, k) = n + k * 3 (checked), STEP = 3, for `Raw` and for `Wrapped`, which
+    delegates every method to its `Raw`."""
+    CASE = m.CASE
+    add, mul = m.add, m.mul
+
+    def twice(a, k):
+        n = add(64, a, mul(64, k, 3))
+        n = add(64, n, mul(64, k, 3))
+        return add(64, n, 3)
+
+    CASE["poly_by"] = [
+        ("direct", twice, [[1, 2], [0, 0], [2**64 - 10, 1], [2**64 - 10, 2]]),
+        ("delegated", twice, [[1, 2], [0, 0], [2**64 - 10, 1], [2**64 - 10, 2]]),
+        ("statics", lambda a, b: (100 if a == b else 0) + 3, [[4, 4], [4, 5]]),
     ]

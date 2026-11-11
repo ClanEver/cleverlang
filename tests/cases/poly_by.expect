@@ -1,0 +1,20 @@
+>>> direct 1 2
+16
+>>> direct 0 0
+3
+>>> direct 18446744073709551606 1
+18446744073709551615
+>>> direct 18446744073709551606 2
+trap: overflow
+>>> delegated 1 2
+16
+>>> delegated 0 0
+3
+>>> delegated 18446744073709551606 1
+18446744073709551615
+>>> delegated 18446744073709551606 2
+trap: overflow
+>>> statics 4 4
+103
+>>> statics 4 5
+3

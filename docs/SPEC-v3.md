@@ -1336,13 +1336,17 @@ impl, and the operators `get` (`a[i]`) and `set` (`a[i] = v`, `a[i] op= v`). P5 
 `==`/`!=` through `Eq` and `<`/`<=`/`>`/`>=` through `Ord` on records, enums with an impl
 and bounded type parameters (a user `impl Eq` is what `==` means, in every target and the
 Lean model); `@derive(Eq, Ord)` on records, enums and generic types (fields in order,
-variants in declaration order; a generic type gets `impl<T: Eq> Eq for H<T>`). **Not built yet:** `Option`/`Result` as
+variants in declaration order; a generic type gets `impl<T: Eq> Eq for H<T>`); `by`
+delegation on a single-field `data` (`data C(val v: T): Tr by v`: `This` arguments unwrapped,
+a `This` result rebuilt with `C(..)`, static methods and constants to `T`'s impl, the trait's
+laws stated for `C` and tested). **Not built yet:** `Option`/`Result` as
 ordinary prelude enums (they stay the built-in generic enums of §0.7, which behave the same;
 the move is cosmetic and waits for a prelude file), `==` on generic records (records have no
 `==` yet), the generic statement of a trait law (each impl's instance is stated) and laws
 of generic impls, `Eq.lawful` and the derived laws (reflexivity, symmetry, the total-order
-laws), `Show` (it needs `String`), `Arbitrary`, `Codec<F>` and the SCALE codecs (they also need
-the `T?` getters of `bytes`), `Eq`/`Ord` for arrays and tuples, `by` delegation, trait type parameters (`Codec<F>`), associated constants in constant
+laws), `Show` (it needs `String`), `Arbitrary`, `Codec<F>` and the SCALE codecs, `Eq`/`Ord`
+for arrays and tuples, `by` on value classes (they wait for `data` D3) and on generic records,
+the generated proofs of delegated laws, trait type parameters (`Codec<F>`), associated constants in constant
 expressions (they are methods), static methods called unqualified inside a generic impl;
 for P4: `partial`/`suspend` function
 types, templates in constant initializers, trait methods and operators that are templates,

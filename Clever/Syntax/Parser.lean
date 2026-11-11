@@ -1075,7 +1075,20 @@ def parseData : P DataDecl := do
   let tparams ← parseTypeParams
   expect_ .lparen s!"`(` and the field list (`data {name}(val f: T, ...)`)"
   let fields ← withNl true (commaList .rparen parseField)
-  return { pos := t.pos, name, fields, tparams }
+  -- `: Tr by f, Tr2 by f` (SPEC-v3 §3.4): delegation to the single field
+  let mut delegates : List (Pos × String × String) := []
+  if (← peekTok) == .colon then
+    bump_
+    repeat
+      let (tp, tr) ← expectIdent "a trait name after `:`"
+      let bt ← peek
+      unless bt.tok == .ident "by" do
+        failAt bt.pos s!"expected `by` and a field after `{tr}` (`data {name}(..) : {tr} by field`)"
+      bump_
+      let (_, f) ← expectIdent "the field to delegate to"
+      delegates := delegates ++ [(tp, tr, f)]
+      if (← peekTok) == .comma then bump_ else break
+  return { pos := t.pos, name, fields, tparams, delegates }
 
 /-- `enum Name[: Repr] { V1, V2(val f: T), V3 = 4, ... }` (SPEC-v3 §1.1). -/
 def parseEnum : P EnumDecl := do

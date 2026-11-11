@@ -1,0 +1,35 @@
+// `by` delegation (SPEC-v3 §3.4): a single-field record implements a trait through its field;
+// `This` arguments are unwrapped, a `This` result is rebuilt with the constructor, a static
+// method and an associated constant go to the field's type, and the trait's laws are stated
+// for the delegating type too.
+
+trait Counter {
+  const STEP: U64
+  fun get(&this): U64
+  fun bump(this, by: U64): This
+  fun zero(): This
+  fun same(&this, other: &This): Bool
+  law zeroIsZero(a: This): zero().get() == 0u64
+}
+
+data Raw(val n: U64)
+
+impl Counter for Raw {
+  const STEP: U64 = 3u64
+  fun get(&this): U64 = this.n
+  fun bump(this, by: U64): Raw = Raw(this.n + by * Raw.STEP)
+  fun zero(): Raw = Raw(0u64)
+  fun same(&this, other: &Raw): Bool = this.n == other.n
+}
+
+data Wrapped(val inner: Raw): Counter by inner
+
+fun <T: Counter> twice(x: T, k: U64): U64 = x.bump(k).bump(k).get() + T.STEP
+
+export fun direct(a: U64, k: U64): U64 = twice(Raw(a), k)
+export fun delegated(a: U64, k: U64): U64 = twice(Wrapped(Raw(a)), k)
+export fun statics(a: U64, b: U64): U64 {
+  val z = Wrapped.zero()
+  val s = if (Wrapped(Raw(a)).same(Wrapped(Raw(b)))) 1u64 else 0u64
+  z.get() + s * 100u64 + Wrapped.STEP
+}

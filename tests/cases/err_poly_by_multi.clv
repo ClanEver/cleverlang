@@ -1,0 +1,4 @@
+// `by` delegation needs a record with a single field (SPEC-v3 §3.4).
+trait Named { fun tag(&this): U32 }
+impl Named for U32 { fun tag(&this): U32 = this }
+data Two(val a: U32, val b: U32): Named by a

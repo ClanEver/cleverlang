@@ -420,6 +420,8 @@ structure DataDecl where
   tparams : List (Pos × String) := []
   /-- `@derive(Eq, Ord)` (SPEC-v3 §3.6): the traits to derive, with the attribute's position. -/
   derives : List (Pos × String) := []
+  /-- `: Tr by f` (SPEC-v3 §3.4): (position, trait, field) of each delegation. -/
+  delegates : List (Pos × String × String) := []
   deriving Repr, BEq, Inhabited
 
 /-- One variant of an `enum`: `Name`, `Name(val f: T, ...)`, `Name = 3`. -/

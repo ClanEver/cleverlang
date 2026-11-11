@@ -175,8 +175,59 @@ def ownMethods (traits : List TraitDecl) (t : TraitDecl) (supers : List String) 
   (t :: supers.filterMap fun s => traits.find? (·.name == s)).flatMap fun d =>
     d.methods.map fun m => (m.name, m.params.head?.any (·.name == "this"))
 
+/-- Does a type mention `This`? -/
+partial def mentionsThis : TypeExpr → Bool
+  | .named _ "This" => true
+  | .array _ e _ | .optional _ e => mentionsThis e
+  | .app _ _ as | .tuple _ as => as.any mentionsThis
+  | .fn _ ps r _ => ps.any (mentionsThis ·.2) || mentionsThis r
+  | _ => false
+
+/-- `data C(val v: T) : Tr by v` (SPEC-v3 §3.4): the impl of `Tr` for `C` whose methods
+unwrap every `This` argument to its field, call `T`'s method, and rewrap a `This` result
+through the constructor `C(..)` (so whatever `C` checks is checked again). -/
+def delegateImpl (traits : List TraitDecl) (d : DataDecl) (p : Pos) (tr f : String) :
+    Except String Decl := do
+  let some t := traits.find? (·.name == tr)
+    | errAt p s!"unknown trait `{tr}` in `{tr} by {f}`"
+  let [fd] := d.fields
+    | errAt p s!"`{tr} by {f}`: delegation needs a record with a single field (SPEC-v3 §3.4); `{d.name}` has {d.fields.length}"
+  unless fd.name == f do errAt p s!"`{d.name}` has no field `{f}`"
+  unless d.tparams.isEmpty do errAt p s!"not implemented yet: delegation on the generic record `{d.name}`"
+  let head : TypeExpr := .named p d.name
+  let fieldTy := fd.ty
+  let mut ms : List FunDecl := []
+  for m in t.methods do
+    let isThis (te : TypeExpr) : Bool := match te with | .named _ "This" => true | _ => false
+    for q in m.params do
+      if mentionsThis q.ty && !isThis q.ty then
+        errAt p s!"`{tr}.{m.name}` takes a container of `This`, so `{tr}` cannot be delegated (SPEC-v3 §3.4)"
+    if (m.ret.map fun r => mentionsThis r && !isThis r).getD false then
+      errAt p s!"`{tr}.{m.name}` builds a container of `This`, so `{tr}` cannot be delegated (SPEC-v3 §3.4)"
+    let args : List Arg := m.params.map fun q =>
+      .mk p none (if isThis q.ty then .field p (.ident p q.name) f else .ident p q.name)
+    let call : Expr := match args with
+      | a :: rest =>
+        if (m.params.head?.any (·.name == "this")) then .methodCall p a.value m.name rest
+        else .methodCall p (.ident p "This$field") m.name args
+      | [] => .methodCall p (.ident p "This$field") m.name []
+    let call := match fieldTy with
+      | .named fp n => match call with
+        | .methodCall q (.ident _ "This$field") mn as => .methodCall q (.ident fp n) mn as
+        | c => c
+      | _ => call
+    let body : Expr := if (m.ret.map isThis).getD false then .call p d.name [.mk p none call] else call
+    ms := ms ++ [{ m with pos := p, params := m.params.map (fun q => { q with ty := substThis head q.ty }),
+                          ret := m.ret.map (substThis head), body := .expr body, traitReq := false }]
+  return .impl { pos := p, trait := tr, head, methods := ms }
+
 /-- Desugar every `trait` and `impl` of `prog` (see the module doc). -/
 def desugar (prog : Program) : Except String (Program × List TraitInfo × List ImplInfo) := do
+  let traits0 : List TraitDecl := prog.decls.filterMap fun | .trait d => some d | _ => none
+  -- `by` delegation: an impl like any other (SPEC-v3 §3.4)
+  let prog : Program := { decls := ← prog.decls.flatMapM fun d => match d with
+    | .data dd => do pure (.data dd :: (← dd.delegates.mapM fun (p, tr, f) => delegateImpl traits0 dd p tr f))
+    | d => pure [d] }
   let traits : List TraitDecl := prog.decls.filterMap fun | .trait d => some d | _ => none
   let typeNames : List String := prog.decls.filterMap fun
     | .data d => some d.name | .enum d => some d.name | _ => none
