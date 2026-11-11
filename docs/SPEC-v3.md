@@ -3659,7 +3659,8 @@ in the commit.
   exist. `--trap=return` (§2.4) returns the status from a wrapper export that writes its
   results through a last pointer parameter; the statuses are 1 overflow, 2 division by zero,
   3 index out of bounds, 4 shift, 5 unreachable, 6 precondition, 7 overlap, 8 loop measure,
-  9 recursion measure, 10 unwrap, 11 out of memory, 12 deadlock and 255 "trapped, reset
+  9 recursion measure, 10 unwrap, 11 out of memory, 12 deadlock, 13 boundary (an invalid
+  value at an export boundary, §1.3) and 255 "trapped, reset
   required"; the heap ABI functions (`clv_bytes_new`, ...) keep their signatures and return 0
   after a trap. `--heap=host` is a wasm-c option only (on native C there is no Substrate
   allocator). Building in host mode drops the program's laws: they are about the model.

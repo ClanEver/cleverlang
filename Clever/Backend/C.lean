@@ -194,7 +194,7 @@ trap's code, stable across releases (`0` is success); `255` is "trapped, reset r
 def _root_.Clever.Flow.TrapReason.status : TrapReason → Nat
   | .overflow => 1 | .divByZero => 2 | .outOfBounds => 3 | .badShift => 4
   | .unreachable => 5 | .contract => 6 | .overlap => 7 | .measure => 8
-  | .recMeasure => 9 | .unwrap => 10 | .outOfMemory => 11 | .deadlock => 12
+  | .recMeasure => 9 | .unwrap => 10 | .outOfMemory => 11 | .deadlock => 12 | .boundary => 13
 
 /-- The status of an export called while the module is in the trapped state. -/
 def statusResetRequired : Nat := 255
@@ -1133,6 +1133,7 @@ def trapPrelude (wasm : Bool) : List String :=
    "   the status (0 = ok, 1 overflow, 2 division by zero, 3 index out of bounds, 4 shift amount",
    "   out of range, 5 unreachable, 6 precondition failed, 7 overlapping borrows, 8 loop measure,",
    "   9 recursion measure, 10 unwrapped an empty value, 11 out of memory, 12 deadlock,",
+   "   13 invalid value at a boundary,",
    s!"   {statusResetRequired} trapped, reset required) and writes its results through a last pointer parameter. */",
    "#define CLV_TRAP_RETURN 1",
    s!"#define CLV_STATUS_OUT_OF_MEMORY {TrapReason.outOfMemory.status}u",
