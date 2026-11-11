@@ -95,6 +95,13 @@ speed on comparable inputs, with kernel recheck.
 **Kill criterion**: if the checker cannot get within ~10x, AI-speed iteration (the core of the
 pitch) is at risk; investigate before building more surface language.
 
+**Status** (2026-11-11, `SPEC-v3.md` §9.7): partly met. Clever's own kernel exists
+(`Clever/Kernel/`), proved sound and consistent in Lean, and checks laws written
+`proof by bv` (bit-blasting with an LRAT certificate the kernel verifies); 34 laws of
+`examples/`, SHA-256, SHA-512 and ML-KEM-768 are proven by it. Its calculus is Gate 0's
+first-order semantic one, not BendTT. The speed comparison with Bend's checker was not made
+(no comparable input); the kill criterion is therefore not evaluated.
+
 ## Gate 2 — STF wasm ≤ Rust
 
 The full quantus state-transition function compiled by Clever runs in wasm at or below the real

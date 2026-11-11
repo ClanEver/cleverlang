@@ -2781,6 +2781,103 @@ during K3–K4 (results must agree); planted false lemmas rejected; the Gate 1 b
 script `tools/bench_checker.py` with the same-session rule. Files: `Clever/Kernel/*.lean`,
 `Clever/Proof/Tactic/*.lean`, `tests/kernel/`.
 
+### 9.7 Status (stream `kernel`, 2026-11-11)
+
+**Built** (interp, C, wasm-c and lean are untouched by the kernel: it checks laws, it does
+not compile code; every program still runs on all four, and wasm-direct as before):
+
+- **The interface** (§9.2), `Clever/Kernel/Calculus.lean`, exactly as written. Two instances:
+  `Kernel.kernel : LawfulCalculus` (Clever's kernel) and `Kernel.leanRoute : Calculus` (K0,
+  `Clever/Kernel/LeanRoute.lean`: the Lean export route as a calculus whose context is the
+  audit's verdicts; not lawful). `clever prove`'s Lean path still calls Lean and the audit
+  directly; it does not go through `leanRoute.infer`.
+- **The calculus is Gate 0's semantic route, not BendTT** (deviation from GATE0.md "Kernel
+  design for Gate 1", recorded in §15). Terms (`Clever/Kernel/Term.lean`) are first-order and
+  intrinsically typed over `Bool` and `w`-bit words, with `ite`, short-circuit `&&`/`||`,
+  `assert` (the one trap construct) and `seq`; `den` is the meaning (`none` = trap), a law
+  is valid when its claim denotes `true` for every assignment. Machine words are values of
+  the model (`BitVec w`), so no agreement lemma is needed for them (§9.5 holds trivially:
+  the representation is the definition). The kernel admits **no axioms**
+  (`Axioms Γ := Γ = []`); function extensionality is not needed by a first-order logic and
+  is not admitted. `sound` (`infer_sound`) and `consistent` (`consistent_kernel`) are
+  proved; `#print axioms` lists `propext`, `Classical.choice`, `Quot.sound` only
+  (`tests/kernel/audit.lean`).
+- **One rule, `bv`** (`Clever/Kernel/BV.lean`): the claim is normalized (operands of
+  `& | ^ +% *%` in one order, proved meaning-preserving: `norm_val_ok`), translated to Lean's
+  verified bit-blaster input (`BVLogicalExpr`; word-valued `if`s lifted by a CPS
+  translation, proved: `tr_correct`, `okT_correct`), and the formula
+  `¬(no trap ∧ claim)` must be refuted by an LRAT certificate that
+  `Std.Tactic.BVDecide.Reflect.verifyBVExpr` accepts. `checkBV_sound` derives validity from
+  Lean's own `unsat_of_verifyBVExpr_eq_true`. Trusted: Lean's kernel (for these proofs) and
+  the Lean compiler and runtime that run the kernel inside `clever`.
+- **The untrusted half** (`Clever/Proof/Tactic/BV.lean`): the same CNF in DIMACS, CaDiCaL
+  (the solver Lean ships; `CLEVER_CADICAL` overrides) with `--lrat`, the certificate handed
+  to the kernel. A timeout or a satisfying assignment fails the law; nothing the solver says
+  is trusted.
+- **`fromCore`** (`Clever/Kernel/FromCore.lean`), Core to kernel terms for the scalar
+  fragment: `Bool` and `U8`..`U128`, every unsigned and Boolean operator with its trap,
+  casts, `mulHi`/`mulWide`/`rotl`/`rotr`, `if`, blocks, `val`/`var`/assignment to locals,
+  calls of non-recursive functions with by-value scalar parameters (unfolded; `requires`
+  traps), `for` over literal bounds (unrolled, at most 64 iterations), `return` as the last
+  statement. Terms above 100,000 nodes are refused. Signed integers, arrays, records,
+  slices, enums, heap values, `while`, early `return`, recursion and externs are refused
+  with `not in the kernel fragment: …`. It is **trusted and tested**: `clever kernel diff`
+  runs every translatable function of `lib/`, `examples/` and `tests/cases/` through `den`
+  and through the interpreter on 40 inputs each (edge values, then pseudo-random):
+  647 function translations, 25,880 calls, no mismatch.
+- **Surface** (K2, part): `proof by bv` and `proof by bv(timeout = N)` (seconds, default 60)
+  are Clever proofs; a text starting with `lean:` keeps the export route; anything else is a
+  compile error naming both (`Driver.checkAstWith`, `Clever/Kernel/Script.lean`). Every
+  existing Lean proof in the repository now starts with `lean:`. The Lean model states a
+  Clever-proved law with `sorry` (it is not a Lean proof); `clever prove` checks it with the
+  kernel and reports **`proven (clever kernel)`**; the trust report counts those laws in the
+  `proven` row and lists the Clever kernel under `trusted`. `clever kernel fragment | diff |
+  eval | cnf | check` (`Clever/Cli/Kernel.lean`).
+- **Laws moved from Lean to the kernel** (old Lean proofs are in git history):
+  `examples/goldilocks_laws.clv` 8 of 10 (`canon_lt`, `canon_idem`, `mulHi_spec`,
+  `add_spec`, `add_lt`, `sub_spec`, `sub_lt`, `mul_lt`; `reduce128_spec` and `mul_spec` keep
+  Lean proofs: CaDiCaL does not refute the 128-bit reduction mod p in 10 minutes);
+  `lib/crypto/sha256.clv` and `sha512.clv` 7 of 8 each (`ch`, `maj`, Σ0, Σ1, σ0, σ1,
+  `schedule`; `round.ensures.0` stays Lean, with the facts it used re-proved inside its
+  proof); `lib/crypto/mlkem768.clv` 5 of 7 (`fqCsub`, `fqBarrett`, `compress10/4/1`;
+  `fqShoup` and `fqMontRed` stay Lean). Newly proven (previously stated without proof):
+  the five laws of `examples/goldilocks.clv` (`add_comm`, `mul_comm`, `canon_lt`, `mul_one`,
+  `sub_add`) and the two of `examples/u128.clv`. PROOF_STATUS.md marks them **kernel**.
+- **Tests**: `tests/kernel/run.sh` (in `tests/run.sh`): the metatheory's axioms; the kernel
+  laws of `goldilocks.clv` and `u128.clv`; six planted false laws (off by one, a checked `+`
+  that overflows, division by zero, lost shift bits, a failing `requires`, wrapping
+  monotonicity) refused next to one true law; certificates checked, not trusted (the
+  solver's certificate accepted, the same one with the last step's hints cut and another
+  law's certificate rejected); `clever kernel diff` as above. The moved laws are rechecked
+  with their mutants by `proofs/check.sh` and `tests/crypto/sha2_proofs.py` (every mutant
+  is still killed: 4 Goldilocks, 8 + 8 SHA-2, 7 ML-KEM); `tests/cases/err_kernel_tactic`.
+
+Observed in the VM (not a benchmark; a host measurement is not taken): a `bv` law checks
+in 30 ms to 6 s of kernel time (bit-blasting again plus LRAT checking), the solver taking
+about as long or up to 6x longer; `sub_add` of `goldilocks.clv` is the slowest (about 30 s
+of solving, 5 s of checking).
+
+**Not built**:
+
+- **K1 in full.** Only the scalar fragment translates (above); the kernel does not
+  type-check every definition of `lib/` and `examples/`. `clever kernel fragment F` lists
+  what it covers.
+- **K2's other tactics** (`intro`, `exact`, `cases`, `induction`, `rewrite`, `simp`,
+  `decide`), proof terms that combine laws (a law cannot use another law as a lemma), and
+  Clever proofs of `ensures` clauses (refused with `not implemented yet`).
+- **K3's measurement against Bend.** The inputs are not comparable: this kernel rechecks
+  LRAT certificates of bit-vector laws; Bend's checker type-checks dependent definitions
+  (and cannot evaluate `2^16`, GATE0.md). No ratio is claimed. `tools/bench_checker.py` does
+  not exist.
+- **K4.** `clever prove` uses the Clever kernel for `proof by bv` and Lean for `proof by
+  lean:`; there is no `--via lean` cross-check of a kernel law.
+- **GATE0.md's Gate 1 design**: BendTT's calculus with `Lit` and the accelerator table, its
+  erasure lemma and the per-operation reduction-agreement lemmas. A dependent kernel would
+  need a bit-vector library inside it before it could state these laws; the semantic
+  first-order kernel proves them now. Moving to BendTT stays open.
+- **"Proven both ways" during K3-K4** (§9.6): the moved laws were Lean-proven before this
+  stream (git history) and are kernel-proven now; no test proves each law both ways.
+
 ---
 
 ## 10. concurrency
@@ -3403,6 +3500,13 @@ in the commit.
 - 2026-11-11 (`bytes`, stream `v3c-bytes`): `for (x in b)`, the `T?` reads and buffer
   comparison are surface desugarings (§2.12); `compareTo` returns `I32`; `for ((k, v) in
   m)` parses and is rejected with `not implemented yet` until `Map`.
+- 2026-11-11 (`kernel`): §9.7 records what was built. Deviation from GATE0.md's "Kernel
+  design for Gate 1": the kernel is Gate 0's semantic first-order calculus over words (a set
+  model; every rule proved sound against it), not BendTT with `Lit` and accelerators, so §9.5
+  holds without agreement lemmas and the kernel admits no axioms (the funext question of
+  GATE0.md does not arise). §9.3 K2: the Clever proof language has one tactic, `bv`; every
+  existing Lean proof text now starts with `lean:`. New status word as in §9.6:
+  `proven (clever kernel)`.
 ---
 
 ## Appendix A. Decisions
