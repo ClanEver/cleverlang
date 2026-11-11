@@ -412,6 +412,16 @@ def disassemble(path, symbol=None, demangle=True):
     if demangle:
         cmd.append("-C")
     r = run(cmd + [path])
+    # Apple's assembler labels the start of a section `ltmpN`, and objdump then prints that
+    # label instead of the function there (an export at address 0); name it from the symbol
+    # table (objects only: in an archive every member starts at 0)
+    alias = {}
+    nm = tool("llvm-nm", "nm")
+    if nm and path.endswith(".o"):
+        for line in run([nm, path]).stdout.splitlines():
+            p = line.split()
+            if len(p) == 3 and p[1] in "Tt" and not p[2].startswith(("ltmp", "l_", "L")):
+                alias.setdefault(int(p[0], 16), p[2])
     funcs, cur = {}, None
     head = re.compile(r"^([0-9a-fA-F]+) <(.+)>:$")
     ins = re.compile(r"^\s*([0-9a-fA-F]+):\s+(\S+)\s*(.*)$")
@@ -419,6 +429,8 @@ def disassemble(path, symbol=None, demangle=True):
         m = head.match(line)
         if m:
             name = m.group(2)
+            if re.fullmatch(r"ltmp\d+", name) and int(m.group(1), 16) in alias:
+                name = alias[int(m.group(1), 16)]
             if DARWIN and name.startswith("_"):
                 name = name[1:]
             cur = funcs.setdefault(name, [])

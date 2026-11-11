@@ -2,10 +2,11 @@
 """The speed guard: every crypto workload Clever has, timed in one alternating session.
 
 Rows (`--list` prints them): SHA-256, SHA-512, BLAKE2b-512 and SHA3-256 at 64 B, 1 KiB and
-1 MiB; X25519; Ed25519 verification; ML-KEM-768 keygen, encaps and decaps; Poseidon2
+1 MiB; the ChaCha20-Poly1305 seal at the same sizes (no competitor yet); X25519; Ed25519
+verification; ML-KEM-768 keygen, encaps and decaps; Poseidon2
 (canonical and lazy); the Pasta Fp / Fq multiply and square latencies and multiply
 throughput; the Vesta MSM at 256, 2,048 and 16,384 terms, one thread. Each row runs the
-same C driver as bench/crypto/{sha2,x25519,pasta} (or bench/scoreboard/{mlkem,perm}.c), with
+same C driver as bench/crypto/{sha2,x25519,pasta} (or bench/scoreboard/{aead,mlkem,perm}.c), with
 the implementation chosen at link time, and every implementation of a row must print the
 same checksum.
 
@@ -129,6 +130,13 @@ ROWS = hash_rows() + [
     Row("ed25519", "ed25519", "Ed25519 verify (32 keys, 32-156 B messages)", "lib/crypto/ed25519.clv",
         "ed25519", "ed25519_verify", lambda it: [str(it)], 200,
         [("dalek", "dalek", "base_ed25519_verify"), ("AWS-LC _alt", "awslc", "awslcalt_ed25519_verify")]),
+] + [
+    # written blind from RFC 8439 (lib/crypto/chacha20poly1305.clv); no competitor yet
+    Row(f"chacha20poly1305-{sname.replace(' ', '').lower()}", "chacha20poly1305",
+        f"ChaCha20-Poly1305 seal, {sname}", "lib/crypto/chacha20poly1305.clv", "aead",
+        "chacha20poly1305_seal", (lambda s: lambda it: [str(s), str(it)])(size),
+        max(4, 2_000_000 // (size + 64)), size=size)
+    for size, sname in ((64, "64 B"), (1024, "1 KiB"), (1048576, "1 MiB"))
 ] + [
     Row(f"mlkem768-{op}", "mlkem768", f"ML-KEM-768 {op}", "lib/crypto/mlkem768.clv", "mlkem", None,
         (lambda o: lambda it: [o, str(it)])(op), 200, [("libcrux neon", "libcrux", "rs_")])
@@ -341,6 +349,8 @@ def build(o, rows, man, comp_libs):
                                                 *inputs, *LINUX_LIBS])
         if kind == "mlkem":
             return link(f"mlkem-{tag}", cc + [f"-DPFX={sym}", os.path.join(SB, "mlkem.c"), *inputs, *LINUX_LIBS])
+        if kind == "aead":
+            return link(f"aead-{tag}", cc + [f"-DFN={sym}", os.path.join(SB, "aead.c"), *inputs, *LINUX_LIBS])
         if kind == "perm":
             return link(f"perm-{tag}", cc + [f"-DFN={sym}", os.path.join(SB, "perm.c"), *inputs, *LINUX_LIBS])
         if kind == "pasta":

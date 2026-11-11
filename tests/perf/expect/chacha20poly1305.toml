@@ -1,0 +1,27 @@
+# The ChaCha20-Poly1305 seal written blind from RFC 8439 (lib/crypto/chacha20poly1305.clv).
+# Its default build once expanded every 10-iteration round loop: 45k lines of C in 3.3 s,
+# and 2.0 instead of 3.1 GB/s, because LLVM sank the interleaved Poly1305 work below the
+# unrolled rounds (docs/OPTIMIZER.md, "Loop expansion"). These entries keep the expansion
+# cost model honest: the seal's code stays small, and the default build is not slower than
+# the build without loop expansion.
+
+[[expect]]
+name  = "chacha20poly1305 seal code bytes"
+kind  = "static"
+metric = "bytes"
+build = "clever c lib/crypto/chacha20poly1305.clv"
+fn    = "chacha20poly1305_seal"
+value = 11276                  # 45,696 bytes of object text when every round loop expanded
+tolerance = 2000               # clang versions differ; the expanded build is four times this
+
+[[expect]]
+name   = "chacha20poly1305 seal 1 MiB, default / without expansion"
+kind   = "time-ratio"
+build  = "clever c lib/crypto/chacha20poly1305.clv"
+baseline_build = "clever c --opt-off expand lib/crypto/chacha20poly1305.clv"
+driver = "tests/perf/drivers/aead_seal.c"
+args   = ["1048576", "40"]
+cc_flags = ["-O3", "-mcpu=native"]
+baseline_cc_flags = ["-O3", "-mcpu=native"]
+value  = 1.0
+tolerance = 0.05
