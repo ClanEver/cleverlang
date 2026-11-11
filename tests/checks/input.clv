@@ -1,0 +1,19 @@
+// `clever checks --input` (SPEC-v3 §1.2): the trap sites whose condition depends on what the
+// host passes to an export. `decodeTrapping` traps on short input (an index out of bounds);
+// `decodeChecked` rejects it with `null` and has no such site; the overflow in `mix` sees
+// only the counter of a loop, never the input.
+
+fun mix(n: U32): U32 {
+  var acc = 1u32
+  for (i in 0u32 until n) { acc = acc * 3u32 + i }
+  return acc
+}
+
+export fun decodeTrapping(b: &Slice<U8>): U32 = b[0].toU32() * 256u32 + b[1].toU32()
+
+export fun decodeChecked(b: &Slice<U8>): U32? {
+  if (b.len < 2u64) return null
+  return b[0].toU32() * 256u32 + b[1].toU32()
+}
+
+export fun table(): U32 = mix(25u32)

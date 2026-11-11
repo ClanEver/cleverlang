@@ -112,6 +112,9 @@ tests/script/run.sh
 echo "== macros: generate, F.gen.clv, clever gen --update (SPEC-v3 §7.4)"
 tests/macro/run.sh
 
+echo "== input-dependent trap sites: \`clever checks --input\` (SPEC-v3 §1.2)"
+tests/checks/run.sh
+
 echo "== effect inference: \`clever check --effects\` (SPEC-v3 §4.3)"
 tests/effects/check.sh
 

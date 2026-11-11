@@ -1,15 +1,19 @@
 import Clever.Driver
 import Clever.Flow.Checks
+import Clever.Flow.InputDeps
 import Lean.Data.Json
 
 /-!
 # Clever.Cli.Checks — `clever checks` (SPEC-v2 §1.9)
 
-    clever checks F.clv [--target c|wasm] [--fn NAME] [--counts COUNTS.json] [--json]
+    clever checks F.clv [--target c|wasm] [--fn NAME] [--counts COUNTS.json] [--json] [--input]
 
 Every trap site that survives the optimized pipeline for the target, one per line, sorted
 by estimated dynamic cost when counts are given (`--counts`, from a counting build), by
 static cost otherwise. Exit code 0 (1 on a compile error, 2 on a usage or IO error).
+
+With `--input` (SPEC-v3 §1.2): only the sites whose condition depends on what the host passes
+to an export (`Flow.InputDeps`), so a decoder that still traps on malformed input is visible.
 
 The counts file is JSON: either `{"sites": [{"site": K, "count": N}, ...]}`, a bare list of
 such records, or an object `{"K": N, ...}`.
@@ -20,7 +24,7 @@ namespace Clever.Cli.Checks
 open Lean (Json)
 
 def usage : List String :=
-  ["clever checks F [--target c|wasm] [--fn NAME] [--counts COUNTS.json] [--json]"]
+  ["clever checks F [--target c|wasm] [--fn NAME] [--counts COUNTS.json] [--json] [--input]"]
 
 /-- `site ↦ count` from a counts file. -/
 def parseCounts (j : Json) : Std.HashMap Nat Nat :=
@@ -48,7 +52,7 @@ def fmtNat (n : Nat) : String :=
   ",".intercalate ((groups.map fun g => String.mk g.reverse).reverse)
 
 def cmdChecks (file : String) (target : Option String) (fn : Option String)
-    (counts : Option String) (json : Bool) : IO UInt32 := do
+    (counts : Option String) (json : Bool) (input : Bool := false) : IO UInt32 := do
   let t ← match target.getD "c" with
     | "c" => pure Flow.Target.c
     | "wasm" => pure Flow.Target.wasm
@@ -69,6 +73,8 @@ def cmdChecks (file : String) (target : Option String) (fn : Option String)
   -- order, instructions in order), which is the order of `__builtin_trap()` in the C
   let rows := (Flow.Checks.report built.module built.linear).zipIdx.map (fun (r, i) =>
     { r with order := i })
+  let inputSites := if input then some (Flow.InputDeps.sites built.module) else none
+  let rows := rows.filter fun r => inputSites.all (·.contains r.site)
   let rows := rows.filter fun r =>
     match fn with
     | some n => r.func == n || r.func == n ++ "$impl" || r.info.inlinedAt.contains n
@@ -126,8 +132,9 @@ def dispatch (argv : List String) : Option (IO UInt32) :=
     let (fn, rest) := takeOpt "--fn" rest
     let (cnt, rest) := takeOpt "--counts" rest
     let json := rest.contains "--json"
-    match rest.filter (· != "--json") with
-    | [file] => some (cmdChecks file t fn cnt json)
+    let input := rest.contains "--input"
+    match rest.filter (fun a => a != "--json" && a != "--input") with
+    | [file] => some (cmdChecks file t fn cnt json input)
     | _ => none
   | _ => none
 
