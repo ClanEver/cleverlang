@@ -124,6 +124,9 @@ tests/caps/run.sh
 echo "== hosts that keep serving: --trap=return, clv_reset, wasm --heap=host (SPEC-v3 §2.4)"
 tests/heap/reset/run.sh
 
+echo "== C and Rust call Clever: clever header, clever rust (SPEC-v3 §4.8)"
+tests/interop/run.sh
+
 echo "== concurrency: deterministic simulation, seeds replayed natively, parallel let under TSan (SPEC-v3 §10)"
 tests/sim/run.sh
 

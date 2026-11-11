@@ -1,0 +1,63 @@
+// SPEC-v3 §4.8: C and Rust call Clever. `clever header` and `clever rust` declare these
+// exports and their records with layout assertions (enums at the boundary wait for the
+// tag validation of §1.3); tests/interop/run.sh compiles a C and a
+// Rust driver against them, links the C of `clever c`, and checks every result.
+
+data Point(val x: U64, val y: U64)
+
+// every kind of field: Bool, small and wide integers, signed, a record, an array
+data Mixed(
+  val flag: Bool,
+  val small: U8,
+  val wide: U128,
+  val p: Point,
+  val arr: Array<U16, 3>,
+  val s: I32
+)
+
+// a borrowed record
+export fun norm1(p: &Point): U64 = p.x + p.y
+
+// a record by value and a record result
+export fun scale(p: Point, k: U64): Point = Point(p.x * k, p.y * k)
+
+// every field changed through `&mut`
+export fun bump(m: &mut Mixed) {
+  m = Mixed(
+    !m.flag,
+    m.small +% 1u8,
+    m.wide * 2u128,
+    Point(m.p.y, m.p.x),
+    [m.arr[2], m.arr[1], m.arr[0]],
+    m.s - 1i32
+  )
+}
+
+// a slice: pointer and length
+export fun total(xs: &Slice<U32>): U64 {
+  var t = 0u64
+  for (i in 0u64 until xs.len) { t = t + xs[i].toU64() }
+  t
+}
+
+// wide and signed scalars
+export fun widen(a: U128, b: U64): U128 = a * b.toU128()
+export fun negate(x: I64): I64 = -x
+
+// two results
+export fun divmod(a: U64, b: U64): (U64, U64) = (a / b, a % b)
+
+// heap values: ownership of the argument passes to Clever, of the result to the host
+export fun count(b: Bytes, v: U8): U64 {
+  var n = 0u64
+  for (i in 0u64 until b.len) {
+    if (b[i] == v) { n = n + 1 }
+  }
+  n
+}
+
+export fun ramp(n: U64): Bytes {
+  var b = Bytes()
+  for (i in 0u64 until n) { b.push(i.truncU8()) }
+  b
+}
