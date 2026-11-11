@@ -1,0 +1,1 @@
+err_poly_once_loop.clv:3:3: the `once` function parameter `f` is used inside a loop

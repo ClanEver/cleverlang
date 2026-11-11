@@ -82,6 +82,8 @@ partial def renameTy (env : Env) : TypeExpr → M TypeExpr
   | .intArg p v => pure (.intArg p v)
   | .tuple p ts => return .tuple p (← ts.mapM (renameTy env))
   | .optional p t => return .optional p (← renameTy env t)
+  | .fn p ps r o =>
+    return .fn p (← ps.mapM fun (m, t) => do pure (m, ← renameTy env t)) (← renameTy env r) o
 
 /-- A qualified variant name `E.V` in a pattern: the enum name is qualified (SPEC-v3 §1). -/
 def renameQual (env : Env) (q : String) : String :=
@@ -138,6 +140,9 @@ partial def renameE (env : Env) : Expr → M Expr
       return ChunkSrc.mk q n (← renameE env s) (← renameE env z) ex el
     let inner := env.bind (idx :: srcs.map (·.name))
     return .parReduce p g (← gr.mapM (renameE env)) idx srcs' (← renameE inner body)
+  | .lambda p ps body => do
+    let inner := env.bind ((ps.map (·.map (·.2))).getD ["it"])
+    return .lambda p ps (← renameSs inner body)
   | e => pure e
 
 partial def renameA (env : Env) : Arg → M Arg

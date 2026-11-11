@@ -1,0 +1,16 @@
+>>> moved 5
+6
+>>> moved 0
+1
+>>> borrowed 5
+15
+>>> borrowed 0
+0
+>>> borrowed 100
+300
+>>> chosen 3 true
+3
+>>> chosen 3 false
+4
+>>> chosen 0 false
+1

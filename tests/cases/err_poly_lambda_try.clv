@@ -1,0 +1,4 @@
+// `?` inside a lambda would return from the enclosing function (SPEC-v3 §3.5).
+fun apply(x: U32, f: (U32) -> U32): U32 = f(x)
+fun half(x: U32): U32? = if (x % 2u32 == 0u32) x / 2u32 else null
+fun g(x: U32): U32? = apply(x) { half(it)? }

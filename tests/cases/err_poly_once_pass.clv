@@ -1,0 +1,4 @@
+// A `once` function parameter may be passed on only to a `once` parameter (SPEC-v3 §3.5).
+fun many(x: U32, f: (U32) -> U32): U32 = f(x)
+fun one(x: U32, f: once(U32) -> U32): U32 = many(x, f)
+export fun g(x: U32): U32 = one(x) { it + 1u32 }

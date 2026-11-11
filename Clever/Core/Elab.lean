@@ -165,6 +165,7 @@ partial def exprText : Syntax.Expr → String
   | .ifE .. => "if (..) .."
   | .whenE .. => "when { .. }"
   | .parReduce .. => "par reduce for (..) { .. }"
+  | .lambda .. => "{ .. }"
   | .block .. => "{ .. }"
   | .arrayLit _ es => "[" ++ ", ".intercalate (es.map exprText) ++ "]"
   | .arrayRepeat _ e _ => s!"[{exprText e}; ..]"
@@ -854,6 +855,36 @@ inductive Narrow where
   | blocked
   deriving Repr, BEq, Inhabited
 
+/-- What a function-typed parameter of a template stands for while a copy of the template is
+elaborated (SPEC-v3 §3.5): the lambda function a call of it calls, with the captures to pass
+first. `target = none` while a template's body is checked at its definition. -/
+structure FnBind where
+  params : List (BorrowMode × Ty)
+  ret    : Ty
+  once   : Bool := false
+  target : Option String := none
+  /-- The captures: name in the current function, type, mode of the lambda function's
+  parameter, and the mode the name is bound with in the current function. -/
+  caps   : List (String × Ty × BorrowMode × BorrowMode) := []
+  deriving Inhabited
+
+/-- How `elabFunc` elaborates a template (SPEC-v3 §3.5): a copy at one call site, or the
+check of its body at its definition. -/
+structure TplCtx where
+  /-- Parameters after the template's own value parameters: the captures of its lambdas. -/
+  extra     : List Param := []
+  binds     : List (String × FnBind) := []
+  /-- The template's type parameters at this call site. -/
+  tsubst    : List (String × Ty) := []
+  /-- The type parameters of the copy (those of the function that calls the template). -/
+  tvars     : List String := []
+  bounds    : List (String × List String) := []
+  /-- Check the body only; keep nothing. -/
+  checkOnly : Bool := false
+  /-- The name of the copy. -/
+  name      : String := ""
+  deriving Inhabited
+
 /-- Per-declaration state (saved/restored around on-demand elaboration of other decls). -/
 structure FState where
   scopes  : List (List (String × Local)) := [[]]
@@ -886,6 +917,10 @@ structure FState where
   /-- The `scope { }` blocks around the current expression in this function or task body,
   innermost first, by the variable holding the scope's id (SPEC-v3 §10.2). -/
   concScopes : List String := []
+  /-- The function-typed parameters of the template copy being elaborated (SPEC-v3 §3.5). -/
+  fnParams : List (String × FnBind) := []
+  /-- Elaborating a lambda's body: no `return`, `break` out of it, or `?` (§3.5). -/
+  inLambda : Bool := false
   deriving Inhabited
 
 structure FunSig where
@@ -937,6 +972,20 @@ structure St where
   actorRefs : List (String × String) := []
   /-- The `Channel$T` records made so far, with their element type `T`. -/
   chanTys   : List (String × Ty) := []
+  /-- A template's type parameters bound to the types of one call site, while its copy is
+  elaborated (SPEC-v3 §3.5). -/
+  tsubst    : List (String × Ty) := []
+  /-- Template copies made so far, by key (template, type arguments, lambdas). -/
+  tplMemo   : List (String × String) := []
+  /-- Functions Elab generated: lambdas and template copies (§3.5), in order. -/
+  genFuncs  : List String := []
+  /-- Counter naming template copies. -/
+  tplNext   : Nat := 0
+  /-- How the next `elabFunc` elaborates a template (set just before the call). -/
+  tplCtx    : Option TplCtx := none
+  /-- Templates with a `once` parameter whose copy is being elaborated (§3.5: such a
+  template cannot be recursive). -/
+  tplBusy   : List String := []
   deriving Inhabited
 
 abbrev ElabM := StateT St (Except String)
@@ -1413,6 +1462,76 @@ def describeKind : Option LocalKind → String
   | some (.param .refMut) => "a `&mut` parameter"
   | none => "a constant"
 
+/-! ## Templates (SPEC-v3 §3.5) -/
+
+/-- Is `d` a template: a function with a function-typed parameter? -/
+def isTemplate (d : Syntax.FunDecl) : Bool := d.params.any fun q => q.ty matches .fn ..
+
+/-- `(U64, &T) -> Unit` for messages. -/
+def fnTyStr (ps : List (BorrowMode × Ty)) (r : Ty) (once : Bool) : String :=
+  (if once then "once " else "") ++ "(" ++
+    ", ".intercalate (ps.map fun (m, t) => m.toString ++ toString t) ++ s!") -> {r}"
+
+mutual
+/-- How often the `once` parameter `g` is used (called, or passed on) on the worst path of an
+expression; a use inside a loop or a lambda is an error (SPEC-v3 §3.5). -/
+partial def onceE (g : String) : Syntax.Expr → Except (Pos × String) Nat
+  | .ident _ n => pure (if n == g then 1 else 0)
+  | .call _ f as => do pure ((if f == g then 1 else 0) + (← onceArgs g as))
+  | .tyCall _ _ _ as => onceArgs g as
+  | .methodCall _ r _ as => do pure ((← onceE g r) + (← onceArgs g as))
+  | .field _ r _ | .tupleField _ r _ | .unary _ _ r | .tryE _ r | .unwrap _ r | .isE _ r _ _ =>
+    onceE g r
+  | .index _ a i | .binary _ _ a i | .elvis _ a i => do pure ((← onceE g a) + (← onceE g i))
+  | .ifE _ c t e => do
+    pure ((← onceE g c) + max (← onceE g t) (← (e.map (onceE g)).getD (pure 0)))
+  | .whenE _ arms e => do
+    let mut conds := 0
+    let mut best ← (e.map (onceE g)).getD (pure 0)
+    for a in arms do
+      conds := conds + (← onceE g a.cond)
+      best := max best (← onceE g a.body)
+    pure (conds + best)
+  | .whenS _ subj arms e => do
+    let mut best ← (e.map (onceE g)).getD (pure 0)
+    for a in arms do best := max best (← onceE g a.body)
+    pure ((← onceE g subj) + best)
+  | .block _ ss => onceS g ss
+  | .arrayLit _ es | .tuple _ es => es.foldlM (fun n e => do pure (n + (← onceE g e))) 0
+  | .arrayRepeat _ e _ => onceE g e
+  | .safeMember _ r _ as => do pure ((← onceE g r) + (← onceArgs g ((as.getD []))))
+  | .vecCons _ _ _ _ as | .bufCons _ _ _ as => onceArgs g as
+  | .lambda p _ ss => do
+    if (← onceS g ss) > 0 then throw (p, s!"the `once` function parameter `{g}` is used inside a lambda, which may run more than once")
+    pure 0
+  | .parReduce p _ _ _ _ b => do
+    if (← onceE g b) > 0 then throw (p, s!"the `once` function parameter `{g}` is used inside a loop")
+    pure 0
+  | _ => pure 0
+
+partial def onceArgs (g : String) (as : List Syntax.Arg) : Except (Pos × String) Nat :=
+  as.foldlM (fun n a => do pure (n + (← onceE g a.value))) 0
+
+partial def onceS (g : String) (ss : List Syntax.Stmt) : Except (Pos × String) Nat :=
+  ss.foldlM (fun n s => do pure (n + (← onceStmt g s))) 0
+
+partial def onceStmt (g : String) : Syntax.Stmt → Except (Pos × String) Nat
+  | .valDecl _ _ _ e | .varDecl _ _ _ e | .expr _ e | .valTuple _ _ e => onceE g e
+  | .assign _ _ _ v => onceE g v
+  | .ret _ v => (v.map (onceE g)).getD (pure 0)
+  | .forRange p _ _ lo hi b | .lanesFor p _ _ _ lo hi b => do
+    if (← onceS g b) > 0 then throw (p, s!"the `once` function parameter `{g}` is used inside a loop")
+    pure ((← onceE g lo) + (← onceE g hi))
+  | .whileLoop p c m b => do
+    if (← onceS g b) + (← onceE g c) + (← (m.map (onceE g)).getD (pure 0)) > 0 then
+      throw (p, s!"the `once` function parameter `{g}` is used inside a loop")
+    pure 0
+  | .forChunks p _ _ _ b => do
+    if (← onceS g b) > 0 then throw (p, s!"the `once` function parameter `{g}` is used inside a loop")
+    pure 0
+  | _ => pure 0
+end
+
 /-! ## Elaboration -/
 
 mutual
@@ -1453,6 +1572,7 @@ the `Labels` (v1 §9.5). Rules that hold everywhere are checked here; where a sl
 or vector may be written is `checkTyUse`. -/
 partial def resolveTyL : Syntax.TypeExpr → ElabM (Ty × Labels)
   | .named p n => do
+    if let some t := (← get).tsubst.lookup n then return (t, .pub)
     if (← get).tvars.contains n then return (.tvar n, .pub)
     match Ty.builtin? n with
     | some t => pure (t, .pub)
@@ -1561,6 +1681,8 @@ partial def resolveTyL : Syntax.TypeExpr → ElabM (Ty × Labels)
     else if n == "Vec" then throwAt p "`Vec` takes a lane type and a lane count: `Vec<T, N>`"
     else throwAt p s!"`{n}` does not take type arguments ({args.length} given)"
   | .intArg p _ => throwAt p "expected a type, found an integer"
+  | .fn p .. =>
+    throwAt p "a function type is only the type of a parameter (SPEC-v3 §3.5: a function-typed value can be called or passed on, not stored or returned)"
   | .tuple p ts => do
     if ts.length > 8 then throwAt p s!"a tuple has at most 8 components, found {ts.length}"
     let mut tys : List Ty := []
@@ -1733,18 +1855,29 @@ partial def getSig (p : Pos) (d : Syntax.FunDecl) : ElabM FunSig := do
 /-- Run `act` with the type parameters `vs` in scope (SPEC-v3 §3.2), restoring the outer
 ones after. -/
 partial def withTvars {α} (vs : List String) (act : ElabM α)
-    (bounds : List (String × List String) := []) : ElabM α := do
+    (bounds : List (String × List String) := []) (tsubst : List (String × Ty) := []) :
+    ElabM α := do
   let saved := (← get).tvars
   let savedB := (← get).tbounds
-  modify fun s => { s with tvars := vs, tbounds := bounds }
+  let savedS := (← get).tsubst
+  modify fun s => { s with tvars := vs, tbounds := bounds, tsubst }
   let r ← act
-  modify fun s => { s with tvars := saved, tbounds := savedB }
+  modify fun s => { s with tvars := saved, tbounds := savedB, tsubst := savedS }
   pure r
 
 partial def elabFunc (d : Syntax.FunDecl) : ElabM Unit := do
+  -- a template (SPEC-v3 §3.5): its body is checked here, with its function-typed parameters
+  -- standing for no function; each call site elaborates a copy (`elabTemplateCall`)
+  let tpl : Option TplCtx := (← get).tplCtx
+  modify fun s => { s with tplCtx := none }
+  if tpl.isNone && isTemplate d then return ← checkTemplate d
   if (← get).funcs.any (·.name == d.name) then return
   inInstance d.name do
-  withTvars (d.tparams.map (·.2)) (bounds := d.bounds) do
+  let (tvs, tbs, tsub) : List String × List (String × List String) × List (String × Ty) :=
+    match tpl with
+    | some c => (c.tvars, c.bounds, c.tsubst)
+    | none => (d.tparams.map (·.2), d.bounds, [])
+  withTvars tvs (bounds := tbs) (tsubst := tsub) do
   -- SPEC-v3 §3.4: every bound names a trait
   for (v, bs) in d.bounds do
     for b in bs do
@@ -1775,6 +1908,7 @@ partial def elabFunc (d : Syntax.FunDecl) : ElabM Unit := do
       throwAt d.pos s!"`const fun {d.name}` cannot take or return `Secret` values"
   let host := d.isExport || d.isExtern
   let params ← resolveParams d.params host
+  let params := params ++ ((tpl.map (·.extra)).getD [])
   -- capabilities are borrowed, and an export takes at most one per class (SPEC-v3 §4.4, §4.5)
   let mut capsSeen : List String := []
   for q in params do
@@ -1804,7 +1938,7 @@ partial def elabFunc (d : Syntax.FunDecl) : ElabM Unit := do
   if d.isExtern && !d.isPure && !d.ensures.isEmpty then
     throwAt (d.ensures.headD default).pos
       s!"`ensures` on `extern fun {d.name}`: nothing could justify it (only `requires` is allowed on an extern)"
-  let tparams := d.tparams.map (·.2)
+  let tparams := tvs
   if let some r := retAnn then
     if ((← get).sigs.lookup d.name).isNone then
       modify fun s => { s with sigs := (d.name, { params, ret := r, tparams }) :: s.sigs }
@@ -1816,7 +1950,8 @@ partial def elabFunc (d : Syntax.FunDecl) : ElabM Unit := do
   if d.isSuspend then checkSuspendDecl d
   let (body, ret, calls, bindLabels) ← withFState
       { ctx := .func, ret := retAnn, inConstFun := d.isConst, inPartial := d.isPartial,
-        inComptime := d.isComptime, fname := d.name, inSuspend := d.isSuspend } do
+        inComptime := d.isComptime, fname := d.name, inSuspend := d.isSuspend,
+        fnParams := (tpl.map (·.binds)).getD [] } do
     for q in params do
       let _ ← bindLocal q.pos q.name q.ty (.param q.mode)
     match d.body with
@@ -1889,18 +2024,22 @@ partial def elabFunc (d : Syntax.FunDecl) : ElabM Unit := do
                      noabort := d.noabort, noabortStrict := d.noabortStrict,
                      isPure := d.isPure, models := d.models.map (·.2), comptime := d.isComptime,
                      eff := { «partial» := d.isPartial },
-                     bounds := d.bounds,
+                     bounds := tbs,
                      retLabels := (retAnnL.map (·.2)).getD .pub }
   if d.isSuspend then
     if let some b := body then
       match Tasks.checkLending (← get).spawnTbl b with
       | .ok () => pure ()
       | .error e => throw e
+  if tpl.any (·.checkOnly) then
+    modify fun s => { s with funBusy := s.funBusy.erase d.name }
+    return
   modify fun s => { s with
     sigs := (d.name, { params, ret, tparams }) :: s.sigs.filter (·.1 != d.name)
     funcs := s.funcs ++ [fn]
     callGraph := (d.name, (ccalls ++ calls).reverse) :: s.callGraph
-    funBusy := s.funBusy.erase d.name }
+    funBusy := s.funBusy.erase d.name
+    genFuncs := if tpl.isSome then s.genFuncs ++ [d.name] else s.genFuncs }
 
 partial def elabLaw (d : Syntax.LawDecl) : ElabM Law := inInstance d.name do
   let params ← resolveParams d.params false true
@@ -1945,6 +2084,8 @@ partial def elabExprCore (e : Syntax.Expr) (exp : Option Ty) : ElabM Expr := do
   | .unary p op a => elabUnary p op a exp
   | .binary p op l r => elabBinary p op l r exp
   | .call p f args => elabCall p f args exp
+  | .lambda p .. =>
+    throwAt p "a lambda is only the argument of a function-typed parameter (SPEC-v3 §3.5: it cannot be stored, returned or called in place)"
   | .tyCall p f tas args => do
     -- `f<T..>(args)` (SPEC-v3 §3.3): only a generic function takes type arguments
     if (← lookupLocal? f).isSome then throwAt p s!"`{f}` is a variable, not a function"
@@ -2103,6 +2244,8 @@ partial def elabIntLit (p : Pos) (v : Nat) (suf : Option Syntax.IntSuffix) (exp 
     pure (.lit t v)
 
 partial def elabIdent (p : Pos) (n : String) (exp : Option Ty) : ElabM Expr := do
+  if (← lookupLocal? n).isNone && ((← get).f.fnParams.lookup n).isSome then
+    throwAt p s!"`{n}` is a function parameter: a function-typed value is second class, it can be called or passed on to a template, not stored, returned or used as a value (SPEC-v3 §3.5)"
   match ← lookupLocal? n with
   | some l =>
     recordIx { pos := p, defPos := some l.pos, what := "local", name := n }
@@ -2770,6 +2913,8 @@ partial def elabAwait? (p : Pos) (recv : Syntax.Expr) (args : List Syntax.Arg) (
 
 partial def elabCall (p : Pos) (f : String) (args : List Syntax.Arg) (exp : Option Ty) :
     ElabM Expr := do
+  if (← lookupLocal? f).isNone then
+    if let some b := (← get).f.fnParams.lookup f then return ← elabFnParamCall p f b args exp
   if (← lookupLocal? f).isSome then throwAt p s!"`{f}` is a variable, not a function"
   if f == "old" && (← findDecl? f).isNone then
     -- `old(p)`: the value a `&mut` parameter had at entry (only in `ensures`, v1 §6.1)
@@ -2817,6 +2962,7 @@ partial def elabFunCall (p : Pos) (d : Syntax.FunDecl) (args : List Syntax.Arg)
     throwAt p s!"`{d.name}` is a `comptime fun`: only constant initializers, array sizes, module arguments and other comptime functions can call it"
   if (← get).f.inConstFun && !d.isConst then
     throwAt p s!"a `const fun` may call only `const fun`s and builtins (call to `{d.name}`)"
+  if isTemplate d then return ← elabTemplateCall p d args exp tyArgs
   let sg ← getSig p d
   recordIx { pos := p, defPos := some d.pos, what := "fun", name := d.name }
   modifyF fun f => { f with calls := (d.name, p) :: f.calls }
@@ -2846,6 +2992,290 @@ partial def elabFunCall (p : Pos) (d : Syntax.FunDecl) (args : List Syntax.Arg)
       pure (Expr.block sg.ret lets (.call sg.ret p d.name cargs))
   expectTy p exp sg.ret
   pure r
+
+/-- The parameters of template `d` (with its type parameters in scope): each a value
+parameter, or a function-typed one with its type (SPEC-v3 §3.5). -/
+partial def tplParams (d : Syntax.FunDecl) :
+    ElabM (List (Syntax.Param × Option Param × Option FnBind)) := do
+  d.params.mapM fun q => do
+    match q.ty with
+    | .fn _ ps r once =>
+      if q.mode != .own then
+        throwAt q.pos s!"function parameter `{q.name}` is written `{q.name}: (..) -> R` (it is neither copied nor borrowed)"
+      let ps' ← ps.mapM fun (m, te) => do
+        let mode : BorrowMode := match m with | .own => .own | .ref => .ref | .refMut => .refMut
+        let (t, l) ← resolveTyAt (if mode == .own then .paramOwn false else .paramRef false) te
+        if l != .pub then throwAt te.pos "not implemented yet: `Secret` in a function type"
+        pure (mode, t)
+      let (rt, _) ← resolveTyAt (.result false) r
+      pure (q, none, some { params := ps', ret := rt, once })
+    | _ =>
+      match ← resolveParams [q] with
+      | [prm] => pure (q, some prm, none)
+      | _ => throwAt q.pos "internal error: template parameter"
+
+/-- The check of a template's body at its definition (SPEC-v3 §3.5): elaborated once with its
+function parameters standing for no function, then forgotten (each call site makes a copy).
+`once` parameters are used at most once on every path, never in a loop or a lambda. -/
+partial def checkTemplate (d : Syntax.FunDecl) : ElabM Unit := do
+  if d.isExport || d.isExtern || d.isConst || d.hw.isSome || d.isInline || d.isSuspend ||
+      d.isKernel || d.isComptime || d.isMacro || d.isOperator || d.isPartial then
+    throwAt d.pos s!"`{d.name}` takes a function, so it is a template (SPEC-v3 §3.5): only its copies at the call sites exist, and it cannot be `export`, `extern`, `const`, `inline`, `@hw`, `partial`, `suspend`, `kernel`, `comptime`, a macro or an operator"
+  if d.ret.isNone then
+    if let .expr _ := d.body then
+      throwAt d.pos s!"template `{d.name}`: declare its result type (`fun {d.name}(..): T = ..`)"
+  let saved ← get
+  let ps ← withTvars (d.tparams.map (·.2)) (bounds := d.bounds) (tplParams d)
+  let stmts : List Syntax.Stmt := match d.body with
+    | .expr e => [.expr e.pos e]
+    | .block _ ss => ss
+    | .none => []
+  for (q, _, b?) in ps do
+    if b?.any (·.once) then
+      match onceS q.name stmts with
+      | .ok n =>
+        if n > 1 then
+          throwAt q.pos s!"the `once` function parameter `{q.name}` may be used {n} times on one path of `{d.name}`; a `once` function is called or passed on at most once (SPEC-v3 §3.5)"
+      | .error (p, m) => throwAt p m
+  let binds := ps.filterMap fun (q, _, b?) => b?.map (q.name, ·)
+  let once := ps.any fun (_, _, b?) => b?.any (·.once)
+  modify fun s => { s with tplCtx := some { binds, tvars := d.tparams.map (·.2), bounds := d.bounds,
+                                            checkOnly := true, name := d.name },
+                           tplBusy := if once then d.name :: s.tplBusy else s.tplBusy }
+  elabFunc { d with params := ps.filterMap fun (q, prm?, _) => prm?.map fun _ => q }
+  set saved
+
+/-- A call of template `d` (SPEC-v3 §3.5): the value arguments as for a generic call
+(§3.3), then each function argument, a lambda (made into a function of its own, its captures
+first) or a function parameter passed on; the call is a call of the copy of `d` for these
+type arguments and these functions, made once (`tplMemo`), whose parameters are the value
+parameters and then every capture. -/
+partial def elabTemplateCall (p : Pos) (d : Syntax.FunDecl) (args : List Syntax.Arg)
+    (exp : Option Ty) (tyArgs : Option (List Syntax.TypeExpr)) : ElabM Expr := do
+  if (← get).f.ctx == .constInit then
+    throwAt p s!"not implemented yet: a template (`{d.name}`) in a constant initializer"
+  let vars := d.tparams.map (·.2)
+  let ps ← withTvars vars (bounds := d.bounds) (tplParams d)
+  let ret ← withTvars vars (bounds := d.bounds) do
+    match d.ret with
+    | some t => pure (← resolveTyAt (.result false) t).1
+    | none => pure Ty.unit
+  let mut σ : List (String × Ty) := []
+  if let some tas := tyArgs then
+    if vars.isEmpty then throwAt p s!"`{d.name}` is not a generic function; it takes no type arguments"
+    if tas.length != vars.length then
+      throwAt p s!"`{d.name}` takes {vars.length} type argument(s), found {tas.length}"
+    for (v, te) in vars.zip tas do
+      let t ← resolveTy te
+      checkTyArg te.pos d.name v t
+      σ := σ ++ [(v, t)]
+  let order ← matchArgs p s!"`{d.name}`" (ps.map (·.1.name)) args
+  if order != List.range order.length then
+    throwAt p s!"arguments of the template `{d.name}` must be given in parameter order"
+  let closed (t : Ty) (σ : List (String × Ty)) : Bool :=
+    (Ty.tvarsOf t).all fun v => !vars.contains v || (σ.lookup v).isSome
+  let mut cargs : Array (Option CallArg) := #[]
+  let mut deferred : List Nat := []
+  for (((_, prm?, _), a), k) in (ps.zip args).zipIdx do
+    let some prm := prm? | cargs := cargs.push none; continue
+    if !closed prm.ty σ && prm.mode == .own && needsContext a.value then
+      deferred := deferred ++ [k]
+      cargs := cargs.push none
+      continue
+    let (c, σ') ← elabGenericArg d.name vars σ prm a
+    σ := σ'
+    cargs := cargs.push (some c)
+  if let some e := exp then
+    if let some σ' := Mono.matchTy vars σ ret e then σ := σ'
+  for k in deferred do
+    let (_, prm?, _) := ps.getD k default
+    let some prm := prm? | continue
+    let a := args.getD k default
+    unless closed prm.ty σ do
+      throwAt a.value.pos s!"cannot infer the type of this argument of `{d.name}` (parameter `{prm.name}`): add a suffix (e.g. `5u64`) or write {d.name}<{", ".intercalate vars}>(..)"
+    let (c, σ') ← elabGenericArg d.name vars σ prm a
+    σ := σ'
+    cargs := cargs.set! k (some c)
+  for v in vars do
+    match σ.lookup v with
+    | some t =>
+      checkTyArg p d.name v t
+      for tr in (d.bounds.lookup v).getD [] do
+        unless ← implements t tr do
+          throwAt p s!"{t} does not implement trait `{tr}` (needed by `{v}: {tr}` of `{d.name}`)"
+    | none => throwAt p s!"cannot infer {v} in {d.name}: write {d.name}<{", ".intercalate vars}>(..)"
+  -- the function arguments
+  let mut binds : List (String × FnBind) := []
+  for ((q, _, b?), a) in ps.zip args do
+    let some b := b? | continue
+    let want : FnBind := { b with params := b.params.map (fun (m, t) => (m, t.subst σ)),
+                                  ret := b.ret.subst σ }
+    binds := binds ++ [(q.name, ← elabFnArg d.name q.name want a)]
+  let ret' := ret.subst σ
+  let valArgs := cargs.toList.filterMap id
+  expectTy p exp ret'
+  let once := ps.any fun (_, _, b?) => b?.any (·.once)
+  -- checking a template that passes its function parameter on: there is no copy to call
+  if binds.any (·.2.target.isNone) then
+    if once && (← get).tplBusy.contains d.name then
+      throwAt p s!"template `{d.name}` has a `once` function parameter, so it cannot be recursive (SPEC-v3 §3.5)"
+    return .call ret' p ("$tpl$" ++ d.name) valArgs
+  let tvs := (← get).tvars
+  let tbs := (← get).tbounds
+  let key := s!"{d.name}|{vars.map fun v => toString ((σ.lookup v).getD .unit)}|{binds.map (·.2.target)}|{tvs}"
+  let copy ← match (← get).tplMemo.lookup key with
+    | some c =>
+      if once then
+        throwAt p s!"template `{d.name}` has a `once` function parameter, so it cannot be recursive (SPEC-v3 §3.5)"
+      pure c
+    | none => do
+      if once && (← get).tplBusy.contains d.name then
+        throwAt p s!"template `{d.name}` has a `once` function parameter, so it cannot be recursive (SPEC-v3 §3.5)"
+      let k := (← get).tplNext
+      let c := s!"{d.name}$tpl{k}"
+      modify fun s => { s with tplNext := k + 1, tplMemo := (key, c) :: s.tplMemo }
+      let mut extra : List Param := []
+      let mut cbinds : List (String × FnBind) := []
+      for (fnm, b) in binds do
+        let mut caps : List (String × Ty × BorrowMode × BorrowMode) := []
+        for (_, ct, cm, _) in b.caps do
+          let pn := s!"{fnm}${extra.length}"
+          extra := extra ++ [{ pos := p, name := pn, ty := ct, mode := cm }]
+          caps := caps ++ [(pn, ct, cm, cm)]
+        cbinds := cbinds ++ [(fnm, { b with caps })]
+      modify fun s => { s with
+        tplBusy := if once then d.name :: s.tplBusy else s.tplBusy
+        tplCtx := some { extra, binds := cbinds, tsubst := σ, tvars := tvs, bounds := tbs, name := c } }
+      let valueParams := ps.filterMap fun (q, prm?, _) => prm?.map fun _ => q
+      elabFunc { d with name := c, params := valueParams, tparams := [], bounds := [] }
+      modify fun s => { s with tplBusy := s.tplBusy.erase d.name }
+      pure c
+  let callee ← if tvs.isEmpty then pure copy else do
+    let inst := Mono.instName copy (tvs.map .tvar)
+    modify fun s => { s with instances := if s.instances.any (·.1 == inst) then s.instances
+      else s.instances ++ [(inst, copy, tvs.map .tvar)] }
+    pure inst
+  recordIx { pos := p, defPos := some d.pos, what := "fun", name := d.name }
+  let capArgs := binds.flatMap fun (_, b) => b.caps.map capArg
+  withOverlapChecks ret' p callee (valArgs ++ capArgs)
+
+/-- A capture passed to a lambda's function: `&mut x`, `&x` or `x`. -/
+partial def capArg : String × Ty × BorrowMode × BorrowMode → CallArg
+  | (n, t, .refMut, binder) => .refMut (.var t n binder)
+  | (n, t, .ref, binder) => .ref (.var t n binder)
+  | (n, t, .own, binder) => .val (.var t n binder)
+
+/-- The argument of the function parameter `pname` of template `tname`: a lambda, or a
+function parameter of the template copy being elaborated, passed on (SPEC-v3 §3.5). -/
+partial def elabFnArg (tname pname : String) (want : FnBind) (a : Syntax.Arg) :
+    ElabM FnBind := do
+  let wantS := fnTyStr want.params want.ret want.once
+  match a.value with
+  | .ident q n =>
+    match (← get).f.fnParams.lookup n with
+    | some b =>
+      if b.params != want.params || b.ret != want.ret then
+        throwAt q s!"type mismatch: `{n}` is a function {fnTyStr b.params b.ret b.once}; parameter `{pname}` of `{tname}` expects {wantS}"
+      if b.once && !want.once then
+        throwAt q s!"`{n}` is a `once` function parameter: it may be passed on only to a `once` parameter, and `{pname}` of `{tname}` is not (SPEC-v3 §3.5)"
+      pure b
+    | none =>
+      throwAt q s!"argument `{pname}` of `{tname}` is a function {wantS}: pass a lambda `{"{"} x -> .. {"}"}` or a function parameter"
+  | .lambda lp ps body => elabLambda lp ps body want
+  | .block lp ss => elabLambda lp none ss want
+  | v => throwAt v.pos s!"argument `{pname}` of `{tname}` is a function {wantS}: pass a lambda `{"{"} x -> .. {"}"}` or a function parameter"
+
+/-- A lambda for a function parameter of type `want` (SPEC-v3 §3.5): its body is elaborated
+where it is written, with its parameters bound; the variables of the enclosing function it
+uses are its captures (a read scalar by value, any other read by `&`, an assigned one by
+`&mut`); it becomes the function `outer$lam<line>_<col>(captures.., params..)`. -/
+partial def elabLambda (lp : Pos) (ps? : Option (List (Pos × String))) (body : List Syntax.Stmt)
+    (want : FnBind) : ElabM FnBind := do
+  let wantS := fnTyStr want.params want.ret want.once
+  let names ← match ps? with
+    | some ps =>
+      unless ps.length == want.params.length do
+        throwAt lp s!"this lambda takes {ps.length} parameter(s), but a function {wantS} takes {want.params.length}"
+      pure ps
+    | none => match want.params.length with
+      | 0 => pure []
+      | 1 => pure [(lp, "it")]
+      | n => throwAt lp s!"a lambda for a function {wantS} names its {n} parameters: `{"{"} a, b -> .. {"}"}`"
+  let f0 := (← get).f
+  pushScope
+  let mut locals : List (String × Ty × BorrowMode) := []
+  for ((np, n), (m, t)) in names.zip want.params do
+    let l ← bindLocal np n t (.param m)
+    locals := locals ++ [(l.uname, t, m)]
+  modifyF fun f => { f with inLambda := true, loops := [], concScopes := [] }
+  let e ← if want.ret == .unit then do
+      let b ← elabBlock lp body none
+      pure (if b.ty == .unit then b else Expr.block .unit [.expr lp b] (.unit .unit))
+    else elabBlock lp body (some want.ret)
+  modifyF fun f => { f with inLambda := f0.inLambda, loops := f0.loops, concScopes := f0.concScopes }
+  popScope
+  let mut isCapName : List String := []
+  for x in ParOutline.evE e do
+    if let .use _ (.record n) _ := x then
+      if !isCapName.contains n && (← capModelOf? n).isSome then isCapName := isCapName ++ [n]
+  let isCap : Ty → Bool := fun ty => match ty with
+    | .record n => isCapName.contains n
+    | _ => false
+  let caps ← match Tasks.captures isCap e with
+    | .ok c => pure (c.filter fun c => !locals.any (·.1 == c.name))
+    | .error m => throwAt lp m
+  -- an owned heap value read as a value inside is moved into the lambda: captured by value,
+  -- which makes the lambda `once` (§3.5)
+  let moved := foldExpr (fun acc x => match x with
+    | .var t n .own => if t.isHeap then n :: acc else acc
+    | _ => acc) [] e
+  let caps := caps.map fun c =>
+    if moved.contains c.name && c.binder == .own && c.mode != .refMut then { c with mode := .own }
+    else c
+  if let some c := caps.find? (fun c => c.mode == .own && c.ty.isHeap) then
+    unless want.once do
+      throwAt lp s!"this lambda moves `{Tasks.display c.name}` into itself, so it can run only once: the function parameter must be `once {wantS}` (SPEC-v3 §3.5)"
+  let base := if f0.fname.isEmpty then "lambda" else f0.fname
+  let mut name := s!"{base}$lam{lp.line}_{lp.col}"
+  if (← get).funcs.any (·.name == name) then
+    let k := (← get).tplNext
+    modify fun s => { s with tplNext := k + 1 }
+    name := s!"{name}_{k}"
+  let mut modes : Std.HashMap String BorrowMode := {}
+  for c in caps do
+    if c.mode != .own then modes := modes.insert c.name c.mode
+  let e' ← match ((ParOutline.rwE e).run { info := {}, fname := name }).run { modes } with
+    | .ok (x, _) => pure x
+    | .error m => throw m
+  let tvs := (← get).tvars
+  let params : List Param :=
+    caps.map (fun c => { pos := lp, name := c.name, ty := c.ty, mode := c.mode }) ++
+    locals.map fun (n, t, m) => { pos := lp, name := n, ty := t, mode := m }
+  let lf : Func := { pos := lp, name, params, ret := want.ret, body := some e', tparams := tvs,
+                     bounds := (← get).tbounds }
+  modify fun s => { s with funcs := s.funcs ++ [lf], genFuncs := s.genFuncs ++ [name],
+                           sigs := (name, { params, ret := want.ret, tparams := tvs }) :: s.sigs }
+  let target ← if tvs.isEmpty then pure name else do
+    let inst := Mono.instName name (tvs.map .tvar)
+    modify fun s => { s with instances := if s.instances.any (·.1 == inst) then s.instances
+      else s.instances ++ [(inst, name, tvs.map .tvar)] }
+    pure inst
+  pure { want with target := some target, caps := caps.map fun c => (c.name, c.ty, c.mode, c.binder) }
+
+/-- A call `g(args)` of a function parameter `g` (SPEC-v3 §3.5): the call of its lambda's
+function, captures first. -/
+partial def elabFnParamCall (p : Pos) (g : String) (b : FnBind) (args : List Syntax.Arg)
+    (exp : Option Ty) : ElabM Expr := do
+  if args.length != b.params.length then
+    throwAt p s!"`{g}` is a function {fnTyStr b.params b.ret b.once}: it takes {b.params.length} argument(s), found {args.length}"
+  if args.any (·.name.isSome) then throwAt p s!"the arguments of the function parameter `{g}` are positional"
+  let mut cargs : List CallArg := []
+  for (((m, t), a), i) in (b.params.zip args).zipIdx do
+    cargs := cargs ++ [← elabCallArg g { pos := a.pos, name := s!"#{i + 1}", ty := t, mode := m } a]
+  expectTy p exp b.ret
+  match b.target with
+  | none => pure (.call b.ret p ("$tpl$" ++ g) cargs)
+  | some tgt => withOverlapChecks b.ret p tgt (b.caps.map capArg ++ cargs)
 
 /-- A call of a generic function (SPEC-v3 §3.3): explicit type arguments first; then the
 arguments left to right, each matched against its parameter type by first-order matching
@@ -2988,6 +3418,7 @@ partial def elabTraitMethod? (p : Pos) (recv : Syntax.Expr) (m : String) (args :
   let static? : Option Ty ← match recv with
     | .ident q n =>
       if (← lookupLocal? n).isSome then pure none
+      else if let some t := (← get).tsubst.lookup n then pure (some t)
       else if (← get).tvars.contains n then pure (some (.tvar n))
       else if (Ty.builtin? n).isSome then pure (Ty.builtin? n)
       else match ← findDecl? n with
@@ -4379,6 +4810,8 @@ partial def elabUnwrap (p : Pos) (e : Syntax.Expr) (exp : Option Ty) : ElabM Exp
 /-- Postfix `e?`: propagate `Err` / `null` to the caller. -/
 partial def elabTry (p : Pos) (e : Syntax.Expr) (exp : Option Ty) : ElabM Expr := do
   let f := (← get).f
+  if f.inLambda then
+    throwAt p "non-local exit from a lambda: `?` would return from the enclosing function (SPEC-v3 §3.5)"
   let e' ← elabExpr e none
   if f.ctx != .func then throwAt p "`?` returns from the function: it is only allowed inside a function body"
   let rt := f.ret.getD .unit
@@ -4987,13 +5420,17 @@ partial def elabStmt (s : Syntax.Stmt) : ElabM (List Stmt) := withTupleOk false 
     pure [.while p c' (some m') body']
   | .brk p =>
     match (← get).f.loops with
-    | [] => throwAt p "`break` outside a loop"
+    | [] =>
+      if (← get).f.inLambda then throwAt p "non-local exit from a lambda: `break` cannot leave a lambda's body (SPEC-v3 §3.5)"
+      throwAt p "`break` outside a loop"
     | .par :: _ =>
       throwAt p "`break` cannot leave a `par for` body (its iterations may run in any order); put the loop that should stop inside the body, or use a sequential `for`"
     | .lanes :: _ => throwAt p "`break` cannot leave a `lanes for` body (all lanes run every iteration)"
     | .seq :: _ => pure [.brk p]
   | .ret p v =>
     let f := (← get).f
+    if f.inLambda then
+      throwAt p "non-local exit from a lambda: `return` cannot leave a lambda's body; its value is its last expression (SPEC-v3 §3.5)"
     if f.ctx != .func then throwAt p "`return` is only allowed inside a function body"
     let some rt := f.ret
       | throwAt p "`return` needs a declared return type; annotate the function: `fun f(...): T = ...`"
@@ -5104,6 +5541,9 @@ def elabProgramWith (prog : Syntax.Program) (index : Bool)
     -- task bodies lifted from `spawn { }` and the scheduler operations (SPEC-v3 §10.2)
     let ordered := ordered ++ st.funcs.filter fun f =>
       f.isSuspend && !ordered.any (·.name == f.name)
+    -- lambdas and template copies (SPEC-v3 §3.5), in the order they were made
+    let ordered := ordered ++ st.funcs.filter fun f =>
+      st.genFuncs.contains f.name && !ordered.any (·.name == f.name)
     let norm (c : String) : String := ((st.instances.find? (·.1 == c)).map (·.2.1)).getD c
     let generics ← match Recursion.check (ordered.filter (!·.tparams.isEmpty)) norm with
       | .ok fs => pure fs

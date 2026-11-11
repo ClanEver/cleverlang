@@ -1,0 +1,1 @@
+err_poly_lambda_return_type.clv:3:20: a function type is only the type of a parameter (SPEC-v3 §3.5: a function-typed value can be called or passed on, not stored or returned)

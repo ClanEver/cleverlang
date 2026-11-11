@@ -1,0 +1,1 @@
+err_poly_lambda_break.clv:8:31: non-local exit from a lambda: `break` cannot leave a lambda's body (SPEC-v3 §3.5)

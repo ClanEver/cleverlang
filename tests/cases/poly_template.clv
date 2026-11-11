@@ -1,0 +1,80 @@
+// Templates (SPEC-v3 §3.5, stage P4): function-typed parameters, lambdas with `&` and `&mut`
+// captures, `it`, trailing lambdas with and without parentheses, a lambda's value, nested
+// templates passing a function parameter on, a lambda inside a template, a generic template
+// over arrays with a `&T` lambda parameter, a recursive template, a template called from
+// a generic function, and `once` parameters passed on to `once` parameters. Each call site
+// gets a copy of the template that calls its lambda, now a function of its own, directly.
+
+fun repeat(n: U32, f: (U32) -> Unit) {
+  for (i in 0u32 until n) { f(i) }
+}
+
+fun <T> applyTwice(x: T, f: (T) -> T): T = f(f(x))
+
+fun fold(xs: &Array<U64, 6>, init: U64, f: (U64, U64) -> U64): U64 {
+  var acc = init
+  for (i in 0u64 until 6u64) { acc = f(acc, xs[i]) }
+  acc
+}
+
+// nested: passes its function parameter on, and calls a template with a lambda of its own
+fun sumMapped(xs: &Array<U64, 6>, g: (U64) -> U64): U64 {
+  val s = fold(xs, 0u64) { a, x -> a + g(x) }
+  s + fold(xs, 0u64) { a, x -> a + x }
+}
+
+fun <T> forEachIndexed(xs: &Array<T, 3>, f: (U64, &T) -> Unit) {
+  for (i in 0u64 until 3u64) { f(i, xs[i]) }
+}
+
+// recursive: the copy calls itself with the same lambda
+fun countDown(n: U32, f: (U32) -> Unit): Unit decreases (n) {
+  if (n == 0u32) { return }
+  f(n)
+  countDown(n - 1u32, f)
+}
+
+fun <T> keepOnce(x: T, f: once(T) -> T): T = f(x)
+fun <T> passOnce(x: T, f: once(T) -> T): T = keepOnce(x, f)
+
+fun <T> pairUp(x: T, k: U32): U32 {
+  var n = 0u32
+  repeat(k) { n = n + 1u32 }
+  val y = applyTwice(x) { it }
+  n
+}
+
+export fun sumTo(n: U32): U64 {
+  var t = 0u64
+  repeat(n) { i -> t = t + i.toU64() }
+  t
+}
+
+export fun scaled(x: U32, k: U32): U32 = applyTwice(x) { it * k }
+
+export fun folds(a: U64, b: U64): U64 {
+  val xs = [a, b, a + b, 1u64, 2u64, 3u64]
+  val m = fold(xs, 1u64) { acc, x -> if (x > acc) x else acc }
+  m + sumMapped(xs) { it * 2u64 }
+}
+
+export fun weighted(x: U8, y: U8, z: U8): U64 {
+  val b = [x, y, z]
+  var w = 0u64
+  forEachIndexed(b) { i, v -> w = w + (i + 1u64) * v.toU64() }
+  w
+}
+
+export fun countdown(n: U32): U64 {
+  var s = 0u64
+  var last = 0u32
+  countDown(n) {
+    s = s * 10u64 + it.toU64()
+    last = it
+  }
+  s + last.toU64()
+}
+
+export fun once(x: U64, k: U64): U64 = passOnce(x) { it + k } + keepOnce(k) { it * it }
+
+export fun generic(x: U16, k: U32): U32 = pairUp(x, k) + pairUp(true, k + 1u32)

@@ -1,0 +1,25 @@
+// `once` lambdas (SPEC-v3 §3.5): a lambda that moves an owned `Bytes` into itself is captured
+// by value and can run only once, so its parameter is `once`; it is passed on to another
+// `once` parameter. A lambda that only reads a `Bytes` borrows it and may run many times.
+
+fun consume(f: once() -> U64): U64 = f()
+fun relay(f: once() -> U64): U64 = consume(f)
+fun take(b: Bytes): U64 = b.len
+fun both(f: () -> U64): U64 = f() + f()
+
+export fun moved(n: U64): U64 {
+  val b = Bytes.zeros(n)
+  relay { take(b) + 1u64 }
+}
+
+export fun borrowed(n: U64): U64 {
+  val b = Bytes.zeros(n)
+  val k = both { b.len }
+  k + b.len
+}
+
+export fun chosen(n: U64, which: Bool): U64 {
+  val a = Bytes.zeros(n)
+  val c = Bytes.zeros(n + 1u64)
+  if (which) consume { take(a) } else consume { take(c) }
+}

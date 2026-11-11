@@ -1,0 +1,6 @@
+// A lambda is only the argument of a function-typed parameter; it cannot be stored
+// (SPEC-v3 §3.5).
+export fun f(x: U32): U32 {
+  val g = { y -> y + 1u32 }
+  x
+}

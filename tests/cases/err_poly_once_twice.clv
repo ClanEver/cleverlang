@@ -1,0 +1,2 @@
+// A `once` function parameter is called at most once on every path (SPEC-v3 §3.5).
+fun <T> twice(x: T, f: once(T) -> T): T = f(f(x))

@@ -1,0 +1,8 @@
+// A lambda that moves an owned heap value into itself can run only once: the function
+// parameter it is passed to must be `once` (SPEC-v3 §3.5).
+fun both(f: () -> U64): U64 = f() + f()
+fun take(b: Bytes): U64 = b.len
+export fun g(n: U64): U64 {
+  val b = Bytes.zeros(n)
+  both { take(b) }
+}

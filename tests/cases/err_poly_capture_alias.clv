@@ -1,0 +1,7 @@
+// A `&mut` capture may not alias another argument of the template call (SPEC-v3 §3.5).
+fun withFirst(xs: &Array<U64, 2>, f: (U64) -> Unit) { f(xs[0]) }
+export fun g(a: U64): U64 {
+  var xs = [a, a]
+  withFirst(xs) { xs[1] = it }
+  xs[1]
+}

@@ -242,13 +242,35 @@ partial def parseType : P TypeExpr := do
 partial def parseTypeBase : P TypeExpr := do
   let t ← peek
   match t.tok with
-  | .lparen =>
-    -- `(T1, ..., Tn)`: a tuple type (v1 §4)
+  | .ident "once" =>
+    -- `once (..) -> R` (SPEC-v3 §3.5); `once` is contextual
+    let s ← get
+    if (tokAt s (s.i + 1)).tok != .lparen then
+      bump_
+      return .named t.pos "once"
     bump_
-    let elems ← withNl true (commaList .rparen parseType)
+    match ← parseTypeBase with
+    | .fn p ps r _ => return .fn p ps r true
+    | _ => failAt t.pos "`once` must be followed by a function type `(..) -> R`"
+  | .lparen =>
+    -- `(T1, ..., Tn)`: a tuple type (v1 §4), or `(A1, &A2) -> R`: a function type (§3.5)
+    bump_
+    let elems ← withNl true (commaList .rparen do
+      let mode : BorrowKind ← match (← peekTok) with
+        | .amp =>
+          bump_
+          if (← peekTok) == .kw .mut then bump_; pure .refMut else pure .ref
+        | _ => pure .own
+      pure (mode, ← parseType))
+    if (← peekTok) == .arrow then
+      bump_
+      let ret ← parseType
+      return .fn t.pos elems ret false
+    if elems.any (·.1 != .own) then
+      failAt t.pos "borrows (`&T`) are only allowed in the parameters of a function type `(&T) -> R`"
     if elems.length < 2 then
       failAt t.pos "a tuple type needs at least two components: `(T1, T2)`"
-    return .tuple t.pos elems
+    return .tuple t.pos (elems.map (·.2))
   | .ident "Array" =>
     bump_
     let lt ← peek
@@ -334,6 +356,10 @@ def parseRecvParams (p : Pos) (recv : String) (recvTy : Option TypeExpr := none)
       pure [this]
 
 /-! ## Expressions and statements -/
+
+/-- Contextual words after which a `{` never starts a trailing lambda. -/
+def keywordLike (n : String) : Bool :=
+  ["decreases", "requires", "ensures", "models", "by", "it"].contains n
 
 mutual
 
@@ -459,8 +485,48 @@ partial def parseMember (start : Pos) (recv : Expr) : P Expr := do
     return .methodCall start recv s!"records<{r}>" args
   if (← peekTok) == .lparen then
     let args ← parseArgs
-    return .methodCall start recv name args
+    return .methodCall start recv name (← trailingLambda args)
+  -- `xs.forEach { .. }` (SPEC-v3 §3.5): a method call whose one argument is a trailing lambda
+  if (← peekTok) == .lbrace then
+    return .methodCall start recv name (← trailingLambda [])
   return .field start recv name
+
+/-- A `{ .. }` right after a call's arguments, on the same line, is one more argument: a
+trailing lambda (SPEC-v3 §3.5). -/
+partial def trailingLambda (args : List Arg) : P (List Arg) := do
+  let t ← peek
+  if t.tok != .lbrace then return args
+  let l ← parseLambda
+  return args ++ [.mk t.pos none l]
+
+/-- At a `{`: the parameters of a lambda `{ x, y -> ..`, and the index after its `->`. -/
+partial def lambdaHeader? : P (Option (Nat × List (Pos × String))) := do
+  let s ← get
+  let rec header (k : Nat) (acc : List (Pos × String)) (fuel : Nat) : Option (Nat × List (Pos × String)) :=
+    match fuel with
+    | 0 => none
+    | fuel + 1 =>
+      let tk := tokAt s k
+      match tk.tok with
+      | .ident n =>
+        let nx := (tokAt s (k + 1)).tok
+        if nx == .arrow then some (k + 2, acc ++ [(tk.pos, n)])
+        else if nx == .comma then header (k + 2) (acc ++ [(tk.pos, n)]) fuel
+        else none
+      | _ => none
+  return header (skipNlFrom s (s.i + 1)) [] 64
+
+/-- `{ x, y -> body }` or `{ body }` (at the `{`). -/
+partial def parseLambda : P Expr := do
+  let t ← peek
+  match ← lambdaHeader? with
+  | some (k, ps) =>
+    jumpTo k
+    let body ← parseStmtsUntilClose t.pos
+    return .lambda t.pos (some ps) body
+  | none =>
+    let (p, ss) ← parseBlock
+    return .lambda p none ss
 
 partial def parseArgs : P (List Arg) := do
   expect_ .lparen "`(`"
@@ -568,7 +634,10 @@ partial def parsePrimary : P Expr := do
       return .bufCons t.pos elem none (← parseArgs)
     if (← peekTok) == .lparen then
       let args ← parseArgs
-      return .call t.pos n args
+      return .call t.pos n (← trailingLambda args)
+    -- `f { .. }` (SPEC-v3 §3.5): a call whose one argument is a trailing lambda
+    if (← peekTok) == .lbrace && !keywordLike n then
+      return .call t.pos n (← trailingLambda [])
     -- `f<T1, ..>(args)` (SPEC-v3 §3.3): explicit type arguments when what follows `<`
     -- parses as types closed by `>` immediately followed by `(`; otherwise `n` is a name
     -- and `<` a comparison
@@ -587,7 +656,7 @@ partial def parsePrimary : P Expr := do
           pure (some tas.toList)
         catch _ => pure none
       match tyArgs? with
-      | some tas => return .tyCall t.pos n tas (← parseArgs)
+      | some tas => return .tyCall t.pos n tas (← trailingLambda (← parseArgs))
       | none => set saved
     return .ident t.pos n
   | .lparen =>
@@ -615,6 +684,8 @@ partial def parsePrimary : P Expr := do
   | .kw .if => parseIf
   | .kw .when => parseWhen
   | .lbrace =>
+    -- `{ x -> .. }` is a lambda (SPEC-v3 §3.5; Elab allows it only as an argument)
+    if (← lambdaHeader?).isSome then return ← parseLambda
     let (p, ss) ← parseBlock
     return .block p ss
   | _ => expected "an expression"
@@ -764,6 +835,10 @@ partial def parseWhenSubject (p : Pos) : P Expr := do
 /-- `{ stmts }`. Returns the position of `{` and the statements. -/
 partial def parseBlock : P (Pos × List Stmt) := do
   let ob ← expect .lbrace "`{`"
+  return (ob.pos, ← parseStmtsUntilClose ob.pos)
+
+/-- The statements of a block up to its closing `}` (the `{` at `obPos` already read). -/
+partial def parseStmtsUntilClose (obPos : Pos) : P (List Stmt) := do
   withNl false do
     let mut ss : Array Stmt := #[]
     repeat
@@ -773,14 +848,14 @@ partial def parseBlock : P (Pos × List Stmt) := do
         bump_
         break
       if t.tok == .eof then
-        failAt t.pos s!"expected `}` to close the block opened at {ob.pos}, got end of file"
+        failAt t.pos s!"expected `}` to close the block opened at {obPos}, got end of file"
       ss := ss.push (← parseStmt)
       let n ← peek
       match n.tok with
       | .newline | .semi | .rbrace | .eof => pure ()
       | _ => failAt n.pos s!"expected a newline, `;` or `}` after the statement, got \
           {n.tok.describe}"
-    return (ob.pos, ss.toList)
+    return ss.toList
 
 partial def parseStmt : P Stmt := do
   let t ← peek

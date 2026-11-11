@@ -1,0 +1,1 @@
+err_poly_once_rec.clv:3:31: template `down` has a `once` function parameter, so it cannot be recursive (SPEC-v3 §3.5)

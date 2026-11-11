@@ -45,10 +45,14 @@ inductive TypeExpr where
   | tuple (pos : Pos) (elems : List TypeExpr)
   /-- `T?`: `Option<T>` (SPEC-v3 §1.2). -/
   | optional (pos : Pos) (inner : TypeExpr)
+  /-- `(A1, &A2) -> R` / `once (..) -> R` (SPEC-v3 §3.5): the type of a function parameter
+  of a template; each parameter type with its borrow mode. -/
+  | fn (pos : Pos) (params : List (BorrowKind × TypeExpr)) (ret : TypeExpr) (once : Bool)
   deriving Repr, BEq, Inhabited
 
 def TypeExpr.pos : TypeExpr → Pos
-  | .named p _ | .array p _ _ | .app p _ _ | .intArg p _ | .tuple p _ | .optional p _ => p
+  | .named p _ | .array p _ _ | .app p _ _ | .intArg p _ | .tuple p _ | .optional p _
+  | .fn p .. => p
 
 /-- Unary operators: `-e` (negation), `!e` (logical not), `~e` (bitwise not). -/
 inductive UnOp where
@@ -160,6 +164,9 @@ inductive Expr where
   the fixed-tree reduction of the body's values under their type's `Monoid` impl. -/
   | parReduce (pos : Pos) (gpu : Bool) (grain : Option Expr) (idx : String)
       (srcs : List ChunkSrc) (body : Expr)
+  /-- `{ x, y -> body }` (SPEC-v3 §3.5); `params = none` for `{ body }` without an arrow (the
+  implicit `it`, or no parameter). Only an argument of a function-typed parameter. -/
+  | lambda (pos : Pos) (params : Option (List (Pos × String))) (body : List Stmt)
 
 /-- One pattern of a `when` with a subject. -/
 inductive WhenPat where
@@ -241,7 +248,7 @@ def Expr.pos : Expr → Pos
   | .call p .. | .tyCall p .. | .methodCall p .. | .field p .. | .index p .. | .ifE p .. | .whenE p ..
   | .block p .. | .arrayLit p .. | .arrayRepeat p .. | .tuple p .. | .tupleField p ..
   | .vecCons p .. | .null p | .safeMember p .. | .elvis p .. | .tryE p .. | .unwrap p ..
-  | .isE p .. | .whenS p .. | .bytesLit p .. | .bufCons p .. | .parReduce p .. => p
+  | .isE p .. | .whenS p .. | .bytesLit p .. | .bufCons p .. | .parReduce p .. | .lambda p .. => p
 
 def WhenSArm.pos : WhenSArm → Pos | .mk p _ _ => p
 def WhenSArm.pats : WhenSArm → List WhenPat | .mk _ ps _ => ps

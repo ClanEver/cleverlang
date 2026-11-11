@@ -1,0 +1,7 @@
+// A function parameter is second class: it can be called or passed on, not stored
+// (SPEC-v3 §3.5).
+fun keep(x: U32, f: (U32) -> U32): U32 {
+  val g = f
+  x
+}
+export fun use(x: U32): U32 = keep(x) { it }

@@ -1,0 +1,3 @@
+// A function cannot return a function: function types are only parameter types
+// (SPEC-v3 §3.5).
+fun adder(k: U32): (U32) -> U32 = k

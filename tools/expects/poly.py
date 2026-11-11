@@ -124,6 +124,8 @@ def register(m):
     register_trait(m)
     register_operator(m)
     register_generic_data(m)
+    register_template(m)
+    register_template_once(m)
 
 
 def register_generic(m):
@@ -410,4 +412,89 @@ def register_generic_data(m):
         ("found", found, [[4], [11], [9], [0]]),
         ("mk", lambda a: ("Pair", a, a > 3), [[4], [2], [2**32 - 1]]),
         ("ext", lambda x, y: add(32, x, y), [[5, 7], [2**32 - 1, 0], [2**32 - 1, 1]]),
+    ]
+
+
+def register_template(m):
+    """poly_template: templates are Python functions taking Python functions; captured
+    `var`s are cells (one-element lists) the lambdas update; checked arithmetic as in
+    Clever, in its evaluation order."""
+    CASE = m.CASE
+    add, mul, sub = m.add, m.mul, m.sub
+
+    def repeat(n, f):
+        for i in range(n):
+            f(i)
+
+    def apply_twice(x, f):
+        return f(f(x))
+
+    def fold(xs, init, f):
+        acc = init
+        for x in xs:
+            acc = f(acc, x)
+        return acc
+
+    def sum_mapped(xs, g):
+        s = fold(xs, 0, lambda a, x: add(64, a, g(x)))
+        return add(64, s, fold(xs, 0, lambda a, x: add(64, a, x)))
+
+    def sum_to(n):
+        t = [0]
+        def body(i):
+            t[0] = add(64, t[0], i)
+        repeat(n, body)
+        return t[0]
+
+    def folds(a, b):
+        xs = [a, b, add(64, a, b), 1, 2, 3]
+        mx = fold(xs, 1, lambda acc, x: x if x > acc else acc)
+        return add(64, mx, sum_mapped(xs, lambda x: mul(64, x, 2)))
+
+    def weighted(x, y, z):
+        w = 0
+        for i, v in enumerate([x, y, z]):
+            w = add(64, w, mul(64, add(64, i, 1), v))
+        return w
+
+    def countdown(n):
+        s, last = [0], [0]
+        def body(it):
+            s[0] = add(64, mul(64, s[0], 10), it)
+            last[0] = it
+        k = n
+        while k != 0:                            # measure n decreases by one each call
+            body(k)
+            k = sub(32, k, 1)
+        return add(64, s[0], last[0])
+
+    def once(x, k):
+        return add(64, add(64, x, k), mul(64, k, k))
+
+    def pair_up(k):
+        n = 0
+        for _ in range(k):
+            n = add(32, n, 1)
+        return n                                 # applyTwice(x) { it } has no effect
+
+    CASE["poly_template"] = [
+        ("sumTo", sum_to, [[10], [0], [100000]]),
+        ("scaled", lambda x, k: apply_twice(x, lambda it: mul(32, it, k)), [[3, 4], [0, 9], [65536, 65536], [2**16, 2**15]]),
+        ("folds", folds, [[5, 7], [0, 0], [2**63, 2**63 - 1], [2**62, 2**62]]),
+        ("weighted", weighted, [[1, 2, 3], [255, 255, 255], [0, 0, 0]]),
+        ("countdown", countdown, [[4], [0], [9], [20]]),
+        ("once", once, [[5, 3], [0, 0], [2**64 - 1, 1], [1, 2**32]]),
+        ("generic", lambda x, k: add(32, pair_up(k), pair_up(add(32, k, 1))), [[1, 3], [7, 0], [0, 5]]),
+    ]
+
+
+def register_template_once(m):
+    """poly_template_once: `Bytes.zeros(n)` has length n; moving it into a `once` lambda
+    and reading it in a lambda that runs twice."""
+    CASE = m.CASE
+    add = m.add
+    CASE["poly_template_once"] = [
+        ("moved", lambda n: add(64, n, 1), [[5], [0]]),
+        ("borrowed", lambda n: add(64, add(64, n, n), n), [[5], [0], [100]]),
+        ("chosen", lambda n, which: n if which else add(64, n, 1), [[3, True], [3, False], [0, False]]),
     ]

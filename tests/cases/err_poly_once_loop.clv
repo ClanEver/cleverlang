@@ -1,0 +1,4 @@
+// A `once` function parameter cannot be used in a loop (SPEC-v3 §3.5).
+fun each(n: U32, f: once(U32) -> Unit) {
+  for (i in 0u32 until n) { f(i) }
+}

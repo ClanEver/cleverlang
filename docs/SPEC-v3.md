@@ -1315,12 +1315,24 @@ type parameters, construction with explicit, expected or inferred type arguments
 arguments and `copy` included), field reads, `when`/`is` on generic enums, generic functions
 over them, constants of generic records, generic records at export boundaries, and extension
 functions on generic heads (`fun <T> Box<T>.get(this)`); Mono makes one record or enum per
-instance (§15). **Not built yet:** `Option`/`Result` as ordinary prelude enums (they stay
-the built-in generic enums of §0.7, which behave the same; the move is cosmetic and waits
-for a prelude file), `==` on generic records (records have no `==` yet), supertraits, associated constants, laws in traits and `Eq.lawful`, builtin `Eq`/`Ord`/`Show`
-impls and `==`/`<` through them, generic impls, `by` delegation, trait type parameters
-(`Codec<F>`), operators `get`/`set`, P4 templates and lambdas, P5 derive and the SCALE
-codecs, P6 stored closures.
+instance (§15). P4 (2026-11-11): templates with function-typed parameters `(A, &B) -> R`
+and `once (..) -> R`; lambdas `{ x, y -> .. }` and `{ .. }` with `it`; trailing lambdas
+(`f(a) { .. }`, `f { .. }`, `x.m { .. }`); captures by value (read scalars), `&` (other
+reads) and `&mut` (assigned variables), with the call-argument aliasing rules; an owned
+heap value moved into a lambda, which must then be `once`; nested templates passing a
+function parameter on, lambdas inside templates, recursive templates, generic templates and
+templates called from generic functions; the `once` rules (a use per path, none in a loop
+or a lambda, passed on only to `once`, no recursion) and the errors for storing, returning
+or using a function value, and for `return`, `break` and `?` out of a lambda. Each call site
+calls a copy of the template made by Elab (§15). **Not built yet:** `Option`/`Result` as
+ordinary prelude enums (they stay the built-in generic enums of §0.7, which behave the same;
+the move is cosmetic and waits for a prelude file), `==` on generic records (records have no
+`==` yet), supertraits, associated constants, laws in traits and `Eq.lawful`, builtin
+`Eq`/`Ord`/`Show` impls and `==`/`<` through them, generic impls, `by` delegation, trait
+type parameters (`Codec<F>`), operators `get`/`set`; for P4: `partial`/`suspend` function
+types, templates in constant initializers, trait methods and operators that are templates,
+`Secret` in function types, and the higher-order Lean form of a template (§15); P5 derive
+and the SCALE codecs; P6 stored closures; `clever expand --sugar` (no stream has built it).
 
 ---
 
@@ -3311,6 +3323,19 @@ in the commit.
   and an instance is that type applied (`Pair UInt32 UInt64`), so the `.mono` theorems of
   generic functions over generic types stay `rfl`. A generic enum has no repr type and no
   `fromDiscriminant`; type parameters of a type take no bounds.
+- 2026-11-11: §3.5, §3.8, §3.9 (stream `poly`, P4): templates are specialised by Elab, not
+  Mono. A template's body is checked once at its definition, with its function parameters
+  standing for no function; a call site elaborates a copy `t$tplK` of it whose function
+  parameters are bound to the functions its lambdas became, `outer$lam<line>_<col>`
+  (captures first, then the lambda's parameters; when the caller is generic, both are
+  generic in the caller's type parameters and Mono instantiates them). Copies are memoised
+  by (template, type arguments, lambda functions), so a recursive template calls its own
+  copy. A lambda's body is elaborated where it is written and its captures are computed on
+  Core like a `spawn` body's (§10.2). There is no `Expr.lam` and no `Ty.fn` in Core, so the
+  Lean model sees the copies and lambda functions as ordinary first-order definitions:
+  laws are stated about uses of a template, not about the template (the higher-order
+  form of §3.8 and its `.mono` link are not built). A `once` parameter's rules are checked
+  on the template's syntax; a template with one is rejected if it reaches itself.
 - 2026-11-11: §8 (stream `packages`, §8.9): what a program of a package contains (the
   entry file and what it reaches; other files' laws are checked where they are written);
   the `pkg::name` naming; workspace manifests for single files that import packages; the

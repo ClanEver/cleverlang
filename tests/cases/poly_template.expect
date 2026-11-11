@@ -1,0 +1,50 @@
+>>> sumTo 10
+45
+>>> sumTo 0
+0
+>>> sumTo 100000
+4999950000
+>>> scaled 3 4
+48
+>>> scaled 0 9
+0
+>>> scaled 65536 65536
+trap: overflow
+>>> scaled 65536 32768
+trap: overflow
+>>> folds 5 7
+102
+>>> folds 0 0
+21
+>>> folds 9223372036854775808 9223372036854775807
+trap: overflow
+>>> folds 4611686018427387904 4611686018427387904
+trap: overflow
+>>> weighted 1 2 3
+14
+>>> weighted 255 255 255
+1530
+>>> weighted 0 0 0
+0
+>>> countdown 4
+4322
+>>> countdown 0
+0
+>>> countdown 9
+987654322
+>>> countdown 20
+trap: overflow
+>>> once 5 3
+17
+>>> once 0 0
+0
+>>> once 18446744073709551615 1
+trap: overflow
+>>> once 1 4294967296
+trap: overflow
+>>> generic 1 3
+7
+>>> generic 7 0
+1
+>>> generic 0 5
+11

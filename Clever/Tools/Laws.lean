@@ -49,6 +49,10 @@ partial def tyText : TypeExpr → String
   | .intArg _ v => toString v
   | .tuple _ es => "(" ++ ", ".intercalate (es.map tyText) ++ ")"
   | .optional _ i => tyText i ++ "?"
+  | .fn _ ps r once =>
+    (if once then "once " else "") ++ "(" ++ ", ".intercalate (ps.map fun (m, t) =>
+      (match m with | .own => "" | .ref => "&" | .refMut => "&mut ") ++ tyText t) ++
+      ") -> " ++ tyText r
 
 def unText : UnOp → String
   | .neg => "-" | .not => "!" | .bnot => "~"

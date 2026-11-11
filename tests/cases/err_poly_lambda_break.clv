@@ -1,0 +1,11 @@
+// `break` cannot leave a lambda's body (SPEC-v3 §3.5).
+fun repeat(n: U32, f: (U32) -> Unit) {
+  for (i in 0u32 until n) { f(i) }
+}
+export fun f(n: U32): U32 {
+  var k = 0u32
+  for (j in 0u32 until n) {
+    repeat(n) { k = k + 1u32; break }
+  }
+  k
+}

@@ -1,0 +1,1 @@
+err_poly_lambda_store.clv:4:11: a lambda is only the argument of a function-typed parameter (SPEC-v3 §3.5: it cannot be stored, returned or called in place)

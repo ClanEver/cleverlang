@@ -1,0 +1,3 @@
+// A template with a `once` parameter cannot be recursive (SPEC-v3 §3.5).
+fun down(n: U32, f: once(U32) -> U32): U32 decreases (n) =
+  if (n == 0u32) f(0u32) else down(n - 1u32, f)

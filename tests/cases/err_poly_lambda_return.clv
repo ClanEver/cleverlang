@@ -1,0 +1,9 @@
+// `return` inside a lambda would leave the enclosing function: a non-local exit
+// (SPEC-v3 §3.5).
+fun repeat(n: U32, f: (U32) -> Unit) {
+  for (i in 0u32 until n) { f(i) }
+}
+export fun first(n: U32): U32 {
+  repeat(n) { i -> if (i == 3u32) { return i } }
+  0u32
+}

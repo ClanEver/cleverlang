@@ -273,6 +273,7 @@ partial def Env.ty (env : Env) : TypeExpr → R TypeExpr
   | .intArg p v => pure (.intArg p v)
   | .tuple p ts => return .tuple p (← ts.mapM env.ty)
   | .optional p t => return .optional p (← env.ty t)
+  | .fn p ps r o => return .fn p (← ps.mapM fun (m, t) => do pure (m, ← env.ty t)) (← env.ty r) o
 
 mutual
 partial def Env.expr (env : Env) : Expr → R Expr
@@ -316,6 +317,9 @@ partial def Env.expr (env : Env) : Expr → R Expr
     let srcs' ← srcs.mapM fun (.mk q n s z ex el) => return ChunkSrc.mk q n (← env.expr s) (← env.expr z) ex el
     let inner := env.bind (idx :: srcs.map (·.name))
     return .parReduce p gpu (← grain.mapM env.expr) idx srcs' (← inner.expr body)
+  | .lambda p ps body => do
+    let inner := env.bind ((ps.map (·.map (·.2))).getD ["it"])
+    return .lambda p ps (← inner.stmts body)
 
 partial def Env.arg (env : Env) : Arg → R Arg
   | .mk p n v => return .mk p n (← env.expr v)
