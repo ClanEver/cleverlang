@@ -46,6 +46,9 @@ structure PState where
   i        : Nat := 0
   /-- Inside `(...)` / `[...]`: newline tokens are skipped. -/
   ignoreNl : Bool := false
+  /-- In a contract clause before a body (`requires e {`): a `{` after a call is the body,
+  not a trailing lambda (SPEC-v3 §3.5). Cleared inside `(...)` / `[...]`. -/
+  noTrailing : Bool := false
 
 abbrev P := StateT PState (Except String)
 
@@ -122,9 +125,19 @@ def jumpTo (j : Nat) : P Unit := modify fun s => { s with i := j }
 /-- Run `x` with newlines significant (`ignore = false`) or not (`ignore = true`). -/
 def withNl {α : Type} (ignore : Bool) (x : P α) : P α := do
   let old := (← get).ignoreNl
-  modify fun s => { s with ignoreNl := ignore }
+  let oldNt := (← get).noTrailing
+  modify fun s => { s with ignoreNl := ignore, noTrailing := if ignore then false else oldNt }
   let r ← x
-  modify fun s => { s with ignoreNl := old }
+  modify fun s => { s with ignoreNl := old, noTrailing := oldNt }
+  return r
+
+/-- Parse a contract clause's expression, which a body `{` may follow on the same line: no
+trailing lambda outside parentheses (SPEC-v3 §3.5). -/
+def withoutTrailing {α : Type} (x : P α) : P α := do
+  let old := (← get).noTrailing
+  modify fun s => { s with noTrailing := true }
+  let r ← x
+  modify fun s => { s with noTrailing := old }
   return r
 
 /-- Expect the `>` closing a type-argument list, splitting `>>`, `>=` and `>>=`. -/
@@ -438,7 +451,7 @@ partial def parseMember (start : Pos) (recv : Expr) : P Expr := do
     let args ← parseArgs
     return .methodCall start recv name (← trailingLambda args)
   -- `xs.forEach { .. }` (SPEC-v3 §3.5): a method call whose one argument is a trailing lambda
-  if (← peekTok) == .lbrace then
+  if (← peekTok) == .lbrace && !(← get).noTrailing then
     return .methodCall start recv name (← trailingLambda [])
   return .field start recv name
 
@@ -446,7 +459,7 @@ partial def parseMember (start : Pos) (recv : Expr) : P Expr := do
 trailing lambda (SPEC-v3 §3.5). -/
 partial def trailingLambda (args : List Arg) : P (List Arg) := do
   let t ← peek
-  if t.tok != .lbrace then return args
+  if t.tok != .lbrace || (← get).noTrailing then return args
   let l ← parseLambda
   return args ++ [.mk t.pos none l]
 
@@ -600,7 +613,7 @@ partial def parsePrimary : P Expr := do
       let args ← parseArgs
       return .call t.pos n (← trailingLambda args)
     -- `f { .. }` (SPEC-v3 §3.5): a call whose one argument is a trailing lambda
-    if (← peekTok) == .lbrace && !keywordLike n then
+    if (← peekTok) == .lbrace && !keywordLike n && !(← get).noTrailing then
       return .call t.pos n (← trailingLambda [])
     -- `f<T1, ..>(args)` (SPEC-v3 §3.3): explicit type arguments when what follows `<`
     -- parses as types closed by `>` immediately followed by `(`; otherwise `n` is a name
@@ -1167,13 +1180,13 @@ def parseFun (start : Pos) (isExport isExtern : Bool) (isInline : Bool := false)
     | .ident "requires" =>
       jumpTo (k + 1)
       skipNls
-      reqs := reqs.push (c.pos, ← parseExpr)
+      reqs := reqs.push (c.pos, ← withoutTrailing parseExpr)
     | .ident "ensures" =>
       if let some (ep, _) := existsProof then
         failAt ep "`exists by` must follow the last `ensures` clause: it proves that a result meeting all of them exists"
       jumpTo (k + 1)
       skipNls
-      let claim ← parseExpr
+      let claim ← withoutTrailing parseExpr
       let (pt, kp) ← peekPastNl
       -- `ensures P exists by <tactics>` (SPEC-v3 §4.7), on a `pure extern` only
       if let .proofText txt := pt.tok then
@@ -1284,7 +1297,7 @@ def parseValueClass : P DataDecl := do
     unless c.tok == .ident "requires" do break
     jumpTo (k + 1)
     skipNls
-    reqs := reqs.push (c.pos, ← parseExpr)
+    reqs := reqs.push (c.pos, ← withoutTrailing parseExpr)
   let (b, k) ← peekPastNl
   let members ← if b.tok == .lbrace then do jumpTo k; parseMembers name else pure []
   return { pos := t.pos, name, fields, isValue := true, requires := reqs.toList, members }
