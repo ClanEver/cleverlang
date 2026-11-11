@@ -145,7 +145,8 @@ measurement hygiene; hardware-intrinsic functions are opaque. In addition:
 7. **New trap reasons** (foundation F4): `unwrap` (rendered `unwrapped an empty value`),
    `outOfMemory` (`out of memory`), `stackOverflow` (`stack overflow`), `recMeasure`
    (`recursion measure did not decrease`), `boundary` (`invalid value at a boundary`: an
-   export argument or extern result that violates a type invariant, §1.2, §4.8). The
+   export argument or extern result that violates a type invariant, §1.2, §4.8),
+   `deadlock` (`deadlock`: every task of a scheduler run is blocked, §10.3, §10.8). The
    existing `TrapReason.measure` (`loop measure did not decrease`) stays for `while`
    loops; `recMeasure` is separate because the rendered text, which expected files
    compare, names recursion. Like every trap, they are observable on C and wasm only as
@@ -2862,6 +2863,92 @@ including `ActorRef`s dropped concurrently from several workers. Files: `Clever/
 | C4 | `clever sim`, fault models, `-DCLEVER_SIM` |
 | C5 | C work-stealing executor |
 
+### 10.8 Status (stream `concurrency`, 2026-11-11)
+
+**Built** on interp, C, wasm-c and the Lean model (wasm-direct skips: frames and the
+scheduler are heap allocations):
+
+- **C1, parallel `let`.** `par(e1, ..., en)` as specified, with these details. Elab writes
+  component `k` into a one-element cell `par$rK: Array<T, 1>` and leaves a `par for`
+  without sources over the component index; `ParOutline.outlineParLet` checks each
+  component (no assignment, `&mut` borrow or write of an outer place, no `return`, no
+  nested `par for` or parallel `let`, no non-`pure` extern reached) and outlines it into
+  `f$parK(k, &mut cells.., captures..)`, which Lower runs through `Inst.par` like a
+  `par for`; `Moves.lean`'s par-body rule refuses heap work. `val (a, b) = par(..)` binds
+  the components directly, so they may be arrays and records; `par(..)` as a value is a
+  tuple, and tuples hold scalars (v1 §4), so a tuple-valued `par` has scalar components.
+  The model is the left-to-right reading, so the Lean model runs it.
+- **C2, `suspend fun`, `scope`, `spawn`, `await`.** Parsed as contextual words (`scope { }`
+  and `spawn { }` are calls with a block argument). `Task<T>` is a record `Task$T` holding
+  the task's id; a task returns a scalar or `Unit`; it cannot leave its scope (the scope's
+  value may not contain one; a scope whose last statement is a `spawn` has value `Unit`).
+  Captures (`Core/Tasks.lean`): written → `&mut`; a scalar of the parent's own → copied at
+  the spawn; anything else → `&`; a capability is exclusive even when only read. Lending is
+  checked over the whole function, every loop body taken twice (the second copy is the next
+  iteration): while a scope is open an exclusive capture is not captured by another task,
+  used by the parent or declared again; a `&` capture is not written or captured
+  exclusively. `share()` of a captured heap value inside a task is an error; moving an
+  owned heap value into a task and `&mut` captures of heap values are *not implemented
+  yet*. `return` inside `spawn` or `scope` is an error. `Effects` infers `suspend` and
+  refuses calls of suspend functions from logic and from `partial fun`.
+- **§10.5 as built, a deviation.** The coroutine transformation is a **Flow** pass,
+  `Clever/Flow/Coro.lean`, run at the end of `Lower.lowerProgramWith`, not a Core pass:
+  Core keeps the scheduler operations as calls of externs (`clv$scopeBegin`,
+  `clv$scopeEnd`, `clv$await$T`, `f$taskK$spawn`, `clv$start$A`, `clv$send$A$m`,
+  `clv$channel$new`, `clv$chsend$T`, `clv$chrecv$T`), and every suspend function becomes
+  `f$new` (allocates the frame: a header, its `alloca`s, one save slot per local) and
+  `f$step(frame, s) -> {0 done, 1 progressed, 2 blocked}`. A step restores every local,
+  dispatches into the structured code by point ranges (each list that holds points jumps
+  over its prefix; an `ite` takes the branch holding the point), and saves every local
+  before a pending return. The scheduler is not `lib/std/sched.clv` but generated Flow
+  (`Clever/Flow/Executor.lean`): a task table, `splitmix64` over the runnable tasks in id
+  order, blocked tasks woken whenever any task makes progress, and the new trap
+  `deadlock` when none is runnable (§0.3 rule 7). Since it is ordinary Flow, the
+  interpreter, C and wasm run the same schedule for the same seed. An exported
+  `suspend fun f` is the plain export `f(..)`, which runs `f$seeded(seed, ..)` (seed from
+  `--seed S` on `clever run`, `clever c` and `clever wasm`; default 0).
+- **C3, actors and channels.** `actor class A(var f: T, ..) { fun m(..) }`
+  (`Core/Actors.lean`) is the record `A` of its state plus members `A$m(f: &mut T, ..,
+  params..)`, ordinary logic functions; `A(..).start()` is an `ActorRef<A>` (record
+  `ActorRef$A`, the actor's task id); `r.m(args)` in a suspend fun posts a message (scalar
+  arguments and results, moved; a borrow parameter is an error) and suspends until the
+  actor has handled it; an actor handles one message per poll, in mailbox (global FIFO)
+  order. Actors live until the end of the scheduler run (no reference counts: an
+  `ActorRef` is an id, and the run frees every actor at its end), which replaces the atomic
+  count of §10.2. `Channel<T>(capacity)` for scalar `T`, `send` / `receive` suspend while
+  full / empty; channels also live until the end of the run.
+- **C4, `clever sim F --entry f [--seeds N] [--from S] [--expect V] [args]`.** Runs the
+  entry for each seed on the interpreter; a run fails if it traps (a helper's `requires`
+  is the assertion) or, with `--expect V`, if its output is not `V`; prints the first
+  failing seed and the `clever run .. --seed S` that replays it. Every C and wasm build is
+  the deterministic simulation (the `-DCLEVER_SIM` of §10.5 is their only mode).
+- **Tests.** `conc_parlet`, `conc_tasks` (with a synchronous twin), `conc_actors`
+  (an actor, a channel pipeline, a deadlock) against `tools/expects/concurrency.py`;
+  `err_conc_*` (`par(x)`, a component assigning, allocating or nesting, spawn outside a
+  scope, `&mut` captured by two tasks or in a loop, the parent using or writing what it
+  lent, a capability captured by two tasks, `share()` of a captured value, a borrow sent
+  to an actor, logic and `partial` calling suspend, `scope` outside a suspend fun, a task
+  leaving its scope, `return` in `spawn`); `tests/sim/run.sh`: `clever sim` finds the
+  planted bank bug within 1,000 seeds and the seed replays on the interpreter and
+  natively, the atomic bank passes 1,000 seeds, every `conc_*` call gives its expected
+  value for 200 seeds, interp / C / wasm agree seed by seed on a schedule-dependent
+  program, and parallel `let` runs under ThreadSanitizer on the pthread pool.
+
+**Not built:**
+- **C5**, the C work-stealing executor: C runs the seeded scheduler on one thread, so the
+  C build of a suspend program is not parallel (parallel `let` and `par for` are). With it
+  go atomic reference counts and the TSan runs of tasks.
+- Per-task heap budgets and stack (`spawn(heap = ..)`); every task shares the program's
+  heap limit, and frames count against it.
+- `--faults` and the `Clock`/`Net` oracle models (they need effects §4.4's models),
+  evaluating laws on each run.
+- Task results, message arguments and results, and channel elements other than scalars;
+  suspend functions with `requires`, type parameters or recursion; members that suspend;
+  writing the types `Task<T>`, `ActorRef<A>`, `Channel<T>` in source (they can only be
+  inferred, so they cannot be passed to functions yet); `net.split()`.
+- When several tasks trap with different reasons, the reason the interpreter reports
+  depends on the schedule (that a trap happens does not).
+
 ---
 
 ## 11. js: JS target, unsafe code, assembly validation
@@ -3220,6 +3307,12 @@ in the commit.
   uses a `pure extern`), and a constant computed through a comptime function has no
   `#guard` in the Lean model; a macro returns `Bytes` until `String` exists; the "Core hash"
   invariance of `fmt` is tested on the Lean model text until §6.4's hash lands.
+- 2026-11-11 (`concurrency`): §10.8 records what C1-C4 built. Changes to the contract: the
+  coroutine transformation is a Flow pass (`Flow/Coro.lean`) and the scheduler generated
+  Flow (`Flow/Executor.lean`), not Core and `lib/std/*.clv`; a new trap `deadlock`;
+  `ActorRef` is a task id with run-scoped lifetime instead of an atomically counted heap
+  value; a tuple-valued `par(..)` has scalar components (destructuring takes any); a scope
+  whose last statement is a `spawn` has value `Unit`.
 ---
 
 ## Appendix A. Decisions
