@@ -3883,6 +3883,15 @@ in the commit.
   throughput and the Vesta MSM 6-10% faster; wave 2 and wave 3 changed no row by more
   than 5%. The fix belongs to the Sched owner and is not made here (SCOREBOARD.md states
   the cause). Not covered yet: the threaded MSMs, the Metal kernels, SHAKE and SHA3-512.
+- 2026-11-11 (`suite`): §0.3 rule 9, two test tiers. `clever run F --calls CALLS` runs many
+  calls on one elaboration (per call: `>>> CODE NOUT NERR MS` and what `clever run F fn args`
+  prints); `tools/difftest.py` batches the interpreter calls with it and runs programs in
+  parallel (same table with `-v` as before on all 524 programs; 609 s instead of 1096 s
+  for `--jobs 6` on a loaded host, 40% less CPU); `tests/run.sh` runs its sections in
+  parallel (`tools/run_sections.py`) and takes `--tier land|full` (`tools/tiers.py`, mapping
+  documented in tests/README.md). Not built: a result cache keyed by the binary's and the
+  program's hashes (task item 4), which would let an unchanged (program, target) pair skip a
+  rerun; the Lean model already runs one process per program.
 ---
 
 ## Appendix A. Decisions
