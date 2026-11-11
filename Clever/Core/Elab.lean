@@ -6844,9 +6844,12 @@ def elabProgramWith (prog : Syntax.Program) (index : Bool)
         if codeBudget.isSome then throwAt p "`@budget` is given twice"
         unless 0 < c do throwAt p "the code budget must be at least 1 B"
         codeBudget := some c
+    let loopHints := prog.decls.flatMap fun d => match d with
+      | .loopHints hs => hs
+      | _ => []
     let s ← get
     let p0 : Program := {
-      heapLimit, codeBudget
+      heapLimit, codeBudget, loopHints
       consts := prog.decls.flatMap fun d => match d with
         | .const c => (s.consts.find? (·.name == c.name)).toList | _ => []
       datas := (prog.decls.flatMap fun d => match d with

@@ -7,6 +7,7 @@ import Clever.Flow.IR
 import Clever.Flow.ParThunk
 import Clever.Flow.Heap
 import Clever.Flow.Coro
+import Clever.Flow.ExpandCost
 
 /-!
 # Clever.Flow.Lower — typed Core → Flow
@@ -105,6 +106,10 @@ structure Ctx where
   /-- With `unroll`, expand only innermost loops (wasm: outer round loops stay rolled, so
   the module does not grow by the product of the trip counts). -/
   unrollInnermost : Bool := false
+  /-- The estimated size of every `inline fun` (`ExpandCost.inlineCosts`). -/
+  inlineCost : Std.HashMap String Nat := {}
+  /-- `@unroll` / `@rolled` by the position of the `for` (SPEC-v2 §7.2). -/
+  loopHints : Std.HashMap Clever.Pos ExpandCost.Hint := {}
   /-- Emit `Inst.assume` (the optimized pipeline, SPEC-v1 §6.4): the usable `requires`
   conjuncts at the start of an `f$impl`, and after a call the usable conjuncts of the
   callee's `ensures` clauses listed in `proven`. Never set on the reference path. -/
@@ -184,7 +189,8 @@ structure GpuLoop where
   deriving Repr, Inhabited
 
 structure St where
-  unrollLeft : Nat := 128
+  /-- What is left of the function's expansion budget (`ExpandCost.funcBudget`). -/
+  unrollLeft : Nat := ExpandCost.funcBudget
   locals   : Array Local := #[]
   prologue : Array Inst := #[]
   code     : Array Inst := #[]
@@ -2030,7 +2036,7 @@ partial def stmt1 (s : Core.Stmt) : M Unit := do
       emit (.br lp)
     emit (.block exit [.loop lp b])
   | .assign _ p v => assign p v
-  | .forRange _ var w lo hi body =>
+  | .forRange pos var w lo hi body =>
     let fw := wOf w
     let lv ← need (← scalar lo)
     let lv ← if pureE hi then pure lv else stabilize lv
@@ -2047,9 +2053,15 @@ partial def stmt1 (s : Core.Stmt) : M Unit := do
         if let .imm _ b := hv then
           -- The bounds were evaluated above, exactly once and left-to-right.
           -- Every iteration gets fresh temps; return/trap retain their original order.
-          if b - a ≤ 16 && b - a ≤ (← get).unrollLeft &&
-              !((← read).unrollInnermost && stmtsHaveLoop body) then
-            modify fun s => { s with unrollLeft := s.unrollLeft - (b - a) }
+          let ctx ← read
+          let hint := ctx.loopHints.get? pos
+          let cost := ExpandCost.stmtsCost (fun g => (ctx.inlineCost.get? g).getD 0) body
+          let gain := ExpandCost.gainOf var body
+          let left := (← get).unrollLeft
+          let yes := ExpandCost.decide hint (b - a) cost gain left
+          if yes && !(ctx.unrollInnermost && stmtsHaveLoop body) then
+            -- the nested loops were paid for with the copies (`cost` counts them expanded)
+            let after := left - min left ((b - a) * cost)
             let copies : M Unit := do
               for k in [a:b] do
                 bindVar var (.val (some (.imm fw k)))
@@ -2062,6 +2074,7 @@ partial def stmt1 (s : Core.Stmt) : M Unit := do
                 (withReader ({ · with brk := some ex, brkScopes := n }) copies)
               emit (.block ex code)
             else withReader ({ · with brk := none }) copies
+            modify fun s => { s with unrollLeft := after }
             return
     let i ← fresh (.bv fw) var true
     emit (.mov i lv)
@@ -2437,6 +2450,9 @@ def lowerProgramWith (p : Core.Program) (unroll : Bool := false) (unrollInnermos
   let env := p.recordEnv
   let ctx : Ctx := {
     env, unroll, unrollInnermost, assumes, proven
+    inlineCost := if unroll then ExpandCost.inlineCosts p else {}
+    loopHints := p.loopHints.foldl (fun m (q, u) =>
+      m.insert q (if u then ExpandCost.Hint.unroll else .rolled)) {}
     funcs := p.funcs.foldl (fun m f => m.insert f.name f) {}
     consts := p.consts.foldl (fun m c => m.insert c.name c) {}
     lits := (bytesLiterals p).zipIdx.map fun (bs, k) => (bs, s!"clv$bytes{k}") }

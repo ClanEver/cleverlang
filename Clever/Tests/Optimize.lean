@@ -174,10 +174,83 @@ private def loopBoundTests : IO Unit := do
       (Interp.callFunc built.module f [.ptr 0] mem)) s!"loop-bound refinement changed {f}"
   IO.println "loop counter intervals: ok"
 
+private partial def loopCount (xs : List Inst) : Nat := xs.foldl (fun n i => n + match i with
+  | .loop _ b => 1 + loopCount b
+  | .block _ b => loopCount b
+  | .ite _ t e => loopCount t + loopCount e
+  | _ => 0) 0
+
+/-- The expansion cost model (`Flow/ExpandCost.lean`) and the `@unroll` / `@rolled` hints
+(SPEC-v2 §7.2): which loops Lower expands. A loop left in the lowered function shows as a
+`loop` instruction. -/
+private def expandTests : IO Unit := do
+  -- the rules on their own
+  let d := ExpandCost.decide
+  check (d none 16 6 .strong 12000) "a small body indexing an array is expanded"
+  check (d none 10 40 .none 12000) "a tiny body is expanded"
+  check (!d none 10 192 .none 12000) "a large body that gains no constant stays rolled"
+  check (!d none 10 680 .weak 12000) "a large body with only offsets stays rolled"
+  check (d none 10 603 .strong 12000) "a large body indexing a table is expanded"
+  check (!d none 10 603 .strong 5000) "the copies must fit the budget"
+  check (!d none 17 4 .strong 12000) "more than 16 iterations stay rolled"
+  check (!d (some .rolled) 4 4 .strong 12000) "@rolled keeps the loop"
+  check (d (some .unroll) 64 900 .none 0) "@unroll expands up to 64 iterations"
+  check (!d (some .unroll) 65 1 .none 12000) "@unroll stops at 64 iterations"
+  -- gains, through `val`s computed from the variable
+  let src :=
+    "const T: Array<U64, 8> = [1, 2, 3, 4, 5, 6, 7, 8]\n" ++
+    "inline fun big(a: U64, b: U64): U64 = ((a *% b) ^ (a >> 7)) +% ((b *% 3u64) ^ (a << 5)) +% ((a ^ b) *% 0x9e3779b97f4a7c15u64) +% ((a +% b) >> 11)\n" ++
+    "inline fun big4(a: U64, b: U64): U64 = big(big(a, b), big(b, a)) ^ big(big(b, b), big(a, a))\n" ++
+    "export fun tableRounds(x: U64): U64 {\n" ++
+    "  var s = x\n" ++
+    "  for (r in 0u64 until 8) { val k = 8u64 - 1u64 - r; s = big4(s, T[k]) }\n" ++
+    "  s\n" ++
+    "}\n" ++
+    "export fun plainRounds(x: U64): U64 {\n" ++
+    "  var s = x\n" ++
+    "  for (r in 0u64 until 8) { s = big4(s, s >> 1) }\n" ++
+    "  s\n" ++
+    "}\n" ++
+    "export fun forced(x: U64): U64 {\n" ++
+    "  var s = x\n" ++
+    "  @unroll for (r in 0u64 until 8) { s = big4(s, s >> 1) }\n" ++
+    "  s\n" ++
+    "}\n" ++
+    "export fun small(a: &Array<U64, 8>): U64 {\n" ++
+    "  var s = 0u64\n" ++
+    "  for (i in 0u64 until 8) { s = s +% a[i] }\n" ++
+    "  s\n" ++
+    "}\n" ++
+    "export fun kept(a: &Array<U64, 8>): U64 {\n" ++
+    "  var s = 0u64\n" ++
+    "  @rolled for (i in 0u64 until 8) { s = s +% a[i] }\n" ++
+    "  s\n" ++
+    "}\n"
+  let .ok core := Clever.Driver.frontend src | throw (IO.userError "frontend failed")
+  check (core.loopHints.length == 2) s!"the two hints reach Core ({core.loopHints.length})"
+  let .ok (m, _) := Lower.lowerProgramWith core true | throw (IO.userError "lowering failed")
+  let rolled (name : String) : Bool :=
+    ((m.findFunc? name).map fun f => decide (loopCount f.body > 0)).getD false
+  check (!rolled "tableRounds") "a round loop indexing a const table is expanded"
+  check (rolled "plainRounds") "a large round body that gains no constant stays rolled"
+  check (!rolled "forced") "@unroll expands the large body"
+  check (!rolled "small") "a small body indexing an array is expanded"
+  check (rolled "kept") "@rolled keeps the small loop"
+  -- the hints change no result: the expanded and the rolled builds agree with the
+  -- unexpanded lowering on every export
+  let .ok raw := Lower.lowerProgram core | throw (IO.userError "raw lowering failed")
+  let .ok built := Clever.Driver.buildFlow core .c | throw (IO.userError "C pipeline failed")
+  for (f, x) in [("tableRounds", 5), ("plainRounds", 5), ("forced", 5),
+                 ("tableRounds", 0xffffffffffffffff), ("forced", 0x1234)] do
+    check (same (Interp.callFunc raw f [.bv .w64 x] ByteArray.empty)
+      (Interp.callFunc built.module f [.bv .w64 x] ByteArray.empty)) s!"expansion changed {f}"
+  IO.println "loop expansion cost model and hints: ok"
+
 def main : IO Unit := do
   memoryTests
   intervalTests
   pipelineTests
   wasmStepTests
   loopBoundTests
+  expandTests
   IO.println "optimizer tests: ALL OK"

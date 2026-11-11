@@ -781,6 +781,9 @@ structure Program where
   concSeed : Nat := 0
   /-- The code-size budget of `@budget(code = ..)` in bytes (SPEC-v3 §6.7). -/
   codeBudget : Option Nat := none
+  /-- `@unroll` (`true`) and `@rolled` (`false`) range loops, by the position of their `for`
+  (SPEC-v2 §7.2): hints to loop expansion in `Flow.Lower`; no meaning of their own. -/
+  loopHints : List (Pos × Bool) := []
   /-- Capability classes and their models, `(C, M)` (SPEC-v3 §4.4); `Core.Caps.run`
   substitutes the models (model mode). -/
   caps : List (String × String) := []

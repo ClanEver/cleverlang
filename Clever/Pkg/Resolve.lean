@@ -536,6 +536,7 @@ def renameDecl (t : Tables) (opts : Options) (rootPkg : String) (f : PFile) (d :
   let act : R Decl := match d with
     | .limits p h s => pure (.limits p h s)
     | .budget p c => pure (.budget p c)
+    | .loopHints hs => pure (.loopHints hs)
     | .const c => return .const { c with name := gn c.name, ty := ← env.ty c.ty, value := ← env.expr c.value }
     | .data dd => do
       let fields ← dd.fields.mapM fun fd => return { fd with ty := ← env.ty fd.ty }

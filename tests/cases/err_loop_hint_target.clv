@@ -1,0 +1,5 @@
+// `@rolled` applies to a range loop only (SPEC-v2 §7.2)
+export fun f(x: U32): U32 {
+  @rolled val y = x
+  y
+}

@@ -1,0 +1,6 @@
+// statements take only the loop hints `@unroll` and `@rolled` (SPEC-v2 §7.2)
+export fun f(x: U32): U32 {
+  var s = x
+  @inline for (i in 0u32 until 3) { s = s +% i }
+  s
+}

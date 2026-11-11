@@ -1152,6 +1152,17 @@ zero fills of stack buffers (docs/OPTIMIZER.md) and finding the always-failing c
 where counters exist, prints each build's static trap sites, and fails when a build prints a
 different result than the baseline.
 
+**Loop expansion hints.** `@unroll` or `@rolled` written before a range loop with literal
+bounds, `@unroll for (i in 0u32 until 10) { .. }`, overrides the expansion cost model
+(docs/OPTIMIZER.md, "Loop expansion") for that loop: `@rolled` keeps it a loop, `@unroll`
+expands it when it has at most 64 iterations. A hint has no meaning: the loop computes the
+same with or without it, every target and the interpreter ignore it except the expansion in
+Lower, and `--opt-off expand` turns expansion off whatever the hints say (on the direct wasm
+route a loop that holds another loop stays rolled, as without hints). Any other attribute
+before a statement, an argument (`@unroll(4)`), or a hint before anything but a range `for`
+is a compile error. The parser keeps the hints by the position of the `for`
+(`Syntax.Decl.loopHints`, `Core.Program.loopHints`); `clever fmt` keeps them as written.
+
 ### 7.3 Counting build
 
 `clever c --count-checks` adds, before every surviving guard, an increment of a per-site
@@ -1501,6 +1512,14 @@ a dated line here, as in SPEC-v1 §17.
   the 118 was pinned with, 276 / 451 / 432 after each of those commits; roundBuckets (37) and
   every count pin are unchanged. No `instructions` pin is added: `tests/run.sh` runs in the
   OrbStack VM, which has no counters, so such a pin would always be skipped there.
+
+- 2026-11-12 (`expand`): §7.2 gains the loop expansion hints `@unroll` / `@rolled`, and
+  `expand` no longer expands every literal loop of at most 16 iterations (128 per function):
+  a cost model (`Flow/ExpandCost.lean`, docs/OPTIMIZER.md) expands only what pays. The
+  finding behind it: a ChaCha20-Poly1305 seal written blind from RFC 8439
+  (`lib/crypto/chacha20poly1305.clv`) compiled in 3.3 s to 45k lines of C by default and ran
+  at 2.0 GB/s, against 0.33 s, 7k lines and 3.1 GB/s with `--opt-off expand`: expanding its
+  10-iteration round loops let LLVM sink the Poly1305 work interleaved with the rounds.
 
 ---
 

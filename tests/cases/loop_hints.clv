@@ -1,0 +1,49 @@
+// `@unroll` and `@rolled` (SPEC-v2 §7.2): hints to the loop expansion of the optimized
+// builds, with no meaning of their own. Each function must give the same result whether
+// its loops are expanded or not: a trap in a middle iteration, `break` out of expanded
+// copies, nested hinted loops, and a forced expansion beyond the default 16 iterations.
+
+export fun mix40(a: &Array<U32, 40>): U32 {
+  var s = 0u32
+  @unroll for (i in 0u64 until 40) { s = s +% (a[i] ^ (s >> 3)) }
+  s
+}
+
+export fun sumRolled(a: &Array<U32, 8>): U32 {
+  var s = 0u32
+  @rolled for (i in 0u64 until 8) { s = s + a[i] }
+  s
+}
+
+export fun sumUnrolled(a: &Array<U32, 8>): U32 {
+  var s = 0u32
+  @unroll
+  for (i in 0u64 until 8) { s = s + a[i] }
+  s
+}
+
+export fun squaresUntil(stop: U64): U64 {
+  var t = 0u64
+  @unroll for (i in 0u64 until 12) {
+    if (i == stop) { break }
+    t = t + i * i
+  }
+  t
+}
+
+export fun nested(x: U64): U64 {
+  var t = x
+  @rolled for (i in 0u64 until 4) {
+    @unroll for (j in 0u64 until 3) { t = t * 3u64 + i + j }
+  }
+  t
+}
+
+export fun prefix(k: U64): U32 {
+  val a: Array<U32, 4> = [1, 2, 3, 4]
+  var s = 0u32
+  @unroll for (i in 0u64 until 5) {
+    if (i < k) { s = s + a[i] }
+  }
+  s
+}

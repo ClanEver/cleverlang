@@ -523,6 +523,9 @@ inductive Decl where
   | limits (pos : Pos) (heap : Option Nat) (stack : Option Nat)
   /-- `@budget(code = N unit)` (SPEC-v3 §6.7): the code-size budget in bytes. -/
   | budget (pos : Pos) (code : Nat)
+  /-- `@unroll` (`true`) / `@rolled` (`false`) of the range loops, by the position of their
+  `for` (SPEC-v2 §7.2). The parser collects them into one declaration at the end. -/
+  | loopHints (hints : List (Pos × Bool))
   /-- `trait` and `impl` (SPEC-v3 §3.4); `Core.Traits.desugar` turns them into functions. -/
   | trait (d : TraitDecl)
   | impl (d : ImplDecl)
@@ -532,12 +535,14 @@ def Decl.name : Decl → String
   | .const d => d.name | .data d => d.name | .func d => d.name | .law d => d.name
   | .module _ n .. => n | .inst d => d.name | .enum d => d.name | .limits .. => "@limits"
   | .budget .. => "@budget"
+  | .loopHints .. => "@unroll"
   | .trait d => d.name | .impl d => s!"impl {d.trait}"
 
 def Decl.pos : Decl → Pos
   | .const d => d.pos | .data d => d.pos | .func d => d.pos | .law d => d.pos
   | .module p .. => p | .inst d => d.pos | .enum d => d.pos | .limits p .. => p
   | .budget p _ => p
+  | .loopHints hs => (hs.head?.map (·.1)).getD {}
   | .trait d => d.pos | .impl d => d.pos
 
 /-- A declaration followed by its member functions as top-level functions `Name$f`

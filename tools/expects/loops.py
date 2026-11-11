@@ -352,3 +352,53 @@ def register(m):
         ("reset", reset, [[5, 9], [5, 5], [5, 3], [5, 1], [0, 0]]),
         ("up", up, [[0], [1], [1000], [M32 % 100000]]),
     ]
+
+    # ------------------------------------------------------------------ loop_hints
+    # `@unroll` / `@rolled` (SPEC-v2 §7.2) mean nothing: these are the plain loops.
+
+    def mix40(a):
+        s = 0
+        for i in range(40):
+            s = wadd(32, s, at(a, i) ^ (s >> 3))
+        return s
+
+    def sum8(a):
+        s = 0
+        for i in range(8):
+            s = add(32, s, at(a, i))
+        return s
+
+    def squares_until(stop):
+        t = 0
+        for i in range(12):
+            if i == stop:
+                break
+            t = add(64, t, mul(64, i, i))
+        return t
+
+    def hinted_nested(x):
+        t = x
+        for i in range(4):
+            for j in range(3):
+                t = add(64, add(64, mul(64, t, 3), i), j)
+        return t
+
+    def prefix(k):
+        a = [1, 2, 3, 4]
+        s = 0
+        for i in range(5):
+            if i < k:
+                s = add(32, s, at(a, i))
+        return s
+
+    A40 = [(i * 2654435761) & M32 for i in range(40)]
+    CASE["loop_hints"] = [
+        ("mix40", mix40, [[A40], [[0] * 40], [[M32] * 40]]),
+        ("sumRolled", sum8, [[[1, 2, 3, 4, 5, 6, 7, 8]], [[M32, 0, 0, 0, 0, 0, 0, 1]],
+                             [[0, 0, 0, 0, 0, 0, M32, 0]]]),
+        ("sumUnrolled", sum8, [[[1, 2, 3, 4, 5, 6, 7, 8]], [[M32, 0, 0, 0, 0, 0, 0, 1]],
+                               [[0, 0, 0, 0, 0, 0, M32, 0]]]),
+        ("squaresUntil", squares_until, [[0], [1], [5], [11], [12], [M64]]),
+        ("nested", hinted_nested, [[0], [3], [M64 // 3 ** 12], [M64 // 3 ** 11]]),
+        ("prefix", prefix, [[0], [2], [4], [5], [M64]]),
+    ]

@@ -49,6 +49,9 @@ structure PState where
   /-- In a contract clause before a body (`requires e {`): a `{` after a call is the body,
   not a trailing lambda (SPEC-v3 §3.5). Cleared inside `(...)` / `[...]`. -/
   noTrailing : Bool := false
+  /-- `@unroll` (`true`) / `@rolled` (`false`) by the position of the `for` they precede
+  (SPEC-v2 §7.2); `parseProgramP` returns them as one `Decl.loopHints`. -/
+  loopHints : Array (Pos × Bool) := #[]
 
 abbrev P := StateT PState (Except String)
 
@@ -864,6 +867,21 @@ partial def parseStmt : P Stmt := do
       | .forRange p v ty lo hi body => return .lanesFor t.pos p v ty lo hi body
       | _ => failAt t.pos "`lanes for` needs a range loop: `lanes for (l in 0u32 until 4) { ... }`"
     else parseExprStmt
+  | .attr a arg =>
+    -- `@unroll for (..)` / `@rolled for (..)` (SPEC-v2 §7.2): expansion hints for the
+    -- optimizer; the loop means the same either way
+    unless a == "unroll" || a == "rolled" do
+      failAt t.pos s!"unknown attribute `@{a}` on a statement (`@unroll` or `@rolled` before a `for`)"
+    if arg.isSome then failAt t.pos s!"`@{a}` takes no argument"
+    bump_
+    skipNls
+    unless (← peekTok) == .kw .for do
+      failAt (← peek).pos s!"`@{a}` must be followed by a range loop `for (i in a until b)`"
+    match ← parseFor .seq with
+    | .forRange p v ty lo hi body =>
+      modify fun s => { s with loopHints := s.loopHints.push (p, a == "unroll") }
+      return .forRange p v ty lo hi body
+    | _ => failAt t.pos s!"`@{a}` applies to a range loop `for (i in a until b)`"
   | .kw .return =>
     bump_
     if canStartExpr (← peekTok) then
@@ -1756,7 +1774,8 @@ def parseProgramP : P Program := do
     match n.tok with
     | .newline | .semi | .eof => pure ()
     | _ => failAt n.pos s!"expected a newline after the declaration, got {n.tok.describe}"
-  return ⟨ds.toList⟩
+  let hints := (← get).loopHints
+  return ⟨ds.toList ++ (if hints.isEmpty then [] else [.loopHints hints.toList])⟩
 
 /-- Does the token at the cursor start a declaration (rather than a statement)? Used by
 script mode, where the two may be mixed at top level. -/
@@ -1765,8 +1784,8 @@ def startsDecl : P Bool := do
   let t := (tokAt s s.i).tok
   let n := (tokAt s (s.i + 1)).tok
   return match t with
-  | .kw .const | .kw .data | .kw .fun | .kw .export | .kw .extern | .kw .law | .kw .enum
-  | .attr .. => true
+  | .kw .const | .kw .data | .kw .fun | .kw .export | .kw .extern | .kw .law | .kw .enum => true
+  | .attr a _ => a != "unroll" && a != "rolled"
   | .ident "module" | .ident "instance" | .ident "trait" | .ident "impl" => (n matches .ident _)
   | .ident "actor" | .ident "value" => n == .ident "class"
   | .ident "partial" | .ident "inline" | .ident "pure" | .ident "comptime"
@@ -1787,7 +1806,8 @@ def parseScriptP : P (Program × List Stmt) := do
     match n.tok with
     | .newline | .semi | .eof => pure ()
     | _ => failAt n.pos s!"expected a newline, got {n.tok.describe}"
-  return (⟨ds.toList⟩, ss.toList)
+  let hints := (← get).loopHints
+  return (⟨ds.toList ++ (if hints.isEmpty then [] else [.loopHints hints.toList])⟩, ss.toList)
 
 /-- Lex and parse a script (`.clvs`). -/
 def parseScript (src : String) : Except String (Program × List Stmt) := do
