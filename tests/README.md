@@ -16,7 +16,7 @@ tests/
                          `clever check` stderr; the test passes if compilation fails with it
   fuzz/regressions/      minimised fuzzer finds (tools/fuzz), same NAME.clv / NAME.expect
                          format; OPEN lists the ones whose bug is not fixed yet
-  run.sh                 differential runner (wrapper around tools/difftest.py)
+  run.sh                 the test suite: its sections in parallel, then tiers (see "Tiers")
   bench.sh               Poseidon2 benchmark: C, wasm, Rust oracle (tools/bench.py)
   c/ wasm/ leanmodel/    backend unit tests on hand-built modules (see each run script)
   par/run.sh             the `par for` thread runtime: examples/par_hash.clv with and
@@ -61,7 +61,11 @@ the table):
 1. `clever check` must succeed (or, for `.err` cases, fail with exit 1 and the expected
    message).
 2. **interp**: run each `>>>` call with `clever run` and compare with `.expect` exactly
-   (exit code 3 exactly for traps).
+   (exit code 3 exactly for traps). The calls go through `clever run NAME.clv --calls FILE`
+   in chunks of at least 24 (the program is elaborated once per chunk; each call's block,
+   exit code and time are what a separate `clever run NAME.clv fn args` gives, and the
+   120 s limit per call still holds); a call a batch does not answer is rerun on its own.
+   `--no-batch` runs one process per call.
 3. **C**: `clever c NAME.clv -o out/difftest/NAME.c`, compile with a generated harness
    (`clang -std=c11 -O2`), run each call; a trap must abort (fatal signal), otherwise the
    printed value must match.
@@ -89,6 +93,40 @@ C and both wasm routes are compiled with the Flow optimizer (`Clever/Flow/Optimi
 the default. `tests/run.sh --no-opt` checks the unoptimized pipeline instead (`--no-opt`,
 output under `out/difftest-noopt/`). The interpreter and the Lean model are never optimized,
 so both runs compare against the same reference.
+
+Programs run in parallel; `--jobs N` bounds the child processes (default: all cores).
+
+## Tiers (`tests/run.sh --tier land|full`)
+
+`tests/run.sh` runs its sections (every `@@` block in it: the consistency checks, the Lean
+unit tests, each `tests/*/run.sh`, and the differential run) in parallel through
+`tools/run_sections.py`, `--section-jobs` at a time (default 6), longest first by the
+times recorded in `out/test-times.json`. Each section's output is printed as one block when
+it ends, with a line `-- TITLE: ok|FAIL in S s`; the end lists every section's time, then
+the failures with the end of the first failure's output.
+
+* `--tier full` (the default when no tier is given): everything. It gates every batch of
+  work: the status agent of a workflow runs it after each batch, and it runs nightly. Main
+  is **green** only at a commit where the full tier passed (SPEC-v3 §0.3 rule 9).
+* `--tier land`: the landing suite every agent runs before a fast-forward to main. Against
+  the files changed since the merge-base with main (`--base B`; committed, uncommitted and
+  untracked), as `tools/tiers.py` maps them:
+  - the differential run on **every** program: `clever check` (every `err_` case) and the
+    **interp** and **C** targets always; **lean**, **wasm**, **wasm-direct** and **js**
+    for a program whose own files changed (its `.clv`, `.expect`, `.native.expect`,
+    `.err`; for `lib/` and package programs any file of `lib/` or `tests/packages/`), and
+    for every program when a compiler file those targets read changed: `Backend/C.lean`
+    adds wasm, `Backend/Wasm.lean` wasm-direct, `Backend/Js.lean` js, `Backend/LeanModel*`
+    lean, and **any other compiler file** (`Clever/` outside `Clever/Tests/`, `Main.lean`,
+    `runtime/`) adds every target;
+  - every other section whose inputs (its `inputs:` line) changed; a compiler change
+    runs every section;
+  - a changed file no rule claims, or a change to the harness itself (tests/run.sh,
+    tools/difftest.py, tiers.py, run_sections.py, c_harness.py, clvsig.py, wasm_run.mjs,
+    the lake files), runs everything, as the full tier does. Documentation (`docs/`,
+    `*.md`) and `bench/` (except the files the speed-guard section reads) change nothing.
+  The table shows the targets the tier left out as `-`, and a line under it says how many
+  programs were narrowed.
 
 ## Bit-exact reference programs
 

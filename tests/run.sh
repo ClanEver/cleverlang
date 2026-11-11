@@ -9,7 +9,18 @@
 # compared with the .expect / .err files, the Poseidon2 reference vectors and the Rust
 # oracle. Prints a table; exits nonzero on any mismatch.
 #
-#   tests/run.sh                      # everything
+# The checks before the differential run are sections (one `@@` block each below), run in
+# parallel by tools/run_sections.py together with the differential run: grouped output, a
+# timing line per section, the first failure repeated at the end (tests/README.md, "Tiers").
+#
+#   tests/run.sh                      # everything (the full tier)
+#   tests/run.sh --tier full          # the same: it gates every batch and decides "green"
+#   tests/run.sh --tier land          # the landing suite: every err_ case and every program
+#                                     # on interp and C; the Lean model, wasm and JS routes
+#                                     # and the other sections only where the change since
+#                                     # the merge-base with main can reach them (tools/tiers.py)
+#   tests/run.sh --jobs 12            # child processes of the differential run (default:
+#                                     # all cores); sections run --section-jobs at a time (6)
 #   tests/run.sh goldilocks u128      # only programs whose name contains these
 #   tests/run.sh --targets interp     # one target (interp,c,wasm,wasm-direct,js,lean)
 #   tests/run.sh -v                   # list every failing call
@@ -24,12 +35,45 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 export PATH="$HOME/.elan/bin:$PATH"
 
+tier=full
+section_jobs=6
+dt_args=()
+kat_flags=()
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --tier) tier=$2; shift 2 ;;
+    --tier=*) tier=${1#--tier=}; shift ;;
+    --section-jobs) section_jobs=$2; shift 2 ;;
+    --base) base=$2; shift 2 ;;
+    --no-opt) kat_flags+=(--no-opt); dt_args+=("$1"); shift ;;
+    *) dt_args+=("$1"); shift ;;
+  esac
+done
+case "$tier" in full|land) ;; *) echo "tests/run.sh: --tier is full or land, not $tier" >&2; exit 2 ;; esac
+base=${base:-main}
+dt_args+=(--tier "$tier" --base "$base")
+
 if [[ "${SKIP_BUILD:-0}" != 1 ]]; then
   echo "== lake build clever"
   lake build clever 2>&1 | tail -n 3
 fi
 
-echo "== consistency of generated test data"
+# the arguments reach the section scripts through the environment, quoted
+DT_ARGS=$(printf '%q ' "${dt_args[@]}")
+KAT_FLAGS=$(printf '%q ' ${kat_flags[@]+"${kat_flags[@]}"})
+export DT_ARGS KAT_FLAGS
+
+start=$(date +%s)
+set +e
+python3 tools/run_sections.py --jobs "$section_jobs" --tier "$tier" --base "$base" <<'SECTIONS'
+@@ differential run
+inputs: *
+weight: 1000
+eval "set -- $DT_ARGS"
+python3 tools/difftest.py "$@"
+
+@@ consistency of generated test data
+inputs: tools/check_poseidon2_consts.py tools/gen_case_expects.py tools/gen_lean_keywords.lean tools/*_ref.py tools/expects/ examples/ tests/crypto/ lib/crypto/ ref/ tests/cases/
 python3 tools/check_poseidon2_consts.py
 python3 tools/gen_case_expects.py --check
 lake env lean --run tools/gen_lean_keywords.lean --check
@@ -48,6 +92,8 @@ python3 tools/contracts_ref.py | diff -q - examples/goldilocks_contracts.expect 
 python3 tools/par_hash_ref.py | diff -q - examples/par_hash.expect >/dev/null \
   || { echo "examples/par_hash.expect is out of date (tools/par_hash_ref.py)"; exit 1; }
 
+@@ crypto known-answer expectations: tests/crypto/*_ref.py
+inputs: tests/crypto/ lib/crypto/ tools/expects/
 for ref in tests/crypto/*_ref.py; do
   name=$(basename "$ref" _ref.py)
   python3 "$ref" expect | diff -q - "tests/crypto/$name.expect" >/dev/null \
@@ -55,104 +101,131 @@ for ref in tests/crypto/*_ref.py; do
   python3 "$ref" native | diff -q - "tests/crypto/$name.native.expect" >/dev/null \
     || { echo "tests/crypto/$name.native.expect is out of date ($ref native)"; exit 1; }
 done
-
 # the constant tables of ed25519.clv are the ones the Python model computes
 python3 tests/crypto/ed25519_ref.py consts \
   | diff -q - <(sed -n '/^\/\/ BEGIN CONSTANTS/,/^\/\/ END CONSTANTS$/p' lib/crypto/ed25519.clv) >/dev/null \
   || { echo "the CONSTANTS block of lib/crypto/ed25519.clv is out of date (tests/crypto/ed25519_ref.py consts)"; exit 1; }
-
 # the K and IV tables of sha256.clv and sha512.clv are the FIPS 180-4 ones
 python3 tests/crypto/sha256_ref.py consts && python3 tests/crypto/sha512_ref.py consts || exit 1
 # the IV and SIGMA tables of blake2b.clv are RFC 7693's
 python3 tests/crypto/blake2b_ref.py consts || exit 1
 
-echo "== assembly expectations (tests/asm/*.toml)"
+@@ assembly expectations (tests/asm/*.toml)
+inputs: tools/check_asm.py tests/asm/ tests/cases/
 python3 tools/check_asm.py
 
-echo "== hardware intrinsics: prelude checks, instruction = reference (tests/hw)"
+@@ hardware intrinsics: prelude checks, instruction = reference (tests/hw)
+inputs: Clever/Tests/Hw.lean tests/hw/
 lake env lean Clever/Tests/Hw.lean
 python3 tests/hw/check.py
 
-echo "== Flow optimizer: interval samples, promotion, the wasm steps (docs/OPTIMIZER.md)"
+@@ Flow optimizer: interval samples, promotion, the wasm steps (docs/OPTIMIZER.md)
+inputs: Clever/Tests/Optimize.lean
 lake env lean --run Clever/Tests/Optimize.lean | tail -n 1
 
-echo "== linear fact engine: certificates, fact rules, removals (SPEC-v2 §1.12)"
+@@ linear fact engine: certificates, fact rules, removals (SPEC-v2 §1.12)
+inputs: Clever/Tests/Linear.lean
 lake env lean --run Clever/Tests/Linear.lean | tail -n 1
 
-echo "== while loops: the Lean model's fuel is never exhausted (SPEC-v2 §5.4)"
+@@ while loops: the Lean model's fuel is never exhausted (SPEC-v2 §5.4)
+inputs: Clever/Tests/LoopsProofs.lean
 lake env lean Clever/Tests/LoopsProofs.lean
 
-echo "== signed overflow tests and view checks: proofs (SPEC-v2 §2.5, §4.6)"
+@@ signed overflow tests and view checks: proofs (SPEC-v2 §2.5, §4.6)
+inputs: Clever/Tests/SignedProofs.lean Clever/Tests/ViewsProofs.lean
 lake env lean Clever/Tests/SignedProofs.lean
 lake env lean Clever/Tests/ViewsProofs.lean
 
-echo "== Gate 0 metatheory model: build and axiom audit (docs/GATE0.md)"
+@@ Gate 0 metatheory model: build and axiom audit (docs/GATE0.md)
+inputs: proofs/gate0/ docs/GATE0.md
 proofs/gate0/check.sh --no-mutants | tail -n 1
 
-echo "== scheduler: validator cases, interpreter agreement, every suite function (SPEC-v2 §6.6)"
+@@ scheduler: validator cases, interpreter agreement, every suite function (SPEC-v2 §6.6)
+inputs: Clever/Tests/Sched.lean tests/sched/
 lake env lean --run Clever/Tests/Sched.lean | tail -n 1
 
-echo "== SHA-2 known answers on C and wasm: full NIST files, Monte Carlo (tests/crypto)"
-kat_flags=()
-for arg in "$@"; do [[ $arg == --no-opt ]] && kat_flags+=(--no-opt); done
-python3 tests/crypto/sha2_kat.py ${kat_flags[@]+"${kat_flags[@]}"}
+@@ SHA-2 known answers on C and wasm: full NIST files, Monte Carlo (tests/crypto)
+inputs: tests/crypto/ lib/crypto/ ref/
+eval "set -- $KAT_FLAGS"
+python3 tests/crypto/sha2_kat.py "$@"
 
-echo "== canonical layout: \`clever fmt --check\`, goldens, perturbations (SPEC-v3 §7.5)"
+@@ canonical layout: `clever fmt --check`, goldens, perturbations (SPEC-v3 §7.5)
+inputs: tests/fmt/ examples/ lib/ tests/cases/
 tests/fmt/run.sh
 
-echo "== clever lsp: a scripted JSON-RPC session (SPEC-v3 §7.6)"
+@@ clever lsp: a scripted JSON-RPC session (SPEC-v3 §7.6)
+inputs: tests/lsp/
 tests/lsp/run.sh
 
-echo "== law-quality tools: clever laws --explain/--vacuity/--cex (SPEC-v3 §7.7)"
+@@ law-quality tools: clever laws --explain/--vacuity/--cex (SPEC-v3 §7.7)
+inputs: tests/laws/
 tests/laws/run.sh
 
-echo "== CleverScript: clever script, --test, promote (SPEC-v3 §7.1)"
+@@ CleverScript: clever script, --test, promote (SPEC-v3 §7.1)
+inputs: tests/script/
 tests/script/run.sh
 
-echo "== macros: generate, F.gen.clv, clever gen --update (SPEC-v3 §7.4)"
+@@ macros: generate, F.gen.clv, clever gen --update (SPEC-v3 §7.4)
+inputs: tests/macro/
 tests/macro/run.sh
 
-echo "== input-dependent trap sites: \`clever checks --input\` (SPEC-v3 §1.2)"
+@@ input-dependent trap sites: `clever checks --input` (SPEC-v3 §1.2)
+inputs: tests/checks/
 tests/checks/run.sh
 
-echo "== effect inference: \`clever check --effects\` (SPEC-v3 §4.3)"
+@@ effect inference: `clever check --effects` (SPEC-v3 §4.3)
+inputs: tests/effects/ tests/cases/
 tests/effects/check.sh
 
-echo "== capabilities in host mode: --caps=host against a C and a JS storage (SPEC-v3 §4.6)"
+@@ capabilities in host mode: --caps=host against a C and a JS storage (SPEC-v3 §4.6)
+inputs: tests/caps/ tests/cases/
 tests/caps/run.sh
 
-echo "== hosts that keep serving: --trap=return, clv_reset, wasm --heap=host (SPEC-v3 §2.4)"
+@@ hosts that keep serving: --trap=return, clv_reset, wasm --heap=host (SPEC-v3 §2.4)
+inputs: tests/heap/
 tests/heap/reset/run.sh
 
-echo "== C and Rust call Clever: clever header, clever rust (SPEC-v3 §4.8)"
+@@ C and Rust call Clever: clever header, clever rust (SPEC-v3 §4.8)
+inputs: tests/interop/ tests/heap/
 tests/interop/run.sh
 
-echo "== main(io: Io): interpreter, native and wasm hosts, the end-to-end example (SPEC-v3 §4.5)"
+@@ main(io: Io): interpreter, native and wasm hosts, the end-to-end example (SPEC-v3 §4.5)
+inputs: tests/io/
 tests/io/run.sh
 
-echo "== concurrency: deterministic simulation, seeds replayed natively, parallel let under TSan (SPEC-v3 §10)"
+@@ concurrency: deterministic simulation, seeds replayed natively, parallel let under TSan (SPEC-v3 §10)
+inputs: tests/sim/ tests/cases/
 tests/sim/run.sh
 
-echo "== packages: imports, visibility, lock, update review, fetch, hermetic builds (SPEC-v3 §8)"
+@@ packages: imports, visibility, lock, update review, fetch, hermetic builds (SPEC-v3 §8)
+inputs: tests/packages/ lib/
 tests/packages/run.sh
 
-echo "== trust reports, content hashes, legalization lemmas (SPEC-v3 §6)"
+@@ trust reports, content hashes, legalization lemmas (SPEC-v3 §6)
+inputs: tests/trust/ tests/cases/ examples/ lib/
 tests/trust/check.sh
 
-echo "== Clever kernel: metatheory axioms, kernel-proven laws, false laws, certificates, fromCore vs interpreter (SPEC-v3 §9)"
+@@ Clever kernel: metatheory axioms, kernel-proven laws, false laws, certificates, fromCore vs interpreter (SPEC-v3 §9)
+inputs: tests/kernel/ tests/cases/ tests/crypto/ examples/ lib/ proofs/
 tests/kernel/run.sh | grep -E '^(ok|FAIL|KERNEL)'
 
-echo "== pinned performance expectations: static trap sites, check counts (SPEC-v2 §7.5)"
+@@ pinned performance expectations: static trap sites, check counts (SPEC-v2 §7.5)
+inputs: tools/perf_expect.py tests/perf/ tests/tools/ bench/crypto/ lib/
 python3 tools/perf_expect.py --kinds static,count
 
-echo "== JS target: typed API, w32 legalization in the interpreter, clever wgsl (SPEC-v3 §11)"
+@@ JS target: typed API, w32 legalization in the interpreter, clever wgsl (SPEC-v3 §11)
+inputs: tests/js/ tests/cases/ examples/
 tests/js/run.sh
 
-echo "== unsafe code: memory model, permission tokens, Buf<U8> refinement (SPEC-v3 §11.4)"
+@@ unsafe code: memory model, permission tokens, Buf<U8> refinement (SPEC-v3 §11.4)
+inputs: tests/unsafe/
 tests/unsafe/check.sh
 
-echo "== speed guard: every bench/scoreboard.py row names an existing export (docs/perf/SCOREBOARD.md)"
+@@ speed guard: every bench/scoreboard.py row names an existing export (docs/perf/SCOREBOARD.md)
+inputs: bench/scoreboard.py bench/scoreboard/ bench/crypto/ examples/ lib/
 python3 bench/scoreboard.py --check
-
-echo "== differential run"
-exec python3 tools/difftest.py "$@"
+SECTIONS
+status=$?
+set -e
+echo "tests/run.sh --tier $tier: $( ((status == 0)) && echo PASS || echo FAIL ) in $(( $(date +%s) - start ))s wall"
+exit $status

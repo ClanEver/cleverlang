@@ -160,6 +160,16 @@ measurement hygiene; hardware-intrinsic functions are opaque. In addition:
    above 1.05, losing at least two thirds of the rounds: `REGRESSION`, exit status 3)
    blocks landing until fixed; a difference under 5% is a tie. `tests/run.sh` checks only
    that every row still names an existing export (`--check`).
+9. **Two test tiers** (user decision: a fast suite, never a weaker one; tests/README.md
+   "Tiers"). `tests/run.sh --tier land` is the landing suite: before a fast-forward to main
+   an agent runs it, which checks every `err_` case and every program on interp and C, and
+   the Lean model, the wasm routes, JS and the other sections wherever the change since the
+   merge-base with main can reach them (`tools/tiers.py`; a file no rule claims runs
+   everything). `tests/run.sh --tier full` (the default) runs everything and still gates
+   every batch: the status agent of a workflow runs it after each batch, and it runs
+   nightly. Main is *green* only at a commit where the full tier passed; a full-tier failure
+   at a commit the land tier passed is fixed before the next batch lands, and the mapping in
+   `tools/tiers.py` is widened so the land tier would have caught it.
 
 ### 0.4 Consensus builds and the frozen direct wasm emitter
 
