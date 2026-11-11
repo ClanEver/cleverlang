@@ -1,0 +1,1 @@
+parameter `xs` of `f` is borrowed and cannot have a default

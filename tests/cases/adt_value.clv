@@ -1,0 +1,54 @@
+// Value classes (SPEC-v3 §1.2): a distinct type over one field; `requires` is checked at
+// every construction (`C(e)` and `copy`, trap `precondition failed`); structural `==`;
+// members; a value class inside a record and an enum.
+
+value class Percent(val v: U32) requires v <= 100u32 {
+  fun of(this, x: U64): U64 = x * v.toU64() / 100u64
+}
+
+value class Slot(val i: U32)
+  requires i < 8u32
+
+value class AccountId(val raw: Array<U8, 4>)
+
+value class Amount(val units: U64) {
+  fun plus(this, o: Amount): Amount = Amount(units + o.units)
+}
+
+data Fee(val rate: Percent, val min: Amount)
+
+enum Pay { Fixed(val a: Amount), Share(val p: Percent) }
+
+export fun percentOf(p: U32, x: U64): U64 = Percent(p).of(x)
+export fun percentShow(p: U32): Percent = Percent(p)
+export fun percentCopy(p: U32, q: U32): Percent = Percent(p).copy(v = q)
+
+export fun slotRead(i: U32, k: U32): U32 {
+  val s = Slot(i)
+  val xs = [10u32, 11u32, 12u32, 13u32, 14u32, 15u32, 16u32, 17u32]
+  return xs[s.i] + k
+}
+
+export fun ids(a: U8, b: U8): Bool = AccountId([a, 1u8, 2u8, 3u8]) == AccountId([b, 1u8, 2u8, 3u8])
+export fun idsNe(a: U8, b: U8): Bool =
+  AccountId([1u8, a, 2u8, 3u8]) != AccountId([1u8, b, 2u8, 3u8])
+
+export fun amounts(a: U64, b: U64): Amount = Amount(a).plus(Amount(b))
+
+export fun fee(rate: U32, min: U64, x: U64): U64 {
+  val f = Fee(Percent(rate), Amount(min))
+  val c = f.rate.of(x)
+  return if (c < f.min.units) f.min.units else c
+}
+export fun feeEq(r1: U32, r2: U32): Bool =
+  Fee(Percent(r1), Amount(5u64)) == Fee(Percent(r2), Amount(5u64))
+
+fun pay(k: U32): Pay = if (k > 100u32) Pay.Fixed(Amount(k.toU64())) else Pay.Share(Percent(k))
+export fun payOf(k: U32, x: U64): U64 {
+  val p = pay(k)
+  return when (p) {
+    is Pay.Fixed -> p.a.units
+    is Pay.Share -> p.p.of(x)
+  }
+}
+export fun payEq(a: U32, b: U32): Bool = pay(a) == pay(b)

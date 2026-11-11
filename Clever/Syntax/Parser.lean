@@ -306,55 +306,6 @@ partial def parseTypeBase : P TypeExpr := do
   | _ => expected "a type"
 end
 
-def parseParam : P Param := do
-  -- a receiver (SPEC-v3 §3.4): `this` (by value), `&this`, `&mut this`, of type `This`
-  let t0 ← peek
-  if t0.tok == .amp || t0.tok == .ident "this" then
-    let s ← get
-    let (mode, k) : BorrowKind × Nat := if t0.tok == .ident "this" then (.own, 0)
-      else if (tokAt s (s.i + 1)).tok == .kw .mut then (.refMut, 2) else (.ref, 1)
-    if (tokAt s (s.i + k)).tok == .ident "this" && (tokAt s (s.i + k + 1)).tok != .colon then
-      jumpTo (s.i + k + 1)
-      return { pos := t0.pos, name := "this", mode, ty := .named t0.pos "This" }
-  let (p, name) ← expectIdent "a parameter name"
-  expect_ .colon s!"`:` and a type after parameter `{name}`"
-  let t ← peek
-  let mode : BorrowKind ← match t.tok with
-    | .amp =>
-      bump_
-      if (← peekTok) == .kw .mut then bump_; pure .refMut else pure .ref
-    | .andAnd => failAt t.pos "`&&`: a parameter cannot borrow a borrow"
-    | _ => pure .own
-  let ty ← parseType
-  return { pos := p, name, mode, ty }
-
-def parseParams : P (List Param) := do
-  expect_ .lparen "`(` and the parameter list"
-  withNl true (commaList .rparen parseParam)
-
-/-- `(this | &this | &mut this [, params])`: the parameters of an extension function or a
-capability member over type `recv` (SPEC-v3 §4.4). -/
-def parseRecvParams (p : Pos) (recv : String) (recvTy : Option TypeExpr := none) :
-    P (List Param) := do
-  expect_ .lparen "`(` and the parameter list"
-  withNl true do
-    let t ← peek
-    let mode : BorrowKind ← match t.tok with
-      | .amp =>
-        bump_
-        if (← peekTok) == .kw .mut then bump_; pure .refMut else pure .ref
-      | _ => pure .own
-    let (tp, n) ← expectIdent "the receiver `this`, `&this` or `&mut this`"
-    unless n == "this" do failAt tp "the first parameter of a member is the receiver `this`, `&this` or `&mut this`"
-    let this : Param := { pos := tp, name := "this", mode, ty := recvTy.getD (.named p recv) }
-    let t ← peek
-    if t.tok == .comma then
-      bump_
-      pure (this :: (← commaList .rparen parseParam))
-    else
-      expect_ .rparen "`)` or `,` after the receiver"
-      pure [this]
-
 /-! ## Expressions and statements -/
 
 /-- Contextual words after which a `{` never starts a trailing lambda. -/
@@ -1030,6 +981,58 @@ partial def parseWhile : P Stmt := do
 
 end
 
+def parseParam : P Param := do
+  -- a receiver (SPEC-v3 §3.4): `this` (by value), `&this`, `&mut this`, of type `This`
+  let t0 ← peek
+  if t0.tok == .amp || t0.tok == .ident "this" then
+    let s ← get
+    let (mode, k) : BorrowKind × Nat := if t0.tok == .ident "this" then (.own, 0)
+      else if (tokAt s (s.i + 1)).tok == .kw .mut then (.refMut, 2) else (.ref, 1)
+    if (tokAt s (s.i + k)).tok == .ident "this" && (tokAt s (s.i + k + 1)).tok != .colon then
+      jumpTo (s.i + k + 1)
+      return { pos := t0.pos, name := "this", mode, ty := .named t0.pos "This" }
+  let (p, name) ← expectIdent "a parameter name"
+  expect_ .colon s!"`:` and a type after parameter `{name}`"
+  let t ← peek
+  let mode : BorrowKind ← match t.tok with
+    | .amp =>
+      bump_
+      if (← peekTok) == .kw .mut then bump_; pure .refMut else pure .ref
+    | .andAnd => failAt t.pos "`&&`: a parameter cannot borrow a borrow"
+    | _ => pure .own
+  let ty ← parseType
+  -- `name: T = e` (SPEC-v3 §1.2)
+  let default ← if (← peekTok) == .assign then do bump_; some <$> parseExpr else pure none
+  return { pos := p, name, mode, ty, default }
+
+def parseParams : P (List Param) := do
+  expect_ .lparen "`(` and the parameter list"
+  withNl true (commaList .rparen parseParam)
+
+/-- `(this | &this | &mut this [, params])`: the parameters of an extension function or a
+capability member over type `recv` (SPEC-v3 §4.4). -/
+def parseRecvParams (p : Pos) (recv : String) (recvTy : Option TypeExpr := none) :
+    P (List Param) := do
+  expect_ .lparen "`(` and the parameter list"
+  withNl true do
+    let t ← peek
+    let mode : BorrowKind ← match t.tok with
+      | .amp =>
+        bump_
+        if (← peekTok) == .kw .mut then bump_; pure .refMut else pure .ref
+      | _ => pure .own
+    let (tp, n) ← expectIdent "the receiver `this`, `&this` or `&mut this`"
+    unless n == "this" do failAt tp "the first parameter of a member is the receiver `this`, `&this` or `&mut this`"
+    let this : Param := { pos := tp, name := "this", mode, ty := recvTy.getD (.named p recv) }
+    let t ← peek
+    if t.tok == .comma then
+      bump_
+      pure (this :: (← commaList .rparen parseParam))
+    else
+      expect_ .rparen "`)` or `,` after the receiver"
+      pure [this]
+
+
 /-! ## Declarations -/
 
 def parseConst : P ConstDecl := do
@@ -1053,7 +1056,9 @@ def parseField : P FieldDecl := do
   let (_, name) ← expectIdent "a field name"
   expect_ .colon s!"`:` and a type after field `{name}`"
   let ty ← parseType
-  return { pos := t.pos, name, ty, mutable }
+  -- `val f: T = e` (SPEC-v3 §1.2)
+  let default ← if (← peekTok) == .assign then do bump_; some <$> parseExpr else pure none
+  return { pos := t.pos, name, ty, mutable, default }
 
 /-- `<A, B>` after the name of a `data` or `enum` (SPEC-v3 §3.2), if present. -/
 def parseTypeParams : P (List (Pos × String)) := do
@@ -1068,61 +1073,6 @@ def parseTypeParams : P (List (Pos × String)) := do
     if (← peekTok) == .comma then bump_ else break
   expectCloseAngle "`>` to close the type parameters"
   return out
-
-def parseData : P DataDecl := do
-  let t ← bump
-  let (_, name) ← expectIdent "a record name after `data`"
-  let tparams ← parseTypeParams
-  expect_ .lparen s!"`(` and the field list (`data {name}(val f: T, ...)`)"
-  let fields ← withNl true (commaList .rparen parseField)
-  -- `: Tr by f, Tr2 by f` (SPEC-v3 §3.4): delegation to the single field
-  let mut delegates : List (Pos × String × String) := []
-  if (← peekTok) == .colon then
-    bump_
-    repeat
-      let (tp, tr) ← expectIdent "a trait name after `:`"
-      let bt ← peek
-      unless bt.tok == .ident "by" do
-        failAt bt.pos s!"expected `by` and a field after `{tr}` (`data {name}(..) : {tr} by field`)"
-      bump_
-      let (_, f) ← expectIdent "the field to delegate to"
-      delegates := delegates ++ [(tp, tr, f)]
-      if (← peekTok) == .comma then bump_ else break
-  return { pos := t.pos, name, fields, tparams, delegates }
-
-/-- `enum Name[: Repr] { V1, V2(val f: T), V3 = 4, ... }` (SPEC-v3 §1.1). -/
-def parseEnum : P EnumDecl := do
-  let t ← bump
-  let (_, name) ← expectIdent "an enum name after `enum`"
-  let tparams ← parseTypeParams
-  let repr ← if (← peekTok) == .colon then bump_; some <$> parseType else pure none
-  skipNls
-  let ob ← expect .lbrace s!"`{"{"}` and the variants of `enum {name}`"
-  withNl true do
-    let mut vs : Array VariantDecl := #[]
-    repeat
-      let n ← peek
-      if n.tok == .rbrace then bump_; break
-      if n.tok == .eof then
-        failAt n.pos s!"expected `{"}"}` to close the enum opened at {ob.pos}, got end of file"
-      let (vp, vn) ← expectIdent "a variant name"
-      let fields ← if (← peekTok) == .lparen then
-          bump_; commaList .rparen parseField
-        else pure []
-      let discr ← if (← peekTok) == .assign then do
-          bump_
-          let d ← peek
-          match d.tok with
-          | .intLit v _ _ => bump_; pure (some v)
-          | _ => expected "an integer discriminant"
-        else pure none
-      vs := vs.push { pos := vp, name := vn, fields, discr }
-      let c ← peek
-      if c.tok == .comma then bump_
-      else if c.tok == .rbrace then bump_; break
-      else failAt c.pos s!"expected `,` or `{"}"}` after variant `{vn}`, got {c.tok.describe}"
-    if vs.isEmpty then failAt t.pos s!"`enum {name}` needs at least one variant"
-    return { pos := t.pos, name, repr, variants := vs.toList, tparams }
 
 /-- `fun name(params)[: T] contract* body` (`fun` not yet consumed; `start` = first keyword).
 Contract clauses (`requires e`, `ensures e [proof by ...]`, v1 §6) sit between the signature
@@ -1153,19 +1103,16 @@ def parseFun (start : Pos) (isExport isExtern : Bool) (isInline : Bool := false)
   let (np, name) ← expectIdent "a function name"
   -- an extension function `fun R.m(&this, ...)` (SPEC-v3 §4.4: the meaning of a capability
   -- member) is the function `R$m` whose first parameter is `this: R`
-  -- `fun <T> Box<T>.m(this, ..)` (SPEC-v3 §3.11 P2): an extension of a generic type
+  -- a receiver type with arguments, `fun Array<U8, 32>.f(this)` (SPEC-v3 §1.2): the
+  -- function `Array$f` whose receiver has exactly that type; `fun <T> Box<T>.m(this, ..)`
+  -- (SPEC-v3 §3.11 P2): an extension of a generic type, a generic function
   let recvTy ← if (← peekTok) == .lt then do
-      bump_
-      let args ← withNl true do
-        let mut args : Array TypeExpr := #[← parseTypeArg]
-        while (← peekTok) == .comma do
-          bump_
-          args := args.push (← parseTypeArg)
-        expectCloseAngle s!"`>` to close `{name}<...>`"
-        pure args.toList
+      let s ← get
+      jumpTo (s.i - 1)
+      let rt ← parseType
       unless (← peekTok) == .dot do
-        failAt (← peek).pos s!"expected `.` and a member name after `{name}<..>` (an extension function `fun <T> {name}<T>.m(this, ..)`)"
-      pure (some (TypeExpr.app np name args))
+        failAt np s!"expected `.` and a member name after the receiver type of `fun {name}<..>.f(..)` (type parameters go before the name: `fun <T> f(..)`)"
+      pure (some rt)
     else pure none
   let (name, params) ← if (← peekTok) == .dot then do
       bump_
@@ -1247,6 +1194,123 @@ def parseFun (start : Pos) (isExport isExtern : Bool) (isInline : Bool := false)
   return { pos := start, name, params, ret, body, isExport, isExtern, isInline, requires, ensures,
            decreases := dec, decreasesPos := decPos, tparams, bounds }
 
+/-- One member function of a `data`, `enum` or `value class` body (SPEC-v3 §1.2): `fun f(this,
+..)` (also `inline fun`), the function `Name$f` whose first parameter is the receiver. -/
+def parseMemberFun (name : String) : P FunDecl := do
+  let n ← peek
+  let isInline := n.tok == .ident "inline"
+  if isInline then bump_
+  unless (← peekTok) == .kw .fun do
+    failAt n.pos s!"a member of `{name}` is `fun f(this, ..)`"
+  let f ← withNl false (parseFun n.pos false false isInline (some name))
+  return { f with name := name ++ "$" ++ f.name }
+
+/-- `{ member* }` after a `data`, `enum` or `value class` header (the `{` not yet consumed);
+the closing `}` is consumed. -/
+def parseMembers (name : String) : P (List FunDecl) := do
+  let ob ← expect .lbrace s!"`{"{"}` and the members of `{name}`"
+  withNl false do
+    let mut ms : Array FunDecl := #[]
+    repeat
+      skipSeps
+      let n ← peek
+      if n.tok == .rbrace then bump_; break
+      if n.tok == .eof then failAt n.pos s!"expected `{"}"}` to close the body of `{name}` opened at {ob.pos}"
+      ms := ms.push (← parseMemberFun name)
+    return ms.toList
+
+def parseData : P DataDecl := do
+  let t ← bump
+  let (_, name) ← expectIdent "a record name after `data`"
+  let tparams ← parseTypeParams
+  expect_ .lparen s!"`(` and the field list (`data {name}(val f: T, ...)`)"
+  let fields ← withNl true (commaList .rparen parseField)
+  -- `: Tr by f, Tr2 by f` (SPEC-v3 §3.4): delegation to the single field
+  let mut delegates : List (Pos × String × String) := []
+  if (← peekTok) == .colon then
+    bump_
+    repeat
+      let (tp, tr) ← expectIdent "a trait name after `:`"
+      let bt ← peek
+      unless bt.tok == .ident "by" do
+        failAt bt.pos s!"expected `by` and a field after `{tr}` (`data {name}(..) : {tr} by field`)"
+      bump_
+      let (_, f) ← expectIdent "the field to delegate to"
+      delegates := delegates ++ [(tp, tr, f)]
+      if (← peekTok) == .comma then bump_ else break
+  let members ← if (← peekTok) == .lbrace then parseMembers name else pure []
+  return { pos := t.pos, name, fields, tparams, delegates, members }
+
+/-- `value class Name(val v: T) [requires e]* [{ member* }]` (SPEC-v3 §1.1), at `value`. -/
+def parseValueClass : P DataDecl := do
+  let t ← bump
+  bump_ -- `class`
+  let (_, name) ← expectIdent "a class name after `value class`"
+  expect_ .lparen s!"`(` and the field of `value class {name}` (`value class {name}(val v: T)`)"
+  let fields ← withNl true (commaList .rparen parseField)
+  unless fields.length == 1 do
+    failAt t.pos s!"`value class {name}` has exactly one field: `value class {name}(val v: T)`"
+  if fields.any (·.mutable) then failAt t.pos s!"the field of `value class {name}` is a `val`"
+  let mut reqs : Array (Pos × Expr) := #[]
+  repeat
+    let (c, k) ← peekPastNl
+    unless c.tok == .ident "requires" do break
+    jumpTo (k + 1)
+    skipNls
+    reqs := reqs.push (c.pos, ← parseExpr)
+  let (b, k) ← peekPastNl
+  let members ← if b.tok == .lbrace then do jumpTo k; parseMembers name else pure []
+  return { pos := t.pos, name, fields, isValue := true, requires := reqs.toList, members }
+
+/-- `enum Name[: Repr] { V1, V2(val f: T), V3 = 4, ... }` (SPEC-v3 §1.1). -/
+def parseEnum : P EnumDecl := do
+  let t ← bump
+  let (_, name) ← expectIdent "an enum name after `enum`"
+  let tparams ← parseTypeParams
+  let repr ← if (← peekTok) == .colon then bump_; some <$> parseType else pure none
+  skipNls
+  let ob ← expect .lbrace s!"`{"{"}` and the variants of `enum {name}`"
+  withNl true do
+    let mut vs : Array VariantDecl := #[]
+    repeat
+      let n ← peek
+      if n.tok == .rbrace then bump_; break
+      if n.tok == .eof then
+        failAt n.pos s!"expected `{"}"}` to close the enum opened at {ob.pos}, got end of file"
+      let (vp, vn) ← expectIdent "a variant name"
+      let fields ← if (← peekTok) == .lparen then
+          bump_; commaList .rparen parseField
+        else pure []
+      let discr ← if (← peekTok) == .assign then do
+          bump_
+          let d ← peek
+          match d.tok with
+          | .intLit v _ _ => bump_; pure (some v)
+          | _ => expected "an integer discriminant"
+        else pure none
+      vs := vs.push { pos := vp, name := vn, fields, discr }
+      let c ← peek
+      if c.tok == .comma then bump_
+      else if c.tok == .rbrace then bump_; break
+      else if c.tok == .kw .fun || c.tok == .ident "inline" then pure ()
+      else failAt c.pos s!"expected `,` or `{"}"}` after variant `{vn}`, got {c.tok.describe}"
+      -- member functions after the variants (SPEC-v3 §1.1)
+      let c ← peek
+      if c.tok == .kw .fun || c.tok == .ident "inline" then
+        let mut ms : Array FunDecl := #[]
+        repeat
+          let n ← peek
+          if n.tok == .rbrace then bump_; break
+          if n.tok == .eof then
+            failAt n.pos s!"expected `{"}"}` to close the enum opened at {ob.pos}, got end of file"
+          ms := ms.push (← parseMemberFun name)
+          withNl false skipSeps
+        if vs.isEmpty then failAt t.pos s!"`enum {name}` needs at least one variant"
+        return { pos := t.pos, name, repr, variants := vs.toList, members := ms.toList,
+                 tparams }
+    if vs.isEmpty then failAt t.pos s!"`enum {name}` needs at least one variant"
+    return { pos := t.pos, name, repr, variants := vs.toList, tparams }
+
 def parseLaw : P LawDecl := do
   let t ← bump
   let (_, name) ← expectIdent "a law name"
@@ -1305,7 +1369,7 @@ partial def parseDecl : P Decl := do
           failAt f.pos s!"`export` is not allowed inside a module: write the export at top level and call `X.{f.name}`"
         if f.isExtern then failAt f.pos "`extern` is not allowed inside a module"
       | _ => pure ()
-      ds := ds.push d
+      ds := ds ++ d.expandMembers
       let n ← peek
       match n.tok with
       | .newline | .semi | .rbrace => pure ()
@@ -1541,6 +1605,12 @@ partial def parseDecl : P Decl := do
       unless ok do failAt f.pos s!"member `{f.name}` of `cap class {name}` needs the receiver `this`, `&this` or `&mut this` first"
       ms := ms.push { f with capOf := some name }
     return .data { pos := t.pos, name, fields := [], capModel := some (mp, model), capMembers := ms.toList }
+  | .ident "value" =>
+    -- `value class C(val v: T)` (SPEC-v3 §1.1); `value` is contextual here
+    let s ← get
+    unless (tokAt s (s.i + 1)).tok == .ident "class" do
+      expected "a declaration (`value` must be followed by `class`)"
+    return .data (← parseValueClass)
   | .ident "actor" =>
     -- `actor class Name(var f: T, ..) { fun m(..) .. }` (SPEC-v3 §10.1)
     let s ← get
@@ -1619,7 +1689,7 @@ def parseProgramP : P Program := do
   repeat
     skipSeps
     if (← peekTok) == .eof then break
-    ds := ds.push (← parseDecl)
+    ds := ds ++ (← parseDecl).expandMembers
     let n ← peek
     match n.tok with
     | .newline | .semi | .eof => pure ()
@@ -1636,7 +1706,7 @@ def startsDecl : P Bool := do
   | .kw .const | .kw .data | .kw .fun | .kw .export | .kw .extern | .kw .law | .kw .enum
   | .attr .. => true
   | .ident "module" | .ident "instance" | .ident "trait" | .ident "impl" => (n matches .ident _)
-  | .ident "actor" => n == .ident "class"
+  | .ident "actor" | .ident "value" => n == .ident "class"
   | .ident "partial" | .ident "inline" | .ident "pure" | .ident "comptime"
   | .ident "operator" | .ident "macro" | .ident "suspend" => n == .kw .fun || n == .kw .extern || n == .ident "partial"
   | _ => false
@@ -1649,7 +1719,7 @@ def parseScriptP : P (Program × List Stmt) := do
   repeat
     skipSeps
     if (← peekTok) == .eof then break
-    if ← startsDecl then ds := ds.push (← parseDecl)
+    if ← startsDecl then ds := ds ++ (← parseDecl).expandMembers
     else ss := ss.push (← parseStmt)
     let n ← peek
     match n.tok with

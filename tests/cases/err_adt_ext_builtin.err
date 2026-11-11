@@ -1,0 +1,1 @@
+extension `U64.toU32` would hide the built-in method `toU32` of U64

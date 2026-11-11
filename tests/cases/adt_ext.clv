@@ -1,0 +1,76 @@
+// Extension and member functions (SPEC-v3 §1.2): `fun T.f(this, ..)` on U64, I32, Bool,
+// arrays, records and enums, with `this`, `&this` and `&mut this` receivers; members
+// written in a `data` or `enum` body; fields reachable unqualified inside them.
+
+fun U64.isPow2(this): Bool = this != 0u64 && this & (this - 1u64) == 0u64
+fun U64.clampTo(this, hi: U64 = 100u64): U64 = if (this > hi) hi else this
+fun I32.sign(this): I32 = if (this < 0i32) 0i32 - 1i32 else if (this == 0i32) 0i32 else 1i32
+fun Bool.toBit(this): U8 = if (this) 1u8 else 0u8
+
+fun Array<U32, 4>.sum(&this): U32 {
+  var s = 0u32
+  for (i in 0u32 until 4u32) { s = s + this[i] }
+  return s
+}
+fun Array<U32, 4>.bumpAll(&mut this, k: U32) {
+  for (i in 0u32 until 4u32) { this[i] = this[i] + k }
+}
+
+const scale: U64 = 1000u64
+
+data Point(val x: U64, val y: U64) {
+  fun norm1(this): U64 = x + y
+  // the field `x` hides nothing; the constant `scale` is still visible
+  fun scaled(&this): U64 = x * scale + y
+  fun moved(this, dx: U64, dy: U64 = dx): Point = Point(x + dx, y + dy)
+}
+
+data Counter(val n: U32, val hits: U32)
+fun Counter.add(&mut this, k: U32) {
+  this = Counter(n + k, hits + 1u32)
+}
+
+enum Op { Add(val k: U32), Mul(val k: U32), Neg,
+  fun apply(this, x: U32): U32 = when (this) {
+    is Op.Add -> x + this.k
+    is Op.Mul -> x * this.k
+    Op.Neg -> 0u32 - x
+  }
+  fun isUnit(&this): Bool = when (this) {
+    is Op.Add -> this.k == 0u32
+    is Op.Mul -> this.k == 1u32
+    Op.Neg -> false
+  }
+}
+
+export fun pow2(x: U64): Bool = x.isPow2()
+export fun clamp(x: U64): U64 = x.clampTo() * 1000u64 + x.clampTo(hi = 7u64)
+export fun sign(x: I32): I32 = x.sign()
+export fun bits(a: Bool, b: Bool): U8 = a.toBit() * 2u8 + b.toBit()
+
+export fun arr(a: U32, k: U32): U32 {
+  var xs = [a, 1u32, 2u32, 3u32]
+  val before = xs.sum()
+  xs.bumpAll(k)
+  return before * 100000u32 + xs.sum()
+}
+
+export fun point(x: U64, y: U64): U64 {
+  val p = Point(x, y)
+  return p.norm1() * 1000000u64 + p.scaled() + p.moved(1u64).norm1()
+}
+export fun pointShow(x: U64, y: U64): Point = Point(x, y).moved(dy = 5u64, dx = 2u64)
+
+export fun counter(a: U32, b: U32): Counter {
+  var c = Counter(0u32, 0u32)
+  c.add(a)
+  c.add(b)
+  return c
+}
+
+fun mkOp(k: U32): Op = if (k == 0u32) Op.Neg else if (k % 2u32 == 0u32) Op.Add(k) else Op.Mul(k)
+export fun op(k: U32, x: U32): U32 = mkOp(k).apply(x)
+export fun opUnit(k: U32): Bool {
+  val o = mkOp(k)
+  return o.isUnit()
+}

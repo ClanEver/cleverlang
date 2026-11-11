@@ -1,0 +1,86 @@
+>>> percentOf 50 7
+3
+>>> percentOf 0 9
+0
+>>> percentOf 100 18446744073709551615
+trap: overflow
+>>> percentOf 101 1
+trap: precondition failed
+>>> percentOf 4294967295 0
+trap: precondition failed
+>>> percentOf 1 1152921504606846976
+11529215046068469
+>>> percentShow 0
+Percent(0)
+>>> percentShow 100
+Percent(100)
+>>> percentShow 101
+trap: precondition failed
+>>> percentCopy 5 6
+Percent(6)
+>>> percentCopy 5 101
+trap: precondition failed
+>>> percentCopy 101 5
+trap: precondition failed
+>>> percentCopy 0 100
+Percent(100)
+>>> slotRead 0 0
+10
+>>> slotRead 7 1
+18
+>>> slotRead 8 1
+trap: precondition failed
+>>> slotRead 4294967295 0
+trap: precondition failed
+>>> slotRead 3 4294967295
+trap: overflow
+>>> ids 1 1
+true
+>>> ids 1 2
+false
+>>> ids 255 255
+true
+>>> idsNe 1 1
+false
+>>> idsNe 1 2
+true
+>>> amounts 3 4
+Amount(7)
+>>> amounts 18446744073709551615 0
+Amount(18446744073709551615)
+>>> amounts 18446744073709551615 1
+trap: overflow
+>>> fee 10 5 1000
+100
+>>> fee 10 500 1000
+500
+>>> fee 101 0 0
+trap: precondition failed
+>>> fee 100 0 18446744073709551615
+trap: overflow
+>>> feeEq 1 1
+true
+>>> feeEq 1 2
+false
+>>> feeEq 101 1
+trap: precondition failed
+>>> feeEq 1 101
+trap: precondition failed
+>>> payOf 200 5
+200
+>>> payOf 50 10
+5
+>>> payOf 100 7
+7
+>>> payOf 101 7
+101
+>>> payEq 3 3
+true
+>>> payEq 200 3
+false
+>>> payEq 200 200
+true
+>>> payEq 101 101
+true
+>>> payEq 3 4
+false

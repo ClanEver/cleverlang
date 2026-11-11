@@ -402,3 +402,219 @@ def register(m):
         ("showP257", lambda k: "P257.V0" if k == 0 else "P257.V255" if k == 1 else f"P257.P({k})",
          [[0], [1], [M64]]),
     ]
+
+    # ------------------------------------------------------------------ adt_named
+
+    BASE = 7
+
+    def mix(a, b=None, c=None):
+        # written arguments first (the caller evaluates them), then the defaults in order
+        if b is None:
+            b = add(32, a, 1)
+        if c is None:
+            c = BASE
+        return add(32, add(32, mul(32, a, 100), mul(32, b, 10)), c)
+
+    class Counter:
+        def __init__(self):
+            self.n = 0
+
+        def tick(self, k):
+            self.n = add(32, self.n, 1)
+            return add(32, mul(32, self.n, 10), k)
+
+    def three(x, y, z):
+        return add(32, add(32, mul(32, x, 1000000), mul(32, y, 1000)), z)
+
+    def order(k, written):
+        # `written` lists the parameters in the order the call writes them
+        c = Counter()
+        vals = {}
+        for name in written:
+            vals[name] = c.tick(k)
+        return add(32, three(vals["x"], vals["y"], vals["z"]), c.n)
+
+    def order_default(k):
+        c = Counter()
+        cc = c.tick(k)
+        a = c.tick(k)
+        return add(32, mix(a, c=cc), c.n)
+
+    def inc(a, b=None):
+        return add(32, a, 1) if b is None else b
+
+    def sum_from(xs, frm=0, scale=None):
+        if scale is None:
+            scale = add(32, frm, 1)
+        s = 0
+        for i in range(frm, 4):
+            s = add(32, s, xs[i])
+        return mul(32, s, scale)
+
+    def borrow_defaults(a, frm):
+        xs = [a, 1, 2, 3]
+        return add(32, mul(32, sum_from(xs), 1000), sum_from(xs, frm))
+
+    def account(free, reserved=0, nonce=None):
+        return ("Account", free, reserved, free % 10 if nonce is None else nonce)
+
+    def total(acc):
+        _, f, r, n = acc
+        return add(64, add(64, f, mul(64, r, 1000)), mul(64, n, 1000000))
+
+    small = [[0], [5], [99], [42949672]]
+    CASE["adt_named"] = [
+        ("defaultsAll", lambda a: mix(a), small + [[42949673], [M32]]),
+        ("defaultsLast", lambda a: mix(a, c=2), small + [[M32]]),
+        ("defaultsMid", lambda a, b: mix(a, b), [[1, 2], [3, 0], [5, 429496729], [0, M32]]),
+        ("namedFirst", lambda a: mix(a, c=1), small),
+        ("orderXYZ", lambda k: order(k, "xyz"), [[0], [1], [9]]),
+        ("orderZYX", lambda k: order(k, "zyx"), [[0], [1], [9]]),
+        ("orderYXZ", lambda k: order(k, "xzy"), [[0], [1], [9]]),
+        ("orderDefault", order_default, [[0], [2], [M32]]),
+        ("defaultTraps", lambda a: inc(a), [[0], [M32 - 1], [M32]]),
+        ("defaultGiven", lambda a: inc(a, 0), [[0], [M32]]),
+        ("borrowDefaults", borrow_defaults, [[9, 2], [0, 0], [5, 3], [7, 4], [M32, 1], [M32, 0]]),
+        ("recordDefaults", lambda f: total(account(f)), [[0], [123], [M64]]),
+        ("recordNamed", lambda f, r: total(account(f, reserved=r)), [[5, 6], [0, 0], [M64, 1]]),
+        ("recordShow", lambda f: account(f, nonce=1), [[4], [M64]]),
+    ]
+
+    # ------------------------------------------------------------------ adt_ext
+
+    def i32(x):
+        return x - (1 << 32) if x >= 1 << 31 else x
+
+    def clamp_to(x, hi=100):
+        return hi if x > hi else x
+
+    def arr(a, k):
+        xs = [a, 1, 2, 3]
+        before = 0
+        for x in xs:
+            before = add(32, before, x)
+        xs = [add(32, x, k) for x in xs]
+        after = 0
+        for x in xs:
+            after = add(32, after, x)
+        return add(32, mul(32, before, 100000), after)
+
+    def point(x, y):
+        norm1 = add(64, x, y)
+        scaled = add(64, mul(64, x, 1000), y)
+        moved = add(64, add(64, x, 1), add(64, y, 1))
+        return add(64, add(64, mul(64, norm1, 1000000), scaled), moved)
+
+    def counter(a, b):
+        n, hits = 0, 0
+        for k in (a, b):
+            n, hits = add(32, n, k), add(32, hits, 1)
+        return ("Counter", n, hits)
+
+    def mk_op(k):
+        return ("Neg",) if k == 0 else ("Add", k) if k % 2 == 0 else ("Mul", k)
+
+    def apply_op(o, x):
+        if o[0] == "Add":
+            return add(32, x, o[1])
+        if o[0] == "Mul":
+            return mul(32, x, o[1])
+        return sub(32, 0, x)
+
+    def op_unit(k):
+        o = mk_op(k)
+        return (o[0] == "Add" and o[1] == 0) or (o[0] == "Mul" and o[1] == 1)
+
+    CASE["adt_ext"] = [
+        ("pow2", lambda x: x != 0 and x & (x - 1) == 0, [[0], [1], [64], [65], [1 << 63], [M64]]),
+        ("clamp", lambda x: add(64, mul(64, clamp_to(x), 1000), clamp_to(x, 7)),
+         [[0], [5], [50], [100], [101], [M64]]),
+        ("sign", lambda x: -1 if x < 0 else 0 if x == 0 else 1,
+         [[-5], [0], [3], [-2147483648], [2147483647]]),
+        ("bits", lambda a, b: int(a) * 2 + int(b),
+         [[False, False], [False, True], [True, False], [True, True]]),
+        ("arr", arr, [[4, 1], [0, 0], [M32 - 6, 0], [M32 - 6, 1], [5, M32]]),
+        ("point", point, [[3, 4], [0, 0], [M64, 0], [1 << 40, 7]]),
+        ("pointShow", lambda x, y: ("Point", add(64, x, 2), add(64, y, 5)),
+         [[1, 1], [M64 - 2, 0], [M64 - 1, 0]]),
+        ("counter", counter, [[3, 4], [0, 0], [M32, 1]]),
+        ("op", lambda k, x: apply_op(mk_op(k), x),
+         [[0, 0], [0, 5], [2, 5], [3, 5], [2, M32], [3, 1431655766]]),
+        ("opUnit", op_unit, [[0], [1], [2], [3]]),
+    ]
+
+    # ------------------------------------------------------------------ adt_value
+
+    PRE = "precondition failed"
+
+    def percent(v):
+        if not v <= 100:
+            raise Trap(PRE)
+        return v
+
+    def p_of(v, x):
+        return mul(64, x, v) // 100
+
+    def slot_read(i, k):
+        if not i < 8:
+            raise Trap(PRE)
+        return add(32, 10 + i, k)
+
+    def fee(rate, mn, x):
+        c = p_of(percent(rate), x)
+        return mn if c < mn else c
+
+    def pay(k):
+        return ("Fixed", k) if k > 100 else ("Share", percent(k))
+
+    def pay_of(k, x):
+        p = pay(k)
+        return p[1] if p[0] == "Fixed" else p_of(p[1], x)
+
+    CASE["adt_value"] = [
+        ("percentOf", lambda p, x: p_of(percent(p), x),
+         [[50, 7], [0, 9], [100, M64], [101, 1], [M32, 0], [1, 1 << 60]]),
+        ("percentShow", lambda p: ("Percent", percent(p)), [[0], [100], [101]]),
+        ("percentCopy", lambda p, q: (percent(p), ("Percent", percent(q)))[1],
+         [[5, 6], [5, 101], [101, 5], [0, 100]]),
+        ("slotRead", slot_read, [[0, 0], [7, 1], [8, 1], [M32, 0], [3, M32]]),
+        ("ids", lambda a, b: a == b, [[1, 1], [1, 2], [255, 255]]),
+        ("idsNe", lambda a, b: a != b, [[1, 1], [1, 2]]),
+        ("amounts", lambda a, b: ("Amount", add(64, a, b)), [[3, 4], [M64, 0], [M64, 1]]),
+        ("fee", fee, [[10, 5, 1000], [10, 500, 1000], [101, 0, 0], [100, 0, M64]]),
+        ("feeEq", lambda a, b: percent(a) == percent(b), [[1, 1], [1, 2], [101, 1], [1, 101]]),
+        ("payOf", pay_of, [[200, 5], [50, 10], [100, 7], [101, 7]]),
+        ("payEq", lambda a, b: pay(a) == pay(b), [[3, 3], [200, 3], [200, 200], [101, 101], [3, 4]]),
+    ]
+
+    # ------------------------------------------------------------------ adt_copy
+
+    def mk_msg(k):
+        if k == 0:
+            return ("Ping",)
+        return ("Data", k & M8, mul(32, k, 2), k % 2 == 0)
+
+    def msg_show(m):
+        return show("Msg", m)
+
+    def retag(k, t):
+        m = mk_msg(k)
+        return m if m[0] == "Ping" else ("Data", t, m[2], m[3])
+
+    def reorder(k):
+        m = mk_msg(k)
+        if m[0] == "Data":
+            last = 1 == 1            # first tick: n = 1
+            ln = mul(32, 2, 100)     # second tick: n = 2
+            return ("Data", m[1], ln, last)
+        return m
+
+    def bigger(k):
+        m = mk_msg(k)
+        return 0 if m[0] != "Data" else add(32, m[2], 1)
+
+    CASE["adt_copy"] = [
+        ("retag", lambda k, t: msg_show(retag(k, t)), [[0, 1], [3, 9], [256, 255], [2147483648, 0]]),
+        ("reorder", lambda k: msg_show(reorder(k)), [[0], [4], [7]]),
+        ("bigger", bigger, [[0], [5], [2147483647], [2147483648]]),
+    ]

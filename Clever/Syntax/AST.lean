@@ -291,6 +291,9 @@ structure Param where
   name : String
   mode : BorrowKind := .own
   ty   : TypeExpr
+  /-- `name: T = e` (SPEC-v3 §1.2): the default value, an expression over constants and
+  earlier parameters; a call that does not give the argument evaluates it. -/
+  default : Option Expr := none
   deriving Repr, BEq, Inhabited
 
 /-- A record field: `val name: T` (v0 only has `val` fields; `mutable` is reserved for `var`). -/
@@ -299,6 +302,8 @@ structure FieldDecl where
   name    : String
   ty      : TypeExpr
   mutable : Bool := false
+  /-- `val f: T = e` (SPEC-v3 §1.2): the default value (constants and earlier fields). -/
+  default : Option Expr := none
   deriving Repr, BEq, Inhabited
 
 /-- Function body forms. -/
@@ -422,6 +427,14 @@ structure DataDecl where
   derives : List (Pos × String) := []
   /-- `: Tr by f` (SPEC-v3 §3.4): (position, trait, field) of each delegation. -/
   delegates : List (Pos × String × String) := []
+  /-- `value class Name(val v: T) requires .. { .. }` (SPEC-v3 §1.2): one field; the
+  `requires` clauses are checked at every construction (the function `Name$new`). -/
+  isValue : Bool := false
+  requires : List (Pos × Expr) := []
+  /-- Member functions written in the body (`data R(..) { fun f(this) .. }`): the parser
+  lifts them to the top-level functions `R$f` (`Decl.expandMembers`), so this is `[]` after
+  parsing. -/
+  members : List FunDecl := []
   deriving Repr, BEq, Inhabited
 
 /-- One variant of an `enum`: `Name`, `Name(val f: T, ...)`, `Name = 3`. -/
@@ -442,6 +455,8 @@ structure EnumDecl where
   tparams : List (Pos × String) := []
   /-- `@derive(Eq, Ord)` (SPEC-v3 §3.6): the traits to derive, with the attribute's position. -/
   derives : List (Pos × String) := []
+  /-- Member functions (lifted by the parser like `DataDecl.members`). -/
+  members  : List FunDecl := []
   deriving Repr, BEq, Inhabited
 
 /-- `instance X = Name(e1, ..., ek)` (v2 §3.1). -/
@@ -512,6 +527,13 @@ def Decl.pos : Decl → Pos
   | .module p .. => p | .inst d => d.pos | .enum d => d.pos | .limits p .. => p
   | .budget p _ => p
   | .trait d => d.pos | .impl d => d.pos
+
+/-- A declaration followed by its member functions as top-level functions `Name$f`
+(SPEC-v3 §1.2: members are extension functions of their type). -/
+def Decl.expandMembers : Decl → List Decl
+  | .data d => .data { d with members := [] } :: d.members.map .func
+  | .enum d => .enum { d with members := [] } :: d.members.map .func
+  | d => [d]
 
 /-- A parsed `.clv` file: declarations in source order (declarations may refer to later ones). -/
 structure Program where

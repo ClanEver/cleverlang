@@ -1,0 +1,1 @@
+value class P(val a: U32, val b: U32)

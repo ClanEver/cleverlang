@@ -1,0 +1,42 @@
+// `copy` on an enum payload variant under a smart cast (SPEC-v3 §1.2): the same variant with
+// the named fields replaced; the arguments are evaluated in the order they are written.
+
+enum Msg { Ping, Data(val tag: U8, val len: U32, val last: Bool) }
+
+fun mk(k: U32): Msg = if (k == 0u32) Msg.Ping else Msg.Data(k.truncU8(), k * 2u32, k % 2u32 == 0u32)
+
+fun tick(n: &mut U32): U32 {
+  n = n + 1u32
+  return n
+}
+
+fun retag(k: U32, t: U8): Msg {
+  val m = mk(k)
+  return when (m) {
+    Msg.Ping -> m
+    is Msg.Data -> m.copy(tag = t)
+  }
+}
+
+fun reorder(k: U32): Msg {
+  var n = 0u32
+  val m = mk(k)
+  if (m is Msg.Data) {
+    return m.copy(last = tick(n) == 1u32, len = tick(n) * 100u32)
+  }
+  return m
+}
+
+export fun bigger(k: U32): U32 {
+  val m = mk(k)
+  if (m == Msg.Ping) return 0u32
+  if (!(m is Msg.Data)) return 1u32
+  val m2 = when (m) {
+    is Msg.Data -> m.copy(len = m.len + 1u32)
+    Msg.Ping -> m
+  }
+  return when (m2) {
+    is Msg.Data -> m2.len
+    Msg.Ping -> 7u32
+  }
+}

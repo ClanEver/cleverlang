@@ -1,0 +1,22 @@
+>>> retag 0 1
+Msg.Ping
+>>> retag 3 9
+Msg.Data(9, 6, false)
+>>> retag 256 255
+Msg.Data(255, 512, true)
+>>> retag 2147483648 0
+trap: overflow
+>>> reorder 0
+Msg.Ping
+>>> reorder 4
+Msg.Data(4, 200, true)
+>>> reorder 7
+Msg.Data(7, 200, true)
+>>> bigger 0
+0
+>>> bigger 5
+11
+>>> bigger 2147483647
+4294967295
+>>> bigger 2147483648
+trap: overflow

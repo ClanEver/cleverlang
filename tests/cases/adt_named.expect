@@ -1,0 +1,100 @@
+>>> defaultsAll 0
+17
+>>> defaultsAll 5
+567
+>>> defaultsAll 99
+10907
+>>> defaultsAll 42949672
+trap: overflow
+>>> defaultsAll 42949673
+trap: overflow
+>>> defaultsAll 4294967295
+trap: overflow
+>>> defaultsLast 0
+12
+>>> defaultsLast 5
+562
+>>> defaultsLast 99
+10902
+>>> defaultsLast 42949672
+trap: overflow
+>>> defaultsLast 4294967295
+trap: overflow
+>>> defaultsMid 1 2
+127
+>>> defaultsMid 3 0
+307
+>>> defaultsMid 5 429496729
+trap: overflow
+>>> defaultsMid 0 4294967295
+trap: overflow
+>>> namedFirst 0
+11
+>>> namedFirst 5
+561
+>>> namedFirst 99
+10901
+>>> namedFirst 42949672
+trap: overflow
+>>> orderXYZ 0
+10020033
+>>> orderXYZ 1
+11021034
+>>> orderXYZ 9
+19029042
+>>> orderZYX 0
+30020013
+>>> orderZYX 1
+31021014
+>>> orderZYX 9
+39029022
+>>> orderYXZ 0
+10030023
+>>> orderYXZ 1
+11031024
+>>> orderYXZ 9
+19039032
+>>> orderDefault 0
+2222
+>>> orderDefault 2
+2444
+>>> orderDefault 4294967295
+trap: overflow
+>>> defaultTraps 0
+1
+>>> defaultTraps 4294967294
+4294967295
+>>> defaultTraps 4294967295
+trap: overflow
+>>> defaultGiven 0
+0
+>>> defaultGiven 4294967295
+0
+>>> borrowDefaults 9 2
+15015
+>>> borrowDefaults 0 0
+6006
+>>> borrowDefaults 5 3
+11012
+>>> borrowDefaults 7 4
+13000
+>>> borrowDefaults 4294967295 1
+trap: overflow
+>>> borrowDefaults 4294967295 0
+trap: overflow
+>>> recordDefaults 0
+0
+>>> recordDefaults 123
+3000123
+>>> recordDefaults 18446744073709551615
+trap: overflow
+>>> recordNamed 5 6
+5006005
+>>> recordNamed 0 0
+0
+>>> recordNamed 18446744073709551615 1
+trap: overflow
+>>> recordShow 4
+Account(4, 0, 1)
+>>> recordShow 18446744073709551615
+Account(18446744073709551615, 0, 1)

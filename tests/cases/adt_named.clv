@@ -1,0 +1,66 @@
+// Named and default arguments (SPEC-v3 §1.2): positional first, then named in any order;
+// arguments are evaluated in the order they are written, then the defaults of the missing
+// parameters in parameter order; a default sees constants and the earlier parameters.
+
+const BASE: U32 = 7u32
+
+fun mix(a: U32, b: U32 = a + 1u32, c: U32 = BASE): U32 = a * 100u32 + b * 10u32 + c
+
+// `n` counts the calls; each call's value records when it ran
+fun tick(n: &mut U32, k: U32): U32 {
+  n = n + 1u32
+  return n * 10u32 + k
+}
+
+fun three(x: U32, y: U32, z: U32): U32 = x * 1000000u32 + y * 1000u32 + z
+
+export fun defaultsAll(a: U32): U32 = mix(a)
+export fun defaultsLast(a: U32): U32 = mix(a, c = 2u32)
+export fun defaultsMid(a: U32, b: U32): U32 = mix(a, b)
+export fun namedFirst(a: U32): U32 = mix(c = 1u32, a = a)
+
+// evaluation order follows the source, whatever the parameter order
+export fun orderXYZ(k: U32): U32 {
+  var n = 0u32
+  val r = three(x = tick(n, k), y = tick(n, k), z = tick(n, k))
+  return r + n
+}
+export fun orderZYX(k: U32): U32 {
+  var n = 0u32
+  val r = three(z = tick(n, k), y = tick(n, k), x = tick(n, k))
+  return r + n
+}
+export fun orderYXZ(k: U32): U32 {
+  var n = 0u32
+  val r = three(tick(n, k), z = tick(n, k), y = tick(n, k))
+  return r + n
+}
+// written arguments first, then the default `b = a + 1`
+export fun orderDefault(k: U32): U32 {
+  var n = 0u32
+  val r = mix(c = tick(n, k), a = tick(n, k))
+  return r + n
+}
+
+// a default that overflows traps in the caller's call, only when it is used
+fun inc(a: U32, b: U32 = a + 1u32): U32 = b
+export fun defaultTraps(a: U32): U32 = inc(a)
+export fun defaultGiven(a: U32): U32 = inc(a, 0u32)
+
+// borrowed parameters with defaults after them
+fun sumFrom(xs: &Array<U32, 4>, from: U32 = 0u32, scale: U32 = from + 1u32): U32 {
+  var s = 0u32
+  for (i in from until 4u32) { s = s + xs[i] }
+  return s * scale
+}
+export fun borrowDefaults(a: U32, from: U32): U32 {
+  val xs = [a, 1u32, 2u32, 3u32]
+  return sumFrom(xs) * 1000u32 + sumFrom(xs, from)
+}
+
+// record fields with defaults
+data Account(val free: U64, val reserved: U64 = 0u64, val nonce: U64 = free % 10u64)
+fun total(acc: Account): U64 = acc.free + acc.reserved * 1000u64 + acc.nonce * 1000000u64
+export fun recordDefaults(f: U64): U64 = total(Account(f))
+export fun recordNamed(f: U64, r: U64): U64 = total(Account(reserved = r, free = f))
+export fun recordShow(f: U64): Account = Account(nonce = 1u64, free = f)

@@ -1,0 +1,2 @@
+fun f(a: U32, b: U32): U32 = a + b
+fun g(): U32 = f(a = 1u32, a = 2u32)

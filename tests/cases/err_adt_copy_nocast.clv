@@ -1,0 +1,2 @@
+enum E { A(val x: U32), B }
+fun f(e: E): E = e.copy(x = 1u32)

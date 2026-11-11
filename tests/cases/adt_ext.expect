@@ -1,0 +1,92 @@
+>>> pow2 0
+false
+>>> pow2 1
+true
+>>> pow2 64
+true
+>>> pow2 65
+false
+>>> pow2 9223372036854775808
+true
+>>> pow2 18446744073709551615
+false
+>>> clamp 0
+0
+>>> clamp 5
+5005
+>>> clamp 50
+50007
+>>> clamp 100
+100007
+>>> clamp 101
+100007
+>>> clamp 18446744073709551615
+100007
+>>> sign -5
+-1
+>>> sign 0
+0
+>>> sign 3
+1
+>>> sign -2147483648
+-1
+>>> sign 2147483647
+1
+>>> bits false false
+0
+>>> bits false true
+1
+>>> bits true false
+2
+>>> bits true true
+3
+>>> arr 4 1
+1000014
+>>> arr 0 0
+600006
+>>> arr 4294967289 0
+trap: overflow
+>>> arr 4294967289 1
+trap: overflow
+>>> arr 5 4294967295
+trap: overflow
+>>> point 3 4
+7003013
+>>> point 0 0
+2
+>>> point 18446744073709551615 0
+trap: overflow
+>>> point 1099511627776 7
+1100612238922403792
+>>> pointShow 1 1
+Point(3, 6)
+>>> pointShow 18446744073709551613 0
+Point(18446744073709551615, 5)
+>>> pointShow 18446744073709551614 0
+trap: overflow
+>>> counter 3 4
+Counter(7, 2)
+>>> counter 0 0
+Counter(0, 2)
+>>> counter 4294967295 1
+trap: overflow
+>>> op 0 0
+0
+>>> op 0 5
+trap: overflow
+>>> op 2 5
+7
+>>> op 3 5
+15
+>>> op 2 4294967295
+trap: overflow
+>>> op 3 1431655766
+trap: overflow
+>>> opUnit 0
+false
+>>> opUnit 1
+true
+>>> opUnit 2
+false
+>>> opUnit 3
+false

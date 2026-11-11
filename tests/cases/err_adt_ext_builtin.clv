@@ -1,0 +1,1 @@
+fun U64.toU32(this): U32 = 0u32

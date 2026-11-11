@@ -1,0 +1,2 @@
+fun U64.twice(this): U64 = this * 2u64
+fun U64.twice(this): U64 = this + this
