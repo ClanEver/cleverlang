@@ -118,8 +118,9 @@ inductive Gain where
   an addition or a branch each, little against a large body. -/
   | weak
   /-- As an index into a `const` table (the element becomes a constant), into an array the
-  function owns (scalar replacement), or as a plain argument of a call (an `inline fun`
-  may index or branch on it). -/
+  function owns (scalar replacement), as a plain argument of a call (an `inline fun`
+  may index or branch on it), as the length of a view or a bound of a nested loop (the
+  loops over it get a known trip count). -/
   | strong
   deriving Repr, BEq, Inhabited
 
@@ -167,6 +168,8 @@ partial def constGiven (vs : List String) : Expr → Bool
   | .lit .. | .boolLit .. | .const .. => true
   | .unary _ _ a | .cast _ _ a => constGiven vs a
   | .binary _ _ _ a b => constGiven vs a && constGiven vs b
+  | .ite _ c t e => constGiven vs c && constGiven vs t && constGiven vs e
+  | .block _ [] r => constGiven vs r
   | _ => false
 
 /-- Does `e` become a constant in the copies, and is it one only because of `vs`? -/
@@ -220,7 +223,9 @@ partial def placeGain (vs : List String) (p : Place) : Gain := match p with
     here.max ((placeGain vs b).max (exprGain vs i))
   | .field _ b .. => placeGain vs b
   | .sub _ _ b o n _ | .records _ _ b o n _ =>
-    let here := if mentions vs o || mentions vs n then Gain.weak else .none
+    -- a constant length fixes the trip count of the loops over the view
+    let here := if derived vs n then Gain.strong
+      else if mentions vs o || mentions vs n then .weak else .none
     here.max ((placeGain vs b).max ((exprGain vs o).max (exprGain vs n)))
 
 partial def stmtsGain (vs : List String) (ss : List Stmt) : Gain :=
@@ -228,7 +233,9 @@ partial def stmtsGain (vs : List String) (ss : List Stmt) : Gain :=
     | .let _ _ _ _ e | .ret _ e | .expr _ e | .letTuple _ _ e => exprGain vs e
     | .assign _ p e => (placeGain vs p).max (exprGain vs e)
     | .forRange _ _ _ lo hi body =>
-      (if mentions vs lo || mentions vs hi then Gain.weak else .none).max (stmtsGain vs body)
+      -- constant bounds give the nested loop a known trip count
+      (if (derived vs lo || derived vs hi) && constGiven vs lo && constGiven vs hi then Gain.strong
+       else if mentions vs lo || mentions vs hi then .weak else .none).max (stmtsGain vs body)
     | .forChunks _ _ _ srcs body =>
       srcs.foldl (fun g c => g.max (placeGain vs c.src)) (stmtsGain vs body)
     | .while _ c m body =>
