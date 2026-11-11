@@ -5032,11 +5032,48 @@ partial def elabMapMethod? (p : Pos) (recv : Syntax.Expr) (m : String) (args : L
   popScope
   pure (some r)
 
+/-- `for (c in s.codepoints())` (SPEC-v3 §2.2): the Unicode scalar values of the string `s`
+as `U32`s, in order, decoded from its UTF-8 (which is valid, so every sequence is complete).
+The loop advances one sequence per iteration; the body sees only `c`. -/
+partial def elabCodepointsFor (p : Pos) (vs : List String) (s : Syntax.Expr)
+    (body : List Syntax.Stmt) : ElabM (List Stmt) := do
+  let [c] := vs | throwAt p "`codepoints()` gives one value per iteration: `for (c in s.codepoints())`"
+  let I (n : String) : Syntax.Expr := .ident p n
+  let N (k : Nat) : Syntax.Expr := .intLit p k (some .u64)
+  let B (k : Nat) : Syntax.Expr := .intLit p k (some .u8)
+  let V := I "cp$v"
+  let cont (k : Nat) : Syntax.Expr :=
+    .methodCall p (.binary p .band (.index p V (.binary p .add (I "cp$i") (N k))) (B 0x3f)) "toU32" []
+  let shl (e : Syntax.Expr) (k : Nat) : Syntax.Expr := .binary p .shl e (.intLit p k (some .u32))
+  let orr (a b : Syntax.Expr) : Syntax.Expr := .binary p .bor a b
+  let b0 : Syntax.Expr := I "cp$b"
+  let lead (mask : Nat) : Syntax.Expr := .methodCall p (.binary p .band b0 (B mask)) "toU32" []
+  let ite (c : Syntax.Expr) (a b : Syntax.Expr) : Syntax.Expr := .ifE p c a (some b)
+  -- width and value of the sequence at `cp$i`
+  let w : Syntax.Expr := ite (.binary p .lt b0 (B 0x80)) (N 1)
+    (ite (.binary p .lt b0 (B 0xe0)) (N 2) (ite (.binary p .lt b0 (B 0xf0)) (N 3) (N 4)))
+  let value : Syntax.Expr := ite (.binary p .eq (I "cp$w") (N 1)) (.methodCall p b0 "toU32" [])
+    (ite (.binary p .eq (I "cp$w") (N 2)) (orr (shl (lead 0x1f) 6) (cont 1))
+      (ite (.binary p .eq (I "cp$w") (N 3)) (orr (orr (shl (lead 0x0f) 12) (shl (cont 1) 6)) (cont 2))
+        (orr (orr (orr (shl (lead 0x07) 18) (shl (cont 1) 12)) (shl (cont 2) 6)) (cont 3))))
+  let loop : Syntax.Stmt := .whileLoop p (.binary p .lt (I "cp$i") (.field p V "len"))
+    (some (.binary p .sub (.field p V "len") (I "cp$i"))) ([
+      .valDecl p "cp$b" none (.index p V (I "cp$i")),
+      .valDecl p "cp$w" none w,
+      .valDecl p c none value,
+      .assign p (.var p "cp$i") none (.binary p .add (I "cp$i") (I "cp$w"))] ++ body)
+  pushScope
+  let pre ← strOperand p s "cp$v"
+  let ss ← elabStmtList [.varDecl p "cp$i" (some (.named p "U64")) (N 0), loop]
+  popScope
+  pure [.expr p (.block .unit (pre ++ ss) (.unit .unit))]
+
 /-- `for ((k, v) in m)`, `for (k in s)` and `for ((k, v) in m.range(lo, hi))` (keys
 `lo <= k < hi`), in ascending key order (SPEC-v3 §2.2): an index loop over the entries.
 The body may not change the map. -/
 partial def elabMapFor (p : Pos) (vs : List String) (src : Syntax.Expr) (body : List Syntax.Stmt) :
     ElabM (List Stmt) := do
+  if let .methodCall _ s "codepoints" [] := src then return ← elabCodepointsFor p vs s body
   let (x, range) ← match src with
     | .ident _ x => pure (x, none)
     | .methodCall _ (.ident _ x) "range" [lo, hi] => pure (x, some (lo.value, hi.value))

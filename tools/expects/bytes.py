@@ -832,6 +832,13 @@ def register(m):
             raise Trap("precondition failed")
         return len(b)
 
+    def codepoints(a):
+        h, n = 0, 0
+        for c in json.loads(a):
+            h = (h * 1000003 + ord(c)) & ((1 << 64) - 1)
+            n += 1
+        return (h * 1000 + n) & ((1 << 64) - 1)
+
     LIT = "héllo \"q\"\t$5 \\ ✓"
     BAD_UTF8 = [
         [0x80], [0xbf], [0xc0, 0x80], [0xc1, 0xbf], [0xc2], [0xc2, 0x41], [0xdf, 0xc0],
@@ -873,6 +880,10 @@ def register(m):
         ("strict", strict, [[[0xff]], [[0x41]], [[0xed, 0xa0, 0x80]], [[0xe2, 0x82, 0xac]]]),
         ("roundTrip", lambda s: BytesV(list(u(s))), [[js("héllo")], [js("")]]),
         ("shared", lambda s: StrV(u(s) + b"/" + u(s)), [[js("a")], [js("")]]),
+        ("codepoints", codepoints, [[js("")], [js("abc")], [js("héllo")], [js("€✓")],
+                                    [js("😀a\U0010ffff")], [js("\u0080\u07ff\u0800\uffff")]]),
+        ("firstWide", lambda s: next((ord(c) for c in json.loads(s) if ord(c) >= 0x80), 0),
+         [[js("abc")], [js("abé€")], [js("😀")], [js("")]]),
     ]
 
     # ------------------------------------------------------------------ heap_map

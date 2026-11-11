@@ -1084,7 +1084,8 @@ for the host interface (a `String` argument or result is a JSON string for `clev
 and the Lean model's `run`, and its UTF-8 bytes on the C and wasm ABI). So the Lean model
 of a `String` is its `Array UInt8`, without the `isUtf8` field of §2.9 (not yet).
 `tests/cases/heap_string.clv` (RFC 3629 vectors: overlong, surrogates, truncated, above
-U+10FFFF). Not built: `codepoints()`, `Show` formatting, `String` in records.
+U+10FFFF); `for (c in s.codepoints())` gives the `U32` scalar values. Not built: `Show`
+formatting, `String` in records and other heap places.
 `Map` and `Set` (B3 part, 2026-11-11, `v3c-bytes`): `Map<K, V>()`, `m.len`, `get` (`V?`),
 `contains`, `set`, `remove` (`V?`), `first()` / `last()` (`K?`), `clear()`, `share()`,
 `for ((k, v) in m)` and `for ((k, v) in m.range(lo, hi))` in ascending key order;

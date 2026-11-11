@@ -53,3 +53,24 @@ export fun shared(s: String): String {
   val t = s.share()
   "$s/$t"
 }
+
+export fun codepoints(s: String): U64 {
+  var h = 0u64
+  var n = 0u64
+  for (c in s.codepoints()) {
+    h = h *% 1000003u64 +% c.toU64()
+    n = n + 1u64
+  }
+  h *% 1000u64 +% n
+}
+
+export fun firstWide(s: String): U32 {
+  var r = 0u32
+  for (c in s.codepoints()) {
+    if (c >= 0x80u32) {
+      r = c
+      break
+    }
+  }
+  r
+}

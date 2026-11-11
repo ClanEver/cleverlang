@@ -192,3 +192,23 @@ x""
 "a/a"
 >>> shared ""
 "/"
+>>> codepoints ""
+0
+>>> codepoints "abc"
+97000680001266003
+>>> codepoints "h\u00e9llo"
+9582601328110585493
+>>> codepoints "\u20ac\u2713"
+8364035095002
+>>> codepoints "\ud83d\ude00a\udbff\udfff"
+17832306729013700307
+>>> codepoints "\u0080\u07ff\u0800\uffff"
+1241890315514894580
+>>> firstWide "abc"
+0
+>>> firstWide "ab\u00e9\u20ac"
+233
+>>> firstWide "\ud83d\ude00"
+128512
+>>> firstWide ""
+0
