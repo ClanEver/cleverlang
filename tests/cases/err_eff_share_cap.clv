@@ -1,0 +1,4 @@
+// SPEC-v3 §4.4: there is no `share()` of a capability, not even of `Out`
+fun main(io: Io) {
+  val o = io.out.share()
+}

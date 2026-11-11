@@ -1,0 +1,9 @@
+// SPEC-v3 §4.4: a capability is never an element of a `Buf`
+data Log(val n: U64)
+fun Log.add(&mut this) { this = Log(this.n + 1) }
+
+cap class Out2 models Log {
+  extern fun add(&mut this)
+}
+
+export fun f(o: &Buf<Out2>): U64 = 0

@@ -1340,7 +1340,7 @@ partial def capInTy? : Ty → ElabM (Option String)
   | .record n => do
     if (← capModelOf? n).isSome then return some n
     return (← holdsCap? n).map fun _ => n
-  | .array e _ | .slice e => capInTy? e
+  | .array e _ | .slice e | .buf e => capInTy? e
   | .tuple ts | .adt _ ts => ts.findSomeM? capInTy?
   | _ => pure none
 
@@ -1730,6 +1730,9 @@ partial def resolveTyL : Syntax.TypeExpr → ElabM (Ty × Labels)
     let (t, l) ← resolveTyL a
     if l != .pub then
       throwAt p "not implemented yet: `Secret` elements in `Buf<T>` (a Buf's elements are public)"
+    -- SPEC-v3 §4.4: one host resource is one model value, never an element
+    if let some c ← capInTy? t then
+      throwAt p s!"capability `{c}` cannot be an element of a `Buf` (SPEC-v3 §4.4)"
     unless t.isBool || t.isInt do
       throwAt p s!"not implemented yet: `Buf<{t}>` (elements of type Bool, U8..U128 or I8..I128)"
     pure (.buf t, .pub)
