@@ -36,7 +36,8 @@ module ShortWeierstrass(F: MontField, S: MontField, A: Array<U64, F.W>, B: Array
 
   inline fun add(p: Point, q: Point): Point =
     if (A_ZERO) { addA0(p, q) } else if (A_MINUS3) { addAm3(p, q) } else { addAny(p, q) }
-  inline fun dbl(p: Point): Point = add(p, p)
+  inline fun dbl(p: Point): Point =
+    if (A_ZERO) { dblA0(p) } else if (A_MINUS3) { dblAm3(p) } else { dblAny(p) }
   inline fun neg(p: Point): Point = Point(p.x, F.neg(p.y), p.z)
   inline fun isIdentity(p: Point): Bool = F.isZero(p.z)
   // c ? p : q, without a branch
@@ -159,6 +160,107 @@ module ShortWeierstrass(F: MontField, S: MontField, A: Array<U64, F.W>, B: Array
     Point(x3, y3, z3)
   }
 
+  // Doubling (RCB Algorithms 9, 6 and 3): complete like the addition (the identity and
+  // every other point double correctly), with fewer products.
+
+  // RCB Algorithm 9 (a = 0): 6 multiplications, 2 squarings, 1 by 3b.
+  fun dblA0(p: Point): Point {
+    var t0 = F.sq(p.y)
+    var z3 = F.add(t0, t0)
+    z3 = F.add(z3, z3)
+    z3 = F.add(z3, z3)
+    var t1 = F.mul(p.y, p.z)
+    var t2 = F.sq(p.z)
+    t2 = F.mul(B3, t2)
+    var x3 = F.mul(t2, z3)
+    var y3 = F.add(t0, t2)
+    z3 = F.mul(t1, z3)
+    t1 = F.add(t2, t2)
+    t2 = F.add(t1, t2)
+    t0 = F.sub(t0, t2)
+    y3 = F.mul(t0, y3)
+    y3 = F.add(x3, y3)
+    t1 = F.mul(p.x, p.y)
+    x3 = F.mul(t0, t1)
+    x3 = F.add(x3, x3)
+    Point(x3, y3, z3)
+  }
+
+  // RCB Algorithm 6 (a = -3): 8 multiplications, 3 squarings, 2 by b.
+  fun dblAm3(p: Point): Point {
+    var t0 = F.sq(p.x)
+    var t1 = F.sq(p.y)
+    var t2 = F.sq(p.z)
+    var t3 = F.mul(p.x, p.y)
+    t3 = F.add(t3, t3)
+    var z3 = F.mul(p.x, p.z)
+    z3 = F.add(z3, z3)
+    var y3 = F.mul(BM, t2)
+    y3 = F.sub(y3, z3)
+    var x3 = F.add(y3, y3)
+    y3 = F.add(x3, y3)
+    x3 = F.sub(t1, y3)
+    y3 = F.add(t1, y3)
+    y3 = F.mul(x3, y3)
+    x3 = F.mul(x3, t3)
+    t3 = F.add(t2, t2)
+    t2 = F.add(t2, t3)
+    z3 = F.mul(BM, z3)
+    z3 = F.sub(z3, t2)
+    z3 = F.sub(z3, t0)
+    t3 = F.add(z3, z3)
+    z3 = F.add(z3, t3)
+    t3 = F.add(t0, t0)
+    t0 = F.add(t3, t0)
+    t0 = F.sub(t0, t2)
+    t0 = F.mul(t0, z3)
+    y3 = F.add(y3, t0)
+    t0 = F.mul(p.y, p.z)
+    t0 = F.add(t0, t0)
+    z3 = F.mul(t0, z3)
+    x3 = F.sub(x3, z3)
+    z3 = F.mul(t0, t1)
+    z3 = F.add(z3, z3)
+    z3 = F.add(z3, z3)
+    Point(x3, y3, z3)
+  }
+
+  // RCB Algorithm 3 (any a): 8 multiplications, 3 squarings, 3 by a, 2 by 3b.
+  fun dblAny(p: Point): Point {
+    var t0 = F.sq(p.x)
+    var t1 = F.sq(p.y)
+    var t2 = F.sq(p.z)
+    var t3 = F.mul(p.x, p.y)
+    t3 = F.add(t3, t3)
+    var z3 = F.mul(p.x, p.z)
+    z3 = F.add(z3, z3)
+    var x3 = F.mul(AM, z3)
+    var y3 = F.mul(B3, t2)
+    y3 = F.add(x3, y3)
+    x3 = F.sub(t1, y3)
+    y3 = F.add(t1, y3)
+    y3 = F.mul(x3, y3)
+    x3 = F.mul(t3, x3)
+    z3 = F.mul(B3, z3)
+    t2 = F.mul(AM, t2)
+    t3 = F.sub(t0, t2)
+    t3 = F.mul(AM, t3)
+    t3 = F.add(t3, z3)
+    z3 = F.add(t0, t0)
+    t0 = F.add(z3, t0)
+    t0 = F.add(t0, t2)
+    t0 = F.mul(t0, t3)
+    y3 = F.add(y3, t0)
+    t2 = F.mul(p.y, p.z)
+    t2 = F.add(t2, t2)
+    t0 = F.mul(t2, t3)
+    x3 = F.sub(x3, t0)
+    z3 = F.mul(t2, t1)
+    z3 = F.add(z3, z3)
+    z3 = F.add(z3, z3)
+    Point(x3, y3, z3)
+  }
+
   // ---- affine coordinates --------------------------------------------------------------
 
   // y^2 = x^3 + a x + b
@@ -175,29 +277,51 @@ module ShortWeierstrass(F: MontField, S: MontField, A: Array<U64, F.W>, B: Array
 
   // ---- scalar multiplication -------------------------------------------------------------
 
-  // [0] p, [1] p, ..., [15] p
+  // [1] p, [2] p, ..., [16] p (t[j - 1] = [j] p): even multiples by doubling.
   fun table(p: Point): Array<Point, 16> {
-    var t: Array<Point, 16> = [IDENTITY; 16]
-    t[1] = p
-    for (i in 2u32 until 16) { t[i] = add(t[i - 1], p) }
+    var t: Array<Point, 16> = [p; 16]
+    for (j in 2u32 until 17) {
+      if (j % 2 == 0u32) { t[j - 1] = dbl(t[j / 2 - 1]) } else { t[j - 1] = add(t[j - 2], p) }
+    }
     t
   }
-  // t[d], reading every entry
-  inline fun lookup(t: &Array<Point, 16>, d: U64): Point {
-    var r = IDENTITY
-    for (i in 0u64 until 16) { r = choose(i == d, t[i], r) }
-    r
-  }
 
-  // [k] p for a plain integer k (S.W little-endian limbs, any value), constant time: 4-bit
-  // windows from the top, four doublings and one table addition per window.
+  // Signed windows (Booth recoding, w = 5): k = sum d_i 32^i with d_i in [-16, 16], where
+  // d_i = b(5i - 1) + b(5i) + 2 b(5i + 1) + 4 b(5i + 2) + 8 b(5i + 3) - 16 b(5i + 4) for the
+  // bits b of k (b(-1) = 0). NW windows cover every bit of an S.W-limb scalar with the top
+  // bit of the last window zero.
+  const NW: U32 = 64 * S.W / 5 + 1
+  // bit b of k (0 past the top); b is public
+  inline fun bitAt(k: &Array<U64, S.W>, b: U32): U64 =
+    if (b >= 64 * S.W) { 0u64 } else { (k[b / 64] >> (b % 64).toU64()) & 1 }
+  // the six bits b(5i - 1) .. b(5i + 4) of window i
+  inline fun window(k: &Array<U64, S.W>, i: U32): U64 {
+    var x = 0u64
+    for (j in 0u32 until 6) {
+      if (5 * i + j >= 1u32) { x = x | (bitAt(k, 5 * i + j - 1) << j.toU64()) }
+    }
+    x
+  }
+  // [d] p for the digit of the window bits x, from the table of p, constant time: every
+  // entry is read, the sign applied by a conditional negation.
+  inline fun lookup(t: &Array<Point, 16>, x: U64): Point {
+    val neg = (x >> 5) == 1u64
+    val h = (x + 1) >> 1
+    val mag = select(neg, 32u64 -% h, h)
+    var r = IDENTITY
+    for (i in 0u32 until 16) { r = choose((i + 1).toU64() == mag, t[i], r) }
+    Point(r.x, F.choose(neg, F.neg(r.y), r.y), r.z)
+  }
+  inline fun dbl5(p: Point): Point = dbl(dbl(dbl(dbl(dbl(p)))))
+
+  // [k] p for a plain integer k (S.W little-endian limbs, any value), constant time in k
+  // and p: signed 5-bit windows from the top, five doublings and one table addition per
+  // window.
   fun mul(p: Point, k: Array<U64, S.W>): Point {
     val t = table(p)
-    var r = IDENTITY
-    for (w in 0u32 until 16 * S.W) {
-      val i = 16 * S.W - 1 - w                     // window i: bits 4 i .. 4 i + 3
-      r = dbl(dbl(dbl(dbl(r))))
-      r = add(r, lookup(t, (k[i / 16] >> (4 * (i % 16)).toU64()) & 15))
+    var r = lookup(t, window(k, NW - 1))
+    for (w in 1u32 until NW) {
+      r = add(dbl5(r), lookup(t, window(k, NW - 1 - w)))
     }
     r
   }
@@ -206,12 +330,10 @@ module ShortWeierstrass(F: MontField, S: MontField, A: Array<U64, F.W>, B: Array
   fun mul2(p: Point, k1: Array<U64, S.W>, q: Point, k2: Array<U64, S.W>): Point {
     val tp = table(p)
     val tq = table(q)
-    var r = IDENTITY
-    for (w in 0u32 until 16 * S.W) {
-      val i = 16 * S.W - 1 - w
-      r = dbl(dbl(dbl(dbl(r))))
-      r = add(r, lookup(tp, (k1[i / 16] >> (4 * (i % 16)).toU64()) & 15))
-      r = add(r, lookup(tq, (k2[i / 16] >> (4 * (i % 16)).toU64()) & 15))
+    var r = add(lookup(tp, window(k1, NW - 1)), lookup(tq, window(k2, NW - 1)))
+    for (w in 1u32 until NW) {
+      val i = NW - 1 - w
+      r = add(add(dbl5(r), lookup(tp, window(k1, i))), lookup(tq, window(k2, i)))
     }
     r
   }
