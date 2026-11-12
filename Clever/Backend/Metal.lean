@@ -513,8 +513,8 @@ partial def inst (fc : FCtx) (frames : List Frame) (ind : String) : Inst → M U
     let (d, _) ← addrExpr fc dst
     emit s!"{ind}for (ulong clv_i = 0ul; clv_i < (ulong){opnd fc n}; clv_i++) {d}[clv_i] = (uchar){opnd fc byte};"
   | .prim [d] (.float fp) args => do
-    -- SPEC-v3 §5.7: F32 in a deterministic kernel (fast math is off on both routes); F64,
-    -- `/` and `sqrt` are rejected as the spec says, and `+ - * fma` by the measurement below
+    -- SPEC-v3 §5.7: F32 in a kernel (fast math is off on both routes), bit-identical to the
+    -- CPU targets; F64 is rejected (no `double` on Apple GPUs)
     let err (msg : String) : M Unit :=
       liftM (m := Except String) (profileErr fc.k s!"{msg} (in `{fc.fname}`)")
     let w64 : Bool := match fp with
@@ -531,23 +531,17 @@ partial def inst (fc : FCtx) (frames : List Frame) (ind : String) : Inst → M U
     let t ← opTy fc (.local d)
     -- measured on the host (SPEC-v3 §15, G4): the Apple M5 Max GPU flushes F32 subnormal
     -- operands and results of `+ - * fma` and comparisons to zero even in safe math mode,
-    -- so deterministic kernels keep only the operations that are exact without the FPU:
-    -- comparisons as integer comparisons of the bits, sign operations, bits, and
-    -- conversions (an integer never converts to a subnormal; a subnormal truncates to 0)
-    let flush (op : String) : M String := do
-      err s!"F32 `{op}` in a deterministic kernel: the Metal GPU flushes subnormals to zero (measured, SPEC-v3 §15 G4), so it would differ from the CPU targets; `@fast` kernels, which may use it, are not built"
-      pure ""
+    -- so arithmetic goes through `floatHelpers` (the hardware operation, checked, else an
+    -- exact integer routine), comparisons are integer comparisons of the bits, and sign
+    -- operations, bits and conversions need no FPU (an integer never converts to a
+    -- subnormal; a subnormal truncates to 0)
     let rhs : String ← match fp with
-      | .add _ => flush "+"
-      | .sub _ => flush "-"
-      | .mul _ => flush "*"
-      | .fma _ => flush "fma"
-      | .div _ => do
-        err "`/` on F32 is not correctly rounded on Metal, so a deterministic kernel cannot use it (SPEC-v3 §5.7; `@fast` is not built)"
-        pure ""
-      | .sqrt _ => do
-        err "`sqrt` on F32 is not correctly rounded on Metal, so a deterministic kernel cannot use it (SPEC-v3 §5.7; `@fast` is not built)"
-        pure ""
+      | .add _ => pure s!"clv_f32_add((uint){a[0]!}, (uint){a[1]!})"
+      | .sub _ => pure s!"clv_f32_add((uint){a[0]!}, (uint){a[1]!} ^ 0x80000000u)"
+      | .mul _ => pure s!"clv_f32_mul((uint){a[0]!}, (uint){a[1]!})"
+      | .fma _ => pure s!"clv_f32_fma((uint){a[0]!}, (uint){a[1]!}, (uint){a[2]!})"
+      | .div _ => pure s!"clv_f32_div((uint){a[0]!}, (uint){a[1]!})"
+      | .sqrt _ => pure s!"clv_f32_sqrt((uint){a[0]!})"
       | .neg _ => pure s!"(uint){a[0]!} ^ 0x80000000u"
       | .abs _ => pure s!"(uint){a[0]!} & 0x7fffffffu"
       | .cmp op _ =>
@@ -748,6 +742,193 @@ def byteHelpers : List String := Id.run do
       s!"static inline void clv_st64({sp} uchar* p, ulong v) \{ clv_st32(p, (uint)v); clv_st32(p + 4, (uint)(v >> 32)); }"]
   return out
 
+/-- Exact `F32` in kernels (SPEC-v3 §5.7). The routines `clv_sf_*` compute `+ * fma / sqrt`
+in integers (round to nearest even, subnormals kept, canonical NaN). `clv_f32_*` run the
+hardware operation (which flushes subnormals to zero) and call them only when the result,
+and for `fma` the operands, show that flushing may have changed it, or, for `/` and `sqrt`,
+when a remainder test computed with `fma` does not prove the hardware result correctly
+rounded. The routines are not inlined: inlined, the kernels ran 30% slower (n-body,
+bench/gpu). Tested against the host FPU on random and edge operands with a simulated
+flushing GPU whose `/` and `sqrt` are off by up to two ulps (every F32 for `sqrt`), and on
+the device (`gpu_flt_arith`; every F32 for `sqrt`). -/
+def floatHelpers : String := r#"// Exact binary32 in integers (SPEC-v3 §5.7): round to nearest even, subnormals kept, every
+// NaN result the canonical quiet NaN.
+static inline uint clv_sf_round(uint s, int e, ulong m) {
+  // the value m * 2^e (m < 2^62; a sticky bit, if any, at least two bits below the
+  // rounding point), rounded to binary32
+  if (m == 0ul) return s << 31;
+  int n = 63 - (int)clz(m);
+  int sh = n - 23;
+  if (-149 - e > sh) sh = -149 - e;
+  ulong q;
+  if (sh <= 0) {
+    q = m << (uint)(-sh);
+  } else {
+    if (sh > 62) return s << 31;
+    q = m >> (uint)sh;
+    ulong rem = m & ((1ul << (uint)sh) - 1ul), hf = 1ul << (uint)(sh - 1);
+    if (rem > hf || (rem == hf && (q & 1ul) != 0ul)) q += 1ul;
+  }
+  if (q >= 0x1000000ul) { q >>= 1; sh += 1; }
+  if (q < 0x800000ul) return (s << 31) | (uint)q;
+  int be = sh + e + 23 + 127;
+  if (be >= 255) return (s << 31) | 0x7f800000u;
+  return (s << 31) | ((uint)be << 23) | ((uint)q & 0x7fffffu);
+}
+// the significand and exponent of a finite binary32: x = m * 2^e
+static inline ulong clv_sf_unpack(uint x, thread int* e) {
+  uint f = (x >> 23) & 0xffu, m = x & 0x7fffffu;
+  if (f == 0u) { *e = -149; return (ulong)m; }
+  *e = (int)f - 150;
+  return (ulong)(m | 0x800000u);
+}
+static inline bool clv_sf_isnan(uint x) { return (x & 0x7fffffffu) > 0x7f800000u; }
+static inline bool clv_sf_isinf(uint x) { return (x & 0x7fffffffu) == 0x7f800000u; }
+// sa·ma·2^ea + sb·mb·2^eb (both nonzero, ma, mb < 2^61), rounded once
+static inline uint clv_sf_addm(uint sa, int ea, ulong ma, uint sb, int eb, ulong mb) {
+  int na = 63 - (int)clz(ma), nb = 63 - (int)clz(mb);
+  ma <<= (uint)(60 - na); ea -= 60 - na;
+  mb <<= (uint)(60 - nb); eb -= 60 - nb;
+  if (ea < eb) { uint ts = sa; sa = sb; sb = ts; int te = ea; ea = eb; eb = te; ulong tm = ma; ma = mb; mb = tm; }
+  int d = ea - eb;
+  if (d > 0) {
+    if (d > 62) mb = 1ul;
+    else { ulong lost = mb & ((1ul << (uint)d) - 1ul); mb = (mb >> (uint)d) | (lost != 0ul ? 1ul : 0ul); }
+  }
+  if (sa == sb) return clv_sf_round(sa, ea + 1, (ma + mb) >> 1 | ((ma + mb) & 1ul));
+  if (ma == mb) return 0u;
+  if (ma > mb) return clv_sf_round(sa, ea, ma - mb);
+  return clv_sf_round(sb, ea, mb - ma);
+}
+__attribute__((noinline)) static uint clv_sf_add(uint x, uint y) {
+  if (clv_sf_isnan(x) || clv_sf_isnan(y)) return 0x7fc00000u;
+  if (clv_sf_isinf(x)) return (clv_sf_isinf(y) && x != y) ? 0x7fc00000u : x;
+  if (clv_sf_isinf(y)) return y;
+  int ex, ey;
+  ulong mx = clv_sf_unpack(x, &ex), my = clv_sf_unpack(y, &ey);
+  if (mx == 0ul && my == 0ul) return x & y & 0x80000000u;
+  if (mx == 0ul) return y;
+  if (my == 0ul) return x;
+  return clv_sf_addm(x >> 31, ex, mx, y >> 31, ey, my);
+}
+__attribute__((noinline)) static uint clv_sf_mul(uint x, uint y) {
+  uint s = (x ^ y) >> 31;
+  if (clv_sf_isnan(x) || clv_sf_isnan(y)) return 0x7fc00000u;
+  if (clv_sf_isinf(x) || clv_sf_isinf(y)) {
+    if ((x & 0x7fffffffu) == 0u || (y & 0x7fffffffu) == 0u) return 0x7fc00000u;
+    return (s << 31) | 0x7f800000u;
+  }
+  int ex, ey;
+  ulong mx = clv_sf_unpack(x, &ex), my = clv_sf_unpack(y, &ey);
+  return clv_sf_round(s, ex + ey, mx * my);
+}
+__attribute__((noinline)) static uint clv_sf_fma(uint x, uint y, uint z) {
+  uint s = (x ^ y) >> 31;
+  if (clv_sf_isnan(x) || clv_sf_isnan(y) || clv_sf_isnan(z)) return 0x7fc00000u;
+  if (clv_sf_isinf(x) || clv_sf_isinf(y)) {
+    if ((x & 0x7fffffffu) == 0u || (y & 0x7fffffffu) == 0u) return 0x7fc00000u;
+    if (clv_sf_isinf(z) && (z >> 31) != s) return 0x7fc00000u;
+    return (s << 31) | 0x7f800000u;
+  }
+  if (clv_sf_isinf(z)) return z;
+  int ex, ey, ez;
+  ulong mx = clv_sf_unpack(x, &ex), my = clv_sf_unpack(y, &ey), mz = clv_sf_unpack(z, &ez);
+  ulong p = mx * my;
+  if (p == 0ul) {
+    if (mz == 0ul) return (s == (z >> 31)) ? (s << 31) : 0u;
+    return z;
+  }
+  if (mz == 0ul) return clv_sf_round(s, ex + ey, p);
+  return clv_sf_addm(s, ex + ey, p, z >> 31, ez, mz);
+}
+__attribute__((noinline)) static uint clv_sf_div(uint x, uint y) {
+  uint s = (x ^ y) >> 31;
+  if (clv_sf_isnan(x) || clv_sf_isnan(y)) return 0x7fc00000u;
+  if (clv_sf_isinf(x)) return clv_sf_isinf(y) ? 0x7fc00000u : ((s << 31) | 0x7f800000u);
+  if (clv_sf_isinf(y)) return s << 31;
+  int ex, ey;
+  ulong mx = clv_sf_unpack(x, &ex), my = clv_sf_unpack(y, &ey);
+  if (my == 0ul) return mx == 0ul ? 0x7fc00000u : ((s << 31) | 0x7f800000u);
+  if (mx == 0ul) return s << 31;
+  int nx = 63 - (int)clz(mx), ny = 63 - (int)clz(my);
+  mx <<= (uint)(62 - nx); ex -= 62 - nx;
+  my <<= (uint)(23 - ny); ey -= 23 - ny;
+  ulong q = mx / my, r = mx - q * my;
+  return clv_sf_round(s, ex - ey, q | (r != 0ul ? 1ul : 0ul));
+}
+__attribute__((noinline)) static uint clv_sf_sqrt(uint x) {
+  if (clv_sf_isnan(x)) return 0x7fc00000u;
+  if ((x & 0x7fffffffu) == 0u) return x;
+  if ((x >> 31) != 0u) return 0x7fc00000u;
+  if (x == 0x7f800000u) return x;
+  int e;
+  ulong m = clv_sf_unpack(x, &e);
+  int n = 63 - (int)clz(m);
+  int k = 61 - n;
+  if (((e - k) & 1) != 0) k -= 1;
+  m <<= (uint)k; e -= k;
+  ulong r = 0ul, bit = 1ul << 62;
+  while (bit > m) bit >>= 2;
+  while (bit != 0ul) {
+    if (m >= r + bit) { m -= r + bit; r = (r >> 1) + bit; } else r >>= 1;
+    bit >>= 2;
+  }
+  return clv_sf_round(0u, e / 2, r | (m != 0ul ? 1ul : 0ul));
+}
+// F32 `+ - * fma / sqrt` in a kernel (SPEC-v3 §5.7): the hardware operation, kept when its
+// operands and result show that flushing subnormals to zero cannot have changed it (and,
+// for `/` and `sqrt`, when a remainder test proves it correctly rounded); otherwise the
+// exact routine above. A subnormal operand of `+` is below half an ulp of a result of at
+// least 2^-101, so `+` tests the result only (not so the addend of `fma`, whose product is
+// not rounded).
+static inline uint clv_f32_add(uint x, uint y) {
+  uint r = as_type<uint>(as_type<float>(x) + as_type<float>(y));
+  if ((r & 0x7fffffffu) < 0x0d000000u) return clv_sf_add(x, y);
+  return r;
+}
+// a flushed operand makes the product ±0 (or NaN with ±∞): the result tests suffice
+static inline uint clv_f32_mul(uint x, uint y) {
+  uint r = as_type<uint>(as_type<float>(x) * as_type<float>(y));
+  if ((r & 0x7fffffffu) - 0x01000000u > 0x7e800000u) return clv_sf_mul(x, y);
+  return r;
+}
+static inline uint clv_f32_fma(uint x, uint y, uint z) {
+  uint r = as_type<uint>(fma(as_type<float>(x), as_type<float>(y), as_type<float>(z)));
+  uint ex = (x >> 23) & 0xffu, ey = (y >> 23) & 0xffu;
+  if (ex == 0u || ey == 0u || ex + ey < 129u || (z & 0x7fffffffu) - 1u < 0x7fffffu || (r & 0x7fffffffu) < 0x0d000000u ||
+      (r & 0x7fffffffu) > 0x7f800000u) return clv_sf_fma(x, y, z);
+  return r;
+}
+// q (normal, not a power of two) is the correctly rounded x / y iff |x - q·y| < |y|·ulp(q)/2
+// (a quotient is never a midpoint); the remainder rounded by `fma` is below that bound,
+// itself a float, only if the exact remainder is
+static inline uint clv_f32_div(uint x, uint y) {
+  float fx = as_type<float>(x), fy = as_type<float>(y);
+  uint q = as_type<uint>(precise::divide(fx, fy));
+  uint ex = (x >> 23) & 0xffu, ey = (y >> 23) & 0xffu, eq = (q >> 23) & 0xffu;
+  if (ex - 1u < 254u && ey - 1u < 254u && eq - 25u < 229u && (q & 0x7fffffu) != 0u &&
+      ey + eq >= 154u) {
+    float r = fma(-as_type<float>(q), fy, fx);
+    float b = fabs(fy) * as_type<float>((eq - 24u) << 23);
+    if (fabs(r) < b) return q;
+  }
+  return clv_sf_div(x, y);
+}
+// q (normal, not a power of two) is the correctly rounded sqrt(x) iff
+// -(q·u - u²/4) < x - q² < q·u + u²/4, u = ulp(q); tested with the floats (q - u)·u and q·u
+static inline uint clv_f32_sqrt(uint x) {
+  float fx = as_type<float>(x);
+  uint q = as_type<uint>(precise::sqrt(fx));
+  uint eq = (q >> 23) & 0xffu;
+  if (x - 0x00800000u < 0x7f000000u && eq - 76u < 178u && (q & 0x7fffffu) != 0u) {
+    float fq = as_type<float>(q), u = as_type<float>((eq - 23u) << 23);
+    float r = fma(-fq, fq, fx);
+    if (-(as_type<float>(q - 1u) * u) < r && r < fq * u) return q;
+  }
+  return clv_sf_sqrt(x);
+}
+"#
+
 /-- Print kernel `k` as MSL. `m` is `k.module` after `Optimize` and `Legalize.legalizeWasmC`
 (the entry keeps its name and parameter order). -/
 def emitMSL (k : Kernel) (m : Module) : Except String String := do
@@ -827,7 +1008,9 @@ def emitMSL (k : Kernel) (m : Module) : Except String String := do
     "#include <metal_stdlib>",
     "using namespace metal;", ""]
   let usesBytes := st.out.any fun l => (l.splitOn "clv_ld").length > 1 || (l.splitOn "clv_st").length > 1
+  let usesFloat := st.out.any fun l => (l.splitOn "clv_f32_").length > 1
   let lines := header ++ (if usesBytes then byteHelpers ++ [""] else []) ++
+    (if usesFloat then [floatHelpers] else []) ++
     (if structs.isEmpty then [] else structs ++ [""]) ++
     (if datas.isEmpty then [] else datas ++ [""]) ++
     st.protos.toList ++ [""] ++ st.out.toList ++ kernel

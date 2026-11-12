@@ -1,8 +1,8 @@
 // F32 in Metal kernels (SPEC-v3 §5.7). The GPU of the host flushes F32 subnormals to zero
 // in `+ - * fma` and in its comparisons, even in safe math mode (measured with this file's
-// first version, SPEC-v3 §15 G4), so deterministic kernels keep only what is exact without
-// the FPU: comparisons (computed on the bits), sign operations, `toBits`/`fromBits` and the
-// conversions to and from integers; `+ - * fma` are rejected (err_gpu_flt_add). Each runs
+// first version, SPEC-v3 §15 G4); the operations here need no FPU: comparisons (computed
+// on the bits), sign operations, `toBits`/`fromBits` and the conversions to and from
+// integers (arithmetic: gpu_flt_arith). Each runs
 // elementwise over an edge grid (signed zeros, ±∞, NaNs, extreme normals and subnormals)
 // and seeded values, bit-identical to C on the device (tests/metal/run.sh); a max
 // reduction over F32 runs on the GPU as the fixed tree of §5.4, and an F32 sum (a

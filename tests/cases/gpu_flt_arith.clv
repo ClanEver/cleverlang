@@ -1,0 +1,39 @@
+// Exact F32 arithmetic in Metal kernels (SPEC-v3 §5.7). The host's GPU flushes subnormals
+// to zero even in safe math mode, so each `+ - * fma` runs the hardware operation and,
+// when an operand or the result shows that flushing may have changed it, an exact integer
+// routine; `/` and `sqrt` keep the hardware result only when an integer test proves it
+// correctly rounded. Every kernel runs elementwise over the edge grid (signed zeros, ±∞,
+// NaNs, extreme normals, subnormals), seeded values, sums and products that land among the
+// subnormals, and cancelling fused products, bit-identical to C on the device
+// (tests/metal/run.sh). Expected values: tools/expects/floats.py.
+
+export fun addK(out: &mut Slice<F32>, x: &Slice<F32>, y: &Slice<F32>) {
+  par(gpu) for (i, o in out.elements()) { o = x[i] + y[i] }
+}
+
+export fun subK(out: &mut Slice<F32>, x: &Slice<F32>, y: &Slice<F32>) {
+  par(gpu) for (i, o in out.elements()) { o = x[i] - y[i] }
+}
+
+export fun mulK(out: &mut Slice<F32>, x: &Slice<F32>, y: &Slice<F32>) {
+  par(gpu) for (i, o in out.elements()) { o = x[i] * y[i] }
+}
+
+export fun divK(out: &mut Slice<F32>, x: &Slice<F32>, y: &Slice<F32>) {
+  par(gpu) for (i, o in out.elements()) { o = x[i] / y[i] }
+}
+
+kernel fun root(o: &mut F32, x: F32) { o = x.sqrt() }
+
+export fun sqrtK(out: &mut Slice<F32>, x: &Slice<F32>) {
+  par(gpu) for (i, o in out.elements()) { root(o, x[i]) }
+}
+
+export fun fmaK(out: &mut Slice<F32>, x: &Slice<F32>, y: &Slice<F32>, z: &Slice<F32>) {
+  par(gpu) for (i, o in out.elements()) { o = x[i].fma(y[i], z[i]) }
+}
+
+// unfused: the product is rounded, then the sum
+export fun axpy(out: &mut Slice<F32>, a: F32, x: &Slice<F32>) {
+  par(gpu) for (i, o in out.elements()) { o = a * x[i] + o }
+}

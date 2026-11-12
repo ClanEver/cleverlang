@@ -2088,9 +2088,9 @@ Owner `gpu` (floats matter first on GPUs). Types `F32`, `F64`; literals `1.5f32`
 - **Deterministic mode (default)**: IEEE 754 binary32/binary64, round to nearest even, no
   contraction (`-ffp-contract=off`, no fast math), `fma` only when written; `toBits` of a
   NaN returns the canonical quiet NaN (`0x7FC00000` / `0x7FF8000000000000`), so NaN
-  payloads are never observable. On Metal, deterministic mode allows only `+ - * fma`,
-  comparisons and conversions in kernels (operations Metal specifies as correctly
-  rounded); `/` and `sqrt` in a deterministic kernel are a compile error. Fast math must be
+  payloads are never observable. On Metal, `F32` is the same arithmetic, bit-identical to C
+  on the device, subnormals included: every F32 operation is allowed in kernels, `+ - *
+  fma / sqrt` computed as the next bullet but one says. Fast math must be
   off on **both** routes, because the `metal` compiler enables it by default: the AOT
   route (§5.3) passes `-fno-fast-math` (and, where the installed compiler accepts them,
   `-fmetal-math-mode=safe` and `-ffp-contract=off`; G4 records on the host which flags
@@ -2102,22 +2102,39 @@ Owner `gpu` (floats matter first on GPUs). Types `F32`, `F64`; literals `1.5f32`
   `kernel fun` or `par(gpu)` body is a compile error (`F64 is not available in Metal
   kernels`). `F32` only.
 - **Subnormals on Metal** are measured, not assumed: G4 runs the `flt_*` subnormal cases
-  as Metal kernels on the device in safe mode. If they are preserved, deterministic
-  kernels are bit-identical to C on them. If the device flushes them to zero, F32
-  arithmetic in deterministic kernels is rejected (compile error naming the measurement
-  in §15) and only `@fast` kernels, compared within tolerance, may use floats. The
-  outcome is recorded in §15 either way. **Measured (G4, 2026-11-12, Apple M5 Max, safe
+  as Metal kernels on the device in safe mode, and the outcome is recorded in §15. **Measured (G4, 2026-11-12, Apple M5 Max, safe
   math, AOT and `--msl-source` alike): the GPU flushes F32 subnormals to zero**, as
   operands and results of `+ - * fma` and in its comparisons (`gpu_flt`'s first version:
-  `0 + 2^-149` gave `+0`, `1 * (2^-126 - 2^-149)` gave `+0`, `0 < 2^-149` was false). So,
-  as built, a deterministic kernel rejects F32 `+ - * fma` (`F32 + in a deterministic
-  kernel: the Metal GPU flushes subnormals to zero`), and keeps what is exact without the
-  FPU: comparisons, which the MSL printer computes on the bits as integers (NaN unordered,
-  ±0 equal, otherwise sign-magnitude order), `-x`, `abs`, `toBits`/`fromBits`, and the
-  conversions to and from integers (an integer never converts to a subnormal, and a
-  subnormal truncates to 0 either way; Metal's conversions round to nearest even, checked
-  on the device). These are bit-identical to C on the device, subnormals included
-  (`gpu_flt`), and an F32 `max` reduction runs on the GPU.
+  `0 + 2^-149` gave `+0`, `1 * (2^-126 - 2^-149)` gave `+0`, `0 < 2^-149` was false).
+  **Exact F32 on the device** (user decision 2026-11-12, replacing the rejection): the MSL
+  printer computes each F32 `+ - * fma / sqrt` as the hardware operation plus an integer
+  test of the bits, and when the test fails, as an exact routine in integer code (round to
+  nearest even, subnormals kept, canonical NaN; `Metal.floatHelpers`), so kernels are
+  bit-identical to C, subnormals included:
+  - `+` (and `-`, which is `+` of the negation): the hardware sum is kept when its magnitude
+    is at least 2^-101 (a flushed subnormal operand is then below half an ulp of the sum, so
+    flushing it changes nothing); otherwise the exact routine.
+  - `*`: kept when the magnitude is in [2^-125, ∞] (a flushed operand makes the product ±0,
+    or NaN with ±∞, and a subnormal or flushed product lies below 2^-125).
+  - `fma`: kept when no operand is subnormal, neither factor is zero, the factors' exponent
+    fields sum to at least 129 (the exact product is at least 2^-125) and the result is at
+    least 2^-101 and not NaN.
+  - `/` and `sqrt` (Metal's are not correctly rounded in every mode): `precise::divide` /
+    `precise::sqrt`, kept when the operands and result are normal, the result is not a
+    power of two, and a remainder test proves it correctly rounded: for `/`,
+    `|fma(-q, y, x)| < |y|·ulp(q)/2`; for `sqrt`, `-(q - u)·u < fma(-q, q, x) < q·u` with
+    `u = ulp(q)` (both bounds are floats, computed exactly, and a rounded remainder lies
+    strictly inside them only if the exact one does; a quotient or root is never a
+    midpoint).
+  The routines and tests are checked against the host FPU on 10^8 random and edge operands
+  with a simulated flushing GPU whose `/` and `sqrt` are off by up to two ulps (every F32
+  for `sqrt`), and on the device: `gpu_flt_arith` in `tests/metal/run.sh`, 6.4·10^7 random
+  operands per operation and every F32 for `sqrt` (a one-off check, not in the suite).
+  Comparisons are computed on the bits as integers (NaN unordered, ±0 equal, otherwise
+  sign-magnitude order); `-x`, `abs`, `toBits`/`fromBits` and the conversions to and from
+  integers need no FPU (an integer never converts to a subnormal, and a subnormal
+  truncates to 0 either way; Metal's conversions round to nearest even, checked on the
+  device).
 - **No `Eq`/`Ord` impl for floats.** The comparison operators exist as IEEE primitives,
   but floats implement neither `Eq` nor `Ord` (NaN breaks reflexivity and totality), so
   they cannot be `Map`/`Set` keys, and derive rejects float fields for `Eq`, `Ord` and
@@ -2203,9 +2220,9 @@ violations at the declaration, `&mut` capture from outside, a trapping `combine`
 allocation in a kernel, `F64` in a kernel. Floats: `flt_*` cases against Python
 `struct`/`math` models (edge values, NaN canonicalisation, signed zeros, subnormals,
 overflow to infinity, `truncU32` traps), deterministic Metal kernels bit-identical to C
-including the subnormal cases run on the device (or the rejection of §5.7 if it flushes),
+including the subnormal cases run on the device (the exact routines of §5.7 on this host),
 AOT and `--msl-source` float kernels bit-identical (fast math really off); `err_flt_*`:
-floats in a `@consensus` module, `/` in a deterministic kernel, a float `Map` key, derive
+floats in a `@consensus` module, `F64` in a kernel, a float `Map` key, derive
 `Eq` on a record with a float field.
 
 ### 5.10 Files and stages
@@ -2379,18 +2396,24 @@ derive_eq,derive_ord,key,rem,mixed,literal,toint,int_literal}`; the `interp-w32`
 `tests/effects/check.sh`; `err_flt_impl_eq` (no hand-written `impl Eq`/`Ord` for a float;
 other traits, such as `Monoid`, may be implemented for `F32`/`F64`).
 
-**G4 on Metal is built** (§5.7, the measurement): `F32` in kernels with comparisons on the
-bits, `-x`, `abs`, `toBits`/`fromBits` and integer conversions; F32 `+ - * fma` (subnormals
-flushed by the GPU), `/` and `sqrt` (not correctly rounded) and every `F64` operation are
-compile errors at the declaration or launch (`err_gpu_flt_{add,div,sqrt}`, `err_gpu_f64`).
-`par reduce` takes `F32`/`F64` and records with float fields (their words are the
-canonical bits). `gpu_flt` runs the kernels elementwise over the edge grid (subnormals
-included), an F32 max reduction with grains 1 and 1,024 on the GPU and F32 sums on the
-CPU, on every target and on the device with AOT, `--msl-source` and `--no-opt` builds.
+**G4 on Metal is built** (§5.7, the measurement): `F32` in kernels, exact and
+bit-identical to C, subnormals included: `+ - * fma / sqrt` as the hardware operation plus
+an integer test, else an exact integer routine; comparisons on the bits, `-x`, `abs`,
+`toBits`/`fromBits` and integer conversions. Every `F64` operation is a compile error at
+the declaration or launch (`err_gpu_f64`). `par reduce` takes `F32`/`F64` and records with
+float fields (their words are the canonical bits). `gpu_flt` runs the comparison,
+sign and conversion kernels elementwise over the edge grid (subnormals included), an F32
+max reduction with grains 1 and 1,024 on the GPU and F32 sums on the CPU; `gpu_flt_arith`
+runs `+ - * / sqrt fma` and an unfused `a * x + o` elementwise over the edge grid, seeded
+values, sums and products among the subnormals and at the smallest normals, quotients
+that need every bit and cancelling fused products; both on every target and on the device
+with AOT, `--msl-source` and `--no-opt` builds. bench/gpu/run.sh times all-pairs n-body
+accelerations (16,384 bodies, 20 F32 operations per pair with a `/` and a `sqrt`) on the
+GPU and checks the checksum against `clever c` on the CPU (equal: exact).
 
-Not built: `@fast` (contraction and Metal fast math, `~ulp N` expectations; with it, F32
-arithmetic in kernels), a software F32 `+ - * fma` for deterministic kernels (exact,
-would lift the subnormal restriction at a cost), a trust-report line listing the float
+Not built: `@fast` (contraction and Metal fast math, `~ulp N` expectations); replaying a
+whole thread in the exact routines when any of its operations fails the test (the
+per-operation tests cost most of the slowdown above); a trust-report line listing the float
 functions, `Show` and `Codec` for floats, math functions beyond `sqrt`/`fma`/`abs` (§5.7
 lists none), and wasm-direct (frozen). `kernel fun` inside generic code is checked per
 instance only.
@@ -4387,6 +4410,11 @@ in the commit.
   `max(1, 1024 / G)` grains, the block values in a heap buffer; `clv_metal_alloc` memory is
   mapped for the GPU once. Measured: max of 2^24 `U64` on the GPU went from 27-28 ms to
   1.3-2.0 ms, ahead of the 18-thread CPU (2.1-2.3 ms in the same processes).
+- 2026-11-12 (`gpu`, user decision): §5.7, §5.9, §5.11, A17, risks: F32 stays exact IEEE
+  on every target, Metal included. Kernels no longer reject F32 `+ - * fma / sqrt`: each is
+  the hardware operation plus an integer test of the bits, else an exact integer routine,
+  bit-identical to C with subnormals. `err_gpu_flt_{add,div,sqrt}` became the positive
+  case `gpu_flt_arith`; bench/gpu (n-body) measures the cost.
 
 ## 16. curvekit: fields and curves
 
@@ -4761,7 +4789,7 @@ Choices this specification makes that the design documents left open, with the r
 | A14 | `abort` inferred, `@noabort` as a prove-time obligation excluding resource, boundary and host traps, `@noabort(strict)` including them (§4.3) | almost every function can trap (checked arithmetic); writing `abort` everywhere would be noise; the label says exactly what is excluded |
 | A15 | Metal AOT through `xcrun metal`/`metallib`; runtime source compile as an option (§5.3) | DESIGN §8 "no runtime JIT"; the toolchain exists on the host |
 | A16 | A reduction means a fixed pairwise tree over fixed-size grains, for any `Monoid` with a total `combine`; proven `CommMonoid` laws (with lawful `==`) license the sequential meaning, other bracketings and atomics (§5.4) | deterministic for every thread count with or without proofs; difftest exercises the parallel meaning; non-associative operations such as projective curve addition still work |
-| A17 | Floats owned by `gpu`; NaN canonicalised at `toBits`; deterministic Metal kernels restricted to correctly rounded ops (§5.7) | determinism across C, wasm, Metal without slowing every op |
+| A17 | Floats owned by `gpu`; NaN canonicalised at `toBits`; Metal `F32` exact: the hardware operation with an integer test, else an exact integer routine (§5.7) | determinism across C, wasm, Metal; the test is cheaper than software floats for every op |
 | A18 | Definition identity hashes code (including `requires`) and spec separately, locals de Bruijn; the cache key adds resolved impls, used callee facts and proof statuses (§6.4, §6.5) | formatting is identity-neutral, and a cached unit is never stale |
 | A19 | Macros return source text, materialised in checked-in `.gen.clv` files (§7.4) | generated code is reviewed as text; builds stay hermetic; no AST API to stabilise |
 | A20 | Maps are sorted arrays in v3.0 behind a stable API and model (§2.9) | simplest correct implementation in Clever; replaceable without changing semantics |
@@ -4787,7 +4815,7 @@ Choices this specification makes that the design documents left open, with the r
 | Gate 0 may change the fragment or state-passing rules | §4.2/§4.6 assume they are sound | kernel stays parametric; if Gate 0 rejects a rule, §4 is amended before E3 lands |
 | SCALE parity requires traps where DESIGN prefers `Err` | consensus parity wins over style | explicit, commented traps at the cited entry points (§12.3) |
 | quantus speed gate may not be reachable while ML-DSA stays in Bend | ML-DSA dominates block time | report the transfer path alone too; porting ML-DSA (a `mlkem`-style stream) is the follow-up |
-| Metal deterministic math restrictions may block useful kernels | `/` and `sqrt` refused in deterministic kernels, no `F64` on the GPU, F32 refused entirely if the device flushes subnormals | `@fast` with tolerance tests; integer kernels unaffected; the subnormal outcome is measured in G4 and recorded |
+| Exact F32 on Metal is slow | the device flushes subnormals, so every F32 operation is tested and may run in software; no `F64` on the GPU | measured (§5.11); the hardware path is kept whenever the test proves it exact; `@fast` with tolerance tests |
 | Translation validation of LLVM output may be infeasible | clang stays in the consensus TCB | feasibility gate with a recorded outcome (§6.8); the decision of §0.4 does not depend on it |
 | Template specialisation can blow up code size | one copy per call site | code-size budget (§6.7); Mono instance limit |
 | Mono `.mono` theorems may be slow for large programs, and the recursive ones need equation-lemma proofs | build time; a generator bug would fail builds | they are checked with the Lean model, per instance, cached by hash (§6.5); the recursive forms are tested in `poly_*` first |

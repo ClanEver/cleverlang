@@ -1,6 +1,0 @@
-// SPEC-v3 §5.7: `sqrt` is not correctly rounded on Metal either.
-kernel fun root(o: &mut F32, x: F32) { o = x.sqrt() }
-
-export fun roots(out: &mut Slice<F32>, x: &Slice<F32>) {
-  par(gpu) for (i, o in out.elements()) { root(o, x[i]) }
-}

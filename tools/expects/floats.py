@@ -392,6 +392,43 @@ def register(m):
         ("sumCpu4", lambda x: F(32, tree(lst(x), 4, sq)), sumcalls),
     ]
 
+    # ---- gpu_flt_arith (SPEC-v3 §5.7): exact F32 arithmetic in Metal kernels
+    rng = random.Random(SEED + 78)
+    ax = [x for x in g32 for _ in g32] + [moderate(32, rng) for _ in range(60)]
+    ay = [y for _ in g32 for y in g32] + [moderate(32, rng) for _ in range(60)]
+    for _ in range(40):  # results among the subnormals or at the smallest normals
+        e = rng.randint(1, 3)
+        ax.append(rng.getrandbits(1) << 31 | e << 23 | rng.getrandbits(23))
+        ay.append(rng.getrandbits(1) << 31 | rng.randint(1, 3) << 23 | rng.getrandbits(23))
+    for _ in range(40):  # products near 2^-126
+        ax.append(rng.getrandbits(1) << 31 | rng.randint(40, 80) << 23 | rng.getrandbits(23))
+        ay.append(rng.randint(40, 90) << 23 | rng.getrandbits(23))
+    for _ in range(30):  # quotients that need every bit: x / 3, x / 10, and their inverses
+        ax.append(moderate(32, rng))
+        ay.append(rng.choice([0x40400000, 0x41200000, 0x3EAAAAAB, 0x3DCCCCCD]))
+    az = [rng.choice([0, 0x80000000, 0x00000001, 0x80800000, 0x3F800000, 0x7F800000,
+                      moderate(32, rng)]) for _ in ax]
+    for i in range(0, len(ax), 3):  # fused products that cancel against the addend
+        az[i] = fm.neg(32, fm.mul(32, ax[i], ay[i])) ^ rng.getrandbits(1)
+    an = len(ax)
+    sqv = [x for x in g32] + [moderate(32, rng) for _ in range(60)] + \
+        [rng.getrandbits(23) for _ in range(30)] + [rng.randint(1, 254) << 23 | rng.getrandbits(23) for _ in range(60)]
+    z0 = L([0] * an)
+    ew = lambda f, *vs: m.Out(None, ("out", fl([f(*t) for t in zip(*vs)])))  # noqa: E731
+    acc0 = [rng.choice([0, 0x80000000, 0x00000001, moderate(32, rng)]) for _ in ax]
+    CASE["gpu_flt_arith"] = [
+        ("addK", lambda o, x, y: ew(lambda a, b: fm.add(32, a, b), ax, ay), [[z0, L(ax), L(ay)]]),
+        ("subK", lambda o, x, y: ew(lambda a, b: fm.sub(32, a, b), ax, ay), [[z0, L(ax), L(ay)]]),
+        ("mulK", lambda o, x, y: ew(lambda a, b: fm.mul(32, a, b), ax, ay), [[z0, L(ax), L(ay)]]),
+        ("divK", lambda o, x, y: ew(lambda a, b: fm.div(32, a, b), ax, ay), [[z0, L(ax), L(ay)]]),
+        ("sqrtK", lambda o, x: ew(lambda a: fm.sqrt(32, a), sqv), [[L([0] * len(sqv)), L(sqv)]]),
+        ("fmaK", lambda o, x, y, z: ew(lambda a, b, c: fm.fma(32, a, b, c), ax, ay, az),
+         [[z0, L(ax), L(ay), L(az)]]),
+        ("axpy", lambda o, k, x: ew(lambda p, b: fm.add(32, fm.mul(32, fm.bits(32, k), p), b), ax, acc0),
+         [[L(acc0), "f32:0x3fc00000", L(ax)],
+          [L(acc0), "f32:0x00800000", L(ax)]]),
+    ]
+
 
 if __name__ == "__main__":
     write_sources(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))

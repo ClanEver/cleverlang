@@ -1,5 +1,0 @@
-// SPEC-v3 §5.7: `/` on F32 is not correctly rounded on Metal, so a deterministic kernel
-// cannot use it.
-export fun ratio(out: &mut Slice<F32>, x: &Slice<F32>) {
-  par(gpu) for (i, o in out.elements()) { o = x[i] / 3.0f32 }
-}
