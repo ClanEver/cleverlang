@@ -34,7 +34,7 @@ check() {  # check <case> <host> <dir>
   fi
   n=$((n + 1))
 }
-for p in copy wc du echo_server echo_client; do
+for p in copy wc du echo_server echo_client poll_echo; do
   "$CLEVER" c tests/io/$p.clv --exe -o "$OUT/$p"
   "$CLEVER" wasm tests/io/$p.clv -o "$OUT/$p.wasm"
 done
@@ -82,4 +82,23 @@ printf 'echoed 15\nechoed 10\nserved 2\n' > "$OUT/tcp.server.want"
 cmp -s "$OUT/tcp.client.want" "$OUT/tcp.client.out" && cmp -s "$OUT/tcp.server.want" "$OUT/tcp.server.out" \
   && [ ! -s "$OUT/tcp.client.err" ] && [ "$(cat "$OUT/tcp.server.err")" = listening ] \
   || { echo "io world: TCP on localhost differs:"; cat "$OUT"/tcp.*; exit 1; }
-echo "io world: $n runs agree (interp, native, wasm: files, network oracle, arguments); echo over TCP on localhost"
+# the poller's echo server (non-blocking sockets, kqueue or epoll) with the same client
+port=$((20000 + RANDOM % 20000))
+for attempt in 1 2 3 4 5; do
+  "$OUT/poll_echo" $port 2 3 > "$OUT/poll.server.out" 2> "$OUT/poll.server.err" &
+  server=$!
+  for _ in $(seq 100); do
+    grep -q listening "$OUT/poll.server.err" 2>/dev/null && break
+    kill -0 $server 2>/dev/null || break
+    sleep 0.05
+  done
+  grep -q listening "$OUT/poll.server.err" && break
+  wait $server || true
+  port=$((20000 + RANDOM % 20000))
+done
+"$OUT/echo_client" 127.0.0.1 $port "hello over tcp" "and again" > "$OUT/poll.client.out" 2> "$OUT/poll.client.err"
+wait $server
+cmp -s "$OUT/tcp.client.want" "$OUT/poll.client.out" && cmp -s "$OUT/tcp.server.want" "$OUT/poll.server.out" \
+  && [ ! -s "$OUT/poll.client.err" ] && [ "$(cat "$OUT/poll.server.err")" = listening ] \
+  || { echo "io world: the poller's echo over TCP differs:"; cat "$OUT"/poll.*; exit 1; }
+echo "io world: $n runs agree (interp, native, wasm: files, network oracle, arguments); echo over TCP on localhost, blocking and polled"

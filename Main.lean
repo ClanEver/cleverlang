@@ -415,8 +415,9 @@ def cmdExe (file : String) (out : Option String) (optimize : Bool) (manifest : O
       let cc := ((← IO.getEnv "CC").filter (· != "")).getD "cc"
       let cfile := p ++ ".c"
       IO.FS.writeFile cfile csrc
-      -- `par for` needs the parallel runtime, beside the compiler's build tree
-      let rt ← if (csrc.splitOn "clv_par_for(").length > 1 then do
+      -- `par for` and the task executor need the parallel runtime, beside the compiler's
+      -- build tree
+      let rt ← if (csrc.splitOn "clv_par_for(").length > 1 || (csrc.splitOn "clv_tasks_run(").length > 1 then do
           let app ← IO.appPath
           let root := (app.parent.bind (·.parent) |>.bind (·.parent) |>.bind (·.parent))
           match root with

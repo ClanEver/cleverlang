@@ -2171,6 +2171,33 @@ Landed by stream `lang-effects` (2026-11-12):
   the heap values declared before the loop (a double drop at the function's end;
   `tests/cases/eff_partial_heap.clv`).
 
+- **Readiness: non-blocking sockets and a poller** (stream `kv`, 2026-11-13). A server
+  that serves many connections from one thread needs to know which are ready. `Net` gains
+  `poller()` (a kqueue, or epoll on Linux; a handle, 0 on failure), `watch(p, h, interest)`
+  (what poller `p` reports for handle `h`: 1 readable, 2 writable, 3 both, 0 nothing; it
+  makes `h` non-blocking), `wait(p, events, ms)` (waits at most `ms` milliseconds,
+  `netForever` for no limit, and writes one 16-byte event per ready handle into `events`:
+  the handle, then the flags 1 readable, 2 writable, 4 the peer closed, 8 an error, as
+  little-endian words, at most `events.len / 16` of them; it answers how many, 0 when the time
+  passed, `fsFail` on an error) and `pair()` (two connected local handles `(a << 32) | b`,
+  for links between event loops of one process). On a non-blocking handle `recv` and `send`
+  answer the new constant `netAgain` (`2^64 - 2`) instead of blocking, `send` may answer a
+  partial count, and `accept` answers 0 when no connection is pending. Every accepted
+  connection has `TCP_NODELAY`, the listen backlog is 1024 (it was 16), and the C host ignores
+  `SIGPIPE`, so a peer that goes away is an `fsFail` of `send`, not the end of the process.
+  The models are oracle answers like the other members (`wait` writes the oracle's event
+  bytes). **The oracle keeps the simulated network deterministic**: on every host (the
+  interpreter, `runtime/clever_io.c` with `CLEVER_NET`, `tests/io/main.mjs`) a watched
+  listener is readable while the oracle has peers left, a watched connection is readable
+  (and writable, when asked) until it is closed, events come in handle order, and `wait`
+  answers `fsFail` when no watched handle will ever be ready again (the network has ended,
+  so an event loop stops); `pair()` answers 0 there. `tests/io/poll_echo.clv` (an echo
+  server on one poller that reads in chunks of CHUNK bytes and keeps what the peer has not
+  taken) runs in `world.sh` on the three hosts under the oracle, interleaving four peers in
+  chunks of 4 bytes, and natively over TCP with `echo_client`.
+- `clever c F --exe` links `runtime/clever_rt.c` for a program with suspend functions too
+  (it linked it only for `par for`, so a `suspend fun main(io: Io)` whose tasks share the
+  executor's lock failed to link with `clv_tasks_lock` undefined).
 - **`fs.withUnder(path) { sub -> .. }`** (§4.4): a template member of `Fs` that lends the view
   confined to `path` to the lambda as `&mut Fs` and returns the lambda's `U64`; the parent
   view is usable afterwards and counts the loan's operations (`tests/io/du.clv` in
@@ -5104,6 +5131,10 @@ in the commit.
 - 2026-11-13 (`lang-data`): §1.2: a value-class invariant is a fact about the field of a
   by-value or `&` parameter (SPEC-v2 §1.3 gains the row); other places a value class is read
   from are still not covered.
+- 2026-11-13 (`kv`): §4.13: readiness on `Net` (`poller`, `watch`, `wait`, `pair`,
+  `netAgain`, `netForever`), non-blocking `recv`/`send`/`accept`, `TCP_NODELAY`, backlog 1024,
+  `SIGPIPE` ignored; the oracle's rules for them on every host. `clever c --exe` links the
+  task runtime for suspend programs.
 
 ## 16. curvekit: fields and curves
 

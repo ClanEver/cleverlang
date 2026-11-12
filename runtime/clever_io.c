@@ -19,12 +19,26 @@
  * interface; handles are file descriptors + 1. With CLEVER_NET=FILE set, the network is the
  * oracle the interpreter runs (`clever run --net FILE`): one peer per line of FILE, in the
  * order connections are made, its sends written to standard error as `net H: <bytes>`.
+ * Readiness (SPEC-v3 §4.13, amended 2026-11-13): `poller` is a kqueue (epoll on Linux), `watch`
+ * makes a handle non-blocking and sets what the poller reports for it, `wait` fills 16-byte
+ * events (handle, flags: 1 readable, 2 writable, 4 the peer closed, 8 an error). On a
+ * non-blocking handle `recv`, `send` and `accept` answer CLV_AGAIN / 0 instead of blocking.
+ * Under the oracle a listener is readable while peers are left, a watched connection is
+ * readable (and writable, when asked) until it is closed, and `wait` answers CLV_FAIL when no
+ * watched handle will ever be ready (the network has ended). SIGPIPE is ignored.
  * Arguments (`Io.args`): the process's, after the program name. */
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <netdb.h>
 #include <netinet/in.h>
+#include <netinet/tcp.h>
+#include <signal.h>
+#ifdef __linux__
+#include <sys/epoll.h>
+#else
+#include <sys/event.h>
+#endif
 #include <arpa/inet.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
@@ -108,6 +122,7 @@ uint64_t ioArgByte(uint64_t i, uint64_t k) {
 /* ---- files -------------------------------------------------------------------------- */
 
 #define CLV_FAIL UINT64_MAX
+#define CLV_AGAIN (UINT64_MAX - 1)
 static char **clv_fs_dirs;      /* directory handle -> path below the root ("" the root) */
 static size_t clv_fs_ndirs;
 
@@ -291,7 +306,8 @@ uint64_t clever_fs_open_dir(uint8_t *fs, uint8_t *p, uint64_t n) {
 /* ---- network ------------------------------------------------------------------------ */
 
 /* the oracle (CLEVER_NET): each peer's bytes; handles from 1 in creation order */
-typedef struct { int listener; uint64_t port; uint8_t *data; size_t len, pos; int open; } clv_net_h;
+/* kind: 0 connection, 1 listener, 2 poller; watch/interest: the poller that reports it */
+typedef struct { int listener; uint64_t port; uint8_t *data; size_t len, pos; int open; uint64_t watch, interest; } clv_net_h;
 static int clv_net_mode = -1;   /* -1 unknown, 0 sockets, 1 oracle */
 static uint8_t **clv_net_peers;
 static size_t *clv_net_peer_len, clv_net_npeers, clv_net_next;
@@ -304,6 +320,7 @@ static int clv_hexv(int c) {
 
 static void clv_net_init(void) {
   if (clv_net_mode >= 0) return;
+  signal(SIGPIPE, SIG_IGN);
   const char *f = getenv("CLEVER_NET");
   if (!f || !*f) { clv_net_mode = 0; return; }
   clv_net_mode = 1;
@@ -344,7 +361,7 @@ static clv_net_h *clv_net_get(uint64_t h) {
 
 static uint64_t clv_net_peer(void) {
   if (clv_net_next >= clv_net_npeers) return 0;
-  clv_net_h h = {0, 0, clv_net_peers[clv_net_next], clv_net_peer_len[clv_net_next], 0, 1};
+  clv_net_h h = {0, 0, clv_net_peers[clv_net_next], clv_net_peer_len[clv_net_next], 0, 1, 0, 0};
   clv_net_next++;
   return clv_net_new(h);
 }
@@ -373,7 +390,7 @@ uint64_t clever_net_connect(uint8_t *net, uint8_t *host, uint64_t n, uint64_t po
 uint64_t clever_net_listen(uint8_t *net, uint64_t port) {
   clv_net_op(net);
   if (clv_net_mode == 1) {
-    clv_net_h h = {1, port ? port : 40000, 0, 0, 0, 1};
+    clv_net_h h = {1, port ? port : 40000, 0, 0, 0, 1, 0, 0};
     return clv_net_new(h);
   }
   int fd = socket(AF_INET, SOCK_STREAM, 0);
@@ -384,7 +401,7 @@ uint64_t clever_net_listen(uint8_t *net, uint64_t port) {
   a.sin_family = AF_INET;
   a.sin_port = htons((uint16_t)port);
   a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-  if (port > 65535 || bind(fd, (struct sockaddr *)&a, sizeof a) != 0 || listen(fd, 16) != 0) {
+  if (port > 65535 || bind(fd, (struct sockaddr *)&a, sizeof a) != 0 || listen(fd, 1024) != 0) {
     close(fd);
     return 0;
   }
@@ -395,7 +412,7 @@ uint64_t clever_net_port(uint8_t *net, uint64_t l) {
   clv_net_op(net);
   if (clv_net_mode == 1) {
     clv_net_h *h = clv_net_get(l);
-    return h && h->listener ? h->port : 0;
+    return h && h->listener == 1 ? h->port : 0;
   }
   if (l == 0) return 0;
   struct sockaddr_in a;
@@ -408,11 +425,14 @@ uint64_t clever_net_accept(uint8_t *net, uint64_t l) {
   clv_net_op(net);
   if (clv_net_mode == 1) {
     clv_net_h *h = clv_net_get(l);
-    return h && h->listener ? clv_net_peer() : 0;
+    return h && h->listener == 1 ? clv_net_peer() : 0;
   }
   if (l == 0) return 0;
   int fd = accept((int)(l - 1), 0, 0);
-  return fd < 0 ? 0 : (uint64_t)fd + 1;
+  if (fd < 0) return 0;
+  int one = 1;
+  setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof one);
+  return (uint64_t)fd + 1;
 }
 
 uint64_t clever_net_recv(uint8_t *net, uint64_t c, uint8_t *buf, uint64_t n) {
@@ -427,7 +447,8 @@ uint64_t clever_net_recv(uint8_t *net, uint64_t c, uint8_t *buf, uint64_t n) {
   }
   if (c == 0) return CLV_FAIL;
   ssize_t r = recv((int)(c - 1), buf, (size_t)n, 0);
-  return r < 0 ? CLV_FAIL : (uint64_t)r;
+  if (r < 0) return errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR ? CLV_AGAIN : CLV_FAIL;
+  return (uint64_t)r;
 }
 
 uint64_t clever_net_send(uint8_t *net, uint64_t c, uint8_t *src, uint64_t n) {
@@ -451,6 +472,8 @@ uint64_t clever_net_send(uint8_t *net, uint64_t c, uint8_t *src, uint64_t n) {
   uint64_t put = 0;
   while (put < n) {
     ssize_t r = send((int)(c - 1), src + put, (size_t)(n - put), 0);
+    if (r < 0 && errno == EINTR) continue;
+    if (r < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) return put ? put : CLV_AGAIN;
     if (r <= 0) return put ? put : CLV_FAIL;
     put += (uint64_t)r;
   }
@@ -466,4 +489,108 @@ uint64_t clever_net_close(uint8_t *net, uint64_t h) {
     return 0;
   }
   return h && close((int)(h - 1)) == 0 ? 0 : CLV_FAIL;
+}
+
+/* ---- readiness ---------------------------------------------------------------------- */
+
+uint64_t clever_net_poller(uint8_t *net) {
+  clv_net_op(net);
+  if (clv_net_mode == 1) {
+    clv_net_h h = {2, 0, 0, 0, 0, 1, 0, 0};
+    return clv_net_new(h);
+  }
+#ifdef __linux__
+  int fd = epoll_create1(0);
+#else
+  int fd = kqueue();
+#endif
+  return fd < 0 ? 0 : (uint64_t)fd + 1;
+}
+
+uint64_t clever_net_watch(uint8_t *net, uint64_t p, uint64_t h, uint64_t interest) {
+  clv_net_op(net);
+  if (clv_net_mode == 1) {
+    clv_net_h *x = clv_net_get(p), *y = clv_net_get(h);
+    if (!x || x->listener != 2 || !y || y->listener == 2 || interest > 3) return CLV_FAIL;
+    y->watch = interest ? p : 0;
+    y->interest = interest;
+    return 0;
+  }
+  if (p == 0 || h == 0 || interest > 3) return CLV_FAIL;
+  int fd = (int)(h - 1);
+  int fl = fcntl(fd, F_GETFL, 0);
+  if (fl < 0 || fcntl(fd, F_SETFL, fl | O_NONBLOCK) != 0) return CLV_FAIL;
+#ifdef __linux__
+  struct epoll_event ev = {0};
+  ev.events = (interest & 1 ? EPOLLIN | EPOLLRDHUP : 0) | (interest & 2 ? EPOLLOUT : 0);
+  ev.data.u64 = h;
+  if (epoll_ctl((int)(p - 1), EPOLL_CTL_MOD, fd, &ev) != 0 &&
+      epoll_ctl((int)(p - 1), EPOLL_CTL_ADD, fd, &ev) != 0) return CLV_FAIL;
+#else
+  struct kevent ch[2];
+  EV_SET(&ch[0], fd, EVFILT_READ, EV_ADD | (interest & 1 ? EV_ENABLE : EV_DISABLE), 0, 0, (void *)(uintptr_t)h);
+  EV_SET(&ch[1], fd, EVFILT_WRITE, EV_ADD | (interest & 2 ? EV_ENABLE : EV_DISABLE), 0, 0, (void *)(uintptr_t)h);
+  if (kevent((int)(p - 1), ch, 2, 0, 0, 0) != 0) return CLV_FAIL;
+#endif
+  return 0;
+}
+
+uint64_t clever_net_wait(uint8_t *net, uint64_t p, uint8_t *evs, uint64_t n, uint64_t ms) {
+  clv_net_op(net);
+  uint64_t max = n / 16;
+  if (clv_net_mode == 1) {
+    clv_net_h *x = clv_net_get(p);
+    if (!x || x->listener != 2) return CLV_FAIL;
+    uint64_t k = 0;
+    for (size_t i = 0; i < clv_net_nhs && k < max; i++) {
+      clv_net_h *y = &clv_net_hs[i];
+      if (!y->open || y->watch != p || !y->interest) continue;
+      uint64_t fl = 0;
+      if (y->listener == 1) fl = (y->interest & 1) && clv_net_next < clv_net_npeers ? 1 : 0;
+      else fl = (y->interest & 1) | (y->interest & 2);
+      if (!fl) continue;
+      clv_io_st(evs + 16 * k, (uint64_t)i + 1);
+      clv_io_st(evs + 16 * k + 8, fl);
+      k++;
+    }
+    return k ? k : CLV_FAIL;
+  }
+  if (p == 0) return CLV_FAIL;
+  if (max > 1024) max = 1024;
+#ifdef __linux__
+  struct epoll_event ev[1024];
+  int r;
+  do r = epoll_wait((int)(p - 1), ev, (int)max, ms == UINT64_MAX ? -1 : (int)(ms > 1000000000 ? 1000000000 : ms));
+  while (r < 0 && errno == EINTR);
+  if (r < 0) return CLV_FAIL;
+  for (int i = 0; i < r; i++) {
+    uint64_t fl = (ev[i].events & EPOLLIN ? 1 : 0) | (ev[i].events & EPOLLOUT ? 2 : 0) |
+      (ev[i].events & (EPOLLHUP | EPOLLRDHUP) ? 4 : 0) | (ev[i].events & EPOLLERR ? 8 : 0);
+    clv_io_st(evs + 16 * i, ev[i].data.u64);
+    clv_io_st(evs + 16 * i + 8, fl);
+  }
+#else
+  struct kevent ev[1024];
+  struct timespec ts, *tp = 0;
+  if (ms != UINT64_MAX) { ts.tv_sec = (time_t)(ms / 1000); ts.tv_nsec = (long)(ms % 1000) * 1000000; tp = &ts; }
+  int r;
+  do r = kevent((int)(p - 1), 0, 0, ev, (int)max, tp);
+  while (r < 0 && errno == EINTR);
+  if (r < 0) return CLV_FAIL;
+  for (int i = 0; i < r; i++) {
+    uint64_t fl = (ev[i].filter == EVFILT_READ ? 1 : 0) | (ev[i].filter == EVFILT_WRITE ? 2 : 0) |
+      (ev[i].flags & EV_EOF ? 4 : 0) | (ev[i].flags & EV_ERROR ? 8 : 0);
+    clv_io_st(evs + 16 * i, (uint64_t)(uintptr_t)ev[i].udata);
+    clv_io_st(evs + 16 * i + 8, fl);
+  }
+#endif
+  return (uint64_t)r;
+}
+
+uint64_t clever_net_pair(uint8_t *net) {
+  clv_net_op(net);
+  if (clv_net_mode == 1) return 0;
+  int sv[2];
+  if (socketpair(AF_UNIX, SOCK_STREAM, 0, sv) != 0) return 0;
+  return ((uint64_t)sv[0] + 1) << 32 | ((uint64_t)sv[1] + 1);
 }

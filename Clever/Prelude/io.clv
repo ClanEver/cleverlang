@@ -194,6 +194,10 @@ cap class Fs models FsAt {
 
 // what a failed file system operation answers
 const fsFail: U64 = 18446744073709551615u64
+// what a non-blocking `recv` or `send` answers when it would block
+const netAgain: U64 = 18446744073709551614u64
+// `wait` without a time limit
+const netForever: U64 = 18446744073709551615u64
 
 // ---- network ----------------------------------------------------------------------------
 
@@ -223,8 +227,20 @@ fun NetAt.recv(&mut this, c: U64, buf: &mut Bytes): U64 {
 }
 fun NetAt.send(&mut this, c: U64, src: &Bytes): U64 = this.answer()
 fun NetAt.close(&mut this, h: U64): U64 = this.answer()
+fun NetAt.poller(&mut this): U64 = this.answer()
+fun NetAt.watch(&mut this, p: U64, h: U64, interest: U64): U64 = this.answer()
+fun NetAt.wait(&mut this, p: U64, events: &mut Bytes, ms: U64): U64 {
+  val r = ioNetAnswer(this.stream, this.ops)
+  for (k in 0u64 until events.len) {
+    if (r != fsFail && k / 16 < r) { events[k] = ioNetByte(this.stream, this.ops, k).truncU8() }
+  }
+  this = NetAt(this.stream, this.ops + 1)
+  r
+}
+fun NetAt.pair(&mut this): U64 = this.answer()
 
-// TCP. Handles are numbers; 0 is a failure.
+// TCP. Handles are numbers; 0 is a failure. A handle made non-blocking by `watch` never
+// blocks: `recv` and `send` answer `netAgain` and `accept` answers 0 when they would.
 @world
 cap class Net models NetAt {
   // a connection to `host` (a name or an IPv4 address), port `port`
@@ -240,6 +256,20 @@ cap class Net models NetAt {
   // how many bytes of `src` were sent (fsFail: error)
   extern fun send(&mut this, c: U64, src: &Bytes): U64 = "clever_net_send"
   extern fun close(&mut this, h: U64): U64 = "clever_net_close"
+  // a readiness poller (kqueue, or epoll on Linux): its handle, 0 on failure
+  extern fun poller(&mut this): U64 = "clever_net_poller"
+  // what poller `p` reports for handle `h`: `interest` 1 readable, 2 writable, 3 both, 0
+  // nothing; makes `h` non-blocking (fsFail on failure)
+  extern fun watch(&mut this, p: U64, h: U64, interest: U64): U64 = "clever_net_watch"
+  // waits at most `ms` milliseconds (`netForever`: no limit) for watched handles to be
+  // ready; writes one 16-byte event per ready handle into `events` (the handle, then flags:
+  // 1 readable, 2 writable, 4 the peer closed, 8 an error; little-endian words), at most
+  // `events.len / 16`: how many (0: the time passed; fsFail: an error, or, under the
+  // network oracle, no watched handle will ever be ready again)
+  extern fun wait(&mut this, p: U64, events: &mut Bytes, ms: U64): U64 = "clever_net_wait"
+  // two connected handles (a local socket pair), as `(a << 32) | b`; 0 on failure (and
+  // always under the network oracle)
+  extern fun pair(&mut this): U64 = "clever_net_pair"
 
   // two networks for two concurrent users (attenuation: consumes this one); the model
   // divides the answers into two independent sequences

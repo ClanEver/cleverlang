@@ -203,7 +203,7 @@ const imports = { env: {
   clever_net_recv: (o, c, b, n) => {
     netOp(o);
     const h = netGet(c);
-    if (!h || h.listener) return FAIL;
+    if (!h || h.listener || h.poller) return FAIL;
     const k = Math.min(h.data.length - h.pos, Number(n));
     bytes(b, n).set(h.data.subarray(h.pos, h.pos + k));
     h.pos += k;
@@ -212,7 +212,7 @@ const imports = { env: {
   clever_net_send: (o, c, b, n) => {
     netOp(o);
     const h = netGet(c);
-    if (!h || h.listener) return FAIL;
+    if (!h || h.listener || h.poller) return FAIL;
     writeSync(2, `net ${c}: ${escape(bytes(b, n))}\n`);
     return n;
   },
@@ -223,6 +223,41 @@ const imports = { env: {
     netHs[Number(h) - 1] = null;
     return 0n;
   },
+  clever_net_poller: (o) => {
+    netOp(o);
+    if (!peers) return 0n;
+    netHs.push({ poller: true });
+    return BigInt(netHs.length);
+  },
+  clever_net_watch: (o, p, h, i) => {
+    netOp(o);
+    const x = netGet(p), y = netGet(h);
+    if (!x || !x.poller || !y || y.poller || i > 3n) return FAIL;
+    y.watch = i === 0n ? 0n : p;
+    y.interest = i;
+    return 0n;
+  },
+  clever_net_wait: (o, p, b, n) => {
+    netOp(o);
+    const x = netGet(p);
+    if (!x || !x.poller) return FAIL;
+    const max = Number(n / 16n);
+    const ev = new DataView(memory.buffer, b, Number(n));
+    let k = 0;
+    for (let i = 0; i < netHs.length && k < max; i++) {
+      const y = netHs[i];
+      if (!y || y.watch !== p || !y.interest) continue;
+      let fl = 0n;
+      if (y.listener) fl = (y.interest & 1n) && nextPeer < peers.length ? 1n : 0n;
+      else fl = y.interest;
+      if (!fl) continue;
+      ev.setBigUint64(16 * k, BigInt(i + 1), true);
+      ev.setBigUint64(16 * k + 8, fl, true);
+      k++;
+    }
+    return k ? BigInt(k) : FAIL;
+  },
+  clever_net_pair: (o) => { netOp(o); return 0n; },
   clever_io_write: (o, d, n) => out(o, bytes(d, n), false),
   clever_io_println: (o, d, n) => out(o, bytes(d, n), true),
   clever_io_print_u64: (o, x) => out(o, Buffer.from(BigInt.asUintN(64, x).toString()), true),

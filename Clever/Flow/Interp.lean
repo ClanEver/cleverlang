@@ -130,6 +130,8 @@ bytes and how many were received. -/
 inductive NetH where
   | listener (port : Nat)
   | conn (bytes : ByteArray) (pos : Nat)
+  /-- A readiness poller (SPEC-v3 §4.13). -/
+  | poller
   deriving Inhabited
 
 /-- What the standard capabilities changed in the world during a run: the file system (from
@@ -146,6 +148,8 @@ structure WState where
   netH   : Array (Option NetH) := #[]
   /-- The next peer of the oracle. -/
   peer   : Nat := 0
+  /-- Watched network handles: handle ↦ (poller, interest). -/
+  netW   : Array (Nat × Nat × Nat) := #[]
   deriving Inhabited
 
 /-- Interpreter configuration. -/
@@ -1116,8 +1120,36 @@ def netCall (name : String) (args : List Val) (M : Mem)
       ret ws { M with err := M.err ++ line.toUTF8 } n
     | _ => ret ws M fsFail
   | "clever_net_close", [.bv _ h] =>
-    if h ≥ 1 && ((ws.netH[h - 1]?).join).isSome then ret { ws with netH := ws.netH.set! (h - 1) none } M 0
+    if h ≥ 1 && ((ws.netH[h - 1]?).join).isSome then
+      ret { ws with netH := ws.netH.set! (h - 1) none, netW := ws.netW.filter (·.1 != h) } M 0
     else ret ws M fsFail
+  | "clever_net_poller", [] =>
+    ret { ws with netH := ws.netH.push (some .poller) } M (ws.netH.size + 1)
+  | "clever_net_watch", [.bv _ p, .bv _ h, .bv _ i] =>
+    match (ws.netH[p - 1]?).join, (ws.netH[h - 1]?).join with
+    | some .poller, some (.listener _) | some .poller, some (.conn _ _) =>
+      if p == 0 || h == 0 || i > 3 then return ← ret ws M fsFail
+      let netW := ws.netW.filter (·.1 != h)
+      ret { ws with netW := if i == 0 then netW else netW.push (h, p, i) } M 0
+    | _, _ => ret ws M fsFail
+  | "clever_net_wait", [.bv _ p, .ptr x, .bv _ n, .bv _ _] =>
+    match (ws.netH[p - 1]?).join with
+    | some .poller =>
+      if p == 0 then return ← ret ws M fsFail
+      -- ready handles in handle order: a listener while peers are left, a connection always
+      let ready := (ws.netW.qsort (·.1 < ·.1)).filterMap fun (h, q, i) =>
+        if q != p then none else
+        match (ws.netH[h - 1]?).join with
+        | some (.listener _) => if i % 2 == 1 && ws.peer < peers.size then some (h, 1) else none
+        | some (.conn _ _) => some (h, i)
+        | _ => none
+      let evs := ready.extract 0 (n / 16)
+      if evs.isEmpty then return ← ret ws M fsFail
+      let bs := evs.foldl (fun acc (h, f) => acc ++ le64Bytes h ++ le64Bytes f) ByteArray.empty
+      let M ← wr M x bs
+      ret ws M evs.size
+    | _ => ret ws M fsFail
+  | "clever_net_pair", [] => ret ws M 0
   | _, _ => throw s!"Interp: {name}: bad arguments"
 
 /-- A call of a standard capability member, if `name` is one. -/

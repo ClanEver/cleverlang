@@ -1,0 +1,99 @@
+// SPEC-v3 §4.13 (2026-11-13): `poll_echo PORT COUNT CHUNK`, an echo server on one readiness
+// poller: it watches the listener and every connection, reads at most CHUNK bytes from a
+// ready connection, sends them back (non-blocking: what the peer does not take waits, and
+// the connection is watched for writing until it has gone), and closes a connection after
+// echoing a line break or when the peer closes. It stops after COUNT connections, or when
+// the network oracle has nothing more (`wait` answers fsFail). Each closed connection is
+// reported on standard output with the bytes echoed; "listening" goes to standard error.
+
+fun decimal(b: &Bytes): U64 {
+  var x = 0u64
+  for (i in 0u64 until b.len) {
+    if (b[i] >= 48u8 && b[i] <= 57u8) { x = x *% 10 +% (b[i] - 48u8).toU64() }
+  }
+  x
+}
+
+// per handle: [0] open, [1] bytes echoed, [2] close once sent; the unsent bytes in `pend`
+partial fun drain(net: &mut Net, p: U64, c: U64, pend: &mut Buf<U8>, st: &mut Buf<U64>): Bool {
+  if (pend.len == 0u64) { return true }
+  val r = net.send(c, pend)
+  if (r == fsFail) { return false }
+  val k = if (r == netAgain) 0u64 else r
+  var rest = Bytes()
+  rest.append(pend.sub(k, pend.len - k))
+  pend.clear()
+  pend.append(rest)
+  net.watch(p, c, if (pend.len > 0u64) 3u64 else 1u64)
+  true
+}
+
+partial fun main(io: Io) {
+  val (out, err, inp, fs, clock, rng, net, args) = io
+  if (args.len() != 3) {
+    err.println(b"usage: poll_echo PORT COUNT CHUNK")
+    return
+  }
+  val count = decimal(args.bytes(1))
+  val l = net.listen(decimal(args.bytes(0)))
+  val p = net.poller()
+  if (l == 0 || p == 0 || net.watch(p, l, 1) == fsFail) {
+    err.println(b"poll_echo: cannot listen")
+    return
+  }
+  err.println(b"listening")
+  var buf = Bytes.zeros(decimal(args.bytes(2)))
+  var evs = Bytes.zeros(16u64 * 8u64)
+  // one connection at a time owns `pend` (the echo of a line is small); per handle state
+  var st = Buf<U64>()
+  var pend = Bytes()
+  var pendOf = 0u64
+  var closed = 0u64
+  while (closed < count) {
+    val n = net.wait(p, evs, netForever)
+    if (n == fsFail) { break }
+    for (k in 0u64 until n) {
+      val h = evs.loadLe64(16u64 * k)
+      val fl = evs.loadLe64(16u64 * k + 8u64)
+      if (h == l) {
+        while (true) {
+          val c = net.accept(l)
+          if (c == 0) { break }
+          net.watch(p, c, 1)
+          for (j in st.len until 3u64 * c + 3u64) { st.push(0u64) }
+          st[3u64 * c] = 1u64
+          st[3u64 * c + 1u64] = 0u64
+          st[3u64 * c + 2u64] = 0u64
+        }
+      } else if (3u64 * h < st.len && st[3u64 * h] == 1u64) {
+        var shut = false
+        if (fl & 2u64 != 0u64 && pendOf == h) {
+          if (!drain(net, p, h, pend, st)) { shut = true }
+        }
+        if (!shut && fl & 1u64 != 0u64 && (pend.len == 0u64 || pendOf == h) && st[3u64 * h + 2u64] == 0u64) {
+          val r = net.recv(h, buf)
+          if (r == 0u64 || r == fsFail) { shut = true }
+          else if (r != netAgain) {
+            pendOf = h
+            pend.append(buf.sub(0u64, r))
+            st[3u64 * h + 1u64] = st[3u64 * h + 1u64] + r
+            for (j in 0u64 until r) { if (buf[j] == 10u8) { st[3u64 * h + 2u64] = 1u64 } }
+            if (!drain(net, p, h, pend, st)) { shut = true }
+          }
+        }
+        if (!shut && st[3u64 * h + 2u64] == 1u64 && pend.len == 0u64) { shut = true }
+        if (shut) {
+          net.close(h)
+          st[3u64 * h] = 0u64
+          if (pendOf == h) { pend.clear() }
+          out.write(b"echoed ")
+          out.printU64(st[3u64 * h + 1u64])
+          closed = closed + 1u64
+        }
+      }
+    }
+  }
+  net.close(l)
+  out.write(b"served ")
+  out.printU64(closed)
+}
