@@ -1,0 +1,3 @@
+data R(val x: U32)
+fun two(x: U32): (R, U64) = (R(x), 2)
+export fun f(): Bool = two(1) < two(2)

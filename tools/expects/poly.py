@@ -131,6 +131,7 @@ def register(m):
     register_by(m)
     register_eq_values(m)
     register_tuple_values(m)
+    register_eq_more(m)
     register_defaults(m)
     register_show(m)
     register_codec(m)
@@ -704,6 +705,46 @@ def register_tuple_values(m):
         ("pairOut", lambda x: Tup(([x, W(x + 1)], ("P", x, 7))), [[9], [M64]]),
         ("useNamed", lambda x: add(64, add(64, 2000 + mul(64, x, 100), mul(64, x, 2)), add(64, x, 1)),
          [[0], [5], [300]]),
+    ]
+
+
+def register_eq_more(m):
+    """poly_eq_more: arrays through `T: Eq` / `T: Ord` (lexicographic, Python's list order),
+    tuples compared component by component (Python's tuple order), unqualified static calls
+    in impls and associated constants in constants (SPEC-v3 §16.9.4)."""
+    CASE, Trap, div = m.CASE, m.Trap, m.div
+    M8, M32, M64 = 2**8 - 1, 2**32 - 1, 2**64 - 1
+
+    def dm(a, b):
+        return (div(a, b), a % b)
+
+    def arr_max(a, b):
+        x, y = [a, 7], [b, 3]
+        r = y if x < y else x
+        return (r[0] + r[1]) % 256
+
+    def tup_trap(a, b):
+        x = dm(10, a)
+        y = dm(10, b)
+        return x == y
+
+    pairs = [[13, 17], [17, 13], [17, 17], [3, 17], [21, 17], [M64, 0]]
+    CASE["poly_eq_more"] = [
+        ("arrSame", lambda a, b: [a, 1] == [b, 1], [[1, 1], [1, 2], [M64, M64]]),
+        ("arrLess", lambda a, b: [1, a] < [1, b], [[1, 2], [2, 2], [3, 2]]),
+        ("nestedLess", lambda a, b: [[a, 0], [1, 1]] < [[b, 0], [1, 2]], [[1, 1], [2, 1], [0, M32]]),
+        ("recArrLess", lambda a, b: [(a, 1), (0, 0)] < [(b, 1), (0, 1)], [[3, 3], [4, 3], [3, 4]]),
+        ("arrMax", arr_max, [[5, 5], [6, 5], [4, 5], [M8, 0]]),
+        ("tupEq", lambda a, b: dm(a, 10) == dm(b, 10), pairs),
+        ("tupNe", lambda a, b: dm(a, 10) != (b, 3), [[13, 1], [13, 2], [23, 1]]),
+        ("tupLt", lambda a, b: dm(a, 10) < dm(b, 10), pairs),
+        ("tupLe", lambda a, b: dm(a, 10) <= dm(b, 10), pairs),
+        ("tupGt", lambda a, b: dm(a, 10) > dm(b, 10), pairs),
+        ("tupGe", lambda a, b: dm(a, 10) >= dm(b, 10), pairs),
+        ("tupTrap", tup_trap, [[0, 1], [1, 0], [3, 3], [3, 4]]),
+        ("tupArr", lambda a, b: ([a, a], 1) < ([b, b], 1), [[2, 3], [3, 3], [4, 3]]),
+        ("boxZero", lambda x: x == 0, [[0], [4]]),
+        ("widths", lambda x: 80 + 4 + 7 + 9000, [[1]]),
     ]
 
 

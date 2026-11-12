@@ -1,0 +1,118 @@
+>>> arrSame 1 1
+true
+>>> arrSame 1 2
+false
+>>> arrSame 18446744073709551615 18446744073709551615
+true
+>>> arrLess 1 2
+true
+>>> arrLess 2 2
+false
+>>> arrLess 3 2
+false
+>>> nestedLess 1 1
+true
+>>> nestedLess 2 1
+false
+>>> nestedLess 0 4294967295
+true
+>>> recArrLess 3 3
+true
+>>> recArrLess 4 3
+false
+>>> recArrLess 3 4
+true
+>>> arrMax 5 5
+12
+>>> arrMax 6 5
+13
+>>> arrMax 4 5
+8
+>>> arrMax 255 0
+6
+>>> tupEq 13 17
+false
+>>> tupEq 17 13
+false
+>>> tupEq 17 17
+true
+>>> tupEq 3 17
+false
+>>> tupEq 21 17
+false
+>>> tupEq 18446744073709551615 0
+false
+>>> tupNe 13 1
+false
+>>> tupNe 13 2
+true
+>>> tupNe 23 1
+true
+>>> tupLt 13 17
+true
+>>> tupLt 17 13
+false
+>>> tupLt 17 17
+false
+>>> tupLt 3 17
+true
+>>> tupLt 21 17
+false
+>>> tupLt 18446744073709551615 0
+false
+>>> tupLe 13 17
+true
+>>> tupLe 17 13
+false
+>>> tupLe 17 17
+true
+>>> tupLe 3 17
+true
+>>> tupLe 21 17
+false
+>>> tupLe 18446744073709551615 0
+false
+>>> tupGt 13 17
+false
+>>> tupGt 17 13
+true
+>>> tupGt 17 17
+false
+>>> tupGt 3 17
+false
+>>> tupGt 21 17
+true
+>>> tupGt 18446744073709551615 0
+true
+>>> tupGe 13 17
+false
+>>> tupGe 17 13
+true
+>>> tupGe 17 17
+true
+>>> tupGe 3 17
+false
+>>> tupGe 21 17
+true
+>>> tupGe 18446744073709551615 0
+true
+>>> tupTrap 0 1
+trap: division by zero
+>>> tupTrap 1 0
+trap: division by zero
+>>> tupTrap 3 3
+true
+>>> tupTrap 3 4
+false
+>>> tupArr 2 3
+true
+>>> tupArr 3 3
+false
+>>> tupArr 4 3
+false
+>>> boxZero 0
+true
+>>> boxZero 4
+false
+>>> widths 1
+9091

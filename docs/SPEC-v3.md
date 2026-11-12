@@ -1573,13 +1573,9 @@ proofs and `Eq.lawful` in the Lean model are not built, and the laws of a generi
 **Not built yet:** `Option`/`Result` as
 ordinary prelude enums (they stay the built-in generic enums of §0.7, which behave the same;
 the move is cosmetic and waits for a prelude file), the generic statement of a trait law (each impl's instance is stated) and laws
-of generic impls, `Eq.lawful` and the proofs of the derived laws (they are stated and tested, above), `Arbitrary`, the heap codecs (above), `Eq`/`Ord`
-impls for arrays and tuples (the operators on arrays exist; a type parameter cannot be
-instantiated at an array where `T: Eq` is required, and tuples, which are only results,
-have no `==`), `by` on value classes (they wait for `data` D3) and on generic records,
-the generated proofs of delegated laws, associated constants in constant
-expressions (they are methods), static methods called unqualified inside a generic impl;
-for P4: `partial`/`suspend` function
+of generic impls, `Eq.lawful` and the proofs of the derived laws (they are stated and tested, above), `Arbitrary`, the heap codecs (above), `by` on value classes (they wait for `data` D3) and on generic records,
+the generated proofs of delegated laws (`Eq`/`Ord` for arrays and tuples, associated
+constants in constant expressions and unqualified static calls in impls: §16.9.4); for P4: `partial`/`suspend` function
 types, templates in constant initializers, trait methods and operators that are templates,
 `Secret` in function types, and the higher-order Lean form of a template (§15); P6 stored
 closures; `clever expand --sugar` (no stream has built it).
@@ -4369,6 +4365,9 @@ in the commit.
   is one byte (its discriminant) in every format, since no format defines `encodeTag` yet.
 - 2026-11-12 (`core-gaps`): §3.11: the laws of `Eq` and `Ord` are stated in the traits, so
   every impl carries them as tested laws (proofs not built); `clever test` generates sum types.
+- 2026-11-12 (`core-gaps`): §16.9.4, §3.11: `Eq`/`Ord` for arrays, tuple comparisons,
+  unqualified trait methods in impls, associated constants in constants; `clever fmt` keeps
+  `if (c) !x`.
 - 2026-11-12 (`core-gaps`): §16.9.3, SPEC-v2 §3.1: a `const fun` calls any logic function;
   compile-time evaluation runs Mono first.
 - 2026-11-12 (`core-gaps`): §16.9.2, SPEC-v2 §3.1: `type E = T` members of modules.
@@ -4693,6 +4692,41 @@ function under a `const fun`, generic calls in a `const fun` and an initializer;
 `tools/expects/generics.py`), `err_gen_const_calls_{extern,partial}`. The v2 test
 `err_gen_const_calls_fun` (a `const fun` calling a plain `fun`) is now a valid program and
 was removed.
+
+#### 16.9.4 Leftovers of §3.11
+
+- **Arrays have `Eq` and `Ord`** when their elements do: a type parameter bounded by `Eq`
+  or `Ord` may be instantiated at `Array<E, n>`. Elab writes the impl the first time a
+  bound needs it, as the functions `Eq.eq<Array<E, n>>` (`a == b`, element by element) and
+  `Ord.compare<Array<E, n>>` (the `compare` of the first elements that differ, `Equal` if
+  none do; `Ord` brings `Eq`), so Mono and the Lean model (an `instance` of the class)
+  see an ordinary impl. Nested arrays and arrays of records with impls work; an array of
+  `F64` or of a record without the impl does not implement the trait (the usual error).
+  The laws of `Eq` and `Ord` are not stated for these impls (they follow from the
+  elements').
+- **Tuples compare**: `t1 == t2`, `!=`, `<`, `<=`, `>`, `>=` where both operands are tuples
+  (calls or literals; tuples are still not values). Both are evaluated, left first, and
+  destructured, then compared component by component with each component's operator:
+  `==` when all are equal, the order lexicographic. Different arities are the
+  destructuring error; a component without the operator is that operator's error.
+  A tuple still cannot be a type argument, so `T: Eq` never meets one.
+- **Unqualified trait methods in impls**: inside an `impl` (plain or generic), `m(..)` for a
+  method `m` of the trait or its supertraits calls it at `This` (`zero()` is `This.zero()`,
+  `isZero(x)` is `x.isZero()`), as in the trait's default bodies, unless a top-level
+  function is named `m`.
+- **Associated constants and generic functions in constant expressions**: `U64.W` and
+  `T.W` (in a generic body) are calls of the impl's constant, and a constant initializer,
+  array size or `const fun` may use them: the compile-time evaluation runs Mono over what it
+  reaches (§16.9.3), adding the impl functions the reached trait methods resolve to.
+- **`clever fmt`** wrote `if (c) !x` as `if (c)! x`: a `!` after a `)` was taken for the
+  postfix `!`. The `)` that closes the condition of `if`, `while`, `for` or `when` ends no
+  value, so a `!` after it is the prefix operator (golden `tests/fmt/cases/prefix_bang`).
+
+Tests: `tests/cases/poly_eq_more` (arrays, nested arrays and arrays of derived records
+through `T: Eq` / `T: Ord`, every tuple operator, evaluation order, a tuple with an array,
+`zero()` in a plain and a generic impl, `U64.W` in constants and an array size, `T.W` in a
+generic impl; model in `tools/expects/poly.py`), `err_poly_array_{eq_elem,ord_float}`,
+`err_tup_compare_{arity,order}`.
 
 Not done: `MontField`, `QuadExt` and `CubicExt` still carry their by-value twins (`cmul`,
 `cadd`, `cpow`, ...); deleting them in favour of the run-time operations is left to the

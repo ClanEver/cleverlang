@@ -1,4 +1,5 @@
 import Clever.Syntax.AST
+import Clever.Syntax.Parser
 import Clever.Core.Types
 import Clever.Comptime
 import Clever.Core.Index
@@ -1009,6 +1010,8 @@ structure St where
   tplMemo   : List (String × String) := []
   /-- Functions Elab generated: lambdas and template copies (§3.5), in order. -/
   genFuncs  : List String := []
+  /-- The impls of `Eq` and `Ord` Elab wrote for array types (`ensureArrayImpl`). -/
+  arrayImpls : List (String × Ty) := []
   /-- Counter naming template copies. -/
   tplNext   : Nat := 0
   /-- How the next `elabFunc` elaborates a template (set just before the call). -/
@@ -1983,8 +1986,8 @@ partial def monoTables : ElabM (List (String × List (String × Bool)) × List (
     List (String × Ty × List String × List (String × List String))) := do
   let s ← get
   let traits := s.traits.map fun t => (t.name, t.methods)
-  let impls ← (s.impls.filter (·.tparams.isEmpty)).mapM fun i => do
-    pure (i.trait, ← resolveTy i.headTy)
+  let impls := (← (s.impls.filter (·.tparams.isEmpty)).mapM fun i => do
+    pure (i.trait, ← resolveTy i.headTy)) ++ s.arrayImpls
   let genericImpls ← (s.impls.filter (!·.tparams.isEmpty)).mapM fun i => do
     pure (i.trait, ← withTvars i.tparams (resolveTy i.headTy), i.tparams, ← closeBounds i.bounds)
   pure (traits, impls, genericImpls)
@@ -2024,22 +2027,17 @@ partial def evalAtCompileTime (c : String) (pos : Pos) (ty : Ty) (init : Expr)
   let mut prog : Program := {}
   let mut rounds := 0
   repeat
-    let s ← get
-    let reached := s.funcs.filter (seen.contains ·.name)
-    let (traits, impls, genericImpls) ← monoTables
-    let p0 : Program := { datas := s.datas,
-                          funcs := reached.filter (·.tparams.isEmpty) ++ [fn],
-                          generics := reached.filter (!·.tparams.isEmpty),
-                          instances := s.instances, traits, impls, genericImpls }
-    let p1 ← match Mono.run p0 >>= Mono.runData with
-      | .ok p => pure p
-      | .error e => throwAt pos s!"compile-time evaluation of `{c}` failed: {e}"
-    prog := { p1 with consts := s.consts }
-    let defined := p1.funcs.map (·.name)
-    let missing := (p1.funcs.flatMap fun f => (f.codeExprs ++ f.decreases).flatMap Expr.callees)
-      |>.eraseDups |>.filter fun g => !defined.contains g && !seen.contains g
+    -- the impl functions the reached trait methods may resolve to: a plain impl's by its
+    -- instance name, a generic impl's by its own name
+    let st ← get
+    let mut todo2 : List String := st.instances.filterMap fun (n, g, _) =>
+      if seen.contains g && !seen.contains n then some n else none
+    for i in st.impls do
+      let some ti := st.traits.find? (·.name == i.trait) | continue
+      for (m, _) in ti.methods do
+        if seen.contains s!"{i.trait}.{m}" then
+          todo2 := todo2 ++ [Traits.implName i.trait m i.headName]
     let mut more := false
-    let mut todo2 := missing
     while !todo2.isEmpty do
       let g := todo2.head!
       todo2 := todo2.tail
@@ -2052,8 +2050,20 @@ partial def evalAtCompileTime (c : String) (pos : Pos) (ty : Ty) (init : Expr)
       more := true
       for (h, _) in ((← get).callGraph.lookup g).getD [] do
         todo2 := todo2 ++ [h]
+    let s ← get
+    let reached := s.funcs.filter (seen.contains ·.name)
+    let (traits, impls, genericImpls) ← monoTables
+    let p0 : Program := { datas := s.datas,
+                          funcs := reached.filter (·.tparams.isEmpty) ++ [fn],
+                          generics := reached.filter (!·.tparams.isEmpty),
+                          instances := s.instances, traits, impls, genericImpls }
     rounds := rounds + 1
-    if !more || rounds > 100 then break
+    match Mono.run p0 >>= Mono.runData with
+    | .ok p1 =>
+      prog := { p1 with consts := s.consts }
+      if !more then break
+    | .error e =>
+      if !more || rounds > 100 then throwAt pos s!"compile-time evaluation of `{c}` failed: {e}"
   let res : Except String Flow.Interp.RunResult := do
     let (m, _) ← Flow.Lower.lowerProgramWith prog
     let m ← Flow.Legalize.legalize .interp m true
@@ -2805,6 +2815,48 @@ partial def elabAmount (r : Syntax.Expr) (t : Ty) : ElabM Expr := do
     else throwAt r.pos s!"shift amount of type {a.ty} is wider than the shifted value's type {t}; narrow it with `.truncU{w.bits}()`"
   | ta, _ => throwAt r.pos s!"shift amount must be an unsigned integer, found {ta}"
 
+/-- `l op r` on two tuples (SPEC-v3 §16.9.4): both are evaluated (left first) and
+destructured, then compared component by component: `==` when every component is equal,
+`<`, `<=`, `>`, `>=` lexicographically (the first component that differs decides). Each
+component comparison is the operator on that component's type. `none` if `l` is not a
+tuple. -/
+partial def elabTupleCompare? (p : Pos) (op : Syntax.BinOp) (l r : Syntax.Expr) :
+    ElabM (Option Expr) := do
+  let saved ← get
+  let t? ← try pure (some (← withTupleOk true (elabExpr l none)).ty) catch _ => pure none
+  set saved
+  let some t := t? | return none
+  let n := match t with
+    | .tuple ts => ts.length
+    | .adt _ as => if t.isTupleRec then as.length else 0
+    | _ => 0
+  if n == 0 then return none
+  let ls := (List.range n).map fun k => s!"tup$l{k}"
+  let rs := (List.range n).map fun k => s!"tup$r{k}"
+  let id (x : String) : Syntax.Expr := .ident p x
+  let bin (o : Syntax.BinOp) (a b : Syntax.Expr) : Syntax.Expr := .binary p o a b
+  let pairs := ls.zip rs
+  let allEq : Syntax.Expr := match pairs.reverse with
+    | [] => .boolLit p true
+    | (a, b) :: rest => rest.foldl (fun acc (x, y) => bin .and (bin .eq (id x) (id y)) acc)
+        (bin .eq (id a) (id b))
+  -- `<` (and the others) lexicographically: a0 < b0 || a0 == b0 && (..), the last
+  -- component compared with the operator itself
+  let lex (o : Syntax.BinOp) : Syntax.Expr := match pairs.reverse with
+    | [] => .boolLit p false
+    | (a, b) :: rest =>
+      let strict : Syntax.BinOp := match o with | .le => .lt | .ge => .gt | o => o
+      rest.foldl (fun acc (x, y) =>
+        bin .or (bin strict (id x) (id y)) (bin .and (bin .eq (id x) (id y)) acc))
+        (bin o (id a) (id b))
+  let cmp : Syntax.Expr := match op with
+    | .eq => allEq
+    | .ne => .unary p .not allEq
+    | o => lex o
+  let blk : Syntax.Expr := .block p [.valTuple p (ls.map some) l, .valTuple p (rs.map some) r,
+    .expr p cmp]
+  some <$> elabExpr blk (some .bool)
+
 partial def elabBinary (p : Pos) (op : Syntax.BinOp) (l r : Syntax.Expr) (exp : Option Ty) :
     ElabM Expr := do
   -- an overloaded operator (SPEC-v3 §3.4): resolved by the left operand's type head
@@ -2826,6 +2878,8 @@ partial def elabBinary (p : Pos) (op : Syntax.BinOp) (l r : Syntax.Expr) (exp : 
       if let some lv ← lookupLocal? x then
         if ← heapRecE lv.ty then
           throwAt p s!"not implemented yet: `{op.toString}` on {lv.ty}, a record holding heap values"
+    -- SPEC-v3 §16.9.4: two tuples, component by component
+    if let some e ← elabTupleCompare? p op l r then return e
     -- SPEC-v3 §3.4: `==` through `Eq`, `<` through `Ord`, on a record, an enum with an impl,
     -- or a type parameter with the bound
     if let some e ← elabCmpTrait? p op l r then return e
@@ -4112,7 +4166,37 @@ partial def implements (t : Ty) (tr : String) : ElabM Bool := do
           for b in bs do
             unless ← implements ((σ.lookup v).getD (.tvar v)) b do return false
         return true
-    | none => pure false
+    | none =>
+      match t with
+      | .array e _ =>
+        -- SPEC-v3 §16.9.4: an array has `Eq` and `Ord` when its elements do
+        if (tr == "Eq" || tr == "Ord") && (← implements e tr) then
+          if tr == "Ord" then ensureArrayImpl t "Eq"
+          ensureArrayImpl t tr
+          pure true
+        else pure false
+      | _ => pure false
+
+/-- The impl of `Eq` or `Ord` for the array type `t` whose elements have it (SPEC-v3
+§16.9.4), written by Elab as the functions Mono takes for the impl's own:
+`Eq.eq<Array<E, n>>` is `a == b` (element by element) and `Ord.compare<Array<E, n>>` the
+`compare` of the first elements that differ, `Equal` if none do. -/
+partial def ensureArrayImpl (t : Ty) (tr : String) : ElabM Unit := do
+  let .array _ n := t | return
+  let m := if tr == "Eq" then "eq" else "compare"
+  let name := Mono.instName s!"{tr}.{m}" [t]
+  if (← get).funcs.any (·.name == name) || (← get).funBusy.contains name then return
+  let src := if tr == "Eq" then
+      s!"fun f(a: &{t}, b: &{t}): Bool = a == b\n"
+    else
+      s!"fun f(a: &{t}, b: &{t}): Ordering \{\n  for (i in 0u64 until {n}u64) \{\n" ++
+      s!"    val c = a[i].compare(b[i])\n    if (!orderingIs(c, 1u8)) \{ return c }\n  }\n" ++
+      "  Ordering.Equal\n}\n"
+  let .ok prog := Syntax.Parser.parseProgram src
+    | throw s!"internal error: the impl of {tr} for {t} does not parse"
+  let some (.func d) := prog.decls.head? | return
+  elabFunc { d with name }
+  modify fun s => { s with genFuncs := s.genFuncs ++ [name], arrayImpls := s.arrayImpls ++ [(tr, t)] }
 
 /-- `recv.m(args)` / `T.m(args)` on a trait method (SPEC-v3 §3.4): the trait is the one
 among those declaring `m` that the receiver's type implements (exactly one); the call is the
@@ -7215,8 +7299,8 @@ def elabProgramWith (prog : Syntax.Program) (index : Bool)
       generics
       instances := s.instances
       traits := traitInfos.map fun t => (t.name, t.methods)
-      impls := ← (implInfos.filter (·.tparams.isEmpty)).mapM fun i => do
-        pure (i.trait, ← resolveTy i.headTy)
+      impls := (← (implInfos.filter (·.tparams.isEmpty)).mapM fun i => do
+        pure (i.trait, ← resolveTy i.headTy)) ++ s.arrayImpls
       genericImpls := ← (implInfos.filter (!·.tparams.isEmpty)).mapM fun i => do
         pure (i.trait, ← withTvars i.tparams (resolveTy i.headTy), i.tparams, ← closeBounds i.bounds)
       reduces := s.reduces

@@ -235,6 +235,23 @@ def roles (its : Array Item) : Array Role := Id.run do
         let mut j := q + 1
         while j < toks.size && tokAt j != .rbrace do j := j + 1
         if j < toks.size then r := r.set! toks[j]! .importClose
+  -- the `(` of each `)`: the `)` that closes `if (..)`, `while (..)`, `for (..)` or `when (..)`
+  -- ends no value, so a `!` after it is the prefix `!` (`if (c) !x`)
+  let mut openOf : Std.HashMap Nat Nat := {}
+  let mut stack : List Nat := []
+  for q in [0:toks.size] do
+    match tokAt q with
+    | .lparen => stack := q :: stack
+    | .rparen =>
+      match stack with
+      | o :: rest => openOf := openOf.insert q o; stack := rest
+      | [] => pure ()
+    | _ => pure ()
+  let closesCond (q : Nat) : Bool := match openOf[q]? with
+    | some o => o > 0 && (match tokAt (o - 1) with
+      | .kw .if | .kw .while | .kw .for | .kw .when => true
+      | _ => false)
+    | none => false
   -- prefix operators and postfix `!!`
   for q in [0:toks.size] do
     let i := toks[q]!
@@ -245,7 +262,8 @@ def roles (its : Array Item) : Array Role := Id.run do
       match tokAt (q - 1), r[toks[q - 1]!]! with
       | _, .genClose => true
       | _, .postfixBang => true
-      | .ident _, _ | .intLit .., _ | .floatLit .., _ | .bytesLit _, _ | .rparen, _ | .rbracket, _ | .rbrace, _
+      | .rparen, _ => !closesCond (q - 1)
+      | .ident _, _ | .intLit .., _ | .floatLit .., _ | .bytesLit _, _ | .rbracket, _ | .rbrace, _
       | .kw .true, _ | .kw .false, _ | .kw .null, _ | .question, _ => true
       | _, _ => false
     match t with

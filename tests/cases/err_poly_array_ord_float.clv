@@ -1,0 +1,2 @@
+fun <T: Ord> less(a: T, b: T): Bool = a < b
+export fun f(x: F64): Bool = less([x], [x])

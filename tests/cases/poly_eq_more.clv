@@ -1,0 +1,65 @@
+// SPEC-v3 §16.9.4: arrays have `Eq` and `Ord` when their elements do, so a bounded type
+// parameter takes them; tuples compare with `==`, `!=`, `<`, `<=`, `>`, `>=` component by
+// component; an impl calls its trait's methods unqualified, static ones too; an associated
+// constant is a constant expression.
+
+fun <T: Eq> same(a: T, b: T): Bool = a == b
+fun <T: Ord> less(a: T, b: T): Bool = a < b
+fun <T: Ord> maxOf(a: T, b: T): T = if (a < b) b else a
+
+@derive(Eq, Ord)
+data P(val x: U32, val y: U32)
+
+export fun arrSame(a: U64, b: U64): Bool = same([a, 1], [b, 1])
+export fun arrLess(a: U64, b: U64): Bool = less([1, a], [1, b])
+export fun nestedLess(a: U32, b: U32): Bool = less([[a, 0], [1, 1]], [[b, 0], [1, 2]])
+export fun recArrLess(a: U32, b: U32): Bool = less([P(a, 1), P(0, 0)], [P(b, 1), P(0, 1)])
+export fun arrMax(a: U8, b: U8): U8 {
+  val m = maxOf([a, 7], [b, 3])
+  m[0] +% m[1]
+}
+
+fun divMod(a: U64, b: U64): (U64, U64) = (a / b, a % b)
+fun withArr(a: U64): (Array<U64, 2>, U64) = ([a, a], 1)
+
+export fun tupEq(a: U64, b: U64): Bool = divMod(a, 10) == divMod(b, 10)
+export fun tupNe(a: U64, b: U64): Bool = divMod(a, 10) != (b, 3u64)
+export fun tupLt(a: U64, b: U64): Bool = divMod(a, 10) < divMod(b, 10)
+export fun tupLe(a: U64, b: U64): Bool = divMod(a, 10) <= divMod(b, 10)
+export fun tupGt(a: U64, b: U64): Bool = divMod(a, 10) > divMod(b, 10)
+export fun tupGe(a: U64, b: U64): Bool = divMod(a, 10) >= divMod(b, 10)
+// the right operand is evaluated after the left: its trap comes second
+export fun tupTrap(a: U64, b: U64): Bool = divMod(10, a) == divMod(10, b)
+export fun tupArr(a: U64, b: U64): Bool = withArr(a) < withArr(b)
+
+trait Zero {
+  fun zero(): This
+  fun isZero(&this): Bool
+  const W: U32
+}
+
+impl Zero for U64 {
+  fun zero(): U64 = 0
+  fun isZero(&this): Bool = this == zero()
+  const W: U32 = 8
+}
+
+data Box<T>(val v: T)
+
+impl<T: Zero> Zero for Box<T> {
+  fun zero(): Box<T> = Box(T.zero())
+  // `zero()` is `This.zero()`
+  fun isZero(&this): Bool {
+    val z = zero()
+    z.v.isZero() && this.v.isZero()
+  }
+  const W: U32 = T.W + 1
+}
+
+const BOX_W: U32 = U64.W * 10
+fun <T: Zero> widthOf(x: T): U32 = T.W
+const WORDS: U32 = U64.W / 2
+const TABLE: Array<U8, WORDS> = [7; WORDS]
+
+export fun boxZero(x: U64): Bool = Box(x).isZero()
+export fun widths(x: U64): U32 = BOX_W + WORDS + TABLE[3].toU32() + widthOf(Box(x)) * 1000

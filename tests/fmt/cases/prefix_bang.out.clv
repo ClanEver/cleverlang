@@ -1,0 +1,9 @@
+// `!` after the `)` of `if (..)` is the prefix `!`
+fun f(c: Bool, x: Bool): Bool {
+  val y = x
+  if (c) !x else y
+}
+fun g(c: Bool, x: Bool): Bool = if (c) !x else (x)
+fun h(c: Bool, x: Bool): Bool = if (c) !(x && c) else !x
+fun k(c: Bool, x: Bool): Bool = when { c -> !x
+  else -> (x) }

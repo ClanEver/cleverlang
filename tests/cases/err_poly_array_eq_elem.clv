@@ -1,0 +1,3 @@
+data R(val x: U32)
+fun <T: Eq> same(a: T, b: T): Bool = a == b
+export fun f(x: U32): Bool = same([R(x)], [R(1)])

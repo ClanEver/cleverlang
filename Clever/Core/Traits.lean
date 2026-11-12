@@ -310,6 +310,7 @@ def desugar (prog : Program) : Except String (Program × List TraitInfo × List 
   let traits : List TraitDecl := prog.decls.filterMap fun | .trait d => some d | _ => none
   let typeNames : List String := prog.decls.filterMap fun
     | .data d => some d.name | .enum d => some d.name | _ => none
+  let topFuns : List String := prog.decls.filterMap fun | .func f => some f.name | _ => none
   let mut supersOf : List (String × List String) := []
   for t in traits do supersOf := supersOf ++ [(t.name, ← superClosure traits t)]
   let mut infos : List TraitInfo := []
@@ -392,8 +393,11 @@ def desugar (prog : Program) : Except String (Program × List TraitInfo × List 
         let params := m.params.map fun q => { q with ty := substThis i.head q.ty }
         let fname := implName i.trait m.name hname
         let ret := m.ret.map (substThis i.head)
+        -- SPEC-v3 §16.9.4: inside an impl, too, the trait's methods (static ones included)
+        -- are called unqualified, unless a top-level function has the name
+        let ownImpl := own.filter fun (n, _) => !topFuns.contains n
         let body := if copied.any (·.name == m.name) && !i.methods.any (·.name == m.name)
-          then qualBody own "This" m.body else m.body
+          then qualBody own "This" m.body else qualBody ownImpl "This" m.body
         out := out.push (.func { m with name := fname, params, ret, body,
                                         tparams := i.tparams, bounds := i.bounds })
       -- SPEC-v3 §3.4: each law of the trait, stated for a plain impl's head (proven when the
