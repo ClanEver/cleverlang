@@ -4319,13 +4319,24 @@ Pasta's p.
 
 ### 16.3 Short Weierstrass curves
 
-`lib/crypto/weierstrass.clv`: `module ShortWeierstrass(F, S, A, B, GX, GY)` over a field
-instance F with scalars in S. Projective coordinates and the complete addition formulas of
-Renes, Costello and Batina (EUROCRYPT 2016): Algorithm 7 for a = 0, 4 for a = -3, 1
-otherwise; doubling is addition. Scalar multiplication by a fixed 4-bit window over every
-bit with a scanning table lookup (constant time), Shamir's trick for [k1] P + [k2] Q,
-SEC 1 point encodings (uncompressed and compressed), ECDSA verification (SEC 1 §4.1.4) and
-ECDH (SEC 1 §3.3.1).
+`lib/crypto/weierstrass.clv`: `module ShortWeierstrass(F, S, A, B, GX, GY, BETA, LAMBDA,
+MB1, MB2, G1, G2)` over a field instance F with scalars in S. Projective coordinates and
+the complete addition formulas of Renes, Costello and Batina (EUROCRYPT 2016): Algorithm 7
+for a = 0, 4 for a = -3, 1 otherwise, and their complete doublings (Algorithms 9, 6, 3:
+6 to 8 products instead of 12). Scalar multiplication by signed 5-bit windows (Booth
+recoding, digits in [-16, 16], a 16-entry table of [1] P .. [16] P read by a full scan and
+a conditional negation; constant time), Shamir's trick for [k1] P + [k2] Q, SEC 1 point
+encodings (uncompressed and compressed), ECDSA verification (SEC 1 §4.1.4) and ECDH
+(SEC 1 §3.3.1).
+
+The GLV endomorphism (Gallant, Lambert and Vanstone 2001): BETA, a cube root of unity in
+F, with LAMBDA in S such that (x, y) -> (beta x, y) is [lambda], and libsecp256k1's split
+basis (MB1 = -b1, MB2 = -b2, G1, G2: c_i = round(k g_i / 2^(64 (S.W + 2))), k2 = c1 MB1 +
+c2 MB2, k1 = k - k2 lambda). All zero means no endomorphism. With one, [k] P splits k in
+constant time into halves of magnitude below 2^(32 S.W) (conditionally negated with
+their tables) and runs both through one chain of 32 S.W doublings. secp256k1 has it;
+`tests/crypto/ecdsa_ref.py` checks the split's bound on its scalars and 20,000 random
+ones, and calls the curve at the split's extremes.
 
 `lib/crypto/ecdsa.clv`: secp256k1, P-256 and P-384; tests: every Wycheproof ECDSA P1363
 vector of the three curves whose signature has the right size and every ECDH ecpoint
@@ -4392,7 +4403,8 @@ Ed448 has no wasm-direct run: it uses `Bytes`, which the frozen direct emitter d
 support (SPEC-v2 §0.3 rule 7).
 
 Not built: hash to curve (RFC 9380 simplified SWU), ECDSA and Ed448 signing, compressed
-G1 / G2 serialisation with the BLS12-381 flag bits and subgroup checks, GLV endomorphisms.
+G1 / G2 serialisation with the BLS12-381 flag bits and subgroup checks, the GLV
+endomorphism of BLS12-381's G1 (only secp256k1 has one, §16.3).
 
 ### 16.6 Laws
 
