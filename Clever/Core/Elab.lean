@@ -1419,15 +1419,21 @@ partial def tyHasAdt : Ty → Bool
 
 /-- Does `t` hold a stored function (SPEC-v3 §3.5 P6), also inside records (to depth
 `d`; records are not recursive)? -/
-partial def tyHasFn (env : RecordEnv) : Nat → Ty → Bool
+partial def tyHasFn (env : RecordEnv) (d : Nat) (t : Ty) : Bool :=
+  go [] d t
+where
+  -- `seen`: the types already being visited (a recursive enum, SPEC-v3 §1.7 D4, contains
+  -- itself, and its fields are visited once)
+  go (seen : List String) : Nat → Ty → Bool
   | 0, _ => false
-  | _, .adt n [] =>
-    n.startsWith "Fn<(" ||
-      ((env.find? n).map fun dd => dd.variants.any (·.fields.any (tyHasFn env 15 ·.ty))).getD false
-  | d + 1, .adt _ as => as.any (tyHasFn env d)
-  | d + 1, .array e _ | d + 1, .slice e => tyHasFn env d e
-  | d + 1, .tuple ts => ts.any (tyHasFn env d)
-  | d + 1, .record n => ((env.find? n).map fun dd => dd.fields.any (tyHasFn env d ·.ty)).getD false
+  | d + 1, .adt n [] =>
+    n.startsWith "Fn<(" || (!seen.contains n &&
+      ((env.find? n).map fun dd => dd.variants.any (·.fields.any (go (n :: seen) 15 ·.ty))).getD false)
+  | d + 1, .adt _ as => as.any (go seen d)
+  | d + 1, .array e _ | d + 1, .slice e => go seen d e
+  | d + 1, .tuple ts => ts.any (go seen d)
+  | d + 1, .record n => !seen.contains n &&
+      ((env.find? n).map fun dd => dd.fields.any (go (n :: seen) d ·.ty)).getD false
   | _, _ => false
 
 /-- Does `t` contain an enum, `Option` or `Result`? A generic record (`Ty.adt` until Mono,
@@ -1911,7 +1917,7 @@ partial def resolveTyL : Syntax.TypeExpr → ElabM (Ty × Labels)
   | .array _ el len => do
     let (t, l) ← resolveTyL el
     if t.isSlice then throwAt el.pos sliceMsg
-    if ← heapTyE t then throwAt el.pos "not implemented yet: heap values in arrays"
+    if t.isHeap || (← heapEnumE t) then throwAt el.pos "not implemented yet: heap values in arrays"
     if t.isTupleLike then throwAt el.pos "an array element cannot be a tuple"
     let n ← resolveLen len
     pure (.array t n, if l == .pub then .pub else .elems l)
