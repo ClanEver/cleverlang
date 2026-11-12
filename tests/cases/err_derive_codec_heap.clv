@@ -1,4 +1,4 @@
-// A decoder of a `Bytes` field would return a heap value in a `Result` payload, which is
-// not built yet (SPEC-v3 §2.12).
+// A `Map` field has no `Codec` impl yet (SPEC-v3 §3.6): the derived encoder names the one it
+// would need.
 @derive(Codec<Scale>)
-data Msg(val to: U32, val body: Bytes)
+data Msg(val to: U32, val index: Map<U32, U64>)

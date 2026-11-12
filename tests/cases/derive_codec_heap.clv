@@ -1,0 +1,92 @@
+// `Codec<Scale>` of heap values (SPEC-v3 §3.6, §2.12): the prelude impl for `Buf<T>` (a
+// compact count, then each element; so `Bytes` is a compact length and its bytes), a derived
+// `String` field (its UTF-8 bytes; invalid UTF-8 is `Invalid`), and `@derive(Codec<Scale>)` on
+// records and an enum whose fields hold them, a `Bytes?` and a `Result<String, U8>`: decoders
+// return heap values inside `Result` payloads. Lengths beyond the input are `Eof` before
+// anything is allocated.
+
+@derive(Codec<Scale>)
+data Packet(val to: U32, val body: Bytes, val name: String, val tag: Bytes?, val xs: Buf<U16>,
+  val r: Result<String, U8>)
+
+@derive(Codec<Scale>)
+data Name(val s: String)
+
+@derive(Codec<Scale>)
+enum Frame { Empty, Data(val p: Packet), Text(val s: String) }
+
+fun errCode(e: DecodeError): U8 = when (e) {
+  DecodeError.Eof -> 1u8
+  DecodeError.Invalid -> 2u8
+  DecodeError.NonCanonical -> 3u8
+  DecodeError.Overflow -> 4u8
+}
+
+fun <T: Codec<Scale>> decodeShow(b: &Bytes): String {
+  val r = T.decode(b, 0u64)
+  when (r) {
+    is Ok -> {
+      var again = Bytes()
+      r.value.value.encode(again)
+      "ok ${r.value.next} $again"
+    }
+    is Err -> "err ${errCode(r.error)}"
+  }
+}
+
+fun bytesOf(n: U64, k: U8): Bytes {
+  var b = Bytes()
+  for (i in 0u64 until n) { b.push(i.truncU8() +% k) }
+  b
+}
+
+fun packet(n: U64, k: U8): Packet {
+  var xs = Buf<U16>()
+  for (i in 0u64 until n % 5u64) { xs.push((i * 1000u64).truncU16() +% k.toU16()) }
+  Packet(
+    k.toU32() * 65537u32,
+    bytesOf(n, k),
+    "p${n}é",
+    if (k % 2u8 == 0u8) null else Some(bytesOf(k.toU64() % 4u64, 9u8)),
+    xs,
+    if (k > 3u8) Ok("ok$k") else Err(k)
+  )
+}
+
+export fun encBytes(n: U64, k: U8): Bytes {
+  var out = Bytes()
+  scaleEncode(bytesOf(n, k), out)
+  out
+}
+
+export fun encString(n: U64): Bytes {
+  var out = Bytes()
+  Name("s€$n").encode(out)
+  out
+}
+
+export fun encPacket(n: U64, k: U8): Bytes {
+  var out = Bytes()
+  packet(n, k).encode(out)
+  out
+}
+
+export fun encFrames(n: U64, k: U8): Bytes {
+  var out = Bytes()
+  Frame.Empty.encode(out)
+  Frame.Text("t$k").encode(out)
+  Frame.Data(packet(n, k)).encode(out)
+  out
+}
+
+export fun roundtrip(n: U64, k: U8, pre: U8, post: U8): Bool {
+  val a = packet(n, k).roundtrips(pre, post)
+  val b = Frame.Data(packet(n, k)).roundtrips(post, pre)
+  a && b && Frame.Text("x$n").roundtrips(pre, post)
+}
+
+export fun decBytes(b: &Bytes): String = decodeShow<Bytes>(b)
+export fun decString(b: &Bytes): String = decodeShow<Name>(b)
+export fun decBuf(b: &Bytes): String = decodeShow<Buf<U16>>(b)
+export fun decPacket(b: &Bytes): String = decodeShow<Packet>(b)
+export fun decFrame(b: &Bytes): String = decodeShow<Frame>(b)

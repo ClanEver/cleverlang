@@ -899,7 +899,11 @@ def register_codec(m):
     def enc(t, v):
         if t == "bool":
             return bytes([1 if v else 0])
+        if t in ("bytes", "str"):
+            return compact_enc(len(v)) + bytes(v)
         k = t[0]
+        if k == "buf":
+            return compact_enc(len(v)) + b"".join(enc(t[1], x) for x in v)
         if k == "u":
             return v.to_bytes(t[1] // 8, t[2])
         if k == "i":
@@ -933,7 +937,27 @@ def register_codec(m):
             if x > 1:
                 raise DecErr(INVALID)
             return x == 1, o + 1
+        if t in ("bytes", "str"):
+            n, o = compact_dec(b, o)
+            if o > len(b) or n > len(b) - o:
+                raise DecErr(EOF_)
+            v = bytes(b[o:o + n])
+            if t == "str":
+                try:
+                    v.decode("utf-8")
+                except UnicodeDecodeError:
+                    raise DecErr(INVALID)
+            return v, o + n
         k = t[0]
+        if k == "buf":
+            n, o = compact_dec(b, o)
+            if o > len(b) or n > len(b) - o:
+                raise DecErr(EOF_)
+            out = []
+            for _ in range(n):
+                x, o = dec(t[1], b, o)
+                out.append(x)
+            return out, o
         if k in ("u", "i"):
             n = t[1] // 8
             if o + n > len(b):
@@ -1087,6 +1111,75 @@ def register_codec(m):
                                   [255, M128, 65535, 255, 255, 255], [9, 63, 64, 1, 8, 17],
                                   [3, 16384, 300, 3, 100, 200]]),
         ("formats", formats, [[1, 0], [1, 2], [M32, 0x01020304], [0x0a0b0c0d, M32]]),
+    ]
+    register_codec_heap(m, enc, dec, compact_enc, DecErr, B, S, U16, U32)
+
+
+def register_codec_heap(m, enc, dec, compact_enc, DecErr, B, S, U16, U32):
+    """derive_codec_heap: the SCALE model of `register_codec` with `Bytes`/`String` (a compact
+    length, then the bytes; invalid UTF-8 is Invalid=2) and `Buf<T>` (a compact count, then
+    each element); a length beyond the input is Eof=1 before any element is read."""
+    CASE = m.CASE
+    STR, BYTES = "str", "bytes"
+    PACKET = ("rec", [U32, BYTES, STR, ("opt", BYTES), ("buf", U16), ("res", STR, ("u", 8, "little"))])
+    FRAME = ("enum", {0: [], 1: [PACKET], 2: [STR]})
+
+    def bytes_of(n, k):
+        return bytes((i + k) % 256 for i in range(n))
+
+    def packet(n, k):
+        xs = [(i * 1000 + k) % 65536 for i in range(n % 5)]
+        return ((k * 65537) % 2**32, bytes_of(n, k), ("p%dé" % n).encode(),
+                None if k % 2 == 0 else bytes_of(k % 4, 9), xs,
+                ("ok", b"ok%d" % k) if k > 3 else ("err", k))
+
+    def roundtrips(t, v, pre, post):
+        e = enc(t, v)
+        p = bytes((pre + i) % 256 for i in range(pre % 9))
+        s = bytes((post - i) % 256 for i in range(post % 9))
+        try:
+            x, nxt = dec(t, p + e + s, len(p))
+        except DecErr:
+            return False
+        return nxt == len(p) + len(e) and enc(t, x) == e
+
+    def roundtrip(n, k, pre, post):
+        return (roundtrips(PACKET, packet(n, k), pre, post)
+                and roundtrips(FRAME, (1, [packet(n, k)]), post, pre)
+                and roundtrips(FRAME, (2, [b"x%d" % n]), pre, post))
+
+    def decode_show(t):
+        def f(b):
+            b = bytes(b)
+            try:
+                x, nxt = dec(t, b, 0)
+            except DecErr as e:
+                return S(f"err {e.args[0]}")
+            return S(f"ok {nxt} {enc(t, x).hex()}")
+        return f
+
+    def frames(n, k):
+        return B(enc(FRAME, (0, [])) + enc(FRAME, (2, [b"t%d" % k])) + enc(FRAME, (1, [packet(n, k)])))
+
+    long_ = [0x01, 0x01] + [7] * 64
+    CASE["derive_codec_heap"] = [
+        ("encBytes", lambda n, k: B(enc(BYTES, bytes_of(n, k))), [[0, 0], [3, 250], [63, 1], [64, 2], [300, 7]]),
+        ("encString", lambda n: B(enc(STR, ("s€%d" % n).encode())), [[0], [12345], [2**64 - 1]]),
+        ("encPacket", lambda n, k: B(enc(PACKET, packet(n, k))), [[0, 0], [3, 5], [9, 4], [70, 3], [4, 255]]),
+        ("encFrames", frames, [[0, 0], [2, 7], [66, 2]]),
+        ("roundtrip", roundtrip, [[0, 0, 0, 0], [3, 5, 4, 9], [9, 4, 8, 1], [70, 3, 255, 255], [4, 255, 17, 3]]),
+        ("decBytes", decode_show(BYTES), [[[]], [[0]], [[4, 9]], [[8, 9]], [[8, 9, 10, 11]],
+                                          [long_], [[0x01, 0x01] + [7] * 63], [[0xfd, 0xff]], [[0xff] * 20]]),
+        ("decString", decode_show(("rec", [STR])), [[[]], [[0]], [[8, 0x68, 0x69]], [[8, 0xc3, 0xa9]], [[4, 0xc3]],
+                                           [[4, 0xff]], [[12, 0xed, 0xa0, 0x80]], [[16, 0xf0, 0x9f, 0x98, 0x80, 1]]]),
+        ("decBuf", decode_show(("buf", U16)), [[[]], [[0]], [[4, 1, 2]], [[8, 1, 2, 3]], [[8, 1, 2, 3, 4]],
+                                                [[0xfe, 0xff, 0xff, 0xff]]]),
+        ("decPacket", decode_show(PACKET), [
+            [list(enc(PACKET, packet(3, 5)))], [list(enc(PACKET, packet(3, 5)))[:-1]],
+            [list(enc(PACKET, packet(0, 0)))], [[1, 0, 0, 0, 0, 0, 0, 2, 0, 0]],
+            [[1, 0, 0, 0, 0, 4, 0xc3, 0, 0, 0, 0]], [[1, 0, 0, 0, 0, 0, 0, 0, 0, 2, 0]]]),
+        ("decFrame", decode_show(FRAME), [[[0]], [[3]], [[2, 12, 116, 0x35]], [[2, 8, 116, 0x35]],
+                                           [list(frames(2, 7).b[1:])], [[1] + list(enc(PACKET, packet(9, 4)))]]),
     ]
 
 

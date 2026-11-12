@@ -275,3 +275,31 @@ fun <T: Codec<Scale>> scaleEncode(x: T, out: &mut Buf<U8>) { x.encode(out) }
 
 fun <T: Codec<Scale>> scaleDecode(b: &Bytes, off: U64): Result<Decoded<T>, DecodeError> =
   T.decode(b, off)
+
+// Heap values (SPEC-v3 §3.6, §2.12): a compact count, then each element through its own
+// impl, so `Bytes` (`Buf<U8>`) is a compact length and its bytes. A count longer than the
+// input left is `Eof` before anything is allocated. A `String` field of a derived impl is its
+// UTF-8 bytes (`Derive`; invalid UTF-8 is `Invalid`): `String` has no impl of its own, since
+// the Lean model's `String` is its bytes, which `Buf<U8>`'s impl already covers.
+
+impl<T: Codec<Scale>> Codec<Scale> for Buf<T> {
+  fun encode(&this, out: &mut Buf<U8>) {
+    scaleCompactPut(out, this.len.toU128())
+    for (x in this) { x.encode(out) }
+  }
+  fun decode(b: &Bytes, off: U64): Result<Decoded<Buf<T>>, DecodeError> {
+    val d = scaleCompactGet(b, off)?
+    // every element takes at least one byte: a longer count is `Eof` before allocating
+    if (d.next > b.len) return Err(DecodeError.Eof)
+    if (d.value > (b.len - d.next).toU128()) return Err(DecodeError.Eof)
+    val n = d.value.truncU64()
+    var v = Buf<T>.withCapacity(n)
+    var o = d.next
+    for (i in 0u64 until n) {
+      val e = T.decode(b, o)?
+      v.push(e.value)
+      o = e.next
+    }
+    Ok(Decoded(v, o))
+  }
+}

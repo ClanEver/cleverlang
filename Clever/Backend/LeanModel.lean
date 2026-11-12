@@ -982,7 +982,15 @@ partial def compileExpr (fc : FCtx) : Expr → CM CE
       s!"(match {cx.term} with | {fc.env.ctorPat x.ty v (some (k, "_f"))} => _f{alt})" }
   | .unwrapFail ty _ => effect [] s!"(Except.error Trap.unwrap : Except Trap {tyStr fc.env ty})"
   | .cases ty (.var st n _) arms dflt =>
-    if RecordEnv.isHeapEnum fc.env.prog.datas st then
+    -- a heap enum, and every generic sum type and instance of one: a generic body and its
+    -- Mono instance compile alike (their `.mono` theorem is `rfl`), and an instance at a heap
+    -- type is a heap enum
+    let generic := match st with
+      | .adt "std$Map" _ | .adt "std$Set" _ => false
+      | .adt n args => !args.isEmpty ||
+          ((fc.env.prog.datas.find? (·.name == n)).any (·.instOf.isSome))
+      | _ => false
+    if RecordEnv.isHeapEnum fc.env.prog.datas st || generic then
       compileMatch fc ty st (fc.local n) arms dflt
     else compileCases fc ty (.var st n .own) arms dflt
   | .cases ty sc arms dflt => compileCases fc ty sc arms dflt
@@ -2491,8 +2499,14 @@ def buildEnv (p : Program) (moduleName : String) : Except String (Env × List Fu
     (p.genericImpls.map fun (t, h, _, _) =>
       ((p.traits.lookup t).getD []).map fun (m, _) => s!"{t}.{m}<{toString h}>").find? (·.contains n)
       |>.getD []
+  -- a call at a type parameter (`Tr.m<T>`) goes through the instance argument `[Tr T]`,
+  -- so it needs no generic impl's methods first (impls for `Box<T>` and `Buf<T>` calling
+  -- each other's trait at `T` are no cycle)
+  let atTvar (c : String) : Bool :=
+    ((p.instances.find? (·.1 == c)).map (·.2.2.any Ty.hasTvar)).getD false
   let deps (n : String) := ((sums.lookup n).map (·.calls.flatMap fun c =>
     let c' := normCallee p c
+    if atTvar c then [c'] else
     c' :: ((((traitMethod? p c').map fun (tr, _) => implFns tr).getD []).filter
       fun x => !(siblings n).contains x))).getD []
   for (fn, s) in sums do

@@ -161,6 +161,11 @@ partial def substThis (h : TypeExpr) : TypeExpr → TypeExpr
 def scalarNames : List String :=
   ["Bool", "U8", "U16", "U32", "U64", "U128", "I8", "I16", "I32", "I64", "I128", "F32", "F64", "FastF32"]
 
+/-- The built-in heap types an impl may name as its head (SPEC-v3 §3.4, §3.6: the heap
+codecs). Not `String`: the Lean model's `String` is its bytes, so an impl for it would be a
+second instance for `Buf<U8>`. -/
+def heapHeads : List String := ["Bytes", "Buf"]
+
 /-- The supertraits of `t`, transitively, in order; an error on a cycle or an unknown name. -/
 partial def superClosure (traits : List TraitDecl) (t : TraitDecl) (path : List String := []) :
     Except String (List String) := do
@@ -354,7 +359,7 @@ def desugar (prog : Program) : Except String (Program × List TraitInfo × List 
         | _ => errAt i.pos s!"`impl {i.trait} for ..`: the head must be a type name or a generic type `H<T, ..>`"
       let some hname := headText i.head
         | errAt hp s!"`impl {i.trait} for ..`: the arguments of the head must be type names or type parameters"
-      unless typeNames.contains h || scalarNames.contains h do
+      unless typeNames.contains h || scalarNames.contains h || heapHeads.contains h do
         errAt hp s!"`impl {i.trait} for {h}`: `{h}` is not a type declared here or a built-in scalar (impls for type parameters, blanket impls, are not allowed, SPEC-v3 §3.4 rule 3)"
       -- SPEC-v3 §5.7: NaN breaks reflexivity and totality, so floats have no `Eq`/`Ord`
       if (h == "F32" || h == "F64" || h == "FastF32") && (i.trait == "Eq" || i.trait == "Ord") then
@@ -366,6 +371,10 @@ def desugar (prog : Program) : Except String (Program × List TraitInfo × List 
       for (tp, v) in i.tparams do
         unless (hname.splitOn v).length > 1 do
           errAt tp s!"type parameter `{v}` of `impl {i.trait} for {hname}` does not occur in the head (SPEC-v3 §3.4 rule 4)"
+      -- `Bytes` is `Buf<U8>`: an impl for each would be two impls for one type
+      if let some o := impls.find? fun o => o.trait == i.trait &&
+          ((o.head == "Bytes" && h == "Buf") || (o.head == "Buf" && h == "Bytes")) then
+        errAt i.pos s!"`impl {i.trait} for {hname}` overlaps the impl for {o.head} at {o.pos}: `Bytes` is `Buf<U8>` (SPEC-v3 §3.4 rule 1)"
       if let some o := impls.find? fun o => o.trait == i.trait && o.head == h then
         errAt i.pos s!"a second `impl {i.trait} for {h}` (the first is at {o.pos}); at most one impl per trait and type (SPEC-v3 §3.4 rule 1)"
       for m in i.methods do

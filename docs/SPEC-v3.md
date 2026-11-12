@@ -1663,8 +1663,22 @@ truncated, invalid and non-canonical input, a second format `Le` for the same ty
 C, wasm-c, JS and the Lean model (`tests/cases/derive_codec`, `err_derive_codec_*`,
 `err_poly_codec_*`); `clever test` checks both laws of every scalar impl and `canonical` of
 every derived one (`roundtrip` of a derived record or enum needs `Arbitrary`; the case checks it
-on chosen values). Not built: `Bytes`, `String`, `Buf<T>` (compact length prefix) and `Map`
-codecs, which need heap values in `Result` payloads (§2.12), the recorded vectors of
+on chosen values). **Heap codecs (stream `lang-data`, 2026-11-12):** the prelude's
+`impl<T: Codec<Scale>> Codec<Scale> for Buf<T>` (a compact count, then each element; so
+`Bytes`, which is `Buf<U8>`, is a compact length and its bytes, SCALE's `Vec<u8>`; a count
+beyond the input is `Eof` before anything is allocated), and derived impls whose fields are
+`Bytes`, `Buf<T>`, `String` (written out by the derive as its UTF-8 bytes through the `Bytes`
+impl; invalid UTF-8 is `Invalid`), `T?` and `Result` of them: decoders return heap values in
+`Result` payloads (§1.8, §2.12) and are destructured (`val (v, next) = ..?`), so a heap value is
+moved, never copied. Impls may name `Bytes` and `Buf` as heads (`Traits.heapHeads`; an impl for
+both of one trait is an overlap error, and `Buf<T>` in generic code is allowed, Mono rejecting
+an instance with a non-scalar element); `String` may not be a head, since the Lean model's
+`String` is its bytes and would be a second instance for `Buf<U8>`. The laws of the derived
+impls are tested on generated heap values (below). `tests/cases/derive_codec_heap` (interp, C,
+wasm-c, JS, Lean model, against the SCALE model of `tools/expects/poly.py`), `tests/tools/cases/
+test_heap_codec.clv`, `err_derive_codec_{heap,rec}`. Not built: the `Map` codec (no impl; the
+derive names the missing `Map<K, V>: Codec<Scale>`), `Codec` derive on a recursive enum (its
+decoder would recurse without a measure; `err_derive_codec_rec`), the recorded vectors of
 `tests/vectors/scale/`, the generated proofs of the derived laws (they are tested), and
 `Codec` derive on a value class with `requires`. Laws of `Eq` and `Ord` (stream `core-gaps`,
 2026-11-12): `trait Eq` states `reflexive`, `symmetric` and `transitive`, `trait Ord` states
@@ -5021,6 +5035,16 @@ in the commit.
   fields are evaluated, in field order; structural recursion accepts any enum parameter
   (one position for the group) and a `share()` of the field for a by-value parameter;
   `==` on a heap enum needs its `Eq` impl; `Place.variantField` is new in Core.
+- 2026-11-12 (`lang-data`): §1.8, §2.12: optional heap values are built (the 2026-11-11
+  restriction on `T?` of a heap type is lifted); a smart cast `x != null` of a heap payload
+  reads it in place instead of moving it, as does `x?.f` on such a local.
+- 2026-11-12 (`lang-data`): §3.11: `Codec` for heap values is one generic impl for `Buf<T>`
+  (covering `Bytes`) plus a derive-time rule for `String` fields, not separate `Bytes`,
+  `String` and `Buf` impls: `Bytes` is `Buf<U8>` (two impls would overlap) and the Lean model's
+  `String` is its bytes. In the Lean model a `when` on any generic sum type or instance of one
+  is a binding `match`, like a heap enum's, so a generic body and its Mono instance compile
+  alike. JS heap memory grows geometrically (it grew by one block at a time, which copied the
+  whole memory per 64 KiB: quadratic in the heap size).
 
 ## 16. curvekit: fields and curves
 

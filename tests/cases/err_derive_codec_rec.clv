@@ -1,0 +1,4 @@
+// `Codec` is not derived on a recursive enum yet: its decoder would call itself without a
+// termination measure (SPEC-v3 §3.6).
+@derive(Codec<Scale>)
+enum Expr { Num(val v: U32), Add(val a: Expr, val b: Expr) }

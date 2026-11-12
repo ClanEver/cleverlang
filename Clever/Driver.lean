@@ -121,10 +121,15 @@ def identsOf (toks : Array Syntax.Token) : List String :=
 def textPrelude : String := include_str "Prelude/text.clv"
 
 /-- The prelude functions a program uses without naming them: the template formatters
-when it has a template, the UTF-8 checks when it names `String`. -/
+when it has a template, the UTF-8 checks when it names `String` or `Codec`. -/
 def implicitPreludeNames (toks : Array Syntax.Token) : List String :=
   let tpl := toks.any fun t => match t.tok with | .strLit _ (_ :: _) => true | _ => false
-  let str := toks.any fun t => t.tok == .ident "String" || t.tok == .ident "isUtf8"
+  -- the codec prelude's `String` impl checks UTF-8 too
+  let str := toks.any fun t => match t.tok with
+    | .ident "String" | .ident "isUtf8" | .ident "Codec" | .ident "Scale" | .ident "Decoded"
+    | .ident "DecodeError" | .ident "scaleEncode" | .ident "scaleDecode" => true
+    | .attr "derive" (some a) => (a.splitOn "Codec").length > 1
+    | _ => false
   let wantShow := toks.any fun t => match t.tok with
     | .ident "Show" => true
     | .attr "derive" (some a) => (a.splitOn ",").any (·.trim == "Show")
@@ -220,7 +225,8 @@ def withShowPrelude (prog : Syntax.Program) (src : String)
   return ⟨prog.decls ++ pre.decls⟩
 
 /-- The text of `Clever/Prelude/codec.clv`: `Codec<F>`, the format `Scale` and its impls,
-`Compact`, `Decoded` and `DecodeError` (SPEC-v3 §3.6). -/
+`Compact`, `Decoded` and `DecodeError` (SPEC-v3 §3.6), and the impls for heap values.
+Lake does not track `include_str`: change this comment when the prelude changes (rev 5). -/
 def codecPrelude : String := include_str "Prelude/codec.clv"
 
 /-- `prog` with `Clever/Prelude/codec.clv` appended when it names one of its declarations (a

@@ -69,6 +69,15 @@ private def emitText (p : Pos) (k : Nat) (text : String) : List Stmt :=
   [.valDecl p n none (.bytesLit p (text.toUTF8.toList.map (·.toNat))),
    .expr p (.methodCall p (I p "out") "append" [arg p (I p n)])]
 
+/-- Is a type written as a heap type (`Bytes`, `String`, `Buf`, `Map`, `Set`, or one holding
+them)? Encoding `T?` or `Result` of one reads it through a second reference (`share()`), since
+the field is borrowed in place and cannot be moved out of `this`. -/
+private partial def heapField : TypeExpr → Bool
+  | .named _ n => ["Bytes", "String"].contains n
+  | .app _ n as => ["Buf", "Map", "Set"].contains n || as.any heapField
+  | .array _ e _ | .optional _ e => heapField e
+  | _ => false
+
 /-- The statements appending the rendering of the value `e` (a field read) of type `t`;
 `k` keeps the names of the generated locals apart. -/
 private partial def showValue (p : Pos) (k : Nat) (e : Expr) (t : TypeExpr) :
@@ -94,6 +103,7 @@ private partial def showValue (p : Pos) (k : Nat) (e : Expr) (t : TypeExpr) :
     let v := s!"show$v{k}"
     let some_ ← showValue p (k * 10 + 3) (I p v) inner
     let some_ := Stmt.valDecl p v none (I p o) :: some_
+    let e := if heapField inner then .methodCall p e "share" [] else e
     pure [.valDecl p o none e,
       .expr p (.ifE p (.binary p .ne (I p o) (.null p))
         (.block p (emitText p (k * 10 + 1) "Some(" ++ some_ ++ emitText p (k * 10 + 2) ")"))
@@ -140,13 +150,6 @@ private def lenE (p : Pos) : ArrayLen → Expr
   | .lit n => .intLit p n (some .u64)
   | .name q n => .methodCall p (I q n) "toU64" []
 
-/-- Is a field type a heap type (decoding one needs heap values in `Result` payloads)? -/
-private partial def heapField : TypeExpr → Bool
-  | .named _ n => ["Bytes", "String"].contains n
-  | .app _ n as => ["Buf", "Map", "Set"].contains n || as.any heapField
-  | .array _ e _ | .optional _ e => heapField e
-  | _ => false
-
 private def isBoolTy : TypeExpr → Bool
   | .named _ "Bool" => true
   | _ => false
@@ -154,8 +157,6 @@ private def isBoolTy : TypeExpr → Bool
 /-- The statements appending the encoding of `e` (of type `t`) to `out`. -/
 private partial def encValue (tr : String) (p : Pos) (k : Nat) (e : Expr) (t : TypeExpr) :
     Except String (List Stmt) := do
-  if heapField t then
-    errAt t.pos s!"not implemented yet: `@derive({tr})` of a field holding `Bytes`, `String`, `Buf`, `Map` or `Set`: its decoder would return a heap value in a `Result` payload (SPEC-v3 §2.12)"
   match t with
   | .array _ et len =>
     let i := s!"cdc$i{k}"
@@ -167,6 +168,7 @@ private partial def encValue (tr : String) (p : Pos) (k : Nat) (e : Expr) (t : T
     let some_ ← if isBoolTy inner then
         pure [pushByte p (.ifE p (I p v) (u8Lit p 1) (some (u8Lit p 2)))]
       else do pure (pushByte p (u8Lit p 1) :: (← encValue tr p (k * 10 + 1) (I p v) inner))
+    let e := if heapField inner then .methodCall p e "share" [] else e
     pure [.valDecl p o none e,
       .expr p (.ifE p (.binary p .ne (I p o) (.null p))
         (.block p (Stmt.valDecl p v none (I p o) :: some_))
@@ -175,10 +177,16 @@ private partial def encValue (tr : String) (p : Pos) (k : Nat) (e : Expr) (t : T
     let r := s!"cdc$r{k}"
     let ok ← encValue tr p (k * 10 + 1) (.field p (I p r) "value") a
     let er ← encValue tr p (k * 10 + 2) (.field p (I p r) "error") b
+    let e := if heapField a || heapField b then .methodCall p e "share" [] else e
     pure [.valDecl p r none e,
       .expr p (.whenS p (I p r)
         [.mk p [.isV p "Ok"] (.block p (pushByte p (u8Lit p 0) :: ok ++ [.expr p (.unitLit p)])),
          .mk p [.isV p "Err"] (.block p (pushByte p (u8Lit p 1) :: er ++ [.expr p (.unitLit p)]))] none)]
+  | .named _ "String" =>
+    -- its UTF-8 bytes, as `Bytes` (`String` has no impl of its own)
+    let u := s!"cdc$u{k}"
+    pure [.valDecl p u none (.field p e "utf8"),
+      .expr p (.tyCall p s!"{tr}.encode" [.named p "Bytes"] [arg p (I p u), arg p (I p "out")])]
   | .named _ _ | .app .. =>
     pure [.expr p (.call p s!"{tr}.encode" [arg p e, arg p (I p "out")])]
   | t => errAt t.pos s!"`@derive({tr})`: a field of this type has no encoding"
@@ -220,11 +228,21 @@ private partial def decValue (tr : String) (p : Pos) (k : Nat) (t : TypeExpr) (d
       [arm 0 (.block p (da ++ [.expr p (.call p "Ok" [arg p (I p x)])])),
        arm 1 (.block p (db ++ [.expr p (.call p "Err" [arg p (I p y)])]))]
       (some (errE p "Invalid")))])
+  | .named _ "String" =>
+    -- `Bytes`, then valid UTF-8 or `Invalid`
+    let u := s!"cdc$u{k}"
+    let n := s!"cdc$n{k}"
+    pure [.valTuple p [some u, some n]
+        (.tryE p (.tyCall p s!"{tr}.decode" [.named p "Bytes"] [arg p (I p "b"), arg p (I p "o")])),
+      .assign p (.var p "o") none (I p n),
+      .valDecl p dest none
+        (.elvis p (.methodCall p (I p "String") "fromUtf8" [arg p (I p u)]) (errE p "Invalid"))]
   | .named _ _ | .app .. =>
-    let d := s!"cdc$d{k}"
-    pure [.valDecl p d none (.tryE p (.tyCall p s!"{tr}.decode" [t] [arg p (I p "b"), arg p (I p "o")])),
-      .assign p (.var p "o") none (.field p (I p d) "next"),
-      .valDecl p dest none (.field p (I p d) "value")]
+    -- `Decoded(value, next)` destructured, so a heap value is moved out, not copied
+    let n := s!"cdc$n{k}"
+    pure [.valTuple p [some dest, some n]
+        (.tryE p (.tyCall p s!"{tr}.decode" [t] [arg p (I p "b"), arg p (I p "o")])),
+      .assign p (.var p "o") none (I p n)]
   | t => errAt t.pos s!"`@derive({tr})`: a field of this type has no encoding"
 
 private def encMethod (p : Pos) (body : List Stmt) : FunDecl :=
@@ -302,6 +320,14 @@ def deriveData (d : DataDecl) : Except String (List Decl) := do
       if isCodec tr then deriveCodecData p tr d
       else errAt p s!"`{tr}` cannot be derived; derivable traits are Eq, Ord, Show and Codec<F> (SPEC-v3 §3.6)"
 
+/-- Does the type mention the type named `n`? -/
+private partial def mentionsName (n : String) : TypeExpr → Bool
+  | .named _ m => m == n
+  | .app _ m as => m == n || as.any (mentionsName n)
+  | .array _ e _ | .optional _ e => mentionsName n e
+  | .tuple _ ts => ts.any (mentionsName n)
+  | _ => false
+
 /-- The pattern of variant `v` in a `when`: `E.V` without fields, `is E.V` with. -/
 private def pat (p : Pos) (en : String) (v : VariantDecl) : WhenPat :=
   if v.fields.isEmpty then .name p s!"{en}.{v.name}" else .isV p s!"{en}.{v.name}"
@@ -363,6 +389,8 @@ def deriveEnum (d : EnumDecl) : Except String (List Decl) := do
           let x := v.discr.getD next
           discrs := discrs ++ [x]
           next := x + 1
+        if d.variants.any (·.fields.any (mentionsName en ·.ty)) then
+          errAt p s!"not implemented yet: `@derive({tr})` on the recursive enum `{en}`: its decoder would call itself without a termination measure (SPEC-v3 §3.6)"
         if d.variants.length > 256 then
           errAt p s!"`@derive({tr})` on `{en}`: {d.variants.length} variants do not fit SCALE's one-byte tag (at most 256, SPEC-v3 §3.6)"
         if let some (v, x) := (d.variants.zip discrs).find? (·.2 > 255) then
