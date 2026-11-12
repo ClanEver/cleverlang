@@ -1,0 +1,1 @@
+`@derive(Codec<Scale>)` on `Big`: 257 variants do not fit SCALE's one-byte tag

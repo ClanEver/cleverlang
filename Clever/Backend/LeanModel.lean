@@ -2344,9 +2344,17 @@ def buildEnv (p : Program) (moduleName : String) : Except String (Env × List Fu
   -- needs that impl's methods (and so its instance) first
   let implFns (tr : String) : List String := p.genericImpls.flatMap fun (t, h, _, _) =>
     if t != tr then [] else ((p.traits.lookup t).getD []).map fun (m, _) => s!"{t}.{m}<{toString h}>"
+  -- the methods of the generic impl `n` belongs to: a method of `impl<T: Tr> Tr for H<T>`
+  -- calling `Tr.m'` at `T` goes through the instance argument `[Tr T]`, not through its
+  -- siblings (which would make `encode` and `decode` of one impl a false cycle)
+  let siblings (n : String) : List String :=
+    (p.genericImpls.map fun (t, h, _, _) =>
+      ((p.traits.lookup t).getD []).map fun (m, _) => s!"{t}.{m}<{toString h}>").find? (·.contains n)
+      |>.getD []
   let deps (n : String) := ((sums.lookup n).map (·.calls.flatMap fun c =>
     let c' := normCallee p c
-    c' :: (((traitMethod? p c').map fun (tr, _) => implFns tr).getD []))).getD []
+    c' :: ((((traitMethod? p c').map fun (tr, _) => implFns tr).getD []).filter
+      fun x => !(siblings n).contains x))).getD []
   for (fn, s) in sums do
     for c in s.calls do
       unless (p.findFunc? (normCallee p c)).isSome do throw s!"LeanModel: `{fn}` calls unknown function `{c}`"

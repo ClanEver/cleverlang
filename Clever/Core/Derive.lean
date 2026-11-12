@@ -119,6 +119,151 @@ private def showMethod (p : Pos) (body : List Stmt) : FunDecl :=
                { pos := p, name := "out", mode := .refMut, ty := .app p "Buf" [.named p "U8"] }],
     ret := none, body := .block p (body ++ [.expr p (.unitLit p)]) }
 
+
+/-! ### `Codec<F>` (SPEC-v3 §3.6): field by field, through each field type's `Codec<F>`.
+
+`encode` appends each field's encoding in order; `decode` reads them in order from the
+offset `o`, each failure an `Err` (the `?` of the field's decoder, or `Eof`/`Invalid` of a
+tag). Arrays, `T?` and `Result` are written out here (they have no impl head): arrays
+element by element, `T?` a tag byte 0/1 then the value (`Bool?` one byte 0/1/2, as
+parity-scale-codec), `Result` a tag 0 (`Ok`) / 1 (`Err`) then the payload; enums a one-byte
+tag, the variant's discriminant. Every other field type goes through its own impl (integers,
+`Bool`, `Compact<T>`, records, enums, type parameters). -/
+
+private def u8Lit (p : Pos) (n : Nat) : Expr := .intLit p n (some .u8)
+private def pushByte (p : Pos) (e : Expr) : Stmt := .expr p (.methodCall p (I p "out") "push" [arg p e])
+private def errE (p : Pos) (v : String) : Expr :=
+  .block p [.ret p (some (.call p "Err" [arg p (.field p (I p "DecodeError") v)]))]
+
+/-- The length of an array type as a `U64` expression. -/
+private def lenE (p : Pos) : ArrayLen → Expr
+  | .lit n => .intLit p n (some .u64)
+  | .name q n => .methodCall p (I q n) "toU64" []
+
+/-- Is a field type a heap type (decoding one needs heap values in `Result` payloads)? -/
+private partial def heapField : TypeExpr → Bool
+  | .named _ n => ["Bytes", "String"].contains n
+  | .app _ n as => ["Buf", "Map", "Set"].contains n || as.any heapField
+  | .array _ e _ | .optional _ e => heapField e
+  | _ => false
+
+private def isBoolTy : TypeExpr → Bool
+  | .named _ "Bool" => true
+  | _ => false
+
+/-- The statements appending the encoding of `e` (of type `t`) to `out`. -/
+private partial def encValue (tr : String) (p : Pos) (k : Nat) (e : Expr) (t : TypeExpr) :
+    Except String (List Stmt) := do
+  if heapField t then
+    errAt t.pos s!"not implemented yet: `@derive({tr})` of a field holding `Bytes`, `String`, `Buf`, `Map` or `Set`: its decoder would return a heap value in a `Result` payload (SPEC-v3 §2.12)"
+  match t with
+  | .array _ et len =>
+    let i := s!"cdc$i{k}"
+    let body ← encValue tr p (k * 10 + 1) (.index p e (I p i)) et
+    pure [.forRange p i (some (.named p "U64")) (.intLit p 0 (some .u64)) (lenE p len) body]
+  | .optional _ inner =>
+    let o := s!"cdc$o{k}"
+    let v := s!"cdc$v{k}"
+    let some_ ← if isBoolTy inner then
+        pure [pushByte p (.ifE p (I p v) (u8Lit p 1) (some (u8Lit p 2)))]
+      else do pure (pushByte p (u8Lit p 1) :: (← encValue tr p (k * 10 + 1) (I p v) inner))
+    pure [.valDecl p o none e,
+      .expr p (.ifE p (.binary p .ne (I p o) (.null p))
+        (.block p (Stmt.valDecl p v none (I p o) :: some_))
+        (some (.block p [pushByte p (u8Lit p 0)])))]
+  | .app _ "Result" [a, b] =>
+    let r := s!"cdc$r{k}"
+    let ok ← encValue tr p (k * 10 + 1) (.field p (I p r) "value") a
+    let er ← encValue tr p (k * 10 + 2) (.field p (I p r) "error") b
+    pure [.valDecl p r none e,
+      .expr p (.whenS p (I p r)
+        [.mk p [.isV p "Ok"] (.block p (pushByte p (u8Lit p 0) :: ok ++ [.expr p (.unitLit p)])),
+         .mk p [.isV p "Err"] (.block p (pushByte p (u8Lit p 1) :: er ++ [.expr p (.unitLit p)]))] none)]
+  | .named _ _ | .app .. =>
+    pure [.expr p (.call p s!"{tr}.encode" [arg p e, arg p (I p "out")])]
+  | t => errAt t.pos s!"`@derive({tr})`: a field of this type has no encoding"
+
+/-- The statements decoding a value of type `t` at `o` into the new binding `dest`,
+advancing `o`; a failure returns its `Err`. -/
+private partial def decValue (tr : String) (p : Pos) (k : Nat) (t : TypeExpr) (dest : String) :
+    Except String (List Stmt) := do
+  let tag (g : String) : List Stmt :=
+    [.valDecl p g none (.elvis p (.methodCall p (I p "b") "get" [arg p (I p "o")]) (errE p "Eof")),
+     .assign p (.var p "o") none (.binary p .addWrap (I p "o") (.intLit p 1 (some .u64)))]
+  let arm (n : Nat) (body : Expr) : WhenSArm := .mk p [.lit (u8Lit p n)] body
+  match t with
+  | .array _ et len =>
+    let first := s!"cdc$f{k}"
+    let i := s!"cdc$i{k}"
+    let e := s!"cdc$e{k}"
+    let d0 ← decValue tr p (k * 10 + 1) et first
+    let d1 ← decValue tr p (k * 10 + 2) et e
+    pure (d0 ++ [.varDecl p dest none (.arrayRepeat p (I p first) len),
+      .forRange p i (some (.named p "U64")) (.intLit p 1 (some .u64)) (lenE p len)
+        (d1 ++ [.assign p (.index p (.var p dest) (I p i)) none (I p e)])])
+  | .optional _ inner =>
+    let g := s!"cdc$g{k}"
+    let v := s!"cdc$v{k}"
+    let arms ← if isBoolTy inner then
+        pure [arm 0 (.null p), arm 1 (.boolLit p true), arm 2 (.boolLit p false)]
+      else do
+        let d ← decValue tr p (k * 10 + 1) inner v
+        pure [arm 0 (.null p), arm 1 (.block p (d ++ [.expr p (I p v)]))]
+    pure (tag g ++ [.valDecl p dest (some t) (.whenS p (I p g) arms (some (errE p "Invalid")))])
+  | .app _ "Result" [a, b] =>
+    let g := s!"cdc$g{k}"
+    let x := s!"cdc$x{k}"
+    let y := s!"cdc$y{k}"
+    let da ← decValue tr p (k * 10 + 1) a x
+    let db ← decValue tr p (k * 10 + 2) b y
+    pure (tag g ++ [.valDecl p dest (some t) (.whenS p (I p g)
+      [arm 0 (.block p (da ++ [.expr p (.call p "Ok" [arg p (I p x)])])),
+       arm 1 (.block p (db ++ [.expr p (.call p "Err" [arg p (I p y)])]))]
+      (some (errE p "Invalid")))])
+  | .named _ _ | .app .. =>
+    let d := s!"cdc$d{k}"
+    pure [.valDecl p d none (.tryE p (.tyCall p s!"{tr}.decode" [t] [arg p (I p "b"), arg p (I p "o")])),
+      .assign p (.var p "o") none (.field p (I p d) "next"),
+      .valDecl p dest none (.field p (I p d) "value")]
+  | t => errAt t.pos s!"`@derive({tr})`: a field of this type has no encoding"
+
+private def encMethod (p : Pos) (body : List Stmt) : FunDecl :=
+  { pos := p, name := "encode",
+    params := [{ pos := p, name := "this", mode := .ref, ty := .named p "This" },
+               { pos := p, name := "out", mode := .refMut, ty := .app p "Buf" [.named p "U8"] }],
+    ret := none, body := .block p (body ++ [.expr p (.unitLit p)]) }
+
+private def decMethod (p : Pos) (head : TypeExpr) (body : List Stmt) : FunDecl :=
+  { pos := p, name := "decode",
+    params := [{ pos := p, name := "b", mode := .ref, ty := .named p "Bytes" },
+               { pos := p, name := "off", mode := .own, ty := .named p "U64" }],
+    ret := some (.app p "Result" [.app p "Decoded" [head], .named p "DecodeError"]),
+    body := .block p (.varDecl p "o" none (I p "off") :: body) }
+
+/-- `Ok(Decoded(v, o))`. -/
+private def okDecoded (p : Pos) (v : Expr) : Expr :=
+  .call p "Ok" [arg p (.call p "Decoded" [arg p v, arg p (I p "o")])]
+
+private def codecImpl (p : Pos) (tr : String) (n : String) (tps : List (Pos × String))
+    (enc : List Stmt) (dec : List Stmt) : Decl :=
+  let head := headOf p n tps
+  .impl { pos := p, trait := tr, head, methods := [encMethod p enc, decMethod p head dec],
+          tparams := tps, bounds := tps.map fun (_, t) => (t, [tr]) }
+
+/-- Is `tr` a `Codec<..>` reference? -/
+def isCodec (tr : String) : Bool := tr.startsWith "Codec<"
+
+def deriveCodecData (p : Pos) (tr : String) (d : DataDecl) : Except String Decl := do
+  if d.isValue && !d.requires.isEmpty then
+    errAt p s!"not implemented yet: `@derive({tr})` on a value class with `requires` (its decoder must check the invariant without trapping, SPEC-v3 §3.6)"
+  let mut enc : List Stmt := []
+  let mut dec : List Stmt := []
+  for (f, k) in d.fields.zipIdx do
+    enc := enc ++ (← encValue tr p (k + 1) (fld p "this" f.name) f.ty)
+    dec := dec ++ (← decValue tr p (k + 1) f.ty s!"cdc$x{k}")
+  let v : Expr := .call p d.name (d.fields.zipIdx.map fun (_, k) => arg p (I p s!"cdc$x{k}"))
+  pure (codecImpl p tr d.name d.tparams enc (dec ++ [.expr p (okDecoded p v)]))
+
 def deriveData (d : DataDecl) : Except String (List Decl) := do
   let fs := d.fields.map (·.name)
   d.derives.mapM fun (p, tr) => do
@@ -135,10 +280,10 @@ def deriveData (d : DataDecl) : Except String (List Decl) := do
     | "Arbitrary" =>
       errAt p s!"not implemented yet: `@derive({tr})` (SPEC-v3 §3.6)"
     | "Codec" =>
-      errAt p "not implemented yet: `@derive(Codec<F>)` (SPEC-v3 §3.6)"
+      errAt p "`@derive(Codec)` names its format: `@derive(Codec<Scale>)` (SPEC-v3 §3.6)"
     | _ =>
-      if tr.startsWith "Codec" then errAt p "not implemented yet: `@derive(Codec<F>)` (SPEC-v3 §3.6)"
-      errAt p s!"`{tr}` cannot be derived; derivable traits are Eq, Ord and Show (SPEC-v3 §3.6)"
+      if isCodec tr then deriveCodecData p tr d
+      else errAt p s!"`{tr}` cannot be derived; derivable traits are Eq, Ord, Show and Codec<F> (SPEC-v3 §3.6)"
 
 /-- The pattern of variant `v` in a `when`: `E.V` without fields, `is E.V` with. -/
 private def pat (p : Pos) (en : String) (v : VariantDecl) : WhenPat :=
@@ -192,8 +337,37 @@ def deriveEnum (d : EnumDecl) : Except String (List Decl) := do
     | "Arbitrary" =>
       errAt p s!"not implemented yet: `@derive({tr})` (SPEC-v3 §3.6)"
     | _ =>
-      if tr.startsWith "Codec" then errAt p "not implemented yet: `@derive(Codec<F>)` (SPEC-v3 §3.6)"
-      errAt p s!"`{tr}` cannot be derived; derivable traits are Eq, Ord and Show (SPEC-v3 §3.6)"
+      if isCodec tr then
+        -- a one-byte tag, the variant's discriminant (declared, or one more than the last)
+        let mut discrs : List Nat := []
+        let mut next := 0
+        for v in d.variants do
+          let x := v.discr.getD next
+          discrs := discrs ++ [x]
+          next := x + 1
+        if d.variants.length > 256 then
+          errAt p s!"`@derive({tr})` on `{en}`: {d.variants.length} variants do not fit SCALE's one-byte tag (at most 256, SPEC-v3 §3.6)"
+        if let some (v, x) := (d.variants.zip discrs).find? (·.2 > 255) then
+          errAt p s!"`@derive({tr})` on `{en}`: the discriminant {x} of `{v.name}` does not fit SCALE's one-byte tag"
+        let mut encArms : List WhenSArm := []
+        let mut decArms : List WhenSArm := []
+        for ((v, x), k) in (d.variants.zip discrs).zipIdx do
+          let mut es : List Stmt := [pushByte p (u8Lit p x)]
+          let mut ds : List Stmt := []
+          for (f, j) in v.fields.zipIdx do
+            es := es ++ (← encValue tr p ((k + 1) * 1000 + j + 1) (fld p "this" f.name) f.ty)
+            ds := ds ++ (← decValue tr p ((k + 1) * 1000 + j + 1) f.ty s!"cdc$x{k}_{j}")
+          encArms := encArms ++ [WhenSArm.mk p [pat p en v] (.block p (es ++ [.expr p (.unitLit p)]))]
+          let val : Expr := if v.fields.isEmpty then .field p (I p en) v.name
+            else .methodCall p (I p en) v.name (v.fields.zipIdx.map fun (_, j) => arg p (I p s!"cdc$x{k}_{j}"))
+          decArms := decArms ++ [WhenSArm.mk p [.lit (u8Lit p x)] (.block p (ds ++ [.expr p (okDecoded p val)]))]
+        let enc := [Stmt.expr p (.whenS p (I p "this") encArms none)]
+        let dec : List Stmt :=
+          [.valDecl p "cdc$tag" none (.elvis p (.methodCall p (I p "b") "get" [arg p (I p "o")]) (errE p "Eof")),
+           .assign p (.var p "o") none (.binary p .addWrap (I p "o") (.intLit p 1 (some .u64))),
+           .expr p (.whenS p (I p "cdc$tag") decArms (some (errE p "Invalid")))]
+        pure (codecImpl p tr en d.tparams enc dec)
+      else errAt p s!"`{tr}` cannot be derived; derivable traits are Eq, Ord, Show and Codec<F> (SPEC-v3 §3.6)"
 
 /-- Add the derived impls after each deriving declaration. -/
 def run (prog : Program) : Except String Program := do

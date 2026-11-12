@@ -1,0 +1,3 @@
+// A discriminant above 255 does not fit SCALE's one-byte enum tag (SPEC-v3 §3.6).
+@derive(Codec<Scale>)
+enum Wide: U16 { Small = 1, Large = 256 }

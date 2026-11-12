@@ -1,0 +1,3 @@
+// `Codec` is a family of traits, one per format: a derive names the format (SPEC-v3 §3.6).
+@derive(Codec)
+data P(val x: U32)

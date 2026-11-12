@@ -1,0 +1,2 @@
+// A trait with a marker parameter is named with its marker: `Codec<Scale>` (SPEC-v3 §3.4).
+fun <T: Codec> enc(x: T, out: &mut Buf<U8>) { x.encode(out) }

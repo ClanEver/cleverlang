@@ -1118,6 +1118,37 @@ def parseTypeParams : P (List (Pos × String)) := do
   expectCloseAngle "`>` to close the type parameters"
   return out
 
+/-- The trait names of `@derive(Eq, Codec<A, B>)`: split at the commas outside `<..>`, each
+written as a trait reference is named (`Codec<A, B>`). -/
+def deriveNames (arg : String) : List String := Id.run do
+  let mut out : Array String := #[]
+  let mut cur : List Char := []
+  let mut depth : Nat := 0
+  for c in arg.toList do
+    if c == ',' && depth == 0 then
+      out := out.push (String.ofList cur.reverse); cur := []
+    else if c.isWhitespace then pure ()
+    else
+      if c == '<' then depth := depth + 1
+      if c == '>' then depth := depth - 1
+      cur := (if c == ',' then [' ', ','] else [c]) ++ cur
+  out := out.push (String.ofList cur.reverse)
+  return out.toList
+
+/-- A trait name in a bound, an `impl` or a supertrait list: `Ord`, or a trait with marker
+arguments `Codec<Scale>` (SPEC-v3 §3.4), named by the text `Codec<Scale>`. -/
+def parseTraitRef (what : String) : P (Pos × String) := do
+  let (p, n) ← expectIdent what
+  if (← peekTok) != .lt then return (p, n)
+  bump_
+  let mut args : List String := []
+  repeat
+    let (_, a) ← expectIdent s!"a marker type in `{n}<..>`"
+    args := args ++ [a]
+    if (← peekTok) == .comma then bump_ else break
+  expectCloseAngle s!"`>` to close `{n}<..>`"
+  return (p, s!"{n}<{", ".intercalate args}>")
+
 /-- `fun name(params)[: T] contract* body` (`fun` not yet consumed; `start` = first keyword).
 Contract clauses (`requires e`, `ensures e [proof by ...]`, v1 §6) sit between the signature
 and the body, one per line. -/
@@ -1136,10 +1167,10 @@ def parseFun (start : Pos) (isExport isExtern : Bool) (isInline : Bool := false)
       if (← peekTok) == .colon then
         -- `T: A + B` (SPEC-v3 §3.4)
         bump_
-        let mut bs : List String := [(← expectIdent "a trait name after `:`").2]
+        let mut bs : List String := [(← parseTraitRef "a trait name after `:`").2]
         while (← peekTok) == .plus do
           bump_
-          bs := bs ++ [(← expectIdent "a trait name after `+`").2]
+          bs := bs ++ [(← parseTraitRef "a trait name after `+`").2]
         bounds := bounds ++ [(tn, bs)]
       tparams := tparams ++ [(tp, tn)]
       if (← peekTok) == .comma then bump_ else break
@@ -1456,16 +1487,16 @@ partial def parseDecl : P Decl := do
     -- `trait Name { fun .. }` (SPEC-v3 §3.4); `trait` is contextual
     bump_
     let (_, name) ← expectIdent "a trait name after `trait`"
-    if (← peekTok) == .lt then
-      failAt (← peek).pos "not implemented yet: trait type parameters (`Codec<F>`, SPEC-v3 §3.4)"
+    -- `trait Codec<F>` (SPEC-v3 §3.4): marker type parameters
+    let tps ← parseTypeParams
     -- `trait Ord : Eq + Show` (SPEC-v3 §3.4)
     let mut supers : List String := []
     if (← peekTok) == .colon then
       bump_
-      supers := [(← expectIdent "a supertrait name after `:`").2]
+      supers := [(← parseTraitRef "a supertrait name after `:`").2]
       while (← peekTok) == .plus do
         bump_
-        supers := supers ++ [(← expectIdent "a supertrait name after `+`").2]
+        supers := supers ++ [(← parseTraitRef "a supertrait name after `+`").2]
     skipNls
     expect_ .lbrace s!"`{"{"}` and the methods of trait `{name}`"
     let mut ms : Array FunDecl := #[]
@@ -1486,7 +1517,7 @@ partial def parseDecl : P Decl := do
         ms := ms.push { pos := cp, name := cn, params := [], ret := some ty, body := .none,
                         traitReq := true, assocConst := true }
       | _ => failAt n.pos s!"expected `fun`, `const`, `law` or `{"}"}` in trait `{name}`, got {n.tok.describe}"
-    return .trait { pos := t.pos, name, methods := ms.toList, supers, laws := laws.toList }
+    return .trait { pos := t.pos, name, methods := ms.toList, supers, laws := laws.toList, tparams := tps }
   | .ident "impl" =>
     -- `impl Trait for Head { fun .. }` (SPEC-v3 §3.4)
     bump_
@@ -1502,14 +1533,14 @@ partial def parseDecl : P Decl := do
         tps := tps ++ [(tp, tn)]
         if (← peekTok) == .colon then
           bump_
-          let mut bs : List String := [(← expectIdent "a trait name").2]
+          let mut bs : List String := [(← parseTraitRef "a trait name").2]
           while (← peekTok) == .plus do
             bump_
-            bs := bs ++ [(← expectIdent "a trait name").2]
+            bs := bs ++ [(← parseTraitRef "a trait name").2]
           bounds := bounds ++ [(tn, bs)]
         if (← peekTok) == .comma then bump_ else break
       expectCloseAngle "`>` to close the impl's type parameters"
-    let (_, tr) ← expectIdent "a trait name after `impl`"
+    let (_, tr) ← parseTraitRef "a trait name after `impl`"
     expect_ (.kw .for) s!"`for` and the implementing type in `impl {tr}`"
     let head ← parseType
     if let .named _ h := head then
@@ -1616,7 +1647,8 @@ partial def parseDecl : P Decl := do
   | .attr "derive" arg =>
     -- `@derive(Eq, Ord)` on the next `data` or `enum` (SPEC-v3 §3.6)
     bump_
-    let names := ((arg.getD "").splitOn ",").map (·.trimAscii.toString) |>.filter (· != "")
+    -- `Codec<Scale>` is one name, written without spaces or `, ` between marker arguments
+    let names := (deriveNames (arg.getD "")).filter (· != "")
     if names.isEmpty then failAt t.pos "`@derive(..)` names at least one trait"
     let ds := names.map (t.pos, ·)
     skipNls

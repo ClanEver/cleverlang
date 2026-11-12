@@ -1518,15 +1518,43 @@ derives `Show`); `@derive(Show)` on records, enums and generic types renders lik
 integer, `Bool`, `String`, `Bytes`, array, `T?`, record, enum or type-parameter type (the
 last three through their own `Show`); a string template formats any value whose type has a
 `Show` impl (a type parameter needs `T: Show`) (`tests/cases/derive_show`,
-`err_derive_show_field`). **Not built yet:** `Option`/`Result` as
+`err_derive_show_field`). `Codec<F>` (stream `core-gaps`, 2026-11-12): traits with marker type
+parameters (`trait Codec<F>`; each use `Codec<Scale>` in a bound, `impl`, supertrait list or
+derive names a copy of the trait with `F` replaced, so coherence rule 1 and resolution are per
+(trait, marker arguments, head); a marker is a type declared in the program; a method that
+two such traits give one type, `x.encode(..)` on a `U32` with `Codec<Scale>` and `Codec<Le>`,
+is an error that says to call it through a bounded generic function, and the laws of a marker
+trait name their methods by trait). The compiler prelude `Clever/Prelude/codec.clv` (appended
+when a program names or derives `Codec`, like `show.clv`; the spec's `lib/std/codec{,/scale}.clv`
+split waits for a std library) holds `Codec<F>` with its laws `roundtrip` and `canonical` (stated
+for every plain impl, through the default methods `roundtrips` and `canonicalOn`), `Decoded<T>`,
+`DecodeError { Eof, Invalid, NonCanonical, Overflow }`, the format `Scale` with impls for `Bool`,
+`U8`..`U128` and `I8`..`I128` (fixed-width little-endian), `Compact<T>` (`T: CompactInt`, the
+unsigned integers; SCALE's four compact modes, every non-shortest form `NonCanonical`, a value
+above `T`'s range `Overflow`), and `scaleEncode` / `scaleDecode`. `@derive(Codec<F>)` on records,
+enums, value classes without `requires` and generic types (`impl<T: Codec<F>> Codec<F> for
+H<T>`): fields in order through their own impls, arrays element by element, `T?` a 0/1 tag
+(`Bool?` one byte 0/1/2 as parity-scale-codec), `Result` a 0/1 tag, enums a one-byte tag that is
+the variant's discriminant for every format (not `F.encodeTag`), an enum with more than 256
+variants or a discriminant above 255 an error. Decoders have no trap site: every read is a
+`T?` getter and every failure an `Err`. Tested against a Python SCALE model written from the
+parity-scale-codec documentation (`tools/expects/poly.py`: compact integers at every boundary,
+truncated, invalid and non-canonical input, a second format `Le` for the same types) on interp,
+C, wasm-c, JS and the Lean model (`tests/cases/derive_codec`, `err_derive_codec_*`,
+`err_poly_codec_*`); `clever test` checks both laws of every scalar impl and `canonical` of
+every derived one (`roundtrip` of a derived record or enum needs `Arbitrary`; the case checks it
+on chosen values). Not built: `Bytes`, `String`, `Buf<T>` (compact length prefix) and `Map`
+codecs, which need heap values in `Result` payloads (§2.12), the recorded vectors of
+`tests/vectors/scale/`, the generated proofs of the derived laws (they are tested), and
+`Codec` derive on a value class with `requires`. **Not built yet:** `Option`/`Result` as
 ordinary prelude enums (they stay the built-in generic enums of §0.7, which behave the same;
 the move is cosmetic and waits for a prelude file), the generic statement of a trait law (each impl's instance is stated) and laws
 of generic impls, `Eq.lawful` and the derived laws (reflexivity, symmetry, the total-order
-laws), `Arbitrary`, `Codec<F>` and the SCALE codecs, `Eq`/`Ord`
+laws), `Arbitrary`, the heap codecs (above), `Eq`/`Ord`
 impls for arrays and tuples (the operators on arrays exist; a type parameter cannot be
 instantiated at an array where `T: Eq` is required, and tuples, which are only results,
 have no `==`), `by` on value classes (they wait for `data` D3) and on generic records,
-the generated proofs of delegated laws, trait type parameters (`Codec<F>`), associated constants in constant
+the generated proofs of delegated laws, associated constants in constant
 expressions (they are methods), static methods called unqualified inside a generic impl;
 for P4: `partial`/`suspend` function
 types, templates in constant initializers, trait methods and operators that are templates,
@@ -4068,6 +4096,11 @@ in the commit.
   `binNat` (audited by `proofs/check.sh`). Not built: the comptime row of the trust report
   (§6.11.6), the simulation proof and `@[csimp]` switch (§6.11.7, the plan), the lemmas for
   128-bit shifts, rotations, signed ops and division.
+- 2026-11-12 (`core-gaps`): §3.4, §3.6, §3.11: traits with marker type parameters
+  (`trait Codec<F>`, one trait per marker argument list), `Codec<F>` in the compiler prelude
+  `Clever/Prelude/codec.clv` (not `lib/std/`), SCALE for integers, `Bool` and `Compact<T>`, and
+  `@derive(Codec<F>)` on records, enums, value classes and generic types; a derived enum's tag
+  is one byte (its discriminant) in every format, since no format defines `encodeTag` yet.
 ---
 
 ## Appendix A. Decisions

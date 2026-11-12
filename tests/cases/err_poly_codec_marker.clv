@@ -1,0 +1,2 @@
+// A marker argument is a type declared in the program (SPEC-v3 §3.4).
+fun <T: Codec<Base64>> enc(x: T, out: &mut Buf<U8>) { x.encode(out) }

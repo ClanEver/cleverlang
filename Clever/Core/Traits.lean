@@ -72,62 +72,68 @@ methods (SPEC-v3 §3.1): they become `this.compare(other)` and `This.empty()`, w
 resolves like any trait method call. -/
 
 mutual
-partial def qualE (ms : List (String × Bool)) (this : String) : Expr → Expr
+partial def qualE (ms : List (String × Bool)) (this : String) (tq : String) : Expr → Expr
   | .call p f as =>
-    let as' := as.map (qualA ms this)
+    let as' := as.map (qualA ms this tq)
     match ms.lookup f with
     | some true =>
+      if tq != "" then .call p s!"{tq}.{f}" as' else
       match as' with
       | a :: rest => .methodCall p a.value f rest
       | [] => .call p f as'
-    | some false => .methodCall p (.ident p this) f as'
+    | some false =>
+      if tq != "" then .tyCall p s!"{tq}.{f}" [.named p this] as' else
+      .methodCall p (.ident p this) f as'
     | none => .call p f as'
-  | .tyCall p f ts as => .tyCall p f ts (as.map (qualA ms this))
-  | .methodCall p r m as => .methodCall p (qualE ms this r) m (as.map (qualA ms this))
-  | .unary p o a => .unary p o (qualE ms this a)
-  | .binary p o a b => .binary p o (qualE ms this a) (qualE ms this b)
-  | .field p r n => .field p (qualE ms this r) n
-  | .index p a i => .index p (qualE ms this a) (qualE ms this i)
-  | .ifE p c a b => .ifE p (qualE ms this c) (qualE ms this a) (b.map (qualE ms this))
+  | .tyCall p f ts as => .tyCall p f ts (as.map (qualA ms this tq))
+  | .methodCall p r m as =>
+    if tq != "" && ms.lookup m == some true then
+      .call p s!"{tq}.{m}" (.mk p none (qualE ms this tq r) :: as.map (qualA ms this tq))
+    else .methodCall p (qualE ms this tq r) m (as.map (qualA ms this tq))
+  | .unary p o a => .unary p o (qualE ms this tq a)
+  | .binary p o a b => .binary p o (qualE ms this tq a) (qualE ms this tq b)
+  | .field p r n => .field p (qualE ms this tq r) n
+  | .index p a i => .index p (qualE ms this tq a) (qualE ms this tq i)
+  | .ifE p c a b => .ifE p (qualE ms this tq c) (qualE ms this tq a) (b.map (qualE ms this tq))
   | .whenE p arms e =>
-    .whenE p (arms.map fun (.mk q c b) => WhenArm.mk q (qualE ms this c) (qualE ms this b))
-      (e.map (qualE ms this))
-  | .block p ss => .block p (ss.map (qualS ms this))
-  | .arrayLit p es => .arrayLit p (es.map (qualE ms this))
-  | .arrayRepeat p e n => .arrayRepeat p (qualE ms this e) n
-  | .tuple p es => .tuple p (es.map (qualE ms this))
-  | .tupleField p r k => .tupleField p (qualE ms this r) k
-  | .safeMember p r n as => .safeMember p (qualE ms this r) n (as.map (·.map (qualA ms this)))
-  | .elvis p a b => .elvis p (qualE ms this a) (qualE ms this b)
-  | .tryE p e => .tryE p (qualE ms this e)
-  | .unwrap p e => .unwrap p (qualE ms this e)
-  | .isE p e n q => .isE p (qualE ms this e) n q
+    .whenE p (arms.map fun (.mk q c b) => WhenArm.mk q (qualE ms this tq c) (qualE ms this tq b))
+      (e.map (qualE ms this tq))
+  | .block p ss => .block p (ss.map (qualS ms this tq))
+  | .arrayLit p es => .arrayLit p (es.map (qualE ms this tq))
+  | .arrayRepeat p e n => .arrayRepeat p (qualE ms this tq e) n
+  | .tuple p es => .tuple p (es.map (qualE ms this tq))
+  | .tupleField p r k => .tupleField p (qualE ms this tq r) k
+  | .safeMember p r n as => .safeMember p (qualE ms this tq r) n (as.map (·.map (qualA ms this tq)))
+  | .elvis p a b => .elvis p (qualE ms this tq a) (qualE ms this tq b)
+  | .tryE p e => .tryE p (qualE ms this tq e)
+  | .unwrap p e => .unwrap p (qualE ms this tq e)
+  | .isE p e n q => .isE p (qualE ms this tq e) n q
   | .whenS p subj arms el =>
-    .whenS p (qualE ms this subj) (arms.map fun (.mk q ps b) => WhenSArm.mk q ps (qualE ms this b))
-      (el.map (qualE ms this))
-  | .lambda p ps ss => .lambda p ps (ss.map (qualS ms this))
+    .whenS p (qualE ms this tq subj) (arms.map fun (.mk q ps b) => WhenSArm.mk q ps (qualE ms this tq b))
+      (el.map (qualE ms this tq))
+  | .lambda p ps ss => .lambda p ps (ss.map (qualS ms this tq))
   | e => e
 
-partial def qualA (ms : List (String × Bool)) (this : String) : Arg → Arg
-  | .mk p n v => .mk p n (qualE ms this v)
+partial def qualA (ms : List (String × Bool)) (this : String) (tq : String) : Arg → Arg
+  | .mk p n v => .mk p n (qualE ms this tq v)
 
-partial def qualS (ms : List (String × Bool)) (this : String) : Stmt → Stmt
-  | .valDecl p n t e => .valDecl p n t (qualE ms this e)
-  | .varDecl p n t e => .varDecl p n t (qualE ms this e)
-  | .assign p lv op v => .assign p lv op (qualE ms this v)
-  | .forRange p v t lo hi b => .forRange p v t (qualE ms this lo) (qualE ms this hi) (b.map (qualS ms this))
+partial def qualS (ms : List (String × Bool)) (this : String) (tq : String) : Stmt → Stmt
+  | .valDecl p n t e => .valDecl p n t (qualE ms this tq e)
+  | .varDecl p n t e => .varDecl p n t (qualE ms this tq e)
+  | .assign p lv op v => .assign p lv op (qualE ms this tq v)
+  | .forRange p v t lo hi b => .forRange p v t (qualE ms this tq lo) (qualE ms this tq hi) (b.map (qualS ms this tq))
   | .lanesFor p fp v t lo hi b =>
-    .lanesFor p fp v t (qualE ms this lo) (qualE ms this hi) (b.map (qualS ms this))
-  | .whileLoop p c m b => .whileLoop p (qualE ms this c) (m.map (qualE ms this)) (b.map (qualS ms this))
-  | .ret p v => .ret p (v.map (qualE ms this))
-  | .expr p e => .expr p (qualE ms this e)
-  | .valTuple p ps e => .valTuple p ps (qualE ms this e)
+    .lanesFor p fp v t (qualE ms this tq lo) (qualE ms this tq hi) (b.map (qualS ms this tq))
+  | .whileLoop p c m b => .whileLoop p (qualE ms this tq c) (m.map (qualE ms this tq)) (b.map (qualS ms this tq))
+  | .ret p v => .ret p (v.map (qualE ms this tq))
+  | .expr p e => .expr p (qualE ms this tq e)
+  | .valTuple p ps e => .valTuple p ps (qualE ms this tq e)
   | s => s
 end
 
 def qualBody (ms : List (String × Bool)) (this : String) : FunBody → FunBody
-  | .expr e => .expr (qualE ms this e)
-  | .block p ss => .block p (ss.map (qualS ms this))
+  | .expr e => .expr (qualE ms this "" e)
+  | .block p ss => .block p (ss.map (qualS ms this ""))
   | .none => .none
 
 /-- The name `This` in an expression (`This.empty()`) replaced by the head's name. -/
@@ -221,8 +227,81 @@ def delegateImpl (traits : List TraitDecl) (d : DataDecl) (p : Pos) (tr f : Stri
                           ret := m.ret.map (substThis head), body := .expr body, traitReq := false }]
   return .impl { pos := p, trait := tr, head, methods := ms }
 
+/-! ## Marker type parameters (SPEC-v3 §3.4)
+
+`trait Codec<F> { .. }` is a family of traits: each use `Codec<Scale>` (in a bound, an
+`impl`, a supertrait list, a derive) names the trait `Codec<Scale>`, a copy of the declaration
+with `F` replaced by `Scale` in its method signatures and law parameters. The copies are
+ordinary traits, so coherence rule 1 is per (trait, marker arguments, head) as the spec says,
+and resolution is the same name lookup. A marker parameter is used only to tell the copies
+apart: default bodies and law claims do not name it. -/
+
+/-- `Codec<Scale, Le>` ↦ (`Codec`, [`Scale`, `Le`]); a plain name has no arguments. -/
+def splitRef (r : String) : String × List String :=
+  match r.splitOn "<" with
+  | [n, rest] => (n, ((rest.dropEnd 1).toString.splitOn ", ").filter (· != ""))
+  | _ => (r, [])
+
+/-- Every named type `F` in `σ` replaced in a type. -/
+partial def substNamed (σ : List (String × TypeExpr)) : TypeExpr → TypeExpr
+  | t@(.named _ n) => (σ.lookup n).getD t
+  | .array p e l => .array p (substNamed σ e) l
+  | .optional p e => .optional p (substNamed σ e)
+  | .app p n as => .app p n (as.map (substNamed σ))
+  | .tuple p ts => .tuple p (ts.map (substNamed σ))
+  | .fn p ps r o => .fn p (ps.map fun (m, t) => (m, substNamed σ t)) (substNamed σ r) o
+  | t => t
+
+/-- The trait references a program makes: bounds, impls, supertraits, delegations. -/
+def traitRefs (prog : Program) : List (Pos × String) :=
+  prog.decls.flatMap fun d => match d with
+    | .func f => f.bounds.flatMap fun (_, bs) => bs.map (f.pos, ·)
+    | .impl i => (i.pos, i.trait) :: i.bounds.flatMap fun (_, bs) => bs.map (i.pos, ·)
+    | .trait t => t.supers.map (t.pos, ·)
+    | .data dd => dd.delegates.map fun (p, tr, _) => (p, tr)
+    | _ => []
+
+/-- Replace each trait with marker parameters by its copies at the marker arguments used. -/
+def instMarkers (prog : Program) : Except String Program := do
+  let generic : List TraitDecl := prog.decls.filterMap fun
+    | .trait t => if t.tparams.isEmpty then none else some t | _ => none
+  let typeNames : List String := prog.decls.filterMap fun
+    | .data d => some d.name | .enum d => some d.name | _ => none
+  let mut uses : List String := []
+  for (p, r) in traitRefs prog do
+    let (n, as) := splitRef r
+    match generic.find? (·.name == n) with
+    | some t =>
+      unless as.length == t.tparams.length do
+        errAt p s!"trait `{n}` takes {t.tparams.length} marker type argument(s): write `{n}<{", ".intercalate (t.tparams.map (·.2))}>`"
+      for a in as do
+        unless typeNames.contains a || scalarNames.contains a do
+          errAt p s!"`{r}`: the marker `{a}` is not a type declared here"
+      unless uses.contains r do uses := uses ++ [r]
+    | none =>
+      unless as.isEmpty do
+        if prog.decls.any fun d => match d with | .trait t => t.name == n | _ => false then
+          errAt p s!"trait `{n}` takes no type arguments"
+  let mut out : Array Decl := #[]
+  for d in prog.decls do
+    match d with
+    | .trait t =>
+      if t.tparams.isEmpty then out := out.push d; continue
+      for u in uses do
+        let (n, as) := splitRef u
+        unless n == t.name do continue
+        let σ := t.tparams.zip as |>.map fun ((q, v), a) => (v, TypeExpr.named q a)
+        let sub (q : Param) : Param := { q with ty := substNamed σ q.ty }
+        let ms := t.methods.map fun m =>
+          { m with params := m.params.map sub, ret := m.ret.map (substNamed σ) }
+        let ls := t.laws.map fun l => { l with params := l.params.map sub }
+        out := out.push (.trait { t with name := u, tparams := [], methods := ms, laws := ls })
+    | d => out := out.push d
+  return { decls := out.toList }
+
 /-- Desugar every `trait` and `impl` of `prog` (see the module doc). -/
 def desugar (prog : Program) : Except String (Program × List TraitInfo × List ImplInfo) := do
+  let prog ← instMarkers prog
   let traits0 : List TraitDecl := prog.decls.filterMap fun | .trait d => some d | _ => none
   -- `by` delegation: an impl like any other (SPEC-v3 §3.4)
   let prog : Program := { decls := ← prog.decls.flatMapM fun d => match d with
@@ -320,7 +399,12 @@ def desugar (prog : Program) : Except String (Program × List TraitInfo × List 
         for l in t.laws do
           let proof := i.laws.find? (·.2.1 == l.name)
           let params := l.params.map fun q => { q with ty := substThis i.head q.ty }
-          let claim := qualE own h l.claim
+          -- a law of a trait with marker arguments names its methods by trait (`U32` may
+          -- implement `Codec<Scale>` and `Codec<Le>`, so `x.encode(..)` is ambiguous there)
+          let tq := if t.name.contains '<' then t.name else ""
+          let own' := if tq == "" then own else
+            t.methods.map fun m => (m.name, m.params.head?.any (·.name == "this"))
+          let claim := qualE own' h tq l.claim
           let claim := substThisE h claim
           out := out.push (.law { l with name := implName i.trait l.name hname, params, claim,
                                          proof := proof.map (·.2.2.1),

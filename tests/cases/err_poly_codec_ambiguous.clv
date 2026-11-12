@@ -1,0 +1,15 @@
+// `U32` implements `Codec<Scale>` and `Codec<Le>`: `x.encode(..)` must name the format
+// through a bounded generic function (SPEC-v3 §3.4).
+data Le(val unused: Bool)
+impl Codec<Le> for U32 {
+  fun encode(&this, out: &mut Buf<U8>) { out.pushBe32(this) }
+  fun decode(b: &Bytes, off: U64): Result<Decoded<U32>, DecodeError> {
+    val x = b.getBe32(off) ?: return Err(DecodeError.Eof)
+    Ok(Decoded(x, off +% 4u64))
+  }
+}
+export fun f(x: U32): Bytes {
+  var out = Bytes()
+  x.encode(out)
+  out
+}

@@ -1,0 +1,1 @@
+err_derive_codec_heap.clv:4:33: not implemented yet: `@derive(Codec<Scale>)` of a field holding `Bytes`

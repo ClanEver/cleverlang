@@ -3804,9 +3804,11 @@ partial def elabGenericArg (fname : String) (vars : List String) (σ : List (Str
   let argTy := match carg with
     | .val e | .refTemp e => e.ty
     | .ref pl | .refMut pl => pl.ty
-  -- an array place passed for a slice parameter matches by its element type
+  -- an array or buffer place passed for a slice parameter (`&Bytes`) matches by its
+  -- element type
   let (pat, argTy) := match prm.ty, argTy with
     | .slice pe, .array e _ => (pe, e)
+    | .slice pe, .buf e => (pe, e)
     | pt, at_ => (pt, at_)
   match Mono.matchTy vars σ pat argTy with
   | some σ' => pure (carg, σ')
@@ -3973,7 +3975,11 @@ partial def elabTraitMethod? (p : Pos) (recv : Syntax.Expr) (m : String) (args :
     if let .tvar u := t then
       throwAt p s!"`{u}` has no method `{m}`: its bounds are {((← get).tbounds.lookup u).getD []}; add a bound (`{u}: {cands.head!.name}`)"
     pure none
-  | _ => throwAt p s!"`{m}` is a method of several traits {t} implements ({trs}); call one as `Trait.{m}(..)`"
+  | _ =>
+    if trs.any (·.contains '<') then
+      -- `Codec<Scale>.encode(..)` is not an expression: name the trait through a bound
+      throwAt p s!"`{m}` is a method of several traits {t} implements ({trs}); call it through a generic function bounded by one of them (`fun <T: {trs.head!}> f(x: T, ..) = x.{m}(..)`, as the prelude's `scaleEncode` and `scaleDecode` do)"
+    throwAt p s!"`{m}` is a method of several traits {t} implements ({trs}); call one as `Trait.{m}(..)`"
 
 /-- A type argument (SPEC-v3 §3.2): `Bool`, an integer, an array of them, a record, or a
 type parameter in scope. `Vec`, slices, tuples and `Unit` are not values generic code holds. -/

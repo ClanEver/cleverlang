@@ -1,0 +1,4 @@
+// A decoder of a `Bytes` field would return a heap value in a `Result` payload, which is
+// not built yet (SPEC-v3 §2.12).
+@derive(Codec<Scale>)
+data Msg(val to: U32, val body: Bytes)

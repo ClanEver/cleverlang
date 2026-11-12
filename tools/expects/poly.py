@@ -132,6 +132,7 @@ def register(m):
     register_eq_values(m)
     register_defaults(m)
     register_show(m)
+    register_codec(m)
 
 
 def register_generic(m):
@@ -709,4 +710,272 @@ def register_show(m):
         ("shapes", lambda a, r, k: S(shape(a, r, k)), [[2, 9, 0], [2, 9, 1], [-7, 0, 1], [0, 5, 2], [0, 6, 9]]),
         ("users", users, [[5, 9], [-12, 0], [0, 4294967295]]),
         ("generic", generic, [[True, -3], [False, 32767], [True, -32768]]),
+    ]
+
+
+def register_codec(m):
+    """derive_codec: SCALE (parity-scale-codec 3) written out from its documentation, and a
+    second format `Le` (here: `U32` big-endian), for the types of the case. Integers are
+    fixed-width little-endian two's complement, `Bool` one byte 0/1, compact integers in
+    the four modes (the shortest form only, everything else NonCanonical), `Option<bool>`
+    one byte 0/1/2, other options and `Result` a 0/1 tag then the payload, enums a one-byte
+    discriminant, records and arrays their parts in order. Decoding errors are numbered
+    Eof=1, Invalid=2, NonCanonical=3, Overflow=4, as the case's `errCode`."""
+    import json
+    CASE = m.CASE
+
+    class S:
+        def __init__(self, text):
+            self.text = text
+
+        def __str__(self):
+            return json.dumps(self.text, ensure_ascii=False)
+
+    class B:
+        def __init__(self, b):
+            self.b = bytes(b)
+
+        def __str__(self):
+            return 'x"' + self.b.hex() + '"'
+
+    class DecErr(Exception):
+        pass
+
+    EOF_, INVALID, NONCANON, OVERFLOW = 1, 2, 3, 4
+
+    def compact_enc(v):
+        if v < 1 << 6:
+            return bytes([v << 2])
+        if v < 1 << 14:
+            return ((v << 2) | 1).to_bytes(2, "little")
+        if v < 1 << 30:
+            return ((v << 2) | 2).to_bytes(4, "little")
+        n = (v.bit_length() + 7) // 8
+        return bytes([((n - 4) << 2) | 3]) + v.to_bytes(n, "little")
+
+    def compact_dec(b, o):
+        if o >= len(b):
+            raise DecErr(EOF_)
+        mode = b[o] & 3
+        if mode == 0:
+            return b[o] >> 2, o + 1
+        if mode == 1:
+            if o + 2 > len(b):
+                raise DecErr(EOF_)
+            v = int.from_bytes(b[o:o + 2], "little") >> 2
+            if v < 1 << 6:
+                raise DecErr(NONCANON)
+            return v, o + 2
+        if mode == 2:
+            if o + 4 > len(b):
+                raise DecErr(EOF_)
+            v = int.from_bytes(b[o:o + 4], "little") >> 2
+            if v < 1 << 14:
+                raise DecErr(NONCANON)
+            return v, o + 4
+        n = (b[o] >> 2) + 4
+        if n > 16:
+            raise DecErr(OVERFLOW)
+        if o + 1 + n > len(b):
+            raise DecErr(EOF_)
+        if b[o + n] == 0:
+            raise DecErr(NONCANON)
+        v = int.from_bytes(b[o + 1:o + 1 + n], "little")
+        if v < 1 << 30:
+            raise DecErr(NONCANON)
+        return v, o + 1 + n
+
+    # type descriptors: ("u", w, endian) ("i", w) "bool" ("compact", w) ("arr", t, n)
+    # ("opt", t) ("res", a, b) ("rec", [t..]) ("enum", {tag: [t..]})
+    def enc(t, v):
+        if t == "bool":
+            return bytes([1 if v else 0])
+        k = t[0]
+        if k == "u":
+            return v.to_bytes(t[1] // 8, t[2])
+        if k == "i":
+            return (v % (1 << t[1])).to_bytes(t[1] // 8, "little")
+        if k == "compact":
+            return compact_enc(v)
+        if k == "arr":
+            return b"".join(enc(t[1], x) for x in v)
+        if k == "opt":
+            if t[1] == "bool":
+                return bytes([0 if v is None else (1 if v else 2)])
+            return b"\x00" if v is None else b"\x01" + enc(t[1], v)
+        if k == "res":
+            tag, x = v
+            return bytes([0]) + enc(t[1], x) if tag == "ok" else bytes([1]) + enc(t[2], x)
+        if k == "rec":
+            return b"".join(enc(ft, x) for ft, x in zip(t[1], v))
+        if k == "enum":
+            tag, xs = v
+            return bytes([tag]) + b"".join(enc(ft, x) for ft, x in zip(t[1][tag], xs))
+        raise ValueError(t)
+
+    def byte(b, o):
+        if o >= len(b):
+            raise DecErr(EOF_)
+        return b[o]
+
+    def dec(t, b, o):
+        if t == "bool":
+            x = byte(b, o)
+            if x > 1:
+                raise DecErr(INVALID)
+            return x == 1, o + 1
+        k = t[0]
+        if k in ("u", "i"):
+            n = t[1] // 8
+            if o + n > len(b):
+                raise DecErr(EOF_)
+            x = int.from_bytes(b[o:o + n], "little" if k == "i" else t[2])
+            if k == "i" and x >= 1 << (t[1] - 1):
+                x -= 1 << t[1]
+            return x, o + n
+        if k == "compact":
+            v, o2 = compact_dec(b, o)
+            if v >= 1 << t[1]:
+                raise DecErr(OVERFLOW)
+            return v, o2
+        if k == "arr":
+            out = []
+            for _ in range(t[2]):
+                x, o = dec(t[1], b, o)
+                out.append(x)
+            return out, o
+        if k == "opt":
+            g = byte(b, o)
+            if t[1] == "bool":
+                if g > 2:
+                    raise DecErr(INVALID)
+                return [None, True, False][g], o + 1
+            if g == 0:
+                return None, o + 1
+            if g == 1:
+                return dec(t[1], b, o + 1)
+            raise DecErr(INVALID)
+        if k == "res":
+            g = byte(b, o)
+            if g > 1:
+                raise DecErr(INVALID)
+            x, o2 = dec(t[1 + g], b, o + 1)
+            return ("ok" if g == 0 else "err", x), o2
+        if k == "rec":
+            out = []
+            for ft in t[1]:
+                x, o = dec(ft, b, o)
+                out.append(x)
+            return tuple(out), o
+        if k == "enum":
+            g = byte(b, o)
+            if g not in t[1]:
+                raise DecErr(INVALID)
+            o += 1
+            out = []
+            for ft in t[1][g]:
+                x, o = dec(ft, b, o)
+                out.append(x)
+            return (g, out), o
+        raise ValueError(t)
+
+    U8, U16, U32, U64, U128 = (("u", w, "little") for w in (8, 16, 32, 64, 128))
+    I8, I16, I32, I64 = (("i", w) for w in (8, 16, 32, 64))
+    TRANSFER = ("rec", [("arr", U8, 4), ("compact", 128), ("opt", U16), ("opt", "bool")])
+    CALL = ("enum", {0: [], 1: [TRANSFER], 2: [("res", U32, I8)], 3: [("arr", ("arr", I16, 2), 2)]})
+    KIND = ("enum", {2: [], 200: []})
+    NONCE = ("rec", [("compact", 64)])
+
+    def box(t):
+        return ("rec", [t, I32])
+
+    U32BE = ("u", 32, "big")
+    PAIR = ("rec", [U32BE, ("opt", U32BE)])
+
+    def transfer(a, amt, mm, k):
+        return ([a, 2, 3, 4], amt, mm if k > 1 else None, None if k == 0 else k == 1)
+
+    def scalars(a, b, c, d, e):
+        return B(enc(U32, a) + enc(I16, b) + enc("bool", c) + enc(U128, d) + enc(I64, e)
+                 + enc(KIND, (200, [])) + enc(KIND, (2, [])))
+
+    def i8(x):
+        x %= 256
+        return x - 256 if x >= 128 else x
+
+    def calls(a, amt, mm, k):
+        t = transfer(a, amt, mm, k)
+        neg = -i8(k)  # k <= 2 here, so no overflow
+        mark = ("ok", mm) if k > 2 else ("err", neg)
+        i16 = mm - 65536 if mm >= 32768 else mm
+        return B(enc(TRANSFER, t) + enc(CALL, (1, [t])) + enc(CALL, (0, []))
+                 + enc(CALL, (2, [mark])) + enc(CALL, (3, [[[1, -1], [i16, 0]]]))
+                 + enc(box(box(NONCE)), (((amt % 2**64,), -1), 5)))
+
+    def roundtrips(t, v, pre, post):
+        e = enc(t, v)
+        p = bytes((pre + i) % 256 for i in range(pre % 9))
+        s = bytes((post - i) % 256 for i in range(post % 9))
+        try:
+            x, nxt = dec(t, p + e + s, len(p))
+        except DecErr:
+            return False
+        return nxt == len(p) + len(e) and enc(t, x) == e
+
+    def roundtrip(a, amt, mm, k, pre, post):
+        t = transfer(a, amt, mm, k)
+        return (roundtrips(TRANSFER, t, pre, post) and roundtrips(CALL, (1, [t]), pre, post)
+                and roundtrips(CALL, (2, [("ok", mm)]), post, pre)
+                and roundtrips(box(NONCE), ((amt % 2**64,), a), pre, post))
+
+    def formats(a, b):
+        return B(enc(U32, a) + enc(U32BE, a) + enc(PAIR, (a, None if b == 0 else b)))
+
+    def decode_show(t):
+        def f(b):
+            b = bytes(b)
+            try:
+                x, nxt = dec(t, b, 0)
+            except DecErr as e:
+                return S(f"err {e.args[0]}")
+            return S(f"ok {nxt} {enc(t, x).hex()}")
+        return f
+
+    M128 = 2**128 - 1
+    bounds = [0, 1, 63, 64, 16383, 16384, 2**30 - 1, 2**30, 2**32 - 1, 2**32, 2**64 - 1, 2**64,
+              2**120, M128]
+    CASE["derive_codec"] = [
+        ("scalars", scalars, [[5, -2, True, 300, -1], [0, 0, False, 0, 0],
+                              [M32, -32768, True, M128, -2**63], [2**31, 32767, False, 2**64, 2**63 - 1]]),
+        ("compact", lambda x: B(compact_enc(x)), [[x] for x in bounds]),
+        ("compact64", lambda x: B(compact_enc(x)), [[0], [64], [2**30], [2**56 - 1], [2**56], [M64]]),
+        ("decCompact", decode_show(("compact", 128)), [
+            [[]], [[0x04]], [[0xfc, 9]], [[0x01, 0x01]], [[0x01, 0x00]], [[0xfd, 0xff]], [[0x01]],
+            [[0x02, 0x00, 0x01, 0x00]], [[0xfe, 0xff, 0x00, 0x00]], [[0x02, 0x00, 0x01]],
+            [[0xfe, 0xff, 0xff, 0xff]], [[0x03, 0, 0, 0, 0x40]], [[0x03, 0xff, 0xff, 0xff, 0x3f]],
+            [[0x07, 0, 0, 0, 0, 1]], [[0x07, 1, 0, 0, 0, 0]], [[0x03, 0, 0, 0]],
+            [[0x33] + [0xff] * 16], [[0x33] + [0xff] * 15], [[0x37] + [0xff] * 17],
+            [[0xff] * 70]]),
+        ("decCompact32", decode_show(("compact", 32)), [
+            [[0x03, 0xff, 0xff, 0xff, 0xff]], [[0x07, 0, 0, 0, 0, 1]], [[0xfe, 0xff, 0xff, 0xff]]]),
+        ("decCompact8", decode_show(("compact", 8)), [
+            [[0x15, 0x04]], [[0xfd, 0x03]], [[0x01, 0x01]], [[0xfc]]]),
+        ("decBool", decode_show("bool"), [[[0]], [[1]], [[2]], [[]], [[1, 5]]]),
+        ("decI16", decode_show(I16), [[[0xff]], [[0xff, 0xff]], [[0x00, 0x80, 7]]]),
+        ("decKind", decode_show(KIND), [[[2]], [[200]], [[3]], [[0]], [[]]]),
+        ("decCall", decode_show(CALL), [
+            [[0]], [[4]], [[]], [[1, 1, 2, 3, 4, 0, 0, 0]], [[1, 1, 2, 3, 4, 0, 1, 7, 0, 2]],
+            [[1, 1, 2, 3, 4, 0, 1, 7, 0, 3]], [[1, 1, 2, 3, 4, 0, 2, 7, 0, 0]],
+            [[1, 1, 2, 3, 4, 0x01, 0x00, 0, 0]], [[1, 1, 2, 3, 4, 0, 1, 7]],
+            [[2, 0, 1, 2, 3, 4]], [[2, 1, 0x80]], [[2, 2, 0]], [[2, 0, 1, 2]],
+            [[3, 1, 0, 2, 0, 3, 0, 4, 0]], [[3, 1, 0, 2, 0, 3, 0, 4]]]),
+        ("decBox", decode_show(box(box(NONCE))), [
+            [[0x04, 1, 0, 0, 0, 2, 0, 0, 0]], [[0x13] + [0xff] * 8 + [0xff] * 8],
+            [[0x17] + [0xff] * 9 + [0] * 8], [[0x04, 1, 0, 0, 0, 2, 0, 0]], [[0x05, 0, 1, 0, 0, 0, 2, 0, 0, 0]]]),
+        ("calls", calls, [[9, 70000, 513, 3], [9, 5, 513, 0], [9, 5, 513, 1], [0, 0, 0, 2],
+                          [255, M128, 65535, 255], [1, 2**30, 32768, 128], [7, 2**64 + 5, 1, 1]]),
+        ("roundtrip", roundtrip, [[1, 10**12, 7, 2, 3, 4], [0, 0, 0, 0, 0, 0],
+                                  [255, M128, 65535, 255, 255, 255], [9, 63, 64, 1, 8, 17],
+                                  [3, 16384, 300, 3, 100, 200]]),
+        ("formats", formats, [[1, 0], [1, 2], [M32, 0x01020304], [0x0a0b0c0d, M32]]),
     ]

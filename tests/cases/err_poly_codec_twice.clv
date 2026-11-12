@@ -1,0 +1,9 @@
+// Coherence rule 1 per (trait, marker arguments, head): the prelude already has
+// `impl Codec<Scale> for U32` (SPEC-v3 §3.4).
+impl Codec<Scale> for U32 {
+  fun encode(&this, out: &mut Buf<U8>) { out.pushBe32(this) }
+  fun decode(b: &Bytes, off: U64): Result<Decoded<U32>, DecodeError> {
+    val x = b.getBe32(off) ?: return Err(DecodeError.Eof)
+    Ok(Decoded(x, off +% 4u64))
+  }
+}

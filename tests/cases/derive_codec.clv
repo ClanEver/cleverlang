@@ -1,0 +1,118 @@
+// `Codec<F>` (SPEC-v3 §3.4, §3.6): a trait with a marker type parameter, the SCALE impls of
+// the compiler's prelude (integers, `Bool`, `Compact<T>`), `@derive(Codec<Scale>)` on records,
+// enums and generic types (arrays, `T?`, `Bool?` and `Result` fields written out), a second
+// format `Le` with its own impls for the same types, `T.decode(..)` on a type parameter, and
+// decoders that reject truncated, invalid and non-canonical input with an `Err`.
+
+@derive(Codec<Scale>)
+data Transfer(val dest: Array<U8, 4>, val amount: Compact<U128>, val memo: U16?, val flag: Bool?)
+
+@derive(Codec<Scale>)
+enum Call { Noop, Pay(val t: Transfer), Mark(val r: Result<U32, I8>), Grid(val g: Array<Array<I16, 2>, 2>) }
+
+@derive(Codec<Scale>)
+enum Kind: U8 { Low = 2, High = 200 }
+
+@derive(Codec<Scale>)
+data Box<T>(val v: T, val n: I32)
+
+@derive(Codec<Scale>)
+value class Nonce(val v: Compact<U64>)
+
+// a second format: integers big-endian
+data Le(val unused: Bool)
+
+impl Codec<Le> for U32 {
+  fun encode(&this, out: &mut Buf<U8>) { out.pushBe32(this) }
+  fun decode(b: &Bytes, off: U64): Result<Decoded<U32>, DecodeError> {
+    val x = b.getBe32(off) ?: return Err(DecodeError.Eof)
+    Ok(Decoded(x, off +% 4u64))
+  }
+}
+
+@derive(Codec<Le>)
+data Pair(val a: U32, val b: U32?)
+
+fun <T: Codec<Le>> leEncode(x: T, out: &mut Buf<U8>) { x.encode(out) }
+
+fun errCode(e: DecodeError): U8 = when (e) {
+  DecodeError.Eof -> 1u8
+  DecodeError.Invalid -> 2u8
+  DecodeError.NonCanonical -> 3u8
+  DecodeError.Overflow -> 4u8
+}
+
+fun <T: Codec<Scale>> decodeShow(b: &Bytes): String {
+  val r = T.decode(b, 0u64)
+  when (r) {
+    is Ok -> {
+      var again = Bytes()
+      r.value.value.encode(again)
+      "ok ${r.value.next} $again"
+    }
+    is Err -> "err ${errCode(r.error)}"
+  }
+}
+
+fun transfer(a: U8, amt: U128, m: U16, k: U8): Transfer =
+  Transfer([a, 2u8, 3u8, 4u8], Compact(amt), if (k > 1u8) m else null, if (k == 0u8) null else k == 1u8)
+
+export fun scalars(a: U32, b: I16, c: Bool, d: U128, e: I64): Bytes {
+  var out = Bytes()
+  scaleEncode(a, out)
+  b.encode(out)
+  c.encode(out)
+  d.encode(out)
+  e.encode(out)
+  scaleEncode(Kind.High, out)
+  scaleEncode(Kind.Low, out)
+  out
+}
+
+export fun compact(x: U128): Bytes {
+  var out = Bytes()
+  Compact(x).encode(out)
+  out
+}
+
+export fun compact64(x: U64): Bytes {
+  var out = Bytes()
+  scaleEncode(Compact(x), out)
+  out
+}
+
+export fun decCompact(b: &Bytes): String = decodeShow<Compact<U128>>(b)
+export fun decCompact32(b: &Bytes): String = decodeShow<Compact<U32>>(b)
+export fun decCompact8(b: &Bytes): String = decodeShow<Compact<U8>>(b)
+export fun decBool(b: &Bytes): String = decodeShow<Bool>(b)
+export fun decI16(b: &Bytes): String = decodeShow<I16>(b)
+export fun decKind(b: &Bytes): String = decodeShow<Kind>(b)
+export fun decCall(b: &Bytes): String = decodeShow<Call>(b)
+export fun decBox(b: &Bytes): String = decodeShow<Box<Box<Nonce>>>(b)
+
+export fun calls(a: U8, amt: U128, m: U16, k: U8): Bytes {
+  val t = transfer(a, amt, m, k)
+  var out = Bytes()
+  t.encode(out)
+  Call.Pay(t).encode(out)
+  Call.Noop.encode(out)
+  Call.Mark(if (k > 2u8) Ok(m.toU32()) else Err(-(k.truncI8()))).encode(out)
+  Call.Grid([[1i16, -1i16], [m.truncI16(), 0i16]]).encode(out)
+  Box(Box(Nonce(Compact(amt.truncU64())), -1i32), 5i32).encode(out)
+  out
+}
+
+export fun roundtrip(a: U8, amt: U128, m: U16, k: U8, pre: U8, post: U8): Bool {
+  val t = transfer(a, amt, m, k)
+  t.roundtrips(pre, post) && Call.Pay(t).roundtrips(pre, post) &&
+    Call.Mark(Ok(m.toU32())).roundtrips(post, pre) &&
+    Box(Nonce(Compact(amt.truncU64())), a.toI32()).roundtrips(pre, post)
+}
+
+export fun formats(a: U32, b: U32): Bytes {
+  var out = Bytes()
+  scaleEncode(a, out)
+  leEncode(a, out)
+  Pair(a, if (b == 0u32) null else b).encode(out)
+  out
+}

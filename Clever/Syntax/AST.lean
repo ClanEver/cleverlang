@@ -490,6 +490,9 @@ structure TraitDecl where
   supers  : List String := []
   /-- `law name(params): claim` over `This` (SPEC-v3 §3.4). -/
   laws    : List LawDecl := []
+  /-- `trait Codec<F>` (SPEC-v3 §3.4): marker type parameters. A use `Codec<Scale>` names
+  the trait `Codec<Scale>`, the copy with `F` replaced by `Scale` (`Traits.instMarkers`). -/
+  tparams : List (Pos × String) := []
   deriving Repr, BEq, Inhabited
 
 /-- `impl Trait for Head { fun m(..) = .. }` (SPEC-v3 §3.4). -/

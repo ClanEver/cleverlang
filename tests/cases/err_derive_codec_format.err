@@ -1,0 +1,1 @@
+err_derive_codec_format.clv:2:1: `@derive(Codec)` names its format: `@derive(Codec<Scale>)`

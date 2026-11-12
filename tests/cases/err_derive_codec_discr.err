@@ -1,0 +1,1 @@
+err_derive_codec_discr.clv:2:1: `@derive(Codec<Scale>)` on `Wide`: the discriminant 256 of `Large` does not fit SCALE's one-byte tag

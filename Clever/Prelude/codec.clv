@@ -1,0 +1,277 @@
+// `Codec<F>` (SPEC-v3 §3.6): encoding into and decoding from bytes in the format `F`, a
+// marker type. Embedded in the compiler: a program that names `Codec`, `Scale`, `Compact`,
+// `Decoded` or `DecodeError` (a `@derive(Codec<Scale>)` does) gets these declarations, unless
+// it declares one of those names itself. `Scale` is SCALE (parity-scale-codec 3): integers
+// fixed-width little-endian, `Bool` one byte 0/1, `Compact<T>` the compact integers, and,
+// written out by `@derive` field by field: arrays element by element, `T?` a 0/1 tag
+// (`Bool?` one byte 0/1/2), `Result` a 0/1 tag, enums a one-byte tag (the discriminant).
+// Decoders never trap: every read is a `T?` getter, every failure an `Err`.
+
+data Decoded<T>(val value: T, val next: U64)
+
+enum DecodeError { Eof, Invalid, NonCanonical, Overflow }
+
+data Scale(val unused: Bool)
+
+trait Codec<F> {
+  fun encode(&this, out: &mut Buf<U8>)
+  fun decode(b: &Bytes, off: U64): Result<Decoded<This>, DecodeError>
+
+  // `decode(p ++ enc(x) ++ s, p.len)` decodes all of `enc(x)` and nothing else, to a value
+  // whose encoding is `enc(x)` (the law `roundtrip`, tested for each impl).
+  fun roundtrips(&this, pre: U8, post: U8): Bool {
+    var e = Bytes()
+    encode(this, e)
+    var b = Bytes()
+    for (i in 0u32 until (pre % 9u8).toU32()) { b.push(pre +% i.truncU8()) }
+    val start = b.len
+    b.append(e)
+    for (i in 0u32 until (post % 9u8).toU32()) { b.push(post -% i.truncU8()) }
+    val r = decode(b, start)
+    when (r) {
+      is Ok -> {
+        var again = Bytes()
+        encode(r.value.value, again)
+        r.value.next == start + e.len && again == e
+      }
+      is Err -> false
+    }
+  }
+
+  // Whatever `decode` accepts at 0 of the `n % 17` bytes `a` and `c` give (little-endian)
+  // re-encodes to exactly the bytes it consumed (the law `canonical`).
+  fun canonicalOn(a: U64, c: U64, n: U8): Bool {
+    var b = Bytes()
+    b.pushLe64(a)
+    b.pushLe64(c)
+    b.truncate((n % 17u8).toU64())
+    val r = decode(b, 0u64)
+    when (r) {
+      is Ok -> {
+        var again = Bytes()
+        encode(r.value.value, again)
+        codecIsPrefix(again, b) && again.len == r.value.next
+      }
+      is Err -> true
+    }
+  }
+
+  law roundtrip(x: This, pre: U8, post: U8): roundtrips(x, pre, post)
+  law canonical(a: U64, c: U64, n: U8): canonicalOn(a, c, n)
+}
+
+// Is `a` the first `a.len` bytes of `b`?
+fun codecIsPrefix(a: &Bytes, b: &Bytes): Bool {
+  if (a.len > b.len) return false
+  for (i in 0u64 until a.len) {
+    if (a[i] != b[i]) return false
+  }
+  true
+}
+
+impl Codec<Scale> for Bool {
+  fun encode(&this, out: &mut Buf<U8>) { out.push(if (this) 1u8 else 0u8) }
+  fun decode(b: &Bytes, off: U64): Result<Decoded<Bool>, DecodeError> {
+    val x = b.get(off) ?: return Err(DecodeError.Eof)
+    if (x > 1u8) return Err(DecodeError.Invalid)
+    Ok(Decoded(x == 1u8, off +% 1u64))
+  }
+}
+
+impl Codec<Scale> for U8 {
+  fun encode(&this, out: &mut Buf<U8>) { out.push(this) }
+  fun decode(b: &Bytes, off: U64): Result<Decoded<U8>, DecodeError> {
+    val x = b.get(off) ?: return Err(DecodeError.Eof)
+    Ok(Decoded(x, off +% 1u64))
+  }
+}
+
+impl Codec<Scale> for U16 {
+  fun encode(&this, out: &mut Buf<U8>) { out.pushLe16(this) }
+  fun decode(b: &Bytes, off: U64): Result<Decoded<U16>, DecodeError> {
+    val x = b.getLe16(off) ?: return Err(DecodeError.Eof)
+    Ok(Decoded(x, off +% 2u64))
+  }
+}
+
+impl Codec<Scale> for U32 {
+  fun encode(&this, out: &mut Buf<U8>) { out.pushLe32(this) }
+  fun decode(b: &Bytes, off: U64): Result<Decoded<U32>, DecodeError> {
+    val x = b.getLe32(off) ?: return Err(DecodeError.Eof)
+    Ok(Decoded(x, off +% 4u64))
+  }
+}
+
+impl Codec<Scale> for U64 {
+  fun encode(&this, out: &mut Buf<U8>) { out.pushLe64(this) }
+  fun decode(b: &Bytes, off: U64): Result<Decoded<U64>, DecodeError> {
+    val x = b.getLe64(off) ?: return Err(DecodeError.Eof)
+    Ok(Decoded(x, off +% 8u64))
+  }
+}
+
+impl Codec<Scale> for U128 {
+  fun encode(&this, out: &mut Buf<U8>) { out.pushLe128(this) }
+  fun decode(b: &Bytes, off: U64): Result<Decoded<U128>, DecodeError> {
+    val x = b.getLe128(off) ?: return Err(DecodeError.Eof)
+    Ok(Decoded(x, off +% 16u64))
+  }
+}
+
+impl Codec<Scale> for I8 {
+  fun encode(&this, out: &mut Buf<U8>) { out.push(this.truncU8()) }
+  fun decode(b: &Bytes, off: U64): Result<Decoded<I8>, DecodeError> {
+    val x = b.get(off) ?: return Err(DecodeError.Eof)
+    Ok(Decoded(x.truncI8(), off +% 1u64))
+  }
+}
+
+impl Codec<Scale> for I16 {
+  fun encode(&this, out: &mut Buf<U8>) { out.pushLe16(this.truncU16()) }
+  fun decode(b: &Bytes, off: U64): Result<Decoded<I16>, DecodeError> {
+    val x = b.getLe16(off) ?: return Err(DecodeError.Eof)
+    Ok(Decoded(x.truncI16(), off +% 2u64))
+  }
+}
+
+impl Codec<Scale> for I32 {
+  fun encode(&this, out: &mut Buf<U8>) { out.pushLe32(this.truncU32()) }
+  fun decode(b: &Bytes, off: U64): Result<Decoded<I32>, DecodeError> {
+    val x = b.getLe32(off) ?: return Err(DecodeError.Eof)
+    Ok(Decoded(x.truncI32(), off +% 4u64))
+  }
+}
+
+impl Codec<Scale> for I64 {
+  fun encode(&this, out: &mut Buf<U8>) { out.pushLe64(this.truncU64()) }
+  fun decode(b: &Bytes, off: U64): Result<Decoded<I64>, DecodeError> {
+    val x = b.getLe64(off) ?: return Err(DecodeError.Eof)
+    Ok(Decoded(x.truncI64(), off +% 8u64))
+  }
+}
+
+impl Codec<Scale> for I128 {
+  fun encode(&this, out: &mut Buf<U8>) { out.pushLe128(this.truncU128()) }
+  fun decode(b: &Bytes, off: U64): Result<Decoded<I128>, DecodeError> {
+    val x = b.getLe128(off) ?: return Err(DecodeError.Eof)
+    Ok(Decoded(x.truncI128(), off +% 16u64))
+  }
+}
+
+// SCALE compact integers: the low two bits of the first byte are the mode. 0: one byte,
+// `v < 2^6`; 1: two bytes, `v < 2^14`; 2: four bytes, `v < 2^30`; 3: the first byte's high
+// six bits are `n - 4` and `n` bytes of `v` follow, little-endian, `n` the fewest bytes that
+// hold `v` (and `v >= 2^30`). Any other form is `NonCanonical`.
+
+fun scaleCompactPut(out: &mut Buf<U8>, v: U128) {
+  if (v < 64u128) {
+    out.push(v.truncU8() << 2)
+  } else if (v < 16384u128) {
+    out.pushLe16((v.truncU16() << 2) | 1u16)
+  } else if (v < 1073741824u128) {
+    out.pushLe32((v.truncU32() << 2) | 2u32)
+  } else {
+    var n = 0u32
+    var t = v
+    for (i in 0u32 until 16u32) {
+      if (t != 0u128) {
+        n = n + 1u32
+        t = t >> 8
+      }
+    }
+    out.push(((n -% 4u32).truncU8() << 2) | 3u8)
+    var w = v
+    for (i in 0u32 until n) {
+      out.push(w.truncU8())
+      w = w >> 8
+    }
+  }
+}
+
+fun scaleCompactGet(b: &Bytes, off: U64): Result<Decoded<U128>, DecodeError> {
+  val b0 = b.get(off) ?: return Err(DecodeError.Eof)
+  val mode = b0 & 3u8
+  if (mode == 0u8) return Ok(Decoded((b0 >> 2).toU128(), off +% 1u64))
+  if (mode == 1u8) {
+    val x = b.getLe16(off) ?: return Err(DecodeError.Eof)
+    val v = (x >> 2).toU128()
+    if (v < 64u128) return Err(DecodeError.NonCanonical)
+    return Ok(Decoded(v, off +% 2u64))
+  }
+  if (mode == 2u8) {
+    val x = b.getLe32(off) ?: return Err(DecodeError.Eof)
+    val v = (x >> 2).toU128()
+    if (v < 16384u128) return Err(DecodeError.NonCanonical)
+    return Ok(Decoded(v, off +% 4u64))
+  }
+  val n = (b0 >> 2).toU64() + 4u64
+  if (n > 16u64) return Err(DecodeError.Overflow)
+  // the bytes off+1 .. off+n, read from the last
+  var v = 0u128
+  for (j in 0u64 until n) {
+    val k = n - j
+    if (k > b.len) return Err(DecodeError.Eof)
+    if (off >= b.len -% k) return Err(DecodeError.Eof)
+    val x = b.get(off +% k) ?: return Err(DecodeError.Eof)
+    if (j == 0u64 && x == 0u8) return Err(DecodeError.NonCanonical)
+    v = (v << 8) | x.toU128()
+  }
+  if (v < 1073741824u128) return Err(DecodeError.NonCanonical)
+  Ok(Decoded(v, off +% n +% 1u64))
+}
+
+// `Compact<T>`: the integer `v` in SCALE's compact form (`T` an unsigned integer). Decoding
+// a value that does not fit `T` is `Overflow`.
+data Compact<T>(val v: T)
+
+trait CompactInt {
+  fun widen(this): U128
+  fun narrow(x: U128): This
+  const MAXC: U128
+}
+
+impl CompactInt for U8 {
+  fun widen(this): U128 = this.toU128()
+  fun narrow(x: U128): U8 = x.truncU8()
+  const MAXC: U128 = 255u128
+}
+
+impl CompactInt for U16 {
+  fun widen(this): U128 = this.toU128()
+  fun narrow(x: U128): U16 = x.truncU16()
+  const MAXC: U128 = 65535u128
+}
+
+impl CompactInt for U32 {
+  fun widen(this): U128 = this.toU128()
+  fun narrow(x: U128): U32 = x.truncU32()
+  const MAXC: U128 = 4294967295u128
+}
+
+impl CompactInt for U64 {
+  fun widen(this): U128 = this.toU128()
+  fun narrow(x: U128): U64 = x.truncU64()
+  const MAXC: U128 = 18446744073709551615u128
+}
+
+impl CompactInt for U128 {
+  fun widen(this): U128 = this
+  fun narrow(x: U128): U128 = x
+  const MAXC: U128 = 340282366920938463463374607431768211455u128
+}
+
+impl<T: CompactInt> Codec<Scale> for Compact<T> {
+  fun encode(&this, out: &mut Buf<U8>) { scaleCompactPut(out, this.v.widen()) }
+  fun decode(b: &Bytes, off: U64): Result<Decoded<Compact<T>>, DecodeError> {
+    val d = scaleCompactGet(b, off)?
+    if (d.value > T.MAXC) return Err(DecodeError.Overflow)
+    Ok(Decoded(Compact(T.narrow(d.value)), d.next))
+  }
+}
+
+// The SCALE encoding of `x` and the value at `off` of `b`, for any `T: Codec<Scale>` (calls
+// that name the format, for a type that has impls of several formats).
+fun <T: Codec<Scale>> scaleEncode(x: T, out: &mut Buf<U8>) { x.encode(out) }
+
+fun <T: Codec<Scale>> scaleDecode(b: &Bytes, off: U64): Result<Decoded<T>, DecodeError> =
+  T.decode(b, off)

@@ -199,6 +199,28 @@ def withShowPrelude (prog : Syntax.Program) (src : String)
   let pre ← (Syntax.Parser.parseProgram showPrelude).mapError (s!"Clever/Prelude/show.clv:" ++ ·)
   return ⟨prog.decls ++ pre.decls⟩
 
+/-- The text of `Clever/Prelude/codec.clv`: `Codec<F>`, the format `Scale` and its impls,
+`Compact`, `Decoded` and `DecodeError` (SPEC-v3 §3.6). -/
+def codecPrelude : String := include_str "Prelude/codec.clv"
+
+/-- `prog` with `Clever/Prelude/codec.clv` appended when it names one of its declarations (a
+`@derive(Codec<..>)` names `Codec`) and declares none of them; other programs are unchanged. -/
+def withCodecPrelude (prog : Syntax.Program) (src : String)
+    (toks? : Option (Array Syntax.Token) := none) : Except String Syntax.Program := do
+  let names := ["Codec", "Scale", "Compact", "Decoded", "DecodeError", "CompactInt",
+    "scaleEncode", "scaleDecode", "scaleCompactPut", "scaleCompactGet", "codecIsPrefix"]
+  if prog.decls.any fun d => names.contains d.name then return prog
+  let derives := prog.decls.any fun d => match d with
+    | .data dd => dd.derives.any (·.2.startsWith "Codec")
+    | .enum ed => ed.derives.any (·.2.startsWith "Codec")
+    | _ => false
+  let userToks ← match toks? with
+    | some t => pure t
+    | none => Syntax.Lexer.tokenize src
+  unless derives || (identsOf userToks).any names.contains do return prog
+  let pre ← (Syntax.Parser.parseProgram codecPrelude).mapError (s!"Clever/Prelude/codec.clv:" ++ ·)
+  return ⟨prog.decls ++ pre.decls⟩
+
 /-- The text of `Clever/Prelude/io.clv`: the standard capabilities and `Io` (SPEC-v3 §4.4). -/
 def ioPrelude : String := include_str "Prelude/io.clv"
 
@@ -231,8 +253,8 @@ def finishParse (prog : Syntax.Program) (src : String) : Except String Syntax.Pr
         throw (dd.pos.errorAt "`@world` is reserved for the standard capabilities (Clever/Prelude/io.clv)")
   -- the source is lexed once for the four preludes
   let toks ← Syntax.Lexer.tokenize src
-  withOrdPrelude (← withShowPrelude (← withIoPrelude (← withPrelude prog src toks) src toks) src toks)
-    src toks
+  withOrdPrelude (← withShowPrelude (← withCodecPrelude
+    (← withIoPrelude (← withPrelude prog src toks) src toks) src toks) src toks) src toks
 
 /-- `parse`, also returning the package resolution of a combined source (`sealPackages`
 needs it; resolving lexes and parses every file again). -/
