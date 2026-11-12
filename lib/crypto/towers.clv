@@ -78,6 +78,7 @@ module QuadExt(F: MontField, BETA: Array<U64, F.W>, BK: U32) {
     join(F.sub(c0(a), c0(b)), F.sub(c1(a), c1(b)))
   inline fun neg(a: Array<U64, W>): Array<U64, W> = join(F.neg(c0(a)), F.neg(c1(a)))
   inline fun dbl(a: Array<U64, W>): Array<U64, W> = add(a, a)
+  inline fun addLazy(a: Array<U64, W>, b: Array<U64, W>): Array<U64, W> = add(a, b)
   // c0 - c1 u
   inline fun conj(a: Array<U64, W>): Array<U64, W> = join(c0(a), F.neg(c1(a)))
 
@@ -89,7 +90,7 @@ module QuadExt(F: MontField, BETA: Array<U64, F.W>, BK: U32) {
     val b1 = c1(b)
     val v0 = F.mul(a0, b0)
     val v1 = F.mul(a1, b1)
-    val m = F.mul(F.add(a0, a1), F.add(b0, b1))
+    val m = F.mul(F.addLazy(a0, a1), F.addLazy(b0, b1))
     val r0 = if (BK == 1u32) { F.sub(v0, v1) } else { F.add(v0, mulBeta(v1)) }
     join(r0, F.sub(F.sub(m, v0), v1))
   }
@@ -101,7 +102,7 @@ module QuadExt(F: MontField, BETA: Array<U64, F.W>, BK: U32) {
     val a1 = c1(a)
     val p = F.mul(a0, a1)
     if (BK == 1u32) {
-      join(F.mul(F.add(a0, a1), F.sub(a0, a1)), F.dbl(p))
+      join(F.mul(F.addLazy(a0, a1), F.sub(a0, a1)), F.dbl(p))
     } else {
       val m = F.mul(F.add(a0, a1), F.add(a0, mulBeta(a1)))
       join(F.sub(F.sub(m, p), mulBeta(p)), F.dbl(p))
@@ -274,6 +275,7 @@ module CubicExt(F: QuadExt, XI: Array<U64, F.W>, XK: U32) {
   inline fun neg(a: Array<U64, W>): Array<U64, W> =
     join3(F.neg(part(a, 0)), F.neg(part(a, 1)), F.neg(part(a, 2)))
   inline fun dbl(a: Array<U64, W>): Array<U64, W> = add(a, a)
+  inline fun addLazy(a: Array<U64, W>, b: Array<U64, W>): Array<U64, W> = add(a, b)
 
   // Karatsuba for three coefficients (Devegili, O hEigeartaigh, Scott, Dahab 2006):
   // v_i = a_i b_i; c0 = v0 + xi((a1 + a2)(b1 + b2) - v1 - v2),

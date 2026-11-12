@@ -103,6 +103,22 @@ module MontField(N: U32, M: Array<U64, N>) {
     d
   }
 
+  // a + b without the final reduction (below 2 m), for an operand of `mul` only: when
+  // 4 m < R the Montgomery product of operands below 2 m is still below 2 m before its
+  // conditional subtraction ((4 m^2 + m R) / R < 2 m), so the result is canonical.
+  const LAZY: Bool = !PM && M[N - 1] < 0x2000000000000000
+  inline fun addLazy(a: &Array<U64, N>, b: &Array<U64, N>): Array<U64, N> {
+    if (!LAZY) { return add(a, b) }
+    var s: Array<U64, N> = [0; N]
+    var c = false
+    for (j in 0u32 until N) {
+      val (x, co) = addCarry(a[j], b[j], c)
+      s[j] = x
+      c = co
+    }
+    s
+  }
+
   inline fun neg(a: &Array<U64, N>): Array<U64, N> = sub(ZERO, a)
   inline fun dbl(a: &Array<U64, N>): Array<U64, N> = add(a, a)
 
