@@ -74,7 +74,7 @@ export fun isTests(k: U32, x: U32): U32 {
   val s = mkShape(k, x)
   var r = 0u32
   if (s is Shape.Rect) { r = r + s.h }
-  if (s! is Shape.Circle) { return r + 1000u32 }
+  if (s !is Shape.Circle) { return r + 1000u32 }
   val b = s is Shape.Circle
   r + s.r + (if (b) 1u32 else 0u32)
 }

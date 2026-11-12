@@ -268,7 +268,10 @@ def roles (its : Array Item) : Array Role := Id.run do
       | _, _ => false
     match t with
     | .minus | .amp | .tilde => if !prevEnd then r := r.set! i .prefixOp
-    | .bang => r := r.set! i (if prevEnd then .postfixBang else .prefixOp)
+    -- `x !is T` is the negated `is`, not a postfix `!` on `x`: it keeps its space
+    | .bang =>
+      let notIs := q + 1 < toks.size && tokAt (q + 1) == .kw .is
+      r := r.set! i (if prevEnd && !notIs then .postfixBang else .prefixOp)
     | _ => pure ()
   return r
 
