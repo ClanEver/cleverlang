@@ -8,3 +8,5 @@ wc_under    | wc          | -          | -C docs
 wc_files    | wc          | -          | a.txt nope docs/two
 server      | echo_server | server.net | 7000 5
 client      | echo_client | client.net | localhost 7000 a b
+du          | du          | -          | docs a.txt
+du_missing  | du          | -          | nope a.txt

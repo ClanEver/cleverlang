@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # SPEC-v3 §4.4: programs over the files, the network and the arguments of `Io`. Each line of
 # tests/io/world/cases runs a program of tests/io (copy.clv, a file-copy tool; wc.clv, a
-# line-count tool; echo_server.clv and echo_client.clv, a TCP echo server and its client) with
+# line-count tool; du.clv, through `withUnder`; echo_server.clv and echo_client.clv, a TCP echo
+# server and its client) with
 # its arguments, on a fresh copy of tests/io/root, in the interpreter (`clever run --root
 # --net -- ARGS`), natively (`clever c --exe`, CLEVER_ROOT / CLEVER_NET) and on wasm
 # (tests/io/main.mjs). Standard output and standard error must equal NAME.out and NAME.err,
@@ -33,7 +34,7 @@ check() {  # check <case> <host> <dir>
   fi
   n=$((n + 1))
 }
-for p in copy wc echo_server echo_client; do
+for p in copy wc du echo_server echo_client; do
   "$CLEVER" c tests/io/$p.clv --exe -o "$OUT/$p"
   "$CLEVER" wasm tests/io/$p.clv -o "$OUT/$p.wasm"
 done
@@ -43,7 +44,7 @@ while IFS='|' read -r name prog net args; do
   read -r -a argv <<< "$args" || true
   netf=; [ "$net" != - ] && netf=$PWD/$W/$net
   for h in interp native wasm; do
-    d=$OUT/$name.$h
+    d=$OUT/run.$name.$h
     mkdir -p "$d"
     cp -R tests/io/root "$d/root"
     case $h in

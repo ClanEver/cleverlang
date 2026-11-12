@@ -2060,7 +2060,14 @@ Landed by stream `lang-effects` (2026-11-12):
   the heap values declared before the loop (a double drop at the function's end;
   `tests/cases/eff_partial_heap.clv`).
 
-Not built yet: `withUnder` (templates over capabilities); `Post<..>` as a value (only the two projections,
+- **`fs.withUnder(path) { sub -> .. }`** (§4.4): a template member of `Fs` that lends the view
+  confined to `path` to the lambda as `&mut Fs` and returns the lambda's `U64`; the parent
+  view is usable afterwards and counts the loan's operations (`tests/io/du.clv` in
+  `world.sh`). The result is `U64`, not a type parameter: a template's type argument is not
+  inferred from its lambda's result (§3.3). Inside its cap class an attenuation reads the
+  fields of a borrowed `this` in place (not a move).
+
+Not built yet: `Post<..>` as a value (only the two projections,
 applied to the call itself, exist); `@raw` imports and the Substrate adapter (needs `Bytes?`
 results and `Map`); templates with `partial` lambdas (needs poly P4); `suspend` (concurrency);
 enums at the boundary of `clever header` (needs the tag validation of §1.3). The capability

@@ -241,7 +241,7 @@ def withCodecPrelude (prog : Syntax.Program) (src : String)
   return ⟨prog.decls ++ pre.decls⟩
 
 /-- The text of `Clever/Prelude/io.clv`: the standard capabilities and `Io` (SPEC-v3 §4.4).
-Lake does not track `include_str`: change this file when the prelude changes (rev 7). -/
+Lake does not track `include_str`: change this file when the prelude changes (rev 10). -/
 def ioPrelude : String := include_str "Prelude/io.clv"
 
 /-- `prog` with every declaration of the io prelude appended when it names any of them

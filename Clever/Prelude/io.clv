@@ -181,6 +181,15 @@ cap class Fs models FsAt {
   }
   // the view that can only read (attenuation)
   fun readOnly(this): Fs = Fs(this.dir, 1, this.ops)
+  // `body` run with the view confined to the directory `path`, lent for the call; this view
+  // is usable again afterwards (its operation count includes the lent view's)
+  fun withUnder(&mut this, path: &Bytes, body: (&mut Fs) -> U64): U64 {
+    val d = this.openDir(path)
+    var sub = Fs(d, this.ro, this.ops)
+    val r = body(sub)
+    this = Fs(this.dir, this.ro, sub.ops)
+    r
+  }
 }
 
 // what a failed file system operation answers

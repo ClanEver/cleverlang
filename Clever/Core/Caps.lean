@@ -182,8 +182,17 @@ leave two model values of one host resource. `aff` says which types are affine (
 capability, a record holding capabilities such as `Io`, a tuple of them). -/
 def affine (aff : Ty → Bool) (f : Func) : Except String Unit := do
   let some b := f.body | return
-  let bad := foldExpr (fun acc e => acc <|> match e with
-    | .var t n m => if aff t && m != .own then some s!"function `{f.name}`: capability `{n}` is borrowed: a capability cannot be moved out of a borrow; pass it on as `&` or `&mut` (SPEC-v3 §4.4)" else none
+  -- a borrowed capability read by value, except as the receiver of a field read (inside its
+  -- cap class, an attenuation reads the model's fields in place)
+  let borrowedReads := foldExpr (fun acc e => match e with
+    | .var t n m => if aff t && m != .own then acc ++ [n] else acc
+    | _ => acc) [] b
+  let fieldReads := foldExpr (fun acc e => match e with
+    | .field _ (.var t n m) .. => if aff t && m != .own then acc ++ [n] else acc
+    | _ => acc) [] b
+  let moved := borrowedReads.find? fun n => borrowedReads.count n > fieldReads.count n
+  let bad := (moved.map fun n => s!"function `{f.name}`: capability `{n}` is borrowed: a capability cannot be moved out of a borrow; pass it on as `&` or `&mut` (SPEC-v3 §4.4)").orElse fun _ =>
+    foldExpr (fun acc e => acc <|> match e with
     | .ofPlace t pl => if aff t then some s!"function `{f.name}`: a capability cannot be moved out of `{placeRoot pl}` (a field or an element); borrow it (`&mut`) or destructure the record that holds it (SPEC-v3 §4.4)" else none
     | _ => none) none b
   if let some m := bad then throw (f.pos.errorAt m)

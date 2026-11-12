@@ -1,0 +1,27 @@
+// SPEC-v3 §4.4: `du DIR FILE`, the bytes of the files of DIR (counted through the view
+// confined to DIR that `fs.withUnder` lends to the lambda), then the size of FILE through
+// `fs` itself, usable again after the loan.
+partial fun main(io: Io) {
+  val (out, err, inp, fs, clock, rng, net, args) = io
+  if (args.len() != 2) {
+    err.println(b"usage: du DIR FILE")
+    return
+  }
+  val total = fs.withUnder(args.bytes(0)) { sub ->
+      var name = Bytes.zeros(256)
+    var k = 0u64
+    var sum = 0u64
+    while (true) {
+      val n = sub.entry(b".", k, name)
+      if (n == fsFail) { break }
+      val s = sub.size(name.sub(0, n))
+      if (s != fsFail) { sum = sum + s }
+      k = k + 1
+    }
+    sum
+  }
+  out.write(b"total ")
+  out.printU64(total)
+  out.write(b"file ")
+  out.printU64(fs.size(args.bytes(1)))
+}
