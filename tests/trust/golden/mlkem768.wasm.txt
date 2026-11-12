@@ -87,41 +87,41 @@ function mlkem768Encaps  (lib/crypto/mlkem768.clv:618)
 function mlkem768Decaps  (lib/crypto/mlkem768.clv:634)
   checks      remaining      none
               removed        bounds (range) 4
-function crypto::keccakXorLanes  (lib/crypto/mlkem768.clv:1870)
+function crypto::keccakXorLanes  (lib/crypto/mlkem768.clv:2582)
   checks      remaining      bounds 3
               removed        bounds (branch) 1
-function crypto::keccakStoreLanes  (lib/crypto/mlkem768.clv:1875)
+function crypto::keccakStoreLanes  (lib/crypto/mlkem768.clv:2587)
   checks      remaining      bounds 3
-function crypto::keccakAbsorb  (lib/crypto/mlkem768.clv:1882)
+function crypto::keccakAbsorb  (lib/crypto/mlkem768.clv:2594)
   checks      remaining      div 1, overflow 3, bounds 11
               removed        bounds (branch) 2, bounds (range) 2, overflow (range) 2, overflow (linear (2 facts, certificate checked)) 1, bounds (linear (2 facts, certificate checked)) 2, bounds (linear (1 facts, certificate checked)) 1
-function crypto::keccakSqueeze  (lib/crypto/mlkem768.clv:1898)
+function crypto::keccakSqueeze  (lib/crypto/mlkem768.clv:2610)
   checks      remaining      div 1, overflow 3, bounds 9
               removed        bounds (range) 2, overflow (linear (2 facts, certificate checked)) 1, bounds (linear (2 facts, certificate checked)) 1, bounds (linear (1 facts, certificate checked)) 1
-function crypto::sha3_256  (lib/crypto/mlkem768.clv:1916)
+function crypto::sha3_256  (lib/crypto/mlkem768.clv:2628)
   checks      remaining      none
               removed        div (range) 1, bounds (range) 15, overflow (range) 4, overflow (linear (5 facts, certificate checked)) 1, bounds (linear (3 facts, certificate checked)) 2, overflow (linear (2 facts, certificate checked)) 1, bounds (linear (2 facts, certificate checked)) 3, bounds (linear (1 facts, certificate checked)) 1
-function crypto::sha3_512  (lib/crypto/mlkem768.clv:1923)
+function crypto::sha3_512  (lib/crypto/mlkem768.clv:2635)
   checks      remaining      none
               removed        div (range) 1, bounds (range) 15, overflow (range) 4, overflow (linear (5 facts, certificate checked)) 1, bounds (linear (3 facts, certificate checked)) 2, overflow (linear (2 facts, certificate checked)) 1, bounds (linear (2 facts, certificate checked)) 3, bounds (linear (1 facts, certificate checked)) 1
-function crypto::shake256  (lib/crypto/mlkem768.clv:1936)
+function crypto::shake256  (lib/crypto/mlkem768.clv:2648)
   checks      remaining      none
               removed        div (range) 2, bounds (range) 20, overflow (range) 6, overflow (linear (5 facts, certificate checked)) 2, bounds (linear (3 facts, certificate checked)) 4, overflow (linear (2 facts, certificate checked)) 2, bounds (linear (2 facts, certificate checked)) 5, bounds (linear (1 facts, certificate checked)) 2
-function crypto::shake128Start  (lib/crypto/mlkem768.clv:1946)
+function crypto::shake128Start  (lib/crypto/mlkem768.clv:2658)
   checks      remaining      none
               removed        div (range) 1, bounds (range) 12, overflow (range) 4, overflow (linear (5 facts, certificate checked)) 1, bounds (linear (3 facts, certificate checked)) 2, overflow (linear (2 facts, certificate checked)) 1, bounds (linear (2 facts, certificate checked)) 3, bounds (linear (1 facts, certificate checked)) 1
-function crypto::shake128Block  (lib/crypto/mlkem768.clv:1951)
+function crypto::shake128Block  (lib/crypto/mlkem768.clv:2663)
   checks      remaining      none
               removed        bounds (range) 3
-function crypto::shake256Start  (lib/crypto/mlkem768.clv:1956)
+function crypto::shake256Start  (lib/crypto/mlkem768.clv:2668)
   checks      remaining      none
               removed        div (range) 1, bounds (range) 12, overflow (range) 4, overflow (linear (5 facts, certificate checked)) 1, bounds (linear (3 facts, certificate checked)) 2, overflow (linear (2 facts, certificate checked)) 1, bounds (linear (2 facts, certificate checked)) 3, bounds (linear (1 facts, certificate checked)) 1
-function crypto::shake256Block  (lib/crypto/mlkem768.clv:1961)
+function crypto::shake256Block  (lib/crypto/mlkem768.clv:2673)
   checks      remaining      none
               removed        bounds (range) 3
-function crypto::shake128Block2  (lib/crypto/mlkem768.clv:1969)
+function crypto::shake128Block2  (lib/crypto/mlkem768.clv:2681)
   checks      remaining      none
               removed        bounds (range) 6
-function crypto::shake256Block2  (lib/crypto/mlkem768.clv:1977)
+function crypto::shake256Block2  (lib/crypto/mlkem768.clv:2689)
   checks      remaining      none
               removed        bounds (range) 6

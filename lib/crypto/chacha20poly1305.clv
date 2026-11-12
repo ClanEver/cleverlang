@@ -10,7 +10,7 @@ package crypto
 //
 // Provenance: written blind from the specification (RFC 8439) by an agent, as a test of
 // the language; added here as written, apart from the package header, `private` on the
-// helpers, the export's name and this paragraph.
+// helpers, the export's name, this paragraph and the layout `clever fmt` gives it.
 // It was first built with `clever c --opt-off expand`: the default build then expanded
 // every 10-iteration round loop, which let LLVM sink the interleaved Poly1305 work below
 // the rounds (2.0 instead of 3.1 GB/s) and took 3.3 s for 45k lines of C. The optimizer's
@@ -22,25 +22,42 @@ package crypto
 
 // rotl by 8 in every 32-bit lane as one byte shuffle (tbl), shorter latency than shl+usra.
 private inline fun rot8(x: Vec<U32, 4>): Vec<U32, 4> =
-  Vec<U32, 4>.from(Vec<U8, 16>.from(x).shuffle(3, 0, 1, 2, 7, 4, 5, 6, 11, 8, 9, 10, 15, 12, 13, 14))
+  Vec<U32, 4>.from(Vec<U8, 16>.from(x).shuffle(
+    3,
+    0,
+    1,
+    2,
+    7,
+    4,
+    5,
+    6,
+    11,
+    8,
+    9,
+    10,
+    15,
+    12,
+    13,
+    14
+  ))
 
 private inline fun qr(a: Vec<U32, 4>, b: Vec<U32, 4>, c: Vec<U32, 4>, d: Vec<U32, 4>)
-    : (Vec<U32, 4>, Vec<U32, 4>, Vec<U32, 4>, Vec<U32, 4>) {
-  val a1 = a +% b
-  val d1 = rotl(d ^ a1, 16)
-  val c1 = c +% d1
-  val b1 = rotl(b ^ c1, 12)
-  val a2 = a1 +% b1
-  val d2 = rot8(d1 ^ a2)
-  val c2 = c1 +% d2
-  val b2 = rotl(b1 ^ c2, 7)
-  (a2, b2, c2, d2)
-}
+  : (Vec<U32, 4>, Vec<U32, 4>, Vec<U32, 4>, Vec<U32, 4>) {
+    val a1 = a +% b
+    val d1 = rotl(d ^ a1, 16)
+    val c1 = c +% d1
+    val b1 = rotl(b ^ c1, 12)
+    val a2 = a1 +% b1
+    val d2 = rot8(d1 ^ a2)
+    val c2 = c1 +% d2
+    val b2 = rotl(b1 ^ c2, 7)
+    (a2, b2, c2, d2)
+  }
 
 // Transpose words 4g..4g+3 of the four blocks and write block j's 16 bytes at
 // 64*j + 16*g, xored with the input.
 private inline fun put4(o: &mut Array<U8, 256>, inp: &Array<U8, 256>, g: U64,
-                a: Vec<U32, 4>, b: Vec<U32, 4>, c: Vec<U32, 4>, d: Vec<U32, 4>) {
+  a: Vec<U32, 4>, b: Vec<U32, 4>, c: Vec<U32, 4>, d: Vec<U32, 4>) {
   val t0 = shuffle2(a, b, 0, 4, 1, 5)
   val t1 = shuffle2(a, b, 2, 6, 3, 7)
   val t2 = shuffle2(c, d, 0, 4, 1, 5)
@@ -58,7 +75,7 @@ private inline fun put4(o: &mut Array<U8, 256>, inp: &Array<U8, 256>, g: U64,
 
 // put4, also storing the ciphertext into cb.
 private inline fun put4b(o: &mut Array<U8, 256>, cb: &mut Array<U8, 256>, inp: &Array<U8, 256>, g: U64,
-                a: Vec<U32, 4>, b: Vec<U32, 4>, c: Vec<U32, 4>, d: Vec<U32, 4>) {
+  a: Vec<U32, 4>, b: Vec<U32, 4>, c: Vec<U32, 4>, d: Vec<U32, 4>) {
   val t0 = shuffle2(a, b, 0, 4, 1, 5)
   val t1 = shuffle2(a, b, 2, 6, 3, 7)
   val t2 = shuffle2(c, d, 0, 4, 1, 5)
@@ -84,7 +101,12 @@ private inline fun put4b(o: &mut Array<U8, 256>, cb: &mut Array<U8, 256>, inp: &
 
 // o = inp xor keystream of blocks ctr, ctr+1, ctr+2, ctr+3 (256 bytes).
 // st holds the 16 input words; st[12] is ignored (the counter comes from ctr).
-private inline fun chacha4(o: &mut Array<U8, 256>, inp: &Array<U8, 256>, st: &Array<U32, 16>, ctr: U32) {
+private inline fun chacha4(
+  o: &mut Array<U8, 256>,
+  inp: &Array<U8, 256>,
+  st: &Array<U32, 16>,
+  ctr: U32
+) {
   val s0 = Vec<U32, 4>.splat(st[0])
   val s1 = Vec<U32, 4>.splat(st[1])
   val s2 = Vec<U32, 4>.splat(st[2])
@@ -143,9 +165,9 @@ private inline fun chacha4(o: &mut Array<U8, 256>, inp: &Array<U8, 256>, st: &Ar
 
 // Two independent quarter rounds (one per 4-block batch), for twice the ILP.
 private inline fun qr2(a: Vec<U32, 4>, b: Vec<U32, 4>, c: Vec<U32, 4>, d: Vec<U32, 4>,
-               e: Vec<U32, 4>, f: Vec<U32, 4>, g: Vec<U32, 4>, h: Vec<U32, 4>)
-    : (Vec<U32, 4>, Vec<U32, 4>, Vec<U32, 4>, Vec<U32, 4>,
-       Vec<U32, 4>, Vec<U32, 4>, Vec<U32, 4>, Vec<U32, 4>) {
+  e: Vec<U32, 4>, f: Vec<U32, 4>, g: Vec<U32, 4>, h: Vec<U32, 4>)
+  : (Vec<U32, 4>, Vec<U32, 4>, Vec<U32, 4>, Vec<U32, 4>,
+    Vec<U32, 4>, Vec<U32, 4>, Vec<U32, 4>, Vec<U32, 4>) {
   val a1 = a +% b
   val e1 = e +% f
   val d1 = rotl(d ^ a1, 16)
@@ -169,25 +191,25 @@ private inline fun qr2(a: Vec<U32, 4>, b: Vec<U32, 4>, c: Vec<U32, 4>, d: Vec<U3
 
 // Two independent scalar quarter rounds (ror is one cycle; lower latency than NEON).
 private inline fun qrs2(a: U32, b: U32, c: U32, d: U32, e: U32, f: U32, g: U32, h: U32)
-    : (U32, U32, U32, U32, U32, U32, U32, U32) {
-  val a1 = a +% b
-  val e1 = e +% f
-  val d1 = rotl(d ^ a1, 16)
-  val h1 = rotl(h ^ e1, 16)
-  val c1 = c +% d1
-  val g1 = g +% h1
-  val b1 = rotl(b ^ c1, 12)
-  val f1 = rotl(f ^ g1, 12)
-  val a2 = a1 +% b1
-  val e2 = e1 +% f1
-  val d2 = rotl(d1 ^ a2, 8)
-  val h2 = rotl(h1 ^ e2, 8)
-  val c2 = c1 +% d2
-  val g2 = g1 +% h2
-  val b2 = rotl(b1 ^ c2, 7)
-  val f2 = rotl(f1 ^ g2, 7)
-  (a2, b2, c2, d2, e2, f2, g2, h2)
-}
+  : (U32, U32, U32, U32, U32, U32, U32, U32) {
+    val a1 = a +% b
+    val e1 = e +% f
+    val d1 = rotl(d ^ a1, 16)
+    val h1 = rotl(h ^ e1, 16)
+    val c1 = c +% d1
+    val g1 = g +% h1
+    val b1 = rotl(b ^ c1, 12)
+    val f1 = rotl(f ^ g1, 12)
+    val a2 = a1 +% b1
+    val e2 = e1 +% f1
+    val d2 = rotl(d1 ^ a2, 8)
+    val h2 = rotl(h1 ^ e2, 8)
+    val c2 = c1 +% d2
+    val g2 = g1 +% h2
+    val b2 = rotl(b1 ^ c2, 7)
+    val f2 = rotl(f1 ^ g2, 7)
+    (a2, b2, c2, d2, e2, f2, g2, h2)
+  }
 
 // Keystream blocks 0 and 1 into o[0..128], in general-purpose registers. For short
 // messages this halves the latency of the 4-way vector path.
@@ -291,8 +313,8 @@ private inline fun chacha2s(o: &mut Array<U8, 256>, st: &Array<U32, 16>) {
 // absorbs the previous chunk's ciphertext, still in cb (read before it is overwritten);
 // skip ignores it (first chunk).
 private inline fun chacha9p(o: &mut Array<U8, 576>, cb: &mut Array<U8, 576>, inp: &Array<U8, 576>,
-                    st: &Array<U32, 16>, ctr: U32, skip: Bool,
-                    h0: U64, h1: U64, h2: U64, pr0: U64, pr1: U64, ps1: U64): (U64, U64, U64) {
+  st: &Array<U32, 16>, ctr: U32, skip: Bool,
+  h0: U64, h1: U64, h2: U64, pr0: U64, pr1: U64, ps1: U64): (U64, U64, U64) {
   var p0 = h0
   var p1 = h1
   var p2 = h2
@@ -364,7 +386,8 @@ private inline fun chacha9p(o: &mut Array<U8, 576>, cb: &mut Array<U8, 576>, inp
   for (r in 0u64 until 10) {
     for (k in 0u64 until 3) {
       val off = 48u64 * r + 16u64 * k
-      val (e0, e1, e2) = polyBlock(p0, p1, p2, pr0, pr1, ps1, cb.loadLe64(off), cb.loadLe64(off + 8u64))
+      val (e0, e1, e2) =
+        polyBlock(p0, p1, p2, pr0, pr1, ps1, cb.loadLe64(off), cb.loadLe64(off + 8u64))
       p0 = e0; p1 = e1; p2 = e2
     }
     val (a0, b0, c0, d0, e0, f0, g0, h0) = qr2(x0, x4, x8, x12, y0, y4, y8, y12)
@@ -405,17 +428,90 @@ private inline fun chacha9p(o: &mut Array<U8, 576>, cb: &mut Array<U8, 576>, inp
     z3 = ze7; z4 = zf7; z9 = zg7; z14 = zh7
   }
   for (k in 30u64 until 36) {
-    val (e0, e1, e2) = polyBlock(p0, p1, p2, pr0, pr1, ps1, cb.loadLe64(16u64 * k), cb.loadLe64(16u64 * k + 8u64))
+    val (e0, e1, e2) =
+      polyBlock(p0, p1, p2, pr0, pr1, ps1, cb.loadLe64(16u64 * k), cb.loadLe64(16u64 * k + 8u64))
     p0 = e0; p1 = e1; p2 = e2
   }
-  put4b(o.sub(0u64, 256u64), cb.sub(0u64, 256u64), inp.sub(0u64, 256u64), 0u64, x0 +% s0, x1 +% s1, x2 +% s2, x3 +% s3)
-  put4b(o.sub(0u64, 256u64), cb.sub(0u64, 256u64), inp.sub(0u64, 256u64), 1u64, x4 +% s4, x5 +% s5, x6 +% s6, x7 +% s7)
-  put4b(o.sub(0u64, 256u64), cb.sub(0u64, 256u64), inp.sub(0u64, 256u64), 2u64, x8 +% s8, x9 +% s9, x10 +% s10, x11 +% s11)
-  put4b(o.sub(0u64, 256u64), cb.sub(0u64, 256u64), inp.sub(0u64, 256u64), 3u64, x12 +% s12, x13 +% s13, x14 +% s14, x15 +% s15)
-  put4b(o.sub(256u64, 256u64), cb.sub(256u64, 256u64), inp.sub(256u64, 256u64), 0u64, y0 +% s0, y1 +% s1, y2 +% s2, y3 +% s3)
-  put4b(o.sub(256u64, 256u64), cb.sub(256u64, 256u64), inp.sub(256u64, 256u64), 1u64, y4 +% s4, y5 +% s5, y6 +% s6, y7 +% s7)
-  put4b(o.sub(256u64, 256u64), cb.sub(256u64, 256u64), inp.sub(256u64, 256u64), 2u64, y8 +% s8, y9 +% s9, y10 +% s10, y11 +% s11)
-  put4b(o.sub(256u64, 256u64), cb.sub(256u64, 256u64), inp.sub(256u64, 256u64), 3u64, y12 +% t12, y13 +% s13, y14 +% s14, y15 +% s15)
+  put4b(
+    o.sub(0u64, 256u64),
+    cb.sub(0u64, 256u64),
+    inp.sub(0u64, 256u64),
+    0u64,
+    x0 +% s0,
+    x1 +% s1,
+    x2 +% s2,
+    x3 +% s3
+  )
+  put4b(
+    o.sub(0u64, 256u64),
+    cb.sub(0u64, 256u64),
+    inp.sub(0u64, 256u64),
+    1u64,
+    x4 +% s4,
+    x5 +% s5,
+    x6 +% s6,
+    x7 +% s7
+  )
+  put4b(
+    o.sub(0u64, 256u64),
+    cb.sub(0u64, 256u64),
+    inp.sub(0u64, 256u64),
+    2u64,
+    x8 +% s8,
+    x9 +% s9,
+    x10 +% s10,
+    x11 +% s11
+  )
+  put4b(
+    o.sub(0u64, 256u64),
+    cb.sub(0u64, 256u64),
+    inp.sub(0u64, 256u64),
+    3u64,
+    x12 +% s12,
+    x13 +% s13,
+    x14 +% s14,
+    x15 +% s15
+  )
+  put4b(
+    o.sub(256u64, 256u64),
+    cb.sub(256u64, 256u64),
+    inp.sub(256u64, 256u64),
+    0u64,
+    y0 +% s0,
+    y1 +% s1,
+    y2 +% s2,
+    y3 +% s3
+  )
+  put4b(
+    o.sub(256u64, 256u64),
+    cb.sub(256u64, 256u64),
+    inp.sub(256u64, 256u64),
+    1u64,
+    y4 +% s4,
+    y5 +% s5,
+    y6 +% s6,
+    y7 +% s7
+  )
+  put4b(
+    o.sub(256u64, 256u64),
+    cb.sub(256u64, 256u64),
+    inp.sub(256u64, 256u64),
+    2u64,
+    y8 +% s8,
+    y9 +% s9,
+    y10 +% s10,
+    y11 +% s11
+  )
+  put4b(
+    o.sub(256u64, 256u64),
+    cb.sub(256u64, 256u64),
+    inp.sub(256u64, 256u64),
+    3u64,
+    y12 +% t12,
+    y13 +% s13,
+    y14 +% s14,
+    y15 +% s15
+  )
   val w0 = (inp.loadLe64(512u64) ^ ((z0 +% st[0]).toU64() | ((z1 +% st[1]).toU64() << 32)))
   o.storeLe64(512u64, w0)
   cb.storeLe64(512u64, w0)
@@ -434,7 +530,8 @@ private inline fun chacha9p(o: &mut Array<U8, 576>, cb: &mut Array<U8, 576>, inp
   val w5 = (inp.loadLe64(552u64) ^ ((z10 +% st[10]).toU64() | ((z11 +% st[11]).toU64() << 32)))
   o.storeLe64(552u64, w5)
   cb.storeLe64(552u64, w5)
-  val w6 = (inp.loadLe64(560u64) ^ ((z12 +% (ctr +% 8u32)).toU64() | ((z13 +% st[13]).toU64() << 32)))
+  val w6 =
+    (inp.loadLe64(560u64) ^ ((z12 +% (ctr +% 8u32)).toU64() | ((z13 +% st[13]).toU64() << 32)))
   o.storeLe64(560u64, w6)
   cb.storeLe64(560u64, w6)
   val w7 = (inp.loadLe64(568u64) ^ ((z14 +% st[14]).toU64() | ((z15 +% st[15]).toU64() << 32)))
@@ -461,52 +558,52 @@ private fun xorPart(o: &mut Bytes, inp: &Bytes, ks: &Array<U8, 256>, koff: U64) 
 // One 16-byte block (m0, m1) with the 2^128 pad bit: h = (h + m) * r mod 2^130 - 5,
 // partially reduced (h2 < 8).
 private inline fun polyBlock(h0: U64, h1: U64, h2: U64, r0: U64, r1: U64, s1: U64, m0: U64, m1: U64)
-    : (U64, U64, U64) {
-  val (a0, c0) = addCarry(h0, m0, false)
-  val (a1, c1) = addCarry(h1, m1, c0)
-  val a2 = h2 +% c1.toU64() +% 1u64
-  val d0 = mulWide(a0, r0) +% mulWide(a1, s1)
-  val d1 = mulWide(a0, r1) +% mulWide(a1, r0) +% (a2 *% s1).toU128() +% (d0 >> 64)
-  val d2 = (a2 *% r0) +% (d1 >> 64).truncU64()
-  val c = (d2 >> 2) +% (d2 & ~3u64)
-  val (e0, f0) = addCarry(d0.truncU64(), c, false)
-  val (e1, f1) = addCarry(d1.truncU64(), 0u64, f0)
-  (e0, e1, (d2 & 3u64) +% f1.toU64())
-}
+  : (U64, U64, U64) {
+    val (a0, c0) = addCarry(h0, m0, false)
+    val (a1, c1) = addCarry(h1, m1, c0)
+    val a2 = h2 +% c1.toU64() +% 1u64
+    val d0 = mulWide(a0, r0) +% mulWide(a1, s1)
+    val d1 = mulWide(a0, r1) +% mulWide(a1, r0) +% (a2 *% s1).toU128() +% (d0 >> 64)
+    val d2 = (a2 *% r0) +% (d1 >> 64).truncU64()
+    val c = (d2 >> 2) +% (d2 & ~3u64)
+    val (e0, f0) = addCarry(d0.truncU64(), c, false)
+    val (e1, f1) = addCarry(d1.truncU64(), 0u64, f0)
+    (e0, e1, (d2 & 3u64) +% f1.toU64())
+  }
 
 // Every whole 16-byte block of m.
 private inline fun polyFull(h0: U64, h1: U64, h2: U64, r0: U64, r1: U64, s1: U64, m: &Bytes)
-    : (U64, U64, U64) {
-  var a0 = h0
-  var a1 = h1
-  var a2 = h2
-  for (i, c in m.chunksExact(16)) {
-    val (e0, e1, e2) = polyBlock(a0, a1, a2, r0, r1, s1, c.loadLe64(0u64), c.loadLe64(8u64))
-    a0 = e0; a1 = e1; a2 = e2
+  : (U64, U64, U64) {
+    var a0 = h0
+    var a1 = h1
+    var a2 = h2
+    for (i, c in m.chunksExact(16)) {
+      val (e0, e1, e2) = polyBlock(a0, a1, a2, r0, r1, s1, c.loadLe64(0u64), c.loadLe64(8u64))
+      a0 = e0; a1 = e1; a2 = e2
+    }
+    (a0, a1, a2)
   }
-  (a0, a1, a2)
-}
 
 // The whole blocks of m, then its last m.len % 16 bytes zero-padded to a block.
 private fun polyPadded(h0: U64, h1: U64, h2: U64, r0: U64, r1: U64, s1: U64, m: &Bytes)
-    : (U64, U64, U64) {
-  val (a0, a1, a2) = polyFull(h0, h1, h2, r0, r1, s1, m)
-  val full = m.len / 16u64 * 16u64
-  if (m.len > full) {
-    var b: Array<U8, 16> = [0u8; 16]
-    for (i in full until m.len) { b[i - full] = m[i] }
-    polyBlock(a0, a1, a2, r0, r1, s1, b.loadLe64(0u64), b.loadLe64(8u64))
-  } else {
-    (a0, a1, a2)
+  : (U64, U64, U64) {
+    val (a0, a1, a2) = polyFull(h0, h1, h2, r0, r1, s1, m)
+    val full = m.len / 16u64 * 16u64
+    if (m.len > full) {
+      var b: Array<U8, 16> = [0u8; 16]
+      for (i in full until m.len) { b[i - full] = m[i] }
+      polyBlock(a0, a1, a2, r0, r1, s1, b.loadLe64(0u64), b.loadLe64(8u64))
+    } else {
+      (a0, a1, a2)
+    }
   }
-}
 
 // ---------------------------------------------------------------- AEAD
 
 // ct = pt xor ChaCha20(key, nonce, counter 1..); tag = Poly1305 over
 // aad | pad16 | ct | pad16 | le64(aad.len) | le64(ct.len).  ct.len must equal pt.len.
 export fun chacha20poly1305_seal(ct: &mut Bytes, tag: &mut Array<U8, 16>, key: &Array<U8, 32>,
-                nonce: &Array<U8, 12>, aad: &Bytes, pt: &Bytes)
+  nonce: &Array<U8, 12>, aad: &Bytes, pt: &Bytes)
   requires ct.len == pt.len
 {
   var st: Array<U32, 16> = [0u32; 16]
@@ -544,9 +641,13 @@ export fun chacha20poly1305_seal(ct: &mut Bytes, tag: &mut Array<U8, 16>, key: &
     val rest = n - 192u64
     val big = rest / 576u64 * 576u64
     var cb: Array<U8, 576> = [0u8; 576]
-    for (i, oc in ct.sub(192u64, big).chunksExact(576), ic in pt.sub(192u64, big).chunksExact(576)) {
+    for (
+      i,
+      oc in ct.sub(192u64, big).chunksExact(576),
+      ic in pt.sub(192u64, big).chunksExact(576)
+    ) {
       val (e0, e1, e2) = chacha9p(oc, cb, ic, st, 4u32 +% 9u32 *% i.truncU32(), i == 0u64,
-                                  h0, h1, h2, r0, r1, s1)
+        h0, h1, h2, r0, r1, s1)
       h0 = e0; h1 = e1; h2 = e2
     }
     if (big > 0u64) {
@@ -556,7 +657,11 @@ export fun chacha20poly1305_seal(ct: &mut Bytes, tag: &mut Array<U8, 16>, key: &
     val ctr0 = 4u32 +% (big / 64u64).truncU32()
     val rem = rest - big
     val mid = rem / 256u64 * 256u64
-    for (j, oc in ct.sub(192u64 + big, mid).chunksExact(256), ic in pt.sub(192u64 + big, mid).chunksExact(256)) {
+    for (
+      j,
+      oc in ct.sub(192u64 + big, mid).chunksExact(256),
+      ic in pt.sub(192u64 + big, mid).chunksExact(256)
+    ) {
       chacha4(oc, ic, st, ctr0 +% 4u32 *% j.truncU32())
       val (e0, e1, e2) = polyFull(h0, h1, h2, r0, r1, s1, oc)
       h0 = e0; h1 = e1; h2 = e2
@@ -597,7 +702,7 @@ law poly_fold(d: U64): d >= 0x3000000000000000u64 || (d >> 2) +% (d & ~3u64) == 
 // Clamping makes r1 a multiple of 4, so s1 = r1 + (r1 >> 2) is exactly 5 * r1 / 4 and the
 // h1 * s1 term stands for h1 * r1 * 2^128 = h1 * (5/4) * r1 (mod p) without rounding.
 law clamp_s1(x: U64): (x & 0x0ffffffc0ffffffcu64) +% ((x & 0x0ffffffc0ffffffcu64) >> 2) ==
-    ((x & 0x0ffffffc0ffffffcu64) >> 2) *% 5u64
+  ((x & 0x0ffffffc0ffffffcu64) >> 2) *% 5u64
   proof by bv
 
 // rot8 (a byte shuffle) equals rotl by 8 in every lane. Tested; not in the kernel fragment.

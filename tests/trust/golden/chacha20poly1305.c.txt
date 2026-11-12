@@ -1,104 +1,89 @@
-build      program                  sha256:f06695c8b44115e640c4dd91abeb8536c3aef6e3ab496b8c3b9fddfde7115b19  (Core hash of the program, SPEC-v3 §6.4; `clever hash` per definition)
+build      program                  sha256:769a346d25c250db2823507344c55c723fe74b774f40c24d136151f8f9b7891a  (Core hash of the program, SPEC-v3 §6.4; `clever hash` per definition)
 target     route                    c (native; C printed for the host's C compiler)
 proven     removed checks           984 (bounds 689, overflow 295)
 checked    trap sites               30 (overflow 4, bounds 25, precondition 1)
-           scheduled order          155 regions reordered, each validated against the dependency table at compile time (SPEC-v2 §6)
+           scheduled order          94 regions reordered, each validated against the dependency table at compile time (SPEC-v2 §6)
 tested     passes                   Parser, Elab, Effects, Secrecy, Ownership, Moves, Lower, Optimize, Sched, Legalize, C printer (differential: interp, c, wasm, lean)
 assumed    laws                     3 not proven (not checked 3)
            host obligations         1 exports: valid, non-overlapping buffers; discard `&mut` memory (and the wasm instance) after a trap
-           intrinsics               4: the instruction computes its reference body (tests/hw)
+           intrinsics               6: the instruction computes its reference body (tests/hw)
 trusted    C compiler               the host's C compiler (identity left out: --no-env)
            CPU                      executes the instructions as documented
 
-function put4  (lib/crypto/chacha20poly1305.clv:42)
+function put4  (lib/crypto/chacha20poly1305.clv:59)
   checks      remaining      overflow 1, bounds 8
               removed        bounds (branch) 1, overflow (range) 6, bounds (linear (2 facts, certificate checked)) 7
   schedule    reordered      1 regions (50 items), validated
-function put4b  (lib/crypto/chacha20poly1305.clv:60)
+function put4b  (lib/crypto/chacha20poly1305.clv:77)
   checks      remaining      overflow 1, bounds 8
               removed        bounds (branch) 2, overflow (range) 9, bounds (linear (2 facts, certificate checked)) 14
   schedule    reordered      1 regions (57 items), validated
-function chacha4  (lib/crypto/chacha20poly1305.clv:87)
+function chacha4  (lib/crypto/chacha20poly1305.clv:104)
   checks      remaining      none
               removed        overflow (range) 28, bounds (range) 64
-  schedule    reordered      11 regions (271 items), validated
-function qr2  (lib/crypto/chacha20poly1305.clv:145)
+  schedule    reordered      3 regions (143 items), validated
+function qr2  (lib/crypto/chacha20poly1305.clv:167)
   checks      remaining      none
   schedule    reordered      1 regions (24 items), validated
-function qrs2  (lib/crypto/chacha20poly1305.clv:171)
+function qrs2  (lib/crypto/chacha20poly1305.clv:193)
   checks      remaining      none
   schedule    reordered      1 regions (24 items), validated
-function chacha2s  (lib/crypto/chacha20poly1305.clv:194)
+function chacha2s  (lib/crypto/chacha20poly1305.clv:216)
   checks      remaining      none
   schedule    reordered      11 regions (552 items), validated
-function chacha9p  (lib/crypto/chacha20poly1305.clv:293)
+function chacha9p  (lib/crypto/chacha20poly1305.clv:315)
   checks      remaining      none
               removed        overflow (range) 80, bounds (range) 192
   schedule    reordered      3 regions (547 items), validated
-function xorPart  (lib/crypto/chacha20poly1305.clv:447)
+function xorPart  (lib/crypto/chacha20poly1305.clv:544)
   checks      remaining      bounds 7, overflow 2
               removed        bounds (range) 2, bounds (loop) 1, overflow (linear (5 facts, certificate checked)) 1
   schedule    reordered      3 regions (41 items), validated
-function polyBlock  (lib/crypto/chacha20poly1305.clv:463)
+function polyBlock  (lib/crypto/chacha20poly1305.clv:560)
   checks      remaining      none
   schedule    reordered      1 regions (38 items), validated
-function polyFull  (lib/crypto/chacha20poly1305.clv:478)
+function polyFull  (lib/crypto/chacha20poly1305.clv:575)
   checks      remaining      none
   schedule    reordered      2 regions (52 items), validated
-function polyPadded  (lib/crypto/chacha20poly1305.clv:491)
+function polyPadded  (lib/crypto/chacha20poly1305.clv:588)
   checks      remaining      none
               removed        bounds (loop) 1, overflow (linear (2 facts, certificate checked)) 1, bounds (linear (3 facts, certificate checked)) 1
-  schedule    reordered      3 regions (93 items), validated
-function chacha20poly1305_seal  (lib/crypto/chacha20poly1305.clv:508)
+  schedule    reordered      4 regions (97 items), validated
+function chacha20poly1305_seal  (lib/crypto/chacha20poly1305.clv:605)
   checks      remaining      precondition 1, bounds 2
               removed        overflow (range) 164, bounds (range) 387, overflow (branch) 1, bounds (branch) 1, bounds (linear (4 facts, certificate checked)) 1, bounds (linear (3 facts, certificate checked)) 4, bounds (linear (2 facts, certificate checked)) 10, overflow (linear (2 facts, certificate checked)) 5, bounds (linear (1 facts, certificate checked)) 1
   assumptions emitted        requires ct.len == pt.len
-  schedule    reordered      59 regions (1990 items), validated
-function hwSha256Maj  (lib/crypto/chacha20poly1305.clv:18)
+  schedule    reordered      35 regions (1638 items), validated
+function hwSha256Ch  (lib/crypto/chacha20poly1305.clv:17)
   checks      remaining      none
-  schedule    reordered      1 regions (5 items), validated
-function hwSha256BigSigma0  (lib/crypto/chacha20poly1305.clv:19)
-  checks      remaining      none
-  schedule    reordered      1 regions (5 items), validated
-function hwSha256BigSigma1  (lib/crypto/chacha20poly1305.clv:20)
-  checks      remaining      none
-  schedule    reordered      1 regions (5 items), validated
-function hwSha256SmallSigma0  (lib/crypto/chacha20poly1305.clv:21)
-  checks      remaining      none
-  schedule    reordered      1 regions (5 items), validated
-function hwSha256SmallSigma1  (lib/crypto/chacha20poly1305.clv:22)
-  checks      remaining      none
-  schedule    reordered      1 regions (5 items), validated
+  schedule    reordered      1 regions (4 items), validated
 function hwSha256Round  (lib/crypto/chacha20poly1305.clv:26)
   checks      remaining      none
-  schedule    reordered      4 regions (28 items), validated
+  schedule    reordered      2 regions (15 items), validated
 function sha256Rounds4  (lib/crypto/chacha20poly1305.clv:44)
   checks      remaining      none
-  schedule    reordered      17 regions (150 items), validated
+  schedule    reordered      8 regions (68 items), validated
 function sha256Sched4  (lib/crypto/chacha20poly1305.clv:67)
   checks      remaining      none
-  schedule    reordered      9 regions (83 items), validated
-function hwSha512Maj  (lib/crypto/chacha20poly1305.clv:81)
+  schedule    reordered      1 regions (35 items), validated
+function hwSha512Ch  (lib/crypto/chacha20poly1305.clv:80)
   checks      remaining      none
-  schedule    reordered      1 regions (5 items), validated
-function hwSha512BigSigma0  (lib/crypto/chacha20poly1305.clv:82)
-  checks      remaining      none
-  schedule    reordered      1 regions (5 items), validated
-function hwSha512BigSigma1  (lib/crypto/chacha20poly1305.clv:83)
-  checks      remaining      none
-  schedule    reordered      1 regions (5 items), validated
-function hwSha512SmallSigma0  (lib/crypto/chacha20poly1305.clv:84)
-  checks      remaining      none
-  schedule    reordered      1 regions (5 items), validated
-function hwSha512SmallSigma1  (lib/crypto/chacha20poly1305.clv:85)
-  checks      remaining      none
-  schedule    reordered      1 regions (5 items), validated
+  schedule    reordered      1 regions (4 items), validated
 function hwSha512Round  (lib/crypto/chacha20poly1305.clv:88)
   checks      remaining      none
-  schedule    reordered      4 regions (28 items), validated
+  schedule    reordered      2 regions (15 items), validated
 function sha512Rounds2  (lib/crypto/chacha20poly1305.clv:107)
   checks      remaining      none
-  schedule    reordered      9 regions (76 items), validated
+  schedule    reordered      4 regions (34 items), validated
 function sha512Sched2  (lib/crypto/chacha20poly1305.clv:130)
   checks      remaining      none
-  schedule    reordered      5 regions (43 items), validated
+  schedule    reordered      1 regions (19 items), validated
+function hwKeccakF1600  (lib/crypto/chacha20poly1305.clv:164)
+  checks      remaining      none
+  schedule    reordered      2 regions (234 items), validated
+function keccakP1600  (lib/crypto/chacha20poly1305.clv:243)
+  checks      remaining      none
+  schedule    reordered      2 regions (234 items), validated
+function keccakP1600x2  (lib/crypto/chacha20poly1305.clv:247)
+  checks      remaining      none
+  schedule    reordered      4 regions (468 items), validated
