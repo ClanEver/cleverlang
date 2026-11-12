@@ -177,7 +177,8 @@ def withPrelude (prog : Syntax.Program) (src : String)
   return ⟨prog.decls ++ (decls.filter fun (d, _) => taken.contains d.name).map (·.1) ++ maps⟩
 
 /-- The text of `Clever/Prelude/ord.clv`: `Ordering`, `Eq`, `Ord` (with their laws) and their impls for
-integers and `Bool` (SPEC-v3 §3.4, §3.6). -/
+integers and `Bool` (SPEC-v3 §3.4, §3.6); the `Eq` laws of `Bool` and the unsigned impls carry
+Clever proofs (§9.3). (`include_str` is not a tracked input: edit this comment with the file.) -/
 def ordPrelude : String := include_str "Prelude/ord.clv"
 
 /-- `prog` with `Clever/Prelude/ord.clv` appended when it names `Eq`, `Ord` or `Ordering` or

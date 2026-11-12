@@ -1662,8 +1662,12 @@ and `leTransitive`, so every impl, derived, user or prelude, gets the six as law
 law tools now generate enums, `Option` and `Result` (each variant, fields from their own
 generators; recursive sum types are not generated), so derived laws on enums are tested too
 (`tests/laws/eq_ord`: the derived and scalar impls pass, a `compare` that disagrees with `eq`
-and a cyclic order are found). They are tested, not proven: the generated `decide`/`simp`
-proofs and `Eq.lawful` in the Lean model are not built, and the laws of a generic impl
+and a cyclic order are found). The three `Eq` laws of the prelude impls for `Bool` and
+`U8`..`U128` are proven by Clever's kernel (`law reflexive proof by bv` in the impl, stream
+`lang-proofs`, 2026-11-12: `fromCore` now passes a shared borrow of a scalar by value); the
+rest are tested, not proven: the `Ord` laws (the kernel fragment has no enums, so no
+`Ordering`), the signed impls (no signed words in the fragment), the generated `decide`/`simp`
+proofs of derived impls and `Eq.lawful` in the Lean model are not built, and the laws of a generic impl
 (`Eq for Box<T>`) are stated only through its users' instances, not generically.
 **Not built yet:** `Option`/`Result` as
 ordinary prelude enums (they stay the built-in generic enums of §0.7, which behave the same;
@@ -3190,8 +3194,21 @@ installed.
   widened terms as "x equals y (as 128-bit numbers)"; `--vacuity` evaluates the guard
   `G1 || .. || Gk` in the reference interpreter on `clever test`'s edge grid and random
   inputs and reports a guard that is never false as vacuous (exit 4); `--cex` is
-  `clever test`'s search (exit 4 on a counterexample). The `bv_decide` halves of
-  `--vacuity` and `--cex` are not built.
+  `clever test`'s search (exit 4 on a counterexample). The bit-blasting halves (stream
+  `lang-proofs`, 2026-11-12; `bv` lines after the tested ones): for every law and `ensures`
+  clause in the kernel fragment (§9.7), the claim (`--cex`) or the guard (`--vacuity`) is
+  bit-blasted exactly as `proof by bv` does it (Lean's verified `BVLogicalExpr` bit-blaster
+  on the kernel's translation of the same Core, rather than `bv_decide` on the Lean model,
+  which would trust Lean's native code) and given to CaDiCaL. A satisfying assignment is read
+  back through the bit-blaster's labelling of input bits as Clever values and **checked by
+  evaluating the kernel term there** (`den`), so a reported counterexample is one (`bv FAIL law
+  needle: the claim is false at x = ..`, or `traps at`); an unsatisfiable answer comes with
+  its LRAT refutation, which the Clever kernel checks, so "no counterexample", "the guard is
+  true on every input" (`bv VACUOUS`, exit 4) and "the guard is never true" are proofs, not
+  samples. `--bv-timeout N` bounds each solver call (10 s); a law outside the fragment says
+  why (`not decided (not in the kernel fragment: ..)`). Tests: `tests/laws/bv.clv` (a law false
+  at one 64-bit input behind a multiplication, a guard true at one input, a guard never true,
+  a trapping claim, a signed law outside the fragment) and the goldens of `tests/laws/`.
 
 ### 7.8 Required tests and stages
 
@@ -3233,7 +3250,6 @@ Not built:
 - `String` results for macros (a macro returns `Bytes` until bytes B3), macros and scripts in
   package builds, and `private comptime fun` (the package pass reads `private` only before
   `fun`/`const`/..; `examples/poseidon2_rc.clv` uses distinct public names instead).
-- The `bv_decide` halves of `clever laws --vacuity` and `--cex`.
 - `fmt` joining lines and splitting `a; b` (it keeps the author's line breaks).
 
 ---

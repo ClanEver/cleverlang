@@ -4,5 +4,8 @@ FAIL law half_double: claim is false
   x = 1
   rerun: clever test tests/laws/sample.clv --law half_double --seed 1 --n 200
 ok law half_le (215 inputs)
-bv_decide search over the Lean model: not built (SPEC-v3 §7.9)
+bv ok law add_spec: no counterexample (the solver's refutation checked by the Clever kernel)
+bv ok law vacuous: no counterexample (the solver's refutation checked by the Clever kernel)
+bv FAIL law half_double: the claim is false at x = 1
+bv ok law half_le: no counterexample (the solver's refutation checked by the Clever kernel)
 exit 4

@@ -1,0 +1,8 @@
+law needle: no guard (not of the form `G || C`)
+ok law rare: guard true on 3, false on 217 of 220 inputs
+law never: the guard is never true (guard true on 0, false on 214 of 214 inputs); it excludes nothing
+law add_one: no guard (not of the form `G || C`)
+law signed: no guard (not of the form `G || C`)
+bv ok law rare: the guard is false at x = 18446744073709551615, true at x = 1311768467463790320
+bv law never: the guard is never true (it excludes nothing); false at x = 4294967295
+exit 0

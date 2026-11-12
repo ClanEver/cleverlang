@@ -1,4 +1,6 @@
 import Clever.Tools.Test
+import Clever.Kernel.FromCore
+import Clever.Proof.Tactic.BV
 
 /-!
 # Clever.Tools.Laws — law-quality tools: `clever laws` (SPEC-v3 §7.7)
@@ -6,7 +8,7 @@ import Clever.Tools.Test
     clever laws F --explain              each law in plain language
     clever laws F --vacuity [-n N] [--seed S]
                                          is each law's guard ever false? ever true?
-    clever laws F --cex [-n N] [--seed S]
+    clever laws F --cex [-n N] [--seed S] [--bv-timeout N]
                                          counterexample search, printed as Clever values
 
 **--explain** renders a law from its surface AST with fixed templates, no language model:
@@ -25,8 +27,18 @@ a guard are listed as such. This is testing, not proof: "never false" means on t
 tried.
 
 **--cex**: `clever test`'s search (edge grid, random inputs, shrinking) over every law and
-`ensures` clause, printing a counterexample as Clever values. The `bv_decide` half of
-§7.7 (scalar-only laws over the Lean model) is not built: see SPEC-v3 §7.9.
+`ensures` clause, printing a counterexample as Clever values.
+
+**The bit-blasting halves** (`bv` lines, SPEC-v3 §7.7): for every law (and `ensures` clause)
+in the kernel fragment (scalars, `Clever/Kernel/FromCore.lean`), the claim (for `--cex`) or
+the guard (for `--vacuity`) is bit-blasted as `clever prove`'s `bv` does and handed to
+CaDiCaL. A satisfying assignment is read back as Clever values and **checked by evaluating
+the kernel term** at it; an unsatisfiable answer comes with the LRAT refutation, which the
+Clever kernel checks. So `--cex` either prints a counterexample that is one or says no
+counterexample exists (a proof), and `--vacuity` can prove a guard always true (vacuous)
+or never true. The spec names `bv_decide` on the Lean model; this uses the same bit-blaster
+(Lean's verified `BVLogicalExpr` one) on the kernel's translation of the same Core, without
+running Lean. `--bv-timeout N` bounds each solver call (default 10 s).
 
 Owner: `script`.
 -/
@@ -253,6 +265,83 @@ def natOpt (args : List String) (flag : String) (dflt : Nat) : Nat :=
   | _ :: v :: _ => v.toNat?.getD dflt
   | _ => dflt
 
+/-! ## The bit-blasting half (SPEC-v3 §7.7) -/
+
+
+open Clever.Kernel
+
+def bvTimeout (args : List String) : Nat := natOpt args "--bv-timeout" 10
+
+/-- `a = 3, b = true`. -/
+def inputsText (params : List (String × Kernel.Ty)) (vals : List ((w : Nat) × BitVec w)) : String :=
+  ", ".intercalate ((params.zip vals).map fun ((n, t), ⟨_, x⟩) =>
+    match t with
+    | .bool => s!"{n} = {if x.toNat == 1 then "true" else "false"}"
+    | .bv _ => s!"{n} = {x.toNat}")
+
+def widthsOf (params : List (String × Kernel.Ty)) : List Nat :=
+  params.map fun (_, t) => match t with | .bool => 1 | .bv w => w
+
+/-- `--vacuity`, decided by the solver for the laws in the kernel fragment: is the guard
+false for some input (the conclusion is reachable), and true for some input? A guard that
+cannot be false is reported vacuous with a refutation the Clever kernel checked. -/
+def vacuityBV (p : Core.Program) (timeout : Nat) : IO (List String × Bool) := do
+  let mut out := []
+  let mut vacuous := false
+  for l in p.laws do
+    match orChain l.claim with
+    | ds@(_ :: _ :: _) =>
+      let gs := ds.dropLast
+      let g := gs.tail.foldl (fun acc g => Core.Expr.binary .bool {} .or acc g) gs.head!
+      match FromCore.law p { l with claim := g } with
+      | .error m => out := out ++ [s!"bv law {l.name}: not decided ({m})"]
+      | .ok kl =>
+        let ws := widthsOf kl.params
+        match ← Proof.Tactic.searchCex kl.claim ws timeout with
+        | .none cert =>
+          let checked := (checkLaw [] kl.claim (.bv kl.claim cert)).isOk
+          vacuous := true
+          out := out ++ [s!"bv VACUOUS law {l.name}: the guard is true on every input (the solver's refutation {if checked then "checked by the Clever kernel" else "NOT accepted by the kernel"})"]
+        | .found vals =>
+          let fTxt := inputsText kl.params vals
+          match ← Proof.Tactic.searchCex (.bnot kl.claim) ws timeout with
+          | .none _ => out := out ++ [s!"bv law {l.name}: the guard is never true (it excludes nothing); false at {fTxt}"]
+          | .found tv => out := out ++ [s!"bv ok law {l.name}: the guard is false at {fTxt}, true at {inputsText kl.params tv}"]
+          | .timeout => out := out ++ [s!"bv ok law {l.name}: the guard is false at {fTxt}"]
+          | .error m => out := out ++ [s!"bv ok law {l.name}: the guard is false at {fTxt} ({m})"]
+        | .timeout => out := out ++ [s!"bv law {l.name}: no answer in {timeout} s"]
+        | .error m => out := out ++ [s!"bv law {l.name}: not decided ({m})"]
+    | _ => pure ()
+  return (out, vacuous)
+
+/-- `--cex`, decided by the solver for the laws in the kernel fragment: inputs for which the
+claim is false or traps (checked by evaluating the claim there), or a refutation the Clever
+kernel checked (no counterexample exists). -/
+def cexBV (p : Core.Program) (timeout : Nat) : IO (List String × Bool) := do
+  let mut out := []
+  let mut found := false
+  let items : List (String × Except String FromCore.KLaw) :=
+    p.laws.map (fun l => (l.name, FromCore.law p l)) ++
+    (p.funcs.filter (!·.isExtern)).flatMap fun f =>
+      (List.range f.ensures.length).map fun k =>
+        (Core.ensuresName f.name k, FromCore.ensuresLaw p f.name k)
+  for (n, r) in items do
+    match r with
+    | .error m => out := out ++ [s!"bv law {n}: not decided ({m})"]
+    | .ok kl =>
+      match ← Proof.Tactic.searchCex kl.claim (widthsOf kl.params) timeout with
+      | .found vals =>
+        found := true
+        let traps := den (Proof.Tactic.envOf vals) kl.claim == none
+        out := out ++ [s!"bv FAIL law {n}: the claim {if traps then "traps" else "is false"} at " ++
+          (if kl.params.isEmpty then "no inputs" else inputsText kl.params vals)]
+      | .none cert =>
+        let checked := (checkLaw [] kl.claim (.bv kl.claim cert)).isOk
+        out := out ++ [s!"bv ok law {n}: no counterexample (the solver's refutation {if checked then "checked by the Clever kernel" else "NOT accepted by the kernel"})"]
+      | .timeout => out := out ++ [s!"bv law {n}: no answer in {timeout} s"]
+      | .error m => out := out ++ [s!"bv law {n}: not decided ({m})"]
+  return (out, found)
+
 /-- `clever laws F (--explain | --vacuity | --cex) [-n N] [--seed S]`. Exit 0, or 4 when
 `--vacuity` finds a vacuous law or `--cex` a counterexample. -/
 def cmdLaws (file : String) (args : List String) : IO UInt32 := do
@@ -275,7 +364,9 @@ def cmdLaws (file : String) (args : List String) : IO UInt32 := do
     | .error e => IO.eprintln s!"{file}: {e}"; return 2
     | .ok vs =>
       for v in vs do IO.println v.line
-      return (if vs.any (fun v => v.guard && v.untested.isNone && v.gFalse == 0) then 4 else 0)
+      let (bl, bvVacuous) ← vacuityBV core (bvTimeout args)
+      for l in bl do IO.println l
+      return (if bvVacuous || vs.any (fun v => v.guard && v.untested.isNone && v.gFalse == 0) then 4 else 0)
   if args.contains "--cex" then
     let h ← match Harness.build core with
       | .ok h => pure h
@@ -283,8 +374,9 @@ def cmdLaws (file : String) (args : List String) : IO UInt32 := do
     let results := h.testAll n seed
     for r in results do
       for l in r.lines file n seed do IO.println l
-    IO.println "bv_decide search over the Lean model: not built (SPEC-v3 §7.9)"
-    return (if results.any (·.status == "fail") then 4 else 0)
+    let (bl, bvFound) ← cexBV core (bvTimeout args)
+    for l in bl do IO.println l
+    return (if bvFound || results.any (·.status == "fail") then 4 else 0)
   IO.eprintln "usage: clever laws F (--explain | --vacuity | --cex) [-n N] [--seed S]"
   return 2
 

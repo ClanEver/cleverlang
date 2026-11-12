@@ -102,3 +102,86 @@ def proveBV (claim : Tm .bool) (timeout : Nat) (cached : Option String := none) 
     return (res, t1 - t0, tk, if res.isOk then some c else none)
 
 end Clever.Proof.Tactic
+
+namespace Clever.Proof.Tactic
+
+open Clever.Kernel Std.Tactic.BVDecide Std.Sat
+
+/-- An assignment of the variables `0 .. n-1` (widths `ws`) to the given values. -/
+def envOf (vals : List ((w : Nat) × BitVec w)) : Env :=
+  match vals with
+  | [] => .leaf ⟨0#0⟩
+  | v :: vs =>
+    let arr := (v :: vs).toArray.map fun ⟨w, x⟩ => (⟨x⟩ : BVExpr.PackedBitVec)
+    Lean.RArray.ofArray arr (by simp [arr])
+
+/-- Search inputs that make `goal claim` true, i.e. the claim false or trapping (SPEC-v3
+§7.7, the `bv_decide` half of `clever laws`): CaDiCaL on the same CNF, its witness read back
+through the bit-blaster's labelling of input bits, and **checked by evaluating the claim with
+`den`** at those inputs. `widths` are the widths of variables `0 ..`. Returns
+`.cert` (no such input: the certificate refutes it), `.sat` with the inputs, `.timeout`, or
+`.error`. -/
+inductive Search where
+  | none (cert : String)
+  | found (vals : List ((w : Nat) × BitVec w))
+  | timeout
+  | error (msg : String)
+
+def searchCex (claim : Tm .bool) (widths : List Nat) (timeout : Nat) : IO Search := do
+  let (entry, labels) := (goal claim).bitblast.relabelNat'
+  let dir ← IO.FS.createTempDir
+  let cnf := dir / "goal.cnf"
+  IO.FS.writeFile cnf (CNF.dimacs (AIG.toCNF entry))
+  -- a failed exec would otherwise write our unflushed output into the child's pipe
+  (← IO.getStdout).flush
+  let solver ← cadical
+  let child ← IO.Process.spawn {
+    cmd := solver, args := #[cnf.toString, "--quiet"],
+    stdin := .null, stdout := .piped, stderr := .piped }
+  let start ← IO.monoMsNow
+  let mut code : Option UInt32 := none
+  while code.isNone do
+    match ← child.tryWait with
+    | some c => code := some c
+    | none =>
+      if (← IO.monoMsNow) - start > timeout * 1000 then
+        child.kill
+        let _ ← child.wait
+        IO.FS.removeDirAll dir
+        return .timeout
+      IO.sleep 5
+  let out ← child.stdout.readToEnd
+  IO.FS.removeDirAll dir
+  if out.startsWith "s UNSATISFIABLE" then
+    -- the kernel-checked route gives the certificate
+    match ← solve claim timeout with
+    | .cert c => return .none c
+    | .sat => return .error "the solver disagrees with itself"
+    | .timeout => return .timeout
+    | .error m => return .error m
+  unless out.startsWith "s SATISFIABLE" do
+    return .error s!"the SAT solver `{solver}` failed (exit {code.getD 0}; set CLEVER_CADICAL or put Lean's bin on PATH)"
+  -- the witness: literals of the `v` lines
+  let lits := (out.splitOn "\n").filter (·.startsWith "v ") |>.flatMap fun l =>
+    ((l.drop 2).toString.splitOn " ").filterMap String.toInt?
+  let pos : Std.HashSet Nat := lits.foldl (fun s l => if l > 0 then s.insert l.toNat else s) {}
+  -- CNF variable of each atom: the index of its node, plus one (DIMACS)
+  let mut node : Std.HashMap Nat Nat := {}
+  for h : j in [0:entry.aig.decls.size] do
+    match entry.aig.decls[j] with
+    | .atom a => node := node.insert a (j + 1)
+    | _ => pure ()
+  let vals : List ((w : Nat) × BitVec w) := (widths.zip (List.range widths.length)).map fun (w, i) =>
+    let bits := (List.range w).map fun b =>
+      if hb : b < w then
+        match labels.get? ({ var := i, w := w, idx := ⟨b, hb⟩ } : BVBit) with
+        | some lab => match node.get? lab with
+          | some v => if pos.contains v then 2 ^ b else 0
+          | none => 0
+        | none => 0
+      else 0
+    ⟨w, BitVec.ofNat w (bits.foldl (· + ·) 0)⟩
+  if den (envOf vals) claim != some true then return .found vals
+  return .error "the solver's witness does not falsify the claim (labelling not understood)"
+
+end Clever.Proof.Tactic

@@ -2,4 +2,7 @@ ok law add_spec: guard true on 127, false on 329 of 456 inputs
 VACUOUS law vacuous: the guard is never false (guard true on 218, false on 0 of 218 inputs); the conclusion was never checked
 ok law half_double: guard true on 157, false on 58 of 215 inputs
 law half_le: no guard (not of the form `G || C`)
+bv ok law add_spec: the guard is false at a = 9223372036854775807, b = 9223372036854775807, true at a = 18446744073709551615, b = 18446744073709551615
+bv VACUOUS law vacuous: the guard is true on every input (the solver's refutation checked by the Clever kernel)
+bv ok law half_double: the guard is false at x = 511, true at x = 4294967295
 exit 4

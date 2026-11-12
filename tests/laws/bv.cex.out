@@ -1,0 +1,15 @@
+FAIL law needle: claim is false
+  x = 1311768467463790320
+  rerun: clever test tests/laws/bv.clv --law needle --seed 1 --n 200
+ok law rare (220 inputs)
+ok law never (214 inputs)
+FAIL law add_one: evaluating the claim traps (overflow)
+  x = 18446744073709551615
+  rerun: clever test tests/laws/bv.clv --law add_one --seed 1 --n 200
+ok law signed (214 inputs)
+bv FAIL law needle: the claim is false at x = 1311768467463790320
+bv ok law rare: no counterexample (the solver's refutation checked by the Clever kernel)
+bv ok law never: no counterexample (the solver's refutation checked by the Clever kernel)
+bv FAIL law add_one: the claim traps at x = 18446744073709551615
+bv law signed: not decided (not in the kernel fragment: signed integers)
+exit 4

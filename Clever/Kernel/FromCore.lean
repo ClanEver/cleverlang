@@ -320,12 +320,22 @@ partial def call (cx : Ctx) (callee : String) (args : List CallArg) : M (Option 
   let mut vals : List KT := []
   for a in args do
     match a with
-    | .val e =>
+    | .val e | .refTemp e =>
       let some v ← expr cx e | refuse "unit argument"
       record v
       vals := vals ++ [v]
-    | _ => refuse s!"borrowed arguments (call of {callee})"
-  if f.params.any (·.mode != .own) then refuse s!"borrowed parameters ({callee})"
+    -- a shared borrow of a scalar is its value (it cannot change during the call)
+    | .ref (.var ty n mode) =>
+      if mode == .refMut then refuse s!"`&mut` arguments (call of {callee})"
+      let _ ← tyOf ty
+      vals := vals ++ [← lookupVar n]
+    | .ref (.const ty n) =>
+      let _ ← tyOf ty
+      match cx.prog.findConst? n with
+      | some c => vals := vals ++ [← constValue c.value]
+      | none => throw s!"kernel translation: unknown constant {n}"
+    | _ => refuse s!"borrowed arguments other than scalars (call of {callee})"
+  if f.params.any (·.mode == .refMut) then refuse s!"`&mut` parameters ({callee})"
   let outer ← get
   set ({ env := f.params.zip vals |>.map (fun (p, v) => (p.name, v)), eff := #[] } : St)
   let cx' : Ctx := { cx with depth := cx.depth + 1 }
@@ -392,7 +402,7 @@ def paramTerm (i : Nat) : Kernel.Ty → KT
 def bindParams (ps : List Param) : M (List (String × Kernel.Ty)) := do
   let mut out := []
   for (p, i) in ps.zip (List.range ps.length) do
-    if p.mode != .own then refuse "borrowed parameters"
+    if p.mode == .refMut then refuse "`&mut` parameters"
     let some t ← tyOf p.ty | refuse "Unit parameters"
     bindVar p.name (paramTerm i t)
     out := out ++ [(p.name, t)]

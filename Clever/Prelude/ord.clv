@@ -9,7 +9,8 @@ enum Ordering { Less, Equal, Greater }
 trait Eq {
   fun eq(&this, other: &This): Bool
 
-  // an equivalence (SPEC-v3 §3.4, §3.6): stated for every impl, tested by `clever test`
+  // an equivalence (SPEC-v3 §3.4, §3.6): stated for every impl, tested by `clever test`;
+  // the impls for `Bool` and the unsigned integers prove them with Clever's kernel (§9.3)
   law reflexive(a: This): eq(a, a)
   law symmetric(a: This, b: This): eq(a, b) == eq(b, a)
   law transitive(a: This, b: This, c: This): !(eq(a, b) && eq(b, c)) || eq(a, c)
@@ -38,6 +39,9 @@ fun orderingIs(o: Ordering, k: U8): Bool = when (o) {
 
 impl Eq for Bool {
   fun eq(&this, other: &Bool): Bool = this == other
+  law reflexive proof by bv
+  law symmetric proof by bv
+  law transitive proof by bv
 }
 
 impl Ord for Bool {
@@ -47,6 +51,9 @@ impl Ord for Bool {
 
 impl Eq for U8 {
   fun eq(&this, other: &U8): Bool = this == other
+  law reflexive proof by bv
+  law symmetric proof by bv
+  law transitive proof by bv
 }
 
 impl Ord for U8 {
@@ -56,6 +63,9 @@ impl Ord for U8 {
 
 impl Eq for U16 {
   fun eq(&this, other: &U16): Bool = this == other
+  law reflexive proof by bv
+  law symmetric proof by bv
+  law transitive proof by bv
 }
 
 impl Ord for U16 {
@@ -65,6 +75,9 @@ impl Ord for U16 {
 
 impl Eq for U32 {
   fun eq(&this, other: &U32): Bool = this == other
+  law reflexive proof by bv
+  law symmetric proof by bv
+  law transitive proof by bv
 }
 
 impl Ord for U32 {
@@ -74,6 +87,9 @@ impl Ord for U32 {
 
 impl Eq for U64 {
   fun eq(&this, other: &U64): Bool = this == other
+  law reflexive proof by bv
+  law symmetric proof by bv
+  law transitive proof by bv
 }
 
 impl Ord for U64 {
@@ -83,6 +99,9 @@ impl Ord for U64 {
 
 impl Eq for U128 {
   fun eq(&this, other: &U128): Bool = this == other
+  law reflexive proof by bv
+  law symmetric proof by bv
+  law transitive proof by bv
 }
 
 impl Ord for U128 {

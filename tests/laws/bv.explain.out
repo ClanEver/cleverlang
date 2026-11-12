@@ -1,0 +1,6 @@
+law needle: for all x of type U64: mix(x) differs from 0
+law rare: for all x of type U64: if x differs from MAGIC, then mix(x) differs from 0
+law never: for all x of type U32: if not (x is greater than 10 and x is less than 5), then x +% 0 equals x
+law add_one: for all x of type U64: x + 1 is greater than x
+law signed: for all x of type I32: x equals x
+exit 0

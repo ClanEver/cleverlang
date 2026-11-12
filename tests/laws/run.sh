@@ -4,6 +4,8 @@
 # by hand when recorded; `tests/laws/run.sh --record` rewrites them). Exit codes are part
 # of the golden (4: a vacuous law or a counterexample was found).
 set -euo pipefail
+# the solver of the bit-blasting halves is the CaDiCaL beside Lean (SPEC-v3 §7.7)
+export PATH="$HOME/.elan/bin:$PATH"
 cd "$(dirname "$0")/../.."
 C=${CLEVER:-.lake/build/bin/clever}
 n=0

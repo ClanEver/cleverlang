@@ -1,0 +1,22 @@
+// The bit-blasting halves of `clever laws --cex` and `--vacuity` (SPEC-v3 §7.7): inputs that
+// random testing does not find, guards decided for every input, a trap found as a
+// counterexample, and a law outside the kernel fragment.
+const MAGIC: U64 = 0x1234_5678_9ABC_DEF0
+
+fun mix(x: U64): U64 = (x ^ MAGIC) *% 0x9E37_79B9_7F4A_7C15
+
+// false at exactly one input (x = MAGIC): random inputs miss it, the solver does not
+law needle(x: U64): mix(x) != 0
+
+// true; its guard holds at one input only, which random inputs miss (they report a guard
+// that excludes nothing) and the solver finds
+law rare(x: U64): x == MAGIC || mix(x) != 0
+
+// the guard `x > 10 && x < 5` is never true: it excludes nothing
+law never(x: U32): x > 10 && x < 5 || x +% 0 == x
+
+// traps: the checked `+` overflows near the top
+law add_one(x: U64): x + 1 > x
+
+// a signed parameter: not in the kernel fragment, so only the tests run
+law signed(x: I32): x == x
