@@ -1,0 +1,10 @@
+// A line that ends in the `>` of a type is not continued by the next line.
+data Pair<T>(val a: T, val b: T)
+
+trait Make {
+  fun make(x: U8): Pair<U8>
+     fun twice(x: U8): Pair<U8> = make(x)
+}
+
+fun swap(p: Pair<U8>): Pair<U8>
+  = Pair(p.b, p.a)

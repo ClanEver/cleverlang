@@ -620,7 +620,11 @@ def formatRaw (src : String) : Except String String := do
           stack := stack.pop
         prevTok := some t
       -- the `*` of `import a.b.*` ends a line like a name, not like an operator
-      prevLast := toks.back?.map (fun i => if rs[i]! == .importStar then .ident "*" else its[i]!.tok)
+      -- a line ending in `*` of an import or the `>` of a type (`: Result<U8, E>`) is not
+      -- open: neither is a binary operator there
+      prevLast := toks.back?.map (fun i =>
+        if rs[i]! == .importStar then .ident "*"
+        else if rs[i]! == .genClose then .ident ">" else its[i]!.tok)
       prevHeaderClose := closedHeader
   let body := restoreImports ("\n".intercalate out.toList)
   return if body.isEmpty then "" else body ++ "\n"

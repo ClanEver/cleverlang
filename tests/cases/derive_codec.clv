@@ -55,7 +55,12 @@ fun <T: Codec<Scale>> decodeShow(b: &Bytes): String {
 }
 
 fun transfer(a: U8, amt: U128, m: U16, k: U8): Transfer =
-  Transfer([a, 2u8, 3u8, 4u8], Compact(amt), if (k > 1u8) m else null, if (k == 0u8) null else k == 1u8)
+  Transfer(
+    [a, 2u8, 3u8, 4u8],
+    Compact(amt),
+    if (k > 1u8) m else null,
+    if (k == 0u8) null else k == 1u8
+  )
 
 export fun scalars(a: U32, b: I16, c: Bool, d: U128, e: I64): Bytes {
   var out = Bytes()
