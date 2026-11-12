@@ -1,0 +1,3 @@
+// SPEC-v3 §5.7: no law states exact values of FastF32 (approximate on Metal).
+fun twice(x: FastF32): FastF32 = x + x
+law twiceIsDouble(x: FastF32): twice(x) == x * 2.0

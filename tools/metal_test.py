@@ -38,7 +38,7 @@ ROOT = os.path.dirname(TOOLS)
 sys.path.insert(0, TOOLS)
 import c_harness  # noqa: E402
 import clvsig  # noqa: E402
-from difftest import native_expect, parse_expect, sh, short  # noqa: E402
+from difftest import Ulp, native_expect, parse_expect, sh, short  # noqa: E402
 
 OUT = os.path.join(ROOT, "out", "metal")
 FRAMEWORKS = ["-framework", "Metal", "-framework", "Foundation"]
@@ -151,6 +151,9 @@ def main(argv):
                 if o.interp:
                     code, so, se = sh([o.clever, "run", src, fn] + args, timeout=o.timeout)
                     ref = native_expect(so.rstrip("\n")) if code in (0, 3) else f"<clever run exit {code}>"
+                    if isinstance(want, Ulp):
+                        # FastF32 (SPEC-v3 §5.7): the GPU is within the stated tolerance
+                        ref = Ulp(ref, want.ulp)
                     if got != ref:
                         bad.append(f"interpreter {short(ref, 160)!r}, GPU {short(got, 160)!r}")
                 return fn, args, bad

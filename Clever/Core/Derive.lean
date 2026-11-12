@@ -268,7 +268,7 @@ def deriveCodecData (p : Pos) (tr : String) (d : DataDecl) : Except String Decl 
 `Ord` (NaN breaks reflexivity and totality), so a type holding one cannot derive them (nor
 `Codec`). -/
 partial def mentionsFloat : TypeExpr → Bool
-  | .named _ n => n == "F32" || n == "F64"
+  | .named _ n => n == "F32" || n == "F64" || n == "FastF32"
   | .array _ e _ | .optional _ e => mentionsFloat e
   | .app _ _ as | .tuple _ as => as.any mentionsFloat
   | .fn .. | .intArg .. => false

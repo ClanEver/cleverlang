@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Float-heavy GPU benchmark (SPEC-v3 §5.7): bench/gpu/nbody.clv's all-pairs accelerations
-# on the Metal device, against the same program compiled by `clever c` on one CPU core.
-# The GPU's checksum must equal the CPU's: exact F32 is bit-identical on every target.
+# on the Metal device, exact F32 (`accel`) and FastF32 (`accelFast`), against the same
+# program compiled by `clever c` on one CPU core. The exact GPU checksum must equal the
+# CPU's (bit-identical on every target); FastF32 reports its distance from it in ulps.
 #
 #   bench/gpu/run.sh [N] [REPS]      # default 16384 bodies, best of 5
 #
@@ -21,5 +22,6 @@ clang -O2 -w "$OUT/nbody_gpu.c" bench/gpu/nbody.c "$OUT/clever_metal.o" "${FW[@]
 clang -O3 -mcpu=native -w "$OUT/nbody_cpu.c" bench/gpu/nbody.c -o "$OUT/nbody_cpu"
 echo "load: $(uptime | sed 's/.*load averages*: //')"
 g=$("$OUT/nbody_gpu" "$N" "$REPS"); echo "gpu, exact F32:  $g"
+f=$("$OUT/nbody_gpu" "$N" "$REPS" fast); echo "gpu, FastF32:    $f"
 c=$("$OUT/nbody_cpu" "$N" 1); echo "cpu, 1 core:     $c"
 [[ "${g##*checksum }" == "${c##*checksum }" ]] || { echo "FAIL: GPU and CPU checksums differ"; exit 1; }

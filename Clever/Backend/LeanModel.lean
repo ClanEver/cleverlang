@@ -477,7 +477,7 @@ partial def tyStr (env : Env) : Ty → String
   | .uint w => s!"UInt{w.bits}"
   | .sint w => s!"(BitVec {w.bits})"
   -- SPEC-v3 §5.7: a float is its bits, wrapped (`F32`, `F64` in the float prelude)
-  | .float w => s!"F{w.bits}"
+  | .float w _ => s!"F{w.bits}"
   | .unit => "Unit"
   | .array e n => s!"(Vector {tyStr env e} {n})"
   | .record r => match env.prog.findData? r with
@@ -626,7 +626,7 @@ def widthOf (t : Ty) : CM Width :=
 
 /-- A literal of integer type `t` (bits `n`). -/
 def litOf (t : Ty) (n : Nat) : CM String := do
-  if let .float w := t then return s!"(⟨{n}⟩ : F{w.bits})"
+  if let .float w _ := t then return s!"(⟨{n}⟩ : F{w.bits})"
   let w ← widthOf t
   pure (if t.isSInt then s!"({n}#{w.bits})" else litStr w n)
 
@@ -884,7 +884,7 @@ partial def compileExpr (fc : FCtx) : Expr → CM CE
         | none => throw s!"LeanModel: operator `{op.toString}` not supported on {l.ty}"
   | .cast ty k a => do
     let c ← compileExpr fc a
-    if let .float wf := a.ty then
+    if let .float wf _ := a.ty then
       -- SPEC-v3 §5.7: truncation toward zero, `overflow` unless it fits
       let (lines, x) ← freeze c
       let (sgn, wd) := ty.int?.getD (false, .w64)

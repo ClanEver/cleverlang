@@ -1,0 +1,25 @@
+// FastF32 in Metal kernels (SPEC-v3 §5.7): native fast math on the GPU (subnormals
+// flushed, `fast::divide`, `fast::sqrt`), IEEE on the CPU targets. The inputs are normal
+// floats of moderate exponent, and the expectations, exact IEEE results, carry the stated
+// tolerance (`~ulp N`): tests/metal/run.sh compares the device within it, against the
+// expectation and against the interpreter. Expected values: tools/expects/floats.py.
+
+export fun arithK(out: &mut Slice<F32>, x: &Slice<F32>, y: &Slice<F32>) {
+  par(gpu) for (i, c in out.chunksExact(4)) {
+    val a = x[i].fast()
+    val b = y[i].fast()
+    c[0] = (a + b).exact()
+    c[1] = (a - b).exact()
+    c[2] = (a * b).exact()
+    c[3] = (a / b).exact()
+  }
+}
+
+export fun unaryK(out: &mut Slice<F32>, x: &Slice<F32>, y: &Slice<F32>) {
+  par(gpu) for (i, c in out.chunksExact(3)) {
+    val a = x[i].fast()
+    c[0] = a.abs().sqrt().exact()
+    c[1] = a.fma(y[i].fast(), 1.0).exact()
+    c[2] = if (a < y[i].fast()) { 1.0f32 } else { 0.0f32 }
+  }
+}

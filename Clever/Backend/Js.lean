@@ -256,7 +256,8 @@ where
     let f32? (w : W) := w == .w32
     let num (w : W) (k : Nat) : String :=
       if f32? w then s!"clvF32({as[k]!})" else s!"clvF64({as[k]!}, {as[k + 1]!})"
-    let call : String ← match fp with
+    -- `FastF32` (SPEC-v3 §5.7) is IEEE on JS: its operations are the exact ones
+    let call : String ← match fp.exact with
       | .add w => pure s!"clvFAdd{w.bits}({A})"
       | .sub w => pure s!"clvFSub{w.bits}({A})"
       | .mul w => pure s!"clvFMul{w.bits}({A})"
@@ -279,7 +280,8 @@ where
       | .toInt sg s d => pure s!"clvFToInt({sg}, {d.bits}, {num s 0})"
       | .toIntOk sg s d => pure s!"clvFToIntOk({sg}, {d.bits}, {num s 0})"
       | .toBits w => pure s!"clvFToBits{w.bits}({A})"
-      | .fromBits w =>
+      | .fast _ => jfail fc "a fast float primitive is not exact"
+      | .fromBits w | .relabel w =>
         if f32? w then pure s!"{as[0]!} >>> 0"
         else do emit ind s!"clvFH = {as[1]!} >>> 0;"; pure s!"{as[0]!} >>> 0"
     match dn with
@@ -420,7 +422,7 @@ def apiParam? (p : Core.Param) : Option ApiTy :=
   | .bool, .own => some .bool
   | .uint w, .own => some (.int w.bits false)
   | .sint w, .own => some (.int w.bits true)
-  | .float w, .own => some (.float w.bits)
+  | .float w _, .own => some (.float w.bits)
   | .slice (.uint .w8), .ref => some (.bytesRef false)
   | .slice (.uint .w8), .refMut => some (.bytesRef true)
   | .buf (.uint .w8), .own => some .bytesOwn
@@ -430,7 +432,7 @@ def apiRet? : Core.Ty → Option ApiTy
   | .bool => some .bool
   | .uint w => some (.int w.bits false)
   | .sint w => some (.int w.bits true)
-  | .float w => some (.float w.bits)
+  | .float w _ => some (.float w.bits)
   | .buf (.uint .w8) => some .bytesOwn
   | .unit => some .unit
   | _ => none

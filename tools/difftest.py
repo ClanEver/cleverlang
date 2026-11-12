@@ -50,6 +50,7 @@ import concurrent.futures as cf
 import glob
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -106,8 +107,61 @@ def parse_expect(path):
     return parse_expect_lines(open(path).read().splitlines())
 
 
+class Ulp(str):
+    """An expected text whose floats may differ by up to `ulp` units in the last place
+    (SPEC-v3 §5.7, `FastF32`): written as a first line `~ulp N` under the `>>>` line. Every
+    other character must match exactly; two NaNs match; a float matches only a float of the
+    same width. `==` with a plain string compares within the tolerance (Python tries the
+    subclass's `__eq__` first), so every runner that compares `got == want` honours it."""
+
+    def __new__(cls, text, ulp):
+        o = super().__new__(cls, text)
+        o.ulp = ulp
+        return o
+
+    def __eq__(self, other):
+        return isinstance(other, str) and within_ulp(str(other), str(self), self.ulp)
+
+    def __ne__(self, other):
+        return not self.__eq__(other)
+
+    __hash__ = str.__hash__
+
+
+_FLT = re.compile(r"f(32|64):0x([0-9a-f]+)")
+
+
+def _ordered(w, b):
+    sign = 1 << (w - 1)
+    return -(b & (sign - 1)) if b & sign else b
+
+
+def within_ulp(got, want, n):
+    """Do `got` and `want` agree except for floats at most `n` ulps apart?"""
+    gs, ws = _FLT.split(got), _FLT.split(want)
+    if len(gs) != len(ws):
+        return False
+    for i in range(0, len(ws), 3):
+        if gs[i] != ws[i]:
+            return False
+        if i + 2 < len(ws):
+            w = int(ws[i + 1])
+            if gs[i + 1] != ws[i + 1]:
+                return False
+            a, b = int(gs[i + 2], 16), int(ws[i + 2], 16)
+            inf = 0x7F800000 if w == 32 else 0x7FF0000000000000
+            nan = lambda x: x & ((1 << (w - 1)) - 1) > inf  # noqa: E731
+            if nan(a) or nan(b):
+                if not (nan(a) and nan(b)):
+                    return False
+            elif abs(_ordered(w, a) - _ordered(w, b)) > n:
+                return False
+    return True
+
+
 def parse_expect_lines(lines):
-    """[(fn, [args], text)] from lines in the .expect format."""
+    """[(fn, [args], text)] from lines in the .expect format. A block whose first line is
+    `~ulp N` gives an `Ulp` text (compared within N ulps)."""
     calls, cur = [], None
     for line in lines:
         if line.startswith(">>>"):
@@ -116,7 +170,13 @@ def parse_expect_lines(lines):
             calls.append(cur)
         elif cur is not None:
             cur[2].append(line)
-    return [(fn, args, "\n".join(lines).rstrip("\n")) for fn, args, lines in calls]
+    out = []
+    for fn, args, ls in calls:
+        if ls and ls[0].startswith("~ulp "):
+            out.append((fn, args, Ulp("\n".join(ls[1:]).rstrip("\n"), int(ls[0].split()[1]))))
+        else:
+            out.append((fn, args, "\n".join(ls).rstrip("\n")))
+    return out
 
 
 def judge_interp(call, code, so, se):
@@ -132,8 +192,10 @@ def judge_interp(call, code, so, se):
 
 def native_expect(text):
     """What a C / wasm harness line must be for an expected `clever run` block: the lines
-    of the block (the result, then each `&mut` parameter) joined by ` ; `."""
-    return "TRAP" if text.startswith("trap:") else "R " + text.replace("\n", " ; ")
+    of the block (the result, then each `&mut` parameter) joined by ` ; ` (an `Ulp` text
+    stays one)."""
+    r = "TRAP" if text.startswith("trap:") else "R " + text.replace("\n", " ; ")
+    return Ulp(r, text.ulp) if isinstance(text, Ulp) else r
 
 
 # Programs also built with ASan + UBSan (SPEC-v1 §2 F6): the features that take buffers.

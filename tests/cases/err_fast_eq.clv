@@ -1,0 +1,6 @@
+// SPEC-v3 §5.7: FastF32 implements neither `Eq` nor `Ord`.
+impl Eq for FastF32 {
+  fun eq(&this, other: &FastF32): Bool = this.exact().toBits() == other.exact().toBits()
+}
+
+export fun f(): U32 = 0u32

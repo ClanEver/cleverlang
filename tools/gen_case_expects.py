@@ -1150,6 +1150,11 @@ def load_owner_cases():
         mod.register(sys.modules[__name__])
 
 
+# Tolerances (SPEC-v3 §5.7, FastF32): (case, fn) -> N writes `~ulp N` under each call of
+# `fn`, so the runners compare its floats within N ulps (tools/difftest.py, `Ulp`).
+ULP = {}
+
+
 load_owner_cases()
 
 
@@ -1158,6 +1163,8 @@ def expect_text(name):
     for fn, f, arglists in CASE[name]:
         for args in arglists:
             out.append(">>> " + " ".join([fn] + [arg(a) for a in args]))
+            if (name, fn) in ULP:
+                out.append(f"~ulp {ULP[(name, fn)]}")
             out.append(run(f, args))
     return "\n".join(out) + "\n"
 

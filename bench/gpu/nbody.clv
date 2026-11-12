@@ -28,3 +28,31 @@ export fun accel(out: &mut Slice<F32>, p: &Slice<F32>) {
     a[2] = az
   }
 }
+
+// the same with FastF32: Metal's native fast math (subnormals flushed, fast `/` and
+// `sqrt`); IEEE, and so the same checksum, on the CPU
+export fun accelFast(out: &mut Slice<F32>, p: &Slice<F32>) {
+  val n = p.len / 4u64
+  par(gpu) for (i, a in out.chunksExact(3)) {
+    val xi = p[4u64 * i].fast()
+    val yi = p[4u64 * i + 1u64].fast()
+    val zi = p[4u64 * i + 2u64].fast()
+    var ax: FastF32 = 0.0
+    var ay: FastF32 = 0.0
+    var az: FastF32 = 0.0
+    for (j in 0u64 until n) {
+      val dx = p[4u64 * j].fast() - xi
+      val dy = p[4u64 * j + 1u64].fast() - yi
+      val dz = p[4u64 * j + 2u64].fast() - zi
+      val d2 = dx * dx + dy * dy + dz * dz + 0.01
+      val inv = 1.0 / d2.sqrt()
+      val s = p[4u64 * j + 3u64].fast() * inv * inv * inv
+      ax = ax + dx * s
+      ay = ay + dy * s
+      az = az + dz * s
+    }
+    a[0] = ax.exact()
+    a[1] = ay.exact()
+    a[2] = az.exact()
+  }
+}

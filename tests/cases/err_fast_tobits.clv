@@ -1,0 +1,2 @@
+// SPEC-v3 §5.7: the bits of a FastF32 are not specified; `.exact()` first.
+export fun f(a: F32): U32 = a.fast().toBits()

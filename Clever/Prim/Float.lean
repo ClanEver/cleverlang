@@ -56,6 +56,12 @@ inductive FloatPrim where
   | toBits (w : W)
   /-- `F32.fromBits(b)`: the identity on bits. -/
   | fromBits (w : W)
+  /-- `x.fast()` / `y.exact()`: the identity on bits between `F32` and `FastF32`. -/
+  | relabel (w : W)
+  /-- The operation `p` on `FastF32` (SPEC-v3 §5.7): the same as `p` on every CPU target
+  (IEEE; contraction would be allowed, none is done), approximate on Metal (native fast
+  math: flushing, `fast::divide`, `fast::sqrt`). -/
+  | fast (p : FloatPrim)
   deriving Repr, BEq, Inhabited
 
 namespace FloatPrim
@@ -66,7 +72,14 @@ def fmtOf (w : W) : SoftFloat.Fmt := if w == .w32 then SoftFloat.f32 else SoftFl
 
 def tag (w : W) : String := s!"f{w.bits}"
 
+/-- The exact operation behind a `fast` one. -/
+def exact : FloatPrim → FloatPrim
+  | .fast p => p.exact
+  | p => p
+
 def name : FloatPrim → String
+  | .fast p => s!"fast.{p.name}"
+  | .relabel w => s!"{tag w}.relabel"
   | .add w => s!"{tag w}.add" | .sub w => s!"{tag w}.sub" | .mul w => s!"{tag w}.mul"
   | .div w => s!"{tag w}.div" | .sqrt w => s!"{tag w}.sqrt" | .fma w => s!"{tag w}.fma"
   | .neg w => s!"{tag w}.neg" | .abs w => s!"{tag w}.abs"
@@ -83,7 +96,8 @@ def typeOf (_name : String) (_form : Form) (_args : List ArgInfo) :
 
 def flowSig : FloatPrim → Sig
   | .add w | .sub w | .mul w | .div w => ⟨[.bv w, .bv w], [.bv w]⟩
-  | .sqrt w | .neg w | .abs w | .toBits w | .fromBits w => ⟨[.bv w], [.bv w]⟩
+  | .sqrt w | .neg w | .abs w | .toBits w | .fromBits w | .relabel w => ⟨[.bv w], [.bv w]⟩
+  | .fast p => p.flowSig
   | .fma w => ⟨[.bv w, .bv w, .bv w], [.bv w]⟩
   | .cmp _ w => ⟨[.bv w, .bv w], [.bv .w1]⟩
   | .cvt s d => ⟨[.bv s], [.bv d]⟩
@@ -116,6 +130,8 @@ def eval : FloatPrim → List PVal → List PVal
   | .toIntOk sg s d, [.bv _ x] => [b (SoftFloat.toIntOk (fmtOf s) sg d.bits x)]
   | .toBits w, [.bv _ x] => [.bv w (SoftFloat.canon (fmtOf w) x)]
   | .fromBits w, [.bv _ x] => [.bv w x]
+  | .relabel w, [.bv _ x] => [.bv w x]
+  | .fast p, xs => eval p xs
   | _, _ => []
 
 /-- The signature of the `w32` limb form (Legalize `keepFloat`): every operand and result a
@@ -200,7 +216,8 @@ def emitC (p : FloatPrim) (wasm : Bool) (dsts args : List String) : Except Strin
     .ok [s!"\{ {cF s} clv_x = {fIn s a}; {d} = {rangeC sg s t "clv_x"}; }"]
   | .toBits w, [d], [a] =>
     .ok [s!"{d} = ((({uT w})({a})) & {magMask w}) > {infBits w} ? {qnanBits w} : ({uT w})({a});"]
-  | .fromBits _, [d], [a] => .ok [s!"{d} = {a};"]
+  | .fromBits _, [d], [a] | .relabel _, [d], [a] => .ok [s!"{d} = {a};"]
+  | .fast p, ds, as => emitC p wasm ds as
   | _, _, _ => .error s!"C backend: primitive {p.name}: wrong number of operands"
 
 /-- The integer fused multiply-add of the wasm C dialect (and of native targets without an
@@ -320,7 +337,7 @@ def cPrelude (wasm : Bool) (used : List FloatPrim) : List String :=
     "static inline __attribute__((unused)) uint32_t clv_b32(float f) { uint32_t b; __builtin_memcpy(&b, &f, 4); return b; }",
     "static inline __attribute__((unused)) double clv_f64(uint64_t b) { double f; __builtin_memcpy(&f, &b, 8); return f; }",
     "static inline __attribute__((unused)) uint64_t clv_b64(double f) { uint64_t b; __builtin_memcpy(&b, &f, 8); return b; }"]
-  let anyFma := used.any (· matches .fma _)
+  let anyFma := used.any (·.exact matches .fma _)
   let soft := if anyFma then fmaSoftC else []
   let hard := if anyFma && !wasm then [
     "#if defined(__aarch64__) || defined(__FMA__)",
@@ -354,6 +371,8 @@ def emitLean (p : FloatPrim) (args : List String) : String :=
   | .toIntOk sg s d, [a] => s!"(Flt.toIntOk{s.bits} {sg} {d.bits} {a})"
   | .toBits w, [a] => s!"(Flt.toBits{w.bits} {a})"
   | .fromBits w, [a] => s!"(Flt.fromBits{w.bits} {a})"
+  | .relabel _, [a] => a
+  | .fast p, as => emitLean p as
   | _, _ => "sorry"
 
 /-- The model's float types and operations: `F32`/`F64` wrap their bits; each operation is

@@ -1,0 +1,2 @@
+// SPEC-v3 §5.7: F32 and FastF32 never mix implicitly; convert with `.fast()` or `.exact()`.
+export fun f(a: F32, b: F32): F32 = (a.fast() + b).exact()

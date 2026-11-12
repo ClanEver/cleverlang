@@ -65,7 +65,7 @@ def wOf : Width → W
 /-- Flow width of a scalar non-`Unit` Core type (`Bool` ↦ `w1`). -/
 def scalarW? : Ty → Option W
   | .bool => some .w1
-  | .uint w | .sint w | .float w => some (wOf w)
+  | .uint w | .sint w | .float w _ => some (wOf w)
   | _ => none
 
 /-- Flow type of a Core value that lives in a local: `Bool`, `U*`, `Vec`, and the handle

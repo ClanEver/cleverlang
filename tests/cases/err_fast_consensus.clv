@@ -1,0 +1,5 @@
+// SPEC-v3 §5.7: FastF32 is a float, so consensus code rejects it.
+@consensus
+
+export fun half(a: U32): U32 = a / 2u32
+fun approx(x: FastF32): FastF32 = x * x

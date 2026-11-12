@@ -27,7 +27,7 @@ law <name> <proven|tested> <statement>                               its laws ab
 
 `proven` means the law carries a proof, which `clever prove` checks (and `clever update
 --review` re-runs); `tested` that it has none. `unsafe` blocks, comptime, macros, floats and
-`@fast` (§8.4) are added by the streams that build them (§15).
+`FastF32` (§8.4) are added by the streams that build them (§15).
 
 **Hashes.** A definition's code and spec hashes are the content hashes of §6.4
 (`Hash.hashProgram`, what `clever hash` prints): Merkle hashes, so a change in a callee also

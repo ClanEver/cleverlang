@@ -2139,10 +2139,35 @@ Owner `gpu` (floats matter first on GPUs). Types `F32`, `F64`; literals `1.5f32`
   but floats implement neither `Eq` nor `Ord` (NaN breaks reflexivity and totality), so
   they cannot be `Map`/`Set` keys, and derive rejects float fields for `Eq`, `Ord` and
   `Codec` (§3.6).
-- **Fast mode**: `@fast` on a function permits contraction and Metal fast math; results
-  may differ between targets, so `tools/difftest.py` compares `@fast` results only within
-  the tolerance stated by the test (`expect` lines with `~ulp N`), and the trust report
-  lists every `@fast` function.
+- **`FastF32`, the approximate float** (user decision 2026-11-12; it replaces the `@fast`
+  annotation planned here before). A type, not a mode: the same 32 bits as `F32`, but no
+  promise about exact results.
+  - Semantics per target: on the CPU targets (interp, C, wasm, JS, the Lean model) IEEE
+    binary32, exactly as `F32` (contraction would be allowed, none is done today, so the
+    CPU targets agree bit for bit). On Metal, native fast math: the hardware `+ - *`
+    (subnormals flushed to zero), `fma`, `fast::divide`, `fast::sqrt`, comparisons on the
+    FPU; none of the integer tests of exact `F32`.
+  - Surface: `+ - * /` and `+= -= *= /=` on two `FastF32`, `-x`, the comparisons (IEEE
+    primitives, as for `F32`), `x.sqrt()`, `x.abs()`, `x.fma(y, z)`; unsuffixed literals
+    where a `FastF32` is expected (`var s: FastF32 = 0.0`; a suffixed `1.5f32` is an `F32`).
+    Conversions only explicit: `x.fast()` (`F32` → `FastF32`) and `y.exact()` (`FastF32`
+    → `F32`), the identity on the bits. Not defined on `FastF32` (each a compile error
+    that says to convert with `.exact()` first): `toBits`, `toF64`, `trunc*`, `par reduce`
+    over it. Math functions beyond `sqrt`/`fma`/`abs` do not exist for any float yet, so
+    Metal's fast math functions have nothing to map to.
+  - Rejected under `@consensus`/`--consensus` (it is a float); no `Eq`/`Ord` (by hand or
+    derived); a `law` cannot take a `FastF32` parameter (no law about exact values).
+  - Tests compare within a stated tolerance: an expected block whose first line is
+    `~ulp N` (written by `tools/gen_case_expects.py` from its `ULP` table) matches when
+    every float in it is within N ulps of the expected one (two NaNs match) and every
+    other character is equal; `tools/difftest.py` (every target) and
+    `tools/metal_test.py` (against the expectation and against the interpreter) apply it.
+  - In Flow a `FastF32` is a `bv 32` and each of its operations the primitive
+    `FloatPrim.fast p` (`p` the exact operation), which every CPU backend prints as `p`;
+    the conversions are `FloatPrim.relabel`. No optimizer stage looks inside either.
+  - **No `FastF64`**: the GPU, the only target where an approximate float is faster, has no
+    `F64`; on the CPU targets it would be `F64` under another name. Revisit with a target
+    whose fast `F64` differs (CUDA, §5.8).
 - **Reference semantics, interp and Lean model** (as built): not Lean's `Float` (whose
   operations are opaque and run on the host FPU) but `Clever/Prim/SoftFloat.lean`, IEEE 754
   on bit patterns written in core Lean with no imports: each operation computes its exact
@@ -2238,7 +2263,7 @@ and `runtime/clever_metal.m` (owned by `gpu` once `metal` has landed), `lib/std/
 | G1 | `kernel fun`, `elements()`, read-only captures |
 | G2 | AOT metallib |
 | G3 | reductions as the fixed tree, the proven-law licence (after poly P3), CPU `par reduce` |
-| G4 | floats, `@consensus`, `@fast`, the Metal math flags and the subnormal measurement (§5.7) |
+| G4 | floats, `@consensus`, `FastF32`, the Metal math flags and the subnormal measurement (§5.7) |
 
 ### 5.11 Status (stream `gpu`)
 
@@ -2411,7 +2436,23 @@ with AOT, `--msl-source` and `--no-opt` builds. bench/gpu/run.sh times all-pairs
 accelerations (16,384 bodies, 20 F32 operations per pair with a `/` and a `sqrt`) on the
 GPU and checks the checksum against `clever c` on the CPU (equal: exact).
 
-Not built: `@fast` (contraction and Metal fast math, `~ulp N` expectations); replaying a
+**`FastF32` is built** (§5.7) on interp, C, wasm-c, JS, the Lean model and Metal, with
+`~ulp N` expectations in `tools/difftest.py` and `tools/metal_test.py`. Tests: `flt_fast`
+(every operator, comparisons, literals from context, compound assignment, a slice loop, on
+the edge grid and seeded values, `~ulp 4`..`~ulp 16`), `gpu_fast` (`+ - * / sqrt fma <` in
+kernels on moderate normal values, `~ulp 3`: measured on the device, `/` and `sqrt` were
+within 1 ulp and the rest exact), `err_fast_{consensus,mixed,eq,tobits,law,f64,literal}`.
+Measured (bench/gpu/run.sh, 2026-11-12, host lock, load 7.4-7.6, all-pairs n-body
+accelerations of 16,384 bodies, 20 F32 operations per pair with a `/` and a `sqrt`, best of
+7, three runs): exact `F32` 10.50-10.53 ms (25.5 pairs/ns), checksum equal to `clever c`'s;
+`FastF32` 2.29-2.33 ms (115-117 pairs/ns), 4.5x faster, its accelerations up to 20,224 ulps
+from the exact ones (sums of 16,384 terms that nearly cancel); one CPU core (`clever c`,
+-O3) 231-240 ms. Before landing, a hand-edited kernel with the hardware `precise::divide`/
+`precise::sqrt` and no tests ran in 3.0 ms, so the per-operation tests of exact `F32`, not
+the software routines, cost most of the 4.5x; inlined routines made it 14 ms, and before
+the result-only tests of `+` and `*` it was 56 ms.
+
+Not built: contraction for `FastF32` on any target; replaying a
 whole thread in the exact routines when any of its operations fails the test (the
 per-operation tests cost most of the slowdown above); a trust-report line listing the float
 functions, `Show` and `Codec` for floats, math functions beyond `sqrt`/`fma`/`abs` (§5.7
@@ -3054,7 +3095,7 @@ every `extern` (symbol, signature, `models`/`ensures` text hash), every `cap cla
 its model, every `unsafe` block (§11.4, by hash), every primitive family and hardware
 intrinsic used, every law with its status (proven / tested / assumed) and the axioms it
 uses, the capabilities requested by its exports, use of comptime/macros, floats and
-`@fast`. `clever build` computes the surface and **fails if it differs from the lock**,
+`FastF32`. `clever build` computes the surface and **fails if it differs from the lock**,
 printing the difference (e.g. `codec: new extern ext_foo_version_1`, `std.map: law
 get_set changed from proven to tested`). `clever lock --accept` records the new surface;
 it is the only command that writes the lock.
@@ -3161,7 +3202,7 @@ sources, the `[build]` limits and budget of the manifest (parsed, not applied).
   dependency `def` (code hash, spec hash, signature), `requires`/`ensures` (text as written),
   `extern` (purity, `models`, signature), `cap` (model), `intrinsic` (`@hw` intrinsics,
   `mulHi`-style intrinsics and primitive families) and `law` (`proven` when it has a proof,
-  `tested` otherwise, and its statement), for what the package uses. Floats, `@fast`,
+  `tested` otherwise, and its statement), for what the package uses. Floats, `FastF32`,
   `unsafe`, comptime and macros join when their streams land. `clever build` prints one line
   per difference (`dep: new extern ext_foo_version_1`, `dep: law dep::scale_zero changed from
   proven to tested`) and fails; a change to an unused definition is no difference.
@@ -4415,6 +4456,10 @@ in the commit.
   the hardware operation plus an integer test of the bits, else an exact integer routine,
   bit-identical to C with subnormals. `err_gpu_flt_{add,div,sqrt}` became the positive
   case `gpu_flt_arith`; bench/gpu (n-body) measures the cost.
+- 2026-11-12 (`gpu`, user decision): §5.7, §5.10, §5.11, §8.2: the planned `@fast`
+  annotation is removed in favour of the type `FastF32` (native fast math on Metal, IEEE on
+  the CPU targets; explicit `.fast()`/`.exact()`; rejected under `@consensus`; no `Eq`/`Ord`;
+  no law over it) and `~ulp N` expectations. No `FastF64` (the GPU has no `F64`).
 
 ## 16. curvekit: fields and curves
 
@@ -4815,7 +4860,7 @@ Choices this specification makes that the design documents left open, with the r
 | Gate 0 may change the fragment or state-passing rules | §4.2/§4.6 assume they are sound | kernel stays parametric; if Gate 0 rejects a rule, §4 is amended before E3 lands |
 | SCALE parity requires traps where DESIGN prefers `Err` | consensus parity wins over style | explicit, commented traps at the cited entry points (§12.3) |
 | quantus speed gate may not be reachable while ML-DSA stays in Bend | ML-DSA dominates block time | report the transfer path alone too; porting ML-DSA (a `mlkem`-style stream) is the follow-up |
-| Exact F32 on Metal is slow | the device flushes subnormals, so every F32 operation is tested and may run in software; no `F64` on the GPU | measured (§5.11); the hardware path is kept whenever the test proves it exact; `@fast` with tolerance tests |
+| Exact F32 on Metal is slow | the device flushes subnormals, so every F32 operation is tested and may run in software; no `F64` on the GPU | measured (§5.11); the hardware path is kept whenever the test proves it exact; `FastF32` with tolerance tests |
 | Translation validation of LLVM output may be infeasible | clang stays in the consensus TCB | feasibility gate with a recorded outcome (§6.8); the decision of §0.4 does not depend on it |
 | Template specialisation can blow up code size | one copy per call site | code-size budget (§6.7); Mono instance limit |
 | Mono `.mono` theorems may be slow for large programs, and the recursive ones need equation-lemma proofs | build time; a generator bug would fail builds | they are checked with the Lean model, per instance, cached by hash (§6.5); the recursive forms are tested in `poly_*` first |

@@ -429,6 +429,58 @@ def register(m):
           [L(acc0), "f32:0x00800000", L(ax)]]),
     ]
 
+    # ---- flt_fast (SPEC-v3 §5.7): FastF32, IEEE on the CPU targets; the expectations
+    # carry the type's tolerance (`~ulp N`, tools/difftest.py)
+    rng = random.Random(SEED + 79)
+    mods = [moderate(32, rng) for _ in range(24)]
+    fpairs = [(x, y) for x in g32[:12] for y in g32[:12] if (x + y) % 3 == 0] + list(zip(mods[::2], mods[1::2]))
+    fa = [[a(32, x), a(32, y)] for x, y in fpairs]
+    hx = lambda x: fm.add(32, fm.mul(32, fm.add(32, fm.mul(32, fm.bits(32, "0.25"), x), fm.bits(32, "-1.5")), x), fm.bits(32, "2.0"))  # noqa: E731
+
+    def fdot(xs, ys):
+        acc = 0
+        for x, y in zip(lst(xs), lst(ys)):
+            acc = fm.add(32, acc, fm.mul(32, x, y))
+        return F(32, acc)
+    CASE["flt_fast"] = [
+        ("arith", lambda x, y: Tup(F(32, op(32, fm.bits(32, x), fm.bits(32, y))) for op in (fm.add, fm.sub, fm.mul, fm.div)), fa),
+        ("unary", lambda x: Tup((F(32, fm.sqrt(32, fm.bits(32, x))), F(32, fm.neg(32, fm.bits(32, x))),
+                                 F(32, fm.bits(32, x) & 0x7FFFFFFF))), [[a(32, x)] for x in g32 + mods[:8]]),
+        ("fused", lambda x, y, z: F(32, fm.fma(32, *(fm.bits(32, v) for v in (x, y, z)))),
+         [[a(32, x), a(32, y), a(32, z)] for x, y, z in zip(mods[:8], mods[8:16], mods[16:24])]),
+        ("cmp", lambda x, y: cmpmask(fm.bits(32, x), fm.bits(32, y)), fa),
+        ("poly", lambda x: F(32, hx(fm.bits(32, x))), [[a(32, x)] for x in [0x40000000, 0x3F800000] + mods[:6]]),
+        ("dot", lambda xs, ys: fdot(xs, ys), [[L(mods[:12]), L(mods[12:])], [L([]), L([])]]),
+    ]
+    for fn, n in (("arith", 4), ("unary", 4), ("fused", 4), ("poly", 8), ("dot", 16)):
+        m.ULP[("flt_fast", fn)] = n
+
+    # ---- gpu_fast (SPEC-v3 §5.7): FastF32 kernels on moderate normal inputs
+    gx = [moderate(32, rng) for _ in range(200)]
+    gy = [moderate(32, rng) for _ in range(200)]
+    gx = [x if (x >> 23) & 0xFF > 3 else x | (120 << 23) for x in gx]
+    gy = [y if (y >> 23) & 0xFF > 3 else y | (120 << 23) for y in gy]
+    one = fm.bits(32, "1.0")
+
+    def arithk(o, x, y):
+        out = []
+        for p, q in zip(gx, gy):
+            out += [fm.add(32, p, q), fm.sub(32, p, q), fm.mul(32, p, q), fm.div(32, p, q)]
+        return m.Out(None, ("out", fl(out)))
+
+    def unaryk(o, x, y):
+        out = []
+        for p, q in zip(gx, gy):
+            out += [fm.sqrt(32, p & 0x7FFFFFFF), fm.fma(32, p, q, one),
+                    one if fm.cmp(32, "lt", p, q) else 0]
+        return m.Out(None, ("out", fl(out)))
+    CASE["gpu_fast"] = [
+        ("arithK", arithk, [[L([0] * 4 * len(gx)), L(gx), L(gy)]]),
+        ("unaryK", unaryk, [[L([0] * 3 * len(gx)), L(gx), L(gy)]]),
+    ]
+    for fn in ("arithK", "unaryK"):
+        m.ULP[("gpu_fast", fn)] = 3  # Metal documents fast::divide within 2.5 ulps
+
 
 if __name__ == "__main__":
     write_sources(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))

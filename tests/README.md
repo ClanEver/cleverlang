@@ -52,6 +52,12 @@ decimal/hex, `true`/`false`, `[..]` arrays, `R(..)` records; each argument one s
 Output lines follow `Interp.RunResult.render`: the return value, then `name = value` for every
 `&mut` parameter; or `trap: <reason>` (exit code 3).
 
+A block whose first line is `~ulp N` is compared within a tolerance (SPEC-v3 §5.7, for
+`FastF32`): every float in the output (`f32:0x..`, `f64:0x..`) may be up to N units in the
+last place from the expected one (two NaNs match), and everything else must be equal. Every
+runner applies it (`tools/difftest.py`, `Ulp`; `tools/metal_test.py`, also against the
+interpreter); `tools/gen_case_expects.py` writes it from its `ULP` table.
+
 ## Differential runner (`tests/run.sh`)
 
 For every `cases/NAME.clv`, `examples/NAME.clv` and `fuzz/regressions/NAME.clv` (except

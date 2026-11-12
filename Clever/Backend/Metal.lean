@@ -517,9 +517,10 @@ partial def inst (fc : FCtx) (frames : List Frame) (ind : String) : Inst → M U
     -- CPU targets; F64 is rejected (no `double` on Apple GPUs)
     let err (msg : String) : M Unit :=
       liftM (m := Except String) (profileErr fc.k s!"{msg} (in `{fc.fname}`)")
-    let w64 : Bool := match fp with
+    let w64 : Bool := match fp.exact with
       | .add w | .sub w | .mul w | .div w | .sqrt w | .fma w | .neg w | .abs w | .cmp _ w
-      | .toBits w | .fromBits w => w == .w64
+      | .toBits w | .fromBits w | .relabel w => w == .w64
+      | .fast _ => false
       | .cvt .. => true
       | .ofInt _ _ dw => dw == .w64
       | .toInt _ sw _ | .toIntOk _ sw _ => sw == .w64
@@ -535,7 +536,25 @@ partial def inst (fc : FCtx) (frames : List Frame) (ind : String) : Inst → M U
     -- exact integer routine), comparisons are integer comparisons of the bits, and sign
     -- operations, bits and conversions need no FPU (an integer never converts to a
     -- subnormal; a subnormal truncates to 0)
+    -- FastF32 (SPEC-v3 §5.7): the native operations, which flush subnormals; `/` and `sqrt`
+    -- from Metal's fast math; comparisons on the FPU
+    let native (op : String) : String := bitsOf s!"{f 0} {op} {f 1}"
     let rhs : String ← match fp with
+      | .fast (.add _) => pure (native "+")
+      | .fast (.sub _) => pure (native "-")
+      | .fast (.mul _) => pure (native "*")
+      | .fast (.div _) => pure (bitsOf s!"fast::divide({f 0}, {f 1})")
+      | .fast (.sqrt _) => pure (bitsOf s!"fast::sqrt({f 0})")
+      | .fast (.fma _) => pure (bitsOf s!"fma({f 0}, {f 1}, {f 2})")
+      | .fast (.cmp op _) => do
+        let t ← opTy fc (.local d)
+        pure s!"({t})({f 0} {FCmp.cOp op} {f 1})"
+      | .fast (.neg _) => pure s!"(uint){a[0]!} ^ 0x80000000u"
+      | .fast (.abs _) => pure s!"(uint){a[0]!} & 0x7fffffffu"
+      | .fast p => do
+        err s!"the FastF32 primitive `{p.name}` has no GPU form"
+        pure ""
+      | .relabel _ => pure s!"(uint){a[0]!}"
       | .add _ => pure s!"clv_f32_add((uint){a[0]!}, (uint){a[1]!})"
       | .sub _ => pure s!"clv_f32_add((uint){a[0]!}, (uint){a[1]!} ^ 0x80000000u)"
       | .mul _ => pure s!"clv_f32_mul((uint){a[0]!}, (uint){a[1]!})"

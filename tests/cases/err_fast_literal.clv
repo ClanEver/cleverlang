@@ -1,0 +1,2 @@
+// SPEC-v3 §5.7: a suffixed literal is an F32; a FastF32 takes an unsuffixed literal or `.fast()`.
+export fun f(a: F32): F32 = (a.fast() * 2.0f32).exact()

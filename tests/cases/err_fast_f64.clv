@@ -1,0 +1,2 @@
+// SPEC-v3 §5.7: there is no FastF64 (the GPU, the reason for FastF32, has no F64).
+export fun f(a: F64): F64 = a.fast().exact()

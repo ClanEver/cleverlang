@@ -1,0 +1,50 @@
+// FastF32 (SPEC-v3 §5.7): the approximate float. On the CPU targets it is IEEE binary32, so
+// these results are exact, but the expectations state a tolerance (`~ulp N`), the contract
+// of the type; conversions are explicit (`x.fast()`, `y.exact()`), unsuffixed literals take
+// the type from context. Expected values: tools/expects/floats.py.
+
+fun f(x: F32): FastF32 = x.fast()
+
+export fun arith(a: F32, b: F32): (F32, F32, F32, F32) {
+  val x = f(a)
+  val y = f(b)
+  ((x + y).exact(), (x - y).exact(), (x * y).exact(), (x / y).exact())
+}
+
+export fun unary(a: F32): (F32, F32, F32) {
+  val x = f(a)
+  (x.sqrt().exact(), (-x).exact(), x.abs().exact())
+}
+
+export fun fused(a: F32, b: F32, c: F32): F32 = f(a).fma(f(b), f(c)).exact()
+
+// bit k set when comparison k holds: < <= > >= == !=
+export fun cmp(a: F32, b: F32): U32 {
+  val x = f(a)
+  val y = f(b)
+  var m = 0u32
+  if (x < y) { m = m | 1u32 }
+  if (x <= y) { m = m | 2u32 }
+  if (x > y) { m = m | 4u32 }
+  if (x >= y) { m = m | 8u32 }
+  if (x == y) { m = m | 16u32 }
+  if (x != y) { m = m | 32u32 }
+  m
+}
+
+// Horner's rule with literals typed by context, compound assignment, a slice of FastF32
+fun horner(x: FastF32): FastF32 {
+  var acc: FastF32 = 0.25
+  acc = acc * x + -1.5
+  acc *= x
+  acc += 2.0
+  acc
+}
+
+export fun poly(a: F32): F32 = horner(a.fast()).exact()
+
+export fun dot(xs: &Slice<F32>, ys: &Slice<F32>): F32 {
+  var s: FastF32 = 0.0
+  for (i in 0u64 until xs.len) { s += xs[i].fast() * ys[i].fast() }
+  s.exact()
+}

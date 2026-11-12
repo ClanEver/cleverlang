@@ -96,7 +96,7 @@ def floatEdges (w : Width) : Array Nat :=
 type (SPEC-v3 §1: an enum, `Option`, `Result`) can when every variant's fields can; a
 recursive one (`seen`) is not generated. -/
 partial def GenEnv.canGenIn (g : GenEnv) (seen : List String) : Ty → Bool
-  | .bool | .uint _ | .sint _ | .float _ | .unit => true
+  | .bool | .uint _ | .sint _ | .float _ _ | .unit => true
   | .array e _ | .slice e => g.canGenIn seen e
   | .record r => match g.env.find? r with
     | some d => !seen.contains r && d.fields.all (g.canGenIn (r :: seen) ·.ty)
@@ -126,7 +126,7 @@ partial def GenEnv.random (g : GenEnv) : Ty → GenM Value
     match ← g.random (.uint w) with
     | .uint _ n => pure (.sint w n)
     | v => pure v
-  | .float w => do
+  | .float w _ => do
     -- the special values half of the time, else any bit pattern
     let es := floatEdges w
     if (← randBelow 2) == 0 then pure (.float w es[(← randBelow es.size)]!)
@@ -165,7 +165,7 @@ partial def GenEnv.edgeCands (g : GenEnv) : Ty → Array Value
   | .bool => #[.bool false, .bool true]
   | .uint w => (g.edges w).map (.uint w ·)
   | .sint w => (g.edges w).map (.sint w ·)
-  | .float w => (floatEdges w).map (.float w ·)
+  | .float w _ => (floatEdges w).map (.float w ·)
   | .unit => #[.unit]
   | .array e n => ((g.edgeCands e).extract 0 3).map fun v => .array e (List.replicate n v)
   | .slice e =>

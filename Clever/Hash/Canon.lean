@@ -126,7 +126,7 @@ partial def ty : Ty → W Unit
   | .bool => tag "T.bool"
   | .uint w => do tag "T.uint"; width w
   | .sint w => do tag "T.sint"; width w
-  | .float w => do tag "T.float"; width w
+  | .float w f => do tag (if f then "T.fastFloat" else "T.float"); width w
   | .unit => tag "T.unit"
   | .array e n => do tag "T.array"; ty e; nat n
   | .record n => do tag "T.record"; ref n

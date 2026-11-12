@@ -753,7 +753,7 @@ partial def treeToValue (env : RecordEnv) : Ty → ArgTree → Except String Val
       if w.sfits i then pure (.sint w (w.ofInt i))
       else .error s!"argument {s} does not fit in {w.sTypeName}"
     | none => .error s!"bad integer argument `{s}`"
-  | .float w, .atom s =>
+  | .float w _, .atom s =>
     match parseFloatArg? w s with
     | some n => pure (.float w n)
     | none => .error s!"bad F{w.bits} argument `{s}` (write `f{w.bits}:0x..` bits or a decimal)"
@@ -863,7 +863,7 @@ partial def zeroValue (env : RecordEnv) : Ty → Except String Value
   | .bool => pure (.bool false)
   | .uint w => pure (.uint w 0)
   | .sint w => pure (.sint w 0)
-  | .float w => pure (.float w 0)
+  | .float w _ => pure (.float w 0)
   | .unit => pure .unit
   | .array e n => do pure (.array e (← (List.range n).mapM fun _ => zeroValue env e))
   | .record r => do
