@@ -1,0 +1,8 @@
+// A Clever proof script uses the tactics of SPEC-v3 §9.3 only: `unfold` is a Lean tactic, and
+// an unknown tactic is refused at compile time (a Lean proof starts with `lean:`).
+fun f(x: U32): U32 = x ^ 1
+
+law l(x: U32): f(f(x)) == x
+  proof by
+    unfold f
+    bv

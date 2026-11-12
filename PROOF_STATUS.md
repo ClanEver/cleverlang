@@ -4,20 +4,24 @@ Every `law` in the repository and how it is discharged. Two checkers exist (SPEC
 
 * **proven**: `proof by lean: …`, Lean tactic text checked by Lean's kernel against the
   generated Lean model (`clever lean`, core Lean 4.34, no Mathlib);
-* **kernel**: `proof by bv`, checked by Clever's own kernel (`Clever/Kernel/`): the claim,
-  translated from the elaborated Core with every call unfolded, is bit-blasted; CaDiCaL
-  refutes its negation and the kernel checks the LRAT certificate with Lean's verified
-  checker. `clever prove` reports `proven (clever kernel)`. The Lean model states these laws
-  with `sorry` (they are not Lean proofs).
+* **kernel**: a Clever proof (`proof by bv`, or a script of the tactics of SPEC-v3 §9.3:
+  `rewrite`, `simp`, `use`, `cases`, `induction`, `decide`, ...), checked by Clever's own
+  kernel (`Clever/Kernel/`): the claim is translated from the elaborated Core with every call
+  unfolded; `bv` bit-blasts it, CaDiCaL refutes its negation and the kernel checks the LRAT
+  certificate with Lean's verified checker; the other rules (laws used as lemmas,
+  instantiation, rewriting, case splits, induction over a word, evaluation) are proved sound
+  in Lean. `clever prove` reports `proven (clever kernel)`. The Lean model states these laws
+  as the axioms `kernel.L` (they are not Lean proofs); a Lean proof may use them, and
+  `clever prove` then requires the kernel to have proved each one it uses.
 
 A law with no `proof by` is emitted as `theorem … := by sorry`; BRIEF.md allows that only for
 laws listed here as **sorry**.
 
 `proofs/check.sh` keeps the first table honest: it fails if the model's set of `sorry` laws
-differs from the rows marked **sorry** or **kernel** below, if `clever prove` does not report
-every **kernel** row `proven (clever kernel)`, if a law has no row, or if a proved law depends
-on any axiom other than `propext`, `Classical.choice`, `Quot.sound` (so: no `sorryAx`, and no
-`bv_decide`/native-code axioms). The workflow is in `proofs/README.md`.
+differs from the rows marked **sorry** below, if `clever prove` does not report every
+**kernel** row `proven (clever kernel)`, if a law has no row, or if a proved law depends on any
+axiom other than `propext`, `Classical.choice`, `Quot.sound` and the `kernel.L` of **kernel**
+rows (so: no `sorryAx`, and no `bv_decide`/native-code axioms). The workflow is in `proofs/README.md`.
 
 Notation: p = 2^64 - 2^32 + 1 (`P`). "canonical" means `< p`. Laws whose claim is
 `a >= P || b >= P || …` require the claim (including "does not trap") only for canonical

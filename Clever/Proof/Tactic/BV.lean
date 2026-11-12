@@ -73,7 +73,7 @@ def solve (claim : Tm .bool) (timeout : Nat) : IO SolverResult := do
 /-- Have the kernel check a certificate; returns the verdict and the kernel time (ms). -/
 def recheck (claim : Tm .bool) (cert : String) : IO (Except String Unit × Nat) := do
   let t0 ← IO.monoMsNow
-  let res := checkLaw claim (.bv cert)
+  let res := checkLaw [] claim (.bv claim cert)
   -- force the check before reading the clock
   let ok := match res with | .ok () => true | .error _ => false
   let t1 ← IO.monoMsNow

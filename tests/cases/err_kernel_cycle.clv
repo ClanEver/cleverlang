@@ -1,0 +1,14 @@
+// A law cannot be used in its own proof, directly or through other laws (SPEC-v3 §9.3):
+// `a` uses `b` and `b` uses `a`.
+fun f(x: U32): U32 = x ^ 1
+fun g(x: U32): U32 = x ^ 1
+
+law a(x: U32): f(x) == g(x)
+  proof by
+    rewrite b
+    rfl
+
+law b(x: U32): g(x) == f(x)
+  proof by
+    rewrite a
+    rfl

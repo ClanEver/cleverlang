@@ -76,8 +76,8 @@ check_model() {
   # rows of the table in the "## `<SRC>` ..." section only
   rows=$(awk -v h="## \`$SRC\`" '/^## /{on = (index($0, h) == 1)} on' PROOF_STATUS.md \
     | grep -E '^\| `[A-Za-z0-9_]+` \|' || true)
-  # **kernel** laws (`proof by bv`, SPEC-v3 §9) are stated with `sorry` in the Lean model too
-  status_sorry=$(awk -F'|' '$3 ~ /\*\*(sorry|kernel)\*\*/ {print $2}' <<<"$rows" | tr -d ' `' | sort || true)
+  # **kernel** laws (Clever proofs, SPEC-v3 §9) are the axioms `kernel.L` of the Lean model, not `sorry`
+  status_sorry=$(awk -F'|' '$3 ~ /\*\*sorry\*\*/ {print $2}' <<<"$rows" | tr -d ' `' | sort || true)
   status_kernel=$(awk -F'|' '$3 ~ /\*\*kernel\*\*/ {print $2}' <<<"$rows" | tr -d ' `' | sort || true)
   status_all=$(awk -F'|' '{print $2}' <<<"$rows" | tr -d ' `')
   missing=0
@@ -113,7 +113,13 @@ check_model() {
     name=${line%%\'*}
     axs=$(sed -n 's/.*depends on axioms: \[\(.*\)\].*/\1/p' <<<"$line" | tr -d ' ')
     [[ -z "$axs" ]] && axs="(none)"
-    extra=$(tr ',' '\n' <<<"$axs" | grep -vxE 'propext|Classical\.choice|Quot\.sound|\(none\)' || true)
+    # a law may use a **kernel** law (SPEC-v3 §9.3): its axiom `kernel.L`, L a **kernel** row
+    kax=$(tr ',' '\n' <<<"$axs" | sed -n "s/^$ns\.kernel\.//p" || true)
+    for k in $kax; do grep -qx "$k" <<<"$status_kernel" || kax_bad=1; done
+    extra=$(tr ',' '\n' <<<"$axs" | grep -vxE 'propext|Classical\.choice|Quot\.sound|\(none\)' \
+      | grep -v "^$ns\.kernel\." || true)
+    [[ "${kax_bad:-0}" -eq 1 ]] && extra="$extra kernel axiom of a law not marked **kernel**"
+    kax_bad=0
     if grep -qx "$name" <<<"$unproved"; then
       printf '  %-16s sorry (listed in PROOF_STATUS.md)\n' "$name"
     elif [[ -n "$extra" ]]; then

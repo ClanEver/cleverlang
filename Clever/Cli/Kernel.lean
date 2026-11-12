@@ -189,7 +189,7 @@ def cmdCheck (file law cert : String) : IO UInt32 := do
     match lawOf core law with
     | .error e => IO.eprintln e; return 1
     | .ok kl =>
-      match checkLaw kl.claim (.bv (← IO.FS.readFile cert)) with
+      match checkLaw [] kl.claim (.bv kl.claim (← IO.FS.readFile cert)) with
       | .ok () => IO.println s!"accepted: {law}"; return 0
       | .error e => IO.println s!"rejected: {law}: {e}"; return 4
 
@@ -227,7 +227,7 @@ def cmdBench (files : List String) : IO UInt32 := do
       let tt ← usSince t0
       IO.println s!"translate {file} defs {defs} of {fs.length + core.laws.length} nodes {nodes} us {tt}"
       for l in core.laws do
-        let .ok (.clever (.bv timeout)) := Kernel.route l.proof | continue
+        let .ok (.clever [.bv timeout]) := Kernel.route l.proof | continue
         let t1 ← IO.monoNanosNow
         let .ok kl := FromCore.law core l
           | IO.println s!"law {file} {l.name} FAILED not in the kernel fragment"; bad := true
@@ -242,7 +242,7 @@ def cmdBench (files : List String) : IO UInt32 := do
         match r with
         | .cert cert =>
           let t4 ← IO.monoNanosNow
-          let ok := (checkLaw kl.claim (.bv cert)).isOk
+          let ok := (checkLaw [] kl.claim (.bv kl.claim cert)).isOk
           let tk ← usSince t4
           let verdict := if ok then "proven" else "REJECTED"
           if !ok then bad := true

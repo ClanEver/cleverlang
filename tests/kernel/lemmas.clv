@@ -1,0 +1,101 @@
+// Clever proof scripts (SPEC-v3 §9.3 K2): laws used as lemmas, rewriting, case splits,
+// induction, evaluation and `ensures` clauses proven by Clever's kernel. tests/kernel/run.sh
+// compares `clever prove` with lemmas.expect: every law is `proven (clever kernel)` except
+// the planted wrong proofs at the end, which must fail.
+
+const P: U64 = 0xFFFF_FFFF_0000_0001
+
+fun ch(x: U32, y: U32, z: U32): U32 = z ^ (x & (y ^ z))
+fun specCh(x: U32, y: U32, z: U32): U32 = (x & y) ^ (~x & z)
+fun maj(x: U32, y: U32, z: U32): U32 = (x & y) | (z & (x | y))
+fun specMaj(x: U32, y: U32, z: U32): U32 = (x & y) ^ (x & z) ^ (y & z)
+
+// a round's T1 + T2 written with the cheap forms and with the standard's
+fun t12(a: U32, b: U32, c: U32, e: U32, f: U32, g: U32, h: U32): U32 =
+  h +% ch(e, f, g) +% maj(a, b, c)
+fun specT12(a: U32, b: U32, c: U32, e: U32, f: U32, g: U32, h: U32): U32 =
+  h +% specCh(e, f, g) +% specMaj(a, b, c)
+
+law ch_spec(x: U32, y: U32, z: U32): ch(x, y, z) == specCh(x, y, z)
+  proof by bv
+
+law maj_spec(x: U32, y: U32, z: U32): maj(x, y, z) == specMaj(x, y, z)
+  proof by bv
+
+// both sides become the same term: no solver at all
+law t12_spec(a: U32, b: U32, c: U32, e: U32, f: U32, g: U32, h: U32):
+  t12(a, b, c, e, f, g, h) == specT12(a, b, c, e, f, g, h)
+  proof by
+    rewrite ch_spec, maj_spec
+    rfl
+
+// `simp` rewrites until nothing changes and closes with `rfl`
+law t12_twice(a: U32, b: U32, c: U32, e: U32, f: U32, g: U32, h: U32):
+  t12(a, b, c, e, f, g, h) +% t12(e, f, g, a, b, c, h) ==
+  specT12(a, b, c, e, f, g, h) +% specT12(e, f, g, a, b, c, h)
+  proof by simp [ch_spec, maj_spec]
+
+fun canon(x: U64): U64 = if (x >= P) { x -% P } else { x }
+
+law canon_lt(x: U64): canon(x) < P
+  proof by bv
+
+// a lemma used at two arguments, one of them a call
+law canon_twice_lt(x: U64, y: U64): canon(canon(x)) < P && canon(y) < P
+  proof by
+    use canon_lt(canon(x))
+    use canon_lt(y)
+    bv
+
+// an ensures clause proven by the kernel
+fun half(x: U32): U32
+  requires x < 1000
+  ensures result <= x
+    proof by bv
+{
+  x / 2
+}
+
+fun max8(a: U8, b: U8): U8 = if (a < b) { b } else { a }
+
+// a case split, each case closed by evaluation over all 2^16 inputs
+law max8_ge(a: U8, b: U8): max8(a, b) >= a && max8(a, b) >= b
+  proof by
+    cases a < b
+    decide
+
+// induction over a word: x *% 2 == x +% x for every U16
+law double(x: U16): x *% 2 == x +% x
+  proof by
+    induction x
+    bv
+
+// a closed claim
+law small_fact(): 7u8 * 6 == 42
+  proof by decide
+
+// planted wrong proofs: each must fail
+law wrong_rewrite(x: U32, y: U32, z: U32): ch(x, y, z) == specMaj(x, y, z)
+  proof by
+    rewrite ch_spec
+    rfl
+
+law wrong_decide(a: U8): a +% 1 > a
+  proof by decide
+
+law wrong_lemma(x: U64): canon(x) < P - 1
+  proof by
+    use canon_lt(x)
+    bv
+
+// a Lean proof that uses laws the Clever kernel proved (their `kernel.L` axioms)
+law t12_lean(a: U32, b: U32, c: U32, e: U32, f: U32, g: U32, h: U32):
+  t12(a, b, c, e, f, g, h) == specT12(a, b, c, e, f, g, h)
+  proof by lean:
+    intro a b c e f g h
+    have hc := ch_spec e f g
+    have hm := maj_spec a b c
+    simp only [beq_iff_eq] at hc hm
+    delta t12 specT12
+    rw [hc, hm]
+    exact beq_self_eq_true _

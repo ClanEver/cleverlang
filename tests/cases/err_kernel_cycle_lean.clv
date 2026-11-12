@@ -1,0 +1,12 @@
+// The cycle check covers Lean proofs too: a Lean proof uses the laws it names (SPEC-v3 §9.3).
+fun f(x: U32): U32 = x ^ 1
+
+law one(x: U32): f(f(x)) == x
+  proof by lean:
+    intro x
+    exact two x
+
+law two(x: U32): f(f(x)) == x
+  proof by lean:
+    intro x
+    exact one x

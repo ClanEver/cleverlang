@@ -3536,6 +3536,41 @@ not compile code; every program still runs on all four, and wasm-direct as befor
   with their mutants by `proofs/check.sh` and `tests/crypto/sha2_proofs.py` (every mutant
   is still killed: 4 Goldilocks, 8 + 8 SHA-2, 7 ML-KEM); `tests/cases/err_kernel_tactic`.
 
+- **K2: proof scripts and laws as lemmas** (stream `lang-proofs`, 2026-11-12). A `proof by`
+  text that does not start with `lean:` is a script of tactics separated by new lines or `;`
+  (`Clever/Kernel/Script.lean`): `bv`, `decide`, `rfl`, `exact L`, `use L(e, ..)`,
+  `rewrite L, ..`, `simp [L, ..]`, `intro`, `cases e`, `induction x`; `e` is a Clever expression
+  over the law's parameters (elaborated by the front end, must not trap) and `L` a law of the
+  program. The kernel (`Clever/Kernel/Kernel.lean`) has one rule per step, each proved valid in
+  the set model (`derives_valid`): `bv`; `hyp` (a law of the **context**: the laws proven
+  before, `checkLaws` builds it in dependency order and `checkLaws_sound` proves every law it
+  accepts valid); `mp` (a hypothesis); `inst` (a lemma at an argument that cannot trap,
+  `den_replace`: substitution is evaluation under the updated assignment); `rw` (rewriting
+  with an equation, `den_replace_congr`); `cases` on a condition that cannot trap; `enum`
+  (every value of a `w`-bit input); `induct` (base and `!P || P[x := x +% 1]` over a `w`-bit
+  word); `eval` (a closed claim); `refl`. The proof terms are trees of these rules over
+  kernel terms; equality of terms is decided structurally (`DecidableEq Tm`). The tactics
+  (`Clever/Proof/Tactic/Script.lean`, untrusted) match a law's left side in the goal
+  (first-order matching on an erased copy of the terms), instantiate the lemma, abstract the
+  instance to a fresh variable and emit `rw`; `decide` splits up to 16 input bits. `ensures`
+  clauses are proven the same way: `fromCore` states clause k of `f` as
+  `!ok(f(x̄)) || claim[result := f(x̄)]` (`FromCore.ensuresLaw`, scalar results and by-value
+  parameters; `ok` and the trap-free value are terms, `okTm`/`strip`), as the Lean model
+  states it. **Laws as lemmas across the two routes**: the Lean model states a law proven by a
+  script as the axiom `kernel.L` (and `theorem L := kernel.L`), so a Lean proof can use it;
+  `clever prove` accepts such a Lean proof only if the kernel proved every `kernel.L` its
+  audit lists in the same run, and reports the lemmas it used (`proven … uses ch_spec,
+  maj_spec (clever kernel)`); a script can name a law Lean proved (its `fromCore` translation
+  joins the kernel's context). Dependencies are the laws a script names and the law names a
+  Lean text contains; the front end rejects a cycle (`law cycle: a -> b -> a`, also through
+  Lean proofs) and a script naming something that is not a law, and the Lean model emits
+  every law after the laws its proof names (otherwise in source order). The proof manifest
+  records each kernel law's lemmas (`script; uses ...`). Tests: `tests/kernel/lemmas.clv`
+  (14 laws: rewrite, simp, use with a call as argument, cases + decide over 2^16 inputs,
+  induction over U16, a closed `decide`, a kernel `ensures`, a Lean proof using two kernel
+  laws, and three planted wrong proofs refused), `tests/kernel/rules.lean` (hand-built wrong
+  proof objects refused by the kernel), `tests/cases/kernel_scripts` (all targets),
+  `err_kernel_cycle`, `err_kernel_cycle_lean`, `err_kernel_tactic`, `err_kernel_tactic_unknown`.
 - **The kernel recheck of cached certificates** (K3's "fast checker whose results the small
   kernel rechecks"; the fast checker is CaDiCaL, unproven, outside Lean): `clever prove`
   keeps the certificate the kernel accepted in the proof cache (`<key>.lrat`) and on a later
@@ -3569,9 +3604,9 @@ checks that each `proof by` text is `lean:` or a known Clever tactic.
 - **K1 in full.** Only the scalar fragment translates (above); the kernel does not
   type-check every definition of `lib/` and `examples/`. `clever kernel fragment F` lists
   what it covers.
-- **K2's other tactics** (`intro`, `exact`, `cases`, `induction`, `rewrite`, `simp`,
-  `decide`), proof terms that combine laws (a law cannot use another law as a lemma), and
-  Clever proofs of `ensures` clauses (refused with `not implemented yet`).
+- **`induction` over recursive enums and with measures.** `induction x` is over a word
+  parameter (its 2^w values); the kernel fragment has no recursive functions and no enums,
+  so structural induction and `decreases` measures (§3.7) wait for K1 in full.
 - **Gate 1's ratio against Bend.** Both checkers are measured in one session (above), but
   on inputs that are not comparable: this kernel rechecks LRAT certificates of bit-vector
   laws; Bend's checker type-checks dependent definitions (and cannot evaluate `2^16`,

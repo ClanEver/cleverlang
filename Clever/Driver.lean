@@ -310,6 +310,50 @@ def buildMetal (core : Core.Program) (optimize : Bool := true)
     pure (k, ← Backend.Metal.emitMSL k km)
   pure (host, ks)
 
+/-- The laws (and `ensures` clauses) a proof uses as lemmas (SPEC-v3 §9.3): the laws a Clever
+script names, and the laws whose names occur as words in a Lean proof text. -/
+def lemmaDeps (lawNames : List String) (proof : Option String) : List String :=
+  match Kernel.route proof with
+  | .ok (.clever ts) => Kernel.scriptLaws ts
+  | .ok (.lean txt) =>
+    let words := (txt.split (fun c => !(c.isAlphanum || c == '_' || c == '.'))).toList.map (·.toString)
+    lawNames.filter fun n => words.contains n || words.contains (n.replace ".ensures." ".ensures_")
+  | _ => []
+
+/-- Every law a Clever script names exists, and no law depends on itself through the laws
+its proof uses (Clever scripts and Lean proofs alike). -/
+def checkLemmaGraph (core : Core.Program) : Except String Unit := do
+  let ensures := core.funcs.flatMap fun f =>
+    (List.range f.ensures.length).map fun k => (Core.ensuresName f.name k, f.ensures[k]!)
+  let names := core.laws.map (·.name) ++ ensures.map (·.1)
+  let nodes : List (String × Pos × Option String) :=
+    core.laws.map (fun l => (l.name, l.proofPos, l.proof)) ++
+    ensures.map fun (n, e) => (n, e.proofPos, e.proof)
+  for (n, pos, pr) in nodes do
+    if let .ok (.clever ts) := Kernel.route pr then
+      for d in Kernel.scriptLaws ts do
+        unless names.contains d do
+          throw (pos.errorAt s!"the proof of `{n}` uses `{d}`, which is not a law of this program (a Lean proof starts with `lean:`)")
+  let deps (n : String) : List String :=
+    ((nodes.find? (·.1 == n)).map fun (_, _, pr) => lemmaDeps names pr).getD [] |>.filter (· != n)
+  -- depth-first search for a cycle
+  let mut done : List String := []
+  for (start, pos, _) in nodes do
+    if done.contains start then continue
+    let mut stack : List (String × List String) := [(start, [start])]
+    let mut seen : List String := []
+    while !stack.isEmpty do
+      let (cur, path) := stack.head!
+      stack := stack.tail
+      for d in deps cur do
+        if d == start then
+          throw (pos.errorAt s!"law cycle: {" -> ".intercalate (path ++ [d])} (a law cannot be used in its own proof)")
+        unless seen.contains d do
+          seen := d :: seen
+          stack := (d, path ++ [d]) :: stack
+    done := start :: done
+  pure ()
+
 /-- The checks of `frontend` after parsing: surface AST → checked Core. `index` turns on the
 position index (SPEC-v3 §7.6) and `script` script mode (§7.1). Comptime functions (§7.3)
 are removed at the end. -/
@@ -343,6 +387,8 @@ def checkAstWith (ast : Syntax.Program) (index : Bool) (script : Option Script.I
   for f in core.funcs do
     for e in f.ensures do
       if let .error m := Kernel.route e.proof then throw (e.proofPos.errorAt m)
+  -- SPEC-v3 §9.3: laws used as lemmas name laws of the program, with no cycle
+  checkLemmaGraph core
   -- comptime functions (SPEC-v3 §7.3) have been checked and run; nothing after this sees them
   pure ({ core with funcs := core.funcs.filter (!·.comptime) }, ix)
 

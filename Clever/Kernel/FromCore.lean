@@ -423,4 +423,59 @@ def func (p : Program) (name : String) : Except String (List (String × Kernel.T
     pure (ps, r)
   (·.1) <$> act.run {}
 
+/-- The value of a term with its traps removed (a term that never traps). -/
+def strip : Tm t → Tm t
+  | .var i w => .var i w
+  | .lit w n => .lit w n
+  | .blit b => .blit b
+  | .bin op a b => .bin op (strip a) (strip b)
+  | .not a => .not (strip a)
+  | .cast v a => .cast v (strip a)
+  | .extract lo len a => .extract lo len (strip a)
+  | .cmp op a b => .cmp op (strip a) (strip b)
+  | .bnot a => .bnot (strip a)
+  | .band a b => .band (strip a) (strip b)
+  | .bor a b => .bor (strip a) (strip b)
+  | .beq a b => .beq (strip a) (strip b)
+  | .ite c a b => .ite (strip c) (strip a) (strip b)
+  | .assert _ a => strip a
+  | .seq _ b => strip b
+
+/-- A term that never traps and is `true` exactly when `t` does not trap (`Term.ok`). -/
+def okTm : Tm t → Tm .bool
+  | .var .. | .lit .. | .blit _ => .blit true
+  | .bin _ a b | .cmp _ a b | .beq a b | .seq a b => .band (okTm a) (okTm b)
+  | .not a | .cast _ a | .extract _ _ a | .bnot a => okTm a
+  | .band a b => .band (okTm a) (.bor (.bnot (strip a)) (okTm b))
+  | .bor a b => .band (okTm a) (.bor (strip a) (okTm b))
+  | .ite c a b => .band (okTm c) (.ite (strip c) (okTm a) (okTm b))
+  | .assert c a => .band (.band (okTm c) (strip c)) (okTm a)
+
+/-- The `k`-th `ensures` clause of `f` as a law over `f`'s parameters (SPEC-v3 §9.3): for
+every argument, **if the call does not trap**, the clause holds of the arguments and the
+result, `!ok(f(x̄)) || claim[result := f(x̄)]`, as the Lean model states it
+(`f x̄ = .ok r → claim`). Only scalar results and by-value parameters translate. -/
+def ensuresLaw (p : Program) (fname : String) (k : Nat) : Except String KLaw := do
+  let some f := p.findFunc? fname | throw s!"unknown function {fname}"
+  let some e := f.ensures[k]? | throw s!"{fname} has no ensures clause {k}"
+  let act : M KLaw := do
+    let ps ← bindParams f.params
+    let args := f.params.map fun q => CallArg.val (.var q.ty q.name .own)
+    let some r ← call { prog := p } fname args | refuse "a function returning Unit"
+    let effs := (← get).eff.toList
+    let full : KT := ⟨r.1, seqs effs r.2⟩
+    let okc := okTm full.2
+    -- the clause, with `result` bound to the value the call returns
+    set ({} : St)
+    for (q, i) in f.params.zip (List.range f.params.length) do
+      let some t ← tyOf q.ty | refuse "Unit parameters"
+      bindVar q.name (paramTerm i t)
+    bindVar "result" ⟨full.1, strip full.2⟩
+    let some v ← expr { prog := p } e.claim | refuse "a Unit claim"
+    let c ← asBool v
+    let claim := Tm.bor (.bnot okc) (seqs (← get).eff.toList c)
+    checkSize ⟨.bool, claim⟩
+    pure { name := ensuresName fname k, params := ps, claim }
+  (·.1) <$> act.run {}
+
 end Clever.Kernel.FromCore

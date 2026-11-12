@@ -4,6 +4,7 @@ import Clever.Flow.NoAbort
 import Clever.Kernel.FromCore
 import Clever.Kernel.Script
 import Clever.Proof.Tactic.BV
+import Clever.Proof.Tactic.Script
 
 /-!
 # Clever.Proof.Prove — `clever prove` (SPEC-v1 §11.4, §11.5)
@@ -32,7 +33,7 @@ def isExternAxiom (a : String) : Bool :=
 
 /-- Status of a law from the audit's axiom list (§11.4). A law that rests on extern
 contracts is `proven (assuming extern.f.ensures_k, ...)`, never plain `proven`. -/
-def statusOf (axioms : List String) : String :=
+def statusOfCore (axioms : List String) : String :=
   let ext := axioms.filter isExternAxiom
   if !ext.isEmpty && !axioms.contains "sorryAx" &&
       (axioms.filter (!isExternAxiom ·)).all kernelAxioms.contains then
@@ -42,6 +43,30 @@ def statusOf (axioms : List String) : String :=
   else if axioms.all kernelAxioms.contains then "proven"
   else if axioms.all (fun a => kernelAxioms.contains a || nativeAxioms.contains a) then "proven-native"
   else "failed"
+
+def isKernelAxiom (a : String) : Bool := a.startsWith s!"{modelName}.kernel."
+
+/-- The law a kernel axiom stands for (`Model.kernel.round.ensures_0` ↦ `round.ensures_0`). -/
+def kernelAxiomLaw (a : String) : String := (a.drop (modelName.length + 8)).toString
+
+/-- Status of a law from the audit's axiom list (§11.4). The axioms `kernel.L` of laws proven
+by Clever's kernel (SPEC-v3 §9.3) are allowed here; `kernelDeps` then requires that the
+kernel proved each of them in this run. -/
+def statusOf (axioms : List String) : String :=
+  statusOfCore (axioms.filter (!isKernelAxiom ·))
+
+/-- Laws proven in Lean that use laws proven by Clever's kernel (their axioms `kernel.L`):
+proven only if the kernel proved every such `L` in this run; the entry's message names
+them. -/
+def kernelDeps (entries : List Entry) : List Entry :=
+  entries.map fun e =>
+    let ks := (e.axioms.filter isKernelAxiom).map kernelAxiomLaw
+    if ks.isEmpty || !e.status.startsWith "proven" || e.status == "proven (clever kernel)" then e
+    else
+      let leanName (n : String) := n.replace ".ensures." ".ensures_"
+      let bad := ks.filter fun k => !(entries.any fun d => leanName d.name == k && d.status == "proven (clever kernel)")
+      if bad.isEmpty then { e with message := s!"uses {", ".intercalate ks} (clever kernel)" }
+      else { e with status := "failed", message := s!"uses {", ".intercalate bad}, which the Clever kernel did not prove" }
 
 def leanCmd : IO String := do pure ((← IO.getEnv "CLEVER_LEAN").getD "lean")
 
@@ -229,57 +254,152 @@ def checkLaws (core : Core.Program) (cacheDir : System.FilePath) (verify : Bool)
 /-- The status word of a law checked by Clever's kernel (SPEC-v3 §9.6). -/
 def kernelStatus : String := "proven (clever kernel)"
 
-/-- Laws and `ensures` clauses whose `proof by` text is a Clever proof (SPEC-v3 §9.3): the
-Lean model states them unproved, so `checkLaws` reported them `unproven`; here Clever's kernel
-checks them. `CLEVER_KERNEL_TIMES` prints the solver and kernel times.
+/-- The proof text of an entry (a law or an `ensures` clause). -/
+def proofTextOf (core : Core.Program) (e : Entry) : Option String :=
+  if e.kind == "law" then (core.findLaw? e.name).bind (·.proof)
+  else match e.function with
+    | some f => (core.findFunc? f).bind fun fn =>
+        ((e.name.splitOn ".ensures.").getLast?.bind (·.toNat?)).bind fun k =>
+          (fn.ensures[k]?).bind (·.proof)
+    | none => none
 
-The certificate the kernel accepted is kept in `cacheDir` under the law's key
-(`<key>.lrat`, with `useCache`); a later run hands it to the kernel, which rechecks it, and
-starts the solver only if the kernel rejects it (SPEC-v3 §9.3 K3: the fast, untrusted side
-is skipped, the kernel's check never is). -/
-def kernelEntries (core : Core.Program) (entries : List Entry) (cacheDir : System.FilePath)
-    (useCache : Bool) : IO (List Entry) := do
-  let mut out := []
+/-- The kernel translation of an entry's statement. -/
+def kernelLaw (core : Core.Program) (e : Entry) : Except String Kernel.FromCore.KLaw :=
+  if e.kind == "law" then
+    match core.findLaw? e.name with
+    | some l => Kernel.FromCore.law core l
+    | none => .error s!"unknown law {e.name}"
+  else match e.function with
+    | some f => match (e.name.splitOn ".ensures.").getLast?.bind (·.toNat?) with
+      | some k => Kernel.FromCore.ensuresLaw core f k
+      | none => .error s!"bad ensures name {e.name}"
+    | none => .error s!"bad ensures name {e.name}"
+
+/-- The type of a kernel parameter as Clever source. -/
+def kernelTySrc : Kernel.Ty → String
+  | .bool => "Bool"
+  | .bv w => s!"U{w}"
+
+/-- Translate a Clever expression over the parameters `ps` of a law of `src` (the tactics'
+arguments, SPEC-v3 §9.3): the program is elaborated again with the law
+`law clever_kernel_expr(ps): (e) == (e)` appended, and the left operand of its claim is the
+term. An expression that may trap is refused. -/
+def elabKernelExpr (src : String) (ps : List (String × Kernel.Ty)) (e : String) :
+    IO (Except String Kernel.FromCore.KT) := do
+  let name := "clever_kernel_expr"
+  let bs := ", ".intercalate (ps.map fun (n, t) => s!"{n}: {kernelTySrc t}")
+  let text := src ++ s!"\nlaw {name}({bs}): ({e}) == ({e})\n"
+  match Driver.frontend text with
+  | .error err => return .error ((err.splitOn "\n").headD err)
+  | .ok core =>
+    let some l := core.findLaw? name | return .error "the expression did not elaborate"
+    match Kernel.FromCore.law core l with
+    | .error m => return .error m
+    | .ok kl =>
+      match kl.claim with
+      | .cmp (w := w) .eq a _ => return .ok ⟨.bv w, a⟩
+      | .beq a _ => return .ok ⟨.bool, a⟩
+      | _ => return .error "the expression may trap (a lemma argument or a case must not)"
+
+/-- Laws and `ensures` clauses whose `proof by` text is a Clever proof (SPEC-v3 §9.3): the
+Lean model states them as kernel axioms, and here Clever's kernel checks them, in an order
+where every law a script names (a lemma) comes first. A law named as a lemma that Lean
+proved is added to the kernel's context too (its translation by `fromCore`); the entry
+records the lemmas used. `CLEVER_KERNEL_TIMES` prints the solver and kernel times.
+
+Every certificate the kernel accepted is kept in `cacheDir` under the law's key
+(`<key>.lrat`, `<key>.<i>.lrat` for the `i`-th `bv` of a script, with `useCache`); a later
+run hands it to the kernel, which rechecks it, and starts the solver only if the kernel
+rejects it (SPEC-v3 §9.3 K3: the fast, untrusted side is skipped, the kernel's check never
+is). -/
+def kernelEntries (src : String) (core : Core.Program) (entries : List Entry)
+    (cacheDir : System.FilePath) (useCache : Bool) : IO (List Entry) := do
+  -- the scripts
+  let mut scripts : List (String × List Kernel.Tactic) := []
+  let mut out : Std.HashMap String Entry := {}
   for e in entries do
-    let proofText := if e.kind == "law" then (core.findLaw? e.name).bind (·.proof)
-      else match e.function with
-        | some f => (core.findFunc? f).bind fun fn =>
-            ((e.name.splitOn ".ensures.").getLast?.bind (·.toNat?)).bind fun k =>
-              (fn.ensures[k]?).bind (·.proof)
-        | none => none
-    match Kernel.route proofText with
-    | .error m => out := out ++ [{ e with status := "failed", axioms := [], message := m }]
-    | .ok (.clever (.bv timeout)) =>
-      if e.kind != "law" then
-        let m := "not implemented yet: Clever proofs of `ensures` clauses (write `proof by lean: …`)"
-        out := out ++ [{ e with status := "failed", axioms := [], message := m }]
-      else
-        let some l := core.findLaw? e.name | out := out ++ [e]
-        match Kernel.FromCore.law core l with
-        | .error m => out := out ++ [{ e with status := "failed", axioms := [], message := m }]
-        | .ok kl =>
-          let certFile := cacheDir / ((e.key.drop 7).toString ++ ".lrat")
-          let cached ← if useCache && (← certFile.pathExists) then
-              (some <$> IO.FS.readFile certFile) else pure none
-          let (r, ts, tk, cert) ← Tactic.proveBV kl.claim timeout cached
-          match r with
-          | .ok () =>
-            if useCache && cert != cached then
-              if let some c := cert then
-                IO.FS.createDirAll cacheDir
-                IO.FS.writeFile certFile c
-            if (← IO.getEnv "CLEVER_KERNEL_TIMES").isSome then
-              let how := if cert.isSome && cert == cached then "certificate from the cache" else s!"solver {ts} ms"
-              IO.eprintln s!"kernel: {e.name}: {kl.claim.sizeUpTo Kernel.FromCore.maxSize} nodes, {how}, kernel {tk} ms"
-            out := out ++ [{ e with status := kernelStatus, axioms := [], message := "bv" }]
-          | .error m => out := out ++ [{ e with status := "failed", axioms := [], message := m }]
-    | .ok _ => out := out ++ [e]
-  pure out
+    match Kernel.route (proofTextOf core e) with
+    | .error m => out := out.insert e.name { e with status := "failed", axioms := [], message := m }
+    | .ok (.clever ts) => scripts := scripts ++ [(e.name, ts)]
+    | .ok _ => pure ()
+  -- order: lemmas first (cycles were rejected by the front end; a leftover one fails here)
+  let names := scripts.map (·.1)
+  let deps (n : String) : List String :=
+    ((scripts.lookup n).map Kernel.scriptLaws).getD [] |>.filter names.contains
+  let mut order : List String := []
+  let mut pending := names
+  let mut guard := names.length + 1
+  while !pending.isEmpty && guard > 0 do
+    guard := guard - 1
+    let ready := pending.filter fun n => (deps n).all order.contains
+    if ready.isEmpty then break
+    order := order ++ ready
+    pending := pending.filter (!ready.contains ·)
+  for n in pending do
+    if let some e := entries.find? (·.name == n) then
+      out := out.insert n { e with status := "failed", axioms := [], message := "law cycle through its lemmas" }
+  -- the kernel's context: proven laws, by name
+  let mut ctx : Array (String × Kernel.FromCore.KLaw) := #[]
+  -- Lean-proven laws a script names
+  let used := (scripts.flatMap fun (_, ts) => Kernel.scriptLaws ts).eraseDups
+  for e in entries do
+    if used.contains e.name && !names.contains e.name && e.status == "proven" then
+      if let .ok kl := kernelLaw core e then ctx := ctx.push (e.name, kl)
+  for n in order do
+    let some e := entries.find? (·.name == n) | continue
+    let some ts := scripts.lookup n | continue
+    match kernelLaw core e with
+    | .error m => out := out.insert n { e with status := "failed", axioms := [], message := m }
+    | .ok kl =>
+      let lemmas := (ctx.toList.zip (List.range ctx.size)).map fun ((ln, l), i) =>
+        ({ name := ln, idx := i, claim := l.claim, params := l.params } : Tactic.Lemma)
+      let bvCount ← IO.mkRef 0
+      let times ← IO.mkRef ""
+      let runBV (claim : Kernel.Tm .bool) (timeout : Nat) : IO (Except String String) := do
+        let i ← bvCount.modifyGet fun i => (i, i + 1)
+        let suffix := if i == 0 then "" else s!".{i}"
+        let certFile := cacheDir / ((e.key.drop 7).toString ++ suffix ++ ".lrat")
+        let cached ← if useCache && (← certFile.pathExists) then
+            (some <$> IO.FS.readFile certFile) else pure none
+        let (r, ts, tk, cert) ← Tactic.proveBV claim timeout cached
+        match r, cert with
+        | .ok (), some c =>
+          if useCache && cert != cached then
+            IO.FS.createDirAll cacheDir
+            IO.FS.writeFile certFile c
+          let how := if cert == cached then "certificate from the cache" else s!"solver {ts} ms"
+          times.modify (· ++ s!" bv#{i}: {claim.sizeUpTo Kernel.FromCore.maxSize} nodes, {how}, kernel {tk} ms;")
+          return .ok c
+        | .ok (), none => return .error "no certificate"
+        | .error m, _ => return .error m
+      let cx : Tactic.Cx := {
+        params := kl.params, lemmas
+        elabExpr := elabKernelExpr src kl.params
+        bv := runBV }
+      match ← (Tactic.run cx ts kl.claim).run with
+      | .error m => out := out.insert n { e with status := "failed", axioms := [], message := m }
+      | .ok proof =>
+        let t0 ← IO.monoMsNow
+        let verdict := Kernel.checkLaw (ctx.toList.map (·.2.claim)) kl.claim proof
+        let ok := verdict.isOk
+        let t1 ← IO.monoMsNow
+        match verdict with
+        | .error m => out := out.insert n { e with status := "failed", axioms := [], message := s!"the kernel rejected the proof: {m}" }
+        | .ok () =>
+          let _ := ok
+          ctx := ctx.push (n, kl)
+          if (← IO.getEnv "CLEVER_KERNEL_TIMES").isSome then
+            IO.eprintln s!"kernel: {n}:{← times.get} proof checked in {t1 - t0} ms"
+          let lem := (Kernel.scriptLaws ts)
+          let msg := (if ts == [.bv 60] || (ts.length == 1 && match ts with | [.bv _] => true | _ => false)
+            then "bv" else "script") ++ (if lem.isEmpty then "" else s!"; uses {", ".intercalate lem}")
+          out := out.insert n { e with status := kernelStatus, axioms := [], message := msg }
+  pure (entries.map fun e => (out.get? e.name).getD e)
 
 def describe (e : Entry) : String :=
   let key := s!"[{e.key.take 19}…"
   match e.status with
-  | "proven" => s!"proven         {e.name}  {key}; axioms: {", ".intercalate e.axioms}]"
+  | "proven" => s!"proven         {e.name}  {key}; axioms: {", ".intercalate e.axioms}]{if e.message.isEmpty then "" else "; " ++ e.message}"
   | "proven-native" =>
     s!"proven-native  {e.name}  {key}; axioms: {", ".intercalate e.axioms}] (Lean compiler trusted; licenses no assumption)"
   | "unproven" => s!"unproven       {e.name}"
@@ -300,7 +420,8 @@ def cmdProve (file : String) (out cache verifyAgainst : Option String) : IO UInt
   let (ver, entries, ranLean) ← try
       checkLaws core cacheDir verifyAgainst.isSome
     catch e => IO.eprintln s!"clever prove: {e}"; return 1
-  let entries ← kernelEntries core entries cacheDir verifyAgainst.isNone
+  let entries ← kernelEntries src core entries cacheDir verifyAgainst.isNone
+  let entries := kernelDeps entries
   for e in entries do IO.println (describe e)
   IO.println s!"{entries.length} laws; Lean {ver} {if ranLean then "ran" else "was not started (all keys cached)"}"
   -- `@noabort` obligations (SPEC-v3 §4.3), on the C pipeline with the laws just proven

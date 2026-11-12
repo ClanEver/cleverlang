@@ -7,6 +7,9 @@
 #     examples/u128.clv here (goldilocks_laws.clv, sha256, sha512 and mlkem768 are checked by
 #     proofs/check.sh and tests/crypto/sha2_proofs.py with their mutants);
 #  3. planted false laws are refused (tests/kernel/false_laws.clv vs .expect);
+#  3b. Clever proof scripts (SPEC-v3 §9.3 K2): laws used as lemmas, rewrite, simp, use, cases,
+#     induction, decide, ensures clauses, a Lean proof using kernel laws, and planted wrong
+#     proofs refused (tests/kernel/lemmas.clv vs .expect);
 #  4. a certificate is checked, not trusted: the solver's own certificate is accepted by
 #     `clever kernel check`; the same certificate with a step removed, and the certificate of
 #     another law, are rejected;
@@ -27,8 +30,12 @@ aout=$(lake env lean tests/kernel/audit.lean 2>&1)
 n=$(grep -c "depends on axioms" <<<"$aout" || true)
 bad=$(grep "depends on axioms" <<<"$aout" | sed 's/.*\[\(.*\)\]/\1/' | tr ',' '\n' | tr -d ' ' \
   | grep -vxE 'propext|Classical\.choice|Quot\.sound' || true)
-if [[ "$n" -lt 10 || -n "$bad" ]]; then echo "$aout"; echo "FAIL: kernel axioms"; fail=1
+if [[ "$n" -lt 17 || -n "$bad" ]]; then echo "$aout"; echo "FAIL: kernel axioms"; fail=1
 else echo "ok ($n declarations)"; fi
+
+echo "== kernel rules refuse wrong proof objects (tests/kernel/rules.lean)"
+if rout=$(lake env lean tests/kernel/rules.lean 2>&1) && [[ -z "$rout" ]]; then echo "ok"
+else echo "$rout"; echo "FAIL: kernel rules"; fail=1; fi
 
 echo "== laws proven by the Clever kernel"
 for f in examples/goldilocks.clv examples/u128.clv; do
@@ -44,6 +51,12 @@ pout=$("$CLEVER" prove tests/kernel/false_laws.clv -o "$OUT/false.proofs.json" -
 got=$(grep -E '^(proven|FAILED)' <<<"$pout" | sed 's/  \[sha256:[0-9a-f]*…/ [hash/')
 if ! diff <(echo "$got") tests/kernel/false_laws.expect; then echo "FAIL: false laws"; fail=1
 else echo "ok ($(grep -c '^FAILED' <<<"$got") refused)"; fi
+
+echo "== proof scripts: lemmas, rewriting, cases, induction, evaluation"
+pout=$("$CLEVER" prove tests/kernel/lemmas.clv -o "$OUT/lemmas.proofs.json" --cache "$OUT/cache" || true)
+got=$(grep -E '^(proven|FAILED)' <<<"$pout" | sed 's/  \[sha256:[0-9a-f]*…/ [hash/')
+if ! diff <(echo "$got") tests/kernel/lemmas.expect; then echo "FAIL: proof scripts"; fail=1
+else echo "ok ($(grep -c '^proven' <<<"$got") proven, $(grep -c '^FAILED' <<<"$got") refused)"; fi
 
 echo "== certificates are checked"
 cadical=$(lean --print-prefix)/bin/cadical

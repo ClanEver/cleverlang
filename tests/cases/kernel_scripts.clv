@@ -1,0 +1,38 @@
+// Clever proof scripts next to code (SPEC-v3 §9.3): a law used as a lemma by `rewrite`, a
+// case split, an induction and a proven `ensures`. Proofs do not change what the functions
+// compute; every target runs the exports, and the Lean model states the scripted laws as the
+// axioms `kernel.L` (`clever prove` checks them with Clever's kernel).
+
+fun ch(x: U32, y: U32, z: U32): U32 = z ^ (x & (y ^ z))
+fun specCh(x: U32, y: U32, z: U32): U32 = (x & y) ^ (~x & z)
+
+law ch_spec(x: U32, y: U32, z: U32): ch(x, y, z) == specCh(x, y, z)
+  proof by bv
+
+law ch_twice(x: U32, y: U32, z: U32): ch(x, y, z) ^ ch(y, z, x) == specCh(x, y, z) ^ specCh(y, z, x)
+  proof by
+    rewrite ch_spec
+    rfl
+
+fun clampAdd(a: U8, b: U8): U8 = if (a > 255 - b) { 255 } else { a + b }
+
+law clamp_ge(a: U8, b: U8): clampAdd(a, b) >= a
+  proof by
+    cases a > 255 - b
+    decide
+
+law shl_add(x: U16): x << 1 == x +% x
+  proof by
+    induction x
+    bv
+
+fun quarter(x: U32): U32
+  ensures result <= x
+    proof by bv
+{
+  x >> 2
+}
+
+export fun chMix(x: U32, y: U32, z: U32): U32 = ch(x, y, z) ^ ch(y, z, x)
+export fun clamp(a: U8, b: U8): U8 = clampAdd(a, b)
+export fun quarterOf(x: U32): U32 = quarter(x)

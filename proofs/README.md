@@ -3,11 +3,14 @@
 Laws are claims written next to Clever code. A law has one of two kinds of proof
 (SPEC-v3 §9):
 
-* `proof by bv`: checked by **Clever's kernel** (`Clever/Kernel/`). The claim, with every
-  function it calls unfolded from the elaborated Core, is bit-blasted; CaDiCaL refutes its
-  negation and the kernel checks the LRAT certificate with Lean's verified checker. The
-  kernel's soundness and consistency are Lean theorems (`tests/kernel/audit.lean`).
-  `clever prove` reports `proven (clever kernel)`.
+* `proof by bv`, or a Clever proof script (SPEC-v3 §9.3): checked by **Clever's kernel**
+  (`Clever/Kernel/`). The claim, with every function it calls unfolded from the elaborated
+  Core, is bit-blasted; CaDiCaL refutes its negation and the kernel checks the LRAT
+  certificate with Lean's verified checker. A script combines `bv` with laws used as lemmas
+  (`use L(args)`, `rewrite L`, `simp [L, ..]`, `exact L`), `cases e`, `induction x` and
+  `decide`; every rule is proved sound in Lean. The kernel's soundness and consistency are
+  Lean theorems (`tests/kernel/audit.lean`). `clever prove` reports `proven (clever kernel)`.
+  The Lean model states such a law as the axiom `kernel.L`, so a Lean proof can use it too.
 * `proof by lean: …`: Lean tactic text. `clever lean` turns the law into a Lean `theorem`
   about the generated model of the program, with that text as its proof.
 
@@ -83,8 +86,11 @@ its reach and keep Lean proofs.
 * Nat statements are written in U128 when no operand can wrap there; the proof translates to
   `Nat` with `BitVec.toNat`.
 * A Lean proof text is the rest of the `proof by lean:` line plus the lines indented deeper
-  than `law`, verbatim Lean (`--` comments are fine). Laws are emitted in source order, so a
-  proof can use earlier laws as lemmas (`have h := reduce128_spec lo hi`).
+  than `law`, verbatim Lean (`--` comments are fine). A proof can use any other law of the
+  file as a lemma (`have h := reduce128_spec lo hi`): laws are emitted so that every law a
+  proof names comes first (otherwise in source order), and the front end rejects a cycle.
+  A law proven by Clever's kernel is the axiom `kernel.L` in the model; `clever prove`
+  accepts a Lean proof that uses it only if the kernel proved `L` in the same run.
 * To see the goal, generate the model and look at the `theorem`:
   `clever lean examples/goldilocks_laws.clv -o out/proofs/GoldilocksLaws.lean`. Iterate on
   the generated file (add `trace_state`), then copy the proof back into the `.clv`.

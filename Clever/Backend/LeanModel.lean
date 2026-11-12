@@ -1620,6 +1620,12 @@ def lawUnproved (l : Law) : Bool :=
   | none => true
   | some t => t.toList.all (·.isWhitespace) || (Kernel.leanProofText? t).isNone
 
+/-- A proof text that is a Clever script (checked by Clever's kernel, SPEC-v3 §9.3). -/
+def proofIsKernel (proof : Option String) : Bool :=
+  match Kernel.route proof with
+  | .ok (.clever _) => true
+  | _ => false
+
 /-- The Lean text of a `proof by lean: …` (SPEC-v3 §9.3): the prefix removed. A Clever proof
 (any other text) is checked by Clever's kernel, not by Lean; the model states it unproved. -/
 def leanText (t : String) : String := (Kernel.leanProofText? t).getD t
@@ -1656,10 +1662,18 @@ structure LawPart where
   the other laws: the existence proof of an extern contract, which the extern's model
   needs (SPEC-v3 §4.7). -/
   early    : Bool := false
+  /-- Proven by a Clever script (SPEC-v3 §9.3): stated as the axiom `kernel.L`, which
+  `clever prove` discharges with Clever's kernel; Lean proofs may use it as a lemma. -/
+  kernel   : Bool := false
   deriving Inhabited
 
 /-- The theorem of a law: after all statements. -/
 def LawPart.theorem (l : LawPart) : String :=
+  if l.kernel then
+    s!"/-- Proven by Clever's kernel (SPEC-v3 §9.3): `clever prove` checks it there; a Lean proof that uses it\n" ++
+    s!"depends on the axiom `kernel.{l.lean}`, which `clever prove` accepts only when the kernel proved the law. -/\n" ++
+    s!"axiom kernel.{l.lean} : {l.lean}.stmt\ntheorem {l.lean} : {l.lean}.stmt := kernel.{l.lean}\n"
+  else
   let body := if l.unproved then ["sorry"] else ("unfold " ++ l.lean ++ ".stmt") :: l.proof
   s!"theorem {l.lean} : {l.lean}.stmt := by\n{"\n".intercalate (body.map ("  " ++ ·))}\n"
 
@@ -1696,10 +1710,11 @@ def emitLaw (env : Env) (l : Law) : Except String LawPart := do
     else match toPureTerm "    " (ce.lines ++ [.line s!"pure {ce.term}"]) with
       | some t => "\n".intercalate t
       | none => s!"  Id.run do\n{body "    "}"
+  let kernel := proofIsKernel l.proof
   let check := s!"/-- Evaluate the claim of law `{l.name}` (`false` if it traps). -/\n" ++
     s!"def {lname}.check{bs} : Bool :=\n{checkBody}\n"
   return { name := l.name, lean := lname, kind := "law", stmt := stmtDef, proof, unproved,
-           extra := check }
+           extra := check, kernel }
 
 /-- Lean name of the theorem for the `k`-th `ensures` clause of `f` (the law
 `f.ensures.k`; a numeral is not a Lean name component). -/
@@ -1768,7 +1783,7 @@ def emitEnsures (env : Env) (f : Func) (k : Nat) (e : Ensures) : Except String L
     s!"{if unproved then " (unproved)" else ""}. -/\n" ++
     s!"def {lean}.stmt : Prop :={allBs}{claim}\n"
   return { name := ensuresName f.name k, lean, kind := "ensures", function := some f.name,
-           index := k, stmt := stmtDef, proof, unproved,
+           index := k, stmt := stmtDef, proof, unproved, kernel := proofIsKernel e.proof,
            binders := bs, resName := binder "_r", resTy, claim }
 
 /-- Lean names of the satisfiable contract of extern `f` (SPEC-v3 §4.7). -/
@@ -2426,9 +2441,9 @@ def buildEnv (p : Program) (moduleName : String) : Except String (Env × List Fu
 
 /-- Names of the laws emitted with `by sorry` (`f.ensures.k` for an `ensures` clause). -/
 def unprovedLaws (p : Program) : List String :=
-  (p.laws.filter lawUnproved).map (·.name) ++
+  (p.laws.filter fun l => lawUnproved l && !proofIsKernel l.proof).map (·.name) ++
   (p.funcs.filter (!·.isExtern)).flatMap fun f => f.ensures.zipIdx.filterMap fun (e, k) =>
-    if ensuresUnproved e then some (ensuresName f.name k) else none
+    if ensuresUnproved e && !proofIsKernel e.proof then some (ensuresName f.name k) else none
 
 /-- `PROOF_STATUS.md`-style summary of the laws of `p`. -/
 def proofStatus (p : Program) (moduleName : String) : String :=
@@ -2684,6 +2699,29 @@ def dropSuspend (p : Core.Program) : Core.Program :=
   let p := worldToModel p
   if p.funcs.any (·.isSuspend) then { p with funcs := p.funcs.filter (!·.isSuspend) } else p
 
+/-- Laws in an order where every law a proof names comes before it (SPEC-v3 §9.3: a law's
+proof may use any other law of the program as a lemma; the front end rejects cycles). The
+order is otherwise the source order. -/
+def lemmaOrder (laws : List LawPart) : List LawPart := Id.run do
+  let names := laws.map (·.lean)
+  let deps (l : LawPart) : List String :=
+    let txt := "\n".intercalate l.proof
+    let words := (txt.split (fun c => !(c.isAlphanum || c == '_' || c == '.' || c == '«' || c == '»'))).toList.map (·.toString)
+    names.filter fun n => n != l.lean && words.contains n
+  let mut out : List LawPart := []
+  let mut pending := laws
+  let mut guard := laws.length + 1
+  while !pending.isEmpty && guard > 0 do
+    guard := guard - 1
+    let emitted := out.map (·.lean)
+    match pending.find? (fun l => (deps l).all emitted.contains) with
+    | some l =>
+      out := out ++ [l]
+      pending := pending.filter (·.lean != l.lean)
+      guard := pending.length + 1
+    | none => break
+  return out ++ pending
+
 /-- Build the parts of the Lean 4 model (namespace `moduleName`) of the program; see the
 module documentation for the encoding. -/
 def modelParts (p : Core.Program) (moduleName : String) : Except String ModelParts := do
@@ -2779,7 +2817,7 @@ def modelParts (p : Core.Program) (moduleName : String) : Except String ModelPar
     f.ensures.zipIdx.mapM fun (e, k) => emitEnsures env f k e
   -- the existence proofs first: `clever prove` attributes an error to the last theorem
   -- that starts before it, in this order
-  let laws := earlyLaws ++ laws ++ ens
+  let laws := earlyLaws ++ lemmaOrder (laws ++ ens)
   -- the `ensures` of a `pure extern` (SPEC-v3 §4.7): an assumption, the guarded axiom
   -- `extern.f.ensures_k : ∀ args r, f args = .ok r → P` (a result only exists when the
   -- extern's `requires` held, which its model checks first). It is consistent whatever P
@@ -2805,7 +2843,7 @@ def modelParts (p : Core.Program) (moduleName : String) : Except String ModelPar
   let unprovedStr := "[" ++ ", ".intercalate (unproved.map fun n => s!"\"{n}\"") ++ "]"
   -- the header names the theorems as they are declared (the test runner matches them with
   -- the `sorry` warnings): an `ensures` law by its Lean name
-  let unprovedDecls := (laws.filter (·.unproved)).map (·.lean)
+  let unprovedDecls := (laws.filter fun l => l.unproved && !l.kernel).map (·.lean)
   let unprovedList := if unprovedDecls.isEmpty then "none" else ", ".intercalate unprovedDecls
   let primPrelude := Prim.leanPrelude feat.prims
   -- SPEC-v3 §3.7: `Trap.recMeasure` only in models of recursive programs, so the prelude

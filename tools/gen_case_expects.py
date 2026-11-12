@@ -949,6 +949,15 @@ CASE["laws"] = [
     ("double", lambda x: wadd(32, x, x), [[2**31]]),
 ]
 
+# ---- kernel_scripts ----
+def ch32(x, y, z): return z ^ (x & (y ^ z))
+CASE["kernel_scripts"] = [
+    ("chMix", lambda x, y, z: ch32(x, y, z) ^ ch32(y, z, x),
+     [[0x12345678, 0x9ABCDEF0, 0x0F0F0F0F], [M32, 0, M32]]),
+    ("clamp", lambda a, b: 255 if a > 255 - b else a + b, [[200, 100], [100, 100], [255, 0], [0, 255]]),
+    ("quarterOf", lambda x: x >> 2, [[7], [M32]]),
+]
+
 # ---- extern ----
 CASE["extern"] = [
     ("noHost", lambda x: add(64, x, 1), [[1], [M64]]),
