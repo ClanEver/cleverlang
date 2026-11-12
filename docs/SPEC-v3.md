@@ -4183,7 +4183,6 @@ in the commit.
   with its laws proven; the generated Lean model of a program does not use it yet, so the
   compiled map is linked to it by tests.
 
-
 ## 16. curvekit: fields and curves
 
 Owner key `curvekit` (user decision 2026-11-11: "write and test almost any crypto curve").
@@ -4288,7 +4287,10 @@ Fp2, and the optimal ate pairing: the Miller loop over |x| = 0xd201000000010000 
 in affine coordinates on the twist and the line untwisted into Fp12, conjugated for
 x < 0, then the final exponentiation: the easy part by a conjugation, an inversion and
 the Frobenius map, the hard part as (x - 1)^2 (x + p) (x^2 + p^2 - 1) + 3 (Hayashida,
-Hayasaka and Teruya, ePrint 2020/875), which raises to 3 (p^4 - p^2 + 1) / r. So the
+Hayasaka and Teruya, ePrint 2020/875), which raises to 3 (p^4 - p^2 + 1) / r, with its
+315 squarings in the cyclotomic subgroup done by Granger and Scott's formulas (PKC 2010:
+three Fp4 squarings instead of a full Fp12 squaring, about 1.9 times faster pairing,
+measured under load). So the
 result is the cube of the reduced pairing, as in zkcrypto/bls12_381 and blst (cubing is
 a bijection on GT), and e(G1, G2) equals zkcrypto's published `Gt::generator`.
 
@@ -4335,7 +4337,60 @@ canonical results) are tested per instance on every target through the models (�
 
 ### 16.7 Status (stream `curvekit`, 2026-11-12)
 
-Built: §16.1 to §16.5 (what §16.5 lists as not built is not).
+Built: §16.1 to §16.5 (what §16.5 lists as not built is not). Speed, `bench/scoreboard.py
+--rows curves --competitors` on the macOS host (one thread, 15 alternating rounds, load
+4.5; Clever time / competitor time, below 1 is a Clever win):
+
+| Row | Clever | Competitor (fastest configuration) | Ratio |
+|---|---|---|---|
+| secp256k1 ECDH | 43.8 us | RustCrypto k256 0.13.4, target-cpu=native: 19.1 us | 2.29 (loss) |
+| secp256k1 ECDH | 43.8 us | AWS-LC 0.47 (generic code for this curve): 73.9 us | 0.59 (win) |
+| P-256 ECDH | 55.6 us | RustCrypto p256 0.13.2: 66.2 us | 0.84 (win) |
+| P-256 ECDH | 55.6 us | AWS-LC 0.47 (P-256 assembly): 19.9 us | 2.72 (loss) |
+| BLS12-381 pairing | 740 us | blst 0.3.16 with assembly: 289 us | 2.56 (loss) |
+
+This is the first sensible implementation, not a tuned one. The known gaps: no GLV
+endomorphism for secp256k1 (k256 has it), complete formulas and a 4-bit window where the
+assembly libraries use dedicated doubling and larger or signed windows, generic CIOS
+products (no dedicated squaring, no special reduction for P-256's or secp256k1's prime),
+and for the pairing an affine Miller loop (one Fp2 inversion per step) with full Fp12
+products by the sparse lines. Remaining work: those, hash to curve, signing, the laws of
+§16.6 as proofs.
+
+### 16.8 What the language made awkward (findings of the curve kit)
+
+1. **Tuples hold scalars only.** A function cannot return two field elements: BLS12-381's
+   Fp4 squaring returns one 24-word array and the caller copies the halves out
+   (`blsFp4Sq`, `blsHalf`).
+2. **No abstract element type in a module's interface.** Every field instance's element
+   must be `Array<U64, W>`, so the towers flatten Fp12 into 72 words; every coefficient
+   access copies (`c0`, `part`) and every result is re-joined (`join`, `join3`). A
+   `type E` member in the module signature (with records of the base's E) would remove
+   the copies and the index arithmetic.
+3. **`const fun` may call only `const fun`s.** The runtime operations take references and
+   are `inline fun`s, so every compile-time constant (R^2, Frobenius coefficients, square
+   root constants, the curve constants in Montgomery form) needs a second, by-value copy of
+   the arithmetic: `cmul`, `cadd`, `cneg`, `cpow`, `ceq`, ... in `MontField`, `QuadExt`
+   and `CubicExt` (about 250 lines).
+4. **Instance parameters are duck-typed, with no default or optional members.** The next
+   layer's uses decide the interface, so `MontField` carries identity stubs (`frob`,
+   `mulByGen`), `QuadExt` a `cgenPowHalfChar` and `CubicExt` a `sqrt` that always fails.
+   A declared module signature with defaults would make the interface explicit.
+5. **Monomorphization has no sharing.** Each instance is a full copy: `clever c` of
+   `ecdsa.clv` (three curves, six fields) writes 134k lines of C in 2.8 s, and
+   `bls12381.clv` 90k; the reference interpreter's run of the BLS12-381 tests takes about
+   100 s. Instances that differ only in constants could share code.
+6. **Large values by value.** Fp12 values (576 bytes) and G2 points (3 x 96 bytes) are
+   passed and returned by value through deep call chains; the direct wasm emitter's fixed
+   64 KiB shadow stack overflowed (now the module's stack limit, §16.4).
+7. **Exports take fixed-size arrays.** Test inputs of other sizes (Wycheproof signatures
+   of the wrong length, 57-byte X448 keys) cannot be passed at all, and variable-length
+   point encodings travel as a full-size buffer plus a `len` argument.
+8. **Constant time is by convention.** The kit is written branch-free in secrets (masks,
+   scanning lookups) but does not use `Secret<..>` types, so nothing checks it.
+9. **Specialisation is manual.** The generic `MontField` loses 5% per Pasta product and 15%
+   in the MSM against the module that spells out Pasta's limb shape (§16.2): the compiler
+   folds the constant limbs but does not restructure the reduction.
 
 ---
 

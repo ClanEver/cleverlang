@@ -91,6 +91,66 @@ fun blsMillerLoop(px: Array<U64, 6>, py: Array<U64, 6>, qx: Array<U64, 12>,
   Bls12Fp12.conj(f)                                // x < 0
 }
 
+// (a + b s)^2 in Fp4 = Fp2[s] / (s^2 - (1 + u)): a^2 + (1 + u) b^2 in words 0 .. 11 and
+// (a + b)^2 - a^2 - b^2 in words 12 .. 23 (a pair of arrays, since tuples hold scalars only)
+fun blsFp4Sq(a: Array<U64, 12>, b: Array<U64, 12>): Array<U64, 24> {
+  val t0 = Bls12Fp2.sq(a)
+  val t1 = Bls12Fp2.sq(b)
+  val c0 = Bls12Fp2.add(Bls12Fp2.mulByOnePlusGen(t1), t0)
+  val c1 = Bls12Fp2.sub(Bls12Fp2.sub(Bls12Fp2.sq(Bls12Fp2.add(a, b)), t0), t1)
+  var r: Array<U64, 24> = [0; 24]
+  for (i in 0u32 until 12) {
+    r[i] = c0[i]
+    r[12 + i] = c1[i]
+  }
+  r
+}
+inline fun blsHalf(r: &Array<U64, 24>, h: U32): Array<U64, 12> {
+  var x: Array<U64, 12> = [0; 12]
+  for (i in 0u32 until 12) { x[i] = r[12 * h + i] }
+  x
+}
+
+// 3 t - 2 z and 3 t + 2 z, the two shapes of Granger and Scott's formulas
+inline fun blsCycMinus(t: Array<U64, 12>, z: Array<U64, 12>): Array<U64, 12> {
+  val d = Bls12Fp2.sub(t, z)
+  Bls12Fp2.add(Bls12Fp2.dbl(d), t)
+}
+inline fun blsCycPlus(t: Array<U64, 12>, z: Array<U64, 12>): Array<U64, 12> {
+  val d = Bls12Fp2.add(t, z)
+  Bls12Fp2.add(Bls12Fp2.dbl(d), t)
+}
+
+// f^2 for f in the cyclotomic subgroup of Fp12 (f^(p^4 - p^2 + 1) = 1, true after the
+// easy part of the final exponentiation): Granger and Scott, "Faster squaring in the
+// cyclotomic subgroup of sixth degree extensions" (PKC 2010), three squarings in Fp4
+// (9 Fp2 squarings) instead of a full Fp12 squaring; the coefficient order is
+// zkcrypto/bls12_381's `cyclotomic_square` (the same tower).
+fun blsCycSq(f: Array<U64, 72>): Array<U64, 72> {
+  val f0 = Bls12Fp12.c0(f)
+  val f1 = Bls12Fp12.c1(f)
+  val z0 = Bls12Fp6.part(f0, 0)
+  val z4 = Bls12Fp6.part(f0, 1)
+  val z3 = Bls12Fp6.part(f0, 2)
+  val z2 = Bls12Fp6.part(f1, 0)
+  val z1 = Bls12Fp6.part(f1, 1)
+  val z5 = Bls12Fp6.part(f1, 2)
+  val a = blsFp4Sq(z0, z1)
+  val b = blsFp4Sq(z2, z3)
+  val c = blsFp4Sq(z4, z5)
+  val a0 = blsHalf(a, 0)
+  val a1 = blsHalf(a, 1)
+  val b0 = blsHalf(b, 0)
+  val b1 = blsHalf(b, 1)
+  val c0 = blsHalf(c, 0)
+  val c1 = blsHalf(c, 1)
+  Bls12Fp12.join(
+    Bls12Fp6.join3(blsCycMinus(a0, z0), blsCycMinus(b0, z4), blsCycMinus(c0, z3)),
+    Bls12Fp6.join3(blsCycPlus(Bls12Fp2.mulByOnePlusGen(c1), z2), blsCycPlus(a1, z1),
+      blsCycPlus(b1, z5))
+  )
+}
+
 // t^x for t in the cyclotomic subgroup of Fp12 (after the easy part), x = -|x|: square and
 // multiply over the bits of |x| (63 squarings, 5 multiplications), then the conjugate,
 // which is the inverse there.
@@ -98,7 +158,7 @@ fun blsPowX(t: Array<U64, 72>): Array<U64, 72> {
   var r = t
   for (k in 0u32 until 63) {
     val i = 62 - k
-    r = Bls12Fp12.sq(r)
+    r = blsCycSq(r)
     if (((BLS_X >> i.toU64()) & 1) == 1u64) { r = Bls12Fp12.mul(r, t) }
   }
   Bls12Fp12.conj(r)

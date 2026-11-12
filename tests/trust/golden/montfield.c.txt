@@ -1381,7 +1381,7 @@ function TP521.fromSigned62  (lib/crypto/montfield.clv:723)
   checks      remaining      none
               removed        bounds (range) 8
   schedule    reordered      1 regions (52 items), validated
-function crypto::gcdSteps  (lib/crypto/montfield.clv:4399)
+function crypto::gcdSteps  (lib/crypto/montfield.clv:4459)
   checks      remaining      none
   schedule    reordered      1 regions (38 items), validated
 function hwSha256Ch  (lib/crypto/montfield.clv:17)
