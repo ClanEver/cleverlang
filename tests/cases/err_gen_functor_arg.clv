@@ -1,0 +1,9 @@
+// SPEC-v3 §16.1: an argument for a module parameter of module type must be an instance.
+module Fld(N: U32) {
+  fun f(): U32 = N
+}
+module Use(F: Fld) {
+  fun g(): U32 = F.f()
+}
+instance U = Use(3)
+export fun h(): U32 = U.g()

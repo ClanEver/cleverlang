@@ -125,6 +125,36 @@ def register(m):
         ("local", lambda x: wadd(64, 3, x), [[1], [M64]]),
     ]
 
+    # ------------------------------------------------------------- gen_functor
+    # SPEC-v3 §16.1: Quad over Fld(2, [7, 11]) adds componentwise modulo 7 and 11, Quad
+    # over that instance does the same on four pairs; Shift adds a constant.
+    MODS = [7, 11]
+
+    def fld_add(a, b):
+        return [rem(add(64, x, y), m) for x, y, m in zip(a, b, MODS)]
+
+    def quad_n(n, a, b):
+        if n == 2:
+            return fld_add(a, b)
+        h = n // 2
+        return quad_n(h, a[:h], b[:h]) + quad_n(h, a[h:], b[h:])
+
+    CASE["gen_functor"] = [
+        ("quad", lambda a, b: quad_n(4, a, b), [[[1, 2, 3, 4], [6, 10, 6, 10]], [[M64, M64, 0, 0], [1, 0, 0, 0]]]),
+        ("quart", lambda a, b: quad_n(8, a, b),
+         [[[1, 2, 3, 4, 5, 6, 7, 8], [6, 10, 6, 10, 6, 10, 6, 10]]]),
+        ("shift1", lambda a: fld_add(a, [3, 4]), [[[5, 9]], [[0, 0]]]),
+        ("shift2", lambda a: quad_n(4, a, [1, 2, 3, 4]), [[[5, 9, 5, 9]]]),
+        ("widths", lambda: [2, 4, 8], [[]]),
+    ]
+
+    # ------------------------------------------------------------- gen_functor_order
+    # The same Fld(2, [7, 11]), with the instances declared in reverse dependency order.
+    CASE["gen_functor_order"] = [
+        ("twice", lambda a: fld_add(a, a), [[[5, 9]], [[6, 10]]]),
+        ("thrice", lambda a: fld_add(fld_add(a, a), a), [[[5, 9]], [[0, 1]]]),
+    ]
+
     # ------------------------------------------------------------- gen_safegcd
     # lib/crypto/safegcd.clv's `Safegcd(M)`: 1 / a mod m in [0, m), 0 for a = 0, and the
     # constants it derives from M at compile time

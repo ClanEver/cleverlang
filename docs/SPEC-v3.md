@@ -4169,6 +4169,110 @@ in the commit.
   is one byte (its discriminant) in every format, since no format defines `encodeTag` yet.
 - 2026-11-12 (`core-gaps`): §3.11: the laws of `Eq` and `Ord` are stated in the traits, so
   every impl carries them as tested laws (proofs not built); `clever test` generates sum types.
+
+
+## 16. curvekit: fields and curves
+
+Owner key `curvekit` (user decision 2026-11-11: "write and test almost any crypto curve").
+A library in `lib/crypto/` plus one generics extension in `Clever/Core/Instantiate.lean`.
+Expected values come from Python models and published vectors (§0.3), as for every
+`lib/crypto` file: `tests/crypto/<name>_ref.py` writes `<name>.expect` (every target) and
+`<name>.native.expect` (C and the wasm routes).
+
+### 16.1 Module parameters that are instances (functors)
+
+SPEC-v2 §3 modules take constants. A curve is generic over its field, so a module
+parameter may also be **an instance**: `module ShortWeierstrass(F: MontField, S: MontField,
+A: Array<U64, F.W>, ...)`, `instance P256 = ShortWeierstrass(P256Fp, P256Fn, ...)`.
+
+- A parameter whose type names a module is an instance parameter. Its argument must be the
+  name of an instance declared before the instance being made (so there are no cycles);
+  any other argument is an error `module parameter F of M takes an instance`.
+- In the body, `F.d` is a member of the argument instance. The body of the module is
+  checked once against the **declared** module's member names (an unknown `F.d` is an error
+  even if the module is never instantiated); each copy is then elaborated against the
+  argument's actual members. So the argument may be an instance of a different module that
+  has the members the body uses ("duck typing" over the declared signature): the curve
+  module declared over `MontField` is instantiated over the quadratic extension field for
+  BLS12-381's G2.
+- An array size in a parameter's type may name an earlier parameter (`M: Array<U64, N>`)
+  or a member of an earlier instance parameter (`A: Array<U64, F.W>`).
+- An instance parameter is not a constant: no `const X.F` is emitted for it.
+- Instantiation stays surface-level monomorphization (SPEC-v2 §3.2): no code is shared
+  between instances, every backend sees ordinary top-level declarations, nothing in
+  Elab, Lower, the backends or the Lean model changes.
+
+Tests: `tests/cases/gen_functor` (a module over a module's instance and over its own
+instance, sizes from `F.W`; model in `tools/expects/generics.py`),
+`err_gen_functor_arg`, `err_gen_functor_member`.
+
+### 16.2 `MontField(N, M)`: prime fields of any size
+
+`lib/crypto/montfield.clv`. Elements are N little-endian 64-bit limbs in Montgomery form,
+canonical between operations; every operation is constant time in the elements (square
+roots and `pow` branch on public exponents only). The field interface, which the curve
+and tower modules use: `W`, `BITS`, `BYTES`, `ZERO`, `ONE`, `add`, `sub`, `neg`, `dbl`,
+`mul`, `sq`, `inv` (safegcd), `invFermat`, `pow`, `sqrt` and `legendre`, `sgn0`,
+`choose`, `eq`, `isZero`, `toMont`/`fromMont`, `toBytes`/`fromBytes` (big-endian,
+canonical; `Checked(ok, v)` for what can fail), and the compile-time twins `cmont`,
+`cofU64`, `cadd`, `csub`, `cneg`, `cmul`, `cpow`, `ceq`.
+
+- Products: CIOS Montgomery multiplication written as two carry chains per row (low
+  halves of the products through one, `mulHi` through the other). Moduli whose top limb is
+  below 2^63 - 1 use the "no-carry" form (no word above the N limbs); others keep one
+  carry word. Squaring is the product (a dedicated squaring was not faster on Pasta).
+- Inversion: Bernstein-Yang safegcd generalised to L = BITS / 62 + 1 signed 62-bit limbs
+  with libsecp256k1's half-delta divsteps in batches of 59: 590 divsteps up to 256 bits
+  (libsecp256k1's bound), else Bernstein-Yang Theorem 11.2's floor((49 d + 57) / 17) + 1,
+  in whole batches (19 batches for 381- and 384-bit moduli). Fermat's a^(m-2) as a
+  second, obviously correct path.
+- Square roots: one exponentiation for p = 3 mod 4 and p = 5 mod 8 (Atkin), otherwise the
+  constant-time Tonelli-Shanks of RFC 9380 Appendix I.4 with z^Q computed at compile time
+  from the smallest non-square.
+- All constants (-m^-1 mod 2^64, R, R^2, R^3, the safegcd constants, the square-root
+  exponents and roots of unity) are `const fun` results.
+
+Pasta's Fp and Fq (lib/crypto/pasta.clv) are instances of `MontField(4, ...)` since this
+section landed; the shape-specialised `PastaField` module is gone (§16.6 has the speed).
+
+### 16.3 Short Weierstrass curves
+
+`lib/crypto/weierstrass.clv`: `module ShortWeierstrass(F, S, A, B, GX, GY)` over a field
+instance F with scalars in S. Projective coordinates and the complete addition formulas of
+Renes, Costello and Batina (EUROCRYPT 2016): Algorithm 7 for a = 0, 4 for a = -3, 1
+otherwise; doubling is addition. Scalar multiplication by a fixed 4-bit window over every
+bit with a scanning table lookup (constant time), Shamir's trick for [k1] P + [k2] Q,
+SEC 1 point encodings (uncompressed and compressed), ECDSA verification (SEC 1 §4.1.4) and
+ECDH (SEC 1 §3.3.1).
+
+`lib/crypto/ecdsa.clv`: secp256k1, P-256 and P-384; tests: every Wycheproof ECDSA P1363
+vector of the three curves whose signature has the right size and every ECDH ecpoint
+vector of P-256 and P-384 (`tests/crypto/ecdsa_ref.py`, 1,940 calls on the compiled
+targets, a sample on every target).
+
+### 16.4 Extension fields, BLS12-381, Edwards and Montgomery curves
+
+Specified for the next stages (§16.6 says what is built): `QuadExt(F, BETA)` and
+`CubicExt(F, XI)` as towers over any field instance (Fp2, Fp6, Fp12 of BLS12-381) with
+Frobenius maps whose constants are compile-time powers; G1 and G2 of BLS12-381 as
+`ShortWeierstrass` instances over Fp and Fp2; the optimal ate pairing (Miller loop and
+final exponentiation) checked for bilinearity and against an independent Python model;
+twisted Edwards curves in extended coordinates (Ed448 verification, RFC 8032 vectors);
+the Montgomery ladder (X448, RFC 7748); hash to curve by the simplified SWU map
+(RFC 9380).
+
+### 16.5 Laws
+
+The field operations' laws (commutativity, associativity, distributivity, inverses,
+canonical results) are stated per instance and tested on every target through the models;
+`proof by bv` is not attempted for N-limb Montgomery products (the solver does not manage
+256-bit nonlinear goals); see §16.6.
+
+### 16.6 Status (stream `curvekit`, 2026-11-12)
+
+Built: §16.1 (the generics extension and its tests). §16.2 to §16.5 are the plan of the
+next landings.
+
 ---
 
 ## Appendix A. Decisions

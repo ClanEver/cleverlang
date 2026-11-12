@@ -39,6 +39,11 @@ structure Env where
   pfx     : String := ""
   /-- Names bound locally at this point (parameters, `val`, `var`, loop variables). -/
   locals  : List String := []
+  /-- Module parameters that stand for an instance (SPEC-v3 §16.1): (parameter, the name
+  `F.d` becomes `target.d`, the module whose members `d` may be, its member names). In an
+  instance's copy the target is the argument instance; in the walk of an uninstantiated
+  module it is the parameter itself, checked against the declared module. -/
+  aliases : List (String × String × String × List String) := []
 
 abbrev M := Except String
 
@@ -55,7 +60,12 @@ def Env.qualify (env : Env) (n : String) : String :=
 /-- `y.d` when `y` names an instance (and is not shadowed by a local): the member's name, or
 an error if the module has no member `d` or is the module being copied. -/
 def Env.member? (env : Env) (p : Pos) (y d : String) : M (Option String) := do
-  if env.locals.contains y || env.members.contains y then return none
+  if env.locals.contains y then return none
+  if let some (_, tgt, mod, ms) := env.aliases.find? (·.1 == y) then
+    unless ms.contains d do
+      errAt p s!"module parameter `{y}` (an instance of `{mod}`{if tgt == y then "" else s!", here `{tgt}`"}) has no member `{d}`"
+    return some s!"{tgt}.{d}"
+  if env.members.contains y then return none
   let some (_, mod, ms) := env.insts.find? (·.1 == y) | return none
   if env.module == some mod then
     errAt p s!"module `{mod}` uses its own instance `{y}`; a module cannot use itself (cycle)"
@@ -237,11 +247,15 @@ def renameDecl (env : Env) : Decl → M Decl
 def intTypes : List String :=
   ["Bool", "U8", "U16", "U32", "U64", "U128", "I8", "I16", "I32", "I64", "I128"]
 
-/-- A module parameter's type: `Bool`, an integer type, or an `Array` of one with a literal
-size (§3.1). -/
-def paramTyOk : TypeExpr → Bool
-  | .named _ n => intTypes.contains n
+/-- A module parameter's type: `Bool`, an integer type, or an `Array` of one whose size is a
+literal or an earlier parameter (`module F(N: U32, M: Array<U64, N>)`, §3.1 and SPEC-v3
+§15). `earlier` holds the names of the parameters before this one. -/
+def paramTyOk (earlier : List String) (modules : List String := []) : TypeExpr → Bool
+  | .named _ n => intTypes.contains n || modules.contains n
   | .array _ (.named _ n) (.lit _) => intTypes.contains n
+  | .array _ (.named _ n) (.name _ k) =>
+    -- `N`, or `F.W` for an earlier parameter `F` that is an instance
+    intTypes.contains n && earlier.contains ((k.splitOn ".").headD k)
   | _ => false
 
 def isCapitalized (n : String) : Bool :=
@@ -281,29 +295,87 @@ def run (prog : Program) : Except String Program := do
   for (n, p, ps, ds) in modules do
     if seenMods.contains n || topNames.contains n then errAt p s!"duplicate declaration `{n}`"
     seenMods := seenMods ++ [n]
+    let mut earlier : List String := []
     for q in ps do
       if q.mode != .own then
         errAt q.pos s!"module parameter `{q.name}` is passed by value (no `&` or `&mut`)"
-      unless paramTyOk q.ty do
+      unless paramTyOk earlier (modules.map (·.1)) q.ty do
         errAt q.ty.pos s!"module parameter `{q.name}` must have type `Bool`, an integer type, or an `Array` of one with a literal size"
+      earlier := earlier ++ [q.name]
     let mut seen : List String := ps.map (·.name)
     for d in ds do
       if seen.contains d.name then errAt d.pos s!"duplicate declaration `{d.name}` in module `{n}`"
       seen := seen ++ [d.name]
-    let env : Env := { insts, module := some n, members := seen, pfx := s!"{n}." }
+    let aliases := ps.filterMap fun q => match q.ty with
+      | .named _ m => (modules.find? (·.1 == m)).map fun (_, _, mps, mds) =>
+          (q.name, q.name, m, mps.map (·.name) ++ mds.map (·.name))
+      | _ => none
+    let env : Env := { insts, module := some n, members := seen, pfx := s!"{n}.", aliases }
     for d in ds do discard <| renameDecl env d
-  -- the program: top-level declarations renamed in place, each instance expanded in place
+  -- instances in dependency order: an instance that takes another instance as an argument
+  -- is expanded after it (the files of a package are merged in an order of their own, so
+  -- the argument may be declared later in the merged program); a cycle is an error
+  let instArgs : Decl → List (Pos × String) := fun d => match d with
+    | .inst i => match modules.find? (·.1 == i.module) with
+      | some (_, _, ps, _) => (ps.zip i.args).filterMap fun (q, a) => match q.ty, a with
+        | .named _ m, .ident ap y =>
+          if modules.any (·.1 == m) && insts.any (·.1 == y) then some (ap, y) else none
+        | _, _ => none
+      | none => []
+    | _ => []
+  let instDecls := prog.decls.filter fun d => match d with | .inst _ => true | _ => false
+  let mut ordered : Array Decl := #[]
+  let mut placed : List String := []
+  -- each round places every instance whose instance arguments are all placed
+  let mut pending := instDecls
+  while !pending.isEmpty do
+    let (ready, rest) := pending.partition fun d =>
+      (instArgs d).all fun (_, y) => placed.contains y
+    if ready.isEmpty then
+      let some d := rest.head? | break
+      let (ap, y) := ((instArgs d).find? fun (_, y) => !placed.contains y).getD (d.pos, d.name)
+      errAt ap s!"`{y}` and `{d.name}` are instances of each other (a cycle of module parameters)"
+    for d in ready do
+      ordered := ordered.push d
+      placed := placed ++ [d.name]
+    pending := rest
+  -- the program: top-level declarations renamed in place, the instances where the first
+  -- one stood, in dependency order
+  let mut decls : Array Decl := #[]
+  let mut instsOut := false
+  for d in prog.decls do
+    match d with
+    | .inst _ =>
+      unless instsOut do
+        decls := decls ++ ordered
+        instsOut := true
+    | d => decls := decls.push d
   let top : Env := { insts }
   let mut out : Array Decl := #[]
-  for d in prog.decls do
+  let mut done : List (String × String × List String) := []
+  for d in decls.toList do
     match d with
     | .module .. => pure ()
     | .inst i =>
       let some (_, _, ps, ds) := modules.find? (·.1 == i.module) | pure ()
-      let env : Env := { insts, module := some i.module,
-                         members := ps.map (·.name) ++ ds.map (·.name), pfx := s!"{i.name}." }
+      -- module parameters: each argument must name an instance (placed before this one)
+      let mut aliases : List (String × String × String × List String) := []
       for (q, a) in ps.zip i.args do
-        let ty ← renameTy top q.ty
+        let .named _ m := q.ty | continue
+        unless modules.any (·.1 == m) do continue
+        let .ident ap y := a
+          | errAt a.pos s!"module parameter `{q.name}` of `{i.module}` takes an instance (of a module like `{m}`)"
+        let some (_, ymod, yms) := done.find? (·.1 == y)
+          | errAt ap s!"`{y}` is not an instance (module parameter `{q.name}` of `{i.module}`)"
+        aliases := aliases ++ [(q.name, y, ymod, yms)]
+      done := done ++ (insts.filter (·.1 == i.name))
+      let env : Env := { insts, module := some i.module,
+                         members := ps.map (·.name) ++ ds.map (·.name), pfx := s!"{i.name}.",
+                         aliases }
+      for (q, a) in ps.zip i.args do
+        if aliases.any (·.1 == q.name) then continue
+        -- a size naming an earlier parameter `N` becomes `X.N`
+        let ty ← renameTy env q.ty
         let value ← renameE top a
         out := out.push (.const { pos := a.pos, name := s!"{i.name}.{q.name}", ty, value })
       for md in ds do out := out.push (← renameDecl env md)

@@ -1,0 +1,53 @@
+// SPEC-v3 §16.1: a module parameter may be an instance (`F: Fld`), whose members the body
+// uses as `F.d`, including as array sizes (`Array<U64, F.W>`); a later parameter's array
+// size may name an earlier parameter (`M: Array<U64, N>`). The same module `Quad` is
+// instantiated over a `Fld` instance and over one of its own instances.
+
+module Fld(N: U32, M: Array<U64, N>) {
+  const W: U32 = N
+  fun add(a: Array<U64, W>, b: Array<U64, W>): Array<U64, W> {
+    var r: Array<U64, W> = [0; W]
+    for (i in 0u32 until W) { r[i] = (a[i] + b[i]) % M[i] }
+    r
+  }
+}
+
+module Quad(F: Fld) {
+  const W: U32 = 2 * F.W
+  fun add(a: Array<U64, W>, b: Array<U64, W>): Array<U64, W> {
+    var x: Array<U64, F.W> = [0; F.W]
+    var y: Array<U64, F.W> = [0; F.W]
+    var u: Array<U64, F.W> = [0; F.W]
+    var v: Array<U64, F.W> = [0; F.W]
+    for (i in 0u32 until F.W) {
+      x[i] = a[i]
+      y[i] = a[F.W + i]
+      u[i] = b[i]
+      v[i] = b[F.W + i]
+    }
+    val s = F.add(x, u)
+    val t = F.add(y, v)
+    var r: Array<U64, W> = [0; W]
+    for (i in 0u32 until F.W) {
+      r[i] = s[i]
+      r[F.W + i] = t[i]
+    }
+    r
+  }
+}
+
+module Shift(F: Fld, K: Array<U64, F.W>) {
+  fun shift(a: Array<U64, F.W>): Array<U64, F.W> = F.add(a, K)
+}
+
+instance A = Fld(2, [7, 11])
+instance A2 = Quad(A)
+instance A4 = Quad(A2)
+instance S1 = Shift(A, [3, 4])
+instance S2 = Shift(A2, [1, 2, 3, 4])
+
+export fun quad(a: Array<U64, 4>, b: Array<U64, 4>): Array<U64, 4> = A2.add(a, b)
+export fun quart(a: Array<U64, 8>, b: Array<U64, 8>): Array<U64, 8> = A4.add(a, b)
+export fun shift1(a: Array<U64, 2>): Array<U64, 2> = S1.shift(a)
+export fun shift2(a: Array<U64, 4>): Array<U64, 4> = S2.shift(a)
+export fun widths(): Array<U32, 3> = [A.W, A2.W, A4.W]

@@ -1,0 +1,11 @@
+// SPEC-v3 §16.1: the body of a module may use only members of the declared module of a
+// module parameter.
+module Fld(N: U32) {
+  fun f(): U32 = N
+}
+module Use(F: Fld) {
+  fun g(): U32 = F.nope()
+}
+instance A = Fld(3)
+instance U = Use(A)
+export fun h(): U32 = U.g()

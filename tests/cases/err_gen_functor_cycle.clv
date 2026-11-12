@@ -1,0 +1,7 @@
+// SPEC-v3 §16.1: instances whose module parameters name each other form a cycle.
+module Box(F: Box) {
+  fun f(): U32 = 1
+}
+instance P = Box(Q)
+instance Q = Box(P)
+export fun h(): U32 = P.f()

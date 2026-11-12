@@ -1,0 +1,28 @@
+// SPEC-v3 §16.1: an instance argument may be declared after the instance that takes it (the
+// files of a package are merged in an order of their own); instances are expanded in
+// dependency order.
+
+module Fld(N: U32, M: Array<U64, N>) {
+  const W: U32 = N
+  fun add(a: Array<U64, W>, b: Array<U64, W>): Array<U64, W> {
+    var r: Array<U64, W> = [0; W]
+    for (i in 0u32 until W) { r[i] = (a[i] + b[i]) % M[i] }
+    r
+  }
+}
+
+module Twice(F: Fld) {
+  const W: U32 = F.W
+  fun twice(a: Array<U64, W>): Array<U64, W> = F.add(a, a)
+}
+
+module Thrice(T: Twice, F: Fld) {
+  fun thrice(a: Array<U64, F.W>): Array<U64, F.W> = F.add(T.twice(a), a)
+}
+
+instance C = Thrice(B, A)
+instance B = Twice(A)
+instance A = Fld(2, [7, 11])
+
+export fun twice(a: Array<U64, 2>): Array<U64, 2> = B.twice(a)
+export fun thrice(a: Array<U64, 2>): Array<U64, 2> = C.thrice(a)
