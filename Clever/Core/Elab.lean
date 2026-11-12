@@ -947,6 +947,8 @@ structure FState where
   /-- Elaborating an ordinary member of `cap class C` (an attenuation, SPEC-v3 §4.4): it
   may read `C`'s fields and build a `C`. -/
   capMember : Option String := none
+  /-- Elaborating unsafe code (SPEC-v3 §11.4): an `unsafe fun` or an `unsafe { }` block. -/
+  inUnsafe : Bool := false
   /-- Elaborating a `suspend fun` or a `spawn { }` body (SPEC-v3 §10.2). -/
   inSuspend : Bool := false
   /-- The `scope { }` blocks around the current expression in this function or task body,
@@ -1134,7 +1136,7 @@ def isCapBinding (t : Ty) : ElabM Bool := do
   | .record n => pure ((← capModelOf? n).isSome || (← holdsCap? n).isSome)
   | .adt n ts =>
     if n.startsWith "Tuple$" then
-      ts.allM fun x => do match x with
+      ts.anyM fun x => do match x with
         | .record r => pure ((← capModelOf? r).isSome)
         | _ => pure false
     else pure false
@@ -1452,7 +1454,7 @@ holds (SPEC-v3 §3.2), so not a `Vec`, a slice, `Unit` or another tuple. -/
 partial def checkTupleRecComponent (p : Pos) (t : Ty) : ElabM Unit := do
   if t.isTupleLike then throwAt p "a tuple cannot be a component of a tuple"
   let rec ok : Ty → Bool
-    | .bool | .uint _ | .sint _ | .float _ _ | .record _ | .tvar _ | .str => true
+    | .bool | .uint _ | .sint _ | .float _ _ | .record _ | .tvar _ | .str | .rawPtr => true
     | .array e _ | .buf e => ok e
     | .adt _ as => as.all ok
     | _ => false
@@ -1471,8 +1473,8 @@ def checkTyUse (p : Pos) (u : TyUse) (t : Ty) : ElabM Unit := do
       | .adt n ts => do
         if !(n.startsWith "Tuple$") then pure false
         else ts.allM fun x => do match x with
-          | .record r => pure ((← capModelOf? r).isSome)
-          | _ => pure false
+          | .record r => pure ((← capModelOf? r).isSome || (← holdsCap? r).isNone)
+          | x => pure ((← capInTy? x).isNone)
       | _ => pure false
     let elemMsg := s!"capability `{c}` cannot be an element of an array, a slice, a tuple or an enum (SPEC-v3 §4.4)"
     match u with
@@ -1496,6 +1498,12 @@ def checkTyUse (p : Pos) (u : TyUse) (t : Ty) : ElabM Unit := do
     match u with
     | .paramOwn true | .paramRef true | .result true =>
       throwAt p s!"not implemented yet: {t} at an export or extern boundary (SPEC-v3 §2.4)"
+    | _ => pure ()
+  -- an address of unsafe code never crosses the host boundary (SPEC-v3 §11.4)
+  if t == .rawPtr then
+    match u with
+    | .paramOwn true | .paramRef true | .result true =>
+      throwAt p "a RawPtr cannot cross an export or extern boundary (SPEC-v3 §11.4)"
     | _ => pure ()
   -- a generic record (`Ty.adt` until Mono, SPEC-v3 §3.2) is a record here
   if tyHasAdt t && tyHasEnum (← get).datas t then
@@ -1871,6 +1879,7 @@ partial def resolveTyL : Syntax.TypeExpr → ElabM (Ty × Labels)
       if n == "Bytes" then return (.buf .u8, .pub)
       -- `String` (SPEC-v3 §2.2), unless the program declares its own
       if n == "String" && (← findDecl? n).isNone then return (.str, .pub)
+      if n == "RawPtr" && (← findDecl? n).isNone then return (.rawPtr, .pub)
       match ← findDecl? n with
       | some (.data d) =>
         unless d.tparams.isEmpty do
@@ -2406,7 +2415,7 @@ partial def elabFunc (d : Syntax.FunDecl) : ElabM Unit := do
   let (body, ret, calls, bindLabels) ← withFState
       { ctx := .func, ret := retAnn, inConstFun := d.isConst, inPartial := d.isPartial,
         inComptime := d.isComptime, fname := d.name, inSuspend := d.isSuspend,
-        capMember := if d.isExtern then none else d.capOf,
+        capMember := if d.isExtern then none else d.capOf, inUnsafe := d.isUnsafe,
         fnParams := (tpl.map (·.binds)).getD [] } do
     for q in params do
       let _ ← bindLocal q.pos q.name q.ty (.param q.mode)
@@ -2584,6 +2593,7 @@ partial def elabExprCore (e : Syntax.Expr) (exp : Option Ty) : ElabM Expr := do
       if d.tparams.isEmpty then throwAt p s!"`{f}` is not a generic record; it takes no type arguments"
       elabRecordCons p d.name args exp (some tas)
     | none =>
+      if let some e ← elabUnsafeBuiltin? p f (some tas) args exp then return e
       if f == "Channel" then elabChannelNew p tas args exp
       else if f == "Map" || f == "Set" then elabMapNew p f tas args exp
       else throwAt p s!"`{f}` is not a generic function; it takes no type arguments"
@@ -3598,6 +3608,80 @@ partial def elabAwait? (p : Pos) (recv : Syntax.Expr) (args : List Syntax.Arg) (
 
 -- ### Calls, records, intrinsics, methods
 
+/-- The unsafe code of SPEC-v3 §11.4 (U1): `unsafe { .. }`, and in unsafe code `alloc(n):
+(RawPtr, Perm)`, `free(p, perm)`, `load<T>(p, off, perm)`, `store<T>(p, off, v, perm)` and
+`offset(p, k)` (when the program declares no function of that name). `T` is an integer type
+of at most 64 bits or `RawPtr`. The token `perm` is borrowed by `load` (`&`) and `store`
+(`&mut`, the full permission) and consumed by `free`. -/
+partial def elabUnsafeBuiltin? (p : Pos) (f : String) (tas : Option (List Syntax.TypeExpr))
+    (args : List Syntax.Arg) (exp : Option Ty) : ElabM (Option Expr) := do
+  let names := ["unsafe", "alloc", "alloc$raw", "free", "load", "store", "offset"]
+  unless names.contains f && (← findDecl? f).isNone do return none
+  if f == "unsafe" then
+    let [.mk _ none b@(.block ..)] := args
+      | throwAt p "`unsafe` takes a block: `unsafe { .. }`"
+    let saved := (← get).f.inUnsafe
+    modifyF fun st => { st with inUnsafe := true }
+    let e ← elabExpr b exp
+    modifyF fun st => { st with inUnsafe := saved }
+    return some e
+  unless (← get).f.inUnsafe do
+    throwAt p s!"`{f}` is an operation of unsafe code: use it in `unsafe {"{"} .. {"}"}` or an `unsafe fun` (SPEC-v3 §11.4)"
+  if args.any (·.name.isSome) then throwAt p s!"`{f}` takes positional arguments"
+  let vals := args.map (·.value)
+  let perm (e : Syntax.Expr) (full : Bool) : ElabM Place := do
+    let (pl, k) ← elabPlaceExpr e
+    unless pl.ty == .record "Perm" do
+      throwAt e.pos s!"`{f}` needs a permission token (`Perm`) for the memory it touches, found {pl.ty}"
+    if full then
+      match k with
+      | some .var | some (.param .refMut) => pure ()
+      | k => throwAt e.pos s!"`{f}` needs the full permission (`&mut Perm`): `{syntaxRoot e}` is {describeKind k}"
+    pure pl
+  let elabTy : ElabM Ty := do
+    let some [ta] := tas | throwAt p s!"`{f}` takes the type it reads or writes: `{f}<U64>(..)`"
+    let t ← resolveTy ta
+    match t with
+    | .uint w | .sint w => if w.bits ≤ 64 then pure t else throwAt p s!"`{f}<{t}>`: at most 64 bits"
+    | .rawPtr => pure t
+    | t => throwAt p s!"`{f}<{t}>`: unsafe memory holds integers of at most 64 bits and RawPtr"
+  match f, vals with
+  | "alloc", [n] =>
+    -- a fresh block and the full permission for it
+    some <$> withTupleOk true (elabExpr (.tuple p [.call p "alloc$raw" [.mk p none n], .call p "Perm" []]) exp)
+  | "alloc$raw", [n] =>
+    let n' ← elabExpr n (some .u64)
+    return some (.sliceOp .rawPtr p .rawAlloc [] [n'] false)
+  | "free", [ptr, tok] =>
+    expectTy p exp .unit
+    let ptr' ← elabExpr ptr (some .rawPtr)
+    -- the token is consumed: moved into a temporary that dies here
+    let tok' ← elabExpr tok (some (.record "Perm"))
+    let tmp ← freshTemp
+    return some (.block .unit [.let p tmp tok'.ty false tok']
+      (.sliceOp .unit p .rawFree [] [ptr'] false))
+  | "load", [ptr, off, tok] =>
+    let t ← elabTy
+    expectTy p exp t
+    let ptr' ← elabExpr ptr (some .rawPtr)
+    let off' ← elabExpr off (some .u64)
+    let pl ← perm tok false
+    return some (.sliceOp t p .rawLoad [pl] [ptr', off'] false)
+  | "store", [ptr, off, v, tok] =>
+    let t ← elabTy
+    expectTy p exp .unit
+    let ptr' ← elabExpr ptr (some .rawPtr)
+    let off' ← elabExpr off (some .u64)
+    let v' ← elabExpr v (some t)
+    let pl ← perm tok true
+    return some (.sliceOp .unit p .rawStore [pl] [ptr', off', v'] false)
+  | "offset", [ptr, k] =>
+    expectTy p exp .rawPtr
+    let ptr' ← elabExpr ptr (some .rawPtr)
+    let k' ← elabExpr k (some .u64)
+    return some (.sliceOp .rawPtr p .rawOffset [] [ptr', k'] false)
+  | _, _ => throwAt p s!"`{f}`: wrong number of arguments (SPEC-v3 §11.4)"
+
 partial def elabCall (p : Pos) (f : String) (args : List Syntax.Arg) (exp : Option Ty) :
     ElabM Expr := do
   if (← lookupLocal? f).isNone then
@@ -3621,6 +3705,7 @@ partial def elabCall (p : Pos) (f : String) (args : List Syntax.Arg) (exp : Opti
     expectTy p exp (.buf .u8)
     return .sliceOp (.buf .u8) p .bufNew [] [] false
   if f == "par" && (← findDecl? f).isNone then return ← elabParLet p args exp
+  if let some e ← elabUnsafeBuiltin? p f none args exp then return e
   if (f == "scope" || f == "spawn") && (← findDecl? f).isNone then
     match args with
     | [.mk _ none b@(.block ..)] =>
@@ -3645,6 +3730,8 @@ partial def elabCall (p : Pos) (f : String) (args : List Syntax.Arg) (exp : Opti
 
 partial def elabFunCall (p : Pos) (d : Syntax.FunDecl) (args : List Syntax.Arg)
     (exp : Option Ty) (tyArgs : Option (List Syntax.TypeExpr) := none) : ElabM Expr := do
+  if d.isUnsafe && !(← get).f.inUnsafe then
+    throwAt p s!"`{d.name}` is an `unsafe fun`: call it from unsafe code (`unsafe {"{"} .. {"}"}` or another `unsafe fun`, SPEC-v3 §11.4)"
   -- SPEC-v3 §7.3: a constant initializer may call any logic function (its callees are
   -- checked when it is evaluated, `evalAtCompileTime`); comptime functions only there
   if (← get).f.ctx == .constInit then
@@ -4947,7 +5034,9 @@ partial def elabPlaceExpr : Syntax.Expr → ElabM (Place × Option LocalKind)
 
 partial def elabRecordCons (p : Pos) (rn : String) (args : List Syntax.Arg) (exp : Option Ty)
     (tyArgs : Option (List Syntax.TypeExpr) := none) : ElabM Expr := do
-  if ((← capModelOf? rn).isSome && (← get).f.capMember != some rn) || (← holdsCap? rn).isSome then
+  -- unsafe code mints permission tokens (SPEC-v3 §11.4)
+  let minted := rn == "Perm" && (← get).f.inUnsafe
+  if ((← capModelOf? rn).isSome && (← get).f.capMember != some rn && !minted) || (← holdsCap? rn).isSome then
     throwAt p s!"cannot construct capability `{rn}`: a capability enters a program only as a parameter of `main` or of an `export` (SPEC-v3 §4.4)"
   let dd ← getData p rn
   unless dd.tparams.isEmpty do return ← elabGenericCons p dd none args exp tyArgs

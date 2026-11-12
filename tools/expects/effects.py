@@ -180,6 +180,49 @@ def register(m):
         ("countUp", lambda n: 3 * n, [[0], [1], [5], [300]]),
     ]
 
+    # ------------------------------------------------------------------ unsafe_raw
+    # SPEC-v3 §11.4: the bytes i * 3 (mod 256), the first eight replaced by the
+    # little-endian word 7; a list of i * i; a signed round trip.
+
+    def raw_bytes(n):
+        b = [(i * 3) % 256 for i in range(n)]
+        if n >= 8:
+            b[0:8] = [7, 0, 0, 0, 0, 0, 0, 0]
+        return sum(b)
+
+    def raw_list(n):
+        return sum(i * i for i in range(n))
+
+    def raw_signed(x):
+        return 2 * x
+
+    CASE["unsafe_raw"] = [
+        ("bytes", raw_bytes, [[0], [1], [8], [16], [300]]),
+        ("list", raw_list, [[0], [1], [5], [100]]),
+        ("roundTrip", raw_signed, [[0], [-5], [2**31 - 1], [-2**31]]),
+    ]
+
+    # ------------------------------------------------------------------ unsafe_buf
+    # SPEC-v3 §2.4's capacities: a push to a unique block with room stays; otherwise a new
+    # block of capacity `cap` (a copy for uniqueness) or max(need, 2 cap, 32) (growth).
+
+    def buf_agree(n, at, seed):
+        length, cap, rc = 0, 0, 1
+        for i in range(n):
+            if i == at:
+                rc = 2
+            need = length + 1
+            if not (rc == 1 and need <= cap):
+                cap = cap if need <= cap else max(need, 2 * cap, 32)
+                rc = 1
+            length = need
+        return length * 1000000 + cap
+
+    CASE["unsafe_buf"] = [
+        ("agree", buf_agree, [[0, 0, 1], [1, 5, 1], [10, 3, 5], [33, 32, 0], [40, 0, 9],
+                              [100, 37, 200], [70, 64, 255]]),
+    ]
+
     # ------------------------------------------------------------------ eff_moves
     # Budget's model is Quota(used, limit); `take` refuses what exceeds the room left.
 

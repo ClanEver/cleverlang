@@ -353,7 +353,7 @@
           "name": "storage.modifier.visibility.clever"
         },
         {
-          "match": "\\b(partial|inline|pure|kernel|comptime|macro|operator|suspend)\\b(?=\\s+(?:fun|extern|partial|export)\\b)",
+          "match": "\\b(partial|inline|pure|kernel|comptime|macro|operator|suspend|unsafe)\\b(?=\\s+(?:fun|extern|partial|export)\\b)",
           "name": "storage.modifier.clever"
         },
         {

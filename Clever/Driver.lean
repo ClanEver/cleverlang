@@ -241,7 +241,7 @@ def withCodecPrelude (prog : Syntax.Program) (src : String)
   return ⟨prog.decls ++ pre.decls⟩
 
 /-- The text of `Clever/Prelude/io.clv`: the standard capabilities and `Io` (SPEC-v3 §4.4).
-Lake does not track `include_str`: change this file when the prelude changes (rev 6). -/
+Lake does not track `include_str`: change this file when the prelude changes (rev 7). -/
 def ioPrelude : String := include_str "Prelude/io.clv"
 
 /-- `prog` with every declaration of the io prelude appended when it names any of them
@@ -261,6 +261,19 @@ def withIoPrelude (prog : Syntax.Program) (src : String)
   if !used then return prog
   return ⟨prog.decls ++ pre.decls⟩
 
+/-- The text of `Clever/Prelude/unsafe.clv`: permission tokens (SPEC-v3 §11.4). -/
+def unsafePrelude : String := include_str "Prelude/unsafe.clv"
+
+/-- `prog` with the declarations of the unsafe prelude when it names `Perm`, `RawPtr` or
+`unsafe` (and declares none of the prelude's names itself). -/
+def withUnsafePrelude (prog : Syntax.Program) (toks : Array Syntax.Token) :
+    Except String Syntax.Program := do
+  let pre ← (Syntax.Parser.parseProgram unsafePrelude).mapError (s!"Clever/Prelude/unsafe.clv:" ++ ·)
+  let names := pre.decls.map (·.name)
+  if prog.decls.any (names.contains ·.name) then return prog
+  unless (identsOf toks).any (["Perm", "RawPtr", "unsafe"].contains ·) do return prog
+  return ⟨prog.decls ++ pre.decls⟩
+
 /-- A resolved package build (`Pkg.resolve`) as a surface AST with the prelude
 declarations it uses, checked for `@hw` outside the prelude. -/
 def finishParse (prog : Syntax.Program) (src : String) : Except String Syntax.Program := do
@@ -274,7 +287,7 @@ def finishParse (prog : Syntax.Program) (src : String) : Except String Syntax.Pr
   -- the source is lexed once for the four preludes
   let toks ← Syntax.Lexer.tokenize src
   withOrdPrelude (← withShowPrelude (← withCodecPrelude
-    (← withIoPrelude (← withPrelude prog src toks) src toks) src toks) src toks) src toks
+    (← withIoPrelude (← withUnsafePrelude (← withPrelude prog src toks) toks) src toks) src toks) src toks) src toks
 
 /-- `parse`, also returning the package resolution of a combined source (`sealPackages`
 needs it; resolving lexes and parses every file again). -/

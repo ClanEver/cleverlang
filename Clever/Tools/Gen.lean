@@ -107,7 +107,7 @@ partial def GenEnv.canGenIn (g : GenEnv) (seen : List String) : Ty → Bool
     | none => false
   | .vec .. | .tuple _ | .tvar _ => false
   -- heap values are not generated (laws over them are not implemented yet, SPEC-v3 §2)
-  | .buf _ | .str => false
+  | .buf _ | .str | .rawPtr => false
 
 def GenEnv.canGen (g : GenEnv) (t : Ty) : Bool := g.canGenIn [] t
 
@@ -158,6 +158,7 @@ partial def GenEnv.random (g : GenEnv) : Ty → GenM Value
   | .vec .. | .tuple _ | .tvar _ => pure .unit
   | .buf e => pure (.buf e [])
   | .str => pure (.str [])
+  | .rawPtr => pure (.uint .w64 0)
 
 /-- Edge candidates of type `t`: every edge value of a scalar; for an aggregate the three
 uniform fills `0`, `1`, `max`; for a slice also the empty one. -/
@@ -181,7 +182,7 @@ partial def GenEnv.edgeCands (g : GenEnv) : Ty → Array Value
         let cs := v.fields.map fun f => (g.edgeCands f.ty)[0]?
         if cs.all (·.isSome) then some (.variant t v.name (cs.filterMap id)) else none
     | none => #[]
-  | .vec .. | .tuple _ | .buf _ | .tvar _ | .str => #[]
+  | .vec .. | .tuple _ | .buf _ | .tvar _ | .str | .rawPtr => #[]
 
 /-- The edge phase: every combination of candidates when there are at most `cap`, else `cap`
 sampled combinations. -/

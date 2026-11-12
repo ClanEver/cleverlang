@@ -72,7 +72,7 @@ def scalarW? : Ty → Option W
 of a heap value (`Buf<T>`, SPEC-v3 §2.4: a pointer to its block). -/
 def valTy? : Ty → Option VTy
   | .vec l n => some (.vec (wOf l) n)
-  | .buf _ => some .ptr
+  | .buf _ | .rawPtr => some .ptr
   | t => (scalarW? t).map VTy.bv
 
 /-- How a Core binding is stored. -/
@@ -981,7 +981,9 @@ partial def scalar (e : Core.Expr) : M (Option Operand) := do
     | .val o => pure o
     | .slot id _ => pure (some (.local id))
   | .sliceOp t pos op places args chk => atSite pos (exprText 4 e) do
-    if op.isBuf then bufOp t op places args else sliceOp op places args chk
+    if op.isBuf then bufOp t op places args
+    else if op.isRaw then rawOp t op args
+    else sliceOp op places args chk
   | .construct .. => fail "aggregate expression in scalar position"
   | .variantField t x v k =>
     let a ← aggPtr x
@@ -1144,6 +1146,27 @@ partial def slicePlace (p : Core.Place) (write : Bool := false) : M (Addr × Ope
         else pure h
       pure ({ base := h, offset := Heap.offData }, ← lenOf h)
     | t => fail s!"slice place of type {t}"
+
+/-- The operations of unsafe code on `RawPtr` (SPEC-v3 §11.4): heap blocks, loads and stores
+at an address and an offset. The permission token is a ghost (not an argument). -/
+partial def rawOp (t : Ty) (op : Core.SliceOp) (args : List Core.Expr) : M (Option Operand) := do
+  let vs ← args.mapM fun a => do need (← scalar a)
+  match op, vs with
+  | .rawAlloc, [n] =>
+    let d ← fresh .ptr "raw"
+    emit (.halloc d n 16)
+    pure (some (.local d))
+  | .rawFree, [p] => emit (.hfree p); pure none
+  | .rawLoad, [p, off] =>
+    loadTy t { base := p, index := some off, scale := 1 }
+  | .rawStore, [p, off, v] =>
+    storeTy (args.getD 2 default).ty { base := p, index := some off, scale := 1 } (some v)
+    pure none
+  | .rawOffset, [p, k] =>
+    let d ← fresh .ptr "raw"
+    emit (.addr d { base := p, index := some k, scale := 1 })
+    pure (some (.local d))
+  | _, _ => fail "unsafe operation: bad arguments"
 
 /-- The slice operations of v1 §3 (`Core.SliceOp`). -/
 partial def sliceOp (op : Core.SliceOp) (places : List Core.Place) (args : List Core.Expr)
@@ -2312,6 +2335,12 @@ def lowerFunc (ctx : Ctx) (f : Core.Func) (name : String) (part : Part) (exporte
       if p.mode == .own && p.ty.isHeap then
         let id ← fresh .ptr p.name
         bindVar p.name (.mem (← newCell (.local id) p.name))
+        ps := ps.push id
+        continue
+      -- an address of unsafe code is a value, not a pointer to one (SPEC-v3 §11.4)
+      if p.mode == .own && p.ty == .rawPtr then
+        let id ← fresh .ptr p.name
+        bindVar p.name (.val (some (.local id)))
         ps := ps.push id
         continue
       match paramVTys p with

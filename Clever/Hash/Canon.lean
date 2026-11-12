@@ -136,6 +136,7 @@ partial def ty : Ty → W Unit
   | .adt n as => do tag "T.adt"; ref n; list as ty
   | .buf e => do tag "T.buf"; ty e
   | .str => tag "T.str"
+  | .rawPtr => tag "T.rawPtr"
   | .tvar n => do
     tag "T.tvar"
     match (← get).tvars.idxOf? n with

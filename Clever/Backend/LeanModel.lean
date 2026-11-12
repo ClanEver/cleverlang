@@ -496,6 +496,8 @@ partial def tyStr (env : Env) : Ty → String
   -- SPEC-v3 §2.9: `Buf T ↦ Array T` (`Bytes ↦ Array UInt8`)
   | .buf e => s!"(Array {tyStr env e})"
   | .str => "(Array UInt8)"
+  -- an address of unsafe code (SPEC-v3 §11.4): a number in the model
+  | .rawPtr => "UInt64"
   -- a type parameter of a generic definition (SPEC-v3 §3.8): its Lean binder
   | .tvar n => quoteIdent n
 
@@ -1143,7 +1145,9 @@ partial def compileExpr (fc : FCtx) : Expr → CM CE
       let some et := p.elemTy? | throw "LeanModel: toBuf of a non-slice"
       pure { lines := pl, term := convTerm p.ty (.slice et) (getPath fc.env root path),
              stable := !fc.assigned.contains p.root }
-    | _, _, _ => throw s!"LeanModel: malformed slice operation of type {ty}"
+    | op, _, _ =>
+      if op.isRaw then throw "LeanModel: unsafe code is not modelled (SPEC-v3 §11.4: its model runs over the memory of Backend/LeanModel/Mem.lean, U2)"
+      throw s!"LeanModel: malformed slice operation of type {ty}"
 
 /-- Evaluate a place's index expressions (root first) with their bounds checks. Returns the
 lines, the Lean root variable, and the path (index terms frozen into temps). -/

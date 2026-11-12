@@ -4169,7 +4169,7 @@ every program (traps compared with the interpreter's reason, exactly), and the o
 the programs with limbs, narrow and signed widths, the heap and `par for`). Node runs with
 a 60 MB thread stack where the hard limit allows it, for 10^4-deep recursion.
 
-**J3: U2 and the proof half of U3 built; U1 not built.** `Clever/Backend/LeanModel/Mem.lean`
+**J3: U1, U2 and the proof half of U3 built.** `Clever/Backend/LeanModel/Mem.lean`
 holds the memory model `Mem := Nat → UInt8` (64-bit fields, copies, frame lemmas) and
 permission tokens `Perm` (a byte range with a fraction `num / den`) as predicates:
 `store8`/`store64` take a proof that the token is full and covers the bytes, so code
@@ -4184,18 +4184,53 @@ transcribed over it (`push` writes in place only with the full token, else throu
 `push_self` (`abs (push i v) i = (abs i).push v`), `push_other` (every other reference
 keeps its value, copy-on-write included), `push_inv`/`share_inv`/`drop_inv` (the
 invariant is kept), `share_abs`, `drop_abs`, `len_refines`, `get_refines`; only
-`propext`, `Classical.choice`, `Quot.sound` (`tests/unsafe/check.sh`). **Not built:**
-U1 (`unsafe fun`, `unsafe { }`, `RawPtr` and its operations, `Perm` as an affine Clever
-type erased at Mono). §0.6 orders it after poly P2 (generic `data`, which `load<T>` /
-`store<T>` and `Perm<p, n, q>` build on), and P2 has not landed (§3 Status), so U1 is
-still blocked. So the operations
-above are a Lean transcription of the Flow helpers rather than a Clever module
-`lib/std/unsafe/buf.clv`, Lower does not call such a module, the agreement between the
-transcription and the Flow helpers is by reading (each definition cites the helper it
-follows) and by the differential heap tests of §2, not proved; the trust report's `heap
-runtime refines model` row and the lockfile's record of `unsafe` blocks wait for U1. The
-model's allocator is a bump allocator (addresses are unobservable) and the `flags` field
-is not modeled.
+`propext`, `Classical.choice`, `Quot.sound` (`tests/unsafe/check.sh`). The model's
+allocator is a bump allocator (addresses are unobservable) and the `flags` field is not
+modeled.
+
+**U1 built (stream `lang-effects`, 2026-11-12).** §0.6 ordered U1 after poly P2 (generic
+`data`); generic records and enums are on `main` (§3 status), so it is no longer blocked.
+- `unsafe fun f(..)` (also `export unsafe fun`, `unsafe partial fun`) and the expression
+  `unsafe { .. }`. Only unsafe code may call an `unsafe fun` (`` `f` is an `unsafe fun`: call
+  it from unsafe code ``) and use the operations below; outside it they are refused.
+- `RawPtr` (`Ty.rawPtr`): an address, a Flow `ptr` (8 bytes in memory). A value like any
+  other (parameters, locals, results, record fields, tuple components), never across an
+  export or extern boundary. Its operations, in unsafe code only, are written as calls:
+  `alloc(n): (RawPtr, Perm)` (a zeroed heap block, `halloc`; traps `out of memory` like it),
+  `free(p, perm)` (`hfree`; consumes the token), `load<T>(p, off, perm)` (borrows `&Perm`),
+  `store<T>(p, off, v, perm)` (needs `&mut Perm`, the full permission: a `&Perm` is refused),
+  `offset(p, k)`; `T` an integer type of at most 64 bits or `RawPtr`, little-endian. Core
+  `SliceOp.rawAlloc/rawFree/rawLoad/rawStore/rawOffset`; Lower emits `halloc`, `hfree`,
+  `load`, `store`, `addr`; nothing is checked at run time (an access outside a live block is
+  undefined: the interpreter stops with an error, not a trap). Secrecy (§9): no secret
+  address, offset or size, no secret stored into unsafe memory.
+- `Perm` (`Clever/Prelude/unsafe.clv`): a capability of the standard prelude, so it is affine
+  by the capability rules (moves checked, never copied, shared or constructed by safe code;
+  unsafe code mints one with `Perm()`), with the attenuations `perm.split(at): (Perm, Perm)`
+  and `a.join(b): Perm`. Its model has no field, so a token occupies no memory and no code
+  reads it (erased in effect; Mono does not remove the zero-size parameters). It carries no
+  range or fraction: `Perm<p, n, q>` and the checks that a token covers the bytes touched
+  are the Lean model's (`Mem.lean`, U2), not the type checker's.
+- `lib/std/unsafe_buf.clv` (one directory: a package is the files of its directory, §8.1):
+  §2.4's `Buf<U8>` alloc, len, cap, get, share (splits the token), drop (consumes it),
+  reserve and push as unsafe Clever, tested against the built-in `Bytes` on every target
+  (`tests/cases/unsafe_buf.clv`: lengths, capacities and contents after every push, a second
+  reference kept across copy-on-write). The refinement statements are U3's theorems about
+  the transcription in `Mem.lean` (`push_self`, `push_other`, `get_refines`, `len_refines`,
+  `drop_abs`, the invariant lemmas); that the module follows the same rules is tested.
+- Tests: `tests/cases/unsafe_raw.clv` (bytes, a linked list through `load<RawPtr>`, split
+  and join, signed values) and `unsafe_buf.clv` on interp, C, wasm and JS; `err_unsafe_*`
+  (operations outside unsafe code, calling an `unsafe fun` from safe code, a token used after
+  `free`, a second holder, minting outside unsafe code, `store` through `&Perm`, `RawPtr` at
+  an export, a secret offset).
+
+**Not built:** the Lean model of unsafe code (U2's memory model is not wired to the
+emitter: a program with unsafe code reports `skip: unsafe code` in the Lean column); Lower
+calling `lib/std/unsafe_buf.clv` instead of the Flow helpers of `Clever/Flow/Heap.lean` (the
+switch is worth making when the emitted module's Lean model runs over `Mem`, so that U3's
+theorems are about the code Lower calls; until then it would change every heap program's
+code and trust report for no proof); the trust report's `heap runtime refines model` row and
+the lockfile's record of `unsafe` blocks; `frac(q)`.
 
 **J4 not attempted.** LNSym (`leanprover/LNSym`, main) needs Lean v4.35.0 and its own
 dependency set, while Clever is on v4.34.0, so it cannot be a dependency of this package

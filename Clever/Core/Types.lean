@@ -120,6 +120,9 @@ inductive Ty where
   Elab sees it: `Core/Strings.lean` erases it to `buf u8` before every later pass (the host
   interface keeps it in `Func.hostSig`). -/
   | str
+  /-- `RawPtr` (SPEC-v3 §11.4): an address, usable only in `unsafe` code; a Flow `ptr`
+  (8 bytes in memory on every target). Not affine, never dropped. -/
+  | rawPtr
   deriving Repr, BEq, Inhabited, Hashable
 
 namespace Ty
@@ -298,6 +301,7 @@ partial def toString : Ty → String
   | .buf e => s!"Buf<{toString e}>"
   | .tvar n => n
   | .str => "String"
+  | .rawPtr => "RawPtr"
 
 instance : ToString Ty := ⟨toString⟩
 
@@ -500,7 +504,7 @@ partial def Ty.sizeOf (env : RecordEnv) : Ty → Nat
   | .vec l n => n * l.bytes
   | .slice _ | .tuple _ | .tvar _ => 0
   -- a heap handle is an address in an 8-byte slot on every target (SPEC-v3 §2.4)
-  | .buf _ | .str => 8
+  | .buf _ | .str | .rawPtr => 8
   | .record r =>
     match env.find? r with
     | none => 0
@@ -533,7 +537,7 @@ partial def Ty.alignOf (env : RecordEnv) : Ty → Nat
   | .array e _ => Ty.alignOf env e
   | .vec l _ => l.bytes
   | .slice _ | .tuple _ | .tvar _ => 1
-  | .buf _ | .str => 8
+  | .buf _ | .str | .rawPtr => 8
   | .record r =>
     match env.find? r with
     | none => 1
@@ -692,6 +696,7 @@ partial def zero (env : RecordEnv) : Ty → Value
   | .buf e => .buf e []
   | .tvar _ => .unit
   | .str => .str []
+  | .rawPtr => .uint .w64 0
 
 /-- The source name of a declaration: another package's `pkg::Name` (SPEC-v3 §8.1) renders
 as `Name`. -/

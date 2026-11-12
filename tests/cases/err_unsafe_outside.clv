@@ -1,0 +1,5 @@
+// SPEC-v3 §11.4: the operations of RawPtr are unsafe code only
+export fun f(n: U64): U64 {
+  val (p, perm) = alloc(n)
+  0
+}

@@ -378,6 +378,12 @@ partial def exprCore (e : Expr) : M (Expr × Labels) := do
         reject "no leak by typing" "secret memory copied into a Buf (its elements are public)"
       pure (e', .pub)
     | .bufNew | .bufLit _ | .bufShare => pure (e', .pub)
+    -- unsafe code (SPEC-v3 §11.4): no secret address, offset or size; what is loaded is
+    -- public (raw memory carries no labels), a stored value must be public
+    | .rawAlloc | .rawFree | .rawLoad | .rawStore | .rawOffset =>
+      if sec (al 0) || sec (al 1) then reject "no secret addresses" "secret address, offset or size of unsafe memory"
+      if op == .rawStore && sec (al 2) then reject "no leak by typing" "secret value stored into unsafe memory"
+      pure (e', .pub)
   -- sum types (SPEC-v3 §1): every field of a variant is public (Elab rejects `Secret` in a
   -- variant field), so the tag a `when` branches on is public
   | .construct t v args =>

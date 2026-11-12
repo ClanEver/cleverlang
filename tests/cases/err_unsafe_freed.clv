@@ -1,0 +1,6 @@
+// SPEC-v3 §11.4: `free` consumes the token: the block cannot be read afterwards
+export fun f(): U64 = unsafe {
+  val (p, perm) = alloc(8)
+  free(p, perm)
+  load<U64>(p, 0, perm)
+}

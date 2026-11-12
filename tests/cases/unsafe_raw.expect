@@ -1,0 +1,26 @@
+>>> bytes 0
+0
+>>> bytes 1
+0
+>>> bytes 8
+7
+>>> bytes 16
+283
+>>> bytes 300
+35401
+>>> list 0
+0
+>>> list 1
+0
+>>> list 5
+30
+>>> list 100
+328350
+>>> roundTrip 0
+0
+>>> roundTrip -5
+-10
+>>> roundTrip 2147483647
+4294967294
+>>> roundTrip -2147483648
+-4294967296

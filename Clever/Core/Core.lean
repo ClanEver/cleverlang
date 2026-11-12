@@ -339,12 +339,35 @@ inductive SliceOp where
   /-- `s.toBuf()`: places `[s]`, a slice or array place; a new `Buf` with a copy of its
   elements (capacity exactly the length). -/
   | bufOfSlice
+  -- The operations of unsafe code on `RawPtr` (SPEC-v3 §11.4, U1). Places `[perm]`: the
+  -- permission token the operation needs (a ghost borrow, for the ownership checks; never
+  -- evaluated), or `[]`. Nothing is checked at run time: an access outside a live block is
+  -- undefined (an interpreter error, not a trap).
+  /-- `alloc(n)`: args `[n : U64]`; a fresh zeroed heap block of `n` bytes (`halloc`), its
+  address. Traps `out of memory` as `halloc` does. -/
+  | rawAlloc
+  /-- `free(p, perm)`: args `[p]`; releases the block `p` (`hfree`). -/
+  | rawFree
+  /-- `load<T>(p, off, perm)`: places `[perm]`, args `[p, off : U64]`; the `T` (`uint w` or
+  `sint w`, `w ≤ 64`, or `RawPtr`) at `p + off`, little-endian. -/
+  | rawLoad
+  /-- `store<T>(p, off, v, perm)`: places `[perm]`, args `[p, off, v]`. -/
+  | rawStore
+  /-- `p.offset(k)`: args `[p, k : U64]`; the address `p + k`. Pure. -/
+  | rawOffset
   deriving Repr, BEq, Inhabited
 
 /-- Does the operation write its first place? -/
 def SliceOp.writes : SliceOp → Bool
   | .store .. | .copyFrom | .fill | .vstore .. => true
   | .bufPush | .bufPushInt .. | .bufAppend | .bufResize | .bufTruncate => true
+  -- not a write of the place, but never pure: memory changes, or a new block each time
+  | .rawAlloc | .rawFree | .rawStore => true
+  | _ => false
+
+/-- An operation of unsafe code (SPEC-v3 §11.4)? -/
+def SliceOp.isRaw : SliceOp → Bool
+  | .rawAlloc | .rawFree | .rawLoad | .rawStore | .rawOffset => true
   | _ => false
 
 /-- A `Buf` operation (SPEC-v3 §2.2)? -/
@@ -356,7 +379,7 @@ def SliceOp.isBuf : SliceOp → Bool
 /-- Does the operation allocate heap memory (or may it, when it grows)? -/
 def SliceOp.allocates : SliceOp → Bool
   | .bufWithCap | .bufZeros | .bufPush | .bufPushInt .. | .bufAppend | .bufResize
-  | .bufTruncate | .bufOfSlice => true
+  | .bufTruncate | .bufOfSlice | .rawAlloc => true
   | _ => false
 
 mutual

@@ -1,0 +1,7 @@
+// SPEC-v3 §11.4: a token is affine: it cannot be held twice
+export fun f(): U64 = unsafe {
+  val (p, perm) = alloc(8)
+  val again = perm
+  store<U64>(p, 0, 1, perm)
+  0
+}

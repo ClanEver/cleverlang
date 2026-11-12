@@ -1,0 +1,19 @@
+// Permission tokens of unsafe code (SPEC-v3 §11.4). Embedded in the compiler: a program that
+// names `Perm`, `RawPtr` or `unsafe` gets it (`Driver.parse`).
+//
+// A `Perm` is the right to touch some bytes of unsafe memory: `alloc(n)` returns the full
+// token of its block, `load` borrows a token, `store` borrows it `&mut` (the full permission),
+// `free` consumes it. A token is a capability of no authority outside unsafe code: affine
+// (moved, never copied or shared, checked like every capability), built only by unsafe code
+// (`Perm()`) and by its own members, and a ghost: its model has no field, so it occupies no
+// memory and no code reads it. It does not say which bytes it covers (`Perm<p, n, q>`, whose
+// range and fraction the Lean memory model of Backend/LeanModel/Mem.lean states, is U2).
+data PermGhost()
+
+@world
+cap class Perm models PermGhost {
+  // the token cut in two (the bytes before `at` and the rest)
+  fun split(this, at: U64): (Perm, Perm) = (Perm(), Perm())
+  // two tokens of adjacent ranges as one
+  fun join(this, other: Perm): Perm = Perm()
+}

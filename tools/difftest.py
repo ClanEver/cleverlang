@@ -467,12 +467,15 @@ class Runner:
             cell.add(got == w, f"{fn} {' '.join(args)}: want {short(w, 120)!r}, got {short(got, 120)!r}")
 
     # -- Lean model
-    def lean(self, name, src, calls, cell, fragment=frozenset()):
+    def lean(self, name, src, calls, cell, fragment=frozenset(), unsafe=frozenset()):
         # SPEC-v3 §2.5: the model does not model resources, so a call whose expected
         # result is a resource trap is not run there (`skip: resource trap`); SPEC-v3 §10.5:
         # a `suspend` export is the program fragment, which the model leaves out
         # (`skip: program fragment`)
         kept = [c for c in calls if c[2] not in RESOURCE_TRAPS and c[0] not in fragment]
+        # SPEC-v3 §11.4: unsafe code is not in the Lean model yet (its memory model is U2)
+        if any(c[0] in unsafe for c in calls):
+            return cell.skip("unsafe code")
         if calls and not kept:
             if any(c[0] in fragment for c in calls):
                 return cell.skip("program fragment")
@@ -751,7 +754,8 @@ def main(argv):
         # side: each writes its own files under out/
         if "lean" in targets:
             fragment = frozenset(n for n, s in sigs.items() if getattr(s, "suspend", False))
-            lean_jobs.append(lean_pool.submit(timed, rel, "lean", r.lean, name, rel, calls, cells["lean"], fragment))
+            unsafe = frozenset(n for n, s in sigs.items() if getattr(s, "unsafe", False))
+            lean_jobs.append(lean_pool.submit(timed, rel, "lean", r.lean, name, rel, calls, cells["lean"], fragment, unsafe))
         else:
             cells["lean"].skip()
         work = []

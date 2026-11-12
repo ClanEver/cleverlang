@@ -1,0 +1,3 @@
+// SPEC-v3 §11.4: an unsafe fun is called only from unsafe code
+unsafe fun peek(p: RawPtr, perm: &Perm): U64 = load<U64>(p, 0, perm)
+fun g(p: RawPtr, perm: &Perm): U64 = peek(p, perm)

@@ -357,6 +357,9 @@ structure FunDecl where
   decreasesPos : Pos := {}
   /-- `partial fun` (SPEC-v3 §4.2): the program fragment; may diverge. -/
   isPartial : Bool := false
+  /-- `unsafe fun` (SPEC-v3 §11.4): may use `RawPtr` and its operations; callable only from
+  unsafe code. -/
+  isUnsafe : Bool := false
   /-- `suspend fun` (SPEC-v3 §10.2): the program fragment; may suspend (await, scopes). -/
   isSuspend : Bool := false
   /-- `kernel fun` (SPEC-v3 §5.2): the body and its callees satisfy the GPU kernel profile. -/

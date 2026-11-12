@@ -1,0 +1,2 @@
+// SPEC-v3 §11.4: `store` needs the full permission (`&mut Perm`); a `&Perm` is not
+unsafe fun poke(p: RawPtr, perm: &Perm) { store<U64>(p, 0, 1, perm) }

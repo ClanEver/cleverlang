@@ -29,7 +29,7 @@ export const allKeywords = Object.values(keywords).flat();
 // Each entry: the word and the context (a lookahead) in which the grammar colors it.
 export const contextual = {
   // declaration modifiers before `fun` / `extern` / `partial` (Parser.lean `startsDecl`)
-  funModifier: ["partial", "inline", "pure", "kernel", "comptime", "macro", "operator", "suspend"],
+  funModifier: ["partial", "inline", "pure", "kernel", "comptime", "macro", "operator", "suspend", "unsafe"],
   // `actor class`, `value class`, `cap class C models M`
   classKind: ["actor", "value", "cap"],
   classWord: ["class", "models"],

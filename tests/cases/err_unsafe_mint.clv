@@ -1,0 +1,5 @@
+// SPEC-v3 §11.4: only unsafe code makes a permission token
+fun f(): U64 {
+  val perm = Perm()
+  0
+}

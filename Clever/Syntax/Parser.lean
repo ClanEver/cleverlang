@@ -552,7 +552,8 @@ partial def parsePrimary : P Expr := do
       return .parReduce t.pos gpuRed grain idx srcs (.block bp ss)
   -- `scope { .. }` and `spawn { .. }` (SPEC-v3 §10.1): a call of `scope` / `spawn` with the
   -- block as its one argument; `scope` and `spawn` are otherwise ordinary identifiers
-  if t.tok == .ident "scope" || t.tok == .ident "spawn" then
+  -- `unsafe { .. }` (SPEC-v3 §11.4) likewise: a call of `unsafe` with the block
+  if t.tok == .ident "scope" || t.tok == .ident "spawn" || t.tok == .ident "unsafe" then
     let s ← get
     if (tokAt s (s.i + 1)).tok == .lbrace then
       bump_
@@ -1602,6 +1603,10 @@ partial def parseDecl : P Decl := do
     if (tokAt s s.i).tok == .ident "partial" && (tokAt s (s.i + 1)).tok == .kw .fun then
       bump_
       return .func { (← parseFun t.pos true false) with isPartial := true }
+    -- `export unsafe fun` (SPEC-v3 §11.4)
+    if (tokAt s s.i).tok == .ident "unsafe" && (tokAt s (s.i + 1)).tok == .kw .fun then
+      bump_
+      return .func { (← parseFun t.pos true false) with isUnsafe := true }
     -- `export suspend fun` (SPEC-v3 §10.2)
     if (tokAt s s.i).tok == .ident "suspend" && (tokAt s (s.i + 1)).tok == .kw .fun then
       bump_
@@ -1791,6 +1796,16 @@ partial def parseDecl : P Decl := do
       bump_
       return .func { (← parseFun t.pos false false) with isPartial := true }
     expected "a declaration (`partial` must be followed by `fun`)"
+  | .ident "unsafe" =>
+    -- `unsafe fun` (SPEC-v3 §11.4); `unsafe` is contextual here
+    let s ← get
+    if (tokAt s (s.i + 1)).tok == .kw .fun then
+      bump_
+      return .func { (← parseFun t.pos false false) with isUnsafe := true }
+    if (tokAt s (s.i + 1)).tok == .ident "partial" && (tokAt s (s.i + 2)).tok == .kw .fun then
+      bump_; bump_
+      return .func { (← parseFun t.pos false false) with isUnsafe := true, isPartial := true }
+    expected "a declaration (`unsafe` must be followed by `fun`)"
   | .ident "suspend" =>
     -- `suspend fun` (SPEC-v3 §10.2); `suspend` is contextual here
     let s ← get
@@ -1852,6 +1867,7 @@ def startsDecl : P Bool := do
   | .ident "actor" | .ident "value" => n == .ident "class"
   | .ident "partial" | .ident "inline" | .ident "pure" | .ident "comptime"
   | .ident "operator" | .ident "macro" | .ident "suspend" => n == .kw .fun || n == .kw .extern || n == .ident "partial"
+  | .ident "unsafe" => n == .kw .fun || n == .ident "partial"
   | _ => false
 
 /-- Script mode (SPEC-v3 §7.1, owner `script`): declarations and top-level statements may

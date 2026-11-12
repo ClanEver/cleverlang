@@ -89,6 +89,7 @@ const probes = {
   partial: "partial fun f() {}", inline: "inline fun f() {}", pure: "pure extern fun f(): U64",
   kernel: "kernel fun f() {}", comptime: "comptime fun f() {}", macro: "macro fun f() {}",
   operator: "operator fun H.plus(this, o: H): H", suspend: "suspend fun f() {}",
+  unsafe: "unsafe fun f() {}",
   actor: "actor class A(var n: U64) {", value: "value class V(val v: U32)", cap: "cap class C models M {",
   class: "value class V(val v: U32)", models: "cap class C models M {",
   module: "module M(N: U64) {", instance: "instance X = M(4)", trait: "trait T {", impl: "impl T for H {",

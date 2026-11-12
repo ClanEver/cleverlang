@@ -756,7 +756,9 @@ class Sig:
                 "names": [n for n, _, _ in self.params], "ret": self.rtype}
 
 
-HEADER = re.compile(r"\b(export|extern)\s+(partial\s+|suspend\s+)?fun\s+(\w+)\s*\(")
+HEADER = re.compile(r"\b(export|extern)\s+(partial\s+|suspend\s+|unsafe\s+)?fun\s+(\w+)\s*\(")
+# unsafe code (SPEC-v3 §11.4): the Lean model does not model it (U2)
+UNSAFE = re.compile(r"\bunsafe\s*(\{|fun\b|partial\b)")
 
 
 def signatures(src):
@@ -805,4 +807,5 @@ def signatures(src):
             ret = None if em and em.group(1) == "=" else "Unit"
         sigs[name] = Sig(name, params, ret, kind, consts, recs, lays)
         sigs[name].suspend = suspend
+        sigs[name].unsafe = bool(UNSAFE.search(src))
     return sigs

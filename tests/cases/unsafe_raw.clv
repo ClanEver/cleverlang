@@ -1,0 +1,52 @@
+// SPEC-v3 §11.4 (U1): unsafe code. `unsafe fun` and `unsafe { }` use `RawPtr` and its
+// operations; every access needs a permission token: `load` borrows one, `store` borrows it
+// `&mut` (the full permission), `free` consumes it, `alloc` returns the full token of its
+// block. Tokens split and join; they are affine and occupy no memory.
+
+// the sum of `n` bytes at `p`
+unsafe fun sum(p: RawPtr, n: U64, perm: &Perm): U64 {
+  var s = 0u64
+  for (i in 0u64 until n) { s = s + load<U8>(p, i, perm).toU64() }
+  s
+}
+
+// bytes i * 3, then one 64-bit word over the first eight, summed
+export fun bytes(n: U64): U64 = unsafe {
+  val (p, perm) = alloc(n)
+  for (i in 0u64 until n) { store<U8>(p, i, (i * 3).truncU8(), perm) }
+  if (n >= 8) { store<U64>(offset(p, 0), 0, 7, perm) }
+  val s = sum(p, n, perm)
+  free(p, perm)
+  s
+}
+
+// A list of `n` nodes {value: U64, next: RawPtr} in one block; the token is split into the
+// halves the two loops write, and joined again before it is freed.
+export fun list(n: U64): U64 = unsafe {
+  val (p, perm) = alloc(16 * n + 16)
+  val (front, back) = perm.split(8 * n + 8)
+  var both = front.join(back)
+  for (i in 0u64 until n) {
+    val node = offset(p, 16 * i)
+    store<U64>(node, 0, i * i, both)
+    store<RawPtr>(node, 8, offset(p, 16 * i + 16), both)
+  }
+  // follow the links
+  var cur = p
+  var total = 0u64
+  for (i in 0u64 until n) {
+    total = total + load<U64>(cur, 0, both)
+    cur = load<RawPtr>(cur, 8, both)
+  }
+  free(p, both)
+  total
+}
+
+// signed values round-trip
+export fun roundTrip(x: I32): I64 = unsafe {
+  val (p, perm) = alloc(8)
+  store<I32>(p, 4, x, perm)
+  val y = load<I32>(p, 4, perm)
+  free(p, perm)
+  y.toI64() * 2
+}
