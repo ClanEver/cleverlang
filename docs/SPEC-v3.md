@@ -3738,7 +3738,7 @@ a fixed Chase-Lev deque (1024 entries) of tasks; a task is `(fn, ctx, lo, hi, gr
 done)` in the stack frame of the call that forked it, so a fork allocates nothing.
 `clv_par_for(count, ctx, fn)` on a pool thread runs `[0, count)` by **lazy binary
 splitting**: while more than a grain is left and its deque holds fewer than
-`CLEVER_SLACK` tasks (default 2), it pushes the upper half and continues with the lower
+`CLEVER_SLACK` tasks (default 8), it pushes the upper half and continues with the lower
 half; otherwise it runs one grain and checks again. A thread joining a task that was
 stolen runs other stolen tasks until it is done (no blocking). Idle workers steal from
 random victims. So a fork costs a push and a pop when nothing is stolen, and a call deep
@@ -3767,6 +3767,35 @@ removed: their programs are legal now and their shapes run in `conc_nested` (`ne
 `nestCall`, `mixed`). `tests/par/run.sh` (now a section of `tests/run.sh`) runs
 `conc_nested` through `tests/par/nested_driver.c` at sizes that fork deeply, on 1, 2, 16
 and all threads, with and without ThreadSanitizer, against the sequential build.
+
+**Measured** (2026-11-12, `bench/forkjoin/run.sh 7`, the 18-core M-series host: 6
+performance and 12 efficiency cores, load below 8 under the bench lock; best of 7; Clever
+through `clever c` + `clang -O3` on this runtime, Rust 1.98.1 `--release`, LTO, rayon 1.12;
+the same algorithm and cutoff on both sides; results checked equal):
+
+| Program | Clever 1 thr | Clever 18 | speedup | rayon 1 | rayon 18 | speedup | Clever/rayon at 18 |
+|---|---|---|---|---|---|---|---|
+| fib 30, a fork per call | 6.08 ms | 0.67 ms | 9.1x | 9.08 ms | 0.82 ms | 11.1x | 0.81 |
+| fib 35, a fork per call | 67.9 ms | 6.60 ms | 10.3x | 101.0 ms | 6.92 ms | 14.6x | 0.95 |
+| fib 35, sequential below 22 | 20.5 ms | 1.22 ms | 16.8x | 14.3 ms | 1.03 ms | 13.9x | 1.19 |
+| mergesort 1M U64 (join above 8192) | 52.8 ms | 8.63 ms | 6.1x | 51.2 ms | 8.71 ms | 5.9x | 0.99 |
+| mergesort 10M U64 (above 16384) | 623 ms | 97.5 ms | 6.4x | 598 ms | 91.4 ms | 6.5x | 1.07 |
+| 10M U64, rayon `par_sort_unstable` | (as above) | 91.4 ms | | 199 ms | 22.4 ms | 8.9x | 4.08 |
+| tree sum, height 22, index links | 3.21 ms | 0.27 ms | 11.8x | 5.72 ms | 0.44 ms | 13.0x | 0.62 |
+| tree sum, height 24, index links | 12.9 ms | 1.14 ms | 11.3x | 23.0 ms | 2.06 ms | 11.2x | 0.55 |
+| tree sum, height 24, rayon over `Box` enum | (index links) | 1.28 ms | | 35.2 ms | 3.97 ms | 8.9x | 0.32 |
+| N-Queens 12 (rows 0-2 parallel) | 3.79 ms | 0.28 ms | 13.5x | 4.01 ms | 0.38 ms | 10.5x | 0.73 |
+| N-Queens 13 | 22.6 ms | 3.30 ms | 6.9x | 23.5 ms | 3.07 ms | 7.7x | 1.07 |
+| N-Queens 14 | 134 ms | 10.4 ms | 12.9x | 132 ms | 10.2 ms | 13.0x | 1.02 |
+
+So on the same programs Clever's fork-join is within about 20% of rayon either way
+(0.55x-1.19x of rayon's all-core time): the fork itself is as cheap (fib with a fork per
+call is 6.6 vs 6.9 ms) and the scaling is the same (6-17x on 6 P + 12 E cores; mergesort
+is memory-bound). The one large gap is not the runtime but the algorithm: rayon's
+`par_sort_unstable` (pattern-defeating quicksort, in-place) is 4.1x faster than the
+top-down mergesort both sides run. `CLEVER_SLACK` was swept (1, 2, 4, 8, 16, 32, 64): 1-2
+fork too little in recursions (fib 35: 18-38 ms), 4-8 were best, 8 is the default. Bend 2
+is not installed on the host (`command -v bend` is empty), so it is not compared.
 
 **Not built.** Heap reads in components: §2.3 allows reading captured heap values through
 `&`, but `Moves.lean` still refuses any heap-typed expression in a parallel body, and

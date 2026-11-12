@@ -29,7 +29,7 @@
  * Build flags: -DCLEVER_RT_SEQUENTIAL (no threads at all). -DCLEVER_RT_FORCE_PTHREAD is
  * accepted and changes nothing (the pool is the only implementation on every OS).
  * Environment: CLEVER_THREADS=N; CLEVER_SLACK=K, the tasks a deque keeps before its owner
- * stops forking (default 2). */
+ * stops forking (default 8). */
 #include "clever_rt.h"
 
 #include <stdlib.h>
@@ -64,7 +64,7 @@ typedef struct {
 } clv_worker;
 
 static unsigned clv_threads = 1;
-static int64_t clv_slack = 2;
+static int64_t clv_slack = 8;
 static pthread_once_t clv_threads_once = PTHREAD_ONCE_INIT;
 
 static void clv_read_threads(void) {

@@ -1,0 +1,13 @@
+[package]
+name = "forkjoin_rayon"
+version = "0.1.0"
+edition = "2021"
+description = "The fork-join programs of bench/forkjoin/forkjoin.clv in Rust with rayon, for bench/forkjoin/run.sh"
+
+[dependencies]
+rayon = "1.12"
+
+[profile.release]
+panic = "abort"
+lto = "fat"
+codegen-units = 1

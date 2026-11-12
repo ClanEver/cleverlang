@@ -1,0 +1,132 @@
+// Fork-join benchmarks (SPEC-v3 §10.9): recursive divide-and-conquer on the work-stealing
+// runtime. Every program takes a `cut`: below it the recursion is sequential (no `par`),
+// so the runtime's own grain and an explicit cutoff can be compared. bench/forkjoin/run.sh
+// drives them against Rust rayon.
+
+// ---- Fibonacci: one parallel `let` per call above `cut` (fork overhead) ----
+fun fibSeq(n: U64): U64 decreases (n) {
+  if (n < 2u64) { n } else { fibSeq(n - 1u64) + fibSeq(n - 2u64) }
+}
+
+fun fibPar(n: U64, cut: U64): U64 decreases (n) {
+  if (n < 2u64) { n } else if (n < cut) { fibSeq(n) } else {
+    val (a, b) = par(fibPar(n - 1u64, cut), fibPar(n - 2u64, cut))
+    a + b
+  }
+}
+
+export fun fib(n: U64, cut: U64): U64 = fibPar(n, cut)
+
+// ---- mergesort of U64 with a scratch buffer ----
+fun isort(a: &mut Slice<U64>) {
+  for (i in 1u64 until a.len) {
+    val x = a[i]
+    var j = i
+    while (j > 0u64 && a[j - 1u64] > x) decreases (j) {
+      a[j] = a[j - 1u64]
+      j = j - 1u64
+    }
+    a[j] = x
+  }
+}
+
+fun merge(a: &Slice<U64>, h: U64, t: &mut Slice<U64>) {
+  var i = 0u64
+  var j = h
+  var k = 0u64
+  val n = a.len
+  while (i < h && j < n) decreases (n - k) {
+    val x = a[i]
+    val y = a[j]
+    if (x <= y) { t[k] = x; i = i + 1u64 } else { t[k] = y; j = j + 1u64 }
+    k = k + 1u64
+  }
+  while (i < h) decreases (h - i) { t[k] = a[i]; i = i + 1u64; k = k + 1u64 }
+  while (j < n) decreases (n - j) { t[k] = a[j]; j = j + 1u64; k = k + 1u64 }
+}
+
+fun msortSeq(a: &mut Slice<U64>, t: &mut Slice<U64>, d: U64) decreases (d) {
+  val n = a.len
+  if (n <= 24u64 || d == 0u64) { isort(a) } else {
+    val h = n - n / 2u64
+    msortSeq(a.sub(0u64, h), t.sub(0u64, h), d - 1u64)
+    msortSeq(a.sub(h, n - h), t.sub(h, n - h), d - 1u64)
+    merge(a, h, t)
+    a.copyFrom(t)
+  }
+}
+
+fun msortPar(a: &mut Slice<U64>, t: &mut Slice<U64>, cut: U64, d: U64) decreases (d) {
+  val n = a.len
+  if (n <= cut || d == 0u64) { msortSeq(a, t, 64u64) } else {
+    val h = n - n / 2u64
+    par for (i, ca in a.chunks(h), ct in t.chunks(h)) { msortPar(ca, ct, cut, d - 1u64) }
+    merge(a, h, t)
+    a.copyFrom(t)
+  }
+}
+
+export fun msort(a: &mut Slice<U64>, t: &mut Slice<U64>, cut: U64) { msortPar(a, t, cut, 64u64) }
+
+// ---- binary tree sum: node i has children l[i] and r[i] (0 = none), value v[i] ----
+fun tsumSeq(l: &Slice<U32>, r: &Slice<U32>, v: &Slice<U64>, i: U64, d: U64): U64 decreases (d) {
+  if (i == 0u64 || d == 0u64) { 0u64 } else {
+    v[i] +% tsumSeq(l, r, v, l[i].toU64(), d - 1u64) +% tsumSeq(l, r, v, r[i].toU64(), d - 1u64)
+  }
+}
+
+fun tsumPar(
+  l: &Slice<U32>,
+  r: &Slice<U32>,
+  v: &Slice<U64>,
+  i: U64,
+  h: U64,
+  cut: U64
+): U64 decreases (h) {
+  if (i == 0u64 || h == 0u64) { 0u64 } else if (h <= cut) { tsumSeq(l, r, v, i, 64u64) } else {
+    val (a, b) = par(
+      tsumPar(l, r, v, l[i].toU64(), h - 1u64, cut),
+      tsumPar(l, r, v, r[i].toU64(), h - 1u64, cut)
+    )
+    v[i] +% a +% b
+  }
+}
+
+// `h` is the height of the tree; below height `cut` the sum is sequential
+export fun treeSum(l: &Slice<U32>, r: &Slice<U32>, v: &Slice<U64>, h: U64, cut: U64): U64 =
+  tsumPar(l, r, v, 1u64, h, cut)
+
+// ---- N-Queens: the columns of each row above `cut` rows in parallel ----
+fun qSeq(n: U64, cols: U64, d1: U64, d2: U64, row: U64): U64 decreases (n -% row) {
+  if (row >= n) { 1u64 } else {
+    val full = (1u64 << n) - 1u64
+    var free = full & ~(cols | d1 | d2)
+    var s = 0u64
+    while (free != 0u64) decreases (free) {
+      val b = free & (0u64 -% free)
+      free = free ^ b
+      s = s + qSeq(n, cols | b, ((d1 | b) << 1u64) & full, (d2 | b) >> 1u64, row + 1u64)
+    }
+    s
+  }
+}
+
+fun qPar(n: U64, cols: U64, d1: U64, d2: U64, row: U64, cut: U64): U64 decreases (n -% row) {
+  if (row >= n) { 1u64 } else if (row >= cut) { qSeq(n, cols, d1, d2, row) } else {
+    var counts = [0u64; 32]
+    val full = (1u64 << n) - 1u64
+    val free = full & ~(cols | d1 | d2)
+    par for (c, k in counts.chunksExact(1)) {
+      if (c < n && (free >> c) & 1u64 == 1u64) {
+        val b = 1u64 << c
+        k[0] = qPar(n, cols | b, ((d1 | b) << 1u64) & full, (d2 | b) >> 1u64, row + 1u64, cut)
+      }
+    }
+    var s = 0u64
+    for (c in 0u64 until 32u64) { s = s + counts[c] }
+    s
+  }
+}
+
+export fun queens(n: U64, cut: U64): U64 =
+  if (n > 31u64) { 0u64 } else { qPar(n, 0u64, 0u64, 0u64, 0u64, cut) }
