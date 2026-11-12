@@ -101,6 +101,12 @@ structure Options where
 
 def pageSize : Nat := 65536
 
+/-- The options `emitWasm` uses: the shadow stack is the module's stack limit (SPEC-v3 §2.5:
+`@limits(stack = ..)` or the default 1 MiB, the size the C and JS targets use), not the
+64 KiB of `Options` (the size the emitter's own unit tests use); deep but bounded call
+chains over large values (the curve kit's G2 arithmetic over Fp2, SPEC-v3 §16) need it. -/
+def defaultOptions (m : Flow.Module) : Options := { stackSize := max m.limits.stack 65536 }
+
 /-- Round `n` up to a multiple of `a` (`a > 0`). -/
 def alignUp (n a : Nat) : Nat := if a == 0 then n else (n + a - 1) / a * a
 
@@ -1026,10 +1032,10 @@ with the default `Options`. See the module documentation for the ABI:
 
 Errors if the module was not legalized for `.wasm`. -/
 def emitWasm (m : Flow.Module) : Except String ByteArray :=
-  emitWasmWith {} m
+  emitWasmWith (defaultOptions m) m
 
 /-- Memory layout `emitWasm` uses for `m` (for hosts and tests). -/
-def layoutOf (m : Flow.Module) (opts : Options := {}) : Layout :=
+def layoutOf (m : Flow.Module) (opts : Options := defaultOptions m) : Layout :=
   computeLayout opts m.datas
 
 end Clever.Backend.Wasm

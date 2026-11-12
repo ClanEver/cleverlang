@@ -1,0 +1,403 @@
+package crypto
+
+// Extension fields as towers over any field instance with the field interface of
+// `MontField` (lib/crypto/montfield.clv; SPEC-v3 §16.4):
+//
+//   QuadExt(F, BETA, BK)   F[u] / (u^2 - beta), elements c0 + c1 u
+//   CubicExt(F, XI, XK)    F[v] / (v^3 - xi),   elements c0 + c1 v + c2 v^2
+//
+// Both provide the field interface themselves, so they stack: BLS12-381's
+// Fp2 = Fp[u]/(u^2 + 1), Fp6 = Fp2[v]/(v^3 - (u + 1)), Fp12 = Fp6[w]/(w^2 - v) are
+// `QuadExt(Fp, -1, 1)`, `CubicExt(Fp2, 1 + u, 1)`, `QuadExt(Fp6, v, 2)`
+// (lib/crypto/bls12381.clv).
+// An element is the flat array of its coefficients' words, c0 first. BETA and XI are given
+// in F's plain form (what `F.cmont` takes). The kinds say how to multiply by them:
+// BK = 1: beta = -1 (a negation); BK = 2: beta is F's generator over its own base
+// (`F.mulByGen`, a coefficient shuffle); otherwise a multiplication. XK = 1: xi = 1 + F's
+// generator (`F.mulByOnePlusGen`); otherwise a multiplication.
+//
+// Frobenius: the p-power map (p the characteristic) on c0 + c1 u is
+// frob(c0) + frob(c1) beta^((p-1)/2) u, and on c0 + c1 v + c2 v^2 it is
+// frob(c0) + frob(c1) xi^((p-1)/3) v + frob(c2) xi^(2(p-1)/3) v^2; the constants are
+// compile-time powers (`cpow`). Constant time throughout except `pow` and `sqrt`, which
+// branch on public exponents only.
+
+module QuadExt(F: MontField, BETA: Array<U64, F.W>, BK: U32) {
+  const W: U32 = 2 * F.W
+  const PW: U32 = F.PW
+  const BYTES: U32 = 2 * F.BYTES
+  const ZERO: Array<U64, W> = [0; W]
+  const ONE: Array<U64, W> = join(F.ONE, F.ZERO)
+  const BETAM: Array<U64, F.W> = F.cmont(BETA)
+  // u^(p-1) = beta^((p-1)/2), in F; for beta = F's generator, F computes the power itself
+  // (a power of a cubic generator is a power of an element of F's base field)
+  const FROB1: Array<U64, F.W> =
+    if (BK == 2u32) { F.cgenPowHalfChar() } else { F.cpow(F.cmont(BETA), F.charDiv(2)) }
+
+  data Checked(val ok: Bool, val v: Array<U64, W>)
+
+  // ---- coefficients ------------------------------------------------------------------
+
+  inline fun c0(a: Array<U64, W>): Array<U64, F.W> {
+    var x: Array<U64, F.W> = [0; F.W]
+    for (i in 0u32 until F.W) { x[i] = a[i] }
+    x
+  }
+  inline fun c1(a: Array<U64, W>): Array<U64, F.W> {
+    var x: Array<U64, F.W> = [0; F.W]
+    for (i in 0u32 until F.W) { x[i] = a[F.W + i] }
+    x
+  }
+  const fun join(x: Array<U64, F.W>, y: Array<U64, F.W>): Array<U64, W> {
+    var a: Array<U64, W> = [0; W]
+    for (i in 0u32 until F.W) {
+      a[i] = x[i]
+      a[F.W + i] = y[i]
+    }
+    a
+  }
+  const fun part0(a: Array<U64, W>): Array<U64, F.W> {
+    var x: Array<U64, F.W> = [0; F.W]
+    for (i in 0u32 until F.W) { x[i] = a[i] }
+    x
+  }
+  const fun part1(a: Array<U64, W>): Array<U64, F.W> {
+    var x: Array<U64, F.W> = [0; F.W]
+    for (i in 0u32 until F.W) { x[i] = a[F.W + i] }
+    x
+  }
+
+  // ---- arithmetic --------------------------------------------------------------------
+
+  inline fun mulBeta(x: Array<U64, F.W>): Array<U64, F.W> =
+    if (BK == 1u32) { F.neg(x) } else if (BK == 2u32) { F.mulByGen(x) } else { F.mul(x, BETAM) }
+
+  inline fun add(a: Array<U64, W>, b: Array<U64, W>): Array<U64, W> =
+    join(F.add(c0(a), c0(b)), F.add(c1(a), c1(b)))
+  inline fun sub(a: Array<U64, W>, b: Array<U64, W>): Array<U64, W> =
+    join(F.sub(c0(a), c0(b)), F.sub(c1(a), c1(b)))
+  inline fun neg(a: Array<U64, W>): Array<U64, W> = join(F.neg(c0(a)), F.neg(c1(a)))
+  inline fun dbl(a: Array<U64, W>): Array<U64, W> = add(a, a)
+  // c0 - c1 u
+  inline fun conj(a: Array<U64, W>): Array<U64, W> = join(c0(a), F.neg(c1(a)))
+
+  // Karatsuba: (a0 + a1 u)(b0 + b1 u) = a0 b0 + beta a1 b1 + ((a0 + a1)(b0 + b1) - a0 b0 - a1 b1) u
+  fun mul(a: Array<U64, W>, b: Array<U64, W>): Array<U64, W> {
+    val a0 = c0(a)
+    val a1 = c1(a)
+    val b0 = c0(b)
+    val b1 = c1(b)
+    val v0 = F.mul(a0, b0)
+    val v1 = F.mul(a1, b1)
+    val m = F.mul(F.add(a0, a1), F.add(b0, b1))
+    join(F.add(v0, mulBeta(v1)), F.sub(F.sub(m, v0), v1))
+  }
+
+  // a0^2 + beta a1^2 + 2 a0 a1 u; for beta = -1, (a0 + a1)(a0 - a1) + 2 a0 a1 u
+  fun sq(a: Array<U64, W>): Array<U64, W> {
+    val a0 = c0(a)
+    val a1 = c1(a)
+    val p = F.mul(a0, a1)
+    if (BK == 1u32) {
+      join(F.mul(F.add(a0, a1), F.sub(a0, a1)), F.dbl(p))
+    } else {
+      join(F.add(F.sq(a0), mulBeta(F.sq(a1))), F.dbl(p))
+    }
+  }
+
+  // An element of F times an element of this field.
+  fun mulBase(x: Array<U64, F.W>, a: Array<U64, W>): Array<U64, W> =
+    join(F.mul(x, c0(a)), F.mul(x, c1(a)))
+
+  // u (a0 + a1 u) = beta a1 + a0 u
+  inline fun mulByGen(a: Array<U64, W>): Array<U64, W> = join(mulBeta(c1(a)), c0(a))
+  // (1 + u)(a0 + a1 u) = (a0 + beta a1) + (a0 + a1) u
+  inline fun mulByOnePlusGen(a: Array<U64, W>): Array<U64, W> =
+    join(F.add(c0(a), mulBeta(c1(a))), F.add(c0(a), c1(a)))
+
+  // 1 / a = (a0 - a1 u) / (a0^2 - beta a1^2); 0 for 0
+  fun inv(a: Array<U64, W>): Array<U64, W> {
+    val a0 = c0(a)
+    val a1 = c1(a)
+    val n = F.inv(F.sub(F.sq(a0), mulBeta(F.sq(a1))))
+    join(F.mul(a0, n), F.neg(F.mul(a1, n)))
+  }
+
+  fun frob(a: Array<U64, W>): Array<U64, W> = join(F.frob(c0(a)), F.mul(F.frob(c1(a)), FROB1))
+  fun fromMont(a: Array<U64, W>): Array<U64, W> = join(F.fromMont(c0(a)), F.fromMont(c1(a)))
+  fun toMont(a: Array<U64, W>): Array<U64, W> = join(F.toMont(c0(a)), F.toMont(c1(a)))
+
+  inline fun isZero(a: Array<U64, W>): Bool = F.isZero(c0(a)) && F.isZero(c1(a))
+  inline fun eq(a: Array<U64, W>, b: Array<U64, W>): Bool = F.eq(c0(a), c0(b)) && F.eq(c1(a), c1(b))
+  inline fun choose(c: Bool, a: Array<U64, W>, b: Array<U64, W>): Array<U64, W> {
+    var out: Array<U64, W> = [0; W]
+    for (j in 0u32 until W) { out[j] = select(c, a[j], b[j]) }
+    out
+  }
+
+  // a^e for a public exponent e < 2^(64 PW)
+  fun pow(a: Array<U64, W>, e: Array<U64, PW>): Array<U64, W> {
+    var r = ONE
+    for (i in 0u32 until 64 * PW) {
+      val k = 64 * PW - 1 - i
+      r = sq(r)
+      if (((e[k / 64] >> (k % 64).toU64()) & 1) == 1u64) { r = mul(r, a) }
+    }
+    r
+  }
+
+  // ---- square roots and encodings (a prime base field with p = 3 mod 4 and beta = -1) ---
+
+  // Adj and Rodriguez-Henriquez, "Square root computation over even extension fields"
+  // (2012), Algorithm 9: a1 = a^((p-3)/4), alpha = a1^2 a, x0 = a1 a; x = u x0 if
+  // alpha = -1, else (1 + alpha)^((p-1)/2) x0. ok iff x^2 = a. Other fields: ok = false.
+  const SQRT_E1: Array<U64, PW> = F.charDiv(4)          // (p-1)/4 = (p-3)/4 for p = 3 mod 4
+  const SQRT_E2: Array<U64, PW> = F.charDiv(2)          // (p-1)/2
+  fun sqrt(a: Array<U64, W>): Checked {
+    val a1 = pow(a, SQRT_E1)
+    val alpha = mul(sq(a1), a)
+    val x0 = mul(a1, a)
+    val minusOne = neg(ONE)
+    val viaU = mulByGen(x0)
+    val b = pow(add(ONE, alpha), SQRT_E2)
+    val x = choose(eq(alpha, minusOne), viaU, mul(b, x0))
+    Checked(BK == 1u32 && eq(sq(x), a), x)
+  }
+
+  // RFC 9380 §4.1 sgn0 for m = 2: sgn0(c0), or sgn0(c1) when c0 = 0
+  fun sgn0(a: Array<U64, W>): Bool = F.sgn0(c0(a)) || (F.isZero(c0(a)) && F.sgn0(c1(a)))
+
+  // c1 || c0, each in F's encoding (the order of the BLS12-381 serialisation)
+  fun toBytes(a: Array<U64, W>): Array<U8, BYTES> {
+    val x = F.toBytes(c1(a))
+    val y = F.toBytes(c0(a))
+    var out: Array<U8, BYTES> = [0; BYTES]
+    for (i in 0u32 until F.BYTES) {
+      out[i] = x[i]
+      out[F.BYTES + i] = y[i]
+    }
+    out
+  }
+  fun fromBytes(b: &Array<U8, BYTES>): Checked {
+    var x: Array<U8, F.BYTES> = [0; F.BYTES]
+    var y: Array<U8, F.BYTES> = [0; F.BYTES]
+    for (i in 0u32 until F.BYTES) {
+      x[i] = b[i]
+      y[i] = b[F.BYTES + i]
+    }
+    val hi = F.fromBytes(x)
+    val lo = F.fromBytes(y)
+    Checked(hi.ok && lo.ok, join(lo.v, hi.v))
+  }
+
+  // ---- compile-time twins ----------------------------------------------------------------
+
+  const fun cmont(a: Array<U64, W>): Array<U64, W> = join(F.cmont(part0(a)), F.cmont(part1(a)))
+  const fun cofU64(v: U64): Array<U64, W> = join(F.cofU64(v), F.cofU64(0))
+  const fun cadd(a: Array<U64, W>, b: Array<U64, W>): Array<U64, W> =
+    join(F.cadd(part0(a), part0(b)), F.cadd(part1(a), part1(b)))
+  const fun cneg(a: Array<U64, W>): Array<U64, W> = join(F.cneg(part0(a)), F.cneg(part1(a)))
+  const fun csub(a: Array<U64, W>, b: Array<U64, W>): Array<U64, W> = cadd(a, cneg(b))
+  const fun ceq(a: Array<U64, W>, b: Array<U64, W>): Bool =
+    F.ceq(part0(a), part0(b)) && F.ceq(part1(a), part1(b))
+  const fun cmul(a: Array<U64, W>, b: Array<U64, W>): Array<U64, W> {
+    val v0 = F.cmul(part0(a), part0(b))
+    val v1 = F.cmul(part1(a), part1(b))
+    val m = F.cmul(F.cadd(part0(a), part1(a)), F.cadd(part0(b), part1(b)))
+    join(F.cadd(v0, F.cmul(v1, F.cmont(BETA))), F.csub(F.csub(m, v0), v1))
+  }
+  const fun cpow(a: Array<U64, W>, e: Array<U64, PW>): Array<U64, W> {
+    var r = join(F.cofU64(1), F.cofU64(0))
+    for (i in 0u32 until 64 * PW) {
+      val k = 64 * PW - 1 - i
+      r = cmul(r, r)
+      if (((e[k / 64] >> (k % 64).toU64()) & 1) == 1u64) { r = cmul(r, a) }
+    }
+    r
+  }
+  const fun charDiv(d: U64): Array<U64, PW> = F.charDiv(d)
+  // u^((p-1)/2) (the generator's power for a tower above this one)
+  const fun cgenPowHalfChar(): Array<U64, W> = join(F.cofU64(0), F.cofU64(0))
+}
+
+module CubicExt(F: QuadExt, XI: Array<U64, F.W>, XK: U32) {
+  const W: U32 = 3 * F.W
+  const PW: U32 = F.PW
+  const BYTES: U32 = 3 * F.BYTES
+  const ZERO: Array<U64, W> = [0; W]
+  const ONE: Array<U64, W> = join3(F.ONE, F.ZERO, F.ZERO)
+  const XIM: Array<U64, F.W> = F.cmont(XI)
+  // v^(p-1) = xi^((p-1)/3) and v^(2(p-1)) = xi^(2(p-1)/3), in F
+  const FROB1: Array<U64, F.W> = F.cpow(F.cmont(XI), F.charDiv(3))
+  const FROB2: Array<U64, F.W> = F.cmul(FROB1, FROB1)
+
+  data Checked(val ok: Bool, val v: Array<U64, W>)
+
+  inline fun part(a: Array<U64, W>, k: U32): Array<U64, F.W> {
+    var x: Array<U64, F.W> = [0; F.W]
+    for (i in 0u32 until F.W) { x[i] = a[k * F.W + i] }
+    x
+  }
+  const fun cpart(a: Array<U64, W>, k: U32): Array<U64, F.W> {
+    var x: Array<U64, F.W> = [0; F.W]
+    for (i in 0u32 until F.W) { x[i] = a[k * F.W + i] }
+    x
+  }
+  const fun join3(x: Array<U64, F.W>, y: Array<U64, F.W>, z: Array<U64, F.W>): Array<U64, W> {
+    var a: Array<U64, W> = [0; W]
+    for (i in 0u32 until F.W) {
+      a[i] = x[i]
+      a[F.W + i] = y[i]
+      a[2 * F.W + i] = z[i]
+    }
+    a
+  }
+
+  inline fun mulXi(x: Array<U64, F.W>): Array<U64, F.W> =
+    if (XK == 1u32) { F.mulByOnePlusGen(x) } else { F.mul(x, XIM) }
+
+  inline fun add(a: Array<U64, W>, b: Array<U64, W>): Array<U64, W> =
+    join3(
+      F.add(part(a, 0), part(b, 0)),
+      F.add(part(a, 1), part(b, 1)),
+      F.add(part(a, 2), part(b, 2))
+    )
+  inline fun sub(a: Array<U64, W>, b: Array<U64, W>): Array<U64, W> =
+    join3(
+      F.sub(part(a, 0), part(b, 0)),
+      F.sub(part(a, 1), part(b, 1)),
+      F.sub(part(a, 2), part(b, 2))
+    )
+  inline fun neg(a: Array<U64, W>): Array<U64, W> =
+    join3(F.neg(part(a, 0)), F.neg(part(a, 1)), F.neg(part(a, 2)))
+  inline fun dbl(a: Array<U64, W>): Array<U64, W> = add(a, a)
+
+  // Karatsuba for three coefficients (Devegili, O hEigeartaigh, Scott, Dahab 2006):
+  // v_i = a_i b_i; c0 = v0 + xi((a1 + a2)(b1 + b2) - v1 - v2),
+  // c1 = (a0 + a1)(b0 + b1) - v0 - v1 + xi v2, c2 = (a0 + a2)(b0 + b2) - v0 - v2 + v1
+  fun mul(a: Array<U64, W>, b: Array<U64, W>): Array<U64, W> {
+    val a0 = part(a, 0)
+    val a1 = part(a, 1)
+    val a2 = part(a, 2)
+    val b0 = part(b, 0)
+    val b1 = part(b, 1)
+    val b2 = part(b, 2)
+    val v0 = F.mul(a0, b0)
+    val v1 = F.mul(a1, b1)
+    val v2 = F.mul(a2, b2)
+    val t12 = F.sub(F.sub(F.mul(F.add(a1, a2), F.add(b1, b2)), v1), v2)
+    val t01 = F.sub(F.sub(F.mul(F.add(a0, a1), F.add(b0, b1)), v0), v1)
+    val t02 = F.sub(F.sub(F.mul(F.add(a0, a2), F.add(b0, b2)), v0), v2)
+    join3(F.add(v0, mulXi(t12)), F.add(t01, mulXi(v2)), F.add(t02, v1))
+  }
+  fun sq(a: Array<U64, W>): Array<U64, W> = mul(a, a)
+
+  // An element of F times an element of this field.
+  fun mulBase(x: Array<U64, F.W>, a: Array<U64, W>): Array<U64, W> =
+    join3(F.mul(x, part(a, 0)), F.mul(x, part(a, 1)), F.mul(x, part(a, 2)))
+
+  // v (c0 + c1 v + c2 v^2) = xi c2 + c0 v + c1 v^2
+  inline fun mulByGen(a: Array<U64, W>): Array<U64, W> =
+    join3(mulXi(part(a, 2)), part(a, 0), part(a, 1))
+  inline fun mulByOnePlusGen(a: Array<U64, W>): Array<U64, W> = add(a, mulByGen(a))
+
+  // 1 / a: t0 = a0^2 - xi a1 a2, t1 = xi a2^2 - a0 a1, t2 = a1^2 - a0 a2,
+  // d = a0 t0 + xi (a2 t1 + a1 t2), 1 / a = (t0, t1, t2) / d; 0 for 0
+  fun inv(a: Array<U64, W>): Array<U64, W> {
+    val a0 = part(a, 0)
+    val a1 = part(a, 1)
+    val a2 = part(a, 2)
+    val t0 = F.sub(F.sq(a0), mulXi(F.mul(a1, a2)))
+    val t1 = F.sub(mulXi(F.sq(a2)), F.mul(a0, a1))
+    val t2 = F.sub(F.sq(a1), F.mul(a0, a2))
+    val d = F.add(F.mul(a0, t0), mulXi(F.add(F.mul(a2, t1), F.mul(a1, t2))))
+    val di = F.inv(d)
+    join3(F.mul(t0, di), F.mul(t1, di), F.mul(t2, di))
+  }
+
+  fun frob(a: Array<U64, W>): Array<U64, W> =
+    join3(F.frob(part(a, 0)), F.mul(F.frob(part(a, 1)), FROB1), F.mul(F.frob(part(a, 2)), FROB2))
+  fun fromMont(a: Array<U64, W>): Array<U64, W> =
+    join3(F.fromMont(part(a, 0)), F.fromMont(part(a, 1)), F.fromMont(part(a, 2)))
+  fun toMont(a: Array<U64, W>): Array<U64, W> =
+    join3(F.toMont(part(a, 0)), F.toMont(part(a, 1)), F.toMont(part(a, 2)))
+
+  inline fun isZero(a: Array<U64, W>): Bool =
+    F.isZero(part(a, 0)) && F.isZero(part(a, 1)) && F.isZero(part(a, 2))
+  inline fun eq(a: Array<U64, W>, b: Array<U64, W>): Bool =
+    F.eq(part(a, 0), part(b, 0)) && F.eq(part(a, 1), part(b, 1)) && F.eq(part(a, 2), part(b, 2))
+  inline fun choose(c: Bool, a: Array<U64, W>, b: Array<U64, W>): Array<U64, W> {
+    var out: Array<U64, W> = [0; W]
+    for (j in 0u32 until W) { out[j] = select(c, a[j], b[j]) }
+    out
+  }
+
+  // The field interface's remaining members; a cubic extension here only carries
+  // Fp12's tower, so these are the plain coefficient-wise versions (sqrt is not offered).
+  fun sgn0(a: Array<U64, W>): Bool =
+    F.sgn0(part(a, 0)) || (F.isZero(part(a, 0)) && F.sgn0(part(a, 1)))
+  fun sqrt(a: Array<U64, W>): Checked = Checked(false, a)
+  fun toBytes(a: Array<U64, W>): Array<U8, BYTES> {
+    var out: Array<U8, BYTES> = [0; BYTES]
+    for (k in 0u32 until 3) {
+      val x = F.toBytes(part(a, k))
+      for (i in 0u32 until F.BYTES) { out[k * F.BYTES + i] = x[i] }
+    }
+    out
+  }
+  fun fromBytes(b: &Array<U8, BYTES>): Checked {
+    var ok = true
+    var r = ZERO
+    for (k in 0u32 until 3) {
+      var x: Array<U8, F.BYTES> = [0; F.BYTES]
+      for (i in 0u32 until F.BYTES) { x[i] = b[k * F.BYTES + i] }
+      val c = F.fromBytes(x)
+      ok = ok && c.ok
+      for (i in 0u32 until F.W) { r[k * F.W + i] = c.v[i] }
+    }
+    Checked(ok, r)
+  }
+
+  const fun cmont(a: Array<U64, W>): Array<U64, W> =
+    join3(F.cmont(cpart(a, 0)), F.cmont(cpart(a, 1)), F.cmont(cpart(a, 2)))
+  const fun cofU64(v: U64): Array<U64, W> = join3(F.cofU64(v), F.cofU64(0), F.cofU64(0))
+  const fun cadd(a: Array<U64, W>, b: Array<U64, W>): Array<U64, W> =
+    join3(F.cadd(cpart(a, 0), cpart(b, 0)), F.cadd(cpart(a, 1), cpart(b, 1)),
+      F.cadd(cpart(a, 2), cpart(b, 2)))
+  const fun cneg(a: Array<U64, W>): Array<U64, W> =
+    join3(F.cneg(cpart(a, 0)), F.cneg(cpart(a, 1)), F.cneg(cpart(a, 2)))
+  const fun csub(a: Array<U64, W>, b: Array<U64, W>): Array<U64, W> = cadd(a, cneg(b))
+  const fun ceq(a: Array<U64, W>, b: Array<U64, W>): Bool =
+    F.ceq(cpart(a, 0), cpart(b, 0)) && F.ceq(cpart(a, 1), cpart(b, 1)) &&
+    F.ceq(cpart(a, 2), cpart(b, 2))
+  const fun cmul(a: Array<U64, W>, b: Array<U64, W>): Array<U64, W> {
+    val xi = F.cmont(XI)
+    val a0 = cpart(a, 0)
+    val a1 = cpart(a, 1)
+    val a2 = cpart(a, 2)
+    val b0 = cpart(b, 0)
+    val b1 = cpart(b, 1)
+    val b2 = cpart(b, 2)
+    val v0 = F.cmul(a0, b0)
+    val v1 = F.cmul(a1, b1)
+    val v2 = F.cmul(a2, b2)
+    val t12 = F.csub(F.csub(F.cmul(F.cadd(a1, a2), F.cadd(b1, b2)), v1), v2)
+    val t01 = F.csub(F.csub(F.cmul(F.cadd(a0, a1), F.cadd(b0, b1)), v0), v1)
+    val t02 = F.csub(F.csub(F.cmul(F.cadd(a0, a2), F.cadd(b0, b2)), v0), v2)
+    join3(F.cadd(v0, F.cmul(xi, t12)), F.cadd(t01, F.cmul(xi, v2)), F.cadd(t02, v1))
+  }
+  const fun cpow(a: Array<U64, W>, e: Array<U64, PW>): Array<U64, W> {
+    var r = cofU64(1)
+    for (i in 0u32 until 64 * PW) {
+      val k = 64 * PW - 1 - i
+      r = cmul(r, r)
+      if (((e[k / 64] >> (k % 64).toU64()) & 1) == 1u64) { r = cmul(r, a) }
+    }
+    r
+  }
+  const fun charDiv(d: U64): Array<U64, PW> = F.charDiv(d)
+  // v^((p-1)/2) = xi^((p-1)/6) (v^3 = xi), valid when 6 divides p - 1 (true for BLS12
+  // curves; the tests of Fp12's Frobenius map check it)
+  const fun cgenPowHalfChar(): Array<U64, W> =
+    join3(F.cpow(F.cmont(XI), F.charDiv(6)), F.cofU64(0), F.cofU64(0))
+}

@@ -4254,27 +4254,57 @@ vector of the three curves whose signature has the right size and every ECDH ecp
 vector of P-256 and P-384 (`tests/crypto/ecdsa_ref.py`, 1,940 calls on the compiled
 targets, a sample on every target).
 
-### 16.4 Extension fields, BLS12-381, Edwards and Montgomery curves
+### 16.4 Extension fields and BLS12-381
 
-Specified for the next stages (§16.6 says what is built): `QuadExt(F, BETA)` and
-`CubicExt(F, XI)` as towers over any field instance (Fp2, Fp6, Fp12 of BLS12-381) with
-Frobenius maps whose constants are compile-time powers; G1 and G2 of BLS12-381 as
-`ShortWeierstrass` instances over Fp and Fp2; the optimal ate pairing (Miller loop and
-final exponentiation) checked for bilinearity and against an independent Python model;
-twisted Edwards curves in extended coordinates (Ed448 verification, RFC 8032 vectors);
-the Montgomery ladder (X448, RFC 7748); hash to curve by the simplified SWU map
-(RFC 9380).
+`lib/crypto/towers.clv`: `QuadExt(F, BETA, BK)` = F[u] / (u^2 - beta) and
+`CubicExt(F, XI, XK)` = F[v] / (v^3 - xi) over any instance with the field interface, and
+they provide it themselves, so they stack. An element is the flat array of its
+coefficients' words (`Array<U64, W>`, c0 first). BK and XK pick how to multiply by beta
+and xi (a negation for beta = -1, a coefficient shuffle for beta = the generator of the
+field below, a multiplication by 1 + that generator, or a general product). Products are
+Karatsuba (3 base products for Fp2, 6 for Fp6); inverses go through the norm to the base
+field; the Frobenius map multiplies by beta^((p-1)/2) or xi^((p-1)/3), xi^(2(p-1)/3),
+constants computed at compile time. `QuadExt.sqrt` is Adj and Rodriguez-Henriquez
+(2012) Algorithm 9 for beta = -1 and p = 3 mod 4 (enough for Fp2 of BLS12-381;
+`ok = false` otherwise); `CubicExt.sqrt` always reports failure (no curve here needs it).
 
-### 16.5 Laws
+`lib/crypto/bls12381.clv`: Fp and Fr as `MontField(6, ...)` and `MontField(4, ...)`,
+Fp2 = Fp[u] / (u^2 + 1), Fp6 = Fp2[v] / (v^3 - (1 + u)), Fp12 = Fp6[w] / (w^2 - v), G1
+and G2 (the M-type sextic twist over Fp2) as `ShortWeierstrass` instances over Fp and
+Fp2, and the optimal ate pairing: the Miller loop over |x| = 0xd201000000010000 with T
+in affine coordinates on the twist and the line untwisted into Fp12, conjugated for
+x < 0, then the final exponentiation: the easy part by a conjugation, an inversion and
+the Frobenius map, the hard part as (x - 1)^2 (x + p) (x^2 + p^2 - 1) + 3 (Hayashida,
+Hayasaka and Teruya, ePrint 2020/875), which raises to 3 (p^4 - p^2 + 1) / r. So the
+result is the cube of the reduced pairing, as in zkcrypto/bls12_381 and blst (cubing is
+a bijection on GT), and e(G1, G2) equals zkcrypto's published `Gt::generator`.
+
+Tests (`tests/crypto/bls12381_ref.py`, model independent of the tower: Fp12 as
+Fp[X] / (X^12 - 2 X^6 + 2), G2 untwisted into E(Fp12), the textbook Miller loop): scalar
+multiples of both generators, pairings of multiples (bilinearity e([a] P, [b] Q) =
+e(P, Q)^(a b) asserted on the model, and the published value), the pairing from point
+encodings with off-curve and malformed ones rejected, and G2 decompression (the square
+root in Fp2) with a non-square x rejected; every target. The pairing's Fp12 values
+are 576 bytes and G2 points 288, passed by value through deep call chains: the direct
+wasm emitter's shadow stack is now the module's `@limits(stack)` (default 1 MiB, the C
+and JS size) instead of 64 KiB (`Clever/Backend/Wasm.lean` `defaultOptions`).
+
+### 16.5 Twisted Edwards and Montgomery curves
+
+Specified for the next landing: `TwistedEdwards(F, S, A, D, GX, GY)` in extended
+coordinates (Ed448 verification, RFC 8032 vectors) and the Montgomery ladder (X448,
+RFC 7748).
+
+### 16.6 Laws
 
 The field operations' laws (commutativity, associativity, distributivity, inverses,
-canonical results) are stated per instance and tested on every target through the models;
+canonical results) are tested per instance on every target through the models (§16.2);
 `proof by bv` is not attempted for N-limb Montgomery products (the solver does not manage
-256-bit nonlinear goals); see §16.6.
+256-bit nonlinear goals). No law of the kit is proven yet.
 
-### 16.6 Status (stream `curvekit`, 2026-11-12)
+### 16.7 Status (stream `curvekit`, 2026-11-12)
 
-Built: §16.1, §16.2, §16.3. §16.4 and §16.5 are the plan of the next landings.
+Built: §16.1 to §16.4. §16.5 is the plan of the next landing.
 
 ---
 

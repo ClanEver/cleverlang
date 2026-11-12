@@ -28,11 +28,14 @@ files; it refuses to write them unless the model reproduces every published vect
 | `montfield_ref.py` | Python integers modulo eleven published primes (secp256k1, P-256, 2^255 - 19, P-224, Pasta's p, BLS12-381's r and p, P-384, Ed448's p, 2^512 - 569, P-521), N = 4 to 9 limbs: every operation of `MontField` (add, sub, mul, square, negation, both inversions, square roots by an independent Tonelli-Shanks, Legendre symbols, exponentiation, the encoding round trip) on edge and seeded random values; the primes are checked by Miller-Rabin |
 | `vectors/ecdsa_secp256k1_sha256_p1363_test.json`, `vectors/ecdsa_secp256r1_sha256_p1363_test.json`, `vectors/ecdsa_secp384r1_sha384_p1363_test.json`, `vectors/ecdh_secp256r1_ecpoint_test.json`, `vectors/ecdh_secp384r1_ecpoint_test.json` | Project Wycheproof, `testvectors_v1/`, same commit as above, unmodified |
 | `ecdsa_ref.py` | The Wycheproof ECDSA (P1363 signatures) and ECDH (SEC 1 point encodings) vectors above for secp256k1, P-256 and P-384, with SEC 2 / FIPS 186-4 curve parameters; the model is textbook affine arithmetic (SEC 1 §2.3.4 decoding, §4.1.4 verification) and must agree with every Wycheproof verdict; `acceptable` ECDH cases (compressed points) are answered by the model. Signatures of the wrong size (Wycheproof `SignatureSize`, all invalid) cannot be passed and are not called |
+| `bls12381_ref.py` | The BLS12-381 parameters and generators of draft-irtf-cfrg-pairing-friendly-curves-11 §4.2.1 (checked on their curves and of order r) and one published pairing value, zkcrypto/bls12_381's `Gt::generator` (src/pairings.rs at commit 24f6b89ce9060303f0986ab0f22db423104927cf, = e(G1, G2), copied into the script unmodified). The model shares nothing with the tower under test: Fp12 = Fp[X] / (X^12 - 2 X^6 + 2), G2 untwisted into E(Fp12), the textbook Miller loop in affine coordinates and the final exponent 3 (p^12 - 1) / r as one power; it asserts bilinearity, e^r = 1, non-degeneracy and the published value. Scalar multiples of both generators, pairings of multiples (`bls_pairing`, `bls_pair` from encodings) and rejected encodings |
 
 `lib/crypto/safegcd.clv` defines only `module Safegcd` and has no exports, so
 `tests/crypto/safegcd.expect` holds no calls. Its instances are tested by
 `tests/cases/gen_safegcd` (three moduli, both inversions, against Python's `pow`, model in
-`tools/expects/generics.py`) and through `x25519.clv` and `vesta.clv`.
+`tools/expects/generics.py`) and through `x25519.clv` and `vesta.clv`. The same holds for the
+curve kit's modules (SPEC-v3 §16): `weierstrass.clv` and `towers.clv` are tested through
+their instances in `ecdsa.clv` and `bls12381.clv`, and their `.expect` files say so.
 
 Wycheproof's Ed25519 set has 210 cases. Twelve have a signature that is not 64 bytes long
 and cannot be passed to an export that takes `&Array<U8, 64>`; the other 198 run. The 29
