@@ -313,7 +313,49 @@ module ShortWeierstrass(F: MontField, S: MontField, A: Array<U64, F.W>, B: Array
     for (i in 0u32 until 16) { r = choose((i + 1).toU64() == mag, t[i], r) }
     Point(r.x, F.choose(neg, F.neg(r.y), r.y), r.z)
   }
-  inline fun dbl5(p: Point): Point = dbl(dbl(dbl(dbl(dbl(p)))))
+  // [32] p: for a = 0 and a = -3 the five doublings run in Jacobian coordinates
+  // (x = X / Z^2, y = Y / Z^3; dbl-2009-l, 2M + 5S, and dbl-2001-b, 3M + 5S, of the
+  // Explicit-Formulas Database), entered by (X Z, Y Z^2, Z) and left by (X Z, Y, Z^3).
+  // Doubling never meets an exceptional case (no point of a prime-order group has
+  // y = 0); the identity becomes (0, 0, 0) there, so it is mapped back explicitly. The
+  // table additions stay the complete projective formulas.
+  inline fun dbl5(p: Point): Point = if (A_ZERO || A_MINUS3) { dbl5J(p) } else {
+    dbl(dbl(dbl(dbl(dbl(p)))))
+  }
+  fun dbl5J(p: Point): Point {
+    var x = F.mul(p.x, p.z)
+    var y = F.mul(p.y, F.sq(p.z))
+    var z = p.z
+    for (i in 0u32 until 5) {
+      if (A_ZERO) {
+        val a = F.sq(x)
+        val b = F.sq(y)
+        val c = F.sq(b)
+        val d = F.dbl(F.sub(F.sub(F.sq(F.add(x, b)), a), c))
+        val e = F.add(F.dbl(a), a)
+        val f = F.sq(e)
+        val x3 = F.sub(f, F.dbl(d))
+        val c8 = F.dbl(F.dbl(F.dbl(c)))
+        z = F.dbl(F.mul(y, z))
+        y = F.sub(F.mul(e, F.sub(d, x3)), c8)
+        x = x3
+      } else {
+        val delta = F.sq(z)
+        val gamma = F.sq(y)
+        val beta = F.mul(x, gamma)
+        val t = F.mul(F.sub(x, delta), F.add(x, delta))
+        val alpha = F.add(F.dbl(t), t)
+        val b4 = F.dbl(F.dbl(beta))
+        val x3 = F.sub(F.sq(alpha), F.dbl(b4))
+        z = F.sub(F.sub(F.sq(F.add(y, z)), gamma), delta)
+        val g8 = F.dbl(F.dbl(F.dbl(F.sq(gamma))))
+        y = F.sub(F.mul(alpha, F.sub(b4, x3)), g8)
+        x = x3
+      }
+    }
+    val r = Point(F.mul(x, z), y, F.mul(F.sq(z), z))
+    choose(F.isZero(z), IDENTITY, r)
+  }
 
   // [k] p for a plain integer k (S.W little-endian limbs, any value), constant time in k
   // and p: by the endomorphism where the curve has one, else `mulPlain`.
