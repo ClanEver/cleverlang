@@ -103,7 +103,7 @@ fun run(c: &Code): U64 {
 fun sample(a: U64): Expr =
   Expr.Let(Expr.Num(a),
     Expr.Mul(Expr.Add(Expr.Var(0u32), Expr.Num(3u64)),
-             Expr.Let(Expr.Mul(Expr.Var(0u32), Expr.Num(2u64)), Expr.Add(Expr.Var(0u32), Expr.Var(0u32)))))
+      Expr.Let(Expr.Mul(Expr.Var(0u32), Expr.Num(2u64)), Expr.Add(Expr.Var(0u32), Expr.Var(0u32)))))
 
 // a balanced arithmetic tree of depth d over the leaves seed, seed+1, ...
 fun arith(d: U64, seed: U64): Expr {
@@ -136,8 +136,11 @@ export fun constFold(d: U64, seed: U64): U64 {
   (if (c == n) 1u64 else 0u64) + size(e) * 10u64 + (n % 1000u64) * 10000u64
 }
 
-export fun shown(a: U64): String = "${fold(Expr.Add(Expr.Num(a), Expr.Mul(Expr.Var(1u32), Expr.Num(2u64))))}"
+export fun shown(a: U64): String {
+  val e = fold(Expr.Add(Expr.Num(a), Expr.Mul(Expr.Var(1u32), Expr.Num(2u64))))
+  "$e"
+}
 
 export fun branches(a: U64): U64 =
   eval(Expr.If0(Expr.Var(0u32), Expr.Num(10u64), Expr.Add(Expr.Var(0u32), Expr.Num(5u64))),
-       Env.Cons(a, Env.Nil))
+    Env.Cons(a, Env.Nil))

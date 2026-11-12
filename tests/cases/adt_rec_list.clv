@@ -84,7 +84,10 @@ export fun compare(a: U64, b: U64): U64 {
   e + lt + gt
 }
 
-export fun shown(n: U64): String = "${scale(range(n), 5u64)}"
+export fun shown(n: U64): String {
+  val l = scale(range(n), 5u64)
+  "$l"
+}
 
 export fun matching(n: U64): U64 {
   var hits = 0u64

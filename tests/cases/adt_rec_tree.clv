@@ -9,13 +9,16 @@ fun insert(t: &Tree<U64>, x: U64): Tree<U64> = when (t) {
   Tree.Leaf -> Tree.Node(Tree.Leaf, x, Tree.Leaf)
   is Tree.Node ->
     if (x < t.key) Tree.Node(insert(t.left, x), t.key, t.right.share())
-    else if (x > t.key) Tree.Node(t.left.share(), t.key, insert(t.right, x))
-    else t.share()
+  else if (x > t.key) Tree.Node(t.left.share(), t.key, insert(t.right, x))
+  else t.share()
 }
 
 fun contains(t: &Tree<U64>, x: U64): Bool = when (t) {
   Tree.Leaf -> false
-  is Tree.Node -> if (x == t.key) true else if (x < t.key) contains(t.left, x) else contains(t.right, x)
+  is Tree.Node -> {
+    if (x == t.key) return true
+    if (x < t.key) contains(t.left, x) else contains(t.right, x)
+  }
 }
 
 fun <T> size(t: &Tree<T>): U64 = when (t) {
@@ -57,7 +60,10 @@ export fun sameShape(n: U64): U64 {
   (if (a == b) 1u64 else 0u64) + (if (a == c) 10u64 else 0u64) + size(c) * 100u64
 }
 
-export fun tiny(): String = "${insert(insert(Tree.Leaf, 2u64), 1u64)}"
+export fun tiny(): String {
+  val t = insert(insert(Tree.Leaf, 2u64), 1u64)
+  "$t"
+}
 
 // a rose tree: each node holds a list of trees (Rose and Forest are mutually recursive)
 @derive(Eq)

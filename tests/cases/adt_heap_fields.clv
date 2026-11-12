@@ -23,7 +23,8 @@ fun bytesSum(b: &Bytes): U64 {
 
 fun weight(m: &Msg): U64 = when (m) {
   Msg.Ping -> 1u64
-  is Msg.Text -> bytesSum(m.body) * 10u64 + m.n.toU64() + (if (m.body.len > 0u64) m.body[0u64].toU64() else 0u64)
+  is Msg.Text -> bytesSum(m.body) * 10u64 + m.n.toU64() +
+    (if (m.body.len > 0u64) m.body[0u64].toU64() else 0u64)
   is Msg.Pair -> m.a.len * 100u64 + m.b.len
 }
 
