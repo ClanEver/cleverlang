@@ -128,6 +128,24 @@ partial def heapS (env : RecordEnv) (s : Stmt) : Bool :=
   | s => Core.foldStmt (fun b x => b || env.isHeapTy x.ty) false s
 end
 
+/-- What heap work an expression does, for the message of a parallel body that does some:
+the first `share()`, move or allocation found, else "a heap value". `none` when no
+expression in it has a heap type. -/
+def heapWhat (env : RecordEnv) (es : List Expr) : Option String :=
+  if !es.any (heapE env) then none else
+  let found := es.findSome? fun e => Core.foldExpr (fun acc x => acc.orElse fun _ =>
+    match x with
+    | .sliceOp _ _ .bufShare _ _ _ => some "a `share()`"
+    | .var t n _ => if env.isHeapTy t then some s!"a move of `{displayName n}`" else none
+    | .sliceOp _ _ op _ _ _ => if op.allocates || op == .bufNew then some "an allocation" else none
+    | _ => none) none e
+  some (found.getD "a heap value")
+
+def heapWhatE (env : RecordEnv) (e : Expr) : Option String := heapWhat env [e]
+
+def heapWhatS (env : RecordEnv) (s : Stmt) : Option String :=
+  heapWhat env (Core.foldStmt (fun acc x => acc ++ [x]) [] s)
+
 def use (p : Pos) (n : String) : MM Unit := do
   match (← get).cur with
   | none => pure ()
@@ -307,15 +325,14 @@ def checkProgram (prog : Program) : Except String Unit := do
   -- no heap work in a parallel region (SPEC-v3 §2.3): the body of every `par for` is an
   -- outlined function `..$par..` (`ParOutline`), or a `par` chunk loop
   let heap := heapFuncs prog
-  let parBad (callees : List String) (direct : Bool) : Option String :=
-    if direct then some "a heap value"
-    else (callees.find? heap.contains).map fun c => s!"a call of `{c}`"
+  let parBad (callees : List String) (direct : Option String) : Option String :=
+    direct.orElse fun _ => (callees.find? heap.contains).map fun c => s!"a call of `{c}`"
   let parErr (p : Pos) (what : String) : Except String Unit :=
-    throw (p.errorAt s!"par for bodies may not allocate (they may not use heap values: {what}; SPEC-v3 §2.3)")
+    throw (p.errorAt s!"par for bodies may not allocate (they read heap values through `&` but may not allocate, move, share or drop one: {what}; SPEC-v3 §2.3)")
   for f in prog.funcs do
     if ParOutline.isParName f.name then
       if let some b := f.body then
-        if let some what := parBad b.callees (heapE prog.datas b) then parErr f.pos what
+        if let some what := parBad b.callees (heapWhatE prog.datas b) then parErr f.pos what
     if let some b := f.body then
       let loops := Core.foldExpr (fun acc e => match e with
         | .block _ ss _ => acc ++ ss.filterMap fun
@@ -324,7 +341,9 @@ def checkProgram (prog : Program) : Except String Unit := do
         | _ => acc) [] b
       for (q, body) in loops do
         let callees := body.flatMap fun s => Core.foldStmt (fun acc e => acc ++ e.callees) [] s
-        if let some what := parBad callees (body.any (heapS prog.datas)) then parErr q what
+        let direct := if body.any (heapS prog.datas) then
+          some ((body.findSome? (heapWhatS prog.datas)).getD "a heap value") else none
+        if let some what := parBad callees direct then parErr q what
   for f in prog.funcs do
     if let some b := f.body then
       ((expr f.pos b).run { where_ := s!"function `{f.name}`", env := prog.datas }).run' {}

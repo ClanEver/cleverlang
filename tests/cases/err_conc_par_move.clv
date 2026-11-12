@@ -1,0 +1,15 @@
+// SPEC-v3 §2.3: a `par for` body may not move (and so drop) a captured heap value
+fun ramp(n: U64): Buf<U64> {
+  var b = Buf<U64>()
+  for (i in 0u64 until n) { b.push(i) }
+  b
+}
+
+fun consume(b: Buf<U64>): U64 = b.len
+
+export fun f(n: U64): U64 {
+  val b = ramp(n)
+  var out = [0u64; 4]
+  par for (i, o in out.chunksExact(1)) { o[0] = consume(b) }
+  out[0]
+}

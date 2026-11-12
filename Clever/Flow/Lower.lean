@@ -128,6 +128,11 @@ structure Ctx where
   /-- The number of heap scopes (`St.heapScopes`) open at the innermost loop's body: a
   `break` drops the ones above it (SPEC-v3 §2.3). -/
   brkScopes : Nat := 0
+  /-- Lowering the body of a `par for (i, c in X.chunks(n))` region: every `Buf` source
+  was made unique before the region (`parChunkSources`), so a writable view of a `Buf`
+  here does not check its count again (that check would store the handle from several
+  threads at once, SPEC-v3 §2.3). -/
+  parUniqueBufs : Bool := false
   /-- The data segment of each `Bytes` literal, by contents (SPEC-v3 §2.3: immortal). -/
   lits : List (List Nat × String) := []
 
@@ -548,6 +553,16 @@ def lenOf (h : Operand) : M Operand := do
   let d ← fresh (.bv .w64) "blen"
   emit (.load d .w64 { base := h, offset := Heap.offLen })
   pure (.local d)
+
+/-- The `Buf` places whose chunks the loop `ParOutline` leaves for `par for (i, c in
+X.chunks(n))` passes as `&mut` slices, in argument order. -/
+def parChunkBufs : List Core.Stmt → List Core.Place
+  | [.expr _ (.call _ _ _ args)] => args.filterMap fun
+    | .refMut (.sub _ _ b _ _ _) => match b.ty with
+      | .buf _ => some b
+      | _ => none
+    | _ => none
+  | _ => []
 
 /-- A `par for` (v1 §10.4): run `body i` for `i = 0 .. count-1` through `Inst.par`.
 
@@ -1122,7 +1137,7 @@ partial def slicePlace (p : Core.Place) (write : Bool := false) : M (Addr × Ope
       -- (SPEC-v3 §2.3: copy-on-write when a mutable view is created)
       let .mem cell ← placeLoc p | fail "Buf place that is not in memory"
       let h ← cellHandle cell
-      let h ← if write then do
+      let h ← if write && !(← read).parUniqueBufs then do
           let h' ← reserveH h (← lenOf h) et
           emit (.store .w64 cell h')
           pure h'
@@ -2056,9 +2071,15 @@ partial def stmt1 (s : Core.Stmt) : M Unit := do
     let hv ← stabilize hv
     -- the loop `ParOutline` leaves for `par for (i, c in X.chunks(n))` (v1 §10.4)
     if Core.ParOutline.isParBody body && w == .w64 && lv == .imm .w64 0 then
+      -- the `Buf` sources of `chunks(n)` are made unique here, before the region (the
+      -- sequential reading does it at the first chunk: when there is none, every source
+      -- is empty and `reserve(h, 0)` of an empty buffer does nothing, §2.4), so no chunk
+      -- writes a buffer's handle or count from a worker thread
+      for src in parChunkBufs body do
+        let _ ← slicePlace src true
       parRegion hv var fun i => do
         bindVar var (.val (some i))
-        body.forM stmt
+        withReader ({ · with parUniqueBufs := true }) (body.forM stmt)
       return
     if (← read).unroll then
       if let .imm _ a := lv then

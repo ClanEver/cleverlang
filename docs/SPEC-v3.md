@@ -3626,7 +3626,8 @@ scheduler are heap allocations):
   component (no assignment, `&mut` borrow or write of an outer place, no `return`, no
   nested `par for` or parallel `let`, no non-`pure` extern reached) and outlines it into
   `f$parK(k, &mut cells.., captures..)`, which Lower runs through `Inst.par` like a
-  `par for`; `Moves.lean`'s par-body rule refuses heap work. (The "no nested `par for` or
+  `par for`; `Moves.lean`'s par-body rule refuses heap work (reads through `&` are
+  allowed, §10.9). (The "no nested `par for` or
   parallel `let`" check was dropped on 2026-11-12: nested fork-join, §10.4, §10.9.) `val (a, b) = par(..)` binds
   the components directly, so they may be arrays and records; `par(..)` as a value is a
   tuple, and tuples hold scalars (v1 §4), so a tuple-valued `par` has scalar components.
@@ -3797,12 +3798,29 @@ top-down mergesort both sides run. `CLEVER_SLACK` was swept (1, 2, 4, 8, 16, 32,
 fork too little in recursions (fib 35: 18-38 ms), 4-8 were best, 8 is the default. Bend 2
 is not installed on the host (`command -v bend` is empty), so it is not compared.
 
-**Not built.** Heap reads in components: §2.3 allows reading captured heap values through
-`&`, but `Moves.lean` still refuses any heap-typed expression in a parallel body, and
-recursive enums (§1.7 D4) are not built, so a tree sum over a recursive enum is not
-expressible yet; `bench/forkjoin` sums a tree of index links instead. Heap allocation in
-components (the `out of memory` point would depend on the schedule; it needs per-task
-budgets, §10.2). The suspend-task executor (C5) does not use this pool yet.
+**Heap reads in components** (stream `lang-conc`, 2026-11-12). A component or `par for`
+body reads captured heap values through `&`, as §2.3 allows: a `Buf`, `Bytes` or a record
+holding them, indexed, measured, compared, iterated with `for (x in b)`, passed to `&`
+parameters (also through recursive calls), and a `&mut` parameter that the components only
+read. `Moves.lean` refuses only heap *work* in a parallel body: an expression of heap type,
+which a read never is (a read goes through a place), so a `share()`, a move (and with it a
+drop) or an allocation, directly or through a call; the error names which
+(`par for bodies may not allocate (they read heap values through `&` but may not allocate,
+move, share or drop one: a `share()`; ..)`). No reference count is touched in a parallel
+region, so the counts stay non-atomic. Found on the way and fixed: `par for (i, c in
+X.chunks(n))` over a `Buf` `X` made `X` unique (§2.3) at each chunk, inside the thunk, so
+with `rc > 1` several workers copied the buffer and stored its handle at once (wrong sums
+and TSan reports in `conc_heapread.chunked`); Lower now makes every `Buf` source of
+`chunks(n)` unique right before the region (where the sequential reading does it, at the
+first chunk; with no chunk every source is empty and `reserve(h, 0)` does nothing) and the
+views inside the region do not check again. Tests: `conc_heapread` (all seven targets, the
+C run also under TSan), `err_conc_par_share`, `err_conc_par_move`.
+
+**Not built.** Recursive enums (§1.7 D4) are not built, so a tree sum over a recursive enum
+is not expressible yet; `bench/forkjoin` sums a tree of index links instead (`conc_heapread`
+does the same over `Buf`s). Heap allocation in components (the `out of memory` point would
+depend on the schedule; it needs per-task budgets, §10.2). The suspend-task executor (C5)
+does not use this pool yet.
 
 ### 10.10 Automatic parallelism of independent pure calls (design only)
 

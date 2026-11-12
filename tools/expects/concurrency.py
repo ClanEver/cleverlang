@@ -327,6 +327,106 @@ def register(m):
 
     perm = [5, 3, 9, 1, 7, 2, 8, 2, 0, 4]
     big = [(i * 2654435761) % 1000 for i in range(37)]
+    # ------------------------------------------------------------------ conc_heapread
+    # §2.3, §10.4: components and `par for` bodies read captured heap values; the meaning is
+    # the sequential reading.
+
+    def idx_(b, i):
+        if i >= len(b):
+            raise Trap(OOB)
+        return b[i]
+
+    def ramp(n, k):
+        return [add(64, mul(64, i, k), 1) for i in range(n)]
+
+    def sum_range(b, lo, hi):
+        s = 0
+        for i in range(lo, hi):
+            s = add(64, s, idx_(b, i))
+        return s
+
+    def halves(n):
+        b = ramp(n, 3)
+        h = n // 2
+        x = sum_range(b, 0, h)
+        y = sum_range(b, h, n)
+        return add(64, mul(64, x, 1000000), y)
+
+    def fields(n):
+        name, words = n % 7, ramp(n, 2)
+        a = add(64, sum_range(words, 0, len(words)), name)
+        b = sum_range(words, 1, len(words))
+        c = idx_(words, 0)
+        e = name
+        return add(64, add(64, add(64, a, mul(64, b, 10)), mul(64, c, 100)), mul(64, e, 1000))
+
+    def pfor(n):
+        b = ramp(n, 5)
+        out = [0] * 8
+        for i in range(8):
+            s = 0
+            for w in b:
+                s = add(64, s, mul(64, w, add(64, i, 1)))
+            out[i] = add(64, add(64, s, idx_(b, rem(i, len(b)))), len(b))
+        t = 0
+        for i in range(8):
+            t = add(64, mul(64, t, 31), out[i])
+        return t
+
+    def chunked(n):
+        b = ramp(n, 7)
+        c = list(b)
+        for i in range((n + 2) // 3):
+            for j in range(3 * i, min(n, 3 * i + 3)):
+                b[j] = add(64, b[j], idx_(c, i))
+        t = 0
+        for i in range(n):
+            t = add(64, add(64, mul(64, t, 3), b[i]), c[i])
+        return t
+
+    def hsum(l, r, v, i, d):
+        if i == 0 or d == 0:
+            return 0
+        a = hsum(l, r, v, idx_(l, i), d - 1)
+        b = hsum(l, r, v, idx_(r, i), d - 1)
+        return add(64, add(64, a, b), idx_(v, i))
+
+    def htree(n):
+        l, r, v = [0], [0], [0]
+        for i in range(1, n + 1):
+            l.append(2 * i if 2 * i <= n else 0)
+            r.append(2 * i + 1 if 2 * i + 1 <= n else 0)
+            v.append(mul(64, i, i))
+        return hsum(l, r, v, 1, 64)
+
+    def compare(n, k):
+        x = n == k
+        return (1 if x else 0) + 10
+
+    def mutread(n):
+        b = ramp(n, 4)
+        x = idx_(b, 0)
+        y = idx_(b, len(b) - 1)
+        b.append(add(64, x, y))
+        return add(64, b[-1], len(b))
+
+    def oob(n, k, z):
+        b = ramp(n, 1)
+        x = idx_(b, k)
+        y = div(7, z)
+        return add(64, x, y)
+
+    CASE["conc_heapread"] = [
+        ("halves", halves, [[0], [1], [10], [1001]]),
+        ("fields", fields, [[0], [1], [9], [40]]),
+        ("pfor", pfor, [[0], [1], [5], [300]]),
+        ("chunked", chunked, [[0], [1], [2], [10], [31]]),
+        ("tree", htree, [[0], [1], [2], [100], [1000]]),
+        ("compare", compare, [[0, 0], [4, 4], [4, 5]]),
+        ("mutread", mutread, [[0], [1], [5]]),
+        ("oob", oob, [[3, 3, 0], [3, 2, 0], [3, 2, 1], [0, 0, 1]]),
+    ]
+
     CASE["conc_nested"] = [
         ("pfib", nfib, [[0], [1], [2], [20]]),
         ("treeSum", lambda v: tsum(v, 0, 64),

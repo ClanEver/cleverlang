@@ -1,1 +1,1 @@
-par for bodies may not allocate (they may not use heap values: a call of `mk`
+par for bodies may not allocate (they read heap values through `&` but may not allocate, move, share or drop one: a call of `mk`

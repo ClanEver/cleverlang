@@ -1,0 +1,13 @@
+// SPEC-v3 §2.3: a component reads a captured heap value through `&`; `share()` of it would
+// change its reference count from a worker thread
+fun ramp(n: U64): Buf<U64> {
+  var b = Buf<U64>()
+  for (i in 0u64 until n) { b.push(i) }
+  b
+}
+
+export fun f(n: U64): U64 {
+  val b = ramp(n)
+  val (x, y) = par(b.share().len, b.len)
+  x + y
+}

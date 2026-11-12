@@ -1,0 +1,115 @@
+// SPEC-v3 §2.3, §10.4: parallel components and `par for` bodies read captured heap values
+// through `&` (a `Buf`, `Bytes`, a record holding them, a `&mut` parameter only read). They
+// do not allocate, move, `share()` or drop one, so no reference count is touched inside a
+// parallel region and the C runtime may run the components on several threads. The meaning
+// is the sequential reading; the first trap in that order wins.
+
+data Doc(val name: Bytes, val words: Buf<U64>)
+
+fun sumRange(b: &Buf<U64>, lo: U64, hi: U64): U64 {
+  var s = 0u64
+  for (i in lo until hi) { s = s + b[i] }
+  s
+}
+
+fun ramp(n: U64, k: U64): Buf<U64> {
+  var b = Buf<U64>()
+  for (i in 0u64 until n) { b.push(i * k + 1u64) }
+  b
+}
+
+fun total(d: &Doc): U64 = sumRange(d.words, 0u64, d.words.len) + d.name.len
+
+fun same(a: &Bytes, b: &Bytes): Bool = a == b
+
+// two halves of a buffer summed in parallel through a `&Buf` parameter
+export fun halves(n: U64): U64 {
+  val b = ramp(n, 3u64)
+  val h = n / 2u64
+  val (x, y) = par(sumRange(b, 0u64, h), sumRange(b, h, n))
+  x * 1000000u64 + y
+}
+
+// a record with heap fields: whole (`&Doc`), a field passed on, a field indexed, a length
+export fun fields(n: U64): U64 {
+  val d = Doc(Bytes.zeros(n % 7u64), ramp(n, 2u64))
+  val (a, b, c, e) = par(total(d), sumRange(d.words, 1u64, d.words.len), d.words[0], d.name.len)
+  a + b * 10u64 + c * 100u64 + e * 1000u64
+}
+
+// a `par for` body reads a captured buffer (by index, by `for (x in ..)`) and a shared copy
+export fun pfor(n: U64): U64 {
+  val b = ramp(n, 5u64)
+  val c = b.share()
+  var out = [0u64; 8]
+  par for (i, o in out.chunksExact(1)) {
+    var s = 0u64
+    for (w in b) { s = s + w * (i + 1u64) }
+    o[0] = s + c[i % c.len] + c.len
+  }
+  var t = 0u64
+  for (i in 0u64 until 8u64) { t = t * 31u64 + out[i] }
+  t
+}
+
+// a buffer is the source of a `par for` (made unique first) while its old copy is read
+export fun chunked(n: U64): U64 {
+  var b = ramp(n, 7u64)
+  val c = b.share()
+  par for (i, s in b.chunks(3u64)) {
+    for (j in 0u64 until s.len) { s[j] = s[j] + c[i] }
+  }
+  var t = 0u64
+  for (i in 0u64 until n) { t = t * 3u64 + b[i] + c[i] }
+  t
+}
+
+// recursive fork-join over a tree stored as index links in three buffers (node 0 is nil)
+fun tsum(l: &Buf<U64>, r: &Buf<U64>, v: &Buf<U64>, i: U64, d: U64): U64 decreases (d) {
+  if (i == 0u64 || d == 0u64) { 0u64 } else {
+    val (a, b) = par(tsum(l, r, v, l[i], d - 1u64), tsum(l, r, v, r[i], d - 1u64))
+    a + b + v[i]
+  }
+}
+
+export fun tree(n: U64): U64 {
+  var l = Buf<U64>()
+  var r = Buf<U64>()
+  var v = Buf<U64>()
+  l.push(0u64)
+  r.push(0u64)
+  v.push(0u64)
+  for (i in 1u64 until n + 1u64) {
+    l.push(if (2u64 * i <= n) 2u64 * i else 0u64)
+    r.push(if (2u64 * i + 1u64 <= n) 2u64 * i + 1u64 else 0u64)
+    v.push(i * i)
+  }
+  tsum(l, r, v, 1u64, 64u64)
+}
+
+// byte strings compared in parallel
+export fun compare(n: U64, k: U64): U64 {
+  val a = Bytes.zeros(n)
+  val b = Bytes.zeros(k)
+  val (x, y) = par(same(a, b), same(b, b))
+  (if (x) 1u64 else 0u64) + (if (y) 10u64 else 0u64)
+}
+
+// a `&mut` buffer parameter only read by the components, then grown by the parent
+fun readThenPush(b: &mut Buf<U64>): U64 {
+  val (x, y) = par(b[0], b[b.len - 1u64])
+  b.push(x + y)
+  b[b.len - 1u64] + b.len
+}
+
+export fun mutread(n: U64): U64 {
+  var b = ramp(n, 4u64)
+  readThenPush(b)
+}
+
+// the first trap in sequential order: an out-of-bounds read before a division by zero
+export fun oob(n: U64, k: U64, z: U64): U64 {
+  val b = ramp(n, 1u64)
+  val (x, y) = par(b[k], 7u64 / z)
+  x + y
+}
