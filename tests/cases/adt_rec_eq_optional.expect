@@ -1,0 +1,16 @@
+>>> matches 3 3
+true
+>>> matches 3 5
+false
+>>> matches 4 4
+true
+>>> matches 4 3
+false
+>>> matches 0 2
+false
+>>> differs 0 1
+false
+>>> differs 2 2
+false
+>>> differs 2 3
+true

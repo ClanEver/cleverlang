@@ -5181,6 +5181,8 @@ in the commit.
   operand of `&&`/`||` sees the left operand's case. §2.2: `append` takes a value as well as
   a place (a literal, a call's result). §4.13: the C host reads `CLEVER_CLOCK` and
   `CLEVER_SEED` once instead of at every reading.
+- 2026-11-13 (`kv`): §3.4: `==`/`!=` on a smart-cast `x != null` of a type with an `Eq`
+  impl (a heap enum) compares through the impl (it was refused as if there were none).
 
 ## 16. curvekit: fields and curves
 

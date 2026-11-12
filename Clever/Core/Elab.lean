@@ -4570,7 +4570,19 @@ partial def elabCmpTrait? (p : Pos) (op : Syntax.BinOp) (l r : Syntax.Expr) :
   let tr := if op == .eq || op == .ne then "Eq" else "Ord"
   unless (← findDecl? s!"{tr}.{if tr == "Eq" then "eq" else "compare"}").isSome do return none
   -- only the type: a heap field (borrowed by the call below) is not moved here
-  let some t ← peekTy? l | return none
+  let some t0 ← peekTy? l | return none
+  -- a smart-cast `x != null` stands for its payload (`if (y != null) { y == x }`)
+  let unwrappedName : Syntax.Expr → ElabM Bool
+    | .ident _ nm => do
+      match ← lookupLocal? nm with
+      | some lv => pure (((← get).f.narrow.lookup lv.uname).any fun
+          | .unwrapped => true
+          | _ => false)
+      | none => pure false
+    | _ => pure false
+  let t ← match t0 with
+    | .adt "Option" [inner] => do pure (if ← unwrappedName l then inner else t0)
+    | _ => pure t0
   let ok := match t with
     | .record _ | .tvar _ => true
     | .adt n _ => n != "Option" && n != "Result"

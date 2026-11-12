@@ -1,0 +1,35 @@
+// SPEC-v3 §1.2, §3.4: `==` on a smart-cast optional of a heap enum compares through the
+// enum's `Eq` impl: inside `if (y != null)` the name `y` stands for its payload, so `y == x`
+// is `Eq.eq(y, x)` (it was refused as if the enum had no impl).
+
+@derive(Eq)
+enum Val { Str(val s: Bytes), Num(val n: U64), Many(val xs: Vals) }
+
+@derive(Eq)
+enum Vals { End, More(val head: Val, val tail: Vals) }
+
+fun bytes(n: U64): Bytes {
+  var b = Bytes()
+  for (i in 0u64 until n) { b.push(i.truncU8()) }
+  b
+}
+
+fun parse(n: U64): Val? =
+  if (n == 0u64) null else if (n % 2u64 == 0u64) Val.Num(n) else Val.Str(bytes(n))
+
+fun pair(n: U64): Val = Val.Many(Vals.More(Val.Num(n), Vals.More(Val.Str(bytes(n)), Vals.End)))
+
+// the parsed value equals the expected one
+export fun matches(n: U64, m: U64): Bool {
+  val want = if (m % 2u64 == 0u64) Val.Num(m) else Val.Str(bytes(m))
+  val got = parse(n)
+  if (got != null) { return got == want }
+  false
+}
+
+// through `&&` and `!=`
+export fun differs(n: U64, m: U64): Bool {
+  val a: Val? = if (n == 0u64) null else pair(n)
+  val b = pair(m)
+  a != null && a != b
+}
