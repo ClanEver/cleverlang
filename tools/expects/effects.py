@@ -223,6 +223,28 @@ def register(m):
                               [100, 37, 200], [70, 64, 255]]),
     ]
 
+    # ------------------------------------------------------------------ sec_fn_types
+    # SPEC-v1 §9 in function types: labels change nothing at run time (v1 §9.3).
+
+    def ct_eq(a, b):
+        d = 0
+        for x, y in zip(a, b):
+            d |= x ^ y
+        return d == 0
+
+    def keyed_sum(a, k):
+        acc = 0
+        for x in a:
+            acc = (acc + x * k % 2**64) % 2**64
+        return acc
+
+    CASE["sec_fn_types"] = [
+        ("ctEq", ct_eq, [[[1, 2, 3, 4], [1, 2, 3, 4]], [[1, 2, 3, 4], [1, 2, 3, 5]],
+                         [[0, 0, 0, 0], [0, 0, 0, 0]], [[M64, 0, 0, 1], [M64, 0, 0, 1]],
+                         [[M64, 0, 0, 1], [0, 0, 0, 1]]]),
+        ("keyedSum", keyed_sum, [[[1, 2, 3, 4], 3], [[M64, M64, 1, 0], 2], [[0, 0, 0, 0], 7]]),
+    ]
+
     # ------------------------------------------------------------------ eff_moves
     # Budget's model is Quota(used, limit); `take` refuses what exceeds the room left.
 

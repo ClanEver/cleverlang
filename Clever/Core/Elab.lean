@@ -890,6 +890,13 @@ structure FnBind where
   params : List (BorrowMode × Ty)
   ret    : Ty
   once   : Bool := false
+  /-- The declared secrecy labels of the parameters and of the result (`(Secret<U64>) ->
+  Secret<U64>`, SPEC-v1 §9 in function types); empty: all public. -/
+  labels : List Labels := []
+  retLabels : Labels := .pub
+  /-- The declared secrecy labels of the captures (aligned with `caps`): a captured parameter's
+  or annotated binding's, so that a secret capture stays secret through the copy. -/
+  capLabels : List Labels := []
   target : Option String := none
   /-- The captures: name in the current function, type, mode of the lambda function's
   parameter, and the mode the name is bound with in the current function. -/
@@ -949,6 +956,8 @@ structure FState where
   capMember : Option String := none
   /-- Elaborating unsafe code (SPEC-v3 §11.4): an `unsafe fun` or an `unsafe { }` block. -/
   inUnsafe : Bool := false
+  /-- The declared secrecy labels of the function's parameters (for lambda captures). -/
+  paramLabels : List (String × Labels) := []
   /-- Elaborating a `suspend fun` or a `spawn { }` body (SPEC-v3 §10.2). -/
   inSuspend : Bool := false
   /-- The `scope { }` blocks around the current expression in this function or task body,
@@ -2416,6 +2425,7 @@ partial def elabFunc (d : Syntax.FunDecl) : ElabM Unit := do
       { ctx := .func, ret := retAnn, inConstFun := d.isConst, inPartial := d.isPartial,
         inComptime := d.isComptime, fname := d.name, inSuspend := d.isSuspend,
         capMember := if d.isExtern then none else d.capOf, inUnsafe := d.isUnsafe,
+        paramLabels := params.map fun q => (q.name, q.labels),
         fnParams := (tpl.map (·.binds)).getD [] } do
     for q in params do
       let _ ← bindLocal q.pos q.name q.ty (.param q.mode)
@@ -3789,13 +3799,15 @@ partial def tplParams (d : Syntax.FunDecl) :
     | .fn _ ps r once =>
       if q.mode != .own then
         throwAt q.pos s!"function parameter `{q.name}` is written `{q.name}: (..) -> R` (it is neither copied nor borrowed)"
+      -- `Secret<..>` in a function type: the lambda's parameters and result carry the labels,
+      -- so the secrecy checker checks its body and its callers (SPEC-v1 §9.2)
       let ps' ← ps.mapM fun (m, te) => do
         let mode : BorrowMode := match m with | .own => .own | .ref => .ref | .refMut => .refMut
         let (t, l) ← resolveTyAt (if mode == .own then .paramOwn false else .paramRef false) te
-        if l != .pub then throwAt te.pos "not implemented yet: `Secret` in a function type"
-        pure (mode, t)
-      let (rt, _) ← resolveTyAt (.result false) r
-      pure (q, none, some { params := ps', ret := rt, once })
+        pure ((mode, t), l)
+      let (rt, rl) ← resolveTyAt (.result false) r
+      pure (q, none, some { params := ps'.map (·.1), ret := rt, once, labels := ps'.map (·.2),
+                            retLabels := rl })
     | _ =>
       match ← resolveParams [q] with
       | [prm] => pure (q, some prm, none)
@@ -3925,9 +3937,10 @@ partial def elabTemplateCall (p : Pos) (d : Syntax.FunDecl) (args : List Syntax.
       let mut cbinds : List (String × FnBind) := []
       for (fnm, b) in binds do
         let mut caps : List (String × Ty × BorrowMode × BorrowMode) := []
-        for (_, ct, cm, _) in b.caps do
+        for ((_, ct, cm, _), k) in b.caps.zipIdx do
           let pn := s!"{fnm}${extra.length}"
-          extra := extra ++ [{ pos := p, name := pn, ty := ct, mode := cm }]
+          extra := extra ++ [{ pos := p, name := pn, ty := ct, mode := cm,
+                               labels := (b.capLabels[k]?).getD .pub }]
           caps := caps ++ [(pn, ct, cm, cm)]
         cbinds := cbinds ++ [(fnm, { b with caps })]
       modify fun s => { s with
@@ -3963,6 +3976,9 @@ partial def elabFnArg (tname pname : String) (want : FnBind) (a : Syntax.Arg) :
     | some b =>
       if b.params != want.params || b.ret != want.ret then
         throwAt q s!"type mismatch: `{n}` is a function {fnTyStr b.params b.ret b.once}; parameter `{pname}` of `{tname}` expects {wantS}"
+      let pubs (k : Nat) (ls : List Labels) : List Labels := ls ++ List.replicate (k - ls.length) .pub
+      if pubs b.params.length b.labels != pubs want.params.length want.labels || b.retLabels != want.retLabels then
+        throwAt q s!"type mismatch: `{n}` and parameter `{pname}` of `{tname}` differ in which of their parameters and results are `Secret` (SPEC-v1 §9)"
       if b.once && !want.once then
         throwAt q s!"`{n}` is a `once` function parameter: it may be passed on only to a `once` parameter, and `{pname}` of `{tname}` is not (SPEC-v3 §3.5)"
       pure b
@@ -4065,11 +4081,15 @@ partial def elabLambda (lp : Pos) (ps? : Option (List (Pos × String))) (body : 
     | .ok (x, _) => pure x
     | .error m => throw m
   let tvs := (← get).tvars
+  -- a capture keeps the declared labels of what it captures (SPEC-v1 §9 in templates)
+  let capLabel (n : String) : Labels :=
+    ((f0.paramLabels.lookup n).orElse fun _ => f0.bindLabels.lookup n).getD .pub
   let params : List Param :=
-    caps.map (fun c => { pos := lp, name := c.name, ty := c.ty, mode := c.mode }) ++
-    locals.map fun (n, t, m) => { pos := lp, name := n, ty := t, mode := m }
+    caps.map (fun c => { pos := lp, name := c.name, ty := c.ty, mode := c.mode, labels := capLabel c.name }) ++
+    (locals.zipIdx.map fun ((n, t, m), k) =>
+      { pos := lp, name := n, ty := t, mode := m, labels := (want.labels[k]?).getD .pub })
   let lf : Func := { pos := lp, name, params, ret := want.ret, body := some e', tparams := tvs,
-                     bounds := (← get).tbounds }
+                     bounds := (← get).tbounds, retLabels := want.retLabels }
   modify fun s => { s with funcs := s.funcs ++ [lf], genFuncs := s.genFuncs ++ [name],
                            sigs := (name, { params, ret := want.ret, tparams := tvs }) :: s.sigs }
   let target ← if tvs.isEmpty then pure name else do
@@ -4077,7 +4097,8 @@ partial def elabLambda (lp : Pos) (ps? : Option (List (Pos × String))) (body : 
     modify fun s => { s with instances := if s.instances.any (·.1 == inst) then s.instances
       else s.instances ++ [(inst, name, tvs.map .tvar)] }
     pure inst
-  pure { want with target := some target, caps := caps.map fun c => (c.name, c.ty, c.mode, c.binder) }
+  pure { want with target := some target, caps := caps.map fun c => (c.name, c.ty, c.mode, c.binder),
+                   capLabels := caps.map fun c => capLabel c.name }
 
 /-- A call `g(args)` of a function parameter `g` (SPEC-v3 §3.5): the call of its lambda's
 function, captures first. -/

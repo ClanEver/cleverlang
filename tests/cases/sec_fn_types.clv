@@ -1,0 +1,28 @@
+// SPEC-v1 §9 in function types (SPEC-v3 §3.5): a template's function parameter may take and
+// return `Secret` values. The lambda's parameters and result carry the labels, so the
+// secrecy checker checks its body (no branch, index or trap on them) and its caller (a
+// secret result stays secret).
+
+// every word of `a` folded into an accumulator by `f`
+fun fold4(a: &Array<Secret<U64>, 4>, init: Secret<U64>,
+  f: (Secret<U64>, Secret<U64>) -> Secret<U64>): Secret<U64> {
+  var acc = init
+  for (i in 0u32 until 4) { acc = f(acc, a[i]) }
+  acc
+}
+
+// constant-time equality of two secret keys: the OR of the XORs, compared once (the lambda
+// captures the secret `b` and assigns the public index `i`)
+export fun ctEq(a: &Array<Secret<U64>, 4>, b: &Array<Secret<U64>, 4>): Bool {
+  var i = 0u32
+  val d = fold4(a, 0) { acc, x ->
+      val y = b[i]
+    i = i + 1
+    acc | (x ^ y)
+  }
+  declassify(d == 0)
+}
+
+// a keyed sum with a secret multiplier: public result only through declassify
+export fun keyedSum(a: &Array<Secret<U64>, 4>, k: Secret<U64>): U64 =
+  declassify(fold4(a, 0) { acc, x -> acc +% x *% k })

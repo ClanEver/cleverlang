@@ -1,0 +1,3 @@
+// SPEC-v1 §9 in function types: a function parameter passed on keeps its labels
+fun inner(x: Secret<U64>, f: (Secret<U64>) -> Secret<U64>): Secret<U64> = f(x)
+fun outer(x: Secret<U64>, f: (U64) -> U64): U64 = declassify(inner(x, f))

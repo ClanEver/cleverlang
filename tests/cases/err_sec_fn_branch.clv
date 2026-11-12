@@ -1,0 +1,4 @@
+// SPEC-v1 §9 in function types: a lambda for a `(Secret<U64>) -> Secret<U64>` parameter may
+// not branch on its secret parameter
+fun apply(x: Secret<U64>, f: (Secret<U64>) -> Secret<U64>): Secret<U64> = f(x)
+export fun g(k: Secret<U64>): Secret<U64> = apply(k) { v -> if (v > 3) { v } else { 0u64 } }

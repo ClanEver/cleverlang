@@ -1617,10 +1617,24 @@ of generic impls, `Eq.lawful` and the proofs of the derived laws (they are state
 the generated proofs of delegated laws (`Eq`/`Ord` for arrays and tuples, associated
 constants in constant expressions and unqualified static calls in impls: §16.9.4); for P4: `partial`/`suspend` function
 types, templates in constant initializers, trait methods and operators that are templates,
-`Secret` in function types, and the higher-order Lean form of a template (§15); for P6
+`Secret` in the type of a stored function (P6: one enum per signature, which would have to
+carry the labels), and the higher-order Lean form of a template (§15); for P6
 (built 2026-11-12, §3.5), heap captures, recursive environments, generic signatures, a
 `Buf` of functions (a `Buf` of enums is not built) and calling an arbitrary expression;
 `clever expand --sugar` (no stream has built it).
+
+**`Secret` in function types (stream `lang-effects`, 2026-11-12).** A template's function
+parameter may take and return `Secret` values: `f: (Secret<U64>, Secret<U64>) ->
+Secret<U64>`. The labels are the lambda function's (its parameters' declared labels and its
+`retLabels`), so the secrecy checker (SPEC-v1 §9.2) checks the lambda's body against them
+(no branch, index or trap on a secret parameter) and its callers against them (a secret
+result stays secret; a public result computed from a secret is `no leak by typing`). A
+capture keeps the declared labels of the parameter or annotated binding it captures, through
+the template copy's capture parameters; a capture of an unannotated binding is public (write
+its type `Secret<..>` to capture a secret). A function parameter passed on must agree in its
+labels as in its types (`err_sec_fn_pass`). Tests: `tests/cases/sec_fn_types.clv` (a
+constant-time comparison and a keyed sum folded through a template, every target),
+`err_sec_fn_{branch,leak,pass}`.
 
 ---
 
@@ -4953,7 +4967,13 @@ GLV endomorphism of BLS12-381's G1, the laws of §16.6 as proofs.
    of the wrong length, 57-byte X448 keys) cannot be passed at all, and variable-length
    point encodings travel as a full-size buffer plus a `len` argument.
 8. **Constant time is by convention.** The kit is written branch-free in secrets (masks,
-   scanning lookups) but does not use `Secret<..>` types, so nothing checks it.
+   scanning lookups) but does not use `Secret<..>` types, so nothing checks it. Still so after
+   `Secret` in function types (§3.11 status, 2026-11-12): checking the scalar path means
+   secret coordinates (`Point` of `Array<Secret<U64>, F.W>`), so every `MontField` operation
+   over secret limbs, while the public paths (decoding, `ecdsaVerify`, `toAffine`'s
+   validity) branch on results of the same operations. A function is not polymorphic in
+   secrecy (SPEC-v1 §9.2), so the kit would need either label-polymorphic functions or a
+   secret copy of the field and group code beside the public one: neither is a small change.
 9. **Specialisation is manual.** The generic `MontField` loses 5% per Pasta product and 15%
    in the MSM against the module that spells out Pasta's limb shape (§16.2): the compiler
    folds the constant limbs but does not restructure the reduction.

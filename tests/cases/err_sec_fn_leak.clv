@@ -1,0 +1,4 @@
+// SPEC-v1 §9 in function types: a lambda whose declared result is public may not return a
+// secret
+fun apply(x: Secret<U64>, f: (Secret<U64>) -> U64): U64 = f(x)
+export fun g(k: Secret<U64>): U64 = apply(k) { v -> v +% 1 }
