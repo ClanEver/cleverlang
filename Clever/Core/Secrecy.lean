@@ -417,6 +417,9 @@ partial def place (p : Place) : M (Place × Labels) := do
   | .field t base r name idx =>
     let (base', _) ← place base
     pure (.field t base' r name idx, ← fieldLabels r idx t)
+  | .variantField t base v k =>
+    let (base', _) ← place base
+    pure (.variantField t base' v k, .pub)
   | .sub t pos base off n chk =>
     let (base', lb) ← place base
     let (off', lo) ← expr off

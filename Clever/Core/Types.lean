@@ -373,6 +373,10 @@ structure FieldDef where
   ty   : Ty
   /-- Declared secrecy labels (`Secret<..>` in the field type). -/
   labels : Labels := .pub
+  /-- A field of an enum whose type mentions an enum being declared (SPEC-v3 §1.7 D4): it is
+  stored as a heap cell (a reference-counted block holding the value at offset 32), so the
+  field itself is one 8-byte pointer. Never set on a record field. -/
+  boxed : Bool := false
   deriving Repr, BEq, Inhabited
 
 /-- One variant of an enum (SPEC-v3 §1.2): its fields in declaration order, and the
@@ -465,11 +469,11 @@ arguments (SPEC-v3 §0.7: the built-in generic enums). -/
 def RecordEnv.enumDef? (env : RecordEnv) : Ty → Option DataDef
   | .adt "Option" [t] =>
     let none_ : VariantDef := { name := "None", discr := 0 }
-    let some_ : VariantDef := { name := "Some", fields := [⟨"value", t, .pub⟩], discr := 1 }
+    let some_ : VariantDef := { name := "Some", fields := [{ name := "value", ty := t }], discr := 1 }
     some { name := "Option", fields := [], isEnum := true, variants := [none_, some_] }
   | .adt "Result" [t, e] =>
-    let ok : VariantDef := { name := "Ok", fields := [⟨"value", t, .pub⟩], discr := 0 }
-    let err : VariantDef := { name := "Err", fields := [⟨"error", e, .pub⟩], discr := 1 }
+    let ok : VariantDef := { name := "Ok", fields := [{ name := "value", ty := t }], discr := 0 }
+    let err : VariantDef := { name := "Err", fields := [{ name := "error", ty := e }], discr := 1 }
     some { name := "Result", fields := [], isEnum := true, variants := [ok, err] }
   | .adt n [] => match env.find? n with
     | some d => if d.isEnum then some d else none
@@ -520,12 +524,14 @@ partial def Ty.sizeOf (env : RecordEnv) : Ty → Nat
       -- SPEC-v3 §1.3: tag at 0, payload at `alignUp(t, a)`, each variant laid out like a
       -- record from there; size `alignUp(p + max payload, max(t, a))`
       let tw := d.tagWidth.bytes
+      let fa (f : FieldDef) : Nat := if f.boxed then 8 else Ty.alignOf env f.ty
+      let fs (f : FieldDef) : Nat := if f.boxed then 8 else Ty.sizeOf env f.ty
       let a := d.variants.foldl (fun al v => v.fields.foldl (fun al f =>
-        max al (Ty.alignOf env f.ty)) al) 1
+        max al (fa f)) al) 1
       let p := alignUp tw a
       let payload := d.variants.foldl (fun m v =>
         let end_ := v.fields.foldl (fun off f =>
-          alignUp off (Ty.alignOf env f.ty) + Ty.sizeOf env f.ty) 0
+          alignUp off (fa f) + fs f) 0
         max m end_) 0
       alignUp (p + payload) (max tw a)
 
@@ -546,21 +552,29 @@ partial def Ty.alignOf (env : RecordEnv) : Ty → Nat
     match env.enumDef? t with
     | none => 1
     | some d => d.variants.foldl (fun al v => v.fields.foldl (fun al f =>
-        max al (Ty.alignOf env f.ty)) al) d.tagWidth.bytes
+        max al (if f.boxed then 8 else Ty.alignOf env f.ty)) al) d.tagWidth.bytes
 end
+
+/-- Alignment of a field in memory: a boxed field (SPEC-v3 §1.7 D4) is a pointer. -/
+def FieldDef.alignIn (env : RecordEnv) (f : FieldDef) : Nat :=
+  if f.boxed then 8 else Ty.alignOf env f.ty
+
+/-- Size of a field in memory: a boxed field is an 8-byte pointer to its cell. -/
+def FieldDef.sizeIn (env : RecordEnv) (f : FieldDef) : Nat :=
+  if f.boxed then 8 else Ty.sizeOf env f.ty
 
 /-- Byte offset of the payload of an enum (SPEC-v3 §1.3). -/
 def payloadOffset (env : RecordEnv) (d : DataDef) : Nat :=
   let a := d.variants.foldl (fun al v => v.fields.foldl (fun al f =>
-    max al (Ty.alignOf env f.ty)) al) 1
+    max al (f.alignIn env)) al) 1
   alignUp d.tagWidth.bytes a
 
 /-- Byte offsets (from the start of the enum) of every field of variant `v`. -/
 def variantFieldOffsets (env : RecordEnv) (d : DataDef) (v : VariantDef) : List Nat :=
   let p := payloadOffset env d
   let (_, offs) := v.fields.foldl (fun (off, acc) f =>
-    let o := alignUp off (Ty.alignOf env f.ty)
-    (o + Ty.sizeOf env f.ty, acc ++ [o])) (0, [])
+    let o := alignUp off (f.alignIn env)
+    (o + f.sizeIn env, acc ++ [o])) (0, [])
   offs.map (p + ·)
 
 /-- Byte offsets of every field of record `d`, in declaration order. -/
@@ -576,9 +590,9 @@ def fieldOffset (env : RecordEnv) (d : DataDef) (idx : Nat) : Nat :=
 
 /-- The byte offsets of the heap handles inside a value of type `t` (SPEC-v3 §2.3): `[0]` for
 a handle (`Buf`, `Bytes`, `String`, `Map`, `Set`), the handles of every field (nested
-records included) for a record, nothing for any other type (heap values in arrays, tuples
-and enums are rejected by Elab). A record with a handle is a *heap record*: it moves, and
-dropping it drops each handle. -/
+records included) for a record, nothing for any other type. A record with a handle is a
+*heap record*: it moves, and dropping it drops each handle. The handles inside a heap enum
+(below) depend on its variant, so they are not listed here (`dropItems`). -/
 partial def RecordEnv.handleOffsets (env : RecordEnv) (t : Ty) : List Nat :=
   if t.isHeap then [0]
   else match t with
@@ -590,14 +604,95 @@ partial def RecordEnv.handleOffsets (env : RecordEnv) (t : Ty) : List Nat :=
       | none => []
     | _ => []
 
-/-- A record holding a heap value, directly or in a nested record (SPEC-v3 §2.3). -/
+/-- A *heap enum* (SPEC-v3 §1.7 D4, §2.3): a sum type with a boxed field (a recursive
+enum) or a field of a heap type (a handle, a heap record, another heap enum) in some
+variant. It lives in memory like any enum; which handles it holds depends on its tag, so
+dropping or sharing it is a generated function (`Flow/Lower.lean`). -/
+partial def RecordEnv.isHeapEnum (env : RecordEnv) (t : Ty) : Bool :=
+  match t with
+  | .adt "std$Map" _ | .adt "std$Set" _ => false
+  | .adt .. => match env.enumDef? t with
+    | some d => d.variants.any fun v => v.fields.any fun f => f.boxed || fieldHeap f.ty
+    | none => false
+  | _ => false
+where
+  fieldHeap (u : Ty) : Bool :=
+    u.isHeap || !(env.handleOffsets u).isEmpty || env.isHeapEnum u ||
+      (match u with
+       | .record n => match env.find? n with
+         | some d => !d.isEnum && d.fields.any fun f => fieldHeap f.ty
+         | none => false
+       | _ => false)
+
+/-- What dropping a value of type `t` releases, by offset (SPEC-v3 §2.3): a handle, or a
+heap enum (dropped by its generated function). Records are flattened into their fields. -/
+inductive DropItem where
+  | handle (off : Nat)
+  | enm (off : Nat) (ty : Ty)
+  /-- A boxed field (SPEC-v3 §1.7 D4): a pointer to a cell holding a value of `content`. -/
+  | cell (off : Nat) (content : Ty)
+  deriving Repr, BEq, Inhabited
+
+def DropItem.shift (k : Nat) : DropItem → DropItem
+  | .handle o => .handle (o + k)
+  | .enm o t => .enm (o + k) t
+  | .cell o t => .cell (o + k) t
+
+/-- The drop items of a value of type `t` (empty for a value with no heap part). -/
+partial def RecordEnv.dropItems (env : RecordEnv) (t : Ty) : List DropItem :=
+  if t.isHeap then [.handle 0]
+  else if env.isHeapEnum t then [.enm 0 t]
+  else match t with
+    | .record n => match env.find? n with
+      | some d =>
+        if d.isEnum then []
+        else (d.fields.zip (fieldOffsets env d)).flatMap fun (f, o) =>
+          (env.dropItems f.ty).map (·.shift o)
+      | none => []
+    | _ => []
+
+/-- The drop items of the fields of variant `vd` of the enum `d` (offsets from the start of
+the enum value); a boxed field is a handle to its cell. -/
+def RecordEnv.variantDropItems (env : RecordEnv) (d : DataDef) (vd : VariantDef) :
+    List (FieldDef × Nat × List DropItem) :=
+  (vd.fields.zip (variantFieldOffsets env d vd)).filterMap fun (f, o) =>
+    let items := if f.boxed then [DropItem.cell o f.ty] else (env.dropItems f.ty).map (·.shift o)
+    if items.isEmpty then none else some (f, o, items)
+
+/-- Every offset at which a value of type `t` may hold a handle, whatever its variants: a
+moved-out heap enum gets the shared empty block at all of them, so that its drop, whatever
+variant its tag says, releases nothing (SPEC-v3 §2.3). -/
+partial def RecordEnv.resetOffsets (env : RecordEnv) (t : Ty) : List Nat :=
+  if t.isHeap then [0]
+  else match t with
+    | .record n => match env.find? n with
+      | some d =>
+        if d.isEnum then []
+        else (d.fields.zip (fieldOffsets env d)).flatMap fun (f, o) =>
+          (env.resetOffsets f.ty).map (o + ·)
+      | none => []
+    | .adt .. =>
+      if !env.isHeapEnum t then [] else
+      match env.enumDef? t with
+      | some d => (d.variants.flatMap fun v =>
+          (v.fields.zip (variantFieldOffsets env d v)).flatMap fun (f, o) =>
+            if f.boxed then [o] else (env.resetOffsets f.ty).map (o + ·)).eraseDups
+      | none => []
+    | _ => []
+
+/-- A record holding a heap value, directly or in a nested record or enum (SPEC-v3 §2.3). -/
 def RecordEnv.isHeapRecord (env : RecordEnv) (t : Ty) : Bool :=
   match t with
-  | .record _ => !(env.handleOffsets t).isEmpty
+  | .record _ => !(env.dropItems t).isEmpty
   | _ => false
 
-/-- A heap value of any kind: a handle or a heap record. -/
-def RecordEnv.isHeapTy (env : RecordEnv) (t : Ty) : Bool := t.isHeap || env.isHeapRecord t
+/-- A heap aggregate: a heap record or a heap enum. It lives in memory, moves, and its drop
+items are released when it is dropped. -/
+def RecordEnv.isHeapAgg (env : RecordEnv) (t : Ty) : Bool :=
+  env.isHeapRecord t || env.isHeapEnum t
+
+/-- A heap value of any kind: a handle, a heap record or a heap enum. -/
+def RecordEnv.isHeapTy (env : RecordEnv) (t : Ty) : Bool := t.isHeap || env.isHeapAgg t
 
 /-! ## Values -/
 

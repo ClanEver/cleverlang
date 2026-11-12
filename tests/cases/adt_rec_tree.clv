@@ -1,0 +1,109 @@
+// Recursive enums (SPEC-v3 §1.7 D4) shaped as trees: a generic binary search tree, a rose
+// tree whose children are a list of trees (two mutually recursive enums), and mutually
+// recursive structural functions over them (SPEC-v3 §3.7).
+
+@derive(Eq, Show)
+enum Tree<T> { Leaf, Node(val left: Tree<T>, val key: T, val right: Tree<T>) }
+
+fun insert(t: &Tree<U64>, x: U64): Tree<U64> = when (t) {
+  Tree.Leaf -> Tree.Node(Tree.Leaf, x, Tree.Leaf)
+  is Tree.Node ->
+    if (x < t.key) Tree.Node(insert(t.left, x), t.key, t.right.share())
+    else if (x > t.key) Tree.Node(t.left.share(), t.key, insert(t.right, x))
+    else t.share()
+}
+
+fun contains(t: &Tree<U64>, x: U64): Bool = when (t) {
+  Tree.Leaf -> false
+  is Tree.Node -> if (x == t.key) true else if (x < t.key) contains(t.left, x) else contains(t.right, x)
+}
+
+fun <T> size(t: &Tree<T>): U64 = when (t) {
+  Tree.Leaf -> 0u64
+  is Tree.Node -> size(t.left) + 1u64 + size(t.right)
+}
+
+fun height(t: &Tree<U64>): U64 = when (t) {
+  Tree.Leaf -> 0u64
+  is Tree.Node -> {
+    val l = height(t.left)
+    val r = height(t.right)
+    1u64 + (if (l > r) l else r)
+  }
+}
+
+// in-order keys folded into a number: the shape of the walk is visible in the result
+fun walk(t: &Tree<U64>, acc: U64): U64 = when (t) {
+  Tree.Leaf -> acc
+  is Tree.Node -> walk(t.right, (walk(t.left, acc) *% 31u64) +% t.key)
+}
+
+fun build(n: U64, seed: U64): Tree<U64> {
+  var t: Tree<U64> = Tree.Leaf
+  for (i in 0u64 until n) { t = insert(t, (i *% seed +% 7u64) % 1009u64) }
+  t
+}
+
+export fun bst(n: U64, seed: U64): U64 {
+  val t = build(n, seed)
+  val hits = if (contains(t, 7u64)) 1u64 else 0u64
+  size(t) * 100000000u64 + height(t) * 1000000u64 + (walk(t, 0u64) % 1000000u64) + hits
+}
+
+export fun sameShape(n: U64): U64 {
+  val a = build(n, 13u64)
+  val b = build(n, 13u64)
+  val c = insert(b, 2000u64)
+  (if (a == b) 1u64 else 0u64) + (if (a == c) 10u64 else 0u64) + size(c) * 100u64
+}
+
+export fun tiny(): String = "${insert(insert(Tree.Leaf, 2u64), 1u64)}"
+
+// a rose tree: each node holds a list of trees (Rose and Forest are mutually recursive)
+@derive(Eq)
+enum Rose { Node(val v: U64, val kids: Forest) }
+@derive(Eq)
+enum Forest { Empty, More(val first: Rose, val rest: Forest) }
+
+fun roseSum(r: &Rose): U64 = when (r) {
+  is Rose.Node -> r.v + forestSum(r.kids)
+}
+
+fun forestSum(f: &Forest): U64 = when (f) {
+  Forest.Empty -> 0u64
+  is Forest.More -> roseSum(f.first) + forestSum(f.rest)
+}
+
+fun roseDepth(r: &Rose): U64 = when (r) {
+  is Rose.Node -> 1u64 + forestDepth(r.kids)
+}
+
+fun forestDepth(f: &Forest): U64 = when (f) {
+  Forest.Empty -> 0u64
+  is Forest.More -> {
+    val a = roseDepth(f.first)
+    val b = forestDepth(f.rest)
+    if (a > b) a else b
+  }
+}
+
+// a node with `k` children, each a node with `k - 1` children, ...
+fun rose(k: U64, v: U64): Rose {
+  var kids = Forest.Empty
+  if (k > 0u64) {
+    for (i in 0u64 until k) { kids = Forest.More(rose2(k - 1u64, v * 10u64 + i), kids) }
+  }
+  Rose.Node(v, kids)
+}
+
+fun rose2(k: U64, v: U64): Rose {
+  var kids = Forest.Empty
+  for (i in 0u64 until k) { kids = Forest.More(Rose.Node(v * 10u64 + i, Forest.Empty), kids) }
+  Rose.Node(v, kids)
+}
+
+export fun roses(k: U64): U64 {
+  val r = rose(k, 1u64)
+  val same = if (r == rose(k, 1u64)) 1u64 else 0u64
+  roseSum(r) * 100u64 + roseDepth(r) * 10u64 + same
+}

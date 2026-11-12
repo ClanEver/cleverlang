@@ -86,6 +86,7 @@ partial def mapPlace (ft : Ty → Ty) (fc : String → String) : Place → Place
     .field (ft t) b' (match b'.ty with | .record m => m | _ => rn) n i
   | .sub t p b o n c => .sub (ft t) p (mapPlace ft fc b) (mapExpr ft fc o) (mapExpr ft fc n) c
   | .records t p b o n c => .records (ft t) p (mapPlace ft fc b) (mapExpr ft fc o) (mapExpr ft fc n) c
+  | .variantField t b v k => .variantField (ft t) (mapPlace ft fc b) v k
 
 partial def mapStmt (ft : Ty → Ty) (fc : String → String) : Stmt → Stmt
   | .let p n t m e => .let p n (ft t) m (mapExpr ft fc e)

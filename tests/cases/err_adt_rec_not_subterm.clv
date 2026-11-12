@@ -1,0 +1,5 @@
+enum L { Nil, Cons(val h: U64, val t: L) }
+fun f(l: &L): U64 = when (l) {
+  L.Nil -> 0u64
+  is L.Cons -> f(l)
+}

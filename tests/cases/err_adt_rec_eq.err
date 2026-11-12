@@ -1,0 +1,1 @@
+add `@derive(Eq)` to its declaration

@@ -90,6 +90,7 @@ partial def placeCost (callee : String → Nat) : Place → Nat
   | .var .. | .const .. => 0
   | .index _ _ b i _ => 2 + placeCost callee b + exprCost callee i
   | .field _ b .. => placeCost callee b
+  | .variantField _ b _ _ => placeCost callee b
   | .sub _ _ b o n _ | .records _ _ b o n _ =>
     2 + placeCost callee b + exprCost callee o + exprCost callee n
 
@@ -151,6 +152,7 @@ partial def placeMentions (vs : List String) : Place → Bool
   | .var .. | .const .. => false
   | .index _ _ b i _ => placeMentions vs b || mentions vs i
   | .field _ b .. => placeMentions vs b
+  | .variantField _ b _ _ => placeMentions vs b
   | .sub _ _ b o n _ | .records _ _ b o n _ => placeMentions vs b || mentions vs o || mentions vs n
 
 partial def stmtMentions (vs : List String) : Stmt → Bool
@@ -222,6 +224,7 @@ partial def placeGain (vs : List String) (p : Place) : Gain := match p with
       else if mentions vs i then .weak else .none
     here.max ((placeGain vs b).max (exprGain vs i))
   | .field _ b .. => placeGain vs b
+  | .variantField _ b _ _ => placeGain vs b
   | .sub _ _ b o n _ | .records _ _ b o n _ =>
     -- a constant length fixes the trip count of the loops over the view
     let here := if derived vs n then Gain.strong

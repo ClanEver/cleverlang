@@ -1,0 +1,103 @@
+// Recursive enums (SPEC-v3 §1.7 D4): a generic list whose tail is a reference-counted heap
+// cell (no user-visible Box). Construction moves values in, `share()` makes a second
+// reference, smart-cast fields are borrowed in place, and every cell is freed exactly once
+// (the interpreter reports a leak or a double free as an error on every call). Recursion is
+// structural (SPEC-v3 §3.7): every recursive call is on a field of a smart-cast variant.
+
+@derive(Eq, Ord, Show)
+enum List<T> { Nil, Cons(val head: T, val tail: List<T>) }
+
+fun range(n: U64): List<U64> {
+  var l: List<U64> = List.Nil
+  for (i in 0u64 until n) { l = List.Cons(n - 1u64 - i, l) }
+  l
+}
+
+fun <T> len(xs: &List<T>): U64 = when (xs) {
+  List.Nil -> 0u64
+  is List.Cons -> 1u64 + len(xs.tail)
+}
+
+fun sum(xs: &List<U64>): U64 = when (xs) {
+  List.Nil -> 0u64
+  is List.Cons -> xs.head + sum(xs.tail)
+}
+
+// an accumulator passed by value and moved through the recursion
+fun revOnto(xs: &List<U64>, acc: List<U64>): List<U64> = when (xs) {
+  List.Nil -> acc
+  is List.Cons -> revOnto(xs.tail, List.Cons(xs.head, acc))
+}
+
+fun scale(xs: &List<U64>, k: U64): List<U64> = when (xs) {
+  List.Nil -> List.Nil
+  is List.Cons -> List.Cons(xs.head * k, scale(xs.tail, k))
+}
+
+fun append(xs: &List<U64>, ys: List<U64>): List<U64> = when (xs) {
+  List.Nil -> ys
+  is List.Cons -> List.Cons(xs.head, append(xs.tail, ys))
+}
+
+fun nth(xs: &List<U64>, i: U64): U64? = when (xs) {
+  List.Nil -> null
+  is List.Cons -> if (i == 0u64) xs.head else nth(xs.tail, i - 1u64)
+}
+
+// structural recursion on a by-value parameter: the tail is shared into the call
+fun last(xs: List<U64>): U64 = when (xs) {
+  List.Nil -> 0u64
+  is List.Cons -> if (xs.tail is List.Nil) xs.head else last(xs.tail.share())
+}
+
+export fun basics(n: U64): U64 {
+  val l = range(n)
+  val r = revOnto(l, List.Nil)
+  val s = scale(r, 3u64)
+  len(l) * 1000000u64 + sum(l) * 1000u64 + sum(s) + (nth(r, 1u64) ?: 999u64)
+}
+
+export fun sharing(n: U64): U64 {
+  val l = range(n)
+  // two lists sharing one tail: the tail's cells are freed when the last owner goes
+  val a = List.Cons(100u64, l.share())
+  val b = List.Cons(200u64, l)
+  val c = append(a, b.share())
+  var t = 0u64
+  when (a) {
+    List.Nil -> t = 1u64
+    is List.Cons -> {
+      // `copy` keeps the tail as a second reference
+      val d = a.copy(head = 7u64)
+      t = sum(d) + len(a.tail)
+    }
+  }
+  len(c) * 1000000u64 + sum(c) * 100u64 + t + last(b)
+}
+
+export fun compare(a: U64, b: U64): U64 {
+  val x = range(a)
+  val y = range(b)
+  val e = if (x == y) 1u64 else 0u64
+  val lt = if (x < y) 10u64 else 0u64
+  val gt = if (scale(x, 2u64) > y) 100u64 else 0u64
+  e + lt + gt
+}
+
+export fun shown(n: U64): String = "${scale(range(n), 5u64)}"
+
+export fun matching(n: U64): U64 {
+  var hits = 0u64
+  var cur = range(n)
+  for (i in 0u64 until n + 1u64) {
+    val c = cur.share()
+    when (c) {
+      List.Nil -> hits = hits + 1000u64
+      is List.Cons -> {
+        if (c.head % 2u64 == 0u64) hits = hits + 1u64
+        cur = c.tail.share()
+      }
+    }
+  }
+  hits
+}

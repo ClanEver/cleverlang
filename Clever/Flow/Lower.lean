@@ -6,6 +6,7 @@ import Clever.Core.Walk
 import Clever.Flow.IR
 import Clever.Flow.ParThunk
 import Clever.Flow.Heap
+import Clever.Flow.HeapEnum
 import Clever.Flow.Coro
 import Clever.Flow.ExpandCost
 
@@ -135,6 +136,8 @@ structure Ctx where
   parUniqueBufs : Bool := false
   /-- The data segment of each `Bytes` literal, by contents (SPEC-v3 §2.3: immortal). -/
   lits : List (List Nat × String) := []
+  /-- The heap enums and cell types of the module, numbered (`Flow/HeapEnum.lean`). -/
+  heapTb : HeapEnum.Tables := { env := [], heap := [], cells := [] }
 
 mutual
 /-- Does a `break` in these statements (or their expression blocks) leave the loop whose body
@@ -223,8 +226,9 @@ structure St where
   ptrExtents : Array (LocalId × Operand × Nat) := #[]
   /-- The cells (8-byte stack slots holding a handle) of the heap values bound in each open
   scope, innermost scope first, each in declaration order (SPEC-v3 §2.3: dropped at the
-  end of the scope in reverse order). -/
-  heapScopes : List (Array Operand) := []
+  end of the scope in reverse order). A heap enum's entry names the function that drops
+  the value at its address (`Flow/HeapEnum.lean`); a handle's entry has none. -/
+  heapScopes : List (Array (Operand × Option String)) := []
 
 abbrev M := ReaderT Ctx (StateT St (Except String))
 
@@ -409,6 +413,18 @@ def variantFieldOff (t : Ty) (v k : Nat) : M Nat := do
   let some vd := d.variants[v]? | fail s!"{t} has no variant number {v}"
   pure ((Core.variantFieldOffsets (← read).env d vd).getD k 0)
 
+/-- Address of field `k` of variant `v` of the sum type `t` whose value is at `a`: in place,
+or for a boxed field (SPEC-v3 §1.7 D4) the value inside its cell. -/
+def variantFieldAddr (a : Addr) (t : Ty) (v k : Nat) : M Addr := do
+  let d ← enumDef t
+  let some vd := d.variants[v]? | fail s!"{t} has no variant number {v}"
+  let fa := addOffset a ((Core.variantFieldOffsets (← read).env d vd).getD k 0)
+  if (vd.fields[k]?.map (·.boxed)).getD false then
+    let c ← fresh .ptr "cell"
+    emit (.load c .w64 fa)
+    pure { base := .local c, offset := Heap.offData }
+  else pure fa
+
 def loadTy (t : Ty) (a : Addr) : M (Option Operand) := do
   match valTy? t with
   | some (.bv w) =>
@@ -468,8 +484,24 @@ def cellHandle (cell : Addr) : M Operand := do
   pure (.local d)
 
 /-- Drop the cells of one scope, last declared first. -/
-def dropCells (cells : Array Operand) : M Unit := do
-  for c in cells.reverse do dropHandle (← cellHandle { base := c })
+def dropCells (cells : Array (Operand × Option String)) : M Unit := do
+  for (c, fn) in cells.reverse do
+    match fn with
+    | none => dropHandle (← cellHandle { base := c })
+    | some f => emit (.call .direct [] f [c])
+
+/-- Register `entry` in the innermost heap scope. -/
+def pushCell (entry : Operand × Option String) : M Unit :=
+  modify fun s => { s with heapScopes := match s.heapScopes with
+    | sc :: rest => sc.push entry :: rest
+    | [] => [#[entry]] }
+
+/-- The generated drop and share functions of the heap enum `t`. -/
+def heapEnumFns (t : Ty) : M (String × String) := do
+  let tb := (← read).heapTb
+  unless tb.heap.contains t do fail s!"no drop function for the heap enum {t}"
+  let i := tb.idx t
+  pure (HeapEnum.dropName i, HeapEnum.shareName i)
 
 /-- Open a heap scope, run `k`, drop the scope's cells (unless control cannot reach the end,
 which the caller knows) and close it. -/
@@ -486,9 +518,7 @@ def withHeapScope {α : Type} (k : M α) : M α := do
 def newCell (h : Operand) (name : String) : M Operand := do
   let cell ← allocaTy (.buf .u8) name
   emit (.store .w64 { base := cell } h)
-  modify fun s => { s with heapScopes := match s.heapScopes with
-    | sc :: rest => sc.push cell :: rest
-    | [] => [#[cell]] }
+  pushCell (cell, none)
   pure cell
 
 /-! A *heap record* (a record holding heap handles, `RecordEnv.isHeapRecord`) lives in
@@ -496,27 +526,51 @@ memory like any record; each handle slot inside it is a cell of the scope that o
 record (a binding, a by-value parameter, a temporary), so it is dropped like one. Moving
 the record copies it and leaves the shared empty block in every slot of the source. -/
 
-/-- Is `t` a record holding heap handles? -/
-def isHeapRec (t : Ty) : M Bool := do pure ((← read).env.isHeapRecord t)
+/-- Is `t` a heap aggregate: a record holding heap handles or a heap enum (SPEC-v3 §1.7 D4)? -/
+def isHeapRec (t : Ty) : M Bool := do pure ((← read).env.isHeapAgg t)
 
-/-- Make the handle slots of the heap record at `a` cells of the innermost scope. -/
+/-- Make the handle slots of the heap record at `a` cells of the innermost scope (a heap
+enum, also inside a record, is one entry dropped by its function). -/
 def registerSlots (a : Addr) (t : Ty) : M Unit := do
-  for o in (← read).env.handleOffsets t do
-    let c ← fresh .ptr "slot"
-    emit (.addr c (addOffset a o))
-    modify fun s => { s with heapScopes := match s.heapScopes with
-      | sc :: rest => sc.push (.local c) :: rest
-      | [] => [#[.local c]] }
+  for it in (← read).env.dropItems t do
+    match it with
+    | .handle o | .cell o _ =>
+      let c ← fresh .ptr "slot"
+      emit (.addr c (addOffset a o))
+      pushCell (.local c, none)
+    | .enm o et =>
+      let c ← fresh .ptr "slot"
+      emit (.addr c (addOffset a o))
+      pushCell (.local c, some (← heapEnumFns et).1)
 
-/-- Leave the shared empty block in every handle slot of the heap record at `a` (it moved). -/
+/-- Leave the shared empty block in every handle slot of the heap value at `a` (it moved);
+for a heap enum, at every offset any of its variants holds a handle, so that its drop
+releases nothing whatever its tag. -/
 def resetSlots (a : Addr) (t : Ty) : M Unit := do
-  for o in (← read).env.handleOffsets t do
+  for o in (← read).env.resetOffsets t do
     emit (.store .w64 (addOffset a o) (← emptyBlock))
 
-/-- Drop every handle of the heap record at `a`. -/
+/-- Drop every handle of the heap value at `a`. -/
 def dropSlots (a : Addr) (t : Ty) : M Unit := do
-  for o in (← read).env.handleOffsets t do
-    dropHandle (← cellHandle (addOffset a o))
+  for it in (← read).env.dropItems t do
+    match it with
+    | .handle o | .cell o _ => dropHandle (← cellHandle (addOffset a o))
+    | .enm o et =>
+      let c ← fresh .ptr "slot"
+      emit (.addr c (addOffset a o))
+      emit (.call .direct [] (← heapEnumFns et).1 [.local c])
+
+/-- A second reference to every handle of the heap value at `a` (its bytes were just
+copied): `share` of each handle, the generated share function of each heap enum. -/
+def shareSlots (a : Addr) (t : Ty) : M Unit := do
+  for it in (← read).env.dropItems t do
+    match it with
+    | .handle o | .cell o _ =>
+      emit (.call .direct [] Heap.shareFn [← cellHandle (addOffset a o)])
+    | .enm o et =>
+      let c ← fresh .ptr "slot"
+      emit (.addr c (addOffset a o))
+      emit (.call .direct [] (← heapEnumFns et).2 [.local c])
 
 /-- Drop the cells of the `n` innermost scopes (without closing them): before a `break`
 (`n` scopes inside the loop) or a `return` (all of them). -/
@@ -626,7 +680,7 @@ partial def pureE : Core.Expr → Bool
 partial def placePure : Core.Place → Bool
   | .var .. | .const .. => true
   | .index _ _ b i _ => placePure b && pureE i
-  | .field _ b _ _ _ => placePure b
+  | .field _ b _ _ _ | .variantField _ b _ _ => placePure b
   | .sub _ _ b o n _ => placePure b && pureE o && pureE n
   | .records _ _ b o n _ => placePure b && pureE o && pureE n
 end
@@ -738,6 +792,7 @@ partial def placeText (d : Nat) (p : Core.Place) : String :=
   | .var _ n _ | .const _ n => n
   | .index _ _ b i _ => s!"{placeText (d - 1) b}[{exprText (d - 1) i}]"
   | .field _ b _ n _ => s!"{placeText (d - 1) b}.{n}"
+  | .variantField _ b _ k => s!"{placeText (d - 1) b}.#{k}"
   | .sub _ _ b o n _ => s!"{placeText (d - 1) b}.sub({exprText (d - 1) o}, {exprText (d - 1) n})"
   | .records t _ b o n _ =>
     let r := match t with | .slice (.record r) => r | _ => "?"
@@ -987,7 +1042,12 @@ partial def scalar (e : Core.Expr) : M (Option Operand) := do
   | .construct .. => fail "aggregate expression in scalar position"
   | .variantField t x v k =>
     let a ← aggPtr x
-    loadTy t (addOffset a (← variantFieldOff x.ty v k))
+    let fa ← variantFieldAddr a x.ty v k
+    let h ← loadTy t fa
+    -- a handle moved out of an owned enum value (SPEC-v3 §2.3): the value keeps the shared
+    -- empty block there, so its own drop does not release it again
+    if t.isHeap && (x matches .var _ _ .own) then emit (.store .w64 fa (← emptyBlock))
+    pure h
   | .unwrapFail t _ =>
     trapNow .unwrap
     dummy t
@@ -1618,7 +1678,7 @@ partial def aggPtr (e : Core.Expr) : M Addr := do
   | .index _ _ arr idx chk => elemAddr arr idx chk
   | .variantField _ x v k =>
     let a ← aggPtr x
-    pure (addOffset a (← variantFieldOff x.ty v k))
+    variantFieldAddr a x.ty v k
   | .unwrapFail t _ =>
     trapNow .unwrap
     pure { base := ← allocaTy t "dead" }
@@ -1648,7 +1708,17 @@ partial def aggInto (e : Core.Expr) (dst : Addr) (isFresh : Bool) : M Unit := do
     if n > 0 then emit (.memcpy dst src n)
     -- a heap record moves (SPEC-v3 §2.3): its slots keep the shared empty block
     if ← isHeapRec t then resetSlots src t
-  | .var .. | .const .. | .field .. | .index .. | .ofPlace .. | .variantField .. =>
+  | .variantField t x v k =>
+    let src ← aggPtr e
+    let n ← sizeOf e.ty
+    if n > 0 then emit (.memcpy dst src n)
+    -- a heap payload moved out of an owned enum value (SPEC-v3 §2.3): reset there, or for a
+    -- boxed field (a cell other references may share) a second reference to its contents
+    if (x matches .var _ _ .own) && (← isHeapRec t) then
+      let d ← enumDef x.ty
+      let boxed := ((d.variants[v]?).bind (·.fields[k]?)).any (·.boxed)
+      if boxed then shareSlots dst t else resetSlots src t
+  | .var .. | .const .. | .field .. | .index .. | .ofPlace .. =>
     let src ← aggPtr e
     let n ← sizeOf e.ty
     if n > 0 then emit (.memcpy dst src n)
@@ -1671,7 +1741,30 @@ partial def aggInto (e : Core.Expr) (dst : Addr) (isFresh : Bool) : M Unit := do
     let some vd := d.variants[v]? | fail s!"{t} has no variant number {v}"
     let offs := Core.variantFieldOffsets (← read).env d vd
     let size ← sizeOf t
-    if fields.all fun f => pureE f && !f.ty.isAggregate then
+    if vd.fields.any (·.boxed) then
+      -- a recursive enum (SPEC-v3 §1.7 D4): the fields left to right (a boxed one into a
+      -- temporary of its own), then the object: zero, the cells of the boxed fields in field
+      -- order (each `halloc(32 + size)`, count 1, the value moved in), tag, fields
+      let tmp ← allocaTy t "enm"
+      let ta : Addr := { base := tmp }
+      emit (.memset ta 0 size)
+      let mut boxes : Array (Nat × Operand × Nat) := #[]
+      for ((fe, o), fd) in (fields.zip offs).zip vd.fields do
+        if fd.boxed then
+          let bt ← allocaTy fe.ty "box"
+          elemInto fe { base := bt } true
+          boxes := boxes.push (o, bt, ← sizeOf fe.ty)
+        else elemInto fe (addOffset ta o) true
+      for (o, bt, sz) in boxes do
+        let c ← fresh .ptr "cell"
+        emit (.halloc c (.imm .w64 (Heap.offData + sz)) 16)
+        emit (.store .w64 { base := .local c, offset := Heap.offRc } (.imm .w64 1))
+        if sz > 0 then emit (.memcpy { base := .local c, offset := Heap.offData } { base := bt } sz)
+        emit (.store .w64 (addOffset ta o) (.local c))
+      let tw := wOf d.tagWidth
+      emit (.store tw ta (.imm tw vd.discr))
+      if size > 0 then emit (.memcpy dst ta size)
+    else if fields.all fun f => pureE f && !f.ty.isAggregate then
       let vs ← fields.mapM scalar
       emit (.memset dst 0 size)
       let tw := wOf d.tagWidth
@@ -1688,6 +1781,13 @@ partial def aggInto (e : Core.Expr) (dst : Addr) (isFresh : Bool) : M Unit := do
       emit (.store tw ta (.imm tw vd.discr))
       if size > 0 then emit (.memcpy dst ta size)
   | .cases _ scrut arms dflt => casesChain scrut arms dflt fun b => aggInto b dst isFresh
+  | .sliceOp t _ .bufShare [pl] _ _ =>
+    -- `x.share()` of a heap enum (SPEC-v3 §2.3): its bytes, then a second reference to each
+    -- handle and cell it holds
+    let .mem src ← placeLoc pl | fail "share of a value that is not in memory"
+    let n ← sizeOf t
+    if n > 0 then emit (.memcpy dst src n)
+    shareSlots dst t
   | .unwrapFail .. => trapNow .unwrap
   | .call t _ callee args =>
     if isFresh then
@@ -1774,7 +1874,7 @@ partial def callE (t : Ty) (callee : String) (args : List Core.CallArg) (dst : O
   if f.params.length != args.length then
     fail s!"call of {callee}: expected {f.params.length} arguments, got {args.length}"
   let (ops, post) ← callArgs (f.params.zip args)
-  if (← read).recGroup.contains callee then recCheck f ops
+  if (← read).recGroup.contains callee && !f.decreases.isEmpty then recCheck f ops
   let kind := callKind f
   if t.isAggregate then
     let p ← match dst with
@@ -1944,6 +2044,10 @@ partial def placeLoc (p : Core.Place) (write : Bool := false) : M Loc := do
   | .field _ base rname _ idx =>
     let .mem a ← placeLoc base write | fail "field of a place that is not in memory"
     pure (.mem (addOffset a (← fieldOff rname idx)))
+  | .variantField _ base v k =>
+    if write then fail "a variant field is not writable"
+    let .mem a ← placeLoc base | fail "variant field of a place that is not in memory"
+    pure (.mem (← variantFieldAddr a base.ty v k))
 
 partial def assign (p : Core.Place) (v : Core.Expr) : M Unit := do
   if p.ty.isHeap then
@@ -2475,6 +2579,20 @@ def usesHeap (p : Core.Program) : Bool :=
     h f.ret || f.params.any (h ·.ty) ||
       f.codeExprs.any (Core.foldExpr (fun b e => b || h e.ty) false)
 
+/-- The heap enums of the program and the types held in cells (SPEC-v3 §1.7 D4), from
+every type its functions mention. -/
+def heapTables (p : Core.Program) : HeapEnum.Tables :=
+  let env := p.recordEnv
+  let tys := p.funcs.flatMap fun f =>
+    f.params.map (·.ty) ++ [f.ret] ++ f.codeExprs.flatMap fun e =>
+      Core.foldExpr (fun acc x => match x with
+        | .block _ ss _ => ss.foldl (fun acc s => match s with
+            | .let _ _ t _ _ => t :: acc
+            | _ => acc) (x.ty :: acc)
+        | _ => x.ty :: acc) [] e
+  let (heap, cells) := HeapEnum.collectTypes env (tys.eraseDups)
+  { env, heap, cells }
+
 /-- The contents of every `Bytes` literal, each once, in order of first occurrence. -/
 def bytesLiterals (p : Core.Program) : List (List Nat) :=
   (p.funcs.flatMap fun f => f.codeExprs.flatMap fun e =>
@@ -2519,7 +2637,8 @@ def lowerProgramWith (p : Core.Program) (unroll : Bool := false) (unrollInnermos
       m.insert q (if u then ExpandCost.Hint.unroll else .rolled)) {}
     funcs := p.funcs.foldl (fun m f => m.insert f.name f) {}
     consts := p.consts.foldl (fun m c => m.insert c.name c) {}
-    lits := (bytesLiterals p).zipIdx.map fun (bs, k) => (bs, s!"clv$bytes{k}") }
+    lits := (bytesLiterals p).zipIdx.map fun (bs, k) => (bs, s!"clv$bytes{k}")
+    heapTb := heapTables p }
   let mut fs : Array (Func × Notes) := #[]
   let mut sites : Array Site := #[]
   -- a function, then the thunks of its `par for` loops; their trap sites are renumbered
@@ -2559,7 +2678,8 @@ def lowerProgramWith (p : Core.Program) (unroll : Bool := false) (unrollInnermos
     let site : Site := { reason := .outOfMemory, text := "Buf capacity" }
     let hostAbi := p.funcs.any fun f =>
       f.isExport && (f.ret.isHeap || f.params.any fun q => q.mode == .own && q.ty.isHeap)
-    let extra := Heap.helpers sites.size ++ (if hostAbi then Heap.abiFuncs else [])
+    let extra := Heap.helpers sites.size ++ (if hostAbi then Heap.abiFuncs else []) ++
+      (if ctx.heapTb.heap.isEmpty then [] else HeapEnum.funcs ctx.heapTb)
     datas := datas ++ [Heap.emptyData] ++ ctx.lits.map (fun (bs, n) => Heap.litData n bs)
     fs := fs ++ (extra.map fun g => (g, ({} : Notes))).toArray
     sites := sites.push site

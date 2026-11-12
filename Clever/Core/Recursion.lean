@@ -20,8 +20,13 @@ functions are recursive and whether each recursive group is justified:
   caller's measure on its own parameters, or the call traps `recMeasure`. Lower emits that
   check as an ordinary guard; the Lean model turns the same comparison into the
   `decreasing_by` proof of a well-founded definition (`Backend/LeanModel.lean`).
-* **Structural recursion** over a recursive enum needs recursive enums (`data` D4) and is
-  not built yet; until then every recursive group needs `decreases`.
+* **Structural recursion** over a recursive enum (`data` D4): a group without measures is
+  accepted when some parameter position holds a recursive enum (a type with a boxed field)
+  in every member, and at every call inside the group the argument at that position is a
+  field of a smart-cast variant of the caller's own parameter there (`&x.tail`, or
+  `x.tail.share()` for a by-value parameter): a strict subterm, so the recursion ends. The
+  check is syntactic (`structuralAt`); Lower emits no guard and the Lean model's definition is
+  structural recursion, which Lean checks again.
 
 Elab elaborates the measures (`Func.decreases`); `check` runs once all functions are
 elaborated and fills in `Func.recGroup`. A function in no cycle keeps `recGroup = []`; its
@@ -89,6 +94,48 @@ partial def parCallsE (e : Expr) : List (String × Pos) :=
     | _ => acc) [] e
 end
 
+/-- Calls made by `e` with their arguments, in source order. -/
+def callArgsOf (e : Expr) : List (String × Pos × List CallArg) :=
+  foldExpr (fun acc x => match x with
+    | .call _ p c args => acc ++ [(c, p, args)]
+    | _ => acc) [] e
+
+/-- Is the call argument `a` a strict subterm of the parameter `pn`: a field of a smart-cast
+variant of it, borrowed (`&pn.f`) or shared (`pn.f.share()`)? (Elab produces a variant
+field only under a smart cast of its root.) -/
+def strictSub (pn : String) (a : CallArg) : Bool :=
+  let rootIs : Place → Bool
+    | .variantField _ (.var _ n _) _ _ => n == pn
+    | _ => false
+  match a with
+  | .ref pl | .refMut pl => rootIs pl
+  | .val e | .refTemp e => match e with
+    | .sliceOp _ _ .bufShare [pl] _ _ => rootIs pl
+    | .variantField _ (.var _ n _) _ _ => n == pn
+    | _ => false
+
+/-- Is the type a sum type? Structural recursion descends into the fields of its smart-cast
+variants; a value is a finite tree (SPEC-v3 §1.7 D4: a recursive enum, or an enum of a group
+of mutually recursive ones whose own fields need no cell), so the descent ends. -/
+def isRecursiveEnum (env : RecordEnv) (t : Ty) : Bool :=
+  (env.enumDef? t).isSome
+
+/-- Is the group `members` structurally recursive on parameter position `i`: a recursive
+enum there in every member, and a strict subterm of the caller's parameter there at every
+call inside the group? Returns the first offending call otherwise. -/
+def structuralAt (env : RecordEnv) (norm : String → String) (members : List Func) (i : Nat) :
+    Except (Option Pos) Unit := do
+  for f in members do
+    let some q := f.params[i]? | throw none
+    unless isRecursiveEnum env q.ty do throw none
+  for f in members do
+    let some q := f.params[i]? | throw none
+    for (c, p, args) in ((f.body.map callArgsOf).getD []) do
+      if members.any (·.name == norm c) then
+        match args[i]? with
+        | some a => unless strictSub q.name a do throw (some p)
+        | none => throw (some p)
+
 /-- Strongly connected components of a graph given by `succ`, Tarjan's algorithm. Each
 component lists its members in `names` order. -/
 partial def sccs (names : List String) (succ : String → List String) : List (List String) :=
@@ -152,7 +199,8 @@ partial def pathTo (within : List String) (succ : String → List String) (src d
 /-- Check the recursive groups of `funcs` (source order) and set `recGroup`. `norm` maps a
 callee to the function it stands for (an instance `g<T>` to its generic `g`, when checking
 generic functions among themselves). Errors are `"line:col: message"`. -/
-def check (funcs : List Func) (norm : String → String := id) : Except String (List Func) := do
+def check (funcs : List Func) (norm : String → String := id) (env : RecordEnv := []) :
+    Except String (List Func) := do
   let names := funcs.map (·.name)
   let find (n : String) : Option Func := funcs.find? (·.name == n)
   let bodyCalls (f : Func) : List (String × Pos) :=
@@ -169,8 +217,31 @@ def check (funcs : List Func) (norm : String → String := id) : Except String (
     -- the member declared first, and its first call into the group
     let some first := members.head? | continue
     let callIn (f : Func) := (bodyCalls f).find? fun (c, _) => comp.contains c
+    -- structural recursion over a recursive enum (no member has a measure)
+    let arity := (members.map (·.params.length)).foldl min (first.params.length)
+    let structural := members.all (·.decreases.isEmpty) &&
+      (List.range arity).any fun i => (structuralAt env norm members i).toBool
+    if structural then
+      for f in members do
+        if f.isInline then
+          throw (f.pos.errorAt s!"`inline fun {f.name}` is recursive; an inline function cannot be")
+        if f.hw.isSome then
+          throw (f.pos.errorAt s!"`@hw fun {f.name}` is recursive; an intrinsic cannot be")
+        for (c, p) in ((f.body.map parCallsE).getD []) do
+          if comp.contains (norm c) then
+            throw (p.errorAt s!"a recursive call (`{c}`) cannot be inside a `par(gpu) for` body")
+      for f in members do groups := (f.name, comp) :: groups
+      continue
     -- every member needs a measure
     if let some f := members.find? (·.decreases.isEmpty) then
+      -- a structural candidate whose call is not on a subterm: say which call
+      let bad := (List.range arity).findSome? fun i =>
+        match structuralAt env norm members i with
+        | .error (some p) => some p
+        | _ => none
+      if let some p := bad then
+        if members.all (·.decreases.isEmpty) then
+          throw (p.errorAt s!"structural recursion: this call's argument must be a field of a smart-cast variant of the parameter it recurses on (`&x.tail` or `x.tail.share()`), or give every function of the group `decreases (..)` (SPEC-v3 §3.7)")
       let some (c, p) := callIn f | throw s!"internal error: `{f.name}` makes no recursive call"
       let hint := "a recursive function needs a structural argument or `decreases (..)`, or must be a `partial fun` (SPEC-v3 §3.7)"
       if c == f.name then

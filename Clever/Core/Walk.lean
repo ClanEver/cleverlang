@@ -50,6 +50,7 @@ partial def foldPlace {σ : Type} (f : σ → Expr → σ) (s : σ) : Place → 
   | .var .. | .const .. => s
   | .index _ _ b i _ => foldExpr f (foldPlace f s b) i
   | .field _ b _ _ _ => foldPlace f s b
+  | .variantField _ b _ _ => foldPlace f s b
   | .sub _ _ b o n _ => foldExpr f (foldExpr f (foldPlace f s b) o) n
   | .records _ _ b o n _ => foldExpr f (foldExpr f (foldPlace f s b) o) n
 
@@ -78,8 +79,8 @@ def Expr.constRefs (e : Expr) : List String :=
   let rec placeConst : Place → Option String
     | .const _ n => some n
     | .var .. => none
-    | .index _ _ b _ _ | .field _ b _ _ _ | .sub _ _ b _ _ _ | .records _ _ b _ _ _ =>
-      placeConst b
+    | .index _ _ b _ _ | .field _ b _ _ _ | .sub _ _ b _ _ _ | .records _ _ b _ _ _
+    | .variantField _ b _ _ => placeConst b
   foldExpr (fun s e => match e with
     | .const _ n => addNew s n
     | .ofPlace _ p => (placeConst p).elim s (addNew s)

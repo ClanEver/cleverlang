@@ -1,0 +1,47 @@
+// A law over a recursive enum, proved by induction in the Lean model (SPEC-v3 §1.7 D4,
+// §3.7): the model's `List` is a Lean `inductive` and the structurally recursive functions
+// are structural recursion in Lean, so `induction` on the list proves the law.
+
+enum List { Nil, Cons(val head: U64, val tail: List) }
+
+fun len(xs: &List): U64 = when (xs) {
+  List.Nil -> 0u64
+  is List.Cons -> 1u64 +% len(xs.tail)
+}
+
+fun zeros(xs: &List): List = when (xs) {
+  List.Nil -> List.Nil
+  is List.Cons -> List.Cons(0u64, zeros(xs.tail))
+}
+
+law zerosLen(xs: List): len(zeros(xs)) == len(xs)
+  proof by lean:
+    intro xs
+    have key : ∀ ys : u_List, ∃ z, zeros ys = .ok z ∧ len z = len ys := by
+      intro ys
+      induction ys with
+      | Nil => exact ⟨_, rfl, rfl⟩
+      | Cons h t ih =>
+        obtain ⟨z, hz, hl⟩ := ih
+        refine ⟨u_List.Cons 0 z, ?_, ?_⟩
+        · simp only [zeros, hz]; rfl
+        · simp only [len, hl]
+    have total : ∀ ys : u_List, ∃ n, len ys = .ok n := by
+      intro ys
+      induction ys with
+      | Nil => exact ⟨_, rfl⟩
+      | Cons h t ih =>
+        obtain ⟨n, hn⟩ := ih
+        exact ⟨1 + n, by simp only [len, hn]; rfl⟩
+    obtain ⟨z, hz, hl⟩ := key xs
+    obtain ⟨n, hn⟩ := total xs
+    simp only [hz, hl, hn]
+    simp [bind, Except.bind, pure, Except.pure]
+    rw [hl, hn]
+    simp
+
+export fun check(n: U64): Bool {
+  var l = List.Nil
+  for (i in 0u64 until n) { l = List.Cons(i, l) }
+  len(zeros(l)) == len(l)
+}

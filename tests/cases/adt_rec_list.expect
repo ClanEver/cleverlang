@@ -1,0 +1,42 @@
+>>> basics 0
+999
+>>> basics 1
+1000999
+>>> basics 5
+5010033
+>>> basics 100
+104964948
+>>> sharing 0
+2030207
+>>> sharing 1
+4030008
+>>> sharing 4
+10031220
+>>> sharing 50
+102276331
+>>> compare 3 3
+101
+>>> compare 3 4
+110
+>>> compare 4 3
+100
+>>> compare 0 0
+1
+>>> compare 0 2
+10
+>>> compare 5 2
+100
+>>> shown 0
+"List.Nil"
+>>> shown 1
+"List.Cons(0, List.Nil)"
+>>> shown 3
+"List.Cons(0, List.Cons(5, List.Cons(10, List.Nil)))"
+>>> matching 0
+1000
+>>> matching 1
+1001
+>>> matching 7
+1004
+>>> matching 30
+1015

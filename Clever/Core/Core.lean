@@ -493,6 +493,11 @@ inductive Place where
   if `checked`) iff `off > base.len || n > (base.len - off) / k`, after `off` and `n` are
   evaluated. -/
   | records (ty : Ty) (pos : Pos) (base : Place) (off n : Expr) (checked : Bool)
+  /-- Field `field` of variant `variant` of the sum type at `base` (SPEC-v3 §1.7 D4, §2.3):
+  only under a smart cast of `base`'s root, and only for a field of a heap type, which is
+  borrowed in place (`&x.tail`, `x.tail.share()`, `x.name.len`) rather than moved out.
+  Read-only: enum fields are `val`, and a boxed field's cell may be shared. -/
+  | variantField (ty : Ty) (base : Place) (variant : Nat) (field : Nat)
 
 /-- Statements. -/
 inductive Stmt where
@@ -563,13 +568,15 @@ def Expr.ty : Expr → Ty
 
 /-- The type stored at a place. -/
 def Place.ty : Place → Ty
-  | .var t .. | .const t .. | .index t .. | .field t .. | .sub t .. | .records t .. => t
+  | .var t .. | .const t .. | .index t .. | .field t .. | .sub t .. | .records t ..
+  | .variantField t .. => t
 
 /-- The variable (or `const`) at the root of a place (`a` in `a[i][j]`). -/
 def Place.root : Place → String
   | .var _ n _ => n
   | .const _ n => n
   | .index _ _ b _ _ | .field _ b _ _ _ | .sub _ _ b _ _ _ | .records _ _ b _ _ _ => b.root
+  | .variantField _ b _ _ => b.root
 
 /-- Borrow mode of the root: the binder's mode for a variable, `ref` (read-only) for a
 `const`. -/
@@ -578,6 +585,7 @@ def Place.rootMode : Place → BorrowMode
   | .const .. => .ref
   | .index _ _ b _ _ | .field _ b _ _ _ | .sub _ _ b _ _ _ | .records _ _ b _ _ _ =>
     b.rootMode
+  | .variantField _ b _ _ => b.rootMode
 
 /-- Whether the root is a top-level `const` (such a place is never assignable). -/
 def Place.isConstRoot : Place → Bool
@@ -585,6 +593,7 @@ def Place.isConstRoot : Place → Bool
   | .const .. => true
   | .index _ _ b _ _ | .field _ b _ _ _ | .sub _ _ b _ _ _ | .records _ _ b _ _ _ =>
     b.isConstRoot
+  | .variantField _ b _ _ => b.isConstRoot
 
 /-- The root variable of a **range view** (v2 §4.2): a chain of `sub` whose innermost base
 is the root variable itself (`X.sub(a, n)`, `X.sub(a, n).sub(b, m)`). `none` for any other
@@ -608,7 +617,7 @@ def Place.viaSlice : Place → Bool
   | .var t .. => t.isSlice || t.isBuf
   | .const .. => false
   | .sub .. | .records .. => true
-  | .index _ _ b _ _ | .field _ b _ _ _ => b.viaSlice
+  | .index _ _ b _ _ | .field _ b _ _ _ | .variantField _ b _ _ => b.viaSlice
 
 def CallArg.mode : CallArg → BorrowMode
   | .val _ => .own | .ref _ => .ref | .refMut _ => .refMut | .refTemp _ => .ref

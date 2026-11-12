@@ -98,6 +98,7 @@ partial def evP : Place → List Ev
   | .const .. => []
   | .index _ _ b i _ => evP b ++ evE i
   | .field _ b .. => evP b
+  | .variantField _ b _ _ => evP b
   | .sub _ _ b o n _ => evP b ++ evE o ++ evE n
   | .records _ _ b o n _ => evP b ++ evE o ++ evE n
 
@@ -134,6 +135,7 @@ partial def pureP : Place → Bool
   | .var .. | .const .. => true
   | .index _ _ b i _ => pureP b && pureE i
   | .field _ b .. => pureP b
+  | .variantField _ b _ _ => pureP b
   | .sub _ _ b o n _ => pureP b && pureE o && pureE n
   | .records _ _ b o n _ => pureP b && pureE o && pureE n
 end
@@ -227,6 +229,7 @@ partial def rwP (p : Place) : M Place := do
   | .const .. => pure p
   | .index t pos b i c => pure (.index t pos (← rwP b) (← rwE i) c)
   | .field t b r n i => pure (.field t (← rwP b) r n i)
+  | .variantField t b v k => pure (.variantField t (← rwP b) v k)
   | .sub t pos b o n c => pure (.sub t pos (← rwP b) (← rwE o) (← rwE n) c)
   | .records t pos b o n c => pure (.records t pos (← rwP b) (← rwE o) (← rwE n) c)
 

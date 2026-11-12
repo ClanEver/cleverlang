@@ -1,0 +1,143 @@
+// An expression language as a recursive enum (SPEC-v3 §1.7 D4): an evaluator with
+// de Bruijn variables over an environment list, constant folding that builds new trees and
+// shares the unchanged parts, a compiler to a stack machine whose program is a list, and
+// derived `==` and `Show` on the trees.
+
+@derive(Eq, Show)
+enum Expr {
+  Num(val v: U64),
+  Var(val idx: U32),
+  Add(val l: Expr, val r: Expr),
+  Mul(val l: Expr, val r: Expr),
+  Let(val bound: Expr, val body: Expr),
+  If0(val c: Expr, val t: Expr, val e: Expr)
+}
+
+enum Env { Nil, Cons(val v: U64, val rest: Env) }
+
+enum Instr { Push(val v: U64), Add, Mul }
+enum Code { End, Op(val i: Instr, val next: Code) }
+
+fun lookup(env: &Env, i: U32): U64 = when (env) {
+  Env.Nil -> 0u64
+  is Env.Cons -> if (i == 0u32) env.v else lookup(env.rest, i - 1u32)
+}
+
+// checked arithmetic: an overflow anywhere in the tree traps
+fun eval(e: &Expr, env: &Env): U64 = when (e) {
+  is Expr.Num -> e.v
+  is Expr.Var -> lookup(env, e.idx)
+  is Expr.Add -> eval(e.l, env) + eval(e.r, env)
+  is Expr.Mul -> eval(e.l, env) * eval(e.r, env)
+  is Expr.Let -> {
+    val v = eval(e.bound, env)
+    eval(e.body, Env.Cons(v, env.share()))
+  }
+  is Expr.If0 -> if (eval(e.c, env) == 0u64) eval(e.t, env) else eval(e.e, env)
+}
+
+fun isNum(e: &Expr): Bool = e is Expr.Num
+
+fun numOf(e: &Expr): U64 = when (e) {
+  is Expr.Num -> e.v
+  else -> 0u64
+}
+
+// fold additions and multiplications of constants (wrapping, so folding never traps)
+fun fold(e: &Expr): Expr = when (e) {
+  is Expr.Add -> {
+    val l = fold(e.l)
+    val r = fold(e.r)
+    if (isNum(l) && isNum(r)) Expr.Num(numOf(l) +% numOf(r)) else Expr.Add(l, r)
+  }
+  is Expr.Mul -> {
+    val l = fold(e.l)
+    val r = fold(e.r)
+    if (isNum(l) && isNum(r)) Expr.Num(numOf(l) *% numOf(r)) else Expr.Mul(l, r)
+  }
+  is Expr.Let -> Expr.Let(fold(e.bound), fold(e.body))
+  is Expr.If0 -> Expr.If0(fold(e.c), fold(e.t), fold(e.e))
+  else -> e.share()
+}
+
+fun size(e: &Expr): U64 = when (e) {
+  is Expr.Add -> 1u64 + size(e.l) + size(e.r)
+  is Expr.Mul -> 1u64 + size(e.l) + size(e.r)
+  is Expr.Let -> 1u64 + size(e.bound) + size(e.body)
+  is Expr.If0 -> 1u64 + size(e.c) + size(e.t) + size(e.e)
+  else -> 1u64
+}
+
+// compile closed arithmetic (Num, Add, Mul) to postfix code, prepended to `k`
+fun compile(e: &Expr, k: Code): Code = when (e) {
+  is Expr.Num -> Code.Op(Instr.Push(e.v), k)
+  is Expr.Add -> compile(e.l, compile(e.r, Code.Op(Instr.Add, k)))
+  is Expr.Mul -> compile(e.l, compile(e.r, Code.Op(Instr.Mul, k)))
+  else -> k
+}
+
+// run the code on a stack of at most 64 values, wrapping arithmetic
+fun run(c: &Code): U64 {
+  var stack = [0u64; 64]
+  var sp = 0u64
+  var cur = c.share()
+  for (step in 0u64 until 100000u64) {
+    val here = cur.share()
+    when (here) {
+      Code.End -> break
+      is Code.Op -> {
+        val ins = here.i
+        when (ins) {
+          is Instr.Push -> { stack[sp] = ins.v; sp = sp + 1u64 }
+          Instr.Add -> { stack[sp - 2u64] = stack[sp - 2u64] +% stack[sp - 1u64]; sp = sp - 1u64 }
+          Instr.Mul -> { stack[sp - 2u64] = stack[sp - 2u64] *% stack[sp - 1u64]; sp = sp - 1u64 }
+        }
+        cur = here.next.share()
+      }
+    }
+  }
+  if (sp == 0u64) 0u64 else stack[sp - 1u64]
+}
+
+// (x + 3) * (let y = x * 2 in y + y), with x = a
+fun sample(a: U64): Expr =
+  Expr.Let(Expr.Num(a),
+    Expr.Mul(Expr.Add(Expr.Var(0u32), Expr.Num(3u64)),
+             Expr.Let(Expr.Mul(Expr.Var(0u32), Expr.Num(2u64)), Expr.Add(Expr.Var(0u32), Expr.Var(0u32)))))
+
+// a balanced arithmetic tree of depth d over the leaves seed, seed+1, ...
+fun arith(d: U64, seed: U64): Expr {
+  if (d == 0u64) return Expr.Num(seed)
+  val l = arithL(d - 1u64, seed)
+  val r = arithL(d - 1u64, seed + 1u64)
+  if (d % 2u64 == 0u64) Expr.Add(l, r) else Expr.Mul(l, r)
+}
+
+fun arithL(d: U64, seed: U64): Expr {
+  if (d == 0u64) return Expr.Num(seed)
+  if (d == 1u64) return Expr.Mul(Expr.Num(seed), Expr.Num(seed + 1u64))
+  Expr.Add(Expr.Num(seed), Expr.Mul(Expr.Num(d), Expr.Num(seed)))
+}
+
+export fun evalSample(a: U64): U64 = eval(sample(a), Env.Nil)
+
+export fun folded(a: U64): U64 {
+  val e = sample(a)
+  val f = fold(e)
+  val same = if (f == e) 1u64 else 0u64
+  eval(f, Env.Nil) * 1000u64 + size(f) * 10u64 + same
+}
+
+export fun constFold(d: U64, seed: U64): U64 {
+  val e = arith(d, seed)
+  val f = fold(e)
+  val n = numOf(f)
+  val c = run(compile(e, Code.End))
+  (if (c == n) 1u64 else 0u64) + size(e) * 10u64 + (n % 1000u64) * 10000u64
+}
+
+export fun shown(a: U64): String = "${fold(Expr.Add(Expr.Num(a), Expr.Mul(Expr.Var(1u32), Expr.Num(2u64))))}"
+
+export fun branches(a: U64): U64 =
+  eval(Expr.If0(Expr.Var(0u32), Expr.Num(10u64), Expr.Add(Expr.Var(0u32), Expr.Num(5u64))),
+       Env.Cons(a, Env.Nil))

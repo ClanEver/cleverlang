@@ -210,6 +210,7 @@ partial def place : Place → W Unit
   | .field t b rec _ i => do tag "P.field"; ty t; place b; ref rec; nat i
   | .sub t _ b o n c => do tag "P.sub"; ty t; place b; expr o; expr n; bool c
   | .records t _ b o n c => do tag "P.records"; ty t; place b; expr o; expr n; bool c
+  | .variantField t b v k => do tag "P.variantField"; ty t; place b; nat v; nat k
 
 partial def stmt : Stmt → W Unit
   | .let _ n t m e => do

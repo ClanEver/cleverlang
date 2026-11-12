@@ -1,0 +1,6 @@
+>>> check 0
+true
+>>> check 1
+true
+>>> check 100
+true

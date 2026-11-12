@@ -689,7 +689,56 @@ Files: `Clever/Core/Elab/Data.lean`, `Clever/Flow/Lower/Data.lean`,
 - The host checks of an export run on internal calls of that export too (they are part of
   its wrapper, as `requires` are); they always pass there.
 - The `Inst.refAssert` before every `variantField` (§1.5),
-  enum constants, **D4** (recursive enums), and the 65,537-variant error test.
+  enum constants, and the 65,537-variant error test.
+
+**Built (D4, stream `lang-data`, 2026-11-12): recursive enums and heap values in enums.**
+
+- **Declaration.** A field of an enum whose type mentions an enum being declared (the enum
+  itself, or one whose declaration is in progress: `enum Rose { Node(val v: U64, val kids:
+  Forest) }` with `enum Forest { Empty, More(val first: Rose, val rest: Forest) }` boxes
+  `Forest`'s fields) is *boxed* (`FieldDef.boxed`): the variant holds an 8-byte pointer to a
+  heap cell, a block with the §2.4 header whose value starts at offset 32. Generic recursive
+  enums (`List<T>`, `Tree<T>`) box at the declaration and every Mono instance keeps it. A
+  boxed field's type is an enum, `Option`/`Result` or a generic record (an array, buffer or
+  tuple of the enum is `not implemented yet`); a recursive enum needs a variant without a
+  boxed field (`err_adt_rec_no_base`), and a non-generic record cannot hold an enum that is
+  being declared (`err_adt_rec_record`). No `Box` is written anywhere.
+- **Heap enums.** An enum with a boxed field or a field of a heap type (`Bytes`, `String`,
+  `Map`, `Set`, a heap record, another heap enum) is a heap type (`RecordEnv.isHeapEnum`;
+  §2.3): it lives in memory like any enum, moves (a moved-out value keeps the shared empty
+  block at every offset any variant holds a handle, `RecordEnv.resetOffsets`, so its drop
+  releases nothing), and is dropped and shared by generated functions
+  (`Flow/HeapEnum.lean`: `clv$hdrop$i`, `clv$hshare$i`, `clv$hrel$i`), one family per type,
+  dispatching on the tag. Construction evaluates the fields left to right (a boxed one into
+  a temporary), then allocates the cells in field order (`halloc(32 + size)`, count 1, the
+  value moved in), then writes tag and fields. A record holding a heap enum is a heap record.
+- **Iterative drops (§2.4).** Releasing a value pushes each boxed cell whose count reaches 0
+  on a worklist threaded through the cells' `flags` words (the content type's number in the
+  `cap` word); `clv$cells$drain` pops, releases the contents (pushing their cells) and frees,
+  so the real stack is constant: a chain or degenerate tree of 10^6 cells is dropped on
+  interp, C, wasm-c and JS (`adt_rec_deep`, its 10^6 calls in `adt_rec_deep.native.expect`;
+  the reference interpreter and the Lean model run the 3000-cell calls).
+- **Fields are places.** Under a smart cast, a field of a heap type is the place
+  `Place.variantField` (read-only): borrowed (`&x.tail`), shared (`x.tail.share()`, and
+  `share()` of any heap record or heap enum), read through (`m.body.len`, `m.body[i]`), and
+  matched in place (`when (x.tail)` / `x is ..` on a heap place do not move it). Moving it
+  out is the error `cannot move field f out of its enum value` (`err_adt_rec_move_field`);
+  `copy` shares the fields it keeps. The `?:`, `!!`, `?` sugar moves a payload out of an
+  owned value (the value keeps the empty block there; a boxed payload is shared instead).
+- **Equality and derive.** `==` on a heap enum goes through its `Eq` impl (`@derive(Eq)`;
+  without one it is an error naming the fix, `err_adt_rec_eq`); `@derive(Eq, Ord, Show)` work
+  on recursive and generic recursive enums (their generated methods are structurally
+  recursive). `Codec` on heap enums: §3.11 (needs heap values in `Result` payloads).
+- **Lean model.** A recursive enum is an `inductive` (mutually recursive ones in a `mutual`
+  block, `Inhabited` written by hand there); `DecidableEq` is derived except for nested
+  inductives (`Tree` with `Forest` of `Tree`), which Lean cannot derive, and types holding
+  one; `Render` is a `partial def`. A `when` on a heap enum variable is a Lean `match` whose
+  arms bind the fields, so structural recursion is Lean structural recursion and laws are
+  proved by induction (`adt_rec_laws`).
+- Not built: heap enums at the host boundary, in constants, arrays and tuples (`not
+  implemented yet`), recursive enums as `Buf` elements, destructuring a payload variant.
+- Tests: `adt_rec_{list,tree,expr,deep,laws}`, `adt_heap_fields`, `err_adt_rec_*` (models in
+  `tools/expects/data.py`); `err_heap_record_enum` became the positive `adt_heap_fields`.
 
 ---
 
@@ -1426,7 +1475,13 @@ check with `clever checks`.
 - A `fun` may call itself or functions of its strongly connected component (mutual
   recursion; declaration order never matters). Each recursive call must be justified by
   one of:
-  1. **Structural**: the function has a parameter of a recursive enum type, and at every
+  1. **Structural** (built, stream `lang-data`, 2026-11-12: `Recursion.structuralAt`; one
+     parameter position for the whole group, of any enum type, since a value is a finite tree;
+     the argument is `&x.f` or `x.f.share()`; Lower emits no guard, and the Lean model's
+     `when` is a `match` binding the fields, so Lean checks it as structural recursion and
+     each `.mono` theorem of a self-recursive instance is proved by induction on that
+     argument; mutual groups and nested inductives get no `.mono` theorem):
+     the function has a parameter of a recursive enum type, and at every
      recursive call (within the SCC, at the same parameter position of the callee) the
      argument is a field of a smart-cast variant of that parameter (a strict subterm). Checked
      syntactically.
@@ -1516,7 +1571,7 @@ Files: `Clever/Core/Elab/Poly.lean`, `Clever/Core/Mono.lean`, `Clever/Core/Trait
 | P6 | stored closures (defunctionalised); needed only by `concurrency` |
 
 **Status (stream `poly`, 2026-11-11).** Built on all four targets with tests: §3.7 recursion
-with measures (structural recursion waits for recursive enums); P1 (generic functions,
+with measures, and structural recursion over recursive enums (§3.7, `lang-data`); P1 (generic functions,
 inference, Mono, the Lean `.mono` theorems including recursive instances); the P3 core:
 traits with receiver (`this`, `&this`, `&mut this`) and static methods, default methods and
 overrides, impls for records, enums and built-in scalars, bounds `T: A + B`, method calls on
@@ -4732,6 +4787,12 @@ in the commit.
 - 2026-11-12 (`vscode`): §7.6 as built: formatting, semantic tokens, completion, signature
   help, references and rename in `clever lsp`, warnings as diagnostics; the index records
   bindings; the VS Code extension `editors/vscode`.
+- 2026-11-12 (`lang-data`): §1.8, §2.3, §3.7: D4 built. A boxed field is chosen by
+  mentioning any enum whose declaration is in progress (so mutually recursive enums box
+  where the cycle closes), not only the enum being declared; cells are allocated after all
+  fields are evaluated, in field order; structural recursion accepts any enum parameter
+  (one position for the group) and a `share()` of the field for a by-value parameter;
+  `==` on a heap enum needs its `Eq` impl; `Place.variantField` is new in Core.
 
 ## 16. curvekit: fields and curves
 

@@ -103,6 +103,7 @@ partial def mentionsP (r : String) : Place → Bool
   | .const _ n => n == r
   | .index _ _ b i _ => mentionsP r b || mentionsE r i
   | .field _ b .. => mentionsP r b
+  | .variantField _ b _ _ => mentionsP r b
   | .sub _ _ b o n _ => mentionsP r b || mentionsE r o || mentionsE r n
   | .records _ _ b o n _ => mentionsP r b || mentionsE r o || mentionsE r n
 
@@ -150,6 +151,7 @@ partial def writesP (r : String) : Place → Bool
   | .var .. | .const .. => false
   | .index _ _ b i _ => writesP r b || writesE r i
   | .field _ b .. => writesP r b
+  | .variantField _ b _ _ => writesP r b
   | .sub _ _ b o n _ => writesP r b || writesE r o || writesE r n
   | .records _ _ b o n _ => writesP r b || writesE r o || writesE r n
 
@@ -244,6 +246,7 @@ partial def chkPlace (p : Pos) : Place → OwnM Unit
   | .const _ _ => pure ()
   | .index _ q b i _ => do chkPlace (pick q p) b; chkE (pick q p) i
   | .field _ b .. => chkPlace p b
+  | .variantField _ b _ _ => chkPlace p b
   | .sub _ q b o n _ => do chkPlace (pick q p) b; chkE (pick q p) o; chkE (pick q p) n
   | .records _ q b o n _ => do chkPlace (pick q p) b; chkE (pick q p) o; chkE (pick q p) n
 

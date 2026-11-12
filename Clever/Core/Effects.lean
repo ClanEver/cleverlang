@@ -74,6 +74,7 @@ partial def sumP (s : Local) : Place → Local
     let s := sumE (sumP s b) i
     if checked then { s with traps := true } else s
   | .field _ b _ _ _ => sumP s b
+  | .variantField _ b _ _ => sumP s b
   | .sub _ _ b o n checked | .records _ _ b o n checked =>
     let s := sumE (sumE (sumP s b) o) n
     if checked then { s with traps := true } else s

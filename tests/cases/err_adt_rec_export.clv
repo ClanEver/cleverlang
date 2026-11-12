@@ -1,0 +1,2 @@
+enum L { Nil, Cons(val h: U64, val t: L) }
+export fun f(l: L): U32 = 1u32

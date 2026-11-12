@@ -146,6 +146,7 @@ partial def placeExpr (pl : Place) : Expr :=
   | .const t n => .const t n
   | .index t p b i c => .index t p (placeExpr b) i c
   | .field t b r n k => .field t (placeExpr b) r n k
+  | .variantField t b v k => .variantField t (placeExpr b) v k
   | .sub t .. | .records t .. => .ofPlace t pl
 
 /-- Surface text of an expression, for messages and reports (contract clauses). -/
@@ -667,6 +668,7 @@ partial def resolve : Place → M (Value × String × Bool × List Step)
       | none => fail "bad field"
     | _ => fail "field of a non-record"
   | .sub .. | .records .. => fail "slice places are not supported by the Core evaluator"
+  | .variantField .. => fail "not implemented yet: heap values in the Core evaluator"
 
 partial def store (root : String) (path : List Step) (v : Value) : M Unit := do
   let rv ← getVar root
@@ -1909,7 +1911,7 @@ partial def resolveTyL : Syntax.TypeExpr → ElabM (Ty × Labels)
   | .array _ el len => do
     let (t, l) ← resolveTyL el
     if t.isSlice then throwAt el.pos sliceMsg
-    if t.isHeap then throwAt el.pos "not implemented yet: heap values in arrays"
+    if ← heapTyE t then throwAt el.pos "not implemented yet: heap values in arrays"
     if t.isTupleLike then throwAt el.pos "an array element cannot be a tuple"
     let n ← resolveLen len
     pure (.array t n, if l == .pub then .pub else .elems l)
@@ -2077,6 +2079,9 @@ place keeps its own references, dropped with it. -/
 partial def shareOwned (p : Pos) (pl : Place) : ElabM Expr := do
   let t := pl.ty
   if t.isHeap then return .sliceOp t p .bufShare [pl] [] false
+  -- a heap enum is shared as a whole: its bytes, and each handle or cell of its variant
+  -- (SPEC-v3 §1.7 D4; Lower calls its generated share function)
+  if ← heapEnumE t then return .sliceOp t p .bufShare [pl] [] false
   unless ← heapRecE t do return placeExpr pl
   let (rn, dd) ← match t with
     | .record rn => pure (rn, ← getData p rn)
@@ -2086,21 +2091,48 @@ partial def shareOwned (p : Pos) (pl : Place) : ElabM Expr := do
   let fs ← dd.fields.zipIdx.mapM fun (f, k) => shareOwned p (.field f.ty pl rn f.name k)
   pure (.record t rn fs)
 
-/-- A heap value of any kind: a handle (`Buf`, `Bytes`, `String`, `Map`, `Set`) or a heap
-record. -/
+/-- A heap value of any kind: a handle (`Buf`, `Bytes`, `String`, `Map`, `Set`), a heap
+record or a heap enum. -/
 partial def heapTyE (t : Ty) : ElabM Bool := do
   if t.isHeap then return true
-  heapRecE t
+  if ← heapRecE t then return true
+  heapEnumE t
+
+/-- A heap enum (SPEC-v3 §1.7 D4, §2.3): a recursive enum (a boxed field), or a sum type
+with a field of a heap type in some variant. An enum being declared counts as one. -/
+partial def heapEnumE (t : Ty) : ElabM Bool := do
+  match t with
+  | .adt "std$Map" _ | .adt "std$Set" _ => pure false
+  | .adt n as =>
+    if (← get).dataBusy.contains n then
+      if let some (.enum _) ← findDecl? n then return true
+    if n.startsWith "Tuple$" then return false
+    if n != "Option" && n != "Result" then
+      match ← findDecl? n with
+      | some (.enum _) => let _ ← getEnum default n
+      | _ => return false
+    match RecordEnv.enumDef? (← get).datas (.adt n as) with
+    | some d => d.variants.anyM fun v => v.fields.anyM fun f => do
+        if f.boxed then return true
+        heapTyE f.ty
+    | none => pure false
+  | _ => pure false
 
 /-- Where a heap record may not be written yet (SPEC-v3 §2.12): constants, law parameters,
 the host boundary, arrays, tuples. -/
 partial def checkHeapRecUse (p : Pos) (u : TyUse) (t : Ty) : ElabM Unit := do
   let rec inside : Ty → ElabM Bool
-    | .array e _ => heapRecE e
-    | .tuple ts => ts.anyM heapRecE
+    | .array e _ => do pure ((← heapRecE e) || (← heapEnumE e))
+    | .tuple ts => ts.anyM fun e => do pure ((← heapRecE e) || (← heapEnumE e))
     | _ => pure false
   if ← inside t then
     throwAt p s!"not implemented yet: a record holding heap values inside an array or a tuple ({t})"
+  if (← heapEnumE t) then
+    match u with
+    | .constTy => throwAt p s!"not implemented yet: constants of {t}, an enum holding heap values"
+    | .paramOwn true | .paramRef true | .result true =>
+      throwAt p s!"not implemented yet: {t}, an enum holding heap values (a recursive enum), at an export or extern boundary"
+    | _ => pure ()
   if (← heapRecE t) then
     match u with
     | .constTy => throwAt p s!"not implemented yet: constants of {t}, a record holding heap values"
@@ -2259,6 +2291,8 @@ partial def getData (p : Pos) (n : String) : ElabM DataDef := do
     if f.mutable then
       throwAt f.pos s!"field `{f.name}`: `var` fields are not supported in v0 (fields are `val`)"
     let (t, labels) ← resolveTyAt .field f.ty
+    if ← mentionsBusyEnum t then
+      throwAt f.pos s!"not implemented yet: a record field (`{n}.{f.name}`) inside the definition of a recursive enum; hold the value in an enum variant instead"
     fields := fields ++ [{ name := f.name, ty := t, labels }]
   let dd : DataDef := { name := n, fields, tparams := d.tparams.map (·.2) }
   modify fun s => { s with datas := s.datas ++ [dd], dataBusy := s.dataBusy.erase n }
@@ -2718,7 +2752,7 @@ partial def elabExprCore (e : Syntax.Expr) (exp : Option Ty) : ElabM Expr := do
       expectTy p exp ft
       noMoveOut ft
       return .field ft r' dd.name n i
-    if r'.ty.isAdt then return ← elabAdtField p r r' n exp
+    if r'.ty.isAdt then return ← elabAdtField p r r' n exp asRecv
     let .record rn := r'.ty | throwAt p s!"cannot read field `{n}` of a value of type {r'.ty}"
     noCapFields p rn n
     let dd ← getData p rn
@@ -2776,6 +2810,7 @@ partial def elabExprCore (e : Syntax.Expr) (exp : Option Ty) : ElabM Expr := do
       | some t => throwAt p s!"type mismatch: expected {t}, found an array"
       | none => pure none
     let el' ← elabExpr el et
+    if ← heapTyE el'.ty then throwAt p s!"not implemented yet: heap values in arrays ({el'.ty})"
     pure (.arrayRepeat (.array el'.ty n) el' n)
 
 partial def elabIntLit (p : Pos) (v : Nat) (suf : Option Syntax.IntSuffix) (exp : Option Ty) :
@@ -2831,7 +2866,7 @@ partial def elabFieldRecv (r : Syntax.Expr) : ElabM Expr := do
   match r with
   | .ident q x =>
     if let some l ← lookupLocal? x then
-      if (← heapRecE l.ty) then
+      if (← heapRecE l.ty) || (← heapEnumE l.ty) then
         recordIx { pos := q, defPos := some l.pos, what := "local", name := x, kind := l.kind.tag }
         return .var l.ty l.uname l.mode
     elabExpr r none
@@ -3260,6 +3295,7 @@ partial def elabArrayLit (p : Pos) (es : List Syntax.Expr) (exp : Option Ty) : E
     if es.isEmpty then
       throwAt p "cannot infer the element type of an empty array literal; add a type annotation"
     let (es', et) ← elabBranches es none
+    if ← heapTyE et then throwAt p s!"not implemented yet: heap values in arrays ({et})"
     pure (.arrayLit (.array et es.length) es')
 
 -- ### Parallel `let` (SPEC-v3 §10.4, owner `concurrency`)
@@ -4387,7 +4423,7 @@ partial def elabOperator? (p : Pos) (on : String) (args : List Syntax.Expr) (exp
       | .func f => f.isOperator && f.name.endsWith ("$" ++ on)
       | _ => false do return none
   let saved ← get
-  let t? ← try pure (some (← elabExpr a none).ty) catch _ => pure none
+  let t? ← peekTy? a
   set saved
   let some t := t? | return none
   let h ← match t with
@@ -4409,10 +4445,8 @@ partial def elabCmpTrait? (p : Pos) (op : Syntax.BinOp) (l r : Syntax.Expr) :
   if needsContext l then return none
   let tr := if op == .eq || op == .ne then "Eq" else "Ord"
   unless (← findDecl? s!"{tr}.{if tr == "Eq" then "eq" else "compare"}").isSome do return none
-  let saved ← get
-  let t? ← try pure (some (← elabExpr l none).ty) catch _ => pure none
-  set saved
-  let some t := t? | return none
+  -- only the type: a heap field (borrowed by the call below) is not moved here
+  let some t ← peekTy? l | return none
   let ok := match t with
     | .record _ | .tvar _ => true
     | .adt n _ => n != "Option" && n != "Result"
@@ -4440,7 +4474,7 @@ partial def elabSetOperator? (p : Pos) (lv : Syntax.LValue) (v : Syntax.Expr) :
       | _ => false do return none
   let be := lvalueExpr base
   let saved ← get
-  let t? ← try pure (some (← elabExpr be none).ty) catch _ => pure none
+  let t? ← peekTy? be
   set saved
   let some t := t? | return none
   let h ← match t with
@@ -4547,7 +4581,7 @@ partial def elabTraitMethod? (p : Pos) (recv : Syntax.Expr) (m : String) (args :
       -- the receiver's type, by elaborating it once on the side (its code is elaborated
       -- again as the call's first argument)
       let saved ← get
-      let t? ← try pure (some (← elabExpr recv none).ty) catch _ => pure none
+      let t? ← peekTy? recv
       set saved
       let some t := t? | return none
       pure (t, Syntax.Arg.mk recv.pos none recv :: args)
@@ -4638,10 +4672,12 @@ partial def isPlaceSyntax : Syntax.Expr → ElabM Bool
   | .index _ b _ => isPlaceSyntax b
   | .field _ b f => do
     unless ← isPlaceSyntax b do return false
-    -- a variant field of a smart-cast enum is a value, not a place (SPEC-v3 §1.4)
+    -- a variant field of a smart-cast enum is a value, not a place (SPEC-v3 §1.4), unless
+    -- it has a heap type: then it is borrowed in place (SPEC-v3 §1.7 D4, §2.3)
     if let .ident _ n := b then
       if let some l ← lookupLocal? n then
-        if l.ty.isAdt && (RecordEnv.genericRecord? (← get).datas l.ty).isNone then return false
+        if l.ty.isAdt && (RecordEnv.genericRecord? (← get).datas l.ty).isNone then
+          return (← heapVariantField? l f).isSome
     if f == "utf8" then
       -- `s.utf8` of a `String` place is a value (a second reference), not a place
       let bt ← tryCatch (do pure (some (← elabPlaceExpr b).1.ty)) (fun _ => pure none)
@@ -5017,6 +5053,26 @@ partial def elabParReduce (p : Pos) (gpu : Bool) (grain : Option Syntax.Expr) (i
   modify fun st => { st with reduces := st.reduces ++ [(p, Traits.implName "Monoid" "combine" mn)] }
   elabExpr (if gpu then gpuDesugared else desugared) exp
 
+/-- `e` as a place when it is one and holds a heap value (read in place, never moved). -/
+partial def heapPlace? (e : Syntax.Expr) : ElabM (Option Place) := do
+  unless ← isPlaceSyntax e do return none
+  match e with
+  | .ident _ n => if (← lookupLocal? n).isNone then return none
+  | .field .. => pure ()
+  | _ => return none
+  let (pl, _) ← elabPlaceExpr e
+  if ← heapTyE pl.ty then pure (some pl) else pure none
+
+/-- The field `f` of the variant the local `l` is smart-cast to, when it has a heap type: its
+variant, index and type (SPEC-v3 §1.7 D4: such a field is a place, borrowed in place). -/
+partial def heapVariantField? (l : Local) (f : String) : ElabM (Option (Nat × Nat × Ty)) := do
+  unless l.ty.isAdt do return none
+  let some (.variant v) := (← get).f.narrow.lookup l.uname | return none
+  let some d := RecordEnv.enumDef? (← get).datas l.ty | return none
+  let some vd := d.variants[v]? | return none
+  let some (i, ft) := vd.field? f | return none
+  if ← heapTyE ft then pure (some (v, i, ft)) else pure none
+
 /-- A syntactic place used as a borrow; also returns the root's kind (`none` = const). -/
 partial def elabPlaceExpr : Syntax.Expr → ElabM (Place × Option LocalKind)
   | .ident p n => do
@@ -5043,6 +5099,10 @@ partial def elabPlaceExpr : Syntax.Expr → ElabM (Place × Option LocalKind)
   | .call p "old" args => elabOld p args
   | .field p b f => do
     let (b', k) ← elabPlaceExpr b
+    if let .ident _ n := b then
+      if let some l ← lookupLocal? n then
+        if let some (v, i, ft) ← heapVariantField? l f then
+          return (.variantField ft b' v i, k)
     if let some dd := RecordEnv.genericRecord? (← get).datas b'.ty then
       let some (idx, ft) := dd.field? f | throwAt p s!"record `{dd.name}` has no field `{f}`"
       return (.field ft b' dd.name f idx, k)
@@ -5304,7 +5364,15 @@ partial def elabVariantCopy (p : Pos) (l : Local) (v : Nat) (args : List Syntax.
     setRangeOf n e
     lets := lets ++ [.let a.pos n f.ty false e]
     given := given ++ [(k, .var f.ty n .own)]
-  let fs := vd.fields.zipIdx.map fun (f, k) => (given.lookup k).getD (.variantField f.ty xE v k)
+  let xP := Place.var l.ty l.uname l.mode
+  let mut fs : List Expr := []
+  for (f, k) in vd.fields.zipIdx do
+    match given.lookup k with
+    | some e => fs := fs ++ [e]
+    | none =>
+      -- a kept heap field is a second reference (SPEC-v3 §2.3)
+      if ← heapTyE f.ty then fs := fs ++ [← shareOwned p (.variantField f.ty xP v k)]
+      else fs := fs ++ [.variantField f.ty xE v k]
   pure (.block l.ty lets (.construct l.ty v fs))
 
 partial def elabIntrinsic (p : Pos) (op : Intrinsic) (args : List Syntax.Arg) (exp : Option Ty) :
@@ -5455,6 +5523,11 @@ partial def elabBufMethod (p : Pos) (recv : Syntax.Expr) (m : String) (args : Li
   unless ← isPlaceSyntax recv do
     throwAt p s!"`{m}` needs a Buf variable or parameter"
   let (pl, k) ← elabPlaceExpr recv
+  if m == "share" && !pl.ty.isBuf && (← heapTyE pl.ty) then
+    -- `x.share()` of a heap record or heap enum (SPEC-v3 §2.3)
+    unless vals.isEmpty do throwAt p "`share` takes no arguments"
+    expectTy p exp pl.ty
+    return some (← shareOwned p pl)
   let .buf et := pl.ty
     | if pl.ty == .slice .u8 && m != "share" then
         throwAt p s!"cannot grow `{syntaxRoot recv}` with `{m}`: `&mut Bytes` is a byte view of fixed length; declare the parameter `&mut Buf<U8>` to grow it"
@@ -5462,7 +5535,7 @@ partial def elabBufMethod (p : Pos) (recv : Syntax.Expr) (m : String) (args : Li
   -- a variable, a parameter, or a field of a record held in one (SPEC-v3 §2.3)
   let rec wholeBuf : Place → Bool
     | .var .. => true
-    | .field _ b .. => wholeBuf b
+    | .field _ b .. | .variantField _ b _ _ => wholeBuf b
     | _ => false
   unless wholeBuf pl do
     throwAt p s!"`{m}` needs a whole Buf variable, parameter or record field"
@@ -6213,7 +6286,7 @@ partial def elabExtMethod? (p : Pos) (recv : Syntax.Expr) (m : String) (args : L
   unless (← get).decls.any (·.name.endsWith ("$" ++ m)) do return none
   -- the receiver's type, without keeping this elaboration
   let st ← get
-  let rt ← tryCatch (do let r ← elabExpr recv none; pure (some r.ty)) (fun _ => pure none)
+  let rt ← peekTy? recv
   set st
   let some t := rt | return none
   let some rn := tyHead? t | return none
@@ -6407,8 +6480,10 @@ partial def enumDefOf (p : Pos) (t : Ty) : ElabM DataDef := do
 partial def getEnum (p : Pos) (n : String) : ElabM DataDef := do
   let s ← get
   if let some d := s.datas.find? (·.name == n) then return d
+  -- an enum being declared, named by one of its own fields (directly or through the fields
+  -- of the types those name): a recursive enum (SPEC-v3 §1.7 D4), whose field is boxed
   if s.dataBusy.contains n then
-    throwAt p s!"not implemented yet: recursive enums (`{n}` contains itself; SPEC-v3 §1.7 D4)"
+    return { name := n, fields := [], isEnum := true }
   let some (.enum d) ← findDecl? n | throwAt p s!"unknown enum `{n}`"
   modify fun s => { s with dataBusy := n :: s.dataBusy }
   withTvars (d.tparams.map (·.2)) do
@@ -6448,18 +6523,43 @@ partial def getEnum (p : Pos) (n : String) : ElabM DataDef := do
       let (t, labels) ← resolveTyAt .field f.ty
       if labels != .pub then
         throwAt f.pos s!"field `{f.name}` of `{n}.{v.name}`: enum fields are public (no `Secret`)"
-      if ← heapTyE t then
-        throwAt f.pos s!"not implemented yet: heap values in enums (field `{f.name}` of `{n}.{v.name}` has type {t})"
-      fields := fields ++ [{ name := f.name, ty := t }]
+      -- a field whose type mentions an enum being declared is a heap cell (SPEC-v3 §1.7 D4)
+      let boxed ← mentionsBusyEnum t
+      if boxed then
+        if let some why := unboxable t then
+          throwAt f.pos s!"not implemented yet: a field of a recursive enum whose type is {why} ({t})"
+      fields := fields ++ [{ name := f.name, ty := t, boxed }]
     if v.fields.any (·.default.isSome) then
       checkDefaults s!"`{n}.{v.name}`" ((v.fields.zip fields).map fun (q, f) =>
         (q.pos, q.name, q.default, ({ name := f.name, ty := f.ty, mode := .own } : Param)))
     vs := vs ++ [{ name := v.name, fields, discr }]
     k := k + 1
+  if vs.any (·.fields.any (·.boxed)) && vs.all (·.fields.any (·.boxed)) then
+    throwAt d.pos s!"recursive enum `{n}` needs a variant without a field of its own type (else it has no finite value)"
   let dd : DataDef := { name := n, fields := [], isEnum := true, variants := vs, repr,
                         tparams := d.tparams.map (·.2) }
   modify fun s => { s with datas := s.datas ++ [dd], dataBusy := s.dataBusy.erase n }
   return dd
+
+/-- Does `t` mention an enum that is being declared (so a field of that type is boxed)? -/
+partial def mentionsBusyEnum (t : Ty) : ElabM Bool := do
+  match t with
+  | .adt n as =>
+    if (← get).dataBusy.contains n then
+      if let some (.enum _) ← findDecl? n then return true
+    as.anyM mentionsBusyEnum
+  | .array e _ | .buf e | .slice e => mentionsBusyEnum e
+  | .tuple ts => ts.anyM mentionsBusyEnum
+  | _ => pure false
+
+/-- Why a value of type `t` cannot be held in a cell (`none`: it can): the type of a boxed
+field is an enum, `Option`/`Result`, or a generic record holding one. -/
+partial def unboxable : Ty → Option String
+  | .adt .. => none
+  | .array .. => some "an array"
+  | .buf _ => some "a buffer"
+  | .tuple _ => some "a tuple"
+  | _ => some "not an enum or record"
 
 /-- `E.V` / `Some` / `None` / `null` / `Ok` / `Err` against the sum type `t`: the variant
 number and its definition. -/
@@ -6635,11 +6735,16 @@ partial def elabNull (p : Pos) (what : String) (exp : Option Ty) : ElabM Expr :=
 partial def elabIs (p : Pos) (e : Syntax.Expr) (neg : Bool) (q : String) (exp : Option Ty) :
     ElabM Expr := do
   expectTy p exp .bool
-  let e' ← elabExpr e none
+  -- a heap value that is a place is tested in place, not moved (SPEC-v3 §2.3)
+  let hp ← heapPlace? e
+  let e' ← match hp with
+    | some pl => pure (placeExpr pl)
+    | none => elabExpr e none
   unless e'.ty.isAdt do throwAt p s!"`is` needs an enum, Option or Result, found {e'.ty}"
   let (v, _) ← variantOf p e'.ty q
   let d ← enumDefOf p e'.ty
   if d.variants.length == 1 then
+    if hp.isSome then return .boolLit .bool !neg
     return .block .bool [.expr p e'] (.boolLit .bool !neg)
   pure (.cases .bool e' [.mk [v] (.boolLit .bool !neg)] (some (.boolLit .bool neg)))
 
@@ -6824,6 +6929,8 @@ partial def elabArrayCompare (p : Pos) (op : Syntax.BinOp) (l r : Expr) : ElabM 
 
 /-- Structural `==` of two values of the sum type `t` (both bound to variables). -/
 partial def adtEq (p : Pos) (t : Ty) (a b : Expr) : ElabM Expr := do
+  if ← heapEnumE t then
+    throwAt p s!"`==` on {t}, an enum holding heap values (a recursive enum), compares through its `Eq` impl: add `@derive(Eq)` to its declaration"
   let d ← enumDefOf p t
   let arms ← d.variants.zipIdx.mapM fun (vd, i) => do
     let mut conj : Option Expr := none
@@ -6853,7 +6960,10 @@ partial def adtEq (p : Pos) (t : Ty) (a b : Expr) : ElabM Expr := do
 /-- `when (subject) { patterns -> body ... }` (SPEC-v3 §1.2). -/
 partial def elabWhenS (p : Pos) (subj : Syntax.Expr) (arms : List Syntax.WhenSArm)
     (el : Option Syntax.Expr) (exp : Option Ty) : ElabM Expr := do
-  let s' ← elabExpr subj none
+  -- a heap value that is a place is matched in place, not moved (SPEC-v3 §2.3)
+  let s' ← match ← heapPlace? subj with
+    | some pl => pure (placeExpr pl)
+    | none => elabExpr subj none
   if untypedDiv s' then return retype s' (exp.getD .unit)
   let (x, lets) ← bindTmp p s'
   let discard := exp == some .unit
@@ -6979,8 +7089,8 @@ partial def elabEnumMember? (p : Pos) (r : Syntax.Expr) (n : String)
 
 /-- `x.f` where `x : t` is a sum type: a field of the variant `x` is smart-cast to, or
 `x.discriminant`. -/
-partial def elabAdtField (p : Pos) (r : Syntax.Expr) (r' : Expr) (n : String) (exp : Option Ty) :
-    ElabM Expr := do
+partial def elabAdtField (p : Pos) (r : Syntax.Expr) (r' : Expr) (n : String) (exp : Option Ty)
+    (asRecv : Bool := false) : ElabM Expr := do
   let t := r'.ty
   let d ← enumDefOf p t
   if n == "discriminant" && d.variants.all (·.fields.isEmpty) && !(t.option?.isSome || t.result?.isSome) then
@@ -6996,6 +7106,9 @@ partial def elabAdtField (p : Pos) (r : Syntax.Expr) (r' : Expr) (n : String) (e
     let vd := d.variants.getD v default
     let some (k, ft) := vd.field? n | throwAt p s!"`{d.name}.{vd.name}` has no field `{n}`"
     expectTy p exp ft
+    -- a heap field is not moved out of its enum value (SPEC-v3 §2.3)
+    if !asRecv && !(← get).peeking && (← heapTyE ft) then
+      throwAt p s!"cannot move field {n} out of its enum value; borrow it (`&x.{n}`), share it (`x.{n}.share()`), or read through it (`x.{n}.len`)"
     pure (.variantField ft r' v k)
   | some .blocked =>
     throwAt p s!"smart cast impossible: {exprText r} is mutable; bind it with val first"
@@ -7477,7 +7590,8 @@ partial def visitRecord (datas : List DataDef) (posOf : String → Pos) (path : 
     let cyc := (path.reverse.dropWhile (· != n)) ++ [n]
     throwAt (posOf n) s!"record `{n}` contains itself ({" → ".intercalate cyc}); records must have finite size"
   let some d := datas.find? (·.name == n) | pure ()
-  for f in d.fields ++ d.variants.flatMap (·.fields) do
+  -- a boxed field (SPEC-v3 §1.7 D4) is a pointer to a cell: it does not hold its type inline
+  for f in d.fields ++ d.variants.flatMap (·.fields.filter (!·.boxed)) do
     for r in tyRecords f.ty do visitRecord datas posOf (n :: path) r
 
 def checkRecordCycles (datas : List DataDef) (posOf : String → Pos) : ElabM Unit := do
@@ -7632,7 +7746,7 @@ def elabProgramWith (prog : Syntax.Program) (index : Bool)
     let ordered := ordered ++ st.funcs.filter fun f =>
       st.genFuncs.contains f.name && !ordered.any (·.name == f.name)
     let norm (c : String) : String := ((st.instances.find? (·.1 == c)).map (·.2.1)).getD c
-    let generics ← match Recursion.check (ordered.filter (!·.tparams.isEmpty)) norm with
+    let generics ← match Recursion.check (ordered.filter (!·.tparams.isEmpty)) norm st.datas with
       | .ok fs => pure fs
       | .error e => throw e
     -- `@limits` (SPEC-v3 §2.5): the heap limit; stack check points are not built yet
@@ -7685,7 +7799,7 @@ def elabProgramWith (prog : Syntax.Program) (index : Bool)
     let p1 ← match Mono.run p0 >>= Mono.runData with
       | .ok p => pure p
       | .error e => throw e
-    let funcs ← match Recursion.check p1.funcs with
+    let funcs ← match Recursion.check p1.funcs id p1.datas with
       | .ok fs => pure fs
       | .error e => throw e
     -- `String` becomes `Bytes` for everything after elaboration (SPEC-v3 §2.2)

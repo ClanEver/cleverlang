@@ -65,7 +65,8 @@ def displayName := Ownership.displayName
 def heapRoot? (env : Ty → Bool) : Place → Option String
   | .var t n _ => if env t then some n else none
   | .const .. => none
-  | .index _ _ b _ _ | .field _ b _ _ _ | .sub _ _ b _ _ _ | .records _ _ b _ _ _ => heapRoot? env b
+  | .index _ _ b _ _ | .field _ b _ _ _ | .sub _ _ b _ _ _ | .records _ _ b _ _ _
+  | .variantField _ b _ _ => heapRoot? env b
 
 mutual
 /-- Does evaluating `e` move or `share()` variable `r`? -/
@@ -87,14 +88,14 @@ partial def movesE (env : Ty → Bool) (r : String) : Expr → Bool
   | .block _ ss res => ss.any (movesS env r) || movesE env r res
   | .ofPlace _ p => movesP env r p
   | .construct _ _ as => as.any (movesE env r)
-  | .cases _ sc arms d => movesE env r sc || arms.any (movesE env r ·.body) || d.any (movesE env r)
-  | .variantField _ e _ _ => movesE env r e
+  | .cases _ sc arms d => movesRecv env r sc || arms.any (movesE env r ·.body) || d.any (movesE env r)
+  | .variantField _ e _ _ => movesRecv env r e
   | _ => false
 
 partial def movesP (env : Ty → Bool) (r : String) : Place → Bool
   | .var .. | .const .. => false
   | .index _ _ b i _ => movesP env r b || movesE env r i
-  | .field _ b .. => movesP env r b
+  | .field _ b .. | .variantField _ b _ _ => movesP env r b
   | .sub _ _ b o n _ | .records _ _ b o n _ => movesP env r b || movesE env r o || movesE env r n
 
 partial def movesS (env : Ty → Bool) (r : String) : Stmt → Bool
@@ -108,7 +109,7 @@ partial def movesS (env : Ty → Bool) (r : String) : Stmt → Bool
 /-- The receiver of a field read: a variable (or a field of one) is read in place. -/
 partial def movesRecv (env : Ty → Bool) (r : String) : Expr → Bool
   | .var .. => false
-  | .field _ a .. => movesRecv env r a
+  | .field _ a .. | .variantField _ a _ _ => movesRecv env r a
   | e => movesE env r e
 end
 
@@ -221,10 +222,19 @@ partial def expr (p : Pos) : Expr → MM Unit
   | .block _ ss r => do ss.forM (stmt p); expr p r
   | .ofPlace _ pl => place p pl
   | .construct _ _ as => as.forM (expr p)
-  | .variantField _ e _ _ => expr p e
+  | .variantField ft e _ _ => do
+    -- a variant field is read in place; a heap payload is moved out of an owned value only
+    -- by the code Elab generates for `?:`, `!!`, `?` and `ok()` (the value is a temporary,
+    -- or moved as a whole); users borrow or share it (SPEC-v3 §2.3)
+    if (← read).env ft then
+      match e with
+      | .var _ n .own => move p n
+      | _ => err p s!"cannot move a field of type {ft} out of its enum value; borrow it (`&x.f`) or share it (`x.f.share()`)"
+    else recv p e
   | .unwrapFail .. => modify fun s => { s with cur := none }
   | .cases _ sc arms d => do
-    expr p sc
+    -- the subject is matched in place (a variable is not moved by `when`)
+    recv p sc
     let s0 := (← get).cur
     let mut acc : State := none
     for a in arms.map (·.body) ++ d.toList do
@@ -247,7 +257,7 @@ partial def expr (p : Pos) : Expr → MM Unit
 /-- The receiver of a field read: a variable or a field of one is used in place, not moved. -/
 partial def recv (p : Pos) : Expr → MM Unit
   | .var t n _ => do if (← read).env t then use p n
-  | .field _ a .. => recv p a
+  | .field _ a .. | .variantField _ a _ _ => recv p a
   | e => expr p e
 
 partial def place (p : Pos) (pl : Place) : MM Unit := do
@@ -256,7 +266,7 @@ partial def place (p : Pos) (pl : Place) : MM Unit := do
   | .var t n _ => if (← read).env t then use p n
   | .const .. => pure ()
   | .index _ q b i _ => do place (pick q p) b; expr (pick q p) i
-  | .field _ b .. => place p b
+  | .field _ b .. | .variantField _ b _ _ => place p b
   | .sub _ q b o n _ | .records _ q b o n _ => do place (pick q p) b; expr (pick q p) o; expr (pick q p) n
 
 partial def call (p : Pos) (args : List CallArg) : MM Unit := do

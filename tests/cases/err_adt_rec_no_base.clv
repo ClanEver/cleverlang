@@ -1,0 +1,2 @@
+enum T { Node(val l: T, val r: T) }
+export fun f(): U32 = 1u32

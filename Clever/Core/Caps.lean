@@ -135,6 +135,7 @@ partial def substP : Place → Place
   | .field t b rn n i => .field (substTy ty t) (substP b) (rec rn) n i
   | .sub t p b o n c => .sub (substTy ty t) p (substP b) (substE o) (substE n) c
   | .records t p b o n c => .records (substTy ty t) p (substP b) (substE o) (substE n) c
+  | .variantField t b v k => .variantField (substTy ty t) (substP b) v k
 
 partial def substS : Stmt → Stmt
   | .let p n t m e => .let p n (substTy ty t) m (substE e)
@@ -172,7 +173,8 @@ partial def capIn (caps : List (String × String)) : Ty → Option String
 /-- The root variable of a place. -/
 def placeRoot : Place → String
   | .var _ n _ | .const _ n => n
-  | .index _ _ b _ _ | .field _ b _ _ _ | .sub _ _ b _ _ _ | .records _ _ b _ _ _ => placeRoot b
+  | .index _ _ b _ _ | .field _ b _ _ _ | .sub _ _ b _ _ _ | .records _ _ b _ _ _
+  | .variantField _ b _ _ => placeRoot b
 
 /-- Affinity (§4.4): a capability moves. Reading one by value (passing it by value,
 returning it, binding it, destructuring the record that holds it) moves it, and a moved

@@ -1,6 +1,7 @@
 import Clever.Core.Core
 import Clever.Core.Walk
 import Clever.Core.Caps
+import Clever.Core.Recursion
 import Clever.Backend.LeanKeywords
 import Clever.Kernel.Script
 
@@ -200,7 +201,7 @@ partial def sumPlace (s : Summary) : Place → Summary
   | .index _ _ b i checked =>
     let s := sumExpr (sumPlace s b) i
     if checked then { s with traps := true } else s
-  | .field _ b _ _ _ => sumPlace s b
+  | .field _ b _ _ _ | .variantField _ b _ _ => sumPlace s b
   | .sub _ _ b o n checked | .records _ _ b o n checked =>
     let s := sumExpr (sumExpr (sumPlace s b) o) n
     if checked then { s with traps := true } else s
@@ -281,6 +282,9 @@ inductive DoS where
   | line (text : String) (isLet : Bool := false) (isRet : Bool := false)
   | ite (cond : String) (thenB elseB : List DoS)
   | loop (var : String) (range : String) (body : List DoS)
+  /-- `match scrut with | pat => alt ..` (a `when` on a recursive enum, whose arms bind the
+  fields, so that recursion on them is structural, SPEC-v3 §3.7). -/
+  | mtch (scrut : String) (alts : List (String × List DoS))
   deriving Inhabited
 
 /-- Does control never fall off the end of this sequence? -/
@@ -288,6 +292,7 @@ partial def diverges (b : List DoS) : Bool :=
   match b.getLast? with
   | some (.line _ _ true) => true
   | some (.ite _ t e) => diverges t && diverges e
+  | some (.mtch _ alts) => !alts.isEmpty && alts.all (diverges ·.2)
   | _ => false
 
 /-- Drop the dead code after an element that never falls through (a `return`, or an `if`
@@ -302,6 +307,7 @@ partial def cutDead : List DoS → List DoS
     let d := match d with
       | .ite c t e => .ite c (cutDead t) (cutDead e)
       | .loop v r b => .loop v r (cutDead b)
+      | .mtch s alts => .mtch s (alts.map fun (pt, b) => (pt, cutDead b))
       | l => l
     if diverges [d] then [d] else d :: cutDead rest
 
@@ -319,6 +325,8 @@ partial def renderDoS (ind : String) : DoS → List String
     [ind ++ s!"if {c} then"] ++ renderSeq (ind ++ "  ") (fixSeq t) ++
       (if e.isEmpty then [] else [ind ++ "else"] ++ renderSeq (ind ++ "  ") (fixSeq e))
   | .loop v r body => [ind ++ s!"for {v} in {r} do"] ++ renderSeq (ind ++ "  ") (fixSeq body)
+  | .mtch s alts => [ind ++ s!"match {s} with"] ++ alts.foldl (fun acc (pt, b) =>
+      acc ++ [ind ++ s!"| {pt} =>"] ++ renderSeq (ind ++ "    ") (fixSeq b)) []
 
 partial def renderSeq (ind : String) (b : List DoS) : List String :=
   b.foldl (fun acc d => acc ++ renderDoS ind d) []
@@ -587,6 +595,9 @@ structure FCtx where
   /-- The function's name and the Lean terms of its measure's parameters. -/
   selfName : String := ""
   selfMeasureArgs : List String := []
+  /-- The fields bound by the arm of a `match` the code is in (SPEC-v3 §3.7 structural
+  recursion): (Lean term of the subject, variant, field) ↦ the bound name. -/
+  vbinds : List ((String × Nat × Nat) × String) := []
 
 def FCtx.local (fc : FCtx) (n : String) : String :=
   match fc.locals.lookup n with
@@ -672,6 +683,9 @@ inductive Step where
   element `off`, decoded from the little-endian bytes of the elements (`bytes` bytes each).
   `ofVec`: the base is an array (a `Vector`). -/
   | recs (off n : String) (k : Nat) (r : String) (bytes : Nat) (ofVec : Bool)
+  /-- Field `k` of variant `v` of a value of the sum type `ty` (SPEC-v3 §1.7 D4; read-only).
+  `bound`: the name a `match` of the arm already bound it to (structural recursion). -/
+  | vfld (ty : Ty) (v k : Nat) (bound : Option String)
   deriving Inhabited
 
 /-- Converters between a slice of `b`-byte elements and its little-endian bytes. -/
@@ -692,6 +706,12 @@ def stepGet (env : Env) (acc : String) : Step → String
   | .recs o n k r b ofVec =>
     let arr := if ofVec then s!"{acc}.toArray" else acc
     s!"(recsOf {env.rname r}.clvDecode {k * b} ({bytesOfName b} (asub {arr} {o} ({n} * {k}))) {n})"
+  | .vfld ty v k bound =>
+    match bound with
+    | some x => x
+    | none =>
+      let alt := if env.variantCount ty > 1 then " | _ => default" else ""
+      s!"(match {acc} with | {env.ctorPat ty v (some (k, "_f"))} => _f{alt})"
 
 def getPath (env : Env) (root : String) (path : List Step) : String :=
   path.foldl (stepGet env) root
@@ -712,6 +732,8 @@ partial def setPath (env : Env) (cur : String) (path : List Step) (v : String) :
     let inner := setPath env (stepGet env cur (.recs o n k r b ofVec)) rest v
     let elems := s!"({ofBytesName b} (recsBytes {env.rname r}.clvEncode {inner}))"
     if ofVec then s!"(vsplice {cur} {o} {elems})" else s!"(asplice {cur} {o} {elems})"
+  -- a variant field is never written (enum fields are `val`)
+  | .vfld .. :: _ => cur
 
 /-- Convert a term between the two models of a run of elements: a slice is an `Array`, an
 `Array<T, n>` a `Vector _ n`. -/
@@ -952,12 +974,67 @@ partial def compileExpr (fc : FCtx) : Expr → CM CE
     let inner := if ts.isEmpty then c else s!"{c} {" ".intercalate (ts.map (·.term))}"
     pure { lines, term := s!"(({inner}) : {tyStr fc.env ty})", stable := ts.all (·.stable) }
   | .variantField _ x v k => do
+    if let .var _ n _ := x then
+      if let some b := fc.vbinds.lookup (fc.local n, v, k) then return { term := b }
     let cx ← compileExpr fc x
     let alt := if fc.env.variantCount x.ty > 1 then " | _ => default" else ""
     pure { cx with term :=
       s!"(match {cx.term} with | {fc.env.ctorPat x.ty v (some (k, "_f"))} => _f{alt})" }
   | .unwrapFail ty _ => effect [] s!"(Except.error Trap.unwrap : Except Trap {tyStr fc.env ty})"
-  | .cases ty sc arms dflt => do
+  | .cases ty (.var st n _) arms dflt =>
+    if RecordEnv.isHeapEnum fc.env.prog.datas st then
+      compileMatch fc ty st (fc.local n) arms dflt
+    else compileCases fc ty (.var st n .own) arms dflt
+  | .cases ty sc arms dflt => compileCases fc ty sc arms dflt
+  | .block _ ss r => do
+    let ls ← ss.mapM (compileStmt fc)
+    let cr ← compileExpr fc r
+    pure { cr with lines := ls.foldl (· ++ ·) [] ++ cr.lines }
+  | .unreachable ty => pure { term := s!"(default : {tyStr fc.env ty})" }
+  | e => compileExpr2 fc e
+
+/-- `when` on a heap enum held by the variable `x` (SPEC-v3 §1.7 D4): a Lean `match` whose
+arm for one variant binds that variant's fields, so the arm reads them by name and a
+recursive call on one of them is structural recursion (SPEC-v3 §3.7). -/
+partial def compileMatch (fc : FCtx) (ty st : Ty) (x : String) (arms : List CaseArm)
+    (dflt : Option Expr) : CM CE := do
+  let mut alts : List (String × CE) := []
+  for a in arms do
+    match a.variants with
+    | [v] =>
+      let (c, nf) := fc.env.ctor st v
+      let mut names : List String := []
+      for _ in [0:nf] do names := names ++ [← fresh]
+      let fc' := { fc with vbinds := (names.zipIdx.map fun (b, k) => ((x, v, k), b)) ++ fc.vbinds }
+      let pat := if names.isEmpty then c else c ++ " " ++ " ".intercalate names
+      alts := alts ++ [(pat, ← compileExpr fc' a.body)]
+    | vs =>
+      let pat := " | ".intercalate (vs.map fun v => fc.env.ctorPat st v)
+      alts := alts ++ [(pat, ← compileExpr fc a.body)]
+  let covered := (arms.flatMap (·.variants)).eraseDups.length
+  if covered < fc.env.variantCount st then
+    let d ← match dflt with
+      | some e => compileExpr fc e
+      | none => pure { term := s!"(default : {tyStr fc.env ty})" }
+    alts := alts ++ [("_", d)]
+  -- every arm a pure term: one `match` term
+  let terms := alts.map fun (_, c) => letsTerm? c.lines c.term
+  if terms.all (·.isSome) then
+    let parts := (alts.zip terms).map fun ((pt, _), t) => s!"| {pt} => {t.getD ""}"
+    return { term := s!"(match {x} with {" ".intercalate parts})",
+             stable := alts.all fun (_, c) => c.stable && c.lines.isEmpty }
+  if ty.isUnit then
+    return { lines := [.mtch x (alts.map fun (pt, c) => (pt, c.lines))], term := "()" }
+  let tmp ← fresh
+  let assign (b : CE) : List DoS :=
+    if diverges b.lines then b.lines else b.lines ++ [.line s!"{tmp} := {b.term}"]
+  pure { lines := [.line s!"let mut {tmp} : {tyStr fc.env ty} := default" true,
+                   .mtch x (alts.map fun (pt, c) => (pt, assign c))],
+         term := tmp }
+
+/-- `when` on a sum type: an `if` chain whose conditions are `match` tests (SPEC-v3 §1.4). -/
+partial def compileCases (fc : FCtx) (ty : Ty) (sc : Expr) (arms : List CaseArm)
+    (dflt : Option Expr) : CM CE := do
     let cs ← compileExpr fc sc
     -- the subject is evaluated once (a term that later lines could change is frozen)
     let (fl, cs') ← freeze { cs with lines := [] }
@@ -978,11 +1055,9 @@ partial def compileExpr (fc : FCtx) : Expr → CM CE
         else iteOf fc ty { term := cond a.variants } b (← chain rest)
     let r ← chain (arms.zip bodies)
     pure { r with lines := cs.lines ++ fl ++ r.lines }
-  | .block _ ss r => do
-    let ls ← ss.mapM (compileStmt fc)
-    let cr ← compileExpr fc r
-    pure { cr with lines := ls.foldl (· ++ ·) [] ++ cr.lines }
-  | .unreachable ty => pure { term := s!"(default : {tyStr fc.env ty})" }
+
+/-- The expressions `compileExpr` hands on (split for size). -/
+partial def compileExpr2 (fc : FCtx) : Expr → CM CE
   | .prim t p args => do
     let cs ← args.mapM (compileExpr fc)
     let (lines, ts) ← seqCEs cs
@@ -1148,6 +1223,7 @@ partial def compileExpr (fc : FCtx) : Expr → CM CE
     | op, _, _ =>
       if op.isRaw then throw "LeanModel: unsafe code is not modelled (SPEC-v3 §11.4: its model runs over the memory of Backend/LeanModel/Mem.lean, U2)"
       throw s!"LeanModel: malformed slice operation of type {ty}"
+  | e => throw s!"LeanModel: internal error: expression {repr e |>.pretty 60}"
 
 /-- Evaluate a place's index expressions (root first) with their bounds checks. Returns the
 lines, the Lean root variable, and the path (index terms frozen into temps). -/
@@ -1206,6 +1282,10 @@ partial def compilePlace (fc : FCtx) : Place → CM (List DoS × String × List 
   | .field _ base r f _ => do
     let (bl, root, path) ← compilePlace fc base
     pure (bl, root, path ++ [.fld r f])
+  | .variantField _ base v k => do
+    let (bl, root, path) ← compilePlace fc base
+    let bound := if path.isEmpty then fc.vbinds.lookup (root, v, k) else none
+    pure (bl, root, path ++ [.vfld base.ty v k bound])
 
 partial def compileCall (fc : FCtx) (ty : Ty) (callee : String) (args : List CallArg) :
     CM CE := do
@@ -1241,7 +1321,8 @@ partial def compileCall (fc : FCtx) (ty : Ty) (callee : String) (args : List Cal
     else s!"({head} {" ".intercalate (ts.map (·.term))})"
   -- SPEC-v3 §3.7: a call into the recursive group runs only when the callee's measure on
   -- the arguments is below the caller's; `_hrec` is what `decreasing_by` uses
-  let callTerm := if !fc.recGroup.contains sig.name then callTerm else
+  let measured := ((fc.env.prog.findFunc? sig.name).map (!·.decreases.isEmpty)).getD true
+  let callTerm := if !fc.recGroup.contains sig.name || !measured then callTerm else
     let mts := pick (ts.map (·.term)) sig.measureIdx
     let m := if mts.isEmpty && tyArgs.isEmpty then s!"{sig.lname}.measure"
       else s!"({sig.lname}.measure{tyArgs} {" ".intercalate mts})"
@@ -2467,7 +2548,32 @@ def genericParts (env : Env) (d : DataDef) : String × String × String :=
    s!"({rn} {" ".intercalate qs})",
    s!" \{{" ".intercalate qs}}" ++ String.join (qs.map fun q => s!" [Render {q}]"))
 
-def emitRecord (env : Env) (d : DataDef) : String :=
+/-- The types whose Lean model cannot derive `DecidableEq`: a recursive enum whose recursion
+goes through another type (a nested inductive, SPEC-v3 §1.7 D4), and every type holding
+one. -/
+def noDecEq (p : Program) (env : Env) (groups : List (List String)) : List String := Id.run do
+  let deps (r : String) : List String :=
+    ((p.findData? r).map fun d =>
+      (d.fields ++ d.variants.flatMap (·.fields)).flatMap (tyRecords ·.ty)).getD [] |>.map env.generic
+  let nested (g : List String) : Bool :=
+    g.any fun n => match p.findData? n with
+      | some d => d.variants.any fun v => v.fields.any fun f =>
+          f.boxed && !(match f.ty with
+            | .adt m as => g.contains m && as == d.tparams.map Ty.tvar
+            | _ => false)
+      | none => false
+  let mut out : List String := (groups.filter nested).flatten
+  let mut changed := true
+  while changed do
+    changed := false
+    for n in p.datas.map (·.name) do
+      let n := env.generic n
+      if !out.contains n && (deps n).any out.contains then
+        out := n :: out
+        changed := true
+  return out
+
+def emitRecord (env : Env) (d : DataDef) (decEq : Bool := true) : String :=
   let rn := env.rname d.name
   let (binders, applied, rinst) := genericParts env d
   let fields := d.fields.map fun f => s!"  {env.fname d.name f.name} : {tyStr env f.ty}\n"
@@ -2478,12 +2584,13 @@ def emitRecord (env : Env) (d : DataDef) : String :=
       s!"\"(\" ++ \", \".intercalate [{", ".intercalate renders}] ++ \")\""
     else s!"\"{d.name}(\" ++ \", \".intercalate [{", ".intercalate renders}] ++ \")\""
   s!"/-- Clever: `data {d.name}(…)` -/\nstructure {rn}{binders} where\n" ++ String.join fields ++
-    "  deriving Repr, BEq, DecidableEq, Inhabited\n\n" ++
+    s!"  deriving Repr, BEq, {if decEq then "DecidableEq, " else ""}Inhabited\n\n" ++
     s!"instance{rinst} : Render {applied} where\n  render r := {renderBody}\n"
 
 /-- `enum E` ↦ `inductive E` with one constructor per variant, and its rendering
-(SPEC-v3 §1.4, §0.8 F7). -/
-def emitEnum (env : Env) (d : DataDef) : String :=
+(SPEC-v3 §1.4, §0.8 F7). `decEq`: derive `DecidableEq` (Lean cannot for a nested
+inductive, SPEC-v3 §1.7 D4). -/
+def emitEnum (env : Env) (d : DataDef) (decEq : Bool := true) : String :=
   let rn := env.rname d.name
   let (binders, applied, rinst) := genericParts env d
   -- variants with fields first: Lean's runtime gives a constructor with fields a small
@@ -2501,8 +2608,66 @@ def emitEnum (env : Env) (d : DataDef) : String :=
         s!"\"{d.name}.{v.name}(\" ++ \", \".intercalate [{", ".intercalate parts}] ++ \")\""
     s!"    | {pat} => {body}\n"
   s!"/-- Clever: `enum {d.name}` -/\ninductive {rn}{binders} where\n" ++ String.join ctors ++
-    "  deriving Repr, BEq, DecidableEq, Inhabited\n\n" ++
+    s!"  deriving Repr, BEq, {if decEq then "DecidableEq, " else ""}Inhabited\n\n" ++
     s!"instance{rinst} : Render {applied} where\n  render\n" ++ String.join renders
+
+/-- A group of mutually recursive enums (SPEC-v3 §1.7 D4; one recursive enum is a group of
+one): the `inductive`s (in a `mutual` block when there are several), then their rendering
+as `partial def`s that see each other's `Render` instances. -/
+def emitEnumGroup (env : Env) (ds : List DataDef) (decEq : Bool) : String := Id.run do
+  let mut inds : List String := []
+  let mut rends : List String := []
+  let mut insts : List String := []
+  for d in ds do
+    let rn := env.rname d.name
+    let (binders, applied, rinst) := genericParts env d
+    let ordered := d.variants.filter (!·.fields.isEmpty) ++ d.variants.filter (·.fields.isEmpty)
+    let ctors := ordered.map fun v =>
+      let args := v.fields.map fun f => tyStr env f.ty ++ " → "
+      s!"  | {variantLean v.name} : {String.join args}{applied}\n"
+    let der := if ds.length == 1 then
+        s!"  deriving Repr, BEq, {if decEq then "DecidableEq, " else ""}Inhabited\n" else ""
+    inds := inds ++ [s!"/-- Clever: `enum {d.name}` (recursive) -/\ninductive {rn}{binders} where\n" ++
+      String.join ctors ++ der]
+    let renders := d.variants.map fun v =>
+      let xs := (List.range v.fields.length).map fun i => s!"_x{i}"
+      let pat := if xs.isEmpty then s!".{variantLean v.name}" else s!".{variantLean v.name} {" ".intercalate xs}"
+      let body := if xs.isEmpty then s!"\"{d.name}.{v.name}\""
+        else
+          let parts := (v.fields.zip xs).map fun (f, x) => renderFor f.ty x
+          s!"\"{d.name}.{v.name}(\" ++ \", \".intercalate [{", ".intercalate parts}] ++ \")\""
+      s!"  | {pat} => {body}\n"
+    -- every member's instance, locally, for the recursive calls
+    let locals := ds.map fun e =>
+      let (_, ap, _) := genericParts env e
+      s!"  let _ : Render {ap} := ⟨{env.rname e.name}.renderImpl⟩\n"
+    rends := rends ++ [s!"partial def {rn}.renderImpl{rinst} (x : {applied}) : String :=\n" ++
+      String.join locals ++ "  match x with\n" ++ String.join renders]
+    insts := insts ++ [s!"instance{rinst} : Render {applied} := ⟨{rn}.renderImpl⟩\n"]
+  let names := ", ".intercalate (ds.map fun d => env.rname d.name)
+  -- `Inhabited` of a mutual group, by hand (Lean's handler cannot derive it): first the
+  -- types with a variant that needs no other member, then those whose variant needs only
+  -- members already inhabited
+  let mut inh : List String := []
+  let mut inhText := ""
+  for _ in ds do
+    for d in ds do
+      if inh.contains d.name then continue
+      let (_, applied, _) := genericParts env d
+      let ok (v : VariantDef) : Bool := v.fields.all fun f =>
+        (tyRecords f.ty).all fun r => !(ds.any (·.name == env.generic r)) || inh.contains (env.generic r)
+      if let some v := d.variants.find? ok then
+        let args := v.fields.map fun _ => " default"
+        let bs := if d.tparams.isEmpty then "" else
+          " " ++ " ".intercalate (d.tparams.map fun t => s!"\{{quoteIdent t} : Type} [Inhabited {quoteIdent t}]")
+        inhText := inhText ++ s!"instance{bs} : Inhabited {applied} := ⟨{env.rname d.name}.{variantLean v.name}{String.join args}⟩\n"
+        inh := d.name :: inh
+  let indText := if ds.length == 1 then String.join inds
+    else "mutual\n" ++ "\n".intercalate inds ++ "end\n" ++
+      s!"deriving instance Repr, BEq{if decEq then ", DecidableEq" else ""} for {names}\n" ++ inhText
+  let rendText := if ds.length == 1 then String.join rends
+    else "mutual\n" ++ "\n".intercalate rends ++ "end\n"
+  return indText ++ "\n" ++ rendText ++ "\n" ++ String.join insts
 
 /-- Can a record be decoded from bytes (a plain record, v2 §4.3)? -/
 partial def codecTy (env : Env) : Ty → Bool
@@ -2607,6 +2772,35 @@ def emitMonos (env : Env) (funcs : List Func) : Except String (List String) := d
     -- a recursive group of instances
     let members := f.recGroup.filterMap fun n => funcs.find? (·.name == n)
     done := done ++ f.recGroup
+    if members.all (·.decreases.isEmpty) then
+      -- structural recursion (SPEC-v3 §3.7): by induction on the recursive argument, for a
+      -- function recursive on its own (a mutual group or a nested inductive is not proved)
+      let [m] := members | continue
+      let some (isig, gsig, named) := monoTarget env m | continue
+      let datas := env.prog.datas
+      let some i := (List.range m.params.length).find? fun i =>
+        (Recursion.structuralAt datas id [m] i).toBool | continue
+      let pty := (m.params[i]?.map (·.ty)).getD .unit
+      let gname := match pty with
+        | .adt n _ => env.generic n
+        | _ => ""
+      if (noDecEq env.prog env (Recursion.sccs (datas.map (·.name)) fun _ => [])).contains gname then continue
+      let isNested := (datas.find? (·.name == gname)).any fun d => d.variants.any fun v =>
+        v.fields.any fun fd => fd.boxed && !(match fd.ty with
+          | .adt n as => n == gname && as == d.tparams.map Ty.tvar
+          | _ => false)
+      if isNested then continue
+      let xs := (binders m).map (·.1)
+      let others := (xs.zipIdx.filter (·.2 != i)).map (·.1)
+      let gen := if others.isEmpty then "" else " generalizing " ++ " ".intercalate others
+      let callees := calleeMonos m |>.filter (· != s!"{isig.lname}.mono")
+      let simps := ", ".intercalate ("*" :: callees)
+      out := out ++ [s!"/-- `{m.name}` is `{gsig.name}` at its type arguments, by induction on its recursive\n" ++
+        s!"argument (SPEC-v3 §3.8). -/\ntheorem {isig.lname}.mono : {isig.lname} = {gsig.lname}{named} := by\n" ++
+        s!"  funext {" ".intercalate xs}\n  induction x{i}{gen} <;> (unfold {isig.lname} {gsig.lname}; " ++
+        s!"clever_unfold_matchers; first | rfl | (simp (config := \{ contextual := true }) only [{simps}] <;> rfl) | " ++
+        s!"simp (config := \{ contextual := true }) only [{simps}])\n"]
+      continue
     let mut targets : List (Func × FnSig × FnSig × String) := []
     for m in members do
       let some (isig, gsig, named) := monoTarget env m
@@ -2737,16 +2931,24 @@ def modelParts (p : Core.Program) (moduleName : String) : Except String ModelPar
   let p : Core.Program := { p with funcs := p.funcs ++ p.ctFuncs.map (·.2) ++ p.generics }
   let (env, funcs) ← buildEnv p moduleName
   -- an instance of a generic type is that type applied (`Env.generic`): not emitted
-  let recOrder ← topoSort ((p.datas.filter (·.instOf.isNone)).map (·.name))
-    (fun r => ((p.findData? r).map fun d =>
-      (d.fields ++ d.variants.flatMap (·.fields)).flatMap (tyRecords ·.ty)).getD []
-        |>.map env.generic) "record"
+  -- recursive enums (SPEC-v3 §1.7 D4) form groups: the strongly connected components of
+  -- the types' fields, dependencies first
+  let dataNames := (p.datas.filter (·.instOf.isNone)).map (·.name)
+  let dataDeps (r : String) : List String :=
+    ((p.findData? r).map fun d =>
+      (d.fields ++ d.variants.flatMap (·.fields)).flatMap (tyRecords ·.ty)).getD [] |>.map env.generic
+  let groups := Recursion.sccs dataNames dataDeps
+  let noDec := noDecEq p env groups
   let feat := features p
-  let records := recOrder.filterMap p.findData? |>.map fun d =>
-    if d.isEnum then emitEnum env d else
-    emitRecord env d ++
-      (if feat.records && codecTy env (.record d.name) then "
-" ++ emitCodec env d else "")
+  let records := groups.map fun g =>
+    let ds := g.filterMap p.findData?
+    let recursive := g.length > 1 || ds.any fun d => (dataDeps d.name).contains d.name
+    if recursive then emitEnumGroup env ds (!(g.any noDec.contains)) else
+    ds.foldl (fun acc d => acc ++
+      if d.isEnum then emitEnum env d (!(noDec.contains d.name)) else
+      emitRecord env d (!(noDec.contains d.name)) ++
+        (if feat.records && codecTy env (.record d.name) then "
+" ++ emitCodec env d else "")) ""
   let consts := p.consts.map fun c =>
     s!"/-- Clever: `const {c.name}: {c.ty}` -/\ndef {env.gname c.name} : {tyStr env c.ty} :=\n  {valueTerm env c.value}\n"
   -- a recursive group: the measures first, then the members (in a `mutual` block when
@@ -2793,7 +2995,7 @@ def modelParts (p : Core.Program) (moduleName : String) : Except String ModelPar
     else
       let members := f.recGroup.filterMap fun n => funcs.find? (·.name == n)
       done := done ++ f.recGroup
-      let ms ← members.mapM (emitMeasure env)
+      let ms ← (members.filter (!·.decreases.isEmpty)).mapM (emitMeasure env)
       let bodies ← members.mapM (emitFunc env)
       if members.length == 1 then fs := fs ++ ms ++ bodies
       else fs := fs ++ ms ++ ["mutual\n" ++ "\n".intercalate bodies ++ "end\n"]

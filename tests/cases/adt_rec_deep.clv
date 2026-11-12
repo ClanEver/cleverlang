@@ -1,0 +1,63 @@
+// Deep recursive values (SPEC-v3 §1.7 D4, §2.4): a million cells are freed by an iterative
+// drop (a worklist threaded through the freed cells, constant real stack) on every target,
+// whether the value is a chain, a degenerate tree, or two values sharing one long tail.
+// The walks here are loops: structural recursion would be a million frames deep.
+
+@limits(heap = 512 MiB)
+
+enum List { Nil, Cons(val head: U64, val tail: List) }
+enum Tree { Leaf, Node(val left: Tree, val v: U32, val right: Tree) }
+
+fun chain(n: U64): List {
+  var l = List.Nil
+  for (i in 0u64 until n) { l = List.Cons(i, l) }
+  l
+}
+
+// the sum of a list, by a loop over shared references to its cells
+fun total(l: &List, n: U64): U64 {
+  var s = 0u64
+  var cur = l.share()
+  for (i in 0u64 until n + 1u64) {
+    val c = cur.share()
+    when (c) {
+      List.Nil -> break
+      is List.Cons -> {
+        s = s +% c.head
+        cur = c.tail.share()
+      }
+    }
+  }
+  s
+}
+
+export fun longChain(n: U64): U64 {
+  val l = chain(n)
+  total(l, n)
+}
+
+export fun sharedTail(n: U64): U64 {
+  val t = chain(n)
+  val a = List.Cons(1u64, t.share())
+  val b = List.Cons(2u64, t)
+  // dropping `a` frees only its own cell: the tail is still `b`'s
+  val sa = total(a, n + 1u64)
+  sa +% total(b, n + 1u64)
+}
+
+export fun leftSpine(n: U64): U64 {
+  var t = Tree.Leaf
+  for (i in 0u64 until n) { t = Tree.Node(t, i.truncU32(), Tree.Leaf) }
+  val top = t
+  when (top) {
+    Tree.Leaf -> 0u64
+    is Tree.Node -> top.v.toU64()
+  }
+}
+
+export fun rebuilt(n: U64): U64 {
+  // replace a long chain many times: each assignment drops the previous chain
+  var l = chain(1u64)
+  for (k in 0u64 until 4u64) { l = chain(n / 4u64 + k) }
+  total(l, n)
+}

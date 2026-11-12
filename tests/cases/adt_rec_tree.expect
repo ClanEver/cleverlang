@@ -1,0 +1,26 @@
+>>> bst 0 1
+0
+>>> bst 1 5
+101000008
+>>> bst 10 13
+1010551906
+>>> bst 300 97
+30019567167
+>>> bst 1000 7
+100149806517
+>>> sameShape 0
+101
+>>> sameShape 1
+201
+>>> sameShape 20
+2101
+>>> tiny
+"Tree.Node(Tree.Node(Tree.Leaf, 1, Tree.Leaf), 2, Tree.Leaf)"
+>>> roses 0
+111
+>>> roses 1
+1121
+>>> roses 3
+69731
+>>> roses 5
+249131

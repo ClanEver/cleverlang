@@ -740,3 +740,286 @@ def register(m):
         for t, v in zip(texts, vals):
             out.append((fn, lambda *_, f=f, v=v: f(*v), [t]))
     CASE["adt_boundary"] = out
+
+    # ------------------------------------------------------------------ adt_rec_*
+    # (in a function of their own: their helper names stay apart from the cases above)
+    def rec_cases():
+        # Recursive enums (SPEC-v3 §1.7 D4). Lists are Python lists, trees nested tuples
+        # ("Node", left, key, right) | ("Leaf",). The drops are checked by the interpreter on
+        # every call (a leak or a double free is an error), not modelled here.
+        W64 = 1 << 64
+
+        def q(s):
+            return '"' + s + '"'
+
+        def rng(n):
+            return list(range(n))
+
+        def lsum(xs):
+            s = 0
+            for x in reversed(xs):      # `xs.head + sum(xs.tail)`: the innermost add first
+                s = add(64, x, s)
+            return s
+
+        def show_list(xs):
+            out = "List.Nil"
+            for x in reversed(xs):
+                out = f"List.Cons({x}, {out})"
+            return out
+
+        def scale_l(xs, k):
+            return [mul(64, x, k) for x in xs]
+
+        def basics(n):
+            l = rng(n)
+            r = list(reversed(l))
+            s = scale_l(r, 3)
+            nth = r[1] if len(r) > 1 else 999
+            acc = add(64, mul(64, len(l), 1000000), mul(64, lsum(l), 1000))
+            return add(64, add(64, acc, lsum(s)), nth)
+
+        def sharing(n):
+            l = rng(n)
+            a = [100] + l
+            b = [200] + l
+            c = a + b
+            t = add(64, lsum([7] + l), len(l))
+            last = b[-1]
+            acc = add(64, mul(64, len(c), 1000000), mul(64, lsum(c), 100))
+            return add(64, add(64, acc, t), last)
+
+        def compare_l(a, b):
+            x, y = rng(a), rng(b)
+            return (1 if x == y else 0) + (10 if x < y else 0) + (100 if scale_l(x, 2) > y else 0)
+
+        def matching(n):
+            hits = 0
+            cur = rng(n)
+            for _ in range(n + 1):
+                if not cur:
+                    hits += 1000
+                else:
+                    if cur[0] % 2 == 0:
+                        hits += 1
+                    cur = cur[1:]
+            return hits
+
+        CASE["adt_rec_list"] = [
+            ("basics", basics, [[0], [1], [5], [100]]),
+            ("sharing", sharing, [[0], [1], [4], [50]]),
+            ("compare", compare_l, [[3, 3], [3, 4], [4, 3], [0, 0], [0, 2], [5, 2]]),
+            ("shown", lambda n: q(show_list(scale_l(rng(n), 5))), [[0], [1], [3]]),
+            ("matching", matching, [[0], [1], [7], [30]]),
+        ]
+
+        LEAF = ("Leaf",)
+
+        def t_insert(t, x):
+            if t == LEAF:
+                return ("Node", LEAF, x, LEAF)
+            _, l, k, r = t
+            if x < k:
+                return ("Node", t_insert(l, x), k, r)
+            if x > k:
+                return ("Node", l, k, t_insert(r, x))
+            return t
+
+        def t_contains(t, x):
+            while t != LEAF:
+                _, l, k, r = t
+                if x == k:
+                    return True
+                t = l if x < k else r
+            return False
+
+        def t_size(t):
+            return 0 if t == LEAF else t_size(t[1]) + 1 + t_size(t[3])
+
+        def t_height(t):
+            return 0 if t == LEAF else 1 + max(t_height(t[1]), t_height(t[3]))
+
+        def t_walk(t, acc):
+            if t == LEAF:
+                return acc
+            return t_walk(t[3], (t_walk(t[1], acc) * 31 + t[2]) % W64)
+
+        def t_build(n, seed):
+            t = LEAF
+            for i in range(n):
+                t = t_insert(t, ((i * seed) % W64 + 7) % W64 % 1009)
+            return t
+
+        def t_show(t):
+            if t == LEAF:
+                return "Tree.Leaf"
+            return f"Tree.Node({t_show(t[1])}, {t[2]}, {t_show(t[3])})"
+
+        def bst(n, seed):
+            t = t_build(n, seed)
+            hits = 1 if t_contains(t, 7) else 0
+            acc = add(64, mul(64, t_size(t), 100000000), mul(64, t_height(t), 1000000))
+            return add(64, add(64, acc, t_walk(t, 0) % 1000000), hits)
+
+        def same_shape(n):
+            a = t_build(n, 13)
+            b = t_build(n, 13)
+            c = t_insert(b, 2000)
+            return (1 if a == b else 0) + (10 if a == c else 0) + mul(64, t_size(c), 100)
+
+        def rose(k, v):
+            kids = [rose2(k - 1, v * 10 + i) for i in range(k)] if k > 0 else []
+            return (v, kids)
+
+        def rose2(k, v):
+            return (v, [(v * 10 + i, []) for i in range(k)])
+
+        def rose_sum(r):
+            return r[0] + sum(rose_sum(c) for c in r[1])
+
+        def rose_depth(r):
+            return 1 + max([rose_depth(c) for c in r[1]], default=0)
+
+        def roses(k):
+            r = rose(k, 1)
+            return rose_sum(r) * 100 + rose_depth(r) * 10 + 1
+
+        CASE["adt_rec_tree"] = [
+            ("bst", bst, [[0, 1], [1, 5], [10, 13], [300, 97], [1000, 7]]),
+            ("sameShape", same_shape, [[0], [1], [20]]),
+            ("tiny", lambda: q(t_show(t_insert(t_insert(LEAF, 2), 1))), [[]]),
+            ("roses", roses, [[0], [1], [3], [5]]),
+        ]
+
+        # expressions: ("Num", v) | ("Var", i) | ("Add", l, r) | ("Mul", l, r) | ("Let", b, body)
+        # | ("If0", c, t, e); environments are Python lists, innermost binding first
+        def ev(e, env):
+            k = e[0]
+            if k == "Num":
+                return e[1]
+            if k == "Var":
+                return env[e[1]] if e[1] < len(env) else 0
+            if k == "Add":
+                a = ev(e[1], env)
+                return add(64, a, ev(e[2], env))
+            if k == "Mul":
+                a = ev(e[1], env)
+                return mul(64, a, ev(e[2], env))
+            if k == "Let":
+                v = ev(e[1], env)
+                return ev(e[2], [v] + env)
+            return ev(e[2], env) if ev(e[1], env) == 0 else ev(e[3], env)
+
+        def fold(e):
+            k = e[0]
+            if k in ("Add", "Mul"):
+                l, r = fold(e[1]), fold(e[2])
+                if l[0] == "Num" and r[0] == "Num":
+                    return ("Num", (l[1] + r[1]) % W64 if k == "Add" else (l[1] * r[1]) % W64)
+                return (k, l, r)
+            if k == "Let":
+                return ("Let", fold(e[1]), fold(e[2]))
+            if k == "If0":
+                return ("If0", fold(e[1]), fold(e[2]), fold(e[3]))
+            return e
+
+        def esize(e):
+            return 1 + sum(esize(x) for x in e[1:] if isinstance(x, tuple))
+
+        def eshow(e):
+            if e[0] in ("Num", "Var"):
+                return f"Expr.{e[0]}({e[1]})"
+            return f"Expr.{e[0]}(" + ", ".join(eshow(x) for x in e[1:]) + ")"
+
+        def sample(a):
+            return ("Let", ("Num", a),
+                    ("Mul", ("Add", ("Var", 0), ("Num", 3)),
+                     ("Let", ("Mul", ("Var", 0), ("Num", 2)), ("Add", ("Var", 0), ("Var", 0)))))
+
+        def arith_l(d, s):
+            if d == 0:
+                return ("Num", s)
+            if d == 1:
+                return ("Mul", ("Num", s), ("Num", s + 1))
+            return ("Add", ("Num", s), ("Mul", ("Num", d), ("Num", s)))
+
+        def arith(d, s):
+            if d == 0:
+                return ("Num", s)
+            return ("Add" if d % 2 == 0 else "Mul", arith_l(d - 1, s), arith_l(d - 1, s + 1))
+
+        def folded(a):
+            e = sample(a)
+            f = fold(e)
+            return add(64, add(64, mul(64, ev(f, []), 1000), esize(f) * 10), 1 if f == e else 0)
+
+        def const_fold(d, s):
+            e = arith(d, s)
+            n = fold(e)[1]                 # closed arithmetic folds to a number
+            return add(64, 1 + esize(e) * 10, mul(64, n % 1000, 10000))
+
+        CASE["adt_rec_expr"] = [
+            ("evalSample", lambda a: ev(sample(a), []), [[0], [4], [1000000], [4294967296]]),
+            ("folded", folded, [[0], [5], [99]]),
+            ("constFold", const_fold, [[0, 9], [1, 3], [2, 3], [3, 1], [5, 1000], [4, 18446744073709551000]]),
+            ("shown", lambda a: q(eshow(fold(("Add", ("Num", a), ("Mul", ("Var", 1), ("Num", 2)))))),
+             [[7], [0]]),
+            ("branches", lambda a: ev(("If0", ("Var", 0), ("Num", 10), ("Add", ("Var", 0), ("Num", 5))), [a]),
+             [[0], [9], [18446744073709551610], [18446744073709551611]]),
+        ]
+
+        def total(xs, n):
+            s = 0
+            for x in xs[:n + 1]:
+                s = (s + x) % W64
+            return s
+
+        def chain(n):
+            return list(range(n - 1, -1, -1))
+
+        def rebuilt(n):
+            return total(chain(n // 4 + 3), n)
+
+        DEEP = [
+            ("longChain", lambda n: total(chain(n), n)),
+            ("sharedTail", lambda n: (total([1] + chain(n), n + 1) + total([2] + chain(n), n + 1)) % W64),
+            ("leftSpine", lambda n: n - 1 if n > 0 else 0),
+            ("rebuilt", rebuilt),
+        ]
+        CASE["adt_rec_deep"] = [(fn, f, [[0], [1], [10], [3000]]) for fn, f in DEEP]
+
+        # ---------------------------------------------------------- adt_heap_fields
+        def hf_mk(k):
+            if k % 3 == 0:
+                return ("Ping",)
+            if k % 3 == 1:
+                return ("Text", [i & 255 for i in range(k)], k & M32)
+            return ("Pair", b"a%d" % k, b"bb%d" % k)
+
+        def hf_weight(m):
+            if m[0] == "Ping":
+                return 1
+            if m[0] == "Text":
+                b = m[1]
+                return add(64, add(64, mul(64, sum(b), 10), m[2]), b[0] if b else 0)
+            return add(64, mul(64, len(m[1]), 100), len(m[2]))
+
+        def hf_run(k):
+            a = hf_mk(k)
+            w1 = hf_weight(a)
+            keep = a[1] if a[0] == "Text" else [9]
+            b = hf_mk(k + 2)
+            c = ("Text", a[1], 7) if a[0] == "Text" else ("Ping",)
+            r = add(64, mul(64, w1, 1000000), mul(64, add(64, hf_weight(b), 1000), 100))
+            return add(64, add(64, r, hf_weight(c)), mul(64, len(keep), 7))
+
+        def hf_many(n):
+            return sum(hf_weight(hf_mk(i)) for i in range(n) if i != 5)
+
+        CASE["adt_heap_fields"] = [
+            ("run", hf_run, [[0], [1], [2], [4], [300]]),
+            ("many", hf_many, [[0], [10], [100]]),
+        ]
+
+        CASE["adt_rec_laws"] = [("check", lambda n: True, [[0], [1], [100]])]
+
+    rec_cases()

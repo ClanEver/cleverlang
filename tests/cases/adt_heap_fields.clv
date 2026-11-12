@@ -1,0 +1,56 @@
+// Enums whose variants hold heap values (SPEC-v3 §1.7 D4, §2.3): a `Bytes` or `String`
+// field is borrowed in place under a smart cast (`m.body.len`, `m.body[i]`, `&m.body`,
+// `m.body.share()`), moves with its enum value, and is dropped exactly once with it,
+// whatever the variant (the interpreter reports a leak or a double free on every call).
+
+enum Msg { Text(val body: Bytes, val n: U32), Ping, Pair(val a: String, val b: String) }
+
+fun mk(k: U64): Msg {
+  if (k % 3u64 == 0u64) return Msg.Ping
+  if (k % 3u64 == 1u64) {
+    var b = Bytes()
+    for (i in 0u64 until k) { b.push(i.truncU8()) }
+    return Msg.Text(b, k.truncU32())
+  }
+  Msg.Pair("a$k", "bb$k")
+}
+
+fun bytesSum(b: &Bytes): U64 {
+  var s = 0u64
+  for (x in b) { s = s + x.toU64() }
+  s
+}
+
+fun weight(m: &Msg): U64 = when (m) {
+  Msg.Ping -> 1u64
+  is Msg.Text -> bytesSum(m.body) * 10u64 + m.n.toU64() + (if (m.body.len > 0u64) m.body[0u64].toU64() else 0u64)
+  is Msg.Pair -> m.a.len * 100u64 + m.b.len
+}
+
+fun consume(m: Msg): U64 = weight(m) + 1000u64
+
+export fun run(k: U64): U64 {
+  val a = mk(k)
+  val w1 = weight(a)
+  var keep = Bytes()
+  when (a) {
+    is Msg.Text -> { keep = a.body.share() }
+    else -> keep.push(9u8)
+  }
+  var b = mk(k + 1u64)
+  b = mk(k + 2u64)
+  val c = when (a) {
+    is Msg.Text -> a.copy(n = 7u32)
+    else -> Msg.Ping
+  }
+  w1 * 1000000u64 + consume(b) * 100u64 + weight(c) + keep.len * 7u64
+}
+
+export fun many(n: U64): U64 {
+  var s = 0u64
+  for (i in 0u64 until n) {
+    val m = mk(i)
+    if (i != 5u64) s = s + weight(m)
+  }
+  s
+}
