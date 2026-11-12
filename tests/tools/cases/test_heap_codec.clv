@@ -9,3 +9,7 @@ data Packet(
   val tag: Bytes?,
   val r: Result<String, U8>
 )
+
+// a recursive enum holding heap values: its decoder is fuelled (SPEC-v3 §1.7 D4)
+@derive(Codec<Scale>)
+enum Tx { End, Remark(val text: String), Batch(val first: Tx, val rest: Tx) }

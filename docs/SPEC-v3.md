@@ -1676,9 +1676,16 @@ an instance with a non-scalar element); `String` may not be a head, since the Le
 `String` is its bytes and would be a second instance for `Buf<U8>`. The laws of the derived
 impls are tested on generated heap values (below). `tests/cases/derive_codec_heap` (interp, C,
 wasm-c, JS, Lean model, against the SCALE model of `tools/expects/poly.py`), `tests/tools/cases/
-test_heap_codec.clv`, `err_derive_codec_{heap,rec}`. Not built: the `Map` codec (no impl; the
-derive names the missing `Map<K, V>: Codec<Scale>`), `Codec` derive on a recursive enum (its
-decoder would recurse without a measure; `err_derive_codec_rec`), the recorded vectors of
+test_heap_codec.clv`, `err_derive_codec_heap`. **Recursive enums (2026-11-13, `lang-data`):**
+`@derive(Codec<Scale>)` on a recursive enum (§1.7 D4), generic ones included, encodes a field of
+the enum itself in place and decodes through a generated `E$codecDec(b, off, fuel)` whose
+`decreases` measure is `fuel`: `decode` starts it at the bytes left plus one, and a field of the
+enum is decoded with one less. Every value takes at least its tag byte, so the fuel never runs
+out before the input does (the format is SCALE's, unchanged), the decoder terminates by
+construction, and the Lean model proves the instance equal to its generic by induction on the
+measure. `tests/cases/derive_codec_rec` (all targets; truncated input `Eof`, a bad tag
+`Invalid`, 150 levels deep), the `Tx` laws of `test_heap_codec.clv`. Not built: the `Map` codec (no impl; the
+derive names the missing `Map<K, V>: Codec<Scale>`), the recorded vectors of
 `tests/vectors/scale/`, the generated proofs of the derived laws (they are tested), and
 `Codec` derive on a value class with `requires`. Laws of `Eq` and `Ord` (stream `core-gaps`,
 2026-11-12): `trait Eq` states `reflexive`, `symmetric` and `transitive`, `trait Ord` states
@@ -5057,6 +5064,9 @@ in the commit.
   is a binding `match`, like a heap enum's, so a generic body and its Mono instance compile
   alike. JS heap memory grows geometrically (it grew by one block at a time, which copied the
   whole memory per 64 KiB: quadratic in the heap size).
+- 2026-11-13 (`lang-data`): §3.11: `Codec` derives on recursive enums through a fuelled
+  decoder `E$codecDec` (the 2026-11-12 `not implemented yet` is lifted; `err_derive_codec_rec`
+  became the positive `derive_codec_rec`).
 
 ## 16. curvekit: fields and curves
 

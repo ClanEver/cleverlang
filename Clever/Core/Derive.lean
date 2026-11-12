@@ -193,8 +193,10 @@ private partial def encValue (tr : String) (p : Pos) (k : Nat) (e : Expr) (t : T
 
 /-- The statements decoding a value of type `t` at `o` into the new binding `dest`,
 advancing `o`; a failure returns its `Err`. -/
-private partial def decValue (tr : String) (p : Pos) (k : Nat) (t : TypeExpr) (dest : String) :
+private partial def decValue (tr : String) (p : Pos) (k : Nat) (t : TypeExpr) (dest : String)
+    (rec? : Option (String × List TypeExpr) := none) (sameHead : TypeExpr → Bool := fun _ => false) :
     Except String (List Stmt) := do
+  let decValue (k : Nat) (t : TypeExpr) (dest : String) := decValue tr p k t dest rec? sameHead
   let tag (g : String) : List Stmt :=
     [.valDecl p g none (.elvis p (.methodCall p (I p "b") "get" [arg p (I p "o")]) (errE p "Eof")),
      .assign p (.var p "o") none (.binary p .addWrap (I p "o") (.intLit p 1 (some .u64)))]
@@ -204,8 +206,8 @@ private partial def decValue (tr : String) (p : Pos) (k : Nat) (t : TypeExpr) (d
     let first := s!"cdc$f{k}"
     let i := s!"cdc$i{k}"
     let e := s!"cdc$e{k}"
-    let d0 ← decValue tr p (k * 10 + 1) et first
-    let d1 ← decValue tr p (k * 10 + 2) et e
+    let d0 ← decValue (k * 10 + 1) et first
+    let d1 ← decValue (k * 10 + 2) et e
     pure (d0 ++ [.varDecl p dest none (.arrayRepeat p (I p first) len),
       .forRange p i (some (.named p "U64")) (.intLit p 1 (some .u64)) (lenE p len)
         (d1 ++ [.assign p (.index p (.var p dest) (I p i)) none (I p e)])])
@@ -215,15 +217,15 @@ private partial def decValue (tr : String) (p : Pos) (k : Nat) (t : TypeExpr) (d
     let arms ← if isBoolTy inner then
         pure [arm 0 (.null p), arm 1 (.boolLit p true), arm 2 (.boolLit p false)]
       else do
-        let d ← decValue tr p (k * 10 + 1) inner v
+        let d ← decValue (k * 10 + 1) inner v
         pure [arm 0 (.null p), arm 1 (.block p (d ++ [.expr p (I p v)]))]
     pure (tag g ++ [.valDecl p dest (some t) (.whenS p (I p g) arms (some (errE p "Invalid")))])
   | .app _ "Result" [a, b] =>
     let g := s!"cdc$g{k}"
     let x := s!"cdc$x{k}"
     let y := s!"cdc$y{k}"
-    let da ← decValue tr p (k * 10 + 1) a x
-    let db ← decValue tr p (k * 10 + 2) b y
+    let da ← decValue (k * 10 + 1) a x
+    let db ← decValue (k * 10 + 2) b y
     pure (tag g ++ [.valDecl p dest (some t) (.whenS p (I p g)
       [arm 0 (.block p (da ++ [.expr p (.call p "Ok" [arg p (I p x)])])),
        arm 1 (.block p (db ++ [.expr p (.call p "Err" [arg p (I p y)])]))]
@@ -240,8 +242,17 @@ private partial def decValue (tr : String) (p : Pos) (k : Nat) (t : TypeExpr) (d
   | .named _ _ | .app .. =>
     -- `Decoded(value, next)` destructured, so a heap value is moved out, not copied
     let n := s!"cdc$n{k}"
-    pure [.valTuple p [some dest, some n]
-        (.tryE p (.tyCall p s!"{tr}.decode" [t] [arg p (I p "b"), arg p (I p "o")])),
+    -- a field of the recursive enum being derived (SPEC-v3 §1.7 D4): its fuelled decoder,
+    -- with one less fuel
+    let call : Expr := match rec? with
+      | some (fn, tys) =>
+        if sameHead t then
+          let as := [arg p (I p "b"), arg p (I p "o"),
+            arg p (.binary p .sub (I p "fuel") (.intLit p 1 (some .u64)))]
+          if tys.isEmpty then .call p fn as else .tyCall p fn tys as
+        else .tyCall p s!"{tr}.decode" [t] [arg p (I p "b"), arg p (I p "o")]
+      | none => .tyCall p s!"{tr}.decode" [t] [arg p (I p "b"), arg p (I p "o")]
+    pure [.valTuple p [some dest, some n] (.tryE p call),
       .assign p (.var p "o") none (I p n)]
   | t => errAt t.pos s!"`@derive({tr})`: a field of this type has no encoding"
 
@@ -334,7 +345,7 @@ private def pat (p : Pos) (en : String) (v : VariantDecl) : WhenPat :=
 
 def deriveEnum (d : EnumDecl) : Except String (List Decl) := do
   let en := d.name
-  d.derives.mapM fun (p, tr) => do
+  let ds ← d.derives.mapM fun (p, tr) => do
     checkFloatFields p tr s!"`{en}`" (d.variants.flatMap fun v => v.fields.map fun f => (f.name, f.ty))
     let head := headOf p en d.tparams
     match tr with
@@ -349,7 +360,7 @@ def deriveEnum (d : EnumDecl) : Except String (List Decl) := do
             (if d.variants.length > 1 then some (.boolLit p false) else none)
         WhenSArm.mk p [pat p en v] inner
       let body := Expr.whenS p (I p "this") arms none
-      pure (implOf p "Eq" en d.tparams (method p "eq" head (.named p "Bool") (.expr body)))
+      pure [implOf p "Eq" en d.tparams (method p "eq" head (.named p "Bool") (.expr body))]
     | "Ord" =>
       -- by variant in declaration order, then by the fields
       let rank (x : String) : Expr :=
@@ -369,7 +380,7 @@ def deriveEnum (d : EnumDecl) : Except String (List Decl) := do
          .expr p (.ifE p (.binary p .gt (I p "r$a") (I p "r$b"))
            (.block p [.ret p (some (ordering p "Greater"))]) none),
          .expr p (.whenS p (I p "this") arms none)]
-      pure (implOf p "Ord" en d.tparams (method p "compare" head (.named p "Ordering") (.block p body)))
+      pure [implOf p "Ord" en d.tparams (method p "compare" head (.named p "Ordering") (.block p body))]
     | "Show" =>
       -- `E.V` or `E.V(a, b)`, the variant's fields read under the smart cast
       let mut arms : List WhenSArm := []
@@ -377,7 +388,7 @@ def deriveEnum (d : EnumDecl) : Except String (List Decl) := do
         let ss ← showFields p (k * 100000) s!"{en}.{v.name}" "this" v.fields
         arms := arms ++ [WhenSArm.mk p [pat p en v] (.block p (ss ++ [.expr p (.unitLit p)]))]
       let body : List Stmt := [.expr p (.whenS p (I p "this") arms none)]
-      pure (implOf p "Show" en d.tparams (showMethod p body))
+      pure [implOf p "Show" en d.tparams (showMethod p body)]
     | "Arbitrary" =>
       errAt p s!"not implemented yet: `@derive({tr})` (SPEC-v3 §3.6)"
     | _ =>
@@ -389,20 +400,29 @@ def deriveEnum (d : EnumDecl) : Except String (List Decl) := do
           let x := v.discr.getD next
           discrs := discrs ++ [x]
           next := x + 1
-        if d.variants.any (·.fields.any (mentionsName en ·.ty)) then
-          errAt p s!"not implemented yet: `@derive({tr})` on the recursive enum `{en}`: its decoder would call itself without a termination measure (SPEC-v3 §3.6)"
         if d.variants.length > 256 then
           errAt p s!"`@derive({tr})` on `{en}`: {d.variants.length} variants do not fit SCALE's one-byte tag (at most 256, SPEC-v3 §3.6)"
         if let some (v, x) := (d.variants.zip discrs).find? (·.2 > 255) then
           errAt p s!"`@derive({tr})` on `{en}`: the discriminant {x} of `{v.name}` does not fit SCALE's one-byte tag"
         let mut encArms : List WhenSArm := []
         let mut decArms : List WhenSArm := []
+        -- a recursive enum (SPEC-v3 §1.7 D4) decodes through `E$codecDec(b, off, fuel)`, whose
+        -- measure is the fuel: a field of the enum itself is decoded with one less, and the
+        -- fuel starts at the bytes left plus one (every value takes at least its tag byte)
+        let recursive := d.variants.any (·.fields.any (mentionsName en ·.ty))
+        let tyArgs := d.tparams.map fun (q, t) => TypeExpr.named q t
+        let recFn := s!"{en}$codecDec"
+        let rec? := if recursive then some (recFn, tyArgs) else none
+        let sameHead (t : TypeExpr) : Bool := match t with
+          | .named _ n => n == en && d.tparams.isEmpty
+          | .app _ n as => n == en && as.length == d.tparams.length
+          | _ => false
         for ((v, x), k) in (d.variants.zip discrs).zipIdx do
           let mut es : List Stmt := [pushByte p (u8Lit p x)]
           let mut ds : List Stmt := []
           for (f, j) in v.fields.zipIdx do
             es := es ++ (← encValue tr p ((k + 1) * 1000 + j + 1) (fld p "this" f.name) f.ty)
-            ds := ds ++ (← decValue tr p ((k + 1) * 1000 + j + 1) f.ty s!"cdc$x{k}_{j}")
+            ds := ds ++ (← decValue tr p ((k + 1) * 1000 + j + 1) f.ty s!"cdc$x{k}_{j}" rec? sameHead)
           encArms := encArms ++ [WhenSArm.mk p [pat p en v] (.block p (es ++ [.expr p (.unitLit p)]))]
           let val : Expr := if v.fields.isEmpty then .field p (I p en) v.name
             else .methodCall p (I p en) v.name (v.fields.zipIdx.map fun (_, j) => arg p (I p s!"cdc$x{k}_{j}"))
@@ -412,8 +432,32 @@ def deriveEnum (d : EnumDecl) : Except String (List Decl) := do
           [.valDecl p "cdc$tag" none (.elvis p (.methodCall p (I p "b") "get" [arg p (I p "o")]) (errE p "Eof")),
            .assign p (.var p "o") none (.binary p .addWrap (I p "o") (.intLit p 1 (some .u64))),
            .expr p (.whenS p (I p "cdc$tag") decArms (some (errE p "Invalid")))]
-        pure (codecImpl p tr en d.tparams enc dec)
+        if !recursive then return [codecImpl p tr en d.tparams enc dec]
+        let resTy : TypeExpr := .app p "Result" [.app p "Decoded" [head], .named p "DecodeError"]
+        let fuelled : FunDecl :=
+          { pos := p, name := recFn, tparams := d.tparams,
+            bounds := d.tparams.map fun (_, t) => (t, [tr]),
+            params := [{ pos := p, name := "b", mode := .ref, ty := .named p "Bytes" },
+                       { pos := p, name := "off", mode := .own, ty := .named p "U64" },
+                       { pos := p, name := "fuel", mode := .own, ty := .named p "U64" }],
+            ret := some resTy, decreases := [I p "fuel"], decreasesPos := p,
+            body := .block p ([.expr p (.ifE p (.binary p .eq (I p "fuel") (.intLit p 0 (some .u64)))
+                (.block p [.ret p (some (errE p "Eof"))]) none),
+              .varDecl p "o" none (I p "off")] ++ dec) }
+        let start : List Stmt :=
+          [.expr p (.ifE p (.binary p .gt (I p "off") (.field p (I p "b") "len"))
+             (.block p [.ret p (some (errE p "Eof"))]) none),
+           let as := [arg p (I p "b"), arg p (I p "off"),
+             arg p (.binary p .addWrap (.binary p .sub (.field p (I p "b") "len") (I p "off"))
+               (.intLit p 1 (some .u64)))]
+           .expr p (if tyArgs.isEmpty then .call p recFn as else .tyCall p recFn tyArgs as)]
+        let impl := match codecImpl p tr en d.tparams enc [] with
+          | .impl i => Decl.impl { i with methods := i.methods.map fun m =>
+              if m.name == "decode" then { m with body := .block p start } else m }
+          | x => x
+        pure [Decl.func fuelled, impl]
       else errAt p s!"`{tr}` cannot be derived; derivable traits are Eq, Ord, Show and Codec<F> (SPEC-v3 §3.6)"
+  pure ds.flatten
 
 /-- Add the derived impls after each deriving declaration. -/
 def run (prog : Program) : Except String Program := do

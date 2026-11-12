@@ -1113,6 +1113,7 @@ def register_codec(m):
         ("formats", formats, [[1, 0], [1, 2], [M32, 0x01020304], [0x0a0b0c0d, M32]]),
     ]
     register_codec_heap(m, enc, dec, compact_enc, DecErr, B, S, U16, U32)
+    register_codec_rec(m, enc, dec, DecErr, B, S, U16, U32)
 
 
 def register_codec_heap(m, enc, dec, compact_enc, DecErr, B, S, U16, U32):
@@ -1180,6 +1181,79 @@ def register_codec_heap(m, enc, dec, compact_enc, DecErr, B, S, U16, U32):
             [[1, 0, 0, 0, 0, 4, 0xc3, 0, 0, 0, 0]], [[1, 0, 0, 0, 0, 0, 0, 0, 0, 2, 0]]]),
         ("decFrame", decode_show(FRAME), [[[0]], [[3]], [[2, 12, 116, 0x35]], [[2, 8, 116, 0x35]],
                                            [list(frames(2, 7).b[1:])], [[1] + list(enc(PACKET, packet(9, 4)))]]),
+    ]
+
+
+def register_codec_rec(m, enc, dec, DecErr, B, S, U16, U32):
+    """derive_codec_rec: recursive enums (SPEC-v3 §1.7 D4) are enum descriptors that contain
+    themselves; the generated decoder's fuel (the bytes left plus one) never runs out before
+    the input does, so the model is the plain recursive decoder."""
+    CASE = m.CASE
+    U64 = ("u", 64, "little")
+    EXPR = ("enum", {})
+    EXPR[1].update({0: [U32], 1: [EXPR], 2: [EXPR, EXPR]})
+    TX = ("enum", {})
+    TX[1].update({0: [], 1: ["bytes", U64], 2: ["str"], 3: [TX, TX]})
+    LIST = ("enum", {})
+    LIST[1].update({0: [], 1: [U16, LIST]})
+
+    def expr(n):
+        e = (0, [n % 2**32])
+        for i in range(n):
+            e = (1, [e]) if i % 2 == 0 else (2, [(0, [(i * 1000) % 2**32]), e])
+        return e
+
+    def pattern(n):
+        return bytes((i * 7 + 1) % 256 for i in range(n))
+
+    def tx(k):
+        return [(1, [pattern(k % 5), k]), (2, [b"r%d" % k]), (0, [])][k % 3]
+
+    def batch(n):
+        t = (0, [])
+        for i in range(n):
+            t = (3, [t, tx(i)])
+        return t
+
+    def lst(n):
+        v = (0, [])
+        for i in range(n):
+            v = (1, [(i * 1000) % 65536, v])
+        return v
+
+    def roundtrip(n, pre):
+        out = bytes(i % 256 for i in range(pre))
+        out += enc(EXPR, expr(n)) + enc(TX, batch(n)) + enc(LIST, lst(n))
+        o = pre
+        for t, v in [(EXPR, expr(n)), (TX, batch(n)), (LIST, lst(n))]:
+            x, o = dec(t, out, o)
+            assert x == v
+        return 1000000 + o
+
+    def decode_show(t):
+        def f(b):
+            b = bytes(b)
+            try:
+                x, nxt = dec(t, b, 0)
+            except DecErr as e:
+                return S(f"err {e.args[0]}")
+            return S(f"ok {nxt} {enc(t, x).hex()}")
+        return f
+
+    deep = list(enc(EXPR, expr(150)))
+    CASE["derive_codec_rec"] = [
+        ("encExpr", lambda n: B(enc(EXPR, expr(n))), [[0], [1], [2], [3], [10]]),
+        ("encTx", lambda n: B(enc(TX, batch(n))), [[0], [1], [4], [9]]),
+        ("encList", lambda n: B(enc(LIST, lst(n))), [[0], [1], [3], [20]]),
+        ("roundtrip", roundtrip, [[0, 0], [1, 1], [5, 3], [40, 7], [150, 0]]),
+        ("decExpr", decode_show(EXPR), [[[]], [[5]], [[0, 1, 2, 3]], [[0, 1, 2, 3, 4]], [[2, 0]],
+                                         [[1, 1, 0, 0, 0, 0, 0]], [[1, 1, 1, 1, 1]], [[1] * 40],
+                                         [[2, 0, 1, 0, 0, 0, 1, 0, 2, 0, 0, 0]], [deep], [deep[:-1]]]),
+        ("decTx", decode_show(TX), [[[0]], [[4]], [[3, 0, 0]], [[3, 3, 0, 0, 0]], [[3, 0]],
+                                     [[2, 8, 0xc3, 0xa9]], [[2, 4, 0xc3]], [[1, 8, 1, 2, 7, 0, 0, 0, 0, 0, 0, 0]],
+                                     [[1, 0xff, 1]], [list(enc(TX, batch(9)))], [list(enc(TX, batch(9)))[:-1]]]),
+        ("decList", decode_show(LIST), [[[0]], [[1, 5, 0, 0]], [[1, 5, 0, 1, 7, 0, 0]], [[1, 5, 0, 1, 7]],
+                                         [[1, 5, 0, 2]], [list(enc(LIST, lst(20)))]]),
     ]
 
 

@@ -100,7 +100,8 @@ def section_heap():
     check("heap fixture exits 4", code == 4, out)
     for law in ("appendLen", "utf8Valid", "namedLen", "mirrorSize"):
         check(f"heap law {law} passes", f"ok law {law} (" in out, out)
-    for law in ("Codec<Scale>.roundtrip<Packet>", "Codec<Scale>.canonical<Packet>"):
+    for law in ("Codec<Scale>.roundtrip<Packet>", "Codec<Scale>.canonical<Packet>",
+                "Codec<Scale>.roundtrip<Tx>", "Codec<Scale>.canonical<Tx>"):
         code, out2, _ = sh([CLEVER, "test", f"{CASES}/test_heap_codec.clv", "--law", law, "--n", "300"])
         check(f"derived heap codec law {law} passes", code == 0 and f"ok law {law} (" in out2, out2)
     for law, cex in (("shortBytes", "  b = x\""), ("noEuro", "  s = \""), ("someShort", "  o = Some(x\""),

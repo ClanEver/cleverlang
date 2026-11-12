@@ -1,0 +1,126 @@
+// `@derive(Codec<Scale>)` on recursive enums (SPEC-v3 §1.7 D4, §3.6): a field of the enum
+// itself is encoded in place, and decoded by the generated `E$codecDec(b, off, fuel)`, whose
+// measure is the fuel (the bytes left plus one; every value takes at least its tag byte), so
+// the decoder terminates and never traps: truncated input is `Eof`, a bad tag `Invalid`.
+// A plain enum, one holding heap values, and a generic one.
+
+@derive(Eq, Codec<Scale>)
+enum Expr { Num(val v: U32), Neg(val e: Expr), Add(val a: Expr, val b: Expr) }
+
+@derive(Eq, Codec<Scale>)
+enum Tx {
+  End,
+  Transfer(val to: Bytes, val amt: U64),
+  Remark(val text: String),
+  Batch(val first: Tx, val rest: Tx)
+}
+
+@derive(Eq, Codec<Scale>)
+enum List<T> { Nil, Cons(val head: T, val tail: List<T>) }
+
+fun errCode(e: DecodeError): U8 = when (e) {
+  DecodeError.Eof -> 1u8
+  DecodeError.Invalid -> 2u8
+  DecodeError.NonCanonical -> 3u8
+  DecodeError.Overflow -> 4u8
+}
+
+fun <T: Codec<Scale>> decodeShow(b: &Bytes): String {
+  val r = T.decode(b, 0u64)
+  when (r) {
+    is Ok -> {
+      var again = Bytes()
+      r.value.value.encode(again)
+      "ok ${r.value.next} $again"
+    }
+    is Err -> "err ${errCode(r.error)}"
+  }
+}
+
+fun pattern(n: U64): Bytes {
+  var b = Bytes()
+  for (i in 0u64 until n) { b.push((i *% 7u64 +% 1u64).truncU8()) }
+  b
+}
+
+// `n` nested `Neg`s and `Add`s over numbers
+fun expr(n: U64): Expr {
+  var e = Expr.Num(n.truncU32())
+  for (i in 0u64 until n) {
+    e = if (i % 2u64 == 0u64) Expr.Neg(e) else Expr.Add(Expr.Num(i.truncU32() *% 1000u32), e)
+  }
+  e
+}
+
+fun tx(k: U64): Tx = when (k % 3u64) {
+  0u64 -> Tx.Transfer(pattern(k % 5u64), k)
+  1u64 -> Tx.Remark("r$k")
+  else -> Tx.End
+}
+
+// a batch nested `n` deep on its first side
+fun batch(n: U64): Tx {
+  var t = Tx.End
+  for (i in 0u64 until n) { t = Tx.Batch(t, tx(i)) }
+  t
+}
+
+fun list(n: U64): List<U16> {
+  var l: List<U16> = List.Nil
+  for (i in 0u64 until n) { l = List.Cons((i *% 1000u64).truncU16(), l) }
+  l
+}
+
+export fun encExpr(n: U64): Bytes {
+  var out = Bytes()
+  expr(n).encode(out)
+  out
+}
+
+export fun encTx(n: U64): Bytes {
+  var out = Bytes()
+  batch(n).encode(out)
+  out
+}
+
+export fun encList(n: U64): Bytes {
+  var out = Bytes()
+  scaleEncode(list(n), out)
+  out
+}
+
+// encode, decode at an offset, compare: 1000000 when equal, plus where decoding stopped
+export fun roundtrip(n: U64, pre: U64): U64 {
+  var out = Bytes()
+  for (i in 0u64 until pre) { out.push(i.truncU8()) }
+  val e = expr(n)
+  val t = batch(n)
+  val l = list(n)
+  e.encode(out)
+  t.encode(out)
+  l.encode(out)
+  val de = Expr.decode(out, pre)
+  when (de) {
+    is Err -> 1u64
+    is Ok -> {
+      val dt = Tx.decode(out, de.value.next)
+      when (dt) {
+        is Err -> 2u64
+        is Ok -> {
+          val dl = scaleDecode<List<U16>>(out, dt.value.next)
+          when (dl) {
+            is Err -> 3u64
+            is Ok -> {
+              val same = de.value.value == e && dt.value.value == t && dl.value.value == l
+              (if (same) 1000000u64 else 0u64) + dl.value.next
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+export fun decExpr(b: &Bytes): String = decodeShow<Expr>(b)
+export fun decTx(b: &Bytes): String = decodeShow<Tx>(b)
+export fun decList(b: &Bytes): String = decodeShow<List<U16>>(b)

@@ -2495,10 +2495,14 @@ def buildEnv (p : Program) (moduleName : String) : Except String (Env × List Fu
   -- the methods of the generic impl `n` belongs to: a method of `impl<T: Tr> Tr for H<T>`
   -- calling `Tr.m'` at `T` goes through the instance argument `[Tr T]`, not through its
   -- siblings (which would make `encode` and `decode` of one impl a false cycle)
+  -- (a helper one of those methods calls, like a recursive enum's fuelled decoder
+  -- `E$codecDec`, SPEC-v3 §3.6, counts as one of them)
+  let implGroups : List (List String) := p.genericImpls.map fun (t, h, _, _) =>
+    ((p.traits.lookup t).getD []).map fun (m, _) => s!"{t}.{m}<{toString h}>"
+  let callsOf (n : String) : List String :=
+    ((sums.lookup n).map (·.calls.map (normCallee p))).getD []
   let siblings (n : String) : List String :=
-    (p.genericImpls.map fun (t, h, _, _) =>
-      ((p.traits.lookup t).getD []).map fun (m, _) => s!"{t}.{m}<{toString h}>").find? (·.contains n)
-      |>.getD []
+    (implGroups.find? fun g => g.contains n || g.any fun m => (callsOf m).contains n) |>.getD []
   -- a call at a type parameter (`Tr.m<T>`) goes through the instance argument `[Tr T]`,
   -- so it needs no generic impl's methods first (impls for `Box<T>` and `Buf<T>` calling
   -- each other's trait at `T` are no cycle)
@@ -2852,7 +2856,10 @@ def emitMonos (env : Env) (funcs : List Func) : Except String (List String) := d
       let keyNames := (List.range targets.length).map (s!"key{·}")
       steps := steps ++ [s!"  · {intro}\n    unfold {isig.lname} {gsig.lname}\n" ++
         "\n".intercalate measureRws ++ "\n    all_goals clever_unfold_matchers\n" ++ "\n".intercalate keys ++ "\n" ++
-        s!"    first | rfl | simp (config := \{ contextual := true }) only [{", ".intercalate (keyNames ++ outside)}]"]
+        -- after the rewrites a call of an impl at a scalar may be left against the instance
+        -- argument's method (`Codec<Scale>.decode` at `U16`), equal by `rfl`
+        s!"    first | rfl | (simp (config := \{ contextual := true }) only [{", ".intercalate (keyNames ++ outside)}] <;> rfl) | " ++
+        s!"simp (config := \{ contextual := true }) only [{", ".intercalate (keyNames ++ outside)}]"]
       let _ := m
     let zeros := String.join (List.replicate targets.length "?_, ")
     out := out ++ [s!"/-- The instances of the recursive group of `{f.name}` equal their generics, by\n" ++

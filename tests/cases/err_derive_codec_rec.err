@@ -1,1 +1,0 @@
-err_derive_codec_rec.clv:3:1: not implemented yet: `@derive(Codec<Scale>)` on the recursive enum `Expr`
