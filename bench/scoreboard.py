@@ -5,8 +5,9 @@ Rows (`--list` prints them): SHA-256, SHA-512, BLAKE2b-512 and SHA3-256 at 64 B,
 1 MiB; the ChaCha20-Poly1305 seal at the same sizes (no competitor yet); X25519; Ed25519
 verification; ML-KEM-768 keygen, encaps and decaps; Poseidon2
 (canonical and lazy); the Pasta Fp / Fq multiply and square latencies and multiply
-throughput; the Vesta MSM at 256, 2,048 and 16,384 terms, one thread. Each row runs the
-same C driver as bench/crypto/{sha2,x25519,pasta} (or bench/scoreboard/{aead,mlkem,perm}.c), with
+throughput; the Vesta MSM at 256, 2,048 and 16,384 terms, one thread; secp256k1 and P-256
+ECDH and the BLS12-381 pairing (the curve kit, SPEC-v3 §16). Each row runs the
+same C driver as bench/crypto/{sha2,x25519,pasta} (or bench/scoreboard/{aead,mlkem,perm,curve}.c), with
 the implementation chosen at link time, and every implementation of a row must print the
 same checksum.
 
@@ -29,6 +30,10 @@ Implementations of a row:
                  Poseidon2 qp-poseidon-core 3.1.0 (tools/rust-baseline)
                  Pasta     zakura-pasta-curves 4.0.0 as Zakura deploys it on aarch64
                            (assembly field multiply; the generic GLV multiexp)
+                 secp256k1 RustCrypto k256 0.13.4 and p256 0.13.2 (-C target-cpu=native;
+                 / P-256   no assembly exists for them) and AWS-LC 0.47 (EC_POINT_mul: its
+                           P-256 assembly; generic Montgomery code for secp256k1)
+                 BLS12-381 blst 0.3.16 with its assembly (miller_loop + final_exp)
 
 Protocol: a fresh process per measurement; one discarded warm-up round, then --rounds
 rounds, the order alternating and reversed every other round; the iteration count of a row
@@ -161,6 +166,20 @@ ROWS = hash_rows() + [
         2, [("Zakura", "zakura", "zakura")], unit="us")
     for n, c in MSM_C.items()
 ] + [
+    # the curve kit (SPEC-v3 §16, bench/scoreboard/curve.c): ECDH = SEC 1 decoding of a fixed
+    # point and the constant-time variable-base multiplication, chained d <- x([d] Q)
+    Row("k256-ecdh", "curves", "secp256k1 ECDH (decode Q, constant-time [d] Q)", "lib/crypto/ecdsa.clv",
+        "curve", "k256_ecdh", lambda it: ["k256", str(it)], 20,
+        [("RustCrypto k256", "rust-curves", "rs_k256_ecdh"), ("AWS-LC", "rust-curves", "awslc_k256_ecdh")],
+        unit="us"),
+    Row("p256-ecdh", "curves", "P-256 ECDH (decode Q, constant-time [d] Q)", "lib/crypto/ecdsa.clv",
+        "curve", "p256_ecdh", lambda it: ["p256", str(it)], 20,
+        [("RustCrypto p256", "rust-curves", "rs_p256_ecdh"), ("AWS-LC", "rust-curves", "awslc_p256_ecdh")],
+        unit="us"),
+    Row("bls12381-pairing", "curves", "BLS12-381 pairing e(G1, G2) from encodings", "lib/crypto/bls12381.clv",
+        "curve-pair", "bls_pair", lambda it: ["pair", str(it)], 2, [("blst asm", "rust-curves", "blst_pair")],
+        unit="us"),
+] + [
     Row(f"msm-fixed-{n}", "msm-fixed", f"Vesta fixed-base MSM, {n:,} terms, one thread (c = {c})",
         "lib/crypto/vesta.clv", "pasta", None,
         (lambda n, c: lambda it: ["msm", "@impl", f"@data{n}", str(n), str(c), str(it)])(n, c),
@@ -266,6 +285,7 @@ def competitor_libs(o, keys):
         "libcrux": lambda: [cargo(os.path.join(SB, "rust-mlkem"), "mlkem", native)],
         "poseidon": lambda: [cargo(os.path.join(ROOT, "tools", "rust-baseline"), "poseidon", native)],
         "zakura": lambda: [cargo(os.path.join(PASTA, "rust"), "zakura")],
+        "rust-curves": lambda: [cargo(os.path.join(SB, "rust-curves"), "curves", native)],
     }
     for k in sorted(keys):
         try:
@@ -351,6 +371,9 @@ def build(o, rows, man, comp_libs):
             return link(f"mlkem-{tag}", cc + [f"-DPFX={sym}", os.path.join(SB, "mlkem.c"), *inputs, *LINUX_LIBS])
         if kind == "aead":
             return link(f"aead-{tag}", cc + [f"-DFN={sym}", os.path.join(SB, "aead.c"), *inputs, *LINUX_LIBS])
+        if kind in ("curve", "curve-pair"):
+            pair = ["-DPAIR"] if kind == "curve-pair" else []
+            return link(f"{kind}-{tag}", cc + pair + [f"-DFN={sym}", os.path.join(SB, "curve.c"), *inputs, *LINUX_LIBS])
         if kind == "perm":
             return link(f"perm-{tag}", cc + [f"-DFN={sym}", os.path.join(SB, "perm.c"), *inputs, *LINUX_LIBS])
         if kind == "pasta":

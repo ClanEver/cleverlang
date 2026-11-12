@@ -1,0 +1,25 @@
+[package]
+name = "scoreboard-curves"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "secp256k1 / P-256 (RustCrypto k256, p256; AWS-LC) and BLS12-381 pairing (blst) baselines for bench/scoreboard.py"
+
+[workspace]
+
+[lib]
+crate-type = ["staticlib"]
+
+[dependencies]
+k256 = { version = "=0.13.4", default-features = false, features = ["arithmetic", "ecdh"] }
+p256 = { version = "=0.13.2", default-features = false, features = ["arithmetic", "ecdh"] }
+# blst's default build: its hand-written aarch64 / x86-64 assembly (the `portable` feature,
+# which turns it off, is not enabled)
+blst = { version = "=0.3.16" }
+aws-lc-sys = "=0.47.0"
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+panic = "abort"
