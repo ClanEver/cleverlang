@@ -1,8 +1,8 @@
-build      program                  sha256:5fc777c4bc09ddf2c7f3d47ad209f0c5bee28180ad174bed3eb07b75e0c0f027  (Core hash of the program, SPEC-v3 §6.4; `clever hash` per definition)
+build      program                  sha256:d9789d086b03fb841da225b3f1bafdfe0fc66cfb3f9ab2e926e5a4d772e06269  (Core hash of the program, SPEC-v3 §6.4; `clever hash` per definition)
 target     route                    c (native; C printed for the host's C compiler)
 proven     removed checks           311 (overflow 93, bounds 60, div 109, shift 49)
 checked    trap sites               744 (overflow 711, precondition 22, div 11)
-           scheduled order          3679 regions reordered, each validated against the dependency table at compile time (SPEC-v2 §6)
+           scheduled order          3706 regions reordered, each validated against the dependency table at compile time (SPEC-v2 §6)
 tested     passes                   Parser, Elab, Effects, Secrecy, Ownership, Moves, Lower, Optimize, Sched, Legalize, C printer (differential: interp, c, wasm, lean)
 assumed    intrinsics               6: the instruction computes its reference body (tests/hw)
 trusted    C compiler               the host's C compiler (identity left out: --no-env)
@@ -18,146 +18,149 @@ function TK256.add  (lib/crypto/montfield.clv:75)
 function TK256.sub  (lib/crypto/montfield.clv:88)
   checks      remaining      none
   schedule    reordered      1 regions (40 items), validated
-function TK256.neg  (lib/crypto/montfield.clv:106)
+function TK256.addLazy  (lib/crypto/montfield.clv:110)
+  checks      remaining      none
+  schedule    reordered      3 regions (76 items), validated
+function TK256.neg  (lib/crypto/montfield.clv:122)
   checks      remaining      none
   schedule    reordered      1 regions (40 items), validated
-function TK256.dbl  (lib/crypto/montfield.clv:107)
+function TK256.dbl  (lib/crypto/montfield.clv:123)
   checks      remaining      none
   schedule    reordered      2 regions (59 items), validated
-function TK256.mul  (lib/crypto/montfield.clv:113)
+function TK256.mul  (lib/crypto/montfield.clv:129)
   checks      remaining      none
   schedule    reordered      13 regions (262 items), validated
-function TK256.mulCall  (lib/crypto/montfield.clv:115)
+function TK256.mulCall  (lib/crypto/montfield.clv:131)
   checks      remaining      none
   schedule    reordered      13 regions (262 items), validated
-function TK256.mulInline  (lib/crypto/montfield.clv:116)
+function TK256.mulInline  (lib/crypto/montfield.clv:132)
   checks      remaining      none
   schedule    reordered      13 regions (262 items), validated
-function TK256.wide  (lib/crypto/montfield.clv:121)
+function TK256.wide  (lib/crypto/montfield.clv:137)
   checks      remaining      none
   schedule    reordered      9 regions (157 items), validated
-function TK256.wideSq  (lib/crypto/montfield.clv:145)
+function TK256.wideSq  (lib/crypto/montfield.clv:161)
   checks      remaining      none
   schedule    reordered      6 regions (122 items), validated
-function TK256.foldPm  (lib/crypto/montfield.clv:186)
+function TK256.foldPm  (lib/crypto/montfield.clv:202)
   checks      remaining      none
   schedule    reordered      4 regions (105 items), validated
-function TK256.mulPm  (lib/crypto/montfield.clv:224)
+function TK256.mulPm  (lib/crypto/montfield.clv:240)
   checks      remaining      none
   schedule    reordered      13 regions (262 items), validated
-function TK256.mulFriendly  (lib/crypto/montfield.clv:228)
+function TK256.mulFriendly  (lib/crypto/montfield.clv:244)
   checks      remaining      none
   schedule    reordered      22 regions (313 items), validated
-function TK256.mulNoCarry  (lib/crypto/montfield.clv:275)
+function TK256.mulNoCarry  (lib/crypto/montfield.clv:291)
   checks      remaining      none
   schedule    reordered      13 regions (293 items), validated
-function TK256.mulCarry  (lib/crypto/montfield.clv:318)
+function TK256.mulCarry  (lib/crypto/montfield.clv:334)
   checks      remaining      none
   schedule    reordered      14 regions (329 items), validated
-function TK256.sq  (lib/crypto/montfield.clv:363)
+function TK256.sq  (lib/crypto/montfield.clv:379)
   checks      remaining      none
   schedule    reordered      10 regions (227 items), validated
-function TK256.sqCall  (lib/crypto/montfield.clv:365)
+function TK256.sqCall  (lib/crypto/montfield.clv:381)
   checks      remaining      none
   schedule    reordered      10 regions (227 items), validated
-function TK256.isZero  (lib/crypto/montfield.clv:367)
+function TK256.isZero  (lib/crypto/montfield.clv:383)
   checks      remaining      none
   schedule    reordered      1 regions (9 items), validated
-function TK256.eq  (lib/crypto/montfield.clv:372)
+function TK256.eq  (lib/crypto/montfield.clv:388)
   checks      remaining      none
   schedule    reordered      1 regions (17 items), validated
-function TK256.choose  (lib/crypto/montfield.clv:378)
+function TK256.choose  (lib/crypto/montfield.clv:394)
   checks      remaining      none
   schedule    reordered      1 regions (17 items), validated
-function TK256.toMont  (lib/crypto/montfield.clv:391)
+function TK256.toMont  (lib/crypto/montfield.clv:407)
   checks      remaining      none
   schedule    reordered      13 regions (262 items), validated
-function TK256.fromMont  (lib/crypto/montfield.clv:392)
+function TK256.fromMont  (lib/crypto/montfield.clv:408)
   checks      remaining      none
   schedule    reordered      12 regions (233 items), validated
-function TK256.pow  (lib/crypto/montfield.clv:406)
+function TK256.pow  (lib/crypto/montfield.clv:422)
   checks      remaining      none
   schedule    reordered      24 regions (500 items), validated
-function TK256.legendre  (lib/crypto/montfield.clv:420)
+function TK256.legendre  (lib/crypto/montfield.clv:436)
   checks      remaining      none
   schedule    reordered      3 regions (34 items), validated
-function TK256.updateFg  (lib/crypto/montfield.clv:433)
+function TK256.updateFg  (lib/crypto/montfield.clv:449)
   checks      remaining      none
   schedule    reordered      1 regions (140 items), validated
-function TK256.updateDe  (lib/crypto/montfield.clv:457)
+function TK256.updateDe  (lib/crypto/montfield.clv:473)
   checks      remaining      none
   schedule    reordered      1 regions (215 items), validated
-function TK256.normalize  (lib/crypto/montfield.clv:485)
+function TK256.normalize  (lib/crypto/montfield.clv:501)
   checks      remaining      none
   schedule    reordered      4 regions (109 items), validated
-function TK256.invPlain  (lib/crypto/montfield.clv:506)
+function TK256.invPlain  (lib/crypto/montfield.clv:522)
   checks      remaining      none
   schedule    reordered      1 regions (68 items), validated
-function TK256.sqrt  (lib/crypto/montfield.clv:543)
+function TK256.sqrt  (lib/crypto/montfield.clv:559)
   checks      remaining      overflow 2
   schedule    reordered      99 regions (2045 items), validated
-function TK256.toBytes  (lib/crypto/montfield.clv:576)
+function TK256.toBytes  (lib/crypto/montfield.clv:592)
   checks      remaining      none
   schedule    reordered      1 regions (10 items), validated
-function TK256.fromBytes  (lib/crypto/montfield.clv:588)
+function TK256.fromBytes  (lib/crypto/montfield.clv:604)
   checks      remaining      none
   schedule    reordered      2 regions (30 items), validated
-function TK256.testOp  (lib/crypto/montfield.clv:610)
+function TK256.testOp  (lib/crypto/montfield.clv:626)
   checks      remaining      none
   schedule    reordered      28 regions (668 items), validated
-function TK256.negInvWord  (lib/crypto/montfield.clv:652)
+function TK256.negInvWord  (lib/crypto/montfield.clv:668)
   checks      remaining      precondition 1
-function TK256.powTwo  (lib/crypto/montfield.clv:669)
+function TK256.powTwo  (lib/crypto/montfield.clv:685)
   checks      remaining      none
   schedule    reordered      1 regions (30 items), validated
-function TK256.subSmall  (lib/crypto/montfield.clv:691)
+function TK256.subSmall  (lib/crypto/montfield.clv:707)
   checks      remaining      none
   schedule    reordered      1 regions (13 items), validated
-function TK256.addSmall  (lib/crypto/montfield.clv:703)
+function TK256.addSmall  (lib/crypto/montfield.clv:719)
   checks      remaining      none
   schedule    reordered      1 regions (13 items), validated
-function TK256.allOnesAbove  (lib/crypto/montfield.clv:715)
+function TK256.allOnesAbove  (lib/crypto/montfield.clv:731)
   checks      remaining      none
   schedule    reordered      1 regions (4 items), validated
-function TK256.shr  (lib/crypto/montfield.clv:722)
+function TK256.shr  (lib/crypto/montfield.clv:738)
   checks      remaining      overflow 1
               removed        overflow (linear (2 facts, certificate checked)) 1, bounds (linear (3 facts, certificate checked)) 1
   schedule    reordered      2 regions (20 items), validated
-function TK256.cmulMont  (lib/crypto/montfield.clv:737)
+function TK256.cmulMont  (lib/crypto/montfield.clv:753)
   checks      remaining      precondition 1, overflow 28
               removed        overflow (linear (1 facts, certificate checked)) 4
   schedule    reordered      1 regions (518 items), validated
-function TK256.cadd  (lib/crypto/montfield.clv:780)
+function TK256.cadd  (lib/crypto/montfield.clv:796)
   checks      remaining      none
   schedule    reordered      1 regions (29 items), validated
-function TK256.cneg  (lib/crypto/montfield.clv:795)
+function TK256.cneg  (lib/crypto/montfield.clv:811)
   checks      remaining      none
   schedule    reordered      2 regions (32 items), validated
-function TK256.charDiv  (lib/crypto/montfield.clv:810)
+function TK256.charDiv  (lib/crypto/montfield.clv:826)
   checks      remaining      div 1
               removed        div (linear (2 facts, certificate checked)) 7
   schedule    reordered      1 regions (42 items), validated
-function TK256.cpow  (lib/crypto/montfield.clv:824)
+function TK256.cpow  (lib/crypto/montfield.clv:840)
   checks      remaining      none
   schedule    reordered      1 regions (12 items), validated
-function TK256.ceq  (lib/crypto/montfield.clv:834)
+function TK256.ceq  (lib/crypto/montfield.clv:850)
   checks      remaining      none
   schedule    reordered      1 regions (17 items), validated
-function TK256.twoAdicity  (lib/crypto/montfield.clv:841)
+function TK256.twoAdicity  (lib/crypto/montfield.clv:857)
   checks      remaining      none
               removed        overflow (linear (1 facts, certificate checked)) 1
-function TK256.nonResidue  (lib/crypto/montfield.clv:862)
+function TK256.nonResidue  (lib/crypto/montfield.clv:878)
   checks      remaining      none
               removed        overflow (linear (1 facts, certificate checked)) 1
   schedule    reordered      2 regions (27 items), validated
-function TK256.divstepBatches  (lib/crypto/montfield.clv:883)
+function TK256.divstepBatches  (lib/crypto/montfield.clv:899)
   checks      remaining      overflow 2
   schedule    reordered      1 regions (12 items), validated
-function TK256.toSigned62  (lib/crypto/montfield.clv:887)
+function TK256.toSigned62  (lib/crypto/montfield.clv:903)
   checks      remaining      none
               removed        bounds (range) 3, shift (range) 3
   schedule    reordered      1 regions (30 items), validated
-function TK256.fromSigned62  (lib/crypto/montfield.clv:902)
+function TK256.fromSigned62  (lib/crypto/montfield.clv:918)
   checks      remaining      none
   schedule    reordered      1 regions (25 items), validated
 function TP256.condSub  (lib/crypto/montfield.clv:62)
@@ -169,149 +172,152 @@ function TP256.add  (lib/crypto/montfield.clv:75)
 function TP256.sub  (lib/crypto/montfield.clv:88)
   checks      remaining      none
   schedule    reordered      1 regions (40 items), validated
-function TP256.neg  (lib/crypto/montfield.clv:106)
+function TP256.addLazy  (lib/crypto/montfield.clv:110)
+  checks      remaining      none
+  schedule    reordered      3 regions (76 items), validated
+function TP256.neg  (lib/crypto/montfield.clv:122)
   checks      remaining      none
   schedule    reordered      1 regions (40 items), validated
-function TP256.dbl  (lib/crypto/montfield.clv:107)
+function TP256.dbl  (lib/crypto/montfield.clv:123)
   checks      remaining      none
   schedule    reordered      2 regions (59 items), validated
-function TP256.mul  (lib/crypto/montfield.clv:113)
+function TP256.mul  (lib/crypto/montfield.clv:129)
   checks      remaining      none
   schedule    reordered      22 regions (313 items), validated
-function TP256.mulCall  (lib/crypto/montfield.clv:115)
+function TP256.mulCall  (lib/crypto/montfield.clv:131)
   checks      remaining      none
   schedule    reordered      22 regions (313 items), validated
-function TP256.mulInline  (lib/crypto/montfield.clv:116)
+function TP256.mulInline  (lib/crypto/montfield.clv:132)
   checks      remaining      none
   schedule    reordered      22 regions (313 items), validated
-function TP256.wide  (lib/crypto/montfield.clv:121)
+function TP256.wide  (lib/crypto/montfield.clv:137)
   checks      remaining      none
   schedule    reordered      9 regions (157 items), validated
-function TP256.wideSq  (lib/crypto/montfield.clv:145)
+function TP256.wideSq  (lib/crypto/montfield.clv:161)
   checks      remaining      none
   schedule    reordered      6 regions (122 items), validated
-function TP256.foldPm  (lib/crypto/montfield.clv:186)
+function TP256.foldPm  (lib/crypto/montfield.clv:202)
   checks      remaining      none
   schedule    reordered      3 regions (93 items), validated
-function TP256.mulPm  (lib/crypto/montfield.clv:224)
+function TP256.mulPm  (lib/crypto/montfield.clv:240)
   checks      remaining      none
   schedule    reordered      12 regions (250 items), validated
-function TP256.mulFriendly  (lib/crypto/montfield.clv:228)
+function TP256.mulFriendly  (lib/crypto/montfield.clv:244)
   checks      remaining      none
   schedule    reordered      22 regions (313 items), validated
-function TP256.mulNoCarry  (lib/crypto/montfield.clv:275)
+function TP256.mulNoCarry  (lib/crypto/montfield.clv:291)
   checks      remaining      none
   schedule    reordered      13 regions (293 items), validated
-function TP256.mulCarry  (lib/crypto/montfield.clv:318)
+function TP256.mulCarry  (lib/crypto/montfield.clv:334)
   checks      remaining      none
   schedule    reordered      14 regions (329 items), validated
-function TP256.sq  (lib/crypto/montfield.clv:363)
+function TP256.sq  (lib/crypto/montfield.clv:379)
   checks      remaining      none
   schedule    reordered      22 regions (313 items), validated
-function TP256.sqCall  (lib/crypto/montfield.clv:365)
+function TP256.sqCall  (lib/crypto/montfield.clv:381)
   checks      remaining      none
   schedule    reordered      9 regions (215 items), validated
-function TP256.isZero  (lib/crypto/montfield.clv:367)
+function TP256.isZero  (lib/crypto/montfield.clv:383)
   checks      remaining      none
   schedule    reordered      1 regions (9 items), validated
-function TP256.eq  (lib/crypto/montfield.clv:372)
+function TP256.eq  (lib/crypto/montfield.clv:388)
   checks      remaining      none
   schedule    reordered      1 regions (17 items), validated
-function TP256.choose  (lib/crypto/montfield.clv:378)
+function TP256.choose  (lib/crypto/montfield.clv:394)
   checks      remaining      none
   schedule    reordered      1 regions (17 items), validated
-function TP256.toMont  (lib/crypto/montfield.clv:391)
+function TP256.toMont  (lib/crypto/montfield.clv:407)
   checks      remaining      none
   schedule    reordered      22 regions (313 items), validated
-function TP256.fromMont  (lib/crypto/montfield.clv:392)
+function TP256.fromMont  (lib/crypto/montfield.clv:408)
   checks      remaining      none
   schedule    reordered      18 regions (257 items), validated
-function TP256.pow  (lib/crypto/montfield.clv:406)
+function TP256.pow  (lib/crypto/montfield.clv:422)
   checks      remaining      none
   schedule    reordered      45 regions (636 items), validated
-function TP256.legendre  (lib/crypto/montfield.clv:420)
+function TP256.legendre  (lib/crypto/montfield.clv:436)
   checks      remaining      none
   schedule    reordered      3 regions (34 items), validated
-function TP256.updateFg  (lib/crypto/montfield.clv:433)
+function TP256.updateFg  (lib/crypto/montfield.clv:449)
   checks      remaining      none
   schedule    reordered      1 regions (140 items), validated
-function TP256.updateDe  (lib/crypto/montfield.clv:457)
+function TP256.updateDe  (lib/crypto/montfield.clv:473)
   checks      remaining      none
   schedule    reordered      1 regions (215 items), validated
-function TP256.normalize  (lib/crypto/montfield.clv:485)
+function TP256.normalize  (lib/crypto/montfield.clv:501)
   checks      remaining      none
   schedule    reordered      4 regions (109 items), validated
-function TP256.invPlain  (lib/crypto/montfield.clv:506)
+function TP256.invPlain  (lib/crypto/montfield.clv:522)
   checks      remaining      none
   schedule    reordered      1 regions (68 items), validated
-function TP256.inv  (lib/crypto/montfield.clv:525)
+function TP256.inv  (lib/crypto/montfield.clv:541)
   checks      remaining      none
   schedule    reordered      23 regions (316 items), validated
-function TP256.sqrt  (lib/crypto/montfield.clv:543)
+function TP256.sqrt  (lib/crypto/montfield.clv:559)
   checks      remaining      overflow 2
   schedule    reordered      183 regions (2591 items), validated
-function TP256.toBytes  (lib/crypto/montfield.clv:576)
+function TP256.toBytes  (lib/crypto/montfield.clv:592)
   checks      remaining      none
   schedule    reordered      1 regions (10 items), validated
-function TP256.fromBytes  (lib/crypto/montfield.clv:588)
+function TP256.fromBytes  (lib/crypto/montfield.clv:604)
   checks      remaining      none
   schedule    reordered      2 regions (30 items), validated
-function TP256.testOp  (lib/crypto/montfield.clv:610)
+function TP256.testOp  (lib/crypto/montfield.clv:626)
   checks      remaining      none
   schedule    reordered      49 regions (805 items), validated
-function TP256.negInvWord  (lib/crypto/montfield.clv:652)
+function TP256.negInvWord  (lib/crypto/montfield.clv:668)
   checks      remaining      precondition 1
-function TP256.powTwo  (lib/crypto/montfield.clv:669)
+function TP256.powTwo  (lib/crypto/montfield.clv:685)
   checks      remaining      none
   schedule    reordered      1 regions (30 items), validated
-function TP256.subSmall  (lib/crypto/montfield.clv:691)
+function TP256.subSmall  (lib/crypto/montfield.clv:707)
   checks      remaining      none
   schedule    reordered      1 regions (13 items), validated
-function TP256.addSmall  (lib/crypto/montfield.clv:703)
+function TP256.addSmall  (lib/crypto/montfield.clv:719)
   checks      remaining      none
   schedule    reordered      1 regions (13 items), validated
-function TP256.allOnesAbove  (lib/crypto/montfield.clv:715)
+function TP256.allOnesAbove  (lib/crypto/montfield.clv:731)
   checks      remaining      none
   schedule    reordered      1 regions (4 items), validated
-function TP256.shr  (lib/crypto/montfield.clv:722)
+function TP256.shr  (lib/crypto/montfield.clv:738)
   checks      remaining      overflow 1
               removed        overflow (linear (2 facts, certificate checked)) 1, bounds (linear (3 facts, certificate checked)) 1
   schedule    reordered      2 regions (20 items), validated
-function TP256.cmulMont  (lib/crypto/montfield.clv:737)
+function TP256.cmulMont  (lib/crypto/montfield.clv:753)
   checks      remaining      precondition 1, overflow 28
               removed        overflow (linear (1 facts, certificate checked)) 4
   schedule    reordered      1 regions (518 items), validated
-function TP256.cadd  (lib/crypto/montfield.clv:780)
+function TP256.cadd  (lib/crypto/montfield.clv:796)
   checks      remaining      none
   schedule    reordered      1 regions (29 items), validated
-function TP256.cneg  (lib/crypto/montfield.clv:795)
+function TP256.cneg  (lib/crypto/montfield.clv:811)
   checks      remaining      none
   schedule    reordered      2 regions (32 items), validated
-function TP256.charDiv  (lib/crypto/montfield.clv:810)
+function TP256.charDiv  (lib/crypto/montfield.clv:826)
   checks      remaining      div 1
               removed        div (linear (2 facts, certificate checked)) 7
   schedule    reordered      1 regions (42 items), validated
-function TP256.cpow  (lib/crypto/montfield.clv:824)
+function TP256.cpow  (lib/crypto/montfield.clv:840)
   checks      remaining      none
   schedule    reordered      1 regions (12 items), validated
-function TP256.ceq  (lib/crypto/montfield.clv:834)
+function TP256.ceq  (lib/crypto/montfield.clv:850)
   checks      remaining      none
   schedule    reordered      1 regions (17 items), validated
-function TP256.twoAdicity  (lib/crypto/montfield.clv:841)
+function TP256.twoAdicity  (lib/crypto/montfield.clv:857)
   checks      remaining      none
               removed        overflow (linear (1 facts, certificate checked)) 1
-function TP256.nonResidue  (lib/crypto/montfield.clv:862)
+function TP256.nonResidue  (lib/crypto/montfield.clv:878)
   checks      remaining      none
               removed        overflow (linear (1 facts, certificate checked)) 1
   schedule    reordered      2 regions (27 items), validated
-function TP256.divstepBatches  (lib/crypto/montfield.clv:883)
+function TP256.divstepBatches  (lib/crypto/montfield.clv:899)
   checks      remaining      overflow 2
   schedule    reordered      1 regions (12 items), validated
-function TP256.toSigned62  (lib/crypto/montfield.clv:887)
+function TP256.toSigned62  (lib/crypto/montfield.clv:903)
   checks      remaining      none
               removed        bounds (range) 3, shift (range) 3
   schedule    reordered      1 regions (30 items), validated
-function TP256.fromSigned62  (lib/crypto/montfield.clv:902)
+function TP256.fromSigned62  (lib/crypto/montfield.clv:918)
   checks      remaining      none
   schedule    reordered      1 regions (25 items), validated
 function TF25519.condSub  (lib/crypto/montfield.clv:62)
@@ -323,149 +329,152 @@ function TF25519.add  (lib/crypto/montfield.clv:75)
 function TF25519.sub  (lib/crypto/montfield.clv:88)
   checks      remaining      none
   schedule    reordered      1 regions (40 items), validated
-function TF25519.neg  (lib/crypto/montfield.clv:106)
+function TF25519.addLazy  (lib/crypto/montfield.clv:110)
+  checks      remaining      none
+  schedule    reordered      3 regions (76 items), validated
+function TF25519.neg  (lib/crypto/montfield.clv:122)
   checks      remaining      none
   schedule    reordered      1 regions (40 items), validated
-function TF25519.dbl  (lib/crypto/montfield.clv:107)
+function TF25519.dbl  (lib/crypto/montfield.clv:123)
   checks      remaining      none
   schedule    reordered      2 regions (59 items), validated
-function TF25519.mul  (lib/crypto/montfield.clv:113)
+function TF25519.mul  (lib/crypto/montfield.clv:129)
   checks      remaining      none
   schedule    reordered      14 regions (329 items), validated
-function TF25519.mulCall  (lib/crypto/montfield.clv:115)
+function TF25519.mulCall  (lib/crypto/montfield.clv:131)
   checks      remaining      none
   schedule    reordered      14 regions (329 items), validated
-function TF25519.mulInline  (lib/crypto/montfield.clv:116)
+function TF25519.mulInline  (lib/crypto/montfield.clv:132)
   checks      remaining      none
   schedule    reordered      14 regions (329 items), validated
-function TF25519.wide  (lib/crypto/montfield.clv:121)
+function TF25519.wide  (lib/crypto/montfield.clv:137)
   checks      remaining      none
   schedule    reordered      9 regions (157 items), validated
-function TF25519.wideSq  (lib/crypto/montfield.clv:145)
+function TF25519.wideSq  (lib/crypto/montfield.clv:161)
   checks      remaining      none
   schedule    reordered      6 regions (122 items), validated
-function TF25519.foldPm  (lib/crypto/montfield.clv:186)
+function TF25519.foldPm  (lib/crypto/montfield.clv:202)
   checks      remaining      none
   schedule    reordered      4 regions (105 items), validated
-function TF25519.mulPm  (lib/crypto/montfield.clv:224)
+function TF25519.mulPm  (lib/crypto/montfield.clv:240)
   checks      remaining      none
   schedule    reordered      13 regions (262 items), validated
-function TF25519.mulFriendly  (lib/crypto/montfield.clv:228)
+function TF25519.mulFriendly  (lib/crypto/montfield.clv:244)
   checks      remaining      none
   schedule    reordered      22 regions (313 items), validated
-function TF25519.mulNoCarry  (lib/crypto/montfield.clv:275)
+function TF25519.mulNoCarry  (lib/crypto/montfield.clv:291)
   checks      remaining      none
   schedule    reordered      13 regions (293 items), validated
-function TF25519.mulCarry  (lib/crypto/montfield.clv:318)
+function TF25519.mulCarry  (lib/crypto/montfield.clv:334)
   checks      remaining      none
   schedule    reordered      14 regions (329 items), validated
-function TF25519.sq  (lib/crypto/montfield.clv:363)
+function TF25519.sq  (lib/crypto/montfield.clv:379)
   checks      remaining      none
   schedule    reordered      14 regions (329 items), validated
-function TF25519.sqCall  (lib/crypto/montfield.clv:365)
+function TF25519.sqCall  (lib/crypto/montfield.clv:381)
   checks      remaining      none
   schedule    reordered      10 regions (227 items), validated
-function TF25519.isZero  (lib/crypto/montfield.clv:367)
+function TF25519.isZero  (lib/crypto/montfield.clv:383)
   checks      remaining      none
   schedule    reordered      1 regions (9 items), validated
-function TF25519.eq  (lib/crypto/montfield.clv:372)
+function TF25519.eq  (lib/crypto/montfield.clv:388)
   checks      remaining      none
   schedule    reordered      1 regions (17 items), validated
-function TF25519.choose  (lib/crypto/montfield.clv:378)
+function TF25519.choose  (lib/crypto/montfield.clv:394)
   checks      remaining      none
   schedule    reordered      1 regions (17 items), validated
-function TF25519.toMont  (lib/crypto/montfield.clv:391)
+function TF25519.toMont  (lib/crypto/montfield.clv:407)
   checks      remaining      none
   schedule    reordered      14 regions (329 items), validated
-function TF25519.fromMont  (lib/crypto/montfield.clv:392)
+function TF25519.fromMont  (lib/crypto/montfield.clv:408)
   checks      remaining      none
   schedule    reordered      10 regions (273 items), validated
-function TF25519.pow  (lib/crypto/montfield.clv:406)
+function TF25519.pow  (lib/crypto/montfield.clv:422)
   checks      remaining      none
   schedule    reordered      29 regions (668 items), validated
-function TF25519.legendre  (lib/crypto/montfield.clv:420)
+function TF25519.legendre  (lib/crypto/montfield.clv:436)
   checks      remaining      none
   schedule    reordered      3 regions (34 items), validated
-function TF25519.updateFg  (lib/crypto/montfield.clv:433)
+function TF25519.updateFg  (lib/crypto/montfield.clv:449)
   checks      remaining      none
   schedule    reordered      1 regions (140 items), validated
-function TF25519.updateDe  (lib/crypto/montfield.clv:457)
+function TF25519.updateDe  (lib/crypto/montfield.clv:473)
   checks      remaining      none
   schedule    reordered      1 regions (215 items), validated
-function TF25519.normalize  (lib/crypto/montfield.clv:485)
+function TF25519.normalize  (lib/crypto/montfield.clv:501)
   checks      remaining      none
   schedule    reordered      4 regions (109 items), validated
-function TF25519.invPlain  (lib/crypto/montfield.clv:506)
+function TF25519.invPlain  (lib/crypto/montfield.clv:522)
   checks      remaining      none
   schedule    reordered      1 regions (68 items), validated
-function TF25519.inv  (lib/crypto/montfield.clv:525)
+function TF25519.inv  (lib/crypto/montfield.clv:541)
   checks      remaining      none
   schedule    reordered      15 regions (332 items), validated
-function TF25519.sqrt  (lib/crypto/montfield.clv:543)
+function TF25519.sqrt  (lib/crypto/montfield.clv:559)
   checks      remaining      none
   schedule    reordered      47 regions (1047 items), validated
-function TF25519.toBytes  (lib/crypto/montfield.clv:576)
+function TF25519.toBytes  (lib/crypto/montfield.clv:592)
   checks      remaining      none
   schedule    reordered      1 regions (10 items), validated
-function TF25519.fromBytes  (lib/crypto/montfield.clv:588)
+function TF25519.fromBytes  (lib/crypto/montfield.clv:604)
   checks      remaining      none
   schedule    reordered      2 regions (30 items), validated
-function TF25519.testOp  (lib/crypto/montfield.clv:610)
+function TF25519.testOp  (lib/crypto/montfield.clv:626)
   checks      remaining      none
   schedule    reordered      33 regions (837 items), validated
-function TF25519.negInvWord  (lib/crypto/montfield.clv:652)
+function TF25519.negInvWord  (lib/crypto/montfield.clv:668)
   checks      remaining      precondition 1
-function TF25519.powTwo  (lib/crypto/montfield.clv:669)
+function TF25519.powTwo  (lib/crypto/montfield.clv:685)
   checks      remaining      none
   schedule    reordered      1 regions (30 items), validated
-function TF25519.subSmall  (lib/crypto/montfield.clv:691)
+function TF25519.subSmall  (lib/crypto/montfield.clv:707)
   checks      remaining      none
   schedule    reordered      1 regions (13 items), validated
-function TF25519.addSmall  (lib/crypto/montfield.clv:703)
+function TF25519.addSmall  (lib/crypto/montfield.clv:719)
   checks      remaining      none
   schedule    reordered      1 regions (13 items), validated
-function TF25519.allOnesAbove  (lib/crypto/montfield.clv:715)
+function TF25519.allOnesAbove  (lib/crypto/montfield.clv:731)
   checks      remaining      none
   schedule    reordered      1 regions (4 items), validated
-function TF25519.shr  (lib/crypto/montfield.clv:722)
+function TF25519.shr  (lib/crypto/montfield.clv:738)
   checks      remaining      overflow 1
               removed        overflow (linear (2 facts, certificate checked)) 1, bounds (linear (3 facts, certificate checked)) 1
   schedule    reordered      2 regions (20 items), validated
-function TF25519.cmulMont  (lib/crypto/montfield.clv:737)
+function TF25519.cmulMont  (lib/crypto/montfield.clv:753)
   checks      remaining      precondition 1, overflow 28
               removed        overflow (linear (1 facts, certificate checked)) 4
   schedule    reordered      1 regions (518 items), validated
-function TF25519.cadd  (lib/crypto/montfield.clv:780)
+function TF25519.cadd  (lib/crypto/montfield.clv:796)
   checks      remaining      none
   schedule    reordered      1 regions (29 items), validated
-function TF25519.cneg  (lib/crypto/montfield.clv:795)
+function TF25519.cneg  (lib/crypto/montfield.clv:811)
   checks      remaining      none
   schedule    reordered      2 regions (32 items), validated
-function TF25519.charDiv  (lib/crypto/montfield.clv:810)
+function TF25519.charDiv  (lib/crypto/montfield.clv:826)
   checks      remaining      div 1
               removed        div (linear (2 facts, certificate checked)) 7
   schedule    reordered      1 regions (42 items), validated
-function TF25519.cpow  (lib/crypto/montfield.clv:824)
+function TF25519.cpow  (lib/crypto/montfield.clv:840)
   checks      remaining      none
   schedule    reordered      1 regions (12 items), validated
-function TF25519.ceq  (lib/crypto/montfield.clv:834)
+function TF25519.ceq  (lib/crypto/montfield.clv:850)
   checks      remaining      none
   schedule    reordered      1 regions (17 items), validated
-function TF25519.twoAdicity  (lib/crypto/montfield.clv:841)
+function TF25519.twoAdicity  (lib/crypto/montfield.clv:857)
   checks      remaining      none
               removed        overflow (linear (1 facts, certificate checked)) 1
-function TF25519.nonResidue  (lib/crypto/montfield.clv:862)
+function TF25519.nonResidue  (lib/crypto/montfield.clv:878)
   checks      remaining      none
               removed        overflow (linear (1 facts, certificate checked)) 1
   schedule    reordered      2 regions (27 items), validated
-function TF25519.divstepBatches  (lib/crypto/montfield.clv:883)
+function TF25519.divstepBatches  (lib/crypto/montfield.clv:899)
   checks      remaining      overflow 2
   schedule    reordered      1 regions (12 items), validated
-function TF25519.toSigned62  (lib/crypto/montfield.clv:887)
+function TF25519.toSigned62  (lib/crypto/montfield.clv:903)
   checks      remaining      none
               removed        bounds (range) 3, shift (range) 3
   schedule    reordered      1 regions (30 items), validated
-function TF25519.fromSigned62  (lib/crypto/montfield.clv:902)
+function TF25519.fromSigned62  (lib/crypto/montfield.clv:918)
   checks      remaining      none
   schedule    reordered      1 regions (25 items), validated
 function TP224.condSub  (lib/crypto/montfield.clv:62)
@@ -477,149 +486,152 @@ function TP224.add  (lib/crypto/montfield.clv:75)
 function TP224.sub  (lib/crypto/montfield.clv:88)
   checks      remaining      none
   schedule    reordered      1 regions (40 items), validated
-function TP224.neg  (lib/crypto/montfield.clv:106)
+function TP224.addLazy  (lib/crypto/montfield.clv:110)
+  checks      remaining      none
+  schedule    reordered      1 regions (17 items), validated
+function TP224.neg  (lib/crypto/montfield.clv:122)
   checks      remaining      none
   schedule    reordered      1 regions (40 items), validated
-function TP224.dbl  (lib/crypto/montfield.clv:107)
+function TP224.dbl  (lib/crypto/montfield.clv:123)
   checks      remaining      none
   schedule    reordered      2 regions (59 items), validated
-function TP224.mul  (lib/crypto/montfield.clv:113)
+function TP224.mul  (lib/crypto/montfield.clv:129)
   checks      remaining      none
   schedule    reordered      13 regions (293 items), validated
-function TP224.mulCall  (lib/crypto/montfield.clv:115)
+function TP224.mulCall  (lib/crypto/montfield.clv:131)
   checks      remaining      none
   schedule    reordered      13 regions (293 items), validated
-function TP224.mulInline  (lib/crypto/montfield.clv:116)
+function TP224.mulInline  (lib/crypto/montfield.clv:132)
   checks      remaining      none
   schedule    reordered      13 regions (293 items), validated
-function TP224.wide  (lib/crypto/montfield.clv:121)
+function TP224.wide  (lib/crypto/montfield.clv:137)
   checks      remaining      none
   schedule    reordered      9 regions (157 items), validated
-function TP224.wideSq  (lib/crypto/montfield.clv:145)
+function TP224.wideSq  (lib/crypto/montfield.clv:161)
   checks      remaining      none
   schedule    reordered      6 regions (122 items), validated
-function TP224.foldPm  (lib/crypto/montfield.clv:186)
+function TP224.foldPm  (lib/crypto/montfield.clv:202)
   checks      remaining      none
   schedule    reordered      4 regions (105 items), validated
-function TP224.mulPm  (lib/crypto/montfield.clv:224)
+function TP224.mulPm  (lib/crypto/montfield.clv:240)
   checks      remaining      none
   schedule    reordered      13 regions (262 items), validated
-function TP224.mulFriendly  (lib/crypto/montfield.clv:228)
+function TP224.mulFriendly  (lib/crypto/montfield.clv:244)
   checks      remaining      none
   schedule    reordered      22 regions (313 items), validated
-function TP224.mulNoCarry  (lib/crypto/montfield.clv:275)
+function TP224.mulNoCarry  (lib/crypto/montfield.clv:291)
   checks      remaining      none
   schedule    reordered      13 regions (293 items), validated
-function TP224.mulCarry  (lib/crypto/montfield.clv:318)
+function TP224.mulCarry  (lib/crypto/montfield.clv:334)
   checks      remaining      none
   schedule    reordered      14 regions (329 items), validated
-function TP224.sq  (lib/crypto/montfield.clv:363)
+function TP224.sq  (lib/crypto/montfield.clv:379)
   checks      remaining      none
   schedule    reordered      13 regions (293 items), validated
-function TP224.sqCall  (lib/crypto/montfield.clv:365)
+function TP224.sqCall  (lib/crypto/montfield.clv:381)
   checks      remaining      none
   schedule    reordered      10 regions (227 items), validated
-function TP224.isZero  (lib/crypto/montfield.clv:367)
+function TP224.isZero  (lib/crypto/montfield.clv:383)
   checks      remaining      none
   schedule    reordered      1 regions (9 items), validated
-function TP224.eq  (lib/crypto/montfield.clv:372)
+function TP224.eq  (lib/crypto/montfield.clv:388)
   checks      remaining      none
   schedule    reordered      1 regions (17 items), validated
-function TP224.choose  (lib/crypto/montfield.clv:378)
+function TP224.choose  (lib/crypto/montfield.clv:394)
   checks      remaining      none
   schedule    reordered      1 regions (17 items), validated
-function TP224.toMont  (lib/crypto/montfield.clv:391)
+function TP224.toMont  (lib/crypto/montfield.clv:407)
   checks      remaining      none
   schedule    reordered      13 regions (293 items), validated
-function TP224.fromMont  (lib/crypto/montfield.clv:392)
+function TP224.fromMont  (lib/crypto/montfield.clv:408)
   checks      remaining      none
   schedule    reordered      9 regions (237 items), validated
-function TP224.pow  (lib/crypto/montfield.clv:406)
+function TP224.pow  (lib/crypto/montfield.clv:422)
   checks      remaining      none
   schedule    reordered      27 regions (596 items), validated
-function TP224.legendre  (lib/crypto/montfield.clv:420)
+function TP224.legendre  (lib/crypto/montfield.clv:436)
   checks      remaining      none
   schedule    reordered      3 regions (34 items), validated
-function TP224.updateFg  (lib/crypto/montfield.clv:433)
+function TP224.updateFg  (lib/crypto/montfield.clv:449)
   checks      remaining      none
   schedule    reordered      1 regions (112 items), validated
-function TP224.updateDe  (lib/crypto/montfield.clv:457)
+function TP224.updateDe  (lib/crypto/montfield.clv:473)
   checks      remaining      none
   schedule    reordered      1 regions (177 items), validated
-function TP224.normalize  (lib/crypto/montfield.clv:485)
+function TP224.normalize  (lib/crypto/montfield.clv:501)
   checks      remaining      none
   schedule    reordered      4 regions (93 items), validated
-function TP224.invPlain  (lib/crypto/montfield.clv:506)
+function TP224.invPlain  (lib/crypto/montfield.clv:522)
   checks      remaining      none
   schedule    reordered      1 regions (68 items), validated
-function TP224.inv  (lib/crypto/montfield.clv:525)
+function TP224.inv  (lib/crypto/montfield.clv:541)
   checks      remaining      none
   schedule    reordered      14 regions (296 items), validated
-function TP224.sqrt  (lib/crypto/montfield.clv:543)
+function TP224.sqrt  (lib/crypto/montfield.clv:559)
   checks      remaining      none
   schedule    reordered      110 regions (2427 items), validated
-function TP224.toBytes  (lib/crypto/montfield.clv:576)
+function TP224.toBytes  (lib/crypto/montfield.clv:592)
   checks      remaining      none
   schedule    reordered      1 regions (10 items), validated
-function TP224.fromBytes  (lib/crypto/montfield.clv:588)
+function TP224.fromBytes  (lib/crypto/montfield.clv:604)
   checks      remaining      none
   schedule    reordered      2 regions (30 items), validated
-function TP224.testOp  (lib/crypto/montfield.clv:610)
+function TP224.testOp  (lib/crypto/montfield.clv:626)
   checks      remaining      none
   schedule    reordered      31 regions (765 items), validated
-function TP224.negInvWord  (lib/crypto/montfield.clv:652)
+function TP224.negInvWord  (lib/crypto/montfield.clv:668)
   checks      remaining      precondition 1
-function TP224.powTwo  (lib/crypto/montfield.clv:669)
+function TP224.powTwo  (lib/crypto/montfield.clv:685)
   checks      remaining      none
   schedule    reordered      1 regions (30 items), validated
-function TP224.subSmall  (lib/crypto/montfield.clv:691)
+function TP224.subSmall  (lib/crypto/montfield.clv:707)
   checks      remaining      none
   schedule    reordered      1 regions (13 items), validated
-function TP224.addSmall  (lib/crypto/montfield.clv:703)
+function TP224.addSmall  (lib/crypto/montfield.clv:719)
   checks      remaining      none
   schedule    reordered      1 regions (13 items), validated
-function TP224.allOnesAbove  (lib/crypto/montfield.clv:715)
+function TP224.allOnesAbove  (lib/crypto/montfield.clv:731)
   checks      remaining      none
   schedule    reordered      1 regions (4 items), validated
-function TP224.shr  (lib/crypto/montfield.clv:722)
+function TP224.shr  (lib/crypto/montfield.clv:738)
   checks      remaining      overflow 1
               removed        overflow (linear (2 facts, certificate checked)) 1, bounds (linear (3 facts, certificate checked)) 1
   schedule    reordered      2 regions (20 items), validated
-function TP224.cmulMont  (lib/crypto/montfield.clv:737)
+function TP224.cmulMont  (lib/crypto/montfield.clv:753)
   checks      remaining      precondition 1, overflow 28
               removed        overflow (linear (1 facts, certificate checked)) 4
   schedule    reordered      1 regions (518 items), validated
-function TP224.cadd  (lib/crypto/montfield.clv:780)
+function TP224.cadd  (lib/crypto/montfield.clv:796)
   checks      remaining      none
   schedule    reordered      1 regions (29 items), validated
-function TP224.cneg  (lib/crypto/montfield.clv:795)
+function TP224.cneg  (lib/crypto/montfield.clv:811)
   checks      remaining      none
   schedule    reordered      2 regions (32 items), validated
-function TP224.charDiv  (lib/crypto/montfield.clv:810)
+function TP224.charDiv  (lib/crypto/montfield.clv:826)
   checks      remaining      div 1
               removed        div (linear (2 facts, certificate checked)) 7
   schedule    reordered      1 regions (42 items), validated
-function TP224.cpow  (lib/crypto/montfield.clv:824)
+function TP224.cpow  (lib/crypto/montfield.clv:840)
   checks      remaining      none
   schedule    reordered      1 regions (12 items), validated
-function TP224.ceq  (lib/crypto/montfield.clv:834)
+function TP224.ceq  (lib/crypto/montfield.clv:850)
   checks      remaining      none
   schedule    reordered      1 regions (17 items), validated
-function TP224.twoAdicity  (lib/crypto/montfield.clv:841)
+function TP224.twoAdicity  (lib/crypto/montfield.clv:857)
   checks      remaining      none
               removed        overflow (linear (1 facts, certificate checked)) 1
-function TP224.nonResidue  (lib/crypto/montfield.clv:862)
+function TP224.nonResidue  (lib/crypto/montfield.clv:878)
   checks      remaining      none
               removed        overflow (linear (1 facts, certificate checked)) 1
   schedule    reordered      2 regions (27 items), validated
-function TP224.divstepBatches  (lib/crypto/montfield.clv:883)
+function TP224.divstepBatches  (lib/crypto/montfield.clv:899)
   checks      remaining      overflow 2
   schedule    reordered      1 regions (12 items), validated
-function TP224.toSigned62  (lib/crypto/montfield.clv:887)
+function TP224.toSigned62  (lib/crypto/montfield.clv:903)
   checks      remaining      none
               removed        shift (range) 3
   schedule    reordered      1 regions (26 items), validated
-function TP224.fromSigned62  (lib/crypto/montfield.clv:902)
+function TP224.fromSigned62  (lib/crypto/montfield.clv:918)
   checks      remaining      none
               removed        bounds (range) 3
   schedule    reordered      1 regions (22 items), validated
@@ -632,149 +644,152 @@ function TPastaP.add  (lib/crypto/montfield.clv:75)
 function TPastaP.sub  (lib/crypto/montfield.clv:88)
   checks      remaining      none
   schedule    reordered      1 regions (40 items), validated
-function TPastaP.neg  (lib/crypto/montfield.clv:106)
+function TPastaP.addLazy  (lib/crypto/montfield.clv:110)
+  checks      remaining      none
+  schedule    reordered      3 regions (76 items), validated
+function TPastaP.neg  (lib/crypto/montfield.clv:122)
   checks      remaining      none
   schedule    reordered      1 regions (40 items), validated
-function TPastaP.dbl  (lib/crypto/montfield.clv:107)
+function TPastaP.dbl  (lib/crypto/montfield.clv:123)
   checks      remaining      none
   schedule    reordered      2 regions (59 items), validated
-function TPastaP.mul  (lib/crypto/montfield.clv:113)
+function TPastaP.mul  (lib/crypto/montfield.clv:129)
   checks      remaining      none
   schedule    reordered      13 regions (293 items), validated
-function TPastaP.mulCall  (lib/crypto/montfield.clv:115)
+function TPastaP.mulCall  (lib/crypto/montfield.clv:131)
   checks      remaining      none
   schedule    reordered      13 regions (293 items), validated
-function TPastaP.mulInline  (lib/crypto/montfield.clv:116)
+function TPastaP.mulInline  (lib/crypto/montfield.clv:132)
   checks      remaining      none
   schedule    reordered      13 regions (293 items), validated
-function TPastaP.wide  (lib/crypto/montfield.clv:121)
+function TPastaP.wide  (lib/crypto/montfield.clv:137)
   checks      remaining      none
   schedule    reordered      9 regions (157 items), validated
-function TPastaP.wideSq  (lib/crypto/montfield.clv:145)
+function TPastaP.wideSq  (lib/crypto/montfield.clv:161)
   checks      remaining      none
   schedule    reordered      6 regions (122 items), validated
-function TPastaP.foldPm  (lib/crypto/montfield.clv:186)
+function TPastaP.foldPm  (lib/crypto/montfield.clv:202)
   checks      remaining      none
   schedule    reordered      4 regions (105 items), validated
-function TPastaP.mulPm  (lib/crypto/montfield.clv:224)
+function TPastaP.mulPm  (lib/crypto/montfield.clv:240)
   checks      remaining      none
   schedule    reordered      13 regions (262 items), validated
-function TPastaP.mulFriendly  (lib/crypto/montfield.clv:228)
+function TPastaP.mulFriendly  (lib/crypto/montfield.clv:244)
   checks      remaining      none
   schedule    reordered      22 regions (313 items), validated
-function TPastaP.mulNoCarry  (lib/crypto/montfield.clv:275)
+function TPastaP.mulNoCarry  (lib/crypto/montfield.clv:291)
   checks      remaining      none
   schedule    reordered      13 regions (293 items), validated
-function TPastaP.mulCarry  (lib/crypto/montfield.clv:318)
+function TPastaP.mulCarry  (lib/crypto/montfield.clv:334)
   checks      remaining      none
   schedule    reordered      14 regions (329 items), validated
-function TPastaP.sq  (lib/crypto/montfield.clv:363)
+function TPastaP.sq  (lib/crypto/montfield.clv:379)
   checks      remaining      none
   schedule    reordered      13 regions (293 items), validated
-function TPastaP.sqCall  (lib/crypto/montfield.clv:365)
+function TPastaP.sqCall  (lib/crypto/montfield.clv:381)
   checks      remaining      none
   schedule    reordered      10 regions (227 items), validated
-function TPastaP.isZero  (lib/crypto/montfield.clv:367)
+function TPastaP.isZero  (lib/crypto/montfield.clv:383)
   checks      remaining      none
   schedule    reordered      1 regions (9 items), validated
-function TPastaP.eq  (lib/crypto/montfield.clv:372)
+function TPastaP.eq  (lib/crypto/montfield.clv:388)
   checks      remaining      none
   schedule    reordered      1 regions (17 items), validated
-function TPastaP.choose  (lib/crypto/montfield.clv:378)
+function TPastaP.choose  (lib/crypto/montfield.clv:394)
   checks      remaining      none
   schedule    reordered      1 regions (17 items), validated
-function TPastaP.toMont  (lib/crypto/montfield.clv:391)
+function TPastaP.toMont  (lib/crypto/montfield.clv:407)
   checks      remaining      none
   schedule    reordered      13 regions (293 items), validated
-function TPastaP.fromMont  (lib/crypto/montfield.clv:392)
+function TPastaP.fromMont  (lib/crypto/montfield.clv:408)
   checks      remaining      none
   schedule    reordered      9 regions (237 items), validated
-function TPastaP.pow  (lib/crypto/montfield.clv:406)
+function TPastaP.pow  (lib/crypto/montfield.clv:422)
   checks      remaining      none
   schedule    reordered      27 regions (596 items), validated
-function TPastaP.legendre  (lib/crypto/montfield.clv:420)
+function TPastaP.legendre  (lib/crypto/montfield.clv:436)
   checks      remaining      none
   schedule    reordered      3 regions (34 items), validated
-function TPastaP.updateFg  (lib/crypto/montfield.clv:433)
+function TPastaP.updateFg  (lib/crypto/montfield.clv:449)
   checks      remaining      none
   schedule    reordered      1 regions (140 items), validated
-function TPastaP.updateDe  (lib/crypto/montfield.clv:457)
+function TPastaP.updateDe  (lib/crypto/montfield.clv:473)
   checks      remaining      none
   schedule    reordered      1 regions (215 items), validated
-function TPastaP.normalize  (lib/crypto/montfield.clv:485)
+function TPastaP.normalize  (lib/crypto/montfield.clv:501)
   checks      remaining      none
   schedule    reordered      4 regions (109 items), validated
-function TPastaP.invPlain  (lib/crypto/montfield.clv:506)
+function TPastaP.invPlain  (lib/crypto/montfield.clv:522)
   checks      remaining      none
   schedule    reordered      1 regions (68 items), validated
-function TPastaP.inv  (lib/crypto/montfield.clv:525)
+function TPastaP.inv  (lib/crypto/montfield.clv:541)
   checks      remaining      none
   schedule    reordered      14 regions (296 items), validated
-function TPastaP.sqrt  (lib/crypto/montfield.clv:543)
+function TPastaP.sqrt  (lib/crypto/montfield.clv:559)
   checks      remaining      none
   schedule    reordered      110 regions (2427 items), validated
-function TPastaP.toBytes  (lib/crypto/montfield.clv:576)
+function TPastaP.toBytes  (lib/crypto/montfield.clv:592)
   checks      remaining      none
   schedule    reordered      1 regions (10 items), validated
-function TPastaP.fromBytes  (lib/crypto/montfield.clv:588)
+function TPastaP.fromBytes  (lib/crypto/montfield.clv:604)
   checks      remaining      none
   schedule    reordered      2 regions (30 items), validated
-function TPastaP.testOp  (lib/crypto/montfield.clv:610)
+function TPastaP.testOp  (lib/crypto/montfield.clv:626)
   checks      remaining      none
   schedule    reordered      31 regions (765 items), validated
-function TPastaP.negInvWord  (lib/crypto/montfield.clv:652)
+function TPastaP.negInvWord  (lib/crypto/montfield.clv:668)
   checks      remaining      precondition 1
-function TPastaP.powTwo  (lib/crypto/montfield.clv:669)
+function TPastaP.powTwo  (lib/crypto/montfield.clv:685)
   checks      remaining      none
   schedule    reordered      1 regions (30 items), validated
-function TPastaP.subSmall  (lib/crypto/montfield.clv:691)
+function TPastaP.subSmall  (lib/crypto/montfield.clv:707)
   checks      remaining      none
   schedule    reordered      1 regions (13 items), validated
-function TPastaP.addSmall  (lib/crypto/montfield.clv:703)
+function TPastaP.addSmall  (lib/crypto/montfield.clv:719)
   checks      remaining      none
   schedule    reordered      1 regions (13 items), validated
-function TPastaP.allOnesAbove  (lib/crypto/montfield.clv:715)
+function TPastaP.allOnesAbove  (lib/crypto/montfield.clv:731)
   checks      remaining      none
   schedule    reordered      1 regions (4 items), validated
-function TPastaP.shr  (lib/crypto/montfield.clv:722)
+function TPastaP.shr  (lib/crypto/montfield.clv:738)
   checks      remaining      overflow 1
               removed        overflow (linear (2 facts, certificate checked)) 1, bounds (linear (3 facts, certificate checked)) 1
   schedule    reordered      2 regions (20 items), validated
-function TPastaP.cmulMont  (lib/crypto/montfield.clv:737)
+function TPastaP.cmulMont  (lib/crypto/montfield.clv:753)
   checks      remaining      precondition 1, overflow 28
               removed        overflow (linear (1 facts, certificate checked)) 4
   schedule    reordered      1 regions (518 items), validated
-function TPastaP.cadd  (lib/crypto/montfield.clv:780)
+function TPastaP.cadd  (lib/crypto/montfield.clv:796)
   checks      remaining      none
   schedule    reordered      1 regions (29 items), validated
-function TPastaP.cneg  (lib/crypto/montfield.clv:795)
+function TPastaP.cneg  (lib/crypto/montfield.clv:811)
   checks      remaining      none
   schedule    reordered      2 regions (32 items), validated
-function TPastaP.charDiv  (lib/crypto/montfield.clv:810)
+function TPastaP.charDiv  (lib/crypto/montfield.clv:826)
   checks      remaining      div 1
               removed        div (linear (2 facts, certificate checked)) 7
   schedule    reordered      1 regions (42 items), validated
-function TPastaP.cpow  (lib/crypto/montfield.clv:824)
+function TPastaP.cpow  (lib/crypto/montfield.clv:840)
   checks      remaining      none
   schedule    reordered      1 regions (12 items), validated
-function TPastaP.ceq  (lib/crypto/montfield.clv:834)
+function TPastaP.ceq  (lib/crypto/montfield.clv:850)
   checks      remaining      none
   schedule    reordered      1 regions (17 items), validated
-function TPastaP.twoAdicity  (lib/crypto/montfield.clv:841)
+function TPastaP.twoAdicity  (lib/crypto/montfield.clv:857)
   checks      remaining      none
               removed        overflow (linear (1 facts, certificate checked)) 1
-function TPastaP.nonResidue  (lib/crypto/montfield.clv:862)
+function TPastaP.nonResidue  (lib/crypto/montfield.clv:878)
   checks      remaining      none
               removed        overflow (linear (1 facts, certificate checked)) 1
   schedule    reordered      2 regions (27 items), validated
-function TPastaP.divstepBatches  (lib/crypto/montfield.clv:883)
+function TPastaP.divstepBatches  (lib/crypto/montfield.clv:899)
   checks      remaining      overflow 2
   schedule    reordered      1 regions (12 items), validated
-function TPastaP.toSigned62  (lib/crypto/montfield.clv:887)
+function TPastaP.toSigned62  (lib/crypto/montfield.clv:903)
   checks      remaining      none
               removed        bounds (range) 3, shift (range) 3
   schedule    reordered      1 regions (30 items), validated
-function TPastaP.fromSigned62  (lib/crypto/montfield.clv:902)
+function TPastaP.fromSigned62  (lib/crypto/montfield.clv:918)
   checks      remaining      none
   schedule    reordered      1 regions (25 items), validated
 function TBlsR.condSub  (lib/crypto/montfield.clv:62)
@@ -786,149 +801,152 @@ function TBlsR.add  (lib/crypto/montfield.clv:75)
 function TBlsR.sub  (lib/crypto/montfield.clv:88)
   checks      remaining      none
   schedule    reordered      1 regions (40 items), validated
-function TBlsR.neg  (lib/crypto/montfield.clv:106)
+function TBlsR.addLazy  (lib/crypto/montfield.clv:110)
+  checks      remaining      none
+  schedule    reordered      3 regions (76 items), validated
+function TBlsR.neg  (lib/crypto/montfield.clv:122)
   checks      remaining      none
   schedule    reordered      1 regions (40 items), validated
-function TBlsR.dbl  (lib/crypto/montfield.clv:107)
+function TBlsR.dbl  (lib/crypto/montfield.clv:123)
   checks      remaining      none
   schedule    reordered      2 regions (59 items), validated
-function TBlsR.mul  (lib/crypto/montfield.clv:113)
+function TBlsR.mul  (lib/crypto/montfield.clv:129)
   checks      remaining      none
   schedule    reordered      13 regions (293 items), validated
-function TBlsR.mulCall  (lib/crypto/montfield.clv:115)
+function TBlsR.mulCall  (lib/crypto/montfield.clv:131)
   checks      remaining      none
   schedule    reordered      13 regions (293 items), validated
-function TBlsR.mulInline  (lib/crypto/montfield.clv:116)
+function TBlsR.mulInline  (lib/crypto/montfield.clv:132)
   checks      remaining      none
   schedule    reordered      13 regions (293 items), validated
-function TBlsR.wide  (lib/crypto/montfield.clv:121)
+function TBlsR.wide  (lib/crypto/montfield.clv:137)
   checks      remaining      none
   schedule    reordered      9 regions (157 items), validated
-function TBlsR.wideSq  (lib/crypto/montfield.clv:145)
+function TBlsR.wideSq  (lib/crypto/montfield.clv:161)
   checks      remaining      none
   schedule    reordered      6 regions (122 items), validated
-function TBlsR.foldPm  (lib/crypto/montfield.clv:186)
+function TBlsR.foldPm  (lib/crypto/montfield.clv:202)
   checks      remaining      none
   schedule    reordered      4 regions (105 items), validated
-function TBlsR.mulPm  (lib/crypto/montfield.clv:224)
+function TBlsR.mulPm  (lib/crypto/montfield.clv:240)
   checks      remaining      none
   schedule    reordered      13 regions (262 items), validated
-function TBlsR.mulFriendly  (lib/crypto/montfield.clv:228)
+function TBlsR.mulFriendly  (lib/crypto/montfield.clv:244)
   checks      remaining      none
   schedule    reordered      22 regions (313 items), validated
-function TBlsR.mulNoCarry  (lib/crypto/montfield.clv:275)
+function TBlsR.mulNoCarry  (lib/crypto/montfield.clv:291)
   checks      remaining      none
   schedule    reordered      13 regions (293 items), validated
-function TBlsR.mulCarry  (lib/crypto/montfield.clv:318)
+function TBlsR.mulCarry  (lib/crypto/montfield.clv:334)
   checks      remaining      none
   schedule    reordered      14 regions (329 items), validated
-function TBlsR.sq  (lib/crypto/montfield.clv:363)
+function TBlsR.sq  (lib/crypto/montfield.clv:379)
   checks      remaining      none
   schedule    reordered      13 regions (293 items), validated
-function TBlsR.sqCall  (lib/crypto/montfield.clv:365)
+function TBlsR.sqCall  (lib/crypto/montfield.clv:381)
   checks      remaining      none
   schedule    reordered      10 regions (227 items), validated
-function TBlsR.isZero  (lib/crypto/montfield.clv:367)
+function TBlsR.isZero  (lib/crypto/montfield.clv:383)
   checks      remaining      none
   schedule    reordered      1 regions (9 items), validated
-function TBlsR.eq  (lib/crypto/montfield.clv:372)
+function TBlsR.eq  (lib/crypto/montfield.clv:388)
   checks      remaining      none
   schedule    reordered      1 regions (17 items), validated
-function TBlsR.choose  (lib/crypto/montfield.clv:378)
+function TBlsR.choose  (lib/crypto/montfield.clv:394)
   checks      remaining      none
   schedule    reordered      1 regions (17 items), validated
-function TBlsR.toMont  (lib/crypto/montfield.clv:391)
+function TBlsR.toMont  (lib/crypto/montfield.clv:407)
   checks      remaining      none
   schedule    reordered      13 regions (293 items), validated
-function TBlsR.fromMont  (lib/crypto/montfield.clv:392)
+function TBlsR.fromMont  (lib/crypto/montfield.clv:408)
   checks      remaining      none
   schedule    reordered      9 regions (237 items), validated
-function TBlsR.pow  (lib/crypto/montfield.clv:406)
+function TBlsR.pow  (lib/crypto/montfield.clv:422)
   checks      remaining      none
   schedule    reordered      27 regions (596 items), validated
-function TBlsR.legendre  (lib/crypto/montfield.clv:420)
+function TBlsR.legendre  (lib/crypto/montfield.clv:436)
   checks      remaining      none
   schedule    reordered      3 regions (34 items), validated
-function TBlsR.updateFg  (lib/crypto/montfield.clv:433)
+function TBlsR.updateFg  (lib/crypto/montfield.clv:449)
   checks      remaining      none
   schedule    reordered      1 regions (140 items), validated
-function TBlsR.updateDe  (lib/crypto/montfield.clv:457)
+function TBlsR.updateDe  (lib/crypto/montfield.clv:473)
   checks      remaining      none
   schedule    reordered      1 regions (215 items), validated
-function TBlsR.normalize  (lib/crypto/montfield.clv:485)
+function TBlsR.normalize  (lib/crypto/montfield.clv:501)
   checks      remaining      none
   schedule    reordered      4 regions (109 items), validated
-function TBlsR.invPlain  (lib/crypto/montfield.clv:506)
+function TBlsR.invPlain  (lib/crypto/montfield.clv:522)
   checks      remaining      none
   schedule    reordered      1 regions (68 items), validated
-function TBlsR.inv  (lib/crypto/montfield.clv:525)
+function TBlsR.inv  (lib/crypto/montfield.clv:541)
   checks      remaining      none
   schedule    reordered      14 regions (296 items), validated
-function TBlsR.sqrt  (lib/crypto/montfield.clv:543)
+function TBlsR.sqrt  (lib/crypto/montfield.clv:559)
   checks      remaining      none
   schedule    reordered      110 regions (2427 items), validated
-function TBlsR.toBytes  (lib/crypto/montfield.clv:576)
+function TBlsR.toBytes  (lib/crypto/montfield.clv:592)
   checks      remaining      none
   schedule    reordered      1 regions (10 items), validated
-function TBlsR.fromBytes  (lib/crypto/montfield.clv:588)
+function TBlsR.fromBytes  (lib/crypto/montfield.clv:604)
   checks      remaining      none
   schedule    reordered      2 regions (30 items), validated
-function TBlsR.testOp  (lib/crypto/montfield.clv:610)
+function TBlsR.testOp  (lib/crypto/montfield.clv:626)
   checks      remaining      none
   schedule    reordered      31 regions (765 items), validated
-function TBlsR.negInvWord  (lib/crypto/montfield.clv:652)
+function TBlsR.negInvWord  (lib/crypto/montfield.clv:668)
   checks      remaining      precondition 1
-function TBlsR.powTwo  (lib/crypto/montfield.clv:669)
+function TBlsR.powTwo  (lib/crypto/montfield.clv:685)
   checks      remaining      none
   schedule    reordered      1 regions (30 items), validated
-function TBlsR.subSmall  (lib/crypto/montfield.clv:691)
+function TBlsR.subSmall  (lib/crypto/montfield.clv:707)
   checks      remaining      none
   schedule    reordered      1 regions (13 items), validated
-function TBlsR.addSmall  (lib/crypto/montfield.clv:703)
+function TBlsR.addSmall  (lib/crypto/montfield.clv:719)
   checks      remaining      none
   schedule    reordered      1 regions (13 items), validated
-function TBlsR.allOnesAbove  (lib/crypto/montfield.clv:715)
+function TBlsR.allOnesAbove  (lib/crypto/montfield.clv:731)
   checks      remaining      none
   schedule    reordered      1 regions (4 items), validated
-function TBlsR.shr  (lib/crypto/montfield.clv:722)
+function TBlsR.shr  (lib/crypto/montfield.clv:738)
   checks      remaining      overflow 1
               removed        overflow (linear (2 facts, certificate checked)) 1, bounds (linear (3 facts, certificate checked)) 1
   schedule    reordered      2 regions (20 items), validated
-function TBlsR.cmulMont  (lib/crypto/montfield.clv:737)
+function TBlsR.cmulMont  (lib/crypto/montfield.clv:753)
   checks      remaining      precondition 1, overflow 28
               removed        overflow (linear (1 facts, certificate checked)) 4
   schedule    reordered      1 regions (518 items), validated
-function TBlsR.cadd  (lib/crypto/montfield.clv:780)
+function TBlsR.cadd  (lib/crypto/montfield.clv:796)
   checks      remaining      none
   schedule    reordered      1 regions (29 items), validated
-function TBlsR.cneg  (lib/crypto/montfield.clv:795)
+function TBlsR.cneg  (lib/crypto/montfield.clv:811)
   checks      remaining      none
   schedule    reordered      2 regions (32 items), validated
-function TBlsR.charDiv  (lib/crypto/montfield.clv:810)
+function TBlsR.charDiv  (lib/crypto/montfield.clv:826)
   checks      remaining      div 1
               removed        div (linear (2 facts, certificate checked)) 7
   schedule    reordered      1 regions (42 items), validated
-function TBlsR.cpow  (lib/crypto/montfield.clv:824)
+function TBlsR.cpow  (lib/crypto/montfield.clv:840)
   checks      remaining      none
   schedule    reordered      1 regions (12 items), validated
-function TBlsR.ceq  (lib/crypto/montfield.clv:834)
+function TBlsR.ceq  (lib/crypto/montfield.clv:850)
   checks      remaining      none
   schedule    reordered      1 regions (17 items), validated
-function TBlsR.twoAdicity  (lib/crypto/montfield.clv:841)
+function TBlsR.twoAdicity  (lib/crypto/montfield.clv:857)
   checks      remaining      none
               removed        overflow (linear (1 facts, certificate checked)) 1
-function TBlsR.nonResidue  (lib/crypto/montfield.clv:862)
+function TBlsR.nonResidue  (lib/crypto/montfield.clv:878)
   checks      remaining      none
               removed        overflow (linear (1 facts, certificate checked)) 1
   schedule    reordered      2 regions (27 items), validated
-function TBlsR.divstepBatches  (lib/crypto/montfield.clv:883)
+function TBlsR.divstepBatches  (lib/crypto/montfield.clv:899)
   checks      remaining      overflow 2
   schedule    reordered      1 regions (12 items), validated
-function TBlsR.toSigned62  (lib/crypto/montfield.clv:887)
+function TBlsR.toSigned62  (lib/crypto/montfield.clv:903)
   checks      remaining      none
               removed        bounds (range) 3, shift (range) 3
   schedule    reordered      1 regions (30 items), validated
-function TBlsR.fromSigned62  (lib/crypto/montfield.clv:902)
+function TBlsR.fromSigned62  (lib/crypto/montfield.clv:918)
   checks      remaining      none
   schedule    reordered      1 regions (25 items), validated
 function TP384.condSub  (lib/crypto/montfield.clv:62)
@@ -940,137 +958,140 @@ function TP384.add  (lib/crypto/montfield.clv:75)
 function TP384.sub  (lib/crypto/montfield.clv:88)
   checks      remaining      none
   schedule    reordered      1 regions (58 items), validated
-function TP384.neg  (lib/crypto/montfield.clv:106)
+function TP384.addLazy  (lib/crypto/montfield.clv:110)
+  checks      remaining      none
+  schedule    reordered      3 regions (110 items), validated
+function TP384.neg  (lib/crypto/montfield.clv:122)
   checks      remaining      none
   schedule    reordered      1 regions (58 items), validated
-function TP384.dbl  (lib/crypto/montfield.clv:107)
+function TP384.dbl  (lib/crypto/montfield.clv:123)
   checks      remaining      none
   schedule    reordered      2 regions (85 items), validated
-function TP384.mulCall  (lib/crypto/montfield.clv:115)
+function TP384.mulCall  (lib/crypto/montfield.clv:131)
   checks      remaining      none
   schedule    reordered      20 regions (609 items), validated
-function TP384.mulInline  (lib/crypto/montfield.clv:116)
+function TP384.mulInline  (lib/crypto/montfield.clv:132)
   checks      remaining      none
   schedule    reordered      20 regions (609 items), validated
-function TP384.wide  (lib/crypto/montfield.clv:121)
+function TP384.wide  (lib/crypto/montfield.clv:137)
   checks      remaining      none
   schedule    reordered      13 regions (295 items), validated
-function TP384.wideSq  (lib/crypto/montfield.clv:145)
+function TP384.wideSq  (lib/crypto/montfield.clv:161)
   checks      remaining      none
   schedule    reordered      6 regions (166 items), validated
-function TP384.foldPm  (lib/crypto/montfield.clv:186)
+function TP384.foldPm  (lib/crypto/montfield.clv:202)
   checks      remaining      none
   schedule    reordered      4 regions (145 items), validated
-function TP384.mulPm  (lib/crypto/montfield.clv:224)
+function TP384.mulPm  (lib/crypto/montfield.clv:240)
   checks      remaining      none
   schedule    reordered      17 regions (440 items), validated
-function TP384.mulFriendly  (lib/crypto/montfield.clv:228)
+function TP384.mulFriendly  (lib/crypto/montfield.clv:244)
   checks      remaining      none
   schedule    reordered      32 regions (525 items), validated
-function TP384.mulNoCarry  (lib/crypto/montfield.clv:275)
+function TP384.mulNoCarry  (lib/crypto/montfield.clv:291)
   checks      remaining      none
   schedule    reordered      19 regions (559 items), validated
-function TP384.mulCarry  (lib/crypto/montfield.clv:318)
+function TP384.mulCarry  (lib/crypto/montfield.clv:334)
   checks      remaining      none
   schedule    reordered      20 regions (609 items), validated
-function TP384.sqCall  (lib/crypto/montfield.clv:365)
+function TP384.sqCall  (lib/crypto/montfield.clv:381)
   checks      remaining      none
   schedule    reordered      10 regions (311 items), validated
-function TP384.isZero  (lib/crypto/montfield.clv:367)
+function TP384.isZero  (lib/crypto/montfield.clv:383)
   checks      remaining      none
   schedule    reordered      1 regions (13 items), validated
-function TP384.eq  (lib/crypto/montfield.clv:372)
+function TP384.eq  (lib/crypto/montfield.clv:388)
   checks      remaining      none
   schedule    reordered      1 regions (25 items), validated
-function TP384.choose  (lib/crypto/montfield.clv:378)
+function TP384.choose  (lib/crypto/montfield.clv:394)
   checks      remaining      none
   schedule    reordered      1 regions (25 items), validated
-function TP384.pow  (lib/crypto/montfield.clv:406)
+function TP384.pow  (lib/crypto/montfield.clv:422)
   checks      remaining      none
   schedule    reordered      1 regions (10 items), validated
-function TP384.legendre  (lib/crypto/montfield.clv:420)
+function TP384.legendre  (lib/crypto/montfield.clv:436)
   checks      remaining      none
   schedule    reordered      3 regions (46 items), validated
-function TP384.updateFg  (lib/crypto/montfield.clv:433)
+function TP384.updateFg  (lib/crypto/montfield.clv:449)
   checks      remaining      none
   schedule    reordered      1 regions (196 items), validated
-function TP384.updateDe  (lib/crypto/montfield.clv:457)
+function TP384.updateDe  (lib/crypto/montfield.clv:473)
   checks      remaining      none
   schedule    reordered      1 regions (291 items), validated
-function TP384.normalize  (lib/crypto/montfield.clv:485)
+function TP384.normalize  (lib/crypto/montfield.clv:501)
   checks      remaining      none
   schedule    reordered      4 regions (141 items), validated
-function TP384.invPlain  (lib/crypto/montfield.clv:506)
+function TP384.invPlain  (lib/crypto/montfield.clv:522)
   checks      remaining      none
   schedule    reordered      2 regions (16 items), validated
-function TP384.inv  (lib/crypto/montfield.clv:525)
+function TP384.inv  (lib/crypto/montfield.clv:541)
   checks      remaining      none
   schedule    reordered      1 regions (4 items), validated
-function TP384.sqrt  (lib/crypto/montfield.clv:543)
+function TP384.sqrt  (lib/crypto/montfield.clv:559)
   checks      remaining      overflow 2
   schedule    reordered      3 regions (12 items), validated
-function TP384.toBytes  (lib/crypto/montfield.clv:576)
+function TP384.toBytes  (lib/crypto/montfield.clv:592)
   checks      remaining      none
   schedule    reordered      1 regions (10 items), validated
-function TP384.fromBytes  (lib/crypto/montfield.clv:588)
+function TP384.fromBytes  (lib/crypto/montfield.clv:604)
   checks      remaining      none
   schedule    reordered      2 regions (36 items), validated
-function TP384.testOp  (lib/crypto/montfield.clv:610)
+function TP384.testOp  (lib/crypto/montfield.clv:626)
   checks      remaining      none
   schedule    reordered      5 regions (259 items), validated
-function TP384.negInvWord  (lib/crypto/montfield.clv:652)
+function TP384.negInvWord  (lib/crypto/montfield.clv:668)
   checks      remaining      precondition 1
-function TP384.powTwo  (lib/crypto/montfield.clv:669)
+function TP384.powTwo  (lib/crypto/montfield.clv:685)
   checks      remaining      none
   schedule    reordered      1 regions (44 items), validated
-function TP384.subSmall  (lib/crypto/montfield.clv:691)
+function TP384.subSmall  (lib/crypto/montfield.clv:707)
   checks      remaining      none
   schedule    reordered      1 regions (19 items), validated
-function TP384.addSmall  (lib/crypto/montfield.clv:703)
+function TP384.addSmall  (lib/crypto/montfield.clv:719)
   checks      remaining      none
   schedule    reordered      1 regions (19 items), validated
-function TP384.allOnesAbove  (lib/crypto/montfield.clv:715)
+function TP384.allOnesAbove  (lib/crypto/montfield.clv:731)
   checks      remaining      none
   schedule    reordered      1 regions (4 items), validated
-function TP384.shr  (lib/crypto/montfield.clv:722)
+function TP384.shr  (lib/crypto/montfield.clv:738)
   checks      remaining      overflow 1
               removed        overflow (linear (2 facts, certificate checked)) 1, bounds (linear (3 facts, certificate checked)) 1
   schedule    reordered      2 regions (20 items), validated
-function TP384.cmulMont  (lib/crypto/montfield.clv:737)
+function TP384.cmulMont  (lib/crypto/montfield.clv:753)
   checks      remaining      precondition 1, overflow 66
               removed        overflow (linear (1 facts, certificate checked)) 6
   schedule    reordered      1 regions (1148 items), validated
-function TP384.cadd  (lib/crypto/montfield.clv:780)
+function TP384.cadd  (lib/crypto/montfield.clv:796)
   checks      remaining      none
   schedule    reordered      1 regions (43 items), validated
-function TP384.cneg  (lib/crypto/montfield.clv:795)
+function TP384.cneg  (lib/crypto/montfield.clv:811)
   checks      remaining      none
   schedule    reordered      2 regions (46 items), validated
-function TP384.charDiv  (lib/crypto/montfield.clv:810)
+function TP384.charDiv  (lib/crypto/montfield.clv:826)
   checks      remaining      div 1
               removed        div (linear (2 facts, certificate checked)) 11
   schedule    reordered      1 regions (62 items), validated
-function TP384.cpow  (lib/crypto/montfield.clv:824)
+function TP384.cpow  (lib/crypto/montfield.clv:840)
   checks      remaining      none
   schedule    reordered      1 regions (12 items), validated
-function TP384.ceq  (lib/crypto/montfield.clv:834)
+function TP384.ceq  (lib/crypto/montfield.clv:850)
   checks      remaining      none
   schedule    reordered      1 regions (25 items), validated
-function TP384.twoAdicity  (lib/crypto/montfield.clv:841)
+function TP384.twoAdicity  (lib/crypto/montfield.clv:857)
   checks      remaining      none
               removed        overflow (linear (1 facts, certificate checked)) 1
-function TP384.nonResidue  (lib/crypto/montfield.clv:862)
+function TP384.nonResidue  (lib/crypto/montfield.clv:878)
   checks      remaining      none
               removed        overflow (linear (1 facts, certificate checked)) 1
   schedule    reordered      2 regions (35 items), validated
-function TP384.divstepBatches  (lib/crypto/montfield.clv:883)
+function TP384.divstepBatches  (lib/crypto/montfield.clv:899)
   checks      remaining      overflow 2
   schedule    reordered      1 regions (12 items), validated
-function TP384.toSigned62  (lib/crypto/montfield.clv:887)
+function TP384.toSigned62  (lib/crypto/montfield.clv:903)
   checks      remaining      none
               removed        bounds (range) 5, shift (range) 5
   schedule    reordered      1 regions (44 items), validated
-function TP384.fromSigned62  (lib/crypto/montfield.clv:902)
+function TP384.fromSigned62  (lib/crypto/montfield.clv:918)
   checks      remaining      none
   schedule    reordered      1 regions (37 items), validated
 function TBlsP.condSub  (lib/crypto/montfield.clv:62)
@@ -1082,137 +1103,140 @@ function TBlsP.add  (lib/crypto/montfield.clv:75)
 function TBlsP.sub  (lib/crypto/montfield.clv:88)
   checks      remaining      none
   schedule    reordered      1 regions (58 items), validated
-function TBlsP.neg  (lib/crypto/montfield.clv:106)
+function TBlsP.addLazy  (lib/crypto/montfield.clv:110)
+  checks      remaining      none
+  schedule    reordered      1 regions (25 items), validated
+function TBlsP.neg  (lib/crypto/montfield.clv:122)
   checks      remaining      none
   schedule    reordered      1 regions (58 items), validated
-function TBlsP.dbl  (lib/crypto/montfield.clv:107)
+function TBlsP.dbl  (lib/crypto/montfield.clv:123)
   checks      remaining      none
   schedule    reordered      2 regions (85 items), validated
-function TBlsP.mulCall  (lib/crypto/montfield.clv:115)
+function TBlsP.mulCall  (lib/crypto/montfield.clv:131)
   checks      remaining      none
   schedule    reordered      19 regions (559 items), validated
-function TBlsP.mulInline  (lib/crypto/montfield.clv:116)
+function TBlsP.mulInline  (lib/crypto/montfield.clv:132)
   checks      remaining      none
   schedule    reordered      19 regions (559 items), validated
-function TBlsP.wide  (lib/crypto/montfield.clv:121)
+function TBlsP.wide  (lib/crypto/montfield.clv:137)
   checks      remaining      none
   schedule    reordered      13 regions (295 items), validated
-function TBlsP.wideSq  (lib/crypto/montfield.clv:145)
+function TBlsP.wideSq  (lib/crypto/montfield.clv:161)
   checks      remaining      none
   schedule    reordered      6 regions (166 items), validated
-function TBlsP.foldPm  (lib/crypto/montfield.clv:186)
+function TBlsP.foldPm  (lib/crypto/montfield.clv:202)
   checks      remaining      none
   schedule    reordered      4 regions (145 items), validated
-function TBlsP.mulPm  (lib/crypto/montfield.clv:224)
+function TBlsP.mulPm  (lib/crypto/montfield.clv:240)
   checks      remaining      none
   schedule    reordered      17 regions (440 items), validated
-function TBlsP.mulFriendly  (lib/crypto/montfield.clv:228)
+function TBlsP.mulFriendly  (lib/crypto/montfield.clv:244)
   checks      remaining      none
   schedule    reordered      32 regions (525 items), validated
-function TBlsP.mulNoCarry  (lib/crypto/montfield.clv:275)
+function TBlsP.mulNoCarry  (lib/crypto/montfield.clv:291)
   checks      remaining      none
   schedule    reordered      19 regions (559 items), validated
-function TBlsP.mulCarry  (lib/crypto/montfield.clv:318)
+function TBlsP.mulCarry  (lib/crypto/montfield.clv:334)
   checks      remaining      none
   schedule    reordered      20 regions (609 items), validated
-function TBlsP.sqCall  (lib/crypto/montfield.clv:365)
+function TBlsP.sqCall  (lib/crypto/montfield.clv:381)
   checks      remaining      none
   schedule    reordered      10 regions (311 items), validated
-function TBlsP.isZero  (lib/crypto/montfield.clv:367)
+function TBlsP.isZero  (lib/crypto/montfield.clv:383)
   checks      remaining      none
   schedule    reordered      1 regions (13 items), validated
-function TBlsP.eq  (lib/crypto/montfield.clv:372)
+function TBlsP.eq  (lib/crypto/montfield.clv:388)
   checks      remaining      none
   schedule    reordered      1 regions (25 items), validated
-function TBlsP.choose  (lib/crypto/montfield.clv:378)
+function TBlsP.choose  (lib/crypto/montfield.clv:394)
   checks      remaining      none
   schedule    reordered      1 regions (25 items), validated
-function TBlsP.pow  (lib/crypto/montfield.clv:406)
+function TBlsP.pow  (lib/crypto/montfield.clv:422)
   checks      remaining      none
   schedule    reordered      1 regions (10 items), validated
-function TBlsP.legendre  (lib/crypto/montfield.clv:420)
+function TBlsP.legendre  (lib/crypto/montfield.clv:436)
   checks      remaining      none
   schedule    reordered      3 regions (46 items), validated
-function TBlsP.updateFg  (lib/crypto/montfield.clv:433)
+function TBlsP.updateFg  (lib/crypto/montfield.clv:449)
   checks      remaining      none
   schedule    reordered      1 regions (196 items), validated
-function TBlsP.updateDe  (lib/crypto/montfield.clv:457)
+function TBlsP.updateDe  (lib/crypto/montfield.clv:473)
   checks      remaining      none
   schedule    reordered      1 regions (291 items), validated
-function TBlsP.normalize  (lib/crypto/montfield.clv:485)
+function TBlsP.normalize  (lib/crypto/montfield.clv:501)
   checks      remaining      none
   schedule    reordered      4 regions (141 items), validated
-function TBlsP.invPlain  (lib/crypto/montfield.clv:506)
+function TBlsP.invPlain  (lib/crypto/montfield.clv:522)
   checks      remaining      none
   schedule    reordered      2 regions (16 items), validated
-function TBlsP.inv  (lib/crypto/montfield.clv:525)
+function TBlsP.inv  (lib/crypto/montfield.clv:541)
   checks      remaining      none
   schedule    reordered      1 regions (4 items), validated
-function TBlsP.sqrt  (lib/crypto/montfield.clv:543)
+function TBlsP.sqrt  (lib/crypto/montfield.clv:559)
   checks      remaining      overflow 2
   schedule    reordered      3 regions (12 items), validated
-function TBlsP.toBytes  (lib/crypto/montfield.clv:576)
+function TBlsP.toBytes  (lib/crypto/montfield.clv:592)
   checks      remaining      none
   schedule    reordered      1 regions (10 items), validated
-function TBlsP.fromBytes  (lib/crypto/montfield.clv:588)
+function TBlsP.fromBytes  (lib/crypto/montfield.clv:604)
   checks      remaining      none
   schedule    reordered      2 regions (36 items), validated
-function TBlsP.testOp  (lib/crypto/montfield.clv:610)
+function TBlsP.testOp  (lib/crypto/montfield.clv:626)
   checks      remaining      none
   schedule    reordered      5 regions (259 items), validated
-function TBlsP.negInvWord  (lib/crypto/montfield.clv:652)
+function TBlsP.negInvWord  (lib/crypto/montfield.clv:668)
   checks      remaining      precondition 1
-function TBlsP.powTwo  (lib/crypto/montfield.clv:669)
+function TBlsP.powTwo  (lib/crypto/montfield.clv:685)
   checks      remaining      none
   schedule    reordered      1 regions (44 items), validated
-function TBlsP.subSmall  (lib/crypto/montfield.clv:691)
+function TBlsP.subSmall  (lib/crypto/montfield.clv:707)
   checks      remaining      none
   schedule    reordered      1 regions (19 items), validated
-function TBlsP.addSmall  (lib/crypto/montfield.clv:703)
+function TBlsP.addSmall  (lib/crypto/montfield.clv:719)
   checks      remaining      none
   schedule    reordered      1 regions (19 items), validated
-function TBlsP.allOnesAbove  (lib/crypto/montfield.clv:715)
+function TBlsP.allOnesAbove  (lib/crypto/montfield.clv:731)
   checks      remaining      none
   schedule    reordered      1 regions (4 items), validated
-function TBlsP.shr  (lib/crypto/montfield.clv:722)
+function TBlsP.shr  (lib/crypto/montfield.clv:738)
   checks      remaining      overflow 1
               removed        overflow (linear (2 facts, certificate checked)) 1, bounds (linear (3 facts, certificate checked)) 1
   schedule    reordered      2 regions (20 items), validated
-function TBlsP.cmulMont  (lib/crypto/montfield.clv:737)
+function TBlsP.cmulMont  (lib/crypto/montfield.clv:753)
   checks      remaining      precondition 1, overflow 66
               removed        overflow (linear (1 facts, certificate checked)) 6
   schedule    reordered      1 regions (1148 items), validated
-function TBlsP.cadd  (lib/crypto/montfield.clv:780)
+function TBlsP.cadd  (lib/crypto/montfield.clv:796)
   checks      remaining      none
   schedule    reordered      1 regions (43 items), validated
-function TBlsP.cneg  (lib/crypto/montfield.clv:795)
+function TBlsP.cneg  (lib/crypto/montfield.clv:811)
   checks      remaining      none
   schedule    reordered      2 regions (46 items), validated
-function TBlsP.charDiv  (lib/crypto/montfield.clv:810)
+function TBlsP.charDiv  (lib/crypto/montfield.clv:826)
   checks      remaining      div 1
               removed        div (linear (2 facts, certificate checked)) 11
   schedule    reordered      1 regions (62 items), validated
-function TBlsP.cpow  (lib/crypto/montfield.clv:824)
+function TBlsP.cpow  (lib/crypto/montfield.clv:840)
   checks      remaining      none
   schedule    reordered      1 regions (12 items), validated
-function TBlsP.ceq  (lib/crypto/montfield.clv:834)
+function TBlsP.ceq  (lib/crypto/montfield.clv:850)
   checks      remaining      none
   schedule    reordered      1 regions (25 items), validated
-function TBlsP.twoAdicity  (lib/crypto/montfield.clv:841)
+function TBlsP.twoAdicity  (lib/crypto/montfield.clv:857)
   checks      remaining      none
               removed        overflow (linear (1 facts, certificate checked)) 1
-function TBlsP.nonResidue  (lib/crypto/montfield.clv:862)
+function TBlsP.nonResidue  (lib/crypto/montfield.clv:878)
   checks      remaining      none
               removed        overflow (linear (1 facts, certificate checked)) 1
   schedule    reordered      2 regions (35 items), validated
-function TBlsP.divstepBatches  (lib/crypto/montfield.clv:883)
+function TBlsP.divstepBatches  (lib/crypto/montfield.clv:899)
   checks      remaining      overflow 2
   schedule    reordered      1 regions (12 items), validated
-function TBlsP.toSigned62  (lib/crypto/montfield.clv:887)
+function TBlsP.toSigned62  (lib/crypto/montfield.clv:903)
   checks      remaining      none
               removed        bounds (range) 5, shift (range) 5
   schedule    reordered      1 regions (44 items), validated
-function TBlsP.fromSigned62  (lib/crypto/montfield.clv:902)
+function TBlsP.fromSigned62  (lib/crypto/montfield.clv:918)
   checks      remaining      none
   schedule    reordered      1 regions (37 items), validated
 function TEd448P.condSub  (lib/crypto/montfield.clv:62)
@@ -1224,137 +1248,140 @@ function TEd448P.add  (lib/crypto/montfield.clv:75)
 function TEd448P.sub  (lib/crypto/montfield.clv:88)
   checks      remaining      none
   schedule    reordered      1 regions (67 items), validated
-function TEd448P.neg  (lib/crypto/montfield.clv:106)
+function TEd448P.addLazy  (lib/crypto/montfield.clv:110)
+  checks      remaining      none
+  schedule    reordered      3 regions (127 items), validated
+function TEd448P.neg  (lib/crypto/montfield.clv:122)
   checks      remaining      none
   schedule    reordered      1 regions (67 items), validated
-function TEd448P.dbl  (lib/crypto/montfield.clv:107)
+function TEd448P.dbl  (lib/crypto/montfield.clv:123)
   checks      remaining      none
   schedule    reordered      2 regions (98 items), validated
-function TEd448P.mulCall  (lib/crypto/montfield.clv:115)
+function TEd448P.mulCall  (lib/crypto/montfield.clv:131)
   checks      remaining      none
   schedule    reordered      37 regions (646 items), validated
-function TEd448P.mulInline  (lib/crypto/montfield.clv:116)
+function TEd448P.mulInline  (lib/crypto/montfield.clv:132)
   checks      remaining      none
   schedule    reordered      37 regions (646 items), validated
-function TEd448P.wide  (lib/crypto/montfield.clv:121)
+function TEd448P.wide  (lib/crypto/montfield.clv:137)
   checks      remaining      none
   schedule    reordered      15 regions (379 items), validated
-function TEd448P.wideSq  (lib/crypto/montfield.clv:145)
+function TEd448P.wideSq  (lib/crypto/montfield.clv:161)
   checks      remaining      none
   schedule    reordered      6 regions (188 items), validated
-function TEd448P.foldPm  (lib/crypto/montfield.clv:186)
+function TEd448P.foldPm  (lib/crypto/montfield.clv:202)
   checks      remaining      none
   schedule    reordered      3 regions (153 items), validated
-function TEd448P.mulPm  (lib/crypto/montfield.clv:224)
+function TEd448P.mulPm  (lib/crypto/montfield.clv:240)
   checks      remaining      none
   schedule    reordered      18 regions (532 items), validated
-function TEd448P.mulFriendly  (lib/crypto/montfield.clv:228)
+function TEd448P.mulFriendly  (lib/crypto/montfield.clv:244)
   checks      remaining      none
   schedule    reordered      37 regions (646 items), validated
-function TEd448P.mulNoCarry  (lib/crypto/montfield.clv:275)
+function TEd448P.mulNoCarry  (lib/crypto/montfield.clv:291)
   checks      remaining      none
   schedule    reordered      22 regions (722 items), validated
-function TEd448P.mulCarry  (lib/crypto/montfield.clv:318)
+function TEd448P.mulCarry  (lib/crypto/montfield.clv:334)
   checks      remaining      none
   schedule    reordered      23 regions (779 items), validated
-function TEd448P.sqCall  (lib/crypto/montfield.clv:365)
+function TEd448P.sqCall  (lib/crypto/montfield.clv:381)
   checks      remaining      none
   schedule    reordered      9 regions (341 items), validated
-function TEd448P.isZero  (lib/crypto/montfield.clv:367)
+function TEd448P.isZero  (lib/crypto/montfield.clv:383)
   checks      remaining      none
   schedule    reordered      1 regions (15 items), validated
-function TEd448P.eq  (lib/crypto/montfield.clv:372)
+function TEd448P.eq  (lib/crypto/montfield.clv:388)
   checks      remaining      none
   schedule    reordered      1 regions (29 items), validated
-function TEd448P.choose  (lib/crypto/montfield.clv:378)
+function TEd448P.choose  (lib/crypto/montfield.clv:394)
   checks      remaining      none
   schedule    reordered      1 regions (29 items), validated
-function TEd448P.pow  (lib/crypto/montfield.clv:406)
+function TEd448P.pow  (lib/crypto/montfield.clv:422)
   checks      remaining      none
   schedule    reordered      1 regions (10 items), validated
-function TEd448P.legendre  (lib/crypto/montfield.clv:420)
+function TEd448P.legendre  (lib/crypto/montfield.clv:436)
   checks      remaining      none
   schedule    reordered      3 regions (52 items), validated
-function TEd448P.updateFg  (lib/crypto/montfield.clv:433)
+function TEd448P.updateFg  (lib/crypto/montfield.clv:449)
   checks      remaining      none
   schedule    reordered      1 regions (224 items), validated
-function TEd448P.updateDe  (lib/crypto/montfield.clv:457)
+function TEd448P.updateDe  (lib/crypto/montfield.clv:473)
   checks      remaining      none
   schedule    reordered      1 regions (329 items), validated
-function TEd448P.normalize  (lib/crypto/montfield.clv:485)
+function TEd448P.normalize  (lib/crypto/montfield.clv:501)
   checks      remaining      none
   schedule    reordered      4 regions (157 items), validated
-function TEd448P.invPlain  (lib/crypto/montfield.clv:506)
+function TEd448P.invPlain  (lib/crypto/montfield.clv:522)
   checks      remaining      none
   schedule    reordered      2 regions (16 items), validated
-function TEd448P.inv  (lib/crypto/montfield.clv:525)
+function TEd448P.inv  (lib/crypto/montfield.clv:541)
   checks      remaining      none
   schedule    reordered      1 regions (4 items), validated
-function TEd448P.sqrt  (lib/crypto/montfield.clv:543)
+function TEd448P.sqrt  (lib/crypto/montfield.clv:559)
   checks      remaining      overflow 2
   schedule    reordered      3 regions (12 items), validated
-function TEd448P.toBytes  (lib/crypto/montfield.clv:576)
+function TEd448P.toBytes  (lib/crypto/montfield.clv:592)
   checks      remaining      none
   schedule    reordered      1 regions (10 items), validated
-function TEd448P.fromBytes  (lib/crypto/montfield.clv:588)
+function TEd448P.fromBytes  (lib/crypto/montfield.clv:604)
   checks      remaining      none
   schedule    reordered      2 regions (39 items), validated
-function TEd448P.testOp  (lib/crypto/montfield.clv:610)
+function TEd448P.testOp  (lib/crypto/montfield.clv:626)
   checks      remaining      none
   schedule    reordered      5 regions (299 items), validated
-function TEd448P.negInvWord  (lib/crypto/montfield.clv:652)
+function TEd448P.negInvWord  (lib/crypto/montfield.clv:668)
   checks      remaining      precondition 1
-function TEd448P.powTwo  (lib/crypto/montfield.clv:669)
+function TEd448P.powTwo  (lib/crypto/montfield.clv:685)
   checks      remaining      none
   schedule    reordered      1 regions (51 items), validated
-function TEd448P.subSmall  (lib/crypto/montfield.clv:691)
+function TEd448P.subSmall  (lib/crypto/montfield.clv:707)
   checks      remaining      none
   schedule    reordered      1 regions (22 items), validated
-function TEd448P.addSmall  (lib/crypto/montfield.clv:703)
+function TEd448P.addSmall  (lib/crypto/montfield.clv:719)
   checks      remaining      none
   schedule    reordered      1 regions (22 items), validated
-function TEd448P.allOnesAbove  (lib/crypto/montfield.clv:715)
+function TEd448P.allOnesAbove  (lib/crypto/montfield.clv:731)
   checks      remaining      none
   schedule    reordered      1 regions (4 items), validated
-function TEd448P.shr  (lib/crypto/montfield.clv:722)
+function TEd448P.shr  (lib/crypto/montfield.clv:738)
   checks      remaining      overflow 1
               removed        overflow (linear (2 facts, certificate checked)) 1, bounds (linear (3 facts, certificate checked)) 1
   schedule    reordered      2 regions (20 items), validated
-function TEd448P.cmulMont  (lib/crypto/montfield.clv:737)
+function TEd448P.cmulMont  (lib/crypto/montfield.clv:753)
   checks      remaining      precondition 1, overflow 91
               removed        overflow (linear (1 facts, certificate checked)) 7
   schedule    reordered      1 regions (1556 items), validated
-function TEd448P.cadd  (lib/crypto/montfield.clv:780)
+function TEd448P.cadd  (lib/crypto/montfield.clv:796)
   checks      remaining      none
   schedule    reordered      1 regions (50 items), validated
-function TEd448P.cneg  (lib/crypto/montfield.clv:795)
+function TEd448P.cneg  (lib/crypto/montfield.clv:811)
   checks      remaining      none
   schedule    reordered      2 regions (53 items), validated
-function TEd448P.charDiv  (lib/crypto/montfield.clv:810)
+function TEd448P.charDiv  (lib/crypto/montfield.clv:826)
   checks      remaining      div 1
               removed        div (linear (2 facts, certificate checked)) 13
   schedule    reordered      1 regions (72 items), validated
-function TEd448P.cpow  (lib/crypto/montfield.clv:824)
+function TEd448P.cpow  (lib/crypto/montfield.clv:840)
   checks      remaining      none
   schedule    reordered      1 regions (12 items), validated
-function TEd448P.ceq  (lib/crypto/montfield.clv:834)
+function TEd448P.ceq  (lib/crypto/montfield.clv:850)
   checks      remaining      none
   schedule    reordered      1 regions (29 items), validated
-function TEd448P.twoAdicity  (lib/crypto/montfield.clv:841)
+function TEd448P.twoAdicity  (lib/crypto/montfield.clv:857)
   checks      remaining      none
               removed        overflow (linear (1 facts, certificate checked)) 1
-function TEd448P.nonResidue  (lib/crypto/montfield.clv:862)
+function TEd448P.nonResidue  (lib/crypto/montfield.clv:878)
   checks      remaining      none
               removed        overflow (linear (1 facts, certificate checked)) 1
   schedule    reordered      2 regions (39 items), validated
-function TEd448P.divstepBatches  (lib/crypto/montfield.clv:883)
+function TEd448P.divstepBatches  (lib/crypto/montfield.clv:899)
   checks      remaining      overflow 2
   schedule    reordered      1 regions (12 items), validated
-function TEd448P.toSigned62  (lib/crypto/montfield.clv:887)
+function TEd448P.toSigned62  (lib/crypto/montfield.clv:903)
   checks      remaining      none
               removed        bounds (range) 6, shift (range) 6
   schedule    reordered      1 regions (51 items), validated
-function TEd448P.fromSigned62  (lib/crypto/montfield.clv:902)
+function TEd448P.fromSigned62  (lib/crypto/montfield.clv:918)
   checks      remaining      none
   schedule    reordered      1 regions (43 items), validated
 function TG512.condSub  (lib/crypto/montfield.clv:62)
@@ -1366,134 +1393,137 @@ function TG512.add  (lib/crypto/montfield.clv:75)
 function TG512.sub  (lib/crypto/montfield.clv:88)
   checks      remaining      none
   schedule    reordered      1 regions (76 items), validated
-function TG512.neg  (lib/crypto/montfield.clv:106)
+function TG512.addLazy  (lib/crypto/montfield.clv:110)
+  checks      remaining      none
+  schedule    reordered      3 regions (144 items), validated
+function TG512.neg  (lib/crypto/montfield.clv:122)
   checks      remaining      none
   schedule    reordered      1 regions (76 items), validated
-function TG512.dbl  (lib/crypto/montfield.clv:107)
+function TG512.dbl  (lib/crypto/montfield.clv:123)
   checks      remaining      none
   schedule    reordered      2 regions (111 items), validated
-function TG512.mulCall  (lib/crypto/montfield.clv:115)
+function TG512.mulCall  (lib/crypto/montfield.clv:131)
   checks      remaining      none
   schedule    reordered      21 regions (658 items), validated
-function TG512.mulInline  (lib/crypto/montfield.clv:116)
+function TG512.mulInline  (lib/crypto/montfield.clv:132)
   checks      remaining      none
   schedule    reordered      21 regions (658 items), validated
-function TG512.wide  (lib/crypto/montfield.clv:121)
+function TG512.wide  (lib/crypto/montfield.clv:137)
   checks      remaining      none
   schedule    reordered      17 regions (473 items), validated
-function TG512.wideSq  (lib/crypto/montfield.clv:145)
+function TG512.wideSq  (lib/crypto/montfield.clv:161)
   checks      remaining      none
   schedule    reordered      6 regions (210 items), validated
-function TG512.foldPm  (lib/crypto/montfield.clv:186)
+function TG512.foldPm  (lib/crypto/montfield.clv:202)
   checks      remaining      none
   schedule    reordered      4 regions (185 items), validated
-function TG512.mulPm  (lib/crypto/montfield.clv:224)
+function TG512.mulPm  (lib/crypto/montfield.clv:240)
   checks      remaining      none
   schedule    reordered      21 regions (658 items), validated
-function TG512.mulFriendly  (lib/crypto/montfield.clv:228)
+function TG512.mulFriendly  (lib/crypto/montfield.clv:244)
   checks      remaining      none
   schedule    reordered      42 regions (777 items), validated
-function TG512.mulNoCarry  (lib/crypto/montfield.clv:275)
+function TG512.mulNoCarry  (lib/crypto/montfield.clv:291)
   checks      remaining      none
   schedule    reordered      25 regions (905 items), validated
-function TG512.mulCarry  (lib/crypto/montfield.clv:318)
+function TG512.mulCarry  (lib/crypto/montfield.clv:334)
   checks      remaining      none
   schedule    reordered      26 regions (969 items), validated
-function TG512.sqCall  (lib/crypto/montfield.clv:365)
+function TG512.sqCall  (lib/crypto/montfield.clv:381)
   checks      remaining      none
   schedule    reordered      10 regions (395 items), validated
-function TG512.isZero  (lib/crypto/montfield.clv:367)
+function TG512.isZero  (lib/crypto/montfield.clv:383)
   checks      remaining      none
   schedule    reordered      1 regions (17 items), validated
-function TG512.eq  (lib/crypto/montfield.clv:372)
+function TG512.eq  (lib/crypto/montfield.clv:388)
   checks      remaining      none
   schedule    reordered      1 regions (33 items), validated
-function TG512.choose  (lib/crypto/montfield.clv:378)
+function TG512.choose  (lib/crypto/montfield.clv:394)
   checks      remaining      none
   schedule    reordered      1 regions (33 items), validated
-function TG512.pow  (lib/crypto/montfield.clv:406)
+function TG512.pow  (lib/crypto/montfield.clv:422)
   checks      remaining      none
   schedule    reordered      1 regions (10 items), validated
-function TG512.legendre  (lib/crypto/montfield.clv:420)
+function TG512.legendre  (lib/crypto/montfield.clv:436)
   checks      remaining      none
   schedule    reordered      3 regions (58 items), validated
-function TG512.updateFg  (lib/crypto/montfield.clv:433)
+function TG512.updateFg  (lib/crypto/montfield.clv:449)
   checks      remaining      none
   schedule    reordered      1 regions (252 items), validated
-function TG512.updateDe  (lib/crypto/montfield.clv:457)
+function TG512.updateDe  (lib/crypto/montfield.clv:473)
   checks      remaining      none
   schedule    reordered      1 regions (367 items), validated
-function TG512.normalize  (lib/crypto/montfield.clv:485)
+function TG512.normalize  (lib/crypto/montfield.clv:501)
   checks      remaining      none
   schedule    reordered      4 regions (173 items), validated
-function TG512.invPlain  (lib/crypto/montfield.clv:506)
+function TG512.invPlain  (lib/crypto/montfield.clv:522)
   checks      remaining      none
   schedule    reordered      2 regions (16 items), validated
-function TG512.sqrt  (lib/crypto/montfield.clv:543)
+function TG512.sqrt  (lib/crypto/montfield.clv:559)
   checks      remaining      overflow 2
   schedule    reordered      3 regions (12 items), validated
-function TG512.toBytes  (lib/crypto/montfield.clv:576)
+function TG512.toBytes  (lib/crypto/montfield.clv:592)
   checks      remaining      none
   schedule    reordered      1 regions (10 items), validated
-function TG512.fromBytes  (lib/crypto/montfield.clv:588)
+function TG512.fromBytes  (lib/crypto/montfield.clv:604)
   checks      remaining      none
   schedule    reordered      2 regions (42 items), validated
-function TG512.testOp  (lib/crypto/montfield.clv:610)
+function TG512.testOp  (lib/crypto/montfield.clv:626)
   checks      remaining      none
   schedule    reordered      5 regions (339 items), validated
-function TG512.negInvWord  (lib/crypto/montfield.clv:652)
+function TG512.negInvWord  (lib/crypto/montfield.clv:668)
   checks      remaining      precondition 1
-function TG512.powTwo  (lib/crypto/montfield.clv:669)
+function TG512.powTwo  (lib/crypto/montfield.clv:685)
   checks      remaining      none
   schedule    reordered      1 regions (58 items), validated
-function TG512.subSmall  (lib/crypto/montfield.clv:691)
+function TG512.subSmall  (lib/crypto/montfield.clv:707)
   checks      remaining      none
   schedule    reordered      1 regions (25 items), validated
-function TG512.addSmall  (lib/crypto/montfield.clv:703)
+function TG512.addSmall  (lib/crypto/montfield.clv:719)
   checks      remaining      none
   schedule    reordered      1 regions (25 items), validated
-function TG512.allOnesAbove  (lib/crypto/montfield.clv:715)
+function TG512.allOnesAbove  (lib/crypto/montfield.clv:731)
   checks      remaining      none
   schedule    reordered      1 regions (4 items), validated
-function TG512.shr  (lib/crypto/montfield.clv:722)
+function TG512.shr  (lib/crypto/montfield.clv:738)
   checks      remaining      overflow 1
               removed        overflow (linear (2 facts, certificate checked)) 1, bounds (linear (3 facts, certificate checked)) 1
   schedule    reordered      2 regions (20 items), validated
-function TG512.cmulMont  (lib/crypto/montfield.clv:737)
+function TG512.cmulMont  (lib/crypto/montfield.clv:753)
   checks      remaining      precondition 1, overflow 120
               removed        overflow (linear (1 facts, certificate checked)) 8
   schedule    reordered      1 regions (2026 items), validated
-function TG512.cadd  (lib/crypto/montfield.clv:780)
+function TG512.cadd  (lib/crypto/montfield.clv:796)
   checks      remaining      none
   schedule    reordered      1 regions (57 items), validated
-function TG512.cneg  (lib/crypto/montfield.clv:795)
+function TG512.cneg  (lib/crypto/montfield.clv:811)
   checks      remaining      none
   schedule    reordered      2 regions (60 items), validated
-function TG512.charDiv  (lib/crypto/montfield.clv:810)
+function TG512.charDiv  (lib/crypto/montfield.clv:826)
   checks      remaining      div 1
               removed        div (linear (2 facts, certificate checked)) 15
   schedule    reordered      1 regions (82 items), validated
-function TG512.cpow  (lib/crypto/montfield.clv:824)
+function TG512.cpow  (lib/crypto/montfield.clv:840)
   checks      remaining      none
   schedule    reordered      1 regions (12 items), validated
-function TG512.ceq  (lib/crypto/montfield.clv:834)
+function TG512.ceq  (lib/crypto/montfield.clv:850)
   checks      remaining      none
   schedule    reordered      1 regions (33 items), validated
-function TG512.twoAdicity  (lib/crypto/montfield.clv:841)
+function TG512.twoAdicity  (lib/crypto/montfield.clv:857)
   checks      remaining      none
               removed        overflow (linear (1 facts, certificate checked)) 1
-function TG512.nonResidue  (lib/crypto/montfield.clv:862)
+function TG512.nonResidue  (lib/crypto/montfield.clv:878)
   checks      remaining      none
               removed        overflow (linear (1 facts, certificate checked)) 1
   schedule    reordered      2 regions (43 items), validated
-function TG512.divstepBatches  (lib/crypto/montfield.clv:883)
+function TG512.divstepBatches  (lib/crypto/montfield.clv:899)
   checks      remaining      overflow 2
   schedule    reordered      1 regions (12 items), validated
-function TG512.toSigned62  (lib/crypto/montfield.clv:887)
+function TG512.toSigned62  (lib/crypto/montfield.clv:903)
   checks      remaining      none
               removed        bounds (range) 7, shift (range) 7
   schedule    reordered      1 regions (58 items), validated
-function TG512.fromSigned62  (lib/crypto/montfield.clv:902)
+function TG512.fromSigned62  (lib/crypto/montfield.clv:918)
   checks      remaining      none
   schedule    reordered      1 regions (49 items), validated
 function TP521.condSub  (lib/crypto/montfield.clv:62)
@@ -1505,141 +1535,144 @@ function TP521.add  (lib/crypto/montfield.clv:75)
 function TP521.sub  (lib/crypto/montfield.clv:88)
   checks      remaining      none
   schedule    reordered      1 regions (85 items), validated
-function TP521.neg  (lib/crypto/montfield.clv:106)
+function TP521.addLazy  (lib/crypto/montfield.clv:110)
+  checks      remaining      none
+  schedule    reordered      1 regions (37 items), validated
+function TP521.neg  (lib/crypto/montfield.clv:122)
   checks      remaining      none
   schedule    reordered      1 regions (85 items), validated
-function TP521.dbl  (lib/crypto/montfield.clv:107)
+function TP521.dbl  (lib/crypto/montfield.clv:123)
   checks      remaining      none
   schedule    reordered      2 regions (124 items), validated
-function TP521.mulCall  (lib/crypto/montfield.clv:115)
+function TP521.mulCall  (lib/crypto/montfield.clv:131)
   checks      remaining      none
   schedule    reordered      47 regions (918 items), validated
-function TP521.mulInline  (lib/crypto/montfield.clv:116)
+function TP521.mulInline  (lib/crypto/montfield.clv:132)
   checks      remaining      none
   schedule    reordered      47 regions (918 items), validated
-function TP521.wide  (lib/crypto/montfield.clv:121)
+function TP521.wide  (lib/crypto/montfield.clv:137)
   checks      remaining      none
   schedule    reordered      19 regions (577 items), validated
-function TP521.wideSq  (lib/crypto/montfield.clv:145)
+function TP521.wideSq  (lib/crypto/montfield.clv:161)
   checks      remaining      none
   schedule    reordered      6 regions (143 items), validated
-function TP521.foldPm  (lib/crypto/montfield.clv:186)
+function TP521.foldPm  (lib/crypto/montfield.clv:202)
   checks      remaining      none
   schedule    reordered      3 regions (193 items), validated
-function TP521.mulPm  (lib/crypto/montfield.clv:224)
+function TP521.mulPm  (lib/crypto/montfield.clv:240)
   checks      remaining      none
   schedule    reordered      22 regions (770 items), validated
-function TP521.mulFriendly  (lib/crypto/montfield.clv:228)
+function TP521.mulFriendly  (lib/crypto/montfield.clv:244)
   checks      remaining      none
   schedule    reordered      47 regions (918 items), validated
-function TP521.mulNoCarry  (lib/crypto/montfield.clv:275)
+function TP521.mulNoCarry  (lib/crypto/montfield.clv:291)
   checks      remaining      none
   schedule    reordered      28 regions (1108 items), validated
-function TP521.mulCarry  (lib/crypto/montfield.clv:318)
+function TP521.mulCarry  (lib/crypto/montfield.clv:334)
   checks      remaining      none
   schedule    reordered      29 regions (1179 items), validated
-function TP521.sqCall  (lib/crypto/montfield.clv:365)
+function TP521.sqCall  (lib/crypto/montfield.clv:381)
   checks      remaining      none
   schedule    reordered      9 regions (336 items), validated
-function TP521.isZero  (lib/crypto/montfield.clv:367)
+function TP521.isZero  (lib/crypto/montfield.clv:383)
   checks      remaining      none
   schedule    reordered      1 regions (19 items), validated
-function TP521.eq  (lib/crypto/montfield.clv:372)
+function TP521.eq  (lib/crypto/montfield.clv:388)
   checks      remaining      none
   schedule    reordered      1 regions (37 items), validated
-function TP521.choose  (lib/crypto/montfield.clv:378)
+function TP521.choose  (lib/crypto/montfield.clv:394)
   checks      remaining      none
   schedule    reordered      1 regions (37 items), validated
-function TP521.pow  (lib/crypto/montfield.clv:406)
+function TP521.pow  (lib/crypto/montfield.clv:422)
   checks      remaining      none
   schedule    reordered      1 regions (10 items), validated
-function TP521.legendre  (lib/crypto/montfield.clv:420)
+function TP521.legendre  (lib/crypto/montfield.clv:436)
   checks      remaining      none
   schedule    reordered      3 regions (64 items), validated
-function TP521.updateFg  (lib/crypto/montfield.clv:433)
+function TP521.updateFg  (lib/crypto/montfield.clv:449)
   checks      remaining      none
   schedule    reordered      1 regions (252 items), validated
-function TP521.updateDe  (lib/crypto/montfield.clv:457)
+function TP521.updateDe  (lib/crypto/montfield.clv:473)
   checks      remaining      none
   schedule    reordered      1 regions (367 items), validated
-function TP521.normalize  (lib/crypto/montfield.clv:485)
+function TP521.normalize  (lib/crypto/montfield.clv:501)
   checks      remaining      none
   schedule    reordered      4 regions (173 items), validated
-function TP521.invPlain  (lib/crypto/montfield.clv:506)
+function TP521.invPlain  (lib/crypto/montfield.clv:522)
   checks      remaining      none
   schedule    reordered      2 regions (16 items), validated
-function TP521.inv  (lib/crypto/montfield.clv:525)
+function TP521.inv  (lib/crypto/montfield.clv:541)
   checks      remaining      none
   schedule    reordered      1 regions (4 items), validated
-function TP521.sqrt  (lib/crypto/montfield.clv:543)
+function TP521.sqrt  (lib/crypto/montfield.clv:559)
   checks      remaining      overflow 2
   schedule    reordered      3 regions (12 items), validated
-function TP521.toBytes  (lib/crypto/montfield.clv:576)
+function TP521.toBytes  (lib/crypto/montfield.clv:592)
   checks      remaining      none
   schedule    reordered      1 regions (10 items), validated
-function TP521.fromBytes  (lib/crypto/montfield.clv:588)
+function TP521.fromBytes  (lib/crypto/montfield.clv:604)
   checks      remaining      none
   schedule    reordered      2 regions (45 items), validated
-function TP521.testOp  (lib/crypto/montfield.clv:610)
+function TP521.testOp  (lib/crypto/montfield.clv:626)
   checks      remaining      none
   schedule    reordered      5 regions (379 items), validated
-function TP521.negInvWord  (lib/crypto/montfield.clv:652)
+function TP521.negInvWord  (lib/crypto/montfield.clv:668)
   checks      remaining      precondition 1
-function TP521.powTwo  (lib/crypto/montfield.clv:669)
+function TP521.powTwo  (lib/crypto/montfield.clv:685)
   checks      remaining      none
   schedule    reordered      1 regions (65 items), validated
-function TP521.subSmall  (lib/crypto/montfield.clv:691)
+function TP521.subSmall  (lib/crypto/montfield.clv:707)
   checks      remaining      none
   schedule    reordered      1 regions (28 items), validated
-function TP521.addSmall  (lib/crypto/montfield.clv:703)
+function TP521.addSmall  (lib/crypto/montfield.clv:719)
   checks      remaining      none
   schedule    reordered      1 regions (28 items), validated
-function TP521.allOnesAbove  (lib/crypto/montfield.clv:715)
+function TP521.allOnesAbove  (lib/crypto/montfield.clv:731)
   checks      remaining      none
   schedule    reordered      1 regions (4 items), validated
-function TP521.shr  (lib/crypto/montfield.clv:722)
+function TP521.shr  (lib/crypto/montfield.clv:738)
   checks      remaining      overflow 1
               removed        overflow (linear (2 facts, certificate checked)) 1, bounds (linear (3 facts, certificate checked)) 1
   schedule    reordered      2 regions (20 items), validated
-function TP521.cmulMont  (lib/crypto/montfield.clv:737)
+function TP521.cmulMont  (lib/crypto/montfield.clv:753)
   checks      remaining      precondition 1, overflow 153
               removed        overflow (linear (1 facts, certificate checked)) 9
   schedule    reordered      1 regions (2558 items), validated
-function TP521.cadd  (lib/crypto/montfield.clv:780)
+function TP521.cadd  (lib/crypto/montfield.clv:796)
   checks      remaining      none
   schedule    reordered      1 regions (64 items), validated
-function TP521.cneg  (lib/crypto/montfield.clv:795)
+function TP521.cneg  (lib/crypto/montfield.clv:811)
   checks      remaining      none
   schedule    reordered      2 regions (67 items), validated
-function TP521.charDiv  (lib/crypto/montfield.clv:810)
+function TP521.charDiv  (lib/crypto/montfield.clv:826)
   checks      remaining      div 1
               removed        div (linear (2 facts, certificate checked)) 17
   schedule    reordered      1 regions (92 items), validated
-function TP521.cpow  (lib/crypto/montfield.clv:824)
+function TP521.cpow  (lib/crypto/montfield.clv:840)
   checks      remaining      none
   schedule    reordered      1 regions (12 items), validated
-function TP521.ceq  (lib/crypto/montfield.clv:834)
+function TP521.ceq  (lib/crypto/montfield.clv:850)
   checks      remaining      none
   schedule    reordered      1 regions (37 items), validated
-function TP521.twoAdicity  (lib/crypto/montfield.clv:841)
+function TP521.twoAdicity  (lib/crypto/montfield.clv:857)
   checks      remaining      none
               removed        overflow (linear (1 facts, certificate checked)) 1
-function TP521.nonResidue  (lib/crypto/montfield.clv:862)
+function TP521.nonResidue  (lib/crypto/montfield.clv:878)
   checks      remaining      none
               removed        overflow (linear (1 facts, certificate checked)) 1
   schedule    reordered      2 regions (47 items), validated
-function TP521.divstepBatches  (lib/crypto/montfield.clv:883)
+function TP521.divstepBatches  (lib/crypto/montfield.clv:899)
   checks      remaining      overflow 2
   schedule    reordered      1 regions (12 items), validated
-function TP521.toSigned62  (lib/crypto/montfield.clv:887)
+function TP521.toSigned62  (lib/crypto/montfield.clv:903)
   checks      remaining      none
               removed        shift (range) 8
   schedule    reordered      1 regions (61 items), validated
-function TP521.fromSigned62  (lib/crypto/montfield.clv:902)
+function TP521.fromSigned62  (lib/crypto/montfield.clv:918)
   checks      remaining      none
               removed        bounds (range) 8
   schedule    reordered      1 regions (52 items), validated
-function crypto::gcdSteps  (lib/crypto/montfield.clv:4737)
+function crypto::gcdSteps  (lib/crypto/montfield.clv:4753)
   checks      remaining      none
   schedule    reordered      1 regions (38 items), validated
 function hwSha256Ch  (lib/crypto/montfield.clv:17)

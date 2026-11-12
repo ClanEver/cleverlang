@@ -4602,7 +4602,10 @@ targets, a sample on every target).
 `lib/crypto/towers.clv`: `QuadExt(F, BETA, BK)` = F[u] / (u^2 - beta) and
 `CubicExt(F, XI, XK)` = F[v] / (v^3 - xi) over any instance with the field interface, and
 they provide it themselves, so they stack. Squares: complex squaring in `QuadExt` (two
-products of F), Chung and Hasan's SQR2 in `CubicExt` (two products and three squares). An element is the flat array of its
+products of F), Chung and Hasan's SQR2 in `CubicExt` (two products and three squares).
+`QuadExt` feeds its products' sums unreduced (`F.addLazy`) when the prime field has
+4 m < R (BLS12-381's p): a Montgomery product of operands below 2 m is then still below
+2 m before its final subtraction; the extension fields' `addLazy` is the reduced sum. An element is the flat array of its
 coefficients' words (`Array<U64, W>`, c0 first). BK and XK pick how to multiply by beta
 and xi (a negation for beta = -1, a coefficient shuffle for beta = the generator of the
 field below, a multiplication by 1 + that generator, or a general product). Products are
@@ -4673,24 +4676,30 @@ canonical results) are tested per instance on every target through the models (�
 ### 16.7 Status (stream `curvekit`, 2026-11-12)
 
 Built: §16.1 to §16.5 (what §16.5 lists as not built is not). Speed, `bench/scoreboard.py
---rows curves --competitors` on the macOS host (one thread, 15 alternating rounds, load
-4.5; Clever time / competitor time, below 1 is a Clever win):
+--rows curves --competitors --checkout base=<main at 63a6049>` on the macOS host (one
+thread, 15 alternating rounds, load 6.5; Clever time / competitor time, below 1 is a
+Clever win):
 
-| Row | Clever | Competitor (fastest configuration) | Ratio |
+| Row | Clever (was) | Competitor (fastest configuration) | Ratio |
 |---|---|---|---|
-| secp256k1 ECDH | 43.8 us | RustCrypto k256 0.13.4, target-cpu=native: 19.1 us | 2.29 (loss) |
-| secp256k1 ECDH | 43.8 us | AWS-LC 0.47 (generic code for this curve): 73.9 us | 0.59 (win) |
-| P-256 ECDH | 55.6 us | RustCrypto p256 0.13.2: 66.2 us | 0.84 (win) |
-| P-256 ECDH | 55.6 us | AWS-LC 0.47 (P-256 assembly): 19.9 us | 2.72 (loss) |
-| BLS12-381 pairing | 740 us | blst 0.3.16 with assembly: 289 us | 2.56 (loss) |
+| secp256k1 ECDH | 17.4 us (46.7) | RustCrypto k256 0.13.4, target-cpu=native: 20.1 us | 0.87 (win) |
+| secp256k1 ECDH | 17.4 us | AWS-LC 0.47 (generic code for this curve): 77.5 us | 0.23 (win) |
+| P-256 ECDH | 32.9 us (54.1) | RustCrypto p256 0.13.2: 64.4 us | 0.51 (win) |
+| P-256 ECDH | 32.9 us | AWS-LC 0.47 (P-256 assembly): 19.7 us | 1.67 (loss) |
+| BLS12-381 pairing | 365 us (733) | blst 0.3.16 with assembly: 289 us | 1.27 (loss) |
 
-This is the first sensible implementation, not a tuned one. The known gaps: no GLV
-endomorphism for secp256k1 (k256 has it), complete formulas and a 4-bit window where the
-assembly libraries use dedicated doubling and larger or signed windows, generic CIOS
-products (no dedicated squaring, no special reduction for P-256's or secp256k1's prime),
-and for the pairing an affine Miller loop (one Fp2 inversion per step) with full Fp12
-products by the sparse lines. Remaining work: those, hash to curve, signing, the laws of
-§16.6 as proofs.
+Where the time went: secp256k1, signed windows and complete doublings (-26%), the GLV
+endomorphism (-33%), the pseudo-Mersenne field and the branch-free conditional
+subtraction; P-256, the same windows, Jacobian doubling chains and the
+Montgomery-friendly reduction; the pairing, the projective Miller loop with sparse lines
+(the affine loop's 68 Fp2 inversions were about half its time), the tower squarings and
+the conditional subtraction (-15%). What is left for P-256 is the field product itself:
+the generic two-chain CIOS code is about 9.5 ns a product (latency) against AWS-LC's
+hand-scheduled assembly, and a third of a group operation is additions; for the pairing,
+the 6-limb product (about 19 ns, a call per product) and the copies of the flattened
+tower elements (§16.8 items 1 and 2). Pasta stays on `PastaField` (§16.2): neither
+specialised shape covers its primes. Remaining work: those, hash to curve, signing, the
+GLV endomorphism of BLS12-381's G1, the laws of §16.6 as proofs.
 
 ### 16.8 What the language made awkward (findings of the curve kit)
 

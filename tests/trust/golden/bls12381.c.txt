@@ -1,8 +1,8 @@
-build      program                  sha256:0eb5f4f51b65a6d588f9131c0593469a0d5c8673868448041729cb529db5bf08  (Core hash of the program, SPEC-v3 §6.4; `clever hash` per definition)
+build      program                  sha256:803238b0abb07b84fe09cc164ba568210e6e94fee3054be28a1a05c90de6b2b5  (Core hash of the program, SPEC-v3 §6.4; `clever hash` per definition)
 target     route                    c (native; C printed for the host's C compiler)
-proven     removed checks           13024 (overflow 8805, bounds 4193, div 18, shift 8)
+proven     removed checks           13672 (overflow 9237, bounds 4409, div 18, shift 8)
 checked    trap sites               140 (overflow 131, precondition 4, div 2, bounds 3)
-           scheduled order          932 regions reordered, each validated against the dependency table at compile time (SPEC-v2 §6)
+           scheduled order          940 regions reordered, each validated against the dependency table at compile time (SPEC-v2 §6)
 tested     passes                   Parser, Elab, Effects, Secrecy, Ownership, Moves, Lower, Optimize, Sched, Legalize, C printer (differential: interp, c, wasm, lean)
 assumed    host obligations         5 exports: valid, non-overlapping buffers; discard `&mut` memory (and the wasm instance) after a trap
            intrinsics               6: the instruction computes its reference body (tests/hw)
@@ -19,137 +19,140 @@ function Bls12Fp.add  (lib/crypto/bls12381.clv:3510)
 function Bls12Fp.sub  (lib/crypto/bls12381.clv:3523)
   checks      remaining      none
   schedule    reordered      1 regions (58 items), validated
-function Bls12Fp.neg  (lib/crypto/bls12381.clv:3541)
+function Bls12Fp.addLazy  (lib/crypto/bls12381.clv:3545)
+  checks      remaining      none
+  schedule    reordered      1 regions (25 items), validated
+function Bls12Fp.neg  (lib/crypto/bls12381.clv:3557)
   checks      remaining      none
   schedule    reordered      1 regions (58 items), validated
-function Bls12Fp.dbl  (lib/crypto/bls12381.clv:3542)
+function Bls12Fp.dbl  (lib/crypto/bls12381.clv:3558)
   checks      remaining      none
   schedule    reordered      2 regions (85 items), validated
-function Bls12Fp.mulCall  (lib/crypto/bls12381.clv:3550)
+function Bls12Fp.mulCall  (lib/crypto/bls12381.clv:3566)
   checks      remaining      none
   schedule    reordered      19 regions (559 items), validated
-function Bls12Fp.mulInline  (lib/crypto/bls12381.clv:3551)
+function Bls12Fp.mulInline  (lib/crypto/bls12381.clv:3567)
   checks      remaining      none
   schedule    reordered      19 regions (559 items), validated
-function Bls12Fp.wide  (lib/crypto/bls12381.clv:3556)
+function Bls12Fp.wide  (lib/crypto/bls12381.clv:3572)
   checks      remaining      none
   schedule    reordered      13 regions (295 items), validated
-function Bls12Fp.wideSq  (lib/crypto/bls12381.clv:3580)
+function Bls12Fp.wideSq  (lib/crypto/bls12381.clv:3596)
   checks      remaining      none
   schedule    reordered      6 regions (166 items), validated
-function Bls12Fp.foldPm  (lib/crypto/bls12381.clv:3621)
+function Bls12Fp.foldPm  (lib/crypto/bls12381.clv:3637)
   checks      remaining      none
   schedule    reordered      4 regions (145 items), validated
-function Bls12Fp.mulPm  (lib/crypto/bls12381.clv:3659)
+function Bls12Fp.mulPm  (lib/crypto/bls12381.clv:3675)
   checks      remaining      none
   schedule    reordered      17 regions (440 items), validated
-function Bls12Fp.mulFriendly  (lib/crypto/bls12381.clv:3663)
+function Bls12Fp.mulFriendly  (lib/crypto/bls12381.clv:3679)
   checks      remaining      none
   schedule    reordered      32 regions (525 items), validated
-function Bls12Fp.mulNoCarry  (lib/crypto/bls12381.clv:3710)
+function Bls12Fp.mulNoCarry  (lib/crypto/bls12381.clv:3726)
   checks      remaining      none
   schedule    reordered      19 regions (559 items), validated
-function Bls12Fp.mulCarry  (lib/crypto/bls12381.clv:3753)
+function Bls12Fp.mulCarry  (lib/crypto/bls12381.clv:3769)
   checks      remaining      none
   schedule    reordered      20 regions (609 items), validated
-function Bls12Fp.sqCall  (lib/crypto/bls12381.clv:3800)
+function Bls12Fp.sqCall  (lib/crypto/bls12381.clv:3816)
   checks      remaining      none
   schedule    reordered      10 regions (311 items), validated
-function Bls12Fp.isZero  (lib/crypto/bls12381.clv:3802)
+function Bls12Fp.isZero  (lib/crypto/bls12381.clv:3818)
   checks      remaining      none
   schedule    reordered      1 regions (13 items), validated
-function Bls12Fp.eq  (lib/crypto/bls12381.clv:3807)
+function Bls12Fp.eq  (lib/crypto/bls12381.clv:3823)
   checks      remaining      none
   schedule    reordered      1 regions (25 items), validated
-function Bls12Fp.choose  (lib/crypto/bls12381.clv:3813)
+function Bls12Fp.choose  (lib/crypto/bls12381.clv:3829)
   checks      remaining      none
   schedule    reordered      1 regions (25 items), validated
-function Bls12Fp.pow  (lib/crypto/bls12381.clv:3841)
+function Bls12Fp.pow  (lib/crypto/bls12381.clv:3857)
   checks      remaining      none
   schedule    reordered      1 regions (10 items), validated
-function Bls12Fp.legendre  (lib/crypto/bls12381.clv:3855)
+function Bls12Fp.legendre  (lib/crypto/bls12381.clv:3871)
   checks      remaining      none
   schedule    reordered      3 regions (46 items), validated
-function Bls12Fp.updateFg  (lib/crypto/bls12381.clv:3868)
+function Bls12Fp.updateFg  (lib/crypto/bls12381.clv:3884)
   checks      remaining      none
   schedule    reordered      1 regions (196 items), validated
-function Bls12Fp.updateDe  (lib/crypto/bls12381.clv:3892)
+function Bls12Fp.updateDe  (lib/crypto/bls12381.clv:3908)
   checks      remaining      none
   schedule    reordered      1 regions (291 items), validated
-function Bls12Fp.normalize  (lib/crypto/bls12381.clv:3920)
+function Bls12Fp.normalize  (lib/crypto/bls12381.clv:3936)
   checks      remaining      none
   schedule    reordered      4 regions (141 items), validated
-function Bls12Fp.invPlain  (lib/crypto/bls12381.clv:3941)
+function Bls12Fp.invPlain  (lib/crypto/bls12381.clv:3957)
   checks      remaining      none
   schedule    reordered      2 regions (16 items), validated
-function Bls12Fp.inv  (lib/crypto/bls12381.clv:3960)
+function Bls12Fp.inv  (lib/crypto/bls12381.clv:3976)
   checks      remaining      none
   schedule    reordered      1 regions (4 items), validated
-function Bls12Fp.sqrt  (lib/crypto/bls12381.clv:3978)
+function Bls12Fp.sqrt  (lib/crypto/bls12381.clv:3994)
   checks      remaining      overflow 2
   schedule    reordered      3 regions (12 items), validated
-function Bls12Fp.toBytes  (lib/crypto/bls12381.clv:4011)
+function Bls12Fp.toBytes  (lib/crypto/bls12381.clv:4027)
   checks      remaining      none
   schedule    reordered      1 regions (10 items), validated
-function Bls12Fp.fromBytes  (lib/crypto/bls12381.clv:4023)
+function Bls12Fp.fromBytes  (lib/crypto/bls12381.clv:4039)
   checks      remaining      none
   schedule    reordered      2 regions (36 items), validated
-function Bls12Fp.testOp  (lib/crypto/bls12381.clv:4045)
+function Bls12Fp.testOp  (lib/crypto/bls12381.clv:4061)
   checks      remaining      none
   schedule    reordered      5 regions (259 items), validated
-function Bls12Fp.negInvWord  (lib/crypto/bls12381.clv:4087)
+function Bls12Fp.negInvWord  (lib/crypto/bls12381.clv:4103)
   checks      remaining      precondition 1
-function Bls12Fp.powTwo  (lib/crypto/bls12381.clv:4104)
+function Bls12Fp.powTwo  (lib/crypto/bls12381.clv:4120)
   checks      remaining      none
   schedule    reordered      1 regions (44 items), validated
-function Bls12Fp.subSmall  (lib/crypto/bls12381.clv:4126)
+function Bls12Fp.subSmall  (lib/crypto/bls12381.clv:4142)
   checks      remaining      none
   schedule    reordered      1 regions (19 items), validated
-function Bls12Fp.addSmall  (lib/crypto/bls12381.clv:4138)
+function Bls12Fp.addSmall  (lib/crypto/bls12381.clv:4154)
   checks      remaining      none
   schedule    reordered      1 regions (19 items), validated
-function Bls12Fp.allOnesAbove  (lib/crypto/bls12381.clv:4150)
+function Bls12Fp.allOnesAbove  (lib/crypto/bls12381.clv:4166)
   checks      remaining      none
   schedule    reordered      1 regions (4 items), validated
-function Bls12Fp.shr  (lib/crypto/bls12381.clv:4157)
+function Bls12Fp.shr  (lib/crypto/bls12381.clv:4173)
   checks      remaining      overflow 1
               removed        overflow (linear (2 facts, certificate checked)) 1, bounds (linear (3 facts, certificate checked)) 1
   schedule    reordered      2 regions (20 items), validated
-function Bls12Fp.cmulMont  (lib/crypto/bls12381.clv:4172)
+function Bls12Fp.cmulMont  (lib/crypto/bls12381.clv:4188)
   checks      remaining      precondition 1, overflow 66
               removed        overflow (linear (1 facts, certificate checked)) 6
   schedule    reordered      1 regions (1148 items), validated
-function Bls12Fp.cadd  (lib/crypto/bls12381.clv:4215)
+function Bls12Fp.cadd  (lib/crypto/bls12381.clv:4231)
   checks      remaining      none
   schedule    reordered      1 regions (43 items), validated
-function Bls12Fp.cneg  (lib/crypto/bls12381.clv:4230)
+function Bls12Fp.cneg  (lib/crypto/bls12381.clv:4246)
   checks      remaining      none
   schedule    reordered      2 regions (46 items), validated
-function Bls12Fp.charDiv  (lib/crypto/bls12381.clv:4245)
+function Bls12Fp.charDiv  (lib/crypto/bls12381.clv:4261)
   checks      remaining      div 1
               removed        div (linear (2 facts, certificate checked)) 11
   schedule    reordered      1 regions (62 items), validated
-function Bls12Fp.cpow  (lib/crypto/bls12381.clv:4259)
+function Bls12Fp.cpow  (lib/crypto/bls12381.clv:4275)
   checks      remaining      none
   schedule    reordered      1 regions (12 items), validated
-function Bls12Fp.ceq  (lib/crypto/bls12381.clv:4269)
+function Bls12Fp.ceq  (lib/crypto/bls12381.clv:4285)
   checks      remaining      none
   schedule    reordered      1 regions (25 items), validated
-function Bls12Fp.twoAdicity  (lib/crypto/bls12381.clv:4276)
+function Bls12Fp.twoAdicity  (lib/crypto/bls12381.clv:4292)
   checks      remaining      none
               removed        overflow (linear (1 facts, certificate checked)) 1
-function Bls12Fp.nonResidue  (lib/crypto/bls12381.clv:4297)
+function Bls12Fp.nonResidue  (lib/crypto/bls12381.clv:4313)
   checks      remaining      none
               removed        overflow (linear (1 facts, certificate checked)) 1
   schedule    reordered      2 regions (35 items), validated
-function Bls12Fp.divstepBatches  (lib/crypto/bls12381.clv:4318)
+function Bls12Fp.divstepBatches  (lib/crypto/bls12381.clv:4334)
   checks      remaining      overflow 2
   schedule    reordered      1 regions (12 items), validated
-function Bls12Fp.toSigned62  (lib/crypto/bls12381.clv:4322)
+function Bls12Fp.toSigned62  (lib/crypto/bls12381.clv:4338)
   checks      remaining      none
               removed        bounds (range) 5, shift (range) 5
   schedule    reordered      1 regions (44 items), validated
-function Bls12Fp.fromSigned62  (lib/crypto/bls12381.clv:4337)
+function Bls12Fp.fromSigned62  (lib/crypto/bls12381.clv:4353)
   checks      remaining      none
   schedule    reordered      1 regions (37 items), validated
 function Bls12Fr.condSub  (lib/crypto/bls12381.clv:3497)
@@ -161,507 +164,521 @@ function Bls12Fr.add  (lib/crypto/bls12381.clv:3510)
 function Bls12Fr.sub  (lib/crypto/bls12381.clv:3523)
   checks      remaining      none
   schedule    reordered      1 regions (40 items), validated
-function Bls12Fr.neg  (lib/crypto/bls12381.clv:3541)
+function Bls12Fr.addLazy  (lib/crypto/bls12381.clv:3545)
+  checks      remaining      none
+  schedule    reordered      3 regions (76 items), validated
+function Bls12Fr.neg  (lib/crypto/bls12381.clv:3557)
   checks      remaining      none
   schedule    reordered      1 regions (40 items), validated
-function Bls12Fr.dbl  (lib/crypto/bls12381.clv:3542)
+function Bls12Fr.dbl  (lib/crypto/bls12381.clv:3558)
   checks      remaining      none
   schedule    reordered      2 regions (59 items), validated
-function Bls12Fr.mul  (lib/crypto/bls12381.clv:3548)
+function Bls12Fr.mul  (lib/crypto/bls12381.clv:3564)
   checks      remaining      none
   schedule    reordered      13 regions (293 items), validated
-function Bls12Fr.mulCall  (lib/crypto/bls12381.clv:3550)
+function Bls12Fr.mulCall  (lib/crypto/bls12381.clv:3566)
   checks      remaining      none
   schedule    reordered      13 regions (293 items), validated
-function Bls12Fr.mulInline  (lib/crypto/bls12381.clv:3551)
+function Bls12Fr.mulInline  (lib/crypto/bls12381.clv:3567)
   checks      remaining      none
   schedule    reordered      13 regions (293 items), validated
-function Bls12Fr.wide  (lib/crypto/bls12381.clv:3556)
+function Bls12Fr.wide  (lib/crypto/bls12381.clv:3572)
   checks      remaining      none
   schedule    reordered      9 regions (157 items), validated
-function Bls12Fr.wideSq  (lib/crypto/bls12381.clv:3580)
+function Bls12Fr.wideSq  (lib/crypto/bls12381.clv:3596)
   checks      remaining      none
   schedule    reordered      6 regions (122 items), validated
-function Bls12Fr.foldPm  (lib/crypto/bls12381.clv:3621)
+function Bls12Fr.foldPm  (lib/crypto/bls12381.clv:3637)
   checks      remaining      none
   schedule    reordered      4 regions (105 items), validated
-function Bls12Fr.mulPm  (lib/crypto/bls12381.clv:3659)
+function Bls12Fr.mulPm  (lib/crypto/bls12381.clv:3675)
   checks      remaining      none
   schedule    reordered      13 regions (262 items), validated
-function Bls12Fr.mulFriendly  (lib/crypto/bls12381.clv:3663)
+function Bls12Fr.mulFriendly  (lib/crypto/bls12381.clv:3679)
   checks      remaining      none
   schedule    reordered      22 regions (313 items), validated
-function Bls12Fr.mulNoCarry  (lib/crypto/bls12381.clv:3710)
+function Bls12Fr.mulNoCarry  (lib/crypto/bls12381.clv:3726)
   checks      remaining      none
   schedule    reordered      13 regions (293 items), validated
-function Bls12Fr.mulCarry  (lib/crypto/bls12381.clv:3753)
+function Bls12Fr.mulCarry  (lib/crypto/bls12381.clv:3769)
   checks      remaining      none
   schedule    reordered      14 regions (329 items), validated
-function Bls12Fr.sq  (lib/crypto/bls12381.clv:3798)
+function Bls12Fr.sq  (lib/crypto/bls12381.clv:3814)
   checks      remaining      none
   schedule    reordered      13 regions (293 items), validated
-function Bls12Fr.sqCall  (lib/crypto/bls12381.clv:3800)
+function Bls12Fr.sqCall  (lib/crypto/bls12381.clv:3816)
   checks      remaining      none
   schedule    reordered      10 regions (227 items), validated
-function Bls12Fr.isZero  (lib/crypto/bls12381.clv:3802)
+function Bls12Fr.isZero  (lib/crypto/bls12381.clv:3818)
   checks      remaining      none
   schedule    reordered      1 regions (9 items), validated
-function Bls12Fr.eq  (lib/crypto/bls12381.clv:3807)
+function Bls12Fr.eq  (lib/crypto/bls12381.clv:3823)
   checks      remaining      none
   schedule    reordered      1 regions (17 items), validated
-function Bls12Fr.choose  (lib/crypto/bls12381.clv:3813)
+function Bls12Fr.choose  (lib/crypto/bls12381.clv:3829)
   checks      remaining      none
   schedule    reordered      1 regions (17 items), validated
-function Bls12Fr.toMont  (lib/crypto/bls12381.clv:3826)
+function Bls12Fr.toMont  (lib/crypto/bls12381.clv:3842)
   checks      remaining      none
   schedule    reordered      13 regions (293 items), validated
-function Bls12Fr.fromMont  (lib/crypto/bls12381.clv:3827)
+function Bls12Fr.fromMont  (lib/crypto/bls12381.clv:3843)
   checks      remaining      none
   schedule    reordered      9 regions (237 items), validated
-function Bls12Fr.pow  (lib/crypto/bls12381.clv:3841)
+function Bls12Fr.pow  (lib/crypto/bls12381.clv:3857)
   checks      remaining      none
   schedule    reordered      27 regions (596 items), validated
-function Bls12Fr.legendre  (lib/crypto/bls12381.clv:3855)
+function Bls12Fr.legendre  (lib/crypto/bls12381.clv:3871)
   checks      remaining      none
   schedule    reordered      3 regions (34 items), validated
-function Bls12Fr.updateFg  (lib/crypto/bls12381.clv:3868)
+function Bls12Fr.updateFg  (lib/crypto/bls12381.clv:3884)
   checks      remaining      none
   schedule    reordered      1 regions (140 items), validated
-function Bls12Fr.updateDe  (lib/crypto/bls12381.clv:3892)
+function Bls12Fr.updateDe  (lib/crypto/bls12381.clv:3908)
   checks      remaining      none
   schedule    reordered      1 regions (215 items), validated
-function Bls12Fr.normalize  (lib/crypto/bls12381.clv:3920)
+function Bls12Fr.normalize  (lib/crypto/bls12381.clv:3936)
   checks      remaining      none
   schedule    reordered      4 regions (109 items), validated
-function Bls12Fr.invPlain  (lib/crypto/bls12381.clv:3941)
+function Bls12Fr.invPlain  (lib/crypto/bls12381.clv:3957)
   checks      remaining      none
   schedule    reordered      1 regions (68 items), validated
-function Bls12Fr.inv  (lib/crypto/bls12381.clv:3960)
+function Bls12Fr.inv  (lib/crypto/bls12381.clv:3976)
   checks      remaining      none
   schedule    reordered      14 regions (296 items), validated
-function Bls12Fr.sqrt  (lib/crypto/bls12381.clv:3978)
+function Bls12Fr.sqrt  (lib/crypto/bls12381.clv:3994)
   checks      remaining      none
   schedule    reordered      110 regions (2427 items), validated
-function Bls12Fr.toBytes  (lib/crypto/bls12381.clv:4011)
+function Bls12Fr.toBytes  (lib/crypto/bls12381.clv:4027)
   checks      remaining      none
   schedule    reordered      1 regions (10 items), validated
-function Bls12Fr.fromBytes  (lib/crypto/bls12381.clv:4023)
+function Bls12Fr.fromBytes  (lib/crypto/bls12381.clv:4039)
   checks      remaining      none
   schedule    reordered      2 regions (30 items), validated
-function Bls12Fr.testOp  (lib/crypto/bls12381.clv:4045)
+function Bls12Fr.testOp  (lib/crypto/bls12381.clv:4061)
   checks      remaining      none
   schedule    reordered      31 regions (765 items), validated
-function Bls12Fr.negInvWord  (lib/crypto/bls12381.clv:4087)
+function Bls12Fr.negInvWord  (lib/crypto/bls12381.clv:4103)
   checks      remaining      precondition 1
-function Bls12Fr.powTwo  (lib/crypto/bls12381.clv:4104)
+function Bls12Fr.powTwo  (lib/crypto/bls12381.clv:4120)
   checks      remaining      none
   schedule    reordered      1 regions (30 items), validated
-function Bls12Fr.subSmall  (lib/crypto/bls12381.clv:4126)
+function Bls12Fr.subSmall  (lib/crypto/bls12381.clv:4142)
   checks      remaining      none
   schedule    reordered      1 regions (13 items), validated
-function Bls12Fr.addSmall  (lib/crypto/bls12381.clv:4138)
+function Bls12Fr.addSmall  (lib/crypto/bls12381.clv:4154)
   checks      remaining      none
   schedule    reordered      1 regions (13 items), validated
-function Bls12Fr.allOnesAbove  (lib/crypto/bls12381.clv:4150)
+function Bls12Fr.allOnesAbove  (lib/crypto/bls12381.clv:4166)
   checks      remaining      none
   schedule    reordered      1 regions (4 items), validated
-function Bls12Fr.shr  (lib/crypto/bls12381.clv:4157)
+function Bls12Fr.shr  (lib/crypto/bls12381.clv:4173)
   checks      remaining      overflow 1
               removed        overflow (linear (2 facts, certificate checked)) 1, bounds (linear (3 facts, certificate checked)) 1
   schedule    reordered      2 regions (20 items), validated
-function Bls12Fr.cmulMont  (lib/crypto/bls12381.clv:4172)
+function Bls12Fr.cmulMont  (lib/crypto/bls12381.clv:4188)
   checks      remaining      precondition 1, overflow 28
               removed        overflow (linear (1 facts, certificate checked)) 4
   schedule    reordered      1 regions (518 items), validated
-function Bls12Fr.cadd  (lib/crypto/bls12381.clv:4215)
+function Bls12Fr.cadd  (lib/crypto/bls12381.clv:4231)
   checks      remaining      none
   schedule    reordered      1 regions (29 items), validated
-function Bls12Fr.cneg  (lib/crypto/bls12381.clv:4230)
+function Bls12Fr.cneg  (lib/crypto/bls12381.clv:4246)
   checks      remaining      none
   schedule    reordered      2 regions (32 items), validated
-function Bls12Fr.charDiv  (lib/crypto/bls12381.clv:4245)
+function Bls12Fr.charDiv  (lib/crypto/bls12381.clv:4261)
   checks      remaining      div 1
               removed        div (linear (2 facts, certificate checked)) 7
   schedule    reordered      1 regions (42 items), validated
-function Bls12Fr.cpow  (lib/crypto/bls12381.clv:4259)
+function Bls12Fr.cpow  (lib/crypto/bls12381.clv:4275)
   checks      remaining      none
   schedule    reordered      1 regions (12 items), validated
-function Bls12Fr.ceq  (lib/crypto/bls12381.clv:4269)
+function Bls12Fr.ceq  (lib/crypto/bls12381.clv:4285)
   checks      remaining      none
   schedule    reordered      1 regions (17 items), validated
-function Bls12Fr.twoAdicity  (lib/crypto/bls12381.clv:4276)
+function Bls12Fr.twoAdicity  (lib/crypto/bls12381.clv:4292)
   checks      remaining      none
               removed        overflow (linear (1 facts, certificate checked)) 1
-function Bls12Fr.nonResidue  (lib/crypto/bls12381.clv:4297)
+function Bls12Fr.nonResidue  (lib/crypto/bls12381.clv:4313)
   checks      remaining      none
               removed        overflow (linear (1 facts, certificate checked)) 1
   schedule    reordered      2 regions (27 items), validated
-function Bls12Fr.divstepBatches  (lib/crypto/bls12381.clv:4318)
+function Bls12Fr.divstepBatches  (lib/crypto/bls12381.clv:4334)
   checks      remaining      overflow 2
   schedule    reordered      1 regions (12 items), validated
-function Bls12Fr.toSigned62  (lib/crypto/bls12381.clv:4322)
+function Bls12Fr.toSigned62  (lib/crypto/bls12381.clv:4338)
   checks      remaining      none
               removed        bounds (range) 3, shift (range) 3
   schedule    reordered      1 regions (30 items), validated
-function Bls12Fr.fromSigned62  (lib/crypto/bls12381.clv:4337)
+function Bls12Fr.fromSigned62  (lib/crypto/bls12381.clv:4353)
   checks      remaining      none
   schedule    reordered      1 regions (25 items), validated
-function Bls12Fp2.c0  (lib/crypto/bls12381.clv:5823)
+function Bls12Fp2.c0  (lib/crypto/bls12381.clv:5839)
   checks      remaining      none
   schedule    reordered      1 regions (13 items), validated
-function Bls12Fp2.c1  (lib/crypto/bls12381.clv:5828)
+function Bls12Fp2.c1  (lib/crypto/bls12381.clv:5844)
   checks      remaining      none
   schedule    reordered      1 regions (13 items), validated
-function Bls12Fp2.join  (lib/crypto/bls12381.clv:5833)
+function Bls12Fp2.join  (lib/crypto/bls12381.clv:5849)
   checks      remaining      none
   schedule    reordered      1 regions (25 items), validated
-function Bls12Fp2.part0  (lib/crypto/bls12381.clv:5841)
+function Bls12Fp2.part0  (lib/crypto/bls12381.clv:5857)
   checks      remaining      none
   schedule    reordered      1 regions (13 items), validated
-function Bls12Fp2.part1  (lib/crypto/bls12381.clv:5846)
+function Bls12Fp2.part1  (lib/crypto/bls12381.clv:5862)
   checks      remaining      none
   schedule    reordered      1 regions (13 items), validated
-function Bls12Fp2.mulBeta  (lib/crypto/bls12381.clv:5854)
+function Bls12Fp2.mulBeta  (lib/crypto/bls12381.clv:5870)
   checks      remaining      none
   schedule    reordered      1 regions (58 items), validated
-function Bls12Fp2.add  (lib/crypto/bls12381.clv:5857)
+function Bls12Fp2.add  (lib/crypto/bls12381.clv:5873)
   checks      remaining      none
   schedule    reordered      1 regions (11 items), validated
-function Bls12Fp2.sub  (lib/crypto/bls12381.clv:5859)
+function Bls12Fp2.sub  (lib/crypto/bls12381.clv:5875)
   checks      remaining      none
   schedule    reordered      1 regions (11 items), validated
-function Bls12Fp2.neg  (lib/crypto/bls12381.clv:5861)
+function Bls12Fp2.neg  (lib/crypto/bls12381.clv:5877)
   checks      remaining      none
   schedule    reordered      1 regions (7 items), validated
-function Bls12Fp2.dbl  (lib/crypto/bls12381.clv:5862)
+function Bls12Fp2.dbl  (lib/crypto/bls12381.clv:5878)
   checks      remaining      none
   schedule    reordered      1 regions (13 items), validated
-function Bls12Fp2.conj  (lib/crypto/bls12381.clv:5864)
+function Bls12Fp2.addLazy  (lib/crypto/bls12381.clv:5879)
+  checks      remaining      none
+  schedule    reordered      1 regions (13 items), validated
+function Bls12Fp2.conj  (lib/crypto/bls12381.clv:5881)
   checks      remaining      none
   schedule    reordered      1 regions (6 items), validated
-function Bls12Fp2.mul  (lib/crypto/bls12381.clv:5867)
+function Bls12Fp2.mul  (lib/crypto/bls12381.clv:5884)
   checks      remaining      none
   schedule    reordered      1 regions (18 items), validated
-function Bls12Fp2.sq  (lib/crypto/bls12381.clv:5881)
+function Bls12Fp2.sq  (lib/crypto/bls12381.clv:5898)
   checks      remaining      none
   schedule    reordered      1 regions (10 items), validated
-function Bls12Fp2.mulByGen  (lib/crypto/bls12381.clv:5898)
+function Bls12Fp2.mulByGen  (lib/crypto/bls12381.clv:5915)
   checks      remaining      none
   schedule    reordered      1 regions (6 items), validated
-function Bls12Fp2.mulByOnePlusGen  (lib/crypto/bls12381.clv:5900)
+function Bls12Fp2.mulByOnePlusGen  (lib/crypto/bls12381.clv:5917)
   checks      remaining      none
   schedule    reordered      1 regions (12 items), validated
-function Bls12Fp2.inv  (lib/crypto/bls12381.clv:5904)
+function Bls12Fp2.inv  (lib/crypto/bls12381.clv:5921)
   checks      remaining      none
   schedule    reordered      1 regions (13 items), validated
-function Bls12Fp2.frob  (lib/crypto/bls12381.clv:5911)
+function Bls12Fp2.frob  (lib/crypto/bls12381.clv:5928)
   checks      remaining      none
   schedule    reordered      1 regions (9 items), validated
-function Bls12Fp2.eq  (lib/crypto/bls12381.clv:5916)
+function Bls12Fp2.eq  (lib/crypto/bls12381.clv:5933)
   checks      remaining      none
   schedule    reordered      2 regions (11 items), validated
-function Bls12Fp2.choose  (lib/crypto/bls12381.clv:5917)
+function Bls12Fp2.choose  (lib/crypto/bls12381.clv:5934)
   checks      remaining      none
   schedule    reordered      1 regions (49 items), validated
-function Bls12Fp2.pow  (lib/crypto/bls12381.clv:5924)
+function Bls12Fp2.pow  (lib/crypto/bls12381.clv:5941)
   checks      remaining      none
   schedule    reordered      1 regions (11 items), validated
-function Bls12Fp2.sqrt  (lib/crypto/bls12381.clv:5941)
+function Bls12Fp2.sqrt  (lib/crypto/bls12381.clv:5958)
   checks      remaining      none
   schedule    reordered      1 regions (35 items), validated
-function Bls12Fp2.sgn0  (lib/crypto/bls12381.clv:5953)
+function Bls12Fp2.sgn0  (lib/crypto/bls12381.clv:5970)
   checks      remaining      none
   schedule    reordered      2 regions (26 items), validated
-function Bls12Fp2.toBytes  (lib/crypto/bls12381.clv:5956)
+function Bls12Fp2.toBytes  (lib/crypto/bls12381.clv:5973)
   checks      remaining      none
   schedule    reordered      1 regions (6 items), validated
-function Bls12Fp2.fromBytes  (lib/crypto/bls12381.clv:5966)
+function Bls12Fp2.fromBytes  (lib/crypto/bls12381.clv:5983)
   checks      remaining      none
   schedule    reordered      1 regions (6 items), validated
-function Bls12Fp2.ceq  (lib/crypto/bls12381.clv:5986)
+function Bls12Fp2.ceq  (lib/crypto/bls12381.clv:6003)
   checks      remaining      none
   schedule    reordered      2 regions (52 items), validated
-function Bls12Fp2.cpow  (lib/crypto/bls12381.clv:5994)
+function Bls12Fp2.cpow  (lib/crypto/bls12381.clv:6011)
   checks      remaining      none
   schedule    reordered      1 regions (12 items), validated
-function Bls12G1.neg  (lib/crypto/bls12381.clv:7358)
+function Bls12G1.neg  (lib/crypto/bls12381.clv:7376)
   checks      remaining      none
   schedule    reordered      1 regions (58 items), validated
-function Bls12G1.isIdentity  (lib/crypto/bls12381.clv:7359)
+function Bls12G1.isIdentity  (lib/crypto/bls12381.clv:7377)
   checks      remaining      none
   schedule    reordered      1 regions (14 items), validated
-function Bls12G1.addA0  (lib/crypto/bls12381.clv:7368)
+function Bls12G1.addA0  (lib/crypto/bls12381.clv:7386)
   checks      remaining      none
   schedule    reordered      1 regions (67 items), validated
-function Bls12G1.addAm3  (lib/crypto/bls12381.clv:7400)
+function Bls12G1.addAm3  (lib/crypto/bls12381.clv:7418)
   checks      remaining      none
   schedule    reordered      1 regions (87 items), validated
-function Bls12G1.addAny  (lib/crypto/bls12381.clv:7442)
+function Bls12G1.addAny  (lib/crypto/bls12381.clv:7460)
   checks      remaining      none
   schedule    reordered      1 regions (80 items), validated
-function Bls12G1.dblA0  (lib/crypto/bls12381.clv:7484)
+function Bls12G1.dblA0  (lib/crypto/bls12381.clv:7502)
   checks      remaining      none
   schedule    reordered      1 regions (38 items), validated
-function Bls12G1.dblAm3  (lib/crypto/bls12381.clv:7507)
+function Bls12G1.dblAm3  (lib/crypto/bls12381.clv:7525)
   checks      remaining      none
   schedule    reordered      1 regions (70 items), validated
-function Bls12G1.dblAny  (lib/crypto/bls12381.clv:7546)
+function Bls12G1.dblAny  (lib/crypto/bls12381.clv:7564)
   checks      remaining      none
   schedule    reordered      1 regions (64 items), validated
-function Bls12G1.toAffine  (lib/crypto/bls12381.clv:7590)
+function Bls12G1.toAffine  (lib/crypto/bls12381.clv:7608)
   checks      remaining      none
   schedule    reordered      1 regions (13 items), validated
-function Bls12G1.bitAt  (lib/crypto/bls12381.clv:7612)
+function Bls12G1.bitAt  (lib/crypto/bls12381.clv:7630)
   checks      remaining      none
               removed        bounds (range) 1
-function Bls12G1.window  (lib/crypto/bls12381.clv:7615)
+function Bls12G1.window  (lib/crypto/bls12381.clv:7633)
   checks      remaining      overflow 2
               removed        bounds (range) 6, overflow (linear (1 facts, certificate checked)) 11, overflow (linear (2 facts, certificate checked)) 17
   schedule    reordered      2 regions (12 items), validated
-function Bls12G1.lookup  (lib/crypto/bls12381.clv:7624)
+function Bls12G1.lookup  (lib/crypto/bls12381.clv:7642)
   checks      remaining      overflow 1
   schedule    reordered      1 regions (96 items), validated
-function Bls12G1.dbl5J  (lib/crypto/bls12381.clv:7641)
+function Bls12G1.dbl5J  (lib/crypto/bls12381.clv:7659)
   checks      remaining      none
   schedule    reordered      2 regions (33 items), validated
-function Bls12G1.mulPlain  (lib/crypto/bls12381.clv:7683)
+function Bls12G1.mulPlain  (lib/crypto/bls12381.clv:7701)
   checks      remaining      overflow 2
               removed        overflow (range) 47, bounds (range) 8, overflow (linear (1 facts, certificate checked)) 12, overflow (linear (2 facts, certificate checked)) 1
   schedule    reordered      3 regions (125 items), validated
-function Bls12G1.mul2  (lib/crypto/bls12381.clv:7693)
+function Bls12G1.mul2  (lib/crypto/bls12381.clv:7711)
   checks      remaining      overflow 4
               removed        overflow (range) 94, bounds (range) 16, overflow (linear (1 facts, certificate checked)) 24, overflow (linear (2 facts, certificate checked)) 2
   schedule    reordered      1 regions (13 items), validated
-function Bls12G1.mulShiftRound  (lib/crypto/bls12381.clv:7721)
+function Bls12G1.mulShiftRound  (lib/crypto/bls12381.clv:7739)
   checks      remaining      none
   schedule    reordered      1 regions (233 items), validated
-function Bls12G1.high  (lib/crypto/bls12381.clv:7746)
+function Bls12G1.high  (lib/crypto/bls12381.clv:7764)
   checks      remaining      none
   schedule    reordered      1 regions (13 items), validated
-function Bls12G1.mulGlv  (lib/crypto/bls12381.clv:7756)
+function Bls12G1.mulGlv  (lib/crypto/bls12381.clv:7774)
   checks      remaining      overflow 4
               removed        overflow (range) 94, bounds (range) 24, overflow (linear (1 facts, certificate checked)) 24, overflow (linear (2 facts, certificate checked)) 2
   schedule    reordered      42 regions (1095 items), validated
-function Bls12G1.encode  (lib/crypto/bls12381.clv:7792)
+function Bls12G1.encode  (lib/crypto/bls12381.clv:7810)
   checks      remaining      none
   schedule    reordered      1 regions (7 items), validated
-function Bls12G1.decode  (lib/crypto/bls12381.clv:7807)
+function Bls12G1.decode  (lib/crypto/bls12381.clv:7825)
   checks      remaining      none
   schedule    reordered      2 regions (25 items), validated
-function Bls12G1.reduceToScalar  (lib/crypto/bls12381.clv:7834)
+function Bls12G1.reduceToScalar  (lib/crypto/bls12381.clv:7852)
   checks      remaining      none
               removed        bounds (range) 4
   schedule    reordered      2 regions (26 items), validated
-function Bls12G1.ecdsaVerify  (lib/crypto/bls12381.clv:7854)
+function Bls12G1.ecdsaVerify  (lib/crypto/bls12381.clv:7872)
   checks      remaining      none
   schedule    reordered      31 regions (653 items), validated
-function Bls12G1.ecdh  (lib/crypto/bls12381.clv:7887)
+function Bls12G1.ecdh  (lib/crypto/bls12381.clv:7905)
   checks      remaining      none
   schedule    reordered      1 regions (13 items), validated
-function Bls12Fp6.part  (lib/crypto/bls12381.clv:6021)
+function Bls12Fp6.part  (lib/crypto/bls12381.clv:6038)
   checks      remaining      overflow 1, bounds 1
               removed        overflow (linear (1 facts, certificate checked)) 12, overflow (linear (2 facts, certificate checked)) 11, bounds (linear (2 facts, certificate checked)) 11
   schedule    reordered      1 regions (54 items), validated
-function Bls12Fp6.cpart  (lib/crypto/bls12381.clv:6026)
+function Bls12Fp6.cpart  (lib/crypto/bls12381.clv:6043)
   checks      remaining      overflow 1, bounds 1
               removed        overflow (linear (1 facts, certificate checked)) 12, overflow (linear (2 facts, certificate checked)) 11, bounds (linear (2 facts, certificate checked)) 11
   schedule    reordered      1 regions (54 items), validated
-function Bls12Fp6.join3  (lib/crypto/bls12381.clv:6031)
+function Bls12Fp6.join3  (lib/crypto/bls12381.clv:6048)
   checks      remaining      none
   schedule    reordered      1 regions (73 items), validated
-function Bls12Fp6.mulXi  (lib/crypto/bls12381.clv:6041)
+function Bls12Fp6.mulXi  (lib/crypto/bls12381.clv:6058)
   checks      remaining      none
   schedule    reordered      1 regions (14 items), validated
-function Bls12Fp6.add  (lib/crypto/bls12381.clv:6044)
+function Bls12Fp6.add  (lib/crypto/bls12381.clv:6061)
   checks      remaining      none
               removed        overflow (range) 144, bounds (range) 72
   schedule    reordered      1 regions (16 items), validated
-function Bls12Fp6.sub  (lib/crypto/bls12381.clv:6050)
+function Bls12Fp6.sub  (lib/crypto/bls12381.clv:6067)
   checks      remaining      none
               removed        overflow (range) 144, bounds (range) 72
   schedule    reordered      1 regions (16 items), validated
-function Bls12Fp6.neg  (lib/crypto/bls12381.clv:6056)
+function Bls12Fp6.neg  (lib/crypto/bls12381.clv:6073)
   checks      remaining      none
               removed        overflow (range) 72, bounds (range) 36
-function Bls12Fp6.dbl  (lib/crypto/bls12381.clv:6058)
+function Bls12Fp6.dbl  (lib/crypto/bls12381.clv:6075)
   checks      remaining      none
               removed        overflow (range) 144, bounds (range) 72
   schedule    reordered      1 regions (19 items), validated
-function Bls12Fp6.mul  (lib/crypto/bls12381.clv:6063)
+function Bls12Fp6.addLazy  (lib/crypto/bls12381.clv:6076)
+  checks      remaining      none
+              removed        overflow (range) 144, bounds (range) 72
+  schedule    reordered      1 regions (19 items), validated
+function Bls12Fp6.mul  (lib/crypto/bls12381.clv:6081)
   checks      remaining      none
               removed        overflow (range) 144, bounds (range) 72
   schedule    reordered      1 regions (66 items), validated
-function Bls12Fp6.sq  (lib/crypto/bls12381.clv:6081)
+function Bls12Fp6.sq  (lib/crypto/bls12381.clv:6099)
   checks      remaining      none
               removed        overflow (range) 72, bounds (range) 36
   schedule    reordered      1 regions (42 items), validated
-function Bls12Fp6.mulBase  (lib/crypto/bls12381.clv:6095)
+function Bls12Fp6.mulBase  (lib/crypto/bls12381.clv:6113)
   checks      remaining      none
               removed        overflow (range) 72, bounds (range) 36
   schedule    reordered      1 regions (13 items), validated
-function Bls12Fp6.mulByGen  (lib/crypto/bls12381.clv:6099)
+function Bls12Fp6.mulByGen  (lib/crypto/bls12381.clv:6117)
   checks      remaining      none
               removed        overflow (range) 72, bounds (range) 36
   schedule    reordered      1 regions (8 items), validated
-function Bls12Fp6.mulByOnePlusGen  (lib/crypto/bls12381.clv:6101)
+function Bls12Fp6.mulByOnePlusGen  (lib/crypto/bls12381.clv:6119)
   checks      remaining      none
               removed        overflow (range) 216, bounds (range) 108
-function Bls12Fp6.inv  (lib/crypto/bls12381.clv:6105)
+function Bls12Fp6.inv  (lib/crypto/bls12381.clv:6123)
   checks      remaining      none
               removed        overflow (range) 72, bounds (range) 36
   schedule    reordered      1 regions (50 items), validated
-function Bls12Fp6.frob  (lib/crypto/bls12381.clv:6117)
+function Bls12Fp6.frob  (lib/crypto/bls12381.clv:6135)
   checks      remaining      none
               removed        overflow (range) 72, bounds (range) 36
   schedule    reordered      1 regions (15 items), validated
-function Bls12Fp6.fromMont  (lib/crypto/bls12381.clv:6119)
+function Bls12Fp6.fromMont  (lib/crypto/bls12381.clv:6137)
   checks      remaining      none
               removed        overflow (range) 72, bounds (range) 36
-function Bls12Fp6.toMont  (lib/crypto/bls12381.clv:6121)
+function Bls12Fp6.toMont  (lib/crypto/bls12381.clv:6139)
   checks      remaining      none
               removed        overflow (range) 72, bounds (range) 36
-function Bls12Fp6.isZero  (lib/crypto/bls12381.clv:6124)
+function Bls12Fp6.isZero  (lib/crypto/bls12381.clv:6142)
   checks      remaining      none
               removed        overflow (range) 72, bounds (range) 36
-function Bls12Fp6.eq  (lib/crypto/bls12381.clv:6126)
+function Bls12Fp6.eq  (lib/crypto/bls12381.clv:6144)
   checks      remaining      none
               removed        overflow (range) 144, bounds (range) 72
   schedule    reordered      3 regions (17 items), validated
-function Bls12Fp6.sgn0  (lib/crypto/bls12381.clv:6136)
+function Bls12Fp6.sgn0  (lib/crypto/bls12381.clv:6154)
   checks      remaining      none
               removed        overflow (range) 72, bounds (range) 36
   schedule    reordered      2 regions (50 items), validated
-function Bls12Fp6.toBytes  (lib/crypto/bls12381.clv:6139)
+function Bls12Fp6.toBytes  (lib/crypto/bls12381.clv:6157)
   checks      remaining      none
               removed        overflow (range) 72, bounds (range) 36
   schedule    reordered      6 regions (87 items), validated
-function Bls12Fp6.fromBytes  (lib/crypto/bls12381.clv:6147)
+function Bls12Fp6.fromBytes  (lib/crypto/bls12381.clv:6165)
   checks      remaining      none
   schedule    reordered      3 regions (83 items), validated
-function Bls12Fp6.cpow  (lib/crypto/bls12381.clv:6188)
+function Bls12Fp6.cpow  (lib/crypto/bls12381.clv:6206)
   checks      remaining      none
   schedule    reordered      1 regions (12 items), validated
-function Bls12G2.neg  (lib/crypto/bls12381.clv:7358)
+function Bls12G2.neg  (lib/crypto/bls12381.clv:7376)
   checks      remaining      none
   schedule    reordered      1 regions (9 items), validated
-function Bls12G2.eq  (lib/crypto/bls12381.clv:7364)
+function Bls12G2.eq  (lib/crypto/bls12381.clv:7382)
   checks      remaining      none
   schedule    reordered      4 regions (22 items), validated
-function Bls12G2.toAffine  (lib/crypto/bls12381.clv:7590)
+function Bls12G2.toAffine  (lib/crypto/bls12381.clv:7608)
   checks      remaining      none
   schedule    reordered      1 regions (16 items), validated
-function Bls12G2.bitAt  (lib/crypto/bls12381.clv:7612)
+function Bls12G2.bitAt  (lib/crypto/bls12381.clv:7630)
   checks      remaining      none
               removed        bounds (range) 1
-function Bls12G2.window  (lib/crypto/bls12381.clv:7615)
+function Bls12G2.window  (lib/crypto/bls12381.clv:7633)
   checks      remaining      overflow 2
               removed        bounds (range) 6, overflow (linear (1 facts, certificate checked)) 11, overflow (linear (2 facts, certificate checked)) 17
   schedule    reordered      2 regions (12 items), validated
-function Bls12G2.lookup  (lib/crypto/bls12381.clv:7624)
+function Bls12G2.lookup  (lib/crypto/bls12381.clv:7642)
   checks      remaining      overflow 1
   schedule    reordered      1 regions (96 items), validated
-function Bls12G2.mulPlain  (lib/crypto/bls12381.clv:7683)
+function Bls12G2.mulPlain  (lib/crypto/bls12381.clv:7701)
   checks      remaining      overflow 2
               removed        overflow (range) 47, bounds (range) 8, overflow (linear (1 facts, certificate checked)) 12, overflow (linear (2 facts, certificate checked)) 1
   schedule    reordered      3 regions (126 items), validated
-function Bls12G2.mul2  (lib/crypto/bls12381.clv:7693)
+function Bls12G2.mul2  (lib/crypto/bls12381.clv:7711)
   checks      remaining      overflow 4
               removed        overflow (range) 94, bounds (range) 16, overflow (linear (1 facts, certificate checked)) 24, overflow (linear (2 facts, certificate checked)) 2
   schedule    reordered      1 regions (13 items), validated
-function Bls12G2.mulShiftRound  (lib/crypto/bls12381.clv:7721)
+function Bls12G2.mulShiftRound  (lib/crypto/bls12381.clv:7739)
   checks      remaining      none
   schedule    reordered      1 regions (233 items), validated
-function Bls12G2.high  (lib/crypto/bls12381.clv:7746)
+function Bls12G2.high  (lib/crypto/bls12381.clv:7764)
   checks      remaining      none
   schedule    reordered      1 regions (13 items), validated
-function Bls12G2.mulGlv  (lib/crypto/bls12381.clv:7756)
+function Bls12G2.mulGlv  (lib/crypto/bls12381.clv:7774)
   checks      remaining      overflow 4
               removed        overflow (range) 94, bounds (range) 24, overflow (linear (1 facts, certificate checked)) 24, overflow (linear (2 facts, certificate checked)) 2
   schedule    reordered      42 regions (1112 items), validated
-function Bls12G2.encode  (lib/crypto/bls12381.clv:7792)
+function Bls12G2.encode  (lib/crypto/bls12381.clv:7810)
   checks      remaining      none
   schedule    reordered      1 regions (7 items), validated
-function Bls12G2.decode  (lib/crypto/bls12381.clv:7807)
+function Bls12G2.decode  (lib/crypto/bls12381.clv:7825)
   checks      remaining      none
   schedule    reordered      2 regions (27 items), validated
-function Bls12G2.reduceToScalar  (lib/crypto/bls12381.clv:7834)
+function Bls12G2.reduceToScalar  (lib/crypto/bls12381.clv:7852)
   checks      remaining      none
               removed        bounds (range) 4
   schedule    reordered      2 regions (38 items), validated
-function Bls12G2.ecdsaVerify  (lib/crypto/bls12381.clv:7854)
+function Bls12G2.ecdsaVerify  (lib/crypto/bls12381.clv:7872)
   checks      remaining      none
   schedule    reordered      31 regions (653 items), validated
-function Bls12G2.ecdh  (lib/crypto/bls12381.clv:7887)
+function Bls12G2.ecdh  (lib/crypto/bls12381.clv:7905)
   checks      remaining      none
   schedule    reordered      1 regions (13 items), validated
-function Bls12Fp12.join  (lib/crypto/bls12381.clv:5833)
+function Bls12Fp12.join  (lib/crypto/bls12381.clv:5849)
   checks      remaining      none
   schedule    reordered      1 regions (6 items), validated
-function Bls12Fp12.mulBeta  (lib/crypto/bls12381.clv:5854)
+function Bls12Fp12.mulBeta  (lib/crypto/bls12381.clv:5870)
   checks      remaining      none
               removed        overflow (range) 72, bounds (range) 36
   schedule    reordered      1 regions (11 items), validated
-function Bls12Fp12.add  (lib/crypto/bls12381.clv:5857)
+function Bls12Fp12.add  (lib/crypto/bls12381.clv:5873)
   checks      remaining      none
               removed        overflow (range) 288, bounds (range) 144
   schedule    reordered      2 regions (38 items), validated
-function Bls12Fp12.sub  (lib/crypto/bls12381.clv:5859)
+function Bls12Fp12.sub  (lib/crypto/bls12381.clv:5875)
   checks      remaining      none
               removed        overflow (range) 288, bounds (range) 144
   schedule    reordered      2 regions (38 items), validated
-function Bls12Fp12.neg  (lib/crypto/bls12381.clv:5861)
+function Bls12Fp12.neg  (lib/crypto/bls12381.clv:5877)
   checks      remaining      none
               removed        overflow (range) 144, bounds (range) 72
   schedule    reordered      2 regions (26 items), validated
-function Bls12Fp12.dbl  (lib/crypto/bls12381.clv:5862)
+function Bls12Fp12.dbl  (lib/crypto/bls12381.clv:5878)
   checks      remaining      none
               removed        overflow (range) 288, bounds (range) 144
   schedule    reordered      2 regions (38 items), validated
-function Bls12Fp12.conj  (lib/crypto/bls12381.clv:5864)
+function Bls12Fp12.addLazy  (lib/crypto/bls12381.clv:5879)
+  checks      remaining      none
+              removed        overflow (range) 288, bounds (range) 144
+  schedule    reordered      2 regions (38 items), validated
+function Bls12Fp12.conj  (lib/crypto/bls12381.clv:5881)
   checks      remaining      none
               removed        overflow (range) 72, bounds (range) 36
   schedule    reordered      1 regions (13 items), validated
-function Bls12Fp12.mul  (lib/crypto/bls12381.clv:5867)
+function Bls12Fp12.mul  (lib/crypto/bls12381.clv:5884)
   checks      remaining      none
               removed        overflow (range) 792, bounds (range) 396
-function Bls12Fp12.sq  (lib/crypto/bls12381.clv:5881)
+function Bls12Fp12.sq  (lib/crypto/bls12381.clv:5898)
   checks      remaining      none
               removed        overflow (range) 864, bounds (range) 432
-function Bls12Fp12.mulByGen  (lib/crypto/bls12381.clv:5898)
+function Bls12Fp12.mulByGen  (lib/crypto/bls12381.clv:5915)
   checks      remaining      none
               removed        overflow (range) 72, bounds (range) 36
   schedule    reordered      1 regions (11 items), validated
-function Bls12Fp12.mulByOnePlusGen  (lib/crypto/bls12381.clv:5900)
+function Bls12Fp12.mulByOnePlusGen  (lib/crypto/bls12381.clv:5917)
   checks      remaining      none
               removed        overflow (range) 360, bounds (range) 180
   schedule    reordered      1 regions (19 items), validated
-function Bls12Fp12.inv  (lib/crypto/bls12381.clv:5904)
+function Bls12Fp12.inv  (lib/crypto/bls12381.clv:5921)
   checks      remaining      none
               removed        overflow (range) 288, bounds (range) 144
-function Bls12Fp12.isZero  (lib/crypto/bls12381.clv:5915)
+function Bls12Fp12.isZero  (lib/crypto/bls12381.clv:5932)
   checks      remaining      none
               removed        overflow (range) 144, bounds (range) 72
-function Bls12Fp12.eq  (lib/crypto/bls12381.clv:5916)
+function Bls12Fp12.eq  (lib/crypto/bls12381.clv:5933)
   checks      remaining      none
               removed        overflow (range) 288, bounds (range) 144
   schedule    reordered      6 regions (34 items), validated
-function Bls12Fp12.pow  (lib/crypto/bls12381.clv:5924)
+function Bls12Fp12.pow  (lib/crypto/bls12381.clv:5941)
   checks      remaining      none
   schedule    reordered      1 regions (11 items), validated
-function Bls12Fp12.sqrt  (lib/crypto/bls12381.clv:5941)
+function Bls12Fp12.sqrt  (lib/crypto/bls12381.clv:5958)
   checks      remaining      none
               removed        overflow (range) 792, bounds (range) 396
   schedule    reordered      11 regions (109 items), validated
-function Bls12Fp12.sgn0  (lib/crypto/bls12381.clv:5953)
+function Bls12Fp12.sgn0  (lib/crypto/bls12381.clv:5970)
   checks      remaining      none
               removed        overflow (range) 72, bounds (range) 36
-function Bls12Fp12.toBytes  (lib/crypto/bls12381.clv:5956)
+function Bls12Fp12.toBytes  (lib/crypto/bls12381.clv:5973)
   checks      remaining      none
   schedule    reordered      1 regions (6 items), validated
-function Bls12Fp12.fromBytes  (lib/crypto/bls12381.clv:5966)
+function Bls12Fp12.fromBytes  (lib/crypto/bls12381.clv:5983)
   checks      remaining      none
   schedule    reordered      1 regions (6 items), validated
-function Bls12Fp12.cpow  (lib/crypto/bls12381.clv:5994)
+function Bls12Fp12.cpow  (lib/crypto/bls12381.clv:6011)
   checks      remaining      none
   schedule    reordered      1 regions (12 items), validated
 function blsMul01  (lib/crypto/bls12381.clv:115)
@@ -709,7 +726,7 @@ function bls_g2_mul  (lib/crypto/bls12381.clv:300)
 function bls_pairing  (lib/crypto/bls12381.clv:305)
   checks      remaining      none
   schedule    reordered      2 regions (26 items), validated
-function crypto::gcdSteps  (lib/crypto/bls12381.clv:4737)
+function crypto::gcdSteps  (lib/crypto/bls12381.clv:4753)
   checks      remaining      none
   schedule    reordered      1 regions (38 items), validated
 function hwSha256Ch  (lib/crypto/bls12381.clv:17)
