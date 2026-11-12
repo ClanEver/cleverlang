@@ -140,3 +140,34 @@ export suspend fun leftover(n: U64): U64 {
   for (i in 0u64 until n) { ch.send(Bytes.zeros(i)) }
   if (n > 2u64) { ch.receive().len + n } else n
 }
+
+// a buffer moved into a task at its spawn (the parent keeps a reference: the task's block
+// is made unique), changed there and returned
+export suspend fun movedIn(n: U64): U64 = scope {
+  var b = ramp(n, 2u64)
+  val keep = b.share()
+  val t = spawn {
+    var c = b
+    c.push(100u64)
+    c
+  }
+  val r = t.await()
+  total(r) * 1000u64 + total(keep)
+}
+
+// a fresh buffer moved into each task of a loop
+export suspend fun loopMove(n: U64): U64 {
+  val ch = Channel<U64>(n + 1u64)
+  scope {
+    for (i in 0u64 until n) {
+      val b = ramp(i, 1u64)
+      spawn {
+        val mine = b
+        ch.send(total(mine))
+      }
+    }
+  }
+  var s = 0u64
+  for (i in 0u64 until n) { s = s + ch.receive() }
+  s
+}

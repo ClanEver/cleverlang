@@ -1,0 +1,1 @@
+err_conc_move_loop.clv:5:5: `b` was moved at 5:5; write `b.share()` before the move to keep a second reference

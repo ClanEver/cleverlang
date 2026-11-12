@@ -50,3 +50,17 @@
 3
 >>> leftover 10
 10
+>>> movedIn 0
+100000
+>>> movedIn 4
+116016
+>>> movedIn 200
+40140000
+>>> loopMove 0
+0
+>>> loopMove 1
+0
+>>> loopMove 5
+20
+>>> loopMove 60
+35990

@@ -1881,11 +1881,13 @@ partial def callE (t : Ty) (callee : String) (args : List Core.CallArg) (dst : O
     fail s!"call of {callee}: expected {f.params.length} arguments, got {args.length}"
   let (ops, post) ← callArgs (f.params.zip args)
   -- SPEC-v3 §10.11: a heap value sent to another task (a channel element, a message
-  -- argument) is made unique first, so no block is referenced from two tasks
-  let crossing := callee.startsWith "clv$chsend$" || callee.startsWith "clv$send$"
+  -- argument, a value moved into a task at its spawn) is made unique first, so no block is
+  -- referenced from two tasks
+  let crossing := callee.startsWith "clv$chsend$" || callee.startsWith "clv$send$" ||
+    (f.isExtern && f.isSuspend && callee.endsWith "$spawn")
   let ops ← if crossing && ops.length == f.params.length then
       (f.params.zip ops).mapM fun (q, o) => do
-        if q.ty.isHeap then
+        if q.ty.isHeap && q.mode == .own then
           let u ← fresh .ptr "sent"
           emit (.call .direct [u] Heap.uniqueFn [o, .imm .w64 (← taskEsz q.ty)])
           pure (Operand.local u)

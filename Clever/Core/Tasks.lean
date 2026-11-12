@@ -1,4 +1,5 @@
 import Clever.Core.ParOutline
+import Clever.Core.Moves
 
 /-!
 # Clever.Core.Tasks — captures and lending of `spawn { }` (SPEC-v3 §10.2)
@@ -11,7 +12,9 @@ and checks the structured-concurrency rules of §10.2 on a whole function body:
 * **Captures.** A variable the body reads or writes that it does not bind is a capture:
   written (assigned, written through, lent `&mut`) → a `&mut` capture; else a scalar of the
   enclosing function's own (`val`, `var`, by-value parameter) → copied at the spawn; else
-  (memory: arrays, records, slices, heap values, borrowed parameters) → a `&` capture. A
+  (memory: arrays, records, slices, heap values, borrowed parameters) → a `&` capture,
+  except that a flat heap value of the enclosing function's own (`Bytes`, `String`, `Buf<T>`
+  of a scalar) that the body moves is moved in (§10.11: made unique at the spawn). A
   capability (§4.4) is used by at most one task, even when it is only read (an oracle read
   consumes an answer), so every capture of one is *exclusive*, like `&mut`.
 * **Lending.** A task lends its `&`/`&mut` captures from its spawn to the end of the
@@ -57,9 +60,14 @@ def captures (isCap : Ty → Bool) (body : Expr) : Except String (List Capture) 
   for e in evs do
     if let .use n t m := e then
       if bound.contains n || out.any (·.name == n) then continue
+      let flatHeap := match t with
+        | .str => true
+        | .buf e => e.isScalar
+        | _ => false
       let mode : BorrowMode :=
         if writes.contains n then .refMut
         else if m == .own && !t.isAggregate && !t.isSlice && !t.isHeap && !isCap t then .own
+        else if m == .own && flatHeap && Moves.movesE Ty.isHeap n body then .own
         else .ref
       out := out ++ [{ name := n, ty := t, mode, binder := m, excl := mode == .refMut || isCap t }]
   pure out

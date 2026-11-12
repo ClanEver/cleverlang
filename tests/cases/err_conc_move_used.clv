@@ -1,0 +1,10 @@
+// SPEC-v3 §10.11: a heap value moved into a task belongs to the task; the parent cannot
+// use it after the spawn
+export suspend fun f(n: U64): U64 = scope {
+  val b = Bytes.zeros(n)
+  val t = spawn {
+    val mine = b
+    mine.len
+  }
+  t.await() + b.len
+}

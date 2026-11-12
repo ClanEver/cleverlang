@@ -1,0 +1,11 @@
+// SPEC-v3 §10.11: one heap value moved into a task in every iteration of a loop
+export suspend fun f(n: U64): U64 = scope {
+  val b = Bytes.zeros(n)
+  for (i in 0u64 until n) {
+    spawn {
+      val mine = b
+      mine.len
+    }
+  }
+  n
+}

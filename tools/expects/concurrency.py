@@ -549,6 +549,16 @@ def register(m):
     def hleftover(n):
         return add(64, 0, n) if n > 2 else n
 
+    def hmoved(n):
+        b = hramp(n, 2)
+        return add(64, mul(64, htotal(b + [100]), 1000), htotal(b))
+
+    def hloopmove(n):
+        s = 0
+        for i in range(n):
+            s = add(64, s, htotal(hramp(i, 1)))
+        return s
+
     CASE["conc_heapmsg"] = [
         ("results", hresults, [[0], [1], [5], [300]]),
         ("siblings", hsiblings, [[0], [4], [100]]),
@@ -557,6 +567,8 @@ def register(m):
         ("actor", hactor, [[0], [1], [4], [40]]),
         ("strings", hstrings, [[0], [1], [5], [12]]),
         ("leftover", hleftover, [[0], [2], [3], [10]]),
+        ("movedIn", hmoved, [[0], [4], [200]]),
+        ("loopMove", hloopmove, [[0], [1], [5], [60]]),
     ]
 
     # ------------------------------------------------------------------ conc_types
