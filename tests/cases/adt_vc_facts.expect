@@ -1,0 +1,44 @@
+>>> pick 0
+100
+>>> pick 100
+300
+>>> pick 205
+106
+>>> pick 4294967295
+234
+>>> buckets 2
+3
+>>> buckets 9
+518
+>>> buckets 16
+65549
+>>> buckets 1
+trap: precondition failed
+>>> buckets 17
+trap: precondition failed
+>>> buckets 255
+trap: precondition failed
+>>> add 100 4294967195
+4294967295
+>>> add 100 4294967196
+trap: overflow
+>>> add 101 0
+trap: precondition failed
+>>> add 0 4294967295
+4294967295
+>>> bumped 98 3
+100
+>>> bumped 0 0
+100
+>>> bumped 100 1
+100
+>>> bumped 101 0
+trap: precondition failed
+>>> direct Percent(40)
+100
+>>> direct Percent(100)
+100
+>>> direct Percent(101)
+trap: invalid value at a boundary
+>>> direct Percent(4294967295)
+trap: invalid value at a boundary

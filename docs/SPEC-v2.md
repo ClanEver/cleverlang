@@ -205,6 +205,7 @@ one; exactness is itself established by a fact or a query (depth at most 2).
 | trap guard `if (c) trap` passed | `¬c` | always |
 | `for (i in lo until hi)` body | `lo ≤ i ≤ hi − 1` | always |
 | `requires` clause, inside `f$impl` | each top-level conjunct that is a comparison, its operands linearized from the clause **as Lower lowers it** (§1.2; checked arithmetic in a clause is exact, because a wrapping operation in it would have trapped in the wrapper before `f$impl` ran); calls in the clause are inlined when the callee is a single pure expression, otherwise their result is an opaque atom | always; these are ghost facts: no code is emitted (unlike SPEC-v1 §6.4 assumes) |
+| the invariant of a value class (SPEC-v3 §1.2), inside a function with a by-value or `&` parameter `c` of that class | the class's `requires` over the field of `c`, loaded once at entry (every read of `c.v` is that load) | always; ghost facts, as for `requires` |
 | proven `ensures` (with `--use-proofs`, SPEC-v1 §6.4 item 3) | the same, for the clause's comparison conjuncts | the manifest entry is `proven` (kernel only) and its key matches |
 | loads, `vload`, calls, other prims | result is an opaque atom with its range axiom | always |
 

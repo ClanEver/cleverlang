@@ -57,3 +57,15 @@ args  = ["{setup}", "2048", "9"]
 stdout = "{setup}.expect"
 value = 923094
 tolerance = 0
+
+# SPEC-v3 §1.2: a value class's invariant is a fact about its field inside a function taking
+# one (tests/cases/adt_vc_facts.clv): the bounds check of `table[pct.v]`, the overflow checks
+# of `100 - pct.v` and the shift and overflow checks of `bucketsIn` go, while the overflow
+# check of `pct.v + x` stays: 14 sites without the facts, 9 with them (2026-11-13). The helpers
+# are inlined into the exports, so the pin is of the whole program.
+[[expect]]
+name  = "value-class facts: adt_vc_facts static trap sites"
+kind  = "static"
+build = "clever c tests/cases/adt_vc_facts.clv"
+value = 9
+tolerance = 0

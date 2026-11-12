@@ -741,6 +741,49 @@ def register(m):
             out.append((fn, lambda *_, f=f, v=v: f(*v), [t]))
     CASE["adt_boundary"] = out
 
+    # ------------------------------------------------------------------ adt_vc_facts
+
+    BNDV = "invalid value at a boundary"
+
+    def window(w):
+        if not (2 <= w <= 16):
+            raise Trap(PRE)
+        return w
+
+    def vc_pick(x):
+        p = percent(x % 101)
+        return add(32, 3 * p, 100 - p)
+
+    def vc_bumped(v, n):
+        p = percent(v)
+        for _ in range(n):
+            p = p + 1 if p < 100 else 0
+        return 100 - p
+
+    def vc_direct(p):
+        if p > 100:
+            raise Trap(BNDV)
+        return 100
+
+    vc_entries = [
+        ("pick", vc_pick, [[0], [100], [205], [M32]]),
+        ("buckets", lambda w: (1 << window(w)) - 1 + (window(w) - 2), [[2], [9], [16], [1], [17], [255]]),
+        ("add", lambda v, x: add(32, percent(v), x), [[100, M32 - 100], [100, M32 - 99], [101, 0], [0, M32]]),
+        ("bumped", vc_bumped, [[98, 3], [0, 0], [100, 1], [101, 0]]),
+    ]
+    vc_entries.append(("direct", vc_direct,
+                       [["Percent(40)"], ["Percent(100)"], ["Percent(101)"], ["Percent(4294967295)"]],
+                       [[40], [100], [101], [M32]]))
+    out = []
+    for e in vc_entries:
+        if len(e) == 3:
+            out.append(e)
+            continue
+        fn, f, texts, vals = e
+        for t, v in zip(texts, vals):
+            out.append((fn, lambda *_, f=f, v=v: f(*v), [t]))
+    CASE["adt_vc_facts"] = out
+
     # ------------------------------------------------------------------ adt_rec_*
     # (in a function of their own: their helper names stay apart from the cases above)
     def rec_cases():

@@ -1,0 +1,41 @@
+// Value-class invariants as facts (SPEC-v3 §1.2, SPEC-v2 §1.3): every value of a value class
+// with `requires` was built by its checked constructor or checked at the boundary, so inside
+// a function taking one (by value or `&`) the invariant holds of its field. `pct.v <= 100`
+// removes the bounds check of `table[pct.v]` and the overflow check of `100 - pct.v`
+// (pinned in tests/perf/expect/checks.toml: no trap site in `pickIn` and `restIn`). A `&mut`
+// parameter gets no fact, and the checks a fact does not imply stay.
+
+value class Percent(val v: U32) requires v <= 100u32
+
+value class Window(val w: U8) requires w >= 2u8 && w <= 16u8
+
+fun pickIn(pct: Percent, table: &Array<U32, 101>): U32 = table[pct.v]
+
+fun restIn(pct: &Percent): U32 = 100u32 - pct.v
+
+// `1 << w` and `w - 2` need no check: 2 <= w <= 16
+fun bucketsIn(win: Window): U32 = (1u32 << win.w.toU32()) - 1u32 + (win.w - 2u8).toU32()
+
+// the fact does not reach past the invariant: `pct.v + x` still checks for overflow
+fun addIn(pct: Percent, x: U32): U32 = pct.v + x
+
+fun bump(pct: &mut Percent) { pct = Percent(if (pct.v < 100u32) pct.v + 1u32 else 0u32) }
+
+export fun pick(x: U32): U32 {
+  var t = [0u32; 101]
+  for (i in 0u64 until 101u64) { t[i] = i.truncU32() * 3u32 }
+  val p = Percent(x % 101u32)
+  pickIn(p, t) + restIn(p)
+}
+
+export fun buckets(w: U8): U32 = bucketsIn(Window(w))
+
+export fun add(v: U32, x: U32): U32 = addIn(Percent(v), x)
+
+export fun bumped(v: U32, n: U32): U32 {
+  var p = Percent(v)
+  for (i in 0u32 until n) { bump(p) }
+  restIn(p)
+}
+
+export fun direct(p: Percent): U32 = restIn(p) + p.v

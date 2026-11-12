@@ -673,13 +673,23 @@ Files: `Clever/Core/Elab/Data.lean`, `Clever/Flow/Lower/Data.lean`,
   ext_duplicate,ext_builtin,ext_field_unqualified,value_two_fields,value_mixed,copy_nocast,
   extern,vc_extern}`. Models in `tools/expects/data.py`.
 
+**Value-class invariants as facts (2026-11-13, `lang-data`).** Every value of a value class
+with `requires` was built by `C$new` or checked at the boundary (`C$ok`), so inside a function
+taking one by value or by `&` (not `&mut`) Lower loads its field once at entry, reads `c.v` as
+that local, and lowers the class's `requires` over it as ghost code (SPEC-v2 §1.3, as a
+function's own `requires`): the fact engine then removes the checks the invariant implies
+(`Percent(v) requires v <= 100`: `table[p.v]` on an `Array<_, 101>`, `100 - p.v`). Lower only;
+the interpreter and the Lean model are unchanged. `tests/cases/adt_vc_facts` (all targets),
+pinned in `tests/perf/expect/checks.toml` (14 trap sites without the facts, 9 with them).
+
 **Not built (remaining for `data`):**
 
 - **The representation of `T`** for a value class in Flow, C and the ABI: a value class is a
   one-field record, so it is passed by pointer like one (a `Percent` export parameter is a
   pointer to 4 bytes, not a `uint32_t`). The Lean model's one-field `structure` is built.
-- **Value-class invariants as facts** about `c.v` in the v2 fact set (checks that the
-  invariant implies are not removed yet).
+- **Value-class invariants as facts** beyond parameters: a value class read out of a record
+  field, an array element, an enum payload or a local holds its invariant too, but its field
+  is a load there and the fact is not stated (parameters are built, below).
 - **Boundary checks on extern and capability-member results** (`--caps=host`): an extern
   whose signature holds an enum, `Option` or `Result` is rejected (`not implemented yet`,
   `err_adt_extern`). A value class with `requires` inside an array, an enum, `Option` or
@@ -5067,6 +5077,9 @@ in the commit.
 - 2026-11-13 (`lang-data`): §3.11: `Codec` derives on recursive enums through a fuelled
   decoder `E$codecDec` (the 2026-11-12 `not implemented yet` is lifted; `err_derive_codec_rec`
   became the positive `derive_codec_rec`).
+- 2026-11-13 (`lang-data`): §1.2: a value-class invariant is a fact about the field of a
+  by-value or `&` parameter (SPEC-v2 §1.3 gains the row); other places a value class is read
+  from are still not covered.
 
 ## 16. curvekit: fields and curves
 

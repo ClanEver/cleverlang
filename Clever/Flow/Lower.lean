@@ -229,6 +229,10 @@ structure St where
   end of the scope in reverse order). A heap enum's entry names the function that drops
   the value at its address (`Flow/HeapEnum.lean`); a handle's entry has none. -/
   heapScopes : List (Array (Operand × Option String)) := []
+  /-- The field of each by-value or `&` parameter of a value class with `requires`, loaded
+  once at entry (SPEC-v3 §1.2): `p.v` reads this local, so the invariant, assumed as ghost
+  code on it, is a fact about every read (the parameter's memory is never written). -/
+  vcFields : Std.HashMap String Operand := {}
 
 abbrev M := ReaderT Ctx (StateT St (Except String))
 
@@ -260,7 +264,7 @@ def newLabel (pfx : String) : M String := do
   pure s!"{pfx}{s.labels}"
 
 def bindVar (n : String) (b : Binding) : M Unit :=
-  modify fun s => { s with vars := s.vars.insert n b }
+  modify fun s => { s with vars := s.vars.insert n b, vcFields := s.vcFields.erase n }
 
 def localTy (id : LocalId) : M VTy := do
   match (← get).locals[id]? with
@@ -1009,6 +1013,8 @@ partial def scalar (e : Core.Expr) : M (Option Operand) := do
     | _, _ => fail s!"intrinsic {op.name}: wrong number of arguments"
   | .call t pos callee args => atSite pos (exprText 4 e) (callE t callee args none)
   | .field t recv rname _ idx =>
+    if let .var _ n _ := recv then
+      if let some o := (← get).vcFields[n]? then return some o
     let a ← aggPtr recv
     loadTy t (addOffset a (← fieldOff rname idx))
   | .index t pos arr idx chk =>
@@ -2539,6 +2545,31 @@ def lowerFunc (ctx : Ctx) (f : Core.Func) (name : String) (part : Part) (exporte
           | _ => none
         for r in f.requires do
           let _ ← assumeConjunct var len r.clause s!"requires {r.text}"
+        -- SPEC-v3 §1.2: a value class's invariant holds of every value of it (each one is
+        -- built by `C$new` or checked at the boundary): for a parameter that is not `&mut`,
+        -- its field is loaded once and the class's `requires`, over that local, is ghost code
+        for q in f.params do
+          let .record rn := q.ty | continue
+          if q.mode == .refMut then continue
+          let some nf := (← read).funcs[rn ++ "$new"]? | continue
+          let [fp] := nf.params | continue
+          if nf.requires.isEmpty then continue
+          let some (.mem ptr) := (← get).vars[q.name]? | continue
+          let v ← loadTy fp.ty (addOffset { base := ptr } (← fieldOff rn 0))
+          let some v := v | continue
+          let saved := (← get).vars
+          let savedVc := (← get).vcFields
+          bindVar fp.name (.val (some v))
+          for r in nf.requires do
+            for c in conjuncts r.clause do
+              let lbl ← newLabel "ghost$"
+              let (_, code) ← collect do
+                modify fun s => { s with ghost := true }
+                let g ← scalar c
+                modify fun s => { s with ghost := false }
+                if let some g := g then emit (.assume g s!"ghost invariant {rn}: {r.text}")
+              emit (.block lbl code)
+          modify fun s => { s with vars := saved, vcFields := savedVc.insert q.name v }
         -- SPEC-v2 §1.3: every conjunct, lowered as the wrapper lowers it, as ghost code in
         -- a `ghost$` block that the optimizer reads and then deletes (no code is emitted)
         for r in f.requires do
