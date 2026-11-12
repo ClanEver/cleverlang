@@ -207,6 +207,10 @@ tests/io/run.sh
 inputs: tests/sim/ tests/cases/
 tests/sim/run.sh
 
+@@ thread runtime: par for, nested fork-join, work stealing, TSan (SPEC-v1 §10.7, SPEC-v3 §10.9)
+inputs: tests/par/ runtime/ examples/par_hash.clv tests/cases/conc_nested.clv
+tests/par/run.sh
+
 @@ packages: imports, visibility, lock, update review, fetch, hermetic builds (SPEC-v3 §8)
 inputs: tests/packages/ lib/
 tests/packages/run.sh

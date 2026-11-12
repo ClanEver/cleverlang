@@ -6736,8 +6736,10 @@ partial def elabStmt (s : Syntax.Stmt) : ElabM (List Stmt) := withTupleOk false 
     -- `&mut Slice<T>`. Core has no node of its own for it: a `ChunkBind` with `n = 0` whose
     -- source is the place `X.sub(0, n)` carries `X` and `n` to `ParOutline`, which turns the
     -- loop into plain Core.
-    if let [s] := srcs then
-      if par == .cpu && !s.exact then
+    -- Several `chunks(n)` sources (SPEC-v3 §10.4) zip their chunks; their counts must agree.
+    if par == .cpu && !srcs.isEmpty && srcs.all (!·.exact) then
+      let mut els : List (Syntax.ChunkSrc × Place × Ty × BorrowMode × Expr) := []
+      for s in srcs do
         unless ← isPlaceSyntax s.src do
           throwAt s.src.pos "a chunk loop source must be a slice or array place"
         let (pl, k) ← elabPlaceExpr s.src
@@ -6745,18 +6747,24 @@ partial def elabStmt (s : Syntax.Stmt) : ElabM (List Stmt) := withTupleOk false 
           | throwAt s.src.pos s!"`chunks` needs a slice or an array, found {pl.ty}"
         unless sliceElem et do
           throwAt s.src.pos s!"`chunks` needs elements of type U8, U16, U32 or U64, found {et}"
-        unless (match k with | some .var | some (.param .refMut) => true | _ => false) do
+        let mode : BorrowMode := match k with
+          | some .var | some (.param .refMut) => .refMut
+          | _ => .ref
+        if els.isEmpty && mode != .refMut then
           throwAt s.src.pos "the source of a `par for` must be writable (a `var` or a `&mut` parameter)"
         let ne ← elabExpr s.size (some .u64)
-        pushScope
-        let il ← bindLocal p idx .u64 .forVar
-        let l ← bindLocal s.pos s.name (.slice et) (.param .refMut)
-        pushScope
-        let body' ← inLoop .par (elabStmtList body)
-        popScope
-        popScope
-        return [.forChunks p .cpu il.uname
-          [.mk l.uname (.sub (.slice et) s.pos pl (.lit .u64 0) ne false) et 0 .refMut] body']
+        els := els ++ [(s, pl, et, mode, ne)]
+      pushScope
+      let il ← bindLocal p idx .u64 .forVar
+      let mut cbs : List ChunkBind := []
+      for (s, pl, et, mode, ne) in els do
+        let l ← bindLocal s.pos s.name (.slice et) (.param mode)
+        cbs := cbs ++ [.mk l.uname (.sub (.slice et) s.pos pl (.lit .u64 0) ne false) et 0 mode]
+      pushScope
+      let body' ← inLoop .par (elabStmtList body)
+      popScope
+      popScope
+      return [.forChunks p .cpu il.uname cbs body']
     let mut binds : List (Pos × String × Place × Ty × Nat × BorrowMode) := []
     for s in srcs do
       unless s.exact do

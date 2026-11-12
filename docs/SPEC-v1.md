@@ -1120,7 +1120,11 @@ Two forms:
   root. This is the form to use.
 - `par for (i, c in X.chunks(n)) { body }`: `X` is a slice place with a writable root, `n`
   is a run-time `U64`. `i: U64` is the chunk number; `c` is a `&mut Slice<T>` borrow of
-  chunk `i`; the last chunk may be short.
+  chunk `i`; the last chunk may be short. Since SPEC-v3 §10.4 up to three `chunks(n)`
+  sources zip their chunks (`par for (i, a1 in A.chunks(h), t1 in T.chunks(h))`): the first
+  has a writable root, the others are `&mut` or `&` by their roots, each has its own size,
+  and their chunk counts must be equal (trap `index out of bounds` otherwise, as for
+  `chunksExact`). `chunks(n)` and `chunksExact(N)` sources do not mix.
 
 ### 10.2 Rules (compile errors otherwise)
 
@@ -1132,9 +1136,13 @@ Inside the body:
   by-value parameters (read); `&` and `&mut` parameters (read, or passed as `&`). No
   assignment to an outer `var`, no outer place as a `&mut` argument.
 - The body may declare its own locals and call functions.
-- No `return`, no nested `par for`, no `extern` calls. The last two are **transitive**:
-  they are checked on the outlined function and everything it calls, since a host function
-  called from workers would see concurrent, out-of-order calls.
+- No `return`, no `extern` calls. The latter is **transitive**: it is checked on the
+  outlined function and everything it calls, since a host function called from workers
+  would see concurrent, out-of-order calls.
+- A `par for` (or a parallel `let`, SPEC-v3 §10.4) *may* sit inside a body, directly or in
+  a function the body calls, including a recursive one (nested fork-join, SPEC-v3 §10.4;
+  until then it was an error). The nested construct obeys these rules for its own body, so
+  it cannot write what the enclosing body declared either.
 
 ### 10.3 Semantics
 
@@ -1170,14 +1178,16 @@ void clv_par_for(uint64_t count, void *ctx,
                  void (*fn)(void *ctx, uint64_t lo, uint64_t hi));
 ```
 
-`count <= 1`, a call from inside a worker, `CLEVER_THREADS=1`, or a build with
-`-DCLEVER_RT_SEQUENTIAL` calls `fn(ctx, 0, count)`. Otherwise the range is cut into grains
-of `max(1, count / (threads * 8))` indices: macOS runs `dispatch_apply_f` over the grains;
-other systems use a lazily created pthread pool (size `CLEVER_THREADS` or the number of
-online CPUs) whose workers and the caller claim grains from an atomic counter. (One
-`dispatch_apply` index per chunk measured 10–11 ns of overhead per 64-byte leaf in review,
-which would cap the §14.2 leaf workload near 5x.) A trap in a worker is `__builtin_trap()` and
-ends the process, the same as anywhere else.
+`count <= 1`, `CLEVER_THREADS=1`, or a build with `-DCLEVER_RT_SEQUENTIAL` calls
+`fn(ctx, 0, count)`. Otherwise the range is cut into grains of `max(1, count / (threads *
+8))` indices and run on the **work-stealing pool** of SPEC-v3 §10.9 (since 2026-11-12, on
+every OS; it replaced `dispatch_apply_f` on macOS and the shared-counter pthread pool
+elsewhere): per-thread deques, lazy binary splitting of the range, and a call from inside
+a range (a nested `par for` or parallel `let`) forks on the calling thread's deque instead
+of running sequentially. (One `dispatch_apply` index per chunk measured 10–11 ns of
+overhead per 64-byte leaf in review, which would cap the §14.2 leaf workload near 5x; the
+grain keeps that cost per grain.) A trap in a worker is `__builtin_trap()` and ends the
+process, the same as anywhere else.
 
 ### 10.5 GPU launch
 

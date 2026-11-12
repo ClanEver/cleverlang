@@ -1,0 +1,1 @@
+err_conc_rec_mut.clv:4:18: `v` is declared outside this `par(..)`: a component may read it, but not assign it

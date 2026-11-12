@@ -70,10 +70,12 @@ def callsOf (e : Expr) : List (String × Pos) :=
     | _ => acc) [] e
 
 mutual
-/-- Calls made inside the body of a `par for` (whose iterations run as separate thunks). -/
+/-- Calls made inside the body of a `par(gpu) for` (a Metal kernel, which cannot recurse).
+A CPU `par for` or parallel `let` may make recursive calls (SPEC-v3 §10.4): its outlined
+body joins the recursive group and carries the measure (`ParOutline.run`). -/
 partial def parCallsS : Stmt → List (String × Pos)
   | .forChunks _ par _ _ body =>
-    if par.isPar then body.flatMap fun s => foldStmt (fun acc x => match x with
+    if par == .gpu then body.flatMap fun s => foldStmt (fun acc x => match x with
         | .call _ p c _ => acc ++ [(c, p)]
         | _ => acc) [] s
     else body.flatMap parCallsS
@@ -193,7 +195,7 @@ def check (funcs : List Func) (norm : String → String := id) : Except String (
           throw (p.errorAt s!"the `requires` clause of `{f.name}` calls `{c}`, which is in its own recursive group")
       for (c, p) in ((f.body.map parCallsE).getD []) do
         if comp.contains (norm c) then
-          throw (p.errorAt s!"a recursive call (`{c}`) cannot be inside a `par for` body")
+          throw (p.errorAt s!"a recursive call (`{c}`) cannot be inside a `par(gpu) for` body")
     for f in members do groups := (f.name, comp) :: groups
   for f in funcs do
     if !f.decreases.isEmpty && (groups.lookup f.name).isNone then

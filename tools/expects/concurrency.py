@@ -167,3 +167,182 @@ def register(m):
         ("pipeline", pipe, [[0], [1], [5], [40]]),
         ("stuck", stuck, [[1]]),
     ]
+
+    # ------------------------------------------------------------------ conc_nested
+    # §10.4 nested fork-join: every `par(..)` and `par for` is its sequential reading.
+    shl, shr, bnot, OOB = m.shl, m.shr, m.bnot, m.OOB
+    MEASURE = "recursion measure did not decrease"
+    M64 = 2**64 - 1
+
+    def nfib(n):
+        if n < 2:
+            return n
+        a = nfib(n - 1)
+        b = nfib(n - 2)
+        return add(64, a, b)
+
+    def tsum(v, i, d):
+        if i >= len(v) or d == 0:
+            return 0
+        a = tsum(v, 2 * i + 1, d - 1)
+        b = tsum(v, 2 * i + 2, d - 1)
+        return add(64, add(64, v[i], a), b)
+
+    def stuck_rec(n):
+        if n == 0:
+            return 0
+        stuck_rec(n - 1)
+        raise Trap(MEASURE)  # the second component calls `stuck(n)`: no decrease
+
+    def chunk_count(ln, n):
+        return div(ln, n) + (1 if ln % n != 0 else 0)
+
+    def chunks(ln, n, i):
+        off = i * n
+        return off, min(n, ln - off)
+
+    # `msort` on a[lo:lo+n] with scratch t[lo:lo+n] (the two lists are changed in place)
+    def isort(a, lo, n):
+        for i in range(1, n):
+            x = a[lo + i]
+            j = i
+            while j > 0 and a[lo + j - 1] > x:
+                a[lo + j] = a[lo + j - 1]
+                j -= 1
+            a[lo + j] = x
+
+    def merge(a, lo, n, h, t, tn):
+        i, j = 0, h
+        for k in range(n):
+            if k >= tn:
+                raise Trap(OOB)
+            if j >= n or (i < h and a[lo + i] <= a[lo + j]):
+                t[lo + k] = a[lo + i]
+                i += 1
+            else:
+                t[lo + k] = a[lo + j]
+                j += 1
+
+    def msort(a, t, lo, n, tn, d):
+        if n <= 3 or d == 0:
+            isort(a, lo, n)
+            return
+        h = n - n // 2
+        ca, ct = chunk_count(n, h), chunk_count(tn, h)
+        if ca != ct:
+            raise Trap(OOB)
+        for i in range(ca):
+            off, ln = chunks(n, h, i)
+            _, tln = chunks(tn, h, i)
+            msort(a, t, lo + off, ln, tln, d - 1)
+        merge(a, lo, n, h, t, tn)
+        if tn != n:
+            raise Trap(OOB)
+        for k in range(n):
+            a[lo + k] = t[lo + k]
+
+    def sort(a, t):
+        a, t = list(a), list(t)
+        msort(a, t, 0, len(a), len(t), 64)
+        return Out(None, ("a", a), ("t", t))
+
+    def zip_bad(a, b):
+        a = list(a)
+        ca, cb = chunk_count(len(a), 2), chunk_count(len(b), 2)
+        if ca != cb:
+            raise Trap(OOB)
+        for i in range(ca):
+            a[2 * i] = b[2 * i]
+        return Out(None, ("a", a), ("b", list(b)))
+
+    def zip_sizes(a, b):
+        a = list(a)
+        ca, cb = chunk_count(len(a), 1), chunk_count(len(b), 3)
+        if ca != cb:
+            raise Trap(OOB)
+        for i in range(ca):
+            off, ln = chunks(len(b), 3, i)
+            s = sum(b[off:off + ln]) % 2**32
+            a[i] = (s + i) % 2**32
+        return Out(None, ("a", a))
+
+    def queens(n, cols, d1, d2, row):
+        if row >= n:
+            return 1
+        counts = [0] * 16
+        full = shl(64, 1, n) - 1
+        free = full & bnot(64, cols | d1 | d2)
+        for c in range(16):
+            if c < n and (shr(64, free, c) & 1) == 1:
+                b = shl(64, 1, c)
+                counts[c] = queens(n, cols | b, shl(64, d1 | b, 1) & full,
+                                   shr(64, d2 | b, 1), row + 1)
+        s = 0
+        for c in range(16):
+            s = add(64, s, counts[c])
+        return s
+
+    def nqueens(n):
+        return 0 if n > 16 else queens(n, 0, 0, 0, 0)
+
+    def nest(buf, n):
+        buf = list(buf)
+        for i in range(chunk_count(len(buf), n)):
+            off, ln = chunks(len(buf), n, i)
+            for j in range(chunk_count(ln, 2)):
+                buf[off + 2 * j] = add(64, mul(64, i, 10), j)
+        return Out(None, ("buf", buf))
+
+    def nest_call(buf, n):
+        buf = list(buf)
+        for i in range(chunk_count(len(buf), n)):
+            off, ln = chunks(len(buf), n, i)
+            for j in range(chunk_count(ln, 2)):
+                p = off + 2 * j
+                buf[p] = add(64, add(64, buf[p], i), j)
+        return Out(None, ("buf", buf))
+
+    def pair(a):
+        p, q = add(64, a, 1), add(64, a, 2)
+        return mul(64, p, q)
+
+    def rowsum(k):
+        a = [0] * 8
+        for i in range(8):
+            a[i] = add(64, mul(64, k, i), pair(i))
+        s = 0
+        for i in range(8):
+            s = add(64, s, a[i])
+        return s
+
+    def both3(a):
+        u, v = mul(64, a, 2), mul(64, a, 3)
+        return add(64, u, v)
+
+    def mixed(a):
+        x = pair(a)
+        y = rowsum(a)
+        z = both3(a)
+        return add(64, add(64, x, y), z)
+
+    perm = [5, 3, 9, 1, 7, 2, 8, 2, 0, 4]
+    big = [(i * 2654435761) % 1000 for i in range(37)]
+    CASE["conc_nested"] = [
+        ("pfib", nfib, [[0], [1], [2], [20]]),
+        ("treeSum", lambda v: tsum(v, 0, 64),
+         [[[]], [[5]], [[1, 2, 3, 4, 5, 6, 7]], [list(range(100))], [[M64, 0, 1]],
+          [[1, M64, 0, 0, 1]]]),
+        ("treeSumDepth", lambda v, d: tsum(v, 0, d),
+         [[[1, 2, 3, 4, 5, 6, 7], 2], [[1, 2, 3, 4, 5, 6, 7], 0], [list(range(40)), 3]]),
+        ("pstuck", stuck_rec, [[0], [1], [3]]),
+        ("sort", sort, [[perm, [0] * 10], [[], []], [[3, 1], [0, 0]], [[4, 3, 2, 1], [9, 9, 9, 9]],
+                        [big, [0] * 37], [[M64, 0, M64, 1, 2, 0], [0] * 6],
+                        [perm, [0] * 4], [perm, [0] * 9]]),
+        ("zipBad", zip_bad, [[[1, 2, 3], [4, 5, 6]], [[1, 2, 3], [4, 5, 6, 7, 8]], [[], []]]),
+        ("zipSizes", zip_sizes, [[[0, 0, 0], [1, 2, 3, 4, 5, 6, 7]], [[0, 0], [M32, 1, 0, 2]],
+                                 [[0, 0], [1, 2]]]),
+        ("nqueens", nqueens, [[0], [1], [2], [4], [6], [8], [17]]),
+        ("nest", nest, [[[0] * 7, 3], [[0] * 4, 1], [[9] * 5, 5]]),
+        ("nestCall", nest_call, [[[1] * 5, 3], [[0, M64], 1], [[M64, 0], 2]]),
+        ("mixed", mixed, [[5], [0], [2**32], [2**61]]),
+    ]

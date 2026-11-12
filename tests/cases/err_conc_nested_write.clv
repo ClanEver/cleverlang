@@ -1,0 +1,9 @@
+// SPEC-v3 §10.4: a nested `par for` follows the rules of its own body: it may not write
+// a local of the enclosing `par for` body
+export fun f(buf: &mut Slice<U64>, n: U64) {
+  par for (i, c in buf.chunks(n)) {
+    var acc = 0u64
+    par for (j, d in c.chunks(2)) { acc = acc + d[0] }
+    c[0] = acc
+  }
+}

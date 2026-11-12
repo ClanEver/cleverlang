@@ -1,0 +1,4 @@
+// SPEC-v3 §10.4: zipped `chunks(n)` sources need distinct roots
+export fun f(a: &mut Slice<U64>) {
+  par for (i, x in a.chunks(2), y in a.chunks(2)) { x[0] = y[0] }
+}

@@ -1403,7 +1403,9 @@ check with `clever checks`.
      the caller's measure on its own parameters. The check is a trap site like any other and
      leaves only by proof (the v2 `checks` engine removes it like a `while` measure).
      A recursive function may not be `inline` or `@hw`, a recursive call may not be inside
-     a `par for` body, and a `requires` clause may not call a member of its own group.
+     a `par(gpu) for` body (a CPU `par for` or parallel `let` may hold one, §10.4: its
+     outlined body joins the group and carries the measure, §10.9), and a `requires`
+     clause may not call a member of its own group.
 - Without either: error `recursive function needs a structural argument or decreases (..);
   or make it partial fun` (§4.2).
 - The stack limit applies (§2.5): recursive functions are check points.
@@ -3476,9 +3478,41 @@ parsed today in `Parser.lean`) or a parallel `let` (at least two components), so
 never overlap; a variable named `par` stays legal elsewhere. Each `ei` may read captured
 places through `&` and may not assign outer places, allocate on the heap, use a
 capability, or call non-`pure` `extern`s (`pure extern` calls such as `sha256` are
-allowed; the rules of SPEC-v1 §10.2 and §2.3). The C runtime runs the components on the `par for` pool; other targets run them in
-order. Trap: the first trap in sequential order is the meaning; in a parallel run any trap
-aborts (unobservable, as SPEC-v1 §10.3).
+allowed; the rules of SPEC-v1 §10.2 and §2.3). The C runtime runs the components on the
+work-stealing pool (§10.9); other targets run them in order. Trap: the first trap in
+sequential order is the meaning; in a parallel run any trap aborts (unobservable, as
+SPEC-v1 §10.3).
+
+**Nested fork-join** (2026-11-12). A parallel `let` or a CPU `par for` may appear inside a
+component, inside a `par for` body, and in any function they call, **including recursive
+functions** (a recursive call may sit in a component or a body). So recursive
+divide-and-conquer is written directly:
+
+```kotlin
+fun fib(n: U64): U64 decreases (n) =
+  if (n < 2u64) n else { val (a, b) = par(fib(n - 1u64), fib(n - 2u64)); a + b }
+
+fun msort(a: &mut Slice<U64>, t: &mut Slice<U64>, d: U64) decreases (d) {
+  if (a.len <= 24u64 || d == 0u64) { isort(a) } else {
+    val h = a.len - a.len / 2u64
+    par for (i, ca in a.chunks(h), ct in t.chunks(h)) { msort(ca, ct, d - 1u64) }
+    merge(a, h, t)
+    a.copyFrom(t)
+  }
+}
+```
+
+Every rule above and in SPEC-v1 §10.2 stays, applied to each construct on its own: a
+nested component or body may not write what the enclosing one declared (its locals, its
+chunk variables, its `&mut` parameters), may not allocate, and so on; the borrow and
+capture rules are unchanged (a capture of an enclosing outlined body is a `&` there, so
+the ownership checker sees the nesting too). Disjoint writes into one buffer go through
+`par for` chunks, which may now be zipped: several `chunks(n)` sources, each with its own
+size, whose counts must agree (SPEC-v1 §10.1; the mergesort above splits `a` and its
+scratch `t` together). The meaning is still the sequential left-to-right reading, so the
+interpreter, the Lean model and every target agree and the differential tests apply
+unchanged. A recursive measure is checked exactly where the sequential call checks it
+(§10.9). Not nested: `par(gpu) for` (a kernel holds no `par`, and no recursion).
 
 ### 10.5 Lowering
 
@@ -3532,7 +3566,8 @@ scheduler are heap allocations):
   component (no assignment, `&mut` borrow or write of an outer place, no `return`, no
   nested `par for` or parallel `let`, no non-`pure` extern reached) and outlines it into
   `f$parK(k, &mut cells.., captures..)`, which Lower runs through `Inst.par` like a
-  `par for`; `Moves.lean`'s par-body rule refuses heap work. `val (a, b) = par(..)` binds
+  `par for`; `Moves.lean`'s par-body rule refuses heap work. (The "no nested `par for` or
+  parallel `let`" check was dropped on 2026-11-12: nested fork-join, §10.4, §10.9.) `val (a, b) = par(..)` binds
   the components directly, so they may be arrays and records; `par(..)` as a value is a
   tuple, and tuples hold scalars (v1 §4), so a tuple-valued `par` has scalar components.
   The model is the left-to-right reading, so the Lean model runs it.
@@ -3582,7 +3617,9 @@ scheduler are heap allocations):
   the deterministic simulation (the `-DCLEVER_SIM` of §10.5 is their only mode).
 - **Tests.** `conc_parlet`, `conc_tasks` (with a synchronous twin), `conc_actors`
   (an actor, a channel pipeline, a deadlock) against `tools/expects/concurrency.py`;
-  `err_conc_*` (`par(x)`, a component assigning, allocating or nesting, spawn outside a
+  `conc_nested` (§10.9); `err_conc_*` (`par(x)`, a component assigning or allocating,
+  a nested `par for` writing the enclosing body's local, zipped chunks of one root, a
+  recursive component writing the function's `&mut`, spawn outside a
   scope, `&mut` captured by two tasks or in a loop, the parent using or writing what it
   lent, a capability captured by two tasks, `share()` of a captured value, a borrow sent
   to an actor, logic and `partial` calling suspend, `scope` outside a suspend fun, a task
@@ -3606,6 +3643,107 @@ scheduler are heap allocations):
   inferred, so they cannot be passed to functions yet); `net.split()`.
 - When several tasks trap with different reasons, the reason the interpreter reports
   depends on the schedule (that a trap happens does not).
+
+### 10.9 Nested fork-join and the work-stealing runtime (stream `par`, 2026-11-12)
+
+**Front end** (`Core/ParOutline.lean`, `Core/Recursion.lean`, `Core/Elab.lean`).
+
+- `ParOutline` no longer refuses a `par for` or parallel `let` inside a body, nor one
+  reached through a call. Outlining recurses: the body of `f$parK` is rewritten in turn,
+  so a nested construct becomes `f$parJ` called from `f$parK`. The arguments and chunk
+  sources left in the enclosing body are rewritten with that body's capture modes (a
+  variable captured by the outer body is a `&` parameter there), and the outer modes are
+  restored after the inner body is outlined; so the ownership checker checks every level.
+- **Recursion.** `Recursion.check` refuses a recursive call only inside a `par(gpu) for`
+  body. A body outlined from a member of a recursive group joins the group
+  (`Func.recGroup`) and carries the measure: every member's `decreases` gets one more
+  component, `2^32` for the written functions and `2^32 - d` for a body at nesting depth
+  `d`, over the same parameters (every outlined body of a recursive function receives the
+  by-value parameters its measure reads, as extra captures). A call into a body keeps the
+  written components and lowers the last, so it always passes; a call from a body back
+  into a member compares the written components exactly as the direct call did (on
+  equality the last component is `2^32`, not below `2^32 - d`), so it traps `recMeasure`
+  exactly when the sequential call would. Lower's guard and the Lean model's
+  `decreasing_by` treat the outlined bodies like any other member.
+- **Zipped `chunks(n)`.** Elab accepts up to three `chunks(n)` sources (SPEC-v1 §10.1);
+  `ParOutline` emits, per source in order, its length, size and count (`n = 0` traps
+  `division by zero`), then for every source after the first `[0][count != count0]`
+  (trap `index out of bounds` exactly when the counts differ), then the loop over the
+  first count passing one `sub` per source.
+
+**C runtime** (`runtime/clever_rt.c`, the interface of SPEC-v1 §10.4 unchanged). A pool of
+the calling (root) thread and `CLEVER_THREADS - 1` workers (default: the online CPUs),
+started on first use, parked on a condition variable when no root runs. Each thread owns
+a fixed Chase-Lev deque (1024 entries) of tasks; a task is `(fn, ctx, lo, hi, grain,
+done)` in the stack frame of the call that forked it, so a fork allocates nothing.
+`clv_par_for(count, ctx, fn)` on a pool thread runs `[0, count)` by **lazy binary
+splitting**: while more than a grain is left and its deque holds fewer than
+`CLEVER_SLACK` tasks (default 2), it pushes the upper half and continues with the lower
+half; otherwise it runs one grain and checks again. A thread joining a task that was
+stolen runs other stolen tasks until it is done (no blocking). Idle workers steal from
+random victims. So a fork costs a push and a pop when nothing is stolen, and a call deep
+in a recursion while every thread is busy (the deque already has slack) costs a size
+check and direct calls: the sequential fallback below the grain size is decided at run
+time from the observed load, not from a fixed depth. Grain: `max(1, count / (threads *
+8))`, so a parallel `let` forks per component and a flat `par for` per grain as before.
+A second host thread entering while a root runs gets a sequential run. Results are
+deterministic: the components cannot race (§10.2, SPEC-v1 §10.2), and the meaning is the
+sequential reading; the only schedule-dependent outcome is *which* trap ends a trapping
+run, unobservable as before.
+
+**Other targets.** The interpreter and the Lean model run the sequential reading. wasm-c,
+wasm-direct and JS run it sequentially too (`thunk(ctx, 0, count)`: no wasm threads in
+v3, and the JS target is single-threaded), which the meaning allows.
+
+**Tests.** `tests/cases/conc_nested` (all seven targets): fork-join Fibonacci, a tree sum
+with checked additions, a component whose recursive call does not decrease, mergesort
+over zipped chunks (with scratch buffers of the wrong length), zipped sources of
+different sizes and counts, N-Queens by a `par for` in a recursive function, a `par for`
+in a `par for` body directly and through two calls, a parallel `let` and a `par for`
+inside components; models in `tools/expects/concurrency.py`. `err_conc_nested_write`,
+`err_conc_zip_alias`, `err_conc_rec_mut` (above). The three tests that pinned the old
+"no nesting" error (`err_par_nested`, `err_par_nested_call`, `err_conc_par_nested`) are
+removed: their programs are legal now and their shapes run in `conc_nested` (`nest`,
+`nestCall`, `mixed`). `tests/par/run.sh` (now a section of `tests/run.sh`) runs
+`conc_nested` through `tests/par/nested_driver.c` at sizes that fork deeply, on 1, 2, 16
+and all threads, with and without ThreadSanitizer, against the sequential build.
+
+**Not built.** Heap reads in components: §2.3 allows reading captured heap values through
+`&`, but `Moves.lean` still refuses any heap-typed expression in a parallel body, and
+recursive enums (§1.7 D4) are not built, so a tree sum over a recursive enum is not
+expressible yet; `bench/forkjoin` sums a tree of index links instead. Heap allocation in
+components (the `out of memory` point would depend on the schedule; it needs per-task
+budgets, §10.2). The suspend-task executor (C5) does not use this pool yet.
+
+### 10.10 Automatic parallelism of independent pure calls (design only)
+
+Nested fork-join makes the next step a compiler decision rather than a runtime one:
+turning `val a = f(x); val b = g(y)` into `par(f(x), g(y))` when that cannot change the
+meaning. Design:
+
+1. **Independence** is already decided by the checks of §10.4: two adjacent `val`s (or
+   two arguments of one call, or the operands of a binary operator, all evaluated left to
+   right) may run in parallel when neither reads what the other writes (no `&mut`
+   argument, no assignment, no capability, `Effects` (§4.3) says neither allocates nor
+   calls a non-`pure` extern) and the second does not use the first's result. A pass after
+   `Effects` and before `ParOutline` rewrites such a pair into a parallel `let`, which the
+   existing outlining and checks then handle; a pair that fails the checks is left alone
+   (no error: the programmer did not ask for it).
+2. **Traps** keep their meaning: the parallel `let`'s meaning is the left-to-right one, so
+   the first trap in sequential order is still the meaning and a parallel run that traps
+   aborts, exactly as for a written `par`.
+3. **Profitability** is the hard part: a fork costs about the price of a few calls when no
+   thread is idle, far more when it splits a tiny computation. Only calls whose cost is
+   unbounded or large are candidates: a call into a recursive group (the shape of
+   divide-and-conquer), or a call whose static cost (`Flow/ExpandCost`) exceeds a
+   threshold measured per target. The runtime's lazy splitting (§10.9) already makes a
+   wrong guess cheap when the machine is busy, so the static threshold can be coarse.
+4. **Where it is off**: inside `par(gpu)` kernels, in `const fun`/comptime code, under
+   `@noauto` (a function attribute to opt out), and on targets that run `par`
+   sequentially (no change in meaning, so nothing to gain or lose).
+5. **Tests**: every differential case compiled with and without the pass must give the
+   same results on every target (the pass only rewrites into constructs with the same
+   meaning), plus counting tests of which pairs it rewrote.
 
 ---
 

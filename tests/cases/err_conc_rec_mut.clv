@@ -1,0 +1,8 @@
+// SPEC-v3 §10.4: a recursive function's component may not write the function's `&mut`
+fun walk(v: &mut Slice<U64>, d: U64): U64 decreases (d) {
+  if (d == 0u64) { 0u64 } else {
+    val (a, b) = par(walk(v, d - 1u64), d)
+    a + b
+  }
+}
+export fun f(v: &mut Slice<U64>): U64 = walk(v, 3u64)

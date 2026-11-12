@@ -9,8 +9,9 @@ ownership checker. For every `par for` it
 
 1. checks the rules of §10.2 on the body: the roots of the sources are not named; nothing
    declared outside the body is assigned, borrowed as `&mut` or written through; no
-   `return`; no nested `par for`; and, transitively through every function the body calls,
-   no `extern` call and no `par for`;
+   `return`; and, transitively through every function the body calls, no `extern` call.
+   A nested `par for` or parallel `let` is allowed (SPEC-v3 §10.4, nested fork-join): it
+   is outlined in turn, with the same checks on its own body;
 2. moves the body into a function `f$parK(i, chunks.., captures..)`. A capture is a
    variable the body reads: a scalar or `Vec` is passed by value, anything in memory as a
    `&` borrow. The outlined function is ordinary Core, so the ownership checker, the Lean
@@ -36,8 +37,15 @@ occur in a source name) is the licence for Lower to run the iterations through
 are tested, not proven (SPEC-v1 §10.6).
 
 Between Elab and this pass, a `ChunkBind` with `n = 0` stands for the run-time chunk of
-`X.chunks(n)`: its variable is a `&mut Slice<T>` and its source is the place
-`X.sub(0, n)`, which carries `n`. No `n = 0` bind survives this pass.
+`X.chunks(n)`: its variable is a `&mut Slice<T>` (`&` for a read-only zipped source) and
+its source is the place `X.sub(0, n)`, which carries `n`. No `n = 0` bind survives this
+pass. Several such binds zip their chunks (SPEC-v3 §10.9): every source gets its length,
+size and count in order, the counts must agree (`[0][cnt != cnt0]` traps `index out of
+bounds` otherwise), and the loop runs over the first count.
+
+A body outlined from a recursive function joins its recursive group and carries its
+measure with one extra component (`run`, SPEC-v3 §10.9), so a recursive call inside a
+component traps `recMeasure` exactly where the sequential call does.
 -/
 
 namespace Clever.Core.ParOutline
@@ -143,6 +151,12 @@ structure FInfo where
 structure Ctx where
   info  : Std.HashMap String FInfo
   fname : String := ""
+  /-- The by-value parameters the enclosing function's `decreases` measure reads: every
+  body outlined from a recursive function receives them, so that it can carry the measure
+  (`run`). -/
+  measureVars : List (String × Ty) := []
+  /-- How many outlined bodies enclose the code being rewritten. -/
+  depth : Nat := 0
 
 structure St where
   next  : Nat := 0
@@ -150,6 +164,8 @@ structure St where
   /-- Mode rewrite for the body being outlined (a captured variable becomes a `&`
   parameter). Empty outside `outline`. -/
   modes : Std.HashMap String BorrowMode := {}
+  /-- The nesting depth (1 = directly in the function) of each of `funcs`. -/
+  depths : Array Nat := #[]
 
 abbrev M := ReaderT Ctx (StateT St (Except String))
 
@@ -290,8 +306,6 @@ partial def outlineParLet (p : Pos) (idx : String) (body : List Stmt) : M (List 
   let mut roots : List String := []
   for (_, e) in arms do
     let evs := evE e
-    if evs.any (· matches .par) then
-      fail p "a component of `par(..)` may not contain a `par for` or a parallel `let`"
     if evs.any (· matches .ret) then
       fail p "`return` inside a component of `par(..)`"
     let bound := evs.filterMap fun | .bind n => some n | _ => none
@@ -311,9 +325,9 @@ partial def outlineParLet (p : Pos) (idx : String) (body : List Stmt) : M (List 
     | some i =>
       if i.isExtern && !i.isPure then
         fail p s!"call of the extern function `{g}` in a component of `par(..)`{how}: only `pure extern` functions may run in parallel (SPEC-v3 §10.4)"
-      if i.hasPar then
-        fail p s!"nested `par for`: `{g}`, called in a component of `par(..)`{how}, contains a `par for` or a parallel `let`"
     | none => pure ()
+  for (n, t) in c.measureVars do
+    unless caps.any (·.1 == n) do caps := caps ++ [(n, t, BorrowMode.own)]
   let mut params : List Param := [{ pos := p, name := idx, ty := .u64 }]
   let mut args : List CallArg := [.val (.var .u64 idx .own)]
   for (r, e) in arms do
@@ -330,14 +344,10 @@ partial def outlineParLet (p : Pos) (idx : String) (body : List Stmt) : M (List 
       params := params ++ [{ pos := p, name := n, ty := t, mode := .ref }]
       args := args ++ [.ref (.var t n m)]
       modes := modes.insert n .ref
-  let k := (← get).next
-  let name := s!"{c.fname}$par{k}"
-  modify fun s => { s with next := k + 1, modes }
-  let body' ← rwS body
-  modify fun s => { s with modes := {} }
-  let f : Func := { pos := p, name, params, ret := .unit
-                    body := some (.block .unit body' (.unit .unit)) }
-  modify fun s => { s with funcs := s.funcs.push f }
+  -- the arguments live in the enclosing body: inside an outlined body (nesting) its
+  -- captures are borrows there
+  args ← args.mapM rwA
+  let name ← emitOutlined p params body modes
   let u := Ty.u64
   pure [.forRange p idx .w64 (.lit u 0) (.lit u arms.length)
     [.expr p (.call .unit p name args)]]
@@ -348,8 +358,6 @@ partial def outline (p : Pos) (idx : String) (srcs : List ChunkBind) (body : Lis
   if srcs.isEmpty then return ← outlineParLet p idx body
   let c ← read
   let evs := evS body
-  if evs.any (· matches .par) then
-    fail p "nested `par for`: a `par for` body may not contain another one"
   if evs.any (· matches .ret) then
     fail p "`return` inside a `par for` body"
   match srcs.head? with
@@ -374,14 +382,14 @@ partial def outline (p : Pos) (idx : String) (srcs : List ChunkBind) (body : Lis
     | some i =>
       if i.isExtern then
         fail p s!"call of the extern function `{g}` in a `par for` body{how}: a host function would see concurrent calls in any order"
-      if i.hasPar then
-        fail p s!"nested `par for`: `{g}`, called in this `par for` body{how}, contains a `par for`"
     | none => pure ()
   -- captures: every variable the body reads that it does not bind
   let mut caps : List (String × Ty × BorrowMode) := []
   for e in evs do
     if let .use n t m := e then
       unless bound.contains n || caps.any (·.1 == n) do caps := caps ++ [(n, t, m)]
+  for (n, t) in c.measureVars do
+    unless caps.any (·.1 == n) do caps := caps ++ [(n, t, BorrowMode.own)]
   let mut params : List Param := [{ pos := p, name := idx, ty := .u64 }]
   let mut args : List CallArg := [.val (.var .u64 idx .own)]
   for s in srcs do
@@ -401,39 +409,69 @@ partial def outline (p : Pos) (idx : String) (srcs : List ChunkBind) (body : Lis
       params := params ++ [{ pos := p, name := n, ty := t, mode := .ref }]
       capArgs := capArgs ++ [.ref (.var t n m)]
       modes := modes.insert n .ref
-  let k := (← get).next
-  let name := s!"{c.fname}$par{k}"
-  modify fun s => { s with next := k + 1, modes }
-  let body' ← rwS body
-  modify fun s => { s with modes := {} }
-  let f : Func := { pos := p, name, params, ret := .unit
-                    body := some (.block .unit body' (.unit .unit)) }
-  modify fun s => { s with funcs := s.funcs.push f }
-  match srcs with
-  | [.mk cname (.sub _ sp x _ size _) elem 0 _] =>
-    -- `X.chunks(n)`: the sequential loop of §10.3 in plain Core
-    unless pureP x do
-      fail sp "the source of `chunks(n)` is evaluated for every chunk: it may not contain a call; bind the offsets to `val`s first"
+  -- what stays in the enclosing body is rewritten for it (captures of an outer outlined
+  -- body are borrows there)
+  capArgs ← capArgs.mapM rwA
+  let srcs ← srcs.mapM fun c => do pure (ChunkBind.mk c.name (← rwP c.src) c.elem c.n c.mode)
+  let name ← emitOutlined p params body modes
+  if srcs.all (·.n == 0) then
+    -- `X1.chunks(n1), ..`: the sequential loop of §10.3 in plain Core
     let u := Ty.u64
     let v (n : String) : Expr := .var u n .own
-    let lenN := cname ++ "$len"
-    let nN := cname ++ "$n"
-    let cntN := cname ++ "$cnt"
-    let quot := Expr.binary u p .udivChecked (v lenN) (v nN)
-    let odd := Expr.binary .bool p .ne (.binary u p .uremNZ (v lenN) (v nN)) (.lit u 0)
-    let cnt := Expr.binary u p .addWrap quot (.cast u .boolToUInt odd)
-    let off := Expr.binary u p .mulWrap (v idx) (v nN)
-    let left := Expr.binary u p .subWrap (v lenN) off
-    let len := Expr.ite u (.binary .bool p .ult left (v nN)) left (v nN)
-    let chunk := Place.sub (.slice elem) sp x off len false
-    let call := Expr.call .unit p name (.val (v idx) :: .refMut chunk :: capArgs)
-    pure [.let p lenN u false (.sliceOp u sp .len [x] [] false),
-          .let p nN u false size,
-          .let p cntN u false cnt,
-          .forRange p idx .w64 (.lit u 0) (v cntN) [.expr p call]]
-  | _ =>
+    let mut pre : List Stmt := []
+    let mut chunkArgs : List CallArg := []
+    let mut first : Option String := none
+    for s in srcs do
+      let .sub _ sp x _ size _ := s.src | fail p "internal: malformed `chunks(n)` source"
+      unless pureP x do
+        fail sp "the source of `chunks(n)` is evaluated for every chunk: it may not contain a call; bind the offsets to `val`s first"
+      let cname := s.name
+      let lenN := cname ++ "$len"
+      let nN := cname ++ "$n"
+      let cntN := cname ++ "$cnt"
+      let quot := Expr.binary u p .udivChecked (v lenN) (v nN)
+      let odd := Expr.binary .bool p .ne (.binary u p .uremNZ (v lenN) (v nN)) (.lit u 0)
+      let cnt := Expr.binary u p .addWrap quot (.cast u .boolToUInt odd)
+      pre := pre ++ [.let p lenN u false (.sliceOp u sp .len [x] [] false),
+                     .let p nN u false size,
+                     .let p cntN u false cnt]
+      match first with
+      | none => first := some cntN
+      | some c0 =>
+        -- the counts must agree (as for `chunksExact`): `[0][cnt != cnt0]` traps
+        -- `index out of bounds` exactly when they do not
+        let ne := Expr.cast u .boolToUInt (.binary .bool p .ne (v cntN) (v c0))
+        let a1 := Ty.array u 1
+        pre := pre ++ [.let p (cntN ++ "$ok") u false (.index u p (.arrayLit a1 [.lit u 0]) ne true)]
+      let off := Expr.binary u p .mulWrap (v idx) (v nN)
+      let left := Expr.binary u p .subWrap (v lenN) off
+      let len := Expr.ite u (.binary .bool p .ult left (v nN)) left (v nN)
+      let chunk := Place.sub (.slice s.elem) sp x off len false
+      chunkArgs := chunkArgs ++ [if s.mode == .refMut then .refMut chunk else .ref chunk]
+    let some cnt0 := first | fail p "`par for` without a source"
+    let call := Expr.call .unit p name (.val (v idx) :: chunkArgs ++ capArgs)
+    pure (pre ++ [.forRange p idx .w64 (.lit u 0) (v cnt0) [.expr p call]])
+  else
     if srcs.any (·.n == 0) then fail p "`chunks(n)` takes the only source of a `par for`"
     pure [.forChunks p .cpu idx srcs [.expr p (.call .unit p name (args ++ capArgs))]]
+
+/-- Add the outlined body `f$parK(params) = body` (with `modes` for its captured
+variables) and return its name. The body is rewritten in turn, so a `par for` or a
+parallel `let` inside it is outlined too (nested fork-join, SPEC-v3 §10.4); the enclosing
+body's modes are restored afterwards. -/
+partial def emitOutlined (p : Pos) (params : List Param) (body : List Stmt)
+    (modes : Std.HashMap String BorrowMode) : M String := do
+  let c ← read
+  let k := (← get).next
+  let name := s!"{c.fname}$par{k}"
+  let outer := (← get).modes
+  modify fun s => { s with next := k + 1, modes }
+  let body' ← withReader ({ · with depth := c.depth + 1 }) (rwS body)
+  modify fun s => { s with modes := outer }
+  let f : Func := { pos := p, name, params, ret := .unit
+                    body := some (.block .unit body' (.unit .unit)) }
+  modify fun s => { s with funcs := s.funcs.push f, depths := s.depths.push (c.depth + 1) }
+  pure name
 end
 
 /-- Check §10.2 and outline every `par for` body into a function. A program without
@@ -449,18 +487,50 @@ def run (p : Program) : Except String Program := do
                       hasPar := evs.any (· matches .par)
                       callees := (evs.filterMap fun | .call g => some g | _ => none).eraseDups }) {}
   let mut funcs : Array Func := #[]
+  -- outlined bodies of recursive functions, with their nesting depth: `(group, f, k, d)`
+  let mut recOut : List (List String × Func × Nat) := []
   for (f, evs) in all do
     match f.body with
     | some b =>
       if evs.any (· matches .par) then
         if (p.funcs.any fun g => isParName g.name) then
           throw s!"ParOutline: a function name contains `$par`"
-        let (b', st) ← ((rwE b).run { info, fname := f.name }).run {}
-        -- the outlined bodies first: a callee before its caller
-        funcs := funcs ++ st.funcs
+        let measureVars := if f.recGroup.isEmpty then [] else
+          (f.decreases.flatMap fun m => (evE m).filterMap fun
+            | .use n t _ => if f.params.any (·.name == n) then some (n, t) else none
+            | _ => none).eraseDups
+        let (b', st) ← ((rwE b).run { info, fname := f.name, measureVars }).run {}
+        if f.recGroup.isEmpty || f.decreases.isEmpty then
+          -- the outlined bodies first: a callee before its caller
+          funcs := funcs ++ st.funcs
+        else
+          recOut := recOut ++ (st.funcs.zip st.depths).toList.map fun (g, d) => (f.recGroup, g, d)
         funcs := funcs.push { f with body := some b' }
       else funcs := funcs.push f
     | none => funcs := funcs.push f
-  pure { p with funcs := funcs.toList }
+  if recOut.isEmpty then return { p with funcs := funcs.toList }
+  -- SPEC-v3 §3.7 with nesting (§10.4): a body outlined from a member of a recursive group
+  -- joins the group. Every member's measure gets one more component, `top` for the
+  -- functions written in the source and `top - d` for a body at nesting depth `d`, over
+  -- the same parameters (the outlined body receives them): a call into a deeper body
+  -- keeps the written components and lowers the last, and a call back into a member
+  -- compares the written components exactly as the direct call did (on equality the last
+  -- component is `top`, not below `top - d`, so both trap).
+  let top : Nat := 2 ^ 32
+  let u := Ty.u64
+  let extra (g : List String) : List String :=
+    (recOut.filter (·.1 == g)).map (·.2.1.name)
+  let written := funcs.toList.map fun f =>
+    if f.recGroup.isEmpty || f.decreases.isEmpty || extra f.recGroup == [] then f
+    else { f with recGroup := f.recGroup ++ extra f.recGroup
+                  decreases := f.decreases ++ [.lit u top] }
+  -- an outlined body carries its function's written measure
+  let outlined := recOut.filterMap fun (g, h, d) => do
+    let owner := (h.name.splitOn "$par").headD ""
+    let o ← p.funcs.find? (·.name == owner)
+    pure { h with recGroup := g ++ extra g
+                  decreases := o.decreases ++ [.lit u (top - d)] }
+  -- callees before callers is not needed inside a recursive group; keep them first
+  pure { p with funcs := outlined ++ written }
 
 end Clever.Core.ParOutline

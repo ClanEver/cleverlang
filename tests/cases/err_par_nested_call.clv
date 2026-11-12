@@ -1,8 +1,0 @@
-// no `par for` reached through a function the body calls (SPEC-v1 §10.2, transitive)
-fun inner(s: &mut Slice<U64>) {
-  par for (j, d in s.chunks(2)) { d[0] = j }
-}
-fun middle(s: &mut Slice<U64>) { inner(s) }
-export fun f(buf: &mut Slice<U64>, n: U64) {
-  par for (i, c in buf.chunks(n)) { middle(c) }
-}

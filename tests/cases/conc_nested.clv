@@ -1,0 +1,163 @@
+// SPEC-v3 §10.4: nested fork-join. A parallel `let` or a `par for` may sit inside a
+// component, inside a `par for` body and inside a recursive function; its meaning is still
+// the left-to-right sequential reading, so every target gives the same result. Several
+// `chunks(n)` sources zip their chunks (their counts must agree). Native C runs all of it
+// on the work-stealing runtime.
+
+// Fibonacci-style fork-join: one parallel `let` per call
+fun fib(n: U64): U64 decreases (n) {
+  if (n < 2u64) { n } else {
+    val (a, b) = par(fib(n - 1u64), fib(n - 2u64))
+    a + b
+  }
+}
+
+export fun pfib(n: U64): U64 = fib(n)
+
+// a binary tree in heap order (node i has children 2i+1 and 2i+2): the sum of the
+// subtree at `i`, both subtrees in parallel; `d` bounds the depth. Checked additions.
+fun tsum(v: &Slice<U64>, i: U64, d: U64): U64 decreases (d) {
+  if (i >= v.len || d == 0u64) { 0u64 } else {
+    val (a, b) = par(tsum(v, 2u64 * i + 1u64, d - 1u64), tsum(v, 2u64 * i + 2u64, d - 1u64))
+    v[i] + a + b
+  }
+}
+
+export fun treeSum(v: &Slice<U64>): U64 = tsum(v, 0u64, 64u64)
+
+// the depth bound: below it the subtrees count 0
+export fun treeSumDepth(v: &Slice<U64>, d: U64): U64 = tsum(v, 0u64, d)
+
+// a component whose measure does not decrease traps `recMeasure` exactly where the
+// sequential call does (the second component, after the first ran)
+fun stuck(n: U64): U64 decreases (n) {
+  if (n == 0u64) { 0u64 } else {
+    val (a, b) = par(stuck(n - 1u64), stuck(n))
+    a + b
+  }
+}
+
+export fun pstuck(n: U64): U64 = stuck(n)
+
+// mergesort: both halves in parallel through two zipped `chunks(h)` sources, then a
+// sequential merge into `t` and a copy back
+fun merge(a: &Slice<U64>, h: U64, t: &mut Slice<U64>) {
+  var i = 0u64
+  var j = h
+  var k = 0u64
+  while (k < a.len) decreases (a.len - k) {
+    if (j >= a.len || (i < h && a[i] <= a[j])) {
+      t[k] = a[i]
+      i = i + 1u64
+    } else {
+      t[k] = a[j]
+      j = j + 1u64
+    }
+    k = k + 1u64
+  }
+}
+
+fun isort(a: &mut Slice<U64>) {
+  for (i in 1u64 until a.len) {
+    val x = a[i]
+    var j = i
+    while (j > 0u64 && a[j - 1u64] > x) decreases (j) {
+      a[j] = a[j - 1u64]
+      j = j - 1u64
+    }
+    a[j] = x
+  }
+}
+
+fun msort(a: &mut Slice<U64>, t: &mut Slice<U64>, d: U64) decreases (d) {
+  val n = a.len
+  if (n <= 3u64 || d == 0u64) { isort(a) } else {
+    val h = n - n / 2u64
+    par for (i, ca in a.chunks(h), ct in t.chunks(h)) { msort(ca, ct, d - 1u64) }
+    merge(a, h, t)
+    a.copyFrom(t)
+  }
+}
+
+export fun sort(a: &mut Slice<U64>, t: &mut Slice<U64>) { msort(a, t, 64u64) }
+
+// zipped sources of different lengths: the counts differ, `index out of bounds`
+export fun zipBad(a: &mut Slice<U64>, b: &mut Slice<U64>) {
+  par for (i, x in a.chunks(2), y in b.chunks(2)) { x[0] = y[0] }
+}
+
+// zipped sources with their own sizes, one read-only
+export fun zipSizes(a: &mut Slice<U32>, b: &Slice<U32>) {
+  par for (i, x in a.chunks(1), y in b.chunks(3)) {
+    var s = 0u32
+    for (j in 0u64 until y.len) { s = s +% y[j] }
+    x[0] = s +% i.truncU32()
+  }
+}
+
+// N-Queens: a `par for` over the columns of a row, recursively; each column writes its
+// own count. Bit masks of the attacked columns and diagonals.
+fun queens(n: U64, cols: U64, d1: U64, d2: U64, row: U64): U64 decreases (n -% row) {
+  if (row >= n) { 1u64 } else {
+    var counts = [0u64; 16]
+    val full = (1u64 << n) - 1u64
+    val free = full & ~(cols | d1 | d2)
+    par for (c, k in counts.chunksExact(1)) {
+      if (c < n && (free >> c) & 1u64 == 1u64) {
+        val b = 1u64 << c
+        k[0] = queens(n, cols | b, ((d1 | b) << 1u64) & full, (d2 | b) >> 1u64, row + 1u64)
+      }
+    }
+    var s = 0u64
+    for (c in 0u64 until 16u64) { s = s + counts[c] }
+    s
+  }
+}
+
+export fun nqueens(n: U64): U64 {
+  if (n > 16u64) { 0u64 } else { queens(n, 0u64, 0u64, 0u64, 0u64) }
+}
+
+// a `par for` inside a `par for` body: each chunk is cut again
+export fun nest(buf: &mut Slice<U64>, n: U64) {
+  par for (i, c in buf.chunks(n)) {
+    par for (j, d in c.chunks(2)) { d[0] = i * 10u64 + j }
+  }
+}
+
+// a function with a `par for`, called from a `par for` body through another one
+fun inner(s: &mut Slice<U64>, k: U64) {
+  par for (j, d in s.chunks(2)) { d[0] = d[0] + k + j }
+}
+
+fun middle(s: &mut Slice<U64>, k: U64) { inner(s, k) }
+
+export fun nestCall(buf: &mut Slice<U64>, n: U64) {
+  par for (i, c in buf.chunks(n)) { middle(c, i) }
+}
+
+// a parallel `let` inside a component (through a call) and a `par for` reached from one
+fun pair(a: U64): U64 {
+  val (p, q) = par(a + 1u64, a + 2u64)
+  p * q
+}
+
+fun rowsum(k: U64): U64 {
+  var a = [0u64; 8]
+  par for (i, c in a.chunksExact(1)) { c[0] = k * i + pair(i) }
+  var s = 0u64
+  for (i in 0u64 until 8u64) { s = s + a[i] }
+  s
+}
+
+fun twice(a: U64): (U64, U64) = par(a * 2u64, a * 3u64)
+
+fun both(a: U64): U64 {
+  val (u, v) = twice(a)
+  u + v
+}
+
+export fun mixed(a: U64): U64 {
+  val (x, y, z) = par(pair(a), rowsum(a), both(a))
+  x + y + z
+}

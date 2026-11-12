@@ -8,6 +8,9 @@
 # (halt_on_error: a report fails the run). On macOS TSan does not report races between
 # dispatch_apply iterations (a deliberate race is reported in the pthread build only), so
 # the pthread-tsan build is the one that checks the runtime and the loop bodies for races.
+# The same builds run tests/cases/conc_nested.clv through tests/par/nested_driver.c
+# (recursive fork-join, nested `par for` and parallel `let`, SPEC-v3 §10.4): every output
+# must equal the sequential build's.
 #
 #   tests/par/run.sh            (needs lake build; CC, default clang)
 set -euo pipefail
@@ -20,6 +23,9 @@ export TSAN_OPTIONS="halt_on_error=1 exitcode=66"
 .lake/build/bin/clever c examples/par_hash.clv -o "$OUT/par_hash.c"
 read -r -a sizes <<<"$(python3 tests/par/check.py sizes)"
 python3 tests/par/check.py expect > "$OUT/expect.txt"
+.lake/build/bin/clever c tests/cases/conc_nested.clv -o "$OUT/conc_nested.c"
+$CC -std=c11 -w -O2 -DCLEVER_RT_SEQUENTIAL tests/par/nested_driver.c "$OUT/conc_nested.c" runtime/clever_rt.c -o "$OUT/nested_ref"
+"$OUT/nested_ref" > "$OUT/nested_expect.txt"
 
 builds=("threads|-O2" "sequential|-O2 -DCLEVER_RT_SEQUENTIAL" "tsan|-O1 -g -fsanitize=thread"
         "pthread|-O2 -DCLEVER_RT_FORCE_PTHREAD" "pthread-tsan|-O1 -g -fsanitize=thread -DCLEVER_RT_FORCE_PTHREAD")
@@ -29,6 +35,7 @@ for b in "${builds[@]}"; do
   read -r -a flags <<<"${b#*|}"
   $CC -std=c11 -w "${flags[@]}" tests/par/rt_test.c runtime/clever_rt.c -o "$OUT/rt_$name" -lpthread
   $CC -std=c11 -w "${flags[@]}" tests/par/driver.c "$OUT/par_hash.c" runtime/clever_rt.c -o "$OUT/hash_$name" -lpthread
+  $CC -std=c11 -w "${flags[@]}" tests/par/nested_driver.c "$OUT/conc_nested.c" runtime/clever_rt.c -o "$OUT/nested_$name" -lpthread
   for threads in "" 1 2 16; do
     label="$name, CLEVER_THREADS=${threads:-unset}"
     if [[ -n $threads ]]; then export CLEVER_THREADS=$threads; else unset CLEVER_THREADS; fi
@@ -39,8 +46,12 @@ for b in "${builds[@]}"; do
       echo "FAIL par_hash ($label): exit $?"; head -20 "$OUT/err.txt"; fail=1
     elif ! cmp -s "$OUT/got.txt" "$OUT/expect.txt"; then
       echo "FAIL par_hash ($label): digests differ from hashlib"; fail=1
+    elif ! "$OUT/nested_$name" > "$OUT/nested_got.txt" 2> "$OUT/err.txt"; then
+      echo "FAIL conc_nested ($label): exit $?"; head -20 "$OUT/err.txt"; fail=1
+    elif ! cmp -s "$OUT/nested_got.txt" "$OUT/nested_expect.txt"; then
+      echo "FAIL conc_nested ($label): differs from the sequential build"; fail=1
     else
-      echo "ok   $label: runtime unit test ok, $(( ${#sizes[@]} / 2 )) sizes match hashlib"
+      echo "ok   $label: runtime unit test ok, $(( ${#sizes[@]} / 2 )) sizes match hashlib, conc_nested matches"
     fi
   done
 done

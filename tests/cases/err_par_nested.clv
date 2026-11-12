@@ -1,6 +1,0 @@
-// no `par for` inside a `par for` (SPEC-v1 §10.2)
-export fun f(buf: &mut Slice<U64>, n: U64) {
-  par for (i, c in buf.chunks(n)) {
-    par for (j, d in c.chunks(2)) { d[0] = j }
-  }
-}
