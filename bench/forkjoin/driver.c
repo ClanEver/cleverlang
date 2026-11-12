@@ -4,6 +4,8 @@
  *   sort N       mergesort of N pseudo-random U64 (splitmix64, seed 1); checks the order
  *   tree H       sum of a complete binary tree of height H (2^H - 1 nodes in DFS order,
  *                child links as U32 indices, node 0 unused)
+ *   enumtree H   the same tree as a recursive enum built inside Clever (enumTree); the time
+ *                is best(build + sum) - best(build), the build cannot be left out of a call
  *   queens N     N-Queens solutions
  * Prints `PROG SIZE CUT result best_seconds` (best of REPS runs; setup not timed). */
 #include <inttypes.h>
@@ -17,6 +19,7 @@ void msort(uint8_t *a, uint64_t a_len, uint8_t *t, uint64_t t_len, uint64_t cut)
 uint64_t treeSum(const uint8_t *l, uint64_t l_len, const uint8_t *r, uint64_t r_len,
                  const uint8_t *v, uint64_t v_len, uint64_t h, uint64_t cut);
 uint64_t queens(uint64_t n, uint64_t cut);
+uint64_t enumTree(uint64_t h, uint64_t cut, uint64_t k);
 
 static double now(void) {
   struct timespec ts;
@@ -82,6 +85,19 @@ int main(int argc, char **argv) {
       double dt = now() - t0;
       if (dt < best) best = dt;
     }
+  } else if (!strcmp(p, "enumtree")) {
+    double both = 1e30, build = 1e30;
+    for (int k = 0; k < reps; k++) {
+      double t0 = now();
+      res = enumTree(n, cut, 1);
+      double dt = now() - t0;
+      if (dt < both) both = dt;
+      t0 = now();
+      (void)enumTree(n, cut, 0);
+      dt = now() - t0;
+      if (dt < build) build = dt;
+    }
+    best = both - build;
   } else if (!strcmp(p, "queens")) {
     for (int k = 0; k < reps; k++) {
       double t0 = now();

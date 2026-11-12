@@ -4074,11 +4074,40 @@ first chunk; with no chunk every source is empty and `reserve(h, 0)` does nothin
 views inside the region do not check again. Tests: `conc_heapread` (all seven targets, the
 C run also under TSan), `err_conc_par_share`, `err_conc_par_move`.
 
-**Not built.** Recursive enums (§1.7 D4) are not built, so a tree sum over a recursive enum
-is not expressible yet; `bench/forkjoin` sums a tree of index links instead (`conc_heapread`
-does the same over `Buf`s). Heap allocation in components (the `out of memory` point would
-depend on the schedule; it needs per-task budgets, §10.2). The suspend-task executor (C5)
-does not use this pool yet.
+**Recursive enums in components** (stream `lang-conc`, 2026-11-12, after D4). A component
+or body also reads a borrowed recursive enum: the scrutinee of a `when` and the receiver of
+a field read, when it is a borrowed variable or a field chain from one, are reads in place
+(Lower loads the tag and the fields through the pointer; no count changes), so
+`Moves.heapWorkE` no longer counts them as heap work (it still counts a heap value passed
+by value, assigned, bound, returned or lent as a temporary, which Lower drops after the
+call). So divide-and-conquer over a tree is written directly:
+
+```kotlin
+fun sum(t: &Tree, d: U64): U64 = when (t) {
+  Tree.Leaf -> 0u64
+  is Tree.Node -> if (d == 0u64) sum(t.left, 0u64) + t.v + sum(t.right, 0u64) else {
+    val (a, b) = par(sum(t.left, d - 1u64), sum(t.right, d - 1u64))
+    a + t.v + b
+  }
+}
+```
+
+**The Lean model** is built from the sequential reading of every parallel `let`
+(`ParOutline.sequential`, `Driver.frontendModel`: the components in order, its meaning;
+the checks still run on the outlined program, and `par for` bodies are still outlined). An
+outlined component receives the tree as a capture and projects its fields with a default
+for the other variants, so a structurally recursive function forking on its subtrees would
+not be structurally recursive there; its sequential reading is. Tests: `conc_enumtree`
+(all seven targets, wasm-direct skips heap programs; the C run also under TSan: a
+checked tree sum forking to a depth, a `when` on a subtree through a call, a rose tree of
+two mutually recursive enums whose components trap in two ways, where the first in
+sequential order is the meaning, a `par for` reading one tree per chunk),
+`err_conc_par_enum_share` (`share()` of a subtree in a component). `bench/forkjoin` sums a
+recursive enum tree (`enumtree`) against rayon over a `Box` enum (`boxtree`).
+
+**Not built.** Heap allocation in components (the `out of memory` point would depend on the
+schedule; it needs per-task budgets, §10.2). The suspend-task executor (C5, §10.11) does
+not use this pool.
 
 ### 10.10 Automatic parallelism of independent pure calls (design only)
 

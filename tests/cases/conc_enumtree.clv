@@ -1,0 +1,88 @@
+// SPEC-v3 §2.3, §10.4: parallel components read recursive enums (§1.7 D4) through `&`. A
+// `when` on a borrowed tree and its field reads touch no reference count, so a recursive
+// function over a tree may fork on its subtrees, as divide-and-conquer over a `Box` tree
+// does elsewhere. The meaning is the sequential reading; the first trap in that order wins.
+
+enum Tree { Leaf, Node(val left: Tree, val v: U64, val right: Tree) }
+
+// a complete tree of height `h`, the root numbered `x`, children 2x and 2x + 1, values x * k
+fun build(h: U64, x: U64, k: U64): Tree decreases (h) =
+  if (h == 0u64) Tree.Leaf
+  else Tree.Node(build(h - 1u64, 2u64 * x, k), x *% k, build(h - 1u64, 2u64 * x + 1u64, k))
+
+// checked sum, forking above depth `d`
+fun sum(t: &Tree, d: U64): U64 = when (t) {
+  Tree.Leaf -> 0u64
+  is Tree.Node -> if (d == 0u64) sum(t.left, 0u64) + t.v + sum(t.right, 0u64) else {
+    val (a, b) = par(sum(t.left, d - 1u64), sum(t.right, d - 1u64))
+    a + t.v + b
+  }
+}
+
+export fun treeSum(h: U64, k: U64, d: U64): U64 {
+  val t = build(h, 1u64, k)
+  sum(t, d)
+}
+
+// a `when` on a field of the borrowed tree lent to a call inside the component: nodes whose
+// left child is a leaf, counted in parallel in each subtree
+fun isLeaf(t: &Tree): U64 = when (t) {
+  Tree.Leaf -> 1u64
+  is Tree.Node -> 0u64
+}
+
+fun leftLeaves(t: &Tree): U64 = when (t) {
+  Tree.Leaf -> 0u64
+  is Tree.Node -> {
+    val here = isLeaf(t.left)
+    val (a, b) = par(leftLeaves(t.left), leftLeaves(t.right))
+    a + b + here
+  }
+}
+
+export fun leaves(h: U64): U64 {
+  val t = build(h, 1u64, 1u64)
+  leftLeaves(t)
+}
+
+// a rose tree: children are a list (two mutually recursive enums), summed child by child in
+// parallel; the node holding `z` divides by zero and the node holding `y` overflows, and
+// whichever comes first in the sequential (pre-order, left to right) reading is the meaning
+enum Rose { Node(val v: U64, val kids: Forest) }
+enum Forest { Empty, More(val first: Rose, val rest: Forest) }
+
+fun rose(h: U64, w: U64, x: U64): Rose decreases (h, 1u64, 0u64) =
+  Rose.Node(x, forest(h, w, w, x))
+
+fun forest(h: U64, w: U64, i: U64, x: U64): Forest decreases (h, 0u64, i) =
+  if (h == 0u64 || i == 0u64) Forest.Empty
+  else Forest.More(rose(h - 1u64, w, x *% 10u64 +% i), forest(h, w, i - 1u64, x))
+
+fun rsum(r: &Rose, z: U64, y: U64): U64 = when (r) {
+  is Rose.Node -> {
+    val q = 1000000u64 / (if (r.v == z) 0u64 else r.v)
+    val o = if (r.v == y) 18446744073709551615u64 + r.v else r.v
+    q + o + fsum(r.kids, z, y)
+  }
+}
+
+fun fsum(f: &Forest, z: U64, y: U64): U64 = when (f) {
+  Forest.Empty -> 0u64
+  is Forest.More -> {
+    val (a, b) = par(rsum(f.first, z, y), fsum(f.rest, z, y))
+    a + b
+  }
+}
+
+export fun roseSum(h: U64, w: U64, z: U64, y: U64): U64 {
+  val r = rose(h, w, 1u64)
+  rsum(r, z, y)
+}
+
+// a `par for` body reading one shared tree for each chunk
+export fun perChunk(h: U64): U64 {
+  val t = build(h, 1u64, 3u64)
+  var out = [0u64; 4]
+  par for (i, o in out.chunksExact(1)) { o[0] = sum(t, 2u64) + i }
+  out[0] + out[1] * 2u64 + out[2] * 3u64 + out[3] * 4u64
+}

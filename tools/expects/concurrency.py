@@ -427,6 +427,71 @@ def register(m):
         ("oob", oob, [[3, 3, 0], [3, 2, 0], [3, 2, 1], [0, 0, 1]]),
     ]
 
+    # ------------------------------------------------------------------ conc_enumtree
+    # §2.3, §10.4 over recursive enums (§1.7 D4): trees as Python tuples, the parallel
+    # `let`s read left to right.
+    W64 = 1 << 64
+
+    def build(h, x, k):
+        if h == 0:
+            return None
+        return (build(h - 1, 2 * x, k), (x * k) % W64, build(h - 1, 2 * x + 1, k))
+
+    def esum(t, d):
+        if t is None:
+            return 0
+        l, v, r = t
+        a = esum(l, max(d - 1, 0))
+        b = esum(r, max(d - 1, 0))
+        return add(64, add(64, a, v), b)
+
+    def left_leaves(t):
+        if t is None:
+            return 0
+        l, _, r = t
+        here = 1 if l is None else 0
+        a = left_leaves(l)
+        b = left_leaves(r)
+        return add(64, add(64, a, b), here)
+
+    def rose(h, w, x):
+        return (x, forest(h, w, w, x))
+
+    def forest(h, w, i, x):
+        if h == 0 or i == 0:
+            return []
+        return [rose(h - 1, w, (x * 10 + i) % W64)] + forest(h, w, i - 1, x)
+
+    def rsum(r, z, y):
+        v, kids = r
+        q = div(1000000, 0 if v == z else v)
+        o = add(64, M64, v) if v == y else v
+        return add(64, add(64, q, o), fsum(kids, z, y))
+
+    def fsum(f, z, y):
+        if not f:
+            return 0
+        a = rsum(f[0], z, y)
+        b = fsum(f[1:], z, y)
+        return add(64, a, b)
+
+    def per_chunk(h):
+        t = build(h, 1, 3)
+        out = [add(64, esum(t, 2), i) for i in range(4)]
+        return add(64, add(64, add(64, out[0], mul(64, out[1], 2)), mul(64, out[2], 3)),
+                   mul(64, out[3], 4))
+
+    CASE["conc_enumtree"] = [
+        ("treeSum", lambda h, k, d: esum(build(h, 1, k), d),
+         [[0, 1, 3], [1, 5, 0], [3, 1, 2], [10, 7, 3], [12, 1, 20], [4, 1229782938247303441, 1],
+          [3, 2**63, 2]]),
+        ("leaves", lambda h: left_leaves(build(h, 1, 1)), [[0], [1], [4], [9]]),
+        ("roseSum", lambda h, w, z, y: rsum(rose(h, w, 1), z, y),
+         [[0, 3, 0, 0], [2, 3, 0, 0], [3, 2, 0, 0], [3, 2, 112, 121], [3, 2, 121, 112],
+          [4, 3, 1213, 0], [2, 2, 1, 0]]),
+        ("perChunk", per_chunk, [[0], [1], [5]]),
+    ]
+
     # ------------------------------------------------------------------ conc_types
     # §10.1: tasks, actors and channels passed to suspend functions; results are the same
     # for every schedule (the actor's updates commute, a channel delivers in order).

@@ -1,0 +1,18 @@
+// SPEC-v3 §2.3: a component reads a borrowed tree in place, but taking a reference to a
+// subtree (`share()`) would change its count from a worker thread
+enum Tree { Leaf, Node(val left: Tree, val v: U64, val right: Tree) }
+
+fun size(t: Tree): U64 = when (t) {
+  Tree.Leaf -> 0u64
+  is Tree.Node -> 1u64
+}
+
+fun count(t: &Tree): U64 = when (t) {
+  Tree.Leaf -> 0u64
+  is Tree.Node -> {
+    val (a, b) = par(size(t.left.share()), count(t.right))
+    a + b
+  }
+}
+
+export fun f(n: U64): U64 = count(Tree.Node(Tree.Leaf, n, Tree.Leaf))

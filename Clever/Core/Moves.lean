@@ -132,11 +132,61 @@ partial def heapS (env : Ty → Bool) (s : Stmt) : Bool :=
   | s => Core.foldStmt (fun b x => b || env x.ty) false s
 end
 
+mutual
+/-- Does `e` do heap work: allocate, move, share or drop a heap value (or hold one in a
+temporary)? Like `heapE`, except that a heap value *read in place* is not work: the
+scrutinee of a `when` and the receiver of a field read, when it is a borrowed variable or a
+field of one (Lower loads the tag and the fields through the pointer, and no count
+changes; SPEC-v3 §2.3). A heap-typed temporary lent to a call is work (it is dropped after
+the call), and so is a heap value passed, assigned, bound or returned. -/
+partial def heapWorkE (env : Ty → Bool) (e : Expr) : Bool :=
+  match e with
+  | .cases t sc arms d =>
+    env t || heapWorkRecv env sc || arms.any (fun a => match a with | .mk _ b => heapWorkE env b)
+      || d.any (heapWorkE env)
+  | .field t a .. | .variantField t a .. => env t || heapWorkRecv env a
+  | _ => env e.ty || match e with
+    | .lit .. | .boolLit .. | .unit _ | .var .. | .const .. | .unreachable _ | .unwrapFail .. => false
+    | .unary _ _ a | .cast _ _ a | .arrayRepeat _ a _ => heapWorkE env a
+    | .binary _ _ _ l r | .index _ _ l r _ => heapWorkE env l || heapWorkE env r
+    | .intrinsic _ _ as | .record _ _ as | .arrayLit _ as | .prim _ _ as | .tuple _ as
+    | .construct _ _ as => as.any (heapWorkE env)
+    | .call _ _ _ args => args.any fun
+      | .val a | .refTemp a => heapWorkE env a
+      | .ref p | .refMut p => heapWorkP env p
+    | .ite _ c t f => heapWorkE env c || heapWorkE env t || heapWorkE env f
+    | .block _ ss r => ss.any (heapWorkS env) || heapWorkE env r
+    | .ofPlace _ p => heapWorkP env p
+    | .sliceOp _ _ _ ps as _ => ps.any (heapWorkP env) || as.any (heapWorkE env)
+    | _ => true
+
+/-- A receiver read in place: a borrowed variable, or a field of one, is no work. -/
+partial def heapWorkRecv (env : Ty → Bool) : Expr → Bool
+  | .var t _ m => m == .own && env t
+  | .field _ a .. | .variantField _ a .. => heapWorkRecv env a
+  | e => heapWorkE env e
+
+partial def heapWorkP (env : Ty → Bool) : Place → Bool
+  | .var .. | .const .. => false
+  | .index _ _ b i _ => heapWorkP env b || heapWorkE env i
+  | .field _ b .. | .variantField _ b .. => heapWorkP env b
+  | .sub _ _ b o n _ | .records _ _ b o n _ => heapWorkP env b || heapWorkE env o || heapWorkE env n
+
+partial def heapWorkS (env : Ty → Bool) : Stmt → Bool
+  | .let _ _ t _ e => env t || heapWorkE env e
+  | .letTuple _ _ e | .ret _ e | .expr _ e => heapWorkE env e
+  | .assign _ p v => heapWorkP env p || heapWorkE env v
+  | .forRange _ _ _ lo hi body => heapWorkE env lo || heapWorkE env hi || body.any (heapWorkS env)
+  | .forChunks _ _ _ srcs body => srcs.any (fun s => heapWorkP env s.src) || body.any (heapWorkS env)
+  | .while _ c m body => heapWorkE env c || m.any (heapWorkE env) || body.any (heapWorkS env)
+  | .brk _ => false
+end
+
 /-- What heap work an expression does, for the message of a parallel body that does some:
 the first `share()`, move or allocation found, else "a heap value". `none` when no
 expression in it has a heap type. -/
 def heapWhat (env : RecordEnv) (es : List Expr) : Option String :=
-  if !es.any (heapE (RecordEnv.isHeapTy env)) then none else
+  if !es.any (heapWorkE (RecordEnv.isHeapTy env)) then none else
   let found := es.findSome? fun e => Core.foldExpr (fun acc x => acc.orElse fun _ =>
     match x with
     | .sliceOp _ _ .bufShare _ _ _ => some "a `share()`"
@@ -148,7 +198,8 @@ def heapWhat (env : RecordEnv) (es : List Expr) : Option String :=
 def heapWhatE (env : RecordEnv) (e : Expr) : Option String := heapWhat env [e]
 
 def heapWhatS (env : RecordEnv) (s : Stmt) : Option String :=
-  heapWhat env (Core.foldStmt (fun acc x => acc ++ [x]) [] s)
+  if !heapWorkS (RecordEnv.isHeapTy env) s then none else
+  (heapWhat env (Core.foldStmt (fun acc x => acc ++ [x]) [] s)).orElse fun _ => some "a heap value"
 
 def use (p : Pos) (n : String) : MM Unit := do
   match (← get).cur with
@@ -344,7 +395,7 @@ partial def heapFuncs (prog : Program) : List String := Id.run do
   let env : Ty → Bool := (RecordEnv.isHeapTy prog.datas)
   let direct := prog.funcs.filter fun f =>
     f.params.any (fun q => env q.ty && q.mode == .own) || env f.ret ||
-      f.codeExprs.any (heapE env)
+      f.codeExprs.any (heapWorkE env)
   let mut out := direct.map (·.name)
   let mut changed := true
   while changed do
@@ -376,7 +427,7 @@ def checkProgram (prog : Program) : Except String Unit := do
         | _ => acc) [] b
       for (q, body) in loops do
         let callees := body.flatMap fun s => Core.foldStmt (fun acc e => acc ++ e.callees) [] s
-        let direct := if body.any (heapS (RecordEnv.isHeapTy prog.datas)) then
+        let direct := if body.any (heapWorkS (RecordEnv.isHeapTy prog.datas)) then
           some ((body.findSome? (heapWhatS prog.datas)).getD "a heap value") else none
         if let some what := parBad callees direct then parErr q what
   for f in prog.funcs do

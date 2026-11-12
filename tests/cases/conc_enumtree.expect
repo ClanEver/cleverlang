@@ -1,0 +1,42 @@
+>>> treeSum 0 1 3
+0
+>>> treeSum 1 5 0
+5
+>>> treeSum 3 1 2
+28
+>>> treeSum 10 7 3
+3666432
+>>> treeSum 12 1 20
+8386560
+>>> treeSum 4 1229782938247303441 1
+trap: overflow
+>>> treeSum 3 9223372036854775808 2
+trap: overflow
+>>> leaves 0
+0
+>>> leaves 1
+1
+>>> leaves 4
+8
+>>> leaves 9
+256
+>>> roseSum 0 3 0 0
+1000001
+>>> roseSum 2 3 0 0
+1326402
+>>> roseSum 3 2 0 0
+1225330
+>>> roseSum 3 2 112 121
+trap: overflow
+>>> roseSum 3 2 121 112
+trap: division by zero
+>>> roseSum 4 3 1213 0
+trap: division by zero
+>>> roseSum 2 2 1 0
+trap: division by zero
+>>> perChunk 0
+20
+>>> perChunk 1
+50
+>>> perChunk 5
+14900

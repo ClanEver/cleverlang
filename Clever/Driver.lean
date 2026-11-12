@@ -372,7 +372,7 @@ def checkLemmaGraph (core : Core.Program) : Except String Unit := do
 position index (SPEC-v3 §7.6) and `script` script mode (§7.1). Comptime functions (§7.3)
 are removed at the end. -/
 def checkAstWith (ast : Syntax.Program) (index : Bool) (script : Option Script.Info := none)
-    (hostCaps : Bool := false) :
+    (hostCaps : Bool := false) (seqPar : Bool := false) :
     Except String (Core.Program × Array Core.Index.Entry) := do
   let (core, ix) ← Core.Elab.elabProgramWith ast index script
   Core.Kernel.check core
@@ -385,6 +385,7 @@ def checkAstWith (ast : Syntax.Program) (index : Bool) (script : Option Script.I
       if f.eff.abort then
         throw (p.errorAt s!"par reduce: `{c}` can trap; the `combine` of a reduction must have no trap site (SPEC-v3 §5.4)")
   let core ← Core.Secrecy.check core
+  let beforeOutline := core
   let core ← Core.ParOutline.run core
   Core.Ownership.checkProgram core
   Core.Moves.checkProgram core
@@ -403,6 +404,10 @@ def checkAstWith (ast : Syntax.Program) (index : Bool) (script : Option Script.I
       if let .error m := Kernel.route e.proof then throw (e.proofPos.errorAt m)
   -- SPEC-v3 §9.3: laws used as lemmas name laws of the program, with no cycle
   checkLemmaGraph core
+  -- `seqPar` (the Lean model): every check above ran on the outlined program; the model is
+  -- built from the sequential reading of the parallel `let`s instead (§10.4)
+  let core ← if seqPar then Core.ParOutline.run (Core.ParOutline.sequential beforeOutline)
+    else pure core
   -- comptime functions (SPEC-v3 §7.3) have been checked and run; nothing after this sees them
   pure ({ core with funcs := core.funcs.filter (!·.comptime) }, ix)
 
@@ -625,8 +630,16 @@ def compileJs (src : String) (optimize : Bool := true)
 def compileWGSL (_src : String) (_optimize : Bool := true) : Except String String :=
   .error "WGSL is not built in v3 (SPEC-v3 §5.8)"
 
+/-- `frontend` for the Lean model: the same checks, and every parallel `let` in its
+sequential reading (`ParOutline.sequential`, SPEC-v3 §10.4) instead of outlined. -/
+def frontendModel (src : String) : Except String Core.Program :=
+  (do
+    let (ast, r?) ← parseResolved src
+    let (core, _) ← checkAstWith ast false none false true
+    sealPackages src core r?).mapError (Pkg.relocate src)
+
 def compileLean (src : String) (moduleName : String) : Except String String := do
-  let core ← frontend src
+  let core ← frontendModel src
   Backend.LeanModel.emitLeanModel core moduleName
 
 /-! ## `clever run` argument syntax
@@ -1107,7 +1120,7 @@ the call's `clever run` output computed by the model. So `lean` prints the calls
 `.expect` format (after any diagnostics, e.g. `sorry` warnings for unproved laws). -/
 def compileLeanWithCalls (src : String) (moduleName : String) (calls : List String) :
     Except String String := do
-  let core ← frontend src
+  let core ← frontendModel src
   let model ← Backend.LeanModel.emitLeanModel core moduleName
   let evals ← calls.filterMapM fun line => do
     let words := (line.split Char.isWhitespace).toList.map (·.toString) |>.filter (· != "")

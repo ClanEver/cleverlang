@@ -96,6 +96,37 @@ fun tsumPar(
 export fun treeSum(l: &Slice<U32>, r: &Slice<U32>, v: &Slice<U64>, h: U64, cut: U64): U64 =
   tsumPar(l, r, v, 1u64, h, cut)
 
+// ---- the same tree as a recursive enum (SPEC-v3 §1.7 D4), forked on its subtrees ----
+enum BTree { Leaf, Node(val v: U64, val left: BTree, val right: BTree) }
+
+// node ids in preorder from `me`, as the Rust `bbuild`: the right subtree starts 2^(h-1) later
+fun bbuild(me: U64, h: U64): BTree decreases (h) =
+  if (h == 0u64) BTree.Leaf
+  else BTree.Node(me *% 2654435761u64, bbuild(me + 1u64, h - 1u64),
+    bbuild(me + (1u64 << (h - 1u64)), h - 1u64))
+
+fun bsumSeq(t: &BTree): U64 = when (t) {
+  BTree.Leaf -> 0u64
+  is BTree.Node -> t.v +% bsumSeq(t.left) +% bsumSeq(t.right)
+}
+
+fun bsum(t: &BTree, h: U64, cut: U64): U64 = when (t) {
+  BTree.Leaf -> 0u64
+  is BTree.Node -> if (h <= cut) bsumSeq(t) else {
+    val (a, b) = par(bsum(t.left, h - 1u64, cut), bsum(t.right, h - 1u64, cut))
+    t.v +% a +% b
+  }
+}
+
+// an enum cannot cross the export boundary: build a tree of height `h`, then sum it `k`
+// times (the driver times k = 1 and k = 0 and reports the difference)
+export fun enumTree(h: U64, cut: U64, k: U64): U64 {
+  val t = bbuild(1u64, h)
+  var s = 0u64
+  for (i in 0u64 until k) { s = s +% bsum(t, h, cut) }
+  s
+}
+
 // ---- N-Queens: the columns of each row above `cut` rows in parallel ----
 fun qSeq(n: U64, cols: U64, d1: U64, d2: U64, row: U64): U64 decreases (n -% row) {
   if (row >= n) { 1u64 } else {

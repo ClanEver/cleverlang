@@ -29,6 +29,8 @@ rows=(
   "tree 22 10 tree 10"
   "tree 24 10 tree 10"
   "tree 24 10 boxtree 10"
+  "enumtree 22 10 boxtree 10"  # a recursive enum on both sides (D4)
+  "enumtree 24 10 boxtree 10"
   "queens 12 3 queens 3"
   "queens 13 3 queens 3"
   "queens 14 3 queens 3"

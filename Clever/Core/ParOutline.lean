@@ -537,3 +537,74 @@ def run (p : Program) : Except String Program := do
   pure { p with funcs := outlined ++ written }
 
 end Clever.Core.ParOutline
+
+namespace Clever.Core.ParOutline
+
+mutual
+/-- The sequential reading of a parallel `let` (SPEC-v3 §10.4): its components in order,
+which is its meaning. The Lean model is built from it (`Driver.frontendModel`, before
+`run` outlines the `par for` bodies), so a recursive function that forks on its subterms
+stays structurally recursive there. -/
+partial def seqE : Expr → Expr
+  | .unary t o a => .unary t o (seqE a)
+  | .binary t p o l r => .binary t p o (seqE l) (seqE r)
+  | .cast t k a => .cast t k (seqE a)
+  | .intrinsic t o as => .intrinsic t o (as.map seqE)
+  | .call t p c args => .call t p c (args.map seqA)
+  | .field t a r n i => .field t (seqE a) r n i
+  | .index t p a i c => .index t p (seqE a) (seqE i) c
+  | .record t n fs => .record t n (fs.map seqE)
+  | .arrayLit t es => .arrayLit t (es.map seqE)
+  | .arrayRepeat t e n => .arrayRepeat t (seqE e) n
+  | .ite t c a b => .ite t (seqE c) (seqE a) (seqE b)
+  | .block t ss r => .block t (seqSs ss) (seqE r)
+  | .prim t p as => .prim t p (as.map seqE)
+  | .tuple t es => .tuple t (es.map seqE)
+  | .ofPlace t p => .ofPlace t (seqP p)
+  | .sliceOp t p o ps as c => .sliceOp t p o (ps.map seqP) (as.map seqE) c
+  | .construct t v as => .construct t v (as.map seqE)
+  | .cases t s arms d => .cases t (seqE s) (arms.map fun a => .mk a.variants (seqE a.body)) (d.map seqE)
+  | .variantField t e v f => .variantField t (seqE e) v f
+  | e => e
+
+partial def seqA : CallArg → CallArg
+  | .val e => .val (seqE e)
+  | .refTemp e => .refTemp (seqE e)
+  | .ref p => .ref (seqP p)
+  | .refMut p => .refMut (seqP p)
+
+partial def seqP : Place → Place
+  | .index t p b i c => .index t p (seqP b) (seqE i) c
+  | .field t b r n i => .field t (seqP b) r n i
+  | .variantField t b v f => .variantField t (seqP b) v f
+  | .sub t p b o n c => .sub t p (seqP b) (seqE o) (seqE n) c
+  | .records t p b o n c => .records t p (seqP b) (seqE o) (seqE n) c
+  | p => p
+
+partial def seqSs (ss : List Stmt) : List Stmt := ss.flatMap seqS
+
+partial def seqS : Stmt → List Stmt
+  | .let p n t m e => [.let p n t m (seqE e)]
+  | .letTuple p ns e => [.letTuple p ns (seqE e)]
+  | .assign p pl v => [.assign p (seqP pl) (seqE v)]
+  | .ret p e => [.ret p (seqE e)]
+  | .expr p e => [.expr p (seqE e)]
+  | .brk p => [.brk p]
+  | .forRange p v w lo hi body => [.forRange p v w (seqE lo) (seqE hi) (seqSs body)]
+  | .while p c m body => [.while p (seqE c) (m.map seqE) (seqSs body)]
+  | .forChunks p mode idx srcs body =>
+    match mode, srcs, body with
+    | .cpu, [], [.expr q e] =>
+      match parLetArms e with
+      | some arms => arms.map fun (r, a) =>
+          .expr q (seqE (.block .unit [.assign q (.index a.ty q (.var (.array a.ty 1) r .own)
+            (.lit .u64 0) false) a] (.unit .unit)))
+      | none => [.forChunks p mode idx srcs (seqSs body)]
+    | _, _, _ => [.forChunks p mode idx (srcs.map fun | .mk n s e k m => .mk n (seqP s) e k m) (seqSs body)]
+end
+
+/-- `seqE` over every function body. -/
+def sequential (p : Program) : Program :=
+  { p with funcs := p.funcs.map fun f => { f with body := f.body.map seqE } }
+
+end Clever.Core.ParOutline
