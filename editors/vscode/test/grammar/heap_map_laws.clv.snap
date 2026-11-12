@@ -1,0 +1,1058 @@
+>// The map laws of SPEC-v3 §2.10 on the compiled `Map` (one buffer of sorted entries), the
+#^^ comment.line.double-slash.clever punctuation.definition.comment.clever
+#  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ comment.line.double-slash.clever
+>// same statements `Clever/Model/Map.lean` proves about the model: `get` after `set`,
+#^^ comment.line.double-slash.clever punctuation.definition.comment.clever
+#  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ comment.line.double-slash.clever
+>// `remove` and `update` of the same key and of another key, `len` after each, and iteration
+#^^ comment.line.double-slash.clever punctuation.definition.comment.clever
+#  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ comment.line.double-slash.clever
+>// in strictly increasing key order. Each law is a Clever `law` (tested by `clever test`)
+#^^ comment.line.double-slash.clever punctuation.definition.comment.clever
+#  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ comment.line.double-slash.clever
+>// and `laws` runs them all on chosen inputs on every target.
+#^^ comment.line.double-slash.clever punctuation.definition.comment.clever
+#  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ comment.line.double-slash.clever
+>
+>// a map of the six keys (repeats replace) to values derived from the position
+#^^ comment.line.double-slash.clever punctuation.definition.comment.clever
+#  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ comment.line.double-slash.clever
+>fun build(ks: &Array<U16, 6>, w: U64): Map<U16, U64> {
+#^^^ storage.type.function.clever keyword.declaration.function.clever
+#    ^^^^^ entity.name.function.clever
+#         ^ punctuation.section.parens.clever
+#          ^^ variable.parameter.clever
+#            ^ punctuation.separator.type.clever
+#              ^ keyword.operator.bitwise.clever
+#               ^^^^^ support.type.builtin.clever
+#                    ^ keyword.operator.relational.clever
+#                     ^^^ support.type.builtin.clever
+#                        ^ punctuation.separator.comma.clever
+#                          ^ constant.numeric.integer.decimal.clever
+#                           ^ keyword.operator.relational.clever
+#                            ^ punctuation.separator.comma.clever
+#                              ^ variable.parameter.clever
+#                               ^ punctuation.separator.type.clever
+#                                 ^^^ support.type.builtin.clever
+#                                    ^ punctuation.section.parens.clever
+#                                     ^ punctuation.separator.colon.clever
+#                                       ^^^ support.type.builtin.clever
+#                                          ^ keyword.operator.relational.clever
+#                                           ^^^ support.type.builtin.clever
+#                                              ^ punctuation.separator.comma.clever
+#                                                ^^^ support.type.builtin.clever
+#                                                   ^ keyword.operator.relational.clever
+#                                                     ^ punctuation.section.braces.clever
+>  var m = Map<U16, U64>()
+#  ^^^ storage.type.var.clever
+#      ^ variable.other.mutable.clever
+#        ^ keyword.operator.assignment.clever
+#          ^^^ support.type.builtin.clever
+#             ^ keyword.operator.relational.clever
+#              ^^^ support.type.builtin.clever
+#                 ^ punctuation.separator.comma.clever
+#                   ^^^ support.type.builtin.clever
+#                      ^ keyword.operator.relational.clever
+#                       ^ punctuation.section.parens.clever
+#                        ^ punctuation.section.parens.clever
+>  for (i in 0u64 until 6u64) { m.set(ks[i], w +% i) }
+#  ^^^ keyword.control.clever
+#      ^ punctuation.section.parens.clever
+#       ^ variable.other.readwrite.clever
+#         ^^ keyword.control.clever
+#            ^ constant.numeric.integer.decimal.clever
+#             ^^^ constant.numeric.integer.decimal.clever storage.type.numeric.suffix.clever
+#                 ^^^^^ keyword.control.clever
+#                       ^ constant.numeric.integer.decimal.clever
+#                        ^^^ constant.numeric.integer.decimal.clever storage.type.numeric.suffix.clever
+#                           ^ punctuation.section.parens.clever
+#                             ^ punctuation.section.braces.clever
+#                               ^ variable.other.readwrite.clever
+#                                ^ punctuation.accessor.clever
+#                                 ^^^ entity.name.function.call.clever
+#                                    ^ punctuation.section.parens.clever
+#                                     ^^ variable.other.readwrite.clever
+#                                       ^ punctuation.section.brackets.clever
+#                                        ^ variable.other.readwrite.clever
+#                                         ^ punctuation.section.brackets.clever
+#                                          ^ punctuation.separator.comma.clever
+#                                            ^ variable.other.readwrite.clever
+#                                              ^^ keyword.operator.arithmetic.wrapping.clever
+#                                                 ^ variable.other.readwrite.clever
+#                                                  ^ punctuation.section.parens.clever
+#                                                    ^ punctuation.section.braces.clever
+>  m
+#  ^ variable.other.readwrite.clever
+>}
+#^ punctuation.section.braces.clever
+>
+>fun getOr(m: &Map<U16, U64>, k: U16): U64 = m.get(k) ?: 0xffffffffffffffffu64
+#^^^ storage.type.function.clever keyword.declaration.function.clever
+#    ^^^^^ entity.name.function.clever
+#         ^ punctuation.section.parens.clever
+#          ^ variable.parameter.clever
+#           ^ punctuation.separator.type.clever
+#             ^ keyword.operator.bitwise.clever
+#              ^^^ support.type.builtin.clever
+#                 ^ keyword.operator.relational.clever
+#                  ^^^ support.type.builtin.clever
+#                     ^ punctuation.separator.comma.clever
+#                       ^^^ support.type.builtin.clever
+#                          ^ keyword.operator.relational.clever
+#                           ^ punctuation.separator.comma.clever
+#                             ^ variable.parameter.clever
+#                              ^ punctuation.separator.type.clever
+#                                ^^^ support.type.builtin.clever
+#                                   ^ punctuation.section.parens.clever
+#                                    ^ punctuation.separator.colon.clever
+#                                      ^^^ support.type.builtin.clever
+#                                          ^ keyword.operator.assignment.clever
+#                                            ^ variable.other.readwrite.clever
+#                                             ^ punctuation.accessor.clever
+#                                              ^^^ entity.name.function.call.clever
+#                                                 ^ punctuation.section.parens.clever
+#                                                  ^ variable.other.readwrite.clever
+#                                                   ^ punctuation.section.parens.clever
+#                                                     ^^ keyword.operator.optional.clever
+#                                                        ^^ constant.numeric.integer.hexadecimal.clever punctuation.definition.numeric.base.clever
+#                                                          ^^^^^^^^^^^^^^^^ constant.numeric.integer.hexadecimal.clever
+#                                                                          ^^^ constant.numeric.integer.hexadecimal.clever storage.type.numeric.suffix.clever
+>
+>// `set k v`: `get k` is `v`, `get o` (o != k) unchanged; `len` grows by one iff `k` was new
+#^^ comment.line.double-slash.clever punctuation.definition.comment.clever
+#  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ comment.line.double-slash.clever
+>fun setLaw(ks: Array<U16, 6>, w: U64, k: U16, v: U64, o: U16): Bool {
+#^^^ storage.type.function.clever keyword.declaration.function.clever
+#    ^^^^^^ entity.name.function.clever
+#          ^ punctuation.section.parens.clever
+#           ^^ variable.parameter.clever
+#             ^ punctuation.separator.type.clever
+#               ^^^^^ support.type.builtin.clever
+#                    ^ keyword.operator.relational.clever
+#                     ^^^ support.type.builtin.clever
+#                        ^ punctuation.separator.comma.clever
+#                          ^ constant.numeric.integer.decimal.clever
+#                           ^ keyword.operator.relational.clever
+#                            ^ punctuation.separator.comma.clever
+#                              ^ variable.parameter.clever
+#                               ^ punctuation.separator.type.clever
+#                                 ^^^ support.type.builtin.clever
+#                                    ^ punctuation.separator.comma.clever
+#                                      ^ variable.parameter.clever
+#                                       ^ punctuation.separator.type.clever
+#                                         ^^^ support.type.builtin.clever
+#                                            ^ punctuation.separator.comma.clever
+#                                              ^ variable.parameter.clever
+#                                               ^ punctuation.separator.type.clever
+#                                                 ^^^ support.type.builtin.clever
+#                                                    ^ punctuation.separator.comma.clever
+#                                                      ^ variable.parameter.clever
+#                                                       ^ punctuation.separator.type.clever
+#                                                         ^^^ support.type.builtin.clever
+#                                                            ^ punctuation.section.parens.clever
+#                                                             ^ punctuation.separator.colon.clever
+#                                                               ^^^^ support.type.builtin.clever
+#                                                                    ^ punctuation.section.braces.clever
+>  var m = build(ks, w)
+#  ^^^ storage.type.var.clever
+#      ^ variable.other.mutable.clever
+#        ^ keyword.operator.assignment.clever
+#          ^^^^^ entity.name.function.call.clever
+#               ^ punctuation.section.parens.clever
+#                ^^ variable.other.readwrite.clever
+#                  ^ punctuation.separator.comma.clever
+#                    ^ variable.other.readwrite.clever
+#                     ^ punctuation.section.parens.clever
+>  val before = getOr(m, o)
+#  ^^^ storage.type.val.clever
+#      ^^^^^^ variable.other.readonly.clever
+#             ^ keyword.operator.assignment.clever
+#               ^^^^^ entity.name.function.call.clever
+#                    ^ punctuation.section.parens.clever
+#                     ^ variable.other.readwrite.clever
+#                      ^ punctuation.separator.comma.clever
+#                        ^ variable.other.readwrite.clever
+#                         ^ punctuation.section.parens.clever
+>  val had = m.contains(k)
+#  ^^^ storage.type.val.clever
+#      ^^^ variable.other.readonly.clever
+#          ^ keyword.operator.assignment.clever
+#            ^ variable.other.readwrite.clever
+#             ^ punctuation.accessor.clever
+#              ^^^^^^^^ entity.name.function.call.clever
+#                      ^ punctuation.section.parens.clever
+#                       ^ variable.other.readwrite.clever
+#                        ^ punctuation.section.parens.clever
+>  val n = m.len
+#  ^^^ storage.type.val.clever
+#      ^ variable.other.readonly.clever
+#        ^ keyword.operator.assignment.clever
+#          ^ variable.other.readwrite.clever
+#           ^ punctuation.accessor.clever
+#            ^^^ variable.other.property.clever
+>  m.set(k, v)
+#  ^ variable.other.readwrite.clever
+#   ^ punctuation.accessor.clever
+#    ^^^ entity.name.function.call.clever
+#       ^ punctuation.section.parens.clever
+#        ^ variable.other.readwrite.clever
+#         ^ punctuation.separator.comma.clever
+#           ^ variable.other.readwrite.clever
+#            ^ punctuation.section.parens.clever
+>  val lenOk = if (had) m.len == n else m.len == n + 1u64
+#  ^^^ storage.type.val.clever
+#      ^^^^^ variable.other.readonly.clever
+#            ^ keyword.operator.assignment.clever
+#              ^^ keyword.control.clever
+#                 ^ punctuation.section.parens.clever
+#                  ^^^ variable.other.readwrite.clever
+#                     ^ punctuation.section.parens.clever
+#                       ^ variable.other.readwrite.clever
+#                        ^ punctuation.accessor.clever
+#                         ^^^ variable.other.property.clever
+#                             ^^ keyword.operator.comparison.clever
+#                                ^ variable.other.readwrite.clever
+#                                  ^^^^ keyword.control.clever
+#                                       ^ variable.other.readwrite.clever
+#                                        ^ punctuation.accessor.clever
+#                                         ^^^ variable.other.property.clever
+#                                             ^^ keyword.operator.comparison.clever
+#                                                ^ variable.other.readwrite.clever
+#                                                  ^ keyword.operator.arithmetic.clever
+#                                                    ^ constant.numeric.integer.decimal.clever
+#                                                     ^^^ constant.numeric.integer.decimal.clever storage.type.numeric.suffix.clever
+>  m.get(k) == v && (o == k || getOr(m, o) == before) && lenOk
+#  ^ variable.other.readwrite.clever
+#   ^ punctuation.accessor.clever
+#    ^^^ entity.name.function.call.clever
+#       ^ punctuation.section.parens.clever
+#        ^ variable.other.readwrite.clever
+#         ^ punctuation.section.parens.clever
+#           ^^ keyword.operator.comparison.clever
+#              ^ variable.other.readwrite.clever
+#                ^^ keyword.operator.logical.clever
+#                   ^ punctuation.section.parens.clever
+#                    ^ variable.other.readwrite.clever
+#                      ^^ keyword.operator.comparison.clever
+#                         ^ variable.other.readwrite.clever
+#                           ^^ keyword.operator.logical.clever
+#                              ^^^^^ entity.name.function.call.clever
+#                                   ^ punctuation.section.parens.clever
+#                                    ^ variable.other.readwrite.clever
+#                                     ^ punctuation.separator.comma.clever
+#                                       ^ variable.other.readwrite.clever
+#                                        ^ punctuation.section.parens.clever
+#                                          ^^ keyword.operator.comparison.clever
+#                                             ^^^^^^ variable.other.readwrite.clever
+#                                                   ^ punctuation.section.parens.clever
+#                                                     ^^ keyword.operator.logical.clever
+#                                                        ^^^^^ variable.other.readwrite.clever
+>}
+#^ punctuation.section.braces.clever
+>
+>// `remove k`: `get k` is `null`, `get o` unchanged; `len` drops by one iff `k` was there,
+#^^ comment.line.double-slash.clever punctuation.definition.comment.clever
+#  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ comment.line.double-slash.clever
+>// and the removed value is the old one
+#^^ comment.line.double-slash.clever punctuation.definition.comment.clever
+#  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ comment.line.double-slash.clever
+>fun removeLaw(ks: Array<U16, 6>, w: U64, k: U16, o: U16): Bool {
+#^^^ storage.type.function.clever keyword.declaration.function.clever
+#    ^^^^^^^^^ entity.name.function.clever
+#             ^ punctuation.section.parens.clever
+#              ^^ variable.parameter.clever
+#                ^ punctuation.separator.type.clever
+#                  ^^^^^ support.type.builtin.clever
+#                       ^ keyword.operator.relational.clever
+#                        ^^^ support.type.builtin.clever
+#                           ^ punctuation.separator.comma.clever
+#                             ^ constant.numeric.integer.decimal.clever
+#                              ^ keyword.operator.relational.clever
+#                               ^ punctuation.separator.comma.clever
+#                                 ^ variable.parameter.clever
+#                                  ^ punctuation.separator.type.clever
+#                                    ^^^ support.type.builtin.clever
+#                                       ^ punctuation.separator.comma.clever
+#                                         ^ variable.parameter.clever
+#                                          ^ punctuation.separator.type.clever
+#                                            ^^^ support.type.builtin.clever
+#                                               ^ punctuation.separator.comma.clever
+#                                                 ^ variable.parameter.clever
+#                                                  ^ punctuation.separator.type.clever
+#                                                    ^^^ support.type.builtin.clever
+#                                                       ^ punctuation.section.parens.clever
+#                                                        ^ punctuation.separator.colon.clever
+#                                                          ^^^^ support.type.builtin.clever
+#                                                               ^ punctuation.section.braces.clever
+>  var m = build(ks, w)
+#  ^^^ storage.type.var.clever
+#      ^ variable.other.mutable.clever
+#        ^ keyword.operator.assignment.clever
+#          ^^^^^ entity.name.function.call.clever
+#               ^ punctuation.section.parens.clever
+#                ^^ variable.other.readwrite.clever
+#                  ^ punctuation.separator.comma.clever
+#                    ^ variable.other.readwrite.clever
+#                     ^ punctuation.section.parens.clever
+>  val before = getOr(m, o)
+#  ^^^ storage.type.val.clever
+#      ^^^^^^ variable.other.readonly.clever
+#             ^ keyword.operator.assignment.clever
+#               ^^^^^ entity.name.function.call.clever
+#                    ^ punctuation.section.parens.clever
+#                     ^ variable.other.readwrite.clever
+#                      ^ punctuation.separator.comma.clever
+#                        ^ variable.other.readwrite.clever
+#                         ^ punctuation.section.parens.clever
+>  val old = getOr(m, k)
+#  ^^^ storage.type.val.clever
+#      ^^^ variable.other.readonly.clever
+#          ^ keyword.operator.assignment.clever
+#            ^^^^^ entity.name.function.call.clever
+#                 ^ punctuation.section.parens.clever
+#                  ^ variable.other.readwrite.clever
+#                   ^ punctuation.separator.comma.clever
+#                     ^ variable.other.readwrite.clever
+#                      ^ punctuation.section.parens.clever
+>  val had = m.contains(k)
+#  ^^^ storage.type.val.clever
+#      ^^^ variable.other.readonly.clever
+#          ^ keyword.operator.assignment.clever
+#            ^ variable.other.readwrite.clever
+#             ^ punctuation.accessor.clever
+#              ^^^^^^^^ entity.name.function.call.clever
+#                      ^ punctuation.section.parens.clever
+#                       ^ variable.other.readwrite.clever
+#                        ^ punctuation.section.parens.clever
+>  val n = m.len
+#  ^^^ storage.type.val.clever
+#      ^ variable.other.readonly.clever
+#        ^ keyword.operator.assignment.clever
+#          ^ variable.other.readwrite.clever
+#           ^ punctuation.accessor.clever
+#            ^^^ variable.other.property.clever
+>  val r = m.remove(k) ?: 0xffffffffffffffffu64
+#  ^^^ storage.type.val.clever
+#      ^ variable.other.readonly.clever
+#        ^ keyword.operator.assignment.clever
+#          ^ variable.other.readwrite.clever
+#           ^ punctuation.accessor.clever
+#            ^^^^^^ entity.name.function.call.clever
+#                  ^ punctuation.section.parens.clever
+#                   ^ variable.other.readwrite.clever
+#                    ^ punctuation.section.parens.clever
+#                      ^^ keyword.operator.optional.clever
+#                         ^^ constant.numeric.integer.hexadecimal.clever punctuation.definition.numeric.base.clever
+#                           ^^^^^^^^^^^^^^^^ constant.numeric.integer.hexadecimal.clever
+#                                           ^^^ constant.numeric.integer.hexadecimal.clever storage.type.numeric.suffix.clever
+>  val lenOk = if (had) m.len + 1u64 == n else m.len == n
+#  ^^^ storage.type.val.clever
+#      ^^^^^ variable.other.readonly.clever
+#            ^ keyword.operator.assignment.clever
+#              ^^ keyword.control.clever
+#                 ^ punctuation.section.parens.clever
+#                  ^^^ variable.other.readwrite.clever
+#                     ^ punctuation.section.parens.clever
+#                       ^ variable.other.readwrite.clever
+#                        ^ punctuation.accessor.clever
+#                         ^^^ variable.other.property.clever
+#                             ^ keyword.operator.arithmetic.clever
+#                               ^ constant.numeric.integer.decimal.clever
+#                                ^^^ constant.numeric.integer.decimal.clever storage.type.numeric.suffix.clever
+#                                    ^^ keyword.operator.comparison.clever
+#                                       ^ variable.other.readwrite.clever
+#                                         ^^^^ keyword.control.clever
+#                                              ^ variable.other.readwrite.clever
+#                                               ^ punctuation.accessor.clever
+#                                                ^^^ variable.other.property.clever
+#                                                    ^^ keyword.operator.comparison.clever
+#                                                       ^ variable.other.readwrite.clever
+>  r == old && !m.contains(k) && (o == k || getOr(m, o) == before) && lenOk
+#  ^ variable.other.readwrite.clever
+#    ^^ keyword.operator.comparison.clever
+#       ^^^ variable.other.readwrite.clever
+#           ^^ keyword.operator.logical.clever
+#              ^ keyword.operator.logical.not.clever
+#               ^ variable.other.readwrite.clever
+#                ^ punctuation.accessor.clever
+#                 ^^^^^^^^ entity.name.function.call.clever
+#                         ^ punctuation.section.parens.clever
+#                          ^ variable.other.readwrite.clever
+#                           ^ punctuation.section.parens.clever
+#                             ^^ keyword.operator.logical.clever
+#                                ^ punctuation.section.parens.clever
+#                                 ^ variable.other.readwrite.clever
+#                                   ^^ keyword.operator.comparison.clever
+#                                      ^ variable.other.readwrite.clever
+#                                        ^^ keyword.operator.logical.clever
+#                                           ^^^^^ entity.name.function.call.clever
+#                                                ^ punctuation.section.parens.clever
+#                                                 ^ variable.other.readwrite.clever
+#                                                  ^ punctuation.separator.comma.clever
+#                                                    ^ variable.other.readwrite.clever
+#                                                     ^ punctuation.section.parens.clever
+#                                                       ^^ keyword.operator.comparison.clever
+#                                                          ^^^^^^ variable.other.readwrite.clever
+#                                                                ^ punctuation.section.parens.clever
+#                                                                  ^^ keyword.operator.logical.clever
+#                                                                     ^^^^^ variable.other.readwrite.clever
+>}
+#^ punctuation.section.braces.clever
+>
+>// `update k f`: `get k` is `f(old)` when `k` was there (and the result says so), nothing
+#^^ comment.line.double-slash.clever punctuation.definition.comment.clever
+#  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ comment.line.double-slash.clever
+>// else changes
+#^^ comment.line.double-slash.clever punctuation.definition.comment.clever
+#  ^^^^^^^^^^^^^ comment.line.double-slash.clever
+>fun updateLaw(ks: Array<U16, 6>, w: U64, k: U16, d: U64, o: U16): Bool {
+#^^^ storage.type.function.clever keyword.declaration.function.clever
+#    ^^^^^^^^^ entity.name.function.clever
+#             ^ punctuation.section.parens.clever
+#              ^^ variable.parameter.clever
+#                ^ punctuation.separator.type.clever
+#                  ^^^^^ support.type.builtin.clever
+#                       ^ keyword.operator.relational.clever
+#                        ^^^ support.type.builtin.clever
+#                           ^ punctuation.separator.comma.clever
+#                             ^ constant.numeric.integer.decimal.clever
+#                              ^ keyword.operator.relational.clever
+#                               ^ punctuation.separator.comma.clever
+#                                 ^ variable.parameter.clever
+#                                  ^ punctuation.separator.type.clever
+#                                    ^^^ support.type.builtin.clever
+#                                       ^ punctuation.separator.comma.clever
+#                                         ^ variable.parameter.clever
+#                                          ^ punctuation.separator.type.clever
+#                                            ^^^ support.type.builtin.clever
+#                                               ^ punctuation.separator.comma.clever
+#                                                 ^ variable.parameter.clever
+#                                                  ^ punctuation.separator.type.clever
+#                                                    ^^^ support.type.builtin.clever
+#                                                       ^ punctuation.separator.comma.clever
+#                                                         ^ variable.parameter.clever
+#                                                          ^ punctuation.separator.type.clever
+#                                                            ^^^ support.type.builtin.clever
+#                                                               ^ punctuation.section.parens.clever
+#                                                                ^ punctuation.separator.colon.clever
+#                                                                  ^^^^ support.type.builtin.clever
+#                                                                       ^ punctuation.section.braces.clever
+>  var m = build(ks, w)
+#  ^^^ storage.type.var.clever
+#      ^ variable.other.mutable.clever
+#        ^ keyword.operator.assignment.clever
+#          ^^^^^ entity.name.function.call.clever
+#               ^ punctuation.section.parens.clever
+#                ^^ variable.other.readwrite.clever
+#                  ^ punctuation.separator.comma.clever
+#                    ^ variable.other.readwrite.clever
+#                     ^ punctuation.section.parens.clever
+>  val before = getOr(m, o)
+#  ^^^ storage.type.val.clever
+#      ^^^^^^ variable.other.readonly.clever
+#             ^ keyword.operator.assignment.clever
+#               ^^^^^ entity.name.function.call.clever
+#                    ^ punctuation.section.parens.clever
+#                     ^ variable.other.readwrite.clever
+#                      ^ punctuation.separator.comma.clever
+#                        ^ variable.other.readwrite.clever
+#                         ^ punctuation.section.parens.clever
+>  val old = m.get(k)
+#  ^^^ storage.type.val.clever
+#      ^^^ variable.other.readonly.clever
+#          ^ keyword.operator.assignment.clever
+#            ^ variable.other.readwrite.clever
+#             ^ punctuation.accessor.clever
+#              ^^^ entity.name.function.call.clever
+#                 ^ punctuation.section.parens.clever
+#                  ^ variable.other.readwrite.clever
+#                   ^ punctuation.section.parens.clever
+>  val n = m.len
+#  ^^^ storage.type.val.clever
+#      ^ variable.other.readonly.clever
+#        ^ keyword.operator.assignment.clever
+#          ^ variable.other.readwrite.clever
+#           ^ punctuation.accessor.clever
+#            ^^^ variable.other.property.clever
+>  val found = m.update(k) { v -> v = v +% d }
+#  ^^^ storage.type.val.clever
+#      ^^^^^ variable.other.readonly.clever
+#            ^ keyword.operator.assignment.clever
+#              ^ variable.other.readwrite.clever
+#               ^ punctuation.accessor.clever
+#                ^^^^^^ entity.name.function.call.clever
+#                      ^ punctuation.section.parens.clever
+#                       ^ variable.other.readwrite.clever
+#                        ^ punctuation.section.parens.clever
+#                          ^ punctuation.section.braces.clever
+#                            ^ variable.parameter.lambda.clever
+#                              ^^ keyword.operator.arrow.lambda.clever
+#                                 ^ variable.other.readwrite.clever
+#                                   ^ keyword.operator.assignment.clever
+#                                     ^ variable.other.readwrite.clever
+#                                       ^^ keyword.operator.arithmetic.wrapping.clever
+#                                          ^ variable.other.readwrite.clever
+#                                            ^ punctuation.section.braces.clever
+>  val selfOk = if (old != null) found && m.get(k) == old +% d else !found && !m.contains(k)
+#  ^^^ storage.type.val.clever
+#      ^^^^^^ variable.other.readonly.clever
+#             ^ keyword.operator.assignment.clever
+#               ^^ keyword.control.clever
+#                  ^ punctuation.section.parens.clever
+#                   ^^^ variable.other.readwrite.clever
+#                       ^^ keyword.operator.comparison.clever
+#                          ^^^^ constant.language.clever
+#                              ^ punctuation.section.parens.clever
+#                                ^^^^^ variable.other.readwrite.clever
+#                                      ^^ keyword.operator.logical.clever
+#                                         ^ variable.other.readwrite.clever
+#                                          ^ punctuation.accessor.clever
+#                                           ^^^ entity.name.function.call.clever
+#                                              ^ punctuation.section.parens.clever
+#                                               ^ variable.other.readwrite.clever
+#                                                ^ punctuation.section.parens.clever
+#                                                  ^^ keyword.operator.comparison.clever
+#                                                     ^^^ variable.other.readwrite.clever
+#                                                         ^^ keyword.operator.arithmetic.wrapping.clever
+#                                                            ^ variable.other.readwrite.clever
+#                                                              ^^^^ keyword.control.clever
+#                                                                   ^ keyword.operator.logical.not.clever
+#                                                                    ^^^^^ variable.other.readwrite.clever
+#                                                                          ^^ keyword.operator.logical.clever
+#                                                                             ^ keyword.operator.logical.not.clever
+#                                                                              ^ variable.other.readwrite.clever
+#                                                                               ^ punctuation.accessor.clever
+#                                                                                ^^^^^^^^ entity.name.function.call.clever
+#                                                                                        ^ punctuation.section.parens.clever
+#                                                                                         ^ variable.other.readwrite.clever
+#                                                                                          ^ punctuation.section.parens.clever
+>  selfOk && (o == k || getOr(m, o) == before) && m.len == n
+#  ^^^^^^ variable.other.readwrite.clever
+#         ^^ keyword.operator.logical.clever
+#            ^ punctuation.section.parens.clever
+#             ^ variable.other.readwrite.clever
+#               ^^ keyword.operator.comparison.clever
+#                  ^ variable.other.readwrite.clever
+#                    ^^ keyword.operator.logical.clever
+#                       ^^^^^ entity.name.function.call.clever
+#                            ^ punctuation.section.parens.clever
+#                             ^ variable.other.readwrite.clever
+#                              ^ punctuation.separator.comma.clever
+#                                ^ variable.other.readwrite.clever
+#                                 ^ punctuation.section.parens.clever
+#                                   ^^ keyword.operator.comparison.clever
+#                                      ^^^^^^ variable.other.readwrite.clever
+#                                            ^ punctuation.section.parens.clever
+#                                              ^^ keyword.operator.logical.clever
+#                                                 ^ variable.other.readwrite.clever
+#                                                  ^ punctuation.accessor.clever
+#                                                   ^^^ variable.other.property.clever
+#                                                       ^^ keyword.operator.comparison.clever
+#                                                          ^ variable.other.readwrite.clever
+>}
+#^ punctuation.section.braces.clever
+>
+>// iteration: keys strictly increasing, each entry the one `get` gives, `len` entries
+#^^ comment.line.double-slash.clever punctuation.definition.comment.clever
+#  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ comment.line.double-slash.clever
+>fun iterLaw(ks: Array<U16, 6>, w: U64): Bool {
+#^^^ storage.type.function.clever keyword.declaration.function.clever
+#    ^^^^^^^ entity.name.function.clever
+#           ^ punctuation.section.parens.clever
+#            ^^ variable.parameter.clever
+#              ^ punctuation.separator.type.clever
+#                ^^^^^ support.type.builtin.clever
+#                     ^ keyword.operator.relational.clever
+#                      ^^^ support.type.builtin.clever
+#                         ^ punctuation.separator.comma.clever
+#                           ^ constant.numeric.integer.decimal.clever
+#                            ^ keyword.operator.relational.clever
+#                             ^ punctuation.separator.comma.clever
+#                               ^ variable.parameter.clever
+#                                ^ punctuation.separator.type.clever
+#                                  ^^^ support.type.builtin.clever
+#                                     ^ punctuation.section.parens.clever
+#                                      ^ punctuation.separator.colon.clever
+#                                        ^^^^ support.type.builtin.clever
+#                                             ^ punctuation.section.braces.clever
+>  val m = build(ks, w)
+#  ^^^ storage.type.val.clever
+#      ^ variable.other.readonly.clever
+#        ^ keyword.operator.assignment.clever
+#          ^^^^^ entity.name.function.call.clever
+#               ^ punctuation.section.parens.clever
+#                ^^ variable.other.readwrite.clever
+#                  ^ punctuation.separator.comma.clever
+#                    ^ variable.other.readwrite.clever
+#                     ^ punctuation.section.parens.clever
+>  var ok = true
+#  ^^^ storage.type.var.clever
+#      ^^ variable.other.mutable.clever
+#         ^ keyword.operator.assignment.clever
+#           ^^^^ constant.language.clever
+>  var count = 0u64
+#  ^^^ storage.type.var.clever
+#      ^^^^^ variable.other.mutable.clever
+#            ^ keyword.operator.assignment.clever
+#              ^ constant.numeric.integer.decimal.clever
+#               ^^^ constant.numeric.integer.decimal.clever storage.type.numeric.suffix.clever
+>  var prev = 0u16
+#  ^^^ storage.type.var.clever
+#      ^^^^ variable.other.mutable.clever
+#           ^ keyword.operator.assignment.clever
+#             ^ constant.numeric.integer.decimal.clever
+#              ^^^ constant.numeric.integer.decimal.clever storage.type.numeric.suffix.clever
+>  for ((k, v) in m) {
+#  ^^^ keyword.control.clever
+#      ^ punctuation.section.parens.clever
+#       ^ punctuation.section.parens.clever
+#        ^ variable.other.readwrite.clever
+#         ^ punctuation.separator.comma.clever
+#           ^ variable.other.readwrite.clever
+#            ^ punctuation.section.parens.clever
+#              ^^ keyword.control.clever
+#                 ^ variable.other.readwrite.clever
+#                  ^ punctuation.section.parens.clever
+#                    ^ punctuation.section.braces.clever
+>    if (count > 0u64 && k <= prev) { ok = false }
+#    ^^ keyword.control.clever
+#       ^ punctuation.section.parens.clever
+#        ^^^^^ variable.other.readwrite.clever
+#              ^ keyword.operator.relational.clever
+#                ^ constant.numeric.integer.decimal.clever
+#                 ^^^ constant.numeric.integer.decimal.clever storage.type.numeric.suffix.clever
+#                     ^^ keyword.operator.logical.clever
+#                        ^ variable.other.readwrite.clever
+#                          ^^ keyword.operator.comparison.clever
+#                             ^^^^ variable.other.readwrite.clever
+#                                 ^ punctuation.section.parens.clever
+#                                   ^ punctuation.section.braces.clever
+#                                     ^^ variable.other.readwrite.clever
+#                                        ^ keyword.operator.assignment.clever
+#                                          ^^^^^ constant.language.clever
+#                                                ^ punctuation.section.braces.clever
+>    if (getOr(m, k) != v) { ok = false }
+#    ^^ keyword.control.clever
+#       ^ punctuation.section.parens.clever
+#        ^^^^^ entity.name.function.call.clever
+#             ^ punctuation.section.parens.clever
+#              ^ variable.other.readwrite.clever
+#               ^ punctuation.separator.comma.clever
+#                 ^ variable.other.readwrite.clever
+#                  ^ punctuation.section.parens.clever
+#                    ^^ keyword.operator.comparison.clever
+#                       ^ variable.other.readwrite.clever
+#                        ^ punctuation.section.parens.clever
+#                          ^ punctuation.section.braces.clever
+#                            ^^ variable.other.readwrite.clever
+#                               ^ keyword.operator.assignment.clever
+#                                 ^^^^^ constant.language.clever
+#                                       ^ punctuation.section.braces.clever
+>    prev = k
+#    ^^^^ variable.other.readwrite.clever
+#         ^ keyword.operator.assignment.clever
+#           ^ variable.other.readwrite.clever
+>    count = count + 1u64
+#    ^^^^^ variable.other.readwrite.clever
+#          ^ keyword.operator.assignment.clever
+#            ^^^^^ variable.other.readwrite.clever
+#                  ^ keyword.operator.arithmetic.clever
+#                    ^ constant.numeric.integer.decimal.clever
+#                     ^^^ constant.numeric.integer.decimal.clever storage.type.numeric.suffix.clever
+>  }
+#  ^ punctuation.section.braces.clever
+>  ok && count == m.len
+#  ^^ variable.other.readwrite.clever
+#     ^^ keyword.operator.logical.clever
+#        ^^^^^ variable.other.readwrite.clever
+#              ^^ keyword.operator.comparison.clever
+#                 ^ variable.other.readwrite.clever
+#                  ^ punctuation.accessor.clever
+#                   ^^^ variable.other.property.clever
+>}
+#^ punctuation.section.braces.clever
+>
+>law set_get(ks: Array<U16, 6>, w: U64, k: U16, v: U64, o: U16): setLaw(ks, w, k, v, o)
+#^^^ keyword.other.law.clever keyword.declaration.law.clever
+#    ^^^^^^^ entity.name.function.law.clever
+#           ^ punctuation.section.parens.clever
+#            ^^ variable.parameter.clever
+#              ^ punctuation.separator.type.clever
+#                ^^^^^ support.type.builtin.clever
+#                     ^ keyword.operator.relational.clever
+#                      ^^^ support.type.builtin.clever
+#                         ^ punctuation.separator.comma.clever
+#                           ^ constant.numeric.integer.decimal.clever
+#                            ^ keyword.operator.relational.clever
+#                             ^ punctuation.separator.comma.clever
+#                               ^ variable.parameter.clever
+#                                ^ punctuation.separator.type.clever
+#                                  ^^^ support.type.builtin.clever
+#                                     ^ punctuation.separator.comma.clever
+#                                       ^ variable.parameter.clever
+#                                        ^ punctuation.separator.type.clever
+#                                          ^^^ support.type.builtin.clever
+#                                             ^ punctuation.separator.comma.clever
+#                                               ^ variable.parameter.clever
+#                                                ^ punctuation.separator.type.clever
+#                                                  ^^^ support.type.builtin.clever
+#                                                     ^ punctuation.separator.comma.clever
+#                                                       ^ variable.parameter.clever
+#                                                        ^ punctuation.separator.type.clever
+#                                                          ^^^ support.type.builtin.clever
+#                                                             ^ punctuation.section.parens.clever
+#                                                              ^ punctuation.separator.colon.clever
+#                                                                ^^^^^^ entity.name.function.call.clever
+#                                                                      ^ punctuation.section.parens.clever
+#                                                                       ^^ variable.other.readwrite.clever
+#                                                                         ^ punctuation.separator.comma.clever
+#                                                                           ^ variable.other.readwrite.clever
+#                                                                            ^ punctuation.separator.comma.clever
+#                                                                              ^ variable.other.readwrite.clever
+#                                                                               ^ punctuation.separator.comma.clever
+#                                                                                 ^ variable.other.readwrite.clever
+#                                                                                  ^ punctuation.separator.comma.clever
+#                                                                                    ^ variable.other.readwrite.clever
+#                                                                                     ^ punctuation.section.parens.clever
+>law remove_get(ks: Array<U16, 6>, w: U64, k: U16, o: U16): removeLaw(ks, w, k, o)
+#^^^ keyword.other.law.clever keyword.declaration.law.clever
+#    ^^^^^^^^^^ entity.name.function.law.clever
+#              ^ punctuation.section.parens.clever
+#               ^^ variable.parameter.clever
+#                 ^ punctuation.separator.type.clever
+#                   ^^^^^ support.type.builtin.clever
+#                        ^ keyword.operator.relational.clever
+#                         ^^^ support.type.builtin.clever
+#                            ^ punctuation.separator.comma.clever
+#                              ^ constant.numeric.integer.decimal.clever
+#                               ^ keyword.operator.relational.clever
+#                                ^ punctuation.separator.comma.clever
+#                                  ^ variable.parameter.clever
+#                                   ^ punctuation.separator.type.clever
+#                                     ^^^ support.type.builtin.clever
+#                                        ^ punctuation.separator.comma.clever
+#                                          ^ variable.parameter.clever
+#                                           ^ punctuation.separator.type.clever
+#                                             ^^^ support.type.builtin.clever
+#                                                ^ punctuation.separator.comma.clever
+#                                                  ^ variable.parameter.clever
+#                                                   ^ punctuation.separator.type.clever
+#                                                     ^^^ support.type.builtin.clever
+#                                                        ^ punctuation.section.parens.clever
+#                                                         ^ punctuation.separator.colon.clever
+#                                                           ^^^^^^^^^ entity.name.function.call.clever
+#                                                                    ^ punctuation.section.parens.clever
+#                                                                     ^^ variable.other.readwrite.clever
+#                                                                       ^ punctuation.separator.comma.clever
+#                                                                         ^ variable.other.readwrite.clever
+#                                                                          ^ punctuation.separator.comma.clever
+#                                                                            ^ variable.other.readwrite.clever
+#                                                                             ^ punctuation.separator.comma.clever
+#                                                                               ^ variable.other.readwrite.clever
+#                                                                                ^ punctuation.section.parens.clever
+>law update_get(ks: Array<U16, 6>, w: U64, k: U16, d: U64, o: U16): updateLaw(ks, w, k, d, o)
+#^^^ keyword.other.law.clever keyword.declaration.law.clever
+#    ^^^^^^^^^^ entity.name.function.law.clever
+#              ^ punctuation.section.parens.clever
+#               ^^ variable.parameter.clever
+#                 ^ punctuation.separator.type.clever
+#                   ^^^^^ support.type.builtin.clever
+#                        ^ keyword.operator.relational.clever
+#                         ^^^ support.type.builtin.clever
+#                            ^ punctuation.separator.comma.clever
+#                              ^ constant.numeric.integer.decimal.clever
+#                               ^ keyword.operator.relational.clever
+#                                ^ punctuation.separator.comma.clever
+#                                  ^ variable.parameter.clever
+#                                   ^ punctuation.separator.type.clever
+#                                     ^^^ support.type.builtin.clever
+#                                        ^ punctuation.separator.comma.clever
+#                                          ^ variable.parameter.clever
+#                                           ^ punctuation.separator.type.clever
+#                                             ^^^ support.type.builtin.clever
+#                                                ^ punctuation.separator.comma.clever
+#                                                  ^ variable.parameter.clever
+#                                                   ^ punctuation.separator.type.clever
+#                                                     ^^^ support.type.builtin.clever
+#                                                        ^ punctuation.separator.comma.clever
+#                                                          ^ variable.parameter.clever
+#                                                           ^ punctuation.separator.type.clever
+#                                                             ^^^ support.type.builtin.clever
+#                                                                ^ punctuation.section.parens.clever
+#                                                                 ^ punctuation.separator.colon.clever
+#                                                                   ^^^^^^^^^ entity.name.function.call.clever
+#                                                                            ^ punctuation.section.parens.clever
+#                                                                             ^^ variable.other.readwrite.clever
+#                                                                               ^ punctuation.separator.comma.clever
+#                                                                                 ^ variable.other.readwrite.clever
+#                                                                                  ^ punctuation.separator.comma.clever
+#                                                                                    ^ variable.other.readwrite.clever
+#                                                                                     ^ punctuation.separator.comma.clever
+#                                                                                       ^ variable.other.readwrite.clever
+#                                                                                        ^ punctuation.separator.comma.clever
+#                                                                                          ^ variable.other.readwrite.clever
+#                                                                                           ^ punctuation.section.parens.clever
+>law iterate_sorted(ks: Array<U16, 6>, w: U64): iterLaw(ks, w)
+#^^^ keyword.other.law.clever keyword.declaration.law.clever
+#    ^^^^^^^^^^^^^^ entity.name.function.law.clever
+#                  ^ punctuation.section.parens.clever
+#                   ^^ variable.parameter.clever
+#                     ^ punctuation.separator.type.clever
+#                       ^^^^^ support.type.builtin.clever
+#                            ^ keyword.operator.relational.clever
+#                             ^^^ support.type.builtin.clever
+#                                ^ punctuation.separator.comma.clever
+#                                  ^ constant.numeric.integer.decimal.clever
+#                                   ^ keyword.operator.relational.clever
+#                                    ^ punctuation.separator.comma.clever
+#                                      ^ variable.parameter.clever
+#                                       ^ punctuation.separator.type.clever
+#                                         ^^^ support.type.builtin.clever
+#                                            ^ punctuation.section.parens.clever
+#                                             ^ punctuation.separator.colon.clever
+#                                               ^^^^^^^ entity.name.function.call.clever
+#                                                      ^ punctuation.section.parens.clever
+#                                                       ^^ variable.other.readwrite.clever
+#                                                         ^ punctuation.separator.comma.clever
+#                                                           ^ variable.other.readwrite.clever
+#                                                            ^ punctuation.section.parens.clever
+>
+>// bit 0..3: the four laws on these inputs
+#^^ comment.line.double-slash.clever punctuation.definition.comment.clever
+#  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ comment.line.double-slash.clever
+>export fun laws(ks: Array<U16, 6>, w: U64, k: U16, v: U64, o: U16): U8 {
+#^^^^^^ storage.modifier.clever
+#       ^^^ storage.type.function.clever keyword.declaration.function.clever
+#           ^^^^ entity.name.function.clever
+#               ^ punctuation.section.parens.clever
+#                ^^ variable.parameter.clever
+#                  ^ punctuation.separator.type.clever
+#                    ^^^^^ support.type.builtin.clever
+#                         ^ keyword.operator.relational.clever
+#                          ^^^ support.type.builtin.clever
+#                             ^ punctuation.separator.comma.clever
+#                               ^ constant.numeric.integer.decimal.clever
+#                                ^ keyword.operator.relational.clever
+#                                 ^ punctuation.separator.comma.clever
+#                                   ^ variable.parameter.clever
+#                                    ^ punctuation.separator.type.clever
+#                                      ^^^ support.type.builtin.clever
+#                                         ^ punctuation.separator.comma.clever
+#                                           ^ variable.parameter.clever
+#                                            ^ punctuation.separator.type.clever
+#                                              ^^^ support.type.builtin.clever
+#                                                 ^ punctuation.separator.comma.clever
+#                                                   ^ variable.parameter.clever
+#                                                    ^ punctuation.separator.type.clever
+#                                                      ^^^ support.type.builtin.clever
+#                                                         ^ punctuation.separator.comma.clever
+#                                                           ^ variable.parameter.clever
+#                                                            ^ punctuation.separator.type.clever
+#                                                              ^^^ support.type.builtin.clever
+#                                                                 ^ punctuation.section.parens.clever
+#                                                                  ^ punctuation.separator.colon.clever
+#                                                                    ^^ support.type.builtin.clever
+#                                                                       ^ punctuation.section.braces.clever
+>  var r = 0u8
+#  ^^^ storage.type.var.clever
+#      ^ variable.other.mutable.clever
+#        ^ keyword.operator.assignment.clever
+#          ^ constant.numeric.integer.decimal.clever
+#           ^^ constant.numeric.integer.decimal.clever storage.type.numeric.suffix.clever
+>  if (setLaw(ks, w, k, v, o)) { r = r | 1u8 }
+#  ^^ keyword.control.clever
+#     ^ punctuation.section.parens.clever
+#      ^^^^^^ entity.name.function.call.clever
+#            ^ punctuation.section.parens.clever
+#             ^^ variable.other.readwrite.clever
+#               ^ punctuation.separator.comma.clever
+#                 ^ variable.other.readwrite.clever
+#                  ^ punctuation.separator.comma.clever
+#                    ^ variable.other.readwrite.clever
+#                     ^ punctuation.separator.comma.clever
+#                       ^ variable.other.readwrite.clever
+#                        ^ punctuation.separator.comma.clever
+#                          ^ variable.other.readwrite.clever
+#                           ^ punctuation.section.parens.clever
+#                            ^ punctuation.section.parens.clever
+#                              ^ punctuation.section.braces.clever
+#                                ^ variable.other.readwrite.clever
+#                                  ^ keyword.operator.assignment.clever
+#                                    ^ variable.other.readwrite.clever
+#                                      ^ keyword.operator.bitwise.clever
+#                                        ^ constant.numeric.integer.decimal.clever
+#                                         ^^ constant.numeric.integer.decimal.clever storage.type.numeric.suffix.clever
+#                                            ^ punctuation.section.braces.clever
+>  if (removeLaw(ks, w, k, o)) { r = r | 2u8 }
+#  ^^ keyword.control.clever
+#     ^ punctuation.section.parens.clever
+#      ^^^^^^^^^ entity.name.function.call.clever
+#               ^ punctuation.section.parens.clever
+#                ^^ variable.other.readwrite.clever
+#                  ^ punctuation.separator.comma.clever
+#                    ^ variable.other.readwrite.clever
+#                     ^ punctuation.separator.comma.clever
+#                       ^ variable.other.readwrite.clever
+#                        ^ punctuation.separator.comma.clever
+#                          ^ variable.other.readwrite.clever
+#                           ^ punctuation.section.parens.clever
+#                            ^ punctuation.section.parens.clever
+#                              ^ punctuation.section.braces.clever
+#                                ^ variable.other.readwrite.clever
+#                                  ^ keyword.operator.assignment.clever
+#                                    ^ variable.other.readwrite.clever
+#                                      ^ keyword.operator.bitwise.clever
+#                                        ^ constant.numeric.integer.decimal.clever
+#                                         ^^ constant.numeric.integer.decimal.clever storage.type.numeric.suffix.clever
+#                                            ^ punctuation.section.braces.clever
+>  if (updateLaw(ks, w, k, v, o)) { r = r | 4u8 }
+#  ^^ keyword.control.clever
+#     ^ punctuation.section.parens.clever
+#      ^^^^^^^^^ entity.name.function.call.clever
+#               ^ punctuation.section.parens.clever
+#                ^^ variable.other.readwrite.clever
+#                  ^ punctuation.separator.comma.clever
+#                    ^ variable.other.readwrite.clever
+#                     ^ punctuation.separator.comma.clever
+#                       ^ variable.other.readwrite.clever
+#                        ^ punctuation.separator.comma.clever
+#                          ^ variable.other.readwrite.clever
+#                           ^ punctuation.separator.comma.clever
+#                             ^ variable.other.readwrite.clever
+#                              ^ punctuation.section.parens.clever
+#                               ^ punctuation.section.parens.clever
+#                                 ^ punctuation.section.braces.clever
+#                                   ^ variable.other.readwrite.clever
+#                                     ^ keyword.operator.assignment.clever
+#                                       ^ variable.other.readwrite.clever
+#                                         ^ keyword.operator.bitwise.clever
+#                                           ^ constant.numeric.integer.decimal.clever
+#                                            ^^ constant.numeric.integer.decimal.clever storage.type.numeric.suffix.clever
+#                                               ^ punctuation.section.braces.clever
+>  if (iterLaw(ks, w)) { r = r | 8u8 }
+#  ^^ keyword.control.clever
+#     ^ punctuation.section.parens.clever
+#      ^^^^^^^ entity.name.function.call.clever
+#             ^ punctuation.section.parens.clever
+#              ^^ variable.other.readwrite.clever
+#                ^ punctuation.separator.comma.clever
+#                  ^ variable.other.readwrite.clever
+#                   ^ punctuation.section.parens.clever
+#                    ^ punctuation.section.parens.clever
+#                      ^ punctuation.section.braces.clever
+#                        ^ variable.other.readwrite.clever
+#                          ^ keyword.operator.assignment.clever
+#                            ^ variable.other.readwrite.clever
+#                              ^ keyword.operator.bitwise.clever
+#                                ^ constant.numeric.integer.decimal.clever
+#                                 ^^ constant.numeric.integer.decimal.clever storage.type.numeric.suffix.clever
+#                                    ^ punctuation.section.braces.clever
+>  r
+#  ^ variable.other.readwrite.clever
+>}
+#^ punctuation.section.braces.clever
+>
+>// the iteration after `set k v` and `remove o`: a digest of the order and the entries
+#^^ comment.line.double-slash.clever punctuation.definition.comment.clever
+#  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ comment.line.double-slash.clever
+>export fun trace(ks: Array<U16, 6>, w: U64, k: U16, v: U64, o: U16): U64 {
+#^^^^^^ storage.modifier.clever
+#       ^^^ storage.type.function.clever keyword.declaration.function.clever
+#           ^^^^^ entity.name.function.clever
+#                ^ punctuation.section.parens.clever
+#                 ^^ variable.parameter.clever
+#                   ^ punctuation.separator.type.clever
+#                     ^^^^^ support.type.builtin.clever
+#                          ^ keyword.operator.relational.clever
+#                           ^^^ support.type.builtin.clever
+#                              ^ punctuation.separator.comma.clever
+#                                ^ constant.numeric.integer.decimal.clever
+#                                 ^ keyword.operator.relational.clever
+#                                  ^ punctuation.separator.comma.clever
+#                                    ^ variable.parameter.clever
+#                                     ^ punctuation.separator.type.clever
+#                                       ^^^ support.type.builtin.clever
+#                                          ^ punctuation.separator.comma.clever
+#                                            ^ variable.parameter.clever
+#                                             ^ punctuation.separator.type.clever
+#                                               ^^^ support.type.builtin.clever
+#                                                  ^ punctuation.separator.comma.clever
+#                                                    ^ variable.parameter.clever
+#                                                     ^ punctuation.separator.type.clever
+#                                                       ^^^ support.type.builtin.clever
+#                                                          ^ punctuation.separator.comma.clever
+#                                                            ^ variable.parameter.clever
+#                                                             ^ punctuation.separator.type.clever
+#                                                               ^^^ support.type.builtin.clever
+#                                                                  ^ punctuation.section.parens.clever
+#                                                                   ^ punctuation.separator.colon.clever
+#                                                                     ^^^ support.type.builtin.clever
+#                                                                         ^ punctuation.section.braces.clever
+>  var m = build(ks, w)
+#  ^^^ storage.type.var.clever
+#      ^ variable.other.mutable.clever
+#        ^ keyword.operator.assignment.clever
+#          ^^^^^ entity.name.function.call.clever
+#               ^ punctuation.section.parens.clever
+#                ^^ variable.other.readwrite.clever
+#                  ^ punctuation.separator.comma.clever
+#                    ^ variable.other.readwrite.clever
+#                     ^ punctuation.section.parens.clever
+>  m.set(k, v)
+#  ^ variable.other.readwrite.clever
+#   ^ punctuation.accessor.clever
+#    ^^^ entity.name.function.call.clever
+#       ^ punctuation.section.parens.clever
+#        ^ variable.other.readwrite.clever
+#         ^ punctuation.separator.comma.clever
+#           ^ variable.other.readwrite.clever
+#            ^ punctuation.section.parens.clever
+>  m.remove(o)
+#  ^ variable.other.readwrite.clever
+#   ^ punctuation.accessor.clever
+#    ^^^^^^ entity.name.function.call.clever
+#          ^ punctuation.section.parens.clever
+#           ^ variable.other.readwrite.clever
+#            ^ punctuation.section.parens.clever
+>  var h = m.len
+#  ^^^ storage.type.var.clever
+#      ^ variable.other.mutable.clever
+#        ^ keyword.operator.assignment.clever
+#          ^ variable.other.readwrite.clever
+#           ^ punctuation.accessor.clever
+#            ^^^ variable.other.property.clever
+>  for ((key, x) in m) { h = h *% 1000003u64 +% key.toU64() *% 65537u64 +% x }
+#  ^^^ keyword.control.clever
+#      ^ punctuation.section.parens.clever
+#       ^ punctuation.section.parens.clever
+#        ^^^ variable.other.readwrite.clever
+#           ^ punctuation.separator.comma.clever
+#             ^ variable.other.readwrite.clever
+#              ^ punctuation.section.parens.clever
+#                ^^ keyword.control.clever
+#                   ^ variable.other.readwrite.clever
+#                    ^ punctuation.section.parens.clever
+#                      ^ punctuation.section.braces.clever
+#                        ^ variable.other.readwrite.clever
+#                          ^ keyword.operator.assignment.clever
+#                            ^ variable.other.readwrite.clever
+#                              ^^ keyword.operator.arithmetic.wrapping.clever
+#                                 ^^^^^^^ constant.numeric.integer.decimal.clever
+#                                        ^^^ constant.numeric.integer.decimal.clever storage.type.numeric.suffix.clever
+#                                            ^^ keyword.operator.arithmetic.wrapping.clever
+#                                               ^^^ variable.other.readwrite.clever
+#                                                  ^ punctuation.accessor.clever
+#                                                   ^^^^^ entity.name.function.call.clever
+#                                                        ^ punctuation.section.parens.clever
+#                                                         ^ punctuation.section.parens.clever
+#                                                           ^^ keyword.operator.arithmetic.wrapping.clever
+#                                                              ^^^^^ constant.numeric.integer.decimal.clever
+#                                                                   ^^^ constant.numeric.integer.decimal.clever storage.type.numeric.suffix.clever
+#                                                                       ^^ keyword.operator.arithmetic.wrapping.clever
+#                                                                          ^ variable.other.readwrite.clever
+#                                                                            ^ punctuation.section.braces.clever
+>  h
+#  ^ variable.other.readwrite.clever
+>}
+#^ punctuation.section.braces.clever
+>

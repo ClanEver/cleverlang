@@ -1,0 +1,132 @@
+{
+  "fun": {
+    "prefix": "fun",
+    "body": ["fun ${1:name}(${2:x}: ${3:U64}): ${4:U64} {", "\t$0", "}"],
+    "description": "Function with a block body"
+  },
+  "fun =": {
+    "prefix": "fune",
+    "body": ["fun ${1:name}(${2:x}: ${3:U64}): ${4:U64} = ${0:x}"],
+    "description": "Function with an expression body"
+  },
+  "export fun": {
+    "prefix": "efun",
+    "body": ["export fun ${1:name}(${2:x}: ${3:U64}): ${4:U64} {", "\t$0", "}"],
+    "description": "Exported function (callable from the host, `clever run`)"
+  },
+  "fun with contract": {
+    "prefix": "func",
+    "body": [
+      "fun ${1:name}(${2:x}: ${3:U64}): ${4:U64}",
+      "\trequires ${5:x < 100u64}",
+      "\tensures ${6:result >= x}",
+      "{",
+      "\t$0",
+      "}"
+    ],
+    "description": "Function with `requires` / `ensures` clauses"
+  },
+  "kernel fun": {
+    "prefix": "kfun",
+    "body": ["kernel fun ${1:name}(${2:x}: ${3:U32}): ${4:U32} = ${0:x}"],
+    "description": "Kernel function (SPEC-v3 §5.2)"
+  },
+  "law": {
+    "prefix": "law",
+    "body": ["law ${1:name}(${2:a}: ${3:U64}, ${4:b}: ${3:U64}): ${0:f($2, $4) == f($4, $2)}"],
+    "description": "Law: a property `clever test` checks on random inputs"
+  },
+  "law proof by bv": {
+    "prefix": "lawbv",
+    "body": ["law ${1:name}(${2:x}: ${3:U32}): ${0:true}", "\tproof by bv"],
+    "description": "Law proven by the Clever kernel (bit-blasting)"
+  },
+  "law proof by lean": {
+    "prefix": "lawlean",
+    "body": ["law ${1:name}(${2:x}: ${3:U64}): ${4:true}", "\tproof by lean:", "\t\t${0:intro x}"],
+    "description": "Law proven in Lean against the model `clever lean` emits"
+  },
+  "test": {
+    "prefix": "test",
+    "body": [
+      "// property test: `clever test` (Clever: Test Laws) runs it on edge cases and random inputs",
+      "law ${1:name}_holds(${2:x}: ${3:U64}): ${0:true}"
+    ],
+    "description": "A property test (a law checked by `clever test`)"
+  },
+  "data": {
+    "prefix": "data",
+    "body": ["data ${1:Name}(val ${2:x}: ${3:U64}, val ${4:y}: ${5:U64})"],
+    "description": "Record type"
+  },
+  "record": {
+    "prefix": "record",
+    "body": ["@derive(Eq)", "data ${1:Name}(val ${2:x}: ${3:U64}, val ${4:y}: ${5:U64})"],
+    "description": "Record type deriving Eq"
+  },
+  "value class": {
+    "prefix": "vclass",
+    "body": ["value class ${1:Name}(val ${2:v}: ${3:U32}) requires ${0:$2 < 100u32}"],
+    "description": "Value class with an invariant"
+  },
+  "enum": {
+    "prefix": "enum",
+    "body": ["enum ${1:Name} { ${2:A}, ${3:B}(val ${4:x}: ${5:U64}) }"],
+    "description": "Sum type"
+  },
+  "when": {
+    "prefix": "when",
+    "body": ["when (${1:e}) {", "\t${2:A} -> ${3:0u64}", "\telse -> ${0:1u64}", "}"],
+    "description": "`when` expression"
+  },
+  "if": {
+    "prefix": "if",
+    "body": ["if (${1:c}) {", "\t$0", "}"],
+    "description": "`if` statement"
+  },
+  "for": {
+    "prefix": "for",
+    "body": ["for (${1:i} in ${2:0u64} until ${3:n}) {", "\t$0", "}"],
+    "description": "Range loop"
+  },
+  "while": {
+    "prefix": "while",
+    "body": ["while (${1:c}) decreases (${2:m}) {", "\t$0", "}"],
+    "description": "`while` loop with its termination measure"
+  },
+  "par for": {
+    "prefix": "parfor",
+    "body": ["par for (${1:i}, ${2:c} in ${3:xs}.chunks(${4:64u64})) {", "\t$0", "}"],
+    "description": "Parallel chunk loop"
+  },
+  "par reduce": {
+    "prefix": "parreduce",
+    "body": ["par reduce for (${1:i}, ${2:c} in ${3:xs}.chunks(${4:64u64})) {", "\t$0", "}"],
+    "description": "Parallel reduction"
+  },
+  "scope": {
+    "prefix": "scope",
+    "body": ["scope {", "\tspawn { $1 }", "\tspawn { $0 }", "}"],
+    "description": "Structured concurrency"
+  },
+  "module": {
+    "prefix": "module",
+    "body": ["module ${1:Name}(${2:N}: ${3:U64}) {", "\t$0", "}"],
+    "description": "Module (parameterized declarations)"
+  },
+  "trait": {
+    "prefix": "trait",
+    "body": ["trait ${1:Name} {", "\tfun ${2:m}(this): ${3:U64}", "}"],
+    "description": "Trait"
+  },
+  "impl": {
+    "prefix": "impl",
+    "body": ["impl ${1:Trait} for ${2:Type} {", "\tfun ${3:m}(this): ${4:U64} = $0", "}"],
+    "description": "Trait implementation"
+  },
+  "main": {
+    "prefix": "main",
+    "body": ["fun main(io: Io) {", "\t$0", "}"],
+    "description": "Program entry point"
+  }
+}

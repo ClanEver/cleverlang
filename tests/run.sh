@@ -167,6 +167,10 @@ tests/fmt/run.sh
 inputs: tests/lsp/
 tests/lsp/run.sh
 
+@@ VS Code extension: grammar against the lexer, tokenization snapshots (editors/vscode; skipped without node)
+inputs: editors/vscode/ Clever/Syntax/
+editors/vscode/test.sh
+
 @@ law-quality tools: clever laws --explain/--vacuity/--cex (SPEC-v3 §7.7)
 inputs: tests/laws/
 tests/laws/run.sh

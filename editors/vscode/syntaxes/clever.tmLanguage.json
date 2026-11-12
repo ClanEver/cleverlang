@@ -1,0 +1,1027 @@
+{
+  "$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
+  "name": "Clever",
+  "scopeName": "source.clever",
+  "fileTypes": [
+    "clv",
+    "clvs"
+  ],
+  "patterns": [
+    {
+      "include": "#toplevel"
+    }
+  ],
+  "repository": {
+    "toplevel": {
+      "patterns": [
+        {
+          "include": "#comments"
+        },
+        {
+          "include": "#proof"
+        },
+        {
+          "include": "#package"
+        },
+        {
+          "include": "#attribute"
+        },
+        {
+          "include": "#declaration"
+        },
+        {
+          "include": "#statement"
+        }
+      ]
+    },
+    "statement": {
+      "patterns": [
+        {
+          "include": "#comments"
+        },
+        {
+          "include": "#proof"
+        },
+        {
+          "include": "#attribute"
+        },
+        {
+          "include": "#declaration"
+        },
+        {
+          "include": "#binding"
+        },
+        {
+          "include": "#lambda"
+        },
+        {
+          "include": "#contextual"
+        },
+        {
+          "include": "#keywords"
+        },
+        {
+          "include": "#literals"
+        },
+        {
+          "include": "#types"
+        },
+        {
+          "include": "#calls"
+        },
+        {
+          "include": "#member"
+        },
+        {
+          "include": "#parameter"
+        },
+        {
+          "include": "#operators"
+        },
+        {
+          "include": "#braces"
+        },
+        {
+          "include": "#identifier"
+        }
+      ]
+    },
+    "comments": {
+      "patterns": [
+        {
+          "name": "comment.block.documentation.clever",
+          "begin": "/\\*\\*(?!/)",
+          "end": "\\*/",
+          "beginCaptures": {
+            "0": {
+              "name": "punctuation.definition.comment.begin.clever"
+            }
+          },
+          "endCaptures": {
+            "0": {
+              "name": "punctuation.definition.comment.end.clever"
+            }
+          },
+          "patterns": [
+            {
+              "include": "#blockCommentNest"
+            }
+          ]
+        },
+        {
+          "include": "#blockCommentNest"
+        },
+        {
+          "name": "comment.line.documentation.clever",
+          "begin": "///",
+          "end": "$",
+          "beginCaptures": {
+            "0": {
+              "name": "punctuation.definition.comment.clever"
+            }
+          }
+        },
+        {
+          "name": "comment.line.double-slash.clever",
+          "begin": "//",
+          "end": "$",
+          "beginCaptures": {
+            "0": {
+              "name": "punctuation.definition.comment.clever"
+            }
+          },
+          "patterns": [
+            {
+              "match": "\\b(?:TODO|FIXME|XXX|NOTE)\\b",
+              "name": "keyword.other.todo.clever"
+            }
+          ]
+        }
+      ]
+    },
+    "blockCommentNest": {
+      "name": "comment.block.clever",
+      "begin": "/\\*",
+      "end": "\\*/",
+      "beginCaptures": {
+        "0": {
+          "name": "punctuation.definition.comment.begin.clever"
+        }
+      },
+      "endCaptures": {
+        "0": {
+          "name": "punctuation.definition.comment.end.clever"
+        }
+      },
+      "patterns": [
+        {
+          "include": "#blockCommentNest"
+        }
+      ]
+    },
+    "proof": {
+      "patterns": [
+        {
+          "name": "meta.proof.clever",
+          "begin": "^([ \\t]*)\\b(proof|exists)[ \\t]+(by)\\b(?:[ \\t]+(lean)(:)|[ \\t]+(bv)\\b)?",
+          "beginCaptures": {
+            "2": {
+              "name": "keyword.other.proof.clever"
+            },
+            "3": {
+              "name": "keyword.other.proof.by.clever"
+            },
+            "4": {
+              "name": "entity.name.tag.prover.clever"
+            },
+            "5": {
+              "name": "punctuation.separator.clever"
+            },
+            "6": {
+              "name": "entity.name.tag.prover.clever"
+            }
+          },
+          "end": "^(?=[ \\t]*\\S)(?!\\1[ \\t])",
+          "contentName": "meta.embedded.block.lean4",
+          "patterns": [
+            {
+              "include": "#lean"
+            }
+          ]
+        },
+        {
+          "name": "meta.proof.clever",
+          "begin": "\\b(proof|exists)[ \\t]+(by)\\b(?:[ \\t]+(lean)(:)|[ \\t]+(bv)\\b)?",
+          "beginCaptures": {
+            "1": {
+              "name": "keyword.other.proof.clever"
+            },
+            "2": {
+              "name": "keyword.other.proof.by.clever"
+            },
+            "3": {
+              "name": "entity.name.tag.prover.clever"
+            },
+            "4": {
+              "name": "punctuation.separator.clever"
+            },
+            "5": {
+              "name": "entity.name.tag.prover.clever"
+            }
+          },
+          "end": "$",
+          "contentName": "meta.embedded.line.lean4",
+          "patterns": [
+            {
+              "include": "#lean"
+            }
+          ]
+        }
+      ]
+    },
+    "lean": {
+      "patterns": [
+        {
+          "include": "source.lean4"
+        },
+        {
+          "include": "#leanFallback"
+        }
+      ]
+    },
+    "leanFallback": {
+      "patterns": [
+        {
+          "name": "comment.line.double-dash.lean4",
+          "match": "--.*$"
+        },
+        {
+          "name": "comment.block.lean4",
+          "begin": "/-",
+          "end": "-/"
+        },
+        {
+          "name": "keyword.other.tactic.lean4",
+          "match": "\\b(?:intro|intros|exact|apply|refine|have|show|from|by|fun|let|at|with|simp|simp_all|unfold|rw|rewrite|omega|decide|native_decide|bv_decide|bv_omega|rfl|cases|rcases|obtain|induction|constructor|use|exists|calc|first|try|repeat|all_goals|any_goals|subst|split|contradiction|exfalso|trivial|norm_num|ring|linarith|assumption|specialize|generalize|if|then|else|match|fun_prop|ext|funext|congr|sorry|case|next|done|only|using)\\b"
+        },
+        {
+          "name": "keyword.operator.lean4",
+          "match": "[∀∃→↔¬∧∨≠≤≥⟨⟩←↦∘·]|:=|=>|<;>"
+        },
+        {
+          "name": "constant.numeric.lean4",
+          "match": "\\b\\d+\\b"
+        },
+        {
+          "name": "string.quoted.double.lean4",
+          "begin": "\"",
+          "end": "\""
+        }
+      ]
+    },
+    "package": {
+      "patterns": [
+        {
+          "match": "^\\s*(package|import)\\s+([A-Za-z_][A-Za-z0-9_]*(?:\\.[A-Za-z_][A-Za-z0-9_]*)*)",
+          "captures": {
+            "1": {
+              "name": "keyword.other.package.clever"
+            },
+            "2": {
+              "name": "entity.name.namespace.clever"
+            }
+          }
+        }
+      ]
+    },
+    "attribute": {
+      "patterns": [
+        {
+          "match": "(@)(derive)(\\()([^)\\n]*)(\\))",
+          "captures": {
+            "0": {
+              "name": "meta.annotation.clever"
+            },
+            "1": {
+              "name": "punctuation.definition.annotation.clever"
+            },
+            "2": {
+              "name": "storage.type.annotation.clever"
+            },
+            "3": {
+              "name": "punctuation.section.parens.begin.clever"
+            },
+            "4": {
+              "patterns": [
+                {
+                  "match": "[A-Za-z_][A-Za-z0-9_]*",
+                  "name": "entity.name.type.trait.clever"
+                },
+                {
+                  "match": ",",
+                  "name": "punctuation.separator.comma.clever"
+                },
+                {
+                  "match": "[<>]",
+                  "name": "punctuation.definition.typeparameters.clever"
+                }
+              ]
+            },
+            "5": {
+              "name": "punctuation.section.parens.end.clever"
+            }
+          }
+        },
+        {
+          "match": "(@)([A-Za-z_][A-Za-z0-9_]*)(?:(\\()(?:(\")([^\"\\n]*)(\")|([A-Za-z_][A-Za-z0-9_]*))(\\)))?",
+          "captures": {
+            "0": {
+              "name": "meta.annotation.clever"
+            },
+            "1": {
+              "name": "punctuation.definition.annotation.clever"
+            },
+            "2": {
+              "name": "storage.type.annotation.clever"
+            },
+            "3": {
+              "name": "punctuation.section.parens.begin.clever"
+            },
+            "4": {
+              "name": "string.quoted.double.clever punctuation.definition.string.begin.clever"
+            },
+            "5": {
+              "name": "string.quoted.double.clever"
+            },
+            "6": {
+              "name": "string.quoted.double.clever punctuation.definition.string.end.clever"
+            },
+            "7": {
+              "name": "variable.parameter.annotation.clever"
+            },
+            "8": {
+              "name": "punctuation.section.parens.end.clever"
+            }
+          }
+        }
+      ]
+    },
+    "declaration": {
+      "patterns": [
+        {
+          "match": "\\b(private|internal|transparent)\\b(?=\\s+(?:[A-Za-z_][A-Za-z0-9_]*))",
+          "name": "storage.modifier.visibility.clever"
+        },
+        {
+          "match": "\\b(partial|inline|pure|kernel|comptime|macro|operator|suspend)\\b(?=\\s+(?:fun|extern|partial|export)\\b)",
+          "name": "storage.modifier.clever"
+        },
+        {
+          "match": "\\b(fun)\\b\\s*(?:(<)([^>]*)(>)\\s*)?(?:([A-Za-z_][A-Za-z0-9_]*)(\\.))?([A-Za-z_][A-Za-z0-9_]*)?",
+          "captures": {
+            "1": {
+              "name": "storage.type.function.clever keyword.declaration.function.clever"
+            },
+            "2": {
+              "name": "punctuation.definition.typeparameters.begin.clever"
+            },
+            "3": {
+              "patterns": [
+                {
+                  "include": "#types"
+                }
+              ]
+            },
+            "4": {
+              "name": "punctuation.definition.typeparameters.end.clever"
+            },
+            "5": {
+              "name": "entity.name.type.clever"
+            },
+            "6": {
+              "name": "punctuation.accessor.clever"
+            },
+            "7": {
+              "name": "entity.name.function.clever"
+            }
+          }
+        },
+        {
+          "match": "\\b(law)\\b\\s+([A-Za-z_][A-Za-z0-9_]*)",
+          "captures": {
+            "1": {
+              "name": "keyword.other.law.clever keyword.declaration.law.clever"
+            },
+            "2": {
+              "name": "entity.name.function.law.clever"
+            }
+          }
+        },
+        {
+          "match": "\\b(?:(actor|value|cap)\\s+)(class)\\s+([A-Za-z_][A-Za-z0-9_]*)",
+          "captures": {
+            "1": {
+              "name": "storage.modifier.clever"
+            },
+            "2": {
+              "name": "storage.type.class.clever keyword.declaration.class.clever"
+            },
+            "3": {
+              "name": "entity.name.type.class.clever"
+            }
+          }
+        },
+        {
+          "match": "\\b(models)\\s+([A-Za-z_][A-Za-z0-9_]*)",
+          "captures": {
+            "1": {
+              "name": "keyword.other.models.clever"
+            },
+            "2": {
+              "name": "entity.name.type.clever"
+            }
+          }
+        },
+        {
+          "match": "\\b(data|enum)\\b\\s+([A-Za-z_][A-Za-z0-9_]*)",
+          "captures": {
+            "1": {
+              "name": "storage.type.clever keyword.declaration.type.clever"
+            },
+            "2": {
+              "name": "entity.name.type.clever"
+            }
+          }
+        },
+        {
+          "match": "^\\s*(module|trait|type|instance)\\s+([A-Za-z_][A-Za-z0-9_]*)",
+          "captures": {
+            "1": {
+              "name": "storage.type.clever keyword.declaration.clever"
+            },
+            "2": {
+              "name": "entity.name.type.clever"
+            }
+          }
+        },
+        {
+          "match": "^\\s*(impl)\\b\\s*(?:(<)([^>]*)(>))?\\s*([A-Za-z_][A-Za-z0-9_]*)?",
+          "captures": {
+            "1": {
+              "name": "storage.type.impl.clever keyword.declaration.impl.clever"
+            },
+            "2": {
+              "name": "punctuation.definition.typeparameters.begin.clever"
+            },
+            "3": {
+              "patterns": [
+                {
+                  "include": "#types"
+                }
+              ]
+            },
+            "4": {
+              "name": "punctuation.definition.typeparameters.end.clever"
+            },
+            "5": {
+              "name": "entity.name.type.trait.clever"
+            }
+          }
+        },
+        {
+          "match": "\\b(const)\\s+(?!fun\\b)([A-Za-z_][A-Za-z0-9_]*)",
+          "captures": {
+            "1": {
+              "name": "storage.type.const.clever"
+            },
+            "2": {
+              "name": "variable.other.constant.clever"
+            }
+          }
+        }
+      ]
+    },
+    "binding": {
+      "patterns": [
+        {
+          "match": "\\b(val)\\s+([A-Za-z_][A-Za-z0-9_]*)",
+          "captures": {
+            "1": {
+              "name": "storage.type.val.clever"
+            },
+            "2": {
+              "name": "variable.other.readonly.clever"
+            }
+          }
+        },
+        {
+          "match": "\\b(var)\\s+([A-Za-z_][A-Za-z0-9_]*)",
+          "captures": {
+            "1": {
+              "name": "storage.type.var.clever"
+            },
+            "2": {
+              "name": "variable.other.mutable.clever"
+            }
+          }
+        }
+      ]
+    },
+    "lambda": {
+      "patterns": [
+        {
+          "match": "(?<=\\{)\\s*(?!else\\b)(\\(?\\s*[a-z_][A-Za-z0-9_]*(?:\\s*,\\s*[a-z_][A-Za-z0-9_]*)*\\s*\\)?)\\s*(->)",
+          "captures": {
+            "1": {
+              "patterns": [
+                {
+                  "match": "[a-z_][A-Za-z0-9_]*",
+                  "name": "variable.parameter.lambda.clever"
+                },
+                {
+                  "match": ",",
+                  "name": "punctuation.separator.comma.clever"
+                }
+              ]
+            },
+            "2": {
+              "name": "keyword.operator.arrow.lambda.clever"
+            }
+          }
+        }
+      ]
+    },
+    "contextual": {
+      "patterns": [
+        {
+          "match": "(?:^|(?<=[\\s)]))(requires|ensures|decreases)\\b",
+          "name": "keyword.other.contract.clever"
+        },
+        {
+          "match": "\\b(par)\\b(?:(\\()(gpu)(\\)))?(?=\\s*(?:for|reduce)\\b)",
+          "captures": {
+            "1": {
+              "name": "keyword.control.parallel.clever"
+            },
+            "2": {
+              "name": "punctuation.section.parens.begin.clever"
+            },
+            "3": {
+              "name": "keyword.control.parallel.clever"
+            },
+            "4": {
+              "name": "punctuation.section.parens.end.clever"
+            }
+          }
+        },
+        {
+          "match": "(?<=\\bpar\\b|\\))\\s*\\b(reduce)\\b",
+          "captures": {
+            "1": {
+              "name": "keyword.control.parallel.clever"
+            }
+          }
+        },
+        {
+          "match": "\\b(grain)\\s*(?==)",
+          "captures": {
+            "1": {
+              "name": "variable.parameter.clever"
+            }
+          }
+        },
+        {
+          "match": "\\b(lanes)\\b(?=\\s+for\\b)",
+          "name": "keyword.control.parallel.clever"
+        },
+        {
+          "match": "\\b(scope|spawn)\\b(?=\\s*\\{)",
+          "name": "keyword.control.concurrency.clever"
+        },
+        {
+          "match": "\\b(once)\\b(?=\\s*\\()",
+          "name": "storage.modifier.once.clever"
+        },
+        {
+          "match": "\\b(this|it|result)\\b",
+          "name": "variable.language.clever"
+        },
+        {
+          "match": "(?<=\\d)\\s+(B|KiB|MiB)\\b",
+          "captures": {
+            "1": {
+              "name": "keyword.other.unit.clever"
+            }
+          }
+        }
+      ]
+    },
+    "keywords": {
+      "patterns": [
+        {
+          "match": "\\b(?:if|else|when|for|in|until|return|while|break)\\b",
+          "name": "keyword.control.clever"
+        },
+        {
+          "match": "\\b(?:true|false|null)\\b",
+          "name": "constant.language.clever"
+        },
+        {
+          "match": "\\b(?:fun)\\b",
+          "name": "storage.type.function.clever"
+        },
+        {
+          "match": "\\b(?:data|enum)\\b",
+          "name": "storage.type.clever"
+        },
+        {
+          "match": "\\b(?:law)\\b",
+          "name": "keyword.other.law.clever"
+        },
+        {
+          "match": "\\b(?:const)\\b",
+          "name": "storage.type.const.clever"
+        },
+        {
+          "match": "\\b(?:val|var)\\b",
+          "name": "storage.type.clever"
+        },
+        {
+          "match": "\\b(?:export|extern|mut)\\b",
+          "name": "storage.modifier.clever"
+        },
+        {
+          "match": "\\b(?:is)\\b",
+          "name": "keyword.operator.word.clever"
+        }
+      ]
+    },
+    "literals": {
+      "patterns": [
+        {
+          "include": "#bytes"
+        },
+        {
+          "include": "#string"
+        },
+        {
+          "include": "#numbers"
+        }
+      ]
+    },
+    "numbers": {
+      "patterns": [
+        {
+          "match": "\\b(0[xX])([0-9A-Fa-f](?:[0-9A-Fa-f_]*[0-9A-Fa-f])?)((?:u8|u16|u32|u64|u128|i8|i16|i32|i64|i128))?\\b",
+          "captures": {
+            "0": {
+              "name": "constant.numeric.integer.hexadecimal.clever"
+            },
+            "1": {
+              "name": "punctuation.definition.numeric.base.clever"
+            },
+            "3": {
+              "name": "storage.type.numeric.suffix.clever"
+            }
+          }
+        },
+        {
+          "match": "\\b(0[bB])([01](?:[01_]*[01])?)((?:u8|u16|u32|u64|u128|i8|i16|i32|i64|i128))?\\b",
+          "captures": {
+            "0": {
+              "name": "constant.numeric.integer.binary.clever"
+            },
+            "1": {
+              "name": "punctuation.definition.numeric.base.clever"
+            },
+            "3": {
+              "name": "storage.type.numeric.suffix.clever"
+            }
+          }
+        },
+        {
+          "match": "(?<![.\\w])\\d(?:[\\d_]*\\d)?(?:(\\.)\\d(?:[\\d_]*\\d)?)?(?:[eE][+-]?\\d(?:[\\d_]*\\d)?)?(f32|f64)\\b",
+          "name": "constant.numeric.float.clever",
+          "captures": {
+            "1": {
+              "name": "punctuation.separator.decimal.clever"
+            },
+            "2": {
+              "name": "storage.type.numeric.suffix.clever"
+            }
+          }
+        },
+        {
+          "match": "(?<![.\\w])\\d(?:[\\d_]*\\d)?(\\.)\\d(?:[\\d_]*\\d)?(?:[eE][+-]?\\d(?:[\\d_]*\\d)?)?\\b",
+          "name": "constant.numeric.float.clever",
+          "captures": {
+            "1": {
+              "name": "punctuation.separator.decimal.clever"
+            }
+          }
+        },
+        {
+          "match": "(?<![.\\w])\\d(?:[\\d_]*\\d)?[eE][+-]?\\d(?:[\\d_]*\\d)?\\b",
+          "name": "constant.numeric.float.clever"
+        },
+        {
+          "match": "(?<![.\\w])\\d(?:[\\d_]*\\d)?((?:u8|u16|u32|u64|u128|i8|i16|i32|i64|i128))?\\b",
+          "name": "constant.numeric.integer.decimal.clever",
+          "captures": {
+            "1": {
+              "name": "storage.type.numeric.suffix.clever"
+            }
+          }
+        },
+        {
+          "match": "(?<=\\.)\\d+\\b",
+          "name": "variable.other.property.tuple.clever"
+        },
+        {
+          "match": "\\b\\d\\w*",
+          "name": "invalid.illegal.numeric.clever"
+        }
+      ]
+    },
+    "string": {
+      "name": "string.quoted.double.clever",
+      "begin": "\"",
+      "end": "\"|$",
+      "beginCaptures": {
+        "0": {
+          "name": "punctuation.definition.string.begin.clever"
+        }
+      },
+      "endCaptures": {
+        "0": {
+          "name": "punctuation.definition.string.end.clever"
+        }
+      },
+      "patterns": [
+        {
+          "match": "\\\\(?:[ntr0\\\\\"$]|x[0-7][0-9A-Fa-f])",
+          "name": "constant.character.escape.clever"
+        },
+        {
+          "match": "\\\\.",
+          "name": "invalid.illegal.escape.clever"
+        },
+        {
+          "name": "meta.template.expression.clever",
+          "begin": "\\$\\{",
+          "end": "\\}",
+          "beginCaptures": {
+            "0": {
+              "name": "punctuation.definition.template-expression.begin.clever"
+            }
+          },
+          "endCaptures": {
+            "0": {
+              "name": "punctuation.definition.template-expression.end.clever"
+            }
+          },
+          "contentName": "meta.embedded.line.clever",
+          "patterns": [
+            {
+              "include": "#templateBraces"
+            },
+            {
+              "include": "#statement"
+            }
+          ]
+        },
+        {
+          "match": "(\\$)([A-Za-z_][A-Za-z0-9_]*)",
+          "captures": {
+            "0": {
+              "name": "meta.template.expression.clever"
+            },
+            "1": {
+              "name": "punctuation.definition.template-expression.begin.clever"
+            },
+            "2": {
+              "name": "variable.other.readwrite.clever"
+            }
+          }
+        },
+        {
+          "match": "\\$",
+          "name": "invalid.illegal.template.clever"
+        }
+      ]
+    },
+    "templateBraces": {
+      "begin": "\\{",
+      "end": "\\}",
+      "patterns": [
+        {
+          "include": "#templateBraces"
+        },
+        {
+          "include": "#statement"
+        }
+      ]
+    },
+    "bytes": {
+      "patterns": [
+        {
+          "name": "string.quoted.double.bytes.clever",
+          "begin": "\\b(b)(\")",
+          "end": "\"|$",
+          "beginCaptures": {
+            "1": {
+              "name": "storage.type.string.clever"
+            },
+            "2": {
+              "name": "punctuation.definition.string.begin.clever"
+            }
+          },
+          "endCaptures": {
+            "0": {
+              "name": "punctuation.definition.string.end.clever"
+            }
+          },
+          "patterns": [
+            {
+              "match": "\\\\(?:[ntr0\\\\\"]|x[0-9A-Fa-f]{2})",
+              "name": "constant.character.escape.clever"
+            },
+            {
+              "match": "\\\\.",
+              "name": "invalid.illegal.escape.clever"
+            }
+          ]
+        },
+        {
+          "name": "string.quoted.double.hex.clever",
+          "begin": "\\b(x)(\")",
+          "end": "\"|$",
+          "beginCaptures": {
+            "1": {
+              "name": "storage.type.string.clever"
+            },
+            "2": {
+              "name": "punctuation.definition.string.begin.clever"
+            }
+          },
+          "endCaptures": {
+            "0": {
+              "name": "punctuation.definition.string.end.clever"
+            }
+          },
+          "patterns": [
+            {
+              "match": "[0-9A-Fa-f]{2}",
+              "name": "constant.numeric.integer.hexadecimal.clever"
+            },
+            {
+              "match": "_",
+              "name": "punctuation.separator.clever"
+            },
+            {
+              "match": "[^\"]",
+              "name": "invalid.illegal.hex.clever"
+            }
+          ]
+        }
+      ]
+    },
+    "types": {
+      "patterns": [
+        {
+          "match": "\\b(?:U8|U16|U32|U64|U128|I8|I16|I32|I64|I128|Bool|Unit|F32|F64|FastF32|Array|Vec|Slice|Buf|Bytes|String|Map|Set|Option|Result|Secret|Io)\\b",
+          "name": "support.type.builtin.clever"
+        },
+        {
+          "match": "\\b[A-Z][A-Z0-9_]+\\b",
+          "name": "variable.other.constant.clever"
+        },
+        {
+          "match": "\\b[A-Z][A-Za-z0-9_]*\\b",
+          "name": "entity.name.type.clever"
+        }
+      ]
+    },
+    "calls": {
+      "patterns": [
+        {
+          "match": "\\b([a-z_][A-Za-z0-9_]*)(?=\\s*(?:<[^<>()]*>)?\\()",
+          "name": "entity.name.function.call.clever"
+        },
+        {
+          "match": "(?<=\\.)([a-z_][A-Za-z0-9_]*)(?=\\s*\\{)",
+          "name": "entity.name.function.call.clever"
+        }
+      ]
+    },
+    "member": {
+      "patterns": [
+        {
+          "match": "(?:(\\?\\.)|(\\.))([a-z_][A-Za-z0-9_]*)\\b(?!\\s*(?:<[^<>()]*>)?\\(|\\s*\\{)",
+          "captures": {
+            "1": {
+              "name": "keyword.operator.optional.clever"
+            },
+            "2": {
+              "name": "punctuation.accessor.clever"
+            },
+            "3": {
+              "name": "variable.other.property.clever"
+            }
+          }
+        },
+        {
+          "match": "\\?\\.",
+          "name": "keyword.operator.optional.clever"
+        }
+      ]
+    },
+    "parameter": {
+      "patterns": [
+        {
+          "match": "\\b([a-z_][A-Za-z0-9_]*)\\s*(:)(?=\\s*(?:&|mut\\b|[A-Z(]|once\\b))",
+          "captures": {
+            "1": {
+              "name": "variable.parameter.clever"
+            },
+            "2": {
+              "name": "punctuation.separator.type.clever"
+            }
+          }
+        }
+      ]
+    },
+    "operators": {
+      "patterns": [
+        {
+          "name": "keyword.operator.assignment.compound.clever",
+          "match": "\\+%=|-%=|\\*%=|<<=|>>=|\\+=|-=|\\*=|/=|%=|&=|\\|=|\\^="
+        },
+        {
+          "name": "keyword.operator.arithmetic.wrapping.clever",
+          "match": "\\+%|-%|\\*%"
+        },
+        {
+          "name": "keyword.operator.optional.clever",
+          "match": "\\?\\.|\\?:|!!|\\?"
+        },
+        {
+          "name": "keyword.operator.bitwise.shift.clever",
+          "match": "<<|>>"
+        },
+        {
+          "name": "keyword.operator.comparison.clever",
+          "match": "==|!=|<=|>="
+        },
+        {
+          "name": "keyword.operator.logical.clever",
+          "match": "&&|\\|\\|"
+        },
+        {
+          "name": "keyword.operator.arrow.clever",
+          "match": "->"
+        },
+        {
+          "name": "keyword.operator.relational.clever",
+          "match": "<|>"
+        },
+        {
+          "name": "keyword.operator.arithmetic.clever",
+          "match": "\\+|-|\\*|/|%"
+        },
+        {
+          "name": "keyword.operator.bitwise.clever",
+          "match": "&|\\||\\^|~"
+        },
+        {
+          "name": "keyword.operator.logical.not.clever",
+          "match": "!"
+        },
+        {
+          "name": "keyword.operator.assignment.clever",
+          "match": "="
+        },
+        {
+          "match": ",",
+          "name": "punctuation.separator.comma.clever"
+        },
+        {
+          "match": ";",
+          "name": "punctuation.terminator.statement.clever"
+        },
+        {
+          "match": ":",
+          "name": "punctuation.separator.colon.clever"
+        },
+        {
+          "match": "\\.",
+          "name": "punctuation.accessor.clever"
+        }
+      ]
+    },
+    "braces": {
+      "patterns": [
+        {
+          "match": "[{}]",
+          "name": "punctuation.section.braces.clever"
+        },
+        {
+          "match": "[()]",
+          "name": "punctuation.section.parens.clever"
+        },
+        {
+          "match": "[\\[\\]]",
+          "name": "punctuation.section.brackets.clever"
+        }
+      ]
+    },
+    "identifier": {
+      "patterns": [
+        {
+          "match": "[a-z_][A-Za-z0-9_]*",
+          "name": "variable.other.readwrite.clever"
+        }
+      ]
+    }
+  }
+}

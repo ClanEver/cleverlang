@@ -1,0 +1,9 @@
+// Laws in a script run as property tests (`clever script --test`).
+fun addMod(a: U64, b: U64, m: U64): U64 =
+  if (m == 0) 0 else (((a % m).toU128() + (b % m).toU128()) % m.toU128()).truncU64()
+
+law addMod_comm(a: U64, b: U64, m: U64): addMod(a, b, m) == addMod(b, a, m)
+law addMod_below(a: U64, b: U64, m: U64): m == 0 || addMod(a, b, m) < m
+
+val x = addMod(5, 7, 10)
+x

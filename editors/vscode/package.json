@@ -1,0 +1,285 @@
+{
+  "name": "clever-lang",
+  "displayName": "Clever",
+  "description": "Clever language support: syntax highlighting, the `clever lsp` language server, laws, proofs and trust reports.",
+  "version": "0.3.0",
+  "publisher": "clever-lang",
+  "icon": "icons/clever.png",
+  "license": "UNLICENSED",
+  "private": true,
+  "engines": {
+    "vscode": "^1.91.0"
+  },
+  "categories": [
+    "Programming Languages",
+    "Formatters",
+    "Snippets"
+  ],
+  "keywords": [
+    "clever",
+    "verified",
+    "lean",
+    "systems"
+  ],
+  "main": "./out/extension.js",
+  "activationEvents": [
+    "workspaceContains:**/*.clv",
+    "workspaceContains:**/clever.toml"
+  ],
+  "contributes": {
+    "languages": [
+      {
+        "id": "clever",
+        "aliases": [
+          "Clever",
+          "clever"
+        ],
+        "extensions": [
+          ".clv"
+        ],
+        "configuration": "./language-configuration.json",
+        "icon": {
+          "light": "./icons/clever-file.svg",
+          "dark": "./icons/clever-file.svg"
+        }
+      },
+      {
+        "id": "clever-script",
+        "aliases": [
+          "CleverScript",
+          "clever-script"
+        ],
+        "extensions": [
+          ".clvs"
+        ],
+        "configuration": "./language-configuration.json",
+        "icon": {
+          "light": "./icons/clever-file.svg",
+          "dark": "./icons/clever-file.svg"
+        }
+      }
+    ],
+    "grammars": [
+      {
+        "language": "clever",
+        "scopeName": "source.clever",
+        "path": "./syntaxes/clever.tmLanguage.json",
+        "embeddedLanguages": {
+          "meta.embedded.block.lean4": "lean4",
+          "meta.embedded.line.lean4": "lean4"
+        }
+      },
+      {
+        "language": "clever-script",
+        "scopeName": "source.clever",
+        "path": "./syntaxes/clever.tmLanguage.json",
+        "embeddedLanguages": {
+          "meta.embedded.block.lean4": "lean4",
+          "meta.embedded.line.lean4": "lean4"
+        }
+      }
+    ],
+    "snippets": [
+      {
+        "language": "clever",
+        "path": "./snippets/clever.json"
+      },
+      {
+        "language": "clever-script",
+        "path": "./snippets/clever.json"
+      }
+    ],
+    "semanticTokenScopes": [
+      {
+        "language": "clever",
+        "scopes": {
+          "law": [
+            "entity.name.function.law.clever"
+          ],
+          "variable.mutable": [
+            "variable.other.mutable.clever"
+          ]
+        }
+      }
+    ],
+    "semanticTokenTypes": [
+      {
+        "id": "law",
+        "superType": "function",
+        "description": "A Clever law (a property the compiler tests or proves)."
+      }
+    ],
+    "semanticTokenModifiers": [
+      {
+        "id": "mutable",
+        "description": "A `var` binding or a `&mut` parameter."
+      }
+    ],
+    "commands": [
+      {
+        "command": "clever.run",
+        "title": "Run Function",
+        "category": "Clever",
+        "icon": "$(play)"
+      },
+      {
+        "command": "clever.testLaws",
+        "title": "Test Laws",
+        "category": "Clever",
+        "icon": "$(beaker)"
+      },
+      {
+        "command": "clever.prove",
+        "title": "Prove Laws",
+        "category": "Clever",
+        "icon": "$(verified)"
+      },
+      {
+        "command": "clever.trust",
+        "title": "Trust Report",
+        "category": "Clever",
+        "icon": "$(shield)"
+      },
+      {
+        "command": "clever.format",
+        "title": "Format Document",
+        "category": "Clever"
+      },
+      {
+        "command": "clever.showC",
+        "title": "Show Generated C",
+        "category": "Clever",
+        "icon": "$(file-code)"
+      },
+      {
+        "command": "clever.check",
+        "title": "Check File",
+        "category": "Clever"
+      },
+      {
+        "command": "clever.restartServer",
+        "title": "Restart Language Server",
+        "category": "Clever"
+      }
+    ],
+    "menus": {
+      "commandPalette": [
+        {
+          "command": "clever.run",
+          "when": "editorLangId == clever || editorLangId == clever-script"
+        },
+        {
+          "command": "clever.testLaws",
+          "when": "editorLangId == clever || editorLangId == clever-script"
+        },
+        {
+          "command": "clever.prove",
+          "when": "editorLangId == clever"
+        },
+        {
+          "command": "clever.trust",
+          "when": "editorLangId == clever"
+        },
+        {
+          "command": "clever.format",
+          "when": "editorLangId == clever || editorLangId == clever-script"
+        },
+        {
+          "command": "clever.showC",
+          "when": "editorLangId == clever"
+        },
+        {
+          "command": "clever.check",
+          "when": "editorLangId == clever"
+        }
+      ],
+      "editor/title": [
+        {
+          "command": "clever.testLaws",
+          "when": "editorLangId == clever",
+          "group": "navigation@1"
+        },
+        {
+          "command": "clever.showC",
+          "when": "editorLangId == clever",
+          "group": "navigation@2"
+        }
+      ]
+    },
+    "configuration": {
+      "title": "Clever",
+      "properties": {
+        "clever.path": {
+          "type": "string",
+          "default": "",
+          "markdownDescription": "Path of the `clever` binary. Empty: `clever` on `PATH`, else the workspace's `.lake/build/bin/clever`."
+        },
+        "clever.lsp.enabled": {
+          "type": "boolean",
+          "default": true,
+          "description": "Start `clever lsp` for diagnostics, hover, completion and the other language features."
+        },
+        "clever.lsp.trace": {
+          "type": "string",
+          "enum": [
+            "off",
+            "messages",
+            "verbose"
+          ],
+          "default": "off",
+          "description": "Trace the JSON-RPC traffic with `clever lsp` in the output channel."
+        },
+        "clever.codeLens.enabled": {
+          "type": "boolean",
+          "default": true,
+          "markdownDescription": "Show `Test` / `Prove` above each `law` and `Run` above each `export fun` without parameters."
+        },
+        "clever.test.count": {
+          "type": "number",
+          "default": 1000,
+          "markdownDescription": "Random inputs per law for `clever test` (`--n`)."
+        },
+        "clever.formatOnSaveHint": {
+          "type": "boolean",
+          "default": true,
+          "markdownDescription": "Clever has one canonical layout (`clever fmt`); enable `editor.formatOnSave` for `[clever]` to keep files in it."
+        }
+      }
+    },
+    "configurationDefaults": {
+      "[clever]": {
+        "editor.tabSize": 2,
+        "editor.insertSpaces": true,
+        "editor.rulers": [
+          100
+        ],
+        "editor.semanticHighlighting.enabled": true
+      },
+      "[clever-script]": {
+        "editor.tabSize": 2,
+        "editor.insertSpaces": true
+      }
+    }
+  },
+  "scripts": {
+    "grammar": "node scripts/grammar.mjs",
+    "compile": "node scripts/grammar.mjs --check && tsc -p . --noEmit && esbuild src/extension.ts --bundle --platform=node --format=cjs --external:vscode --outfile=out/extension.js --sourcemap",
+    "watch": "esbuild src/extension.ts --bundle --platform=node --format=cjs --external:vscode --outfile=out/extension.js --sourcemap --watch",
+    "test": "node scripts/grammar.mjs --check && node scripts/lexer-coverage.mjs && node scripts/grammar-test.mjs",
+    "test:update": "node scripts/grammar-test.mjs --update",
+    "package": "npm run compile && vsce package --no-dependencies --skip-license --allow-missing-repository -o clever-lang.vsix",
+    "vscode:prepublish": "esbuild src/extension.ts --bundle --platform=node --format=cjs --external:vscode --outfile=out/extension.js --minify"
+  },
+  "dependencies": {
+    "vscode-languageclient": "^10.1.2"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "@types/vscode": "~1.91.0",
+    "@vscode/vsce": "^3.6.0",
+    "esbuild": "^0.25.0",
+    "typescript": "^5.9.3",
+    "vscode-oniguruma": "^2.0.1",
+    "vscode-textmate": "^9.2.0"
+  }
+}

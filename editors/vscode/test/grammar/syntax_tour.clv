@@ -1,0 +1,97 @@
+// A tour of Clever's lexical forms, for the grammar snapshots (a program `clever check`
+// accepts). /* not a block comment inside a line comment */
+
+/* a block comment /* nested */ still a comment */
+/** documentation by convention */
+/// documentation by convention
+
+const P: U64 = 0xFFFF_FFFF_0000_0001
+const MASK: U32 = 0b1010_1010u32
+const BIG: U128 = 1_000_000u128
+
+@derive(Eq, Ord)
+data Point(val x: U64, val y: U64)
+
+value class Percent(val v: U32) requires v <= 100u32
+
+enum Shape { Dot, Circle(val r: U32), Rect(val w: U32, val h: U32) }
+
+actor class Counter(var n: U64) {
+  fun inc(by: U64) { n = n + by }
+  fun get(): U64 = n
+}
+
+trait Area {
+  fun area(this): U64
+}
+
+impl Area for Point {
+  fun area(this): U64 = this.x *% this.y
+}
+
+fun Point.sum(this): U64 = this.x +% this.y
+
+fun code(s: Shape): U32 = when (s) {
+  Shape.Dot -> 0u32
+  is Shape.Circle -> s.r
+  else -> 7u32
+}
+
+fun add(a: U64, b: U64): U64
+  requires a < P && b < P
+  ensures result < P
+  = if (a >= P - b) { a - (P - b) } else { a + b }
+
+fun wrapping(a: U32, b: U32): U32 {
+  var acc = a +% b *% 3u32 -% 1u32
+  acc +%= b
+  acc <<= 1u32
+  acc = acc >> 2u32 | ~acc & 0xFFu32 ^ MASK
+  acc
+}
+
+fun count(n: U64): U64 {
+  var i = 0u64
+  var s = 0u64
+  while (i < n) decreases (n - i) {
+    s = s + i
+    if (s > 1000u64) { break }
+    i = i + 1u64
+  }
+  s
+}
+
+fun firstOr(m: &Map<U16, U64>, k: U16): U64 = m.get(k) ?: 0u64
+
+fun bump(m: &mut Map<U16, U64>, k: U16): Bool = m.update(k) { v -> v = v +% 1u64 }
+
+fun floats(x: F64): F64 = x * 1.5f64 + 2.0e-3 - 7f64
+
+fun greet(n: U64): String = "n = $n, twice ${n * 2u64}\t\"done\" \$"
+
+fun bytes(): U64 = b"ab\x00\n".len + x"0a0b_0c".len
+
+fun pair(): (U64, U64) = (1u64, 2u64)
+
+fun unpair(): U64 {
+  val (a, b) = pair()
+  a + b
+}
+
+export fun double(xs: &mut Slice<U64>) {
+  par for (i, c in xs.chunks(4u64)) {
+    for (j in 0u64 until c.len) { c[j] = c[j] *% 2u64 }
+  }
+}
+
+law add_comm(a: U64, b: U64): a >= P || b >= P || add(a, b) == add(b, a)
+
+law mask_bits(x: U32): (x & MASK) | (x & ~MASK) == x
+  proof by bv
+
+law add_zero(a: U64): a >= P || add(a, 0u64) == a
+  proof by lean:
+    intro a
+    -- a Lean comment
+    simp [add]
+    omega
