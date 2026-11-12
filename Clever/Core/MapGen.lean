@@ -77,6 +77,8 @@ def sourceBytes (k : String) (v : Option String) : String :=
   let ss := 8 + vs
   let P := prefixOf k v
   let S := s!"{ss}u64"
+  -- a `String` key's bytes are valid UTF-8 (they came from a `String`)
+  let wrap (e : String) : String := if k == "String" then s!"String({e})" else e
   let common := s!"
 fun {P}count(m: &Bytes): U64 = if (m.len == 0u64) \{ 0u64 } else \{ m.loadLe64(0u64) }
 
@@ -133,6 +135,12 @@ fun {P}key(m: &Bytes, i: U64): Bytes \{
   for (j in 0u64 until n) \{ b.push(m[o + j]) }
   b
 }
+
+// the least and the greatest key (SPEC-v3 §2.12: an optional heap value), a copy
+fun {P}first(m: &Bytes): {k}? = if ({P}count(m) == 0u64) \{ null } else \{ Some({wrap s!"{P}key(m, 0u64)"}) }
+
+fun {P}last(m: &Bytes): {k}? =
+  if ({P}count(m) == 0u64) \{ null } else \{ Some({wrap s!"{P}key(m, {P}count(m) - 1u64)"}) }
 
 // move the bytes `[from, n)` of `s` up by `d` (backwards)
 fun {P}up(s: &mut Bytes, from: U64, n: U64, d: U64) \{

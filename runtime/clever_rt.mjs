@@ -424,7 +424,8 @@ function clvInstanceTemplate(L) {
       if (heapTop === 0) heapTop = heapEnd = buf.byteLength;
       const need = 2 ** k;
       if (heapEnd - heapTop < need) {
-        grow(heapTop + need);
+        // geometric: growing by the block alone copies the whole memory per 64 KiB (quadratic)
+        grow(Math.max(heapTop + need, Math.min(buf.byteLength * 2, 0x80000000)));
         heapEnd = buf.byteLength;
       }
       blk = heapTop;

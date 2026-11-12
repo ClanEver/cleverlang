@@ -1,0 +1,76 @@
+>>> reassign 0
+1201
+>>> reassign 3
+1010
+>>> reassign 9
+1028
+>>> records 0
+200
+>>> records 2
+202
+>>> records 3
+7
+>>> records 12
+312
+>>> lists 0
+1
+>>> lists 4
+7
+>>> lists 5
+11
+>>> lists 9
+0
+>>> results 0
+1001
+>>> results 5
+50
+>>> results 42
+420
+>>> results 43
+430
+>>> results 50
+1003
+>>> stringy 0
+0
+>>> stringy 3
+3
+>>> stringy 42
+42
+>>> stringy 60
+9999
+>>> many 0
+0
+>>> many 10
+218
+>>> many 100
+6450
+>>> inPlace 0
+5
+>>> inPlace 1
+1111
+>>> inPlace 3
+3343
+>>> unwrapped 0
+x""
+>>> unwrapped 2
+x"0000"
+>>> bang 0
+trap: unwrapped an empty value
+>>> bang 4
+4
+>>> mapFirst 0
+9
+>>> mapFirst 1
+2701
+>>> mapFirst 5
+2661
+>>> mapFirst 20
+2511
+>>> mapLast 0
+"none"
+>>> mapLast 1
+"k0"
+>>> mapLast 5
+"k8"
+>>> mapLast 20
+"k9"

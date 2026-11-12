@@ -1,1 +1,0 @@
-err_heap_string_keep.clv:3:11: not implemented yet: a `String?` that is kept (optional heap values are not dropped yet, SPEC-v3 §2.12); unwrap it at once: `String.fromUtf8(b) ?: default` or `String.fromUtf8(b)!!`

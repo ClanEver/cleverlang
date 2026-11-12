@@ -1,0 +1,137 @@
+// Heap values in `T?` and `Result` payloads (SPEC-v3 §1.2, §2.12): `Bytes?`, `String?`,
+// an optional heap record and an optional recursive enum, built, matched, smart-cast by
+// `x != null` (the payload is read in place, not moved), read through `?.` (in place too),
+// unwrapped by `?:`, `!!` and `?` (which move it out), reassigned and dropped exactly once
+// (the interpreter reports a leak or a double free on every call).
+
+data Named(val name: String, val tag: Bytes)
+enum List { Nil, Cons(val head: U64, val tail: List) }
+
+fun bytesOf(n: U64): Bytes {
+  var b = Bytes()
+  for (i in 0u64 until n) { b.push((i * 3u64).truncU8()) }
+  b
+}
+fun mk(n: U64): Bytes? = if (n == 0u64) None else Some(bytesOf(n))
+
+fun named(n: U64): Named? {
+  if (n % 2u64 == 1u64) return null
+  Named("n$n", bytesOf(n))
+}
+
+fun range(n: U64): List {
+  var l = List.Nil
+  for (i in 0u64 until n) { l = List.Cons(i, l) }
+  l
+}
+fun lsum(l: &List): U64 = when (l) {
+  List.Nil -> 0u64
+  is List.Cons -> l.head + lsum(l.tail)
+}
+fun maybeList(n: U64): List? = if (n > 5u64) None else Some(range(n))
+
+fun parse(b: Bytes): Result<String, U8> {
+  if (b.len == 0u64) return Err(1u8)
+  if (b[0u64] > 127u8) return Err(2u8)
+  val s = String.fromUtf8(b) ?: return Err(3u8)
+  Ok(s)
+}
+
+fun total(n: U64): Result<U64, U8> {
+  val s = parse(bytesOf(n))?
+  Ok(s.len * 10u64)
+}
+
+export fun reassign(n: U64): U64 {
+  var x: Bytes? = mk(n)
+  var acc = 0u64
+  for (i in 0u64 until 3u64) {
+    acc = acc + (x?.len ?: 100u64)
+    x = mk(n + i)
+  }
+  x = null
+  acc + (x?.len ?: 1000u64)
+}
+
+export fun records(n: U64): U64 {
+  val r = named(n)
+  when (r) {
+    is Some -> { return r.value.name.len * 100u64 + r.value.tag.len }
+    is None -> { return 7u64 }
+  }
+}
+
+export fun lists(n: U64): U64 {
+  val l = maybeList(n)
+  if (l is Some) return lsum(l.value) + 1u64
+  0u64
+}
+
+export fun results(n: U64): U64 {
+  val r = total(n)
+  return when (r) {
+    is Ok -> r.value
+    is Err -> 1000u64 + r.error.toU64()
+  }
+}
+
+export fun stringy(n: U64): U64 {
+  val s = String.fromUtf8(bytesOf(n))
+  if (s != null) return s.len
+  9999u64
+}
+
+export fun many(n: U64): U64 {
+  var s = 0u64
+  for (i in 0u64 until n) {
+    val o = mk(i % 4u64)
+    s = s + (o?.len ?: 50u64)
+    val q = mk(i + 1u64)!!.len
+    s = s + q
+  }
+  s
+}
+
+fun zs(n: U64): Bytes? = if (n == 0u64) null else Some(Bytes.zeros(n))
+
+export fun inPlace(n: U64): U64 {
+  val x = zs(n)
+  val a = x?.len ?: 0u64
+  val b = x?.share()?.len ?: 0u64
+  if (x == null) return 5u64
+  val c = x.len + (if (x.len > 1u64) x[1u64].toU64() + 1u64 else 0u64)
+  val y = x
+  a * 1000u64 + b * 100u64 + c * 10u64 + y.len
+}
+
+export fun unwrapped(n: U64): Bytes {
+  val x = zs(n)
+  if (x == null) return Bytes()
+  return x
+}
+
+export fun bang(n: U64): U64 = zs(n)!!.len
+
+// `first()` / `last()` of maps and sets with byte-string keys: an optional heap value
+export fun mapFirst(n: U64): U64 {
+  var m = Map<String, U64>()
+  var s = Set<Bytes>()
+  for (i in 0u64 until n) {
+    m.set("k${i * 7u64 % 10u64}", i)
+    var b = Bytes()
+    b.push((50u64 - i).truncU8())
+    s.add(b)
+  }
+  val a = m.first()
+  val z = m.last()
+  val fs = s.first()
+  val ls = s.last()
+  val f0 = if (fs != null) fs[0u64].toU64() else 0u64
+  val big = (a?.len ?: 0u64) * 1000u64 + (z?.len ?: 0u64) * 100u64
+  big + f0 * 10u64 + (ls?.len ?: 9u64)
+}
+export fun mapLast(n: U64): String {
+  var m = Map<String, U64>()
+  for (i in 0u64 until n) { m.set("k${i * 7u64 % 10u64}", i) }
+  m.last() ?: "none"
+}

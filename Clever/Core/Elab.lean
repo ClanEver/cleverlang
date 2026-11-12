@@ -945,10 +945,6 @@ structure FState where
   narrow : List (String × Narrow) := []
   /-- Elaborating the body of a `partial fun` (SPEC-v3 §4.2): unmeasured `while` allowed. -/
   inPartial : Bool := false
-  /-- The expression being elaborated is the operand of `?:` or `!!`, which takes the payload
-  out of a `T?` at once: only there may a `T?` hold a heap value (`String.fromUtf8`), since
-  an optional heap value is not dropped yet (SPEC-v3 §2.12). -/
-  heapOptOk : Bool := false
   /-- Elaborating the body of a `comptime fun` (SPEC-v3 §7.3): may call comptime functions. -/
   inComptime : Bool := false
   /-- The function being elaborated (names the task functions lifted from it, §10.2). -/
@@ -1571,7 +1567,6 @@ def checkTyUse (p : Pos) (u : TyUse) (t : Ty) : ElabM Unit := do
   | .buf _ =>
     match u with
     | .constTy => throwAt p "not implemented yet: heap constants (write the literal `b\"..\"` where it is used)"
-    | .lawParam => throwAt p "not implemented yet: heap values as law parameters"
     | _ => pure ()
   | _ => pure ()
 
@@ -1968,7 +1963,9 @@ partial def resolveTyL : Syntax.TypeExpr → ElabM (Ty × Labels)
     -- SPEC-v3 §4.4: one host resource is one model value, never an element
     if let some c ← capInTy? t then
       throwAt p s!"capability `{c}` cannot be an element of a `Buf` (SPEC-v3 §4.4)"
-    unless t.isBool || t.isInt || t.isFloat do
+    -- a type parameter: generic code over buffers (Mono rejects an instance whose element
+    -- is not a scalar, `Mono.badBufElem?`)
+    unless t.isBool || t.isInt || t.isFloat || t matches .tvar _ do
       throwAt p s!"not implemented yet: `Buf<{t}>` (elements of type Bool, U8..U128, I8..I128, F32 or F64)"
     pure (.buf t, .pub)
   | .app p "Secret" [a] => do
@@ -1990,8 +1987,6 @@ partial def resolveTyL : Syntax.TypeExpr → ElabM (Ty × Labels)
       throwAt p "`T??` is not allowed; write `Option<Option<T>>` if you mean it"
     let (t, l) ← resolveTyL a
     if l != .pub then throwAt p "the payload of an optional value is public (no `Secret`)"
-    if ← heapTyE t then
-      throwAt p s!"not implemented yet: optional heap values (`{t}?`): they are not dropped yet (SPEC-v3 §2.12)"
     checkPayload a.pos t
     pure (.adt "Option" [t], .pub)
   | .app p "Fn" [.fn q ps r once] => do
@@ -2189,7 +2184,6 @@ partial def checkHeapRecUse (p : Pos) (u : TyUse) (t : Ty) : ElabM Unit := do
   if (← heapRecE t) then
     match u with
     | .constTy => throwAt p s!"not implemented yet: constants of {t}, a record holding heap values"
-    | .lawParam => throwAt p "not implemented yet: heap values as law parameters"
     | .paramOwn true | .paramRef true | .result true =>
       throwAt p s!"not implemented yet: {t}, a record holding heap values, at an export or extern boundary"
     | _ => pure ()
@@ -2645,10 +2639,36 @@ partial def elabLaw (d : Syntax.LawDecl) : ElabM Law := inInstance d.name do
 
 -- ### Expressions
 
+/-- The local `x` when it is smart-cast by `x != null` (`Narrow.unwrapped`) and its payload
+is a heap value (SPEC-v3 §1.2, §2.12): it is not moved out to be read, so `x` used as a
+receiver or a place stands for the payload in place, `x.$some` (`Place.variantField`). -/
+partial def heapUnwrapped? (x : String) : ElabM (Option (Local × Ty)) := do
+  let some l ← lookupLocal? x | return none
+  let some t := l.ty.option? | return none
+  unless (← get).f.narrow.lookup l.uname == some .unwrapped do return none
+  if ← heapTyE t then pure (some (l, t)) else pure none
+
+/-- `x.f`, `x.m(..)`, `x[i]` on a heap-unwrapped `x` (`heapUnwrapped?`): the receiver
+becomes the payload place `x.$some`. -/
+partial def unwrapHeapRecv (e : Syntax.Expr) : ElabM Syntax.Expr := do
+  let base? : Option Syntax.Expr := match e with
+    | .field _ b f => if f == "$some" then none else some b
+    | .methodCall _ b .. | .index _ b _ => some b
+    | _ => none
+  let some (.ident q x) := base? | return e
+  if (← heapUnwrapped? x).isNone then return e
+  let b' := Syntax.Expr.field q (.ident q x) "$some"
+  pure (match e with
+    | .field p _ f => .field p b' f
+    | .methodCall p _ m as => .methodCall p b' m as
+    | .index p _ i => .index p b' i
+    | e => e)
+
 /-- Elaborate `e` against the expected type `exp`. A tuple-typed result is accepted only in
 a tuple position (`FState.tupleOk`, v1 §4.2); `if`, `when` and blocks pass the permission on
 to their branches and tails, every other construct clears it for its operands. -/
-partial def elabExpr (e : Syntax.Expr) (exp : Option Ty) : ElabM Expr := do
+partial def elabExpr (e0 : Syntax.Expr) (exp : Option Ty) : ElabM Expr := do
+  let e ← unwrapHeapRecv e0
   let allowed := (← get).f.tupleOk
   let transparent := match e with
     | .ifE .. | .whenE .. | .block .. | .whenS .. => true
@@ -4595,6 +4615,10 @@ partial def implHead? : Ty → Option String
   | .adt n [] => some n
   | .adt n _ => if n == "Option" || n == "Result" then none else some n
   | t@(.bool) | t@(.uint _) | t@(.sint _) | t@(.float ..) => some (toString t)
+  -- the built-in heap types (`Traits.heapHeads`)
+  | .buf (.uint .w8) => some "Bytes"
+  | .buf _ => some "Buf"
+  | .str => some "String"
   | _ => none
 
 /-- Bounds with every supertrait added (SPEC-v3 §3.4: `T: Ord` gives `T: Eq` when
@@ -4615,7 +4639,10 @@ partial def implements (t : Ty) (tr : String) : ElabM Bool := do
   | _ =>
     match implHead? t with
     | some h =>
-      match (← get).impls.find? fun i => i.trait == tr && i.head == h with
+      -- `Bytes` is `Buf<U8>`: an impl for `Buf<T>` covers it (`Traits` rejects both)
+      let impls := (← get).impls
+      let find (h : String) := impls.find? fun i => i.trait == tr && i.head == h
+      match find h <|> (if h == "Bytes" then find "Buf" else none) with
       | none => pure false
       | some i =>
         if i.tparams.isEmpty then return true
@@ -4711,7 +4738,7 @@ partial def elabTraitMethod? (p : Pos) (recv : Syntax.Expr) (m : String) (args :
 type parameter in scope. `Vec`, slices, tuples and `Unit` are not values generic code holds. -/
 partial def checkTyArg (p : Pos) (f v : String) (t : Ty) : ElabM Unit := do
   let rec ok : Ty → Bool
-    | .bool | .uint _ | .sint _ | .float _ _ | .record _ | .tvar _ => true
+    | .bool | .uint _ | .sint _ | .float _ _ | .record _ | .tvar _ | .str => true
     | .array e _ | .buf e => ok e
     | t@(.adt _ as) => !t.isTupleRec && as.all ok
     | _ => false
@@ -4764,7 +4791,8 @@ partial def elabCallArg (fname : String) (prm : Param) (a : Syntax.Arg) : ElabM 
     | some .var | some (.param .refMut) => pure (.refMut pl)
     | k => throwAt v.pos s!"cannot pass `{syntaxRoot v}` as `&mut` to `{fname}`: it is {describeKind k}"
 
-partial def isPlaceSyntax : Syntax.Expr → ElabM Bool
+partial def isPlaceSyntax (e : Syntax.Expr) : ElabM Bool := do
+  match ← unwrapHeapRecv e with
   | .ident _ n => do
     if (← lookupLocal? n).isSome then return true
     match ← findDecl? n with
@@ -5168,15 +5196,24 @@ partial def heapPlace? (e : Syntax.Expr) : ElabM (Option Place) := do
 variant, index and type (SPEC-v3 §1.7 D4: such a field is a place, borrowed in place). -/
 partial def heapVariantField? (l : Local) (f : String) : ElabM (Option (Nat × Nat × Ty)) := do
   unless l.ty.isAdt do return none
+  if f == "$some" then
+    let some t := l.ty.option? | return none
+    unless (← get).f.narrow.lookup l.uname == some .unwrapped do return none
+    if ← heapTyE t then return some (1, 0, t) else return none
   let some (.variant v) := (← get).f.narrow.lookup l.uname | return none
   let some d := RecordEnv.enumDef? (← get).datas l.ty | return none
   let some vd := d.variants[v]? | return none
   let some (i, ft) := vd.field? f | return none
-  if ← heapTyE ft then pure (some (v, i, ft)) else pure none
+  -- a field whose type mentions a type parameter may be a heap value in an instance: it is
+  -- a place too (borrowing in place is right for every instance)
+  if (← heapTyE ft) || ft.hasTvar then pure (some (v, i, ft)) else pure none
 
 /-- A syntactic place used as a borrow; also returns the root's kind (`none` = const). -/
-partial def elabPlaceExpr : Syntax.Expr → ElabM (Place × Option LocalKind)
+partial def elabPlaceExpr (e : Syntax.Expr) : ElabM (Place × Option LocalKind) := do
+  match ← unwrapHeapRecv e with
   | .ident p n => do
+    if let some (l, t) ← heapUnwrapped? n then
+      return (.variantField t (.var l.ty l.uname l.mode) 1 0, some l.kind)
     match ← lookupLocal? n with
     | some l => pure (.var l.ty l.uname l.mode, some l.kind)
     | none =>
@@ -5199,6 +5236,10 @@ partial def elabPlaceExpr : Syntax.Expr → ElabM (Place × Option LocalKind)
     else throwAt p "internal error: not a place"
   | .call p "old" args => elabOld p args
   | .field p b f => do
+    if f == "$some" then
+      if let .ident _ n := b then
+        if let some (l, t) ← heapUnwrapped? n then
+          return (.variantField t (.var l.ty l.uname l.mode) 1 0, some l.kind)
     let (b', k) ← elabPlaceExpr b
     if let .ident _ n := b then
       if let some l ← lookupLocal? n then
@@ -5745,6 +5786,12 @@ partial def tyElem? : Ty → Option Ty
 
 /-- The type of `e` without keeping its elaboration (`none` if it does not elaborate). -/
 partial def peekTy? (e : Syntax.Expr) : ElabM (Option Ty) := do
+  -- a local: its type (a borrowed heap value would not be readable as a value; a borrowed
+  -- `Bytes` is a byte view, whose impls are `Bytes`'s)
+  if let .ident _ n := e then
+    if let some l ← lookupLocal? n then
+      if (← heapTyE l.ty) || l.ty == .slice .u8 then
+        return some (if l.ty == .slice .u8 then .buf .u8 else l.ty)
   let st ← get
   -- only the type is wanted: a heap field read as a value is not an error here
   modify fun s => { s with peeking := true }
@@ -5762,7 +5809,8 @@ partial def bufGetInt? (m : String) : Option (Bool × Width) :=
 or slice variable (SPEC-v3 §2.2); `none`: not one of them. -/
 partial def elabBufRead? (p : Pos) (recv : Syntax.Expr) (m : String) (args : List Syntax.Arg)
     (exp : Option Ty) : ElabM (Option Expr) := do
-  unless m == "get" || m == "pop" || m == "compareTo" || m == "isUtf8" || (bufGetInt? m).isSome do
+  unless m == "get" || m == "pop" || m == "copyRange" || m == "compareTo" || m == "isUtf8" ||
+      (bufGetInt? m).isSome do
     return none
   unless ← bufPlaceSyntax? recv do return none
   if m == "isUtf8" then
@@ -5798,6 +5846,19 @@ partial def elabBufRead? (p : Pos) (recv : Syntax.Expr) (m : String) (args : Lis
           .expr p (.call p "Some" [.mk p none (I "pop$x")])])
         (some (.null p)))]
     some <$> elabExpr body (some (exp.getD (.adt "Option" [et])))
+  | "copyRange" =>
+    -- `{ val o = off; val n = cnt; if (o <= b.len && n <= b.len - o) Some(b.sub(o, n).toBuf())
+    --    else null }`: a new buffer (SPEC-v3 §2.2), `None` out of range
+    let [o, n] := vals | throwAt p "`copyRange` takes 2 arguments: `b.copyRange(off, n)`"
+    let body : Syntax.Expr := .block p [
+      .valDecl p "cr$o" (some (.named p "U64")) o,
+      .valDecl p "cr$n" (some (.named p "U64")) n,
+      .expr p (.ifE p (.binary p .and (.binary p .le (I "cr$o") len)
+          (.binary p .le (I "cr$n") (.binary p .sub len (I "cr$o"))))
+        (.call p "Some" [.mk p none
+          (.methodCall p (.methodCall p recv "sub" [.mk p none (I "cr$o"), .mk p none (I "cr$n")]) "toBuf" [])])
+        (some (.null p)))]
+    some <$> elabExpr body (some (exp.getD (.adt "Option" [.buf et])))
   | "compareTo" =>
     let [o] := vals | throwAt p "`compareTo` takes 1 argument: `a.compareTo(b)`"
     expectTy p exp (.sint .w32)
@@ -5988,10 +6049,6 @@ partial def elabStrOfBytes (p : Pos) (args : List Syntax.Arg) (exp : Option Ty) 
   let [b] := args.map (·.value) | throwAt p s!"`{what}` takes 1 argument: the bytes"
   let resTy : Ty := if opt then .adt "Option" [.str] else .str
   expectTy p exp resTy
-  if opt then
-    unless (← get).f.heapOptOk do
-      throwAt p "not implemented yet: a `String?` that is kept (optional heap values are not dropped yet, SPEC-v3 §2.12); unwrap it at once: `String.fromUtf8(b) ?: default` or `String.fromUtf8(b)!!`"
-    modifyF fun f => { f with heapOptOk := false }
   let b' ← elabExpr b (some (.buf .u8))
   unless b'.ty == .buf .u8 || untypedDiv b' do
     throwAt b.pos s!"`{what}` takes Bytes, found {b'.ty}"
@@ -6138,8 +6195,6 @@ partial def elabMapMethod? (p : Pos) (recv : Syntax.Expr) (m : String) (args : L
   -- a `String` key is bound to its bytes first (`strOperand`), in the scope of the call
   let strArg := strKey && keyed.contains m && !vals0.isEmpty
   let vals := if strArg then (Syntax.Expr.ident rp "map$key") :: vals0.tail else vals0
-  if (keyTy == .buf .u8 || strKey) && (m == "first" || m == "last") then
-    throwAt p s!"not implemented yet: `{m}` of a map or set with {keyTy} keys (an optional heap value)"
   let V : Syntax.Expr := .ident rp "map$view"
   let call (f : String) (xs : List Syntax.Expr) : Syntax.Expr :=
     .call p (pre ++ f) ((V :: xs).map (.mk p none ·))
@@ -6800,8 +6855,6 @@ partial def elabBuiltinCons (p : Pos) (f : String) (args : List Syntax.Arg) (exp
   if a.name.isSome then throwAt a.pos s!"`{f}` takes a positional argument"
   match f, exp with
   | "Some", some t@(.adt "Option" [u]) =>
-    if ← heapTyE u then
-      throwAt p s!"not implemented yet: optional heap values (`{u}?`): they are not dropped yet (SPEC-v3 §2.12)"
     pure (.construct t 1 [← elabExpr a.value (some u)])
   | "Some", none =>
     let x ← elabExpr a.value none
@@ -6849,17 +6902,9 @@ partial def elabIs (p : Pos) (e : Syntax.Expr) (neg : Bool) (q : String) (exp : 
     return .block .bool [.expr p e'] (.boolLit .bool !neg)
   pure (.cases .bool e' [.mk [v] (.boolLit .bool !neg)] (some (.boolLit .bool neg)))
 
-/-- Run `k` (the elaboration of `e`) with `heapOptOk` when `e` is `String.fromUtf8(..)`. -/
-partial def withHeapOpt {α : Type} (e : Syntax.Expr) (k : ElabM α) : ElabM α := do
-  let .methodCall _ (.ident _ "String") "fromUtf8" _ := e | k
-  modifyF fun f => { f with heapOptOk := true }
-  let r ← k
-  modifyF fun f => { f with heapOptOk := false }
-  pure r
-
 /-- `a ?: b` (SPEC-v3 §1.2): `a`'s value when not null, else `b`. -/
 partial def elabElvis (p : Pos) (a b : Syntax.Expr) (exp : Option Ty) : ElabM Expr := do
-  let a' ← withHeapOpt a (elabExpr a (exp.map Ty.option))
+  let a' ← elabExpr a (exp.map Ty.option)
   let some t := a'.ty.option?
     | throwAt p s!"`?:` needs an optional value (T?) on its left, found {a'.ty}"
   let (x, lets) ← bindTmp p a'
@@ -6869,7 +6914,7 @@ partial def elabElvis (p : Pos) (a b : Syntax.Expr) (exp : Option Ty) : ElabM Ex
 
 /-- `e!!`: the value, or the trap `unwrap`. -/
 partial def elabUnwrap (p : Pos) (e : Syntax.Expr) (exp : Option Ty) : ElabM Expr := do
-  let e' ← withHeapOpt e (elabExpr e (if needsContext e then exp.map Ty.option else none))
+  let e' ← elabExpr e (if needsContext e then exp.map Ty.option else none)
   let (x, lets) ← bindTmp p e'
   match e'.ty with
   | .adt "Option" [t] =>
@@ -6910,6 +6955,22 @@ partial def elabTry (p : Pos) (e : Syntax.Expr) (exp : Option Ty) : ElabM Expr :
 `x.value.f` is itself optional, it is the result (so chains stay `T?`). -/
 partial def elabSafeMember (p : Pos) (r : Syntax.Expr) (n : String)
     (args : Option (List Syntax.Arg)) (exp : Option Ty) : ElabM Expr := do
+  -- a local holding a heap payload is read in place, not moved (SPEC-v3 §2.12): the member
+  -- is elaborated under the smart cast `x != null`
+  if let .ident q x := r then
+    if let some l ← lookupLocal? x then
+      if let some t := l.ty.option? then
+        if ← heapTyE t then
+          let inner : Syntax.Expr := match args with
+            | none => .field p (.ident q x) n
+            | some as => .methodCall p (.ident q x) n as
+          let m ← withNarrow [(l.uname, .unwrapped)] (elabExpr inner none)
+          checkPayload p m.ty
+          let (rt, someE) := match m.ty with
+            | .adt "Option" [_] => (m.ty, m)
+            | mt => (Ty.option mt, Expr.construct (Ty.option mt) 1 [m])
+          expectTy p exp rt
+          return .cases rt (.var l.ty l.uname l.mode) [.mk [1] someE, .mk [0] (.construct rt 0 [])] none
   let r' ← elabExpr r none
   let t ← match r'.ty with
     | .adt "Option" [t] => pure t
@@ -7203,6 +7264,15 @@ partial def elabAdtField (p : Pos) (r : Syntax.Expr) (r' : Expr) (n : String) (e
     | .ident _ nm => do pure ((← lookupLocal? nm).bind fun l => narrow.lookup l.uname)
     | _ => pure none
   match nw with
+  | some .unwrapped =>
+    -- `x.$some`: the heap payload of `x` after `x != null` (`unwrapHeapRecv`)
+    let some t := t.option? | throwAt p s!"cannot read field `{n}` of {t}"
+    unless n == "$some" do
+      throwAt p s!"cannot read field `{n}` of {t} without a smart cast: match it first (`when ({exprText r}) {"{"} is .. -> .. {"}"}` or `if ({exprText r} is ..)`)"
+    expectTy p exp t
+    if !asRecv && !(← get).peeking && (← heapTyE t) then
+      throwAt p s!"cannot move the payload out of {exprText r} in place; use {exprText r} itself"
+    pure (.variantField t r' 1 0)
   | some (.variant v) =>
     let vd := d.variants.getD v default
     let some (k, ft) := vd.field? n | throwAt p s!"`{d.name}.{vd.name}` has no field `{n}`"
@@ -7826,7 +7896,10 @@ def elabProgramWith (prog : Syntax.Program) (index : Bool)
       for (m, _) in ti.methods do
         let some im := (← get).funcs.find? (·.name == Traits.implName i.trait m i.headName) | continue
         let some tm := (← get).sigs.lookup s!"{i.trait}.{m}" | continue
-        let want := tm.params.map fun q => (q.mode, q.ty.subst [("This", headTy)])
+        -- a borrowed `Bytes` is a byte view (`resolveTyAt`), so `&this` of `impl .. for Bytes`
+        let want := tm.params.map fun q =>
+          let t := q.ty.subst [("This", headTy)]
+          (q.mode, if q.mode != .own && q.ty == .tvar "This" && t == .buf .u8 then .slice .u8 else t)
         let have_ := im.params.map fun q => (q.mode, q.ty)
         if want != have_ || tm.ret.subst [("This", headTy)] != im.ret then
           let show_ (ps : List (BorrowMode × Ty)) (r : Ty) : String :=

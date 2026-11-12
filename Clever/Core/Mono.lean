@@ -113,6 +113,14 @@ def mapFunc (ft : Ty → Ty) (fc : String → String) (f : Func) : Func :=
     decreases := f.decreases.map (mapExpr ft fc) }
 
 
+/-- The element type of a `Buf` inside `t` that is not a scalar, if any (generic code may
+write `Buf<T>`; an instance must not put a record or a heap value there). -/
+partial def badBufElem? : Ty → Option Ty
+  | .buf e => if e.isBool || e.isInt || e.isFloat then none else some e
+  | .array e _ | .slice e => badBufElem? e
+  | .tuple ts | .adt _ ts => ts.findSome? badBufElem?
+  | _ => none
+
 /-! ## Inference support: first-order matching (§3.3) -/
 
 /-- Match the parameter type `pat` (which may mention the type parameters `vars`) against the
@@ -214,6 +222,11 @@ partial def run (p : Program) : Except String Program := do
     let instOf := match viaImpl with
       | some (f, σ') => (f.name, f.tparams.map fun v => (σ'.lookup v).getD (.tvar v))
       | none => (g, args)
+    -- `Buf<T>` in generic code (SPEC-v3 §2.2): its instances hold scalar elements only
+    let tys := inst.ret :: inst.params.map (·.ty) ++
+      (inst.body.map fun b => foldExpr (fun acc e => e.ty :: acc) [] b).getD []
+    if let some e := tys.findSome? badBufElem? then
+      throw (gf.pos.errorAt s!"not implemented yet: `Buf<{e}>` (elements of type Bool, U8..U128, I8..I128, F32 or F64), in the instance `{n}`")
     out := out.push { inst with name := n, tparams := [], instOf := some instOf, recGroup := [],
                                 bounds := [] }
     for c in funcCalls gf do

@@ -737,6 +737,19 @@ Files: `Clever/Core/Elab/Data.lean`, `Clever/Flow/Lower/Data.lean`,
   proved by induction (`adt_rec_laws`).
 - Not built: heap enums at the host boundary, in constants, arrays and tuples (`not
   implemented yet`), recursive enums as `Buf` elements, destructuring a payload variant.
+- **Heap values in `T?` and `Result` (2026-11-12).** `Bytes?`, `String?`, an optional heap
+  record or heap enum, and `Result<T, E>` with heap `T` or `E` are heap enums like any other
+  (built-in `Option`/`Result` at heap arguments): constructed, moved, matched, reassigned and
+  dropped by the generated functions above; `String.fromUtf8(b)` is an ordinary `String?`, and
+  `first()`/`last()` of a map or set with `Bytes`/`String` keys return a copy of the key. A
+  smart cast `x != null` (or `x == null` then `return`) of a local whose payload is a heap value
+  does not move it: `x` used as a receiver or a place (`x.len`, `x[i]`, `x.share()`, `&x`)
+  stands for the payload in place (`Place.variantField`, `Elab.unwrapHeapRecv`), and `x` read as
+  a value moves the whole local. `x?.f` / `x?.m(..)` on such a local reads in place too (the
+  local is not moved); on any other expression the temporary's payload is moved out. `?:`, `!!`
+  and `?` move the payload out (§1.8 D4). Tested on interp, C, wasm-c, JS and the Lean model
+  (`tests/cases/adt_heap_opt`). Not built: `?.` on a heap optional *field* (`r.a?.len` is the
+  error `cannot move field a`; match it first), and heap optionals at the host boundary.
 - Tests: `adt_rec_{list,tree,expr,deep,laws}`, `adt_heap_fields`, `err_adt_rec_*` (models in
   `tools/expects/data.py`); `err_heap_record_enum` became the positive `adt_heap_fields`.
 
@@ -1130,7 +1143,8 @@ errors, exact drops, copy-on-write at view creation, the host ABI, the interpret
 use-after-free / double-free / leak errors, and `@limits(heap = ..)` with `out of memory`
 at the same allocation everywhere. `lib/crypto/blake2b.clv` (RFC 7693) is the end-to-end
 test. Not yet built: `Buf` elements other than `Bool` and integers (records, arrays,
-nested heap values such as `Buf<Bytes>`); the `T?` results (`get`, `pop`, `copyRange`,
+nested heap values such as `Buf<Bytes>`); the `T?` results (`get`, `pop`, `copyRange` (built
+2026-11-12, `lang-data`: a new buffer, `None` out of range),
 `toArray`, the `getLe…` getters), which need `data`'s `Option`; `for (x in b)`; `==` and
 `<` on buffers; heap values in records, arrays, tuples, constants and laws; iterative drops
 of recursive values (none exist before `data` D4); `@limits(stack = ..)` and stack check
@@ -1148,8 +1162,7 @@ operations, so interp, C, wasm-c and the Lean model get them unchanged
 `String` and templates (B3 part, 2026-11-11, `v3c-bytes`): string literals (escapes
 `\n \t \r \0 \\ \" \$ \xHH` below 0x80), templates `$name` / `${expr}` (no string literal
 inside `${..}`), `String(b)` (traps `precondition failed` unless UTF-8), `b.isUtf8()`,
-`String.fromUtf8(b)` (only as the operand of `?:` or `!!` until optional heap values are
-dropped), `s.len`, `s.utf8` (a share), `s.share()`, `==`, `!=`, `<`.. and `compareTo`
+`String.fromUtf8(b)` (a `String?`, §1.8), `s.len`, `s.utf8` (a share), `s.share()`, `==`, `!=`, `<`.. and `compareTo`
 (bytewise), and the formatters of §2.7 (integers, `Bool`, `String`, `Bytes` as hex, `Unit`)
 as functions of `Clever/Prelude/text.clv`. Elab types a string `Ty.str`; `Core/Strings.lean`
 erases it to `Bytes` after elaboration and keeps the declared signature in `Func.hostSig`
@@ -1189,8 +1202,8 @@ first, which is codepoint order for `String`). One byte buffer `[count: U64][slo
 bytes]`, a slot being the key's offset and length (`U32` each) and the value, in key order;
 binary search over the slots, O(size) insertion and removal (`MapGen.sourceBytes`). Every
 operation and `update` take the key as a borrow (a `String` key as its bytes); iteration
-binds each key as a copy (`Bytes`, or a `String`); `first()`/`last()` (they would return an
-optional heap value) and `range` on `String` keys are not built
+binds each key as a copy (`Bytes`, or a `String`); `first()`/`last()` return a copy of the key as
+an optional heap value (§1.8), and `range` on `String` keys is not built
 (`tests/cases/heap_map_bytes`).
 `m.update(k) { v -> .. }` (B4 part, stream `core-gaps`, 2026-11-11): a generated template
 `update(m: &mut Buf<U8>, k: K, f: (&mut V) -> Unit): Bool` per map type, so the lambda is

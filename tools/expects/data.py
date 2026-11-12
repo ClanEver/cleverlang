@@ -1022,4 +1022,115 @@ def register(m):
 
         CASE["adt_rec_laws"] = [("check", lambda n: True, [[0], [1], [100]])]
 
+        # ---------------------------------------------------------- adt_heap_opt
+        def ho_bytes(n):
+            return [(i * 3) & M8 for i in range(n)]
+
+        def ho_mk(n):
+            return None if n == 0 else ho_bytes(n)
+
+        def ho_reassign(n):
+            x = ho_mk(n)
+            acc = 0
+            for i in range(3):
+                acc = add(64, acc, 100 if x is None else len(x))
+                x = ho_mk(n + i)
+            return add(64, acc, 1000)
+
+        def ho_records(n):
+            if n % 2 == 1:
+                return 7
+            return add(64, mul(64, len(b"n%d" % n), 100), n)
+
+        def ho_lists(n):
+            return 0 if n > 5 else add(64, sum(range(n)), 1)
+
+        def ho_parse(b):
+            if not b:
+                return ("Err", 1)
+            if b[0] > 127:
+                return ("Err", 2)
+            try:
+                bytes(b).decode("utf-8")
+            except UnicodeDecodeError:
+                return ("Err", 3)
+            return ("Ok", len(b))
+
+        def ho_results(n):
+            r = ho_parse(ho_bytes(n))
+            return mul(64, r[1], 10) if r[0] == "Ok" else add(64, 1000, r[1])
+
+        def ho_stringy(n):
+            try:
+                bytes(ho_bytes(n)).decode("utf-8")
+                return n
+            except UnicodeDecodeError:
+                return 9999
+
+        def ho_many(n):
+            s = 0
+            for i in range(n):
+                o = ho_mk(i % 4)
+                s = add(64, s, 50 if o is None else len(o))
+                s = add(64, s, i + 1)
+            return s
+
+        def ho_inplace(n):
+            if n == 0:
+                return 5
+            c = n + (1 if n > 1 else 0)
+            return n * 1000 + n * 100 + c * 10 + n
+
+        class HexB:
+            def __init__(self, d):
+                self.d = d
+
+            def __str__(self):
+                return 'x"' + "".join(f"{x:02x}" for x in self.d) + '"'
+
+        def ho_bang(n):
+            if n == 0:
+                raise Trap(UNWRAP)
+            return n
+
+        def ho_keys(n):
+            m = {}
+            for i in range(n):
+                m[b"k%d" % (i * 7 % 10)] = i
+            return sorted(m)
+
+        def ho_map_first(n):
+            ks = ho_keys(n)
+            s = sorted({bytes([(50 - i) & M8]) for i in range(n)})
+            a = len(ks[0]) if ks else 0
+            z = len(ks[-1]) if ks else 0
+            f = s[0][0] if s else 0
+            l = len(s[-1]) if s else 9
+            return a * 1000 + z * 100 + f * 10 + l
+
+        class Str:
+            def __init__(self, t):
+                self.t = t
+
+            def __str__(self):
+                return '"' + self.t + '"'
+
+        def ho_map_last(n):
+            ks = ho_keys(n)
+            return Str(ks[-1].decode() if ks else "none")
+
+        CASE["adt_heap_opt"] = [
+            ("reassign", ho_reassign, [[0], [3], [9]]),
+            ("records", ho_records, [[0], [2], [3], [12]]),
+            ("lists", ho_lists, [[0], [4], [5], [9]]),
+            ("results", ho_results, [[0], [5], [42], [43], [50]]),
+            ("stringy", ho_stringy, [[0], [3], [42], [60]]),
+            ("many", ho_many, [[0], [10], [100]]),
+            ("inPlace", ho_inplace, [[0], [1], [3]]),
+            ("unwrapped", lambda n: HexB([0] * n), [[0], [2]]),
+            ("bang", ho_bang, [[0], [4]]),
+            ("mapFirst", ho_map_first, [[0], [1], [5], [20]]),
+            ("mapLast", ho_map_last, [[0], [1], [5], [20]]),
+        ]
+
     rec_cases()
