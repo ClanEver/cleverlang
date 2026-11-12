@@ -138,15 +138,28 @@ definition for all inputs. The same ten laws exist in both files (32-bit words i
 | `smallSigma0_spec`, `smallSigma1_spec` | **kernel** | σ0, σ1 likewise, (4.6), (4.7) / (4.12), (4.13) | `bv` |
 | `schedule_spec` | **kernel** | the rolling-window schedule word equals `σ1(W[t-2]) + W[t-7] + σ0(W[t-15]) + W[t-16]` | `bv` (operands of `+%` put in one order first) |
 | `round.ensures.0` | proven | `round(a..h, kw)` returns `(d + T1, T1 + T2)` with `T1`, `T2` of §6.2.2 / §6.4.2 step 3 built from the `spec*` functions: the two values the standard assigns to `e` and `a` | Lean: the `ch`, `maj`, Σ facts re-proved inside the proof (bit cases, `rfl`), then rewriting |
-| `compress_spec` | **sorry** | every output word of `compress(st, blk)` equals that of `specCompress(st, blk)`, for every state and block | no proof text: tested only (below) |
+| `compress_spec` | proven | every output word of `compress(st, blk)` equals that of `specCompress(st, blk)`, for every state and block | Lean, uses `round.ensures.0` and `schedule_spec` (kernel): both loops as folds, the specification's schedule written once per word (`foldNat_writeOnce`), each pass of eight renamed rounds simulating eight shifting rounds with the window holding W[8i-16 .. 8i+7] mod 16 (`foldNat_sim`), every pass checked symbolically (below) |
 | `compressHw_spec` | **sorry** | every output word of `compressHw(st, blk)` equals that of `compress(st, blk)` | no proof text: tested only (below) |
 
-Per file, seven laws are proven by the Clever kernel and `round.ensures.0` by Lean, using
-only `propext`, `Classical.choice` and `Quot.sound` (`clever prove`'s audit; no `bv_decide`,
-no native code). `python3 tests/crypto/sha2_proofs.py` (also run by `proofs/check.sh`) checks these
-statuses and that eight planted one-token bugs per file (a wrong operator in `ch` or `maj`,
-a wrong rotation or shift count in each Σ / σ, the wrong window word in `schedule`, `T2`
-for `T1` in `round`) each break a proof.
+Per file, seven laws are proven by the Clever kernel, `round.ensures.0` and `compress_spec` by
+Lean, using only `propext`, `Classical.choice`, `Quot.sound` and the kernel law `schedule_spec`
+(`clever prove`'s audit; no `bv_decide`, no native code). `python3 tests/crypto/sha2_proofs.py`
+(also run by `proofs/check.sh`) checks these statuses and that eleven planted one-token bugs per
+file each break a proof: a wrong operator in `ch` or `maj`, a wrong rotation or shift count in
+each Σ / σ, the wrong window word in `schedule`, `T2` for `T1` in `round`, and three in the loop
+structure of `compress` that no per-piece law sees (a wrong window index in the schedule step, the
+schedule starting a pass late, a round fed the wrong constant).
+
+`compress_spec` is a whole-algorithm proof: `compress` and `specCompress` are equal as functions
+(`compress st blk = specCompress st blk`), from which the per-word law follows. The model's loops
+are folds (`loopNat_yield`, `foldNat` in the model prelude, SPEC-v3 §9.7); the specification's
+64- or 80-word schedule is characterised by `foldNat_writeOnce` (word t is `specSchedule` of the
+words below it, the first sixteen are the block's); `foldNat_sim` relates the eight or ten passes
+of `compress` to the rounds of the specification, eight per pass, with the invariant that the
+16-word window holds the specification's words W[8i-16 .. 8i+7] at their index mod 16. Each pass
+is then checked on symbolic working variables and a symbolic schedule: the window update gives
+the next eight words, the eight renamed rounds give what eight shifting rounds give. The model
+checks in about 45 s (SHA-256) and 75 s (SHA-512), most of it Lean's kernel.
 
 What is and is not claimed:
 
@@ -154,12 +167,6 @@ What is and is not claimed:
   (no `Except` in their Lean type): the elaborator's range analysis removed every check, so
   for these functions "does not trap" is a property of the model's type, not a separate
   law. That analysis is tested, not proven.
-* **Not proven: the loop structure** (`compress_spec`). The proven laws cover everything a
-  round computes and the schedule recurrence; what remains is that renaming eight
-  variables over eight rounds equals shifting them eight times, and that the 16-word
-  window indexed mod 16 holds the same words as the 64- or 80-word array. This is tested:
-  `sha256_spec` / `sha512_spec` run `specCompress` on every NIST vector next to the
-  optimized function (tests/crypto), on every backend.
 * **Not proven: the hardware path** (`compressHw_spec`). Tested three ways: `clever test`
   runs the law on random states and blocks through the intrinsics' reference bodies; the
   NIST vectors run through `sha256` / `sha512` (the hardware path) next to `*_portable` and

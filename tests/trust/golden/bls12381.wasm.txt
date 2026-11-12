@@ -57,152 +57,152 @@ function Bls12Fr.divstepBatches  (lib/crypto/bls12381.clv:4334)
 function Bls12Fr.toSigned62  (lib/crypto/bls12381.clv:4338)
   checks      remaining      none
               removed        bounds (range) 3, shift (range) 3
-function Bls12G1.bitAt  (lib/crypto/bls12381.clv:7630)
+function Bls12G1.bitAt  (lib/crypto/bls12381.clv:7878)
   checks      remaining      none
               removed        bounds (range) 1
-function Bls12G1.window  (lib/crypto/bls12381.clv:7633)
+function Bls12G1.window  (lib/crypto/bls12381.clv:7881)
   checks      remaining      overflow 2
               removed        bounds (range) 6, overflow (linear (1 facts, certificate checked)) 11, overflow (linear (2 facts, certificate checked)) 17
-function Bls12G1.lookup  (lib/crypto/bls12381.clv:7642)
+function Bls12G1.lookup  (lib/crypto/bls12381.clv:7890)
   checks      remaining      overflow 1
-function Bls12G1.mulPlain  (lib/crypto/bls12381.clv:7701)
+function Bls12G1.mulPlain  (lib/crypto/bls12381.clv:7949)
   checks      remaining      overflow 2
               removed        overflow (range) 47, bounds (range) 8, overflow (linear (1 facts, certificate checked)) 12, overflow (linear (2 facts, certificate checked)) 1
-function Bls12G1.mul2  (lib/crypto/bls12381.clv:7711)
+function Bls12G1.mul2  (lib/crypto/bls12381.clv:7959)
   checks      remaining      overflow 4
               removed        overflow (range) 94, bounds (range) 16, overflow (linear (1 facts, certificate checked)) 24, overflow (linear (2 facts, certificate checked)) 2
-function Bls12G1.mulGlv  (lib/crypto/bls12381.clv:7774)
+function Bls12G1.mulGlv  (lib/crypto/bls12381.clv:8022)
   checks      remaining      overflow 4
               removed        overflow (range) 94, bounds (range) 24, overflow (linear (1 facts, certificate checked)) 24, overflow (linear (2 facts, certificate checked)) 2
-function Bls12G1.reduceToScalar  (lib/crypto/bls12381.clv:7852)
+function Bls12G1.reduceToScalar  (lib/crypto/bls12381.clv:8100)
   checks      remaining      none
               removed        bounds (range) 4
-function Bls12Fp6.part  (lib/crypto/bls12381.clv:6038)
+function Bls12Fp6.part  (lib/crypto/bls12381.clv:6286)
   checks      remaining      overflow 1, bounds 1
               removed        overflow (linear (1 facts, certificate checked)) 12, overflow (linear (2 facts, certificate checked)) 11, bounds (linear (2 facts, certificate checked)) 11
-function Bls12Fp6.cpart  (lib/crypto/bls12381.clv:6043)
+function Bls12Fp6.cpart  (lib/crypto/bls12381.clv:6291)
   checks      remaining      overflow 1, bounds 1
               removed        overflow (linear (1 facts, certificate checked)) 12, overflow (linear (2 facts, certificate checked)) 11, bounds (linear (2 facts, certificate checked)) 11
-function Bls12Fp6.add  (lib/crypto/bls12381.clv:6061)
+function Bls12Fp6.add  (lib/crypto/bls12381.clv:6309)
   checks      remaining      none
               removed        overflow (range) 144, bounds (range) 72
-function Bls12Fp6.sub  (lib/crypto/bls12381.clv:6067)
+function Bls12Fp6.sub  (lib/crypto/bls12381.clv:6315)
   checks      remaining      none
               removed        overflow (range) 144, bounds (range) 72
-function Bls12Fp6.neg  (lib/crypto/bls12381.clv:6073)
+function Bls12Fp6.neg  (lib/crypto/bls12381.clv:6321)
   checks      remaining      none
               removed        overflow (range) 72, bounds (range) 36
-function Bls12Fp6.dbl  (lib/crypto/bls12381.clv:6075)
+function Bls12Fp6.dbl  (lib/crypto/bls12381.clv:6323)
   checks      remaining      none
               removed        overflow (range) 144, bounds (range) 72
-function Bls12Fp6.addLazy  (lib/crypto/bls12381.clv:6076)
+function Bls12Fp6.addLazy  (lib/crypto/bls12381.clv:6324)
   checks      remaining      none
               removed        overflow (range) 144, bounds (range) 72
-function Bls12Fp6.mul  (lib/crypto/bls12381.clv:6081)
+function Bls12Fp6.mul  (lib/crypto/bls12381.clv:6329)
   checks      remaining      none
               removed        overflow (range) 144, bounds (range) 72
-function Bls12Fp6.sq  (lib/crypto/bls12381.clv:6099)
+function Bls12Fp6.sq  (lib/crypto/bls12381.clv:6347)
   checks      remaining      none
               removed        overflow (range) 72, bounds (range) 36
-function Bls12Fp6.mulBase  (lib/crypto/bls12381.clv:6113)
+function Bls12Fp6.mulBase  (lib/crypto/bls12381.clv:6361)
   checks      remaining      none
               removed        overflow (range) 72, bounds (range) 36
-function Bls12Fp6.mulByGen  (lib/crypto/bls12381.clv:6117)
+function Bls12Fp6.mulByGen  (lib/crypto/bls12381.clv:6365)
   checks      remaining      none
               removed        overflow (range) 72, bounds (range) 36
-function Bls12Fp6.mulByOnePlusGen  (lib/crypto/bls12381.clv:6119)
+function Bls12Fp6.mulByOnePlusGen  (lib/crypto/bls12381.clv:6367)
   checks      remaining      none
               removed        overflow (range) 216, bounds (range) 108
-function Bls12Fp6.inv  (lib/crypto/bls12381.clv:6123)
+function Bls12Fp6.inv  (lib/crypto/bls12381.clv:6371)
   checks      remaining      none
               removed        overflow (range) 72, bounds (range) 36
-function Bls12Fp6.frob  (lib/crypto/bls12381.clv:6135)
+function Bls12Fp6.frob  (lib/crypto/bls12381.clv:6383)
   checks      remaining      none
               removed        overflow (range) 72, bounds (range) 36
-function Bls12Fp6.fromMont  (lib/crypto/bls12381.clv:6137)
+function Bls12Fp6.fromMont  (lib/crypto/bls12381.clv:6385)
   checks      remaining      none
               removed        overflow (range) 72, bounds (range) 36
-function Bls12Fp6.toMont  (lib/crypto/bls12381.clv:6139)
+function Bls12Fp6.toMont  (lib/crypto/bls12381.clv:6387)
   checks      remaining      none
               removed        overflow (range) 72, bounds (range) 36
-function Bls12Fp6.isZero  (lib/crypto/bls12381.clv:6142)
+function Bls12Fp6.isZero  (lib/crypto/bls12381.clv:6390)
   checks      remaining      none
               removed        overflow (range) 72, bounds (range) 36
-function Bls12Fp6.eq  (lib/crypto/bls12381.clv:6144)
+function Bls12Fp6.eq  (lib/crypto/bls12381.clv:6392)
   checks      remaining      none
               removed        overflow (range) 144, bounds (range) 72
-function Bls12Fp6.sgn0  (lib/crypto/bls12381.clv:6154)
+function Bls12Fp6.sgn0  (lib/crypto/bls12381.clv:6402)
   checks      remaining      none
               removed        overflow (range) 72, bounds (range) 36
-function Bls12Fp6.toBytes  (lib/crypto/bls12381.clv:6157)
+function Bls12Fp6.toBytes  (lib/crypto/bls12381.clv:6405)
   checks      remaining      none
               removed        overflow (range) 72, bounds (range) 36
-function Bls12G2.bitAt  (lib/crypto/bls12381.clv:7630)
+function Bls12G2.bitAt  (lib/crypto/bls12381.clv:7878)
   checks      remaining      none
               removed        bounds (range) 1
-function Bls12G2.window  (lib/crypto/bls12381.clv:7633)
+function Bls12G2.window  (lib/crypto/bls12381.clv:7881)
   checks      remaining      overflow 2
               removed        bounds (range) 6, overflow (linear (1 facts, certificate checked)) 11, overflow (linear (2 facts, certificate checked)) 17
-function Bls12G2.lookup  (lib/crypto/bls12381.clv:7642)
+function Bls12G2.lookup  (lib/crypto/bls12381.clv:7890)
   checks      remaining      overflow 1
-function Bls12G2.mulPlain  (lib/crypto/bls12381.clv:7701)
+function Bls12G2.mulPlain  (lib/crypto/bls12381.clv:7949)
   checks      remaining      overflow 2
               removed        overflow (range) 47, bounds (range) 8, overflow (linear (1 facts, certificate checked)) 12, overflow (linear (2 facts, certificate checked)) 1
-function Bls12G2.mul2  (lib/crypto/bls12381.clv:7711)
+function Bls12G2.mul2  (lib/crypto/bls12381.clv:7959)
   checks      remaining      overflow 4
               removed        overflow (range) 94, bounds (range) 16, overflow (linear (1 facts, certificate checked)) 24, overflow (linear (2 facts, certificate checked)) 2
-function Bls12G2.mulGlv  (lib/crypto/bls12381.clv:7774)
+function Bls12G2.mulGlv  (lib/crypto/bls12381.clv:8022)
   checks      remaining      overflow 4
               removed        overflow (range) 94, bounds (range) 24, overflow (linear (1 facts, certificate checked)) 24, overflow (linear (2 facts, certificate checked)) 2
-function Bls12G2.reduceToScalar  (lib/crypto/bls12381.clv:7852)
+function Bls12G2.reduceToScalar  (lib/crypto/bls12381.clv:8100)
   checks      remaining      none
               removed        bounds (range) 4
-function Bls12Fp12.mulBeta  (lib/crypto/bls12381.clv:5870)
+function Bls12Fp12.mulBeta  (lib/crypto/bls12381.clv:6118)
   checks      remaining      none
               removed        overflow (range) 72, bounds (range) 36
-function Bls12Fp12.add  (lib/crypto/bls12381.clv:5873)
+function Bls12Fp12.add  (lib/crypto/bls12381.clv:6121)
   checks      remaining      none
               removed        overflow (range) 288, bounds (range) 144
-function Bls12Fp12.sub  (lib/crypto/bls12381.clv:5875)
+function Bls12Fp12.sub  (lib/crypto/bls12381.clv:6123)
   checks      remaining      none
               removed        overflow (range) 288, bounds (range) 144
-function Bls12Fp12.neg  (lib/crypto/bls12381.clv:5877)
+function Bls12Fp12.neg  (lib/crypto/bls12381.clv:6125)
   checks      remaining      none
               removed        overflow (range) 144, bounds (range) 72
-function Bls12Fp12.dbl  (lib/crypto/bls12381.clv:5878)
+function Bls12Fp12.dbl  (lib/crypto/bls12381.clv:6126)
   checks      remaining      none
               removed        overflow (range) 288, bounds (range) 144
-function Bls12Fp12.addLazy  (lib/crypto/bls12381.clv:5879)
+function Bls12Fp12.addLazy  (lib/crypto/bls12381.clv:6127)
   checks      remaining      none
               removed        overflow (range) 288, bounds (range) 144
-function Bls12Fp12.conj  (lib/crypto/bls12381.clv:5881)
+function Bls12Fp12.conj  (lib/crypto/bls12381.clv:6129)
   checks      remaining      none
               removed        overflow (range) 72, bounds (range) 36
-function Bls12Fp12.mul  (lib/crypto/bls12381.clv:5884)
+function Bls12Fp12.mul  (lib/crypto/bls12381.clv:6132)
   checks      remaining      none
               removed        overflow (range) 792, bounds (range) 396
-function Bls12Fp12.sq  (lib/crypto/bls12381.clv:5898)
+function Bls12Fp12.sq  (lib/crypto/bls12381.clv:6146)
   checks      remaining      none
               removed        overflow (range) 864, bounds (range) 432
-function Bls12Fp12.mulByGen  (lib/crypto/bls12381.clv:5915)
+function Bls12Fp12.mulByGen  (lib/crypto/bls12381.clv:6163)
   checks      remaining      none
               removed        overflow (range) 72, bounds (range) 36
-function Bls12Fp12.mulByOnePlusGen  (lib/crypto/bls12381.clv:5917)
+function Bls12Fp12.mulByOnePlusGen  (lib/crypto/bls12381.clv:6165)
   checks      remaining      none
               removed        overflow (range) 360, bounds (range) 180
-function Bls12Fp12.inv  (lib/crypto/bls12381.clv:5921)
+function Bls12Fp12.inv  (lib/crypto/bls12381.clv:6169)
   checks      remaining      none
               removed        overflow (range) 288, bounds (range) 144
-function Bls12Fp12.isZero  (lib/crypto/bls12381.clv:5932)
+function Bls12Fp12.isZero  (lib/crypto/bls12381.clv:6180)
   checks      remaining      none
               removed        overflow (range) 144, bounds (range) 72
-function Bls12Fp12.eq  (lib/crypto/bls12381.clv:5933)
+function Bls12Fp12.eq  (lib/crypto/bls12381.clv:6181)
   checks      remaining      none
               removed        overflow (range) 288, bounds (range) 144
-function Bls12Fp12.sqrt  (lib/crypto/bls12381.clv:5958)
+function Bls12Fp12.sqrt  (lib/crypto/bls12381.clv:6206)
   checks      remaining      none
               removed        overflow (range) 792, bounds (range) 396
-function Bls12Fp12.sgn0  (lib/crypto/bls12381.clv:5970)
+function Bls12Fp12.sgn0  (lib/crypto/bls12381.clv:6218)
   checks      remaining      none
               removed        overflow (range) 72, bounds (range) 36
 function blsMul01  (lib/crypto/bls12381.clv:115)

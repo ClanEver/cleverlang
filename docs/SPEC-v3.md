@@ -3719,6 +3719,23 @@ not compile code; every program still runs on all four, and wasm-direct as befor
   laws, and three planted wrong proofs refused), `tests/kernel/rules.lean` (hand-built wrong
   proof objects refused by the kernel), `tests/cases/kernel_scripts` (all targets),
   `err_kernel_cycle`, `err_kernel_cycle_lean`, `err_kernel_tactic`, `err_kernel_tactic_unknown`.
+- **Whole-algorithm proofs in the Lean route** (stream `lang-proofs`, 2026-11-12). The model
+  prelude (`Clever/Backend/LeanModel.lean`) states the loop lemmas a proof about a whole
+  function needs: a `for` whose body never breaks is a fold, `loopNat_yield` (`foldNat i n b F`;
+  a proof reasons about it with these lemmas and never unfolds a long fold); `foldNat_add` splits a fold;
+  `foldNat_sim` relates n passes of one loop to k·n steps of another through an invariant
+  (simulation); `foldNat_writeOnce` characterises a fold that writes index t at step t from
+  indices below t (a schedule): every word of the result is its recurrence over the result;
+  `idxU_vset`, `idxU_replicate` and `UInt64.toNat_and_15` evaluate array reads, `Range64.forIn_eq`
+  (each width) unfolds a range loop without Lean generating an equation lemma inside the proof
+  (`clever prove` refuses proof text that adds a declaration). A Lean proof text
+  may start with `set_option maxHeartbeats N in`, which the model moves in front of the theorem
+  (inside a tactic block the option does not change a declaration's budget). With these,
+  `compress_spec` of `lib/crypto/sha256.clv` and `sha512.clv` is proven (the optimized
+  compression function, 16-word rolling window and renamed working variables, equals the FIPS
+  180-4 one for every state and block; PROOF_STATUS.md), using the kernel law `schedule_spec` and
+  the Lean `ensures` of `round`; `tests/crypto/sha2_proofs.py` plants three loop-structure
+  mutants per file that only this law catches.
 - **The kernel recheck of cached certificates** (K3's "fast checker whose results the small
   kernel rechecks"; the fast checker is CaDiCaL, unproven, outside Lean): `clever prove`
   keeps the certificate the kernel accepted in the proof cache (`<key>.lrat`) and on a later

@@ -440,7 +440,9 @@ private law schedule_spec(w2: U64, w7: U64, w15: U64, w16: U64): schedule(w2, w7
   proof by bv
 
 // The whole compression function, one output word at a time (laws compare scalars).
-// Not proven: it is tested on every vector through `sha512_spec` (tests/crypto).
+// Proven by Lean against the model (the loop structure: renaming for shifting, the
+// 16-word window for the 80-word schedule); also tested on every vector through
+// `sha512_spec` (tests/crypto).
 private fun compressWord(st: Array<U64, 8>, blk: &Array<U8, 128>, i: U64): U64 {
   var s = st
   compress(s, blk)
@@ -457,6 +459,128 @@ private law compress_spec(
   blk: Array<U8, 128>,
   i: U64
 ): compressWord(st, blk, i) == specCompressWord(st, blk, i)
+  proof by lean:
+    set_option maxHeartbeats 0 in
+    -- `compress` and `specCompress` are equal as functions. Both loops become folds
+    -- (`loopNat_yield`); the schedule of the specification is written once per word
+    -- (`foldNat_writeOnce`), so word t is `specSchedule` of the words below it; then pass i of
+    -- `compress` does what rounds 8i .. 8i+7 of the specification do (`foldNat_sim`), its window
+    -- holding the specification's words W[8i-16 .. 8i+7] at index mod 16. Each pass is checked
+    -- symbolically: `round.ensures_0` turns a round into `specT1`/`specT2`, `schedule_spec`
+    -- (Clever kernel) a schedule step into `specSchedule`.
+    have key : ∀ st blk, compress st blk = specCompress st blk := by
+      intro st blk
+      have hr : ∀ a b c d e f g h kw, round a b c d e f g h kw =
+          (d + specT1 e f g h kw, specT1 e f g h kw + specT2 a b c) := by
+        intro a b c d e f g h kw
+        have := round.ensures_0 a b c d e f g h kw
+        revert this
+        generalize round a b c d e f g h kw = r
+        intro this
+        cases r
+        simp_all
+      have hs : ∀ w2 w7 w15 w16, schedule w2 w7 w15 w16 = specSchedule w2 w7 w15 w16 := by
+        intro w2 w7 w15 w16
+        simpa using schedule_spec w2 w7 w15 w16
+      have hf : ∀ {β : Type} (r : Range64) (b : β) (f : UInt64 → β → Id (ForInStep β)),
+          forIn r b f = r.forIn b f := fun _ _ _ => rfl
+      generalize hK : K = KK
+      generalize hb : blk.toArray = bb
+      -- the first sixteen words, in both functions: the block's words
+      have hload : ∀ (N : Nat), 16 ≤ N → ∀ t, t < 16 →
+          idxU (foldNat 0 16 (Vector.replicate N (0 : UInt64)) fun j s =>
+            vset s (UInt64.ofNat j).toNat (loadBe64 bb (8 * UInt64.ofNat j).toNat)) t = loadBe64 bb (8 * t) := by
+        intro N hN t ht
+        have hc : ∀ t, t < 16 → (UInt64.ofNat t).toNat = t ∧ (8 * UInt64.ofNat t).toNat = 8 * t := by decide
+        exact (foldNat_writeOnce 0 16 _ _ (fun t _ => loadBe64 bb (8 * t))
+          (by intro t w _ h2; have ⟨e0, e1⟩ := hc t h2; simp only [e0, e1])
+          (by intro _ _ _ _ _ _; rfl)).2 t (by omega) (by omega) (by omega)
+      -- the specification's schedule: word t is computed once, from the words below t
+      have hix : ∀ t, t < 80 → 16 ≤ t → (UInt64.ofNat t).toNat = t ∧ (UInt64.ofNat t - 2).toNat = t - 2 ∧
+          (UInt64.ofNat t - 7).toNat = t - 7 ∧ (UInt64.ofNat t - 15).toNat = t - 15 ∧
+          (UInt64.ofNat t - 16).toNat = t - 16 := by decide
+      have hWo := foldNat_writeOnce 16 64
+        (foldNat 0 16 (Vector.replicate 80 (0 : UInt64)) fun j s =>
+          vset s (UInt64.ofNat j).toNat (loadBe64 bb (8 * UInt64.ofNat j).toNat))
+        (fun j s => vset s (UInt64.ofNat j).toNat
+          (specSchedule (idxU s (UInt64.ofNat j - 2).toNat) (idxU s (UInt64.ofNat j - 7).toNat)
+            (idxU s (UInt64.ofNat j - 15).toNat) (idxU s (UInt64.ofNat j - 16).toNat)))
+        (fun t s => specSchedule (idxU s (t - 2)) (idxU s (t - 7)) (idxU s (t - 15)) (idxU s (t - 16)))
+        (by
+          intro t w h1 h2
+          have ⟨e0, e2, e7, e15, e16⟩ := hix t (by omega) h1
+          simp only [e0, e2, e7, e15, e16])
+        (by
+          intro t w w' h1 h2 hw
+          simp only [hw (t - 2) (by omega), hw (t - 7) (by omega), hw (t - 15) (by omega),
+            hw (t - 16) (by omega)])
+      obtain ⟨Wv, hW⟩ : ∃ Wv, foldNat 16 64
+        (foldNat 0 16 (Vector.replicate 80 (0 : UInt64)) fun j s =>
+          vset s (UInt64.ofNat j).toNat (loadBe64 bb (8 * UInt64.ofNat j).toNat))
+        (fun j s => vset s (UInt64.ofNat j).toNat
+          (specSchedule (idxU s (UInt64.ofNat j - 2).toNat) (idxU s (UInt64.ofNat j - 7).toNat)
+            (idxU s (UInt64.ofNat j - 15).toNat) (idxU s (UInt64.ofNat j - 16).toNat))) = Wv := ⟨_, rfl⟩
+      rw [hW] at hWo
+      have hW0 : ∀ t, t < 16 → idxU Wv t = loadBe64 bb (8 * t) := by
+        intro t ht
+        rw [hWo.1 t ht, hload 80 (by omega) t ht]
+      have hW1 := hWo.2
+      have h16 := hload 16 (by omega)
+      obtain ⟨W16, hW16⟩ : ∃ W, foldNat 0 16 (Vector.replicate 16 (0 : UInt64)) (fun j s =>
+          vset s (UInt64.ofNat j).toNat (loadBe64 bb (8 * UInt64.ofNat j).toNat)) = W := ⟨_, rfl⟩
+      rw [hW16] at h16
+      clear hWo hix hload
+      -- the final additions to the chaining value are the same in both
+      have hfin : ∀ (u v : UInt64 × UInt64 × UInt64 × UInt64 × UInt64 × UInt64 × UInt64 × UInt64), u = v →
+          (pure (vset (vset (vset (vset (vset (vset (vset (vset st 0 (idxU st 0 + u.1)) 1 (idxU st 1 + u.2.1))
+            2 (idxU st 2 + u.2.2.1)) 3 (idxU st 3 + u.2.2.2.1)) 4 (idxU st 4 + u.2.2.2.2.1))
+            5 (idxU st 5 + u.2.2.2.2.2.1)) 6 (idxU st 6 + u.2.2.2.2.2.2.1)) 7 (idxU st 7 + u.2.2.2.2.2.2.2))
+            : Id (Vector UInt64 8)) =
+          pure (vset (vset (vset (vset (vset (vset (vset (vset st 0 (idxU st 0 + v.1)) 1 (idxU st 1 + v.2.1))
+            2 (idxU st 2 + v.2.2.1)) 3 (idxU st 3 + v.2.2.2.1)) 4 (idxU st 4 + v.2.2.2.2.1))
+            5 (idxU st 5 + v.2.2.2.2.2.1)) 6 (idxU st 6 + v.2.2.2.2.2.2.1)) 7 (idxU st 7 + v.2.2.2.2.2.2.2)) := by
+        intro u v h; rw [h]
+      unfold compress specCompress
+      simp only [hr, hs, hf, Range64.forIn_eq, Id.run, hK, hb, hW, hW16,
+        UInt64.reduceToNat, Nat.reduceSub, pure_bind, ite_pure_yield, loopNat_yield,
+        idxU_vset, Nat.reduceEqDiff, Nat.reduceLT, false_and, and_true, ite_false]
+      apply hfin
+      clear hfin hr hs hf hK hb hW hW16
+      -- 10 passes of `compress` against 80 rounds of the specification
+      apply foldNat_sim (k := 8) (proj := Prod.snd)
+        (inv := fun i b => ∀ k, k < 16 → idxU b.1 k =
+          idxU Wv (if i < 2 then k else (8 * i - 16) + (k + 16 - (8 * i - 16) % 16) % 16))
+      · intro k hk
+        simp only [Nat.reduceLT, ite_true, h16 k hk, hW0 k hk]
+      · rfl
+      · intro i b hi hb
+        obtain ⟨w, a, b, c, d, e, f, g, h⟩ := b
+        simp only at hb
+        have hWi : ∀ t, 8 * i ≤ t → t < 8 * i + 8 → 16 ≤ t → t < 80 →
+            idxU Wv t = specSchedule (idxU Wv (t - 2)) (idxU Wv (t - 7)) (idxU Wv (t - 15)) (idxU Wv (t - 16)) :=
+          fun t _ _ h1 h2 => hW1 t h1 (by omega) h2
+        clear hW1 h16 hW0
+        have : i = 0 ∨ i = 1 ∨ i = 2 ∨ i = 3 ∨ i = 4 ∨ i = 5 ∨ i = 6 ∨ i = 7 ∨ i = 8 ∨ i = 9 := by omega
+        rcases this with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl
+        all_goals
+          refine ⟨?_, ?_⟩
+          · intro k hk
+            have : k = 0 ∨ k = 1 ∨ k = 2 ∨ k = 3 ∨ k = 4 ∨ k = 5 ∨ k = 6 ∨ k = 7 ∨ k = 8 ∨ k = 9 ∨ k = 10 ∨ k = 11 ∨ k = 12 ∨ k = 13 ∨ k = 14 ∨ k = 15 := by omega
+            rcases this with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl
+            all_goals
+              simp (config := {decide := true}) only [foldNat_succ, foldNat_zero, idxU_vset, UInt64.toNat_and_15,
+              UInt64.reduceOfNat, UInt64.reduceMul, UInt64.reduceAdd, UInt64.reduceToNat, UInt64.reduceGE,
+              Nat.reduceMod, Nat.reduceAdd, Nat.reduceMul, Nat.reduceSub, Nat.reduceLeDiff, Nat.reduceLT,
+              Nat.reduceEqDiff, decide_true, decide_false, ite_true, ite_false, and_true, true_and,
+              and_false, false_and, hb, hWi]
+          · simp (config := {decide := true}) only [foldNat_succ, foldNat_zero, idxU_vset, UInt64.toNat_and_15,
+              UInt64.reduceOfNat, UInt64.reduceMul, UInt64.reduceAdd, UInt64.reduceToNat, UInt64.reduceGE,
+              Nat.reduceMod, Nat.reduceAdd, Nat.reduceMul, Nat.reduceSub, Nat.reduceLeDiff, Nat.reduceLT,
+              Nat.reduceEqDiff, decide_true, decide_false, ite_true, ite_false, and_true, true_and,
+              and_false, false_and, hb, hWi]
+    intro st blk i
+    unfold compressWord specCompressWord
+    simp only [key, Id.run, beq_self_eq_true]
 
 // The hardware path computes the same function (tested: through the intrinsics' reference
 // bodies by `clever test`, and with the instructions on every vector by tests/crypto).

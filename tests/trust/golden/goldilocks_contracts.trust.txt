@@ -28,21 +28,21 @@ function canon  (examples/goldilocks_contracts.clv:61)
   checks      remaining      none
 function addSub  (examples/goldilocks_contracts.clv:75)
   checks      remaining      precondition 3
-  preconds    discharged     by requires a < P 1, by requires b < P 1, by ensures add.ensures.0 [sha256:27b0edf1acce73539664e73b6caf1c4810bdcc20f21ddde4fb2f1bf64493f3cf] 1, by requires c < P 1
-  assumptions emitted        requires a < P; requires b < P; requires c < P; ensures add.ensures.0 [sha256:27b0edf1acce73539664e73b6caf1c4810bdcc20f21ddde4fb2f1bf64493f3cf]; ensures sub.ensures.0 [sha256:7b2ab28791128fa7f50c67d79a487b5c93b5f5bdfe98855240b0aef1ca72ada3]
+  preconds    discharged     by requires a < P 1, by requires b < P 1, by ensures add.ensures.0 [sha256:dd582e65d6052de751a51aa6100ce3c19e69a6d5cc118d3e78f6bd38c7f956b4] 1, by requires c < P 1
+  assumptions emitted        requires a < P; requires b < P; requires c < P; ensures add.ensures.0 [sha256:dd582e65d6052de751a51aa6100ce3c19e69a6d5cc118d3e78f6bd38c7f956b4]; ensures sub.ensures.0 [sha256:514afdaf75d8859af93b1b88272f9aef58175e04c7b9c90ea56b7ede5f269a6d]
   schedule    reordered      1 regions (7 items), validated
 function sum4  (examples/goldilocks_contracts.clv:80)
   checks      remaining      precondition 4
-  preconds    discharged     by requires a < P 1, by requires b < P 1, by requires c < P 1, by requires d < P 1, by ensures add.ensures.0 [sha256:27b0edf1acce73539664e73b6caf1c4810bdcc20f21ddde4fb2f1bf64493f3cf] 2
-  assumptions emitted        requires a < P; requires b < P; requires c < P; requires d < P; ensures add.ensures.0 [sha256:27b0edf1acce73539664e73b6caf1c4810bdcc20f21ddde4fb2f1bf64493f3cf]
+  preconds    discharged     by requires a < P 1, by requires b < P 1, by requires c < P 1, by requires d < P 1, by ensures add.ensures.0 [sha256:dd582e65d6052de751a51aa6100ce3c19e69a6d5cc118d3e78f6bd38c7f956b4] 2
+  assumptions emitted        requires a < P; requires b < P; requires c < P; requires d < P; ensures add.ensures.0 [sha256:dd582e65d6052de751a51aa6100ce3c19e69a6d5cc118d3e78f6bd38c7f956b4]
   schedule    reordered      1 regions (9 items), validated
 function addAny  (examples/goldilocks_contracts.clv:85)
   checks      remaining      none
-  preconds    discharged     by ensures canon.ensures.0 [sha256:19e67f1b7c6b73608266d21ecd8bf3cc3490b17fbaaa65cce33c97e58b030b04] 2
-  assumptions emitted        ensures canon.ensures.0 [sha256:19e67f1b7c6b73608266d21ecd8bf3cc3490b17fbaaa65cce33c97e58b030b04]; ensures add.ensures.0 [sha256:27b0edf1acce73539664e73b6caf1c4810bdcc20f21ddde4fb2f1bf64493f3cf]
+  preconds    discharged     by ensures canon.ensures.0 [sha256:619e8643b4c20f0c5d477bdfcfc34a056daacb16a195a8172aa0b56e120bfa04] 2
+  assumptions emitted        ensures canon.ensures.0 [sha256:619e8643b4c20f0c5d477bdfcfc34a056daacb16a195a8172aa0b56e120bfa04]; ensures add.ensures.0 [sha256:dd582e65d6052de751a51aa6100ce3c19e69a6d5cc118d3e78f6bd38c7f956b4]
 function sumFirst  (examples/goldilocks_contracts.clv:89)
   checks      remaining      precondition 2
               removed        bounds (loop, requires n <= xs.len) 1
-  preconds    discharged     by ensures canon.ensures.0 [sha256:19e67f1b7c6b73608266d21ecd8bf3cc3490b17fbaaa65cce33c97e58b030b04] 1
-  assumptions emitted        requires n <= xs.len; ensures canon.ensures.0 [sha256:19e67f1b7c6b73608266d21ecd8bf3cc3490b17fbaaa65cce33c97e58b030b04]; ensures add.ensures.0 [sha256:27b0edf1acce73539664e73b6caf1c4810bdcc20f21ddde4fb2f1bf64493f3cf]
+  preconds    discharged     by ensures canon.ensures.0 [sha256:619e8643b4c20f0c5d477bdfcfc34a056daacb16a195a8172aa0b56e120bfa04] 1
+  assumptions emitted        requires n <= xs.len; ensures canon.ensures.0 [sha256:619e8643b4c20f0c5d477bdfcfc34a056daacb16a195a8172aa0b56e120bfa04]; ensures add.ensures.0 [sha256:dd582e65d6052de751a51aa6100ce3c19e69a6d5cc118d3e78f6bd38c7f956b4]
   schedule    reordered      1 regions (10 items), validated

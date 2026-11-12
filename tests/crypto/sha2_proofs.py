@@ -30,9 +30,9 @@ PIECES = ["ch_spec", "maj_spec", "bigSigma0_spec", "bigSigma1_spec", "smallSigma
           "smallSigma1_spec", "schedule_spec"]
 EXPECTED = {
     "sha256": {**{n: KERNEL for n in PIECES}, "round.ensures.0": "proven",
-               "compress_spec": "unproven", "compressHw_spec": "unproven"},
+               "compress_spec": "proven", "compressHw_spec": "unproven"},
     "sha512": {**{n: KERNEL for n in PIECES}, "round.ensures.0": "proven",
-               "compress_spec": "unproven", "compressHw_spec": "unproven"},
+               "compress_spec": "proven", "compressHw_spec": "unproven"},
     "mlkem768": {**{n: KERNEL for n in ["fqCsub_spec", "fqBarrett_spec", "compress10_spec",
                                         "compress4_spec", "compress1_spec"]},
                  "fqShoup_spec": "proven", "fqMontRed_spec": "proven"},
@@ -48,6 +48,11 @@ MUTANTS = {
         ("rotr(x, 19) ^ (x >> 10)", "rotr(x, 19) ^ rotr(x, 10)"),
         ("w16 +% smallSigma0(w15)", "w16 +% smallSigma0(w16)"),
         ("(d +% t1, t1 +% t2)", "(d +% t2, t1 +% t2)"),
+        # the loop structure of `compress` (compress_spec): a wrong window word, the
+        # schedule starting a pass late, a round fed the wrong constant
+        ("schedule(w[(s + 14) & 15], w[(s + 9) & 15]", "schedule(w[(s + 13) & 15], w[(s + 9) & 15]"),
+        ("    if (i >= 2) {", "    if (i >= 3) {"),
+        ("K[t + 5] +% w[(t + 5) & 15]", "K[t + 4] +% w[(t + 5) & 15]"),
     ],
     "sha512": [
         ("= z ^ (x & (y ^ z))", "= z ^ (x | (y ^ z))"),
@@ -58,6 +63,11 @@ MUTANTS = {
         ("rotr(x, 61) ^ (x >> 6)", "rotr(x, 61) ^ rotr(x, 6)"),
         ("w16 +% smallSigma0(w15)", "w16 +% smallSigma0(w16)"),
         ("(d +% t1, t1 +% t2)", "(d +% t2, t1 +% t2)"),
+        # the loop structure of `compress` (compress_spec): a wrong window word, the
+        # schedule starting a pass late, a round fed the wrong constant
+        ("schedule(w[(s + 14) & 15], w[(s + 9) & 15]", "schedule(w[(s + 13) & 15], w[(s + 9) & 15]"),
+        ("    if (i >= 2) {", "    if (i >= 3) {"),
+        ("K[t + 5] +% w[(t + 5) & 15]", "K[t + 4] +% w[(t + 5) & 15]"),
     ],
     "mlkem768": [
         ("t +% (MLKEM_Q & (0u16 -% (t >> 15)))", "t +% (MLKEM_2Q & (0u16 -% (t >> 15)))"),

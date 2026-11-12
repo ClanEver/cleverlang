@@ -95,6 +95,25 @@ its reach and keep Lean proofs.
   `clever lean examples/goldilocks_laws.clv -o out/proofs/GoldilocksLaws.lean`. Iterate on
   the generated file (add `trace_state`), then copy the proof back into the `.clv`.
 
+### Whole functions: loops
+
+A `for` over constant bounds is `loopNat` in the model; when its body never breaks,
+`loopNat_yield` turns it into the fold `foldNat i n b F` (`simp only [hf, Range64.forIn_eq,
+loopNat_yield, pure_bind, ite_pure_yield]`, with `hf : forIn r b f = r.forIn b f := rfl`).
+Reason about `foldNat` with the prelude lemmas, never by unfolding a long fold symbolically (the terms grow exponentially). `foldNat_sim` proves that n passes of one
+loop do what k·n steps of another do, from an invariant checked one pass at a time (a pass
+on symbolic state is small); `foldNat_writeOnce` gives the recurrence of a loop that writes
+element t from elements below t (a message schedule); `foldNat_succ`/`foldNat_zero` unroll a
+short fold, `idxU_vset` reads through writes. Abstract a big subterm *before* the `simp` that
+creates the goal (`obtain ⟨W, hW⟩ : ∃ W, <fold> = W := ⟨_, rfl⟩`, then `simp only [.., hW]`):
+`generalize`/`obtain` on a goal that is already large take tens of seconds. Such a proof needs
+more than the default heartbeat budget: start the text with `set_option maxHeartbeats N in`
+(the model moves it in front of the theorem). Unfold the model's functions with `unfold f`, not
+`simp only [f]`: simp makes Lean generate the equation lemma `f.eq_1` inside the proof, and
+`clever prove` refuses proof text that adds a declaration (the prelude's `Range64.forIn_eq`
+exists for this reason). `compress_spec` in `lib/crypto/sha256.clv` is the
+worked example.
+
 ### Shape of the model
 
 A function that can trap returns `Except Trap α` and is a `do` block; checked operations
