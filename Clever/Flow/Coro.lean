@@ -246,7 +246,10 @@ partial def trInst (i : Inst) : TM (List Inst × Option (Nat × Nat)) := do
         let ty ← match v with
           | .local id => tyOf id
           | .imm w _ => pure (VTy.bv w)
-        pure [storeAt ty { base := .local st.fr, offset := frResult } v]
+        -- a heap result (SPEC-v3 §10.11) is marked, so the scope that frees a task's
+        -- frame drops it (every `await` cloned it)
+        let mark := if ty == .ptr then [Inst.store .w64 { base := .local st.fr, offset := frHeapResult } (.imm .w64 1)] else []
+        pure (storeAt ty { base := .local st.fr, offset := frResult } v :: mark)
       | [] => pure []
       | _ => throw "Coro: a suspend function with several results"
     pure (store ++ [.ret [.imm .w64 0]], none)
@@ -322,7 +325,9 @@ partial def trInst (i : Inst) : TM (List Inst × Option (Nat × Nat)) := do
         let l1 ← newLocal (.bv .w64) "len1"
         pure (pre ++ [.bin blocked .uge .w64 (.local len) (.local cap), .ite (.local blocked) pend [],
                .bin sum .add .w64 (.local hd) (.local len), .bin pos .urem .w64 (.local sum) (.local cap),
-               storeAt ty { base := chO, index := some (.local pos), scale := 16, offset := 32 } v,
+               storeAt ty { base := chO, index := some (.local pos), scale := 16, offset := 32 } v] ++
+               -- a channel of heap values (§10.11) is marked: its leftovers are dropped at the end
+               (if ty == .ptr then [Inst.store .w64 { base := chO, offset := 24 } (.imm .w64 1)] else []) ++ [
                .bin l1 .add .w64 (.local len) (.imm .w64 1), .store .w64 { base := chO, offset := 8 } (.local l1)] ++
                sg ++ [ul, .mov st.moved (.imm .w1 1)], some (k, k))
       else
@@ -581,7 +586,8 @@ def run (m : Module) (susp tasks : List String) (seed : Nat) (actors : List Acto
     n == "clv$scopeBegin" || n == "clv$scopeEnd" || n.startsWith "clv$await$" || n.endsWith "$spawn" ||
     n.startsWith "clv$start$" || n.startsWith "clv$send$" || n == "clv$channel$new" ||
     n.startsWith "clv$chsend$" || n.startsWith "clv$chrecv$"
-  pure { m with funcs := out ++ helpers site ++ [dispatch], sites
+  let heap := m.funcs.any (·.name == Heap.dropFn)
+  pure { m with funcs := out ++ helpers site heap ++ [dispatch], sites
                 imports := m.imports.filter (!isConc ·.name) }
 
 end Clever.Flow.Coro

@@ -2,7 +2,7 @@
 """Deterministic simulation (SPEC-v3 §10.6), driven by tests/sim/run.sh.
 
 1. Schedule independence (§10.3): every call of the `suspend` exports of
-   tests/cases/conc_{tasks,actors}.clv gives its .expect result (from the Python models of
+   tests/cases/conc_{tasks,actors,heapmsg}.clv gives its .expect result (from the Python models of
    tools/expects/concurrency.py) under `clever sim --seeds 200`.
 2. The interpreter, the C build and the wasm build run the same scheduler: for seeds
    0 .. 19, tests/sim/order.clv (whose result records the interleaving) gives the same
@@ -38,7 +38,7 @@ def fail(msg):
 
 
 # 1. schedule independence
-for case in ("conc_tasks", "conc_actors"):
+for case in ("conc_tasks", "conc_actors", "conc_heapmsg"):
     src = f"tests/cases/{case}.clv"
     sigs = clvsig.signatures(clvsig.load_source(os.path.join(ROOT, src)))
     text = open(os.path.join(ROOT, f"tests/cases/{case}.expect")).read()

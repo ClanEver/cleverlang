@@ -580,6 +580,12 @@ def dropScopes (n : Nat) : M Unit := do
 /-- The size of an element of `Buf<t>`. -/
 def elemSize (t : Ty) : M Nat := do pure (max 1 (← sizeOf t))
 
+/-- The element size of a heap value moved between tasks (`Buf<T>` of a scalar, `String`). -/
+def taskEsz (t : Ty) : M Nat := do
+  match t with
+  | .buf e => elemSize e
+  | _ => pure 1
+
 /-- `reserve(h, need)` for elements of type `t`, with its first case inline: a unique
 block that is big enough is used in place without a call. -/
 def reserveH (h : Operand) (need : Operand) (t : Ty) : M Operand := do
@@ -1874,6 +1880,17 @@ partial def callE (t : Ty) (callee : String) (args : List Core.CallArg) (dst : O
   if f.params.length != args.length then
     fail s!"call of {callee}: expected {f.params.length} arguments, got {args.length}"
   let (ops, post) ← callArgs (f.params.zip args)
+  -- SPEC-v3 §10.11: a heap value sent to another task (a channel element, a message
+  -- argument) is made unique first, so no block is referenced from two tasks
+  let crossing := callee.startsWith "clv$chsend$" || callee.startsWith "clv$send$"
+  let ops ← if crossing && ops.length == f.params.length then
+      (f.params.zip ops).mapM fun (q, o) => do
+        if q.ty.isHeap then
+          let u ← fresh .ptr "sent"
+          emit (.call .direct [u] Heap.uniqueFn [o, .imm .w64 (← taskEsz q.ty)])
+          pure (Operand.local u)
+        else pure o
+    else pure ops
   if (← read).recGroup.contains callee && !f.decreases.isEmpty then recCheck f ops
   let kind := callKind f
   if t.isAggregate then
@@ -1894,6 +1911,12 @@ partial def callE (t : Ty) (callee : String) (args : List Core.CallArg) (dst : O
     emit (.call kind [d] (callTarget f) ops)
     post.forM emit
     assumeEnsures f ops [.local d]
+    if callee.startsWith "clv$await$" && t.isHeap then
+      -- every `await` of a task gets its own copy of the result (SPEC-v3 §10.11): several
+      -- tasks may await one task, and the result stays in its frame until its scope ends
+      let c ← fresh .ptr "awaited"
+      emit (.call .direct [c] Heap.cloneFn [.local d, .imm .w64 (← taskEsz t)])
+      return some (.local c)
     pure (some (.local d))
 
 /-- SPEC-v3 §3.7: before a call of `f`, a member of the caller's recursive group, with
@@ -2678,7 +2701,10 @@ def lowerProgramWith (p : Core.Program) (unroll : Bool := false) (unrollInnermos
     let site : Site := { reason := .outOfMemory, text := "Buf capacity" }
     let hostAbi := p.funcs.any fun f =>
       f.isExport && (f.ret.isHeap || f.params.any fun q => q.mode == .own && q.ty.isHeap)
+    let crosses := p.funcs.any fun f => f.isExtern && f.isSuspend &&
+      (f.ret.isHeap || f.params.any (·.ty.isHeap))
     let extra := Heap.helpers sites.size ++ (if hostAbi then Heap.abiFuncs else []) ++
+      (if crosses then Heap.taskHelpers else []) ++
       (if ctx.heapTb.heap.isEmpty then [] else HeapEnum.funcs ctx.heapTb)
     datas := datas ++ [Heap.emptyData] ++ ctx.lits.map (fun (bs, n) => Heap.litData n bs)
     fs := fs ++ (extra.map fun g => (g, ({} : Notes))).toArray

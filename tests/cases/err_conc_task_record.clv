@@ -1,0 +1,7 @@
+// SPEC-v3 §10.11: a task returns scalars and flat heap values, not records
+data Pair(val a: U64, val b: U64)
+
+export suspend fun f(a: U64): U64 = scope {
+  val t = spawn { Pair(a, a) }
+  t.await().a
+}

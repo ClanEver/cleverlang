@@ -1,0 +1,12 @@
+// SPEC-v3 §10.11: a message carries scalars and flat heap values, not records
+data Pair(val a: U64, val b: U64)
+
+actor class Acc(var n: U64) {
+  fun add(p: Pair) { n = n + p.a + p.b }
+}
+
+export suspend fun f(a: U64): U64 {
+  val r = Acc(0u64).start()
+  r.add(Pair(a, a))
+  a
+}

@@ -3956,7 +3956,9 @@ scheduler are heap allocations):
   heap limit, and frames count against it.
 - `--faults` and the `Clock`/`Net` oracle models (they need effects §4.4's models),
   evaluating laws on each run.
-- Task results, message arguments and results, and channel elements other than scalars;
+- ~~Task results, message arguments and results, and channel elements other than
+  scalars~~: flat heap values (`Bytes`, `String`, `Buf<T>` of a scalar) built 2026-11-12,
+  §10.11; records, arrays, tuples and recursive enums are not;
   suspend functions with `requires`, type parameters or recursion; members that suspend;
   ~~writing the types `Task<T>`, `ActorRef<A>`, `Channel<T>` in source~~ (built
   2026-11-12, §10.11); `net.split()`.
@@ -4189,8 +4191,43 @@ schedule of §10.3 (a seed names one only under `-DCLEVER_SIM`). That a run trap
 deterministic for the former; *which* trap ends it, when several tasks would trap, depends on
 the schedule (as for parallel `let`), and so does the allocation at which `out of memory`
 happens (§10.2: per-task budgets are not built). No reference count is touched by two
-tasks: a task reads its parent's heap values through `&` (`share()` of them is an error)
-and messages and channel elements are scalars, so the counts stay non-atomic.
+tasks: a task reads its parent's heap values through `&` (`share()` of them is an error),
+and a heap value that crosses to another task is unique first (below), so the counts stay
+non-atomic.
+
+**Heap values between tasks** (2026-11-12). A task result, a channel element and a
+message argument or result may be a *flat* heap value: `Bytes`, `String` or `Buf<T>` of a
+scalar `T` (`Channel<Bytes>`, `Task<Buf<U64>>`, `actor class S { fun put(b: Bytes): U64;
+fun make(n: U64): Bytes }`). The value is moved, as before; what keeps every block in one
+task:
+
+- **A send makes it unique.** `ch.send(v)` and a message `r.m(v)` pass `v` through
+  `clv$buf$unique(h, esz)` (`Flow/Heap.lean`, called by Lower before the scheduler
+  operation): `h` itself when its count is 1 (or it is immortal), else a copy, and `h`'s
+  count is dropped in the sending task. The sender may hold other references to the block
+  (`val keep = b.share(); ch.send(b)`), and it drops them on its own thread; the receiver's
+  block is its alone. A received value is owned by the receiver.
+- **Every `await` copies.** Several tasks may await one task (a `Task<T>` is passed to
+  suspend functions), so `t.await()` returns `clv$buf$clone(h, esz)`, a new block, reading
+  the result without touching its count; the result stays in the task's frame, which the
+  frame header marks (word 8), and the scope that frees the frame drops it. A task's result
+  is unique when the task ends: its other references were the task's own (a captured value
+  cannot be shared, and what it received was unique).
+- **Message results** need nothing more: an actor's state holds no heap values (not built,
+  §10.8), so a member's references die when it returns.
+- **Leftovers.** A channel that carried heap values is marked (word 24 of its block); the
+  run's end drops the elements nobody received.
+
+The interpreter's leak check (§2.9) holds on every run. Not deep: a record, array or
+recursive enum holding heap values is not carried (a recursive enum may share subtrees
+with the sender, so making it unique would be a deep copy). Tests: `conc_heapmsg` (results
+awaited twice and by sibling tasks, a sender that keeps, reads and drops a reference to
+every buffer it sends while the receiver reads and drops its own, a buffer changed after
+its send, messages carrying and returning `Bytes`, a channel of `String`s, leftovers;
+interp, C on the executor and under TSan, wasm, JS; `tests/sim/check.py` runs it for seeds
+0-199), `err_conc_channel_heap` (a channel of a recursive enum), `err_conc_msg_record`,
+`err_conc_task_record`. With `clv$buf$unique` replaced by the identity in the generated C,
+TSan reports races on the `keepdrop` shape; with it, none.
 
 **Tests.** The `conc_*` cases run natively on the executor in the differential run, also
 under ThreadSanitizer; `tests/sim/run.sh` runs `tests/sim/workers.clv` (four tasks
@@ -4201,10 +4238,10 @@ threads with and without TSan and under `-DCLEVER_SIM`, 20 runs each, and the
 
 **Measured:** see the table below (`bench/tasks/run.sh`).
 
-**Not built.** Heap values (and records, arrays) as task results, message arguments and
-results and channel elements: sending a heap value would put one block in two tasks, which
-needs atomic counts or a copy at the send (§10.2); per-task heap budgets; work stealing and
-per-worker queues (one lock orders all shared state; the polls themselves run in parallel).
+**Not built.** Records, arrays, tuples and recursive enums as task results, message
+arguments and results and channel elements; heap values moved into a task at its spawn,
+and heap values in an actor's state; per-task heap budgets; work stealing and per-worker
+queues (one lock orders all shared state; the polls themselves run in parallel).
 
 ---
 

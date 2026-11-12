@@ -218,7 +218,45 @@ def abiFuncs : List Func :=
       | [p] => emit (.call .direct [] dropFn [p])
       | _ => pure () ]
 
+def cloneFn : String := "clv$buf$clone"
+def uniqueFn : String := "clv$buf$unique"
+
+/-- `clone(h, esz) -> ptr`: a new block with `h`'s elements (`cap = len`), or `h` itself if
+it is immortal; `h`'s count is not touched, so tasks may clone one block at once (SPEC-v3
+§10.11: the result of a task, cloned by each `await`). -/
+def cloneFunc : Func := mkFunc cloneFn [("h", .ptr), ("esz", .bv .w64)] [.ptr] fun
+  | [h, esz] => do
+    let rc ← ld h offRc "rc"
+    let imm ← bin .uge .w64 rc (i64 immortal)
+    emit (.ite imm [.ret [h]] [])
+    let len ← ld h offLen "len"
+    let n ← fresh .ptr "nb"
+    emit (.call .direct [n] allocFn [len, len, esz])
+    let nbytes ← bin .mul .w64 len esz
+    emit (.copyBytes { base := .local n, offset := offData } { base := h, offset := offData } nbytes)
+    emit (.ret [.local n])
+  | _ => pure ()
+
+/-- `unique(h, esz) -> ptr`: `h` if its count is 1 or it is immortal, else `clone(h, esz)`
+and `drop(h)`. A value sent to another task goes through it (SPEC-v3 §10.11), so no block
+is referenced from two tasks. -/
+def uniqueFunc : Func := mkFunc uniqueFn [("h", .ptr), ("esz", .bv .w64)] [.ptr] fun
+  | [h, esz] => do
+    let rc ← ld h offRc "rc"
+    let one ← bin .eq .w64 rc (i64 1)
+    let imm ← bin .uge .w64 rc (i64 immortal)
+    let keep ← bin .or .w1 one imm
+    emit (.ite keep [.ret [h]] [])
+    let n ← fresh .ptr "nb"
+    emit (.call .direct [n] cloneFn [h, esz])
+    emit (.call .direct [] dropFn [h])
+    emit (.ret [.local n])
+  | _ => pure ()
+
 /-- The helpers, given the trap site for `alloc`'s capacity check. -/
 def helpers (site : Nat) : List Func := [allocFunc site, reserveFunc, dropFunc, shareFunc]
+
+/-- The helpers that move heap values between tasks (SPEC-v3 §10.11). -/
+def taskHelpers : List Func := [cloneFunc, uniqueFunc]
 
 end Clever.Flow.Heap

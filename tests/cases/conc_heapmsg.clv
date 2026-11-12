@@ -1,0 +1,142 @@
+// SPEC-v3 §10.11: task results, channel elements and message arguments and results may be
+// flat heap values (`Bytes`, `String`, `Buf<T>` of a scalar `T`). A value sent to another task
+// is made unique first (the sender may keep and drop other references to its block), and
+// every `await` gets its own copy of the result, so no block is referenced from two tasks
+// and the reference counts stay non-atomic. Every result is the same for every schedule.
+
+fun ramp(n: U64, k: U64): Buf<U64> {
+  var b = Buf<U64>()
+  for (i in 0u64 until n) { b.push(i * k + 1u64) }
+  b
+}
+
+fun total(b: &Buf<U64>): U64 {
+  var s = 0u64
+  for (x in b) { s = s + x }
+  s
+}
+
+// heap results, awaited twice (each await gets a copy)
+export suspend fun results(n: U64): U64 = scope {
+  val a = spawn { ramp(n, 2u64) }
+  val b = spawn {
+    val r = ramp(n, 3u64)
+    val extra = r.share()
+    r
+  }
+  val x = a.await()
+  val y = a.await()
+  val z = b.await()
+  total(x) * 1000000u64 + total(y) * 1000u64 + total(z) + x.len
+}
+
+suspend fun awaitBoth(t: Task<Buf<U64>>, u: Task<Buf<U64>>): U64 {
+  val x = t.await()
+  val y = u.await()
+  total(x) + total(y)
+}
+
+// sibling tasks await the same tasks, passed as `Task<Buf<U64>>`
+export suspend fun siblings(n: U64): U64 = scope {
+  val a = spawn { ramp(n, 5u64) }
+  val b = spawn { ramp(n + 1u64, 1u64) }
+  val c = spawn { awaitBoth(a, b) }
+  val d = spawn { awaitBoth(b, a) }
+  c.await() * 3u64 + d.await()
+}
+
+// the sender keeps a reference to every buffer it sends, reads it after the send and then
+// drops it, while the receiver reads and drops its own
+export suspend fun keepdrop(n: U64): U64 {
+  val ch = Channel<Bytes>(4u64)
+  scope {
+    spawn {
+      for (i in 0u64 until n) {
+        var b = Bytes()
+        for (j in 0u64 until i % 9u64) { b.push((i + j).truncU8()) }
+        val keep = b.share()
+        ch.send(b)
+        val k2 = keep.share()
+        if (k2.len > 100u64) { ch.send(Bytes()) }
+      }
+    }
+    val r = spawn {
+      var s = 0u64
+      for (i in 0u64 until n) {
+        val b = ch.receive()
+        val c = b.share()
+        var h = c.len
+        for (x in c) { h = h * 31u64 % 1000003u64 + x.toU64() }
+        s = (s * 7u64 + h) % 1000000007u64
+      }
+      s
+    }
+    r.await()
+  }
+}
+
+// a buffer changed by the sender after it sent a reference to it: the receiver's copy is
+// the value at the send
+export suspend fun afterSend(n: U64): U64 {
+  val ch = Channel<Buf<U64>>(1u64)
+  scope {
+    val r = spawn {
+      val b = ch.receive()
+      total(b)
+    }
+    var b = ramp(n, 1u64)
+    val keep = b.share()
+    ch.send(keep)
+    b.push(1000u64)
+    r.await() * 10000u64 + total(b)
+  }
+}
+
+actor class Store(var count: U64) {
+  fun put(b: Bytes): U64 {
+    count = count + b.len
+    count
+  }
+  fun make(n: U64): Bytes {
+    var b = Bytes()
+    for (i in 0u64 until n) { b.push(7u8) }
+    b
+  }
+}
+
+// heap message arguments and results
+export suspend fun actor(n: U64): U64 {
+  val st = Store(0u64).start()
+  var t = 0u64
+  for (i in 0u64 until n) {
+    val b = st.make(i)
+    val c = b.share()
+    t = st.put(b)
+    t = t + c.len
+  }
+  val c = st.make(3u64)
+  t * 10u64 + c.len
+}
+
+// a channel of strings
+export suspend fun strings(n: U64): U64 {
+  val ch = Channel<String>(2u64)
+  scope {
+    spawn {
+      for (i in 0u64 until n) { ch.send(if (i % 2u64 == 0u64) "even" else "odd!!") }
+    }
+    val r = spawn {
+      var s = 0u64
+      for (i in 0u64 until n) { s = s * 10u64 + ch.receive().len }
+      s
+    }
+    r.await()
+  }
+}
+
+// elements nobody received are dropped when the run ends
+export suspend fun leftover(n: U64): U64 {
+  val ch = Channel<Bytes>(n + 1u64)
+  for (i in 0u64 until n) { ch.send(Bytes.zeros(i)) }
+  if (n > 2u64) { ch.receive().len + n } else n
+}

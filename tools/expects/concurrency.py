@@ -492,6 +492,73 @@ def register(m):
         ("perChunk", per_chunk, [[0], [1], [5]]),
     ]
 
+    # ------------------------------------------------------------------ conc_heapmsg
+    # §10.11: heap values moved between tasks; buffers as Python lists (copies at a send
+    # and an await are what the program sees: values).
+
+    def hramp(n, k):
+        return [add(64, mul(64, i, k), 1) for i in range(n)]
+
+    def htotal(b):
+        s = 0
+        for x in b:
+            s = add(64, s, x)
+        return s
+
+    def hresults(n):
+        x = hramp(n, 2)
+        z = hramp(n, 3)
+        return add(64, add(64, add(64, mul(64, htotal(x), 1000000), mul(64, htotal(x), 1000)),
+                           htotal(z)), len(x))
+
+    def hsiblings(n):
+        a, b = hramp(n, 5), hramp(n + 1, 1)
+        c = add(64, htotal(a), htotal(b))
+        d = add(64, htotal(b), htotal(a))
+        return add(64, mul(64, c, 3), d)
+
+    def hkeepdrop(n):
+        s = 0
+        for i in range(n):
+            b = [(i + j) % 256 for j in range(i % 9)]
+            h = len(b)
+            for x in b:
+                h = h * 31 % 1000003 + x
+            s = (s * 7 + h) % 1000000007
+        return s
+
+    def hafter(n):
+        b = hramp(n, 1)
+        r = htotal(b)
+        b = b + [1000]
+        return add(64, mul(64, r, 10000), htotal(b))
+
+    def hactor(n):
+        count, t = 0, 0
+        for i in range(n):
+            count = add(64, count, i)
+            t = add(64, count, i)
+        return add(64, mul(64, t, 10), 3)
+
+    def hstrings(n):
+        s = 0
+        for i in range(n):
+            s = add(64, mul(64, s, 10), 4 if i % 2 == 0 else 5)
+        return s
+
+    def hleftover(n):
+        return add(64, 0, n) if n > 2 else n
+
+    CASE["conc_heapmsg"] = [
+        ("results", hresults, [[0], [1], [5], [300]]),
+        ("siblings", hsiblings, [[0], [4], [100]]),
+        ("keepdrop", hkeepdrop, [[0], [1], [20], [500]]),
+        ("afterSend", hafter, [[0], [4], [50]]),
+        ("actor", hactor, [[0], [1], [4], [40]]),
+        ("strings", hstrings, [[0], [1], [5], [12]]),
+        ("leftover", hleftover, [[0], [2], [3], [10]]),
+    ]
+
     # ------------------------------------------------------------------ conc_types
     # §10.1: tasks, actors and channels passed to suspend functions; results are the same
     # for every schedule (the actor's updates commute, a channel delivers in order).

@@ -1,0 +1,52 @@
+>>> results 0
+0
+>>> results 1
+1001002
+>>> results 5
+25025040
+>>> results 300
+90090135150
+>>> siblings 0
+4
+>>> siblings 4
+196
+>>> siblings 100
+120004
+>>> keepdrop 0
+0
+>>> keepdrop 1
+0
+>>> keepdrop 20
+391586876
+>>> keepdrop 500
+572545025
+>>> afterSend 0
+1000
+>>> afterSend 4
+101010
+>>> afterSend 50
+12752275
+>>> actor 0
+3
+>>> actor 1
+3
+>>> actor 4
+93
+>>> actor 40
+8193
+>>> strings 0
+0
+>>> strings 1
+4
+>>> strings 5
+45454
+>>> strings 12
+454545454545
+>>> leftover 0
+0
+>>> leftover 2
+2
+>>> leftover 3
+3
+>>> leftover 10
+10

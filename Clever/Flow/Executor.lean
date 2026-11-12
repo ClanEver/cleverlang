@@ -67,8 +67,10 @@ def stateSize : Nat := 40
 def entrySize : Nat := 32
 def initCap : Nat := 8
 
-/-- Frame header: the resume state at 0, the result at 16 (16 bytes); saves from 32. -/
+/-- Frame header: the resume state at 0, 1 at 8 when the result is a heap value (§10.11),
+the result at 16 (16 bytes); saves from 32. -/
 def frState : Nat := 0
+def frHeapResult : Nat := 8
 def frResult : Nat := 16
 def frHeader : Nat := 32
 
@@ -112,7 +114,7 @@ def newFunc : Func := mkFunc newFn [("seed", .bv .w64)] [.ptr] fun
 
 /-- `free(s)`: the blocks of the actors (status 0 or 1 once the entry is done) and of the
 channels (status 4), the table and the state; task frames are freed by their scopes. -/
-def freeFunc : Func := mkFunc freeFn [("s", .ptr)] [] fun
+def freeFunc (heap : Bool) : Func := mkFunc freeFn [("s", .ptr)] [] fun
   | [s] => do
     let t ← ldp s offTbl "tbl"
     let n ← ld s offN "n"
@@ -122,7 +124,25 @@ def freeFunc : Func := mkFunc freeFn [("s", .ptr)] [] fun
       let obj ← bin .eq .w64 stt (i64 4)
       let both ← bin .or .w1 live obj
       let fr ← fresh .ptr "fr"
-      emit (.ite both [.load fr .w64 (ent t i 0), .hfree (.local fr)] [])
+      -- a channel of heap values drops the elements nobody received (SPEC-v3 §10.11)
+      let leftovers ← if heap then collect do
+          let hv ← ldA { base := .local fr, offset := 24 } "heapch"
+          let isCh ← bin .eq .w64 stt (i64 4)
+          let isH ← bin .eq .w64 hv (i64 1)
+          let both2 ← bin .and .w1 isCh isH
+          let body ← collect do
+            let cap ← ldA { base := .local fr, offset := 0 } "cap"
+            let len ← ldA { base := .local fr, offset := 8 } "len"
+            let hd ← ldA { base := .local fr, offset := 16 } "head"
+            forN len "left" fun j => do
+              let sum ← bin .add .w64 hd j
+              let pos ← bin .urem .w64 sum cap
+              let e ← fresh .ptr "elem"
+              emit (.load e .w64 { base := .local fr, index := some pos, scale := 16, offset := 32 })
+              emit (.call .direct [] Heap.dropFn [.local e])
+          emit (.ite both2 body [])
+        else pure []
+      emit (.ite both ([.load fr .w64 (ent t i 0)] ++ leftovers ++ [.hfree (.local fr)]) [])
     emit (.hfree t)
     emit (.hfree s)
   | _ => pure ()
@@ -202,7 +222,7 @@ def scopeDoneFunc : Func := mkFunc scopeDoneFn [("s", .ptr), ("k", .bv .w64)] [.
   | _ => pure ()
 
 /-- `scopeEnd(s, k)`: free the frames of the (done) tasks of scope `k`. -/
-def scopeEndFunc : Func := mkFunc scopeEndFn [("s", .ptr), ("k", .bv .w64)] [] fun
+def scopeEndFunc (heap : Bool) : Func := mkFunc scopeEndFn [("s", .ptr), ("k", .bv .w64)] [] fun
   | [s, k] => do
     let n ← ld s offN "n"
     let t ← ldp s offTbl "tbl"
@@ -213,8 +233,16 @@ def scopeEndFunc : Func := mkFunc scopeEndFn [("s", .ptr), ("k", .bv .w64)] [] f
       let done ← bin .eq .w64 stt (i64 2)
       let both ← bin .and .w1 mine done
       let fr ← fresh .ptr "fr"
-      emit (.ite both [.load fr .w64 (ent t i 0), .hfree (.local fr),
-                       .store .w64 (ent t i 24) (i64 3)] [])
+      -- a task's heap result is dropped with its frame (SPEC-v3 §10.11)
+      let dropRes ← if heap then collect do
+          let hr ← ldA { base := .local fr, offset := frHeapResult } "heapres"
+          let isH ← bin .eq .w64 hr (i64 1)
+          let rv ← fresh .ptr "res"
+          emit (.ite isH [.load rv .w64 { base := .local fr, offset := frResult },
+                          .call .direct [] Heap.dropFn [.local rv]] [])
+        else pure []
+      emit (.ite both ([.load fr .w64 (ent t i 0)] ++ dropRes ++ [.hfree (.local fr),
+                       .store .w64 (ent t i 24) (i64 3)]) [])
   | _ => pure ()
 
 /-- `taskDone(s, id) -> Bool`. -/
@@ -346,8 +374,8 @@ def sigIdFunc : Func := mkFunc sigIdFn [("s", .ptr), ("key", .bv .w64)] [] fun _
 def sigPtrFunc : Func := mkFunc sigPtrFn [("s", .ptr), ("p", .ptr)] [] fun _ => emit (.ret [])
 
 /-- The helpers; `site` is the trap site of `deadlock`. -/
-def helpers (site : Nat) : List Func :=
-  [newFunc, freeFunc, addFunc, randFunc, scopeBeginFunc, scopeDoneFunc, scopeEndFunc,
+def helpers (site : Nat) (heap : Bool := false) : List Func :=
+  [newFunc, freeFunc heap, addFunc, randFunc, scopeBeginFunc, scopeDoneFunc, scopeEndFunc heap,
    taskDoneFunc, taskFrameFunc, postFunc, chanNewFunc (site + 2), runFunc site,
    lockFunc, unlockFunc, waitIdFunc, waitPtrFunc, sigIdFunc, sigPtrFunc]
 

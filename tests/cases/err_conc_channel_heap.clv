@@ -1,4 +1,7 @@
-// SPEC-v3 §10.1: a channel written as a type carries scalars (heap elements are not built)
-suspend fun put(ch: Channel<Bytes>) {}
+// SPEC-v3 §10.11: a channel carries scalars and flat heap values; a recursive enum may share
+// subtrees with its sender, so it is not one (making it unique would be a deep copy)
+enum List { Nil, Cons(val head: U64, val tail: List) }
+
+suspend fun put(ch: Channel<List>) {}
 
 export suspend fun f(a: U64): U64 = a

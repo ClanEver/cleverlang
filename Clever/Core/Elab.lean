@@ -2021,7 +2021,7 @@ partial def resolveConcTy (p : Pos) (n : String) (arg : Syntax.TypeExpr) : ElabM
   let t ← resolveTy arg
   if n == "Task" then return (.record (← taskData p t), .pub)
   let some tag := taskTag t
-    | throwAt p s!"not implemented yet: a channel of {t} (a channel carries scalars)"
+    | throwAt p s!"not implemented yet: a channel of {t} (a channel carries {concCarried})"
   if t == .unit then throwAt p "a channel of Unit carries nothing; use a scalar"
   let rn := s!"Channel${tag}"
   handleData rn
@@ -3454,11 +3454,22 @@ partial def checkSuspendDecl (d : Syntax.FunDecl) : ElabM Unit := do
   if let some (rp, _) := d.requires.head? then
     throwAt rp s!"not implemented yet: `requires` on a suspend fun"
 
-/-- The tag of a task result type in its `Task$T` record name. -/
+/-- The tag of a task result type in its `Task$T` record name: a scalar, or a flat heap
+value (`Bytes`, `Buf<T>` of a scalar `T`, `String`), which a task, a message or a channel
+moves to another task (SPEC-v3 §10.11). -/
 partial def taskTag : Ty → Option String
   | .bool => some "Bool" | .unit => some "Unit"
   | .uint w => some s!"U{w.bits}" | .sint w => some s!"I{w.bits}"
+  | .str => some "Str"
+  | .buf e => match e with
+    | .bool => some "BufBool"
+    | .uint w => some s!"BufU{w.bits}"
+    | .sint w => some s!"BufI{w.bits}"
+    | _ => none
   | _ => none
+
+/-- What crosses between tasks (SPEC-v3 §10.11), for messages. -/
+partial def concCarried : String := "scalars, `Bytes`, `String` and `Buf`s of scalars"
 
 /-- An extern standing for a scheduler operation (`Flow.Coro` replaces every call). -/
 partial def addConcExtern (name : String) (params : List Param) (ret : Ty) : ElabM Unit := do
@@ -3470,7 +3481,7 @@ partial def addConcExtern (name : String) (params : List Param) (ret : Ty) : Ela
 /-- `Task$T` (SPEC-v3 §10.1 `Task<T>`): a record holding the task's id. -/
 partial def taskData (p : Pos) (t : Ty) : ElabM String := do
   let some tag := taskTag t
-    | throwAt p s!"not implemented yet: a task whose result has type {t} (a task returns a scalar or Unit)"
+    | throwAt p s!"not implemented yet: a task whose result has type {t} (a task returns {concCarried} or Unit)"
   let n := s!"Task${tag}"
   unless (← get).datas.any (·.name == n) do
     modify fun s => { s with datas := s.datas ++ [{ name := n, fields := [{ name := "id", ty := .u64 }] }]
@@ -3661,10 +3672,10 @@ partial def elabActorSend? (p : Pos) (recv : Syntax.Expr) (m : String) (args : L
   for q in ps do
     if q.mode != .own then
       throwAt p s!"a message moves its arguments: parameter `{q.name}` of `{a}.{m}` is a borrow, which cannot be sent to an actor (SPEC-v3 §10.2)"
-    unless q.ty.isScalar do
-      throwAt p s!"not implemented yet: a message argument of type {q.ty} (`{a}.{m}`)"
-  unless sg.ret.isScalar do
-    throwAt p s!"not implemented yet: a message result of type {sg.ret} (`{a}.{m}`)"
+    unless q.ty.isScalar || (taskTag q.ty).isSome do
+      throwAt p s!"not implemented yet: a message argument of type {q.ty} (`{a}.{m}`; a message carries {concCarried})"
+  unless sg.ret.isScalar || (taskTag sg.ret).isSome do
+    throwAt p s!"not implemented yet: a message result of type {sg.ret} (`{a}.{m}`; a message carries {concCarried})"
   if args.any (·.name.isSome) then throwAt p "a message takes positional arguments"
   if args.length != ps.length then
     throwAt p s!"`{a}.{m}` takes {ps.length} arguments, found {args.length}"
@@ -3682,7 +3693,7 @@ partial def elabChannelNew (p : Pos) (tas : List Syntax.TypeExpr) (args : List S
   let [te] := tas | throwAt p "`Channel<T>(capacity)` takes one type argument"
   let t ← resolveTy te
   let some tag := taskTag t
-    | throwAt p s!"not implemented yet: a channel of {t} (a channel carries scalars)"
+    | throwAt p s!"not implemented yet: a channel of {t} (a channel carries {concCarried})"
   if t == .unit then throwAt p "a channel of Unit carries nothing; use a scalar"
   unless (← get).f.inSuspend do
     throwAt p "a channel is made in a `suspend fun` (SPEC-v3 §10.2)"

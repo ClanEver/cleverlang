@@ -1,1 +1,1 @@
-err_conc_channel_heap.clv:2:21: not implemented yet: a channel of Bytes (a channel carries scalars)
+err_conc_channel_heap.clv:5:21: not implemented yet: a channel of List (a channel carries scalars, `Bytes`, `String` and `Buf`s of scalars)
