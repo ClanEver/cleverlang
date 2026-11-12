@@ -1,8 +1,8 @@
-build      program                  sha256:bf44a1e24b690d9c2a259c1d90e15e7655956b9c6f9c3cf8b96695195541d295  (Core hash of the program, SPEC-v3 §6.4; `clever hash` per definition)
+build      program                  sha256:fc7488326e31bd0fd5cf2c762e5cfc6953cb652dc6fe503a212749474eca50e2  (Core hash of the program, SPEC-v3 §6.4; `clever hash` per definition)
 target     route                    wasm-c (consensus route, SPEC-v3 §0.4: wasm32 C linked by clang/LLVM)
-proven     removed checks           146 (overflow 46, bounds 28, div 50, shift 22)
+proven     removed checks           1304 (overflow 1030, bounds 202, div 50, shift 22)
            legalization             9 rewrites with a lemma: mulhiU 32 via a 64-bit product, narrow compare, narrow not, pair add, pair bitwise, pair compare, pair lshr, pair mul, pair shl (the algorithm; its emission as Flow is tested)
-checked    trap sites               288 (overflow 270, precondition 12, div 6)
+checked    trap sites               327 (overflow 309, precondition 12, div 6)
 tested     passes                   Parser, Elab, Effects, Secrecy, Ownership, Moves, Lower, Optimize, Legalize, C printer (wasm32) (differential: interp, c, wasm, lean)
            legalization             7 rewrites without a lemma: narrow memory access (relaxed form), narrow width conversion, pair division (helper __clever_udivmod128), pair width conversion, primitive expansion, sign extension desugaring, signed 128-bit desugaring
 assumed    host obligations         9 exports: valid, non-overlapping buffers; discard `&mut` memory (and the wasm instance) after a trap
@@ -11,143 +11,194 @@ trusted    clang/LLVM               clang/LLVM with the wasm32 target (identity 
            wasm engine              the host engine runs the module as the wasm specification says
            CPU                      executes the instructions as documented
 
-function K256Fp.sqrt  (lib/crypto/ecdsa.clv:3711)
+function K256Fp.sqrt  (lib/crypto/ecdsa.clv:3722)
   checks      remaining      overflow 2
-function K256Fp.negInvWord  (lib/crypto/ecdsa.clv:3820)
+function K256Fp.negInvWord  (lib/crypto/ecdsa.clv:3831)
   checks      remaining      precondition 1
-function K256Fp.shr  (lib/crypto/ecdsa.clv:3883)
+function K256Fp.shr  (lib/crypto/ecdsa.clv:3894)
   checks      remaining      overflow 1
               removed        overflow (linear (2 facts, certificate checked)) 1, bounds (linear (3 facts, certificate checked)) 1
-function K256Fp.cmul  (lib/crypto/ecdsa.clv:3894)
+function K256Fp.cmul  (lib/crypto/ecdsa.clv:3905)
   checks      remaining      precondition 1, overflow 28
               removed        overflow (linear (1 facts, certificate checked)) 4
-function K256Fp.charDiv  (lib/crypto/ecdsa.clv:3967)
+function K256Fp.charDiv  (lib/crypto/ecdsa.clv:3978)
   checks      remaining      div 1
               removed        div (linear (2 facts, certificate checked)) 7
-function K256Fp.twoAdicity  (lib/crypto/ecdsa.clv:3998)
+function K256Fp.twoAdicity  (lib/crypto/ecdsa.clv:4009)
   checks      remaining      none
               removed        overflow (linear (1 facts, certificate checked)) 1
-function K256Fp.nonResidue  (lib/crypto/ecdsa.clv:4019)
+function K256Fp.nonResidue  (lib/crypto/ecdsa.clv:4030)
   checks      remaining      none
               removed        overflow (linear (1 facts, certificate checked)) 1
-function K256Fp.divstepBatches  (lib/crypto/ecdsa.clv:4040)
+function K256Fp.divstepBatches  (lib/crypto/ecdsa.clv:4051)
   checks      remaining      overflow 2
-function K256Fp.toSigned62  (lib/crypto/ecdsa.clv:4044)
+function K256Fp.toSigned62  (lib/crypto/ecdsa.clv:4055)
   checks      remaining      none
               removed        bounds (range) 3, shift (range) 3
-function K256Fn.negInvWord  (lib/crypto/ecdsa.clv:3820)
+function K256Fn.negInvWord  (lib/crypto/ecdsa.clv:3831)
   checks      remaining      precondition 1
-function K256Fn.shr  (lib/crypto/ecdsa.clv:3883)
+function K256Fn.shr  (lib/crypto/ecdsa.clv:3894)
   checks      remaining      overflow 1
               removed        overflow (linear (2 facts, certificate checked)) 1, bounds (linear (3 facts, certificate checked)) 1
-function K256Fn.cmul  (lib/crypto/ecdsa.clv:3894)
+function K256Fn.cmul  (lib/crypto/ecdsa.clv:3905)
   checks      remaining      precondition 1, overflow 28
               removed        overflow (linear (1 facts, certificate checked)) 4
-function K256Fn.charDiv  (lib/crypto/ecdsa.clv:3967)
+function K256Fn.charDiv  (lib/crypto/ecdsa.clv:3978)
   checks      remaining      div 1
               removed        div (linear (2 facts, certificate checked)) 7
-function K256Fn.twoAdicity  (lib/crypto/ecdsa.clv:3998)
+function K256Fn.twoAdicity  (lib/crypto/ecdsa.clv:4009)
   checks      remaining      none
               removed        overflow (linear (1 facts, certificate checked)) 1
-function K256Fn.nonResidue  (lib/crypto/ecdsa.clv:4019)
+function K256Fn.nonResidue  (lib/crypto/ecdsa.clv:4030)
   checks      remaining      none
               removed        overflow (linear (1 facts, certificate checked)) 1
-function K256Fn.divstepBatches  (lib/crypto/ecdsa.clv:4040)
+function K256Fn.divstepBatches  (lib/crypto/ecdsa.clv:4051)
   checks      remaining      overflow 2
-function K256Fn.toSigned62  (lib/crypto/ecdsa.clv:4044)
+function K256Fn.toSigned62  (lib/crypto/ecdsa.clv:4055)
   checks      remaining      none
               removed        bounds (range) 3, shift (range) 3
-function P256Fp.sqrt  (lib/crypto/ecdsa.clv:3711)
+function P256Fp.sqrt  (lib/crypto/ecdsa.clv:3722)
   checks      remaining      overflow 2
-function P256Fp.negInvWord  (lib/crypto/ecdsa.clv:3820)
+function P256Fp.negInvWord  (lib/crypto/ecdsa.clv:3831)
   checks      remaining      precondition 1
-function P256Fp.shr  (lib/crypto/ecdsa.clv:3883)
+function P256Fp.shr  (lib/crypto/ecdsa.clv:3894)
   checks      remaining      overflow 1
               removed        overflow (linear (2 facts, certificate checked)) 1, bounds (linear (3 facts, certificate checked)) 1
-function P256Fp.cmul  (lib/crypto/ecdsa.clv:3894)
+function P256Fp.cmul  (lib/crypto/ecdsa.clv:3905)
   checks      remaining      precondition 1, overflow 28
               removed        overflow (linear (1 facts, certificate checked)) 4
-function P256Fp.charDiv  (lib/crypto/ecdsa.clv:3967)
+function P256Fp.charDiv  (lib/crypto/ecdsa.clv:3978)
   checks      remaining      div 1
               removed        div (linear (2 facts, certificate checked)) 7
-function P256Fp.twoAdicity  (lib/crypto/ecdsa.clv:3998)
+function P256Fp.twoAdicity  (lib/crypto/ecdsa.clv:4009)
   checks      remaining      none
               removed        overflow (linear (1 facts, certificate checked)) 1
-function P256Fp.nonResidue  (lib/crypto/ecdsa.clv:4019)
+function P256Fp.nonResidue  (lib/crypto/ecdsa.clv:4030)
   checks      remaining      none
               removed        overflow (linear (1 facts, certificate checked)) 1
-function P256Fp.divstepBatches  (lib/crypto/ecdsa.clv:4040)
+function P256Fp.divstepBatches  (lib/crypto/ecdsa.clv:4051)
   checks      remaining      overflow 2
-function P256Fp.toSigned62  (lib/crypto/ecdsa.clv:4044)
+function P256Fp.toSigned62  (lib/crypto/ecdsa.clv:4055)
   checks      remaining      none
               removed        bounds (range) 3, shift (range) 3
-function P256Fn.negInvWord  (lib/crypto/ecdsa.clv:3820)
+function P256Fn.negInvWord  (lib/crypto/ecdsa.clv:3831)
   checks      remaining      precondition 1
-function P256Fn.shr  (lib/crypto/ecdsa.clv:3883)
+function P256Fn.shr  (lib/crypto/ecdsa.clv:3894)
   checks      remaining      overflow 1
               removed        overflow (linear (2 facts, certificate checked)) 1, bounds (linear (3 facts, certificate checked)) 1
-function P256Fn.cmul  (lib/crypto/ecdsa.clv:3894)
+function P256Fn.cmul  (lib/crypto/ecdsa.clv:3905)
   checks      remaining      precondition 1, overflow 28
               removed        overflow (linear (1 facts, certificate checked)) 4
-function P256Fn.charDiv  (lib/crypto/ecdsa.clv:3967)
+function P256Fn.charDiv  (lib/crypto/ecdsa.clv:3978)
   checks      remaining      div 1
               removed        div (linear (2 facts, certificate checked)) 7
-function P256Fn.twoAdicity  (lib/crypto/ecdsa.clv:3998)
+function P256Fn.twoAdicity  (lib/crypto/ecdsa.clv:4009)
   checks      remaining      none
               removed        overflow (linear (1 facts, certificate checked)) 1
-function P256Fn.nonResidue  (lib/crypto/ecdsa.clv:4019)
+function P256Fn.nonResidue  (lib/crypto/ecdsa.clv:4030)
   checks      remaining      none
               removed        overflow (linear (1 facts, certificate checked)) 1
-function P256Fn.divstepBatches  (lib/crypto/ecdsa.clv:4040)
+function P256Fn.divstepBatches  (lib/crypto/ecdsa.clv:4051)
   checks      remaining      overflow 2
-function P256Fn.toSigned62  (lib/crypto/ecdsa.clv:4044)
+function P256Fn.toSigned62  (lib/crypto/ecdsa.clv:4055)
   checks      remaining      none
               removed        bounds (range) 3, shift (range) 3
-function P384Fp.sqrt  (lib/crypto/ecdsa.clv:3711)
+function P384Fp.sqrt  (lib/crypto/ecdsa.clv:3722)
   checks      remaining      overflow 2
-function P384Fp.negInvWord  (lib/crypto/ecdsa.clv:3820)
+function P384Fp.negInvWord  (lib/crypto/ecdsa.clv:3831)
   checks      remaining      precondition 1
-function P384Fp.shr  (lib/crypto/ecdsa.clv:3883)
+function P384Fp.shr  (lib/crypto/ecdsa.clv:3894)
   checks      remaining      overflow 1
               removed        overflow (linear (2 facts, certificate checked)) 1, bounds (linear (3 facts, certificate checked)) 1
-function P384Fp.cmul  (lib/crypto/ecdsa.clv:3894)
+function P384Fp.cmul  (lib/crypto/ecdsa.clv:3905)
   checks      remaining      precondition 1, overflow 66
               removed        overflow (linear (1 facts, certificate checked)) 6
-function P384Fp.charDiv  (lib/crypto/ecdsa.clv:3967)
+function P384Fp.charDiv  (lib/crypto/ecdsa.clv:3978)
   checks      remaining      div 1
               removed        div (linear (2 facts, certificate checked)) 11
-function P384Fp.twoAdicity  (lib/crypto/ecdsa.clv:3998)
+function P384Fp.twoAdicity  (lib/crypto/ecdsa.clv:4009)
   checks      remaining      none
               removed        overflow (linear (1 facts, certificate checked)) 1
-function P384Fp.nonResidue  (lib/crypto/ecdsa.clv:4019)
+function P384Fp.nonResidue  (lib/crypto/ecdsa.clv:4030)
   checks      remaining      none
               removed        overflow (linear (1 facts, certificate checked)) 1
-function P384Fp.divstepBatches  (lib/crypto/ecdsa.clv:4040)
+function P384Fp.divstepBatches  (lib/crypto/ecdsa.clv:4051)
   checks      remaining      overflow 2
-function P384Fp.toSigned62  (lib/crypto/ecdsa.clv:4044)
+function P384Fp.toSigned62  (lib/crypto/ecdsa.clv:4055)
   checks      remaining      none
               removed        bounds (range) 5, shift (range) 5
-function P384Fn.sqrt  (lib/crypto/ecdsa.clv:3711)
+function P384Fn.sqrt  (lib/crypto/ecdsa.clv:3722)
   checks      remaining      overflow 2
-function P384Fn.negInvWord  (lib/crypto/ecdsa.clv:3820)
+function P384Fn.negInvWord  (lib/crypto/ecdsa.clv:3831)
   checks      remaining      precondition 1
-function P384Fn.shr  (lib/crypto/ecdsa.clv:3883)
+function P384Fn.shr  (lib/crypto/ecdsa.clv:3894)
   checks      remaining      overflow 1
               removed        overflow (linear (2 facts, certificate checked)) 1, bounds (linear (3 facts, certificate checked)) 1
-function P384Fn.cmul  (lib/crypto/ecdsa.clv:3894)
+function P384Fn.cmul  (lib/crypto/ecdsa.clv:3905)
   checks      remaining      precondition 1, overflow 66
               removed        overflow (linear (1 facts, certificate checked)) 6
-function P384Fn.charDiv  (lib/crypto/ecdsa.clv:3967)
+function P384Fn.charDiv  (lib/crypto/ecdsa.clv:3978)
   checks      remaining      div 1
               removed        div (linear (2 facts, certificate checked)) 11
-function P384Fn.twoAdicity  (lib/crypto/ecdsa.clv:3998)
+function P384Fn.twoAdicity  (lib/crypto/ecdsa.clv:4009)
   checks      remaining      none
               removed        overflow (linear (1 facts, certificate checked)) 1
-function P384Fn.nonResidue  (lib/crypto/ecdsa.clv:4019)
+function P384Fn.nonResidue  (lib/crypto/ecdsa.clv:4030)
   checks      remaining      none
               removed        overflow (linear (1 facts, certificate checked)) 1
-function P384Fn.divstepBatches  (lib/crypto/ecdsa.clv:4040)
+function P384Fn.divstepBatches  (lib/crypto/ecdsa.clv:4051)
   checks      remaining      overflow 2
-function P384Fn.toSigned62  (lib/crypto/ecdsa.clv:4044)
+function P384Fn.toSigned62  (lib/crypto/ecdsa.clv:4055)
   checks      remaining      none
               removed        bounds (range) 5, shift (range) 5
+function Secp256k1.bitAt  (lib/crypto/ecdsa.clv:7328)
+  checks      remaining      none
+              removed        bounds (range) 1
+function Secp256k1.window  (lib/crypto/ecdsa.clv:7331)
+  checks      remaining      overflow 2
+              removed        bounds (range) 6, overflow (linear (1 facts, certificate checked)) 11, overflow (linear (2 facts, certificate checked)) 17
+function Secp256k1.lookup  (lib/crypto/ecdsa.clv:7340)
+  checks      remaining      overflow 1
+function Secp256k1.mulPlain  (lib/crypto/ecdsa.clv:7357)
+  checks      remaining      overflow 2
+              removed        overflow (range) 47, bounds (range) 8, overflow (linear (1 facts, certificate checked)) 12, overflow (linear (2 facts, certificate checked)) 1
+function Secp256k1.mul2  (lib/crypto/ecdsa.clv:7367)
+  checks      remaining      overflow 4
+              removed        overflow (range) 94, bounds (range) 16, overflow (linear (1 facts, certificate checked)) 24, overflow (linear (2 facts, certificate checked)) 2
+function Secp256k1.mulGlv  (lib/crypto/ecdsa.clv:7430)
+  checks      remaining      overflow 4
+              removed        overflow (range) 94, bounds (range) 24, overflow (linear (1 facts, certificate checked)) 24, overflow (linear (2 facts, certificate checked)) 2
+function P256.bitAt  (lib/crypto/ecdsa.clv:7328)
+  checks      remaining      none
+              removed        bounds (range) 1
+function P256.window  (lib/crypto/ecdsa.clv:7331)
+  checks      remaining      overflow 2
+              removed        bounds (range) 6, overflow (linear (1 facts, certificate checked)) 11, overflow (linear (2 facts, certificate checked)) 17
+function P256.lookup  (lib/crypto/ecdsa.clv:7340)
+  checks      remaining      overflow 1
+function P256.mulPlain  (lib/crypto/ecdsa.clv:7357)
+  checks      remaining      overflow 2
+              removed        overflow (range) 47, bounds (range) 8, overflow (linear (1 facts, certificate checked)) 12, overflow (linear (2 facts, certificate checked)) 1
+function P256.mul2  (lib/crypto/ecdsa.clv:7367)
+  checks      remaining      overflow 4
+              removed        overflow (range) 94, bounds (range) 16, overflow (linear (1 facts, certificate checked)) 24, overflow (linear (2 facts, certificate checked)) 2
+function P256.mulGlv  (lib/crypto/ecdsa.clv:7430)
+  checks      remaining      overflow 4
+              removed        overflow (range) 94, bounds (range) 24, overflow (linear (1 facts, certificate checked)) 24, overflow (linear (2 facts, certificate checked)) 2
+function P384.bitAt  (lib/crypto/ecdsa.clv:7328)
+  checks      remaining      none
+              removed        bounds (range) 1
+function P384.window  (lib/crypto/ecdsa.clv:7331)
+  checks      remaining      overflow 2
+              removed        bounds (range) 6, overflow (linear (1 facts, certificate checked)) 11, overflow (linear (2 facts, certificate checked)) 17
+function P384.lookup  (lib/crypto/ecdsa.clv:7340)
+  checks      remaining      overflow 1
+function P384.mulPlain  (lib/crypto/ecdsa.clv:7357)
+  checks      remaining      overflow 2
+              removed        overflow (range) 47, bounds (range) 11, overflow (linear (1 facts, certificate checked)) 12, overflow (linear (2 facts, certificate checked)) 1
+function P384.mul2  (lib/crypto/ecdsa.clv:7367)
+  checks      remaining      overflow 4
+              removed        overflow (range) 94, bounds (range) 22, overflow (linear (1 facts, certificate checked)) 24, overflow (linear (2 facts, certificate checked)) 2
+function P384.mulGlv  (lib/crypto/ecdsa.clv:7430)
+  checks      remaining      overflow 4
+              removed        overflow (range) 94, bounds (range) 24, overflow (linear (1 facts, certificate checked)) 24, overflow (linear (2 facts, certificate checked)) 2

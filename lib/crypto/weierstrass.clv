@@ -317,7 +317,8 @@ module ShortWeierstrass(F: MontField, S: MontField, A: Array<U64, F.W>, B: Array
 
   // [k] p for a plain integer k (S.W little-endian limbs, any value), constant time in k
   // and p: by the endomorphism where the curve has one, else `mulPlain`.
-  fun mul(p: Point, k: Array<U64, S.W>): Point = if (HAS_GLV) { mulGlv(p, k) } else { mulPlain(p, k) }
+  fun mul(p: Point, k: Array<U64, S.W>): Point =
+    if (HAS_GLV) { mulGlv(p, k) } else { mulPlain(p, k) }
 
   // [k] p: signed 5-bit windows from the top, five doublings and one table addition per
   // window.
