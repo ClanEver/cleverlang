@@ -357,12 +357,28 @@ void clv_par_for(uint64_t count, void *ctx, void (*fn)(void *ctx, uint64_t lo, u
  * run is the trap `deadlock` (__builtin_trap, as every trap). The runnable tasks wait in a
  * FIFO queue and the blocked ones on a list (each task is in one of them or being polled),
  * so a pick and a wake-up cost no scan of the table; a task added by a poll joins the
- * queue when the mutex is next taken (`absorb`). */
+ * queue when the poll releases the mutex (`absorb`). A signal of a channel's element or
+ * space key wakes one waiter, not all (Executor.keyChan); a task's end signals its scope's
+ * key only when it was the scope's last task not done (counted per scope), so a parent
+ * waiting at the end of a scope of n tasks is woken once, not n times.
+ *
+ * The helper threads are started on the first run and parked between runs; idle threads
+ * spin on counters each unlock publishes (runnable tasks, polls running, stop), not on the
+ * mutex, and all idle threads but one park (clv_tasks_idle). */
 
 /* The task lock: test-and-test-and-set, yielding after a short spin. The sections it guards
  * are a few loads and stores, so a spin is cheaper than parking (a contended pthread mutex
- * on macOS hands off through the kernel); idle threads back off with short sleeps instead
- * of a condition variable. */
+ * on macOS hands off through the kernel). */
+#ifndef CLV_LOCK_SPIN
+#define CLV_LOCK_SPIN 64
+#endif
+#ifndef CLV_IDLE_YIELD
+#define CLV_IDLE_YIELD 16
+#endif
+#ifndef CLV_IDLE_SPIN
+#define CLV_IDLE_SPIN 256
+#endif
+
 static _Atomic int clv_tasks_mu;
 
 void clv_tasks_lock(void *s) {
@@ -371,22 +387,9 @@ void clv_tasks_lock(void *s) {
     if (!atomic_load_explicit(&clv_tasks_mu, memory_order_relaxed) &&
         !atomic_exchange_explicit(&clv_tasks_mu, 1, memory_order_acquire))
       return;
-    if (k >= 64) sched_yield();
+    if (k < CLV_LOCK_SPIN) clv_relax();
+    else sched_yield();
   }
-}
-
-void clv_tasks_unlock(void *s) {
-  (void)s;
-  atomic_store_explicit(&clv_tasks_mu, 0, memory_order_release);
-}
-
-static void clv_tasks_idle(unsigned *backoff) {
-  if (*backoff < 16) sched_yield();
-  else {
-    struct timespec ts = {0, *backoff < 64 ? 2000 : 50000};
-    nanosleep(&ts, 0);
-  }
-  (*backoff)++;
 }
 
 typedef uint64_t (*clv_dispatch_fn)(uint64_t fn, uint8_t *frame, uint8_t *s);
@@ -418,7 +421,7 @@ static uint64_t clv_ids_pop(clv_ids *q) {
   return id;
 }
 
-/* the last signal of each wait key: open addressing, keys never 0 */
+/* a map from wait keys (never 0) to counters: open addressing */
 typedef struct {
   uint64_t *k, *v;
   uint64_t cap, len;
@@ -438,7 +441,8 @@ static uint64_t clv_keymap_get(clv_keymap *m, uint64_t key) {
   return *k == key ? m->v[k - m->k] : 0;
 }
 
-static void clv_keymap_set(clv_keymap *m, uint64_t key, uint64_t val) {
+/* the counter of `key`, made 0 if new */
+static uint64_t *clv_keymap_at(clv_keymap *m, uint64_t key) {
   if (2 * (m->len + 1) > m->cap) {
     clv_keymap o = *m;
     m->cap = o.cap ? 2 * o.cap : 256;
@@ -452,8 +456,27 @@ static void clv_keymap_set(clv_keymap *m, uint64_t key, uint64_t val) {
     free(o.v);
   }
   uint64_t *k = clv_keymap_slot(m, key);
-  if (*k == 0) { *k = key; m->len++; }
-  m->v[k - m->k] = val;
+  if (*k == 0) { *k = key; m->v[k - m->k] = 0; m->len++; }
+  return &m->v[k - m->k];
+}
+
+/* a counter per small id (task ids and scope ids are dense), made 0 when first used */
+typedef struct {
+  uint64_t *v;
+  uint64_t cap;
+} clv_dense;
+
+static uint64_t *clv_dense_at(clv_dense *d, uint64_t i) {
+  if (i >= d->cap) {
+    uint64_t c = d->cap ? d->cap : 256;
+    while (c <= i) c *= 2;
+    uint64_t *v = realloc(d->v, c * 8);
+    if (!v) abort();
+    __builtin_memset(v + d->cap, 0, (c - d->cap) * 8);
+    d->v = v;
+    d->cap = c;
+  }
+  return &d->v[i];
 }
 
 typedef struct {
@@ -461,10 +484,20 @@ typedef struct {
   clv_dispatch_fn dispatch;
   clv_ids ready, blocked;
   uint64_t *bkey; /* the key each blocked task waits on, parallel to `blocked`; 0: any */
-  uint64_t bkeycap;
-  clv_keymap sigs;
+  uint64_t bkeycap, nany; /* nany: blocked tasks with key 0 */
+  clv_keymap sigs;  /* the last signal of each other wait key */
+  clv_dense tsig, ssig; /* the last signal of each task's and each scope's end */
+  clv_dense live;   /* scope id -> its tasks not done */
   uint64_t known, epoch, sigseq, running;
-  int stop;
+  int stop, multi; /* multi: other threads poll too */
+  /* what an idle thread looks at without the lock, published by every unlock */
+  _Atomic uint64_t avail, nrun;
+  _Atomic int astop;
+  _Atomic uint64_t searching; /* idle threads on their way to the lock */
+  _Atomic unsigned sleepers;  /* idle threads parked on `pc` */
+  _Atomic unsigned spinning;  /* idle threads not parked */
+  pthread_mutex_t pm;
+  pthread_cond_t pc;
 } clv_tasks_t;
 
 /* the poll running on this thread: its run, and the key it said it waits on */
@@ -476,12 +509,86 @@ static inline void clv_st(uint8_t *p, uint64_t v) { __builtin_memcpy(p, &v, 8); 
 static inline uint8_t *clv_tbl(const uint8_t *s) { return (uint8_t *)(uintptr_t)clv_ld(s + 24); }
 
 /* the tasks added since the last look (Executor.add makes them runnable; a channel's entry
- * already has status 4) join the ready queue */
+ * already has status 4) join the ready queue and their scope's count */
 static void clv_tasks_absorb(clv_tasks_t *t) {
   uint64_t n = clv_ld(t->s + 8);
+  if (t->known == n) return;
   uint8_t *tbl = clv_tbl(t->s);
   for (; t->known < n; t->known++)
-    if (clv_ld(tbl + 32 * t->known + 24) == 0) clv_ids_push(&t->ready, t->known);
+    if (clv_ld(tbl + 32 * t->known + 24) == 0) {
+      clv_ids_push(&t->ready, t->known);
+      (*clv_dense_at(&t->live, clv_ld(tbl + 32 * t->known + 16)))++;
+    }
+}
+
+void clv_tasks_unlock(void *s) {
+  (void)s;
+  clv_tasks_t *t = clv_tcur;
+  if (t && t->multi) {
+    /* what the section added is queued before another thread looks (alone, the loop
+     * itself absorbs it after the poll) */
+    clv_tasks_absorb(t);
+    atomic_store_explicit(&t->nrun, t->running, memory_order_relaxed);
+    atomic_store_explicit(&t->astop, t->stop, memory_order_relaxed);
+    atomic_store_explicit(&t->avail, t->ready.len, memory_order_relaxed);
+  }
+  atomic_store_explicit(&clv_tasks_mu, 0, memory_order_release);
+}
+
+/* wait without the lock until a task is runnable, the run stops, or nothing runs (then
+ * the caller looks under the lock: the run is over or deadlocked) */
+static void clv_tasks_wake_parked(clv_tasks_t *t) {
+  if (!atomic_load_explicit(&t->sleepers, memory_order_seq_cst)) return;
+  pthread_mutex_lock(&t->pm);
+  pthread_cond_signal(&t->pc);
+  pthread_mutex_unlock(&t->pm);
+}
+
+/* Idle threads spin (on the published counters, not the lock), and all but one park. A
+ * spinning thread on a hybrid CPU would hold a performance core that a thread with work
+ * needs, and waking a parked thread is a system call, which the threads polling tasks must
+ * not pay: so the last spinning thread never parks, and when it leaves to take a task it
+ * wakes a parked one to spin in its place. */
+static int clv_tasks_idle(clv_tasks_t *t) {
+  int r;
+  atomic_fetch_add_explicit(&t->spinning, 1, memory_order_seq_cst);
+  for (unsigned k = 0;; k++) {
+    uint64_t a = atomic_load_explicit(&t->avail, memory_order_seq_cst);
+    if (a) {
+      /* no more idle threads go for the lock than there are tasks to take */
+      if (atomic_fetch_add_explicit(&t->searching, 1, memory_order_relaxed) < a) { r = 1; break; }
+      atomic_fetch_sub_explicit(&t->searching, 1, memory_order_relaxed);
+    } else if (atomic_load_explicit(&t->astop, memory_order_relaxed) ||
+               !atomic_load_explicit(&t->nrun, memory_order_relaxed)) {
+      r = 0;
+      break;
+    }
+    if (k < CLV_IDLE_SPIN) clv_relax();
+    else if (k < CLV_IDLE_SPIN + CLV_IDLE_YIELD) sched_yield();
+    else {
+      pthread_mutex_lock(&t->pm);
+      atomic_fetch_add_explicit(&t->sleepers, 1, memory_order_seq_cst);
+      if (atomic_fetch_sub_explicit(&t->spinning, 1, memory_order_seq_cst) > 1 &&
+          !atomic_load_explicit(&t->avail, memory_order_seq_cst) &&
+          !atomic_load_explicit(&t->astop, memory_order_seq_cst) &&
+          atomic_load_explicit(&t->nrun, memory_order_seq_cst)) {
+        pthread_cond_wait(&t->pc, &t->pm);
+        k = 0;
+      } else {
+        /* the last spinning thread (or something changed): stay up, a little slower */
+        struct timespec ts = {0, 2000};
+        pthread_mutex_unlock(&t->pm);
+        nanosleep(&ts, 0);
+        pthread_mutex_lock(&t->pm);
+      }
+      atomic_fetch_sub_explicit(&t->sleepers, 1, memory_order_seq_cst);
+      atomic_fetch_add_explicit(&t->spinning, 1, memory_order_seq_cst);
+      pthread_mutex_unlock(&t->pm);
+    }
+  }
+  if (atomic_fetch_sub_explicit(&t->spinning, 1, memory_order_seq_cst) == 1 && r)
+    clv_tasks_wake_parked(t);
+  return r;
 }
 
 /* make the blocked tasks waiting on `key` (every blocked one when key == 0, and those
@@ -501,7 +608,23 @@ static uint64_t clv_tasks_wake(clv_tasks_t *t, uint64_t key) {
     }
   }
   t->blocked.len = k;
+  t->nany = 0;
   return w;
+}
+
+/* the last signal of `key`: tasks' and scopes' ends in dense arrays, the rest hashed */
+static uint64_t clv_sig_get(clv_tasks_t *t, uint64_t key) {
+  uint64_t tag = key >> 60, i = key & (((uint64_t)1 << 60) - 1);
+  if (tag == 1) return i < t->tsig.cap ? t->tsig.v[i] : 0;
+  if (tag == 2) return i < t->ssig.cap ? t->ssig.v[i] : 0;
+  return clv_keymap_get(&t->sigs, key);
+}
+
+static uint64_t *clv_sig_at(clv_tasks_t *t, uint64_t key) {
+  uint64_t tag = key >> 60, i = key & (((uint64_t)1 << 60) - 1);
+  if (tag == 1) return clv_dense_at(&t->tsig, i);
+  if (tag == 2) return clv_dense_at(&t->ssig, i);
+  return clv_keymap_at(&t->sigs, key);
 }
 
 /* called by the generated code with the mutex held */
@@ -509,19 +632,45 @@ void clv_tasks_wait_key(uint64_t key) {
   clv_tasks_t *t = clv_tcur;
   if (!t) return;
   clv_twait = key;
-  clv_twait_seq = clv_keymap_get(&t->sigs, key);
+  clv_twait_seq = clv_sig_get(t, key);
+}
+
+/* a channel's element and space keys (Executor.keyChan, keyChanSpace): every task waiting
+ * on one is the same kind of waiter (a receiver, a sender) and one element or slot serves
+ * one of them, so a signal wakes the one waiting longest (and those that wait on nothing
+ * in particular). A woken task that finds the element taken meanwhile blocks again; an
+ * element is never left with all its receivers blocked: each send woke one, which either
+ * takes an element or finds that another task took one. */
+static void clv_tasks_wake_one(clv_tasks_t *t, uint64_t key) {
+  uint8_t *tbl = clv_tbl(t->s);
+  uint64_t k = 0;
+  int woke = 0;
+  for (uint64_t i = 0; i < t->blocked.len; i++) {
+    uint64_t id = t->blocked.v[i], bk = t->bkey[i];
+    if (bk == 0 || (bk == key && !woke)) {
+      woke |= bk == key;
+      clv_st(tbl + 32 * id + 24, 0);
+      clv_ids_push(&t->ready, id);
+    } else {
+      t->blocked.v[k] = id;
+      t->bkey[k++] = bk;
+    }
+  }
+  t->blocked.len = k;
+  t->nany = 0;
 }
 
 void clv_tasks_signal(uint64_t key) {
   clv_tasks_t *t = clv_tcur;
   if (!t) return;
-  clv_keymap_set(&t->sigs, key, ++t->sigseq);
-  clv_tasks_wake(t, key);
+  *clv_sig_at(t, key) = ++t->sigseq;
+  if (!t->blocked.len) return;
+  uint64_t tag = key >> 60;
+  if (tag == 3 || tag == 4) clv_tasks_wake_one(t, key);
+  else clv_tasks_wake(t, key);
 }
 
-static void *clv_tasks_loop(void *arg) {
-  clv_tasks_t *t = arg;
-  unsigned backoff = 0;
+static void clv_tasks_loop(clv_tasks_t *t) {
   clv_tcur = t;
   clv_tasks_lock(t->s);
   for (;;) {
@@ -534,11 +683,11 @@ static void *clv_tasks_loop(void *arg) {
     if (t->ready.len == 0) {
       if (t->running == 0) __builtin_trap(); /* deadlock */
       clv_tasks_unlock(t->s);
-      clv_tasks_idle(&backoff);
+      int searching = clv_tasks_idle(t);
       clv_tasks_lock(t->s);
+      if (searching) atomic_fetch_sub_explicit(&t->searching, 1, memory_order_relaxed);
       continue;
     }
-    backoff = 0;
     uint64_t id = clv_ids_pop(&t->ready);
     uint8_t *tbl = clv_tbl(t->s);
     t->running++;
@@ -554,7 +703,7 @@ static void *clv_tasks_loop(void *arg) {
     if (res == 2) {
       /* blocked, unless what it waits on changed after it looked (or, waiting on nothing
        * in particular, anything progressed meanwhile) */
-      int changed = clv_twait ? clv_keymap_get(&t->sigs, clv_twait) != clv_twait_seq
+      int changed = clv_twait ? clv_sig_get(t, clv_twait) != clv_twait_seq
                               : t->epoch != epoch;
       if (changed) {
         clv_ids_push(&t->ready, id);
@@ -566,27 +715,73 @@ static void *clv_tasks_loop(void *arg) {
           if (!t->bkey) abort();
         }
         t->bkey[t->blocked.len] = clv_twait;
+        if (!clv_twait) t->nany++;
         clv_ids_push(&t->blocked, id);
       }
     } else {
       t->epoch++;
       if (res == 0) {
         clv_st(tbl + 32 * id + 24, 2);
-        /* a finished task: its awaiters and its scope's end may go on */
+        /* a finished task: its awaiters may go on, and its scope's end once it was the
+         * scope's last task not done (what scopeDone looks for) */
         clv_tasks_signal(((uint64_t)1 << 60) + id);
-        clv_tasks_signal(((uint64_t)2 << 60) + clv_ld(tbl + 32 * id + 16));
+        uint64_t sc = clv_ld(tbl + 32 * id + 16);
+        uint64_t *live = clv_dense_at(&t->live, sc);
+        if (--*live == 0) clv_tasks_signal(((uint64_t)2 << 60) + sc);
       } else {
         clv_ids_push(&t->ready, id);
       }
       /* tasks that wait on nothing in particular wake on any progress */
-      for (uint64_t i = 0; i < t->blocked.len; i++)
-        if (t->bkey[i] == 0) { clv_tasks_wake(t, ((uint64_t)7 << 60)); break; }
+      if (t->nany) clv_tasks_wake(t, ((uint64_t)7 << 60));
     }
-    clv_tasks_absorb(t);
   }
   clv_tasks_unlock(t->s);
   clv_tcur = 0;
+  pthread_mutex_lock(&t->pm);
+  pthread_cond_broadcast(&t->pc);
+  pthread_mutex_unlock(&t->pm);
+}
+
+/* The helper threads, started on the first run with more than one thread and parked on a
+ * condition variable between runs, so a run costs no thread creation. One run at a time
+ * uses them; a run on another host thread meanwhile runs on its own thread alone. */
+static pthread_mutex_t clv_tq_mu = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t clv_tq_go = PTHREAD_COND_INITIALIZER;   /* a run started */
+static pthread_cond_t clv_tq_out = PTHREAD_COND_INITIALIZER;  /* the last helper left it */
+static pthread_mutex_t clv_tq_root = PTHREAD_MUTEX_INITIALIZER;
+static pthread_once_t clv_tq_once = PTHREAD_ONCE_INIT;
+static clv_tasks_t *clv_tq_run; /* the run helpers may join, under clv_tq_mu */
+static uint64_t clv_tq_gen;
+static unsigned clv_tq_inside;
+
+static void *clv_tq_main(void *arg) {
+  (void)arg;
+  uint64_t seen = 0;
+  pthread_mutex_lock(&clv_tq_mu);
+  for (;;) {
+    while (!clv_tq_run || clv_tq_gen == seen) pthread_cond_wait(&clv_tq_go, &clv_tq_mu);
+    seen = clv_tq_gen;
+    clv_tasks_t *t = clv_tq_run;
+    clv_tq_inside++;
+    pthread_mutex_unlock(&clv_tq_mu);
+    clv_tasks_loop(t);
+    pthread_mutex_lock(&clv_tq_mu);
+    if (--clv_tq_inside == 0) pthread_cond_signal(&clv_tq_out);
+  }
   return 0;
+}
+
+static void clv_tq_start(void) {
+  unsigned n = clv_rt_threads();
+  pthread_attr_t a;
+  pthread_attr_init(&a);
+  pthread_attr_setdetachstate(&a, PTHREAD_CREATE_DETACHED);
+  pthread_attr_setstacksize(&a, (size_t)64 << 20);
+  for (unsigned k = 1; k < n; k++) {
+    pthread_t th;
+    if (pthread_create(&th, &a, clv_tq_main, 0) != 0) break;
+  }
+  pthread_attr_destroy(&a);
 }
 
 void clv_tasks_run(uint8_t *s, clv_dispatch_fn dispatch) {
@@ -594,26 +789,42 @@ void clv_tasks_run(uint8_t *s, clv_dispatch_fn dispatch) {
   __builtin_memset(&t, 0, sizeof t);
   t.s = s;
   t.dispatch = dispatch;
-  unsigned n = clv_rt_threads();
-  pthread_t th[1024];
-  unsigned started = 0;
-  if (n > 1) {
-    pthread_attr_t a;
-    pthread_attr_init(&a);
-    pthread_attr_setstacksize(&a, (size_t)64 << 20);
-    for (unsigned k = 1; k < n; k++) {
-      if (pthread_create(&th[started], &a, clv_tasks_loop, &t) != 0) break;
-      started++;
-    }
-    pthread_attr_destroy(&a);
+  atomic_init(&t.avail, 0);
+  atomic_init(&t.nrun, 1);
+  atomic_init(&t.astop, 0);
+  atomic_init(&t.searching, 0);
+  atomic_init(&t.sleepers, 0);
+  atomic_init(&t.spinning, 0);
+  pthread_mutex_init(&t.pm, 0);
+  pthread_cond_init(&t.pc, 0);
+  int pooled = clv_rt_threads() > 1 && pthread_mutex_trylock(&clv_tq_root) == 0;
+  t.multi = pooled;
+  if (pooled) {
+    pthread_once(&clv_tq_once, clv_tq_start);
+    pthread_mutex_lock(&clv_tq_mu);
+    clv_tq_run = &t;
+    clv_tq_gen++;
+    pthread_cond_broadcast(&clv_tq_go);
+    pthread_mutex_unlock(&clv_tq_mu);
   }
   clv_tasks_loop(&t);
-  for (unsigned k = 0; k < started; k++) pthread_join(th[k], 0);
+  if (pooled) {
+    pthread_mutex_lock(&clv_tq_mu);
+    clv_tq_run = 0;
+    while (clv_tq_inside) pthread_cond_wait(&clv_tq_out, &clv_tq_mu);
+    pthread_mutex_unlock(&clv_tq_mu);
+    pthread_mutex_unlock(&clv_tq_root);
+  }
   free(t.ready.v);
   free(t.blocked.v);
   free(t.bkey);
   free(t.sigs.k);
   free(t.sigs.v);
+  free(t.live.v);
+  free(t.tsig.v);
+  free(t.ssig.v);
+  pthread_cond_destroy(&t.pc);
+  pthread_mutex_destroy(&t.pm);
 }
 
 #else /* CLEVER_RT_SEQUENTIAL */

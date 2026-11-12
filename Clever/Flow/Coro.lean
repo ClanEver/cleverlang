@@ -313,8 +313,9 @@ partial def trInst (i : Inst) : TM (List Inst × Option (Nat × Nat)) := do
       let chO : Operand := .local ch
       let lk ← lockI
       let ul ← unlockI
-      let wt ← keyed waitIdFn keyChan id
-      let sg ← keyed sigIdFn keyChan id
+      -- a sender waits for space and signals an element; a receiver the other way round
+      let wt ← keyed waitIdFn (if send then keyChanSpace else keyChan) id
+      let sg ← keyed sigIdFn (if send then keyChan else keyChanSpace) id
       let pend := wt ++ ul :: pend
       let pre : List Inst := [.mov st.rs (.imm .w64 0), lk, .call .direct [ch] taskFrameFn [.local st.s, id],
         .load cap .w64 { base := chO, offset := 0 }, .load len .w64 { base := chO, offset := 8 },

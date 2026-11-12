@@ -20,3 +20,11 @@
 trap: overflow
 >>> awaited 1 18446744073709551615
 trap: overflow
+>>> herd 0
+0
+>>> herd 1
+6000
+>>> herd 7
+42084
+>>> herd 50
+304900

@@ -54,3 +54,26 @@ export suspend fun awaited(a: U64, b: U64): U64 {
     both(t, u)
   }
 }
+
+suspend fun sumOf(ch: Channel<U64>, n: U64): U64 {
+  var s = 0u64
+  for (i in 0u64 until n) { s = s + ch.receive() }
+  s
+}
+
+// four senders and four receivers on one channel of capacity 1: on the executor each
+// element wakes one waiting receiver and each freed slot one waiting sender (§10.11); the
+// total is the same for every schedule
+export suspend fun herd(n: U64): U64 {
+  val ch = Channel<U64>(1u64)
+  scope {
+    for (w in 0u64 until 4u64) {
+      spawn { for (i in 0u64 until n) { ch.send(w * 1000u64 + i) } }
+    }
+    val r0 = spawn { sumOf(ch, n) }
+    val r1 = spawn { sumOf(ch, n) }
+    val r2 = spawn { sumOf(ch, n) }
+    val r3 = spawn { sumOf(ch, n) }
+    r0.await() + r1.await() + r2.await() + r3.await()
+  }
+}

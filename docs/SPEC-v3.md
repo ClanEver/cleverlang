@@ -4269,7 +4269,8 @@ variable declared outside its `scope { }` outlived the scope (`var x = spawn {..
 x = spawn {..} }; x.await()` read a freed frame in the interpreter); assigning a value that
 holds a task to a variable the scope does not declare is now an error. Tests:
 `conc_types` (interp, C on the executor and under TSan, wasm, JS; the Lean model skips
-suspend functions, §10.5), `err_conc_task_export`, `err_conc_task_assign_out`,
+suspend functions, §10.5; `herd`: four senders and four receivers on a channel of
+capacity 1, which exercises the one-waiter wake-ups of both channel keys), `err_conc_task_export`, `err_conc_task_assign_out`,
 `err_conc_channel_heap`.
 
 **Executor** (`runtime/clever_rt.c` `clv_tasks_run`; `Flow/Executor.lean`, `Flow/Coro.lean`,
@@ -4295,8 +4296,28 @@ unit of such a program links `runtime/clever_rt.c`. How:
   answer), every change of such a thing is signalled (`clv$sched$sigid` / `sigptr`, and the
   runtime itself for a task's end and its scope), and a signal wakes only the tasks waiting
   on it; a poll whose key was signalled after it looked stays runnable. No task runnable and
-  none being polled is the trap `deadlock`, as in the seeded run. Idle threads back off with
-  short sleeps.
+  none being polled is the trap `deadlock`, as in the seeded run.
+- **Fewer wake-ups** (2026-11-13). A channel has two keys, `keyChan` (an element arrived;
+  receivers wait on it) and `keyChanSpace` (a slot freed; senders wait on it), and a signal
+  of either wakes the one task waiting longest instead of all of them: one element serves
+  one receiver, and a woken receiver that finds the element taken by a task that was not
+  blocked blocks again, so an element is never left with all its receivers blocked (each
+  send woke one, which takes an element or saw another task take one). A task's end
+  signals its scope's key only when it was the scope's last task not done (the runtime
+  counts them per scope as tasks are added), so a parent at the end of a scope of n tasks
+  is woken once instead of up to n times, each a scan of the task table (`scopeDone`).
+  The last signal of each task's and scope's end is kept in arrays indexed by the (dense)
+  ids, not hashed. The seeded scheduler ignores keys, so none of this changes a seeded run.
+- **Threads.** The helper threads are started on the first run and parked on a condition
+  variable between runs (a run on another host thread meanwhile runs alone), so a call
+  does not create threads. An idle thread spins on counters that every unlock publishes
+  (runnable tasks, polls running, stop) instead of on the lock; no more idle threads head
+  for the lock than there are runnable tasks; and every idle thread but one parks. A
+  spinning idle thread holds a core, on this hybrid host often a performance core that a
+  thread with work then lacks (the 4-stage pipeline on 18 threads ran at half the speed
+  it has on 4); and waking a parked thread is a system call, which the polling threads
+  never pay: the one spinning thread, when it leaves to take a task, wakes a parked one
+  to spin in its place.
 - **Heap.** The heap counter is updated with atomic operations (`CLV_HEAP_TASKS`,
   `runtime/clever_heap.h`: the check and the addition are one compare-and-swap).
 
@@ -4370,36 +4391,49 @@ threads with and without TSan and under `-DCLEVER_SIM`, 20 runs each, and the
 `bench/tasks` programs at `-O3` on 1, 4 and 18 threads; seed replays build with
 `-DCLEVER_SIM`.
 
-**Measured** (2026-11-12 19:03, `bench/tasks/run.sh 5`, the 18-core host (6 P + 12 E
-cores), load 7.1 before and 6.9 after, under the bench lock; best of 5; Clever through
+**Measured** (2026-11-13 04:17, `bench/tasks/run.sh 5`, the 18-core host (6 P + 12 E
+cores), load 6.2 before and 6.5 after, under the bench lock; best of 5; Clever through
 `clever c` + `clang -O3` on this executor, `sim` the seeded single-thread scheduler
 (`-DCLEVER_SIM`); Rust 1.98.1, tokio 1.54.1 `rt-multi-thread`, fat LTO, the same
 algorithms over bounded `mpsc` channels (a multi-consumer channel is an `mpsc` receiver
-behind an async mutex); results checked equal on all five):
+behind an async mutex); results checked equal on all five; "before" is the executor of
+2026-11-12, measured then at load 7):
 
-| Program | sim | Clever 1 thr | Clever 18 | speedup | tokio 1 | tokio 18 | speedup | Clever/tokio at 18 |
-|---|---|---|---|---|---|---|---|---|
-| crawl: 20,000 pages, 16 crawlers, an actor, 2 channels, ~2 us a page | 46.1 ms | 40.0 ms | 33.1 ms | 1.2x | 39.4 ms | 53.6 ms | 0.7x | 0.62 |
-| crawl, ~0.2 us a page | 12.0 ms | 5.93 ms | 20.8 ms | 0.3x | 5.25 ms | 13.8 ms | 0.4x | 1.51 |
-| pipeline: 4 stages, 20,000 items, ~2 us a stage | 149 ms | 150 ms | 76.1 ms | 2.0x | 149 ms | 83.1 ms | 1.8x | 0.92 |
-| fan-out: 2,000 tasks of ~20 us | 39.5 ms | 37.8 ms | 2.69 ms | 14.0x | 40.1 ms | 2.57 ms | 15.6x | 1.05 |
-| fan-out: 20,000 tasks of ~0.2 us | 248 ms | 3.82 ms | 10.1 ms | 0.4x | 8.21 ms | 9.05 ms | 0.9x | 1.12 |
+| Program | sim | Clever 1 thr | Clever 18 | speedup | tokio 1 | tokio 18 | speedup | Clever/tokio at 18 | before: Clever 18, /tokio |
+|---|---|---|---|---|---|---|---|---|---|
+| crawl: 20,000 pages, 16 crawlers, an actor, 2 channels, ~2 us a page | 48.2 ms | 41.9 ms | 39.5 ms | 1.1x | 41.6 ms | 54.8 ms | 0.8x | 0.72 | 33.1 ms, 0.62 |
+| crawl, ~0.2 us a page | 12.2 ms | 6.03 ms | 17.7 ms | 0.3x | 5.34 ms | 13.7 ms | 0.4x | 1.29 | 20.8 ms, 1.51 |
+| pipeline: 4 stages, 20,000 items, ~2 us a stage | 152 ms | 161 ms | 43.2 ms | 3.7x | 161 ms | 87.0 ms | 1.8x | 0.50 | 76.1 ms, 0.92 |
+| fan-out: 2,000 tasks of ~20 us | 42.0 ms | 41.0 ms | 2.60 ms | 15.8x | 42.7 ms | 2.75 ms | 15.5x | 0.94 | 2.69 ms, 1.05 |
+| fan-out: 20,000 tasks of ~0.2 us | 260 ms | 3.92 ms | 6.22 ms | 0.6x | 7.70 ms | 7.44 ms | 1.0x | 0.84 | 10.1 ms, 1.12 |
 
-So independent tasks scale like tokio's (fan-out of 2,000 tasks: 14x vs 15.6x on 18
-threads, a tie within 5%), and a 4-stage pipeline gains what its 4 stages allow (2.0x vs
-1.8x). Where every message goes through one actor or one channel the single lock
-dominates on many threads, as for tokio: the crawler with ~2 us of work a page gains 1.2x
-(tokio loses, 0.7x), and with ~0.2 us both are slower on 18 threads than on 1 (Clever
-3.5x, tokio 2.6x), Clever 1.5x behind tokio there. 20,000 tiny tasks are 2.1x faster
-than tokio on one thread and 1.12x slower on 18. The seeded scheduler (`sim`), which picks
-among all runnable tasks, is 65x slower than the executor on 20,000 tasks: it is the
-reference, not a runtime.
+The two runs of the table a minute apart differ by up to 25% on 18 threads for the rows
+bound by the one lock (tiny fan-out 6.44 / 6.22 ms against tokio 9.27 / 7.44; the 0.2 us
+crawl 19.2 / 17.7 against 13.8 / 13.7), so the old and new executors were also compared
+side by side (2026-11-13 04:20, load below 7, both binaries from one generated C file
+and the same runtime source but for the executor, ten interleaved rounds of best-of-5 on
+18 threads, median): crawl ~2 us 33.0 -> 34.2 ms, crawl ~0.2 us 19.5 -> 19.3 ms,
+pipeline 89.1 -> 54.3 ms, 20,000 tiny tasks 8.45 -> 6.12 ms (tokio 9.77), 2,000 tasks of
+20 us 3.05 -> 2.88 ms; on one thread every row within 2%. So: independent tasks scale like
+tokio's (fan-out of 2,000 tasks 15.8x vs 15.5x), 20,000 tiny tasks are now faster than
+tokio on 18 threads as on one (the parent woken once per scope, not per task, and the
+task-end signals in arrays), and the pipeline gains 3.7x from its 4 stages because the
+idle threads park (it gained 2.0x while 14 idle threads spun, 3.9x on 4 threads). Where
+every message goes through one actor or one channel the single lock dominates on many
+threads, as for tokio: the crawler with ~0.2 us of work a page is 3x slower on 18
+threads than on 1 and 1.3x behind tokio there, unchanged by this round within the noise
+(waking one receiver per element, the run-next slot for a woken task (tried and dropped:
+it serialized the pipeline's stages on one thread) and the lock's spin length did not
+move it measurably); what would is less shared state per message: per-worker queues and
+a lock per channel and per actor instead of one. The seeded scheduler (`sim`), which
+picks among all runnable tasks, is 65x slower than the executor on 20,000 tasks: it is
+the reference, not a runtime.
 
 **Not built.** Records, arrays, tuples and recursive enums as task results, message
 arguments and results and channel elements, and moved into a task at its spawn; `&mut`
 captures of records holding heap values, and records holding heap values in an actor's
-state; work stealing and per-worker queues (one lock orders all shared state; the polls
-themselves run in parallel).
+state; work stealing, per-worker queues and a lock per channel or actor (one lock orders
+all shared state; the polls themselves run in parallel).
 
 **Per-task heap budgets** (`spawn(heap = ..)`, §10.2) are not built, and with them heap
 allocation in parallel components (§10.4, §10.9). Both need the allocating task known at

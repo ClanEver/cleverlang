@@ -604,10 +604,18 @@ def register(m):
     def awaited(a, b):
         return add(64, mul(64, mul(64, a, 2), 1000), add(64, b, 1))
 
+    def herd(n):
+        s = 0
+        for w in range(4):
+            for i in range(n):
+                s = add(64, s, add(64, mul(64, w, 1000), i))
+        return s
+
     CASE["conc_types"] = [
         ("shared", shared, [[0], [5], [40]]),
         ("piped", piped, [[0], [1], [10], [50]]),
         ("awaited", awaited, [[4, 5], [0, 0], [2**63, 1], [1, 2**64 - 1]]),
+        ("herd", herd, [[0], [1], [7], [50]]),
     ]
 
     CASE["conc_nested"] = [
