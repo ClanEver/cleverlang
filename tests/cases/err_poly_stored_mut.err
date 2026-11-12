@@ -1,0 +1,1 @@
+err_poly_stored_mut.clv:5:27: a stored function cannot assign `n`: it outlives this scope, so its captures are copies (SPEC-v3 §3.5 P6)

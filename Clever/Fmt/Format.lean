@@ -215,7 +215,7 @@ def roles (its : Array Item) : Array Role := Id.run do
             else if depth < 0 then ok := false
             else j := j + 1
           | .ident _ | .intLit .. | .comma | .question | .amp | .kw .mut | .dot | .colon
-          | .plus | .lparen | .rparen => j := j + 1
+          | .plus | .lparen | .rparen | .arrow => j := j + 1
           | _ => ok := false
         if let some e := found then
           for m in [k:e + 1] do

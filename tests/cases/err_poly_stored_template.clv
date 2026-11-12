@@ -1,0 +1,6 @@
+// SPEC-v3 §3.5 P6: a template has no function of its own to store
+fun twice(f: (U64) -> U64, x: U64): U64 = f(f(x))
+export fun f(a: U64): U64 {
+  val g: (U64) -> U64 = twice
+  g(a)
+}

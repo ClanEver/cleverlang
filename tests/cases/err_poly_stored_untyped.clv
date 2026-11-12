@@ -1,0 +1,5 @@
+// SPEC-v3 §3.5 P6: a lambda is stored only where a function type is expected
+export fun f(a: U64): U64 {
+  val g = { x -> x + 1u64 }
+  a
+}

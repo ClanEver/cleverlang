@@ -1,0 +1,76 @@
+>>> basic 2 5
+22
+>>> basic 0 0
+0
+>>> basic 18446744073709551615 1
+trap: overflow
+>>> basic 4294967296 0
+trap: overflow
+>>> table 0 4
+14041
+>>> table 1 4
+16041
+>>> table 2 4
+11041
+>>> table 3 4
+trap: index out of bounds
+>>> table 1 18446744073709551615
+trap: overflow
+>>> field 3
+9
+>>> field 18446744073709551611
+trap: overflow
+>>> field 18446744073709551615
+trap: overflow
+>>> tmpl 1
+201
+>>> tmpl 18446744073709551415
+18446744073709551615
+>>> tmpl 18446744073709551416
+trap: overflow
+>>> copies 4
+1016
+>>> copies 0
+1004
+>>> filled 0 3
+36
+>>> filled 4 3
+26
+>>> filled 5 3
+trap: index out of bounds
+>>> filled 3 4294967296
+trap: overflow
+>>> choose true 6
+36
+>>> choose false 6
+9
+>>> choose false 18446744073709551615
+trap: overflow
+>>> compose 3 5
+true
+>>> compose 4 5
+false
+>>> compose 18446744073709551615 0
+trap: overflow
+>>> borrowed 2
+19
+>>> borrowed 0
+9
+>>> borrowed 4611686018427387904
+trap: overflow
+>>> heapResult 3
+4
+>>> heapResult 0
+1
+>>> traps 4
+16
+>>> traps 4294967295
+18446744065119617025
+>>> traps 4294967296
+trap: overflow
+>>> thunk 3
+12
+>>> thunk 4611686018427387904
+trap: overflow
+>>> thunk 9223372036854775808
+trap: overflow

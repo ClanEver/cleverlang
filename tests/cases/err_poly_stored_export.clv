@@ -1,0 +1,4 @@
+// SPEC-v3 §3.5 P6: stored functions are closed-world values of one program; a host cannot
+// pass or receive one
+export fun f(g: Fn<(U64) -> U64>, a: U64): U64 = a
+export fun h(a: U64): Fn<(U64) -> U64> = { x -> x + a }

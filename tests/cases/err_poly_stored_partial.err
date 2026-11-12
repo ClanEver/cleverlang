@@ -1,0 +1,1 @@
+fun run is logic and cannot call partial fun Fn<(U64) -> U64>$apply

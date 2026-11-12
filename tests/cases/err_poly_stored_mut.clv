@@ -1,0 +1,7 @@
+// SPEC-v3 §3.5 P6: a stored function outlives its scope; its captures are copies, so it
+// cannot assign a variable of the enclosing function
+export fun f(a: U64): U64 {
+  var n = a
+  val inc: (U64) -> U64 = { x -> n = n + x; n }
+  inc(1u64)
+}

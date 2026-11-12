@@ -1,0 +1,6 @@
+// SPEC-v3 §3.5 P6: a stored function holding a heap value is not built yet
+export fun f(a: U64): U64 {
+  val b = Bytes.zeros(a)
+  val g: (U64) -> U64 = { x -> x + b.len }
+  g(1u64)
+}

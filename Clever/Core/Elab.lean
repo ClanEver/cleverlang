@@ -1024,6 +1024,12 @@ structure St where
   tplBusy   : List String := []
   /-- Warnings, `LINE:COL: warning: …` (`Program.warnings`). -/
   warnings  : List String := []
+  /-- Stored function types (SPEC-v3 §3.5 P6): the enum `Fn<sig>` of each signature written as
+  a value type, with its parameters and result. -/
+  fnTypes   : List (String × List (BorrowMode × Ty) × Ty) := []
+  /-- The variants of the `Fn<sig>` enums, in order: enum, the function its `apply` arm calls
+  (the lambda's function, or a named function), and the types of the captures it holds. -/
+  fnArms    : List (String × String × List Ty) := []
   deriving Inhabited
 
 abbrev ElabM := StateT St (Except String)
@@ -1369,6 +1375,19 @@ partial def tyHasAdt : Ty → Bool
   | .tuple ts => ts.any tyHasAdt
   | _ => false
 
+/-- Does `t` hold a stored function (SPEC-v3 §3.5 P6), also inside records (to depth
+`d`; records are not recursive)? -/
+partial def tyHasFn (env : RecordEnv) : Nat → Ty → Bool
+  | 0, _ => false
+  | _, .adt n [] =>
+    n.startsWith "Fn<(" ||
+      ((env.find? n).map fun dd => dd.variants.any (·.fields.any (tyHasFn env 15 ·.ty))).getD false
+  | d + 1, .adt _ as => as.any (tyHasFn env d)
+  | d + 1, .array e _ | d + 1, .slice e => tyHasFn env d e
+  | d + 1, .tuple ts => ts.any (tyHasFn env d)
+  | d + 1, .record n => ((env.find? n).map fun dd => dd.fields.any (tyHasFn env d ·.ty)).getD false
+  | _, _ => false
+
 /-- Does `t` contain an enum, `Option` or `Result`? A generic record (`Ty.adt` until Mono,
 SPEC-v3 §3.2) is a record. -/
 partial def tyHasEnum (env : RecordEnv) : Ty → Bool
@@ -1427,6 +1446,12 @@ def checkTyUse (p : Pos) (u : TyUse) (t : Ty) : ElabM Unit := do
     | .result _ => throwAt p s!"capability `{c}` cannot be returned: a capability is affine (SPEC-v3 §4.4)"
     | .lawParam => throwAt p s!"a law over a capability is stated over its model: use the model type instead of `{c}` (SPEC-v3 §4.6)"
     | _ => throwAt p s!"capability `{c}` cannot be stored in a local: a capability is affine, borrow it (SPEC-v3 §4.4)"
+  -- a stored function (SPEC-v3 §3.5 P6) is a variant of an enum of this program only
+  if tyHasFn (← get).datas 16 t then
+    match u with
+    | .paramOwn true | .paramRef true | .result true =>
+      throwAt p s!"a stored function ({t}) cannot cross an export or extern boundary: its values are the lambdas and functions of this program (SPEC-v3 §3.5 P6)"
+    | _ => pure ()
   if (MapGen.info? t).isSome then
     match u with
     | .paramOwn true | .paramRef true | .result true =>
@@ -1662,6 +1687,38 @@ def fnTyStr (ps : List (BorrowMode × Ty)) (r : Ty) (once : Bool) : String :=
   (if once then "once " else "") ++ "(" ++
     ", ".intercalate (ps.map fun (m, t) => m.toString ++ toString t) ++ s!") -> {r}"
 
+/-- The stored function type of a signature (SPEC-v3 §3.5 P6): the enum `Fn<sig>`, made on
+first use with no variants; each lambda or function stored at it adds one. -/
+def fnTypeOf (ps : List (BorrowMode × Ty)) (r : Ty) : ElabM Ty := do
+  if let some (n, _) := (← get).fnTypes.find? fun (_, ps', r') => ps' == ps && r' == r then
+    return .adt n []
+  -- named like an instance of a generic type (`Pair<U32, U64>`), so messages show the
+  -- signature; every backend already mangles such names
+  let n := s!"Fn<{fnTyStr ps r false}>"
+  modify fun s => { s with fnTypes := s.fnTypes ++ [(n, ps, r)],
+                           datas := s.datas ++ [{ name := n, fields := [], isEnum := true }] }
+  pure (.adt n [])
+
+/-- The signature of a stored function type `Fn<sig>` (SPEC-v3 §3.5 P6). -/
+def fnSig? (t : Ty) : ElabM (Option (String × List (BorrowMode × Ty) × Ty)) := do
+  match t with
+  | .adt n [] => pure ((← get).fnTypes.find? (·.1 == n))
+  | _ => pure none
+
+/-- The name of the `apply` function of `Fn<sig>`. -/
+def fnApplyName (n : String) : String := s!"{n}$apply"
+
+/-- Add a variant to `Fn<sig>` whose `apply` arm calls `target` with the captures `caps` (held
+in the variant) and then the arguments; returns the variant number. -/
+def fnAddArm (n target : String) (caps : List Ty) : ElabM Nat := do
+  let k := ((← get).fnArms.filter (·.1 == n)).length
+  let v : VariantDef := { name := s!"F{k}", discr := k,
+                          fields := caps.zipIdx.map fun (t, i) => { name := s!"c{i}", ty := t } }
+  modify fun s => { s with
+    fnArms := s.fnArms ++ [(n, target, caps)]
+    datas := s.datas.map fun d => if d.name == n then { d with variants := d.variants ++ [v] } else d }
+  pure k
+
 mutual
 /-- How often the `once` parameter `g` is used (called, or passed on) on the worst path of an
 expression; a use inside a loop or a lambda is an error (SPEC-v3 §3.5). -/
@@ -1855,6 +1912,9 @@ partial def resolveTyL : Syntax.TypeExpr → ElabM (Ty × Labels)
       throwAt p s!"not implemented yet: optional heap values (`{t}?`): they are not dropped yet (SPEC-v3 §2.12)"
     checkPayload a.pos t
     pure (.adt "Option" [t], .pub)
+  | .app p "Fn" [.fn q ps r once] => do
+    if (← findDecl? "Fn").isSome then throwAt p "`Fn` is declared by this program; `Fn<(..) -> R>` is the built-in stored function type"
+    resolveStoredFn q ps r once
   | .app p n args => do
     -- a generic `data` / `enum` at type arguments (SPEC-v3 §3.2): `Ty.adt n args` until Mono;
     -- a program's own generic `Map` / `Set` hides the builtin ones
@@ -1889,8 +1949,7 @@ partial def resolveTyL : Syntax.TypeExpr → ElabM (Ty × Labels)
     else if n == "Vec" then throwAt p "`Vec` takes a lane type and a lane count: `Vec<T, N>`"
     else throwAt p s!"`{n}` does not take type arguments ({args.length} given)"
   | .intArg p _ => throwAt p "expected a type, found an integer"
-  | .fn p .. =>
-    throwAt p "a function type is only the type of a parameter (SPEC-v3 §3.5: a function-typed value can be called or passed on, not stored or returned)"
+  | .fn p ps r once => resolveStoredFn p ps r once
   | .tuple p ts => do
     if ts.length > 8 then throwAt p s!"a tuple has at most 8 components, found {ts.length}"
     let mut tys : List Ty := []
@@ -1908,6 +1967,24 @@ partial def resolveTyL : Syntax.TypeExpr → ElabM (Ty × Labels)
     pure (← tupleRecTy tys, .pub)
 
 partial def resolveTy (te : Syntax.TypeExpr) : ElabM Ty := do pure (← resolveTyL te).1
+
+/-- A function type written as a value type (SPEC-v3 §3.5 P6): `Fn<(A1, ..) -> R>`, or
+`(A1, ..) -> R` anywhere but a parameter (there it makes a template). It is the enum
+`Fn<sig>` of its signature; closed-world, every lambda or function stored at it is a variant. -/
+partial def resolveStoredFn (p : Pos) (ps : List (Syntax.BorrowKind × Syntax.TypeExpr))
+    (r : Syntax.TypeExpr) (once : Bool) : ElabM (Ty × Labels) := do
+  if once then
+    throwAt p "a stored function cannot be `once`: it may be called any number of times (SPEC-v3 §3.5); `once (..) -> R` is the type of a template parameter"
+  let ps' ← ps.mapM fun (m, te) => do
+    let mode : BorrowMode := match m with | .own => .own | .ref => .ref | .refMut => .refMut
+    let (t, l) ← resolveTyAt (if mode == .own then .paramOwn false else .paramRef false) te
+    if l != .pub then throwAt te.pos "not implemented yet: `Secret` in a function type"
+    pure (mode, t)
+  let (rt, l) ← resolveTyAt (.result false) r
+  if l != .pub then throwAt r.pos "not implemented yet: `Secret` in a function type"
+  if (ps'.map (·.2) ++ [rt]).any (fun t => !(Ty.tvarsOf t).isEmpty) then
+    throwAt p "not implemented yet: a stored function type that mentions a type parameter (SPEC-v3 §3.5 P6: each signature is one enum of the whole program)"
+  pure (← fnTypeOf ps' rt, .pub)
 
 /-- Resolve a type written at use `u` (`checkTyUse`). -/
 partial def resolveTyAt (u : TyUse) (te : Syntax.TypeExpr) : ElabM (Ty × Labels) := do
@@ -2441,8 +2518,10 @@ partial def elabExprCore (e : Syntax.Expr) (exp : Option Ty) : ElabM Expr := do
   | .unary p op a => elabUnary p op a exp
   | .binary p op l r => elabBinary p op l r exp
   | .call p f args => elabCall p f args exp
-  | .lambda p .. =>
-    throwAt p "a lambda is only the argument of a function-typed parameter (SPEC-v3 §3.5: it cannot be stored, returned or called in place)"
+  | .lambda p ps body => do
+    if let some t := exp then
+      if let some (n, sps, r) ← fnSig? t then return ← elabStoredLambda p ps body t n sps r
+    throwAt p "a lambda is only the argument of a function-typed parameter, or a stored function where a function type is expected (`val f: (U64) -> U64 = { x -> .. }`, SPEC-v3 §3.5)"
   | .tyCall p f tas args => do
     -- `f<T..>(args)` (SPEC-v3 §3.3): only a generic function takes type arguments
     if (← lookupLocal? f).isSome then throwAt p s!"`{f}` is a variable, not a function"
@@ -2727,7 +2806,10 @@ partial def elabIdent (p : Pos) (n : String) (exp : Option Ty) : ElabM Expr := d
       recordIx { pos := p, defPos := some cd.pos, what := "const", name := n }
       expectTy p exp c.ty
       pure (.const c.ty n)
-    | some (.func _) => throwAt p s!"function `{n}` cannot be used as a value; call it: `{n}(...)`"
+    | some (.func d) =>
+      if let some t := exp then
+        if let some (fnN, sps, r) ← fnSig? t then return ← elabFnRef p d t fnN sps r
+      throwAt p s!"function `{n}` cannot be used as a value; call it: `{n}(...)`, or store it where a function type is expected (`val f: (..) -> R = {n}`)"
     | some (.data _) => throwAt p s!"record type `{n}` cannot be used as a value; construct it: `{n}(...)`"
     | some (.law _) => throwAt p s!"law `{n}` cannot be used as a value"
     | some _ => throwAt p s!"`{n}` cannot be used as a value"
@@ -3467,7 +3549,9 @@ partial def elabCall (p : Pos) (f : String) (args : List Syntax.Arg) (exp : Opti
     ElabM Expr := do
   if (← lookupLocal? f).isNone then
     if let some b := (← get).f.fnParams.lookup f then return ← elabFnParamCall p f b args exp
-  if (← lookupLocal? f).isSome then throwAt p s!"`{f}` is a variable, not a function"
+  if let some l ← lookupLocal? f then
+    if (← fnSig? l.ty).isSome then return ← elabStoredCall p (.ident p f) l.ty args exp
+    throwAt p s!"`{f}` is a variable, not a function"
   if f == "old" && (← findDecl? f).isNone then
     -- `old(p)`: the value a `&mut` parameter had at entry (only in `ensures`, v1 §6.1)
     unless (← get).f.inEnsures do throwAt p "`old(..)` is only available inside `ensures`"
@@ -3743,6 +3827,12 @@ partial def elabFnArg (tname pname : String) (want : FnBind) (a : Syntax.Arg) :
         throwAt q s!"`{n}` is a `once` function parameter: it may be passed on only to a `once` parameter, and `{pname}` of `{tname}` is not (SPEC-v3 §3.5)"
       pure b
     | none =>
+      -- a stored function (SPEC-v3 §3.5 P6): the copy calls its `apply` with `&f` first
+      if let some l ← lookupLocal? n then
+        if let some (fnN, sps, r) ← fnSig? l.ty then
+          if sps != want.params || r != want.ret then
+            throwAt q s!"type mismatch: `{n}` is a function {fnTyStr sps r false}; parameter `{pname}` of `{tname}` expects {wantS}"
+          return { want with target := some (fnApplyName fnN), caps := [(l.uname, l.ty, .ref, l.mode)] }
       throwAt q s!"argument `{pname}` of `{tname}` is a function {wantS}: pass a lambda `{"{"} x -> .. {"}"}` or a function parameter"
   | .lambda lp ps body => elabLambda lp ps body want
   | .block lp ss => elabLambda lp none ss want
@@ -3753,7 +3843,7 @@ where it is written, with its parameters bound; the variables of the enclosing f
 uses are its captures (a read scalar by value, any other read by `&`, an assigned one by
 `&mut`); it becomes the function `outer$lam<line>_<col>(captures.., params..)`. -/
 partial def elabLambda (lp : Pos) (ps? : Option (List (Pos × String))) (body : List Syntax.Stmt)
-    (want : FnBind) : ElabM FnBind := do
+    (want : FnBind) (stored : Option String := none) : ElabM FnBind := do
   let wantS := fnTyStr want.params want.ret want.once
   let names ← match ps? with
     | some ps =>
@@ -3798,6 +3888,24 @@ partial def elabLambda (lp : Pos) (ps? : Option (List (Pos × String))) (body : 
   let caps := caps.map fun c =>
     if moved.contains c.name && c.binder == .own && c.mode != .refMut then { c with mode := .own }
     else c
+  -- a stored function (SPEC-v3 §3.5 P6) outlives the scope it is made in: its captures are
+  -- copies held in its environment (a variant of `Fn<sig>`), so every capture is by value
+  let caps ← match stored with
+    | none => pure caps
+    | some self => caps.mapM fun c => do
+      let x := Tasks.display c.name
+      if c.mode == .refMut then
+        throwAt lp s!"a stored function cannot assign `{x}`: it outlives this scope, so its captures are copies (SPEC-v3 §3.5 P6)"
+      if isCap c.ty then
+        throwAt lp s!"a stored function cannot capture the capability `{x}` (SPEC-v3 §3.5 P6, §4.4)"
+      if ← heapTyE c.ty then
+        throwAt lp s!"not implemented yet: a stored function capturing the heap value `{x}` (its environment holds copies of scalars, arrays, records and other functions; SPEC-v3 §3.5 P6)"
+      if let some (fnN, _, _) ← fnSig? c.ty then
+        if fnN == self then
+          throwAt lp s!"not implemented yet: a stored function capturing `{x}`, a function of its own type (its environment would be recursive; SPEC-v3 §3.5 P6)"
+      pure { c with mode := .own }
+  if stored.isSome && !(← get).tvars.isEmpty then
+    throwAt lp "not implemented yet: a stored function made inside a generic function (SPEC-v3 §3.5 P6)"
   let mut ownHeap : Option _ := none
   for c in caps do
     if ownHeap.isNone && c.mode == .own && (← heapTyE c.ty) then ownHeap := some c
@@ -3812,7 +3920,7 @@ partial def elabLambda (lp : Pos) (ps? : Option (List (Pos × String))) (body : 
     name := s!"{name}_{k}"
   let mut modes : Std.HashMap String BorrowMode := {}
   for c in caps do
-    if c.mode != .own then modes := modes.insert c.name c.mode
+    if c.mode != .own || stored.isSome then modes := modes.insert c.name c.mode
   let e' ← match ((ParOutline.rwE e).run { info := {}, fname := name }).run { modes } with
     | .ok (x, _) => pure x
     | .error m => throw m
@@ -3845,6 +3953,52 @@ partial def elabFnParamCall (p : Pos) (g : String) (b : FnBind) (args : List Syn
   match b.target with
   | none => pure (.call b.ret p ("$tpl$" ++ g) cargs)
   | some tgt => withOverlapChecks b.ret p tgt (b.caps.map capArg ++ cargs)
+
+/-- A lambda stored as a value of the function type `t = Fn<sig>` (SPEC-v3 §3.5 P6): its
+function is made as for a template argument, with every capture by value, and the value is
+a new variant of `Fn<sig>` holding the captures. -/
+partial def elabStoredLambda (lp : Pos) (ps? : Option (List (Pos × String)))
+    (body : List Syntax.Stmt) (t : Ty) (n : String) (sps : List (BorrowMode × Ty)) (r : Ty) :
+    ElabM Expr := do
+  if (← get).f.ctx == .constInit then
+    throwAt lp "not implemented yet: a stored function in a constant initializer (SPEC-v3 §3.5 P6)"
+  let b ← elabLambda lp ps? body { params := sps, ret := r } (stored := some n)
+  let some tgt := b.target | throwAt lp "internal error: stored lambda without a function"
+  let k ← fnAddArm n tgt (b.caps.map (·.2.1))
+  pure (.construct t k (b.caps.map fun (cn, ct, _, binder) => .var ct cn binder))
+
+/-- A named function stored as a value of the function type `t = Fn<sig>` (SPEC-v3 §3.5 P6):
+a variant without captures whose `apply` arm calls it. -/
+partial def elabFnRef (p : Pos) (d : Syntax.FunDecl) (t : Ty) (n : String)
+    (sps : List (BorrowMode × Ty)) (r : Ty) : ElabM Expr := do
+  if isTemplate d || !d.tparams.isEmpty || d.isSuspend || d.isExtern || d.isKernel || d.isComptime then
+    throwAt p s!"`{d.name}` cannot be stored as a function value: only a plain function (not a template, generic, `suspend`, `extern`, `kernel` or `comptime` one) can (SPEC-v3 §3.5 P6)"
+  let sg ← getSig p d
+  let have_ := sg.params.map fun q => (q.mode, q.ty)
+  if have_ != sps || sg.ret != r then
+    throwAt p s!"type mismatch: `{d.name}` is a function {fnTyStr have_ sg.ret false}, expected {fnTyStr sps r false}"
+  let mine := (← get).fnArms.filter (·.1 == n)
+  let k ← match mine.zipIdx.find? (fun ((_, tg, cs), _) => tg == d.name && cs.isEmpty) with
+    | some (_, k) => pure k
+    | none => fnAddArm n d.name []
+  modifyF fun f => { f with calls := f.calls ++ [(d.name, p)] }
+  pure (.construct t k [])
+
+/-- A call `f(args)` of a stored function `f : Fn<sig>` (a local, a field `r.f`, SPEC-v3 §3.5
+P6): the call `Fn<sig>$apply(&f, args)`. -/
+partial def elabStoredCall (p : Pos) (fe : Syntax.Expr) (t : Ty) (args : List Syntax.Arg)
+    (exp : Option Ty) : ElabM Expr := do
+  let some (n, sps, r) ← fnSig? t | throwAt p "internal error: not a stored function"
+  if args.length != sps.length then
+    throwAt p s!"`{syntaxRoot fe}` is a function {fnTyStr sps r false}: it takes {sps.length} argument(s), found {args.length}"
+  if args.any (·.name.isSome) then throwAt p "the arguments of a stored function are positional"
+  let apply := fnApplyName n
+  let fa ← elabCallArg apply { pos := p, name := "f", ty := t, mode := .ref } (.mk p none fe)
+  let mut cargs : List CallArg := [fa]
+  for (((m, aty), a), i) in (sps.zip args).zipIdx do
+    cargs := cargs ++ [← elabCallArg apply { pos := a.pos, name := s!"#{i + 1}", ty := aty, mode := m } a]
+  expectTy p exp r
+  withOverlapChecks r p apply cargs
 
 /-- The value classes with `requires` inside a value of type `t` (written `e`), outermost
 first (SPEC-v3 §1.2): each class's name and its field's place (`e.f.v`), what an export
@@ -5978,6 +6132,14 @@ partial def elabFloatMethod? (p : Pos) (recv : Syntax.Expr) (m : String) (args :
 
 partial def elabMethod (p : Pos) (recv : Syntax.Expr) (m : String) (args : List Syntax.Arg)
     (exp : Option Ty) : ElabM Expr := do
+  -- `r.f(args)` where `f` is a field holding a stored function (SPEC-v3 §3.5 P6)
+  if !(← get).fnTypes.isEmpty then
+    let st ← get
+    let ft ← tryCatch (do let e ← elabExpr (.field p recv m) none; pure (some e.ty))
+      (fun _ => pure none)
+    set st
+    if let some t := ft then
+      if (← fnSig? t).isSome then return ← elabStoredCall p (.field p recv m) t args exp
   if m == "await" then
     if let some e ← elabAwait? p recv args exp then return e
   if m == "start" then
@@ -7252,6 +7414,32 @@ def elabProgramWith (prog : Syntax.Program) (index : Bool)
     let mut laws : List Law := []
     for d in prog.decls do
       if let .law l := d then laws := laws ++ [← elabLaw l]
+    -- stored functions (SPEC-v3 §3.5 P6): every lambda and function stored at `Fn<sig>` is now
+    -- known (closed world), so `Fn<sig>$apply(f: &Fn<sig>, args..)` dispatches on its variants
+    for (n, sps, r) in (← get).fnTypes do
+      let ft : Ty := .adt n []
+      let arms := (← get).fnArms.filter (·.1 == n)
+      if arms.isEmpty then
+        -- no value of this type is ever made: one variant without an arm keeps the enum
+        -- inhabited for the layout, and `apply` is unreachable
+        modify fun s => { s with datas := s.datas.map fun d =>
+          if d.name == n then { d with variants := [{ name := "F0", discr := 0 }] } else d }
+      let fv : Expr := .var ft "f" .ref
+      let argParams : List Param := sps.zipIdx.map fun ((m, t), i) =>
+        { pos := {}, name := s!"a{i}", ty := t, mode := m }
+      let argArgs : List CallArg := argParams.map fun q => match q.mode with
+        | .own => .val (.var q.ty q.name .own)
+        | .ref => .ref (.var q.ty q.name .ref)
+        | .refMut => .refMut (.var q.ty q.name .refMut)
+      let caseArms : List CaseArm := arms.zipIdx.map fun ((_, tgt, caps), k) =>
+        let capArgs := caps.zipIdx.map fun (ct, i) => CallArg.val (.variantField ct fv k i)
+        .mk [k] (.call r {} tgt (capArgs ++ argArgs))
+      let body : Expr := if arms.isEmpty then .unreachable r else .cases r fv caseArms none
+      let name := fnApplyName n
+      let params : List Param := { pos := {}, name := "f", ty := ft, mode := .ref } :: argParams
+      let fn : Func := { name, params, ret := r, body := some body }
+      modify fun s => { s with funcs := s.funcs ++ [fn], genFuncs := s.genFuncs ++ [name],
+                               sigs := (name, { params, ret := r }) :: s.sigs }
     -- SPEC-v3 §3.4: an impl method has its trait method's signature with `This` = the head
     for i in implInfos do
       let headTy ← withTvars i.tparams (resolveTy i.headTy)
@@ -7312,7 +7500,7 @@ def elabProgramWith (prog : Syntax.Program) (index : Bool)
         | .enum ed => (s.datas.find? (·.name == ed.name)).toList
         | _ => []) ++ s.datas.filter (fun d =>
           d.name.startsWith "Task$" || d.name.startsWith "ActorRef$" || d.name.startsWith "Channel$"
-          || d.name.startsWith "Tuple$")
+          || d.name.startsWith "Tuple$" || d.name.startsWith "Fn<")
       funcs := ordered.filter (·.tparams.isEmpty)
       laws
       ctFuncs := s.ctFuncs

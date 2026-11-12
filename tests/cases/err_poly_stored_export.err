@@ -1,0 +1,1 @@
+err_poly_stored_export.clv:3:17: a stored function (Fn<(U64) -> U64>) cannot cross an export or extern boundary: its values are the lambdas and functions of this program (SPEC-v3 §3.5 P6)

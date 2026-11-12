@@ -134,6 +134,7 @@ def register(m):
     register_eq_more(m)
     register_defaults(m)
     register_show(m)
+    register_stored(m)
     register_codec(m)
 
 
@@ -1086,4 +1087,93 @@ def register_codec(m):
                                   [255, M128, 65535, 255, 255, 255], [9, 63, 64, 1, 8, 17],
                                   [3, 16384, 300, 3, 100, 200]]),
         ("formats", formats, [[1, 0], [1, 2], [M32, 0x01020304], [0x0a0b0c0d, M32]]),
+    ]
+
+
+def register_stored(m):
+    """poly_stored: stored functions (SPEC-v3 §3.5 P6) are Python closures over copies of
+    the captured values; checked arithmetic as in Clever, in its evaluation order."""
+    CASE, Trap, OOB = m.CASE, m.Trap, m.OOB
+    add, mul = m.add, m.mul
+    M64 = 2**64 - 1
+
+    def idx(a, i):
+        if i >= len(a):
+            raise Trap(OOB)
+        return a[i]
+
+    def sq(x):
+        return mul(64, x, x)
+
+    def adder(k):
+        return lambda x: add(64, x, k)
+
+    def twice(f, x):
+        return f(f(x))
+
+    def basic(a, k):
+        f = lambda x: add(64, mul(64, x, 3), k)
+        g, h = sq, adder(k)
+        return add(64, add(64, f(a), g(a)), h(a))
+
+    def table(i, x):
+        t = [0, 10, 20]
+        ops = [lambda v: add(64, v, t[1]), sq, adder(7)]
+        f = idx(ops, i)
+        y = f(x)
+        s = 0
+        for g in ops:
+            s = add(64, s, g(x))
+        return add(64, mul(64, y, 1000), s)
+
+    def field(x):
+        return add(64, adder(x)(5), 1)
+
+    def tmpl(x):
+        return twice(adder(100), x)
+
+    def copies(a):
+        k, arr, py = a, [1, 2, 3], mul(64, 2, a)
+        kk, a2 = k, arr[2]
+        f = lambda x: add(64, add(64, add(64, x, kk), a2), py)
+        return add(64, f(1), 1000)
+
+    def filled(n, x):
+        b = [sq] * 4
+        for i in range(n):
+            if i % 2 == 0:
+                idx(b, i)
+                b[i] = adder(i)
+        s = 0
+        for i in range(4):
+            s = add(64, s, b[i](x))
+        return s
+
+    def choose(c, x):
+        return (sq if c else adder(3))(x)
+
+    def compose(x, lim):
+        return adder(1)(x) < lim
+
+    def borrowed(w):
+        xs = [1, 2, 3, 4]
+        f = add(64, add(64, add(64, mul(64, xs[0], w), xs[1]), xs[2]), xs[3])
+        return add(64, f, mul(64, xs[3], w))
+
+    def heap_result(n):
+        return add(64, n, 1)
+
+    CASE["poly_stored"] = [
+        ("basic", basic, [[2, 5], [0, 0], [M64, 1], [2**32, 0]]),
+        ("table", table, [[0, 4], [1, 4], [2, 4], [3, 4], [1, M64]]),
+        ("field", field, [[3], [M64 - 4], [M64]]),
+        ("tmpl", tmpl, [[1], [M64 - 200], [M64 - 199]]),
+        ("copies", copies, [[4], [0]]),
+        ("filled", filled, [[0, 3], [4, 3], [5, 3], [3, 2**32]]),
+        ("choose", choose, [[True, 6], [False, 6], [False, M64]]),
+        ("compose", compose, [[3, 5], [4, 5], [M64, 0]]),
+        ("borrowed", borrowed, [[2], [0], [2**62]]),
+        ("heapResult", heap_result, [[3], [0]]),
+        ("traps", sq, [[4], [2**32 - 1], [2**32]]),
+        ("thunk", lambda a: add(64, mul(64, a, 2), mul(64, a, 2)), [[3], [2**62], [2**63]]),
     ]

@@ -1,0 +1,1 @@
+err_poly_stored_self.clv:5:25: not implemented yet: a stored function capturing `g`, a function of its own type (its environment would be recursive; SPEC-v3 §3.5 P6)

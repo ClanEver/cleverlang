@@ -1,0 +1,4 @@
+// SPEC-v3 §3.5 P6: every signature is one enum of the whole program; a signature with a
+// type parameter is not built yet
+fun <T> keep(x: T, f: Fn<(T) -> T>): T = f(x)
+export fun g(a: U64): U64 = a

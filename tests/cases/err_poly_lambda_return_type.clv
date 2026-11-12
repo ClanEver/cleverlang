@@ -1,3 +1,3 @@
-// A function cannot return a function: function types are only parameter types
-// (SPEC-v3 §3.5).
+// A function may return a stored function (SPEC-v3 §3.5 P6), but its value must be one: a
+// lambda or a function, not a number.
 fun adder(k: U32): (U32) -> U32 = k

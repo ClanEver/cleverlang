@@ -1344,7 +1344,47 @@ without an annotation is therefore an error; `val b: Buf<U8> = Buf()` and `Buf<U
 - **Stored closures** (`Fn` values for the program fragment) are stage P6 and are
   defunctionalised: each function type that is stored gets an enum of the lambdas stored at
   that type, with a heap-allocated environment, and an `apply` match. Still no indirect
-  calls.
+  calls. As built (stream `lang-conc`, 2026-11-12):
+  - **Types.** A function type is a value type when written `Fn<(A1, ..) -> R>` anywhere,
+    or `(A1, ..) -> R` anywhere but a parameter (a parameter of that type still makes a
+    template): `val f: (U64) -> U64`, a field `val run: (U64) -> U64`, an element of
+    `Array<(U64) -> U64, 3>`, a result `fun adder(k: U64): (U64) -> U64`, a parameter
+    `f: Fn<(U64) -> U64>` of an ordinary function. Parameters may be borrows
+    (`(&Array<U64, 4>, U64) -> U64`); the result may be a heap value. Each signature is
+    one enum of the program, named `Fn<(A1, ..) -> R>` (so messages show the signature).
+  - **Values.** A lambda `{ x -> .. }` (`{ -> .. }` without parameters, a new form that
+    templates accept too) where a function type is expected, or a plain named
+    function (`val g: (U64) -> U64 = sq`; not a template, generic, `suspend`, `extern`,
+    `kernel` or `comptime` one, and only at its exact signature) is a value: a new variant
+    of the signature's enum, holding the lambda's captures (a named function has none).
+    Closed world: after every function and law is elaborated, `Fn<..>$apply(f: &Fn<..>,
+    args..)` is generated, a `when` over the variants calling each lambda's function with
+    the captures it holds and then the arguments. A value is copied like any enum of
+    scalars.
+  - **Captures are copies.** A stored lambda outlives its scope, so every capture is by
+    value, taken when the lambda is evaluated (a later assignment of the variable does not
+    change the function); assigning a captured variable is an error, and so is capturing a
+    capability. Not built: capturing a heap value (the environment would hold a heap value
+    in an enum, which waits for heap payloads in enums, §1.7), capturing a function of the
+    lambda's own type (a recursive environment, which needs the heap environment the
+    first bullet describes), stored functions inside generic functions and signatures that
+    mention a type parameter, and in constant initializers.
+  - **Calls.** `f(args)` of a local, `r.f(args)` of a record field, and passing a stored
+    function to a template's function parameter (the copy calls `apply` with `&f`). An
+    array element is called through a local (`val f = ops[i]; f(x)`): a call of an
+    arbitrary expression is not parsed.
+  - **Rules.** Stored functions never cross an export or extern boundary (also inside
+    records): their values exist only in one program. `once` stored functions do not
+    exist. Logic and laws: `apply` is an ordinary function, so `Effects` infers it
+    `partial` exactly when some stored lambda or function of its signature is, and logic
+    may call a stored function only when none is (§4.2); laws over code that stores
+    functions are stated and tested like any other. Since every target, the Lean model
+    included, sees only enums, matches and direct calls, all of them run it unchanged.
+  - Tests: `poly_stored` (all targets; a law), `err_poly_stored_*` (assign, heap capture,
+    `once`, signature mismatch, a template, a type parameter, its own type, an untyped
+    lambda, an export, logic calling a stored function whose lambda is `partial`). `err_poly_lambda_store` and `err_poly_lambda_return_type` keep
+    their programs, with the new messages (an untyped lambda; a number where a function is
+    returned).
 
 ### 3.6 Derive
 
@@ -1577,8 +1617,10 @@ of generic impls, `Eq.lawful` and the proofs of the derived laws (they are state
 the generated proofs of delegated laws (`Eq`/`Ord` for arrays and tuples, associated
 constants in constant expressions and unqualified static calls in impls: §16.9.4); for P4: `partial`/`suspend` function
 types, templates in constant initializers, trait methods and operators that are templates,
-`Secret` in function types, and the higher-order Lean form of a template (§15); P6 stored
-closures; `clever expand --sugar` (no stream has built it).
+`Secret` in function types, and the higher-order Lean form of a template (§15); for P6
+(built 2026-11-12, §3.5), heap captures, recursive environments, generic signatures, a
+`Buf` of functions (a `Buf` of enums is not built) and calling an arbitrary expression;
+`clever expand --sugar` (no stream has built it).
 
 ---
 

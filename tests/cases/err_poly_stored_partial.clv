@@ -1,0 +1,14 @@
+// SPEC-v3 §3.5 P6, §4.2: a stored function's `apply` is `partial` when a function stored
+// at its signature is, so logic cannot call it
+partial fun spin(n: U64): U64 {
+  var i = n
+  while (i > 10u64) { i = i - 1u64 }
+  i
+}
+
+fun run(f: Fn<(U64) -> U64>, x: U64): U64 = f(x)
+
+export fun g(x: U64): U64 {
+  val f: (U64) -> U64 = { v -> spin(v) }
+  run(f, x)
+}

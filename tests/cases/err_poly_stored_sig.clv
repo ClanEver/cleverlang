@@ -1,0 +1,6 @@
+// SPEC-v3 §3.5 P6: a named function is stored only at its own signature
+fun sq(x: U64): U64 = x * x
+export fun f(a: U32): U32 {
+  val g: (U32) -> U32 = sq
+  g(a)
+}

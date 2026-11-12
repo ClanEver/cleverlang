@@ -475,6 +475,8 @@ partial def lambdaHeader? : P (Option (Nat × List (Pos × String))) := do
     | fuel + 1 =>
       let tk := tokAt s k
       match tk.tok with
+      -- `{ -> body }`: a lambda without parameters (SPEC-v3 §3.5 P6: a stored `() -> R`)
+      | .arrow => if acc.isEmpty then some (k + 1, []) else none
       | .ident n =>
         let nx := (tokAt s (k + 1)).tok
         if nx == .arrow then some (k + 2, acc ++ [(tk.pos, n)])

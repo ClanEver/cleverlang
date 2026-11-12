@@ -1,0 +1,124 @@
+// SPEC-v3 §3.5 P6: stored functions. A function type written as a value type
+// (`(A) -> R`, or `Fn<(A) -> R>` anywhere) holds a lambda or a named function; it can be
+// kept in variables, fields, arrays and buffers, returned and passed to ordinary functions.
+// Defunctionalised: each signature is an enum of the lambdas and functions stored at it
+// (closed world) and a call is its `apply`, a match; captures are copies.
+
+data Op(val tag: U8, val run: (U64) -> U64)
+
+data Pt(val x: U64, val y: U64)
+
+fun sq(x: U64): U64 = x * x
+
+fun adder(k: U64): (U64) -> U64 = { x -> x + k }
+
+fun twice(f: (U64) -> U64, x: U64): U64 = f(f(x))
+
+fun applyAll(fs: &Array<Fn<(U64) -> U64>, 3>, x: U64): U64 {
+  var s = 0u64
+  for (i in 0u64 until 3u64) {
+    val f = fs[i]
+    s = s + f(x)
+  }
+  s
+}
+
+fun pick(c: Bool, k: U64): (U64) -> U64 = if (c) sq else adder(k)
+
+// a lambda, a named function and a returned closure
+export fun basic(a: U64, k: U64): U64 {
+  val f: (U64) -> U64 = { x -> x * 3u64 + k }
+  val g: Fn<(U64) -> U64> = sq
+  val h = adder(k)
+  f(a) + g(a) + h(a)
+}
+
+// an array of functions, read by index; passed by `&` to an ordinary function
+export fun table(i: U64, x: U64): U64 {
+  val t = [0u64, 10u64, 20u64]
+  val ops: Array<(U64) -> U64, 3> = [{ v -> v + t[1] }, sq, adder(7u64)]
+  val f = ops[i]
+  f(x) * 1000u64 + applyAll(ops, x)
+}
+
+// a function in a record field, called as `o.run(..)`
+export fun field(x: U64): U64 {
+  val o = Op(1u8, adder(x))
+  o.run(5u64) + o.tag.toU64()
+}
+
+// a stored function passed to a template's function parameter
+export fun tmpl(x: U64): U64 {
+  val f: (U64) -> U64 = adder(100u64)
+  twice(f, x)
+}
+
+// captures are copies: changing the variable later does not change the function
+export fun copies(a: U64): U64 {
+  var k = a
+  var arr = [1u64, 2u64, 3u64]
+  val p = Pt(a, 2u64 * a)
+  val f: (U64) -> U64 = { x -> x + k + arr[2] + p.y }
+  k = 1000u64
+  arr[2] = 1000u64
+  f(1u64) + k
+}
+
+// an array of functions filled in a loop (a `Buf` of functions waits for `Buf`s of enums)
+export fun filled(n: U64, x: U64): U64 {
+  var b: Array<(U64) -> U64, 4> = [sq; 4]
+  for (i in 0u64 until n) {
+    if (i % 2u64 == 0u64) { b[i] = adder(i) }
+  }
+  var s = 0u64
+  for (i in 0u64 until 4u64) {
+    val f = b[i]
+    s = s + f(x)
+  }
+  s
+}
+
+// chosen at run time, by a branch
+export fun choose(c: Bool, x: U64): U64 {
+  val f = pick(c, 3u64)
+  f(x)
+}
+
+// a function of one type capturing a function of another
+export fun compose(x: U64, lim: U64): Bool {
+  val inc = adder(1u64)
+  val small: (U64) -> Bool = { v -> inc(v) < lim }
+  small(x)
+}
+
+// borrowed parameters and two parameters
+fun dot(a: &Array<U64, 4>, w: U64): U64 = a[0] * w + a[1] + a[2] + a[3]
+
+export fun borrowed(w: U64): U64 {
+  val f: (&Array<U64, 4>, U64) -> U64 = dot
+  val g: (&Array<U64, 4>, U64) -> U64 = { a, v -> a[3] * v }
+  val xs = [1u64, 2u64, 3u64, 4u64]
+  f(xs, w) + g(xs, w)
+}
+
+// a stored function that allocates its result
+export fun heapResult(n: U64): U64 {
+  val mk: (U64) -> Bytes = { m -> Bytes.zeros(m + 1u64) }
+  val b = mk(n)
+  b.len
+}
+
+// a trap inside a stored function is the call's trap
+export fun traps(x: U64): U64 {
+  val f: (U64) -> U64 = { v -> v * v }
+  f(x)
+}
+
+// a function without parameters: `{ -> body }`
+export fun thunk(a: U64): U64 {
+  val later: () -> U64 = { -> a * 2u64 }
+  later() + later()
+}
+
+// a law over code that stores functions (the Lean model states it; `clever test` checks it)
+law chooseSquares(x: U8): choose(true, x.toU64()) == x.toU64() * x.toU64()

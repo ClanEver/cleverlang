@@ -1,0 +1,5 @@
+// SPEC-v3 §3.5 P6: a stored function may be called any number of times
+export fun f(a: U64): U64 {
+  val g: once(U64) -> U64 = { x -> x + 1u64 }
+  g(a)
+}
