@@ -9,8 +9,8 @@
 #    interpreter's reason;
 #  * the w32 legalization in the reference semantics: `clever run --target js` (the
 #    interpreter on the Flow `clever js` prints) on the programs that exercise limbs,
-#    narrow widths, signed ops and the heap, compared with their .expect files, trap
-#    reasons included (difftest target `interp-w32`);
+#    narrow widths, signed ops, the heap and floats (SPEC-v3 §5.7), compared with their
+#    .expect files, trap reasons included (difftest target `interp-w32`);
 #  * `clever flow --target w32` prints the legalized module, and `clever wgsl` fails as
 #    SPEC-v3 §5.8 says.
 set -euo pipefail
@@ -55,6 +55,11 @@ addChecked|4294967295 1
 sumBytes|[1,2,250]
 reverse|[1,2,3,4,5]
 extend|[10,11] 3
+hyp64|3 4
+hyp64|f64:0x7ff0000000000001 1
+mad32|0.1 3 -0.3
+floor32|-2147483648.5
+floor32|2147483648
 CALLS
 echo "ok script entry"
 
@@ -69,4 +74,4 @@ grep -q "WGSL is not built in v3 (SPEC-v3 §5.8)" <<<"$msg" \
 
 python3 tools/difftest.py --targets interp-w32 --clever "$C" --no-oracle \
   arith_ bitwise carry_ casts compare shifts sgn_ heap_ mem_limit_ par_ u128 sha512 \
-  goldilocks mont blake2b | tail -n 1
+  goldilocks mont blake2b flt_ | tail -n 1

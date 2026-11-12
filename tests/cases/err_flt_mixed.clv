@@ -1,0 +1,2 @@
+// SPEC-v3 §5.7: no implicit conversion between F32 and F64 (`toF64()` is written).
+export fun f(a: F32, b: F64): F64 = a + b

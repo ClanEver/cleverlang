@@ -73,7 +73,7 @@ partial def mutExpr (e : Expr) : List (Change × Expr) :=
     ([Expr.intLit p (v + 1) suf] ++ (if v > 0 then [Expr.intLit p (v - 1) suf] else [])).map
       fun e' => (change e e', e')
   | .boolLit p b => [(change e (.boolLit p !b), .boolLit p !b)]
-  | .unitLit _ | .ident .. => []
+  | .unitLit _ | .ident .. | .floatLit .. => []
   | .unary p op a =>
     (match op with
       | .not | .bnot => [(({ pos := p, text := s!"`{txt e}` -> `{txt a}`" } : Change), a)]

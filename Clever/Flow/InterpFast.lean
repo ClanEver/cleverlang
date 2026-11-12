@@ -1377,6 +1377,9 @@ partial def go (C : Ctx) (frs : Array Frame) (fi : Nat) (f : FFunc) (pc bp : USi
     | .prim dsts p args tys =>
       let pvs := (tys.toList.zip args.toList).map fun (t, a) => (getRV R V bp vbp a).toPVal t
       let rs := p.eval pvs
+      let rs := match p with
+        | .float _ => if rs.length != dsts.size then FloatPrim.splitLimbs rs else rs
+        | _ => rs
       if rs.length != dsts.size then .bail else
       match setRVs R V bp vbp dsts (rs.map RV.ofPVal).toArray with
       | some (R, V) => go C frs fi f (pc + 1) bp vbp R V B H X sp fuel

@@ -191,7 +191,7 @@ def stem (path : String) : String :=
 /-- Is this a declaration with a name of its own in the namespace (not an extension function
 or operator `R$m`, not an `impl` or `@limits`)? -/
 def namedDecl : Decl → Bool
-  | .impl _ | .limits .. | .budget .. => false
+  | .impl _ | .limits .. | .budget .. | .consensus .. => false
   | .func f => !f.name.contains '$'
   | _ => true
 
@@ -278,6 +278,7 @@ partial def Env.ty (env : Env) : TypeExpr → R TypeExpr
 mutual
 partial def Env.expr (env : Env) : Expr → R Expr
   | .intLit p v s => pure (.intLit p v s)
+  | .floatLit p m e b => pure (.floatLit p m e b)
   | .boolLit p b => pure (.boolLit p b)
   | .unitLit p => pure (.unitLit p)
   | .null p => pure (.null p)
@@ -536,6 +537,7 @@ def renameDecl (t : Tables) (opts : Options) (rootPkg : String) (f : PFile) (d :
   let act : R Decl := match d with
     | .limits p h s => pure (.limits p h s)
     | .budget p c => pure (.budget p c)
+    | .consensus p => pure (.consensus p)
     | .loopHints hs => pure (.loopHints hs)
     | .const c => return .const { c with name := gn c.name, ty := ← env.ty c.ty, value := ← env.expr c.value }
     | .data dd => do
@@ -596,7 +598,7 @@ def renameDecl (t : Tables) (opts : Options) (rootPkg : String) (f : PFile) (d :
 /-- The name a kept-ness test uses for a declaration (`impl` has none). -/
 private def keyOf (d : Decl) : Option String :=
   match d with
-  | .impl _ | .limits .. | .budget .. => none
+  | .impl _ | .limits .. | .budget .. | .consensus .. => none
   | d => some d.name
 
 /-- The receiver type's gname of an extension function or operator `G$m`. -/
@@ -626,7 +628,7 @@ def resolve (src : String) (opts : Options := {}) : Except String Resolved := do
       let root := isRoot opts rootPkg f
       if !root then
         match d with
-        | .limits .. | .budget .. => continue
+        | .limits .. | .budget .. | .consensus .. => continue
         | .law _ => if !opts.depLaws then continue
         | _ => pure ()
       if root && opts.wholePackage then
@@ -686,7 +688,7 @@ def resolve (src : String) (opts : Options := {}) : Except String Resolved := do
   let out := (all.zip kept).toList.filterMap fun ((d, _, _), k) => if k then some d else none
   let owner := (all.zip kept).toList.filterMap fun ((d, _, f), k) =>
     if k then (match d with
-      | .impl _ | .limits .. | .budget .. => none
+      | .impl _ | .limits .. | .budget .. | .consensus .. => none
       | d => some (d.name, f.seg.pkg)) else none
   let transparent := t.decls.toList.filterMap fun g => if g.transparent then some g.gname else none
   -- the statement text of every kept law, from its source lines

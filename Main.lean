@@ -527,7 +527,10 @@ def mainCompiler (argv : List String) : IO UInt32 := do
             IO.eprintln ("  " ++ l)
           return 2
 
-def main (argv : List String) : IO UInt32 :=
+def main (argv0 : List String) : IO UInt32 := do
+  -- `--consensus` (SPEC-v3 §5.7) applies to every command that reads a program
+  if argv0.contains "--consensus" then Driver.consensusBuild.set true
+  let argv := argv0.filter (· != "--consensus")
   -- `clever prove` / `clever trust` (SPEC-v1 §11.4, §11.5) and the law tools (§11.1–§11.3)
   -- take the raw arguments
   match Cli.Trust.dispatch argv with

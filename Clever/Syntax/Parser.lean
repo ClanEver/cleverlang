@@ -193,7 +193,7 @@ def assignOpOf : Tok → Option (Option BinOp)
   | _ => none
 
 def canStartExpr : Tok → Bool
-  | .ident _ | .intLit .. | .kw .true | .kw .false | .kw .if | .kw .when
+  | .ident _ | .intLit .. | .floatLit .. | .kw .true | .kw .false | .kw .if | .kw .when
   | .lparen | .lbracket | .lbrace | .minus | .bang | .tilde | .kw .null => true
   | _ => false
 
@@ -559,6 +559,7 @@ partial def parsePrimary : P Expr := do
       return .call t.pos n [.mk bp none (.block bp ss)]
   match t.tok with
   | .intLit v suf _ => bump_; return .intLit t.pos v suf
+  | .floatLit m e b _ => bump_; return .floatLit t.pos m e b
   | .bytesLit bs => bump_; return .bytesLit t.pos bs
   | .strLit texts codes =>
     bump_
@@ -1781,6 +1782,10 @@ partial def parseDecl : P Decl := do
       if dd.capModel.isNone then failAt t.pos "`@world` must be followed by a `cap class`"
       return .data { dd with capWorld := true }
     | d => failAt d.pos "`@world` must be followed by a `cap class`"
+  | .attr "consensus" _ =>
+    -- `@consensus` (SPEC-v3 §5.7): consensus code, no floats
+    bump_
+    return .consensus t.pos
   | .attr "symbol" _ =>
     failAt t.pos "`@symbol(\"sym\")` names the host symbol of a capability member; it is only allowed on an `extern fun` inside a `cap class` (SPEC-v3 §4.6)"
   | .attr n _ => failAt t.pos s!"unknown attribute `@{n}`"

@@ -602,7 +602,16 @@ private partial def cinst (e : CEnv) (labels : List String) : Inst → CM CInst
     unless b < 256 do cerr e s!"memset byte {b} out of range"
     pure (.memset (← caddr e d) b.toUInt8 n)
   | .prim dsts p args => do
-    let sig := p.flowSig
+    -- a float primitive of a module legalized for `w32` takes and gives limbs
+    let sig ← match p with
+      | .float fp => do
+        let fs := fp.flowSig
+        if fs.params.length != args.length || fs.results.length != dsts.length then pure fp.limbSig
+        else
+          let ats ← args.mapM fun a => do pure (← cop e a).2
+          let dts ← dsts.mapM (localTy e)
+          pure (if ats == fs.params && dts == fs.results then fs else fp.limbSig)
+      | _ => pure p.flowSig
     unless sig.params.length == args.length do
       cerr e s!"primitive {p.name}: {args.length} arguments, expected {sig.params.length}"
     unless sig.results.length == dsts.length do
@@ -1143,6 +1152,10 @@ partial def exec (P : Prog) (f : CFunc) (depth : Nat) (body : Array CInst) (i : 
       | some vals =>
         let pvs := (tys.toList.zip vals.toList).map fun (t, r) => r.toPVal t
         let rs := p.eval pvs
+        -- a float primitive of a module legalized for `w32` gives limbs
+        let rs := match p with
+          | .float _ => if rs.length != dsts.size then FloatPrim.splitLimbs rs else rs
+          | _ => rs
         if rs.length != dsts.size then
           errR s!"Interp: in `{f.name}`: primitive {p.name} returned {rs.length} values" L M sp fuel
         else exec P f depth body (i + 1) (setDsts L dsts (rs.map RV.ofPVal).toArray) M sp fuel
@@ -1417,7 +1430,7 @@ def coreW : Core.Width → W
 /-- Flow width of a scalar Core type (`Unit` has none). -/
 def scalarW? : Ty → Option W
   | .bool => some .w1
-  | .uint w | .sint w => some (coreW w)
+  | .uint w | .sint w | .float w => some (coreW w)
   | _ => none
 
 /-- Write `v : t` at `off` (layout from `Core.Ty.sizeOf`/`alignOf`/`fieldOffsets`). -/
@@ -1425,7 +1438,8 @@ partial def encode (env : RecordEnv) (t : Ty) (v : Value) (M : ByteArray) (off :
     Except String ByteArray :=
   match t, v with
   | .bool, .bool b => pure (M.set! off (if b then 1 else 0))
-  | .uint w, .uint _ n | .sint w, .sint _ n => pure (storeBytes M off n w.bytes)
+  | .uint w, .uint _ n | .sint w, .sint _ n | .float w, .float _ n =>
+    pure (storeBytes M off n w.bytes)
   | .unit, .unit => pure M
   | .array e _, .array _ xs | .slice e, .slice _ xs => do
     let stride := Ty.sizeOf env e
@@ -1469,6 +1483,7 @@ partial def decode (env : RecordEnv) (t : Ty) (M : ByteArray) (off : Nat) :
     | b => throw s!"Interp: Bool in memory at {off} holds byte {b} (not 0/1)"
   | .uint w => pure (.uint w (readBytes off w.bytes 0))
   | .sint w => pure (.sint w (readBytes off w.bytes 0))
+  | .float w => pure (.float w (readBytes off w.bytes 0))
   | .unit => pure .unit
   | .array e n => do
     let stride := Ty.sizeOf env e
@@ -1632,7 +1647,7 @@ def runFunctionVia (call : CallFn) (cfg : Config) (core : Core.Program) (m : Mod
     if p.mode == .own && p.ty.isScalar then
       match v with
       | .bool b => logical := logical ++ [.bv .w1 (if b then 1 else 0)]
-      | .uint w n | .sint w n => logical := logical ++ [.bv (coreW w) n]
+      | .uint w n | .sint w n | .float w n => logical := logical ++ [.bv (coreW w) n]
       | _ => pure ()
     else if p.ty.isHeap then
       let .buf e xs := v | throw s!"Interp: argument {v.render} of `{fn}` is not a heap value"
@@ -1690,6 +1705,7 @@ def runFunctionVia (call : CallFn) (cfg : Config) (core : Core.Program) (m : Mod
           | .bool => pure (Core.Value.bool (n == 1))
           | .uint cw => pure (Core.Value.uint cw n)
           | .sint cw => pure (Core.Value.sint cw n)
+          | .float cw => pure (Core.Value.float cw n)
           | t => throw s!"Interp: bad result type {t} of `{fn}`"
         match cf.ret, vs with
         | .tuple _, vs => pure (Core.Value.tuple vs)

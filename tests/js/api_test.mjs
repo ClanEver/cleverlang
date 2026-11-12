@@ -123,6 +123,21 @@ for (const n of [0, 1, 7, 64, 1000]) {
   }
 }
 
+// floats: F64 against JS arithmetic, F32 against Math.fround (fma: exact for these small
+// integers), truncation traps outside I32
+for (const [a, b] of [[3, 4], [0.1, 0.2], [1e200, 1e200], [-0, 0], [NaN, 1]]) {
+  eq(`hyp64 ${a} ${b}`, Object.is(api.hyp64(a, b), Math.sqrt(a * a + b * b)) ||
+    (Number.isNaN(api.hyp64(a, b)) && Number.isNaN(Math.sqrt(a * a + b * b))), true);
+}
+eq("mad32 1.5 2 0.1", api.mad32(1.5, 2, 0.1), Math.fround(3 + Math.fround(0.1)));
+eq("mad32 rounds its inputs", api.mad32(0.1, 1, 0), Math.fround(0.1));
+eq("floor32 -7.9", api.floor32(-7.9), -7);
+{
+  let got;
+  try { got = api.floor32(3e9); } catch (e) { got = e instanceof mod.CleverTrap ? `trap: ${e.reason}` : `error: ${e}`; }
+  eq("floor32 3e9", got, "trap: overflow");
+}
+
 if (bad.length) {
   for (const b of bad.slice(0, 20)) console.log("FAIL " + b);
   console.log(`${bad.length} of ${checks} checks failed`);

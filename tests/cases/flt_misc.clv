@@ -1,0 +1,54 @@
+// Floats in ordinary code (SPEC-v3 §5.7): literals rounded to nearest even (subnormal,
+// overflowing and halfway ones), float slices and arrays in memory, float loop state, `fma`
+// written by hand, comparisons as branch conditions. Expected values: tools/expects/floats.py.
+
+export fun lits32a(): (F32, F32, F32, F32, F32, F32, F32) =
+  (1.5f32, 0.1f32, -2.5e3f32, 3.4028235e38f32, 3.4028236e38f32, 1e39f32, 1.17549435e-38f32)
+
+export fun lits32b(): (F32, F32, F32, F32, F32, F32) =
+  (1e-45f32, 7e-46f32, -1.4e-45f32, 16777217f32, 0.0f32, -0.0f32)
+
+export fun lits64a(): (F64, F64, F64, F64, F64) =
+  (0.1, 1.7976931348623157e308, 1.7976931348623159e308, 4.9e-324, 2.4e-324)
+
+export fun lits64b(): (F64, F64, F64, F64, F64) =
+  (2.5e-324, 9007199254740993f64, 123456789.125, -0.0, 1e-400)
+
+export fun dot(xs: &Slice<F64>, ys: &Slice<F64>): F64 {
+  var acc = 0.0f64
+  for (i in 0u64 until xs.len) {
+    if (i < ys.len) { acc = acc + xs[i] * ys[i] }
+  }
+  return acc
+}
+
+export fun harmonic(n: U32): F32 {
+  var acc = 0.0f32
+  var k = 1u32
+  while (k <= n) decreases (n + 1u32 - k) {
+    acc = acc + 1.0f32 / k.toF32()
+    k = k + 1u32
+  }
+  return acc
+}
+
+export fun kahan(n: U32): F64 {
+  var s = 0.0f64
+  var c = 0.0f64
+  for (i in 0u32 until n) {
+    val y = 0.1f64 - c
+    val t = s + y
+    c = (t - s) - y
+    s = t
+  }
+  return s
+}
+
+export fun scale(xs: &mut Array<F32, 4>, k: F32) {
+  for (i in 0 until 4) { xs[i] = xs[i] * k }
+}
+
+export fun poly(x: F64): F64 = 2.0f64.fma(x, -3.0f64).fma(x, 0.5f64)
+
+export fun clamp(x: F32): F32 =
+  if (x < -1.0f32) { -1.0f32 } else if (x > 1.0f32) { 1.0f32 } else { x }

@@ -65,7 +65,7 @@ def wOf : Width → W
 /-- Flow width of a scalar non-`Unit` Core type (`Bool` ↦ `w1`). -/
 def scalarW? : Ty → Option W
   | .bool => some .w1
-  | .uint w | .sint w => some (wOf w)
+  | .uint w | .sint w | .float w => some (wOf w)
   | _ => none
 
 /-- Flow type of a Core value that lives in a local: `Bool`, `U*`, `Vec`, and the handle
@@ -371,7 +371,7 @@ def stabilize (o : Operand) : M Operand := do
 
 def valueOperand : Value → Option Operand
   | .bool b => some (.imm .w1 (if b then 1 else 0))
-  | .uint w n | .sint w n => some (.imm (wOf w) n)
+  | .uint w n | .sint w n | .float w n => some (.imm (wOf w) n)
   | _ => none
 
 def constOperand (n : String) : M (Option Operand) := do
@@ -847,6 +847,18 @@ partial def scalar (e : Core.Expr) : M (Option Operand) := do
     let v ← need (← scalar a)
     let tw ← wOfTy t
     let fw ← wOfTy a.ty
+    if a.ty.isFloat then
+      -- a float truncated toward zero (SPEC-v3 §5.7): `overflow` unless it fits, then the
+      -- conversion (total: `0` where it does not fit, so the optimizer may move it)
+      let sg := t.isSInt
+      let ok ← fresh (.bv .w1)
+      emit (.prim [ok] (.float (.toIntOk sg fw tw)) [v])
+      let bad ← fresh (.bv .w1)
+      emit (.not bad .w1 (.local ok))
+      trapIf (.local bad) .overflow
+      let d ← fresh (.bv tw)
+      emit (.prim [d] (.float (.toInt sg fw tw)) [v])
+      return some (.local d)
     if k == .checked then
       -- `x.checkedT()` (SPEC-v2 §2.3): overflow iff the number is outside `T`, decided at
       -- the source width, then the bits are converted
@@ -2383,7 +2395,7 @@ partial def writeValue (env : RecordEnv) (buf : Array UInt8) (off : Nat) (v : Va
     Array UInt8 :=
   match v with
   | .bool b => buf.set! off (if b then 1 else 0)
-  | .uint w n | .sint w n =>
+  | .uint w n | .sint w n | .float w n =>
     (List.range w.bytes).foldl (fun b k => b.set! (off + k) (UInt8.ofNat ((n >>> (8 * k)) % 256)))
       buf
   | .unit => buf

@@ -1,0 +1,3 @@
+// SPEC-v3 §5.7: a float becomes an integer only by truncation (`truncU32`, which traps on
+// NaN, ±∞ and out of range), not by `toU32`.
+export fun f(a: F32): U32 = a.toU32()

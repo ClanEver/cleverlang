@@ -1,0 +1,2 @@
+// SPEC-v3 §5.7: floats have `+ - * /`, no `%` and no bit operators.
+export fun f(a: F64, b: F64): F64 = a % b

@@ -1,0 +1,6 @@
+// SPEC-v3 §5.7: floats implement neither `Eq` nor `Ord` (NaN is not equal to itself), so a
+// record with a float field cannot derive them.
+@derive(Eq)
+data Sample(val id: U32, val value: F32)
+
+export fun same(a: U32): Bool = Sample(a, 1.0f32) == Sample(a, 1.0f32)

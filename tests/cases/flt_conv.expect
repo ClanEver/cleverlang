@@ -1,0 +1,998 @@
+>>> widen f32:0x0
+f64:0x0000000000000000
+>>> widen f32:0x80000000
+f64:0x8000000000000000
+>>> widen f32:0x3f800000
+f64:0x3ff0000000000000
+>>> widen f32:0xbf800000
+f64:0xbff0000000000000
+>>> widen f32:0x3dcccccd
+f64:0x3fb99999a0000000
+>>> widen f32:0x40400000
+f64:0x4008000000000000
+>>> widen f32:0x7f800000
+f64:0x7ff0000000000000
+>>> widen f32:0xff800000
+f64:0xfff0000000000000
+>>> widen f32:0x7fc00000
+f64:0x7ff8000000000000
+>>> widen f32:0x7f800001
+f64:0x7ff8000000000000
+>>> widen f32:0xffc00000
+f64:0x7ff8000000000000
+>>> widen f32:0x7f7fffff
+f64:0x47efffffe0000000
+>>> widen f32:0x800000
+f64:0x3810000000000000
+>>> widen f32:0x7fffff
+f64:0x380fffffc0000000
+>>> widen f32:0x1
+f64:0x36a0000000000000
+>>> widen f32:0x80000001
+f64:0xb6a0000000000000
+>>> widen f32:0x4b800001
+f64:0x4170000020000000
+>>> widen f32:0x3f7fffff
+f64:0x3fefffffe0000000
+>>> widen f32:0x12345
+f64:0x37a2345000000000
+>>> narrow f64:0x0
+f32:0x00000000
+>>> narrow f64:0x8000000000000000
+f32:0x80000000
+>>> narrow f64:0x3ff0000000000000
+f32:0x3f800000
+>>> narrow f64:0xbff0000000000000
+f32:0xbf800000
+>>> narrow f64:0x3fb999999999999a
+f32:0x3dcccccd
+>>> narrow f64:0x4008000000000000
+f32:0x40400000
+>>> narrow f64:0x7ff0000000000000
+f32:0x7f800000
+>>> narrow f64:0xfff0000000000000
+f32:0xff800000
+>>> narrow f64:0x7ff8000000000000
+f32:0x7fc00000
+>>> narrow f64:0x7ff0000000000001
+f32:0x7fc00000
+>>> narrow f64:0xfff8000000000000
+f32:0x7fc00000
+>>> narrow f64:0x7fefffffffffffff
+f32:0x7f800000
+>>> narrow f64:0x10000000000000
+f32:0x00000000
+>>> narrow f64:0xfffffffffffff
+f32:0x00000000
+>>> narrow f64:0x1
+f32:0x00000000
+>>> narrow f64:0x8000000000000001
+f32:0x80000000
+>>> narrow f64:0x4340000000000001
+f32:0x5a000000
+>>> narrow f64:0x3ff0000010000000
+f32:0x3f800000
+>>> narrow f64:0x3ff0000030000000
+f32:0x3f800002
+>>> narrow f64:0x3ff0000010000001
+f32:0x3f800001
+>>> narrow f64:0x47efffffe0000000
+f32:0x7f7fffff
+>>> narrow f64:0x47efffffdfffffff
+f32:0x7f7fffff
+>>> narrow f64:0x36a0000000000000
+f32:0x00000001
+>>> narrow f64:0x3690000000000000
+f32:0x00000000
+>>> narrow f64:0x3690000000000001
+f32:0x00000001
+>>> narrow f64:0xb690000000000000
+f32:0x80000000
+>>> narrow f64:0x380ffffff0000000
+f32:0x00800000
+>>> same f32:0x3fc00000 f64:0x7ff0000000000001
+(f32:0x3fc00000, f64:0x7ff8000000000000)
+>>> f32fromU8 0
+f32:0x00000000
+>>> f32fromU8 1
+f32:0x3f800000
+>>> f32fromU8 2
+f32:0x40000000
+>>> f32fromU8 3
+f32:0x40400000
+>>> f32fromU8 254
+f32:0x437e0000
+>>> f32fromU8 255
+f32:0x437f0000
+>>> f32toU8 f32:0x0
+0
+>>> f32toU8 f32:0x437f0000
+255
+>>> f32toU8 f32:0xbf800000
+trap: overflow
+>>> f32toU8 f32:0x43800000
+trap: overflow
+>>> f32toU8 f32:0xbf000000
+0
+>>> f32toU8 f32:0x437f8000
+255
+>>> f32toU8 f32:0xbf666666
+0
+>>> f32toU8 f32:0x40600000
+3
+>>> f32toU8 f32:0xc0600000
+trap: overflow
+>>> f32toU8 f32:0x43ff0000
+trap: overflow
+>>> f32toU8 f32:0x1
+0
+>>> f32toU8 f32:0x437fffff
+255
+>>> f32toU8 f32:0x43800001
+trap: overflow
+>>> f32toU8 f32:0x80000000
+0
+>>> f32toU8 f32:0x7f800000
+trap: overflow
+>>> f32toU8 f32:0xff800000
+trap: overflow
+>>> f32toU8 f32:0x7fc00000
+trap: overflow
+>>> f32toU8 f32:0xffc00000
+trap: overflow
+>>> f64fromU8 0
+f64:0x0000000000000000
+>>> f64fromU8 1
+f64:0x3ff0000000000000
+>>> f64fromU8 2
+f64:0x4000000000000000
+>>> f64fromU8 3
+f64:0x4008000000000000
+>>> f64fromU8 254
+f64:0x406fc00000000000
+>>> f64fromU8 255
+f64:0x406fe00000000000
+>>> f64toU8 f64:0x0
+0
+>>> f64toU8 f64:0x406fe00000000000
+255
+>>> f64toU8 f64:0xbff0000000000000
+trap: overflow
+>>> f64toU8 f64:0x4070000000000000
+trap: overflow
+>>> f64toU8 f64:0xbfe0000000000000
+0
+>>> f64toU8 f64:0x406ff00000000000
+255
+>>> f64toU8 f64:0xbfeccccccccccccd
+0
+>>> f64toU8 f64:0x400c000000000000
+3
+>>> f64toU8 f64:0xc00c000000000000
+trap: overflow
+>>> f64toU8 f64:0x407fe00000000000
+trap: overflow
+>>> f64toU8 f64:0x1
+0
+>>> f64toU8 f64:0x406fffffffffffff
+255
+>>> f64toU8 f64:0x4070000000000001
+trap: overflow
+>>> f64toU8 f64:0x8000000000000000
+0
+>>> f64toU8 f64:0x7ff0000000000000
+trap: overflow
+>>> f64toU8 f64:0xfff0000000000000
+trap: overflow
+>>> f64toU8 f64:0x7ff8000000000000
+trap: overflow
+>>> f64toU8 f64:0xfff8000000000000
+trap: overflow
+>>> f32fromU16 0
+f32:0x00000000
+>>> f32fromU16 1
+f32:0x3f800000
+>>> f32fromU16 2
+f32:0x40000000
+>>> f32fromU16 3
+f32:0x40400000
+>>> f32fromU16 65534
+f32:0x477ffe00
+>>> f32fromU16 65535
+f32:0x477fff00
+>>> f32toU16 f32:0x0
+0
+>>> f32toU16 f32:0x477fff00
+65535
+>>> f32toU16 f32:0xbf800000
+trap: overflow
+>>> f32toU16 f32:0x47800000
+trap: overflow
+>>> f32toU16 f32:0xbf000000
+0
+>>> f32toU16 f32:0x477fff80
+65535
+>>> f32toU16 f32:0xbf666666
+0
+>>> f32toU16 f32:0x40600000
+3
+>>> f32toU16 f32:0xc0600000
+trap: overflow
+>>> f32toU16 f32:0x47ffff00
+trap: overflow
+>>> f32toU16 f32:0x1
+0
+>>> f32toU16 f32:0x477fffff
+65535
+>>> f32toU16 f32:0x47800001
+trap: overflow
+>>> f32toU16 f32:0x80000000
+0
+>>> f32toU16 f32:0x7f800000
+trap: overflow
+>>> f32toU16 f32:0xff800000
+trap: overflow
+>>> f32toU16 f32:0x7fc00000
+trap: overflow
+>>> f32toU16 f32:0xffc00000
+trap: overflow
+>>> f64fromU16 0
+f64:0x0000000000000000
+>>> f64fromU16 1
+f64:0x3ff0000000000000
+>>> f64fromU16 2
+f64:0x4000000000000000
+>>> f64fromU16 3
+f64:0x4008000000000000
+>>> f64fromU16 65534
+f64:0x40efffc000000000
+>>> f64fromU16 65535
+f64:0x40efffe000000000
+>>> f64toU16 f64:0x0
+0
+>>> f64toU16 f64:0x40efffe000000000
+65535
+>>> f64toU16 f64:0xbff0000000000000
+trap: overflow
+>>> f64toU16 f64:0x40f0000000000000
+trap: overflow
+>>> f64toU16 f64:0xbfe0000000000000
+0
+>>> f64toU16 f64:0x40effff000000000
+65535
+>>> f64toU16 f64:0xbfeccccccccccccd
+0
+>>> f64toU16 f64:0x400c000000000000
+3
+>>> f64toU16 f64:0xc00c000000000000
+trap: overflow
+>>> f64toU16 f64:0x40ffffe000000000
+trap: overflow
+>>> f64toU16 f64:0x1
+0
+>>> f64toU16 f64:0x40efffffffffffff
+65535
+>>> f64toU16 f64:0x40f0000000000001
+trap: overflow
+>>> f64toU16 f64:0x8000000000000000
+0
+>>> f64toU16 f64:0x7ff0000000000000
+trap: overflow
+>>> f64toU16 f64:0xfff0000000000000
+trap: overflow
+>>> f64toU16 f64:0x7ff8000000000000
+trap: overflow
+>>> f64toU16 f64:0xfff8000000000000
+trap: overflow
+>>> f32fromU32 0
+f32:0x00000000
+>>> f32fromU32 1
+f32:0x3f800000
+>>> f32fromU32 2
+f32:0x40000000
+>>> f32fromU32 3
+f32:0x40400000
+>>> f32fromU32 4294967294
+f32:0x4f800000
+>>> f32fromU32 4294967295
+f32:0x4f800000
+>>> f32fromU32 16777217
+f32:0x4b800000
+>>> f32fromU32 2147483649
+f32:0x4f000000
+>>> f32fromU32 2147483519
+f32:0x4effffff
+>>> f32fromU32 4294967167
+f32:0x4f7fffff
+>>> f32toU32 f32:0x0
+0
+>>> f32toU32 f32:0x4f800000
+trap: overflow
+>>> f32toU32 f32:0xbf800000
+trap: overflow
+>>> f32toU32 f32:0xbf000000
+0
+>>> f32toU32 f32:0xbf666666
+0
+>>> f32toU32 f32:0x40600000
+3
+>>> f32toU32 f32:0xc0600000
+trap: overflow
+>>> f32toU32 f32:0x50000000
+trap: overflow
+>>> f32toU32 f32:0x1
+0
+>>> f32toU32 f32:0x4f7fffff
+4294967040
+>>> f32toU32 f32:0x4f800001
+trap: overflow
+>>> f32toU32 f32:0x80000000
+0
+>>> f32toU32 f32:0x7f800000
+trap: overflow
+>>> f32toU32 f32:0xff800000
+trap: overflow
+>>> f32toU32 f32:0x7fc00000
+trap: overflow
+>>> f32toU32 f32:0xffc00000
+trap: overflow
+>>> f64fromU32 0
+f64:0x0000000000000000
+>>> f64fromU32 1
+f64:0x3ff0000000000000
+>>> f64fromU32 2
+f64:0x4000000000000000
+>>> f64fromU32 3
+f64:0x4008000000000000
+>>> f64fromU32 4294967294
+f64:0x41efffffffc00000
+>>> f64fromU32 4294967295
+f64:0x41efffffffe00000
+>>> f64fromU32 16777217
+f64:0x4170000010000000
+>>> f64fromU32 2147483649
+f64:0x41e0000000200000
+>>> f64fromU32 2147483519
+f64:0x41dfffffdfc00000
+>>> f64fromU32 4294967167
+f64:0x41efffffefe00000
+>>> f64toU32 f64:0x0
+0
+>>> f64toU32 f64:0x41efffffffe00000
+4294967295
+>>> f64toU32 f64:0xbff0000000000000
+trap: overflow
+>>> f64toU32 f64:0x41f0000000000000
+trap: overflow
+>>> f64toU32 f64:0xbfe0000000000000
+0
+>>> f64toU32 f64:0x41effffffff00000
+4294967295
+>>> f64toU32 f64:0xbfeccccccccccccd
+0
+>>> f64toU32 f64:0x400c000000000000
+3
+>>> f64toU32 f64:0xc00c000000000000
+trap: overflow
+>>> f64toU32 f64:0x41ffffffffe00000
+trap: overflow
+>>> f64toU32 f64:0x1
+0
+>>> f64toU32 f64:0x41efffffffffffff
+4294967295
+>>> f64toU32 f64:0x41f0000000000001
+trap: overflow
+>>> f64toU32 f64:0x8000000000000000
+0
+>>> f64toU32 f64:0x7ff0000000000000
+trap: overflow
+>>> f64toU32 f64:0xfff0000000000000
+trap: overflow
+>>> f64toU32 f64:0x7ff8000000000000
+trap: overflow
+>>> f64toU32 f64:0xfff8000000000000
+trap: overflow
+>>> f32fromU64 0
+f32:0x00000000
+>>> f32fromU64 1
+f32:0x3f800000
+>>> f32fromU64 2
+f32:0x40000000
+>>> f32fromU64 3
+f32:0x40400000
+>>> f32fromU64 18446744073709551614
+f32:0x5f800000
+>>> f32fromU64 18446744073709551615
+f32:0x5f800000
+>>> f32fromU64 16777217
+f32:0x4b800000
+>>> f32fromU64 9007199254740993
+f32:0x5a000000
+>>> f32fromU64 2147483649
+f32:0x4f000000
+>>> f32fromU64 2147483519
+f32:0x4effffff
+>>> f32fromU64 4294967167
+f32:0x4f7fffff
+>>> f32fromU64 1311768467463790321
+f32:0x5d91a2b4
+>>> f32toU64 f32:0x0
+0
+>>> f32toU64 f32:0x5f800000
+trap: overflow
+>>> f32toU64 f32:0xbf800000
+trap: overflow
+>>> f32toU64 f32:0xbf000000
+0
+>>> f32toU64 f32:0xbf666666
+0
+>>> f32toU64 f32:0x40600000
+3
+>>> f32toU64 f32:0xc0600000
+trap: overflow
+>>> f32toU64 f32:0x60000000
+trap: overflow
+>>> f32toU64 f32:0x1
+0
+>>> f32toU64 f32:0x5f7fffff
+18446742974197923840
+>>> f32toU64 f32:0x5f800001
+trap: overflow
+>>> f32toU64 f32:0x80000000
+0
+>>> f32toU64 f32:0x7f800000
+trap: overflow
+>>> f32toU64 f32:0xff800000
+trap: overflow
+>>> f32toU64 f32:0x7fc00000
+trap: overflow
+>>> f32toU64 f32:0xffc00000
+trap: overflow
+>>> f64fromU64 0
+f64:0x0000000000000000
+>>> f64fromU64 1
+f64:0x3ff0000000000000
+>>> f64fromU64 2
+f64:0x4000000000000000
+>>> f64fromU64 3
+f64:0x4008000000000000
+>>> f64fromU64 18446744073709551614
+f64:0x43f0000000000000
+>>> f64fromU64 18446744073709551615
+f64:0x43f0000000000000
+>>> f64fromU64 16777217
+f64:0x4170000010000000
+>>> f64fromU64 9007199254740993
+f64:0x4340000000000000
+>>> f64fromU64 2147483649
+f64:0x41e0000000200000
+>>> f64fromU64 2147483519
+f64:0x41dfffffdfc00000
+>>> f64fromU64 4294967167
+f64:0x41efffffefe00000
+>>> f64fromU64 1311768467463790321
+f64:0x43b23456789abcdf
+>>> f64toU64 f64:0x0
+0
+>>> f64toU64 f64:0x43f0000000000000
+trap: overflow
+>>> f64toU64 f64:0xbff0000000000000
+trap: overflow
+>>> f64toU64 f64:0xbfe0000000000000
+0
+>>> f64toU64 f64:0xbfeccccccccccccd
+0
+>>> f64toU64 f64:0x400c000000000000
+3
+>>> f64toU64 f64:0xc00c000000000000
+trap: overflow
+>>> f64toU64 f64:0x4400000000000000
+trap: overflow
+>>> f64toU64 f64:0x1
+0
+>>> f64toU64 f64:0x43efffffffffffff
+18446744073709549568
+>>> f64toU64 f64:0x43f0000000000001
+trap: overflow
+>>> f64toU64 f64:0x8000000000000000
+0
+>>> f64toU64 f64:0x7ff0000000000000
+trap: overflow
+>>> f64toU64 f64:0xfff0000000000000
+trap: overflow
+>>> f64toU64 f64:0x7ff8000000000000
+trap: overflow
+>>> f64toU64 f64:0xfff8000000000000
+trap: overflow
+>>> f32fromI8 -128
+f32:0xc3000000
+>>> f32fromI8 -127
+f32:0xc2fe0000
+>>> f32fromI8 -3
+f32:0xc0400000
+>>> f32fromI8 -1
+f32:0xbf800000
+>>> f32fromI8 0
+f32:0x00000000
+>>> f32fromI8 1
+f32:0x3f800000
+>>> f32fromI8 126
+f32:0x42fc0000
+>>> f32fromI8 127
+f32:0x42fe0000
+>>> f32toI8 f32:0xc3000000
+-128
+>>> f32toI8 f32:0x42fe0000
+127
+>>> f32toI8 f32:0xc3010000
+trap: overflow
+>>> f32toI8 f32:0x43000000
+trap: overflow
+>>> f32toI8 f32:0xc3008000
+-128
+>>> f32toI8 f32:0x42ff0000
+127
+>>> f32toI8 f32:0xbf000000
+0
+>>> f32toI8 f32:0xbf666666
+0
+>>> f32toI8 f32:0x40600000
+3
+>>> f32toI8 f32:0xc0600000
+-3
+>>> f32toI8 f32:0x437e0000
+trap: overflow
+>>> f32toI8 f32:0xc3808000
+trap: overflow
+>>> f32toI8 f32:0xc2ffffff
+-127
+>>> f32toI8 f32:0xc3000001
+-128
+>>> f32toI8 f32:0x42ffffff
+127
+>>> f32toI8 f32:0x43000001
+trap: overflow
+>>> f32toI8 f32:0x0
+0
+>>> f32toI8 f32:0x80000000
+0
+>>> f32toI8 f32:0x7f800000
+trap: overflow
+>>> f32toI8 f32:0xff800000
+trap: overflow
+>>> f32toI8 f32:0x7fc00000
+trap: overflow
+>>> f32toI8 f32:0xffc00000
+trap: overflow
+>>> f32toI8 f32:0x1
+0
+>>> f64fromI8 -128
+f64:0xc060000000000000
+>>> f64fromI8 -127
+f64:0xc05fc00000000000
+>>> f64fromI8 -3
+f64:0xc008000000000000
+>>> f64fromI8 -1
+f64:0xbff0000000000000
+>>> f64fromI8 0
+f64:0x0000000000000000
+>>> f64fromI8 1
+f64:0x3ff0000000000000
+>>> f64fromI8 126
+f64:0x405f800000000000
+>>> f64fromI8 127
+f64:0x405fc00000000000
+>>> f64toI8 f64:0xc060000000000000
+-128
+>>> f64toI8 f64:0x405fc00000000000
+127
+>>> f64toI8 f64:0xc060200000000000
+trap: overflow
+>>> f64toI8 f64:0x4060000000000000
+trap: overflow
+>>> f64toI8 f64:0xc060100000000000
+-128
+>>> f64toI8 f64:0x405fe00000000000
+127
+>>> f64toI8 f64:0xbfe0000000000000
+0
+>>> f64toI8 f64:0xbfeccccccccccccd
+0
+>>> f64toI8 f64:0x400c000000000000
+3
+>>> f64toI8 f64:0xc00c000000000000
+-3
+>>> f64toI8 f64:0x406fc00000000000
+trap: overflow
+>>> f64toI8 f64:0xc070100000000000
+trap: overflow
+>>> f64toI8 f64:0xc05fffffffffffff
+-127
+>>> f64toI8 f64:0xc060000000000001
+-128
+>>> f64toI8 f64:0x405fffffffffffff
+127
+>>> f64toI8 f64:0x4060000000000001
+trap: overflow
+>>> f64toI8 f64:0x0
+0
+>>> f64toI8 f64:0x8000000000000000
+0
+>>> f64toI8 f64:0x7ff0000000000000
+trap: overflow
+>>> f64toI8 f64:0xfff0000000000000
+trap: overflow
+>>> f64toI8 f64:0x7ff8000000000000
+trap: overflow
+>>> f64toI8 f64:0xfff8000000000000
+trap: overflow
+>>> f64toI8 f64:0x1
+0
+>>> f32fromI16 -32768
+f32:0xc7000000
+>>> f32fromI16 -32767
+f32:0xc6fffe00
+>>> f32fromI16 -3
+f32:0xc0400000
+>>> f32fromI16 -1
+f32:0xbf800000
+>>> f32fromI16 0
+f32:0x00000000
+>>> f32fromI16 1
+f32:0x3f800000
+>>> f32fromI16 32766
+f32:0x46fffc00
+>>> f32fromI16 32767
+f32:0x46fffe00
+>>> f32toI16 f32:0xc7000000
+-32768
+>>> f32toI16 f32:0x46fffe00
+32767
+>>> f32toI16 f32:0xc7000100
+trap: overflow
+>>> f32toI16 f32:0x47000000
+trap: overflow
+>>> f32toI16 f32:0xc7000080
+-32768
+>>> f32toI16 f32:0x46ffff00
+32767
+>>> f32toI16 f32:0xbf000000
+0
+>>> f32toI16 f32:0xbf666666
+0
+>>> f32toI16 f32:0x40600000
+3
+>>> f32toI16 f32:0xc0600000
+-3
+>>> f32toI16 f32:0x477ffe00
+trap: overflow
+>>> f32toI16 f32:0xc7800080
+trap: overflow
+>>> f32toI16 f32:0xc6ffffff
+-32767
+>>> f32toI16 f32:0xc7000001
+-32768
+>>> f32toI16 f32:0x46ffffff
+32767
+>>> f32toI16 f32:0x47000001
+trap: overflow
+>>> f32toI16 f32:0x0
+0
+>>> f32toI16 f32:0x80000000
+0
+>>> f32toI16 f32:0x7f800000
+trap: overflow
+>>> f32toI16 f32:0xff800000
+trap: overflow
+>>> f32toI16 f32:0x7fc00000
+trap: overflow
+>>> f32toI16 f32:0xffc00000
+trap: overflow
+>>> f32toI16 f32:0x1
+0
+>>> f64fromI16 -32768
+f64:0xc0e0000000000000
+>>> f64fromI16 -32767
+f64:0xc0dfffc000000000
+>>> f64fromI16 -3
+f64:0xc008000000000000
+>>> f64fromI16 -1
+f64:0xbff0000000000000
+>>> f64fromI16 0
+f64:0x0000000000000000
+>>> f64fromI16 1
+f64:0x3ff0000000000000
+>>> f64fromI16 32766
+f64:0x40dfff8000000000
+>>> f64fromI16 32767
+f64:0x40dfffc000000000
+>>> f64toI16 f64:0xc0e0000000000000
+-32768
+>>> f64toI16 f64:0x40dfffc000000000
+32767
+>>> f64toI16 f64:0xc0e0002000000000
+trap: overflow
+>>> f64toI16 f64:0x40e0000000000000
+trap: overflow
+>>> f64toI16 f64:0xc0e0001000000000
+-32768
+>>> f64toI16 f64:0x40dfffe000000000
+32767
+>>> f64toI16 f64:0xbfe0000000000000
+0
+>>> f64toI16 f64:0xbfeccccccccccccd
+0
+>>> f64toI16 f64:0x400c000000000000
+3
+>>> f64toI16 f64:0xc00c000000000000
+-3
+>>> f64toI16 f64:0x40efffc000000000
+trap: overflow
+>>> f64toI16 f64:0xc0f0001000000000
+trap: overflow
+>>> f64toI16 f64:0xc0dfffffffffffff
+-32767
+>>> f64toI16 f64:0xc0e0000000000001
+-32768
+>>> f64toI16 f64:0x40dfffffffffffff
+32767
+>>> f64toI16 f64:0x40e0000000000001
+trap: overflow
+>>> f64toI16 f64:0x0
+0
+>>> f64toI16 f64:0x8000000000000000
+0
+>>> f64toI16 f64:0x7ff0000000000000
+trap: overflow
+>>> f64toI16 f64:0xfff0000000000000
+trap: overflow
+>>> f64toI16 f64:0x7ff8000000000000
+trap: overflow
+>>> f64toI16 f64:0xfff8000000000000
+trap: overflow
+>>> f64toI16 f64:0x1
+0
+>>> f32fromI32 -2147483648
+f32:0xcf000000
+>>> f32fromI32 -2147483647
+f32:0xcf000000
+>>> f32fromI32 -3
+f32:0xc0400000
+>>> f32fromI32 -1
+f32:0xbf800000
+>>> f32fromI32 0
+f32:0x00000000
+>>> f32fromI32 1
+f32:0x3f800000
+>>> f32fromI32 2147483646
+f32:0x4f000000
+>>> f32fromI32 2147483647
+f32:0x4f000000
+>>> f32fromI32 -16777217
+f32:0xcb800000
+>>> f32toI32 f32:0xcf000000
+-2147483648
+>>> f32toI32 f32:0x4f000000
+trap: overflow
+>>> f32toI32 f32:0xbf000000
+0
+>>> f32toI32 f32:0xbf666666
+0
+>>> f32toI32 f32:0x40600000
+3
+>>> f32toI32 f32:0xc0600000
+-3
+>>> f32toI32 f32:0x4f800000
+trap: overflow
+>>> f32toI32 f32:0xcf800000
+trap: overflow
+>>> f32toI32 f32:0xceffffff
+-2147483520
+>>> f32toI32 f32:0xcf000001
+trap: overflow
+>>> f32toI32 f32:0x4effffff
+2147483520
+>>> f32toI32 f32:0x4f000001
+trap: overflow
+>>> f32toI32 f32:0x0
+0
+>>> f32toI32 f32:0x80000000
+0
+>>> f32toI32 f32:0x7f800000
+trap: overflow
+>>> f32toI32 f32:0xff800000
+trap: overflow
+>>> f32toI32 f32:0x7fc00000
+trap: overflow
+>>> f32toI32 f32:0xffc00000
+trap: overflow
+>>> f32toI32 f32:0x1
+0
+>>> f64fromI32 -2147483648
+f64:0xc1e0000000000000
+>>> f64fromI32 -2147483647
+f64:0xc1dfffffffc00000
+>>> f64fromI32 -3
+f64:0xc008000000000000
+>>> f64fromI32 -1
+f64:0xbff0000000000000
+>>> f64fromI32 0
+f64:0x0000000000000000
+>>> f64fromI32 1
+f64:0x3ff0000000000000
+>>> f64fromI32 2147483646
+f64:0x41dfffffff800000
+>>> f64fromI32 2147483647
+f64:0x41dfffffffc00000
+>>> f64fromI32 -16777217
+f64:0xc170000010000000
+>>> f64toI32 f64:0xc1e0000000000000
+-2147483648
+>>> f64toI32 f64:0x41dfffffffc00000
+2147483647
+>>> f64toI32 f64:0xc1e0000000200000
+trap: overflow
+>>> f64toI32 f64:0x41e0000000000000
+trap: overflow
+>>> f64toI32 f64:0xc1e0000000100000
+-2147483648
+>>> f64toI32 f64:0x41dfffffffe00000
+2147483647
+>>> f64toI32 f64:0xbfe0000000000000
+0
+>>> f64toI32 f64:0xbfeccccccccccccd
+0
+>>> f64toI32 f64:0x400c000000000000
+3
+>>> f64toI32 f64:0xc00c000000000000
+-3
+>>> f64toI32 f64:0x41efffffffc00000
+trap: overflow
+>>> f64toI32 f64:0xc1f0000000100000
+trap: overflow
+>>> f64toI32 f64:0xc1dfffffffffffff
+-2147483647
+>>> f64toI32 f64:0xc1e0000000000001
+-2147483648
+>>> f64toI32 f64:0x41dfffffffffffff
+2147483647
+>>> f64toI32 f64:0x41e0000000000001
+trap: overflow
+>>> f64toI32 f64:0x0
+0
+>>> f64toI32 f64:0x8000000000000000
+0
+>>> f64toI32 f64:0x7ff0000000000000
+trap: overflow
+>>> f64toI32 f64:0xfff0000000000000
+trap: overflow
+>>> f64toI32 f64:0x7ff8000000000000
+trap: overflow
+>>> f64toI32 f64:0xfff8000000000000
+trap: overflow
+>>> f64toI32 f64:0x1
+0
+>>> f32fromI64 -9223372036854775808
+f32:0xdf000000
+>>> f32fromI64 -9223372036854775807
+f32:0xdf000000
+>>> f32fromI64 -3
+f32:0xc0400000
+>>> f32fromI64 -1
+f32:0xbf800000
+>>> f32fromI64 0
+f32:0x00000000
+>>> f32fromI64 1
+f32:0x3f800000
+>>> f32fromI64 9223372036854775806
+f32:0x5f000000
+>>> f32fromI64 9223372036854775807
+f32:0x5f000000
+>>> f32fromI64 -16777217
+f32:0xcb800000
+>>> f32fromI64 9007199254740993
+f32:0x5a000000
+>>> f32fromI64 -9007199254740995
+f32:0xda000000
+>>> f32fromI64 -81985529216486895
+f32:0xdb91a2b4
+>>> f32toI64 f32:0xdf000000
+-9223372036854775808
+>>> f32toI64 f32:0x5f000000
+trap: overflow
+>>> f32toI64 f32:0xbf000000
+0
+>>> f32toI64 f32:0xbf666666
+0
+>>> f32toI64 f32:0x40600000
+3
+>>> f32toI64 f32:0xc0600000
+-3
+>>> f32toI64 f32:0x5f800000
+trap: overflow
+>>> f32toI64 f32:0xdf800000
+trap: overflow
+>>> f32toI64 f32:0xdeffffff
+-9223371487098961920
+>>> f32toI64 f32:0xdf000001
+trap: overflow
+>>> f32toI64 f32:0x5effffff
+9223371487098961920
+>>> f32toI64 f32:0x5f000001
+trap: overflow
+>>> f32toI64 f32:0x0
+0
+>>> f32toI64 f32:0x80000000
+0
+>>> f32toI64 f32:0x7f800000
+trap: overflow
+>>> f32toI64 f32:0xff800000
+trap: overflow
+>>> f32toI64 f32:0x7fc00000
+trap: overflow
+>>> f32toI64 f32:0xffc00000
+trap: overflow
+>>> f32toI64 f32:0x1
+0
+>>> f64fromI64 -9223372036854775808
+f64:0xc3e0000000000000
+>>> f64fromI64 -9223372036854775807
+f64:0xc3e0000000000000
+>>> f64fromI64 -3
+f64:0xc008000000000000
+>>> f64fromI64 -1
+f64:0xbff0000000000000
+>>> f64fromI64 0
+f64:0x0000000000000000
+>>> f64fromI64 1
+f64:0x3ff0000000000000
+>>> f64fromI64 9223372036854775806
+f64:0x43e0000000000000
+>>> f64fromI64 9223372036854775807
+f64:0x43e0000000000000
+>>> f64fromI64 -16777217
+f64:0xc170000010000000
+>>> f64fromI64 9007199254740993
+f64:0x4340000000000000
+>>> f64fromI64 -9007199254740995
+f64:0xc340000000000002
+>>> f64fromI64 -81985529216486895
+f64:0xc3723456789abcdf
+>>> f64toI64 f64:0xc3e0000000000000
+-9223372036854775808
+>>> f64toI64 f64:0x43e0000000000000
+trap: overflow
+>>> f64toI64 f64:0xbfe0000000000000
+0
+>>> f64toI64 f64:0xbfeccccccccccccd
+0
+>>> f64toI64 f64:0x400c000000000000
+3
+>>> f64toI64 f64:0xc00c000000000000
+-3
+>>> f64toI64 f64:0x43f0000000000000
+trap: overflow
+>>> f64toI64 f64:0xc3f0000000000000
+trap: overflow
+>>> f64toI64 f64:0xc3dfffffffffffff
+-9223372036854774784
+>>> f64toI64 f64:0xc3e0000000000001
+trap: overflow
+>>> f64toI64 f64:0x43dfffffffffffff
+9223372036854774784
+>>> f64toI64 f64:0x43e0000000000001
+trap: overflow
+>>> f64toI64 f64:0x0
+0
+>>> f64toI64 f64:0x8000000000000000
+0
+>>> f64toI64 f64:0x7ff0000000000000
+trap: overflow
+>>> f64toI64 f64:0xfff0000000000000
+trap: overflow
+>>> f64toI64 f64:0x7ff8000000000000
+trap: overflow
+>>> f64toI64 f64:0xfff8000000000000
+trap: overflow
+>>> f64toI64 f64:0x1
+0

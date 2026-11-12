@@ -62,11 +62,30 @@ names the package import to write. -/
 def genFileOf (file : String) : String :=
   (if file.endsWith ".clv" then (file.dropEnd 4).toString else file) ++ ".gen.clv"
 
+/-- `--consensus` (SPEC-v3 §5.7): the build is consensus code, as if the program (the root
+package's entry file) declared `@consensus`. Set by `main` before any command runs. -/
+initialize consensusBuild : IO.Ref Bool ← IO.mkRef false
+
+/-- The source with `@consensus` appended to the program's own text (the entry file of a
+package build), so no position in the user's text moves. -/
+def markConsensus (src : String) : String :=
+  let entry := "\n" ++ Pkg.markerPrefix ++ "entry "
+  match src.splitOn entry with
+  | [whole] => whole ++ "\n@consensus\n"
+  | before :: rest =>
+    let r := entry.intercalate rest
+    match r.splitOn ("\n" ++ Pkg.markerPrefix) with
+    | first :: later =>
+      before ++ entry ++ ("\n" ++ Pkg.markerPrefix).intercalate ((first ++ "\n@consensus") :: later)
+    | [] => src
+  | [] => src
+
 /-- Read `file` as a program (see above). Throws on an unreadable file or a bad package.
 A single-file program with `generate` lines (SPEC-v3 §7.4) gets its expansions appended,
 after checking that they equal the checked-in `F.gen.clv`. -/
 def loadSource (file : String) : IO String := do
   let src ← Pkg.loadSource file
+  let src := if ← consensusBuild.get then markConsensus src else src
   if Pkg.isCombined src then
     -- package builds do not run macros yet (SPEC-v3 §7.9)
     return src
@@ -609,7 +628,18 @@ private partial def parseJsonStr (cs : List Char) (acc : Array Char := #[]) :
     | c => .error s!"unknown escape `\\{c}` in a string argument"
   | c :: rest => parseJsonStr rest (acc.push c)
 
-private def isAtomChar (c : Char) : Bool := c.isAlphanum || c == '_' || c == '.'
+private def isAtomChar (c : Char) : Bool := c.isAlphanum || c == '_' || c == '.' || c == ':'
+
+/-- The atom at the front of `cs`: a run of atom characters, where a `-`/`+` right after the
+`e` of a float exponent (`2.5e-3`, SPEC-v3 §5.7) continues the run. -/
+private partial def atomTok (cs : List Char) (acc : List Char := []) : List Char :=
+  match cs with
+  | c :: rest =>
+    if isAtomChar c then atomTok rest (acc ++ [c])
+    else if (c == '-' || c == '+') && acc.getLast? == some 'e' && (acc.headD ' ').isDigit &&
+        ((rest.headD ' ').isDigit) then atomTok rest (acc ++ [c])
+    else acc
+  | [] => acc
 
 mutual
 private partial def parseTree (cs : List Char) : Except String (ArgTree × List Char) :=
@@ -628,7 +658,7 @@ private partial def parseTree (cs : List Char) : Except String (ArgTree × List 
     let (sign, cs') := match cs with
       | '-' :: r => ("-", r)
       | r => ("", r)
-    let tok := cs'.takeWhile isAtomChar
+    let tok := atomTok cs'
     if !sign.isEmpty then
       if tok.isEmpty then .error s!"bad argument near `{String.ofList (cs.take 10)}`"
       else pure (.atom (sign ++ String.ofList tok), cs'.drop tok.length)
@@ -677,6 +707,34 @@ def parseNat? (s : String) : Option Nat :=
   | '0' :: 'b' :: cs | '0' :: 'B' :: cs => digits 2 cs
   | cs => digits 10 cs
 
+/-- A float argument (SPEC-v3 §5.7): its bits as `f32:0x3fc00000` / `f64:0x..` (how values
+render), or a decimal such as `-1.5` or `2.5e-3`, rounded to nearest even. -/
+def parseFloatArg? (w : Width) (s : String) : Option Nat :=
+  let f := if w == .w32 then Clever.SoftFloat.f32 else Clever.SoftFloat.f64
+  let pre := s!"f{w.bits}:"
+  if s.startsWith pre then
+    match parseNat? (s.drop pre.length).toString with
+    | some n => if n < 2 ^ w.bits then some n else none
+    | none => none
+  else
+    let (neg, body) := if s.startsWith "-" then (true, (s.drop 1).toString) else (false, s)
+    let (mantS, expS) := match body.splitOn "e" with
+      | [m, e] => (m, some e)
+      | _ => (body, none)
+    let (ip, fp) := match mantS.splitOn "." with
+      | [i, fr] => (i, fr)
+      | _ => (mantS, "")
+    let digitsOk (t : String) : Bool := t.all Char.isDigit
+    if ip.isEmpty || !digitsOk ip || !digitsOk fp then none else
+    let e : Option Int := match expS with
+      | none => some 0
+      | some t =>
+        let (en, tb) := if t.startsWith "-" then (true, (t.drop 1).toString)
+          else if t.startsWith "+" then (false, (t.drop 1).toString) else (false, t)
+        if tb.isEmpty || !digitsOk tb then none
+        else some (if en then -(tb.toNat! : Int) else tb.toNat!)
+    e.map fun e => Clever.SoftFloat.ofDecimal f neg (ip ++ fp).toNat! (e - fp.length)
+
 /-- Check an argument tree against a Core type. -/
 partial def treeToValue (env : RecordEnv) : Ty → ArgTree → Except String Value
   | .bool, .atom "true" => pure (.bool true)
@@ -695,6 +753,10 @@ partial def treeToValue (env : RecordEnv) : Ty → ArgTree → Except String Val
       if w.sfits i then pure (.sint w (w.ofInt i))
       else .error s!"argument {s} does not fit in {w.sTypeName}"
     | none => .error s!"bad integer argument `{s}`"
+  | .float w, .atom s =>
+    match parseFloatArg? w s with
+    | some n => pure (.float w n)
+    | none => .error s!"bad F{w.bits} argument `{s}` (write `f{w.bits}:0x..` bits or a decimal)"
   | .array e n, .list xs => do
     if xs.length != n then .error s!"expected {n} array elements, got {xs.length}"
     pure (.array e (← xs.mapM (treeToValue env e)))
@@ -801,6 +863,7 @@ partial def zeroValue (env : RecordEnv) : Ty → Except String Value
   | .bool => pure (.bool false)
   | .uint w => pure (.uint w 0)
   | .sint w => pure (.sint w 0)
+  | .float w => pure (.float w 0)
   | .unit => pure .unit
   | .array e n => do pure (.array e (← (List.range n).mapM fun _ => zeroValue env e))
   | .record r => do

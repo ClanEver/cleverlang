@@ -264,9 +264,26 @@ def deriveCodecData (p : Pos) (tr : String) (d : DataDecl) : Except String Decl 
   let v : Expr := .call p d.name (d.fields.zipIdx.map fun (_, k) => arg p (I p s!"cdc$x{k}"))
   pure (codecImpl p tr d.name d.tparams enc (dec ++ [.expr p (okDecoded p v)]))
 
+/-- Does the type mention `F32`/`F64` (SPEC-v3 §5.7)? Floats implement neither `Eq` nor
+`Ord` (NaN breaks reflexivity and totality), so a type holding one cannot derive them (nor
+`Codec`). -/
+partial def mentionsFloat : TypeExpr → Bool
+  | .named _ n => n == "F32" || n == "F64"
+  | .array _ e _ | .optional _ e => mentionsFloat e
+  | .app _ _ as | .tuple _ as => as.any mentionsFloat
+  | .fn .. | .intArg .. => false
+
+/-- Reject `Eq`, `Ord` and `Codec` derived on a type with a float field (SPEC-v3 §5.7). -/
+def checkFloatFields (p : Pos) (tr : String) (what : String) (fs : List (String × TypeExpr)) :
+    Except String Unit := do
+  if tr == "Eq" || tr == "Ord" || tr.startsWith "Codec" then
+    if let some (f, _) := fs.find? (mentionsFloat ·.2) then
+      errAt p s!"`@derive({tr})` on {what}: field `{f}` is a float, and floats implement neither `Eq` nor `Ord` (NaN is not equal to itself, SPEC-v3 §5.7); write the impl by hand, e.g. comparing `toBits()`"
+
 def deriveData (d : DataDecl) : Except String (List Decl) := do
   let fs := d.fields.map (·.name)
   d.derives.mapM fun (p, tr) => do
+    checkFloatFields p tr s!"`{d.name}`" (d.fields.map fun f => (f.name, f.ty))
     let head := headOf p d.name d.tparams
     match tr with
     | "Eq" =>
@@ -292,6 +309,7 @@ private def pat (p : Pos) (en : String) (v : VariantDecl) : WhenPat :=
 def deriveEnum (d : EnumDecl) : Except String (List Decl) := do
   let en := d.name
   d.derives.mapM fun (p, tr) => do
+    checkFloatFields p tr s!"`{en}`" (d.variants.flatMap fun v => v.fields.map fun f => (f.name, f.ty))
     let head := headOf p en d.tparams
     match tr with
     | "Eq" =>

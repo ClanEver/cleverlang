@@ -61,3 +61,7 @@ export fun sdiv32(a: I32, b: I32): I32 = a / b
 export fun slt32(a: I32, b: I32): Bool = a < b
 export fun bigConst(a: U32): Bool = a > 0x90000000u32
 export fun addK(a: U32): U32 = a +% 0xdeadbeefu32
+// floats (SPEC-v3 §5.7): JS numbers in and out, an F32 rounded to binary32
+export fun hyp64(a: F64, b: F64): F64 = (a * a + b * b).sqrt()
+export fun mad32(a: F32, b: F32, c: F32): F32 = a.fma(b, c)
+export fun floor32(a: F32): I32 = a.truncI32()

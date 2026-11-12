@@ -245,7 +245,7 @@ def roles (its : Array Item) : Array Role := Id.run do
       match tokAt (q - 1), r[toks[q - 1]!]! with
       | _, .genClose => true
       | _, .postfixBang => true
-      | .ident _, _ | .intLit .., _ | .bytesLit _, _ | .rparen, _ | .rbracket, _ | .rbrace, _
+      | .ident _, _ | .intLit .., _ | .floatLit .., _ | .bytesLit _, _ | .rparen, _ | .rbracket, _ | .rbrace, _
       | .kw .true, _ | .kw .false, _ | .kw .null, _ | .question, _ => true
       | _, _ => false
     match t with

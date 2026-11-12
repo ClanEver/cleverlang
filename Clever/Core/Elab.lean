@@ -150,6 +150,8 @@ partial def placeExpr (pl : Place) : Expr :=
 /-- Surface text of an expression, for messages and reports (contract clauses). -/
 partial def exprText : Syntax.Expr → String
   | .intLit _ v suf => s!"{v}" ++ (suf.map toString).getD ""
+  | .floatLit _ m e b =>
+    s!"{m}e{e}" ++ (b.map (s!"f{·}")).getD ""
   | .boolLit _ b => if b then "true" else "false"
   | .unitLit _ => "()"
   | .ident _ n => n
@@ -531,6 +533,7 @@ partial def evalE (e : Expr) : M Value := do
   match e with
   | .lit (.uint w) n => pure (.uint w n)
   | .lit (.sint w) n => pure (.sint w n)
+  | .lit (.float w) n => pure (.float w n)
   | .lit t _ => fail s!"integer literal of type {t}"
   | .boolLit _ b => pure (.bool b)
   | .unit _ => pure .unit
@@ -553,6 +556,12 @@ partial def evalE (e : Expr) : M Value := do
     let v ← evalE a
     let some (sgn, w) := t.int? | fail "cast to a non-integer"
     let mk (n : Nat) : Value := if sgn then .sint w n else .uint w n
+    -- a float truncated toward zero (SPEC-v3 §5.7): traps unless it fits
+    if let .float wf x := v then
+      let f := if wf == .w32 then Clever.SoftFloat.f32 else Clever.SoftFloat.f64
+      if k != .checked then fail "bad cast of a float"
+      if Clever.SoftFloat.toIntOk f sgn w.bits x then return mk (Clever.SoftFloat.toInt f sgn w.bits x)
+      else trap "overflow"
     -- the source as (bits, number)
     let src : Option (Nat × Int) := match v with
       | .uint _ n => some (n, n)
@@ -616,13 +625,14 @@ partial def evalE (e : Expr) : M Value := do
     let vs ← args.mapM evalE
     let pvs ← vs.mapM fun
       | .bool b => pure (PVal.bv .w1 (if b then 1 else 0))
-      | .uint w n | .sint w n => pure (PVal.bv (Prim.wOf w) n)
+      | .uint w n | .sint w n | .float w n => pure (PVal.bv (Prim.wOf w) n)
       | v => fail s!"primitive {p.name}: unsupported argument {v}"
     let rs := p.eval pvs
     let back (t : Ty) (r : PVal) : M Value := match t, r with
       | .bool, .bv _ n => pure (.bool (n != 0))
       | .uint w, .bv _ n => pure (.uint w n)
       | .sint w, .bv _ n => pure (.sint w n)
+      | .float w, .bv _ n => pure (.float w n)
       | _, _ => fail s!"primitive {p.name}: unsupported result"
     match t, rs with
     | .tuple ts, rs =>
@@ -841,6 +851,7 @@ def sliceLoadStore? (m : String) : Option (Bool × Bool × Width) :=
 def sliceElem (t : Ty) : Bool :=
   match t with
   | .uint w | .sint w => w != .w128
+  | .float _ => true
   | _ => false
 
 /-- The kind of a loop around the code being elaborated, for `break` (SPEC-v2 §5.1). -/
@@ -945,6 +956,9 @@ structure FunSig where
 structure St where
   /-- The next field read is the receiver of another field read (`elabFieldRecv`). -/
   fieldRecv : Bool := false
+  /-- The program is consensus code (`@consensus` or `--consensus`, SPEC-v3 §5.7): every
+  float type and operation is an error. -/
+  consensus : Bool := false
   /-- `peekTy?` is elaborating only for a type. -/
   peeking : Bool := false
   decls     : List Syntax.Decl
@@ -1423,6 +1437,16 @@ def expectTy (p : Pos) (exp : Option Ty) (t : Ty) : ElabM Unit :=
   | some e => if e == t then pure () else throwAt p s!"type mismatch: expected {e}, found {t}"
   | none => pure ()
 
+/-- SPEC-v3 §5.7: in consensus code (`@consensus`, `--consensus`) every float type and
+operation is an error naming its site. -/
+def checkNoConsensus (p : Pos) (what : String) : ElabM Unit := do
+  if (← get).consensus then
+    throwAt p s!"{what}: floats are not allowed in consensus code (`@consensus`, SPEC-v3 §5.7)"
+
+/-- The float format of `F32` / `F64`. -/
+def floatFmt (w : Width) : Clever.SoftFloat.Fmt :=
+  if w == .w32 then Clever.SoftFloat.f32 else Clever.SoftFloat.f64
+
 /-- Build a binary node, eliding its check when the operand ranges prove it cannot fail. -/
 def mkBinary (p : Pos) (op : BinOp) (l r : Expr) : ElabM Expr := do
   let ty := if op.isComparison then Ty.bool else l.ty
@@ -1442,6 +1466,7 @@ def mkBinary (p : Pos) (op : BinOp) (l r : Expr) : ElabM Expr := do
 /-- Does the expression's type come only from context (unsuffixed literal arithmetic)? -/
 partial def needsContext : Syntax.Expr → Bool
   | .intLit _ _ none => true
+  | .floatLit _ _ _ none => true
   | .unary _ .neg a | .unary _ .bnot a => needsContext a
   | .binary _ op l r =>
     match op with
@@ -1546,6 +1571,7 @@ def tyHead? : Ty → Option String
   | .adt n _ => some n
   | .uint w => some s!"U{w.bits}"
   | .sint w => some s!"I{w.bits}"
+  | .float w => some s!"F{w.bits}"
   | .bool => some "Bool"
   | .array .. => some "Array"
   | .buf (.uint .w8) => some "Bytes"
@@ -1558,7 +1584,9 @@ def builtinMethod (h m : String) : Bool :=
   let ints := ["U8", "U16", "U32", "U64", "U128", "I8", "I16", "I32", "I64", "I128"]
   let places := ["len", "sub", "records", "copyFrom", "fill", "toBuf", "share", "push",
     "append", "clear", "resize", "truncate", "get"]
-  (ints.contains h && ((convTarget? m).isSome || Prim.names.contains m)) ||
+  (ints.contains h && ((convTarget? m).isSome || Prim.names.contains m || m == "toF32" || m == "toF64")) ||
+  ((h == "F32" || h == "F64") && ((convTarget? m).isSome ||
+    ["toF32", "toF64", "toBits", "sqrt", "abs", "fma"].contains m)) ||
   ((h == "Array" || h == "Bytes" || h == "Buf") &&
     (places.contains m || (sliceLoadStore? m).isSome || m.startsWith "push")) ||
   ((h == "Option" || h == "Result") &&
@@ -1699,7 +1727,9 @@ partial def resolveTyL : Syntax.TypeExpr → ElabM (Ty × Labels)
     if let some t := (← get).tsubst.lookup n then return (t, .pub)
     if (← get).tvars.contains n then return (.tvar n, .pub)
     match Ty.builtin? n with
-    | some t => pure (t, .pub)
+    | some t =>
+      if t.isFloat then checkNoConsensus p s!"the type {t}"
+      pure (t, .pub)
     | none =>
       -- `Bytes` in value position is `Buf<U8>` (SPEC-v3 §2.2); `&Bytes` parameters keep
       -- their v1 meaning (`resolveTyAt`)
@@ -1738,7 +1768,7 @@ partial def resolveTyL : Syntax.TypeExpr → ElabM (Ty × Labels)
         throwAt p s!"`Slice<{rn}>` needs a plain record (SPEC-v2 §4.3): {why}"
       return (.slice t, .pub)
     unless sliceElem t do
-      throwAt p s!"`Slice<T>` needs T in U8, U16, U32 or U64, found {t} (or a plain record)"
+      throwAt p s!"`Slice<T>` needs T in U8, U16, U32 or U64, found {t} (or a plain record; also I8..I64, F32, F64)"
     pure (.slice t, if l == .pub then .pub else .elems l)
   | .app p "Vec" [a, n] => do
     let (t, _) ← resolveTyL a
@@ -1761,8 +1791,8 @@ partial def resolveTyL : Syntax.TypeExpr → ElabM (Ty × Labels)
     -- SPEC-v3 §4.4: one host resource is one model value, never an element
     if let some c ← capInTy? t then
       throwAt p s!"capability `{c}` cannot be an element of a `Buf` (SPEC-v3 §4.4)"
-    unless t.isBool || t.isInt do
-      throwAt p s!"not implemented yet: `Buf<{t}>` (elements of type Bool, U8..U128 or I8..I128)"
+    unless t.isBool || t.isInt || t.isFloat do
+      throwAt p s!"not implemented yet: `Buf<{t}>` (elements of type Bool, U8..U128, I8..I128, F32 or F64)"
     pure (.buf t, .pub)
   | .app p "Secret" [a] => do
     let (t, l) ← resolveTyL a
@@ -1829,7 +1859,7 @@ partial def resolveTyL : Syntax.TypeExpr → ElabM (Ty × Labels)
     let mut ls : List Labels := []
     for te in ts do
       let (t, l) ← resolveTyL te
-      unless t.isBool || t.isInt || t.isVec do
+      unless t.isBool || t.isInt || t.isFloat || t.isVec do
         throwAt te.pos s!"tuple components must be scalars or Vec values (no nesting, no aggregates), found {t}"
       tys := tys ++ [t]
       ls := ls ++ [l]
@@ -2293,6 +2323,7 @@ partial def elabExpr (e : Syntax.Expr) (exp : Option Ty) : ElabM Expr := do
 partial def elabExprCore (e : Syntax.Expr) (exp : Option Ty) : ElabM Expr := do
   match e with
   | .intLit p v suf => elabIntLit p v suf exp
+  | .floatLit p m e b => elabFloatLit p m e b exp
   | .boolLit p b => do expectTy p exp .bool; pure (.boolLit .bool b)
   | .unitLit p => do expectTy p exp .unit; pure (.unit .unit)
   | .ident p n => elabIdent p n exp
@@ -2326,7 +2357,7 @@ partial def elabExprCore (e : Syntax.Expr) (exp : Option Ty) : ElabM Expr := do
     if es.length > 8 then throwAt p s!"a tuple has at most 8 components, found {es.length}"
     let es' ← (es.zip exps).mapM fun (x, t) => elabExpr x t
     for (x, x') in es.zip es' do
-      unless x'.ty.isBool || x'.ty.isInt || x'.ty.isVec do
+      unless x'.ty.isBool || x'.ty.isInt || x'.ty.isFloat || x'.ty.isVec do
         throwAt x.pos s!"tuple components must be scalars or Vec values (no nesting, no aggregates), found {x'.ty}"
     pure (.tuple (.tuple (es'.map (·.ty))) es')
   | .tupleField p r k => do
@@ -2494,6 +2525,24 @@ partial def elabIntLit (p : Pos) (v : Nat) (suf : Option Syntax.IntSuffix) (exp 
     if !w.fits v then throwAt p s!"integer literal {v} does not fit in {w} (max {w.maxVal})"
     pure (.lit t v)
 
+/-- A float literal `mant * 10^exp10` of the suffix's or the expected type (SPEC-v3 §5.7),
+rounded to nearest even. -/
+partial def elabFloatLit (p : Pos) (m : Nat) (e : Int) (bits : Option Nat) (exp : Option Ty) :
+    ElabM Expr := do
+  let t ← match bits with
+    | some 32 => do expectTy p exp (.float .w32); pure (Ty.float .w32)
+    | some _ => do expectTy p exp (.float .w64); pure (Ty.float .w64)
+    | none => match exp with
+      | some (.float w) => pure (Ty.float w)
+      | some t => throwAt p s!"type mismatch: expected {t}, found a float literal"
+      | none =>
+        -- script mode (SPEC-v3 §7.1): an unsuffixed float literal is an F64
+        if (← get).script.isSome then pure (Ty.float .w64)
+        else throwAt p "cannot infer the type of a float literal; add a suffix (`f32` or `f64`) or a type annotation"
+  checkNoConsensus p "a float literal"
+  let .float w := t | throwAt p "internal: float literal type"
+  pure (.lit t (Clever.SoftFloat.ofDecimal (floatFmt w) false m e))
+
 /-- The receiver of a field read `r.f`: a local heap record is read in place (not moved, and
 also when it is a borrowed parameter); a field of one likewise. -/
 partial def elabFieldRecv (r : Syntax.Expr) : ElabM Expr := do
@@ -2588,9 +2637,14 @@ partial def elabUnary (p : Pos) (op : Syntax.UnOp) (a : Syntax.Expr) (exp : Opti
         if v > w.minBits then
           throwAt p s!"integer literal -{v} does not fit in {t} (min -{w.minBits})"
         return .lit t (w.ofInt (-(v : Int)))
+    -- `-1.5f32`: the literal with its sign bit set (SPEC-v3 §5.7)
+    if let .floatLit q m e b := a then
+      if let .lit (.float w) n ← elabFloatLit q m e b exp then
+        return .lit (.float w) (Clever.SoftFloat.neg (floatFmt w) n)
     let a' ← elabExpr a exp
     if untypedDiv a' then return a'
     match a'.ty with
+    | .float w => pure (.prim a'.ty (.float (.neg (Prim.wOf w))) [a'])
     | .uint w => mkBinary p .subChecked (.lit (.uint w) 0) a'
     | .sint w => mkBinary p .subChecked (.lit (.sint w) 0) a'
     | t => throwAt p s!"unary `-` needs an integer, found {t}"
@@ -2712,6 +2766,12 @@ partial def elabBinary (p : Pos) (op : Syntax.BinOp) (l r : Syntax.Expr) (exp : 
       return withLets (la ++ lb) r
     match l'.ty with
     | .uint _ | .sint _ => pure ()
+    | .float w =>
+      -- IEEE comparisons (SPEC-v3 §5.7): primitives, not `Eq`/`Ord`
+      expectTy p (some l'.ty) r'.ty
+      let c : FCmp := match op with
+        | .eq => .eq | .ne => .ne | .lt => .lt | .le => .le | .gt => .gt | _ => .ge
+      return .prim .bool (.float (.cmp c (Prim.wOf w))) [l', r']
     | .bool =>
       if ordering then throwAt p s!"`{op.toString}` needs integers, found Bool"
     | .vec .. =>
@@ -2735,6 +2795,15 @@ partial def elabBinary (p : Pos) (op : Syntax.BinOp) (l r : Syntax.Expr) (exp : 
     let bitwise := op == .band || op == .bor || op == .bxor
     match l'.ty with
     | .uint _ | .sint _ => pure ()
+    | .float w =>
+      -- SPEC-v3 §5.7: `+ - * /`, each rounded to nearest even
+      expectTy p (some l'.ty) r'.ty
+      let fw := Prim.wOf w
+      let fp ← match op with
+        | .add => pure (FloatPrim.add fw) | .sub => pure (.sub fw)
+        | .mul => pure (.mul fw) | .div => pure (.div fw)
+        | _ => throwAt p s!"`{op.toString}` is not defined on {l'.ty} (floats have `+ - * /`)"
+      return .prim l'.ty (.float fp) [l', r']
     | .bool =>
       if !bitwise then throwAt p s!"`{op.toString}` needs integers, found Bool"
     | t => throwAt p s!"`{op.toString}` needs integers, found {t}"
@@ -3985,12 +4054,12 @@ partial def elabTraitMethod? (p : Pos) (recv : Syntax.Expr) (m : String) (args :
 type parameter in scope. `Vec`, slices, tuples and `Unit` are not values generic code holds. -/
 partial def checkTyArg (p : Pos) (f v : String) (t : Ty) : ElabM Unit := do
   let rec ok : Ty → Bool
-    | .bool | .uint _ | .sint _ | .record _ | .tvar _ => true
+    | .bool | .uint _ | .sint _ | .float _ | .record _ | .tvar _ => true
     | .array e _ | .buf e => ok e
     | .adt _ as => as.all ok
     | _ => false
   unless ok t do
-    throwAt p s!"type argument {v} = {t} of `{f}` is not allowed: generic code takes Bool, integer, array, record, enum and buffer types"
+    throwAt p s!"type argument {v} = {t} of `{f}` is not allowed: generic code takes Bool, integer, float, array, record, enum and buffer types"
 
 /-- An argument whose parameter type still has unfixed type parameters: elaborated without
 an expected type (a borrow as a place). -/
@@ -5553,6 +5622,60 @@ partial def elabExtMethod? (p : Pos) (recv : Syntax.Expr) (m : String) (args : L
         throwAt p s!"capability `{rn}` has no member `{m}`"
     return none
 
+/-- Float methods and statics (SPEC-v3 §5.7): `F32.fromBits(b)`, `x.toF32()`/`toF64()` on
+integers and floats, `x.sqrt()`, `x.abs()`, `x.fma(y, z)` (`x * y + z` rounded once),
+`x.toBits()`. `none` when `m` is none of these or the receiver is not a float. -/
+partial def elabFloatMethod? (p : Pos) (recv : Syntax.Expr) (m : String) (args : List Syntax.Arg)
+    (exp : Option Ty) : ElabM (Option Expr) := do
+  if let .ident _ tn := recv then
+    if (tn == "F32" || tn == "F64") && (← lookupLocal? tn).isNone && (← findDecl? tn).isNone then
+      let w : Width := if tn == "F32" then .w32 else .w64
+      unless m == "fromBits" do
+        throwAt p s!"unknown function `{tn}.{m}` (a float is made by a literal, a conversion such as `x.to{tn}()`, or `{tn}.fromBits(bits)`)"
+      let [a] := args | throwAt p s!"`{tn}.fromBits` takes one argument, the bits as U{w.bits}"
+      checkNoConsensus p s!"`{tn}.fromBits`"
+      let t := Ty.float w
+      expectTy p exp t
+      let b ← elabExpr a.value (some (.uint w))
+      return some (.prim t (.float (.fromBits (Prim.wOf w))) [b])
+  let conv := m == "toF32" || m == "toF64"
+  unless conv || ["sqrt", "abs", "fma", "toBits"].contains m do return none
+  if needsContext recv then
+    if conv then throwAt p s!"cannot infer the type of the receiver of `{m}()`; add a suffix (e.g. `1u64`)"
+    return none
+  let r ← elabExpr recv none
+  if conv then
+    unless args.isEmpty do throwAt p s!"`{m}` takes no arguments"
+    let tw : Width := if m == "toF32" then .w32 else .w64
+    let t := Ty.float tw
+    expectTy p exp t
+    checkNoConsensus p s!"`{m}()`"
+    if untypedDiv r then return some (retype r t)
+    match r.ty with
+    | .float w => return some (if w == tw then r else .prim t (.float (.cvt (Prim.wOf w) (Prim.wOf tw))) [r])
+    | .uint w | .sint w =>
+      if w == .w128 then throwAt p s!"`{m}()`: integers of at most 64 bits convert to floats"
+      return some (.prim t (.float (.ofInt r.ty.isSInt (Prim.wOf w) (Prim.wOf tw))) [r])
+    | rt => throwAt p s!"cannot convert a value of type {rt} with `{m}()`"
+  let .float w := r.ty | do
+    -- not a float: the method of the primitive registry, on the receiver elaborated once
+    if args.any (·.name.isSome) then throwAt p s!"unknown method `{m}`"
+    return some (← elabPrimMixed p m .method (.inr r :: args.map (.inl ·.value)) exp
+      s!"method `{m}`" s!"unknown method `{m}`")
+  let fw := Prim.wOf w
+  let nArgs := if m == "fma" then 2 else 0
+  if args.length != nArgs then throwAt p s!"`{m}` takes {nArgs} argument(s), got {args.length}"
+  if m == "toBits" then
+    expectTy p exp (.uint w)
+    return some (.prim (.uint w) (.float (.toBits fw)) [r])
+  expectTy p exp r.ty
+  match m with
+  | "sqrt" => return some (.prim r.ty (.float (.sqrt fw)) [r])
+  | "abs" => return some (.prim r.ty (.float (.abs fw)) [r])
+  | _ =>
+    let ys ← args.mapM fun a => elabExpr a.value (some r.ty)
+    return some (.prim r.ty (.float (.fma fw)) (r :: ys))
+
 partial def elabMethod (p : Pos) (recv : Syntax.Expr) (m : String) (args : List Syntax.Arg)
     (exp : Option Ty) : ElabM Expr := do
   if m == "await" then
@@ -5564,6 +5687,7 @@ partial def elabMethod (p : Pos) (recv : Syntax.Expr) (m : String) (args : List 
     if let some e ← elabChannelOp? p recv m args exp then return e
   if let some e ← elabTraitMethod? p recv m args exp then return e
   if let some e ← elabExtMethod? p recv m args exp then return e
+  if let some e ← elabFloatMethod? p recv m args exp then return e
   if m == "copy" then return ← elabCopy p recv args exp
   if let .ident _ "Bytes" := recv then
     if (← lookupLocal? "Bytes").isNone && (← findDecl? "Bytes").isNone then
@@ -5622,6 +5746,12 @@ partial def elabMethod (p : Pos) (recv : Syntax.Expr) (m : String) (args : List 
     | .bool =>
       if conv != .to || ts then throwAt p s!"`{m}()` needs an integer; use `.toU{w.bits}()` for Bool"
       else pure (.cast t .boolToUInt r)
+    | .float _ =>
+      -- SPEC-v3 §5.7: truncation toward zero, trapping `overflow` on NaN, ±∞ or out of range
+      if conv != .trunc then
+        throwAt p s!"`{m}()`: a float converts to an integer by truncation, `.trunc{t}()` (it traps when the value is NaN, infinite or out of range)"
+      if w == .w128 then throwAt p s!"`{m}()`: a float converts to integers of at most 64 bits"
+      pure (.cast t .checked r)
     | rt => throwAt p s!"cannot convert a value of type {rt} with `{m}()`"
   | none =>
     if m == "storeLe" || m == "storeBe" || m == "store" then
@@ -6379,6 +6509,15 @@ partial def elabCompound (p : Pos) (op : Syntax.BinOp) (cur : Expr) (v : Syntax.
     let bitwise := op == .band || op == .bor || op == .bxor
     match cur.ty with
     | .uint _ | .sint _ => pure ()
+    | .float w =>
+      -- `x += y` on floats (SPEC-v3 §5.7): the float operator, rounded once
+      let fw := Prim.wOf w
+      let fp ← match op with
+        | .add => pure (FloatPrim.add fw) | .sub => pure (.sub fw)
+        | .mul => pure (.mul fw) | .div => pure (.div fw)
+        | _ => throwAt p s!"`{op.toString}=` is not defined on {cur.ty} (floats have `+ - * /`)"
+      let v' ← elabExpr v (some cur.ty)
+      return .prim cur.ty (.float fp) [cur, v']
     | .bool => if !bitwise then throwAt p s!"`{op.toString}=` needs integers, found Bool"
     | t => throwAt p s!"`{op.toString}=` needs integers, found {t}"
     let v' ← elabExpr v (some cur.ty)
@@ -6777,6 +6916,9 @@ def elabProgramWith (prog : Syntax.Program) (index : Bool)
   let (prog, traitInfos, implInfos) ← Traits.desugar prog
   let prog := valueNews prog
   let act : ElabM Program := do
+    -- `@consensus` (SPEC-v3 §5.7)
+    if prog.decls.any (· matches .consensus _) then
+      modify fun s => { s with consensus := true }
     let mut seen : List (String × Pos) := []
     for d in prog.decls do
       if let some q := seen.lookup d.name then

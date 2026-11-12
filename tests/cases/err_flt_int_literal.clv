@@ -1,0 +1,2 @@
+// SPEC-v3 §5.7: an integer literal is not a float (`2.0f32`, or `2f32`).
+export fun f(a: F32): F32 = a * 2

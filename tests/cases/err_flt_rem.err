@@ -1,0 +1,1 @@
+`%` is not defined on F64 (floats have `+ - * /`)

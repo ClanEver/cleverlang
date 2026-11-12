@@ -207,8 +207,13 @@ where
       if byte ≥ 256 then vfail "memset: byte ≥ 256"
     | .prim ds p args =>
       let sig := p.flowSig
-      unless sig.params.length == args.length do vfail s!"primitive {p.name}: argument count"
-      unless sig.results.length == ds.length do vfail s!"primitive {p.name}: result count"
+      -- on `w32` a float primitive's 64-bit operands and results are limb pairs
+      let limbs (ts : List VTy) : Nat :=
+        if e.t == some .w32 && p matches .float _ then
+          ts.foldl (fun n t => n + (if t == .bv .w64 then 2 else 1)) 0
+        else ts.length
+      unless limbs sig.params == args.length do vfail s!"primitive {p.name}: argument count"
+      unless limbs sig.results == ds.length do vfail s!"primitive {p.name}: result count"
       -- exact forms only: a primitive that survives legalization for wasm keeps its
       -- signature (the relaxed widths are the business of whoever keeps it)
       if e.exact then
@@ -331,6 +336,9 @@ structure Cfg where
   (`legalizeWasmC`: clang compiles them with `-msimd128`). The reference emitter has no
   vectors and rejects them. -/
   keepVec : Bool := false
+  /-- Keep the float primitives (SPEC-v3 §5.7), operands and results as limbs: `w32`, whose
+  printer calls the JS runtime's float helpers. -/
+  keepFloat : Bool := false
   fname  : String := ""
   /-- Use the two-step middle column for the high limb product (`mulhiLimb`). `--no-opt`
   turns it off and gets the original four-sum expansion, byte for byte. -/
@@ -913,6 +921,23 @@ partial def legInst (i : Inst) : LM Unit := do
       -- w32: a 64-bit result (the second pass meets the barrier the wasm pass kept)
       writeBool d cv
     | _ => lfail "ctBool: result is not a single value"
+  | .prim ds (.float fp) args =>
+    -- a float primitive (SPEC-v3 §5.7): kept by the LLVM route (`keepVec`, the C printer
+    -- casts the widened operands) and by `w32` (`keepFloat`), where an `F64` (and a 64-bit
+    -- integer operand) is its `(lo, hi)` limbs, in order, and the JS printer calls the
+    -- runtime's float helpers on them. The reference emitter has no floats.
+    unless c.keepVec || c.keepFloat do lfail (notInReference s!"primitive `{(Prim.float fp).name}`")
+    let args' ← args.mapM fun a => do
+      match ← rd a with
+      | .one x _ => pure [x]
+      | .two x0 x1 => if c.keepFloat then pure [x0, x1] else lfail s!"primitive `{(Prim.float fp).name}`: operand shape"
+      | _ => lfail s!"primitive `{(Prim.float fp).name}`: operand shape"
+    let ds' ← ds.mapM fun d => do
+      match ← repOf d with
+      | .one i _ => pure [i]
+      | .two i0 i1 => if c.keepFloat then pure [i0, i1] else lfail s!"primitive `{(Prim.float fp).name}`: result shape"
+      | _ => lfail s!"primitive `{(Prim.float fp).name}`: result shape"
+    emitL (.prim ds'.flatten (.float fp) args'.flatten)
   | .prim ds p args =>
     -- a primitive without an `expand?` rewrite: the vector primitives, which only the LLVM
     -- route keeps. Its scalar operands are in their widened form (the C printer casts them)
@@ -1308,10 +1333,10 @@ def legalize (t : Target) (m : Module) (shortMulhi : Bool := true) : Except Stri
   | .w32 => do
     if m.limits.heap ≥ 2 ^ 32 then
       throw s!"Legalize (w32): a heap limit of {m.limits.heap} bytes does not fit a 32-bit target"
-    let m1 ← legalizeWith { wasmCfg with shortMulhi, keepMulhi := true } (← Scalarize.run m)
+    let m1 ← legalizeWith { wasmCfg with shortMulhi, keepMulhi := true, keepFloat := true } (← Scalarize.run m)
     -- `mulhiU 32` stays one instruction: the JS printer computes it exactly with two
     -- float products (`Backend.Js.binExpr`), the interpreter natively
-    let m' ← legalizeWith { w32Cfg with shortMulhi, keepMulhi := true } m1
+    let m' ← legalizeWith { w32Cfg with shortMulhi, keepMulhi := true, keepFloat := true } m1
     validate (some .w32) m'
     pure m'
 

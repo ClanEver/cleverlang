@@ -82,11 +82,21 @@ def GenEnv.edges (g : GenEnv) (w : Width) : Array Nat :=
   let lits := g.nats.flatMap fun c => (if c > 0 then [c - 1] else []) ++ [c, c + 1]
   ((base ++ lits).filter (· < m)).eraseDups.toArray
 
+/-- Float edge values (SPEC-v3 §5.7): ±0, ±1, ±∞, a NaN, the extreme normals and subnormals. -/
+def floatEdges (w : Width) : Array Nat :=
+  if w == .w32 then
+    #[0, 0x80000000, 0x3f800000, 0xbf800000, 0x7f800000, 0xff800000, 0x7fc00000, 0x7f7fffff,
+      0x00800000, 0x007fffff, 1, 0x80000001]
+  else
+    #[0, 0x8000000000000000, 0x3ff0000000000000, 0xbff0000000000000, 0x7ff0000000000000,
+      0xfff0000000000000, 0x7ff8000000000000, 0x7fefffffffffffff, 0x0010000000000000,
+      0x000fffffffffffff, 1, 0x8000000000000001]
+
 /-- Can the tools make a value of this type? (`Vec` and tuples never are parameters.) A sum
 type (SPEC-v3 §1: an enum, `Option`, `Result`) can when every variant's fields can; a
 recursive one (`seen`) is not generated. -/
 partial def GenEnv.canGenIn (g : GenEnv) (seen : List String) : Ty → Bool
-  | .bool | .uint _ | .sint _ | .unit => true
+  | .bool | .uint _ | .sint _ | .float _ | .unit => true
   | .array e _ | .slice e => g.canGenIn seen e
   | .record r => match g.env.find? r with
     | some d => !seen.contains r && d.fields.all (g.canGenIn (r :: seen) ·.ty)
@@ -116,6 +126,11 @@ partial def GenEnv.random (g : GenEnv) : Ty → GenM Value
     match ← g.random (.uint w) with
     | .uint _ n => pure (.sint w n)
     | v => pure v
+  | .float w => do
+    -- the special values half of the time, else any bit pattern
+    let es := floatEdges w
+    if (← randBelow 2) == 0 then pure (.float w es[(← randBelow es.size)]!)
+    else pure (.float w (← randBits w.bits))
   | .unit => pure .unit
   | .array e n => do
     let mut xs := #[]
@@ -150,6 +165,7 @@ partial def GenEnv.edgeCands (g : GenEnv) : Ty → Array Value
   | .bool => #[.bool false, .bool true]
   | .uint w => (g.edges w).map (.uint w ·)
   | .sint w => (g.edges w).map (.sint w ·)
+  | .float w => (floatEdges w).map (.float w ·)
   | .unit => #[.unit]
   | .array e n => ((g.edgeCands e).extract 0 3).map fun v => .array e (List.replicate n v)
   | .slice e =>
@@ -202,7 +218,7 @@ def GenEnv.inputs (g : GenEnv) (tys : List Ty) (n : Nat) (seed : Nat) : List (Li
 /-- The scalars of a value, in order. -/
 partial def leaves : Value → List Nat
   | .bool b => [if b then 1 else 0]
-  | .uint _ n | .sint _ n => [n]
+  | .uint _ n | .sint _ n | .float _ n => [n]
   | .unit => []
   | .array _ xs | .slice _ xs | .tuple xs | .record _ xs | .variant _ _ xs | .buf _ xs => xs.flatMap leaves
   | .str _ => []
@@ -212,6 +228,7 @@ partial def rebuild : Value → List Nat → Value × List Nat
   | .bool b, ns => (.bool (ns.headD (if b then 1 else 0) != 0), ns.drop 1)
   | .uint w n, ns => (.uint w (ns.headD n), ns.drop 1)
   | .sint w n, ns => (.sint w (ns.headD n), ns.drop 1)
+  | .float w n, ns => (.float w (ns.headD n), ns.drop 1)
   | .unit, ns => (.unit, ns)
   | .array e xs, ns => let (ys, r) := go xs ns; (.array e ys, r)
   | .slice e xs, ns => let (ys, r) := go xs ns; (.slice e ys, r)

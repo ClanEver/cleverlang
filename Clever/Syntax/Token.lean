@@ -133,6 +133,9 @@ inductive Tok where
   -- atoms
   | ident (name : String)
   | intLit (value : Nat) (suffix : Option IntSuffix) (text : String)
+  /-- `1.5f32`, `2.0e-3`, `7f64` (SPEC-v3 §5.7): the exact value `mant * 10^exp10` and the
+  suffix's width (`32`, `64`; `none` without a suffix). -/
+  | floatLit (mant : Nat) (exp10 : Int) (bits : Option Nat) (text : String)
   | kw (k : Keyword)
   | proofText (text : String)
   | attr (name : String) (arg : Option String)
@@ -171,6 +174,7 @@ inductive Tok where
 def Tok.describe : Tok → String
   | .ident n => s!"identifier `{n}`"
   | .intLit _ _ t => s!"integer `{t}`"
+  | .floatLit _ _ _ t => s!"float `{t}`"
   | .kw k => s!"`{k.toString}`"
   | .proofText _ => "proof text"
   | .attr n _ => s!"attribute `@{n}`"

@@ -248,6 +248,44 @@ where
   | .fillBytes d b n => do
     let d' ← addr fc d
     emit ind s!"u8.fill({← opnd fc b} & 255, {d'}, {d'} + {← uopnd fc n});"
+  | .prim ds (.float fp) args => do
+    -- SPEC-v3 §5.7: the runtime's float helpers on limbs (`F64` as lo, hi; Legalize w32)
+    let as ← args.mapM (opnd fc)
+    let dn ← ds.mapM (lname fc)
+    let A := ", ".intercalate as
+    let f32? (w : W) := w == .w32
+    let num (w : W) (k : Nat) : String :=
+      if f32? w then s!"clvF32({as[k]!})" else s!"clvF64({as[k]!}, {as[k + 1]!})"
+    let call : String ← match fp with
+      | .add w => pure s!"clvFAdd{w.bits}({A})"
+      | .sub w => pure s!"clvFSub{w.bits}({A})"
+      | .mul w => pure s!"clvFMul{w.bits}({A})"
+      | .div w => pure s!"clvFDiv{w.bits}({A})"
+      | .sqrt w => pure s!"clvFSqrt{w.bits}({A})"
+      | .fma w => pure s!"clvFFma{w.bits}({A})"
+      | .neg w =>
+        if f32? w then pure s!"({as[0]!} ^ 0x80000000) >>> 0"
+        else do emit ind s!"clvFH = ({as[1]!} ^ 0x80000000) >>> 0;"; pure s!"{as[0]!} >>> 0"
+      | .abs w =>
+        if f32? w then pure s!"({as[0]!} & 0x7fffffff) >>> 0"
+        else do emit ind s!"clvFH = ({as[1]!} & 0x7fffffff) >>> 0;"; pure s!"{as[0]!} >>> 0"
+      | .cmp op w =>
+        let k := match op with | .eq => 0 | .ne => 1 | .lt => 2 | .le => 3 | .gt => 4 | .ge => 5
+        pure s!"clvFCmp({k}, {num w 0}, {num w (if f32? w then 1 else 2)})"
+      | .cvt s _ =>
+        if f32? s then pure s!"clvB64({num s 0})" else pure s!"clvB32(Math.fround({num s 0}))"
+      | .ofInt sg s d =>
+        pure s!"clvFOfInt({sg}, {s.bits}, {d.bits}, {as[0]!}, {if s == .w64 then as[1]! else "0"})"
+      | .toInt sg s d => pure s!"clvFToInt({sg}, {d.bits}, {num s 0})"
+      | .toIntOk sg s d => pure s!"clvFToIntOk({sg}, {d.bits}, {num s 0})"
+      | .toBits w => pure s!"clvFToBits{w.bits}({A})"
+      | .fromBits w =>
+        if f32? w then pure s!"{as[0]!} >>> 0"
+        else do emit ind s!"clvFH = {as[1]!} >>> 0;"; pure s!"{as[0]!} >>> 0"
+    match dn with
+    | [d] => emit ind s!"{d} = {call};"
+    | [d0, d1] => emit ind s!"{d0} = {call};"; emit ind s!"{d1} = clvFH;"
+    | _ => jfail fc s!"float primitive {(Prim.float fp).name}: {dn.length} results"
   | .prim .. => jfail fc "a primitive survived legalization"
   | .vload .. | .vstore .. => jfail fc "vectors are not supported on w32"
   | .assume .. => pure ()
@@ -363,6 +401,8 @@ w32-ABI `exports`. -/
 inductive ApiTy where
   | bool
   | int (bits : Nat) (signed : Bool)
+  /-- `F32`/`F64` (SPEC-v3 §5.7): a JS number (an `F32` rounded with `Math.fround`). -/
+  | float (bits : Nat)
   | bytesRef (isMut : Bool)
   | bytesOwn
   | unit
@@ -380,6 +420,7 @@ def apiParam? (p : Core.Param) : Option ApiTy :=
   | .bool, .own => some .bool
   | .uint w, .own => some (.int w.bits false)
   | .sint w, .own => some (.int w.bits true)
+  | .float w, .own => some (.float w.bits)
   | .slice (.uint .w8), .ref => some (.bytesRef false)
   | .slice (.uint .w8), .refMut => some (.bytesRef true)
   | .buf (.uint .w8), .own => some .bytesOwn
@@ -389,6 +430,7 @@ def apiRet? : Core.Ty → Option ApiTy
   | .bool => some .bool
   | .uint w => some (.int w.bits false)
   | .sint w => some (.int w.bits true)
+  | .float w => some (.float w.bits)
   | .buf (.uint .w8) => some .bytesOwn
   | .unit => some .unit
   | _ => none
@@ -411,6 +453,7 @@ def apiMethod (sig : ApiSig) : List String := Id.run do
     match t with
     | .bool => args := args.push s!"...clvArg({x}, 1)"
     | .int bits _ => args := args.push s!"...clvArg({x}, {bits})"
+    | .float bits => args := args.push s!"...clvFArg({x}, {bits})"
     | .bytesRef isMut =>
       pre := pre.push s!"const p{k} = hostBytes({x});"
       args := args.push s!"p{k}, {x}.length, 0"
@@ -426,6 +469,7 @@ def apiMethod (sig : ApiSig) : List String := Id.run do
     | .unit => [s!"{call};"]
     | .bool => [s!"r = clvRes({call}, 1, false);"]
     | .int bits sg => [s!"r = clvRes({call}, {bits}, {sg});"]
+    | .float bits => [s!"r = clvFRes({call}, {bits});"]
     | .bytesOwn =>
       [s!"const h = {call};",
        "const n = clvRes(exports.clv_bytes_len(h), 64, false);",
@@ -443,6 +487,7 @@ def apiMethod (sig : ApiSig) : List String := Id.run do
 def ApiTy.kind : ApiTy → String
   | .bool => "bool"
   | .int bits sg => (if sg then "i" else "u") ++ toString bits
+  | .float bits => s!"f{bits}"
   | .bytesRef isMut => if isMut then "mbytes" else "bytes"
   | .bytesOwn => "bytes"
   | .unit => "unit"

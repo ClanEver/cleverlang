@@ -610,8 +610,34 @@ def parse_run_value(text):
     return v
 
 
+FLOAT_TY = re.compile(r"\bF(32|64)\b")
+ATOM = re.compile(r"[^\[\](),\s]+")
+
+
+def _float_width(t):
+    """32 or 64 when the type is built from one float type only (`F32`, `Array<F64, 4>`,
+    `Slice<F32>`): the harnesses pass it as the same-width unsigned bits (SPEC-v3 §5.7)."""
+    ws = set(FLOAT_TY.findall(t or ""))
+    if len(ws) != 1 or re.search(r"[A-Z]\w*", FLOAT_TY.sub("", re.sub(r"\b(Array|Slice|Secret)\b", "", t))):
+        return None
+    return int(ws.pop())
+
+
+def _float_atoms(text, f):
+    return ATOM.sub(lambda m: f(m.group(0)), text)
+
+
 class Sig:
     def __init__(self, name, params, ret, kind, consts=None, recs=None, lays=None):
+        # floats (SPEC-v3 §5.7) cross the C and wasm ABI as their bits: an F32 is a U32 there
+        import floatmodel
+        self.fm = floatmodel
+        self.fparams = {k: _float_width(t) for k, (_, _, t) in enumerate(params) if _float_width(t)}
+        self.fret = _float_width(ret)
+        params = [(n, m, FLOAT_TY.sub(lambda g: "U" + g.group(1), t) if k in self.fparams else t)
+                  for k, (n, m, t) in enumerate(params)]
+        if self.fret:
+            ret = FLOAT_TY.sub(lambda g: "U" + g.group(1), ret)
         self.name = name
         self.params = params  # [(name, mode, type)] mode in "", "&", "&mut"
         self.ret = ret        # type string; "Unit" if absent; None if unknown (expr body)
@@ -672,6 +698,9 @@ class Sig:
         """The harness form of the `clever run` arguments: a record slice as its bytes."""
         out = []
         for k, (a, ty) in enumerate(zip(args, self.ptypes)):
+            if k in self.fparams:
+                w = self.fparams[k]
+                a = _float_atoms(a, lambda t: str(self.fm.bits(w, t)))
             if k in self.strs:
                 a = "[" + ",".join(map(str, json.loads(a).encode("utf-8"))) + "]"
             elif k in self.blobs:
@@ -697,6 +726,13 @@ class Sig:
         if not got.startswith("R "):
             return got
         parts = got.split(" ; ")
+        if self.fret:
+            parts[0] = "R " + _float_atoms(parts[0][2:], lambda t: self.fm.render(self.fret, int(t)))
+        for k, j in enumerate([j for j, (_, m, _) in enumerate(self.params) if m == "&mut"], 1):
+            n = self.params[j][0]
+            if j in self.fparams and k < len(parts) and parts[k].startswith(n + " = "):
+                w = self.fparams[j]
+                parts[k] = f"{n} = " + _float_atoms(parts[k][len(n) + 3:], lambda t: self.fm.render(w, int(t)))
         if self.rblob is not None:
             parts[0] = "R " + self.lays.decode(parse_value(parts[0][2:]), self.rblob)
         muts = [(n, ty, j) for j, ((n, m, _), ty) in enumerate(zip(self.params, self.ptypes)) if m == "&mut"]

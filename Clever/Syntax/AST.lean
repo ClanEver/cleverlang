@@ -106,6 +106,9 @@ mutual
 inductive Expr where
   /-- `123`, `0xFFu8`, `1_000u64`. `value` is exact; Elab range-checks against the type. -/
   | intLit (pos : Pos) (value : Nat) (suffix : Option IntSuffix)
+  /-- `1.5f32`, `2.0e-3` (SPEC-v3 §5.7): exactly `mant * 10^exp10`, rounded by Elab to the
+  type (`bits` from the suffix, else from context). -/
+  | floatLit (pos : Pos) (mant : Nat) (exp10 : Int) (bits : Option Nat)
   | boolLit (pos : Pos) (value : Bool)
   /-- `()` -/
   | unitLit (pos : Pos)
@@ -247,7 +250,7 @@ instance : Inhabited LValue := ⟨.var {} ""⟩
 instance : Inhabited Stmt := ⟨.expr {} default⟩
 
 def Expr.pos : Expr → Pos
-  | .intLit p .. | .boolLit p .. | .unitLit p | .ident p .. | .unary p .. | .binary p ..
+  | .intLit p .. | .floatLit p .. | .boolLit p .. | .unitLit p | .ident p .. | .unary p .. | .binary p ..
   | .call p .. | .tyCall p .. | .methodCall p .. | .field p .. | .index p .. | .ifE p .. | .whenE p ..
   | .block p .. | .arrayLit p .. | .arrayRepeat p .. | .tuple p .. | .tupleField p ..
   | .vecCons p .. | .null p | .safeMember p .. | .elvis p .. | .tryE p .. | .unwrap p ..
@@ -526,6 +529,8 @@ inductive Decl where
   | limits (pos : Pos) (heap : Option Nat) (stack : Option Nat)
   /-- `@budget(code = N unit)` (SPEC-v3 §6.7): the code-size budget in bytes. -/
   | budget (pos : Pos) (code : Nat)
+  /-- `@consensus` (SPEC-v3 §5.7): the program is consensus code; floats are rejected. -/
+  | consensus (pos : Pos)
   /-- `@unroll` (`true`) / `@rolled` (`false`) of the range loops, by the position of their
   `for` (SPEC-v2 §7.2). The parser collects them into one declaration at the end. -/
   | loopHints (hints : List (Pos × Bool))
@@ -538,6 +543,7 @@ def Decl.name : Decl → String
   | .const d => d.name | .data d => d.name | .func d => d.name | .law d => d.name
   | .module _ n .. => n | .inst d => d.name | .enum d => d.name | .limits .. => "@limits"
   | .budget .. => "@budget"
+  | .consensus .. => "@consensus"
   | .loopHints .. => "@unroll"
   | .trait d => d.name | .impl d => s!"impl {d.trait}"
 
@@ -545,6 +551,7 @@ def Decl.pos : Decl → Pos
   | .const d => d.pos | .data d => d.pos | .func d => d.pos | .law d => d.pos
   | .module p .. => p | .inst d => d.pos | .enum d => d.pos | .limits p .. => p
   | .budget p _ => p
+  | .consensus p => p
   | .loopHints hs => (hs.head?.map (·.1)).getD {}
   | .trait d => d.pos | .impl d => d.pos
 

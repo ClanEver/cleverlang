@@ -1,0 +1,6 @@
+// SPEC-v3 §5.7: an unsuffixed float literal takes its type from context; without one it is
+// an error (script mode makes it an F64).
+export fun f(): U32 {
+  val x = 2.5
+  return 0u32
+}

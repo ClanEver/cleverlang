@@ -1140,7 +1140,7 @@ def load_owner_cases():
     import importlib.util
     here = os.path.dirname(os.path.abspath(__file__))
     for owner in ("core", "vector", "safety", "views", "signed", "checks", "loops", "generics", "sched", "metal", "poly", "data",
-                  "bytes", "effects", "gpu", "script", "concurrency"):
+                  "bytes", "effects", "gpu", "floats", "script", "concurrency"):
         path = os.path.join(here, "expects", owner + ".py")
         if not os.path.exists(path):
             continue

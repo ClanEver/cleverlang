@@ -1,0 +1,1 @@
+F32 does not implement trait `Ord` (needed by `K: Ord` of `smaller`)

@@ -145,9 +145,64 @@ def decodeInt (p : Pos) (text : String) : Except String (Nat × Option IntSuffix
 def sliceStr (src : Array Char) (a b : Nat) : String :=
   String.ofList (src.extract a b).toList
 
+/-- A float literal at `i` (a decimal digit), SPEC-v3 §5.7: digits, optionally `.` and
+digits, optionally `e`/`E`, a sign and digits, optionally the suffix `f32`/`f64`; at least
+one of the three. Returns the end index, `mant`, `exp10` and the suffix width; `none` if the
+text there is not a float literal (an integer, `1..n`, `t.0`). -/
+def floatAt? (src : Array Char) (i : Nat) : Option (Except String (Nat × Nat × Int × Option Nat)) :=
+  let digitsFrom (k : Nat) : Nat × List Char := Id.run do
+    let mut k := k
+    let mut ds : List Char := []
+    while k < src.size && ((src[k]!).isDigit || src[k]! == '_') do
+      ds := ds ++ [src[k]!]
+      k := k + 1
+    (k, ds)
+  -- `0x..`, `0b..` are integers
+  if src[i]? == some '0' && (src[i + 1]? == some 'x' || src[i + 1]? == some 'X' ||
+      src[i + 1]? == some 'b' || src[i + 1]? == some 'B') then none else
+  let (k, intDs) := digitsFrom i
+  let (k, fracDs, dot) :=
+    if src[k]? == some '.' && ((src[k + 1]?).map Char.isDigit).getD false then
+      let (k', ds) := digitsFrom (k + 1); (k', ds, true)
+    else (k, [], false)
+  let expStart := k
+  let (k, expDs, expNeg, hasExp) :=
+    if src[k]? == some 'e' || src[k]? == some 'E' then
+      let (k1, neg) := if src[k + 1]? == some '-' then (k + 2, true)
+        else if src[k + 1]? == some '+' then (k + 2, false) else (k + 1, false)
+      if ((src[k1]?).map Char.isDigit).getD false then
+        let (k2, ds) := digitsFrom k1; (k2, ds, neg, true)
+      else (expStart, [], false, false)
+    else (k, [], false, false)
+  let sufEnd := wordEnd src k
+  let suf := String.ofList (src.extract k sufEnd).toList
+  let bits : Option Nat := if suf == "f32" then some 32 else if suf == "f64" then some 64 else none
+  if !dot && !hasExp && bits.isNone then none else
+  some <| do
+    if !suf.isEmpty && bits.isNone then
+      throw s!"invalid suffix `{suf}` on float literal (expected f32 or f64)"
+    let bad (ds : List Char) := ds.head? == some '_' || ds.getLast? == some '_'
+    if bad intDs || bad fracDs || bad expDs then throw "`_` in a float literal must be between digits"
+    let num (ds : List Char) : Nat := ds.foldl (fun v c => if c == '_' then v else v * 10 + (c.toNat - '0'.toNat)) 0
+    let fracN := (fracDs.filter (· != '_')).length
+    let mant := num (intDs ++ fracDs)
+    let e : Int := (if expNeg then -(num expDs : Int) else num expDs) - fracN
+    return (sufEnd, mant, e, bits)
+
 /-- Lex an integer literal starting at the current position (a digit). -/
 def lexNumber (s : LState) : Except String LState := do
   let p := s.pos
+  -- a float literal, unless the digit follows a `.` (`t.0.1` is two tuple fields)
+  let afterDot := match s.toks.back? with
+    | some t => t.tok == .dot
+    | none => false
+  if !afterDot then
+    if let some r := floatAt? s.src s.i then
+      match r with
+      | .error e => Pos.throwAt p e
+      | .ok (j, mant, e, bits) =>
+        let text := sliceStr s.src s.i j
+        return (s.advTo j).push (.floatLit mant e bits text) p
   let j := wordEnd s.src s.i
   let text := sliceStr s.src s.i j
   let (v, suf) ← decodeInt p text

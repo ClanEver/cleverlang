@@ -1,0 +1,5 @@
+// SPEC-v3 §5.7: `@derive(Ord)` on an enum with a float payload is rejected.
+@derive(Ord)
+enum Reading { Missing, Value(val v: F64) }
+
+export fun f(): U32 = 0u32

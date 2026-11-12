@@ -1,3 +1,5 @@
+import Clever.Prim.SoftFloat
+
 /-!
 # Clever.Core.Types — semantic types of Clever v0
 
@@ -85,6 +87,10 @@ inductive Ty where
   | uint (w : Width)
   /-- `I8`..`I128` (SPEC-v2 §2): two's complement of width `w`. -/
   | sint (w : Width)
+  /-- `F32` (`w = w32`) and `F64` (`w = w64`), IEEE 754 binary32/binary64 (SPEC-v3 §5.7).
+  In memory and in Flow its bit pattern, like a `U32`/`U64`; every operation is a float
+  primitive (`Clever/Prim/Float.lean`). -/
+  | float (w : Width)
   | unit
   /-- `Array<elem, len>`: fixed length, `len` already resolved to a number. -/
   | array (elem : Ty) (len : Nat)
@@ -150,13 +156,27 @@ def isBool : Ty → Bool
   | .bool => true
   | _ => false
 
+/-- `F32` / `F64` (SPEC-v3 §5.7). -/
+def isFloat : Ty → Bool
+  | .float _ => true
+  | _ => false
+
+/-- Does the type contain a float anywhere (fields, elements, payloads)? Records and enums
+are looked up through `fields`. -/
+partial def hasFloatWith (fields : String → List Ty) : Ty → Bool
+  | .float _ => true
+  | .array e _ | .slice e | .buf e => hasFloatWith fields e
+  | .tuple ts | .adt _ ts => ts.any (hasFloatWith fields)
+  | .record r => (fields r).any (hasFloatWith fields)
+  | _ => false
+
 def isUnit : Ty → Bool
   | .unit => true
   | _ => false
 
 /-- Scalars are passed in registers / SSA values: `Bool`, `U*`, `Unit`. -/
 def isScalar : Ty → Bool
-  | .bool | .uint _ | .sint _ | .unit => true
+  | .bool | .uint _ | .sint _ | .float _ | .unit => true
   | _ => false
 
 /-- Aggregates live in memory in Flow: arrays, records and enums. -/
@@ -233,6 +253,7 @@ partial def toString : Ty → String
   | .bool => "Bool"
   | .uint w => w.typeName
   | .sint w => w.sTypeName
+  | .float w => s!"F{w.bits}"
   | .unit => "Unit"
   | .array e n => s!"Array<{toString e}, {n}>"
   | .record n => n
@@ -292,6 +313,7 @@ def builtin? : String → Option Ty
   | "U128" => some u128
   | "I8" => some (.sint .w8) | "I16" => some (.sint .w16) | "I32" => some (.sint .w32)
   | "I64" => some (.sint .w64) | "I128" => some (.sint .w128)
+  | "F32" => some (.float .w32) | "F64" => some (.float .w64)
   | "Unit" => some .unit
   | _ => none
 
@@ -442,7 +464,7 @@ mutual
 (Elab never produces them). -/
 partial def Ty.sizeOf (env : RecordEnv) : Ty → Nat
   | .bool => 1
-  | .uint w | .sint w => w.bytes
+  | .uint w | .sint w | .float w => w.bytes
   | .unit => 0
   | .array e n => n * Ty.sizeOf env e
   | .vec l n => n * l.bytes
@@ -476,7 +498,7 @@ partial def Ty.sizeOf (env : RecordEnv) : Ty → Nat
 /-- Alignment (bytes) of type `t`. -/
 partial def Ty.alignOf (env : RecordEnv) : Ty → Nat
   | .bool => 1
-  | .uint w | .sint w => w.bytes
+  | .uint w | .sint w | .float w => w.bytes
   | .unit => 1
   | .array e _ => Ty.alignOf env e
   | .vec l _ => l.bytes
@@ -552,6 +574,8 @@ inductive Value where
   | uint (w : Width) (n : Nat)
   /-- A signed value, as its two's-complement bits `n < 2^bits` (SPEC-v2 §2). -/
   | sint (w : Width) (n : Nat)
+  /-- An `F32`/`F64` as its bit pattern `bits < 2^w` (SPEC-v3 §5.7). -/
+  | float (w : Width) (bits : Nat)
   | unit
   /-- Array value; `elemTy` is kept so empty arrays are still typed. -/
   | array (elemTy : Ty) (elems : List Value)
@@ -578,6 +602,7 @@ def ty : Value → Ty
   | .bool _ => .bool
   | .uint w _ => .uint w
   | .sint w _ => .sint w
+  | .float w _ => .float w
   | .unit => .unit
   | .array e xs => .array e xs.length
   | .record n _ => .record n
@@ -592,6 +617,7 @@ partial def hasType (env : RecordEnv) : Value → Ty → Bool
   | .bool _, .bool => true
   | .uint w n, .uint w' => w == w' && w.fits n
   | .sint w n, .sint w' => w == w' && w.fits n
+  | .float w n, .float w' => w == w' && w.fits n
   | .unit, .unit => true
   | .array e xs, .array e' n => e == e' && xs.length == n && xs.all (hasType env · e)
   | .record r fs, .record r' =>
@@ -617,6 +643,7 @@ partial def zero (env : RecordEnv) : Ty → Value
   | .bool => .bool false
   | .uint w => .uint w 0
   | .sint w => .sint w 0
+  | .float w => .float w 0
   | .unit => .unit
   | .array e n => .array e (List.replicate n (zero env e))
   | .record r =>
@@ -649,6 +676,8 @@ partial def render : Value → String
   | .bool b => if b then "true" else "false"
   | .uint _ n => s!"{n}"
   | .sint w n => s!"{w.sval n}"
+  -- SPEC-v3 §0.8 F7: the bit pattern after NaN canonicalisation, `f32:0x3fc00000`
+  | .float w n => Clever.SoftFloat.render (if w == .w32 then Clever.SoftFloat.f32 else Clever.SoftFloat.f64) n
   | .unit => "()"
   | .array _ xs => "[" ++ ", ".intercalate (xs.map render) ++ "]"
   | .record n fs => srcName n ++ "(" ++ ", ".intercalate (fs.map render) ++ ")"

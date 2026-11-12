@@ -1,0 +1,5 @@
+// SPEC-v3 §5.7: consensus code (`@consensus`) rejects every float type and operation.
+@consensus
+
+export fun mix(a: U64, b: U64): U64 = a ^ b
+export fun ratio(a: U64, b: U64): F64 = a.toF64() / b.toF64()

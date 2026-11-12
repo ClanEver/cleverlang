@@ -1,0 +1,5 @@
+// SPEC-v3 §5.7: no `Eq`/`Ord` for floats, so a float cannot be the key of generic code that
+// needs them (a map or set key; v3 has no hash map, §2).
+fun <K: Ord> smaller(a: K, b: K): K = if (a < b) a else b
+
+export fun f(a: F32, b: F32): F32 = smaller(a, b)

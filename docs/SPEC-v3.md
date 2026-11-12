@@ -2107,10 +2107,48 @@ Owner `gpu` (floats matter first on GPUs). Types `F32`, `F64`; literals `1.5f32`
   may differ between targets, so `tools/difftest.py` compares `@fast` results only within
   the tolerance stated by the test (`expect` lines with `~ulp N`), and the trust report
   lists every `@fast` function.
-- **Lean model**: Lean's `Float` and `Float32`; float laws are not provable in core Lean
-  (its float operations are opaque), so they are tested only, and the report says so.
-- Interp: Lean `Float`/`Float32` (hardware binary64/binary32 through the Lean runtime),
-  with NaN canonicalised by `toBits`; listed as trusted.
+- **Reference semantics, interp and Lean model** (as built): not Lean's `Float` (whose
+  operations are opaque and run on the host FPU) but `Clever/Prim/SoftFloat.lean`, IEEE 754
+  on bit patterns written in core Lean with no imports: each operation computes its exact
+  result (an integer times a power of two; for `/` and `sqrt` a truncated quotient or root
+  with a sticky bit) and rounds it once, to nearest even, subnormals kept, every NaN result
+  the canonical quiet NaN. The interpreter evaluates the float primitives with it
+  (`Clever/Prim/Float.lean`, `FloatPrim.eval`), and the Lean model prints the same file into
+  every model that uses floats (`F32`/`F64` are structures over their `UInt32`/`UInt64`
+  bits), so the interpreter, the model and constant folding run one definition and no
+  hardware float is trusted on those targets. Float laws are therefore computable in the
+  model, but no float law is proved yet; they are tested only.
+- **Targets** (as built): C uses `float`/`double` with `#pragma STDC FP_CONTRACT OFF`, one
+  operation per statement, `__builtin_sqrt[f]`, hardware `fma` where the target has one
+  (`__aarch64__`, `__FMA__`) and otherwise an integer fused multiply-add (`clv_fma_bits`,
+  128-bit products as pairs of `uint64_t`); wasm-c the same, always the integer `fma` (wasm
+  has none); JS (`w32`) keeps each float primitive with its 64-bit operands and results as
+  `(lo, hi)` limbs (Legalize `keepFloat`) and calls the runtime's helpers
+  (`runtime/clever_rt.mjs`: binary64 operators, `Math.fround` for `F32` `+ - * / sqrt`, which
+  is the correctly rounded result because binary64 has more than `2·24 + 2` significand
+  bits; `fma` and 64-bit integer to `F32` rounded once in BigInt); the interpreter runs the
+  limb form too (`clever run --target js`). The direct wasm emitter (frozen) skips programs
+  with floats. In memory and in Flow a float is its bit pattern (`bv 32`/`bv 64`); every
+  float operation is a primitive, so no optimizer stage looks inside one.
+- **Surface** (as built): literals `1.5f32`, `2.5e-3f64`, `7f32`, and unsuffixed `1.5` /
+  `1e9` typed by context (an `F64` in script mode, otherwise an error without context),
+  rounded to nearest even at compile time; `-` on a literal sets the sign bit, so `-0.0` is
+  negative zero. `+ - * /` and `+= -= *= /=` on two floats of the same type; `-x`;
+  comparisons `== != < <= > >=` (IEEE: false with a NaN, except `!=`); `x.sqrt()`,
+  `x.abs()`, `x.fma(y, z)` (`x * y + z` rounded once); `x.toF32()`/`x.toF64()` on floats
+  and on integers of at most 64 bits (rounded to nearest even); `x.truncU8()` ..
+  `x.truncI64()` (toward zero, trap `overflow` on NaN, ±∞ and out of range; `toU32()` on
+  a float is an error naming `truncU32`); `x.toBits()` and `F32.fromBits(b)` /
+  `F64.fromBits(b)`. Floats are scalars: parameters, results, tuple components, record
+  fields, array, slice and `Buf` elements, and type arguments of generic code (which they
+  cannot satisfy an `Eq` or `Ord` bound for). No `%`, bit operators or `+%` on floats; no
+  implicit conversion between `F32` and `F64`. `clever run` reads a float argument as its
+  bits (`f32:0x3fc00000`) or a decimal (`-2.5e3`), rounded to nearest even; the JS typed
+  API passes JS numbers. `clever fmt` lexes float literals as literals (a `-` after one is
+  binary).
+- `@consensus` (a top-level declaration of the program, or of the root package's entry
+  file) and `--consensus` (any command) are built: every float type, literal and
+  conversion is a compile error naming its site.
 
 ### 5.8 Later targets (specified, not built in v3)
 
@@ -2276,8 +2314,26 @@ Metal; no law licence):
 - Not built: `CommMonoid`, laws in traits (poly), the licence (other bracketings,
   atomics), the trust-report line for reductions, several sources, `chunksExact` sources.
 
-**Not built yet**: G4 (floats, `@consensus`, `@fast`); `kernel fun` inside generic code is
-checked per instance only.
+**G4, floats on the CPU targets, is built** (§5.7 as built): `F32`/`F64` on interp, C,
+wasm-c, JS and the Lean model, `@consensus` and `--consensus`, no `Eq`/`Ord` for floats
+(derive rejects float fields for `Eq`, `Ord` and `Codec`; a float fails `T: Eq`/`T: Ord`
+bounds). Tests: `flt_arith_32`, `flt_arith_64` (every operator on an edge grid: signed
+zeros, ±1, 0.1, ±∞, quiet, signalling and negative NaNs, the largest finite, the smallest
+normal, the largest and smallest subnormals, one ulp above 2^24/2^53, squared, plus seeded
+values of moderate exponent so sums cancel and products round, `fma` against the unfused
+pair on cancelling products), `flt_conv` (both float conversions with the halfway and
+overflow cases of narrowing, every integer type of at most 64 bits in both directions,
+truncation around each range bound and its traps), `flt_misc` (literals, including
+halfway, subnormal and overflowing ones; float slices and arrays; loop state; `fma`
+chains; comparisons as conditions), expected values from `tools/floatmodel.py` (exact
+rationals) through `tools/expects/floats.py`; `err_flt_{consensus,consensus_lit,
+derive_eq,derive_ord,key,rem,mixed,literal,toint,int_literal}`; the `interp-w32` run of
+`tests/js/run.sh` on `flt_*`; the JS typed API (`tests/js/api.clv`); `--consensus` in
+`tests/effects/check.sh`. Not built: `@fast` (contraction and Metal fast math, `~ulp N`
+expectations), floats in Metal kernels (below), a trust-report line listing the float
+functions, `Show` and `Codec` for floats, math functions beyond
+`sqrt`/`fma`/`abs` (§5.7 lists none), and wasm-direct (frozen). `kernel fun` inside generic
+code is checked per instance only.
 
 ---
 
@@ -2305,8 +2361,7 @@ tested     laws 6 (clever test); passes: Elab, Ownership, Drops, Mono, Lower, Op
 assumed    extern contracts 4 (blake2b256 models Blake2b.hash256, ...)
            capability refinements 2 (HostStorage ⊑ MapStorage: get, set)
            host obligations per export 5 (incl. clv_reset after a trap), axioms extern.* 1
-trusted    Lean kernel; Lean compiler (bv_decide native: 3 laws); Lean Float in the
-           interpreter (floats only);
+trusted    Lean kernel; Lean compiler (bv_decide native: 3 laws);
            clang 21.0.0 sha256:… (VM) / Apple clang … sha256:… (host), each where used;
            wasm-ld; the runtimes clever_rt.c, clever_heap.c, clever_io.c, clever_sched.c,
            clever_metal.m (incl. the host levels of GPU reductions); libc malloc and

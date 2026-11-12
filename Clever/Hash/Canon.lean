@@ -126,6 +126,7 @@ partial def ty : Ty → W Unit
   | .bool => tag "T.bool"
   | .uint w => do tag "T.uint"; width w
   | .sint w => do tag "T.sint"; width w
+  | .float w => do tag "T.float"; width w
   | .unit => tag "T.unit"
   | .array e n => do tag "T.array"; ty e; nat n
   | .record n => do tag "T.record"; ref n
@@ -150,6 +151,7 @@ partial def value : Value → W Unit
   | .bool b => do tag "V.bool"; bool b
   | .uint w n => do tag "V.uint"; width w; nat n
   | .sint w n => do tag "V.sint"; width w; nat n
+  | .float w n => do tag "V.float"; width w; nat n
   | .unit => tag "V.unit"
   | .array e xs => do tag "V.array"; ty e; list xs value
   | .record n fs => do tag "V.record"; ref n; list fs value

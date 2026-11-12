@@ -1,0 +1,5 @@
+// SPEC-v3 §5.7: in consensus code a float literal is rejected too, also where no float
+// type is written.
+@consensus
+
+export fun half(a: U32): U32 = (a.toF32() * 0.5f32).truncU32()

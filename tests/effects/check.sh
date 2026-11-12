@@ -46,5 +46,15 @@ for name in noabort_ok noabort_fail; do
     echo "clever c --require-noabort tests/effects/$name.clv: exit $code, want $want"; bad=1
   fi
 done
+# `--consensus` (SPEC-v3 §5.7): the build is consensus code, so a program with floats fails
+# exactly as if it declared `@consensus`, and one without them is unaffected
+set +e
+msg=$("$CLEVER" check --consensus tests/cases/flt_misc.clv 2>&1); code=$?
+"$CLEVER" check --consensus tests/cases/arith_checked.clv > /dev/null 2>&1; code2=$?
+set -e
+if [[ $code != 1 ]] || ! grep -q "tests/cases/flt_misc.clv:5:.*floats are not allowed in consensus code" <<<"$msg"; then
+  echo "clever check --consensus tests/cases/flt_misc.clv: exit $code: $msg"; bad=1
+fi
+if [[ $code2 != 0 ]]; then echo "clever check --consensus tests/cases/arith_checked.clv: exit $code2"; bad=1; fi
 [[ $bad == 0 ]] && echo "effects: $(ls tests/effects/*.effects tests/effects/*.prove | wc -l | tr -d ' ') checks agree"
 exit $bad
