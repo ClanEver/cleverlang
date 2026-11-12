@@ -1468,6 +1468,13 @@ partial def parseDecl : P Decl := do
       | _ => failAt n.pos s!"expected a newline after the declaration, got {n.tok.describe}"
     return .module t.pos name params ds.toList
   | .ident "instance" => return .inst (← parseInstance)
+  | .ident "type" =>
+    -- `type E = T` (SPEC-v3 §16.9.2); `type` is contextual, a module member only
+    bump_
+    let (_, name) ← expectIdent "a type name after `type`"
+    expect_ .assign s!"`=` and the type `{name}` names (`type {name} = Array<U64, N>`)"
+    skipNls
+    return .typeAlias t.pos name (← parseType)
   | .ident "operator" =>
     -- `operator fun H.plus(this, other: H): H` (SPEC-v3 §3.4); `operator` is contextual
     bump_

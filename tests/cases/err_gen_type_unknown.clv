@@ -1,0 +1,6 @@
+module A(N: U32) {
+  type E = Array<U64, N>
+}
+module Q(F: A) {
+  fun first(a: F.Elem): U64 = a[0]
+}

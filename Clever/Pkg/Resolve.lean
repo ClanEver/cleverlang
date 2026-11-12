@@ -539,6 +539,7 @@ def renameDecl (t : Tables) (opts : Options) (rootPkg : String) (f : PFile) (d :
     | .budget p c => pure (.budget p c)
     | .consensus p => pure (.consensus p)
     | .loopHints hs => pure (.loopHints hs)
+    | .typeAlias p n t => return .typeAlias p (gn n) (← env.ty t)
     | .const c => return .const { c with name := gn c.name, ty := ← env.ty c.ty, value := ← env.expr c.value }
     | .data dd => do
       let fields ← dd.fields.mapM fun fd => return { fd with ty := ← env.ty fd.ty }
@@ -573,6 +574,7 @@ def renameDecl (t : Tables) (opts : Options) (rootPkg : String) (f : PFile) (d :
             return { v with fields := ← v.fields.mapM fun fd => return { fd with ty := ← inner.ty fd.ty } }
           return .enum { e with variants }
         | .func fd => return .func (← inner.func fd fd.name keepProofs)
+        | .typeAlias tp tn t => return .typeAlias tp tn (← inner.ty t)
         | .law l => do
           let li := inner.bind (l.params.map (·.name))
           return .law { l with params := ← l.params.mapM inner.param, claim := ← li.expr l.claim,

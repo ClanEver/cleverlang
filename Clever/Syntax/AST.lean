@@ -537,6 +537,9 @@ inductive Decl where
   /-- `trait` and `impl` (SPEC-v3 §3.4); `Core.Traits.desugar` turns them into functions. -/
   | trait (d : TraitDecl)
   | impl (d : ImplDecl)
+  /-- `type E = T` inside a module (SPEC-v3 §16.9.2): a member naming a type, so a module
+  parameter's interface has an element type `F.E`. `Core.Instantiate` replaces every use. -/
+  | typeAlias (pos : Pos) (name : String) (ty : TypeExpr)
   deriving Repr, BEq, Inhabited
 
 def Decl.name : Decl → String
@@ -546,6 +549,7 @@ def Decl.name : Decl → String
   | .consensus .. => "@consensus"
   | .loopHints .. => "@unroll"
   | .trait d => d.name | .impl d => s!"impl {d.trait}"
+  | .typeAlias _ n _ => n
 
 def Decl.pos : Decl → Pos
   | .const d => d.pos | .data d => d.pos | .func d => d.pos | .law d => d.pos
@@ -554,6 +558,7 @@ def Decl.pos : Decl → Pos
   | .consensus p => p
   | .loopHints hs => (hs.head?.map (·.1)).getD {}
   | .trait d => d.pos | .impl d => d.pos
+  | .typeAlias p .. => p
 
 /-- A declaration followed by its member functions as top-level functions `Name$f`
 (SPEC-v3 §1.2: members are extension functions of their type). -/

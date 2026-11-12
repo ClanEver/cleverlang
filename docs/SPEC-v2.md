@@ -597,7 +597,7 @@ export fun fq_mul(out: &mut Array<U64, 4>, a: &Array<U64, 4>, b: &Array<U64, 4>)
   `const` of that type, including as an array size (`Array<U64, N>`) and in `requires`.
 - `instance X = Name(e1, ..., ek)` at top level: each `ei` a constant expression (literals,
   `const`s, calls of `const fun`, array literals of those). `X` is a capitalized name.
-- Inside a module: `const`, `const fun`, `fun`, `inline fun`, `data`, `law`, contracts.
+- Inside a module: `const`, `const fun`, `fun`, `inline fun`, `data`, `law`, contracts, and (SPEC-v3 §16.9.2) `type E = T`.
   Not inside: `export`, `extern`, `import`, `module`, `instance`. Exports are written at top
   level and call `X.f`; this keeps every exported symbol name visible in the source.
 - A declaration `d` of module `Name` is used from outside as `X.d` (`Fq.mul`, `Fq.R2`,

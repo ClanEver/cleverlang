@@ -1,0 +1,26 @@
+>>> baseMul 3 5
+490
+>>> baseMul 12 12
+170
+>>> baseMul 18446744073709551615 0
+trap: overflow
+>>> quadMul 3 5
+31023
+>>> quadMul 0 6
+2043
+>>> quadMul 100 200
+18010
+>>> quad13 4 9
+30396
+>>> quad13 18446744073709551614 1
+trap: overflow
+>>> towerMul 2 3
+12090029
+>>> towerMul 6 6
+20008037
+>>> towerMul 18446744073709551613 5
+trap: overflow
+>>> towerBoth 2 3
+47094047
+>>> towerBoth 5 1
+52104059

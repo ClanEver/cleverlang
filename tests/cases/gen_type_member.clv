@@ -1,0 +1,66 @@
+// A module's `type E = T` member (SPEC-v3 §16.9.2): the element type of a field instance,
+// its size known at instantiation, so a tower over it is written over `F.E` and stacks.
+
+module Limbs(N: U32, P: U64) {
+  type E = Array<U64, N>
+  const ZERO: E = [0; N]
+
+  fun ofU64(x: U64): E {
+    var r: E = ZERO
+    for (i in 0u32 until N) { r[i] = (x + i.toU64()) % P }
+    r
+  }
+  fun add(a: E, b: E): E {
+    var r: E = ZERO
+    for (i in 0u32 until N) { r[i] = (a[i] + b[i]) % P }
+    r
+  }
+  fun mul(a: E, b: E): E {
+    var r: E = ZERO
+    for (i in 0u32 until N) { r[i] = a[i] * b[i] % P }
+    r
+  }
+  fun sum(a: E): U64 {
+    var t = 0u64
+    for (i in 0u32 until N) { t = t * P + a[i] }
+    t
+  }
+}
+
+// F[u] / (u^2 - 1) over any instance with `E`, `ofU64`, `add`, `mul`, `sum`; it has them
+// itself, so it stacks
+module Quad(F: Limbs) {
+  data E(val c0: F.E, val c1: F.E)
+  type Pair = Array<E, 2>
+
+  fun ofU64(x: U64): E = E(F.ofU64(x), F.ofU64(x + 1))
+  fun add(a: E, b: E): E = E(F.add(a.c0, b.c0), F.add(a.c1, b.c1))
+  fun mul(a: E, b: E): E {
+    val t: F.E = F.mul(a.c1, b.c1)
+    E(F.add(F.mul(a.c0, b.c0), t), F.add(F.mul(a.c0, b.c1), F.mul(a.c1, b.c0)))
+  }
+  fun sum(a: E): U64 = F.sum(a.c0) * 1000 + F.sum(a.c1)
+  // two elements at once (a tuple of records, §16.9.1)
+  fun both(a: E, b: E): (E, E) = (add(a, b), mul(a, b))
+  fun pairSum(p: Pair): U64 = sum(p[0]) + sum(p[1])
+}
+
+instance F7 = Limbs(2, 7)
+instance F13 = Limbs(3, 13)
+instance Q7 = Quad(F7)
+instance QQ7 = Quad(Q7)
+instance Q13 = Quad(F13)
+
+export fun baseMul(a: U64, b: U64): U64 = F13.sum(F13.mul(F13.ofU64(a), F13.ofU64(b)))
+
+export fun quadMul(a: U64, b: U64): U64 = Q7.sum(Q7.mul(Q7.ofU64(a), Q7.ofU64(b)))
+
+export fun quad13(a: U64, b: U64): U64 = Q13.sum(Q13.add(Q13.ofU64(a), Q13.ofU64(b)))
+
+export fun towerMul(a: U64, b: U64): U64 = QQ7.sum(QQ7.mul(QQ7.ofU64(a), QQ7.ofU64(b))) % 1000000007
+
+export fun towerBoth(a: U64, b: U64): U64 {
+  val (s, p) = QQ7.both(QQ7.ofU64(a), QQ7.ofU64(b))
+  val pair: QQ7.Pair = [s, p]
+  QQ7.pairSum(pair) % 1000000007
+}

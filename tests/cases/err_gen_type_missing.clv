@@ -1,0 +1,12 @@
+module A(N: U32) {
+  type E = Array<U64, N>
+  fun z(): E = [0; N]
+}
+module B(N: U32) {
+  fun z(): Array<U64, N> = [0; N]
+}
+module Q(F: A) {
+  fun first(a: F.E): U64 = a[0]
+}
+instance Bi = B(2)
+instance Qb = Q(Bi)

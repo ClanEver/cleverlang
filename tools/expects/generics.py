@@ -148,6 +148,66 @@ def register(m):
         ("widths", lambda: [2, 4, 8], [[]]),
     ]
 
+    # ------------------------------------------------------------- gen_type_member
+    # SPEC-v3 §16.9.2: Limbs(N, P) has `type E = Array<U64, N>` (limb i of ofU64(x) is
+    # (x + i) mod P); Quad(F) is F[u] / (u^2 - 1) with `data E(c0: F.E, c1: F.E)`, and
+    # stacks. Every operation is checked arithmetic.
+    class Lim:
+        def __init__(self, n, p):
+            self.n, self.p = n, p
+
+        def of(self, x):
+            return [rem(add(64, x, i), self.p) for i in range(self.n)]
+
+        def add(self, a, b):
+            return [rem(add(64, x, y), self.p) for x, y in zip(a, b)]
+
+        def mul(self, a, b):
+            return [rem(mul(64, x, y), self.p) for x, y in zip(a, b)]
+
+        def sum(self, a):
+            t = 0
+            for v in a:
+                t = add(64, mul(64, t, self.p), v)
+            return t
+
+    class Qd:
+        def __init__(self, f):
+            self.f = f
+
+        def of(self, x):
+            return (self.f.of(x), self.f.of(add(64, x, 1)))
+
+        def add(self, a, b):
+            return (self.f.add(a[0], b[0]), self.f.add(a[1], b[1]))
+
+        def mul(self, a, b):
+            f = self.f
+            t = f.mul(a[1], b[1])
+            c0 = f.add(f.mul(a[0], b[0]), t)
+            return (c0, f.add(f.mul(a[0], b[1]), f.mul(a[1], b[0])))
+
+        def sum(self, a):
+            return add(64, mul(64, self.f.sum(a[0]), 1000), self.f.sum(a[1]))
+
+    F7, F13 = Lim(2, 7), Lim(3, 13)
+    Q7, Q13 = Qd(F7), Qd(F13)
+    QQ7 = Qd(Q7)
+
+    def tower_both(a, b):
+        x, y = QQ7.of(a), QQ7.of(b)
+        s, p = QQ7.add(x, y), QQ7.mul(x, y)
+        return rem(add(64, QQ7.sum(s), QQ7.sum(p)), 1000000007)
+
+    CASE["gen_type_member"] = [
+        ("baseMul", lambda a, b: F13.sum(F13.mul(F13.of(a), F13.of(b))), [[3, 5], [12, 12], [M64, 0]]),
+        ("quadMul", lambda a, b: Q7.sum(Q7.mul(Q7.of(a), Q7.of(b))), [[3, 5], [0, 6], [100, 200]]),
+        ("quad13", lambda a, b: Q13.sum(Q13.add(Q13.of(a), Q13.of(b))), [[4, 9], [M64 - 1, 1]]),
+        ("towerMul", lambda a, b: rem(QQ7.sum(QQ7.mul(QQ7.of(a), QQ7.of(b))), 1000000007),
+         [[2, 3], [6, 6], [M64 - 2, 5]]),
+        ("towerBoth", tower_both, [[2, 3], [5, 1]]),
+    ]
+
     # ------------------------------------------------------------- gen_functor_order
     # The same Fld(2, [7, 11]), with the instances declared in reverse dependency order.
     CASE["gen_functor_order"] = [

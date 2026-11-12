@@ -1,0 +1,2 @@
+type E = Array<U64, 4>
+fun f(a: E): U64 = a[0]

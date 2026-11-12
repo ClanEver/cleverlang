@@ -44,6 +44,10 @@ structure Env where
   instance's copy the target is the argument instance; in the walk of an uninstantiated
   module it is the parameter itself, checked against the declared module. -/
   aliases : List (String × String × String × List String) := []
+  /-- The `type E = T` members of the instances made so far (SPEC-v3 §16.9.2): `X.E` and
+  its type, already renamed in `X`'s copy. A use of `X.E` (or `E` in `X`, or `F.E` with
+  `F` bound to `X`) is replaced by the type. -/
+  tyAliases : List (String × TypeExpr) := []
 
 abbrev M := Except String
 
@@ -86,7 +90,11 @@ def renameLen (env : Env) : ArrayLen → M ArrayLen
   | .name p n => return .name p (← env.dotted p n)
 
 partial def renameTy (env : Env) : TypeExpr → M TypeExpr
-  | .named p n => return .named p (← env.dotted p n)
+  | .named p n => do
+    let q ← env.dotted p n
+    match env.tyAliases.lookup q with
+    | some t => pure t
+    | none => pure (.named p q)
   | .array p e l => return .array p (← renameTy env e) (← renameLen env l)
   | .app p n as => return .app p n (← as.mapM (renameTy env))
   | .intArg p v => pure (.intArg p v)
@@ -242,6 +250,7 @@ def renameDecl (env : Env) : Decl → M Decl
     let params ← d.params.mapM (renameParam env)
     let claim ← renameE inner d.claim
     return .law { d with name := env.pfx ++ d.name, params, claim }
+  | .typeAlias p n t => return .typeAlias p (env.pfx ++ n) (← renameTy env t)
   | d => pure d
 
 def intTypes : List String :=
@@ -270,6 +279,9 @@ def run (prog : Program) : Except String Program := do
   let isGeneric : Decl → Bool
     | .module .. | .inst _ => true
     | _ => false
+  for d in prog.decls do
+    if let .typeAlias p n _ := d then
+      errAt p s!"`type {n}` is a module member (SPEC-v3 §16.9.2); at top level write the type itself"
   unless prog.decls.any isGeneric do return prog
   let modules := prog.decls.filterMap fun d => match d with
     | .module p n ps ds => some (n, p, ps, ds)
@@ -350,7 +362,27 @@ def run (prog : Program) : Except String Program := do
         decls := decls ++ ordered
         instsOut := true
     | d => decls := decls.push d
-  let top : Env := { insts }
+  -- the `type` members of every instance, in dependency order, so each is known wherever
+  -- it is used (a member may use an earlier member and the members of its instance
+  -- arguments)
+  let mut tyAl : List (String × TypeExpr) := []
+  for d in ordered.toList do
+    let .inst i := d | continue
+    let some (_, _, ps, ds) := modules.find? (·.1 == i.module) | continue
+    let mut aliases : List (String × String × String × List String) := []
+    for (q, a) in ps.zip i.args do
+      let .named _ m := q.ty | continue
+      unless modules.any (·.1 == m) do continue
+      let .ident _ y := a | continue
+      let some (_, ymod, yms) := insts.find? (·.1 == y) | continue
+      aliases := aliases ++ [(q.name, y, ymod, yms)]
+    for md in ds do
+      let .typeAlias _ n t := md | continue
+      let env : Env := { insts, module := some i.module,
+                         members := ps.map (·.name) ++ ds.map (·.name), pfx := s!"{i.name}.",
+                         aliases, tyAliases := tyAl }
+      tyAl := tyAl ++ [(s!"{i.name}.{n}", ← renameTy env t)]
+  let top : Env := { insts, tyAliases := tyAl }
   let mut out : Array Decl := #[]
   let mut done : List (String × String × List String) := []
   for d in decls.toList do
@@ -371,14 +403,16 @@ def run (prog : Program) : Except String Program := do
       done := done ++ (insts.filter (·.1 == i.name))
       let env : Env := { insts, module := some i.module,
                          members := ps.map (·.name) ++ ds.map (·.name), pfx := s!"{i.name}.",
-                         aliases }
+                         aliases, tyAliases := tyAl }
       for (q, a) in ps.zip i.args do
         if aliases.any (·.1 == q.name) then continue
         -- a size naming an earlier parameter `N` becomes `X.N`
         let ty ← renameTy env q.ty
         let value ← renameE top a
         out := out.push (.const { pos := a.pos, name := s!"{i.name}.{q.name}", ty, value })
-      for md in ds do out := out.push (← renameDecl env md)
+      for md in ds do
+        if let .typeAlias .. := md then continue
+        out := out.push (← renameDecl env md)
     | d => out := out.push (← renameDecl top d)
   return ⟨out.toList⟩
 

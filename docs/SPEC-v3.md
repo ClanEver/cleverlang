@@ -4231,6 +4231,7 @@ in the commit.
   is one byte (its discriminant) in every format, since no format defines `encodeTag` yet.
 - 2026-11-12 (`core-gaps`): §3.11: the laws of `Eq` and `Ord` are stated in the traits, so
   every impl carries them as tested laws (proofs not built); `clever test` generates sum types.
+- 2026-11-12 (`core-gaps`): §16.9.2, SPEC-v2 §3.1: `type E = T` members of modules.
 - 2026-11-12 (`core-gaps`): §16.9.1, SPEC-v1 §4.2: tuples hold any value generic code
   holds; a tuple with a non-scalar component is the record `Tuple$n`.
 - 2026-11-12 (`core-gaps`): §2.10, §2.12: the `Clever.Map` model is a standalone Lean module
@@ -4431,7 +4432,7 @@ products by the sparse lines. Remaining work: those, hash to curve, signing, the
    must be `Array<U64, W>`, so the towers flatten Fp12 into 72 words; every coefficient
    access copies (`c0`, `part`) and every result is re-joined (`join`, `join3`). A
    `type E` member in the module signature (with records of the base's E) would remove
-   the copies and the index arithmetic.
+   the copies and the index arithmetic. Fixed in the language: §16.9.2 (the towers are not rewritten yet).
 3. **`const fun` may call only `const fun`s.** The runtime operations take references and
    are `inline fun`s, so every compile-time constant (R^2, Frobenius coefficients, square
    root constants, the curve constants in Montgomery form) needs a second, by-value copy of
@@ -4489,6 +4490,37 @@ Tests: `tests/cases/tup_values` (two field elements, mixed scalar, record, enum 
 and dropped by `_`, a generic `(T, T)`, eight components, evaluation order with a trap,
 `result.0`, a `String` and a heap record, an exported tuple; model in
 `tools/expects/poly.py`), `err_tup_rec_{param,var,array,vec,typearg,option,secret,arity,field}`.
+
+#### 16.9.2 Type members of modules
+
+SPEC-v2 §3.1 as amended: a module may declare `type E = T`, a member that names the type
+`T` (written with the module's parameters and members, e.g. `type E = Array<U64, N>`), so a
+module parameter's interface has an element type: a module over `F: MontField` writes its
+parameters, results, locals and records over `F.E`, and the size of `F.E` is whatever the
+argument instance makes it.
+
+- Inside the module, `E` means the member; from outside an instance `X`, `X.E`; through an
+  instance parameter `F`, `F.E` (checked against the declared module's members, like every
+  `F.d`, and against the argument's in each copy: `module parameter F (an instance of B,
+  here Bi) has no member E`).
+- Instantiation replaces every use by the type, renamed in its instance (`Array<U64, X.N>`),
+  so a `type` member is not a declaration after `Core/Instantiate.lean`: nothing in Elab,
+  the backends or the Lean model changes, and every target runs it. A `type` member may use
+  the members declared before it and the `type` members of its instance arguments, so
+  towers stack: `Quad(F)` with `data E(val c0: F.E, val c1: F.E)` over `Limbs(N, P)` with
+  `type E = Array<U64, N>`, and `Quad` over that `Quad`.
+- It names a type, not a constructor: `E(..)` builds an `E` only when `E` is a `data`.
+  `type` at top level is an error (`type E is a module member`); `type` is a contextual
+  keyword.
+
+Tests: `tests/cases/gen_type_member` (array and record element types, a tower of three
+levels, a `type` member using an earlier one, a tuple of two `E`s; model in
+`tools/expects/generics.py`), `err_gen_type_{toplevel,missing,unknown}`.
+
+Not done: `lib/crypto/towers.clv` still flattens its elements into `Array<U64, W>`.
+Rewriting it over `F.E` (`MontField` gets `type E = Array<U64, N>`, `QuadExt` and `CubicExt`
+get `data E(val c0: F.E, ..)`, the `c0`/`c1`/`join`/`part` copies go) is left to the
+curvespeed stream, which owns the tower's speed and is changing those files.
 
 ---
 
