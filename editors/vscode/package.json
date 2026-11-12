@@ -98,6 +98,9 @@
           ],
           "variable.mutable": [
             "variable.other.mutable.clever"
+          ],
+          "parameter.mutable": [
+            "variable.parameter.mutable.clever"
           ]
         }
       }
@@ -258,6 +261,13 @@
       "[clever-script]": {
         "editor.tabSize": 2,
         "editor.insertSpaces": true
+      },
+      "editor.semanticTokenColorCustomizations": {
+        "rules": {
+          "*.mutable:clever": {
+            "underline": true
+          }
+        }
       }
     }
   },
@@ -268,7 +278,8 @@
     "test": "node scripts/grammar.mjs --check && node scripts/lexer-coverage.mjs && node scripts/grammar-test.mjs",
     "test:update": "node scripts/grammar-test.mjs --update",
     "package": "npm run compile && vsce package --no-dependencies --skip-license --allow-missing-repository -o clever-lang.vsix",
-    "vscode:prepublish": "esbuild src/extension.ts --bundle --platform=node --format=cjs --external:vscode --outfile=out/extension.js --minify"
+    "vscode:prepublish": "esbuild src/extension.ts --bundle --platform=node --format=cjs --external:vscode --outfile=out/extension.js --minify",
+    "test:integration": "npm run compile && node scripts/integration.mjs"
   },
   "dependencies": {
     "vscode-languageclient": "^10.1.2"
