@@ -1,0 +1,57 @@
+// SPEC-v3 §4.4: `echo_server PORT COUNT`, a tiny TCP echo server: it listens on PORT of the
+// loopback interface, serves COUNT connections one after the other, and sends back every
+// byte it receives until the client's line ends (a line break) or the client closes. It
+// reports each connection on standard output; "listening" goes to standard error once it
+// listens (tests/io/net.sh waits for it before it starts the client). Under the network
+// oracle (`clever run --net`, CLEVER_NET) each peer's line is a client.
+
+fun decimal(b: &Bytes): U64 {
+  var x = 0u64
+  for (i in 0u64 until b.len) {
+    if (b[i] >= 48u8 && b[i] <= 57u8) { x = x *% 10 +% (b[i] - 48u8).toU64() }
+  }
+  x
+}
+
+// serve one connection: how many bytes were echoed
+partial fun serve(net: &mut Net, c: U64): U64 {
+  var buf = Bytes.zeros(512)
+  var total = 0u64
+  var done = false
+  while (!done) {
+    val n = net.recv(c, buf)
+    if (n == 0 || n == fsFail) { break }
+    net.send(c, buf.sub(0, n))
+    total = total + n
+    for (i in 0u64 until n) { if (buf[i] == 10u8) { done = true } }
+  }
+  net.close(c)
+  total
+}
+
+partial fun main(io: Io) {
+  val (out, err, inp, fs, clock, rng, net, args) = io
+  if (args.len() != 2) {
+    err.println(b"usage: echo_server PORT COUNT")
+    return
+  }
+  val count = decimal(args.bytes(1))
+  val l = net.listen(decimal(args.bytes(0)))
+  if (l == 0) {
+    err.println(b"echo_server: cannot listen")
+    return
+  }
+  err.println(b"listening")
+  var served = 0u64
+  while (served < count) {
+    val c = net.accept(l)
+    if (c == 0) { break }
+    val n = serve(net, c)
+    out.write(b"echoed ")
+    out.printU64(n)
+    served = served + 1
+  }
+  net.close(l)
+  out.write(b"served ")
+  out.printU64(served)
+}

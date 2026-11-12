@@ -62,6 +62,7 @@ def usage : String :=
     c, wasm, wasm-c: [--caps=host] [--trap=return] [--heap=host (wasm)]
   clever c F --exe -o prog [--link host.c ...]    a native executable of main(io: Io)
   clever run F main [--clock T] [--seed S]       main(io: Io) on this process's input
+      [--root DIR] [--net FILE] [-- ARGS...]       its file system, network oracle, arguments
   clever lean F [-o Model.lean] [--calls CALLS]
   clever js F [-o out.mjs] [--no-opt] [--opt-off P1,P2,...]
   clever ast F | clever core F | clever flow F [--target c|wasm|w32|interp] [--no-opt]
@@ -96,6 +97,12 @@ structure Opts where
   host : Backend.C.HostOpts := {}
   /-- `--clock T` (SPEC-v3 §4.4): the first reading of the interpreter's clock. -/
   clock : Nat := 0
+  /-- `--root DIR` (`clever run F main`): the directory the run's `Fs` is confined to. -/
+  root : Option String := none
+  /-- `--net FILE` (`clever run F main`): the network oracle, one peer per line. -/
+  net : Option String := none
+  /-- The program's arguments, after `--` (`clever run F main -- a b`). -/
+  progArgs : List String := []
   /-- `--exe` (SPEC-v3 §4.5): `clever c` builds a native executable of `main(io: Io)`. -/
   exe : Bool := false
   /-- `--link F` (with `--exe`): more C sources or objects for `$CC`, such as the host of a
@@ -132,6 +139,9 @@ where
     | "--clock" :: s :: rest, pos, o =>
       go rest pos { o with clock := (Driver.parseNat? s).getD o.clock }
     | "--exe" :: rest, pos, o => go rest pos { o with exe := true }
+    | "--root" :: d :: rest, pos, o => go rest pos { o with root := some d }
+    | "--net" :: f :: rest, pos, o => go rest pos { o with net := some f }
+    | "--" :: rest, pos, o => (pos, { o with progArgs := rest })
     | "--stats" :: rest, pos, o => go rest pos { o with stats := true }
     | "--link" :: f :: rest, pos, o => go rest pos { o with links := o.links ++ [f] }
     | "--seed" :: s :: rest, pos, o =>
@@ -220,20 +230,85 @@ partial def readStdin : IO ByteArray := do
     if b.isEmpty then pure acc else go (acc ++ b)
   go .empty
 
-/-- `clever run F main [--clock T] [--seed S]` (SPEC-v3 §4.5): the program in the reference
-interpreter, with this process's standard input; prints what it writes. Exit 3 on a trap
-(the trap line goes to standard error). -/
-def cmdRunMain (file : String) (clock seed : Nat) (engine : Flow.InterpFast.Engine := .fast) :
+/-- Every file and directory below `root`, by relative path (`a/b.txt`). -/
+partial def loadTree (root : System.FilePath) (rel : String := "") :
+    IO (Array (String × ByteArray) × Array String) := do
+  let mut files := #[]
+  let mut dirs := #[]
+  let here : System.FilePath := if rel.isEmpty then root else root / rel
+  for e in ← here.readDir do
+    let r := if rel.isEmpty then e.fileName else rel ++ "/" ++ e.fileName
+    if ← e.path.isDir then
+      dirs := dirs.push r
+      let (fs, ds) ← loadTree root r
+      files := files ++ fs
+      dirs := dirs ++ ds
+    else files := files.push (r, ← IO.FS.readBinFile e.path)
+  pure (files, dirs)
+
+/-- A network oracle file (SPEC-v3 §4.4): one line per peer, the bytes it sends, with the
+escapes `\n`, `\\` and `\xHH`. -/
+def parseNetOracle (txt : String) : Array ByteArray := Id.run do
+  let hexv (c : Char) : Nat :=
+    if c.isDigit then c.toNat - '0'.toNat else if c ≥ 'a' && c ≤ 'f' then c.toNat - 'a'.toNat + 10
+    else if c ≥ 'A' && c ≤ 'F' then c.toNat - 'A'.toNat + 10 else 0
+  let mut out := #[]
+  for line in (txt.splitOn "\n").filter (!·.isEmpty) do
+    let cs := line.toList.toArray
+    let mut b := ByteArray.empty
+    let mut i := 0
+    while i < cs.size do
+      let c := cs[i]!
+      if c == '\\' && i + 1 < cs.size then
+        match cs[i + 1]! with
+        | 'n' => b := b.push 10; i := i + 2
+        | 'x' => b := b.push (UInt8.ofNat (hexv cs[i + 2]! * 16 + hexv cs[i + 3]!)); i := i + 4
+        | d => b := b.push (UInt8.ofNat d.toNat); i := i + 2
+      else
+        for x in (String.singleton c).toUTF8.toList do b := b.push x
+        i := i + 1
+    out := out.push b
+  out
+
+/-- Write the run's file system back below `root`: new directories, changed and new files,
+removed files and directories. -/
+def syncTree (root : System.FilePath) (files0 : Array (String × ByteArray)) (dirs0 : Array String)
+    (ws : Flow.Interp.WState) : IO Unit := do
+  if !ws.fsInit then return
+  for d in ws.dirs.qsort (·.length < ·.length) do
+    if !dirs0.contains d then IO.FS.createDirAll (root / d)
+  for (p, c) in ws.files do
+    if (files0.find? (·.1 == p)).map (·.2.toList) != some c.toList then IO.FS.writeBinFile (root / p) c
+  for (p, _) in files0 do
+    if !ws.files.any (·.1 == p) then IO.FS.removeFile (root / p)
+  for d in dirs0.qsort (·.length > ·.length) do
+    if !ws.dirs.contains d then IO.FS.removeDir (root / d)
+
+/-- `clever run F main [--clock T] [--seed S] [--root DIR] [--net FILE] [-- ARGS]` (SPEC-v3
+§4.5): the program in the reference interpreter, with this process's standard input; prints
+what it writes. The file system is the tree below `--root` (written back after the run;
+without `--root` it starts empty and stays in memory), the network the oracle of `--net`.
+Exit 3 on a trap (the trap line goes to standard error). -/
+def cmdRunMain (file : String) (clock seed : Nat) (engine : Flow.InterpFast.Engine := .fast)
+    (root net : Option String := none) (progArgs : List String := []) :
     IO UInt32 :=
   withSource file fun src => do
     let input ← readStdin
-    match Driver.runMain src { input, clock, seed } engine with
+    let (files, dirs) ← match root with
+      | some r => loadTree r
+      | none => pure (#[], #[])
+    let peers ← match net with
+      | some f => pure (parseNetOracle (← IO.FS.readFile f))
+      | none => pure #[]
+    let args := progArgs.toArray.map (·.toUTF8)
+    match Driver.runMain src { input, clock, seed, args, files, dirs, peers } engine with
     | .ok r =>
       let out ← IO.getStdout
       out.write r.out
       out.flush
       let err ← IO.getStderr
       err.write r.err
+      if let some d := root then syncTree d files dirs r.world
       match r.outcome with
       | .ok _ => return 0
       | .error reason => IO.eprintln s!"trap: {reason}"; return 3
@@ -472,7 +547,7 @@ def mainCompiler (argv : List String) : IO UInt32 := do
       let src ← Driver.loadSource file
       pure (match Driver.hasIoMain src with | .ok b => !b | .error _ => false)) <|> pure false
     if plain then cmdRun file "main" [] target optimize useProofs opts engine o.stats
-    else cmdRunMain file o.clock o.seed engine
+    else cmdRunMain file o.clock o.seed engine o.root o.net o.progArgs
   | ["run", file] =>
     match calls with
     | some cf => cmdRunCalls file cf target optimize useProofs opts engine

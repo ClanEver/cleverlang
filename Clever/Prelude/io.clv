@@ -111,7 +111,156 @@ cap class Rng models RngAt {
   extern fun nextU64(&mut this): U64
 }
 
+// ---- files ------------------------------------------------------------------------------
+
+// The world's file system answers each operation; the model is the sequence of answers (an
+// oracle): the `n`-th answer of the run, and byte `k` of the data it carries (what a `read`
+// or an `entry` writes into its buffer).
+pure extern fun ioFsAnswer(n: U64): U64
+pure extern fun ioFsByte(n: U64, k: U64): U64
+
+// a view of the file system: the directory it is confined to (`dir`, the host's handle of it;
+// 0 the run's root), whether it may change anything (`ro` = 1: read only), and how many
+// operations were made through it
+data FsAt(val dir: U64, val ro: U64, val ops: U64)
+
+// the next answer, written into `buf` as far as it fits
+fun FsAt.answer(&mut this): U64 {
+  val r = ioFsAnswer(this.ops)
+  this = FsAt(this.dir, this.ro, this.ops + 1)
+  r
+}
+fun FsAt.answerInto(&mut this, buf: &mut Bytes): U64 {
+  val r = ioFsAnswer(this.ops)
+  for (k in 0u64 until buf.len) {
+    if (k < r) { buf[k] = ioFsByte(this.ops, k).truncU8() }
+  }
+  this = FsAt(this.dir, this.ro, this.ops + 1)
+  r
+}
+fun FsAt.open(&mut this, path: &Bytes, mode: U64): U64 = this.answer()
+fun FsAt.read(&mut this, h: U64, buf: &mut Bytes): U64 = this.answerInto(buf)
+fun FsAt.write(&mut this, h: U64, src: &Bytes): U64 = this.answer()
+fun FsAt.close(&mut this, h: U64): U64 = this.answer()
+fun FsAt.size(&mut this, path: &Bytes): U64 = this.answer()
+fun FsAt.isDir(&mut this, path: &Bytes): U64 = this.answer()
+fun FsAt.mkdir(&mut this, path: &Bytes): U64 = this.answer()
+fun FsAt.remove(&mut this, path: &Bytes): U64 = this.answer()
+fun FsAt.entry(&mut this, path: &Bytes, k: U64, name: &mut Bytes): U64 = this.answerInto(name)
+fun FsAt.openDir(&mut this, path: &Bytes): U64 = this.answer()
+
+// Paths are relative to the view's directory: components separated by `/`, none empty, `.`
+// or `..`; anything else fails. A failure is `fsFail` (or 0 for `open`).
+@world
+cap class Fs models FsAt {
+  // a file: mode 0 reads, 1 writes (created or truncated), 2 appends; its handle, 0 on failure
+  extern fun open(&mut this, path: &Bytes, mode: U64): U64 = "clever_fs_open"
+  // up to `buf.len` bytes at the file's position into `buf`: how many (0 at the end)
+  extern fun read(&mut this, h: U64, buf: &mut Bytes): U64 = "clever_fs_read"
+  // `src` at the file's position: how many bytes were written
+  extern fun write(&mut this, h: U64, src: &Bytes): U64 = "clever_fs_write"
+  extern fun close(&mut this, h: U64): U64 = "clever_fs_close"
+  // the size of a file (fsFail: no such file)
+  extern fun size(&mut this, path: &Bytes): U64 = "clever_fs_size"
+  // 1 for a directory, else 0
+  extern fun isDir(&mut this, path: &Bytes): U64 = "clever_fs_is_dir"
+  extern fun mkdir(&mut this, path: &Bytes): U64 = "clever_fs_mkdir"
+  // a file, or an empty directory
+  extern fun remove(&mut this, path: &Bytes): U64 = "clever_fs_remove"
+  // the name of the `k`-th entry of a directory (in byte order) into `name`, as far as it
+  // fits: the name's length (fsFail: no such entry)
+  extern fun entry(&mut this, path: &Bytes, k: U64, name: &mut Bytes): U64 = "clever_fs_entry"
+  // a directory's handle (fsFail: not a directory); what `under` is built on
+  extern fun openDir(&mut this, path: &Bytes): U64 = "clever_fs_open_dir"
+
+  // the view confined to the directory `path` (attenuation: consumes this view). A path
+  // that is not a directory gives a view in which every operation fails.
+  fun under(this, path: &Bytes): Fs {
+    val d = this.openDir(path)
+    Fs(d, this.ro, this.ops)
+  }
+  // the view that can only read (attenuation)
+  fun readOnly(this): Fs = Fs(this.dir, 1, this.ops)
+}
+
+// what a failed file system operation answers
+const fsFail: U64 = 18446744073709551615u64
+
+// ---- network ----------------------------------------------------------------------------
+
+// The network's answers, as for the file system; a split network has two independent
+// sequences of answers (`stream`).
+pure extern fun ioNetAnswer(stream: U64, n: U64): U64
+pure extern fun ioNetByte(stream: U64, n: U64, k: U64): U64
+
+data NetAt(val stream: U64, val ops: U64)
+
+fun NetAt.answer(&mut this): U64 {
+  val r = ioNetAnswer(this.stream, this.ops)
+  this = NetAt(this.stream, this.ops + 1)
+  r
+}
+fun NetAt.connect(&mut this, host: &Bytes, port: U64): U64 = this.answer()
+fun NetAt.listen(&mut this, port: U64): U64 = this.answer()
+fun NetAt.port(&mut this, l: U64): U64 = this.answer()
+fun NetAt.accept(&mut this, l: U64): U64 = this.answer()
+fun NetAt.recv(&mut this, c: U64, buf: &mut Bytes): U64 {
+  val r = ioNetAnswer(this.stream, this.ops)
+  for (k in 0u64 until buf.len) {
+    if (k < r) { buf[k] = ioNetByte(this.stream, this.ops, k).truncU8() }
+  }
+  this = NetAt(this.stream, this.ops + 1)
+  r
+}
+fun NetAt.send(&mut this, c: U64, src: &Bytes): U64 = this.answer()
+fun NetAt.close(&mut this, h: U64): U64 = this.answer()
+
+// TCP. Handles are numbers; 0 is a failure.
+@world
+cap class Net models NetAt {
+  // a connection to `host` (a name or an IPv4 address), port `port`
+  extern fun connect(&mut this, host: &Bytes, port: U64): U64 = "clever_net_connect"
+  // a listener on the loopback interface (port 0: any free port)
+  extern fun listen(&mut this, port: U64): U64 = "clever_net_listen"
+  // the port a listener listens on (0 on failure)
+  extern fun port(&mut this, l: U64): U64 = "clever_net_port"
+  // the next connection to a listener
+  extern fun accept(&mut this, l: U64): U64 = "clever_net_accept"
+  // up to `buf.len` received bytes into `buf`: how many (0: the peer closed; fsFail: error)
+  extern fun recv(&mut this, c: U64, buf: &mut Bytes): U64 = "clever_net_recv"
+  // how many bytes of `src` were sent (fsFail: error)
+  extern fun send(&mut this, c: U64, src: &Bytes): U64 = "clever_net_send"
+  extern fun close(&mut this, h: U64): U64 = "clever_net_close"
+
+  // two networks for two concurrent users (attenuation: consumes this one); the model
+  // divides the answers into two independent sequences
+  fun split(this): (Net, Net) = (Net(2 * this.stream + 1, 0), Net(2 * this.stream + 2, 0))
+}
+
+// ---- arguments --------------------------------------------------------------------------
+
+// the run's arguments: how many, the length of the `i`-th and its byte `k`
+pure extern fun ioArgCount(): U64
+pure extern fun ioArgLen(i: U64): U64
+pure extern fun ioArgByte(i: U64, k: U64): U64
+
+// The program's arguments (a `Buf<String>` once `Buf` holds heap values, SPEC-v3 §4.13).
+data Args(val unused: U64)
+
+fun Args.len(&this): U64 = ioArgCount()
+// the `i`-th argument's bytes (empty past the last)
+fun Args.bytes(&this, i: U64): Bytes {
+  var b = Bytes()
+  if (i < ioArgCount()) {
+    val n = ioArgLen(i)
+    for (k in 0u64 until n) { b.push(ioArgByte(i, k).truncU8()) }
+  }
+  b
+}
+// (as a String: `String.fromUtf8(args.bytes(i)) ?: ""`)
+
 // ---- the root ---------------------------------------------------------------------------
 
-// what `main` receives (fs, net and args are not built yet, SPEC-v3 §4.13)
-data Io(val out: Out, val err: Out, val inp: In, val clock: Clock, val rng: Rng)
+// what `main` receives
+data Io(val out: Out, val err: Out, val inp: In, val fs: Fs, val clock: Clock, val rng: Rng,
+  val net: Net, val args: Args)

@@ -1,6 +1,6 @@
 // SPEC-v3 §4.4: destructuring `io` consumes it: its fields are used through the names bound
 fun main(io: Io) {
-  val (out, err, inp, clock, rng) = io
+  val (out, err, inp, fs, clock, rng, net, args) = io
   out.println(b"hi")
   io.err.println(b"x")
 }

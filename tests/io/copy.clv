@@ -1,0 +1,84 @@
+// SPEC-v3 §4.4: `copy SRC DST`, a file-copy tool. Both paths are relative to the run's root
+// (the only file system `main` can reach); DST's directory is created when it is missing.
+// The copy reads and writes in 4 KiB blocks and prints how many bytes it copied; it works
+// through a view of the root (`fs.under`) when SRC names a directory: then every file of
+// that directory is copied into DST, which is created.
+
+// the length of the directory part of `p` (0 when there is none)
+fun dirLen(p: &Bytes): U64 {
+  var k = 0u64
+  for (i in 0u64 until p.len) { if (p[i] == 47u8) { k = i } }
+  k
+}
+
+// copy one file through `fs`: the number of bytes, or fsFail
+partial fun copyFile(fs: &mut Fs, src: &Bytes, dst: &Bytes): U64 {
+  val r = fs.open(src, 0)
+  if (r == 0) { return fsFail }
+  val w = fs.open(dst, 1)
+  if (w == 0) {
+    fs.close(r)
+    return fsFail
+  }
+  var buf = Bytes.zeros(4096)
+  var total = 0u64
+  while (true) {
+    val n = fs.read(r, buf)
+    if (n == 0 || n == fsFail) { break }
+    fs.write(w, buf.sub(0, n))
+    total = total + n
+  }
+  fs.close(r)
+  fs.close(w)
+  total
+}
+
+partial fun main(io: Io) {
+  val (out, err, inp, fs, clock, rng, net, args) = io
+  if (args.len() != 2) {
+    err.println(b"usage: copy SRC DST")
+    return
+  }
+  val src = args.bytes(0)
+  val dst = args.bytes(1)
+  if (fs.isDir(src) == 1) {
+    // a directory: its files, one by one, into the new directory DST
+    if (fs.mkdir(dst) == fsFail) {
+      err.println(b"copy: cannot create the directory")
+      return
+    }
+    var name = Bytes.zeros(256)
+    var k = 0u64
+    var files = 0u64
+    while (true) {
+      val n = fs.entry(src, k, name)
+      if (n == fsFail) { break }
+      var from = src.share()
+      from.push(47u8)
+      from.append(name.sub(0, n))
+      var to = dst.share()
+      to.push(47u8)
+      to.append(name.sub(0, n))
+      if (fs.isDir(from) == 0) {
+        val c = copyFile(fs, from, to)
+        out.write(name.sub(0, n))
+        out.write(b": ")
+        out.printU64(c)
+        files = files + 1
+      }
+      k = k + 1
+    }
+    out.write(b"files: ")
+    out.printU64(files)
+    return
+  }
+  val d = dirLen(dst)
+  if (d > 0 && fs.isDir(dst.sub(0, d)) == 0) { fs.mkdir(dst.sub(0, d)) }
+  val c = copyFile(fs, src, dst)
+  if (c == fsFail) {
+    err.println(b"copy: cannot copy")
+    return
+  }
+  out.write(b"copied ")
+  out.printU64(c)
+}

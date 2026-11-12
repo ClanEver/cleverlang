@@ -114,6 +114,38 @@ structure World where
   input : ByteArray := .empty
   clock : Nat := 0
   seed  : Nat := 0
+  /-- The program's arguments (`Io.args`). -/
+  args  : Array ByteArray := #[]
+  /-- The files and directories under the run's root (`clever run --root DIR` loads them;
+  without it the file system starts empty), by relative path (`a/b.txt`). -/
+  files : Array (String × ByteArray) := #[]
+  dirs  : Array String := #[]
+  /-- The network oracle (`--net FILE`): the bytes each peer sends, one entry per connection
+  in the order connections are made (connected or accepted). -/
+  peers : Array ByteArray := #[]
+  deriving Inhabited
+
+/-- A network handle of the oracle network: a listener, or a connection with the peer's
+bytes and how many were received. -/
+inductive NetH where
+  | listener (port : Nat)
+  | conn (bytes : ByteArray) (pos : Nat)
+  deriving Inhabited
+
+/-- What the standard capabilities changed in the world during a run: the file system (from
+the world's, on the first file operation), the open files and directories, the network. -/
+structure WState where
+  fsInit : Bool := false
+  files  : Array (String × ByteArray) := #[]
+  dirs   : Array String := #[]
+  /-- Directory handle `k` ↦ its path (`""`: the root). -/
+  dirH   : Array String := #[""]
+  /-- File handle `k + 1` ↦ (path, position, mode), `none` once closed. -/
+  fileH  : Array (Option (String × Nat × Nat)) := #[]
+  /-- Network handle `k + 1`. -/
+  netH   : Array (Option NetH) := #[]
+  /-- The next peer of the oracle. -/
+  peer   : Nat := 0
   deriving Inhabited
 
 /-- Interpreter configuration. -/
@@ -804,6 +836,8 @@ structure Mem where
   /-- What the program wrote to standard output and standard error (SPEC-v3 §4.4). -/
   out : ByteArray := .empty
   err : ByteArray := .empty
+  /-- The world as the standard capabilities changed it (SPEC-v3 §4.4). -/
+  ws  : WState := {}
   deriving Inhabited
 
 /-- A host argument that stands for the shared empty heap block (`callFuncWith` replaces it
@@ -906,6 +940,186 @@ def splitMix64 (seed n : Nat) : Nat :=
 
 def decimal (n : Nat) : ByteArray := (toString n).toUTF8
 
+/-- The failure answer of the file system and of `recv`/`send` (`fsFail`). -/
+def fsFail : Nat := 2 ^ 64 - 1
+
+/-- A relative path below directory `base`: components separated by `/`, none empty, `.` or
+`..`, no NUL; `none` otherwise. -/
+def fsJoin (base : String) (rel : ByteArray) : Option String :=
+  match String.fromUTF8? rel with
+  | none => none
+  | some r =>
+    let cs := r.splitOn "/"
+    if r.isEmpty || cs.any (fun c => c.isEmpty || c == "." || c == ".." || c.contains (Char.ofNat 0)) then none
+    else some (if base.isEmpty then r else base ++ "/" ++ r)
+
+/-- The directory part of a path (`""` for a name at the root). -/
+def fsParent (p : String) : String :=
+  match (p.splitOn "/").dropLast with
+  | [] => ""
+  | cs => "/".intercalate cs
+
+/-- `b"text"` escaping of a network transcript: printable ASCII as itself, `\n`, `\\` and
+`\xHH` otherwise. -/
+def netEscape (bs : ByteArray) : String :=
+  bs.foldl (fun acc b =>
+    if b == 10 then acc ++ "\\n" else if b == 92 then acc ++ "\\\\"
+    else if b ≥ 32 && b < 127 then acc.push (Char.ofNat b.toNat)
+    else
+      let hex := "0123456789abcdef".toList
+      ((acc ++ "\\x").push hex[b.toNat / 16]!).push hex[b.toNat % 16]!) ""
+
+/-- The file system of the interpreter (SPEC-v3 §4.4): the members of `Fs` over the files
+and directories of `WState`, loaded from the world at the first operation. Each member
+receives the address of its `FsAt {dir, ro, ops}` and counts the operation. -/
+def fsCall (w : World) (name : String) (args : List Val) (M : Mem)
+    (rd : Nat → Nat → Except String ByteArray)
+    (wr : Mem → Nat → ByteArray → Except String Mem) : Except String (Outcome × Mem) := do
+  let ws := if M.ws.fsInit then M.ws else { M.ws with fsInit := true, files := w.files, dirs := w.dirs }
+  let .ptr o :: rest := args | throw s!"Interp: {name}: bad arguments"
+  let st ← rd o 24
+  let dir := le64 st 0
+  let ro := le64 st 8 != 0
+  let M ← wr { M with ws } (o + 16) (le64Bytes ((le64 st 16 + 1) % 2 ^ 64))
+  let ret (M : Mem) (ws : WState) (v : Nat) : Except String (Outcome × Mem) :=
+    pure (.returned [.bv .w64 v], { M with ws })
+  let base? : Option String := ws.dirH[dir]?
+  let isDir (ws : WState) (p : String) : Bool := p.isEmpty || ws.dirs.contains p
+  let fileAt (ws : WState) (p : String) : Option ByteArray := (ws.files.find? (·.1 == p)).map (·.2)
+  let setFile (ws : WState) (p : String) (b : ByteArray) : WState :=
+    if ws.files.any (·.1 == p) then { ws with files := ws.files.map fun (q, c) => if q == p then (q, b) else (q, c) }
+    else { ws with files := ws.files.push (p, b) }
+  let path (x n : Nat) : Except String (Option String) := do
+    pure (base?.bind (fsJoin · (← rd x n)))
+  match name, rest with
+  | "clever_fs_open", [.ptr x, .bv _ n, .bv _ mode] =>
+    let some p ← path x n | ret M ws 0
+    if isDir ws p then return ← ret M ws 0
+    match mode, fileAt ws p with
+    | 0, some _ => ret M { ws with fileH := ws.fileH.push (some (p, 0, 0)) } (ws.fileH.size + 1)
+    | 1, _ =>
+      if ro || !isDir ws (fsParent p) then ret M ws 0
+      else
+        let ws := setFile ws p .empty
+        ret M { ws with fileH := ws.fileH.push (some (p, 0, 1)) } (ws.fileH.size + 1)
+    | 2, c =>
+      if ro || !isDir ws (fsParent p) then ret M ws 0
+      else
+        let c := c.getD .empty
+        let ws := setFile ws p c
+        ret M { ws with fileH := ws.fileH.push (some (p, c.size, 2)) } (ws.fileH.size + 1)
+    | _, _ => ret M ws 0
+  | "clever_fs_read", [.bv _ h, .ptr x, .bv _ n] =>
+    match (ws.fileH[h - 1]?).join with
+    | some (p, pos, 0) =>
+      let c := (fileAt ws p).getD .empty
+      let bs := c.extract pos (min c.size (pos + n))
+      let M ← wr M x bs
+      ret M { ws with fileH := ws.fileH.set! (h - 1) (some (p, pos + bs.size, 0)) } bs.size
+    | _ => ret M ws fsFail
+  | "clever_fs_write", [.bv _ h, .ptr x, .bv _ n] =>
+    match (ws.fileH[h - 1]?).join with
+    | some (p, pos, m) =>
+      if m == 0 || h == 0 then return ← ret M ws fsFail
+      let bs ← rd x n
+      let c := (fileAt ws p).getD .empty
+      let c' := c.extract 0 pos ++ bs ++ c.extract (pos + n) c.size
+      let ws := setFile ws p c'
+      ret M { ws with fileH := ws.fileH.set! (h - 1) (some (p, pos + n, m)) } n
+    | _ => ret M ws fsFail
+  | "clever_fs_close", [.bv _ h] =>
+    if h ≥ 1 && ((ws.fileH[h - 1]?).join).isSome then
+      ret M { ws with fileH := ws.fileH.set! (h - 1) none } 0
+    else ret M ws fsFail
+  | "clever_fs_size", [.ptr x, .bv _ n] =>
+    let some p ← path x n | ret M ws fsFail
+    ret M ws (((fileAt ws p).map (·.size)).getD fsFail)
+  | "clever_fs_is_dir", [.ptr x, .bv _ n] =>
+    let some p ← path x n | ret M ws 0
+    ret M ws (if ws.dirs.contains p then 1 else 0)
+  | "clever_fs_mkdir", [.ptr x, .bv _ n] =>
+    let some p ← path x n | ret M ws fsFail
+    if ro || isDir ws p || (fileAt ws p).isSome || !isDir ws (fsParent p) then ret M ws fsFail
+    else ret M { ws with dirs := ws.dirs.push p } 0
+  | "clever_fs_remove", [.ptr x, .bv _ n] =>
+    let some p ← path x n | ret M ws fsFail
+    if ro then return ← ret M ws fsFail
+    if (fileAt ws p).isSome then ret M { ws with files := ws.files.filter (·.1 != p) } 0
+    else if ws.dirs.contains p && !ws.files.any (fsParent ·.1 == p) && !ws.dirs.any (fsParent · == p) then
+      ret M { ws with dirs := ws.dirs.filter (· != p) } 0
+    else ret M ws fsFail
+  | "clever_fs_entry", [.ptr x, .bv _ n, .bv _ k, .ptr y, .bv _ m] =>
+    -- the root itself is listed with the path `.`
+    let raw ← rd x n
+    let p? ← if raw.toList == [46] then pure base? else path x n
+    let some p := p? | ret M ws fsFail
+    if !isDir ws p then return ← ret M ws fsFail
+    let names := ((ws.files.map (·.1)) ++ ws.dirs).filter (fsParent · == p) |>.map fun q =>
+      if p.isEmpty then q else (q.drop (p.length + 1)).toString
+    let sorted := names.qsort (fun a b => compareOfLessAndEq a.toUTF8.toList b.toUTF8.toList == .lt)
+    match sorted[k]? with
+    | none => ret M ws fsFail
+    | some nm =>
+      let bs := nm.toUTF8
+      let M ← wr M y (bs.extract 0 (min m bs.size))
+      ret M ws bs.size
+  | "clever_fs_open_dir", [.ptr x, .bv _ n] =>
+    let some p ← path x n | ret M ws fsFail
+    if ws.dirs.contains p then ret M { ws with dirH := ws.dirH.push p } ws.dirH.size
+    else ret M ws fsFail
+  | _, _ => throw s!"Interp: {name}: bad arguments"
+
+/-- The network of the interpreter (SPEC-v3 §4.4): the oracle `World.peers`. A listener
+listens on the port it asked for (any port: 40000); `connect` and `accept` each take the next
+peer (0 when there is none left); `recv` gives everything the peer has left that fits; what
+the program sends is written to standard error as `net H: <bytes>` (escaped), its transcript. -/
+def netCall (name : String) (args : List Val) (M : Mem)
+    (rd : Nat → Nat → Except String ByteArray)
+    (wr : Mem → Nat → ByteArray → Except String Mem) (peers : Array ByteArray := #[]) :
+    Except String (Outcome × Mem) := do
+  let .ptr o :: rest := args | throw s!"Interp: {name}: bad arguments"
+  let st ← rd o 16
+  let M ← wr M (o + 8) (le64Bytes ((le64 st 8 + 1) % 2 ^ 64))
+  let ws := M.ws
+  let ret (ws : WState) (M : Mem) (v : Nat) : Except String (Outcome × Mem) :=
+    pure (.returned [.bv .w64 v], { M with ws })
+  let peer (ws : WState) : Except String (Outcome × Mem) :=
+    match peers[ws.peer]? with
+    | none => ret ws M 0
+    | some b => ret { ws with peer := ws.peer + 1, netH := ws.netH.push (some (.conn b 0)) } M (ws.netH.size + 1)
+  match name, rest with
+  | "clever_net_connect", [.ptr _, .bv _ _, .bv _ _] => peer ws
+  | "clever_net_listen", [.bv _ port] =>
+    ret { ws with netH := ws.netH.push (some (.listener (if port == 0 then 40000 else port))) } M (ws.netH.size + 1)
+  | "clever_net_port", [.bv _ l] =>
+    match (ws.netH[l - 1]?).join with
+    | some (.listener port) => ret ws M (if l == 0 then 0 else port)
+    | _ => ret ws M 0
+  | "clever_net_accept", [.bv _ l] =>
+    match (ws.netH[l - 1]?).join with
+    | some (.listener _) => if l == 0 then ret ws M 0 else peer ws
+    | _ => ret ws M 0
+  | "clever_net_recv", [.bv _ c, .ptr x, .bv _ n] =>
+    match (ws.netH[c - 1]?).join with
+    | some (.conn b pos) =>
+      if c == 0 then return ← ret ws M fsFail
+      let bs := b.extract pos (min b.size (pos + n))
+      let M ← wr M x bs
+      ret { ws with netH := ws.netH.set! (c - 1) (some (.conn b (pos + bs.size))) } M bs.size
+    | _ => ret ws M fsFail
+  | "clever_net_send", [.bv _ c, .ptr x, .bv _ n] =>
+    match (ws.netH[c - 1]?).join with
+    | some (.conn _ _) =>
+      if c == 0 then return ← ret ws M fsFail
+      let bs ← rd x n
+      let line := s!"net {c}: {netEscape bs}\n"
+      ret ws { M with err := M.err ++ line.toUTF8 } n
+    | _ => ret ws M fsFail
+  | "clever_net_close", [.bv _ h] =>
+    if h ≥ 1 && ((ws.netH[h - 1]?).join).isSome then ret { ws with netH := ws.netH.set! (h - 1) none } M 0
+    else ret ws M fsFail
+  | _, _ => throw s!"Interp: {name}: bad arguments"
+
 /-- A call of a standard capability member, if `name` is one. -/
 def ioCall (w : World) (name : String) (args : List Val) (M : Mem) (sp roLo roHi : Nat) :
     Option (Except String (Outcome × Mem)) :=
@@ -946,7 +1160,14 @@ def ioCall (w : World) (name : String) (args : List Val) (M : Mem) (sp roLo roHi
   | "clever_io_random", [.ptr o] => some do
     let (n, M) ← next o
     pure (.returned [.bv .w64 (splitMix64 w.seed n)], M)
-  | _, _ => none
+  | "ioArgCount", [] => some (pure (.returned [.bv .w64 w.args.size], M))
+  | "ioArgLen", [.bv _ i] => some (pure (.returned [.bv .w64 ((w.args[i]?).map (·.size) |>.getD 0)], M))
+  | "ioArgByte", [.bv _ i, .bv _ k] =>
+    some (pure (.returned [.bv .w64 (((w.args[i]?).bind (·[k]?)).map (·.toNat) |>.getD 0)], M))
+  | _, _ =>
+    if name.startsWith "clever_fs_" then some (fsCall w name args M rd wr)
+    else if name.startsWith "clever_net_" then some (netCall name args M rd wr w.peers)
+    else none
 
 /-! ## The machine -/
 
@@ -1407,6 +1628,8 @@ structure RunResult where
   /-- What a run of `main` wrote to standard output and standard error (SPEC-v3 §4.4). -/
   out : ByteArray := .empty
   err : ByteArray := .empty
+  /-- The world a run of `main` left (its file system is written back by `clever run --root`). -/
+  world : WState := {}
   /-- Instructions executed (fuel units used, `CallResult.steps`). -/
   steps : Nat := 0
   deriving Inhabited
@@ -1683,7 +1906,8 @@ def runFunctionVia (call : CallFn) (cfg : Config) (core : Core.Program) (m : Mod
   let r ← call cfg m fn flowArgs M heap (cells.map (·.1))
   match r.outcome with
   | .trapped reason =>
-    pure { outcome := .error reason, out := r.final.out, err := r.final.err, steps := r.steps }
+    pure { outcome := .error reason, out := r.final.out, err := r.final.err, world := r.final.ws,
+           steps := r.steps }
   | .returned vals =>
     let mut final := r.final
     let value ← if retAgg then
@@ -1727,7 +1951,8 @@ def runFunctionVia (call : CallFn) (cfg : Config) (core : Core.Program) (m : Mod
     unless live.isEmpty && final.h.used == 0 do
       throw s!"Interp: heap leak: {live.length} block(s) still live after `{fn}` returned \
         (heapUsed {final.h.used}; a compiler bug)"
-    pure { outcome := .ok value, mutated, out := final.out, err := final.err, steps := r.steps }
+    pure { outcome := .ok value, mutated, out := final.out, err := final.err, world := final.ws,
+           steps := r.steps }
 
 /-- `runFunction` with an explicit configuration (fuel, host functions, depth limit), on the
 reference machine. -/

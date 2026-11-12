@@ -7,7 +7,7 @@ fun banner(out: Out, n: U64): Out {
 }
 
 partial fun main(io: Io) {
-  val (out, err, inp, clock, rng) = io
+  val (out, err, inp, fs, clock, rng, net, args) = io
   var count = 0u64
   while (inp.readByte() < 256) { count = count + 1 }
   val again = banner(out, count)

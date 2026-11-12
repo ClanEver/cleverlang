@@ -240,7 +240,8 @@ def withCodecPrelude (prog : Syntax.Program) (src : String)
   let pre ← (Syntax.Parser.parseProgram codecPrelude).mapError (s!"Clever/Prelude/codec.clv:" ++ ·)
   return ⟨prog.decls ++ pre.decls⟩
 
-/-- The text of `Clever/Prelude/io.clv`: the standard capabilities and `Io` (SPEC-v3 §4.4). -/
+/-- The text of `Clever/Prelude/io.clv`: the standard capabilities and `Io` (SPEC-v3 §4.4).
+Lake does not track `include_str`: change this file when the prelude changes (rev 6). -/
 def ioPrelude : String := include_str "Prelude/io.clv"
 
 /-- `prog` with every declaration of the io prelude appended when it names any of them
@@ -931,7 +932,7 @@ def compileExe (src : String) (optimize : Bool := true)
       ", ".intercalate (bytes.toList.map (toString ·.toNat)) ++ "};"]
     names := names ++ [n]
   let entry := ["", "/* clever c --exe (SPEC-v3 §4.5): the process entry point */",
-    "int main(void) {"] ++ decls ++
+    "int main(int argc, char **argv) {", "  clv_io_argc = argc - 1;", "  clv_io_argv = argv + 1;"] ++ decls ++
     [s!"  clever_main({", ".intercalate names});", "  fflush(stdout);", "  return 0;", "}", ""]
   pure (c ++ "
 /* runtime/clever_io.c */

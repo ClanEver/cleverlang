@@ -204,7 +204,7 @@ inputs: tests/interop/ tests/heap/
 tests/interop/run.sh
 
 @@ main(io: Io): interpreter, native and wasm hosts, the end-to-end example (SPEC-v3 §4.5)
-inputs: tests/io/
+inputs: tests/io/ runtime/clever_io.c Clever/Prelude/io.clv
 tests/io/run.sh
 
 @@ concurrency: deterministic simulation, seeds replayed natively, parallel let under TSan (SPEC-v3 §10)

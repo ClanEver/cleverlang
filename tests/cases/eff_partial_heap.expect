@@ -1,0 +1,8 @@
+>>> countUp 0
+0
+>>> countUp 1
+3
+>>> countUp 5
+15
+>>> countUp 300
+900

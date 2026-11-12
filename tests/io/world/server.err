@@ -1,0 +1,4 @@
+listening
+net 2: hello\n
+net 3: second line\nignored
+net 4: \x01bin\\x\n

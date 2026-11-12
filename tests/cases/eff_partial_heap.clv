@@ -1,0 +1,15 @@
+// SPEC-v3 §2.3, §4.2: heap values and the unmeasured `while` of a `partial fun`. `break`
+// drops what the loop body's own scopes hold (`t`), not the values declared before the loop
+// (`buf` was dropped there and again at the end of the function before the fix).
+export partial fun countUp(n: U64): U64 {
+  var buf = Bytes()
+  var i = 0u64
+  while (true) {
+    val t = Bytes.zeros(2)
+    if (i == n) { break }
+    buf.push(i.truncU8())
+    buf.append(t)
+    i = i + 1
+  }
+  buf.len
+}

@@ -823,6 +823,7 @@ def translate (f : CFunc) (tys : Array VTy) (calleeParams : Array (Array VTy))
 structure Aux where
   out : ByteArray := .empty
   err : ByteArray := .empty
+  ws  : WState := {}
 
 structure Frame where
   fi  : Nat
@@ -1421,7 +1422,7 @@ partial def go (C : Ctx) (frs : Array Frame) (fi : Nat) (f : FFunc) (pc bp : USi
       | some imp =>
         let vals := args.map (getRV R V bp vbp)
         let vs := (imp.params.zip vals.toList).map fun (t, r) => r.toVal t
-        let M : Mem := { b := B, h := H, out := X.out, err := X.err }
+        let M : Mem := { b := B, h := H, out := X.out, err := X.err, ws := X.ws }
         let size := B.size
         let res : Option (Outcome × Mem) :=
           match C.P.world.bind (ioCall · imp.name vs M sp.toNat C.P.roLo C.P.roHi) with
@@ -1439,11 +1440,11 @@ partial def go (C : Ctx) (frs : Array Frame) (fi : Nat) (f : FFunc) (pc bp : USi
         match res with
         | none => .bail
         | some (.trapped r, M') =>
-          .trap r M'.b M'.h { out := M'.out, err := M'.err } (refund C frs fi pc fuel)
+          .trap r M'.b M'.h { out := M'.out, err := M'.err, ws := M'.ws } (refund C frs fi pc fuel)
         | some (.returned rs, M') =>
           match setRVs R V bp vbp dsts (rs.map RV.ofVal).toArray with
           | some (R, V) =>
-            go C frs fi f (pc + 1) bp vbp R V M'.b M'.h { out := M'.out, err := M'.err } sp fuel
+            go C frs fi f (pc + 1) bp vbp R V M'.b M'.h { out := M'.out, err := M'.err, ws := M'.ws } sp fuel
           | none => .bail
     | .halloc d cs =>
       let size := (rs R bp cs).toNat
@@ -1559,11 +1560,11 @@ def callFuncWith (cfg : Config) (m : Module) (fn : String) (args : List Val) (me
   match go C #[] fi g 0 0 0 R V M heap {} sp.toUInt64 cfg.fuel.toUInt64 with
   | .bail => spec ()
   | .done vals B H X fuel =>
-    let final : Mem := { b := B, h := H, out := X.out, err := X.err }
+    let final : Mem := { b := B, h := H, out := X.out, err := X.err, ws := X.ws }
     let outcome := Outcome.returned ((f.results.toList.zip vals.toList).map fun (t, v) => v.toVal t)
     pure { outcome, mem := B.extract 0 mem.size, steps := cfg.fuel - fuel.toNat, final }
   | .trap r B H X fuel =>
-    let final : Mem := { b := B, h := H, out := X.out, err := X.err }
+    let final : Mem := { b := B, h := H, out := X.out, err := X.err, ws := X.ws }
     pure { outcome := .trapped r, mem := B.extract 0 mem.size, steps := cfg.fuel - fuel.toNat, final }
 
 /-! ## Engines -/

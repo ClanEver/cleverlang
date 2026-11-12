@@ -1,0 +1,82 @@
+// SPEC-v3 §4.4: `wc [-C DIR] [PATH...]`, a line-count tool: the lines, words and bytes of
+// each file, then their total. The files are read through a read-only view of the root
+// (`fs.readOnly()`), confined to DIR with `-C DIR` (`under`); with no PATH, every file of
+// that directory is counted, in byte order of the names.
+
+data Counts(val lines: U64, val words: U64, val bytes: U64)
+
+// the counts of the file `path`, or none when it cannot be read
+partial fun count(fs: &mut Fs, path: &Bytes): Counts? {
+  val h = fs.open(path, 0)
+  if (h == 0) { return null }
+  var buf = Bytes.zeros(1024)
+  var lines = 0u64
+  var words = 0u64
+  var bytes = 0u64
+  var inWord = false
+  while (true) {
+    val n = fs.read(h, buf)
+    if (n == 0 || n == fsFail) { break }
+    for (i in 0u64 until n) {
+      val c = buf[i]
+      if (c == 10u8) { lines = lines + 1 }
+      val space = c == 32u8 || c == 10u8 || c == 9u8 || c == 13u8
+      if (space) { inWord = false }
+      else {
+        if (!inWord) { words = words + 1 }
+        inWord = true
+      }
+    }
+    bytes = bytes + n
+  }
+  fs.close(h)
+  Counts(lines, words, bytes)
+}
+
+fun line(out: &mut Out, c: Counts, name: &Bytes) {
+  val nums = "${c.lines} ${c.words} ${c.bytes} "
+  out.write(nums.utf8)
+  out.println(name)
+}
+
+partial fun main(io: Io) {
+  val (out, err, inp, fs, clock, rng, net, args) = io
+  var first = 0u64
+  var view = fs.readOnly()
+  if (args.len() >= 2) {
+    val flag = args.bytes(0)
+    if (flag == b"-C") {
+      view = view.under(args.bytes(1))
+      first = 2
+    }
+  }
+  var total = Counts(0, 0, 0)
+  var name = Bytes.zeros(256)
+  var k = 0u64
+  while (true) {
+    // the next file: the next argument, or the next entry of the directory
+    var path = Bytes()
+    if (args.len() > first) {
+      if (first + k >= args.len()) { break }
+      path = args.bytes(first + k)
+    } else {
+      val n = view.entry(b".", k, name)
+      if (n == fsFail) { break }
+      path.append(name.sub(0, n))
+    }
+    k = k + 1
+    if (view.isDir(path) == 0) {
+      val c = count(view, path)
+      if (c == null) {
+        err.write(b"wc: cannot read ")
+        err.println(path)
+      } else {
+        line(out, c, path)
+        total = Counts(total.lines + c.lines, total.words + c.words, total.bytes + c.bytes)
+      }
+    }
+  }
+  line(out, total, b"total")
+  // the view is read only: this write is refused
+  if (view.open(b"wc.out", 1) == 0) { err.println(b"wc: read only") }
+}

@@ -2139,7 +2139,9 @@ partial def stmt1 (s : Core.Stmt) : M Unit := do
       let nc ← fresh (.bv .w1) "stop"
       emit (.not nc .w1 cv)
       emit (.brIf (.local nc) exit)
-      withReader ({ · with brk := some exit }) (body.forM stmt)
+      -- `break` drops only what the body's own scopes hold
+      let n ← pure (← get).heapScopes.length
+      withReader ({ · with brk := some exit, brkScopes := n }) (withHeapScope (body.forM stmt))
       emit (.br lp)
     emit (.block exit [.loop lp b])
   | .while _ c (some m) body =>

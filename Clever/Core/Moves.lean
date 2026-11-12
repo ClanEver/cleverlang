@@ -196,6 +196,13 @@ partial def expr (p : Pos) : Expr → MM Unit
           return
         | _ => err p s!"cannot move capability field `{f}` out of its record; borrow it (`&mut r.{f}`) or destructure the record (`val (..) = r`)"
       err p s!"cannot move field {f} out of its record; borrow it (`&r.{f}`) or share it (`r.{f}.share()`)"
+    -- a plain field of a record whose capabilities were destructured is still there
+    if (← read).caps then
+      if let .var _ n _ := a then
+        if let some ms := (← get).cur then
+          if let some (_, q) := ms.find? fun (m, _) => m == n || m == n ++ "." ++ f then
+            err p s!"`{displayName n}` was moved at {q.line}:{q.col}: a capability is affine, so it cannot be used after a move (SPEC-v3 §4.4)"
+        return
     recv p a
   | .unary _ _ a | .cast _ _ a | .arrayRepeat _ a _ => expr p a
   | .binary _ q _ a b => do expr (pick q p) a; expr (pick q p) b

@@ -174,6 +174,12 @@ def register(m):
         ("seen", lambda out: out[2], [[LOG0], [("Log", 1, 7, 2)]]),
     ]
 
+    # ------------------------------------------------------------------ eff_partial_heap
+
+    CASE["eff_partial_heap"] = [
+        ("countUp", lambda n: 3 * n, [[0], [1], [5], [300]]),
+    ]
+
     # ------------------------------------------------------------------ eff_moves
     # Budget's model is Quota(used, limit); `take` refuses what exceeds the room left.
 

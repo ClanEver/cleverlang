@@ -2008,14 +2008,45 @@ Landed by stream `lang-effects` (2026-11-12):
   generic record over capabilities is renamed to its models' (`Tuple$2<Quota, Quota>`).
   `--caps=host` builds refuse a non-world capability passed, bound or returned by value (an
   erased capability has no value to move; not built).
-- **`main(io: Io)` takes `Io` by value**, so `val (out, err, inp, clock, rng) = io`
+- **`main(io: Io)` takes `Io` by value**, so `val (out, err, inp, fs, clock, rng, net, args) = io`
   destructures it (`io` is moved; `err_eff_io_destructured`), and its fields can be borrowed
   as before (`io.out.println(..)`).
 - **`extern fun m(..) = "sym"`** names a member's host symbol (§4.1), like `@symbol("sym")`.
+- **`Io` is §4.4's record** `Io(out, err, inp, fs, clock, rng, net, args)` (prelude
+  `Clever/Prelude/io.clv`). `Fs` (model `FsAt(dir, ro, ops)`, an oracle of answers
+  `ioFsAnswer`/`ioFsByte`): `open(path, mode)` (0 read, 1 write, 2 append; a handle, 0 on
+  failure), `read(h, buf: &mut Bytes)`, `write(h, src)`, `close`, `size`, `isDir`, `mkdir`,
+  `remove` (a file or an empty directory), `entry(path, k, name)` (the `k`-th name of a
+  directory in byte order; `.` is the view's own directory), `openDir`; failures answer
+  `fsFail` (`2^64 - 1`). Paths are relative, their components neither empty, `.` nor `..`, so
+  a view cannot leave its directory. Attenuations `under(path)` (confined to a directory) and
+  `readOnly()` (writes, `mkdir` and `remove` fail) consume the view. `Net` (model
+  `NetAt(stream, ops)`): TCP `connect(host, port)`, `listen(port)` (loopback interface),
+  `port(l)`, `accept(l)`, `recv(c, buf)`, `send(c, src)`, `close`, and `split(): (Net, Net)`,
+  whose model gives the halves the answer streams `2s + 1` and `2s + 2`. `args: Args` with
+  `len()` and `bytes(i): Bytes` (pure externs `ioArgCount`, `ioArgLen`, `ioArgByte`; a
+  `Buf<String>` as §4.4 says waits for `Buf` of heap elements, §2.12).
+  Hosts: the interpreter (`clever run F main --root DIR --net FILE -- ARGS`: the tree below
+  `--root` is loaded, changed in memory and written back after the run; without `--root` the
+  file system starts empty and stays in memory; the network is always the **oracle** of
+  `--net`, one peer per line in the order connections are made, `listen` succeeding, `recv`
+  giving what the peer has left, what the program sends written to standard error as
+  `net H: <bytes>`); `runtime/clever_io.c` (POSIX files below `CLEVER_ROOT`, else the current
+  directory; real sockets, or the same oracle with `CLEVER_NET=FILE`); wasm
+  (`tests/io/main.mjs`: Node's files; the oracle only, since Node has no blocking sockets, so
+  without `CLEVER_NET` every network operation fails). The JS target does not run `main(io:
+  Io)` programs (none of the standard capabilities is built for it). The Lean model of these
+  programs checks (their members are the model functions; `main` is program fragment).
+  `tests/io/world.sh` runs a file-copy tool (`copy.clv`, a file or a directory's files), a
+  line-count tool (`wc.clv`, through `readOnly()` and `under`), a TCP echo server and client
+  (`echo_server.clv`, `echo_client.clv`, the client over `split()`) on the three hosts with
+  the oracle (outputs, standard error and the files left compared with hand-written
+  expectations), then the server and client natively over TCP on localhost.
+- Fixed on the way (§2.3): `break` out of the unmeasured `while` of a `partial fun` dropped
+  the heap values declared before the loop (a double drop at the function's end;
+  `tests/cases/eff_partial_heap.clv`).
 
-Not built yet: `withUnder`, `Fs`,
-`Net` with `split()`, and `Io.args` (`Io` has `out, err, inp, clock, rng` meanwhile);
-`Post<..>` as a value (only the two projections,
+Not built yet: `withUnder` (templates over capabilities); `Post<..>` as a value (only the two projections,
 applied to the call itself, exist); `@raw` imports and the Substrate adapter (needs `Bytes?`
 results and `Map`); templates with `partial` lambdas (needs poly P4); `suspend` (concurrency);
 enums at the boundary of `clever header` (needs the tag validation of §1.3). The capability
