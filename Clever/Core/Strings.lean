@@ -50,6 +50,7 @@ def erase (p : Program) : Program :=
     consts := p.consts.map fun c => { c with ty := eraseTy c.ty, init := Mono.mapExpr eraseTy id c.init }
     laws := p.laws.map fun l => { l with
       params := l.params.map fun q => { q with ty := eraseTy q.ty }
+      hostParams := if l.params.any (hasStr ·.ty) then some (l.params.map (·.ty)) else none
       claim := Mono.mapExpr eraseTy id l.claim }
     instances := p.instances.map fun (i, g, ts) => (i, g, ts.map eraseTy) }
 

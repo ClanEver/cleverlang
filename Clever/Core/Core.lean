@@ -780,6 +780,9 @@ structure Law where
   claim    : Expr
   proof    : Option String := none
   proofPos : Pos := {}
+  /-- The parameter types before `String` was erased (`Strings.erase`), when one mentions
+  it: the law tools generate valid strings for them. -/
+  hostParams : Option (List Ty) := none
   deriving Repr, BEq, Inhabited
 
 /-- A top-level constant. `value` is the folded value (Elab evaluates the initializer at

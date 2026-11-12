@@ -1796,6 +1796,67 @@ def mkBlock (env : RecordEnv) (heap : Heap) (e : Ty) (xs : List Value) :
   pure ({ blocks := heap.blocks.push (some B), used := heap.used + heapCost size },
         blockAddr heap.blocks.size)
 
+/-- Store a value of type `t` at `off` of `M`, making the heap blocks its heap parts need
+(SPEC-v3 §2.3, §1.7 D4): a buffer inside an aggregate is a block of its own (a real one even
+when empty, so no host marker sits in memory), a boxed field of an enum a cell (`rc = 1`, the
+value at offset 32) holding its value. Everything else is `encode`. The blocks belong to the
+value: a callee that takes it by value drops them. -/
+partial def encodeH (env : RecordEnv) (heap : Heap) (t : Ty) (v : Value) (M : ByteArray)
+    (off : Nat) : Except String (Heap × ByteArray) := do
+  match t, v with
+  | .buf e, .buf _ xs =>
+    let (heap, a) ← realBlock heap e xs
+    pure (heap, ← encode env .u64 (.uint .w64 a) M off)
+  -- a `String` field (records keep the type; its value is its UTF-8 bytes)
+  | .str, .str bs =>
+    let (heap, a) ← realBlock heap (.uint .w8) (bs.map (.uint .w8 ·))
+    pure (heap, ← encode env .u64 (.uint .w64 a) M off)
+  | .record r, .record _ fs =>
+    let some d := env.find? r | throw s!"Interp: unknown record `{r}`"
+    let mut M := M
+    let mut heap := heap
+    for ((fd, x), o) in (d.fields.zip fs).zip (Core.fieldOffsets env d) do
+      (heap, M) ← encodeH env heap fd.ty x M (off + o)
+    pure (heap, M)
+  | .array e _, .array _ xs =>
+    let stride := Ty.sizeOf env e
+    let mut M := M
+    let mut heap := heap
+    for (x, i) in xs.zipIdx do
+      (heap, M) ← encodeH env heap e x M (off + i * stride)
+    pure (heap, M)
+  | t@(.adt ..), .variant _ vn fs =>
+    let some d := env.enumDef? t | throw s!"Interp: unknown enum {t}"
+    let some (_, vd) := d.variant? vn | throw s!"Interp: `{t}` has no variant `{vn}`"
+    -- the object zeroed with its tag, then the fields
+    let mut M := zeroAt M off (Ty.sizeOf env t)
+    M ← encode env (.uint d.tagWidth) (.uint d.tagWidth vd.discr) M off
+    let mut heap := heap
+    for ((fd, x), o) in (vd.fields.zip fs).zip (Core.variantFieldOffsets env d vd) do
+      if fd.boxed then
+        let sz := Ty.sizeOf env fd.ty
+        let (h1, B) ← encodeH env heap fd.ty x (zeroBytes (32 + sz)) 32
+        let B ← encode env .u64 (.uint .w64 1) B 0
+        heap := { blocks := h1.blocks.push (some B), used := h1.used + heapCost (32 + sz) }
+        M ← encode env .u64 (.uint .w64 (blockAddr h1.blocks.size)) M (off + o)
+      else
+        (heap, M) ← encodeH env heap fd.ty x M (off + o)
+    pure (heap, M)
+  | t, v => pure (heap, ← encode env t v M off)
+where
+  zeroAt (M : ByteArray) (off : Nat) : Nat → ByteArray
+    | 0 => M
+    | k + 1 => zeroAt (M.set! off 0) (off + 1) k
+  realBlock (heap : Heap) (e : Ty) (xs : List Value) : Except String (Heap × Nat) := do
+    if xs.isEmpty then
+      let B ← encode env .u64 (.uint .w64 1) (zeroBytes 32) 0
+      pure ({ blocks := heap.blocks.push (some B), used := heap.used + heapCost 32 },
+            blockAddr heap.blocks.size)
+    else mkBlock env heap e xs
+
+/-- Does a value of type `t` hold heap parts inside an aggregate (`encodeH`)? -/
+def heapAgg (env : RecordEnv) (t : Ty) : Bool := env.isHeapAgg t
+
 /-- `n` bytes at `x` of the final memory: a heap block, or flat memory (a data segment). -/
 def readAny (M : Mem) (x n : Nat) : Except String ByteArray :=
   match M.read x n M.b.size with
@@ -1892,6 +1953,8 @@ def runFunctionVia (call : CallFn) (cfg : Config) (core : Core.Program) (m : Mod
       logical := logical ++ [.ptr off, .bv .w64 xs.length]
       off := off + xs.length * Core.Ty.sizeOf env e
     else
+      if heapAgg env p.ty && p.mode != .own then
+        throw s!"Interp: `{fn}`: a borrowed {p.ty} (a value holding heap values) cannot be passed by the host yet"
       off := Core.alignUp off (Core.Ty.alignOf env p.ty)
       bufs := bufs ++ [(p.ty, v, off)]
       if p.mode == .refMut then mutOffs := mutOffs ++ [(p.name, p.ty, off)]
@@ -1899,7 +1962,14 @@ def runFunctionVia (call : CallFn) (cfg : Config) (core : Core.Program) (m : Mod
       off := off + Core.Ty.sizeOf env p.ty
   let mut M := ByteArray.mk (Array.replicate (Core.alignUp off 16) 0)
   for (t, v, o) in bufs do
-    M ← encode env t v M o
+    -- a by-value aggregate holding heap values: its blocks are made here, the callee drops
+    -- them (SPEC-v3 §2.3)
+    if heapAgg env t then
+      let (h, M') ← encodeH env heap t v M o
+      heap := h
+      M := M'
+    else
+      M ← encode env t v M o
   for (c, a) in cells do
     M ← encode env .u64 (.uint .w64 a) M c
   let flowArgs ← adaptArgs fn logical ff.paramTys

@@ -1,0 +1,11 @@
+// The derived `Codec<Scale>` laws of a record holding heap values (SPEC-v3 §3.6), tested on
+// generated records (`clever test --law ..`).
+
+@derive(Codec<Scale>)
+data Packet(
+  val to: U32,
+  val body: Bytes,
+  val name: String,
+  val tag: Bytes?,
+  val r: Result<String, U8>
+)

@@ -1,0 +1,36 @@
+// `clever test` over heap values (SPEC-v3 §2.12, §7.2): `Bytes`, `String`, a record and an
+// optional holding them, and recursive enums are generated (lengths 0..64, depth 0..6) and
+// passed to each law by value; every call is leak-checked by the reference interpreter.
+
+data Named(val name: String, val body: Bytes)
+enum List<T> { Nil, Cons(val head: T, val tail: List<T>) }
+enum Tree { Leaf, Node(val l: Tree, val v: U32, val r: Tree) }
+
+fun size(t: &Tree): U64 = when (t) {
+  Tree.Leaf -> 0u64
+  is Tree.Node -> 1u64 +% size(t.l) +% size(t.r)
+}
+
+fun total(xs: &List<Bytes>): U64 = when (xs) {
+  List.Nil -> 0u64
+  is List.Cons -> xs.head.len +% total(xs.tail)
+}
+
+fun mirror(t: &Tree): Tree = when (t) {
+  Tree.Leaf -> Tree.Leaf
+  is Tree.Node -> Tree.Node(mirror(t.r), t.v, mirror(t.l))
+}
+
+law appendLen(a: Bytes, b: Bytes): {
+  var c = a.share()
+  c.append(b)
+  c.len == a.len + b.len
+}
+law shortBytes(b: Bytes): b.len < 10u64
+law utf8Valid(s: String): (String.fromUtf8(s.utf8)?.len ?: 999u64) == s.len
+law noEuro(s: String): s.len < 3u64
+law namedLen(n: Named): n.name.len + n.body.len >= n.body.len
+law someShort(o: Bytes?): (o?.len ?: 0u64) < 20u64
+law mirrorSize(t: Tree): size(mirror(t)) == size(t)
+law smallTree(t: Tree): size(t) < 5u64
+law listTotal(xs: List<Bytes>): total(xs) < 40u64

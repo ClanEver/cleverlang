@@ -92,6 +92,23 @@ def section_test():
     check("a compile error exits 1", code == 1)
 
 
+def section_heap():
+    print("== clever test over heap values")
+    # heap values (SPEC-v3 §2.12, §7.2): Bytes, String, records and optionals holding them,
+    # recursive enums; the derived codec of a heap record is tested on generated values
+    code, out, _ = sh([CLEVER, "test", f"{CASES}/test_heap_laws.clv", "--n", "200"])
+    check("heap fixture exits 4", code == 4, out)
+    for law in ("appendLen", "utf8Valid", "namedLen", "mirrorSize"):
+        check(f"heap law {law} passes", f"ok law {law} (" in out, out)
+    for law in ("Codec<Scale>.roundtrip<Packet>", "Codec<Scale>.canonical<Packet>"):
+        code, out2, _ = sh([CLEVER, "test", f"{CASES}/test_heap_codec.clv", "--law", law, "--n", "300"])
+        check(f"derived heap codec law {law} passes", code == 0 and f"ok law {law} (" in out2, out2)
+    for law, cex in (("shortBytes", "  b = x\""), ("noEuro", "  s = \""), ("someShort", "  o = Some(x\""),
+                     ("smallTree", "  t = Tree.Node("), ("listTotal", "  xs = List.Cons(x\"")):
+        check(f"heap law {law} fails with a counterexample",
+              f"FAIL law {law}: claim is false\n{cex}" in out, out)
+
+
 def strip_spec_laws(src, name):
     """A copy of `src` without the laws named `*_spec` (a law runs to the next top-level line)."""
     out, skip = [], False
@@ -184,7 +201,8 @@ def section_equiv():
         check(f"Poseidon2 {f} against {g}: unknown", code == 6 and out.startswith("unknown: "), out)
 
 
-SECTIONS = {"test": section_test, "mutate": section_mutate, "equiv": section_equiv}
+SECTIONS = {"test": section_test, "heap": section_heap, "mutate": section_mutate,
+            "equiv": section_equiv}
 
 
 def main():

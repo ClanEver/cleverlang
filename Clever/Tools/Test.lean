@@ -44,6 +44,9 @@ structure LawCase where
   checker : String
   /-- The parameters inputs are generated for (the law's, or the function's). -/
   params  : List Param
+  /-- Their types before `String` was erased, when one mentions it (inputs are generated at
+  these types, then passed as their bytes). -/
+  genTys  : Option (List Ty) := none
   pos     : Clever.Pos := {}
   deriving Inhabited
 
@@ -74,7 +77,7 @@ def ensuresChecker (f : Func) (k : Nat) (e : Ensures) : Func :=
 def lawCases (p : Program) : List LawCase :=
   p.laws.map (fun l =>
     { name := l.name, kind := "law", checker := lawCheckerName l.name, params := l.params,
-      pos := l.pos }) ++
+      pos := l.pos, genTys := l.hostParams }) ++
   p.funcs.flatMap fun f => f.ensures.zipIdx.map fun (e, k) =>
     { name := Core.ensuresName f.name k, kind := "ensures", func := some f, index := k,
       checker := ensuresCheckerName f.name k, params := f.params, pos := e.pos }
@@ -158,27 +161,50 @@ structure LawResult where
   cex      : List (String × Value) := []
   deriving Inhabited
 
+/-- A generated value fitted to the type the erased program takes (`Strings.erase` turns
+`String` into `Bytes` in signatures and type arguments, while records and enums keep their
+`String` fields): a `String` where `Bytes` is expected becomes its bytes. -/
+partial def fitTo (env : Core.RecordEnv) (t : Ty) (v : Value) : Value :=
+  match t, v with
+  | .buf (.uint .w8), .str bs => .buf (.uint .w8) (bs.map (.uint .w8 ·))
+  | .buf e, .buf _ xs => .buf e (xs.map (fitTo env e))
+  | .array e _, .array _ xs => .array e (xs.map (fitTo env e))
+  | .record r, .record _ xs => match env.find? r with
+    | some d => .record r ((xs.zip d.fields).map fun (x, f) => fitTo env f.ty x)
+    | none => v
+  | t@(.adt ..), .variant _ vn xs => match env.enumDef? t with
+    | some d => match d.variant? vn with
+      | some (_, vd) => .variant t vn ((xs.zip vd.fields).map fun (x, f) => fitTo env f.ty x)
+      | none => v
+    | none => v
+  | _, v => v
+
 /-- Test one law on the edge inputs and `n` random inputs of `seed`. -/
 def Harness.testLaw (h : Harness) (c : LawCase) (n seed : Nat) : LawResult := Id.run do
   let base : LawResult := { name := c.name, kind := c.kind, status := "ok" }
-  if let some p := c.params.find? fun p => !h.gen.canGen p.ty then
+  let tys := c.genTys.getD (c.params.map (·.ty))
+  if let some (p, t) := (c.params.zip tys).find? fun (_, t) => !h.gen.canGen t then
     return { base with status := "untested"
-                       why := s!"no generator for parameter `{p.name}: {p.ty}`" }
-  let inputs := if c.params.isEmpty then [[]] else h.gen.inputs (c.params.map (·.ty)) n seed
+                       why := s!"no generator for parameter `{p.name}: {t}`" }
+  let inputs := if c.params.isEmpty then [[]] else h.gen.inputs tys n seed
+  -- a generated `String` is passed as its bytes (the program sees `Bytes`, `Strings.erase`);
+  -- shrinking works on the strings (whose characters it leaves alone)
+  let env := h.core.recordEnv
+  let run (a : List Value) := h.runCase c ((c.params.zip a).map fun (q, x) => fitTo env q.ty x)
   let mut ran := 0
   let mut accepted := 0
   for args in inputs do
     ran := ran + 1
-    match h.runCase c args with
+    match run args with
     | .error e => return { base with status := "error", inputs := ran, accepted, why := e }
     | .ok .pass => accepted := accepted + 1
     | .ok .discard => pure ()
     | .ok (.fail ..) =>
-      let bad (a : List Value) : Bool := match h.runCase c a with
+      let bad (a : List Value) : Bool := match run a with
         | .ok (.fail ..) => true
         | _ => false
       let small := shrink bad args
-      let (why, shown) := match h.runCase c small with
+      let (why, shown) := match run small with
         | .ok (.fail w s) => (w, s)
         | _ => ("claim is false", [])
       return { base with status := "fail", inputs := ran, accepted := accepted + 1, why,

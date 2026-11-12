@@ -175,6 +175,10 @@ editors/vscode/test.sh
 inputs: tests/laws/
 tests/laws/run.sh
 
+@@ clever test over heap values: Bytes, String, heap records, recursive enums (SPEC-v3 §2.12, §7.2)
+inputs: tests/tools/ Clever/Tools/ Clever/Flow/Interp.lean
+tests/tools/run.sh heap
+
 @@ CleverScript: clever script, --test, promote (SPEC-v3 §7.1)
 inputs: tests/script/
 tests/script/run.sh

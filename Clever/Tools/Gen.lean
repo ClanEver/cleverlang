@@ -94,25 +94,37 @@ def floatEdges (w : Width) : Array Nat :=
 
 /-- Can the tools make a value of this type? (`Vec` and tuples never are parameters.) A sum
 type (SPEC-v3 §1: an enum, `Option`, `Result`) can when every variant's fields can; a
-recursive one (`seen`) is not generated. -/
+recursive one is generated with a depth bound (`randomD`). -/
 partial def GenEnv.canGenIn (g : GenEnv) (seen : List String) : Ty → Bool
   | .bool | .uint _ | .sint _ | .float _ _ | .unit => true
   | .array e _ | .slice e => g.canGenIn seen e
   | .record r => match g.env.find? r with
     | some d => !seen.contains r && d.fields.all (g.canGenIn (r :: seen) ·.ty)
     | none => false
+  -- a recursive enum (SPEC-v3 §1.7 D4) is generated with a size bound: its recursive
+  -- occurrences are fine when some variant has no boxed field (a recursive enum has one)
   | t@(.adt n _) => match g.env.enumDef? t with
-    | some d => !seen.contains n &&
+    | some d => seen.contains n ||
         d.variants.all fun v => v.fields.all (g.canGenIn (n :: seen) ·.ty)
     | none => false
   | .vec .. | .tuple _ | .tvar _ => false
-  -- heap values are not generated (laws over them are not implemented yet, SPEC-v3 §2)
-  | .buf _ | .str | .rawPtr => false
+  -- a buffer of scalars and a string (SPEC-v3 §2.2): generated like a slice
+  | .buf e => g.canGenIn seen e
+  | .str => true
+  | .rawPtr => false
 
 def GenEnv.canGen (g : GenEnv) (t : Ty) : Bool := g.canGenIn [] t
 
-/-- A random value of type `t`. -/
-partial def GenEnv.random (g : GenEnv) : Ty → GenM Value
+/-- The UTF-8 encoding of the scalar value `c`. -/
+def utf8Of (c : Nat) : Array Nat :=
+  if c < 0x80 then #[c]
+  else if c < 0x800 then #[0xC0 + c / 64, 0x80 + c % 64]
+  else if c < 0x10000 then #[0xE0 + c / 4096, 0x80 + c / 64 % 64, 0x80 + c % 64]
+  else #[0xF0 + c / 262144, 0x80 + c / 4096 % 64, 0x80 + c / 64 % 64, 0x80 + c % 64]
+
+/-- A random value of type `t`, at most `depth` nested values of a sum type deep: at depth 0
+an enum takes a variant without a boxed field (SPEC-v3 §1.7 D4), so a recursive enum ends. -/
+partial def GenEnv.randomD (g : GenEnv) (depth : Nat) : Ty → GenM Value
   | .bool => do pure (.bool ((← randBelow 2) == 1))
   | .uint w => do
     let k ← randBelow 8
@@ -123,7 +135,7 @@ partial def GenEnv.random (g : GenEnv) : Ty → GenM Value
     else pure (.uint w (← randBits w.bits))
   | .sint w => do
     -- the same bit patterns: the edges include MIN, MIN+1, -2, -1, 0, 1, 2, MAX
-    match ← g.random (.uint w) with
+    match ← g.randomD depth (.uint w) with
     | .uint _ n => pure (.sint w n)
     | v => pure v
   | .float w _ => do
@@ -134,55 +146,101 @@ partial def GenEnv.random (g : GenEnv) : Ty → GenM Value
   | .unit => pure .unit
   | .array e n => do
     let mut xs := #[]
-    for _ in [0:n] do xs := xs.push (← g.random e)
+    for _ in [0:n] do xs := xs.push (← g.randomD depth e)
     pure (.array e xs.toList)
   | .slice e => do
     let n ← randBelow 65
     let mut xs := #[]
-    for _ in [0:n] do xs := xs.push (← g.random e)
+    for _ in [0:n] do xs := xs.push (← g.randomD depth e)
     pure (.slice e xs.toList)
   | .record r => do
     let fs := ((g.env.find? r).map (·.fields)).getD []
     let mut xs := #[]
-    for f in fs do xs := xs.push (← g.random f.ty)
+    for f in fs do xs := xs.push (← g.randomD depth f.ty)
     pure (.record r xs.toList)
   | t@(.adt ..) => do
     match g.env.enumDef? t with
     | some d =>
       if d.variants.isEmpty then return .unit
-      let v := d.variants[(← randBelow d.variants.length)]!
+      let flat := d.variants.filter fun v => !v.fields.any (·.boxed)
+      let vs := if depth == 0 && !flat.isEmpty then flat else d.variants
+      let v := vs[(← randBelow vs.length)]!
       let mut xs := #[]
-      for f in v.fields do xs := xs.push (← g.random f.ty)
+      for f in v.fields do xs := xs.push (← g.randomD (depth - 1) f.ty)
       pure (.variant t v.name xs.toList)
     | none => pure .unit
   | .vec .. | .tuple _ | .tvar _ => pure .unit
-  | .buf e => pure (.buf e [])
-  | .str => pure (.str [])
+  | .buf e => do
+    -- short most of the time: a length in 0..16, and 0..64 one time in four
+    let n ← if (← randBelow 4) == 0 then randBelow 65 else randBelow 17
+    let mut xs := #[]
+    for _ in [0:n] do xs := xs.push (← g.randomD depth e)
+    pure (.buf e xs.toList)
+  | .str => do
+    -- valid UTF-8: ASCII mostly, and one- to four-byte scalar values
+    let n ← randBelow 17
+    let mut bs : Array Nat := #[]
+    for _ in [0:n] do
+      let k ← randBelow 8
+      let c ← if k < 5 then randBelow 128
+        else if k == 5 then do pure (0x80 + (← randBelow 0x780))
+        else if k == 6 then do
+          let c := 0x800 + (← randBelow 0xF800)
+          pure (if c >= 0xD800 && c < 0xE000 then 0xE000 else c)
+        else do pure (0x10000 + (← randBelow 0x100000))
+      bs := bs ++ utf8Of c
+    pure (.str bs.toList)
   | .rawPtr => pure (.uint .w64 0)
 
-/-- Edge candidates of type `t`: every edge value of a scalar; for an aggregate the three
-uniform fills `0`, `1`, `max`; for a slice also the empty one. -/
-partial def GenEnv.edgeCands (g : GenEnv) : Ty → Array Value
+/-- Does a value of type `t` hold a recursive enum (a variant with a boxed field)? -/
+partial def GenEnv.holdsBoxed (g : GenEnv) (seen : List String) : Ty → Bool
+  | .array e _ | .slice e | .buf e => g.holdsBoxed seen e
+  | .record r => !seen.contains r &&
+      (((g.env.find? r).map (·.fields.any (g.holdsBoxed (r :: seen) ·.ty))).getD false)
+  | t@(.adt n _) => !seen.contains n && match g.env.enumDef? t with
+    | some d => d.variants.any fun v =>
+        v.fields.any fun f => f.boxed || g.holdsBoxed (n :: seen) f.ty
+    | none => false
+  | _ => false
+
+/-- A random value of type `t` (a recursive enum at most 0..6 deep). The depth is drawn only
+for a type holding a recursive enum, so every other type's values are what they were. -/
+def GenEnv.random (g : GenEnv) (t : Ty) : GenM Value := do
+  if g.holdsBoxed [] t then g.randomD (← randBelow 7) t else g.randomD 0 t
+
+/-- `edgeCands` with a depth bound on nested sum types (a recursive enum's boxed fields at
+depth 0 are left out: such a variant is not a candidate there). -/
+partial def GenEnv.edgeCandsD (g : GenEnv) (depth : Nat) : Ty → Array Value
   | .bool => #[.bool false, .bool true]
   | .uint w => (g.edges w).map (.uint w ·)
   | .sint w => (g.edges w).map (.sint w ·)
   | .float w _ => (floatEdges w).map (.float w ·)
   | .unit => #[.unit]
-  | .array e n => ((g.edgeCands e).extract 0 3).map fun v => .array e (List.replicate n v)
+  | .array e n => ((g.edgeCandsD depth e).extract 0 3).map fun v => .array e (List.replicate n v)
   | .slice e =>
-    let cs := (g.edgeCands e).extract 0 3
+    let cs := (g.edgeCandsD depth e).extract 0 3
     #[.slice e []] ++ cs.map (fun v => .slice e [v]) ++ cs.map (fun v => .slice e (List.replicate 64 v))
   | .record r =>
     let fs := ((g.env.find? r).map (·.fields)).getD []
-    let cs := fs.map fun f => g.edgeCands f.ty
+    let cs := fs.map fun f => g.edgeCandsD depth f.ty
     (Array.range 3).map fun i => .record r (cs.map fun c => c[i % (max c.size 1)]!)
   -- a sum type: each variant once, its fields at their first edge candidate
   | t@(.adt ..) => match g.env.enumDef? t with
     | some d => d.variants.toArray.filterMap fun v =>
-        let cs := v.fields.map fun f => (g.edgeCands f.ty)[0]?
+        if depth == 0 && v.fields.any (·.boxed) then none else
+        let cs := v.fields.map fun f => (g.edgeCandsD (depth - 1) f.ty)[0]?
         if cs.all (·.isSome) then some (.variant t v.name (cs.filterMap id)) else none
     | none => #[]
-  | .vec .. | .tuple _ | .buf _ | .tvar _ | .str | .rawPtr => #[]
+  -- a buffer: empty, one element, and 64 of them, at the elements' first edges
+  | .buf e =>
+    let cs := (g.edgeCandsD depth e).extract 0 3
+    #[.buf e []] ++ cs.map (fun v => .buf e [v]) ++ cs.map (fun v => .buf e (List.replicate 64 v))
+  | .str => #[.str [], .str [0x61], .str [0xE2, 0x82, 0xAC], .str [0xF0, 0x9F, 0x98, 0x80]]
+  | .vec .. | .tuple _ | .tvar _ | .rawPtr => #[]
+
+/-- Edge candidates of type `t`: every edge value of a scalar; for an aggregate the three
+uniform fills `0`, `1`, `max`; for a slice also the empty one. -/
+def GenEnv.edgeCands (g : GenEnv) (t : Ty) : Array Value := g.edgeCandsD 2 t
 
 /-- The edge phase: every combination of candidates when there are at most `cap`, else `cap`
 sampled combinations. -/
@@ -251,19 +309,23 @@ private def setLeaves (args : List Value) (ns : List Nat) : List Value :=
     let (v, r) := rebuild a acc.2
     (acc.1 ++ [v], r)) ([], ns)).1
 
-/-- Shorten the slices among `args` while `bad` still holds: empty first, then halving. -/
+/-- Shorten the slices and buffers among `args` while `bad` still holds: empty first, then halving. -/
 private partial def shrinkSlices (bad : List Value → Bool) (args : List Value) : List Value :=
   (List.range args.length).foldl (fun args i =>
-    match args[i]! with
-    | .slice e xs =>
-      let withLen (k : Nat) := args.set i (.slice e (xs.take k))
+    let parts? : Option (List Value × (List Value → Value)) := match args[i]! with
+      | .buf e xs => some (xs, .buf e)
+      | .slice e xs => some (xs, .slice e)
+      | _ => none
+    match parts? with
+    | some (xs, mk) =>
+      let withLen (k : Nat) := args.set i (mk (xs.take k))
       let rec go (k : Nat) (fuel : Nat) : Nat :=
         if fuel == 0 || k == 0 then k
         else if bad (withLen (k / 2)) then go (k / 2) (fuel - 1) else k
       if xs.isEmpty then args
       else if bad (withLen 0) then withLen 0
       else withLen (go xs.length 8)
-    | _ => args) args
+    | none => args) args
 
 /-- Shrink a failing input (SPEC-v1 §11.1): per scalar, 0 first, then halving, as long as
 `bad` still holds. Bounded, and the result always satisfies `bad` if the input does. -/
