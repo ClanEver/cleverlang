@@ -12,8 +12,9 @@ Pipeline: `Lower ─▶ Optimize ─▶ Legalize(t) ─▶ [wasm: cleanup] ─�
 `clever lean` (built from Core) are never optimized, so the differential suite always
 compares optimized code against an unoptimized oracle.
 
-- **Loop expansion** (Lower): literal loops of at most 16 iterations are expanded,
-  within a budget of 128 expanded iterations per function. Bounds keep left-to-right,
+- **Loop expansion** (Lower): a literal loop of at most 16 iterations is expanded when
+  the cost model of `Flow/ExpandCost.lean` says it pays (below, "Loop expansion");
+  `@unroll` / `@rolled` on the loop override it (SPEC-v2 §7.2). Bounds keep left-to-right,
   once-only evaluation; each iteration gets fresh temporaries. Wasm expands only innermost
   loops.
 - **Helper inlining**: direct calls to small helpers that take a pointer and have no stack
@@ -69,6 +70,73 @@ were compared with `main`'s compiler for every non-error program in `tests/cases
 A check is removed only where the analysis decides its guard: e.g. in
 `tests/cases/optimizer.clv`, `guarded` (`if (i < 4) a[i]`) loses its bounds check, while
 `guardedOffByOne` (`if (i <= 4) a[i]`) keeps it. No trap is disabled by a flag.
+
+## Loop expansion
+
+Lower expands `for (i in a until b)` with literal bounds into `b - a` copies of the body.
+That pays when the copies turn the loop variable into constants that index a table or an
+array the function owns (scalar replacement, constant table entries, fixed offsets), or
+when the body is so small that the loop overhead matters. It costs compile time, since
+every later phase and Clang run on the copies, and it can cost run time: a fully expanded
+round loop with a large body is one long straight-line block in which LLVM may hoist and
+sink work that the source interleaved by hand.
+
+The finding behind the cost model: a ChaCha20-Poly1305 seal written blind from RFC 8439
+(now `lib/crypto/chacha20poly1305.clv`) interleaves Poly1305 blocks with the ChaCha20
+rounds of the next chunk. With every 10-iteration round loop expanded, `clever c` took 3.3 s
+and printed 45k lines of C, and the seal ran at about 2.0 GB/s; with `--opt-off expand`,
+0.33 s, 7k lines and 3.1 GB/s, because in the expanded build LLVM had moved the Poly1305
+work out of the rounds and lost the overlap of the integer and vector units.
+
+`Flow/ExpandCost.lean` decides per loop, before lowering it:
+
+* **Size.** The body's estimated size in Flow instructions (`stmtsCost`): the Core nodes
+  that become instructions, each call of an `inline fun` counted at its callee's size (it
+  is inlined after lowering), a nested literal loop of at most 16 iterations counted once
+  per iteration.
+* **Gain** (`gainOf`): *strong* when the variable, or a `val` computed from it by
+  arithmetic or `if`, is an index into a `const` table or an array the function owns, a
+  plain argument of a call, the length of a view or a bound of a nested loop (the loops
+  over it get a known trip count); *weak* when it is only an offset into borrowed memory or
+  a branch condition; *none* otherwise.
+* **Rule** (`decide`): at most 16 iterations, and the copies (iterations × size) fit in
+  what is left of the function's budget of 12,000; then a body of at most 48 is expanded,
+  one of at most 300 with any gain, a larger one only with a strong gain. Loops nested in
+  an expanded loop were paid for with it.
+* **Hints** (SPEC-v2 §7.2): `@rolled` keeps a loop, `@unroll` expands one of at most 64
+  iterations whatever its size.
+
+On `lib/crypto`, `examples/` and `tests/` the rules keep every expansion the old rule (16
+iterations, 128 expanded iterations per function) made, except the last three doublings of
+X25519's ladder (3 copies of 1,500 instructions without a gain); the C of every other
+program is byte-identical. The blind AEAD's round loops (bodies of 152 to 680 without a
+gain) stay rolled. The scalar seal the same agent wrote first keeps its bulk round loop
+expanded: each round there absorbs a constant-length slice of Poly1305 blocks (`if (r < 4)
+{ 112 } else { 96 }`), and rolling it cost 3-5%.
+
+## Compile time
+
+`lake exe phase-profile F.clv [--opt-off P] [--top N]` (`Clever/Tools/PhaseProfile.lean`)
+runs the `clever c` pipeline step by step and prints the time of each phase (front end,
+Lower, every step of the optimizer per function, scheduler, Legalize, C printer) with each
+function's size before and after optimization; it checks that its copy of the pipeline
+still prints what `clever c` prints. Fixed with it:
+
+* folding looked up every local in the function's local list at every instruction
+  (`findLocal?`, quadratic in the function's size) and appended its output list one
+  instruction at a time; it now uses a map and an array (`LocalIx`);
+* scalar replacement walked the whole function once per stack buffer and looked up locals
+  by list; one walk now finds the uses of every buffer (`accessesAll`) and one rewrite
+  promotes them all;
+* dead-code pruning always ran 8 passes; it stops at the first pass that removes nothing;
+* the front end lexed the source four times (the program and each of three preludes) and,
+  for a package, resolved every file twice; `clever c` then ran the whole front end again
+  to look for a `@budget` the source did not contain. The lexer also tried every operator
+  as a fresh list at each operator character.
+
+What remains is the linear fact engine (SPEC-v2 §1): bounded per query (2,000 queries,
+8 paths, slices of 96 facts) and linear in the number of guards, but it is most of the
+time on the largest programs (2.8 s of Vesta's 3.5 s, in three MSM functions).
 
 ## Measurements
 
