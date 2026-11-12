@@ -90,10 +90,12 @@ module QuadExt(F: MontField, BETA: Array<U64, F.W>, BK: U32) {
     val v0 = F.mul(a0, b0)
     val v1 = F.mul(a1, b1)
     val m = F.mul(F.add(a0, a1), F.add(b0, b1))
-    join(F.add(v0, mulBeta(v1)), F.sub(F.sub(m, v0), v1))
+    val r0 = if (BK == 1u32) { F.sub(v0, v1) } else { F.add(v0, mulBeta(v1)) }
+    join(r0, F.sub(F.sub(m, v0), v1))
   }
 
-  // a0^2 + beta a1^2 + 2 a0 a1 u; for beta = -1, (a0 + a1)(a0 - a1) + 2 a0 a1 u
+  // a0^2 + beta a1^2 + 2 a0 a1 u, by complex squaring (two products of F): for beta = -1,
+  // (a0 + a1)(a0 - a1); otherwise (a0 + a1)(a0 + beta a1) - p - beta p with p = a0 a1.
   fun sq(a: Array<U64, W>): Array<U64, W> {
     val a0 = c0(a)
     val a1 = c1(a)
@@ -101,7 +103,8 @@ module QuadExt(F: MontField, BETA: Array<U64, F.W>, BK: U32) {
     if (BK == 1u32) {
       join(F.mul(F.add(a0, a1), F.sub(a0, a1)), F.dbl(p))
     } else {
-      join(F.add(F.sq(a0), mulBeta(F.sq(a1))), F.dbl(p))
+      val m = F.mul(F.add(a0, a1), F.add(a0, mulBeta(a1)))
+      join(F.sub(F.sub(m, p), mulBeta(p)), F.dbl(p))
     }
   }
 
@@ -290,7 +293,21 @@ module CubicExt(F: QuadExt, XI: Array<U64, F.W>, XK: U32) {
     val t02 = F.sub(F.sub(F.mul(F.add(a0, a2), F.add(b0, b2)), v0), v2)
     join3(F.add(v0, mulXi(t12)), F.add(t01, mulXi(v2)), F.add(t02, v1))
   }
-  fun sq(a: Array<U64, W>): Array<U64, W> = mul(a, a)
+  // Chung and Hasan's SQR2 (2007): s0 = a0^2, s1 = 2 a0 a1, s2 = (a0 - a1 + a2)^2,
+  // s3 = 2 a1 a2, s4 = a2^2; c0 = s0 + xi s3, c1 = s1 + xi s4, c2 = s1 + s2 + s3 - s0 - s4
+  // (two products and three squares of F instead of six products).
+  fun sq(a: Array<U64, W>): Array<U64, W> {
+    val a0 = part(a, 0)
+    val a1 = part(a, 1)
+    val a2 = part(a, 2)
+    val s0 = F.sq(a0)
+    val s1 = F.dbl(F.mul(a0, a1))
+    val s2 = F.sq(F.add(F.sub(a0, a1), a2))
+    val s3 = F.dbl(F.mul(a1, a2))
+    val s4 = F.sq(a2)
+    join3(F.add(s0, mulXi(s3)), F.add(s1, mulXi(s4)),
+      F.sub(F.sub(F.add(F.add(s1, s2), s3), s0), s4))
+  }
 
   // An element of F times an element of this field.
   fun mulBase(x: Array<U64, F.W>, a: Array<U64, W>): Array<U64, W> =
