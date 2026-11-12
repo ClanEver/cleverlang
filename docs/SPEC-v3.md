@@ -4045,6 +4045,8 @@ the same algorithm and cutoff on both sides; results checked equal):
 | tree sum, height 22, index links | 3.21 ms | 0.27 ms | 11.8x | 5.72 ms | 0.44 ms | 13.0x | 0.62 |
 | tree sum, height 24, index links | 12.9 ms | 1.14 ms | 11.3x | 23.0 ms | 2.06 ms | 11.2x | 0.55 |
 | tree sum, height 24, rayon over `Box` enum | (index links) | 1.28 ms | | 35.2 ms | 3.97 ms | 8.9x | 0.32 |
+| tree sum, height 22, recursive enum (D4) / rayon `Box` enum | 29.0 ms | 2.36 ms | 12.3x | 9.35 ms | 1.18 ms | 7.9x | 2.00 |
+| tree sum, height 24, recursive enum / rayon `Box` enum | 112 ms | 12.8 ms | 8.8x | 48.4 ms | 4.67 ms | 10.4x | 2.73 |
 | N-Queens 12 (rows 0-2 parallel) | 3.79 ms | 0.28 ms | 13.5x | 4.01 ms | 0.38 ms | 10.5x | 0.73 |
 | N-Queens 13 | 22.6 ms | 3.30 ms | 6.9x | 23.5 ms | 3.07 ms | 7.7x | 1.07 |
 | N-Queens 14 | 134 ms | 10.4 ms | 12.9x | 132 ms | 10.2 ms | 13.0x | 1.02 |
@@ -4052,7 +4054,14 @@ the same algorithm and cutoff on both sides; results checked equal):
 So on the same programs Clever's fork-join is within about 20% of rayon either way
 (0.55x-1.19x of rayon's all-core time): the fork itself is as cheap (fib with a fork per
 call is 6.6 vs 6.9 ms) and the scaling is the same (6-17x on 6 P + 12 E cores; mergesort
-is memory-bound). The one large gap is not the runtime but the algorithm: rayon's
+is memory-bound). The recursive-enum rows (2026-11-12 19:04, load 5.2, best of 5 and 3;
+the build cannot be left out of the exported call, so the time is a tenth of
+`best(build + 11 sums) - best(build + 1 sum)`) scale as the index-linked tree does
+(8.8-12.3x) but are 2-3x slower than rayon over `Box` nodes at any thread count: a Clever
+cell is 80 bytes of heap accounting (32-byte header, tag, value, two links) plus the
+allocator's 16-byte prefix, a leaf included, against 32 bytes and no leaf allocation in
+Rust, so the walk touches about 3x the memory; it is a layout cost, not a fork cost. The
+other large gap is not the runtime but the algorithm: rayon's
 `par_sort_unstable` (pattern-defeating quicksort, in-place) is 4.1x faster than the
 top-down mergesort both sides run. `CLEVER_SLACK` was swept (1, 2, 4, 8, 16, 32, 64): 1-2
 fork too little in recursions (fib 35: 18-38 ms), 4-8 were best, 8 is the default. Bend 2
@@ -4254,7 +4263,30 @@ threads with and without TSan and under `-DCLEVER_SIM`, 20 runs each, and the
 `bench/tasks` programs at `-O3` on 1, 4 and 18 threads; seed replays build with
 `-DCLEVER_SIM`.
 
-**Measured:** see the table below (`bench/tasks/run.sh`).
+**Measured** (2026-11-12 19:03, `bench/tasks/run.sh 5`, the 18-core host (6 P + 12 E
+cores), load 7.1 before and 6.9 after, under the bench lock; best of 5; Clever through
+`clever c` + `clang -O3` on this executor, `sim` the seeded single-thread scheduler
+(`-DCLEVER_SIM`); Rust 1.98.1, tokio 1.54.1 `rt-multi-thread`, fat LTO, the same
+algorithms over bounded `mpsc` channels (a multi-consumer channel is an `mpsc` receiver
+behind an async mutex); results checked equal on all five):
+
+| Program | sim | Clever 1 thr | Clever 18 | speedup | tokio 1 | tokio 18 | speedup | Clever/tokio at 18 |
+|---|---|---|---|---|---|---|---|---|
+| crawl: 20,000 pages, 16 crawlers, an actor, 2 channels, ~2 us a page | 46.1 ms | 40.0 ms | 33.1 ms | 1.2x | 39.4 ms | 53.6 ms | 0.7x | 0.62 |
+| crawl, ~0.2 us a page | 12.0 ms | 5.93 ms | 20.8 ms | 0.3x | 5.25 ms | 13.8 ms | 0.4x | 1.51 |
+| pipeline: 4 stages, 20,000 items, ~2 us a stage | 149 ms | 150 ms | 76.1 ms | 2.0x | 149 ms | 83.1 ms | 1.8x | 0.92 |
+| fan-out: 2,000 tasks of ~20 us | 39.5 ms | 37.8 ms | 2.69 ms | 14.0x | 40.1 ms | 2.57 ms | 15.6x | 1.05 |
+| fan-out: 20,000 tasks of ~0.2 us | 248 ms | 3.82 ms | 10.1 ms | 0.4x | 8.21 ms | 9.05 ms | 0.9x | 1.12 |
+
+So independent tasks scale like tokio's (fan-out of 2,000 tasks: 14x vs 15.6x on 18
+threads, a tie within 5%), and a 4-stage pipeline gains what its 4 stages allow (2.0x vs
+1.8x). Where every message goes through one actor or one channel the single lock
+dominates on many threads, as for tokio: the crawler with ~2 us of work a page gains 1.2x
+(tokio loses, 0.7x), and with ~0.2 us both are slower on 18 threads than on 1 (Clever
+3.5x, tokio 2.6x), Clever 1.5x behind tokio there. 20,000 tiny tasks are 2.1x faster
+than tokio on one thread and 1.12x slower on 18. The seeded scheduler (`sim`), which picks
+among all runnable tasks, is 65x slower than the executor on 20,000 tasks: it is the
+reference, not a runtime.
 
 **Not built.** Records, arrays, tuples and recursive enums as task results, message
 arguments and results and channel elements, and moved into a task at its spawn; `&mut`

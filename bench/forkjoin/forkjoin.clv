@@ -3,6 +3,10 @@
 // so the runtime's own grain and an explicit cutoff can be compared. bench/forkjoin/run.sh
 // drives them against Rust rayon.
 
+// the enum tree of height 24 is 32M cells (leaves included) of 80 bytes each in the heap
+// accounting (SPEC-v3 §2.4)
+@limits(heap = 4096 MiB)
+
 // ---- Fibonacci: one parallel `let` per call above `cut` (fork overhead) ----
 fun fibSeq(n: U64): U64 decreases (n) {
   if (n < 2u64) { n } else { fibSeq(n - 1u64) + fibSeq(n - 2u64) }
@@ -119,7 +123,7 @@ fun bsum(t: &BTree, h: U64, cut: U64): U64 = when (t) {
 }
 
 // an enum cannot cross the export boundary: build a tree of height `h`, then sum it `k`
-// times (the driver times k = 1 and k = 0 and reports the difference)
+// times (the driver times k = 11 and k = 1 and reports a tenth of the difference)
 export fun enumTree(h: U64, cut: U64, k: U64): U64 {
   val t = bbuild(1u64, h)
   var s = 0u64

@@ -5,7 +5,8 @@
  *   tree H       sum of a complete binary tree of height H (2^H - 1 nodes in DFS order,
  *                child links as U32 indices, node 0 unused)
  *   enumtree H   the same tree as a recursive enum built inside Clever (enumTree); the time
- *                is best(build + sum) - best(build), the build cannot be left out of a call
+ *                is (best(build + 11 sums) - best(build + 1 sum)) / 10, since the build
+ *                cannot be left out of a call
  *   queens N     N-Queens solutions
  * Prints `PROG SIZE CUT result best_seconds` (best of REPS runs; setup not timed). */
 #include <inttypes.h>
@@ -86,18 +87,18 @@ int main(int argc, char **argv) {
       if (dt < best) best = dt;
     }
   } else if (!strcmp(p, "enumtree")) {
-    double both = 1e30, build = 1e30;
+    double many = 1e30, one = 1e30;
     for (int k = 0; k < reps; k++) {
       double t0 = now();
       res = enumTree(n, cut, 1);
       double dt = now() - t0;
-      if (dt < both) both = dt;
+      if (dt < one) one = dt;
       t0 = now();
-      (void)enumTree(n, cut, 0);
+      (void)enumTree(n, cut, 11);
       dt = now() - t0;
-      if (dt < build) build = dt;
+      if (dt < many) many = dt;
     }
-    best = both - build;
+    best = (many - one) / 10;
   } else if (!strcmp(p, "queens")) {
     for (int k = 0; k < reps; k++) {
       double t0 = now();
