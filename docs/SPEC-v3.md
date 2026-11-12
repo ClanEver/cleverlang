@@ -4291,9 +4291,27 @@ and JS size) instead of 64 KiB (`Clever/Backend/Wasm.lean` `defaultOptions`).
 
 ### 16.5 Twisted Edwards and Montgomery curves
 
-Specified for the next landing: `TwistedEdwards(F, S, A, D, GX, GY)` in extended
-coordinates (Ed448 verification, RFC 8032 vectors) and the Montgomery ladder (X448,
-RFC 7748).
+`lib/crypto/edwards.clv`: `TwistedEdwards(F, S, A, D, GX, GY)`, a x^2 + y^2 = 1 + d x^2 y^2
+in extended coordinates (X : Y : Z : T) with the unified addition of Hisil, Wong, Carter
+and Dawson (complete when a is a square and d is not, as for Ed448 and Ed25519), the same
+constant-time fixed-window scalar multiplication and two-scalar form as §16.3, and RFC 8032
+encodings (y little-endian, the sign of x in the top bit; decoding rejects y >= p and
+x = 0 with sign 1). `lib/crypto/ed448.clv`: Ed448 over `MontField(7, ...)` fields:
+RFC 8032 §5.2.7 verification with SHAKE256 (lib/crypto/keccak.clv) and contexts, cofactored
+([4][S]B = [4]R + [4][k]A); tested with the nine RFC 8032 §7.4 vectors and every Wycheproof
+Ed448 case whose key and signature have the right sizes, and [k]B against the model.
+Signing is not built (it needs SHAKE256 of the secret and nothing new from the kit).
+
+`lib/crypto/montcurve.clv`: `MontgomeryLadder(F, A24, BITS)`, the x-only ladder of RFC
+7748 §5 with constant-time swaps, any field instance and scalar length, RFC 7748 u
+encodings (bits above the field masked, values >= p reduced). `lib/crypto/x448.clv`: X448
+and, as a second instance, X25519; tested with RFC 7748 §5.2 and §6.2 (including the
+1,000-step iteration) and every Wycheproof X448 and X25519 case of the right size.
+Ed448 has no wasm-direct run: it uses `Bytes`, which the frozen direct emitter does not
+support (SPEC-v2 §0.3 rule 7).
+
+Not built: hash to curve (RFC 9380 simplified SWU), ECDSA and Ed448 signing, compressed
+G1 / G2 serialisation with the BLS12-381 flag bits and subgroup checks, GLV endomorphisms.
 
 ### 16.6 Laws
 
@@ -4304,7 +4322,7 @@ canonical results) are tested per instance on every target through the models (�
 
 ### 16.7 Status (stream `curvekit`, 2026-11-12)
 
-Built: §16.1 to §16.4. §16.5 is the plan of the next landing.
+Built: §16.1 to §16.5 (what §16.5 lists as not built is not).
 
 ---
 

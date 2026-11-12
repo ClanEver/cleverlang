@@ -1,0 +1,85 @@
+package crypto
+
+// Montgomery curves B v^2 = u^3 + A u^2 + u over a field F and their x-only scalar
+// multiplication, the Montgomery ladder of RFC 7748 §5: `module MontgomeryLadder(F, A24,
+// BITS)` with A24 = (A - 2) / 4 (plain integer, F.W limbs) and BITS the number of scalar
+// bits the ladder walks (255 for X25519, 448 for X448). SPEC-v3 §16.4. Instances:
+// X448 and a generic X25519 (lib/crypto/x448.clv), against RFC 7748's vectors.
+//
+// Constant time in the scalar and the point: every step does the same field operations and
+// swaps by `F.choose` (masks, no branch); `F.inv` is safegcd, constant time. The scalar is
+// taken as it is: clamping belongs to the protocol (the instance's file).
+//
+// Encodings are RFC 7748 §5's: u little-endian in ENC = F.BYTES bytes, bits above F.BITS
+// ignored ("implementations MUST mask the most significant bit" when F.BITS is not a
+// multiple of 8), values at or above p accepted and reduced.
+
+module MontgomeryLadder(F: MontField, A24: Array<U64, F.W>, BITS: U32) {
+  const ENC: U32 = F.BYTES
+  const A24M: Array<U64, F.W> = F.cmont(A24)
+
+  // RFC 7748 decodeUCoordinate: little-endian, the bits above F.BITS masked, reduced
+  // mod p (to Montgomery form; u < 2^BITS(F) < 2 p for the RFC's primes, and the
+  // Montgomery product reduces any u < 2^(64 W) by m into the canonical range)
+  fun decodeU(b: &Array<U8, ENC>): Array<U64, F.W> {
+    var w: Array<U64, F.W> = [0; F.W]
+    for (i in 0u32 until ENC) {
+      var v = b[i].toU64()
+      if (8 * i + 8 > F.BITS) {
+        // the bits of this byte at or above F.BITS
+        val keep = F.BITS - 8 * i                        // 0 < keep < 8
+        v = v & ((1u64 << keep.toU64()) - 1)
+      }
+      w[i / 8] = w[i / 8] | (v << (8 * (i % 8)).toU64())
+    }
+    F.toMont(w)
+  }
+
+  // RFC 7748 encodeUCoordinate: the canonical value, little-endian
+  fun encodeU(x: Array<U64, F.W>): Array<U8, ENC> {
+    val be = F.toBytes(x)                                // big-endian, canonical
+    var out: Array<U8, ENC> = [0; ENC]
+    for (i in 0u32 until ENC) { out[i] = be[ENC - 1 - i] }
+    out
+  }
+
+  // The ladder of RFC 7748 §5 over the bits BITS - 1 .. 0 of the little-endian scalar k:
+  // the u-coordinate of [k] (u, _) in Montgomery form (0 for the point at infinity).
+  fun ladder(k: &Array<U8, ENC>, x1: Array<U64, F.W>): Array<U64, F.W> {
+    var x2 = F.ONE
+    var z2 = F.ZERO
+    var x3 = x1
+    var z3 = F.ONE
+    var swap = false
+    for (s in 0u32 until BITS) {
+      val t = BITS - 1 - s
+      val kt = ((k[t / 8].toU64() >> (t % 8).toU64()) & 1) == 1u64
+      val sw = swap != kt
+      swap = kt
+      val nx2 = F.choose(sw, x3, x2)
+      val nx3 = F.choose(sw, x2, x3)
+      val nz2 = F.choose(sw, z3, z2)
+      val nz3 = F.choose(sw, z2, z3)
+      val a = F.add(nx2, nz2)
+      val aa = F.sq(a)
+      val b = F.sub(nx2, nz2)
+      val bb = F.sq(b)
+      val e = F.sub(aa, bb)
+      val c = F.add(nx3, nz3)
+      val d = F.sub(nx3, nz3)
+      val da = F.mul(d, a)
+      val cb = F.mul(c, b)
+      x3 = F.sq(F.add(da, cb))
+      z3 = F.mul(x1, F.sq(F.sub(da, cb)))
+      x2 = F.mul(aa, bb)
+      z2 = F.mul(e, F.add(aa, F.mul(A24M, e)))
+    }
+    val fx2 = F.choose(swap, x3, x2)
+    val fz2 = F.choose(swap, z3, z2)
+    F.mul(fx2, F.inv(fz2))
+  }
+
+  // the whole function: decode u, run the ladder, encode
+  fun scalarMul(k: &Array<U8, ENC>, u: &Array<U8, ENC>): Array<U8, ENC> =
+    encodeU(ladder(k, decodeU(u)))
+}
