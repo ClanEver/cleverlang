@@ -1891,6 +1891,15 @@ partial def callE (t : Ty) (callee : String) (args : List Core.CallArg) (dst : O
           let u ← fresh .ptr "sent"
           emit (.call .direct [u] Heap.uniqueFn [o, .imm .w64 (← taskEsz q.ty)])
           pure (Operand.local u)
+        else if q.ty.isHeap && q.mode == .refMut && !q.ty.isSlice then
+          -- a cell lent `&mut` to a task: its block is made unique in the parent, so the
+          -- task's copy-on-write never drops a block another task references
+          let h ← fresh .ptr "lent"
+          emit (.load h .w64 { base := o })
+          let u ← fresh .ptr "lentu"
+          emit (.call .direct [u] Heap.uniqueFn [.local h, .imm .w64 (← taskEsz q.ty)])
+          emit (.store .w64 { base := o } (.local u))
+          pure o
         else pure o
     else pure ops
   if (← read).recGroup.contains callee && !f.decreases.isEmpty then recCheck f ops

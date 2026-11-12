@@ -3594,8 +3594,10 @@ partial def elabSpawn (p : Pos) (b : Syntax.Expr) (exp : Option Ty) : ElabM Expr
   if let some c := caps.find? (fun c => shared.contains c.name) then
     throwAt p s!"`{Tasks.display c.name}` is captured by this task; `share()` of it inside the task would change its parent's reference count from another task (SPEC-v3 §10.2)"
   for c in caps do
-    if (← heapTyE c.ty) && c.mode == .refMut then
-      throwAt p s!"not implemented yet: a task that changes the heap value `{Tasks.display c.name}` of its parent"
+    -- a flat heap value lent `&mut` is made unique at the spawn (§10.11); a record holding
+    -- heap values would need each of them made unique
+    if (← heapTyE c.ty) && c.mode == .refMut && (taskTag c.ty).isNone then
+      throwAt p s!"not implemented yet: a task that changes the heap value `{Tasks.display c.name}` of its parent (a task may change a `Bytes`, `String` or `Buf` of scalars)"
   let k := (← get).taskNext
   let base := if f0.fname.isEmpty then "task" else f0.fname
   let name := s!"{base}$task{k}"

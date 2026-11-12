@@ -3900,8 +3900,8 @@ scheduler are heap allocations):
   iteration): while a scope is open an exclusive capture is not captured by another task,
   used by the parent or declared again; a `&` capture is not written or captured
   exclusively. `share()` of a captured heap value inside a task is an error; moving an
-  owned flat heap value into a task is built (2026-11-12, §10.11); `&mut` captures of heap
-  values are *not implemented yet*. `return` inside `spawn` or `scope` is an error. `Effects` infers `suspend` and
+  owned flat heap value into a task and a `&mut` capture of one are built (2026-11-12,
+  §10.11); a `&mut` capture of a record holding heap values is *not implemented yet*. `return` inside `spawn` or `scope` is an error. `Effects` infers `suspend` and
   refuses calls of suspend functions from logic and from `partial fun`.
 - **§10.5 as built, a deviation.** The coroutine transformation is a **Flow** pass,
   `Clever/Flow/Coro.lean`, run at the end of `Lower.lowerProgramWith`, not a Core pass:
@@ -4212,6 +4212,11 @@ task:
   (`Tasks.captures`) instead of `&`: the spawn moves it out of the parent (using it after
   the spawn, or moving it in every iteration of a loop, is the usual "was moved" error) and
   passes it through `clv$buf$unique`, as a send does.
+- **A `&mut` loan makes it unique.** A flat heap value lent `&mut` to a task (`spawn {
+  a.push(i) }`) is made unique in the parent at the spawn (Lower loads the cell, passes it
+  through `clv$buf$unique` and stores it back), so the task's copy-on-write and growth
+  never drop a block that the parent's other references (which it may share and drop
+  while the task runs) still hold.
 - **Every `await` copies.** Several tasks may await one task (a `Task<T>` is passed to
   suspend functions), so `t.await()` returns `clv$buf$clone(h, esz)`, a new block, reading
   the result without touching its count; the result stays in the task's frame, which the
@@ -4230,10 +4235,11 @@ awaited twice and by sibling tasks, a sender that keeps, reads and drops a refer
 every buffer it sends while the receiver reads and drops its own, a buffer changed after
 its send, messages carrying and returning `Bytes`, a channel of `String`s, leftovers, a
 buffer moved into a task while the parent keeps a reference, a fresh buffer moved into each
-task of a loop;
+task of a loop, buffers lent `&mut` to tasks that append while the parent shares and
+drops its other reference;
 interp, C on the executor and under TSan, wasm, JS; `tests/sim/check.py` runs it for seeds
 0-199), `err_conc_channel_heap` (a channel of a recursive enum), `err_conc_msg_record`,
-`err_conc_task_record`, `err_conc_move_used`, `err_conc_move_loop`. With `clv$buf$unique` replaced by the identity in the generated C,
+`err_conc_task_record`, `err_conc_move_used`, `err_conc_move_loop`, `err_conc_mut_heap_record`. With `clv$buf$unique` replaced by the identity in the generated C,
 TSan reports races on the `keepdrop` shape; with it, none.
 
 **Tests.** The `conc_*` cases run natively on the executor in the differential run, also
@@ -4247,7 +4253,7 @@ threads with and without TSan and under `-DCLEVER_SIM`, 20 runs each, and the
 
 **Not built.** Records, arrays, tuples and recursive enums as task results, message
 arguments and results and channel elements, and moved into a task at its spawn; `&mut`
-captures of heap values and heap values in an actor's state; per-task heap budgets; work stealing and per-worker
+captures of records holding heap values, and heap values in an actor's state; per-task heap budgets; work stealing and per-worker
 queues (one lock orders all shared state; the polls themselves run in parallel).
 
 ---
