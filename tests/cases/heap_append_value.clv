@@ -1,0 +1,38 @@
+// SPEC-v3 §2.2: `b.append(s)` takes a value too, not only a place: a literal `b"..."` or a
+// call's result is appended from a temporary that the statement owns and drops (the
+// interpreter's leak check runs on every call).
+
+fun mk(n: U64): Bytes {
+  var b = Bytes()
+  for (i in 0u64 until n) { b.push((i * 7u64).truncU8()) }
+  b
+}
+
+fun digest(b: &Bytes): U64 {
+  var s = 0u64
+  for (x in b) { s = s *% 31u64 +% x.toU64() }
+  s +% b.len
+}
+
+// literals and fresh buffers, appended to a local and through a `&mut Buf<U8>`
+fun reply(out: &mut Buf<U8>, n: U64) {
+  out.append(b"$")
+  out.append(mk(n))
+  out.append(b"\r\n")
+}
+
+export fun lits(n: U64): U64 {
+  var out = Bytes()
+  out.append(b"hello")
+  for (i in 0u64 until n) { reply(out, i) }
+  digest(out)
+}
+
+// a shared buffer appended as a value: the copy, not the share, grows
+export fun shares(n: U64): U64 {
+  var b = Buf<U64>()
+  var keep = Buf<U64>()
+  keep.push(9u64)
+  for (i in 0u64 until n) { b.append(keep.share()) }
+  b.len * 100u64 + keep.len
+}

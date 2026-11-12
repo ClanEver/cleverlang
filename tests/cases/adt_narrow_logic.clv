@@ -1,0 +1,43 @@
+// SPEC-v3 §1.2: smart casts through `&&`, `||` and `!`. The right operand of `a && b` runs
+// only when `a` is true and that of `a || b` only when `a` is false (both short-circuit), so
+// it sees that case's narrowings; an `if` on `a && b` narrows its then-branch by both, on
+// `a || b` its else-branch (and, when the then-branch leaves, the rest of the block) by both.
+
+enum Shape { Dot, Box(val w: U64, val h: U64) }
+
+fun parse(x: U64): U64? = if (x % 3u64 == 0u64) null else x * 10u64
+
+// `x == null || x < k`: the right operand reads the unwrapped value
+export fun small(a: U64, k: U64): Bool {
+  val x = parse(a)
+  x == null || x < k
+}
+
+// `x != null && x > k`
+export fun big(a: U64, k: U64): Bool {
+  val x = parse(a)
+  x != null && x > k
+}
+
+// an early exit on `||`: afterwards both values are unwrapped
+export fun sum(a: U64, b: U64): U64 {
+  val x = parse(a)
+  val y = parse(b)
+  if (x == null || y == null) { return 0u64 }
+  x + y
+}
+
+// `if (x != null && y != null)`: both in the then-branch; `!` swaps the cases
+export fun both(a: U64, b: U64): U64 = {
+  val x = parse(a)
+  val y = parse(b)
+  if (!(x == null) && y != null) { x * 1000u64 + y } else { 7u64 }
+}
+
+// variants: `is` through `&&` and `||`
+export fun area(w: U64, h: U64): U64 {
+  val s: Shape = if (w == 0u64) Shape.Dot else Shape.Box(w, h)
+  val t: Shape = if (h == 0u64) Shape.Dot else Shape.Box(h, w)
+  if (s !is Shape.Box || t !is Shape.Box) { return 1u64 }
+  s.w * s.h + t.w
+}

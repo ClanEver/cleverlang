@@ -3141,7 +3141,10 @@ partial def elabBinary (p : Pos) (op : Syntax.BinOp) (l r : Syntax.Expr) (exp : 
   | .and | .or =>
     expectTy p exp .bool
     let l' ← elabExpr l (some .bool)
-    let r' ← elabExpr r (some .bool)
+    -- the right operand runs only when the left one is true (`&&`) or false (`||`), so it
+    -- sees that case's smart casts: `x != null && x > 0`, `x == null || x < 0` (§1.2)
+    let (nT, nE) ← condNarrow l
+    let r' ← withNarrow (if op == .and then nT else nE) (elabExpr r (some .bool))
     mkBinary p (arithOp op) l' r'
   | .eq | .ne | .lt | .le | .gt | .ge =>
     expectTy p exp .bool
@@ -5700,8 +5703,16 @@ partial def elabBufMethod (p : Pos) (recv : Syntax.Expr) (m : String) (args : Li
   | "append" =>
     needWritable; arity 1 "b.append(s)"
     let src := vals.headD default
-    unless ← isPlaceSyntax src do
-      throwAt src.pos "`append` copies from a slice, array or Buf place (a variable, a parameter, or `X.sub(..)`)"
+    -- a value that is not a place (a literal `b"..."`, a call's result) is appended from a
+    -- temporary that the block around the append owns (and drops)
+    if !(← isPlaceSyntax src) then
+      let e ← elabExpr src (some pl.ty)
+      unless e.ty == pl.ty do
+        throwAt src.pos s!"`append` copies from a slice, array or Buf place (a variable, a parameter, or `X.sub(..)`), or a value of type {pl.ty}; found {e.ty}"
+      let n ← freshTemp
+      expectTy p exp .unit
+      return some (.block .unit [.let p n e.ty false e]
+        (.sliceOp .unit p .bufAppend [pl, .var e.ty n .own] [] false))
     let (sp, _) ← elabPlaceExpr src
     let some st := sp.elemTy? | throwAt src.pos s!"`append` needs a slice, an array or a Buf, found {sp.ty}"
     unless st == et do
@@ -6766,6 +6777,19 @@ partial def condNarrow (c : Syntax.Expr) :
   match c with
   | .binary _ .ne x (.null _) => pure (← narrowName x .unwrapped, [])
   | .binary _ .eq x (.null _) => pure ([], ← narrowName x .unwrapped)
+  -- `a && b` is true when both are; `a || b` is false when both are (the right operand is
+  -- elaborated under the left one's case, so the narrowings compose); `!a` swaps them
+  | .binary _ .and a b =>
+    let (aT, _) ← condNarrow a
+    let (bT, _) ← withNarrow aT (condNarrow b)
+    pure (aT ++ bT, [])
+  | .binary _ .or a b =>
+    let (_, aE) ← condNarrow a
+    let (_, bE) ← withNarrow aE (condNarrow b)
+    pure ([], aE ++ bE)
+  | .unary _ .not a =>
+    let (aT, aE) ← condNarrow a
+    pure (aE, aT)
   | .isE p x neg q =>
     let .ident _ nm := x | return ([], [])
     let some l ← lookupLocal? nm | return ([], [])

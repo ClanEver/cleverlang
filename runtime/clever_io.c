@@ -85,10 +85,15 @@ static int clv_io_env(const char *name, uint64_t *v) {
   return 1;
 }
 
+/* CLEVER_CLOCK and CLEVER_SEED, read once (a server reads the clock once per loop) */
+static int clv_io_clock_set = -1, clv_io_seed_set = -1;
+static uint64_t clv_io_clock0, clv_io_seed0;
+
 uint64_t clever_io_clock_now(uint8_t *a0) {
-  uint64_t n = clv_io_ld(a0), t0;
+  uint64_t n = clv_io_ld(a0);
   clv_io_st(a0, n + 1);
-  if (clv_io_env("CLEVER_CLOCK", &t0)) return t0 + n;
+  if (clv_io_clock_set < 0) clv_io_clock_set = clv_io_env("CLEVER_CLOCK", &clv_io_clock0);
+  if (clv_io_clock_set) return clv_io_clock0 + n;
   struct timespec ts;
   clock_gettime(CLOCK_MONOTONIC, &ts);
   return (uint64_t)ts.tv_sec * 1000000000u + (uint64_t)ts.tv_nsec;
@@ -97,7 +102,9 @@ uint64_t clever_io_clock_now(uint8_t *a0) {
 uint64_t clever_io_random(uint8_t *a0) {
   uint64_t n = clv_io_ld(a0), seed;
   clv_io_st(a0, n + 1);
-  if (clv_io_env("CLEVER_SEED", &seed)) {
+  if (clv_io_seed_set < 0) clv_io_seed_set = clv_io_env("CLEVER_SEED", &clv_io_seed0);
+  seed = clv_io_seed0;
+  if (clv_io_seed_set) {
     uint64_t z = seed + (n + 1) * UINT64_C(0x9E3779B97F4A7C15);
     z = (z ^ (z >> 30)) * UINT64_C(0xBF58476D1CE4E5B9);
     z = (z ^ (z >> 27)) * UINT64_C(0x94D049BB133111EB);

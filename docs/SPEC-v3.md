@@ -442,7 +442,11 @@ writable in source.
   that cannot change in the scope: a `val`, a by-value parameter, or a `&` parameter; never
   a `var` or `&mut` parameter (error: `smart cast impossible: x is mutable; bind it with
   val first`). This is a syntactic rule on the arm, branch or block; there is no flow
-  analysis beyond it.
+  analysis beyond it. Conditions compose (2026-11-13): `a && b` narrows by both when true
+  and `a || b` by both when false (so `if (x == null || y == null) return` unwraps both
+  afterwards), `!a` swaps the cases, and the right operand of `a && b` / `a || b` sees the
+  narrowings of `a` being true / false, since it runs only then (`x != null && x > 0`,
+  `x == null || x < 0`; `tests/cases/adt_narrow_logic`).
 - **`T?`** is `Option<T>`. `null` has type `T?` for the expected `T?` (from an annotation,
   parameter, return type or the other branch; in `if`/`when`, a branch that is exactly
   `null` is elaborated after the other branches, whose type is then the expected one);
@@ -847,7 +851,7 @@ attribute `@limits(heap = N unit, stack = N unit)` with units `B`, `KiB`, `MiB`.
 | `b.len` | `U64` | |
 | `b.get(i)` | `T?` (a `share` for heap `T`) | |
 | `b[i]`, `b[i] = v` | element; write needs a `var`, a `&mut Buf` or a `&mut` record field | `index out of bounds` |
-| `b.push(v)`, `b.append(s: &Slice<T>)`, `b.resize(n, fill)` | `Unit` | `out of memory` |
+| `b.push(v)`, `b.append(s: &Slice<T>)`, `b.resize(n, fill)` | `Unit` (`append` also takes a value that is not a place, such as `b"\r\n"` or a call's result: it is appended from a temporary the statement drops; 2026-11-13, `tests/cases/heap_append_value`) | `out of memory` |
 | `b.pop()` | `T?` | |
 | `b.truncate(n)`, `b.clear()` | `Unit` (truncate to `min(n, len)`) | |
 | `b.copyRange(off, n)` | `Buf<T>?` (`None` if out of range) | `out of memory` |
@@ -5169,6 +5173,10 @@ in the commit.
   `netAgain`, `netForever`), non-blocking `recv`/`send`/`accept`, `TCP_NODELAY`, backlog 1024,
   `SIGPIPE` ignored; the oracle's rules for them on every host. `clever c --exe` links the
   task runtime for suspend programs.
+- 2026-11-13 (`kv`): §1.2: smart casts compose through `&&`, `||` and `!`, and the right
+  operand of `&&`/`||` sees the left operand's case. §2.2: `append` takes a value as well as
+  a place (a literal, a call's result). §4.13: the C host reads `CLEVER_CLOCK` and
+  `CLEVER_SEED` once instead of at every reading.
 
 ## 16. curvekit: fields and curves
 
