@@ -4291,8 +4291,23 @@ reference, not a runtime.
 **Not built.** Records, arrays, tuples and recursive enums as task results, message
 arguments and results and channel elements, and moved into a task at its spawn; `&mut`
 captures of records holding heap values, and records holding heap values in an actor's
-state; per-task heap budgets; work stealing and per-worker
-queues (one lock orders all shared state; the polls themselves run in parallel).
+state; work stealing and per-worker queues (one lock orders all shared state; the polls
+themselves run in parallel).
+
+**Per-task heap budgets** (`spawn(heap = ..)`, §10.2) are not built, and with them heap
+allocation in parallel components (§10.4, §10.9). Both need the allocating task known at
+every `halloc` and `hfree`: an account per task (its budget and its `heapUsed`), the
+current account of each thread set by the executor around each poll (and by the pool
+around each component), and the paying account recorded in the block's allocator prefix,
+so a block moved to another task is credited back to the account that paid for it when it
+is freed; the default budget is half the parent's remaining one, which the parent gets
+back when the task ends. That changes the meaning of the two Flow heap primitives on
+every target: both interpreters and the proofs that relate them (`InterpFastProofs`), the C
+and wasm heap runtime (`runtime/clever_heap.h`) and the JS allocator, which is more than
+this stream changed safely. Until then the program's one limit holds across all tasks
+(atomically on the executor), so *which* allocation of which task crosses it depends on the
+schedule; and a component may not allocate, because components that allocate side by side
+can exceed a limit that the sequential reading (§10.4) stays under.
 
 ---
 
