@@ -1,0 +1,367 @@
+package kv
+
+// The key space: an open-addressing hash table over two byte buffers.
+//
+//   ix  the index: a 64-byte header, then `cap` slots of 8 bytes (cap a power of two).
+//       A slot is 0 (empty), 1 (deleted), or (tag << 56) | off, where off is an entry's
+//       offset in `ar` and tag = 0x80 | the hash's top 7 bits, so a probe compares keys only
+//       when the tags agree. Linear probing; at most 3/4 of the slots are used (live or
+//       deleted), so every probe sequence reaches an empty slot.
+//   ar  the arena: entries, appended. An entry is
+//         [klen: U32][vlen: U32][room: U32][kind: U32][expireAt: U64][key][value, room bytes]
+//       A value that fits its room is overwritten in place; a larger one is a new entry and
+//       the old one becomes garbage. When garbage is more than half the arena (and the arena
+//       is at least 1 MiB) the live entries are copied, in slot order, to a new arena.
+//
+// The hash is a seeded wyhash-style multiply-mix of 8-byte words (hashAt). Iteration order
+// (KEYS, SCAN) is slot order: a function of the seed and of the sequence of operations, the
+// same on every run with the same seed. The specification of the table is a map from key
+// bytes to entries; the laws at the end compare the two over random operation sequences.
+
+data Table(val ix: Bytes, val ar: Bytes)
+
+// header words of ix
+const hMask: U64 = 0u64       // cap - 1
+const hCount: U64 = 8u64      // live keys
+const hUsed: U64 = 16u64      // live + deleted slots
+const hSeed: U64 = 24u64
+const hGarbage: U64 = 32u64   // bytes of dead entries in ar
+const hExpires: U64 = 40u64   // live keys with an expiry (an upper bound)
+const hCursor: U64 = 48u64    // active expiry's next slot
+const hBase: U64 = 64u64
+
+const entryHead: U64 = 24u64
+const kindString: U64 = 0u64
+const kindList: U64 = 1u64
+
+const noEntry: U64 = 0u64
+
+// ---- the hash ---------------------------------------------------------------------------
+
+// the 128-bit product of a and b, folded
+fun mum(a: U64, b: U64): U64 {
+  val p = a.toU128() * b.toU128()
+  p.truncU64() ^ (p >> 64).truncU64()
+}
+
+const wy0: U64 = 11562461410679940143u64   // 0xa0761d6478bd642f
+const wy1: U64 = 16646288086500911323u64   // 0xe7037ed1a0b428db
+const wy2: U64 = 10285213230658275043u64   // 0x8ebc6af09c88c6e3
+
+// The hash of b[off, off + len) with `seed` (b must hold it).
+fun hashAt(seed: U64, b: &Bytes, off: U64, len: U64): U64 {
+  var h = seed ^ wy0
+  var i = off
+  val stop = off + len
+  for (n in 0u64 until len / 8u64) {
+    h = mum(h ^ b.loadLe64(i), wy1 ^ h)
+    i = i + 8u64
+  }
+  var t = 0u64
+  var sh = 0u64
+  for (k in i until stop) {
+    t = t | (b[k].toU64() << sh)
+    sh = sh + 8u64
+  }
+  mum(h ^ t ^ wy2, len ^ wy1)
+}
+
+// ---- small helpers ----------------------------------------------------------------------
+
+fun lo32(x: U64): U64 = x & 4294967295u64
+fun hi32(x: U64): U64 = x >> 32
+
+fun hdr(t: &Table, w: U64): U64 = t.ix.loadLe64(w)
+fun setHdr(t: &mut Table, w: U64, v: U64) { t.ix.storeLe64(w, v) }
+
+fun slotAt(t: &Table, i: U64): U64 = t.ix.loadLe64(hBase + 8u64 * i)
+fun setSlot(t: &mut Table, i: U64, v: U64) { t.ix.storeLe64(hBase + 8u64 * i, v) }
+
+fun cap(t: &Table): U64 = hdr(t, hMask) + 1u64
+fun count(t: &Table): U64 = hdr(t, hCount)
+
+// an entry's fields
+fun eKeyLen(t: &Table, e: U64): U64 = lo32(t.ar.loadLe64(e))
+fun eValLen(t: &Table, e: U64): U64 = hi32(t.ar.loadLe64(e))
+fun eRoom(t: &Table, e: U64): U64 = lo32(t.ar.loadLe64(e + 8u64))
+fun eKind(t: &Table, e: U64): U64 = hi32(t.ar.loadLe64(e + 8u64))
+fun eExpire(t: &Table, e: U64): U64 = t.ar.loadLe64(e + 16u64)
+fun eKeyOff(e: U64): U64 = e + entryHead
+fun eValOff(t: &Table, e: U64): U64 = e + entryHead + eKeyLen(t, e)
+fun eSize(t: &Table, e: U64): U64 = entryHead + eKeyLen(t, e) + eRoom(t, e)
+
+fun setValLen(t: &mut Table, e: U64, n: U64) { t.ar.storeLe64(e, eKeyLen(t, e) | (n << 32)) }
+fun setExpire(t: &mut Table, e: U64, at: U64) {
+  val old = eExpire(t, e)
+  if (old == 0u64 && at != 0u64) { setHdr(t, hExpires, hdr(t, hExpires) + 1u64) }
+  t.ar.storeLe64(e + 16u64, at)
+}
+
+// b[off, off + len) equals the key of entry e
+fun keyIs(t: &Table, e: U64, b: &Bytes, off: U64, len: U64): Bool {
+  if (eKeyLen(t, e) != len) { return false }
+  var i = 0u64
+  val ko = eKeyOff(e)
+  for (n in 0u64 until len / 8u64) {
+    if (t.ar.loadLe64(ko + i) != b.loadLe64(off + i)) { return false }
+    i = i + 8u64
+  }
+  for (k in i until len) {
+    if (t.ar[ko + k] != b[off + k]) { return false }
+  }
+  true
+}
+
+// ---- construction -----------------------------------------------------------------------
+
+// an empty table with `slots` slots (a power of two, at least 8)
+fun newIndex(slots: U64, seed: U64): Bytes {
+  var ix = Bytes.zeros(hBase + 8u64 * slots)
+  ix.storeLe64(hMask, slots - 1u64)
+  ix.storeLe64(hSeed, seed)
+  ix
+}
+
+fun newTable(seed: U64): Table {
+  var ar = Bytes()
+  ar.pushLe64(0u64)   // offset 0 is never an entry
+  Table(newIndex(8u64, seed), ar)
+}
+
+// ---- lookup -----------------------------------------------------------------------------
+
+// The slot of key b[off, off + len), or cap when it is absent.
+fun findSlot(t: &Table, b: &Bytes, off: U64, len: U64): U64 {
+  val mask = hdr(t, hMask)
+  val h = hashAt(hdr(t, hSeed), b, off, len)
+  val tag = (h >> 57) | 128u64
+  var i = h & mask
+  for (n in 0u64 until mask + 1u64) {
+    val w = slotAt(t, i)
+    if (w == 0u64) { return mask + 1u64 }
+    if (w >> 56 == tag) {
+      val e = w & 72057594037927935u64
+      if (keyIs(t, e, b, off, len)) { return i }
+    }
+    i = (i + 1u64) & mask
+  }
+  mask + 1u64
+}
+
+// The entry of key b[off, off + len), or noEntry (expiry not considered).
+fun find(t: &Table, b: &Bytes, off: U64, len: U64): U64 {
+  val i = findSlot(t, b, off, len)
+  if (i > hdr(t, hMask)) { return noEntry }
+  slotAt(t, i) & 72057594037927935u64
+}
+
+// The entry of the key if it is live at time `now` (ms); an expired key is deleted here
+// (lazy expiry).
+fun lookup(t: &mut Table, b: &Bytes, off: U64, len: U64, now: U64): U64 {
+  val i = findSlot(t, b, off, len)
+  if (i > hdr(t, hMask)) { return noEntry }
+  val e = slotAt(t, i) & 72057594037927935u64
+  val x = eExpire(t, e)
+  if (x != 0u64 && x <= now) {
+    removeSlot(t, i)
+    return noEntry
+  }
+  e
+}
+
+// ---- change -----------------------------------------------------------------------------
+
+// marks slot i deleted and its entry garbage
+fun removeSlot(t: &mut Table, i: U64) {
+  val e = slotAt(t, i) & 72057594037927935u64
+  if (eKind(t, e) == kindList) { listFree(t, e) }
+  if (eExpire(t, e) != 0u64) { setHdr(t, hExpires, hdr(t, hExpires) -% 1u64) }
+  setHdr(t, hGarbage, hdr(t, hGarbage) + eSize(t, e))
+  setHdr(t, hCount, hdr(t, hCount) - 1u64)
+  // a deleted slot followed by an empty one can be empty itself
+  val mask = hdr(t, hMask)
+  if (slotAt(t, (i + 1u64) & mask) == 0u64) {
+    setSlot(t, i, 0u64)
+    setHdr(t, hUsed, hdr(t, hUsed) - 1u64)
+  } else {
+    setSlot(t, i, 1u64)
+  }
+}
+
+// Deletes the key: whether it was there (expired keys count as absent).
+fun del(t: &mut Table, b: &Bytes, off: U64, len: U64, now: U64): Bool {
+  val i = findSlot(t, b, off, len)
+  if (i > hdr(t, hMask)) { return false }
+  val e = slotAt(t, i) & 72057594037927935u64
+  val x = eExpire(t, e)
+  removeSlot(t, i)
+  x == 0u64 || x > now
+}
+
+// appends a new entry: its offset
+fun appendEntry(t: &mut Table, k: &Bytes, koff: U64, klen: U64, v: &Bytes, voff: U64, vlen: U64,
+  kind: U64, expireAt: U64): U64 {
+  val e = t.ar.len
+  // a little room for a value that grows (INCR, APPEND): up to the next multiple of 8
+  val room = (vlen + 7u64) & 18446744073709551608u64
+  t.ar.pushLe64(klen | (vlen << 32))
+  t.ar.pushLe64(room | (kind << 32))
+  t.ar.pushLe64(expireAt)
+  t.ar.append(k.sub(koff, klen))
+  t.ar.append(v.sub(voff, vlen))
+  for (n in vlen until room) { t.ar.push(0u8) }
+  if (expireAt != 0u64) { setHdr(t, hExpires, hdr(t, hExpires) + 1u64) }
+  e
+}
+
+// slot i (free: empty or deleted) gets entry e of a key with hash h
+fun fillSlot(t: &mut Table, i: U64, e: U64, h: U64) {
+  if (slotAt(t, i) == 0u64) { setHdr(t, hUsed, hdr(t, hUsed) + 1u64) }
+  setSlot(t, i, (((h >> 57) | 128u64) << 56) | e)
+  setHdr(t, hCount, hdr(t, hCount) + 1u64)
+}
+
+// the index rebuilt with `slots` slots (deleted slots dropped)
+fun rehash(t: &mut Table, slots: U64) {
+  val seed = hdr(t, hSeed)
+  var ix = newIndex(slots, seed)
+  val mask = slots - 1u64
+  var n = 0u64
+  for (i in 0u64 until cap(t)) {
+    val w = slotAt(t, i)
+    if (w > 1u64) {
+      val e = w & 72057594037927935u64
+      val h = hashAt(seed, t.ar, eKeyOff(e), eKeyLen(t, e))
+      var j = h & mask
+      for (m in 0u64 until slots) {
+        if (ix.loadLe64(hBase + 8u64 * j) == 0u64) { break }
+        j = (j + 1u64) & mask
+      }
+      ix.storeLe64(hBase + 8u64 * j, w)
+      n = n + 1u64
+    }
+  }
+  ix.storeLe64(hCount, n)
+  ix.storeLe64(hUsed, n)
+  ix.storeLe64(hGarbage, hdr(t, hGarbage))
+  ix.storeLe64(hExpires, hdr(t, hExpires))
+  t.ix.clear()
+  t.ix.append(ix)
+}
+
+// makes room for one more key
+fun reserve(t: &mut Table) {
+  val c = cap(t)
+  if ((hdr(t, hUsed) + 1u64) * 4u64 <= c * 3u64) { return }
+  // grow when live keys fill more than half; else only sweep the deleted slots
+  val slots = if (hdr(t, hCount) * 2u64 >= c) c * 2u64 else c
+  rehash(t, slots)
+}
+
+// the arena compacted: live entries copied in slot order
+fun compact(t: &mut Table) {
+  var ar = Bytes.withCapacity(t.ar.len - hdr(t, hGarbage) + 8u64)
+  ar.pushLe64(0u64)
+  for (i in 0u64 until cap(t)) {
+    val w = slotAt(t, i)
+    if (w > 1u64) {
+      val e = w & 72057594037927935u64
+      val ne = ar.len
+      ar.append(t.ar.sub(e, eSize(t, e)))
+      if (eKind(t, e) == kindList) { copyList(t, e, ar, ne) }
+      setSlot(t, i, (w & 18374686479671623680u64) | ne)
+    }
+  }
+  t.ar.clear()
+  t.ar.append(ar)
+  setHdr(t, hGarbage, 0u64)
+}
+
+fun maybeCompact(t: &mut Table) {
+  val g = hdr(t, hGarbage)
+  if (t.ar.len >= 1048576u64 && g * 2u64 > t.ar.len) { compact(t) }
+}
+
+// Sets key k[koff, +klen) to the value v[voff, +vlen) of `kind`, with expiry `expireAt`
+// (0: none). Returns the entry.
+fun set(t: &mut Table, k: &Bytes, koff: U64, klen: U64, v: &Bytes, voff: U64, vlen: U64,
+  kind: U64, expireAt: U64): U64 {
+  val i = findSlot(t, k, koff, klen)
+  if (i <= hdr(t, hMask)) {
+    val e = slotAt(t, i) & 72057594037927935u64
+    if (vlen <= eRoom(t, e)) {
+      // in place
+      val vo = eValOff(t, e)
+      t.ar.sub(vo, vlen).copyFrom(v.sub(voff, vlen))
+      setValLen(t, e, vlen)
+      t.ar.storeLe64(e + 8u64, eRoom(t, e) | (kind << 32))
+      if (eExpire(t, e) != 0u64 && expireAt == 0u64) { setHdr(
+        t,
+        hExpires,
+        hdr(t, hExpires) -% 1u64
+      ) }
+      setExpire(t, e, expireAt)
+      return e
+    }
+    if (eExpire(t, e) != 0u64) { setHdr(t, hExpires, hdr(t, hExpires) -% 1u64) }
+    setHdr(t, hGarbage, hdr(t, hGarbage) + eSize(t, e))
+    val ne = appendEntry(t, k, koff, klen, v, voff, vlen, kind, expireAt)
+    setSlot(t, i, (slotAt(t, i) & 18374686479671623680u64) | ne)
+    maybeCompact(t)
+    return find(t, k, koff, klen)
+  }
+  reserve(t)
+  val mask = hdr(t, hMask)
+  val h = hashAt(hdr(t, hSeed), k, koff, klen)
+  var j = h & mask
+  for (n in 0u64 until mask + 1u64) {
+    if (slotAt(t, j) <= 1u64) { break }
+    j = (j + 1u64) & mask
+  }
+  val e = appendEntry(t, k, koff, klen, v, voff, vlen, kind, expireAt)
+  fillSlot(t, j, e, h)
+  e
+}
+
+// every key removed; the seed kept
+fun clearAll(t: &mut Table) {
+  val seed = hdr(t, hSeed)
+  val ix = newIndex(8u64, seed)
+  t.ix.clear()
+  t.ix.append(ix)
+  t.ar.clear()
+  t.ar.pushLe64(0u64)
+}
+
+// Active expiry: looks at up to `n` slots from the cursor and deletes the expired keys
+// among them. How many it deleted.
+fun expireStep(t: &mut Table, now: U64, n: U64): U64 {
+  if (hdr(t, hExpires) == 0u64) { return 0u64 }
+  val mask = hdr(t, hMask)
+  var i = hdr(t, hCursor) & mask
+  var gone = 0u64
+  for (k in 0u64 until n) {
+    val w = slotAt(t, i)
+    if (w > 1u64) {
+      val x = eExpire(t, w & 72057594037927935u64)
+      if (x != 0u64 && x <= now) {
+        removeSlot(t, i)
+        gone = gone + 1u64
+      }
+    }
+    i = (i + 1u64) & mask
+  }
+  setHdr(t, hCursor, i)
+  gone
+}
+
+// the entry in slot i, or noEntry
+fun entryAt(t: &Table, i: U64): U64 {
+  if (i > hdr(t, hMask)) { return noEntry }
+  val w = slotAt(t, i)
+  if (w <= 1u64) { return noEntry }
+  w & 72057594037927935u64
+}
+
+// bytes of memory the table holds
+fun memoryBytes(t: &Table): U64 = t.ix.len + t.ar.len

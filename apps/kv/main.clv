@@ -1,0 +1,454 @@
+package kv
+
+// kv: a Redis-compatible key-value server (apps/kv/README.md).
+//
+//   kv [--port N] [--threads N] [--aof FILE] [--seed S] [--chunk N] [--max-clients N]
+//
+// --threads 0 (the default) serves everything on one event loop (apps/kv/server.clv).
+// --threads N (1 to 8) runs N I/O loops and one data loop, each a task of the executor
+// (SPEC-v3 §10.11) on its own thread, sharing nothing: an I/O loop accepts connections from
+// the shared listener, reads them, cuts the input at command boundaries and forwards each
+// batch of complete commands as a frame [connection][length][bytes] over its own local socket
+// pair (`Net.pair`) to the data loop, which owns the key space, runs the commands and sends
+// the replies back as frames in the same order; the I/O loop writes them to the client. So
+// the table has one owner and the system calls of the clients are spread over N threads, as
+// Redis's io-threads do. Under the network oracle (no socket pairs) only --threads 0 runs.
+
+@limits(heap = 65536 MiB)
+suspend fun main(io: Io) {
+  val (out, err, inp, fs, clock, rng, net, args) = io
+  var cfg = Buf<U64>()
+  for (k in 0u64 until sSettings) { cfg.push(0u64) }
+  cfg[sPort] = 6379u64
+  cfg[sChunk] = 65536u64
+  cfg[sMaxClients] = 10000u64
+  var seed = 0u64
+  var seeded = false
+  var aofPath = Bytes()
+  var i = 0u64
+  while (i + 1u64 < args.len()) decreases (args.len() - i) {
+    val a = args.bytes(i)
+    val v = args.bytes(i + 1u64)
+    if (bytesEq(a, b"--port")) { cfg[sPort] = argNum(v) }
+    else if (bytesEq(a, b"--chunk")) { cfg[sChunk] = if (argNum(v) == 0u64) 1u64 else argNum(v) }
+    else if (bytesEq(a, b"--max-clients")) { cfg[sMaxClients] = argNum(v) }
+    else if (bytesEq(a, b"--threads")) { cfg[sThreads] = if (argNum(v) > 8u64) 8u64 else argNum(v) }
+    else if (bytesEq(a, b"--seed")) {
+      seed = argNum(v)
+      seeded = true
+    } else if (bytesEq(a, b"--aof")) { aofPath.append(v) }
+    else {
+      err.println(b"usage: kv [--port N] [--threads N] [--aof FILE] [--seed S] [--chunk N] [--max-clients N]")
+      return
+    }
+    i = i + 2u64
+  }
+  if (!seeded) { seed = rng.nextU64() }
+  if (cfg[sThreads] == 0u64) {
+    serveOne(out, err, fs, clock, net, cfg, seed, aofPath)
+    return
+  }
+  val nio = cfg[sThreads]
+  val l = net.listen(cfg[sPort])
+  if (l == 0u64) {
+    err.println(b"kv: cannot listen")
+    return
+  }
+  // links[2k] is I/O loop k's end of its pair, links[2k + 1] the data loop's
+  var links = Buf<U64>()
+  for (k in 0u64 until nio) {
+    val pr = net.pair()
+    if (pr == 0u64) {
+      err.println(b"kv: --threads needs local socket pairs")
+      return
+    }
+    links.push(pr >> 32)
+    links.push(pr & 4294967295u64)
+  }
+  err.write(b"kv: listening on port ")
+  err.printU64(net.port(l))
+  val (n0, r0) = net.split()
+  val (n1, r1) = r0.split()
+  val (n2, r2) = r1.split()
+  val (n3, r3) = r2.split()
+  val (n4, r4) = r3.split()
+  val (n5, r5) = r4.split()
+  val (n6, r6) = r5.split()
+  val (n7, n8) = r6.split()
+  scope {
+    spawn { dataLoop(n0, clock, fs, err, links, cfg, seed, aofPath) }
+    spawn { ioLoop(n1, 0u64, l, links, cfg) }
+    spawn { ioLoop(n2, 1u64, l, links, cfg) }
+    spawn { ioLoop(n3, 2u64, l, links, cfg) }
+    spawn { ioLoop(n4, 3u64, l, links, cfg) }
+    spawn { ioLoop(n5, 4u64, l, links, cfg) }
+    spawn { ioLoop(n6, 5u64, l, links, cfg) }
+    spawn { ioLoop(n7, 6u64, l, links, cfg) }
+    spawn { ioLoop(n8, 7u64, l, links, cfg) }
+  }
+}
+
+fun argNum(b: &Bytes): U64 {
+  var x = 0u64
+  for (c in b) {
+    if (c >= 48u8 && c <= 57u8) { x = x *% 10u64 +% (c - 48u8).toU64() }
+  }
+  x
+}
+
+// the append-only file: every command in it run (replies dropped); how many
+partial fun replay(fs: &mut Fs, t: &mut Table, path: &Bytes, stats: &mut Buf<U64>, now: U64): U64 {
+  val size = fs.size(path)
+  if (size == fsFail || size == 0u64) { return 0u64 }
+  val h = fs.open(path, 0u64)
+  if (h == 0u64) { return 0u64 }
+  var all = Bytes.zeros(size)
+  val got = fs.read(h, all)
+  fs.close(h)
+  if (got == fsFail) { return 0u64 }
+  var args = Buf<U64>()
+  var sink = Bytes()
+  var pos = 0u64
+  var n = 0u64
+  while (pos < got) {
+    val r = parseCommand(all, pos, got, args)
+    if (r >= respErr || r <= pos) { break }
+    sink.clear()
+    execute(t, all, args, sink, now, stats)
+    n = n + 1u64
+    pos = r
+  }
+  n
+}
+
+// Replays the append-only file at `path` (when given) into t at time `now` (so an expiry
+// set by EX or PX restarts: the clock is monotonic, there is no wall time to store) and
+// opens it for appending:
+// its handle, 0 without a file, fsFail when it cannot be opened.
+partial fun openAof(
+  fs: &mut Fs,
+  err: &mut Out,
+  t: &mut Table,
+  path: &Bytes,
+  stats: &mut Buf<U64>,
+  now: U64
+): U64 {
+  if (path.len == 0u64) { return 0u64 }
+  val n = replay(fs, t, path, stats, now)
+  stats[2] = 0u64
+  if (n > 0u64) {
+    err.write(b"kv: replayed ")
+    err.printU64(n)
+  }
+  val h = fs.open(path, 2u64)
+  if (h == 0u64) {
+    err.println(b"kv: cannot open the append-only file")
+    return fsFail
+  }
+  h
+}
+
+fun newStats(): Buf<U64> {
+  // [clients, connections, commands]
+  var stats = Buf<U64>()
+  stats.push(0u64)
+  stats.push(0u64)
+  stats.push(0u64)
+  stats
+}
+
+// ---- one loop ---------------------------------------------------------------------------
+
+partial fun serveOne(out: &mut Out, err: &mut Out, fs: &mut Fs, clock: &mut Clock, net: &mut Net,
+  cfg: &mut Buf<U64>, seed: U64, aofPath: &Bytes) {
+  var t = newTable(seed)
+  var stats = newStats()
+  val ah = openAof(fs, err, t, aofPath, stats, clock.now() / 1000000u64)
+  if (ah == fsFail) { return }
+  cfg[sAof] = ah
+  val l = net.listen(cfg[sPort])
+  if (l == 0u64) {
+    err.println(b"kv: cannot listen")
+    return
+  }
+  val p = net.poller()
+  if (p == 0u64 || net.watch(p, l, 1u64) == fsFail) {
+    err.println(b"kv: no poller")
+    return
+  }
+  cfg[sPoller] = p
+  cfg[sListener] = l
+  err.write(b"kv: listening on port ")
+  err.printU64(net.port(l))
+  var cs = Buf<U64>()
+  var pl = newPool()
+  var rb = Bytes.zeros(cfg[sChunk])
+  var wb = Bytes()
+  var aof = Bytes()
+  var cargs = Buf<U64>()
+  var res = Buf<U64>()
+  res.push(0u64)
+  var evs = Bytes.zeros(16u64 * 256u64)
+  while (true) {
+    val n = net.wait(p, evs, 100u64)
+    if (n == fsFail) { break }
+    cfg[sNow] = clock.now() / 1000000u64
+    for (k in 0u64 until n) {
+      val h = evs.loadLe64(16u64 * k)
+      val fl = evs.loadLe64(16u64 * k + 8u64)
+      if (h == l) {
+        acceptAll(net, l, p, cs, cfg, stats, netForever)
+      } else if (connFlags(cs, h) != 0u64) {
+        if (fl & 2u64 != 0u64) { writable(net, cs, pl, cfg, stats, h) }
+        if (fl & 5u64 != 0u64 && connFlags(cs, h) != 0u64) {
+          readable(net, t, cs, pl, cfg, stats, rb, wb, cargs, aof, res, h)
+        }
+      }
+    }
+    if (aof.len > 0u64) {
+      fs.write(cfg[sAof], aof)
+      aof.clear()
+    }
+    expireStep(t, cfg[sNow], 64u64)
+  }
+  if (cfg[sAof] != 0u64) { fs.close(cfg[sAof]) }
+  out.write(b"kv: served ")
+  out.printU64(stats[1])
+}
+
+// up to `most` pending connections of listener l, watched for reading
+partial fun acceptAll(
+  net: &mut Net,
+  l: U64,
+  p: U64,
+  cs: &mut Buf<U64>,
+  cfg: &Buf<U64>,
+  stats: &mut Buf<U64>,
+  most: U64
+) {
+  var taken = 0u64
+  while (taken < most) {
+    taken = taken + 1u64
+    val c = net.accept(l)
+    if (c == 0u64) { break }
+    if (stats[0] >= cfg[sMaxClients]) {
+      net.send(c, b"-ERR max number of clients reached\r\n")
+      net.close(c)
+    } else {
+      net.watch(p, c, 1u64)
+      setConn(cs, c, connOpen)
+      stats[0] = stats[0] + 1u64
+      stats[1] = stats[1] + 1u64
+    }
+  }
+}
+
+// ---- I/O loops and the data loop --------------------------------------------------------
+
+// a frame's connection word: the connection, and bit 63 when it is to be closed
+const frameClose: U64 = 9223372036854775808u64
+
+// rb[0, left) is what a handle left unparsed (pool string id); it is read again after it
+// with up to `chunk` new bytes: the new end, or 0 when the handle closed or failed, or
+// netAgain
+partial fun readMore(
+  net: &mut Net,
+  pl: &mut Pool,
+  rb: &mut Buf<U8>,
+  h: U64,
+  id: U64,
+  chunk: U64
+): U64 {
+  val left = poolLen(pl, id)
+  if (rb.len < left + chunk) { rb.resize(2u64 * (left + chunk), 0u8) }
+  val r = net.recv(h, rb.sub(left, chunk))
+  if (r == netAgain) { return netAgain }
+  if (r == 0u64 || r == fsFail) { return 0u64 }
+  if (left > 0u64) { rb.sub(0u64, left).copyFrom(pl.bytes.sub(poolOff(pl, id), left)) }
+  left + r
+}
+
+// The data loop: the key space, the append-only file and expiry; commands come in frames
+// from the I/O loops' links and replies go back the same way.
+partial fun dataLoop(net: &mut Net, clock: &mut Clock, fs: &mut Fs, err: &mut Out, links: &Buf<U64>,
+  cfg0: &Buf<U64>, seed: U64, aofPath: &Bytes) {
+  var cfg = Buf<U64>()
+  for (k in 0u64 until sSettings) { cfg.push(cfg0[k]) }
+  var t = newTable(seed)
+  var stats = newStats()
+  val ah = openAof(fs, err, t, aofPath, stats, clock.now() / 1000000u64)
+  if (ah == fsFail) { return }
+  cfg[sAof] = ah
+  val p = net.poller()
+  cfg[sPoller] = p
+  var cs = Buf<U64>()
+  val nio = links.len / 2u64
+  for (k in 0u64 until nio) {
+    net.watch(p, links[2u64 * k + 1u64], 1u64)
+    setConn(cs, links[2u64 * k + 1u64], connOpen)
+  }
+  var pl = newPool()
+  var rb = Bytes.zeros(cfg[sChunk])
+  var wb = Bytes()
+  var aof = Bytes()
+  var cargs = Buf<U64>()
+  var res = Buf<U64>()
+  res.push(0u64)
+  var evs = Bytes.zeros(16u64 * 64u64)
+  while (true) {
+    val n = net.wait(p, evs, 100u64)
+    if (n == fsFail) { break }
+    cfg[sNow] = clock.now() / 1000000u64
+    for (k in 0u64 until n) {
+      val h = evs.loadLe64(16u64 * k)
+      val fl = evs.loadLe64(16u64 * k + 8u64)
+      if (connFlags(cs, h) != 0u64) {
+        if (fl & 2u64 != 0u64) { writable(net, cs, pl, cfg, stats, h) }
+        if (fl & 5u64 != 0u64) {
+          val end = readMore(net, pl, rb, h, 2u64 * h, cfg[sChunk])
+          if (end == 0u64) { return }
+          if (end != netAgain) {
+            wb.clear()
+            var pos = 0u64
+            while (pos + 16u64 <= end) {
+              val c = rb.loadLe64(pos)
+              val len = rb.loadLe64(pos + 8u64)
+              if (end - pos - 16u64 < len) { break }
+              val at = wb.len
+              wb.pushLe64(c)
+              wb.pushLe64(0u64)
+              runCommands(t, rb, pos + 16u64, pos + 16u64 + len, cargs, wb, aof, cfg[sAof] != 0u64,
+                cfg[sNow], stats, res)
+              wb.storeLe64(at + 8u64, wb.len - at - 16u64)
+              if (res[0] != 0u64) { wb.storeLe64(at, c | frameClose) }
+              pos = pos + 16u64 + len
+            }
+            poolClear(pl, 2u64 * h)
+            if (pos < end) { poolAppend(pl, 2u64 * h, rb, pos, end - pos) }
+            flush(net, cs, pl, cfg, stats, h, wb)
+          }
+        }
+      }
+    }
+    if (aof.len > 0u64) {
+      fs.write(cfg[sAof], aof)
+      aof.clear()
+    }
+    expireStep(t, cfg[sNow], 64u64)
+  }
+}
+
+// I/O loop k of the links: clients in, frames to the data loop, replies out
+partial fun ioLoop(net: &mut Net, k: U64, l: U64, links: &Buf<U64>, cfg0: &Buf<U64>) {
+  if (2u64 * k >= links.len) { return }
+  val link = links[2u64 * k]
+  var cfg = Buf<U64>()
+  for (j in 0u64 until sSettings) { cfg.push(cfg0[j]) }
+  val p = net.poller()
+  cfg[sPoller] = p
+  net.watch(p, l, 1u64)
+  net.watch(p, link, 1u64)
+  var cs = Buf<U64>()
+  setConn(cs, link, connOpen)
+  var stats = newStats()
+  // frames sent and not answered, per connection: a closed connection's handle is released
+  // only when it has none, so a late reply never reaches a new connection on the same handle
+  var inflight = Buf<U64>()
+  var pl = newPool()
+  var rb = Bytes.zeros(cfg[sChunk])
+  var lb = Bytes.zeros(cfg[sChunk])
+  var fwd = Bytes()
+  var cargs = Buf<U64>()
+  var evs = Bytes.zeros(16u64 * 256u64)
+  while (true) {
+    val n = net.wait(p, evs, netForever)
+    if (n == fsFail) { return }
+    for (e in 0u64 until n) {
+      val h = evs.loadLe64(16u64 * e)
+      val fl = evs.loadLe64(16u64 * e + 8u64)
+      if (h == l) {
+        // one at a time: the I/O loops race for the listener, so idle ones take more
+        acceptAll(net, l, p, cs, cfg, stats, 1u64)
+      } else if (h == link) {
+        if (fl & 2u64 != 0u64) { writable(net, cs, pl, cfg, stats, h) }
+        if (fl & 5u64 != 0u64) {
+          val end = readMore(net, pl, lb, h, 2u64 * h, cfg[sChunk])
+          if (end == 0u64) { return }
+          if (end != netAgain) {
+            var pos = 0u64
+            while (pos + 16u64 <= end) {
+              val cw = lb.loadLe64(pos)
+              val len = lb.loadLe64(pos + 8u64)
+              if (end - pos - 16u64 < len) { break }
+              val c = cw & (frameClose - 1u64)
+              if (c < inflight.len && inflight[c] > 0u64) { inflight[c] = inflight[c] - 1u64 }
+              val f = connFlags(cs, c)
+              if (f & 8u64 != 0u64) {
+                // closed by its client: released once nothing is in flight
+                if (c >= inflight.len || inflight[c] == 0u64) {
+                  net.close(c)
+                  setConn(cs, c, 0u64)
+                }
+              } else if (f != 0u64) {
+                if (cw & frameClose != 0u64) { setConn(cs, c, f | connClosing) }
+                flush(net, cs, pl, cfg, stats, c, lb.sub(pos + 16u64, len))
+              }
+              pos = pos + 16u64 + len
+            }
+            poolClear(pl, 2u64 * h)
+            if (pos < end) { poolAppend(pl, 2u64 * h, lb, pos, end - pos) }
+          }
+        }
+      } else {
+        val f = connFlags(cs, h)
+        if (f != 0u64 && f & 8u64 == 0u64) {
+          if (fl & 2u64 != 0u64) { writable(net, cs, pl, cfg, stats, h) }
+          if (fl & 5u64 != 0u64 && connFlags(
+            cs,
+            h
+          ) != 0u64 && connFlags(cs, h) & connClosing == 0u64) {
+            val end = readMore(net, pl, rb, h, 2u64 * h, cfg[sChunk])
+            if (end == 0u64) {
+              // the client is gone: stop reading; release the handle when nothing is in flight
+              poolClear(pl, 2u64 * h)
+              poolClear(pl, 2u64 * h + 1u64)
+              if (h < inflight.len && inflight[h] > 0u64) {
+                net.watch(p, h, 0u64)
+                setConn(cs, h, 8u64)
+              } else {
+                net.close(h)
+                setConn(cs, h, 0u64)
+              }
+            } else if (end != netAgain) {
+              // cut at the last complete command (all of it after a protocol error, which the
+              // data loop reports)
+              var pos = 0u64
+              while (pos < end) {
+                val r = parseCommand(rb, pos, end, cargs)
+                if (r >= respErr) {
+                  pos = end
+                  break
+                }
+                if (r <= pos) { break }
+                pos = r
+              }
+              if (pos > 0u64) {
+                fwd.pushLe64(h)
+                fwd.pushLe64(pos)
+                fwd.append(rb.sub(0u64, pos))
+                for (j in inflight.len until h + 1u64) { inflight.push(0u64) }
+                inflight[h] = inflight[h] + 1u64
+              }
+              poolClear(pl, 2u64 * h)
+              if (pos < end) { poolAppend(pl, 2u64 * h, rb, pos, end - pos) }
+            }
+          }
+        }
+      }
+    }
+    if (fwd.len > 0u64) {
+      flush(net, cs, pl, cfg, stats, link, fwd)
+      fwd.clear()
+    }
+  }
+}

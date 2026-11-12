@@ -1,0 +1,176 @@
+package kv
+
+// The table against its specification (apps/kv/table.clv): random sequences of operations
+// run on a Table and on a model, Map<Bytes, U64> from key to a digest of its value plus
+// Map<Bytes, U64> from key to its expiry time, and every key is compared afterwards.
+// `clever test apps/kv/table_laws.clv` runs them.
+
+enum Ops {
+  Done,
+  // key k gets an 8-byte value v
+  Put(val k: U8, val v: U64, val rest: Ops),
+  // key k gets the bytes v (any length: in place when it fits, else a new entry)
+  PutBytes(val k: U8, val v: Bytes, val rest: Ops),
+  Del(val k: U8, val rest: Ops),
+  // key k expires at time `at` (when it exists)
+  Expire(val k: U8, val at: U8, val rest: Ops),
+  // time moves forward by d; active expiry looks at n slots
+  Tick(val d: U8, val n: U8, val rest: Ops),
+  // the arena is compacted / the index is rebuilt with twice the slots
+  Compact(val rest: Ops),
+  Grow(val rest: Ops),
+  Clear(val rest: Ops)
+}
+
+// the bytes of key k: 0 to 12 bytes, so keys share prefixes and lengths cross 8
+fun keyOf(k: U8): Bytes {
+  var b = Bytes()
+  val n = (k % 24u8).toU64() / 2u64
+  for (i in 0u64 until n) { b.push((k % 24u8) +% i.truncU8()) }
+  b
+}
+
+fun le8(v: U64): Bytes {
+  var b = Bytes()
+  b.pushLe64(v)
+  b
+}
+
+fun digest(b: &Bytes, off: U64, len: U64): U64 = hashAt(99u64, b, off, len) ^ len
+
+// the model: a key is present when it has a value and is not expired
+fun modelGet(vals: &Map<Bytes, U64>, exps: &Map<Bytes, U64>, now: U64, k: &Bytes): U64? {
+  val v = vals.get(k)
+  if (v == null) { return null }
+  val x = exps.get(k) ?: 0u64
+  if (x != 0u64 && x <= now) { return null }
+  v
+}
+
+fun run(
+  ops: &Ops,
+  t: &mut Table,
+  vals: &mut Map<Bytes, U64>,
+  exps: &mut Map<Bytes, U64>,
+  clock: &mut Buf<U64>
+) {
+  when (ops) {
+    Ops.Done -> {}
+    is Ops.Put -> {
+      val k = keyOf(ops.k)
+      val v = le8(ops.v)
+      set(t, k, 0u64, k.len, v, 0u64, 8u64, kindString, 0u64)
+      vals.set(k, digest(v, 0u64, 8u64))
+      exps.remove(k)
+      run(ops.rest, t, vals, exps, clock)
+    }
+    is Ops.PutBytes -> {
+      val k = keyOf(ops.k)
+      set(t, k, 0u64, k.len, ops.v, 0u64, ops.v.len, kindString, 0u64)
+      vals.set(k, digest(ops.v, 0u64, ops.v.len))
+      exps.remove(k)
+      run(ops.rest, t, vals, exps, clock)
+    }
+    is Ops.Del -> {
+      val k = keyOf(ops.k)
+      del(t, k, 0u64, k.len, clock[0])
+      vals.remove(k)
+      exps.remove(k)
+      run(ops.rest, t, vals, exps, clock)
+    }
+    is Ops.Expire -> {
+      val k = keyOf(ops.k)
+      val e = lookup(t, k, 0u64, k.len, clock[0])
+      val at = clock[0] + ops.at.toU64() + 1u64
+      if (e != noEntry) { setExpire(t, e, at) }
+      if (modelGet(vals, exps, clock[0], k) != null) { exps.set(k, at) }
+      run(ops.rest, t, vals, exps, clock)
+    }
+    is Ops.Tick -> {
+      clock[0] = clock[0] + ops.d.toU64()
+      expireStep(t, clock[0], ops.n.toU64())
+      run(ops.rest, t, vals, exps, clock)
+    }
+    is Ops.Compact -> {
+      compact(t)
+      run(ops.rest, t, vals, exps, clock)
+    }
+    is Ops.Grow -> {
+      rehash(t, cap(t) * 2u64)
+      run(ops.rest, t, vals, exps, clock)
+    }
+    is Ops.Clear -> {
+      clearAll(t)
+      vals.clear()
+      exps.clear()
+      run(ops.rest, t, vals, exps, clock)
+    }
+  }
+}
+
+// every key of the domain agrees; the live count bounds the model's
+fun agrees(t: &mut Table, vals: &Map<Bytes, U64>, exps: &Map<Bytes, U64>, now: U64): Bool {
+  var live = 0u64
+  for (k64 in 1u64 until 24u64) {   // keys 0 and 1 are both the empty key
+    val kb = keyOf(k64.truncU8())
+    if (true) {
+      val m = modelGet(vals, exps, now, kb)
+      val e = lookup(t, kb, 0u64, kb.len, now)
+      if (m == null) {
+        if (e != noEntry) { return false }
+      } else {
+        if (e == noEntry) { return false }
+        if (digest(t.ar, eValOff(t, e), eValLen(t, e)) != m) { return false }
+        live = live + 1u64
+      }
+    }
+  }
+  count(t) == live
+}
+
+// the table is the model after any sequence of operations
+law tableIsModel(ops: Ops): {
+  var t = newTable(7u64)
+  var vals = Map<Bytes, U64>()
+  var exps = Map<Bytes, U64>()
+  var clock = Buf<U64>()
+  clock.push(0u64)
+  run(ops, t, vals, exps, clock)
+  agrees(t, vals, exps, clock[0])
+}
+
+// get after set, on any table the operations leave
+law getAfterSet(ops: Ops, k: U8, v: Bytes): {
+  var t = newTable(3u64)
+  var vals = Map<Bytes, U64>()
+  var exps = Map<Bytes, U64>()
+  var clock = Buf<U64>()
+  clock.push(0u64)
+  run(ops, t, vals, exps, clock)
+  val kb = keyOf(k)
+  set(t, kb, 0u64, kb.len, v, 0u64, v.len, kindString, 0u64)
+  val e = lookup(t, kb, 0u64, kb.len, clock[0])
+  e != noEntry && eValLen(t, e) == v.len &&
+    digest(t.ar, eValOff(t, e), v.len) == digest(v, 0u64, v.len)
+}
+
+// del removes, and only the key it names
+law delRemoves(ops: Ops, k: U8, j: U8): {
+  var t = newTable(5u64)
+  var vals = Map<Bytes, U64>()
+  var exps = Map<Bytes, U64>()
+  var clock = Buf<U64>()
+  clock.push(0u64)
+  run(ops, t, vals, exps, clock)
+  val kb = keyOf(k)
+  val jb = keyOf(j)
+  val before = lookup(t, jb, 0u64, jb.len, clock[0])
+  val had = if (before == noEntry) 0u64 else digest(t.ar, eValOff(t, before), eValLen(t, before))
+  del(t, kb, 0u64, kb.len, clock[0])
+  val gone = lookup(t, kb, 0u64, kb.len, clock[0]) == noEntry
+  val after = lookup(t, jb, 0u64, jb.len, clock[0])
+  val same = if (bytesEq(kb, jb)) true
+  else if (before == noEntry) after == noEntry
+  else after != noEntry && digest(t.ar, eValOff(t, after), eValLen(t, after)) == had
+  gone && same
+}

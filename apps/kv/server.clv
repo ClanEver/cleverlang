@@ -1,0 +1,267 @@
+package kv
+
+// kv: a Redis-compatible key-value server (apps/kv/README.md).
+//
+//   kv [--port N] [--aof FILE] [--seed S] [--chunk N] [--max-clients N]
+//
+// One event loop: a readiness poller (`Net.poller`, kqueue or epoll) over the listener and
+// every connection. A readable connection is read once (up to --chunk bytes, default 64 KiB)
+// after the bytes it left unparsed last time, every complete command in the buffer is parsed
+// (apps/kv/resp.clv) and executed (apps/kv/cmd.clv), and the replies go out in one send; what
+// the peer does not take at once waits in the connection's output and the loop watches the
+// connection for writing until it is gone. So pipelined commands cost one read and one write
+// per batch, and a command split across reads is completed by the next one. Every 100 ms
+// without traffic (and after every batch of events) active expiry looks at 64 slots.
+//
+// With --aof FILE every command that changes the data is appended, as the client sent it,
+// to FILE (below the run's root), written once per loop iteration; at the start the file is
+// replayed. Under the network oracle (`clever run --net`, CLEVER_NET) the server stops when
+// the oracle has no more connections or bytes for it.
+
+// ---- connection buffers -----------------------------------------------------------------
+
+// Variable-size byte strings by number (the unparsed input of connection h is 2h, its
+// unsent output 2h + 1), in one byte buffer: `ix` holds (offset, length) per number after
+// an 8-byte garbage count; replacing a string appends it and makes the old bytes garbage,
+// reclaimed by copying the live strings when garbage is over half of `data`.
+data Pool(val ix: Bytes, val bytes: Bytes)
+
+fun newPool(): Pool {
+  var ix = Bytes()
+  ix.pushLe64(0u64)
+  Pool(ix, Bytes())
+}
+
+fun poolSlot(id: U64): U64 = 8u64 + 16u64 * id
+
+fun poolEnsure(pl: &mut Pool, id: U64) {
+  for (k in pl.ix.len until poolSlot(id) + 16u64) { pl.ix.push(0u8) }
+}
+
+fun poolOff(pl: &Pool, id: U64): U64 =
+  if (poolSlot(id) + 16u64 > pl.ix.len) 0u64 else pl.ix.loadLe64(poolSlot(id))
+fun poolLen(pl: &Pool, id: U64): U64 =
+  if (poolSlot(id) + 16u64 > pl.ix.len) 0u64 else pl.ix.loadLe64(poolSlot(id) + 8u64)
+
+fun poolSetRef(pl: &mut Pool, id: U64, off: U64, len: U64) {
+  poolEnsure(pl, id)
+  pl.ix.storeLe64(poolSlot(id), off)
+  pl.ix.storeLe64(poolSlot(id) + 8u64, len)
+}
+
+fun poolGarbage(pl: &mut Pool, n: U64) { pl.ix.storeLe64(0u64, pl.ix.loadLe64(0u64) + n) }
+
+// the string `id` dropped
+fun poolClear(pl: &mut Pool, id: U64) {
+  val len = poolLen(pl, id)
+  if (len == 0u64) { return }
+  poolGarbage(pl, len)
+  poolSetRef(pl, id, 0u64, 0u64)
+  poolMaybeCompact(pl)
+}
+
+// the first k bytes of string `id` dropped
+fun poolDrop(pl: &mut Pool, id: U64, k: U64) {
+  val len = poolLen(pl, id)
+  if (k >= len) {
+    poolClear(pl, id)
+    return
+  }
+  poolGarbage(pl, k)
+  poolSetRef(pl, id, poolOff(pl, id) + k, len - k)
+}
+
+// src[off, off + len) appended to string `id`
+fun poolAppend(pl: &mut Pool, id: U64, src: &Bytes, off: U64, len: U64) {
+  if (len == 0u64) { return }
+  val o = poolOff(pl, id)
+  val l = poolLen(pl, id)
+  if (l != 0u64 && o + l == pl.bytes.len) {
+    // the last string grows in place
+    pl.bytes.append(src.sub(off, len))
+    poolSetRef(pl, id, o, l + len)
+    return
+  }
+  val n = pl.bytes.len
+  if (l != 0u64) {
+    var old = Bytes()
+    old.append(pl.bytes.sub(o, l))
+    pl.bytes.append(old)
+    poolGarbage(pl, l)
+  }
+  pl.bytes.append(src.sub(off, len))
+  poolSetRef(pl, id, n, l + len)
+}
+
+fun poolMaybeCompact(pl: &mut Pool) {
+  val g = pl.ix.loadLe64(0u64)
+  if (g < 65536u64 || g * 2u64 < pl.bytes.len) { return }
+  var fresh = Bytes.withCapacity(pl.bytes.len - g)
+  val ids = (pl.ix.len - 8u64) / 16u64
+  for (id in 0u64 until ids) {
+    val l = poolLen(pl, id)
+    if (l != 0u64) {
+      val n = fresh.len
+      fresh.append(pl.bytes.sub(poolOff(pl, id), l))
+      poolSetRef(pl, id, n, l)
+    }
+  }
+  pl.bytes.clear()
+  pl.bytes.append(fresh)
+  pl.ix.storeLe64(0u64, 0u64)
+}
+
+// ---- connections ------------------------------------------------------------------------
+
+// per handle: 0 not a connection; else 1 | 2 (watched for writing) | 4 (close once flushed)
+const connOpen: U64 = 1u64
+const connWriting: U64 = 2u64
+const connClosing: U64 = 4u64
+
+fun connFlags(cs: &Buf<U64>, h: U64): U64 = if (h < cs.len) cs[h] else 0u64
+
+fun setConn(cs: &mut Buf<U64>, h: U64, f: U64) {
+  for (k in cs.len until h + 1u64) { cs.push(0u64) }
+  cs[h] = f
+}
+
+// the server's settings and counters, by index
+const sPort: U64 = 0u64
+const sChunk: U64 = 1u64
+const sPoller: U64 = 2u64
+const sListener: U64 = 3u64
+const sMaxClients: U64 = 4u64
+const sAof: U64 = 5u64          // the append-only file's handle, 0 without
+const sNow: U64 = 6u64          // the loop's clock, ms
+const sThreads: U64 = 7u64      // I/O loops (0: one loop does everything)
+const sSettings: U64 = 8u64
+
+partial fun closeConn(
+  net: &mut Net,
+  cs: &mut Buf<U64>,
+  pl: &mut Pool,
+  stats: &mut Buf<U64>,
+  c: U64
+) {
+  net.close(c)
+  setConn(cs, c, 0u64)
+  poolClear(pl, 2u64 * c)
+  poolClear(pl, 2u64 * c + 1u64)
+  stats[0] = stats[0] -% 1u64
+}
+
+// Sends what connection c has to send: its pending output, then `wb`. What the peer does
+// not take stays pending, and the connection is watched for writing until it has gone.
+partial fun flush(net: &mut Net, cs: &mut Buf<U64>, pl: &mut Pool, cfg: &Buf<U64>, stats: &mut Buf<U64>,
+  c: U64, wb: &Bytes) {
+  val pid = 2u64 * c + 1u64
+  var rest = wb.len
+  if (poolLen(pl, pid) == 0u64 && wb.len > 0u64) {
+    val r = net.send(c, wb)
+    if (r == fsFail) {
+      closeConn(net, cs, pl, stats, c)
+      return
+    }
+    val sent = if (r == netAgain) 0u64 else r
+    rest = wb.len - sent
+    if (rest > 0u64) { poolAppend(pl, pid, wb, sent, rest) }
+  } else if (wb.len > 0u64) {
+    poolAppend(pl, pid, wb, 0u64, wb.len)
+  }
+  val f = connFlags(cs, c)
+  if (poolLen(pl, pid) > 0u64) {
+    if (f & connWriting == 0u64) {
+      net.watch(cfg[sPoller], c, 3u64)
+      setConn(cs, c, f | connWriting)
+    }
+  } else if (f & connClosing != 0u64) {
+    closeConn(net, cs, pl, stats, c)
+  }
+}
+
+// connection c is writable: its pending output goes out
+partial fun writable(
+  net: &mut Net,
+  cs: &mut Buf<U64>,
+  pl: &mut Pool,
+  cfg: &Buf<U64>,
+  stats: &mut Buf<U64>,
+  c: U64
+) {
+  val pid = 2u64 * c + 1u64
+  val len = poolLen(pl, pid)
+  if (len > 0u64) {
+    val r = net.send(c, pl.bytes.sub(poolOff(pl, pid), len))
+    if (r == fsFail) {
+      closeConn(net, cs, pl, stats, c)
+      return
+    }
+    if (r != netAgain) { poolDrop(pl, pid, r) }
+  }
+  val f = connFlags(cs, c)
+  if (poolLen(pl, pid) == 0u64) {
+    if (f & connClosing != 0u64) {
+      closeConn(net, cs, pl, stats, c)
+      return
+    }
+    if (f & connWriting != 0u64) {
+      net.watch(cfg[sPoller], c, 1u64)
+      setConn(cs, c, f & 5u64)
+    }
+  }
+}
+
+// Runs every complete command of rb[start, end): replies into wb, logged commands into aof.
+// Returns the offset of the first byte not consumed, and sets `closing` (in `res`) when the
+// connection is to be closed after the replies (QUIT, or a protocol error).
+fun runCommands(t: &mut Table, rb: &Bytes, start: U64, end: U64, args: &mut Buf<U64>, wb: &mut Buf<U8>,
+  aof: &mut Buf<U8>, logging: Bool, now: U64, stats: &mut Buf<U64>, res: &mut Buf<U64>): U64 {
+  var pos = start
+  res[0] = 0u64
+  while (pos < end) decreases (end - pos) {
+    val r = parseCommand(rb, pos, end, args)
+    if (r >= respErr) {
+      respErrorText(r - respErr, wb)
+      res[0] = 1u64
+      return end
+    }
+    if (r <= pos) { return pos }
+    val act = execute(t, rb, args, wb, now, stats)
+    if (act == actWrite && logging) { aof.append(rb.sub(pos, r - pos)) }
+    pos = r
+    if (act == actClose) {
+      res[0] = 1u64
+      return end
+    }
+  }
+  pos
+}
+
+// connection c is readable
+partial fun readable(net: &mut Net, t: &mut Table, cs: &mut Buf<U64>, pl: &mut Pool, cfg: &Buf<U64>,
+  stats: &mut Buf<U64>, rb: &mut Buf<U8>, wb: &mut Buf<U8>, args: &mut Buf<U64>, aof: &mut Buf<U8>,
+  res: &mut Buf<U64>, c: U64) {
+  val f = connFlags(cs, c)
+  if (f & connClosing != 0u64) { return }
+  val iid = 2u64 * c
+  val left = poolLen(pl, iid)
+  val chunk = cfg[sChunk]
+  // a command larger than the buffer: room for it and one more read
+  if (rb.len < left + chunk) { rb.resize(2u64 * (left + chunk), 0u8) }
+  val r = net.recv(c, rb.sub(left, chunk))
+  if (r == netAgain) { return }
+  if (r == 0u64 || r == fsFail) {
+    closeConn(net, cs, pl, stats, c)
+    return
+  }
+  if (left > 0u64) {
+    rb.sub(0u64, left).copyFrom(pl.bytes.sub(poolOff(pl, iid), left))
+  }
+  val end = left + r
+  wb.clear()
+  val pos = runCommands(t, rb, 0u64, end, args, wb, aof, cfg[sAof] != 0u64, cfg[sNow], stats, res)
+  poolClear(pl, iid)
+  if (pos < end) { poolAppend(pl, iid, rb, pos, end - pos) }
+  if (res[0] != 0u64) { setConn(cs, c, connFlags(cs, c) | connClosing) }
+  flush(net, cs, pl, cfg, stats, c, wb)
+}

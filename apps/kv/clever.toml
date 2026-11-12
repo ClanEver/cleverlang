@@ -1,0 +1,3 @@
+# The Redis-compatible key-value server (apps/kv/README.md).
+[package]
+name = "kv"

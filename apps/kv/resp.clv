@@ -1,0 +1,686 @@
+package kv
+
+// RESP2, the Redis serialization protocol: an incremental command parser for the server, a
+// general value decoder and an encoder, and their laws.
+//
+//   parseCommand(b, start, end, args)   one command of b[start, end): zero-copy (offset,
+//                                       length) pairs in `args`; incomplete, or an error
+//   decodeValue(b, start, end, depth)   any RESP2 value (what a client reads)
+//   encode(x, out)                      appends a value's RESP2 form
+//
+// The parser is total: on any bytes it returns, never traps (`@noabort`; it may only run
+// out of memory when it records arguments, a resource trap, and `args` grows by at most one
+// pair per 4 input bytes, so its size is bounded by the input, whatever lengths the input
+// claims). Lengths are bounded: an array of at most `maxArgs` elements, a bulk string of at
+// most `maxBulk` bytes, an inline command or a length line of at most `maxInline` bytes;
+// anything larger is a protocol error, as in Redis.
+
+const maxArgs: U64 = 1048576u64
+const maxBulk: U64 = 536870912u64
+const maxInline: U64 = 65536u64
+
+// Results of parseCommand other than a new offset: `start` itself means incomplete (more
+// bytes are needed); an error is respErr + its kind.
+const respErr: U64 = 18446744073709551600u64
+const errMultibulkLen: U64 = 1u64     // `*` not followed by a valid count
+const errBulkLen: U64 = 2u64          // `$` not followed by a valid length
+const errExpectedDollar: U64 = 3u64   // an element of a command that is not a bulk string
+const errInlineTooBig: U64 = 4u64     // an inline command (or a length line) too long
+const errBadCrlf: U64 = 5u64          // a bulk string not followed by CR LF
+
+// the message a client sees for a protocol error
+fun respErrorText(kind: U64, out: &mut Buf<U8>) {
+  if (kind == errMultibulkLen) { out.append(b"-ERR Protocol error: invalid multibulk length\r\n") }
+  else if (kind == errBulkLen) { out.append(b"-ERR Protocol error: invalid bulk length\r\n") }
+  else if (kind == errExpectedDollar) { out.append(b"-ERR Protocol error: expected '$', got something else\r\n") }
+  else if (kind == errInlineTooBig) { out.append(b"-ERR Protocol error: too big inline request\r\n") }
+  else { out.append(b"-ERR Protocol error: bad bulk string terminator\r\n") }
+}
+
+// The non-negative decimal of b[i, j) when it is one (1 to 18 digits, so it fits), else
+// 2^64 - 1. A sign is not accepted (counts and lengths are never negative here; `*-1` and
+// `$-1` are null values, which a client never sends as a command).
+@noabort
+fun decimalAt(b: &Bytes, i: U64, j: U64): U64 {
+  val bad = 18446744073709551615u64
+  if (j <= i) { return bad }
+  if (j > b.len) { return bad }
+  if (j - i > 18u64) { return bad }
+  var x = 0u64
+  for (k in i until j) {
+    val c = b[k]
+    if (c < 48u8) { return bad }
+    if (c > 57u8) { return bad }
+    x = x *% 10u64 +% (c - 48u8).toU64()
+  }
+  x
+}
+
+// The offset of the first CR LF at or after i, below e; `e` when there is none yet, `e + 1`
+// when maxInline bytes from i hold none (an error: a line too long). Needs `e <= b.len`.
+@noabort
+fun lineEnd(b: &Bytes, i: U64, e: U64): U64 {
+  var k = i
+  for (n in 0u64 until maxInline) {
+    if (k >= e) { return e }
+    if (k >= b.len) { return e }
+    if (b[k] == 13u8) {
+      val k1 = k + 1u64
+      if (k1 >= e) { return e }
+      if (k1 < b.len) {
+        if (b[k1] == 10u8) { return k }
+      }
+    }
+    k = k + 1u64
+  }
+  e +% 1u64
+}
+
+// An inline command (`PING\r\n`, words separated by spaces or tabs), as Redis accepts from
+// telnet: its words as (offset, length) pairs; the offset after its line (which ends in LF,
+// or CR LF), `start` when the line is incomplete, or an error when it is too long.
+@noabort
+fun parseInline(b: &Bytes, start: U64, e: U64, args: &mut Buf<U64>): U64 {
+  var k = start
+  var stop = e
+  for (n in 0u64 until maxInline) {
+    if (k >= e) { break }
+    if (k >= b.len) { break }
+    if (b[k] == 10u8) {
+      stop = k
+      break
+    }
+    k = k + 1u64
+  }
+  if (stop >= e) {
+    if (e <= start) { return start }
+    if (e - start >= maxInline) { return respErr +% errInlineTooBig }
+    return start
+  }
+  // the words of b[start, stop), a CR before the LF being a separator
+  var inWord = false
+  var ws = start
+  for (w in start until stop) {
+    if (w < b.len) {
+      val c = b[w]
+      val space = c == 32u8 || c == 9u8 || c == 13u8
+      if (space) {
+        if (inWord) {
+          if (w >= ws) {
+            args.push(ws)
+            args.push(w - ws)
+          }
+          inWord = false
+        }
+      } else {
+        if (!inWord) {
+          inWord = true
+          ws = w
+        }
+      }
+    }
+  }
+  if (inWord) {
+    if (stop >= ws) {
+      args.push(ws)
+      args.push(stop - ws)
+    }
+  }
+  stop +% 1u64
+}
+
+// One command of b[start, end): the arguments as (offset, length) pairs of b in `args`
+// (cleared first). Returns the offset just after the command when it is complete, `start`
+// when more bytes are needed, or respErr + kind on a protocol error. An empty array (`*0`)
+// or an empty inline line is a complete command with no arguments.
+@noabort
+fun parseCommand(b: &Bytes, start: U64, end: U64, args: &mut Buf<U64>): U64 {
+  args.clear()
+  val e = if (end < b.len) end else b.len
+  if (start >= e) { return start }
+  if (start >= b.len) { return start }
+  if (b[start] != 42u8) { return parseInline(b, start, e, args) }
+  val l = lineEnd(b, start + 1u64, e)
+  if (l > e) { return respErr +% errInlineTooBig }
+  if (l == e) { return start }
+  val n = decimalAt(b, start + 1u64, l)
+  if (n > maxArgs) { return respErr +% errMultibulkLen }
+  if (e - l < 2u64) { return start }
+  var i = l + 2u64
+  for (k in 0u64 until n) {
+    if (i >= e) {
+      args.clear()
+      return start
+    }
+    if (i >= b.len) {
+      args.clear()
+      return start
+    }
+    if (b[i] != 36u8) {
+      args.clear()
+      return respErr +% errExpectedDollar
+    }
+    // the length line: one digit (`$3\r\n`) directly, else scanned
+    var m = e
+    var len = 0u64
+    var fast = false
+    if (e - i > 3u64) {
+      if (b.len - i > 3u64) {
+        if (b[i + 2u64] == 13u8) {
+          val d = b[i + 1u64]
+          if (d >= 48u8) {
+            if (d <= 57u8) {
+              fast = true
+              m = i + 2u64
+              len = (d - 48u8).toU64()
+            }
+          }
+        }
+      }
+    }
+    if (!fast) {
+      m = lineEnd(b, i + 1u64, e)
+      if (m > e) {
+        args.clear()
+        return respErr +% errInlineTooBig
+      }
+      if (m == e) {
+        args.clear()
+        return start
+      }
+      len = decimalAt(b, i + 1u64, m)
+    }
+    if (len > maxBulk) {
+      args.clear()
+      return respErr +% errBulkLen
+    }
+    // the data and its CR LF must be there: b[m + 2, m + 4 + len) within e
+    if (m > e) {
+      args.clear()
+      return start
+    }
+    if (e - m < len + 4u64) {
+      args.clear()
+      return start
+    }
+    val dat = m + 2u64
+    val after = dat + len
+    if (after >= b.len - 1u64) {
+      args.clear()
+      return start
+    }
+    if (b[after] != 13u8) {
+      args.clear()
+      return respErr +% errBadCrlf
+    }
+    if (b[after + 1u64] != 10u8) {
+      args.clear()
+      return respErr +% errBadCrlf
+    }
+    args.push(dat)
+    args.push(len)
+    i = after + 2u64
+  }
+  i
+}
+
+// ---- values -----------------------------------------------------------------------------
+
+// A RESP2 value. `Simple` and `Err` hold a line without CR or LF; `Nil` is the null bulk
+// string `$-1`, `NilArr` the null array `*-1`.
+enum Resp {
+  Simple(val s: Bytes),
+  Err(val s: Bytes),
+  Int(val n: I64),
+  Bulk(val b: Bytes),
+  Nil,
+  Arr(val items: RList),
+  NilArr
+}
+
+enum RList { End, More(val head: Resp, val tail: RList) }
+
+// ---- the encoder ------------------------------------------------------------------------
+
+// `x` in decimal
+fun writeU64(out: &mut Buf<U8>, x: U64) {
+  if (x < 10u64) {
+    out.push((x + 48u64).truncU8())
+    return
+  }
+  var digits: Array<U8, 20> = [0u8; 20]
+  var y = x
+  var n = 0u64
+  for (k in 0u64 until 20u64) {
+    if (y == 0u64) { break }
+    digits[k] = (y % 10u64 + 48u64).truncU8()
+    y = y / 10u64
+    n = k + 1u64
+  }
+  for (k in 0u64 until 20u64) {
+    if (k >= n) { break }
+    out.push(digits[n - 1u64 - k])
+  }
+}
+
+fun writeI64(out: &mut Buf<U8>, x: I64) {
+  if (x < 0i64) {
+    out.push(45u8)
+    // -x as an unsigned number, also for the least I64
+    writeU64(out, 0u64 -% x.truncU64())
+  } else {
+    writeU64(out, x.truncU64())
+  }
+}
+
+fun writeCrlf(out: &mut Buf<U8>) {
+  out.push(13u8)
+  out.push(10u8)
+}
+
+// `$<len>\r\n<bytes>\r\n`
+fun writeBulk(out: &mut Buf<U8>, s: &Bytes) {
+  out.push(36u8)
+  writeU64(out, s.len)
+  writeCrlf(out)
+  out.append(s)
+  writeCrlf(out)
+}
+
+// `:<n>\r\n`
+fun writeInt(out: &mut Buf<U8>, n: I64) {
+  out.push(58u8)
+  writeI64(out, n)
+  writeCrlf(out)
+}
+
+// `*<n>\r\n`
+fun writeArrayHeader(out: &mut Buf<U8>, n: U64) {
+  out.push(42u8)
+  writeU64(out, n)
+  writeCrlf(out)
+}
+
+fun writeNil(out: &mut Buf<U8>) { out.append(b"$-1\r\n") }
+
+// the bulk string b[off, off + len)
+fun writeBulkAt(out: &mut Buf<U8>, b: &Bytes, off: U64, len: U64) {
+  out.push(36u8)
+  writeU64(out, len)
+  writeCrlf(out)
+  out.append(b.sub(off, len))
+  writeCrlf(out)
+}
+
+// `+<s>\r\n`
+fun writeSimple(out: &mut Buf<U8>, s: &Bytes) {
+  out.push(43u8)
+  out.append(s)
+  writeCrlf(out)
+}
+
+// `-<s>\r\n`
+fun writeError(out: &mut Buf<U8>, s: &Bytes) {
+  out.push(45u8)
+  out.append(s)
+  writeCrlf(out)
+}
+
+fun writeOk(out: &mut Buf<U8>) { out.append(b"+OK\r\n") }
+
+fun rlen(xs: &RList): U64 = when (xs) {
+  RList.End -> 0u64
+  is RList.More -> 1u64 +% rlen(xs.tail)
+}
+
+fun encode(x: &Resp, out: &mut Buf<U8>) {
+  when (x) {
+    is Resp.Simple -> {
+      out.push(43u8)
+      out.append(x.s)
+      writeCrlf(out)
+    }
+    is Resp.Err -> {
+      out.push(45u8)
+      out.append(x.s)
+      writeCrlf(out)
+    }
+    is Resp.Int -> writeInt(out, x.n)
+    is Resp.Bulk -> writeBulk(out, x.b)
+    Resp.Nil -> writeNil(out)
+    is Resp.Arr -> {
+      writeArrayHeader(out, rlen(x.items))
+      encodeList(x.items, out)
+    }
+    Resp.NilArr -> out.append(b"*-1\r\n")
+  }
+}
+
+fun encodeList(xs: &RList, out: &mut Buf<U8>) {
+  when (xs) {
+    RList.End -> {}
+    is RList.More -> {
+      encode(xs.head, out)
+      encodeList(xs.tail, out)
+    }
+  }
+}
+
+// ---- the decoder ------------------------------------------------------------------------
+
+// xs reversed onto acc
+fun revOnto(xs: &RList, acc: RList): RList = when (xs) {
+  RList.End -> acc
+  is RList.More -> {
+    val next = RList.More(xs.head.share(), acc)
+    revOnto(xs.tail, next)
+  }
+}
+
+// The value at b[i, e), nested at most `depth` arrays deep: the value, with the offset after
+// it in `next`; null with `next` = i when more bytes are needed, or respErr + kind when the
+// bytes are not RESP2 (or nest deeper).
+fun decodeAt(b: &Bytes, i: U64, e0: U64, depth: U64, next: &mut U64): Resp? decreases (depth) {
+  next = i
+  val e = if (e0 < b.len) e0 else b.len
+  if (i >= e) { return null }
+  if (i >= b.len) { return null }
+  val t = b[i]
+  val l = lineEnd(b, i + 1u64, e)
+  if (l > e) {
+    next = respErr +% errInlineTooBig
+    return null
+  }
+  if (l == e) { return null }
+  val after = l + 2u64
+  if (t == 43u8 || t == 45u8) {
+    // a line: no CR or LF inside it (lineEnd stops at the first CR LF; a lone CR or LF is
+    // not a line's byte)
+    var line = Bytes()
+    line.append(b.sub(i + 1u64, l - i - 1u64))
+    for (x in line) {
+      if (x == 13u8 || x == 10u8) {
+        next = respErr +% errBadCrlf
+        return null
+      }
+    }
+    next = after
+    return if (t == 43u8) Resp.Simple(line) else Resp.Err(line)
+  }
+  if (t == 58u8) {
+    val n = parseI64(b, i + 1u64, l - i - 1u64)
+    if (n == null) {
+      next = respErr +% errBulkLen
+      return null
+    }
+    next = after
+    return Resp.Int(n)
+  }
+  if (t == 36u8) {
+    if (l == i + 3u64 && b[i + 1u64] == 45u8 && b[i + 2u64] == 49u8) {
+      next = after
+      return Resp.Nil
+    }
+    val len = decimalAt(b, i + 1u64, l)
+    if (len > maxBulk) {
+      next = respErr +% errBulkLen
+      return null
+    }
+    if (e - l < len + 4u64) { return null }
+    val stop = after + len
+    if (b[stop] != 13u8 || b[stop + 1u64] != 10u8) {
+      next = respErr +% errBadCrlf
+      return null
+    }
+    var s = Bytes()
+    s.append(b.sub(after, len))
+    next = stop + 2u64
+    return Resp.Bulk(s)
+  }
+  if (t == 42u8) {
+    if (l == i + 3u64 && b[i + 1u64] == 45u8 && b[i + 2u64] == 49u8) {
+      next = after
+      return Resp.NilArr
+    }
+    val n = decimalAt(b, i + 1u64, l)
+    if (n > maxArgs || depth == 0u64) {
+      next = respErr +% errMultibulkLen
+      return null
+    }
+    var acc: RList = RList.End
+    var pos = after
+    for (k in 0u64 until n) {
+      var at = pos
+      val item = decodeAt(b, pos, e, depth - 1u64, at)
+      if (item == null) {
+        next = if (at == pos) i else at
+        return null
+      }
+      acc = RList.More(item, acc)
+      pos = at
+    }
+    next = pos
+    return Resp.Arr(revOnto(acc, RList.End))
+  }
+  next = respErr +% errExpectedDollar
+  null
+}
+
+// The value at the start of b[start, end), at most 32 arrays deep, with `next` as decodeAt.
+fun decodeValue(b: &Bytes, start: U64, end: U64, next: &mut U64): Resp? =
+  decodeAt(b, start, end, 32u64, next)
+
+// ---- laws -------------------------------------------------------------------------------
+
+// a line has no CR and no LF
+fun isLine(s: &Bytes): Bool {
+  for (x in s) {
+    if (x == 13u8 || x == 10u8) { return false }
+  }
+  true
+}
+
+// the values RESP2 can carry: lines in simple strings and errors, at most 31 arrays deep
+fun encodable(x: &Resp, depth: U64): Bool = when (x) {
+  is Resp.Simple -> isLine(x.s)
+  is Resp.Err -> isLine(x.s)
+  is Resp.Int -> true
+  is Resp.Bulk -> true
+  Resp.Nil -> true
+  is Resp.Arr -> depth > 0u64 && encodableList(x.items, depth - 1u64)
+  Resp.NilArr -> true
+}
+
+fun encodableList(xs: &RList, depth: U64): Bool = when (xs) {
+  RList.End -> true
+  is RList.More -> encodable(xs.head, depth) && encodableList(xs.tail, depth)
+}
+
+// a and b are the same bytes
+fun bytesEq(a: &Bytes, b: &Bytes): Bool = a.len == b.len && sameAt(a, 0u64, b)
+
+// structural equality of values
+fun respEq(a: &Resp, b: &Resp): Bool = when (a) {
+  is Resp.Simple -> when (b) {
+    is Resp.Simple -> bytesEq(a.s, b.s)
+    else -> false
+  }
+  is Resp.Err -> when (b) {
+    is Resp.Err -> bytesEq(a.s, b.s)
+    else -> false
+  }
+  is Resp.Int -> when (b) {
+    is Resp.Int -> a.n == b.n
+    else -> false
+  }
+  is Resp.Bulk -> when (b) {
+    is Resp.Bulk -> bytesEq(a.b, b.b)
+    else -> false
+  }
+  Resp.Nil -> when (b) {
+    Resp.Nil -> true
+    else -> false
+  }
+  is Resp.Arr -> when (b) {
+    is Resp.Arr -> listEq(a.items, b.items)
+    else -> false
+  }
+  Resp.NilArr -> when (b) {
+    Resp.NilArr -> true
+    else -> false
+  }
+}
+
+fun listEq(a: &RList, b: &RList): Bool = when (a) {
+  RList.End -> when (b) {
+    RList.End -> true
+    else -> false
+  }
+  is RList.More -> when (b) {
+    is RList.More -> respEq(a.head, b.head) && listEq(a.tail, b.tail)
+    else -> false
+  }
+}
+
+// y is x
+fun isSome(y: Resp?, x: &Resp): Bool = y != null && respEq(y, x)
+
+fun encoded(x: &Resp): Bytes {
+  var out = Bytes()
+  encode(x, out)
+  out
+}
+
+// x decodes from its encoding, which the decoder consumes exactly
+fun roundTrips(x: &Resp): Bool {
+  val b = encoded(x)
+  var next = 0u64
+  val y = decodeValue(b, 0u64, b.len, next)
+  isSome(y, x) && next == b.len
+}
+
+// x decodes from its encoding followed by `rest`, and the decoder stops after it
+fun roundTripsBefore(x: &Resp, rest: &Bytes): Bool {
+  var b = encoded(x)
+  val n = b.len
+  b.append(rest)
+  var next = 0u64
+  val y = decodeValue(b, 0u64, b.len, next)
+  isSome(y, x) && next == n
+}
+
+// the first `cut` bytes (modulo the length) of x's encoding are incomplete
+fun prefixIsIncomplete(x: &Resp, cut: U64): Bool {
+  val b = encoded(x)
+  var next = 7u64
+  val k = if (b.len == 0u64) 0u64 else cut % b.len
+  val y = decodeValue(b, 0u64, k, next)
+  y == null && next == 0u64
+}
+
+// s with CR and LF replaced by spaces: a line
+fun lineOf(s: &Bytes): Bytes {
+  var b = Bytes()
+  for (x in s) { b.push(if (x == 13u8 || x == 10u8) 32u8 else x) }
+  b
+}
+
+// x with every simple string and error made a line
+fun clean(x: &Resp): Resp = when (x) {
+  is Resp.Simple -> Resp.Simple(lineOf(x.s))
+  is Resp.Err -> Resp.Err(lineOf(x.s))
+  is Resp.Int -> Resp.Int(x.n)
+  is Resp.Bulk -> Resp.Bulk(x.b.share())
+  Resp.Nil -> Resp.Nil
+  is Resp.Arr -> Resp.Arr(cleanList(x.items))
+  Resp.NilArr -> Resp.NilArr
+}
+
+fun cleanList(xs: &RList): RList = when (xs) {
+  RList.End -> RList.End
+  is RList.More -> RList.More(clean(xs.head), cleanList(xs.tail))
+}
+
+// decode(encode(x)) == x, on every value made encodable (the generator nests at most 6 deep)
+law roundTripClean(x: Resp): roundTrips(clean(x))
+
+// decode(encode(x)) == x
+law roundTrip(x: Resp): !encodable(x, 31u64) || roundTrips(x)
+
+// with bytes after it, too (pipelining)
+law roundTripPipelined(x: Resp, rest: Bytes): !encodable(x, 31u64) || roundTripsBefore(x, rest)
+
+// every proper prefix of an encoding is incomplete, never an error or another value
+law prefixIncomplete(x: Resp, cut: U64): !encodable(x, 31u64) || prefixIsIncomplete(x, cut)
+
+// a command (bulk strings in an array) encoded by a client, parsed by the server: the
+// arguments are the strings, located in place
+fun isBulk(r: &Resp): Bool = when (r) {
+  is Resp.Bulk -> true
+  else -> false
+}
+
+fun commandOf(xs: &RList): Bool = when (xs) {
+  RList.End -> true
+  is RList.More -> isBulk(xs.head) && commandOf(xs.tail)
+}
+
+// b[off, off + s.len) holds the bytes of s
+fun sameAt(b: &Bytes, off: U64, s: &Bytes): Bool {
+  if (off > b.len) { return false }
+  if (s.len > b.len - off) { return false }
+  for (k in 0u64 until s.len) {
+    if (b[off + k] != s[k]) { return false }
+  }
+  true
+}
+
+// b[off, off + len) is the bulk string r
+fun argIs(b: &Bytes, off: U64, len: U64, r: &Resp): Bool = when (r) {
+  is Resp.Bulk -> len == r.b.len && off <= b.len && len <= b.len - off && sameAt(b, off, r.b)
+  else -> false
+}
+
+fun argsMatch(b: &Bytes, args: &Buf<U64>, k: U64, xs: &RList): Bool = when (xs) {
+  RList.End -> k == args.len
+  is RList.More ->
+    k + 1u64 < args.len && argIs(b, args[k], args[k + 1u64], xs.head) &&
+    argsMatch(b, args, k + 2u64, xs.tail)
+}
+
+// the command `xs`, encoded and followed by `rest`, parses to its arguments in place
+fun parsesTo(xs: &RList, rest: &Bytes): Bool {
+  val x = Resp.Arr(xs.share())
+  var b = encoded(x)
+  val n = b.len
+  b.append(rest)
+  var args = Buf<U64>()
+  val r = parseCommand(b, 0u64, b.len, args)
+  r == n && argsMatch(b, args, 0u64, xs)
+}
+
+law parseCommandOfEncoding(xs: RList, rest: Bytes): !commandOf(xs) || parsesTo(xs, rest)
+
+// the parser never claims more input than it has, and records at most one argument per 4
+// bytes it consumed (so what it allocates is bounded by its input, whatever lengths the
+// input claims)
+fun boundedOn(b: &Bytes, start: U64, end: U64): Bool {
+  var args = Buf<U64>()
+  val r = parseCommand(b, start, end, args)
+  val e = if (end < b.len) end else b.len
+  r >= respErr ||
+    (r >= start && r <= (if (e > start) e else start) && args.len * 2u64 <= (r - start) + 2u64)
+}
+
+law parseBounded(b: Bytes, start: U64, end: U64): boundedOn(b, start, end)
+
+// the same on bytes that start like a command: `*<n>\r\n$`, then anything
+law parseBoundedCommand(n: U8, rest: Bytes): {
+  var b = Bytes()
+  b.push(42u8)
+  writeU64(b, (n % 5u8).toU64())
+  writeCrlf(b)
+  b.push(36u8)
+  b.append(rest)
+  boundedOn(b, 0u64, b.len)
+}

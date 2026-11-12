@@ -1,0 +1,83 @@
+#!/usr/bin/env bash
+# apps/kv: the Redis-compatible server (apps/kv/README.md).
+# 1. the laws: RESP2 round trips, the parser's bounds, the table against its Map model
+#    (`clever test`); the parser's @noabort obligations (`clever prove`);
+# 2. a session over the network oracle (apps/kv/tests/session.net: six clients, pipelined
+#    commands, expiry, lists, errors) on the interpreter, natively and on wasm, read whole
+#    and in pieces of 5 bytes, against the recorded transcripts;
+# 3. natively over TCP on localhost (skipped when the server cannot listen): a client that
+#    sends a 1 MiB value and 1000 pipelined commands in pieces of 7 bytes.
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+CLEVER=${CLEVER:-.lake/build/bin/clever}
+NODE=${NODE:-node}
+OUT=$PWD/out/kv
+rm -rf "$OUT"
+mkdir -p "$OUT"
+K=apps/kv
+fail() { echo "kv: $*"; exit 1; }
+
+"$CLEVER" test $K/resp.clv --n 300 > "$OUT/resp.laws" || { cat "$OUT/resp.laws"; fail "RESP laws"; }
+"$CLEVER" test $K/table_laws.clv --n 150 > "$OUT/table.laws" || { cat "$OUT/table.laws"; fail "table laws"; }
+"$CLEVER" test $K/cmd_laws.clv --n 300 > "$OUT/cmd.laws" || { cat "$OUT/cmd.laws"; fail "command laws"; }
+"$CLEVER" prove $K/resp.clv -o "$OUT/resp.proofs.json" > "$OUT/resp.prove" 2>&1 || true
+for f in decimalAt lineEnd parseInline parseCommand; do
+  grep -q "^noabort *$f: noabort (excluding resource, boundary and host traps): proven" "$OUT/resp.prove" \
+    || { grep noabort "$OUT/resp.prove"; fail "@noabort $f not proven"; }
+done
+
+"$CLEVER" c $K/main.clv --exe -o "$OUT/kv"
+"$CLEVER" wasm $K/main.clv -o "$OUT/kv.wasm"
+n=0
+for chunk in 65536 5; do
+  want=$K/tests/session; [ $chunk = 5 ] && want=$K/tests/session5
+  for h in interp native wasm; do
+    d=$OUT/$h.$chunk
+    mkdir -p "$d"
+    case $h in
+      interp) "$CLEVER" run $K/main.clv main --net $K/tests/session.net --clock 1000000000 -- --seed 1 --chunk $chunk \
+                > "$d/out" 2> "$d/err" ;;
+      native) CLEVER_NET=$K/tests/session.net CLEVER_CLOCK=1000000000 "$OUT/kv" --seed 1 --chunk $chunk > "$d/out" 2> "$d/err" ;;
+      wasm) CLEVER_NET=$K/tests/session.net CLEVER_CLOCK=1000000000 "$NODE" tests/io/main.mjs "$OUT/kv.wasm" --seed 1 --chunk $chunk \
+                > "$d/out" 2> "$d/err" ;;
+    esac
+    cmp -s "$want.out" "$d/out" && cmp -s "$want.err" "$d/err" \
+      || { diff "$want.err" "$d/err" | head; fail "the oracle session ($h, chunk $chunk) differs"; }
+    n=$((n + 1))
+  done
+done
+
+tcp="skipped (cannot listen)"
+for attempt in 1 2 3; do
+  port=$((20000 + RANDOM % 20000))
+  "$OUT/kv" --port $port --seed 2 > "$OUT/tcp.out" 2> "$OUT/tcp.err" &
+  server=$!
+  for _ in $(seq 100); do
+    grep -q listening "$OUT/tcp.err" 2>/dev/null && break
+    kill -0 $server 2>/dev/null || break
+    sleep 0.05
+  done
+  if grep -q listening "$OUT/tcp.err"; then
+    python3 $K/tests/client.py $port || { kill $server; fail "the TCP client's replies differ"; }
+    kill $server; wait $server 2>/dev/null || true
+    # the append-only file: written by one server, replayed by the next
+    mkdir -p "$OUT/aof"
+    for round in 1 2; do
+      rm -f "$OUT/aof.err"
+      CLEVER_ROOT="$OUT/aof" "$OUT/kv" --port $port --seed 3 --aof kv.aof > /dev/null 2> "$OUT/aof.err" &
+      server=$!
+      for _ in $(seq 100); do grep -q listening "$OUT/aof.err" 2>/dev/null && break; sleep 0.05; done
+      if [ $round = 1 ]; then
+        python3 $K/tests/client.py $port aof-write || { kill $server; fail "the append-only file's writes"; }
+      else
+        python3 $K/tests/client.py $port aof-read || { kill $server; fail "the append-only file was not replayed"; }
+        grep -q 'replayed' "$OUT/aof.err" || { kill $server; fail "no replay reported"; }
+      fi
+      kill $server; wait $server 2>/dev/null || true
+    done
+    tcp="ok (and the append-only file replayed)"
+    break
+  fi
+  wait $server 2>/dev/null || true
+done
+echo "kv: laws ok, @noabort parser proven, $n oracle runs agree (interp, native, wasm), TCP on localhost $tcp"
