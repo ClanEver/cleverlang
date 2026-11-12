@@ -1,0 +1,1 @@
+a `const fun` may be evaluated at compile time, so it cannot call `host`

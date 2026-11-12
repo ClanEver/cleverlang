@@ -1,0 +1,50 @@
+// A `const fun` may call any function compile-time code may call (SPEC-v3 §16.9.3): the
+// run-time arithmetic, which takes references, computes the constants too, so no by-value
+// copy of it is needed.
+
+module Mod(P: U64) {
+  inline fun mul(a: &Array<U64, 2>, b: &Array<U64, 2>): Array<U64, 2> =
+    [a[0] * b[0] % P, a[1] * b[1] % P]
+  fun sq(a: Array<U64, 2>): Array<U64, 2> = mul(a, a)
+  // compile-time power through the run-time product
+  const fun pow(a: Array<U64, 2>, e: U32): Array<U64, 2> {
+    var r: Array<U64, 2> = [1, 1]
+    for (i in 0u32 until e) { r = mul(r, a) }
+    r
+  }
+  const G: Array<U64, 2> = [3, 5]
+  const G5: Array<U64, 2> = pow(G, 5)
+  // a constant initializer calls the run-time function directly
+  const G2: Array<U64, 2> = sq(G)
+}
+
+instance M97 = Mod(97)
+
+// a recursive logic function (not a `const fun`) reached from a `const fun`
+fun fib(n: U32): U64
+  decreases (n)
+{
+  if (n < 2u32) { n.toU64() } else { fib(n - 1) + fib(n - 2) }
+}
+
+const fun fibPlus(n: U32, k: U64): U64 = fib(n) + k
+
+const F20: U64 = fibPlus(20, 1)
+
+export fun g5(i: U32): U64 = M97.G5[i]
+
+export fun g2(i: U32): U64 = M97.G2[i]
+
+export fun f20(): U64 = F20
+
+// a `const fun` still runs at run time
+export fun fibPlusAt(n: U32, k: U64): U64 = fibPlus(n, k)
+
+// a generic function in a constant initializer and in a `const fun` (Mono runs before the
+// compile-time evaluation)
+fun <T> second(a: T, b: T): T = b
+const fun pick(a: Array<U64, 2>, b: Array<U64, 2>): Array<U64, 2> = second(a, b)
+const PICKED: Array<U64, 2> = pick([1, 2], [3, 4])
+const SECOND: U64 = second(10u64, 20u64) + PICKED[1]
+
+export fun picked(): U64 = SECOND

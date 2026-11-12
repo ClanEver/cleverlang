@@ -4369,6 +4369,8 @@ in the commit.
   is one byte (its discriminant) in every format, since no format defines `encodeTag` yet.
 - 2026-11-12 (`core-gaps`): §3.11: the laws of `Eq` and `Ord` are stated in the traits, so
   every impl carries them as tested laws (proofs not built); `clever test` generates sum types.
+- 2026-11-12 (`core-gaps`): §16.9.3, SPEC-v2 §3.1: a `const fun` calls any logic function;
+  compile-time evaluation runs Mono first.
 - 2026-11-12 (`core-gaps`): §16.9.2, SPEC-v2 §3.1: `type E = T` members of modules.
 - 2026-11-12 (`core-gaps`): §16.9.1, SPEC-v1 §4.2: tuples hold any value generic code
   holds; a tuple with a non-scalar component is the record `Tuple$n`.
@@ -4587,7 +4589,7 @@ products by the sparse lines. Remaining work: those, hash to curve, signing, the
    are `inline fun`s, so every compile-time constant (R^2, Frobenius coefficients, square
    root constants, the curve constants in Montgomery form) needs a second, by-value copy of
    the arithmetic: `cmul`, `cadd`, `cneg`, `cpow`, `ceq`, ... in `MontField`, `QuadExt`
-   and `CubicExt` (about 250 lines).
+   and `CubicExt` (about 250 lines). Fixed in the language: §16.9.3 (the duplicates are not removed yet).
 4. **Instance parameters are duck-typed, with no default or optional members.** The next
    layer's uses decide the interface, so `MontField` carries identity stubs (`frob`,
    `mulByGen`), `QuadExt` a `cgenPowHalfChar` and `CubicExt` a `sqrt` that always fails.
@@ -4666,6 +4668,35 @@ argument instance makes it.
 Tests: `tests/cases/gen_type_member` (array and record element types, a tower of three
 levels, a `type` member using an earlier one, a tuple of two `E`s; model in
 `tools/expects/generics.py`), `err_gen_type_{toplevel,missing,unknown}`.
+
+#### 16.9.3 `const fun` calls any logic function
+
+SPEC-v2 §3.1 as amended: the body of a `const fun` may call any function that compile-time
+code may call (§7.3): any logic function, including `inline fun`s with `&` parameters,
+recursion with a measure and other modules' members, but no `extern` (not even a `pure
+extern`), no capability member, no non-comptime `partial fun` and no `comptime fun` (a
+`const fun` also runs at run time). The error names the callee and why:
+`a const fun may be evaluated at compile time, so it cannot call host: ...`. Everything the
+evaluation reaches is checked as before, and a `const fun` is still by-value in its
+parameters and free of `Secret`. So a constant such as R^2 or a Frobenius coefficient is
+computed by the run-time `mul` and `pow`.
+
+A constant initializer (and so a `const fun` it calls) may also call generic functions,
+trait methods and associated constants: the compile-time evaluation runs Mono over the
+functions it reaches before lowering them (it lowered generic bodies before, and failed with
+`load of aggregate type T` or `function Tr.m has no body`), adding each impl function an
+instance resolves to.
+
+Tests: `tests/cases/gen_constfun_calls` (a `const fun` over a module's `inline fun` with
+`&` parameters, a constant initializer calling a run-time function, a recursive logic
+function under a `const fun`, generic calls in a `const fun` and an initializer; model in
+`tools/expects/generics.py`), `err_gen_const_calls_{extern,partial}`. The v2 test
+`err_gen_const_calls_fun` (a `const fun` calling a plain `fun`) is now a valid program and
+was removed.
+
+Not done: `MontField`, `QuadExt` and `CubicExt` still carry their by-value twins (`cmul`,
+`cadd`, `cpow`, ...); deleting them in favour of the run-time operations is left to the
+curvespeed stream with the tower rewrite below.
 
 Not done: `lib/crypto/towers.clv` still flattens its elements into `Array<U64, W>`.
 Rewriting it over `F.E` (`MontField` gets `type E = Array<U64, N>`, `QuadExt` and `CubicExt`

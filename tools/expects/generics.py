@@ -148,6 +148,25 @@ def register(m):
         ("widths", lambda: [2, 4, 8], [[]]),
     ]
 
+    # ------------------------------------------------------------- gen_constfun_calls
+    # SPEC-v3 §16.9.3: constants computed by `const fun`s that call run-time functions
+    def fib(n):
+        return n if n < 2 else fib(n - 1) + fib(n - 2)
+
+    G5 = [pow(3, 5, 97), pow(5, 5, 97)]
+
+    def g5(i):
+        if i >= 2:
+            raise Trap(m.OOB)
+        return G5[i]
+    CASE["gen_constfun_calls"] = [
+        ("g5", g5, [[0], [1], [2]]),
+        ("g2", lambda i: [9, 25][i], [[0], [1]]),
+        ("f20", lambda: fib(20) + 1, [[]]),
+        ("fibPlusAt", lambda n, k: add(64, fib(n), k), [[10, 2], [0, 0], [3, M64]]),
+        ("picked", lambda: 24, [[]]),
+    ]
+
     # ------------------------------------------------------------- gen_type_member
     # SPEC-v3 §16.9.2: Limbs(N, P) has `type E = Array<U64, N>` (limb i of ofU64(x) is
     # (x + i) mod P); Quad(F) is F[u] / (u^2 - 1) with `data E(c0: F.E, c1: F.E)`, and

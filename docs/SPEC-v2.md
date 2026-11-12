@@ -605,8 +605,9 @@ export fun fq_mul(out: &mut Array<U64, 4>, a: &Array<U64, 4>, b: &Array<U64, 4>)
   declarations first, then top-level ones. A module may use top-level declarations and
   other instances; it may not use itself or an instance of itself (error: cycle).
 - `const fun f(..): T`: an ordinary function that may also be **evaluated at compile time**
-  wherever a constant is required. Its parameters are by-value; its body may call only
-  `const fun`s and builtins, and may not use `extern`, `par for`, `@hw` functions or `Secret`.
+  wherever a constant is required. Its parameters are by-value; its body may call
+  any function compile-time code may call (SPEC-v3 §16.9.3: logic functions, no `extern`,
+  capability member or `partial fun`), and may not use `par for`, `@hw` functions or `Secret`.
   It is also callable at run time like any function.
 
 ### 3.2 Semantics
@@ -652,8 +653,8 @@ evaluation of the same `const fun` is tested by the `#guard`.
 `tests/cases/gen_*.clv`: two instances with different constants and array sizes; an
 instance argument computed by a `const fun`; a module law proven in both instances; a
 `requires` mentioning a parameter; a module using another instance. `err_gen_*.clv`:
-`export` in a module, an instance argument that is not constant, a `const fun` calling a
-non-`const` function, a trapping compile-time evaluation, a budget overrun, a cyclic
+`export` in a module, an instance argument that is not constant, a `const fun` calling an
+`extern` or a `partial fun` (SPEC-v3 §16.9.3), a trapping compile-time evaluation, a budget overrun, a cyclic
 constant, a self-instantiating module, an unknown member `Fq.nope`. `tools/gen_pasta.py` is
 deleted, and `tests/crypto/pasta_ref.py` checks `Fp.PINV`, `Fp.R2`, `Fq.PINV`, `Fq.R2`
 against Python's `pow`.

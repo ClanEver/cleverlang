@@ -921,7 +921,7 @@ structure FState where
   bindLabels : List (String × Labels) := []
   /-- The loops around the current statement, innermost first (`break`, SPEC-v2 §5.1). -/
   loops : List LoopKind := []
-  /-- Elaborating the body of a `const fun` (v2 §3.1): calls only `const fun`s. -/
+  /-- Elaborating the body of a `const fun` (v2 §3.1, SPEC-v3 §16.9.3). -/
   inConstFun : Bool := false
   /-- Smart casts in force, by unique name (SPEC-v3 §1.2). -/
   narrow : List (String × Narrow) := []
@@ -1978,6 +1978,17 @@ partial def resolveLen : Syntax.ArrayLen → ElabM Nat
       | _ => throwAt p s!"array length `{n}` must be an integer constant, but it has type {c.ty}"
     | _ => throwAt p s!"array length `{n}` is not a constant"
 
+/-- The trait tables Mono reads (`Program.traits`, `impls`, `genericImpls`). -/
+partial def monoTables : ElabM (List (String × List (String × Bool)) × List (String × Ty) ×
+    List (String × Ty × List String × List (String × List String))) := do
+  let s ← get
+  let traits := s.traits.map fun t => (t.name, t.methods)
+  let impls ← (s.impls.filter (·.tparams.isEmpty)).mapM fun i => do
+    pure (i.trait, ← resolveTy i.headTy)
+  let genericImpls ← (s.impls.filter (!·.tparams.isEmpty)).mapM fun i => do
+    pure (i.trait, ← withTvars i.tparams (resolveTy i.headTy), i.tparams, ← closeBounds i.bounds)
+  pure (traits, impls, genericImpls)
+
 /-- Compile-time evaluation (v2 §3.2) of constant `c`, whose initializer `init` (of type
 `ty`) calls the `const fun`s `roots`: the functions it reaches are elaborated, the
 initializer becomes the body of the function `c$ct`, and the reference interpreter runs the
@@ -2006,10 +2017,43 @@ partial def evalAtCompileTime (c : String) (pos : Pos) (ty : Ty) (init : Expr)
     modify fun s => { s with ctStack := s.ctStack.erase f }
     for (g, _) in ((← get).callGraph.lookup f).getD [] do
       todo := todo ++ [(g, f :: path)]
-  let s ← get
   let fn : Func := { pos, name := c ++ "$ct", params := [], ret := ty, body := some init }
-  let prog : Program := { consts := s.consts, datas := s.datas,
-                          funcs := s.funcs.filter (seen.contains ·.name) ++ [fn] }
+  -- generic functions, trait methods and associated constants (SPEC-v3 §16.9.4) reach Mono
+  -- first, as in the whole program; an instance that is an impl's own function is
+  -- elaborated and added until none is missing
+  let mut prog : Program := {}
+  let mut rounds := 0
+  repeat
+    let s ← get
+    let reached := s.funcs.filter (seen.contains ·.name)
+    let (traits, impls, genericImpls) ← monoTables
+    let p0 : Program := { datas := s.datas,
+                          funcs := reached.filter (·.tparams.isEmpty) ++ [fn],
+                          generics := reached.filter (!·.tparams.isEmpty),
+                          instances := s.instances, traits, impls, genericImpls }
+    let p1 ← match Mono.run p0 >>= Mono.runData with
+      | .ok p => pure p
+      | .error e => throwAt pos s!"compile-time evaluation of `{c}` failed: {e}"
+    prog := { p1 with consts := s.consts }
+    let defined := p1.funcs.map (·.name)
+    let missing := (p1.funcs.flatMap fun f => (f.codeExprs ++ f.decreases).flatMap Expr.callees)
+      |>.eraseDups |>.filter fun g => !defined.contains g && !seen.contains g
+    let mut more := false
+    let mut todo2 := missing
+    while !todo2.isEmpty do
+      let g := todo2.head!
+      todo2 := todo2.tail
+      if seen.contains g then continue
+      let some (.func d) ← findDecl? g | continue
+      if let some why := Comptime.notCallable d then
+        throwAt pos s!"compile-time evaluation of `{c}` reaches `{g}`: {why}"
+      seen := g :: seen
+      elabFunc d
+      more := true
+      for (h, _) in ((← get).callGraph.lookup g).getD [] do
+        todo2 := todo2 ++ [h]
+    rounds := rounds + 1
+    if !more || rounds > 100 then break
   let res : Except String Flow.Interp.RunResult := do
     let (m, _) ← Flow.Lower.lowerProgramWith prog
     let m ← Flow.Legalize.legalize .interp m true
@@ -3407,8 +3451,11 @@ partial def elabFunCall (p : Pos) (d : Syntax.FunDecl) (args : List Syntax.Arg)
     if let some why := Comptime.notCallable d then throwAt p why
   if d.isComptime && (← get).f.ctx != .constInit && !(← get).f.inComptime then
     throwAt p s!"`{d.name}` is a `comptime fun`: only constant initializers, array sizes, module arguments and other comptime functions can call it"
-  if (← get).f.inConstFun && !d.isConst then
-    throwAt p s!"a `const fun` may call only `const fun`s and builtins (call to `{d.name}`)"
+  -- SPEC-v3 §16.9.3: a `const fun` may call any function compile-time code may call (the
+  -- logic fragment without capabilities), not only other `const fun`s
+  if (← get).f.inConstFun then
+    if let some why := Comptime.notCallable d then
+      throwAt p s!"a `const fun` may be evaluated at compile time, so it cannot call `{d.name}`: {why}"
   if isTemplate d then return ← elabTemplateCall p d args exp tyArgs
   let sg ← getSig p d
   recordIx { pos := p, defPos := some d.pos, what := "fun", name := d.name }

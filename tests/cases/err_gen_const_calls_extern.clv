@@ -1,0 +1,6 @@
+// SPEC-v3 §16.9.3: a `const fun` may call logic functions, but no `extern`, not even a
+// `pure extern` (the interpreter has no meaning for it)
+fun hostRef(x: U64): U64 = x + 1
+pure extern fun host(x: U64): U64 models hostRef
+const fun f(x: U64): U64 = host(x)
+export fun h(x: U64): U64 = f(x)
