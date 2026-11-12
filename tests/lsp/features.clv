@@ -1,0 +1,41 @@
+// LSP test program for the features of tests/lsp/features.json: semantic tokens,
+// completion, signature help, references, rename, formatting and warnings.
+const LIMIT: U64 = 1000
+
+data Point(val x: U64, val y: U64)
+
+enum Shape { Dot, Circle(val r: U64) }
+
+fun Point.sum(this): U64 = this.x +% this.y
+
+module Acc(N: U64) {
+  fun scale(a: U64): U64 = a *% N
+}
+
+instance Ten = Acc(10)
+
+fun area(s: Shape): U64 = when (s) {
+  Shape.Dot -> 0u64
+  is Shape.Circle -> s.r *% s.r *% 3u64
+}
+
+fun bump(xs: &mut Array<U64, 4>, k: U64) {
+  var total = 0u64
+  for (i in 0u64 until 4u64) {
+    xs[i] = xs[i] +% k
+    total = total +% xs[i]
+  }
+  if (total > LIMIT) {
+    val total = 0u64
+    xs[0] = total
+  }
+}
+
+export fun run(a: U64, b: U64): U64 {
+  val p = Point(a, b)
+  var acc = p.sum()
+  acc = acc +% Ten.scale(acc) +% area(Shape.Circle(a))
+  acc
+}
+
+law sum_comm(a: U64, b: U64): Point(a, b).sum() == Point(b, a).sum()

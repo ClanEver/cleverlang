@@ -814,6 +814,11 @@ structure Local where
   pos   : Pos := {}
   deriving Repr, Inhabited
 
+/-- The kind of a local for the position index (`Index.Entry.kind`). -/
+def LocalKind.tag : LocalKind → String
+  | .val => "val" | .var => "var" | .forVar => "for"
+  | .param .refMut => "param.mut" | .param _ => "param"
+
 def Local.mode (l : Local) : BorrowMode :=
   match l.kind with
   | .param m => m
@@ -1179,6 +1184,10 @@ def bindLocal (p : Pos) (n : String) (ty : Ty) (kind : LocalKind) : ElabM Local 
           s!"{outer.pos.line}:{outer.pos.col}; to update that variable write `{n} = …`")
         modify fun s => if s.warnings.contains w then s else { s with warnings := s.warnings ++ [w] }
   let u ← freshName n
+  -- the binding of a source name, for the position index (SPEC-v3 §7.6)
+  if !p.isNone && !n.contains '$' then
+    recordIx { pos := p, defPos := some p, what := "decl", name := n, kind := kind.tag,
+               ty := some (toString ty) }
   let l : Local := { uname := u, ty, kind, pos := p }
   modifyF fun f => { f with scopes := ((n, l) :: cur) :: f.scopes.tail }
   pure l
@@ -2759,7 +2768,7 @@ partial def elabFieldRecv (r : Syntax.Expr) : ElabM Expr := do
   | .ident q x =>
     if let some l ← lookupLocal? x then
       if (← heapRecE l.ty) then
-        recordIx { pos := q, defPos := some l.pos, what := "local", name := x }
+        recordIx { pos := q, defPos := some l.pos, what := "local", name := x, kind := l.kind.tag }
         return .var l.ty l.uname l.mode
     elabExpr r none
   | .field .. =>
@@ -2774,7 +2783,7 @@ partial def elabIdent (p : Pos) (n : String) (exp : Option Ty) : ElabM Expr := d
     throwAt p s!"`{n}` is a function parameter: a function-typed value is second class, it can be called or passed on to a template, not stored, returned or used as a value (SPEC-v3 §3.5)"
   match ← lookupLocal? n with
   | some l =>
-    recordIx { pos := p, defPos := some l.pos, what := "local", name := n }
+    recordIx { pos := p, defPos := some l.pos, what := "local", name := n, kind := l.kind.tag }
     if l.ty.isSlice then throwAt p sliceMsg
     if ← heapTyE l.ty then
       -- reading a heap variable as a value moves it (SPEC-v3 §2.3)
@@ -6918,6 +6927,7 @@ partial def elabLValue : Syntax.LValue → ElabM Place
   | .var p n => do
     match ← lookupLocal? n with
     | some l =>
+      recordIx { pos := p, defPos := some l.pos, what := "local", name := n, kind := l.kind.tag }
       match l.kind with
       | .var | .param .refMut => pure (.var l.ty l.uname l.mode)
       | k => throwAt p s!"cannot assign to `{n}`: it is {describeKind (some k)}"

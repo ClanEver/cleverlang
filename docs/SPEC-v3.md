@@ -3005,6 +3005,37 @@ another file of a package build (§8.1); symbols are the top-level declarations.
 expression types, name uses and binding positions (`Core.Index`); it is off unless
 `Driver.frontendWith src true` asks.
 
+As built (`vscode`, `Clever/Lsp/Server.lean`, `editors/vscode/`): the index also records
+each binding of a source name (`what = "decl"`: parameter, `val`, `var`, loop variable,
+with its type and `kind`), the kind of each local use, and the root of each assignment
+target. On that the server adds `textDocument/formatting` (`Fmt.format`, one whole-document
+edit; a text that does not lex is a `RequestFailed` error); `semanticTokens/full` (legend
+`namespace type struct enum interface typeParameter parameter variable property enumMember
+function method law`, modifiers `declaration readonly mutable defaultLibrary`): names the
+index resolves by what they are (a `var` or `&mut` parameter is `mutable`, a `val`, loop
+variable or constant `readonly`, a call recorded at its receiver is the method name after
+the `.`), declarations from the AST, the rest by spelling (declared and built-in type names,
+`E.V` variants, `.f` properties, `.m(` methods); `completion`: locals bound earlier in the
+enclosing declaration, top-level names, built-in types and keywords, after `x.` the fields
+and methods of `x`'s type (generated `Map`/`Set` methods included), after `X.` an instance's
+members or an enum's variants; `signatureHelp`: the function, method, instance member or
+record constructor whose `(` encloses the cursor, with the active parameter; `references`,
+`prepareRename` and `rename` within the file: locals, parameters, constants and functions
+through the index, types, enums, traits, modules, instances and laws declared in the file by
+spelling; fields are not supported. Completion and signature help use the last version of
+the document that elaborated, so they work while the text being typed does not compile.
+Rename needs a compiling file (a fresh index), refuses a name that is not an identifier, a
+top-level name already taken, a name bound in a declaration where the renamed name occurs,
+and a top-level name of a package file (the build's other files are not edited).
+Diagnostics: the first error, as before, or the front end's warnings (SPEC-v1 §12.1, such as a `val` shadowing a `var`).
+Only one error, because each pass is `Except String` and stops at its first error;
+reporting more would need error recovery in the parser and Elab, not cheap. Tested by a
+second transcript (`tests/lsp/features.json`, checked by hand when recorded). The VS Code
+extension (`editors/vscode`, a TextMate grammar generated from the lexer's word lists and
+checked against `Clever/Syntax` by its tests, snippets, commands for `run`, `test`, `prove`,
+`trust`, `fmt` and `c`) is the client; `tests/run.sh` runs its grammar tests when `node` is
+installed.
+
 ### 7.7 Law-quality tools
 
 `clever laws F.clv` (mutation testing already exists as `clever spec-mutate`):
@@ -4549,6 +4580,9 @@ in the commit.
   annotation is removed in favour of the type `FastF32` (native fast math on Metal, IEEE on
   the CPU targets; explicit `.fast()`/`.exact()`; rejected under `@consensus`; no `Eq`/`Ord`;
   no law over it) and `~ulp N` expectations. No `FastF64` (the GPU has no `F64`).
+- 2026-11-12 (`vscode`): §7.6 as built: formatting, semantic tokens, completion, signature
+  help, references and rename in `clever lsp`, warnings as diagnostics; the index records
+  bindings; the VS Code extension `editors/vscode`.
 
 ## 16. curvekit: fields and curves
 
