@@ -8,10 +8,32 @@ enum Ordering { Less, Equal, Greater }
 
 trait Eq {
   fun eq(&this, other: &This): Bool
+
+  // an equivalence (SPEC-v3 §3.4, §3.6): stated for every impl, tested by `clever test`
+  law reflexive(a: This): eq(a, a)
+  law symmetric(a: This, b: This): eq(a, b) == eq(b, a)
+  law transitive(a: This, b: This, c: This): !(eq(a, b) && eq(b, c)) || eq(a, c)
 }
 
 trait Ord: Eq {
   fun compare(&this, other: &This): Ordering
+
+  // a total order agreeing with `eq` (SPEC-v3 §3.4): `compare(a, b)` is `Equal` exactly
+  // when `eq(a, b)`, swapping the operands swaps `Less` and `Greater` (antisymmetry and
+  // totality, `compare` being a function), and `<=` is transitive
+  law consistent(a: This, b: This): orderingIs(compare(a, b), 1u8) == eq(a, b)
+  law antisymmetric(a: This, b: This): orderingIs(compare(a, b), 0u8) ==
+    orderingIs(compare(b, a), 2u8)
+  law leTransitive(a: This, b: This, c: This):
+    orderingIs(compare(a, b), 2u8) || orderingIs(compare(b, c), 2u8) ||
+    !orderingIs(compare(a, c), 2u8)
+}
+
+// Is `o` `Less` (0), `Equal` (1) or `Greater` (2)?
+fun orderingIs(o: Ordering, k: U8): Bool = when (o) {
+  Ordering.Less -> k == 0u8
+  Ordering.Equal -> k == 1u8
+  Ordering.Greater -> k == 2u8
 }
 
 impl Eq for Bool {

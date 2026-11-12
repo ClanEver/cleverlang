@@ -1546,11 +1546,22 @@ every derived one (`roundtrip` of a derived record or enum needs `Arbitrary`; th
 on chosen values). Not built: `Bytes`, `String`, `Buf<T>` (compact length prefix) and `Map`
 codecs, which need heap values in `Result` payloads (§2.12), the recorded vectors of
 `tests/vectors/scale/`, the generated proofs of the derived laws (they are tested), and
-`Codec` derive on a value class with `requires`. **Not built yet:** `Option`/`Result` as
+`Codec` derive on a value class with `requires`. Laws of `Eq` and `Ord` (stream `core-gaps`,
+2026-11-12): `trait Eq` states `reflexive`, `symmetric` and `transitive`, `trait Ord` states
+`consistent` (`compare(a, b)` is `Equal` exactly when `eq(a, b)`), `antisymmetric` (`Less` one
+way exactly when `Greater` the other, which with `compare` being a function is also totality)
+and `leTransitive`, so every impl, derived, user or prelude, gets the six as laws
+`Eq.reflexive<H>`.. (§3.4 trait laws) and `clever test` checks them; `clever test` and the
+law tools now generate enums, `Option` and `Result` (each variant, fields from their own
+generators; recursive sum types are not generated), so derived laws on enums are tested too
+(`tests/laws/eq_ord`: the derived and scalar impls pass, a `compare` that disagrees with `eq`
+and a cyclic order are found). They are tested, not proven: the generated `decide`/`simp`
+proofs and `Eq.lawful` in the Lean model are not built, and the laws of a generic impl
+(`Eq for Box<T>`) are stated only through its users' instances, not generically.
+**Not built yet:** `Option`/`Result` as
 ordinary prelude enums (they stay the built-in generic enums of §0.7, which behave the same;
 the move is cosmetic and waits for a prelude file), the generic statement of a trait law (each impl's instance is stated) and laws
-of generic impls, `Eq.lawful` and the derived laws (reflexivity, symmetry, the total-order
-laws), `Arbitrary`, the heap codecs (above), `Eq`/`Ord`
+of generic impls, `Eq.lawful` and the proofs of the derived laws (they are stated and tested, above), `Arbitrary`, the heap codecs (above), `Eq`/`Ord`
 impls for arrays and tuples (the operators on arrays exist; a type parameter cannot be
 instantiated at an array where `T: Eq` is required, and tuples, which are only results,
 have no `==`), `by` on value classes (they wait for `data` D3) and on generic records,
@@ -4101,6 +4112,8 @@ in the commit.
   `Clever/Prelude/codec.clv` (not `lib/std/`), SCALE for integers, `Bool` and `Compact<T>`, and
   `@derive(Codec<F>)` on records, enums, value classes and generic types; a derived enum's tag
   is one byte (its discriminant) in every format, since no format defines `encodeTag` yet.
+- 2026-11-12 (`core-gaps`): §3.11: the laws of `Eq` and `Ord` are stated in the traits, so
+  every impl carries them as tested laws (proofs not built); `clever test` generates sum types.
 ---
 
 ## Appendix A. Decisions

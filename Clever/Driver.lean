@@ -157,7 +157,7 @@ def withPrelude (prog : Syntax.Program) (src : String)
   if taken.isEmpty && maps.isEmpty then return prog
   return ⟨prog.decls ++ (decls.filter fun (d, _) => taken.contains d.name).map (·.1) ++ maps⟩
 
-/-- The text of `Clever/Prelude/ord.clv`: `Ordering`, `Eq`, `Ord` and their impls for
+/-- The text of `Clever/Prelude/ord.clv`: `Ordering`, `Eq`, `Ord` (with their laws) and their impls for
 integers and `Bool` (SPEC-v3 §3.4, §3.6). -/
 def ordPrelude : String := include_str "Prelude/ord.clv"
 

@@ -1,0 +1,38 @@
+// The laws of `Eq` and `Ord` (SPEC-v3 §3.4, §3.6) are stated for every impl: the derived
+// ones and the scalar ones hold; `Wrap`'s `compare` ignores the high byte while its `eq` does
+// not (`consistent` fails), and `Loop`'s order is cyclic (`leTransitive` fails).
+
+@derive(Eq, Ord)
+enum Shape { Dot, Circle(val r: U8), Rect(val w: U8, val h: I8) }
+
+@derive(Eq, Ord)
+data Tagged(val s: Shape, val k: Bool)
+
+data Wrap(val v: U16)
+
+impl Eq for Wrap {
+  fun eq(&this, other: &Wrap): Bool = this.v == other.v
+}
+
+impl Ord for Wrap {
+  fun compare(&this, other: &Wrap): Ordering = (this.v & 255u16).compare(other.v & 255u16)
+}
+
+enum Loop { A, B, C }
+
+impl Eq for Loop {
+  fun eq(&this, other: &Loop): Bool = this.rank() == other.rank()
+}
+
+impl Ord for Loop {
+  fun compare(&this, other: &Loop): Ordering {
+    val d = (other.rank() +% 3u8 -% this.rank()) % 3u8
+    if (d == 0u8) Ordering.Equal else if (d == 1u8) Ordering.Less else Ordering.Greater
+  }
+}
+
+fun Loop.rank(this): U8 = when (this) {
+  Loop.A -> 0u8
+  Loop.B -> 1u8
+  Loop.C -> 2u8
+}
