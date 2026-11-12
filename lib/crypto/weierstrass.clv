@@ -17,7 +17,8 @@ package crypto
 // scan that touches every entry.
 
 module ShortWeierstrass(F: MontField, S: MontField, A: Array<U64, F.W>, B: Array<U64, F.W>,
-  GX: Array<U64, F.W>, GY: Array<U64, F.W>) {
+  GX: Array<U64, F.W>, GY: Array<U64, F.W>, BETA: Array<U64, F.W>, LAMBDA: Array<U64, S.W>, MB1: Array<U64, S.W>, MB2: Array<U64, S.W>,
+  G1: Array<U64, S.W>, G2: Array<U64, S.W>) {
   data Point(val x: Array<U64, F.W>, val y: Array<U64, F.W>, val z: Array<U64, F.W>)
   // A point with a validity flag (decoding, conversion of the identity to affine).
   data CheckedPoint(val ok: Bool, val p: Point)
@@ -315,9 +316,12 @@ module ShortWeierstrass(F: MontField, S: MontField, A: Array<U64, F.W>, B: Array
   inline fun dbl5(p: Point): Point = dbl(dbl(dbl(dbl(dbl(p)))))
 
   // [k] p for a plain integer k (S.W little-endian limbs, any value), constant time in k
-  // and p: signed 5-bit windows from the top, five doublings and one table addition per
+  // and p: by the endomorphism where the curve has one, else `mulPlain`.
+  fun mul(p: Point, k: Array<U64, S.W>): Point = if (HAS_GLV) { mulGlv(p, k) } else { mulPlain(p, k) }
+
+  // [k] p: signed 5-bit windows from the top, five doublings and one table addition per
   // window.
-  fun mul(p: Point, k: Array<U64, S.W>): Point {
+  fun mulPlain(p: Point, k: Array<U64, S.W>): Point {
     val t = table(p)
     var r = lookup(t, window(k, NW - 1))
     for (w in 1u32 until NW) {
@@ -334,6 +338,91 @@ module ShortWeierstrass(F: MontField, S: MontField, A: Array<U64, F.W>, B: Array
     for (w in 1u32 until NW) {
       val i = NW - 1 - w
       r = add(add(dbl5(r), lookup(tp, window(k1, i))), lookup(tq, window(k2, i)))
+    }
+    r
+  }
+
+  // ---- the GLV endomorphism (Gallant, Lambert, Vanstone, CRYPTO 2001) ------------------
+  //
+  // For a curve with a = 0 and p = 1 mod 3 (secp256k1), (x, y) -> (beta x, y) is [lambda]
+  // on the group, beta a cube root of unity in F and lambda one in S. BETA is beta (all
+  // zero: no endomorphism, the plain windows), LAMBDA, MB1 = -b1, MB2 = -b2, G1 and G2
+  // (libsecp256k1's `secp256k1_scalar_split_lambda`): k = k1 + k2 lambda mod n with
+  // c1 = round(k g1 / 2^(64 (S.W + 2))), c2 = round(k g2 / 2^(64 (S.W + 2))),
+  // k2 = c1 (-b1) + c2 (-b2), k1 = k - k2 lambda, and |k1|, |k2| < 2^(32 S.W) (below 2^128
+  // for secp256k1, proven there and checked in tests/crypto/ecdsa_ref.py). Both halves
+  // share one chain of 32 S.W doublings: half the doublings of `mulPlain`.
+
+  const HAS_GLV: Bool = !F.ceq(BETA, F.ZERO)
+  const BETAM: Array<U64, F.W> = F.cmont(BETA)
+  const NH: U32 = 32 * S.W / 5 + 1                    // windows of a half
+  const SW2: U32 = 2 * S.W
+
+  // round(k g / 2^(64 (S.W + 2))) for plain k and g (S.W limbs each), constant time.
+  fun mulShiftRound(k: &Array<U64, S.W>, g: &Array<U64, S.W>): Array<U64, S.W> {
+    var t: Array<U64, SW2> = [0; SW2]
+    for (i in 0u32 until S.W) {
+      var c = 0u64
+      for (j in 0u32 until S.W) {
+        val lo = k[j] *% g[i]
+        val hi = mulHi(k[j], g[i])
+        val (s1, c1) = addCarry(t[i + j], lo, false)
+        val (s2, c2) = addCarry(s1, c, false)
+        t[i + j] = s2
+        c = hi +% select(c1, 1u64, 0u64) +% select(c2, 1u64, 0u64)
+      }
+      t[i + S.W] = c
+    }
+    var r: Array<U64, S.W> = [0; S.W]
+    var cy = (t[S.W + 1] >> 63) == 1u64             // the rounding bit
+    for (i in 0u32 until S.W - 2) {
+      val (v, co) = addCarry(t[S.W + 2 + i], 0, cy)
+      r[i] = v
+      cy = co
+    }
+    r
+  }
+
+  // x > (n - 1) / 2 for a plain x < n
+  inline fun high(x: &Array<U64, S.W>): Bool {
+    var b = false
+    for (i in 0u32 until S.W) {
+      val (_, bo) = subBorrow(S.HALF[i], x[i], b)
+      b = bo
+    }
+    b
+  }
+
+  // [k] p by the endomorphism, constant time in k and p.
+  fun mulGlv(p: Point, k0: Array<U64, S.W>): Point {
+    // k mod n (k < 2^(64 S.W) < 2 n), then the split; plain residues throughout (a
+    // Montgomery product of a Montgomery-form and a plain factor is the plain product)
+    var d: Array<U64, S.W> = [0; S.W]
+    var bo = false
+    for (i in 0u32 until S.W) {
+      val (v, o) = subBorrow(k0[i], S.M[i], bo)
+      d[i] = v
+      bo = o
+    }
+    val k = S.choose(bo, k0, d)
+    val c1 = mulShiftRound(k, G1)
+    val c2 = mulShiftRound(k, G2)
+    val r2 = S.add(S.mul(S.toMont(c1), MB1), S.mul(S.toMont(c2), MB2))
+    val r1 = S.sub(k, S.mul(S.toMont(r2), LAMBDA))
+    val n1 = high(r1)
+    val n2 = high(r2)
+    val k1 = S.choose(n1, S.neg(r1), r1)
+    val k2 = S.choose(n2, S.neg(r2), r2)
+    // tables of p and of lambda p = (beta X : Y : Z), the halves' signs folded in
+    val t1 = table(Point(p.x, F.choose(n1, F.neg(p.y), p.y), p.z))
+    var t2 = t1
+    for (j in 0u32 until 16) {
+      t2[j] = Point(F.mul(t1[j].x, BETAM), F.choose(n1 != n2, F.neg(t1[j].y), t1[j].y), t1[j].z)
+    }
+    var r = add(lookup(t1, window(k1, NH - 1)), lookup(t2, window(k2, NH - 1)))
+    for (w in 1u32 until NH) {
+      val i = NH - 1 - w
+      r = add(add(dbl5(r), lookup(t1, window(k1, i))), lookup(t2, window(k2, i)))
     }
     r
   }

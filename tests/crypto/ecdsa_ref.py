@@ -184,6 +184,12 @@ def cases(native):
         ks = [1, 2, 3, C.n - 1, C.n - 2, 2**64 + 5] + [rng.randrange(1, C.n) for _ in range(20 if native else 1)]
         for k in ks if native else ks[:2] + ks[-1:]:
             out.append(mulg_call(name, C, k))
+        # edges of the signed windows and of the GLV split: scalars at and above n, all-ones,
+        # the halves' extremes, digits of +-16 everywhere
+        if native:
+            top = 2**(8 * C.size)
+            for k in edge_scalars(C, top):
+                out.append(mulg_call(name, C, k))
         # ECDSA, Wycheproof
         data = load(spec["ecdsa"])
         sel = []
@@ -222,7 +228,67 @@ def cases(native):
                     else:
                         sel.append(head + f"true\nout = {show(got)}")
             out += sel if native else [s for s in sel if "\ntrue" in s][:1] + [s for s in sel if "\nfalse" in s][:1]
+        # ECDH on a curve without Wycheproof ECDH vectors: against the model
+        if not spec["ecdh"]:
+            rng = random.Random(f"ecdh-{name}")
+            s = C.size
+            ds = [1, 2, C.n - 1, C.n + 1, 2**(8 * s) - 1, C.n // 2] + [rng.randrange(1, C.n) for _ in range(12)]
+            for i, d in enumerate(ds if native else ds[-1:]):
+                Q = C.mul(rng.randrange(1, C.n), C.G)
+                pub = C.encode(Q)
+                if i % 3 == 2:                 # compressed
+                    pub = bytes([2 + (Q[1] & 1)]) + Q[0].to_bytes(s, "big")
+                got = C.shared(d, pub)
+                buf = (pub + bytes(1 + 2 * s))[:1 + 2 * s]
+                out.append(f">>> {name}_ecdh {lst(bytes(s))} {lst(d.to_bytes(s, 'big'))} {lst(buf)} {len(pub)}\n"
+                           + f"true\nout = {show(got)}")
     return out
+
+
+# secp256k1's endomorphism split (lib/crypto/weierstrass.clv `mulGlv`, libsecp256k1's
+# secp256k1_scalar_split_lambda): k = k1 + k2 lambda mod n with |k1|, |k2| < 2^128, which
+# the 26 signed windows of a half need.
+K256_GLV = dict(
+    lam=0x5363AD4CC05C30E0A5261C028812645A122E22EA20816678DF02967C1B23BD72,
+    beta=0x7AE96A2B657C07106E64479EAC3434E99CF0497512F58995C1396C28719501EE,
+    mb1=0xE4437ED6010E88286F547FA90ABFE4C3,
+    mb2=0xFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFE8A280AC50774346DD765CDA83DB1562C,
+    g1=0x3086D221A7D46BCDE86C90E49284EB153DAA8A1471E8CA7FE893209A45DBB031,
+    g2=0xE4437ED6010E88286F547FA90ABFE4C4221208AC9DF506C61571B4AE8AC47F71)
+
+
+def glv_split(C, k):
+    g = K256_GLV
+    k %= C.n
+    c1 = (k * g["g1"] + 2**383) >> 384
+    c2 = (k * g["g2"] + 2**383) >> 384
+    r2 = (c1 * g["mb1"] + c2 * g["mb2"]) % C.n
+    r1 = (k - r2 * g["lam"]) % C.n
+    return r1, r2
+
+
+def edge_scalars(C, top):
+    ks = [C.n, C.n + 1, C.n + 2, top - 1, top - 2, C.n // 2, C.n // 2 + 1, top // 2,
+          sum(16 << (5 * i) for i in range(52)) % top, sum(15 << (5 * i) for i in range(52)) % top,
+          sum(31 << (5 * i) for i in range(52)) % top, 2**128 - 1, 2**128, 2**129 + 1]
+    if C.p == CURVES["k256"]["p"]:
+        g = K256_GLV
+        assert pow(g["lam"], 3, C.n) == 1 and pow(g["beta"], 3, C.p) == 1
+        assert C.mul(g["lam"], C.G) == (g["beta"] * C.G[0] % C.p, C.G[1])
+        rng = random.Random("glv")
+        worst = []
+        for k in ks + [rng.randrange(top) for _ in range(20000)]:
+            r1, r2 = glv_split(C, k)
+            assert (r1 + r2 * g["lam"] - k) % C.n == 0
+            m = max(min(r1, C.n - r1), min(r2, C.n - r2))
+            assert m < 2**128, hex(k)
+            worst.append((m, k))
+        worst.sort(reverse=True)
+        ks += [k for _, k in worst[:4]]
+        # halves at the sign boundary (r near n / 2) and the extremes of each half
+        ks += [(C.n // 2) * g["lam"] % C.n, (C.n // 2 + 1) * g["lam"] % C.n, (2**128 - 1) * g["lam"] % C.n,
+               (C.n - 2**127) % C.n]
+    return [k for k in ks if 0 < k < top and k % C.n]
 
 
 def main():
