@@ -1027,7 +1027,7 @@ write into a block another reference sees.
 | The heap runtime (Flow helpers + allocator) refines the `Array T` model | tested (differential); proof target of §11.4 (until then the trust report lists `heap runtime refines model: tested`) |
 | `out of memory` and `stack overflow` at the same point on every backend | tested (`tests/cases/mem_limit_*` on interp, C, wasm-c with `-O0` and `-O3`) |
 | Real stack ≥ abstract stack | checked per build by `--check-stack` (§6.6), else tested |
-| `Map` operations keep keys sorted; `get` after `set` | proven in the model prelude (`Clever.Map` lemmas, under the hypothesis that `K`'s `Ord` is a lawful total order, which a `Map<K, _>` requires to be proven, §2.2) and laws in `lib/std/map.clv` |
+| `Map` operations keep keys sorted; `get` after `set` | (built: proven of `Clever/Model/Map.lean`; the compiled map is tested against the same laws, `tests/cases/heap_map_laws`) proven in the model prelude (`Clever.Map` lemmas, under the hypothesis that `K`'s `Ord` is a lawful total order, which a `Map<K, _>` requires to be proven, §2.2) and laws in `lib/std/map.clv` |
 | `--trap=return` + `clv_reset` restores the post-init state | tested (`tests/heap/reset/`) |
 
 ### 2.11 Required tests
@@ -1121,9 +1121,19 @@ O(n) insert and remove; the operations are Clever functions generated per key/va
 (`Core/MapGen.lean`) and appended like the prelude; Elab types a map `adt "std$Map" [K, V]`
 and erases it to `Bytes` with `String`, so moves, drops, `share()` and copy-on-write are
 those of `Bytes` (`tests/cases/heap_map.clv`, `err_heap_map_*`). Not built: other key and
-value types (heap values: they need heap elements), a `Map` at the host ABI, the `Clever.Map` sorted-list model and its lemmas (the Lean
-model of a map is its bytes, so map laws are not stated yet; laws cannot take heap
-parameters).
+value types (heap values: they need heap elements), a `Map` at the host ABI, and the use
+of the `Clever.Map` model by the generated Lean model of a program (which still represents
+a map by its bytes; laws cannot take heap parameters).
+The `Map`/`Set` model and its laws (stream `core-gaps`, 2026-11-12): `Clever/Model/Map.lean`
+defines `Clever.Model.Map K V := { l : List (K × V) // l.Pairwise (·.1 < ·.1) }` and `Set K :=
+Map K Unit` over any `K` with a strict total order (`StrictTotal`), with `set`, `get`,
+`remove`, `update`, `contains`, `len` and `toList` (the iteration order), and proves, with no
+axiom beyond `propext`/`Quot.sound` (`proofs/map_model_audit.lean`, a `tests/run.sh` section):
+every operation keeps the keys strictly sorted, `get` after `set`/`remove`/`update` of the same
+key and of another key, and `len` after `set` of a new or an existing key and after `remove`.
+The compiled map is linked to it by testing: `tests/cases/heap_map_laws` states the same laws
+as Clever `law`s over real maps (`clever test` checks them) and runs them, with an iteration
+digest, against a Python model on interp, C, wasm-c, JS and the Lean model.
 `Bytes` and `String` keys (stream `core-gaps`, 2026-11-11): `Map<Bytes, V>`, `Map<String, V>`,
 `Set<Bytes>`, `Set<String>` with the scalar values above, bytewise key order (a prefix
 first, which is codepoint order for `String`). One byte buffer `[count: U64][slots][key
@@ -4169,6 +4179,9 @@ in the commit.
   is one byte (its discriminant) in every format, since no format defines `encodeTag` yet.
 - 2026-11-12 (`core-gaps`): §3.11: the laws of `Eq` and `Ord` are stated in the traits, so
   every impl carries them as tested laws (proofs not built); `clever test` generates sum types.
+- 2026-11-12 (`core-gaps`): §2.10, §2.12: the `Clever.Map` model is a standalone Lean module
+  with its laws proven; the generated Lean model of a program does not use it yet, so the
+  compiled map is linked to it by tests.
 
 
 ## 16. curvekit: fields and curves

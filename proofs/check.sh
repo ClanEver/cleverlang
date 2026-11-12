@@ -207,6 +207,15 @@ if ! fout=$(lake env lean --run proofs/interpfast_audit.lean 2>&1); then
 fi
 grep -E 'theorems$' <<<"$fout"
 echo "ok"
+# ---- the Map/Set model and its laws (SPEC-v3 §2.9, §2.10) ----
+echo "== lake build Clever.Model.Map"
+lake build Clever.Model.Map 2>&1 | tail -n 1
+echo "== axiom audit (proofs/map_model_audit.lean)"
+if ! mout=$(lake env lean --run proofs/map_model_audit.lean 2>&1); then
+  echo "$mout"; echo "FAIL: a map-model theorem is missing or depends on an unexpected axiom"; exit 1
+fi
+grep -E 'theorems$' <<<"$mout"
+echo "ok"
 if [[ $MUTANTS -eq 1 ]]; then
   echo "== mutants of Clever/Flow/LegalizeLimb.lean (each must break a proof)"
   # The proofs are checked against a mutated copy of the definitions the compiler runs:

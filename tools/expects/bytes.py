@@ -1125,3 +1125,61 @@ def register(m):
         ("strings", mb_strings, [[7], [0], [4294967295]]),
         ("scrambled", mb_scrambled, [[0, 1], [1, 1], [100, 37], [300, 7], [257, 256]]),
     ]
+
+    # ------------------------------------------------------------- heap_map_laws
+    # A map is a Python dict; iteration is in sorted key order (SPEC-v3 §2.2). The four
+    # laws are evaluated on the dict directly, so they hold exactly when the statements of
+    # §2.10 are true of this model (they always are: `laws` is 15 on every input).
+
+    M64x = 2**64 - 1
+
+    def mbuild(ks, w):
+        d = {}
+        for i, k in enumerate(ks):
+            d[k] = (w + i) % 2**64
+        return d
+
+    def map_laws(ks, w, k, v, o):
+        r = 0
+        d = mbuild(ks, w)
+        before, had, n = d.get(o, M64x), k in d, len(d)
+        d[k] = v
+        if d.get(k) == v and (o == k or d.get(o, M64x) == before) and len(d) == n + (0 if had else 1):
+            r |= 1
+        d = mbuild(ks, w)
+        before, old, had, n = d.get(o, M64x), d.get(k, M64x), k in d, len(d)
+        rem = d.pop(k, M64x)
+        if rem == old and k not in d and (o == k or d.get(o, M64x) == before) and len(d) == n - (1 if had else 0):
+            r |= 2
+        d = mbuild(ks, w)
+        before, old, n = d.get(o, M64x), d.get(k), len(d)
+        if k in d:
+            d[k] = (d[k] + v) % 2**64
+        self_ok = (k not in d) if old is None else d[k] == (old + v) % 2**64
+        if self_ok and (o == k or d.get(o, M64x) == before) and len(d) == n:
+            r |= 4
+        r |= 8  # sorted(dict) is strictly increasing by construction
+        return r
+
+    def map_trace(ks, w, k, v, o):
+        d = mbuild(ks, w)
+        d[k] = v
+        d.pop(o, None)
+        h = len(d)
+        for key in sorted(d):
+            h = (h * 1000003 + key * 65537 + d[key]) % 2**64
+        return h
+
+    ml_inputs = [
+        [[5, 3, 5, 9, 0, 65535], 7, 3, 100, 9],
+        [[5, 3, 5, 9, 0, 65535], 7, 4, 100, 4],
+        [[1, 1, 1, 1, 1, 1], 0, 1, M64x, 2],
+        [[0, 1, 2, 3, 4, 5], M64x, 6, 1, 0],
+        [[65535, 1000, 7, 7, 1000, 2], 2**63, 7, 2**63, 1000],
+        [[9, 8, 7, 6, 5, 4], 1, 3, 0, 3],
+        [[300, 200, 100, 0, 65534, 65535], 12345, 65535, 9, 300],
+    ]
+    CASE["heap_map_laws"] = [
+        ("laws", map_laws, ml_inputs),
+        ("trace", map_trace, ml_inputs),
+    ]

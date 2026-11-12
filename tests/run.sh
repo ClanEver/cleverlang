@@ -146,6 +146,10 @@ wait $p
 inputs: proofs/gate0/ docs/GATE0.md
 proofs/gate0/check.sh --no-mutants | tail -n 1
 
+@@ Map/Set model: the map laws proven, axiom audit (SPEC-v3 §2.9, §2.10)
+inputs: Clever/Model/ proofs/map_model_audit.lean
+lake env lean --run proofs/map_model_audit.lean | tail -n 1
+
 @@ scheduler: validator cases, interpreter agreement, every suite function (SPEC-v2 §6.6)
 inputs: Clever/Tests/Sched.lean tests/sched/
 .lake/build/bin/test-sched | tail -n 1

@@ -1,4 +1,5 @@
 import Clever.Flow.Base
+import Clever.Model.Map
 import Clever.Prim.Base
 import Clever.Prim.Scalar
 import Clever.Prim.Vec
