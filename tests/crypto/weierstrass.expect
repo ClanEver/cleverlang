@@ -1,0 +1,1 @@
+lib/crypto/weierstrass.clv only defines a module and has no exports. Its instances are tested through ecdsa.clv (secp256k1, P-256, P-384) and bls12381.clv (G1, G2).

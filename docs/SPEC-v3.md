@@ -4232,8 +4232,12 @@ canonical; `Checked(ok, v)` for what can fail), and the compile-time twins `cmon
 - All constants (-m^-1 mod 2^64, R, R^2, R^3, the safegcd constants, the square-root
   exponents and roots of unity) are `const fun` results.
 
-Pasta's Fp and Fq (lib/crypto/pasta.clv) are instances of `MontField(4, ...)` since this
-section landed; the shape-specialised `PastaField` module is gone (§16.6 has the speed).
+Pasta's Fp and Fq (lib/crypto/pasta.clv) stay on the shape-specialised `PastaField`
+module: rebuilt as `MontField(4, ...)` instances they were 5% slower per multiply and
+square and 15% slower in the Vesta MSM (bench/scoreboard.py speed guard against main,
+2026-11-12, 9 rounds, load 5), because `PastaField` spells out the zero limb and the
+2^62 limb of both moduli in each Montgomery round. `MontField`'s test instances include
+Pasta's p.
 
 ### 16.3 Short Weierstrass curves
 
@@ -4270,8 +4274,7 @@ canonical results) are stated per instance and tested on every target through th
 
 ### 16.6 Status (stream `curvekit`, 2026-11-12)
 
-Built: §16.1 (the generics extension and its tests). §16.2 to §16.5 are the plan of the
-next landings.
+Built: §16.1, §16.2, §16.3. §16.4 and §16.5 are the plan of the next landings.
 
 ---
 
