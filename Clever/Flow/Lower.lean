@@ -580,6 +580,12 @@ def dropScopes (n : Nat) : M Unit := do
 /-- The size of an element of `Buf<t>`. -/
 def elemSize (t : Ty) : M Nat := do pure (max 1 (← sizeOf t))
 
+/-- `taskEsz` outside the lowering monad. -/
+def flatEsz (env : RecordEnv) (t : Ty) : Nat :=
+  match t with
+  | .buf e => max 1 (Core.Ty.sizeOf env e)
+  | _ => 1
+
 /-- The element size of a heap value moved between tasks (`Buf<T>` of a scalar, `String`). -/
 def taskEsz (t : Ty) : M Nat := do
   match t with
@@ -1885,6 +1891,18 @@ partial def callE (t : Ty) (callee : String) (args : List Core.CallArg) (dst : O
   -- referenced from two tasks
   let crossing := callee.startsWith "clv$chsend$" || callee.startsWith "clv$send$" ||
     (f.isExtern && f.isSuspend && callee.endsWith "$spawn")
+  -- an actor's state (§10.11): each heap field made unique as the state moves in
+  if callee.startsWith "clv$start$" && f.isExtern then
+    if let ([q], [o]) := (f.params, ops) then
+      if let .record rn := q.ty then
+        if let some d := (← read).env.find? rn then
+          for (fd, off) in d.fields.zip (Core.fieldOffsets (← read).env d) do
+            if fd.ty.isHeap then
+              let h ← fresh .ptr "state"
+              emit (.load h .w64 { base := o, offset := off })
+              let u ← fresh .ptr "stateu"
+              emit (.call .direct [u] Heap.uniqueFn [.local h, .imm .w64 (← taskEsz fd.ty)])
+              emit (.store .w64 { base := o, offset := off } (.local u))
   let ops ← if crossing && ops.length == f.params.length then
       (f.params.zip ops).mapM fun (q, o) => do
         if q.ty.isHeap && q.mode == .own then
@@ -2733,9 +2751,12 @@ def lowerProgramWith (p : Core.Program) (unroll : Bool := false) (unrollInnermos
       let a := String.ofList (f.name.toList.drop "clv$start$".length)
       let pre := s!"clv$send${a}$"
       (p.findData? a).map fun d =>
+        let sends := p.funcs.filter (·.name.startsWith pre)
         { name := a, size := Core.Ty.sizeOf env (.record a), offsets := Core.fieldOffsets env d
-          members := p.funcs.filterMap fun g =>
-            if g.name.startsWith pre then some (String.ofList (g.name.toList.drop pre.length)) else none }
+          members := sends.map fun g => String.ofList (g.name.toList.drop pre.length)
+          resultEsz := sends.map fun g => if g.ret.isHeap then some (flatEsz env g.ret) else none
+          heapFields := (d.fields.zip (Core.fieldOffsets env d)).filterMap fun (fd, o) =>
+            if fd.ty.isHeap then some (o, flatEsz env fd.ty) else none }
     else none
   let m ← Coro.run m susp tasks p.concSeed actors
   pure (m,

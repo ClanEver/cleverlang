@@ -1,0 +1,12 @@
+// SPEC-v3 §10.11: an actor's state may hold `Bytes`, `String` and `Buf`s of scalars, not a
+// record holding one
+data Doc(val name: Bytes, val n: U64)
+
+actor class Shelf(var top: Doc) {
+  fun count(): U64 = top.n
+}
+
+export suspend fun f(n: U64): U64 {
+  val s = Shelf(Doc(Bytes.zeros(n), n)).start()
+  s.count()
+}

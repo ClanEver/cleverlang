@@ -3646,7 +3646,8 @@ partial def elabActorStart? (p : Pos) (recv : Syntax.Expr) (args : List Syntax.A
   let st ← elabExpr recv (some (.record a))
   let d ← getData p a
   for f in d.fields do
-    if f.ty.isHeap then throwAt p s!"not implemented yet: heap values in the state of an actor (`{a}.{f.name}`)"
+    if (← heapTyE f.ty) && (taskTag f.ty).isNone then
+      throwAt p s!"not implemented yet: heap values other than `Bytes`, `String` and `Buf`s of scalars in the state of an actor (`{a}.{f.name}`)"
   let rn := s!"ActorRef${a}"
   handleData rn
   modify fun s => { s with actorRefs := if (s.actorRefs.lookup rn).isSome then s.actorRefs

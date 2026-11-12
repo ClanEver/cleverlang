@@ -60,6 +60,10 @@ structure ActorInfo where
   size    : Nat
   offsets : List Nat
   members : List String
+  /-- The element size of each member's result when it is a heap value (§10.11). -/
+  resultEsz : List (Option Nat) := []
+  /-- The heap fields of the state: offset and element size (§10.11). -/
+  heapFields : List (Nat × Nat) := []
   deriving Inhabited
 
 structure Ctx where
@@ -536,8 +540,16 @@ def actorStep (m : Module) (a : ActorInfo) : Except String Func := do
     for ty in f.results do
       let (ls, r) := fresh locals ty "result"; locals := ls
       rs := rs ++ [r]
-    arm := arm ++ [.call .direct rs fname cargs] ++
-      (rs.zip f.results).map (fun (r, ty) => storeAt ty { base := .local msg, offset := 32 } (.local r))
+    -- a heap result goes to the sender: unique first, as the member may return a share of
+    -- the actor's state (§10.11)
+    let mut uniq : List Inst := []
+    let mut outs : List LocalId := rs
+    if let (some (some esz), [r]) := (a.resultEsz[j]?, rs) then
+      let (ls, u) := fresh locals .ptr "unique"; locals := ls
+      uniq := [.call .direct [u] Heap.uniqueFn [.local r, .imm .w64 esz]]
+      outs := [u]
+    arm := arm ++ [.call .direct rs fname cargs] ++ uniq ++
+      (outs.zip f.results).map (fun (r, ty) => storeAt ty { base := .local msg, offset := 32 } (.local r))
     let (ls, hit) := fresh locals (.bv .w1) "hit"; locals := ls
     body := body ++ [.bin hit .eq .w64 (.local mid) (.imm .w64 j), .ite (.local hit) arm []]
   body := body ++ [lk, .store .w64 { base := .local msg, offset := 16 } (.imm .w64 1),
@@ -563,6 +575,23 @@ def run (m : Module) (susp tasks : List String) (seed : Nat) (actors : List Acto
     else out := out ++ [f]
   for a in actors do
     out := out ++ [← actorStep m a]
+  -- `clv$actor$dropstate(fn, blk)`: the heap fields of a live actor, dropped by the run's end
+  let heapActors := actors.filter (!·.heapFields.isEmpty)
+  if !heapActors.isEmpty then
+    let mut body : List Inst := []
+    let mut locals : List Local := [{ id := 0, name := "fn", ty := .bv .w64 }, { id := 1, name := "blk", ty := .ptr }]
+    for a in heapActors do
+      let some fid := c.fnids.lookup (a.name ++ "$actor") | throw s!"Coro: actor {a.name} has no task id"
+      let hit := locals.length
+      locals := locals ++ [{ id := hit, name := "hit", ty := .bv .w1 }]
+      let mut drops : List Inst := []
+      for (off, _) in a.heapFields do
+        let h := locals.length
+        locals := locals ++ [{ id := h, name := "field", ty := .ptr }]
+        drops := drops ++ [.load h .w64 { base := .local 1, offset := 32 + off },
+                           .call .direct [] Heap.dropFn [.local h]]
+      body := body ++ [.bin hit .eq .w64 (.local 0) (.imm .w64 fid), .ite (.local hit) drops []]
+    out := out ++ [{ name := dropStateFn, params := [0, 1], results := [], locals, body := body ++ [.ret []] }]
   let site := m.sites.size
   let sites := m.sites.push { reason := .deadlock, text := "scheduler" }
     |>.push { reason := .unreachable, text := "task dispatch" }
@@ -587,7 +616,7 @@ def run (m : Module) (susp tasks : List String) (seed : Nat) (actors : List Acto
     n.startsWith "clv$start$" || n.startsWith "clv$send$" || n == "clv$channel$new" ||
     n.startsWith "clv$chsend$" || n.startsWith "clv$chrecv$"
   let heap := m.funcs.any (·.name == Heap.dropFn)
-  pure { m with funcs := out ++ helpers site heap ++ [dispatch], sites
+  pure { m with funcs := out ++ helpers site heap (!heapActors.isEmpty) ++ [dispatch], sites
                 imports := m.imports.filter (!isConc ·.name) }
 
 end Clever.Flow.Coro

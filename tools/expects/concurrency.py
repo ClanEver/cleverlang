@@ -565,6 +565,12 @@ def register(m):
         return add(64, add(64, add(64, mul(64, htotal(a), 1000000), mul(64, htotal(b), 1000)),
                            5), n)
 
+    def hlogs(k):
+        n = 3 * k
+        size = add(64, mul(64, 1 + n, 1000), n)
+        t = 9 + k * (0 + 1 + 2)
+        return add(64, add(64, mul(64, size, 1000), t), 1)
+
     CASE["conc_heapmsg"] = [
         ("results", hresults, [[0], [1], [5], [300]]),
         ("siblings", hsiblings, [[0], [4], [100]]),
@@ -576,6 +582,7 @@ def register(m):
         ("movedIn", hmoved, [[0], [4], [200]]),
         ("loopMove", hloopmove, [[0], [1], [5], [60]]),
         ("lent", hlent, [[0], [1], [10], [300]]),
+        ("logs", hlogs, [[0], [1], [4], [60]]),
     ]
 
     # ------------------------------------------------------------------ conc_types

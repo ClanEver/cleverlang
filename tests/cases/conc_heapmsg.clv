@@ -190,3 +190,39 @@ export suspend fun lent(n: U64): U64 {
   }
   total(a) * 1000000u64 + total(b) * 1000u64 + total(keepA) + k
 }
+
+// an actor whose state holds a buffer: it starts with a buffer its starter keeps a
+// reference to, appends what three tasks send, and returns shares of it (each made unique
+// for the sender); the rest of the state is dropped when the run ends
+actor class Log(var buf: Buf<U8>, var n: U64) {
+  fun add(b: Bytes) {
+    for (x in b) { buf.push(x) }
+    n = n + 1u64
+  }
+  fun snapshot(): Buf<U8> = buf.share()
+  fun size(): U64 = buf.len * 1000u64 + n
+}
+
+export suspend fun logs(k: U64): U64 {
+  var init = Buf<U8>()
+  init.push(9u8)
+  val keep = init.share()
+  val lg = Log(init, 0u64).start()
+  scope {
+    for (w in 0u64 until 3u64) {
+      spawn {
+        for (i in 0u64 until k) {
+          var b = Bytes()
+          b.push(w.truncU8())
+          lg.add(b)
+          val snap = lg.snapshot()
+          val again = snap.share()
+        }
+      }
+    }
+  }
+  val last = lg.snapshot()
+  var t = 0u64
+  for (x in last) { t = t + x.toU64() }
+  lg.size() * 1000u64 + t + keep.len
+}

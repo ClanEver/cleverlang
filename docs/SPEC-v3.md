@@ -4223,8 +4223,12 @@ task:
   frame header marks (word 8), and the scope that frees the frame drops it. A task's result
   is unique when the task ends: its other references were the task's own (a captured value
   cannot be shared, and what it received was unique).
-- **Message results** need nothing more: an actor's state holds no heap values (not built,
-  §10.8), so a member's references die when it returns.
+- **An actor's state** may hold flat heap values (`actor class Log(var buf: Buf<U8>, ..)`):
+  `start()` makes each heap field unique as the state moves into the actor (Lower), a
+  heap message result is made unique in the actor's thread before the sender sees it
+  (`Coro.actorStep`: a member may return `buf.share()`), and the run's end drops the heap
+  fields of every live actor (`clv$actor$dropstate`, generated per actor, called by the
+  executor's `free`). A record holding heap values in the state is not built.
 - **Leftovers.** A channel that carried heap values is marked (word 24 of its block); the
   run's end drops the elements nobody received.
 
@@ -4236,10 +4240,11 @@ every buffer it sends while the receiver reads and drops its own, a buffer chang
 its send, messages carrying and returning `Bytes`, a channel of `String`s, leftovers, a
 buffer moved into a task while the parent keeps a reference, a fresh buffer moved into each
 task of a loop, buffers lent `&mut` to tasks that append while the parent shares and
-drops its other reference;
+drops its other reference, an actor whose buffer state starts as a buffer its starter
+keeps, grows from three tasks' messages and is returned as shares;
 interp, C on the executor and under TSan, wasm, JS; `tests/sim/check.py` runs it for seeds
 0-199), `err_conc_channel_heap` (a channel of a recursive enum), `err_conc_msg_record`,
-`err_conc_task_record`, `err_conc_move_used`, `err_conc_move_loop`, `err_conc_mut_heap_record`. With `clv$buf$unique` replaced by the identity in the generated C,
+`err_conc_task_record`, `err_conc_move_used`, `err_conc_move_loop`, `err_conc_mut_heap_record`, `err_conc_actor_heap_record`. With `clv$buf$unique` replaced by the identity in the generated C,
 TSan reports races on the `keepdrop` shape; with it, none.
 
 **Tests.** The `conc_*` cases run natively on the executor in the differential run, also
@@ -4253,7 +4258,8 @@ threads with and without TSan and under `-DCLEVER_SIM`, 20 runs each, and the
 
 **Not built.** Records, arrays, tuples and recursive enums as task results, message
 arguments and results and channel elements, and moved into a task at its spawn; `&mut`
-captures of records holding heap values, and heap values in an actor's state; per-task heap budgets; work stealing and per-worker
+captures of records holding heap values, and records holding heap values in an actor's
+state; per-task heap budgets; work stealing and per-worker
 queues (one lock orders all shared state; the polls themselves run in parallel).
 
 ---
