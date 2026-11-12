@@ -1,0 +1,16 @@
+// SPEC-v3 §4.4: `main` destructures its `Io`; a stream passed by value moves into the callee,
+// which owns it and may hand it back
+fun banner(out: Out, n: U64): Out {
+  out.println(b"== report ==")
+  out.printU64(n)
+  out
+}
+
+partial fun main(io: Io) {
+  val (out, err, inp, clock, rng) = io
+  var count = 0u64
+  while (inp.readByte() < 256) { count = count + 1 }
+  val again = banner(out, count)
+  again.println(b"done")
+  err.println(b"read the input")
+}

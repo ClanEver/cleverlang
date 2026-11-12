@@ -1,1 +1,1 @@
-capability `Storage` cannot be returned
+capability `s` is borrowed: a capability cannot be moved out of a borrow

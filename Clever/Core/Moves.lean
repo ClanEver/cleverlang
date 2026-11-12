@@ -42,7 +42,10 @@ def join : State → State → State
 structure Ctx where
   where_ : String := ""
   /-- The records of the program: a record holding a heap value moves like one. -/
-  env : RecordEnv := []
+  env : Ty → Bool := fun _ => false
+  /-- Checking capabilities (SPEC-v3 §4.4) rather than heap values: the messages differ and
+  a field read of a variable is a partial move (destructuring). -/
+  caps : Bool := false
   /-- The states at the `break`s of the innermost loop are collected here. -/
   inLoop : Bool := false
 
@@ -59,15 +62,15 @@ def err {α} (p : Pos) (msg : String) : MM α := do
 def displayName := Ownership.displayName
 
 /-- The root variable of a place and the root's type, when the root is a heap variable. -/
-def heapRoot? (env : RecordEnv) : Place → Option String
-  | .var t n _ => if env.isHeapTy t then some n else none
+def heapRoot? (env : Ty → Bool) : Place → Option String
+  | .var t n _ => if env t then some n else none
   | .const .. => none
   | .index _ _ b _ _ | .field _ b _ _ _ | .sub _ _ b _ _ _ | .records _ _ b _ _ _ => heapRoot? env b
 
 mutual
 /-- Does evaluating `e` move or `share()` variable `r`? -/
-partial def movesE (env : RecordEnv) (r : String) : Expr → Bool
-  | .var t n .own => env.isHeapTy t && n == r
+partial def movesE (env : Ty → Bool) (r : String) : Expr → Bool
+  | .var t n .own => env t && n == r
   | .sliceOp _ _ op ps as _ =>
     (op == .bufShare && ps.any (heapRoot? env · == some r)) || ps.any (movesP env r) ||
       as.any (movesE env r)
@@ -88,13 +91,13 @@ partial def movesE (env : RecordEnv) (r : String) : Expr → Bool
   | .variantField _ e _ _ => movesE env r e
   | _ => false
 
-partial def movesP (env : RecordEnv) (r : String) : Place → Bool
+partial def movesP (env : Ty → Bool) (r : String) : Place → Bool
   | .var .. | .const .. => false
   | .index _ _ b i _ => movesP env r b || movesE env r i
   | .field _ b .. => movesP env r b
   | .sub _ _ b o n _ | .records _ _ b o n _ => movesP env r b || movesE env r o || movesE env r n
 
-partial def movesS (env : RecordEnv) (r : String) : Stmt → Bool
+partial def movesS (env : Ty → Bool) (r : String) : Stmt → Bool
   | .let _ _ _ _ e | .letTuple _ _ e | .ret _ e | .expr _ e => movesE env r e
   | .assign _ p v => movesP env r p || movesE env r v
   | .forRange _ _ _ lo hi body => movesE env r lo || movesE env r hi || body.any (movesS env r)
@@ -103,36 +106,36 @@ partial def movesS (env : RecordEnv) (r : String) : Stmt → Bool
   | .brk _ => false
 
 /-- The receiver of a field read: a variable (or a field of one) is read in place. -/
-partial def movesRecv (env : RecordEnv) (r : String) : Expr → Bool
+partial def movesRecv (env : Ty → Bool) (r : String) : Expr → Bool
   | .var .. => false
   | .field _ a .. => movesRecv env r a
   | e => movesE env r e
 end
 
 /-- Writes, moves or shares `r` (anything that may change or free its block). -/
-def touchesE (env : RecordEnv) (r : String) (e : Expr) : Bool :=
+def touchesE (env : Ty → Bool) (r : String) (e : Expr) : Bool :=
   Ownership.writesE r e || movesE env r e
 
 /-- Does a place's own evaluation (index expressions, offsets) touch `r`? -/
-def touchesP (env : RecordEnv) (r : String) (p : Place) : Bool :=
+def touchesP (env : Ty → Bool) (r : String) (p : Place) : Bool :=
   Ownership.writesP r p || movesP env r p
 
 mutual
 /-- Is any expression in here (or a binder) of a heap type? -/
-partial def heapE (env : RecordEnv) (e : Expr) : Bool :=
-  Core.foldExpr (fun b x => b || env.isHeapTy x.ty) false e
+partial def heapE (env : Ty → Bool) (e : Expr) : Bool :=
+  Core.foldExpr (fun b x => b || env x.ty) false e
 
-partial def heapS (env : RecordEnv) (s : Stmt) : Bool :=
+partial def heapS (env : Ty → Bool) (s : Stmt) : Bool :=
   match s with
-  | .let _ _ t _ e => env.isHeapTy t || heapE env e
-  | s => Core.foldStmt (fun b x => b || env.isHeapTy x.ty) false s
+  | .let _ _ t _ e => env t || heapE env e
+  | s => Core.foldStmt (fun b x => b || env x.ty) false s
 end
 
 /-- What heap work an expression does, for the message of a parallel body that does some:
 the first `share()`, move or allocation found, else "a heap value". `none` when no
 expression in it has a heap type. -/
 def heapWhat (env : RecordEnv) (es : List Expr) : Option String :=
-  if !es.any (heapE env) then none else
+  if !es.any (heapE (RecordEnv.isHeapTy env)) then none else
   let found := es.findSome? fun e => Core.foldExpr (fun acc x => acc.orElse fun _ =>
     match x with
     | .sliceOp _ _ .bufShare _ _ _ => some "a `share()`"
@@ -150,7 +153,11 @@ def use (p : Pos) (n : String) : MM Unit := do
   match (← get).cur with
   | none => pure ()
   | some ms =>
-    if let some (_, q) := ms.find? (·.1 == n) then
+    -- `r.f` is a field moved out of `r` by destructuring (capabilities): `r` is gone too
+    if let some (m, q) := ms.find? fun (m, _) => m == n || m.startsWith (n ++ ".") then
+      if (← read).caps then
+        let what := if m == n then "" else s!" (destructured)"
+        err p s!"`{displayName n}` was moved at {q.line}:{q.col}{what}: a capability is affine, so it cannot be used after a move (SPEC-v3 §4.4)"
       err p s!"`{displayName n}` was moved at {q.line}:{q.col}; write `{displayName n}.share()` before the move to keep a second reference"
 
 def move (p : Pos) (n : String) : MM Unit := do
@@ -158,7 +165,7 @@ def move (p : Pos) (n : String) : MM Unit := do
   modify fun s => { s with cur := s.cur.map fun ms => ms ++ [(n, p)] }
 
 def reinit (n : String) : MM Unit :=
-  modify fun s => { s with cur := s.cur.map (·.filter (·.1 != n)) }
+  modify fun s => { s with cur := s.cur.map (·.filter fun (m, _) => m != n && !m.startsWith (n ++ ".")) }
 
 def pick (q p : Pos) : Pos := if q.isNone then p else q
 
@@ -171,12 +178,23 @@ def guardPlace (p : Pos) (pl : Place) : MM Unit := do
 
 mutual
 partial def expr (p : Pos) : Expr → MM Unit
-  | .var t n m => do if (← read).env.isHeapTy t && m == .own then move p n
+  | .var t n m => do if (← read).env t && m == .own then move p n
   | .lit .. | .boolLit .. | .unit _ | .const .. => pure ()
   | .unreachable _ => modify fun s => { s with cur := none }
   | .field ft a _ f _ => do
     -- a field is read in place; a heap field is never moved out of its record (§2.3)
-    if (← read).env.isHeapTy ft then
+    if (← read).env ft then
+      -- destructuring a record of capabilities (`val (out, err, ..) = io`) moves each field
+      -- out of the variable that holds it (SPEC-v3 §4.4)
+      if (← read).caps then
+        match a with
+        | .var _ n .own =>
+          if let some ms := (← get).cur then
+            if let some (_, q) := ms.find? fun (m, _) => m == n || m == n ++ "." ++ f then
+              err p s!"`{displayName n}` was moved at {q.line}:{q.col}: a capability is affine, so it cannot be used after a move (SPEC-v3 §4.4)"
+          modify fun s => { s with cur := s.cur.map fun ms => ms ++ [(n ++ "." ++ f, p)] }
+          return
+        | _ => err p s!"cannot move capability field `{f}` out of its record; borrow it (`&mut r.{f}`) or destructure the record (`val (..) = r`)"
       err p s!"cannot move field {f} out of its record; borrow it (`&r.{f}`) or share it (`r.{f}.share()`)"
     recv p a
   | .unary _ _ a | .cast _ _ a | .arrayRepeat _ a _ => expr p a
@@ -221,14 +239,14 @@ partial def expr (p : Pos) : Expr → MM Unit
 
 /-- The receiver of a field read: a variable or a field of one is used in place, not moved. -/
 partial def recv (p : Pos) : Expr → MM Unit
-  | .var t n _ => do if (← read).env.isHeapTy t then use p n
+  | .var t n _ => do if (← read).env t then use p n
   | .field _ a .. => recv p a
   | e => expr p e
 
 partial def place (p : Pos) (pl : Place) : MM Unit := do
   guardPlace p pl
   match pl with
-  | .var t n _ => if (← read).env.isHeapTy t then use p n
+  | .var t n _ => if (← read).env t then use p n
   | .const .. => pure ()
   | .index _ q b i _ => do place (pick q p) b; expr (pick q p) i
   | .field _ b .. => place p b
@@ -279,7 +297,7 @@ partial def stmt (p : Pos) (s : Stmt) : MM Unit := do
     match pl with
     | .var t n _ =>
       expr q v
-      if (← read).env.isHeapTy t then reinit n
+      if (← read).env t then reinit n
     | _ =>
       if let some r := heapRoot? (← read).env pl then
         if touchesE (← read).env r v then
@@ -306,9 +324,9 @@ end
 /-- The functions that may allocate, move, share or drop a heap value, directly or through
 a call. -/
 partial def heapFuncs (prog : Program) : List String := Id.run do
-  let env : RecordEnv := prog.datas
+  let env : Ty → Bool := (RecordEnv.isHeapTy prog.datas)
   let direct := prog.funcs.filter fun f =>
-    f.params.any (fun q => env.isHeapTy q.ty && q.mode == .own) || env.isHeapTy f.ret ||
+    f.params.any (fun q => env q.ty && q.mode == .own) || env f.ret ||
       f.codeExprs.any (heapE env)
   let mut out := direct.map (·.name)
   let mut changed := true
@@ -341,16 +359,16 @@ def checkProgram (prog : Program) : Except String Unit := do
         | _ => acc) [] b
       for (q, body) in loops do
         let callees := body.flatMap fun s => Core.foldStmt (fun acc e => acc ++ e.callees) [] s
-        let direct := if body.any (heapS prog.datas) then
+        let direct := if body.any (heapS (RecordEnv.isHeapTy prog.datas)) then
           some ((body.findSome? (heapWhatS prog.datas)).getD "a heap value") else none
         if let some what := parBad callees direct then parErr q what
   for f in prog.funcs do
     if let some b := f.body then
-      ((expr f.pos b).run { where_ := s!"function `{f.name}`", env := prog.datas }).run' {}
+      ((expr f.pos b).run { where_ := s!"function `{f.name}`", env := (RecordEnv.isHeapTy prog.datas) }).run' {}
   -- a heap value cannot be moved by a contract clause (Elab rejects it; checked again here)
   for f in prog.funcs do
     for r in f.requires do
-      if heapE prog.datas r.clause && Core.foldExpr (fun b e => b || match e with
+      if heapE (RecordEnv.isHeapTy prog.datas) r.clause && Core.foldExpr (fun b e => b || match e with
           | .var t _ .own => RecordEnv.isHeapTy prog.datas t
           | _ => false) false r.clause then
         throw (r.pos.errorAt s!"a `requires` clause of `{f.name}` moves a heap value")

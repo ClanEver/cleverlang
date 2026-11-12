@@ -1,4 +1,5 @@
-// a capability parameter is borrowed in this version (by-value capabilities: not yet)
+// SPEC-v3 §4.4: a capability taken by value is owned and moves: passing it on by value
+// consumes it, so it cannot be used afterwards
 data Ledger(val bal: Array<U64, 4>)
 fun Ledger.get(&this, k: U64): U64 = if (k < 4) { this.bal[k] } else { 0 }
 fun Ledger.set(&mut this, k: U64, v: U64) {
@@ -13,4 +14,8 @@ cap class Storage models Ledger {
   extern fun set(&mut this, k: U64, v: U64)
 }
 
-export fun f(s: Storage): U64 = 0
+fun keep(s: Storage): U64 = s.get(0)
+export fun f(s: Storage): U64 {
+  val a = keep(s)
+  a + s.get(1)
+}

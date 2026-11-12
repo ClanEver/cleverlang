@@ -1,0 +1,47 @@
+// SPEC-v3 §4.4: capabilities move. A capability taken by value is owned: its members may be
+// called on it, and passing it on by value, returning it, or binding it moves it. An
+// attenuation (an ordinary member of the cap class) consumes its parent and returns a
+// capability built from it: `capped` limits what is left, `split` divides it in two (as
+// `Net.split()` does). The model of `Budget` is the quota: what was used and the limit.
+data Quota(val used: U64, val limit: U64)
+fun Quota.take(&mut this, n: U64): Bool {
+  if (n > this.limit - this.used) { return false }
+  this = Quota(this.used + n, this.limit)
+  true
+}
+fun Quota.used(&this): U64 = this.used
+
+cap class Budget models Quota {
+  extern fun take(&mut this, n: U64): Bool
+  // the host symbol written in the `= "sym"` form (SPEC-v3 §4.1)
+  extern fun used(&this): U64 = "budget_used"
+  fun capped(this, cap: U64): Budget {
+    val room = this.limit - this.used
+    Budget(this.used, this.used + (if (cap < room) { cap } else { room }))
+  }
+  fun split(this): (Budget, Budget) {
+    val half = (this.limit - this.used) / 2
+    (Budget(this.used, this.used + half), Budget(0, this.limit - this.used - half))
+  }
+}
+
+// takes the budget, spends from it and hands it back
+fun spend(b: Budget, n: U64): Budget {
+  b.take(n)
+  b
+}
+
+export fun run(b: Budget, n: U64, cap: U64): U64 {
+  val c = b.capped(cap)
+  val d = spend(c, n)
+  val e = spend(d, n)
+  e.used()
+}
+
+// the two halves are independent budgets
+export fun halves(b: Budget, x: U64, y: U64): U64 {
+  val (l, r) = b.split()
+  val a = if (l.take(x)) { 1u64 } else { 0u64 }
+  val c = if (r.take(y)) { 2u64 } else { 0u64 }
+  a + c + l.used() * 16 + r.used() * 256
+}

@@ -1,5 +1,7 @@
-// SPEC-v3 §4.4: an `Io` is affine: `main` borrows its fields, it never copies it
+// SPEC-v3 §4.4: an `Io` is affine: binding it to another name moves it, so it is never
+// copied: `io` cannot be used after the move
 fun main(io: Io) {
   val again = io
   again.out.println(b"hi")
+  io.out.println(b"again")
 }

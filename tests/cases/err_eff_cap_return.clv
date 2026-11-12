@@ -1,4 +1,4 @@
-// SPEC-v3 §4.4: a capability cannot be returned (it would be copied)
+// SPEC-v3 §4.4: a borrowed capability cannot be returned (it would be moved out of the borrow, leaving two model values)
 data Ledger(val bal: Array<U64, 4>)
 fun Ledger.get(&this, k: U64): U64 = if (k < 4) { this.bal[k] } else { 0 }
 fun Ledger.set(&mut this, k: U64, v: U64) {

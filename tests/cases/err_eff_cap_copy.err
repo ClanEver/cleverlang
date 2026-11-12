@@ -1,1 +1,1 @@
-cannot be stored in a local
+capability `s` is borrowed: a capability cannot be moved out of a borrow

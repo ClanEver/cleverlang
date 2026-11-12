@@ -174,6 +174,49 @@ def register(m):
         ("seen", lambda out: out[2], [[LOG0], [("Log", 1, 7, 2)]]),
     ]
 
+    # ------------------------------------------------------------------ eff_moves
+    # Budget's model is Quota(used, limit); `take` refuses what exceeds the room left.
+
+    def take(q, n):
+        if n > sub(64, q[1], q[0]):
+            return q, False
+        return [add(64, q[0], n), q[1]], True
+
+    def run_budget(b, n, cap):
+        used, limit = b[1], b[2]
+        room = sub(64, limit, used)
+        q = [used, add(64, used, cap if cap < room else room)]
+        q, _ = take(q, n)
+        q, _ = take(q, n)
+        return q[0]
+
+    def halves(b, x, y):
+        used, limit = b[1], b[2]
+        half = div(sub(64, limit, used), 2)
+        l = [used, add(64, used, half)]
+        r = [0, sub(64, sub(64, limit, used), half)]
+        l, ok1 = take(l, x)
+        a = 1 if ok1 else 0
+        r, ok2 = take(r, y)
+        c = 2 if ok2 else 0
+        return add(64, add(64, add(64, a, c), mul(64, l[0], 16)), mul(64, r[0], 256))
+
+    CASE["eff_moves"] = [
+        ("run", run_budget, [
+            [("Quota", 0, 100), 10, 15],
+            [("Quota", 0, 100), 10, 50],
+            [("Quota", 90, 100), 4, 50],
+            [("Quota", 0, 100), 200, 300],
+            [("Quota", 101, 100), 1, 1],      # used beyond the limit: the room underflows
+        ]),
+        ("halves", halves, [
+            [("Quota", 0, 100), 50, 40],
+            [("Quota", 10, 100), 40, 45],
+            [("Quota", 0, 7), 4, 4],
+            [("Quota", 0, 2**64 - 1), 2**63, 2**63],
+        ]),
+    ]
+
     # ------------------------------------------------------------------ eff_storage
     # The storage capability is its model in model mode: a `Table` of at most 16 entries,
     # (keys, vals, n), a new key refused when it is full, a removal moving the last entry

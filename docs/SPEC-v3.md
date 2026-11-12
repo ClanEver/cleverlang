@@ -1988,11 +1988,34 @@ Landed by stream `v3c-effects` (2026-11-11):
 - The trust report of a host build (`--caps=host`, `--trap=return`, `--heap=host`) lists the
   reset obligation, the host symbols and the allocator.
 
-Not built yet: capabilities passed by value (moves), attenuations and `withUnder`, `Fs`,
-`Net` with `split()`, and `Io.args` (they need strings, `Buf<String>` and moves of
-capabilities; `Io` has `out, err, inp, clock, rng` meanwhile); destructuring `val (..) = io`
-(`main` borrows the fields instead); the `= "sym"` form of a member's host symbol (needs
-string literals; `@symbol` meanwhile); `Post<..>` as a value (only the two projections,
+Landed by stream `lang-effects` (2026-11-12):
+
+- **Moves of capabilities (§4.4).** A capability (and a record holding capabilities, such as
+  `Io`, and a tuple of capabilities) may be a by-value parameter, a local and a result. Reading
+  it by value moves it: `Core/Caps.lean` (`affine`) runs the move checker of §2.3
+  (`Core/Moves.lean`) in its capability mode before the model is substituted, so a use after a
+  move (on any path, loops to a fixed point) is ``x was moved at L:C: a capability is affine, so
+  it cannot be used after a move``; moving a capability out of a borrow (`&`/`&mut` parameter)
+  or out of a field or an element is refused. A binding that owns a capability (a `val`, a
+  by-value parameter, a destructured component) may lend it `&mut` to its members, as §4.1's
+  `val (out, ..) = io; out.println(..)` does (Elab binds it as a `var`; it cannot be reassigned
+  through a `val` name). There is still no `share()` and no copy.
+- **Attenuations.** A `cap class` body may hold ordinary functions `fun m(this | &this | &mut
+  this, ..)` besides its `extern fun` members; only they may build the class
+  (`Budget(used, limit)`, the model's fields) and read its fields. `fun capped(this, n): Budget`
+  consumes its parent; `fun split(this): (Budget, Budget)` returns a tuple of capabilities,
+  bound by destructuring (`tests/cases/eff_moves.clv`). In model mode the instance of a
+  generic record over capabilities is renamed to its models' (`Tuple$2<Quota, Quota>`).
+  `--caps=host` builds refuse a non-world capability passed, bound or returned by value (an
+  erased capability has no value to move; not built).
+- **`main(io: Io)` takes `Io` by value**, so `val (out, err, inp, clock, rng) = io`
+  destructures it (`io` is moved; `err_eff_io_destructured`), and its fields can be borrowed
+  as before (`io.out.println(..)`).
+- **`extern fun m(..) = "sym"`** names a member's host symbol (§4.1), like `@symbol("sym")`.
+
+Not built yet: `withUnder`, `Fs`,
+`Net` with `split()`, and `Io.args` (`Io` has `out, err, inp, clock, rng` meanwhile);
+`Post<..>` as a value (only the two projections,
 applied to the call itself, exist); `@raw` imports and the Substrate adapter (needs `Bytes?`
 results and `Map`); templates with `partial` lambdas (needs poly P4); `suspend` (concurrency);
 enums at the boundary of `clever header` (needs the tag validation of §1.3). The capability

@@ -1,6 +1,7 @@
 import Clever.Syntax.AST
 import Clever.Core.Core
 import Clever.Core.Walk
+import Clever.Core.Moves
 
 /-!
 # Clever.Core.Caps — capabilities and their models (SPEC-v3 §4.4, §4.6)
@@ -36,15 +37,6 @@ def desugar (p : Syntax.Program) : Except String Syntax.Program := do
   let mut out : List Syntax.Decl := []
   for d in p.decls do
     match d with
-    | .func f =>
-      -- `fun main(io: Io)` (SPEC-v3 §4.5): the runtime lends the run's one `Io`, so `main`
-      -- borrows its fields (`io.out.println(..)`); the parameter is `&mut Io`
-      if f.name == "main" then
-        let params := f.params.map fun q => match q.ty, q.mode with
-          | .named _ "Io", .own => { q with mode := .refMut }
-          | _, _ => q
-        out := out ++ [.func { f with params }]
-      else out := out ++ [d]
     | .data dd =>
       match dd.capModel with
       | none => out := out ++ [d]
@@ -60,6 +52,33 @@ def desugar (p : Syntax.Program) : Except String Syntax.Program := do
   pure { decls := out }
 
 /-! ## Core: substitution of the model -/
+
+/-- The name of a record after the substitution `m` of capabilities by their models: the
+capability's own name becomes its model's, and an instance of a generic record over
+capabilities (`Tuple$2<Net, Net>`, SPEC-v3 §4.4 `split`) is renamed argument by argument
+(`Tuple$2<NetAt, NetAt>`). -/
+def instName (m : List (String × String)) (n : String) : String :=
+  if !n.contains '<' then (m.lookup n).getD n else Id.run do
+    let isId (c : Char) := c.isAlphanum || c == '_' || c == '$'
+    let flush (out w : String) : String := out ++ ((m.lookup w).getD w)
+    let mut out := ""
+    let mut w := ""
+    for c in n.toList do
+      if isId c then w := w.push c
+      else
+        out := flush out w |>.push c
+        w := ""
+    flush out w
+
+/-- The datas after the substitution: capabilities removed, field types and instance names
+substituted, an instance that now coincides with another kept once. -/
+def substDatas (m : List (String × String)) (ty : Ty → Ty) (ds : List DataDef) : List DataDef :=
+  let ds := (ds.filter fun d => (m.lookup d.name).isNone).map fun d =>
+    let sf (fd : FieldDef) : FieldDef := { fd with ty := ty fd.ty }
+    { d with name := instName m d.name, fields := d.fields.map sf
+             instOf := d.instOf.map fun (g, ts) => (g, ts.map ty)
+             variants := d.variants.map fun v => { v with fields := v.fields.map sf } }
+  ds.foldl (fun acc d => if acc.any (·.name == d.name) then acc else acc ++ [d]) []
 
 section Subst
 variable (ty : Ty → Ty) (callee : String → String) (rec : String → String)
@@ -150,71 +169,25 @@ partial def capIn (caps : List (String × String)) : Ty → Option String
   | .tuple ts | .adt _ ts => ts.findSome? (capIn caps)
   | _ => none
 
-/-- Affinity (§4.4): a capability is only ever borrowed. In a body, every occurrence of a
-capability-typed value must be the place of a `&` / `&mut` argument (or the receiver of a
-member); reading it by value would copy the one model value of a host resource. -/
+/-- The root variable of a place. -/
 def placeRoot : Place → String
   | .var _ n _ | .const _ n => n
   | .index _ _ b _ _ | .field _ b _ _ _ | .sub _ _ b _ _ _ | .records _ _ b _ _ _ => placeRoot b
 
-mutual
-partial def affineE (caps : List (String × String)) (fn : String) : Expr → Except String Unit
-  | e => do
-    let bad (what : String) : Except String Unit :=
-      throw s!"function `{fn}`: capability `{what}` cannot be copied: pass it on as `&` or `&mut` (a capability is affine, SPEC-v3 §4.4)"
-    match e with
-    | .var t n _ => if (capIn caps t).isSome then bad n
-    | .ofPlace t p => if (capIn caps t).isSome then bad (placeRoot p)
-    | .call _ _ _ args => for a in args do
-        match a with
-        | .val e | .refTemp e => affineE caps fn e
-        | .ref p | .refMut p => affineP caps fn p
-    | .unary _ _ a | .cast _ _ a | .arrayRepeat _ a _ => affineE caps fn a
-    | .binary _ _ _ l r | .index _ _ l r _ => do affineE caps fn l; affineE caps fn r
-    | .field _ r _ _ _ => affineE caps fn r
-    | .intrinsic _ _ as | .record _ _ as | .arrayLit _ as | .prim _ _ as | .tuple _ as =>
-      for a in as do affineE caps fn a
-    | .ite _ c a b => do affineE caps fn c; affineE caps fn a; affineE caps fn b
-    | .block _ ss r => do
-      for s in ss do affineS caps fn s
-      affineE caps fn r
-    | .sliceOp _ _ _ ps as _ => do
-      for p in ps do affineP caps fn p
-      for a in as do affineE caps fn a
-    | .construct _ _ as => for a in as do affineE caps fn a
-    | .cases _ sc arms d => do
-      affineE caps fn sc
-      for a in arms do match a with | .mk _ b => affineE caps fn b
-      if let some d := d then affineE caps fn d
-    | .variantField _ e _ _ => affineE caps fn e
-    | _ => pure ()
-
-partial def affineP (caps : List (String × String)) (fn : String) : Place → Except String Unit
-  | .var .. | .const .. => pure ()
-  | .index _ _ b i _ => do affineP caps fn b; affineE caps fn i
-  | .field _ b _ _ _ => affineP caps fn b
-  | .sub _ _ b o n _ | .records _ _ b o n _ => do
-    affineP caps fn b; affineE caps fn o; affineE caps fn n
-
-partial def affineS (caps : List (String × String)) (fn : String) : Stmt → Except String Unit
-  | .let _ n t _ e => do
-    if (capIn caps t).isSome then
-      throw s!"function `{fn}`: `{n}` would hold a capability; a capability is only ever borrowed (SPEC-v3 §4.4)"
-    affineE caps fn e
-  | .assign _ p v => do affineP caps fn p; affineE caps fn v
-  | .forRange _ _ _ lo hi b => do
-    affineE caps fn lo; affineE caps fn hi
-    for s in b do affineS caps fn s
-  | .ret _ e | .expr _ e | .letTuple _ _ e => affineE caps fn e
-  | .forChunks _ _ _ srcs b => do
-    for c in srcs do affineP caps fn c.src
-    for s in b do affineS caps fn s
-  | .while _ c m b => do
-    affineE caps fn c
-    if let some m := m then affineE caps fn m
-    for s in b do affineS caps fn s
-  | .brk _ => pure ()
-end
+/-- Affinity (§4.4): a capability moves. Reading one by value (passing it by value,
+returning it, binding it, destructuring the record that holds it) moves it, and a moved
+capability cannot be used again (`Moves`, in its capability mode). A capability is never
+moved out of a borrow (`&`/`&mut` parameter) or out of a field or an element: that would
+leave two model values of one host resource. `aff` says which types are affine (a
+capability, a record holding capabilities such as `Io`, a tuple of them). -/
+def affine (aff : Ty → Bool) (f : Func) : Except String Unit := do
+  let some b := f.body | return
+  let bad := foldExpr (fun acc e => acc <|> match e with
+    | .var t n m => if aff t && m != .own then some s!"function `{f.name}`: capability `{n}` is borrowed: a capability cannot be moved out of a borrow; pass it on as `&` or `&mut` (SPEC-v3 §4.4)" else none
+    | .ofPlace t pl => if aff t then some s!"function `{f.name}`: a capability cannot be moved out of `{placeRoot pl}` (a field or an element); borrow it (`&mut`) or destructure the record that holds it (SPEC-v3 §4.4)" else none
+    | _ => none) none b
+  if let some m := bad then throw (f.pos.errorAt m)
+  ((Moves.expr f.pos b).run { where_ := s!"function `{f.name}`", env := aff, caps := true }).run' {}
 
 /-- The member function of model `m` that gives member `C$x` its meaning: `m$x`. -/
 def modelFn (c m member : String) : String := m ++ "$" ++ (member.drop (c.length + 1)).toString
@@ -285,6 +258,15 @@ def runHost (p : Program) (caps : List (String × String)) : Except String Progr
   let args : List CallArg → List CallArg := (·.filter keep)
   let mut funcs : List Func := []
   for f in p.funcs do
+    -- an erased capability has no value to move: by-value capabilities (attenuations) are
+    -- model-mode only for now (SPEC-v3 §4.13)
+    let owned := f.params.any (fun q => q.mode == .own && (capIn caps q.ty).isSome) ||
+      (capIn caps f.ret).isSome ||
+      f.body.any (foldExpr (fun acc e => acc || match e with
+        | .block _ ss _ => ss.any fun | .let _ _ t _ _ => (capIn caps t).isSome | _ => false
+        | _ => false) false)
+    if owned && (isMember f).isNone then
+      throw (f.pos.errorAt s!"function `{f.name}`: a capability passed, bound or returned by value is not supported in a `--caps=host` build yet (SPEC-v3 §4.13); borrow it")
     for r in f.requires do
       if mentionsCap caps f r.clause then
         throw (r.pos.errorAt s!"function `{f.name}`: a `requires` that reads a capability cannot be checked in a `--caps=host` build (the capability is the host's)")
@@ -308,7 +290,7 @@ with an `Io` parameter is the program's entry, the export `clever_main`. -/
 
 def worldSubst (p : Program) (wc : List (String × String)) : Except String Program := do
   let toModel : Ty → Ty := fun t => match t with
-    | .record n => .record ((wc.lookup n).getD n)
+    | .record n => .record (instName wc n)
     | t => t
   let isMember (f : Func) : Option (String × String) :=
     wc.find? fun (c, _) => f.isExtern && f.name.startsWith (c ++ "$")
@@ -318,17 +300,14 @@ def worldSubst (p : Program) (wc : List (String × String)) : Except String Prog
   let callee : String → String := fun n =>
     if n == "main" && entry.isSome then "clever_main"
     else ((syms.find? (·.1 == n)).map (·.2.1)).getD n
-  let rec_ : String → String := fun n => (wc.lookup n).getD n
+  let rec_ : String → String := fun n => instName wc n
   let funcs := p.funcs.map fun f =>
     let f' := substFunc toModel callee rec_ id f
     match isMember f with
     | some _ => { f' with name := callee f.name, isPure := false }
     | none => if f.name == "main" && entry.isSome then { f' with name := "clever_main", isExport := true } else f'
-  let substField (fd : FieldDef) : FieldDef := { fd with ty := substTy toModel fd.ty }
   pure { p with
-    datas := (p.datas.filter fun d => (wc.lookup d.name).isNone).map fun d =>
-      { d with fields := d.fields.map substField
-               variants := d.variants.map fun v => { v with fields := v.fields.map substField } }
+    datas := substDatas wc (substTy toModel) p.datas
     funcs
     laws := p.laws.map fun l => { l with
       params := l.params.map fun q => { q with ty := substTy toModel q.ty }
@@ -363,8 +342,9 @@ def run (p : Program) (host : Bool := false) : Except String Program := do
       if gf.isPartial then
         throw (gf.pos.errorAt s!"cap class {c}: the model function `{m}.{member}` must be logic (not `partial`)")
   -- affinity, in every body (contracts are specifications and see the model, §4.6)
-  for f in p.funcs do
-    if let some b := f.body then affineE caps f.name b
+  let holders := (p.datas.filter fun d => d.fields.any fun fd => (capIn caps fd.ty).isSome).map (·.name)
+  let aff : Ty → Bool := fun t => (capIn (caps ++ holders.map (·, "")) t).isSome
+  for f in p.funcs do affine aff f
   -- SPEC-v3 §4.5 rule 1: only `main` receives `Io`
   if !p.worldCaps.isEmpty then
     for f in p.funcs do
@@ -375,18 +355,18 @@ def run (p : Program) (host : Bool := false) : Except String Program := do
   if host then return ← worldSubst (← runHost p caps) world
   -- model mode: `C` is `M`, members are their model functions
   let toModel : Ty → Ty := fun t => match t with
-    | .record n => .record ((caps.lookup n).getD n)
+    | .record n => .record (instName caps n)
     | t => t
   let isMember (f : Func) : Option (String × String) :=
     caps.find? fun (c, _) => f.isExtern && f.name.startsWith (c ++ "$")
   let callee : String → String := fun n =>
-    match caps.find? fun (c, _) => n.startsWith (c ++ "$") with
+    match caps.find? fun (c, _) => n.startsWith (c ++ "$") && (p.findFunc? n).any (·.isExtern) with
     | some (c, m) => modelFn c m n
     | none => n
-  let rec_ : String → String := fun n => (caps.lookup n).getD n
+  let rec_ : String → String := fun n => instName caps n
   let funcs := p.funcs.filter (isMember · |>.isNone)
   worldSubst { p with
-    datas := p.datas.filter fun d => (caps.lookup d.name).isNone
+    datas := substDatas caps (substTy toModel) p.datas
     funcs := funcs.map (substFunc toModel callee rec_ id)
     laws := p.laws.map fun l => { l with
       params := l.params.map fun q => { q with ty := substTy toModel q.ty }

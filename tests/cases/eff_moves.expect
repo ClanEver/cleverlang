@@ -1,0 +1,18 @@
+>>> run Quota(0,100) 10 15
+10
+>>> run Quota(0,100) 10 50
+20
+>>> run Quota(90,100) 4 50
+98
+>>> run Quota(0,100) 200 300
+0
+>>> run Quota(101,100) 1 1
+trap: overflow
+>>> halves Quota(0,100) 50 40
+11043
+>>> halves Quota(10,100) 40 45
+12323
+>>> halves Quota(0,7) 4 4
+1026
+>>> halves Quota(0,18446744073709551615) 9223372036854775808 9223372036854775808
+trap: overflow

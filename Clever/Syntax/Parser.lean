@@ -1262,7 +1262,9 @@ def parseFun (start : Pos) (isExport isExtern : Bool) (isInline : Bool := false)
   let ensures := enss.toList
   let (n, j) ← peekPastNl
   if isExtern then
-    if n.tok == .lbrace || n.tok == .assign then
+    let symForm := n.tok == .assign && recv.isSome &&
+      (match (tokAt (← get) (j + 1)).tok with | .strLit .. => true | _ => false)
+    if n.tok == .lbrace || (n.tok == .assign && !symForm) then
       failAt n.pos s!"`extern fun {name}` cannot have a body"
     return { pos := start, name, params, ret, body := .none, isExport, isExtern, requires, ensures,
              decreases := dec, decreasesPos := decPos, models, tparams, bounds, existsProof }
@@ -1706,14 +1708,28 @@ partial def parseDecl : P Decl := do
         bump_
         skipNls
         n ← peek
-      unless n.tok == .kw .extern do
-        failAt n.pos s!"a member of `cap class {name}` is `extern fun m(&this, ...)` (attenuations are not implemented yet)"
-      bump_
-      let f ← parseFun n.pos false true false (some name)
+      -- an `extern fun` member (its host symbol by `@symbol("sym")` or `= "sym"`), or an
+      -- ordinary function: an attenuation or a helper over the capability (SPEC-v3 §4.4)
+      let ext := n.tok == .kw .extern
+      unless ext || n.tok == .kw .fun do
+        failAt n.pos s!"a member of `cap class {name}` is `extern fun m(&this, ...)` or `fun m(this, ...)`"
+      if ext then bump_
+      if !ext && sym.isSome then failAt n.pos "`@symbol` names the host symbol of an `extern fun` member"
+      let f ← parseFun n.pos false ext false (some name)
       let ok := match f.params.head? with
         | some q => q.name == "this"
         | none => false
       unless ok do failAt f.pos s!"member `{f.name}` of `cap class {name}` needs the receiver `this`, `&this` or `&mut this` first"
+      -- `extern fun m(..) = "sym"`
+      let (a, k) ← peekPastNl
+      if ext && a.tok == .assign then
+        jumpTo (k + 1)
+        let st ← peek
+        let .strLit [txt] [] := st.tok
+          | failAt st.pos "expected the host symbol as a string literal after `=`: `extern fun m(..) = \"sym\"`"
+        bump_
+        if sym.isSome then failAt st.pos s!"member `{f.name}` has two host symbols (`@symbol` and `= \"..\"`)"
+        sym := some (String.mk (txt.map Char.ofNat))
       ms := ms.push { f with capOf := some name, hostSymbol := sym }
     return .data { pos := t.pos, name, fields := [], capModel := some (mp, model), capMembers := ms.toList }
   | .ident "value" =>

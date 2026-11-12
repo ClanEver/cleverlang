@@ -1,4 +1,4 @@
-// SPEC-v3 §4.4: a capability is affine: no copy
+// SPEC-v3 §4.4: a capability is affine: binding a borrowed one to a local would copy it out of the borrow
 data Ledger(val bal: Array<U64, 4>)
 fun Ledger.get(&this, k: U64): U64 = if (k < 4) { this.bal[k] } else { 0 }
 fun Ledger.set(&mut this, k: U64, v: U64) {

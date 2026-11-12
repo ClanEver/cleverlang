@@ -944,6 +944,9 @@ structure FState where
   inComptime : Bool := false
   /-- The function being elaborated (names the task functions lifted from it, §10.2). -/
   fname : String := ""
+  /-- Elaborating an ordinary member of `cap class C` (an attenuation, SPEC-v3 §4.4): it
+  may read `C`'s fields and build a `C`. -/
+  capMember : Option String := none
   /-- Elaborating a `suspend fun` or a `spawn { }` body (SPEC-v3 §10.2). -/
   inSuspend : Bool := false
   /-- The `scope { }` blocks around the current expression in this function or task body,
@@ -1124,9 +1127,22 @@ def holdsCap? (n : String) : ElabM (Option String) := do
     return none
   | _ => pure none
 
+/-- Does a binding of type `t` own a capability (a capability, a record holding some such as
+`Io`, a tuple of capabilities)? Such a binding may lend it `&mut` (SPEC-v3 §4.4). -/
+def isCapBinding (t : Ty) : ElabM Bool := do
+  match t with
+  | .record n => pure ((← capModelOf? n).isSome || (← holdsCap? n).isSome)
+  | .adt n ts =>
+    if n.startsWith "Tuple$" then
+      ts.allM fun x => do match x with
+        | .record r => pure ((← capModelOf? r).isSome)
+        | _ => pure false
+    else pure false
+  | _ => pure false
+
 /-- A capability's fields are its model's, and nobody reads them (SPEC-v3 §4.4). -/
 def noCapFields (p : Pos) (rn : String) (f : String) : ElabM Unit := do
-  if (← capModelOf? rn).isSome then
+  if (← capModelOf? rn).isSome && (← get).f.capMember != some rn then
     throwAt p s!"cannot read field `{f}` of capability `{rn}`: a capability is used only through its members"
 
 /-- The model view of a type (SPEC-v3 §4.6): a capability type is its model. Contracts are
@@ -1172,6 +1188,10 @@ def inLoop {α} (kind : LoopKind) (k : ElabM α) : ElabM α := do
 def popScope : ElabM Unit := modifyF fun f => { f with scopes := f.scopes.tail }
 
 def bindLocal (p : Pos) (n : String) (ty : Ty) (kind : LocalKind) : ElabM Local := do
+  -- a `val` holding a capability owns it, so it may lend it `&mut` to the capability's
+  -- members (`val (out, ..) = io; out.println(..)`, SPEC-v3 §4.1, §4.4): it is bound as a `var`
+  let kind ← if kind == .val then (do
+      if (← isCapBinding ty) then pure LocalKind.var else pure kind) else pure kind
   let scopes := (← get).f.scopes
   let cur := scopes.headD []
   if (cur.lookup n).isSome then throwAt p s!"`{n}` is already declared in this scope"
@@ -1445,16 +1465,27 @@ def checkTyUse (p : Pos) (u : TyUse) (t : Ty) : ElabM Unit := do
   -- or a field, never stored or returned; owned parameters are refused by `elabFunc`)
   if let some c ← capInTy? t then
     let top := match t with | .record _ => true | _ => false
+    -- a tuple of capabilities: the result of a split (`net.split(): (Net, Net)`), bound by
+    -- destructuring
+    let capTuple ← match t with
+      | .adt n ts => do
+        if !(n.startsWith "Tuple$") then pure false
+        else ts.allM fun x => do match x with
+          | .record r => pure ((← capModelOf? r).isSome)
+          | _ => pure false
+      | _ => pure false
+    let elemMsg := s!"capability `{c}` cannot be an element of an array, a slice, a tuple or an enum (SPEC-v3 §4.4)"
     match u with
     | .paramRef _ | .paramOwn _ =>
-      unless top do throwAt p s!"capability `{c}` cannot be an element of an array, a slice, a tuple or an enum (SPEC-v3 §4.4)"
+      unless top do throwAt p elemMsg
     | .field =>
       -- the standard capabilities are the fields of `Io` (SPEC-v3 §4.4)
       unless top && (← capWorld c) do
         throwAt p s!"capability `{c}` cannot be a field of a record (SPEC-v3 §4.4)"
-    | .result _ => throwAt p s!"capability `{c}` cannot be returned: a capability is affine (SPEC-v3 §4.4)"
+    -- a capability moves (SPEC-v3 §4.4): it may be returned and bound to a local
+    | .result _ | .localVal | .localVar => unless top || capTuple do throwAt p elemMsg
     | .lawParam => throwAt p s!"a law over a capability is stated over its model: use the model type instead of `{c}` (SPEC-v3 §4.6)"
-    | _ => throwAt p s!"capability `{c}` cannot be stored in a local: a capability is affine, borrow it (SPEC-v3 §4.4)"
+    | _ => throwAt p s!"capability `{c}` cannot be stored here: a capability is affine (SPEC-v3 §4.4)"
   -- a stored function (SPEC-v3 §3.5 P6) is a variant of an enum of this program only
   if tyHasFn (← get).datas 16 t then
     match u with
@@ -2332,8 +2363,6 @@ partial def elabFunc (d : Syntax.FunDecl) : ElabM Unit := do
   for q in params do
     if let .record n := q.ty then
       if (← capModelOf? n).isSome || (← holdsCap? n).isSome then
-        if q.mode == .own then
-          throwAt q.pos s!"capability parameter `{q.name}` must be borrowed (`&{n}` or `&mut {n}`): capabilities passed by value are not implemented yet"
         if d.isExport && capsSeen.contains n then
           throwAt q.pos s!"export `{d.name}` takes two parameters of cap class {n}: at most one per cap class (they would be one host resource behind two model values, SPEC-v3 §4.5)"
         capsSeen := capsSeen ++ [n]
@@ -2377,10 +2406,23 @@ partial def elabFunc (d : Syntax.FunDecl) : ElabM Unit := do
   let (body, ret, calls, bindLabels) ← withFState
       { ctx := .func, ret := retAnn, inConstFun := d.isConst, inPartial := d.isPartial,
         inComptime := d.isComptime, fname := d.name, inSuspend := d.isSuspend,
+        capMember := if d.isExtern then none else d.capOf,
         fnParams := (tpl.map (·.binds)).getD [] } do
     for q in params do
       let _ ← bindLocal q.pos q.name q.ty (.param q.mode)
-    match d.body with
+    -- a capability parameter taken by value is owned: it is rebound as a `var`, so it may be
+    -- lent `&mut` to the capability's members (SPEC-v3 §4.4)
+    let mut capLets : List Stmt := []
+    for q in params do
+      if q.mode == .own && (← isCapBinding q.ty) then
+        if capLets.isEmpty then modifyF fun f => { f with scopes := [] :: f.scopes }
+        let l ← bindLocal q.pos q.name q.ty .var
+        capLets := capLets ++ [.let q.pos l.uname q.ty true (.var q.ty q.name .own)]
+    let wrap : Option Expr → Option Expr := fun b =>
+      if capLets.isEmpty then b else b.map fun
+        | .block t ss r => .block t (capLets ++ ss) r
+        | b => .block b.ty capLets b
+    let r ← (do match d.body with
     | .none => pure (none, retAnn.getD .unit, [], [])
     | .expr e =>
       let b ← withTupleOk true (elabExpr e retAnn)
@@ -2394,7 +2436,9 @@ partial def elabFunc (d : Syntax.FunDecl) : ElabM Unit := do
     | .block p ss =>
       let r := retAnn.getD .unit
       let b ← withTupleOk true (elabBlock p ss (some r))
-      pure (some b, r, (← get).f.calls, (← get).f.bindLabels)
+      pure (some b, r, (← get).f.calls, (← get).f.bindLabels))
+    let (b, r, cs, bl) := r
+    pure (wrap b, r, cs, bl)
   -- an inferred result type is subject to the same rules as a written one
   if retAnn.isNone then checkTyUse d.pos (.result host) ret
   -- contracts (v1 §6): clauses over the parameters, elaborated in a scope of their own
@@ -4903,7 +4947,7 @@ partial def elabPlaceExpr : Syntax.Expr → ElabM (Place × Option LocalKind)
 
 partial def elabRecordCons (p : Pos) (rn : String) (args : List Syntax.Arg) (exp : Option Ty)
     (tyArgs : Option (List Syntax.TypeExpr) := none) : ElabM Expr := do
-  if (← capModelOf? rn).isSome || (← holdsCap? rn).isSome then
+  if ((← capModelOf? rn).isSome && (← get).f.capMember != some rn) || (← holdsCap? rn).isSome then
     throwAt p s!"cannot construct capability `{rn}`: a capability enters a program only as a parameter of `main` or of an `export` (SPEC-v3 §4.4)"
   let dd ← getData p rn
   unless dd.tparams.isEmpty do return ← elabGenericCons p dd none args exp tyArgs
@@ -6919,7 +6963,7 @@ partial def elabLet (p : Pos) (n : String) (tyE : Option Syntax.TypeExpr) (init 
   if let some (_, labels) := tl? then
     modifyF fun f => { f with bindLabels := f.bindLabels ++ [(l.uname, labels)] }
   if !mutable then setRangeOf l.uname init'
-  pure [.let p l.uname init'.ty mutable init']
+  pure [.let p l.uname init'.ty (mutable || l.kind == .var) init']
 
 /-- An assignment target. Only `var` locals and `&mut` parameters (and their elements) are
 assignable. -/
@@ -7011,7 +7055,7 @@ partial def elabValTuple (p : Pos) (pats : List (Option String)) (init : Syntax.
         | _ => pure none
       | t => pure ((RecordEnv.genericRecord? (← get).datas t).map fun dd => (dd.name, dd))
     if let some (rn, dd) := recDef? then
-      if (← capModelOf? rn).isSome || (← holdsCap? rn).isSome then
+      if (← capModelOf? rn).isSome then
         throwAt p s!"cannot destructure capability `{rn}`"
       if dd.fields.length != pats.length then
         throwAt p s!"the pattern has {pats.length} names but `{rn}` has {dd.fields.length} fields"
@@ -7022,7 +7066,7 @@ partial def elabValTuple (p : Pos) (pats : List (Option String)) (init : Syntax.
         let some n := n? | continue
         let e ← shareOwned p (.field f.ty (.var init'.ty tmp .own) rn f.name k)
         let l ← bindLocal p n f.ty .val
-        out := out ++ [.let p l.uname f.ty false e]
+        out := out ++ [.let p l.uname f.ty (l.kind == .var) e]
       return out
     let .tuple ts := init'.ty
       | throwAt p s!"`val (..) = e` needs a tuple-valued expression or a record, found {init'.ty}"
