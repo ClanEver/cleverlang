@@ -228,6 +228,7 @@ fun parseCommand(b: &Bytes, start: U64, end: U64, args: &mut Buf<U64>): U64 {
 
 // A RESP2 value. `Simple` and `Err` hold a line without CR or LF; `Nil` is the null bulk
 // string `$-1`, `NilArr` the null array `*-1`.
+@derive(Eq)
 enum Resp {
   Simple(val s: Bytes),
   Err(val s: Bytes),
@@ -238,6 +239,7 @@ enum Resp {
   NilArr
 }
 
+@derive(Eq)
 enum RList { End, More(val head: Resp, val tail: RList) }
 
 // ---- the encoder ------------------------------------------------------------------------
@@ -499,51 +501,8 @@ fun encodableList(xs: &RList, depth: U64): Bool = when (xs) {
 // a and b are the same bytes
 fun bytesEq(a: &Bytes, b: &Bytes): Bool = a.len == b.len && sameAt(a, 0u64, b)
 
-// structural equality of values
-fun respEq(a: &Resp, b: &Resp): Bool = when (a) {
-  is Resp.Simple -> when (b) {
-    is Resp.Simple -> bytesEq(a.s, b.s)
-    else -> false
-  }
-  is Resp.Err -> when (b) {
-    is Resp.Err -> bytesEq(a.s, b.s)
-    else -> false
-  }
-  is Resp.Int -> when (b) {
-    is Resp.Int -> a.n == b.n
-    else -> false
-  }
-  is Resp.Bulk -> when (b) {
-    is Resp.Bulk -> bytesEq(a.b, b.b)
-    else -> false
-  }
-  Resp.Nil -> when (b) {
-    Resp.Nil -> true
-    else -> false
-  }
-  is Resp.Arr -> when (b) {
-    is Resp.Arr -> listEq(a.items, b.items)
-    else -> false
-  }
-  Resp.NilArr -> when (b) {
-    Resp.NilArr -> true
-    else -> false
-  }
-}
-
-fun listEq(a: &RList, b: &RList): Bool = when (a) {
-  RList.End -> when (b) {
-    RList.End -> true
-    else -> false
-  }
-  is RList.More -> when (b) {
-    is RList.More -> respEq(a.head, b.head) && listEq(a.tail, b.tail)
-    else -> false
-  }
-}
-
 // y is x
-fun isSome(y: Resp?, x: &Resp): Bool = y != null && respEq(y, x)
+fun isSome(y: Resp?, x: &Resp): Bool = y != null && y == x
 
 fun encoded(x: &Resp): Bytes {
   var out = Bytes()

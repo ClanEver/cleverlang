@@ -20,11 +20,11 @@ fail() { echo "kv: $*"; exit 1; }
 "$CLEVER" test $K/resp.clv --n 300 > "$OUT/resp.laws" || { cat "$OUT/resp.laws"; fail "RESP laws"; }
 "$CLEVER" test $K/table_laws.clv --n 150 > "$OUT/table.laws" || { cat "$OUT/table.laws"; fail "table laws"; }
 "$CLEVER" test $K/cmd_laws.clv --n 300 > "$OUT/cmd.laws" || { cat "$OUT/cmd.laws"; fail "command laws"; }
-"$CLEVER" prove $K/resp.clv -o "$OUT/resp.proofs.json" > "$OUT/resp.prove" 2>&1 || true
-for f in decimalAt lineEnd parseInline parseCommand; do
-  grep -q "^noabort *$f: noabort (excluding resource, boundary and host traps): proven" "$OUT/resp.prove" \
-    || { grep noabort "$OUT/resp.prove"; fail "@noabort $f not proven"; }
-done
+# the parser's @noabort obligations (decimalAt, lineEnd, parseInline, parseCommand): the
+# build fails if any trap site is left (`clever prove apps/kv/resp.clv` names each)
+"$CLEVER" c $K/resp.clv --require-noabort -o "$OUT/resp.c" > "$OUT/resp.noabort" 2>&1 \
+  || { cat "$OUT/resp.noabort"; fail "the parser's @noabort obligations"; }
+grep -c '^@noabort' $K/resp.clv | grep -q '^4$' || fail "resp.clv should have four @noabort functions"
 
 "$CLEVER" c $K/main.clv --exe -o "$OUT/kv"
 "$CLEVER" wasm $K/main.clv -o "$OUT/kv.wasm"
@@ -75,7 +75,14 @@ for attempt in 1 2 3; do
       fi
       kill $server; wait $server 2>/dev/null || true
     done
-    tcp="ok (and the append-only file replayed)"
+    # the I/O loops and the data loop: the same client against --threads 3
+    rm -f "$OUT/thr.err"
+    CLEVER_THREADS=5 "$OUT/kv" --port $port --seed 4 --threads 3 > /dev/null 2> "$OUT/thr.err" &
+    server=$!
+    for _ in $(seq 100); do grep -q listening "$OUT/thr.err" 2>/dev/null && break; sleep 0.05; done
+    python3 $K/tests/client.py $port || { kill $server; fail "the TCP client's replies differ with --threads 3"; }
+    kill $server; wait $server 2>/dev/null || true
+    tcp="ok (one loop and --threads 3; the append-only file replayed)"
     break
   fi
   wait $server 2>/dev/null || true

@@ -75,3 +75,36 @@ socket pairs to the data loop, which owns the table; nothing is shared between t
   I64 (`cmd_laws.clv`).
 - The server on the network oracle (`clever run --net`) gives byte-identical transcripts on
   the interpreter, natively and on wasm, read whole and 5 bytes at a time.
+
+## What Clever made hard, and what was fixed
+
+Fixed on the way (landed separately, SPEC-v3 §15, 2026-11-13):
+
+- `Net` could only block: no readiness, no non-blocking sockets, so one thread could serve
+  one connection. `Net` now has `poller`/`watch`/`wait`/`pair` (kqueue or epoll) and
+  `netAgain`, with oracle rules that keep the simulated network deterministic.
+- `clever c --exe` did not link the task runtime for a `suspend fun main`.
+- The C host called `getenv` at every clock reading (it showed in the profile).
+- Smart casts did not compose through `&&`, `||`, `!` (`x == null || x < 0` was an error).
+- `b.append(b"...")` and `b.append(f())` were refused (only places could be appended).
+- `clever fmt` printed `s !is T` as `s! is T`.
+- `==` on a smart-cast `y != null` of a heap enum with a derived `Eq` was refused as if the
+  enum had no impl (`resp.clv`'s laws compare decoded values with it).
+
+Not fixed (worked around):
+
+- Records are immutable values: no `r.f = v` and no `r.f[i] = v`, even through `&mut r`
+  (methods such as `push` and `storeLe64` are allowed). Mutable scalars live in byte
+  buffers (`Table.ix`'s header words) or `Buf<U64>` "registers" (`cfg`, `stats`).
+- `Buf` holds only scalars (no `Buf<Bytes>`, no arrays of records holding heap values), so
+  per-connection buffers are packed into one byte buffer by hand (`Pool`), and the table
+  is offsets into an arena. `Map` values are only scalars, so the table's model maps keys
+  to value digests.
+- The checks engine behind `@noabort` does not use facts from `a && b` or `a || b`
+  conditions: the parser's guards are nested single-condition `if`s.
+- A `suspend fun` needs measured loops; tasks are spawned one statement each (a capability
+  cannot move into a task in a loop), so `main` has eight `spawn`s and a tree of `split()`s.
+  A loop task never yields, so each needs an executor thread (`CLEVER_THREADS`). The
+  seeded scheduler cannot run them, so the threaded mode is native only.
+- A growing `Bytes` doubles: RSS is up to twice the live arena after a bulk load.
+- There is no wall-clock capability, so append-only-file expiries restart on replay.
