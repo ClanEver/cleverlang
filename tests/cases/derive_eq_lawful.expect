@@ -1,0 +1,10 @@
+>>> same 3 3 5
+true
+>>> same 3 4 5
+false
+>>> same 300 44 -1
+false
+>>> same 256 0 0
+false
+>>> same 7 7 -9223372036854775808
+true

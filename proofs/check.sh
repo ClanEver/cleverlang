@@ -2,7 +2,8 @@
 # Regenerate the Lean models of the files with laws and check their proofs:
 #   examples/goldilocks_laws.clv  (canonical Goldilocks field, copied from goldilocks.clv)
 #   examples/poseidon2_lazy.clv   (noncanonical field ops and linear layers; laws in the source)
-# and, through `clever prove`, the laws of lib/crypto (tests/crypto/sha2_proofs.py),
+# and, through `clever prove`, the laws of lib/crypto (tests/crypto/sha2_proofs.py) and
+# Eq.lawful with the derived Eq laws (proofs/eq_lawful.py, tests/cases/derive_eq_lawful.clv),
 # and the Gate 0 metatheory model (proofs/gate0/check.sh, docs/GATE0.md).
 #
 #   proofs/check.sh               # build, drift check, model check, axiom audit, mutants
@@ -279,6 +280,14 @@ if [[ $MUTANTS -eq 1 ]]; then
   python3 tests/crypto/sha2_proofs.py
 else
   python3 tests/crypto/sha2_proofs.py --no-mutants
+fi
+
+# Eq.lawful and the Eq laws of derived impls (SPEC-v3 §3.4), with mutants of a hand-written impl
+echo "== Eq.lawful (proofs/eq_lawful.py)"
+if [[ $MUTANTS -eq 1 ]]; then
+  python3 proofs/eq_lawful.py
+else
+  python3 proofs/eq_lawful.py --no-mutants
 fi
 
 # ---- Gate 0: the metatheory model of the fragment rules and of acceleration (docs/GATE0.md) ----

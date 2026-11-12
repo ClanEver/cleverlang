@@ -1465,7 +1465,7 @@ by `clever expand --derive F.clv`:
 
 | Derive | Generates | Laws |
 |---|---|---|
-| `Eq` | structural `==` | reflexivity, symmetry, `Eq.lawful` (proven by the generated `decide`/`simp` script) |
+| `Eq` | structural `==` | reflexivity, symmetry, transitivity, `Eq.lawful` (proven in the Lean model by `clever_eq_laws` for non-generic, non-recursive types over integers and `Bool`; tested otherwise) |
 | `Ord` | lexicographic by field order, variants by discriminant | total order laws (proven) |
 | `Show` | rendering of §0.8 F7 | none |
 | `Arbitrary` | generator for `clever test` (§7.2) | none |
@@ -1709,15 +1709,22 @@ without a boxed field), so derived laws on enums are tested too
 (`tests/laws/eq_ord`: the derived and scalar impls pass, a `compare` that disagrees with `eq`
 and a cyclic order are found). The three `Eq` laws of the prelude impls for `Bool` and
 `U8`..`U128` are proven by Clever's kernel (`law reflexive proof by bv` in the impl, stream
-`lang-proofs`, 2026-11-12: `fromCore` now passes a shared borrow of a scalar by value); the
-rest are tested, not proven: the `Ord` laws (the kernel fragment has no enums, so no
-`Ordering`), the signed impls (no signed words in the fragment), the generated `decide`/`simp`
-proofs of derived impls and `Eq.lawful` in the Lean model are not built, and the laws of a generic impl
-(`Eq for Box<T>`) are stated only through its users' instances, not generically.
+`lang-proofs`, 2026-11-12: `fromCore` now passes a shared borrow of a scalar by value).
+`Eq.lawful` (stream `lang-proofs`, 2026-11-13): the Lean model states and proves
+`Eq.lawful<T> : ∀ a b, Eq.eq<T> a b = .ok (decide (a = b))` for the signed impls and for every
+derived `Eq` on a non-generic record or enum whose fields are integers, `Bool` or such types
+(`Core.Derive.lawfulEq`; a recursive type is never one), and their three `Eq` laws are proven
+from it by the prelude tactic `clever_eq_laws` (`law reflexive proof by lean: clever_eq_laws`,
+written in `ord.clv` for the signed impls and added by `Core.Derive` to such derived impls);
+`clever prove` reports `Eq.lawful<T>` like any law (PROOF_STATUS.md; `proofs/eq_lawful.py`,
+`tests/cases/derive_eq_lawful.clv`). The rest are tested, not proven: the `Ord` laws (the
+kernel fragment has no enums, so no `Ordering`), the `Eq` laws of derived impls on generic or
+recursive types or with other fields, of hand-written impls, and of a generic impl
+(`Eq for Box<T>`), which are stated only through its users' instances, not generically.
 **Not built yet:** `Option`/`Result` as
 ordinary prelude enums (they stay the built-in generic enums of §0.7, which behave the same;
 the move is cosmetic and waits for a prelude file), the generic statement of a trait law (each impl's instance is stated) and laws
-of generic impls, `Eq.lawful` and the proofs of the derived laws (they are stated and tested, above), `Arbitrary`, the heap codecs (above), `by` on value classes (they wait for `data` D3) and on generic records,
+of generic impls, `Eq.lawful` and the proofs of the derived laws beyond the types above (they are stated and tested, above), `Arbitrary`, the heap codecs (above), `by` on value classes (they wait for `data` D3) and on generic records,
 the generated proofs of delegated laws (`Eq`/`Ord` for arrays and tuples, associated
 constants in constant expressions and unqualified static calls in impls: §16.9.4); for P4: `partial`/`suspend` function
 types, templates in constant initializers, trait methods and operators that are templates,

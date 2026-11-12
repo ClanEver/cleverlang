@@ -150,6 +150,10 @@ proofs/gate0/check.sh --no-mutants | tail -n 1
 inputs: Clever/Model/ proofs/map_model_audit.lean
 lake env lean --run proofs/map_model_audit.lean | tail -n 1
 
+@@ Eq.lawful and the Eq laws of derived impls proven in the Lean model, mutants (SPEC-v3 §3.4)
+inputs: proofs/eq_lawful.py tests/cases/derive_eq_lawful.clv Clever/Core/Derive.lean Clever/Prelude/ord.clv Clever/Backend/LeanModel.lean Clever/Proof/
+python3 proofs/eq_lawful.py
+
 @@ scheduler: validator cases, interpreter agreement, every suite function (SPEC-v2 §6.6)
 inputs: Clever/Tests/Sched.lean tests/sched/
 .lake/build/bin/test-sched | tail -n 1

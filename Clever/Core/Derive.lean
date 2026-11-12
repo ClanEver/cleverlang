@@ -459,8 +459,47 @@ def deriveEnum (d : EnumDecl) : Except String (List Decl) := do
       else errAt p s!"`{tr}` cannot be derived; derivable traits are Eq, Ord, Show and Codec<F> (SPEC-v3 §3.6)"
   pure ds.flatten
 
+/-- The types whose derived `Eq` is equality (SPEC-v3 §3.4 `Eq.lawful`): non-generic records
+and enums deriving `Eq` whose fields are integers, `Bool` or such types (a recursive type is
+never added: its own field is not in the set yet). Their `Eq` laws are proven in the Lean model
+by `clever_eq_laws`, from the model's `Eq.lawful<T>`. Nothing is added unless `Eq` is the
+standard one (`Clever/Prelude/ord.clv`: the method `eq` and the laws `reflexive`, `symmetric`,
+`transitive`). -/
+def lawfulEq (prog : Program) : List String := Id.run do
+  let std := prog.decls.any fun
+    | .trait t => t.name == "Eq" && t.methods.map (·.name) == ["eq"] &&
+      t.laws.map (·.name) == ["reflexive", "symmetric", "transitive"]
+    | _ => false
+  unless std do return []
+  let scalars := ["Bool", "U8", "U16", "U32", "U64", "U128", "I8", "I16", "I32", "I64", "I128"]
+  let cands : List (String × List TypeExpr) := prog.decls.filterMap fun
+    | .data d =>
+      if d.tparams.isEmpty && d.capModel.isNone && d.derives.any (·.2 == "Eq")
+      then some (d.name, d.fields.map (·.ty)) else none
+    | .enum e =>
+      if e.tparams.isEmpty && e.derives.any (·.2 == "Eq")
+      then some (e.name, e.variants.flatMap fun v => v.fields.map (·.ty)) else none
+    | _ => none
+  let mut ok : List String := []
+  for _ in cands do
+    for (n, tys) in cands do
+      if ok.contains n then continue
+      if tys.all fun | .named _ x => scalars.contains x || ok.contains x | _ => false then
+        ok := ok ++ [n]
+  return ok
+
+/-- The derived `Eq` impl of a type in `lawfulEq` proves its three laws in the Lean model. -/
+private def withEqLaws (lawful : List String) (n : String) : Decl → Decl
+  | .impl i =>
+    if i.trait == "Eq" && lawful.contains n then
+      .impl { i with laws := ["reflexive", "symmetric", "transitive"].map fun l =>
+        (i.pos, l, "lean: clever_eq_laws", i.pos) }
+    else .impl i
+  | d => d
+
 /-- Add the derived impls after each deriving declaration. -/
 def run (prog : Program) : Except String Program := do
+  let lawful := lawfulEq prog
   let mut out : Array Decl := #[]
   for d in prog.decls do
     out := out.push d
@@ -468,8 +507,8 @@ def run (prog : Program) : Except String Program := do
     | .data dd =>
       if dd.capModel.isSome && !dd.derives.isEmpty then
         errAt dd.pos s!"a capability class cannot derive traits (it would duplicate a capability, SPEC-v3 §3.6)"
-      for i in ← deriveData dd do out := out.push i
-    | .enum ed => for i in ← deriveEnum ed do out := out.push i
+      for i in ← deriveData dd do out := out.push (withEqLaws lawful dd.name i)
+    | .enum ed => for i in ← deriveEnum ed do out := out.push (withEqLaws lawful ed.name i)
     | _ => pure ()
   return { decls := out.toList }
 

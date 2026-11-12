@@ -214,6 +214,30 @@ expected values for every backend. That no branch, index or division depends on 
 is checked by `clever secrets` only once `Secret<..>` labels are added; today the
 constant-time discipline is by review.
 
+## `Eq.lawful` and the `Eq` laws (SPEC-v3 §3.4; every program with `Eq` impls)
+
+The `Eq` trait (`Clever/Prelude/ord.clv`) states `reflexive`, `symmetric` and `transitive` for
+every impl. Which impls prove them:
+
+| impls | `Eq.lawful<T>` | `reflexive`, `symmetric`, `transitive` | method |
+|---|---|---|---|
+| `Bool`, `U8` .. `U128` | not stated | **kernel** | `bv` (`law .. proof by bv` in the impl) |
+| `I8` .. `I128` | proven | proven | `clever_eq_laws` (`law .. proof by lean:` in the impl) |
+| derived (`@derive(Eq)`) on a non-generic record or enum whose fields are integers, `Bool` or such types | proven | proven | the impl's laws get `proof by lean: clever_eq_laws` from `Core.Derive` |
+| derived on a generic, recursive or other type; written by hand | not stated | tested (`clever test`) | |
+
+`Eq.lawful<T>` is stated by the Lean model, not in Clever: `∀ a b, Eq.eq<T>(a, b) = .ok (decide (a = b))`,
+i.e. `eq` does not trap and is equality (Lean's `LawfulBEq`). The model proves it by splitting
+`a` and `b` into constructors, unfolding `eq` and rewriting the fields' own `Eq.lawful`;
+`clever_eq_laws` (a tactic of the model prelude) proves the three laws from it. `clever prove`
+reports both as `proven` (Lean, axiom audit: propext and Quot.sound only).
+`python3 proofs/eq_lawful.py` (run by `proofs/check.sh` and by `tests/run.sh`) checks the
+statuses on `tests/cases/derive_eq_lawful.clv` (records, an enum with a record payload, a
+record nesting both, an empty record, the signed impls) and plants three one-token bugs in a
+hand-written impl that claims the same proofs (an equality that ignores a field, a `!=`, an
+`||`): each makes a law fail. Not claimed: that `Core.Derive` writes the `eq` it documents
+(the proofs are about the `eq` it wrote, whatever it is), and the `Ord` laws (tested).
+
 ## Other laws in the repository (not part of this track)
 
 | law | file | status | why |

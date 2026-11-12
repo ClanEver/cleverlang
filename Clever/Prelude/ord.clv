@@ -10,7 +10,9 @@ trait Eq {
   fun eq(&this, other: &This): Bool
 
   // an equivalence (SPEC-v3 §3.4, §3.6): stated for every impl, tested by `clever test`;
-  // the impls for `Bool` and the unsigned integers prove them with Clever's kernel (§9.3)
+  // the impls for `Bool` and the unsigned integers prove them with Clever's kernel (§9.3),
+  // those for the signed integers and derived impls in the Lean model (`clever_eq_laws`,
+  // from `Eq.lawful<T>`: `eq` is equality)
   law reflexive(a: This): eq(a, a)
   law symmetric(a: This, b: This): eq(a, b) == eq(b, a)
   law transitive(a: This, b: This, c: This): !(eq(a, b) && eq(b, c)) || eq(a, c)
@@ -111,6 +113,9 @@ impl Ord for U128 {
 
 impl Eq for I8 {
   fun eq(&this, other: &I8): Bool = this == other
+  law reflexive proof by lean: clever_eq_laws
+  law symmetric proof by lean: clever_eq_laws
+  law transitive proof by lean: clever_eq_laws
 }
 
 impl Ord for I8 {
@@ -120,6 +125,9 @@ impl Ord for I8 {
 
 impl Eq for I16 {
   fun eq(&this, other: &I16): Bool = this == other
+  law reflexive proof by lean: clever_eq_laws
+  law symmetric proof by lean: clever_eq_laws
+  law transitive proof by lean: clever_eq_laws
 }
 
 impl Ord for I16 {
@@ -129,6 +137,9 @@ impl Ord for I16 {
 
 impl Eq for I32 {
   fun eq(&this, other: &I32): Bool = this == other
+  law reflexive proof by lean: clever_eq_laws
+  law symmetric proof by lean: clever_eq_laws
+  law transitive proof by lean: clever_eq_laws
 }
 
 impl Ord for I32 {
@@ -138,6 +149,9 @@ impl Ord for I32 {
 
 impl Eq for I64 {
   fun eq(&this, other: &I64): Bool = this == other
+  law reflexive proof by lean: clever_eq_laws
+  law symmetric proof by lean: clever_eq_laws
+  law transitive proof by lean: clever_eq_laws
 }
 
 impl Ord for I64 {
@@ -147,6 +161,9 @@ impl Ord for I64 {
 
 impl Eq for I128 {
   fun eq(&this, other: &I128): Bool = this == other
+  law reflexive proof by lean: clever_eq_laws
+  law symmetric proof by lean: clever_eq_laws
+  law transitive proof by lean: clever_eq_laws
 }
 
 impl Ord for I128 {

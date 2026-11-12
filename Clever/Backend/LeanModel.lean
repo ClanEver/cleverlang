@@ -118,7 +118,9 @@ def reservedNames : List String :=
    "Option", "Result",
    -- suffixes of generated helpers (`f.run`, `law.check`, `Range64.mk`/`.forIn`): inside
    -- `def f.run` the name `run` resolves to `f.run` itself, so a user `run` must be renamed
-   "run", "check", "mk", "forIn", "forIn_eq"]
+   "run", "check", "mk", "forIn", "forIn_eq",
+   -- tactics of the model prelude (their names are tokens)
+   "clever_unfold_matchers", "clever_eq_laws"]
 
 /-- Field names that clash with auto-generated structure declarations. -/
 def reservedFields : List String :=
@@ -1468,11 +1470,24 @@ partial def tyRecords : Ty → List String
   | .adt n as => (if n == "Option" || n == "Result" then [] else [n]) ++ as.flatMap tyRecords
   | _ => []
 
+/-- The heads `T` whose `Eq` impl proves its laws with `clever_eq_laws` (derived impls of
+`Core.Derive.lawfulEq` and the signed integers' impls): the model states and proves
+`Eq.lawful<T>` for each (SPEC-v3 §3.4). -/
+def eqLawfulHeads (p : Program) : List String :=
+  p.laws.filterMap fun l =>
+    let pre := "Eq.reflexive<"
+    let marked := match l.proof.bind Kernel.leanProofText? with
+      | some t => t.trimAscii.toString == "clever_eq_laws"
+      | none => false
+    if marked && l.name.startsWith pre && l.name.endsWith ">" then
+      some (String.ofList ((l.name.toList.drop pre.length).dropLast))
+    else none
+
 /-- Lean names for all globals and record fields. -/
 def buildNames (p : Program) (moduleName : String) :
     List (String × String) × List ((String × String) × String) := Id.run do
   let globals := p.consts.map (·.name) ++ p.datas.map (·.name) ++ p.funcs.map (·.name) ++
-    p.laws.map (·.name)
+    p.laws.map (·.name) ++ (eqLawfulHeads p).map (s!"Eq.lawful<{·}>")
   let mut used : List String := reservedNames ++ [moduleName] ++ p.traits.map (·.1)
   let mut gn : List (String × String) := []
   let traitMethod (g : String) : Bool :=
@@ -3054,6 +3069,71 @@ def dropSuspend (p : Core.Program) : Core.Program :=
   let p := worldToModel p
   if p.funcs.any (·.isSuspend) then { p with funcs := p.funcs.filter (!·.isSuspend) } else p
 
+/-- `clever_eq_laws` (SPEC-v3 §3.4): the laws of an `Eq` impl whose `eq` is equality. Every
+call `Eq.eq$T a b` of the goal is rewritten by `Eq.lawful$T` to `decide (a = b)`; what is left
+is a fact about equality. -/
+def preludeEqLaws : String := "open Lean Meta Elab Tactic in
+/-- The laws of `Eq` for impls with a proven `Eq.lawful<T>` (SPEC-v3 §3.4). -/
+elab \"clever_eq_laws\" : tactic => withMainContext do
+  evalTactic (← `(tactic| intros))
+  let t ← instantiateMVars (← (← getMainGoal).getType)
+  let env ← getEnv
+  for c in t.getUsedConstants do
+    if let .str p s := c then
+      if s.startsWith \"Eq.eq$\" then
+        let l := Name.str p (\"Eq.lawful$\" ++ String.ofList (s.toList.drop 6))
+        if env.contains l then
+          -- the theorem's type is the constant `l.stmt`: unfold it into a rewrite rule
+          evalTactic (← `(tactic| have h := $(mkIdent l):ident; unfold $(mkIdent (l ++ `stmt)):ident at h; simp only [h]; clear h))
+  evalTactic (← `(tactic| simp only [bind, Except.bind, pure, Except.pure, Except.ok.injEq]))
+  evalTactic (← `(tactic| first | decide | exact eq_comm | (simp_all; done) | (simp [eq_comm]; done)))
+"
+
+/-- `Eq.lawful<T>` for each head of `eqLawfulHeads` (SPEC-v3 §3.4, Lean `LawfulBEq`): for all
+`a b`, `Eq.eq<T>(a, b)` does not trap and is `decide (a = b)`. A record or enum is split into
+its constructors, the eq function unfolded and the fields' own `Eq.lawful` used; a type comes
+after the types of its fields. -/
+def eqLawfulParts (env : Env) (p : Program) : List LawPart := Id.run do
+  let heads := eqLawfulHeads p
+  let items := heads.filterMap fun h => (env.sig? s!"Eq.eq<{h}>").bind fun sig =>
+    sig.params.head?.map fun prm => (h, sig, prm.ty)
+  let fieldTys (ty : Ty) : List String :=
+    let n := match ty with
+      | .record r => r
+      | .adt n _ => n
+      | _ => ""
+    match p.findData? n with
+    | some d => (d.fields.flatMap (tyRecords ·.ty) ++
+        d.variants.flatMap fun v => v.fields.flatMap (tyRecords ·.ty)).filter heads.contains
+    | none => []
+  let mut done : List String := []
+  let mut out : List LawPart := []
+  for _ in items do
+    for (h, sig, ty) in items do
+      if done.contains h then continue
+      let deps := fieldTys ty
+      unless deps.all done.contains do continue
+      done := done ++ [h]
+      let lname := env.gname s!"Eq.lawful<{h}>"
+      let rhs := if sig.mayTrap then "Except.ok (decide (a = b))" else "decide (a = b)"
+      let isAdt := match ty with
+        | .record _ | .adt .. => true
+        | _ => false
+      -- the fields' laws, their statements unfolded into rewrite rules
+      let haves := deps.zipIdx.flatMap fun (d, k) =>
+        let n := env.gname s!"Eq.lawful<{d}>"
+        [s!"have l{k} := {n}", s!"unfold {n}.stmt at l{k}"]
+      let simps := ", ".intercalate (deps.zipIdx.map (fun (_, k) => s!"l{k}") ++
+        ["Bool.and_assoc", "Bool.beq_eq_decide_eq"])
+      let split := if isAdt then "cases a <;> cases b <;> " else ""
+      out := out ++ [{
+        name := s!"Eq.lawful<{h}>", lean := lname, kind := "law", unproved := false,
+        stmt := s!"/-- Clever law `Eq.lawful<{h}>` (SPEC-v3 §3.4, stated by the model): `==` of this impl is equality and does not trap. -/\n" ++
+          s!"def {lname}.stmt : Prop := ∀ (a b : {tyStr env ty}), {sig.lname} a b = {rhs}\n",
+        proof := ["intro a b"] ++ haves ++ [
+          s!"{split}delta {sig.lname} <;> simp [{simps}] <;> (repeat' split) <;> (try simp_all) <;> (try rfl)"] }]
+  return out
+
 /-- Laws in an order where every law a proof names comes before it (SPEC-v3 §9.3: a law's
 proof may use any other law of the program as a lemma; the front end rejects cycles). The
 order is otherwise the source order. -/
@@ -3180,7 +3260,8 @@ def modelParts (p : Core.Program) (moduleName : String) : Except String ModelPar
     f.ensures.zipIdx.mapM fun (e, k) => emitEnsures env f k e
   -- the existence proofs first: `clever prove` attributes an error to the last theorem
   -- that starts before it, in this order
-  let laws := earlyLaws ++ lemmaOrder (laws ++ ens)
+  -- SPEC-v3 §3.4: `Eq.lawful<T>` before every law (the `Eq` laws use it)
+  let laws := earlyLaws ++ lemmaOrder (eqLawfulParts env p ++ laws ++ ens)
   -- the `ensures` of a `pure extern` (SPEC-v3 §4.7): an assumption, the guarded axiom
   -- `extern.f.ensures_k : ∀ args r, f args = .ok r → P` (a result only exists when the
   -- extern's `requires` held, which its model checks first). It is consistent whatever P
@@ -3230,7 +3311,9 @@ def modelParts (p : Core.Program) (moduleName : String) : Except String ModelPar
   -- SPEC-v3 §3.8: the `.mono` proofs unfold match auxiliaries, which the elaborator's
   -- `rfl` does not
   let hasGenerics := !p.generics.isEmpty
+  let hasEqLaws := !(eqLawfulHeads p).isEmpty
   let prelude := prelude ++ (if hasGenerics then "\n" ++ preludeMono else "") ++
+    (if hasEqLaws then "\n" ++ preludeEqLaws else "") ++
     (if feat.contracts then "\n" ++ preludeContracts else "") ++
     (if feat.boundary then "\n" ++ preludeBoundary else "") ++
     (if feat.signed then "\n" ++ preludeSigned else "") ++
@@ -3247,7 +3330,7 @@ def modelParts (p : Core.Program) (moduleName : String) : Except String ModelPar
   Do not edit. Its meaning matches the reference interpreter (Clever/Flow/Interp.lean).
   Functions: {p.funcs.length}, laws: {p.laws.length}, unproved laws (by sorry): {unprovedList}
 -/
-import Std.Tactic.BVDecide{if hasGenerics then "\nimport Lean.Elab.Tactic.ElabTerm\nimport Lean.Meta.Tactic.Delta" else ""}
+import Std.Tactic.BVDecide{if hasGenerics || hasEqLaws then "\nimport Lean.Elab.Tactic.ElabTerm\nimport Lean.Meta.Tactic.Delta" else ""}
 
 set_option linter.unusedVariables false
 set_option linter.unusedSimpArgs false
