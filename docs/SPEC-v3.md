@@ -4510,7 +4510,16 @@ canonical; `Checked(ok, v)` for what can fail), and the compile-time twins `cmon
 - Products: CIOS Montgomery multiplication written as two carry chains per row (low
   halves of the products through one, `mulHi` through the other). Moduli whose top limb is
   below 2^63 - 1 use the "no-carry" form (no word above the N limbs); others keep one
-  carry word. Squaring is the product (a dedicated squaring was not faster on Pasta).
+  carry word. Two prime shapes are specialised at compile time from M alone:
+  pseudo-Mersenne m = 2^(64 N) - c with c < 2^62 (secp256k1's p) keeps plain residues
+  (R = 1, so `toMont`/`fromMont` are the identity and every constant goes through
+  R = 2^RB with RB = 0) and reduces the full product by two folds by c, with a dedicated
+  squaring (cross products once, doubled); M[0] = 2^64 - 1 (P-256, Ed448, P-521) has
+  -m^-1 = 1 mod 2^64, so each CIOS round adds k ((m + 1) >> 64) to t >> 64 with k the low
+  word (P-256: two products per round instead of eight). Other moduli square by the
+  product (a dedicated squaring was not faster on Pasta). The final conditional
+  subtraction selects by a mask (no `&&`: clang compiled that into a branch on the
+  secret comparison).
 - Inversion: Bernstein-Yang safegcd generalised to L = BITS / 62 + 1 signed 62-bit limbs
   with libsecp256k1's half-delta divsteps in batches of 59: 590 divsteps up to 256 bits
   (libsecp256k1's bound), else Bernstein-Yang Theorem 11.2's floor((49 d + 57) / 17) + 1,
@@ -4535,7 +4544,11 @@ Pasta's p.
 MB1, MB2, G1, G2)` over a field instance F with scalars in S. Projective coordinates and
 the complete addition formulas of Renes, Costello and Batina (EUROCRYPT 2016): Algorithm 7
 for a = 0, 4 for a = -3, 1 otherwise, and their complete doublings (Algorithms 9, 6, 3:
-6 to 8 products instead of 12). Scalar multiplication by signed 5-bit windows (Booth
+6 to 8 products instead of 12). In the windowed multiplications the five doublings of a
+window run in Jacobian coordinates for a = 0 and a = -3 (dbl-2009-l, dbl-2001-b of the
+Explicit-Formulas Database; doubling has no exceptional case in a prime-order group, and
+the identity, which becomes (0, 0, 0) there, is mapped back explicitly), entered and left
+once per window; the table additions stay complete. Scalar multiplication by signed 5-bit windows (Booth
 recoding, digits in [-16, 16], a 16-entry table of [1] P .. [16] P read by a full scan and
 a conditional negation; constant time), Shamir's trick for [k1] P + [k2] Q, SEC 1 point
 encodings (uncompressed and compressed), ECDSA verification (SEC 1 §4.1.4) and ECDH
@@ -4559,7 +4572,8 @@ targets, a sample on every target).
 
 `lib/crypto/towers.clv`: `QuadExt(F, BETA, BK)` = F[u] / (u^2 - beta) and
 `CubicExt(F, XI, XK)` = F[v] / (v^3 - xi) over any instance with the field interface, and
-they provide it themselves, so they stack. An element is the flat array of its
+they provide it themselves, so they stack. Squares: complex squaring in `QuadExt` (two
+products of F), Chung and Hasan's SQR2 in `CubicExt` (two products and three squares). An element is the flat array of its
 coefficients' words (`Array<U64, W>`, c0 first). BK and XK pick how to multiply by beta
 and xi (a negation for beta = -1, a coefficient shuffle for beta = the generator of the
 field below, a multiplication by 1 + that generator, or a general product). Products are
@@ -4573,8 +4587,10 @@ constants computed at compile time. `QuadExt.sqrt` is Adj and Rodriguez-Henrique
 Fp2 = Fp[u] / (u^2 + 1), Fp6 = Fp2[v] / (v^3 - (1 + u)), Fp12 = Fp6[w] / (w^2 - v), G1
 and G2 (the M-type sextic twist over Fp2) as `ShortWeierstrass` instances over Fp and
 Fp2, and the optimal ate pairing: the Miller loop over |x| = 0xd201000000010000 with T
-in affine coordinates on the twist and the line untwisted into Fp12, conjugated for
-x < 0, then the final exponentiation: the easy part by a conjugation, an inversion and
+in Jacobian coordinates on the twist (the doubling and addition steps of Costello, Lange
+and Naehrig, ePrint 2010/354 Algorithms 26 and 27, as zkcrypto/bls12_381: no inversion)
+and each line multiplied in as a 014-sparse element (13 Fp2 products instead of 18),
+conjugated for x < 0, then the final exponentiation: the easy part by a conjugation, an inversion and
 the Frobenius map, the hard part as (x - 1)^2 (x + p) (x^2 + p^2 - 1) + 3 (Hayashida,
 Hayasaka and Teruya, ePrint 2020/875), which raises to 3 (p^4 - p^2 + 1) / r, with its
 315 squarings in the cyclotomic subgroup done by Granger and Scott's formulas (PKC 2010:
