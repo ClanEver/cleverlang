@@ -1,0 +1,2 @@
+data P(val x: U64)
+fun f(t: (P, U64)): U64 = 0

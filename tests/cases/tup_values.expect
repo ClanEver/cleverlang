@@ -1,0 +1,56 @@
+>>> wide 3 5
+46
+>>> wide 18446744073709551615 2
+10
+>>> wide 0 0
+3
+>>> useClassify 0
+7710000
+>>> useClassify 7
+727714
+>>> useClassify 55
+7735102
+>>> useClassify 18446744073709551615
+trap: overflow
+>>> useBufs 0
+10208
+>>> useBufs 3
+40811
+>>> moves 0
+9503
+>>> moves 4
+9511
+>>> useTwice 4
+14
+>>> useTwice 18446744073709551614
+trap: overflow
+>>> useTwice 18446744073709551615
+trap: overflow
+>>> order 5
+8
+>>> order 0
+trap: division by zero
+>>> order 18446744073709551615
+trap: overflow
+>>> useEight 0
+1023
+>>> useEight 250
+2517
+>>> useEight 255
+1528
+>>> useHalves 3 4
+20
+>>> useHalves 18446744073709551615 0
+trap: overflow
+>>> useHalves 1 18446744073709551615
+trap: overflow
+>>> pairOut 9
+([9, 10], P(9, 7))
+>>> pairOut 18446744073709551615
+([18446744073709551615, 0], P(18446744073709551615, 7))
+>>> useNamed 0
+2001
+>>> useNamed 5
+2516
+>>> useNamed 300
+32901

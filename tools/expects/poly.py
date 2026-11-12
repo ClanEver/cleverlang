@@ -130,6 +130,7 @@ def register(m):
     register_derive(m)
     register_by(m)
     register_eq_values(m)
+    register_tuple_values(m)
     register_defaults(m)
     register_show(m)
     register_codec(m)
@@ -637,6 +638,72 @@ def register_eq_values(m):
         ("nestedGe", lambda a, b: [[a, 1], [2, 3]] >= [[b, 1], [2, 3]], pairs),
         ("recordsNe", records_ne, [[4, 0], [4, 5], [5, 0], [M32, 255]]),
         ("boolArrays", lambda a, b: [a, True] == [b, True], [[True, True], [True, False], [False, False]]),
+    ]
+
+
+def register_tuple_values(m):
+    """tup_values: tuples with array, record, enum, Option and heap components (SPEC-v3
+    §16.8), destructured, moved and dropped; components evaluated left to right."""
+    CASE, Tup, Trap, add, mul, div = m.CASE, m.Tup, m.Trap, m.add, m.mul, m.div
+    M8, M64 = 2**8 - 1, 2**64 - 1
+    W = lambda v: v % 2**64
+
+    def wide(x, y):
+        lo = [W(x * y), W(y * 3)]
+        hi = [W(x + y), W(y + 3)]
+        return W(lo[0] + lo[1] + hi[0] + hi[1])
+
+    def classify(x):
+        if x == 0:
+            return (0, (0, 0), 1, None)
+        if x < 10:
+            return (x, (x, mul(64, x, 2)), 2, x % 2**32)
+        return (x // 10, (1, 2), 3, None)
+
+    def use_classify(x):
+        a, p, c, o = classify(x)
+        ov = o if o is not None else 77
+        t = add(64, mul(64, a, 1000), mul(64, p[0], 100))
+        t = add(64, add(64, t, p[1]), mul(64, c, 10000))
+        return add(64, t, mul(64, ov, 100000))
+
+    def use_bufs(n):
+        alen = add(64, n, 0) + 1
+        k = add(64, n, 1)
+        blen = mul(64, 2, add(64, n, 1))
+        t = add(64, mul(64, alen, 10000), mul(64, blen, 100))
+        return add(64, add(64, t, k), 7)
+
+    def moves(n):
+        k, mm = n + 1, n + 2
+        return 9 * 1000 + 5 * 100 + k + mm
+
+    def use_twice(x):
+        return add(64, add(64, add(64, x, add(64, x, 1)), x), 1)
+
+    def order(x):
+        a = add(64, x, 1)
+        return add(64, a, div(10, x))
+
+    def use_eight(x):
+        b, c, e, f, h = (x + 1) % 256, (x + 2) % 256, (x + 4) % 256, (x + 5) % 256, (x + 7) % 256
+        return x + b + c + x + 4 + e + f + h + 1000
+
+    def use_halves(a, b):
+        return add(64, add(64, a, mul(64, b, 2)), mul(64, a, 3))
+
+    CASE["tup_values"] = [
+        ("wide", wide, [[3, 5], [M64, 2], [0, 0]]),
+        ("useClassify", use_classify, [[0], [7], [55], [M64]]),
+        ("useBufs", use_bufs, [[0], [3]]),
+        ("moves", moves, [[0], [4]]),
+        ("useTwice", use_twice, [[4], [M64 - 1], [M64]]),
+        ("order", order, [[5], [0], [M64]]),
+        ("useEight", use_eight, [[0], [250], [M8]]),
+        ("useHalves", use_halves, [[3, 4], [M64, 0], [1, M64]]),
+        ("pairOut", lambda x: Tup(([x, W(x + 1)], ("P", x, 7))), [[9], [M64]]),
+        ("useNamed", lambda x: add(64, add(64, 2000 + mul(64, x, 100), mul(64, x, 2)), add(64, x, 1)),
+         [[0], [5], [300]]),
     ]
 
 

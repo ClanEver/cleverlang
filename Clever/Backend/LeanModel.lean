@@ -2454,6 +2454,9 @@ def emitRecord (env : Env) (d : DataDef) : String :=
   let fields := d.fields.map fun f => s!"  {env.fname d.name f.name} : {tyStr env f.ty}\n"
   let renders := d.fields.map fun f => renderFor f.ty s!"({env.accessor d.name f.name} r)"
   let renderBody := if d.fields.isEmpty then s!"\"{d.name}()\""
+    -- a tuple holding aggregates (`Tuple$n`, SPEC-v3 §16.8) renders as a tuple
+    else if d.name.startsWith "Tuple$" then
+      s!"\"(\" ++ \", \".intercalate [{", ".intercalate renders}] ++ \")\""
     else s!"\"{d.name}(\" ++ \", \".intercalate [{", ".intercalate renders}] ++ \")\""
   s!"/-- Clever: `data {d.name}(…)` -/\nstructure {rn}{binders} where\n" ++ String.join fields ++
     "  deriving Repr, BEq, DecidableEq, Inhabited\n\n" ++

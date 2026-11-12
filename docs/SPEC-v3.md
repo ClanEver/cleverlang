@@ -4231,6 +4231,8 @@ in the commit.
   is one byte (its discriminant) in every format, since no format defines `encodeTag` yet.
 - 2026-11-12 (`core-gaps`): §3.11: the laws of `Eq` and `Ord` are stated in the traits, so
   every impl carries them as tested laws (proofs not built); `clever test` generates sum types.
+- 2026-11-12 (`core-gaps`): §16.9.1, SPEC-v1 §4.2: tuples hold any value generic code
+  holds; a tuple with a non-scalar component is the record `Tuple$n`.
 - 2026-11-12 (`core-gaps`): §2.10, §2.12: the `Clever.Map` model is a standalone Lean module
   with its laws proven; the generated Lean model of a program does not use it yet, so the
   compiled map is linked to it by tests.
@@ -4424,7 +4426,7 @@ products by the sparse lines. Remaining work: those, hash to curve, signing, the
 
 1. **Tuples hold scalars only.** A function cannot return two field elements: BLS12-381's
    Fp4 squaring returns one 24-word array and the caller copies the halves out
-   (`blsFp4Sq`, `blsHalf`).
+   (`blsFp4Sq`, `blsHalf`). Fixed: §16.9.1.
 2. **No abstract element type in a module's interface.** Every field instance's element
    must be `Array<U64, W>`, so the towers flatten Fp12 into 72 words; every coefficient
    access copies (`c0`, `part`) and every result is re-joined (`join`, `join3`). A
@@ -4454,6 +4456,39 @@ products by the sparse lines. Remaining work: those, hash to curve, signing, the
 9. **Specialisation is manual.** The generic `MontField` loses 5% per Pasta product and 15%
    in the MSM against the module that spells out Pasta's limb shape (§16.2): the compiler
    folds the constant limbs but does not restructure the reduction.
+
+### 16.9 Language fixes for the curve kit (stream `core-gaps`, 2026-11-12)
+
+#### 16.9.1 Tuples hold any value
+
+SPEC-v1 §4.2 as amended: a tuple component may be anything generic code holds (§3.2):
+`Bool`, integers, floats, arrays, records (heap records included), enums, `Option`,
+`Result`, `Bytes`, `Buf<T>`, `String`, `Map`, `Set`. Still: 2 to 8 components, no nested
+tuples, no `Vec` or slice component next to a non-scalar one, no `Secret` component next to
+a non-scalar one (`not implemented yet`), and a tuple type is still only a function result
+(no tuple parameters, variables, fields, array elements, payloads or type arguments). So
+`fun mul2(a: E, b: E): (E, E)` returns two field elements.
+
+- A tuple whose components are all scalars or `Vec`s is v1's multi-result function,
+  unchanged on every target and at exports.
+- Any other tuple is the generic record `Tuple$n<T0, .., Tn-1>` with fields `_0`, ..,
+  `_{n-1}`, which Elab declares on first use; error messages print it as `(T0, T1)`. A
+  tuple literal builds it (components left to right), `val (a, _, c) = e` destructures it
+  like a record: `e` is evaluated into a temporary, each named component is bound to a copy
+  of its field (a heap handle to a second reference, a heap record to a record of second
+  references), and the temporary, with every component not named, is dropped at the end of
+  the scope, so each heap value is dropped exactly once (§2.3: destructuring moves the
+  whole tuple). `result.k` in `ensures` reads field `_k`.
+- Since it is a record, Mono, Ownership, Lower, the C, wasm-c, JS and Lean-model backends
+  treat it as one (a struct by value in C, a structure in the model). An exported function
+  may return it; every target renders it as a tuple, `([1, 2], P(1, 7))`. The direct wasm
+  emitter (frozen, SPEC-v2 §0.3 rule 7) runs such a tuple when it holds no heap value.
+
+Tests: `tests/cases/tup_values` (two field elements, mixed scalar, record, enum and
+`Option` components through `if`, `when` and `return`, heap components moved in and out
+and dropped by `_`, a generic `(T, T)`, eight components, evaluation order with a trap,
+`result.0`, a `String` and a heap record, an exported tuple; model in
+`tools/expects/poly.py`), `err_tup_rec_{param,var,array,vec,typearg,option,secret,arity,field}`.
 
 ---
 

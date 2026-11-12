@@ -1,0 +1,3 @@
+data P(val x: U64)
+data Box<T>(val v: T)
+fun f(b: Box<(P, U64)>): U64 = 0

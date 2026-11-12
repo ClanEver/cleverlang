@@ -1,0 +1,6 @@
+data P(val x: U64)
+fun two(): (P, U64) = (P(1), 2)
+fun f(): U64 {
+  val t = two()
+  0
+}

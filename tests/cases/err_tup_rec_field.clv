@@ -1,0 +1,2 @@
+data P(val x: U64)
+data Q(val t: (P, U64))

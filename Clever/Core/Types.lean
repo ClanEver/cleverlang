@@ -213,6 +213,18 @@ def isTuple : Ty → Bool
   | .tuple _ => true
   | _ => false
 
+/-- The name of the generic record that a tuple of `n` components with an aggregate or heap
+component is (SPEC-v3 §16.8): `Tuple$n<T0, .., Tn-1>` with fields `_0`, .., `_{n-1}`. -/
+def tupleRecName (n : Nat) : String := s!"Tuple${n}"
+
+/-- A tuple held as the generic record `Tuple$n` (before Mono; Mono makes it a record). -/
+def isTupleRec : Ty → Bool
+  | .adt n (_ :: _) => n.startsWith "Tuple$"
+  | _ => false
+
+/-- A tuple of either kind: scalar components (`Ty.tuple`) or the record `Tuple$n`. -/
+def isTupleLike (t : Ty) : Bool := t.isTuple || t.isTupleRec
+
 /-- `Buf<T>` / `Bytes` (SPEC-v3 §2.2). -/
 def isBuf : Ty → Bool
   | .buf _ => true
@@ -264,7 +276,9 @@ partial def toString : Ty → String
   | .adt "std$Map" [k, v] => s!"Map<{toString k}, {toString v}>"
   | .adt "std$Set" [k] => s!"Set<{toString k}>"
   | .adt n [] => n
-  | .adt n as => n ++ "<" ++ ", ".intercalate (as.map toString) ++ ">"
+  | .adt n as@(_ :: _) =>
+    if n.startsWith "Tuple$" then "(" ++ ", ".intercalate (as.map toString) ++ ")"
+    else n ++ "<" ++ ", ".intercalate (as.map toString) ++ ">"
   | .buf (.uint .w8) => "Bytes"
   | .buf e => s!"Buf<{toString e}>"
   | .tvar n => n
@@ -680,7 +694,10 @@ partial def render : Value → String
   | .float w n => Clever.SoftFloat.render (if w == .w32 then Clever.SoftFloat.f32 else Clever.SoftFloat.f64) n
   | .unit => "()"
   | .array _ xs => "[" ++ ", ".intercalate (xs.map render) ++ "]"
-  | .record n fs => srcName n ++ "(" ++ ", ".intercalate (fs.map render) ++ ")"
+  | .record n fs =>
+    -- a tuple holding aggregates is the record `Tuple$n` (SPEC-v3 §16.8) and renders as one
+    if (srcName n).startsWith "Tuple$" then "(" ++ ", ".intercalate (fs.map render) ++ ")"
+    else srcName n ++ "(" ++ ", ".intercalate (fs.map render) ++ ")"
   | .slice _ xs => "[" ++ ", ".intercalate (xs.map render) ++ "]"
   | .tuple xs => "(" ++ ", ".intercalate (xs.map render) ++ ")"
   | .variant t v fs =>

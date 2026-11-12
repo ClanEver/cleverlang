@@ -1380,6 +1380,31 @@ partial def capInTy? : Ty → ElabM (Option String)
   | .tuple ts | .adt _ ts => ts.findSomeM? capInTy?
   | _ => pure none
 
+/-- A component of a tuple of scalars (SPEC-v1 §4.2). -/
+def isScalarComponent (t : Ty) : Bool := t.isBool || t.isInt || t.isFloat || t.isVec
+
+/-- The record `Tuple$n<ts..>` (SPEC-v3 §16.8), declared on first use: a generic record with
+fields `_0`, .., `_{n-1}`. -/
+def tupleRecTy (ts : List Ty) : ElabM Ty := do
+  let n := Ty.tupleRecName ts.length
+  unless (← get).datas.any (·.name == n) do
+    let ps := (List.range ts.length).map fun k => s!"T{k}"
+    let fields : List FieldDef := ps.zipIdx.map fun (v, k) => { name := s!"_{k}", ty := .tvar v }
+    modify fun s => { s with datas := s.datas ++ [{ name := n, fields, tparams := ps }] }
+  pure (.adt n ts)
+
+/-- A component of a tuple that holds an aggregate or heap component: anything generic code
+holds (SPEC-v3 §3.2), so not a `Vec`, a slice, `Unit` or another tuple. -/
+partial def checkTupleRecComponent (p : Pos) (t : Ty) : ElabM Unit := do
+  if t.isTupleLike then throwAt p "a tuple cannot be a component of a tuple"
+  let rec ok : Ty → Bool
+    | .bool | .uint _ | .sint _ | .float _ | .record _ | .tvar _ | .str => true
+    | .array e _ | .buf e => ok e
+    | .adt _ as => as.all ok
+    | _ => false
+  unless ok t do
+    throwAt p s!"a tuple component of type {t} is not allowed: a tuple holding an array, record, enum or heap value holds no Vec, slice or Unit components"
+
 /-- Reject a type where the language does not allow it (see `TyUse`). -/
 def checkTyUse (p : Pos) (u : TyUse) (t : Ty) : ElabM Unit := do
   -- a capability is only ever a borrowed parameter (SPEC-v3 §4.4: affine, never an element
@@ -1406,6 +1431,12 @@ def checkTyUse (p : Pos) (u : TyUse) (t : Ty) : ElabM Unit := do
     match u with
     | .constTy => throwAt p "not implemented yet: constants of an enum, Option or Result type"
     | _ => pure ()
+  if t.isTupleRec then
+    match u with
+    | .result _ => pure ()
+    | .paramOwn _ | .paramRef _ | .lawParam =>
+      throwAt p "a tuple type is only allowed as a function result; pass the components as separate parameters"
+    | _ => throwAt p "a tuple type is only allowed as a function result; destructure with `val (a, b) = ...`"
   match t with
   | .slice _ =>
     match u with
@@ -1757,7 +1788,7 @@ partial def resolveTyL : Syntax.TypeExpr → ElabM (Ty × Labels)
     let (t, l) ← resolveTyL el
     if t.isSlice then throwAt el.pos sliceMsg
     if t.isHeap then throwAt el.pos "not implemented yet: heap values in arrays"
-    if t.isTuple then throwAt el.pos "an array element cannot be a tuple"
+    if t.isTupleLike then throwAt el.pos "an array element cannot be a tuple"
     let n ← resolveLen len
     pure (.array t n, if l == .pub then .pub else .elems l)
   | .app p "Slice" [a] => do
@@ -1859,11 +1890,15 @@ partial def resolveTyL : Syntax.TypeExpr → ElabM (Ty × Labels)
     let mut ls : List Labels := []
     for te in ts do
       let (t, l) ← resolveTyL te
-      unless t.isBool || t.isInt || t.isFloat || t.isVec do
-        throwAt te.pos s!"tuple components must be scalars or Vec values (no nesting, no aggregates), found {t}"
       tys := tys ++ [t]
       ls := ls ++ [l]
-    pure (.tuple tys, if ls.all (· == .pub) then .pub else .tuple ls)
+    if tys.all isScalarComponent then
+      return (.tuple tys, if ls.all (· == .pub) then .pub else .tuple ls)
+    -- a component that is an aggregate or a heap value: the tuple is the record `Tuple$n`
+    for (te, t) in ts.zip tys do checkTupleRecComponent te.pos t
+    unless ls.all (· == .pub) do
+      throwAt p "not implemented yet: a tuple with a Secret component and an aggregate or heap component (a tuple of secrets holds scalars)"
+    pure (← tupleRecTy tys, .pub)
 
 partial def resolveTy (te : Syntax.TypeExpr) : ElabM Ty := do pure (← resolveTyL te).1
 
@@ -1893,6 +1928,21 @@ partial def heapRecE (t : Ty) : ElabM Bool := do
     | some dd => dd.fields.anyM fun f => heapTyE f.ty
     | none => pure false
   | _ => pure false
+
+/-- An owned second reference to the value at the place `e`: a handle shared, a heap record
+(SPEC-v3 §2.3) rebuilt from second references to its fields, any other value copied. The
+place keeps its own references, dropped with it. -/
+partial def shareOwned (p : Pos) (pl : Place) : ElabM Expr := do
+  let t := pl.ty
+  if t.isHeap then return .sliceOp t p .bufShare [pl] [] false
+  unless ← heapRecE t do return placeExpr pl
+  let (rn, dd) ← match t with
+    | .record rn => pure (rn, ← getData p rn)
+    | _ => match RecordEnv.genericRecord? (← get).datas t with
+      | some dd => pure (dd.name, dd)
+      | none => throwAt p s!"internal error: no record definition for {t}"
+  let fs ← dd.fields.zipIdx.mapM fun (f, k) => shareOwned p (.field f.ty pl rn f.name k)
+  pure (.record t rn fs)
 
 /-- A heap value of any kind: a handle (`Buf`, `Bytes`, `String`, `Map`, `Set`) or a heap
 record. -/
@@ -2316,7 +2366,7 @@ partial def elabExpr (e : Syntax.Expr) (exp : Option Ty) : ElabM Expr := do
         let v ← tryCatch (core (some t)) fun _ => throw err
         if divE v then pure (retype v ot) else pure (.construct ot 1 [v])
     | _ => core exp
-  if r.ty.isTuple && !allowed then throwAt e.pos tupleUseMsg
+  if r.ty.isTupleLike && !allowed then throwAt e.pos tupleUseMsg
   recordIx { pos := e.pos, ty := some (toString r.ty) }
   pure r
 
@@ -2352,20 +2402,37 @@ partial def elabExprCore (e : Syntax.Expr) (exp : Option Ty) : ElabM Expr := do
         if ts.length != es.length then
           throwAt p s!"type mismatch: expected {Ty.tuple ts}, found a tuple with {es.length} components"
         pure (ts.map some)
+      | some t@(.adt _ ts) =>
+        unless t.isTupleRec do throwAt p s!"type mismatch: expected {t}, found a tuple"
+        if ts.length != es.length then
+          throwAt p s!"type mismatch: expected {t}, found a tuple with {es.length} components"
+        pure (ts.map some)
       | some t => throwAt p s!"type mismatch: expected {t}, found a tuple"
       | none => pure (es.map fun _ => none)
     if es.length > 8 then throwAt p s!"a tuple has at most 8 components, found {es.length}"
     let es' ← (es.zip exps).mapM fun (x, t) => elabExpr x t
+    if es'.all (isScalarComponent ·.ty) && !(exp.map Ty.isTupleRec).getD false then
+      return .tuple (.tuple (es'.map (·.ty))) es'
+    -- an aggregate or heap component (SPEC-v3 §16.8): the record `Tuple$n`, built in order
     for (x, x') in es.zip es' do
-      unless x'.ty.isBool || x'.ty.isInt || x'.ty.isFloat || x'.ty.isVec do
-        throwAt x.pos s!"tuple components must be scalars or Vec values (no nesting, no aggregates), found {x'.ty}"
-    pure (.tuple (.tuple (es'.map (·.ty))) es')
+      if untypedDiv x' then
+        throwAt x.pos "cannot infer the type of a tuple component from an expression that never returns"
+      checkTupleRecComponent x.pos x'.ty
+    let t ← tupleRecTy (es'.map (·.ty))
+    pure (.record t (Ty.tupleRecName es.length) es')
   | .tupleField p r k => do
     let .ident _ "result" := r
       | throwAt p s!"`.{k}` selects a tuple component, which exists only as `result.{k}` inside `ensures`; destructure with `val (a, b) = ...`"
     match ← lookupLocal? s!"result.{k}" with
     | some l => expectTy p exp l.ty; pure (.var l.ty l.uname .own)
     | none =>
+      if (← get).f.inEnsures then
+        if let some l ← lookupLocal? "result" then
+          if l.ty.isTupleRec then
+            if let some dd := RecordEnv.genericRecord? (← get).datas l.ty then
+              if let some (idx, ft) := dd.field? s!"_{k}" then
+                expectTy p exp ft
+                return .field ft (.var l.ty l.uname .own) dd.name s!"_{k}" idx
       if (← get).f.inEnsures then throwAt p s!"`result.{k}`: the function's result has no component {k}"
       else throwAt p s!"`result.{k}` is only available inside `ensures`"
   | .vecCons p lane lanes m args => do
@@ -2969,7 +3036,7 @@ partial def elabParComponents (p : Pos) (args : List Syntax.Arg) (exps : List (O
   let mut out : List Expr := []
   for (a, t) in args.zip exps do
     let e ← inLoop .par (elabExpr a.value t)
-    if e.ty.isTuple then throwAt a.pos "a component of `par(..)` cannot be a tuple"
+    if e.ty.isTupleLike then throwAt a.pos "a component of `par(..)` cannot be a tuple"
     if ← heapTyE e.ty then
       throwAt a.pos s!"a component of `par(..)` cannot have a heap type ({e.ty}): the components may not allocate (SPEC-v3 §10.4)"
     if let some c ← capInTy? e.ty then
@@ -4056,7 +4123,7 @@ partial def checkTyArg (p : Pos) (f v : String) (t : Ty) : ElabM Unit := do
   let rec ok : Ty → Bool
     | .bool | .uint _ | .sint _ | .float _ | .record _ | .tvar _ => true
     | .array e _ | .buf e => ok e
-    | .adt _ as => as.all ok
+    | t@(.adt _ as) => !t.isTupleRec && as.all ok
     | _ => false
   unless ok t do
     throwAt p s!"type argument {v} = {t} of `{f}` is not allowed: generic code takes Bool, integer, float, array, record, enum and buffer types"
@@ -6072,6 +6139,8 @@ partial def checkPayload (p : Pos) (t : Ty) : ElabM Unit := do
   match t with
   | .slice _ => throwAt p sliceMsg
   | .tuple _ => throwAt p "a tuple cannot be a field of an enum, Option or Result"
+  | t@(.adt ..) =>
+    if t.isTupleRec then throwAt p "a tuple cannot be a field of an enum, Option or Result"
   | .vec .. => throwAt p vecMsg
   | _ => pure ()
 
@@ -6624,11 +6693,7 @@ partial def elabValTuple (p : Pos) (pats : List (Option String)) (init : Syntax.
       let mut out : List Stmt := [.let p tmp init'.ty false init']
       for ((n?, f), k) in (pats.zip dd.fields).zipIdx do
         let some n := n? | continue
-        let e ← if f.ty.isHeap then
-            pure (Expr.sliceOp f.ty p .bufShare [.field f.ty (.var init'.ty tmp .own) rn f.name k] [] false)
-          else if ← heapRecE f.ty then
-            throwAt p s!"not implemented yet: destructuring the field `{f.name}` of type {f.ty}, a record holding heap values"
-          else pure (Expr.field f.ty tmpE rn f.name k)
+        let e ← shareOwned p (.field f.ty (.var init'.ty tmp .own) rn f.name k)
         let l ← bindLocal p n f.ty .val
         out := out ++ [.let p l.uname f.ty false e]
       return out
@@ -7083,7 +7148,8 @@ def elabProgramWith (prog : Syntax.Program) (index : Bool)
         | .data dd => (s.datas.find? (·.name == dd.name)).toList
         | .enum ed => (s.datas.find? (·.name == ed.name)).toList
         | _ => []) ++ s.datas.filter (fun d =>
-          d.name.startsWith "Task$" || d.name.startsWith "ActorRef$" || d.name.startsWith "Channel$")
+          d.name.startsWith "Task$" || d.name.startsWith "ActorRef$" || d.name.startsWith "Channel$"
+          || d.name.startsWith "Tuple$")
       funcs := ordered.filter (·.tparams.isEmpty)
       laws
       ctFuncs := s.ctFuncs

@@ -1,1 +1,1 @@
-tuple components must be scalars or Vec values
+a tuple cannot be a component of a tuple

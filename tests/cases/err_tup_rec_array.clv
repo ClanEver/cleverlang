@@ -1,0 +1,2 @@
+data P(val x: U64)
+fun f(a: Array<(P, U64), 2>): U64 = 0

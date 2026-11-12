@@ -1,0 +1,2 @@
+data P(val x: U64)
+fun two(): (P, U64) = (P(1), 2, 3)
