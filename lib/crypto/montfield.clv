@@ -11,6 +11,16 @@ package crypto
 // integrated operand scanning") with 128-bit accumulators. Moduli that use every bit of
 // the top limb (P-256, secp256k1) need the extra carry word; the code keeps it for all.
 //
+// Two prime shapes are specialised at compile time, from M alone:
+//   * pseudo-Mersenne, m = 2^(64 N) - c with c < 2^62 (secp256k1's p): elements are plain
+//     residues (R = 1: "Montgomery form" is the identity), a product is the full 2N-word
+//     product folded twice by c (2^(64 N) = c mod m), a square has the N (N - 1) / 2
+//     cross products once, doubled;
+//   * Montgomery-friendly, M[0] = 2^64 - 1 (P-256, Ed448, P-521): -m^-1 = 1 mod 2^64, so a
+//     reduction round's multiplier is the low word itself, and t + k m = t - k + k (m + 1)
+//     makes the round (t >> 64) + k ((m + 1) >> 64): P-256's words of (m + 1) >> 64 are
+//     2^32, 0 and 2^64 - 2^32 + 1, so a round is two products instead of eight.
+//
 // Inversion: `inv` is Bernstein-Yang safegcd (lib/crypto/safegcd.clv generalised to L
 // signed 62-bit limbs, L = BITS / 62 + 1), constant time; `invFermat` is a^(m-2), the slow
 // and obviously correct path. Square roots: p = 3 mod 4 and p = 5 mod 8 by one
@@ -23,10 +33,17 @@ module MontField(N: U32, M: Array<U64, N>) {
   const BITS: U32 = bitLen(M)                         // m < 2^BITS
   const BYTES: U32 = (BITS + 7) / 8                   // canonical encoding length
   const PINV: U64 = negInvWord(M[0])                  // -m^-1 mod 2^64
-  const ONE: Array<U64, N> = powTwo(64 * N)           // R mod m: 1 in Montgomery form
-  const R2: Array<U64, N> = powTwo(128 * N)           // R^2 mod m
-  const R3: Array<U64, N> = powTwo(192 * N)           // R^3 mod m
+  // The shapes (see the head of the file): m = 2^(64 N) - PMC, and M[0] = 2^64 - 1
+  const PMC: U64 = 0 -% M[0]
+  const PM: Bool = allOnesAbove(M) && PMC < 0x4000000000000000
+  const FRIENDLY: Bool = !PM && M[0] == 0xFFFFFFFFFFFFFFFF
+  const M1: Array<U64, N> = shr(addSmall(M, 1), 64)   // (m + 1) >> 64 (FRIENDLY)
+  const RB: U32 = if (PM) { 0u32 } else { 64 * N }    // R = 2^RB
+  const ONE: Array<U64, N> = powTwo(RB)               // R mod m: 1 in Montgomery form
+  const R2: Array<U64, N> = powTwo(2 * RB)            // R^2 mod m
+  const R3: Array<U64, N> = powTwo(3 * RB)            // R^3 mod m
   const ZERO: Array<U64, N> = [0; N]
+  const NN: U32 = 2 * N
   const M_MINUS_2: Array<U64, N> = subSmall(M, 2)     // exponent of Fermat's inverse
   const HALF: Array<U64, N> = shr(subSmall(M, 1), 1)  // (m - 1) / 2: Euler's criterion
   const MOD8: U64 = M[0] & 7
@@ -40,22 +57,18 @@ module MontField(N: U32, M: Array<U64, N>) {
   // ---- arithmetic ------------------------------------------------------------------
 
   // r <- r - m if (carry, r) >= m, else r: for values below 2 m, with `carry` the bit
-  // 64 N. In place and without a second array (the subtraction's borrow is computed
-  // first, then the subtraction is redone under a mask), so that every inlined use stays
-  // in registers on C and costs no frame slot in the reference wasm emitter.
+  // 64 N. The difference is computed once and selected by a mask (branch-free: bit
+  // operations, not `&&`, which C compilers turn into a branch).
   inline fun condSub(r: &mut Array<U64, N>, carry: Bool) {
+    var d: Array<U64, N> = [0; N]
     var b = false
     for (j in 0u32 until N) {
-      val (_, bo) = subBorrow(r[j], M[j], b)
+      val (x, bo) = subBorrow(r[j], M[j], b)
+      d[j] = x
       b = bo
     }
-    val mask = 0u64 -% select(b && !carry, 0u64, 1u64)    // all ones iff r >= m
-    var c = false
-    for (j in 0u32 until N) {
-      val (x, bo) = subBorrow(r[j], M[j] & mask, c)
-      r[j] = x
-      c = bo
-    }
+    val keep = 0u64 -% (select(b, 1u64, 0u64) & select(carry, 0u64, 1u64))   // r < m
+    for (j in 0u32 until N) { r[j] = (r[j] & keep) | (d[j] & ~keep) }
   }
 
   // a + b mod m.
@@ -98,9 +111,162 @@ module MontField(N: U32, M: Array<U64, N>) {
   // product is about 1,800 lines of C, and curve formulas with a dozen of them took the
   // optimizer minutes to schedule, for a few percent of speed.
   inline fun mul(a: &Array<U64, N>, b: &Array<U64, N>): Array<U64, N> =
-    if (N > 4u32) { mulCall(a, b) } else if (NOCARRY) { mulNoCarry(a, b) } else { mulCarry(a, b) }
-  fun mulCall(a: &Array<U64, N>, b: &Array<U64, N>): Array<U64, N> =
-    if (NOCARRY) { mulNoCarry(a, b) } else { mulCarry(a, b) }
+    if (N > 4u32) { mulCall(a, b) } else { mulInline(a, b) }
+  fun mulCall(a: &Array<U64, N>, b: &Array<U64, N>): Array<U64, N> = mulInline(a, b)
+  inline fun mulInline(a: &Array<U64, N>, b: &Array<U64, N>): Array<U64, N> =
+    if (PM) { mulPm(a, b) } else if (FRIENDLY) { mulFriendly(a, b) }
+  else if (NOCARRY) { mulNoCarry(a, b) } else { mulCarry(a, b) }
+
+  // The 2N-word product a b, as rows of two carry chains (low halves, then `mulHi`).
+  inline fun wide(a: &Array<U64, N>, b: &Array<U64, N>): Array<U64, NN> {
+    var t: Array<U64, NN> = [0; NN]
+    for (i in 0u32 until N) {
+      val bi = b[i]
+      var c = false
+      for (j in 0u32 until N) {
+        val (s, co) = addCarry(t[i + j], a[j] *% bi, c)
+        t[i + j] = s
+        c = co
+      }
+      var d = false
+      for (j in 0u32 until N - 1) {
+        val (s, co) = addCarry(t[i + j + 1], mulHi(a[j], bi), d)
+        t[i + j + 1] = s
+        d = co
+      }
+      val (h, _) = addCarry(mulHi(a[N - 1], bi), select(c, 1u64, 0u64), d)
+      t[i + N] = h
+    }
+    t
+  }
+
+  // The 2N-word square: the cross products a[i] a[j] (i < j) once, doubled, plus the
+  // diagonal.
+  inline fun wideSq(a: &Array<U64, N>): Array<U64, NN> {
+    var t: Array<U64, NN> = [0; NN]
+    for (i in 0u32 until N - 1) {
+      val ai = a[i]
+      var c = false
+      for (j in i + 1 until N) {
+        val (s, co) = addCarry(t[i + j], a[j] *% ai, c)
+        t[i + j] = s
+        c = co
+      }
+      var d = false
+      for (j in i + 1 until N - 1) {
+        val (s, co) = addCarry(t[i + j + 1], mulHi(a[j], ai), d)
+        t[i + j + 1] = s
+        d = co
+      }
+      val (h, _) = addCarry(mulHi(a[N - 1], ai), select(c, 1u64, 0u64), d)
+      t[i + N] = h
+    }
+    // double (the top bit of the cross sum is zero: it is below 2^(128 N - 1))
+    var top = 0u64
+    for (k in 0u32 until NN) {
+      val v = t[k]
+      t[k] = (v << 1) | top
+      top = v >> 63
+    }
+    var e = false
+    for (i in 0u32 until N) {
+      val (s0, c0) = addCarry(t[2 * i], a[i] *% a[i], e)
+      val (s1, c1) = addCarry(t[2 * i + 1], mulHi(a[i], a[i]), c0)
+      t[2 * i] = s0
+      t[2 * i + 1] = s1
+      e = c1
+    }
+    t
+  }
+
+  // t mod m for a 2N-word t and m = 2^(64 N) - c: fold the high half by c (a carry word
+  // below 2^63), fold that word by c (below 2^125: two words), then the carry out of that
+  // fold once more (the value is then small, so it cannot carry again), and one
+  // conditional subtraction.
+  inline fun foldPm(t: &Array<U64, NN>): Array<U64, N> {
+    var x: Array<U64, N> = [0; N]
+    var c = false
+    for (j in 0u32 until N) {
+      val (s, co) = addCarry(t[j], t[N + j] *% PMC, c)
+      x[j] = s
+      c = co
+    }
+    var d = false
+    for (j in 0u32 until N - 1) {
+      val (s, co) = addCarry(x[j + 1], mulHi(t[N + j], PMC), d)
+      x[j + 1] = s
+      d = co
+    }
+    val (h0, _) = addCarry(mulHi(t[NN - 1], PMC), select(c, 1u64, 0u64), d)
+    // x + h0 2^(64 N) = x + h0 c mod m
+    val (l1, e0) = addCarry(x[0], h0 *% PMC, false)
+    x[0] = l1
+    val (l2, e1) = addCarry(x[1], mulHi(h0, PMC), e0)
+    x[1] = l2
+    var e = e1
+    for (j in 2u32 until N) {
+      val (s, co) = addCarry(x[j], 0, e)
+      x[j] = s
+      e = co
+    }
+    // a carry out here leaves x below 2^126: adding c once more cannot carry
+    val (z0, f0) = addCarry(x[0], select(e, PMC, 0u64), false)
+    x[0] = z0
+    var f = f0
+    for (j in 1u32 until N) {
+      val (s, co) = addCarry(x[j], 0, f)
+      x[j] = s
+      f = co
+    }
+    condSub(x, false)
+    x
+  }
+  inline fun mulPm(a: &Array<U64, N>, b: &Array<U64, N>): Array<U64, N> = foldPm(wide(a, b))
+
+  // CIOS for M[0] = 2^64 - 1: each round adds k ((m + 1) >> 64) to t >> 64 with k = t[0]
+  // (see the head of the file); otherwise `mulCarry`.
+  inline fun mulFriendly(a: &Array<U64, N>, b: &Array<U64, N>): Array<U64, N> {
+    var t: Array<U64, N> = [0; N]
+    var hi = 0u64
+    for (i in 0u32 until N) {
+      val bi = b[i]
+      var c = false
+      for (j in 0u32 until N) {
+        val (s, co) = addCarry(t[j], a[j] *% bi, c)
+        t[j] = s
+        c = co
+      }
+      val (h0, c1) = addCarry(hi, 0, c)
+      var d = false
+      for (j in 0u32 until N - 1) {
+        val (s, co) = addCarry(t[j + 1], mulHi(a[j], bi), d)
+        t[j + 1] = s
+        d = co
+      }
+      val (h1, d1) = addCarry(h0, mulHi(a[N - 1], bi), d)
+      val top = select(c1, 1u64, 0u64) +% select(d1, 1u64, 0u64)
+      // t <- (t >> 64) + k M1, k = t[0]
+      val k = t[0]
+      var e = false
+      for (j in 0u32 until N - 1) {
+        val (s, co) = addCarry(t[j + 1], k *% M1[j], e)
+        t[j] = s
+        e = co
+      }
+      val (h2, e1) = addCarry(h1, 0, e)
+      var f = false
+      for (j in 0u32 until N - 2) {
+        val (s, co) = addCarry(t[j + 1], mulHi(k, M1[j]), f)
+        t[j + 1] = s
+        f = co
+      }
+      val (h3, f1) = addCarry(h2, mulHi(k, M1[N - 2]), f)
+      t[N - 1] = h3
+      hi = top +% select(e1, 1u64, 0u64) +% select(f1, 1u64, 0u64)
+    }
+    condSub(t, hi != 0u64)
+    t
+  }
 
   // CIOS for a modulus whose top limb is below 2^63 - 1 (Pasta, BLS12-381): t stays below
   // 2 m < R/2 between rounds, so the word above t is at most the carry of one row and
@@ -194,7 +360,9 @@ module MontField(N: U32, M: Array<U64, N>) {
     t
   }
 
-  inline fun sq(a: &Array<U64, N>): Array<U64, N> = mul(a, a)
+  inline fun sq(a: &Array<U64, N>): Array<U64, N> =
+    if (PM && N <= 4u32) { foldPm(wideSq(a)) } else if (PM) { sqCall(a) } else { mul(a, a) }
+  fun sqCall(a: &Array<U64, N>): Array<U64, N> = foldPm(wideSq(a))
 
   inline fun isZero(a: &Array<U64, N>): Bool {
     var acc = 0u64
@@ -354,7 +522,7 @@ module MontField(N: U32, M: Array<U64, N>) {
 
   // 1 / a in Montgomery form: safegcd on a R gives a^-1 R^-1, and a Montgomery product
   // with R^3 turns that into a^-1 R (0 for a = 0).
-  fun inv(a: Array<U64, N>): Array<U64, N> = mul(invPlain(a), R3)
+  fun inv(a: Array<U64, N>): Array<U64, N> = if (PM) { invPlain(a) } else { mul(invPlain(a), R3) }
 
   // ---- square roots --------------------------------------------------------------------
 
@@ -362,7 +530,7 @@ module MontField(N: U32, M: Array<U64, N>) {
   const S: U32 = twoAdicity(M)                        // m - 1 = 2^S Q, Q odd
   // 2^((m-1)/4), a square root of -1 when m = 5 mod 8 (only computed then)
   const SQRT_M1: Array<U64, N> =
-    if (MOD8 == 5u64) { cpow(powTwo(64 * N + 1), shr(subSmall(M, 1), 2)) } else { ONE }
+    if (MOD8 == 5u64) { cpow(powTwo(RB + 1), shr(subSmall(M, 1), 2)) } else { ONE }
   // z^Q for a non-square z, of order 2^S (only computed when Tonelli-Shanks is used)
   const Z_ROOT: Array<U64, N> =
     if ((M[0] & 3) == 3u64 || MOD8 == 5u64) { ONE } else { cpow(
@@ -543,6 +711,13 @@ module MontField(N: U32, M: Array<U64, N>) {
     r
   }
 
+  // M[1] .. M[N - 1] all ones
+  const fun allOnesAbove(m: Array<U64, N>): Bool {
+    var r = true
+    for (j in 1u32 until N) { r = r && m[j] == 0xFFFFFFFFFFFFFFFF }
+    r
+  }
+
   // a >> s for 0 < s < 64 N.
   const fun shr(a: Array<U64, N>, s: U32): Array<U64, N> {
     var r: Array<U64, N> = [0; N]
@@ -554,8 +729,12 @@ module MontField(N: U32, M: Array<U64, N>) {
     r
   }
 
-  // The Montgomery product, for compile-time constants (the same CIOS as `mul`).
-  const fun cmul(a: Array<U64, N>, b: Array<U64, N>): Array<U64, N> {
+  // The product in this field's representation, for compile-time constants: the
+  // Montgomery product, or for R = 1 (PM) the Montgomery product times R^2.
+  const fun cmul(a: Array<U64, N>, b: Array<U64, N>): Array<U64, N> =
+    if (PM) { cmulMont(cmulMont(a, b), powTwo(128 * N)) } else { cmulMont(a, b) }
+  // The Montgomery product (the same CIOS as `mul`).
+  const fun cmulMont(a: Array<U64, N>, b: Array<U64, N>): Array<U64, N> {
     var t: Array<U64, N> = [0; N]
     var hi = 0u64
     val pinv = negInvWord(M[0])
@@ -592,7 +771,7 @@ module MontField(N: U32, M: Array<U64, N>) {
   // The field interface's compile-time conversions (also used by the extension fields
   // and curves over this field): a plain integer below m to Montgomery form, a small
   // integer, and the sum, difference and negation of Montgomery-form constants.
-  const fun cmont(a: Array<U64, N>): Array<U64, N> = cmul(a, powTwo(128 * N))
+  const fun cmont(a: Array<U64, N>): Array<U64, N> = cmul(a, powTwo(2 * RB))
   const fun cofU64(v: U64): Array<U64, N> {
     var x: Array<U64, N> = [0; N]
     x[0] = v
@@ -625,7 +804,7 @@ module MontField(N: U32, M: Array<U64, N>) {
   }
   const fun csub(a: Array<U64, N>, b: Array<U64, N>): Array<U64, N> = cadd(a, cneg(b))
   // gen^((p-1)/2) for the generator of this field over itself, gen = 1 (`mulByGen`)
-  const fun cgenPowHalfChar(): Array<U64, N> = powTwo(64 * N)
+  const fun cgenPowHalfChar(): Array<U64, N> = powTwo(RB)
   // (p - 1) / d for a divisor d of p - 1 (schoolbook long division by a small d), the
   // exponent of the Frobenius constants of the towers.
   const fun charDiv(d: U64): Array<U64, N> {
@@ -643,7 +822,7 @@ module MontField(N: U32, M: Array<U64, N>) {
 
   // a^e (Montgomery form), for compile-time constants.
   const fun cpow(a: Array<U64, N>, e: Array<U64, N>): Array<U64, N> {
-    var r = powTwo(64 * N)
+    var r = powTwo(RB)
     for (i in 0u32 until 64 * N) {
       val k = 64 * N - 1 - i
       r = cmul(r, r)
@@ -681,8 +860,8 @@ module MontField(N: U32, M: Array<U64, N>) {
   // The smallest non-square 2, 3, 5, ... (Montgomery form), by Euler's criterion; 2 when
   // m = 3 mod 4 or 5 mod 8, where it is not needed.
   const fun nonResidue(): Array<U64, N> {
-    val one = powTwo(64 * N)
-    val r2 = powTwo(128 * N)
+    val one = powTwo(RB)
+    val r2 = powTwo(2 * RB)
     val half = shr(subSmall(M, 1), 1)
     var z = 2u64
     var found = (M[0] & 3) == 3u64 || (M[0] & 7) == 5u64
