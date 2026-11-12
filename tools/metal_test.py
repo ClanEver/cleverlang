@@ -73,7 +73,7 @@ def build(o, src, tag, flags):
     open(hfile, "w").write(c_harness.generate(exports, externs, bench=True))
     exe = os.path.join(OUT, name)
     # a module with a CPU `par for` as well runs it through the thread runtime (§10.4)
-    rt = [os.path.join(ROOT, "runtime", "clever_rt.c")] if "clv_par_for(" in open(cfile).read() else []
+    rt = [os.path.join(ROOT, "runtime", "clever_rt.c")] if any(k in open(cfile).read() for k in ("clv_par_for(", "clv_tasks_run(")) else []
     code, so, se = sh([o.cc, "-std=c11", "-O2", "-w", cfile, hfile, o.rt, *rt, *FRAMEWORKS, "-o", exe])
     if code != 0:
         return None, f"clang: {short(se)}"

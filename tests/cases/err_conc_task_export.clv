@@ -1,0 +1,7 @@
+// SPEC-v3 §10.1: a task, actor or channel is an id of one scheduler run; a host cannot pass
+// or receive one
+actor class Acc(var n: U64) {
+  fun get(): U64 = n
+}
+
+export suspend fun f(a: ActorRef<Acc>): U64 = a.get()

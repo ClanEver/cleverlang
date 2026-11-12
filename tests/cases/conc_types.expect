@@ -1,0 +1,22 @@
+>>> shared 0
+0
+>>> shared 5
+520010
+>>> shared 40
+5560080
+>>> piped 0
+0
+>>> piped 1
+0
+>>> piped 10
+539530
+>>> piped 50
+559843
+>>> awaited 4 5
+8006
+>>> awaited 0 0
+1
+>>> awaited 9223372036854775808 1
+trap: overflow
+>>> awaited 1 18446744073709551615
+trap: overflow

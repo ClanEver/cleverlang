@@ -1,0 +1,56 @@
+// SPEC-v3 §10.1: `Task<T>`, `ActorRef<A>` and `Channel<T>` written in types, so tasks,
+// actors and channels are passed to suspend functions. Every result is the same for every
+// schedule.
+
+actor class Acc(var sum: U64, var calls: U64) {
+  fun add(v: U64) {
+    sum = sum + v
+    calls = calls + 1u64
+  }
+  fun get(): U64 = sum * 1000u64 + calls
+}
+
+suspend fun feed(a: ActorRef<Acc>, from: U64, n: U64) {
+  for (i in from until from + n) { a.add(i) }
+}
+
+suspend fun produce(ch: Channel<U64>, n: U64) {
+  for (i in 0u64 until n) { ch.send(i * 3u64) }
+}
+
+suspend fun drain(ch: Channel<U64>, n: U64): U64 {
+  var s = 0u64
+  for (i in 0u64 until n) { s = s * 7u64 % 1000003u64 + ch.receive() }
+  s
+}
+
+suspend fun both(t: Task<U64>, u: Task<U64>): U64 = t.await() * 1000u64 + u.await()
+
+// an actor reference passed to the functions two tasks run
+export suspend fun shared(n: U64): U64 {
+  val a: ActorRef<Acc> = Acc(0u64, 0u64).start()
+  scope {
+    spawn { feed(a, 0u64, n) }
+    spawn { feed(a, 100u64, n) }
+  }
+  a.get()
+}
+
+// a channel passed to a producer and a consumer
+export suspend fun piped(n: U64): U64 {
+  val ch: Channel<U64> = Channel<U64>(3u64)
+  scope {
+    spawn { produce(ch, n) }
+    val d = spawn { drain(ch, n) }
+    d.await()
+  }
+}
+
+// tasks passed to a function that awaits them
+export suspend fun awaited(a: U64, b: U64): U64 {
+  scope {
+    val t: Task<U64> = spawn { a * 2u64 }
+    val u = spawn { b + 1u64 }
+    both(t, u)
+  }
+}

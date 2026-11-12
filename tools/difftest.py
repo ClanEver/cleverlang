@@ -345,9 +345,10 @@ class Runner:
         externs = [s for s in sigs.values() if s.kind == "extern"]
         hfile = os.path.join(self.out, name + "_harness.c")
         open(hfile, "w").write(c_harness.generate(exports, externs))
-        # a module with `par for` runs its loops through the thread runtime (SPEC-v1 §10.4)
+        # a module with `par for` runs its loops through the thread runtime (SPEC-v1 §10.4), one
+        # with suspend tasks its tasks (SPEC-v3 §10.9 C5)
         ctext = open(cfile).read()
-        rt = [RUNTIME] if "clv_par_for(" in ctext else []
+        rt = [RUNTIME] if "clv_par_for(" in ctext or "clv_tasks_run(" in ctext else []
         exe = os.path.join(self.out, name + "_c")
         code, so, se = sh([self.o.cc, "-std=c11", "-O2", "-w", hfile, obj, *rt, "-o", exe])
         if code != 0:

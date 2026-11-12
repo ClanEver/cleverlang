@@ -1,0 +1,75 @@
+// SPEC-v3 §10.9 C5: suspend tasks on the multi-core executor. Every export's result is the
+// same for every schedule (structured tasks; an actor whose updates commute; channels that
+// deliver in order), so the native build on any number of threads must print what the
+// interpreter prints.
+
+actor class Tally(var sum: U64, var calls: U64) {
+  fun add(v: U64) {
+    sum = sum + v
+    calls = calls + 1u64
+  }
+  fun get(): U64 = sum * 1000u64 + calls
+}
+
+fun work(seed: U64, n: U64): U64 {
+  var x = seed
+  var s = 0u64
+  for (i in 0u64 until n) {
+    x = x *% 6364136223846793005u64 +% 1442695040888963407u64
+    s = s +% (x >> 33u64)
+  }
+  s
+}
+
+// eight tasks compute and report to one actor; the parent sums their results too
+export suspend fun fan(n: U64): U64 {
+  val t = Tally(0u64, 0u64).start()
+  var r = 0u64
+  scope {
+    val a = spawn {
+      val v = work(1u64, n)
+      t.add(v % 1000u64)
+      v
+    }
+    val b = spawn {
+      val v = work(2u64, n)
+      t.add(v % 1000u64)
+      v
+    }
+    val c = spawn {
+      val v = work(3u64, n)
+      t.add(v % 1000u64)
+      v
+    }
+    val d = spawn {
+      val v = work(4u64, n)
+      t.add(v % 1000u64)
+      v
+    }
+    r = a.await() +% b.await() +% c.await() +% d.await()
+  }
+  r % 1000000u64 + t.get() * 1000000u64
+}
+
+// a three-stage pipeline through two channels
+export suspend fun stages(n: U64): U64 {
+  val c1 = Channel<U64>(4u64)
+  val c2 = Channel<U64>(4u64)
+  scope {
+    spawn {
+      for (i in 0u64 until n) { c1.send(i) }
+    }
+    spawn {
+      for (i in 0u64 until n) {
+        val v = c1.receive()
+        c2.send(work(v, 50u64) % 1000u64)
+      }
+    }
+    val sink = spawn {
+      var s = 0u64
+      for (i in 0u64 until n) { s = s * 31u64 % 1000000007u64 + c2.receive() }
+      s
+    }
+    sink.await()
+  }
+}

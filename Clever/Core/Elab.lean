@@ -1436,6 +1436,16 @@ where
       ((env.find? n).map fun dd => dd.fields.any (go (n :: seen) d ·.ty)).getD false
   | _, _ => false
 
+/-- Does `t` hold a `Task<T>`, `ActorRef<A>` or `Channel<T>` (SPEC-v3 §10.1)? -/
+partial def tyHasConc (env : RecordEnv) : Nat → Ty → Bool
+  | 0, _ => false
+  | d + 1, .record n =>
+    n.startsWith "Task$" || n.startsWith "ActorRef$" || n.startsWith "Channel$" ||
+      ((env.find? n).map fun dd => dd.fields.any (tyHasConc env d ·.ty)).getD false
+  | d + 1, .array e _ | d + 1, .slice e => tyHasConc env d e
+  | d + 1, .tuple ts | d + 1, .adt _ ts => ts.any (tyHasConc env d)
+  | _, _ => false
+
 /-- Does `t` contain an enum, `Option` or `Result`? A generic record (`Ty.adt` until Mono,
 SPEC-v3 §3.2) is a record. -/
 partial def tyHasEnum (env : RecordEnv) : Ty → Bool
@@ -1506,6 +1516,12 @@ def checkTyUse (p : Pos) (u : TyUse) (t : Ty) : ElabM Unit := do
     | .lawParam => throwAt p s!"a law over a capability is stated over its model: use the model type instead of `{c}` (SPEC-v3 §4.6)"
     | _ => throwAt p s!"capability `{c}` cannot be stored here: a capability is affine (SPEC-v3 §4.4)"
   -- a stored function (SPEC-v3 §3.5 P6) is a variant of an enum of this program only
+  -- a task, actor or channel is an id of one scheduler run (SPEC-v3 §10.1)
+  if tyHasConc (← get).datas 16 t then
+    match u with
+    | .paramOwn true | .paramRef true | .result true =>
+      throwAt p s!"{t} cannot cross an export or extern boundary: tasks, actors and channels exist only inside one run of the program's scheduler (SPEC-v3 §10.1)"
+    | _ => pure ()
   if tyHasFn (← get).datas 16 t then
     match u with
     | .paramOwn true | .paramRef true | .result true =>
@@ -1981,7 +1997,39 @@ partial def resolveTyL : Syntax.TypeExpr → ElabM (Ty × Labels)
   | .app p "Fn" [.fn q ps r once] => do
     if (← findDecl? "Fn").isSome then throwAt p "`Fn` is declared by this program; `Fn<(..) -> R>` is the built-in stored function type"
     resolveStoredFn q ps r once
-  | .app p n args => do
+  | .app p n [arg] => do
+    if (n == "Task" || n == "ActorRef" || n == "Channel") && (← findDecl? n).isNone then
+      resolveConcTy p n arg
+    else resolveTyApp p n [arg]
+  | .app p n args => resolveTyApp p n args
+  | .intArg p _ => throwAt p "expected a type, found an integer"
+  | .fn p ps r once => resolveStoredFn p ps r once
+  | .tuple p ts => resolveTyTuple p ts
+
+/-- `Task<T>`, `ActorRef<A>`, `Channel<T>` written in a type (SPEC-v3 §10.1): the records
+of one `id` that `spawn`, `start()` and `Channel<T>(..)` make. -/
+partial def resolveConcTy (p : Pos) (n : String) (arg : Syntax.TypeExpr) : ElabM (Ty × Labels) := do
+  if n == "ActorRef" then
+    let .named _ a := arg | throwAt p "`ActorRef<A>` takes an actor class"
+    let some (.data dd) ← findDecl? a | throwAt p s!"`ActorRef<{a}>`: `{a}` is not an actor class"
+    unless dd.isActor do throwAt p s!"`ActorRef<{a}>`: `{a}` is not an actor class"
+    let rn := s!"ActorRef${a}"
+    handleData rn
+    modify fun s => { s with actorRefs := if (s.actorRefs.lookup rn).isSome then s.actorRefs
+                                         else s.actorRefs ++ [(rn, a)] }
+    return (.record rn, .pub)
+  let t ← resolveTy arg
+  if n == "Task" then return (.record (← taskData p t), .pub)
+  let some tag := taskTag t
+    | throwAt p s!"not implemented yet: a channel of {t} (a channel carries scalars)"
+  if t == .unit then throwAt p "a channel of Unit carries nothing; use a scalar"
+  let rn := s!"Channel${tag}"
+  handleData rn
+  modify fun s => { s with chanTys := if (s.chanTys.lookup rn).isSome then s.chanTys
+                                     else s.chanTys ++ [(rn, t)] }
+  pure (.record rn, .pub)
+
+partial def resolveTyApp (p : Pos) (n : String) (args : List Syntax.TypeExpr) : ElabM (Ty × Labels) := do
     -- a generic `data` / `enum` at type arguments (SPEC-v3 §3.2): `Ty.adt n args` until Mono;
     -- a program's own generic `Map` / `Set` hides the builtin ones
     let tps? : Option (List (Pos × String)) ← match ← findDecl? n with
@@ -2014,9 +2062,8 @@ partial def resolveTyL : Syntax.TypeExpr → ElabM (Ty × Labels)
     else if n == "Slice" || n == "Secret" || n == "Buf" then throwAt p s!"`{n}` takes one type argument: `{n}<T>`"
     else if n == "Vec" then throwAt p "`Vec` takes a lane type and a lane count: `Vec<T, N>`"
     else throwAt p s!"`{n}` does not take type arguments ({args.length} given)"
-  | .intArg p _ => throwAt p "expected a type, found an integer"
-  | .fn p ps r once => resolveStoredFn p ps r once
-  | .tuple p ts => do
+
+partial def resolveTyTuple (p : Pos) (ts : List Syntax.TypeExpr) : ElabM (Ty × Labels) := do
     if ts.length > 8 then throwAt p s!"a tuple has at most 8 components, found {ts.length}"
     let mut tys : List Ty := []
     let mut ls : List Labels := []
@@ -3431,12 +3478,44 @@ partial def taskData (p : Pos) (t : Ty) : ElabM String := do
   addConcExtern s!"clv$await${tag}" [{ name := "id", ty := .u64 }] t
   pure n
 
-/-- Does a type contain a `Task$T` record? -/
+/-- Does a type contain a `Task$T` record (also inside records, enums and generic types,
+SPEC-v3 §10.1: a `Task<T>` may now be written in a field type)? -/
+partial def hasTaskTyIn (env : RecordEnv) (tys : List (String × Ty)) : Nat → Ty → Bool
+  | 0, _ => false
+  | d + 1, .record n => (tys.lookup n).isSome ||
+      ((env.find? n).map fun dd => dd.fields.any (hasTaskTyIn env tys d ·.ty)).getD false
+  | d + 1, .array e _ => hasTaskTyIn env tys d e
+  | d + 1, .tuple ts => ts.any (hasTaskTyIn env tys d)
+  | d + 1, t@(.adt _ as) => as.any (hasTaskTyIn env tys d) ||
+      ((RecordEnv.enumDef? env t).map fun dd =>
+        dd.variants.any (·.fields.any (hasTaskTyIn env tys d ·.ty))).getD false
+  | _, _ => false
+
 partial def hasTaskTy (tys : List (String × Ty)) : Ty → Bool
   | .record n => (tys.lookup n).isSome
   | .array e _ => hasTaskTy tys e
   | .tuple ts => ts.any (hasTaskTy tys)
   | _ => false
+
+/-- Every statement of a list, with the statements of the loops in it. -/
+partial def allStmtsOf (ss : List Stmt) : List Stmt := ss.flatMap fun st => st :: match st with
+  | .forRange _ _ _ _ _ b | .forChunks _ _ _ _ b | .while _ _ _ b => allStmtsOf b
+  | _ => []
+
+/-- The assignments in `e` of a value holding a task to a variable `e` does not declare: a
+task of this scope would outlive it there (SPEC-v3 §10.2). -/
+partial def taskEscapes (env : RecordEnv) (tys : List (String × Ty)) (e : Expr) : Option (Pos × String) :=
+  let stmts := foldExpr (fun acc x => match x with
+    | .block _ ss _ => acc ++ allStmtsOf ss
+    | _ => acc) [] e
+  let declared := stmts.flatMap fun
+    | .let _ n .. => [n]
+    | .letTuple _ ns _ => ns.filterMap (·.1)
+    | _ => []
+  stmts.findSome? fun
+    | .assign q pl v =>
+      if hasTaskTyIn env tys 16 v.ty && !declared.contains pl.root then some (q, pl.root) else none
+    | _ => none
 
 /-- `scope { body }` (SPEC-v3 §10.2): its value is the body's; it returns only after every
 task spawned in it (directly) has finished. Core:
@@ -3462,8 +3541,10 @@ partial def elabScope (p : Pos) (b : Syntax.Expr) (exp : Option Ty) : ElabM Expr
   if (ParOutline.evE body).any (· matches .ret) then
     throwAt p "`return` inside `scope { }`: a scope ends only after its tasks; return after it"
   let t := body.ty
-  if hasTaskTy (← get).taskTys t then
+  if hasTaskTyIn (← get).datas (← get).taskTys 16 t then
     throwAt p "a task cannot leave its `scope { }`: await it inside the scope"
+  if let some (q, x) := taskEscapes (← get).datas (← get).taskTys body then
+    throwAt q s!"a task cannot leave its `scope \{ }`: `{Tasks.display x}` is declared outside the scope, so the task stored in it would outlive the scope (SPEC-v3 §10.2)"
   let begin := Stmt.let p sv .u64 false (.call .u64 p "clv$scopeBegin" [])
   let fin := Stmt.expr p (.call .unit p "clv$scopeEnd" [.val (.var .u64 sv .own)])
   if t == .unit then

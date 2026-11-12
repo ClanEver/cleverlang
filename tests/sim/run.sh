@@ -3,7 +3,8 @@
 # interleaving bug of tests/sim/bank.clv within 1,000 seeds, the seed it prints replays the
 # failure on the interpreter and natively (`clever c --seed S`), the atomic version passes
 # every seed, and tests/sim/check.py checks schedule independence of the conc_* cases and
-# that the interpreter, C and wasm agree seed by seed.
+# that the interpreter, C and wasm agree seed by seed; then the native multi-core task
+# executor (SPEC-v3 §10.11) against the interpreter, with and without ThreadSanitizer.
 #
 #   tests/sim/run.sh      (needs lake build; CC, default clang)
 set -euo pipefail
@@ -25,8 +26,8 @@ else
   $B c tests/sim/bank.clv --seed "$seed" -o "$OUT/bank_bad.c"
   $B c tests/sim/bank.clv --seed 0 -o "$OUT/bank_ok.c"
   printf '#include <stdint.h>\n#include <stdio.h>\nuint64_t racy(uint64_t);\nint main(void) { printf("%%llu\\n", (unsigned long long)racy(10)); return 0; }\n' > "$OUT/bank_main.c"
-  $CC -std=c11 -O2 -w "$OUT/bank_bad.c" "$OUT/bank_main.c" -o "$OUT/bank_bad"
-  $CC -std=c11 -O2 -w "$OUT/bank_ok.c" "$OUT/bank_main.c" -o "$OUT/bank_ok"
+  $CC -std=c11 -O2 -w -DCLEVER_SIM "$OUT/bank_bad.c" "$OUT/bank_main.c" -o "$OUT/bank_bad"
+  $CC -std=c11 -O2 -w -DCLEVER_SIM "$OUT/bank_ok.c" "$OUT/bank_main.c" -o "$OUT/bank_ok"
   if bash -c '"$0" >/dev/null 2>&1' "$OUT/bank_bad" 2>/dev/null; then
     echo "FAIL bank racy: seed $seed does not trap natively"; fail=1
   fi
@@ -74,4 +75,59 @@ for b in "pthread|-O2 -DCLEVER_RT_FORCE_PTHREAD" "pthread-tsan|-O1 -g -fsanitize
   done
   echo "ok   parallel let ($name): 2,000 calls of three exports, 1, 4 and 16 threads"
 done
+# suspend tasks on the multi-core executor (SPEC-v3 §10.9 C5): tests/sim/workers.clv and the
+# atomic bank built without -DCLEVER_SIM, on 1, 4 and 16 threads, with and without
+# ThreadSanitizer, 20 runs each: every result is the interpreter's (they hold for every
+# schedule), and TSan stays silent (halt_on_error); the -DCLEVER_SIM build gives the same
+$B c tests/sim/workers.clv -o "$OUT/workers.c"
+$B c tests/sim/bank.clv -o "$OUT/bank_par.c"
+cat > "$OUT/workers_main.c" <<'C'
+#include <stdint.h>
+#include <stdio.h>
+uint64_t fan(uint64_t);
+uint64_t stages(uint64_t);
+int main(void) {
+  printf("%llu %llu %llu\n", (unsigned long long)fan(20000), (unsigned long long)stages(300),
+         (unsigned long long)fan(3));
+  return 0;
+}
+C
+printf '#include <stdint.h>\n#include <stdio.h>\nuint64_t atomic(uint64_t);\nint main(void) { printf("%%llu\\n", (unsigned long long)atomic(10)); return 0; }\n' > "$OUT/bank_atomic_main.c"
+want_w="$($B run tests/sim/workers.clv fan 20000) $($B run tests/sim/workers.clv stages 300) $($B run tests/sim/workers.clv fan 3)"
+want_b=$($B run tests/sim/bank.clv atomic 10)
+for b in "executor|-O2" "executor-tsan|-O1 -g -fsanitize=thread" "sim|-O2 -DCLEVER_SIM"; do
+  name=${b%%|*}
+  read -r -a flags <<<"${b#*|}"
+  $CC -std=c11 -w "${flags[@]}" "$OUT/workers.c" "$OUT/workers_main.c" runtime/clever_rt.c -o "$OUT/workers_$name" -lpthread
+  $CC -std=c11 -w "${flags[@]}" "$OUT/bank_par.c" "$OUT/bank_atomic_main.c" runtime/clever_rt.c -o "$OUT/bankpar_$name" -lpthread
+  for threads in 1 4 16; do
+    for run in $(seq 1 20); do
+      if ! got=$(CLEVER_THREADS=$threads "$OUT/workers_$name" 2>&1) || [[ $got != "$want_w" ]]; then
+        echo "FAIL workers ($name, CLEVER_THREADS=$threads): got $got, want $want_w"; fail=1; break
+      fi
+      if ! got=$(CLEVER_THREADS=$threads "$OUT/bankpar_$name" 2>&1) || [[ $got != "$want_b" ]]; then
+        echo "FAIL bank atomic ($name, CLEVER_THREADS=$threads): got $got, want $want_b"; fail=1; break
+      fi
+    done
+  done
+  echo "ok   suspend tasks ($name): workers.clv and the atomic bank, 1, 4 and 16 threads, 20 runs each"
+done
+# the benchmark programs (bench/tasks) at -O3, where the C compiler reorders the most (the
+# shared state must not be read across the task lock), 1, 4 and 18 threads, 10 runs each
+$B c bench/tasks/tasks.clv -o "$OUT/tasks.c"
+$CC -std=c11 -O3 -w "$OUT/tasks.c" bench/tasks/driver.c runtime/clever_rt.c -o "$OUT/tasks_o3" -lpthread
+for job in "crawl 20000 16 50" "pipeline 5000 50" "fanout 5000 50"; do
+  read -r -a jw <<<"$job"
+  want=$($B run bench/tasks/tasks.clv "${jw[@]}")
+  args=("${jw[@]}"); while [[ ${#args[@]} -lt 4 ]]; do args+=(0); done
+  for threads in 1 4 18; do
+    for run in $(seq 1 10); do
+      got=$(CLEVER_THREADS=$threads "$OUT/tasks_o3" "${args[@]}" 1 2>&1 | cut -d' ' -f5) || true
+      if [[ $got != "$want" ]]; then
+        echo "FAIL bench/tasks $job (-O3, CLEVER_THREADS=$threads): got $got, want $want"; fail=1; break
+      fi
+    done
+  done
+done
+echo "ok   bench/tasks programs at -O3 on 1, 4 and 18 threads, 10 runs each"
 [[ $fail -eq 0 ]] && echo "ALL OK" || { echo "FAILED"; exit 1; }

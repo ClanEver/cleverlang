@@ -1,0 +1,1 @@
+err_conc_task_export.clv:7:25: ActorRef$Acc cannot cross an export or extern boundary: tasks, actors and channels exist only inside one run of the program's scheduler (SPEC-v3 §10.1)

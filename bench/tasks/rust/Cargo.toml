@@ -1,0 +1,13 @@
+[package]
+name = "tasks_tokio"
+version = "0.1.0"
+edition = "2021"
+description = "The suspend-task programs of bench/tasks/tasks.clv on tokio, for bench/tasks/run.sh"
+
+[dependencies]
+tokio = { version = "1.44", features = ["rt-multi-thread", "sync"] }
+
+[profile.release]
+panic = "abort"
+lto = "fat"
+codegen-units = 1

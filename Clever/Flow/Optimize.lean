@@ -192,7 +192,11 @@ partial def inlineBody (m : Module) (depth : Nat) (xs : List Inst) :
       let st : InlineState ← get
       if let some f := m.findFunc? name then
         -- never an intrinsic (v1 §8.1): the C printer replaces its body by the instruction
-        if depth > 0 && f.hw.isNone && cost f.body ≤ 180 && cost f.body ≤ st.budget &&
+        -- nor the task lock and dispatch (SPEC-v3 §10.9 C5): the C printer gives the lock the
+        -- runtime mutex and hands the dispatch to the runtime
+        let lockName := name == "clv$dispatch" ||
+          ["lock", "unlock", "waitid", "waitptr", "sigid", "sigptr"].any (name == "clv$sched$" ++ ·)
+        if depth > 0 && f.hw.isNone && !lockName && cost f.body ≤ 180 && cost f.body ≤ st.budget &&
             f.paramTys.contains .ptr && !hasStackOrLoop f.body then
           let base := st.next
           let newLocals := f.locals.map fun l => { l with id := base + l.id }

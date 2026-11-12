@@ -1,0 +1,4 @@
+// SPEC-v3 §10.1: a channel written as a type carries scalars (heap elements are not built)
+suspend fun put(ch: Channel<Bytes>) {}
+
+export suspend fun f(a: U64): U64 = a

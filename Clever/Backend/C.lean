@@ -969,6 +969,17 @@ only in modules that use `par for`, so every other program stays self-contained.
 def parPrelude : List String := [
   "void clv_par_for(uint64_t count, void *ctx, void (*fn)(void *ctx, uint64_t lo, uint64_t hi));"]
 
+/-- The multi-core executor of suspend tasks (SPEC-v3 §10.9 C5), in `runtime/clever_rt.c`.
+`CLV_HEAP_TASKS` makes the heap counter atomic (`runtime/clever_heap.h`). -/
+def tasksPrelude : List String := [
+  "#if !defined(CLEVER_SIM) && !defined(CLEVER_RT_SEQUENTIAL)",
+  "void clv_tasks_lock(void *s);",
+  "void clv_tasks_unlock(void *s);",
+  "void clv_tasks_wait_key(uint64_t key);",
+  "void clv_tasks_signal(uint64_t key);",
+  "void clv_tasks_run(uint8_t *s, uint64_t (*dispatch)(uint64_t fn, uint8_t *frame, uint8_t *s));",
+  "#endif"]
+
 /-- First line of the vector section of a `wasm32` translation unit: the module holds a
 `Vec`, so it must be compiled with `-msimd128` (`Driver.wasmCExtraFlags` looks for this
 line). Modules without a `Vec` stay wasm MVP (SPEC-v1 §7.4). -/
@@ -1329,10 +1340,52 @@ def emitCWith (dialect : Dialect) (m : Flow.Module) (count : Bool := false)
   let dataLines := m.datas.zipIdx.flatMap fun (d, k) =>
     if refs.contains d.name then emitData s!"clv_d{k}_{sanitize d.name}" d else []
   -- bodies
+  -- the multi-core executor of suspend tasks (SPEC-v3 §10.9 C5): native C without
+  -- `--trap=return` runs the tasks on the runtime's threads unless built with `-DCLEVER_SIM`
+  -- (or `-DCLEVER_RT_SEQUENTIAL`), which keeps the seeded scheduler of the Flow module
+  let tasksPar := !wasm && !host.trapReturn && m.funcs.any (·.name == "clv$sched$run")
+  let simGuard := "#if defined(CLEVER_SIM) || defined(CLEVER_RT_SEQUENTIAL)"
   let mut bodies : List String := []
   for f in m.funcs do
     let some (cname, _) := funcs.get? f.name | throw "C backend: internal error"
-    bodies := bodies ++ (← emitFunc mc cname f)
+    let locals : Std.HashMap LocalId Local := f.locals.foldl (fun h l => h.insert l.id l) {}
+    let rtCall : Option String := match f.name with
+      -- the state is passed on: every pointer parameter is `restrict`, and only a call that
+      -- may write through `s` keeps the compiler from moving loads of the shared state
+      -- across the lock
+      | "clv$sched$lock" => some "clv_tasks_lock(STATE);"
+      | "clv$sched$unlock" => some "clv_tasks_unlock(STATE);"
+      | "clv$sched$waitid" => some "clv_tasks_wait_key(KEY);"
+      | "clv$sched$waitptr" => some "clv_tasks_wait_key((uint64_t)(uintptr_t)KEY);"
+      | "clv$sched$sigid" => some "clv_tasks_signal(KEY);"
+      | "clv$sched$sigptr" => some "clv_tasks_signal((uint64_t)(uintptr_t)KEY);"
+      | _ => none
+    if let (true, some call0) := (tasksPar, rtCall) then
+      let sig ← signature cname f locals
+      let key := match f.params[1]? with
+        | some k => ((locals.get? k).map lname).getD "0"
+        | none => "0"
+      let st := match f.params[0]? with
+        | some k => ((locals.get? k).map lname).getD "0"
+        | none => "0"
+      let call := (call0.replace "KEY" key).replace "STATE" st
+      bodies := bodies ++ [s!"/* Flow function {f.name}: the task mutex (SPEC-v3 §10.9 C5) */",
+        sig ++ " {", simGuard, "#else", "  " ++ call, "#endif", "}", ""]
+    else if tasksPar && f.name == "clv$sched$run" then
+      let some (dname, _) := funcs.get? "clv$dispatch" | throw "C backend: a scheduler without `clv$dispatch`"
+      let simName := cname ++ "_sim"
+      let simSig ← signature simName f locals
+      let sig ← signature cname f locals
+      let some sp := f.params.head? | throw "C backend: `clv$sched$run` without a parameter"
+      let some sl := locals.get? sp | throw "C backend: internal error"
+      bodies := bodies ++ ["static " ++ simSig ++ " __attribute__((unused));"] ++
+        (← emitFunc mc simName f) ++
+        [s!"/* clv$sched$run: the seeded scheduler, or the multi-core executor of runtime/clever_rt.c */",
+         sig ++ " {", simGuard, s!"  {simName}({lname sl});", "#else",
+         s!"  clv_tasks_run({lname sl}, (uint64_t (*)(uint64_t, uint8_t *, uint8_t *)){dname});",
+         "#endif", "}", ""]
+    else
+      bodies := bodies ++ (← emitFunc mc cname f)
   -- `--trap=return`: the export wrappers, `clv_trap_status` and `clv_reset`
   if host.trapReturn then
     for ((fname, e), k) in wrapped.zipIdx do
@@ -1375,7 +1428,8 @@ def emitCWith (dialect : Dialect) (m : Flow.Module) (count : Bool := false)
     (if allInsts.any (· matches .assume ..) then assumePrelude ++ [""] else []) ++
     (if host.trapReturn then trapPrelude wasm else []) ++
     (if allInsts.any (fun | .halloc .. | .hfree .. => true | _ => false) then
-      if host.trapReturn || host.heapHost then heapHostPrelude m host else heapPrelude m
+      if host.trapReturn || host.heapHost then heapHostPrelude m host
+      else (if tasksPar then ["#define CLV_HEAP_TASKS 1"] else []) ++ heapPrelude m
      else []) ++
     -- SPEC-v2 §1.7: a `--check-elisions` build is a test build; it must check its assumptions
     (if allInsts.any (fun | .assume _ o => o.startsWith "elided:" | _ => false) then
@@ -1383,6 +1437,7 @@ def emitCWith (dialect : Dialect) (m : Flow.Module) (count : Bool := false)
        "#error \"built with --check-elisions: compile with -DCLEVER_CHECK_ASSUMES\"",
        "#endif", ""] else []) ++
     (if parNames.isEmpty || wasm then [] else parPrelude ++ [""]) ++
+    (if tasksPar then tasksPrelude ++ [""] else []) ++
     (let hws := (m.funcs.filterMap (·.hw)).eraseDups.filterMap Prim.Hw.find?
      if hws.isEmpty then [] else VecPrim.neonInclude ++ Prim.Hw.report hws ++ [""])
   let parTramps := if wasm then [] else parNames.flatMap fun c =>

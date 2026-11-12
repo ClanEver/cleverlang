@@ -427,6 +427,31 @@ def register(m):
         ("oob", oob, [[3, 3, 0], [3, 2, 0], [3, 2, 1], [0, 0, 1]]),
     ]
 
+    # ------------------------------------------------------------------ conc_types
+    # §10.1: tasks, actors and channels passed to suspend functions; results are the same
+    # for every schedule (the actor's updates commute, a channel delivers in order).
+
+    def shared(n):
+        s = 0
+        for i in list(range(0, n)) + list(range(100, 100 + n)):
+            s = add(64, s, i)
+        return add(64, mul(64, s, 1000), 2 * n)
+
+    def piped(n):
+        s = 0
+        for i in range(n):
+            s = add(64, rem(mul(64, s, 7), 1000003), mul(64, i, 3))
+        return s
+
+    def awaited(a, b):
+        return add(64, mul(64, mul(64, a, 2), 1000), add(64, b, 1))
+
+    CASE["conc_types"] = [
+        ("shared", shared, [[0], [5], [40]]),
+        ("piped", piped, [[0], [1], [10], [50]]),
+        ("awaited", awaited, [[4, 5], [0, 0], [2**63, 1], [1, 2**64 - 1]]),
+    ]
+
     CASE["conc_nested"] = [
         ("pfib", nfib, [[0], [1], [2], [20]]),
         ("treeSum", lambda v: tsum(v, 0, 64),

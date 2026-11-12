@@ -1,0 +1,92 @@
+// Suspend-task benchmarks (SPEC-v3 §10.9 C5): bench/tasks/run.sh runs them on the multi-core
+// executor on 1 thread and on all cores, against the same programs on Rust tokio
+// (bench/tasks/rust). Every result is the same for every schedule.
+
+// a page "fetched and parsed": `cost` rounds of a 64-bit LCG
+fun work(seed: U64, cost: U64): U64 {
+  var x = seed
+  var s = 0u64
+  for (i in 0u64 until cost) {
+    x = x *% 6364136223846793005u64 +% 1442695040888963407u64
+    s = s +% (x >> 33u64)
+  }
+  s
+}
+
+// the visited set, as an actor: counts visits and sums the page ids
+actor class Seen(var count: U64, var sum: U64) {
+  fun visit(p: U64) {
+    count = count + 1u64
+    sum = sum +% p
+  }
+  fun get(): U64 = count *% 1000003u64 +% sum
+}
+
+// a crawler: a feeder puts `pages` page ids into a channel, `workers` tasks take them,
+// "fetch" each (work), report it to the actor and send a digest to a collector
+export suspend fun crawl(pages: U64, workers: U64, cost: U64): U64 {
+  val todo = Channel<U64>(256u64)
+  val done = Channel<U64>(256u64)
+  val seen = Seen(0u64, 0u64).start()
+  val total = scope {
+    spawn {
+      for (i in 0u64 until pages) { todo.send(i) }
+      for (w in 0u64 until workers) { todo.send(18446744073709551615u64) }
+    }
+    for (w in 0u64 until workers) {
+      spawn {
+        for (k in 0u64 until pages + 1u64) {
+          val p = todo.receive()
+          if (p == 18446744073709551615u64) { break }
+          val r = work(p, cost)
+          seen.visit(p)
+          done.send(r % 1000u64)
+        }
+      }
+    }
+    val c = spawn {
+      var s = 0u64
+      for (i in 0u64 until pages) { s = s +% done.receive() }
+      s
+    }
+    c.await()
+  }
+  total *% 31u64 +% seen.get()
+}
+
+// a pipeline of four stages, each its own task, joined by bounded channels
+export suspend fun pipeline(n: U64, cost: U64): U64 {
+  val a = Channel<U64>(64u64)
+  val b = Channel<U64>(64u64)
+  val c = Channel<U64>(64u64)
+  scope {
+    spawn {
+      for (i in 0u64 until n) { a.send(work(i, cost)) }
+    }
+    spawn {
+      for (i in 0u64 until n) { b.send(work(a.receive(), cost)) }
+    }
+    spawn {
+      for (i in 0u64 until n) { c.send(work(b.receive(), cost)) }
+    }
+    val sink = spawn {
+      var s = 0u64
+      for (i in 0u64 until n) { s = s *% 31u64 +% work(c.receive(), cost) }
+      s
+    }
+    sink.await()
+  }
+}
+
+// fan-out: `n` independent tasks in one scope, their results collected through a channel
+export suspend fun fanout(n: U64, cost: U64): U64 {
+  val res = Channel<U64>(n + 1u64)
+  scope {
+    for (i in 0u64 until n) {
+      spawn { res.send(work(i, cost)) }
+    }
+  }
+  var s = 0u64
+  for (i in 0u64 until n) { s = s +% res.receive() }
+  s
+}

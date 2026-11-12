@@ -5,8 +5,11 @@ import Clever.Flow.Heap
 
 The scheduler is ordinary Flow code that `Flow.Coro` adds to every module with a `suspend`
 function, so the interpreter, C and wasm run the same schedule for the same seed: the
-interpreter *is* the reference scheduler of §10.3, and the C and wasm builds are
-deterministic simulations of it (§10.6 `-DCLEVER_SIM` is their only mode for now).
+interpreter *is* the reference scheduler of §10.3, and wasm and `-DCLEVER_SIM` C builds
+are deterministic simulations of it. A native C build otherwise replaces `runFn` by the
+multi-core executor of `runtime/clever_rt.c` (§10.11): the helpers stay, every access to
+shared state is between `lockFn` and `unlockFn`, and `waitIdFn` / `sigIdFn` name what a
+blocked task waits on and what changed (no-ops here).
 
 ## State (`s`, one heap block of 40 bytes)
 `{rng, n, cap : U64, tbl : ptr, scopes : U64}` at offsets 0, 8, 16, 24, 32. `tbl` holds `cap`
@@ -43,6 +46,17 @@ def taskDoneFn : String := "clv$task$done"
 def taskFrameFn : String := "clv$task$frame"
 def postFn : String := "clv$actor$post"
 def chanNewFn : String := "clv$chan$new"
+def lockFn : String := "clv$sched$lock"
+def unlockFn : String := "clv$sched$unlock"
+def waitIdFn : String := "clv$sched$waitid"
+def waitPtrFn : String := "clv$sched$waitptr"
+def sigIdFn : String := "clv$sched$sigid"
+def sigPtrFn : String := "clv$sched$sigptr"
+
+/-- Wait keys (`waitIdFn`, `sigIdFn`): a task's id, a scope's id and a channel's id, tagged. -/
+def keyTask : Nat := 1 <<< 60
+def keyScope : Nat := 2 <<< 60
+def keyChan : Nat := 3 <<< 60
 
 def offRng : Nat := 0
 def offN : Nat := 8
@@ -236,6 +250,7 @@ def postFunc : Func := mkFunc postFn [("s", .ptr), ("id", .bv .w64), ("msg", .pt
     emit (.store .w64 { base := b, offset := 8 } msg)
     let c1 ← bin .add .w64 cnt (i64 1)
     st b 16 c1
+    emit (.call .direct [] sigPtrFn [s, b])
   | _ => pure ()
 
 /-- `chanNew(s, cap) -> id`: a channel block `{cap, len, head : U64, _}` and `cap` slots of 16
@@ -311,9 +326,29 @@ def runFunc (site : Nat) : Func := mkFunc runFn [("s", .ptr)] [] fun
     emit (.block "run_end" [.loop "run" body])
   | _ => pure ()
 
+/-- `lock(s)` / `unlock(s)`: every read or write of state that several tasks share (the
+task table, scopes, mailboxes, messages' `done` words, channels) is between the two. In
+Flow they do nothing (one thread runs every task: the interpreter, wasm, `-DCLEVER_SIM`);
+the C backend prints them as the runtime's task mutex for the multi-core executor
+(SPEC-v3 §10.9 C5). -/
+def lockFunc : Func := mkFunc lockFn [("s", .ptr)] [] fun _ => emit (.ret [])
+def unlockFunc : Func := mkFunc unlockFn [("s", .ptr)] [] fun _ => emit (.ret [])
+
+/-- `waitid(s, key)` / `waitptr(s, p)`: the task being polled is about to report no progress
+until `key` (a tagged id) or the object at `p` changes; `sigid` / `sigptr`: it changed. All
+four are called under the lock. They do nothing in Flow, where every progress wakes every
+blocked task (`runFunc`); the multi-core executor of the C runtime wakes only the tasks
+waiting on what changed (SPEC-v3 §10.9 C5). A task's completion is a change of its
+`keyTask` and its scope's `keyScope`, which the runtime signals itself. -/
+def waitIdFunc : Func := mkFunc waitIdFn [("s", .ptr), ("key", .bv .w64)] [] fun _ => emit (.ret [])
+def waitPtrFunc : Func := mkFunc waitPtrFn [("s", .ptr), ("p", .ptr)] [] fun _ => emit (.ret [])
+def sigIdFunc : Func := mkFunc sigIdFn [("s", .ptr), ("key", .bv .w64)] [] fun _ => emit (.ret [])
+def sigPtrFunc : Func := mkFunc sigPtrFn [("s", .ptr), ("p", .ptr)] [] fun _ => emit (.ret [])
+
 /-- The helpers; `site` is the trap site of `deadlock`. -/
 def helpers (site : Nat) : List Func :=
   [newFunc, freeFunc, addFunc, randFunc, scopeBeginFunc, scopeDoneFunc, scopeEndFunc,
-   taskDoneFunc, taskFrameFunc, postFunc, chanNewFunc (site + 2), runFunc site]
+   taskDoneFunc, taskFrameFunc, postFunc, chanNewFunc (site + 2), runFunc site,
+   lockFunc, unlockFunc, waitIdFunc, waitPtrFunc, sigIdFunc, sigPtrFunc]
 
 end Clever.Flow.Executor

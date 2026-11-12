@@ -130,7 +130,7 @@ def link(c_files, exe, cflags=None):
     the `par for` thread runtime clever_rt.c when a file calls it (SPEC-v1 §10.4)."""
     cflags = list(cflags) if cflags is not None else ["-O3"]
     libs = ["-ldl"] if platform.system() == "Linux" else []  # dladdr before glibc 2.34
-    par = any(f.endswith(".c") and "clv_par_for(" in open(f).read() for f in c_files)
+    par = any(f.endswith(".c") and ("clv_par_for(" in open(f).read() or "clv_tasks_run(" in open(f).read()) for f in c_files)
     rt = [os.path.join(RUNTIME, "clever_rt.c")] if par else []
     if par and platform.system() == "Linux":
         libs.append("-lpthread")

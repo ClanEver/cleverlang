@@ -1,0 +1,11 @@
+// SPEC-v3 §10.2: a task cannot outlive its scope, also not through a variable declared
+// outside it
+export suspend fun f(a: U64): U64 {
+  scope {
+    var x = spawn { a }
+    scope {
+      x = spawn { a + 1u64 }
+    }
+    x.await()
+  }
+}

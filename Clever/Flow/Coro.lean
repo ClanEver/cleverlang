@@ -159,6 +159,14 @@ def pending (k : Nat) (st : Operand) : TM (List Inst) := do
   pure [.call .direct [] saveMarker [], .store .w64 { base := .local s.fr, offset := frState } (.imm .w64 k),
         .select r (.bv .w64) (.local s.moved) (.imm .w64 1) st, .ret [.local r]]
 
+/-- Enter / leave the section of shared scheduler state (`Executor.lockFn`). -/
+def lockI : TM Inst := do pure (.call .direct [] lockFn [.local (← get).s])
+/-- `waitid(s, tag + id)` / `sigid(s, tag + id)` (`Executor.waitIdFn`). -/
+def keyed (fn : String) (tag : Nat) (id : Operand) : TM (List Inst) := do
+  let k ← newLocal (.bv .w64) "key"
+  pure [.bin k .add .w64 id (.imm .w64 tag), .call .direct [] fn [.local (← get).s, .local k]]
+def unlockI : TM Inst := do pure (.call .direct [] unlockFn [.local (← get).s])
+
 def nextPoint : TM Nat := do
   let st ← get
   set { st with point := st.point + 1 }
@@ -252,7 +260,8 @@ partial def trInst (i : Inst) : TM (List Inst × Option (Nat × Nat)) := do
       let blk ← newLocal .ptr "actor"
       pure ([.halloc blk (.imm .w64 (32 + info.size)) 16,
              .memcpy { base := .local blk, offset := 32 } { base := sp } info.size,
-             .call .direct ds addFn [.local st.s, .local blk, .imm .w64 fid, .imm .w64 0]], none)
+             ← lockI, .call .direct ds addFn [.local st.s, .local blk, .imm .w64 fid, .imm .w64 0],
+             ← unlockI], none)
     | .send a m =>
       let some info := c.actors.find? (·.name == a) | throw s!"Coro: unknown actor {a}"
       let some j := info.members.idxOf? m | throw s!"Coro: actor {a} has no member {m}"
@@ -268,19 +277,22 @@ partial def trInst (i : Inst) : TM (List Inst × Option (Nat × Nat)) := do
           | .local id => tyOf id
           | .imm w _ => pure (VTy.bv w)
         post := post ++ [storeAt ty { base := .local msg, offset := 48 + 16 * q } v]
-      post := post ++ [.call .direct [] postFn [.local st.s, id, .local msg], .mov st.moved (.imm .w1 1)]
+      post := post ++ [← lockI, .call .direct [] postFn [.local st.s, id, .local msg], ← unlockI,
+                       .mov st.moved (.imm .w1 1)]
       let dn ← newLocal (.bv .w64) "done"
       let z ← newLocal (.bv .w1) "waiting"
       let pend ← pending k (.imm .w64 2)
       let rd ← readResult ds (.local msg) (off := 32)
       pure ([.bin isk .eq .w64 (.local st.rs) (.imm .w64 k), .ite (.local isk) [] post,
-             .mov st.rs (.imm .w64 0),
+             .mov st.rs (.imm .w64 0), ← lockI,
              .load dn .w64 { base := .local msg, offset := 16 },
-             .bin z .eq .w64 (.local dn) (.imm .w64 0), .ite (.local z) pend []] ++ rd ++
+             .bin z .eq .w64 (.local dn) (.imm .w64 0),
+             .ite (.local z) ([.call .direct [] waitPtrFn [.local st.s, .local msg], ← unlockI] ++ pend)
+               [← unlockI]] ++ rd ++
             [.hfree (.local msg), .mov st.moved (.imm .w1 1)], some (k, k))
     | .chanNew =>
       let some cap := args.head? | throw "Coro: channel without a capacity"
-      pure ([.call .direct ds chanNewFn [.local st.s, cap]], none)
+      pure ([← lockI, .call .direct ds chanNewFn [.local st.s, cap], ← unlockI], none)
     | .chanSend | .chanRecv =>
       let send := (match classify (← read) i with | .chanSend => true | _ => false)
       let k ← nextPoint
@@ -292,7 +304,12 @@ partial def trInst (i : Inst) : TM (List Inst × Option (Nat × Nat)) := do
       let blocked ← newLocal (.bv .w1) "blocked"
       let pend ← pending k (.imm .w64 2)
       let chO : Operand := .local ch
-      let pre : List Inst := [.mov st.rs (.imm .w64 0), .call .direct [ch] taskFrameFn [.local st.s, id],
+      let lk ← lockI
+      let ul ← unlockI
+      let wt ← keyed waitIdFn keyChan id
+      let sg ← keyed sigIdFn keyChan id
+      let pend := wt ++ ul :: pend
+      let pre : List Inst := [.mov st.rs (.imm .w64 0), lk, .call .direct [ch] taskFrameFn [.local st.s, id],
         .load cap .w64 { base := chO, offset := 0 }, .load len .w64 { base := chO, offset := 8 },
         .load hd .w64 { base := chO, offset := 16 }]
       if send then
@@ -306,8 +323,8 @@ partial def trInst (i : Inst) : TM (List Inst × Option (Nat × Nat)) := do
         pure (pre ++ [.bin blocked .uge .w64 (.local len) (.local cap), .ite (.local blocked) pend [],
                .bin sum .add .w64 (.local hd) (.local len), .bin pos .urem .w64 (.local sum) (.local cap),
                storeAt ty { base := chO, index := some (.local pos), scale := 16, offset := 32 } v,
-               .bin l1 .add .w64 (.local len) (.imm .w64 1), .store .w64 { base := chO, offset := 8 } (.local l1),
-               .mov st.moved (.imm .w1 1)], some (k, k))
+               .bin l1 .add .w64 (.local len) (.imm .w64 1), .store .w64 { base := chO, offset := 8 } (.local l1)] ++
+               sg ++ [ul, .mov st.moved (.imm .w1 1)], some (k, k))
       else
         let [d] := ds | throw "Coro: receive without a result"
         let dty ← tyOf d
@@ -318,15 +335,15 @@ partial def trInst (i : Inst) : TM (List Inst × Option (Nat × Nat)) := do
                loadAt d dty { base := chO, index := some (.local hd), scale := 16, offset := 32 },
                .bin h1 .add .w64 (.local hd) (.imm .w64 1), .bin h2 .urem .w64 (.local h1) (.local cap),
                .store .w64 { base := chO, offset := 16 } (.local h2),
-               .bin l1 .sub .w64 (.local len) (.imm .w64 1), .store .w64 { base := chO, offset := 8 } (.local l1),
-               .mov st.moved (.imm .w1 1)], some (k, k))
-    | .scopeBegin => pure ([.call .direct ds scopeBeginFn [.local st.s]], none)
+               .bin l1 .sub .w64 (.local len) (.imm .w64 1), .store .w64 { base := chO, offset := 8 } (.local l1)] ++
+               sg ++ [ul, .mov st.moved (.imm .w1 1)], some (k, k))
+    | .scopeBegin => pure ([← lockI, .call .direct ds scopeBeginFn [.local st.s], ← unlockI], none)
     | .spawn task =>
       let some fid := c.fnids.lookup task | throw s!"Coro: unknown task function {task}"
       let f2 ← newLocal .ptr "taskfr"
       let some sc := args.head? | throw "Coro: spawn without a scope"
       pure ([.call .direct [f2] (task ++ "$new") args.tail,
-             .call .direct ds addFn [.local st.s, .local f2, .imm .w64 fid, sc]], none)
+             ← lockI, .call .direct ds addFn [.local st.s, .local f2, .imm .w64 fid, sc], ← unlockI], none)
     | .await =>
       let k ← nextPoint
       let some id := args.head? | throw "Coro: await without a task"
@@ -334,16 +351,20 @@ partial def trInst (i : Inst) : TM (List Inst × Option (Nat × Nat)) := do
       let tf ← newLocal .ptr "tf"
       let pend ← pending k (.imm .w64 2)
       let rd ← readResult ds (.local tf)
-      pure ([.mov st.rs (.imm .w64 0), .call .direct [dn] taskDoneFn [.local st.s, id],
-             .ite (.local dn) [] pend, .call .direct [tf] taskFrameFn [.local st.s, id]] ++ rd ++
+      let ul ← unlockI
+      let wt ← keyed waitIdFn keyTask id
+      pure ([.mov st.rs (.imm .w64 0), ← lockI, .call .direct [dn] taskDoneFn [.local st.s, id],
+             .ite (.local dn) [] (wt ++ ul :: pend), .call .direct [tf] taskFrameFn [.local st.s, id], ul] ++ rd ++
             [.mov st.moved (.imm .w1 1)], some (k, k))
     | .scopeEnd =>
       let k ← nextPoint
       let some sc := args.head? | throw "Coro: scopeEnd without a scope"
       let dn ← newLocal (.bv .w1) "done"
       let pend ← pending k (.imm .w64 2)
-      pure ([.mov st.rs (.imm .w64 0), .call .direct [dn] scopeDoneFn [.local st.s, sc],
-             .ite (.local dn) [] pend, .call .direct [] scopeEndFn [.local st.s, sc],
+      let ul ← unlockI
+      let wt ← keyed waitIdFn keyScope sc
+      pure ([.mov st.rs (.imm .w64 0), ← lockI, .call .direct [dn] scopeDoneFn [.local st.s, sc],
+             .ite (.local dn) [] (wt ++ ul :: pend), .call .direct [] scopeEndFn [.local st.s, sc], ul,
              .mov st.moved (.imm .w1 1)], some (k, k))
     | .child g =>
       let k ← nextPoint
@@ -482,14 +503,16 @@ def actorStep (m : Module) (a : ActorInfo) : Except String Func := do
   let (ls, nx) := fresh locals .ptr "next"; locals := ls
   let (ls, c1) := fresh locals (.bv .w64) "count1"; locals := ls
   let (ls, mid) := fresh locals (.bv .w64) "member"; locals := ls
-  let mut body : List Inst := [.load cnt .w64 { base := blk, offset := 16 },
-    .bin empty .eq .w64 (.local cnt) (.imm .w64 0), .ite (.local empty) [.ret [.imm .w64 2]] [],
+  let lk : Inst := .call .direct [] lockFn [.local 1]
+  let ul : Inst := .call .direct [] unlockFn [.local 1]
+  let mut body : List Inst := [lk, .load cnt .w64 { base := blk, offset := 16 },
+    .bin empty .eq .w64 (.local cnt) (.imm .w64 0), .ite (.local empty) [.call .direct [] waitPtrFn [.local 1, blk], ul, .ret [.imm .w64 2]] [],
     .load msg .w64 { base := blk, offset := 0 },
     .bin more .ugt .w64 (.local cnt) (.imm .w64 1),
     .ite (.local more) [.load nx .w64 { base := .local msg, offset := 0 },
                         .store .w64 { base := blk, offset := 0 } (.local nx)] [],
     .bin c1 .sub .w64 (.local cnt) (.imm .w64 1), .store .w64 { base := blk, offset := 16 } (.local c1),
-    .load mid .w64 { base := .local msg, offset := 8 }]
+    ul, .load mid .w64 { base := .local msg, offset := 8 }]
   for (mn, j) in a.members.zipIdx do
     let fname := a.name ++ "$" ++ mn
     let some f := m.findFunc? fname | throw s!"Coro: no member function {fname}"
@@ -512,7 +535,8 @@ def actorStep (m : Module) (a : ActorInfo) : Except String Func := do
       (rs.zip f.results).map (fun (r, ty) => storeAt ty { base := .local msg, offset := 32 } (.local r))
     let (ls, hit) := fresh locals (.bv .w1) "hit"; locals := ls
     body := body ++ [.bin hit .eq .w64 (.local mid) (.imm .w64 j), .ite (.local hit) arm []]
-  body := body ++ [.store .w64 { base := .local msg, offset := 16 } (.imm .w64 1), .ret [.imm .w64 1]]
+  body := body ++ [lk, .store .w64 { base := .local msg, offset := 16 } (.imm .w64 1),
+                   .call .direct [] sigPtrFn [.local 1, .local msg], ul, .ret [.imm .w64 1]]
   pure { name := a.name ++ "$actor$step", params := [0, 1], results := [.bv .w64],
          locals := locals.toList, body }
 

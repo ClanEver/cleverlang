@@ -3823,7 +3823,7 @@ unchanged. A recursive measure is checked exactly where the sequential call chec
 | Core | `Coro.lean` (Core → Core, after Mono): every `suspend fun` becomes a frame type (a heap record of its live locals and a state number) and a `step(frame): Poll<T>` function, a state machine over its suspension points; `scope`/`spawn`/`await`/actors/channels become calls of `lib/std/task.clv` over frames |
 | Flow | ordinary functions, heap, a `Task` enum; no new instruction (no indirect calls: the scheduler dispatches on a defunctionalised task enum, §3.5 P6) |
 | interp | the seeded scheduler (written in Clever, `lib/std/sched.clv`, run by the interpreter) |
-| C | `runtime/clever_sched.c`: a work-stealing executor on the `par for` pool; `-DCLEVER_SIM` uses the seeded scheduler instead |
+| C | `runtime/clever_sched.c`: a work-stealing executor on the `par for` pool; `-DCLEVER_SIM` uses the seeded scheduler instead (as built: `clv_tasks_run` in `runtime/clever_rt.c`, a multi-core executor with one lock, §10.11) |
 | wasm-c | the seeded scheduler on one thread (wasm has no threads in v3) |
 | wasm-direct | skip (frozen) |
 | lean | program fragment: `partial def` for `step` functions; `suspend` entry points are `skip: program fragment`; the logic they call is modelled as usual |
@@ -3933,17 +3933,17 @@ scheduler are heap allocations):
   program, and parallel `let` runs under ThreadSanitizer on the pthread pool.
 
 **Not built:**
-- **C5**, the C work-stealing executor: C runs the seeded scheduler on one thread, so the
-  C build of a suspend program is not parallel (parallel `let` and `par for` are). With it
-  go atomic reference counts and the TSan runs of tasks.
+- ~~**C5**, the C work-stealing executor~~: built 2026-11-12, §10.11 (a multi-core executor
+  with one lock, not work stealing; no reference count is shared between tasks yet, so
+  none is atomic).
 - Per-task heap budgets and stack (`spawn(heap = ..)`); every task shares the program's
   heap limit, and frames count against it.
 - `--faults` and the `Clock`/`Net` oracle models (they need effects §4.4's models),
   evaluating laws on each run.
 - Task results, message arguments and results, and channel elements other than scalars;
   suspend functions with `requires`, type parameters or recursion; members that suspend;
-  writing the types `Task<T>`, `ActorRef<A>`, `Channel<T>` in source (they can only be
-  inferred, so they cannot be passed to functions yet); `net.split()`.
+  ~~writing the types `Task<T>`, `ActorRef<A>`, `Channel<T>` in source~~ (built
+  2026-11-12, §10.11); `net.split()`.
 - When several tasks trap with different reasons, the reason the interpreter reports
   depends on the schedule (that a trap happens does not).
 
@@ -4093,6 +4093,73 @@ meaning. Design:
 5. **Tests**: every differential case compiled with and without the pass must give the
    same results on every target (the pass only rewrites into constructs with the same
    meaning), plus counting tests of which pairs it rewrote.
+
+### 10.11 The multi-core task executor (C5) and concurrency types (stream `lang-conc`, 2026-11-12)
+
+**Types.** `Task<T>`, `ActorRef<A>` (`A` an `actor class`) and `Channel<T>` may be written
+in types, so tasks, actors and channels are passed to suspend functions, held in locals and
+records (`suspend fun feed(a: ActorRef<Acc>, n: U64)`, `suspend fun drain(ch: Channel<U64>,
+n: U64): U64`, `suspend fun both(t: Task<U64>, u: Task<U64>): U64`). They are the records of
+one id that `spawn`, `start()` and `Channel<T>(..)` make, and they never cross an export or
+extern boundary (also inside records). Found on the way and fixed: a task assigned to a
+variable declared outside its `scope { }` outlived the scope (`var x = spawn {..}; scope {
+x = spawn {..} }; x.await()` read a freed frame in the interpreter); assigning a value that
+holds a task to a variable the scope does not declare is now an error. Tests:
+`conc_types` (interp, C on the executor and under TSan, wasm, JS; the Lean model skips
+suspend functions, §10.5), `err_conc_task_export`, `err_conc_task_assign_out`,
+`err_conc_channel_heap`.
+
+**Executor** (`runtime/clever_rt.c` `clv_tasks_run`; `Flow/Executor.lean`, `Flow/Coro.lean`,
+`Backend/C.lean`). The native C build of a program with suspend functions runs its tasks on
+the calling thread and `CLEVER_THREADS - 1` more (default: the online CPUs); `-DCLEVER_SIM`
+(or `-DCLEVER_RT_SEQUENTIAL`) keeps the seeded scheduler of §10.8, which the interpreter,
+wasm, `clever sim` and seed replays use, and `--trap=return` builds always use it. So the C
+unit of such a program links `runtime/clever_rt.c`. How:
+
+- **Shared state under one lock.** Every read or write of state several tasks share — the
+  task table, scopes, actor mailboxes, a message's `done` word, channels — is generated
+  between `clv$sched$lock(s)` and `clv$sched$unlock(s)`, Flow functions that do nothing in
+  Flow and that the C backend prints as the runtime's task lock (a test-and-test-and-set
+  lock that yields after a short spin). The lock calls take the state pointer: every C
+  pointer parameter is `restrict`, and without it clang moved loads of the task table across
+  the lock (found as crashes of `bench/tasks` at `-O3` on 4 threads; `tests/sim/run.sh`
+  now runs those programs at `-O3`). A task's own frame is touched only by the poll that
+  runs it; a parent reads a child's result after `taskDone` under the lock.
+- **Scheduling.** Runnable tasks wait in a FIFO queue; each thread takes one, polls it
+  outside the lock (`clv$dispatch`) and records the outcome as the seeded run loop does
+  (done, runnable, blocked). A task that blocks names what it waits on (`clv$sched$waitid`
+  / `waitptr`: a task's end, a scope's end, a channel, an actor's mailbox, a message's
+  answer), every change of such a thing is signalled (`clv$sched$sigid` / `sigptr`, and the
+  runtime itself for a task's end and its scope), and a signal wakes only the tasks waiting
+  on it; a poll whose key was signalled after it looked stays runnable. No task runnable and
+  none being polled is the trap `deadlock`, as in the seeded run. Idle threads back off with
+  short sleeps.
+- **Heap.** The heap counter is updated with atomic operations (`CLV_HEAP_TASKS`,
+  `runtime/clever_heap.h`: the check and the addition are one compare-and-swap).
+
+**What is deterministic.** For a program without actors and channels the result is the
+same for every schedule (§10.3: structured tasks, no shared mutation), so the native result
+equals the interpreter's for every seed; with actors and channels the native run is *some*
+schedule of §10.3 (a seed names one only under `-DCLEVER_SIM`). That a run traps is
+deterministic for the former; *which* trap ends it, when several tasks would trap, depends on
+the schedule (as for parallel `let`), and so does the allocation at which `out of memory`
+happens (§10.2: per-task budgets are not built). No reference count is touched by two
+tasks: a task reads its parent's heap values through `&` (`share()` of them is an error)
+and messages and channel elements are scalars, so the counts stay non-atomic.
+
+**Tests.** The `conc_*` cases run natively on the executor in the differential run, also
+under ThreadSanitizer; `tests/sim/run.sh` runs `tests/sim/workers.clv` (four tasks
+reporting to an actor, a three-stage channel pipeline) and the atomic bank on 1, 4 and 16
+threads with and without TSan and under `-DCLEVER_SIM`, 20 runs each, and the
+`bench/tasks` programs at `-O3` on 1, 4 and 18 threads; seed replays build with
+`-DCLEVER_SIM`.
+
+**Measured:** see the table below (`bench/tasks/run.sh`).
+
+**Not built.** Heap values (and records, arrays) as task results, message arguments and
+results and channel elements: sending a heap value would put one block in two tasks, which
+needs atomic counts or a copy at the send (§10.2); per-task heap budgets; work stealing and
+per-worker queues (one lock orders all shared state; the polls themselves run in parallel).
 
 ---
 

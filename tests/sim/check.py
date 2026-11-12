@@ -67,7 +67,9 @@ for seed in range(20):
     ref = so.strip()
     cfile, exe = os.path.join(OUT, f"order{seed}.c"), os.path.join(OUT, f"order{seed}")
     sh([CLEVER, "c", src, "--seed", str(seed), "-o", cfile])
-    code2, _, se2 = sh([CC, "-std=c11", "-O2", "-w", cfile, driver, "-o", exe])
+    # the seeded scheduler natively (-DCLEVER_SIM; without it the tasks run on the multi-core
+    # executor, SPEC-v3 §10.9 C5, whose schedule no seed decides)
+    code2, _, se2 = sh([CC, "-std=c11", "-O2", "-w", "-DCLEVER_SIM", cfile, driver, "-o", exe])
     c_out = sh([exe])[1].strip() if code2 == 0 else f"<cc: {se2[:200]}>"
     wfile = os.path.join(OUT, f"order{seed}.wasm")
     sh([CLEVER, "wasm", src, "--seed", str(seed), "-o", wfile])

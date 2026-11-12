@@ -80,11 +80,27 @@ static __attribute__((unused)) void clv_hfree(uint8_t *p) {
 
 #include <stdlib.h>
 
+/* A module whose suspend tasks run on several threads (SPEC-v3 §10.9 C5; the C backend
+ * defines CLV_HEAP_TASKS for it, CLEVER_SIM turns it off) counts with atomic operations:
+ * the check and the addition are one compare-and-swap, so the limit holds; which
+ * allocation of which task crosses it then depends on the schedule (§10.2). */
+#if defined(CLV_HEAP_TASKS) && !defined(CLEVER_SIM) && !defined(CLEVER_RT_SEQUENTIAL)
+#define CLV_HEAP_ATOMIC 1
+#endif
+
 static __attribute__((unused)) uint8_t *clv_halloc(uint64_t size, uint32_t align) {
   (void)align;
-  if (size > CLV_HEAP_LIMIT || clv_heap_used + clv_heap_cost(size) > CLV_HEAP_LIMIT)
-    __builtin_trap();
+  if (size > CLV_HEAP_LIMIT) __builtin_trap();
+#ifdef CLV_HEAP_ATOMIC
+  uint64_t old = __atomic_load_n(&clv_heap_used, __ATOMIC_RELAXED);
+  do {
+    if (old + clv_heap_cost(size) > CLV_HEAP_LIMIT) __builtin_trap();
+  } while (!__atomic_compare_exchange_n(&clv_heap_used, &old, old + clv_heap_cost(size), 1,
+                                        __ATOMIC_RELAXED, __ATOMIC_RELAXED));
+#else
+  if (clv_heap_used + clv_heap_cost(size) > CLV_HEAP_LIMIT) __builtin_trap();
   clv_heap_used += clv_heap_cost(size);
+#endif
   uint8_t *raw = (uint8_t *)calloc(1, (size_t)size + 16u);
   if (!raw) abort();
   __builtin_memcpy(raw, &size, 8);
@@ -94,7 +110,11 @@ static __attribute__((unused)) uint8_t *clv_halloc(uint64_t size, uint32_t align
 static __attribute__((unused)) void clv_hfree(uint8_t *p) {
   uint64_t size;
   __builtin_memcpy(&size, p - 16, 8);
+#ifdef CLV_HEAP_ATOMIC
+  __atomic_fetch_sub(&clv_heap_used, clv_heap_cost(size), __ATOMIC_RELAXED);
+#else
   clv_heap_used -= clv_heap_cost(size);
+#endif
   free(p - 16);
 }
 

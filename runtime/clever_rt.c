@@ -40,6 +40,7 @@
 #include <sched.h>
 #include <stdatomic.h>
 #include <stdint.h>
+#include <time.h>
 #include <unistd.h>
 
 typedef void (*clv_thunk)(void *ctx, uint64_t lo, uint64_t hi);
@@ -328,6 +329,291 @@ void clv_par_for(uint64_t count, void *ctx, void (*fn)(void *ctx, uint64_t lo, u
   atomic_store_explicit(&clv_active, 0, memory_order_release);
   clv_self = 0;
   pthread_mutex_unlock(&clv_root);
+}
+
+/* ------------------------------------------------------------------------------------
+ * Suspend tasks on several threads (SPEC-v3 §10.9 C5).
+ *
+ * The scheduler state `s` is the block of Flow/Executor.lean: the task table at s+24 (n
+ * entries at s+8), an entry {frame, fn, scope, status} of 32 bytes, status 0 runnable,
+ * 1 blocked, 2 done, 3 done and freed, 4 a channel. Every read or write of state several
+ * tasks share happens in the generated code between clv_tasks_lock and clv_tasks_unlock
+ * (Executor.lockFn), so one mutex orders it; a task's own frame is touched only by the
+ * thread that polls it, and the next poll, possibly on another thread, starts after the
+ * mutex hand-off.
+ *
+ * clv_tasks_run(s, dispatch) runs the table on the calling thread and CLEVER_THREADS - 1
+ * more (default: the online CPUs) until task 0 is done. A thread takes a runnable task that
+ * no thread is polling (the oldest in the ready queue), polls it outside
+ * the mutex (dispatch: 0 done, 1 progressed, 2 no progress) and records the outcome as the
+ * seeded scheduler does: done, runnable, or blocked. Unlike the seeded scheduler, which
+ * wakes every blocked task on any progress, a task that blocks names what it waits on
+ * (Executor.waitIdFn: a task's or scope's end, a channel, an actor's mailbox, a message's
+ * answer), every change of such a thing is signalled (Executor.sigIdFn, and the runtime
+ * itself for a task's end), and a signal wakes only the tasks waiting on it. A poll without
+ * progress whose key was signalled after it looked leaves its task runnable, so a task is
+ * blocked only while nothing it waits on has changed (a task that names no key falls back
+ * to waking on any progress). When no task is runnable and none is being polled, the
+ * run is the trap `deadlock` (__builtin_trap, as every trap). The runnable tasks wait in a
+ * FIFO queue and the blocked ones on a list (each task is in one of them or being polled),
+ * so a pick and a wake-up cost no scan of the table; a task added by a poll joins the
+ * queue when the mutex is next taken (`absorb`). */
+
+/* The task lock: test-and-test-and-set, yielding after a short spin. The sections it guards
+ * are a few loads and stores, so a spin is cheaper than parking (a contended pthread mutex
+ * on macOS hands off through the kernel); idle threads back off with short sleeps instead
+ * of a condition variable. */
+static _Atomic int clv_tasks_mu;
+
+void clv_tasks_lock(void *s) {
+  (void)s;
+  for (unsigned k = 0;; k++) {
+    if (!atomic_load_explicit(&clv_tasks_mu, memory_order_relaxed) &&
+        !atomic_exchange_explicit(&clv_tasks_mu, 1, memory_order_acquire))
+      return;
+    if (k >= 64) sched_yield();
+  }
+}
+
+void clv_tasks_unlock(void *s) {
+  (void)s;
+  atomic_store_explicit(&clv_tasks_mu, 0, memory_order_release);
+}
+
+static void clv_tasks_idle(unsigned *backoff) {
+  if (*backoff < 16) sched_yield();
+  else {
+    struct timespec ts = {0, *backoff < 64 ? 2000 : 50000};
+    nanosleep(&ts, 0);
+  }
+  (*backoff)++;
+}
+
+typedef uint64_t (*clv_dispatch_fn)(uint64_t fn, uint8_t *frame, uint8_t *s);
+
+typedef struct {
+  uint64_t *v;
+  uint64_t head, len, cap; /* a ring when used as the ready queue, a stack for blocked */
+} clv_ids;
+
+static void clv_ids_push(clv_ids *q, uint64_t id) {
+  if (q->len == q->cap) {
+    uint64_t c = q->cap ? 2 * q->cap : 256;
+    uint64_t *v = malloc(c * sizeof *v);
+    if (!v) abort();
+    for (uint64_t k = 0; k < q->len; k++) v[k] = q->v[(q->head + k) % (q->cap ? q->cap : 1)];
+    free(q->v);
+    q->v = v;
+    q->head = 0;
+    q->cap = c;
+  }
+  q->v[(q->head + q->len) % q->cap] = id;
+  q->len++;
+}
+
+static uint64_t clv_ids_pop(clv_ids *q) {
+  uint64_t id = q->v[q->head];
+  q->head = (q->head + 1) % q->cap;
+  q->len--;
+  return id;
+}
+
+/* the last signal of each wait key: open addressing, keys never 0 */
+typedef struct {
+  uint64_t *k, *v;
+  uint64_t cap, len;
+} clv_keymap;
+
+static uint64_t *clv_keymap_slot(clv_keymap *m, uint64_t key) {
+  uint64_t h = key * 0x9E3779B97F4A7C15u;
+  for (uint64_t i = h >> 40;; i++) {
+    uint64_t *k = &m->k[i & (m->cap - 1)];
+    if (*k == key || *k == 0) return k;
+  }
+}
+
+static uint64_t clv_keymap_get(clv_keymap *m, uint64_t key) {
+  if (!m->cap) return 0;
+  uint64_t *k = clv_keymap_slot(m, key);
+  return *k == key ? m->v[k - m->k] : 0;
+}
+
+static void clv_keymap_set(clv_keymap *m, uint64_t key, uint64_t val) {
+  if (2 * (m->len + 1) > m->cap) {
+    clv_keymap o = *m;
+    m->cap = o.cap ? 2 * o.cap : 256;
+    m->k = calloc(m->cap, 8);
+    m->v = calloc(m->cap, 8);
+    if (!m->k || !m->v) abort();
+    m->len = 0;
+    for (uint64_t i = 0; i < o.cap; i++)
+      if (o.k[i]) { uint64_t *k = clv_keymap_slot(m, o.k[i]); *k = o.k[i]; m->v[k - m->k] = o.v[i]; m->len++; }
+    free(o.k);
+    free(o.v);
+  }
+  uint64_t *k = clv_keymap_slot(m, key);
+  if (*k == 0) { *k = key; m->len++; }
+  m->v[k - m->k] = val;
+}
+
+typedef struct {
+  uint8_t *s;
+  clv_dispatch_fn dispatch;
+  clv_ids ready, blocked;
+  uint64_t *bkey; /* the key each blocked task waits on, parallel to `blocked`; 0: any */
+  uint64_t bkeycap;
+  clv_keymap sigs;
+  uint64_t known, epoch, sigseq, running;
+  int stop;
+} clv_tasks_t;
+
+/* the poll running on this thread: its run, and the key it said it waits on */
+static __thread clv_tasks_t *clv_tcur;
+static __thread uint64_t clv_twait, clv_twait_seq;
+
+static inline uint64_t clv_ld(const uint8_t *p) { uint64_t v; __builtin_memcpy(&v, p, 8); return v; }
+static inline void clv_st(uint8_t *p, uint64_t v) { __builtin_memcpy(p, &v, 8); }
+static inline uint8_t *clv_tbl(const uint8_t *s) { return (uint8_t *)(uintptr_t)clv_ld(s + 24); }
+
+/* the tasks added since the last look (Executor.add makes them runnable; a channel's entry
+ * already has status 4) join the ready queue */
+static void clv_tasks_absorb(clv_tasks_t *t) {
+  uint64_t n = clv_ld(t->s + 8);
+  uint8_t *tbl = clv_tbl(t->s);
+  for (; t->known < n; t->known++)
+    if (clv_ld(tbl + 32 * t->known + 24) == 0) clv_ids_push(&t->ready, t->known);
+}
+
+/* make the blocked tasks waiting on `key` (every blocked one when key == 0, and those
+ * that wait on nothing in particular whatever the key) runnable */
+static uint64_t clv_tasks_wake(clv_tasks_t *t, uint64_t key) {
+  uint8_t *tbl = clv_tbl(t->s);
+  uint64_t w = 0, k = 0;
+  for (uint64_t i = 0; i < t->blocked.len; i++) {
+    uint64_t id = t->blocked.v[i], bk = t->bkey[i];
+    if (key == 0 || bk == 0 || bk == key) {
+      clv_st(tbl + 32 * id + 24, 0);
+      clv_ids_push(&t->ready, id);
+      w++;
+    } else {
+      t->blocked.v[k] = id;
+      t->bkey[k++] = bk;
+    }
+  }
+  t->blocked.len = k;
+  return w;
+}
+
+/* called by the generated code with the mutex held */
+void clv_tasks_wait_key(uint64_t key) {
+  clv_tasks_t *t = clv_tcur;
+  if (!t) return;
+  clv_twait = key;
+  clv_twait_seq = clv_keymap_get(&t->sigs, key);
+}
+
+void clv_tasks_signal(uint64_t key) {
+  clv_tasks_t *t = clv_tcur;
+  if (!t) return;
+  clv_keymap_set(&t->sigs, key, ++t->sigseq);
+  clv_tasks_wake(t, key);
+}
+
+static void *clv_tasks_loop(void *arg) {
+  clv_tasks_t *t = arg;
+  unsigned backoff = 0;
+  clv_tcur = t;
+  clv_tasks_lock(t->s);
+  for (;;) {
+    if (t->stop) break;
+    clv_tasks_absorb(t);
+    if (clv_ld(clv_tbl(t->s) + 24) >= 2) { /* task 0, the entry, is done */
+      t->stop = 1;
+      break;
+    }
+    if (t->ready.len == 0) {
+      if (t->running == 0) __builtin_trap(); /* deadlock */
+      clv_tasks_unlock(t->s);
+      clv_tasks_idle(&backoff);
+      clv_tasks_lock(t->s);
+      continue;
+    }
+    backoff = 0;
+    uint64_t id = clv_ids_pop(&t->ready);
+    uint8_t *tbl = clv_tbl(t->s);
+    t->running++;
+    uint64_t epoch = t->epoch;
+    uint8_t *frame = (uint8_t *)(uintptr_t)clv_ld(tbl + 32 * id);
+    uint64_t fn = clv_ld(tbl + 32 * id + 8);
+    clv_twait = 0;
+    clv_tasks_unlock(t->s);
+    uint64_t res = t->dispatch(fn, frame, t->s);
+    clv_tasks_lock(t->s);
+    t->running--;
+    tbl = clv_tbl(t->s); /* the poll may have grown the table */
+    if (res == 2) {
+      /* blocked, unless what it waits on changed after it looked (or, waiting on nothing
+       * in particular, anything progressed meanwhile) */
+      int changed = clv_twait ? clv_keymap_get(&t->sigs, clv_twait) != clv_twait_seq
+                              : t->epoch != epoch;
+      if (changed) {
+        clv_ids_push(&t->ready, id);
+      } else {
+        clv_st(tbl + 32 * id + 24, 1);
+        if (t->blocked.len == t->bkeycap) {
+          t->bkeycap = t->bkeycap ? 2 * t->bkeycap : 256;
+          t->bkey = realloc(t->bkey, t->bkeycap * 8);
+          if (!t->bkey) abort();
+        }
+        t->bkey[t->blocked.len] = clv_twait;
+        clv_ids_push(&t->blocked, id);
+      }
+    } else {
+      t->epoch++;
+      if (res == 0) {
+        clv_st(tbl + 32 * id + 24, 2);
+        /* a finished task: its awaiters and its scope's end may go on */
+        clv_tasks_signal(((uint64_t)1 << 60) + id);
+        clv_tasks_signal(((uint64_t)2 << 60) + clv_ld(tbl + 32 * id + 16));
+      } else {
+        clv_ids_push(&t->ready, id);
+      }
+      /* tasks that wait on nothing in particular wake on any progress */
+      for (uint64_t i = 0; i < t->blocked.len; i++)
+        if (t->bkey[i] == 0) { clv_tasks_wake(t, ((uint64_t)7 << 60)); break; }
+    }
+    clv_tasks_absorb(t);
+  }
+  clv_tasks_unlock(t->s);
+  clv_tcur = 0;
+  return 0;
+}
+
+void clv_tasks_run(uint8_t *s, clv_dispatch_fn dispatch) {
+  clv_tasks_t t;
+  __builtin_memset(&t, 0, sizeof t);
+  t.s = s;
+  t.dispatch = dispatch;
+  unsigned n = clv_rt_threads();
+  pthread_t th[1024];
+  unsigned started = 0;
+  if (n > 1) {
+    pthread_attr_t a;
+    pthread_attr_init(&a);
+    pthread_attr_setstacksize(&a, (size_t)64 << 20);
+    for (unsigned k = 1; k < n; k++) {
+      if (pthread_create(&th[started], &a, clv_tasks_loop, &t) != 0) break;
+      started++;
+    }
+    pthread_attr_destroy(&a);
+  }
+  clv_tasks_loop(&t);
+  for (unsigned k = 0; k < started; k++) pthread_join(th[k], 0);
+  free(t.ready.v);
+  free(t.blocked.v);
+  free(t.bkey);
+  free(t.sigs.k);
+  free(t.sigs.v);
 }
 
 #else /* CLEVER_RT_SEQUENTIAL */
