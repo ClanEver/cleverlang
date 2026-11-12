@@ -8,7 +8,7 @@ enum Tree { Leaf, Node(val left: Tree, val v: U64, val right: Tree) }
 // a complete tree of height `h`, the root numbered `x`, children 2x and 2x + 1, values x * k
 fun build(h: U64, x: U64, k: U64): Tree decreases (h) =
   if (h == 0u64) Tree.Leaf
-  else Tree.Node(build(h - 1u64, 2u64 * x, k), x *% k, build(h - 1u64, 2u64 * x + 1u64, k))
+else Tree.Node(build(h - 1u64, 2u64 * x, k), x *% k, build(h - 1u64, 2u64 * x + 1u64, k))
 
 // checked sum, forking above depth `d`
 fun sum(t: &Tree, d: U64): U64 = when (t) {
@@ -56,7 +56,7 @@ fun rose(h: U64, w: U64, x: U64): Rose decreases (h, 1u64, 0u64) =
 
 fun forest(h: U64, w: U64, i: U64, x: U64): Forest decreases (h, 0u64, i) =
   if (h == 0u64 || i == 0u64) Forest.Empty
-  else Forest.More(rose(h - 1u64, w, x *% 10u64 +% i), forest(h, w, i - 1u64, x))
+else Forest.More(rose(h - 1u64, w, x *% 10u64 +% i), forest(h, w, i - 1u64, x))
 
 fun rsum(r: &Rose, z: U64, y: U64): U64 = when (r) {
   is Rose.Node -> {

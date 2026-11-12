@@ -106,8 +106,8 @@ enum BTree { Leaf, Node(val v: U64, val left: BTree, val right: BTree) }
 // node ids in preorder from `me`, as the Rust `bbuild`: the right subtree starts 2^(h-1) later
 fun bbuild(me: U64, h: U64): BTree decreases (h) =
   if (h == 0u64) BTree.Leaf
-  else BTree.Node(me *% 2654435761u64, bbuild(me + 1u64, h - 1u64),
-    bbuild(me + (1u64 << (h - 1u64)), h - 1u64))
+else BTree.Node(me *% 2654435761u64, bbuild(me + 1u64, h - 1u64),
+  bbuild(me + (1u64 << (h - 1u64)), h - 1u64))
 
 fun bsumSeq(t: &BTree): U64 = when (t) {
   BTree.Leaf -> 0u64
