@@ -28,7 +28,8 @@ def usage : List String :=
   ["clever fmt [--check | --stdout] F...", "clever lsp", "clever const F NAME",
    "clever gen [--update] F.clv",
    "clever laws F (--explain | --vacuity | --cex) [-n N] [--seed S]",
-   "clever script [--test | --native | --interp=spec] F.clvs", "clever promote F.clvs [-o F.clv]"]
+   "clever script [--test | --native | --interp=spec] F.clvs [--root DIR] [--net FILE] [-- ARGS]",
+   "clever promote F.clvs [-o F.clv]"]
 
 /-- `clever gen [--update] F.clv` (SPEC-v3 §7.4): print the expansions of the `generate`
 lines of F.clv, or write them to F.gen.clv. -/
@@ -88,12 +89,27 @@ def dispatch (argv : List String) : Option (IO UInt32) :=
   | ["gen", file] => some (cmdGen file false)
   | ["gen", "--update", file] | ["gen", file, "--update"] => some (cmdGen file true)
   | "laws" :: file :: rest => some (Tools.Laws.cmdLaws file rest)
-  | ["script", file] => some (Script.cmdRun file)
-  | ["script", "--interp=spec", file] | ["script", file, "--interp=spec"] =>
-    some (Script.cmdRun file .spec)
-  | ["script", "--native", file] | ["script", file, "--native"] => some (Script.Native.cmdRun file)
   | "script" :: "--test" :: file :: rest =>
     some (Script.cmdTest file (Tools.Laws.natOpt rest "-n" 1000) (Tools.Laws.natOpt rest "--seed" 1))
+  | "script" :: rest =>
+    -- `clever script [--native | --interp=spec] F.clvs [--root DIR] [--net FILE] [-- ARGS]`
+    let k := rest.idxOf "--"
+    let (opts, progArgs) := (rest.take k, rest.drop (k + 1))
+    let rec go : List String → Option String → Option String → Option String → Bool → Bool →
+        Option (String × Option String × Option String × Bool × Bool)
+      | "--native" :: r, f, d, n, _, s => go r f d n true s
+      | "--interp=spec" :: r, f, d, n, nat, _ => go r f d n nat true
+      | "--root" :: x :: r, f, _, n, nat, s => go r f (some x) n nat s
+      | "--net" :: x :: r, f, d, _, nat, s => go r f d (some x) nat s
+      | x :: r, none, d, n, nat, s => if x.startsWith "-" then none else go r (some x) d n nat s
+      | _ :: _, some _, _, _, _, _ => none
+      | [], some f, d, n, nat, s => some (f, d, n, nat, s)
+      | [], none, _, _, _, _ => none
+    match go opts none none none false false with
+    | some (file, root, net, true, _) => some (Script.Native.cmdRun file root net progArgs)
+    | some (file, root, net, false, spec) =>
+      some (Script.cmdRun file (if spec then .spec else .fast) root net progArgs)
+    | none => none
   | ["promote", file] => some (Script.cmdPromote file none)
   | ["promote", file, "-o", out] => some (Script.cmdPromote file (some out))
   | _ => none

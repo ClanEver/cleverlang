@@ -2920,9 +2920,14 @@ Owner: `script`.
 - **Promotion**: `clever promote F.clvs -o F.clv` writes the typed program: inserted
   `share()`s become explicit, literals get suffixes, top-level statements become `main`.
   The result must check; promotion is script → typed → proven, one file at a time.
-- As built (S3, `Clever/Script/*.lean`): the top-level statements form `fun main()`
-  whose result type is inferred, and `clever script F.clvs` prints its value like
-  `clever run` (an interim for `main(io: Io)`: `Io` is not built, §4.13). Relaxed
+- As built (S3, `Clever/Script/*.lean`): the top-level statements form `fun main(io: Io)`
+  whose result type is inferred (when they name `io`; otherwise `fun main()`, the same
+  program without the unused parameter). `clever script F.clvs [--root DIR] [--net FILE] [--
+  ARGS]` runs it with the world as `clever run F main` does (standard input, files below
+  `--root`, the network oracle, the arguments), prints what it writes, then its value unless
+  it is `Unit`; `--native` builds the `main(io: Io)` executable (`clever c --exe`) and runs it
+  with `CLEVER_ROOT`/`CLEVER_NET` (its `main` must return `Unit`); `clever promote` writes
+  `fun main(io: Io)` (stream `lang-effects`, 2026-11-12; `tests/script/io.clvs`). Relaxed
   ownership is share insertion during Elab: a by-value read of a heap variable becomes
   `x.share()` when the variable's name occurs again later in the script or the read is in
   a loop the variable was declared before (`Script/Mode.lean`); that covers every "used
@@ -3144,8 +3149,7 @@ details and deviations.
 
 Not built:
 
-- `main(io: Io)` for scripts (needs `Io`, §4.13): a script's `main()` returns its value,
-  which `clever script` prints. The cache of compiled Flow for interpreted runs (needs §6.5;
+- The cache of compiled Flow for interpreted runs (needs §6.5;
   `--native` caches its binary by a hash of its C text), and `--native` results other than
   scalars and `Unit`.
 - `@derive(Arbitrary)` and generators for `Bytes`, `String`, `Buf`, `Map` (§7.2): laws over

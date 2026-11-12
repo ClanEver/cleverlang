@@ -8,10 +8,11 @@ import Clever.Script.Mode
 
 A script is the same language with three relaxations:
 
-* **top-level statements**, mixed with declarations, form the function `main()`; its result
-  is the value of the last statement (the type is inferred), and `clever script` prints it
-  like `clever run` (an interim for `main(io: Io)`: `Io` and its printing do not exist yet,
-  SPEC-v3 §4.13);
+* **top-level statements**, mixed with declarations, form the function `main(io: Io)` with
+  `io` in scope (when they name `io`; otherwise `main()`, which is the same program); its
+  result is the value of the last statement (the type is inferred). `clever script` runs it
+  with the world (standard input, `--root`, `--net`, the arguments after `--`, as `clever run
+  F main`), prints what it writes, then its result unless that is `Unit`;
 * **literal defaults**: an unsuffixed integer literal with no expected type is a `U64`;
 * **relaxed ownership**: a move of a heap value that is used again later becomes a
   `share()` (`Script.Mode`). Borrow rules and everything else are unchanged.
@@ -70,6 +71,8 @@ structure Elaborated where
   /-- The script's own declarations and top-level statements. -/
   decls : List Decl
   stmts : List Stmt
+  /-- The implicit `main` takes `io: Io` (the statements name `io`). -/
+  usesIo : Bool := false
 
 /-- Parse and elaborate a script's source (as `Driver.loadSource` reads it). -/
 def elaborate (src : String) : Except String Elaborated := do
@@ -78,15 +81,19 @@ def elaborate (src : String) : Except String Elaborated := do
   let toks ← Lexer.tokenize src
   let (prog, stmts) ← Parser.parseScript src
   let mut decls := prog.decls
+  -- the statements see `io` (SPEC-v3 §7.1) when they name it
+  let usesIo := !stmts.isEmpty && toks.any fun t => t.tok == .ident "io"
   if !stmts.isEmpty then
     if let some d := decls.find? (·.name == "main") then
       throw (d.pos.errorAt "a script with top-level statements has an implicit `main`; rename this declaration")
     let p := (stmts.head!).pos
-    decls := decls ++ [.func { pos := p, name := "main", params := [], ret := none,
+    let params : List Param := if usesIo then [{ pos := p, name := "io", ty := .named p "Io" }] else []
+    decls := decls ++ [.func { pos := p, name := "main", params, ret := none,
                                body := .expr (.block p stmts) }]
-  let ast ← Driver.withPrelude ⟨decls⟩ src
+  -- the preludes a script uses (the standard capabilities when it names `io`)
+  let ast ← Driver.finishParse ⟨decls⟩ (if usesIo then src ++ "\nIo" else src)
   let (core, index) ← Driver.checkAstWith ast true (some (infoOf toks))
-  return { core, index, decls := prog.decls, stmts }
+  return { core, index, decls := prog.decls, stmts, usesIo }
 
 def readScript (file : String) : IO (Option String) := do
   try return some (← Driver.loadSource file)
@@ -96,11 +103,16 @@ def readScript (file : String) : IO (Option String) := do
 
 /-- `clever script F.clvs`: run `main`, print its result (exit 3 on a trap). The fast
 interpreter runs it (SPEC-v3 §6.11); `--interp=spec` the reference. -/
-def cmdRun (file : String) (engine : Flow.InterpFast.Engine := .fast) : IO UInt32 := do
+def cmdRun (file : String) (engine : Flow.InterpFast.Engine := .fast)
+    (root net : Option String := none) (progArgs : List String := []) : IO UInt32 := do
   let some src ← readScript file | return 2
   match elaborate src with
   | .error e => IO.eprintln (Driver.formatError file e); return 1
   | .ok el =>
+    if el.core.funcs.any (·.name == "clever_main") then
+      match ← Driver.runWorld el.core 0 0 engine root net progArgs with
+      | .ok code => return code
+      | .error e => IO.eprintln (Driver.formatError file e); return 1
     unless el.core.funcs.any (·.name == "main") do
       IO.eprintln s!"{file}: nothing to run: no top-level statements and no `main`"
       return 2
@@ -184,13 +196,14 @@ def promote (src : String) : Except String String := do
     if next.any (·.line == p.line) then
       throw (p.errorAt "promote: put each top-level declaration and statement on its own line")
     if isDecl then declText := declText ++ chunk else mainText := mainText ++ chunk
-  let ret := match el.core.funcs.find? (·.name == "main") with
+  let ret := match el.core.funcs.find? (fun f => f.name == "main" || f.name == "clever_main") with
     | some f => if f.ret == Core.Ty.unit then "" else s!": {f.ret}"
     | none => ""
+  let params := if el.usesIo then "io: Io" else ""
   let mainDecl := if el.stmts.isEmpty then "" else
     let body := "\n".intercalate ((mainText.splitOn "\n").map fun l =>
       if l.isEmpty then l else "  " ++ l)
-    s!"\nfun main(){ret} \{\n{body.trimAsciiEnd.toString}\n}\n"
+    s!"\nfun main({params}){ret} \{\n{body.trimAsciiEnd.toString}\n}\n"
   let out ← Fmt.format (header ++ declText.trimAsciiEnd.toString ++ "\n" ++ mainDecl)
   -- the promoted program must check as an ordinary `.clv`
   match Driver.frontend out with

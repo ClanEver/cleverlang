@@ -896,15 +896,112 @@ def hasIoMain (src : String) : Except String Bool := do
   let core ← frontend src
   pure (core.findFunc? "clever_main").isSome
 
-/-- `clever run F main`: run the program in the reference interpreter with the world `w`
-(standard input, clock and seed). The result carries what it wrote. -/
-def runMain (src : String) (w : Flow.Interp.World) (engine : Flow.InterpFast.Engine := .fast) :
-    Except String Flow.Interp.RunResult := do
-  let core ← frontend src
+/-- Run `main(io: Io)` of a checked program in the reference interpreter with the world `w`
+(standard input, clock, seed, arguments, files, network oracle). The result carries what it
+wrote and the world it left. -/
+def runMainCore (core : Core.Program) (w : Flow.Interp.World)
+    (engine : Flow.InterpFast.Engine := .fast) : Except String Flow.Interp.RunResult := do
   let args ← mainArgs core
   let m ← toFlow core .interp
   Flow.InterpFast.runFunctionWith engine { fuel := Flow.Interp.runFuel, world := some w } core m
     "clever_main" args
+
+/-- `clever run F main`: run the program in the reference interpreter with the world `w`. -/
+def runMain (src : String) (w : Flow.Interp.World) (engine : Flow.InterpFast.Engine := .fast) :
+    Except String Flow.Interp.RunResult := do
+  runMainCore (← frontend src) w engine
+
+/-- Every file and directory below `root`, by relative path (`a/b.txt`). -/
+partial def loadTree (root : System.FilePath) (rel : String := "") :
+    IO (Array (String × ByteArray) × Array String) := do
+  let mut files := #[]
+  let mut dirs := #[]
+  let here : System.FilePath := if rel.isEmpty then root else root / rel
+  for e in ← here.readDir do
+    let r := if rel.isEmpty then e.fileName else rel ++ "/" ++ e.fileName
+    if ← e.path.isDir then
+      dirs := dirs.push r
+      let (fs, ds) ← loadTree root r
+      files := files ++ fs
+      dirs := dirs ++ ds
+    else files := files.push (r, ← IO.FS.readBinFile e.path)
+  pure (files, dirs)
+
+/-- A network oracle file (SPEC-v3 §4.4): one line per peer, the bytes it sends, with the
+escapes `\n`, `\\` and `\xHH`. -/
+def parseNetOracle (txt : String) : Array ByteArray := Id.run do
+  let hexv (c : Char) : Nat :=
+    if c.isDigit then c.toNat - '0'.toNat else if c ≥ 'a' && c ≤ 'f' then c.toNat - 'a'.toNat + 10
+    else if c ≥ 'A' && c ≤ 'F' then c.toNat - 'A'.toNat + 10 else 0
+  let mut out := #[]
+  for line in (txt.splitOn "\n").filter (!·.isEmpty) do
+    let cs := line.toList.toArray
+    let mut b := ByteArray.empty
+    let mut i := 0
+    while i < cs.size do
+      let c := cs[i]!
+      if c == '\\' && i + 1 < cs.size then
+        match cs[i + 1]! with
+        | 'n' => b := b.push 10; i := i + 2
+        | 'x' => b := b.push (UInt8.ofNat (hexv cs[i + 2]! * 16 + hexv cs[i + 3]!)); i := i + 4
+        | d => b := b.push (UInt8.ofNat d.toNat); i := i + 2
+      else
+        for x in (String.singleton c).toUTF8.toList do b := b.push x
+        i := i + 1
+    out := out.push b
+  out
+
+/-- Write the run's file system back below `root`: new directories, changed and new files,
+removed files and directories. -/
+def syncTree (root : System.FilePath) (files0 : Array (String × ByteArray)) (dirs0 : Array String)
+    (ws : Flow.Interp.WState) : IO Unit := do
+  if !ws.fsInit then return
+  for d in ws.dirs.qsort (·.length < ·.length) do
+    if !dirs0.contains d then IO.FS.createDirAll (root / d)
+  for (p, c) in ws.files do
+    if (files0.find? (·.1 == p)).map (·.2.toList) != some c.toList then IO.FS.writeBinFile (root / p) c
+  for (p, _) in files0 do
+    if !ws.files.any (·.1 == p) then IO.FS.removeFile (root / p)
+  for d in dirs0.qsort (·.length > ·.length) do
+    if !ws.dirs.contains d then IO.FS.removeDir (root / d)
+
+/-- Everything on standard input. -/
+partial def readStdinAll : IO ByteArray := do
+  let h ← IO.getStdin
+  let rec go (acc : ByteArray) : IO ByteArray := do
+    let b ← h.read 65536
+    if b.isEmpty then pure acc else go (acc ++ b)
+  go .empty
+
+/-- Run `main(io: Io)` of `core` in the interpreter with this process's standard input, the
+tree below `root` (written back after the run; without it the file system starts empty and
+stays in memory), the network oracle of `net` and the arguments `progArgs`; print what it
+wrote, then its result when that is not `Unit`. The exit code: 0, or 3 after a trap (the
+trap line on standard error). -/
+def runWorld (core : Core.Program) (clock seed : Nat) (engine : Flow.InterpFast.Engine)
+    (root net : Option String) (progArgs : List String) : IO (Except String UInt32) := do
+  let input ← readStdinAll
+  let (files, dirs) ← match root with
+    | some r => loadTree r
+    | none => pure (#[], #[])
+  let peers ← match net with
+    | some f => pure (parseNetOracle (← IO.FS.readFile f))
+    | none => pure #[]
+  let args := progArgs.toArray.map (·.toUTF8)
+  match runMainCore core { input, clock, seed, args, files, dirs, peers } engine with
+  | .error e => return .error e
+  | .ok r =>
+    let out ← IO.getStdout
+    out.write r.out
+    out.flush
+    let err ← IO.getStderr
+    err.write r.err
+    if let some d := root then syncTree d files dirs r.world
+    match r.outcome with
+    | .ok v =>
+      if v != Core.Value.unit then IO.println (Core.Value.render v)
+      return .ok 0
+    | .error reason => IO.eprintln s!"trap: {reason}"; return .ok 3
 
 /-- `runtime/clever_io.c`: the C host of the standard capabilities. -/
 def ioRuntimeC : String := include_str "../runtime/clever_io.c"
@@ -912,10 +1009,9 @@ def ioRuntimeC : String := include_str "../runtime/clever_io.c"
 /-- A native executable's C (`clever c F --exe`): the program's C, the standard
 capabilities' C host, and `main`, which builds the run's `Io` and the zero model value of
 every other capability parameter, calls `clever_main`, and exits 0. -/
-def compileExe (src : String) (optimize : Bool := true)
+def compileExeCore (core : Core.Program) (optimize : Bool := true)
     (proven : List (String × Nat × String) := []) (opts : Flow.Optimize.Options := {})
     (host : Backend.C.HostOpts := {}) : Except String String := do
-  let core ← frontend src host.caps
   let some f := core.findFunc? "clever_main"
     | throw "--exe: the program has no `main(io: Io)` (SPEC-v3 §4.5)"
   if !f.ret.isUnit then throw "--exe: `main` returns Unit"
@@ -938,6 +1034,12 @@ def compileExe (src : String) (optimize : Bool := true)
 /* runtime/clever_io.c */
 " ++ ioRuntimeC ++ "
 ".intercalate entry)
+
+/-- `compileExeCore` of a source file. -/
+def compileExe (src : String) (optimize : Bool := true)
+    (proven : List (String × Nat × String) := []) (opts : Flow.Optimize.Options := {})
+    (host : Backend.C.HostOpts := {}) : Except String String := do
+  compileExeCore (← frontend src host.caps) optimize proven opts host
 
 /-- `clever lean F --calls CALLS`: the Lean model followed by one `#eval` pair per call line
 `fn arg...` of `calls` (blank lines skipped): the first prints `>>> fn arg...`, the second

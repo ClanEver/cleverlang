@@ -95,10 +95,18 @@ def cacheDir : IO System.FilePath := do
   let home := (← IO.getEnv "HOME").getD "."
   return System.FilePath.mk home / ".cache" / "clever" / "script"
 
-/-- `clever script --native F.clvs`: build (or reuse) the binary and run it. -/
-def cmdRun (file : String) : IO UInt32 := do
+/-- `clever script --native F.clvs`: build (or reuse) the binary and run it. A script over
+`io` is a native executable of `main(io: Io)` (`clever c --exe`): it runs with this
+process's standard streams, the arguments after `--`, `--root` as `CLEVER_ROOT` and `--net`
+as `CLEVER_NET`. -/
+def cmdRun (file : String) (root net : Option String := none) (progArgs : List String := []) :
+    IO UInt32 := do
   let some src ← Script.readScript file | return 2
-  match Script.elaborate src >>= cText with
+  let withIo := match Script.elaborate src with
+    | .ok el => el.core.funcs.any (·.name == "clever_main")
+    | .error _ => false
+  match Script.elaborate src >>= fun el =>
+      if withIo then Driver.compileExeCore el.core else cText el with
   | .error e => IO.eprintln (Driver.formatError file e); return 1
   | .ok c =>
     let cc := (← IO.getEnv "CC").getD "cc"
@@ -127,6 +135,11 @@ def cmdRun (file : String) : IO UInt32 := do
       IO.FS.rename tmpC cfile
     if (← IO.getEnv "CLEVER_SCRIPT_VERBOSE").isSome then
       IO.eprintln s!"clever script --native: {if hit then "cached" else "built"} {exe}"
+    if withIo then
+      let env := #[("CLEVER_ROOT", root), ("CLEVER_NET", net)]
+      let child ← IO.Process.spawn { cmd := exe.toString, args := progArgs.toArray, env }
+      let code ← child.wait
+      return (if code == 0 then 0 else 3)
     let out ← IO.Process.output { cmd := exe.toString, args := #[] }
     if out.exitCode == 0 then
       IO.print out.stdout

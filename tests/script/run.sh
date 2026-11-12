@@ -65,3 +65,16 @@ unset CLEVER_CACHE CLEVER_SCRIPT_VERBOSE
 grep -q "^ok law addMod_comm" "$tmp/laws.out" && grep -q "^ok law addMod_below" "$tmp/laws.out" \
   || { echo "script: --test"; cat "$tmp/laws.out"; exit 1; }
 echo "script: basic, shares run, run --native (cached) and promote as modelled; native scalars and traps; laws.clvs passes --test"
+# a script over `io` (SPEC-v3 §7.1): its statements form `main(io: Io)`; interpreted, native
+# and promoted, with a root and arguments (the expected lines by hand: three.txt has 3 lines,
+# one.txt 1)
+printf 'three.txt: 3\none.txt: 1\ntotal: 4\n' > "$tmp/io.want"
+"$C" script tests/script/io.clvs --root tests/script/root -- three.txt one.txt < /dev/null > "$tmp/io.i"
+"$C" script --native tests/script/io.clvs --root tests/script/root -- three.txt one.txt < /dev/null > "$tmp/io.n"
+"$C" promote tests/script/io.clvs -o "$tmp/io.clv"
+grep -q '^fun main(io: Io) {' "$tmp/io.clv" || { echo "script: promote io.clvs: no main(io: Io)"; exit 1; }
+"$C" run "$tmp/io.clv" main --root tests/script/root -- three.txt one.txt < /dev/null > "$tmp/io.p"
+for t in i n p; do
+  cmp -s "$tmp/io.want" "$tmp/io.$t" || { echo "script: io.clvs ($t) differs:"; diff "$tmp/io.want" "$tmp/io.$t"; exit 1; }
+done
+echo "script: io.clvs runs as main(io: Io): interpreted, native, promoted"

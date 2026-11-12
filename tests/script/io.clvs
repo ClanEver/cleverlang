@@ -1,0 +1,24 @@
+// SPEC-v3 §7.1: a script's top-level statements form `main(io: Io)` with `io` in scope: it
+// counts the lines of the files named by its arguments (files of the run's root; the
+// first 4 KiB of each)
+fun lines(fs: &mut Fs, path: &Bytes): U64 {
+  val h = fs.open(path, 0)
+  var buf = Bytes.zeros(4096)
+  var n = 0
+  val got = fs.read(h, buf)
+  for (i in 0 until got) { if (buf[i] == 10u8) { n = n + 1 } }
+  n
+}
+
+val (out, err, inp, fs, clock, rng, net, args) = io
+var total = 0
+for (i in 0 until args.len()) {
+  val name = args.bytes(i)
+  val n = lines(fs, name)
+  out.write(name)
+  out.write(b": ")
+  out.printU64(n)
+  total = total + n
+}
+out.write(b"total: ")
+out.printU64(total)
