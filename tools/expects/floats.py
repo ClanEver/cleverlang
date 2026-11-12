@@ -306,6 +306,92 @@ def register(m):
         ("clamp", clamp, [[a(32, fm.bits(32, v))] for v in ("0.5", "-7", "7", "nan", "-0.0")]),
     ]
 
+    # ---- gpu_flt (SPEC-v3 §5.7 on Metal): elementwise kernels and F32 reductions
+    g32 = grid(32)
+    rng = random.Random(SEED + 77)
+    xs = [x for x in g32 for _ in g32] + [moderate(32, rng) for _ in range(40)]
+    ys = [y for _ in g32 for y in g32] + [moderate(32, rng) for _ in range(40)]
+    # subnormal products and sums that round: the measurement of §5.7
+    for _ in range(24):
+        xs.append(rng.getrandbits(23))
+        ys.append(rng.choice([0x3F000000, 0x3F400000, 0xBF000000, 0x3FC00000]))
+    n = len(xs)
+    L = lambda vs: "[" + ",".join(f"f32:0x{v:x}" for v in vs) + "]"  # noqa: E731
+    fl = lambda vs: [F(32, v) for v in vs]  # noqa: E731
+    zeros = L([0] * n)
+    acc = [rng.choice([0, 0x3F800000, 0x80000000, 0x00000001, moderate(32, rng)]) for _ in range(n)]
+
+    def cmpmask(a, b):
+        return sum(1 << k for k, op in enumerate(("lt", "le", "gt", "ge", "eq", "ne")) if fm.cmp(32, op, a, b))
+
+    ints = [0, 1, -1, 16777217, -16777217, 2**63 - 1, -2**63, 2**53 + 1, 123456789123, -5]
+    uints = [0, 1, 4294967295, 16777217, 3, 2**31, 7, 0x7FFFFF7F, 0xFFFFFF7F, 99]
+    tr_ok = [fm.bits(32, q) for q in ("0", "1", "-1", "2147483520", "-2147483648", "7.5", "-7.5", "0.25")]
+    tr_ok += [0x80000000, 0x00000001]
+    sums = [moderate(32, rng) for _ in range(300)] + [0x7F7FFFFF, 0x7F7FFFFF, 0xFF7FFFFF]
+
+    def tree(vals, grain, f):
+        parts = []
+        for k in range(0, len(vals), grain):
+            a = 0
+            for v in vals[k:k + grain]:
+                a = fm.add(32, a, f(v))
+            parts.append(a)
+        if not parts:
+            return 0
+        while len(parts) > 1:
+            nxt = [fm.add(32, parts[i], parts[i + 1]) for i in range(0, len(parts) - 1, 2)]
+            if len(parts) % 2:
+                nxt.append(parts[-1])
+            parts = nxt
+        return parts[0]
+
+    sq = lambda v: fm.mul(32, v, v)  # noqa: E731
+
+    def lst(x):
+        return [fm.bits(32, t) for t in x.strip("[]").split(",") if t]
+
+    def mx(a, b):
+        return b if fm.cmp(32, "lt", a, b) else a
+
+    def ftree(x, grain, combine):
+        """The fixed tree with `empty` -∞ and `combine`, as gpu.py's model."""
+        parts = []
+        vals = lst(x)
+        for k in range(0, len(vals), grain):
+            acc = fm.inf(32, True)
+            for v in vals[k:k + grain]:
+                acc = combine(acc, v)
+            parts.append(acc)
+        if not parts:
+            return fm.inf(32, True)
+        while len(parts) > 1:
+            nxt = [combine(parts[i], parts[i + 1]) for i in range(0, len(parts) - 1, 2)]
+            if len(parts) % 2:
+                nxt.append(parts[-1])
+            parts = nxt
+        return parts[0]
+    ident = lambda v: v  # noqa: E731
+    sumcalls = [[L(sums)], [L(sums[:1])], [L([])], [L(sums[:7])]]
+    CASE["gpu_flt"] = [
+        ("cmpK", lambda o, x, y: m.Out(None, ("out", [cmpmask(a, b) for a, b in zip(xs, ys)])),
+         [["[" + ",".join("0" * 1 for _ in range(n)) + "]", L(xs), L(ys)]]),
+        ("negAbsK", lambda o, x: m.Out(None, ("out", [fm.canon(32, fm.neg(32, a)) ^ fm.canon(32, a & 0x7FFFFFFF) for a in xs])),
+         [["[" + ",".join("0" for _ in range(n)) + "]", L(xs)]]),
+        ("fromK", lambda o, v: m.Out(None, ("out", fl([fm.of_int(32, a) for a in ints]))),
+         [[L([0] * len(ints)), "[" + ",".join(map(str, ints)) + "]"]]),
+        ("fromUK", lambda o, u: m.Out(None, ("out", fl([fm.of_int(32, b) for b in uints]))),
+         [[L([0] * len(uints)), "[" + ",".join(map(str, uints)) + "]"]]),
+        ("truncK", lambda o, x: m.Out(None, ("out", [fm.trunc(32, v, True, 32) for v in tr_ok])),
+         [["[" + ",".join("0" for _ in tr_ok) + "]", L(tr_ok)]]),
+        ("truncK", lambda o, x: (_ for _ in ()).throw(Trap(m.OVF)),
+         [["[0,0]", L([0x3F800000, 0x4F000000])], ["[0]", L([0x7FC00000])]]),
+        ("maxGpu", lambda x: F(32, ftree(x, 1024, mx)), sumcalls + [[L(xs)]]),
+        ("maxGpu1", lambda x: F(32, ftree(x, 1, mx)), sumcalls + [[L(xs)]]),
+        ("sumCpu1", lambda x: F(32, tree(lst(x), 1, ident)), sumcalls),
+        ("sumCpu4", lambda x: F(32, tree(lst(x), 4, sq)), sumcalls),
+    ]
+
 
 if __name__ == "__main__":
     write_sources(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))

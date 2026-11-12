@@ -49,7 +49,10 @@ void clv_metal_launch(clv_metal_kernel *k, uint64_t count,
 /* 1 if a Metal device is available. Never aborts. */
 int clv_metal_available(void);
 
-/* Page-aligned zeroed memory for buffers that should be shared without a copy. */
+/* Page-aligned zeroed memory for buffers that should be shared without a copy. It is
+ * mapped for the GPU once, at allocation: a launch on memory inside it binds that mapping
+ * (memory from elsewhere is wrapped, or copied, at every launch). Free it only with
+ * clv_metal_free. */
 void *clv_metal_alloc(size_t bytes);
 void clv_metal_free(void *p, size_t bytes);
 

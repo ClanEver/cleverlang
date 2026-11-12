@@ -3,7 +3,8 @@
  * One command queue for the process; one compiled pipeline per kernel, created on the
  * first launch under a lock. A launch wraps or copies the chunk buffers, encodes one
  * `dispatchThreads` per batch of at most CLV_BATCH indices (the grid is 32-bit), commits
- * and waits. Environment: CLEVER_METAL_VERBOSE=1 prints one line per launch on stderr.
+ * and waits. Environment: CLEVER_METAL_VERBOSE=1 prints one line per launch on stderr;
+ * CLEVER_METAL_TPG=N sets the threads per threadgroup (default: the SIMD width).
  */
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
@@ -24,6 +25,9 @@ static os_unfair_lock g_lock = OS_UNFAIR_LOCK_INIT;
 static clv_metal_stats g_stats;
 static int g_verbose;
 static size_t g_page;
+/* threads per threadgroup (CLEVER_METAL_TPG; 0, the default, is the SIMD width; capped
+ * per pipeline) */
+static NSUInteger g_tpg = 0;
 
 static double now_s(void) {
   static mach_timebase_info_data_t tb;
@@ -50,6 +54,8 @@ static id<MTLDevice> device_locked(void) {
     g_page = (size_t)getpagesize();
     const char *v = getenv("CLEVER_METAL_VERBOSE");
     g_verbose = v && *v && strcmp(v, "0") != 0;
+    const char *tp = getenv("CLEVER_METAL_TPG");
+    if (tp && atoi(tp) > 0) g_tpg = (NSUInteger)atoi(tp);
     const char *off = getenv("CLEVER_METAL_DISABLE");   /* for testing the no-device path */
     if (!(off && *off && strcmp(off, "0") != 0)) {
       g_dev = MTLCreateSystemDefaultDevice();
@@ -66,19 +72,61 @@ int clv_metal_available(void) {
   return ok;
 }
 
+/* Memory from clv_metal_alloc keeps its GPU mapping for its whole life: the buffer is
+ * wrapped once, here, and a launch whose chunk or capture lies inside it binds that buffer
+ * at an offset. Wrapping memory at every launch costs the GPU a fresh mapping of every page
+ * (measured: about 1 ms per launch for 128 MiB); the registry is safe because the memory
+ * cannot be unmapped while it is registered (clv_metal_free removes it first). */
+#define CLV_REG_MAX 64
+static struct { uintptr_t base; size_t len; void *buf; } g_reg[CLV_REG_MAX];
+
 void *clv_metal_alloc(size_t bytes) {
   size_t page = (size_t)getpagesize();
   size_t n = (bytes + page - 1) / page * page;
   if (n == 0) n = page;
   void *p = mmap(NULL, n, PROT_READ | PROT_WRITE, MAP_ANON | MAP_PRIVATE, -1, 0);
-  return p == MAP_FAILED ? NULL : p;
+  if (p == MAP_FAILED) return NULL;
+  os_unfair_lock_lock(&g_lock);
+  if (device_locked()) {
+    for (int i = 0; i < CLV_REG_MAX; i++) {
+      if (g_reg[i].buf) continue;
+      id<MTLBuffer> b = [g_dev newBufferWithBytesNoCopy:p length:n
+                                                options:MTLResourceStorageModeShared
+                                            deallocator:nil];
+      if (b) { g_reg[i].base = (uintptr_t)p; g_reg[i].len = n; g_reg[i].buf = (void *)CFBridgingRetain(b); }
+      break;
+    }
+  }
+  os_unfair_lock_unlock(&g_lock);
+  return p;
 }
 
 void clv_metal_free(void *p, size_t bytes) {
   size_t page = (size_t)getpagesize();
   size_t n = (bytes + page - 1) / page * page;
   if (n == 0) n = page;
-  if (p) munmap(p, n);
+  if (!p) return;
+  os_unfair_lock_lock(&g_lock);
+  for (int i = 0; i < CLV_REG_MAX; i++)
+    if (g_reg[i].buf && g_reg[i].base == (uintptr_t)p) {
+      CFBridgingRelease(g_reg[i].buf);
+      g_reg[i].buf = NULL;
+    }
+  os_unfair_lock_unlock(&g_lock);
+  munmap(p, n);
+}
+
+/* The registered buffer holding [p, p + len) and the offset of p in it, or nil. Called with
+ * g_lock held. */
+static id<MTLBuffer> registered_locked(const void *p, uint64_t len, NSUInteger *off) {
+  uintptr_t a = (uintptr_t)p;
+  for (int i = 0; i < CLV_REG_MAX; i++)
+    if (g_reg[i].buf && a >= g_reg[i].base && a - g_reg[i].base <= g_reg[i].len &&
+        len <= g_reg[i].len - (a - g_reg[i].base) && (a - g_reg[i].base) % 8 == 0) {
+      *off = (NSUInteger)(a - g_reg[i].base);
+      return (__bridge id<MTLBuffer>)g_reg[i].buf;
+    }
+  return nil;
 }
 
 void clv_metal_get_stats(clv_metal_stats *out) {
@@ -150,6 +198,7 @@ void clv_metal_launch(clv_metal_kernel *k, uint64_t count,
     double t0 = now_s();
     uint64_t copied = 0, shared = 0;
     id<MTLBuffer> mb[nbufs > 0 ? nbufs : 1];
+    NSUInteger moff[nbufs > 0 ? nbufs : 1];
     int is_copy[nbufs > 0 ? nbufs : 1];
     for (uint32_t j = 0; j < nbufs; j++) {
       uint64_t len;
@@ -158,7 +207,14 @@ void clv_metal_launch(clv_metal_kernel *k, uint64_t count,
       else if (__builtin_mul_overflow(count, bufs[j].stride, &len))
         die("kernel %s: buffer %u is larger than the address space", k->name, j);
       if (len == 0) len = 1;
-      if (((uintptr_t)bufs[j].ptr & (g_page - 1)) == 0) {
+      moff[j] = 0;
+      os_unfair_lock_lock(&g_lock);
+      mb[j] = registered_locked(bufs[j].ptr, len, &moff[j]);
+      os_unfair_lock_unlock(&g_lock);
+      if (mb[j]) {
+        is_copy[j] = 0;
+        shared += len;
+      } else if (((uintptr_t)bufs[j].ptr & (g_page - 1)) == 0) {
         size_t whole = (len + g_page - 1) / g_page * g_page;
         mb[j] = [g_dev newBufferWithBytesNoCopy:bufs[j].ptr
                                          length:whole
@@ -186,15 +242,21 @@ void clv_metal_launch(clv_metal_kernel *k, uint64_t count,
     id<MTLCommandBuffer> cb = [g_queue commandBuffer];
     id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
     [enc setComputePipelineState:ps];
-    for (uint32_t j = 0; j < nbufs; j++) [enc setBuffer:mb[j] offset:0 atIndex:j];
+    for (uint32_t j = 0; j < nbufs; j++) [enc setBuffer:mb[j] offset:moff[j] atIndex:j];
     [enc setBuffer:trap offset:0 atIndex:nbufs + 1];
-    NSUInteger width = ps.threadExecutionWidth;
+    /* threadgroups of CLEVER_METAL_TPG threads (a multiple of the SIMD width, at most what
+     * the pipeline allows), by default one SIMD group: threads are independent, and
+     * measured on Poseidon2 one SIMD group per threadgroup is the fastest */
+    NSUInteger width = ps.threadExecutionWidth, tpg = g_tpg ? g_tpg : width;
+    if (tpg > ps.maxTotalThreadsPerThreadgroup) tpg = ps.maxTotalThreadsPerThreadgroup;
+    tpg = tpg / width * width;
+    if (tpg == 0) tpg = width;
     for (uint64_t lo = 0; lo < count; lo += CLV_BATCH) {
       uint64_t n = count - lo < CLV_BATCH ? count - lo : CLV_BATCH;
       caps[0] = lo;
       [enc setBytes:caps length:(NSUInteger)ncaps * 8 atIndex:nbufs];
       [enc dispatchThreads:MTLSizeMake((NSUInteger)n, 1, 1)
-          threadsPerThreadgroup:MTLSizeMake(n < width ? (NSUInteger)n : width, 1, 1)];
+          threadsPerThreadgroup:MTLSizeMake(n < tpg ? (NSUInteger)n : tpg, 1, 1)];
     }
     [enc endEncoding];
     double t1 = now_s();

@@ -3967,7 +3967,7 @@ partial def implHead? : Ty → Option String
   | .record r => some r
   | .adt n [] => some n
   | .adt n _ => if n == "Option" || n == "Result" then none else some n
-  | t@(.bool) | t@(.uint _) | t@(.sint _) => some (toString t)
+  | t@(.bool) | t@(.uint _) | t@(.sint _) | t@(.float _) => some (toString t)
   | _ => none
 
 /-- Bounds with every supertrait added (SPEC-v3 §3.4: `T: Ord` gives `T: Eq` when
@@ -4334,25 +4334,31 @@ partial def elabParReduce (p : Pos) (gpu : Bool) (grain : Option Syntax.Expr) (i
   let mn ← match mty with
     | .uint w => if w == .w128 then pure none else pure (some s!"U{w.bits}")
     | .bool => pure (some "Bool")
+    | .float w => pure (some s!"F{w.bits}")
     | .record n => pure (some n)
     | _ => pure none
   let some mn := mn
-    | throwAt p s!"not implemented yet: `par reduce` over values of type {mty} (an unsigned integer, Bool, or a record of them)"
+    | throwAt p s!"not implemented yet: `par reduce` over values of type {mty} (an unsigned integer, Bool, a float, or a record of them)"
   unless (← get).impls.any (fun i => i.trait == "Monoid" && i.head == mn) do
     throwAt p s!"`par reduce`: the body's type {mn} has no `impl Monoid` (`fun empty(): This`, `fun combine(a: This, b: This): This`; lib/std/algebra.clv)"
   let fields : List (Option String × Ty) ← match mty with
     | .record n => do pure ((← getData p n).fields.map fun f => (some f.name, f.ty))
     | t => pure [(none, t)]
   for (_, t) in fields do
-    let okField : Bool := match t with | .uint w => w != .w128 | .bool => true | _ => false
+    let okField : Bool := match t with | .uint w => w != .w128 | .bool | .float _ => true | _ => false
     unless okField do
-      throwAt p s!"not implemented yet: `par reduce` over a record with a field of type {t} (unsigned integers below U128 and Bool only)"
+      throwAt p s!"not implemented yet: `par reduce` over a record with a field of type {t} (unsigned integers below U128, Bool, F32 and F64 only)"
   let k := fields.length
   let toW (e : Syntax.Expr) (t : Ty) : Syntax.Expr := match t with
     | .bool => ite e (N 1) (N 0)
+    -- a float as its bits (SPEC-v3 §5.7: `toBits` canonicalises a NaN, whose payload is
+    -- never observable)
+    | .float _ => mc (mc e "toBits" []) "toU64" []
     | _ => mc e "toU64" []
   let fromW (e : Syntax.Expr) (t : Ty) : Syntax.Expr := match t with
     | .bool => B .ne e (N 0)
+    | .float .w32 => .methodCall p (I "F32") "fromBits" [arg (mc e "truncU32" [])]
+    | .float _ => .methodCall p (I "F64") "fromBits" [arg e]
     | .uint .w64 => e
     | .uint w => mc e s!"truncU{w.bits}" []
     | _ => e
@@ -4413,8 +4419,81 @@ partial def elabParReduce (p : Pos) (gpu : Bool) (grain : Option Syntax.Expr) (i
         .assign p (.var p "r$res") none
           (comb (.index p (I "r$st") (B .sub top1 (I "r$q"))) (I "r$res"))]]) none),
     .expr p (I "r$res")]
+  -- Metal (SPEC-v3 §5.4): every grain in one launch. Thread `j` computes the subtree of the
+  -- aligned block of `T` grains `[j·T, j·T + T)` (T a power of two, `G·T ≈ 1024` indices per
+  -- thread): each grain folded in index order and pushed on a local stack of subtrees that
+  -- merges equal sizes, exactly as the host does, so its value is the node of the global
+  -- tree above the block (for the last, partial block too: the odd carries of its levels
+  -- are the global ones). The block values go to a heap buffer, one launch for all of them,
+  -- and the host continues the same pairwise levels over them.
+  let tb := max 1 (1024 / g)
+  let depth := Nat.log2 tb + 2
+  let accWOf (v : String) : List Syntax.Expr := match mty with
+    | .record _ => fields.map fun (f, t) => toW (.field p (I v) (f.getD "")) t
+    | t => [toW (I v) t]
+  let blockLoop : List Syntax.Stmt :=
+    if tb == 1 then
+      grainLoop.map fun st => match st with
+        | .valDecl q' "r$lo" t' _ => .valDecl q' "r$lo" t' (B .mul (I "r$j") (N g))
+        | st => st
+    else [
+      .varDecl p "r$bst" (some (.array p (.named p mn) (.lit depth))) (.arrayRepeat p empty (.lit depth)),
+      .varDecl p "r$bsz" (some (.array p (.named p "U64") (.lit depth))) (.arrayRepeat p (N 0) (.lit depth)),
+      .varDecl p "r$btop" none (N 0),
+      .valDecl p "r$t0" none (B .mul (I "r$j") (N tb)),
+      .valDecl p "r$t1" none (ite (B .lt (B .sub (I "r$g") (I "r$t0")) (N tb)) (I "r$g") (B .add (I "r$t0") (N tb))),
+      .forRange p "r$t" none (I "r$t0") (I "r$t1") [
+        .valDecl p "r$lo" none (B .mul (I "r$t") (N g)),
+        .valDecl p "r$hi" none (ite (B .lt (B .sub (I "r$n") (I "r$lo")) (N g)) (I "r$n") (B .add (I "r$lo") (N g))),
+        .varDecl p "r$acc" none empty,
+        .forRange p idx none (I "r$lo") (I "r$hi") [
+          .valDecl q s.name none (.index p X (I idx)),
+          .assign p (.var p "r$acc") none (comb (I "r$acc") body)],
+        .assign p (.index p (.var p "r$bst") (I "r$btop")) none (I "r$acc"),
+        .assign p (.index p (.var p "r$bsz") (I "r$btop")) none (N 1),
+        .assign p (.var p "r$btop") none (B .add (I "r$btop") (N 1)),
+        .forRange p "r$bq" none (N 0) (N depth) [
+          .expr p (.ifE p (B .and (B .ge (I "r$btop") (N 2))
+              (B .eq (.index p (I "r$bsz") (B .sub (I "r$btop") (N 1))) (.index p (I "r$bsz") (B .sub (I "r$btop") (N 2)))))
+            (.block p [
+              .assign p (.index p (.var p "r$bst") (B .sub (I "r$btop") (N 2))) none
+                (comb (.index p (I "r$bst") (B .sub (I "r$btop") (N 2))) (.index p (I "r$bst") (B .sub (I "r$btop") (N 1)))),
+              .assign p (.index p (.var p "r$bsz") (B .sub (I "r$btop") (N 2))) none
+                (B .add (.index p (I "r$bsz") (B .sub (I "r$btop") (N 2))) (.index p (I "r$bsz") (B .sub (I "r$btop") (N 1)))),
+              .assign p (.var p "r$btop") none (B .sub (I "r$btop") (N 1))])
+            (some (.block p [.brk p])))]],
+      .varDecl p "r$bv" none (.index p (I "r$bst") (B .sub (I "r$btop") (N 1))),
+      .forRange p "r$bq" none (N 1) (I "r$btop") [
+        .assign p (.var p "r$bv") none
+          (comb (.index p (I "r$bst") (B .sub (B .sub (I "r$btop") (N 1)) (I "r$bq"))) (I "r$bv"))]] ++
+      (accWOf "r$bv").zipIdx.map fun (w, j) => .assign p (.index p (.var p "r$c") (N j)) none w
+  let gpuSrc : Syntax.ChunkSrc :=
+    .mk p "r$c" (mc (I "r$part") "sub" [N 0, B .mul (I "r$nb") (N k)]) (N k) true false
+  let gpuDesugared : Syntax.Expr := .block p [
+    .valDecl p "r$n" none (.field p X "len"),
+    .valDecl p "r$g" none (ceilDiv (I "r$n") g),
+    .valDecl p "r$nb" none (ceilDiv (I "r$g") tb),
+    .varDecl p "r$part" none (.bufCons p (.named p "U64") none []),
+    .expr p (mc (I "r$part") "resize" [B .mul (I "r$nb") (N k), N 0]),
+    .forChunks p .gpu "r$j" [gpuSrc] blockLoop,
+    .varDecl p "r$st" (some (.array p (.named p mn) (.lit 65))) (.arrayRepeat p empty (.lit 65)),
+    .varDecl p "r$sz" (some (.array p (.named p "U64") (.lit 65))) (.arrayRepeat p (N 0) (.lit 65)),
+    .varDecl p "r$top" none (N 0),
+    .forRange p "r$j" none (N 0) (I "r$nb") [
+      .valDecl p "r$o" none (B .mul (I "r$j") (N k)),
+      .assign p (.index p (.var p "r$st") (I "r$top")) none fromPart,
+      .assign p (.index p (.var p "r$sz") (I "r$top")) none (N 1),
+      .assign p (.var p "r$top") none (B .add (I "r$top") (N 1)),
+      merge],
+    .varDecl p "r$res" none empty,
+    .expr p (.ifE p (B .gt (I "r$top") (N 0)) (.block p [
+      .assign p (.var p "r$res") none (.index p (I "r$st") top1),
+      .forRange p "r$q" none (N 1) (I "r$top") [
+        .assign p (.var p "r$res") none
+          (comb (.index p (I "r$st") (B .sub top1 (I "r$q"))) (I "r$res"))]]) none),
+    .expr p (I "r$res")]
   modify fun st => { st with reduces := st.reduces ++ [(p, Traits.implName "Monoid" "combine" mn)] }
-  elabExpr desugared exp
+  elabExpr (if gpu then gpuDesugared else desugared) exp
 
 /-- A syntactic place used as a borrow; also returns the root's kind (`none` = const). -/
 partial def elabPlaceExpr : Syntax.Expr → ElabM (Place × Option LocalKind)
@@ -5630,8 +5709,8 @@ partial def elabFloatMethod? (p : Pos) (recv : Syntax.Expr) (m : String) (args :
   if let .ident _ tn := recv then
     if (tn == "F32" || tn == "F64") && (← lookupLocal? tn).isNone && (← findDecl? tn).isNone then
       let w : Width := if tn == "F32" then .w32 else .w64
-      unless m == "fromBits" do
-        throwAt p s!"unknown function `{tn}.{m}` (a float is made by a literal, a conversion such as `x.to{tn}()`, or `{tn}.fromBits(bits)`)"
+      -- any other `F32.m(..)` is a static method of an impl (`F32.empty()` of `Monoid`)
+      unless m == "fromBits" do return none
       let [a] := args | throwAt p s!"`{tn}.fromBits` takes one argument, the bits as U{w.bits}"
       checkNoConsensus p s!"`{tn}.fromBits`"
       let t := Ty.float w

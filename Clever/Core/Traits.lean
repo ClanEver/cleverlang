@@ -159,7 +159,7 @@ partial def substThis (h : TypeExpr) : TypeExpr → TypeExpr
 
 /-- The builtin scalar type names an impl may be for. -/
 def scalarNames : List String :=
-  ["Bool", "U8", "U16", "U32", "U64", "U128", "I8", "I16", "I32", "I64", "I128"]
+  ["Bool", "U8", "U16", "U32", "U64", "U128", "I8", "I16", "I32", "I64", "I128", "F32", "F64"]
 
 /-- The supertraits of `t`, transitively, in order; an error on a cycle or an unknown name. -/
 partial def superClosure (traits : List TraitDecl) (t : TraitDecl) (path : List String := []) :
@@ -355,6 +355,9 @@ def desugar (prog : Program) : Except String (Program × List TraitInfo × List 
         | errAt hp s!"`impl {i.trait} for ..`: the arguments of the head must be type names or type parameters"
       unless typeNames.contains h || scalarNames.contains h do
         errAt hp s!"`impl {i.trait} for {h}`: `{h}` is not a type declared here or a built-in scalar (impls for type parameters, blanket impls, are not allowed, SPEC-v3 §3.4 rule 3)"
+      -- SPEC-v3 §5.7: NaN breaks reflexivity and totality, so floats have no `Eq`/`Ord`
+      if (h == "F32" || h == "F64") && (i.trait == "Eq" || i.trait == "Ord") then
+        errAt hp s!"`impl {i.trait} for {h}`: floats implement neither `Eq` nor `Ord` (NaN is not equal to itself, SPEC-v3 §5.7)"
       -- rule 4: a generic impl's bounds are on the head's own parameters, which it names
       for (v, _) in i.bounds do
         unless tps.contains v do

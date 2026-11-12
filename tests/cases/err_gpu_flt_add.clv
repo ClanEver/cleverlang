@@ -1,0 +1,5 @@
+// SPEC-v3 §5.7, §15 G4: the host's GPU flushes F32 subnormals to zero, so F32 arithmetic in
+// a deterministic kernel would differ from the CPU targets and is rejected.
+export fun axpy(out: &mut Slice<F32>, a: F32, x: &Slice<F32>) {
+  par(gpu) for (i, o in out.elements()) { o = a * x[i] + o }
+}

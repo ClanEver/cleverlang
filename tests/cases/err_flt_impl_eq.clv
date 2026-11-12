@@ -1,0 +1,6 @@
+// SPEC-v3 §5.7: floats implement neither `Eq` nor `Ord`, also not by a hand-written impl.
+impl Eq for F64 {
+  fun eq(&this, other: &F64): Bool = this.toBits() == other.toBits()
+}
+
+export fun f(): U32 = 0u32

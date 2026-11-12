@@ -512,6 +512,72 @@ partial def inst (fc : FCtx) (frames : List Frame) (ind : String) : Inst → M U
   | .fillBytes dst byte n => do
     let (d, _) ← addrExpr fc dst
     emit s!"{ind}for (ulong clv_i = 0ul; clv_i < (ulong){opnd fc n}; clv_i++) {d}[clv_i] = (uchar){opnd fc byte};"
+  | .prim [d] (.float fp) args => do
+    -- SPEC-v3 §5.7: F32 in a deterministic kernel (fast math is off on both routes); F64,
+    -- `/` and `sqrt` are rejected as the spec says, and `+ - * fma` by the measurement below
+    let err (msg : String) : M Unit :=
+      liftM (m := Except String) (profileErr fc.k s!"{msg} (in `{fc.fname}`)")
+    let w64 : Bool := match fp with
+      | .add w | .sub w | .mul w | .div w | .sqrt w | .fma w | .neg w | .abs w | .cmp _ w
+      | .toBits w | .fromBits w => w == .w64
+      | .cvt .. => true
+      | .ofInt _ _ dw => dw == .w64
+      | .toInt _ sw _ | .toIntOk _ sw _ => sw == .w64
+    if w64 then
+      return ← err "F64 is not available in Metal kernels (Apple GPUs have no `double`; SPEC-v3 §5.7)"
+    let a := args.map (opnd fc)
+    let f (k : Nat) : String := s!"as_type<float>((uint){a[k]!})"
+    let bitsOf (e : String) : String := s!"as_type<uint>({e})"
+    let t ← opTy fc (.local d)
+    -- measured on the host (SPEC-v3 §15, G4): the Apple M5 Max GPU flushes F32 subnormal
+    -- operands and results of `+ - * fma` and comparisons to zero even in safe math mode,
+    -- so deterministic kernels keep only the operations that are exact without the FPU:
+    -- comparisons as integer comparisons of the bits, sign operations, bits, and
+    -- conversions (an integer never converts to a subnormal; a subnormal truncates to 0)
+    let flush (op : String) : M String := do
+      err s!"F32 `{op}` in a deterministic kernel: the Metal GPU flushes subnormals to zero (measured, SPEC-v3 §15 G4), so it would differ from the CPU targets; `@fast` kernels, which may use it, are not built"
+      pure ""
+    let rhs : String ← match fp with
+      | .add _ => flush "+"
+      | .sub _ => flush "-"
+      | .mul _ => flush "*"
+      | .fma _ => flush "fma"
+      | .div _ => do
+        err "`/` on F32 is not correctly rounded on Metal, so a deterministic kernel cannot use it (SPEC-v3 §5.7; `@fast` is not built)"
+        pure ""
+      | .sqrt _ => do
+        err "`sqrt` on F32 is not correctly rounded on Metal, so a deterministic kernel cannot use it (SPEC-v3 §5.7; `@fast` is not built)"
+        pure ""
+      | .neg _ => pure s!"(uint){a[0]!} ^ 0x80000000u"
+      | .abs _ => pure s!"(uint){a[0]!} & 0x7fffffffu"
+      | .cmp op _ =>
+        -- IEEE order on the bits: a NaN is unordered, ±0 are equal, otherwise the
+        -- sign-magnitude value as a signed integer
+        let x := s!"(uint){a[0]!}"
+        let y := s!"(uint){a[1]!}"
+        let key (v : String) : String := s!"((({v}) >> 31) != 0u ? -(long)(({v}) & 0x7fffffffu) : (long)(({v}) & 0x7fffffffu))"
+        let nan := s!"((({x}) & 0x7fffffffu) > 0x7f800000u || (({y}) & 0x7fffffffu) > 0x7f800000u)"
+        let c := s!"{key x} {FCmp.cOp op} {key y}"
+        pure (if op == .ne then s!"({t})({nan} || {c})" else s!"({t})(!{nan} && {c})")
+      | .ofInt sg sw _ =>
+        let src := match sg, sw with
+          | true, .w8 => s!"(char)(uint){a[0]!}" | true, .w16 => s!"(short)(uint){a[0]!}"
+          | true, .w32 => s!"(int)(uint){a[0]!}" | true, _ => s!"(long)(ulong){a[0]!}"
+          | false, .w64 => s!"(ulong){a[0]!}" | false, _ => s!"(uint){a[0]!}"
+        pure (bitsOf s!"(float)({src})")
+      | .toInt sg _ dw =>
+        let it := if dw == .w64 then (if sg then "long" else "ulong") else (if sg then "int" else "uint")
+        let x := f 0
+        pure s!"{FloatPrim.rangeC sg .w32 dw x} ? ({t})({it}){x} : ({t})0"
+      | .toIntOk sg _ dw => pure s!"({t})({FloatPrim.rangeC sg .w32 dw (f 0)})"
+      | .toBits _ => pure s!"(((uint){a[0]!} & 0x7fffffffu) > 0x7f800000u) ? 0x7fc00000u : (uint){a[0]!}"
+      | .fromBits _ => pure s!"(uint){a[0]!}"
+      | .cvt .. => pure ""
+    -- narrow integer results (`truncI8` ..) keep their zero-extended bits
+    let rhs := match fp with
+      | .toInt _ _ dw => if dw == W.w8 || dw == W.w16 then s!"({t})(({rhs}) & {dw.mask}u)" else rhs
+      | _ => rhs
+    emit s!"{ind}l{d} = {rhs};"
   | .prim _ p _ =>
     liftM (m := Except String) (profileErr fc.k s!"the primitive `{p.name}` (in `{fc.fname}`) has no GPU form")
   | .vload .. | .vstore .. =>

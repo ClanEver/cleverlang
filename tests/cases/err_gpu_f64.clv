@@ -1,0 +1,4 @@
+// SPEC-v3 §5.7: Apple GPUs have no `double`, so F64 in a kernel is a compile error.
+export fun twice(out: &mut Slice<F64>) {
+  par(gpu) for (i, o in out.elements()) { o = o + o }
+}

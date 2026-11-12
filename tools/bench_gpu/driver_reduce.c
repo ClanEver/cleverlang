@@ -1,7 +1,8 @@
 /* Reductions at scale (SPEC-v3 §5.4, §5.9 "2^24 elements"), host only: links the
  * `clever metal` output of tests/cases/gpu_reduce.clv. Checks maxGpu / maxCpu / sumGpu /
- * linGpu on N elements against C models of the fixed tree (linGpu's combine 3a + b is not
- * associative, so only the exact tree matches), then times maxGpu against maxCpu.
+ * linGpu / linGpu1 on N elements against C models of the fixed tree (linGpu's combine
+ * 3a + b is not associative, so only the exact tree matches), then times maxGpu against
+ * maxCpu.
  *   bench_reduce N SAMPLES */
 #include <stdint.h>
 #include <stdio.h>
@@ -14,6 +15,7 @@ uint64_t maxGpu(const uint8_t *xs, uint64_t n);
 uint64_t maxCpu(const uint8_t *xs, uint64_t n);
 uint64_t sumGpu(const uint8_t *xs, uint64_t n);
 uint64_t linGpu(const uint8_t *xs, uint64_t n);
+uint64_t linGpu1(const uint8_t *xs, uint64_t n);
 
 static double now(void) {
   struct timespec t;
@@ -62,7 +64,10 @@ int main(int argc, char **argv) {
   if (a != mx || b != mx) { printf("FAIL max: gpu %llu cpu %llu want %llu\n", (unsigned long long)a, (unsigned long long)b, (unsigned long long)mx); bad = 1; }
   if (c != sum) { printf("FAIL sum\n"); bad = 1; }
   if (d != e) { printf("FAIL lin tree: gpu %llu want %llu\n", (unsigned long long)d, (unsigned long long)e); bad = 1; }
-  if (!bad) printf("n=%llu: maxGpu, maxCpu, sumGpu and linGpu equal the C models\n", (unsigned long long)n);
+  /* grain 1: blocks of 1,024 grains per GPU thread, then the host levels (SPEC-v3 §5.4) */
+  uint64_t d1 = linGpu1((uint8_t *)x, n), e1 = lin_tree(x, n, 1);
+  if (d1 != e1) { printf("FAIL lin tree, grain 1: gpu %llu want %llu\n", (unsigned long long)d1, (unsigned long long)e1); bad = 1; }
+  if (!bad) printf("n=%llu: maxGpu, maxCpu, sumGpu, linGpu and linGpu1 equal the C models\n", (unsigned long long)n);
   double tg[64], tc[64];
   for (int k = 0; k < samples; k++) {
     for (int j = 0; j < 2; j++) {

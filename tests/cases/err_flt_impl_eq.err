@@ -1,0 +1,1 @@
+`impl Eq for F64`: floats implement neither `Eq` nor `Ord`

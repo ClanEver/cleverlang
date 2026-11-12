@@ -2108,7 +2108,18 @@ Owner `gpu` (floats matter first on GPUs). Types `F32`, `F64`; literals `1.5f32`
   kernels are bit-identical to C on them. If the device flushes them to zero, F32
   arithmetic in deterministic kernels is rejected (compile error naming the measurement
   in §15) and only `@fast` kernels, compared within tolerance, may use floats. The
-  outcome is recorded in §15 either way.
+  outcome is recorded in §15 either way. **Measured (G4, 2026-11-12, Apple M5 Max, safe
+  math, AOT and `--msl-source` alike): the GPU flushes F32 subnormals to zero**, as
+  operands and results of `+ - * fma` and in its comparisons (`gpu_flt`'s first version:
+  `0 + 2^-149` gave `+0`, `1 * (2^-126 - 2^-149)` gave `+0`, `0 < 2^-149` was false). So,
+  as built, a deterministic kernel rejects F32 `+ - * fma` (`F32 + in a deterministic
+  kernel: the Metal GPU flushes subnormals to zero`), and keeps what is exact without the
+  FPU: comparisons, which the MSL printer computes on the bits as integers (NaN unordered,
+  ±0 equal, otherwise sign-magnitude order), `-x`, `abs`, `toBits`/`fromBits`, and the
+  conversions to and from integers (an integer never converts to a subnormal, and a
+  subnormal truncates to 0 either way; Metal's conversions round to nearest even, checked
+  on the device). These are bit-identical to C on the device, subnormals included
+  (`gpu_flt`), and an F32 `max` reduction runs on the GPU.
 - **No `Eq`/`Ord` impl for floats.** The comparison operators exist as IEEE primitives,
   but floats implement neither `Eq` nor `Ord` (NaN breaks reflexivity and totality), so
   they cannot be `Map`/`Set` keys, and derive rejects float fields for `Eq`, `Ord` and
@@ -2307,8 +2318,24 @@ Metal; no law licence):
   level-by-level odd carry combines the leftover blocks right to left, as the final fold
   does. Every target therefore runs the tree (interp, C, wasm-c, wasm-direct and the Lean
   model run the desugared loops; there is no `Clever.treeFold`, `Flow/Reduce.lean` or
-  `clv_par_reduce`), the CPU form runs its grains on the thread pool, and Metal runs one
-  thread per grain per launch, without threadgroup levels.
+  `clv_par_reduce`), and the CPU form runs its grains on the thread pool. **The `par(gpu)`
+  form** (built in G4's round) runs every grain in one launch: the block values go to a
+  heap `Buf<U64>` of `⌈g / T⌉ · k` words, and thread `j` computes the subtree of the
+  aligned block of `T = max(1, 1024 / G)` grains `[jT, jT + T)` (about 1,024 indices per
+  thread): each grain folded in index order and pushed on a local stack of `log2 T + 2`
+  subtrees that merges equal sizes, then folded from the top. Because blocks are aligned
+  and `T` is a power of two, a block's value is the node of the global tree above it
+  (the last, partial block included: its odd carries are the global ones), and the host
+  continues the same stack over the block values. The runtime maps memory from
+  `clv_metal_alloc` for the GPU once, at allocation, and binds that mapping (at an offset)
+  to every launch on memory inside it; wrapping 128 MiB afresh cost about 1 ms per launch.
+  Threadgroup-memory and SIMD-group levels were prototyped and not needed: with every
+  grain in one launch the leaf folds dominate (a hand-written kernel that stages the
+  grains through threadgroup memory ran about as fast as one thread per block), and the
+  host levels over `n / 1024` values take microseconds. Threadgroups stay one SIMD group
+  (`CLEVER_METAL_TPG=N` overrides): 256 threads made no difference to reductions and cost
+  Poseidon2 about 15%. Only the GPU form allocates, so a function with a `par(gpu)
+  reduce` is a heap function.
 - Tests: `gpu_reduce` (max, min with grain 1, xor with grain 2, wrapping sums on a scalar
   monoid with grains 4 and 1024, a non-associative `3a + b` with grains 1, 2 and 1024 on
   CPU and GPU, a record monoid with `U64`, `U32` and `Bool` fields, a trapping body;
@@ -2316,11 +2343,23 @@ Metal; no law licence):
   a Python model of the tree exactly as §5.4 words it (level by level, not a stack), and
   `err_gpu_reduce_{trap,monoid,grain}`. `tools/bench_gpu/run_reduce.sh` checks 2^24
   elements on the host against C models (max, sums, and the non-associative tree).
-- Measured (host, load 8-9): max of 2^24 `U64` takes 33 ms on the GPU against 1.9 ms for
-  the CPU `par reduce` (18 threads) and 2.1 ms on one thread: **a loss of about 16x**.
-  One thread per grain and launches of 1,024 grains leave the GPU nearly idle; the remedy
-  is a heap partials buffer (all grains in one launch) and threadgroup levels, as §5.4
-  describes.
+- Measured before G4's round (host, load 8-9): max of 2^24 `U64` took 33 ms on the GPU
+  against 1.9 ms for the CPU `par reduce` (18 threads), **a loss of about 16x**: one thread
+  per grain in launches of 1,024 grains, and the 128 MiB input mapped afresh at each of
+  the 16 launches.
+- Measured after it (2026-11-12, Apple M5 Max, bench lock, `tools/bench_gpu`, the old
+  build (main at e78840f, compiler and runtime) and the new one alternating in the same
+  session, 18 CPU threads, medians of 9): max of 2^24 `U64`, old GPU 26.8 and 28.4 ms
+  (load 4.8), new GPU 3.8 and 2.0 ms before the mapping registry, then with it 1.26 and
+  1.99 ms against 2.28 and 2.14 ms for the CPU `par reduce` in the same processes (load
+  6.7 rising to 16; old GPU 42.9 and 48.2 ms there). **The GPU reduction now beats the
+  18-thread CPU (1.1-1.8x) instead of losing 16x**; on one CPU thread it is 2.21 ms
+  against 3.46 ms. The 2^24-element checks (max, wrapping sum, `3a + b` with grains 1,024
+  and 1) equal the C models. Poseidon2 (65,536 states, 4 rounds) and the MSM bucket sums
+  and Fq products are unchanged within the noise (GPU Poseidon2 16-23 ns/perm against
+  47-57 on 18 CPU threads at load 5; bucket sums 15.3-15.9 ms on the GPU against 15.4 on
+  the CPU, a tie); threadgroups of 256 threads made Poseidon2 slower (canon 18.3 against
+  16.1 ns/perm, lazy 16.7-18.5 against 14.1), so they stay one SIMD group.
 - Not built: `CommMonoid`, laws in traits (poly), the licence (other bracketings,
   atomics), the trust-report line for reductions, several sources, `chunksExact` sources.
 
@@ -2339,11 +2378,24 @@ chains; comparisons as conditions), expected values from `tools/floatmodel.py` (
 rationals) through `tools/expects/floats.py`; `err_flt_{consensus,consensus_lit,
 derive_eq,derive_ord,key,rem,mixed,literal,toint,int_literal}`; the `interp-w32` run of
 `tests/js/run.sh` on `flt_*`; the JS typed API (`tests/js/api.clv`); `--consensus` in
-`tests/effects/check.sh`. Not built: `@fast` (contraction and Metal fast math, `~ulp N`
-expectations), floats in Metal kernels (below), a trust-report line listing the float
-functions, `Show` and `Codec` for floats, math functions beyond
-`sqrt`/`fma`/`abs` (§5.7 lists none), and wasm-direct (frozen). `kernel fun` inside generic
-code is checked per instance only.
+`tests/effects/check.sh`; `err_flt_impl_eq` (no hand-written `impl Eq`/`Ord` for a float;
+other traits, such as `Monoid`, may be implemented for `F32`/`F64`).
+
+**G4 on Metal is built** (§5.7, the measurement): `F32` in kernels with comparisons on the
+bits, `-x`, `abs`, `toBits`/`fromBits` and integer conversions; F32 `+ - * fma` (subnormals
+flushed by the GPU), `/` and `sqrt` (not correctly rounded) and every `F64` operation are
+compile errors at the declaration or launch (`err_gpu_flt_{add,div,sqrt}`, `err_gpu_f64`).
+`par reduce` takes `F32`/`F64` and records with float fields (their words are the
+canonical bits). `gpu_flt` runs the kernels elementwise over the edge grid (subnormals
+included), an F32 max reduction with grains 1 and 1,024 on the GPU and F32 sums on the
+CPU, on every target and on the device with AOT, `--msl-source` and `--no-opt` builds.
+
+Not built: `@fast` (contraction and Metal fast math, `~ulp N` expectations; with it, F32
+arithmetic in kernels), a software F32 `+ - * fma` for deterministic kernels (exact,
+would lift the subnormal restriction at a cost), a trust-report line listing the float
+functions, `Show` and `Codec` for floats, math functions beyond `sqrt`/`fma`/`abs` (§5.7
+lists none), and wasm-direct (frozen). `kernel fun` inside generic code is checked per
+instance only.
 
 ---
 
@@ -4182,6 +4234,17 @@ in the commit.
 - 2026-11-12 (`core-gaps`): §2.10, §2.12: the `Clever.Map` model is a standalone Lean module
   with its laws proven; the generated Lean model of a program does not use it yet, so the
   compiled map is linked to it by tests.
+- 2026-11-12 (`gpu`): §5.7 as built for the CPU targets: the reference semantics is the
+  soft float of `Clever/Prim/SoftFloat.lean` (not Lean's `Float`, so nothing float is
+  trusted on interp or the model), JS runs floats through runtime helpers on limbs, the
+  surface and `@consensus`/`--consensus` are stated; `@fast` is not built.
+- 2026-11-12 (`gpu`): §5.7 G4 measurement: the host's GPU (Apple M5 Max) flushes F32
+  subnormals to zero in safe math mode, so deterministic kernels reject F32 `+ - * fma`
+  and keep comparisons (on the bits), sign operations, bits and conversions. §5.4, §5.11:
+  `par(gpu) reduce` runs every grain in one launch, each thread folding an aligned block of
+  `max(1, 1024 / G)` grains, the block values in a heap buffer; `clv_metal_alloc` memory is
+  mapped for the GPU once. Measured: max of 2^24 `U64` on the GPU went from 27-28 ms to
+  1.3-2.0 ms, ahead of the 18-thread CPU (2.1-2.3 ms in the same processes).
 
 ## 16. curvekit: fields and curves
 
