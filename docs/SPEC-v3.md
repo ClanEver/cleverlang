@@ -2687,6 +2687,14 @@ Metal; no law licence):
   47-57 on 18 CPU threads at load 5; bucket sums 15.3-15.9 ms on the GPU against 15.4 on
   the CPU, a tie); threadgroups of 256 threads made Poseidon2 slower (canon 18.3 against
   16.1 ns/perm, lazy 16.7-18.5 against 14.1), so they stay one SIMD group.
+- Quiet re-run (2026-11-13, main at 46b599a, every agent stream paused, load 3.8-5.5, two
+  runs, docs/perf/SCOREBOARD.md "Quiet run"): max of 2^24 `U64`, GPU medians 1.13-2.38 ms
+  over the four processes (best 0.96-0.98 ms in three, 2.28 in one) against 0.82-0.83 ms
+  (best 0.69-0.71) for the 18-thread CPU `par reduce`, and 1.86-2.11 ms on one CPU thread.
+  **On a quiet host the 18-thread CPU wins (1.4-2.3x on medians)**: the 1.1-1.8x GPU win
+  above was measured while the CPU threads were contended. The GPU beats one CPU thread in
+  run 1 (1.13 against 2.11 ms) but not in run 2 (2.38 against 1.86 ms): its time varies
+  between processes.
 - Not built: `CommMonoid`, laws in traits (poly), the licence (other bracketings,
   atomics), the trust-report line for reductions, several sources, `chunksExact` sources.
 
@@ -5438,6 +5446,16 @@ in the commit.
   `CLEVER_SEED` once instead of at every reading.
 - 2026-11-13 (`kv`): §3.4: `==`/`!=` on a smart-cast `x != null` of a type with an `Eq`
   impl (a heap enum) compares through the impl (it was refused as if there were none).
+- 2026-11-13 (`quietbench`): §0.3 rule 8, §5.4, §5.7, §10.9, §6.12.7: the full scoreboard
+  with competitors, fork-join against rayon, tasks against tokio, GPU n-body and reduction,
+  and the compile time of `lib/crypto` re-measured at 46b599a on a quiet host (load 3.8-5.9;
+  docs/perf/SCOREBOARD.md "Quiet run", superseding the provisional 2026-11-11 table).
+  SHA3-256 and ML-KEM-768 are now a win or tie against Rust `sha3` and libcrux (they were
+  losses of 1.23-1.60x); the remaining losses are SHA-256 64 B and SHA-512 1 MiB against
+  Rust's hardware `sha2` (about 6%), X25519 against AWS-LC `_alt` (6.7%), canonical Poseidon2
+  (3.5x), P-256 against AWS-LC's assembly (1.62x) and the BLS12-381 pairing against `blst`
+  (1.28x). The §5.4 GPU reduction win over 18 CPU threads does not hold on a quiet host
+  (note added there). Translation validation costs +18.5-19.1% of compile time.
 
 ## 16. curvekit: fields and curves
 

@@ -17,41 +17,168 @@ Protocol: a fresh process per sample, the order alternating and reversed every o
 and end. A ratio within 5% of 1 is a tie; `REGRESSION` needs a paired median above 1.05 and
 at least two thirds of the rounds lost.
 
-Raw data of the runs below is in `out/scoreboard/` of the run's worktree (not committed):
-`full2.json` (the table), `bisect.json` (the bisection).
+Raw data: the quiet run below is `out/scoreboard/quiet.json` / `quiet.md` and `out/quiet/` of
+the main checkout; the 2026-11-11 runs are `full2.json` (the table) and `bisect.json` (the
+bisection) of the `scoreboard` worktree (none committed).
 
-## Status of these numbers: provisional
+## Quiet run (2026-11-13)
 
-Both runs were made on 2026-11-11 while other agents built and tested in parallel. The
-table's run started at load 7-10 and **ended at load 52**: absolute times are inflated
-(compare X25519, 21.8 us here against 12.5 us on a quiet host in docs/perf/SOTA.md), and
-ratios from the later rows are noisier than the protocol intends. Re-run on a quiet host
-before quoting a ratio near 1.05. Verdicts far from 1 (ML-KEM, SHA3, the MSM wins) are
-large enough not to change.
+Main at **46b599a**, Apple M5 Max (6 P + 12 E cores), macOS 27.3, Apple clang 21.0.0, Clever
+C at `-O3 -mcpu=native`. Every agent stream paused; the only other load was the user's
+desktop applications. One session under the host benchmark lock; each benchmark started only
+when the 1-minute load average was below 6. Load (1 / 5 / 15 min) at the start and end of
+each run:
 
-## Clever against the state of the art (`full2.json`)
+| Run | Start | End |
+|---|---|---|
+| `python3 bench/scoreboard.py --competitors --rounds 15` (all 37 rows) | 5.93 / 11.74 / 14.49 | 4.72 / 9.02 / 12.95 (per row 4.4-5.2) |
+| `bench/forkjoin/run.sh 7` | 4.72 / 9.02 / 12.95 | 5.40 / 8.53 / 12.57 |
+| `bench/tasks/run.sh` (best of 5) | 5.40 / 8.53 / 12.57 | 5.19 / 8.38 / 12.46 |
+| `bench/gpu/run.sh` (n-body, 16,384 bodies) | 5.19 / 8.38 / 12.46 (first, cold); 3.82-4.00 (three reruns, best of 7) | 5.49 / 8.39 / 12.44 |
+| `tools/bench_gpu/run_reduce.sh` (2^24 `U64`, medians of 9), two runs | 5.49 / 8.39 / 12.44; 3.84 / 5.67 / 10.15 | the same |
+| compile time, `clever c` over `lib/crypto` | 5.49 / 8.39 / 12.44 | 4.09 / 5.98 / 10.47 |
 
-Clever time / competitor time; below 1 means Clever is faster.
+These numbers supersede the provisional 2026-11-11 table (taken at load 7-52), which is
+removed. The self-comparison of 2026-11-11 below was not re-run.
 
-| Row | Competitor (fastest configuration) | Ratio | Verdict |
-|---|---|---:|---|
-| SHA-256 64 B / 1 KiB / 1 MiB | Rust `sha2` hw, OpenSSL EVP | 1.06 / 0.99 / 1.01 vs Rust; 0.94 / 0.99 / 1.00 vs OpenSSL | tie (a loss to Rust at 64 B) |
-| SHA-512 64 B / 1 KiB / 1 MiB | Rust `sha2` hw, OpenSSL EVP | 0.98 / 1.06 / 1.07 vs Rust; 0.99 / 1.02 / 1.05 vs OpenSSL | loss at 1 KiB and above |
-| BLAKE2b 64 B / 1 KiB / 1 MiB | `blake2b_simd` | 1.05 / 1.04 / 1.05 | tie, at the edge |
-| SHA3-256 64 B / 1 KiB / 1 MiB | Rust `sha3` | 1.23 / 1.28 / 1.29 | **loss** |
-| X25519 | dalek; AWS-LC `_alt` | 0.60; 1.07 | win; loss |
-| Ed25519 verify | dalek; AWS-LC `_alt` | 0.90; 1.06 | win; loss |
-| ML-KEM-768 keygen / encaps / decaps | `libcrux-ml-kem` 0.0.11, NEON | 1.52 / 1.60 / 1.57 | **loss** |
-| Poseidon2 (canonical / lazy) | `qp-poseidon-core` 3.1.0 | 3.10 / 0.97 | loss / tie |
-| Fp multiply / square / throughput | Zakura (aarch64 asm) | 1.10 / 1.10 / 1.14 | loss |
-| Fq multiply / square / throughput | Zakura (aarch64 asm) | 1.04 / 1.01 / 1.07 | tie / tie / loss |
-| Vesta MSM 256 / 2,048 / 16,384 | Zakura generic, one thread | 0.78 / 0.85 / 0.88 | **win** |
-| Fixed-base MSM 256 / 2,048 | Zakura prepared | 0.87 / 0.94 | **win** |
+### Clever against the state of the art
 
-The Pasta field rows disagree with the quiet-host tie in docs/perf/SOTA.md (multiply latency
-9.77 against Zakura's 9.7 ns); with the load of this run, re-measure before believing them.
+Medians of 15 rounds; ratio = the median of paired ratios Clever / competitor (below 1:
+Clever faster), with the rounds Clever won. Within 5% of 1 is a tie.
 
-## Clever against itself: one regression since wave 1
+| Row | Clever | Competitor | Competitor time | Ratio | Clever won | Verdict |
+|---|---:|---|---:|---:|---:|---|
+| SHA-256, 64 B | 50.49 ns | Rust `sha2` hw / OpenSSL EVP | 47.45 / 50.95 ns | 1.063 / 0.994 | 0 / 13 | loss / tie |
+| SHA-256, 1 KiB | 355.5 ns | Rust `sha2` hw / OpenSSL EVP | 352.9 / 358.1 ns | 1.007 / 0.997 | 3 / 8 | tie / tie |
+| SHA-256, 1 MiB | 334.8 us | Rust `sha2` hw / OpenSSL EVP | 330.9 / 337.3 us | 1.001 / 1.000 | 7 / 8 | tie / tie |
+| SHA-512, 64 B | 81.77 ns | Rust `sha2` hw / OpenSSL EVP | 83.30 / 81.44 ns | 0.977 / 1.010 | 15 / 4 | tie / tie |
+| SHA-512, 1 KiB | 664.8 ns | Rust `sha2` hw / OpenSSL EVP | 647.4 / 657.2 ns | 1.035 / 1.019 | 1 / 1 | tie / tie |
+| SHA-512, 1 MiB | 624.5 us | Rust `sha2` hw / OpenSSL EVP | 596.9 / 608.7 us | 1.058 / 1.038 | 0 / 1 | loss / tie |
+| BLAKE2b-512, 64 B | 89.93 ns | `blake2b_simd` | 86.48 ns | 1.046 | 0 | tie (at the edge) |
+| BLAKE2b-512, 1 KiB | 696.6 ns | `blake2b_simd` | 661.3 ns | 1.035 | 2 | tie |
+| BLAKE2b-512, 1 MiB | 677.9 us | `blake2b_simd` | 656.8 us | 1.028 | 0 | tie |
+| SHA3-256, 64 B | 123.9 ns | Rust `sha3` (`asm`) | 136.9 ns | 0.905 | 15 | **win** |
+| SHA3-256, 1 KiB | 1,001 ns | Rust `sha3` (`asm`) | 1,026 ns | 0.974 | 15 | tie |
+| SHA3-256, 1 MiB | 974.3 us | Rust `sha3` (`asm`) | 989.5 us | 0.978 | 14 | tie |
+| X25519 | 12.56 us | dalek / AWS-LC `_alt` | 18.88 / 11.75 us | 0.666 / 1.067 | 15 / 1 | **win** / loss |
+| Ed25519 verify | 19.00 us | dalek / AWS-LC `_alt` | 21.58 / 19.49 us | 0.870 / 0.979 | 15 / 14 | **win** / tie |
+| ChaCha20-Poly1305 seal, 64 B / 1 KiB / 1 MiB | 131.6 ns / 717.6 ns / 350.7 us | none yet | | | | |
+| ML-KEM-768 keygen | 6.59 us | `libcrux-ml-kem` 0.0.11, NEON | 10.07 us | 0.659 | 15 | **win** |
+| ML-KEM-768 encaps | 7.51 us | `libcrux-ml-kem` 0.0.11, NEON | 8.42 us | 0.894 | 15 | **win** |
+| ML-KEM-768 decaps | 8.32 us | `libcrux-ml-kem` 0.0.11, NEON | 8.98 us | 0.925 | 15 | **win** |
+| Poseidon2, canonical | 2,676 ns | `qp-poseidon-core` 3.1.0 | 764 ns | 3.506 | 0 | **loss** |
+| Poseidon2, lazy reduction | 670 ns | `qp-poseidon-core` 3.1.0 | 762 ns | 0.884 | 15 | **win** |
+| Pasta Fp multiply latency | 11.34 ns | Zakura (aarch64 asm) | 11.65 ns | 0.974 | 13 | tie |
+| Pasta Fp square latency | 11.16 ns | Zakura | 11.74 ns | 0.950 | 15 | tie (at the edge) |
+| Pasta Fp multiply throughput | 7.53 ns | Zakura | 7.43 ns | 1.023 | 3 | tie |
+| Pasta Fq multiply latency | 12.02 ns | Zakura | 12.22 ns | 0.968 | 13 | tie |
+| Pasta Fq square latency | 10.38 ns | Zakura | 10.89 ns | 0.948 | 15 | win |
+| Pasta Fq multiply throughput | 6.98 ns | Zakura | 6.85 ns | 1.029 | 1 | tie |
+| Vesta MSM 256, one thread | 623 us | Zakura generic | 838 us | 0.742 | 15 | **win** |
+| Vesta MSM 2,048, one thread | 3,792 us | Zakura generic | 4,569 us | 0.833 | 15 | **win** |
+| Vesta MSM 16,384, one thread | 24,319 us | Zakura generic | 28,016 us | 0.874 | 15 | **win** |
+| Fixed-base MSM 256 | 621 us | Zakura prepared | 717 us | 0.857 | 15 | **win** |
+| Fixed-base MSM 2,048 | 4,170 us | Zakura prepared | 4,619 us | 0.904 | 13 | **win** |
+| Fixed-base MSM 16,384 | 21,858 us | none | | | | |
+| secp256k1 ECDH | 19.79 us | RustCrypto `k256` / AWS-LC | 22.75 / 87.08 us | 0.869 / 0.225 | 15 / 15 | **win** / **win** |
+| P-256 ECDH | 37.49 us | RustCrypto `p256` / AWS-LC (P-256 asm) | 76.01 / 23.25 us | 0.490 / 1.616 | 15 / 0 | **win** / **loss** |
+| BLS12-381 pairing | 394.7 us | `blst` 0.3.16 asm | 314.2 us | 1.276 | 0 | **loss** |
+
+What changed against the provisional table: SHA3-256 (was 1.23-1.29, a loss) and ML-KEM-768
+(was 1.52-1.60, a loss) are now a win or tie, after the work that landed since 2026-11-11
+(f651092 there, 46b599a here); the Pasta field rows are ties, as docs/perf/SOTA.md measured on
+a quiet host; X25519 is 12.56 us as there. The losses that remain: SHA-256 at 64 B and
+SHA-512 at 1 MiB against Rust's hardware `sha2` (5.8-6.3%), X25519 against AWS-LC's
+assembly (6.7%), canonical Poseidon2 (3.5x; the lazy form wins), P-256 against AWS-LC's
+P-256 assembly (1.62x) and the BLS12-381 pairing against `blst`'s assembly (1.28x).
+
+### Fork-join against rayon (`bench/forkjoin/run.sh 7`)
+
+Best of 7; 1 thread and 18 threads (`CLEVER_THREADS` / `RAYON_NUM_THREADS`); last column
+Clever / rayon at 18 threads (above 1: Clever slower).
+
+| Program | size | cut | Rust side | Clever 1 | Clever 18 | speedup | rayon 1 | rayon 18 | speedup | C/R at 18 |
+|---|---|---|---|---:|---:|---:|---:|---:|---:|---:|
+| fib | 30 | 0 | fib | 6.24 ms | 0.64 ms | 9.8x | 9.54 ms | 0.65 ms | 14.7x | 0.98 |
+| fib | 35 | 0 | fib | 65.21 ms | 6.36 ms | 10.3x | 121.59 ms | 7.09 ms | 17.1x | 0.90 |
+| fib | 35 | 22 | fib | 32.14 ms | 1.28 ms | 25.1x | 21.44 ms | 1.11 ms | 19.4x | 1.16 |
+| sort | 1,000,000 | 8192 | sort | 69.57 ms | 10.03 ms | 6.9x | 66.49 ms | 11.24 ms | 5.9x | 0.89 |
+| sort | 10,000,000 | 16384 | sort | 664.47 ms | 109.64 ms | 6.1x | 632.18 ms | 115.85 ms | 5.5x | 0.95 |
+| sort | 10,000,000 | 16384 | `par_sort_unstable` | 652.07 ms | 115.27 ms | 5.7x | 302.61 ms | 30.23 ms | 10.0x | 3.81 |
+| tree | 22 | 10 | tree | 4.91 ms | 0.30 ms | 16.5x | 8.89 ms | 0.53 ms | 16.9x | 0.57 |
+| tree | 24 | 10 | tree | 19.85 ms | 1.14 ms | 17.4x | 35.77 ms | 1.85 ms | 19.3x | 0.62 |
+| tree | 24 | 10 | boxtree | 17.89 ms | 1.11 ms | 16.1x | 43.82 ms | 5.09 ms | 8.6x | 0.22 |
+| enumtree | 22 | 10 | boxtree | 8.61 ms | 1.21 ms | 7.1x | 14.34 ms | 1.44 ms | 10.0x | 0.84 |
+| enumtree | 24 | 10 | boxtree | 36.79 ms | 4.19 ms | 8.8x | 63.55 ms | 4.44 ms | 14.3x | 0.94 |
+| queens | 12 | 3 | queens | 5.35 ms | 0.28 ms | 19.1x | 5.35 ms | 0.41 ms | 13.1x | 0.69 |
+| queens | 13 | 3 | queens | 27.83 ms | 1.41 ms | 19.8x | 28.07 ms | 1.65 ms | 17.0x | 0.85 |
+| queens | 14 | 3 | queens | 141.35 ms | 8.21 ms | 17.2x | 149.00 ms | 8.64 ms | 17.2x | 0.95 |
+
+At 18 threads Clever is level with or faster than rayon on every row but fib with a
+sequential cutoff (1.16) and the comparison against rayon's library sort (3.81: a different
+algorithm, as in SPEC-v3 §10.9).
+
+### Suspend tasks against tokio (`bench/tasks/run.sh`)
+
+Best of 5; `sim` is the seeded single-thread scheduler; last column Clever / tokio at 18
+threads.
+
+| Program | a | b | c | sim | Clever 1 | Clever 18 | speedup | tokio 1 | tokio 18 | speedup | C/T at 18 |
+|---|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| crawl | 20000 | 16 | 2000 | 44.39 ms | 38.84 ms | 32.81 ms | 1.2x | 38.94 ms | 53.54 ms | 0.7x | 0.61 |
+| crawl | 20000 | 16 | 200 | 11.86 ms | 6.18 ms | 20.79 ms | 0.3x | 6.30 ms | 17.83 ms | 0.4x | 1.17 |
+| pipeline | 20000 | 2000 | 0 | 159.79 ms | 143.94 ms | 40.53 ms | 3.6x | 143.95 ms | 83.69 ms | 1.7x | 0.48 |
+| fanout | 2000 | 20000 | 0 | 37.72 ms | 36.13 ms | 2.50 ms | 14.4x | 42.63 ms | 2.50 ms | 17.0x | 1.00 |
+| fanout | 20000 | 200 | 0 | 252.86 ms | 4.23 ms | 8.51 ms | 0.5x | 9.25 ms | 11.29 ms | 0.8x | 0.75 |
+
+The one loss is the crawler with ~0.2 us of work a page (1.17), where both runtimes are
+slower on 18 threads than on one.
+
+### GPU (Metal)
+
+**n-body** (`bench/gpu/run.sh 16384 7`, all-pairs accelerations of 16,384 bodies, three runs
+at load 3.8-4.0):
+
+| Build | Best time | Pairs/ns | Against exact |
+|---|---:|---:|---|
+| GPU, exact `F32` | 10.47-10.80 ms | 24.9-25.7 | checksum equal to the CPU's |
+| GPU, `FastF32` | 2.28-2.32 ms | 115.9-117.7 | up to 20,224 ulps |
+| CPU, `clever c`, one core | 201.6-204.3 ms | 1.31-1.33 | checksum equal |
+
+The first run of the session (best of 5, a cold GPU) took 27.2 ms exact and 5.28 ms
+`FastF32`; the reruns match SPEC-v3 §5.7's 10.50-10.53 ms and 2.29-2.33 ms.
+
+**Reduction** (`tools/bench_gpu/run_reduce.sh`, max of 2^24 `U64`, medians of 9, best in
+parentheses; all 2^24-element checks equal the C models):
+
+| Run | GPU (process with 1 CPU thread) | CPU `par reduce`, 1 thread | GPU (process with 18) | CPU `par reduce`, 18 threads |
+|---|---:|---:|---:|---:|
+| 1 (load 5.5) | 1.13 ms (0.96) | 2.11 ms (1.92) | 1.17 ms (0.98) | 0.83 ms (0.69) |
+| 2 (load 3.8) | 2.38 ms (2.28) | 1.86 ms (1.82) | 1.86 ms (0.97) | 0.82 ms (0.71) |
+
+On a quiet host the 18-thread CPU reduction beats the GPU (0.82-0.83 ms against 1.17-1.86
+ms median; 0.69-0.71 against 0.97-0.98 best). SPEC-v3 §5.4's "the GPU reduction beats the
+18-thread CPU (1.1-1.8x)" was measured at load 6.7-16, where the CPU threads were contended;
+it does not hold on a quiet host. The GPU's time varies between processes (best 0.96-0.98 ms
+in three of the four, 2.28 ms in one).
+
+### Compile time
+
+`clever c` over the 20 programs of `lib/crypto`, without and with translation validation
+(`--tv=off` / `--tv=on`), alternating, three runs:
+
+| | `--tv=off` | `--tv=on` | Change |
+|---|---:|---:|---:|
+| Sum of the per-file means | 32.81 s | 39.06 s | +19.1% |
+| Sum of the per-file best | 30.71 s | 36.38 s | +18.5% |
+
+Largest files (mean, off / on): `ecdsa.clv` 10.14 / 12.24 s, `bls12381.clv` 6.36 / 8.03 s,
+`montfield.clv` 4.64 / 5.84 s, `vesta.clv` 3.66 / 3.88 s, `ed448.clv` 1.82 / 2.14 s,
+`x448.clv` 1.32 / 1.72 s (+29.7%, the largest increase); every other file is under 0.6 s.
+The validator's cost is within SPEC-v3 §6.12.7's budget of +20% (measured there as +18%,
+26.0 against 30.8 s at load below 3; the absolute times here are higher at load 4-5.5).
+
+## Clever against itself: one regression since wave 1 (2026-11-11, provisional, not re-run)
 
 Against the start of wave 1 (`pre-w1`, parent of 71eaa66) and of wave 2 (`pre-w2`, parent of
 d6aa818), current main (f651092) is the same or faster on every row except two:
@@ -80,5 +207,7 @@ pass off) is involved. Not fixed here.
 
 ## Not covered yet
 
-The threaded MSMs, the Metal kernels, SHAKE, SHA3-512, and the JS and wasm targets
-(docs/perf/JS.md has the JS numbers).
+In `bench/scoreboard.py`: the threaded MSMs, SHAKE, SHA3-512, the JS and wasm targets
+(docs/perf/JS.md has the JS numbers), and competitors for the ChaCha20-Poly1305 seal and the
+fixed-base MSM at 16,384 terms. Of the Metal kernels only n-body and the reduction are timed
+above (not the GPU Poseidon2 or MSM bucket sums of `tools/bench_gpu`).
