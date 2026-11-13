@@ -3155,10 +3155,12 @@ arguments and the same memory. (An input that is an interpreter error, such as a
   it visits direct calls, the base its callee's locals were renamed by (`base + id`) and the
   first trap site of the copy. The checker expands exactly those calls in the input itself,
   by the meaning of a call (the callee's body over the fresh locals, parameters bound to
-  the arguments, each `ret` a copy of the results and a branch to the end of the copy), and
-  compares the expanded input with the output: a wrong callee, argument, renaming or return
-  makes them differ. If the comparison fails, the function is checked again from the input
-  after inlining, and the report says inlining was not validated for it.
+  the arguments, each `ret` a copy of the results and a branch to the end of the copy, the
+  callee's stack buffers moved to the prologue and zero-filled in place), and inlining is
+  validated when the expansion is exactly the inliners' output: a wrong callee, argument,
+  renaming, return or trap site makes them differ. The rest is then checked symbolically
+  from the inlined function (`Validate.checkFunc` can also take the logs and compare the
+  expanded input symbolically; the tests use it).
 - A dropped `assume` of the input is a fact on both sides from that point (an input that
   violates it is an interpreter error and constrains nothing).
 - A join gives each slot, region and the world a node `phi(join, values on the incoming
@@ -3201,7 +3203,7 @@ are therefore "validated (unproved checker, proven value rules)".
 | `stripGhost` | validated (ghost code skipped: Lower's contract) |
 | `dropZeroFills` | validated (unproved checker) |
 | `sched` (C) | validated per build by its own unproved checker (SPEC-v2 §6.2) |
-| inlining (`inlineAlways`, `inlineBody`) | validated (unproved checker; the passes emit a certificate), per function; where the check fails the rest is validated from the inlined input |
+| inlining (`inlineAlways`, `inlineBody`) | validated (unproved checker: the passes emit a certificate, the checker re-expands the calls and requires the same function) |
 | loop expansion (Lower, SPEC-v2 §7.2) | not validated (tested): it happens while lowering, so there is no Flow input to compare with |
 | `inlineScalars`, `ifConvert` (wasm direct, JS) | not validated (tested) |
 | `cleanup` (folding after legalization, wasm) | not validated (tested) |
@@ -3232,10 +3234,11 @@ optimizer in strict mode on Clever programs. A mutant of the folder's interval r
 
 **6.12.7 Status (stream `validate`, 2026-11-13).** Built as above. Every function of every
 program in `lib/crypto`, `examples/`, `tests/cases/` and `tests/fuzz/regressions/` validates
-on the C, wasm (LLVM), direct wasm and JS routes; inlining validates in every function
-except 17 (the scalar multiplications of `bls12381`, `ecdsa` (P-256, P-384, secp256k1) and
-two of `vesta`, whose inlined window loops the checker does not yet match). Compile time of
-`clever c` on `lib/crypto`: VALIDATE_NUMBERS. Not built: validation of loop expansion (needs a
+on the C, wasm (LLVM), direct wasm and JS routes, inlining included (2,714 functions in
+`lib/crypto` on each of C and wasm). Compile time of
+`clever c` on `lib/crypto` (the 20 programs, summed; mean of 3 runs alternating `--tv=off`
+and `--tv=on`, load below 3, Apple M5 Max): 26.0 s without the validator, 30.8 s with it
+(+18%; the budget is +20%). Not built: validation of loop expansion (needs a
 lowering without expansion to compare with), of the wasm-only steps and of `cleanup`; a
 proof of the walker (needs a total Flow semantics).
 

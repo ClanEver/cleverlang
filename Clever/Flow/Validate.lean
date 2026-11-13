@@ -700,31 +700,38 @@ partial def writesOf (xs : List Inst) : List LocalId := xs.flatMap fun i => matc
 (a store through anything else, a call, a heap operation, `par`). -/
 partial def memWrites (roots : Std.HashMap LocalId LocalId) (xs : List Inst) :
     List LocalId × Bool :=
-  xs.foldl (fun (gs, w) i =>
-    let base (a : Addr) : List LocalId × Bool := match a.base with
-      | .local x => match roots.get? x with
-        | some g => ([g], false)
-        | none => ([], true)
-      | _ => ([], true)
-    let (g, w') := match i with
+  let (gs, w) := go xs (#[], false)
+  (gs.toList, w)
+where
+  go (xs : List Inst) (acc : Array LocalId × Bool) : Array LocalId × Bool :=
+    xs.foldl (fun (gs, w) i =>
+      let base (a : Addr) : Array LocalId × Bool := match a.base with
+        | .local x => match roots.get? x with
+          | some g => (gs.push g, w)
+          | none => (gs, true)
+        | _ => (gs, true)
+      match i with
       | .store _ a _ | .vstore _ _ a _ | .memset a .. | .fillBytes a .. | .memcpy a .. | .copyBytes a .. =>
         base a
-      | .call .. | .halloc .. | .hfree .. | .par .. => ([], true)
+      | .call .. | .halloc .. | .hfree .. | .par .. => (gs, true)
       -- an `alloca` inside the walk (an inlined callee's) makes its buffer zero again
       | .alloca d .. => match roots.get? d with
-        | some g => ([g], false)
-        | none => ([], false)
-      | .block _ b | .loop _ b => memWrites roots b
-      | .ite _ t e =>
-        let (g1, w1) := memWrites roots t
-        let (g2, w2) := memWrites roots e
-        (g1 ++ g2, w1 || w2)
-      | _ => ([], false)
-    (gs ++ g, w || w')) ([], false)
+        | some g => (gs.push g, w)
+        | none => (gs, w)
+      | .block _ b | .loop _ b => go b (gs, w)
+      | .ite _ t e => go e (go t (gs, w))
+      | _ => (gs, w)) acc
+
+/-- `xs` without repetitions, first occurrences in order (linear, unlike `eraseDups`). -/
+def dedup (xs : List Nat) : List Nat :=
+  (xs.foldl (fun (seen, out) x => if seen.contains x then (seen, out) else (seen.insert x, out.push x))
+    ((({} : Std.HashSet Nat)), (#[] : Array Nat))).2.toList
+
+def setOf (xs : List Nat) : Std.HashSet Nat := xs.foldl (·.insert ·) {}
 
 def mutWrites (side : Nat) (xs : List Inst) : M (List LocalId) := do
   let m := (← read).mut_[side]!
-  return (writesOf xs).filter m.contains |>.eraseDups
+  return dedup ((writesOf xs).filter m.contains)
 
 /-- The value of each `key` on each path, merged into the state `base` (which carries the
 pre-join facts). -/
@@ -1014,8 +1021,8 @@ partial def loopBoth (l : String) (body body' : List Inst) (a b : Side) :
   -- what the body may change, per side; narrowed below to what it does change
   let mut wIn ← mutWrites 0 body
   let mut wOut ← mutWrites 1 body'
-  let mut gIn := gIn.eraseDups.filter a.regs.contains
-  let mut gOut := gOut.eraseDups.filter b.regs.contains
+  let mut gIn := (dedup gIn).filter a.regs.contains
+  let mut gOut := (dedup gOut).filter b.regs.contains
   let mut world := worldIn || worldOut
   let mut round := 0
   repeat
@@ -1025,28 +1032,32 @@ partial def loopBoth (l : String) (body body' : List Inst) (a b : Side) :
       fun (x, _, _, _) => cfg.outReads.contains x
     -- a buffer the certificate relates whose input side changes in the loop, while the
     -- output side does not write the scalar: the scalar must still match each iteration
+    let wInS := setOf wIn
+    let wOutS := setOf wOut
+    let gInS := setOf gIn
     let certIdle := cfg.cert.toList.filterMap fun (x, (g, o, w)) =>
-      if gIn.contains g && !wOut.contains x && cfg.outReads.contains x then some (x, g, o, w) else none
+      if gInS.contains g && !wOutS.contains x && cfg.outReads.contains x then some (x, g, o, w) else none
     -- a buffer an inlined callee allocates inside the loop does not exist at its head on
     -- the input side: the scalars standing for it are rewritten before they are read
     let certd := (certd ++ certIdle).filter fun (_, g, _, _) => a.regs.contains g
-    let joint := (wIn ++ wOut).eraseDups.filter fun x =>
+    let joint := (dedup (wIn ++ wOut)).filter fun x =>
       cfg.outReads.contains x && !cfg.cert.contains x && cfg.ty[0]!.contains x
-    let regsBoth := (gIn ++ gOut).eraseDups.filter fun g => a.regs.contains g && b.regs.contains g
+    let jointS := setOf joint
+    let regsBoth := (dedup (gIn ++ gOut)).filter fun g => a.regs.contains g && b.regs.contains g
     let keys : LoopKeys := { joint, certd, regs := regsBoth }
     if round == 1 then checkLoopRel keys a b s!"on entry to loop {l}"
     -- head states
     let mut a' := a
     let mut b' := b
-    for x in (wIn ++ wOut).eraseDups do
-      if joint.contains x then
+    for x in dedup (wIn ++ wOut) do
+      if jointS.contains x then
         let t ← mk (.lphi j x 2) (rngOfTy (← tyOf 0 x))
         a' := bind a' x t
         b' := bind b' x t
       else
-        if wIn.contains x then a' := bind a' x (← mk (.lphi j x 0) (rngOfTy (← tyOf 0 x)))
-        if wOut.contains x then b' := bind b' x (← mk (.lphi j x 1) (rngOfTy (← tyOf 1 x)))
-    for g in (gIn ++ gOut).eraseDups do
+        if wInS.contains x then a' := bind a' x (← mk (.lphi j x 0) (rngOfTy (← tyOf 0 x)))
+        if wOutS.contains x then b' := bind b' x (← mk (.lphi j x 1) (rngOfTy (← tyOf 1 x)))
+    for g in dedup (gIn ++ gOut) do
       let shared := regsBoth.contains g
       if let some r := a'.regs.find? g then
         if gIn.contains g || shared then
@@ -1075,9 +1086,9 @@ partial def loopBoth (l : String) (body body' : List Inst) (a b : Side) :
       let h ← opnd side (if side == 0 then a' else b') (.local x)
       backs.allM fun (ba, bb) => return (← opnd side (if side == 0 then ba else bb) (.local x)) == h
     let fixIn ← wIn.filterM fun x => do
-      if joint.contains x then return (← same 0 x) && (← same 1 x) else same 0 x
+      if jointS.contains x then return (← same 0 x) && (← same 1 x) else same 0 x
     let fixOut ← wOut.filterM fun x => do
-      if joint.contains x then return (← same 0 x) && (← same 1 x) else same 1 x
+      if jointS.contains x then return (← same 0 x) && (← same 1 x) else same 1 x
     let regSame (side : Nat) (g : LocalId) : Bool :=
       let h := ((if side == 0 then a' else b').regs.find? g).map (·.state)
       backs.all fun (ba, bb) => ((if side == 0 then ba else bb).regs.find? g).map (·.state) == h
@@ -1085,8 +1096,10 @@ partial def loopBoth (l : String) (body body' : List Inst) (a b : Side) :
     let fixGOut := gOut.filter fun g => regSame 1 g && (!regsBoth.contains g || regSame 0 g)
     let fixWorld := world && backs.all fun (ba, bb) => ba.world == a'.world && bb.world == b'.world
     if round < 4 && !(fixIn.isEmpty && fixOut.isEmpty && fixGIn.isEmpty && fixGOut.isEmpty && !fixWorld) then
-      wIn := wIn.filter (!fixIn.contains ·)
-      wOut := wOut.filter (!fixOut.contains ·)
+      let fi := setOf fixIn
+      let fo := setOf fixOut
+      wIn := wIn.filter (!fi.contains ·)
+      wOut := wOut.filter (!fo.contains ·)
       gIn := gIn.filter (!fixGIn.contains ·)
       gOut := gOut.filter (!fixGOut.contains ·)
       if fixWorld then world := false
@@ -1435,19 +1448,22 @@ structure Verdict where
   pair  : Option (Func × Func) := none
   deriving Inhabited
 
-/-- The verdict on `g`, the optimizer's output: first against `f0`, the function before
-inlining (with the inliners' logs in `h`); if that fails, against `f`, the function after
-inlining (inlining then stays unvalidated for this function). -/
+/-- The verdict on `g`, the optimizer's output, given `f0`, the function before inlining,
+and `f`, the function after it. The passes after inlining are checked symbolically from
+`f`. Inlining is checked by expanding the calls the inliners' logs name in `f0`
+(`expandInlined`, the meaning of a call): it is validated when that gives `f` exactly. -/
 def verdict (f0 f g : Func) (h : Hints := {}) (keep : Bool := false) : Verdict :=
-  match checkFunc f0 g h with
-  | .ok n => { func := f.name, ok := true, inlining := true, steps := n }
-  | .error e0 =>
-    let h' := { h with module := none, inlAlways := [], inlBody := [] }
-    match checkFunc f g h' with
-    | .ok n => { func := f.name, ok := true, inlWhy := e0, steps := n,
-                 pair := if keep then some (f0, g) else none }
-    | .error e => { func := f.name, ok := false, why := e, inlWhy := e0,
-                    pair := if keep then some (f, g) else none }
+  let (inlining, inlWhy) : Bool × String := match h.module with
+    | some m => match expandInlined m f0 h.inlAlways h.inlBody with
+      | .ok e => if e.body == f.body then (true, "")
+          else (false, "the expansion of the logged calls differs from the inliners' output")
+      | .error e => (false, e)
+    | none => (false, "no log")
+  let h' := { h with module := none, inlAlways := [], inlBody := [] }
+  match checkFunc f g h' with
+  | .ok n => { func := f.name, ok := true, inlining, inlWhy, steps := n }
+  | .error e => { func := f.name, ok := false, why := e, inlining, inlWhy,
+                  pair := if keep then some (f, g) else none }
 
 /-! ## Printing Flow (diagnostics) -/
 
