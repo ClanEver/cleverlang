@@ -5887,8 +5887,32 @@ allocates nothing, and iteration order is ascending key order.
   compiled code tested). Heap accounting changes (a map's buffer is larger than the sorted
   array: about 1.6 times for random insertions of `U64` keys), which no test pins.
 
-Benchmark (`bench/map/run.sh`, `Map<U64, U64>`, random keys from splitmix64, `clever c` with
-clang -O3 against Rust's `BTreeMap` and the sorted array of Map v3.0): see §17.1.1.
+#### 17.1.1 Benchmark
+
+`bench/map/run.sh 5 OLD_CLEVER` (2026-11-13, Apple M5 Max, load below 8, the bench lock held):
+`Map<U64, U64>` with random keys from splitmix64, `clever c` + clang -O3, best of 5, against
+Rust's `std::collections::BTreeMap` (`cargo --release`) doing the same work, and against the
+same file compiled by the compiler before the B+tree (Map v3.0's sorted array, best of 1).
+Every row builds the map first (`insert` is only that; `lookup` adds n lookups, half hits;
+`remove` removes every key in another order; `iterate` adds 10 full iterations).
+
+| op | n | B+tree | sorted array | Rust BTreeMap | tree / Rust | sorted / tree |
+|---|---|---|---|---|---|---|
+| insert | 10^3 | 0.047 ms | 0.328 ms | 0.020 ms | 2.35 | 7.0 |
+| insert | 10^4 | 0.653 ms | 23.9 ms | 0.466 ms | 1.40 | 36.5 |
+| insert | 10^5 | 8.87 ms | 2474 ms | 7.04 ms | 1.26 | 279 |
+| insert | 10^6 | 144 ms | – | 124 ms | 1.15 | – |
+| lookup | 10^5 | 14.7 ms | 2486 ms | 13.1 ms | 1.12 | 169 |
+| lookup | 10^6 | 242 ms | – | 247 ms | 0.98 | – |
+| remove | 10^5 | 27.6 ms | 2936 ms | 15.0 ms | 1.83 | 107 |
+| remove | 10^6 | 377 ms | – | 231 ms | 1.63 | – |
+| iterate | 10^5 | 9.92 ms | 2433 ms | 9.05 ms | 1.10 | 245 |
+| iterate | 10^6 | 157 ms | – | 181 ms | 0.87 | – |
+
+(The sorted array is not run at 10^6: quadratic insertion.) At 10^5–10^6 keys the B+tree is
+within 0.9–1.3× of Rust's `BTreeMap` for insertion, lookup and iteration and 1.6–1.8× for
+removal (rebalancing moves 8-byte words through checked buffer accesses); small maps pay a
+fixed cost per operation (the 48-byte header, a node of 552 bytes for the first key).
 
 ### 17.2 Strings: `lib/std/strings.clv`, `floattext.clv`, `bignum.clv`
 
