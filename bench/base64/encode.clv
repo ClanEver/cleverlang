@@ -1,0 +1,112 @@
+package base64
+
+// RFC 4648 standard alphabet, padded output, no allocation and no overreads.
+// The caller supplies disjoint input/output buffers; the output may be larger
+// than necessary. The returned length excludes a terminator (none is written).
+
+private const ALPHABET: Array<U8, 64> = [
+  65,66,67,68,69,70,71,72,73,74,75,76,77,78,79,80,
+  81,82,83,84,85,86,87,88,89,90,97,98,99,100,101,102,
+  103,104,105,106,107,108,109,110,111,112,113,114,115,116,
+  117,118,119,120,121,122,48,49,50,51,52,53,54,55,56,57,43,47
+]
+
+private inline fun ascii(v: Vec<U8, 16>): Vec<U8, 16> {
+  val t = Vec<U8, 64>(
+    65,66,67,68,69,70,71,72,73,74,75,76,77,78,79,80,
+    81,82,83,84,85,86,87,88,89,90,97,98,99,100,101,102,
+    103,104,105,106,107,108,109,110,111,112,113,114,115,116,117,118,
+    119,120,121,122,48,49,50,51,52,53,54,55,56,57,43,47)
+  lookup64(t, v)
+}
+
+private inline fun encode12(v: Vec<U8, 16>): Vec<U8, 16> {
+  val x = Vec<U16, 8>.from(v.shuffle(1,0,2,1,4,3,5,4,7,6,8,7,10,9,11,10))
+  val hi = ((x >> 10) & Vec<U16, 8>(63,0,63,0,63,0,63,0))
+    | ((x >> 6) & Vec<U16, 8>(0,63,0,63,0,63,0,63))
+  val lo = (x & Vec<U16, 8>(0x03f0,0x003f,0x03f0,0x003f,0x03f0,0x003f,0x03f0,0x003f))
+    *% Vec<U16, 8>(16,256,16,256,16,256,16,256)
+  ascii(Vec<U8, 16>.from(hi | lo))
+}
+
+private inline fun encode48(out: &mut Array<U8, 64>, inp: &Array<U8, 48>) {
+  val (a, b, c) = deinterleave3(Vec<U8, 48>.loadLe(inp, 0))
+  val mask = Vec<U8, 16>.splat(63)
+  interleave4(
+    ascii(a >> 2),
+    ascii(((a << 4) | (b >> 4)) & mask),
+    ascii(((b << 2) | (c >> 6)) & mask),
+    ascii(c & mask)).storeLe(out, 0)
+}
+
+private fun tail(out: &mut Bytes, inp: &Bytes, start: U64, dest: U64): U64
+  requires start <= inp.len
+  requires inp.len <= 0x3fff_ffff_ffff_ffff
+  requires dest <= out.len
+  requires out.len - dest >= ((inp.len - start + 2) / 3) * 4
+{
+  var i = start
+  var j = dest
+  while (inp.len - i >= 3) decreases (inp.len - i) {
+    val a = inp[i].toU32()
+    val b = inp[i + 1].toU32()
+    val c = inp[i + 2].toU32()
+    // the four characters as one little-endian word: one bounds check, one store
+    out.storeLe32(j, ALPHABET[a >> 2].toU32()
+      | (ALPHABET[((a & 3) << 4) | (b >> 4)].toU32() << 8)
+      | (ALPHABET[((b & 15) << 2) | (c >> 6)].toU32() << 16)
+      | (ALPHABET[c & 63].toU32() << 24))
+    i = i + 3
+    j = j + 4
+  }
+  if (i < inp.len) {
+    val a = inp[i].toU32()
+    out[j] = ALPHABET[a >> 2]
+    if (inp.len - i == 2) {
+      val b = inp[i + 1].toU32()
+      out[j + 1] = ALPHABET[((a & 3) << 4) | (b >> 4)]
+      out[j + 2] = ALPHABET[(b & 15) << 2]
+    } else {
+      out[j + 1] = ALPHABET[(a & 3) << 4]
+      out[j + 2] = 61
+    }
+    out[j + 3] = 61
+    j = j + 4
+  }
+  j
+}
+
+export fun base64_scalar(out: &mut Bytes, inp: &Bytes): U64
+  requires inp.len <= 0x3fff_ffff_ffff_ffff
+  requires out.len >= ((inp.len + 2) / 3) * 4
+{
+  tail(out, inp, 0, 0)
+}
+
+export fun base64_encode(out: &mut Bytes, inp: &Bytes): U64
+  requires inp.len <= 0x3fff_ffff_ffff_ffff
+  requires out.len >= ((inp.len + 2) / 3) * 4
+{
+  if (inp.len < 16) { return tail(out, inp, 0, 0) }
+  val blocks = inp.len / 48
+  for (k, src in inp.sub(0, blocks * 48).chunksExact(48), dst in out.sub(0, blocks * 64).chunksExact(64)) {
+    encode48(dst, src)
+  }
+  var i = blocks * 48
+  var j = blocks * 64
+  while (inp.len - i >= 16) decreases (inp.len - i) {
+    encode12(Vec<U8, 16>.loadLe(inp, i)).storeLe(out, j)
+    i = i + 12
+    j = j + 16
+  }
+  // fewer than 16 bytes are left. With 7 or more, one more vector step that ends as close
+  // to the end as a 16-byte load allows (it rewrites output already written with the same
+  // bytes) leaves at most 6 for the scalar tail.
+  if (inp.len - i >= 7) {
+    val p = ((inp.len - 16) / 3) * 3
+    encode12(Vec<U8, 16>.loadLe(inp, p)).storeLe(out, (p / 3) * 4)
+    i = p + 12
+    j = (p / 3) * 4 + 16
+  }
+  tail(out, inp, i, j)
+}
