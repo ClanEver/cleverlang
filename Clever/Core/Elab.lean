@@ -2941,6 +2941,7 @@ partial def elabExprCore (e : Syntax.Expr) (exp : Option Ty) : ElabM Expr := do
     let .uint w := lt | throwAt p s!"`Vec<T, N>` needs T in U8, U16, U32 or U64, found {lt}"
     if m == some "loadLe" || m == some "loadBe" || m == some "load" then
       return ← elabVecLoad p w n (m.getD "") args exp
+    if m == some "loadPartial" then return ← elabVecLoadPartial p w n args exp
     elabPrim p (m.getD "") (.vecStatic w n) (args.map (·.value)) exp
       (if m.isSome then s!"`Vec<{lt}, {n}>.{m.getD ""}`" else s!"`Vec<{lt}, {n}>(..)`")
   | .strLit p texts es => elabTemplate p texts es exp
@@ -6761,6 +6762,77 @@ partial def elabVecStore (p : Pos) (recv : Syntax.Expr) (m : String) (args : Lis
   expectTy p exp .unit
   pure (.sliceOp .unit p (.vstore w n (m == "storeBe") elems) [pl] [v, o'] checked)
 
+/-- `Vec<T, N>.loadPartial(s, i, k)` (v1 §7.1): lanes `0 .. k-1` are the elements
+`i .. i+k-1` of `s` and the other lanes are 0. It is this block, so it reads nothing outside
+those `k` elements and its checks are the ones of `sub` (`k > N`, or the range outside `s`,
+is the trap `index out of bounds`):
+
+    { val o = i; val c = k
+      var t: Array<T, N> = [0; N]
+      t.sub(0, c).copyFrom(s.sub(o, c))
+      Vec<T, N>.load(t, 0) } -/
+partial def elabVecLoadPartial (p : Pos) (w : Width) (n : Nat) (args : List Syntax.Arg)
+    (exp : Option Ty) : ElabM Expr := do
+  let t := Ty.vec w n
+  let what := s!"`{t}.loadPartial`"
+  if args.any (·.name.isSome) then throwAt p s!"{what} takes positional arguments"
+  let [b, o, k] := args.map (·.value)
+    | throwAt p s!"{what} takes 3 arguments: `{t}.loadPartial(place, index, count)`"
+  -- the place as `load` wants it, for its messages; nothing of this elaboration is kept
+  let saved ← get
+  let _ ← elabVecAccess w n what true b o
+  set saved
+  let A (e : Syntax.Expr) : Syntax.Arg := .mk p none e
+  let I (x : String) : Syntax.Expr := .ident p x
+  let zero : Syntax.Expr := .intLit p 0 none
+  let lane : Syntax.TypeExpr := .named p s!"U{w.bits}"
+  let u64 : Syntax.TypeExpr := .named p "U64"
+  elabExpr (.block p [
+    .valDecl p "vp$o" (some u64) o,
+    .valDecl p "vp$c" (some u64) k,
+    .varDecl p "vp$t" (some (.array p lane (.lit n))) (.arrayRepeat p zero (.lit n)),
+    .expr p (.methodCall p (.methodCall p (I "vp$t") "sub" [A zero, A (I "vp$c")]) "copyFrom"
+      [A (.methodCall p b "sub" [A (I "vp$o"), A (I "vp$c")])]),
+    .expr p (.vecCons p lane (.intArg p n) (some "load") [A (I "vp$t"), A zero])]) exp
+
+/-- `v.storePartial(s, i, k)` (v1 §7.1): the elements `i .. i+k-1` of `s` become the lanes
+`0 .. k-1` of `v`; nothing else is written. The vector is evaluated first, as for `store`.
+It is this block, with the checks of `sub`:
+
+    { val x = v; val o = i; val c = k
+      var t: Array<T, N> = [0; N]
+      x.store(t, 0)
+      s.sub(o, c).copyFrom(t.sub(0, c)) } -/
+partial def elabVecStorePartial (p : Pos) (recv : Syntax.Expr) (args : List Syntax.Arg)
+    (exp : Option Ty) : ElabM Expr := do
+  -- the receiver's type and the place as `store` wants it, for the messages; nothing of
+  -- these elaborations is kept
+  let saved ← get
+  let v ← elabExpr recv none
+  let .vec w n := v.ty | throwAt p s!"unknown method `storePartial` on a value of type {v.ty} (it stores a Vec: `v.storePartial(place, index, count)`)"
+  let what := "`storePartial`"
+  if args.any (·.name.isSome) then throwAt p s!"{what} takes positional arguments"
+  let [b, o, k] := args.map (·.value)
+    | throwAt p s!"{what} takes 3 arguments: `v.storePartial(place, index, count)`"
+  let (_, kind, _, _) ← elabVecAccess w n what true b o
+  match kind with
+  | some .var | some (.param .refMut) => pure ()
+  | kind => throwAt p s!"cannot write through `{syntaxRoot b}` with `storePartial`: it is {describeKind kind}"
+  set saved
+  let A (e : Syntax.Expr) : Syntax.Arg := .mk p none e
+  let I (x : String) : Syntax.Expr := .ident p x
+  let zero : Syntax.Expr := .intLit p 0 none
+  let lane : Syntax.TypeExpr := .named p s!"U{w.bits}"
+  let u64 : Syntax.TypeExpr := .named p "U64"
+  elabExpr (.block p [
+    .valDecl p "vp$v" none recv,
+    .valDecl p "vp$o" (some u64) o,
+    .valDecl p "vp$c" (some u64) k,
+    .varDecl p "vp$t" (some (.array p lane (.lit n))) (.arrayRepeat p zero (.lit n)),
+    .expr p (.methodCall p (I "vp$v") "store" [A (I "vp$t"), A zero]),
+    .expr p (.methodCall p (.methodCall p b "sub" [A (I "vp$o"), A (I "vp$c")]) "copyFrom"
+      [A (.methodCall p (I "vp$t") "sub" [A zero, A (I "vp$c")])])]) exp
+
 /-- `recv.m(args)` on a value whose type head `H` has an extension function `H.m` (`H$m`), or on a
 capability whose member `m` exists (SPEC-v3 §4.4): the call `R$m(recv, args)`. -/
 partial def elabExtMethod? (p : Pos) (recv : Syntax.Expr) (m : String) (args : List Syntax.Arg)
@@ -6946,6 +7018,7 @@ partial def elabMethod (p : Pos) (recv : Syntax.Expr) (m : String) (args : List 
   | none => do
     if m == "storeLe" || m == "storeBe" || m == "store" then
       return ← elabVecStore p recv m args exp
+    if m == "storePartial" then return ← elabVecStorePartial p recv args exp
     -- a method of the primitive registry (`x.lane(i)`, `a.eq(b)`, ...)
     if args.any (·.name.isSome) then throwAt p s!"unknown method `{m}`"
     let hint := if ["rotl", "rotr", "mulWide", "mulHi", "addCarry", "subBorrow", "select",

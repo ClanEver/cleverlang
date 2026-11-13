@@ -742,6 +742,8 @@ Lane 0 is the lowest-addressed lane in memory.
 | `Vec<T,N>.loadLe(b, off)`, `Vec<T,N>.loadBe(b, off)` | | from a byte place; each lane little/big-endian |
 | `a.storeLe(b, off)`, `a.storeBe(b, off)` | | to a `&mut` byte place |
 | `Vec<T,N>.load(s, i)`, `a.store(s, i)` | | lanes ↔ elements `i..i+N-1` of a slice place of `T` |
+| `Vec<T,N>.loadPartial(s, i, k)` | | lanes `0..k-1` = elements `i..i+k-1` of a slice place of `T`; lanes `k..N-1` = 0; `k <= N` |
+| `a.storePartial(s, i, k)` | | elements `i..i+k-1` of a `&mut` slice place of `T` = lanes `0..k-1`; no other element is written; `k <= N` |
 | `eor3(a, b, c)`, `rax1(a, b)`, `xar(a, b, k)`, `bcax(a, b, c)` | `Vec<U64, 2>` | `a^b^c`; `a ^ rotl(b, 1)`; `rotr(a ^ b, k)`, constant `k`; `a ^ (b & ~c)` |
 
 The spellings are exactly these: the forms written `f(a, …)` are functions, not methods
@@ -810,6 +812,31 @@ bound on the side of `a`'s sign. Tests: `tests/cases/vec_minmax` (every backend;
 lane type, with every pair of the edge lanes of §7.6), `err_vec_blend_bool`,
 `err_vec_blend_type`, `err_vec_min_scalar`, `err_vec_max_method`, `err_vec_addsat_mixed`.
 
+`loadPartial` and `storePartial` (amendment, 2026-11-14) are the load and the store for the
+end of a buffer: `k` elements, where `k` is a run-time value from 0 to `N`. They read and
+write the `k` elements `i .. i+k-1` and nothing else, so a tail needs no padding and no
+copy by hand, and the bounds guarantee is the usual one: the trap `index out of bounds`
+iff `k > N` or the `k` elements are not inside the place (§7.3). They exist in the element
+form only (a place with elements of the lane type; bytes for `Vec<U8, N>`); wider lanes
+over bytes are `Vec<T, N>.from(Vec<U8, M>.loadPartial(b, i, k))`. They are not
+primitives but blocks of existing operations, which every backend already has:
+
+```
+Vec<T, N>.loadPartial(s, i, k)          v.storePartial(s, i, k)
+{ val o = i; val c = k                  { val x = v; val o = i; val c = k
+  var t: Array<T, N> = [0; N]             var t: Array<T, N> = [0; N]
+  t.sub(0, c).copyFrom(s.sub(o, c))       x.store(t, 0)
+  Vec<T, N>.load(t, 0) }                  s.sub(o, c).copyFrom(t.sub(0, c)) }
+```
+
+The index is evaluated before the count, and both before the checks; a store evaluates
+the vector first. In C this is a `memcpy` of `k` elements into or out of a vector on the
+stack: NEON has no load or store with a run-time length, so there is no single
+instruction to name (AVX-512 and SVE have masked ones; they are not used). Tests:
+`tests/cases/vec_partial` (every backend; every count from 0 to `N + 1`, places that end
+inside the vector), `err_vec_loadpartial_args`, `err_vec_loadpartial_elems`,
+`err_vec_storepartial_ref`, `err_vec_storepartial_type`, `err_vec_storepartial_elems`.
+
 `deinterleave3` and `interleave4` (amendment, 2026-11-13) split and merge byte streams that
 take turns in memory (RGB pixels, the 3-to-4 regrouping of Base64). Both are pure and never
 trap. `Vec<U8, 48>` is a vector shape for this purpose alone (384 bits, bytes only; every
@@ -846,6 +873,7 @@ table, total, never traps. Reference: `VecPrim.eval`.
 |---|---|
 | `loadLe` / `loadBe` / `storeLe` / `storeBe` at byte offset `off` | `off > b.len \|\| N * bytes(T) > b.len - off` |
 | `load` / `store` at element `i` | `i > s.len \|\| N > s.len - i` |
+| `loadPartial` / `storePartial` of `k` elements at element `i` | `k > N \|\| i > s.len \|\| k > s.len - i` |
 
 Store evaluates the vector, then the place and offset, then checks, then writes.
 

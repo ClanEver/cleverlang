@@ -1,0 +1,50 @@
+// `Vec<T, N>.loadPartial(s, i, k)` and `v.storePartial(s, i, k)` (SPEC-v1 §7.1, §7.3): the
+// first `k` lanes from / to the elements `i .. i+k-1`, the other lanes zero on a load and
+// not written on a store. Nothing outside those `k` elements is read or written; `k > N`
+// and a range outside the place trap.
+
+export fun load8(out: &mut Bytes, inp: &Bytes, i: U64, k: U64) {
+  Vec<U8, 16>.loadPartial(inp, i, k).store(out, 0)
+}
+
+export fun store8(out: &mut Bytes, inp: &Bytes, i: U64, k: U64) {
+  Vec<U8, 16>.load(inp, 0).storePartial(out, i, k)
+}
+
+export fun words(out: &mut Slice<U32>, s: &Slice<U32>, i: U64, j: U64, k: U64): U32 {
+  val v = Vec<U32, 4>.loadPartial(s, i, k)
+  rotl(v, 1).storePartial(out, j, k)
+  maxLane(v)
+}
+
+export fun wide(out: &mut Slice<U64>, s: &Slice<U64>, i: U64, k: U64) {
+  (Vec<U64, 8>.loadPartial(s, i, k) +% Vec<U64, 8>.splat(1)).storePartial(out, i, k)
+}
+
+export fun bytes48(out: &mut Bytes, inp: &Bytes, k: U64) {
+  Vec<U8, 48>.loadPartial(inp, 0, k).storePartial(out, 1, k)
+}
+
+// a fixed array as the place, on both sides
+export fun fixed(x: U8, k: U64): U64 {
+  var buf: Array<U8, 20> = [x; 20]
+  val v = Vec<U8, 16>.loadPartial(buf, 4, k)
+  (v +% Vec<U8, 16>.splat(128)).storePartial(buf, 2, k)
+  laneMask(Vec<U8, 16>.load(buf, 0)) + laneMask(v) * 65536
+}
+
+// the usual loop: whole vectors, then the rest of the buffer as one partial vector
+export fun incr(buf: &mut Bytes) {
+  var i = 0u64
+  while (buf.len - i >= 16) decreases (buf.len - i) {
+    (Vec<U8, 16>.load(buf, i) +% Vec<U8, 16>.splat(1)).store(buf, i)
+    i = i + 16
+  }
+  val k = buf.len - i
+  (Vec<U8, 16>.loadPartial(buf, i, k) +% Vec<U8, 16>.splat(1)).storePartial(buf, i, k)
+}
+
+// the index and the count are evaluated before the checks
+export fun order(out: &mut Bytes, inp: &Bytes, a: U64, b: U64, k: U64) {
+  Vec<U8, 16>.loadPartial(inp, a + b, k + 1).storePartial(out, a, k + 1)
+}

@@ -823,3 +823,97 @@ def register(m):
     cs.append(("bits", blend_bits, [[[0] * 16, r32, k] for k in
                                     (0, M32, 0x0F0F0F0F, 0x80000001, 0x00FFFF00)]))
     CASE["vec_minmax"] = cs
+
+    # ------------------------------------------------------------------ vec_partial
+
+    def load_partial(s, i, k, n):
+        """The first `k` of `n` lanes from `s[i .. i+k-1]`, the others 0."""
+        if k > n or i > len(s) or k > len(s) - i:
+            raise Trap(OOB)
+        return list(s[i:i + k]) + [0] * (n - k)
+
+    def store_partial(s, i, k, v):
+        if k > len(v) or i > len(s) or k > len(s) - i:
+            raise Trap(OOB)
+        s[i:i + k] = v[:k]
+
+    def p_load8(out, inp, i, k):
+        out = list(out)
+        ste(out, 0, load_partial(inp, i, k, 16))
+        return Out(None, ("out", out))
+
+    def p_store8(out, inp, i, k):
+        out = list(out)
+        store_partial(out, i, k, lde(inp, 0, 16))
+        return Out(None, ("out", out))
+
+    def p_words(out, s, i, j, k):
+        out = list(out)
+        v = load_partial(s, i, k, 4)
+        store_partial(out, j, k, vshift("rotl", 32, v, 1))
+        return Out(max(v), ("out", out))
+
+    def p_wide(out, s, i, k):
+        out = list(out)
+        v = load_partial(s, i, k, 8)
+        store_partial(out, i, k, [(x + 1) & M64 for x in v])
+        return Out(None, ("out", out))
+
+    def p_bytes48(out, inp, k):
+        out = list(out)
+        store_partial(out, 1, k, load_partial(inp, 0, k, 48))
+        return Out(None, ("out", out))
+
+    def p_fixed(x, k):
+        buf = [x] * 20
+        v = load_partial(buf, 4, k, 16)
+        store_partial(buf, 2, k, [(y + 128) & 255 for y in v])
+        return m.add(64, RED["laneMask"](8, buf[:16]), m.mul(64, RED["laneMask"](8, v), 65536))
+
+    def p_incr(buf):
+        return Out(None, ("buf", [(x + 1) & 255 for x in buf]))
+
+    def p_order(out, inp, a, b, k):
+        out = list(out)
+        i = m.add(64, a, b)
+        c = m.add(64, k, 1)
+        v = load_partial(inp, i, c, 16)
+        store_partial(out, a, m.add(64, k, 1), v)
+        return Out(None, ("out", out))
+
+    P24 = lcg_bytes(501, 24)
+    PW = [1, M32, 3, 0x80000000, 5, 6, 7]
+    PQ = [1, M64, 3, 1 << 63, 5, 6, 7, 8, 9, 10]
+    CASE["vec_partial"] = [
+        ("load8", p_load8,
+         [[[9] * 16, P24, 0, k] for k in range(18)] +
+         [[[9] * 16, P24, i, k] for i, k in ((8, 16), (8, 17), (9, 15), (9, 16), (23, 1),
+                                               (23, 2), (24, 0), (24, 1), (25, 0), (M64, 0),
+                                               (M64, 1), (0, M64), (20, 4), (20, 5))] +
+         [[[9] * 15, P24, 0, 3], [[], [], 0, 0], [[9] * 16, [], 0, 0], [[9] * 16, [], 0, 1]]),
+        ("store8", p_store8,
+         [[[9] * 20, P24, 2, k] for k in range(18)] +
+         [[[9] * 20, P24, i, k] for i, k in ((4, 16), (5, 16), (5, 15), (19, 1), (19, 2),
+                                               (20, 0), (20, 1), (21, 0), (M64, 0), (0, M64))] +
+         [[[9] * 20, P24[:15], 0, 0], [[], P24, 0, 0], [[], P24, 0, 1]]),
+        ("words", p_words,
+         [[[0] * 6, PW, i, j, k] for i, j, k in ((0, 0, 0), (0, 0, 1), (0, 1, 4), (3, 2, 4),
+                                                   (3, 3, 4), (4, 0, 4), (4, 0, 3), (7, 6, 0),
+                                                   (6, 5, 1), (6, 6, 1), (1, 0, 5), (8, 0, 0),
+                                                   (2, 3, 3), (2, 4, 3), (5, 0, 2))]),
+        ("wide", p_wide,
+         [[[0] * 10, PQ, i, k] for i, k in ((0, 0), (0, 1), (0, 8), (0, 9), (2, 8), (3, 8),
+                                              (3, 7), (9, 1), (10, 0), (11, 0), (5, 5), (5, 6))] +
+         [[[0] * 6, PQ, 0, 7], [[0] * 6, PQ, 0, 6]]),
+        ("bytes48", p_bytes48,
+         [[[7] * 50, lcg_bytes(502, 50), k] for k in (0, 1, 15, 16, 17, 31, 32, 33, 47, 48, 49)] +
+         [[[7] * 48, lcg_bytes(503, 50), 48], [[7] * 49, lcg_bytes(503, 47), 48]]),
+        ("fixed", p_fixed, [[x, k] for x in (0, 1, 127, 128, 255) for k in (0, 1, 7, 15, 16)] +
+         [[200, 17], [1, M64]]),
+        ("incr", p_incr, [[lcg_bytes(510 + n, n)] for n in (0, 1, 2, 15, 16, 17, 31, 32, 33, 47, 50)] +
+         [[[255] * 21]]),
+        ("order", p_order, [[[0] * 20, P24, 1, 2, 4], [[0] * 20, P24, M64, 1, 4],
+                            [[0] * 20, P24, 1, 2, M64], [[0] * 20, P24, 30, 2, 4],
+                            [[0] * 20, P24, M64, 1, M64], [[0] * 20, P24, 2, 3, 16],
+                            [[0] * 20, P24, 4, 4, 15], [[0] * 20, P24, 5, 3, 15]]),
+    ]

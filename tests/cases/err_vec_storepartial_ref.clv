@@ -1,0 +1,2 @@
+// `storePartial` writes: the place must be writable (SPEC-v1 §7.1)
+export fun f(b: &Bytes) { Vec<U8, 16>.splat(1).storePartial(b, 0, 3) }

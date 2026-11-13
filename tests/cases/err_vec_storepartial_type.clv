@@ -1,0 +1,2 @@
+// `storePartial` is a method of vectors (SPEC-v1 §7.1)
+export fun f(b: &mut Bytes, x: U64) { x.storePartial(b, 0, 3) }

@@ -1,0 +1,2 @@
+// `storePartial` writes elements of the lane type (SPEC-v1 §7.1)
+export fun f(b: &mut Bytes) { Vec<U16, 8>.splat(1).storePartial(b, 0, 3) }

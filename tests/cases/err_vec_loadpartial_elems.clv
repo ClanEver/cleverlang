@@ -1,0 +1,2 @@
+// `loadPartial` reads elements of the lane type (SPEC-v1 §7.1)
+export fun f(s: &Bytes): U32 = Vec<U32, 4>.loadPartial(s, 0, 2).lane(0)

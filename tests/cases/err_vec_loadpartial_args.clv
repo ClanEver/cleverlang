@@ -1,0 +1,2 @@
+// `loadPartial` takes the place, the index and the count (SPEC-v1 §7.1)
+export fun f(s: &Bytes): U8 = Vec<U8, 16>.loadPartial(s, 0).lane(0)

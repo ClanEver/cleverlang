@@ -256,7 +256,7 @@ def typeOf (name : String) (form : Form) (args : List ArgInfo) : R :=
           else err s!"`{t}.from` needs a vector of {l.bits * n} bits, found {tyName a}"
         | none => err s!"`{t}.from` needs a vector, found {tyName a}"
       | _ => err s!"`{t}.from` takes 1 argument, got {args.length}"
-    | m => err s!"unknown constructor `{t}.{m}` (known: splat, from, loadLe, loadBe, load)"
+    | m => err s!"unknown constructor `{t}.{m}` (known: splat, from, loadLe, loadBe, load, loadPartial)"
   | .method =>
     match args with
     | recv :: rest =>
