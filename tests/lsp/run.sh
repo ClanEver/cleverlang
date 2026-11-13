@@ -3,7 +3,9 @@
 # tests/lsp/client.py) compared with the recorded transcripts tests/lsp/NAME.out.jsonl:
 #   session   hover, definition, symbols, diagnostics (tests/lsp/sample.clv, broken.clv, pkg/)
 #   features  semantic tokens, completion, signature help, references, rename, formatting,
-#             warnings, and completion while the text does not compile (tests/lsp/features.clv)
+#             warnings, completion while the text does not compile (tests/lsp/features.clv),
+#             the conversions after `x.` on an integer, and a script (tests/lsp/script.clvs:
+#             hover, every error, completion)
 # The transcripts are Clever's own output, so they are regression goldens; their positions,
 # types, token classes and edits were checked by hand against the .clv files when they were
 # recorded (`tests/lsp/run.sh --record` rewrites them).

@@ -4,6 +4,7 @@ import Clever.Driver
 import Clever.Core.Effects
 import Clever.Proof.Key
 import Clever.Fmt.Format
+import Clever.Script.Run
 
 /-!
 # Clever.Lsp.Server — `clever lsp` (SPEC-v3 §7.6)
@@ -209,6 +210,20 @@ def expand (path text : String) : IO (String × List (Nat × String)) := do
   return (full, segs.filterMap fun s => if s.isEntry then none else some (s.start, s.path))
 
 def analyze (path text : String) (prev : Option Good := none) : IO Analysis := do
+  -- a script (SPEC-v3 §7.1): elaborated as `clever script` does, top-level statements in
+  -- an implicit `main`
+  if path.endsWith ".clvs" then
+    let mainLines := (text.splitOn "\n").length
+    let toks := (Syntax.Lexer.tokenize text).toOption.getD #[]
+    let ast : Option Syntax.Program := (Syntax.Parser.parseScript text).toOption.map (·.1)
+    match Script.elaborate text with
+    | .ok el =>
+      let a : Syntax.Program := ⟨el.decls⟩
+      let good := some { text, core := el.core, index := el.index, ast := a, mainLines : Good }
+      return { text, full := text, mainLines, core := some el.core, index := el.index, toks,
+               ast := some a, path, good }
+    | .error e =>
+      return { text, full := text, mainLines, error := some e, toks, ast, path, good := prev }
   let (full, regions) ← expand path text
   let mainLines := (text.splitOn "\n").length
   let toks := (Syntax.Lexer.tokenize (Fmt.hideImports text)).toOption.getD #[]
@@ -751,6 +766,29 @@ def funSignature (f : Core.Func) (dropThis : Bool) : String × List String × St
     s!"{q.name}: {m}{q.ty}"
   (shortName f.name, rendered, toString f.ret)
 
+/-- The built-in methods of a scalar type: the conversions of an integer (SPEC-v2 §2.3) or a
+`Bool`. -/
+def scalarMembers (t : String) : Array Json := Id.run do
+  let ints := ["U8", "U16", "U32", "U64", "U128", "I8", "I16", "I32", "I64", "I128"]
+  let mut out := #[]
+  if ints.contains t then
+    -- `.toT()` exists where every value fits (`Elab.intFits`)
+    let sw (x : String) : Bool × Nat := (x.startsWith "I", (x.drop 1).toString.toNat!)
+    let fits (a b : String) : Bool :=
+      match sw a, sw b with
+      | (false, wa), (false, wb) | (true, wa), (true, wb) => wa ≤ wb
+      | (false, wa), (true, wb) => wa < wb
+      | (true, _), (false, _) => false
+    for u in ints do
+      if fits t u then
+        out := out.push (completionItem s!"to{u}" 2 s!"(): {u}, exact (every {t} fits in {u})")
+      out := out.push (completionItem s!"checked{u}" 2 s!"(): {u}, traps when the value does not fit")
+      out := out.push (completionItem s!"trunc{u}" 2 s!"(): {u}, keeps the low bits")
+  else if t == "Bool" then
+    for u in ints.take 5 do
+      out := out.push (completionItem s!"to{u}" 2 s!"(): {u}, 1 for true, 0 for false")
+  return out
+
 /-- The members after `r.`: an instance's functions and constants, an enum's variants, or
 the fields and methods of the type of `r`. -/
 def members (a : Analysis) (g : Good) (p : Pos) (r : String) : Array Json := Id.run do
@@ -769,7 +807,7 @@ def members (a : Analysis) (g : Good) (p : Pos) (r : String) : Array Json := Id.
     return (dd.variants.map fun v => completionItem v.name 20 r).toArray
   let some ty := typeOfName a g p r | return #[]
   let (head, full) := typeHead ty
-  let mut out : Array Json := #[]
+  let mut out : Array Json := scalarMembers head
   if let some dd := core.datas.find? (·.name == head) then
     for fd in dd.fields do out := out.push (completionItem fd.name 5 (toString fd.ty))
   let pre := generatedPrefix full

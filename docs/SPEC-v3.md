@@ -3300,7 +3300,12 @@ top-level name already taken, a name bound in a declaration where the renamed na
 and a top-level name of a package file (the build's other files are not edited).
 Diagnostics: every error the lexer, the parser or Elab found (§7.10), each on the range of
 the token it names, or the front end's warnings (SPEC-v1 §12.1, such as a `val` shadowing a
-`var`). Tested by a
+`var`). After `x.` on an integer, completion lists its conversions (`toT` where every value
+fits, `checkedT`, `truncT`), on a `Bool` its `toUN`. A `.clvs` script (§7.1) is analysed as
+`clever script` elaborates it (`Script.elaborate`: its top-level statements in an implicit
+`main`), so hover, diagnostics and completion work in scripts too (not exact yet: in the
+top-level statements completion also offers the locals of the declaration above them, as
+the enclosing declaration is found by line). Tested by a
 second transcript (`tests/lsp/features.json`, checked by hand when recorded). The VS Code
 extension (`editors/vscode`, a TextMate grammar generated from the lexer's word lists and
 checked against `Clever/Syntax` by its tests, snippets, commands for `run`, `test`, `prove`,
