@@ -3773,7 +3773,11 @@ not compile code; every program still runs on all four, and wasm-direct as befor
   compression function, 16-word rolling window and renamed working variables, equals the FIPS
   180-4 one for every state and block; PROOF_STATUS.md), using the kernel law `schedule_spec` and
   the Lean `ensures` of `round`; `tests/crypto/sha2_proofs.py` plants three loop-structure
-  mutants per file that only this law catches.
+  mutants per file that only this law catches. `compressHw_spec` too (2026-11-13): the hardware
+  path (`sha256Rounds4`/`sha256Sched4`, `sha512Rounds2`/`sha512Sched2` as their reference bodies)
+  equals `specCompress` as a function, sixteen rounds per pass by `foldNat_sim`, using the kernel
+  laws for Σ/σ and `compress_spec`; three more mutants per file. No SHA-2 law is `sorry` any more;
+  that each instruction computes its reference body stays an assumption (SPEC-v1 §8.4).
 - **The kernel recheck of cached certificates** (K3's "fast checker whose results the small
   kernel rechecks"; the fast checker is CaDiCaL, unproven, outside Lean): `clever prove`
   keeps the certificate the kernel accepted in the proof cache (`<key>.lrat`) and on a later

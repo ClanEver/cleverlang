@@ -30,9 +30,9 @@ PIECES = ["ch_spec", "maj_spec", "bigSigma0_spec", "bigSigma1_spec", "smallSigma
           "smallSigma1_spec", "schedule_spec"]
 EXPECTED = {
     "sha256": {**{n: KERNEL for n in PIECES}, "round.ensures.0": "proven",
-               "compress_spec": "proven", "compressHw_spec": "unproven"},
+               "compress_spec": "proven", "compressHw_spec": "proven"},
     "sha512": {**{n: KERNEL for n in PIECES}, "round.ensures.0": "proven",
-               "compress_spec": "proven", "compressHw_spec": "unproven"},
+               "compress_spec": "proven", "compressHw_spec": "proven"},
     "mlkem768": {**{n: KERNEL for n in ["fqCsub_spec", "fqBarrett_spec", "compress10_spec",
                                         "compress4_spec", "compress1_spec"]},
                  "fqShoup_spec": "proven", "fqMontRed_spec": "proven"},
@@ -53,6 +53,11 @@ MUTANTS = {
         ("schedule(w[(s + 14) & 15], w[(s + 9) & 15]", "schedule(w[(s + 13) & 15], w[(s + 9) & 15]"),
         ("    if (i >= 2) {", "    if (i >= 3) {"),
         ("K[t + 5] +% w[(t + 5) & 15]", "K[t + 4] +% w[(t + 5) & 15]"),
+        # the hardware path (compressHw_spec): a constant block a round late, the schedule fed
+        # the wrong vector, the second state half added to the wrong vector
+        ("w1 +% Vec<U32, 4>.load(K, t + 4)", "w1 +% Vec<U32, 4>.load(K, t + 8)"),
+        ("w1 = sha256Sched4(w1, w2, w3, w0)", "w1 = sha256Sched4(w1, w2, w0, w3)"),
+        ("(efgh0 +% efgh).store(st, 4)", "(efgh0 +% abcd).store(st, 4)"),
     ],
     "sha512": [
         ("= z ^ (x & (y ^ z))", "= z ^ (x | (y ^ z))"),
@@ -68,6 +73,10 @@ MUTANTS = {
         ("schedule(w[(s + 14) & 15], w[(s + 9) & 15]", "schedule(w[(s + 13) & 15], w[(s + 9) & 15]"),
         ("    if (i >= 2) {", "    if (i >= 3) {"),
         ("K[t + 5] +% w[(t + 5) & 15]", "K[t + 4] +% w[(t + 5) & 15]"),
+        # the hardware path (compressHw_spec), likewise
+        ("w1 +% Vec<U64, 2>.load(K, t + 2)", "w1 +% Vec<U64, 2>.load(K, t + 4)"),
+        ("w3 = sha512Sched2(w3, w4, w7, w0, w2)", "w3 = sha512Sched2(w3, w4, w7, w0, w1)"),
+        ("(gh0 +% gh).store(st, 6)", "(gh0 +% ef).store(st, 6)"),
     ],
     "mlkem768": [
         ("t +% (MLKEM_Q & (0u16 -% (t >> 15)))", "t +% (MLKEM_2Q & (0u16 -% (t >> 15)))"),

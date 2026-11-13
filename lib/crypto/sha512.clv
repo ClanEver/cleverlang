@@ -582,8 +582,10 @@ private law compress_spec(
     unfold compressWord specCompressWord
     simp only [key, Id.run, beq_self_eq_true]
 
-// The hardware path computes the same function (tested: through the intrinsics' reference
-// bodies by `clever test`, and with the instructions on every vector by tests/crypto).
+// The hardware path computes the same function: proven with the intrinsics' reference bodies
+// (below; that each instruction computes its body is assumed, SPEC-v1 §8.4, and tested with the
+// instructions on every vector by tests/crypto). A finite heartbeat budget, so that a planted bug
+// fails the proof instead of searching forever.
 private fun compressHwWord(st: Array<U64, 8>, blk: &Array<U8, 128>, i: U64): U64 {
   var s = st
   sha512CompressHw(s, blk)
@@ -595,3 +597,293 @@ private law compressHw_spec(
   blk: Array<U8, 128>,
   i: U64
 ): compressHwWord(st, blk, i) == compressWord(st, blk, i)
+  proof by lean:
+    set_option maxHeartbeats 30000000 in
+    -- As in lib/crypto/sha256.clv: the hardware path equals the specification as a function, and
+    -- with `compress_spec` it equals `compress`. Each of the five passes of `sha512CompressHw`
+    -- (eight `sha512Rounds2`, then eight `sha512Sched2` while i < 4) does what sixteen rounds of
+    -- `specCompress` do (`foldNat_sim`), the vectors w0..w7 holding W[16i .. 16i+15]. One
+    -- `sha512Rounds2` is two rounds (`hR2`), a `sha512Sched2` lane is `specSchedule` of the
+    -- window, the block loads as `loadBe64` (`hlane`), the four stores are the eight additions
+    -- (`hfin`).
+    have key : ∀ st blk, sha512CompressHw st blk = specCompress st blk := by
+      intro st blk
+      have hf : ∀ {β : Type} (r : Range64) (b : β) (f : UInt64 → β → Id (ForInStep β)),
+          forIn r b f = r.forIn b f := fun _ _ _ => rfl
+      generalize hK : K = KK
+      generalize hb : blk.toArray = bb
+      have hS0 : ∀ x, hwSha512BigSigma0 x = specBigSigma0 x := fun x => by
+        have := bigSigma0_spec; unfold bigSigma0_spec.stmt at this; exact beq_iff_eq.mp (this x)
+      have hS1 : ∀ x, hwSha512BigSigma1 x = specBigSigma1 x := fun x => by
+        have := bigSigma1_spec; unfold bigSigma1_spec.stmt at this; exact beq_iff_eq.mp (this x)
+      have hs0 : ∀ x, hwSha512SmallSigma0 x = specSmallSigma0 x := fun x => by
+        have := smallSigma0_spec; unfold smallSigma0_spec.stmt at this; exact beq_iff_eq.mp (this x)
+      have hs1 : ∀ x, hwSha512SmallSigma1 x = specSmallSigma1 x := fun x => by
+        have := smallSigma1_spec; unfold smallSigma1_spec.stmt at this; exact beq_iff_eq.mp (this x)
+      have hhw : ∀ a b c d e f g h w k, hwSha512Round a b c d e f g h (w + k) =
+          (d + specT1 e f g h (k + w), specT1 e f g h (k + w) + specT2 a b c) := by
+        intro a b c d e f g h w k
+        unfold hwSha512Round specT1 specT2
+        rw [hS0, hS1, UInt64.add_comm w k]
+        rfl
+      have hsched : ∀ w0 w1 w4 w5 w7 : Vector UInt64 2, sha512Sched2 w0 w1 w4 w5 w7 =
+          #v[specSchedule (idxU w7 0) (idxU w4 1) (idxU w0 1) (idxU w0 0),
+             specSchedule (idxU w7 1) (idxU w5 0) (idxU w1 0) (idxU w0 1)] := by
+        intro w0 w1 w4 w5 w7
+        unfold sha512Sched2 specSchedule
+        simp only [hs0, hs1]
+      -- the block's bytes, eight per word, big-endian
+      have hlane : ∀ off l, l < 2 →
+          idxU (clvVecOf 2 UInt64.ofNat (clvVLoad 8 true bb off 2)) l = loadBe64 bb (off + 8 * l) := by
+        have hstep : ∀ P X k, X < 256 → P <<< (8 * k + 8) ||| X <<< (8 * k) = (P * 256 + X) <<< (8 * k) := by
+          intro P X k hX
+          rw [show 8 * k + 8 = 8 + 8 * k by omega, Nat.shiftLeft_add, ← Nat.shiftLeft_or_distrib,
+            ← Nat.shiftLeft_add_eq_or_of_lt (i := 8) hX, Nat.shiftLeft_eq P 8]
+        have hw : ∀ n, loadBe64 bb n = UInt64.ofNat ((((((((bb.getD n 0).toNat * 256 + (bb.getD (n + 1) 0).toNat) * 256 + (bb.getD (n + 2) 0).toNat) * 256 + (bb.getD (n + 3) 0).toNat) * 256 + (bb.getD (n + 4) 0).toNat) * 256 + (bb.getD (n + 5) 0).toNat) * 256 + (bb.getD (n + 6) 0).toNat) * 256 + (bb.getD (n + 7) 0).toNat) := by
+          intro n
+          have s0 : ∀ P X, X < 256 → P <<< 8 ||| X <<< 0 = (P * 256 + X) <<< 0 := fun P X h => hstep P X 0 h
+          have s1 : ∀ P X, X < 256 → P <<< 16 ||| X <<< 8 = (P * 256 + X) <<< 8 := fun P X h => hstep P X 1 h
+          have s2 : ∀ P X, X < 256 → P <<< 24 ||| X <<< 16 = (P * 256 + X) <<< 16 := fun P X h => hstep P X 2 h
+          have s3 : ∀ P X, X < 256 → P <<< 32 ||| X <<< 24 = (P * 256 + X) <<< 24 := fun P X h => hstep P X 3 h
+          have s4 : ∀ P X, X < 256 → P <<< 40 ||| X <<< 32 = (P * 256 + X) <<< 32 := fun P X h => hstep P X 4 h
+          have s5 : ∀ P X, X < 256 → P <<< 48 ||| X <<< 40 = (P * 256 + X) <<< 40 := fun P X h => hstep P X 5 h
+          have s6 : ∀ P X, X < 256 → P <<< 56 ||| X <<< 48 = (P * 256 + X) <<< 48 := fun P X h => hstep P X 6 h
+          unfold loadBe64
+          apply UInt64.toNat_inj.mp
+          have h0 := (bb.getD n 0).toNat_lt
+          have h1 := (bb.getD (n + 1) 0).toNat_lt
+          have h2 := (bb.getD (n + 2) 0).toNat_lt
+          have h3 := (bb.getD (n + 3) 0).toNat_lt
+          have h4 := (bb.getD (n + 4) 0).toNat_lt
+          have h5 := (bb.getD (n + 5) 0).toNat_lt
+          have h6 := (bb.getD (n + 6) 0).toNat_lt
+          have h7 := (bb.getD (n + 7) 0).toNat_lt
+          simp only [UInt64.toNat_or, UInt64.toNat_shiftLeft, UInt8.toNat_toUInt64, UInt64.toNat_ofNat', Nat.add_zero,
+            UInt64.reduceToNat, Nat.reducePow, Nat.reduceMod, Nat.shiftLeft_zero]
+          rw [Nat.mod_eq_of_lt (a := (bb.getD n 0).toNat <<< 56) (by simp only [Nat.shiftLeft_eq]; omega),
+            Nat.mod_eq_of_lt (a := (bb.getD (n + 1) 0).toNat <<< 48) (by simp only [Nat.shiftLeft_eq]; omega),
+            Nat.mod_eq_of_lt (a := (bb.getD (n + 2) 0).toNat <<< 40) (by simp only [Nat.shiftLeft_eq]; omega),
+            Nat.mod_eq_of_lt (a := (bb.getD (n + 3) 0).toNat <<< 32) (by simp only [Nat.shiftLeft_eq]; omega),
+            Nat.mod_eq_of_lt (a := (bb.getD (n + 4) 0).toNat <<< 24) (by simp only [Nat.shiftLeft_eq]; omega),
+            Nat.mod_eq_of_lt (a := (bb.getD (n + 5) 0).toNat <<< 16) (by simp only [Nat.shiftLeft_eq]; omega),
+            Nat.mod_eq_of_lt (a := (bb.getD (n + 6) 0).toNat <<< 8) (by simp only [Nat.shiftLeft_eq]; omega),
+            Nat.mod_eq_of_lt (a := (bb.getD (n + 7) 0).toNat) (by omega),
+            s6 _ _ h1, s5 _ _ h2, s4 _ _ h3, s3 _ _ h4, s2 _ _ h5, s1 _ _ h6]
+          have e0 : ∀ P X, X < 256 → P <<< 8 ||| X = P * 256 + X := fun P X h => by
+            rw [← Nat.shiftLeft_add_eq_or_of_lt (i := 8) h, Nat.shiftLeft_eq]
+          rw [e0 _ _ h7]
+          omega
+        intro off l hl
+        have : l = 0 ∨ l = 1 := by omega
+        unfold clvVecOf clvVLoad
+        rcases this with rfl | rfl <;>
+          simp only [hw, idxU, Vector.getElem_ofFn, List.range_succ, List.range_zero, List.map,
+            List.foldl, List.nil_append, List.cons_append, List.getD, Nat.reduceAdd, Nat.reduceMul, Nat.reduceSub,
+            Nat.shiftLeft_zero, Nat.zero_add, Nat.add_zero, dite_true, Nat.reduceLT, List.getElem?_cons_zero,
+            List.getElem?_cons_succ, Option.getD_some, Nat.shiftLeft_eq, Nat.reducePow, Nat.mul_one, ite_true] <;>
+          apply congrArg UInt64.ofNat <;> omega
+      -- the final additions to the chaining value: four two-lane stores
+      have hfin : ∀ (B : (Vector UInt64 2 × Vector UInt64 2 × Vector UInt64 2 × Vector UInt64 2 × Vector UInt64 2 × Vector UInt64 2 × Vector UInt64 2 × Vector UInt64 2 × Vector UInt64 2 × Vector UInt64 2 × Vector UInt64 2 × Vector UInt64 2)) (R : (UInt64 × UInt64 × UInt64 × UInt64 × UInt64 × UInt64 × UInt64 × UInt64)),
+          (idxU B.1 0, idxU B.1 1, idxU B.2.1 0, idxU B.2.1 1, idxU B.2.2.1 0, idxU B.2.2.1 1, idxU B.2.2.2.1 0, idxU B.2.2.2.1 1) = R →
+          (pure (toVec 8 (clvVStoreEl (toVec 8 (clvVStoreEl (toVec 8 (clvVStoreEl (toVec 8 (clvVStoreEl st.toArray 0 (Vector.zipWith (fun x y => x + y) (Vector.ofFn fun i => aidxU st.toArray (0 + ↑i)) B.1).toList)).toArray 2 (Vector.zipWith (fun x y => x + y) (Vector.ofFn fun i => aidxU st.toArray (2 + ↑i)) B.2.1).toList)).toArray 4 (Vector.zipWith (fun x y => x + y) (Vector.ofFn fun i => aidxU st.toArray (4 + ↑i)) B.2.2.1).toList)).toArray 6 (Vector.zipWith (fun x y => x + y) (Vector.ofFn fun i => aidxU st.toArray (6 + ↑i)) B.2.2.2.1).toList)) : Id (Vector UInt64 8)) = pure (vset (vset (vset (vset (vset (vset (vset (vset st 0 (idxU st 0 + R.1)) 1 (idxU st 1 + R.2.1)) 2 (idxU st 2 + R.2.2.1)) 3 (idxU st 3 + R.2.2.2.1)) 4 (idxU st 4 + R.2.2.2.2.1)) 5 (idxU st 5 + R.2.2.2.2.2.1)) 6 (idxU st 6 + R.2.2.2.2.2.2.1)) 7 (idxU st 7 + R.2.2.2.2.2.2.2)) := by
+        intro B R h
+        subst h
+        congr 1
+        have h2 : ∀ (v : Vector UInt64 2), v.toList = [v[0], v[1]] := by
+          intro v
+          rcases v with ⟨⟨l⟩, hl⟩
+          match l, hl with
+          | [a, b], _ => rfl
+        have hst : ∀ (a : Array UInt64) (off : Nat) (x0 x1 : UInt64), clvVStoreEl a off [x0, x1] =
+            (a.setIfInBounds (off + 0) x0).setIfInBounds (off + 1) x1 := fun _ _ _ _ => rfl
+        rw [h2, h2, h2, h2]
+        simp only [Vector.getElem_zipWith, Vector.getElem_ofFn, aidxU, Nat.zero_add, Nat.reduceAdd]
+        rw [hst, hst, hst, hst]
+        apply Vector.ext
+        intro k hk
+        unfold toVec
+        simp only [Vector.getElem_ofFn]
+        have : k = 0 ∨ k = 1 ∨ k = 2 ∨ k = 3 ∨ k = 4 ∨ k = 5 ∨ k = 6 ∨ k = 7 := by omega
+        rcases this with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl <;>
+          simp only [Array.getD_eq_getD_getElem?, Array.getElem?_setIfInBounds, Array.size_setIfInBounds, Vector.size_toArray,
+            Nat.reduceAdd, Nat.reduceEqDiff, Nat.reduceLT, ite_true, ite_false, Option.getD_some, Vector.toArray_ofFn,
+            Array.getElem?_ofFn, vset, idxU, Vector.getElem_set, Vector.getElem_toArray, dite_true, Nat.lt_irrefl,
+            Vector.getElem?_toArray, Option.getD_none, Vector.getElem?_eq_getElem, dreduceDIte, Array.size_ofFn] <;>
+          (try simp [Array.getElem?_ofFn])
+      -- the first sixteen words, in both functions: the block's words
+      have hload : ∀ (N : Nat), 16 ≤ N → ∀ t, t < 16 →
+          idxU (foldNat 0 16 (Vector.replicate N (0 : UInt64)) fun j s =>
+            vset s (UInt64.ofNat j).toNat (loadBe64 bb (8 * UInt64.ofNat j).toNat)) t = loadBe64 bb (8 * t) := by
+        intro N hN t ht
+        have hc : ∀ t, t < 16 → (UInt64.ofNat t).toNat = t ∧ (8 * UInt64.ofNat t).toNat = 8 * t := by decide
+        exact (foldNat_writeOnce 0 16 _ _ (fun t _ => loadBe64 bb (8 * t))
+          (by intro t w _ h2; have ⟨e0, e1⟩ := hc t h2; simp only [e0, e1])
+          (by intro _ _ _ _ _ _; rfl)).2 t (by omega) (by omega) (by omega)
+      -- the specification's schedule: word t is computed once, from the words below t
+      have hix : ∀ t, t < 80 → 16 ≤ t → (UInt64.ofNat t).toNat = t ∧ (UInt64.ofNat t - 2).toNat = t - 2 ∧
+          (UInt64.ofNat t - 7).toNat = t - 7 ∧ (UInt64.ofNat t - 15).toNat = t - 15 ∧
+          (UInt64.ofNat t - 16).toNat = t - 16 := by decide
+      have hWo := foldNat_writeOnce 16 64
+        (foldNat 0 16 (Vector.replicate 80 (0 : UInt64)) fun j s =>
+          vset s (UInt64.ofNat j).toNat (loadBe64 bb (8 * UInt64.ofNat j).toNat))
+        (fun j s => vset s (UInt64.ofNat j).toNat
+          (specSchedule (idxU s (UInt64.ofNat j - 2).toNat) (idxU s (UInt64.ofNat j - 7).toNat)
+            (idxU s (UInt64.ofNat j - 15).toNat) (idxU s (UInt64.ofNat j - 16).toNat)))
+        (fun t s => specSchedule (idxU s (t - 2)) (idxU s (t - 7)) (idxU s (t - 15)) (idxU s (t - 16)))
+        (by
+          intro t w h1 h2
+          have ⟨e0, e2, e7, e15, e16⟩ := hix t (by omega) h1
+          simp only [e0, e2, e7, e15, e16])
+        (by
+          intro t w w' h1 h2 hw
+          simp only [hw (t - 2) (by omega), hw (t - 7) (by omega), hw (t - 15) (by omega),
+            hw (t - 16) (by omega)])
+      obtain ⟨Wv, hW⟩ : ∃ Wv, foldNat 16 64
+        (foldNat 0 16 (Vector.replicate 80 (0 : UInt64)) fun j s =>
+          vset s (UInt64.ofNat j).toNat (loadBe64 bb (8 * UInt64.ofNat j).toNat))
+        (fun j s => vset s (UInt64.ofNat j).toNat
+          (specSchedule (idxU s (UInt64.ofNat j - 2).toNat) (idxU s (UInt64.ofNat j - 7).toNat)
+            (idxU s (UInt64.ofNat j - 15).toNat) (idxU s (UInt64.ofNat j - 16).toNat))) = Wv := ⟨_, rfl⟩
+      rw [hW] at hWo
+      have hW0 : ∀ t, t < 16 → idxU Wv t = loadBe64 bb (8 * t) := by
+        intro t ht
+        rw [hWo.1 t ht, hload 80 (by omega) t ht]
+      have hW1 := hWo.2
+      clear hix
+      unfold sha512CompressHw specCompress
+      simp only [hf, Range64.forIn_eq, Id.run, hK, hb, hW, UInt64.reduceToNat, Nat.reduceSub, pure_bind,
+        ite_pure_yield, loopNat_yield, idxU_vset, Nat.reduceEqDiff, Nat.reduceLT, false_and, and_true, ite_false]
+      apply hfin
+      clear hfin
+      apply foldNat_sim (k := 16) (n := 5)
+        (proj := fun (B : (Vector UInt64 2 × Vector UInt64 2 × Vector UInt64 2 × Vector UInt64 2 × Vector UInt64 2 × Vector UInt64 2 × Vector UInt64 2 × Vector UInt64 2 × Vector UInt64 2 × Vector UInt64 2 × Vector UInt64 2 × Vector UInt64 2)) => (idxU B.1 0, idxU B.1 1, idxU B.2.1 0, idxU B.2.1 1, idxU B.2.2.1 0, idxU B.2.2.1 1, idxU B.2.2.2.1 0, idxU B.2.2.2.1 1))
+        (inv := fun (i : Nat) (B : (Vector UInt64 2 × Vector UInt64 2 × Vector UInt64 2 × Vector UInt64 2 × Vector UInt64 2 × Vector UInt64 2 × Vector UInt64 2 × Vector UInt64 2 × Vector UInt64 2 × Vector UInt64 2 × Vector UInt64 2 × Vector UInt64 2)) => i < 5 → ∀ l, l < 2 →
+            idxU B.2.2.2.2.1 l = idxU Wv (16 * i + 0 + l) ∧
+            idxU B.2.2.2.2.2.1 l = idxU Wv (16 * i + 2 + l) ∧
+            idxU B.2.2.2.2.2.2.1 l = idxU Wv (16 * i + 4 + l) ∧
+            idxU B.2.2.2.2.2.2.2.1 l = idxU Wv (16 * i + 6 + l) ∧
+            idxU B.2.2.2.2.2.2.2.2.1 l = idxU Wv (16 * i + 8 + l) ∧
+            idxU B.2.2.2.2.2.2.2.2.2.1 l = idxU Wv (16 * i + 10 + l) ∧
+            idxU B.2.2.2.2.2.2.2.2.2.2.1 l = idxU Wv (16 * i + 12 + l) ∧
+            idxU B.2.2.2.2.2.2.2.2.2.2.2 l = idxU Wv (16 * i + 14 + l))
+      · intro _ l hl
+        simp only [hlane _ l hl, hW0 _ (by omega : 16 * 0 + 0 + l < 16), hlane _ l hl, hW0 _ (by omega : 16 * 0 + 2 + l < 16), hlane _ l hl, hW0 _ (by omega : 16 * 0 + 4 + l < 16), hlane _ l hl, hW0 _ (by omega : 16 * 0 + 6 + l < 16), hlane _ l hl, hW0 _ (by omega : 16 * 0 + 8 + l < 16), hlane _ l hl, hW0 _ (by omega : 16 * 0 + 10 + l < 16), hlane _ l hl, hW0 _ (by omega : 16 * 0 + 12 + l < 16), hlane _ l hl, hW0 _ (by omega : 16 * 0 + 14 + l < 16)]
+        refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩ <;> congr 1 <;> omega
+      · simp [Array.getD_eq_getD_getElem?]
+      · intro i B hi hB
+        have hz : ∀ (v u : Vector UInt64 2) (l : Nat), l < 2 →
+            idxU (Vector.zipWith (fun x y => x + y) v u) l = idxU v l + idxU u l := by
+          intro v u l hl
+          simp only [idxU, hl, dite_true, Vector.getElem_zipWith]
+        have hk : ∀ (n l : Nat), l < 2 →
+            idxU (Vector.ofFn fun (j : Fin 2) => aidxU KK.toArray (n + ↑j)) l = idxU KK (n + l) := by
+          intro n l hl
+          simp only [idxU, hl, dite_true, Vector.getElem_ofFn, aidxU, Array.getD_eq_getD_getElem?]
+          by_cases h : n + l < 80
+          · simp [h]
+          · simp [h]
+        have hv0 : ∀ a b : UInt64, idxU #v[a, b] 0 = a := fun _ _ => rfl
+        have hv1 : ∀ a b : UInt64, idxU #v[a, b] 1 = b := fun _ _ => rfl
+        -- two rounds of the hardware path are two rounds of the specification
+        have hofn : ∀ j, j < 80 → (UInt64.ofNat j).toNat = j := by
+          intro j hj
+          simp only [UInt64.toNat_ofNat']
+          omega
+        have hR2 : ∀ (n : Nat) (ab cd ef gh w : Vector UInt64 2), n + 2 ≤ 80 →
+            (∀ l, l < 2 → idxU w l = idxU Wv (n + l)) →
+            (idxU (sha512Rounds2 ab cd ef gh (Vector.zipWith (fun x y => x + y) w (Vector.ofFn fun (j : Fin 2) => aidxU KK.toArray (n + ↑j)))).1 0, idxU (sha512Rounds2 ab cd ef gh (Vector.zipWith (fun x y => x + y) w (Vector.ofFn fun (j : Fin 2) => aidxU KK.toArray (n + ↑j)))).1 1, idxU (sha512Rounds2 ab cd ef gh (Vector.zipWith (fun x y => x + y) w (Vector.ofFn fun (j : Fin 2) => aidxU KK.toArray (n + ↑j)))).2.1 0, idxU (sha512Rounds2 ab cd ef gh (Vector.zipWith (fun x y => x + y) w (Vector.ofFn fun (j : Fin 2) => aidxU KK.toArray (n + ↑j)))).2.1 1, idxU (sha512Rounds2 ab cd ef gh (Vector.zipWith (fun x y => x + y) w (Vector.ofFn fun (j : Fin 2) => aidxU KK.toArray (n + ↑j)))).2.2.1 0, idxU (sha512Rounds2 ab cd ef gh (Vector.zipWith (fun x y => x + y) w (Vector.ofFn fun (j : Fin 2) => aidxU KK.toArray (n + ↑j)))).2.2.1 1, idxU (sha512Rounds2 ab cd ef gh (Vector.zipWith (fun x y => x + y) w (Vector.ofFn fun (j : Fin 2) => aidxU KK.toArray (n + ↑j)))).2.2.2 0, idxU (sha512Rounds2 ab cd ef gh (Vector.zipWith (fun x y => x + y) w (Vector.ofFn fun (j : Fin 2) => aidxU KK.toArray (n + ↑j)))).2.2.2 1) =
+            foldNat n 2 (idxU ab 0, idxU ab 1, idxU cd 0, idxU cd 1, idxU ef 0, idxU ef 1, idxU gh 0, idxU gh 1)
+              (fun (j : Nat) (s : (UInt64 × UInt64 × UInt64 × UInt64 × UInt64 × UInt64 × UInt64 × UInt64)) =>
+                (specT1 s.2.2.2.2.1 s.2.2.2.2.2.1 s.2.2.2.2.2.2.1 s.2.2.2.2.2.2.2
+                    (idxU KK (UInt64.ofNat j).toNat + idxU Wv (UInt64.ofNat j).toNat) + specT2 s.1 s.2.1 s.2.2.1,
+                  s.1, s.2.1, s.2.2.1,
+                  s.2.2.2.1 + specT1 s.2.2.2.2.1 s.2.2.2.2.2.1 s.2.2.2.2.2.2.1 s.2.2.2.2.2.2.2
+                    (idxU KK (UInt64.ofNat j).toNat + idxU Wv (UInt64.ofNat j).toNat),
+                  s.2.2.2.2.1, s.2.2.2.2.2.1, s.2.2.2.2.2.2.1)) := by
+          intro n ab cd ef gh w hn hw
+          have o0 := hofn n (by omega)
+          have o1 := hofn (n + 1) (by omega)
+          have w0' := hw 0 (by omega)
+          have w1' := hw 1 (by omega)
+          unfold sha512Rounds2
+          simp only [foldNat_succ, foldNat_zero, o0, o1, Nat.add_zero, hz, hk, hv0, hv1, Nat.reduceLT, w0', w1', hhw]
+        have hsplit : ∀ (a : Nat) (b : (UInt64 × UInt64 × UInt64 × UInt64 × UInt64 × UInt64 × UInt64 × UInt64)) (F : Nat → (UInt64 × UInt64 × UInt64 × UInt64 × UInt64 × UInt64 × UInt64 × UInt64) → (UInt64 × UInt64 × UInt64 × UInt64 × UInt64 × UInt64 × UInt64 × UInt64)),
+            foldNat a 16 b F = foldNat (a + 14) 2 (foldNat (a + 12) 2 (foldNat (a + 10) 2 (foldNat (a + 8) 2 (foldNat (a + 6) 2 (foldNat (a + 4) 2 (foldNat (a + 2) 2 (foldNat a 2 b F) F) F) F) F) F) F) F := by
+          intro a b F
+          rw [show (16 : Nat) = 2 + 2 + 2 + 2 + 2 + 2 + 2 + 2 from rfl, foldNat_add, foldNat_add, foldNat_add, foldNat_add, foldNat_add, foldNat_add, foldNat_add]
+        obtain ⟨ab, cd, ef, gh, w0, w1, w2, w3, w4, w5, w6, w7⟩ := B
+        have hB' := hB hi
+        clear hB
+        have hN0 : (16 * UInt64.ofNat i).toNat = 16 * i := by
+          simp only [UInt64.toNat_add, UInt64.toNat_mul, UInt64.toNat_ofNat', UInt64.reduceToNat]; omega
+        have hN2 : (16 * UInt64.ofNat i + 2).toNat = 16 * i + 2 := by
+          simp only [UInt64.toNat_add, UInt64.toNat_mul, UInt64.toNat_ofNat', UInt64.reduceToNat]; omega
+        have hN4 : (16 * UInt64.ofNat i + 4).toNat = 16 * i + 4 := by
+          simp only [UInt64.toNat_add, UInt64.toNat_mul, UInt64.toNat_ofNat', UInt64.reduceToNat]; omega
+        have hN6 : (16 * UInt64.ofNat i + 6).toNat = 16 * i + 6 := by
+          simp only [UInt64.toNat_add, UInt64.toNat_mul, UInt64.toNat_ofNat', UInt64.reduceToNat]; omega
+        have hN8 : (16 * UInt64.ofNat i + 8).toNat = 16 * i + 8 := by
+          simp only [UInt64.toNat_add, UInt64.toNat_mul, UInt64.toNat_ofNat', UInt64.reduceToNat]; omega
+        have hN10 : (16 * UInt64.ofNat i + 10).toNat = 16 * i + 10 := by
+          simp only [UInt64.toNat_add, UInt64.toNat_mul, UInt64.toNat_ofNat', UInt64.reduceToNat]; omega
+        have hN12 : (16 * UInt64.ofNat i + 12).toNat = 16 * i + 12 := by
+          simp only [UInt64.toNat_add, UInt64.toNat_mul, UInt64.toNat_ofNat', UInt64.reduceToNat]; omega
+        have hN14 : (16 * UInt64.ofNat i + 14).toNat = 16 * i + 14 := by
+          simp only [UInt64.toNat_add, UInt64.toNat_mul, UInt64.toNat_ofNat', UInt64.reduceToNat]; omega
+        simp only [hN0, hN2, hN4, hN6, hN8, hN10, hN12, hN14]
+        generalize hr1 : sha512Rounds2 ab cd ef gh (Vector.zipWith (fun x y => x + y) w0
+              (Vector.ofFn fun (j : Fin 2) => aidxU KK.toArray (16 * i + ↑j))) = r1
+        generalize hr2 : sha512Rounds2 r1.1 r1.2.1 r1.2.2.1 r1.2.2.2 (Vector.zipWith (fun x y => x + y) w1
+              (Vector.ofFn fun (j : Fin 2) => aidxU KK.toArray (16 * i + 2 + ↑j))) = r2
+        generalize hr3 : sha512Rounds2 r2.1 r2.2.1 r2.2.2.1 r2.2.2.2 (Vector.zipWith (fun x y => x + y) w2
+              (Vector.ofFn fun (j : Fin 2) => aidxU KK.toArray (16 * i + 4 + ↑j))) = r3
+        generalize hr4 : sha512Rounds2 r3.1 r3.2.1 r3.2.2.1 r3.2.2.2 (Vector.zipWith (fun x y => x + y) w3
+              (Vector.ofFn fun (j : Fin 2) => aidxU KK.toArray (16 * i + 6 + ↑j))) = r4
+        generalize hr5 : sha512Rounds2 r4.1 r4.2.1 r4.2.2.1 r4.2.2.2 (Vector.zipWith (fun x y => x + y) w4
+              (Vector.ofFn fun (j : Fin 2) => aidxU KK.toArray (16 * i + 8 + ↑j))) = r5
+        generalize hr6 : sha512Rounds2 r5.1 r5.2.1 r5.2.2.1 r5.2.2.2 (Vector.zipWith (fun x y => x + y) w5
+              (Vector.ofFn fun (j : Fin 2) => aidxU KK.toArray (16 * i + 10 + ↑j))) = r6
+        generalize hr7 : sha512Rounds2 r6.1 r6.2.1 r6.2.2.1 r6.2.2.2 (Vector.zipWith (fun x y => x + y) w6
+              (Vector.ofFn fun (j : Fin 2) => aidxU KK.toArray (16 * i + 12 + ↑j))) = r7
+        generalize hr8 : sha512Rounds2 r7.1 r7.2.1 r7.2.2.1 r7.2.2.2 (Vector.zipWith (fun x y => x + y) w7
+              (Vector.ofFn fun (j : Fin 2) => aidxU KK.toArray (16 * i + 14 + ↑j))) = r8
+        have e1 := hR2 (16 * i) ab cd ef gh w0 (by omega) (fun l hl => by rw [(hB' l hl).1]; rfl)
+        rw [hr1] at e1
+        have e2 := hR2 (16 * i + 2) r1.1 r1.2.1 r1.2.2.1 r1.2.2.2 w1 (by omega) (fun l hl => by rw [(hB' l hl).2.1])
+        rw [hr2] at e2
+        have e3 := hR2 (16 * i + 4) r2.1 r2.2.1 r2.2.2.1 r2.2.2.2 w2 (by omega) (fun l hl => by rw [(hB' l hl).2.2.1])
+        rw [hr3] at e3
+        have e4 := hR2 (16 * i + 6) r3.1 r3.2.1 r3.2.2.1 r3.2.2.2 w3 (by omega) (fun l hl => by rw [(hB' l hl).2.2.2.1])
+        rw [hr4] at e4
+        have e5 := hR2 (16 * i + 8) r4.1 r4.2.1 r4.2.2.1 r4.2.2.2 w4 (by omega) (fun l hl => by rw [(hB' l hl).2.2.2.2.1])
+        rw [hr5] at e5
+        have e6 := hR2 (16 * i + 10) r5.1 r5.2.1 r5.2.2.1 r5.2.2.2 w5 (by omega) (fun l hl => by rw [(hB' l hl).2.2.2.2.2.1])
+        rw [hr6] at e6
+        have e7 := hR2 (16 * i + 12) r6.1 r6.2.1 r6.2.2.1 r6.2.2.2 w6 (by omega) (fun l hl => by rw [(hB' l hl).2.2.2.2.2.2.1])
+        rw [hr7] at e7
+        have e8 := hR2 (16 * i + 14) r7.1 r7.2.1 r7.2.2.1 r7.2.2.2 w7 (by omega) (fun l hl => by rw [(hB' l hl).2.2.2.2.2.2.2])
+        rw [hr8] at e8
+        refine ⟨?_, ?_⟩
+        · intro hlt l hl
+          have hWi : ∀ t, 16 * (i + 1) ≤ t → t < 16 * (i + 1) + 16 → 16 ≤ t → t < 80 →
+              idxU Wv t = specSchedule (idxU Wv (t - 2)) (idxU Wv (t - 7)) (idxU Wv (t - 15)) (idxU Wv (t - 16)) :=
+            fun t _ _ h1 h2 => hW1 t h1 (by omega) h2
+          clear e1 hr1 e2 hr2 e3 hr3 e4 hr4 e5 hr5 e6 hr6 e7 hr7 e8 hr8 hR2 hW1 hW0 hload hWo hlane
+          have hi4 : i = 0 ∨ i = 1 ∨ i = 2 ∨ i = 3 := by omega
+          have hl2 : l = 0 ∨ l = 1 := by omega
+          rcases hi4 with rfl | rfl | rfl | rfl <;> rcases hl2 with rfl | rfl <;>
+          · clear hlt hl
+            obtain ⟨x00, x10, x20, x30, x40, x50, x60, x70⟩ := hB' 0 (by omega)
+            obtain ⟨x01, x11, x21, x31, x41, x51, x61, x71⟩ := hB' 1 (by omega)
+            simp only [Nat.reduceMul, Nat.reduceAdd, Nat.zero_add] at x00 x01 x10 x11 x20 x21 x30 x31 x40 x41 x50 x51 x60 x61 x70 x71
+            simp only [UInt64.reduceOfNat, UInt64.reduceLT, decide_true, ite_true, hsched, hv0, hv1,
+              x00, x01, x10, x11, x20, x21, x30, x31, x40, x41, x50, x51, x60, x61, x70, x71, Nat.reduceMul, Nat.reduceAdd, Nat.reduceSub, Nat.reduceLeDiff, Nat.reduceLT, hWi,
+              and_self]
+        · split <;>
+          · rw [hsplit, ← e1, ← e2, ← e3, ← e4, ← e5, ← e6, ← e7, ← e8]
+    intro st blk i
+    have h := compress_spec
+    unfold compress_spec.stmt at h
+    rw [beq_iff_eq.mp (h st blk i)]
+    unfold compressHwWord specCompressWord
+    simp only [key, Id.run, beq_self_eq_true]

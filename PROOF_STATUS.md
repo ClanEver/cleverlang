@@ -139,16 +139,29 @@ definition for all inputs. The same ten laws exist in both files (32-bit words i
 | `schedule_spec` | **kernel** | the rolling-window schedule word equals `σ1(W[t-2]) + W[t-7] + σ0(W[t-15]) + W[t-16]` | `bv` (operands of `+%` put in one order first) |
 | `round.ensures.0` | proven | `round(a..h, kw)` returns `(d + T1, T1 + T2)` with `T1`, `T2` of §6.2.2 / §6.4.2 step 3 built from the `spec*` functions: the two values the standard assigns to `e` and `a` | Lean: the `ch`, `maj`, Σ facts re-proved inside the proof (bit cases, `rfl`), then rewriting |
 | `compress_spec` | proven | every output word of `compress(st, blk)` equals that of `specCompress(st, blk)`, for every state and block | Lean, uses `round.ensures.0` and `schedule_spec` (kernel): both loops as folds, the specification's schedule written once per word (`foldNat_writeOnce`), each pass of eight renamed rounds simulating eight shifting rounds with the window holding W[8i-16 .. 8i+7] mod 16 (`foldNat_sim`), every pass checked symbolically (below) |
-| `compressHw_spec` | **sorry** | every output word of `compressHw(st, blk)` equals that of `compress(st, blk)` | no proof text: tested only (below) |
+| `compressHw_spec` | proven | every output word of `compressHw(st, blk)` equals that of `compress(st, blk)`, the intrinsics being their reference bodies | Lean, uses `compress_spec` and the kernel laws for Σ / σ: the hardware path equals `specCompress` as a function; each pass of four `sha256Rounds4` (eight `sha512Rounds2`) simulates sixteen rounds, the 4 (8) message vectors holding W[16i .. 16i+15]; the block's bytes load as `loadBe32`/`loadBe64`, the vector stores are the eight additions (below) |
 
-Per file, seven laws are proven by the Clever kernel, `round.ensures.0` and `compress_spec` by
-Lean, using only `propext`, `Classical.choice`, `Quot.sound` and the kernel law `schedule_spec`
-(`clever prove`'s audit; no `bv_decide`, no native code). `python3 tests/crypto/sha2_proofs.py`
-(also run by `proofs/check.sh`) checks these statuses and that eleven planted one-token bugs per
+Per file, seven laws are proven by the Clever kernel, `round.ensures.0`, `compress_spec` and
+`compressHw_spec` by Lean, using only `propext`, `Classical.choice`, `Quot.sound` and the kernel
+laws `schedule_spec`, `bigSigma*_spec`, `smallSigma*_spec` (`clever prove`'s audit; no
+`bv_decide`, no native code). No law of either file is `sorry`. `python3 tests/crypto/sha2_proofs.py`
+(also run by `proofs/check.sh`) checks these statuses and that fourteen planted one-token bugs per
 file each break a proof: a wrong operator in `ch` or `maj`, a wrong rotation or shift count in
-each Σ / σ, the wrong window word in `schedule`, `T2` for `T1` in `round`, and three in the loop
+each Σ / σ, the wrong window word in `schedule`, `T2` for `T1` in `round`, three in the loop
 structure of `compress` that no per-piece law sees (a wrong window index in the schedule step, the
-schedule starting a pass late, a round fed the wrong constant).
+schedule starting a pass late, a round fed the wrong constant), and three in the hardware path
+(a constant block of the wrong rounds, a schedule intrinsic fed the wrong vector, a state half
+added to the wrong vector).
+
+`compressHw_spec` is the same kind of proof: `sha256CompressHw` (`sha512CompressHw`) equals
+`specCompress` as a function, so with `compress_spec` it equals `compress`. Its four (five)
+passes are related to the specification's rounds by `foldNat_sim`, sixteen rounds per pass, the
+invariant being that the message vectors hold the specification's words W[16i .. 16i+15]; one
+`sha256Rounds4` is four rounds and one `sha512Rounds2` two (`hwSha*Round` is the specification's
+`T1`/`T2`, the Σ laws from the kernel), a `sha256Sched4`/`sha512Sched2` lane is `specSchedule`
+of the window, `Vec.loadBe` of the block is `loadBe32`/`loadBe64` of its bytes, and the vector
+stores into the chaining value are the specification's eight additions. The model checks the
+SHA-256 file in about 45 s and the SHA-512 file in about 3 min.
 
 `compress_spec` is a whole-algorithm proof: `compress` and `specCompress` are equal as functions
 (`compress st blk = specCompress st blk`), from which the per-word law follows. The model's loops
@@ -167,14 +180,14 @@ What is and is not claimed:
   (no `Except` in their Lean type): the elaborator's range analysis removed every check, so
   for these functions "does not trap" is a property of the model's type, not a separate
   law. That analysis is tested, not proven.
-* **Not proven: the hardware path** (`compressHw_spec`). Tested three ways: `clever test`
-  runs the law on random states and blocks through the intrinsics' reference bodies; the
-  NIST vectors run through `sha256` / `sha512` (the hardware path) next to `*_portable` and
-  `*_spec` on every backend, and on arm64 C once with the instructions and once with
-  `-DCLEVER_NO_HW` (tests/crypto/sha2_kat.py); and each intrinsic's instruction is compared
-  with its reference body and an independent Python model on 10,000 random inputs
-  (tests/hw/check.py). That the instruction computes the reference is **assumed** and
-  listed by `clever trust` (SPEC-v1 §8.4).
+* **The hardware path is proven only through the intrinsics' reference bodies**
+  (`compressHw_spec` is about the model, in which `sha256Rounds4` .. `sha512Sched2` are the
+  bodies in `Clever/Prelude/hw.clv`). That the Arm instruction computes the reference body is
+  **assumed** and listed by `clever trust` (SPEC-v1 §8.4); it is tested: the NIST vectors run
+  through `sha256` / `sha512` (the hardware path) next to `*_portable` and `*_spec` on every
+  backend, and on arm64 C once with the instructions and once with `-DCLEVER_NO_HW`
+  (tests/crypto/sha2_kat.py); and each intrinsic's instruction is compared with its reference
+  body and an independent Python model on 10,000 random inputs (tests/hw/check.py).
 * **Not proven: that the specification-style code is FIPS 180-4.** It is written to be read
   against the standard, and it is tested against the NIST CAVP vectors (ShortMsg, LongMsg,
   Monte Carlo) and Python's hashlib. The `K` and `IV` tables are checked against values

@@ -77,7 +77,7 @@ function sha256_update  (lib/crypto/sha256.clv:342)
 function sha256_final  (lib/crypto/sha256.clv:370)
   checks      remaining      none
   schedule    reordered      2 regions (46 items), validated
-function compressHwWord  (lib/crypto/sha256.clv:552)
+function compressHwWord  (lib/crypto/sha256.clv:554)
   checks      remaining      none
   schedule    reordered      1 regions (83 items), validated
 function hwSha256Ch  (lib/crypto/sha256.clv:17)
