@@ -755,6 +755,14 @@ value (amendment, 2026-11-13): byte-table lookups, for character classes and alp
 every target. In C each is one `TBL` per 16 indices on NEON, over one, two or four table
 registers (`vqtbl1q_u8`, `vqtbl2q_u8`, `vqtbl4q_u8`, whose out-of-range result is the same
 0), and a lane-by-lane loop elsewhere; with `-DCLEVER_NO_HW` the loop is used on NEON too.
+On x86 with SSSE3 (amendment, 2026-11-14; `#if defined(__SSSE3__)`, so also under AVX2)
+each is one `PSHUFB` per 16 table bytes and 16 indices, the results of the table's parts
+or-ed. `PSHUFB` has another rule for a large index (it reads the low four bits unless the
+top bit is set), so each index is first reduced by the part's offset and `0x70` is added
+with unsigned saturation (`PADDUSB`): an index inside the part becomes `0x70 .. 0x7F` and
+selects its entry, every other index gets its top bit set and selects 0. The x86 arm is
+tested by compiling the vector cases with `clang -arch x86_64` and running them under
+Rosetta 2; the AVX-512 VBMI form (`VPERMB`) is not written, because it cannot be run here.
 The table size is part of the name because it is the cost: a 16-entry table written as a
 64-entry one with zeros costs four table registers per lookup. The targets without vectors
 get a tree of selects per index and a range test. `N` is 16, 32 or 64. Tests:

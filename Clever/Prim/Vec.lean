@@ -689,6 +689,9 @@ def builtinIf : String :=
 /-- `#include <arm_neon.h>` under its feature test. -/
 def neonInclude : List String := [neonIf, "#include <arm_neon.h>", "#endif"]
 
+/-- The condition of the x86 arm of the byte-table lookups (`PSHUFB`, SSSE3 and later). -/
+def ssse3If : String := "#if defined(__SSSE3__) && !defined(CLEVER_NO_HW)"
+
 private def mulHelper (op : VBin) (l : W) (n : Nat) : List String :=
   let t := cTy l n
   let tw := cTy (dbl l) n
@@ -720,7 +723,8 @@ private def mulHelper (op : VBin) (l : W) (n : Nat) : List String :=
 /-- C definitions the emitted statements need (helper functions; the typedefs come from the
 C printer, see `cTypes`). -/
 def cPrelude (_wasm : Bool) (used : List VecPrim) : List String :=
-  let incl := if used.any usesNeon then neonInclude else []
+  let incl := (if used.any usesNeon then neonInclude else []) ++
+    (if used.any (· matches .lookup ..) then [ssse3If, "#include <tmmintrin.h>", "#endif"] else [])
   let muls := used.flatMap fun
     | .bin op l n => if op == .mulHi || op == .mulHiDbl || op == .mulHiDblRound
         then mulHelper op l n else []
@@ -748,7 +752,11 @@ def cPrelude (_wasm : Bool) (used : List VecPrim) : List String :=
      "#endif"] else []
   -- `lookupN`: on NEON one TBL over the table's 16-byte registers per 16 indices
   -- (`vqtbl1q_u8` / `vqtbl2q_u8` / `vqtbl4q_u8`, which also give 0 for an index beyond the
-  -- table); else lane by lane
+  -- table); on x86 with SSSE3 one PSHUFB per 16 table bytes and 16 indices; else lane by
+  -- lane. PSHUFB reads the low four bits of an index and gives 0 when its top bit is set,
+  -- so the index is first moved to `16 r` below (wrapping) and `0x70` added with unsigned
+  -- saturation: an index of this table register `r` becomes `0x70 .. 0x7F`, which selects
+  -- its low four bits, and every other index becomes `0x80` or more, which selects 0.
   let range (a b : Nat) : String := commas ((List.range (b - a)).map fun k => toString (a + k))
   let lookups := (used.filterMap fun | .lookup tn n => some (tn, n) | _ => none).eraseDups.flatMap
     fun (tn, n) =>
@@ -774,8 +782,22 @@ def cPrelude (_wasm : Bool) (used : List VecPrim) : List String :=
         (List.range regs).map (fun r =>
           s!"    (uint8x16_t)__builtin_shufflevector(t, t, {range (16 * r) (16 * r + 16)})" ++
             (if r + 1 == regs then "}};" else ","))
+    let xTable : List String := (List.range regs).map fun r =>
+      s!"  const __m128i q{r} = (__m128i){if regs == 1 then "t" else
+        s!"__builtin_shufflevector(t, t, {range (16 * r) (16 * r + 16)})"};"
+    let xPart (j : Nat) : List String :=
+      let ix := if n == 16 then "i"
+        else s!"__builtin_shufflevector(i, i, {range (16 * j) (16 * j + 16)})"
+      let one (r : Nat) : String :=
+        let x := if r == 0 then s!"x{j}" else s!"_mm_sub_epi8(x{j}, _mm_set1_epi8({16 * r}))"
+        s!"_mm_shuffle_epi8(q{r}, _mm_adds_epu8({x}, k))"
+      let all := (List.range regs).foldl (fun acc r =>
+        if r == 0 then one 0 else s!"_mm_or_si128({acc}, {one r})") ""
+      [s!"  const __m128i x{j} = (__m128i){ix};", s!"  {t16} p{j} = ({t16}){all};"]
     [s!"{inl} {rt} clv_lookup{tn}_{n}({cTy .w8 tn} t, {rt} i) \{", neonIf] ++ table ++
     (List.range (n / 16)).map part ++ join ++
+    ["#el" ++ ssse3If.drop 1, "  const __m128i k = _mm_set1_epi8(0x70);"] ++ xTable ++
+    (List.range (n / 16)).flatMap xPart ++ join ++
     ["#else",
      s!"  {rt} r;",
      s!"  for (int k = 0; k < {n}; k++) r[k] = i[k] < {tn} ? t[i[k]] : 0;",
