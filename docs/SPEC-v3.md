@@ -3116,9 +3116,10 @@ of trusting it, **every optimized build checks its result**: for each function,
 validation in the sense of the scheduler's validator (SPEC-v2 §6.2): a checker that shares
 no code with the pass, run on that build's input and output.
 
-**6.12.1 What is checked.** The input is the function after inlining (`inlineAlways`,
-`inlineBody`); the output is the function at the end of `Optimize.optimizeFunc` (before the
-wasm-only steps). Between them run the passes the checker covers: constant and interval
+**6.12.1 What is checked.** The input is the function as Lower made it, before inlining;
+the output is the function at the end of `Optimize.optimizeFunc` (before the wasm-only
+steps). Between them run the passes the checker covers: the two inliners (`inlineAlways`,
+`inlineBody`), constant and interval
 folding with the fact set (`fold`, three times), dead-definition removal (`prune`), scalar
 replacement of stack buffers (`promote`), the linear engine's removals (`linear`), the
 deletion of ghost code (`stripGhost`) and of redundant zero fills (`dropZeroFills`).
@@ -3150,6 +3151,16 @@ arguments and the same memory. (An input that is an interpreter error, such as a
   as a path fact. A guard the linear engine removed (by a certificate its proven checker
   accepted, SPEC-v2 §1.6; the optimizer passes the removed sites) adds its negation as a fact
   to both sides at that point. Ghost blocks (SPEC-v2 §1.3) are skipped on the input side.
+- Inlining: each inliner reports, for every call it inlined, the call's index in the order
+  it visits direct calls, the base its callee's locals were renamed by (`base + id`) and the
+  first trap site of the copy. The checker expands exactly those calls in the input itself,
+  by the meaning of a call (the callee's body over the fresh locals, parameters bound to
+  the arguments, each `ret` a copy of the results and a branch to the end of the copy), and
+  compares the expanded input with the output: a wrong callee, argument, renaming or return
+  makes them differ. If the comparison fails, the function is checked again from the input
+  after inlining, and the report says inlining was not validated for it.
+- A dropped `assume` of the input is a fact on both sides from that point (an input that
+  violates it is an interpreter error and constrains nothing).
 - A join gives each slot, region and the world a node `phi(join, values on the incoming
   paths)`, so both sides agree after the join exactly when they agree on every path.
 - A loop gives what its body may write a symbol for "its value at the head of this
@@ -3172,7 +3183,9 @@ constants, `x + 0`, `zext(c) * y`). The walker is **not** proven: it relies on e
 instruction's symbolic meaning matching `Interp` (the interpreter is a `partial def`, so a
 proof needs a total semantics first), on the region discipline (a non-escaping buffer is
 reached only through the pointers it tracks; pointer parameters do not alias the function's
-own buffers, as for the scheduler), on the join and loop constructions above, on ghost code
+own buffers, as for the scheduler), on the join and loop constructions above, on moving an
+inlined callee's stack buffer to the caller's prologue and zero-filling it where the callee
+allocated it (a buffer never outlives the call: the expansion does the same), on ghost code
 having no run-time meaning (Lower's contract: the reference path has none), and on the
 linear engine's fact extraction (its certificate checker is proven). Verdicts in the report
 are therefore "validated (unproved checker, proven value rules)".
@@ -3188,7 +3201,7 @@ are therefore "validated (unproved checker, proven value rules)".
 | `stripGhost` | validated (ghost code skipped: Lower's contract) |
 | `dropZeroFills` | validated (unproved checker) |
 | `sched` (C) | validated per build by its own unproved checker (SPEC-v2 §6.2) |
-| inlining (`inlineAlways`, `inlineBody`) | not validated (tested) |
+| inlining (`inlineAlways`, `inlineBody`) | validated (unproved checker; the passes emit a certificate), per function; where the check fails the rest is validated from the inlined input |
 | loop expansion (Lower, SPEC-v2 §7.2) | not validated (tested): it happens while lowering, so there is no Flow input to compare with |
 | `inlineScalars`, `ifConvert` (wasm direct, JS) | not validated (tested) |
 | `cleanup` (folding after legalization, wasm) | not validated (tested) |
@@ -3219,9 +3232,10 @@ optimizer in strict mode on Clever programs. A mutant of the folder's interval r
 
 **6.12.7 Status (stream `validate`, 2026-11-13).** Built as above. Every function of every
 program in `lib/crypto`, `examples/`, `tests/cases/` and `tests/fuzz/regressions/` validates
-on the C, wasm (LLVM), direct wasm and JS routes. Compile time of `clever c` on `lib/crypto`:
-VALIDATE_NUMBERS. Not built: validation of inlining (planned: the inliner emits which calls
-it inlined and the validator inlines them on the input side), of loop expansion (needs a
+on the C, wasm (LLVM), direct wasm and JS routes; inlining validates in every function
+except 17 (the scalar multiplications of `bls12381`, `ecdsa` (P-256, P-384, secp256k1) and
+two of `vesta`, whose inlined window loops the checker does not yet match). Compile time of
+`clever c` on `lib/crypto`: VALIDATE_NUMBERS. Not built: validation of loop expansion (needs a
 lowering without expansion to compare with), of the wasm-only steps and of `cleanup`; a
 proof of the walker (needs a total Flow semantics).
 

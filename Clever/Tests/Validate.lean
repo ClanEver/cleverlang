@@ -10,7 +10,8 @@ must accept, and wrong rewrites, which it must reject (each a bug a pass could h
 a wrong constant, a check dropped without a reason, an interval off by one, stores
 reordered or dropped, a scalar mapped to the wrong cell, a zero fill dropped on a written
 buffer, a value cached across a call that can change it, a loop-carried value treated as
-invariant, a different trap reason or call argument). Then the optimizer itself, with the
+invariant, a different trap reason or call argument, an inlined copy with a wrong argument
+or result). Then the optimizer itself, with the
 validator in strict mode, on Clever programs that exercise every validated step.
 -/
 
@@ -180,7 +181,22 @@ def callArgs : Case :=
     f := fn [0] [] ls [.bin 1 .add .w64 (lv 0) (i64 1), .call .direct [] "h" [lv 1], .ret []]
     g := fn [0] [] ls [.call .direct [] "h" [lv 0], .ret []] }
 
+/-- Inlining checked against the input before it, from the inliner's log: the right copy,
+and copies with a wrong argument or a wrong return value. -/
+def inlined (arg : Operand) (k : Nat) (acc : Bool) : Case :=
+  let callee : Func := Func.mk "h" [0] [b64] [loc 0 b64, loc 1 b64]
+    [.bin 1 .add .w64 (lv 0) (i64 1), .ret [lv 1]] none false none [] true
+  let m : Module := { funcs := [callee] }
+  let ls := [loc 0 b64, loc 1 b64 true, loc 100 b64, loc 101 b64]
+  { name := s!"inlining (argument {repr arg}, constant {k})", accept := acc
+    hints := { module := some m, inlAlways := [(0, 100, 0)] }
+    f := fn [0] [b64] ls [.call .direct [1] "h" [lv 0], .ret [lv 1]]
+    g := fn [0] [b64] ls [.mov 100 arg,
+      .block "inl_100_exit" [.bin 101 .add .w64 (lv 100) (i64 k), .mov 1 (lv 101), .br "inl_100_exit"],
+      .ret [lv 1]] }
+
 def cases : List Case := [
+  inlined (lv 0) 1 true, inlined (i64 0) 1 false, inlined (lv 0) 2 false,
   foldPrune, rangeGuard true 4 true, rangeGuard true 3 false, rangeGuard false 4 true,
   promoteLoop 8 true, promoteLoop 0 false, zeroFill false, zeroFill true,
   ghostLinear [7] true, ghostLinear [] false, invariantSlot,

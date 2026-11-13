@@ -4,8 +4,8 @@ proven     removed checks           10926 (overflow 6353, bounds 4275, shift 133
            preconditions            80 discharged at the call site
 checked    trap sites               1006 (bounds 193, shift 27, overflow 583, div 29, precondition 132, overlap 42)
            scheduled order          401 regions reordered, each validated against the dependency table at compile time (SPEC-v2 §6)
-           optimizer                150 of 150 functions: the output refines the input, checked at compile time (SPEC-v3 §6.12); fold, prune, promote, zero fills, ghost code: validated (unproved checker, proven value rules); linear removals: validated (proven certificate checker)
-tested     passes                   Parser, Elab, Effects, Secrecy, ParOutline, Ownership, Moves, Lower, Optimize (inlining, loop expansion in Lower: not validated), Sched, Legalize, C printer (differential: interp, c, wasm, lean)
+           optimizer                150 of 150 functions: the output refines the input, checked at compile time (SPEC-v3 §6.12); inlining (in 148 of 150; the inliners emit a certificate), fold, prune, promote, zero fills, ghost code: validated (unproved checker, proven value rules); linear removals: validated (proven certificate checker)
+tested     passes                   Parser, Elab, Effects, Secrecy, ParOutline, Ownership, Moves, Lower, Optimize (inlining in some functions, loop expansion in Lower: not validated), Sched, Legalize, C printer (differential: interp, c, wasm, lean)
 assumed    host obligations         11 exports: valid, non-overlapping buffers; discard `&mut` memory (and the wasm instance) after a trap
            intrinsics               6: the instruction computes its reference body (tests/hw)
 trusted    C compiler               the host's C compiler (identity left out: --no-env)

@@ -81,26 +81,26 @@
     {
       "section": "checked",
       "label": "optimizer",
-      "text": "12 of 12 functions: the output refines the input, checked at compile time (SPEC-v3 §6.12); fold, prune, promote, zero fills, ghost code: validated (unproved checker, proven value rules); linear removals: validated (proven certificate checker)",
+      "text": "12 of 12 functions: the output refines the input, checked at compile time (SPEC-v3 §6.12); inlining (in 12 of 12; the inliners emit a certificate), fold, prune, promote, zero fills, ghost code: validated (unproved checker, proven value rules); linear removals: validated (proven certificate checker)",
       "items": [
-        {"function": "add", "validated": true, "why": ""},
-        {"function": "add$impl", "validated": true, "why": ""},
-        {"function": "sub", "validated": true, "why": ""},
-        {"function": "sub$impl", "validated": true, "why": ""},
-        {"function": "canon", "validated": true, "why": ""},
-        {"function": "addSub", "validated": true, "why": ""},
-        {"function": "addSub$impl", "validated": true, "why": ""},
-        {"function": "sum4", "validated": true, "why": ""},
-        {"function": "sum4$impl", "validated": true, "why": ""},
-        {"function": "addAny", "validated": true, "why": ""},
-        {"function": "sumFirst", "validated": true, "why": ""},
-        {"function": "sumFirst$impl", "validated": true, "why": ""}
+        {"function": "add", "validated": true, "inlining": true, "why": "", "inliningWhy": ""},
+        {"function": "add$impl", "validated": true, "inlining": true, "why": "", "inliningWhy": ""},
+        {"function": "sub", "validated": true, "inlining": true, "why": "", "inliningWhy": ""},
+        {"function": "sub$impl", "validated": true, "inlining": true, "why": "", "inliningWhy": ""},
+        {"function": "canon", "validated": true, "inlining": true, "why": "", "inliningWhy": ""},
+        {"function": "addSub", "validated": true, "inlining": true, "why": "", "inliningWhy": ""},
+        {"function": "addSub$impl", "validated": true, "inlining": true, "why": "", "inliningWhy": ""},
+        {"function": "sum4", "validated": true, "inlining": true, "why": "", "inliningWhy": ""},
+        {"function": "sum4$impl", "validated": true, "inlining": true, "why": "", "inliningWhy": ""},
+        {"function": "addAny", "validated": true, "inlining": true, "why": "", "inliningWhy": ""},
+        {"function": "sumFirst", "validated": true, "inlining": true, "why": "", "inliningWhy": ""},
+        {"function": "sumFirst$impl", "validated": true, "inlining": true, "why": "", "inliningWhy": ""}
       ]
     },
     {
       "section": "tested",
       "label": "passes",
-      "text": "Parser, Elab, Effects, Secrecy, Ownership, Moves, Lower, Optimize (inlining, loop expansion in Lower: not validated), Legalize, C printer (wasm32) (differential: interp, c, wasm, lean)",
+      "text": "Parser, Elab, Effects, Secrecy, Ownership, Moves, Lower, Optimize (loop expansion in Lower: not validated), Legalize, C printer (wasm32) (differential: interp, c, wasm, lean)",
       "items": [
         "Parser",
         "Elab",
@@ -109,7 +109,7 @@
         "Ownership",
         "Moves",
         "Lower",
-        "Optimize (inlining, loop expansion in Lower: not validated)",
+        "Optimize (loop expansion in Lower: not validated)",
         "Legalize",
         "C printer (wasm32)"
       ]

@@ -620,11 +620,13 @@ def Built.warnings (b : Built) (file : String) : List String := Id.run do
       s!"{kind site.reason} check: it traps whenever it runs (in {fn}{via})")
   if b.tvLog then
     for v in b.linear.tv do
+      unless v.inlining do
+        out := out.push s!"{file}: note: translation validation of the inlining in {v.func}: {v.inlWhy}"
       unless v.ok do
         out := out.push s!"{file}: note: translation validation of {v.func}: {v.why}"
-        if let some (f, g) := v.pair then
-          out := out.push ("\n".intercalate ("-- input" :: Flow.Validate.showInsts "  " f.body ++
-            "-- output" :: Flow.Validate.showInsts "  " g.body))
+      if let some (f, g) := v.pair then
+        out := out.push ("\n".intercalate ("-- input" :: Flow.Validate.showInsts "  " f.body ++
+          "-- output" :: Flow.Validate.showInsts "  " g.body))
   return out.toList
 
 /-- The front end's warnings (`Core.Program.warnings`) as `FILE:LINE:COL: warning: …`. -/

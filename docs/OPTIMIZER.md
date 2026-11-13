@@ -209,12 +209,13 @@ The optimizer is **not formally verified**. The lemmas cover individual arithmet
 rules, not control-flow analysis, inlining, loop expansion, scalar replacement or backend
 correctness. Instead, every optimized build is **translation-validated** (SPEC-v3 §6.12,
 `Clever/Flow/Validate.lean`): for each function, a checker that shares no code with the
-passes evaluates the function after inlining and the optimizer's output symbolically and
-accepts only if the output refines the input. It covers folding, pruning, scalar replacement
+passes evaluates the function before inlining and the optimizer's output symbolically and
+accepts only if the output refines the input. It covers inlining (the inliners report which
+calls they inlined; the checker expands them itself), folding, pruning, scalar replacement
 (`promote` emits a certificate: each new slot's buffer, offset and width), the zero fills,
 ghost code and the linear engine's removals; its value rules are proven
-(`Clever/Flow/ValidateProofs.lean`), the walker is not. Inlining, loop expansion, the
-wasm-only steps and `cleanup` are still checked only by differential testing. `--tv=log`
+(`Clever/Flow/ValidateProofs.lean`), the walker is not. Loop expansion, the wasm-only
+steps and `cleanup` are still checked only by differential testing. `--tv=log`
 prints a rejection with both functions; the suite runs with `CLEVER_TV=strict`, so a
 rejection anywhere fails it. The verdicts are in the trust report (`checked optimizer`).
 

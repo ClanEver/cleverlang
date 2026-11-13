@@ -435,10 +435,11 @@ def rows (i : Input) (statuses : List (String × String × List String)) : List 
   unless tv.isEmpty do
     rs := add { sec := "checked", label := "optimizer",
                 text := s!"{tvOk.length} of {tv.length} functions: the output refines the input, checked at compile time (SPEC-v3 §6.12); " ++
+                  s!"inlining (in {(tv.filter (·.inlining)).length} of {tv.length}; the inliners emit a certificate), " ++
                   "fold, prune, promote, zero fills, ghost code: validated (unproved checker, proven value rules); " ++
                   "linear removals: validated (proven certificate checker)",
                 items := tv.map fun v => .obj [("function", .str v.func), ("validated", .bool v.ok),
-                  ("why", .str v.why)] } rs
+                  ("inlining", .bool v.inlining), ("why", .str v.why), ("inliningWhy", .str v.inlWhy)] } rs
   unless tvBad.isEmpty do
     rs := add { sec := "tested", label := "not validated",
                 text := s!"{tvBad.length} functions the optimizer's validator could not check: " ++
@@ -448,8 +449,9 @@ def rows (i : Input) (statuses : List (String × String × List String)) : List 
   let passes := ["Parser", "Elab"] ++ (if core.caps.isEmpty then [] else ["Caps"]) ++
     ["Effects", "Secrecy"] ++ (if par then ["ParOutline"] else []) ++
     ["Ownership", "Moves"] ++ (if insts.isEmpty then [] else ["Mono"]) ++ ["Lower"] ++
-    (if i.optimize then ["Optimize (inlining" ++ (if i.route == .wasmDirect then ", if-conversion" else "") ++
-      ", loop expansion in Lower: not validated)"] else []) ++
+    (if i.optimize then ["Optimize (" ++ (if tv.any (!·.inlining) then "inlining in some functions, " else "") ++
+      (if i.route == .wasmDirect then "if-conversion, " else "") ++
+      "loop expansion in Lower: not validated)"] else []) ++
     (if built.sched.isEmpty then [] else ["Sched"]) ++ ["Legalize"] ++
     [match i.route with
      | .c => "C printer" | .wasmC => "C printer (wasm32)" | .wasmDirect => "wasm emitter"]

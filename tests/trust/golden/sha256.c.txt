@@ -3,8 +3,8 @@ target     route                    c (native; C printed for the host's C compil
 proven     removed checks           34 (bounds 29, overflow 5)
 checked    trap sites               5 (overflow 5)
            scheduled order          244 regions reordered, each validated against the dependency table at compile time (SPEC-v2 §6)
-           optimizer                53 of 53 functions: the output refines the input, checked at compile time (SPEC-v3 §6.12); fold, prune, promote, zero fills, ghost code: validated (unproved checker, proven value rules); linear removals: validated (proven certificate checker)
-tested     passes                   Parser, Elab, Effects, Secrecy, Ownership, Moves, Lower, Optimize (inlining, loop expansion in Lower: not validated), Sched, Legalize, C printer (differential: interp, c, wasm, lean)
+           optimizer                53 of 53 functions: the output refines the input, checked at compile time (SPEC-v3 §6.12); inlining (in 53 of 53; the inliners emit a certificate), fold, prune, promote, zero fills, ghost code: validated (unproved checker, proven value rules); linear removals: validated (proven certificate checker)
+tested     passes                   Parser, Elab, Effects, Secrecy, Ownership, Moves, Lower, Optimize (loop expansion in Lower: not validated), Sched, Legalize, C printer (differential: interp, c, wasm, lean)
 assumed    laws                     10 not proven (not checked 10)
            host obligations         6 exports: valid, non-overlapping buffers; discard `&mut` memory (and the wasm instance) after a trap
            intrinsics               6: the instruction computes its reference body (tests/hw)

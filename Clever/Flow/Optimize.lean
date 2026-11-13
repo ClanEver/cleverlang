@@ -1245,15 +1245,20 @@ def optimizeFunc (m : Module) (wasm : Bool) (opts : Options) (sites : Array Site
     if opts.on "fold" then foldFuncAlways facts f else ((f, []), [])
   -- `inline fun`s and `requires` wrappers first, so that everything below sees their bodies
   -- (always: `--opt-off inline` turns off only the heuristic inliner below)
+  -- the inputs the validator compares the result with (SPEC-v3 §6.12): before inlining,
+  -- and after it
+  let pre0 := f
   let (body, st) := (inlineAlways m 64 f.body).run
     { locals := f.locals, next := f.nextLocalId, sites, alwaysMax := opts.inlineCap }
+  let inlAlways := st.log.toList
   let f := { f with body := st.hoisted ++ body, locals := st.locals }
-  let (body, st) := if opts.on "inline" then (inlineBody m 2 f.body).run
-      { locals := f.locals, next := f.nextLocalId, budget := 4000, sites := st.sites }
-    else (f.body, st)
+  let (body, st, inlBody) := if opts.on "inline" then
+      let (b, st') := (inlineBody m 2 f.body).run
+        { locals := f.locals, next := f.nextLocalId, budget := 4000, sites := st.sites }
+      (b, st', st'.log.toList)
+    else (f.body, st, [])
   let sites := st.sites
   let f := { f with body, locals := st.locals }
-  -- the input of the passes the validator checks (SPEC-v3 §6.12)
   let pre := f
   let ((f, l1), a1) := foldFunc facts f
   let f := prune f
@@ -1274,7 +1279,7 @@ def optimizeFunc (m : Module) (wasm : Bool) (opts : Options) (sites : Array Site
   let f := prune f
   let f := if opts.on "fold" then dropZeroFills f else f
   let ls := l1 ++ l2 ++ ll ++ l3
-  let tv := if opts.validate then [Validate.verdict pre f { cert, linSites } opts.tvLog] else []
+  let tv := if opts.validate then [Validate.verdict pre0 pre f { cert, linSites, module := some m, inlAlways, inlBody } opts.tvLog] else []
   let lg := { lg with always := (a1 ++ a2 ++ a3).map (f.name, ·), tv }
   if !wasm then return (((f, ls), lg), sites)
   let f := ifConvert f

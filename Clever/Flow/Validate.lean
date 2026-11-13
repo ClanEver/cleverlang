@@ -208,7 +208,7 @@ def noteRng (s : Side) (t : Nat) (r : Rng) : M Side := do
   return { s with rng := s.rng.insert t r }
 
 def note (msg : String) : M Unit :=
-  modify fun st => { st with trail := (if st.trail.size ≥ 6 then st.trail.extract 1 6 else st.trail).push msg }
+  modify fun st => { st with trail := (if st.trail.size ≥ 10 then st.trail.extract 1 10 else st.trail).push msg }
 
 def step : M Unit := do
   let st ← get
@@ -710,6 +710,10 @@ partial def memWrites (roots : Std.HashMap LocalId LocalId) (xs : List Inst) :
       | .store _ a _ | .vstore _ _ a _ | .memset a .. | .fillBytes a .. | .memcpy a .. | .copyBytes a .. =>
         base a
       | .call .. | .halloc .. | .hfree .. | .par .. => ([], true)
+      -- an `alloca` inside the walk (an inlined callee's) makes its buffer zero again
+      | .alloca d .. => match roots.get? d with
+        | some g => ([g], false)
+        | none => ([], false)
       | .block _ b | .loop _ b => memWrites roots b
       | .ite _ t e =>
         let (g1, w1) := memWrites roots t
@@ -824,8 +828,10 @@ structure LoopKeys where
 
 def checkLoopRel (k : LoopKeys) (a b : Side) (where_ : String) : M Unit := do
   for x in k.joint do
-    unless (← opnd 0 a (.local x)) == (← opnd 1 b (.local x)) do
-      throw s!"local {x} differs {where_}"
+    let ta ← opnd 0 a (.local x)
+    let tb ← opnd 1 b (.local x)
+    unless ta == tb do
+      throw s!"local {x} differs {where_}: {← showTerm 4 ta} against {← showTerm 4 tb}"
   for (s, g, o, w) in k.certd do
     let some r := a.regs.find? g | throw s!"buffer {g} missing {where_}"
     let vo ← opnd 1 b (.local s)
@@ -875,8 +881,10 @@ partial def walk (xs ys : List Inst) (a b : Side) : M (Option (Side × Side)) :=
           xs := xs'; ys := ys'
           continue
       | _ => pure ()
-      -- the output dropped it: an assume only ever adds an error
+      -- the output dropped it: an assume only ever adds an error, and an input that fails
+      -- one constrains nothing, so both sides may rely on it from here
       a ← assumeCond a ca true
+      b ← assumeCond b ca true
       xs := xs'; ys := pushBack ib ys'
     | _, some (.assume c _) =>
       let cb ← opnd 1 b c
@@ -1019,7 +1027,9 @@ partial def loopBoth (l : String) (body body' : List Inst) (a b : Side) :
     -- output side does not write the scalar: the scalar must still match each iteration
     let certIdle := cfg.cert.toList.filterMap fun (x, (g, o, w)) =>
       if gIn.contains g && !wOut.contains x && cfg.outReads.contains x then some (x, g, o, w) else none
-    let certd := certd ++ certIdle
+    -- a buffer an inlined callee allocates inside the loop does not exist at its head on
+    -- the input side: the scalars standing for it are rewritten before they are read
+    let certd := (certd ++ certIdle).filter fun (_, g, _, _) => a.regs.contains g
     let joint := (wIn ++ wOut).eraseDups.filter fun x =>
       cfg.outReads.contains x && !cfg.cert.contains x && cfg.ty[0]!.contains x
     let regsBoth := (gIn ++ gOut).eraseDups.filter fun g => a.regs.contains g && b.regs.contains g
@@ -1231,16 +1241,155 @@ partial def regionScan (f : Func) : Std.HashSet LocalId × Std.HashMap LocalId L
   let live : Std.HashMap LocalId LocalId := roots.fold (fun m x g => if esc.contains g then m else m.insert x g) {}
   return (regs, live)
 
+/-! ## Inlining
+
+The inliners (`Optimize.inlineAlways`, `Optimize.inlineBody`) report which calls they
+inlined: for each, its index among the direct calls in the order they visit them (a call's
+inlined body right after the call), the base its callee's locals were renamed by and the
+first of the trap sites given to the copy. The validator expands those calls in the input
+itself, by the meaning of a call: the callee's body over fresh locals (`base + id`), its
+parameters bound to the arguments, each `ret` a copy of the results followed by a branch to
+the end of the copy. The expanded input is then compared with the output like any other: a
+wrong inlining (a wrong callee, argument, renaming or return) makes the two differ. Stack
+buffers stay where the callee allocates them; the inliner moves them to the prologue and
+zero-fills them in place, which the regions model as the same state. -/
+
+/-- One inlined call: visit index, renaming base, first trap site of the copy. -/
+abbrev InlinedCall := Nat × Nat × Nat
+
+structure Replay where
+  visits : Nat := 0
+  todo   : List InlinedCall
+  locals : Array Local := #[]
+  /-- Call results the copies assign more than once: slots. -/
+  slots  : List LocalId := []
+  /-- The copies' stack buffers, moved to the prologue. -/
+  hoisted : Array Inst := #[]
+
+partial def renameCopy (base : Nat) (pfx : String) (exit : String) (ds : List LocalId)
+    (xs : List Inst) : List Inst := xs.flatMap fun i =>
+  let id := (base + ·)
+  let lb := fun (l : String) => s!"{pfx}_{base}_{l}"
+  let op : Operand → Operand := fun | .local n => .local (id n) | o => o
+  let ad : Addr → Addr := fun a => { a with base := op a.base, index := a.index.map op }
+  let r := renameCopy base pfx exit ds
+  match i with
+  | .bin d k w a b => [.bin (id d) k w (op a) (op b)]
+  | .not d w a => [.not (id d) w (op a)]
+  | .zext d a b x => [.zext (id d) a b (op x)]
+  | .trunc d a b x => [.trunc (id d) a b (op x)]
+  | .sext d a b x => [.sext (id d) a b (op x)]
+  | .select d ty c a b => [.select (id d) ty (op c) (op a) (op b)]
+  | .mov d x => [.mov (id d) (op x)]
+  | .alloca d n a => [.alloca (id d) n a]
+  | .dataAddr d g => [.dataAddr (id d) g]
+  | .addr d a => [.addr (id d) (ad a)]
+  | .load d w a => [.load (id d) w (ad a)]
+  | .store w a x => [.store w (ad a) (op x)]
+  | .memcpy a b n => [.memcpy (ad a) (ad b) n]
+  | .memset a b n => [.memset (ad a) b n]
+  | .prim ds' p vs => [.prim (ds'.map id) p (vs.map op)]
+  | .vload d l n a => [.vload (id d) l n (ad a)]
+  | .vstore l n a x => [.vstore l n (ad a) (op x)]
+  | .assume c o => [.assume (op c) o]
+  | .par g c n => [.par g (op c) (op n)]
+  | .copyBytes a b n => [.copyBytes (ad a) (ad b) (op n)]
+  | .fillBytes a b n => [.fillBytes (ad a) (op b) (op n)]
+  | .halloc d n a => [.halloc (id d) (op n) a]
+  | .hfree p => [.hfree (op p)]
+  | .call k ds' g vs => [.call k (ds'.map id) g (vs.map op)]
+  | .block l b => [.block (lb l) (r b)]
+  | .loop l b => [.loop (lb l) (r b)]
+  | .ite c t e => [.ite (op c) (r t) (r e)]
+  | .br l => [.br (lb l)]
+  | .brIf c l => [.brIf (op c) (lb l)]
+  | .ret vs => (ds.zip vs).map (fun (d, x) => Inst.mov d (op x)) ++ [.br exit]
+  | .trap k n => [.trap k n]
+
+/-- Replace each `alloca` of a copy by a zero fill of the same bytes, the `alloca` itself
+moving to the caller's prologue. -/
+partial def hoist (xs : List Inst) : StateT Replay (Except String) (List Inst) := do
+  let mut out : Array Inst := #[]
+  for i in xs do
+    match i with
+    | .alloca d n a =>
+      modify fun s => { s with hoisted := s.hoisted.push (.alloca d n a) }
+      if n > 0 then out := out.push (.memset { base := .local d } 0 n)
+    | .block l b => out := out.push (.block l (← hoist b))
+    | .loop l b => out := out.push (.loop l (← hoist b))
+    | .ite c t e =>
+      let t ← hoist t
+      out := out.push (.ite c t (← hoist e))
+    | _ => out := out.push i
+  return out.toList
+
+/-- Expand the calls the log names, visiting calls in the inliner's order. -/
+partial def replay (m : Module) (pfx : String) (xs : List Inst) :
+    StateT Replay (Except String) (List Inst) := do
+  let mut out : Array Inst := #[]
+  for i in xs do
+    match i with
+    | .call .direct ds name args =>
+      let st ← get
+      let visit := st.visits
+      set { st with visits := visit + 1 }
+      if let (v, base, siteBase) :: rest := st.todo then
+        if v == visit then
+          let some f := m.findFunc? name | throw s!"the inliner names a call of {name}, not in the module"
+          unless f.params.length == args.length do throw s!"inlined call of {name}: arity"
+          let exit := s!"{pfx}_{base}_exit"
+          let body := renameCopy base pfx exit ds f.body
+          let ids := (siteIds body).eraseDups
+          let tbl : Std.HashMap Nat Nat := ids.zipIdx.foldl (fun t (k, j) => t.insert k (siteBase + j)) {}
+          let body := mapSites (fun k => tbl.getD k k) body
+          let fresh := (f.locals.map fun l => Local.mk (base + l.id) l.name l.ty l.mutable).toArray
+          modify fun s => { s with todo := rest, slots := s.slots ++ ds, locals := s.locals ++ fresh }
+          let init := (f.params.zip args).map fun (p, a) => Inst.mov (base + p) a
+          -- `inline fun` copies: each stack buffer becomes one buffer of the caller, zeroed
+          -- where the callee allocated it
+          let body ← if pfx == "inl" then hoist body else pure body
+          let body ← replay m pfx body
+          out := out ++ init.toArray.push (.block exit body)
+          continue
+      out := out.push i
+    | .block l b => out := out.push (.block l (← replay m pfx b))
+    | .loop l b => out := out.push (.loop l (← replay m pfx b))
+    | .ite c t e =>
+      let t ← replay m pfx t
+      out := out.push (.ite c t (← replay m pfx e))
+    | _ => out := out.push i
+  return out.toList
+
+/-- The input with the inlined calls expanded: first those of `inlineAlways` (`inl_`), then
+those of `inlineBody` (`opt_inline_`) over the result. -/
+def expandInlined (m : Module) (f : Func) (always body : List InlinedCall) : Except String Func := do
+  let mut f := f
+  for (pfx, log) in [("inl", always), ("opt_inline", body)] do
+    if log.isEmpty then continue
+    let (b, st) ← (replay m pfx f.body).run { todo := log }
+    unless st.todo.isEmpty do throw s!"the inliner names {st.todo.length} calls the input does not have"
+    let locals := f.locals.map fun l => if st.slots.contains l.id then { l with mutable := true } else l
+    f := { f with body := st.hoisted.toList ++ b, locals := locals ++ st.locals.toList }
+  return f
+
 /-- What the optimizer hands the validator besides the two functions. -/
 structure Hints where
   /-- `promote`'s certificate: output local ↦ (buffer, offset, width). -/
   cert : List (LocalId × LocalId × Nat × W) := []
   /-- Trap sites the linear engine removed (each by a checked certificate). -/
   linSites : List Nat := []
+  /-- The module the input's callees come from, and the inliners' logs: the input is then
+  the function before inlining. -/
+  module : Option Module := none
+  inlAlways : List InlinedCall := []
+  inlBody : List InlinedCall := []
   deriving Inhabited
 
 /-- Does `g` refine `f`? `.ok n`: yes, after `n` steps; `.error why`: not shown. -/
 def checkFunc (f g : Func) (h : Hints := {}) : Except String Nat := do
+  let f ← match h.module with
+    | some m => expandInlined m f h.inlAlways h.inlBody
+    | none => pure f
   unless f.params == g.params && f.results == g.results do throw "signatures differ"
   let tyOf (f : Func) : Std.HashMap LocalId VTy :=
     f.locals.foldl (fun m l => if m.contains l.id then m else m.insert l.id l.ty) {}
@@ -1274,17 +1423,31 @@ def checkFunc (f g : Func) (h : Hints := {}) : Except String Nat := do
 reason it could not show it. -/
 structure Verdict where
   func  : String
+  /-- The passes after inlining were validated. -/
   ok    : Bool
   why   : String := ""
+  /-- Inlining was validated too (the input is the function before inlining). -/
+  inlining : Bool := false
+  /-- Why inlining was not validated, if it was attempted. -/
+  inlWhy : String := ""
   steps : Nat := 0
   /-- The input and output, kept for diagnostics (`--tv=log`). -/
   pair  : Option (Func × Func) := none
   deriving Inhabited
 
-def verdict (f g : Func) (h : Hints := {}) (keep : Bool := false) : Verdict :=
-  match checkFunc f g h with
-  | .ok n => { func := f.name, ok := true, steps := n }
-  | .error e => { func := f.name, ok := false, why := e, pair := if keep then some (f, g) else none }
+/-- The verdict on `g`, the optimizer's output: first against `f0`, the function before
+inlining (with the inliners' logs in `h`); if that fails, against `f`, the function after
+inlining (inlining then stays unvalidated for this function). -/
+def verdict (f0 f g : Func) (h : Hints := {}) (keep : Bool := false) : Verdict :=
+  match checkFunc f0 g h with
+  | .ok n => { func := f.name, ok := true, inlining := true, steps := n }
+  | .error e0 =>
+    let h' := { h with module := none, inlAlways := [], inlBody := [] }
+    match checkFunc f g h' with
+    | .ok n => { func := f.name, ok := true, inlWhy := e0, steps := n,
+                 pair := if keep then some (f0, g) else none }
+    | .error e => { func := f.name, ok := false, why := e, inlWhy := e0,
+                    pair := if keep then some (f, g) else none }
 
 /-! ## Printing Flow (diagnostics) -/
 
