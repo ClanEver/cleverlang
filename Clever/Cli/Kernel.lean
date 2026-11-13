@@ -1,12 +1,16 @@
 import Clever.Driver
 import Clever.Kernel.FromCore
 import Clever.Proof.Tactic.BV
+import Clever.Proof.Tactic.Rec
 
 /-!
 # Clever.Cli.Kernel — `clever kernel` (SPEC-v3 §9)
 
 ```
 clever kernel fragment F            which functions and laws of F the kernel translates (K1)
+clever kernel rec F                 the data kernel's view of F: datatypes, functions, laws
+clever kernel rec-diff F [--n N]    evaluate every function the data kernel translates with its
+                                    semantics and with the interpreter on N inputs each
 clever kernel diff F [--n N]        evaluate every translated function with the kernel's
                                     semantics and with the interpreter on N inputs each
                                     (edge values, then pseudo-random); exit 1 on a mismatch
@@ -27,7 +31,7 @@ namespace Clever.Cli.Kernel
 open Clever.Kernel
 
 def usage : List String :=
-  ["clever kernel fragment F | diff F [--n N] | eval F fn args... | cnf F law [-o OUT] | check F law CERT | bench F..."]
+  ["clever kernel fragment F | rec F | diff F [--n N] | rec-diff F [--n N] | eval F fn args... | cnf F law [-o OUT] | check F law CERT | bench F..."]
 
 def load (file : String) : IO (Except String Core.Program) := do
   let src ← Driver.loadSource file
@@ -252,9 +256,187 @@ def cmdBench (files : List String) : IO UInt32 := do
           IO.println s!"law {file} {l.name} FAILED solver did not refute nodes {n} vars {v} clauses {c} solve_us {tsolve}"
   return (if bad then 4 else 0)
 
+/-! ## The data kernel's translation against the interpreter -/
+
+namespace RecDiff
+
+open Clever.Kernel.Rec
+
+/-- A value of a Core type from a stream of pseudo-random numbers; enums nest at most `depth`
+deep (then the first variant without a field of an enum type, if there is one). -/
+partial def genValue (core : Core.Program) (depth : Nat) (t : Core.Ty) : StateM Nat Core.Value := do
+  let next : StateM Nat Nat := modifyGet fun s => let s' := lcg s; (s' / 65536, s')
+  match t with
+  | .bool => return .bool ((← next) % 2 == 1)
+  | .uint w =>
+    let r ← next
+    let r2 ← next
+    let es := edges w.bits
+    return .uint w (if r % 3 == 0 then es[(r / 3) % es.length]! else randVal r2 w.bits)
+  | .sint w =>
+    let r ← next
+    let r2 ← next
+    let es := edges w.bits
+    return .sint w (if r % 3 == 0 then es[(r / 3) % es.length]! else randVal r2 w.bits)
+  | .unit => return .unit
+  | .tuple ts => return .tuple (← ts.mapM (genValue core depth))
+  | .record n =>
+    match core.findData? n with
+    | some d => return .record n (← d.fields.mapM fun f => genValue core depth f.ty)
+    | none => return .unit
+  | .adt .. =>
+    match Core.RecordEnv.enumDef? core.datas t with
+    | some dd =>
+      let isEnumTy (u : Core.Ty) : Bool := match u with
+        | .adt .. => true
+        | _ => false
+      let flat := dd.variants.filter fun v => !v.fields.any (isEnumTy ·.ty)
+      let pool := if depth == 0 && !flat.isEmpty then flat else dd.variants
+      let v := pool[(← next) % pool.length]!
+      return .variant t v.name (← v.fields.mapM fun f => genValue core (depth - 1) f.ty)
+    | none => return .unit
+  | _ => return .unit
+
+/-- The kernel value of a Core value (`datas`: the Core type of each datatype). -/
+partial def toVal (core : Core.Program) (datas : List Core.Ty) : Core.Value → Option Val
+  | .bool b => some (.bool b)
+  | .uint w n | .sint w n => some (.bv w.bits (BitVec.ofNat w.bits n))
+  | .unit => some .unit
+  | .tuple vs | .record _ vs => tuple (vs.map (toVal core datas))
+  | .variant t name fs => do
+    let d ← datas.idxOf? t
+    let dd ← Core.RecordEnv.enumDef? core.datas t
+    let k ← dd.variants.findIdx? (·.name == name)
+    let payload ← tuple (fs.map (toVal core datas))
+    some (.tag d k payload)
+  | _ => none
+where
+  tuple : List (Option Val) → Option Val
+    | [] => some .unit
+    | [v] => v
+    | v :: vs => do some (.pair (← v) (← tuple vs))
+
+/-- The Core value of a kernel value at a Core type (to compare results). -/
+partial def ofVal (core : Core.Program) (t : Core.Ty) (v : Val) : Option Core.Value :=
+  match t, v with
+  | .bool, .bool b => some (.bool b)
+  | .uint w, .bv _ x => some (.uint w x.toNat)
+  | .sint w, .bv _ x => some (.sint w x.toNat)
+  | .unit, .unit => some .unit
+  | .tuple ts, v => (fields ts v).map .tuple
+  | .record n, v => do
+    let d ← core.findData? n
+    (fields (d.fields.map (·.ty)) v).map (.record n)
+  | .adt .., .tag _ k payload => do
+    let dd ← Core.RecordEnv.enumDef? core.datas t
+    let vd ← dd.variants[k]?
+    (fields (vd.fields.map (·.ty)) payload).map (.variant t vd.name)
+  | _, _ => none
+where
+  fields : List Core.Ty → Val → Option (List Core.Value)
+    | [], _ => some []
+    | [t], v => (ofVal core t v).map ([·])
+    | t :: ts, .pair a b => do some ((← ofVal core t a) :: (← fields ts b))
+    | _, _ => none
+
+end RecDiff
+
+/-- `clever kernel rec-diff F [--n N]`: every function the data kernel translates, evaluated
+with the kernel's semantics and by the interpreter on `N` inputs each. -/
+def cmdRecDiff (file : String) (n : Nat) : IO UInt32 := do
+  let src ← Driver.loadSource file
+  match Driver.frontend src with
+  | .error e => IO.eprintln (Driver.formatError file e); return 1
+  | .ok core0 =>
+    -- the host cannot pass a borrowed value that holds heap values (a recursive enum), so a
+    -- function with such a parameter is run through a wrapper that takes it by value
+    let plain (nm : String) : Bool := nm.toList.all fun c => c.isAlphanum || c == '_'
+    let scalar (t : Core.Ty) : Bool := t == .bool || t.isInt
+    let wrapped := (candidates core0).filter fun f =>
+      plain f.name && f.params.any (fun p => p.mode == .ref && !scalar p.ty) &&
+        f.params.all (·.mode != .refMut)
+    let wrappers := wrapped.map fun f =>
+      let ps := ", ".intercalate (f.params.map fun p => s!"{p.name}: {p.ty}")
+      let as := ", ".intercalate (f.params.map (·.name))
+      s!"fun kdiff_{f.name}({ps}): {f.ret} = {f.name}({as})\n"
+    let core := match Driver.frontend (src ++ "\n" ++ String.join wrappers) with
+      | .ok c => c
+      | .error _ => core0
+    let m ← match Driver.toFlow core .interp false with
+      | .ok m => pure m
+      | .error e => IO.eprintln (Driver.formatError file e); return 1
+    let names := (candidates core).map (·.name)
+    let (S, res, _) := Rec.FromCore.funcs core names
+    let datas := Rec.FromCore.dataTypes core names
+    if !S.ok then
+      IO.println s!"{file}: the translated signature does not type-check"
+      return 1
+    let mut funcs := 0
+    let mut calls := 0
+    let mut bad := 0
+    let mut undecided := 0
+    for (name, r) in res do
+      let .ok fi := r | continue
+      let some f := core.findFunc? name | continue
+      funcs := funcs + 1
+      let mut seed := name.hash.toNat + 1
+      for k in List.range n do
+        let (args, seed') := (f.params.mapM fun p => RecDiff.genValue core (k % 5) p.ty).run seed
+        seed := seed'
+        let some vals := args.mapM (RecDiff.toVal core datas) | continue
+        let arg : Rec.Val := match vals with
+          | [] => .unit
+          | _ => vals.dropLast.foldr Rec.Val.pair (vals.getLast!)
+        -- the fuel bounds the depth of calls, not the work: keep it small
+        let kv : Option (Option Core.Value) := match Rec.run S 32 fi arg with
+          | .ok v => (RecDiff.ofVal core f.ret v).map some
+          | .trap => some none
+          | .more => none
+        let some kv := kv | undecided := undecided + 1
+        calls := calls + 1
+        let (iv, note) : Option Core.Value × String := match Flow.Interp.runFunction core m name args with
+          | .ok r => match r.outcome with
+            | .ok v => (some v, "")
+            | .error t => (none, s!" (trap {repr t})")
+          | .error e => (none, s!" (error: {e})")
+        -- not run by the interpreter (a host limitation, not a result)
+        if note.startsWith " (error" then
+          calls := calls - 1
+          undecided := undecided + 1
+          continue
+        if kv != iv then
+          bad := bad + 1
+          if bad ≤ 20 then
+            IO.println s!"MISMATCH {name} {repr args}: kernel {repr kv}, interpreter {repr iv}{note}"
+    IO.println s!"{file}: {funcs} functions, {calls} calls, {bad} mismatches, {undecided} undecided"
+    return (if bad == 0 then 0 else 1)
+
+/-- `clever kernel rec F`: the data kernel's view of `F`: its datatypes, its functions (and
+whether each body has its declared type), and every law it translates or why not. -/
+def cmdRec (file : String) : IO UInt32 := do
+  let core ← match ← load file with
+    | .ok c => pure c
+    | .error e => IO.eprintln e; return 1
+  let (S, res, fns) := Rec.FromCore.laws core core.laws
+  let cx := Clever.Proof.Tactic.Rec.mkCx S fns
+  IO.println s!"datatypes: {S.datas.length}, functions: {S.fns.length}, signature well typed: {S.ok}"
+  for (fn, name) in S.fns.zip fns do
+    let t := Rec.wt S [fn.arg] fn.body
+    let okS := if t == some fn.ret then "ok" else s!"ILL-TYPED (body {repr t}, declared {repr fn.ret})"
+    IO.println s!"fun {name}: {okS}\n  {Clever.Proof.Tactic.Rec.render cx ["arg"] fn.body}"
+  for (n, r) in res do
+    match r with
+    | .ok l =>
+      IO.println s!"law {n}: {Clever.Proof.Tactic.Rec.render cx (l.params.map (·.1)) l.law.claim}"
+    | .error m => IO.println s!"law {n}: {m}"
+  return 0
+
 def dispatch (argv : List String) : Option (IO UInt32) :=
   match argv with
   | ["kernel", "fragment", f] => some (cmdFragment f)
+  | ["kernel", "rec", f] => some (cmdRec f)
+  | ["kernel", "rec-diff", f] => some (cmdRecDiff f 40)
+  | ["kernel", "rec-diff", f, "--n", n] => some (cmdRecDiff f (n.toNat?.getD 40))
   | ["kernel", "diff", f] => some (cmdDiff f 40)
   | ["kernel", "diff", f, "--n", n] => some (cmdDiff f (n.toNat?.getD 40))
   | "kernel" :: "eval" :: f :: fn :: args => some (cmdEval f fn args)

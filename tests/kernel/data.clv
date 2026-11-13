@@ -1,0 +1,147 @@
+// Laws over data proven by Clever's data kernel (SPEC-v3 §9.3 K1): enums, recursive functions
+// and structural induction. tests/kernel/run.sh compares `clever prove` with data.expect:
+// every law is `proven (clever kernel)` except the planted ones at the end, which must fail.
+
+@derive(Eq)
+enum L {
+  Nil,
+  Cons(val head: U8, val tail: L)
+}
+
+fun len(xs: &L): U64 = when (xs) {
+  L.Nil -> 0u64
+  is L.Cons -> 1u64 +% len(xs.tail)
+}
+
+fun app(a: &L, b: &L): L = when (a) {
+  L.Nil -> b.share()
+  is L.Cons -> L.Cons(a.head, app(a.tail, b))
+}
+
+// an accumulator: the induction must generalize it
+fun rev(a: &L, acc: &L): L = when (a) {
+  L.Nil -> acc.share()
+  is L.Cons -> rev(a.tail, L.Cons(a.head, acc.share()))
+}
+
+fun sum(xs: &L): U64 = when (xs) {
+  L.Nil -> 0u64
+  is L.Cons -> xs.head.toU64() +% sum(xs.tail)
+}
+
+// a closed claim is evaluated
+law lenOfThree(): len(L.Cons(1u8, L.Cons(2u8, L.Cons(3u8, L.Nil)))) == 3u64
+  proof by decide
+
+// one unfolding, no induction
+law appNil(b: L): len(app(L.Nil, b)) == len(b)
+  proof by simp
+
+// structural induction; the derived `==` of L is a recursive function, and its reflexivity
+// is proven without a script (`Eq.reflexive<L>`)
+law appAssoc(a: L, b: L, c: L): app(app(a, b), c) == app(a, app(b, c))
+  proof by
+    induction a
+    simp
+
+law appNilRight(a: L): app(a, L.Nil) == a
+  proof by
+    induction a
+    simp
+
+// the step is arithmetic over two unknown lengths: the solver, checked by the word kernel
+law appLen(a: L, b: L): len(app(a, b)) == len(a) +% len(b)
+  proof by
+    induction a
+    simp
+
+law appSum(a: L, b: L): sum(app(a, b)) == sum(a) +% sum(b)
+  proof by
+    induction a
+    simp
+
+law revLen(a: L, acc: L): len(rev(a, acc)) == len(a) +% len(acc)
+  proof by
+    induction a generalizing acc
+    simp
+
+// a law used as a lemma
+law appLenComm(a: L, b: L): len(app(a, b)) == len(app(b, a))
+  proof by simp [appLen]
+
+// a tree, two recursive fields: two induction hypotheses
+enum T {
+  Leaf,
+  Node(val left: T, val key: U32, val right: T)
+}
+
+fun size(t: &T): U64 = when (t) {
+  T.Leaf -> 0u64
+  is T.Node -> size(t.left) +% 1u64 +% size(t.right)
+}
+
+fun mirror(t: &T): T = when (t) {
+  T.Leaf -> T.Leaf
+  is T.Node -> T.Node(mirror(t.right), t.key, mirror(t.left))
+}
+
+law mirrorSize(t: T): size(mirror(t)) == size(t)
+  proof by
+    induction t
+    simp
+
+// case analysis without induction, on an enum without recursion and on a Bool
+enum Shape {
+  Dot,
+  Box(val w: U8, val h: U8)
+}
+
+fun area(s: &Shape): U16 = when (s) {
+  Shape.Dot -> 0u16
+  is Shape.Box -> s.w.toU16() * s.h.toU16()
+}
+
+fun flip(s: &Shape): Shape = when (s) {
+  Shape.Dot -> Shape.Dot
+  is Shape.Box -> Shape.Box(s.h, s.w)
+}
+
+law flipArea(s: Shape): area(flip(s)) == area(s)
+  proof by
+    cases s
+    simp
+
+fun pick(b: Bool, x: &L, y: &L): L = if (b) { x.share() } else { y.share() }
+
+law pickLen(b: Bool, x: L): len(pick(b, x, x)) == len(x)
+  proof by
+    cases b
+    simp
+
+// ---- planted: each of these must be refused ----
+
+// false
+law wrongLen(a: L, b: L): len(app(a, b)) == len(a)
+  proof by
+    induction a
+    simp
+
+// true, but not without induction
+law wrongNoInduction(a: L, b: L): len(app(a, b)) == len(b) +% len(a)
+  proof by simp
+
+// true, but the accumulator is not generalized
+law wrongNotGeneralized(a: L, acc: L): len(rev(a, acc)) == len(a) +% len(acc)
+  proof by
+    induction a
+    simp
+
+// false: a 16 by 16 box has area 256
+law wrongArea(s: Shape): area(s) < 256u16
+  proof by
+    cases s
+    simp
+
+// not closed
+law wrongDecide(a: L): len(a) == len(a)
+  proof by decide

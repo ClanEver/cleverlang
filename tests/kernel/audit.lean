@@ -1,5 +1,6 @@
 import Clever.Kernel.Kernel
 import Clever.Kernel.LeanRoute
+import Clever.Kernel.Rec.Sound
 
 /-! The axioms of the Clever kernel's metatheory (SPEC-v3 §9.2, §9.6): soundness of `infer`,
 of the `bv` rule, of every rule of `inferP` and of `checkLaw`/`checkLaws` (what `clever
@@ -23,3 +24,26 @@ tests/kernel/run.sh, which accepts only `propext`, `Classical.choice` and `Quot.
 #print axioms Clever.Kernel.den_congr_reads
 #print axioms Clever.Kernel.den_closed
 #print axioms Clever.Kernel.den_upd_same
+
+/-! The data kernel (SPEC-v3 §9.3 K1, `Clever/Kernel/Rec/`): soundness of `check` and of
+`checkLaw`/`checkLaws`, consistency, each rule, the fuel semantics, the type checker, the
+simplifier and the bridge to the word kernel. -/
+
+#print axioms Clever.Kernel.Rec.check_sound
+#print axioms Clever.Kernel.Rec.checkLaw_sound
+#print axioms Clever.Kernel.Rec.checkLaws_sound
+#print axioms Clever.Kernel.Rec.consistent
+#print axioms Clever.Kernel.Rec.den_stable
+#print axioms Clever.Kernel.Rec.den_det
+#print axioms Clever.Kernel.Rec.map_refine
+#print axioms Clever.Kernel.Rec.den_pres
+#print axioms Clever.Kernel.Rec.simple_total
+#print axioms Clever.Kernel.Rec.strict_def
+#print axioms Clever.Kernel.Rec.norm_exact
+#print axioms Clever.Kernel.Rec.toWord_correct
+#print axioms Clever.Kernel.Rec.valid_bv
+#print axioms Clever.Kernel.Rec.valid_inst
+#print axioms Clever.Kernel.Rec.valid_gen
+#print axioms Clever.Kernel.Rec.valid_gnorm
+#print axioms Clever.Kernel.Rec.valid_unfold
+#print axioms Clever.Kernel.Rec.valid_induct

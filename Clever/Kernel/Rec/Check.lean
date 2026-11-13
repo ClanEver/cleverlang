@@ -1,0 +1,217 @@
+import Clever.Kernel.Rec.Typing
+import Clever.Kernel.Rec.Norm
+import Clever.Kernel.Rec.Word
+
+/-!
+# Clever.Kernel.Rec.Check — proofs over data and recursive functions, and their checker
+
+A **goal** is a sequent: lemmas `Δ`, variable types `Γ`, hypotheses `H` and a claim `c`. It
+is valid when, under every assignment that gives the variables of `Γ` values of their types,
+satisfies the lemmas and makes every hypothesis hold, the claim holds (`Goal.Valid`).
+
+`check` decides whether a proof object proves a goal. The rules:
+
+* `hyp i` — the claim is hypothesis `i`;
+* `cut a pa pc` — prove `a`, then the claim with `a` as a hypothesis;
+* `eval fuel` — a closed claim that evaluates to `true` with this fuel;
+* `simpleDef` — `t == t` ("`t` evaluates") or `if b then true else true` ("`b` is a
+  Boolean") for a well-typed term without calls, traps and `untag`;
+* `defSub P y p` — `s == s`, from a proof of `P[y := s]` where `y` is evaluated in `P`;
+* `cases b pd pt pf` — case split on a term shown to be a Boolean;
+* `intro pd p` — `h` implies `c` (`if h then c else true`), from `c` with hypothesis `h`;
+* `mp h pimp ph` — modus ponens;
+* `absurd p` — anything, from a proof of `false`;
+* `inst k σ pds phs` — lemma `k` at the terms `σ`, each well typed and shown to evaluate,
+  with proofs of the lemma's hypotheses;
+* `rw rev P y s₁ s₂ peq pbody` — rewriting with a proved equation `s₁ == s₂`;
+* `rwBool rev val P y b pb pbody` — replacing a proved (or refuted) condition by its value;
+* `unfold rev P y f a pd pbody` — a call `f(a)`, `a` shown to evaluate, is its body at `a`;
+* `norm c' p` — two claims with the same normal form (`Tm.norm`);
+* `gen P T s pd p` — generalization: `P[z := s]`, for a well-typed `s` shown to evaluate, from
+  `P` over a new variable `z` of `s`'s type;
+* `gnorm P ss pds p` — `norm` around subterms `ss` shown to evaluate: they are treated as
+  values while the rest is simplified;
+* `bv cert` — a claim over words and Booleans alone, by the word kernel's certificate-checked
+  bit-blasting (`Clever/Kernel/Rec/Word.lean`); the hypotheses are not used;
+* `induct x G ps` — structural induction on a variable of a datatype, generalizing the
+  variables `G`: one case per constructor, its fields new variables, with the claim at each
+  field of the datatype itself as a lemma.
+
+A lemma (`Law`) is a claim over its own variables. Its `rigid` variables are not quantified:
+they stand for the goal's variables of the same number (an induction hypothesis fixes the
+variables that were not generalized).
+
+Soundness is `Clever/Kernel/Rec/Sound.lean`.
+-/
+
+namespace Clever.Kernel.Rec
+
+/-- A lemma: for all values of the non-rigid variables (of types `tys`), if the hypotheses
+hold then the claim holds. -/
+structure Law where
+  tys : List Ty
+  hyps : List Tm := []
+  claim : Tm
+  rigid : List Nat := []
+  deriving Repr, Inhabited
+
+/-- The lemma is true when its rigid variables have the values `B` gives them. -/
+def Law.HoldsAt (S : Sig) (L : Law) (B : Env) : Prop :=
+  ∀ A, Typed S A L.tys → (∀ i ∈ L.rigid, A i = B i) → (∀ h ∈ L.hyps, Holds S A h) →
+    Holds S A L.claim
+
+/-- "`b` evaluates to a Boolean". -/
+def Tm.isBool (b : Tm) : Tm := .ite b .tt .tt
+
+/-- A goal. -/
+structure Goal where
+  lemmas : List Law
+  tys : List Ty
+  hyps : List Tm
+  claim : Tm
+
+def Goal.Valid (S : Sig) (g : Goal) : Prop :=
+  ∀ B, Typed S B g.tys → (∀ L ∈ g.lemmas, L.HoldsAt S B) → (∀ h ∈ g.hyps, Holds S B h) →
+    Holds S B g.claim
+
+/-- Proof objects. -/
+inductive Proof where
+  | hyp (i : Nat)
+  | cut (a : Tm) (pa pc : Proof)
+  | eval (fuel : Nat)
+  | simpleDef
+  | defSub (P : Tm) (y : Nat) (p : Proof)
+  | cases (b : Tm) (pd pt pf : Proof)
+  | intro (pd p : Proof)
+  | mp (h : Tm) (pimp ph : Proof)
+  | absurd (p : Proof)
+  | inst (k : Nat) (σ : List Tm) (pds phs : List Proof)
+  | rw (rev : Bool) (P : Tm) (y : Nat) (s₁ s₂ : Tm) (peq pbody : Proof)
+  | rwBool (rev val : Bool) (P : Tm) (y : Nat) (b : Tm) (pb pbody : Proof)
+  | unfold (rev : Bool) (P : Tm) (y : Nat) (f : Nat) (a : Tm) (pd pbody : Proof)
+  | norm (c' : Tm) (p : Proof)
+  | gen (P : Tm) (T : Ty) (s : Tm) (pd p : Proof)
+  | gnorm (P : Tm) (ss : List Tm) (pds : List Proof) (p : Proof)
+  | bv (cert : String)
+  | induct (x : Nat) (G : List Nat) (ps : List Proof)
+  deriving Repr, Inhabited
+
+/-! ## The fields of a constructor's payload -/
+
+/-- The fields of a payload type: the components of its tuple. -/
+def spine : Ty → List Ty
+  | .unit => []
+  | .pair a b => a :: spine b
+  | t => [t]
+
+/-- The payload as the tuple of the variables `base, base + 1, ..`, one per field. -/
+def spineTm (base : Nat) : Ty → Tm
+  | .unit => .lit .unit
+  | .pair _ b => .op2 .pair (.var base) (spineTm (base + 1) b)
+  | _ => .var base
+
+/-- The induction hypotheses of a case whose fields are the variables from `base`: the claim
+at each field of the datatype itself. -/
+def ihLaws (Γ' : List Ty) (G : List Nat) (c : Tm) (x d base : Nat) (T : Ty) : List Law :=
+  ((spine T).zipIdx.filter fun p => p.1 == .data d).map fun p =>
+    { tys := Γ', hyps := [], claim := c.subst1 x (.var (base + p.2)),
+      rigid := (List.range Γ'.length).filter fun i => !G.contains i }
+
+/-- The claim of constructor `k`'s case. -/
+def caseClaim (c : Tm) (x d k base : Nat) (T : Ty) : Tm :=
+  c.subst1 x (.op1 (.tag d k) (spineTm base T))
+
+/-! ## The checker -/
+
+mutual
+/-- Does the proof prove claim `c` from hypotheses `H`, lemmas `Δ`, over variables `Γ`? -/
+def check (S : Sig) (Δ : List Law) (Γ : List Ty) (H : List Tm) (c : Tm) : Proof → Bool
+  | .hyp i => decide (H[i]? = some c)
+  | .cut a pa pc => check S Δ Γ H a pa && check S Δ Γ (H ++ [a]) c pc
+  | .eval fuel => decide (c.varBound = 0) && decide (den S fuel (fun _ => .unit) c = .ok (.bool true))
+  | .simpleDef =>
+    match c with
+    | .op2 .eq t t' => decide (t = t') && t.simple && (wt S Γ t).isSome
+    | .ite b (.lit (.bool true)) (.lit (.bool true)) => b.simple && decide (wt S Γ b = some .bool)
+    | _ => false
+  | .defSub P y p =>
+    match c with
+    | .op2 .eq s s' => decide (s = s') && P.strictIn y && check S Δ Γ H (P.subst1 y s) p
+    | _ => false
+  | .cases b pd pt pf =>
+    check S Δ Γ H b.isBool pd && check S Δ Γ (H ++ [b]) c pt && check S Δ Γ (H ++ [b.bnot]) c pf
+  | .intro pd p =>
+    match c with
+    | .ite h c₀ (.lit (.bool true)) => check S Δ Γ H h.isBool pd && check S Δ Γ (H ++ [h]) c₀ p
+    | _ => false
+  | .mp h pimp ph => check S Δ Γ H (h.imp c) pimp && check S Δ Γ H h ph
+  | .absurd p => check S Δ Γ H .ff p
+  | .inst k σ pds phs =>
+    match Δ[k]? with
+    | some L =>
+      decide (σ.length = L.tys.length) &&
+      L.rigid.all (fun i => decide (σ[i]? = some (.var i))) &&
+      (σ.zip L.tys).all (fun st => decide (wt S Γ st.1 = some st.2)) &&
+      decide (c = L.claim.subst σ) &&
+      checkList S Δ Γ H (σ.map Tm.defined) pds &&
+      checkList S Δ Γ H (L.hyps.map (Tm.subst σ)) phs
+    | none => false
+  | .rw rev P y s₁ s₂ peq pbody =>
+    decide (c = P.subst1 y (if rev then s₂ else s₁)) &&
+    check S Δ Γ H (.eq s₁ s₂) peq &&
+    check S Δ Γ H (P.subst1 y (if rev then s₁ else s₂)) pbody
+  | .rwBool rev val P y b pb pbody =>
+    decide (c = P.subst1 y (if rev then .lit (.bool val) else b)) &&
+    check S Δ Γ H (if val then b else b.bnot) pb &&
+    check S Δ Γ H (P.subst1 y (if rev then b else .lit (.bool val))) pbody
+  | .unfold rev P y f a pd pbody =>
+    match S.fns[f]? with
+    | some fn =>
+      decide (fn.body.varBound ≤ 1) &&
+      decide (c = P.subst1 y (if rev then fn.body.subst [a] else .call f a)) &&
+      check S Δ Γ H a.defined pd &&
+      check S Δ Γ H (P.subst1 y (if rev then .call f a else fn.body.subst [a])) pbody
+    | none => false
+  | .norm c' p => decide (c.norm = c'.norm) && check S Δ Γ H c' p
+  | .gen P T s pd p =>
+    decide (c = P.subst1 Γ.length s) && decide (wt S Γ s = some T) &&
+    H.all (fun h => decide (h.varBound ≤ Γ.length)) &&
+    Δ.all (fun L => L.rigid.all fun i => decide (i < Γ.length)) &&
+    check S Δ Γ H s.defined pd && check S Δ (Γ ++ [T]) H P p
+  | .gnorm P ss pds p =>
+    decide (c = P.subst ((List.range Γ.length).map Tm.var ++ ss)) &&
+    checkList S Δ Γ H (ss.map Tm.defined) pds &&
+    check S Δ Γ H (P.norm.subst ((List.range Γ.length).map Tm.var ++ ss)) p
+  | .bv cert =>
+    match toWord Γ c with
+    | some ⟨.bool, t⟩ => Clever.Kernel.checkBV t cert
+    | _ => false
+  | .induct x G ps =>
+    H.isEmpty && G.contains x && G.all (fun i => decide (i < Γ.length)) &&
+    Δ.all (fun L => L.rigid.all fun i => !G.contains i && decide (i < Γ.length)) &&
+    decide (c.varBound ≤ Γ.length) &&
+    (match Γ[x]? with
+     | some (.data d) =>
+       (match S.datas[d]? with
+        | some cs => checkCases S Δ Γ G c x d 0 cs ps
+        | none => false)
+     | _ => false)
+
+/-- Each proof proves the goal of the same position. -/
+def checkList (S : Sig) (Δ : List Law) (Γ : List Ty) (H : List Tm) : List Tm → List Proof → Bool
+  | [], [] => true
+  | g :: gs, p :: ps => check S Δ Γ H g p && checkList S Δ Γ H gs ps
+  | _, _ => false
+
+/-- One proof per constructor, counting from `k`. -/
+def checkCases (S : Sig) (Δ : List Law) (Γ : List Ty) (G : List Nat) (c : Tm) (x d : Nat) :
+    Nat → List Ty → List Proof → Bool
+  | _, [], [] => true
+  | k, T :: cs, p :: ps =>
+    check S (Δ ++ ihLaws (Γ ++ spine T) G c x d Γ.length T) (Γ ++ spine T) []
+        (caseClaim c x d k Γ.length T) p &&
+      checkCases S Δ Γ G c x d (k + 1) cs ps
+  | _, _, _ => false
+end
+
+end Clever.Kernel.Rec

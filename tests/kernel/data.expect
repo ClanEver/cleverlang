@@ -1,0 +1,17 @@
+proven (clever kernel)  Eq.reflexive<L> [hash; auto (data)]
+proven (clever kernel)  lenOfThree [hash; script (data)]
+proven (clever kernel)  appNil [hash; script (data)]
+proven (clever kernel)  appAssoc [hash; script (data)]
+proven (clever kernel)  appNilRight [hash; script (data)]
+proven (clever kernel)  appLen [hash; script (data)]
+proven (clever kernel)  appSum [hash; script (data)]
+proven (clever kernel)  revLen [hash; script (data)]
+proven (clever kernel)  appLenComm [hash; script (data); uses appLen]
+proven (clever kernel)  mirrorSize [hash; script (data)]
+proven (clever kernel)  flipArea [hash; script (data)]
+proven (clever kernel)  pickLen [hash; script (data)]
+FAILED         wrongLen  simp cannot close the goal
+FAILED         wrongNoInduction  simp cannot close the goal
+FAILED         wrongNotGeneralized  simp cannot close the goal
+FAILED         wrongArea  simp cannot close the goal
+FAILED         wrongDecide  decide: the claim has variables (laws over data are decided only when closed)

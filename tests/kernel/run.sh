@@ -10,13 +10,18 @@
 #  3b. Clever proof scripts (SPEC-v3 §9.3 K2): laws used as lemmas, rewrite, simp, use, cases,
 #     induction, decide, ensures clauses, a Lean proof using kernel laws, and planted wrong
 #     proofs refused (tests/kernel/lemmas.clv vs .expect);
+#  3c. the data kernel (SPEC-v3 §9.3 K1): hand-built wrong proof objects refused
+#     (tests/kernel/data_rules.lean); laws over enums and recursive functions proven by
+#     induction, case analysis and simp, and planted false laws and wrong proofs refused
+#     (tests/kernel/data.clv vs .expect);
 #  4. a certificate is checked, not trusted: the solver's own certificate is accepted by
 #     `clever kernel check`; the same certificate with a step removed, and the certificate of
 #     another law, are rejected;
 #  5. certificates cached by `clever prove` are rechecked by the kernel, and a wrong one makes
 #     the solver run again;
 #  6. fromCore is tested against the interpreter: `clever kernel diff` on every program of
-#     lib/, examples/ and tests/cases/ (every translatable function, 40 inputs each).
+#     lib/, examples/ and tests/cases/ (every translatable function, 40 inputs each);
+#  7. the data kernel's translation likewise: `clever kernel rec-diff` (20 inputs each).
 set -euo pipefail
 export PATH="$HOME/.elan/bin:$PATH"
 cd "$(dirname "$0")/../.."
@@ -30,7 +35,7 @@ aout=$(lake env lean tests/kernel/audit.lean 2>&1)
 n=$(grep -c "depends on axioms" <<<"$aout" || true)
 bad=$(grep "depends on axioms" <<<"$aout" | sed 's/.*\[\(.*\)\]/\1/' | tr ',' '\n' | tr -d ' ' \
   | grep -vxE 'propext|Classical\.choice|Quot\.sound' || true)
-if [[ "$n" -lt 17 || -n "$bad" ]]; then echo "$aout"; echo "FAIL: kernel axioms"; fail=1
+if [[ "$n" -lt 35 || -n "$bad" ]]; then echo "$aout"; echo "FAIL: kernel axioms"; fail=1
 else echo "ok ($n declarations)"; fi
 
 echo "== kernel rules refuse wrong proof objects (tests/kernel/rules.lean)"
@@ -56,6 +61,16 @@ echo "== proof scripts: lemmas, rewriting, cases, induction, evaluation"
 pout=$("$CLEVER" prove tests/kernel/lemmas.clv -o "$OUT/lemmas.proofs.json" --cache "$OUT/cache" || true)
 got=$(grep -E '^(proven|FAILED)' <<<"$pout" | sed 's/  \[sha256:[0-9a-f]*…/ [hash/')
 if ! diff <(echo "$got") tests/kernel/lemmas.expect; then echo "FAIL: proof scripts"; fail=1
+else echo "ok ($(grep -c '^proven' <<<"$got") proven, $(grep -c '^FAILED' <<<"$got") refused)"; fi
+
+echo "== data kernel rules refuse wrong proof objects (tests/kernel/data_rules.lean)"
+if rout=$(lake env lean tests/kernel/data_rules.lean 2>&1) && [[ -z "$rout" ]]; then echo "ok"
+else echo "$rout"; echo "FAIL: data kernel rules"; fail=1; fi
+
+echo "== laws over data: induction, case analysis, simp"
+pout=$("$CLEVER" prove tests/kernel/data.clv -o "$OUT/data.proofs.json" --cache "$OUT/cache" || true)
+got=$(grep -E '^(proven|FAILED)' <<<"$pout" | sed 's/  \[sha256:[0-9a-f]*…/ [hash/' | grep -vE '<(Bool|[UI][0-9]+)>' || true)
+if ! diff <(echo "$got") tests/kernel/data.expect; then echo "FAIL: laws over data"; fail=1
 else echo "ok ($(grep -c '^proven' <<<"$got") proven, $(grep -c '^FAILED' <<<"$got") refused)"; fi
 
 echo "== certificates are checked"
@@ -117,6 +132,23 @@ for f in lib/crypto/*.clv examples/*.clv tests/cases/*.clv; do
   dcall=$((dcall + $(awk '{print $4}' <<<"$s")))
 done
 if [[ $dbad -ne 0 ]]; then echo "FAIL: fromCore disagrees with the interpreter"; fail=1
+else echo "ok ($dfun function translations, $dcall calls, 0 mismatches)"; fi
+
+echo "== the data kernel's translation against the interpreter (clever kernel rec-diff)"
+# every function the data kernel translates (enums, records, tuples, recursion), 20 inputs
+# each; a file that takes more than 60 s is cut (the fuel bounds the depth of calls only)
+dbad=0; dfun=0; dcall=0
+for f in lib/crypto/*.clv lib/std/*.clv examples/*.clv tests/cases/*.clv apps/kv/*.clv tests/kernel/data.clv; do
+  case "$(basename "$f")" in err_*) continue ;; esac
+  out=$(perl -e 'alarm 60; exec @ARGV' "$CLEVER" kernel rec-diff "$f" --n 20 2>&1) || {
+    if grep -qE 'MISMATCH|does not type-check' <<<"$out"; then echo "$out" | head -20 | cut -c1-400; dbad=1; fi
+    continue
+  }
+  s=$(tail -n 1 <<<"$out")
+  dfun=$((dfun + $(awk '{print $2}' <<<"$s")))
+  dcall=$((dcall + $(awk '{print $4}' <<<"$s")))
+done
+if [[ $dbad -ne 0 ]]; then echo "FAIL: the data kernel's translation disagrees with the interpreter"; fail=1
 else echo "ok ($dfun function translations, $dcall calls, 0 mismatches)"; fi
 
 [[ $fail -eq 0 ]] && echo "KERNEL OK" || { echo "KERNEL FAILED"; exit 1; }

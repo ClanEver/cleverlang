@@ -1,0 +1,158 @@
+import Clever.Kernel.Rec.Sem
+
+/-!
+# Clever.Kernel.Rec.Norm — a simplifier that changes no meaning
+
+`Tm.norm` folds operations on literals, projections of pairs, constructor tests and payloads
+of constructor applications, `x == x` on value terms and `if` on a literal condition. Every
+step is **exact**: the simplified term has the same answer (value, trap or `.more`) under
+every assignment and whatever calls answer (`norm_exact`), with no typing assumption. The
+kernel's `norm` rule compares the normal forms of two claims.
+-/
+
+namespace Clever.Kernel.Rec
+
+/-- A term that evaluates to a value under every assignment: variables, literals, and pairs
+and constructor applications of such. -/
+def Tm.isVal : Tm → Bool
+  | .var _ | .lit _ => true
+  | .op2 .pair a b => a.isVal && b.isVal
+  | .op1 (.tag _ _) a => a.isVal
+  | _ => false
+
+theorem isVal_ok (c : Nat → Val → Res) (A : Env) :
+    ∀ t : Tm, t.isVal = true → ∃ v, denWith c A t = .ok v := by
+  intro t
+  induction t with
+  | var i => intro _; exact ⟨_, rfl⟩
+  | lit v => intro _; exact ⟨_, rfl⟩
+  | trap T => intro h; simp [Tm.isVal] at h
+  | op1 o a ih =>
+    intro h
+    cases o <;> simp [Tm.isVal] at h
+    rename_i d k
+    obtain ⟨v, hv⟩ := ih h
+    exact ⟨.tag d k v, by simp [denWith, hv, Res.bind, Op1.eval, Res.ofOption]⟩
+  | op2 o a b iha ihb =>
+    intro h
+    cases o <;> simp [Tm.isVal] at h
+    obtain ⟨x, hx⟩ := iha h.1
+    obtain ⟨y, hy⟩ := ihb h.2
+    exact ⟨.pair x y, by simp [denWith, hx, hy, Res.bind, Op2.eval, Res.ofOption]⟩
+  | ite cnd a b _ _ _ => intro h; simp [Tm.isVal] at h
+  | call f a _ => intro h; simp [Tm.isVal] at h
+
+def norm1Op1 (o : Op1) (a : Tm) : Tm :=
+  match a with
+  | .lit v =>
+    match o.eval v with
+    | some r => .lit r
+    | none => .op1 o a
+  | .op2 .pair x y =>
+    match o with
+    | .fst => if y.isVal then x else .op1 o a
+    | .snd => if x.isVal then y else .op1 o a
+    | _ => .op1 o a
+  | .op1 (.tag _ j) x =>
+    match o with
+    | .isTag k => if x.isVal then .lit (.bool (j == k)) else .op1 o a
+    | .untag k => if j = k then x else .op1 o a
+    | _ => .op1 o a
+  | _ => .op1 o a
+
+def norm1Op2 (o : Op2) (a b : Tm) : Tm :=
+  match a, b with
+  | .lit x, .lit y =>
+    match o.eval x y with
+    | some r => .lit r
+    | none => .op2 o a b
+  | _, _ => if o = .eq ∧ a = b ∧ a.isVal = true then .lit (.bool true) else .op2 o a b
+
+def norm1Ite (c a b : Tm) : Tm :=
+  match c with
+  | .lit (.bool true) => a
+  | .lit (.bool false) => b
+  | _ => .ite c a b
+
+/-- The simplifier: children first, then the head. -/
+def Tm.norm : Tm → Tm
+  | .op1 o a => norm1Op1 o a.norm
+  | .op2 o a b => norm1Op2 o a.norm b.norm
+  | .ite c a b => norm1Ite c.norm a.norm b.norm
+  | .call f a => .call f a.norm
+  | t => t
+
+theorem norm1Op1_exact (c : Nat → Val → Res) (A : Env) (o : Op1) (a : Tm) :
+    denWith c A (norm1Op1 o a) = denWith c A (.op1 o a) := by
+  unfold norm1Op1
+  split
+  · rename_i v
+    split
+    · rename_i r hr; simp [denWith, Res.bind, hr, Res.ofOption]
+    · rfl
+  · rename_i x y
+    split
+    · split
+      · rename_i hy
+        obtain ⟨w, hw⟩ := isVal_ok c A y hy
+        simp only [denWith, hw]
+        cases denWith c A x <;> simp [Res.bind, Op2.eval, Op1.eval, Res.ofOption]
+      · rfl
+    · split
+      · rename_i hx
+        obtain ⟨w, hw⟩ := isVal_ok c A x hx
+        simp [denWith, hw, Res.bind, Op2.eval, Op1.eval, Res.ofOption]
+        cases denWith c A y <;> simp
+      · rfl
+    · rfl
+  · rename_i d j x
+    split
+    · rename_i k
+      split
+      · rename_i hx
+        obtain ⟨w, hw⟩ := isVal_ok c A x hx
+        simp [denWith, hw, Res.bind, Op1.eval, Res.ofOption]
+      · rfl
+    · rename_i k
+      split
+      · rename_i hjk
+        subst hjk
+        simp only [denWith]
+        cases denWith c A x <;> simp [Res.bind, Op1.eval, Res.ofOption]
+      · rfl
+    · rfl
+  · rfl
+
+theorem norm1Op2_exact (c : Nat → Val → Res) (A : Env) (o : Op2) (a b : Tm) :
+    denWith c A (norm1Op2 o a b) = denWith c A (.op2 o a b) := by
+  unfold norm1Op2
+  split
+  · rename_i x y
+    split
+    · rename_i r hr; simp [denWith, Res.bind, hr, Res.ofOption]
+    · rfl
+  · split
+    · rename_i h
+      obtain ⟨ho, hab, hv⟩ := h
+      subst ho; subst hab
+      obtain ⟨w, hw⟩ := isVal_ok c A a hv
+      simp [denWith, hw, Res.bind, Op2.eval, Res.ofOption]
+    · rfl
+
+theorem norm1Ite_exact (c : Nat → Val → Res) (A : Env) (cnd a b : Tm) :
+    denWith c A (norm1Ite cnd a b) = denWith c A (.ite cnd a b) := by
+  unfold norm1Ite
+  split <;> simp [denWith, Res.bind, Res.sel]
+
+theorem norm_exact (c : Nat → Val → Res) (A : Env) : ∀ t : Tm, denWith c A t.norm = denWith c A t := by
+  intro t
+  induction t with
+  | var i => rfl
+  | lit v => rfl
+  | trap T => rfl
+  | op1 o a ih => simp only [Tm.norm, norm1Op1_exact, denWith, ih]
+  | op2 o a b iha ihb => simp only [Tm.norm, norm1Op2_exact, denWith, iha, ihb]
+  | ite cnd a b ihc iha ihb => simp only [Tm.norm, norm1Ite_exact, denWith, ihc, iha, ihb]
+  | call f a ih => simp only [Tm.norm, denWith, ih]
+
+end Clever.Kernel.Rec

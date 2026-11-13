@@ -25,6 +25,11 @@ Clever's kernel checks, `Clever/Kernel/Kernel.lean`):
 * `cases e` — split on the Boolean expression `e`: goals `!e || C` and `e || C`;
 * `induction x` — over the word parameter `x`: goals `C[x := 0]` and `!C || C[x := x +% 1]`.
 
+A law over data (enums, recursive functions: outside the word kernel's fragment) is proven by
+the data kernel (`Clever/Kernel/Rec/`), whose tactics are `induction x` (structural, on an
+enum parameter; `induction x generalizing y, z`), `cases x`, `simp`, `simp [L, ..]`, `rfl`,
+`decide` and `intro` (`Clever/Proof/Tactic/Rec.lean`).
+
 Expressions `e` are Clever expressions over the law's parameters; `L` names a law of the
 file (a law used as a lemma: SPEC-v3 §9.3), proven by the kernel or by Lean.
 -/
@@ -141,7 +146,15 @@ def parseTactic (txt : String) : Except String Tactic := do
     return .simp ls
   | "cases" => if rest.isEmpty then throw "`cases` needs a Boolean expression" else return .cases rest
   | "induction" =>
-    if isIdent rest then return .induction rest else throw "`induction` needs a parameter name"
+    -- `induction x`, or over data `induction x generalizing y, z`
+    let ws := (rest.replace "," " ").splitOn " " |>.filter (· != "")
+    match ws with
+    | [x] => if isIdent x then return .induction x else throw "`induction` needs a parameter name"
+    | x :: "generalizing" :: ys =>
+      if isIdent x && !ys.isEmpty && ys.all isIdent then
+        return .induction (x ++ " generalizing " ++ ", ".intercalate ys)
+      else throw "`induction x generalizing y, z` needs parameter names"
+    | _ => throw "`induction` needs a parameter name"
   | _ => throw (unknownTactic t)
 
 /-- Strip a `//` comment. -/

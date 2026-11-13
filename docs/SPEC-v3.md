@@ -4060,14 +4060,99 @@ this branch against the commit before the kernel (`f651092`), alternating, best 
 within noise), with byte-identical C. The kernel is not on the compile path: `clever c` only
 checks that each `proof by` text is `lean:` or a known Clever tactic.
 
+- **K1 for data: the data kernel** (stream `kernel-full`, 2026-11-13). Laws over enums and
+  recursive functions are outside the word kernel (it unfolds every call and knows `Bool` and
+  words only). A second layer, `Clever/Kernel/Rec/`, proves them; `clever prove` hands it every
+  law with a Clever script that the word translation refuses, and reports the same status,
+  `proven (clever kernel)` (message `script (data)`).
+  - **Terms and meaning** (`Rec/Term.lean`). Values are words, Booleans, `unit`, pairs and
+    constructor applications; types say what a law quantifies over (`HasTy`). Terms are
+    first order and untyped: variables, literals, `trap`, strict operations of one and two
+    operands (`op1`, `op2`), the lazy `ite`, and `call f a` of a function of the **signature**
+    (`Sig`: datatypes as lists of constructor payload types, functions as argument type,
+    result type and a body over variable 0). `&&`, `||`, `assert` and `seq` are `ite`,
+    `trap` and `snd (pair ..)`. Recursion gets its meaning from fuel: `den S n A t` evaluates
+    with calls nested at most `n` deep and answers a value, a trap, or `more`; a claim
+    **holds** when some fuel evaluates it to `true`. An answer that is not `more` never
+    changes with more fuel (`den_stable`), so this is the least fixed point of the
+    definitions. Nothing is assumed about termination: a law about a function that does not
+    end, or traps, is simply not provable.
+  - **Rules** (`Rec/Check.lean`): a goal is lemmas, variable types, hypotheses and a claim.
+    `hyp`, `cut`, `eval` (a closed claim, by evaluation), `simpleDef` (a well-typed term
+    without calls, traps and payload reads evaluates), `defSub` (a term in an evaluated
+    position of a proved claim evaluates), `cases`, `intro`, `mp`, `absurd`, `inst` (a lemma
+    at well-typed terms shown to evaluate), `rw` (a proved equation), `rwBool` (a proved or
+    refuted condition), `unfold` (a call whose argument is shown to evaluate is its body),
+    `norm` (two claims with one normal form of `Tm.norm`, a simplifier that is exact: same
+    answer under every assignment, no typing assumption), `gnorm` (the same around subterms
+    shown to evaluate), `gen` (generalize a term shown to evaluate to a new variable), `bv`
+    (a claim over words and Booleans alone, translated to the word kernel and decided by its
+    certificate-checked bit-blasting; `Rec/Word.lean` proves the translation exact), and
+    `induct`: **structural induction** on a variable of a datatype, one case per constructor,
+    the constructor's fields new variables, and the claim at each field of the datatype
+    itself as a lemma. The induction may generalize other variables; the ones it does not
+    stay fixed in the hypothesis (a lemma's `rigid` variables).
+  - **Soundness** (`Rec/Sound.lean`): `check_sound` (every goal the checker accepts is valid,
+    in a signature whose bodies have their declared types, `Sig.ok`), `checkLaws_sound` (what
+    `clever prove` runs: laws in order, each with the laws before it as lemmas) and
+    `consistent` (no proof of the closed claim `false` is accepted) are Lean theorems;
+    `#print axioms` lists `propext`, `Classical.choice`, `Quot.sound` only
+    (`tests/kernel/audit.lean`, now 35 declarations). Trusted as before: Lean's kernel for
+    these proofs, the compiled checker, and the translation.
+  - **`fromCore` for data** (`Rec/FromCore.lean`), trusted and tested like the word one:
+    `Bool`, `U8`..`U128`, `I8`..`I128` (comparisons; signed arithmetic and checked casts of
+    signed integers are refused), `Unit`, tuples and records (nested pairs), enums including
+    recursive and generic instances, `T?` and `Result` (datatypes), `when`, smart-cast
+    fields, constructors, `x.share()`, calls of functions with by-value and `&` parameters
+    (a function is a function of the tuple of its parameters; `requires` traps at entry),
+    structural recursion, and measured recursion with the `recMeasure` guard `Lower` emits.
+    Refused: `&mut` parameters, heap values (`Buf`, `Bytes`, `Map`), arrays, slices,
+    `while`, `for` over bounds that are not literals, early `return`, externs, `suspend`.
+    `clever kernel rec F` prints the signature and the laws; `clever kernel rec-diff F`
+    evaluates every translated function with `Rec.run` and with the interpreter (enum
+    arguments nested up to 4 deep; a borrowed enum goes through a by-value wrapper, which the
+    host can pass): 3,006 function translations, 58,919 calls, no mismatch over `lib/`,
+    `examples/`, `tests/cases/` and `apps/kv/` (20 inputs each). The first run of this test
+    found a wrong translation (a checked conversion `U8 → I8` did not trap), now refused.
+  - **Tactics** (`Clever/Proof/Tactic/Rec.lean`, untrusted): `induction x`,
+    `induction x generalizing y, z`, `cases x` (an enum or a `Bool` parameter), `simp`,
+    `simp [L, ..]`, `rfl`, `decide`, `intro`. `simp` closes, normalizes, rewrites with
+    hypotheses, instantiates the induction hypotheses and the named laws where their left
+    side matches, unfolds a call when the function is not recursive or the unfolded body's
+    first test is decided, hands a goal over words (its evaluating calls taken as unknown
+    words) to the SAT solver, and splits the remaining `if`s. A failed proof prints the goal
+    it stopped at.
+  - **Lemmas nobody writes.** Before the scripts run, the kernel is asked to prove, for every
+    function of the signature, that it evaluates at every argument (`f.total`: by `simp`,
+    or induction on an enum parameter and `simp`); `simp` needs these to unfold a call whose
+    argument contains a call. The facts of derived instances over enums without a proof text
+    (`Eq.reflexive<E>`) are tried the same way and reported `proven (clever kernel)`, message
+    `auto (data)`. Both are ordinary laws checked by the kernel; none is assumed.
+  - **Tests**: `tests/kernel/data.clv` (12 laws over a list, a tree and an enum without
+    recursion: append is associative, `app(a, Nil) == a` through the derived `==`, lengths
+    and sums of appends, reverse with an accumulator by a generalized induction, a law used
+    as a lemma, a mirror with two induction hypotheses, case analysis; and 5 planted false
+    laws or wrong proofs, all refused), `tests/kernel/data_rules.lean` (42 hand-built proof
+    objects: every wrong one refused), both in `tests/kernel/run.sh`.
+
 **Not built**:
 
-- **K1 in full.** Only the scalar fragment translates (above); the kernel does not
-  type-check every definition of `lib/` and `examples/`. `clever kernel fragment F` lists
-  what it covers.
-- **`induction` over recursive enums and with measures.** `induction x` is over a word
-  parameter (its 2^w values); the kernel fragment has no recursive functions and no enums,
-  so structural induction and `decreases` measures (§3.7) wait for K1 in full.
+- **K1 for imperative and heap code.** The data kernel translates enums, records, tuples and
+  recursive functions (above), not `&mut` parameters, loops over run-time bounds, early
+  `return`, `Buf`/`Bytes`/`Map` or arrays; so the laws of `apps/kv` (a table against its
+  model, a glob matcher, an integer parser, the RESP codec: 15 laws) and the heap laws of
+  `lib/std` are still tested, not proven. The kernel does not type-check every definition of
+  `lib/` and `examples/`. `clever kernel fragment F` and `clever kernel rec F` list what the
+  two layers cover.
+- **Induction beyond one datatype.** `induction x` on an enum is structural, over the fields
+  of the enum itself: no induction over a word in the data kernel (the word kernel has it),
+  none with a `decreases` measure, and no mutual induction (an enum that reaches itself
+  through another enum gets no hypothesis for those fields).
+- **Tactic arguments over data.** `use L(e, ..)`, `cases e` on an expression, `rewrite` and
+  `exact` are the word kernel's; over data a lemma is instantiated by matching (`simp [L]`).
+- **Sharing.** A local bound to a call is substituted where it is used, so a translated body
+  can evaluate a call several times (same value, more work) and grow; terms above 100,000
+  nodes are refused.
 - **Gate 1's ratio against Bend.** Both checkers are measured in one session (above), but
   on inputs that are not comparable: this kernel rechecks LRAT certificates of bit-vector
   laws; Bend's checker type-checks dependent definitions (and cannot evaluate `2^16`,
@@ -5577,6 +5662,14 @@ in the commit.
   (3.5x), P-256 against AWS-LC's assembly (1.62x) and the BLS12-381 pairing against `blst`
   (1.28x). The §5.4 GPU reduction win over 18 CPU threads does not hold on a quiet host
   (note added there). Translation validation costs +18.5-19.1% of compile time.
+- 2026-11-13 (`kernel-full`): §9.3 K1, §9.7: the data kernel (`Clever/Kernel/Rec/`): values of
+  enums, records and tuples, functions called instead of unfolded, a fuel semantics for
+  recursion, structural induction with generalization, the bridge to the word kernel's `bv`;
+  soundness and consistency proved in Lean. `clever prove` uses it for laws the word
+  translation refuses. Deviation from §9.3: the calculus is again semantic and first order
+  (as §9.7's word kernel), not BendTT; `fromCore` for data is a second translation, tested by
+  `clever kernel rec-diff`. `proof by` scripts over data: `induction x [generalizing ..]`,
+  `cases x`, `simp [..]`, `rfl`, `decide`, `intro`.
 
 ## 16. curvekit: fields and curves
 

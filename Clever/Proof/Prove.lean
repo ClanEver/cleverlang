@@ -5,6 +5,7 @@ import Clever.Kernel.FromCore
 import Clever.Kernel.Script
 import Clever.Proof.Tactic.BV
 import Clever.Proof.Tactic.Script
+import Clever.Proof.Tactic.Rec
 
 /-!
 # Clever.Proof.Prove — `clever prove` (SPEC-v1 §11.4, §11.5)
@@ -342,14 +343,62 @@ def kernelEntries (src : String) (core : Core.Program) (entries : List Entry)
   let mut ctx : Array (String × Kernel.FromCore.KLaw) := #[]
   -- Lean-proven laws a script names
   let used := (scripts.flatMap fun (_, ts) => Kernel.scriptLaws ts).eraseDups
+  -- the data kernel (SPEC-v3 §9.3 K1): the laws outside the word fragment, in one signature
+  let (recSig, recRes, recFns) := Kernel.Rec.FromCore.laws core core.laws
+  let recSigOk := recSig.ok
+  let recBV (t : Kernel.Tm .bool) : IO (Option String) := do
+    let (r, _, _, cert) ← Tactic.proveBV t 20 none
+    pure (if r.isOk then cert else none)
+  let recCx := Tactic.Rec.mkCx recSig recFns recBV
+  let recLaw? (n : String) : Option Kernel.Rec.FromCore.RLaw :=
+    match recRes.lookup n with
+    | some (.ok r) => some r
+    | _ => none
+  -- lemmas nobody wrote, each checked by the kernel: every function that evaluates at every
+  -- argument, then the laws of derived instances over enums (`Eq.reflexive<E>`, ..)
+  let mut recCtx : Array (String × Kernel.Rec.Law) := #[]
+  if recSigOk then recCtx := (← Tactic.Rec.autoTotals recCx).toArray
+  if recSigOk then
+    for e in entries do
+      if e.kind == "law" && (proofTextOf core e).isNone && e.name.contains '<' then
+        if let some rl := recLaw? e.name then
+          if rl.law.tys.any (fun T => match T with | .data _ => true | _ => false) then
+            if let some p ← Tactic.Rec.autoProve recCx recCtx.toList rl.law (rl.params.map (·.1)) then
+              if Kernel.Rec.checkLaw recSig (recCtx.toList.map (·.2)) rl.law p then
+                recCtx := recCtx.push (e.name, rl.law)
+                out := out.insert e.name { e with status := kernelStatus, axioms := [], message := "auto (data)" }
   for e in entries do
     if used.contains e.name && !names.contains e.name && e.status == "proven" then
       if let .ok kl := kernelLaw core e then ctx := ctx.push (e.name, kl)
+      if let some r := recLaw? e.name then recCtx := recCtx.push (e.name, r.law)
   for n in order do
     let some e := entries.find? (·.name == n) | continue
     let some ts := scripts.lookup n | continue
     match kernelLaw core e with
-    | .error m => out := out.insert n { e with status := "failed", axioms := [], message := m }
+    | .error m =>
+      -- not a law over words alone: the data kernel
+      let fail (msg : String) : Entry := { e with status := "failed", axioms := [], message := msg }
+      match recRes.lookup n with
+      | some (.ok rl) =>
+        if !recSigOk then
+          out := out.insert n (fail "internal error: the data kernel's signature does not type-check (`clever kernel rec F` shows it)")
+        else
+          match ← (Tactic.Rec.prove recCx recCtx.toList rl ts).run with
+          | .error m2 => out := out.insert n (fail m2)
+          | .ok proof =>
+            let t0 ← IO.monoMsNow
+            let ok := Kernel.Rec.checkLaw recSig (recCtx.toList.map (·.2)) rl.law proof
+            let t1 ← IO.monoMsNow
+            if ok then
+              recCtx := recCtx.push (n, rl.law)
+              if (← IO.getEnv "CLEVER_KERNEL_TIMES").isSome then
+                IO.eprintln s!"kernel: {n}: data proof checked in {t1 - t0} ms"
+              let lem := Kernel.scriptLaws ts
+              let msg := "script (data)" ++ (if lem.isEmpty then "" else s!"; uses {", ".intercalate lem}")
+              out := out.insert n { e with status := kernelStatus, axioms := [], message := msg }
+            else out := out.insert n (fail "the kernel rejected the proof")
+      | some (.error m2) => out := out.insert n (fail m2)
+      | none => out := out.insert n (fail m)
     | .ok kl =>
       let lemmas := (ctx.toList.zip (List.range ctx.size)).map fun ((ln, l), i) =>
         ({ name := ln, idx := i, claim := l.claim, params := l.params } : Tactic.Lemma)
@@ -388,6 +437,7 @@ def kernelEntries (src : String) (core : Core.Program) (entries : List Entry)
         | .ok () =>
           let _ := ok
           ctx := ctx.push (n, kl)
+          if let some r := recLaw? n then recCtx := recCtx.push (n, r.law)
           if (← IO.getEnv "CLEVER_KERNEL_TIMES").isSome then
             IO.eprintln s!"kernel: {n}:{← times.get} proof checked in {t1 - t0} ms"
           let lem := (Kernel.scriptLaws ts)
