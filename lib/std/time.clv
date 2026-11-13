@@ -1,0 +1,286 @@
+package std
+
+// Time (SPEC-v3 §17.6): durations in nanoseconds (between two readings of the monotonic
+// `Clock`, `io.clock.now()`), their ISO-8601 text, and UTC calendar times with RFC 3339 /
+// ISO-8601 text both ways. The calendar is the proleptic Gregorian one (days from civil
+// dates by Howard Hinnant's algorithm); there are no leap seconds and no time zones beyond
+// numeric offsets.
+
+// ---- durations -------------------------------------------------------------------------------
+
+// A span of time in nanoseconds (at most about 584 years).
+@derive(Eq, Ord, Show)
+data Duration(val nanos: U64)
+
+fun durationOfNanos(n: U64): Duration = Duration(n)
+fun durationOfMicros(n: U64): Duration = Duration(n * 1000u64)
+fun durationOfMillis(n: U64): Duration = Duration(n * 1000000u64)
+fun durationOfSecs(n: U64): Duration = Duration(n * 1000000000u64)
+
+// The time from the clock reading `start` to `end` (0 if `end` is earlier): `t0 =
+// io.clock.now()`, ..., `durationBetween(t0, io.clock.now())`.
+fun durationBetween(start: U64, end: U64): Duration =
+  Duration(if (end > start) { end - start } else { 0u64 })
+
+fun Duration.secs(this): U64 = this.nanos / 1000000000u64
+fun Duration.millis(this): U64 = this.nanos / 1000000u64
+fun Duration.subsecNanos(this): U64 = this.nanos % 1000000000u64
+fun Duration.plus(this, d: Duration): Duration = Duration(this.nanos + d.nanos)
+// the difference, 0 when `d` is longer
+fun Duration.minus(this, d: Duration): Duration =
+  Duration(if (this.nanos > d.nanos) { this.nanos - d.nanos } else { 0u64 })
+
+// `n` digits of `v` (zero-padded), most significant first
+private fun timeDigits(out: &mut Buf<U8>, v: U64, n: U64) {
+  var p = 1u64
+  for (i in 1u64 until n) { p = p * 10u64 }
+  var x = v
+  for (i in 0u64 until n) {
+    out.push((x / p % 10u64).truncU8() + 48u8)
+    x = x % p
+    p = p / 10u64
+  }
+}
+
+// `.fff` with the trailing zeros of a nanosecond fraction dropped (nothing for 0)
+private fun timeFraction(out: &mut Buf<U8>, nanos: U64) {
+  if (nanos == 0u64) { return }
+  out.push(46u8)
+  var n = nanos
+  var w = 9u64
+  while (n % 10u64 == 0u64) decreases (n) {
+    n = n / 10u64
+    w = w - 1u64
+  }
+  timeDigits(out, n, w)
+}
+
+// ISO-8601 duration text: `PT0S`, `PT1.5S`, `PT1H2M3S`, `P2DT3H` (days of 24 hours; no
+// years or months, whose length varies).
+fun Duration.toIso(this): String {
+  var out = Bytes()
+  out.push(80u8)
+  val total = this.nanos / 1000000000u64
+  val frac = this.nanos % 1000000000u64
+  val days = total / 86400u64
+  val h = total / 3600u64 % 24u64
+  val m = total / 60u64 % 60u64
+  val s = total % 60u64
+  if (days > 0u64) {
+    sbDecimal(out, days)
+    out.push(68u8)
+  }
+  if (h > 0u64 || m > 0u64 || s > 0u64 || frac > 0u64 || days == 0u64) {
+    out.push(84u8)
+    if (h > 0u64) {
+      sbDecimal(out, h)
+      out.push(72u8)
+    }
+    if (m > 0u64) {
+      sbDecimal(out, m)
+      out.push(77u8)
+    }
+    if (s > 0u64 || frac > 0u64 || (h == 0u64 && m == 0u64)) {
+      sbDecimal(out, s)
+      timeFraction(out, frac)
+      out.push(83u8)
+    }
+  }
+  String(out)
+}
+
+private fun sbDecimal(out: &mut Buf<U8>, v: U64) {
+  var n = 1u64
+  var p = 10u64
+  while (n < 20u64 && v >= p) decreases (20u64 - n) {
+    n = n + 1u64
+    p = if (n < 20u64) { p * 10u64 } else { p }
+  }
+  timeDigits(out, v, n)
+}
+
+// ---- calendar ---------------------------------------------------------------------------------
+
+// A UTC calendar time: year (1..9999 for text), month 1..12, day 1..31, hour, minute, second,
+// nanosecond.
+@derive(Eq, Ord, Show)
+data DateTime(
+  val year: I64,
+  val month: U8,
+  val day: U8,
+  val hour: U8,
+  val minute: U8,
+  val second: U8,
+  val nanos: U32
+)
+
+// floor division and remainder by a positive divisor
+private fun fdiv(a: I64, b: I64): I64 = if (a >= 0i64) { a / b } else { -((-a + b - 1i64) / b) }
+private fun fmod(a: I64, b: I64): I64 = a - fdiv(a, b) * b
+
+// days since 1970-01-01 of a civil date (Hinnant's days_from_civil)
+fun daysFromCivil(year: I64, month: U8, day: U8): I64 {
+  val y = if (month <= 2u8) { year - 1i64 } else { year }
+  val era = fdiv(y, 400i64)
+  val yoe = y - era * 400i64
+  val m = month.toI64()
+  val mp = if (m > 2i64) { m - 3i64 } else { m + 9i64 }
+  val doy = (153i64 * mp + 2i64) / 5i64 + day.toI64() - 1i64
+  val doe = yoe * 365i64 + yoe / 4i64 - yoe / 100i64 + doy
+  era * 146097i64 + doe - 719468i64
+}
+
+fun isLeapYear(y: I64): Bool =
+  fmod(y, 4i64) == 0i64 && (fmod(y, 100i64) != 0i64 || fmod(y, 400i64) == 0i64)
+
+fun daysInMonth(y: I64, m: U8): U8 =
+  if (m == 2u8) {
+    if (isLeapYear(y)) { 29u8 } else { 28u8 }
+  } else if (m == 4u8 || m == 6u8 || m == 9u8 || m == 11u8) {
+    30u8
+  } else {
+    31u8
+  }
+
+// The UTC calendar time of `secs` seconds and `nanos` nanoseconds after 1970-01-01T00:00:00Z
+// (Hinnant's civil_from_days).
+fun dateTimeOfUnix(secs: I64, nanos: U32): DateTime {
+  val z0 = fdiv(secs, 86400i64)
+  val sod = fmod(secs, 86400i64)
+  val z = z0 + 719468i64
+  val era = fdiv(z, 146097i64)
+  val doe = z - era * 146097i64
+  val yoe = (doe - doe / 1460i64 + doe / 36524i64 - doe / 146096i64) / 365i64
+  val doy = doe - (365i64 * yoe + yoe / 4i64 - yoe / 100i64)
+  val mp = (5i64 * doy + 2i64) / 153i64
+  val d = doy - (153i64 * mp + 2i64) / 5i64 + 1i64
+  val m = if (mp < 10i64) { mp + 3i64 } else { mp - 9i64 }
+  val y = yoe + era * 400i64 + (if (m <= 2i64) { 1i64 } else { 0i64 })
+  DateTime(y, m.truncU8(), d.truncU8(), (sod / 3600i64).truncU8(), (sod / 60i64 % 60i64).truncU8(),
+    (sod % 60i64).truncU8(), nanos)
+}
+
+// The seconds since 1970-01-01T00:00:00Z (the nanoseconds are `nanos`).
+fun DateTime.toUnix(this): I64 =
+  daysFromCivil(this.year, this.month, this.day) * 86400i64 + this.hour.toI64() * 3600i64 +
+  this.minute.toI64() * 60i64 + this.second.toI64()
+
+// 0 = Monday .. 6 = Sunday
+fun DateTime.weekday(this): U8 =
+  fmod(daysFromCivil(this.year, this.month, this.day) + 3i64, 7i64).truncU8()
+
+// RFC 3339 text in UTC: `2026-11-13T07:21:05Z`, with `.f` digits when there are nanoseconds
+// (trailing zeros dropped). The year must be 0..9999 (trap `precondition failed` otherwise).
+fun DateTime.toIso(this): String requires this.year >= 0i64 && this.year <= 9999i64 {
+  var out = Bytes()
+  timeDigits(out, this.year.truncU64(), 4u64)
+  out.push(45u8)
+  timeDigits(out, this.month.toU64(), 2u64)
+  out.push(45u8)
+  timeDigits(out, this.day.toU64(), 2u64)
+  out.push(84u8)
+  timeDigits(out, this.hour.toU64(), 2u64)
+  out.push(58u8)
+  timeDigits(out, this.minute.toU64(), 2u64)
+  out.push(58u8)
+  timeDigits(out, this.second.toU64(), 2u64)
+  timeFraction(out, this.nanos.toU64())
+  out.push(90u8)
+  String(out)
+}
+
+// `n` digits at `i` of `b`, or null
+private fun timeNum(b: &Bytes, i: U64, n: U64): U64? {
+  if (i + n > b.len) { return null }
+  var v = 0u64
+  for (k in 0u64 until n) {
+    val c = b[i + k]
+    if (c < 48u8 || c > 57u8) { return null }
+    v = v * 10u64 + (c - 48u8).toU64()
+  }
+  v
+}
+
+// An RFC 3339 date-time (`YYYY-MM-DDTHH:MM:SS[.f…](Z|±HH:MM)`; `t` and `z` in either case, a
+// space for `T`), as UTC: the offset is subtracted. Every field is checked (the day against
+// its month, leap years included; seconds 0..59); errors are `InvalidDigit(at)` where the
+// text first goes wrong, or `Empty`.
+fun parseIso(s: &String): Result<DateTime, ParseError> {
+  val b = s.utf8
+  if (b.len == 0u64) { return Err(ParseError.Empty) }
+  val y = timeNum(b, 0u64, 4u64) ?: return Err(ParseError.InvalidDigit(0u64))
+  if (b.get(4u64) != 45u8) { return Err(ParseError.InvalidDigit(4u64)) }
+  val mo = timeNum(b, 5u64, 2u64) ?: return Err(ParseError.InvalidDigit(5u64))
+  if (mo < 1u64 || mo > 12u64) { return Err(ParseError.InvalidDigit(5u64)) }
+  if (b.get(7u64) != 45u8) { return Err(ParseError.InvalidDigit(7u64)) }
+  val d = timeNum(b, 8u64, 2u64) ?: return Err(ParseError.InvalidDigit(8u64))
+  if (d < 1u64 || d > daysInMonth(
+    y.truncI64(),
+    mo.truncU8()
+  ).toU64()) { return Err(ParseError.InvalidDigit(8u64)) }
+  val t = b.get(10u64) ?: return Err(ParseError.InvalidDigit(10u64))
+  if (t != 84u8 && t != 116u8 && t != 32u8) { return Err(ParseError.InvalidDigit(10u64)) }
+  val h = timeNum(b, 11u64, 2u64) ?: return Err(ParseError.InvalidDigit(11u64))
+  if (h > 23u64) { return Err(ParseError.InvalidDigit(11u64)) }
+  if (b.get(13u64) != 58u8) { return Err(ParseError.InvalidDigit(13u64)) }
+  val mi = timeNum(b, 14u64, 2u64) ?: return Err(ParseError.InvalidDigit(14u64))
+  if (mi > 59u64) { return Err(ParseError.InvalidDigit(14u64)) }
+  if (b.get(16u64) != 58u8) { return Err(ParseError.InvalidDigit(16u64)) }
+  val se = timeNum(b, 17u64, 2u64) ?: return Err(ParseError.InvalidDigit(17u64))
+  if (se > 59u64) { return Err(ParseError.InvalidDigit(17u64)) }
+  var i = 19u64
+  var nanos = 0u64
+  if (b.get(i) == 46u8) {
+    i = i + 1u64
+    val start = i
+    var scale = 100000000u64
+    while (i < b.len && b[i] >= 48u8 && b[i] <= 57u8) decreases (b.len - i) {
+      nanos = nanos + (b[i] - 48u8).toU64() * scale
+      scale = scale / 10u64
+      i = i + 1u64
+    }
+    if (i == start) { return Err(ParseError.InvalidDigit(i)) }
+  }
+  val z = b.get(i) ?: return Err(ParseError.InvalidDigit(i))
+  var offset = 0i64
+  if (z == 90u8 || z == 122u8) {
+    i = i + 1u64
+  } else if (z == 43u8 || z == 45u8) {
+    val oh = timeNum(b, i + 1u64, 2u64) ?: return Err(ParseError.InvalidDigit(i + 1u64))
+    if (b.get(i + 3u64) != 58u8) { return Err(ParseError.InvalidDigit(i + 3u64)) }
+    val om = timeNum(b, i + 4u64, 2u64) ?: return Err(ParseError.InvalidDigit(i + 4u64))
+    if (oh > 23u64 || om > 59u64) { return Err(ParseError.InvalidDigit(i + 1u64)) }
+    offset = (oh * 3600u64 + om * 60u64).truncI64()
+    if (z == 45u8) { offset = -offset }
+    i = i + 6u64
+  } else {
+    return Err(ParseError.InvalidDigit(i))
+  }
+  if (i != b.len) { return Err(ParseError.InvalidDigit(i)) }
+  val local =
+    DateTime(y.truncI64(), mo.truncU8(), d.truncU8(), h.truncU8(), mi.truncU8(), se.truncU8(), 0u32)
+  Ok(dateTimeOfUnix(local.toUnix() - offset, nanos.truncU32()))
+}
+
+// ---- laws --------------------------------------------------------------------------------------
+
+law unix_roundtrip(t: I64): unixRoundTrips(t)
+law iso_roundtrip(t: I64, n: U32): isoRoundTrips(t, n)
+
+// seconds -> calendar -> seconds is the identity (for |t| below 2^40 s, 35 000 years)
+fun unixRoundTrips(t: I64): Bool {
+  val s = t % 1099511627776i64
+  val d = dateTimeOfUnix(s, 0u32)
+  d.toUnix() == s && d.month >= 1u8 && d.month <= 12u8 && d.day >= 1u8 &&
+    d.day <= daysInMonth(d.year, d.month)
+}
+
+// calendar -> RFC 3339 text -> calendar is the identity (years 0000..9999)
+fun isoRoundTrips(t: I64, n: U32): Bool {
+  // 0000-01-01 is -62167219200, 9999-12-31T23:59:59 is 253402300799
+  val span = 253402300800i64 + 62167219200i64
+  val s = (if (t < 0i64) { -(t % span) } else { t % span }) - 62167219200i64
+  val d = dateTimeOfUnix(s, n % 1000000000u32)
+  val r = parseIso(d.toIso())
+  r == Ok(d)
+}

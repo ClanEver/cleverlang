@@ -368,6 +368,7 @@ def register(m):
     register_math(m)
     register_collections(m)
     register_json(m)
+    register_time(m)
     m.CASE["std_strings"] = [
         ("radix", lambda x, b: StrV(radix(x, b)),
          [[0, 10], [255, 16], [M64, 36], [M64, 2], [12345, 7], [35, 36]]),
@@ -1098,4 +1099,170 @@ def register_json(m):
                             '{"x":-2147483648,"y":2147483647}', '{"x":-0,"y":0}', '{"x": 1,"y":2}', '{"x":1,"y":2',
                             '{"x":1,"y":2}tail', '{"x":"1","y":2}', "", '{"x":-,"y":1}']]),
         ("laws", lambda s: 3, [[js(t)] for t in ['[1,{"a":"\\n"}]', "x", "", " 1e5 ", '"\\u0000"', '{"a":[]}']]),
+    ]
+
+
+# ---- time (SPEC-v3 §17.6) ------------------------------------------------------------------
+
+def _civil(secs):
+    """(y, m, d, h, mi, s) of a Unix time, by Python's proleptic Gregorian ordinals."""
+    import datetime as _dt
+    days, sod = divmod(secs, 86400)
+    # 1970-01-01 is ordinal 719163; extend to any year by whole 400-year cycles (146097 days)
+    o = 719163 + days
+    shift = 0
+    while o < 1:
+        o += 146097
+        shift -= 400
+    while o > 3652059:
+        o -= 146097
+        shift += 400
+    d = _dt.date.fromordinal(o)
+    return d.year + shift, d.month, d.day, sod // 3600, sod // 60 % 60, sod % 60, (o - 1) % 7
+
+
+def _frac(n):
+    if n == 0:
+        return ""
+    t = "%09d" % n
+    return "." + t.rstrip("0")
+
+
+def t_iso(secs, nanos):
+    y, mo, d, h, mi, s, _ = _civil(secs)
+    return StrV("%04d-%02d-%02dT%02d:%02d:%02d%sZ" % (y, mo, d, h, mi, s, _frac(nanos)))
+
+
+def t_unix(y, m, d, h, mi, s):
+    a = (14 - m) // 12
+    yy = y + 4800 - a
+    mm = m + 12 * a - 3
+    jdn = d + (153 * mm + 2) // 5 + 365 * yy + yy // 4 - yy // 100 + yy // 400 - 32045
+    return (jdn - 2440588) * 86400 + h * 3600 + mi * 60 + s
+
+
+def _dim(y, m):
+    leap = y % 4 == 0 and (y % 100 != 0 or y % 400 == 0)
+    return 29 if m == 2 and leap else 28 if m == 2 else 30 if m in (4, 6, 9, 11) else 31
+
+
+def t_parse(s):
+    b = json.loads(s).encode()
+
+    def err(i):
+        return StrV(f"err ParseError.InvalidDigit({i})")
+
+    def num(i, n):
+        t = b[i:i + n]
+        return int(t) if len(t) == n and all(48 <= c <= 57 for c in t) else None
+    if not b:
+        return StrV("err ParseError.Empty")
+    y = num(0, 4)
+    if y is None:
+        return err(0)
+    if b[4:5] != b"-":
+        return err(4)
+    mo = num(5, 2)
+    if mo is None or not 1 <= mo <= 12:
+        return err(5)
+    if b[7:8] != b"-":
+        return err(7)
+    d = num(8, 2)
+    if d is None or not 1 <= d <= _dim(y, mo):
+        return err(8)
+    if b[10:11] not in (b"T", b"t", b" "):
+        return err(10)
+    h = num(11, 2)
+    if h is None or h > 23:
+        return err(11)
+    if b[13:14] != b":":
+        return err(13)
+    mi = num(14, 2)
+    if mi is None or mi > 59:
+        return err(14)
+    if b[16:17] != b":":
+        return err(16)
+    se = num(17, 2)
+    if se is None or se > 59:
+        return err(17)
+    i, nanos = 19, 0
+    if b[i:i + 1] == b".":
+        i += 1
+        start, scale = i, 100000000
+        while i < len(b) and 48 <= b[i] <= 57:
+            nanos += (b[i] - 48) * scale
+            scale //= 10
+            i += 1
+        if i == start:
+            return err(i)
+    z = b[i:i + 1]
+    off = 0
+    if z in (b"Z", b"z"):
+        i += 1
+    elif z in (b"+", b"-"):
+        oh = num(i + 1, 2)
+        if oh is None:
+            return err(i + 1)
+        if b[i + 3:i + 4] != b":":
+            return err(i + 3)
+        om = num(i + 4, 2)
+        if om is None:
+            return err(i + 4)
+        if oh > 23 or om > 59:
+            return err(i + 1)
+        off = oh * 3600 + om * 60
+        if z == b"-":
+            off = -off
+        i += 6
+    else:
+        return err(i)
+    if i != len(b):
+        return err(i)
+    t = t_unix(y, mo, d, h, mi, se) - off
+    return StrV(f"ok {t} {nanos} {json.loads(str(t_iso(t, nanos)))}")
+
+
+def t_dur_iso(n):
+    total, frac = divmod(n, 10**9)
+    days, h, m, s = total // 86400, total // 3600 % 24, total // 60 % 60, total % 60
+    out = "P"
+    if days:
+        out += f"{days}D"
+    if h or m or s or frac or not days:
+        out += "T"
+        if h:
+            out += f"{h}H"
+        if m:
+            out += f"{m}M"
+        if s or frac or (not h and not m):
+            out += f"{s}{_frac(frac)}S"
+    return out
+
+
+def register_time(m):
+    secs = [0, -1, 1763018465, -62135596800, -62167219200, 253402300799, 951825600, 951868800,
+            4107542400, -2208988800, 68169600, 1709208000, 2147483647, -2147483648]
+    m.CASE["std_time"] = [
+        ("iso", lambda s, n: t_iso(s, n), [[s, n] for s in secs[2:12] for n in (0,)] +
+         [[1763018465, 5000000], [0, 1], [0, 999999999], [951825600, 120000000]]),
+        ("civil", lambda s: StrV("%d %d %d %d %d %d %d" % _civil(s)),
+         [[s] for s in secs + [-100000000000, 100000000000, -62167219201]]),
+        ("unix", t_unix, [[2000, 2, 29, 12, 0, 0], [1970, 1, 1, 0, 0, 0], [1, 1, 1, 0, 0, 0], [0, 3, 1, 0, 0, 0],
+                          [-1, 12, 31, 23, 59, 59], [9999, 12, 31, 23, 59, 59], [2100, 3, 1, 0, 0, 0],
+                          [-4713, 11, 24, 12, 0, 0]]),
+        ("parse", lambda s: t_parse(s),
+         [[js(t)] for t in ["2026-11-13T07:21:05.123+05:30", "2023-02-29T00:00:00Z", "2024-02-29T23:59:59Z",
+                            "1970-01-01T00:00:00Z", "1970-01-01 00:00:00-00:01", "0000-01-01T00:00:00+00:00",
+                            "9999-12-31T23:59:59.999999999Z", "2026-13-01T00:00:00Z", "2026-11-31T00:00:00Z",
+                            "2026-11-13T24:00:00Z", "2026-11-13T07:60:00Z", "2026-11-13T07:00:60Z",
+                            "2026-11-13T07:21:05", "2026-11-13T07:21:05.Z", "2026-11-13T07:21:05Zx",
+                            "2026-11-13t07:21:05z", "", "2026", "2026-11-13T07:21:05+5:30",
+                            "2026-11-13T07:21:05.1234567891Z"]]),
+        ("dur", lambda n: StrV(f"{t_dur_iso(n)} {n // 10**9} {n // 10**6} {n % 10**9}"),
+         [[0], [1], [1500000000], [60 * 10**9], [3600 * 10**9], [86400 * 10**9], [93784500000000],
+          [M64], [90061001000000]]),
+        ("between", lambda a, b, c: StrV(f"{max(0, b - a)} {max(0, max(0, b - a) + c * 10**6 - 10**9)} {c * 1000}"),
+         [[5, 3, 7], [3, 5, 2000], [0, 10**12, 0], [10, 10, 1000]]),
+        ("laws", lambda t, n: 3, [[0, 0], [-77777777777, 123456789], [(1 << 63) - 1, 4294967295],
+                                  [-(1 << 63), 1], [253402300799, 999999999]]),
     ]

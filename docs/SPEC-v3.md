@@ -6042,6 +6042,31 @@ text.
   (`memory access out of bounds`) where interp, C and JS were fine, although §2.5 says the
   real stack is at least as deep as the abstract one; the parser stops at 128 levels.
 
+### 17.6 Time: `lib/std/time.clv`
+
+- **`Duration`** (`nanos: U64`, `Eq`, `Ord`, `Show`): `durationOfNanos/Micros/Millis/Secs`,
+  `durationBetween(t0, t1)` of two readings of the monotonic `Clock` (`io.clock.now()` is in
+  nanoseconds, §4.4; 0 when `t1 < t0`), `secs`, `millis`, `subsecNanos`, `plus` (traps
+  `overflow` past 2^64 ns), `minus` (saturating at 0), `toIso()`: ISO-8601 duration text
+  (`PT0S`, `PT1.5S`, `P1DT2H3M4.5S`; days of 24 hours, no years or months). `lib/std` does
+  not name `Clock` itself: naming it would add the io prelude to every program that imports
+  `std`.
+- **`DateTime`** (UTC; `year: I64`, `month`, `day`, `hour`, `minute`, `second`: `U8`,
+  `nanos: U32`; `Eq`, `Ord`, `Show`), the proleptic Gregorian calendar, no leap seconds:
+  `dateTimeOfUnix(secs, nanos)` and `toUnix()` (Howard Hinnant's `civil_from_days` /
+  `days_from_civil`, any `I64` second count), `weekday()` (0 = Monday), `daysFromCivil`,
+  `isLeapYear`, `daysInMonth`; `toIso()`: RFC 3339 `2026-11-13T07:21:05Z` with the
+  fraction's trailing zeros dropped (`requires` a year in 0..9999); `parseIso(s)`: RFC 3339
+  (`T`, `t` or a space; `Z`, `z` or `±HH:MM`, converted to UTC; at most nanosecond digits
+  kept), every field range-checked (the day against its month and leap year, seconds
+  0..59), errors `ParseError.InvalidDigit(at)` at the first wrong byte, or `Empty`.
+- **Laws** (`clever test` in `tests/std`): `unix_roundtrip` (seconds → calendar → seconds is
+  the identity, every field in range) and `iso_roundtrip` (calendar → text → calendar for
+  years 0000..9999 with nanoseconds). **Tests:** `tests/cases/std_time` (77 calls on every
+  target against Python's `datetime` and integer arithmetic): eras from year -4713 to 9999
+  and beyond 2^31 seconds, leap days and centuries, weekdays, offsets, fractions, 13 malformed
+  texts with their offsets, durations from 0 to 2^64 - 1 ns.
+
 ---
 
 ## Appendix A. Decisions
