@@ -1,0 +1,11 @@
+// `-g`: the trap of `boom` (division by zero), which tests/debug/run.sh finds at line 7
+// under lldb and in the stack trace of the JS build.
+fun main(io: Io) {
+  io.out.printU64(boom(45u64))
+}
+
+export fun boom(a: U64): U64 {
+  val b = a + 1u64
+  val z = a - a
+  return b / z
+}

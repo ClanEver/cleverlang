@@ -1178,6 +1178,10 @@ structure Options where
   SPEC-v3 §11.2: its 32-bit limb code is four times larger, and V8 compiles huge functions
   with gigabytes of memory). `none`: inline every one (SPEC-v1 §4.7). -/
   inlineCap : Option Nat := none
+  /-- `-g` (SPEC-v3 §6.6): `Lower` wraps the code of every statement in a block labelled
+  `line$N` (N its source line) for the C printer's `#line`; not an optimizer option, but
+  carried with the build options to `Lower` like `seed`. -/
+  debugLines : Bool := false
 
 /-- The phase names `--opt-off` accepts (SPEC-v2 §7.2). -/
 def phases : List String := ["inline", "fold", "facts", "linear", "promote", "expand", "sched"]

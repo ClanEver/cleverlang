@@ -2864,6 +2864,27 @@ lemmas a build used and every rewrite that has none as `trusted (no lemma)`. Pro
 - `clever c --check-stack` (§2.5): compiles with `-fstack-usage`, reads the `.su` files and
   checks every abstract stack chain against the real stack size; fails with the chain.
 
+As built (stream `diagnostics`, 2026-11-13; how to use it: `docs/DEBUGGING.md`). `clever c
+-g`, `clever wasm -g` (the C route) and `clever js -g`: `Lower` (`Ctx.debugLines`, carried
+in `Optimize.Options.debugLines`) wraps each statement's code in a Flow block labelled
+`line$N$k`, and the Flow optimizer is off, so every statement keeps its own code. The C
+printer puts `#line N "F.clv"` (the absolute path) before **every** C line of such a block
+(`Backend.C.spreadLines`: a single `#line` would number the statement's later C lines
+`N+1, N+2, ..`), maps a function's declarations to its first statement (where a breakpoint on
+the function stops) and the code of no statement back to the C file. `--exe` compiles with
+`-g -O0`; wasm with `-g -O1` (at `-O0` deep recursion overflowed the wasm32 shadow stack in
+four cases of the suite), which keeps DWARF and a `name` section. The JS printer marks each
+statement block (`// clv:line N`) and `Driver.withSourceMap` appends an inline source map
+(v3) mapping each line of a statement's JS to its `.clv` line, and every other line to
+nothing. Locals are the C names `v<N>_<name>`; functions `clv_f<k>_<name>` (exports keep
+theirs). Tests (`tests/debug/run.sh`, a `tests/run.sh` section): `#line` present; the `-g`
+executable prints what `clever run` prints; under lldb a line breakpoint, `next` through a
+loop (6 → 5 → 6), the locals before and after an iteration, the backtrace, a breakpoint on
+the function, and a trap's line; the JS trap's stack under `node --enable-source-maps`; the
+wasm DWARF and names; the whole differential run with `-g` (`tools/difftest.py
+--debug-info`, C, wasm, wasm-direct unoptimized, JS: 702/702 programs). Not built: Clever
+names in the debug information, columns, `-g` with the optimizer, `clever profile` by line.
+
 ### 6.7 Code size
 
 `@budget(code = 200 KiB)` on the program (or `[budget] code` in the manifest): after
@@ -2968,7 +2989,8 @@ Built (2026-11-11), on every route the report covers (`c`, `wasm-c`, `wasm-direc
   cases.
 
 Not built: T3 beyond what `poly` P1 already emits (`.mono` theorems; P2 has not landed);
-the rest of T5 (the cache and `--split`, `-g`/`#line`, profiler attribution by line,
+the rest of T5 (the cache and `--split`, profiler attribution by line (`-g`/`#line` is
+built, §6.6),
 `--check-stack` (also needs bytes' stack limits), per-function sizes in `--json`); T6 (translation validation: not attempted,
 clang/LLVM stay trusted); `clever trust --surface`; the `stack` limit row (no stack limits
 yet); per-law `extern.*` axioms come from the manifest's axiom lists (written by

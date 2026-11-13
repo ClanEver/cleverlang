@@ -269,8 +269,12 @@ def timed(label, target, fn, *args):
 class Runner:
     def __init__(self, opts):
         self.o = opts
-        self.out = os.path.join(ROOT, "out", "difftest-noopt" if opts.no_opt else "difftest")
-        self.flags = ["--no-opt"] if opts.no_opt else []
+        # `--debug-info` (SPEC-v3 §6.6): the `-g` builds, unoptimized like `--no-opt`
+        if opts.debug_info:
+            opts.no_opt = True
+        self.out = os.path.join(ROOT, "out", "difftest-g" if opts.debug_info else
+                                "difftest-noopt" if opts.no_opt else "difftest")
+        self.flags = ["-g"] if opts.debug_info else ["--no-opt"] if opts.no_opt else []
         self.wasm_validate = shutil.which("wasm-validate")
         os.makedirs(self.out, exist_ok=True)
         self.calls_dir = os.path.join(self.out, "calls")
@@ -403,7 +407,9 @@ class Runner:
         tag = ".direct" if direct else ""
         wfile = os.path.join(self.out, name + tag + ".wasm")
         extra = ["--direct"] if direct else []
-        code, so, se = sh([self.o.clever, "wasm", src, *self.flags, *extra, "-o", wfile])
+        # `-g` is the C route's; the reference emitter builds the same unoptimized Flow
+        flags = ["--no-opt"] if direct and self.o.debug_info else self.flags
+        code, so, se = sh([self.o.clever, "wasm", src, *flags, *extra, "-o", wfile])
         if code == 1 and direct and REFERENCE_ONLY in se:
             return cell.skip(short(se))
         if code != 0:
@@ -649,6 +655,9 @@ def main(argv):
                     default=[1, 3, 100, 5000])
     ap.add_argument("--oracle", default=ORACLE, help="Rust oracle binary (`ORACLE perm N`)")
     ap.add_argument("--no-oracle", action="store_true")
+    ap.add_argument("--debug-info", action="store_true",
+                    help="compile c / wasm / js with `-g` (SPEC-v3 §6.6: #line, DWARF, source "
+                         "maps; unoptimized Flow), wasm-direct with `--no-opt`")
     ap.add_argument("--no-opt", action="store_true",
                     help="compile c / wasm / wasm-direct with `--no-opt` (unoptimized Flow)")
     ap.add_argument("--tier", choices=["full", "land"], default="full",

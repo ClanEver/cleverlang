@@ -178,6 +178,10 @@ def validSymbol (s : String) : Bool :=
 
 /-! ## Printer state -/
 
+/-- A file name inside a C string literal (`#line`). -/
+def escapeLineFile (f : String) : String :=
+  f.foldl (fun acc c => acc ++ (if c == '\\' || c == '"' then s!"\\{c}" else c.toString)) ""
+
 /-- Options of a build for a long-running host (SPEC-v3 §2.4, §4.6): `--caps=host` (the
 capabilities are the host's: Core erases them, `Core.Caps.runHost`; the printer only names
 it), `--trap=return` (a trap returns a status from the export instead of ending the process)
@@ -186,6 +190,13 @@ structure HostOpts where
   caps       : Bool := false
   trapReturn : Bool := false
   heapHost   : Bool := false
+  /-- `-g` (SPEC-v3 §6.6): the `.clv` file the `#line` directives name. A Flow block whose
+  label starts with `line$N` (`Lower`, `Ctx.debugLines`) is printed after `#line N "file"`,
+  so clang's DWARF maps its code to line `N` of the Clever source. -/
+  debugFile  : Option String := none
+  /-- `-g`: the name of the C file being written; the code that is not a Clever statement's
+  (function prologues, the runtime) is mapped back to it. -/
+  debugCFile : String := "clever.c"
   deriving Inhabited
 
 /-- The status an export returns after a trap with `--trap=return` (SPEC-v3 §2.4): the
@@ -233,14 +244,42 @@ structure MCtx where
   /-- `--trap=return` (see `FCtx.trapRet`). -/
   trapRet : Bool := false
   mayTrap : Std.HashMap String Unit := {}
+  /-- `-g`: the file of the `#line` directives (`HostOpts.debugFile`). -/
+  debugFile : Option String := none
 
 structure PState where
   out       : Array String := #[]
   /-- Declarations of `alloca` stack buffers (hoisted to the top of the function). -/
   stackDecl : Array String := #[]
   nStack    : Nat := 0
+  /-- `-g`: the Clever line of the statement being printed. -/
+  dbgLine   : Option Nat := none
 
 abbrev M := StateT PState (Except String)
+
+/-- `-g` (SPEC-v3 §6.6): the marker after which lines are the C file's own again. -/
+def lineResetMarker : String := "/*clv:line-reset*/"
+
+/-- `-g`: give every line after a `#line N "file"` marker (until the next marker, or
+`lineResetMarker`) its own `#line N "file"`, so all the C of a statement maps to its Clever
+line rather than to the lines after it; after a reset the C file's own line numbers. -/
+def spreadLines (file cfile : String) (lines : List String) : List String := Id.run do
+  let pre := s!"#line "
+  let mark (n : Nat) := s!"#line {n} \"{escapeLineFile file}\""
+  let mut cur : Option Nat := none
+  let mut out : Array String := #[]
+  for l in lines.flatMap (·.splitOn "\n") do
+    if l == lineResetMarker then
+      cur := none
+      out := out.push s!"#line {out.size + 2} \"{escapeLineFile cfile}\""
+    else if l.startsWith pre && l.endsWith s!"\"{escapeLineFile file}\"" then
+      cur := ((l.drop pre.length).toString.splitOn " ").head?.bind (·.toNat?)
+    else
+      if let some n := cur then
+        -- a preprocessor line cannot follow `#line` mid-directive; any other line can
+        unless l.startsWith "#" do out := out.push (mark n)
+      out := out.push l
+  return out.toList
 
 def emit (line : String) : M Unit := modify fun s => { s with out := s.out.push line }
 
@@ -632,9 +671,21 @@ partial def inst (mc : MCtx) (fc : FCtx) (ind : String) (encl : List String) : I
   | .block lab body => do
     let some cl := fc.labels.get? lab
       | fail s!"C backend: internal error (label {lab})"
+    -- `-g` (SPEC-v3 §6.6): a statement of the Clever source starts here (`spreadLines`)
+    let saved := (← get).dbgLine
+    let line? : Option Nat := if mc.debugFile.isSome && lab.startsWith "line$" then
+        ((lab.drop 5).toString.splitOn "$").head?.bind (·.toNat?) else none
+    if let (some file, some n) := (mc.debugFile, line?) then
+      modify fun s => { s with dbgLine := some n }
+      emit s!"#line {n} \"{escapeLineFile file}\""
     emit s!"{ind}\{ /* block {commentSafe lab} */"
     insts mc fc (ind ++ "  ") (lab :: encl) body
     emit s!"{ind}}"
+    if let (some file, some _) := (mc.debugFile, line?) then
+      modify fun s => { s with dbgLine := saved }
+      emit (match saved with
+        | some k => s!"#line {k} \"{escapeLineFile file}\""
+        | none => lineResetMarker)
     if fc.used.contains lab then emit s!"{ind}{cl}:;"
   | .loop lab body => do
     let some cl := fc.labels.get? lab
@@ -797,9 +848,13 @@ def emitFunc (mc : MCtx) (cname : String) (f : Func) : Except String (List Strin
     unless readSet.contains p do
       if let some l := locals.get? p then voids := voids.push s!"  (void){lname l};"
   let hdr := s!"/* Flow function {commentSafe f.name}{if f.sret then " (sret)" else ""} */"
-  let reference := decls.toList ++ st.stackDecl.toList ++ voids.toList ++ st.out.toList
+  -- `-g`: the declarations (the prologue) belong to the first statement's line, where a
+  -- breakpoint on the function stops
+  let entryLine := if mc.debugFile.isSome then (st.out.find? (·.startsWith "#line ")).toList else []
+  let reference := entryLine ++ decls.toList ++ st.stackDecl.toList ++ voids.toList ++ st.out.toList
   match f.hw with
-  | none => return [hdr, sig ++ " {"] ++ reference ++ ["}", ""]
+  | none => return [hdr, sig ++ " {"] ++ reference ++ ["}"] ++
+      (if mc.debugFile.isSome then [lineResetMarker] else []) ++ [""]
   | some n =>
     -- a hardware intrinsic (SPEC-v1 §8.1): the instruction, and the reference body as the
     -- fallback when the target lacks the feature or `CLEVER_NO_HW` is defined
@@ -1290,7 +1345,8 @@ def emitCWith (dialect : Dialect) (m : Flow.Module) (count : Bool := false)
     if datas.contains d.name then throw s!"C backend: duplicate data segment `{d.name}`"
     datas := datas.insert d.name s!"clv_d{k}_{sanitize d.name}"
   let fidx : Std.HashMap String Nat := m.funcs.zipIdx.foldl (fun h (f, k) => h.insert f.name k) {}
-  let mc : MCtx := { funcs, imports, datas, wasm, count := if count then some fidx else none,
+  let mc : MCtx := { funcs, imports, datas, wasm, debugFile := host.debugFile,
+                     count := if count then some fidx else none,
                      trapRet := host.trapReturn, mayTrap }
   -- structs for multi-result functions / imports
   let multi := (m.funcs.map (·.results) ++ m.imports.map (·.results)).filter (·.length ≥ 2)
@@ -1450,6 +1506,9 @@ def emitCWith (dialect : Dialect) (m : Flow.Module) (count : Bool := false)
     (if importDecls.isEmpty then [] else importDecls ++ [""]) ++
     (if protos.isEmpty then [] else protos ++ [""]) ++
     parTramps ++ dataLines ++ bodies
+  let lines := match host.debugFile with
+    | some f => spreadLines f host.debugCFile lines
+    | none => lines
   return "\n".intercalate lines
 
 /-- Print a module legalized for `Target.c` as hosted C11 (`emitCWith .native`). -/

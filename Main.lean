@@ -61,6 +61,7 @@ def usage : String :=
   clever wasm-c F [-o out.c] [--no-opt]
     c, wasm, wasm-c: [--caps=host] [--trap=return] [--heap=host (wasm)]
   clever c F --exe -o prog [--link host.c ...]    a native executable of main(io: Io)
+    c, wasm, wasm-c, js: [-g]  debug information for the .clv lines, unoptimized (docs/DEBUGGING.md)
   clever run F main [--clock T] [--seed S]       main(io: Io) on this process's input
       [--root DIR] [--net FILE] [-- ARGS...]       its file system, network oracle, arguments
   clever lean F [-o Model.lean] [--calls CALLS]
@@ -114,6 +115,9 @@ structure Opts where
   /-- `--stats` (with `clever run`): print the instructions executed, the time and the time
   per instruction on standard error. -/
   stats : Bool := false
+  /-- `-g` (SPEC-v3 §6.6, with `clever c` and `clever wasm`): `#line` directives naming the
+  `.clv` lines, no Flow optimizer, and `-g -O0` for the C compiler of `--exe` and `wasm`. -/
+  debug : Bool := false
 
 /-- Split `-o path` / `--target t` / `--calls file` / `--no-opt` / `--via-c` / `--direct` options from
 positional arguments. -/
@@ -143,6 +147,7 @@ where
     | "--net" :: f :: rest, pos, o => go rest pos { o with net := some f }
     | "--" :: rest, pos, o => (pos, { o with progArgs := rest })
     | "--stats" :: rest, pos, o => go rest pos { o with stats := true }
+    | "-g" :: rest, pos, o => go rest pos { o with debug := true }
     | "--link" :: f :: rest, pos, o => go rest pos { o with links := o.links ++ [f] }
     | "--seed" :: s :: rest, pos, o =>
       go rest pos { o with seed := (Driver.parseNat? s).getD o.seed }
@@ -381,7 +386,7 @@ def cmdWasmViaC (file : String) (out : Option String) (optimize : Bool)
           return 2
       let opt := match ← IO.getEnv "CLEVER_WASM_CFLAGS" with
         | some s => (s.splitOn " ").filter (· != "")
-        | none => Driver.wasmCOptFlags
+        | none => if host.debugFile.isSome then ["-g", "-O1", "-w"] else Driver.wasmCOptFlags
       let (h, tmp) ← IO.FS.createTempFile
       try
         h.putStr csrc
@@ -409,7 +414,7 @@ def cmdExe (file : String) (out : Option String) (optimize : Bool) (manifest : O
     let proven ← match ← provenOf file src manifest with
       | .ok p => pure p
       | .error e => IO.eprintln e; return 1
-    match Driver.compileExe src optimize proven opts host with
+    match Driver.compileExe src optimize proven opts { host with debugCFile := p ++ ".c" } with
     | .error e => reportError file e
     | .ok csrc =>
       let cc := ((← IO.getEnv "CC").filter (· != "")).getD "cc"
@@ -424,7 +429,9 @@ def cmdExe (file : String) (out : Option String) (optimize : Bool) (manifest : O
           | some r => pure [(r / "runtime" / "clever_rt.c").toString]
           | none => pure []
         else pure []
-      let ccArgs := #["-std=c11", "-O2", "-w", cfile] ++ rt.toArray ++ links.toArray ++ #["-o", p, "-lpthread"]
+      -- `-g` (SPEC-v3 §6.6): debug information, no optimization, so each line steps
+      let opt := if host.debugFile.isSome then #["-g", "-O0"] else #["-O2"]
+      let ccArgs := #["-std=c11"] ++ opt ++ #["-w", cfile] ++ rt.toArray ++ links.toArray ++ #["-o", p, "-lpthread"]
       let r ← IO.Process.output { cmd := cc, args := ccArgs }
       unless r.stderr.isEmpty do IO.eprint r.stderr
       if r.exitCode != 0 then
@@ -449,11 +456,30 @@ def mainCompiler (argv : List String) : IO UInt32 := do
     IO.eprintln s!"clever: unknown phase {p} for --opt-off (phases: {", ".intercalate Flow.Optimize.phases})"
     return 2
   let opts : Flow.Optimize.Options :=
-    { checkElisions, off := optOff, sched := !optOff.contains "sched", seed := o.seed }
+    { checkElisions, off := optOff, sched := !optOff.contains "sched", seed := o.seed,
+      debugLines := o.debug }
+  -- `-g` (SPEC-v3 §6.6): unoptimized Flow, so every statement keeps its own code
+  let optimize := optimize && !o.debug
+  if o.debug && !["c", "wasm", "wasm-c", "js"].contains (pos.headD "") then
+    IO.eprintln "clever: -g is an option of `clever c`, `clever wasm`, `clever wasm-c` and `clever js` (SPEC-v3 §6.6)"
+    return 2
+  if o.debug && direct then
+    IO.eprintln "clever: -g needs the C route of `clever wasm` (not --direct)"
+    return 2
+  let debugFile ← if o.debug then
+      match pos with
+      | _ :: f :: _ => do
+        let r ← (IO.FS.realPath ⟨f⟩).toBaseIO
+        pure (some (match r with | .ok q => q.toString | .error _ => f))
+      | _ => pure none
+    else pure none
   if countChecks && pos.head? != some "c" then
     IO.eprintln "clever: --count-checks is an option of `clever c` (SPEC-v2 §7.3)"
     return 2
-  let host := o.host
+  let debugCFile := match out with
+    | some p => if p.endsWith ".c" then p else p ++ ".c"
+    | none => "clever.c"
+  let host := { o.host with debugFile, debugCFile }
   let hostSet := host.caps || host.trapReturn || host.heapHost
   if hostSet && !["c", "wasm", "wasm-c"].contains (pos.headD "") then
     IO.eprintln "clever: --caps=host, --trap=return and --heap=host are options of `clever c`, `clever wasm` and `clever wasm-c` (the interpreter and the Lean model run model mode, SPEC-v3 §4.6)"
@@ -504,8 +530,11 @@ def mainCompiler (argv : List String) : IO UInt32 := do
   | ["wasm-c", file] => emitProven file out useProofs fun src proven =>
       Driver.compileWasmC src optimize proven opts host
   | ["lean", file] => cmdLean file out calls
-  | ["js", file] => emitProven file out useProofs fun src proven =>
-      Driver.compileJs src optimize proven opts
+  | ["js", file] => emitProven file out useProofs fun src proven => do
+      let js ← Driver.compileJs src optimize proven opts
+      pure (match host.debugFile with
+        | some f => Driver.withSourceMap js f
+        | none => js)
   | ["wgsl", file] => emitWith file out (Driver.compileWGSL · optimize)
   | ["expand", file] => emitWith file out fun src => pure src
   | ["ast", file] => emitWith file out fun src => do

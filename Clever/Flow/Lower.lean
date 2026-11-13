@@ -138,6 +138,9 @@ structure Ctx where
   lits : List (List Nat × String) := []
   /-- The heap enums and cell types of the module, numbered (`Flow/HeapEnum.lean`). -/
   heapTb : HeapEnum.Tables := { env := [], heap := [], cells := [] }
+  /-- `-g` (SPEC-v3 §6.6): wrap each statement's code in a block labelled `line$N$k` (`N`
+  its line), which the C printer precedes with `#line N "file"`. -/
+  debugLines : Bool := false
 
 mutual
 /-- Does a `break` in these statements (or their expression blocks) leave the loop whose body
@@ -2189,7 +2192,11 @@ partial def stmt (s : Core.Stmt) : M Unit := do
       | some m => s!"while ({exprText 3 c}) decreases ({exprText 3 m})"
       | none => s!"while ({exprText 3 c})"
     | _ => ""
-  atSite s.pos text (stmt1 s)
+  if (← read).debugLines && !s.pos.isNone then
+    let lab ← newLabel s!"line${s.pos.line}$"
+    let (_, body) ← collect (atSite s.pos text (stmt1 s))
+    emit (.block lab body)
+  else atSite s.pos text (stmt1 s)
 
 partial def stmt1 (s : Core.Stmt) : M Unit := do
   match s with
@@ -2729,11 +2736,12 @@ Contract (see `Clever/Flow/IR.lean` for the IR rules):
 
 Laws are not lowered. Errors (only for unsupported constructs) are plain messages. -/
 def lowerProgramWith (p : Core.Program) (unroll : Bool := false) (unrollInnermost : Bool := false)
-    (assumes : Bool := false) (proven : List (String × Nat × String) := []) :
+    (assumes : Bool := false) (proven : List (String × Nat × String) := [])
+    (debugLines : Bool := false) :
     Except String (Module × Notes) := do
   let env := p.recordEnv
   let ctx : Ctx := {
-    env, unroll, unrollInnermost, assumes, proven
+    env, unroll, unrollInnermost, assumes, proven, debugLines
     inlineCost := if unroll then ExpandCost.inlineCosts p else {}
     loopHints := p.loopHints.foldl (fun m (q, u) =>
       m.insert q (if u then ExpandCost.Hint.unroll else .rolled)) {}

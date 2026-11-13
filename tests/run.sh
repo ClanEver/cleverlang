@@ -167,6 +167,11 @@ python3 tests/crypto/sha2_kat.py "$@"
 inputs: tests/fmt/ examples/ lib/ tests/cases/
 tests/fmt/run.sh
 
+@@ debug information: clever c|wasm|js -g, lldb, source maps, the -g differential run (SPEC-v3 §6.6)
+inputs: tests/debug/ Clever/Backend/C.lean Clever/Backend/Js.lean Clever/Flow/Lower.lean Clever/Driver.lean Main.lean
+weight: 150
+tests/debug/run.sh </dev/null
+
 @@ clever lsp: a scripted JSON-RPC session (SPEC-v3 §7.6)
 inputs: tests/lsp/
 tests/lsp/run.sh

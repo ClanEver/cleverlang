@@ -1,0 +1,15 @@
+// `-g` (SPEC-v3 §6.6, docs/DEBUGGING.md): tests/debug/run.sh breaks at line 6, steps
+// through the loop and reads the locals.
+fun sumTo(n: U64): U64 {
+  var acc = 0u64
+  for (i in 0u64 until n) {
+    acc = acc + i
+  }
+  return acc
+}
+
+fun main(io: Io) {
+  val total = sumTo(10u64)
+  io.out.printU64(total)
+  io.out.println(b"")
+}

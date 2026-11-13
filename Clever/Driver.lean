@@ -575,6 +575,7 @@ def buildFlow (core : Core.Program) (t : Target) (optimize : Bool := true)
   let opts := if t == .w32 then { opts with inlineCap := some 60, off := "inline" :: opts.off } else opts
   let (m, notes) ← Flow.Lower.lowerProgramWith core
     (enabled && (t == .c || t == .wasm) && opts.on "expand") (t == .wasm) enabled (if enabled then proven else [])
+    opts.debugLines
   let (m, elisions, linear) ← if enabled then Flow.Optimize.optimizeFull m wasmLike opts
     else pure (m, [], {})
   -- SPEC-v2 §6: the C path only, after `Optimize` and before `Legalize`
@@ -718,6 +719,65 @@ def compileJs (src : String) (optimize : Bool := true)
     Except String String := do
   let core ← frontend src
   Backend.Js.emitJs (← toFlow core .w32 optimize proven opts) (Backend.Js.apiSigs core)
+
+/-! ### Source maps for `clever js -g` (SPEC-v3 §6.6) -/
+
+/-- Base64 of a string's UTF-8 bytes. -/
+def base64 (s : String) : String := Id.run do
+  let tbl := "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/".toList.toArray
+  let bs := s.toUTF8
+  let mut out := ""
+  let mut i := 0
+  while i < bs.size do
+    let b0 := bs[i]!.toNat
+    let b1 := if i + 1 < bs.size then bs[i + 1]!.toNat else 0
+    let b2 := if i + 2 < bs.size then bs[i + 2]!.toNat else 0
+    let n := b0 * 65536 + b1 * 256 + b2
+    out := out.push tbl[n / 262144 % 64]! |>.push tbl[n / 4096 % 64]!
+    out := out.push (if i + 1 < bs.size then tbl[n / 64 % 64]! else '=')
+    out := out.push (if i + 2 < bs.size then tbl[n % 64]! else '=')
+    i := i + 3
+  return out
+
+/-- The base64 VLQ of an integer (the source map v3 encoding). -/
+def vlq (v : Int) : String := Id.run do
+  let tbl := "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/".toList.toArray
+  let mut n : Nat := if v < 0 then (-v).toNat * 2 + 1 else v.toNat * 2
+  let mut out := ""
+  repeat
+    let digit := n % 32
+    n := n / 32
+    out := out.push tbl[if n > 0 then digit + 32 else digit]!
+    if n == 0 then break
+  return out
+
+/-- The JS text of `clever js -g` with an inline source map (v3): every generated line from
+a `// clv:line N` marker (`Backend.Js`, one per statement) to the next maps to line `N` of
+`file` (a line indented less than a function body ends it), so a trap's stack trace (`node --enable-source-maps`) and a debugger show the
+Clever line. -/
+def withSourceMap (js file : String) : String := Id.run do
+  let lines := js.splitOn "\n"
+  let mut cur : Option Nat := none
+  let mut prevLine : Int := 0
+  let mut segs : Array String := #[]
+  for l in lines do
+    match l.splitOn "// clv:line " with
+    | [_, n] => cur := n.trimAscii.toString.toNat?
+    -- a line indented less than a function body (4) is the module's own code: a function
+    -- header, its closing brace, the API wrappers
+    | _ => if !(l.startsWith "    ") then cur := none
+    match cur with
+    | some n =>
+      let srcLine : Int := n - 1
+      segs := segs.push (vlq 0 ++ vlq 0 ++ vlq (srcLine - prevLine) ++ vlq 0)
+      prevLine := srcLine
+    -- a one-field segment: this line maps to no source line (rather than to the last one)
+    | none => segs := segs.push (vlq 0)
+  let name := (System.FilePath.mk file).fileName.getD file
+  let esc (x : String) := x.replace "\\" "\\\\" |>.replace "\"" "\\\""
+  let map := s!"\{\"version\":3,\"file\":\"{esc name}.mjs\",\"sources\":[\"{esc file}\"],\"names\":[],\"mappings\":\"{";".intercalate segs.toList}\"}"
+  return js ++ (if js.endsWith "\n" then "" else "\n") ++
+    s!"//# sourceMappingURL=data:application/json;base64,{base64 map}\n"
 
 /-- `clever wgsl` is dormant (SPEC-v3 §5.8): WGSL is not built in v3. -/
 def compileWGSL (_src : String) (_optimize : Bool := true) : Except String String :=

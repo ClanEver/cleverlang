@@ -317,7 +317,13 @@ where
   | .trap r _ => emit ind s!"throw new CleverTrap({quote r.toString});"
   | .block l body => do
     let n := s!"L{ls.length}"
-    emit ind s!"{n}: \{"
+    -- `-g` (SPEC-v3 §6.6): the marker `Driver.withSourceMap` reads
+    let mark := if l.startsWith "line$" then
+        match ((l.drop 5).toString.splitOn "$").head?.bind (·.toNat?) with
+        | some k => s!" // clv:line {k}"
+        | none => ""
+      else ""
+    emit ind s!"{n}: \{{mark}"
     insts fc (ind ++ "  ") ((l, false, n) :: ls) body
     emit ind "}"
   | .loop l body => do
