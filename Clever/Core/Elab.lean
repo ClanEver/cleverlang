@@ -6485,7 +6485,11 @@ partial def elabExtMethod? (p : Pos) (recv : Syntax.Expr) (m : String) (args : L
   set st
   let some t := rt | return none
   let some rn := tyHead? t | return none
-  match ← findDecl? (rn ++ "$" ++ m) with
+  -- `Bytes` is `Buf<U8>`: it also has the extension functions of `Buf<T>` (SPEC-v3 §17.4)
+  let found ← match ← findDecl? (rn ++ "$" ++ m) with
+    | some d => pure (some d)
+    | none => if rn == "Bytes" then findDecl? ("Buf$" ++ m) else pure none
+  match found with
   | some (.func d) => some <$> elabFunCall p d (Syntax.Arg.mk recv.pos none recv :: args) exp
   | _ =>
     if let .record _ := t then

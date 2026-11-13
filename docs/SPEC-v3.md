@@ -5733,6 +5733,32 @@ table and every function's bound on 300 random inputs each, and runs the laws of
 (`floor_bounds`, `round_nearest`: integers at most a half away, `roundEven` to the even one;
 `sin_cos`: `sin² + cos² = 1` within 2^-50.0 and both in [-1, 1]; `atan2_quadrant`).
 
+### 17.4 Collections and algorithms: `lib/std/collections.clv`
+
+Extension functions of `Buf<T>` for any element type a `Buf` holds (integers, `Bool`, floats;
+heap elements wait for §2.12), and two containers. `Bytes` is `Buf<U8>`, so it has them too:
+a method call on a `Bytes` receiver falls back to the `Buf<T>` extension of that name
+(`Elab.elabExtMethod?`, 2026-11-13).
+
+| Area | Surface |
+|---|---|
+| vector completeness | `Buf` already has `len`, `get`, `[]`, `push`, `pop`, `append`, `resize`, `truncate`, `clear`, `copyRange`, `share`, `withCapacity`, `==`, `<`, `for (x in b)` (§2.2); added: `isEmpty`, `first`, `last` (`T?`), `contains`, `indexOf` (`T: Eq`), `swap`, `insertAt(i, x)` (trap past `len`), `removeAt(i)`, `swapRemove(i)` (`T?`, null past the end), `extend(&Buf<T>)`, `retain { x -> Bool }`, `reverse` |
+| sorting | `sort()` (`T: Ord`) and `sortBy { a, b -> a < b }`: **stable** merge sort (insertion sort of runs of 24, bottom-up merges through one buffer of `n` elements), O(n log n); `sortUnstable()` / `sortUnstableBy`: in place, **pattern-defeating quicksort** (median of three, of three medians above 128 elements; insertion sort below 24; equal keys partitioned left when the pivot equals the element before the range, so many duplicates cost linear time; heapsort after log2(n) unbalanced partitions, so O(n log n) worst case; an explicit stack instead of recursion). `sortBy` takes a strict-weak-order `less` lambda: floats, reversed and keyed orders |
+| searching | on a sorted buffer: `lowerBound(x)`, `upperBound(x)` (indices), `binarySearch(x): U64?` (the first equal element); `isSorted()`, `isSortedBy(less)`; `dedup()` (`T: Eq`: consecutive equal elements kept once) |
+| `Deque<T>` | `dequeOf<T>()`, `pushBack`, `pushFront`, `popBack`, `popFront` (`T?`), `get(i): T?`, `size()`: a ring buffer, amortised O(1) at both ends. Record fields are immutable, so each change takes the ring out of the record (`share`, then a new record), writes it in place while it is unique and puts it back: no copy |
+| `MinHeap<T>` | `minHeapOf<T>()`, `push(x)`, `pop(): T?` (the least first), `peek()`, `size()` (`T: Ord`): a binary heap, O(log n) |
+
+Laws (in `collections.clv`, over generated `Buf<U64>` values by `clever test` in the
+`tests/std` section): `sort` and `sortUnstable` give a sorted permutation (`isSorted` and equal
+multisets, counted with a `Map`), `dedup` of a sorted buffer is strictly increasing with the
+same set of values, popping a `MinHeap` gives the values in ascending order. Tests:
+`tests/cases/std_collections` (90 calls on every target against `tools/expects/stdlib.py`):
+both sorts on random, ascending, descending, constant, sawtooth and nearly sorted inputs of up
+to 2000 elements, a stability witness (keys with their index, sorted by key), floats through
+`sortBy`, bounds with duplicates, the deque against Python's `deque` over 5000 random
+operations, the heap against `heapq`, the vector operations, and `Bytes` sorted with the same
+methods.
+
 ---
 
 ## Appendix A. Decisions

@@ -1,0 +1,612 @@
+package std
+
+// Collections and algorithms over `Buf<T>` (SPEC-v3 §17.4): stable and unstable sorting,
+// binary search, dedup, a double-ended queue and a binary heap. `T` is any element type a
+// `Buf` holds (integers, `Bool`, floats); the orderings come from `Ord` (`sort`) or from a
+// `less` lambda (`sortBy`: floats, reversed or keyed orders). `Bytes` is `Buf<U8>`: every
+// method here works on it too.
+
+// ---- queries --------------------------------------------------------------------------------
+
+// Is every element at most the next one?
+fun <T: Ord> Buf<T>.isSorted(&this): Bool {
+  for (i in 1u64 until this.len) {
+    if (this[i] < this[i - 1u64]) { return false }
+  }
+  true
+}
+
+fun <T> Buf<T>.isSortedBy(&this, less: (T, T) -> Bool): Bool {
+  for (i in 1u64 until this.len) {
+    if (less(this[i], this[i - 1u64])) { return false }
+  }
+  true
+}
+
+// The first index whose element is not below `x` (len if none) in a sorted buffer.
+fun <T: Ord> Buf<T>.lowerBound(&this, x: T): U64 {
+  var lo = 0u64
+  var hi = this.len
+  while (lo < hi) decreases (hi - lo) {
+    val mid = lo + (hi - lo) / 2u64
+    if (this[mid] < x) { lo = mid + 1u64 } else { hi = mid }
+  }
+  lo
+}
+
+// The first index whose element is above `x` (len if none) in a sorted buffer.
+fun <T: Ord> Buf<T>.upperBound(&this, x: T): U64 {
+  var lo = 0u64
+  var hi = this.len
+  while (lo < hi) decreases (hi - lo) {
+    val mid = lo + (hi - lo) / 2u64
+    if (x < this[mid]) { hi = mid } else { lo = mid + 1u64 }
+  }
+  lo
+}
+
+// An index of `x` in a sorted buffer (the first one), or null.
+fun <T: Ord> Buf<T>.binarySearch(&this, x: T): U64? {
+  val i = this.lowerBound(x)
+  if (i < this.len && this[i] == x) { i } else { null }
+}
+
+// ---- editing -------------------------------------------------------------------------------
+
+// Remove every element equal to the one before it (a sorted buffer keeps one of each).
+fun <T: Eq> Buf<T>.dedup(&mut this) {
+  if (this.len < 2u64) { return }
+  var w = 1u64
+  for (i in 1u64 until this.len) {
+    if (this[i] != this[w - 1u64]) {
+      this[w] = this[i]
+      w = w + 1u64
+    }
+  }
+  this.truncate(w)
+}
+
+// Reverse in place.
+fun <T> Buf<T>.reverse(&mut this) {
+  var i = 0u64
+  var j = this.len
+  while (i + 1u64 < j) decreases (j - i) {
+    j = j - 1u64
+    val t = this[i]
+    this[i] = this[j]
+    this[j] = t
+    i = i + 1u64
+  }
+}
+
+// ---- the rest of a growable vector ---------------------------------------------------------
+// (`Buf` itself has len, get, [], push, pop, append, resize, truncate, clear, copyRange,
+// share, withCapacity, ==, <, for-in, §2.2)
+
+fun <T> Buf<T>.isEmpty(&this): Bool = this.len == 0u64
+
+fun <T> Buf<T>.first(&this): T? = if (this.len > 0u64) { this[0u64] } else { null }
+
+fun <T> Buf<T>.last(&this): T? = if (this.len > 0u64) { this[this.len - 1u64] } else { null }
+
+// Is some element equal to `x`?
+fun <T: Eq> Buf<T>.contains(&this, x: T): Bool {
+  for (i in 0u64 until this.len) {
+    if (this[i] == x) { return true }
+  }
+  false
+}
+
+// The index of the first element equal to `x`, or null.
+fun <T: Eq> Buf<T>.indexOf(&this, x: T): U64? {
+  for (i in 0u64 until this.len) {
+    if (this[i] == x) { return i }
+  }
+  null
+}
+
+// Exchange the elements at `i` and `j` (trap `index out of bounds` past the end).
+fun <T> Buf<T>.swap(&mut this, i: U64, j: U64) {
+  val t = this[i]
+  this[i] = this[j]
+  this[j] = t
+}
+
+// Insert `x` at `i` (0 <= i <= len), moving the rest up; trap `index out of bounds` past len.
+fun <T> Buf<T>.insertAt(&mut this, i: U64, x: T) {
+  if (i > this.len) {
+    val bad = this[this.len]
+    return
+  }
+  this.push(x)
+  var j = this.len - 1u64
+  while (j > i) decreases (j) {
+    this[j] = this[j - 1u64]
+    j = j - 1u64
+  }
+  this[i] = x
+}
+
+// Remove the element at `i`, moving the rest down: the element, or null past the end.
+fun <T> Buf<T>.removeAt(&mut this, i: U64): T? {
+  if (i >= this.len) { return null }
+  val x = this[i]
+  for (j in i + 1u64 until this.len) { this[j - 1u64] = this[j] }
+  this.truncate(this.len - 1u64)
+  x
+}
+
+// Remove the element at `i`, the last one taking its place (O(1), order not kept).
+fun <T> Buf<T>.swapRemove(&mut this, i: U64): T? {
+  if (i >= this.len) { return null }
+  val x = this[i]
+  this[i] = this[this.len - 1u64]
+  this.truncate(this.len - 1u64)
+  x
+}
+
+// Append every element of `other`.
+fun <T> Buf<T>.extend(&mut this, other: &Buf<T>) {
+  for (i in 0u64 until other.len) { this.push(other[i]) }
+}
+
+// Keep only the elements for which `keep` holds, in order.
+fun <T> Buf<T>.retain(&mut this, keep: (T) -> Bool) {
+  var w = 0u64
+  for (i in 0u64 until this.len) {
+    val x = this[i]
+    if (keep(x)) {
+      this[w] = x
+      w = w + 1u64
+    }
+  }
+  this.truncate(w)
+}
+
+// ---- stable sort: merge sort ----------------------------------------------------------------
+
+// Sort in ascending order, equal elements keeping their order: insertion sort of runs of 24,
+// then bottom-up merges through a buffer of the same length. O(n log n) comparisons, n extra
+// elements of memory.
+fun <T: Ord> Buf<T>.sort(&mut this) { this.sortBy { a, b -> a < b } }
+
+fun <T> Buf<T>.sortBy(&mut this, less: (T, T) -> Bool) {
+  val n = this.len
+  if (n < 2u64) { return }
+  val run = 24u64
+  var s = 0u64
+  while (s < n) decreases (n - s) {
+    val e = if (s + run < n) { s + run } else { n }
+    insertionRange(this, s, e, less)
+    s = e
+  }
+  if (n <= run) { return }
+  var tmp = Buf<T>.withCapacity(n)
+  for (i in 0u64 until n) { tmp.push(this[i]) }
+  var width = run
+  var inThis = true
+  while (width < n) decreases (n - width) {
+    var lo = 0u64
+    while (lo < n) decreases (n - lo) {
+      val mid = if (lo + width < n) { lo + width } else { n }
+      val hi = if (lo + 2u64 * width < n) { lo + 2u64 * width } else { n }
+      if (inThis) { mergeInto(
+        this,
+        tmp,
+        lo,
+        mid,
+        hi,
+        less
+      ) } else { mergeInto(tmp, this, lo, mid, hi, less) }
+      lo = hi
+    }
+    inThis = !inThis
+    width = if (width > n) { n } else { width * 2u64 }
+  }
+  if (!inThis) {
+    for (i in 0u64 until n) { this[i] = tmp[i] }
+  }
+}
+
+// sort [s, e) by insertion (stable)
+private fun <T> insertionRange(a: &mut Buf<T>, s: U64, e: U64, less: (T, T) -> Bool) {
+  var i = s + 1u64
+  while (i < e) decreases (e - i) {
+    val x = a[i]
+    var j = i
+    while (j > s && less(x, a[j - 1u64])) decreases (j) {
+      a[j] = a[j - 1u64]
+      j = j - 1u64
+    }
+    a[j] = x
+    i = i + 1u64
+  }
+}
+
+// merge the sorted runs src[lo, mid) and src[mid, hi) into dst[lo, hi) (stable: the left
+// run first among equals)
+private fun <T> mergeInto(
+  src: &Buf<T>,
+  dst: &mut Buf<T>,
+  lo: U64,
+  mid: U64,
+  hi: U64,
+  less: (T, T) -> Bool
+) {
+  var i = lo
+  var j = mid
+  var k = lo
+  while (k < hi) decreases (hi - k) {
+    if (i < mid && (j >= hi || !less(src[j], src[i]))) {
+      dst[k] = src[i]
+      i = i + 1u64
+    } else {
+      dst[k] = src[j]
+      j = j + 1u64
+    }
+    k = k + 1u64
+  }
+}
+
+// ---- unstable sort: pattern-defeating quicksort --------------------------------------------
+
+// Sort in ascending order (equal elements in any order), in place: quicksort with a median of
+// three (of three medians above 128 elements), insertion sort below 24, partitioning equal
+// keys to the left when the pivot equals the element before the range (so many duplicates
+// cost linear time), and heapsort after log2(n) unbalanced partitions (so O(n log n) always).
+fun <T: Ord> Buf<T>.sortUnstable(&mut this) { this.sortUnstableBy { a, b -> a < b } }
+
+fun <T> Buf<T>.sortUnstableBy(&mut this, less: (T, T) -> Bool) {
+  val n = this.len
+  if (n < 2u64) { return }
+  var limit = 0u64
+  var m = n
+  while (m > 0u64) decreases (m) {
+    limit = limit + 1u64
+    m = m / 2u64
+  }
+  // ranges to sort: lo, hi, the bad-partition budget, and whether an element before lo
+  // exists that is at most every element of the range
+  var stack = Buf<U64>()
+  stack.push(0u64)
+  stack.push(n)
+  stack.push(limit)
+  stack.push(0u64)
+  var steps = 0u64
+  while (stack.len > 0u64 && steps < 4u64 * n + 64u64) decreases (4u64 * n + 64u64 - steps) {
+    steps = steps + 1u64
+    val hasPred = stack.pop() ?: 0u64
+    val bad = stack.pop() ?: 0u64
+    val hi = stack.pop() ?: 0u64
+    val lo = stack.pop() ?: 0u64
+    val len = hi - lo
+    if (len <= 24u64) {
+      insertionRange(this, lo, hi, less)
+    } else if (bad == 0u64) {
+      heapRange(this, lo, hi, less)
+    } else {
+      // the pivot to lo
+      val mid = lo + len / 2u64
+      if (len > 128u64) {
+        val q = len / 8u64
+        median3(this, lo + 1u64, lo + q, lo + 2u64 * q, less)
+        median3(this, mid - q, mid, mid + q, less)
+        median3(this, hi - 1u64 - 2u64 * q, hi - 1u64 - q, hi - 2u64, less)
+        median3(this, lo + q, mid, hi - 1u64 - q, less)
+      } else {
+        median3(this, lo + 1u64, mid, hi - 1u64, less)
+      }
+      swapAt(this, lo, mid)
+      if (hasPred == 1u64 && !less(this[lo - 1u64], this[lo])) {
+        // the pivot equals the element before the range: everything equal to it goes left
+        // and is done
+        val p = partitionLeft(this, lo, hi, less)
+        stack.push(p + 1u64)
+        stack.push(hi)
+        stack.push(bad)
+        stack.push(1u64)
+      } else {
+        val p = partitionRight(this, lo, hi, less)
+        val l = p - lo
+        val r = hi - p - 1u64
+        // an unbalanced split uses up one unit of the budget
+        val nb = if (l < len / 8u64 || r < len / 8u64) { bad - 1u64 } else { bad }
+        stack.push(lo)
+        stack.push(p)
+        stack.push(nb)
+        stack.push(hasPred)
+        stack.push(p + 1u64)
+        stack.push(hi)
+        stack.push(nb)
+        stack.push(1u64)
+      }
+    }
+  }
+}
+
+private fun <T> swapAt(a: &mut Buf<T>, i: U64, j: U64) {
+  val t = a[i]
+  a[i] = a[j]
+  a[j] = t
+}
+
+// order a[i] <= a[j] <= a[k] by the middle one: the median ends at j
+private fun <T> median3(a: &mut Buf<T>, i: U64, j: U64, k: U64, less: (T, T) -> Bool) {
+  if (less(a[j], a[i])) { swapAt(a, i, j) }
+  if (less(a[k], a[j])) {
+    swapAt(a, j, k)
+    if (less(a[j], a[i])) { swapAt(a, i, j) }
+  }
+}
+
+// the pivot a[lo]: elements below it to its left, the rest to its right; its final index
+private fun <T> partitionRight(a: &mut Buf<T>, lo: U64, hi: U64, less: (T, T) -> Bool): U64 {
+  val pivot = a[lo]
+  var i = lo + 1u64
+  var j = hi
+  var go = true
+  while (go) decreases (j - i + 1u64) {
+    while (i < j && less(a[i], pivot)) decreases (j - i) { i = i + 1u64 }
+    while (i < j && !less(a[j - 1u64], pivot)) decreases (j - i) { j = j - 1u64 }
+    if (i + 1u64 < j) {
+      swapAt(a, i, j - 1u64)
+      i = i + 1u64
+      j = j - 1u64
+    } else {
+      go = false
+    }
+  }
+  // a[lo+1 .. i) < pivot <= a[i ..)
+  swapAt(a, lo, i - 1u64)
+  i - 1u64
+}
+
+// the pivot a[lo]: elements at most it to its left; the last index of that part (a[that] =
+// pivot, everything after it greater)
+private fun <T> partitionLeft(a: &mut Buf<T>, lo: U64, hi: U64, less: (T, T) -> Bool): U64 {
+  val pivot = a[lo]
+  var i = lo + 1u64
+  var j = hi
+  var go = true
+  while (go) decreases (j - i + 1u64) {
+    while (i < j && !less(pivot, a[i])) decreases (j - i) { i = i + 1u64 }
+    while (i < j && less(pivot, a[j - 1u64])) decreases (j - i) { j = j - 1u64 }
+    if (i + 1u64 < j) {
+      swapAt(a, i, j - 1u64)
+      i = i + 1u64
+      j = j - 1u64
+    } else {
+      go = false
+    }
+  }
+  swapAt(a, lo, i - 1u64)
+  i - 1u64
+}
+
+// heapsort of [lo, hi)
+private fun <T> heapRange(a: &mut Buf<T>, lo: U64, hi: U64, less: (T, T) -> Bool) {
+  val n = hi - lo
+  var start = n / 2u64
+  while (start > 0u64) decreases (start) {
+    start = start - 1u64
+    siftDown(a, lo, start, n, less)
+  }
+  var end = n
+  while (end > 1u64) decreases (end) {
+    end = end - 1u64
+    swapAt(a, lo, lo + end)
+    siftDown(a, lo, 0u64, end, less)
+  }
+}
+
+// restore the max-heap order below `root` in a[base, base + n)
+private fun <T> siftDown(a: &mut Buf<T>, base: U64, root: U64, n: U64, less: (T, T) -> Bool) {
+  var r = root
+  var go = true
+  while (go && 2u64 * r + 1u64 < n) decreases (n - r) {
+    var c = 2u64 * r + 1u64
+    if (c + 1u64 < n && less(a[base + c], a[base + c + 1u64])) { c = c + 1u64 }
+    if (less(a[base + r], a[base + c])) {
+      swapAt(a, base + r, base + c)
+      r = c
+    } else {
+      go = false
+    }
+  }
+}
+
+// ---- Deque ---------------------------------------------------------------------------------
+
+// A double-ended queue: a ring over `slots` (its length is the capacity), `count` elements
+// from `head`. Amortised O(1) at both ends. (Record fields are immutable, so each change takes
+// the ring out of the record, changes it in place while it is unique, and puts it back.)
+data Deque<T>(val slots: Buf<T>, val head: U64, val count: U64)
+
+fun <T> dequeOf(): Deque<T> = Deque(Buf<T>(), 0u64, 0u64)
+
+fun <T> Deque<T>.size(&this): U64 = this.count
+
+// the element at position `i` from the front, null past the end
+fun <T> Deque<T>.get(&this, i: U64): T? =
+  if (i < this.count) { this.slots[(this.head + i) % this.slots.len] } else { null }
+
+// the ring with room for one more: its elements in order from 0, the capacity 2n + 1 (the
+// free slots hold copies of `x`)
+private fun <T> dequeGrown(s: &Buf<T>, head: U64, n: U64, x: T): Buf<T> {
+  var nb = Buf<T>.withCapacity(2u64 * n + 1u64)
+  for (i in 0u64 until n) { nb.push(s[(head + i) % s.len]) }
+  for (i in n until 2u64 * n + 1u64) { nb.push(x) }
+  nb
+}
+
+fun <T> Deque<T>.pushBack(&mut this, x: T) {
+  var s = this.slots.share()
+  var h = this.head
+  val n = this.count
+  this = Deque(Buf<T>(), 0u64, 0u64)
+  if (n == s.len) {
+    s = dequeGrown(s, h, n, x)
+    h = 0u64
+  }
+  s[(h + n) % s.len] = x
+  this = Deque(s, h, n + 1u64)
+}
+
+fun <T> Deque<T>.pushFront(&mut this, x: T) {
+  var s = this.slots.share()
+  var h = this.head
+  val n = this.count
+  this = Deque(Buf<T>(), 0u64, 0u64)
+  if (n == s.len) {
+    s = dequeGrown(s, h, n, x)
+    h = 0u64
+  }
+  h = (h + s.len - 1u64) % s.len
+  s[h] = x
+  this = Deque(s, h, n + 1u64)
+}
+
+fun <T> Deque<T>.popFront(&mut this): T? {
+  if (this.count == 0u64) { return null }
+  val x = this.slots[this.head]
+  val s = this.slots.share()
+  val h = (this.head + 1u64) % s.len
+  val n = this.count - 1u64
+  this = Deque(s, h, n)
+  x
+}
+
+fun <T> Deque<T>.popBack(&mut this): T? {
+  if (this.count == 0u64) { return null }
+  val n = this.count - 1u64
+  val x = this.slots[(this.head + n) % this.slots.len]
+  val s = this.slots.share()
+  val h = this.head
+  this = Deque(s, h, n)
+  x
+}
+
+// ---- binary heap ---------------------------------------------------------------------------
+
+// A priority queue: the least element first (`Ord`), O(log n) push and pop.
+data MinHeap<T>(val items: Buf<T>)
+
+fun <T> minHeapOf(): MinHeap<T> = MinHeap(Buf<T>())
+
+fun <T> MinHeap<T>.size(&this): U64 = this.items.len
+
+fun <T> MinHeap<T>.peek(&this): T? = if (this.items.len > 0u64) { this.items[0u64] } else { null }
+
+fun <T: Ord> MinHeap<T>.push(&mut this, x: T) {
+  var a = this.items.share()
+  this = MinHeap(Buf<T>())
+  a.push(x)
+  var i = a.len - 1u64
+  var go = true
+  while (go && i > 0u64) decreases (i) {
+    val p = (i - 1u64) / 2u64
+    if (a[i] < a[p]) {
+      val t = a[i]
+      a[i] = a[p]
+      a[p] = t
+      i = p
+    } else {
+      go = false
+    }
+  }
+  this = MinHeap(a)
+}
+
+fun <T: Ord> MinHeap<T>.pop(&mut this): T? {
+  val n = this.items.len
+  if (n == 0u64) { return null }
+  var a = this.items.share()
+  this = MinHeap(Buf<T>())
+  val top = a[0u64]
+  val last = a[n - 1u64]
+  a.truncate(n - 1u64)
+  val m = n - 1u64
+  if (m > 0u64) {
+    a[0u64] = last
+    var r = 0u64
+    var go = true
+    while (go && 2u64 * r + 1u64 < m) decreases (m - r) {
+      var c = 2u64 * r + 1u64
+      if (c + 1u64 < m && a[c + 1u64] < a[c]) { c = c + 1u64 }
+      if (a[c] < a[r]) {
+        val t = a[c]
+        a[c] = a[r]
+        a[r] = t
+        r = c
+      } else {
+        go = false
+      }
+    }
+  }
+  this = MinHeap(a)
+  top
+}
+
+// ---- laws ----------------------------------------------------------------------------------
+
+// how many times each value occurs
+fun countsOf(b: &Buf<U64>): Map<U64, U64> {
+  var m = Map<U64, U64>()
+  for (i in 0u64 until b.len) { m.set(b[i], (m.get(b[i]) ?: 0u64) + 1u64) }
+  m
+}
+
+// `a` and `b` hold the same values the same number of times
+fun isPermutation(a: &Buf<U64>, b: &Buf<U64>): Bool {
+  if (a.len != b.len) { return false }
+  val ca = countsOf(a)
+  val cb = countsOf(b)
+  if (ca.len != cb.len) { return false }
+  for ((k, v) in ca) {
+    if ((cb.get(k) ?: 0u64) != v) { return false }
+  }
+  true
+}
+
+// sort gives a sorted permutation
+fun sortLaw(b: &Buf<U64>): Bool {
+  var s = Buf<U64>()
+  for (i in 0u64 until b.len) { s.push(b[i]) }
+  s.sort()
+  s.isSorted() && isPermutation(s, b)
+}
+
+fun sortUnstableLaw(b: &Buf<U64>): Bool {
+  var s = Buf<U64>()
+  for (i in 0u64 until b.len) { s.push(b[i]) }
+  s.sortUnstable()
+  s.isSorted() && isPermutation(s, b)
+}
+
+// dedup of a sorted buffer: strictly increasing, the same set of values
+fun dedupLaw(b: &Buf<U64>): Bool {
+  var s = Buf<U64>()
+  for (i in 0u64 until b.len) { s.push(b[i]) }
+  s.sort()
+  s.dedup()
+  for (i in 1u64 until s.len) {
+    if (s[i] <= s[i - 1u64]) { return false }
+  }
+  val cs = countsOf(s)
+  val cb = countsOf(b)
+  cs.len == cb.len && s.len == cb.len
+}
+
+// popping a heap of the values gives them in ascending order
+fun heapLaw(b: &Buf<U64>): Bool {
+  var h = minHeapOf<U64>()
+  for (i in 0u64 until b.len) { h.push(b[i]) }
+  var out = Buf<U64>()
+  while (h.size() > 0u64) decreases (h.size()) { out.push(h.pop() ?: 0u64) }
+  out.isSorted() && isPermutation(out, b)
+}
+
+law sort_sorted_permutation(b: Buf<U64>): sortLaw(b)
+law sort_unstable_sorted_permutation(b: Buf<U64>): sortUnstableLaw(b)
+law dedup_strict(b: Buf<U64>): dedupLaw(b)
+law heap_order(b: Buf<U64>): heapLaw(b)

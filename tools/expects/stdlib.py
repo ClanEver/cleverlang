@@ -366,6 +366,7 @@ def builder(n, x, fbits, c):
 
 def register(m):
     register_math(m)
+    register_collections(m)
     m.CASE["std_strings"] = [
         ("radix", lambda x, b: StrV(radix(x, b)),
          [[0, 10], [255, 16], [M64, 36], [M64, 2], [12345, 7], [35, 36]]),
@@ -726,3 +727,160 @@ def register_math(m):
                   ("cos64", 1), ("tan64", 1), ("atan64", 1), ("atan2_64", 2), ("exp32", 1), ("ln32", 1),
                   ("pow32", 1), ("sin32", 1), ("cos32", 1), ("tan32", 1), ("atan2_32", 1)):
         m.ULP[("std_math", fn)] = n
+
+
+# ---- collections (SPEC-v3 §17.4) ---------------------------------------------------------
+
+def _lcg(x):
+    return (x * 6364136223846793005 + 1442695040888963407) & M64
+
+
+def c_gen(n, m, pat, seed):
+    out, x = [], seed
+    for i in range(n):
+        x = _lcg(x)
+        r = (x >> 33) % m
+        if pat == 0:
+            v = r
+        elif pat == 1:
+            v = i
+        elif pat == 2:
+            v = n - i
+        elif pat == 3:
+            v = 42
+        elif pat == 4:
+            v = i % m
+        else:
+            v = (x >> 33) % (n + 1) if i % 7 == 0 else i
+        out.append(v)
+    return out
+
+
+def c_digest(b):
+    h = len(b)
+    for v in b:
+        h = (h * 1000003 + v) & M64
+    return h
+
+
+def c_stability(n, m, seed):
+    g = c_gen(n, m, 0, seed)
+    b = sorted(((g[i] << 32) | i for i in range(n)), key=lambda v: v >> 32)
+    return c_digest(b)
+
+
+def c_floats(n, seed):
+    x, vals = seed, []
+    for _ in range(n):
+        x = _lcg(x)
+        vals.append(fm.round_frac(64, (Fraction(x >> 11) - 4503599627370496) / 65536,
+                                  neg_zero=False))
+    # sort by value (the bits of a negative float order the other way)
+    vals.sort(key=lambda b: fm.value(64, b))
+    h = 0
+    for b in vals:
+        h = (h * 1000003 + b) & M64
+    return h
+
+
+def c_search(n, m, x):
+    import bisect
+    b = sorted(c_gen(n, m, 0, 5))
+    lo = bisect.bisect_left(b, x)
+    hi = bisect.bisect_right(b, x)
+    f = lo if lo < len(b) and b[lo] == x else 999999
+    return lo * 1000000000000 + hi * 1000000 + f
+
+
+def c_dedup(n, m, pat):
+    b = c_gen(n, m, pat, 9)
+    out = []
+    for v in b:
+        if not out or out[-1] != v:
+            out.append(v)
+    return c_digest(out)
+
+
+def c_deque(n, seed):
+    from collections import deque
+    d, x, h = deque(), seed, 0
+    for i in range(n):
+        x = _lcg(x)
+        op = (x >> 40) % 4
+        if op == 0:
+            d.append(i)
+        elif op == 1:
+            d.appendleft(i)
+        elif op == 2:
+            h = (h * 31 + (d.popleft() if d else 77777)) & M64
+        else:
+            h = (h * 31 + (d.pop() if d else 88888)) & M64
+    for v in d:
+        h = (h * 37 + v) & M64
+    return (h * 1000 + len(d)) & M64
+
+
+def c_heap(n, m, k):
+    import heapq
+    g = c_gen(n, m, 0, 11)
+    hp, h = [], 0
+    for i in range(n):
+        heapq.heappush(hp, g[i])
+        if i % k == k - 1:
+            h = (h * 31 + heapq.heappop(hp)) & M64
+    h = (h * 7 + (hp[0] if hp else 5)) & M64
+    while hp:
+        h = (h * 31 + heapq.heappop(hp)) & M64
+    return h
+
+
+def register_collections(m):
+    pats = [(0, 1, 0, 1), (1, 1, 0, 1), (24, 1000, 0, 3), (25, 1000, 0, 3), (200, 10, 0, 4),
+            (500, 1000000, 0, 5), (300, 3, 0, 6), (300, 7, 1, 7), (300, 7, 2, 8), (300, 7, 3, 9),
+            (300, 7, 4, 10), (300, 50, 5, 11), (2000, 1000000, 0, 12), (2000, 4, 0, 13),
+            (1500, 33, 4, 14), (1500, 1000, 2, 15)]
+    m.CASE["std_collections"] = [
+        ("sortStable", lambda n, mm, p, s: c_digest(sorted(c_gen(n, mm, p, s))), [list(t) for t in pats]),
+        ("sortUnstable", lambda n, mm, p, s: c_digest(sorted(c_gen(n, mm, p, s))), [list(t) for t in pats]),
+        ("stability", c_stability, [[0, 1, 1], [100, 5, 2], [1000, 30, 3], [77, 1, 4]]),
+        ("descending", lambda n, mm, s: (c_digest(sorted(c_gen(n, mm, 0, s), reverse=True)) * 4) & M64,
+         [[0, 1, 1], [50, 10, 2], [600, 1000, 3]]),
+        ("floats", c_floats, [[0, 1], [10, 2], [500, 3]]),
+        ("search", c_search, [[0, 10, 3], [100, 10, 3], [100, 10, 0], [100, 10, 9], [100, 10, 10],
+                              [1000, 1000, 500], [5, 1, 0]]),
+        ("dedup", c_dedup, [[0, 1, 0], [1, 1, 0], [100, 3, 0], [100, 7, 4], [50, 1, 3], [60, 1, 1]]),
+        ("reverse", lambda n: c_digest(list(reversed(c_gen(n, 1000, 0, 3)))), [[0], [1], [2], [7], [100]]),
+        ("deque", c_deque, [[0, 1], [10, 2], [100, 3], [1000, 4], [5000, 5]]),
+        ("heap", c_heap, [[0, 10, 1], [1, 10, 1], [100, 1000, 7], [1000, 50, 3], [2000, 1000000, 1000]]),
+        ("laws", lambda n, mm, p, s: 15, [list(t) for t in pats[:12]]),
+        ("vecOps", lambda n, k: c_vec_ops(n, k), [[0, 0], [1, 5], [10, 3], [100, 77], [500, 1234]]),
+        ("bytesSort", c_bytes_sort, [[js("hello world")], [js("")], [js("zyx")]]),
+    ]
+
+
+def c_vec_ops(n, k):
+    b = c_gen(n, 100, 0, 21)
+    h = 1 if not b else 2
+    b.insert(k % (len(b) + 1), 1000)
+    b.insert(len(b), 1001)
+    i = k % len(b)
+    h = (h * 31 + b.pop(i)) & M64
+    h = (h * 31 + 6) & M64
+    x = b[0]
+    b[0] = b[-1]
+    b.pop()
+    h = (h * 31 + x) & M64
+    if len(b) > 1:
+        b[0], b[-1] = b[-1], b[0]
+    b.extend(c_gen(k % 10, 100, 0, 22))
+    b = [v for v in b if v % 3 != 0]
+    h = (h * 31 + (1 if 50 in b else 0)) & M64
+    h = (h * 31 + (b.index(1001) if 1001 in b else 8)) & M64
+    h = (h * 31 + (b[0] if b else 9) + (b[-1] if b else 10) * 3) & M64
+    return (h * 1000003 + c_digest(b)) & M64
+
+
+def c_bytes_sort(s):
+    b = sorted(set(json.loads(s).encode()))
+    i = b.index(108) if 108 in b else 99
+    return StrV(f"{bytes(b).hex()} {i}")
