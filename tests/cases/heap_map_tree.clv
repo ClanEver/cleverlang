@@ -1,0 +1,167 @@
+// The B+tree behind `Map` and `Set` (SPEC-v3 §17.1): trees of height 2 and 3, removals that
+// borrow, merge and collapse the root, the rebuild that drops garbage, byte-string keys whose
+// blobs are shared by separators, and ranges across leaves. Every call checks the map
+// against itself (strictly increasing iteration, `get` of each key gives the iterated value,
+// `len` entries) and returns a digest that the Python model reproduces.
+
+fun nextKey(x: U64): U64 = (x *% 6364136223846793005u64 +% 1442695040888963407u64) >> 21
+
+// 1 if the iteration is not strictly increasing, 2 if `get` disagrees, 3 if the count is
+// wrong; else a digest of the entries
+fun digest(m: &Map<U64, U64>): U64 {
+  var h = m.len
+  var prev = 0u64
+  var c = 0u64
+  for ((k, v) in m) {
+    if (c > 0u64 && k <= prev) { return 1u64 }
+    if ((m.get(k) ?: (v +% 1u64)) != v) { return 2u64 }
+    h = h *% 1000003u64 +% k *% 65537u64 +% v
+    prev = k
+    c = c + 1u64
+  }
+  if (c != m.len) { return 3u64 }
+  h
+}
+
+// `n` keys below `range` in a scrambled order, then the ones not divisible by `keep` removed
+// in another scrambled order
+export fun churn(n: U32, range: U64, seed: U64, keep: U64): U64 {
+  var m = Map<U64, U64>()
+  var x = seed
+  for (i in 0u32 until n) {
+    x = nextKey(x)
+    m.set(x % range, i.toU64())
+  }
+  x = seed +% 1u64
+  for (i in 0u32 until n) {
+    x = nextKey(x)
+    val k = x % range
+    if (k % keep != 0u64) { m.remove(k) }
+  }
+  for (k in 0u64 until range) {
+    if (k % keep != 0u64) { m.remove(k) }
+  }
+  digest(m)
+}
+
+// ascending insertion, then removal from the front (`up`) or the back, down to `left` keys,
+// then the same keys again
+export fun drain(n: U64, left: U64, up: Bool): U64 {
+  var m = Map<U64, U64>()
+  for (i in 0u64 until n) { m.set(i * 3u64, i) }
+  val d1 = digest(m)
+  for (j in 0u64 until n - left) {
+    val k = if (up) { j * 3u64 } else { (n - 1u64 - j) * 3u64 }
+    val r = m.remove(k) ?: 999999999u64
+    if (r != k / 3u64) { return 7u64 }
+  }
+  val d2 = digest(m)
+  val f = m.first() ?: 999999999u64
+  val l = m.last() ?: 999999999u64
+  for (i in 0u64 until n) { m.set(i * 3u64, i +% 1u64) }
+  d1 *% 31u64 +% d2 *% 17u64 +% digest(m) +% f *% 7u64 +% l
+}
+
+// a range across many leaves
+export fun span(n: U64, lo: U64, hi: U64): U64 {
+  var m = Map<U64, U64>()
+  for (i in 0u64 until n) { m.set(i * 2u64, i) }
+  var c = 0u64
+  var s = 0u64
+  for ((k, v) in m.range(lo, hi)) {
+    c = c + 1u64
+    s = s *% 31u64 +% k +% v
+  }
+  c * 1000000007u64 +% s
+}
+
+// keys of every width: U8 (at most 256), U16, U32 and Bool
+export fun widths(n: U32): U64 {
+  var a = Map<U8, U32>()
+  var b = Set<U16>()
+  var c = Map<U32, Bool>()
+  var d = Map<Bool, U8>()
+  for (i in 0u32 until n) {
+    a.set((i *% 167u32).truncU8(), i)
+    b.add((i *% 40503u32).truncU16())
+    c.set(i *% 2654435761u32, i % 2u32 == 0u32)
+    d.set(i % 3u32 == 0u32, i.truncU8())
+  }
+  for (i in 0u32 until n / 2u32) {
+    a.remove((i *% 89u32).truncU8())
+    b.remove((i *% 40503u32).truncU16())
+    c.remove(i *% 2654435761u32)
+  }
+  var h = a.len *% 7u64 +% b.len *% 11u64 +% c.len *% 13u64 +% d.len
+  for ((k, v) in a) { h = h *% 31u64 +% k.toU64() *% 3u64 +% v.toU64() }
+  for (k in b) { h = h *% 31u64 +% k.toU64() }
+  for ((k, v) in c) { h = h *% 31u64 +% k.toU64() +% (if (v) { 1u64 } else { 0u64 }) }
+  for ((k, v) in d) { h = h *% 31u64 +% (if (k) { 2u64 } else { 1u64 }) +% v.toU64() }
+  h
+}
+
+// byte-string keys: decimal keys of `i * step % n`, every third removed, then the rest
+// reinserted with new values; a digest of the iteration and of a range
+export fun words(n: U32, step: U32): U64 {
+  var m = Map<Bytes, U32>()
+  for (i in 0u32 until n) {
+    val s = "w${i * step % n}"
+    m.set(s.utf8, i)
+  }
+  for (i in 0u32 until n) {
+    if (i % 3u32 != 1u32) {
+      val s = "w$i"
+      m.remove(s.utf8)
+    }
+  }
+  for (i in 0u32 until n / 2u32) {
+    val s = "w${i * 2u32}"
+    m.set(s.utf8, i +% 7u32)
+  }
+  var h = m.len
+  var prev = Bytes()
+  var c = 0u64
+  for ((k, v) in m) {
+    if (c > 0u64 && k <= prev) { return 1u64 }
+    if ((m.get(k) ?: (v +% 1u32)) != v) { return 2u64 }
+    for (j in 0u64 until k.len) { h = h *% 31u64 +% k[j].toU64() }
+    h = h *% 7u64 +% v.toU64()
+    prev = k
+    c = c + 1u64
+  }
+  if (c != m.len) { return 3u64 }
+  val lo = b"w2"
+  val hi = b"w3"
+  var r = 0u64
+  for ((k, v) in m.range(lo, hi)) { r = r + 1u64 }
+  h *% 1000u64 +% r
+}
+
+// a set of strings drained to empty and refilled
+export fun names(n: U32): U64 {
+  var s = Set<String>()
+  for (i in 0u32 until n) { s.add("name-${i *% 7919u32 % 100000u32}") }
+  val full = s.len
+  for (i in 0u32 until n) { s.remove("name-${i *% 7919u32 % 100000u32}") }
+  val empty = s.len
+  s.add("z")
+  s.add("a")
+  var h = 0u64
+  for (x in s) {
+    val b = x.utf8
+    h = h *% 31u64 +% b[0].toU64()
+  }
+  full *% 1000u64 +% empty *% 100u64 +% h
+}
+
+// copy-on-write of a deep tree: the shared copy keeps every entry
+export fun shared(n: U64): U64 {
+  var a = Map<U64, U64>()
+  for (i in 0u64 until n) { a.set(i, i) }
+  val b = a.share()
+  for (i in 0u64 until n) {
+    if (i % 2u64 == 0u64) { a.remove(i) }
+  }
+  a.set(n, 1u64)
+  digest(b) *% 3u64 +% digest(a)
+}

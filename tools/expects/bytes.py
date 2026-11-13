@@ -1126,6 +1126,117 @@ def register(m):
         ("scrambled", mb_scrambled, [[0, 1], [1, 1], [100, 37], [300, 7], [257, 256]]),
     ]
 
+    # ------------------------------------------------------------- heap_map_tree
+    # The B+tree of SPEC-v3 §17.1 against a dict: deep trees, removals, byte-string keys.
+
+    def mt_next(x):
+        return ((x * 6364136223846793005 + 1442695040888963407) & M64) >> 21
+
+    def mt_digest(d):
+        h = len(d)
+        for k in sorted(d):
+            h = (h * 1000003 + k * 65537 + d[k]) & M64
+        return h
+
+    def mt_churn(n, rng, seed, keep):
+        d, x = {}, seed
+        for i in range(n):
+            x = mt_next(x)
+            d[x % rng] = i
+        x = (seed + 1) & M64
+        for i in range(n):
+            x = mt_next(x)
+            k = x % rng
+            if k % keep != 0:
+                d.pop(k, None)
+        for k in range(rng):
+            if k % keep != 0:
+                d.pop(k, None)
+        return mt_digest(d)
+
+    def mt_drain(n, left, up):
+        d = {i * 3: i for i in range(n)}
+        d1 = mt_digest(d)
+        for j in range(n - left):
+            k = j * 3 if up else (n - 1 - j) * 3
+            del d[k]
+        d2 = mt_digest(d)
+        f = min(d) if d else 999999999
+        l = max(d) if d else 999999999
+        for i in range(n):
+            d[i * 3] = i + 1
+        return (d1 * 31 + d2 * 17 + mt_digest(d) + f * 7 + l) & M64
+
+    def mt_span(n, lo, hi):
+        c, s = 0, 0
+        for k in range(0, 2 * n, 2):
+            if lo <= k < hi:
+                c += 1
+                s = (s * 31 + k + k // 2) & M64
+        return (c * 1000000007 + s) & M64
+
+    def mt_widths(n):
+        a, b, c, d = {}, set(), {}, {}
+        for i in range(n):
+            a[(i * 167) & 0xFF] = i
+            b.add((i * 40503) & 0xFFFF)
+            c[(i * 2654435761) & M32] = i % 2 == 0
+            d[i % 3 == 0] = i & 0xFF
+        for i in range(n // 2):
+            a.pop((i * 89) & 0xFF, None)
+            b.discard((i * 40503) & 0xFFFF)
+            c.pop((i * 2654435761) & M32, None)
+        h = (len(a) * 7 + len(b) * 11 + len(c) * 13 + len(d)) & M64
+        for k in sorted(a):
+            h = (h * 31 + k * 3 + a[k]) & M64
+        for k in sorted(b):
+            h = (h * 31 + k) & M64
+        for k in sorted(c):
+            h = (h * 31 + k + (1 if c[k] else 0)) & M64
+        for k in sorted(d):
+            h = (h * 31 + (2 if k else 1) + d[k]) & M64
+        return h
+
+    def mt_words(n, step):
+        d = {}
+        for i in range(n):
+            d[b"w%d" % (i * step % n)] = i
+        for i in range(n):
+            if i % 3 != 1:
+                d.pop(b"w%d" % i, None)
+        for i in range(n // 2):
+            d[b"w%d" % (i * 2)] = (i + 7) & M32
+        h = len(d)
+        for k in sorted(d):
+            for ch in k:
+                h = (h * 31 + ch) & M64
+            h = (h * 7 + d[k]) & M64
+        r = sum(1 for k in d if b"w2" <= k < b"w3")
+        return (h * 1000 + r) & M64
+
+    def mt_names(n):
+        s = {b"name-%d" % (((i * 7919) & M32) % 100000) for i in range(n)}
+        return len(s) * 1000 + ord("a") * 31 + ord("z")
+
+    def mt_shared(n):
+        b = {i: i for i in range(n)}
+        a = {i: i for i in range(n) if i % 2 == 1}
+        a[n] = 1
+        return (mt_digest(b) * 3 + mt_digest(a)) & M64
+
+    CASE["heap_map_tree"] = [
+        ("churn", mt_churn, [[0, 10, 1, 1], [1, 10, 1, 2], [600, 1000, 3, 2], [6000, 100000, 5, 3],
+                             [3000, 4000, 9, 1], [3000, 100000, 11, 50]]),
+        ("drain", mt_drain, [[1, 0, True], [40, 0, False], [600, 100, True], [5000, 0, True],
+                             [5000, 3, False], [2000, 1000, False]]),
+        ("span", mt_span, [[2000, 101, 3001], [2000, 0, 4000], [2000, 3001, 101], [2000, 3999, 5000],
+                           [0, 0, 10], [40, 40, 41]]),
+        ("widths", mt_widths, [[0], [1], [100], [2000]]),
+        ("words", mt_words, [[0, 1], [10, 3], [1500, 37], [700, 1]]),
+        ("names", mt_names, [[0], [1], [2000]]),
+        ("shared", mt_shared, [[0], [1], [1000]]),
+    ]
+
     # ------------------------------------------------------------- heap_map_laws
     # A map is a Python dict; iteration is in sorted key order (SPEC-v3 §2.2). The four
     # laws are evaluated on the dict directly, so they hold exactly when the statements of
@@ -1182,4 +1293,8 @@ def register(m):
     CASE["heap_map_laws"] = [
         ("laws", map_laws, ml_inputs),
         ("trace", map_trace, ml_inputs),
+        # the laws hold on the model, so every input gives 15
+        ("bigLaws", lambda seed, n, k, v, o: 15,
+         [[1, 1499, 77, 5, 78], [2, 1000, 4095, 0, 4095], [3, 600, 0, M64x, 1], [4, 33, 1, 1, 1],
+          [5, 0, 0, 0, 0], [6, 1400, 2000, 9, 2001]]),
     ]

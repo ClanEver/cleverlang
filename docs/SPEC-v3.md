@@ -24,6 +24,7 @@ Contents: [0 Scope, ground rules, waves](#0-scope-ground-rules-waves) ·
 [12 quantus](#12-quantus-acceptance-stream) ·
 [13 Acceptance and order of work](#13-acceptance-and-order-of-work) ·
 [14 Not in v3](#14-not-in-v3) · [15 Amendments](#15-amendments) ·
+[16 curvekit](#16-curvekit-fields-and-curves) · [17 std](#17-std-the-standard-library) ·
 [Appendix A Decisions](#appendix-a-decisions) · [Appendix B Open risks](#appendix-b-open-risks) ·
 [Appendix C Review log](#appendix-c-review-log)
 
@@ -1087,7 +1088,7 @@ write into a block another reference sees.
 
 | Stage | Lowering |
 |---|---|
-| Core | `Ty.buf`; `Map`, `Set`, `String` are library types (`lib/std/{map,string}.clv`), written in Clever over `Buf` (Map v3.0: a sorted `Buf<Pair<K,V>>` with binary search, O(n) insert; a B-tree may replace it later behind the same API and the same Lean model); builtin `Buf` methods are `Expr.sliceOp` nodes with the `SliceOp.buf*` operations (a `Buf` place is a slice place of its elements, so `len`, indexing, `sub`, loads, stores and every pass's slice handling apply unchanged); a move is a `Expr.var` read of a heap type, every other use is a place; `Clever/Core/Moves.lean` (run after Ownership) rejects uses after a move; drops are not Core nodes in B1: Lower emits them at the end of each scope (cells, §2.4), so `clever core` shows the moves and the scopes that determine them |
+| Core | `Ty.buf`; `Map`, `Set`, `String` are library types (`lib/std/{map,string}.clv`), written in Clever over `Buf` (Map v3.0 was a sorted `Buf<Pair<K,V>>` with binary search, O(n) insert; since 2026-11-13 a B+tree in one buffer, §17.1, behind the same API and the same Lean model); builtin `Buf` methods are `Expr.sliceOp` nodes with the `SliceOp.buf*` operations (a `Buf` place is a slice place of its elements, so `len`, indexing, `sub`, loads, stores and every pass's slice handling apply unchanged); a move is a `Expr.var` read of a heap type, every other use is a place; `Clever/Core/Moves.lean` (run after Ownership) rejects uses after a move; drops are not Core nodes in B1: Lower emits them at the end of each scope (cells, §2.4), so `clever core` shows the moves and the scopes that determine them |
 | Flow | `halloc`/`hfree`/arena instructions, generated helpers (§2.4), `stackCost` |
 | interp | heap region and allocator in `Interp.lean`; use-after-free, double free, arena escape and a non-zero `heapUsed` after an export returns (minus returned values) are **errors** (leak check) |
 | C | `runtime/clever_heap.{c,h}`; helpers are plain C functions from Flow |
@@ -1193,7 +1194,7 @@ templates: §3.11 (2026-11-11). Not built: `String` in heap places other than re
 `Set<K>()` with `add` / `remove` (`Bool`: whether it changed), `contains`, `first`, `last`,
 `for (k in s)`. Keys `U8`..`U64` and `Bool`, values `Bool` and `U8`..`U64`. Map v3.0 as
 §2.9 says: one byte buffer of sorted entries (key then value, little-endian), binary search,
-O(n) insert and remove; the operations are Clever functions generated per key/value pair
+O(n) insert and remove (replaced on 2026-11-13 by the B+tree of §17.1, same surface); the operations are Clever functions generated per key/value pair
 (`Core/MapGen.lean`) and appended like the prelude; Elab types a map `adt "std$Map" [K, V]`
 and erases it to `Bytes` with `String`, so moves, drops, `share()` and copy-on-write are
 those of `Bytes` (`tests/cases/heap_map.clv`, `err_heap_map_*`). Not built: other key and
@@ -5566,6 +5567,62 @@ curvespeed stream, which owns the tower's speed and is changing those files.
 
 ---
 
+## 17. std: the standard library
+
+Owner: `stdlib` (2026-11-13). What ordinary programs need beyond the language: collections,
+text, math, encodings, time. Each module is a subsection with its surface, its laws (stated as
+Clever `law`s where a law makes sense, tested by `clever test` and by the differential run)
+and the targets it runs on. The rule of §0.3 holds: every module works on interp, C, wasm-c,
+JS and the Lean model, or says here why not.
+
+### 17.1 `Map` and `Set` as a B+tree
+
+§2.9 planned it: Map v3.0 (one sorted buffer, O(n) insertion and removal) is replaced by a
+B+tree **in the same single byte buffer**, behind the same surface (§2.2) and the same model
+(`Clever/Model/Map.lean`), so nothing else in the language changes: a map is still erased to
+`Bytes` (moves, drops, `share()`, copy-on-write), the empty map is the empty buffer and
+allocates nothing, and iteration order is ascending key order.
+
+- **Costs.** `get`, `contains`, `set`, `add`, `remove`, `update`: O(log n) node visits (a
+  binary search of at most 32 keys per node). `first()`: O(1); `last()`: O(log n). Iteration:
+  O(1) per entry (the leaves are linked); `range(lo, hi)`: O(log n) to find both ends.
+  Removal is O(log n) except the rebuild below, which makes it O(log n) amortised.
+- **Layout** (`Core/MapGen.lean`; all words little-endian). A 48-byte header (`count`,
+  `root`, `height`, `free`, `garbage`, `first`), then nodes and key blobs. A node has room
+  for 33 keys (at most 32 between operations; every node but the root keeps at least 16):
+  `n`, `next` (the next leaf), the key slots, then 33 values (a leaf) or 34 child offsets (an
+  internal node). A scalar key slot holds the key's bytes (`Bool` 0/1); a `Bytes`/`String`
+  key slot holds the offset of a blob `[rc: U32][len: U32][bytes]`, shared by the leaf entry
+  and every separator copied from it. Insertion splits a full node (16 keys stay, the rest
+  move right, a separator goes up; a full root gets a new root above it); removal borrows from
+  a sibling with more than 16 keys, else merges with it, and a root left with one child is
+  replaced by it. Freed nodes go to a free list; when the garbage (free nodes and dead blobs)
+  is more than half of a buffer of at least 8 KiB, the map is rebuilt in key order. A map
+  whose last key is removed is the empty buffer again.
+- **Iteration** (`for ((k, v) in m)`, `for (k in s)`, `m.range(lo, hi)`): Elab desugars it to
+  a cursor loop (`leaf << 6 | slot`) bounded by `len` steps, so the Lean model's `while` has
+  its measure; `range` with `hi <= lo` is empty. A `&Map` / `&Set` parameter can be iterated
+  (it could not before: the loop's view of the map lost the parameter's borrow mode).
+- **Model.** Unchanged: `Clever.Model.Map` is the sorted association list, and its laws
+  (`get` after `set`/`remove`/`update`, `len`, sorted iteration) are proven there (§2.10).
+  The compiled tree is linked to them by testing: `tests/cases/heap_map_laws` states the same
+  laws over real maps of six keys and of up to 1500 scrambled keys (`set_get_big` …, trees
+  with internal nodes, splits, borrows and merges), run by `clever test` in the `tests/tools`
+  heap section and on chosen inputs by the differential run on every target;
+  `tests/cases/heap_map_tree` checks trees of height 2 and 3 against a Python model (scrambled
+  churn, draining from either end to empty and refilling, ranges across leaves, every key
+  width, byte-string keys with shared blobs and the rebuild, copy-on-write of a deep tree);
+  `heap_map`, `heap_map_bytes`, `heap_map_update` and `apps/kv`'s table laws are unchanged and
+  pass.
+- **Not proven:** that the B+tree code refines `Clever.Model.Map` (the model is proven, the
+  compiled code tested). Heap accounting changes (a map's buffer is larger than the sorted
+  array: about 1.6 times for random insertions of `U64` keys), which no test pins.
+
+Benchmark (`bench/map/run.sh`, `Map<U64, U64>`, random keys from splitmix64, `clever c` with
+clang -O3 against Rust's `BTreeMap` and the sorted array of Map v3.0): see §17.1.1.
+
+---
+
 ## Appendix A. Decisions
 
 Choices this specification makes that the design documents left open, with the reason.
@@ -5618,7 +5675,7 @@ Choices this specification makes that the design documents left open, with the r
 | Translation validation of LLVM output may be infeasible | clang stays in the consensus TCB | feasibility gate with a recorded outcome (§6.8); the decision of §0.4 does not depend on it |
 | Template specialisation can blow up code size | one copy per call site | code-size budget (§6.7); Mono instance limit |
 | Mono `.mono` theorems may be slow for large programs, and the recursive ones need equation-lemma proofs | build time; a generator bug would fail builds | they are checked with the Lean model, per instance, cached by hash (§6.5); the recursive forms are tested in `poly_*` first |
-| `Map` is a sorted array with O(n) insert in v3.0 | quadratic for sets of 10^6 or more keys (nullifier or UTXO sets of a future consumer) | the API and Lean model are fixed so a B-tree can replace it without semantic change; a consumer that needs it waits for that replacement |
+| `Map` is a sorted array with O(n) insert in v3.0 | quadratic for sets of 10^6 or more keys (nullifier or UTXO sets of a future consumer) | the API and Lean model are fixed so a B-tree can replace it without semantic change; a consumer that needs it waits for that replacement. **Closed 2026-11-13:** the B+tree of §17.1 replaced it |
 | Capability rules are stricter than v3's first draft (no `share()` of `Out`, consuming attenuations, `Io` destructured) | some I/O code gets more verbose | the price of one model value per host resource; template forms such as `withUnder` recover the common cases |
 | Lean module system behaviour may not hide bodies from every tactic | §8.1 opacity would then not be enforced by the kernel | PK2 tests each tactic first; fallback is a `proof_audit` rejection, outcome recorded in §15 |
 

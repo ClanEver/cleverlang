@@ -1,8 +1,10 @@
-// The map laws of SPEC-v3 §2.10 on the compiled `Map` (one buffer of sorted entries), the
-// same statements `Clever/Model/Map.lean` proves about the model: `get` after `set`,
-// `remove` and `update` of the same key and of another key, `len` after each, and iteration
-// in strictly increasing key order. Each law is a Clever `law` (tested by `clever test`)
-// and `laws` runs them all on chosen inputs on every target.
+// The map laws of SPEC-v3 §2.10 on the compiled `Map` (the B+tree of §17.1), the same
+// statements `Clever/Model/Map.lean` proves about the model: `get` after `set`, `remove` and
+// `update` of the same key and of another key, `len` after each, and iteration in strictly
+// increasing key order. Each law is a Clever `law` (tested by `clever test`, also in the
+// `tests/tools` heap section), on maps of six keys and on maps of up to 1500 scrambled keys
+// (a tree with internal nodes, so `set` splits and `remove` borrows and merges); `laws` and
+// `bigLaws` run them all on chosen inputs on every target.
 
 // a map of the six keys (repeats replace) to values derived from the position
 fun build(ks: &Array<U16, 6>, w: U64): Map<U16, U64> {
@@ -14,8 +16,10 @@ fun build(ks: &Array<U16, 6>, w: U64): Map<U16, U64> {
 fun getOr(m: &Map<U16, U64>, k: U16): U64 = m.get(k) ?: 0xffffffffffffffffu64
 
 // `set k v`: `get k` is `v`, `get o` (o != k) unchanged; `len` grows by one iff `k` was new
-fun setLaw(ks: Array<U16, 6>, w: U64, k: U16, v: U64, o: U16): Bool {
-  var m = build(ks, w)
+fun setLaw(ks: Array<U16, 6>, w: U64, k: U16, v: U64, o: U16): Bool = setOn(build(ks, w), k, v, o)
+
+fun setOn(m0: Map<U16, U64>, k: U16, v: U64, o: U16): Bool {
+  var m = m0
   val before = getOr(m, o)
   val had = m.contains(k)
   val n = m.len
@@ -26,8 +30,10 @@ fun setLaw(ks: Array<U16, 6>, w: U64, k: U16, v: U64, o: U16): Bool {
 
 // `remove k`: `get k` is `null`, `get o` unchanged; `len` drops by one iff `k` was there,
 // and the removed value is the old one
-fun removeLaw(ks: Array<U16, 6>, w: U64, k: U16, o: U16): Bool {
-  var m = build(ks, w)
+fun removeLaw(ks: Array<U16, 6>, w: U64, k: U16, o: U16): Bool = removeOn(build(ks, w), k, o)
+
+fun removeOn(m0: Map<U16, U64>, k: U16, o: U16): Bool {
+  var m = m0
   val before = getOr(m, o)
   val old = getOr(m, k)
   val had = m.contains(k)
@@ -39,8 +45,11 @@ fun removeLaw(ks: Array<U16, 6>, w: U64, k: U16, o: U16): Bool {
 
 // `update k f`: `get k` is `f(old)` when `k` was there (and the result says so), nothing
 // else changes
-fun updateLaw(ks: Array<U16, 6>, w: U64, k: U16, d: U64, o: U16): Bool {
-  var m = build(ks, w)
+fun updateLaw(ks: Array<U16, 6>, w: U64, k: U16, d: U64, o: U16): Bool =
+  updateOn(build(ks, w), k, d, o)
+
+fun updateOn(m0: Map<U16, U64>, k: U16, d: U64, o: U16): Bool {
+  var m = m0
   val before = getOr(m, o)
   val old = m.get(k)
   val n = m.len
@@ -50,8 +59,9 @@ fun updateLaw(ks: Array<U16, 6>, w: U64, k: U16, d: U64, o: U16): Bool {
 }
 
 // iteration: keys strictly increasing, each entry the one `get` gives, `len` entries
-fun iterLaw(ks: Array<U16, 6>, w: U64): Bool {
-  val m = build(ks, w)
+fun iterLaw(ks: Array<U16, 6>, w: U64): Bool = iterOn(build(ks, w))
+
+fun iterOn(m: Map<U16, U64>): Bool {
   var ok = true
   var count = 0u64
   var prev = 0u16
@@ -68,6 +78,30 @@ law set_get(ks: Array<U16, 6>, w: U64, k: U16, v: U64, o: U16): setLaw(ks, w, k,
 law remove_get(ks: Array<U16, 6>, w: U64, k: U16, o: U16): removeLaw(ks, w, k, o)
 law update_get(ks: Array<U16, 6>, w: U64, k: U16, d: U64, o: U16): updateLaw(ks, w, k, d, o)
 law iterate_sorted(ks: Array<U16, 6>, w: U64): iterLaw(ks, w)
+
+// a map of `n % 1500` keys below 4096 from a scrambled sequence seeded by `seed` (the laws
+// take their keys below 4096 too, so they often name a key of the map)
+fun buildBig(seed: U64, n: U16): Map<U16, U64> {
+  var m = Map<U16, U64>()
+  var x = seed
+  for (i in 0u64 until (n % 1500u16).toU64()) {
+    x = x *% 6364136223846793005u64 +% 1442695040888963407u64
+    m.set((x >> 52).truncU16(), x)
+  }
+  m
+}
+
+law set_get_big(seed: U64, n: U16, k: U16, v: U64, o: U16):
+  setOn(buildBig(seed, n), k % 4096u16, v, o % 4096u16)
+law remove_get_big(
+  seed: U64,
+  n: U16,
+  k: U16,
+  o: U16
+): removeOn(buildBig(seed, n), k % 4096u16, o % 4096u16)
+law update_get_big(seed: U64, n: U16, k: U16, d: U64, o: U16):
+  updateOn(buildBig(seed, n), k % 4096u16, d, o % 4096u16)
+law iterate_sorted_big(seed: U64, n: U16): iterOn(buildBig(seed, n))
 
 // bit 0..3: the four laws on these inputs
 export fun laws(ks: Array<U16, 6>, w: U64, k: U16, v: U64, o: U16): U8 {
@@ -87,4 +121,14 @@ export fun trace(ks: Array<U16, 6>, w: U64, k: U16, v: U64, o: U16): U64 {
   var h = m.len
   for ((key, x) in m) { h = h *% 1000003u64 +% key.toU64() *% 65537u64 +% x }
   h
+}
+
+// bit 0..3: the four laws on a map of `n % 1500` scrambled keys
+export fun bigLaws(seed: U64, n: U16, k: U16, v: U64, o: U16): U8 {
+  var r = 0u8
+  if (setOn(buildBig(seed, n), k, v, o)) { r = r | 1u8 }
+  if (removeOn(buildBig(seed, n), k, o)) { r = r | 2u8 }
+  if (updateOn(buildBig(seed, n), k, v, o)) { r = r | 4u8 }
+  if (iterOn(buildBig(seed, n))) { r = r | 8u8 }
+  r
 }

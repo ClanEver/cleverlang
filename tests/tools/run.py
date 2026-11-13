@@ -104,6 +104,10 @@ def section_heap():
                 "Codec<Scale>.roundtrip<Tx>", "Codec<Scale>.canonical<Tx>"):
         code, out2, _ = sh([CLEVER, "test", f"{CASES}/test_heap_codec.clv", "--law", law, "--n", "300"])
         check(f"derived heap codec law {law} passes", code == 0 and f"ok law {law} (" in out2, out2)
+    # the compiled Map (a B+tree, SPEC-v3 §17.1) against the laws the model proves (§2.10),
+    # on small maps and on maps with internal nodes
+    code, out3, _ = sh([CLEVER, "test", "tests/cases/heap_map_laws.clv", "--n", "40"])
+    check("map laws pass on the compiled map", code == 0 and "8 laws: 8 ok" in out3, out3)
     for law, cex in (("shortBytes", "  b = x\""), ("noEuro", "  s = \""), ("someShort", "  o = Some(x\""),
                      ("smallTree", "  t = Tree.Node("), ("listTotal", "  xs = List.Cons(x\"")):
         check(f"heap law {law} fails with a counterexample",

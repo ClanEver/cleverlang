@@ -6312,23 +6312,34 @@ partial def elabMapFor (p : Pos) (vs : List String) (src : Syntax.Expr) (body : 
   let V := I "map$view"
   let call (f : String) (xs : List Syntax.Expr) : Syntax.Expr :=
     .call p (pre ++ f) ((V :: xs).map (.mk p none ·))
-  let (lo, hi) := match range with
-    | some (a, b) => (call "find" [a], call "find" [b])
-    | none => ((.intLit p 0 (some .u64) : Syntax.Expr), call "len" [])
+  -- cursors (`Core/MapGen.lean`): from the first entry (or the first key not below `lo`)
+  -- up to the end (or the first key not below `hi`); at most `len` steps
+  -- (`span` gives both cursors, equal when `hi <= lo`)
+  let init : Syntax.Expr := match range with
+    | some (a, b) => call "span" [a, b]
+    | none => .tuple p [call "cur0" [], .intLit p 0 (some .u64)]
   -- a byte-string key is a copy of its bytes (a `String` key: of a `String`)
-  let keyE : Syntax.Expr := match l.ty with
-    | .adt _ (.str :: _) => .call p "String" [.mk p none (call "key" [I "map$i"])]
-    | _ => call "key" [I "map$i"]
+  let keyE : Syntax.Expr := call "key" [I "map$c"]
   if range.isSome && (l.ty matches .adt _ (.str :: _)) then
     throwAt src.pos "not implemented yet: `range` of a map with String keys (use Bytes keys)"
   let binds : List Syntax.Stmt :=
     [.valDecl p (vs.headD "_") none keyE] ++
-    (if isSet then [] else [.valDecl p (vs.getD 1 "_") none (call "value" [I "map$i"])])
+    (if isSet then [] else [.valDecl p (vs.getD 1 "_") none (call "value" [I "map$c"])])
   let u64 : Syntax.TypeExpr := .named p "U64"
-  let loop : Syntax.Stmt := .forRange p "map$i" (some u64) (I "map$lo") (I "map$hi") (binds ++ body)
+  let N (k : Nat) : Syntax.Expr := .intLit p k (some .u64)
+  let cond : Syntax.Expr := .binary p .and (.binary p .gt (I "map$r") (N 0))
+    (.binary p .ne (I "map$c") (I "map$hi"))
+  let step : List Syntax.Stmt :=
+    [.assign p (.var p "map$c") none (call "next" [I "map$c"]),
+     .assign p (.var p "map$r") none (.binary p .sub (I "map$r") (N 1))]
+  let loop : Syntax.Stmt := .whileLoop p cond (some (I "map$r")) (binds ++ step ++ body)
+  let ss0 : List Syntax.Stmt := [.valTuple p [some "map$c0", some "map$hi"] init,
+    .varDecl p "map$c" (some u64) (I "map$c0"),
+    .varDecl p "map$r" (some u64) (call "len" []), loop]
   pushScope
-  bindMapView "map$view" { l with kind := .val }
-  let ss ← elabStmtList [.valDecl p "map$lo" (some u64) lo, .valDecl p "map$hi" (some u64) hi, loop]
+  -- (a parameter keeps its borrow mode; the body's writes are rejected below)
+  bindMapView "map$view" { l with kind := match l.kind with | .param m => .param m | _ => .val }
+  let ss ← elabStmtList ss0
   popScope
   if ss.any (writesRootS l.uname) then
     throwAt src.pos s!"`{x}` cannot be changed inside `for (.. in {x})`: collect the changes and apply them after the loop"

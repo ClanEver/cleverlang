@@ -15,7 +15,7 @@ and of another key the old one, `get` after `remove` of the same key is `none` a
 key unchanged, `update` applies its function to the one entry it finds and nothing else, and
 `len` counts `set` and `remove` exactly.
 
-The compiled map (`Core/MapGen.lean`: one byte buffer of sorted entries) is linked to this
+The compiled map (`Core/MapGen.lean`: a B+tree in one byte buffer, SPEC-v3 §17.1) is linked to this
 model by testing (`tests/cases/heap_map_laws`: the same laws as Clever functions over the
 real maps, on every target and under `clever test`), not by proof: the generated Lean model
 of a program still represents a map by its bytes. -/

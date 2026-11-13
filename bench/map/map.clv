@@ -1,0 +1,60 @@
+// Map benchmark (SPEC-v3 §17.1): the B+tree `Map<U64, U64>` on random keys. bench/map/run.sh
+// times each export natively (`clever c`) against the same work on Rust's BTreeMap
+// (bench/map/rust) and on the sorted array of Map v3.0 (the same file compiled by an older
+// compiler). Keys come from splitmix64, as in the Rust program.
+
+@limits(heap = 1024 MiB)
+
+fun mix(s: U64): U64 {
+  var z = s
+  z = (z ^ (z >> 30)) *% 13787848793156543929u64
+  z = (z ^ (z >> 27)) *% 10723151780598845931u64
+  z ^ (z >> 31)
+}
+
+const golden: U64 = 11400714819323198485u64
+
+fun build(n: U64, seed: U64): Map<U64, U64> {
+  var m = Map<U64, U64>()
+  for (i in 0u64 until n) { m.set(mix(seed +% i *% golden), i) }
+  m
+}
+
+// n random insertions
+export fun insert(n: U64): U64 {
+  val m = build(n, 1u64)
+  m.len
+}
+
+// n insertions, then n lookups (about half of them hit)
+export fun lookup(n: U64): U64 {
+  val m = build(n, 1u64)
+  var hits = 0u64
+  for (i in 0u64 until n) {
+    val k = if (i % 2u64 == 0u64) { mix(1u64 +% i *% golden) } else { mix(2u64 +% i *% golden) }
+    if (m.contains(k)) { hits = hits + 1u64 }
+  }
+  hits
+}
+
+// n insertions, then every key removed in another order
+export fun erase(n: U64): U64 {
+  var m = build(n, 1u64)
+  var i = n
+  while (i > 0u64) decreases (i) {
+    i = i - 1u64
+    val k = mix(1u64 +% ((i *% 7919u64) % n) *% golden)
+    m.remove(k)
+  }
+  m.len
+}
+
+// n insertions, then `reps` full iterations
+export fun iterate(n: U64, reps: U64): U64 {
+  val m = build(n, 1u64)
+  var s = 0u64
+  for (r in 0u64 until reps) {
+    for ((k, v) in m) { s = s +% (k ^ v) }
+  }
+  s
+}
