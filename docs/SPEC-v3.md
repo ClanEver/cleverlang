@@ -5656,6 +5656,47 @@ allocates nothing, and iteration order is ascending key order.
 Benchmark (`bench/map/run.sh`, `Map<U64, U64>`, random keys from splitmix64, `clever c` with
 clang -O3 against Rust's `BTreeMap` and the sorted array of Map v3.0): see §17.1.1.
 
+### 17.2 Strings: `lib/std/strings.clv`, `floattext.clv`, `bignum.clv`
+
+Text over the built-in `String` (§2.2: valid UTF-8 bytes; offsets are byte offsets into
+`s.utf8`, a length in characters says so). Everything is ordinary Clever in package `std`,
+so it runs on interp, C, wasm-c, JS and the Lean model (`tests/cases/std_strings`, 218 calls
+against `tools/expects/stdlib.py`, an independent Python model: Python's codec, integers,
+`Fraction`s and `tools/floatmodel.py`).
+
+| Area | Surface |
+|---|---|
+| UTF-8 | `utf8DecodeAt(b, i): Utf8Char?` (`c`, `len`; RFC 3629: shortest form, no surrogates, ≤ U+10FFFF), `utf8Encode(out, c): Bool` (false, nothing written, for a non-scalar), `utf8ErrorAt(b): U64?`, `isScalar(c)`, `fromUtf8Lossy(b)` (each maximal subpart of an invalid sequence becomes one U+FFFD, Unicode §3.9, as WHATWG and Python), `s.charCount()`, `s.isBoundary(i)`; validation and `for (c in s.codepoints())` are §2.2's |
+| building | `data StringBuilder`: `stringBuilder()`, `add(&String)`, `addChar(U32)` (U+FFFD for a non-scalar), `addU64`, `addI64`, `addF64`, `size()`, `build(): String` |
+| integers | `x.toStringRadix(base)` on `U64` and `I64` (`requires 2 <= base <= 36`, lowercase); `parseU64(s, base)`, `parseI64(s, base)`: `Result<_, ParseError>`, an optional sign (`+` for unsigned), digits of the base in either case, nothing else; `ParseError` = `Empty`, `InvalidDigit(at)` (byte offset), `Overflow`, `BadBase` |
+| floats | `x.toStr()` on `F64`/`F32`: the shortest digits that read back to the same float, the closest such, a tie to the even digit (Burger–Dybvig free-format on big integers), laid out as ECMAScript's `Number::toString` (`1e+21`, `1e-7`, `0.000025`), with `-0`, `NaN`, `Infinity`; `x.toFixed(d)`: the exact value rounded half away from zero to `d` places, never an exponent, no sign on a result that is zero; `parseF64(s)`, `parseF32(s)`: correctly rounded (to nearest, ties to even, rounded once for `F32`, not through `F64`), an optional sign, digits with an optional point (at least one digit), an optional exponent, or `inf`/`infinity`/`nan` in any case |
+| search | `s.find(n)`, `s.findFrom(n, i)`, `s.rfind(n)`: `U64?`; `contains`, `startsWith`, `endsWith` |
+| pieces | `s.slice(from, to): String?` (null unless both are character boundaries, `from <= to <= len`), `trim`, `trimStart`, `trimEnd` (Unicode `White_Space`), `replace(from, to)` (all, left to right, not overlapping; an empty `from` changes nothing), `repeat(n)`, `toUpperAscii`, `toLowerAscii`, `padStart(width, fill)` / `padEnd` (width in characters) |
+| lists | `data StringList` (the strings' bytes one after another and their ends: `Buf` holds no heap elements yet, §2.12): `stringList()`, `size()`, `at(i)`, `add(&String)`, `join(sep)`; `s.split(sep)` (n occurrences give n + 1 pieces, empty ones included; an empty separator gives the characters), `s.lines()` (`\n`, a `\r` before it dropped, no empty line after a final `\n`) |
+
+Laws (in `strings.clv`, tested by `clever test` in the `tests/std` section and on chosen
+inputs by `std_strings.laws` on every target): `parseU64(x.toStringRadix(b), b) == Ok(x)` and
+the signed one for every base; `parseF64(x.toStr())` gives `x`'s bits for every `F64` and
+`parseF32(x.toStr())` for every `F32` (NaN: the canonical NaN); `s.split(t).join(t) == s` for a
+non-empty `t`; `trim` idempotent; `s.replace(a, a) == s`; `find` finds the first occurrence;
+`utf8Encode` then `utf8DecodeAt` gives every scalar value back and refuses the rest. The
+shortest form is checked against the model's own definition (the fewest digits that round
+back, the closest of them) for edge values: subnormals, the largest finite value, powers of
+ten and of two, halfway inputs of `parseF64` and `parseF32`.
+
+Language changes this needed (2026-11-13): `String` is the head of extension functions
+(`fun String.trim(&this)`; `tyHead?`, the built-in names `len`, `utf8`, `share`, `compareTo`,
+`codepoints` stay the built-in methods); a method call `x.m(..)` keeps, across packages, the
+extension functions `m` of built-in receiver types (`F64.toStr`, `String.trim`: no type name in
+the text brings them in, `Pkg/Resolve.lean`); `tools/clvsig.py` looks for `unsafe` code only in
+the entry file of a package program, so a program that imports `std` (which holds the unsafe
+`Buf<U8>` module of §11.4) is no longer left out of the Lean target (this also turned the Lean
+target on for `gpu_reduce` and `gpu_flt`). Found and worked around, not fixed: `clever fmt`
+fails ("fmt changed the tokens") on a long template with a two-argument method call inside
+`${..}`; a template `"$x"` does not see a smart cast of `x` (`if (x != null) { "$x" }` is an
+error about `U64?`); `return "text"` does not parse (a string literal after `return`); a heap
+field cannot be passed as a `&mut` argument from a `&mut this` member (`this.f.append(..)` works).
+
 ---
 
 ## Appendix A. Decisions

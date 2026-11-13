@@ -1,0 +1,321 @@
+package std
+
+// Exact conversions between binary floats and decimal text (SPEC-v3 §17.2): the shortest
+// digits that read back to the same float (Burger and Dybvig's free-format algorithm on big
+// integers, so the closest such digits, a tie to the even digit), fixed-point digits rounded
+// exactly, and correct rounding (to nearest, ties to even) of any decimal input. A format is
+// its precision `p` (53 for F64, 24 for F32) and least exponent `minE` (the exponent of the
+// least subnormal: -1074, -149); the largest finite exponent is `2 - minE - p` (1023, 127).
+
+// floor(L * log10(2)) for a binary exponent L (|L| < 2^20)
+internal fun ftLog10Pow2(l: I64): I64 {
+  if (l >= 0i64) { return (l.truncU64() * 78913u64 / 262144u64).truncI64() }
+  val m = (-l).truncU64() * 78913u64
+  -((m + 262143u64) / 262144u64).truncI64()
+}
+
+// the shortest decimal digits (ASCII) of the positive float f * 2^e (f below 2^p, e >= minE,
+// f >= 2^(p-1) unless e = minE) and k, with value = 0.digits * 10^k
+internal fun ftShortest(f: U64, e: I64, p: U64, minE: I64): (Bytes, I64) {
+  val even = f % 2u64 == 0u64
+  val hidden = 1u64 << (p - 1u64)
+  var r = bnOf(f)
+  var s = bnOf(1u64)
+  var mp = bnOf(1u64)
+  var mm = bnOf(1u64)
+  if (e >= 0i64) {
+    val ue = e.truncU64()
+    if (f != hidden) {
+      bnShl(r, ue + 1u64)
+      s = bnOf(2u64)
+      mp = bnPow2(ue)
+      mm = bnPow2(ue)
+    } else {
+      bnShl(r, ue + 2u64)
+      s = bnOf(4u64)
+      mp = bnPow2(ue + 1u64)
+      mm = bnPow2(ue)
+    }
+  } else {
+    val ne = (-e).truncU64()
+    if (e == minE || f != hidden) {
+      bnShl(r, 1u64)
+      s = bnPow2(ne + 1u64)
+    } else {
+      bnShl(r, 2u64)
+      s = bnPow2(ne + 2u64)
+      mp = bnOf(2u64)
+    }
+  }
+  // k: the least integer with value + m+ below 10^k (at most, when f is even)
+  val l = e + (64u64 - clz(f).toU64()).truncI64() - 1i64
+  var k = ftLog10Pow2(l) + 1i64
+  if (k >= 0i64) {
+    bnMulPow10(s, k.truncU64())
+  } else {
+    val nk = (-k).truncU64()
+    bnMulPow10(r, nk)
+    bnMulPow10(mp, nk)
+    bnMulPow10(mm, nk)
+  }
+  var guard = 0u64
+  var hi = r.share()
+  bnAdd(hi, mp)
+  while (guard < 4u64 && (if (even) { bnCmp(
+    hi,
+    s
+  ) >= 0i32 } else { bnCmp(hi, s) > 0i32 })) decreases (4u64 - guard) {
+    bnMulSmall(s, 10u64)
+    k = k + 1i64
+    guard = guard + 1u64
+  }
+  var hi10 = hi.share()
+  bnMulSmall(hi10, 10u64)
+  while (guard < 8u64 && (if (even) { bnCmp(
+    hi10,
+    s
+  ) < 0i32 } else { bnCmp(hi10, s) <= 0i32 })) decreases (8u64 - guard) {
+    bnMulSmall(r, 10u64)
+    bnMulSmall(mp, 10u64)
+    bnMulSmall(mm, 10u64)
+    bnMulSmall(hi10, 10u64)
+    k = k - 1i64
+    guard = guard + 1u64
+  }
+  // digits
+  var out = Bytes()
+  var done = false
+  var n = 0u64
+  while (!done && n < 800u64) decreases (800u64 - n) {
+    n = n + 1u64
+    bnMulSmall(r, 10u64)
+    bnMulSmall(mp, 10u64)
+    bnMulSmall(mm, 10u64)
+    var d = 0u8
+    for (t in 0u32 until 10u32) {
+      if (bnCmp(r, s) >= 0i32) {
+        bnSub(r, s)
+        d = d + 1u8
+      }
+    }
+    val c1 = bnCmp(r, mm)
+    val tc1 = if (even) { c1 <= 0i32 } else { c1 < 0i32 }
+    var rp = r.share()
+    bnAdd(rp, mp)
+    val c2 = bnCmp(rp, s)
+    val tc2 = if (even) { c2 >= 0i32 } else { c2 > 0i32 }
+    if (!tc1 && !tc2) {
+      out.push(48u8 + d)
+    } else {
+      done = true
+      if (tc1 && !tc2) {
+        out.push(48u8 + d)
+      } else if (!tc1 && tc2) {
+        out.push(49u8 + d)
+      } else {
+        var r2 = r.share()
+        bnShl(r2, 1u64)
+        val c = bnCmp(r2, s)
+        if (c < 0i32 || (c == 0i32 && d % 2u8 == 0u8)) { out.push(48u8 + d) } else { out.push(49u8 + d) }
+      }
+    }
+  }
+  (out, k)
+}
+
+// the text of the value 0.digits * 10^k, negated when `neg`, in the form of ECMAScript's
+// Number::toString: plain decimals for 10^-7 < |x| < 10^21, else `d.ddde+X` / `d.ddde-X`
+internal fun ftLayout(out: &mut Buf<U8>, neg: Bool, digits: &Bytes, k: I64) {
+  if (neg) { out.push(45u8) }
+  val nd = digits.len.truncI64()
+  if (nd <= k && k <= 21i64) {
+    out.append(digits)
+    for (i in 0u64 until (k - nd).truncU64()) { out.push(48u8) }
+  } else if (0i64 < k && k <= 21i64) {
+    for (i in 0u64 until k.truncU64()) { out.push(digits[i]) }
+    out.push(46u8)
+    for (i in k.truncU64() until digits.len) { out.push(digits[i]) }
+  } else if (-6i64 < k && k <= 0i64) {
+    out.push(48u8)
+    out.push(46u8)
+    for (i in 0u64 until (-k).truncU64()) { out.push(48u8) }
+    out.append(digits)
+  } else {
+    out.push(digits[0u64])
+    if (digits.len > 1u64) {
+      out.push(46u8)
+      for (i in 1u64 until digits.len) { out.push(digits[i]) }
+    }
+    out.push(101u8)
+    val x = k - 1i64
+    if (x < 0i64) { out.push(45u8) } else { out.push(43u8) }
+    var buf = bnOf(if (x < 0i64) { (-x).truncU64() } else { x.truncU64() })
+    bnDecimal(out, buf)
+  }
+}
+
+// the shortest text of a float given as its bits (p, minE as above; `w` its width in bits)
+internal fun ftFormat(out: &mut Buf<U8>, bits: U64, w: U64, p: U64, minE: I64) {
+  val neg = (bits >> (w - 1u64)) & 1u64 == 1u64
+  val emask = (1u64 << (w - p)) - 1u64
+  val be = (bits >> (p - 1u64)) & emask
+  val frac = bits & ((1u64 << (p - 1u64)) - 1u64)
+  if (be == emask) {
+    if (frac != 0u64) {
+      out.append(b"NaN")
+    } else {
+      if (neg) { out.push(45u8) }
+      out.append(b"Infinity")
+    }
+    return
+  }
+  if (be == 0u64 && frac == 0u64) {
+    if (neg) { out.push(45u8) }
+    out.push(48u8)
+    return
+  }
+  val f = if (be == 0u64) { frac } else { frac | (1u64 << (p - 1u64)) }
+  val e = if (be == 0u64) { minE } else { minE + be.truncI64() - 1i64 }
+  val (digits, k) = ftShortest(f, e, p, minE)
+  ftLayout(out, neg, digits, k)
+}
+
+// `digits` digits after the point, the exact value rounded half away from zero (ECMAScript's
+// toFixed, for any magnitude: no exponent form)
+internal fun ftFixed(out: &mut Buf<U8>, bits: U64, w: U64, p: U64, minE: I64, digits: U64) {
+  val neg = (bits >> (w - 1u64)) & 1u64 == 1u64
+  val emask = (1u64 << (w - p)) - 1u64
+  val be = (bits >> (p - 1u64)) & emask
+  val frac = bits & ((1u64 << (p - 1u64)) - 1u64)
+  if (be == emask) {
+    ftFormat(out, bits, w, p, minE)
+    return
+  }
+  val f = if (be == 0u64) { frac } else { frac | (1u64 << (p - 1u64)) }
+  val e = if (be == 0u64) { minE } else { minE + be.truncI64() - 1i64 }
+  // n = round(f * 2^e * 10^digits)
+  var n = bnOf(f)
+  bnMulPow10(n, digits)
+  if (e >= 0i64) {
+    bnShl(n, e.truncU64())
+  } else {
+    val sh = (-e).truncU64()
+    val half = sh > 0u64 && bnBit(n, sh - 1u64)
+    var q = Buf<U64>()
+    val nb = bnBits(n)
+    if (nb > sh) {
+      // n >> sh, limb by limb
+      var i = sh
+      while (i < nb) decreases (nb - i) {
+        q.push(bnBitsAt(n, i))
+        i = i + 64u64
+      }
+      bnTrim(q)
+    }
+    if (half) { bnAddSmall(q, 1u64) }
+    n = q
+  }
+  if (neg && n.len != 0u64) { out.push(45u8) }
+  var text = Bytes()
+  bnDecimal(text, n)
+  if (digits == 0u64) {
+    out.append(text)
+    return
+  }
+  if (text.len <= digits) {
+    out.push(48u8)
+    out.push(46u8)
+    for (i in text.len until digits) { out.push(48u8) }
+    out.append(text)
+  } else {
+    val ip = text.len - digits
+    for (i in 0u64 until ip) { out.push(text[i]) }
+    out.push(46u8)
+    for (i in ip until text.len) { out.push(text[i]) }
+  }
+}
+
+// the float nearest n * 2^sh (ties to even; `sticky`: the true value is a little above it),
+// as bits of the format (p, minE)
+internal fun ftRound(n: &Buf<U64>, sh: I64, sticky: Bool, p: U64, minE: I64): U64 {
+  val nb = bnBits(n)
+  if (nb == 0u64) { return 0u64 }
+  val top = nb.truncI64() - 1i64 + sh
+  val lsb = if (top - (p.truncI64() - 1i64) > minE) { top - (p.truncI64() - 1i64) } else { minE }
+  // the all-ones exponent field (infinity) and the largest finite exponent, 2 - minE - p
+  val maxB = (2i64 * (3i64 - minE - p.truncI64()) - 1i64).truncU64()
+  val inf = maxB << (p - 1u64)
+  if (top > 2i64 - minE - p.truncI64()) { return inf }
+  val drop = lsb - sh
+  var mant = 0u64
+  if (drop <= 0i64) {
+    mant = bnBitsAt(n, 0u64) << (-drop).truncU64()
+  } else {
+    val d = drop.truncU64()
+    mant = bnBitsAt(n, d)
+    val half = bnBit(n, d - 1u64)
+    val rest = sticky || bnLowBits(n, d - 1u64)
+    if (half && (rest || mant % 2u64 == 1u64)) { mant = mant + 1u64 }
+  }
+  var mexp = lsb
+  if (mant == 1u64 << p) {
+    mant = mant >> 1
+    mexp = mexp + 1i64
+  }
+  val hidden = 1u64 << (p - 1u64)
+  if (mant < hidden) { return mant }
+  val biased = (mexp - minE + 1i64).truncU64()
+  if (biased >= maxB) { return inf }
+  (biased << (p - 1u64)) + mant - hidden
+}
+
+// the float nearest d * 10^x (ties to even), as bits without the sign
+internal fun ftFromDecimal(d: &Buf<U64>, x: I64, p: U64, minE: I64): U64 {
+  if (d.len == 0u64) { return 0u64 }
+  if (x >= 0i64) {
+    var n = d.share()
+    bnMulPow10(n, x.truncU64())
+    return ftRound(n, 0i64, false, p, minE)
+  }
+  var pw = bnOf(1u64)
+  bnMulPow10(pw, (-x).truncU64())
+  val pb = bnBits(pw)
+  val db = bnBits(d)
+  val s = if (pb + p + 3u64 > db) { pb + p + 3u64 - db } else { 0u64 }
+  var num = d.share()
+  bnShl(num, s)
+  val (q, sticky) = bnDivSmallQ(num, pw)
+  val qn = bnOf(q)
+  ftRound(qn, -s.truncI64(), sticky, p, minE)
+}
+
+// ---- the public surface -------------------------------------------------------------------
+
+// The shortest text that reads back (with parseF64) to exactly this float: `1.5`, `0.1`,
+// `1e+21`, `5e-324`, `-0`, `NaN`, `Infinity` (ECMAScript's Number::toString layout).
+fun F64.toStr(this): String {
+  var b = Bytes()
+  ftFormat(b, this.toBits(), 64u64, 53u64, -1074i64)
+  String(b)
+}
+
+// The same for F32 (the shortest digits that read back with parseF32).
+fun F32.toStr(this): String {
+  var b = Bytes()
+  ftFormat(b, this.toBits().toU64(), 32u64, 24u64, -149i64)
+  String(b)
+}
+
+// `digits` digits after the point, the exact value rounded half away from zero; no exponent
+// form at any magnitude. `NaN` and `Infinity` as toStr.
+fun F64.toFixed(this, digits: U32): String {
+  var b = Bytes()
+  ftFixed(b, this.toBits(), 64u64, 53u64, -1074i64, digits.toU64())
+  String(b)
+}
+
+fun F32.toFixed(this, digits: U32): String {
+  var b = Bytes()
+  ftFixed(b, this.toBits().toU64(), 32u64, 24u64, -149i64, digits.toU64())
+  String(b)
+}

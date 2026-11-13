@@ -289,7 +289,11 @@ partial def Env.expr (env : Env) : Expr → R Expr
   | .binary p op a b => return .binary p op (← env.expr a) (← env.expr b)
   | .call p f as => return .call p (← env.name p f) (← as.mapM env.arg)
   | .tyCall p f ts as => return .tyCall p (← env.name p f) (← ts.mapM env.ty) (← as.mapM env.arg)
-  | .methodCall p r m as => return .methodCall p (← env.expr r) m (← as.mapM env.arg)
+  | .methodCall p r m as => do
+    -- a method call may name an extension function of a built-in type (`x.toStr()` on an
+    -- F64, `s.trim()` on a String), which no type name in the text brings in
+    modify (·.push ("$" ++ m))
+    return .methodCall p (← env.expr r) m (← as.mapM env.arg)
   | .field p r n => return .field p (← env.expr r) n
   | .index p a i => return .index p (← env.expr a) (← env.expr i)
   | .ifE p c a b => return .ifE p (← env.expr c) (← env.expr a) (← b.mapM env.expr)
@@ -641,12 +645,18 @@ def resolve (src : String) (opts : Options := {}) : Except String Resolved := do
   let globals : Std.HashSet String := t.decls.foldl (fun s g => s.insert g.gname) {}
   let mut byName : Std.HashMap String (List Nat) := {}
   let mut byRecv : Std.HashMap String (List Nat) := {}
+  -- extension functions of built-in receiver types, by `$m`: kept when a method call names `m`
+  let mut byMeth : Std.HashMap String (List Nat) := {}
   let mut impls : List Nat := []
   let mut laws : List Nat := []
   for i in [0:all.size] do
     let (d, _, _) := all[i]!
     if let some n := keyOf d then byName := byName.insert n (i :: byName.getD n [])
-    if let some r := recvOf d then byRecv := byRecv.insert r (i :: byRecv.getD r [])
+    if let some r := recvOf d then
+      byRecv := byRecv.insert r (i :: byRecv.getD r [])
+      if !globals.contains r then
+        let k := "$" ++ ((d.name.splitOn "$").getD 1 "")
+        byMeth := byMeth.insert k (i :: byMeth.getD k [])
     if let .impl _ := d then impls := impls ++ [i]
     if let .law _ := d then laws := laws ++ [i]
   let mut kept : Array Bool := all.map fun (_, _, f) => isRoot opts rootPkg f
@@ -661,7 +671,7 @@ def resolve (src : String) (opts : Options := {}) : Except String Resolved := do
       if let some n := keyOf d then keptNames := keptNames.insert n
       let mut next : List Nat := []
       for r in refs do
-        next := next ++ byName.getD r [] ++ byRecv.getD r []
+        next := next ++ byName.getD r [] ++ byRecv.getD r [] ++ byMeth.getD r []
       if let some n := keyOf d then next := next ++ byRecv.getD n []
       for j in next do
         if !kept[j]! then

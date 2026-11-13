@@ -255,6 +255,10 @@ tests/js/run.sh
 inputs: tests/unsafe/
 tests/unsafe/check.sh
 
+@@ standard library laws: clever test of every law in lib/std (SPEC-v3 §17)
+inputs: lib/std/ tests/std/
+tests/std/run.sh
+
 @@ speed guard: every bench/scoreboard.py row names an existing export (docs/perf/SCOREBOARD.md)
 inputs: bench/scoreboard.py bench/scoreboard/ bench/crypto/ examples/ lib/
 python3 bench/scoreboard.py --check

@@ -762,6 +762,9 @@ UNSAFE = re.compile(r"\bunsafe\s*(\{|fun\b|partial\b)")
 
 
 def signatures(src):
+    # the entry file's own text (load_source puts the other files of a package build after
+    # a `// ---- clever ...` marker line)
+    entry = strip_comments(src.split("\n// ---- clever ")[0])
     src = strip_comments(src)
     consts = {m.group(1): int(m.group(2).replace("_", ""), 0) for m in CONST.finditer(src)}
     recs = records_of(src, consts)
@@ -807,5 +810,7 @@ def signatures(src):
             ret = None if em and em.group(1) == "=" else "Unit"
         sigs[name] = Sig(name, params, ret, kind, consts, recs, lays)
         sigs[name].suspend = suspend
-        sigs[name].unsafe = bool(UNSAFE.search(src))
+        # only the entry file's own text: an unsafe function of a dependency can be called
+        # only from an `unsafe` block, which is then in the entry file
+        sigs[name].unsafe = bool(UNSAFE.search(entry))
     return sigs

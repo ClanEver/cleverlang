@@ -1714,6 +1714,7 @@ def tyHead? : Ty → Option String
   | .array .. => some "Array"
   | .buf (.uint .w8) => some "Bytes"
   | .buf _ => some "Buf"
+  | .str => some "String"
   | _ => none
 
 /-- Is `m` a built-in method of values whose type has head `h` (an extension of that name
@@ -1730,6 +1731,7 @@ def builtinMethod (h m : String) : Bool :=
     (places.contains m || (sliceLoadStore? m).isSome || m.startsWith "push")) ||
   ((h == "Option" || h == "Result") &&
     ["isSome", "isNull", "isOk", "isErr", "ok", "unwrapOr"].contains m) ||
+  (h == "String" && ["len", "utf8", "share", "compareTo", "codepoints"].contains m) ||
   m == "copy" || m == "discriminant"
 
 /-- Name of the root variable of a syntactic place (for messages). -/
@@ -6104,7 +6106,10 @@ partial def elabStrMethod? (p : Pos) (recv : Syntax.Expr) (m : String) (args : L
   | "compareTo", [o] =>
     expectTy p exp (.sint .w32)
     some <$> elabStrCompare p none recv o
-  | _, _ => throwAt p s!"unknown method `{m}` on String (a String has `len`, `utf8`, `share()`, `compareTo(o)`, `==` and `<`)"
+  | _, _ =>
+    -- an extension function `String.m` (SPEC-v3 §1.2, §17.2)
+    if (← findDecl? ("String$" ++ m)).isSome then return none
+    throwAt p s!"unknown method `{m}` on String (a String has `len`, `utf8`, `share()`, `compareTo(o)`, `==` and `<`, and the extension functions in scope)"
 
 /-- A string literal or template `"a ${e} b"` (SPEC-v3 §2.7): a literal is a static string;
 a template appends each text piece and each value's formatter output to a new `Bytes`,

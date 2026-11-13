@@ -1,0 +1,213 @@
+package std
+
+// Unsigned big integers for exact decimal conversion (SPEC-v3 §17.2): little-endian `U64`
+// limbs in a `Buf<U64>`, with no zero limb at the top (zero has no limbs). Internal to `std`.
+
+internal fun bnOf(x: U64): Buf<U64> {
+  var a = Buf<U64>()
+  if (x != 0u64) { a.push(x) }
+  a
+}
+
+internal fun bnTrim(a: &mut Buf<U64>) {
+  while (a.len > 0u64 && a[a.len - 1u64] == 0u64) decreases (a.len) { a.truncate(a.len - 1u64) }
+}
+
+// the number of significant bits
+internal fun bnBits(a: &Buf<U64>): U64 =
+  if (a.len == 0u64) { 0u64 } else { 64u64 * a.len - clz(a[a.len - 1u64]).toU64() }
+
+// bit `i`
+internal fun bnBit(a: &Buf<U64>, i: U64): Bool =
+  i / 64u64 < a.len && (a[i / 64u64] >> (i % 64u64)) & 1u64 == 1u64
+
+// is any bit below `i` set?
+internal fun bnLowBits(a: &Buf<U64>, i: U64): Bool {
+  val w = i / 64u64
+  for (j in 0u64 until w) {
+    if (j < a.len && a[j] != 0u64) { return true }
+  }
+  val b = i % 64u64
+  b != 0u64 && w < a.len && (a[w] << (64u64 - b)) != 0u64
+}
+
+// the 64 bits from bit `i` up
+internal fun bnBitsAt(a: &Buf<U64>, i: U64): U64 {
+  val w = i / 64u64
+  val b = i % 64u64
+  val lo = if (w < a.len) { a[w] } else { 0u64 }
+  val hi = if (w + 1u64 < a.len) { a[w + 1u64] } else { 0u64 }
+  if (b == 0u64) { lo } else { (lo >> b) | (hi << (64u64 - b)) }
+}
+
+internal fun bnMulSmall(a: &mut Buf<U64>, m: U64) {
+  if (m == 0u64) {
+    a.clear()
+    return
+  }
+  var carry = 0u64
+  for (i in 0u64 until a.len) {
+    val p = a[i].toU128() * m.toU128() + carry.toU128()
+    a[i] = p.truncU64()
+    carry = (p >> 64).truncU64()
+  }
+  if (carry != 0u64) { a.push(carry) }
+}
+
+internal fun bnAddSmall(a: &mut Buf<U64>, x: U64) {
+  var carry = x
+  var i = 0u64
+  while (carry != 0u64 && i < a.len) decreases (a.len - i) {
+    val s = a[i] +% carry
+    carry = if (s < carry) { 1u64 } else { 0u64 }
+    a[i] = s
+    i = i + 1u64
+  }
+  if (carry != 0u64) { a.push(carry) }
+}
+
+// a * 10^k
+internal fun bnMulPow10(a: &mut Buf<U64>, k: U64) {
+  var r = k
+  while (r >= 19u64) decreases (r) {
+    bnMulSmall(a, 10000000000000000000u64)
+    r = r - 19u64
+  }
+  var m = 1u64
+  for (i in 0u64 until r) { m = m * 10u64 }
+  bnMulSmall(a, m)
+}
+
+// a * 2^k
+internal fun bnShl(a: &mut Buf<U64>, k: U64) {
+  if (a.len == 0u64) { return }
+  val w = k / 64u64
+  val b = k % 64u64
+  val n = a.len
+  var r = Buf<U64>.withCapacity(n + w + 1u64)
+  for (i in 0u64 until w) { r.push(0u64) }
+  var carry = 0u64
+  for (i in 0u64 until n) {
+    val x = a[i]
+    if (b == 0u64) {
+      r.push(x)
+    } else {
+      r.push((x << b) | carry)
+      carry = x >> (64u64 - b)
+    }
+  }
+  if (carry != 0u64) { r.push(carry) }
+  a.clear()
+  a.append(r)
+}
+
+// 2^k
+internal fun bnPow2(k: U64): Buf<U64> {
+  var a = bnOf(1u64)
+  bnShl(a, k)
+  a
+}
+
+// -1, 0 or 1 as a < b, a = b, a > b
+internal fun bnCmp(a: &Buf<U64>, b: &Buf<U64>): I32 {
+  if (a.len != b.len) { return if (a.len < b.len) { -1i32 } else { 1i32 } }
+  var i = a.len
+  while (i > 0u64) decreases (i) {
+    i = i - 1u64
+    if (a[i] != b[i]) { return if (a[i] < b[i]) { -1i32 } else { 1i32 } }
+  }
+  0i32
+}
+
+internal fun bnAdd(a: &mut Buf<U64>, b: &Buf<U64>) {
+  if (a.len < b.len) { a.resize(b.len, 0u64) }
+  var carry = 0u64
+  for (i in 0u64 until a.len) {
+    val y = if (i < b.len) { b[i] } else { 0u64 }
+    val s1 = a[i] +% y
+    val c1 = if (s1 < y) { 1u64 } else { 0u64 }
+    val s2 = s1 +% carry
+    val c2 = if (s2 < carry) { 1u64 } else { 0u64 }
+    a[i] = s2
+    carry = c1 + c2
+  }
+  if (carry != 0u64) { a.push(carry) }
+}
+
+// a - b, for a >= b
+internal fun bnSub(a: &mut Buf<U64>, b: &Buf<U64>) {
+  var borrow = 0u64
+  for (i in 0u64 until a.len) {
+    val y = if (i < b.len) { b[i] } else { 0u64 }
+    val d1 = a[i] -% y
+    val b1 = if (a[i] < y) { 1u64 } else { 0u64 }
+    val d2 = d1 -% borrow
+    val b2 = if (d1 < borrow) { 1u64 } else { 0u64 }
+    a[i] = d2
+    borrow = b1 + b2
+  }
+  bnTrim(a)
+}
+
+// a / d for 0 < d, in place; the remainder
+internal fun bnDivSmall(a: &mut Buf<U64>, d: U64): U64 {
+  var rem = 0u64
+  var i = a.len
+  while (i > 0u64) decreases (i) {
+    i = i - 1u64
+    val cur = (rem.toU128() << 64) | a[i].toU128()
+    a[i] = (cur / d.toU128()).truncU64()
+    rem = (cur % d.toU128()).truncU64()
+  }
+  bnTrim(a)
+  rem
+}
+
+// floor(a / b) for b > 0 when the quotient is below 2^64, and whether the remainder is not 0
+internal fun bnDivSmallQ(a: &Buf<U64>, b: &Buf<U64>): (U64, Bool) {
+  var rem = a.share()
+  var q = 0u64
+  val na = bnBits(a)
+  val nb = bnBits(b)
+  if (na >= nb) {
+    var i = na - nb + 1u64
+    while (i > 0u64) decreases (i) {
+      i = i - 1u64
+      var t = b.share()
+      bnShl(t, i)
+      if (bnCmp(rem, t) >= 0i32) {
+        bnSub(rem, t)
+        if (i < 64u64) { q = q | (1u64 << i) }
+      }
+    }
+  }
+  (q, rem.len != 0u64)
+}
+
+// the decimal digits of `a` (most significant first; "0" for zero)
+internal fun bnDecimal(out: &mut Buf<U8>, a: &Buf<U64>) {
+  if (a.len == 0u64) {
+    out.push(48u8)
+    return
+  }
+  var t = a.share()
+  var chunks = Buf<U64>()
+  while (t.len > 0u64) decreases (bnBits(t)) { chunks.push(bnDivSmall(t, 10000000000000000000u64)) }
+  var i = chunks.len
+  var first = true
+  while (i > 0u64) decreases (i) {
+    i = i - 1u64
+    val c = chunks[i]
+    var p = 1000000000000000000u64
+    var started = !first
+    for (j in 0u64 until 19u64) {
+      val d = c / p % 10u64
+      if (started || d != 0u64 || p == 1u64) {
+        out.push(48u8 + d.truncU8())
+        started = true
+      }
+      p = p / 10u64
+    }
+    first = false
+  }
+}
