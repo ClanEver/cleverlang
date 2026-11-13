@@ -398,7 +398,7 @@
           }
         },
         {
-          "match": "\\b(?:(actor|value|cap)\\s+)(class)\\s+([A-Za-z_][A-Za-z0-9_]*)",
+          "match": "\\b(?:(actor|locked|value|cap)\\s+)(class)\\s+([A-Za-z_][A-Za-z0-9_]*)",
           "captures": {
             "1": {
               "name": "storage.modifier.clever"

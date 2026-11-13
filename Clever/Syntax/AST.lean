@@ -438,6 +438,9 @@ structure DataDecl where
   /-- `actor class Name(var f: T, ..) { fun m(..) .. }` (SPEC-v3 §10.2): the state is
   `fields` (each `var`), the members read and assign them by name. -/
   isActor : Bool := false
+  /-- `locked class` (SPEC-v3 §10.12): an actor class (`isActor`) whose members run on the
+  caller's thread under the object's lock; `A(..).share()` makes a `Locked<A>`. -/
+  isLocked : Bool := false
   actorMembers : List FunDecl := []
   /-- `data Pair<A, B>(..)` (SPEC-v3 §3.2): the type parameters, with their positions. -/
   tparams : List (Pos × String) := []

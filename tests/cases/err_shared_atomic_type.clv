@@ -1,0 +1,5 @@
+// SPEC-v3 §10.12: an atomic holds a U64, I64, U32 or I32
+export fun f(): U64 {
+  val a = Atomic<U8>(1u8)
+  0u64
+}

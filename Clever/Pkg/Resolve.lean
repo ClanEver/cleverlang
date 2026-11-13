@@ -551,7 +551,14 @@ def renameDecl (t : Tables) (opts : Options) (rootPkg : String) (f : PFile) (d :
       let fields ← dd.fields.mapM fun fd => return { fd with ty := ← env.ty fd.ty }
       let capModel ← dd.capModel.mapM fun (p, m) => return (p, ← env.name p m)
       let capMembers ← dd.capMembers.mapM fun m => env.func m m.name keepProofs
-      return .data { dd with name := gn dd.name, fields, capModel, capMembers }
+      -- the members of an actor or locked class (SPEC-v3 §10.2, §10.12) read the state by
+      -- name: resolved with the state fields as their first parameters, which are dropped
+      let k := dd.fields.length
+      let actorMembers ← dd.actorMembers.mapM fun m => do
+        let st : List Param := dd.fields.map fun f => { pos := f.pos, name := f.name, mode := .refMut, ty := f.ty }
+        let r ← env.func { m with params := st ++ m.params } m.name keepProofs
+        return { r with params := r.params.drop k }
+      return .data { dd with name := gn dd.name, fields, capModel, capMembers, actorMembers }
     | .enum e => do
       let variants ← e.variants.mapM fun v => do
         return { v with fields := ← v.fields.mapM fun fd => return { fd with ty := ← env.ty fd.ty } }

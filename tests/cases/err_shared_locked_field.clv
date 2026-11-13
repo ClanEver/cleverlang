@@ -1,0 +1,9 @@
+// SPEC-v3 §10.12: a locked object is used only through its members
+locked class C(var n: U64) {
+  fun get(): U64 = n
+}
+
+export fun f(): U64 {
+  val c = C(1u64).share()
+  c.n
+}

@@ -112,6 +112,24 @@ for b in "executor|-O2" "executor-tsan|-O1 -g -fsanitize=thread" "sim|-O2 -DCLEV
   done
   echo "ok   suspend tasks ($name): workers.clv and the atomic bank, 1, 4 and 16 threads, 20 runs each"
 done
+# shared state (SPEC-v3 §10.12): atomics and a locked class from four tasks, natively on 1, 4
+# and 16 threads, under ThreadSanitizer and on the seeded scheduler, against the interpreter
+$B c tests/sim/shared.clv -o "$OUT/shared.c"
+printf '#include <stdint.h>\n#include <stdio.h>\nuint64_t atomics(uint64_t);\nuint64_t locked(uint64_t);\nint main(void) { printf("%%llu %%llu\\n", (unsigned long long)atomics(20000), (unsigned long long)locked(2000)); return 0; }\n' > "$OUT/shared_main.c"
+want_s="$($B run tests/sim/shared.clv atomics 20000) $($B run tests/sim/shared.clv locked 2000)"
+for b in "executor|-O2" "executor-tsan|-O1 -g -fsanitize=thread" "sim|-O2 -DCLEVER_SIM" "executor-O3|-O3"; do
+  name=${b%%|*}
+  read -r -a flags <<<"${b#*|}"
+  $CC -std=c11 -w "${flags[@]}" "$OUT/shared.c" "$OUT/shared_main.c" runtime/clever_rt.c -o "$OUT/shared_$name" -lpthread
+  for threads in 1 4 16; do
+    for run in $(seq 1 20); do
+      if ! got=$(CLEVER_THREADS=$threads "$OUT/shared_$name" 2>&1) || [[ $got != "$want_s" ]]; then
+        echo "FAIL shared state ($name, CLEVER_THREADS=$threads): got $got, want $want_s"; fail=1; break
+      fi
+    done
+  done
+  echo "ok   shared state ($name): atomics and a locked class, 1, 4 and 16 threads, 20 runs each"
+done
 # the benchmark programs (bench/tasks) at -O3, where the C compiler reorders the most (the
 # shared state must not be read across the task lock), 1, 4 and 18 threads, 10 runs each
 $B c bench/tasks/tasks.clv -o "$OUT/tasks.c"

@@ -30,8 +30,8 @@ export const allKeywords = Object.values(keywords).flat();
 export const contextual = {
   // declaration modifiers before `fun` / `extern` / `partial` (Parser.lean `startsDecl`)
   funModifier: ["partial", "inline", "pure", "kernel", "comptime", "macro", "operator", "suspend", "unsafe"],
-  // `actor class`, `value class`, `cap class C models M`
-  classKind: ["actor", "value", "cap"],
+  // `actor class`, `locked class`, `value class`, `cap class C models M`
+  classKind: ["actor", "locked", "value", "cap"],
   classWord: ["class", "models"],
   // top-level declarations named by a contextual word
   declWord: ["module", "instance", "trait", "impl", "type"],

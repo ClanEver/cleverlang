@@ -215,7 +215,7 @@ partial def writesAnyE : Expr → Bool
   | .ite _ c a b => writesAnyE c || writesAnyE a || writesAnyE b
   | .block _ ss r => ss.any writesAnyS || writesAnyE r
   | .ofPlace _ p => writesAnyP p
-  | .sliceOp _ _ op ps as _ => op.writes || ps.any writesAnyP || as.any writesAnyE
+  | .sliceOp _ _ op ps as _ => op.writes || op.isAtomic || ps.any writesAnyP || as.any writesAnyE
   | .construct _ _ as => as.any writesAnyE
   | .cases _ s arms d => writesAnyE s || arms.any (writesAnyE ·.body) || (d.map writesAnyE).getD false
   | .variantField _ x _ _ => writesAnyE x
@@ -1160,6 +1160,10 @@ def isCapBinding (t : Ty) : ElabM Bool := do
 
 /-- A capability's fields are its model's, and nobody reads them (SPEC-v3 §4.4). -/
 def noCapFields (p : Pos) (rn : String) (f : String) : ElabM Unit := do
+  if rn.startsWith "Locked$" then
+    throwAt p s!"a locked object is used only through its members (SPEC-v3 §10.12)"
+  if rn.startsWith "Atomic$" then
+    throwAt p s!"an `Atomic` is used only through its operations (`load`, `store`, `swap`, `fetchAdd`, `fetchSub`, `fetchAnd`, `fetchOr`, `compareAndSwap`; SPEC-v3 §10.12)"
   if (← capModelOf? rn).isSome && (← get).f.capMember != some rn then
     throwAt p s!"cannot read field `{f}` of capability `{rn}`: a capability is used only through its members"
 
@@ -2105,11 +2109,63 @@ partial def resolveTyL : Syntax.TypeExpr → ElabM (Ty × Labels)
   | .app p n [arg] => do
     if (n == "Task" || n == "ActorRef" || n == "Channel") && (← findDecl? n).isNone then
       resolveConcTy p n arg
+    else if n == "Atomic" && (← findDecl? n).isNone then
+      pure (.record (← atomicData p (← resolveTy arg)), .pub)
+    else if n == "Locked" && (← findDecl? n).isNone then
+      let .named _ a := arg | throwAt p "`Locked<A>` takes a locked class"
+      pure (.record (← lockedData p a), .pub)
     else resolveTyApp p n [arg]
   | .app p n args => resolveTyApp p n args
   | .intArg p _ => throwAt p "expected a type, found an integer"
   | .fn p ps r once => resolveStoredFn p ps r once
   | .tuple p ts => resolveTyTuple p ts
+
+/-- `Atomic<T>` (SPEC-v3 §10.12): the record `Atomic$T` of one field, `cell`, a `Buf<T>` of
+one element that is never shared (the record's field is not readable). -/
+partial def atomicData (p : Pos) (t : Ty) : ElabM String := do
+  let tag ← match t with
+    | .uint .w64 => pure "U64" | .sint .w64 => pure "I64"
+    | .uint .w32 => pure "U32" | .sint .w32 => pure "I32"
+    | t => throwAt p s!"`Atomic<{t}>`: an atomic holds a U64, I64, U32 or I32 (SPEC-v3 §10.12)"
+  let n := s!"Atomic${tag}"
+  unless (← get).datas.any (·.name == n) do
+    modify fun s => { s with datas := s.datas ++ [{ name := n, fields := [{ name := "cell", ty := .buf t }] }] }
+  pure n
+
+/-- The element type of the atomic record `rn`, if it is one. -/
+partial def atomicElem? (rn : String) : Option Ty :=
+  match rn with
+  | "Atomic$U64" => some (.uint .w64) | "Atomic$I64" => some (.sint .w64)
+  | "Atomic$U32" => some (.uint .w32) | "Atomic$I32" => some (.sint .w32)
+  | _ => none
+
+/-- Can a value of type `t` be part of a locked object's state (SPEC-v3 §10.12)? Scalars,
+flat heap values (`Bytes`, `Buf`s of scalars) and records of those. -/
+partial def lockedStateOk (t : Ty) : ElabM Bool := do
+  if t.isScalar then return true
+  match t with
+  | .buf e => pure e.isScalar
+  | .array e _ => lockedStateOk e
+  | .record n =>
+    if n.startsWith "Atomic$" || n.startsWith "Locked$" || n.startsWith "ActorRef$" ||
+       n.startsWith "Task$" || n.startsWith "Channel$" then return false
+    let some d := (← get).datas.find? (·.name == n) | return false
+    if d.isEnum then return false
+    d.fields.allM (lockedStateOk ·.ty)
+  | _ => pure false
+
+/-- `Locked<A>` (SPEC-v3 §10.12): the record `Locked$A`, a lock word and then `A`'s state. -/
+partial def lockedData (p : Pos) (a : String) : ElabM String := do
+  let some (.data dd) ← findDecl? a | throwAt p s!"`Locked<{a}>`: `{a}` is not a locked class"
+  unless dd.isLocked do throwAt p s!"`Locked<{a}>`: `{a}` is not a locked class (write `locked class {a}(..)`)"
+  let d ← getData p a
+  for f in d.fields do
+    unless ← lockedStateOk f.ty do
+      throwAt p s!"the state of `locked class {a}` holds scalars, `Bytes`, `Buf`s of scalars and records of those; `{a}.{f.name}` has type {f.ty} (SPEC-v3 §10.12)"
+  let rn := s!"Locked${a}"
+  unless (← get).datas.any (·.name == rn) do
+    modify fun s => { s with datas := s.datas ++ [{ name := rn, fields := { name := "lock", ty := .u64 } :: d.fields }] }
+  pure rn
 
 /-- `Task<T>`, `ActorRef<A>`, `Channel<T>` written in a type (SPEC-v3 §10.1): the records
 of one `id` that `spawn`, `start()` and `Channel<T>(..)` make. -/
@@ -2224,7 +2280,13 @@ partial def heapRecE (t : Ty) : ElabM Bool := do
     | some (.data _) =>
       let dd ← getData default n
       dd.fields.anyM fun f => heapTyE f.ty
-    | _ => pure false
+    | _ =>
+      -- the built-in records of SPEC-v3 §10.12 (`Atomic<T>`, `Locked<A>`)
+      if n.startsWith "Atomic$" || n.startsWith "Locked$" then
+        match (← get).datas.find? (·.name == n) with
+        | some dd => dd.fields.anyM fun f => heapTyE f.ty
+        | none => pure false
+      else pure false
   | .adt _ (_ :: _) =>
     match RecordEnv.genericRecord? (← get).datas t with
     | some dd => dd.fields.anyM fun f => heapTyE f.ty
@@ -2822,6 +2884,7 @@ partial def elabExprCore (e : Syntax.Expr) (exp : Option Ty) : ElabM Expr := do
     | none =>
       if let some e ← elabUnsafeBuiltin? p f (some tas) args exp then return e
       if f == "Channel" then elabChannelNew p tas args exp
+      else if f == "Atomic" then elabAtomicNew p tas args exp
       else if f == "Map" || f == "Set" then elabMapNew p f tas args exp
       else throwAt p s!"`{f}` is not a generic function; it takes no type arguments"
     | _ => throwAt p s!"`{f}` is not a generic function; it takes no type arguments"
@@ -3786,6 +3849,8 @@ partial def elabActorStart? (p : Pos) (recv : Syntax.Expr) (args : List Syntax.A
   let .call _ a _ := recv | return none
   let some (.data dd) ← findDecl? a | return none
   unless dd.isActor do return none
+  if dd.isLocked then
+    throwAt p s!"`{a}` is a `locked class`: share it with `{a}(..).share()` (SPEC-v3 §10.12)"
   unless args.isEmpty do throwAt p "`start()` takes no arguments"
   unless (← get).f.inSuspend do
     throwAt p "an actor is started in a `suspend fun` (SPEC-v3 §10.2)"
@@ -3802,6 +3867,57 @@ partial def elabActorStart? (p : Pos) (recv : Syntax.Expr) (args : List Syntax.A
   let tt := Ty.record rn
   expectTy p exp tt
   pure (some (.record tt rn [.call .u64 p s!"clv$start${a}" [.val st]]))
+
+/-- `A(..).share()` for a `locked class A` (SPEC-v3 §10.12): a `Locked<A>`, the lock word
+(0: free) and the state. Lower makes the state's heap values unique. -/
+partial def elabLockedNew? (p : Pos) (recv : Syntax.Expr) (args : List Syntax.Arg) (exp : Option Ty) :
+    ElabM (Option Expr) := do
+  let .call _ a _ := recv | return none
+  let some (.data dd) ← findDecl? a | return none
+  unless dd.isLocked do return none
+  unless args.isEmpty do throwAt p "`share()` takes no arguments"
+  let rn ← lockedData p a
+  let st ← elabExpr recv (some (.record a))
+  let .record _ _ fs := st
+    | throwAt p s!"a locked object is made from its state written out: `{a}(..).share()`"
+  let tt := Ty.record rn
+  expectTy p exp tt
+  pure (some (.record tt rn (.lit .u64 0 :: fs)))
+
+/-- `r.m(args)` on a `Locked<A>` (SPEC-v3 §10.12): `clv$locked$A$m(&r, args)`, which takes
+`r`'s lock, runs member `m` against the state on this thread, makes the state's heap values
+unique and releases the lock. Not a suspension point; arguments may be borrows. -/
+partial def elabLockedCall? (p : Pos) (recv : Syntax.Expr) (m : String) (args : List Syntax.Arg)
+    (exp : Option Ty) : ElabM (Option Expr) := do
+  let st ← get
+  let pr ← tryCatch (some <$> elabPlaceExpr recv) (fun _ => pure none)
+  let some (pl, _) := pr | set st; return none
+  let .record rn := pl.ty | set st; return none
+  unless rn.startsWith "Locked$" do set st; return none
+  let a := String.ofList (rn.toList.drop "Locked$".length)
+  let some (.func md) ← findDecl? s!"{a}${m}"
+    | throwAt p s!"`locked class {a}` has no member `{m}`"
+  let d ← getData p a
+  let sg ← getSig p md
+  let ps := sg.params.drop d.fields.length
+  for q in ps do
+    if let .record n := q.ty then
+      if n.startsWith "Locked$" || n.startsWith "Atomic$" then
+        throwAt p s!"a member of a locked class takes no locked object or atomic (no lock is taken inside a lock): parameter `{q.name}` of `{a}.{m}` (SPEC-v3 §10.12)"
+  unless sg.ret.isScalar || sg.ret == .unit || (sg.ret matches .buf _) do
+    throwAt p s!"not implemented yet: a member result of type {sg.ret} (`{a}.{m}`; a locked member returns a scalar, `Bytes` or a `Buf` of scalars)"
+  if args.any (·.name.isSome) then throwAt p "a locked member takes positional arguments"
+  if args.length != ps.length then
+    throwAt p s!"`{a}.{m}` takes {ps.length} arguments, found {args.length}"
+  let ext := s!"clv$locked${a}${m}"
+  let cargs ← (ps.zip args).mapM fun (q, x) => elabCallArg ext q x
+  unless (← get).funcs.any (·.name == ext) do
+    let fn : Func := { name := ext, params := { name := "lk", ty := .record rn, mode := .ref } :: ps,
+                       ret := sg.ret, body := none, isExtern := true }
+    modify fun s => { s with funcs := s.funcs ++ [fn] }
+  expectTy p exp sg.ret
+  modifyF fun f => { f with calls := (md.name, p) :: f.calls }
+  pure (some (.call sg.ret p ext (.ref pl :: cargs)))
 
 /-- `r.m(args)` on an `ActorRef<A>`: a message to the actor; the sender suspends until the
 actor has run member `m` (SPEC-v3 §10.2). Arguments and results are moved: no borrows. -/
@@ -3857,6 +3973,53 @@ partial def elabChannelNew (p : Pos) (tas : List Syntax.TypeExpr) (args : List S
   let tt := Ty.record rn
   expectTy p exp tt
   pure (.record tt rn [.call .u64 p "clv$channel$new" [.val c]])
+
+/-- `Atomic<T>(v)` (SPEC-v3 §10.12): an atomic holding `v`, its cell a new `Buf` of one
+element. -/
+partial def elabAtomicNew (p : Pos) (tas : List Syntax.TypeExpr) (args : List Syntax.Arg)
+    (exp : Option Ty) : ElabM Expr := do
+  let [te] := tas | throwAt p "`Atomic<T>(v)` takes one type argument"
+  let rn ← atomicData p (← resolveTy te)
+  let some t := atomicElem? rn | throwAt p "internal: atomic type"
+  let [.mk _ none ve] := args | throwAt p "`Atomic<T>(v)` takes the initial value"
+  let v ← elabExpr ve (some t)
+  let tt := Ty.record rn
+  expectTy p exp tt
+  let tmp ← freshTemp
+  let ct := Ty.buf t
+  let cell := Place.var ct tmp .own
+  pure (.block tt [.let p tmp ct true (.sliceOp ct p .bufZeros [] [.lit .u64 1] false),
+                   .expr p (.sliceOp t p (.atomic .swap) [cell] [v] false)]
+    (.record tt rn [.var ct tmp .own]))
+
+/-- `a.load()`, `a.store(v)`, `a.swap(v)`, `a.fetchAdd(v)` (and `fetchSub`, `fetchAnd`,
+`fetchOr`), `a.compareAndSwap(expected, new)` on an `Atomic<T>` (SPEC-v3 §10.12): one atomic
+step each, through `&` (the cell changes in place; it is never shared). -/
+partial def elabAtomicOp? (p : Pos) (recv : Syntax.Expr) (m : String) (args : List Syntax.Arg)
+    (exp : Option Ty) : ElabM (Option Expr) := do
+  let ops : List (String × AtomicOp × Nat) :=
+    [("load", .load, 0), ("store", .swap, 1), ("swap", .swap, 1), ("fetchAdd", .add, 1),
+     ("fetchSub", .sub, 1), ("fetchAnd", .and, 1), ("fetchOr", .or, 1),
+     ("compareAndSwap", .cas, 2)]
+  let some (_, aop, n) := ops.find? (·.1 == m) | return none
+  let st ← get
+  let pr ← tryCatch (some <$> elabPlaceExpr recv) (fun _ => pure none)
+  let some (pl, _) := pr | set st; return none
+  let .record rn := pl.ty | set st; return none
+  let some t := atomicElem? rn | set st; return none
+  if args.length != n || args.any (·.name.isSome) then
+    throwAt p s!"`{m}` on an atomic takes {n} positional argument{if n == 1 then "" else "s"}"
+  let vs ← args.mapM fun a => elabExpr a.value (some t)
+  let cell := Place.field (.buf t) pl rn "cell" 0
+  if aop == .cas then
+    expectTy p exp .bool
+    return some (.sliceOp .bool p (.atomic .cas) [cell] vs false)
+  let e := Expr.sliceOp t p (.atomic aop) [cell] vs false
+  if m == "store" then
+    expectTy p exp .unit
+    return some (.block .unit [.expr p e] (.unit .unit))
+  expectTy p exp t
+  pure (some e)
 
 /-- `ch.send(v)` / `ch.receive()` on a `Channel<T>`: suspend while the channel is full /
 empty (SPEC-v3 §10.2). -/
@@ -6701,9 +6864,13 @@ partial def elabMethod (p : Pos) (recv : Syntax.Expr) (m : String) (args : List 
     if let some e ← elabAwait? p recv args exp then return e
   if m == "start" then
     if let some e ← elabActorStart? p recv args exp then return e
+  if m == "share" then
+    if let some e ← elabLockedNew? p recv args exp then return e
+  if let some e ← elabLockedCall? p recv m args exp then return e
   if let some e ← elabActorSend? p recv m args exp then return e
   if m == "send" || m == "receive" then
     if let some e ← elabChannelOp? p recv m args exp then return e
+  if let some e ← elabAtomicOp? p recv m args exp then return e
   if let some e ← elabTraitMethod? p recv m args exp then return e
   if let some e ← elabExtMethod? p recv m args exp then return e
   if let some e ← elabFloatMethod? p recv m args exp then return e
@@ -8136,6 +8303,9 @@ def elabProgramWith (prog : Syntax.Program) (index : Bool)
     -- task bodies lifted from `spawn { }` and the scheduler operations (SPEC-v3 §10.2)
     let ordered := ordered ++ st.funcs.filter fun f =>
       f.isSuspend && !ordered.any (·.name == f.name)
+    -- the member externs of locked classes (SPEC-v3 §10.12)
+    let ordered := ordered ++ st.funcs.filter fun f =>
+      f.isExtern && f.name.startsWith "clv$locked$" && !ordered.any (·.name == f.name)
     -- lambdas and template copies (SPEC-v3 §3.5), in the order they were made
     let ordered := ordered ++ st.funcs.filter fun f =>
       st.genFuncs.contains f.name && !ordered.any (·.name == f.name)
@@ -8172,7 +8342,7 @@ def elabProgramWith (prog : Syntax.Program) (index : Bool)
         | .enum ed => (s.datas.find? (·.name == ed.name)).toList
         | _ => []) ++ s.datas.filter (fun d =>
           d.name.startsWith "Task$" || d.name.startsWith "ActorRef$" || d.name.startsWith "Channel$"
-          || d.name.startsWith "Tuple$" || d.name.startsWith "Fn<")
+          || d.name.startsWith "Tuple$" || d.name.startsWith "Fn<" || d.name.startsWith "Atomic$" || d.name.startsWith "Locked$")
       funcs := ordered.filter (·.tparams.isEmpty)
       laws
       ctFuncs := s.ctFuncs

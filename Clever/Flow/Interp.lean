@@ -925,7 +925,7 @@ end Mem
 
 The host functions of `Clever/Prelude/io.clv`'s members. Each receives the address of its
 capability's model value and keeps it up to date, as runtime/clever_io.c does: `OutLog`
-`{stream, bytes, lines}`, `InPos {stream, pos}`, `ClockAt {next}`, `RngAt {next}`; a `&Bytes` is `(ptr, len)`. The clock's
+`{stream, bytes, lines}`, `InPos {stream, pos}`, `ClockAt {next, stream}`, `RngAt {next}`; a `&Bytes` is `(ptr, len)`. The clock's
 `n`-th reading is `clock + n`; the `n`-th random word is SplitMix64 of `seed + (n + 1) * γ`. -/
 
 def le64 (bs : ByteArray) (o : Nat) : Nat :=

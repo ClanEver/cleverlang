@@ -207,7 +207,9 @@ partial def inlineBody (m : Module) (depth : Nat) (xs : List Inst) :
         -- never an intrinsic (v1 §8.1): the C printer replaces its body by the instruction
         -- nor the task lock and dispatch (SPEC-v3 §10.9 C5): the C printer gives the lock the
         -- runtime mutex and hands the dispatch to the runtime
-        let lockName := name == "clv$dispatch" ||
+        -- nor an atomic operation (SPEC-v3 §10.12): the C printer makes it one atomic step
+        let lockName := name == "clv$dispatch" || name.startsWith "clv$atomic$" ||
+          name == "clv$locked$lock" || name == "clv$locked$unlock" ||
           ["lock", "unlock", "waitid", "waitptr", "sigid", "sigptr"].any (name == "clv$sched$" ++ ·)
         if depth > 0 && f.hw.isNone && !lockName && cost f.body ≤ 180 && cost f.body ≤ st.budget &&
             f.paramTys.contains .ptr && !hasStackOrLoop f.body then

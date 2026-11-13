@@ -77,14 +77,15 @@ cap class In models InPos {
 
 // ---- time and randomness ----------------------------------------------------------------
 
-// the world's clock: the `n`-th reading (nanoseconds)
-pure extern fun ioClock(n: U64): U64
+// the world's clock: the `n`-th reading (nanoseconds) of clock `stream` (a split clock has
+// two independent sequences of readings)
+pure extern fun ioClock(stream: U64, n: U64): U64
 
-data ClockAt(val next: U64)
+data ClockAt(val next: U64, val stream: U64)
 
 fun ClockAt.now(&mut this): U64 {
-  val t = ioClock(this.next)
-  this = ClockAt(this.next + 1)
+  val t = ioClock(this.stream, this.next)
+  this = ClockAt(this.next + 1, this.stream)
   t
 }
 
@@ -92,6 +93,10 @@ fun ClockAt.now(&mut this): U64 {
 cap class Clock models ClockAt {
   @symbol("clever_io_clock_now")
   extern fun now(&mut this): U64
+
+  // two clocks for two concurrent users (attenuation: consumes this one); the model gives
+  // each its own sequence of readings. The hosts read the time; `next` counts readings.
+  fun split(this): (Clock, Clock) = (Clock(0, 2 * this.stream + 1), Clock(0, 2 * this.stream + 2))
 }
 
 // the world's randomness: the `n`-th random word

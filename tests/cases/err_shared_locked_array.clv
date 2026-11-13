@@ -1,0 +1,9 @@
+// SPEC-v3 §10.12: arrays of locked objects are not built (arrays of heap records)
+locked class C(var b: Buf<U8>) {
+  fun len(): U64 = b.len
+}
+
+export fun f(): U64 {
+  val cs: Array<Locked<C>, 2> = [C(Buf<U8>()).share(), C(Buf<U8>()).share()]
+  0u64
+}

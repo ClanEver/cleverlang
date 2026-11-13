@@ -1,0 +1,5 @@
+// SPEC-v3 §10.12: an atomic is used only through its operations
+export fun f(): U64 {
+  val a = Atomic<U64>(1u64)
+  a.cell.len
+}

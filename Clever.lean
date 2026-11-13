@@ -28,6 +28,8 @@ import Clever.Core.Caps
 import Clever.Flow.IR
 import Clever.Flow.ParThunk
 import Clever.Flow.Heap
+import Clever.Flow.Atomic
+import Clever.Flow.Locked
 import Clever.Flow.Lower
 import Clever.Flow.Scalarize
 import Clever.Flow.LegalizeLimb

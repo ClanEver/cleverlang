@@ -1234,6 +1234,7 @@ partial def compileExpr2 (fc : FCtx) : Expr → CM CE
              stable := !fc.assigned.contains p.root }
     | op, _, _ =>
       if op.isRaw then throw "LeanModel: unsafe code is not modelled (SPEC-v3 §11.4: its model runs over the memory of Backend/LeanModel/Mem.lean, U2)"
+      if op.isAtomic then throw "LeanModel: shared state (Atomic<T>, SPEC-v3 §10.12) is not modelled"
       throw s!"LeanModel: malformed slice operation of type {ty}"
   | e => throw s!"LeanModel: internal error: expression {repr e |>.pretty 60}"
 
@@ -3160,6 +3161,8 @@ def lemmaOrder (laws : List LawPart) : List LawPart := Id.run do
 /-- Build the parts of the Lean 4 model (namespace `moduleName`) of the program; see the
 module documentation for the encoding. -/
 def modelParts (p : Core.Program) (moduleName : String) : Except String ModelParts := do
+  if p.funcs.any (·.name.startsWith "clv$locked$") then
+    throw "LeanModel: shared state (locked classes, SPEC-v3 §10.12) is not modelled"
   let p := dropSuspend p
   let modName := quoteIdent moduleName
   -- the functions of constants computed at compile time are modelled too (v2 §3.3)

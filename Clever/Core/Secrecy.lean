@@ -384,6 +384,10 @@ partial def exprCore (e : Expr) : M (Expr × Labels) := do
       if sec (al 0) || sec (al 1) then reject "no secret addresses" "secret address, offset or size of unsafe memory"
       if op == .rawStore && sec (al 2) then reject "no leak by typing" "secret value stored into unsafe memory"
       pure (e', .pub)
+    -- an atomic (SPEC-v3 §10.12) holds public values: other tasks read it
+    | .atomic _ =>
+      if sec (al 0) || sec (al 1) then reject "no leak by typing" "secret value stored into an Atomic (it is shared with other tasks)"
+      pure (e', .pub)
   -- sum types (SPEC-v3 §1): every field of a variant is public (Elab rejects `Secret` in a
   -- variant field), so the tag a `when` branches on is public
   | .construct t v args =>

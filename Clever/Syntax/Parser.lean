@@ -1839,27 +1839,30 @@ partial def parseDecl : P Decl := do
     unless (tokAt s (s.i + 1)).tok == .ident "class" do
       expected "a declaration (`value` must be followed by `class`)"
     return .data (← parseValueClass)
-  | .ident "actor" =>
-    -- `actor class Name(var f: T, ..) { fun m(..) .. }` (SPEC-v3 §10.1)
+  | .ident "actor" | .ident "locked" =>
+    -- `actor class Name(var f: T, ..) { fun m(..) .. }` (SPEC-v3 §10.1), and `locked class`,
+    -- whose members run on the caller's thread under the object's lock (§10.12)
+    let kind := if t.tok == .ident "locked" then "locked" else "actor"
     let s ← get
     unless (tokAt s (s.i + 1)).tok == .ident "class" do
-      expected "a declaration (`actor` must be followed by `class`)"
+      expected s!"a declaration (`{kind}` must be followed by `class`)"
     bump_; bump_
-    let (_, name) ← expectIdent "an actor class name after `actor class`"
-    expect_ .lparen s!"`(` and the state of `actor class {name}` (`actor class {name}(var f: T, ...)`)"
+    let (_, name) ← expectIdent s!"a class name after `{kind} class`"
+    expect_ .lparen s!"`(` and the state of `{kind} class {name}` (`{kind} class {name}(var f: T, ...)`)"
     let fields ← withNl true (commaList .rparen parseField)
     skipNls
-    expect_ .lbrace s!"`{"{"}` and the members of `actor class {name}`"
+    expect_ .lbrace s!"`{"{"}` and the members of `{kind} class {name}`"
     let mut ms : Array FunDecl := #[]
     repeat
       skipSeps
       let n ← peek
       if n.tok == .rbrace then bump_; break
-      if n.tok == .eof then failAt n.pos s!"expected `{"}"}` to close `actor class {name}`"
+      if n.tok == .eof then failAt n.pos s!"expected `{"}"}` to close `{kind} class {name}`"
       unless n.tok == .kw .fun do
-        failAt n.pos s!"a member of `actor class {name}` is `fun m(..)`"
+        failAt n.pos s!"a member of `{kind} class {name}` is `fun m(..)`"
       ms := ms.push (← parseFun n.pos false false)
-    return .data { pos := t.pos, name, fields, isActor := true, actorMembers := ms.toList }
+    return .data { pos := t.pos, name, fields, isActor := true, isLocked := kind == "locked",
+                   actorMembers := ms.toList }
   | .ident "pure" =>
     -- `pure extern fun` (SPEC-v3 §4.5); `pure` is contextual here
     let s ← get
@@ -1945,7 +1948,7 @@ def startsDeclAt (s : PState) (k : Nat) : Bool :=
   | .kw .const | .kw .data | .kw .fun | .kw .export | .kw .extern | .kw .law | .kw .enum => true
   | .attr a _ => a != "unroll" && a != "rolled"
   | .ident "module" | .ident "instance" | .ident "trait" | .ident "impl" => (n matches .ident _)
-  | .ident "actor" | .ident "value" | .ident "cap" => n == .ident "class"
+  | .ident "actor" | .ident "locked" | .ident "value" | .ident "cap" => n == .ident "class"
   | .ident "partial" | .ident "inline" | .ident "pure" | .ident "comptime" | .ident "kernel"
   | .ident "operator" | .ident "macro" | .ident "suspend" => n == .kw .fun || n == .kw .extern || n == .ident "partial"
   | .ident "unsafe" => n == .kw .fun || n == .ident "partial"
@@ -1999,7 +2002,7 @@ def startsDecl : P Bool := do
   | .kw .const | .kw .data | .kw .fun | .kw .export | .kw .extern | .kw .law | .kw .enum => true
   | .attr a _ => a != "unroll" && a != "rolled"
   | .ident "module" | .ident "instance" | .ident "trait" | .ident "impl" => (n matches .ident _)
-  | .ident "actor" | .ident "value" => n == .ident "class"
+  | .ident "actor" | .ident "locked" | .ident "value" => n == .ident "class"
   | .ident "partial" | .ident "inline" | .ident "pure" | .ident "comptime"
   | .ident "operator" | .ident "macro" | .ident "suspend" => n == .kw .fun || n == .kw .extern || n == .ident "partial"
   | .ident "unsafe" => n == .kw .fun || n == .ident "partial"

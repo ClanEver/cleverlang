@@ -1,0 +1,1 @@
+err_shared_locked_start.clv:7:11: `C` is a `locked class`: share it with `C(..).share()` (SPEC-v3 §10.12)

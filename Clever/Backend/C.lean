@@ -1,4 +1,6 @@
 import Std.Data.HashMap
+import Clever.Flow.Atomic
+import Clever.Flow.Locked
 import Clever.Flow.IR
 import Clever.Prim.Hw
 
@@ -1418,7 +1420,13 @@ def emitCWith (dialect : Dialect) (m : Flow.Module) (count : Bool := false)
       | "clv$sched$sigid" => some "clv_tasks_signal(KEY);"
       | "clv$sched$sigptr" => some "clv_tasks_signal((uint64_t)(uintptr_t)KEY);"
       | _ => none
-    if let (true, some call0) := (tasksPar, rtCall) then
+    let pnames := f.params.map fun k => ((locals.get? k).map lname).getD "0"
+    if let (false, some body) := (wasm, (Atomic.cBody? f.name pnames).orElse fun _ => Locked.cBody? f.name pnames) then
+      -- an operation of `Atomic<T>` (SPEC-v3 §10.12): the C11 builtin, on every native build
+      let sig ← signature cname f locals
+      bodies := bodies ++ [s!"/* Flow function {f.name}: one atomic step (SPEC-v3 §10.12) */",
+        sig ++ " {", "  " ++ body, "}", ""]
+    else if let (true, some call0) := (tasksPar, rtCall) then
       let sig ← signature cname f locals
       let key := match f.params[1]? with
         | some k => ((locals.get? k).map lname).getD "0"

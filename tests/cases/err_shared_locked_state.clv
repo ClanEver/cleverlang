@@ -1,0 +1,9 @@
+// SPEC-v3 §10.12: the state of a locked class holds no atomic or locked object
+locked class C(var a: Atomic<U64>) {
+  fun get(): U64 = 0u64
+}
+
+export fun f(): U64 {
+  val c = C(Atomic<U64>(0u64)).share()
+  0u64
+}

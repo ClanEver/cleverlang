@@ -6,6 +6,8 @@ import Clever.Core.Walk
 import Clever.Flow.IR
 import Clever.Flow.ParThunk
 import Clever.Flow.Heap
+import Clever.Flow.Atomic
+import Clever.Flow.Locked
 import Clever.Flow.HeapEnum
 import Clever.Flow.Coro
 import Clever.Flow.ExpandCost
@@ -690,7 +692,7 @@ partial def pureE : Core.Expr → Bool
   | .ite _ c a b => pureE c && pureE a && pureE b
   | .prim _ _ as | .tuple _ as => as.all pureE
   | .ofPlace _ p => placePure p
-  | .sliceOp _ _ op ps as _ => !op.writes && ps.all placePure && as.all pureE
+  | .sliceOp _ _ op ps as _ => !op.writes && !op.isAtomic && ps.all placePure && as.all pureE
   | .construct _ _ as => as.all pureE
   | .variantField _ x _ _ => pureE x
   | .unwrapFail .. => true
@@ -1059,6 +1061,7 @@ partial def scalar (e : Core.Expr) : M (Option Operand) := do
   | .sliceOp t pos op places args chk => atSite pos (exprText 4 e) do
     if op.isBuf then bufOp t op places args
     else if op.isRaw then rawOp t op args
+    else if op.isAtomic then atomicOp t op places args
     else sliceOp op places args chk
   | .construct .. => fail "aggregate expression in scalar position"
   | .variantField t x v k =>
@@ -1248,6 +1251,27 @@ partial def rawOp (t : Ty) (op : Core.SliceOp) (args : List Core.Expr) : M (Opti
     emit (.addr d { base := p, index := some k, scale := 1 })
     pure (some (.local d))
   | _, _ => fail "unsafe operation: bad arguments"
+
+/-- An operation of `Atomic<T>` (SPEC-v3 §10.12) on element 0 of its cell (a `Buf` place):
+a call of the `Flow.Atomic` helper of its operation and width. -/
+partial def atomicOp (t : Ty) (op : Core.SliceOp) (places : List Core.Place) (args : List Core.Expr) :
+    M (Option Operand) := do
+  let .atomic aop := op | fail "atomic operation expected"
+  let [p] := places | fail "an atomic operation takes its cell"
+  let .buf et := p.ty | fail s!"atomic operation on a value of type {p.ty}"
+  let w ← match ← elemSize et with
+    | 4 => pure W.w32
+    | 8 => pure W.w64
+    | n => fail s!"atomic operation on {n}-byte elements"
+  let .mem a ← placeLoc p | fail "an atomic's cell that is not in memory"
+  let h ← cellHandle a
+  let at_ ← fresh .ptr "cell"
+  emit (.addr at_ { base := h, offset := Heap.offData })
+  let vs ← args.mapM fun x => do need (← scalar x)
+  let d ← fresh (if aop == .cas then .bv .w1 else .bv w) "atomic"
+  emit (.call .direct [d] (Atomic.fnName aop w) (.local at_ :: vs))
+  let _ := t
+  pure (some (.local d))
 
 /-- The slice operations of v1 §3 (`Core.SliceOp`). -/
 partial def sliceOp (op : Core.SliceOp) (places : List Core.Place) (args : List Core.Expr)
@@ -1747,6 +1771,14 @@ partial def aggInto (e : Core.Expr) (dst : Addr) (isFresh : Bool) : M Unit := do
     let offs ← fieldOffs rname
     for (fe, off) in fields.zip offs do
       elemInto fe (addOffset dst off) isFresh
+    -- a locked object's state (SPEC-v3 §10.12): its heap values made unique as it is made,
+    -- so no block is shared between the state and its maker
+    if rname.startsWith "Locked$" then
+      for (o, esz) in Locked.heapLeaves (← read).env (.record rname) do
+        let h ← cellHandle (addOffset dst o)
+        let u ← fresh .ptr "unique"
+        emit (.call .direct [u] Heap.uniqueFn [h, .imm .w64 esz])
+        emit (.store .w64 (addOffset dst o) (.local u))
   | .arrayLit t elems =>
     let some (et, _) := t.array? | fail "array literal of non-array type"
     let sz ← sizeOf et
@@ -2790,13 +2822,17 @@ def lowerProgramWith (p : Core.Program) (unroll : Bool := false) (unrollInnermos
       f.isExport && (f.ret.isHeap || f.params.any fun q => q.mode == .own && q.ty.isHeap)
     let crosses := p.funcs.any fun f => f.isExtern && f.isSuspend &&
       (f.ret.isHeap || f.params.any (·.ty.isHeap))
+    let locked := p.datas.any (·.name.startsWith "Locked$")
     let extra := Heap.helpers sites.size ++ (if hostAbi then Heap.abiFuncs else []) ++
-      (if crosses then Heap.taskHelpers else []) ++
+      (if crosses || locked then Heap.taskHelpers else []) ++
       (if ctx.heapTb.heap.isEmpty then [] else HeapEnum.funcs ctx.heapTb)
     datas := datas ++ [Heap.emptyData] ++ ctx.lits.map (fun (bs, n) => Heap.litData n bs) ++
       HeapEnum.nilDatas ctx.heapTb
     fs := fs ++ (extra.map fun g => (g, ({} : Notes))).toArray
     sites := sites.push site
+  -- the operations of `Atomic<T>` the program calls (SPEC-v3 §10.12)
+  let called := fs.toList.flatMap fun (g, _) => Atomic.calledNames g.body
+  fs := fs ++ ((Atomic.funcsFor called).map fun g => (g, ({} : Notes))).toArray
   let limits : Clever.Flow.Limits :=
     match p.heapLimit with
     | some h => { heap := h }
@@ -2817,6 +2853,8 @@ def lowerProgramWith (p : Core.Program) (unroll : Bool := false) (unrollInnermos
           heapFields := (d.fields.zip (Core.fieldOffsets env d)).filterMap fun (fd, o) =>
             if fd.ty.isHeap then some (o, flatEsz env fd.ty) else none }
     else none
+  -- locked classes (SPEC-v3 §10.12): the bodies of the member externs
+  let m ← Locked.run env m
   let m ← Coro.run m susp tasks p.concSeed actors
   pure (m,
         { assumed := fs.toList.flatMap (·.2.assumed)

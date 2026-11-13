@@ -1,0 +1,42 @@
+// SPEC-v3 §10.12: the operations of `Atomic<T>` on U64, I64, U32 and I32, one thread, and
+// atomics shared by tasks (sums: the same for every schedule).
+
+export fun ops64(x: U64): U64 {
+  val a = Atomic<U64>(x)
+  val old = a.swap(x *% 3u64)
+  val hit = a.compareAndSwap(x *% 3u64, x +% 11u64)
+  val miss = a.compareAndSwap(x, 5u64)
+  val f1 = a.fetchAdd(7u64)
+  val f2 = a.fetchSub(2u64)
+  val f3 = a.fetchAnd(65535u64)
+  val f4 = a.fetchOr(256u64)
+  a.store(a.load() *% 5u64)
+  (if (hit) 1u64 else 0u64) +% (if (miss) 2u64 else 0u64) +% old *% 3u64 +% f1 *% 5u64 +%
+    f2 *% 7u64 +% f3 *% 11u64 +% f4 *% 13u64 +% a.load() *% 17u64
+}
+
+export fun ops32(x: U32): U64 {
+  val a = Atomic<U32>(x)
+  val b = Atomic<I32>(0i32)
+  a.fetchAdd(4000000000u32)
+  b.fetchSub(5i32)
+  val s = b.swap(-7i32)
+  val c = Atomic<I64>(-1i64)
+  c.fetchAnd(255i64)
+  a.load().toU64() *% 1000u64 +% s.toI64().truncU64() +% c.load().truncU64() *% 7u64 +%
+    b.load().toI64().truncU64()
+}
+
+fun bump(a: &Atomic<U64>, n: U64) {
+  for (i in 0u64 until n) { a.fetchAdd(i) }
+}
+
+export suspend fun tasks(n: U64): U64 {
+  val a = Atomic<U64>(0u64)
+  scope {
+    spawn { bump(a, n) }
+    spawn { bump(a, n) }
+    spawn { bump(a, n) }
+  }
+  a.load()
+}

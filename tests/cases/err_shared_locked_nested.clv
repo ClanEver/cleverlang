@@ -1,0 +1,14 @@
+// SPEC-v3 §10.12: no lock is taken inside a lock
+locked class C(var n: U64) {
+  fun get(): U64 = n
+}
+
+locked class D(var m: U64) {
+  fun peek(c: &Locked<C>): U64 = m
+}
+
+export fun f(): U64 {
+  val c = C(1u64).share()
+  val d = D(2u64).share()
+  d.peek(c)
+}

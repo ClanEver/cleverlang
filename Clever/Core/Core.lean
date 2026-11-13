@@ -275,6 +275,11 @@ def Intrinsic.ofName? : String → Option Intrinsic
   | "uabs" => some .uabs
   | _ => none
 
+/-- The operations of `Atomic<T>` (SPEC-v3 §10.12), each one atomic step. -/
+inductive AtomicOp where
+  | load | swap | add | sub | and | or | cas
+  deriving Repr, BEq, Inhabited
+
 /-- Operations on slice places (v1 §3). `places` and `args` of `Expr.sliceOp` are listed
 per constructor; `off` is a `U64` offset. All traps are `outOfBounds`, and happen after the
 places and arguments are evaluated, left to right (places first). -/
@@ -355,6 +360,11 @@ inductive SliceOp where
   | rawStore
   /-- `p.offset(k)`: args `[p, k : U64]`; the address `p + k`. Pure. -/
   | rawOffset
+  /-- An operation of `Atomic<T>` (SPEC-v3 §10.12) on element 0 of the `Buf` place `[cell]`
+  (an atomic's cell, never shared), one atomic step: `load` args `[]`; `swap`, `add`, `sub`,
+  `and`, `or` args `[v]`, the old value; `cas` args `[expected, new]`, whether it stored.
+  Not a write of the place (the cell is changed through `&`), but never pure. -/
+  | atomic (op : AtomicOp)
   deriving Repr, BEq, Inhabited
 
 /-- Does the operation write its first place? -/
@@ -368,6 +378,11 @@ def SliceOp.writes : SliceOp → Bool
 /-- An operation of unsafe code (SPEC-v3 §11.4)? -/
 def SliceOp.isRaw : SliceOp → Bool
   | .rawAlloc | .rawFree | .rawLoad | .rawStore | .rawOffset => true
+  | _ => false
+
+/-- An operation of `Atomic<T>` (SPEC-v3 §10.12)? -/
+def SliceOp.isAtomic : SliceOp → Bool
+  | .atomic _ => true
   | _ => false
 
 /-- A `Buf` operation (SPEC-v3 §2.2)? -/

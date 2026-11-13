@@ -1,0 +1,74 @@
+// SPEC-v3 §10.12: atomics and a locked class shared by four tasks. Every result is the same
+// for every schedule (the counts are sums; the locked object's history is any interleaving of
+// whole calls, and these results do not depend on which).
+
+fun bump(a: &Atomic<U64>, n: U64) {
+  for (i in 0u64 until n) { a.fetchAdd(1u64) }
+}
+
+// an increment by compare-and-swap, retried until it lands
+fun casBump(a: &Atomic<U64>, n: U64) {
+  for (i in 0u64 until n) {
+    var done = false
+    for (t in 0u64 until 1000000000u64) {
+      val v = a.load()
+      if (a.compareAndSwap(v, v + 1u64)) { done = true; break }
+    }
+  }
+}
+
+export suspend fun atomics(n: U64): U64 {
+  val a = Atomic<U64>(0u64)
+  val b = Atomic<U64>(0u64)
+  scope {
+    spawn { bump(a, n) }
+    spawn { bump(a, n) }
+    spawn { casBump(b, n) }
+    spawn { casBump(b, n) }
+  }
+  a.load() * 1000000u64 + b.load()
+}
+
+locked class Ledger(var total: U64, var calls: U64, var log: Buf<U8>, var last: Buf<U8>) {
+  fun add(v: U64) {
+    total = total + v
+    calls = calls + 1u64
+  }
+  // the caller's bytes appended to the log
+  fun note(b: &Bytes) { log.append(b) }
+  // an owned buffer kept whole: unique when the call ends, so the caller's copy is its own
+  fun keep(b: Buf<U8>) { last = b }
+  // a share of the state as the result: unique before the lock is released
+  fun lastOne(): Buf<U8> = last.share()
+  fun copyLog(out: &mut Buf<U8>) { out.append(log) }
+  fun summary(): U64 = total * 1000000u64 + calls * 100u64 + log.len
+}
+
+fun use(l: &Locked<Ledger>, id: U64, n: U64) {
+  var tag = Bytes()
+  tag.push((97u64 + id).truncU8())
+  for (i in 0u64 until n) {
+    l.add(i)
+    if (i % 4u64 == 0u64) {
+      l.note(tag)
+      var b = Buf<U8>()
+      b.push(i.truncU8())
+      val mine = b.share()
+      l.keep(b)
+      val got = l.lastOne()
+      var out = Buf<U8>()
+      l.copyLog(out)
+    }
+  }
+}
+
+export suspend fun locked(n: U64): U64 {
+  val l = Ledger(0u64, 0u64, Buf<U8>(), Buf<U8>()).share()
+  scope {
+    spawn { use(l, 0u64, n) }
+    spawn { use(l, 1u64, n) }
+    spawn { use(l, 2u64, n) }
+    spawn { use(l, 3u64, n) }
+  }
+  l.summary() * 10u64 + l.lastOne().len
+}

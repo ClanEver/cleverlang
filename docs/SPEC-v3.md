@@ -4723,6 +4723,127 @@ can exceed a limit that the sequential reading (§10.4) stays under.
 
 ---
 
+### 10.12 Shared state: locked classes and atomics (stream `shared`, design 2026-11-13)
+
+**Why.** Share-nothing tasks (§10.2) make every touch of another task's data a message. For a
+key-value server with random keys that is most commands: `apps/kv`'s sharded mode
+(`--threads N`, one shard per loop, cross-shard commands sent as frames over socket pairs)
+peaked at 2 loops (2.79M ops/s with 16-command pipelines on the 18-core host) and slowed
+with more (8 loops: 1.66M), while Garnet, whose threads run their own clients' commands on
+one shared store, reached 5.5M on 8 cores (Linux VM). Counters, caches, pools, rate limiters,
+histograms and the runtime's own queues need the same thing: state that several threads
+change in place. This section adds it without a new memory model.
+
+**Surface.**
+
+```kotlin
+locked class Shard(var t: Table, var hits: U64) {
+  fun get(k: &Bytes, out: &mut Buf<U8>) { .. }     // borrows: the caller waits
+  fun put(k: &Bytes, v: &Bytes): Bool { .. }
+}
+
+val s = Shard(newTable(1u64), 0u64).share()        // Locked<Shard>: an id, shareable
+scope {
+  spawn { s.put(b"a", b"1") }                      // takes s's lock, runs on this thread
+  spawn { var out = Buf<U8>(); s.get(b"a", out) }
+}
+
+val n = Atomic<U64>(0u64)                          // shareable
+n.fetchAdd(1u64); n.load(); n.store(5u64); n.compareAndSwap(5u64, 6u64)
+```
+
+- `locked class A(var ..) { fun .. }` is an `actor class` (§10.2) whose members run **on the
+  calling thread under the object's lock** instead of as messages: `A(..).share()` gives a
+  `Locked<A>`, and `r.m(args)` locks, runs member `m` against the state, unlocks and
+  returns. It is not a suspension point, so any code may call it (logic and `partial`
+  functions too: a locked call is a function of the state, §10.3), not only `suspend` code.
+- `Atomic<T>` for `T` in `U64`, `I64`, `U32`, `I32`: `load`, `store`, `swap`,
+  `fetchAdd`, `fetchSub`, `fetchAnd`, `fetchOr`, `compareAndSwap(expected, new): Bool`, all
+  sequentially consistent.
+- `Locked<A>` and `Atomic<T>` are **shareable**: they may be `&`-captured by any number of
+  tasks of a scope and passed to and held by suspend functions, tasks, actors and records
+  (like `ActorRef<A>`, §10.11); every other rule of §10.2 stands.
+
+**Rules** (as built).
+
+- A member's parameters may be scalars, owned values, `&` and `&mut` borrows of the
+  caller's values (the caller waits for the call, so a borrow outlives it); its result is a
+  scalar, `Unit`, `Bytes` or a `Buf` of scalars. A member is a plain `fun` (no `suspend`,
+  `partial`, `export`, `extern`; §10.2's rule for actor members), so every call ends.
+- **No heap block is shared between the state and anything else when the lock is
+  released.** The member's glue makes every heap value of the state unique
+  (`clv$buf$unique`) after the member returns and before it unlocks, and `share()` makes
+  the state's values unique as the object is made. So whatever a member does, also through
+  the functions it calls (keeps an argument, returns `state.share()`, writes a share of the
+  state into an out-parameter), the caller and the state end up with blocks of their own: a
+  count is only touched by the thread that holds the lock or by the task that owns the block,
+  and the counts stay non-atomic. A block shared by two fields of one state is copied by the
+  rule (a cost, not an error).
+- **No lock inside a lock.** A member takes no `Locked<_>` or `Atomic<_>` parameter and the
+  state holds none, so no thread waits for a lock while holding one.
+- The state holds scalars, flat heap values and records and arrays of those.
+- `Locked<A>` is the record `Locked$A` (a lock word, then `A`'s state), kept where its maker
+  keeps it; tasks reach it through `&` (structured concurrency, §10.2, makes the maker
+  outlive them, and a borrowed value does not move). Its fields are not readable.
+- **Not built:** arrays (and tuples) of locked objects and atomics, like every array of a
+  record holding heap values (`apps/kv` keeps its 16 stripes in a record); a locked object
+  made from anything but its state written out (`A(..).share()`); `Atomic<Bool>`.
+
+**Semantics.** A locked member call is **one atomic step** of the deterministic scheduler
+(§10.3): the member runs to its end with no other task running, exactly as an actor runs one
+message. An `Atomic` operation is one atomic step too. So the reference interpreter needs no
+lock (a non-suspend call is never interleaved) and the claims of §10.3 extend unchanged: with
+only tasks, results are schedule-independent; with actors, channels, locked classes or
+atomics, a native run is *some* schedule of the seeded scheduler. Laws see a member as the
+logic function it is (`A$m`, with the state as `&mut` parameters, §10.2) and a `Locked<A>`'s
+history as a sequence of such calls.
+
+**What is proven, what is trusted.**
+
+- Each member is ordinary Clever: its laws (e.g. `apps/kv`'s table against its `Map` model)
+  hold per call. A program whose shared state is `Locked<_>` and `Atomic<_>` behaves as some
+  interleaving of whole calls (linearizability is the semantics, not a theorem per program).
+- A striped structure (`apps/kv/stripes.clv`: 16 `Locked<Stripe>`, each `table.clv`'s
+  `Table` with its laws against the `Map` model) holds disjoint keys, because a key's stripe
+  is a function of the key (`shardOf`): every command of one key reaches one table, so the
+  key space is the union of the stripes' maps. That argument is written here, not yet as a
+  law over the stripes' models (a `lib/std/striped.clv` with it is not built).
+- **Trusted** (the assumptions the executor's lock, §10.11, already rests on): the C lock of
+  `clv$locked$lock`/`unlock` excludes and orders (acquire/release), and the C compiler's
+  `__atomic` builtins are sequentially consistent. Tested by ThreadSanitizer and on the
+  seeded scheduler (`tests/sim/run.sh`). The trust report does not list them yet.
+- Not claimed: fairness (a lock may starve a thread), progress under a member that runs
+  forever (members are total), anything about lock-free structures (not offered).
+
+**Lowering.** `A(..).share()` is the record `Locked$A` with the lock word 0, its heap
+values made unique as it is stored (`Lower`). `r.m(args)` is a call of the extern
+`clv$locked$A$m(&r, args)` (`Elab`), to which `Flow/Locked.lean` gives its body:
+`clv$locked$lock(&r)`, a call of `A$m` with `&mut` places of the state's fields, the state's
+heap values made unique, `clv$locked$unlock(&r)`. The two lock functions do nothing in Flow
+(every Flow host runs one thread and a call never yields); the C backend prints a
+test-and-test-and-set lock (acquire exchange, relaxed spinning, `sched_yield` after 256
+spins, release store). `Atomic<T>` is the record `Atomic$T` of one `Buf<T>` cell, never
+shared; its operations are the Core slice operation `atomic` on the cell, lowered to the
+Flow functions `clv$atomic$<op>$<bits>` (`Flow/Atomic.lean`), plain operations in Flow and
+`__atomic_*` builtins with sequential consistency in C (wasm keeps the Flow bodies). The
+optimizer never inlines the lock and atomic functions.
+
+**Tests.** `shared_atomic` (every operation on U64, U32, I32 and I64 against a Python
+model, and sums from three tasks) and `shared_locked` (members with scalar, borrowed, owned
+and out-parameter heap arguments and a heap result, on one task and from three; a buffer
+kept by the state and changed by the caller afterwards) on every host;
+`tests/sim/shared.clv` (fetch-add and compare-and-swap counters and a locked ledger from four
+tasks) natively on 1, 4 and 16 threads, at -O3, under ThreadSanitizer and on the seeded
+scheduler, 20 runs each, against the interpreter; `apps/kv`'s TCP tests on the striped
+table. Errors: `err_shared_atomic_field`, `err_shared_atomic_type`,
+`err_shared_locked_field`, `err_shared_locked_start`, `err_shared_locked_nested`,
+`err_shared_locked_state`, `err_shared_locked_array`.
+
+**Stages.** S1 `Atomic<T>` and S2 `locked class` are built as described. S3 (a striped
+map in `lib/std` with its law) is not built; `apps/kv` has its own stripes. S4: `apps/kv`
+`--threads N` runs N event loops on 16 locked stripes (`apps/kv/README.md` has the
+measurements against Garnet, Valkey and the share-nothing `--shards N`).
+
 ## 11. js: JS target, unsafe code, assembly validation
 
 Owner: `js`.

@@ -1,0 +1,52 @@
+// SPEC-v3 §10.12: a locked class: members with scalar, borrowed, owned and out-parameter
+// heap arguments, a heap result, called from plain functions, on one task and from three.
+
+locked class Book(var total: U64, var calls: U64, var log: Buf<U8>, var last: Buf<U8>) {
+  fun add(v: U64) {
+    total = total + v
+    calls = calls + 1u64
+  }
+  fun note(b: &Bytes) { log.append(b) }
+  fun keep(b: Buf<U8>) { last = b }
+  fun lastOne(): Buf<U8> = last.share()
+  fun copyLog(out: &mut Buf<U8>) { out.append(log) }
+  fun summary(): U64 = total * 1000000u64 + calls * 1000u64 + log.len
+}
+
+fun use(b: &Locked<Book>, id: U64, n: U64): U64 {
+  var tag = Bytes()
+  tag.push((97u64 + id).truncU8())
+  var seen = 0u64
+  for (i in 0u64 until n) {
+    b.add(i)
+    b.note(tag)
+    var k = Buf<U8>()
+    k.push(i.truncU8())
+    k.push(id.truncU8())
+    val mine = k.share()
+    b.keep(k)
+    // the kept buffer is the state's own: changing ours does not change it
+    var again = mine.share()
+    again.push(9u8)
+    seen = seen + b.lastOne().len
+  }
+  var out = Buf<U8>()
+  b.copyLog(out)
+  seen * 1000u64 + out.len
+}
+
+export fun one(n: U64): U64 {
+  val b = Book(0u64, 0u64, Buf<U8>(), Buf<U8>()).share()
+  val r = use(b, 0u64, n)
+  r * 1000000000u64 + b.summary()
+}
+
+export suspend fun three(n: U64): U64 {
+  val b = Book(5u64, 0u64, Buf<U8>(), Buf<U8>()).share()
+  scope {
+    spawn { use(b, 0u64, n) }
+    spawn { use(b, 1u64, n) }
+    spawn { use(b, 2u64, n) }
+  }
+  b.summary() * 10u64 + b.lastOne().len
+}

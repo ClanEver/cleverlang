@@ -486,6 +486,9 @@ class Runner:
         # SPEC-v3 §11.4: unsafe code is not in the Lean model yet (its memory model is U2)
         if any(c[0] in unsafe for c in calls):
             return cell.skip("unsafe code")
+        # SPEC-v3 §10.12: shared state (atomics, locked classes) is not in the Lean model yet
+        if re.search(r"\bAtomic<|\blocked class\b", open(src).read()):
+            return cell.skip("shared state")
         if calls and not kept:
             if any(c[0] in fragment for c in calls):
                 return cell.skip("program fragment")

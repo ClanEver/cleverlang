@@ -1,0 +1,1 @@
+err_shared_locked_array.clv:7:11: not implemented yet: a record holding heap values inside an array or a tuple (Array<Locked$C, 2>)
