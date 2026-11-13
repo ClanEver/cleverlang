@@ -245,8 +245,8 @@ fun rehash(t: &mut Table, slots: U64) {
   ix.storeLe64(hUsed, n)
   ix.storeLe64(hGarbage, hdr(t, hGarbage))
   ix.storeLe64(hExpires, hdr(t, hExpires))
-  t.ix.clear()
-  t.ix.append(ix)
+  // the new index replaces the old one (a record is assigned whole; the old block is freed)
+  t = Table(ix, t.ar.share())
 }
 
 // makes room for one more key
@@ -272,8 +272,7 @@ fun compact(t: &mut Table) {
       setSlot(t, i, (w & 18374686479671623680u64) | ne)
     }
   }
-  t.ar.clear()
-  t.ar.append(ar)
+  t = Table(t.ix.share(), ar)
   setHdr(t, hGarbage, 0u64)
 }
 
@@ -326,11 +325,9 @@ fun set(t: &mut Table, k: &Bytes, koff: U64, klen: U64, v: &Bytes, voff: U64, vl
 // every key removed; the seed kept
 fun clearAll(t: &mut Table) {
   val seed = hdr(t, hSeed)
-  val ix = newIndex(8u64, seed)
-  t.ix.clear()
-  t.ix.append(ix)
-  t.ar.clear()
-  t.ar.pushLe64(0u64)
+  var ar = Bytes()
+  ar.pushLe64(0u64)
+  t = Table(newIndex(8u64, seed), ar)
 }
 
 // Active expiry: looks at up to `n` slots from the cursor and deletes the expired keys

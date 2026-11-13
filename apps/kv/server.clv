@@ -106,8 +106,7 @@ fun poolMaybeCompact(pl: &mut Pool) {
       poolSetRef(pl, id, n, l)
     }
   }
-  pl.bytes.clear()
-  pl.bytes.append(fresh)
+  pl = Pool(pl.ix.share(), fresh)
   pl.ix.storeLe64(0u64, 0u64)
 }
 

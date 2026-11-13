@@ -3,7 +3,9 @@
 # Takes the host benchmark lock (retrying every 30 s) and runs each configuration only when
 # the 1-minute load is below 8, recording the load before every run. Persistence is off on
 # every server. For each server configuration: `redis-benchmark -t set,get,incr,lpush,mget
-# -n 1000000 -r 100000 -c 50 --threads 4 --csv` with -P 1 and -P 16, then memory per key:
+# -n 1000000 -r 100000 -c 50 --threads 4 --csv` with -P 1 and -P 16 (10,000,000 requests: a
+# million pipelined ones take under a second, which redis-benchmark times in milliseconds),
+# then memory per key:
 # RSS after loading 1,000,000 keys (`key:N` -> 16-byte value, pipelined with redis-cli --pipe)
 # minus RSS before, divided by the keys. Results: OUT_DIR/results.csv and memory.csv.
 set -u
@@ -55,7 +57,8 @@ for c in "${configs[@]}"; do
     waitload
     l=$(load)
     eval start $cmd || continue
-    $RB -p $port -t set,get,incr,lpush,mget -n 1000000 -r 100000 -c 50 -P $P --threads 4 --csv 2> /dev/null \
+    n=1000000; [ $P = 16 ] && n=${N16:-10000000}   # P16 at 1M requests is too short to time
+    $RB -p $port -t set,get,incr,lpush,mget -n $n -r 100000 -c 50 -P $P --threads 4 --csv 2> /dev/null \
       | tail -n +2 | tr -d '"' | while IFS=, read -r test rest; do echo "$name,$conf,$P,$l,$test,$rest"; done >> "$OUT/results.csv"
     stop
   done

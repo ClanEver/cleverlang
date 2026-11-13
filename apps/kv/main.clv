@@ -288,6 +288,9 @@ partial fun dataLoop(net: &mut Net, clock: &mut Clock, fs: &mut Fs, err: &mut Ou
     setConn(cs, links[2u64 * k + 1u64], connOpen)
   }
   var pl = newPool()
+  // the links' unparsed input apart from their pending output, so appends to one never
+  // copy the other
+  var pin = newPool()
   var rb = Bytes.zeros(cfg[sChunk])
   var wb = Bytes()
   var aof = Bytes()
@@ -305,7 +308,7 @@ partial fun dataLoop(net: &mut Net, clock: &mut Clock, fs: &mut Fs, err: &mut Ou
       if (connFlags(cs, h) != 0u64) {
         if (fl & 2u64 != 0u64) { writable(net, cs, pl, cfg, stats, h) }
         if (fl & 5u64 != 0u64) {
-          val end = readMore(net, pl, rb, h, 2u64 * h, cfg[sChunk])
+          val end = readMore(net, pin, rb, h, 2u64 * h, cfg[sChunk])
           if (end == 0u64) { return }
           if (end != netAgain) {
             wb.clear()
@@ -323,8 +326,8 @@ partial fun dataLoop(net: &mut Net, clock: &mut Clock, fs: &mut Fs, err: &mut Ou
               if (res[0] != 0u64) { wb.storeLe64(at, c | frameClose) }
               pos = pos + 16u64 + len
             }
-            poolClear(pl, 2u64 * h)
-            if (pos < end) { poolAppend(pl, 2u64 * h, rb, pos, end - pos) }
+            poolClear(pin, 2u64 * h)
+            if (pos < end) { poolAppend(pin, 2u64 * h, rb, pos, end - pos) }
             flush(net, cs, pl, cfg, stats, h, wb)
           }
         }
@@ -355,6 +358,8 @@ partial fun ioLoop(net: &mut Net, k: U64, l: U64, links: &Buf<U64>, cfg0: &Buf<U
   // only when it has none, so a late reply never reaches a new connection on the same handle
   var inflight = Buf<U64>()
   var pl = newPool()
+  // the link's input and pending output, apart from the clients'
+  var lpl = newPool()
   var rb = Bytes.zeros(cfg[sChunk])
   var lb = Bytes.zeros(cfg[sChunk])
   var fwd = Bytes()
@@ -370,9 +375,9 @@ partial fun ioLoop(net: &mut Net, k: U64, l: U64, links: &Buf<U64>, cfg0: &Buf<U
         // one at a time: the I/O loops race for the listener, so idle ones take more
         acceptAll(net, l, p, cs, cfg, stats, 1u64)
       } else if (h == link) {
-        if (fl & 2u64 != 0u64) { writable(net, cs, pl, cfg, stats, h) }
+        if (fl & 2u64 != 0u64) { writable(net, cs, lpl, cfg, stats, h) }
         if (fl & 5u64 != 0u64) {
-          val end = readMore(net, pl, lb, h, 2u64 * h, cfg[sChunk])
+          val end = readMore(net, lpl, lb, h, 2u64 * h, cfg[sChunk])
           if (end == 0u64) { return }
           if (end != netAgain) {
             var pos = 0u64
@@ -395,18 +400,18 @@ partial fun ioLoop(net: &mut Net, k: U64, l: U64, links: &Buf<U64>, cfg0: &Buf<U
               }
               pos = pos + 16u64 + len
             }
-            poolClear(pl, 2u64 * h)
-            if (pos < end) { poolAppend(pl, 2u64 * h, lb, pos, end - pos) }
+            poolClear(lpl, 2u64 * h)
+            if (pos < end) { poolAppend(lpl, 2u64 * h, lb, pos, end - pos) }
           }
         }
       } else {
         val f = connFlags(cs, h)
         if (f != 0u64 && f & 8u64 == 0u64) {
           if (fl & 2u64 != 0u64) { writable(net, cs, pl, cfg, stats, h) }
-          if (fl & 5u64 != 0u64 && connFlags(
-            cs,
-            h
-          ) != 0u64 && connFlags(cs, h) & connClosing == 0u64) {
+          // backpressure: while 8 MiB wait for the data loop, clients are not read
+          val backlog = poolLen(lpl, 2u64 * link + 1u64) + fwd.len
+          val open = connFlags(cs, h) != 0u64 && connFlags(cs, h) & connClosing == 0u64
+          if (backlog < 8388608u64 && fl & 5u64 != 0u64 && open) {
             val end = readMore(net, pl, rb, h, 2u64 * h, cfg[sChunk])
             if (end == 0u64) {
               // the client is gone: stop reading; release the handle when nothing is in flight
@@ -447,7 +452,7 @@ partial fun ioLoop(net: &mut Net, k: U64, l: U64, links: &Buf<U64>, cfg0: &Buf<U
       }
     }
     if (fwd.len > 0u64) {
-      flush(net, cs, pl, cfg, stats, link, fwd)
+      flush(net, cs, lpl, cfg, stats, link, fwd)
       fwd.clear()
     }
   }

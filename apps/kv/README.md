@@ -108,3 +108,42 @@ Not fixed (worked around):
   seeded scheduler cannot run them, so the threaded mode is native only.
 - A growing `Bytes` doubles: RSS is up to twice the live arena after a bulk load.
 - There is no wall-clock capability, so append-only-file expiries restart on replay.
+
+## Performance (2026-11-13, this Mac: 18 cores, 6 P + 12 E)
+
+`bench/run.sh` under the host benchmark lock, each configuration started only below a load
+average of 8 (recorded). `redis-benchmark -t set,get,incr,lpush,mget -n 1000000 -r 100000
+-c 50 --threads 4`; persistence off. `/opt/homebrew/bin/redis-server` on this host is
+Valkey 9.1.3's compatibility link (no other Redis is installed), so Valkey stands for both.
+kv: `clever c` then `clang -O3 -mcpu=native`. ops/s, p50 / p99 ms.
+
+| P1 | load | SET | GET | INCR | LPUSH | MGET (10) |
+|---|---|---|---|---|---|---|
+| Valkey, io-threads 1 | 7.5 | 117.6k .351/.743 | 121.2k .311/.735 | 133.3k .287/.591 | 142.8k .255/.471 | 142.8k .239/.503 |
+| Valkey, io-threads 4 | 6.3 | 114.3k .415/.511 | 105.2k .431/.583 | 111.1k .415/.527 | 111.1k .415/.503 | 111.1k .415/.503 |
+| Valkey, io-threads 8 | 6.9 | 111.1k .415/.535 | 105.3k .423/.575 | 102.6k .431/.615 | 108.1k .423/.543 | 102.5k .431/.607 |
+| kv, one loop | 7.5 | **142.8k** .231/.559 | **153.8k** .215/.463 | **148.1k** .231/.615 | 137.9k .247/.703 | **148.1k** .231/.551 |
+| kv, `--threads 4` | 5.9 | 125.0k .343/.559 | 114.3k .399/.503 | 114.3k .399/.519 | 111.1k .407/.559 | 111.1k .415/.575 |
+| kv, `--threads 8` | 6.5 | 111.1k .415/.567 | 111.1k .423/.519 | 105.3k .439/.527 | 105.3k .439/.583 | 105.3k .447/.591 |
+
+| P16 (`-n 10000000`) | load | SET | GET | INCR | LPUSH | MGET (10) |
+|---|---|---|---|---|---|---|
+| Valkey, io-threads 1 | 3.5 | 1.60M .447/.655 | 1.82M .383/.639 | 1.90M .359/.559 | 1.67M .423/.639 | 0.71M 1.047/1.255 |
+| Valkey, io-threads 4 | 6.5 | 1.67M .431/.607 | 1.90M .351/.559 | 1.90M .359/.559 | 1.67M .415/.631 | 0.71M 1.031/1.415 |
+| kv, one loop | 6.8 | **2.35M** .223/.535 | **2.35M** .223/.511 | **2.22M** .247/.591 | **2.35M** .223/.519 | **1.74M** .383/.927 |
+| kv, `--threads 4` | 7.7 | 1.82M .391/.527 | 1.82M .407/.543 | 1.67M .439/.543 | 1.67M .431/.567 | 1.67M .375/.951 |
+
+(redis-benchmark times in milliseconds, so rates are coarse: at `-n 1000000` every P16 run
+of both servers read 1.33M or 2.0M, which is why P16 was rerun with ten times the requests.)
+
+Memory, 1,000,000 keys `key:N` with 16-byte values loaded with `redis-cli --pipe`: Valkey
+85 bytes/key of RSS (65 by its `used_memory`); kv 117 bytes/key of RSS (67 by its own count
+of index and arena). kv's extra RSS is the arena's doubling growth: the blocks it outgrew
+stay resident in the allocator.
+
+At P1 with 50 connections both servers are latency-bound (each client waits for its reply),
+so handing commands to another thread costs more than it saves: kv's one loop is its best
+configuration, as io-threads 1 is Valkey's. The loop spends ~99% of its samples in `recv`,
+`send` and `kevent` at P1 and ~72% at P16; the Clever code (parsing ~11%, `set` ~8%, the
+probe ~5% at P16) is not the bottleneck. LPUSH's worst case (16-20 ms) is the arena of a
+10-million-element list doubling.
