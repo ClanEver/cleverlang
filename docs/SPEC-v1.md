@@ -708,7 +708,8 @@ fun xorBlock(out: &mut Bytes, inp: &Bytes, ks: Vec<U8, 16>, off: U64) {
 }
 ```
 
-`Vec<T, N>`: `T ∈ {U8, U16, U32, U64}`, `N` a power of two, `N * bits(T) ∈ {128, 256, 512}`.
+`Vec<T, N>`: `T ∈ {U8, U16, U32, U64}`, `N` a power of two, `N * bits(T) ∈ {128, 256, 512}`;
+and `Vec<U8, 48>` (below, `deinterleave3`).
 Lane 0 is the lowest-addressed lane in memory.
 
 | Form | Type | Meaning (lanewise unless stated) |
@@ -726,6 +727,9 @@ Lane 0 is the lowest-addressed lane in memory.
 | `a.lane(i)`, `a.withLane(i, x)` | `T` / same | `i` constant, `i < N` |
 | `a.shuffle(i0, ..., iN-1)` | same | result lane `j` = `a` lane `ij`; constants `< N` |
 | `shuffle2(a, b, i0, ..., iN-1)` | same | index `< N` picks from `a`, `N..2N-1` from `b`; constants |
+| `lookup16(table, idx)`, `lookup32(table, idx)`, `lookup64(table, idx)` | `Vec<U8, N>`; `table: Vec<U8, M>` (`M` = 16, 32, 64), `idx: Vec<U8, N>` | result lane `j` = `table` lane `idx[j]` when `idx[j] < M`, else 0; the indices are run-time values |
+| `deinterleave3(w)` | `(Vec<U8, 16>, Vec<U8, 16>, Vec<U8, 16>)`; `w: Vec<U8, 48>` | results `a`, `b`, `c` with `a[i] = w[3i]`, `b[i] = w[3i+1]`, `c[i] = w[3i+2]` |
+| `interleave4(a, b, c, d)` | `Vec<U8, 64>`; four `Vec<U8, 16>` | result lane `4i + k` = lane `i` of the `k`-th operand |
 | `Vec<U,M>.from(a)` | `Vec<U,M>`, same total bits | reinterpret the little-endian byte image |
 | `select(c, a, b)` | same | scalar `Bool` condition (§5) |
 | `Vec<T,N>.loadLe(b, off)`, `Vec<T,N>.loadBe(b, off)` | | from a byte place; each lane little/big-endian |
@@ -737,6 +741,28 @@ The spellings are exactly these: the forms written `f(a, …)` are functions, no
 (`a.rotl(7)` is a compile error that names `rotl(a, 7)`), and shuffle indices are separate
 constant arguments, not an array (`shuffle2(a, b, [1, 2, 3, 0])` is a compile error that
 names `shuffle2(a, b, 1, 2, 3, 0)`; tests `err_vec_rotl_method`, `err_vec_shuffle2_array`).
+
+`lookup16`, `lookup32` and `lookup64` are the operations whose lane selection is a run-time
+value (amendment, 2026-11-13): byte-table lookups, for character classes and alphabets
+(Base64, hex, UTF-8 validation). They never trap: an index beyond the table gives 0, on
+every target. In C each is one `TBL` per 16 indices on NEON, over one, two or four table
+registers (`vqtbl1q_u8`, `vqtbl2q_u8`, `vqtbl4q_u8`, whose out-of-range result is the same
+0), and a lane-by-lane loop elsewhere; with `-DCLEVER_NO_HW` the loop is used on NEON too.
+The table size is part of the name because it is the cost: a 16-entry table written as a
+64-entry one with zeros costs four table registers per lookup. The targets without vectors
+get a tree of selects per index and a range test. `N` is 16, 32 or 64. Tests:
+`tests/cases/vec_lookup` (every backend, against a Python model in
+`tools/expects/vector.py`), `err_vec_lookup_table`, `err_vec_lookup16_table`,
+`err_vec_lookup_index`, `err_vec_lookup_name`.
+
+`deinterleave3` and `interleave4` (amendment, 2026-11-13) split and merge byte streams that
+take turns in memory (RGB pixels, the 3-to-4 regrouping of Base64). Both are pure and never
+trap. `Vec<U8, 48>` is a vector shape for this purpose alone (384 bits, bytes only; every
+operation of §7.1 works on it, and it is loaded and stored like any vector, with the bounds
+check of 48 bytes). In C both are `__builtin_shufflevector` with a strided mask; LLVM makes
+`deinterleave3` of a loaded vector one `LD3` and a stored `interleave4` one `ST4` on NEON,
+and shuffles elsewhere. Tests: `tests/cases/vec_interleave` (every backend),
+`err_vec_deinterleave_type`, `err_vec_interleave_type`, `err_vec_shape48`.
 
 ### 7.2 Typing
 

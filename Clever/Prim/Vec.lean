@@ -67,6 +67,17 @@ inductive VecPrim where
   | xar (k : Nat)
   /-- `bcax(a, b, c) = a ^ (b & ~c)`. -/
   | bcax
+  /-- `lookup16` / `lookup32` / `lookup64` `(table, idx)`: a byte-table lookup with indices
+  computed at run time. `table` is a `Vec<U8, tn>` (`tn` is 16, 32 or 64), `idx` and the
+  result are `Vec<U8, n>`: result lane `j` is table lane `idx[j]` when `idx[j] < tn`, and 0
+  otherwise. -/
+  | lookup (tn : Nat) (n : Nat)
+  /-- `deinterleave3(w)`: the three byte streams of a `Vec<U8, 48>`: results `a`, `b`, `c`
+  (`Vec<U8, 16>` each) with `a[i] = w[3i]`, `b[i] = w[3i+1]`, `c[i] = w[3i+2]`. -/
+  | deinterleave3
+  /-- `interleave4(a, b, c, d)`: four `Vec<U8, 16>` to one `Vec<U8, 64>` whose lane `4i + k`
+  is lane `i` of the `k`-th operand. -/
+  | interleave4
   deriving Repr, BEq, Inhabited
 
 namespace VecPrim
@@ -75,7 +86,7 @@ namespace VecPrim
 could declare, so they are not listed. -/
 def names : List String :=
   ["mulWideLo", "mulWideHi", "mulHiDbl", "mulHiDblRound", "sar", "shuffle2",
-   "eor3", "rax1", "xar", "bcax"]
+   "eor3", "rax1", "xar", "bcax", "lookup16", "lookup32", "lookup64", "deinterleave3", "interleave4"]
 
 def binName : VBin → String
   | .add => "+%" | .sub => "-%" | .mul => "*%" | .and => "&" | .or => "|" | .xor => "^"
@@ -91,7 +102,8 @@ def name : VecPrim → String
   | .mulWide hi .. => if hi then "mulWideHi" else "mulWideLo"
   | .lane .. => "lane" | .withLane .. => "withLane" | .shuffle .. => "shuffle"
   | .shuffle2 .. => "shuffle2" | .cast .. => "from" | .eor3 => "eor3" | .rax1 => "rax1"
-  | .xar _ => "xar" | .bcax => "bcax"
+  | .xar _ => "xar" | .bcax => "bcax" | .lookup tn _ => s!"lookup{tn}"
+  | .deinterleave3 => "deinterleave3" | .interleave4 => "interleave4"
 
 /-- Flow width ↦ Core width (lanes are never `w1`). -/
 def cw : W → Core.Width
@@ -291,6 +303,28 @@ def typeOf (name : String) (form : Form) (args : List ArgInfo) : R :=
             | .error m => err m
         | _, _ => err s!"`shuffle2` needs two vectors, found {tyName a} and {tyName b}"
       | _ => err "`shuffle2` takes two vectors and one index per lane"
+    | "lookup16" | "lookup32" | "lookup64" =>
+      let tn := if name == "lookup16" then 16 else if name == "lookup32" then 32 else 64
+      match args with
+      | [t, i] =>
+        if vecOf? t != some (.w8, tn) then
+          err s!"`{name}` needs a table of type Vec<U8, {tn}>, found {tyName t}"
+        else match vecOf? i with
+          | some (.w8, n) => ok (.lookup tn n) [vty .w8 tn, vty .w8 n] (vty .w8 n)
+          | _ => err s!"`{name}` needs indices of type Vec<U8, N>, found {tyName i}"
+      | _ => err s!"`{name}` takes a table and indices, got {args.length} arguments"
+    | "deinterleave3" =>
+      match args with
+      | [w] =>
+        if vecOf? w == some (.w8, 48) then
+          ok .deinterleave3 [vty .w8 48] (.tuple (List.replicate 3 (vty .w8 16)))
+        else err s!"`deinterleave3` needs a Vec<U8, 48>, found {tyName w}"
+      | _ => err s!"`deinterleave3` takes 1 argument, got {args.length}"
+    | "interleave4" =>
+      if args.length != 4 then err s!"`interleave4` takes 4 arguments, got {args.length}"
+      else if args.all fun a => vecOf? a == some (.w8, 16) then
+        ok .interleave4 (List.replicate 4 (vty .w8 16)) (vty .w8 64)
+      else err s!"`interleave4` needs four Vec<U8, 16>, found {", ".intercalate (args.map tyName)}"
     | "eor3" => sha3 name args .eor3 3
     | "rax1" => sha3 name args .rax1 2
     | "bcax" => sha3 name args .bcax 3
@@ -320,6 +354,9 @@ def flowSig : VecPrim → Sig
   | .cast l n l2 n2 => ⟨[.vec l n], [.vec l2 n2]⟩
   | .eor3 | .bcax => ⟨List.replicate 3 (.vec .w64 2), [.vec .w64 2]⟩
   | .rax1 | .xar _ => ⟨List.replicate 2 (.vec .w64 2), [.vec .w64 2]⟩
+  | .lookup tn n => ⟨[.vec .w8 tn, .vec .w8 n], [.vec .w8 n]⟩
+  | .deinterleave3 => ⟨[.vec .w8 48], List.replicate 3 (.vec .w8 16)⟩
+  | .interleave4 => ⟨List.replicate 4 (.vec .w8 16), [.vec .w8 64]⟩
 
 /-! ## Reference semantics -/
 
@@ -397,6 +434,13 @@ def eval : VecPrim → List PVal → List PVal
   | .bcax, [.vec _ a, .vec _ b, .vec _ c] =>
     [.vec .w64 ((Array.range 2).map fun i =>
       a[i]! ^^^ (b[i]! &&& (W.w64.modulus - 1 - c[i]!)))]
+  | .lookup tn _, [.vec _ t, .vec _ i] =>
+    [.vec .w8 (i.map fun k => if k < tn then t[k]! else 0)]
+  | .deinterleave3, [.vec _ w] =>
+    (List.range 3).map fun k => .vec .w8 ((Array.range 16).map fun i => w[3 * i + k]!)
+  | .interleave4, [.vec _ a, .vec _ b, .vec _ c, .vec _ d] =>
+    [.vec .w8 ((Array.range 64).map fun j =>
+      (match j % 4 with | 0 => a | 1 => b | 2 => c | _ => d)[j / 4]!)]
   | _, _ => []
 
 /-! ## C -/
@@ -420,6 +464,9 @@ def cTypes : VecPrim → List (W × Nat)
   | .bin .mulHi l n | .bin .mulHiDbl l n | .bin .mulHiDblRound l n => [(l, n), (dbl l, n)]
   | .mulWide _ l n => [(l, n), (dbl l, n / 2)]
   | .cast l n l2 n2 => [(l, n), (l2, n2)]
+  | .lookup tn n => [(.w8, tn), (.w8, n), (.w8, 16), (.w8, 32)]
+  | .deinterleave3 => [(.w8, 48), (.w8, 16)]
+  | .interleave4 => [(.w8, 16), (.w8, 32), (.w8, 64)]
   | _ => []
 
 private def commas (xs : List String) : String := ", ".intercalate xs
@@ -434,6 +481,7 @@ private def helperName (op : VBin) (l : W) (n : Nat) : String :=
 def usesNeon : VecPrim → Bool
   | .bin .mulHiDbl l n | .bin .mulHiDblRound l n => l.bits * n == 128
   | .eor3 | .rax1 | .xar _ | .bcax => true
+  | .lookup .. => true
   | _ => false
 
 /-- C statements computing `dsts` from `args` (C expressions of the Flow types; in the
@@ -488,6 +536,17 @@ def emitC (p : VecPrim) (_wasm : Bool) (dsts args : List String) : Except String
   | .rax1, [d], [a, b] => .ok [s!"{d} = clv_rax1({a}, {b});"]
   | .xar k, [d], [a, b] => .ok [s!"{d} = CLV_XAR({a}, {b}, {k});"]
   | .bcax, [d], [a, b, c] => .ok [s!"{d} = clv_bcax({a}, {b}, {c});"]
+  | .lookup tn n, [d], [t, i] => .ok [s!"{d} = clv_lookup{tn}_{n}({t}, {i});"]
+  -- strided shuffles of one vector: of a loaded value LLVM makes one LD3
+  | .deinterleave3, [da, db, dc], [w] =>
+    let stride (k : Nat) : String := commas ((List.range 16).map fun i => toString (3 * i + k))
+    .ok ([da, db, dc].zipIdx.map fun (d, k) => s!"{d} = __builtin_shufflevector({w}, {w}, {stride k});")
+  -- one interleaving shuffle: of a stored value LLVM makes one ST4
+  | .interleave4, [d], [a, b, c, e] =>
+    let r32 := commas ((List.range 32).map toString)
+    let mask := commas ((List.range 64).map fun j => toString ((j % 4) * 16 + j / 4))
+    .ok [s!"{d} = __builtin_shufflevector(__builtin_shufflevector({a}, {b}, {r32}), " ++
+         s!"__builtin_shufflevector({c}, {e}, {r32}), {mask});"]
   | _, _, _ => bad
 
 private def inl : String := "static inline __attribute__((always_inline, unused))"
@@ -557,7 +616,41 @@ def cPrelude (_wasm : Bool) (used : List VecPrim) : List String :=
      "#else",
      "#define CLV_XAR(a, b, k) clv_xar((a), (b), (k))",
      "#endif"] else []
-  incl ++ muls ++ eor3 ++ rax1 ++ xar ++ bcax
+  -- `lookupN`: on NEON one TBL over the table's 16-byte registers per 16 indices
+  -- (`vqtbl1q_u8` / `vqtbl2q_u8` / `vqtbl4q_u8`, which also give 0 for an index beyond the
+  -- table); else lane by lane
+  let range (a b : Nat) : String := commas ((List.range (b - a)).map fun k => toString (a + k))
+  let lookups := (used.filterMap fun | .lookup tn n => some (tn, n) | _ => none).eraseDups.flatMap
+    fun (tn, n) =>
+    let rt := cTy .w8 n
+    let t16 := cTy .w8 16
+    let regs := tn / 16
+    let tbl := if regs == 1 then "vqtbl1q_u8" else s!"vqtbl{regs}q_u8"
+    let part (j : Nat) : String :=
+      let ix := if n == 16 then "(uint8x16_t)i"
+        else s!"(uint8x16_t)__builtin_shufflevector(i, i, {range (16 * j) (16 * j + 16)})"
+      s!"  {t16} p{j} = ({t16}){tbl}(q, {ix});"
+    let join : List String :=
+      if n == 16 then ["  return p0;"]
+      else if n == 32 then [s!"  return __builtin_shufflevector(p0, p1, {range 0 32});"]
+      else
+        [s!"  {cTy .w8 32} lo = __builtin_shufflevector(p0, p1, {range 0 32});",
+         s!"  {cTy .w8 32} hi = __builtin_shufflevector(p2, p3, {range 0 32});",
+         s!"  return __builtin_shufflevector(lo, hi, {range 0 64});"]
+    let table : List String :=
+      if regs == 1 then ["  uint8x16_t q = (uint8x16_t)t;"]
+      else
+        [s!"  uint8x16x{regs}_t q = \{\{"] ++
+        (List.range regs).map (fun r =>
+          s!"    (uint8x16_t)__builtin_shufflevector(t, t, {range (16 * r) (16 * r + 16)})" ++
+            (if r + 1 == regs then "}};" else ","))
+    [s!"{inl} {rt} clv_lookup{tn}_{n}({cTy .w8 tn} t, {rt} i) \{", neonIf] ++ table ++
+    (List.range (n / 16)).map part ++ join ++
+    ["#else",
+     s!"  {rt} r;",
+     s!"  for (int k = 0; k < {n}; k++) r[k] = i[k] < {tn} ? t[i[k]] : 0;",
+     "  return r;", "#endif", "}"]
+  incl ++ muls ++ eor3 ++ rax1 ++ xar ++ bcax ++ lookups
 
 /-! ## Lean model -/
 
@@ -623,6 +716,17 @@ def emitLean (p : VecPrim) (args : List String) : String :=
     else zip "UInt64"
       s!"((x ^^^ y) >>> ({k} : UInt64)) ||| ((x ^^^ y) <<< ({64 - k} : UInt64))" a b
   | .bcax, [a, b, c] => zip "UInt64" "x ^^^ y" a (zip "UInt64" "x &&& ~~~y" b c)
+  -- an index beyond the table's lanes reads the default, 0
+  | .lookup _ _, [t, i] =>
+    s!"(let vt := {t}; Vector.map (fun (x : UInt8) => vt.toArray.getD x.toNat 0) {i})"
+  | .deinterleave3, [w] =>
+    let part (k : Nat) : String :=
+      s!"(#v[{commas ((List.range 16).map fun i => s!"idxU vw {3 * i + k}")}] : {lvec .w8 16})"
+    s!"(let vw := {w}; ({part 0}, {part 1}, {part 2}))"
+  | .interleave4, [a, b, c, d] =>
+    let lane (j : Nat) : String := s!"idxU {["va", "vb", "vc", "vd"][j % 4]!} {j / 4}"
+    s!"(let va := {a}; let vb := {b}; let vc := {c}; let vd := {d}; " ++
+      s!"(#v[{commas ((List.range 64).map lane)}] : {lvec .w8 64}))"
   | _, _ => "sorry"
 
 /-- Model prelude for programs that use a vector primitive. The helpers work on naturals

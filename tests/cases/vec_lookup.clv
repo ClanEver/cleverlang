@@ -1,0 +1,54 @@
+// `lookup64(table, idx)` (SPEC-v1 §7.1): a byte-table lookup with indices computed at run
+// time. Result lane `j` is table lane `idx[j]` when `idx[j] < 64`, and 0 otherwise, for 16,
+// 32 and 64 indices; the table is a value like any other (loaded here, or a constant).
+
+export fun from64x16(out: &mut Slice<U8>, table: &Slice<U8>, idx: &Slice<U8>) {
+  val t = Vec<U8, 64>.load(table, 0)
+  lookup64(t, Vec<U8, 16>.load(idx, 0)).store(out, 0)
+}
+
+export fun from64x32(out: &mut Slice<U8>, table: &Slice<U8>, idx: &Slice<U8>) {
+  val t = Vec<U8, 64>.load(table, 0)
+  lookup64(t, Vec<U8, 32>.load(idx, 0)).store(out, 0)
+}
+
+export fun from64x64(out: &mut Slice<U8>, table: &Slice<U8>, idx: &Slice<U8>) {
+  val t = Vec<U8, 64>.load(table, 0)
+  lookup64(t, Vec<U8, 64>.load(idx, 0)).store(out, 0)
+}
+
+// the Base64 alphabet as a constant table: six-bit values to their ASCII characters
+export fun alphabet(out: &mut Slice<U8>, idx: &Slice<U8>) {
+  val t = Vec<U8, 64>(
+    65u8, 66u8, 67u8, 68u8, 69u8, 70u8, 71u8, 72u8, 73u8, 74u8, 75u8, 76u8, 77u8, 78u8, 79u8, 80u8,
+    81u8, 82u8, 83u8, 84u8, 85u8, 86u8, 87u8, 88u8, 89u8, 90u8, 97u8, 98u8, 99u8, 100u8, 101u8, 102u8,
+    103u8, 104u8, 105u8, 106u8, 107u8, 108u8, 109u8, 110u8, 111u8, 112u8, 113u8, 114u8, 115u8, 116u8, 117u8, 118u8,
+    119u8, 120u8, 121u8, 122u8, 48u8, 49u8, 50u8, 51u8, 52u8, 53u8, 54u8, 55u8, 56u8, 57u8, 43u8, 47u8)
+  lookup64(t, Vec<U8, 16>.load(idx, 0) & Vec<U8, 16>.splat(63u8)).store(out, 0)
+}
+
+// a lookup of a lookup: the indices of the second are computed by the first
+export fun twice(out: &mut Slice<U8>, table: &Slice<U8>, idx: &Slice<U8>) {
+  val t = Vec<U8, 64>.load(table, 0)
+  lookup64(t, lookup64(t, Vec<U8, 16>.load(idx, 0))).store(out, 0)
+}
+
+// smaller tables: 16 bytes (one table register on NEON) and 32; an index beyond the table
+// gives 0 as well
+export fun small16(out: &mut Slice<U8>, table: &Slice<U8>, idx: &Slice<U8>) {
+  lookup16(Vec<U8, 16>.load(table, 0), Vec<U8, 16>.load(idx, 0)).store(out, 0)
+}
+
+export fun small16wide(out: &mut Slice<U8>, table: &Slice<U8>, idx: &Slice<U8>) {
+  lookup16(Vec<U8, 16>.load(table, 0), Vec<U8, 64>.load(idx, 0)).store(out, 0)
+}
+
+export fun small32(out: &mut Slice<U8>, table: &Slice<U8>, idx: &Slice<U8>) {
+  lookup32(Vec<U8, 32>.load(table, 0), Vec<U8, 32>.load(idx, 0)).store(out, 0)
+}
+
+// the high nibble classifies a byte: the first step of UTF-8 validation
+export fun nibbleClass(out: &mut Slice<U8>, inp: &Slice<U8>) {
+  val t = Vec<U8, 16>(1, 1, 1, 1, 1, 1, 1, 1, 230, 174, 186, 186, 1, 1, 1, 1)
+  lookup16(t, Vec<U8, 16>.load(inp, 0) >> 4).store(out, 0)
+}

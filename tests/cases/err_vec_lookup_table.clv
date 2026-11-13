@@ -1,0 +1,2 @@
+// `lookup64` takes a table of exactly 64 bytes (SPEC-v1 §7.1)
+fun f(t: Vec<U8, 16>, i: Vec<U8, 16>): Vec<U8, 16> = lookup64(t, i)

@@ -1,0 +1,2 @@
+// the indices of `lookup64` are bytes (SPEC-v1 §7.1)
+fun f(t: Vec<U8, 64>, i: Vec<U16, 8>): Vec<U16, 8> = lookup64(t, i)

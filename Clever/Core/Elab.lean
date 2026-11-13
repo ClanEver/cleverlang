@@ -2065,7 +2065,10 @@ partial def resolveTyL : Syntax.TypeExpr → ElabM (Ty × Labels)
     match t with
     | .uint w =>
       let total := k * w.bits
-      unless w != .w128 && k > 0 && (total == 128 || total == 256 || total == 512) do
+      -- `Vec<U8, 48>` is the one other shape: three interleaved streams of 16 bytes, the
+      -- operand of `deinterleave3` (SPEC-v1 §7.1)
+      unless w != .w128 && k > 0 && (total == 128 || total == 256 || total == 512 ||
+          (w == .w8 && k == 48)) do
         throwAt p s!"`Vec<{t}, {k}>`: the lane type must be U8..U64 and the vector 128, 256 or 512 bits wide"
       pure (.vec w k, .pub)
     | _ => throwAt p s!"`Vec<T, N>` needs T in U8, U16, U32 or U64, found {t}"

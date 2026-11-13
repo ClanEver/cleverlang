@@ -530,3 +530,145 @@ def register(m):
     cs.append(("wide", wide, [[[0] * 12, lanes(16, 99, 32)], [[0] * 12, lanes(16, 98, 31)],
                               [[0] * 11, lanes(16, 97, 32)]]))
     CASE["vec_from"] = cs
+
+    # ------------------------------------------------------------------ vec_lookup
+
+    def lookup(t, ix):
+        """`lookup64`: table lane `ix[j]`, or 0 for an index of 64 or more."""
+        return [t[k] if k < 64 else 0 for k in ix]
+
+    def lookup_fn(n):
+        def f(out, table, idx):
+            out = list(out)
+            ste(out, 0, lookup(lde(table, 0, 64), lde(idx, 0, n)))
+            return Out(None, ("out", out))
+        return f
+
+    ALPHA = list(b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/")
+
+    def alphabet(out, idx):
+        out = list(out)
+        ste(out, 0, lookup(ALPHA, [k & 63 for k in lde(idx, 0, 16)]))
+        return Out(None, ("out", out))
+
+    def twice(out, table, idx):
+        out = list(out)
+        t = lde(table, 0, 64)
+        ste(out, 0, lookup(t, lookup(t, lde(idx, 0, 16))))
+        return Out(None, ("out", out))
+
+    def idx_edges(n, r):
+        # every boundary of the table: 0, 63, 64, 65, 127, 128, 255, and in-range values
+        e = [0, 1, 62, 63, 64, 65, 127, 128, 255, 31, 32, 33]
+        return [e[(r + 5 * i) % len(e)] for i in range(n)]
+
+    tab1 = lcg_bytes(41, 64)
+    tab2 = [(63 - i) for i in range(64)]        # in range: `twice` stays inside the table
+    tab3 = [(i * 5 + 61) % 256 for i in range(64)]  # some entries are 64 or more
+    cs = []
+    for n, name in ((16, "from64x16"), (32, "from64x32"), (64, "from64x64")):
+        cs.append((name, lookup_fn(n), [
+            [[0] * n, tab1, lcg_bytes(50 + n, n)],
+            [[0] * n, tab1, idx_edges(n, 0)],
+            [[0] * n, tab3, idx_edges(n, 3)],
+            [[0] * n, tab2, [k % 64 for k in lcg_bytes(60 + n, n)]],
+            [[0] * (n + 3), tab1 + [9, 9], lcg_bytes(70 + n, n + 1)],
+            [[0] * (n - 1), tab1, lcg_bytes(80 + n, n)],      # out too short
+            [[0] * n, tab1[:63], lcg_bytes(90 + n, n)],       # table too short
+            [[0] * n, tab1, lcg_bytes(95 + n, n - 1)],        # indices too short
+        ]))
+    cs.append(("alphabet", alphabet, [
+        [[0] * 16, list(range(16))], [[0] * 16, list(range(48, 64))],
+        [[0] * 16, lcg_bytes(7, 16)], [[0] * 16, idx_edges(16, 1)], [[0] * 15, lcg_bytes(8, 16)]]))
+    cs.append(("twice", twice, [
+        [[0] * 16, tab2, lcg_bytes(11, 16)], [[0] * 16, tab3, idx_edges(16, 2)],
+        [[0] * 16, tab1, lcg_bytes(12, 16)], [[0] * 16, tab3, lcg_bytes(13, 16)]]))
+    def small_fn(tn, n):
+        def f(out, table, idx):
+            out = list(out)
+            t = lde(table, 0, tn)
+            ste(out, 0, [t[k] if k < tn else 0 for k in lde(idx, 0, n)])
+            return Out(None, ("out", out))
+        return f
+
+    def nibble_class(out, inp):
+        out = list(out)
+        t = [1, 1, 1, 1, 1, 1, 1, 1, 230, 174, 186, 186, 1, 1, 1, 1]
+        ste(out, 0, [t[x >> 4] for x in lde(inp, 0, 16)])
+        return Out(None, ("out", out))
+
+    def small_edges(tn, n, r):
+        e = [0, 1, tn - 1, tn, tn + 1, 2 * tn - 1, 2 * tn, 127, 128, 255, tn // 2, 3]
+        return [e[(r + 7 * i) % len(e)] for i in range(n)]
+
+    for name, tn, n in (("small16", 16, 16), ("small16wide", 16, 64), ("small32", 32, 32)):
+        tab = lcg_bytes(100 + tn + n, tn)
+        cs.append((name, small_fn(tn, n), [
+            [[0] * n, tab, lcg_bytes(110 + n, n)],
+            [[0] * n, tab, small_edges(tn, n, 0)],
+            [[0] * n, tab, small_edges(tn, n, 5)],
+            [[0] * n, tab, [k % tn for k in lcg_bytes(120 + n, n)]],
+            [[0] * n, tab[:tn - 1], lcg_bytes(130 + n, n)],   # table too short
+            [[0] * (n - 1), tab, lcg_bytes(140 + n, n)],      # out too short
+        ]))
+    cs.append(("nibbleClass", nibble_class, [
+        [[0] * 16, list(range(0, 256, 16))], [[0] * 16, lcg_bytes(150, 16)],
+        [[0] * 16, [0x7F, 0x80, 0xBF, 0xC0, 0xC1, 0xC2, 0xDF, 0xE0, 0xED, 0xEF, 0xF0, 0xF4, 0xF5, 0xFF, 0, 0x41]]]))
+    CASE["vec_lookup"] = cs
+
+    # ------------------------------------------------------------------ vec_interleave
+
+    def split3(a, b, c, inp):
+        w = lde(inp, 0, 48)
+        a, b, c = list(a), list(b), list(c)
+        ste(a, 0, w[0::3])
+        ste(b, 0, w[1::3])
+        ste(c, 0, w[2::3])
+        return Out(None, ("a", a), ("b", b), ("c", c))
+
+    def join4(out, a, b, c, d):
+        out = list(out)
+        vs = [lde(a, 0, 16), lde(b, 0, 16), lde(c, 0, 16), lde(d, 0, 16)]
+        ste(out, 0, [vs[j % 4][j // 4] for j in range(64)])
+        return Out(None, ("out", out))
+
+    def regroup(out, inp, off):
+        out = list(out)
+        w = ld(inp, off, 8, 48)
+        x, y, z = w[0::3], w[1::3], w[2::3]
+        q = [p ^ r ^ t for p, r, t in zip(x, y, z)]
+        st(out, 0, 8, [v for i in range(16) for v in (x[i], y[i], z[i], q[i])])
+        return Out(None, ("out", out))
+
+    def add48(out, a, b):
+        out = list(out)
+        ste(out, 0, [(p + r) & 255 for p, r in zip(lde(a, 0, 48), lde(b, 0, 48))])
+        return Out(None, ("out", out))
+
+    z16 = [0] * 16
+    CASE["vec_interleave"] = [
+        ("split3", split3, [
+            [z16, z16, z16, list(range(48))],
+            [z16, z16, z16, lcg_bytes(21, 48)],
+            [[0] * 17, [0] * 18, [0] * 19, lcg_bytes(22, 50)],
+            [z16, z16, z16, lcg_bytes(23, 47)],          # input too short
+            [z16, [0] * 15, z16, lcg_bytes(24, 48)],     # a result too short
+        ]),
+        ("join4", join4, [
+            [[0] * 64, list(range(16)), list(range(16, 32)), list(range(32, 48)), list(range(48, 64))],
+            [[0] * 64, lcg_bytes(31, 16), lcg_bytes(32, 16), lcg_bytes(33, 16), lcg_bytes(34, 16)],
+            [[0] * 66, lcg_bytes(35, 17), lcg_bytes(36, 16), lcg_bytes(37, 20), lcg_bytes(38, 16)],
+            [[0] * 63, lcg_bytes(31, 16), lcg_bytes(32, 16), lcg_bytes(33, 16), lcg_bytes(34, 16)],
+            [[0] * 64, lcg_bytes(31, 16), lcg_bytes(32, 15), lcg_bytes(33, 16), lcg_bytes(34, 16)],
+        ]),
+        ("regroup", regroup, [
+            [[0] * 64, lcg_bytes(41, 48), 0], [[0] * 64, lcg_bytes(42, 60), 12],
+            [[0] * 70, lcg_bytes(43, 49), 1], [[0] * 64, lcg_bytes(44, 60), 13],
+            [[0] * 63, lcg_bytes(45, 48), 0],
+        ]),
+        ("add48", add48, [
+            [[0] * 48, lcg_bytes(51, 48), lcg_bytes(52, 48)],
+            [[0] * 48, [255] * 48, list(range(48))],
+            [[0] * 48, lcg_bytes(53, 48), lcg_bytes(54, 47)],
+        ]),
+    ]

@@ -236,6 +236,34 @@ def prim (ds : List LocalId) (p : VecPrim) (args : List Operand) : SM Unit := do
       let nc ← fresh (.bv .w64) "lane"
       emit (.not nc .w64 (lane 2 i))
       set i (← bin .xor .w64 (lane 0 i) (← bin .and .w64 (lane 1 i) (.local nc)))
+  | .deinterleave3 =>
+    -- three results of 16 lanes each: result `k` lane `i` is operand lane `3i + k`
+    for (lanes, k) in outs.zipIdx do
+      for i in List.range 16 do
+        let some d := lanes[i]? | throw "Scalarize: `deinterleave3`: no result lane"
+        emit (.mov d (lane 0 (3 * i + k)))
+  | .interleave4 =>
+    for j in List.range 64 do set j (lane (j % 4) (j / 4))
+  | .lookup tn n =>
+    -- per index lane: a tree of selects over the table lanes, one level per index bit, then
+    -- 0 when the index is beyond the table
+    let sel (c a b : Operand) : SM Operand := do
+      let d ← fresh (.bv .w8) "lane"
+      emit (.select d (.bv .w8) c a b)
+      pure (.local d)
+    let levels := if tn == 16 then 4 else if tn == 32 then 5 else 6
+    for j in List.range n do
+      let ix := lane 1 j
+      let mut level : List Operand := (List.range tn).map (lane 0)
+      for b in List.range levels do
+        let bit ← bin .and .w8 ix (imm .w8 (2 ^ b))
+        let clear ← bin .eq .w8 bit (imm .w8 0)
+        let mut next : List Operand := []
+        for k in List.range (level.length / 2) do
+          next := next ++ [← sel clear (level[2 * k]!) (level[2 * k + 1]!)]
+        level := next
+      let inRange ← bin .ult .w8 ix (imm .w8 tn)
+      set j (← sel inRange (level.headD (imm .w8 0)) (imm .w8 0))
 
 def laneAddr (a : Addr) (l : W) (i : Nat) : Addr := { a with offset := a.offset + i * l.bytes }
 

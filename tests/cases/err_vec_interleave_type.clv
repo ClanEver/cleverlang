@@ -1,0 +1,2 @@
+// `interleave4` takes four vectors of 16 bytes (SPEC-v1 §7.1)
+fun f(a: Vec<U8, 16>, b: Vec<U8, 32>): Vec<U8, 64> = interleave4(a, a, b, a)

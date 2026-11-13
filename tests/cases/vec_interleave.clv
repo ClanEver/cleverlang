@@ -1,0 +1,26 @@
+// `deinterleave3` and `interleave4` (SPEC-v1 §7.1): three byte streams out of 48 bytes, and
+// four vectors of 16 bytes into 64 with their lanes taking turns. `Vec<U8, 48>` exists for
+// the first: it is loaded like any vector.
+
+export fun split3(a: &mut Slice<U8>, b: &mut Slice<U8>, c: &mut Slice<U8>, inp: &Slice<U8>) {
+  val (x, y, z) = deinterleave3(Vec<U8, 48>.load(inp, 0))
+  x.store(a, 0)
+  y.store(b, 0)
+  z.store(c, 0)
+}
+
+export fun join4(out: &mut Slice<U8>, a: &Slice<U8>, b: &Slice<U8>, c: &Slice<U8>, d: &Slice<U8>) {
+  interleave4(Vec<U8, 16>.load(a, 0), Vec<U8, 16>.load(b, 0), Vec<U8, 16>.load(c, 0),
+    Vec<U8, 16>.load(d, 0)).store(out, 0)
+}
+
+// 48 bytes at an offset to 64: the streams, a fourth made of them, joined
+export fun regroup(out: &mut Bytes, inp: &Bytes, off: U64) {
+  val (x, y, z) = deinterleave3(Vec<U8, 48>.loadLe(inp, off))
+  interleave4(x, y, z, x ^ y ^ z).storeLe(out, 0)
+}
+
+// a 48-byte vector is a vector: lanewise operations work on it
+export fun add48(out: &mut Slice<U8>, a: &Slice<U8>, b: &Slice<U8>) {
+  (Vec<U8, 48>.load(a, 0) +% Vec<U8, 48>.load(b, 0)).store(out, 0)
+}

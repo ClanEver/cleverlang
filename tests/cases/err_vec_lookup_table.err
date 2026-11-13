@@ -1,0 +1,1 @@
+`lookup64` needs a table of type Vec<U8, 64>, found Vec<U8, 16>

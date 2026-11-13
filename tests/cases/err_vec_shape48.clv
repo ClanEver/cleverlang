@@ -1,0 +1,2 @@
+// 384 bits is a vector shape for bytes only (SPEC-v1 §7.1)
+fun f(a: Vec<U16, 24>): Vec<U16, 24> = a

@@ -1,0 +1,5 @@
+// `deinterleave3` takes the 48-byte vector (SPEC-v1 §7.1)
+fun f(w: Vec<U8, 64>): Vec<U8, 16> {
+  val (a, b, c) = deinterleave3(w)
+  a ^ b ^ c
+}
