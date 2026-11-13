@@ -167,7 +167,7 @@ def writeText (out : Option String) (s : String) : IO UInt32 := do
   return 0
 
 def reportError (file : String) (e : String) : IO UInt32 := do
-  IO.eprintln (Driver.formatError file e)
+  IO.eprintln (Driver.formatError file (← Driver.withImportHelp e))
   return 1
 
 /-- Module name for the Lean model: the output file's stem, default `Model`. -/

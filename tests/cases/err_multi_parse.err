@@ -1,0 +1,5 @@
+# errors: 4
+4:15: expected an expression, got `*`
+6:3: expected `)` to close the `(` at 5:11, got `return`
+9:14: expected `,` or `)`, got identifier `U64`
+13:1: expected an expression, got `}`

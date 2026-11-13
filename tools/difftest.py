@@ -6,6 +6,9 @@ are tests/crypto/NAME.expect, plus tests/crypto/NAME.native.expect for calls tha
 compiled targets run), tests/sched/NAME.clv (SPEC-v2 §6) and tests/fuzz/regressions/NAME.clv (except
 the open regressions listed in tests/fuzz/regressions/OPEN, whose bug is not fixed yet):
   * NAME.err present: `clever check` must fail and its stderr must contain the .err text;
+    a .err of several lines (SPEC-v3 §7.10: one per error) needs each line, in that order,
+    and a first line `# errors: N` exactly N errors (no cascade; the indented `help:` line
+    of an error is part of it);
   * otherwise `clever check` must succeed, and every `>>> fn args` call in NAME.expect is run
       - interp: `clever run NAME.clv fn args` must print exactly the expected block (the
                 fast interpreter, SPEC-v3 §6.11);
@@ -699,6 +702,24 @@ def main(argv):
         land_every, land_full = tiers.difftest_plan(tiers.changed_files(o.base))
     land_narrowed = []
 
+    def err_matches(want, se):
+        """Does stderr `se` have the errors of a .err text (see the module doc)?"""
+        lines = [l for l in want.split("\n") if l.strip()]
+        count = None
+        if lines and lines[0].startswith("# errors:"):
+            count = int(lines[0].split(":", 1)[1])
+            lines = lines[1:]
+        if len(lines) <= 1 and count is None:
+            return want in se
+        at = 0
+        for l in lines:
+            k = se.find(l, at)
+            if k < 0:
+                return False
+            at = k + len(l)
+        # an error is a line that does not start with a space (`  help: ..` lines are not)
+        return count is None or len([l for l in se.split("\n") if l.strip() and not l[0].isspace()]) == count
+
     def program(src, name):
         """(rows, notes) of one program; its Lean jobs go to lean_jobs."""
         rows, notes = [], []
@@ -713,7 +734,7 @@ def main(argv):
         code, so, se = sh([o.clever, "check", rel])
         if os.path.exists(stem + ".err"):
             want = open(stem + ".err").read().strip()
-            good = code == 1 and want in se
+            good = code == 1 and err_matches(want, se)
             cells["check"].add(good, f"want exit 1 and stderr containing {want!r}; "
                                       f"got exit {code}, stderr {short(se or so, 200)!r}")
             for t in cols_all:

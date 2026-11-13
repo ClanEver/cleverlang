@@ -1,0 +1,20 @@
+// Help lines for constructs of other languages (SPEC-v3 §7.10); the parser recovers after
+// each, so all are reported.
+fn f(a: U64): U64 = a
+
+fun g(a: U64) -> U64 { return a }
+
+fun h(a: U64): U64 {
+  let x = a
+  var y = a
+  y++
+  return y as U32
+}
+
+fun k(a: U64): U64 = a ? 1u64 : 2u64
+
+struct P { x: U64 }
+
+fun m(a: U64): U64 { return a } }
+
+export fun n(): U64 = 1u64

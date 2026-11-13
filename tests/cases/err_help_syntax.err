@@ -1,0 +1,17 @@
+# errors: 8
+3:1: expected a declaration (`const`, `data`, `fun`, `export fun`, `extern fun`, `law`, `module` or `instance`), got identifier `fn`
+  help: a function is declared with `fun`: `fun f(x: U64): U64 { .. }`
+5:15: expected `=` or `{` to start the body of `g`, got `->`
+  help: the result type follows a colon: `fun f(x: U64): U64 { .. }`
+8:7: expected a newline, `;` or `}` after the statement, got identifier `x`
+  help: a binding is `val x = ..` (immutable) or `var x = ..` (mutable)
+10:5: expected an expression, got `+`
+  help: Clever has no `++` or `--`: write `x += 1` or `x -= 1`
+11:12: expected a newline, `;` or `}` after the statement, got identifier `as`
+  help: Clever has no `as` cast: convert with `.toU64()` (widening), `.checkedU32()` (traps when the value does not fit) or `.truncU32()` (keeps the low bits)
+14:26: expected a newline after the declaration, got integer `1u64`
+  help: Clever has no `c ? a : b`: write `if (c) a else b`
+16:1: expected a declaration (`const`, `data`, `fun`, `export fun`, `extern fun`, `law`, `module` or `instance`), got identifier `struct`
+  help: a record is `data Name(val x: T, ..)`, a sum type `enum Name { A, B(val x: T) }`, an interface a `trait`
+18:33: expected a newline after the declaration, got `}`
+  help: this `}` closes nothing: check the braces before it

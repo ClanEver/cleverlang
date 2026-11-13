@@ -48,6 +48,126 @@ def throwAt {α : Type} (p : Pos) (msg : String) : Except String α := .error (p
 def lt (a b : Pos) : Bool := a.line < b.line || (a.line == b.line && a.col < b.col)
 end Pos
 
+/-! ## Several errors in one message
+
+A stage that recovers from an error (the lexer, the parser, Elab: SPEC-v3 §7.10) reports all
+the errors it found as one `String`: the messages joined by `Diag.sep` (U+001E, which no
+message contains). Every consumer that shows errors goes through `Diag.split`
+(`Driver.formatError`, the language server), so a stage that stops at its first error needs
+no change. -/
+namespace Diag
+
+/-- The separator between the messages of one error string. -/
+def sep : String := "\x1e"
+
+/-- The messages of an error string, in order, without duplicates. -/
+def split (e : String) : List String :=
+  ((e.splitOn sep).filter (!·.isEmpty)).eraseDups
+
+/-- One error string holding the messages `es` (the ones already joined are split). -/
+def join (es : List String) : String :=
+  sep.intercalate (es.flatMap split).eraseDups
+
+/-- Apply `f` to every message of an error string. -/
+def map (f : String → String) (e : String) : String :=
+  join ((split e).map f)
+
+/-- The error Elab raises for a use of a name whose binding had an error: the statement
+that uses it is skipped without a message of its own (no cascade, SPEC-v3 §7.10). -/
+def poison : String := "\x1fpoisoned"
+
+/-- The messages of `e` that are not `poison`. -/
+def real (e : String) : List String := (split e).filter (· != poison)
+
+/-- The position of a message `"L:C: msg"`, if it has one. -/
+def pos? (m : String) : Option Pos :=
+  match m.splitOn ":" with
+  | l :: c :: _ :: _ =>
+    match l.toNat?, c.toNat? with
+    | some l, some c => some ⟨l, c⟩
+    | _, _ => none
+  | _ => none
+
+/-- Sort messages by position (stable; messages without a position stay last, in order). -/
+def sorted (ms : List String) : List String :=
+  let key (m : String) : Nat × Nat × Nat := match pos? m with
+    | some p => (0, p.line, p.col)
+    | none => (1, 0, 0)
+  let lt (a b : String) : Bool :=
+    let (x, y) := (key a, key b)
+    x.1 < y.1 || (x.1 == y.1 && (x.2.1 < y.2.1 || (x.2.1 == y.2.1 && x.2.2 < y.2.2)))
+  -- insertion sort keeps equal keys in order
+  ms.foldl (fun acc m =>
+    let (before, after) := acc.span (fun a => !lt m a)
+    before ++ m :: after) []
+
+/-- The messages to show: `real`, `sorted`, and only the first message at each position
+(two passes may find the same fault, e.g. a declaration and the derived instance using it). -/
+def forDisplay (e : String) : List String :=
+  let ms := sorted (real e)
+  (ms.foldl (fun (acc : Array String × Option Pos) m =>
+    match pos? m with
+    | some p => if acc.2 == some p then acc else (acc.1.push m, some p)
+    | none => (acc.1.push m, acc.2)) (#[], none)).1.toList
+
+/-- At most this many errors are shown; the rest are counted. -/
+def cap : Nat := 25
+
+/-! ### Help lines
+
+A message may end in a suggestion, on its own line `  help: ...` (SPEC-v3 §7.10). The
+position and the first line stay the message's, so a test or a tool matching the message
+is unaffected. -/
+
+/-- `msg` with the help line `h`. -/
+def withHelp (msg h : String) : String := s!"{msg}\n  help: {h}"
+
+/-- `msg` with the help line `h`, if there is one. -/
+def withHelp? (msg : String) : Option String → String
+  | some h => withHelp msg h
+  | none => msg
+
+/-- Edit distance with adjacent transpositions (optimal string alignment), for "did you
+mean": `coutn` is one edit from `count`. -/
+def editDistance (a b : String) : Nat := Id.run do
+  let a := a.toList.toArray
+  let b := b.toList.toArray
+  let mut prev2 : Array Nat := #[]
+  let mut prev : Array Nat := Array.range (b.size + 1)
+  for i in [0:a.size] do
+    let mut cur : Array Nat := #[i + 1]
+    for j in [0:b.size] do
+      let sub := prev[j]! + (if a[i]! == b[j]! then 0 else 1)
+      let mut d := min sub (min (prev[j + 1]! + 1) (cur[j]! + 1))
+      if i > 0 && j > 0 && a[i]! == b[j - 1]! && a[i - 1]! == b[j]! then
+        d := min d (prev2[j - 1]! + 1)
+      cur := cur.push d
+    prev2 := prev
+    prev := cur
+  return prev[b.size]!
+
+/-- The candidate closest to `n`, if one is close enough to be a likely misspelling: equal
+ignoring case, or within an edit distance of a third of the name's length (at least 1). -/
+def closest? (n : String) (cands : List String) : Option String :=
+  let cands := cands.eraseDups.filter (· != n)
+  match cands.find? (·.toLower == n.toLower) with
+  | some c => some c
+  | none =>
+    -- a name of one or two characters is too short to guess from
+    let limit := if n.length ≤ 2 then 0 else max 1 (n.length / 3)
+    let scored := cands.filterMap fun c =>
+      let d := editDistance n c
+      if 0 < limit && d ≤ limit then some (d, c) else none
+    match scored with
+    | [] => none
+    | x :: xs => some (xs.foldl (fun b y => if y.1 < b.1 then y else b) x).2
+
+/-- "did you mean `c`?" for the closest candidate, if any. -/
+def didYouMean? (n : String) (cands : List String) : Option String :=
+  (closest? n cands).map fun c => s!"did you mean `{c}`?"
+
+end Diag
+
 /-- A source range `[start, stop)`. -/
 structure Span where
   start : Pos := {}

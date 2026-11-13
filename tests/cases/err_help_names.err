@@ -1,0 +1,37 @@
+# errors: 18
+8:27: unknown name `coutn`
+  help: did you mean `count`?
+9:23: unknown function `helpr`
+  help: did you mean `helper`?
+10:11: unknown type `Pont`
+  help: did you mean `Point`?
+11:25: record `Point` has no field `ypso`
+  help: did you mean `ypos`?
+12:17: unknown name `LIMT`
+  help: did you mean `LIMIT`?
+13:23: type mismatch: expected U64, found U32
+  help: convert it with `.toU64()` (every U32 fits in U64)
+14:23: type mismatch: expected U64, found I64
+  help: convert it with `.checkedU64()` (traps when the value does not fit) or `.truncU64()` (keeps the low bits)
+15:16: integer literal 300 does not fit in U8 (max 255)
+  help: U16 holds it: `300u16`, or a value in range
+16:23: unknown method `chekedU32`
+  help: did you mean `checkedU32`?
+17:20: `enum Shape` has no variant `Circel`
+  help: did you mean `Circle`?
+18:12: unknown type `u32`
+  help: did you mean `U32`?
+19:12: unknown type `int`
+  help: write `U64` (Clever's integer types are U8 .. U128 and I8 .. I128)
+20:27: cannot read field `length` of a value of type String
+  help: the length is a method: `.len()`
+21:25: type mismatch: expected Bool, found U64
+  help: compare it, e.g. `x != 0`
+22:24: unknown function `switch`
+  help: Clever's `switch` is `when (x) { A -> .. else -> .. }`
+23:18: missing argument(s) for `helper`: `a`
+  help: the parameters are (a)
+24:31: too many arguments for `helper`: expected 1
+  help: the parameters are (a)
+25:25: `helper` has no parameter or field named `aa`
+  help: the parameters are (a)

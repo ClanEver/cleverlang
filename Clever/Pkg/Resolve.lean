@@ -143,6 +143,8 @@ def segments (src : String) : List Seg × String := Id.run do
 the line is in a file other than the entry (the entry's own positions are unchanged). -/
 def relocate (src e : String) : String :=
   if !isCombined src then e else
+  Diag.map (relocateOne src) e
+where relocateOne (src e : String) : String :=
   match e.splitOn ":" with
   | l :: c :: _ =>
     match l.toNat?, c.toNat? with

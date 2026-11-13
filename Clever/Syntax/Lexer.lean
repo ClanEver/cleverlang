@@ -37,6 +37,9 @@ structure LState where
   toks  : Array Token := #[]
   /-- Inside a `law` declaration (so `proof by` starts a proof text). -/
   inLaw : Bool := false
+  /-- The errors so far: the lexer skips past a bad character or the rest of the line of a
+  malformed literal and goes on, so one run reports them all (SPEC-v3 §7.10). -/
+  errs  : Array String := #[]
 
 namespace LState
 
@@ -525,10 +528,38 @@ partial def skipLineComment (s : LState) : LState :=
   | some '\n' | none => s
   | some _ => skipLineComment s.adv
 
+/-- Skip the rest of the line (after a malformed literal), keeping the `\n`. -/
+partial def skipRestOfLine (s : LState) : LState :=
+  match s.peek with
+  | some '\n' | none => s
+  | some _ => skipRestOfLine s.adv
+
+/-- Record the error `e` and resume after it: one character on (an unexpected character),
+or at the end of the line of a malformed literal `start` began. -/
+def recover (start : LState) (e : String) (oneChar : Bool := false) : LState :=
+  let s := { start with errs := start.errs.push e }
+  if oneChar then s.adv else skipRestOfLine s
+
+/-- Run the lexer `f` of one token at `s`, recovering from its error (`recover`). `f` gets
+a state whose token array holds only the last token (which some lexers look at), so the
+caller can keep `s` for the error path without making the pushes of `f` copy the whole
+array; its new tokens are appended to the real array after. -/
+@[inline] def guarded (f : LState → Except String LState) (s : LState) : LState :=
+  let toks := s.toks
+  let lastTok := match toks.back? with
+    | some t => #[t]
+    | none => #[]
+  let s0 := { s with toks := lastTok }
+  match f s0 with
+  | .ok s1 => { s1 with toks := toks ++ s1.toks.extract lastTok.size s1.toks.size }
+  | .error e => recover { s0 with toks := toks } e
+
 /-- Main loop. Tail-recursive so long files do not grow the stack. -/
 partial def go (s : LState) : Except String (Array Token) :=
   match s.peek with
-  | none => .ok (s.push .eof s.pos).toks
+  | none =>
+    if s.errs.isEmpty then .ok (s.push .eof s.pos).toks
+    else .error (Diag.join s.errs.toList)
   | some c =>
     if c == '\n' then
       let p := s.pos
@@ -540,24 +571,25 @@ partial def go (s : LState) : Except String (Array Token) :=
       let p := s.pos
       match skipBlockBody p (s.advN 2) 1 false with
       | .ok (s', nl) => go (if nl then s'.pushNewline p s'.pos else s')
-      | .error e => .error e
+      | .error e => .error (Diag.join (s.errs.toList ++ [e]))
     else if c.isDigit then
-      match lexNumber s with
-      | .ok s' => go s'
-      | .error e => .error e
+      -- a malformed number: skip just its word (`guarded`, without the line skip)
+      let toks := s.toks
+      let lastTok := match toks.back? with
+        | some t => #[t]
+        | none => #[]
+      let s0 := { s with toks := lastTok }
+      match lexNumber s0 with
+      | .ok s1 => go { s1 with toks := toks ++ s1.toks.extract lastTok.size s1.toks.size }
+      | .error e =>
+        go ({ s0 with toks, errs := s0.errs.push e }.advTo (max (wordEnd s0.src s0.i) (s0.i + 1)))
     else if (c == 'b' || c == 'x') && s.peek 1 == some '"' then
-      match lexBytes s with
-      | .ok s' => go s'
-      | .error e => .error e
+      go (guarded lexBytes s)
     else if c == '"' then
-      match lexString s with
-      | .ok s' => go s'
-      | .error e => .error e
+      go (guarded lexString s)
     else if isIdentStart c then go (lexWord s)
     else if c == '@' then
-      match lexAttr s with
-      | .ok s' => go s'
-      | .error e => .error e
+      go (guarded lexAttr s)
     else
       match opAt? s.src s.i with
       | some (n, t) =>
@@ -565,14 +597,15 @@ partial def go (s : LState) : Except String (Array Token) :=
         go ((s.advN n).push t p)
       | none =>
         let shown := if c.toNat < 32 || c.toNat == 127 then s!"U+{c.toNat}" else c.toString
-        .error (s.pos.errorAt s!"unexpected character `{shown}`")
+        go (recover s (s.pos.errorAt s!"unexpected character `{shown}`") (oneChar := true))
 
 /-- Tokenize a whole `.clv` source file.
 
 * Returns the tokens in source order; the last token is always `Tok.eof`.
 * Every token carries its 1-based start `pos` (and `stop`, one past its last character).
 * Errors (unterminated block comment, bad character, malformed literal or suffix) are reported
-  as `"line:col: message"` (see `Pos.errorAt`). -/
+  as `"line:col: message"` (see `Pos.errorAt`); after one, lexing goes on (`recover`) and all
+  of them are reported, joined (`Diag.join`). -/
 def tokenize (src : String) : Except String (Array Token) :=
   go { src := src.toList.toArray }
 

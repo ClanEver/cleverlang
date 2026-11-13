@@ -1,0 +1,15 @@
+// Several syntax errors (SPEC-v3 §7.10): the parser skips to the end of a bad statement or
+// to the next declaration and goes on.
+fun a(x: U64): U64 {
+  val y = x + * 2u64
+  val z = (y + 1u64
+  return y
+}
+
+fun b(x: U32 U64 = x
+
+fun c(): U64 {
+  return 1u64 +
+}
+
+export fun d(): U64 = 1u64

@@ -3276,9 +3276,9 @@ the document that elaborated, so they work while the text being typed does not c
 Rename needs a compiling file (a fresh index), refuses a name that is not an identifier, a
 top-level name already taken, a name bound in a declaration where the renamed name occurs,
 and a top-level name of a package file (the build's other files are not edited).
-Diagnostics: the first error, as before, or the front end's warnings (SPEC-v1 §12.1, such as a `val` shadowing a `var`).
-Only one error, because each pass is `Except String` and stops at its first error;
-reporting more would need error recovery in the parser and Elab, not cheap. Tested by a
+Diagnostics: every error the lexer, the parser or Elab found (§7.10), each on the range of
+the token it names, or the front end's warnings (SPEC-v1 §12.1, such as a `val` shadowing a
+`var`). Tested by a
 second transcript (`tests/lsp/features.json`, checked by hand when recorded). The VS Code
 extension (`editors/vscode`, a TextMate grammar generated from the lexer's word lists and
 checked against `Clever/Syntax` by its tests, snippets, commands for `run`, `test`, `prove`,
@@ -3338,6 +3338,62 @@ lsp,laws}/`.
 | S4 | macros and `.gen.clv` |
 | S5 | `clever lsp` |
 | S6 | law-quality tools |
+
+### 7.10 Diagnostics: several errors per file
+
+As built (stream `diagnostics`, 2026-11-13). A program with several errors reports all of
+them, not only the first, from the three stages that recover; each later pass (ownership,
+moves, effects, secrecy, Mono, ...) still stops at its first error and runs only on a
+program those three accepted.
+
+- **Lexer**: after a malformed literal the rest of its line is skipped (the rest of the
+  word for a number), after an unexpected character that character; an unterminated block
+  comment ends the file. If any lexical error was found the parser does not run.
+- **Parser**: an error in a statement skips to the end of that statement (the first newline
+  or `;` outside brackets after the error, or the `}` closing the block, which the block
+  then reads); an error elsewhere in a declaration skips to the next line that starts at or
+  left of the declaration's column with a declaration keyword. If any syntax error was found,
+  Elab does not run (no type errors from a half-parsed program).
+- **Elab**: each declaration (records and enums, constants, functions, laws, and the
+  duplicate-name checks) is elaborated on its own; an error in one does not stop the
+  others. Inside a body, an error in a statement drops that statement and Elab goes on with
+  the next. The names the dropped statement binds are **poisoned**: a later use of one
+  drops the statement using it without a message, so `val y = x + missing` reports
+  `missing` once and not every later use of `y`. The block's final expression is still
+  elaborated, and "missing final expression or `return`" is not reported for a block that had
+  an error. The whole-program steps after the declarations (impl signatures, recursion,
+  `@limits`, Mono) run only when there was no error.
+
+The errors of one stage travel as one `Except String` message joined by U+001E
+(`Diag.join`, `Clever/Syntax/Token.lean`); `Driver.formatError` and the language server
+split them (`Diag.forDisplay`): sorted by position, only the first at each position (a
+derived instance and its declaration may find the same fault), at most 25 shown and then
+`FILE: N more errors not shown`. `clever check` prints one `FILE:L:C: message` line per
+error; `clever lsp` publishes each with the range of the token it names (§7.6). Tests:
+`tests/cases/err_multi_{lex,parse,elab,cap}.clv`, whose `.err` lists every expected error
+in order with `# errors: N`, the exact count (no cascade; `tools/difftest.py`), and the
+LSP transcripts (`tests/lsp/broken.clv` has two errors). Every existing `err_*` case still
+reports the error it reported before (checked against the previous compiler's output when
+this landed: 485 cases, none lost; 3 now report a second, real error).
+
+**Help lines.** A message may end in a line `  help: ...` with a suggested fix (the message's
+position and first line are unchanged, so a `.err` substring still matches; the language
+server sends both lines). The common errors that have one:
+
+| Error | Help |
+|---|---|
+| unknown name, function, type, method; record without the field; enum without the variant; call with a named argument that is not a parameter | `did you mean `x`?`: the closest name in scope (locals, constants, functions, records, enums, traits, built-in types, the built-in scalar methods and conversions, extension functions, the fields, the variants, the parameters): equal ignoring case, or within an edit distance (adjacent transpositions count one) of a third of the name's length; never for names of one or two characters |
+| unknown function or type that a library package declares (`lib/*/clever.toml`, next to the compiler's checkout or in the working directory) | `package `crypto` declares `sha256` (sha256.clv): `import crypto.sha256``, with the package in `[deps]` (`Driver.withImportHelp`, added by `clever check` and the other commands that report through `Main.reportError`) |
+| unknown function `switch`/`match`, `println`/`print`, `assert`, `sizeof`; unknown type `int`, `usize`, `bool`, `string`, `void`, .. | the Clever construct (`when`, the `io` capability, contracts, `U64`, `Bool`, `String`/`Bytes`, `Unit`) |
+| type mismatch between integer types | `.toT()` when every value fits, else `.checkedT()` / `.truncT()` |
+| type mismatch: `Bool` expected, an integer found | a comparison |
+| integer literal does not fit | the smallest unsigned type that holds it |
+| field `length`/`size`/`count` of a `String`, `Buf`, slice | `.len()` |
+| missing argument(s), too many arguments | the parameter list |
+| syntax: `fn`/`func`/`def`, `struct`/`class`/`interface`, `let x`, `-> T` after the parameters, `x++`, `e as T`, `c ? a : b`, `*p`, a `}` that closes nothing | `fun`, `data`/`enum`/`trait`, `val`/`var`, `: T`, `x += 1`, the conversions, `if (c) a else b`, the name itself, the braces |
+
+Tests: `tests/cases/err_help_{names,syntax,import}.clv` (every help line, with the exact
+error count).
 
 ### 7.9 Status (stream `script`, 2026-11-11)
 

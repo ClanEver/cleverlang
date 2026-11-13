@@ -1,0 +1,7 @@
+# errors: 6
+4:15: unknown name `missing`
+9:22: type mismatch: expected U64, found U32
+11:27: unknown type `Nope`
+15:7: type mismatch: expected U64, found Bool
+17:9: unknown name `undefinedThing`
+22:15: integer literal 300 does not fit in U8 (max 255)

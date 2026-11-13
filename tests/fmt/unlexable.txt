@@ -1,2 +1,5 @@
 tests/cases/err_heap_template_literal.clv
 tests/cases/err_unterminated_comment.clv
+tests/cases/err_multi_lex.clv
+tests/cases/err_multi_parse.clv
+tests/cases/err_help_syntax.clv

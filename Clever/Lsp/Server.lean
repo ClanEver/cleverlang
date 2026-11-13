@@ -13,9 +13,10 @@ framing), written with `Lean.Json`. Documents are synchronised in full
 (`textDocumentSync = 1`). Supported:
 
 * `initialize`, `initialized`, `shutdown`, `exit`;
-* `textDocument/didOpen|didChange|didClose` → `textDocument/publishDiagnostics`: the first
-  error of the parser, Elab, the ownership and move checks and effect checking (the
-  compiler stops at the first error), with the range of the token it points at;
+* `textDocument/didOpen|didChange|didClose` → `textDocument/publishDiagnostics`: every
+  error the lexer, the parser or Elab found (each recovers, SPEC-v3 §7.10), or else the first
+  error of the ownership and move checks and effect checking, each with the range of the
+  token it points at;
 * `textDocument/hover`: on a name, its Core type (locals, constants); on a function (a call
   or its declaration) its signature, contract clauses, inferred effect set and the status
   of each of its laws in the last `clever prove` manifest (`F.proofs.json`); on any other
@@ -246,12 +247,16 @@ def diagnostic (a : Analysis) (ls : Array String) (e : String) (severity : Nat) 
   Json.mkObj [("range", rng), ("severity", toJson severity), ("source", "clever"),
               ("message", toJson msg)]
 
-/-- The compiler's first error (each pass stops at its first error, so there is one), or
-the front end's warnings (SPEC-v1 §12.1, `Core.Program.warnings`) of this file. -/
+/-- The compiler's errors (every error the lexer, the parser or Elab found, SPEC-v3 §7.10;
+the later passes stop at their first), sorted by position, or the front end's warnings
+(SPEC-v1 §12.1, `Core.Program.warnings`) of this file. -/
 def diagnostics (a : Analysis) : Json :=
   let ls := linesOf a.text
   match a.error with
-  | some e => Json.arr #[diagnostic a ls e 1]
+  | some e =>
+    let ms := Diag.forDisplay e
+    let ms := if ms.isEmpty then [e] else ms
+    Json.arr (ms.toArray.map (diagnostic a ls · 1))
   | none =>
     let ws := ((a.core.map (·.warnings)).getD []).eraseDups.filter fun w =>
       match (splitError w).1 with

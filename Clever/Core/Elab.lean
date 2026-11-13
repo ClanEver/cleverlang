@@ -965,6 +965,9 @@ structure FState where
   fnParams : List (String × FnBind) := []
   /-- Elaborating a lambda's body: no `return`, `break` out of it, or `?` (§3.5). -/
   inLambda : Bool := false
+  /-- Names bound by a statement that had an error (SPEC-v3 §7.10): a use is `Diag.poison`,
+  so the statement using it is skipped without a second message. -/
+  poisoned : List String := []
   deriving Inhabited
 
 structure FunSig where
@@ -1061,6 +1064,11 @@ instance {α} : Inhabited (ElabM α) := ⟨throw "internal error"⟩
 
 def throwAt {α} (p : Pos) (msg : String) : ElabM α := throw (p.errorAt msg)
 
+/-- `unknown variable n`, or `Diag.poison` when `n`'s binding had an error (SPEC-v3 §7.10). -/
+def unknownVar {α} (p : Pos) (n : String) : ElabM α := do
+  if (← get).f.poisoned.contains n then throw Diag.poison
+  throwAt p s!"unknown variable `{n}`"
+
 /-- Does a written type mention `Secret`? -/
 partial def mentionsSecret : Syntax.TypeExpr → Bool
   | .app _ n as => n == "Secret" || as.any mentionsSecret
@@ -1072,7 +1080,8 @@ partial def mentionsSecret : Syntax.TypeExpr → Bool
 def inInstance {α} (n : String) (act : ElabM α) : ElabM α :=
   match n.splitOn "." with
   | [x, _] => tryCatch act fun e =>
-      throw (if (e.splitOn "(in instance ").length > 1 then e else e ++ s!" (in instance {x})")
+      throw (Diag.map (fun e => if e == Diag.poison || (e.splitOn "(in instance ").length > 1 then e
+        else e ++ s!" (in instance {x})") e)
   | _ => act
 
 def findDecl? (n : String) : ElabM (Option Syntax.Decl) := do
@@ -1166,6 +1175,101 @@ def lookupLocal? (n : String) : ElabM (Option Local) := do
 
 def modifyF (g : FState → FState) : ElabM Unit :=
   modify fun s => { s with f := g s.f }
+
+/-! ### Help lines (SPEC-v3 §7.10) -/
+
+/-- The source names of the locals in scope. -/
+def localNames : ElabM (List String) :=
+  return (← get).f.scopes.flatMap (·.map (·.1))
+
+/-- The names of the program's declarations that `ok` accepts (not the generated ones). -/
+def declNames (ok : Syntax.Decl → Bool) : ElabM (List String) :=
+  return ((← get).decls.filter ok).map (·.name) |>.filter fun n => !n.contains '$' && !n.contains '\''
+
+/-- A help line for `unknown name n`: a local, constant or function spelled alike. -/
+def nameHelp (n : String) : ElabM (Option String) := do
+  let ds ← declNames fun d => d matches .const _ | .func _
+  return Diag.didYouMean? n ((← localNames) ++ ds)
+
+/-- Names from other languages, with what Clever writes instead. -/
+def foreignFunHelp? : String → Option String
+  | "switch" | "match" => some "Clever's `switch` is `when (x) { A -> .. else -> .. }`"
+  | "println" | "print" | "printf" | "puts" =>
+    some "output goes through the `io` capability: `fun main(io: Io)`, then `io.out.println(b\"..\")`"
+  | "sizeof" | "typeof" => some "Clever has no `sizeof`/`typeof`"
+  | "assert" => some "state a fact with `requires`/`ensures` on the function, or `if (!c) { unreachable() }`"
+  | _ => none
+
+/-- A help line for `unknown function f`. -/
+def funHelp (f : String) : ElabM (Option String) := do
+  if let some h := foreignFunHelp? f then return some h
+  let ds ← declNames fun d => d matches .func _ | .data _
+  return Diag.didYouMean? f ((← localNames) ++ ds)
+
+/-- Built-in type names, for "did you mean". -/
+def builtinTypeNames : List String :=
+  ["Bool", "U8", "U16", "U32", "U64", "U128", "I8", "I16", "I32", "I64", "I128", "F32", "F64",
+   "FastF32", "Unit", "Array", "Slice", "Bytes", "Vec", "Secret", "Option", "Result", "String",
+   "Buf", "Map", "Set"]
+
+/-- Type names from other languages, with Clever's. -/
+def foreignTypeHelp? : String → Option String
+  | "int" | "long" | "usize" | "size_t" | "uint" | "u64" => some "write `U64` (Clever's integer types are U8 .. U128 and I8 .. I128)"
+  | "i32" | "int32" => some "write `I32`"
+  | "bool" | "boolean" => some "write `Bool`"
+  | "str" | "string" => some "write `String` (text) or `Bytes` (bytes)"
+  | "void" => some "write `Unit`, or leave the result type out"
+  | _ => none
+
+/-- A help line for `unknown type n`. -/
+def typeHelp (n : String) : ElabM (Option String) := do
+  let ds ← declNames fun d => d matches .data _ | .enum _ | .trait _
+  match Diag.didYouMean? n (ds ++ builtinTypeNames) with
+  | some h => return some h
+  | none => return foreignTypeHelp? n
+
+/-- The methods every integer has: the primitives and the conversions. -/
+def scalarMethodNames : List String :=
+  Prim.names ++ Width.all.flatMap fun w =>
+    ["to", "trunc", "checked"].flatMap fun c => [s!"{c}U{w.bits}", s!"{c}I{w.bits}"]
+
+/-- A help line for `unknown method m`: a built-in method or an extension function
+(`R.m`) spelled alike. -/
+def methodHelp (m : String) : ElabM (Option String) := do
+  let exts := ((← get).decls.map (·.name)).filterMap fun n =>
+    match n.splitOn "$" with
+    | [_, m'] => some m'
+    | _ => none
+  return Diag.didYouMean? m (scalarMethodNames ++ exts ++ ["len", "copy"])
+
+/-- A help line for reading field `n` of a value that has no fields: the method it may mean. -/
+def fieldOnValueHelp? (n : String) (t : Ty) : Option String :=
+  if ["length", "size", "count", "len"].contains n then
+    match t with
+    | .str | .buf _ | .slice _ | .array .. => some "the length is a method: `.len()`"
+    | _ => none
+  else none
+
+/-- The type name of an integer type (`U32`, `I64`), if it is one. -/
+def intTyName? : Ty → Option String
+  | .uint w => some s!"U{w.bits}"
+  | .sint w => some s!"I{w.bits}"
+  | _ => none
+
+/-- A help line for `type mismatch: expected e, found t`: the conversion between two integer
+types, a comparison for a `Bool`. -/
+def mismatchHelp? (e t : Ty) : Option String :=
+  match intTyName? e, intTyName? t with
+  | some en, some _ =>
+    let widen := match e, t with
+      | .uint we, .uint wt | .sint we, .sint wt => wt.le we && wt != we
+      | .sint we, .uint wt => wt.lt we
+      | _, _ => false
+    if widen then some s!"convert it with `.to{en}()` (every {t} fits in {e})"
+    else some s!"convert it with `.checked{en}()` (traps when the value does not fit) or `.trunc{en}()` (keeps the low bits)"
+  | none, some _ =>
+    if e == .bool then some "compare it, e.g. `x != 0`" else none
+  | _, none => none
 
 partial def freshFrom (base : String) : ElabM String := do
   let f := (← get).f
@@ -1572,7 +1676,8 @@ def checkTyUse (p : Pos) (u : TyUse) (t : Ty) : ElabM Unit := do
 
 def expectTy (p : Pos) (exp : Option Ty) (t : Ty) : ElabM Unit :=
   match exp with
-  | some e => if e == t then pure () else throwAt p s!"type mismatch: expected {e}, found {t}"
+  | some e => if e == t then pure () else
+    throwAt p (Diag.withHelp? s!"type mismatch: expected {e}, found {t}" (mismatchHelp? e t))
   | none => pure ()
 
 /-- SPEC-v3 §5.7: in consensus code (`@consensus`, `--consensus`) every float type and
@@ -1679,7 +1784,8 @@ def matchArgs (p : Pos) (what : String) (names : List String) (args : List Synta
     | none =>
       if seenNamed then throwAt a.pos "positional arguments must come before named arguments"
       if i ≥ names.length then
-        throwAt a.pos s!"too many arguments for {what}: expected {names.length}"
+        throwAt a.pos (Diag.withHelp s!"too many arguments for {what}: expected {names.length}"
+          s!"the parameters are ({", ".intercalate names})")
       out := out ++ [i]
     | some n =>
       seenNamed := true
@@ -1687,14 +1793,16 @@ def matchArgs (p : Pos) (what : String) (names : List String) (args : List Synta
       | some k =>
         if out.contains k then throwAt a.pos s!"argument `{n}` of {what} is given twice"
         out := out ++ [k]
-      | none => throwAt a.pos s!"{what} has no parameter or field named `{n}`"
+      | none => throwAt a.pos (Diag.withHelp? s!"{what} has no parameter or field named `{n}`"
+          ((Diag.didYouMean? n names).orElse fun _ => some s!"the parameters are ({", ".intercalate names})"))
     i := i + 1
   -- a parameter with a default may be left out (SPEC-v3 §1.2)
   let missing := (List.range names.length).filter fun k => !out.contains k && !optional.getD k false
   if !missing.isEmpty then
     let missing := missing
       |>.map (fun k => s!"`{names.getD k ""}`")
-    throwAt p s!"missing argument(s) for {what}: {", ".intercalate missing}"
+    throwAt p (Diag.withHelp s!"missing argument(s) for {what}: {", ".intercalate missing}"
+      s!"the parameters are ({", ".intercalate names})")
   pure out
 
 /-- The identifiers of an expression's text (for the later-parameter check of defaults). -/
@@ -1926,7 +2034,7 @@ partial def resolveTyL : Syntax.TypeExpr → ElabM (Ty × Labels)
         else if n == "Slice" || n == "Secret" then throwAt p s!"`{n}` needs a type argument: `{n}<T>`"
         else if n == "Vec" then throwAt p "`Vec` needs a lane type and a lane count: `Vec<T, N>`"
         else if n == "Buf" then throwAt p "`Buf` needs an element type: `Buf<T>`"
-        else throwAt p s!"unknown type `{n}`"
+        else throwAt p (Diag.withHelp? s!"unknown type `{n}`" (← typeHelp n))
   | .array _ el len => do
     let (t, l) ← resolveTyL el
     if t.isSlice then throwAt el.pos sliceMsg
@@ -2823,15 +2931,16 @@ partial def elabExprCore (e : Syntax.Expr) (exp : Option Ty) : ElabM Expr := do
     if let some dd := RecordEnv.genericRecord? (← get).datas r'.ty then
       -- a field of a generic record (SPEC-v3 §3.2): `Expr.field` names the generic; Mono
       -- renames it to the instance
-      let some (i, ft) := dd.field? n | throwAt p s!"record `{dd.name}` has no field `{n}`"
+      let some (i, ft) := dd.field? n | throwAt p (Diag.withHelp? s!"record `{dd.name}` has no field `{n}`" (Diag.didYouMean? n (dd.fields.map (·.name))))
       expectTy p exp ft
       noMoveOut ft
       return .field ft r' dd.name n i
     if r'.ty.isAdt then return ← elabAdtField p r r' n exp asRecv
-    let .record rn := r'.ty | throwAt p s!"cannot read field `{n}` of a value of type {r'.ty}"
+    let .record rn := r'.ty | throwAt p (Diag.withHelp? s!"cannot read field `{n}` of a value of type {r'.ty}"
+      (fieldOnValueHelp? n r'.ty))
     noCapFields p rn n
     let dd ← getData p rn
-    let some (i, ft) := dd.field? n | throwAt p s!"record `{rn}` has no field `{n}`"
+    let some (i, ft) := dd.field? n | throwAt p (Diag.withHelp? s!"record `{rn}` has no field `{n}`" (Diag.didYouMean? n (dd.fields.map (·.name))))
     expectTy p exp ft
     noMoveOut ft
     pure (.field ft r' rn n i)
@@ -2912,7 +3021,10 @@ partial def elabIntLit (p : Pos) (v : Nat) (suf : Option Syntax.IntSuffix) (exp 
     pure (.lit t v)
   | _ =>
     let w := (t.width?).getD .w64
-    if !w.fits v then throwAt p s!"integer literal {v} does not fit in {w} (max {w.maxVal})"
+    if !w.fits v then
+      let wider := Width.all.find? (·.fits v)
+      throwAt p (Diag.withHelp? s!"integer literal {v} does not fit in {w} (max {w.maxVal})"
+        (wider.map fun w' => s!"U{w'.bits} holds it: `{v}u{w'.bits}`, or a value in range"))
     pure (.lit t v)
 
 /-- A float literal `mant * 10^exp10` of the suffix's or the expected type (SPEC-v3 §5.7),
@@ -2980,6 +3092,8 @@ partial def elabIdent (p : Pos) (n : String) (exp : Option Ty) : ElabM Expr := d
           return .sliceOp l.ty p .bufShare [.var l.ty l.uname l.mode] [] false
     pure (.var l.ty l.uname l.mode)
   | none =>
+    -- a local whose binding had an error (SPEC-v3 §7.10)
+    if (← get).f.poisoned.contains n then throw Diag.poison
     -- a field of the receiver, unqualified inside an extension or member function (SPEC-v3
     -- §1.2); it hides a constant of the same name
     if let some e ← elabThisField? p n exp then return e
@@ -3002,7 +3116,7 @@ partial def elabIdent (p : Pos) (n : String) (exp : Option Ty) : ElabM Expr := d
         if (← get).f.inEnsures then
           throwAt p "`result` has no value here: the function returns Unit or a tuple (use `result.0`, `result.1`, ...)"
         else throwAt p "`result` is only available inside `ensures`"
-      throwAt p s!"unknown name `{n}`"
+      throwAt p (Diag.withHelp? s!"unknown name `{n}`" (← nameHelp n))
 
 /-- `f` inside a function whose receiver `this` is a record or value class with a field
 `f` (and no local or constant `f`): `this.f` (SPEC-v3 §1.2). -/
@@ -3337,7 +3451,14 @@ partial def elabBlock (p : Pos) (ss : List Syntax.Stmt) (exp : Option Ty) : Elab
     | some (.expr _ e) => (ss.dropLast, some e)
     | _ => (ss, none)
   let savedNarrow := (← get).f.narrow
-  let stmts ← elabStmtList init (keepNarrow := true)
+  let (stmts, errs) ← elabStmtListE init (keepNarrow := true)
+  unless errs.isEmpty do
+    -- SPEC-v3 §7.10: the tail's errors too, then all of them (no "missing final expression":
+    -- the statement that had it may have been the `return`)
+    let tailErrs ← match tail with
+      | some e => try (do let _ ← elabExpr e exp; pure []) catch err => pure (Diag.real err)
+      | none => pure []
+    throw (Diag.join (errs ++ tailErrs))
   let dead := stmts.any divS
   let r ← match tail with
     | some e =>
@@ -3898,7 +4019,8 @@ partial def elabCall (p : Pos) (f : String) (args : List Syntax.Arg) (exp : Opti
   | some _ => throwAt p s!"`{f}` cannot be called"
   | none =>
     if (convTarget? f).isSome then throwAt p s!"`{f}` is a method: write `x.{f}()`"
-    else throwAt p s!"unknown function `{f}`"
+    else if (← get).f.poisoned.contains f then throw Diag.poison
+    else throwAt p (Diag.withHelp? s!"unknown function `{f}`" (← funHelp f))
 
 partial def elabFunCall (p : Pos) (d : Syntax.FunDecl) (args : List Syntax.Arg)
     (exp : Option Ty) (tyArgs : Option (List Syntax.TypeExpr) := none) : ElabM Expr := do
@@ -5263,12 +5385,12 @@ partial def elabPlaceExpr (e : Syntax.Expr) : ElabM (Place × Option LocalKind) 
         if let some (v, i, ft) ← heapVariantField? l f then
           return (.variantField ft b' v i, k)
     if let some dd := RecordEnv.genericRecord? (← get).datas b'.ty then
-      let some (idx, ft) := dd.field? f | throwAt p s!"record `{dd.name}` has no field `{f}`"
+      let some (idx, ft) := dd.field? f | throwAt p (Diag.withHelp? s!"record `{dd.name}` has no field `{f}`" (Diag.didYouMean? f (dd.fields.map (·.name))))
       return (.field ft b' dd.name f idx, k)
     let .record rn := b'.ty | throwAt p s!"cannot read field `{f}` of a value of type {b'.ty}"
     noCapFields p rn f
     let dd ← getData p rn
-    let some (idx, ft) := dd.field? f | throwAt p s!"record `{rn}` has no field `{f}`"
+    let some (idx, ft) := dd.field? f | throwAt p (Diag.withHelp? s!"record `{rn}` has no field `{f}`" (Diag.didYouMean? f (dd.fields.map (·.name))))
     pure (.field ft b' rn f idx, k)
   | e => throwAt e.pos "internal error: not a place"
 
@@ -5455,7 +5577,7 @@ partial def elabCopy (p : Pos) (recv : Syntax.Expr) (args : List Syntax.Arg) (ex
   let mut idxs : List Nat := []
   for a in args do
     let some n := a.name | throwAt a.pos "`copy` arguments must be named: `copy(field = value)`"
-    let some k := dd.fields.findIdx? (·.name == n) | throwAt a.pos s!"record `{rn}` has no field `{n}`"
+    let some k := dd.fields.findIdx? (·.name == n) | throwAt a.pos (Diag.withHelp? s!"record `{rn}` has no field `{n}`" (Diag.didYouMean? n (dd.fields.map (·.name))))
     if idxs.contains k then throwAt a.pos s!"field `{n}` is given twice"
     idxs := idxs ++ [k]
   -- the record copied: a heap record held in a local is read in place (not moved); any
@@ -6305,7 +6427,7 @@ partial def elabMapFor (p : Pos) (vs : List String) (src : Syntax.Expr) (body : 
     | .ident _ x => pure (x, none)
     | .methodCall _ (.ident _ x) "range" [lo, hi] => pure (x, some (lo.value, hi.value))
     | _ => throwAt src.pos "`for (.. in e)` iterates a Map or Set variable, or `m.range(lo, hi)`"
-  let some l ← lookupLocal? x | throwAt src.pos s!"unknown variable `{x}`"
+  let some l ← lookupLocal? x | unknownVar src.pos x
   let some (pre, _) := MapGen.info? l.ty
     | throwAt src.pos s!"`.. in {x}{if range.isSome then ".range(..)" else ""}` needs a Map or Set, found {l.ty}"
   let isSet := l.ty matches .adt "std$Set" _
@@ -6651,7 +6773,7 @@ partial def elabMethod (p : Pos) (recv : Syntax.Expr) (m : String) (args : List 
       if w == .w128 then throwAt p s!"`{m}()`: a float converts to integers of at most 64 bits"
       pure (.cast t .checked r)
     | rt => throwAt p s!"cannot convert a value of type {rt} with `{m}()`"
-  | none =>
+  | none => do
     if m == "storeLe" || m == "storeBe" || m == "store" then
       return ← elabVecStore p recv m args exp
     -- a method of the primitive registry (`x.lane(i)`, `a.eq(b)`, ...)
@@ -6659,8 +6781,9 @@ partial def elabMethod (p : Pos) (recv : Syntax.Expr) (m : String) (args : List 
     let hint := if ["rotl", "rotr", "mulWide", "mulHi", "addCarry", "subBorrow", "select",
         "clz", "ctz", "byteSwap"].contains m then
         s!" (`{m}` is a function: write `{m}(x, ...)`)" else ""
+    let help ← if hint.isEmpty then methodHelp m else pure none
     elabPrimMixed p m .method (.inl recv :: args.map (.inl ·.value)) exp s!"method `{m}`"
-      s!"unknown method `{m}`{hint}"
+      (Diag.withHelp? s!"unknown method `{m}`{hint}" help)
 
 -- ### Sum types (SPEC-v3 §1, owner `data`)
 
@@ -7274,7 +7397,7 @@ partial def elabEnumMember? (p : Pos) (r : Syntax.Expr) (n : String)
     -- a variant of a generic enum (SPEC-v3 §3.2): type arguments as for a generic record
     if n == "fromDiscriminant" then
       throwAt p s!"`fromDiscriminant` is not available on the generic enum `{en}`"
-    let some vr := d.variant? n | throwAt p s!"`enum {en}` has no variant `{n}`"
+    let some vr := d.variant? n | throwAt p (Diag.withHelp? s!"`enum {en}` has no variant `{n}`" (Diag.didYouMean? n (d.variants.map (·.name))))
     match args with
     | none =>
       unless vr.2.fields.isEmpty do
@@ -7296,7 +7419,7 @@ partial def elabEnumMember? (p : Pos) (r : Syntax.Expr) (n : String)
     for (vd, i) in d.variants.zipIdx.reverse do
       r := .ite ot (← mkBinary p .eq x (.lit rt vd.discr)) (.construct ot 1 [.construct t i []]) r
     return some (withLets lets r)
-  let some (v, vd) := d.variant? n | throwAt p s!"`enum {en}` has no variant `{n}`"
+  let some (v, vd) := d.variant? n | throwAt p (Diag.withHelp? s!"`enum {en}` has no variant `{n}`" (Diag.didYouMean? n (d.variants.map (·.name))))
   expectTy p exp t
   match args with
   | none =>
@@ -7381,11 +7504,37 @@ partial def elabAdtMethod? (p : Pos) (r' : Expr) (m : String) (args : List Synta
 
 partial def elabStmtList (ss : List Syntax.Stmt) (keepNarrow : Bool := false) :
     ElabM (List Stmt) := do
+  let (out, errs) ← elabStmtListE ss keepNarrow
+  unless errs.isEmpty do throw (Diag.join errs)
+  pure out
+
+/-- The names a statement binds in the rest of its block. -/
+partial def stmtBinds : Syntax.Stmt → List String
+  | .valDecl _ n .. | .varDecl _ n .. => [n]
+  | .valTuple _ ps _ => ps.filterMap id
+  | _ => []
+
+/-- `elabStmtList`, recovering from an error in a statement (SPEC-v3 §7.10): the statement
+is dropped, the names it binds are poisoned (`FState.poisoned`: a later statement using one
+is dropped silently), and the rest is elaborated; the errors are returned. A statement whose
+only error is a poisoned use adds none. -/
+partial def elabStmtListE (ss : List Syntax.Stmt) (keepNarrow : Bool := false) :
+    ElabM (List Stmt × List String) := do
   let saved := (← get).f.narrow
   let mut out : List Stmt := []
   let mut dead := false
+  let mut errs : List String := []
   for s in ss do
-    let cs ← elabStmt s
+    let cs ← try elabStmt s catch e => do
+      errs := errs ++ Diag.real e
+      let bs := stmtBinds s
+      unless bs.isEmpty do modifyF fun f => { f with poisoned := bs ++ f.poisoned }
+      pure []
+    -- a name bound again by a good statement is no longer poisoned
+    if !cs.isEmpty then
+      let bs := stmtBinds s
+      unless bs.isEmpty do
+        modifyF fun f => { f with poisoned := f.poisoned.filter (!bs.contains ·) }
     unless dead do
       out := out ++ cs
       if cs.any divS then dead := true
@@ -7397,7 +7546,7 @@ partial def elabStmtList (ss : List Syntax.Stmt) (keepNarrow : Bool := false) :
           let (_, nE) ← condNarrow c
           modifyF fun f => { f with narrow := nE ++ f.narrow }
   unless keepNarrow do modifyF fun f => { f with narrow := saved }
-  pure out
+  pure (out, errs)
 
 partial def elabLet (p : Pos) (n : String) (tyE : Option Syntax.TypeExpr) (init : Syntax.Expr)
     (mutable : Bool) : ElabM (List Stmt) := do
@@ -7429,7 +7578,7 @@ partial def elabLValue : Syntax.LValue → ElabM Place
       match ← findDecl? n with
       | some (.const _) => throwAt p s!"cannot assign to constant `{n}`"
       | some _ => throwAt p s!"cannot assign to `{n}`: it is not a variable"
-      | none => throwAt p s!"unknown variable `{n}`"
+      | none => unknownVar p n
   | .index p b i => do
     let b' ← elabLValue b
     match b'.ty with
@@ -7447,7 +7596,7 @@ partial def elabLValue : Syntax.LValue → ElabM Place
       throwAt p s!"cannot assign to field `{f}`: record fields are immutable; build a new record with `.copy({f} = ...)`"
     let .record rn := b'.ty | throwAt p s!"cannot assign to field `{f}` of a value of type {b'.ty}"
     let dd ← getData p rn
-    let some (idx, ft) := dd.field? f | throwAt p s!"record `{rn}` has no field `{f}`"
+    let some (idx, ft) := dd.field? f | throwAt p (Diag.withHelp? s!"record `{rn}` has no field `{f}`" (Diag.didYouMean? f (dd.fields.map (·.name))))
     pure (.field ft b' rn f idx)
 
 /-- Bind index expressions with effects to temporaries (root first), for compound assignment. -/
@@ -7708,7 +7857,7 @@ partial def elabStmt (s : Syntax.Stmt) : ElabM (List Stmt) := withTupleOk false 
       | if let .methodCall .. := src then return ← elabMapFor p [x] src body
         else throwAt src.pos "`for (x in e)` iterates a Buf, Bytes or slice held in a variable or parameter; bind the value to a name first"
     let some l ← lookupLocal? n
-      | throwAt sp s!"unknown variable `{n}`"
+      | unknownVar sp n
     if (MapGen.info? l.ty).isSome then return ← elabMapFor p [x] src body
     unless l.ty.isBuf || l.ty.isSlice do
       throwAt sp s!"`for (x in {n})` iterates a Buf, Bytes, slice, Map or Set, found {l.ty}; write `for (i in lo until hi)` for a range"
@@ -7893,32 +8042,47 @@ def elabProgramWith (prog : Syntax.Program) (index : Bool)
     -- `@consensus` (SPEC-v3 §5.7)
     if prog.decls.any (· matches .consensus _) then
       modify fun s => { s with consensus := true }
+    -- SPEC-v3 §7.10: an error in one declaration does not stop the others; all the errors
+    -- of the declarations are reported together, before the whole-program steps below
+    let mut errs : List String := []
     let mut seen : List (String × Pos) := []
     for d in prog.decls do
-      if let some q := seen.lookup d.name then
-        if d.name.contains '$' then
-          throwAt d.pos s!"duplicate extension function `{displayFn d.name}` (first declared at {q})"
-        throwAt d.pos s!"duplicate declaration `{d.name}` (first declared at {q})"
-      if let .func f := d then checkExtension f
-      if reservedNames.contains d.name then
-        throwAt d.pos s!"`{d.name}` is a built-in type name and cannot be redeclared"
-      if (Intrinsic.ofName? d.name).isSome || Prim.names.contains d.name then
-        throwAt d.pos s!"`{d.name}` is a built-in intrinsic and cannot be redeclared"
-      if d.name == "copy" || (convTarget? d.name).isSome then
-        throwAt d.pos s!"`{d.name}` is a built-in method name and cannot be redeclared"
-      seen := seen ++ [(d.name, d.pos)]
+      try
+        if let some q := seen.lookup d.name then
+          if d.name.contains '$' then
+            throwAt d.pos s!"duplicate extension function `{displayFn d.name}` (first declared at {q})"
+          throwAt d.pos s!"duplicate declaration `{d.name}` (first declared at {q})"
+        if let .func f := d then checkExtension f
+        if reservedNames.contains d.name then
+          throwAt d.pos s!"`{d.name}` is a built-in type name and cannot be redeclared"
+        if (Intrinsic.ofName? d.name).isSome || Prim.names.contains d.name then
+          throwAt d.pos s!"`{d.name}` is a built-in intrinsic and cannot be redeclared"
+        if d.name == "copy" || (convTarget? d.name).isSome then
+          throwAt d.pos s!"`{d.name}` is a built-in method name and cannot be redeclared"
+      catch e => errs := errs ++ Diag.real e
+      unless (seen.lookup d.name).isSome do seen := seen ++ [(d.name, d.pos)]
     for d in prog.decls do
-      if let .data dd := d then let _ ← getData dd.pos dd.name
-      if let .enum ed := d then let _ ← getEnum ed.pos ed.name
+      try
+        if let .data dd := d then let _ ← getData dd.pos dd.name
+        if let .enum ed := d then let _ ← getEnum ed.pos ed.name
+      catch e => errs := errs ++ Diag.real e
     let posTable := seen
-    checkRecordCycles (← get).datas fun n => (posTable.lookup n).getD {}
+    if errs.isEmpty then
+      checkRecordCycles (← get).datas fun n => (posTable.lookup n).getD {}
     for d in prog.decls do
-      if let .const c := d then let _ ← getConst c.pos c.name
+      if let .const c := d then
+        try let _ ← getConst c.pos c.name
+        catch e => errs := errs ++ Diag.real e
     for d in prog.decls do
-      if let .func f := d then elabFunc f
+      if let .func f := d then
+        try elabFunc f
+        catch e => errs := errs ++ Diag.real e
     let mut laws : List Law := []
     for d in prog.decls do
-      if let .law l := d then laws := laws ++ [← elabLaw l]
+      if let .law l := d then
+        try laws := laws ++ [← elabLaw l]
+        catch e => errs := errs ++ Diag.real e
+    unless errs.isEmpty do throw (Diag.join errs)
     -- stored functions (SPEC-v3 §3.5 P6): every lambda and function stored at `Fn<sig>` is now
     -- known (closed world), so `Fn<sig>$apply(f: &Fn<sig>, args..)` dispatches on its variants
     for (n, sps, r) in (← get).fnTypes do

@@ -1,0 +1,5 @@
+// Several lexical errors (SPEC-v3 §7.10).
+fun a(): U64 = 12u9
+fun b(): U64 = 3u64 # 4
+const S: String = "abc\q"
+export fun c(): U64 = 0x_1u64

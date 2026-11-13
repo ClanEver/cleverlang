@@ -2,7 +2,8 @@
 # `clever fmt` (SPEC-v3 §7.5):
 #  1. every .clv/.clvs in the repository is formatted (`clever fmt --check`), except the
 #     golden inputs tests/fmt/cases/*.in.clv and the
-#     programs that do not lex (listed in tests/fmt/unlexable.txt);
+#     programs that do not lex, or whose syntax errors leave brackets unbalanced (listed in
+#     tests/fmt/unlexable.txt);
 #  2. the golden cases tests/fmt/cases/NAME.in.clv format to NAME.out.clv (regression
 #     goldens, checked by hand when recorded), NAME.out.clv is a fixed point, and the two
 #     have the same Lean model (the text every proof key hashes, SPEC-v1 §11.4);

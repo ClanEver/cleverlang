@@ -52,6 +52,9 @@ structure PState where
   /-- `@unroll` (`true`) / `@rolled` (`false`) by the position of the `for` they precede
   (SPEC-v2 §7.2); `parseProgramP` returns them as one `Decl.loopHints`. -/
   loopHints : Array (Pos × Bool) := #[]
+  /-- The syntax errors recovered from so far (SPEC-v3 §7.10): a statement or a declaration
+  with an error is skipped up to the next one (`recoverStmt`, `recoverDecl`). -/
+  errs : Array String := #[]
 
 abbrev P := StateT PState (Except String)
 
@@ -88,7 +91,59 @@ def bump : P Token := do
 
 def bump_ : P Unit := discard bump
 
-def failAt {α : Type} (p : Pos) (msg : String) : P α := throw (p.errorAt msg)
+/-- A help line for a syntax error at token `t` after token `prev` (SPEC-v3 §7.10): what
+Clever writes for a construct of another language. -/
+def syntaxHelp? (prev t : Tok) : Option String :=
+  -- (words of other languages are compared as strings: they are not Clever's contextual
+  -- keywords, which the editor grammar's tests collect from `.ident` patterns here)
+  let word (k : Tok) : String := match k with
+    | .ident n => n
+    | _ => ""
+  let w := word t
+  if w == "as" then
+    some "Clever has no `as` cast: convert with `.toU64()` (widening), `.checkedU32()` (traps when the value does not fit) or `.truncU32()` (keeps the low bits)"
+  else if t == .question || prev == .question then
+    some "Clever has no `c ? a : b`: write `if (c) a else b`"
+  else if (prev == .plus && t == .plus) || (prev == .minus && t == .minus) then
+    some "Clever has no `++` or `--`: write `x += 1` or `x -= 1`"
+  else if ["fn", "func", "function", "def"].contains w then
+    some "a function is declared with `fun`: `fun f(x: U64): U64 { .. }`"
+  else if ["struct", "class", "record", "union", "interface"].contains w then
+    some "a record is `data Name(val x: T, ..)`, a sum type `enum Name { A, B(val x: T) }`, an interface a `trait`"
+  else if word prev == "let" && !w.isEmpty then
+    some "a binding is `val x = ..` (immutable) or `var x = ..` (mutable)"
+  else if prev == .rparen && t == .arrow then
+    some "the result type follows a colon: `fun f(x: U64): U64 { .. }`"
+  else if t == .star && [Tok.assign, .lparen, .comma, .kw .return, .newline].contains prev then
+    some "Clever has no `*` dereference: a borrowed value is used by its name"
+  else if t == .rbrace then some "this `}` closes nothing: check the braces before it"
+  else none
+
+/-- Fail at `p`. The error also carries the errors recovered from so far, which a recovery
+point further out (whose state is the one before them) adds back (`recordErrs`). A token
+at `p` near the cursor may add a help line (`syntaxHelp?`). -/
+def failAt {α : Type} (p : Pos) (msg : String) : P α := do
+  let s ← get
+  let lo := s.i - min s.i 3
+  let k? := (List.range 7).map (lo + ·) |>.find? fun k => k < s.toks.size && (tokAt s k).pos == p
+  let help := k?.bind fun k =>
+    if k == 0 then syntaxHelp? .newline (tokAt s k).tok
+    else if (tokAt s k).tok == .rbrace && !(msg.splitOn "after the declaration").length > 1 then none
+    else syntaxHelp? (tokAt s (k - 1)).tok (tokAt s k).tok
+  throw (Diag.join (s.errs.toList ++ [Diag.withHelp? (p.errorAt msg) help]))
+
+/-- Add the messages of a caught error to the recovered errors. -/
+def recordErrs (e : String) : P Unit :=
+  modify fun s => { s with errs := (Diag.split (Diag.join (s.errs.toList ++ [e]))).toArray }
+
+/-- The index of the first token at or after `from` that is not before the position of the
+last message of `e` (where the parser stopped). -/
+def errIndex (e : String) (from_ : Nat) : P Nat := do
+  let s ← get
+  let some p := (Diag.split e).getLast?.bind Diag.pos? | return from_
+  let mut j := from_
+  while j < s.toks.size && Pos.lt (tokAt s j).pos p do j := j + 1
+  return j
 
 /-- Fail at the current token: ``expected <what>, got <token>``. -/
 def expected {α : Type} (what : String) : P α := do
@@ -106,6 +161,36 @@ def expectIdent (what : String) : P (Pos × String) := do
   match t.tok with
   | .ident n => bump_; return (t.pos, n)
   | _ => expected what
+
+/-- After a syntax error in a statement that starts at token `start` (the error at token
+`j`): skip to the end of the statement, the first newline or `;` outside brackets after the
+error, or to the `}` that closes the enclosing block (left for the block to read). Always
+moves past `start`. -/
+def recoverStmt (j start : Nat) : P Unit := do
+  let s ← get
+  let mut k := max j start
+  let mut depth : Nat := 0
+  let mut done := false
+  while !done && k < s.toks.size do
+    match (tokAt s k).tok with
+    | .eof => done := true
+    | .lbrace | .lparen | .lbracket =>
+      depth := depth + 1
+      k := k + 1
+    | .rbrace =>
+      if depth == 0 then done := true
+      else
+        depth := depth - 1
+        k := k + 1
+    | .rparen | .rbracket =>
+      if depth > 0 then depth := depth - 1
+      k := k + 1
+    | .newline | .semi =>
+      if depth == 0 then done := true
+      k := k + 1
+    | _ => k := k + 1
+  if k ≤ start && (tokAt s start).tok != .eof && (tokAt s start).tok != .rbrace then k := start + 1
+  modify fun s => { s with i := k, ignoreNl := false }
 
 /-- Consume newline tokens. -/
 def skipNls : P Unit := modify fun s => { s with i := skipNlFrom s s.i }
@@ -571,7 +656,13 @@ partial def parsePrimary : P Expr := do
       let toks ← match Lexer.tokenizeAt src line col with
         | .ok ts => pure ts
         | .error e => throw e
-      match ((do let e ← parseExpr; skipNls; pure (e, ← peek)) : P _).run' { toks, ignoreNl := true } with
+      let sub : P _ := do
+        let e ← parseExpr
+        skipNls
+        let st ← get
+        unless st.errs.isEmpty do throw (Diag.join st.errs.toList)
+        pure (e, ← peek)
+      match sub.run' { toks, ignoreNl := true } with
       | .ok (e, n) =>
         if n.tok != .eof then failAt n.pos s!"unexpected {n.tok.describe} in a string template"
         pure e
@@ -833,12 +924,17 @@ partial def parseStmtsUntilClose (obPos : Pos) : P (List Stmt) := do
         break
       if t.tok == .eof then
         failAt t.pos s!"expected `}` to close the block opened at {obPos}, got end of file"
-      ss := ss.push (← parseStmt)
-      let n ← peek
-      match n.tok with
-      | .newline | .semi | .rbrace | .eof => pure ()
-      | _ => failAt n.pos s!"expected a newline, `;` or `}` after the statement, got \
-          {n.tok.describe}"
+      let start := (← get).i
+      try
+        ss := ss.push (← parseStmt)
+        let n ← peek
+        match n.tok with
+        | .newline | .semi | .rbrace | .eof => pure ()
+        | _ => failAt n.pos s!"expected a newline, `;` or `}` after the statement, got \
+            {n.tok.describe}"
+      catch e =>
+        recordErrs e
+        recoverStmt (← errIndex e start) start
     return ss.toList
 
 partial def parseStmt : P Stmt := do
@@ -1841,17 +1937,56 @@ partial def parseDecl : P Decl := do
   | .proofText _ => failAt t.pos "`proof by` must directly follow the claim of a `law`"
   | _ => expected "a declaration (`const`, `data`, `fun`, `export fun`, `extern fun`, `law`, `module` or `instance`)"
 
+/-- Does the token at index `k` start a declaration (rather than a statement)? -/
+def startsDeclAt (s : PState) (k : Nat) : Bool :=
+  let t := (tokAt s k).tok
+  let n := (tokAt s (k + 1)).tok
+  match t with
+  | .kw .const | .kw .data | .kw .fun | .kw .export | .kw .extern | .kw .law | .kw .enum => true
+  | .attr a _ => a != "unroll" && a != "rolled"
+  | .ident "module" | .ident "instance" | .ident "trait" | .ident "impl" => (n matches .ident _)
+  | .ident "actor" | .ident "value" | .ident "cap" => n == .ident "class"
+  | .ident "partial" | .ident "inline" | .ident "pure" | .ident "comptime" | .ident "kernel"
+  | .ident "operator" | .ident "macro" | .ident "suspend" => n == .kw .fun || n == .kw .extern || n == .ident "partial"
+  | .ident "unsafe" => n == .kw .fun || n == .ident "partial"
+  | .ident "type" => (n matches .ident _)
+  | _ => false
+
+/-- After a syntax error in the declaration that starts at token `start` (the error at token
+`j`): skip to the next declaration, a token after the error that starts a line, at or left
+of the column of the failed declaration, and starts a declaration (`startsDeclAt`). -/
+def recoverDecl (j start : Nat) : P Unit := do
+  let s ← get
+  let col := (tokAt s start).pos.col
+  let mut k := max j (start + 1)
+  while k < s.toks.size do
+    let t := tokAt s k
+    if t.tok == .eof then break
+    let lineStart := k == 0 || (tokAt s (k - 1)).tok == .newline
+    -- or two names, which may be a declaration of another language (`struct P`, `fn f`)
+    let twoNames := (t.tok matches .ident _) && ((tokAt s (k + 1)).tok matches .ident _)
+    if lineStart && t.pos.col ≤ col && (startsDeclAt s k || twoNames) then break
+    k := k + 1
+  modify fun s => { s with i := k, ignoreNl := false, noTrailing := false }
+
 def parseProgramP : P Program := do
   let mut ds : Array Decl := #[]
   repeat
     skipSeps
     if (← peekTok) == .eof then break
-    ds := ds ++ (← parseDecl).expandMembers
-    let n ← peek
-    match n.tok with
-    | .newline | .semi | .eof => pure ()
-    | _ => failAt n.pos s!"expected a newline after the declaration, got {n.tok.describe}"
-  let hints := (← get).loopHints
+    let start := (← get).i
+    try
+      ds := ds ++ (← parseDecl).expandMembers
+      let n ← peek
+      match n.tok with
+      | .newline | .semi | .eof => pure ()
+      | _ => failAt n.pos s!"expected a newline after the declaration, got {n.tok.describe}"
+    catch e =>
+      recordErrs e
+      recoverDecl (← errIndex e start) start
+  let s ← get
+  unless s.errs.isEmpty do throw (Diag.join s.errs.toList)
+  let hints := s.loopHints
   return ⟨ds.toList ++ (if hints.isEmpty then [] else [.loopHints hints.toList])⟩
 
 /-- Does the token at the cursor start a declaration (rather than a statement)? Used by
@@ -1884,7 +2019,9 @@ def parseScriptP : P (Program × List Stmt) := do
     match n.tok with
     | .newline | .semi | .eof => pure ()
     | _ => failAt n.pos s!"expected a newline, got {n.tok.describe}"
-  let hints := (← get).loopHints
+  let st ← get
+  unless st.errs.isEmpty do throw (Diag.join st.errs.toList)
+  let hints := st.loopHints
   return (⟨ds.toList ++ (if hints.isEmpty then [] else [.loopHints hints.toList])⟩, ss.toList)
 
 /-- Lex and parse a script (`.clvs`). -/
@@ -1896,8 +2033,10 @@ def parseScript (src : String) : Except String (Program × List Stmt) := do
 
 * Declarations are returned in source order; no name resolution or type checking happens here.
 * Every AST node gets the `Pos` of its first token.
-* Errors are `"line:col: message"`, e.g. ``"3:14: expected `)`, got `,`"``. The parser stops at
-  the first error. -/
+* Errors are `"line:col: message"`, e.g. ``"3:14: expected `)`, got `,`"``. After an error the
+  parser skips to the end of the statement (`recoverStmt`) or to the next declaration
+  (`recoverDecl`) and goes on; all the errors are reported, joined (`Diag.join`, SPEC-v3
+  §7.10). -/
 def parseTokens (toks : Array Token) : Except String Program :=
   (parseProgramP.run' { toks })
 

@@ -1,0 +1,4 @@
+// "Missing import" help (SPEC-v3 §7.10): a library package declares the name.
+export fun f(out: &mut Array<U8, 32>, m: &Bytes) {
+  sha256(out, m)
+}

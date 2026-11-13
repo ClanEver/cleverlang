@@ -1,0 +1,5 @@
+# errors: 4
+2:16: invalid suffix `u9` on integer literal `12u9` (expected u8 .. u128 or i8 .. i128)
+3:21: unexpected character `#`
+4:23: unknown escape in a string literal (\n \t \r \0 \\ \" \$ \xHH)
+5:23: `_` in integer literal `0x_1u64` must be between digits

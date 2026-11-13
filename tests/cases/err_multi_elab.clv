@@ -1,0 +1,24 @@
+// Several errors in one file (SPEC-v3 §7.10): Elab goes on after an error in a statement
+// or a declaration, and a name whose binding failed does not cause a second error.
+fun a(x: U64): U64 {
+  val y = x + missing
+  val z = y + 1u64
+  return z
+}
+
+fun b(x: U32): U64 = x
+
+data R(val a: U64, val b: Nope)
+
+fun c(): U64 {
+  var q: U64 = 1u64
+  q = true
+  if (q > 2u64) {
+    q = undefinedThing
+  }
+  return q
+}
+
+const K: U8 = 300
+
+export fun d(): U64 = a(1u64) + c()

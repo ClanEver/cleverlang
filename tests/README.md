@@ -13,7 +13,10 @@ tests/
     NAME.clv             the program
     NAME.expect          expected `clever run` output, one block per call (see below)
     NAME.err             (instead of .expect) expected compile error: a substring of
-                         `clever check` stderr; the test passes if compilation fails with it
+                         `clever check` stderr; the test passes if compilation fails with it.
+                         Several lines: each must appear, in order (one per error, with
+                         its `  help:` line); a first line `# errors: N` also requires
+                         exactly N errors (SPEC-v3 §7.10)
   fuzz/regressions/      minimised fuzzer finds (tools/fuzz), same NAME.clv / NAME.expect
                          format; OPEN lists the ones whose bug is not fixed yet
   run.sh                 the test suite: its sections in parallel, then tiers (see "Tiers")

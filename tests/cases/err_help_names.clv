@@ -1,0 +1,26 @@
+// Help lines (SPEC-v3 §7.10): "did you mean" for a misspelt name, function, type, field,
+// variant or method, the conversion between integer types, a wider type for a literal,
+// the parameters of a call with the wrong arguments.
+data Point(val xpos: U64, val ypos: U64)
+enum Shape { Dot, Circle(val r: U64) }
+const LIMIT: U64 = 10u64
+fun helper(a: U64): U64 = a
+fun t1(count: U64): U64 = coutn + 1u64
+fun t2(a: U64): U64 = helpr(a)
+fun t3(a: Pont): U64 = 1u64
+fun t4(p: Point): U64 = p.ypso
+fun t5(): U64 = LIMT
+fun t6(a: U32): U64 = a
+fun t7(a: I64): U64 = a
+fun t8(): U8 = 300
+fun t9(a: U64): U32 = a.chekedU32()
+fun t10(): Shape = Shape.Circel(1u64)
+fun t11(a: u32): U64 = 1u64
+fun t12(a: int): U64 = 1u64
+fun t13(a: String): U64 = a.length
+fun t14(a: U64): Bool = a
+fun t15(a: U64): U64 { switch(a) {} }
+fun t17(): U64 = helper()
+fun t18(): U64 = helper(1u64, 2u64)
+fun t19(): U64 = helper(aa = 1u64)
+export fun t16(): U64 = 1u64

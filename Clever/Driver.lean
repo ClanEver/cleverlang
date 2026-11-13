@@ -43,13 +43,100 @@ namespace Clever.Driver
 open Clever.Core (Value Ty Width RecordEnv)
 open Clever.Flow (Target)
 
-/-- `file:line:col: msg` for positioned errors, `file: msg` otherwise. -/
-def formatError (file : String) (e : String) : String :=
+/-- One message: `file:line:col: msg` when positioned, `file: msg` otherwise. -/
+def formatOne (file : String) (e : String) : String :=
   -- an error inside another file of a package build already names it (`Pkg.relocate`)
   if ((e.splitOn " ").headD "").splitOn ".clv:" |>.length |> (· > 1) then e else
   match e.toList.head? with
   | some c => if c.isDigit then s!"{file}:{e}" else s!"{file}: {e}"
   | none => s!"{file}: error"
+
+/-- Every message of an error string (`Diag`, SPEC-v3 §7.10) by `formatOne`, one per line,
+sorted by position, at most `Diag.cap` of them. -/
+def formatError (file : String) (e : String) : String :=
+  let ms := Diag.forDisplay e
+  let ms := if ms.isEmpty then [e.replace Diag.sep "" |>.replace Diag.poison ""] else ms
+  let shown := (ms.take Diag.cap).map (formatOne file)
+  let more := ms.length - Diag.cap
+  "\n".intercalate (shown ++
+    (if more > 0 then [s!"{file}: {more} more error{if more == 1 then "" else "s"} not shown"]
+     else []))
+
+/-! ## "Missing import" help (SPEC-v3 §7.10)
+
+An unknown function, name or type that a package of the library (`lib/*`, next to the
+compiler's checkout or in the working directory) declares gets a help line naming the import
+to write. -/
+
+/-- The name in a message `unknown function|name|type `X``, if it is one without help. -/
+def unknownNameIn? (m : String) : Option String :=
+  if (m.splitOn "\n  help:").length > 1 then none else
+  ["unknown function `", "unknown name `", "unknown type `"].findSome? fun pre =>
+    match m.splitOn pre with
+    | [_, rest] => match rest.splitOn "`" with
+      | n :: _ => if n.isEmpty || n.contains '.' then none else some n
+      | [] => none
+    | _ => none
+
+/-- Does a source line declare the public name `n` (`fun n(`, `data n(`, `const n:`, ..)? -/
+def declaresPublic (line n : String) : Bool := Id.run do
+  let mut ws := (line.splitOn " ").filter (· != "")
+  if ws.head? == some "private" || ws.head? == some "internal" then return false
+  let mods := ["export", "public", "transparent", "inline", "pure", "partial", "const", "value",
+    "cap", "suspend", "comptime"]
+  while (ws.head?.map mods.contains).getD false do
+    -- `const n: T` is a declaration, `const fun n(..)` a modifier
+    if ws.head? == some "const" && ws.length > 1 && ws[1]! != "fun" then break
+    ws := ws.tail
+  match ws with
+  | kw :: rest :: _ =>
+    if !["fun", "data", "enum", "const", "class", "trait"].contains kw then return false
+    let name := (rest.splitOn "(").headD "" |>.splitOn ":" |>.headD "" |>.splitOn "<" |>.headD ""
+    return name == n
+  | _ => return false
+
+/-- The library packages: `(package name, directory)` of each `lib/*/clever.toml`. -/
+def libPackages : IO (List (String × System.FilePath)) := do
+  let app ← IO.appPath
+  let roots : List System.FilePath :=
+    ["lib", (app.parent.bind (·.parent) |>.bind (·.parent) |>.bind (·.parent)).getD "." / "lib"]
+  let mut out := []
+  for r in roots do
+    unless ← r.isDir do continue
+    for e in ← r.readDir do
+      let toml := e.path / "clever.toml"
+      unless ← toml.pathExists do continue
+      let txt ← IO.FS.readFile toml
+      let name := (txt.splitOn "\n").findSome? fun l =>
+        if l.startsWith "name" then
+          match l.splitOn "\"" with
+          | _ :: n :: _ => some n
+          | _ => none
+        else none
+      if let some n := name then
+        unless out.any (·.1 == n) do out := out ++ [(n, e.path)]
+  return out
+
+/-- `e` with a help line on each unknown name some library package declares. -/
+def withImportHelp (e : String) : IO String := do
+  let ms := Diag.split e
+  unless ms.any (unknownNameIn? · |>.isSome) do return e
+  let pkgs ← try libPackages catch _ => pure []
+  let mut files : List (String × System.FilePath × List String) := []
+  for (pn, dir) in pkgs do
+    for f in ← (try dir.readDir catch _ => pure #[]) do
+      if f.path.extension == some "clv" then
+        let lines := (← IO.FS.readFile f.path).splitOn "\n"
+        files := files ++ [(pn, f.path, lines)]
+  let ms := ms.map fun m =>
+    match unknownNameIn? m with
+    | none => m
+    | some n =>
+      match files.find? (fun (_, _, ls) => ls.any (declaresPublic · n)) with
+      | some (pn, path, _) =>
+        Diag.withHelp m s!"package `{pn}` declares `{n}` ({path.fileName.getD ""}): `import {pn}.{n}`, with `{pn}` in the `[deps]` of clever.toml"
+      | none => m
+  return Diag.join ms
 
 /-! ## Packages (SPEC-v3 §8.1)
 
