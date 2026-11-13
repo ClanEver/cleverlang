@@ -279,10 +279,164 @@ private def codecImpl (p : Pos) (tr : String) (n : String) (tps : List (Pos × S
   .impl { pos := p, trait := tr, head, methods := [encMethod p enc, decMethod p head dec],
           tparams := tps, bounds := tps.map fun (_, t) => (t, [tr]) }
 
+/-! ### `Codec<Json>` (SPEC-v3 §17.5): a record is a JSON object of its fields in declaration
+order, compact (`{"a":1,"b":"x"}`), so its encoding is self-delimiting and decoding accepts
+exactly the encoding (the trait's `roundtrip` and `canonical` laws hold). Integers, `Bool`,
+`String`, `Bytes` (a hex string), `T?` (`null` or the value), arrays and `Buf`s of those are
+written out here through the helpers of `Clever/Prelude/json.clv`; a JSON number alone is not
+self-delimiting, so no integer type has a `Codec<Json>` impl. Records and type parameters go
+through their own `Codec<Json>` impls. -/
+
+private def jsonInt? : String → Option (Bool × Nat)
+  | "U8" => some (false, 255) | "U16" => some (false, 65535) | "U32" => some (false, 4294967295)
+  | "U64" => some (false, 18446744073709551615)
+  | "I8" => some (true, 127) | "I16" => some (true, 32767) | "I32" => some (true, 2147483647)
+  | "I64" => some (true, 9223372036854775807)
+  | _ => none
+
+private def u64Lit (p : Pos) (n : Nat) : Expr := .intLit p n (some .u64)
+private def callS (p : Pos) (f : String) (as : List Expr) : Stmt := .expr p (.call p f (as.map (arg p)))
+private def outE (p : Pos) : Expr := I p "out"
+/-- `o = f(b, o, extra..)?` -/
+private def advance (p : Pos) (f : String) (extra : List Expr) : Stmt :=
+  .assign p (.var p "o") none (.tryE p (.call p f ((I p "b" :: I p "o" :: extra).map (arg p))))
+
+/-- The statements appending the JSON of `e : t` to `out`. -/
+private partial def jsonEnc (p : Pos) (k : Nat) (e : Expr) (t : TypeExpr) : Except String (List Stmt) := do
+  match t with
+  | .named _ "Bool" => pure [callS p "jsonPutBool" [outE p, e]]
+  | .named _ "String" =>
+    let u := s!"cdc$u{k}"
+    pure [.valDecl p u none (.field p e "utf8"), callS p "jsonPutStr" [outE p, I p u]]
+  | .named _ "Bytes" => pure [callS p "jsonPutHex" [outE p, e]]
+  | .named _ n =>
+    match jsonInt? n with
+    | some (true, _) => pure [callS p "jsonPutI64" [outE p, .methodCall p e "toI64" []]]
+    | some (false, _) => pure [callS p "jsonPutU64" [outE p, .methodCall p e "toU64" []]]
+    | none => pure [.expr p (.call p "Codec<Json>.encode" [arg p e, arg p (outE p)])]
+  | .optional _ inner =>
+    let o := s!"cdc$o{k}"
+    let v := s!"cdc$v{k}"
+    let some_ ← jsonEnc p (k * 10 + 1) (I p v) inner
+    let e := if heapField inner then .methodCall p e "share" [] else e
+    pure [.valDecl p o none e,
+      .expr p (.ifE p (.binary p .ne (I p o) (.null p))
+        (.block p (Stmt.valDecl p v none (I p o) :: some_ ++ [.expr p (.unitLit p)]))
+        (some (.block p [callS p "jsonPutNull" [outE p]])))]
+  | .array _ et len =>
+    let i := s!"cdc$i{k}"
+    let body ← jsonEnc p (k * 10 + 1) (.index p e (I p i)) et
+    let comma : Stmt := .expr p (.ifE p (.binary p .gt (I p i) (u64Lit p 0))
+      (.block p [pushByte p (u8Lit p 44)]) none)
+    pure ([pushByte p (u8Lit p 91),
+      .forRange p i (some (.named p "U64")) (u64Lit p 0) (lenE p len) (comma :: body),
+      pushByte p (u8Lit p 93)])
+  | .app _ "Buf" [et] =>
+    let i := s!"cdc$i{k}"
+    let body ← jsonEnc p (k * 10 + 1) (.index p e (I p i)) et
+    let comma : Stmt := .expr p (.ifE p (.binary p .gt (I p i) (u64Lit p 0))
+      (.block p [pushByte p (u8Lit p 44)]) none)
+    pure ([pushByte p (u8Lit p 91),
+      .forRange p i (some (.named p "U64")) (u64Lit p 0) (.field p e "len") (comma :: body),
+      pushByte p (u8Lit p 93)])
+  | .app _ "Result" _ => errAt t.pos "not implemented yet: a `Result` field in `@derive(Codec<Json>)`"
+  | .app .. => pure [.expr p (.call p "Codec<Json>.encode" [arg p e, arg p (outE p)])]
+  | t => errAt t.pos "`@derive(Codec<Json>)`: a field of this type has no JSON form"
+
+/-- The statements decoding the JSON of a `t` at `o` into the new binding `dest`. -/
+private partial def jsonDec (p : Pos) (k : Nat) (t : TypeExpr) (dest : String) : Except String (List Stmt) := do
+  let viaDecoded (call : Expr) (ty : Option TypeExpr) : List Stmt :=
+    let n := s!"cdc$n{k}"
+    let x := s!"cdc$w{k}"
+    [.valTuple p [some x, some n] (.tryE p call), .assign p (.var p "o") none (I p n),
+     .valDecl p dest ty (I p x)]
+  let bo := [arg p (I p "b"), arg p (I p "o")]
+  match t with
+  | .named _ "Bool" => pure (viaDecoded (.call p "jsonGetBool" bo) none)
+  | .named _ "String" => pure (viaDecoded (.call p "jsonGetStr" bo) none)
+  | .named _ "Bytes" => pure (viaDecoded (.call p "jsonGetHex" bo) none)
+  | .named _ n =>
+    match jsonInt? n with
+    | some (signed, mx) =>
+      let raw := s!"cdc$q{k}"
+      let get := if signed then "jsonGetI64" else "jsonGetU64"
+      let call := .call p get (bo ++ [arg p (if signed then .intLit p mx (some .i64) else u64Lit p mx)])
+      let conv := if n == "U64" || n == "I64" then I p raw
+        else .methodCall p (I p raw) s!"trunc{n}" []
+      let n' := s!"cdc$n{k}"
+      pure [.valTuple p [some raw, some n'] (.tryE p call), .assign p (.var p "o") none (I p n'),
+        .valDecl p dest none conv]
+    | none =>
+      let n' := s!"cdc$n{k}"
+      pure [.valTuple p [some dest, some n'] (.tryE p (.tyCall p "Codec<Json>.decode" [t] bo)),
+        .assign p (.var p "o") none (I p n')]
+  | .optional _ inner =>
+    let v := s!"cdc$v{k}"
+    let d ← jsonDec p (k * 10 + 1) inner v
+    pure [.valDecl p dest (some t) (.ifE p (.call p "jsonIsNull" bo)
+      (.block p [.assign p (.var p "o") none (.binary p .addWrap (I p "o") (u64Lit p 4)), .expr p (.null p)])
+      (some (.block p (d ++ [.expr p (I p v)]))))]
+  | .array _ et len =>
+    let first := s!"cdc$f{k}"
+    let i := s!"cdc$i{k}"
+    let e := s!"cdc$e{k}"
+    let d0 ← jsonDec p (k * 10 + 1) et first
+    let d1 ← jsonDec p (k * 10 + 2) et e
+    pure ([advance p "jsonExpect" [u8Lit p 91]] ++ d0 ++
+      [.varDecl p dest none (.arrayRepeat p (I p first) len),
+       .forRange p i (some (.named p "U64")) (u64Lit p 1) (lenE p len)
+        ([advance p "jsonExpect" [u8Lit p 44]] ++ d1 ++
+          [.assign p (.index p (.var p dest) (I p i)) none (I p e)]),
+       advance p "jsonExpect" [u8Lit p 93]])
+  | .app _ "Buf" [et] =>
+    let e := s!"cdc$e{k}"
+    let d1 ← jsonDec p (k * 10 + 1) et e
+    let more := s!"cdc$m{k}"
+    -- `[` then elements separated by `,` until `]`; the measure: bytes left
+    pure ([advance p "jsonExpect" [u8Lit p 91],
+      .varDecl p dest none (.bufCons p et none []),
+      .varDecl p more none (.unary p .not (.call p "jsonAt" (bo ++ [arg p (u8Lit p 93)]))),
+      .whileLoop p (I p more) (some (.binary p .subWrap (.field p (I p "b") "len") (I p "o")))
+        (d1 ++ [.expr p (.methodCall p (I p dest) "push" [arg p (I p e)]),
+          .assign p (.var p more) none (.call p "jsonAt" (bo ++ [arg p (u8Lit p 44)])),
+          .expr p (.ifE p (I p more) (.block p [.assign p (.var p "o") none
+            (.binary p .addWrap (I p "o") (u64Lit p 1))]) none)]),
+      advance p "jsonExpect" [u8Lit p 93]])
+  | .app _ "Result" _ => errAt t.pos "not implemented yet: a `Result` field in `@derive(Codec<Json>)`"
+  | .app .. =>
+    let n' := s!"cdc$n{k}"
+    pure [.valTuple p [some dest, some n'] (.tryE p (.tyCall p "Codec<Json>.decode" [t] bo)),
+      .assign p (.var p "o") none (I p n')]
+  | t => errAt t.pos "`@derive(Codec<Json>)`: a field of this type has no JSON form"
+
+/-- The bytes of a JSON key with its quotes and the colon: `"name":`. -/
+private def keyBytes (n : String) : List Nat := ([34] ++ n.toUTF8.toList.map (·.toNat) ++ [34, 58])
+
+def deriveJsonData (p : Pos) (d : DataDecl) : Except String Decl := do
+  let tr := "Codec<Json>"
+  if d.isValue && !d.requires.isEmpty then
+    errAt p s!"not implemented yet: `@derive({tr})` on a value class with `requires` (its decoder must check the invariant without trapping, SPEC-v3 §3.6)"
+  let mut enc : List Stmt := [pushByte p (u8Lit p 123)]
+  let mut dec : List Stmt := [advance p "jsonExpect" [u8Lit p 123]]
+  for (f, k) in d.fields.zipIdx do
+    let key : Expr := .bytesLit p (keyBytes f.name)
+    if k > 0 then
+      enc := enc ++ [pushByte p (u8Lit p 44)]
+      dec := dec ++ [advance p "jsonExpect" [u8Lit p 44]]
+    enc := enc ++ [.valDecl p s!"cdc$k{k}" none key, callS p "jsonPutRaw" [outE p, I p s!"cdc$k{k}"]] ++
+      (← jsonEnc p (k + 1) (fld p "this" f.name) f.ty)
+    dec := dec ++ [.valDecl p s!"cdc$k{k}" none key, advance p "jsonExpectRaw" [I p s!"cdc$k{k}"]] ++
+      (← jsonDec p (k + 1) f.ty s!"cdc$x{k}")
+  enc := enc ++ [pushByte p (u8Lit p 125)]
+  dec := dec ++ [advance p "jsonExpect" [u8Lit p 125]]
+  let v : Expr := .call p d.name (d.fields.zipIdx.map fun (_, k) => arg p (I p s!"cdc$x{k}"))
+  pure (codecImpl p tr d.name d.tparams enc (dec ++ [.expr p (okDecoded p v)]))
+
 /-- Is `tr` a `Codec<..>` reference? -/
 def isCodec (tr : String) : Bool := tr.startsWith "Codec<"
 
 def deriveCodecData (p : Pos) (tr : String) (d : DataDecl) : Except String Decl := do
+  if tr == "Codec<Json>" then return ← deriveJsonData p d
   if d.isValue && !d.requires.isEmpty then
     errAt p s!"not implemented yet: `@derive({tr})` on a value class with `requires` (its decoder must check the invariant without trapping, SPEC-v3 §3.6)"
   let mut enc : List Stmt := []
@@ -392,6 +546,8 @@ def deriveEnum (d : EnumDecl) : Except String (List Decl) := do
     | "Arbitrary" =>
       errAt p s!"not implemented yet: `@derive({tr})` (SPEC-v3 §3.6)"
     | _ =>
+      if tr == "Codec<Json>" then
+        errAt p "not implemented yet: `@derive(Codec<Json>)` on an enum (records only, SPEC-v3 §17.5)"
       if isCodec tr then
         -- a one-byte tag, the variant's discriminant (declared, or one more than the last)
         let mut discrs : List Nat := []

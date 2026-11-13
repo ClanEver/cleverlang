@@ -367,6 +367,7 @@ def builder(n, x, fbits, c):
 def register(m):
     register_math(m)
     register_collections(m)
+    register_json(m)
     m.CASE["std_strings"] = [
         ("radix", lambda x, b: StrV(radix(x, b)),
          [[0, 10], [255, 16], [M64, 36], [M64, 2], [12345, 7], [35, 36]]),
@@ -884,3 +885,217 @@ def c_bytes_sort(s):
     b = sorted(set(json.loads(s).encode()))
     i = b.index(108) if 108 in b else 99
     return StrV(f"{bytes(b).hex()} {i}")
+
+
+# ---- JSON (SPEC-v3 §17.5) ------------------------------------------------------------------
+
+def _jq(s):
+    out = ['"']
+    for ch in s:
+        c = ord(ch)
+        if ch in '"\\':
+            out.append("\\" + ch)
+        elif ch == "\n":
+            out.append("\\n")
+        elif ch == "\r":
+            out.append("\\r")
+        elif ch == "\t":
+            out.append("\\t")
+        elif ch == "\b":
+            out.append("\\b")
+        elif ch == "\f":
+            out.append("\\f")
+        elif c < 32:
+            out.append("\\u%04x" % c)
+        else:
+            out.append(ch)
+    out.append('"')
+    return "".join(out)
+
+
+class JNum:
+    """A JSON number by its text (parsed as the Clever code does: correctly rounded)."""
+
+    def __init__(self, t):
+        self.t = t
+
+
+def _jnum(x):
+    if isinstance(x, JNum):
+        bits = fm.bits(64, x.t)
+    else:
+        bits = fm.round_frac(64, Fraction(x))
+    d = fm.decode(64, bits)
+    if d[0] != "fin":
+        return "null"
+    return fmt(64, bits)
+
+
+def _jdump(v):
+    if v is None:
+        return "null"
+    if v is True:
+        return "true"
+    if v is False:
+        return "false"
+    if isinstance(v, (JNum, int, Fraction)):
+        return _jnum(v)
+    if isinstance(v, str):
+        return _jq(v)
+    if isinstance(v, JObj):
+        return "{" + ",".join(_jq(k) + ":" + _jdump(x) for k, x in v.pairs) + "}"
+    return "[" + ",".join(_jdump(x) for x in v) + "]"
+
+
+class JObj:
+    def __init__(self, pairs):
+        self.pairs = pairs
+
+
+def _jload(s):
+    def bad(_):
+        raise ValueError("constant")
+    v = json.loads(s, object_pairs_hook=JObj, parse_constant=bad, parse_int=JNum, parse_float=JNum)
+
+    def check(w):
+        # lone surrogates from `\u` escapes are errors (Python accepts them)
+        if isinstance(w, str) and any(0xD800 <= ord(c) <= 0xDFFF for c in w):
+            raise ValueError("surrogate")
+        if isinstance(w, JObj):
+            for k, x in w.pairs:
+                check(k)
+                check(x)
+        if isinstance(w, list):
+            for x in w:
+                check(x)
+    check(v)
+    return v
+
+
+def j_compact(s):
+    try:
+        return StrV(_jdump(_jload(json.loads(s))))
+    except ValueError:
+        return StrV("error")
+
+
+def j_query(s, key, i):
+    try:
+        v = _jload(json.loads(s))
+    except ValueError:
+        return StrV("error")
+    key = json.loads(key)
+    if not isinstance(v, JObj):
+        return StrV("no key")
+    hit = [x for k, x in v.pairs if k == key]
+    if not hit:
+        return StrV("no key")
+    w = hit[0]
+    if isinstance(w, JObj):
+        items, size = [x for _, x in w.pairs], len(w.pairs)
+    elif isinstance(w, list):
+        items, size = w, len(w)
+    else:
+        items, size = [], 0
+    if i >= len(items):
+        return StrV("no element")
+    e = items[i]
+    num = _jnum(e) if isinstance(e, JNum) else "-"
+    st = e if isinstance(e, str) else "-"
+    return StrV(f"{size} {_jdump(e)} {num} {st}")
+
+
+def j_build(n):
+    nums = ",".join(fmt(64, fm.round_frac(64, Fraction(i, 4))) for i in range(n))
+    return StrV('{"name":' + _jq('a"b\n\x01') + ',"list":[' + nums + '],"ok":' +
+                ("true" if n % 2 == 0 else "false") + ',"none":null}')
+
+
+def j_typed(name, age, n, d):
+    name = json.loads(name)
+    tags = ",".join(str((i * 300) & 0xFFFF) for i in range(n))
+    home = '{"x":-3,"y":%d}' % (n & 0xFFFFFFFF if n < 2**31 else (n & 0xFFFFFFFF) - 2**32) if n % 2 == 0 else "null"
+    text = ('{"name":' + _jq(name) + ',"age":%d,"admin":%s,"tags":[%s],"home":%s,"key":"0aff","pair":[%d,%d],"delta":%d}'
+            % (age, "true" if n % 3 == 0 else "false", tags, home, n, M64, d))
+    return StrV(text + " true")
+
+
+def j_decode_point(s):
+    """The canonical decoder of `{"x":I32,"y":I32}`."""
+    b = json.loads(s).encode()
+    o = 0
+
+    def expect(raw):
+        nonlocal o
+        for c in raw:
+            if o >= len(b):
+                raise KeyError("Eof")
+            if b[o] != c:
+                raise KeyError("Invalid")
+            o += 1
+
+    def num():
+        nonlocal o
+        if o >= len(b):
+            raise KeyError("Eof")
+        neg = b[o] == 45
+        if neg:
+            o += 1
+        mx = 2**31 if neg else 2**31 - 1
+        if o >= len(b):
+            raise KeyError("Eof")
+        if not 48 <= b[o] <= 57:
+            raise KeyError("Invalid")
+        first, start, v = b[o], o, 0
+        while o < len(b) and 48 <= b[o] <= 57:
+            if o > start and first == 48:
+                raise KeyError("NonCanonical")
+            dgt = b[o] - 48
+            if v > (mx - dgt) // 10:
+                raise KeyError("Overflow")
+            v = v * 10 + dgt
+            o += 1
+        if neg and v == 0:
+            raise KeyError("NonCanonical")
+        return -v if neg else v
+    try:
+        expect(b'{"x":')
+        x = num()
+        expect(b',"y":')
+        y = num()
+        expect(b"}")
+    except KeyError as e:
+        return StrV(f"err {e.args[0]}")
+    return StrV(f"{x},{y} next {o}")
+
+
+def register_json(m):
+    texts = [' {"a": [1, 2.5e3, true, null, "x\\u00e9\\ud83d\\ude00"], "b":{}} ', "[]", "{}", "0", "-0", "1e400",
+             '"\\/\\b\\f\\n\\r\\t"', '{"a":1,"a":2}', "[1,[2,[3,[4]]]]", "123456789012345678901234567890",
+             "[1,2", "01", '{"a":1}x', "[1,]", '{"a"}', "nul", '"\\x"', "", " ", "1.", "-", ".5", "[1 2]",
+             '"\\ud800"', '"\\udc00x"', '"tab\there"', "1E+2", "0.1e-1", "[[[[[[[[[[[[[[[[[[[[1]]]]]]]]]]]]]]]]]]]"]
+    errs = [("[1,2", "JsonError(4, JsonErrorKind.Eof)"), ("01", "JsonError(1, JsonErrorKind.Trailing)"),
+            ('{"a":1}x', "JsonError(7, JsonErrorKind.Trailing)"), ("[1,]", "JsonError(3, JsonErrorKind.Unexpected)"),
+            ('{"a"}', "JsonError(4, JsonErrorKind.Unexpected)"), ("nul", "JsonError(0, JsonErrorKind.Unexpected)"),
+            ('"\\x"', "JsonError(1, JsonErrorKind.BadEscape)"), ("", "JsonError(0, JsonErrorKind.Eof)"),
+            ("1.", "JsonError(2, JsonErrorKind.BadNumber)"), ("-", "JsonError(1, JsonErrorKind.Eof)"),
+            ('"\\ud800"', "JsonError(1, JsonErrorKind.BadEscape)"), ('"tab\there"', "JsonError(4, JsonErrorKind.BadString)"),
+            ("[" * 300, "JsonError(128, JsonErrorKind.TooDeep)"), ("[" * 128 + "]" * 128, "ok"), ("[1 2]", "JsonError(3, JsonErrorKind.Unexpected)"),
+            ("{}", "ok")]
+    m.CASE["std_json"] = [
+        ("compact", lambda s: j_compact(s), [[js(t)] for t in texts]),
+        ("errorOf", lambda s: StrV(dict(errs)[json.loads(s)]), [[js(t)] for t, _ in errs]),
+        ("query", lambda s, k, i: j_query(s, k, i),
+         [[js('{"k":[10,"s",[1]]}'), js("k"), 1], [js('{"k":[10,"s",[1]]}'), js("k"), 0],
+          [js('{"k":{"a":2.5,"b":"t"}}'), js("k"), 1], [js('{"k":[1]}'), js("k"), 5],
+          [js('{"k":[1]}'), js("z"), 0], [js("[1]"), js("k"), 0], [js("{"), js("k"), 0],
+          [js('{"k":7,"k":[8]}'), js("k"), 0]]),
+        ("build", j_build, [[0], [1], [5]]),
+        ("typed", lambda nm, a, n, d: j_typed(nm, a, n, d),
+         [[js("ann"), 42, 4, -7], [js('q"\né'), 0, 3, -(1 << 63)], [js(""), 255, 0, (1 << 63) - 1]]),
+        ("decodePoint", lambda s: j_decode_point(s),
+         [[js(t)] for t in ['{"x":1,"y":-2}', '{"y":1,"x":2}', '{"x":01,"y":2}', '{"x":2147483648,"y":2}',
+                            '{"x":-2147483648,"y":2147483647}', '{"x":-0,"y":0}', '{"x": 1,"y":2}', '{"x":1,"y":2',
+                            '{"x":1,"y":2}tail', '{"x":"1","y":2}', "", '{"x":-,"y":1}']]),
+        ("laws", lambda s: 3, [[js(t)] for t in ['[1,{"a":"\\n"}]', "x", "", " 1e5 ", '"\\u0000"', '{"a":[]}']]),
+    ]

@@ -22,6 +22,17 @@ for f in lib/std/*.clv; do
     fi
   done
 done
+# @derive(Codec<Json>) (SPEC-v3 §17.5): the Codec laws of the derived impls of std_json's records
+for l in 'Codec<Json>.roundtrip<Point>' 'Codec<Json>.canonical<Point>' 'Codec<Json>.roundtrip<User>' \
+  'Codec<Json>.canonical<User>'; do
+  if out=$("$CLEVER" test tests/cases/std_json.clv --law "$l" --n "$N" 2>&1) && grep -q "^ok law $l " <<<"$out"; then
+    echo "ok   tests/cases/std_json.clv: $l"
+  else
+    echo "FAIL tests/cases/std_json.clv: $l"
+    echo "$out" | tail -5
+    fail=1
+  fi
+done
 # math.clv: the 2/pi table, and every function within its documented bound on random inputs
 python3 tools/mathref.py check || fail=1
 python3 tools/mathref.py bound 300 || fail=1

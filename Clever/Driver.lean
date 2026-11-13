@@ -334,6 +334,25 @@ def withCodecPrelude (prog : Syntax.Program) (src : String)
   let pre ← (Syntax.Parser.parseProgram codecPrelude).mapError (s!"Clever/Prelude/codec.clv:" ++ ·)
   return ⟨prog.decls ++ pre.decls⟩
 
+/-- The text of `Clever/Prelude/json.clv`: `Json` and the helpers of `@derive(Codec<Json>)`
+(SPEC-v3 §17.5). (`include_str` is not a tracked input: edit this comment with the file, rev 1.) -/
+def jsonPrelude : String := include_str "Prelude/json.clv"
+
+/-- `prog` with the json prelude appended when it names `Json` or derives `Codec<Json>` (and
+declares none of its names), and the tokens with the prelude's, so that the text, codec and
+other preludes it uses are found by name afterwards. -/
+def withJsonPrelude (prog : Syntax.Program) (toks : Array Syntax.Token) :
+    Except String (Syntax.Program × Array Syntax.Token) := do
+  let derives := prog.decls.any fun d => match d with
+    | .data dd => dd.derives.any (·.2 == "Codec<Json>")
+    | .enum ed => ed.derives.any (·.2 == "Codec<Json>")
+    | _ => false
+  unless derives || (identsOf toks).contains "Json" do return (prog, toks)
+  if prog.decls.any (·.name == "Json") then return (prog, toks)
+  let pt ← Syntax.Lexer.tokenize jsonPrelude
+  let pre ← (Syntax.Parser.parseTokens pt).mapError (s!"Clever/Prelude/json.clv:" ++ ·)
+  return (⟨prog.decls ++ pre.decls⟩, toks ++ pt)
+
 /-- The text of `Clever/Prelude/io.clv`: the standard capabilities and `Io` (SPEC-v3 §4.4).
 Lake does not track `include_str`: change this file when the prelude changes (rev 10). -/
 def ioPrelude : String := include_str "Prelude/io.clv"
@@ -380,6 +399,7 @@ def finishParse (prog : Syntax.Program) (src : String) : Except String Syntax.Pr
         throw (dd.pos.errorAt "`@world` is reserved for the standard capabilities (Clever/Prelude/io.clv)")
   -- the source is lexed once for the four preludes
   let toks ← Syntax.Lexer.tokenize src
+  let (prog, toks) ← withJsonPrelude prog toks
   withOrdPrelude (← withShowPrelude (← withCodecPrelude
     (← withIoPrelude (← withUnsafePrelude (← withPrelude prog src toks) toks) src toks) src toks) src toks) src toks
 

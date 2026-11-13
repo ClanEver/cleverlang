@@ -5993,6 +5993,55 @@ to 2000 elements, a stability witness (keys with their index, sorted by key), fl
 operations, the heap against `heapq`, the vector operations, and `Bytes` sorted with the same
 methods.
 
+### 17.5 JSON: `@derive(Codec<Json>)` and `lib/std/json.clv`
+
+Two halves: typed JSON through the `Codec` trait of §3.6, and a dynamic value for any JSON
+text.
+
+- **`@derive(Codec<Json>)`** on a `data` record (`Core/Derive.lean`, `deriveJsonData`):
+  `encode` writes a compact JSON object of the fields in declaration order
+  (`{"name":"ann","age":42,"tags":[1,300],"home":{"x":-3,"y":4},"key":"0aff"}`): integers
+  (`U8`..`U64`, `I8`..`I64`) as decimal numbers, `Bool`, `String` (escapes `\" \\ \n \r \t
+  \b \f`, `\u00xx` for the other control characters, everything else as its UTF-8),
+  `Bytes` as a lowercase hex string, `T?` as `null` or the value, arrays and `Buf`s of these
+  as JSON arrays, records and type parameters through their own `Codec<Json>` impl. `decode`
+  accepts exactly what `encode` writes (no whitespace, keys in order, no leading zeros, no
+  `-0`, the escapes above only), so the trait's `roundtrip` and `canonical` laws hold;
+  failures are `DecodeError` (`Eof`, `Invalid`, `NonCanonical`, `Overflow`), never a trap.
+  A JSON number alone is not self-delimiting (`12` followed by `3` reads as `123`), which
+  would break `roundtrip`, so integers get no `Codec<Json>` impl: the derive writes them
+  out inline. The marker type `Json` and the helpers the derived code calls are the
+  embedded prelude `Clever/Prelude/json.clv` (added to a program that names `Json` or
+  derives `Codec<Json>`; `Driver.withJsonPrelude` also hands its tokens to the other
+  preludes, so the codec prelude comes with it). Not built: enums (an error naming this
+  section), `Result` fields, floats (rejected by every `Codec`, §5.7), and a lenient typed
+  decoder (whitespace, any key order): read such text with `parseJson` below.
+- **`JsonValue`** (`lib/std/json.clv`): `Null`, `Bool`, `Num(F64)`, `Str(String)`,
+  `Arr(JsonItems)`, `Obj(JsonMembers)` (recursive enums; members keep their order and
+  repeated keys). `parseJson(s): Result<JsonValue, JsonError>` accepts RFC 8259 text:
+  whitespace, `\u` escapes with surrogate pairs (a lone surrogate is `BadEscape`), numbers
+  by the RFC grammar converted with `parseF64` (correctly rounded; `1e400` is infinite),
+  nesting to 128 levels (`TooDeep` beyond); `JsonError(at, kind)` gives the byte offset and
+  one of `Eof`, `Unexpected`, `BadNumber`, `BadString`, `BadEscape`, `TooDeep`, `Trailing`.
+  `v.stringify()` prints compact text (numbers by `F64.toStr`, which is valid JSON; NaN and
+  infinities as `null`). Reading: `isNull`, `asBool`, `asF64`, `asStr` (`T?`), `size`,
+  `at(i)`, `keyAt(i)`, `get(key)` (the first member of that name). Building: `jsonArray()`,
+  `jsonObject()`, `a.plus(x)`, `o.with(key, x)` (new values; O(n) each).
+- **Laws.** `json_normal_form`: the compact text of any JSON text parses to a value with the
+  same compact text; `json_string_roundtrip`: every `String` survives `stringify` and
+  `parseJson` (both in `json.clv`, by `clever test` in `tests/std`); the derived impls'
+  `Codec<Json>.roundtrip` and `canonical` for the records of `tests/cases/std_json` (a record
+  with a `String`, integers, `Bool`, a `Buf<U16>`, an optional nested record, `Bytes`, an
+  array), by `clever test` in `tests/std`.
+- **Tests.** `tests/cases/std_json` (77 calls on every target against Python's `json`
+  module): texts with every kind of value, escapes, duplicate keys, deep nesting, numbers
+  at the edges; 15 malformed texts with their exact error; queries; built values; typed
+  records encoded, decoded and re-encoded; canonical decoding refusing spaces, reordered
+  keys, leading zeros, `-0` and out-of-range numbers.
+- Found: a 256-deep recursion of the parser overflowed the real stack on wasm-c
+  (`memory access out of bounds`) where interp, C and JS were fine, although §2.5 says the
+  real stack is at least as deep as the abstract one; the parser stops at 128 levels.
+
 ---
 
 ## Appendix A. Decisions

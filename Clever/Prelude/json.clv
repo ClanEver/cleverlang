@@ -1,0 +1,235 @@
+// `Codec<Json>` (SPEC-v3 §17.5): the JSON format marker and the helpers `@derive(Codec<Json>)`
+// writes calls to. Embedded in the compiler: a program that names `Json` (or derives
+// `Codec<Json>`) gets these declarations. A record's encoding is a compact JSON object of its
+// fields in declaration order; decoders accept exactly what the encoders write (no spaces,
+// keys in order, numbers without leading zeros, strings with the escapes `\" \\ \n \r \t \b
+// \f` and `\u00xx` for the other control characters), so the Codec laws hold. Decoders never
+// trap.
+
+data Json(val unused: Bool)
+
+fun jsonPutRaw(out: &mut Buf<U8>, k: &Bytes) { out.append(k) }
+
+fun jsonPutNull(out: &mut Buf<U8>) { out.append(b"null") }
+
+fun jsonPutBool(
+  out: &mut Buf<U8>,
+  v: Bool
+) { if (v) { out.append(b"true") } else { out.append(b"false") } }
+
+fun jsonPutU64(out: &mut Buf<U8>, v: U64) {
+  var p = 1u64
+  var k = 0u64
+  while (v / p >= 10u64) decreases (20u64 - k) {
+    p = p * 10u64
+    k = k + 1u64
+  }
+  var x = v
+  var r = k + 1u64
+  while (r > 0u64) decreases (r) {
+    out.push((x / p).truncU8() + 48u8)
+    x = x % p
+    p = p / 10u64
+    r = r - 1u64
+  }
+}
+
+fun jsonPutI64(out: &mut Buf<U8>, v: I64) {
+  if (v < 0i64) { out.push(45u8) }
+  jsonPutU64(out, uabs(v))
+}
+
+fun jsonHexDigit(d: U8): U8 = if (d < 10u8) { d + 48u8 } else { d + 87u8 }
+
+// a JSON string of the UTF-8 bytes `b`
+fun jsonPutStr(out: &mut Buf<U8>, b: &Bytes) {
+  out.push(34u8)
+  for (i in 0u64 until b.len) {
+    val c = b[i]
+    if (c == 34u8 || c == 92u8) {
+      out.push(92u8)
+      out.push(c)
+    } else if (c == 10u8) {
+      out.push(92u8)
+      out.push(110u8)
+    } else if (c == 13u8) {
+      out.push(92u8)
+      out.push(114u8)
+    } else if (c == 9u8) {
+      out.push(92u8)
+      out.push(116u8)
+    } else if (c == 8u8) {
+      out.push(92u8)
+      out.push(98u8)
+    } else if (c == 12u8) {
+      out.push(92u8)
+      out.push(102u8)
+    } else if (c < 32u8) {
+      out.append(b"\\u00")
+      out.push(jsonHexDigit(c >> 4))
+      out.push(jsonHexDigit(c & 15u8))
+    } else {
+      out.push(c)
+    }
+  }
+  out.push(34u8)
+}
+
+// bytes as a JSON string of lowercase hex
+fun jsonPutHex(out: &mut Buf<U8>, b: &Bytes) {
+  out.push(34u8)
+  for (i in 0u64 until b.len) {
+    out.push(jsonHexDigit(b[i] >> 4))
+    out.push(jsonHexDigit(b[i] & 15u8))
+  }
+  out.push(34u8)
+}
+
+// the byte at `o` is `c`: the offset after it
+fun jsonExpect(b: &Bytes, o: U64, c: U8): Result<U64, DecodeError> {
+  val x = b.get(o) ?: return Err(DecodeError.Eof)
+  if (x != c) return Err(DecodeError.Invalid)
+  Ok(o +% 1u64)
+}
+
+// the bytes at `o` are `k`: the offset after them
+fun jsonExpectRaw(b: &Bytes, o: U64, k: &Bytes): Result<U64, DecodeError> {
+  var p = o
+  for (i in 0u64 until k.len) {
+    val x = b.get(p) ?: return Err(DecodeError.Eof)
+    if (x != k[i]) return Err(DecodeError.Invalid)
+    p = p +% 1u64
+  }
+  Ok(p)
+}
+
+fun jsonAt(b: &Bytes, o: U64, c: U8): Bool = b.get(o) == c
+
+fun jsonIsNull(b: &Bytes, o: U64): Bool =
+  b.get(o) == 110u8 && b.get(o +% 1u64) == 117u8 && b.get(o +% 2u64) == 108u8 &&
+  b.get(o +% 3u64) == 108u8
+
+fun jsonGetBool(b: &Bytes, o: U64): Result<Decoded<Bool>, DecodeError> {
+  val x = b.get(o) ?: return Err(DecodeError.Eof)
+  if (x == 116u8) {
+    val n = jsonExpectRaw(b, o, b"true")?
+    return Ok(Decoded(true, n))
+  }
+  val n = jsonExpectRaw(b, o, b"false")?
+  Ok(Decoded(false, n))
+}
+
+// a decimal magnitude at most `max`: digits, no leading zero unless it is the only digit
+fun jsonGetU64(b: &Bytes, o: U64, max: U64): Result<Decoded<U64>, DecodeError> {
+  val first = b.get(o) ?: return Err(DecodeError.Eof)
+  if (first < 48u8 || first > 57u8) return Err(DecodeError.Invalid)
+  var v = 0u64
+  var p = o
+  var go = true
+  while (go && p < b.len) decreases (b.len - p) {
+    val c = b[p]
+    if (c >= 48u8 && c <= 57u8) {
+      if (p > o && first == 48u8) return Err(DecodeError.NonCanonical)
+      val d = (c - 48u8).toU64()
+      if (v > (max - d) / 10u64) return Err(DecodeError.Overflow)
+      v = v * 10u64 + d
+      p = p + 1u64
+    } else {
+      go = false
+    }
+  }
+  Ok(Decoded(v, p))
+}
+
+// a signed decimal in [-max - 1, max]; `-0` is not canonical
+fun jsonGetI64(b: &Bytes, o: U64, max: I64): Result<Decoded<I64>, DecodeError> {
+  val x = b.get(o) ?: return Err(DecodeError.Eof)
+  if (x == 45u8) {
+    val (m, n) = jsonGetU64(b, o +% 1u64, max.truncU64() + 1u64)?
+    if (m == 0u64) return Err(DecodeError.NonCanonical)
+    return Ok(Decoded((0u64 -% m).truncI64(), n))
+  }
+  val (m, n) = jsonGetU64(b, o, max.truncU64())?
+  Ok(Decoded(m.truncI64(), n))
+}
+
+fun jsonHexValue(c: U8): U8 =
+  if (c >= 48u8 && c <= 57u8) { c - 48u8 } else if (c >= 97u8 && c <= 102u8) { c - 87u8 } else { 255u8 }
+
+// the bytes of a JSON string as `jsonPutStr` writes it (UTF-8 checked by the caller)
+fun jsonGetStrBytes(b: &Bytes, o: U64): Result<Decoded<Bytes>, DecodeError> {
+  var p = jsonExpect(b, o, 34u8)?
+  var out = Bytes()
+  var done = false
+  while (!done) decreases (b.len +% 1u64 -% p) {
+    val c = b.get(p) ?: return Err(DecodeError.Eof)
+    if (c == 34u8) {
+      done = true
+    } else if (c < 32u8) {
+      return Err(DecodeError.Invalid)
+    } else if (c == 92u8) {
+      val e = b.get(p +% 1u64) ?: return Err(DecodeError.Eof)
+      if (e == 34u8 || e == 92u8) {
+        out.push(e)
+      } else if (e == 110u8) {
+        out.push(10u8)
+      } else if (e == 114u8) {
+        out.push(13u8)
+      } else if (e == 116u8) {
+        out.push(9u8)
+      } else if (e == 98u8) {
+        out.push(8u8)
+      } else if (e == 102u8) {
+        out.push(12u8)
+      } else if (e == 117u8) {
+        // \u00xx for a control character without a short escape
+        val h0 = b.get(p +% 2u64) ?: return Err(DecodeError.Eof)
+        val h1 = b.get(p +% 3u64) ?: return Err(DecodeError.Eof)
+        val h2 = b.get(p +% 4u64) ?: return Err(DecodeError.Eof)
+        val h3 = b.get(p +% 5u64) ?: return Err(DecodeError.Eof)
+        if (h0 != 48u8 || h1 != 48u8) return Err(DecodeError.NonCanonical)
+        val hi = jsonHexValue(h2)
+        val lo = jsonHexValue(h3)
+        if (hi > 1u8 || lo > 15u8) return Err(DecodeError.NonCanonical)
+        val v = hi * 16u8 + lo
+        if (v == 8u8 || v == 9u8 || v == 10u8 || v == 12u8 || v == 13u8) return Err(DecodeError.NonCanonical)
+        out.push(v)
+        p = p +% 4u64
+      } else {
+        return Err(DecodeError.Invalid)
+      }
+      p = p +% 2u64
+    } else {
+      out.push(c)
+      p = p +% 1u64
+    }
+  }
+  Ok(Decoded(out, p +% 1u64))
+}
+
+// a JSON string as `jsonPutStr` writes it, valid UTF-8
+fun jsonGetStr(b: &Bytes, o: U64): Result<Decoded<String>, DecodeError> {
+  val (u, n) = jsonGetStrBytes(b, o)?
+  val s = String.fromUtf8(u) ?: return Err(DecodeError.Invalid)
+  Ok(Decoded(s, n))
+}
+
+fun jsonGetHex(b: &Bytes, o: U64): Result<Decoded<Bytes>, DecodeError> {
+  var p = jsonExpect(b, o, 34u8)?
+  var out = Bytes()
+  var done = false
+  while (!done) decreases (b.len +% 1u64 -% p) {
+    val c = b.get(p) ?: return Err(DecodeError.Eof)
+    if (c == 34u8) {
+      done = true
+    } else {
+      val d = b.get(p +% 1u64) ?: return Err(DecodeError.Eof)
+      val hi = jsonHexValue(c)
+      val lo = jsonHexValue(d)
+      if (hi > 15u8 || lo > 15u8) return Err(DecodeError.Invalid)
+      out.push(hi * 16u8 + lo)
+      p = p +% 2u64
+    }
+  }
+  Ok(Decoded(out, p +% 1u64))
+}
