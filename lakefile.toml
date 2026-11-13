@@ -28,6 +28,10 @@ root = "Clever.Tests.Optimize"
 name = "test-linear"
 root = "Clever.Tests.Linear"
 
+[[lean_exe]]
+name = "test-validate"
+root = "Clever.Tests.Validate"
+
 # `clever c` time per phase and per function (Clever/Tools/PhaseProfile.lean); not a default target
 [[lean_exe]]
 name = "phase-profile"

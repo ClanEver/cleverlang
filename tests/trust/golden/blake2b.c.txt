@@ -5,7 +5,8 @@ proven     removed checks           2340 (bounds 2336, overflow 4)
            preconditions            2 discharged at the call site
 checked    trap sites               204 (bounds 196, precondition 7, out of memory 1)
            scheduled order          146 regions reordered, each validated against the dependency table at compile time (SPEC-v2 §6)
-tested     passes                   Parser, Elab, Effects, Secrecy, Ownership, Moves, Lower, Optimize, Sched, Legalize, C printer (differential: interp, c, wasm, lean)
+           optimizer                41 of 41 functions: the output refines the input, checked at compile time (SPEC-v3 §6.12); fold, prune, promote, zero fills, ghost code: validated (unproved checker, proven value rules); linear removals: validated (proven certificate checker)
+tested     passes                   Parser, Elab, Effects, Secrecy, Ownership, Moves, Lower, Optimize (inlining, loop expansion in Lower: not validated), Sched, Legalize, C printer (differential: interp, c, wasm, lean)
            heap runtime             refines the model (Flow helpers and allocator; differential and sanitizer builds)
 assumed    host obligations         3 exports: valid, non-overlapping buffers; discard `&mut` memory (and the wasm instance) after a trap
            intrinsics               6: the instruction computes its reference body (tests/hw)

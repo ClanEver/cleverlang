@@ -2,7 +2,8 @@ build      program                  sha256:e05a0655fc4e9ef7bc166e6e0dbf66f2fe467
 target     route                    wasm-c (consensus route, SPEC-v3 §0.4: wasm32 C linked by clang/LLVM)
 proven     removed checks           34 (bounds 29, overflow 5)
 checked    trap sites               5 (overflow 5)
-tested     passes                   Parser, Elab, Effects, Secrecy, Ownership, Moves, Lower, Optimize, Legalize, C printer (wasm32) (differential: interp, c, wasm, lean)
+           optimizer                53 of 53 functions: the output refines the input, checked at compile time (SPEC-v3 §6.12); fold, prune, promote, zero fills, ghost code: validated (unproved checker, proven value rules); linear removals: validated (proven certificate checker)
+tested     passes                   Parser, Elab, Effects, Secrecy, Ownership, Moves, Lower, Optimize (inlining, loop expansion in Lower: not validated), Legalize, C printer (wasm32) (differential: interp, c, wasm, lean)
            legalization             2 rewrites without a lemma: narrow memory access (relaxed form), primitive expansion
 assumed    laws                     10 not proven (not checked 10)
            host obligations         6 exports: valid, non-overlapping buffers; discard `&mut` memory (and the wasm instance) after a trap

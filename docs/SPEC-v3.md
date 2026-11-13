@@ -102,6 +102,7 @@ specified as refused or deferred, with the reason there.
 | §11, §12 | `comptime` with zero capabilities, macros replacing external generators | script | §7.3, §7.4 |
 | §12 | CleverScript (`.clvs`), laws as property tests in script mode, promotion path | script | §7.1, §7.2 |
 | §12, §13 | Trust report: proven / assumed / trusted per build, diffable, pinned by the lockfile | trust | §6.1 |
+| §5, §13 | The optimizer's passes checked on every build (translation validation) instead of trusted | trust (validate) | §6.12 |
 | §2.2 | Fast checker (Gate 1) and small kernel; laws proven in Clever | kernel | §9 |
 | §0 | JS target | js | §11.1–§11.3 |
 | §2.2 | Self-hosting compiler passes in Clever | — | §14 (not in v3) |
@@ -2764,7 +2765,7 @@ proven     laws 41 (of which 2 assuming extern.f.ensures_1), removed checks 212,
            mono instances 17, derived laws 12
            (all about the model: no resource traps, program fragment opaque, §2.5, §4.2)
 checked    trap sites 88 (overflow 40, bounds 31, unwrap 0, out of memory 9, stack 1,
-           boundary 3, ...)
+           boundary 3, ...); optimizer 53 of 53 functions refine their input (§6.12)
 tested     laws 6 (clever test); passes: Elab, Ownership, Drops, Mono, Lower, Optimize, ...;
            LeanModel printer (links "proven about the model" to the code);
            heap runtime refines model; Substrate adapter; reductions as fixed tree 1
@@ -3105,6 +3106,124 @@ the open lemmas of 6.11.5. Measured on the macOS host (Apple M5 Max), single thr
 the run after compilation (`--stats`):
 
 NUMBERS_TABLE
+
+### 6.12 Translation validation of the optimizer (stream `validate`)
+
+The Flow optimizer (`Clever/Flow/Optimize.lean`, `docs/OPTIMIZER.md`) is not proven. Instead
+of trusting it, **every optimized build checks its result**: for each function,
+`Validate.checkFunc` (`Clever/Flow/Validate.lean`) decides whether the optimizer's output
+*refines* its input, and the trust report lists the verdicts. This is translation
+validation in the sense of the scheduler's validator (SPEC-v2 §6.2): a checker that shares
+no code with the pass, run on that build's input and output.
+
+**6.12.1 What is checked.** The input is the function after inlining (`inlineAlways`,
+`inlineBody`); the output is the function at the end of `Optimize.optimizeFunc` (before the
+wasm-only steps). Between them run the passes the checker covers: constant and interval
+folding with the fact set (`fold`, three times), dead-definition removal (`prune`), scalar
+replacement of stack buffers (`promote`), the linear engine's removals (`linear`), the
+deletion of ghost code (`stripGhost`) and of redundant zero fills (`dropZeroFills`).
+Refinement means: on every input, if the input returns, the output returns the same values
+with the same memory; if the input traps, the output traps with the same reason and the same
+memory; every call, `halloc`, `hfree` and `par` happens in the same order, with the same
+arguments and the same memory. (An input that is an interpreter error, such as a violated
+`assume`, constrains nothing.)
+
+**6.12.2 How.** Both functions are evaluated symbolically side by side:
+
+- Values are nodes of a hash-consed term graph: parameters are symbols, each operation a node
+  over its operands, so equal computations are the same node whatever locals hold them.
+  Constants fold with `Interp.binNat`; intervals and order facts (`binRng`, `refineRng`,
+  `cmpRel`, the chain rules) decide comparisons on the path, as the folder does, but on
+  values, not on locals (a fact about a value never goes stale).
+- Memory is one state term per stack buffer that never escapes (a *region*: its pointer is
+  only ever the base of an address, through temps or slots that point into it alone; arms of
+  branches on constants are skipped when this is computed) and one for everything else (the
+  *world*). A region also keeps the value of each fixed-offset cell and looks through stores to
+  other fixed offsets, so a load of a cell is the stored value, or 0 while the buffer is zero.
+  A whole-buffer zero fill makes the region's state the initial one again. A pointer into a
+  region that reaches a call, a store, a `select` or a return is a rejection.
+- Calls, heap operations, `par`, traps and returns are *events*: both sides must reach them
+  in the same order with equal operands and equal world state. A call's results and the
+  world after it are fresh symbols shared by both sides.
+- Control flow is matched by structure. A branch a side decides is followed on that side
+  only; otherwise both sides branch on the same condition term, each arm with the condition
+  as a path fact. A guard the linear engine removed (by a certificate its proven checker
+  accepted, SPEC-v2 §1.6; the optimizer passes the removed sites) adds its negation as a fact
+  to both sides at that point. Ghost blocks (SPEC-v2 §1.3) are skipped on the input side.
+- A join gives each slot, region and the world a node `phi(join, values on the incoming
+  paths)`, so both sides agree after the join exactly when they agree on every path.
+- A loop gives what its body may write a symbol for "its value at the head of this
+  iteration": shared by both sides for a slot the output reads, and checked equal on entry
+  and at every back edge; per side otherwise. What no back edge changes is walked again with
+  its entry value (an arm that never runs in this loop, a loop that runs once). A buffer
+  `promote` replaced by scalars is related cell by cell through the certificate `promote`
+  emits (each new slot with its buffer, offset and width).
+
+Anything the checker cannot match is a rejection with a reason (`clever c --tv=log` prints
+both functions and the last decisions of each side). The checker never repairs or guesses.
+
+**6.12.3 What is proven, what is trusted.** The value rules are proven against
+`Interp.binNat` in `Clever/Flow/ValidateProofs.lean` (22 theorems, standard axioms only,
+audited by `proofs/validate_audit.lean` in `proofs/check.sh` and the suite): every result
+fits its width, `binRng` holds the result for every operator, the refinement of an interval
+by a comparison with a constant, `x op x`, comparisons as order facts and the transitivity
+and symmetry rules, and the rewrites of the term builder (commutation, re-association of
+constants, `x + 0`, `zext(c) * y`). The walker is **not** proven: it relies on each
+instruction's symbolic meaning matching `Interp` (the interpreter is a `partial def`, so a
+proof needs a total semantics first), on the region discipline (a non-escaping buffer is
+reached only through the pointers it tracks; pointer parameters do not alias the function's
+own buffers, as for the scheduler), on the join and loop constructions above, on ghost code
+having no run-time meaning (Lower's contract: the reference path has none), and on the
+linear engine's fact extraction (its certificate checker is proven). Verdicts in the report
+are therefore "validated (unproved checker, proven value rules)".
+
+**6.12.4 Per pass.**
+
+| Pass | Status |
+|---|---|
+| `fold` (constants, intervals, fact set, self operations, `zext(c)*y`) | validated (unproved checker, proven value rules) |
+| `prune` | validated (unproved checker) |
+| `promote` | validated (unproved checker; the pass emits a certificate) |
+| `linear` | validated: each removal by a certificate the proven checker accepted; the facts it reads are trusted (SPEC-v2 §1.6) |
+| `stripGhost` | validated (ghost code skipped: Lower's contract) |
+| `dropZeroFills` | validated (unproved checker) |
+| `sched` (C) | validated per build by its own unproved checker (SPEC-v2 §6.2) |
+| inlining (`inlineAlways`, `inlineBody`) | not validated (tested) |
+| loop expansion (Lower, SPEC-v2 §7.2) | not validated (tested): it happens while lowering, so there is no Flow input to compare with |
+| `inlineScalars`, `ifConvert` (wasm direct, JS) | not validated (tested) |
+| `cleanup` (folding after legalization, wasm) | not validated (tested) |
+| `Legalize` | the rewrites with a lemma are proven (§6.2), their emission and the rest tested |
+
+There is no common-subexpression pass in `Optimize`; value numbering is the validator's,
+not the optimizer's.
+
+**6.12.5 Use.** `clever c|wasm|js|wgsl ... --tv=off|on|strict|log` (default `$CLEVER_TV`,
+else `on`): `on` records the verdicts, `strict` makes a rejected function a compile error,
+`log` prints each rejection as a note with both functions. `tests/run.sh` runs with
+`CLEVER_TV=strict`, so every optimized build of the suite (every program on C, wasm, the
+direct emitter and JS) must validate. The trust report (§6.1) has a `checked optimizer` row
+(`N of M functions ...` with the per-pass statuses of 6.12.4, the verdicts in `--json`) and,
+when a function is rejected, a `tested not validated` row naming it; the `tested passes`
+row names the optimizer steps that are not validated.
+
+**6.12.6 Tests.** `Clever/Tests/Validate.lean` (`test-validate`, a suite section): correct
+rewrites the checker must accept (folding and pruning, a range-removed guard, scalar
+replacement across a loop with its certificate, a dropped zero fill, ghost code and a linear
+removal, a slot a loop never changes) and wrong ones it must reject (a wrong constant, an
+interval off by one, a guard dropped without a reason, stores swapped or dropped, a value
+cached across a call, a loop-carried value treated as invariant, a wrong certificate offset,
+a zero fill dropped on a written buffer, a changed trap reason or call argument), then the
+optimizer in strict mode on Clever programs. A mutant of the folder's interval refinement
+(`i < n` read as `i ≤ n - 2`) is rejected on every route (`edge: the sides differ`) where
+`clever run --target c` shows the miscompilation.
+
+**6.12.7 Status (stream `validate`, 2026-11-13).** Built as above. Every function of every
+program in `lib/crypto`, `examples/`, `tests/cases/` and `tests/fuzz/regressions/` validates
+on the C, wasm (LLVM), direct wasm and JS routes. Compile time of `clever c` on `lib/crypto`:
+VALIDATE_NUMBERS. Not built: validation of inlining (planned: the inliner emits which calls
+it inlined and the validator inlines them on the input side), of loop expansion (needs a
+lowering without expansion to compare with), of the wasm-only steps and of `cleanup`; a
+proof of the walker (needs a total Flow semantics).
 
 ---
 

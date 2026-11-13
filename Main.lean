@@ -118,6 +118,10 @@ structure Opts where
   /-- `-g` (SPEC-v3 §6.6, with `clever c` and `clever wasm`): `#line` directives naming the
   `.clv` lines, no Flow optimizer, and `-g -O0` for the C compiler of `--exe` and `wasm`. -/
   debug : Bool := false
+  /-- `--tv=off|on|strict|log` (SPEC-v3 §6.12): the optimizer's translation validator; `strict`
+  makes a rejected function a compile error, `log` prints each rejection as a note. Default:
+  `$CLEVER_TV`, else `on`. -/
+  tv : Option String := none
 
 /-- Split `-o path` / `--target t` / `--calls file` / `--no-opt` / `--via-c` / `--direct` options from
 positional arguments. -/
@@ -155,6 +159,7 @@ where
       go rest pos { o with optOff := o.optOff ++ (ps.splitOn ",").filter (· != "") }
     | a :: rest, pos, o =>
       if a.startsWith "--interp=" then go rest pos { o with interp := some (a.drop 9).toString }
+      else if a.startsWith "--tv=" then go rest pos { o with tv := some (a.drop 5).toString }
       else go rest (pos ++ [a]) o
     | [], pos, o => (pos, o)
 
@@ -455,9 +460,14 @@ def mainCompiler (argv : List String) : IO UInt32 := do
   if let some p := optOff.find? (!Flow.Optimize.phases.contains ·) then
     IO.eprintln s!"clever: unknown phase {p} for --opt-off (phases: {", ".intercalate Flow.Optimize.phases})"
     return 2
+  let tv := o.tv.getD ((← IO.getEnv "CLEVER_TV").getD "on")
+  unless ["off", "on", "strict", "log"].contains tv do
+    IO.eprintln s!"clever: --tv={tv}: expected off, on, strict or log"
+    return 2
   let opts : Flow.Optimize.Options :=
     { checkElisions, off := optOff, sched := !optOff.contains "sched", seed := o.seed,
-      debugLines := o.debug }
+      debugLines := o.debug,
+      validate := tv != "off", tvStrict := tv == "strict", tvLog := tv == "log" }
   -- `-g` (SPEC-v3 §6.6): unoptimized Flow, so every statement keeps its own code
   let optimize := optimize && !o.debug
   if o.debug && !["c", "wasm", "wasm-c", "js"].contains (pos.headD "") then

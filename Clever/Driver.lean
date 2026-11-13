@@ -552,6 +552,8 @@ structure Built where
   linear   : Flow.Optimize.LinearLog := {}
   /-- What the scheduler reordered, per function (SPEC-v2 §6.1, §0.3 rule 2). -/
   sched    : List Flow.Sched.FuncLog := []
+  /-- `--tv=log`: print the translation validator's rejections with the warnings. -/
+  tvLog    : Bool := false
 
 /-- Core → Flow, optimized unless `optimize = false`, then legalized for target `t`.
 The interpreter target is never optimized: it stays the reference the optimized C and wasm
@@ -583,7 +585,7 @@ def buildFlow (core : Core.Program) (t : Target) (optimize : Bool := true)
     else pure (m, [])
   let m ← Flow.Legalize.legalize t m optimize
   let m ← if enabled && wasmLike then Flow.Optimize.cleanup m else pure m
-  pure { module := m, notes, elisions, linear, sched }
+  pure { module := m, notes, elisions, linear, sched, tvLog := opts.tvLog }
 
 def toFlow (core : Core.Program) (t : Target) (optimize : Bool := true)
     (proven : List (String × Nat × String) := []) (opts : Flow.Optimize.Options := {}) :
@@ -616,6 +618,13 @@ def Built.warnings (b : Built) (file : String) : List String := Id.run do
     let fn := (fn.splitOn "$impl").headD fn
     out := out.push (s!"{file}:{site.pos.line}:{site.pos.col}: warning: {what} always fails its " ++
       s!"{kind site.reason} check: it traps whenever it runs (in {fn}{via})")
+  if b.tvLog then
+    for v in b.linear.tv do
+      unless v.ok do
+        out := out.push s!"{file}: note: translation validation of {v.func}: {v.why}"
+        if let some (f, g) := v.pair then
+          out := out.push ("\n".intercalate ("-- input" :: Flow.Validate.showInsts "  " f.body ++
+            "-- output" :: Flow.Validate.showInsts "  " g.body))
   return out.toList
 
 /-- The front end's warnings (`Core.Program.warnings`) as `FILE:LINE:COL: warning: …`. -/

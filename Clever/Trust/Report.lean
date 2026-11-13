@@ -428,11 +428,28 @@ def rows (i : Input) (statuses : List (String × String × List String)) : List 
     rs := add { sec := "checked", label := "scheduled order",
                 text := s!"{(sched.map (·.regions)).sum} regions reordered, each validated against the dependency table at compile time (SPEC-v2 §6)",
                 items := sched.map fun l => .obj [("function", .str l.func), ("regions", .num l.regions)] } rs
+  -- SPEC-v3 §6.12: the translation validator's verdicts, and what it does not cover
+  let tv := built.linear.tv
+  let tvOk := tv.filter (·.ok)
+  let tvBad := tv.filter (!·.ok)
+  unless tv.isEmpty do
+    rs := add { sec := "checked", label := "optimizer",
+                text := s!"{tvOk.length} of {tv.length} functions: the output refines the input, checked at compile time (SPEC-v3 §6.12); " ++
+                  "fold, prune, promote, zero fills, ghost code: validated (unproved checker, proven value rules); " ++
+                  "linear removals: validated (proven certificate checker)",
+                items := tv.map fun v => .obj [("function", .str v.func), ("validated", .bool v.ok),
+                  ("why", .str v.why)] } rs
+  unless tvBad.isEmpty do
+    rs := add { sec := "tested", label := "not validated",
+                text := s!"{tvBad.length} functions the optimizer's validator could not check: " ++
+                  ", ".intercalate (tvBad.map (·.func)),
+                items := tvBad.map fun v => .obj [("function", .str v.func), ("why", .str v.why)] } rs
   -- tested
   let passes := ["Parser", "Elab"] ++ (if core.caps.isEmpty then [] else ["Caps"]) ++
     ["Effects", "Secrecy"] ++ (if par then ["ParOutline"] else []) ++
     ["Ownership", "Moves"] ++ (if insts.isEmpty then [] else ["Mono"]) ++ ["Lower"] ++
-    (if i.optimize then ["Optimize"] else []) ++
+    (if i.optimize then ["Optimize (inlining" ++ (if i.route == .wasmDirect then ", if-conversion" else "") ++
+      ", loop expansion in Lower: not validated)"] else []) ++
     (if built.sched.isEmpty then [] else ["Sched"]) ++ ["Legalize"] ++
     [match i.route with
      | .c => "C printer" | .wasmC => "C printer (wasm32)" | .wasmDirect => "wasm emitter"]

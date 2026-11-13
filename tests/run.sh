@@ -58,7 +58,11 @@ if [[ "${SKIP_BUILD:-0}" != 1 ]]; then
   lake build clever 2>&1 | tail -n 3
 fi
 # the Lean unit tests that run code, compiled (`lake env lean --run` interprets the compiler)
-lake build test-sched test-optimize test-linear 2>&1 | tail -n 1
+lake build test-sched test-optimize test-linear test-validate 2>&1 | tail -n 1
+
+# every optimized build in the suite is translation-validated strictly: a function the
+# validator rejects is a compile error (SPEC-v3 §6.12)
+export CLEVER_TV=${CLEVER_TV:-strict}
 
 # the arguments reach the section scripts through the environment, quoted
 DT_ARGS=$(printf '%q ' "${dt_args[@]}")
@@ -125,6 +129,11 @@ python3 tests/hw/keccak.py
 @@ Flow optimizer: interval samples, promotion, the wasm steps (docs/OPTIMIZER.md)
 inputs: Clever/Tests/Optimize.lean
 .lake/build/bin/test-optimize | tail -n 1
+
+@@ translation validation of the optimizer: accepted and rejected rewrites, axiom audit (SPEC-v3 §6.12)
+inputs: Clever/Tests/Validate.lean Clever/Flow/Validate.lean Clever/Flow/ValidateRules.lean Clever/Flow/ValidateProofs.lean proofs/validate_audit.lean
+.lake/build/bin/test-validate | tail -n 1
+lake env lean --run proofs/validate_audit.lean | tail -n 1
 
 @@ linear fact engine: certificates, fact rules, removals (SPEC-v2 §1.12)
 inputs: Clever/Tests/Linear.lean

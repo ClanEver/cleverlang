@@ -274,6 +274,15 @@ fi
 grep -E 'theorems$' <<<"$lout"
 echo "ok"
 
+# ---- compiler proofs: the translation validator's value rules (SPEC-v3 §6.12) ----
+echo "== axiom audit (proofs/validate_audit.lean)"
+lake build Clever.Flow.ValidateProofs 2>&1 | tail -n 1
+if ! vout=$(lake env lean --run proofs/validate_audit.lean 2>&1); then
+  echo "$vout"; echo "FAIL: a validator theorem is missing or depends on an unexpected axiom"; exit 1
+fi
+grep -E 'theorems$' <<<"$vout"
+echo "ok"
+
 # lib/crypto: statuses through `clever prove` (kernel + axiom audit) and its own mutants
 echo "== lib/crypto laws (tests/crypto/sha2_proofs.py)"
 if [[ $MUTANTS -eq 1 ]]; then

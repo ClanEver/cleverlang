@@ -1,0 +1,1331 @@
+import Clever.Flow.ValidateRules
+import Lean.Data.PersistentHashMap
+import Std.Data.HashMap
+import Std.Data.HashSet
+
+/-!
+# Clever.Flow.Validate — per-build translation validation of the optimizer (SPEC-v3 §6.12)
+
+`checkFunc` decides, for one function, whether the optimizer's output refines its input:
+on every input, if the input returns, the output returns the same values with the same
+memory; if the input traps, the output traps with the same reason and memory; and every
+call, heap operation and `par` happens in the same order with the same arguments. It runs on
+every optimized build (`Optimize.optimizeFull`) and its verdicts are in the trust report.
+
+## How
+
+Both functions are evaluated **symbolically**, side by side. A value is a node of a
+hash-consed term graph (`Node`): parameters are symbols, every operation is a node over its
+operands, so two computations of the same value from the same inputs are the same node
+whatever locals hold them (value numbering). Constants fold with the interpreter's own
+`Interp.binNat`; intervals, comparisons and order facts use `ValidateRules`, proven in
+`ValidateProofs`.
+
+* Memory has a state term per stack buffer that never escapes (a **region**: the `alloca`'s
+  pointer only appears as the base of memory accesses) and one for everything else (the
+  **world**: parameters' memory, heap, escaping buffers). Stores, fills and copies make new
+  state terms; a region also keeps the value of each fixed-offset cell, so a load of a cell
+  is the value stored there (or 0 while the buffer is still zero). That is what lets scalar
+  replacement (`promote`) and the redundant zero fills (`dropZeroFills`) validate.
+* Calls, `halloc`, `hfree`, `par`, `trap` and `ret` are **events**: both sides must reach
+  them in the same order with equal arguments and equal world state; a call's results are
+  fresh symbols shared by both sides.
+* Control flow is matched by structure. A branch whose condition the validator decides on a
+  side (a constant, or settled by intervals and the path facts) is followed on that side
+  only; otherwise both sides must branch on the same condition term, and each arm is
+  checked with the condition as a path fact. A guard the linear engine removed (by a
+  certificate its proven checker accepted, SPEC-v2 §1.6) is skipped on the input side.
+* Joins (after an `ite`, at the end of a `block`) give each mutable local and memory state
+  that differs between paths a `phi` node of the join and of the incoming terms, so the two
+  sides agree exactly when they agree on every path.
+* Loops: every local and memory state a loop body writes gets a symbol for "its value at the
+  head of this iteration". The symbol is shared by both sides, for a local the output reads,
+  and checked: equal on entry and at every back edge (the induction that makes sharing it
+  sound). A buffer the output replaced by scalars is related cell by cell through the
+  certificate `promote` emits (output local ↦ buffer, offset, width).
+
+Anything the validator cannot match is a rejection, with a reason: it never guesses.
+
+## What it relies on (not proven)
+
+The walker itself (this file) is trusted: that the symbolic semantics of each instruction
+matches `Interp`, that the region discipline is right (a non-escaping `alloca` can only be
+reached through the pointers it tracks; distinct regions never overlap), and the loop and
+join constructions above. The value rules it applies are proven (`ValidateProofs`). Like the
+scheduler's validator (SPEC-v2 §6), it trusts that pointer parameters do not alias the
+function's own stack buffers.
+-/
+
+namespace Clever.Flow.Validate
+
+open Lean (PersistentHashMap)
+
+/-! ## Terms -/
+
+def opTag : BinOp → Nat
+  | .add => 0 | .sub => 1 | .mul => 2 | .mulhiU => 3 | .udiv => 4 | .urem => 5
+  | .and => 6 | .or => 7 | .xor => 8 | .shl => 9 | .lshr => 10 | .rotl => 11 | .rotr => 12
+  | .eq => 13 | .ne => 14 | .ult => 15 | .ule => 16 | .ugt => 17 | .uge => 18
+  | .sdiv => 19 | .srem => 20 | .ashr => 21 | .slt => 22 | .sle => 23 | .sgt => 24
+  | .sge => 25 | .mulhiS => 26
+
+instance : Hashable BinOp := ⟨fun o => hash (opTag o)⟩
+
+/-- A node of the term graph. Operands are node ids. -/
+inductive Node where
+  | imm (n : Nat)
+  /-- A parameter (`k` its position) or another input of the function. -/
+  | sym (k : Nat) (bits : Nat)
+  /-- A local read before any write (an interpreter error on both sides). -/
+  | undef (x : Nat)
+  | bin (op : BinOp) (w : W) (a b : Nat)
+  /-- `k`: 0 not, 1 zext, 2 trunc, 3 sext. -/
+  | un (k : Nat) (fw tw : W) (a : Nat)
+  | sel (c a b : Nat)
+  /-- The address of stack buffer `a` (its `alloca` local). -/
+  | alloc (a : Nat)
+  | data (seg : String)
+  /-- `root + off` (an address that is not a root itself). -/
+  | ptr (root off : Nat)
+  /-- The contents of buffer `a` right after its `alloca`: all zero. -/
+  | zero (a : Nat)
+  /-- A memory state made from `args` by operation `k` (store, fill, copy, …). -/
+  | mem (k : Nat) (args : List Nat) (nums : List Nat)
+  | load (state addr : Nat) (bits lanes : Nat)
+  /-- The value after join `j` of the values `ins` on its incoming paths, in order. -/
+  | phi (j : Nat) (ins : List Nat)
+  /-- The value of `key` at the head of the current iteration of loop `j` (`side` 2: shared
+  by both sides). -/
+  | lphi (j key side : Nat)
+  /-- An event (call, heap operation, `par`) or a primitive application. -/
+  | op (name : String) (args : List Nat) (nums : List Nat)
+  /-- Result `k` of event or primitive `e`. -/
+  | res (e k : Nat)
+  deriving BEq, Hashable, Inhabited
+
+structure Store where
+  nodes : Array Node := #[]
+  ix    : Std.HashMap Node Nat := {}
+  /-- The interval every value of the node lies in (from its width and structure). -/
+  srng  : Array Rng := #[]
+
+/-- A stack buffer that does not escape. -/
+structure Reg where
+  state : Nat
+  /-- Fixed-offset cells: offset ↦ (bytes, value). -/
+  cells : PersistentHashMap Nat (Nat × Nat) := {}
+  /-- Every byte outside `cells` is zero. -/
+  clean : Bool := true
+  size  : Nat
+  deriving Inhabited
+
+/-- One side's symbolic state at a program point. -/
+structure Side where
+  vals  : PersistentHashMap Nat Nat := {}
+  regs  : PersistentHashMap Nat Reg := {}
+  world : Nat
+  /-- Intervals refined on this path (default: the node's `srng`). -/
+  rng   : PersistentHashMap Nat Rng := {}
+  /-- Conditions known true or false on this path. -/
+  truth : PersistentHashMap Nat Bool := {}
+  /-- Order facts on this path: `a ↦ [(rel, b)]` for `a rel b`. -/
+  rel   : PersistentHashMap Nat (List (Rel × Nat)) := {}
+  deriving Inhabited
+
+/-- What is fixed for one function pair. -/
+structure Cfg where
+  /-- Local types and mutability, per side (0 input, 1 output). -/
+  ty      : Array (Std.HashMap LocalId VTy)
+  mut_    : Array (Std.HashSet LocalId)
+  /-- Stack buffers that never escape, per side, and the buffer each pointer temp points
+  into. -/
+  regions : Array (Std.HashSet LocalId)
+  roots   : Array (Std.HashMap LocalId LocalId)
+  /-- Locals the output reads anywhere. -/
+  outReads : Std.HashSet LocalId
+  /-- `promote`'s certificate: output local ↦ (buffer, offset, width) of the input. -/
+  cert    : Std.HashMap LocalId (LocalId × Nat × W)
+  /-- Trap sites the linear engine removed with a checked certificate. -/
+  linSites : Std.HashSet Nat
+  /-- The step budget (instructions walked, both sides). -/
+  budget  : Nat := 4000000
+
+structure St where
+  store : Store := {}
+  exits : Std.HashMap String (Array (Side × Side)) := {}
+  next  : Nat := 0
+  steps : Nat := 0
+  /-- The last decisions each side took (diagnostics). -/
+  trail : Array String := #[]
+
+abbrev M := ReaderT Cfg (ExceptT String (StateM St))
+
+def fullBits (bits : Nat) : Rng := ⟨0, 2 ^ bits - 1⟩
+/-- No claim (pointers, memory states). -/
+def anyRng : Rng := ⟨0, 2 ^ 128⟩
+
+def mk (n : Node) (r : Rng) : M Nat := modifyGet fun st =>
+  match st.store.ix.get? n with
+  | some i => (i, st)
+  | none =>
+    let { nodes, ix, srng } := st.store
+    let st := { st with store := {} }
+    let i := nodes.size
+    (i, { st with store := { nodes := nodes.push n, ix := ix.insert n i, srng := srng.push r } })
+
+def node (i : Nat) : M Node := return (← get).store.nodes[i]!
+def srngOf (i : Nat) : M Rng := return (← get).store.srng[i]?.getD anyRng
+
+def mkImm (n : Nat) : M Nat := mk (.imm n) (Rng.exact n)
+
+def fresh : M Nat := modifyGet fun st => (st.next, { st with next := st.next + 1 })
+
+def immOf? (i : Nat) : M (Option Nat) := do
+  match ← node i with
+  | .imm n => return some n
+  | _ => return none
+
+def tyOf (side : Nat) (x : LocalId) : M (Option VTy) := return (← read).ty[side]!.get? x
+
+def bitsOfTy : Option VTy → Nat
+  | some (.bv w) => w.bits
+  | _ => 0
+
+def rngOfTy (t : Option VTy) : Rng := match t with
+  | some (.bv w) => Rng.full w
+  | _ => anyRng
+
+def rangeOf (s : Side) (t : Nat) : M Rng := do
+  match s.rng.find? t with
+  | some r => return r
+  | none => srngOf t
+
+/-- Record a path interval for `t` (kept only when it says more than the node's own). -/
+def noteRng (s : Side) (t : Nat) (r : Rng) : M Side := do
+  let old ← rangeOf s t
+  let r := Rng.meet old r
+  if r.lo > r.hi || (r.lo == old.lo && r.hi == old.hi) then return s
+  return { s with rng := s.rng.insert t r }
+
+def note (msg : String) : M Unit :=
+  modify fun st => { st with trail := (if st.trail.size ≥ 6 then st.trail.extract 1 6 else st.trail).push msg }
+
+def step : M Unit := do
+  let st ← get
+  if st.steps ≥ (← read).budget then throw "step budget exhausted"
+  set { st with steps := st.steps + 1 }
+
+/-! ## Facts -/
+
+/-- Decide `a op b` (an unsigned comparison) from the order facts of the path. -/
+def holdsRel (s : Side) (r : Rel) (x y : Nat) : Bool := Id.run do
+  let fx := (s.rel.find? x).getD []
+  if fx.any fun (r', y') => y' == y && relImplies r' r then return true
+  if r == .eq || r == .ne then
+    if ((s.rel.find? y).getD []).any fun (r', x') => x' == x && (r' == r || (r == .ne && r' == .lt))
+    then return true
+  -- one middle term
+  for (r1, m) in fx do
+    for (r2, y') in (s.rel.find? m).getD [] do
+      if y' == y then
+        if let some r3 := relChain r1 r2 then
+          if relImplies r3 r then return true
+  return false
+
+def decideCmp (s : Side) (op : BinOp) (a b : Nat) : Option Bool :=
+  let side (truth : Bool) : Bool := match cmpRel op truth with
+    | some (r, flip) => if flip then holdsRel s r b a else holdsRel s r a b
+    | none => false
+  if side true then some true else if side false then some false else none
+
+/-- Is condition `c` (true iff `c ≠ 0`) settled on this path? -/
+def decideCond (s : Side) (c : Nat) : M (Option Bool) := do
+  match ← node c with
+  | .imm n => return some (n != 0)
+  | nd =>
+    if let some t := s.truth.find? c then return some t
+    let r ← rangeOf s c
+    if r.lo > 0 then return some true
+    if r.hi == 0 then return some false
+    match nd with
+    | .bin op _ a b => return decideCmp s op a b
+    | _ => return none
+
+def addRel (s : Side) (r : Rel) (x y : Nat) : Side :=
+  { s with rel := s.rel.insert x ((r, y) :: (s.rel.find? x).getD []) }
+
+/-- The path from here on knows that condition `c` is `truth`. -/
+def assumeCond (s : Side) (c : Nat) (truth : Bool) : M Side := do
+  let mut s := { s with truth := s.truth.insert c truth }
+  s ← noteRng s c (if truth then ⟨1, 2 ^ 128⟩ else ⟨0, 0⟩)
+  if let .bin op _ a b ← node c then
+    if let some (r, flip) := cmpRel op truth then
+      s := if flip then addRel s r b a else addRel s r a b
+      if r == .eq || r == .ne then
+        s := if flip then addRel s r a b else addRel s r b a
+    match ← immOf? b, ← immOf? a with
+    | some n, _ => s ← noteRng s a (refineRng op n truth (← rangeOf s a))
+    | none, some n =>
+      if let some op' := swapCmp op then
+        s ← noteRng s b (refineRng op' n truth (← rangeOf s b))
+    | none, none => pure ()
+  return s
+
+/-! ## Values -/
+
+def opnd (side : Nat) (s : Side) (o : Operand) : M Nat := do
+  match o with
+  | .imm _ n => mkImm n
+  | .local x =>
+    match s.vals.find? x with
+    | some t => return t
+    | none => mk (.undef x) (rngOfTy (← tyOf side x))
+
+/-- `a op b` at width `w`, simplified on this path; with the interval it has here. -/
+partial def binT (s : Side) (op : BinOp) (w : W) (a b : Nat) : M (Nat × Rng) := do
+  let ia ← immOf? a
+  let ib ← immOf? b
+  if let (some x, some y) := (ia, ib) then
+    let v := Interp.binNat op w x y
+    return (← mkImm v, Rng.exact v)
+  if a == b then
+    if let some v := selfOp op then return (← mkImm v, Rng.exact v)
+  -- constants of `add` and of a commutative op go right; `add` re-associates its constants
+  if (op == .add || op == .mul || op == .and || op == .or || op == .xor || op == .eq || op == .ne)
+      && ia.isSome then
+    return ← binT s op w b a
+  if op == .add then
+    if ib == some 0 && (← rangeOf s a).hi ≤ w.mask then return (a, ← rangeOf s a)
+    if let some c₂ := ib then
+      if let .bin .add w' x c₁ ← node a then
+        if w' == w then
+          if let some c₁ := ← immOf? c₁ then
+            return ← binT s .add w x (← mkImm (addConst w c₁ c₂))
+    else if let .bin .add w' x c ← node a then
+      if w' == w && (← immOf? c).isSome then
+        let (xb, _) ← binT s .add w x b
+        return ← binT s .add w xb c
+  -- `zext(c) * y` with a boolean `c` is `c ? y : 0`
+  if op == .mul then
+    if let .un 1 .w1 _ c ← node a then
+      return (← mk (.sel c b (← mkImm 0)) (Rng.hull (← srngOf b) (Rng.exact 0)),
+        Rng.hull (← rangeOf s b) (Rng.exact 0))
+  let ra ← rangeOf s a
+  let rb ← rangeOf s b
+  let r := binRng op w ra rb
+  if r.lo == r.hi then return (← mkImm r.lo, r)
+  let t ← mk (.bin op w a b) (binRng op w (← srngOf a) (← srngOf b))
+  if op.isComparison then
+    if let some v := s.truth.find? t then
+      let n := if v then 1 else 0
+      return (← mkImm n, Rng.exact n)
+    if let some v := decideCmp s op a b then
+      let n := if v then 1 else 0
+      return (← mkImm n, Rng.exact n)
+  return (t, r)
+
+def unT (s : Side) (k : Nat) (fw tw : W) (a : Nat) : M (Nat × Rng) := do
+  if let some n ← immOf? a then
+    let v := match k with
+      | 0 => Interp.notNat tw n
+      | 1 => n
+      | 2 => truncNat tw n
+      | _ => Interp.sextNat fw tw n
+    return (← mkImm v, Rng.exact v)
+  let ra ← rangeOf s a
+  match k with
+  | 1 => return (← mk (.un 1 fw tw a) (← srngOf a), ra)
+  | 2 =>
+    let r := if ra.hi ≤ tw.mask then ra else Rng.full tw
+    let sr ← srngOf a
+    return (← mk (.un 2 fw tw a) (if sr.hi ≤ tw.mask then sr else Rng.full tw), r)
+  | _ => return (← mk (.un k fw tw a) (Rng.full tw), Rng.full tw)
+
+def bindR (s : Side) (d : LocalId) (t : Nat) (r : Rng) : M Side := do
+  noteRng { s with vals := s.vals.insert d t } t r
+
+def bind (s : Side) (d : LocalId) (t : Nat) : Side := { s with vals := s.vals.insert d t }
+
+/-! ## Addresses and memory -/
+
+def add64 (s : Side) (a b : Nat) : M Nat := return (← binT s .add .w64 a b).1
+
+/-- `(root, offset)` of an address. -/
+def addrT (side : Nat) (s : Side) (a : Addr) : M (Nat × Nat) := do
+  let base ← opnd side s a.base
+  let (root, off) ← match ← node base with
+    | .ptr r o => pure (r, o)
+    | _ => pure (base, ← mkImm 0)
+  let mut off := off
+  if let some ix := a.index then
+    let i ← opnd side s ix
+    let tys := (← read).ty[side]!
+    let iw : W := match ix with
+      | .imm w _ => w
+      | .local x => match tys.get? x with
+        | some (.bv w) => w
+        | _ => .w64
+    let i ← if iw == .w64 then pure i else pure (← unT s 1 iw .w64 i).1
+    let (sc, _) ← binT s .mul .w64 i (← mkImm a.scale)
+    off ← add64 s off sc
+  off ← add64 s off (← mkImm (a.offset % 2 ^ 64))
+  return (root, off)
+
+/-- The pointer value `root + off`. -/
+def mkPtr (root off : Nat) : M Nat := do
+  if (← immOf? off) == some 0 then return root
+  mk (.ptr root off) anyRng
+
+/-- The region an address falls in, if its root is a non-escaping buffer of this side. -/
+def regionOf (s : Side) (root : Nat) : M (Option LocalId) := do
+  match ← node root with
+  | .alloc a => return if s.regs.contains a then some a else none
+  | _ => return none
+
+/-- A region pointer (`alloc g` or an address into it) for a non-escaping `g`. -/
+def regionPtr? (s : Side) (t : Nat) : M (Option LocalId) := do
+  match ← node t with
+  | .alloc g => return if s.regs.contains g then some g else none
+  | .ptr r _ => regionOf s r
+  | _ => return none
+
+/-- A pointer into a non-escaping buffer must never leave the address operands (the static
+scan, `regionScan`, skipped this path as dead; the walker did not). -/
+def noEscape (s : Side) (ts : List Nat) (what : String) : M Unit := do
+  for t in ts do
+    if let some g ← regionPtr? s t then throw s!"buffer {g} escapes through {what}"
+
+/-- `(root, offset, region)` of an address: the region from the address's root term, or from
+the buffer the base local always points into (`Cfg.roots`; a pointer slot merged at a join
+has a `phi` term): then the offset is the whole address, not a fixed one. -/
+def addrR (side : Nat) (s : Side) (a : Addr) : M (Nat × Nat × Option LocalId) := do
+  let (root, off) ← addrT side s a
+  if let some g ← regionOf s root then return (root, off, some g)
+  if let .local x := a.base then
+    if let some g := (← read).roots[side]!.get? x then
+      if s.regs.contains g then
+        let p ← mkPtr root off
+        return (← mk (.alloc g) anyRng, ← mk (.op "at" [p] []) anyRng, some g)
+  return (root, off, none)
+
+def memK (k : Nat) (args : List Nat) (nums : List Nat) : M Nat := mk (.mem k args nums) anyRng
+
+/-- Kinds of `Node.mem`. -/
+def kStore := 0
+def kFill := 1
+def kCopy := 2
+def kVStore := 3
+def kAlloca := 4
+def kCopyN := 5
+def kFillN := 6
+
+/-- Load `w` at the fixed offset `o` from the region state `st`, looking through stores to
+other fixed offsets (at most `fuel` of them): the value stored there, 0 in a buffer still
+zero, or the load from the state where the search stopped. -/
+partial def loadState (st : Nat) (o : Nat) (w : W) (fuel : Nat) : M Nat := do
+  if fuel == 0 then return ← mk (.load st (← mkImm o) w.bits 0) (Rng.full w)
+  match ← node st with
+  | .zero _ => mkImm 0
+  | .mem k [prev, off, v] [n] =>
+    if k == kStore then
+      if let some o' ← immOf? off then
+        if o' == o && n == w.bytes then return v
+        if o' + n ≤ o || o + w.bytes ≤ o' then return ← loadState prev o w (fuel - 1)
+    mk (.load st (← mkImm o) w.bits 0) (Rng.full w)
+  | _ => mk (.load st (← mkImm o) w.bits 0) (Rng.full w)
+
+/-- Load `bytes` at offset `off` of region `r`. -/
+def loadReg (r : Reg) (off : Nat) (w : W) : M Nat := do
+  if let some o ← immOf? off then
+    if let some (n, v) := r.cells.find? o then
+      if n == w.bytes then return v
+    let overl := r.cells.foldl (fun acc o' (n', _) => acc || (o' < o + w.bytes && o < o' + n')) false
+    if !overl && r.clean then return ← mkImm 0
+    return ← loadState r.state o w 64
+  mk (.load r.state off w.bits 0) (Rng.full w)
+
+/-- Drop the cells that overlap `[o, o + n)` (all of them when `o` is not fixed).
+`covered`: the caller makes the whole range known (a store that becomes a cell, a zero
+fill); otherwise the range's bytes are unknown and the region is no longer clean. -/
+def dropCells (r : Reg) (o : Option Nat) (n : Option Nat) (covered : Bool) : Reg := Id.run do
+  let mut cells := r.cells
+  let mut clean := r.clean
+  for (o', (n', _)) in r.cells.toList do
+    let hit := match o, n with
+      | some o, some n => o' < o + n && o < o' + n'
+      | _, _ => true
+    if hit then
+      cells := cells.erase o'
+      let inside := match o, n with
+        | some o, some n => o ≤ o' && o' + n' ≤ o + n
+        | _, _ => false
+      unless covered && inside do clean := false
+  let known := covered && o.isSome && n.isSome
+  return { r with cells, clean := clean && known }
+
+def setReg (s : Side) (a : LocalId) (r : Reg) : Side := { s with regs := s.regs.insert a r }
+
+
+/-- `memcpy` / `copyBytes` of `n` bytes from `src` to `d`. -/
+def copyOp (side : Nat) (s : Side) (d src : Addr) (nT : Nat) (nFix : Option Nat) (k : Nat) :
+    M Side := do
+  let (sroot, soff, rg_src) ← addrR side s src
+  let srcState ← match rg_src with
+    | some g => pure (s.regs.find? g).get!.state
+    | none => match ← node sroot with
+      | .data _ => pure sroot
+      | _ => pure s.world
+  let sp ← mkPtr sroot soff
+  let (root, off, rg_root) ← addrR side s d
+  match rg_root with
+  | some g =>
+    let r := dropCells (s.regs.find? g).get! (← immOf? off) nFix false
+    return setReg s g { r with state := ← memK k [r.state, off, srcState, sp, nT] [] }
+  | none =>
+    return { s with world := ← memK k [s.world, ← mkPtr root off, srcState, sp, nT] [] }
+
+/-- A term, to depth `d` (diagnostics). -/
+partial def showTerm (d : Nat) (t : Nat) : M String := do
+  if d == 0 then return s!"#{t}"
+  let r := showTerm (d - 1)
+  match ← node t with
+  | .imm n => return toString n
+  | .sym k _ => return s!"p{k}"
+  | .undef x => return s!"undef%{x}"
+  | .bin op w a b => return s!"({op.mnemonic}.{w.bits} {← r a} {← r b})"
+  | .un k _ _ a => return s!"(un{k} {← r a})"
+  | .sel c a b => return s!"(sel {← r c} {← r a} {← r b})"
+  | .alloc a => return s!"buf{a}"
+  | .data g => return s!"data:{g}"
+  | .ptr a o => return s!"({← r a}+{← r o})"
+  | .zero a => return s!"zero{a}"
+  | .mem k as _ => return s!"(mem{k} {← as.mapM r})"
+  | .load st a b _ => return s!"(load{b} {← r st} {← r a})"
+  | .phi j as => return s!"(phi{j} {← as.mapM r})"
+  | .lphi j k sd => return s!"lphi{j}.{k}.{sd}"
+  | .op n as _ => return s!"({n} {← as.mapM r})"
+  | .res e k => return s!"{← r e}.{k}"
+
+/-! ## One side: the instructions between synchronisation points -/
+
+def isGhost (l : String) : Bool := (l.splitOn "ghost$").length > 1
+
+/-- A guard `ite c [trap _ k] []`, with its site. -/
+def guardSite? : Inst → Option Nat
+  | .ite _ [.trap _ k] [] => some k
+  | _ => none
+
+/-- Run `xs` on one side until an instruction both sides must meet together: an event, a
+branch the side cannot decide, a `block`, a `loop`, a `br`, an `assume`, or the end. -/
+partial def advance (side : Nat) (xs : List Inst) (s : Side) :
+    M (Option Inst × List Inst × Side) := do
+  let mut xs := xs
+  let mut s := s
+  repeat
+    match xs with
+    | [] => return (none, [], s)
+    | i :: rest =>
+      step
+      xs := rest
+      match i with
+      | .bin d op w a b =>
+        let (t, r) ← binT s op w (← opnd side s a) (← opnd side s b)
+        s ← bindR s d t r
+      | .not d w a => let (t, r) ← unT s 0 w w (← opnd side s a); s ← bindR s d t r
+      | .zext d f t a => let (v, r) ← unT s 1 f t (← opnd side s a); s ← bindR s d v r
+      | .trunc d f t a => let (v, r) ← unT s 2 f t (← opnd side s a); s ← bindR s d v r
+      | .sext d f t a => let (v, r) ← unT s 3 f t (← opnd side s a); s ← bindR s d v r
+      | .mov d a => s := bind s d (← opnd side s a)
+      | .select d _ c a b =>
+        let c ← opnd side s c
+        let a ← opnd side s a
+        let b ← opnd side s b
+        match ← decideCond s c with
+        | some true => s := bind s d a
+        | some false => s := bind s d b
+        | none =>
+          noEscape s [a, b] "a select"
+          if a == b then s := bind s d a
+          else
+            let r := Rng.hull (← rangeOf s a) (← rangeOf s b)
+            s ← bindR s d (← mk (.sel c a b) (Rng.hull (← srngOf a) (← srngOf b))) r
+      | .alloca d size _ =>
+        let p ← mk (.alloc d) anyRng
+        s := bind s d p
+        -- a fresh buffer is not an effect: a buffer that escapes is part of the world
+        -- from here on, reached only through its (fresh) address
+        if (← read).regions[side]!.contains d then
+          s := setReg s d { state := ← mk (.zero d) anyRng, size }
+      | .dataAddr d seg => s := bind s d (← mk (.data seg) anyRng)
+      | .addr d a =>
+        let (root, off) ← addrT side s a
+        s := bind s d (← mkPtr root off)
+      | .load d w a =>
+        let (root, off, rg_root) ← addrR side s a
+        let rt := rngOfTy (← tyOf side d)
+        match rg_root with
+        | some g => s ← bindR s d (← loadReg (s.regs.find? g).get! off w) rt
+        | none =>
+          let st ← match ← node root with
+            | .data _ => pure root
+            | _ => pure s.world
+          s ← bindR s d (← mk (.load st (← mkPtr root off) w.bits 0) (Rng.full w)) rt
+      | .vload d lane n a =>
+        let (root, off, rg_root) ← addrR side s a
+        match rg_root with
+        | some g =>
+          let r := (s.regs.find? g).get!
+          s := bind s d (← mk (.load r.state off lane.bits n) anyRng)
+        | none =>
+          let st ← match ← node root with
+            | .data _ => pure root
+            | _ => pure s.world
+          s := bind s d (← mk (.load st (← mkPtr root off) lane.bits n) anyRng)
+      | .store w a v =>
+        let (root, off, rg_root) ← addrR side s a
+        let v ← opnd side s v
+        noEscape s [v] "a store"
+        -- a relaxed store keeps the low `w` bits
+        let v ← if (← rangeOf s v).hi ≤ w.mask then pure v else pure (← unT s 2 .w128 w v).1
+        match rg_root with
+        | some g =>
+          let r := (s.regs.find? g).get!
+          let o ← immOf? off
+          let r := dropCells r o (some w.bytes) o.isSome
+          let r := match o with
+            | some o => { r with cells := r.cells.insert o (w.bytes, v) }
+            | none => r
+          s := setReg s g { r with state := ← memK kStore [r.state, off, v] [w.bytes] }
+        | none =>
+          s := { s with world := ← memK kStore [s.world, ← mkPtr root off, v] [w.bytes] }
+      | .vstore lane n a v =>
+        let (root, off, rg_root) ← addrR side s a
+        let v ← opnd side s v
+        match rg_root with
+        | some g =>
+          let r := (s.regs.find? g).get!
+          let r := dropCells r (← immOf? off) (some (lane.bytes * n)) false
+          s := setReg s g { r with state := ← memK kVStore [r.state, off, v] [lane.bytes, n] }
+        | none =>
+          s := { s with world := ← memK kVStore [s.world, ← mkPtr root off, v] [lane.bytes, n] }
+      | .memset a byte n =>
+        let (root, off, rg_root) ← addrR side s a
+        match rg_root with
+        | some g =>
+          let r := (s.regs.find? g).get!
+          let o ← immOf? off
+          if o == some 0 && n == r.size && byte == 0 then
+            s := setReg s g { r with state := ← mk (.zero g) anyRng, cells := {}, clean := true }
+          else
+            let r := dropCells r o (some n) (byte == 0)
+            let r := if byte == 0 then r else { r with clean := false }
+            s := setReg s g { r with state := ← memK kFill [r.state, off] [byte, n] }
+        | none =>
+          s := { s with world := ← memK kFill [s.world, ← mkPtr root off] [byte, n] }
+      | .fillBytes a byte n =>
+        let (root, off, rg_root) ← addrR side s a
+        let byte ← opnd side s byte
+        let n ← opnd side s n
+        match rg_root with
+        | some g =>
+          let r := dropCells (s.regs.find? g).get! none none false
+          s := setReg s g { r with state := ← memK kFillN [r.state, off, byte, n] [] }
+        | none =>
+          s := { s with world := ← memK kFillN [s.world, ← mkPtr root off, byte, n] [] }
+      | .memcpy d src n => s ← copyOp side s d src (← mkImm n) (some n) kCopy
+      | .copyBytes d src n => s ← copyOp side s d src (← opnd side s n) none kCopyN
+      | .prim ds p args =>
+        let ts ← args.mapM (opnd side s)
+        let tys := (← read).ty[side]!
+        let mut consts : List PVal := []
+        let mut allConst := true
+        for (a, t) in args.zip ts do
+          match ← immOf? t with
+          | some n =>
+            let w : Option W := match a with
+              | .imm w _ => some w
+              | .local x => match tys.get? x with
+                | some (.bv w) => some w
+                | _ => none
+            match w with
+            | some w => consts := consts ++ [PVal.bv w n]
+            | none => allConst := false
+          | none => allConst := false
+        let folded : Option (List Nat) :=
+          if !allConst then none else
+          let rs := p.eval consts
+          if rs.length != ds.length then none else
+          rs.mapM fun | .bv _ n => some n | .vec .. => none
+        match folded with
+        | some vs =>
+          for (d, v) in ds.zip vs do s := bind s d (← mkImm v)
+        | none =>
+          let e ← mk (.op ("prim:" ++ toString (repr p)) ts []) anyRng
+          let mut k := 0
+          for d in ds do
+            s := bind s d (← mk (.res e k) (rngOfTy (← tyOf side d)))
+            k := k + 1
+      | .ite c t e =>
+        -- a guard the linear engine removed: both sides learn that it does not fire, at
+        -- this point (`walk`)
+        if side == 0 then
+          if let some k := guardSite? i then
+            if (← read).linSites.contains k then return (some i, rest, s)
+        let ct ← opnd side s c
+        match ← decideCond s ct with
+        | some v =>
+          let cs := match c with | .local x => s!"%{x}" | .imm _ n => toString n
+          note s!"{if side == 0 then "input" else "output"}: {cs} = {← showTerm 3 ct} decided {v}"
+          xs := (if v then t else e) ++ rest
+        | none => return (some i, rest, s)
+      | .brIf c l =>
+        match ← decideCond s (← opnd side s c) with
+        | some true => return (some (.br l), rest, s)
+        | some false => pure ()
+        | none => return (some i, rest, s)
+      | _ => return (some i, rest, s)
+  return (none, [], s)
+
+/-! ## Both sides -/
+
+partial def writesOf (xs : List Inst) : List LocalId := xs.flatMap fun i => match i with
+  | .bin d .. | .not d .. | .zext d .. | .trunc d .. | .sext d .. | .select d .. | .mov d ..
+  | .alloca d .. | .dataAddr d .. | .addr d .. | .load d .. | .vload d .. | .halloc d .. => [d]
+  | .call _ ds .. | .prim ds .. => ds
+  | .block _ b | .loop _ b => writesOf b
+  | .ite _ t e => writesOf t ++ writesOf e
+  | _ => []
+
+/-- The buffers (regions of `side`) that `xs` may write, and whether it may write the world
+(a store through anything else, a call, a heap operation, `par`). -/
+partial def memWrites (roots : Std.HashMap LocalId LocalId) (xs : List Inst) :
+    List LocalId × Bool :=
+  xs.foldl (fun (gs, w) i =>
+    let base (a : Addr) : List LocalId × Bool := match a.base with
+      | .local x => match roots.get? x with
+        | some g => ([g], false)
+        | none => ([], true)
+      | _ => ([], true)
+    let (g, w') := match i with
+      | .store _ a _ | .vstore _ _ a _ | .memset a .. | .fillBytes a .. | .memcpy a .. | .copyBytes a .. =>
+        base a
+      | .call .. | .halloc .. | .hfree .. | .par .. => ([], true)
+      | .block _ b | .loop _ b => memWrites roots b
+      | .ite _ t e =>
+        let (g1, w1) := memWrites roots t
+        let (g2, w2) := memWrites roots e
+        (g1 ++ g2, w1 || w2)
+      | _ => ([], false)
+    (gs ++ g, w || w')) ([], false)
+
+def mutWrites (side : Nat) (xs : List Inst) : M (List LocalId) := do
+  let m := (← read).mut_[side]!
+  return (writesOf xs).filter m.contains |>.eraseDups
+
+/-- The value of each `key` on each path, merged into the state `base` (which carries the
+pre-join facts). -/
+def joinSide (side : Nat) (j : Nat) (base : Side) (paths : List Side) (keys : List LocalId) :
+    M Side := do
+  let mut s := base
+  let first := paths.head!
+  s := { s with vals := first.vals }
+  for x in keys do
+    let vs ← paths.mapM fun p => opnd side p (.local x)
+    if vs.all (· == vs.head!) then s := bind s x vs.head!
+    else s := bind s x (← mk (.phi j vs) (rngOfTy (← tyOf side x)))
+  -- memory
+  let ws := paths.map (·.world)
+  s := { s with world := ← if ws.all (· == ws.head!) then pure ws.head! else mk (.phi j ws) anyRng }
+  let mut regs := first.regs
+  for (g, r0) in first.regs.toList do
+    let rs := paths.map fun p => (p.regs.find? g).getD r0
+    if rs.all (·.state == r0.state) then continue
+    let state ← mk (.phi j (rs.map (·.state))) anyRng
+    -- the cells every path can still read
+    let mut cells : PersistentHashMap Nat (Nat × Nat) := {}
+    let offs := (rs.flatMap fun r => r.cells.toList.map fun (o, (n, _)) => (o, n)).eraseDups
+    for (o, n) in offs do
+      let w? : Option W := [W.w8, .w16, .w32, .w64, .w128].find? (·.bytes == n)
+      let some w := w? | continue
+      let off ← mkImm o
+      let vs ← rs.mapM fun r => loadReg r off w
+      -- a value that did not resolve is a load node: fine as a phi input
+      let v ← if vs.all (· == vs.head!) then pure vs.head! else mk (.phi j vs) (Rng.full w)
+      cells := cells.insert o (n, v)
+    let clean := rs.all (·.clean)
+    -- overlapping cells from different paths cannot both stay
+    let cl := cells.toList
+    let bad := cl.any fun (o, (n, _)) => cl.any fun (o', (n', _)) =>
+      o != o' && o < o' + n' && o' < o + n
+    let cells' := if bad then {} else cells
+    regs := regs.insert g { r0 with state, cells := cells', clean := clean && !bad }
+  return { s with regs }
+
+/-- Join the incoming paths (input side, output side) of a program point. -/
+def joinPaths (pre : Side × Side) (paths : List (Side × Side)) (kIn kOut : List LocalId) :
+    M (Option (Side × Side)) := do
+  match paths with
+  | [] => return none
+  | [p] => return some p
+  | _ =>
+    let j ← fresh
+    let a ← joinSide 0 j pre.1 (paths.map (·.1)) kIn
+    let b ← joinSide 1 j pre.2 (paths.map (·.2)) kOut
+    return some (a, b)
+
+def eqTerms (what : String) (xs ys : List Nat) : M Unit := do
+  unless xs == ys do throw s!"{what} differ"
+
+def pushBack (i : Option Inst) (xs : List Inst) : List Inst := match i with
+  | some i => i :: xs
+  | none => xs
+
+/-- A ghost block the output dropped is skippable if it can do nothing observable. -/
+partial def ghostPure (bound : List String) (xs : List Inst) : Bool := xs.all fun i => match i with
+  | .bin .. | .not .. | .zext .. | .trunc .. | .sext .. | .select .. | .mov .. | .addr ..
+  | .dataAddr .. | .load .. | .vload .. | .prim .. | .assume .. => true
+  | .br l | .brIf _ l => bound.contains l
+  | .block l b => ghostPure (l :: bound) b
+  | .ite _ t e => ghostPure bound t && ghostPure bound e
+  | _ => false
+
+def instName : Inst → String
+  | .call _ _ n _ => s!"call {n}" | .ite .. => "ite" | .loop l _ => s!"loop {l}"
+  | .block l _ => s!"block {l}" | .br l => s!"br {l}" | .brIf _ l => s!"brIf {l}"
+  | .trap r _ => s!"trap {r}" | .ret _ => "ret" | .halloc .. => "halloc" | .hfree .. => "hfree"
+  | .par .. => "par" | .assume .. => "assume" | _ => "an instruction"
+
+def describe (side : Nat) (s : Side) (i : Inst) : M String := do
+  match i with
+  | .ite c .. | .brIf c _ =>
+    let t ← opnd side s c
+    let rg ← rangeOf s t
+    return s!"{instName i} on {← showTerm 4 t} in [{rg.lo}, {rg.hi}]"
+  | _ => return instName i
+
+def worldDiff (a b : Side) (what : String) : M Unit := do
+  unless a.world == b.world do
+    throw s!"memory differs {what}: {← showTerm 5 a.world} against {← showTerm 5 b.world}"
+
+def addExit (l : String) (p : Side × Side) : M Unit :=
+  modify fun st => { st with exits := st.exits.insert l ((st.exits.getD l #[]).push p) }
+
+def takeExits (l : String) : M (Array (Side × Side)) := modifyGet fun st =>
+  (st.exits.getD l #[], { st with exits := st.exits.erase l })
+
+/-- Keys the two sides share at a loop head, and how each side sees them. -/
+structure LoopKeys where
+  /-- Locals shared by both sides (checked on entry and at back edges). -/
+  joint  : List LocalId
+  /-- Output locals related to an input cell through `promote`'s certificate. -/
+  certd  : List (LocalId × LocalId × Nat × W)
+  /-- Regions present on both sides. -/
+  regs   : List LocalId
+
+def checkLoopRel (k : LoopKeys) (a b : Side) (where_ : String) : M Unit := do
+  for x in k.joint do
+    unless (← opnd 0 a (.local x)) == (← opnd 1 b (.local x)) do
+      throw s!"local {x} differs {where_}"
+  for (s, g, o, w) in k.certd do
+    let some r := a.regs.find? g | throw s!"buffer {g} missing {where_}"
+    let vo ← opnd 1 b (.local s)
+    let vi ← loadReg r (← mkImm o) w
+    unless vo == vi do
+      throw s!"scalar {s} (buffer {g} at {o}) differs {where_}: {← showTerm 4 vi} against {← showTerm 4 vo}"
+  for g in k.regs do
+    unless ((a.regs.find? g).map (·.state)) == ((b.regs.find? g).map (·.state)) do
+      let sa ← match a.regs.find? g with | some r => showTerm 7 r.state | none => pure "-"
+      let sb ← match b.regs.find? g with | some r => showTerm 7 r.state | none => pure "-"
+      throw s!"buffer {g} differs {where_}: {sa} against {sb}"
+  worldDiff a b where_
+
+mutual
+
+/-- Walk both sides from here to the end of these lists: the fallthrough states, if
+control can fall through. Branches out are recorded in `St.exits`. -/
+partial def walk (xs ys : List Inst) (a b : Side) : M (Option (Side × Side)) := do
+  let mut xs := xs
+  let mut ys := ys
+  let mut a := a
+  let mut b := b
+  repeat
+    let (ia, xs', a') ← advance 0 xs a
+    let (ib, ys', b') ← advance 1 ys b
+    a := a'
+    b := b'
+    if let some i := ia then
+      if let some k := guardSite? i then
+        if (← read).linSites.contains k then
+          let .ite c _ _ := i | throw "not a guard"
+          let ca ← opnd 0 a c
+          a ← assumeCond a ca false
+          b ← assumeCond b ca false
+          note s!"guard #{k} removed by the linear engine: {← showTerm 3 ca} is false"
+          xs := xs'; ys := pushBack ib ys'
+          continue
+    match ia, ib with
+    | none, none => return some (a, b)
+    | some (.assume c _), _ =>
+      let ca ← opnd 0 a c
+      match ib with
+      | some (.assume c' _) =>
+        if ca == (← opnd 1 b c') then
+          a ← assumeCond a ca true
+          b ← assumeCond b ca true
+          xs := xs'; ys := ys'
+          continue
+      | _ => pure ()
+      -- the output dropped it: an assume only ever adds an error
+      a ← assumeCond a ca true
+      xs := xs'; ys := pushBack ib ys'
+    | _, some (.assume c _) =>
+      let cb ← opnd 1 b c
+      unless (← decideCond b cb) == some true do throw "an assume of the output is not justified"
+      xs := pushBack ia xs'; ys := ys'
+    | some (.block l body), _ =>
+      match ib with
+      | some (.block l' body') =>
+        if l == l' then
+          match ← blockBoth l body body' a b with
+          | some (a', b') => a := a'; b := b'; xs := xs'; ys := ys'; continue
+          | none => return none
+      | _ => pure ()
+      -- ghost code (SPEC-v2 §1.3) is not code: Lower emits it only for the optimizer's
+      -- analyses (the reference path has none) and the optimizer deletes it
+      unless isGhost l do throw s!"block {l}: the sides differ"
+      xs := xs'; ys := pushBack ib ys'
+    | some i, some j =>
+      match i, j with
+      | .ite c t e, .ite c' t' e' =>
+        let ca ← opnd 0 a c
+        let cb ← opnd 1 b c'
+        unless ca == cb do
+          throw s!"branch conditions differ: {← showTerm 4 ca} against {← showTerm 4 cb}"
+        let pt ← walk t t' (← assumeCond a ca true) (← assumeCond b ca true)
+        let pe ← walk e e' (← assumeCond a ca false) (← assumeCond b ca false)
+        let kIn := (← mutWrites 0 (t ++ e))
+        let kOut := (← mutWrites 1 (t' ++ e'))
+        match ← joinPaths (a, b) ([pt, pe].filterMap id) kIn kOut with
+        | some (a', b') => a := a'; b := b'; xs := xs'; ys := ys'
+        | none => return none
+      | .loop l body, .loop l' body' =>
+        unless l == l' do throw s!"loops {l} and {l'}"
+        match ← loopBoth l body body' a b with
+        | some (a', b') => a := a'; b := b'; xs := xs'; ys := ys'
+        | none => return none
+      | .br l, .br l' =>
+        unless l == l' do throw s!"branches to {l} and {l'}"
+        addExit l (a, b)
+        return none
+      | .brIf c l, .brIf c' l' =>
+        unless l == l' do throw s!"branches to {l} and {l'}"
+        let ca ← opnd 0 a c
+        unless ca == (← opnd 1 b c') do throw s!"conditions of the branch to {l} differ"
+        addExit l (← assumeCond a ca true, ← assumeCond b ca true)
+        a ← assumeCond a ca false
+        b ← assumeCond b ca false
+        xs := xs'; ys := ys'
+      | .trap r _, .trap r' _ =>
+        unless r == r' do throw s!"traps {r} and {r'}"
+        unless a.world == b.world do throw "memory differs at a trap"
+        return none
+      | .ret vs, .ret vs' =>
+        let ta ← vs.mapM (opnd 0 a)
+        noEscape a ta "a return"
+        noEscape b ta "a return"
+        eqTerms "returned values" ta (← vs'.mapM (opnd 1 b))
+        worldDiff a b "at a return"
+        return none
+      | .call k ds n args, .call k' ds' n' args' =>
+        unless k == k' && n == n' && ds.length == ds'.length do throw s!"calls of {n} and {n'}"
+        let ta ← args.mapM (opnd 0 a)
+        noEscape a ta s!"the call of {n}"
+        noEscape b ta s!"the call of {n}"
+        eqTerms s!"arguments of {n}" ta (← args'.mapM (opnd 1 b))
+        worldDiff a b s!"at the call of {n}"
+        let e ← mk (.op ("call:" ++ n) (ta ++ [a.world]) []) anyRng
+        let mut k := 0
+        for (d, d') in ds.zip ds' do
+          a := bind a d (← mk (.res e k) (rngOfTy (← tyOf 0 d)))
+          b := bind b d' (← mk (.res e k) (rngOfTy (← tyOf 1 d')))
+          k := k + 1
+        let w ← mk (.res e ds.length) anyRng
+        a := { a with world := w }
+        b := { b with world := w }
+        xs := xs'; ys := ys'
+      | .halloc d n al, .halloc d' n' al' =>
+        let ta ← opnd 0 a n
+        unless ta == (← opnd 1 b n') && al == al' do throw "heap allocations differ"
+        unless a.world == b.world do throw "memory differs at a heap allocation"
+        let e ← mk (.op "halloc" [ta, a.world] [al]) anyRng
+        let p ← mk (.res e 0) anyRng
+        let w ← mk (.res e 1) anyRng
+        a := { bind a d p with world := w }
+        b := { bind b d' p with world := w }
+        xs := xs'; ys := ys'
+      | .hfree p, .hfree p' =>
+        let ta ← opnd 0 a p
+        noEscape a [ta] "a heap free"
+        noEscape b [ta] "a heap free"
+        unless ta == (← opnd 1 b p') do throw "heap frees differ"
+        unless a.world == b.world do throw "memory differs at a heap free"
+        let w ← mk (.res (← mk (.op "hfree" [ta, a.world] []) anyRng) 0) anyRng
+        a := { a with world := w }
+        b := { b with world := w }
+        xs := xs'; ys := ys'
+      | .par g c n, .par g' c' n' =>
+        let tc ← opnd 0 a c
+        let tn ← opnd 0 a n
+        noEscape a [tc] "a par"
+        noEscape b [tc] "a par"
+        unless g == g' && tc == (← opnd 1 b c') && tn == (← opnd 1 b n') do throw "par differs"
+        unless a.world == b.world do throw "memory differs at a par"
+        let w ← mk (.res (← mk (.op ("par:" ++ g) [tc, tn, a.world] []) anyRng) 0) anyRng
+        a := { a with world := w }
+        b := { b with world := w }
+        xs := xs'; ys := ys'
+      | i, j => throw s!"the sides differ: {← describe 0 a i} against {← describe 1 b j}"
+    | some i, none => throw s!"the input goes on with {← describe 0 a i}"
+    | none, some j => throw s!"the output goes on with {← describe 1 b j}"
+  return none
+
+partial def blockBoth (l : String) (body body' : List Inst) (a b : Side) :
+    M (Option (Side × Side)) := do
+  let saved ← takeExits l
+  let p ← walk body body' a b
+  let es ← takeExits l
+  modify fun st => if saved.isEmpty then st else { st with exits := st.exits.insert l saved }
+  let paths := p.toList ++ es.toList
+  joinPaths (a, b) paths (← mutWrites 0 body) (← mutWrites 1 body')
+
+partial def loopBoth (l : String) (body body' : List Inst) (a b : Side) :
+    M (Option (Side × Side)) := do
+  let cfg ← read
+  let (gIn, worldIn) := memWrites cfg.roots[0]! body
+  let (gOut, worldOut) := memWrites cfg.roots[1]! body'
+  -- what the body may change, per side; narrowed below to what it does change
+  let mut wIn ← mutWrites 0 body
+  let mut wOut ← mutWrites 1 body'
+  let mut gIn := gIn.eraseDups.filter a.regs.contains
+  let mut gOut := gOut.eraseDups.filter b.regs.contains
+  let mut world := worldIn || worldOut
+  let mut round := 0
+  repeat
+    round := round + 1
+    let j ← fresh
+    let certd := (wOut.filterMap fun x => (cfg.cert.get? x).map fun (g, o, w) => (x, g, o, w)).filter
+      fun (x, _, _, _) => cfg.outReads.contains x
+    -- a buffer the certificate relates whose input side changes in the loop, while the
+    -- output side does not write the scalar: the scalar must still match each iteration
+    let certIdle := cfg.cert.toList.filterMap fun (x, (g, o, w)) =>
+      if gIn.contains g && !wOut.contains x && cfg.outReads.contains x then some (x, g, o, w) else none
+    let certd := certd ++ certIdle
+    let joint := (wIn ++ wOut).eraseDups.filter fun x =>
+      cfg.outReads.contains x && !cfg.cert.contains x && cfg.ty[0]!.contains x
+    let regsBoth := (gIn ++ gOut).eraseDups.filter fun g => a.regs.contains g && b.regs.contains g
+    let keys : LoopKeys := { joint, certd, regs := regsBoth }
+    if round == 1 then checkLoopRel keys a b s!"on entry to loop {l}"
+    -- head states
+    let mut a' := a
+    let mut b' := b
+    for x in (wIn ++ wOut).eraseDups do
+      if joint.contains x then
+        let t ← mk (.lphi j x 2) (rngOfTy (← tyOf 0 x))
+        a' := bind a' x t
+        b' := bind b' x t
+      else
+        if wIn.contains x then a' := bind a' x (← mk (.lphi j x 0) (rngOfTy (← tyOf 0 x)))
+        if wOut.contains x then b' := bind b' x (← mk (.lphi j x 1) (rngOfTy (← tyOf 1 x)))
+    for g in (gIn ++ gOut).eraseDups do
+      let shared := regsBoth.contains g
+      if let some r := a'.regs.find? g then
+        if gIn.contains g || shared then
+          a' := setReg a' g { r with state := ← mk (.lphi j (2 ^ 40 + g) (if shared then 2 else 0)) anyRng,
+                                     cells := {}, clean := false }
+      if let some r := b'.regs.find? g then
+        if gOut.contains g || shared then
+          b' := setReg b' g { r with state := ← mk (.lphi j (2 ^ 40 + g) (if shared then 2 else 1)) anyRng,
+                                     cells := {}, clean := false }
+    if world then
+      let w ← mk (.lphi j (2 ^ 41) 2) anyRng
+      a' := { a' with world := w }
+      b' := { b' with world := w }
+    for (x, g, o, w) in certd do
+      let some r := a'.regs.find? g | throw s!"buffer {g} missing at loop {l}"
+      b' := bind b' x (← loadReg r (← mkImm o) w)
+    let before := (← get).exits
+    let saved ← takeExits l
+    let p ← walk body body' a' b'
+    let backs ← takeExits l
+    modify fun st => if saved.isEmpty then st else { st with exits := st.exits.insert l saved }
+    -- what no back edge changed keeps its value from the entry: walk again without the
+    -- symbols for it (an `if` that never writes in this loop, a counter of a loop that
+    -- runs once), so that what follows the loop knows it
+    let same (side : Nat) (x : LocalId) : M Bool := do
+      let h ← opnd side (if side == 0 then a' else b') (.local x)
+      backs.allM fun (ba, bb) => return (← opnd side (if side == 0 then ba else bb) (.local x)) == h
+    let fixIn ← wIn.filterM fun x => do
+      if joint.contains x then return (← same 0 x) && (← same 1 x) else same 0 x
+    let fixOut ← wOut.filterM fun x => do
+      if joint.contains x then return (← same 0 x) && (← same 1 x) else same 1 x
+    let regSame (side : Nat) (g : LocalId) : Bool :=
+      let h := ((if side == 0 then a' else b').regs.find? g).map (·.state)
+      backs.all fun (ba, bb) => ((if side == 0 then ba else bb).regs.find? g).map (·.state) == h
+    let fixGIn := gIn.filter fun g => regSame 0 g && (!regsBoth.contains g || regSame 1 g)
+    let fixGOut := gOut.filter fun g => regSame 1 g && (!regsBoth.contains g || regSame 0 g)
+    let fixWorld := world && backs.all fun (ba, bb) => ba.world == a'.world && bb.world == b'.world
+    if round < 4 && !(fixIn.isEmpty && fixOut.isEmpty && fixGIn.isEmpty && fixGOut.isEmpty && !fixWorld) then
+      wIn := wIn.filter (!fixIn.contains ·)
+      wOut := wOut.filter (!fixOut.contains ·)
+      gIn := gIn.filter (!fixGIn.contains ·)
+      gOut := gOut.filter (!fixGOut.contains ·)
+      if fixWorld then world := false
+      modify fun st => { st with exits := before }
+      continue
+    for (ba, bb) in backs do
+      checkLoopRel keys ba bb s!"at a back edge of loop {l}"
+    return p
+  return none
+
+end
+
+/-! ## Functions -/
+
+partial def readsOf (xs : List Inst) : List LocalId := xs.flatMap fun i =>
+  let ad (a : Addr) : List Operand := a.base :: a.index.toList
+  let os : List Operand := match i with
+    | .bin _ _ _ a b => [a, b]
+    | .not _ _ a | .zext _ _ _ a | .trunc _ _ _ a | .sext _ _ _ a | .mov _ a => [a]
+    | .select _ _ c a b => [c, a, b]
+    | .addr _ a | .load _ _ a | .memset a .. | .vload _ _ _ a => ad a
+    | .store _ a v | .vstore _ _ a v => v :: ad a
+    | .memcpy a b _ => ad a ++ ad b
+    | .copyBytes a b n => n :: ad a ++ ad b
+    | .fillBytes a b n => b :: n :: ad a
+    | .halloc _ n _ => [n]
+    | .hfree p => [p]
+    | .call _ _ _ vs | .ret vs | .prim _ _ vs => vs
+    | .par _ c n => [c, n]
+    | .ite c .. | .brIf c _ | .assume c _ => [c]
+    | _ => []
+  (os.filterMap fun | .local x => some x | _ => none) ++ match i with
+    | .block _ b | .loop _ b => readsOf b
+    | .ite _ t e => readsOf t ++ readsOf e
+    | _ => []
+
+/-- The constant an operand has from constant temps (`known`). -/
+def constOf (known : Std.HashMap LocalId Nat) : Operand → Option Nat
+  | .imm _ n => some n
+  | .local x => known.get? x
+
+/-- The instructions of `xs` in order, skipping the arms of `ite`s whose condition is a
+constant computed from constants, as the walker folds it (`binT`; a slot holds a constant
+until it is written again, and loops and blocks forget the slots they write). -/
+partial def liveInsts (mutable : Std.HashSet LocalId) (known : Std.HashMap LocalId Nat)
+    (xs : List Inst) (acc : Array Inst) : Std.HashMap LocalId Nat × Array Inst :=
+  xs.foldl (fun (known, acc) i =>
+    let acc := acc.push i
+    let def_ (d : LocalId) (v : Option Nat) : Std.HashMap LocalId Nat :=
+      match v with
+      | some n => known.insert d n
+      | none => known.erase d
+    let forget (k : Std.HashMap LocalId Nat) (b : List Inst) : Std.HashMap LocalId Nat :=
+      (writesOf b).foldl (fun k d => if mutable.contains d then k.erase d else k) k
+    match i with
+    | .loop _ b =>
+      let k := forget known b
+      let (k', acc) := liveInsts mutable k b acc
+      (forget k' b, acc)
+    | .block _ b =>
+      let (k', acc) := liveInsts mutable known b acc
+      (forget k' b, acc)
+    | .ite c t e =>
+      match constOf known c with
+      | some n => liveInsts mutable known (if n != 0 then t else e) acc
+      | none =>
+        let (k1, acc) := liveInsts mutable known t acc
+        let (k2, acc) := liveInsts mutable known e acc
+        (k1.fold (fun m x v => if k2.get? x == some v then m.insert x v else m) {}, acc)
+    | .mov d a => (def_ d (constOf known a), acc)
+    | .bin d op w a b =>
+      (def_ d (match constOf known a, constOf known b with
+        | some x, some y => some (Interp.binNat op w x y)
+        | _, _ => none), acc)
+    | .zext d _ _ a => (def_ d (constOf known a), acc)
+    | .trunc d _ t a => (def_ d ((constOf known a).map (truncNat t)), acc)
+    | .not d w a => (def_ d ((constOf known a).map (Interp.notNat w)), acc)
+    | i => ((writesOf [i]).foldl (fun k d => k.erase d) known, acc)) (known, acc)
+
+/-- The stack buffers of `f` that never escape, and the pointer temps into each: a buffer
+escapes when a pointer into it is anything but the base of a memory access or the source
+of another such pointer temp. -/
+partial def regionScan (f : Func) : Std.HashSet LocalId × Std.HashMap LocalId LocalId := Id.run do
+  let mutable : Std.HashSet LocalId := f.locals.foldl (fun s l => if l.mutable then s.insert l.id else s) {}
+  let mut roots : Std.HashMap LocalId LocalId := {}
+  let mut esc : Std.HashSet LocalId := {}
+  let mut allocas : List LocalId := []
+  -- the instructions, in order (temps are defined before their uses), leaving out the arms
+  -- of branches on constants: the validator's own folding never enters them (inlining
+  -- leaves `if 0:` arms that pass a buffer to a call, which would make it escape)
+  let insts := (liveInsts mutable {} f.body #[]).2
+  -- every write of each local: `some y` for a copy of (or address into) local `y`
+  let mut srcs : Std.HashMap LocalId (List (Option LocalId)) := {}
+  for i in insts do
+    let add (d : LocalId) (src : Option LocalId) (m : Std.HashMap LocalId (List (Option LocalId))) :=
+      m.insert d (src :: m.getD d [])
+    match i with
+    | .alloca d .. =>
+      if allocas.contains d || mutable.contains d then esc := esc.insert d
+      allocas := d :: allocas
+      roots := roots.insert d d
+    | .addr d { base := .local y, .. } | .mov d (.local y) => srcs := add d (some y) srcs
+    | .block .. | .loop .. | .ite .. => pure ()
+    | i => for d in writesOf [i] do srcs := add d none srcs
+  -- a local points into buffer `g` when every write copies a pointer into `g` (to a fixed
+  -- point: copies of copies)
+  let mut changed := true
+  while changed do
+    changed := false
+    for (d, ss) in srcs.toList do
+      if roots.contains d then continue
+      let rs := ss.map fun | some y => roots.get? y | none => none
+      match rs.head? with
+      | some (some g) =>
+        if rs.all (· == some g) then
+          roots := roots.insert d g
+          changed := true
+      | _ => pure ()
+  -- a local that mixes a pointer into `g` with anything else lets `g` escape
+  for (d, ss) in srcs.toList do
+    let rs := ss.map fun | some y => roots.get? y | none => none
+    let gs := rs.filterMap id
+    if gs.isEmpty then continue
+    if !(rs.all (· == rs.head!)) || (roots.get? d).isNone || allocas.contains d then
+      for g in gs do esc := esc.insert g
+      if let some g := roots.get? d then esc := esc.insert g
+  -- uses outside address bases
+  let rootOf (o : Operand) : Option LocalId := match o with
+    | .local x => roots.get? x
+    | _ => none
+  for i in insts do
+    let bad : List Operand := match i with
+      | .bin _ _ _ a b => [a, b]
+      | .not _ _ a | .zext _ _ _ a | .trunc _ _ _ a | .sext _ _ _ a => [a]
+      | .mov d s => if roots.contains d then [] else [s]
+      | .select _ _ c a b => [c, a, b]
+      | .addr d a => (if roots.contains d then [] else [a.base]) ++ a.index.toList
+      | .load _ _ a | .vload _ _ _ a | .memset a .. => a.index.toList
+      | .store _ a v | .vstore _ _ a v => v :: a.index.toList
+      | .memcpy a b _ => a.index.toList ++ b.index.toList
+      | .copyBytes a b n => n :: a.index.toList ++ b.index.toList
+      | .fillBytes a b n => b :: n :: a.index.toList
+      | .halloc _ n _ => [n]
+      | .hfree p => [p]
+      | .call _ _ _ vs | .ret vs | .prim _ _ vs => vs
+      | .par _ c n => [c, n]
+      | .ite c .. | .brIf c _ | .assume c _ => [c]
+      | _ => []
+    for o in bad do
+      if let some g := rootOf o then esc := esc.insert g
+  let regs : Std.HashSet LocalId := allocas.foldl (fun s g => if esc.contains g then s else s.insert g) {}
+  let live : Std.HashMap LocalId LocalId := roots.fold (fun m x g => if esc.contains g then m else m.insert x g) {}
+  return (regs, live)
+
+/-- What the optimizer hands the validator besides the two functions. -/
+structure Hints where
+  /-- `promote`'s certificate: output local ↦ (buffer, offset, width). -/
+  cert : List (LocalId × LocalId × Nat × W) := []
+  /-- Trap sites the linear engine removed (each by a checked certificate). -/
+  linSites : List Nat := []
+  deriving Inhabited
+
+/-- Does `g` refine `f`? `.ok n`: yes, after `n` steps; `.error why`: not shown. -/
+def checkFunc (f g : Func) (h : Hints := {}) : Except String Nat := do
+  unless f.params == g.params && f.results == g.results do throw "signatures differ"
+  let tyOf (f : Func) : Std.HashMap LocalId VTy :=
+    f.locals.foldl (fun m l => if m.contains l.id then m else m.insert l.id l.ty) {}
+  let mutOf (f : Func) : Std.HashSet LocalId :=
+    f.locals.foldl (fun s l => if l.mutable then s.insert l.id else s) {}
+  let (rIn, oIn) := regionScan f
+  let (rOut, oOut) := regionScan g
+  let cfg : Cfg := {
+    ty := #[tyOf f, tyOf g], mut_ := #[mutOf f, mutOf g], regions := #[rIn, rOut],
+    roots := #[oIn, oOut],
+    outReads := (readsOf g.body).foldl (fun s x => s.insert x) {},
+    cert := h.cert.foldl (fun m (x, gg, o, w) => m.insert x (gg, o, w)) {},
+    linSites := h.linSites.foldl (fun s k => s.insert k) {} }
+  let act : M Unit := do
+    let world ← mk (.op "world" [] []) anyRng
+    let mut a : Side := { world }
+    let mut k := 0
+    for p in f.params do
+      let t ← mk (.sym k (bitsOfTy (cfg.ty[0]!.get? p))) (rngOfTy (cfg.ty[0]!.get? p))
+      a := bind a p t
+      k := k + 1
+    match ← walk f.body g.body a a with
+    | some (ea, eb) =>
+      unless f.results.isEmpty do throw "falls off the end of a function with results"
+      unless ea.world == eb.world do throw "memory differs at the end"
+    | none => pure ()
+  match ((act.run cfg).run).run {} with
+  | (.ok _, st) => return st.steps
+  | (.error e, st) => throw (e ++ String.join (st.trail.toList.map ("\n    after " ++ ·)))
+/-- The validator's verdict on one function: `ok` (the output refines the input), or the
+reason it could not show it. -/
+structure Verdict where
+  func  : String
+  ok    : Bool
+  why   : String := ""
+  steps : Nat := 0
+  /-- The input and output, kept for diagnostics (`--tv=log`). -/
+  pair  : Option (Func × Func) := none
+  deriving Inhabited
+
+def verdict (f g : Func) (h : Hints := {}) (keep : Bool := false) : Verdict :=
+  match checkFunc f g h with
+  | .ok n => { func := f.name, ok := true, steps := n }
+  | .error e => { func := f.name, ok := false, why := e, pair := if keep then some (f, g) else none }
+
+/-! ## Printing Flow (diagnostics) -/
+
+def showOp : Operand → String
+  | .local x => s!"%{x}"
+  | .imm _ n => toString n
+
+def showAddr (a : Addr) : String :=
+  let ix := match a.index with
+    | some i => s!" + {showOp i}*{a.scale}"
+    | none => ""
+  s!"[{showOp a.base}{ix} + {a.offset}]"
+
+partial def showInsts (ind : String) (xs : List Inst) : List String := xs.flatMap fun i =>
+  let o := showOp
+  match i with
+  | .bin d op w a b => [s!"{ind}%{d} = {op.mnemonic}.{w.bits} {o a}, {o b}"]
+  | .not d w a => [s!"{ind}%{d} = not.{w.bits} {o a}"]
+  | .zext d f t a => [s!"{ind}%{d} = zext.{f.bits}.{t.bits} {o a}"]
+  | .trunc d f t a => [s!"{ind}%{d} = trunc.{f.bits}.{t.bits} {o a}"]
+  | .sext d f t a => [s!"{ind}%{d} = sext.{f.bits}.{t.bits} {o a}"]
+  | .select d _ c a b => [s!"{ind}%{d} = select {o c}, {o a}, {o b}"]
+  | .mov d a => [s!"{ind}%{d} = {o a}"]
+  | .alloca d n _ => [s!"{ind}%{d} = alloca {n}"]
+  | .dataAddr d g => [s!"{ind}%{d} = data {g}"]
+  | .addr d a => [s!"{ind}%{d} = addr {showAddr a}"]
+  | .load d w a => [s!"{ind}%{d} = load.{w.bits} {showAddr a}"]
+  | .store w a v => [s!"{ind}store.{w.bits} {showAddr a}, {o v}"]
+  | .memcpy a b n => [s!"{ind}memcpy {showAddr a}, {showAddr b}, {n}"]
+  | .memset a b n => [s!"{ind}memset {showAddr a}, {b}, {n}"]
+  | .call _ ds n as => [s!"{ind}{ds.map (s!"%{·}")} = call {n}({as.map o})"]
+  | .prim ds p as => [s!"{ind}{ds.map (s!"%{·}")} = prim {p.name}({as.map o})"]
+  | .trap r k => [s!"{ind}trap {r} #{k}"]
+  | .ret vs => [s!"{ind}ret {vs.map o}"]
+  | .br l => [s!"{ind}br {l}"]
+  | .brIf c l => [s!"{ind}brIf {o c} {l}"]
+  | .assume c _ => [s!"{ind}assume {o c}"]
+  | .block l b => s!"{ind}block {l}:" :: showInsts (ind ++ "  ") b
+  | .loop l b => s!"{ind}loop {l}:" :: showInsts (ind ++ "  ") b
+  | .ite c t e => s!"{ind}if {o c}:" :: showInsts (ind ++ "  ") t ++ [s!"{ind}else:"] ++
+      showInsts (ind ++ "  ") e
+  | _ => [s!"{ind}{instName i}"]
+
+end Clever.Flow.Validate

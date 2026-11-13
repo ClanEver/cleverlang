@@ -63,9 +63,21 @@
       ]
     },
     {
+      "section": "checked",
+      "label": "optimizer",
+      "text": "5 of 5 functions: the output refines the input, checked at compile time (SPEC-v3 §6.12); fold, prune, promote, zero fills, ghost code: validated (unproved checker, proven value rules); linear removals: validated (proven certificate checker)",
+      "items": [
+        {"function": "Ledger$get", "validated": true, "why": ""},
+        {"function": "Ledger$set", "validated": true, "why": ""},
+        {"function": "total", "validated": true, "why": ""},
+        {"function": "transfer", "validated": true, "why": ""},
+        {"function": "twoTransfers", "validated": true, "why": ""}
+      ]
+    },
+    {
       "section": "tested",
       "label": "passes",
-      "text": "Parser, Elab, Caps, Effects, Secrecy, Ownership, Moves, Lower, Optimize, Legalize, C printer (wasm32) (differential: interp, c, wasm, lean)",
+      "text": "Parser, Elab, Caps, Effects, Secrecy, Ownership, Moves, Lower, Optimize (inlining, loop expansion in Lower: not validated), Legalize, C printer (wasm32) (differential: interp, c, wasm, lean)",
       "items": [
         "Parser",
         "Elab",
@@ -75,7 +87,7 @@
         "Ownership",
         "Moves",
         "Lower",
-        "Optimize",
+        "Optimize (inlining, loop expansion in Lower: not validated)",
         "Legalize",
         "C printer (wasm32)"
       ]

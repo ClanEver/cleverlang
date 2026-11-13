@@ -79,9 +79,28 @@
       ]
     },
     {
+      "section": "checked",
+      "label": "optimizer",
+      "text": "12 of 12 functions: the output refines the input, checked at compile time (SPEC-v3 §6.12); fold, prune, promote, zero fills, ghost code: validated (unproved checker, proven value rules); linear removals: validated (proven certificate checker)",
+      "items": [
+        {"function": "add", "validated": true, "why": ""},
+        {"function": "add$impl", "validated": true, "why": ""},
+        {"function": "sub", "validated": true, "why": ""},
+        {"function": "sub$impl", "validated": true, "why": ""},
+        {"function": "canon", "validated": true, "why": ""},
+        {"function": "addSub", "validated": true, "why": ""},
+        {"function": "addSub$impl", "validated": true, "why": ""},
+        {"function": "sum4", "validated": true, "why": ""},
+        {"function": "sum4$impl", "validated": true, "why": ""},
+        {"function": "addAny", "validated": true, "why": ""},
+        {"function": "sumFirst", "validated": true, "why": ""},
+        {"function": "sumFirst$impl", "validated": true, "why": ""}
+      ]
+    },
+    {
       "section": "tested",
       "label": "passes",
-      "text": "Parser, Elab, Effects, Secrecy, Ownership, Moves, Lower, Optimize, Legalize, C printer (wasm32) (differential: interp, c, wasm, lean)",
+      "text": "Parser, Elab, Effects, Secrecy, Ownership, Moves, Lower, Optimize (inlining, loop expansion in Lower: not validated), Legalize, C printer (wasm32) (differential: interp, c, wasm, lean)",
       "items": [
         "Parser",
         "Elab",
@@ -90,7 +109,7 @@
         "Ownership",
         "Moves",
         "Lower",
-        "Optimize",
+        "Optimize (inlining, loop expansion in Lower: not validated)",
         "Legalize",
         "C printer (wasm32)"
       ]

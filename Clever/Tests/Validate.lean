@@ -1,0 +1,243 @@
+import Clever
+
+/-!
+# Tests of the optimizer's translation validator (SPEC-v3 §6.12)
+
+    lake build test-validate && .lake/build/bin/test-validate
+
+Pairs of Flow functions (input, output): rewrites the optimizer makes, which the validator
+must accept, and wrong rewrites, which it must reject (each a bug a pass could have:
+a wrong constant, a check dropped without a reason, an interval off by one, stores
+reordered or dropped, a scalar mapped to the wrong cell, a zero fill dropped on a written
+buffer, a value cached across a call that can change it, a loop-carried value treated as
+invariant, a different trap reason or call argument). Then the optimizer itself, with the
+validator in strict mode, on Clever programs that exercise every validated step.
+-/
+
+open Clever Clever.Flow Clever.Flow.Validate
+
+def check (ok : Bool) (msg : String) : IO Unit :=
+  unless ok do throw (IO.userError s!"FAIL: {msg}")
+
+def b64 : VTy := .bv .w64
+def b32 : VTy := .bv .w32
+def b1 : VTy := .bv .w1
+
+def loc (i : Nat) (ty : VTy) (m : Bool := false) : Local := { id := i, name := s!"x{i}", ty, mutable := m }
+
+def fn (params : List Nat) (results : List VTy) (locals : List Local) (body : List Inst) : Func :=
+  { name := "f", params, results, locals, body }
+
+def i64 (n : Nat) : Operand := .imm .w64 n
+def i32 (n : Nat) : Operand := .imm .w32 n
+def lv (i : Nat) : Operand := .local i
+def grd (c : Nat) (k : Nat) (r : TrapReason := .outOfBounds) : Inst := .ite (lv c) [.trap r k] []
+def at_ (base : Nat) (off : Nat := 0) : Addr := { base := lv base, offset := off }
+
+/-- One case: the verdict expected (`true`: accepted). -/
+structure Case where
+  name : String
+  f : Func
+  g : Func
+  hints : Hints := {}
+  accept : Bool
+
+def runCase (c : Case) : IO Unit := do
+  match checkFunc c.f c.g c.hints with
+  | .ok _ => check c.accept s!"{c.name}: accepted a wrong rewrite"
+  | .error e => check (!c.accept) s!"{c.name}: rejected a correct rewrite: {e}"
+
+/-! ## Rewrites the optimizer makes -/
+
+/-- `x + 0` and constants folded; a dead definition pruned. -/
+def foldPrune : Case :=
+  let ls := [loc 0 b64, loc 1 b64, loc 2 b64, loc 3 b64]
+  { name := "fold and prune", accept := true
+    f := fn [0] [b64] ls [.bin 1 .add .w64 (i64 2) (i64 3), .bin 2 .mul .w64 (lv 0) (lv 1),
+           .bin 3 .sub .w64 (lv 0) (lv 0), .ret [lv 2]]
+    g := fn [0] [b64] ls [.bin 2 .mul .w64 (lv 0) (i64 5), .ret [lv 2]] }
+
+/-- A bounds check inside `if (i < 4)` goes (`guarded` of tests/cases/optimizer.clv). -/
+def rangeGuard (dropInner : Bool) (k : Nat) (acc : Bool) : Case :=
+  let ls := [loc 0 b32, loc 1 b1, loc 2 b1, loc 3 b64, loc 4 b1]
+  let inner (keep : Bool) : List Inst :=
+    (if keep then [.bin 2 .uge .w32 (lv 0) (i32 k), grd 2 0] else []) ++
+    [.load 3 .w64 { base := lv 5, index := some (lv 0), scale := 8 }, .ret [lv 3]]
+  { name := s!"range guard (k = {k})", accept := acc
+    f := fn [0, 5] [b64] (loc 5 .ptr :: ls)
+      [.bin 1 .ult .w32 (lv 0) (i32 4), .ite (lv 1) (inner true) [], .ret [i64 0]]
+    g := fn [0, 5] [b64] (loc 5 .ptr :: ls)
+      [.bin 1 .ult .w32 (lv 0) (i32 4), .ite (lv 1) (inner !dropInner) [], .ret [i64 0]] }
+
+/-- A stack buffer replaced by scalars, also across a loop (`promote`, with its
+certificate), and its redundant zero fill. -/
+def promoteLoop (certOff : Nat) (acc : Bool) : Case :=
+  -- for (i in 0 until n) { a[1] = a[1] + 1 }; return a[1]
+  let ls := [loc 0 b64, loc 1 .ptr, loc 2 b64 true, loc 3 b1, loc 4 b64, loc 5 b64, loc 9 b64 true]
+  let f := fn [0] [b64] ls
+    [.alloca 1 16 8, .memset (at_ 1) 0 16, .mov 2 (i64 0),
+     .block "end" [.loop "head" [
+       .bin 3 .uge .w64 (lv 2) (lv 0), .brIf (lv 3) "end",
+       .load 4 .w64 (at_ 1 8), .bin 5 .add .w64 (lv 4) (i64 1), .store .w64 (at_ 1 8) (lv 5),
+       .bin 2 .add .w64 (lv 2) (i64 1), .br "head"]],
+     .load 4 .w64 (at_ 1 8), .ret [lv 4]]
+  let g := fn [0] [b64] ls
+    [.mov 9 (i64 0), .mov 2 (i64 0),
+     .block "end" [.loop "head" [
+       .bin 3 .uge .w64 (lv 2) (lv 0), .brIf (lv 3) "end",
+       .bin 5 .add .w64 (lv 9) (i64 1), .mov 9 (lv 5),
+       .bin 2 .add .w64 (lv 2) (i64 1), .br "head"]],
+     .ret [lv 9]]
+  { name := s!"promote across a loop (certificate offset {certOff})", accept := acc, f, g,
+    hints := { cert := [(9, 1, certOff, .w64)] } }
+
+/-- A whole-buffer zero fill of a buffer still zero goes; one of a written buffer must
+stay. -/
+def zeroFill (written : Bool) : Case :=
+  let ls := [loc 0 b64, loc 1 .ptr, loc 2 b64]
+  let pre : List Inst := [.alloca 1 16 8] ++ (if written then [.store .w64 (at_ 1) (lv 0)] else [])
+  { name := s!"zero fill (buffer written: {written})", accept := !written
+    f := fn [0] [b64] ls (pre ++ [.memset (at_ 1) 0 16, .load 2 .w64 (at_ 1), .ret [lv 2]])
+    g := fn [0] [b64] ls (pre ++ [.load 2 .w64 (at_ 1), .ret [lv 2]]) }
+
+/-- Ghost code goes; a guard the linear engine removed (by its site) goes. -/
+def ghostLinear (sites : List Nat) (acc : Bool) : Case :=
+  let ls := [loc 0 b64, loc 1 b1, loc 2 b1]
+  { name := s!"ghost code, linear removal (sites {sites})", accept := acc, hints := { linSites := sites }
+    f := fn [0] [b64] ls
+      [.block "ghost$0" [.bin 1 .ule .w64 (lv 0) (i64 9), .assume (lv 1) "ghost"],
+       .bin 2 .ugt .w64 (lv 0) (i64 100), grd 2 7 .overflow, .ret [lv 0]]
+    g := fn [0] [b64] ls [.ret [lv 0]] }
+
+/-- A slot the loop never changes keeps its entry value after the loop (the second walk). -/
+def invariantSlot : Case :=
+  -- hi = 0; for (i in 0 until 4) { if (i < 4) {} else { hi = 1 } }; return hi == 0
+  let ls := [loc 0 b64, loc 1 b64 true, loc 2 b64 true, loc 3 b1, loc 4 b1, loc 5 b1]
+  let loopOf (els : List Inst) : List Inst :=
+    [.mov 1 (i64 0), .mov 2 (i64 0),
+     .block "end" [.loop "head" [
+       .bin 3 .uge .w64 (lv 2) (i64 4), .brIf (lv 3) "end",
+       .bin 4 .ult .w64 (lv 2) (i64 4), .ite (lv 4) [] els,
+       .bin 2 .add .w64 (lv 2) (i64 1), .br "head"]]]
+  { name := "loop-invariant slot", accept := true
+    f := fn [0] [b1] ls (loopOf [.mov 1 (i64 1)] ++ [.bin 5 .eq .w64 (lv 1) (i64 0), .ret [lv 5]])
+    g := fn [0] [b1] ls (loopOf [] ++ [.ret [.imm .w1 1]]) }
+
+/-! ## Wrong rewrites -/
+
+def wrongConst : Case :=
+  { name := "wrong constant", accept := false
+    f := fn [] [b64] [loc 1 b64] [.bin 1 .mul .w64 (i64 6) (i64 7), .ret [lv 1]]
+    g := fn [] [b64] [loc 1 b64] [.ret [i64 43]] }
+
+/-- `if (i < 4) { if (i == 3) { return 7 } }` with `i == 3` folded to false (an interval off
+by one: the refinement of `i < 4` taken as `i ≤ 2`). -/
+def offByOne : Case :=
+  let ls := [loc 0 b32, loc 1 b1, loc 2 b1]
+  { name := "interval off by one", accept := false
+    f := fn [0] [b32] ls [.bin 1 .ult .w32 (lv 0) (i32 4),
+      .ite (lv 1) [.bin 2 .eq .w32 (lv 0) (i32 3), .ite (lv 2) [.ret [i32 7]] [], .ret [i32 1]] [],
+      .ret [i32 0]]
+    g := fn [0] [b32] ls [.bin 1 .ult .w32 (lv 0) (i32 4), .ite (lv 1) [.ret [i32 1]] [], .ret [i32 0]] }
+
+def storeOrder (swap : Bool) (drop : Bool) : Case :=
+  let ls := [loc 0 .ptr, loc 1 b64]
+  let s1 := Inst.store .w64 (at_ 0) (i64 1)
+  let s2 := Inst.store .w64 (at_ 0) (i64 2)
+  { name := s!"stores (swapped {swap}, dropped {drop})", accept := false
+    f := fn [0] [] ls [s1, s2, .ret []]
+    g := fn [0] [] ls ((if drop then [s2] else if swap then [s2, s1] else [s1, s2]) ++ [.ret []]) }
+
+/-- A buffer passed to a call escapes: its contents after the call are the callee's. -/
+def cachedAcrossCall : Case :=
+  let ls := [loc 1 .ptr, loc 2 b64]
+  { name := "value cached across a call", accept := false
+    f := fn [] [b64] ls [.alloca 1 8 8, .store .w64 (at_ 1) (i64 5), .call .direct [] "h" [lv 1],
+      .load 2 .w64 (at_ 1), .ret [lv 2]]
+    g := fn [] [b64] ls [.alloca 1 8 8, .store .w64 (at_ 1) (i64 5), .call .direct [] "h" [lv 1],
+      .ret [i64 5]] }
+
+/-- A loop-carried sum treated as if the loop did not change it. -/
+def loopCarried : Case :=
+  let ls := [loc 0 b64, loc 1 b64 true, loc 2 b64 true, loc 3 b1]
+  let loop : List Inst :=
+    [.block "end" [.loop "head" [
+       .bin 3 .uge .w64 (lv 2) (lv 0), .brIf (lv 3) "end",
+       .bin 1 .add .w64 (lv 1) (i64 2), .bin 2 .add .w64 (lv 2) (i64 1), .br "head"]]]
+  { name := "loop-carried value", accept := false
+    f := fn [0] [b64] ls ([.mov 1 (i64 0), .mov 2 (i64 0)] ++ loop ++ [.ret [lv 1]])
+    g := fn [0] [b64] ls ([.mov 1 (i64 0), .mov 2 (i64 0)] ++ loop ++ [.ret [i64 0]]) }
+
+def trapReason : Case :=
+  let ls := [loc 0 b64, loc 1 b1]
+  { name := "trap reason", accept := false
+    f := fn [0] [] ls [.bin 1 .ugt .w64 (lv 0) (i64 9), grd 1 0 .overflow, .ret []]
+    g := fn [0] [] ls [.bin 1 .ugt .w64 (lv 0) (i64 9), grd 1 0 .outOfBounds, .ret []] }
+
+def callArgs : Case :=
+  let ls := [loc 0 b64, loc 1 b64]
+  { name := "call argument", accept := false
+    f := fn [0] [] ls [.bin 1 .add .w64 (lv 0) (i64 1), .call .direct [] "h" [lv 1], .ret []]
+    g := fn [0] [] ls [.call .direct [] "h" [lv 0], .ret []] }
+
+def cases : List Case := [
+  foldPrune, rangeGuard true 4 true, rangeGuard true 3 false, rangeGuard false 4 true,
+  promoteLoop 8 true, promoteLoop 0 false, zeroFill false, zeroFill true,
+  ghostLinear [7] true, ghostLinear [] false, invariantSlot,
+  wrongConst, offByOne, storeOrder true false, storeOrder false true, cachedAcrossCall,
+  loopCarried, trapReason, callArgs]
+
+/-! ## The optimizer, validated strictly -/
+
+def programs : List (String × String) := [
+  ("folding, guards and loops", "
+export fun guarded(i: U32, a: &Array<U64, 4>): U64 {
+  var s = 0u64
+  for (j in 0u32 until 4u32) { if (i < 4) { s = s +% a[i] } }
+  s
+}
+export fun counted(n: U32): U32 {
+  var x = 0u32
+  for (i in 0u32 until n) { if (x < 1000) { x = x + 1 } }
+  x
+}"),
+  ("scalar replacement and zero fills", "
+fun touch(a: &mut Array<U64, 4>, stop: Bool): U64 {
+  a[0] = a[0] + 1
+  if (stop) { return a[0] }
+  a[1] = a[0] + 7
+  a[1]
+}
+export fun early(stop: Bool): U64 {
+  var a = [0u64; 4]
+  val r = touch(a, stop)
+  r + a[0] + a[1]
+}
+export fun nested(): U64 {
+  var a = [0u64; 4]
+  for (i in 0u32 until 4u32) {
+    for (j in 0u32 until 4u32) { a[i] = a[i] + j.toU64() }
+  }
+  a[0] + a[1] + a[2] + a[3]
+}
+export fun rolled(n: U32): U64 {
+  var a = [0u64; 4]
+  for (i in 0u32 until n) { a[1] = a[1] +% i.toU64() }
+  a[1]
+}")]
+
+def main : IO Unit := do
+  for c in cases do runCase c
+  let mut fns := 0
+  for (what, src) in programs do
+    for wasm in [false, true] do
+      let core ← match Driver.frontend src with
+        | .ok c => pure c
+        | .error e => throw (IO.userError s!"FAIL: {what}: {e}")
+      let t := if wasm then Target.wasm else .c
+      match Driver.buildFlow core t true [] { tvStrict := true } with
+      | .ok b =>
+        check (!b.linear.tv.isEmpty) s!"{what}: nothing validated"
+        fns := fns + b.linear.tv.length
+      | .error e => throw (IO.userError s!"FAIL: {what} ({t}): {e}")
+  IO.println s!"validator: {cases.length} rewrite cases ({(cases.filter (·.accept)).length} correct, {(cases.filter (!·.accept)).length} wrong), {fns} optimized functions validated strictly: ok"

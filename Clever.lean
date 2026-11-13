@@ -35,6 +35,9 @@ import Clever.Flow.GpuKernel
 import Clever.Flow.Legalize
 import Clever.Flow.LegalizeProofs
 import Clever.Flow.Facts
+import Clever.Flow.ValidateRules
+import Clever.Flow.Validate
+import Clever.Flow.ValidateProofs
 import Clever.Flow.Optimize
 import Clever.Flow.NoAbort
 import Clever.Flow.SchedCheck

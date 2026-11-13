@@ -2,6 +2,7 @@ import Clever.Flow.Interp
 import Clever.Flow.Legalize
 import Clever.Flow.Facts
 import Clever.Flow.Linear.Query
+import Clever.Flow.Validate
 import Std.Data.HashMap
 
 /-!
@@ -94,6 +95,13 @@ structure InlineState where
   sites : Array Site := #[]
   /-- `Options.inlineCap`: `inline fun`s costlier than this (`inlinedCost`) stay calls. -/
   alwaysMax : Option Nat := none
+  /-- Direct calls visited so far, in the order the inliner visits them (an inlined body is
+  visited right after its call). -/
+  visits : Nat := 0
+  /-- The certificate for the translation validator (SPEC-v3 §6.12): for each inlined call,
+  its visit index, the base its callee's locals were renamed by, and the first trap site
+  of the cloned sites. -/
+  log : Array (Nat × Nat × Nat) := #[]
 
 /-- Give the trap sites of an inlined copy of `callee`'s body new sites, each recording the
 callee in its inlining chain. -/
@@ -154,6 +162,8 @@ partial def inlineAlways (m : Module) (depth : Nat) (xs : List Inst) :
   for i in xs do
     match i with
     | .call .direct ds name args =>
+      let visit := (← get).visits
+      modify fun s => { s with visits := s.visits + 1 }
       if let some f := m.findFunc? name then
         let isVec (t : VTy) : Bool := t matches .vec ..
         let capped := match (← get).alwaysMax with
@@ -169,6 +179,7 @@ partial def inlineAlways (m : Module) (depth : Nat) (xs : List Inst) :
           set ({ st with locals := locals ++ newLocals, next := base + f.nextLocalId } : InlineState)
           let exit := s!"inl_{base}_exit"
           let body := rename (base + ·) (fun l => s!"inl_{base}_{l}") f.body
+          modify fun s => { s with log := s.log.push (visit, base, s.sites.size) }
           let body ← cloneSites name body
           let (body, hs) := hoistAllocas (inlineReturns ds exit body)
           modify fun s => { s with hoisted := s.hoisted ++ hs }
@@ -189,6 +200,8 @@ partial def inlineBody (m : Module) (depth : Nat) (xs : List Inst) :
   for i in xs do
     match i with
     | .call .direct ds name args =>
+      let visit := (← get).visits
+      modify fun s => { s with visits := s.visits + 1 }
       let st : InlineState ← get
       if let some f := m.findFunc? name then
         -- never an intrinsic (v1 §8.1): the C printer replaces its body by the instruction
@@ -206,6 +219,7 @@ partial def inlineBody (m : Module) (depth : Nat) (xs : List Inst) :
                          budget := st.budget - cost f.body } : InlineState)
           let exit := s!"opt_inline_{base}_exit"
           let body := rename (base + ·) (fun l => s!"opt_inline_{base}_{l}") f.body
+          modify fun s => { s with log := s.log.push (visit, base, s.sites.size) }
           let body ← cloneSites name body
           let body := inlineReturns ds exit body
           let init := (f.params.zip args).map fun (p, a) => Inst.mov (base + p) a
@@ -812,12 +826,14 @@ partial def promoteAll (slots : Std.HashMap LocalId (List (Nat × W × LocalId))
   | .ite c t e => [.ite c (promoteAll slots t) (promoteAll slots e)]
   | _ => [i]
 
-def promote (f : Func) : Func := Id.run do
+/-- `promote`, with its certificate for the translation validator (`Validate.Hints.cert`):
+each new scalar local with the buffer, offset and width it stands for. -/
+def promoteCert (f : Func) : Func × List (LocalId × LocalId × Nat × W) := Id.run do
   -- Lower puts stack allocations in the prologue. Do not promote nested allocations.
   let cands : List (LocalId × Nat) := f.body.filterMap fun
     | .alloca id size _ => if size == 0 || size > 256 then none else some (id, size)
     | _ => none
-  if cands.isEmpty then return f
+  if cands.isEmpty then return (f, [])
   let size : Std.HashMap LocalId Nat := cands.foldl (fun m (id, n) =>
     if m.contains id then m else m.insert id n) {}
   -- a local's first declaration decides its type (as for `findLocal?`)
@@ -844,8 +860,11 @@ def promote (f : Func) : Func := Id.run do
       ({ id, name := s!"scalar_{off}", ty := .bv w, mutable := true } : Local)
     next := next + ss.length
     slots := slots.insert id ss
-  if slots.isEmpty then return f
-  return { f with locals, body := promoteAll slots f.body }
+  if slots.isEmpty then return (f, [])
+  let cert := slots.toList.flatMap fun (buf, ss) => ss.map fun (off, w, x) => (x, buf, off, w)
+  return ({ f with locals, body := promoteAll slots f.body }, cert)
+
+def promote (f : Func) : Func := (promoteCert f).1
 
 /-! ## If-conversion (wasm)
 
@@ -1182,6 +1201,12 @@ structure Options where
   `line$N` (N its source line) for the C printer's `#line`; not an optimizer option, but
   carried with the build options to `Lower` like `seed`. -/
   debugLines : Bool := false
+  /-- Run the translation validator on every optimized function (SPEC-v3 §6.12). -/
+  validate : Bool := true
+  /-- A function the validator rejects is a compile error (tests; `--tv-strict`). -/
+  tvStrict : Bool := false
+  /-- Print each rejection as a note with the build's warnings (`--tv=log`). -/
+  tvLog : Bool := false
 
 /-- The phase names `--opt-off` accepts (SPEC-v2 §7.2). -/
 def phases : List String := ["inline", "fold", "facts", "linear", "promote", "expand", "sched"]
@@ -1209,6 +1234,8 @@ structure LinearLog where
   /-- `(function, site)`: a check that fails whenever it is reached (`Facts.always`); the
   driver prints a warning for each (SPEC-v1 §12.1). Not from the linear engine: the folder. -/
   always : List (String × Nat) := []
+  /-- The translation validator's verdict on each optimized function (SPEC-v3 §6.12). -/
+  tv : List Validate.Verdict := []
 
 def optimizeFunc (m : Module) (wasm : Bool) (opts : Options) (sites : Array Site) (f : Func) :
     ((Func × List Elision) × LinearLog) × Array Site := Id.run do
@@ -1226,25 +1253,29 @@ def optimizeFunc (m : Module) (wasm : Bool) (opts : Options) (sites : Array Site
     else (f.body, st)
   let sites := st.sites
   let f := { f with body, locals := st.locals }
+  -- the input of the passes the validator checks (SPEC-v3 §6.12)
+  let pre := f
   let ((f, l1), a1) := foldFunc facts f
   let f := prune f
-  let f := if opts.on "promote" then promote f else f
+  let (f, cert) := if opts.on "promote" then promoteCert f else (f, [])
   let ((f, l2), a2) := foldFunc facts f
   let f := prune f
   -- SPEC-v2 §1: the linear fact engine, for the guards interval analysis and the fact set
   -- left; then the ghost `requires` code goes and the folder cleans up after it
-  let (f, ll, lg) := if opts.linear && opts.on "linear" then
+  let (f, ll, lg, linSites) := if opts.linear && opts.on "linear" then
       let r := Linear.runFunc f opts.checkElisions
       (r.func, r.removed.map (fun (_, reason, n) =>
           ({ func := f.name, reason, by_ := s!"linear ({n} facts, certificate checked)" } : Elision)),
-        ({ kept := r.kept.map fun (k, kp) => (f.name, k, kp), errors := r.errors } : LinearLog))
-    else (f, [], {})
+        ({ kept := r.kept.map fun (k, kp) => (f.name, k, kp), errors := r.errors } : LinearLog),
+        r.removed.map (·.1))
+    else (f, [], {}, [])
   let f := { f with body := stripGhost f.body }
   let ((f, l3), a3) := foldFunc facts f
   let f := prune f
   let f := if opts.on "fold" then dropZeroFills f else f
   let ls := l1 ++ l2 ++ ll ++ l3
-  let lg := { lg with always := (a1 ++ a2 ++ a3).map (f.name, ·) }
+  let tv := if opts.validate then [Validate.verdict pre f { cert, linSites } opts.tvLog] else []
+  let lg := { lg with always := (a1 ++ a2 ++ a3).map (f.name, ·), tv }
   if !wasm then return (((f, ls), lg), sites)
   let f := ifConvert f
   let ((f, l4), a4) := foldFunc facts f
@@ -1261,9 +1292,12 @@ def optimizeFull (m : Module) (wasm : Bool := false) (opts : Options := {}) :
   let rs := rs.toList
   let m := { m with funcs := rs.map (·.1.1), sites }
   let lg : LinearLog := { kept := rs.flatMap (·.2.kept), errors := rs.flatMap (·.2.errors),
-                          always := rs.flatMap (·.2.always) }
+                          always := rs.flatMap (·.2.always), tv := rs.flatMap (·.2.tv) }
   unless lg.errors.isEmpty do
     throw s!"internal error: {lg.errors.headD ""}"
+  if opts.tvStrict then
+    if let some v := lg.tv.find? (!·.ok) then
+      throw s!"translation validation: {v.func}: {v.why}"
   Legalize.validate none m
   return (m, rs.flatMap (·.1.2), lg)
 
