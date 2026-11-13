@@ -1,10 +1,10 @@
-build      program                  sha256:626f1a4a3e6ea20cd43644cd7814e27f6b1150208c36de9898b75d6e5a1ebcfb  (Core hash of the program, SPEC-v3 §6.4; `clever hash` per definition)
+build      program                  sha256:eaa43b325f00e6d815dba18765f2c46a7647d5436262d3de1cfdfdf725400ba8  (Core hash of the program, SPEC-v3 §6.4; `clever hash` per definition)
 target     route                    wasm-c (consensus route, SPEC-v3 §0.4: wasm32 C linked by clang/LLVM)
            limits                   heap 64 MiB (SPEC-v3 §2.5)
 proven     removed checks           136 (overflow 37, bounds 59, div 28, shift 12)
            legalization             11 rewrites with a lemma: mulhiU 32 via a 64-bit product, narrow compare, narrow masked op, narrow not, narrow unmasked op, pair add, pair bitwise, pair compare, pair lshr, pair mul, pair shl (the algorithm; its emission as Flow is tested)
 checked    trap sites               236 (overflow 199, precondition 4, div 4, bounds 28, out of memory 1)
-           optimizer                180 of 180 functions: the output refines the input, checked at compile time (SPEC-v3 §6.12); inlining (in 180 of 180; the inliners emit a certificate), fold, prune, promote, zero fills, ghost code: validated (unproved checker, proven value rules); linear removals: validated (proven certificate checker)
+           optimizer                186 of 186 functions: the output refines the input, checked at compile time (SPEC-v3 §6.12); inlining (in 186 of 186; the inliners emit a certificate), fold, prune, promote, zero fills, ghost code: validated (unproved checker, proven value rules); linear removals: validated (proven certificate checker)
 tested     passes                   Parser, Elab, Effects, Secrecy, Ownership, Moves, Lower, Optimize (loop expansion in Lower: not validated), Legalize, C printer (wasm32) (differential: interp, c, wasm, lean)
            legalization             7 rewrites without a lemma: narrow memory access (relaxed form), narrow width conversion, pair division (helper __clever_udivmod128), pair width conversion, primitive expansion, sign extension desugaring, signed 128-bit desugaring
            heap runtime             refines the model (Flow helpers and allocator; differential and sanitizer builds)
@@ -15,52 +15,52 @@ trusted    clang/LLVM               clang/LLVM with the wasm32 target (identity 
            wasm engine              the host engine runs the module as the wasm specification says
            CPU                      executes the instructions as documented
 
-function Ed448Fp.sqrt  (lib/crypto/ed448.clv:3994)
+function Ed448Fp.sqrt  (lib/crypto/ed448.clv:4043)
   checks      remaining      overflow 2
-function Ed448Fp.negInvWord  (lib/crypto/ed448.clv:4103)
+function Ed448Fp.negInvWord  (lib/crypto/ed448.clv:4152)
   checks      remaining      precondition 1
-function Ed448Fp.shr  (lib/crypto/ed448.clv:4173)
+function Ed448Fp.shr  (lib/crypto/ed448.clv:4222)
   checks      remaining      overflow 1
               removed        overflow (linear (2 facts, certificate checked)) 1, bounds (linear (3 facts, certificate checked)) 1
-function Ed448Fp.cmulMont  (lib/crypto/ed448.clv:4188)
+function Ed448Fp.cmulMont  (lib/crypto/ed448.clv:4237)
   checks      remaining      precondition 1, overflow 91
               removed        overflow (linear (1 facts, certificate checked)) 7
-function Ed448Fp.charDiv  (lib/crypto/ed448.clv:4261)
+function Ed448Fp.charDiv  (lib/crypto/ed448.clv:4310)
   checks      remaining      div 1
               removed        div (linear (2 facts, certificate checked)) 13
-function Ed448Fp.twoAdicity  (lib/crypto/ed448.clv:4292)
+function Ed448Fp.twoAdicity  (lib/crypto/ed448.clv:4341)
   checks      remaining      none
               removed        overflow (linear (1 facts, certificate checked)) 1
-function Ed448Fp.nonResidue  (lib/crypto/ed448.clv:4313)
+function Ed448Fp.nonResidue  (lib/crypto/ed448.clv:4362)
   checks      remaining      none
               removed        overflow (linear (1 facts, certificate checked)) 1
-function Ed448Fp.divstepBatches  (lib/crypto/ed448.clv:4334)
+function Ed448Fp.divstepBatches  (lib/crypto/ed448.clv:4383)
   checks      remaining      overflow 2
-function Ed448Fp.toSigned62  (lib/crypto/ed448.clv:4338)
+function Ed448Fp.toSigned62  (lib/crypto/ed448.clv:4387)
   checks      remaining      none
               removed        bounds (range) 6, shift (range) 6
-function Ed448Fn.sqrt  (lib/crypto/ed448.clv:3994)
+function Ed448Fn.sqrt  (lib/crypto/ed448.clv:4043)
   checks      remaining      overflow 2
-function Ed448Fn.negInvWord  (lib/crypto/ed448.clv:4103)
+function Ed448Fn.negInvWord  (lib/crypto/ed448.clv:4152)
   checks      remaining      precondition 1
-function Ed448Fn.shr  (lib/crypto/ed448.clv:4173)
+function Ed448Fn.shr  (lib/crypto/ed448.clv:4222)
   checks      remaining      overflow 1
               removed        overflow (linear (2 facts, certificate checked)) 1, bounds (linear (3 facts, certificate checked)) 1
-function Ed448Fn.cmulMont  (lib/crypto/ed448.clv:4188)
+function Ed448Fn.cmulMont  (lib/crypto/ed448.clv:4237)
   checks      remaining      precondition 1, overflow 91
               removed        overflow (linear (1 facts, certificate checked)) 7
-function Ed448Fn.charDiv  (lib/crypto/ed448.clv:4261)
+function Ed448Fn.charDiv  (lib/crypto/ed448.clv:4310)
   checks      remaining      div 1
               removed        div (linear (2 facts, certificate checked)) 13
-function Ed448Fn.twoAdicity  (lib/crypto/ed448.clv:4292)
+function Ed448Fn.twoAdicity  (lib/crypto/ed448.clv:4341)
   checks      remaining      none
               removed        overflow (linear (1 facts, certificate checked)) 1
-function Ed448Fn.nonResidue  (lib/crypto/ed448.clv:4313)
+function Ed448Fn.nonResidue  (lib/crypto/ed448.clv:4362)
   checks      remaining      none
               removed        overflow (linear (1 facts, certificate checked)) 1
-function Ed448Fn.divstepBatches  (lib/crypto/ed448.clv:4334)
+function Ed448Fn.divstepBatches  (lib/crypto/ed448.clv:4383)
   checks      remaining      overflow 2
-function Ed448Fn.toSigned62  (lib/crypto/ed448.clv:4338)
+function Ed448Fn.toSigned62  (lib/crypto/ed448.clv:4387)
   checks      remaining      none
               removed        bounds (range) 6, shift (range) 6
 function Ed448.decode  (lib/crypto/ed448.clv:2362)

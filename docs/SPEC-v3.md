@@ -5643,7 +5643,25 @@ the conditional subtraction (-15%). What is left for P-256 is the field product 
 the generic two-chain CIOS code is about 9.5 ns a product (latency) against AWS-LC's
 hand-scheduled assembly, and a third of a group operation is additions; for the pairing,
 the 6-limb product (about 19 ns, a call per product) and the copies of the flattened
-tower elements (§16.8 items 1 and 2). Pasta stays on `PastaField` (§16.2): neither
+tower elements (§16.8 items 1 and 2).
+
+**P-256 product and square** (stream `perf`, 2026-11-13). `MontField` now multiplies a
+Montgomery-friendly 4-limb field as the full 8-word product (`wide`) followed by a separate
+reduction of its low half (`redcFriendly`: four rounds of one real product each, then the
+high half added and one conditional subtraction), and squares with `wideSq` (the cross
+products once) and the same reduction (`sqFriendly`). In the interleaved CIOS each row of
+products waited for the previous reduction round; separated, clang schedules the 16
+independent products as one block and the reduction as a short chain. Measured on the host
+(`out`-built latency chains, 3x10^6 dependent operations, best of 7, load below 8): product
+9.15 to 8.33 ns (-9%), square 9.10 to 7.19 ns (-21%; 24 instead of 39 multiplies). P-256
+ECDH, `bench/scoreboard.py --rows p256-ecdh --competitors --checkout old=<main at b3ae011>`,
+15 alternating rounds, load 7.2: 31.9 us against 33.2 us (0.962x, won 15/15), AWS-LC 19.7 us
+(1.62x, was 1.68x in the same session), RustCrypto 65.6 us. The whole guard
+(`--guard`, every row against the same base) shows no regression. Hand-scheduled carry
+chains in the C (`adcs`/`umulh` patterns) were not tried further: clang already emits
+`adds`/`adcs` chains and `umulh` for these loops, and the remaining gap to AWS-LC is the
+latency of the dependent reduction and the group formulas, not the instruction selection.
+Other shapes (N > 4, Ed448 and P-521) keep `mulFriendly` through `mulCall`. Pasta stays on `PastaField` (§16.2): neither
 specialised shape covers its primes. Remaining work: those, hash to curve, signing, the
 GLV endomorphism of BLS12-381's G1, the laws of §16.6 as proofs.
 

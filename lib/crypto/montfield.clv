@@ -130,7 +130,8 @@ module MontField(N: U32, M: Array<U64, N>) {
     if (N > 4u32) { mulCall(a, b) } else { mulInline(a, b) }
   fun mulCall(a: &Array<U64, N>, b: &Array<U64, N>): Array<U64, N> = mulInline(a, b)
   inline fun mulInline(a: &Array<U64, N>, b: &Array<U64, N>): Array<U64, N> =
-    if (PM) { mulPm(a, b) } else if (FRIENDLY) { mulFriendly(a, b) }
+    if (PM) { mulPm(a, b) } else if (FRIENDLY && N <= 4u32) { mulFriendlyW(a, b) }
+  else if (FRIENDLY) { mulFriendly(a, b) }
   else if (NOCARRY) { mulNoCarry(a, b) } else { mulCarry(a, b) }
 
   // The 2N-word product a b, as rows of two carry chains (low halves, then `mulHi`).
@@ -377,7 +378,55 @@ module MontField(N: U32, M: Array<U64, N>) {
   }
 
   inline fun sq(a: &Array<U64, N>): Array<U64, N> =
-    if (PM && N <= 4u32) { foldPm(wideSq(a)) } else if (PM) { sqCall(a) } else { mul(a, a) }
+    if (PM && N <= 4u32) { foldPm(wideSq(a)) } else if (PM) { sqCall(a) }
+  else if (FRIENDLY && N <= 4u32) { sqFriendly(a) } else { mul(a, a) }
+
+  // a^2 / R mod m for M[0] = 2^64 - 1 (P-256): the 2N-word square (the cross products
+  // once), then `redcFriendly`.
+  inline fun sqFriendly(a: &Array<U64, N>): Array<U64, N> = redcFriendly(wideSq(a))
+
+  // a * b / R mod m for M[0] = 2^64 - 1 and N <= 4 (P-256): the 2N-word product, then
+  // `redcFriendly`. The products do not wait for the reduction rounds (in the interleaved
+  // `mulFriendly` each row waits for the previous round), so they overlap; measured 9.5 to
+  // about 8 ns a product on the host (SPEC-v3 §16.7).
+  inline fun mulFriendlyW(a: &Array<U64, N>, b: &Array<U64, N>): Array<U64, N> =
+    redcFriendly(wide(a, b))
+
+  // w / R mod m for a 2N-word w below m R and M[0] = 2^64 - 1: N reduction rounds on the low
+  // half as in `mulFriendly`, which leave (lo + K m) / R <= m, plus the high half (below m):
+  // below 2 m, one conditional subtraction.
+  inline fun redcFriendly(w: &Array<U64, NN>): Array<U64, N> {
+    var t: Array<U64, N> = [0; N]
+    for (j in 0u32 until N) { t[j] = w[j] }
+    var hi = 0u64
+    for (i in 0u32 until N) {
+      val k = t[0]
+      var e = false
+      for (j in 0u32 until N - 1) {
+        val (s, co) = addCarry(t[j + 1], k *% M1[j], e)
+        t[j] = s
+        e = co
+      }
+      val (h2, e1) = addCarry(hi, 0, e)
+      var f = false
+      for (j in 0u32 until N - 2) {
+        val (s, co) = addCarry(t[j + 1], mulHi(k, M1[j]), f)
+        t[j + 1] = s
+        f = co
+      }
+      val (h3, f1) = addCarry(h2, mulHi(k, M1[N - 2]), f)
+      t[N - 1] = h3
+      hi = select(e1, 1u64, 0u64) +% select(f1, 1u64, 0u64)
+    }
+    var c = false
+    for (j in 0u32 until N) {
+      val (s, co) = addCarry(t[j], w[N + j], c)
+      t[j] = s
+      c = co
+    }
+    condSub(t, c || hi != 0u64)
+    t
+  }
   fun sqCall(a: &Array<U64, N>): Array<U64, N> = foldPm(wideSq(a))
 
   inline fun isZero(a: &Array<U64, N>): Bool {

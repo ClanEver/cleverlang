@@ -1,10 +1,10 @@
-build      program                  sha256:626f1a4a3e6ea20cd43644cd7814e27f6b1150208c36de9898b75d6e5a1ebcfb  (Core hash of the program, SPEC-v3 §6.4; `clever hash` per definition)
+build      program                  sha256:eaa43b325f00e6d815dba18765f2c46a7647d5436262d3de1cfdfdf725400ba8  (Core hash of the program, SPEC-v3 §6.4; `clever hash` per definition)
 target     route                    c (native; C printed for the host's C compiler)
            limits                   heap 64 MiB (SPEC-v3 §2.5)
 proven     removed checks           136 (overflow 37, bounds 59, div 28, shift 12)
 checked    trap sites               236 (overflow 199, precondition 4, div 4, bounds 28, out of memory 1)
-           scheduled order          574 regions reordered, each validated against the dependency table at compile time (SPEC-v2 §6)
-           optimizer                180 of 180 functions: the output refines the input, checked at compile time (SPEC-v3 §6.12); inlining (in 180 of 180; the inliners emit a certificate), fold, prune, promote, zero fills, ghost code: validated (unproved checker, proven value rules); linear removals: validated (proven certificate checker)
+           scheduled order          754 regions reordered, each validated against the dependency table at compile time (SPEC-v2 §6)
+           optimizer                186 of 186 functions: the output refines the input, checked at compile time (SPEC-v3 §6.12); inlining (in 186 of 186; the inliners emit a certificate), fold, prune, promote, zero fills, ghost code: validated (unproved checker, proven value rules); linear removals: validated (proven certificate checker)
 tested     passes                   Parser, Elab, Effects, Secrecy, Ownership, Moves, Lower, Optimize (loop expansion in Lower: not validated), Sched, Legalize, C printer (differential: interp, c, wasm, lean)
            heap runtime             refines the model (Flow helpers and allocator; differential and sanitizer builds)
 assumed    host obligations         2 exports: valid, non-overlapping buffers; discard `&mut` memory (and the wasm instance) after a trap
@@ -39,125 +39,134 @@ function Ed448Fp.mulCall  (lib/crypto/ed448.clv:3566)
 function Ed448Fp.mulInline  (lib/crypto/ed448.clv:3567)
   checks      remaining      none
   schedule    reordered      37 regions (646 items), validated
-function Ed448Fp.wide  (lib/crypto/ed448.clv:3572)
+function Ed448Fp.wide  (lib/crypto/ed448.clv:3573)
   checks      remaining      none
   schedule    reordered      15 regions (379 items), validated
-function Ed448Fp.wideSq  (lib/crypto/ed448.clv:3596)
+function Ed448Fp.wideSq  (lib/crypto/ed448.clv:3597)
   checks      remaining      none
   schedule    reordered      6 regions (188 items), validated
-function Ed448Fp.foldPm  (lib/crypto/ed448.clv:3637)
+function Ed448Fp.foldPm  (lib/crypto/ed448.clv:3638)
   checks      remaining      none
   schedule    reordered      3 regions (153 items), validated
-function Ed448Fp.mulPm  (lib/crypto/ed448.clv:3675)
+function Ed448Fp.mulPm  (lib/crypto/ed448.clv:3676)
   checks      remaining      none
   schedule    reordered      18 regions (532 items), validated
-function Ed448Fp.mulFriendly  (lib/crypto/ed448.clv:3679)
+function Ed448Fp.mulFriendly  (lib/crypto/ed448.clv:3680)
   checks      remaining      none
   schedule    reordered      37 regions (646 items), validated
-function Ed448Fp.mulNoCarry  (lib/crypto/ed448.clv:3726)
+function Ed448Fp.mulNoCarry  (lib/crypto/ed448.clv:3727)
   checks      remaining      none
   schedule    reordered      22 regions (722 items), validated
-function Ed448Fp.mulCarry  (lib/crypto/ed448.clv:3769)
+function Ed448Fp.mulCarry  (lib/crypto/ed448.clv:3770)
   checks      remaining      none
   schedule    reordered      23 regions (779 items), validated
-function Ed448Fp.sqCall  (lib/crypto/ed448.clv:3816)
+function Ed448Fp.sqFriendly  (lib/crypto/ed448.clv:3821)
+  checks      remaining      none
+  schedule    reordered      29 regions (488 items), validated
+function Ed448Fp.mulFriendlyW  (lib/crypto/ed448.clv:3827)
+  checks      remaining      none
+  schedule    reordered      38 regions (679 items), validated
+function Ed448Fp.redcFriendly  (lib/crypto/ed448.clv:3833)
+  checks      remaining      none
+  schedule    reordered      23 regions (300 items), validated
+function Ed448Fp.sqCall  (lib/crypto/ed448.clv:3865)
   checks      remaining      none
   schedule    reordered      9 regions (341 items), validated
-function Ed448Fp.isZero  (lib/crypto/ed448.clv:3818)
+function Ed448Fp.isZero  (lib/crypto/ed448.clv:3867)
   checks      remaining      none
   schedule    reordered      1 regions (15 items), validated
-function Ed448Fp.eq  (lib/crypto/ed448.clv:3823)
+function Ed448Fp.eq  (lib/crypto/ed448.clv:3872)
   checks      remaining      none
   schedule    reordered      1 regions (29 items), validated
-function Ed448Fp.choose  (lib/crypto/ed448.clv:3829)
+function Ed448Fp.choose  (lib/crypto/ed448.clv:3878)
   checks      remaining      none
   schedule    reordered      1 regions (29 items), validated
-function Ed448Fp.pow  (lib/crypto/ed448.clv:3857)
+function Ed448Fp.pow  (lib/crypto/ed448.clv:3906)
   checks      remaining      none
   schedule    reordered      1 regions (10 items), validated
-function Ed448Fp.legendre  (lib/crypto/ed448.clv:3871)
+function Ed448Fp.legendre  (lib/crypto/ed448.clv:3920)
   checks      remaining      none
   schedule    reordered      3 regions (52 items), validated
-function Ed448Fp.updateFg  (lib/crypto/ed448.clv:3884)
+function Ed448Fp.updateFg  (lib/crypto/ed448.clv:3933)
   checks      remaining      none
   schedule    reordered      1 regions (224 items), validated
-function Ed448Fp.updateDe  (lib/crypto/ed448.clv:3908)
+function Ed448Fp.updateDe  (lib/crypto/ed448.clv:3957)
   checks      remaining      none
   schedule    reordered      1 regions (329 items), validated
-function Ed448Fp.normalize  (lib/crypto/ed448.clv:3936)
+function Ed448Fp.normalize  (lib/crypto/ed448.clv:3985)
   checks      remaining      none
   schedule    reordered      4 regions (157 items), validated
-function Ed448Fp.invPlain  (lib/crypto/ed448.clv:3957)
+function Ed448Fp.invPlain  (lib/crypto/ed448.clv:4006)
   checks      remaining      none
   schedule    reordered      2 regions (16 items), validated
-function Ed448Fp.inv  (lib/crypto/ed448.clv:3976)
+function Ed448Fp.inv  (lib/crypto/ed448.clv:4025)
   checks      remaining      none
   schedule    reordered      1 regions (4 items), validated
-function Ed448Fp.sqrt  (lib/crypto/ed448.clv:3994)
+function Ed448Fp.sqrt  (lib/crypto/ed448.clv:4043)
   checks      remaining      overflow 2
   schedule    reordered      3 regions (12 items), validated
-function Ed448Fp.toBytes  (lib/crypto/ed448.clv:4027)
+function Ed448Fp.toBytes  (lib/crypto/ed448.clv:4076)
   checks      remaining      none
   schedule    reordered      1 regions (10 items), validated
-function Ed448Fp.fromBytes  (lib/crypto/ed448.clv:4039)
+function Ed448Fp.fromBytes  (lib/crypto/ed448.clv:4088)
   checks      remaining      none
   schedule    reordered      2 regions (39 items), validated
-function Ed448Fp.testOp  (lib/crypto/ed448.clv:4061)
+function Ed448Fp.testOp  (lib/crypto/ed448.clv:4110)
   checks      remaining      none
   schedule    reordered      5 regions (299 items), validated
-function Ed448Fp.negInvWord  (lib/crypto/ed448.clv:4103)
+function Ed448Fp.negInvWord  (lib/crypto/ed448.clv:4152)
   checks      remaining      precondition 1
-function Ed448Fp.powTwo  (lib/crypto/ed448.clv:4120)
+function Ed448Fp.powTwo  (lib/crypto/ed448.clv:4169)
   checks      remaining      none
   schedule    reordered      1 regions (51 items), validated
-function Ed448Fp.subSmall  (lib/crypto/ed448.clv:4142)
+function Ed448Fp.subSmall  (lib/crypto/ed448.clv:4191)
   checks      remaining      none
   schedule    reordered      1 regions (22 items), validated
-function Ed448Fp.addSmall  (lib/crypto/ed448.clv:4154)
+function Ed448Fp.addSmall  (lib/crypto/ed448.clv:4203)
   checks      remaining      none
   schedule    reordered      1 regions (22 items), validated
-function Ed448Fp.allOnesAbove  (lib/crypto/ed448.clv:4166)
+function Ed448Fp.allOnesAbove  (lib/crypto/ed448.clv:4215)
   checks      remaining      none
   schedule    reordered      1 regions (4 items), validated
-function Ed448Fp.shr  (lib/crypto/ed448.clv:4173)
+function Ed448Fp.shr  (lib/crypto/ed448.clv:4222)
   checks      remaining      overflow 1
               removed        overflow (linear (2 facts, certificate checked)) 1, bounds (linear (3 facts, certificate checked)) 1
   schedule    reordered      2 regions (20 items), validated
-function Ed448Fp.cmulMont  (lib/crypto/ed448.clv:4188)
+function Ed448Fp.cmulMont  (lib/crypto/ed448.clv:4237)
   checks      remaining      precondition 1, overflow 91
               removed        overflow (linear (1 facts, certificate checked)) 7
   schedule    reordered      1 regions (1556 items), validated
-function Ed448Fp.cadd  (lib/crypto/ed448.clv:4231)
+function Ed448Fp.cadd  (lib/crypto/ed448.clv:4280)
   checks      remaining      none
   schedule    reordered      1 regions (50 items), validated
-function Ed448Fp.cneg  (lib/crypto/ed448.clv:4246)
+function Ed448Fp.cneg  (lib/crypto/ed448.clv:4295)
   checks      remaining      none
   schedule    reordered      2 regions (53 items), validated
-function Ed448Fp.charDiv  (lib/crypto/ed448.clv:4261)
+function Ed448Fp.charDiv  (lib/crypto/ed448.clv:4310)
   checks      remaining      div 1
               removed        div (linear (2 facts, certificate checked)) 13
   schedule    reordered      1 regions (72 items), validated
-function Ed448Fp.cpow  (lib/crypto/ed448.clv:4275)
+function Ed448Fp.cpow  (lib/crypto/ed448.clv:4324)
   checks      remaining      none
   schedule    reordered      1 regions (12 items), validated
-function Ed448Fp.ceq  (lib/crypto/ed448.clv:4285)
+function Ed448Fp.ceq  (lib/crypto/ed448.clv:4334)
   checks      remaining      none
   schedule    reordered      1 regions (29 items), validated
-function Ed448Fp.twoAdicity  (lib/crypto/ed448.clv:4292)
+function Ed448Fp.twoAdicity  (lib/crypto/ed448.clv:4341)
   checks      remaining      none
               removed        overflow (linear (1 facts, certificate checked)) 1
-function Ed448Fp.nonResidue  (lib/crypto/ed448.clv:4313)
+function Ed448Fp.nonResidue  (lib/crypto/ed448.clv:4362)
   checks      remaining      none
               removed        overflow (linear (1 facts, certificate checked)) 1
   schedule    reordered      2 regions (39 items), validated
-function Ed448Fp.divstepBatches  (lib/crypto/ed448.clv:4334)
+function Ed448Fp.divstepBatches  (lib/crypto/ed448.clv:4383)
   checks      remaining      overflow 2
   schedule    reordered      1 regions (12 items), validated
-function Ed448Fp.toSigned62  (lib/crypto/ed448.clv:4338)
+function Ed448Fp.toSigned62  (lib/crypto/ed448.clv:4387)
   checks      remaining      none
               removed        bounds (range) 6, shift (range) 6
   schedule    reordered      1 regions (51 items), validated
-function Ed448Fp.fromSigned62  (lib/crypto/ed448.clv:4353)
+function Ed448Fp.fromSigned62  (lib/crypto/ed448.clv:4402)
   checks      remaining      none
   schedule    reordered      1 regions (43 items), validated
 function Ed448Fn.condSub  (lib/crypto/ed448.clv:3497)
@@ -184,125 +193,134 @@ function Ed448Fn.mulCall  (lib/crypto/ed448.clv:3566)
 function Ed448Fn.mulInline  (lib/crypto/ed448.clv:3567)
   checks      remaining      none
   schedule    reordered      22 regions (722 items), validated
-function Ed448Fn.wide  (lib/crypto/ed448.clv:3572)
+function Ed448Fn.wide  (lib/crypto/ed448.clv:3573)
   checks      remaining      none
   schedule    reordered      15 regions (379 items), validated
-function Ed448Fn.wideSq  (lib/crypto/ed448.clv:3596)
+function Ed448Fn.wideSq  (lib/crypto/ed448.clv:3597)
   checks      remaining      none
   schedule    reordered      6 regions (188 items), validated
-function Ed448Fn.foldPm  (lib/crypto/ed448.clv:3637)
+function Ed448Fn.foldPm  (lib/crypto/ed448.clv:3638)
   checks      remaining      none
   schedule    reordered      4 regions (165 items), validated
-function Ed448Fn.mulPm  (lib/crypto/ed448.clv:3675)
+function Ed448Fn.mulPm  (lib/crypto/ed448.clv:3676)
   checks      remaining      none
   schedule    reordered      19 regions (544 items), validated
-function Ed448Fn.mulFriendly  (lib/crypto/ed448.clv:3679)
+function Ed448Fn.mulFriendly  (lib/crypto/ed448.clv:3680)
   checks      remaining      none
   schedule    reordered      37 regions (646 items), validated
-function Ed448Fn.mulNoCarry  (lib/crypto/ed448.clv:3726)
+function Ed448Fn.mulNoCarry  (lib/crypto/ed448.clv:3727)
   checks      remaining      none
   schedule    reordered      22 regions (722 items), validated
-function Ed448Fn.mulCarry  (lib/crypto/ed448.clv:3769)
+function Ed448Fn.mulCarry  (lib/crypto/ed448.clv:3770)
   checks      remaining      none
   schedule    reordered      23 regions (779 items), validated
-function Ed448Fn.sqCall  (lib/crypto/ed448.clv:3816)
+function Ed448Fn.sqFriendly  (lib/crypto/ed448.clv:3821)
+  checks      remaining      none
+  schedule    reordered      29 regions (488 items), validated
+function Ed448Fn.mulFriendlyW  (lib/crypto/ed448.clv:3827)
+  checks      remaining      none
+  schedule    reordered      38 regions (679 items), validated
+function Ed448Fn.redcFriendly  (lib/crypto/ed448.clv:3833)
+  checks      remaining      none
+  schedule    reordered      23 regions (300 items), validated
+function Ed448Fn.sqCall  (lib/crypto/ed448.clv:3865)
   checks      remaining      none
   schedule    reordered      10 regions (353 items), validated
-function Ed448Fn.isZero  (lib/crypto/ed448.clv:3818)
+function Ed448Fn.isZero  (lib/crypto/ed448.clv:3867)
   checks      remaining      none
   schedule    reordered      1 regions (15 items), validated
-function Ed448Fn.eq  (lib/crypto/ed448.clv:3823)
+function Ed448Fn.eq  (lib/crypto/ed448.clv:3872)
   checks      remaining      none
   schedule    reordered      1 regions (29 items), validated
-function Ed448Fn.choose  (lib/crypto/ed448.clv:3829)
+function Ed448Fn.choose  (lib/crypto/ed448.clv:3878)
   checks      remaining      none
   schedule    reordered      1 regions (29 items), validated
-function Ed448Fn.pow  (lib/crypto/ed448.clv:3857)
+function Ed448Fn.pow  (lib/crypto/ed448.clv:3906)
   checks      remaining      none
   schedule    reordered      1 regions (10 items), validated
-function Ed448Fn.legendre  (lib/crypto/ed448.clv:3871)
+function Ed448Fn.legendre  (lib/crypto/ed448.clv:3920)
   checks      remaining      none
   schedule    reordered      3 regions (52 items), validated
-function Ed448Fn.updateFg  (lib/crypto/ed448.clv:3884)
+function Ed448Fn.updateFg  (lib/crypto/ed448.clv:3933)
   checks      remaining      none
   schedule    reordered      1 regions (224 items), validated
-function Ed448Fn.updateDe  (lib/crypto/ed448.clv:3908)
+function Ed448Fn.updateDe  (lib/crypto/ed448.clv:3957)
   checks      remaining      none
   schedule    reordered      1 regions (329 items), validated
-function Ed448Fn.normalize  (lib/crypto/ed448.clv:3936)
+function Ed448Fn.normalize  (lib/crypto/ed448.clv:3985)
   checks      remaining      none
   schedule    reordered      4 regions (157 items), validated
-function Ed448Fn.invPlain  (lib/crypto/ed448.clv:3957)
+function Ed448Fn.invPlain  (lib/crypto/ed448.clv:4006)
   checks      remaining      none
   schedule    reordered      2 regions (16 items), validated
-function Ed448Fn.inv  (lib/crypto/ed448.clv:3976)
+function Ed448Fn.inv  (lib/crypto/ed448.clv:4025)
   checks      remaining      none
   schedule    reordered      1 regions (4 items), validated
-function Ed448Fn.sqrt  (lib/crypto/ed448.clv:3994)
+function Ed448Fn.sqrt  (lib/crypto/ed448.clv:4043)
   checks      remaining      overflow 2
   schedule    reordered      3 regions (12 items), validated
-function Ed448Fn.toBytes  (lib/crypto/ed448.clv:4027)
+function Ed448Fn.toBytes  (lib/crypto/ed448.clv:4076)
   checks      remaining      none
   schedule    reordered      1 regions (10 items), validated
-function Ed448Fn.fromBytes  (lib/crypto/ed448.clv:4039)
+function Ed448Fn.fromBytes  (lib/crypto/ed448.clv:4088)
   checks      remaining      none
   schedule    reordered      2 regions (39 items), validated
-function Ed448Fn.testOp  (lib/crypto/ed448.clv:4061)
+function Ed448Fn.testOp  (lib/crypto/ed448.clv:4110)
   checks      remaining      none
   schedule    reordered      5 regions (299 items), validated
-function Ed448Fn.negInvWord  (lib/crypto/ed448.clv:4103)
+function Ed448Fn.negInvWord  (lib/crypto/ed448.clv:4152)
   checks      remaining      precondition 1
-function Ed448Fn.powTwo  (lib/crypto/ed448.clv:4120)
+function Ed448Fn.powTwo  (lib/crypto/ed448.clv:4169)
   checks      remaining      none
   schedule    reordered      1 regions (51 items), validated
-function Ed448Fn.subSmall  (lib/crypto/ed448.clv:4142)
+function Ed448Fn.subSmall  (lib/crypto/ed448.clv:4191)
   checks      remaining      none
   schedule    reordered      1 regions (22 items), validated
-function Ed448Fn.addSmall  (lib/crypto/ed448.clv:4154)
+function Ed448Fn.addSmall  (lib/crypto/ed448.clv:4203)
   checks      remaining      none
   schedule    reordered      1 regions (22 items), validated
-function Ed448Fn.allOnesAbove  (lib/crypto/ed448.clv:4166)
+function Ed448Fn.allOnesAbove  (lib/crypto/ed448.clv:4215)
   checks      remaining      none
   schedule    reordered      1 regions (4 items), validated
-function Ed448Fn.shr  (lib/crypto/ed448.clv:4173)
+function Ed448Fn.shr  (lib/crypto/ed448.clv:4222)
   checks      remaining      overflow 1
               removed        overflow (linear (2 facts, certificate checked)) 1, bounds (linear (3 facts, certificate checked)) 1
   schedule    reordered      2 regions (20 items), validated
-function Ed448Fn.cmulMont  (lib/crypto/ed448.clv:4188)
+function Ed448Fn.cmulMont  (lib/crypto/ed448.clv:4237)
   checks      remaining      precondition 1, overflow 91
               removed        overflow (linear (1 facts, certificate checked)) 7
   schedule    reordered      1 regions (1556 items), validated
-function Ed448Fn.cadd  (lib/crypto/ed448.clv:4231)
+function Ed448Fn.cadd  (lib/crypto/ed448.clv:4280)
   checks      remaining      none
   schedule    reordered      1 regions (50 items), validated
-function Ed448Fn.cneg  (lib/crypto/ed448.clv:4246)
+function Ed448Fn.cneg  (lib/crypto/ed448.clv:4295)
   checks      remaining      none
   schedule    reordered      2 regions (53 items), validated
-function Ed448Fn.charDiv  (lib/crypto/ed448.clv:4261)
+function Ed448Fn.charDiv  (lib/crypto/ed448.clv:4310)
   checks      remaining      div 1
               removed        div (linear (2 facts, certificate checked)) 13
   schedule    reordered      1 regions (72 items), validated
-function Ed448Fn.cpow  (lib/crypto/ed448.clv:4275)
+function Ed448Fn.cpow  (lib/crypto/ed448.clv:4324)
   checks      remaining      none
   schedule    reordered      1 regions (12 items), validated
-function Ed448Fn.ceq  (lib/crypto/ed448.clv:4285)
+function Ed448Fn.ceq  (lib/crypto/ed448.clv:4334)
   checks      remaining      none
   schedule    reordered      1 regions (29 items), validated
-function Ed448Fn.twoAdicity  (lib/crypto/ed448.clv:4292)
+function Ed448Fn.twoAdicity  (lib/crypto/ed448.clv:4341)
   checks      remaining      none
               removed        overflow (linear (1 facts, certificate checked)) 1
-function Ed448Fn.nonResidue  (lib/crypto/ed448.clv:4313)
+function Ed448Fn.nonResidue  (lib/crypto/ed448.clv:4362)
   checks      remaining      none
               removed        overflow (linear (1 facts, certificate checked)) 1
   schedule    reordered      2 regions (39 items), validated
-function Ed448Fn.divstepBatches  (lib/crypto/ed448.clv:4334)
+function Ed448Fn.divstepBatches  (lib/crypto/ed448.clv:4383)
   checks      remaining      overflow 2
   schedule    reordered      1 regions (12 items), validated
-function Ed448Fn.toSigned62  (lib/crypto/ed448.clv:4338)
+function Ed448Fn.toSigned62  (lib/crypto/ed448.clv:4387)
   checks      remaining      none
               removed        bounds (range) 6, shift (range) 6
   schedule    reordered      1 regions (51 items), validated
-function Ed448Fn.fromSigned62  (lib/crypto/ed448.clv:4353)
+function Ed448Fn.fromSigned62  (lib/crypto/ed448.clv:4402)
   checks      remaining      none
   schedule    reordered      1 regions (43 items), validated
 function Ed448.add  (lib/crypto/ed448.clv:2291)
@@ -352,7 +370,7 @@ function crypto::shake256  (lib/crypto/ed448.clv:2494)
   checks      remaining      none
               removed        div (range) 2, bounds (range) 20, overflow (range) 6, overflow (linear (5 facts, certificate checked)) 2, bounds (linear (3 facts, certificate checked)) 4, overflow (linear (2 facts, certificate checked)) 2, bounds (linear (2 facts, certificate checked)) 5, bounds (linear (1 facts, certificate checked)) 2
   schedule    reordered      3 regions (18 items), validated
-function crypto::gcdSteps  (lib/crypto/ed448.clv:4753)
+function crypto::gcdSteps  (lib/crypto/ed448.clv:4802)
   checks      remaining      none
   schedule    reordered      1 regions (38 items), validated
 function hwSha256Ch  (lib/crypto/ed448.clv:17)
