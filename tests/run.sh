@@ -256,7 +256,7 @@ inputs: tests/unsafe/
 tests/unsafe/check.sh
 
 @@ standard library laws: clever test of every law in lib/std (SPEC-v3 §17)
-inputs: lib/std/ tests/std/
+inputs: lib/std/ tests/std/ tools/mathref.py
 tests/std/run.sh
 
 @@ speed guard: every bench/scoreboard.py row names an existing export (docs/perf/SCOREBOARD.md)

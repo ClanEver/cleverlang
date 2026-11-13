@@ -5697,6 +5697,42 @@ fails ("fmt changed the tokens") on a long template with a two-argument method c
 error about `U64?`); `return "text"` does not parse (a string literal after `return`); a heap
 field cannot be passed as a `&mut` argument from a `&mut this` member (`this.f.append(..)` works).
 
+### 17.3 Math: `lib/std/math.clv`
+
+Elementary functions as extension functions of `F64` and `F32`, in Clever over the IEEE
+operations of §5.7, so every target (interp, C, wasm-c, JS, the Lean model) computes the same
+bits. Rejected under `@consensus` like every float.
+
+| Function | `F64` algorithm | Bound (ulps) | Measured max (20 000 random inputs each, `tools/mathref.py acc`) |
+|---|---|---|---|
+| `x.exp()` | fdlibm `e_exp.c`: `x = k ln2 + r`, a rational approximation of `e^r`, scaled once | 1 | 0.824 |
+| `x.ln()` | fdlibm `e_log.c` | 1 | 0.717 |
+| `x.log2()`, `x.log10()` | `ln` times a double-double constant | 2 | 1.694, 1.545 |
+| `x.pow(y)` | fdlibm `e_pow.c` (`log2 x` in extra precision, `2^(y log2 x)`), C99 Annex F special cases | 1 | 0.817 |
+| `x.sin()`, `x.cos()`, `x.tan()` | fdlibm kernels on `|r| <= pi/4`; reduction by Cody–Waite with pi/2 in three parts below `2^20 pi/2`, above it Payne–Hanek: the exact product of the significand with 1280 bits of 2/pi (`bignum.clv`; the table is generated and checked by `tools/mathref.py`), so `sin(1e300)` is right | 1 | 0.725, 0.725, 0.802 |
+| `x.atan()` | fdlibm `s_atan.c` | 1 | 0.773 |
+| `y.atan2(x)` | fdlibm `e_atan2.c`, Annex F signed zeros and infinities | 2 | 1.099 |
+| `floor`, `ceil`, `trunc`, `round` (half away from zero), `roundEven` | on the bits | exact | exact |
+| `x.scaleB(n)` | `x · 2^n` rounded once (two exact steps first when it would underflow) | exact | exact |
+
+`F32` has the same functions (`exp ln log2 log10 pow sin cos tan atan atan2 floor ceil trunc
+round roundEven`), each computed in `F64` and rounded once: bound 1 ulp; measured 0.500 (every
+sampled `F32` result was correctly rounded). Because they compute in `F64`, the `F32`
+functions are not available in GPU kernels (§5.7: no `F64` on Metal); `FastF32` has no math
+functions yet, so Metal's fast-math functions are still unmapped (a kernel-side `F32`
+implementation is the next step).
+
+The bound is the documented maximum error; the measurement is what `tools/mathref.py acc N`
+found against references computed with Python's `decimal` module at 80 digits (pi from
+Machin's formula, sine and cosine by their series after an exact reduction, atan by argument
+halving), rounded once by `tools/floatmodel.py`. Tests: `tests/cases/std_math` (394 calls:
+the special values of C99 Annex F, overflow and underflow boundaries, subnormals, huge
+trigonometric arguments, exact rounding cases) compares every target within each function's
+bound (`~ulp N` blocks) against those references; the `tests/std` section checks the 2/pi
+table and every function's bound on 300 random inputs each, and runs the laws of `math.clv`
+(`floor_bounds`, `round_nearest`: integers at most a half away, `roundEven` to the even one;
+`sin_cos`: `sin² + cos² = 1` within 2^-50.0 and both in [-1, 1]; `atan2_quadrant`).
+
 ---
 
 ## Appendix A. Decisions

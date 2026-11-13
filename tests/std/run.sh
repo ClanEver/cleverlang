@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # The standard library's own laws (SPEC-v3 §17): `clever test` of every `law` written in a
-# module of lib/std, each on generated inputs. The modules' behaviour on every target is in
+# module of lib/std, each on generated inputs; the math module's accuracy bounds. The modules' behaviour on every target is in
 # tests/cases/std_* (the differential run, with the same laws on chosen inputs).
 #
 #   tests/std/run.sh [N]        (N generated inputs per law, default 60; needs lake build)
@@ -22,4 +22,7 @@ for f in lib/std/*.clv; do
     fi
   done
 done
+# math.clv: the 2/pi table, and every function within its documented bound on random inputs
+python3 tools/mathref.py check || fail=1
+python3 tools/mathref.py bound 300 || fail=1
 [[ $fail == 0 ]] && echo "ALL OK" || { echo "FAILED"; exit 1; }

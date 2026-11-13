@@ -365,6 +365,7 @@ def builder(n, x, fbits, c):
 
 
 def register(m):
+    register_math(m)
     m.CASE["std_strings"] = [
         ("radix", lambda x, b: StrV(radix(x, b)),
          [[0, 10], [255, 16], [M64, 36], [M64, 2], [12345, 7], [35, 36]]),
@@ -454,3 +455,274 @@ def register(m):
           [1 << 63, 34, 0x8000000000000001, js(" é\u3000"), js("é"), 0x10FFFF],
           [7, 1, 0x7FF0000000000000, js("aaa"), js("aa"), 0x110000]]),
     ]
+
+
+# ---- math (SPEC-v3 §17.3) ----------------------------------------------------------------
+# Correctly rounded results of the true functions, with the special values of C99 Annex F;
+# the runners compare within each function's documented bound (`ULP` below).
+
+import math as _m  # noqa: E402
+import mathref as mr  # noqa: E402
+
+
+class FV:
+    """A float result, rendered as `clever run` renders it."""
+
+    def __init__(self, w, b):
+        self.w, self.b = w, b
+
+    def __str__(self):
+        return fm.render(self.w, self.b)
+
+
+def _dec(w, x):
+    return fm.decode(w, x)
+
+
+def _nan(w):
+    return fm.qnan(w)
+
+
+def _isint(q):
+    return q.denominator == 1
+
+
+def _odd(q):
+    return _isint(q) and q.numerator % 2 == 1
+
+
+def m_unary(w, x, fn, name):
+    d = _dec(w, x)
+    if d[0] == "nan":
+        return _nan(w)
+    neg = d[1]
+    if name in ("exp",):
+        if d[0] == "inf":
+            return 0 if neg else fm.inf(w)
+        return fm.round_frac(w, mr.ref_exp(fm.value(w, x)))
+    if name in ("ln", "log2", "log10"):
+        if d[0] == "inf":
+            return _nan(w) if neg else fm.inf(w)
+        if d[2] == 0:
+            return fm.inf(w, True)
+        if neg:
+            return _nan(w)
+        v = mr.ref_log(fm.value(w, x))
+        if name == "log2":
+            v = v / mr.ref_log(Fraction(2))
+        if name == "log10":
+            v = v / mr.ref_log(Fraction(10))
+        return fm.round_frac(w, v)
+    if name in ("sin", "cos", "tan"):
+        if d[0] == "inf":
+            return _nan(w)
+        q = fm.value(w, x)
+        if q == 0:
+            return fm.round_frac(w, Fraction(1)) if name == "cos" else x
+        return fm.round_frac(w, {"sin": mr.ref_sin, "cos": mr.ref_cos, "tan": mr.ref_tan}[name](q))
+    if name == "atan":
+        if d[0] == "inf":
+            return fm.round_frac(w, -mr.pi_dec(100) / 2 if neg else mr.pi_dec(100) / 2)
+        q = fm.value(w, x)
+        if q == 0:
+            return x
+        return fm.round_frac(w, mr.datan(q))
+    raise ValueError(name)
+
+
+def m_round(w, x, how):
+    d = _dec(w, x)
+    if d[0] != "fin":
+        return _nan(w) if d[0] == "nan" else x
+    q = fm.value(w, x)
+    fl = q.numerator // q.denominator
+    if how == "floor":
+        r = fl
+    elif how == "ceil":
+        r = -((-q.numerator) // q.denominator)
+    elif how == "trunc":
+        r = fl if q >= 0 else -((-q.numerator) // q.denominator)
+    elif how == "round":
+        a = abs(q)
+        r = (a.numerator * 2 + a.denominator) // (2 * a.denominator)
+        r = -r if q < 0 else r
+    else:  # roundEven
+        a = abs(q)
+        n = a.numerator // a.denominator
+        rem = a - n
+        if rem > Fraction(1, 2) or (rem == Fraction(1, 2) and n % 2 == 1):
+            n += 1
+        r = -n if q < 0 else n
+    if r == 0:
+        return fm.sign_bit(w) if d[1] else 0
+    return fm.round_frac(w, Fraction(r))
+
+
+def m_pow(w, x, y):
+    dx, dy = _dec(w, x), _dec(w, y)
+    if dy[0] == "fin" and dy[2] == 0:
+        return fm.round_frac(w, Fraction(1))
+    if dx[0] == "fin" and not dx[1] and dx[2] == 1:
+        return fm.round_frac(w, Fraction(1))
+    if dx[0] == "nan" or dy[0] == "nan":
+        return _nan(w)
+    if dy[0] == "inf":
+        ax = None if dx[0] == "inf" else dx[2]
+        if ax == 1:
+            return fm.round_frac(w, Fraction(1))
+        big = dx[0] == "inf" or ax > 1
+        pos = not dy[1]
+        return fm.inf(w) if big == pos else 0
+    qy = fm.value(w, y)
+    odd = _odd(qy)
+    if dx[0] == "inf":
+        if qy < 0:
+            return fm.sign_bit(w) if dx[1] and odd else 0
+        return fm.inf(w, dx[1] and odd)
+    if dx[2] == 0:
+        if qy < 0:
+            return fm.inf(w, dx[1] and odd)
+        return fm.sign_bit(w) if dx[1] and odd else 0
+    if dx[1] and not _isint(qy):
+        return _nan(w)
+    v = mr.ref_pow(dx[2], qy)
+    return fm.round_frac(w, -v if dx[1] and odd else v)
+
+
+def m_atan2(w, y, x):
+    dy, dx = _dec(w, y), _dec(w, x)
+    if dy[0] == "nan" or dx[0] == "nan":
+        return _nan(w)
+    pi = mr.pi_dec(100)
+    r = lambda q: fm.round_frac(w, q)  # noqa: E731
+    ny, nx = dy[1], dx[1]
+    yzero = dy[0] == "fin" and dy[2] == 0
+    xzero = dx[0] == "fin" and dx[2] == 0
+    if yzero:
+        if not nx:
+            return y
+        return r(-pi if ny else pi)
+    if xzero:
+        return r(-pi / 2 if ny else pi / 2)
+    if dx[0] == "inf":
+        if dy[0] == "inf":
+            q = pi / 4 if not nx else 3 * pi / 4
+            return r(-q if ny else q)
+        if not nx:
+            return fm.sign_bit(w) if ny else 0
+        return r(-pi if ny else pi)
+    if dy[0] == "inf":
+        return r(-pi / 2 if ny else pi / 2)
+    return r(mr.ref_atan2(fm.value(w, y), fm.value(w, x)))
+
+
+def m_scale(x, n):
+    d = _dec(64, x)
+    if d[0] != "fin" or d[2] == 0:
+        return x
+    q = fm.value(64, x) * Fraction(2) ** n
+    return fm.round_frac(64, q)
+
+
+def _f64s(xs):
+    return [[f64(fm.bits(64, str(x)) if not isinstance(x, int) else x)] for x in xs]
+
+
+def _bits64(t):
+    return fm.bits(64, t)
+
+
+def _bits32(t):
+    return fm.bits(32, t)
+
+
+E64 = ["0", "-0", "1", "-1", "0.5", "1e-300", "-1e-300", "709.78", "709.8", "-745.1", "-745.2", "-746",
+       "0.34657359027997264", "1.0397207708399179", "100", "-20.5", "inf", "-inf", "nan"]
+L64 = ["1", "2", "0.5", "1e-310", "4.9e-324", "1.7976931348623157e308", "0", "-0", "-1", "inf", "nan",
+       "1.0000000001", "0.9999999999", "10", "1000", "2.718281828459045"]
+T64 = ["0", "-0", "1", "-1", "0.7853981633974483", "0.7853981633974484", "1.5707963267948966", "3",
+       "100", "-1000.5", "1e6", "1e15", "1e22", "1e300", "1.7976931348623157e308", "5e-324", "1e-10",
+       "inf", "-inf", "nan", "6.123233995736766e-17", "0.6744", "2.356194490192345"]
+A64 = ["0", "-0", "0.3", "0.4375", "0.6875", "1", "1.1875", "2.4375", "-3", "1e20", "1e300", "-1e-20", "inf",
+       "-inf", "nan"]
+P64 = [("0", "0"), ("nan", "0"), ("1", "nan"), ("-1", "inf"), ("-1", "-inf"), ("2", "1024"), ("2", "1023"),
+       ("2", "-1074"), ("2", "-1075"), ("2", "-1076"), ("-8", "0.3333333333333333"), ("-2", "3"), ("-2", "4"),
+       ("0", "-1"), ("-0", "-1"), ("-0", "-2"), ("-0", "3"), ("inf", "-1"), ("-inf", "3"), ("-inf", "-3"),
+       ("-inf", "2"), ("0.5", "inf"), ("1.5", "inf"), ("0.5", "-inf"), ("2", "0.5"), ("10", "-320"),
+       ("1.0000001", "1e10"), ("0.9999999", "1e10"), ("1.5", "-3.7"), ("7", "1e-5"), ("1e-300", "0.5"),
+       ("3", "2"), ("-3", "1e300"), ("1.1", "1e18"), ("0.1", "300")]
+AT2 = [("0", "1"), ("-0", "1"), ("0", "-1"), ("-0", "-1"), ("0", "0"), ("-0", "-0"), ("0", "-0"), ("1", "0"),
+       ("-1", "-0"), ("inf", "inf"), ("-inf", "inf"), ("inf", "-inf"), ("-inf", "-inf"), ("1", "inf"),
+       ("-1", "inf"), ("1", "-inf"), ("-1", "-inf"), ("inf", "1"), ("-inf", "-5"), ("1", "1"),
+       ("1", "-1"), ("-1", "-1"), ("1e300", "1e-300"), ("1e-300", "-1e300"), ("3", "4"), ("nan", "1"),
+       ("2", "nan")]
+R64 = ["0", "-0", "0.5", "-0.5", "1.5", "2.5", "-2.5", "0.49999999999999994", "-0.4", "4503599627370495.5",
+       "4503599627370497", "1e300", "-1e-300", "inf", "-inf", "nan", "-1.5", "3.7", "-3.7"]
+
+
+def _r64(fn):
+    return lambda x: FV(64, fn(_bits64(x)))
+
+
+def _r32(fn):
+    return lambda x: FV(32, fn(_bits32(x)))
+
+
+def _a64(xs):
+    return [[f64(_bits64(x))] for x in xs]
+
+
+def _a32(xs):
+    return [[f32(_bits32(x))] for x in xs]
+
+
+def register_math(m):
+    U = lambda name: lambda x: FV(64, m_unary(64, fm.bits(64, x), None, name))  # noqa: E731
+    U32 = lambda name: lambda x: FV(32, m_unary(32, fm.bits(32, x), None, name))  # noqa: E731
+    R = lambda how, w: lambda x: FV(w, m_round(w, fm.bits(w, x), how))  # noqa: E731
+    m.CASE["std_math"] = [
+        ("exp64", U("exp"), _a64(E64)),
+        ("ln64", U("ln"), _a64(L64)),
+        ("log2_64", U("log2"), _a64(L64 + ["1024", "0.125"])),
+        ("log10_64", U("log10"), _a64(L64 + ["1e22", "1e-5"])),
+        ("pow64", lambda x, y: FV(64, m_pow(64, fm.bits(64, x), fm.bits(64, y))),
+         [[f64(_bits64(a)), f64(_bits64(b))] for a, b in P64]),
+        ("sin64", U("sin"), _a64(T64)),
+        ("cos64", U("cos"), _a64(T64)),
+        ("tan64", U("tan"), _a64(T64)),
+        ("atan64", U("atan"), _a64(A64)),
+        ("atan2_64", lambda y, x: FV(64, m_atan2(64, fm.bits(64, y), fm.bits(64, x))),
+         [[f64(_bits64(a)), f64(_bits64(b))] for a, b in AT2]),
+        ("floor64", R("floor", 64), _a64(R64)),
+        ("ceil64", R("ceil", 64), _a64(R64)),
+        ("round64", R("round", 64), _a64(R64)),
+        ("roundEven64", R("roundEven", 64), _a64(R64)),
+        ("trunc64", R("trunc", 64), _a64(R64)),
+        ("scale64", lambda x, n: FV(64, m_scale(fm.bits(64, x), n)),
+         [[f64(_bits64(a)), n] for a, n in [("1", 1023), ("1", 1024), ("1", -1074), ("1", -1075),
+                                             ("1.5", -1074), ("3", -1075), ("4.9e-324", 2000),
+                                             ("1e300", -2000), ("-0", 5), ("inf", -3), ("nan", 1),
+                                             ("1.7976931348623157e308", -1), ("1e-310", 60)]]),
+        ("exp32", U32("exp"), _a32(["0", "1", "-1", "88.7", "88.73", "-103.9", "-104", "0.1", "inf", "nan"])),
+        ("ln32", U32("ln"), _a32(["1", "2", "0.1", "1e-45", "3.4028235e38", "0", "-1", "inf"])),
+        ("pow32", lambda x, y: FV(32, m_pow(32, fm.bits(32, x), fm.bits(32, y))),
+         [[f32(_bits32(a)), f32(_bits32(b))] for a, b in [("2", "0.5"), ("2", "128"), ("2", "-149"),
+                                                          ("-2", "3"), ("-8", "0.5"), ("10", "-38"),
+                                                          ("1.5", "-3.7"), ("0", "-1"), ("1", "nan")]]),
+        ("sin32", U32("sin"), _a32(["0", "1", "-1", "100", "1e10", "3.4028235e38", "inf", "1e-40"])),
+        ("cos32", U32("cos"), _a32(["0", "1", "-1", "100", "1e10", "3.4028235e38", "nan"])),
+        ("tan32", U32("tan"), _a32(["0", "1", "1.5707964", "100", "1e10"])),
+        ("atan2_32", lambda y, x: FV(32, m_atan2(32, fm.bits(32, y), fm.bits(32, x))),
+         [[f32(_bits32(a)), f32(_bits32(b))] for a, b in [("1", "1"), ("1", "-1"), ("-0", "-1"), ("3", "4"),
+                                                          ("inf", "-inf"), ("1e-30", "1e30")]]),
+        ("floor32", R("floor", 32), _a32(["-0.5", "2.5", "-0", "16777215.5", "inf"])),
+        ("round32", R("round", 32), _a32(["-0.5", "2.5", "-2.5", "0.49999997", "nan"])),
+        # every law holds of the model (and of the true functions): all four bits
+        ("laws", lambda x, y: 15, [[f64(_bits64(a)), f64(_bits64(b))] for a, b in
+                                   [("1.5", "-2"), ("-2.5", "0"), ("1e22", "-0"), ("inf", "nan"),
+                                    ("-0.4999999999999999", "3"), ("4503599627370497", "-1e300")]]),
+    ]
+    for fn, n in (("exp64", 1), ("ln64", 1), ("log2_64", 2), ("log10_64", 2), ("pow64", 1), ("sin64", 1),
+                  ("cos64", 1), ("tan64", 1), ("atan64", 1), ("atan2_64", 2), ("exp32", 1), ("ln32", 1),
+                  ("pow32", 1), ("sin32", 1), ("cos32", 1), ("tan32", 1), ("atan2_32", 1)):
+        m.ULP[("std_math", fn)] = n
