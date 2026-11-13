@@ -126,6 +126,12 @@ def mulHiDbl (round : Bool) (l : W) (a b : Operand) : SM Operand := do
   emit (.select m (.bv l) both (imm l (l.modulus - 1)) (imm l 0))
   bin .xor l (.local r) (.local m)
 
+/-- `c ? a : b` at width `w`, into a fresh temp. -/
+def sel (w : W) (c a b : Operand) : SM Operand := do
+  let d ← fresh (.bv w) "lane"
+  emit (.select d (.bv w) c a b)
+  pure (.local d)
+
 /-- One vector primitive as scalar instructions. -/
 def prim (ds : List LocalId) (p : VecPrim) (args : List Operand) : SM Unit := do
   let as ← readArgs ds args
@@ -155,6 +161,27 @@ def prim (ds : List LocalId) (p : VecPrim) (args : List Operand) : SM Unit := do
           emit (.select d (.bv l) c (imm l (l.modulus - 1)) (imm l 0))
           pure (.local d)
         | .mulHiDbl | .mulHiDblRound => mulHiDbl (op == .mulHiDblRound) l a b
+        | .ltS =>
+          let c ← bin .slt l a b
+          sel l c (imm l (l.modulus - 1)) (imm l 0)
+        | .min => sel l (← bin .ult l a b) a b
+        | .max => sel l (← bin .ult l a b) b a
+        | .minS => sel l (← bin .slt l a b) a b
+        | .maxS => sel l (← bin .slt l a b) b a
+        | .addSat =>
+          let s ← bin .add l a b
+          sel l (← bin .ult l s a) (imm l (l.modulus - 1)) s
+        | .subSat => sel l (← bin .ult l a b) (imm l 0) (← bin .sub l a b)
+        | .addSatS | .subSatS =>
+          -- the wrapped result; it overflowed when the sign of `(a ^ r) & (b ^ r)` (sum) or
+          -- `(a ^ b) & (a ^ r)` (difference) is set, and then the result is the bound on
+          -- the side of `a`'s sign: `2^(bits-1) - 1` plus the sign bit
+          let r ← bin (if op == .addSatS then .add else .sub) l a b
+          let x ← bin .xor l a (if op == .addSatS then r else b)
+          let y ← bin .xor l (if op == .addSatS then b else a) r
+          let ovf ← bin .slt l (← bin .and l x y) (imm l 0)
+          let sign ← bin .lshr l a (imm l (l.bits - 1))
+          sel l ovf (← bin .add l (imm l (l.modulus / 2 - 1)) sign) r
       set i r
   | .not l n =>
     for i in List.range n do
@@ -244,6 +271,35 @@ def prim (ds : List LocalId) (p : VecPrim) (args : List Operand) : SM Unit := do
         emit (.mov d (lane 0 (3 * i + k)))
   | .interleave4 =>
     for j in List.range 64 do set j (lane (j % 4) (j / 4))
+  | .reduce op l n =>
+    let some d := ds.head? | throw "Scalarize: a reduction without a result"
+    let lanes := (List.range n).map (lane 0)
+    let fold (f : Operand → Operand → SM Operand) (xs : List Operand) : SM Operand := do
+      let mut acc := xs.headD (imm l 0)
+      for x in xs.drop 1 do acc ← f acc x
+      pure acc
+    let r ← match op with
+      | .any => bin .ne l (← fold (bin .or l) lanes) (imm l 0)
+      | .all => fold (bin .and .w1) (← lanes.mapM fun x => bin .ne l x (imm l 0))
+      | .or => fold (bin .or l) lanes
+      | .max => fold (fun r x => do sel l (← bin .ult l r x) x r) lanes
+      | .min => fold (fun r x => do sel l (← bin .ult l x r) x r) lanes
+      | .mask =>
+        -- the top bit of lane `i`, widened, at bit `i`
+        let bits ← lanes.zipIdx.mapM fun (x, i) => do
+          let top ← bin .lshr l x (imm l (l.bits - 1))
+          let z ← if l == .w64 then pure top else do
+            let z ← fresh (.bv .w64) "lane"
+            emit (.zext z l .w64 top)
+            pure (Operand.local z)
+          if i == 0 then pure z else bin .shl .w64 z (imm .w64 i)
+        fold (bin .or .w64) bits
+    emit (.mov d r)
+  | .blend l n =>
+    for i in List.range n do
+      let nm ← fresh (.bv l) "lane"
+      emit (.not nm l (lane 0 i))
+      set i (← bin .or l (← bin .and l (lane 0 i) (lane 1 i)) (← bin .and l (.local nm) (lane 2 i)))
   | .lookup tn n =>
     -- per index lane: a tree of selects over the table lanes, one level per index bit, then
     -- 0 when the index is beyond the table

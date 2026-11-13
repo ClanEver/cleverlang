@@ -1,0 +1,2 @@
+// the mask of `blend` has the type of the operands (SPEC-v1 §7.1)
+fun f(m: Vec<U8, 16>, a: Vec<U32, 4>, b: Vec<U32, 4>): Vec<U32, 4> = blend(m, a, b)

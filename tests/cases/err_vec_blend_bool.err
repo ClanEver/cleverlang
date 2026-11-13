@@ -1,0 +1,1 @@
+`blend` needs a mask and two vectors of the same type, found Bool, Vec<U8, 16> and Vec<U8, 16>; for a `Bool` condition use `select(c, a, b)`

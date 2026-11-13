@@ -1,0 +1,2 @@
+// `blend` takes a mask vector; a `Bool` condition is `select` (SPEC-v1 §7.1)
+fun f(c: Bool, a: Vec<U8, 16>, b: Vec<U8, 16>): Vec<U8, 16> = blend(c, a, b)

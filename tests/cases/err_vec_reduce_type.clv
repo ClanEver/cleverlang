@@ -1,0 +1,2 @@
+// the reductions take a vector (SPEC-v1 §7.1)
+fun f(x: U64): Bool = anyNonZero(x)

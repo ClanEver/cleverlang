@@ -1,0 +1,2 @@
+// the names of the vector functions are reserved (SPEC-v1 §7.1)
+fun maxLane(x: U64): U64 = x

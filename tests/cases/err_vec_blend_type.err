@@ -1,0 +1,1 @@
+type mismatch: `blend` needs a mask and two vectors of the same type, found Vec<U8, 16>, Vec<U32, 4> and Vec<U32, 4>

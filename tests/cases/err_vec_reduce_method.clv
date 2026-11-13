@@ -1,0 +1,2 @@
+// the reductions are functions, not methods (SPEC-v1 §7.1)
+fun f(a: Vec<U8, 16>): U64 = a.laneMask()

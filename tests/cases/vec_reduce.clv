@@ -1,0 +1,141 @@
+// Reductions of a vector to a scalar (SPEC-v1 §7.1): `anyNonZero`, `allNonZero`, `orLanes`,
+// `maxLane`, `minLane` and `laneMask` (bit `i` = the top bit of lane `i`), on every lane
+// type, on 128-, 256- and 512-bit vectors and on `Vec<U8, 48>`. Each `red` function writes
+// the six results of one vector.
+
+fun bit(c: Bool): U64 = if (c) 1 else 0
+
+export fun red8x16(out: &mut Slice<U64>, inp: &Bytes) {
+  val a = Vec<U8, 16>.loadLe(inp, 0)
+  out[0] = bit(anyNonZero(a))
+  out[1] = bit(allNonZero(a))
+  out[2] = orLanes(a).toU64()
+  out[3] = maxLane(a).toU64()
+  out[4] = minLane(a).toU64()
+  out[5] = laneMask(a)
+}
+
+export fun red8x32(out: &mut Slice<U64>, inp: &Bytes) {
+  val a = Vec<U8, 32>.loadLe(inp, 0)
+  out[0] = bit(anyNonZero(a))
+  out[1] = bit(allNonZero(a))
+  out[2] = orLanes(a).toU64()
+  out[3] = maxLane(a).toU64()
+  out[4] = minLane(a).toU64()
+  out[5] = laneMask(a)
+}
+
+export fun red8x64(out: &mut Slice<U64>, inp: &Bytes) {
+  val a = Vec<U8, 64>.loadLe(inp, 0)
+  out[0] = bit(anyNonZero(a))
+  out[1] = bit(allNonZero(a))
+  out[2] = orLanes(a).toU64()
+  out[3] = maxLane(a).toU64()
+  out[4] = minLane(a).toU64()
+  out[5] = laneMask(a)
+}
+
+export fun red8x48(out: &mut Slice<U64>, inp: &Bytes) {
+  val a = Vec<U8, 48>.loadLe(inp, 0)
+  out[0] = bit(anyNonZero(a))
+  out[1] = bit(allNonZero(a))
+  out[2] = orLanes(a).toU64()
+  out[3] = maxLane(a).toU64()
+  out[4] = minLane(a).toU64()
+  out[5] = laneMask(a)
+}
+
+export fun red16x8(out: &mut Slice<U64>, inp: &Bytes) {
+  val a = Vec<U16, 8>.loadLe(inp, 0)
+  out[0] = bit(anyNonZero(a))
+  out[1] = bit(allNonZero(a))
+  out[2] = orLanes(a).toU64()
+  out[3] = maxLane(a).toU64()
+  out[4] = minLane(a).toU64()
+  out[5] = laneMask(a)
+}
+
+export fun red16x32(out: &mut Slice<U64>, inp: &Bytes) {
+  val a = Vec<U16, 32>.loadLe(inp, 0)
+  out[0] = bit(anyNonZero(a))
+  out[1] = bit(allNonZero(a))
+  out[2] = orLanes(a).toU64()
+  out[3] = maxLane(a).toU64()
+  out[4] = minLane(a).toU64()
+  out[5] = laneMask(a)
+}
+
+export fun red32x4(out: &mut Slice<U64>, inp: &Bytes) {
+  val a = Vec<U32, 4>.loadLe(inp, 0)
+  out[0] = bit(anyNonZero(a))
+  out[1] = bit(allNonZero(a))
+  out[2] = orLanes(a).toU64()
+  out[3] = maxLane(a).toU64()
+  out[4] = minLane(a).toU64()
+  out[5] = laneMask(a)
+}
+
+export fun red32x8(out: &mut Slice<U64>, inp: &Bytes) {
+  val a = Vec<U32, 8>.loadLe(inp, 0)
+  out[0] = bit(anyNonZero(a))
+  out[1] = bit(allNonZero(a))
+  out[2] = orLanes(a).toU64()
+  out[3] = maxLane(a).toU64()
+  out[4] = minLane(a).toU64()
+  out[5] = laneMask(a)
+}
+
+export fun red64x2(out: &mut Slice<U64>, inp: &Bytes) {
+  val a = Vec<U64, 2>.loadLe(inp, 0)
+  out[0] = bit(anyNonZero(a))
+  out[1] = bit(allNonZero(a))
+  out[2] = orLanes(a)
+  out[3] = maxLane(a)
+  out[4] = minLane(a)
+  out[5] = laneMask(a)
+}
+
+export fun red64x8(out: &mut Slice<U64>, inp: &Bytes) {
+  val a = Vec<U64, 8>.loadLe(inp, 0)
+  out[0] = bit(anyNonZero(a))
+  out[1] = bit(allNonZero(a))
+  out[2] = orLanes(a)
+  out[3] = maxLane(a)
+  out[4] = minLane(a)
+  out[5] = laneMask(a)
+}
+
+// the results have their own types: a `Bool` is a condition, a lane is a lane
+export fun any8(inp: &Bytes): Bool = anyNonZero(Vec<U8, 16>.loadLe(inp, 0))
+
+export fun all32(inp: &Bytes): Bool = allNonZero(Vec<U32, 4>.loadLe(inp, 0))
+
+export fun max16(inp: &Bytes): U16 = maxLane(Vec<U16, 8>.loadLe(inp, 0))
+
+export fun spread8(inp: &Bytes): U8 {
+  val a = Vec<U8, 16>.loadLe(inp, 0)
+  maxLane(a) - minLane(a)
+}
+
+// the position of the first byte equal to `x` in 64 bytes, or 64: a comparison gives lanes
+// of all ones, the mask one bit per lane, `ctz` the first of them
+export fun find(inp: &Bytes, x: U8): U64 {
+  val m = laneMask(Vec<U8, 64>.loadLe(inp, 0).eq(Vec<U8, 64>.splat(x)))
+  if (m == 0) 64 else ctz(m)
+}
+
+// the length of the ASCII prefix, 16 bytes at a time: one test per block, the mask only in
+// the block that has a byte of 128 or more
+export fun asciiPrefix(inp: &Bytes): U64 {
+  var i = 0u64
+  while (inp.len - i >= 16) decreases (inp.len - i) {
+    val v = Vec<U8, 16>.loadLe(inp, i)
+    if (maxLane(v) >= 128) { return i + ctz(laneMask(v)) }
+    i = i + 16
+  }
+  while (i < inp.len) decreases (inp.len - i) {
+    if (inp[i] >= 128) { return i }
+    i = i + 1
+  }
+  i
+}

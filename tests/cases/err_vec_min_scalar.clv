@@ -1,0 +1,2 @@
+// `min` is a vector function; there is no scalar form (SPEC-v1 §7.1)
+fun f(a: U64, b: U64): U64 = min(a, b)

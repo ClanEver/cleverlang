@@ -1,0 +1,151 @@
+// Lanewise `min` / `max`, saturating `addSat` / `subSat`, their two's-complement forms
+// (`minS`, `maxS`, `addSatS`, `subSatS`), the signed comparison `a.ltS(b)` and the bitwise
+// `blend(m, a, b)` (SPEC-v1 §7.1), on every lane type, on 256- and 512-bit vectors and on
+// `Vec<U8, 48>`. Two operands come from a byte buffer; the eleven results go to one.
+
+export fun ops8(out: &mut Bytes, inp: &Bytes) {
+  val a = Vec<U8, 16>.loadLe(inp, 0)
+  val b = Vec<U8, 16>.loadLe(inp, 16)
+  a.ltS(b).storeLe(out, 0)
+  min(a, b).storeLe(out, 16)
+  max(a, b).storeLe(out, 32)
+  minS(a, b).storeLe(out, 48)
+  maxS(a, b).storeLe(out, 64)
+  addSat(a, b).storeLe(out, 80)
+  subSat(a, b).storeLe(out, 96)
+  addSatS(a, b).storeLe(out, 112)
+  subSatS(a, b).storeLe(out, 128)
+  blend(a, b, ~b).storeLe(out, 144)
+  blend(a.lt(b), a, b).storeLe(out, 160)
+}
+
+export fun ops16(out: &mut Bytes, inp: &Bytes) {
+  val a = Vec<U16, 8>.loadLe(inp, 0)
+  val b = Vec<U16, 8>.loadLe(inp, 16)
+  a.ltS(b).storeLe(out, 0)
+  min(a, b).storeLe(out, 16)
+  max(a, b).storeLe(out, 32)
+  minS(a, b).storeLe(out, 48)
+  maxS(a, b).storeLe(out, 64)
+  addSat(a, b).storeLe(out, 80)
+  subSat(a, b).storeLe(out, 96)
+  addSatS(a, b).storeLe(out, 112)
+  subSatS(a, b).storeLe(out, 128)
+  blend(a, b, ~b).storeLe(out, 144)
+  blend(a.lt(b), a, b).storeLe(out, 160)
+}
+
+export fun ops32(out: &mut Bytes, inp: &Bytes) {
+  val a = Vec<U32, 4>.loadLe(inp, 0)
+  val b = Vec<U32, 4>.loadLe(inp, 16)
+  a.ltS(b).storeLe(out, 0)
+  min(a, b).storeLe(out, 16)
+  max(a, b).storeLe(out, 32)
+  minS(a, b).storeLe(out, 48)
+  maxS(a, b).storeLe(out, 64)
+  addSat(a, b).storeLe(out, 80)
+  subSat(a, b).storeLe(out, 96)
+  addSatS(a, b).storeLe(out, 112)
+  subSatS(a, b).storeLe(out, 128)
+  blend(a, b, ~b).storeLe(out, 144)
+  blend(a.lt(b), a, b).storeLe(out, 160)
+}
+
+export fun ops64(out: &mut Bytes, inp: &Bytes) {
+  val a = Vec<U64, 2>.loadLe(inp, 0)
+  val b = Vec<U64, 2>.loadLe(inp, 16)
+  a.ltS(b).storeLe(out, 0)
+  min(a, b).storeLe(out, 16)
+  max(a, b).storeLe(out, 32)
+  minS(a, b).storeLe(out, 48)
+  maxS(a, b).storeLe(out, 64)
+  addSat(a, b).storeLe(out, 80)
+  subSat(a, b).storeLe(out, 96)
+  addSatS(a, b).storeLe(out, 112)
+  subSatS(a, b).storeLe(out, 128)
+  blend(a, b, ~b).storeLe(out, 144)
+  blend(a.lt(b), a, b).storeLe(out, 160)
+}
+
+export fun wide8(out: &mut Bytes, inp: &Bytes) {
+  val a = Vec<U8, 64>.loadLe(inp, 0)
+  val b = Vec<U8, 64>.loadLe(inp, 64)
+  a.ltS(b).storeLe(out, 0)
+  min(a, b).storeLe(out, 64)
+  max(a, b).storeLe(out, 128)
+  minS(a, b).storeLe(out, 192)
+  maxS(a, b).storeLe(out, 256)
+  addSat(a, b).storeLe(out, 320)
+  subSat(a, b).storeLe(out, 384)
+  addSatS(a, b).storeLe(out, 448)
+  subSatS(a, b).storeLe(out, 512)
+  blend(a, b, ~b).storeLe(out, 576)
+  blend(a.lt(b), a, b).storeLe(out, 640)
+}
+
+export fun wide16(out: &mut Bytes, inp: &Bytes) {
+  val a = Vec<U16, 16>.loadLe(inp, 0)
+  val b = Vec<U16, 16>.loadLe(inp, 32)
+  a.ltS(b).storeLe(out, 0)
+  min(a, b).storeLe(out, 32)
+  max(a, b).storeLe(out, 64)
+  minS(a, b).storeLe(out, 96)
+  maxS(a, b).storeLe(out, 128)
+  addSat(a, b).storeLe(out, 160)
+  subSat(a, b).storeLe(out, 192)
+  addSatS(a, b).storeLe(out, 224)
+  subSatS(a, b).storeLe(out, 256)
+  blend(a, b, ~b).storeLe(out, 288)
+  blend(a.lt(b), a, b).storeLe(out, 320)
+}
+
+export fun wide64(out: &mut Bytes, inp: &Bytes) {
+  val a = Vec<U64, 8>.loadLe(inp, 0)
+  val b = Vec<U64, 8>.loadLe(inp, 64)
+  a.ltS(b).storeLe(out, 0)
+  min(a, b).storeLe(out, 64)
+  max(a, b).storeLe(out, 128)
+  minS(a, b).storeLe(out, 192)
+  maxS(a, b).storeLe(out, 256)
+  addSat(a, b).storeLe(out, 320)
+  subSat(a, b).storeLe(out, 384)
+  addSatS(a, b).storeLe(out, 448)
+  subSatS(a, b).storeLe(out, 512)
+  blend(a, b, ~b).storeLe(out, 576)
+  blend(a.lt(b), a, b).storeLe(out, 640)
+}
+
+export fun bytes48(out: &mut Bytes, inp: &Bytes) {
+  val a = Vec<U8, 48>.loadLe(inp, 0)
+  val b = Vec<U8, 48>.loadLe(inp, 48)
+  a.ltS(b).storeLe(out, 0)
+  min(a, b).storeLe(out, 48)
+  max(a, b).storeLe(out, 96)
+  minS(a, b).storeLe(out, 144)
+  maxS(a, b).storeLe(out, 192)
+  addSat(a, b).storeLe(out, 240)
+  subSat(a, b).storeLe(out, 288)
+  addSatS(a, b).storeLe(out, 336)
+  subSatS(a, b).storeLe(out, 384)
+  blend(a, b, ~b).storeLe(out, 432)
+  blend(a.lt(b), a, b).storeLe(out, 480)
+}
+
+// clamp every byte to `lo .. hi`, and the distance of two bytes: the usual uses
+export fun clamp(out: &mut Bytes, inp: &Bytes, lo: U8, hi: U8) {
+  val a = Vec<U8, 16>.loadLe(inp, 0)
+  min(max(a, Vec<U8, 16>.splat(lo)), Vec<U8, 16>.splat(hi)).storeLe(out, 0)
+}
+
+export fun absDiff(out: &mut Bytes, inp: &Bytes) {
+  val a = Vec<U8, 16>.loadLe(inp, 0)
+  val b = Vec<U8, 16>.loadLe(inp, 16)
+  (subSat(a, b) | subSat(b, a)).storeLe(out, 0)
+}
+
+// a blend whose mask is not a comparison: bits, not lanes, are chosen
+export fun bits(out: &mut Bytes, inp: &Bytes, m: U32) {
+  val a = Vec<U32, 4>.loadLe(inp, 0)
+  val b = Vec<U32, 4>.loadLe(inp, 16)
+  blend(Vec<U32, 4>.splat(m), a, b).storeLe(out, 0)
+}

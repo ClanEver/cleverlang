@@ -724,6 +724,13 @@ Lane 0 is the lowest-addressed lane in memory.
 | `mulHiDbl(a, b)`, `mulHiDblRound(a, b)` | same, `T` is `U16` or `U32` | lanes read as two's complement: `sat((2ab) >> bits)` and `sat((2ab + 2^(bits-1)) >> bits)`, where `sat` clamps to the signed range (only `a = b = -2^(bits-1)` saturates) |
 | `sar(a, k)` | same | arithmetic right shift of the two's-complement lane; `k` constant, `k < bits` |
 | `a.eq(b)`, `a.lt(b)` | same | lane is all ones if true, else 0 (unsigned `<`) |
+| `a.ltS(b)` | same | lane is all ones if `a < b` with the lanes read as two's complement, else 0 |
+| `min(a, b)`, `max(a, b)`, `minS(a, b)`, `maxS(a, b)` | same | the smaller / the larger lane: unsigned, and (`S`) with the lanes read as two's complement |
+| `addSat(a, b)`, `subSat(a, b)`, `addSatS(a, b)`, `subSatS(a, b)` | same | the sum / the difference clamped to `0 .. 2^bits - 1`, and (`S`) of the lanes read as two's complement, clamped to `-2^(bits-1) .. 2^(bits-1) - 1` |
+| `blend(m, a, b)` | same; `m` has the type of `a` and `b` | bit by bit, not lanewise: the bit of `a` where the bit of `m` is 1, the bit of `b` where it is 0: `(m & a) \| (~m & b)` |
+| `anyNonZero(a)`, `allNonZero(a)` | `Bool` | is some lane / is every lane non-zero |
+| `orLanes(a)`, `maxLane(a)`, `minLane(a)` | `T` | the bitwise or, the unsigned maximum and the unsigned minimum of all lanes |
+| `laneMask(a)` | `U64` | bit `i` is the top bit of lane `i`, for `i < N`; bits `N .. 63` are 0 |
 | `a.lane(i)`, `a.withLane(i, x)` | `T` / same | `i` constant, `i < N` |
 | `a.shuffle(i0, ..., iN-1)` | same | result lane `j` = `a` lane `ij`; constants `< N` |
 | `shuffle2(a, b, i0, ..., iN-1)` | same | index `< N` picks from `a`, `N..2N-1` from `b`; constants |
@@ -754,6 +761,46 @@ get a tree of selects per index and a range test. `N` is 16, 32 or 64. Tests:
 `tests/cases/vec_lookup` (every backend, against a Python model in
 `tools/expects/vector.py`), `err_vec_lookup_table`, `err_vec_lookup16_table`,
 `err_vec_lookup_index`, `err_vec_lookup_name`.
+
+The reductions (amendment, 2026-11-14) turn a vector into a scalar, which is how a vector
+result reaches control flow: `if (anyNonZero(errors))`, `if (maxLane(v) >= 128)`,
+`ctz(laneMask(v.eq(x)))` for the position of the first match. They are pure and never
+trap, and are defined on every vector type, `Vec<U8, 48>` included. `laneMask` is the
+`movemask` of other languages with one fixed layout: lane 0 is bit 0, whatever the lane
+type, and only the top bit of a lane counts, so on the result of a comparison (lanes of
+all ones or 0) it is one bit per true lane. In C, under
+`#if defined(__clang__) && __clang_major__ >= 15 && !defined(CLEVER_NO_HW)`, they are
+clang's vector builtins: `__builtin_reduce_or(a) != 0` and `__builtin_reduce_min(a) != 0`
+(NEON: one `UMAXV` / `UMINV` and a test), `__builtin_reduce_max` / `_min` (`UMAXV` /
+`UMINV`), `__builtin_reduce_or` (no instruction does this: the halves or-ed, then scalar
+shifts), and for `laneMask` the comparison `a < 0` of every 128 bits converted to a vector
+of `_Bool`, whose bytes are the mask (x86: `PMOVMSKB`; NEON has no such instruction, and
+LLVM's multiply-free sequence is `CMLT`, `AND` with the bit of each lane, `EXT`, `ZIP1`,
+`ADDV`; of a comparison the `CMLT` goes away). For 32 and 64 byte lanes on NEON the same
+`CMLT` and `AND` per 16 bytes are followed by three rounds of pairwise `ADDP` over all of
+them and one move, written with intrinsics under `#if defined(__ARM_NEON)`. The other arm
+is a loop over the lanes. The targets without vectors fold the lanes. Tests:
+`tests/cases/vec_reduce` (every backend; every lane type, 128 to 512 bits, a set and a
+clear lane at every position), `err_vec_reduce_type`, `err_vec_reduce_method`,
+`err_vec_reduce_reserved`.
+
+`min`, `max`, the saturating `addSat` and `subSat`, their signed forms and `a.ltS(b)`
+(amendment, 2026-11-14) are lanewise, pure and never trap. Lanes have no signed type; as
+with `sar` and `mulHiDbl`, a name ending in `S` reads both operands as two's complement.
+`blend` is the bitwise select: with a mask from a comparison it picks whole lanes
+(`blend(a.lt(b), a, b)` is `min(a, b)`), with any other mask it picks bits. It differs
+from `select(c, a, b)`, whose condition is one `Bool` for the whole vector. In C `ltS` is
+`<` on the signed vector type (NEON `CMGT`) and `blend` is `(m & a) | (~m & b)`, which
+LLVM makes one `BSL` (or `BIF` / `BIT`); the others are `__builtin_elementwise_min` /
+`_max` / `_add_sat` / `_sub_sat` on the unsigned or the signed vector type under the
+condition above (NEON: `UMIN`, `UMAX`, `SMIN`, `SMAX`, `UQADD`, `UQSUB`, `SQADD`, `SQSUB`,
+one instruction each; 64-bit lanes have no `UMIN` and get a compare and a `BIF`), and
+plain vector arithmetic in the other arm: a comparison and a bitwise select for `min` /
+`max`, `(a + b) | (a + b < a)` and `(a - b) & (a > b)` for the unsigned saturations, and
+for the signed ones the wrapped result replaced, where the signs show an overflow, by the
+bound on the side of `a`'s sign. Tests: `tests/cases/vec_minmax` (every backend; every
+lane type, with every pair of the edge lanes of §7.6), `err_vec_blend_bool`,
+`err_vec_blend_type`, `err_vec_min_scalar`, `err_vec_max_method`, `err_vec_addsat_mixed`.
 
 `deinterleave3` and `interleave4` (amendment, 2026-11-13) split and merge byte streams that
 take turns in memory (RGB pixels, the 3-to-4 regrouping of Base64). Both are pure and never
@@ -799,7 +846,7 @@ Store evaluates the vector, then the place and offset, then checks, then writes.
 | Backend | Lowering |
 |---|---|
 | Flow | Locals of `VTy.vec`; `prim` for operations; `vload` / `vstore` after the usual bounds check; big-endian forms add a byte shuffle |
-| C | `typedef uint32_t clv_v4u32 __attribute__((vector_size(16)));` and the like. Operators and `__builtin_shufflevector`, `__builtin_convertvector`; lane access `v[i]`; load/store and `from` through `__builtin_memcpy`. `sar` is `>>` on the signed vector type. `mulHiDbl` / `mulHiDblRound` on 128-bit vectors use `vqdmulhq_s16/s32` / `vqrdmulhq_s16/s32` under `#if defined(__ARM_NEON)` and the plain widening expression otherwise (and for wider vectors). `eor3` / `rax1` / `xar` / `bcax` use `veor3q_u64` etc. under `#if defined(__ARM_FEATURE_SHA3)` and the plain expression otherwise. The file `#error`s on a big-endian target. No NEON intrinsic appears outside such `#if` blocks |
+| C | `typedef uint32_t clv_v4u32 __attribute__((vector_size(16)));` and the like. Operators and `__builtin_shufflevector`, `__builtin_convertvector`; lane access `v[i]`; load/store and `from` through `__builtin_memcpy`. `sar` is `>>` on the signed vector type. `mulHiDbl` / `mulHiDblRound` on 128-bit vectors use `vqdmulhq_s16/s32` / `vqrdmulhq_s16/s32` under `#if defined(__ARM_NEON)` and the plain widening expression otherwise (and for wider vectors). `eor3` / `rax1` / `xar` / `bcax` use `veor3q_u64` etc. under `#if defined(__ARM_FEATURE_SHA3)` and the plain expression otherwise. The reductions, `min` / `max` and the saturating operations use clang's `__builtin_reduce_*` and `__builtin_elementwise_*` under `#if defined(__clang__) && __clang_major__ >= 15` and plain vector arithmetic or a loop over the lanes otherwise (§7.1). `-DCLEVER_NO_HW` selects the plain arm of every such `#if`. The file `#error`s on a big-endian target. No NEON intrinsic appears outside such `#if` blocks |
 | wasm-c | The same C; `-msimd128` is added to the clang flags **only** for modules that contain a `Vec`, so scalar modules stay wasm MVP. Wider vectors are split by LLVM |
 | wasm-direct | `Flow/Scalarize.lean`, before the wasm legalizer: every `vec l n` local, parameter and result becomes `n` scalar lanes, `vload` / `vstore` one access per lane, each primitive its `VecPrim.eval` lane by lane (implemented with §8; until then a compile error `Vec is not supported by the reference wasm emitter`) |
 | lean | `Vector UIntN n`; operations are `Vector.zipWith` / `map` helpers in the model prelude; `from` goes through `BitVec` |
@@ -1691,8 +1738,8 @@ than "missing":
 - Tuple variables, tuple parameters, nested tuples.
 - `Vec` in records, constants, exported signatures or any array other than a local
   (§7.2), and vector arrays behind `&` / `&mut`; variable shift, lane or shuffle indices;
-  signed lane *types* and saturating add/sub (only `mulHiDbl`, `mulHiDblRound` and `sar`
-  read lanes as signed); table lookup (`tbl` / `pshufb`).
+  signed lane *types* (`sar`, `mulHiDbl`, `mulHiDblRound` and the functions whose name ends
+  in `S` read lanes as signed).
 - Run-time CPU feature dispatch; x86 hardware mappings beyond optional.
 - Secrecy-polymorphic user functions; wiping secrets; setting the DIT bit; any claim about
   the timing of machine code.

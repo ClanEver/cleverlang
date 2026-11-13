@@ -1,0 +1,2 @@
+// both operands of `addSat` have one vector type (SPEC-v1 §7.1)
+fun f(a: Vec<U8, 16>, b: Vec<U16, 8>): Vec<U8, 16> = addSat(a, b)

@@ -6,6 +6,7 @@ They are written from the table of §7.1, lane by lane over Python integers, and
 code with the compiler (`Clever/Prim/Vec.lean`). `tests/vec/gen.py` uses the same models
 for its generated per-type programs. Nothing here is derived from `clever run`.
 """
+import functools
 
 
 def mask(b):
@@ -41,6 +42,36 @@ BIN = {
     "mulHiDblRound":
         lambda b, x, y: sat(b, (2 * sgn(b, x) * sgn(b, y) + (1 << (b - 1))) >> b) & mask(b),
 }
+
+# the lanewise functions added on 2026-11-14: signed comparison, minimum and maximum,
+# saturating sum and difference (the `S` forms read the lanes as two's complement)
+BIN.update({
+    "ltS": lambda b, x, y: mask(b) if sgn(b, x) < sgn(b, y) else 0,
+    "min": lambda b, x, y: min(x, y),
+    "max": lambda b, x, y: max(x, y),
+    "minS": lambda b, x, y: min(sgn(b, x), sgn(b, y)) & mask(b),
+    "maxS": lambda b, x, y: max(sgn(b, x), sgn(b, y)) & mask(b),
+    "addSat": lambda b, x, y: min(x + y, mask(b)),
+    "subSat": lambda b, x, y: max(x - y, 0),
+    "addSatS": lambda b, x, y: sat(b, sgn(b, x) + sgn(b, y)) & mask(b),
+    "subSatS": lambda b, x, y: sat(b, sgn(b, x) - sgn(b, y)) & mask(b),
+})
+
+# reductions: (bits, lanes) -> scalar
+RED = {
+    "anyNonZero": lambda b, a: any(x != 0 for x in a),
+    "allNonZero": lambda b, a: all(x != 0 for x in a),
+    "orLanes": lambda b, a: functools.reduce(lambda r, x: r | x, a, 0),
+    "maxLane": lambda b, a: max(a),
+    "minLane": lambda b, a: min(a),
+    "laneMask": lambda b, a: sum(1 << i for i, x in enumerate(a) if x >= 1 << (b - 1)),
+}
+
+
+def blend(b, m, x, y):
+    """Bit by bit: the bit of `x` where the bit of `m` is set, else the bit of `y`."""
+    return [(mi & xi) | ((mi ^ mask(b)) & yi) for mi, xi, yi in zip(m, x, y)]
+
 
 # constant shifts: (bits, x, k) -> lane
 SHIFT = {
@@ -672,3 +703,123 @@ def register(m):
             [[0] * 48, lcg_bytes(53, 48), lcg_bytes(54, 47)],
         ]),
     ]
+
+    # ------------------------------------------------------------------ vec_reduce
+
+    def red(b, n):
+        def f(out, inp):
+            out = list(out)
+            a = ld(inp, 0, b, n)
+            for i, name in enumerate(["anyNonZero", "allNonZero", "orLanes", "maxLane",
+                                      "minLane", "laneMask"]):
+                m.chkidx(len(out), i)
+                out[i] = int(RED[name](b, a))
+            return Out(None, ("out", out))
+        return f
+
+    def red_inputs(b, n):
+        """Random vectors; all zero; all ones; one lane set, one lane clear and one top bit
+        set at every position; the edge lanes; a top bit in every other lane."""
+        size = b * n // 8
+        vs = [of_bytes(b, lcg_bytes(200 + b + n + k, size)) for k in range(3)]
+        vs += [[0] * n, [mask(b)] * n, [1 << (b - 1)] * n, [(1 << (b - 1)) - 1] * n]
+        for i in range(n):
+            vs.append([1 if j == i else 0 for j in range(n)])
+            vs.append([0 if j == i else 3 + j for j in range(n)])
+            vs.append([(1 << (b - 1)) + j if j == i else j for j in range(n)])
+        vs += [edge_vec(b, n, r) for r in range(6)]
+        vs += [[(mask(b) if j % 2 else 5) for j in range(n)],
+               [(mask(b) - j if j % 3 == 0 else 1 + j) for j in range(n)]]
+        return [to_bytes(b, v) for v in vs]
+
+    def find(inp, x):
+        a = ld(inp, 0, 8, 64)
+        mk = RED["laneMask"](8, vbin("eq", 8, a, [x] * 64))
+        return 64 if mk == 0 else (mk & -mk).bit_length() - 1
+
+    def ascii_prefix(inp):
+        for i, x in enumerate(inp):
+            if x >= 128:
+                return i
+        return len(inp)
+
+    cs = []
+    for b, n in ((8, 16), (8, 32), (8, 64), (8, 48), (16, 8), (16, 32), (32, 4), (32, 8),
+                 (64, 2), (64, 8)):
+        ins = red_inputs(b, n)
+        cs.append((f"red{b}x{n}", red(b, n),
+                   [[[0] * 6, i] for i in ins] +
+                   [[[7] * 8, ins[0] + [1, 2]], [[0] * 5, ins[0]], [[0] * 6, ins[0][:-1]]]))
+    b16 = red_inputs(8, 16)
+    cs.append(("any8", lambda inp: RED["anyNonZero"](8, ld(inp, 0, 8, 16)),
+               [[i] for i in b16[:12]] + [[b16[0][:15]]]))
+    w4 = red_inputs(32, 4)
+    cs.append(("all32", lambda inp: RED["allNonZero"](32, ld(inp, 0, 32, 4)), [[i] for i in w4]))
+    h8 = red_inputs(16, 8)
+    cs.append(("max16", lambda inp: RED["maxLane"](16, ld(inp, 0, 16, 8)), [[i] for i in h8]))
+
+    def spread8(inp):
+        a = ld(inp, 0, 8, 16)
+        return max(a) - min(a)
+
+    cs.append(("spread8", spread8, [[i] for i in b16]))
+    hay = lcg_bytes(301, 64)
+    cs.append(("find", find, [[hay, hay[k]] for k in (0, 1, 7, 8, 15, 16, 31, 32, 47, 62, 63)] +
+               [[hay, next(x for x in range(256) if x not in hay)], [[0x80] * 64, 0x80],
+                [[0] * 63 + [0xFF], 0xFF], [hay[:63], hay[0]]]))
+    text = [32 + (x % 95) for x in lcg_bytes(302, 70)]
+    cs.append(("asciiPrefix", ascii_prefix,
+               [[text[:k]] for k in (0, 1, 15, 16, 17, 32, 70)] +
+               [[text[:k] + [v] + text[k + 1:]] for k, v in
+                ((0, 128), (5, 255), (15, 200), (16, 128), (17, 129), (31, 240), (47, 128),
+                 (48, 128), (63, 128), (64, 128), (65, 194), (69, 255))] +
+               [[[200] * 40], [text[:20] + [128, 255] + text[22:40]]]))
+    CASE["vec_reduce"] = cs
+
+    # ------------------------------------------------------------------ vec_minmax
+
+    def minmax(b, n):
+        ops = [B(op, b) for op in ("ltS", "min", "max", "minS", "maxS", "addSat", "subSat",
+                                   "addSatS", "subSatS")]
+        ops.append((lambda a, c: blend(b, a, c, vnot(b, c)), b))
+        ops.append((lambda a, c: blend(b, vbin("lt", b, a, c), a, c), b))
+        return table(b, n, ops)
+
+    def clamp(out, inp, lo, hi):
+        out = list(out)
+        st(out, 0, 8, [min(max(x, lo), hi) for x in ld(inp, 0, 8, 16)])
+        return Out(None, ("out", out))
+
+    def abs_diff(out, inp):
+        out = list(out)
+        st(out, 0, 8, [abs(x - y) for x, y in zip(ld(inp, 0, 8, 16), ld(inp, 16, 8, 16))])
+        return Out(None, ("out", out))
+
+    def blend_bits(out, inp, mk):
+        out = list(out)
+        st(out, 0, 32, blend(32, [mk] * 4, ld(inp, 0, 32, 4), ld(inp, 16, 32, 4)))
+        return Out(None, ("out", out))
+
+    cs = []
+    for name, b, n, seeds, nedge in (("ops8", 8, 16, [401, 402, 403], 6),
+                                     ("ops16", 16, 8, [411, 412, 413], 6),
+                                     ("ops32", 32, 4, [421, 422, 423], 6),
+                                     ("ops64", 64, 2, [431, 432, 433], 6),
+                                     ("wide8", 8, 64, [441, 442], 6),
+                                     ("wide16", 16, 16, [451, 452], 6),
+                                     ("wide64", 64, 8, [461, 462], 6),
+                                     ("bytes48", 8, 48, [471, 472], 6)):
+        size = b * n // 8
+        ins = pairs(b, n, seeds, nedge)
+        cs.append((name, minmax(b, n), calls(11 * size, ins) +
+                   [[[0] * (11 * size - 1), ins[0]], [[0] * (11 * size), ins[0][:-1]]]))
+    r32 = lcg_bytes(481, 32)
+    cs.append(("clamp", clamp, [[[0] * 16, r32, 0, 255], [[0] * 16, r32, 64, 192],
+                                [[0] * 16, r32, 200, 100], [[0] * 16, r32, 128, 128],
+                                [[0] * 16, list(range(120, 136)), 127, 129]]))
+    cs.append(("absDiff", abs_diff, [[[0] * 16, r32], [[0] * 16, [0] * 16 + [255] * 16],
+                                     [[0] * 16, [255] * 16 + [0] * 16],
+                                     [[0] * 16, lcg_bytes(482, 32)]]))
+    cs.append(("bits", blend_bits, [[[0] * 16, r32, k] for k in
+                                    (0, M32, 0x0F0F0F0F, 0x80000001, 0x00FFFF00)]))
+    CASE["vec_minmax"] = cs
