@@ -4189,6 +4189,8 @@ the same algorithm and cutoff on both sides; results checked equal):
 | tree sum, height 24, rayon over `Box` enum | (index links) | 1.28 ms | | 35.2 ms | 3.97 ms | 8.9x | 0.32 |
 | tree sum, height 22, recursive enum (D4) / rayon `Box` enum | 29.0 ms | 2.36 ms | 12.3x | 9.35 ms | 1.18 ms | 7.9x | 2.00 |
 | tree sum, height 24, recursive enum / rayon `Box` enum | 112 ms | 12.8 ms | 8.8x | 48.4 ms | 4.67 ms | 10.4x | 2.73 |
+| the same, height 22, shared `Leaf` cells and slabs (2026-11-13) | 6.11 ms | 0.95 ms | 6.4x | 8.06 ms | 1.19 ms | 6.8x | 0.80 |
+| the same, height 24 (2026-11-13) | 27.6 ms | 3.71 ms | 7.4x | 32.3 ms | 3.92 ms | 8.2x | 0.94 |
 | N-Queens 12 (rows 0-2 parallel) | 3.79 ms | 0.28 ms | 13.5x | 4.01 ms | 0.38 ms | 10.5x | 0.73 |
 | N-Queens 13 | 22.6 ms | 3.30 ms | 6.9x | 23.5 ms | 3.07 ms | 7.7x | 1.07 |
 | N-Queens 14 | 134 ms | 10.4 ms | 12.9x | 132 ms | 10.2 ms | 13.0x | 1.02 |
@@ -4202,7 +4204,14 @@ the build cannot be left out of the exported call, so the time is a tenth of
 (8.8-12.3x) but are 2-3x slower than rayon over `Box` nodes at any thread count: a Clever
 cell is 80 bytes of heap accounting (32-byte header, tag, value, two links) plus the
 allocator's 16-byte prefix, a leaf included, against 32 bytes and no leaf allocation in
-Rust, so the walk touches about 3x the memory; it is a layout cost, not a fork cost. The
+Rust, so the walk touches about 3x the memory; it is a layout cost, not a fork cost.
+Fixed 2026-11-13 (stream `perf`, the last two rows: `bench/forkjoin/run.sh 7`, load 6.0 to
+6.8, under the bench lock): a boxed `Leaf` is the shared immortal cell of its variant
+(§1.7 D4), so the tree is 2^h - 1 cells instead of 2^(h+1) - 1, and native cells come from
+size-class slabs (§2.4 "Allocators"), 64 bytes each with no allocator prefix, laid out in
+allocation order. The walk is now 0.80-0.94x of rayon's time on 1 and 18 threads (it was
+2.0-2.7x), and the bench's heap accounting needs about 1.3 GiB instead of 2.6 GiB. Single-thread
+time fell 4.1-4.7x; the other rows are unchanged within noise. The
 other large gap is not the runtime but the algorithm: rayon's
 `par_sort_unstable` (pattern-defeating quicksort, in-place) is 4.1x faster than the
 top-down mergesort both sides run. `CLEVER_SLACK` was swept (1, 2, 4, 8, 16, 32, 64): 1-2

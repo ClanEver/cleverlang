@@ -3,8 +3,8 @@
 // so the runtime's own grain and an explicit cutoff can be compared. bench/forkjoin/run.sh
 // drives them against Rust rayon.
 
-// the enum tree of height 24 is 32M cells (leaves included) of 80 bytes each in the heap
-// accounting (SPEC-v3 §2.4)
+// the enum tree of height 24 is 16M cells of 80 bytes each in the heap accounting (SPEC-v3
+// §2.4; a leaf is its variant's shared immortal cell)
 @limits(heap = 4096 MiB)
 
 // ---- Fibonacci: one parallel `let` per call above `cut` (fork overhead) ----
