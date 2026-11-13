@@ -193,6 +193,43 @@ def drainFunc (tb : Tables) : Func :=
       emit (.block "drain_end" [.loop "drain" body])
     | _ => pure ()
 
+/-! ## Shared cells of payload-free variants
+
+A boxed field whose value is a variant without fields (`Leaf`, `Nil`) needs no block of its
+own: the value is its tag and zeros (SPEC-v3 §1.3), the same every time, and a cell's
+contents are never written (§1.7 D4: payloads are `val`). So for each such variant of a cell
+type that is an enum, the module has one immortal cell `clv$nil$<cell>$<variant>` (a data
+segment: the 32-byte header with `rc = 2^62`, then the value), and building a boxed field
+stores its address when the field's tag is that variant's, instead of `halloc`. Sharing,
+releasing and reading an immortal cell work as for any cell (`clv$cell$rel` and
+`clv$buf$share` leave it alone), so only the accounting differs: such a field costs
+nothing (SPEC-v3 §2.4). -/
+
+def nilSegName (cell v : Nat) : String := s!"clv$nil${cell}${v}"
+
+/-- The payload-free variants of the cell type `ct` with their tags and shared cells. -/
+def nilCells (tb : Tables) (ct : Ty) : List (Nat × String) :=
+  match tb.cells.idxOf? ct, tb.env.enumDef? ct with
+  | some id, some d =>
+    d.variants.zipIdx.filterMap fun (vd, k) =>
+      if vd.fields.isEmpty then some (vd.discr, nilSegName id k) else none
+  | _, _ => []
+
+/-- The data segments of those shared cells. -/
+def nilDatas (tb : Tables) : List DataSeg :=
+  tb.cells.zipIdx.flatMap fun (ct, id) =>
+    match tb.env.enumDef? ct with
+    | some d =>
+      let size := Core.Ty.sizeOf tb.env ct
+      let tw := d.tagWidth.bytes
+      d.variants.zipIdx.filterMap fun (vd, k) =>
+        if vd.fields.isEmpty then
+          let tag := (List.range size).map fun i =>
+            if i < tw then UInt8.ofNat ((vd.discr >>> (8 * i)) % 256) else 0
+          some { name := nilSegName id k, bytes := immortalHeader 0 ++ tag.toArray, align := 16 }
+        else none
+    | none => []
+
 /-- Every function of this module for the types of `tb`. -/
 def funcs (tb : Tables) : List Func :=
   tb.heap.flatMap (fun t => [relFunc tb t, shareFunc tb t, dropFunc' tb t]) ++

@@ -727,6 +727,18 @@ pinned in `tests/perf/expect/checks.toml` (14 trap sites without the facts, 9 wi
   dispatching on the tag. Construction evaluates the fields left to right (a boxed one into
   a temporary), then allocates the cells in field order (`halloc(32 + size)`, count 1, the
   value moved in), then writes tag and fields. A record holding a heap enum is a heap record.
+- **Shared cells of payload-free variants** (stream `perf`, 2026-11-13). A boxed field whose
+  value is a variant without fields (`Leaf`, `Nil`, `Empty`) gets no block: such a value is its
+  tag and zeros (§1.3), always the same, and a cell is never written after construction
+  (payloads are `val`). The module has one immortal cell per payload-free variant of each
+  cell type (`clv$nil$<cell>$<variant>`, a data segment: the §2.4 header with `rc = 2^62`, then
+  the value), and construction tests the boxed temporary's tag and stores that cell's address
+  instead of `halloc`ing (`HeapEnum.nilCells`). Sharing, releasing (`clv$cell$rel`) and reading
+  it are those of any immortal block, so the only observable change is the accounting: such a
+  field costs nothing (a tree of `n` nodes is `n - 1` cells, not `2n`; a list of `n` conses
+  `n - 1`). Tested on every target by `adt_rec_nil` (the `out of memory` point of a list
+  under a 1 MiB limit pins the accounting; tags 1 and 2 between payload variants; shares,
+  equality and `Show` of shared cells) and all the `adt_rec_*` cases.
 - **Iterative drops (§2.4).** Releasing a value pushes each boxed cell whose count reaches 0
   on a worklist threaded through the cells' `flags` words (the content type's number in the
   `cap` word); `clv$cells$drain` pops, releases the contents (pushing their cells) and frees,
@@ -765,7 +777,7 @@ pinned in `tests/perf/expect/checks.toml` (14 trap sites without the facts, 9 wi
   and `?` move the payload out (§1.8 D4). Tested on interp, C, wasm-c, JS and the Lean model
   (`tests/cases/adt_heap_opt`). Not built: `?.` on a heap optional *field* (`r.a?.len` is the
   error `cannot move field a`; match it first), and heap optionals at the host boundary.
-- Tests: `adt_rec_{list,tree,expr,deep,laws}`, `adt_heap_fields`, `err_adt_rec_*` (models in
+- Tests: `adt_rec_{list,tree,expr,deep,laws,nil}`, `adt_heap_fields`, `err_adt_rec_*` (models in
   `tools/expects/data.py`); `err_heap_record_enum` became the positive `adt_heap_fields`.
 
 ---
@@ -1002,10 +1014,24 @@ memory` point of a request never depends on earlier failed requests. The host's
 obligation to call `clv_reset` is printed in the header and listed in the trust report.
 
 **Allocators.** C: `runtime/clever_heap.h` (printed into every unit that allocates, after
-`#define CLV_HEAP_LIMIT`) on `calloc`/`free` with the abstract
+`#define CLV_HEAP_LIMIT`) with the abstract
 accounting in a counter that belongs to the current task (one counter per task and actor
 under `concurrency`, §10.2; a single global otherwise: there is no allocation in parallel
-regions, §2.3). wasm-c: the same file compiled freestanding with size-class free lists
+regions, §2.3). Native blocks of 1 to 512 bytes come from **size-class slabs** (stream
+`perf`, 2026-11-13): class `c = (size - 1) / 16` takes exactly `16 (c + 1)` bytes with no
+prefix (the class gives `cost(size)` at free); at the first such allocation the unit reserves
+address space without backing store (`mmap`, `PROT_NONE`), one span of `2^k >= limit` bytes
+per class, so a block's class is its offset in the reservation shifted by `k`; a class bumps
+through its span, mapped readable and writable 1 MiB at a time, and reuses its freed blocks
+first (a list threaded through their first word; a reused block is zeroed again), so a class
+never outgrows its span (its live blocks cost more than they take). Larger blocks, every
+block of a unit whose tasks run on several threads (`CLV_HEAP_TASKS`: the lists are not
+shared), a build under AddressSanitizer or MemorySanitizer (so the sanitized differential
+builds keep checking every block), a heap limit above 512 GiB, a host without anonymous `mmap` (`-std=c11` on glibc),
+or a failed reservation use `calloc`/`free` with the size in a 16-byte prefix. Slabs never
+return memory to the system. A recursive-enum cell of 64 bytes takes 64 bytes instead of
+calloc's 80, and allocation and free are a few instructions; programs see nothing (the
+accounting is unchanged). wasm-c: the same file compiled freestanding with size-class free lists
 (powers of two from 32 bytes) over `__builtin_wasm_memory_grow`; its region starts at the
 end of linear memory at the first allocation, so buffers a host placed above
 `__heap_base` before calling in are never reused; with `--heap=host` (Substrate) it calls the imports

@@ -11,7 +11,7 @@ assumed    host obligations         3 exports: valid, non-overlapping buffers; d
            intrinsics               6: the instruction computes its reference body (tests/hw)
 trusted    C compiler               the host's C compiler (identity left out: --no-env)
            runtimes                 clever_heap.h
-           libc                     calloc and free
+           libc                     calloc, free, mmap and mprotect
            CPU                      executes the instructions as documented
 
 function mix  (lib/crypto/blake2b.clv:47)

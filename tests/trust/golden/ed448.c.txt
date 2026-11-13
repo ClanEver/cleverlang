@@ -11,7 +11,7 @@ assumed    host obligations         2 exports: valid, non-overlapping buffers; d
 trusted    C compiler               the host's C compiler (identity left out: --no-env)
            C semantics              signed conversion and `>>` are two's complement (clang)
            runtimes                 clever_heap.h
-           libc                     calloc and free
+           libc                     calloc, free, mmap and mprotect
            CPU                      executes the instructions as documented
 
 function Ed448Fp.condSub  (lib/crypto/ed448.clv:3497)

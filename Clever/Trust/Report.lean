@@ -528,7 +528,7 @@ def rows (i : Input) (statuses : List (String × String × List String)) : List 
   let runtimes := (if heap then [if i.host.trapReturn || i.host.heapHost then "clever_heap_host.h" else "clever_heap.h"] else []) ++ (if par then ["clever_rt.c"] else [])
   unless runtimes.isEmpty do
     tr := tr ++ [("runtimes", ", ".intercalate runtimes)]
-  if heap && i.route == .c then tr := tr ++ [("libc", "calloc and free")]
+  if heap && i.route == .c then tr := tr ++ [("libc", "calloc, free, mmap and mprotect")]
   if heap && i.host.heapHost then
     tr := tr ++ [("host allocator", "ext_allocator_malloc_version_1 / ext_allocator_free_version_1 return usable, disjoint blocks")]
   if i.route != .c then

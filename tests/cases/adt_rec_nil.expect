@@ -1,0 +1,36 @@
+>>> fits 0
+0
+>>> fits 1
+0
+>>> fits 2
+1
+>>> fits 13107
+85890171
+>>> fits 13108
+85903278
+>>> fits 13109
+trap: out of memory
+>>> fits 20000
+trap: out of memory
+>>> shapes 0 true
+211
+>>> shapes 0 false
+111
+>>> shapes 1 true
+2311
+>>> shapes 7 true
+234056706411
+>>> shapes 7 false
+134056706411
+>>> shapes 40 true
+10756311148902346095
+>>> moved true
+"Sh.Pair(Sh.Halt, Sh.Wrap(1, Sh.Halt))"
+>>> moved false
+"Sh.Pair(Sh.Stop, Sh.Wrap(1, Sh.Stop))"
+>>> nils 0
+0
+>>> nils 1
+106
+>>> nils 100000
+10600000

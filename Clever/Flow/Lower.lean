@@ -1766,19 +1766,38 @@ partial def aggInto (e : Core.Expr) (dst : Addr) (isFresh : Bool) : M Unit := do
       let tmp ← allocaTy t "enm"
       let ta : Addr := { base := tmp }
       emit (.memset ta 0 size)
-      let mut boxes : Array (Nat × Operand × Nat) := #[]
+      let mut boxes : Array (Nat × Operand × Nat × Ty) := #[]
       for ((fe, o), fd) in (fields.zip offs).zip vd.fields do
         if fd.boxed then
           let bt ← allocaTy fe.ty "box"
           elemInto fe { base := bt } true
-          boxes := boxes.push (o, bt, ← sizeOf fe.ty)
+          boxes := boxes.push (o, bt, ← sizeOf fe.ty, fe.ty)
         else elemInto fe (addOffset ta o) true
-      for (o, bt, sz) in boxes do
-        let c ← fresh .ptr "cell"
-        emit (.halloc c (.imm .w64 (Heap.offData + sz)) 16)
-        emit (.store .w64 { base := .local c, offset := Heap.offRc } (.imm .w64 1))
-        if sz > 0 then emit (.memcpy { base := .local c, offset := Heap.offData } { base := bt } sz)
-        emit (.store .w64 (addOffset ta o) (.local c))
+      for (o, bt, sz, ft) in boxes do
+        let alloc (c : LocalId) : M Unit := do
+          emit (.halloc c (.imm .w64 (Heap.offData + sz)) 16)
+          emit (.store .w64 { base := .local c, offset := Heap.offRc } (.imm .w64 1))
+          if sz > 0 then
+            emit (.memcpy { base := .local c, offset := Heap.offData } { base := bt } sz)
+        let nils := HeapEnum.nilCells (← read).heapTb ft
+        if nils.isEmpty then
+          let c ← fresh .ptr "cell"
+          alloc c
+          emit (.store .w64 (addOffset ta o) (.local c))
+        else
+          -- a payload-free variant goes in its shared immortal cell (`Flow/HeapEnum.lean`)
+          let fd ← enumDef ft
+          let fw := wOf fd.tagWidth
+          let tag ← fresh (.bv fw) "btag"
+          emit (.load tag fw { base := bt })
+          let c ← fresh .ptr "cell" (mutable := true)
+          let mut chain ← (·.2) <$> collect (alloc c)
+          for (discr, seg) in nils.reverse do
+            let isNil ← bin .eq fw (.local tag) (.imm fw discr) "isnil"
+            let shared ← dataPtr seg
+            chain := [.ite isNil [.mov c shared] chain]
+          chain.forM emit
+          emit (.store .w64 (addOffset ta o) (.local c))
       let tw := wOf d.tagWidth
       emit (.store tw ta (.imm tw vd.discr))
       if size > 0 then emit (.memcpy dst ta size)
@@ -2766,7 +2785,8 @@ def lowerProgramWith (p : Core.Program) (unroll : Bool := false) (unrollInnermos
     let extra := Heap.helpers sites.size ++ (if hostAbi then Heap.abiFuncs else []) ++
       (if crosses then Heap.taskHelpers else []) ++
       (if ctx.heapTb.heap.isEmpty then [] else HeapEnum.funcs ctx.heapTb)
-    datas := datas ++ [Heap.emptyData] ++ ctx.lits.map (fun (bs, n) => Heap.litData n bs)
+    datas := datas ++ [Heap.emptyData] ++ ctx.lits.map (fun (bs, n) => Heap.litData n bs) ++
+      HeapEnum.nilDatas ctx.heapTb
     fs := fs ++ (extra.map fun g => (g, ({} : Notes))).toArray
     sites := sites.push site
   let limits : Clever.Flow.Limits :=

@@ -1030,6 +1030,44 @@ def register(m):
         ]
         CASE["adt_rec_deep"] = [(fn, f, [[0], [1], [10], [3000]]) for fn, f in DEEP]
 
+        # ---------------------------------------------------------- adt_rec_nil
+        # A boxed payload-free variant is a shared immortal cell (SPEC-v3 §2.4): a list of n
+        # conses holds n - 1 cells of cost(32 + 24) = 80 bytes against the 1 MiB limit.
+        def nil_fits(n):
+            if max(n - 1, 0) * 80 > 1 << 20:
+                raise Trap("out of memory")
+            return n * (n - 1) // 2 % W64
+
+        STOP, HALT = ("Stop",), ("Halt",)
+
+        def sh_code(s):
+            if s[0] == "Wrap":
+                return (10 * sh_code(s[2]) + 3 + s[1]) % W64
+            if s[0] == "Pair":
+                return (100 * sh_code(s[1]) + sh_code(s[2]) + 4) % W64
+            return 1 if s == STOP else 2
+
+        def sh_mk(n, halt):
+            s = HALT if halt else STOP
+            for i in range(n):
+                s = ("Pair", s, STOP if i % 2 == 0 else HALT) if i % 3 == 2 else ("Wrap", i % 5, s)
+            return s
+
+        def sh_shapes(n, halt):
+            s, u = sh_mk(n, halt), sh_mk(n, not halt)
+            return (sh_code(s) * 100 + 1 + (0 if n > 0 and s == u else 10)) % W64
+
+        def sh_moved(halt):
+            v = "Sh.Halt" if halt else "Sh.Stop"
+            return q(f"Sh.Pair({v}, Sh.Wrap(1, {v}))")
+
+        CASE["adt_rec_nil"] = [
+            ("fits", nil_fits, [[0], [1], [2], [13107], [13108], [13109], [20000]]),
+            ("shapes", sh_shapes, [[0, True], [0, False], [1, True], [7, True], [7, False], [40, True]]),
+            ("moved", sh_moved, [[True], [False]]),
+            ("nils", lambda n: n * 106 % W64, [[0], [1], [100000]]),
+        ]
+
         # ---------------------------------------------------------- adt_heap_fields
         def hf_mk(k):
             if k % 3 == 0:

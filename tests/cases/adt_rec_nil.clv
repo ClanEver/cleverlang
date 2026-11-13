@@ -1,0 +1,89 @@
+// Payload-free variants in boxed fields (SPEC-v3 §1.7 D4, §2.4): a boxed `Nil`, `Stop` or
+// `Halt` is the variant's one shared immortal cell, not a block of its own. Building,
+// reading, sharing, moving out and dropping such fields behave as for any cell; only the
+// accounting differs: the shared cells cost nothing, so `fits` builds one cell more under
+// the same limit than when every boxed field had its own block.
+
+@limits(heap = 1 MiB)
+
+enum List { Nil, Cons(val head: U64, val tail: List) }
+
+// two payload-free variants (tags 1 and 2) between variants with payloads
+@derive(Eq, Show)
+enum Sh { Wrap(val k: U32, val inner: Sh), Stop, Halt, Pair(val a: Sh, val b: Sh) }
+
+fun chain(n: U64): List {
+  var l = List.Nil
+  for (i in 0u64 until n) { l = List.Cons(i, l) }
+  l
+}
+
+fun total(l: &List, n: U64): U64 {
+  var s = 0u64
+  var cur = l.share()
+  for (i in 0u64 until n + 1u64) {
+    val c = cur.share()
+    when (c) {
+      List.Nil -> break
+      is List.Cons -> {
+        s = s +% c.head
+        cur = c.tail.share()
+      }
+    }
+  }
+  s
+}
+
+// a list of `n` conses is the outer value, n - 1 cells of 80 bytes (32 + 24 requested) and
+// the shared `Nil`: 13108 conses fit in 1 MiB, 13109 do not (13108 with a block per `Nil`)
+export fun fits(n: U64): U64 {
+  val l = chain(n)
+  total(l, n)
+}
+
+fun code(s: &Sh): U64 = when (s) {
+  is Sh.Wrap -> 10u64 *% code(s.inner) +% 3u64 +% s.k.toU64()
+  Sh.Stop -> 1u64
+  Sh.Halt -> 2u64
+  is Sh.Pair -> 100u64 *% code(s.a) +% code(s.b) +% 4u64
+}
+
+fun mk(n: U64, halt: Bool): Sh {
+  var s = if (halt) Sh.Halt else Sh.Stop
+  for (i in 0u64 until n) {
+    s = if (i % 3u64 == 2u64) Sh.Pair(s, if (i % 2u64 == 0u64) Sh.Stop else Sh.Halt)
+    else Sh.Wrap((i % 5u64).truncU32(), s)
+  }
+  s
+}
+
+// built, walked, shared and compared; the shares are dropped at the end
+export fun shapes(n: U64, halt: Bool): U64 {
+  val s = mk(n, halt)
+  val t = s.share()
+  val u = mk(n, !halt)
+  val same = if (s == t) 1u64 else 0u64
+  val differ = if (n > 0u64 && s == u) 0u64 else 10u64
+  code(t) *% 100u64 +% same +% differ
+}
+
+// a boxed payload-free field shared out of an owned value, then wrapped twice
+export fun moved(halt: Bool): String {
+  val w = Sh.Wrap(7u32, if (halt) Sh.Halt else Sh.Stop)
+  val inner = when (w) {
+    is Sh.Wrap -> w.inner.share()
+    else -> Sh.Stop
+  }
+  val again = Sh.Pair(inner.share(), Sh.Wrap(1u32, inner))
+  "$again"
+}
+
+// values whose boxed fields are all payload-free, built and dropped in a loop
+export fun nils(n: U64): U64 {
+  var c = 0u64
+  for (i in 0u64 until n) {
+    val p = Sh.Pair(Sh.Stop, Sh.Halt)
+    c = c +% code(p)
+  }
+  c
+}

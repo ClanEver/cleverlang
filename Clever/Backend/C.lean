@@ -809,8 +809,10 @@ def emitFunc (mc : MCtx) (cname : String) (f : Func) : Except String (List Strin
     return [hdr, sig ++ " {", Prim.Hw.cond i] ++ i.body ps (retTyName f.results) ++
       ["#else"] ++ reference ++ ["#endif", "}", ""]
 
-/-- The heap runtime (`runtime/clever_heap.h`, SPEC-v3 §2.4), printed into every unit that
-allocates, after its limit. -/
+/-- The heap runtime (`runtime/clever_heap.h`, SPEC-v3 §2.4: size-class slabs and calloc
+natively, calloc under sanitizers, free lists on wasm32), printed into every unit that allocates, after its limit.
+Lake does not track the file: a change to it needs a change here (or a clean build of this
+module) to reach the binary. -/
 def heapRuntime : String := include_str "../../runtime/clever_heap.h"
 
 def heapPrelude (m : Flow.Module) : List String :=
