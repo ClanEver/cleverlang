@@ -6,7 +6,10 @@
 #    commands, expiry, lists, errors) on the interpreter, natively and on wasm, read whole
 #    and in pieces of 5 bytes, against the recorded transcripts;
 # 3. natively over TCP on localhost (skipped when the server cannot listen): a client that
-#    sends a 1 MiB value and 1000 pipelined commands in pieces of 7 bytes.
+#    sends a 1 MiB value and 1000 pipelined commands in pieces of 7 bytes, and a session over
+#    300 keys checked against a model (pipelined batches, multi-key commands, KEYS, SCAN,
+#    QUIT behind waiting replies, clients leaving with replies in flight), on one loop, on
+#    3 loops sharing the locked stripes (--threads 3) and on 3 shards (--shards 3).
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 CLEVER=${CLEVER:-.lake/build/bin/clever}
@@ -75,14 +78,23 @@ for attempt in 1 2 3; do
       fi
       kill $server; wait $server 2>/dev/null || true
     done
-    # the I/O loops and the data loop: the same client against --threads 3
-    rm -f "$OUT/thr.err"
-    CLEVER_THREADS=5 "$OUT/kv" --port $port --seed 4 --threads 3 > /dev/null 2> "$OUT/thr.err" &
+    # the shard-spanning session against one loop, then the same clients against 3 shards
+    rm -f "$OUT/one.err"
+    "$OUT/kv" --port $port --seed 5 > /dev/null 2> "$OUT/one.err" &
     server=$!
-    for _ in $(seq 100); do grep -q listening "$OUT/thr.err" 2>/dev/null && break; sleep 0.05; done
-    python3 $K/tests/client.py $port || { kill $server; fail "the TCP client's replies differ with --threads 3"; }
+    for _ in $(seq 100); do grep -q listening "$OUT/one.err" 2>/dev/null && break; sleep 0.05; done
+    python3 $K/tests/client.py $port shards || { kill $server; fail "the shard session differs on one loop"; }
     kill $server; wait $server 2>/dev/null || true
-    tcp="ok (one loop and --threads 3; the append-only file replayed)"
+    for mode in threads shards; do
+      rm -f "$OUT/thr.err"
+      CLEVER_THREADS=4 "$OUT/kv" --port $port --seed 4 --$mode 3 > /dev/null 2> "$OUT/thr.err" &
+      server=$!
+      for _ in $(seq 100); do grep -q listening "$OUT/thr.err" 2>/dev/null && break; sleep 0.05; done
+      python3 $K/tests/client.py $port || { kill $server; fail "the TCP client's replies differ with --$mode 3"; }
+      python3 $K/tests/client.py $port shards || { kill $server; fail "the multi-key session differs with --$mode 3"; }
+      kill $server; wait $server 2>/dev/null || true
+    done
+    tcp="ok (one loop, 3 loops on the locked stripes, 3 shards; the append-only file replayed)"
     break
   fi
   wait $server 2>/dev/null || true

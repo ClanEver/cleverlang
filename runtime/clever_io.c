@@ -3,7 +3,7 @@
  * this file and an entry point to the program's C). Each function receives the address of
  * its capability's model value and keeps it up to date, as the interpreter's host functions
  * do (Clever/Flow/Interp.lean, `ioCall`): OutLog {stream, bytes, lines}, InPos {stream, pos},
- * ClockAt {next}, RngAt {next}, each field a little-endian 64-bit word.
+ * ClockAt {next, stream}, RngAt {next}, each field a little-endian 64-bit word.
  *
  * Clock and randomness: with CLEVER_CLOCK=T set, the n-th reading is T + n; with
  * CLEVER_SEED=S set, the n-th random word is SplitMix64 of S + (n + 1) * 0x9E3779B97F4A7C15
@@ -599,5 +599,12 @@ uint64_t clever_net_pair(uint8_t *net) {
   if (clv_net_mode == 1) return 0;
   int sv[2];
   if (socketpair(AF_UNIX, SOCK_STREAM, 0, sv) != 0) return 0;
+  /* room for a loop iteration's traffic between two threads: the default buffers (8 KiB
+     on macOS) split a batch of pipelined commands into many writes and wake-ups */
+  for (int i = 0; i < 2; i++) {
+    int sz = 4 << 20;
+    setsockopt(sv[i], SOL_SOCKET, SO_SNDBUF, &sz, sizeof sz);
+    setsockopt(sv[i], SOL_SOCKET, SO_RCVBUF, &sz, sizeof sz);
+  }
   return ((uint64_t)sv[0] + 1) << 32 | ((uint64_t)sv[1] + 1);
 }

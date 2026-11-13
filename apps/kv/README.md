@@ -8,7 +8,8 @@ loop. The runtime underneath is the standard `Net`, `Clock`, `Fs` and `Rng` capa
 ```sh
 clever c apps/kv/main.clv --exe -o kv          # or: clang -O3 kv.c runtime/clever_rt.c -lpthread
 CLEVER_THREADS=2 ./kv --port 6379              # one event loop
-CLEVER_THREADS=6 ./kv --port 6379 --threads 4  # 4 I/O loops and a data loop
+CLEVER_THREADS=5 ./kv --port 6379 --threads 4  # 4 loops on one key space of 16 locked stripes
+CLEVER_THREADS=5 ./kv --port 6379 --shards 4   # 4 loops, each owning a shard of the keys
 ./kv --aof appendonly.aof                      # with an append-only file, replayed at start
 ```
 
@@ -31,7 +32,9 @@ needs one thread per loop plus one.
 | `cmd.clv` | the commands |
 | `cmd_laws.clv` | laws of the glob matcher and the integer parser |
 | `server.clv` | connection buffers, reading, flushing, running a batch of commands |
-| `main.clv` | arguments, the single loop, the I/O loops and the data loop, the append-only file |
+| `main.clv` | arguments, the single loop, starting the multi-loop modes, the append-only file |
+| `stripes.clv` | `--threads N`: the `locked class Stripe` (SPEC-v3 §10.12), 16 stripes, commands over them, the loop |
+| `shards.clv` | `--shards N`: share-nothing loops, routing by key, frames between loops, replies in order |
 | `test.sh` | the suite's section: laws, `@noabort`, an oracle session on three hosts, TCP on localhost |
 
 ## Commands
@@ -55,8 +58,22 @@ SCAN) is slot order: a function of the seed and the operations, the same for the
 
 **Loops.** One loop: a poller over the listener and every connection; a readable
 connection is read once, all complete commands are run, the replies go out in one send.
-With `--threads N` the I/O loops forward complete command batches as frames over local
-socket pairs to the data loop, which owns the table; nothing is shared between threads.
+
+`--threads N`: N loops on the executor's threads. Loop 0 accepts the connections and deals
+them out in turn (the handle goes over a local socket pair); each loop runs its own
+connections' commands itself, on one key space of 16 stripes, each a `Locked<Stripe>` holding
+a `Table` (SPEC-v3 §10.12: a member call takes the stripe's lock, runs on this thread, makes
+the stripe's heap values unique and unlocks). A command of one key takes one lock; MGET,
+MSET, DEL, UNLINK and EXISTS take each key's stripe in turn (not atomic over stripes),
+DBSIZE, FLUSHALL, KEYS and SCAN every stripe in turn, RENAME over two stripes takes the key
+out of one and sets it in the other. No loop waits for another unless both want one stripe.
+
+`--shards N`: share-nothing. Loop k owns the keys whose shard hash is k and the connections
+dealt to it; a command of another shard's key goes to that loop in one frame per loop
+iteration over a mesh of socket pairs, its reply waits in a slot, and a connection's replies
+go out, in order, once none is waiting. Commands of one connection on keys of different
+shards run in parallel (as Redis Cluster pipelines); RENAME over two shards is refused with
+CROSSSLOT.
 
 ## What is proven or tested
 
@@ -147,3 +164,27 @@ configuration, as io-threads 1 is Valkey's. The loop spends ~99% of its samples 
 `send` and `kevent` at P1 and ~72% at P16; the Clever code (parsing ~11%, `set` ~8%, the
 probe ~5% at P16) is not the bottleneck. LPUSH's worst case (16-20 ms) is the arena of a
 10-million-element list doubling.
+
+### Multi-core (2026-11-13, this Mac, memtier_benchmark)
+
+`memtier_benchmark -t 8 -c 25` (200 connections), 1,000,000 keys of 32-byte values loaded
+first, 1:10 and 1:1 SET:GET, one command at a time and 16 pipelined, 15 s, two rounds (best
+shown; the rounds differ by up to 25%: the 18-core host runs the client and the server, and
+its load was 7 to 12.7, mostly the benchmark itself). Garnet 2.2.11 (`osx-arm64` build,
+defaults: every core), Valkey 9.1.3 (`--io-threads 1`, its best here). ops/s, p99 ms.
+
+| | 1:10, P1 | 1:10, P16 | 1:1, P1 | 1:1, P16 |
+|---|---|---|---|---|
+| Garnet | 104k 2.29 | 1.61M 2.32 | 102k 2.34 | 1.64M 2.21 |
+| Valkey | **204k** 1.47 | 1.77M 3.01 | 201k 1.52 | 1.53M 3.74 |
+| kv, one loop | 199k 1.76 | 2.10M 2.94 | **208k** 1.42 | 2.08M 2.98 |
+| kv, `--threads 4` | 181k 1.70 | 2.34M **1.85** | 184k 1.66 | 2.30M **1.75** |
+| kv, `--shards 2` | 175k 1.90 | **2.47M** 2.11 | 186k 1.63 | **2.45M** 2.01 |
+
+On this host the loopback network is the limit near 2.5M ops/s: with `--threads 8` kv used
+2.4 of its 8 cores and memtier 2.9 of its 8, and `--threads 2` to `8` all gave 2.3-2.6M. So
+these numbers do not show how the multi-loop modes scale; Garnet's published and measured
+multi-core figures are from Linux (5.5M on 8 cores in an OrbStack VM, which this host's
+benchmark rule does not count). Before replies were held until a connection's whole batch
+was answered, `--shards 4` broke each batch into pieces and fell to 245k at P16; before loop 0
+dealt the connections, four loops racing for the listener took 147, 45, 8 and 0 of 200.
