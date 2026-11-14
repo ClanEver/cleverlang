@@ -142,6 +142,12 @@ def constVal (p : Program) (x : String) : R Value :=
   | some c => if scalar c.value then .ok c.value else .err
   | none => .err
 
+/-- The value of a `return` that ends a statement list. -/
+def lastRet? (ss : List Stmt) : Option Expr :=
+  match ss.getLast? with
+  | some (.ret _ v) => some v
+  | _ => none
+
 mutual
 
 /-- Evaluate an expression: its value and the locals after it. -/
@@ -221,22 +227,28 @@ def evals : Nat → Program → VEnv → List Expr → R (List Value × VEnv)
     let (vs, ρ2) ← evals n p ρ1 es
     pure (v :: vs, ρ2)
 
-/-- Call arguments left to right: by value, or a shared borrow of a local or a constant
-(its value: it cannot change during the call). -/
+/-- Call arguments left to right. -/
 def evalArgs : Nat → Program → VEnv → List CallArg → R (List Value × VEnv)
   | 0, _, _, _ => .err
   | _ + 1, _, ρ, [] => .ok ([], ρ)
   | n + 1, p, ρ, a :: as => do
-    let (v, ρ1) ← match a with
-      | .val e | .refTemp e => eval n p ρ e
-      | .ref (.var _ x _) =>
-        match ρ.lookup x with
-        | some v => .ok (v, ρ)
-        | none => .err
-      | .ref (.const _ x) => do let v ← constVal p x; pure (v, ρ)
-      | _ => .err
+    let (v, ρ1) ← evalArg n p ρ a
     let (vs, ρ2) ← evalArgs n p ρ1 as
     pure (v :: vs, ρ2)
+
+/-- One argument: by value, or a shared borrow of a local or a constant (its value: it
+cannot change during the call). -/
+def evalArg : Nat → Program → VEnv → CallArg → R (Value × VEnv)
+  | 0, _, _, _ => .err
+  | n + 1, p, ρ, a =>
+    match a with
+    | .val e | .refTemp e => eval n p ρ e
+    | .ref (.var _ x _) =>
+      match ρ.lookup x with
+      | some v => .ok (v, ρ)
+      | none => .err
+    | .ref (.const _ x) => do let v ← constVal p x; pure (v, ρ)
+    | _ => .err
 
 /-- Call `f` on argument values: its parameters bound, its `requires` checked in order (a
 false one traps), then its body. -/
@@ -271,11 +283,11 @@ def evalBody : Nat → Program → VEnv → Expr → R (Value × VEnv)
   | n + 1, p, ρ, body =>
     match body with
     | .block _ ss r =>
-      match ss.getLast? with
-      | some (.ret _ v) => do
+      match lastRet? ss with
+      | some v => do
         let ρ1 ← execs n p ρ ss.dropLast
         eval n p ρ1 v
-      | _ => do
+      | none => do
         let ρ1 ← execs n p ρ ss
         eval n p ρ1 r
     | e => eval n p ρ e

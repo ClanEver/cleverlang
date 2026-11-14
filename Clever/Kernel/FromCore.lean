@@ -1,5 +1,6 @@
 import Clever.Core.Core
 import Clever.Kernel.Term
+import Clever.Kernel.CoreSem
 
 /-!
 # Clever.Kernel.FromCore — elaborated Core to kernel terms (SPEC-v3 §9.2, §9.6)
@@ -217,6 +218,11 @@ def mergeEnv (c : Tm .bool) (ea eb : List (String × KT)) :
     let r ← mergeEnv c ea eb rest
     pure ((n, m) :: r)
 
+/-- The bounds of a `for` when both are literals. -/
+def litBounds? : Expr → Expr → Option (Nat × Nat)
+  | .lit _ a, .lit _ b => some (a, b)
+  | _, _ => none
+
 /-- The translation is a structural recursion on a budget that bounds its nesting depth (not
 its work); no program of the corpus comes near it. -/
 def fuel : Nat := 100000
@@ -346,24 +352,30 @@ def argVals : Nat → Ctx → String → List CallArg → M (List KT)
   | 0, _, _, _ => tooDeep
   | _ + 1, _, _, [] => pure []
   | n + 1, cx, callee, a :: as => do
-    let v ← match a with
-      | .val e | .refTemp e => do
-        let some v ← expr n cx e | refuse "unit argument"
-        record v
-        pure v
-      -- a shared borrow of a scalar is its value (it cannot change during the call)
-      | .ref (.var ty x mode) => do
-        if mode == .refMut then refuse s!"`&mut` arguments (call of {callee})"
-        let _ ← tyOf ty
-        lookupVar x
-      | .ref (.const ty x) => do
-        let _ ← tyOf ty
-        match cx.prog.findConst? x with
-        | some c => constValue c.value
-        | none => throw s!"kernel translation: unknown constant {x}"
-      | _ => refuse s!"borrowed arguments other than scalars (call of {callee})"
+    let v ← argVal n cx callee a
     let vs ← argVals n cx callee as
     pure (v :: vs)
+
+/-- One argument: by value (its trap is an effect), or a shared borrow of a scalar local or
+constant, which is its value (it cannot change during the call). -/
+def argVal : Nat → Ctx → String → CallArg → M KT
+  | 0, _, _, _ => tooDeep
+  | n + 1, cx, callee, a =>
+    match a with
+    | .val e | .refTemp e => do
+      let some v ← expr n cx e | refuse "unit argument"
+      record v
+      pure v
+    | .ref (.var ty x mode) => do
+      if mode == .refMut then refuse s!"`&mut` arguments (call of {callee})"
+      let _ ← tyOf ty
+      lookupVar x
+    | .ref (.const ty x) => do
+      let _ ← tyOf ty
+      match cx.prog.findConst? x with
+      | some c => constValue c.value
+      | none => throw s!"kernel translation: unknown constant {x}"
+    | _ => refuse s!"borrowed arguments other than scalars (call of {callee})"
 
 /-- Unfold a call: arguments are evaluated in order (their traps are effects), then the
 callee's `requires` (each traps when false), then its body. -/
@@ -404,11 +416,11 @@ def fnBody : Nat → Ctx → Expr → M (Option KT)
   | n + 1, cx, body =>
   match body with
   | .block _ ss result =>
-    match ss.getLast? with
-    | some (.ret _ v) => do
+    match CoreSem.lastRet? ss with
+    | some v => do
       stmts n cx ss.dropLast
       expr n cx v
-    | _ => do
+    | none => do
       stmts n cx ss
       expr n cx result
   | e => expr n cx e
@@ -437,7 +449,7 @@ def stmt : Nat → Ctx → Stmt → M Unit
   | .expr _ e =>
     if let some v ← expr n cx e then record v
   | .forRange _ x w lo hi body =>
-    let (.lit _ a, .lit _ b) := (lo, hi) | refuse "`for` with bounds that are not literals"
+    let some (a, b) := litBounds? lo hi | refuse "`for` with bounds that are not literals"
     if b > a + maxUnroll then refuse s!"`for` with more than {maxUnroll} iterations"
     let saved := (← get).env
     unroll n cx x w body (List.range' a (b - a))
