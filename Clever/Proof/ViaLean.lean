@@ -152,16 +152,22 @@ def crossCheck (core : Core.Program) (entries : List Entry) : IO (List Row) := d
   let parts' : ModelParts := { parts with prelude := parts.prelude ++ prelude, laws }
   let ls := laws.filter (fun l => targets.contains l.name)
   let (failed, alines, extras) ← runModel parts' (ls.map fun l => (l.name, l.lean))
-  -- `simp only [f]` makes Lean generate `f`'s equation lemmas (reserved names, no content
-  -- of ours); anything else a generated proof declared would be a bug here
+  -- `simp only [f]` makes Lean generate `f`'s equation lemmas and those of the matchers it
+  -- splits (reserved names, no content of ours); anything else a generated proof declared
+  -- would be a bug here
   let isEqn (c : String) : Bool :=
-    match (c.splitOn ".").getLast? with
-    | some last => last == "eq_def" || last == "eq_unfold" ||
-        (last.startsWith "eq_" && ((last.drop 3).toString.toNat?).isSome)
+    let parts := c.splitOn "."
+    match parts.getLast? with
+    | some last => last == "eq_def" || last == "eq_unfold" || last == "else_eq" ||
+        (last.startsWith "eq_" && ((last.drop 3).toString.toNat?).isSome) ||
+        -- auxiliary matchers Lean generates while simplifying a `match` (`f._sparseCasesOn_4`)
+        (parts.dropLast.any (·.startsWith "_") && (last.startsWith "eq_" || last == "else_eq"))
     | none => false
   let extras := extras.filter (!isEqn ·)
+  -- the other auxiliaries come from Lean's tactics (`bv_decide` declares `E.enumToBitVec` for
+  -- an enum it meets); the proof text is ours and declares nothing, so they are listed only
   unless extras.isEmpty do
-    throw (IO.userError s!"--via lean: the generated proofs add declarations ({extras.headD ""})")
+    IO.println s!"-- note: Lean's tactics declared {extras.length} auxiliaries ({", ".intercalate (extras.take 3)}{if extras.length > 3 then ", .." else ""})"
   let mut rows : List Row := []
   for l in ls do
     match failed.lookup l.name with

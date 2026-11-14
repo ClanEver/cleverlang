@@ -14,6 +14,16 @@ Every `law` in the repository and how it is discharged. Two checkers exist (SPEC
   as the axioms `kernel.L` (they are not Lean proofs); a Lean proof may use them, and
   `clever prove` then requires the kernel to have proved each one it uses.
 
+  **What a kernel law is about.** For a law over words and Booleans (the word kernel), the
+  translation from Core is proven (`Clever/Kernel/FromCoreSound.lean`: `law_valid`,
+  `ensures_valid`): a valid kernel claim is true in `CoreSem`, the total semantics of scalar
+  Core (`Clever/Kernel/CoreSem.lean`), for every argument, traps included. `CoreSem` itself is
+  tested against the interpreter (`clever kernel diff`), not proven. For a law over data (the
+  data kernel, message `script (data)` / `auto (data)`) the translation `Rec/FromCore.lean`
+  is tested (`clever kernel rec-diff`), not proven. `clever prove F --via lean` proves the
+  kernel laws of `F` a second time in Lean, against the model, and fails if Lean refutes one
+  (SPEC-v3 §9.7, K4).
+
 A law with no `proof by` is emitted as `theorem … := by sorry`; docs/spec/SPEC-v0.md allows that only for
 laws listed here as **sorry**.
 

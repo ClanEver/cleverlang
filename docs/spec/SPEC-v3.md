@@ -3901,6 +3901,7 @@ facts and `2^64` arithmetic checkable by evaluation.
 New status word `proven (clever kernel)`, with the trusted base: Lean's kernel (for the
 metatheory), the Clever kernel implementation (tested until `sound` is proven, then
 proven), the accelerators' agreement proofs, and `fromCore` (the Core → Term translation;
+for the word layer now **proven** against `CoreSem`, which is tested, §9.7; for data
 **tested** and trusted: a wrong translation would prove laws about a different
 definition, so it is differentially tested by evaluating translated terms against the
 interpreter on every `lib/` and `examples/` function). Tests: every `lib/` law proven both ways
@@ -3948,10 +3949,12 @@ not compile code; every program still runs on all four, and wasm-direct as befor
   traps), `for` over literal bounds (unrolled, at most 64 iterations), `return` as the last
   statement. Terms above 100,000 nodes are refused. Signed integers, arrays, records,
   slices, enums, heap values, `while`, early `return`, recursion and externs are refused
-  with `not in the kernel fragment: …`. It is **trusted and tested**: `clever kernel diff`
-  runs every translatable function of `lib/`, `examples/` and `tests/cases/` through `den`
-  and through the interpreter on 40 inputs each (edge values, then pseudo-random):
-  649 function translations, 25,960 calls, no mismatch. `suspend` functions (the program
+  with `not in the kernel fragment: …`. It is **proven** (2026-11-15, stream `kernel-trust`,
+  below: *The word translation, proven*) against `CoreSem`, and `CoreSem` is **trusted and
+  tested**: `clever kernel diff` runs every translatable function of `lib/`, `examples/` and
+  `tests/cases/` through `den`, through `CoreSem` and through the interpreter on 40 inputs
+  each (edge values, then pseudo-random): 1,398 function translations, 55,920 calls, no
+  mismatch, no call `CoreSem` leaves undescribed. `suspend` functions (the program
   fragment, which the Lean model leaves out as well) are refused: the interpreter runs them
   only as state machines, so `diff` could not test their translation.
 - **Surface** (K2, part): `proof by bv` and `proof by bv(timeout = N)` (seconds, default 60)
@@ -4207,8 +4210,62 @@ checks that each `proof by` text is `lean:` or a known Clever tactic.
     reads `Bytes`. The other laws of `lib/std`, `apps/kv` and `examples` that are not proven
     read heap values or floats (below).
 
+- **The word translation, proven** (stream `kernel-trust`, 2026-11-15). `fromCore` is out of
+  the trusted base, replaced by a smaller and readable one: `CoreSem`
+  (`Clever/Kernel/CoreSem.lean`), a total big-step semantics of the scalar fragment of Core
+  (values `Bool` and words below `2^w`, each operator its `Nat` arithmetic as in
+  `Eval.evalBin`, `requires` checked at every call, an outcome that is a value, a **trap**, or
+  `err` = not described: outside the fragment, ill-typed, a failed elided check, out of fuel).
+  Why a semantics of its own: the reference interpreter runs Flow, after `Lower`, so a theorem
+  against it would have to prove lowering; Core's evaluator `Eval.evalE` is `partial` and
+  does not check `requires`. `CoreSem` is tested against the interpreter by `clever kernel
+  diff` (above). To be reasoned about, the translation became a total function (structural
+  recursion on a nesting budget of 100,000, the loops of the old `partial` block made
+  functions of the mutual block; same terms on the whole corpus). Theorems
+  (`Clever/Kernel/FromCoreSound.lean`): `all` (one induction over the translation: for every
+  expression, statement list, argument, `requires` list, body and unrolled loop, whenever
+  the translation succeeds, the translated state and `CoreSem` agree: a value is denoted by the
+  term, a trap makes the term or a recorded effect trap, and the locals correspond);
+  `law_sound` (the claim's `den` is `CoreSem.law`'s Boolean, or both trap); `law_valid` (a
+  valid kernel claim is true in `CoreSem` at every well-typed argument, or the run is not
+  described); `ensures_sound`, `ensures_valid` (the same for `ensures` clauses,
+  `CoreSem.ensures`: the call `f(x̄)`, then the clause with `result`; a trapping call satisfies
+  it). Covered: every construct `fromCore` accepts (literals, constants, locals, every
+  unsigned and Boolean operator with its trap, short-circuit `&&`/`||`, casts, `mulHi`,
+  `mulWide`, `rotl`, `rotr`, `if` with the merge of its locals, blocks, `val`/`var`/assignment,
+  calls with `requires`, `for` over literal bounds, `return` last). `#print axioms`: `propext`,
+  `Classical.choice`, `Quot.sound` (`tests/kernel/audit.lean`); no `sorry`, no
+  `native_decide`. The proof found two faults of the old translation, both fixed: the trap of
+  an `if`'s condition was dropped when the branches merged (`if (x / 0 == 1) 5 else 5`
+  translated to `5`: the kernel proved `pick(x) == 5` of a function that always traps;
+  `tests/kernel/false_laws.clv` plants it; found first by `--via lean`, below), and the
+  locals the right operand of `&&`/`||` assigns were dropped. `clever trust` reports the
+  kernel laws whose translation is proven under `proven` (`kernel translation`) and `CoreSem`
+  under `trusted`; the data kernel's translation stays `trusted (tested)`.
+- **K4: `clever prove --via lean`** (stream `kernel-trust`, 2026-11-15,
+  `Clever/Proof/ViaLean.lean`). Opt-in: after the usual run, every law the Clever kernel
+  proved is stated in the Lean model as a theorem (instead of the axiom `kernel.L`) with a
+  generated proof (unfold what the statement reaches, rewrite the `Except` plumbing,
+  `bv_decide`; a law over data proved by `induction x` gets the same induction first), checked
+  by Lean and the audit. Each law is reported `both ways`, `DISAGREE` (Lean refutes it: a
+  counterexample, or the statement simplifies to `False`; exit 4) or `lean: no proof` (no
+  verdict). `bv_decide` checks its certificate by evaluation, so the Lean side is
+  `proven-native` where it is used: it is a test of the two translations, and the verdict of
+  `clever prove` stays the kernel's. Over the repository's kernel laws (`examples/`, `lib/crypto/`,
+  `tests/cases/kernel_scripts.clv`, `tests/kernel/`): 131 laws, **103 both ways, 0 disagree**,
+  28 without a Lean proof: of the word laws 49 of 52 (`goldilocks.mul_comm`: `bv_decide`
+  times out on the 64-bit products; `goldilocks.mul_one` and `goldilocks_laws.mul_lt`: Lean's
+  kernel hits its recursion limit on the reduction), of `tests/kernel/data.clv` 54 of 79 (the
+  derived `Eq`/`Ord` facts over words; the inductions over lists and trees are not proven by
+  the generic text). Before the fix of the `if`-condition trap (above) the cross-check
+  reported `DISAGREE` on a law of that shape: it is how the fault was found.
+  `tests/kernel/run.sh` cross-checks `examples/u128.clv`.
+
 **Not built**:
 
+- **The data kernel's translation, proven.** `Rec/FromCore.lean` stays trusted and tested
+  (`rec-diff`); only the word layer is proven. The same method applies (a total translator
+  and a `CoreSem` for enums and recursion), with the fuel of `Rec.den` in the statement.
 - **K1 for imperative and heap code.** The data kernel translates enums, records, tuples and
   recursive functions (above), not `&mut` parameters, loops over run-time bounds, early
   `return`, `Buf`/`Bytes`/`Map` or arrays; so the laws of `apps/kv` (a table against its
@@ -4233,14 +4290,16 @@ checks that each `proof by` text is `lean:` or a known Clever tactic.
   GATE0.md), and neither can check the other's corpus. The corpus §9.3 names (≥ 10,000
   definitions type-checked) needs K1 in full. No ratio is claimed, so Gate 1's kill criterion
   is not evaluated. The fast checker is CaDiCaL (C++), not an optimised checker in Lean.
-- **K4.** `clever prove` uses the Clever kernel for `proof by bv` and Lean for `proof by
-  lean:`; there is no `--via lean` cross-check of a kernel law.
+- **K4, the default.** `clever prove` checks a law with the Clever kernel when its proof is
+  a Clever script and with Lean when it is `lean:`; the Lean route of a kernel law is the
+  opt-in cross-check `--via lean` (above), whose generic proof does not prove most laws over
+  data (inductions whose steps need the callee's totality in `Except`).
 - **GATE0.md's Gate 1 design**: BendTT's calculus with `Lit` and the accelerator table, its
   erasure lemma and the per-operation reduction-agreement lemmas. A dependent kernel would
   need a bit-vector library inside it before it could state these laws; the semantic
   first-order kernel proves them now. Moving to BendTT stays open.
-- **"Proven both ways" during K3-K4** (§9.6): the moved laws were Lean-proven before this
-  stream (git history) and are kernel-proven now; no test proves each law both ways.
+- **"Proven both ways" for every law** (§9.6): `--via lean` proves most word laws both ways
+  (above); the ones it does not are listed there.
 
 ---
 
