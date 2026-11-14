@@ -5,27 +5,27 @@ package base64
 // than necessary. The returned length excludes a terminator (none is written).
 
 private const ALPHABET: Array<U8, 64> = [
-  65,66,67,68,69,70,71,72,73,74,75,76,77,78,79,80,
-  81,82,83,84,85,86,87,88,89,90,97,98,99,100,101,102,
-  103,104,105,106,107,108,109,110,111,112,113,114,115,116,
-  117,118,119,120,121,122,48,49,50,51,52,53,54,55,56,57,43,47
+  65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80,
+  81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 97, 98, 99, 100, 101, 102,
+  103, 104, 105, 106, 107, 108, 109, 110, 111, 112, 113, 114, 115, 116,
+  117, 118, 119, 120, 121, 122, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 43, 47
 ]
 
 private inline fun ascii(v: Vec<U8, 16>): Vec<U8, 16> {
   val t = Vec<U8, 64>(
-    65,66,67,68,69,70,71,72,73,74,75,76,77,78,79,80,
-    81,82,83,84,85,86,87,88,89,90,97,98,99,100,101,102,
-    103,104,105,106,107,108,109,110,111,112,113,114,115,116,117,118,
-    119,120,121,122,48,49,50,51,52,53,54,55,56,57,43,47)
+    65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80,
+    81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 97, 98, 99, 100, 101, 102,
+    103, 104, 105, 106, 107, 108, 109, 110, 111, 112, 113, 114, 115, 116, 117, 118,
+    119, 120, 121, 122, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 43, 47)
   lookup64(t, v)
 }
 
 private inline fun encode12(v: Vec<U8, 16>): Vec<U8, 16> {
-  val x = Vec<U16, 8>.from(v.shuffle(1,0,2,1,4,3,5,4,7,6,8,7,10,9,11,10))
-  val hi = ((x >> 10) & Vec<U16, 8>(63,0,63,0,63,0,63,0))
-    | ((x >> 6) & Vec<U16, 8>(0,63,0,63,0,63,0,63))
-  val lo = (x & Vec<U16, 8>(0x03f0,0x003f,0x03f0,0x003f,0x03f0,0x003f,0x03f0,0x003f))
-    *% Vec<U16, 8>(16,256,16,256,16,256,16,256)
+  val x = Vec<U16, 8>.from(v.shuffle(1, 0, 2, 1, 4, 3, 5, 4, 7, 6, 8, 7, 10, 9, 11, 10))
+  val hi = ((x >> 10) & Vec<U16, 8>(63, 0, 63, 0, 63, 0, 63, 0))
+    | ((x >> 6) & Vec<U16, 8>(0, 63, 0, 63, 0, 63, 0, 63))
+  val lo = (x & Vec<U16, 8>(0x03f0, 0x003f, 0x03f0, 0x003f, 0x03f0, 0x003f, 0x03f0, 0x003f))
+    *% Vec<U16, 8>(16, 256, 16, 256, 16, 256, 16, 256)
   ascii(Vec<U8, 16>.from(hi | lo))
 }
 
@@ -53,9 +53,9 @@ private fun tail(out: &mut Bytes, inp: &Bytes, start: U64, dest: U64): U64
     val c = inp[i + 2].toU32()
     // the four characters as one little-endian word: one bounds check, one store
     out.storeLe32(j, ALPHABET[a >> 2].toU32()
-      | (ALPHABET[((a & 3) << 4) | (b >> 4)].toU32() << 8)
-      | (ALPHABET[((b & 15) << 2) | (c >> 6)].toU32() << 16)
-      | (ALPHABET[c & 63].toU32() << 24))
+        | (ALPHABET[((a & 3) << 4) | (b >> 4)].toU32() << 8)
+        | (ALPHABET[((b & 15) << 2) | (c >> 6)].toU32() << 16)
+        | (ALPHABET[c & 63].toU32() << 24))
     i = i + 3
     j = j + 4
   }
@@ -89,7 +89,11 @@ export fun base64_encode(out: &mut Bytes, inp: &Bytes): U64
 {
   if (inp.len < 16) { return tail(out, inp, 0, 0) }
   val blocks = inp.len / 48
-  for (k, src in inp.sub(0, blocks * 48).chunksExact(48), dst in out.sub(0, blocks * 64).chunksExact(64)) {
+  for (
+    k,
+    src in inp.sub(0, blocks * 48).chunksExact(48),
+    dst in out.sub(0, blocks * 64).chunksExact(64)
+  ) {
     encode48(dst, src)
   }
   var i = blocks * 48

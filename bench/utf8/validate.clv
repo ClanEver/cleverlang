@@ -6,34 +6,29 @@ package utf8bench
 // surrogates, values above U+10FFFF, and a pair of continuation bytes.
 
 private inline fun check16(x: Vec<U8, 16>, previous: Vec<U8, 16>): Vec<U8, 16> {
-  val p1 = shuffle2(previous,x,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30)
-  val p2 = shuffle2(previous,x,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29)
-  val p3 = shuffle2(previous,x,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28)
-  val previousHigh = Vec<U8, 16>(2,2,2,2,2,2,2,2,128,128,128,128,33,1,21,73)
+  val p1 = shuffle2(previous, x, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30)
+  val p2 = shuffle2(previous, x, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29)
+  val p3 = shuffle2(previous, x, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28)
+  val previousHigh = Vec<U8, 16>(2, 2, 2, 2, 2, 2, 2, 2, 128, 128, 128, 128, 33, 1, 21, 73)
   val previousLow = Vec<U8, 16>(
-    231,163,131,131,139,203,203,203,203,203,203,203,203,219,203,203)
-  val currentHigh = Vec<U8, 16>(1,1,1,1,1,1,1,1,230,174,186,186,1,1,1,1)
+    231, 163, 131, 131, 139, 203, 203, 203, 203, 203, 203, 203, 203, 219, 203, 203)
+  val currentHigh = Vec<U8, 16>(1, 1, 1, 1, 1, 1, 1, 1, 230, 174, 186, 186, 1, 1, 1, 1)
   val pairErrors = lookup16(previousHigh, p1 >> 4)
-    & lookup16(previousLow, p1 & Vec<U8, 16>.splat(15))
-    & lookup16(currentHigh, x >> 4)
+  &lookup16(previousLow, p1 & Vec<U8, 16>.splat(15))
+  &lookup16(currentHigh, x >> 4)
   // A pair of continuations is required exactly when a lead two/three bytes
   // earlier needs a third/fourth byte. XOR cancels the corresponding table bit.
   val required = (Vec<U8, 16>.splat(223).lt(p2) | Vec<U8, 16>.splat(239).lt(p3))
-    & Vec<U8, 16>.splat(128)
+  &Vec<U8, 16>.splat(128)
   pairErrors ^ required
 }
 
 private inline fun unfinished(x: Vec<U8, 16>): Vec<U8, 16> {
-  Vec<U8, 16>(255,255,255,255,255,255,255,255,255,255,255,255,255,239,223,191).lt(x)
+  Vec<U8, 16>(255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 239, 223, 191).lt(x)
 }
 
-// The high bits of 16 bytes, folded into one word: zero when all of them are ASCII.
-private inline fun highBits(m: Vec<U8, 16>): U64 {
-  val w = Vec<U64, 2>.from(m)
-  (w.lane(0) | w.lane(1)) & 0x8080_8080_8080_8080u64
-}
-
-private inline fun isAscii(m: Vec<U8, 16>): Bool = highBits(m) == 0
+// The bytes or-ed into `m` are all ASCII when its largest lane is.
+private inline fun isAscii(m: Vec<U8, 16>): Bool = maxLane(m) < 128
 
 // One block of 64 bytes. `previous` is the last 16 bytes of the last block that was not
 // ASCII and `incomplete` marks a character it left unfinished; an ASCII block only has to
@@ -42,12 +37,12 @@ private inline fun isAscii(m: Vec<U8, 16>): Bool = highBits(m) == 0
 // bytes in between (a stray continuation is an error after either; nothing else depends
 // on them). Returns the new `(previous, incomplete, errors)`.
 private inline fun block64(a: Vec<U8, 16>, b: Vec<U8, 16>, c: Vec<U8, 16>, d: Vec<U8, 16>,
-    ascii: Bool, previous: Vec<U8, 16>, incomplete: Vec<U8, 16>, errors: Vec<U8, 16>)
-    : (Vec<U8, 16>, Vec<U8, 16>, Vec<U8, 16>) {
-  if (ascii) { return (previous, incomplete, errors | incomplete) }
-  (d, unfinished(d),
-    errors | check16(a, previous) | check16(b, a) | check16(c, b) | check16(d, c))
-}
+  ascii: Bool, previous: Vec<U8, 16>, incomplete: Vec<U8, 16>, errors: Vec<U8, 16>)
+  : (Vec<U8, 16>, Vec<U8, 16>, Vec<U8, 16>) {
+    if (ascii) { return (previous, incomplete, errors | incomplete) }
+    (d, unfinished(d),
+      errors | check16(a, previous) | check16(b, a) | check16(c, b) | check16(d, c))
+  }
 
 export fun utf8_validate(inp: &Bytes): Bool {
   var previous = Vec<U8, 16>.splat(0)
@@ -63,14 +58,13 @@ export fun utf8_validate(inp: &Bytes): Bool {
     val f = Vec<U8, 16>.loadLe(big, 80)
     val g = Vec<U8, 16>.loadLe(big, 96)
     val h = Vec<U8, 16>.loadLe(big, 112)
-    // each half folded to a word once; the tests of both halves and of each are scalar
-    val lo = highBits(a | b | c | d)
-    val hi = highBits(e | f | g | h)
-    if ((lo | hi) == 0) {
+    val lo = a | b | c | d
+    val hi = e | f | g | h
+    if (isAscii(lo | hi)) {
       errors = errors | incomplete
     } else {
-      val (p1, i1, e1) = block64(a, b, c, d, lo == 0, previous, incomplete, errors)
-      val (p2, i2, e2) = block64(e, f, g, h, hi == 0, p1, i1, e1)
+      val (p1, i1, e1) = block64(a, b, c, d, isAscii(lo), previous, incomplete, errors)
+      val (p2, i2, e2) = block64(e, f, g, h, isAscii(hi), p1, i1, e1)
       previous = p2
       incomplete = i2
       errors = e2
@@ -103,6 +97,5 @@ export fun utf8_validate(inp: &Bytes): Bool {
     val (p1, i1, e1) = block64(a, b, c, d, isAscii(a | b | c | d), previous, incomplete, errors)
     errors = e1
   }
-  val bits = Vec<U64, 2>.from(errors)
-  (bits.lane(0) | bits.lane(1)) == 0
+  !anyNonZero(errors)
 }
