@@ -145,3 +145,42 @@ law wrongArea(s: Shape): area(s) < 256u16
 // not closed
 law wrongDecide(a: L): len(a) == len(a)
   proof by decide
+
+// ---- signed integers: two's complement written with the unsigned operations ----
+
+// the checked negation traps at the minimum only
+law negNeg(x: I64): x == -9223372036854775808i64 || -(-x) == x
+  proof by simp
+
+// truncating division and its remainder (`MIN / -1` traps)
+law divRem(a: I8, b: I8): b == 0i8 || (a == -128i8 && b == -1i8) || (a / b) *% b +% a % b == a
+  proof by simp
+
+// the arithmetic shift rounds toward minus infinity
+law shrFloor(x: I16): (x >> 1u16) * 2i16 <= x && x - (x >> 1u16) * 2i16 <= 1i16
+  proof by simp
+
+// a checked conversion that fits, and back by sign extension
+law castBack(x: I16): x < -128i16 || x > 127i16 || x.checkedI8().toI16() == x
+  proof by simp
+
+law mulHiWide(a: I32, b: I32): mulHi(a, b) == (mulWide(a, b) >> 32u64).truncI32()
+  proof by simp
+
+// ---- planted (signed): each must be refused ----
+
+// traps at -128
+law wrongNeg(x: I8): -(-x) == x
+  proof by simp
+
+// false: the remainder takes the sign of the dividend (-1 % 2 is -1)
+law wrongRem(a: I8, b: I8): b == 0i8 || (a == -128i8 && b == -1i8) || a % b >= 0i8
+  proof by simp
+
+// false: -1 >> 1 is -1
+law wrongShr(x: I8): x >> 1u8 >= 0i8
+  proof by simp
+
+// 128 does not fit I8: the conversion traps
+law wrongCast(x: I16): x < -128i16 || x > 128i16 || x.checkedI8().toI16() == x
+  proof by simp

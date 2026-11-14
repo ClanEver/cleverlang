@@ -4103,8 +4103,10 @@ checks that each `proof by` text is `lean:` or a known Clever tactic.
     (`tests/kernel/audit.lean`, now 35 declarations). Trusted as before: Lean's kernel for
     these proofs, the compiled checker, and the translation.
   - **`fromCore` for data** (`Rec/FromCore.lean`), trusted and tested like the word one:
-    `Bool`, `U8`..`U128`, `I8`..`I128` (comparisons; signed arithmetic and checked casts of
-    signed integers are refused), `Unit`, tuples and records (nested pairs), enums including
+    `Bool`, `U8`..`U128`, `I8`..`I128` (every signed operator with its trap, sign extension,
+    checked casts between any two integer types, `mulHi`/`mulWide`/`uabs` of signed words:
+    written with the unsigned operations, two's complement, so the kernel has no signed
+    operation and nothing to prove for them; `FromCore.Signed`, 2026-11-15), `Unit`, tuples and records (nested pairs), enums including
     recursive and generic instances, `T?` and `Result` (datatypes), `when`, smart-cast
     fields, constructors, `x.share()`, calls of functions with by-value and `&` parameters
     (a function is a function of the tuple of its parameters; `requires` traps at entry),
@@ -4114,9 +4116,11 @@ checks that each `proof by` text is `lean:` or a known Clever tactic.
     `clever kernel rec F` prints the signature and the laws; `clever kernel rec-diff F`
     evaluates every translated function with `Rec.run` and with the interpreter (enum
     arguments nested up to 4 deep; a borrowed enum goes through a by-value wrapper, which the
-    host can pass): 3,006 function translations, 58,919 calls, no mismatch over `lib/`,
-    `examples/`, `tests/cases/` and `apps/kv/` (20 inputs each). The first run of this test
-    found a wrong translation (a checked conversion `U8 → I8` did not trap), now refused.
+    host can pass): 3,151 function translations, 61,819 calls, no mismatch over `lib/`,
+    `examples/`, `tests/cases/` and `apps/kv/` (20 inputs each; 3,006 before signed
+    arithmetic, the 145 new ones mostly `tests/cases/sgn_*.clv`, whose inputs include
+    `MIN`, `-1` and `MAX`). The first run of this test found a wrong translation (a checked
+    conversion `U8 → I8` did not trap), then refused, now translated with its range.
   - **Tactics** (`Clever/Proof/Tactic/Rec.lean`, untrusted): `induction x`,
     `induction x generalizing y, z`, `cases x` (an enum or a `Bool` parameter), `simp`,
     `simp [L, ..]`, `rfl`, `decide`, `intro`. `simp` closes, normalizes, rewrites with

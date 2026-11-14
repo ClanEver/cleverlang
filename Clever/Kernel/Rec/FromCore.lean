@@ -26,8 +26,8 @@ by the kernel's own type checker (`Sig.ok`) before any proof is accepted.
 
 Not translated yet (refused with `not in the kernel fragment: …`): `&mut` parameters, heap
 values (`Buf`, `Bytes`, `Map`), arrays, slices, `while`, `for` over bounds that are not
-literals, early `return`, externs, `suspend` functions, signed arithmetic other than
-comparisons.
+literals, early `return`, externs, `suspend` functions. Signed arithmetic is written with
+the unsigned operations (`Signed`), so the kernel itself has no signed operation.
 -/
 
 namespace Clever.Kernel.Rec.FromCore
@@ -184,12 +184,92 @@ def recordArity (p : Program) (n : String) : M Nat :=
 def constValue (v : Value) : M TT :=
   match v with
   | .bool b => pure (boolT (.lit (.bool b)))
-  | .uint w n => pure (bvLit w.bits n)
+  | .uint w n | .sint w n => pure (bvLit w.bits n)
   | _ => refuse "constants that are not scalars"
 
 def op2 (o : Op2) (a b : Tm) : Tm := .op2 o a b
 def bin (o : BOp) (a b : Tm) : Tm := .op2 (.bin o) a b
 def cmp (o : COp) (a b : Tm) : Tm := .op2 (.cmp o) a b
+
+/-! ## Signed arithmetic
+
+`I8`..`I128` are words; their operations are written with the unsigned ones (two's
+complement), so the kernel and its soundness proof are unchanged. `x` is negative iff
+`x ≥ 2^(w-1)` unsigned; sign extension is `cast (x ^ 2^(w-1)) - 2^(w-1)` at the wider width;
+the traps are the ones `Lower` emits (SPEC-v2 §2.3): overflow of `+ - *` outside
+`[-2^(w-1), 2^(w-1))`, division by zero and `MIN / -1`, a shift amount of at least `w`. -/
+
+namespace Signed
+
+def msb (w : Nat) : Tm := .bvLit w (2 ^ (w - 1))
+/-- `x < 0`. -/
+def neg (w : Nat) (x : Tm) : Tm := .op2 (.cmp .ule) (msb w) x
+/-- `x < y`, signed. -/
+def slt (w : Nat) (x y : Tm) : Tm :=
+  .op2 (.cmp .ult) (.op2 (.bin .xor) x (msb w)) (.op2 (.bin .xor) y (msb w))
+/-- Sign extension (or the identity) from `fw` to `tw ≥ fw` bits. -/
+def sext (fw tw : Nat) (x : Tm) : Tm :=
+  if fw == tw then x else
+  .op2 (.bin .sub) (.op1 (.cast tw) (.op2 (.bin .xor) x (msb fw))) (.bvLit tw (2 ^ (fw - 1)))
+/-- `|x|` as an unsigned word (`|MIN| = 2^(w-1)`). -/
+def uabs (w : Nat) (x : Tm) : Tm := .ite (neg w x) (.op2 (.bin .sub) (.bvLit w 0) x) x
+/-- `x * y` at `2w` bits, exact. -/
+def wideMul (w : Nat) (x y : Tm) : Tm := .op2 (.bin .mul) (sext w (2 * w) x) (sext w (2 * w) y)
+
+/-- A signed operator of Core on two `w`-bit words, `none` if it is not one. -/
+def binop (w : Nat) (op : BinOp) (x y : Tm) : Option Tm :=
+  let T : Ty := .bv w
+  let bin (o : BOp) (a b : Tm) : Tm := .op2 (.bin o) a b
+  let lit (n : Nat) : Tm := .bvLit w n
+  -- the sign bit of `a` is set: `a ≥ 2^(w-1)`
+  let ovf (a : Tm) : Tm := neg w a
+  match op with
+  | .saddChecked =>
+    let s := bin .add x y
+    some (.assert T (.bnot (ovf (bin .and (bin .xor x s) (bin .xor y s)))) s)
+  | .ssubChecked =>
+    let s := bin .sub x y
+    some (.assert T (.bnot (ovf (bin .and (bin .xor x y) (bin .xor x s)))) s)
+  | .smulChecked =>
+    -- the exact product, shifted by 2^(w-1), is below 2^w
+    let p := bin .add (wideMul w x y) (.bvLit (2 * w) (2 ^ (w - 1)))
+    some (.assert T (.op2 (.cmp .ult) p (.bvLit (2 * w) (2 ^ w))) (bin .mul x y))
+  | .sdivChecked | .sremChecked =>
+    let ax := uabs w x
+    let ay := uabs w y
+    let r := if op == .sdivChecked then
+        .ite (.bnot (.op2 .eq (neg w x) (neg w y))) (bin .sub (lit 0) (bin .udiv ax ay)) (bin .udiv ax ay)
+      else .ite (neg w x) (bin .sub (lit 0) (bin .urem ax ay)) (bin .urem ax ay)
+    let minDivMinusOne := Tm.band (.op2 (.cmp .eq) x (lit (2 ^ (w - 1)))) (.op2 (.cmp .eq) y (lit (2 ^ w - 1)))
+    some (.assert T (.bnot (.op2 (.cmp .eq) y (lit 0))) (.assert T (.bnot minDivMinusOne) r))
+  | .ashrChecked | .ashrInRange =>
+    -- `(x ^ msb) >> k` minus `msb >> k`: the floor of the signed value over 2^k
+    let r := bin .sub (bin .lshr (bin .xor x (msb w)) y) (bin .lshr (msb w) y)
+    some (if op == .ashrChecked then .assert T (.op2 (.cmp .ult) y (lit w)) r else r)
+  | _ => none
+
+/-- `x.checkedT()` from `fw` bits (`fs`: signed) to `tw` bits (`ts`): the number must fit. -/
+def checkedCast (fs : Bool) (fw : Nat) (ts : Bool) (tw : Nat) (x : Tm) : Tm :=
+  let ule (n : Nat) : Tm := .op2 (.cmp .ule) x (.bvLit fw n)
+  let fits : List Tm :=
+    if fs then
+      if ts then
+        if tw < fw then
+          [.bnot (slt fw x (.bvLit fw (2 ^ fw - 2 ^ (tw - 1)))),
+           .bnot (slt fw (.bvLit fw (2 ^ (tw - 1) - 1)) x)]
+        else []
+      else
+        -- not negative, and below 2^tw
+        [.bnot (neg fw x)] ++ (if tw < fw then [ule (2 ^ tw - 1)] else [])
+    else
+      let mx := if ts then 2 ^ (tw - 1) - 1 else 2 ^ tw - 1
+      if mx < 2 ^ fw - 1 then [ule mx] else []
+  let conv : Tm :=
+    if tw ≤ fw then (if tw == fw then x else .op1 (.cast tw) x)
+    else if fs then sext fw tw x else .op1 (.cast tw) x
+  fits.foldr (fun c t => .assert (.bv tw) c t) conv
+
+end Signed
 
 def binop (op : BinOp) (a b : TT) : M TT := do
   match a.ty with
@@ -244,7 +324,10 @@ def binop (op : BinOp) (a b : TT) : M TT := do
     | .sle => pure (boolT (cmp .ule (bin .xor x msb) (bin .xor y msb)))
     | .sgt => pure (boolT (cmp .ult (bin .xor y msb) (bin .xor x msb)))
     | .sge => pure (boolT (cmp .ule (bin .xor y msb) (bin .xor x msb)))
-    | _ => refuse s!"operator {op.toString} on words"
+    | _ =>
+      match Signed.binop w op x y with
+      | some t => word t
+      | none => refuse s!"operator {op.toString} on words"
   | _ =>
     -- equality of values of one type (enums, tuples)
     if a.ty != b.ty then throw "kernel translation: operands of different types"
@@ -319,9 +402,13 @@ partial def expr (cx : Ctx) (e : Expr) : M TT := do
     match k, v.ty with
     | .boolToUInt, .bool => pure ⟨.ite v.tm (.bvLit tw 1) (.bvLit tw 0), .bv tw⟩
     | .zext, .bv _ | .trunc, .bv _ => pure ⟨.op1 (.cast tw) v.tm, .bv tw⟩
+    | .sext, .bv fw =>
+      if tw < fw then refuse "this cast"
+      pure ⟨Signed.sext fw tw v.tm, .bv tw⟩
     | .checked, .bv fw =>
       -- a checked conversion from or to a signed type has its own range
-      if a.ty.isSInt || t.isSInt then refuse "checked casts of signed integers"
+      if a.ty.isSInt || t.isSInt then
+        return ⟨Signed.checkedCast a.ty.isSInt fw t.isSInt tw v.tm, .bv tw⟩
       if tw < fw then
         pure ⟨.assert (.bv tw) (cmp .ule v.tm (.bvLit fw (2 ^ tw - 1))) (.op1 (.cast tw) v.tm), .bv tw⟩
       else pure ⟨.op1 (.cast tw) v.tm, .bv tw⟩
@@ -336,6 +423,12 @@ partial def expr (cx : Ctx) (e : Expr) : M TT := do
       pure ⟨bin .mul (.op1 (.cast tw) a.tm) (.op1 (.cast tw) b.tm), .bv tw⟩
     | .rotl, [a, b] => pure ⟨rot tw true a.tm b.tm, .bv tw⟩
     | .rotr, [a, b] => pure ⟨rot tw false a.tm b.tm, .bv tw⟩
+    | .smulHi, [a, b] =>
+      pure ⟨.op1 (.extract tw tw) (Signed.wideMul tw a.tm b.tm), .bv tw⟩
+    | .smulWide, [a, b] =>
+      let .bv aw := a.ty | refuse "intrinsic mulWide"
+      pure ⟨bin .mul (Signed.sext aw tw a.tm) (Signed.sext aw tw b.tm), .bv tw⟩
+    | .uabs, [a] => pure ⟨Signed.uabs tw a.tm, .bv tw⟩
     | _, _ => refuse s!"intrinsic {op.name}"
   | .call _ _ callee args => call cx callee args
   | .ite _ c a b =>

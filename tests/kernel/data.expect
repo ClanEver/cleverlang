@@ -15,3 +15,12 @@ FAILED         wrongNoInduction  simp cannot close the goal
 FAILED         wrongNotGeneralized  simp cannot close the goal
 FAILED         wrongArea  simp cannot close the goal
 FAILED         wrongDecide  decide: the claim has variables (laws over data are decided only when closed)
+proven (clever kernel)  negNeg [hash; script (data)]
+proven (clever kernel)  divRem [hash; script (data)]
+proven (clever kernel)  shrFloor [hash; script (data)]
+proven (clever kernel)  castBack [hash; script (data)]
+proven (clever kernel)  mulHiWide [hash; script (data)]
+FAILED         wrongNeg  simp cannot close the goal
+FAILED         wrongRem  simp cannot close the goal
+FAILED         wrongShr  simp cannot close the goal
+FAILED         wrongCast  simp cannot close the goal
