@@ -5,7 +5,9 @@
      law of the derived impls, the hand-written `Pair` impl and the signed integers `proven`
      (Lean, axiom audit: no axiom beyond propext, Classical.choice, Quot.sound); the
      unsigned integers' and `Bool`'s `Eq` laws `proven (clever kernel)`; the laws of the
-     `Loose` impl (not equality) and every `Ord` law `unproven`.
+     `Loose` impl (not equality) and every `Ord` law of a derived or hand-written impl
+     `unproven`; the `Ord` laws of the prelude impls (`Bool` and the integers) `proven
+     (clever kernel)` (the data kernel, SPEC-v3 §9.7).
   2. Mutants: a one-token bug in the `Pair` impl, which claims the derived proofs
      (`clever_eq_laws`), must make a law fail (skip with --no-mutants).
 
@@ -23,6 +25,7 @@ OUT = os.path.join(ROOT, "out", "eq-proofs")
 CLEVER = os.path.join(ROOT, ".lake", "build", "bin", "clever")
 KERNEL = "proven (clever kernel)"
 UNSIGNED = ["Bool", "U8", "U16", "U32", "U64", "U128"]
+SIGNED = ["I8", "I16", "I32", "I64", "I128"]
 
 MUTANTS = [
     ("this.lo == other.lo && this.hi == other.hi", "this.lo == other.lo"),          # not equality
@@ -33,6 +36,8 @@ MUTANTS = [
 
 def expected(name):
     head = name[name.index("<") + 1:-1]
+    if name.startswith("Ord.") and head in UNSIGNED + SIGNED:
+        return KERNEL
     if name.startswith("Ord.") or head == "Loose":
         return "unproven"
     if head in UNSIGNED and not name.startswith("Eq.lawful"):
