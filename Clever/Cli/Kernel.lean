@@ -371,6 +371,7 @@ def cmdRecDiff (file : String) (n : Nat) : IO UInt32 := do
     if !S.ok then
       IO.println s!"{file}: the translated signature does not type-check"
       return 1
+    let recFns := (Clever.Proof.Tactic.Rec.mkCx S []).recFns
     let mut funcs := 0
     let mut calls := 0
     let mut bad := 0
@@ -388,7 +389,12 @@ def cmdRecDiff (file : String) (n : Nat) : IO UInt32 := do
           | [] => .unit
           | _ => vals.dropLast.foldr Rec.Val.pair (vals.getLast!)
         -- the fuel bounds the depth of calls, not the work: keep it small
-        let kv : Option (Option Core.Value) := match Rec.run S 32 fi arg with
+        -- a function that cannot reach itself ends: deeper calls (the continuations of
+        -- shared locals nest one per `val`) get more fuel
+        let r := match Rec.run S 32 fi arg with
+          | .more => if recFns.contains fi then Rec.Res.more else Rec.run S 4096 fi arg
+          | r => r
+        let kv : Option (Option Core.Value) := match r with
           | .ok v => (RecDiff.ofVal core f.ret v).map some
           | .trap => some none
           | .more => none
@@ -408,7 +414,10 @@ def cmdRecDiff (file : String) (n : Nat) : IO UInt32 := do
           bad := bad + 1
           if bad ≤ 20 then
             IO.println s!"MISMATCH {name} {repr args}: kernel {repr kv}, interpreter {repr iv}{note}"
-    IO.println s!"{file}: {funcs} functions, {calls} calls, {bad} mismatches, {undecided} undecided"
+    let large := (res.filter fun (_, r) => match r with
+      | .error m => (m.splitOn "nodes").length > 1
+      | .ok _ => false).length
+    IO.println s!"{file}: {funcs} functions, {calls} calls, {bad} mismatches, {undecided} undecided, {large} too large"
     return (if bad == 0 then 0 else 1)
 
 /-- `clever kernel rec F`: the data kernel's view of `F`: its datatypes, its functions (and

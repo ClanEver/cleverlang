@@ -307,3 +307,31 @@ law wrongCases(a: L, b: L): len(pop(app(a, b))) == len(app(a, b))
   proof by
     cases app(a, b)
     simp
+
+// ---- sharing: a local bound to a call (or to a large term) is passed to the rest of the
+// body, a function of the signature, instead of being copied into every use ----
+
+fun len3(a: &L): U64 {
+  val n = len(a)
+  val m = n +% n
+  m +% n
+}
+
+law len3Cons(h: U8, t: L): len3(L.Cons(h, t)) == 3u64 *% len(t) +% 3u64
+  proof by simp
+
+// copied, `y` would be 3^40 nodes
+fun grow(x: U64): U64 {
+  var y = x
+  for (i in 0u32 until 40u32) {
+    y = y *% y +% y
+  }
+  y
+}
+
+law growZero(): grow(0u64) == 0u64
+  proof by decide
+
+// false: grow(1) is not 1
+law wrongGrow(): grow(1u64) == 1u64
+  proof by decide

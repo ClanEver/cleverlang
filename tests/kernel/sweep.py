@@ -41,7 +41,7 @@ def main(argv):
         return f, code, out
 
     files = [f for f in o.files if not os.path.basename(f).startswith("err_")]
-    funs = calls = 0
+    funs = calls = large = 0
     bad = []
     with cf.ThreadPoolExecutor(max(1, o.jobs)) as ex:
         for f, code, out in ex.map(one, files):
@@ -53,9 +53,12 @@ def main(argv):
             if m:
                 funs += int(m.group(1))
                 calls += int(m.group(2))
+                ml = re.search(r"(\d+) too large", out)
+                large += int(ml.group(1)) if ml else 0
     for f, out in bad:
         print("\n".join(l[:400] for l in out.splitlines()[:20]))
-    print(f"{len(files)} programs, {funs} function translations, {calls} calls, {len(bad)} with mismatches")
+    tl = f", {large} refused as too large" if o.mode == "rec-diff" else ""
+    print(f"{len(files)} programs, {funs} function translations, {calls} calls, {len(bad)} with mismatches{tl}")
     return 1 if bad else 0
 
 

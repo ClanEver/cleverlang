@@ -106,6 +106,17 @@ def mayFail : Tm → Bool
 
 def seqs (effs : List Tm) (t : Tm) : Tm := effs.foldr Tm.seq t
 
+/-- A `val` bound to a term with a call, or larger than this, is shared (`tailStmts`). -/
+def shareSize : Nat := 32
+
+/-- Does the term call a function? -/
+def hasCall : Tm → Bool
+  | .call .. => true
+  | .var _ | .lit _ | .trap _ => false
+  | .op1 _ a => hasCall a
+  | .op2 _ a b => hasCall a || hasCall b
+  | .ite c a b => hasCall c || hasCall a || hasCall b
+
 /-- The effects as one Boolean term (`true` when none fails). -/
 def effTerm (effs : Array Tm) : Tm := seqs effs.toList .tt
 
@@ -612,15 +623,93 @@ partial def call (cx : Ctx) (callee : String) (args : List CallArg) : M TT := do
 /-- A function body: a `return` is accepted only as its last statement. -/
 partial def fnBody (cx : Ctx) (body : Expr) : M TT := do
   match body with
-  | .block _ stmts result =>
-    match stmts.getLast? with
-    | some (.ret _ v) =>
-      for s in stmts.dropLast do stmt cx s
-      expr cx v
-    | _ =>
-      for s in stmts do stmt cx s
-      expr cx result
+  | .block _ stmts result => tailStmts cx stmts result
   | e => expr cx e
+
+/-- The statements at the top level of a function body, then its result. A `val` bound to a
+term with a call (or a large one) is **shared**: the rest of the body becomes a function of the signature (a
+continuation) whose argument is the locals in scope and the value, so the call is evaluated
+once and the rest refers to it by a variable (instead of a copy of the call at every use). -/
+partial def tailStmts (cx : Ctx) (stmts : List Stmt) (result : Expr) : M TT := do
+  match stmts with
+  | [] => expr cx result
+  | [.ret _ v] => expr cx v
+  | s :: rest =>
+    -- a `for` over literal bounds at the top level: its iterations, in place
+    if let .forRange pos x w (.lit t a) (.lit _ b) body := s then
+      if b ≤ a + 64 then
+        let iters := (List.range (b - a)).flatMap fun i =>
+          Stmt.let pos x (.uint w) false (.lit t (a + i)) :: body
+        return ← tailStmts cx (iters ++ rest) result
+    let bound : Option (Expr × (TT → M Unit)) := match s with
+      | .let _ n _ _ init => some (init, fun v => bindVar n v)
+      | .assign _ (.var _ n _) value => some (value, fun v => bindVar n v)
+      | .letTuple _ names init => some (init, fun v => do
+          let k := names.length
+          let rec tys : RTy → Nat → List RTy
+            | t, 0 => [t]
+            | .pair a b, j + 1 => a :: tys b j
+            | t, _ => [t]
+          let ts := tys v.ty (k - 1)
+          for ((nm, _), j) in names.zipIdx do
+            if let some x := nm then bindVar x ⟨proj k j v.tm, ts.getD j .unit⟩)
+      | _ => none
+    -- after a statement, locals that became large (assigned in the branches of an `if`) are
+    -- shared too: the rest of the body is a function of their values
+    let next : M TT := do
+      let large := (← get).env.any fun (_, t) => sizeUpTo shareSize t.tm > shareSize
+      if large && !(rest.isEmpty && isTrivialResult result) then
+        share cx ⟨.lit .unit, .unit⟩ (fun _ => pure ()) rest result
+      else tailStmts cx rest result
+    match bound with
+    | none => stmt cx s; next
+    | some (init, bind) =>
+      let v ← expr cx init
+      if !(hasCall v.tm || sizeUpTo shareSize v.tm > shareSize) || (rest.isEmpty && isTrivialResult result) then
+        record v.tm; bind v; next
+      else share cx v bind rest result
+
+/-- A result that does not read a local (the shared value would not be used). -/
+partial def isTrivialResult : Expr → Bool
+  | .lit .. | .boolLit .. | .unit _ => true
+  | _ => false
+
+/-- The continuation of a shared `val`: a new function of the locals in scope (and, in a
+measured recursive group, the parameters the measure guard reads) and the value. -/
+partial def share (cx : Ctx) (v : TT) (bind : TT → M Unit) (rest : List Stmt) (result : Expr) :
+    M TT := do
+  let p := cx.prog
+  let st ← get
+  let env := st.env
+  let guard := match cx.self with
+    | some f => !f.decreases.isEmpty
+    | none => false
+  let selfEnv := if guard then cx.selfEnv else []
+  let parts : List TT := env.map (·.2) ++ selfEnv.map (·.2) ++ [v]
+  let n := parts.length
+  let arg := tupleTy (parts.map (·.ty))
+  let selfName := match cx.self with
+    | some f => f.name
+    | none => "law"
+  let name := s!"{selfName}.k{st.fns.size}"
+  let some f := cx.self | throw "kernel translation: a shared value outside a function"
+  let ret ← tyOf p f.ret
+  let i := st.fns.size
+  modify fun s => { s with fns := s.fns.push (name, { arg, ret, body := .trap ret }) }
+  let outer ← get
+  let comp (j : Nat) : Tm := proj n j (.var 0)
+  let env' := env.zipIdx.map fun ((nm, t), j) => (nm, ⟨comp j, t.ty⟩)
+  let selfEnv' := selfEnv.zipIdx.map fun ((nm, t), j) => (nm, (⟨comp (env.length + j), t.ty⟩ : TT))
+  set { outer with env := env', eff := #[] }
+  bind ⟨comp (n - 1), v.ty⟩
+  let cx' := if guard then { cx with selfEnv := selfEnv' } else cx
+  let r ← tailStmts cx' rest result
+  let inner ← get
+  let bodyTm := seqs inner.eff.toList r.tm
+  checkSize bodyTm
+  set { inner with env := outer.env, eff := outer.eff,
+                   fns := inner.fns.set! i (name, { arg, ret, body := bodyTm }) }
+  pure ⟨.call i (tupleTm (parts.map (·.tm))), ret⟩
 
 partial def stmt (cx : Ctx) (s : Stmt) : M Unit := do
   match s with

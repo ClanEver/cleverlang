@@ -41,3 +41,6 @@ FAILED         wrongExact  `appLen` does not match the goal
 FAILED         wrongUse  simp cannot close the goal
 FAILED         wrongRewrite  the script ends with an open goal
 FAILED         wrongCases  simp cannot close the goal
+proven (clever kernel)  len3Cons [hash; script (data)]
+proven (clever kernel)  growZero [hash; script (data)]
+FAILED         wrongGrow  the kernel rejected the proof
