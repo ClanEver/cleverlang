@@ -554,6 +554,21 @@ partial def simp (cx : Cx) (lemmas : List String) (g : G) (fuel : Nat := 200)
   if let some p ← bvClose cx g then return p
   if !g.hyps.isEmpty then
     if let some p ← bvClose cx { g with claim := .ff } then return .absurd p
+  -- 6b. unfold a recursive call whose first test is decided (a list of known shape: its
+  -- next test, on the index or the length, is split below)
+  for u in (allCalls c).reverse do
+    if let .call f a := u then
+      if let some fn := cx.S.fns[f]? then
+        if let some pd := defP cx g a then
+          let body := fn.body.subst [a]
+          let (nb, _, _, _) := gnormOf cx g body
+          let headDecided := match nb, body with
+            | .ite c' .., .ite c0 .. => c' != c0 && c' != c0.norm
+            | _, _ => false
+          if cx.recFns.contains f && headDecided then
+            let y := freshFor [c] g
+            let P := replaceT u (.var y) c
+            return .unfold false P y f a pd (← step { g with claim := P.subst1 y body })
   -- 7. split the claim
   match c with
   | .ite h c₀ (.lit (.bool true)) =>

@@ -1,0 +1,145 @@
+// Laws over imperative and heap code in the data kernel (SPEC-v3 §9.7, "K1 for imperative and
+// heap code"): `&mut` parameters by state passing, early `return`, `while` and `for` loops
+// over run-time bounds with `break`, arrays, and `Bytes` as lists. Each construct has a law
+// the kernel proves and a planted false law (or wrong proof) it must refuse.
+// tests/kernel/run.sh compares `clever prove` with imperative.expect.
+
+// ---- `&mut` parameters: a function answers its result and the new values ----
+
+fun bump(x: &mut U64, k: U64): U64 {
+  x = x +% k
+  k
+}
+
+fun useBump(a: U64): U64 {
+  var y = a
+  val r = bump(y, 3u64)
+  y +% r
+}
+
+fun two(x: &mut U64, y: &mut Buf<U8>): Bool {
+  x = x +% 1u64
+  y.push(7u8)
+  x == 0u64
+}
+
+fun useTwo(a: U64): U64 {
+  var p = a
+  var q = Bytes()
+  val r = two(p, q)
+  if (r) { q.len } else { p }
+}
+
+law bumpAdds(a: U64): useBump(a) == a +% 6u64
+proof by simp
+
+law twoWrap(a: U64): useTwo(a) == (if (a == 18446744073709551615u64) 1u64 else a +% 1u64)
+proof by simp
+
+// planted: the update of `y` forgotten
+law bumpForgot(a: U64): useBump(a) == a +% 3u64
+proof by simp
+
+// ---- early `return` ----
+
+fun clampRet(x: U64): U64 {
+  if (x > 10u64) { return 10u64 }
+  x
+}
+
+law clampLe(x: U64): clampRet(x) <= 10u64
+proof by simp
+
+// planted: off by one
+law clampLt(x: U64): clampRet(x) < 10u64
+proof by simp
+
+// ---- loops: `for` over a run-time bound, `while` with a measure, `break`, `return` ----
+
+fun sumAll(a: &Bytes): U64 {
+  var s = 0u64
+  for (i in 0u64 until a.len) { s = s + a[i].toU64() }
+  s
+}
+
+fun countDown(n: U64): U64 {
+  var i = n
+  var s = 0u64
+  while (i > 0u64) decreases (i) {
+    s = s +% i
+    i = i - 1u64
+  }
+  s
+}
+
+fun firstBig(b: &Bytes, lim: U8): U64 {
+  for (i in 0u64 until b.len) {
+    if (b[i] > lim) { return i }
+  }
+  b.len
+}
+
+fun prefixSum(b: &Bytes): U64 {
+  var n = 0u64
+  for (i in 0u64 until 20u64) {
+    if (i >= b.len) { break }
+    n = n + b[i].toU64()
+  }
+  n
+}
+
+law sumKnown(): sumAll(x"01020304") == 10u64
+proof by decide
+
+law whileKnown(): countDown(4u64) == 10u64
+proof by decide
+
+law firstKnown(): firstBig(x"010902", 5u8) == 1u64
+proof by decide
+
+law breakKnown(): prefixSum(x"0a0b") == 21u64
+proof by decide
+
+// planted: wrong values
+law whileWrong(): countDown(4u64) == 9u64
+proof by decide
+
+law firstWrong(): firstBig(x"010902", 5u8) == 2u64
+proof by decide
+
+// ---- arrays and `Bytes`: lists; an access out of bounds traps ----
+
+law idxSmall(i: U64): i >= 4u64 || [1u8, 2u8, 3u8, 4u8][i] < 5u8
+proof by simp
+
+law loadKnown(): {
+  val b = x"0102"
+  b.loadLe16(0u64) == 513u16
+}
+proof by decide
+
+law pushLen(b: Bytes, x: U8): {
+  var c = b.share()
+  c.push(x)
+  c.len == b.len +% 1u64
+}
+proof by induction b; simp
+
+// planted: index 4 of four elements traps
+law idxAll(i: U64): [1u8, 2u8, 3u8, 4u8][i] < 5u8
+proof by simp
+
+// planted: a load past the end traps
+law loadPast(): {
+  val b = x"0102"
+  b.loadLe16(1u64) == b.loadLe16(1u64)
+}
+proof by decide
+
+// planted: a push does not keep the length
+law pushSame(b: Bytes, x: U8): {
+  var c = b.share()
+  c.push(x)
+  c.len == b.len
+}
+proof by induction b; simp

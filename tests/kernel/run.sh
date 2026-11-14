@@ -12,6 +12,8 @@
 #  3b. Clever proof scripts (SPEC-v3 §9.3 K2): laws used as lemmas, rewrite, simp, use, cases,
 #     induction, decide, ensures clauses, a Lean proof using kernel laws, and planted wrong
 #     proofs refused (tests/kernel/lemmas.clv vs .expect);
+#  3d. imperative and heap code in the data kernel: `&mut` by state passing, early return,
+#     loops, arrays and Bytes, each with a planted false law refused (tests/kernel/imperative.clv);
 #  3c. the data kernel (SPEC-v3 §9.3 K1): hand-built wrong proof objects refused
 #     (tests/kernel/data_rules.lean); laws over enums, recursive functions and signed words
 #     proven by structural, word, measure and mutual induction, case analysis, simp, exact,
@@ -85,6 +87,12 @@ got=$(grep -E '^(proven|FAILED)' <<<"$pout" | sed 's/  \[sha256:[0-9a-f]*…/ [h
 if ! diff <(echo "$got") tests/kernel/data.expect; then echo "FAIL: laws over data"; fail=1
 else echo "ok ($(grep -c '^proven' <<<"$got") proven, $(grep -c '^FAILED' <<<"$got") refused)"; fi
 
+echo "== laws over imperative and heap code: state passing, return, loops, arrays, Bytes"
+pout=$("$CLEVER" prove tests/kernel/imperative.clv -o "$OUT/imperative.proofs.json" --cache "$OUT/cache" || true)
+got=$(grep -E '^(proven|FAILED)' <<<"$pout" | sed 's/  \[sha256:[0-9a-f]*…/ [hash/' | grep -vE '<(Bool|[UI][0-9]+)>' || true)
+if ! diff <(echo "$got") tests/kernel/imperative.expect; then echo "FAIL: laws over imperative code"; fail=1
+else echo "ok ($(grep -c '^proven' <<<"$got") proven, $(grep -c '^FAILED' <<<"$got") refused)"; fi
+
 echo "== certificates are checked"
 cadical=$(lean --print-prefix)/bin/cadical
 "$CLEVER" kernel cnf examples/goldilocks.clv add_comm -o "$OUT/add_comm.cnf"
@@ -140,7 +148,8 @@ echo "== the data kernel's translation against the interpreter (clever kernel re
 # every function the data kernel translates (enums, records, tuples, recursion), 20 inputs
 # each; a program that takes more than 60 s is cut (the fuel bounds the depth of calls only)
 if out=$(python3 tests/kernel/sweep.py rec-diff "$CLEVER" --n 20 --timeout 60 \
-    lib/crypto/*.clv lib/std/*.clv examples/*.clv tests/cases/*.clv apps/kv/*.clv tests/kernel/data.clv); then
+    lib/crypto/*.clv lib/std/*.clv examples/*.clv tests/cases/*.clv apps/kv/*.clv tests/kernel/data.clv \
+    tests/kernel/imperative.clv); then
   echo "ok (${out##*$'\n'})"
 else echo "$out"; echo "FAIL: the data kernel's translation disagrees with the interpreter"; fail=1; fi
 

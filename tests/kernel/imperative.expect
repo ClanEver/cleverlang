@@ -1,0 +1,17 @@
+proven (clever kernel)  bumpAdds [hash; script (data)]
+proven (clever kernel)  twoWrap [hash; script (data)]
+FAILED         bumpForgot  simp cannot close the goal
+proven (clever kernel)  clampLe [hash; script (data)]
+FAILED         clampLt  simp cannot close the goal
+proven (clever kernel)  sumKnown [hash; script (data)]
+proven (clever kernel)  whileKnown [hash; script (data)]
+proven (clever kernel)  firstKnown [hash; script (data)]
+proven (clever kernel)  breakKnown [hash; script (data)]
+FAILED         whileWrong  the kernel rejected the proof
+FAILED         firstWrong  the kernel rejected the proof
+proven (clever kernel)  idxSmall [hash; script (data)]
+proven (clever kernel)  loadKnown [hash; script (data)]
+proven (clever kernel)  pushLen [hash; script (data)]
+FAILED         idxAll  simp cannot close the goal
+FAILED         loadPast  the kernel rejected the proof
+FAILED         pushSame  simp cannot close the goal
