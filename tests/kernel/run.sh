@@ -11,8 +11,9 @@
 #     induction, decide, ensures clauses, a Lean proof using kernel laws, and planted wrong
 #     proofs refused (tests/kernel/lemmas.clv vs .expect);
 #  3c. the data kernel (SPEC-v3 §9.3 K1): hand-built wrong proof objects refused
-#     (tests/kernel/data_rules.lean); laws over enums and recursive functions proven by
-#     induction, case analysis and simp, and planted false laws and wrong proofs refused
+#     (tests/kernel/data_rules.lean); laws over enums, recursive functions and signed words
+#     proven by structural, word, measure and mutual induction, case analysis, simp, exact,
+#     use and rewrite, through shared locals, and planted false laws and wrong proofs refused
 #     (tests/kernel/data.clv vs .expect);
 #  4. a certificate is checked, not trusted: the solver's own certificate is accepted by
 #     `clever kernel check`; the same certificate with a step removed, and the certificate of

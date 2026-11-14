@@ -4096,13 +4096,28 @@ checks that each `proof by` text is `lean:` or a known Clever tactic.
     `induct`: **structural induction** on a variable of a datatype, one case per constructor,
     the constructor's fields new variables, and the claim at each field of the datatype
     itself as a lemma. The induction may generalize other variables; the ones it does not
-    stay fixed in the hypothesis (a lemma's `rigid` variables).
+    stay fixed in the hypothesis (a lemma's `rigid` variables). Added 2026-11-15 (stream
+    `kernel`): `measure`, **well-founded induction on a `w`-bit measure** (a term over the
+    goal's variables, shown to evaluate): the case has the measure's value as a new variable
+    `z`, the hypothesis `m == z`, and as a lemma the claim at every assignment of the
+    generalized variables whose measure is below `z` (the lemma's hypothesis `m <u z`);
+    induction over a word is the measure `x`, a function's `decreases` measure is the
+    measure the recursive calls' guard compares. `minduct`, **mutual structural
+    induction**: a family of datatypes with a claim each (the goal's among them), one case per
+    constructor of every member, and the member's claim at every field of a member datatype as
+    a lemma, so an enum that reaches itself through another enum gets hypotheses for those
+    fields. `ecases`, **case analysis of a term** of a datatype shown to evaluate: one case per
+    constructor, its fields new variables and `e == C(fields)` a hypothesis. `norm` also moves
+    a strict operation of one operand into the branches of an `if` (`isTag k (if c then x
+    else y)`), exact like the rest of `Tm.norm`.
   - **Soundness** (`Rec/Sound.lean`): `check_sound` (every goal the checker accepts is valid,
     in a signature whose bodies have their declared types, `Sig.ok`), `checkLaws_sound` (what
     `clever prove` runs: laws in order, each with the laws before it as lemmas) and
     `consistent` (no proof of the closed claim `false` is accepted) are Lean theorems;
     `#print axioms` lists `propext`, `Classical.choice`, `Quot.sound` only
-    (`tests/kernel/audit.lean`, now 35 declarations). Trusted as before: Lean's kernel for
+    (`tests/kernel/audit.lean`, now 39 declarations; the new rules' `valid_measure`,
+    `valid_minduct`, `valid_ecases` and `checkGoals_sound` among them; no `sorry`, no new
+    axiom, no `native_decide` or `bv_decide` in these proofs). Trusted as before: Lean's kernel for
     these proofs, the compiled checker, and the translation.
   - **`fromCore` for data** (`Rec/FromCore.lean`), trusted and tested like the word one:
     `Bool`, `U8`..`U128`, `I8`..`I128` (every signed operator with its trap, sign extension,
@@ -4115,14 +4130,27 @@ checks that each `proof by` text is `lean:` or a known Clever tactic.
     structural recursion, and measured recursion with the `recMeasure` guard `Lower` emits.
     Refused: `&mut` parameters, heap values (`Buf`, `Bytes`, `Map`), arrays, slices,
     `while`, `for` over bounds that are not literals, early `return`, externs, `suspend`.
+    **Sharing** (2026-11-15): at the top level of a function body, a `val` or an assignment
+    bound to a term with a call or of more than 32 nodes, and locals grown large in the
+    branches of an `if`, are passed to the rest of the body, which becomes a function of the
+    signature (`f.kN`, a continuation of the locals in scope and the value; in a measured
+    group also of the parameters the measure guard reads); a `for` over literal bounds is
+    unrolled in place first. This needs no kernel rule: a continuation is an ordinary
+    function, unfolded by `unfold` like any other, and the translation stays trusted and
+    tested. Inside the branches of an `if` and in laws a local is still substituted.
     `clever kernel rec F` prints the signature and the laws; `clever kernel rec-diff F`
     evaluates every translated function with `Rec.run` and with the interpreter (enum
     arguments nested up to 4 deep; a borrowed enum goes through a by-value wrapper, which the
-    host can pass): 3,151 function translations, 61,819 calls, no mismatch over `lib/`,
-    `examples/`, `tests/cases/` and `apps/kv/` (20 inputs each; 3,006 before signed
-    arithmetic, the 145 new ones mostly `tests/cases/sgn_*.clv`, whose inputs include
-    `MIN`, `-1` and `MAX`). The first run of this test found a wrong translation (a checked
-    conversion `U8 → I8` did not trap), then refused, now translated with its range.
+    host can pass; a function that cannot reach itself gets fuel 4,096 when 32 does not
+    suffice, as continuations nest): 3,188 function translations, 62,405 calls, no mismatch
+    over `lib/`, `examples/`, `tests/cases/`, `apps/kv/` and `tests/kernel/data.clv` (20
+    inputs each), and no function refused for its size (2026-11-15; before: 3,006
+    translations, signed arithmetic added 145, mostly `tests/cases/sgn_*.clv`, whose inputs
+    include `MIN`, `-1` and `MAX`; sharing 23, among them `examples/goldilocks.clv`'s `pow`,
+    `tests/cases/divrem.clv`'s digit loops and `lib/std/time.clv`'s calendar, whose law
+    `unix_roundtrip` now translates; 11 were refused as too large). The first run of this
+    test found a wrong translation (a checked conversion `U8 → I8` did not trap), then
+    refused, now translated with its range.
   - **Tactics** (`Clever/Proof/Tactic/Rec.lean`, untrusted): `induction x`,
     `induction x generalizing y, z`, `cases x` (an enum or a `Bool` parameter), `simp`,
     `simp [L, ..]`, `rfl`, `decide`, `intro`. `simp` closes, normalizes, rewrites with
@@ -4130,7 +4158,21 @@ checks that each `proof by` text is `lean:` or a known Clever tactic.
     side matches, unfolds a call when the function is not recursive or the unfolded body's
     first test is decided, hands a goal over words (its evaluating calls taken as unknown
     words) to the SAT solver, and splits the remaining `if`s. A failed proof prints the goal
-    it stopped at.
+    it stopped at. Added 2026-11-15: `induction x` on a **word** parameter and `induction
+    decreasing e` (a word measure, every parameter generalized) emit `measure`; `induction x
+    with L, ..` emits `minduct`, the laws `L` naming the claims for the other enums (their
+    parameters matched by name with the goal's, the one of another enum type becoming `x`;
+    two laws can name each other); `cases e` on a Boolean or enum **expression** (`ecases`
+    for an enum: the hypothesis `e == C(fields)`, which `simp` rewrites with); `exact L` and
+    `exact L(e, ..)` (by matching, or at the arguments), `use L(e, ..)` (the instance becomes
+    a hypothesis) and `rewrite L, ..` (every instance of the left side of an equation, a few
+    rounds). Script expressions are Clever expressions over the law's parameters, elaborated
+    with a helper law and translated in the laws' signature (`FromCore.exprM`). `simp` also
+    proves the hypotheses of a measure's induction hypothesis (by `simp`), unfolds a
+    recursive call at variables in a measure induction, matches an induction hypothesis at
+    its calls, closes a goal whose word hypotheses contradict each other, and abstracts
+    constructor payloads and dropped tuple components that evaluate. The totality lemmas of
+    mutually recursive functions are proven by mutual induction.
   - **Lemmas nobody writes.** Before the scripts run, the kernel is asked to prove, for every
     function of the signature, that it evaluates at every argument (`f.total`: by `simp`,
     or induction on an enum parameter and `simp`); `simp` needs these to unfold a call whose
@@ -4142,7 +4184,28 @@ checks that each `proof by` text is `lean:` or a known Clever tactic.
     and sums of appends, reverse with an accumulator by a generalized induction, a law used
     as a lemma, a mirror with two induction hypotheses, case analysis; and 5 planted false
     laws or wrong proofs, all refused), `tests/kernel/data_rules.lean` (42 hand-built proof
-    objects: every wrong one refused), both in `tests/kernel/run.sh`.
+    objects: every wrong one refused), both in `tests/kernel/run.sh`. 2026-11-15:
+    `data.clv` has 28 laws proven and 18 refused (with the derived `Eq.reflexive<L>`): signed arithmetic (negation, truncating
+    division and remainder, the arithmetic shift, a checked conversion, signed `mulHi` against
+    `mulWide`), Gauss's sum by induction over a `U8`, a count on its own `decreases` measure,
+    two mutually inductive laws over a rose tree and its forest, `exact`, `use`, `rewrite`,
+    `cases` on an enum and on a Boolean expression, and sharing (a continuation unfolded by
+    `simp`, a loop whose copied term would have 3^40 nodes evaluated); planted: four signed
+    laws that trap or are false, a false claim by word induction, a measure that does not
+    decrease, a mutual law without the companion and with a false one, a wrong `exact`,
+    `use`, `rewrite` and `cases`, a false closed claim. `data_rules.lean` has 61 proof
+    objects (the new rules: a measure of the wrong width or not shown to evaluate, the
+    hypothesis at the measure itself, a fixed variable; cases missing, the goal's claim not a
+    member, the hypothesis of the wrong field; a term that is not of a datatype or not shown
+    to evaluate; a test moved into an `if` whose condition is not a Boolean).
+  - **Laws moved from tested to proven** (2026-11-15): the `Ord` laws of the prelude impls
+    (`consistent`, `antisymmetric`, `leTransitive` for `Bool`, `U8`..`U128`, `I8`..`I128`:
+    33 laws, `proof by simp` in `Clever/Prelude/ord.clv`; `Ordering` is an enum), proven
+    in every program that includes the prelude. `lib/std/time.clv`'s `unix_roundtrip` now
+    translates (signed arithmetic and sharing) but stays tested: `simp` does not prove it in
+    5 minutes (64-bit division by the calendar's constants, bit-blasted); `iso_roundtrip`
+    reads `Bytes`. The other laws of `lib/std`, `apps/kv` and `examples` that are not proven
+    read heap values or floats (below).
 
 **Not built**:
 
@@ -4153,15 +4216,17 @@ checks that each `proof by` text is `lean:` or a known Clever tactic.
   `lib/std` are still tested, not proven. The kernel does not type-check every definition of
   `lib/` and `examples/`. `clever kernel fragment F` and `clever kernel rec F` list what the
   two layers cover.
-- **Induction beyond one datatype.** `induction x` on an enum is structural, over the fields
-  of the enum itself: no induction over a word in the data kernel (the word kernel has it),
-  none with a `decreases` measure, and no mutual induction (an enum that reaches itself
-  through another enum gets no hypothesis for those fields).
-- **Tactic arguments over data.** `use L(e, ..)`, `cases e` on an expression, `rewrite` and
-  `exact` are the word kernel's; over data a lemma is instantiated by matching (`simp [L]`).
-- **Sharing.** A local bound to a call is substituted where it is used, so a translated body
-  can evaluate a call several times (same value, more work) and grow; terms above 100,000
-  nodes are refused.
+- **Induction, what is left.** Signed arithmetic, induction over a word and on a measure,
+  mutual induction, the tactics with arguments and sharing are built (above, 2026-11-15).
+  Still not: a lexicographic measure in one step (`decreases (a, b)`: nest two measure
+  inductions), a measure that is not a word, a mutual family found without naming its laws
+  (`induction x with L` names them), `rewrite` with an equation through a derived `==` of an
+  enum (a call of `Eq.eq<E>`, not the kernel's `==`: no lemma says the derived `eq` is
+  equality) and `cases e` on an expression of a type other than `Bool` or an enum. A
+  function that recurses deeper than 32 calls on random inputs (`tri(n)` for large `n`) is
+  left undecided by `rec-diff`. Sharing applies at the top level of a function body only:
+  a local inside an `if`'s branches or a law's claim is substituted, so the 100,000-node
+  refusal stays (no function of the corpus hits it).
 - **Gate 1's ratio against Bend.** Both checkers are measured in one session (above), but
   on inputs that are not comparable: this kernel rechecks LRAT certificates of bit-vector
   laws; Bend's checker type-checks dependent definitions (and cannot evaluate `2^16`,
