@@ -287,6 +287,6 @@ export fun fq_mul_chain(x: &mut Array<U64, 4>, y: &Array<U64, 4>, n: U32) { Fq.m
 export fun fq_sq_chain(x: &mut Array<U64, 4>, n: U32) { Fq.sqChain(x, n) }
 export fun fq_mul_tput(x: &mut Array<U64, 16>, y: &Array<U64, 4>, n: U32) { Fq.mulTput(x, y, n) }
 
-// The compile-time constants, for tests/crypto/pasta_ref.py: [-m^-1 mod 2^64, R^2 mod m].
+// The compile-time constants, for tests/models/crypto/pasta_ref.py: [-m^-1 mod 2^64, R^2 mod m].
 export fun fp_consts(): Array<U64, 5> = [Fp.PINV, Fp.R2[0], Fp.R2[1], Fp.R2[2], Fp.R2[3]]
 export fun fq_consts(): Array<U64, 5> = [Fq.PINV, Fq.R2[0], Fq.R2[1], Fq.R2[2], Fq.R2[3]]

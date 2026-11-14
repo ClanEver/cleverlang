@@ -61,7 +61,7 @@ def usage : String :=
   clever wasm-c F [-o out.c] [--no-opt]
     c, wasm, wasm-c: [--caps=host] [--trap=return] [--heap=host (wasm)]
   clever c F --exe -o prog [--link host.c ...]    a native executable of main(io: Io)
-    c, wasm, wasm-c, js: [-g]  debug information for the .clv lines, unoptimized (docs/DEBUGGING.md)
+    c, wasm, wasm-c, js: [-g]  debug information for the .clv lines, unoptimized (docs/guides/DEBUGGING.md)
   clever run F main [--clock T] [--seed S]       main(io: Io) on this process's input
       [--root DIR] [--net FILE] [-- ARGS...]       its file system, network oracle, arguments
   clever lean F [-o Model.lean] [--calls CALLS]

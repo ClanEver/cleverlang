@@ -3,7 +3,7 @@ import Clever.Tests.LazyFieldProofs
 namespace Clever.Tests.LazyField
 
 -- The three round-constant tables of poseidon2_lazy.clv, in order (tools/check_poseidon2_consts.py
--- checks them against ref/poseidon2_constants.json).
+-- checks them against tests/vectors/poseidon2_constants.json).
 def roundConstants : List Nat := [
   0xC002E770975B1607,
   0xBCA51A8DFE14593A,

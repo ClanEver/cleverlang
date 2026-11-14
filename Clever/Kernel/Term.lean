@@ -4,7 +4,7 @@ import Std.Tactic.BVDecide
 # Clever.Kernel.Term — the kernel's terms and their meaning (SPEC-v3 §9)
 
 The Clever kernel checks laws about machine-word code. Its logic is first-order and its
-meaning is a set model, the shape Gate 0 proved consistent (`docs/GATE0.md`, "The model"):
+meaning is a set model, the shape Gate 0 proved consistent (`docs/spec/GATE0.md`, "The model"):
 a term denotes a value, a law is valid when its claim denotes `true` for every assignment
 of its variables, and every proof rule is proved sound against that meaning
 (`Clever/Kernel/BV.lean`, `Clever/Kernel/Kernel.lean`).

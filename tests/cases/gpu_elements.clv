@@ -1,7 +1,7 @@
 // SPEC-v3 §5.2, §5.3: `kernel fun`, `X.elements()` and read-only captures of slices,
 // arrays and records. On every target but `clever metal` each loop is the sequential chunk
 // loop; tests/metal/run.sh runs the same calls on the GPU. Expected values:
-// tools/expects/gpu.py.
+// tests/models/expects/gpu.py.
 
 const TABLE: Array<U32, 8> = [3, 1, 4, 1, 5, 9, 2, 6]
 

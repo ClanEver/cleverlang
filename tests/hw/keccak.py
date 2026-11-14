@@ -12,7 +12,7 @@ __ARM_FEATURE_SHA3) are exported by tests/hw/keccak_kernel.clv, whose C is built
 Both run on N seeded pairs of random states (edge states first: all zero, all ones, one
 top bit, alternating), through keccakP1600x2 pair by pair and through keccakP1600 state by
 state, and must agree with each other and with the independent Python model of FIPS 202
-§3.2 in tests/crypto/keccak_ref.py. The interpreter (the reference semantics) must agree
+§3.2 in tests/models/crypto/keccak_ref.py. The interpreter (the reference semantics) must agree
 on the first INTERP pairs.
 
   python3 tests/hw/keccak.py [-n 10000] [--interp 10] [--seed 0x5eed]
@@ -33,7 +33,7 @@ OUT = os.path.join(ROOT, "out", "hw")
 CLEVER = os.path.join(ROOT, ".lake", "build", "bin", "clever")
 ARM64 = platform.machine() in ("arm64", "aarch64")
 HW_ARCH = ["-march=armv8.2-a+sha2+sha3"] if ARM64 else []
-sys.path.insert(0, os.path.join(ROOT, "tests", "crypto"))
+sys.path.insert(0, os.path.join(ROOT, "tests", "models", "crypto"))
 from keccak_ref import _keccak_f as keccak_f  # noqa: E402  (the model, without memoization)
 
 M64 = (1 << 64) - 1

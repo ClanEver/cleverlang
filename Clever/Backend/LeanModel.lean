@@ -2700,7 +2700,7 @@ def unprovedLaws (p : Program) : List String :=
   (p.funcs.filter (!·.isExtern)).flatMap fun f => f.ensures.zipIdx.filterMap fun (e, k) =>
     if ensuresUnproved e && !proofIsKernel e.proof then some (ensuresName f.name k) else none
 
-/-- `PROOF_STATUS.md`-style summary of the laws of `p`. -/
+/-- `docs/guides/PROOF_STATUS.md`-style summary of the laws of `p`. -/
 def proofStatus (p : Program) (moduleName : String) : String :=
   let row (l : Law) :=
     s!"| `{l.name}` | {if lawUnproved l then "**sorry**" else "proof given"} |"

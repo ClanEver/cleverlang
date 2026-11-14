@@ -393,7 +393,7 @@ module ShortWeierstrass(F: MontField, S: MontField, A: Array<U64, F.W>, B: Array
   // (libsecp256k1's `secp256k1_scalar_split_lambda`): k = k1 + k2 lambda mod n with
   // c1 = round(k g1 / 2^(64 (S.W + 2))), c2 = round(k g2 / 2^(64 (S.W + 2))),
   // k2 = c1 (-b1) + c2 (-b2), k1 = k - k2 lambda, and |k1|, |k2| < 2^(32 S.W) (below 2^128
-  // for secp256k1, proven there and checked in tests/crypto/ecdsa_ref.py). Both halves
+  // for secp256k1, proven there and checked in tests/models/crypto/ecdsa_ref.py). Both halves
   // share one chain of 32 S.W doublings: half the doublings of `mulPlain`.
 
   const HAS_GLV: Bool = !F.ceq(BETA, F.ZERO)

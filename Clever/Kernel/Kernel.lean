@@ -30,7 +30,7 @@ The rules (each proved valid in the set model, `derives_valid`):
 * `eval P` — a closed `P` that evaluates to `true` (`den_closed`);
 * `refl s` — `s == s` for an `s` that cannot trap.
 
-Consistency is the semantic argument of Gate 0 (`docs/GATE0.md`, "Consistency"): every rule
+Consistency is the semantic argument of Gate 0 (`docs/spec/GATE0.md`, "Consistency"): every rule
 is valid in the set model, and the false law does not hold in it. The kernel admits **no
 axioms** (`Axioms Γ := Γ = []`): a context only holds laws the kernel proved. `#print axioms`
 of `sound`, `consistent` and `checkLaws_sound` lists only `propext`, `Classical.choice` and

@@ -34,6 +34,6 @@ for l in 'Codec<Json>.roundtrip<Point>' 'Codec<Json>.canonical<Point>' 'Codec<Js
   fi
 done
 # math.clv: the 2/pi table, and every function within its documented bound on random inputs
-python3 tools/mathref.py check || fail=1
-python3 tools/mathref.py bound 300 || fail=1
+python3 tests/models/mathref.py check || fail=1
+python3 tests/models/mathref.py bound 300 || fail=1
 [[ $fail == 0 ]] && echo "ALL OK" || { echo "FAILED"; exit 1; }

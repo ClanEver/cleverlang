@@ -1,7 +1,7 @@
 // Poseidon2 (Goldilocks, width 12; examples/poseidon2.clv) on the GPU, SPEC-v3 §5.2:
 // `permute` and `permuteFast` are `kernel fun`s, so one launch hashes a batch of states,
 // one GPU thread per state. The same functions run on the CPU, sequentially and in a
-// `par for`. Expected values: tools/poseidon2_ref.py through tools/expects/gpu.py.
+// `par for`. Expected values: tests/models/poseidon2_ref.py through tests/models/expects/gpu.py.
 
 import examples.{permute, permuteFast}
 

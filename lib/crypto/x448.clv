@@ -5,7 +5,7 @@ package crypto
 // (lib/crypto/montcurve.clv) over `MontField` (lib/crypto/montfield.clv; SPEC-v3 §16.4).
 // X448's field is Ed448's (lib/crypto/ed448.clv): the two curves are 4-isogenous.
 // The X25519 instance is a second user of the generic ladder; lib/crypto/x25519.clv is the
-// hand-specialised one. Tests: tests/crypto/x448_ref.py (RFC 7748 §5.2 and §6.2).
+// hand-specialised one. Tests: tests/models/crypto/x448_ref.py (RFC 7748 §5.2 and §6.2).
 
 instance Fp25519 = MontField(4, [0xFFFFFFFFFFFFFFED, 0xFFFFFFFFFFFFFFFF, 0xFFFFFFFFFFFFFFFF,
   0x7FFFFFFFFFFFFFFF])
@@ -28,7 +28,7 @@ fun x25519Clamp(k: &Array<U8, 32>): Array<U8, 32> {
   c
 }
 
-// ---- exports (tests/crypto/x448_ref.py) ---------------------------------------------------
+// ---- exports (tests/models/crypto/x448_ref.py) ---------------------------------------------------
 
 export fun x448(out: &mut Array<U8, 56>, k: &Array<U8, 56>, u: &Array<U8, 56>) {
   out = X448Ladder.scalarMul(x448Clamp(k), u)

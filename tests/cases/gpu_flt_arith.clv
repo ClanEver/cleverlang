@@ -5,7 +5,7 @@
 // correctly rounded. Every kernel runs elementwise over the edge grid (signed zeros, ±∞,
 // NaNs, extreme normals, subnormals), seeded values, sums and products that land among the
 // subnormals, and cancelling fused products, bit-identical to C on the device
-// (tests/metal/run.sh). Expected values: tools/expects/floats.py.
+// (tests/metal/run.sh). Expected values: tests/models/expects/floats.py.
 
 export fun addK(out: &mut Slice<F32>, x: &Slice<F32>, y: &Slice<F32>) {
   par(gpu) for (i, o in out.elements()) { o = x[i] + y[i] }

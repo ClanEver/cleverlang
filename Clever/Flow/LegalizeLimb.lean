@@ -13,7 +13,7 @@ operations, `LimbOps m α β`:
   operation it replaces.
 
 So the lemmas are about these definitions, not about a copy of them. What they do not cover
-is listed in `PROOF_STATUS.md` (the instruction plumbing of the `LM` instance, rotates,
+is listed in `docs/guides/PROOF_STATUS.md` (the instruction plumbing of the `LM` instance, rotates,
 division, the wgsl-only 4-limb high product).
 
 Nothing here may inspect a limb: the only observation is `same`, which may answer `false`

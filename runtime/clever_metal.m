@@ -1,4 +1,4 @@
-/* Clever Metal runtime: see clever_metal.h and docs/SPEC-v1.md §10.5.
+/* Clever Metal runtime: see clever_metal.h and docs/spec/SPEC-v1.md §10.5.
  *
  * One command queue for the process; one compiled pipeline per kernel, created on the
  * first launch under a lock. A launch wraps or copies the chunk buffers, encodes one

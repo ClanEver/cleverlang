@@ -20,7 +20,7 @@ ALL_TARGETS = ("interp", "interp-spec", "c", "wasm", "wasm-direct", "js", "lean"
 LAND_TARGETS = ("interp", "c")
 
 # Files that change nothing a test runs.
-INERT = ("docs/", "notes/", "bench/", "ports/", "work/", "*.md", ".gitignore")
+INERT = ("docs/", "bench/", "ports/", "work/", "*.md", ".gitignore")
 
 # The test harness itself and the tools every target shares: a change runs everything.
 EVERYTHING = ("tests/run.sh", "tools/run_sections.py", "tools/tiers.py", "tools/difftest.py",
@@ -103,13 +103,13 @@ def section_selected(inputs, changed, claimed_by_any):
 
 # Files the differential run reads besides compiler files: programs and their expectations.
 DIFFTEST_INPUTS = ("tests/cases/", "examples/", "lib/", "tests/crypto/", "tests/sched/",
-                   "tests/packages/", "tests/fuzz/regressions/", "ref/")
+                   "tests/packages/", "tests/fuzz/regressions/", "tests/vectors/")
 
 
 # Files only the sections (and the programs' own expectations) read: no target of the
 # differential run depends on them as a whole.
 SECTION_ONLY = ("tests/", "proofs/", "Clever/Tests/", "tools/check_asm.py", "tools/perf_expect.py",
-                "tools/*_ref.py", "tools/expects/", "tools/gen_case_expects.py",
+                "tests/models/", "tools/gen_case_expects.py",
                 "tools/gen_lean_keywords.lean", "tools/check_poseidon2_consts.py", "tools/fuzz/")
 
 
@@ -121,7 +121,8 @@ def program_files(src):
     name = os.path.basename(stem)
     pats = [rel, stem + ".*"]
     if rel.startswith("lib/"):
-        pats += ["lib/", f"tests/crypto/{name}.*", f"tests/crypto/{name}_*"]
+        pats += ["lib/", f"tests/crypto/{name}.*", f"tests/crypto/{name}_*",
+                 f"tests/models/crypto/{name}_*"]
     if rel.startswith("tests/packages/"):
         pats += ["tests/packages/", "lib/"]
     if name.startswith("poseidon2"):

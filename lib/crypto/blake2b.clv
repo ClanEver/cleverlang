@@ -19,7 +19,7 @@ package crypto
 // message of nearly 2^64 bytes; it is kept anyway, as the RFC does.
 //
 // Expected values: RFC 7693 Appendix A ("abc") and Appendix E (the self-test value), and
-// Python's hashlib (tests/crypto/blake2b_ref.py).
+// Python's hashlib (tests/models/crypto/blake2b_ref.py).
 
 // The initialization vector (RFC 7693 §2.6), the same words as SHA-512's.
 private const IV: Array<U64, 8> = [

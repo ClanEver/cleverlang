@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Debug information (SPEC-v3 §6.6, docs/DEBUGGING.md):
+# Debug information (SPEC-v3 §6.6, docs/guides/DEBUGGING.md):
 #   1. `clever c -g` puts a `#line` to sum.clv before every line of a statement's C;
 #   2. `clever c -g --exe` of sum.clv prints what `clever run` prints; under lldb (when
 #      installed) a breakpoint at sum.clv:6 stops there, `next` steps to the loop header

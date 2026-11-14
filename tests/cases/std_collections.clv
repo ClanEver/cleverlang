@@ -1,7 +1,7 @@
 // lib/std/collections.clv (SPEC-v3 §17.4): stable and unstable sorts on random and adversarial
 // patterns, a stability witness, floats through sortBy, binary search with duplicates, dedup,
 // the deque and the heap against a script, and the laws (sorted, a permutation) on chosen
-// inputs, compared with tools/expects/stdlib.py on every target.
+// inputs, compared with tests/models/expects/stdlib.py on every target.
 import std.*
 
 fun lcg(x: U64): U64 = x *% 6364136223846793005u64 +% 1442695040888963407u64

@@ -71,7 +71,7 @@ fun ed448Verify(pk: &Array<U8, 57>, sig: &Array<U8, 114>, msg: &Bytes, ctx: &Byt
   Ed448Fp.isZero(q4.x) && Ed448Fp.eq(q4.y, q4.z)
 }
 
-// ---- exports (tests/crypto/ed448_ref.py) ----------------------------------------------------
+// ---- exports (tests/models/crypto/ed448_ref.py) ----------------------------------------------------
 
 export fun ed448_verify(pk: &Array<U8, 57>, sig: &Array<U8, 114>, msg: &Bytes, ctx: &Bytes): Bool =
   ed448Verify(pk, sig, msg, ctx)

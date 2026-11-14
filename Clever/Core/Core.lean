@@ -787,7 +787,7 @@ def ensuresName (f : String) (k : Nat) : String := s!"{f}.ensures.{k}"
 /-- A law: `∀ params, claim = true`. Parameters are all `own`. `proof` is raw Lean tactic text
 (emitted verbatim after `by` in the Lean model); `none` means the law is stated without a
 proof. How an unproved law is emitted (e.g. a `def` of the proposition plus a test, or a
-`sorry` listed in `PROOF_STATUS.md`) is decided by the LeanModel backend. -/
+`sorry` listed in `docs/guides/PROOF_STATUS.md`) is decided by the LeanModel backend. -/
 structure Law where
   pos      : Pos := {}
   name     : String

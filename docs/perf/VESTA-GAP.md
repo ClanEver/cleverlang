@@ -208,7 +208,7 @@ another data component beside them (lanes) keep their inner order. Widths 2, 3, 
 measured: 2 leaves the textbook ladder unscheduled (0.97-1.02), 3 to 8 tie on the MSM, 4 is
 best on the ladder. Final run (`bench/crypto/pasta/bench.py --ablate sched --samples 9`,
 `tests/sched/bench.py --samples 15`, load 7.0-7.7, wall time, Clever / `-sched`; raw:
-[vesta-sched-ablate.json](vesta-sched-ablate.json)):
+[vesta-sched-ablate.json](data/vesta-sched-ablate.json)):
 
 | Kernel | Clever with the pass / `--opt-off sched` | Against Zakura |
 |---|---:|---:|
@@ -260,8 +260,8 @@ balance below 18 threads.
 
 `python3 bench/crypto/pasta/bench.py --only msm --samples 9 --threads T --fixed`, load
 11.4-13.0 (a busy host: spreads of 10-20% between median and fastest), raw:
-[vesta-threads-1.json](vesta-threads-1.json), [-4](vesta-threads-4.json),
-[-18](vesta-threads-18.json) (paired medians; Clever / Zakura generic, and Clever's
+[vesta-threads-1.json](data/vesta-threads-1.json), [-4](data/vesta-threads-4.json),
+[-18](data/vesta-threads-18.json) (paired medians; Clever / Zakura generic, and Clever's
 fixed-base MSM / Zakura's prepared path):
 
 | Terms | 1 thread | 4 threads | 18 threads (all cores) |

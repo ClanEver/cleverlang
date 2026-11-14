@@ -2681,7 +2681,7 @@ def lowerFunc (ctx : Ctx) (f : Core.Func) (name : String) (part : Part) (exporte
     st.thunks.toList, st.sites)
 
 /-- An `extern` function. An aggregate result uses the same hidden first `ptr` parameter as
-`Func.sret` (the `Import` record has no flag for it; see `notes/lower.md`). -/
+`Func.sret` (the `Import` record has no flag for it; see `docs/internals/lower.md`). -/
 def lowerImport (f : Core.Func) : Import :=
   { name := f.name
     params := (if f.ret.isAggregate then [VTy.ptr] else []) ++ f.params.flatMap paramVTys

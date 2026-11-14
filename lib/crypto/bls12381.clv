@@ -262,7 +262,7 @@ fun blsPowX(t: Array<U64, 72>): Array<U64, 72> {
 //     and Frobenius maps instead of a 1,269-bit exponent.
 // The factor 3 (prime to r) makes the result the cube of the reduced pairing, the
 // convention of zkcrypto/bls12_381 and blst: still a non-degenerate bilinear pairing,
-// and e(G1, G2) is zkcrypto's published `Gt::generator` (tests/crypto/bls12381_ref.py).
+// and e(G1, G2) is zkcrypto's published `Gt::generator` (tests/models/crypto/bls12381_ref.py).
 fun blsFinalExp(f: Array<U64, 72>): Array<U64, 72> {
   var t = Bls12Fp12.mul(Bls12Fp12.conj(f), Bls12Fp12.inv(f))          // f^(p^6 - 1)
   t = Bls12Fp12.mul(Bls12Fp12.frob(Bls12Fp12.frob(t)), t)             // ^(p^2 + 1)
@@ -283,7 +283,7 @@ fun blsPairing(p: Bls12G1.Point, q: Bls12G2.Point): Array<U64, 72> {
   blsFinalExp(blsMillerLoop(a.p.x, a.p.y, b.p.x, b.p.y))
 }
 
-// ---- exports for tests (tests/crypto/bls12381_ref.py) ---------------------------------------
+// ---- exports for tests (tests/models/crypto/bls12381_ref.py) ---------------------------------------
 
 inline fun scalarBE(k: &Array<U8, 32>): Array<U64, 4> {
   var r: Array<U64, 4> = [0; 4]

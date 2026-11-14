@@ -6,7 +6,7 @@ package std
 // distribute this software is freely granted, provided that this notice is preserved"), with
 // its constants; the reduction of large trigonometric arguments is Payne and Hanek's on the
 // exact product with 1280 bits of 2/pi (bignum.clv; the table is written and checked by
-// tools/mathref.py). Measured errors are in SPEC-v3 §17.3. The F32 functions compute in
+// tests/models/mathref.py). Measured errors are in SPEC-v3 §17.3. The F32 functions compute in
 // F64 and round once, so they are within 1 ulp (and usually correctly rounded); they are not
 // available in GPU kernels, which have no F64.
 
@@ -482,7 +482,7 @@ private fun kTan(x0: F64, y0: F64, odd: Bool): F64 {
 // the reduction x = n pi/2 + y (|y| <= pi/4 about): n mod 4 and y as a head and a tail
 data Reduced(val n: U64, val y0: F64, val y1: F64)
 
-// floor(2/pi * 2^1280), little-endian (tools/mathref.py table)
+// floor(2/pi * 2^1280), little-endian (tests/models/mathref.py table)
 const twoOverPi: Array<U64, 20> = [
   0xf0cfbc209af4361du64, 0x56033046fc7b6babu64, 0x6bfb5fb11f8d5d08u64, 0x3d0739f78a5292eau64,
   0x7527bac7ebe5f17bu64, 0x4f463f669e5fea2du64, 0x6d367ecf27cb09b7u64, 0xef2f118b5a0a6d1fu64,

@@ -7,7 +7,7 @@ package examples
 // thread runtime (runtime/clever_rt.c) may run them in any order on any number of threads;
 // the meaning is the sequential loop (§10.3). The chunk borrows are arrays of a constant
 // size, so the compression function needs no bounds checks. Expected values come from
-// Python's hashlib (tools/par_hash_ref.py); tests/par/run.sh runs the native build with and
+// Python's hashlib (tests/models/par_hash_ref.py); tests/par/run.sh runs the native build with and
 // without threads and under ThreadSanitizer.
 
 // FIPS 180-4 §4.2.2 and §5.3.3

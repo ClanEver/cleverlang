@@ -2,7 +2,7 @@
 // tree (grains of G indices folded in index order, then adjacent pairs level by level, an
 // odd last value carried) on every target. A non-associative `combine` shows that it is
 // the tree and not the sequential fold. Expected values: the Python tree model of
-// tools/expects/gpu.py.
+// tests/models/expects/gpu.py.
 
 import std.Monoid
 

@@ -1,6 +1,6 @@
 // lib/std/math.clv (SPEC-v3 §17.3): every function of F64 and F32 on edge and ordinary
 // arguments, compared on every target with correctly rounded references
-// (tools/expects/stdlib.py through tools/mathref.py) within each function's documented ulp
+// (tests/models/expects/stdlib.py through tests/models/mathref.py) within each function's documented ulp
 // bound; rounding to integers exactly. `laws` runs the module's laws on chosen inputs.
 import std.*
 

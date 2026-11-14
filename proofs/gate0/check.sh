@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Check the Gate 0 model (docs/GATE0.md): build it, audit its axioms, and run its mutants.
+# Check the Gate 0 model (docs/spec/GATE0.md): build it, audit its axioms, and run its mutants.
 #
 #   proofs/gate0/check.sh               # build, axiom audit, mutants (~1 min)
 #   proofs/gate0/check.sh --no-mutants  # build and audit only
@@ -7,7 +7,7 @@
 # 1. `lake build Gate0`: every file under proofs/gate0/Gate0 checks with no errors and no
 #    `sorry` (a `sorry` is a warning in Lean, so the build log is searched for it too);
 # 2. axiom audit (proofs/gate0/audit.lean): every theorem uses only propext,
-#    Classical.choice, Quot.sound, and every theorem docs/GATE0.md cites exists;
+#    Classical.choice, Quot.sound, and every theorem docs/spec/GATE0.md cites exists;
 # 3. mutants: one-token bugs planted in copies of the model's definitions (accelerators, the
 #    binary adder, kernel rules, the in-place update) must each break a proof, so the
 #    theorems constrain the definitions they are about. (That the definition-order rule of

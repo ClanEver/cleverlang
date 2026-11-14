@@ -1,6 +1,6 @@
 // Floats in ordinary code (SPEC-v3 §5.7): literals rounded to nearest even (subnormal,
 // overflowing and halfway ones), float slices and arrays in memory, float loop state, `fma`
-// written by hand, comparisons as branch conditions. Expected values: tools/expects/floats.py.
+// written by hand, comparisons as branch conditions. Expected values: tests/models/expects/floats.py.
 
 export fun lits32a(): (F32, F32, F32, F32, F32, F32, F32) =
   (1.5f32, 0.1f32, -2.5e3f32, 3.4028235e38f32, 3.4028236e38f32, 1e39f32, 1.17549435e-38f32)

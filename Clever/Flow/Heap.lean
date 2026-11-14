@@ -15,7 +15,7 @@ dropping it do nothing, and writing through it always copies first. The empty bu
 every element type is the immortal block `clv$empty` (`len = cap = 0`); a moved-out
 variable holds it too, so its drop at the end of its scope is a no-op.
 
-## The rules (normative; `tools/expects/bytes.py` reimplements them)
+## The rules (normative; `tests/models/expects/bytes.py` reimplements them)
 * `alloc(cap, len)`: `cap = 0` gives `clv$empty`; `cap ≥ 2^40` traps `out of memory`
   (no heap limit is that large, so `halloc` would trap too, and `cap · esz` cannot
   overflow); otherwise one `halloc(32 + cap · esz)` with `rc = 1`.

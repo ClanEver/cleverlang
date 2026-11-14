@@ -15,7 +15,7 @@ package examples
 // * each u64 is two consecutive words, the first the low half; a field element is the
 //   first u64 below p (rejection sampling; none of the 118 draws here is rejected);
 // * order: 48 initial external, 48 terminal external, then 22 internal constants.
-// The values are checked against ref/poseidon2_constants.json (published by the crate)
+// The values are checked against tests/vectors/poseidon2_constants.json (published by the crate)
 // in tests/run.sh, and the permutation against the crate's own vectors.
 
 comptime fun rcRotl32(x: U32, n: U32): U32 = (x << n) | (x >> (32u32 - n))

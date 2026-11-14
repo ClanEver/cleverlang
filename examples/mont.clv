@@ -18,7 +18,7 @@ package examples
 // every call by the body, the fixed loops are expanded and the buffers become scalars, so
 // `montN` compiles to straight-line code.
 //
-// Expected values: Python big integers (tools/expects/core.py), a * b * R^-1 mod p.
+// Expected values: Python big integers (tests/models/expects/core.py), a * b * R^-1 mod p.
 
 // Fr: r = 0x73eda753299d7d483339d80809a1d80553bda402fffe5bfeffffffff00000001
 const P4: Array<U64, 4> =

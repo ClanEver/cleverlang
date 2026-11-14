@@ -1,9 +1,0 @@
-{
-  "name": "clever-bench-js",
-  "private": true,
-  "description": "The @noble competitors of tools/bench_js/bench.mjs (npm ci --ignore-scripts)",
-  "dependencies": {
-    "@noble/curves": "2.4.0",
-    "@noble/hashes": "2.4.0"
-  }
-}

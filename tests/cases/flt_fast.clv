@@ -1,7 +1,7 @@
 // FastF32 (SPEC-v3 §5.7): the approximate float. On the CPU targets it is IEEE binary32, so
 // these results are exact, but the expectations state a tolerance (`~ulp N`), the contract
 // of the type; conversions are explicit (`x.fast()`, `y.exact()`), unsuffixed literals take
-// the type from context. Expected values: tools/expects/floats.py.
+// the type from context. Expected values: tests/models/expects/floats.py.
 
 fun f(x: F32): FastF32 = x.fast()
 

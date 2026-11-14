@@ -50,7 +50,7 @@ only as a value / `TRAP` difference.
 
 and checked against
 
-* the **model** (`clvast.Model`): written from BRIEF.md and the *Evaluation order* section
+* the **model** (`clvast.Model`): written from docs/spec/SPEC-v0.md and the *Evaluation order* section
   of `Clever/Core/Core.lean`, sharing no code with the compiler. `interp-vs-model`
   compares the exact `clever run` text, trap reasons included, so it also checks the
   front end (parser, Elab, check elision, Lower) that every backend shares with the

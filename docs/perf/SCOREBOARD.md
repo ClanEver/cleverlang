@@ -35,7 +35,7 @@ each run:
 | `bench/forkjoin/run.sh 7` | 4.72 / 9.02 / 12.95 | 5.40 / 8.53 / 12.57 |
 | `bench/tasks/run.sh` (best of 5) | 5.40 / 8.53 / 12.57 | 5.19 / 8.38 / 12.46 |
 | `bench/gpu/run.sh` (n-body, 16,384 bodies) | 5.19 / 8.38 / 12.46 (first, cold); 3.82-4.00 (three reruns, best of 7) | 5.49 / 8.39 / 12.44 |
-| `tools/bench_gpu/run_reduce.sh` (2^24 `U64`, medians of 9), two runs | 5.49 / 8.39 / 12.44; 3.84 / 5.67 / 10.15 | the same |
+| `bench/gpu/kernels/run_reduce.sh` (2^24 `U64`, medians of 9), two runs | 5.49 / 8.39 / 12.44; 3.84 / 5.67 / 10.15 | the same |
 | compile time, `clever c` over `lib/crypto` | 5.49 / 8.39 / 12.44 | 4.09 / 5.98 / 10.47 |
 
 These numbers supersede the provisional 2026-11-11 table (taken at load 7-52), which is
@@ -148,7 +148,7 @@ at load 3.8-4.0):
 The first run of the session (best of 5, a cold GPU) took 27.2 ms exact and 5.28 ms
 `FastF32`; the reruns match SPEC-v3 §5.7's 10.50-10.53 ms and 2.29-2.33 ms.
 
-**Reduction** (`tools/bench_gpu/run_reduce.sh`, max of 2^24 `U64`, medians of 9, best in
+**Reduction** (`bench/gpu/kernels/run_reduce.sh`, max of 2^24 `U64`, medians of 9, best in
 parentheses; all 2^24-element checks equal the C models):
 
 | Run | GPU (process with 1 CPU thread) | CPU `par reduce`, 1 thread | GPU (process with 18) | CPU `par reduce`, 18 threads |
@@ -210,4 +210,4 @@ pass off) is involved. Not fixed here.
 In `bench/scoreboard.py`: the threaded MSMs, SHAKE, SHA3-512, the JS and wasm targets
 (docs/perf/JS.md has the JS numbers), and competitors for the ChaCha20-Poly1305 seal and the
 fixed-base MSM at 16,384 terms. Of the Metal kernels only n-body and the reduction are timed
-above (not the GPU Poseidon2 or MSM bucket sums of `tools/bench_gpu`).
+above (not the GPU Poseidon2 or MSM bucket sums of `bench/gpu/kernels`).

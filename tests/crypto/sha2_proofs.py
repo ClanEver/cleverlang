@@ -7,7 +7,7 @@ For each file:
      `proven` for `proof by lean:` (Lean's kernel on the model `clever lean` emits, then the
      axiom audit of tools/proof_audit.lean: no axiom beyond propext, Classical.choice and
      Quot.sound);
-     `unproven` laws have no proof text and are listed in PROOF_STATUS.md as tested only.
+     `unproven` laws have no proof text and are listed in docs/guides/PROOF_STATUS.md as tested only.
   2. Mutants: one-token bugs planted in the optimized code must each make a law fail, so
      the laws do constrain the code (skip with --no-mutants).
 

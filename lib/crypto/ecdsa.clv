@@ -4,7 +4,7 @@ package crypto
 // §D.1.2.3, §D.1.2.4; SEC 2 secp256r1 and secp384r1), as instances of the curve kit's
 // `ShortWeierstrass` (lib/crypto/weierstrass.clv) over `MontField` base and scalar fields
 // (lib/crypto/montfield.clv). The exports take byte strings in the encodings of SEC 1 and
-// Wycheproof's test files (tests/crypto/ecdsa_ref.py): public keys as SEC 1 points
+// Wycheproof's test files (tests/models/crypto/ecdsa_ref.py): public keys as SEC 1 points
 // (uncompressed or compressed, the first `len` bytes of the buffer), hashes, scalars and
 // signature halves big-endian.
 

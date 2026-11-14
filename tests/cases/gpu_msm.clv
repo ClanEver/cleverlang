@@ -2,7 +2,7 @@
 // GPU, SPEC-v3 §5.2, §5.3: the GPU code is written as `kernel fun`s over the library's
 // field and curve arithmetic, launched with read-only captures of the point table, the
 // bucket lists and the multiplier. The same kernel funs run on the CPU, sequentially and in
-// a `par for`. Expected values: tools/expects/gpu.py (Montgomery products on integers;
+// a `par for`. Expected values: tests/models/expects/gpu.py (Montgomery products on integers;
 // Jacobian sums by the library's formulas, each checked there against textbook affine
 // addition).
 

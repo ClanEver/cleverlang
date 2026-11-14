@@ -630,6 +630,9 @@ def _float_atoms(text, f):
 class Sig:
     def __init__(self, name, params, ret, kind, consts=None, recs=None, lays=None):
         # floats (SPEC-v3 §5.7) cross the C and wasm ABI as their bits: an F32 is a U32 there
+        import sys as _sys
+        _sys.path.insert(0, os.path.join(
+            os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "tests", "models"))
         import floatmodel
         self.fm = floatmodel
         self.fparams = {k: _float_width(t) for k, (_, _, t) in enumerate(params) if _float_width(t)}

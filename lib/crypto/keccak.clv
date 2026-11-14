@@ -18,7 +18,7 @@ package crypto
 // address depends only on lengths). `Secret<..>` types (SPEC-v1 §9) had not landed when
 // this was written, so that is stated here, not checked by the compiler.
 //
-// Expected values: tests/crypto/keccak_ref.py (Python's hashlib and an independent model
+// Expected values: tests/models/crypto/keccak_ref.py (Python's hashlib and an independent model
 // of the permutation).
 
 // Keccak-f[1600] on `s`: the hardware intrinsic `keccakP1600` (SPEC-v1 §8, prelude

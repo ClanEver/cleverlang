@@ -1,4 +1,4 @@
-// `-g` (SPEC-v3 §6.6, docs/DEBUGGING.md): tests/debug/run.sh breaks at line 6, steps
+// `-g` (SPEC-v3 §6.6, docs/guides/DEBUGGING.md): tests/debug/run.sh breaks at line 6, steps
 // through the loop and reads the locals.
 fun sumTo(n: U64): U64 {
   var acc = 0u64

@@ -1,5 +1,5 @@
-// The functions of lib/std/math.clv on bits, for tools/mathref.py's accuracy measurement
-// (`python3 tools/mathref.py acc N`, SPEC-v3 §17.3): compiled by `clever c` with
+// The functions of lib/std/math.clv on bits, for tests/models/mathref.py's accuracy measurement
+// (`python3 tests/models/mathref.py acc N`, SPEC-v3 §17.3): compiled by `clever c` with
 // tests/std/mathacc.c, which reads `name bits [bits]` lines.
 import std.*
 

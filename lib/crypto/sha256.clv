@@ -16,7 +16,7 @@ package crypto
 // moved, and cheaper forms of Ch and Maj. `sha256CompressHw`, the one the exports use, is built
 // from the SHA-256 intrinsics (SPEC-v1 §8): the Arm SHA2 instructions where the C target
 // has them, their reference bodies everywhere else. The laws at the end tie each optimized
-// piece to its specification-style definition; PROOF_STATUS.md says which are proven.
+// piece to its specification-style definition; docs/guides/PROOF_STATUS.md says which are proven.
 //
 // Traps: a message of 2^61 bytes or more (its bit length does not fit the 64-bit length
 // field) traps `overflow` in `sha256_final` / `sha256`; `sha256_update` traps `overflow`
@@ -26,7 +26,7 @@ package crypto
 // (SPEC-v1 §9) has not landed. The code is written to its rules already: no branch, index
 // or trap depends on message or state bytes, only on lengths.
 //
-// Expected values: NIST CAVP SHA byte-oriented vectors (ref/nist-sha) and Python's
+// Expected values: NIST CAVP SHA byte-oriented vectors (tests/vectors/nist-sha) and Python's
 // hashlib (tools/crypto/sha2_expect.py).
 
 // First 32 bits of the fractional parts of the cube roots of the first 64 primes (§4.2.2).
@@ -378,7 +378,7 @@ export fun sha256_final(ctx: &Array<U8, 104>, out: &mut Array<U8, 32>) {
 // ---- laws: each optimized piece equals its definition in the standard, for all inputs ----
 // `proof by bv` laws are checked by the Clever kernel (SPEC-v3 §9: bit-blasting and an LRAT
 // certificate the kernel checks); `proof by lean:` ones by Lean's kernel against the model
-// `clever lean` emits (`clever prove`, tests/crypto/sha2_proofs.py). PROOF_STATUS.md lists
+// `clever lean` emits (`clever prove`, tests/crypto/sha2_proofs.py). docs/guides/PROOF_STATUS.md lists
 // every law.
 // The law for `round` is its `ensures` clause above.
 

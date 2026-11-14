@@ -315,7 +315,7 @@ law exp7Raw_spec(x: U64): exp7Raw(x).toU128() % P.toU128() ==
 // BEGIN CONSTANTS
 // The constants of qp-poseidon-core 3.1.0. The round constants are computed at compile
 // time (SPEC-v3 §7.3) by the comptime functions of examples/poseidon2_rc.clv (in this
-// package); tests/run.sh checks them against ref/poseidon2_constants.json.
+// package); tests/run.sh checks them against tests/vectors/poseidon2_constants.json.
 // initial external round constants, 4 rounds x 12
 private const INITIAL_RC: Array<U64, 48> = initialRc()
 // internal round constants, 22 rounds
@@ -323,7 +323,7 @@ private const INTERNAL_RC: Array<U64, 22> = internalRc()
 // terminal external round constants, 4 rounds x 12
 private const TERMINAL_RC: Array<U64, 48> = terminalRc()
 // internal linear layer diagonal (Plonky3's MATRIX_DIAG_12_GOLDILOCKS, the published values
-// of ref/poseidon2_constants.json)
+// of tests/vectors/poseidon2_constants.json)
 private const DIAG: Array<U64, 12> = [
   0xC3B6C08E23BA9300u64, 0xD84B5DE94A324FB6u64, 0x0D0C371C5B35B84Fu64, 0x7964F570E7188037u64,
   0x5DAF18BBD996604Bu64, 0x6743BC47B9595257u64, 0x5528B9362C59BB70u64, 0xAC45E25B7127B68Bu64,

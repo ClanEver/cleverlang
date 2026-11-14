@@ -5,7 +5,7 @@ examples/poseidon2_rc.clv):
 
 * the round constants `clever const` reports for examples/poseidon2.clv and
   examples/poseidon2_lazy.clv are the ones qp-poseidon-core 3.1.0 publishes
-  (ref/poseidon2_constants.json), and so is the DIAG table;
+  (tests/vectors/poseidon2_constants.json), and so is the DIAG table;
 * the table of Clever/Tests/LazyFieldConstants.lean (whose `decide` proof checks `b < P`
   for every round constant) lists the same values;
 * the FIELD section of examples/poseidon2.clv is the one of examples/goldilocks.clv.
@@ -29,7 +29,7 @@ def section(text, name):
 
 
 def main(clever):
-    ref = json.load(open(os.path.join(ROOT, "ref", "poseidon2_constants.json")))
+    ref = json.load(open(os.path.join(ROOT, "tests", "vectors", "poseidon2_constants.json")))
     want = {"INITIAL_RC": ref["INITIAL_EXTERNAL_CONSTANTS"],
             "INTERNAL_RC": ref["INTERNAL_CONSTANTS"],
             "TERMINAL_RC": ref["TERMINAL_EXTERNAL_CONSTANTS"],

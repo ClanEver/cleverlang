@@ -36,7 +36,7 @@ package crypto
 // the ciphertext comparison and the final selection are masks). The one data-dependent
 // loop is rejection sampling of the public matrix.
 //
-// Expected values: tests/crypto/mlkem768_ref.py, a textbook Python model checked against
+// Expected values: tests/models/crypto/mlkem768_ref.py, a textbook Python model checked against
 // the NIST ACVP vectors for ML-KEM-768 (key generation, encapsulation, decapsulation
 // with valid and modified ciphertexts, key checks).
 

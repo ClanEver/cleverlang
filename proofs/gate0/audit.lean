@@ -7,7 +7,7 @@ Axiom audit of the Gate 0 model (run by `proofs/gate0/check.sh`):
 
 Prints every theorem of the `Gate0.*` modules with its axioms and exits nonzero if one depends
 on anything but `propext`, `Classical.choice`, `Quot.sound` (so: no `sorryAx`, no
-`Lean.ofReduceBool`), or if one of the theorems docs/GATE0.md cites is missing.
+`Lean.ofReduceBool`), or if one of the theorems docs/spec/GATE0.md cites is missing.
 -/
 open Lean
 

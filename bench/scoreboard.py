@@ -27,7 +27,7 @@ Implementations of a row:
                  X25519 /  dalek (-C target-cpu=native) and AWS-LC s2n-bignum assembly,
                  Ed25519   its `_alt` code (the Apple-core path, rust-awslc/src/lib.rs)
                  ML-KEM    libcrux-ml-kem 0.0.11, NEON instantiation
-                 Poseidon2 qp-poseidon-core 3.1.0 (tools/rust-baseline)
+                 Poseidon2 qp-poseidon-core 3.1.0 (bench/poseidon2/rust-baseline)
                  Pasta     zakura-pasta-curves 4.0.0 as Zakura deploys it on aarch64
                            (assembly field multiply; the generic GLV multiexp)
                  secp256k1 RustCrypto k256 0.13.4 and p256 0.13.2 (-C target-cpu=native;
@@ -283,7 +283,7 @@ def competitor_libs(o, keys):
         "dalek": lambda: [cargo(os.path.join(X255, "rust"), "dalek-native", native)],
         "awslc": lambda: [cargo(os.path.join(X255, "rust-awslc"), "awslc")],
         "libcrux": lambda: [cargo(os.path.join(SB, "rust-mlkem"), "mlkem", native)],
-        "poseidon": lambda: [cargo(os.path.join(ROOT, "tools", "rust-baseline"), "poseidon", native)],
+        "poseidon": lambda: [cargo(os.path.join(ROOT, "bench", "poseidon2", "rust-baseline"), "poseidon", native)],
         "zakura": lambda: [cargo(os.path.join(PASTA, "rust"), "zakura")],
         "rust-curves": lambda: [cargo(os.path.join(SB, "rust-curves"), "curves", native)],
     }

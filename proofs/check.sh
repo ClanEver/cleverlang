@@ -4,7 +4,7 @@
 #   examples/poseidon2_lazy.clv   (noncanonical field ops and linear layers; laws in the source)
 # and, through `clever prove`, the laws of lib/crypto (tests/crypto/sha2_proofs.py) and
 # Eq.lawful with the derived Eq laws (proofs/eq_lawful.py, tests/cases/derive_eq_lawful.clv),
-# and the Gate 0 metatheory model (proofs/gate0/check.sh, docs/GATE0.md).
+# and the Gate 0 metatheory model (proofs/gate0/check.sh, docs/spec/GATE0.md).
 #
 #   proofs/check.sh               # build, drift check, model check, axiom audit, mutants
 #   proofs/check.sh --no-mutants  # skip the mutation sanity check
@@ -15,7 +15,7 @@
 #     examples/goldilocks.clv (the laws must be about the code that ships);
 #  2. for each file, `clever lean` emits out/proofs/<Model>.lean and `lake env lean` checks it
 #     with no errors; the laws it proves with `sorry` must be exactly the ones the file's
-#     section of PROOF_STATUS.md marks **sorry**, and every law must have a row there;
+#     section of docs/guides/PROOF_STATUS.md marks **sorry**, and every law must have a row there;
 #  3. axiom audit: `#print axioms` for every law; only propext, Classical.choice and
 #     Quot.sound are accepted (no sorryAx, no native-code / bv_decide axioms);
 #  4. mutants: a few one-token bugs planted in a copy of the field code must each make the
@@ -73,9 +73,9 @@ check_model() {
   if grep -q 'error' <<<"$out"; then echo "$out"; echo "FAIL: errors in the model"; exit 1; fi
   echo "ok ($(( $(date +%s) - start ))s, $(wc -w <<<"$laws" | tr -d ' ') laws)"
 
-  echo "== PROOF_STATUS.md agrees with the model"
+  echo "== docs/guides/PROOF_STATUS.md agrees with the model"
   # rows of the table in the "## `<SRC>` ..." section only
-  rows=$(awk -v h="## \`$SRC\`" '/^## /{on = (index($0, h) == 1)} on' PROOF_STATUS.md \
+  rows=$(awk -v h="## \`$SRC\`" '/^## /{on = (index($0, h) == 1)} on' docs/guides/PROOF_STATUS.md \
     | grep -E '^\| `[A-Za-z0-9_]+` \|' || true)
   # **kernel** laws (Clever proofs, SPEC-v3 §9) are the axioms `kernel.L` of the Lean model, not `sorry`
   status_sorry=$(awk -F'|' '$3 ~ /\*\*sorry\*\*/ {print $2}' <<<"$rows" | tr -d ' `' | sort || true)
@@ -83,12 +83,12 @@ check_model() {
   status_all=$(awk -F'|' '{print $2}' <<<"$rows" | tr -d ' `')
   missing=0
   for l in $laws; do
-    grep -qx "$l" <<<"$status_all" || { echo "FAIL: law $l has no row in PROOF_STATUS.md"; missing=1; }
+    grep -qx "$l" <<<"$status_all" || { echo "FAIL: law $l has no row in docs/guides/PROOF_STATUS.md"; missing=1; }
   done
   [[ $missing -eq 0 ]] || exit 1
   if [[ "$unproved" != "$status_sorry" ]]; then
     echo "FAIL: laws proved by sorry in the model: [$(echo $unproved)]"
-    echo "      laws marked **sorry** in PROOF_STATUS.md: [$(echo $status_sorry)]"
+    echo "      laws marked **sorry** in docs/guides/PROOF_STATUS.md: [$(echo $status_sorry)]"
     exit 1
   fi
   echo "ok (sorry: [$(echo $unproved)])"
@@ -99,7 +99,7 @@ check_model() {
   if [[ "$got_kernel" != "$status_kernel" ]]; then
     echo "$pout"
     echo "FAIL: proven by the Clever kernel: [$(echo $got_kernel)]"
-    echo "      marked **kernel** in PROOF_STATUS.md: [$(echo $status_kernel)]"
+    echo "      marked **kernel** in docs/guides/PROOF_STATUS.md: [$(echo $status_kernel)]"
     exit 1
   fi
   echo "ok (kernel: [$(echo $got_kernel)])"
@@ -122,7 +122,7 @@ check_model() {
     [[ "${kax_bad:-0}" -eq 1 ]] && extra="$extra kernel axiom of a law not marked **kernel**"
     kax_bad=0
     if grep -qx "$name" <<<"$unproved"; then
-      printf '  %-16s sorry (listed in PROOF_STATUS.md)\n' "$name"
+      printf '  %-16s sorry (listed in docs/guides/PROOF_STATUS.md)\n' "$name"
     elif [[ -n "$extra" ]]; then
       printf '  %-16s EXTRA AXIOMS: %s\n' "$name" "$(echo $extra)"; bad=1
     else
@@ -299,7 +299,7 @@ else
   python3 proofs/eq_lawful.py --no-mutants
 fi
 
-# ---- Gate 0: the metatheory model of the fragment rules and of acceleration (docs/GATE0.md) ----
+# ---- Gate 0: the metatheory model of the fragment rules and of acceleration (docs/spec/GATE0.md) ----
 echo "== Gate 0 metatheory model (proofs/gate0/check.sh)"
 if [[ $MUTANTS -eq 1 ]]; then
   proofs/gate0/check.sh

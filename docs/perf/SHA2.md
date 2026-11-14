@@ -12,7 +12,7 @@ below 0.95 with two thirds of the rounds won is a win, above 1.05 a loss, anythi
 tie. The `clever` row is `clever c` + `clang -O3 -march=armv8.2-a+sha2+sha3` (Linux clang
 targets plain armv8-a; Apple clang's default arm64 CPU has these extensions). Rust `sha2`
 0.11.1 and OpenSSL pick their hardware code at run time. Summaries of both runs:
-[sha2-before.json](sha2-before.json), [sha2-after.json](sha2-after.json).
+[sha2-before.json](data/sha2-before.json), [sha2-after.json](data/sha2-after.json).
 
 - **Before**: main at 7061cdf (scalar `compress`), load average 1.4 at the start.
 - **After**: `compressHw` on the intrinsics of SPEC-v1 §8, load average 3.3 at the start
@@ -43,7 +43,7 @@ made OpenSSL look 2-3x slower at 64 B and 10-25% slower at 1 KiB, and this file 
 those as wins; they were wrong. `openssl_shim.c` now fetches the digest once and reuses one
 context (`SHA*_Init/Update/Final` measured the same within 1%). Re-run with it, all rows
 from one alternating run (`--samples 21 --sizes 64,1024,1048576`, 2026-11-10, OrbStack
-Linux VM on M5 Max, load average 1.1 at the start; [sha2-evp.json](sha2-evp.json)). The
+Linux VM on M5 Max, load average 1.1 at the start; [sha2-evp.json](data/sha2-evp.json)). The
 ratio is Clever's time over the row's, with the rounds Clever was faster:
 
 | | Clever | Rust `sha2` (hw) | ratio | Rust (hw, target-cpu=native) | ratio | OpenSSL | ratio |

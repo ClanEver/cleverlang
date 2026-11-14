@@ -74,7 +74,7 @@ def sh(cmd, **kw):
 
 def write_ed25519_vectors(path, n=32):
     """Signatures for driver_ed25519.c, made by the Python model (never by Clever)."""
-    sys.path.insert(0, os.path.join(ROOT, "tests", "crypto"))
+    sys.path.insert(0, os.path.join(ROOT, "tests", "models", "crypto"))
     import ed25519_ref as ref
     import random
     rng = random.Random(25519)

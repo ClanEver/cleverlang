@@ -3,7 +3,7 @@
 
 1. Schedule independence (§10.3): every call of the `suspend` exports of
    tests/cases/conc_{tasks,actors,heapmsg}.clv gives its .expect result (from the Python models of
-   tools/expects/concurrency.py) under `clever sim --seeds 200`.
+   tests/models/expects/concurrency.py) under `clever sim --seeds 200`.
 2. The interpreter, the C build and the wasm build run the same scheduler: for seeds
    0 .. 19, tests/sim/order.clv (whose result records the interleaving) gives the same
    result on all three, and those results are not all equal.

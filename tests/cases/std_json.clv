@@ -1,7 +1,7 @@
 // lib/std/json.clv and `@derive(Codec<Json>)` (SPEC-v3 §17.5): JSON texts parsed and printed
 // compactly, reads by key and index, errors with their offset, values built by hand, typed
 // records encoded and decoded (and refused when not canonical); the laws on chosen inputs.
-// Compared on every target with tools/expects/stdlib.py (Python's json module).
+// Compared on every target with tests/models/expects/stdlib.py (Python's json module).
 import std.*
 
 // the compact text of `s`, or its error

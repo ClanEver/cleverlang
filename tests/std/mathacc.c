@@ -1,4 +1,4 @@
-/* tools/mathref.py acc: read `name a [b]` lines (float bits in hex), print each result's bits. */
+/* tests/models/mathref.py acc: read `name a [b]` lines (float bits in hex), print each result's bits. */
 #include <inttypes.h>
 #include <stdio.h>
 #include <string.h>

@@ -24,7 +24,7 @@ ACLE argument order (Arm C Language Extensions, Crypto intrinsics): `vsha256hq_u
 efgh, wk)` returns the new `abcd` and `vsha256h2q_u32(efgh, abcd, wk)` the new `efgh`, both
 from the *old* `abcd`. `vsha512hq_u64(d, n, m)` and `vsha512h2q_u64(d, n, m)` are SHA512H /
 SHA512H2 `Qd, Qn, Vm.2D` with the accumulator `Qd` first. The SHA-512 two-round lowering is
-derived in `docs/SPEC-v1.md` §8.2.
+derived in `docs/spec/SPEC-v1.md` §8.2.
 
 Owner: Vector.
 -/

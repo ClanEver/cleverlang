@@ -57,12 +57,12 @@ if [[ "${SKIP_BUILD:-0}" != 1 ]]; then
   echo "== lake build clever"
   lake build clever 2>&1 | tail -n 3
 fi
-# the Poseidon2 reference the differential run compares against (tools/poseidon2-oracle,
+# the Poseidon2 reference the differential run compares against (bench/poseidon2/oracle,
 # qp-poseidon-core 3.1.0): built here when cargo is installed; without it that comparison is
 # reported as skipped and the reference vectors in ref/ still run
 if [[ -z "${CLEVER_POSEIDON2_ORACLE:-}" ]] && PATH="$HOME/.cargo/bin:$PATH" command -v cargo >/dev/null; then
-  (cd tools/poseidon2-oracle && PATH="$HOME/.cargo/bin:$PATH" cargo build --release --quiet) \
-    || echo "warning: tools/poseidon2-oracle did not build; the Rust oracle comparison will be skipped"
+  (cd bench/poseidon2/oracle && PATH="$HOME/.cargo/bin:$PATH" cargo build --release --quiet) \
+    || echo "warning: bench/poseidon2/oracle did not build; the Rust oracle comparison will be skipped"
 fi
 # the Lean unit tests that run code, compiled (`lake env lean --run` interprets the compiler)
 lake build test-sched test-optimize test-linear test-validate 2>&1 | tail -n 1
@@ -86,28 +86,28 @@ eval "set -- $DT_ARGS"
 python3 tools/difftest.py --slowest 15 "$@"
 
 @@ consistency of generated test data
-inputs: tools/check_poseidon2_consts.py tools/gen_case_expects.py tools/gen_lean_keywords.lean tools/*_ref.py tools/expects/ examples/ tests/crypto/ lib/crypto/ ref/ tests/cases/
+inputs: tools/check_poseidon2_consts.py tools/gen_case_expects.py tools/gen_lean_keywords.lean tests/models/ examples/ tests/crypto/ lib/crypto/ tests/vectors/ tests/cases/
 python3 tools/check_poseidon2_consts.py
 python3 tools/gen_case_expects.py --check
 lake env lean --run tools/gen_lean_keywords.lean --check
-python3 tools/goldilocks_ref.py expect | diff -q - examples/goldilocks.expect >/dev/null \
-  || { echo "examples/goldilocks.expect is out of date (tools/goldilocks_ref.py expect)"; exit 1; }
-python3 tools/u128_ref.py | diff -q - examples/u128.expect >/dev/null \
-  || { echo "examples/u128.expect is out of date (tools/u128_ref.py)"; exit 1; }
-python3 tools/poseidon2_ref.py expect | diff -q - examples/poseidon2.expect >/dev/null \
-  || { echo "examples/poseidon2.expect is out of date (tools/poseidon2_ref.py expect)"; exit 1; }
-python3 tools/poseidon2_ref.py check >/dev/null \
-  || { echo "tools/poseidon2_ref.py disagrees with ref/poseidon2_perm_vectors.txt"; exit 1; }
-python3 tools/mont_ref.py | diff -q - examples/mont.expect >/dev/null \
-  || { echo "examples/mont.expect is out of date (tools/mont_ref.py)"; exit 1; }
-python3 tools/contracts_ref.py | diff -q - examples/goldilocks_contracts.expect >/dev/null \
-  || { echo "examples/goldilocks_contracts.expect is out of date (tools/contracts_ref.py)"; exit 1; }
-python3 tools/par_hash_ref.py | diff -q - examples/par_hash.expect >/dev/null \
-  || { echo "examples/par_hash.expect is out of date (tools/par_hash_ref.py)"; exit 1; }
+python3 tests/models/goldilocks_ref.py expect | diff -q - examples/goldilocks.expect >/dev/null \
+  || { echo "examples/goldilocks.expect is out of date (tests/models/goldilocks_ref.py expect)"; exit 1; }
+python3 tests/models/u128_ref.py | diff -q - examples/u128.expect >/dev/null \
+  || { echo "examples/u128.expect is out of date (tests/models/u128_ref.py)"; exit 1; }
+python3 tests/models/poseidon2_ref.py expect | diff -q - examples/poseidon2.expect >/dev/null \
+  || { echo "examples/poseidon2.expect is out of date (tests/models/poseidon2_ref.py expect)"; exit 1; }
+python3 tests/models/poseidon2_ref.py check >/dev/null \
+  || { echo "tests/models/poseidon2_ref.py disagrees with tests/vectors/poseidon2_perm_vectors.txt"; exit 1; }
+python3 tests/models/mont_ref.py | diff -q - examples/mont.expect >/dev/null \
+  || { echo "examples/mont.expect is out of date (tests/models/mont_ref.py)"; exit 1; }
+python3 tests/models/contracts_ref.py | diff -q - examples/goldilocks_contracts.expect >/dev/null \
+  || { echo "examples/goldilocks_contracts.expect is out of date (tests/models/contracts_ref.py)"; exit 1; }
+python3 tests/models/par_hash_ref.py | diff -q - examples/par_hash.expect >/dev/null \
+  || { echo "examples/par_hash.expect is out of date (tests/models/par_hash_ref.py)"; exit 1; }
 
-@@ crypto known-answer expectations: tests/crypto/*_ref.py
-inputs: tests/crypto/ lib/crypto/ tools/expects/
-for ref in tests/crypto/*_ref.py; do
+@@ crypto known-answer expectations: tests/models/crypto/*_ref.py
+inputs: tests/crypto/ tests/models/ tests/vectors/crypto/ lib/crypto/
+for ref in tests/models/crypto/*_ref.py; do
   name=$(basename "$ref" _ref.py)
   python3 "$ref" expect | diff -q - "tests/crypto/$name.expect" >/dev/null \
     || { echo "tests/crypto/$name.expect is out of date ($ref expect)"; exit 1; }
@@ -115,13 +115,13 @@ for ref in tests/crypto/*_ref.py; do
     || { echo "tests/crypto/$name.native.expect is out of date ($ref native)"; exit 1; }
 done
 # the constant tables of ed25519.clv are the ones the Python model computes
-python3 tests/crypto/ed25519_ref.py consts \
+python3 tests/models/crypto/ed25519_ref.py consts \
   | diff -q - <(sed -n '/^\/\/ BEGIN CONSTANTS/,/^\/\/ END CONSTANTS$/p' lib/crypto/ed25519.clv) >/dev/null \
-  || { echo "the CONSTANTS block of lib/crypto/ed25519.clv is out of date (tests/crypto/ed25519_ref.py consts)"; exit 1; }
+  || { echo "the CONSTANTS block of lib/crypto/ed25519.clv is out of date (tests/models/crypto/ed25519_ref.py consts)"; exit 1; }
 # the K and IV tables of sha256.clv and sha512.clv are the FIPS 180-4 ones
-python3 tests/crypto/sha256_ref.py consts && python3 tests/crypto/sha512_ref.py consts || exit 1
+python3 tests/models/crypto/sha256_ref.py consts && python3 tests/models/crypto/sha512_ref.py consts || exit 1
 # the IV and SIGMA tables of blake2b.clv are RFC 7693's
-python3 tests/crypto/blake2b_ref.py consts || exit 1
+python3 tests/models/crypto/blake2b_ref.py consts || exit 1
 
 @@ assembly expectations (tests/asm/*.toml)
 inputs: tools/check_asm.py tests/asm/ tests/cases/
@@ -133,7 +133,7 @@ lake env lean Clever/Tests/Hw.lean
 python3 tests/hw/check.py
 python3 tests/hw/keccak.py
 
-@@ Flow optimizer: interval samples, promotion, the wasm steps (docs/OPTIMIZER.md)
+@@ Flow optimizer: interval samples, promotion, the wasm steps (docs/guides/OPTIMIZER.md)
 inputs: Clever/Tests/Optimize.lean
 .lake/build/bin/test-optimize | tail -n 1
 
@@ -158,8 +158,8 @@ p=$!
 lake env lean Clever/Tests/ViewsProofs.lean
 wait $p
 
-@@ Gate 0 metatheory model: build and axiom audit (docs/GATE0.md)
-inputs: proofs/gate0/ docs/GATE0.md
+@@ Gate 0 metatheory model: build and axiom audit (docs/spec/GATE0.md)
+inputs: proofs/gate0/ docs/spec/GATE0.md
 proofs/gate0/check.sh --no-mutants | tail -n 1
 
 @@ Map/Set model: the map laws proven, axiom audit (SPEC-v3 §2.9, §2.10)
@@ -277,7 +277,7 @@ inputs: tests/unsafe/
 tests/unsafe/check.sh
 
 @@ standard library laws: clever test of every law in lib/std (SPEC-v3 §17)
-inputs: lib/std/ tests/std/ tools/mathref.py tests/cases/std_json.clv Clever/Prelude/json.clv
+inputs: lib/std/ tests/std/ tests/models/mathref.py tests/cases/std_json.clv Clever/Prelude/json.clv
 tests/std/run.sh
 
 @@ speed guard: every bench/scoreboard.py row names an existing export (docs/perf/SCOREBOARD.md)

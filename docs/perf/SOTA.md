@@ -257,7 +257,7 @@ were wrong.** On Linux AWS-LC recognises only Arm Neoverse cores by MIDR
 the bit and runs `_alt`, the faster code on these cores (docs/perf/X25519.md). The bench
 now has an `AWS-LC asm alt` row that sets the bit after AWS-LC's own probe
 (bench/crypto/x25519/rust-awslc/src/lib.rs). One alternating run with it (21 samples,
-2026-11-10, load 1.9 at the start, [sota-x25519-alt.json](sota-x25519-alt.json)):
+2026-11-10, load 1.9 at the start, [sota-x25519-alt.json](data/sota-x25519-alt.json)):
 
 | Implementation | X25519 median ns | Ed25519 verify median ns |
 |---|---:|---:|

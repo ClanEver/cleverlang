@@ -4,7 +4,7 @@ package examples
 // splits every U128 value, parameter and result into a (lo, hi) pair of i64 — these entry
 // points exercise that path (all exported functions have scalar signatures).
 //
-// Reference model and expected outputs: tools/u128_ref.py (examples/u128.expect).
+// Reference model and expected outputs: tests/models/u128_ref.py (examples/u128.expect).
 
 const P128: U128 = 0xFFFF_FFFF_0000_0001
 const MAX: U128 = 0xFFFF_FFFF_FFFF_FFFF_FFFF_FFFF_FFFF_FFFF

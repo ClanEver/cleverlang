@@ -1,6 +1,6 @@
 // Signed integers (SPEC-v2 §2) in the places a scalar can go: constants, arrays, slices,
 // records, tuples, loops, compound assignment, `select`, secrets, and the safegcd update
-// of the spec's example. Models: tools/expects/signed.py.
+// of the spec's example. Models: tests/models/expects/signed.py.
 
 const M62: I64 = 0x3FFF_FFFF_FFFF_FFFF
 const NEG: I32 = -7

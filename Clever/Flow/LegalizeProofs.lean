@@ -40,7 +40,7 @@ Section "The `w32` limb width" repeats the pair lemmas for the JS target's secon
 `pairShl32_correct`, `pairShr32_correct`, `pairCmp32_correct`, `pairBitwise32_correct`,
 and the agreement of `bvOps32` with `Interp.binNat` at `w32`.
 
-**Not proved here** (see `PROOF_STATUS.md`): that the instruction sequence emitted through
+**Not proved here** (see `docs/guides/PROOF_STATUS.md`): that the instruction sequence emitted through
 `Legalize.limbOps` evaluates, in the interpreter, to what `bvOps` computes (temps are
 single-assignment and `ite2L` writes both slots on both arms, but that is argued, not
 proved); rotates, division, the 4-limb high product (`mulhiU 64` on w32),

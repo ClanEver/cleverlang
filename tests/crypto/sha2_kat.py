@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Known-answer tests for lib/crypto/sha256.clv and sha512.clv on the compiled targets.
 
-Runs the complete NIST CAVP byte-oriented files in ref/nist-sha for each algorithm
+Runs the complete NIST CAVP byte-oriented files in tests/vectors/nist-sha for each algorithm
 (ShortMsg, LongMsg and the 100,000-hash Monte Carlo test), plus messages of every length
 from 0 to three blocks checked against Python's hashlib, through
 
@@ -30,6 +30,7 @@ import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
+sys.path.insert(0, os.path.join(ROOT, "tests", "models", "crypto"))
 import sha2_model  # noqa: E402
 
 OUT = os.path.join(ROOT, "out", "crypto-kat")

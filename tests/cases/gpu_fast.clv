@@ -2,7 +2,7 @@
 // flushed, `fast::divide`, `fast::sqrt`), IEEE on the CPU targets. The inputs are normal
 // floats of moderate exponent, and the expectations, exact IEEE results, carry the stated
 // tolerance (`~ulp N`): tests/metal/run.sh compares the device within it, against the
-// expectation and against the interpreter. Expected values: tools/expects/floats.py.
+// expectation and against the interpreter. Expected values: tests/models/expects/floats.py.
 
 export fun arithK(out: &mut Slice<F32>, x: &Slice<F32>, y: &Slice<F32>) {
   par(gpu) for (i, c in out.chunksExact(4)) {

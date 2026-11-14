@@ -20,7 +20,7 @@ lake env lean Clever/Tests/Interp.lean
 * `runFunction` marshalling (scalars, `&`, `&mut` arrays, records, sret, Bool/U128 through
   wasm-style legalized signatures);
 * Poseidon2 (width 12, Goldilocks) written in Flow, bit-exact against
-  `ref/poseidon2_perm_vectors.txt` (`perm 1`, `perm 2`; `benchPoseidon` runs `perm 1000`
+  `tests/vectors/poseidon2_perm_vectors.txt` (`perm 1`, `perm 2`; `benchPoseidon` runs `perm 1000`
   compiled: call it from an executable `main`; measured ~0.33 s for 1000 permutations, ~70M
   Flow steps/s on an M-series Mac).
 -/
@@ -470,7 +470,7 @@ open Clever.Core in
 
 /-! ## Poseidon2 over Goldilocks, written in Flow
 
-Mirrors `tools/poseidon2_ref.py` (qp-poseidon-core 3.1.0):
+Mirrors `tests/models/poseidon2_ref.py` (qp-poseidon-core 3.1.0):
 `gl_add`/`gl_mul` are Flow functions (canonical inputs and outputs), `permute(s)` is
 straight-line code over a `&mut Array<U64, 12>`, `perms(s, n)` applies it `n` times. -/
 
@@ -647,7 +647,7 @@ def checkPerm (m : Module) (vecs : List (Nat × String)) (n : Nat) : IO Unit := 
 
 open Clever.Core in
 #eval show IO Unit from do
-  let c ← loadConsts "ref/poseidon2_constants.json"
+  let c ← loadConsts "tests/vectors/poseidon2_constants.json"
   let m := poseidonModule c
   -- Goldilocks primitives against Nat arithmetic
   let xs := [0, 1, 2, EPS, 2^32, P_GL - 1, P_GL - 2, 2^63, 12345678901234567890 % P_GL,
@@ -658,7 +658,7 @@ open Clever.Core in
         match runFunction poseidonCore m fn [.uint .w64 a, .uint .w64 b] with
         | .ok r => expect s!"{fn} {a} {b}" r.render (toString want)
         | .error e => throw (IO.userError e)
-  let vecs ← loadVectors "ref/poseidon2_perm_vectors.txt"
+  let vecs ← loadVectors "tests/vectors/poseidon2_perm_vectors.txt"
   checkPerm m vecs 1
   checkPerm m vecs 2
   checkPerm m vecs 10
@@ -667,9 +667,9 @@ open Clever.Core in
 /-- Compiled benchmark entry point (used from a scratch executable): `perm 1000`, with
 timing. Run with the repository root as the working directory. -/
 def benchPoseidon (n : Nat := 1000) : IO Unit := do
-  let c ← loadConsts "ref/poseidon2_constants.json"
+  let c ← loadConsts "tests/vectors/poseidon2_constants.json"
   let m := poseidonModule c
-  let vecs ← loadVectors "ref/poseidon2_perm_vectors.txt"
+  let vecs ← loadVectors "tests/vectors/poseidon2_perm_vectors.txt"
   let t0 ← IO.monoMsNow
   match runPerms m n with
   | .ok r =>

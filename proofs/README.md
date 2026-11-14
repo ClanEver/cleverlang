@@ -47,7 +47,7 @@ What it does (generated files go to `out/proofs/`, git-ignored):
 2. **Model.** `clever lean examples/goldilocks_laws.clv -o out/proofs/GoldilocksLaws.lean`,
    then `lake env lean` on it: no errors allowed. The laws the model proves by `sorry` (its
    header lists them) must be exactly the rows marked **sorry** in the
-   `examples/goldilocks_laws.clv` table of `PROOF_STATUS.md`, and every law needs a row.
+   `examples/goldilocks_laws.clv` table of `docs/guides/PROOF_STATUS.md`, and every law needs a row.
 3. **Axiom audit.** `#print axioms` for every law. Anything beyond `propext`,
    `Classical.choice`, `Quot.sound` fails the check: that rules out `sorryAx` hidden in a
    proof and the per-call axioms `bv_decide` adds when it uses its native-code SAT
@@ -176,7 +176,7 @@ contradictory, value leaves become linear Nat (in)equalities with `% 2^64` wraps
 
 ## Gate 0 model
 
-`proofs/gate0/` holds the Lean model behind [docs/GATE0.md](../docs/GATE0.md): a small logic
+`proofs/gate0/` holds the Lean model behind [docs/spec/GATE0.md](../docs/spec/GATE0.md): a small logic
 with a kernel whose consistency is proved once for every sound evaluator, an accelerated
 evaluator (binary `Nat`, `UInt64` words, `ByteArray` buffers) proved equal to the reference
 one, the fragment rules and state-passing elaboration of `&mut`. `proofs/gate0/check.sh`

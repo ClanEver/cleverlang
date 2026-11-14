@@ -14,7 +14,7 @@ package crypto
 // It was first built with `clever c --opt-off expand`: the default build then expanded
 // every 10-iteration round loop, which let LLVM sink the interleaved Poly1305 work below
 // the rounds (2.0 instead of 3.1 GB/s) and took 3.3 s for 45k lines of C. The optimizer's
-// expansion cost model (docs/OPTIMIZER.md, "Loop expansion") keeps those loops rolled; the
+// expansion cost model (docs/guides/OPTIMIZER.md, "Loop expansion") keeps those loops rolled; the
 // scoreboard rows `chacha20poly1305-*` and tests/perf/expect/chacha20poly1305.toml guard
 // the default build.
 

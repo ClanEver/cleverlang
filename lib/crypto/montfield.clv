@@ -981,7 +981,7 @@ module MontField(N: U32, M: Array<U64, N>) {
 // ---------------------------------------------------------------------------------------
 // Test instances, one per shape: N = 4 (secp256k1, P-256, 2^255 - 19, P-224, Pasta's p and
 // BLS12-381's r), 6 (P-384 and BLS12-381's p), 7 (Ed448's p), 8 (2^512 - 569) and 9 (P-521).
-// The exports take and return plain integers (tests/crypto/montfield_ref.py).
+// The exports take and return plain integers (tests/models/crypto/montfield_ref.py).
 
 instance TK256 = MontField(4, [0xFFFFFFFEFFFFFC2F, 0xFFFFFFFFFFFFFFFF, 0xFFFFFFFFFFFFFFFF,
   0xFFFFFFFFFFFFFFFF])

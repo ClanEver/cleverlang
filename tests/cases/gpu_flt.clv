@@ -6,7 +6,7 @@
 // elementwise over an edge grid (signed zeros, ±∞, NaNs, extreme normals and subnormals)
 // and seeded values, bit-identical to C on the device (tests/metal/run.sh); a max
 // reduction over F32 runs on the GPU as the fixed tree of §5.4, and an F32 sum (a
-// non-associative `+`) on the CPU. Expected values: tools/expects/floats.py.
+// non-associative `+`) on the CPU. Expected values: tests/models/expects/floats.py.
 
 import std.Monoid
 

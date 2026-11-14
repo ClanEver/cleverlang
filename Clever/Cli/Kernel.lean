@@ -19,7 +19,7 @@ clever kernel cnf F law [-o OUT]    the DIMACS the kernel bit-blasts for `law`'s
 clever kernel check F law CERT      check an LRAT certificate for `law` with the kernel only
 clever kernel bench F...            time the checker on every `proof by bv` law of each F
                                     (translation, solver, kernel) and the translation of every
-                                    function; one line per law, read by tools/bench_checker.py
+                                    function; one line per law, read by bench/compiler/bench_checker.py
 ```
 
 `diff` is the test of `fromCore` that §9.6 asks for: the translation is trusted, so it is

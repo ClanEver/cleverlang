@@ -17,7 +17,7 @@ For `--src` (default lib/crypto/vesta.clv) compiled by `--clever` (default
   single-stepping between two marks (bench/crypto/pasta/icount.c; slow, about a minute
   per 50M instructions), on macOS from `/usr/bin/time -l` with and without the MSM.
 
-Bases are lifted from x = 1, 2, ... by tests/crypto/vesta_ref.py's `lift`; scalars come
+Bases are lifted from x = 1, 2, ... by tests/models/crypto/vesta_ref.py's `lift`; scalars come
 from the xorshift of msm.c, below 2^254. The result is checked against that Python model.
 Counts are deterministic; nothing here is a time. `--data-only` writes the inputs (and
 DATA.expect, the model's result) and prints their path, for tests/perf/drivers/vesta_msm.c.
@@ -39,7 +39,7 @@ RT = [os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(HERE))), "run
 
 
 def model():
-    src = open(os.path.join(ROOT, "tests", "crypto", "vesta_ref.py")).read()
+    src = open(os.path.join(ROOT, "tests", "models", "crypto", "vesta_ref.py")).read()
     src = src.rsplit("\nmain()", 1)[0]
     ns = {"__name__": "vesta_ref"}
     exec(compile(src, "vesta_ref.py", "exec"), ns)

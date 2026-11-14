@@ -30,7 +30,7 @@ left operand, `ifE` the position of `if`, a declaration the position of its firs
 expression is returned as the inner node (no extra node), so `(a)` itself has the position
 of `a`, but `(a) + b` has the position of `(`.
 
-## Accepted sugar beyond BRIEF.md
+## Accepted sugar beyond docs/spec/SPEC-v0.md
 * `if`/`for`/`while`/`when`-arm bodies may be a single statement instead of a block (`if (c) return x`);
   non-expression statements are wrapped in a one-statement `Expr.block`.
 * Trailing commas in parameter, field, argument and array lists; `[]` (empty array literal).

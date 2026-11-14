@@ -3,7 +3,7 @@
 Minimised programs from `tools/fuzz` campaigns on which some target disagreed with the
 reference interpreter (or the interpreter with the independent model). Each `NAME.clv`
 starts with a comment: the bug class, the expected behaviour (interpreter, checked by
-hand against BRIEF.md) and what each target actually did when it was found. `NAME.expect`
+hand against docs/spec/SPEC-v0.md) and what each target actually did when it was found. `NAME.expect`
 holds the expected `clever run` output in the `tests/cases` format.
 
 ```

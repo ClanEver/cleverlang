@@ -10,7 +10,7 @@ package examples
 // checked by the kernel); `proof by lean:` is Lean tactic text run against the model
 // `clever lean` emits for this file (reduce128_spec and mul_spec: their 128-bit reduction
 // mod p is out of reach of bit-blasting).
-// Workflow and status: proofs/README.md, PROOF_STATUS.md.
+// Workflow and status: proofs/README.md, docs/guides/PROOF_STATUS.md.
 //
 // Reading the laws:
 // * "for canonical inputs" is written `a >= P || b >= P || claim`: `||` short-circuits, so

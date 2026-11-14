@@ -5,12 +5,12 @@
 thread for every row. Up to seven other agents were building on the machine, so the load
 average was high; the runs below held the host benchmark lock, and their load is recorded.
 
-`tools/bench_js/run.sh` (it builds `clever wasm`, the LLVM route, and `clever js` for each
-workload into `out/bench_js`, then runs `tools/bench_js/bench.mjs`). All three builds run in
+`bench/js/run.sh` (it builds `clever wasm`, the LLVM route, and `clever js` for each
+workload into `out/bench_js`, then runs `bench/js/bench.mjs`). All three builds run in
 one node process, alternating, seven rounds of about 200 ms each; the table shows the
 median time per call. After every round each build is called once more on fresh inputs,
 and the outputs must agree (JS with wasm, Clever with @noble), or the run aborts. Raw
-medians: [js-host-1.json](js-host-1.json), [js-host-2.json](js-host-2.json).
+medians: [js-host-1.json](data/js-host-1.json), [js-host-2.json](data/js-host-2.json).
 
 ## Results
 
