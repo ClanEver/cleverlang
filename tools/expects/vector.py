@@ -917,3 +917,66 @@ def register(m):
                             [[0] * 20, P24, M64, 1, M64], [[0] * 20, P24, 2, 3, 16],
                             [[0] * 20, P24, 4, 4, 15], [[0] * 20, P24, 5, 3, 15]]),
     ]
+
+    # ------------------------------------------------------------------ vec_split
+
+    def pc(v):
+        return [bin(x).count("1") for x in v]
+
+    def pop128(out, inp):
+        out = list(out)
+        for k, b in enumerate((8, 16, 32, 64)):
+            st(out, 16 * k, b, pc(ld(inp, 0, b, 128 // b)))
+        return Out(None, ("out", out))
+
+    def pop_wide(out, inp):
+        out = list(out)
+        st(out, 0, 8, pc(ld(inp, 0, 8, 64)))
+        st(out, 64, 64, pc(ld(inp, 0, 64, 8)))
+        st(out, 128, 16, pc(ld(inp, 0, 16, 16)))
+        st(out, 160, 8, pc(ld(inp, 0, 8, 48)))
+        return Out(None, ("out", out))
+
+    def s_join(out, inp):
+        out = list(out)
+        a, b = ld(inp, 0, 8, 16), ld(inp, 16, 8, 16)
+        st(out, 0, 8, a + b)
+        st(out, 32, 8, a + b + b + a)
+        st(out, 96, 32, ld(inp, 16, 32, 4) + ld(inp, 0, 32, 4))
+        st(out, 128, 64, ld(inp, 0, 64, 4) + ld(inp, 0, 64, 4, True))
+        return Out(None, ("out", out))
+
+    def s_halves(out, inp):
+        out = list(out)
+        w = ld(inp, 0, 8, 64)
+        st(out, 0, 8, w[32:])
+        st(out, 32, 8, w[:32])
+        st(out, 64, 8, w[16:32])
+        st(out, 80, 8, w[32:48])
+        st(out, 96, 64, ld(inp, 0, 64, 8)[4:])
+        st(out, 128, 32, ld(inp, 32, 32, 8)[:4])
+        st(out, 144, 16, ld(inp, 0, 16, 16)[8:])
+        return Out(None, ("out", out))
+
+    def s_swap(out, inp):
+        out = list(out)
+        w = ld(inp, 0, 8, 32)
+        st(out, 0, 8, w[16:] + w[:16])
+        return Out(None, ("out", out))
+
+    def s_bits(inp):
+        return sum(pc(ld(inp, 0, 8, 64)))
+
+    S64 = [lcg_bytes(600 + k, 64) for k in range(4)] + [[0] * 64, [255] * 64,
+           [1 << (k % 8) for k in range(64)], [(255 >> (k % 9)) for k in range(64)],
+           [0x80] * 64, [0x7F] * 64, list(range(64))]
+    CASE["vec_split"] = [
+        ("pop128", pop128, [[[0] * 64, i[:16]] for i in S64] + [[[0] * 63, S64[0][:16]],
+                                                                 [[0] * 64, S64[0][:15]]]),
+        ("popWide", pop_wide, [[[0] * 208, i] for i in S64] + [[[0] * 207, S64[0]]]),
+        ("join", s_join, [[[0] * 192, i] for i in S64[:4] + S64[-1:]] + [[[0] * 191, S64[0]],
+                                                                         [[0] * 192, S64[0][:31]]]),
+        ("halves", s_halves, [[[0] * 160, i] for i in S64[:4] + S64[-1:]] + [[[0] * 159, S64[0]]]),
+        ("swapHalves", s_swap, [[[0] * 32, i[:32]] for i in S64[:3] + S64[-1:]]),
+        ("bits", s_bits, [[i] for i in S64] + [[S64[0][:63]]]),
+    ]

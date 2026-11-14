@@ -1,0 +1,51 @@
+// `popcount(a)` (the set bits of every lane), `concat(a, b)` (the lanes of `a`, then of
+// `b`, as one vector of twice the size) and `lowHalf(a)` / `highHalf(a)` (SPEC-v1 §7.1).
+
+export fun pop128(out: &mut Bytes, inp: &Bytes) {
+  popcount(Vec<U8, 16>.loadLe(inp, 0)).storeLe(out, 0)
+  popcount(Vec<U16, 8>.loadLe(inp, 0)).storeLe(out, 16)
+  popcount(Vec<U32, 4>.loadLe(inp, 0)).storeLe(out, 32)
+  popcount(Vec<U64, 2>.loadLe(inp, 0)).storeLe(out, 48)
+}
+
+export fun popWide(out: &mut Bytes, inp: &Bytes) {
+  popcount(Vec<U8, 64>.loadLe(inp, 0)).storeLe(out, 0)
+  popcount(Vec<U64, 8>.loadLe(inp, 0)).storeLe(out, 64)
+  popcount(Vec<U16, 16>.loadLe(inp, 0)).storeLe(out, 128)
+  popcount(Vec<U8, 48>.loadLe(inp, 0)).storeLe(out, 160)
+}
+
+export fun join(out: &mut Bytes, inp: &Bytes) {
+  val a = Vec<U8, 16>.loadLe(inp, 0)
+  val b = Vec<U8, 16>.loadLe(inp, 16)
+  val ab = concat(a, b)
+  ab.storeLe(out, 0)
+  concat(ab, concat(b, a)).storeLe(out, 32)
+  concat(Vec<U32, 4>.loadLe(inp, 16), Vec<U32, 4>.loadLe(inp, 0)).storeLe(out, 96)
+  concat(Vec<U64, 4>.loadLe(inp, 0), Vec<U64, 4>.loadBe(inp, 0)).storeLe(out, 128)
+}
+
+export fun halves(out: &mut Bytes, inp: &Bytes) {
+  val w = Vec<U8, 64>.loadLe(inp, 0)
+  highHalf(w).storeLe(out, 0)
+  lowHalf(w).storeLe(out, 32)
+  highHalf(lowHalf(w)).storeLe(out, 64)
+  lowHalf(highHalf(w)).storeLe(out, 80)
+  highHalf(Vec<U64, 8>.loadLe(inp, 0)).storeLe(out, 96)
+  lowHalf(Vec<U32, 8>.loadLe(inp, 32)).storeLe(out, 128)
+  highHalf(Vec<U16, 16>.loadLe(inp, 0)).storeLe(out, 144)
+}
+
+// split, work on the halves, join: the round trip is the identity on the lanes
+export fun swapHalves(out: &mut Bytes, inp: &Bytes) {
+  val w = Vec<U8, 32>.loadLe(inp, 0)
+  concat(highHalf(w), lowHalf(w)).storeLe(out, 0)
+}
+
+// the number of set bits of 64 bytes
+export fun bits(inp: &Bytes): U64 {
+  val c = popcount(Vec<U64, 8>.loadLe(inp, 0))
+  val s = lowHalf(c) +% highHalf(c)
+  val t = lowHalf(s) +% highHalf(s)
+  t.lane(0) + t.lane(1)
+}

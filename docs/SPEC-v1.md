@@ -728,6 +728,9 @@ Lane 0 is the lowest-addressed lane in memory.
 | `min(a, b)`, `max(a, b)`, `minS(a, b)`, `maxS(a, b)` | same | the smaller / the larger lane: unsigned, and (`S`) with the lanes read as two's complement |
 | `addSat(a, b)`, `subSat(a, b)`, `addSatS(a, b)`, `subSatS(a, b)` | same | the sum / the difference clamped to `0 .. 2^bits - 1`, and (`S`) of the lanes read as two's complement, clamped to `-2^(bits-1) .. 2^(bits-1) - 1` |
 | `blend(m, a, b)` | same; `m` has the type of `a` and `b` | bit by bit, not lanewise: the bit of `a` where the bit of `m` is 1, the bit of `b` where it is 0: `(m & a) \| (~m & b)` |
+| `popcount(a)` | same | the number of set bits of the lane |
+| `concat(a, b)` | `Vec<T, 2N>`; `a`, `b` of 128 or 256 bits | lanes `0..N-1` = `a`, lanes `N..2N-1` = `b` |
+| `lowHalf(a)`, `highHalf(a)` | `Vec<T, N/2>`; `a` of 256 or 512 bits | lanes `0..N/2-1` / lanes `N/2..N-1` of `a` |
 | `anyNonZero(a)`, `allNonZero(a)` | `Bool` | is some lane / is every lane non-zero |
 | `orLanes(a)`, `maxLane(a)`, `minLane(a)` | `T` | the bitwise or, the unsigned maximum and the unsigned minimum of all lanes |
 | `laneMask(a)` | `U64` | bit `i` is the top bit of lane `i`, for `i < N`; bits `N .. 63` are 0 |
@@ -836,6 +839,18 @@ instruction to name (AVX-512 and SVE have masked ones; they are not used). Tests
 `tests/cases/vec_partial` (every backend; every count from 0 to `N + 1`, places that end
 inside the vector), `err_vec_loadpartial_args`, `err_vec_loadpartial_elems`,
 `err_vec_storepartial_ref`, `err_vec_storepartial_type`, `err_vec_storepartial_elems`.
+
+`popcount`, `concat`, `lowHalf` and `highHalf` (amendment, 2026-11-14) are pure and never
+trap. `popcount` is lanewise on every vector type; in C it is
+`__builtin_elementwise_popcount` where clang has it (NEON: `CNT` on bytes, and for wider
+lanes `CNT` followed by pairwise adds) and a loop of `__builtin_popcountll` over the
+lanes otherwise or with `-DCLEVER_NO_HW`; the targets without vectors count pairs, nibbles
+and bytes in place. `concat` and the halves move whole lanes between the vector sizes
+(128, 256 and 512 bits; `Vec<U8, 48>` takes no part); in C they are
+`__builtin_shufflevector`, which costs nothing on NEON, where a wide vector is already a
+group of 128-bit registers. Tests: `tests/cases/vec_split` (every backend),
+`err_vec_concat_size`, `err_vec_concat_mixed`, `err_vec_half_size`, `err_vec_half_type`,
+`err_vec_popcount_method`.
 
 `deinterleave3` and `interleave4` (amendment, 2026-11-13) split and merge byte streams that
 take turns in memory (RGB pixels, the 3-to-4 regrouping of Base64). Both are pure and never

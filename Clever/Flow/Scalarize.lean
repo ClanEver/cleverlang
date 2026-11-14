@@ -295,6 +295,22 @@ def prim (ds : List LocalId) (p : VecPrim) (args : List Operand) : SM Unit := do
           if i == 0 then pure z else bin .shl .w64 z (imm .w64 i)
         fold (bin .or .w64) bits
     emit (.mov d r)
+  | .popcount l n =>
+    -- pairs, nibbles, bytes: the count of every group of bits in place, then the bytes
+    -- added by a multiply whose top byte is their sum
+    let rep (byte : Nat) : Operand := imm l ((List.range l.bytes).foldl (fun acc k => acc + byte * 256 ^ k) 0)
+    for i in List.range n do
+      let a := lane 0 i
+      let x ← bin .sub l a (← bin .and l (← bin .lshr l a (imm l 1)) (rep 0x55))
+      let x ← bin .add l (← bin .and l x (rep 0x33)) (← bin .and l (← bin .lshr l x (imm l 2)) (rep 0x33))
+      let x ← bin .and l (← bin .add l x (← bin .lshr l x (imm l 4))) (rep 0x0F)
+      let r ← if l == .w8 then pure x
+        else bin .lshr l (← bin .mul l x (rep 0x01)) (imm l (l.bits - 8))
+      set i r
+  | .concat _ n =>
+    for i in List.range (2 * n) do set i (if i < n then lane 0 i else lane 1 (i - n))
+  | .half hi _ n =>
+    for i in List.range (n / 2) do set i (lane 0 ((if hi then n / 2 else 0) + i))
   | .blend l n =>
     for i in List.range n do
       let nm ← fresh (.bv l) "lane"

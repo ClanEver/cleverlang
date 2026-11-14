@@ -1,0 +1,2 @@
+// `concat` gives a vector of at most 512 bits (SPEC-v1 §7.1)
+fun f(a: Vec<U8, 64>): U8 = concat(a, a).lane(0)

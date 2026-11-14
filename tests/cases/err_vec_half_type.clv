@@ -1,0 +1,2 @@
+// `highHalf` takes a vector (SPEC-v1 §7.1)
+fun f(a: U64): U64 = highHalf(a)

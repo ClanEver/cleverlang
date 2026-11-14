@@ -104,6 +104,14 @@ inductive VecPrim where
   /-- `blend(m, a, b)`: every bit of the result is the bit of `a` where the bit of `m` is
   set, and the bit of `b` where it is clear: `(m & a) | (~m & b)`. -/
   | blend (l : W) (n : Nat)
+  /-- `popcount(a)`: every lane becomes the number of its set bits. -/
+  | popcount (l : W) (n : Nat)
+  /-- `concat(a, b)`: two vectors of `n` lanes to one of `2n`: the lanes of `a`, then the
+  lanes of `b`. -/
+  | concat (l : W) (n : Nat)
+  /-- `lowHalf(a)` / `highHalf(a)`: lanes `0 .. n/2-1` / `n/2 .. n-1` of a vector of `n`
+  lanes. -/
+  | half (hi : Bool) (l : W) (n : Nat)
   deriving Repr, BEq, Inhabited
 
 namespace VecPrim
@@ -114,7 +122,8 @@ def names : List String :=
   ["mulWideLo", "mulWideHi", "mulHiDbl", "mulHiDblRound", "sar", "shuffle2",
    "eor3", "rax1", "xar", "bcax", "lookup16", "lookup32", "lookup64", "deinterleave3", "interleave4",
    "anyNonZero", "allNonZero", "orLanes", "maxLane", "minLane", "laneMask",
-   "blend", "min", "max", "minS", "maxS", "addSat", "subSat", "addSatS", "subSatS"]
+   "blend", "min", "max", "minS", "maxS", "addSat", "subSat", "addSatS", "subSatS",
+   "popcount", "concat", "lowHalf", "highHalf"]
 
 def binName : VBin → String
   | .add => "+%" | .sub => "-%" | .mul => "*%" | .and => "&" | .or => "|" | .xor => "^"
@@ -146,7 +155,8 @@ def name : VecPrim → String
   | .shuffle2 .. => "shuffle2" | .cast .. => "from" | .eor3 => "eor3" | .rax1 => "rax1"
   | .xar _ => "xar" | .bcax => "bcax" | .lookup tn _ => s!"lookup{tn}"
   | .deinterleave3 => "deinterleave3" | .interleave4 => "interleave4"
-  | .reduce op .. => redName op | .blend .. => "blend"
+  | .reduce op .. => redName op | .blend .. => "blend" | .popcount .. => "popcount"
+  | .concat .. => "concat" | .half hi .. => if hi then "highHalf" else "lowHalf"
 
 /-- Flow width ↦ Core width (lanes are never `w1`). -/
 def cw : W → Core.Width
@@ -294,6 +304,7 @@ def typeOf (name : String) (form : Form) (args : List ArgInfo) : R :=
           -- the functions of SPEC-v1 §7.1 are not methods: say how to write them
           if ["rotl", "rotr", "sar", "mulHi", "mulWideLo", "mulWideHi", "mulHiDbl",
               "mulHiDblRound", "shuffle2", "eor3", "rax1", "xar", "bcax", "select", "blend",
+              "popcount", "concat", "lowHalf", "highHalf",
               "lookup16", "lookup32", "lookup64"].contains m ||
               (binFns.lookup m).isSome || (redFns.lookup m).isSome then
             err s!"`{m}` on {t} is a function, not a method: write `{m}(a, ...)` (SPEC-v1 §7.1)"
@@ -382,6 +393,31 @@ def typeOf (name : String) (form : Form) (args : List ArgInfo) : R :=
         | _, _, _ =>
           err s!"`blend` needs a mask and two vectors of the same type, found {tyName m}, {tyName a} and {tyName b}; for a `Bool` condition use `select(c, a, b)`"
       | _ => err s!"`blend` takes 3 arguments, got {args.length}"
+    | "popcount" =>
+      match args with
+      | [a] =>
+        match vecOf? a with
+        | some (l, n) => ok (.popcount l n) [vty l n] (vty l n)
+        -- the scalar `popcount`, if any, is not a vector primitive
+        | none => none
+      | _ => err s!"`popcount` takes 1 argument, got {args.length}"
+    | "concat" =>
+      match same2 args "`concat`" (fun l n =>
+          if l.bits * n == 128 || l.bits * n == 256 then
+            ok (.concat l n) [vty l n, vty l n] (vty l (2 * n))
+          else err s!"`concat` needs two vectors of 128 or 256 bits, found {vty l n}") with
+      | some r => some r
+      | none => err s!"`concat` needs two vectors, found {", ".intercalate (args.map tyName)}"
+    | "lowHalf" | "highHalf" =>
+      match args with
+      | [a] =>
+        match vecOf? a with
+        | some (l, n) =>
+          if l.bits * n == 256 || l.bits * n == 512 then
+            ok (.half (name == "highHalf") l n) [vty l n] (vty l (n / 2))
+          else err s!"`{name}` needs a vector of 256 or 512 bits, found {vty l n}"
+        | none => err s!"`{name}` needs a vector, found {tyName a}"
+      | _ => err s!"`{name}` takes 1 argument, got {args.length}"
     | "eor3" => sha3 name args .eor3 3
     | "rax1" => sha3 name args .rax1 2
     | "bcax" => sha3 name args .bcax 3
@@ -436,6 +472,9 @@ def flowSig : VecPrim → Sig
       | .mask => .bv .w64
       | _ => .bv l]⟩
   | .blend l n => ⟨List.replicate 3 (.vec l n), [.vec l n]⟩
+  | .popcount l n => ⟨[.vec l n], [.vec l n]⟩
+  | .concat l n => ⟨[.vec l n, .vec l n], [.vec l (2 * n)]⟩
+  | .half _ l n => ⟨[.vec l n], [.vec l (n / 2)]⟩
 
 /-! ## Reference semantics -/
 
@@ -548,6 +587,11 @@ def eval : VecPrim → List PVal → List PVal
   | .blend l n, [.vec _ m, .vec _ a, .vec _ b] =>
     [.vec l ((Array.range n).map fun i =>
       (m[i]! &&& a[i]!) ||| ((l.modulus - 1 - m[i]!) &&& b[i]!))]
+  | .popcount l _, [.vec _ a] =>
+    [.vec l (a.map fun x => ((List.range l.bits).filter fun i => x.testBit i).length)]
+  | .concat l _, [.vec _ a, .vec _ b] => [.vec l (a ++ b)]
+  | .half hi l n, [.vec _ a] =>
+    [.vec l ((Array.range (n / 2)).map fun i => a[(if hi then n / 2 else 0) + i]!)]
   | _, _ => []
 
 /-! ## C -/
@@ -575,6 +619,8 @@ def cTypes : VecPrim → List (W × Nat)
   | .deinterleave3 => [(.w8, 48), (.w8, 16)]
   | .interleave4 => [(.w8, 16), (.w8, 32), (.w8, 64)]
   | .reduce .mask l _ => [(l, 128 / l.bits)]
+  | .concat l n => [(l, n), (l, 2 * n)]
+  | .half _ l n => [(l, n), (l, n / 2)]
   | _ => []
 
 private def commas (xs : List String) : String := ", ".intercalate xs
@@ -669,6 +715,13 @@ def emitC (p : VecPrim) (_wasm : Bool) (dsts args : List String) : Except String
   | .reduce op l n, [d], [a] => .ok [s!"{d} = {redHelperName op l n}({a});"]
   -- the bitwise select: LLVM makes it one BSL (or BIT / BIF) on NEON
   | .blend _ _, [d], [m, a, b] => .ok [s!"{d} = ({m} & {a}) | (~{m} & {b});"]
+  | .popcount l n, [d], [a] => .ok [s!"{d} = clv_popcount_{n}u{l.bits}({a});"]
+  -- shuffles that only move whole registers: no instruction for vectors of 128-bit parts
+  | .concat _ n, [d], [a, b] =>
+    .ok [s!"{d} = __builtin_shufflevector({a}, {b}, {commas ((List.range (2 * n)).map toString)});"]
+  | .half hi _ n, [d], [a] =>
+    let base := if hi then n / 2 else 0
+    .ok [s!"{d} = __builtin_shufflevector({a}, {a}, {commas ((List.range (n / 2)).map fun i => toString (base + i))});"]
   | _, _, _ => bad
 
 private def inl : String := "static inline __attribute__((always_inline, unused))"
@@ -892,7 +945,17 @@ def cPrelude (_wasm : Bool) (used : List VecPrim) : List String :=
       else [builtinIf]
     [s!"{inl} {ret} {redHelperName op l n}({t} a) \{"] ++ neonMask ++ builtin ++ ["#else"] ++
     portable ++ ["#endif", "}"]
-  incl ++ muls ++ eor3 ++ rax1 ++ xar ++ bcax ++ lookups ++ binHelpers ++ redHelpers
+  -- `popcount`: the builtin (NEON `CNT` on bytes), or the bit count of every lane
+  let popcounts := (used.filterMap fun | .popcount l n => some (l, n) | _ => none).eraseDups.flatMap
+    fun (l, n) =>
+    let t := cTy l n
+    [s!"{inl} {t} clv_popcount_{n}u{l.bits}({t} a) \{",
+     "#if defined(__has_builtin) && __has_builtin(__builtin_elementwise_popcount) && !defined(CLEVER_NO_HW)",
+     "  return __builtin_elementwise_popcount(a);", "#else",
+     s!"  {t} r;",
+     s!"  for (int k = 0; k < {n}; k++) r[k] = ({cLane l})__builtin_popcountll(a[k]);",
+     "  return r;", "#endif", "}"]
+  incl ++ muls ++ eor3 ++ rax1 ++ xar ++ bcax ++ lookups ++ binHelpers ++ redHelpers ++ popcounts
 
 /-! ## Lean model -/
 
@@ -989,6 +1052,12 @@ def emitLean (p : VecPrim) (args : List String) : String :=
     | .max => s!"({a}.toList.foldl (fun (r x : {u}) => if r < x then x else r) 0)"
     | .min => s!"({a}.toList.foldl (fun (r x : {u}) => if x < r then x else r) (~~~(0 : {u})))"
     | .mask => s!"(UInt64.ofNat (clvLaneMask {l.bits} ({a}.toList.map (·.toNat))))"
+  | .popcount l _, [a] =>
+    s!"(Vector.map (fun (x : {lu l}) => {lu l}.ofNat (clvPopcount x.toNat)) {a})"
+  | .concat _ _, [a, b] => s!"({a} ++ {b})"
+  | .half hi l n, [a] =>
+    let base := if hi then n / 2 else 0
+    s!"(let va := {a}; (#v[{commas ((List.range (n / 2)).map fun i => s!"idxU va {base + i}")}] : {lvec l (n / 2)}))"
   | .blend l _, [m, a, b] =>
     let u := lu l
     s!"(let vm := {m}; {zip u "x ||| y" (zip u "x &&& y" "vm" a) (zip u "~~~x &&& y" "vm" b)})"
@@ -1049,7 +1118,11 @@ def leanPrelude (used : List VecPrim) : List String :=
    "",
    "/-- Bit `i` is the top bit of the `i`-th lane (each `bits` wide). -/",
    "def clvLaneMask (bits : Nat) (xs : List Nat) : Nat :=",
-   "  xs.foldr (fun x acc => (if x < 2 ^ (bits - 1) then 0 else 1) + 2 * acc) 0"]
+   "  xs.foldr (fun x acc => (if x < 2 ^ (bits - 1) then 0 else 1) + 2 * acc) 0",
+   "",
+   "/-- The number of set bits of `x` (below `2^64`). -/",
+   "def clvPopcount (x : Nat) : Nat :=",
+   "  (List.range 64).foldl (fun acc i => acc + (x >>> i) % 2) 0"]
 
 def expand? (_p : VecPrim) (_dsts : List LocalId) (_args : List Operand) (_fresh : LocalId) :
     Option Expansion := none

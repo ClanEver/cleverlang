@@ -1,0 +1,2 @@
+// a 128-bit vector has no half that is a vector (SPEC-v1 §7.1)
+fun f(a: Vec<U32, 4>): U32 = lowHalf(a).lane(0)
