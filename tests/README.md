@@ -114,6 +114,13 @@ so both runs compare against the same reference.
 
 Programs run in parallel; `--jobs N` bounds the child processes (default: all cores).
 
+A program that passed every target is recorded in `out/difftest-cache/`, keyed by a hash of
+everything its result depends on: the `clever` binary, the toolchain and tool versions, the
+harness, `runtime/`, the compiler sources, `lib/` and `examples/`, the options, and the
+program's own path, source and expectation files (for a program of a package, the package's
+sources). A later run with the same key reuses the result instead of running the program; a
+failure is never recorded. `--no-cache` (or `CLEVER_DIFFTEST_CACHE=0`) runs every program.
+
 ## Tiers (`tests/run.sh --tier land|full`)
 
 `tests/run.sh` runs its sections (every `@@` block in it: the consistency checks, the Lean
