@@ -47,9 +47,9 @@ def main():
     calls = []
     for d in cases:
         n = len(d)
-        calls.append(f"json_validate {arr(d)} {arr([0] * (n + 72))} {arr([0] * 2048)}")
-        calls.append(f"json_minify {arr(d)} {arr([0] * (n + 64))}")
-        calls.append(f"json_parse {arr(list(d) + [0xA5] * 64)} {n} {arr([0] * (n + 72))} "
+        calls.append(f"json_validate {arr(d)} {arr([0] * (n + 320))} {arr([0] * 2048)}")
+        calls.append(f"json_minify {arr(d)} {arr([0] * (n + 320))}")
+        calls.append(f"json_parse {arr(list(d) + [0xA5] * 64)} {n} {arr([0] * (n + 320))} "
                      f"{arr([0] * (2 * n + 4))} {arr([0] * (2 * n + 64))} {arr([0] * 2048)}")
     with tempfile.NamedTemporaryFile("w", suffix=".calls", delete=False) as f:
         f.write("\n".join(calls) + "\n")

@@ -71,7 +71,7 @@ struct Work {
   std::vector<uint32_t> idx;
   std::vector<uint64_t> tape, stack;
   std::vector<uint8_t> strs, out;
-  explicit Work(size_t n) : idx(n + 72), tape(2 * n + 4), stack(2048), strs(2 * n + 64), out(n + 64) {}
+  explicit Work(size_t n) : idx(n + 320), tape(2 * n + 4), stack(2048), strs(2 * n + 64), out(n + 320) {}
 };
 
 static bool clever_validate(const uint8_t *p, size_t n, Work &w) {
