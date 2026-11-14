@@ -122,9 +122,26 @@ def effTerm (effs : Array Tm) : Tm := seqs effs.toList .tt
 
 def pushEff (t : Tm) : M Unit := modify fun s => { s with eff := s.eff.push t }
 
+/-- `mayFail`, where the calls of the functions `total` names evaluate at every argument of
+their type (the sequence operations `len`, `app`, `take`, `drop`, `rep`, structural). -/
+def mayFailT (total : Nat → Bool) : Tm → Bool
+  | .trap _ => true
+  | .call f a => !total f || mayFailT total a
+  | .var _ | .lit _ => false
+  | .op1 o a => (match o with | .untag _ => true | _ => false) || mayFailT total a
+  | .op2 _ a b => mayFailT total a || mayFailT total b
+  | .ite c a b => mayFailT total c || mayFailT total a || mayFailT total b
+
+def totalHelper (name : String) : Bool :=
+  ["$len", "$app", "$take", "$drop", "$rep"].any fun (p : String) => name.startsWith p
+
 def record (t : Tm) : M Unit := do
   checkSize t
-  if mayFail t then pushEff t else pure ()
+  let fns := (← get).fns
+  let total (f : Nat) : Bool := match fns[f]? with
+    | some (n, _) => totalHelper n
+    | none => false
+  if mayFailT total t then pushEff t else pure ()
 
 def lookupVar (n : String) : M TT := do
   match (← get).env.lookup n with
@@ -174,7 +191,19 @@ partial def tyOf (p : Program) (t : CTy) : M RTy := do
       let payloads ← dd.variants.mapM fun v => tupleTy <$> v.fields.mapM (fun f => tyOf p f.ty)
       modify fun s => { s with datas := s.datas.set! i (t, payloads) }
       pure (.data i)
-  | t => refuse s!"values of type {t} (heap values, arrays, slices and floats are not translated; a law over them is tested by `clever test`, not proven)"
+  -- an array, a slice, a `Buf<T>` (`Bytes`, and `Map`/`String` after erasure): a list of its
+  -- elements (`Rec/FromCore` § Sequences), one datatype per element type
+  | .buf e | .array e _ | .slice e =>
+    let key : CTy := .buf e
+    match (← get).datas.findIdx? (·.1 == key) with
+    | some i => pure (.data i)
+    | none =>
+      let i := (← get).datas.size
+      modify fun s => { s with datas := s.datas.push (key, []) }
+      let E ← tyOf p e
+      modify fun s => { s with datas := s.datas.set! i (key, [.unit, .pair E (.data i)]) }
+      pure (.data i)
+  | t => refuse s!"values of type {t} (floats, vectors and raw pointers are not translated; a law over them is tested by `clever test`, not proven)"
 
 /-- The number of fields of variant `k` of an enum type. -/
 def variantArity (p : Program) (t : CTy) (k : Nat) : M Nat :=
@@ -359,12 +388,323 @@ def lexLt : List (Tm × Tm) → Tm
   | [(a, b)] => cmp .ult a b
   | (a, b) :: rest => .bor (cmp .ult a b) (.band (cmp .eq a b) (lexLt rest))
 
+/-! ## Sequences: arrays, slices and `Buf<T>` as lists
+
+An `Array<T, n>`, a `Slice<T>` and a `Buf<T>` (so `Bytes`, and `Map` and `String`, which
+`Core/Strings.lean` erases to `Bytes`) are values: a list of their elements, the datatype
+`[Nil, Cons(T, list)]` (constructor 0 and 1), one per element type. A `Buf` is copy-on-write
+(SPEC-v3 §2.2), so a write to one reference never shows through another: value semantics.
+The operations are functions of the signature, made once per element type (`len`, `get`,
+`set`, `app`, `take`, `drop`, `rep`) and once per width for the integer loads and stores of
+`Bytes`; an access out of bounds traps, as in the interpreter: `get` and `set` trap on
+`Nil`, and the slice and integer operations check their bounds first, exactly as `SliceOp`
+states them. -/
+
+def v0 : Tm := .var 0
+def u64 (n : Nat) : Tm := .bvLit 64 n
+def nilTm (d : Nat) : Tm := .op1 (.tag d 0) (.lit .unit)
+def consTm (d : Nat) (h t : Tm) : Tm := .op1 (.tag d 1) (.op2 .pair h t)
+def isNilTm (xs : Tm) : Tm := .op1 (.isTag 0) xs
+def headTm (xs : Tm) : Tm := .op1 .fst (.op1 (.untag 1) xs)
+def tailTm (xs : Tm) : Tm := .op1 .snd (.op1 (.untag 1) xs)
+def pairTm (a b : Tm) : Tm := .op2 .pair a b
+
+/-- The element type of the list datatype `T`. -/
+def listElem (T : RTy) : M (Nat × RTy) := do
+  let .data d := T | throw "kernel translation: expected an array, a slice or a buffer"
+  match (← get).datas[d]? with
+  | some (.buf _, [.unit, .pair E (.data d')]) =>
+    if d' == d then pure (d, E) else throw "kernel translation: not a list datatype"
+  | _ => throw "kernel translation: expected an array, a slice or a buffer"
+
+/-- A function of the signature made by the translation (named `name`, made once). -/
+def helperFn (name : String) (arg ret : RTy) (body : Nat → Tm) : M Nat := do
+  match (← get).fns.findIdx? (·.1 == name) with
+  | some i => pure i
+  | none =>
+    let i := (← get).fns.size
+    modify fun s => { s with fns := s.fns.push (name, { arg, ret, body := body i }) }
+    pure i
+
+/-- `len(xs)`: the number of elements (a `U64`; a list longer than `2^64 - 1` cannot exist in
+a program, its length wraps here). -/
+def lenFn (d : Nat) : M Nat :=
+  helperFn s!"$len{d}" (.data d) (.bv 64) fun me =>
+    .ite (isNilTm v0) (u64 0) (.op2 (.bin .add) (.call me (tailTm v0)) (u64 1))
+
+/-- `get(xs, i)`: element `i`; traps when `i ≥ len(xs)`. -/
+def getFn (d : Nat) (E : RTy) : M Nat :=
+  helperFn s!"$get{d}" (.pair (.data d) (.bv 64)) E fun me =>
+    let xs := .op1 .fst v0; let i := .op1 .snd v0
+    .ite (isNilTm xs) (.trap E)
+      (.ite (.eq i (u64 0)) (headTm xs) (.call me (pairTm (tailTm xs) (.op2 (.bin .sub) i (u64 1)))))
+
+/-- `set(xs, i, v)`: element `i` replaced by `v`; traps when `i ≥ len(xs)`. -/
+def setFn (d : Nat) (E : RTy) : M Nat :=
+  helperFn s!"$set{d}" (.pair (.data d) (.pair (.bv 64) E)) (.data d) fun me =>
+    let xs := .op1 .fst v0; let i := .op1 .fst (.op1 .snd v0); let v := .op1 .snd (.op1 .snd v0)
+    .ite (isNilTm xs) (.trap (.data d))
+      (.ite (.eq i (u64 0)) (consTm d v (tailTm xs))
+        (consTm d (headTm xs) (.call me (pairTm (tailTm xs) (pairTm (.op2 (.bin .sub) i (u64 1)) v)))))
+
+/-- `app(xs, ys)`: `xs` followed by `ys`. -/
+def appFn (d : Nat) : M Nat :=
+  helperFn s!"$app{d}" (.pair (.data d) (.data d)) (.data d) fun me =>
+    let xs := .op1 .fst v0; let ys := .op1 .snd v0
+    .ite (isNilTm xs) ys (consTm d (headTm xs) (.call me (pairTm (tailTm xs) ys)))
+
+/-- `take(xs, n)`: the first `min(n, len(xs))` elements. -/
+def takeFn (d : Nat) : M Nat :=
+  helperFn s!"$take{d}" (.pair (.data d) (.bv 64)) (.data d) fun me =>
+    let xs := .op1 .fst v0; let n := .op1 .snd v0
+    .ite (isNilTm xs) (nilTm d)
+      (.ite (.eq n (u64 0)) (nilTm d)
+        (consTm d (headTm xs) (.call me (pairTm (tailTm xs) (.op2 (.bin .sub) n (u64 1))))))
+
+/-- `drop(xs, n)`: all but the first `n` elements (`Nil` when `n ≥ len(xs)`). -/
+def dropFn (d : Nat) : M Nat :=
+  helperFn s!"$drop{d}" (.pair (.data d) (.bv 64)) (.data d) fun me =>
+    let xs := .op1 .fst v0; let n := .op1 .snd v0
+    .ite (.eq n (u64 0)) xs
+      (.ite (isNilTm xs) (nilTm d) (.call me (pairTm (tailTm xs) (.op2 (.bin .sub) n (u64 1)))))
+
+/-- `rep(n, v)`: `n` copies of `v`. -/
+def repFn (d : Nat) (E : RTy) : M Nat :=
+  helperFn s!"$rep{d}" (.pair (.bv 64) E) (.data d) fun me =>
+    let n := .op1 .fst v0; let v := .op1 .snd v0
+    .ite (.eq n (u64 0)) (nilTm d) (consTm d v (.call me (pairTm (.op2 (.bin .sub) n (u64 1)) v)))
+
+def lenTm (d : Nat) (xs : Tm) : M Tm := do pure (.call (← lenFn d) xs)
+def appTm (d : Nat) (xs ys : Tm) : M Tm := do pure (.call (← appFn d) (pairTm xs ys))
+
+/-- `off ≤ len ∧ n ≤ len - off` (`len` is evaluated once per use; it cannot trap). -/
+def inBounds (len off n : Tm) : Tm :=
+  .band (.op2 (.cmp .ule) off len) (.op2 (.cmp .ule) n (.op2 (.bin .sub) len off))
+
+/-- `xs.sub(off, n)`: traps iff `off > len || n > len - off`. -/
+def subTm (d : Nat) (xs off n : Tm) : M Tm := do
+  let l ← lenTm d xs
+  let dr := Tm.call (← dropFn d) (pairTm xs off)
+  pure (.assert (.data d) (inBounds l off n) (.call (← takeFn d) (pairTm dr n)))
+
+/-- `xs` with elements `off .. off + len(ys) - 1` replaced by `ys` (the write-back of a
+borrowed sub-slice, whose bounds were checked when it was borrowed). -/
+def spliceTm (d : Nat) (xs off ys : Tm) : M Tm := do
+  let pre := Tm.call (← takeFn d) (pairTm xs off)
+  let post := Tm.call (← dropFn d) (pairTm xs (.op2 (.bin .add) off (← lenTm d ys)))
+  appTm d pre (← appTm d ys post)
+
+/-- A word index as a `U64` (a wider index traps when it does not fit: out of bounds). -/
+def idx64 (i : TT) : M Tm := do
+  match i.ty with
+  | .bv 64 => pure i.tm
+  | .bv w =>
+    if w < 64 then pure (.op1 (.cast 64) i.tm)
+    else pure (.assert (.bv 64) (.op2 (.cmp .ult) i.tm (.bvLit w (2 ^ 64))) (.op1 (.cast 64) i.tm))
+  | _ => throw "kernel translation: an index that is not a word"
+
+/-- Byte `j` (of `k`) of an integer in memory order. -/
+def bytePos (k j : Nat) (bigEndian : Bool) : Nat := if bigEndian then k - 1 - j else j
+
+/-- `b.loadLe<w>(off)` / `loadBe`: traps iff `off > len || w/8 > len - off`. -/
+def loadFn (d w : Nat) (be : Bool) : M Nat := do
+  let g ← getFn d (.bv 8)
+  let l ← lenFn d
+  let k := w / 8
+  helperFn s!"$load{w}{if be then "be" else "le"}{d}" (.pair (.data d) (.bv 64)) (.bv w) fun _ =>
+    let xs := .op1 .fst v0; let off := .op1 .snd v0
+    let byte (j : Nat) : Tm :=
+      .op2 (.bin .shl) (.op1 (.cast w) (.call g (pairTm xs (.op2 (.bin .add) off (u64 j)))))
+        (.bvLit w (8 * bytePos k j be))
+    let v := (List.range k).foldl (fun acc j => if j == 0 then byte 0 else .op2 (.bin .or) acc (byte j)) (.bvLit w 0)
+    .assert (.bv w) (inBounds (.call l xs) off (u64 k)) v
+
+/-- `b.storeLe<w>(off, v)` / `storeBe`: the same bounds. -/
+def storeFn (d w : Nat) (be : Bool) : M Nat := do
+  let st ← setFn d (.bv 8)
+  let l ← lenFn d
+  let k := w / 8
+  helperFn s!"$store{w}{if be then "be" else "le"}{d}" (.pair (.data d) (.pair (.bv 64) (.bv w))) (.data d) fun _ =>
+    let xs := .op1 .fst v0; let off := .op1 .fst (.op1 .snd v0); let v := .op1 .snd (.op1 .snd v0)
+    let r := (List.range k).foldl (fun acc j =>
+      .call st (pairTm acc (pairTm (.op2 (.bin .add) off (u64 j)) (.op1 (.extract (8 * bytePos k j be) 8) v)))) xs
+    .assert (.data d) (inBounds (.call l xs) off (u64 k)) r
+
+/-- The bytes of a `w`-bit integer in memory order, as a list. -/
+def intBytes (d w : Nat) (be : Bool) (v : Tm) : Tm :=
+  let k := w / 8
+  (List.range k).foldr (fun j acc => consTm d (.op1 (.extract (8 * bytePos k j be) 8) v) acc) (nilTm d)
+
+/-- A list literal. -/
+def listLit (d : Nat) (vs : List Val) : Val :=
+  vs.foldr (fun v acc => .tag d 1 (.pair v acc)) (.tag d 0 .unit)
+
+/-! ## Control flow: what needs the continuation-passing translation -/
+
+mutual
+/-- Does the statement contain a `return`, a `break`, or a loop the unrolling does not take? -/
+partial def stmtCtl : Stmt → Bool
+  | .ret .. | .brk _ | .while .. | .forChunks .. => true
+  | .forRange _ _ _ lo hi body =>
+    (match lo, hi with
+     | .lit _ a, .lit _ b => b > a + 64
+     | _, _ => true) || body.any stmtCtl
+  | .let _ _ _ _ e | .assign _ _ e | .expr _ e | .letTuple _ _ e => exprCtl e
+partial def exprCtl : Expr → Bool
+  | .block _ ss r => ss.any stmtCtl || exprCtl r
+  | .ite _ c a b => exprCtl c || exprCtl a || exprCtl b
+  | .cases _ s arms d =>
+    exprCtl s || arms.any (fun | .mk _ b => exprCtl b) || (match d with | some e => exprCtl e | none => false)
+  | .binary _ _ _ a b => exprCtl a || exprCtl b
+  | .unary _ _ a | .cast _ _ a | .field _ a _ _ _ | .variantField _ a _ _ => exprCtl a
+  | .tuple _ es | .record _ _ es | .construct _ _ es | .arrayLit _ es | .intrinsic _ _ es
+  | .prim _ _ es => es.any exprCtl
+  | .call _ _ _ args => args.any fun | .val e | .refTemp e => exprCtl e | _ => false
+  | _ => false
+end
+
+/-- A call with `&mut` arguments at the top of a statement: the translation binds its answer
+with a join point, so that the call is evaluated once however often its results are used
+(otherwise a chain of calls on one buffer would be evaluated again at every use). -/
+def callNeedsJoin (_p : Program) (_callee : String) (args : List CallArg) : Bool :=
+  args.any fun | .refMut _ => true | _ => false
+
+mutual
+/-- Does the expression need the continuation-passing translation: a `return`, a `break` or a
+loop inside, or a call whose `&mut` results must be shared at the top of a statement? -/
+partial def exprK? (p : Program) : Expr → Bool
+  | .block _ ss r => ss.any (stmtK? p) || exprK? p r
+  | .ite _ c a b => exprCtl c || exprK? p a || exprK? p b
+  | .cases _ s arms d =>
+    exprCtl s || arms.any (fun | .mk _ b => exprK? p b) || (match d with | some e => exprK? p e | none => false)
+  | .call _ _ c args => callNeedsJoin p c args || args.any fun | .val e | .refTemp e => exprCtl e | _ => false
+  | .binary _ _ _ a b => exprK? p a || exprK? p b
+  | e => exprCtl e
+partial def stmtK? (p : Program) : Stmt → Bool
+  | .let _ _ _ _ e | .assign _ _ e | .expr _ e | .letTuple _ _ e => exprK? p e
+  | .forRange _ _ _ lo hi body =>
+    (match lo, hi with
+     | .lit _ a, .lit _ b => b > a + 64
+     | _, _ => true) || body.any (stmtK? p)
+  | s => stmtCtl s
+end
+
+mutual
+/-- Control never reaches the end of the statement (a `return` or a `break` on every path). -/
+partial def stmtExits : Stmt → Bool
+  | .ret .. | .brk _ => true
+  | .expr _ e => exprExits e
+  | _ => false
+partial def exprExits : Expr → Bool
+  | .block _ ss r => ss.any stmtExits || exprExits r
+  | .ite _ _ a b => exprExits a && exprExits b
+  | _ => false
+end
+
+mutual
+/-- Does the statement contain a `return` (anywhere)? -/
+partial def stmtRet : Stmt → Bool
+  | .ret .. => true
+  | .forRange _ _ _ _ _ b | .while _ _ _ b => b.any stmtRet
+  | .let _ _ _ _ e | .assign _ _ e | .expr _ e | .letTuple _ _ e => exprRet e
+  | _ => false
+partial def exprRet : Expr → Bool
+  | .block _ ss r => ss.any stmtRet || exprRet r
+  | .ite _ c a b => exprRet c || exprRet a || exprRet b
+  | .cases _ s arms d => exprRet s || arms.any (fun | .mk _ b => exprRet b) || (match d with | some e => exprRet e | none => false)
+  | _ => false
+end
+
+/-- Does a function body need the continuation-passing translation? (a `return` as its last
+statement does not) -/
+def bodyNeedsK (p : Program) : Expr → Bool
+  | .block _ ss r =>
+    match ss.getLast? with
+    | some (.ret _ v) => ss.dropLast.any (stmtK? p) || exprK? p v
+    | _ => ss.any (stmtK? p) || exprK? p r
+  | e => exprK? p e
+
+/-- A constant's value (scalars and arrays of them). -/
+partial def constVal (p : Program) (t : CTy) (v : Value) : M Val := do
+  match v, t with
+  | .bool b, _ => pure (.bool b)
+  | .uint w n, _ | .sint w n, _ => pure (.bv w.bits (BitVec.ofNat w.bits n))
+  | .array _ xs, .array e _ =>
+    let .data d ← tyOf p t | throw "kernel translation: an array constant"
+    pure (listLit d (← xs.mapM (constVal p e)))
+  | _, _ => refuse "constants that are not scalars or arrays"
+
+def constValueT (p : Program) (t : CTy) (v : Value) : M TT := do
+  match v with
+  | .bool _ | .uint .. => constValue v
+  | _ => pure ⟨.lit (← constVal p t v), ← tyOf p t⟩
+
 /-- The program, and the function being translated (for the measure guard). -/
 structure Ctx where
   prog : Program
   self : Option Func := none
   /-- The parameters of `self` as terms. -/
   selfEnv : List (String × TT) := []
+  /-- The `&mut` parameters of `self`, in order: their final values are results too. -/
+  muts : List String := []
+  /-- The type of `self`'s result in the kernel (with the `&mut` values). -/
+  finalTy : RTy := .unit
+
+/-- Where `break` and `return` go in the continuation-passing translation, and the type of
+the term it builds there (a function's result, a loop's, or a law's `Bool`). -/
+structure K where
+  resTy : RTy
+  brk : Option (M Tm) := none
+  ret : Option (Tm → M Tm) := none
+
+/-- The pending effects, then `t`. -/
+def emit (t : Tm) : M Tm := do
+  let e := (← get).eff
+  modify fun s => { s with eff := #[] }
+  let r := seqs e.toList t
+  checkSize r
+  pure r
+
+/-- The locals after a block: only those of `names` (in scope before it). -/
+def restoreScope (names : List String) : M Unit :=
+  modify fun s => { s with env := s.env.filter fun (n, _) => names.contains n }
+
+/-- The current values of the locals `names`, as one tuple with `extra` after them. -/
+def localsTuple (names : List String) (extra : List Tm) : M Tm := do
+  let vs ← names.mapM fun n => do pure (← lookupVar n).tm
+  pure (tupleTm (vs ++ extra))
+
+/-- A join point: a new function of the signature whose argument is the tuple of the current
+locals (when `withLocals`) and of values of the types `extraTys`. Its body is `body` built
+with the locals bound to the argument's components and given the function's own index and the
+extra components; the result is the index and the locals' names (the order of the tuple). -/
+def mkJoin (name : String) (resTy : RTy) (withLocals : Bool) (extraTys : List RTy)
+    (body : Nat → List TT → M Tm) : M (Nat × List String) := do
+  let st ← get
+  let locals := if withLocals then st.env else []
+  let tys := locals.map (·.2.ty) ++ extraTys
+  let arg := tupleTy tys
+  let n := tys.length
+  let i := st.fns.size
+  let nm := s!"{name}${i}"
+  modify fun s => { s with fns := s.fns.push (nm, { arg, ret := resTy, body := .trap resTy }) }
+  let env' := locals.zipIdx.map fun ((x, v), j) => (x, (⟨proj n j (.var 0), v.ty⟩ : TT))
+  let extras := extraTys.zipIdx.map fun (T, j) => (⟨proj n (locals.length + j) (.var 0), T⟩ : TT)
+  let saved ← get
+  set { saved with env := env', eff := #[] }
+  let b ← body i extras
+  checkSize b
+  let inner ← get
+  set { inner with env := saved.env, eff := saved.eff,
+                   fns := inner.fns.set! i (nm, { arg, ret := resTy, body := b }) }
+  pure (i, locals.map (·.1))
+
+/-- A new datatype `[Done(state), Ret(final)]`: what a loop with a `return` inside answers. -/
+def ctlData (state final : RTy) : M Nat := do
+  let i := (← get).datas.size
+  modify fun s => { s with datas := s.datas.push (.adt s!"$ctl{i}" [], [state, final]) }
+  pure i
+
 
 /-! ## Expressions, statements, functions -/
 
@@ -379,12 +719,10 @@ partial def expr (cx : Ctx) (e : Expr) : M TT := do
     | _ => refuse "literal"
   | .boolLit _ b => pure (boolT (.lit (.bool b)))
   | .unit _ => pure ⟨.lit .unit, .unit⟩
-  | .var _ n mode =>
-    if mode == .refMut then refuse "`&mut` parameters"
-    lookupVar n
+  | .var _ n _ => lookupVar n
   | .const _ n =>
     match p.findConst? n with
-    | some c => constValue c.value
+    | some c => constValueT p c.ty c.value
     | none => throw s!"kernel translation: unknown constant {n}"
   | .unary _ op a =>
     let v ← expr cx a
@@ -482,6 +820,24 @@ partial def expr (cx : Ctx) (e : Expr) : M TT := do
     pure ⟨proj (← recordArity p rname) index v.tm, ← tyOf p t⟩
   -- `x.share()`: another reference to the same value
   | .sliceOp _ _ .bufShare [pl] [] _ => place cx pl
+  | .sliceOp t _ op pls args checked => sliceOpE cx t op pls args checked
+  | .index t _ arr i _ =>
+    let a ← expr cx arr
+    let iv ← expr cx i
+    let (d, E) ← listElem a.ty
+    let _ ← tyOf p t
+    pure ⟨.call (← getFn d E) (pairTm a.tm (← idx64 iv)), E⟩
+  | .ofPlace _ pl => place cx pl
+  | .arrayLit t es =>
+    let T ← tyOf p t
+    let (d, _) ← listElem T
+    let vs ← es.mapM (expr cx)
+    pure ⟨vs.foldr (fun v acc => consTm d v.tm acc) (nilTm d), T⟩
+  | .arrayRepeat t e n =>
+    let T ← tyOf p t
+    let (d, E) ← listElem T
+    let v ← expr cx e
+    pure ⟨.call (← repFn d E) (pairTm (u64 n) v.tm), T⟩
   | .construct t variant args =>
     let .data d ← tyOf p t | throw "kernel translation: a constructor of a type that is not an enum"
     let vs ← args.mapM (expr cx)
@@ -540,13 +896,23 @@ partial def expr (cx : Ctx) (e : Expr) : M TT := do
 partial def place (cx : Ctx) (pl : Place) : M TT := do
   let p := cx.prog
   match pl with
-  | .var _ n mode =>
-    if mode == .refMut then refuse "`&mut` parameters"
-    lookupVar n
+  | .var _ n _ => lookupVar n
   | .const _ n =>
     match p.findConst? n with
-    | some c => constValue c.value
+    | some c => constValueT p c.ty c.value
     | none => throw s!"kernel translation: unknown constant {n}"
+  | .index _ _ base i _ =>
+    let b ← place cx base
+    let iv ← expr cx i
+    let (d, E) ← listElem b.ty
+    pure ⟨.call (← getFn d E) (pairTm b.tm (← idx64 iv)), E⟩
+  | .sub t _ base off n _ =>
+    let b ← place cx base
+    let o ← expr cx off
+    let k ← expr cx n
+    let (d, _) ← listElem b.ty
+    let _ ← tyOf p t
+    pure ⟨← subTm d b.tm (← idx64 o) (← idx64 k), b.ty⟩
   | .field t base rname _ index =>
     let v ← place cx base
     pure ⟨proj (← recordArity p rname) index v.tm, ← tyOf p t⟩
@@ -554,7 +920,7 @@ partial def place (cx : Ctx) (pl : Place) : M TT := do
     let v ← place cx base
     let n ← variantArity p base.ty variant
     pure ⟨proj n field (.op1 (.untag variant) v.tm), ← tyOf p t⟩
-  | _ => refuse "borrowed elements of arrays and slices"
+  | _ => refuse "this place (records of a slice)"
 
 /-- The index of a function in the signature; translated the first time it is called. -/
 partial def fnIndex (cx : Ctx) (name : String) : M Nat := do
@@ -567,9 +933,13 @@ partial def fnIndex (cx : Ctx) (name : String) : M Nat := do
     if f.isSuspend then refuse s!"suspend function {name}"
     if f.hw.isSome && f.body.isNone then refuse s!"hardware intrinsic {name}"
     let some body := f.body | refuse s!"function {name} without a body"
-    if f.params.any (·.mode == .refMut) then refuse s!"`&mut` parameters ({name})"
     let ptys ← f.params.mapM fun q => tyOf p q.ty
-    let ret ← tyOf p f.ret
+    let ret0 ← tyOf p f.ret
+    -- state passing (DESIGN.md): a function with `&mut` parameters answers its result
+    -- together with their final values, in parameter order
+    let muts := f.params.filter (·.mode == .refMut)
+    let mutTys ← muts.mapM fun q => tyOf p q.ty
+    let ret := if muts.isEmpty then ret0 else tupleTy (ret0 :: mutTys)
     let arg := tupleTy ptys
     let i := (← get).fns.size
     modify fun s => { s with fns := s.fns.push (name, { arg, ret, body := .trap ret }) }
@@ -578,13 +948,24 @@ partial def fnIndex (cx : Ctx) (name : String) : M Nat := do
     let penv : List (String × TT) :=
       ((f.params.zip ptys).zipIdx).map fun ((q, T), j) => (q.name, ⟨proj n j (.var 0), T⟩)
     set { outer with env := penv, eff := #[] }
-    let cx' : Ctx := { cx with self := some f, selfEnv := penv }
-    for r in f.requires do
-      let c ← expr cx' r.clause
-      pushEff (.assert .bool (← asBool c) .tt)
-    let v ← fnBody cx' body
+    let cx' : Ctx := { cx with self := some f, selfEnv := penv, muts := muts.map (·.name),
+                               finalTy := ret }
+    let bodyTm ← if muts.isEmpty && !bodyNeedsK p body then do
+        for r in f.requires do
+          let c ← expr cx' r.clause
+          pushEff (.assert .bool (← asBool c) .tt)
+        let v ← fnBody cx' body
+        pure (seqs (← get).eff.toList v.tm)
+      else do
+        -- the continuation-passing translation (`exprK`): `return`, loops, `&mut` calls
+        if !f.decreases.isEmpty then
+          for (q, v) in penv do bindVar ("$entry." ++ q) v
+        for r in f.requires do
+          let c ← expr cx' r.clause
+          pushEff (.assert .bool (← asBool c) .tt)
+        let k : K := { resTy := ret, ret := some emit }
+        exprK cx' k body fun v => do emit (← finalOf cx' v)
     let inner ← get
-    let bodyTm := seqs inner.eff.toList v.tm
     checkSize bodyTm
     set { inner with env := outer.env, eff := outer.eff,
                      fns := inner.fns.set! i (name, { arg, ret, body := bodyTm }) }
@@ -595,30 +976,56 @@ call traps unless the callee's measure at the arguments is below the caller's. -
 partial def call (cx : Ctx) (callee : String) (args : List CallArg) : M TT := do
   let p := cx.prog
   let some f := p.findFunc? callee | throw s!"kernel translation: unknown function {callee}"
+  let r ← callRaw cx callee args
+  if r.2.isEmpty then return r.1
+  -- state passing: the result, then the new values of the `&mut` arguments (the call is
+  -- evaluated where each is used; a call whose results are used more than once at the top
+  -- of a statement is bound by a join point instead, `callK`)
+  record r.1.tm
+  let n := r.2.length + 1
+  for (pl, j) in r.2.zipIdx do
+    assignPlace cx pl ⟨proj n (j + 1) r.1.tm, ← tyOf p pl.ty⟩
+  pure ⟨proj n 0 r.1.tm, ← tyOf p f.ret⟩
+
+/-- The call term (its kernel result: with the `&mut` values when there are any) and the
+places of its `&mut` arguments. -/
+partial def callRaw (cx : Ctx) (callee : String) (args : List CallArg) : M (TT × List Place) := do
+  let p := cx.prog
+  let some f := p.findFunc? callee | throw s!"kernel translation: unknown function {callee}"
   let mut vals : List TT := []
+  let mut muts : List Place := []
   for a in args do
     match a with
     | .val e | .refTemp e => vals := vals ++ [← expr cx e]
     | .ref pl => vals := vals ++ [← place cx pl]
-    | .refMut _ => refuse s!"`&mut` arguments (call of {callee})"
+    | .refMut pl =>
+      vals := vals ++ [← place cx pl]
+      muts := muts ++ [pl]
   let i ← fnIndex cx callee
-  let ret ← tyOf p f.ret
+  let ret ← match (← get).fns[i]? with
+    | some (_, fn) => pure fn.ret
+    | none => tyOf p f.ret
   let callTm : Tm := .call i (tupleTm (vals.map (·.tm)))
   match cx.self with
   | some self =>
     if self.recGroup.contains callee && !f.decreases.isEmpty then
-      -- the callee's measure at the arguments, the caller's at its own parameters
+      -- the callee's measure at the arguments, the caller's at its own parameters (inside a
+      -- join point or a loop, the parameters at entry are the hidden locals `$entry.x`)
       let saved ← get
+      let selfEnv := match self.params.mapM (fun q =>
+          (saved.env.lookup ("$entry." ++ q.name)).map (q.name, ·)) with
+        | some l => l
+        | none => cx.selfEnv
       set { saved with env := (f.params.zip vals).map fun ((q : Param), v) => (q.name, v) }
       let ms ← f.decreases.mapM (expr cx)
-      set { (← get) with env := cx.selfEnv }
+      set { (← get) with env := selfEnv }
       let ns ← self.decreases.mapM (expr cx)
       let st ← get
       set { st with env := saved.env, eff := saved.eff }
       if ms.length != ns.length then throw "kernel translation: measures of different lengths"
-      pure ⟨.assert ret (lexLt ((ms.zip ns).map fun (a, b) => (a.tm, b.tm))) callTm, ret⟩
-    else pure ⟨callTm, ret⟩
-  | none => pure ⟨callTm, ret⟩
+      pure (⟨.assert ret (lexLt ((ms.zip ns).map fun (a, b) => (a.tm, b.tm))) callTm, ret⟩, muts)
+    else pure (⟨callTm, ret⟩, muts)
+  | none => pure (⟨callTm, ret⟩, muts)
 
 /-- A function body: a `return` is accepted only as its last statement. -/
 partial def fnBody (cx : Ctx) (body : Expr) : M TT := do
@@ -717,11 +1124,9 @@ partial def stmt (cx : Ctx) (s : Stmt) : M Unit := do
     let v ← expr cx init
     record v.tm
     bindVar n v
-  | .assign _ (.var _ n _) value =>
+  | .assign _ pl value =>
     let v ← expr cx value
-    record v.tm
-    bindVar n v
-  | .assign .. => refuse "assignment to an element or a field"
+    assignPlace cx pl v
   | .expr _ e =>
     let v ← expr cx e
     record v.tm
@@ -750,6 +1155,381 @@ partial def stmt (cx : Ctx) (s : Stmt) : M Unit := do
   | .brk .. => refuse "`break`"
   | _ => refuse "this statement"
 
+/- Places that are written, and the operations on sequences -/
+
+/-- Store `v` at a place: a local gets the new value; an element or a sub-slice is written
+into its base, which is stored in turn. The new value is recorded as an effect (its traps
+happen here, whether or not it is read later). -/
+partial def assignPlace (cx : Ctx) (pl : Place) (v : TT) : M Unit := do
+  match pl with
+  | .var _ n _ =>
+    record v.tm
+    bindVar n v
+  | .index _ _ base i _ =>
+    let b ← place cx base
+    let iv ← expr cx i
+    let (d, E) ← listElem b.ty
+    assignPlace cx base ⟨.call (← setFn d E) (pairTm b.tm (pairTm (← idx64 iv) v.tm)), b.ty⟩
+  | .sub _ _ base off _ _ =>
+    let b ← place cx base
+    let o ← expr cx off
+    let (d, _) ← listElem b.ty
+    assignPlace cx base ⟨← spliceTm d b.tm (← idx64 o) v.tm, b.ty⟩
+  | _ => refuse "assignment to a field or a record of a slice"
+
+/-- The operations of `SliceOp` on lists (places first, then the arguments). -/
+partial def sliceOpE (cx : Ctx) (t : CTy) (op : SliceOp) (pls : List Place) (args : List Expr)
+    (checked : Bool) : M TT := do
+  let p := cx.prog
+  let unitT : TT := ⟨.lit .unit, .unit⟩
+  let listT : M (RTy × Nat × RTy) := do
+    let T ← tyOf p t
+    let (d, E) ← listElem T
+    pure (T, d, E)
+  match op, pls, args with
+  | .len, [pl], [] =>
+    let b ← place cx pl
+    let (d, _) ← listElem b.ty
+    pure ⟨← lenTm d b.tm, .bv 64⟩
+  | .load w be, [pl], [off] =>
+    let b ← place cx pl
+    let o ← expr cx off
+    let (d, _) ← listElem b.ty
+    pure ⟨.call (← loadFn d w.bits be) (pairTm b.tm (← idx64 o)), .bv w.bits⟩
+  | .store w be, [pl], [off, v] =>
+    let b ← place cx pl
+    let o ← expr cx off
+    let x ← expr cx v
+    let (d, _) ← listElem b.ty
+    assignPlace cx pl ⟨.call (← storeFn d w.bits be) (pairTm b.tm (pairTm (← idx64 o) x.tm)), b.ty⟩
+    pure unitT
+  | .copyFrom, [dst, src], [] =>
+    let a ← place cx dst
+    let b ← place cx src
+    let (d, _) ← listElem a.ty
+    assignPlace cx dst ⟨.assert a.ty (.eq (← lenTm d a.tm) (← lenTm d b.tm)) b.tm, a.ty⟩
+    pure unitT
+  | .fill, [dst], [v] =>
+    let a ← place cx dst
+    let x ← expr cx v
+    let (d, E) ← listElem a.ty
+    assignPlace cx dst ⟨.call (← repFn d E) (pairTm (← lenTm d a.tm) x.tm), a.ty⟩
+    pure unitT
+  | .disjoint, _, [a1, n1, a2, n2] =>
+    let vs ← [a1, n1, a2, n2].mapM (expr cx)
+    match vs.map (·.tm) with
+    | [x1, m1, x2, m2] =>
+      let le (a b : Tm) : Tm := .op2 (.cmp .ule) a b
+      let add (a b : Tm) : Tm := .op2 (.bin .add) a b
+      let ok := Tm.bor (.eq m1 (u64 0)) (.bor (.eq m2 (u64 0)) (.bor (le (add x1 m1) x2) (le (add x2 m2) x1)))
+      pure (if checked then ⟨.assert .unit ok (.lit .unit), .unit⟩ else unitT)
+    | _ => throw "kernel translation: disjoint"
+  | .bufNew, [], [] =>
+    let (T, d, _) ← listT
+    pure ⟨nilTm d, T⟩
+  | .bufWithCap, [], [n] =>
+    let x ← expr cx n
+    record x.tm
+    let (T, d, _) ← listT
+    pure ⟨nilTm d, T⟩
+  | .bufZeros, [], [n] =>
+    let x ← expr cx n
+    let (T, d, E) ← listT
+    let z ← match E with
+      | .bv w => pure (Tm.bvLit w 0)
+      | .bool => pure Tm.ff
+      | _ => refuse "`zeros` of elements that are not words"
+    pure ⟨.call (← repFn d E) (pairTm (← idx64 x) z), T⟩
+  | .bufLit bytes, [], [] =>
+    let (T, d, _) ← listT
+    pure ⟨.lit (listLit d (bytes.map fun b => .bv 8 (BitVec.ofNat 8 b))), T⟩
+  | .bufShare, [pl], [] => place cx pl
+  | .bufOfSlice, [pl], [] =>
+    let b ← place cx pl
+    let (T, _, _) ← listT
+    pure ⟨b.tm, T⟩
+  | .bufPush, [pl], [v] =>
+    let b ← place cx pl
+    let x ← expr cx v
+    let (d, _) ← listElem b.ty
+    assignPlace cx pl ⟨← appTm d b.tm (consTm d x.tm (nilTm d)), b.ty⟩
+    pure unitT
+  | .bufPushInt w be, [pl], [v] =>
+    let b ← place cx pl
+    let x ← expr cx v
+    let (d, _) ← listElem b.ty
+    assignPlace cx pl ⟨← appTm d b.tm (intBytes d w.bits be x.tm), b.ty⟩
+    pure unitT
+  | .bufAppend, [pb, ps], [] =>
+    let b ← place cx pb
+    let c ← place cx ps
+    let (d, _) ← listElem b.ty
+    assignPlace cx pb ⟨← appTm d b.tm c.tm, b.ty⟩
+    pure unitT
+  | .bufResize, [pl], [n, fill] =>
+    let b ← place cx pl
+    let x ← expr cx n
+    let f ← expr cx fill
+    let (d, E) ← listElem b.ty
+    let nn ← idx64 x
+    let l ← lenTm d b.tm
+    let grow ← appTm d b.tm (.call (← repFn d E) (pairTm (.op2 (.bin .sub) nn l) f.tm))
+    assignPlace cx pl ⟨.ite (.op2 (.cmp .ule) nn l) (.call (← takeFn d) (pairTm b.tm nn)) grow, b.ty⟩
+    pure unitT
+  | .bufTruncate, [pl], [n] =>
+    let b ← place cx pl
+    let x ← expr cx n
+    let (d, _) ← listElem b.ty
+    assignPlace cx pl ⟨.call (← takeFn d) (pairTm b.tm (← idx64 x)), b.ty⟩
+    pure unitT
+  | _, _, _ => refuse s!"the slice operation {repr op} (vectors, raw pointers and atomics are not translated)"
+
+/- The continuation-passing translation: `return`, `break`, loops, shared results
+
+A function body that contains a `return` before its end, a `break`, a loop the unrolling does
+not take, or a call whose `&mut` results are used more than once is translated with a
+continuation: `exprK cx k e kv` translates `e` and hands its value to `kv`, which builds the
+rest of the function (reading the locals from the state); `k` says where `return` and
+`break` go. Where two paths continue into the same code, the rest becomes a **join point**,
+a new function of the locals (`mkJoin`), so nothing is translated twice and every value is
+computed once; a loop becomes a recursive function of the locals (`loopFor`, `loopWhile`).
+The continuations only read the locals from the state, never terms captured elsewhere, so
+they are valid inside the join points and loop functions they end up in (a loop's counter,
+bound and measure, and the parameters at entry for the measure guard, are hidden locals). -/
+
+/-- The function's final answer for result `v`: `v`, with the `&mut` parameters' values. -/
+partial def finalOf (cx : Ctx) (v : TT) : M Tm := do
+  if cx.muts.isEmpty then return v.tm
+  let ms ← cx.muts.mapM lookupVar
+  pure (tupleTm (v.tm :: ms.map (·.tm)))
+
+partial def exprK (cx : Ctx) (k : K) (e : Expr) (kv : TT → M Tm) : M Tm := do
+  let p := cx.prog
+  if !exprK? p e then return ← kv (← expr cx e)
+  match e with
+  | .block _ ss result =>
+    let names := (← get).env.map (·.1)
+    stmtsK cx k ss (exprK cx k result fun v => do restoreScope names; kv v)
+  | .ite t c a b =>
+    let T ← tyOf p t
+    -- (the condition's value is used right away, in this context)
+    exprK cx k c fun cv => do branchesK cx k T [(← asBool cv, a)] (some b) kv
+  | .cases t scrut arms dflt =>
+    if exprK? p scrut then refuse "a loop or `return` in a `when` scrutinee"
+    let s ← expr cx scrut
+    record s.tm
+    let T ← tyOf p t
+    let armOf : CaseArm → Tm × Expr := fun a => match a with
+      | .mk vs body =>
+        let cond := match vs.map (fun k => Tm.op1 (.isTag k) s.tm) with
+          | [] => Tm.ff
+          | c :: cs => cs.foldl Tm.bor c
+        (cond, body)
+    let arms' := arms.map armOf
+    branchesK cx k T arms' dflt kv
+  | .call _ _ callee args =>
+    if args.any (fun | .val e | .refTemp e => exprK? p e | _ => false) then
+      refuse "a loop or `return` in an argument"
+    callK cx k callee args kv
+  | .binary t _ op l r =>
+    if op == .and || op == .or then
+      -- `a && b` is `if (a) b else false`, `a || b` is `if (a) true else b`
+      let T ← tyOf p t
+      if exprK? p l then refuse "a loop or `return` in the left operand of `&&` / `||`"
+      let ct ← asBool (← expr cx l)
+      let lit (b : Bool) : Expr := .boolLit .bool b
+      if op == .and then branchesK cx k T [(ct, r)] (some (lit false)) kv
+      else branchesK cx k T [(ct, lit true)] (some r) kv
+    else
+      -- the left value waits in a hidden local while the right operand is translated
+      let tmp := s!"$tmp{(← get).fns.size}.{(← get).env.length}"
+      exprK cx k l fun a => do
+        bindVar tmp a
+        exprK cx k r fun b => do
+          let a' ← lookupVar tmp
+          modify fun s => { s with env := s.env.filter (·.1 != tmp) }
+          kv (← binop op a' b)
+  | e => refuse s!"a loop, `break`, `return` or `&mut` call inside this expression ({(toString (repr e)).take 60})"
+
+/-- `if`/`when` whose branches need the continuation: conditions in order, then the last
+branch (`none`: no branch is left, a trap). When more than one branch continues, the rest is
+a join point of the locals and the value. -/
+partial def branchesK (cx : Ctx) (k : K) (T : RTy) (arms : List (Tm × Expr)) (dflt : Option Expr)
+    (kv : TT → M Tm) : M Tm := do
+  let saved ← get
+  let names := saved.env.map (·.1)
+  let bodies := arms.map (·.2) ++ dflt.toList
+  let conts := (bodies.filter fun b => !exprExits b).length
+  let kv' : TT → M Tm ← if conts ≥ 2 then do
+      let (j, ls) ← mkJoin (cx.self.map (·.name) |>.getD "law") k.resTy true [T] fun _ xs => do
+        kv (xs.headD ⟨.lit .unit, .unit⟩)
+      pure fun v => do
+        restoreScope names
+        emit (.call j (← localsTuple ls [v.tm]))
+    else pure fun v => do restoreScope names; kv v
+  let pre := (← get).eff
+  let one (b : Expr) : M Tm := do
+    modify fun s => { s with env := saved.env, eff := #[] }
+    exprK cx k b kv'
+  let mut out ← match dflt with
+    | some d => one d
+    | none => pure (.trap k.resTy)
+  for (c, b) in arms.reverse do
+    out := .ite c (← one b) out
+  modify fun s => { s with eff := #[] }
+  pure (seqs pre.toList out)
+
+/-- A call at the top of a statement whose `&mut` results are used more than once: a join
+point takes the call's answer, writes the `&mut` values back, and continues with the result. -/
+partial def callK (cx : Ctx) (k : K) (callee : String) (args : List CallArg) (kv : TT → M Tm) : M Tm := do
+  let p := cx.prog
+  let some f := p.findFunc? callee | throw s!"kernel translation: unknown function {callee}"
+  let (r, muts) ← callRaw cx callee args
+  let ret ← tyOf p f.ret
+  let (j, ls) ← mkJoin (cx.self.map (·.name) |>.getD "law") k.resTy true [r.ty] fun _ xs => do
+    let res := (xs.headD r).tm
+    let n := muts.length + 1
+    for (pl, i) in muts.zipIdx do
+      assignPlace cx pl ⟨proj n (i + 1) res, ← tyOf p pl.ty⟩
+    kv ⟨proj n 0 res, ret⟩
+  emit (.call j (← localsTuple ls [r.tm]))
+
+partial def stmtsK (cx : Ctx) (k : K) (ss : List Stmt) (next : M Tm) : M Tm := do
+  let p := cx.prog
+  match ss with
+  | [] => next
+  | s :: rest =>
+    if !stmtK? p s then
+      stmt cx s
+      return ← stmtsK cx k rest next
+    match s with
+    | .ret _ e =>
+      exprK cx k e fun v => do
+        match k.ret with
+        | some r => r (← finalOf cx v)
+        | none => refuse "`return` outside a function"
+    | .brk _ =>
+      match k.brk with
+      | some b => b
+      | none => refuse "`break` outside a loop"
+    | .expr _ e => exprK cx k e fun v => do record v.tm; stmtsK cx k rest next
+    | .let _ n _ _ e => exprK cx k e fun v => do record v.tm; bindVar n v; stmtsK cx k rest next
+    | .assign _ pl e => exprK cx k e fun v => do assignPlace cx pl v; stmtsK cx k rest next
+    | .forRange _ x w lo hi body =>
+      let a ← expr cx lo
+      let b ← expr cx hi
+      loopK cx k (some (x, w.bits, a, b)) none none body (stmtsK cx k rest next)
+    | .while _ c m body => loopK cx k none (some c) m body (stmtsK cx k rest next)
+    | _ => refuse "this statement (chunk loops, tuple bindings of a loop's result)"
+
+/-- A loop: a recursive function of the locals. `for (x in lo until hi)` keeps the counter and
+the bound as hidden locals; `while (c) decreases (m)` keeps `first` and the previous measure,
+and traps as SPEC-v2 §5.2 says unless the measure decreased. The loop function answers the
+locals at the exit (and, when the body can `return`, `[Done(locals), Ret(final)]`); a join
+point takes that answer and continues with `after`. Nothing is assumed about termination:
+the kernel's fuel semantics is the least fixed point (a loop that does not end has no value,
+so no law about it is provable). -/
+partial def loopK (cx : Ctx) (k : K) (forB : Option (String × Nat × TT × TT)) (cond : Option Expr)
+    (measure : Option Expr) (body : List Stmt) (after : M Tm) : M Tm := do
+  let p := cx.prog
+  let id := (← get).fns.size
+  let hI := s!"$loop{id}.i"; let hHi := s!"$loop{id}.hi"
+  let hFirst := s!"$loop{id}.first"; let hPrev := s!"$loop{id}.prev"
+  let hidden := [hI, hHi, hFirst, hPrev]
+  -- the hidden locals at entry
+  match forB with
+  | some (_, _, a, b) => bindVar hI a; bindVar hHi b
+  | none => pure ()
+  let mw ← match measure with
+    | some m => do
+      let .bv w ← tyOf p m.ty | refuse "a measure that is not a word"
+      bindVar hFirst (boolT .tt)
+      bindVar hPrev (bvLit w 0)
+      pure (some w)
+    | none => pure none
+  let st0 ← get
+  let stateTys := st0.env.map (·.2.ty)
+  let stateTy := tupleTy stateTys
+  let hasRet := body.any stmtRet
+  let ctl ← if hasRet then some <$> ctlData stateTy cx.finalTy else pure none
+  let resTy : RTy := match ctl with | some d => .data d | none => stateTy
+  let fname := cx.self.map (·.name) |>.getD "law"
+  -- the loop's answer when it ends here (the locals of the loop function)
+  let done (ls : List String) : M Tm := do
+    let t ← localsTuple ls []
+    emit (match ctl with | some d => .op1 (.tag d 0) t | none => t)
+  let (lf, ls) ← mkJoin s!"{fname}$loop" resTy true [] fun me _ => do
+    let names := (← get).env.map (·.1)
+    let again : M Tm := do
+      restoreScope names
+      emit (.call me (← localsTuple names []))
+    let k' : K := {
+      resTy
+      brk := some (do restoreScope names; done names)
+      ret := match ctl with
+        | some d => some fun fin => emit (.op1 (.tag d 1) fin)
+        | none => none }
+    match forB with
+    | some (x, w, _, _) =>
+      let i ← lookupVar hI
+      let hi ← lookupVar hHi
+      let pre := (← get).eff
+      modify fun s => { s with eff := #[] }
+      let saved := (← get).env
+      bindVar x i
+      -- the counter of the next pass (it cannot wrap: `i < hi`)
+      let next : M Tm := do
+        let i' ← lookupVar hI
+        bindVar hI ⟨.op2 (.bin .add) i'.tm (.bvLit w 1), .bv w⟩
+        again
+      let bodyTm ← stmtsK cx k' body next
+      modify fun s => { s with env := saved, eff := #[] }
+      let exit ← done names
+      pure (seqs pre.toList (.ite (.op2 (.cmp .ult) i.tm hi.tm) bodyTm exit))
+    | none =>
+      let some c := cond | throw "kernel translation: a loop without a condition"
+      let cv ← asBool (← expr cx c)
+      let pre := (← get).eff
+      modify fun s => { s with eff := #[] }
+      let saved := (← get).env
+      let bodyTm ← match measure, mw with
+        | some m, some w => do
+          let mv ← expr cx m
+          let first ← lookupVar hFirst
+          let prev ← lookupVar hPrev
+          bindVar hPrev mv
+          bindVar hFirst (boolT .ff)
+          let pre2 := (← get).eff
+          modify fun s => { s with eff := #[] }
+          let b ← stmtsK cx k' body again
+          pure (seqs pre2.toList
+            (.assert resTy (.bor first.tm (.op2 (.cmp .ult) mv.tm prev.tm)) b))
+        | _, _ => stmtsK cx k' body again
+      modify fun s => { s with env := saved, eff := #[] }
+      let exit ← done names
+      pure (seqs pre.toList (.ite cv bodyTm exit))
+  -- the call, and the rest of the function in a join point that takes the loop's answer
+  let callTm ← localsTuple ls []
+  let (j, _) ← mkJoin s!"{fname}$after" k.resTy false [resTy] fun _ xs => do
+    let r := (xs.headD ⟨.lit .unit, .unit⟩).tm
+    let n := ls.length
+    let bindState (st : Tm) : M Unit := do
+      let tys := stateTys
+      modify fun s => { s with env := (ls.zip tys).zipIdx.map fun ((x, T), j) => (x, ⟨proj n j st, T⟩) }
+      restoreScope ((← get).env.map (·.1) |>.filter fun x => !hidden.contains x)
+    match ctl with
+    | some _ =>
+      let retTm ← match k.ret with
+        | some f => f (.op1 (.untag 1) r)
+        | none => refuse "`return` outside a function"
+      bindState (.op1 (.untag 0) r)
+      let cont ← after
+      pure (.ite (.op1 (.isTag 1) r) retTm cont)
+    | none =>
+      bindState r
+      after
+  emit (.call j (.call lf callTm))
+
 end
 
 /-! ## Laws -/
@@ -769,17 +1549,21 @@ def lawM (p : Program) (l : Core.Law) : M RLaw := do
   let saved ← get
   set { saved with env := [], eff := #[] }
   let mut ps : List (String × RTy) := []
+  let mut hyps : List Tm := []
   for (q, i) in l.params.zipIdx do
     if q.mode == .refMut then refuse "`&mut` parameters"
     let T ← tyOf p q.ty
     bindVar q.name ⟨.var i, T⟩
     ps := ps ++ [(q.name, T)]
-  let v ← expr { prog := p } l.claim
-  let c ← asBool v
-  let claim := seqs (← get).eff.toList c
+    -- an array parameter is a list of its length (a list type alone does not say it)
+    if let .array _ n := q.ty then
+      let (d, _) ← listElem T
+      hyps := hyps ++ [.eq (← lenTm d (.var i)) (u64 n)]
+  -- a loop, a `return` or a shared `&mut` result: the continuation-passing translation
+  let claim ← exprK { prog := p } { resTy := .bool } l.claim fun v => do emit (← asBool v)
   checkSize claim
   modify fun s => { s with env := saved.env, eff := saved.eff }
-  pure { name := l.name, params := ps, law := { tys := ps.map (·.2), claim } }
+  pure { name := l.name, params := ps, law := { tys := ps.map (·.2), hyps, claim } }
 
 /-- Translate laws into one signature. A law outside the fragment gets its refusal; the
 others are unaffected. -/

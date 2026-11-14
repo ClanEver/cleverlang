@@ -288,7 +288,9 @@ partial def genValue (core : Core.Program) (depth : Nat) (t : Core.Ty) : StateM 
     let r ← next
     let r2 ← next
     let es := edges w.bits
-    return .uint w (if r % 3 == 0 then es[(r / 3) % es.length]! else randVal r2 w.bits)
+    -- edges, small numbers (lengths, offsets and indices of sequences), or anything
+    return .uint w (if r % 3 == 0 then es[(r / 3) % es.length]!
+      else if r % 3 == 1 && r % 2 == 0 then r2 % 10 else randVal r2 w.bits)
   | .sint w =>
     let r ← next
     let r2 ← next
@@ -296,6 +298,12 @@ partial def genValue (core : Core.Program) (depth : Nat) (t : Core.Ty) : StateM 
     return .sint w (if r % 3 == 0 then es[(r / 3) % es.length]! else randVal r2 w.bits)
   | .unit => return .unit
   | .tuple ts => return .tuple (← ts.mapM (genValue core depth))
+  -- sequences: up to 9 elements (a third of them with bytes of the RESP and glob syntax)
+  | .buf e | .slice e =>
+    let n := (← next) % 10
+    let xs ← (List.range n).mapM fun _ => genElem e
+    return if t matches .slice _ then .slice e xs else .buf e xs
+  | .array e n => return .array e (← (List.range n).mapM fun _ => genElem e)
   | .record n =>
     match core.findData? n with
     | some d => return .record n (← d.fields.mapM fun f => genValue core depth f.ty)
@@ -312,6 +320,14 @@ partial def genValue (core : Core.Program) (depth : Nat) (t : Core.Ty) : StateM 
       return .variant t v.name (← v.fields.mapM fun f => genValue core (depth - 1) f.ty)
     | none => return .unit
   | _ => return .unit
+where
+  genElem (e : Core.Ty) : StateM Nat Core.Value := do
+    if e == .uint .w8 then
+      let r ← modifyGet fun s => let s' := lcg s; (s' / 65536, s')
+      if r % 3 == 0 then
+        let special := [42, 63, 92, 91, 93, 94, 45, 13, 10, 36, 58, 43, 48, 49, 57]
+        return .uint .w8 (special[(r / 3) % special.length]!)
+    genValue core (depth - 1) e
 
 /-- The kernel value of a Core value (`datas`: the Core type of each datatype). -/
 partial def toVal (core : Core.Program) (datas : List Core.Ty) : Core.Value → Option Val
@@ -319,6 +335,10 @@ partial def toVal (core : Core.Program) (datas : List Core.Ty) : Core.Value → 
   | .uint w n | .sint w n => some (.bv w.bits (BitVec.ofNat w.bits n))
   | .unit => some .unit
   | .tuple vs | .record _ vs => tuple (vs.map (toVal core datas))
+  | .buf e xs | .array e xs | .slice e xs => do
+    let d ← datas.idxOf? (.buf e)
+    let vs ← xs.mapM (toVal core datas)
+    some (vs.foldr (fun v acc => .tag d 1 (.pair v acc)) (.tag d 0 .unit))
   | .variant t name fs => do
     let d ← datas.idxOf? t
     let dd ← Core.RecordEnv.enumDef? core.datas t
@@ -339,6 +359,8 @@ partial def ofVal (core : Core.Program) (t : Core.Ty) (v : Val) : Option Core.Va
   | .uint w, .bv _ x => some (.uint w x.toNat)
   | .sint w, .bv _ x => some (.sint w x.toNat)
   | .unit, .unit => some .unit
+  | .buf e, v => (elems e v).map (.buf e)
+  | .array e _, v | .slice e, v => (elems e v).map (.array e)
   | .tuple ts, v => (fields ts v).map .tuple
   | .record n, v => do
     let d ← core.findData? n
@@ -354,6 +376,10 @@ where
     | [t], v => (ofVal core t v).map ([·])
     | t :: ts, .pair a b => do some ((← ofVal core t a) :: (← fields ts b))
     | _, _ => none
+  elems (e : Core.Ty) : Val → Option (List Core.Value)
+    | .tag _ 0 .unit => some []
+    | .tag _ 1 (.pair h t) => do some ((← ofVal core e h) :: (← elems e t))
+    | _ => none
 
 end RecDiff
 
@@ -368,8 +394,10 @@ def cmdRecDiff (file : String) (n : Nat) : IO UInt32 := do
     -- function with such a parameter is run through a wrapper that takes it by value
     let plain (nm : String) : Bool := nm.toList.all fun c => c.isAlphanum || c == '_'
     let scalar (t : Core.Ty) : Bool := t == .bool || t.isInt
+    -- (sequences are passed borrowed by the host)
+    let seqTy (t : Core.Ty) : Bool := t matches .slice _ | .buf _ | .array ..
     let wrapped := (candidates core0).filter fun f =>
-      plain f.name && f.params.any (fun p => p.mode == .ref && !scalar p.ty) &&
+      plain f.name && f.params.any (fun p => p.mode == .ref && !scalar p.ty && !seqTy p.ty) &&
         f.params.all (·.mode != .refMut)
     let wrappers := wrapped.map fun f =>
       let ps := ", ".intercalate (f.params.map fun p => s!"{p.name}: {p.ty}")
@@ -392,10 +420,16 @@ def cmdRecDiff (file : String) (n : Nat) : IO UInt32 := do
     let mut calls := 0
     let mut bad := 0
     let mut undecided := 0
+    let verbose := (← IO.getEnv "CLEVER_REC_DIFF_VERBOSE").isSome
     for (name, r) in res do
-      let .ok fi := r | continue
+      let fi ← match r with
+        | .ok fi => pure fi
+        | .error e => do
+          if verbose then IO.println s!"refused {name}: {e}"
+          continue
       let some f := core.findFunc? name | continue
       funcs := funcs + 1
+      let t0 ← IO.monoMsNow
       let mut seed := name.hash.toNat + 1
       for k in List.range n do
         let (args, seed') := (f.params.mapM fun p => RecDiff.genValue core (k % 5) p.ty).run seed
@@ -404,25 +438,34 @@ def cmdRecDiff (file : String) (n : Nat) : IO UInt32 := do
         let arg : Rec.Val := match vals with
           | [] => .unit
           | _ => vals.dropLast.foldr Rec.Val.pair (vals.getLast!)
-        -- the fuel bounds the depth of calls, not the work: keep it small
-        -- a function that cannot reach itself ends: deeper calls (the continuations of
-        -- shared locals nest one per `val`) get more fuel
-        let r := match Rec.run S 32 fi arg with
-          | .more => if recFns.contains fi then Rec.Res.more else Rec.run S 4096 fi arg
+        -- the fuel bounds the depth of calls (a loop's passes count), not the work: small
+        -- first, more when that is not enough (an answer never changes with more fuel); a
+        -- function that cannot reach itself ends, so it gets more (the continuations of
+        -- shared locals nest one per `val`)
+        let muts := f.params.filter (·.mode == .refMut)
+        let retT : Core.Ty := if muts.isEmpty then f.ret else .tuple (f.ret :: muts.map (·.ty))
+        let r1 := match Rec.run S 32 fi arg with
+          | .more => Rec.run S (if recFns.contains fi then 400 else 4096) fi arg
           | r => r
-        let kv : Option (Option Core.Value) := match r with
-          | .ok v => (RecDiff.ofVal core f.ret v).map some
+        let kv : Option (Option Core.Value) := match r1 with
+          | .ok v => (RecDiff.ofVal core retT v).map some
           | .trap => some none
           | .more => none
-        let some kv := kv | undecided := undecided + 1
+        let some kv := kv | do
+          undecided := undecided + 1
+          if verbose then IO.println s!"undecided {name} {repr args}"
         calls := calls + 1
         let (iv, note) : Option Core.Value × String := match Flow.Interp.runFunction core m name args with
           | .ok r => match r.outcome with
-            | .ok v => (some v, "")
+            | .ok v =>
+              -- with `&mut` parameters: the result and their final values
+              (some (if muts.isEmpty then v else .tuple (v :: r.mutated.map (·.2))), "")
             | .error t => (none, s!" (trap {repr t})")
           | .error e => (none, s!" (error: {e})")
         -- not run by the interpreter (a host limitation, not a result)
-        if note.startsWith " (error" then
+        -- (and memory exhaustion: the kernel's meaning, like the Lean model's, has no heap
+        -- limit, SPEC-v3 §2.9; a program that declares one traps where the kernel does not)
+        if note.startsWith " (error" || note == " (trap Clever.Flow.TrapReason.outOfMemory)" then
           calls := calls - 1
           undecided := undecided + 1
           continue
@@ -430,6 +473,9 @@ def cmdRecDiff (file : String) (n : Nat) : IO UInt32 := do
           bad := bad + 1
           if bad ≤ 20 then
             IO.println s!"MISMATCH {name} {repr args}: kernel {repr kv}, interpreter {repr iv}{note}"
+      if verbose then
+        IO.println s!"time {name}: {(← IO.monoMsNow) - t0} ms"
+        (← IO.getStdout).flush
     let large := (res.filter fun (_, r) => match r with
       | .error m => (m.splitOn "nodes").length > 1
       | .ok _ => false).length

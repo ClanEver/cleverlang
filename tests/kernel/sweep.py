@@ -42,9 +42,12 @@ def main(argv):
 
     files = [f for f in o.files if not os.path.basename(f).startswith("err_")]
     funs = calls = large = undescribed = 0
+    timeouts = []
     bad = []
     with cf.ThreadPoolExecutor(max(1, o.jobs)) as ex:
         for f, code, out in ex.map(one, files):
+            if code == -1:
+                timeouts.append(f)
             if code != 0:
                 if bad_re.search(out):
                     bad.append((f, out))
@@ -62,7 +65,8 @@ def main(argv):
         print("\n".join(l[:400] for l in out.splitlines()[:20]))
     tl = f", {large} refused as too large" if o.mode == "rec-diff" else ""
     extra = f"; CoreSem as well, {undescribed} calls it does not describe" if o.mode == "diff" else ""
-    print(f"{len(files)} programs, {funs} function translations, {calls} calls, {len(bad)} with mismatches{tl}{extra}")
+    cut = f", {len(timeouts)} cut by the timeout ({' '.join(timeouts)})" if timeouts else ""
+    print(f"{len(files)} programs, {funs} function translations, {calls} calls, {len(bad)} with mismatches{tl}{extra}{cut}")
     return 1 if bad else 0
 
 
