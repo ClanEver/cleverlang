@@ -3,12 +3,11 @@
 `json.clv` is a JSON validator, minifier and parser written in Clever after simdjson's
 design (Langdale and Lemire, "Parsing Gigabytes of JSON per Second", VLDB Journal 2019).
 `run.py` checks it against independent references and then times it next to simdjson
-v5.1.1 on simdjson's standard files. Summary (after the profiling round below): correct on
-every check; against simdjson, parse is 1.13x (gsoc) to 1.56x (canada) slower on the
-large files and faster on the 64-byte document; minify is 1.07x to 1.11x slower on the
-large files, a tie at 1 KiB and 2x faster at 64 bytes. The validator writes no tape and is
-compared with simdjson's DOM parse (simdjson's only full validator), so its wins are not
-like for like.
+v5.1.1 on simdjson's standard files. Summary (after two profiling rounds): correct on
+every check. Minify: faster than simdjson on canada (0.65 of its time) and gsoc (0.80),
+within 5% on twitter (1.03) and citm (1.05). Parse: still slower, 1.17x (gsoc) to 1.35x
+(canada); faster on the 64-byte document. The validator writes no tape and is compared
+with simdjson's DOM parse (its only full validator), so its wins are not like for like.
 
 ## What was built
 
@@ -124,31 +123,36 @@ strings and parsed numbers.
 Small documents: `small-64.json` and `small-1024.json` are the fields of twitter.json's
 first status that fit, minified and filled to size with spaces.
 
-## Results (2026-11-14, 23:20, load average 3.8 at the start, 4.5 at the end)
+## Results (2026-11-15, 04:25, load average 4.0 at the start, 3.6 at the end)
 
-The host was shared; the run was started when the 1-minute load average fell below 4,
-and it rose to 4.6 during the small documents. Each row's starting load is in the table.
+The host was shared; the run started when the 1-minute load average was below 3.5 and it
+stayed between 3.6 and 4.1 (each row's starting load is in the table), at the edge of the
+"quiet" threshold of 4.
 
 | file | bytes | op | Clever GB/s | simdjson GB/s | ratio | Clever faster | load |
 |---|---|---|---|---|---|---|---|
-| `twitter.json` | 631,515 | validate | 4.90 | 5.03 | 1.013 | 3/15 | 3.8 |
-| `twitter.json` | 631,515 | minify | 13.64 | 15.17 | 1.112 | 0/15 | 3.9 |
-| `twitter.json` | 631,515 | parse | 3.88 | 5.22 | 1.341 | 0/15 | 3.9 |
-| `canada.json` | 2,251,051 | validate | 2.56 | 1.89 | 0.741 | 15/15 | 3.9 |
-| `canada.json` | 2,251,051 | minify | 13.26 | 14.19 | 1.073 | 1/15 | 3.9 |
-| `canada.json` | 2,251,051 | parse | 1.20 | 1.88 | 1.560 | 0/15 | 3.9 |
-| `citm_catalog.json` | 1,727,204 | validate | 5.69 | 5.74 | 1.000 | 8/15 | 3.9 |
-| `citm_catalog.json` | 1,727,204 | minify | 13.70 | 15.17 | 1.106 | 1/15 | 3.8 |
-| `citm_catalog.json` | 1,727,204 | parse | 4.51 | 5.72 | 1.269 | 0/15 | 3.8 |
-| `gsoc-2018.json` | 3,327,831 | validate | 7.58 | 5.70 | 0.758 | 14/15 | 3.8 |
-| `gsoc-2018.json` | 3,327,831 | minify | 12.21 | 13.43 | 1.112 | 2/15 | 3.7 |
-| `gsoc-2018.json` | 3,327,831 | parse | 4.90 | 5.39 | 1.135 | 0/15 | 3.7 |
-| `small-64.json` | 64 | validate | 2.75 | 1.76 | 0.634 | 15/15 | 4.6 |
-| `small-64.json` | 64 | minify | 9.38 | 4.75 | 0.504 | 15/15 | 4.6 |
-| `small-64.json` | 64 | parse | 2.11 | 1.79 | 0.850 | 14/15 | 4.6 |
-| `small-1024.json` | 1,024 | validate | 4.25 | 3.90 | 0.916 | 15/15 | 4.6 |
-| `small-1024.json` | 1,024 | minify | 12.99 | 13.50 | 1.038 | 0/15 | 4.6 |
-| `small-1024.json` | 1,024 | parse | 3.06 | 3.89 | 1.267 | 0/15 | 4.5 |
+| `twitter.json` | 631,515 | validate | 5.11 | 5.36 | 1.048 | 0/15 | 4.0 |
+| `twitter.json` | 631,515 | minify | 14.99 | 15.44 | 1.031 | 0/15 | 4.0 |
+| `twitter.json` | 631,515 | parse | 4.02 | 5.34 | 1.325 | 0/15 | 4.0 |
+| `canada.json` | 2,251,051 | validate | 2.57 | 1.94 | 0.758 | 15/15 | 3.9 |
+| `canada.json` | 2,251,051 | minify | 22.43 | 14.65 | 0.653 | 15/15 | 3.9 |
+| `canada.json` | 2,251,051 | parse | 1.43 | 1.92 | 1.352 | 0/15 | 3.8 |
+| `citm_catalog.json` | 1,727,204 | validate | 5.91 | 5.88 | 0.999 | 8/15 | 3.8 |
+| `citm_catalog.json` | 1,727,204 | minify | 14.79 | 15.56 | 1.051 | 0/15 | 4.0 |
+| `citm_catalog.json` | 1,727,204 | parse | 4.77 | 6.01 | 1.259 | 0/15 | 4.0 |
+| `gsoc-2018.json` | 3,327,831 | validate | 8.05 | 6.41 | 0.793 | 15/15 | 4.0 |
+| `gsoc-2018.json` | 3,327,831 | minify | 18.50 | 14.88 | 0.801 | 15/15 | 3.9 |
+| `gsoc-2018.json` | 3,327,831 | parse | 5.51 | 6.45 | 1.166 | 0/15 | 3.7 |
+| `small-64.json` | 64 | validate | 2.87 | 1.99 | 0.681 | 15/15 | 3.7 |
+| `small-64.json` | 64 | minify | 10.19 | 4.81 | 0.473 | 15/15 | 3.7 |
+| `small-64.json` | 64 | parse | 2.17 | 1.97 | 0.909 | 15/15 | 3.7 |
+| `small-1024.json` | 1,024 | validate | 4.35 | 3.96 | 0.912 | 15/15 | 3.7 |
+| `small-1024.json` | 1,024 | minify | 21.55 | 13.85 | 0.640 | 15/15 | 3.7 |
+| `small-1024.json` | 1,024 | parse | 3.14 | 3.98 | 1.266 | 0/15 | 3.6 |
+
+The second measurement (2026-11-14, 23:20, load 3.8 to 4.6) had parse ratios 1.341
+(twitter), 1.560 (canada), 1.269 (citm), 1.135 (gsoc) and minify ratios 1.112, 1.073,
+1.106, 1.112.
 
 The first measurement (commit 6c1e047, load 6.3 to 7.3), for comparison:
 
@@ -197,31 +201,51 @@ The changes, in order, each measured against the previous commit with `cmp.sh`
 After the round, minify's micro-ops are 1.23x simdjson's (1.79e10 against 1.45e10 on
 twitter); its loop is about 130 instructions per 64 bytes.
 
+## The second profiling round (2026-11-15)
+
+| change | effect |
+|---|---|
+| compiler: `Prim.resultMax` proven against `eval` (`Clever/Prim/BoundsProofs.lean`) | no speed effect; the bounds the optimizer, the linear engine and the validator use are proven, not only tested |
+| minify: a block with nothing to drop stored as it is; the escape arithmetic skipped without a backslash | canada 1.07 -> 0.66, gsoc 1.11 -> 0.88 of simdjson's time; twitter, citm within noise |
+| minify: each 8-byte half packed by its own lookup with the index row in the low lanes | twitter, citm 1.12 -> 1.075 |
+| compiler: a scaled index into an aligned data segment printed as typed pointer arithmetic (`ubfx` + `ldr ..., lsl #3` in place of `lsr` + `and`) | twitter, citm 1.075 -> 1.06; scoreboard: 37 rows ties |
+| minify: one compare against a hoisted bound for the output view, which proves the view's check | 1.06 -> 1.053 |
+| compiler: `maskBits` (no `CMLT` on a table lookup's 0/0xFF mask) | 1.053 -> about 1.03 (twitter), 1.045 (citm) |
+| parse: numbers in one pass, scanned and accumulated 8 digits at a time | canada 1.55 -> 1.36 |
+| tried and not kept: the quote fast path (mispredicted on twitter, 1.067x worse), the mask's bytes as table indices (`umov`, 1.07x worse), whitespace by `lookup64` against `lookup16 | eq` (a tie), four positions per step in stage 1 (worse) | |
+
 ## What is and is not claimed
 
-- **Parse (like for like): still a loss** on the large files: 1.13x (gsoc) to 1.56x
-  (canada) slower, 1.27x on 1 KiB; a **win** on the 64-byte document (0.85, 14/15 rounds).
-- **Minify (like for like, identical output): a loss of 7% to 11%** on the large files, a
-  tie at 1 KiB (3.8%), a **win** of 2x at 64 bytes.
-- **Validate: not like for like** (no tape against simdjson's DOM parse): faster on
-  canada, gsoc and the small documents, a tie on twitter and citm.
-- Not claimed: anything about x86, ndjson, or simdjson's On Demand API.
+- **Minify (like for like, identical output): parity or better on canada and gsoc** (0.65,
+  0.80; 15/15 rounds) and the small documents; **within 5% on twitter (1.031) and citm
+  (1.051)**, which do not reach 1.00.
+- **Parse (like for like): a loss** on all four files: 1.17x (gsoc), 1.26x (citm), 1.33x
+  (twitter), 1.35x (canada); 1.27x on 1 KiB; a win on 64 bytes (0.91).
+- **Validate: not like for like** (no tape, against simdjson's DOM parse).
+- The final run's load (3.6 to 4.1) is at the edge of the threshold; the ratios agree with
+  the A/B runs at load 2.8 to 3.6 within 2%.
 
 ## What still costs speed
 
-- **Parse, canada (1.56x)**: the number path. It is still about twice simdjson's
-  micro-ops: the digits are scanned (to find and validate the spans) and then converted,
-  and the double conversion is a separate function of about 400 instructions with a dozen
-  checked operations left (`clever checks`: the exponent arithmetic and the rounding steps,
-  which only overflow on impossible values but whose bounds the engine cannot see).
-- **Parse, twitter (1.34x)**: stage 1 is now about 25% above simdjson's and stage 2 about
-  30%; what is left is spread thin: the string copy keeps one check per 32-byte store (the
-  engine cannot relate the output offset to the input offset across the loop), the walk
-  keeps one check per token read (the token start comes from memory), and the
-  closes write the open's tape word at an index loaded from the stack.
-- **Minify (about 10%)**: one view check per block, the moves of the high half of each
-  packed vector to a general register for its 8-byte store, and `laneMask` of a table
-  lookup costs a `CMLT` that a comparison would not.
+- **Minify, twitter and citm (3% and 5%)**: per 64 bytes about 124 instructions against
+  simdjson's 116. What is left: the guard for the output view (a compare and a branch; the
+  relation `output offset <= 64 * blocks` across the loop would remove it, but the linear
+  engine's loop templates only know counters stepped by a constant, and the step here is a
+  count up to 64 whose bound comes from `pre >> 56`, which the engine sees as up to 255),
+  the test for a block with nothing to drop (it pays on canada and gsoc), and the
+  register copy LLVM makes around the PMULL constant.
+- **Parse (1.17x to 1.35x)**: 1.4x simdjson's micro-ops on twitter. Stage 1 is close to
+  simdjson's (its index writer is the same algorithm; simdjson's reverses the bits once and
+  clears with `lsr`/`eor`, which Clever cannot write without a bit-reverse builtin). Stage
+  2 is about 1.5x: per token one check of the token start against the input (the start
+  comes from memory: removing it needs a refinement or memory invariant that `idx[i] <
+  len`, which the engine does not have), one check per 32-byte string store (the relation
+  between the output and the input offset across the copy loop is not a template the
+  engine generates; and most strings are shorter than 32 bytes, so a per-string guard would
+  cost the same), the tape room check per value, and the stack count update per value.
+  On canada the number path is now single-pass but still about 1.3x simdjson's: the
+  conversion's checked arithmetic (exponent and rounding steps) stays, since its bounds are
+  products and quotients the interval analysis does not follow.
 
 ## Files
 
