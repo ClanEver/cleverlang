@@ -291,6 +291,21 @@ def _digest_files(h, paths):
         h.update(b"\0")
 
 
+_PACKAGES = {}
+_PACKAGES_LOCK = threading.Lock()
+
+
+def _package_digest(d):
+    """The digest of a package's sources, computed once per run (tests/ is one package of
+    hundreds of programs)."""
+    with _PACKAGES_LOCK:
+        if d not in _PACKAGES:
+            h = hashlib.sha256()
+            _digest_files(h, set(_tree(os.path.relpath(d, ROOT), (".clv", ".toml"))))
+            _PACKAGES[d] = h.hexdigest()
+        return _PACKAGES[d]
+
+
 def _tree(rel, exts):
     out = []
     for dp, _, fs in os.walk(os.path.join(ROOT, rel)):
@@ -341,7 +356,7 @@ def cache_key(base, src, targets):
     d = os.path.dirname(src)
     while d.startswith(ROOT) and d != ROOT:
         if os.path.exists(os.path.join(d, "clever.toml")):
-            files += _tree(os.path.relpath(d, ROOT), (".clv", ".toml"))
+            h.update(_package_digest(d).encode())
             break
         d = os.path.dirname(d)
     _digest_files(h, set(f for f in files if os.path.isfile(f)))
