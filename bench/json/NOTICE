@@ -1,0 +1,38 @@
+bench/json/json.clv adapts material from two projects.
+
+1. The UTF-8 classification tables and lookup algorithm (utf8Check16, utf8Unfinished,
+   utf8Block) are bench/utf8/validate.clv's, adapted from simdutf,
+   src/generic/utf8_validation/utf8_lookup4_algorithm.h, commit
+   63e59983e8f7c3eda3e90d0d9b8125f203496cc4 (see bench/utf8/NOTICE for its MIT license).
+   Algorithm: John Keiser and Daniel Lemire, "Validating UTF-8 In Less Than One
+   Instruction Per Byte", Software: Practice and Experience 51(5), 2021.
+
+2. The stage 1 formulas (the escaped characters by subtraction in `escapes`, the inside of
+   strings by a prefix xor, the starts of tokens in `block`) and the two-table compaction
+   behind `compressLanes` follow simdjson, src/generic/stage1/json_escape_scanner.h,
+   json_string_scanner.h, json_scanner.h and the arm64 simd8::compress, release v5.1.1
+   (commit 40a686ab89dc5ee58ec10d0514dd5c99abbc472b). No code was copied; the character
+   class tables of `classify` were derived independently. Design: Geoff Langdale and
+   Daniel Lemire, "Parsing Gigabytes of JSON per Second", VLDB Journal 28(6), 2019.
+
+simdjson is used under the MIT license:
+
+Copyright 2018-2025 The simdjson authors
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of
+this software and associated documentation files (the "Software"), to deal in
+the Software without restriction, including without limitation the rights to
+use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software is furnished to do so,
+subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
