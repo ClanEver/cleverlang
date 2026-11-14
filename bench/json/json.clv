@@ -117,77 +117,11 @@ private inline fun ones(x: U64): U64 {
 }
 
 // The whitespace of a block: space by a comparison, tab, line feed and carriage return by
-// a lookup of the byte itself (every byte from 16 on reads 0).
+// a lookup of the byte itself (0xFF for them, 0 for the rest; every byte from 16 on reads
+// 0), whose 0 / 0xFF lanes `maskBits` packs with no test of the top bit.
 private inline fun spaces(v: Vec<U8, 64>): U64 =
-  laneMask(lookup64(
-    Vec<U8, 64>(
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      255,
-      255,
-      0,
-      0,
-      255,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      255,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0
-    ),
-    v
-  ))
+  maskBits(lookup16(Vec<U8, 16>(0, 0, 0, 0, 0, 0, 0, 0, 0, 255, 255, 0, 0, 255, 0, 0), v)
+      | v.eq(Vec<U8, 64>.splat(32)))
 
 // The masks of one block of 64 bytes: (op, ws), where op holds , : [ ] { } and ws the
 // whitespace (`spaces`). With the 0x20 bit set, [ and ] become { and }, and the four
@@ -218,7 +152,15 @@ private inline fun escapes(bs: U64, carry: U64): (U64, U64) {
 // that started in an earlier block, whose state `prevInside` (all ones or 0) carries.
 private inline fun strings(v: Vec<U8, 64>, escCarry: U64, prevInside: U64)
   : (U64, U64, U64, U64, U64) {
-    val (esc, carry) = escapes(laneMask(v.eq(Vec<U8, 64>.splat(BACKSLASH))), escCarry)
+    // without a backslash only the carry is escaped (what the formula gives)
+    val bs = laneMask(v.eq(Vec<U8, 64>.splat(BACKSLASH)))
+    var esc = escCarry
+    var carry = 0u64
+    if (bs != 0) {
+      val (e, c) = escapes(bs, escCarry)
+      esc = e
+      carry = c
+    }
     val quote = laneMask(v.eq(Vec<U8, 64>.splat(QUOTE))) & ~esc
     val inside = prefixXor(quote) ^ prevInside
     (esc, quote, inside, carry, 0u64 -% (inside >> 63))
@@ -249,30 +191,42 @@ private fun badHex(inp: &Bytes, v: Vec<U8, 64>, esc: U64, base: U64): U64 {
   bad
 }
 
+// Eight positions `base + i` of the set bits `i` of `s`, from `out[o]` on; returns `s`
+// without them. Past its last set bit the positions are `base + 64` (overwritten later).
+private inline fun eight(out: &mut Slice<U32>, o: U64, s0: U64, base: U32): U64 {
+  var s = s0
+  out[o] = base +% ctz(s).truncU32()
+  s = s & (s -% 1u64)
+  out[o + 1] = base +% ctz(s).truncU32()
+  s = s & (s -% 1u64)
+  out[o + 2] = base +% ctz(s).truncU32()
+  s = s & (s -% 1u64)
+  out[o + 3] = base +% ctz(s).truncU32()
+  s = s & (s -% 1u64)
+  out[o + 4] = base +% ctz(s).truncU32()
+  s = s & (s -% 1u64)
+  out[o + 5] = base +% ctz(s).truncU32()
+  s = s & (s -% 1u64)
+  out[o + 6] = base +% ctz(s).truncU32()
+  s = s & (s -% 1u64)
+  out[o + 7] = base +% ctz(s).truncU32()
+  s & (s -% 1u64)
+}
+
 // The positions `base + i` of the set bits `i` of `bits` (`cnt` of them, at most 64), in
-// order, at `out[0 ..]`: eight at a time, so the entries up to the next multiple of 8 are
-// written too (as `base + 64`) and overwritten later. `out` is a 256-entry view, so with
-// `cnt` below 256 every index is in range by the loop bound (no check is left).
+// order, at `out[0 ..]`, as simdjson writes them: eight always, eight more past 8, the rest
+// past 16 (a branch that is rarely taken instead of a loop whose length changes with every
+// block). Entries up to the next multiple of 8 are written too (as `base + 64`) and
+// overwritten later. `out` is a 256-entry view, so with `cnt` below 256 every index is in
+// range by the bounds (no check is left).
 private inline fun flatten(out: &mut Slice<U32>, bits: U64, base: U32, cnt: U64) {
-  var s = bits
-  for (g in 0u64 until (cnt + 7) / 8) {
-    val o = 8 * g
-    out[o] = base +% ctz(s).truncU32()
-    s = s & (s -% 1u64)
-    out[o + 1] = base +% ctz(s).truncU32()
-    s = s & (s -% 1u64)
-    out[o + 2] = base +% ctz(s).truncU32()
-    s = s & (s -% 1u64)
-    out[o + 3] = base +% ctz(s).truncU32()
-    s = s & (s -% 1u64)
-    out[o + 4] = base +% ctz(s).truncU32()
-    s = s & (s -% 1u64)
-    out[o + 5] = base +% ctz(s).truncU32()
-    s = s & (s -% 1u64)
-    out[o + 6] = base +% ctz(s).truncU32()
-    s = s & (s -% 1u64)
-    out[o + 7] = base +% ctz(s).truncU32()
-    s = s & (s -% 1u64)
+  val s1 = eight(out, 0, bits, base)
+  if (cnt > 8) {
+    val s2 = eight(out, 8, s1, base)
+    if (cnt > 16) {
+      var s = s2
+      for (g in 2u64 until (cnt + 7) / 8) { s = eight(out, 8 * g, s, base) }
+    }
   }
 }
 
@@ -625,13 +579,15 @@ private const THIN: Array<U64, 256> = [
 ]
 
 // The kept bytes (bits of `keep`) of each half of `v`, packed to its first lanes, stored as
-// eight bytes at `o0` and at `o1`.
+// eight bytes at `o0` and at `o1`. Each half is its own lookup whose indices fill the low
+// eight lanes (the upper lanes look up byte 0 or 8 and are not stored), so each store is
+// of a vector's low half and nothing moves between lanes.
 private inline fun pack16(out: &mut Bytes, o0: U64, o1: U64, v: Vec<U8, 16>, keep: U64) {
-  val ix = Vec<U8, 16>.from(Vec<U64, 2>(THIN[keep & 255],
-    THIN[(keep >> 8) & 255] +% 0x0808_0808_0808_0808u64))
-  val w = Vec<U64, 2>.from(lookup16(v, ix))
-  out.storeLe64(o0, w.lane(0))
-  out.storeLe64(o1, w.lane(1))
+  val lo = lookup16(v, Vec<U8, 16>.from(Vec<U64, 2>(THIN[keep & 255], 0u64)))
+  val hi = lookup16(v,
+    Vec<U8, 16>.from(Vec<U64, 2>(THIN[(keep >> 8) & 255], 0u64)) +% Vec<U8, 16>.splat(8))
+  out.storeLe64(o0, Vec<U64, 2>.from(lo).lane(0))
+  out.storeLe64(o1, Vec<U64, 2>.from(hi).lane(0))
 }
 
 // Packs the bytes of `v` (= a, b, c, d) whose bit in `keep` is set to the start of `out`
@@ -642,7 +598,15 @@ private inline fun pack16(out: &mut Bytes, o0: U64, o1: U64, v: Vec<U8, 16>, kee
 // in range by the offsets' bound (at most 255) and no check is left.
 private inline fun pack64(out: &mut Bytes, a: Vec<U8, 16>, b: Vec<U8, 16>, c: Vec<U8, 16>,
   d: Vec<U8, 16>, keep: U64): U64 {
-  val counts = Vec<U64, 2>.from(countBits(Vec<U8, 16>.from(Vec<U64, 2>(keep, 0u64)))).lane(0)
+  // nothing to drop (a minified stretch): the block as it is
+  if (keep == NO_RESULT) {
+    a.storeLe(out, 0)
+    b.storeLe(out, 16)
+    c.storeLe(out, 32)
+    d.storeLe(out, 48)
+    return 64
+  }
+  val counts = Vec<U64, 2>.from(countBits(Vec<U8, 16>.from(Vec<U64, 2>.splat(keep)))).lane(0)
   val pre = counts *% 0x0101_0101_0101_0101u64
   pack16(out, 0, pre & 255, a, keep)
   pack16(out, (pre >> 8) & 255, (pre >> 16) & 255, b, keep >> 16)
@@ -659,6 +623,7 @@ private inline fun pack64(out: &mut Bytes, a: Vec<U8, 16>, b: Vec<U8, 16>, c: Ve
 // that are not escaped open and close strings in turn.
 export fun json_minify(inp: &Bytes, out: &mut Bytes): U64 {
   if (out.len < 320 || out.len - 320 < inp.len) { return NO_RESULT }
+  val room = out.len - 264
   var o = 0u64
   var escCarry = 0u64
   var inside = 0u64
@@ -669,6 +634,9 @@ export fun json_minify(inp: &Bytes, out: &mut Bytes): U64 {
     val d = Vec<U8, 16>.loadLe(inp, 64 * k + 48)
     val v = concat(concat(a, b), concat(c, d))
     val (esc, quote, ins, ec, ic) = strings(v, escCarry, inside)
+    // one comparison against a bound computed once (out.len >= 320 here), after which the
+    // view's own check is proven
+    if (o > room) { return NO_RESULT }
     o = o + pack64(out.sub(o, 264), a, b, c, d, ~(spaces(v) & ~ins))
     escCarry = ec
     inside = ic
@@ -1255,8 +1223,18 @@ private inline fun toDouble(buf: &Bytes, p: U64, e: U64, intEnd: U64, fracEnd: U
     }
     if (ex > 1000000) { ex = 1000000 }
   }
-  val bias = 10_000_000u64
+  val bias = BIAS10
   val qb = (if (exNeg) { bias - ex } else { bias + ex }) - frac
+  eiselLemire(w, qb, neg)
+}
+
+// The exponent offset of `eiselLemire`: `qb` is BIAS10 + the decimal exponent.
+private const BIAS10: U64 = 10_000_000
+
+// The double nearest to w * 10^(qb - BIAS10) (w below 10^19), negated if `neg`, as its bits
+// (round to nearest, ties to even); false when it is beyond the doubles.
+private inline fun eiselLemire(w: U64, qb: U64, neg: Bool): (U64, Bool) {
+  val bias = BIAS10
   val sign = if (neg) { 0x8000_0000_0000_0000u64 } else { 0u64 }
   if (w == 0 || qb < bias - 342) { return (sign, true) }
   if (qb > bias + 308) { return (0, false) }
@@ -1298,6 +1276,109 @@ private inline fun toDouble(buf: &Bytes, p: U64, e: U64, intEnd: U64, fracEnd: U
   }
   if (b >= 2047) { return (0, false) }
   (sign | (b << 52) | (m & 0xF_FFFF_FFFF_FFFF), true)
+}
+
+// The value of the first `c` (0 .. 7) digits of the 8 bytes `x` (the first in the low
+// byte): the rest shifted out and '0' digits shifted in ahead.
+private inline fun firstDigits(x: U64, c: U64): U64 {
+  val k = c & 7
+  if (k == 0) { return 0 }
+  eightDigits((x << (64 - 8 * k)) | (0x3030_3030_3030_3030u64 >> (8 * k)))
+}
+
+// The run of digits at `p` of inp = buf[0 .. len) read once, 8 bytes at a time, scanned and
+// accumulated together into `w`: (the end, the new w, the number of digits), where a run
+// longer than 24 digits stops at 24 (the caller then takes the slow path). A digit read
+// from the padding after `len` is cut off.
+private inline fun digitRun(buf: &Bytes, len: U64, p0: U64, w0: U64): (U64, U64, U64)
+  requires p0 <= len
+  requires buf.len >= len + 64
+{
+  var p = p0
+  var w = w0
+  var n = 0u64
+  for (k in 0u64 until 3) {
+    if (p > len) { break }
+    val x = buf.loadLe64(p)
+    var c = leadingDigits(x)
+    if (c > len - p) { c = len - p }
+    if (c == 8) {
+      w = w *% 100_000_000u64 +% eightDigits(x)
+      p = p + 8
+      n = n + 8
+    } else {
+      w = w *% POW10[c & 7] +% firstDigits(x, c)
+      p = p + c
+      n = n + c
+      break
+    }
+  }
+  (p, w, n)
+}
+
+// The number at `p` for the parse, in one pass (simdjson's way): (its end, its two tape
+// words). The end is NO_RESULT if there is no number, and 0 if the fast path does not
+// apply (more than 19 digits): then `paddedNumberEnd` and `numberWords` take it.
+private inline fun fastNumber(inp: &Bytes, buf: &Bytes, p0: U64): (U64, U64, U64)
+  requires buf.len >= inp.len + 64
+  requires p0 < inp.len
+{
+  val len = inp.len
+  var p = p0
+  val neg = inp[p] == 45
+  if (neg) { p = p + 1 }
+  if (p >= len || !isDigit(inp[p])) { return (NO_RESULT, 0, 0) }
+  var w = 0u64
+  var nd = 0u64
+  if (inp[p] == 48) {
+    p = p + 1
+  } else {
+    val (e1, w1, n1) = digitRun(buf, len, p, 0)
+    p = e1
+    w = w1
+    nd = n1
+  }
+  var integer = true
+  var fd = 0u64
+  if (p < len && inp[p] == 46) {
+    p = p + 1
+    if (p >= len || !isDigit(inp[p])) { return (NO_RESULT, 0, 0) }
+    val (e2, w2, n2) = digitRun(buf, len, p, w)
+    p = e2
+    w = w2
+    fd = n2
+    integer = false
+  }
+  if (nd + fd > 19) { return (0, 0, 0) }
+  var ex = 0u64
+  var exNeg = false
+  if (p < len && (inp[p] == 101 || inp[p] == 69)) {
+    integer = false
+    p = p + 1
+    if (p < len && (inp[p] == 43 || inp[p] == 45)) {
+      exNeg = inp[p] == 45
+      p = p + 1
+    }
+    if (p >= len || !isDigit(inp[p])) { return (NO_RESULT, 0, 0) }
+    for (k in 0u64 until len - p) {
+      if (p >= len || !isDigit(inp[p])) { break }
+      if (ex < 1000000) { ex = ex * 10 + (inp[p] - 48).toU64() }
+      p = p + 1
+    }
+    if (ex > 1000000) { ex = 1000000 }
+  }
+  if (p < len && TERM[inp[p]] == 0) { return (NO_RESULT, 0, 0) }
+  if (integer) {
+    if (!neg) {
+      if (w >= 0x8000_0000_0000_0000) { return (p, word(117, 0), w) }
+      return (p, word(108, 0), w)
+    }
+    if (w <= 0x8000_0000_0000_0000) { return (p, word(108, 0), 0u64 -% w) }
+  }
+  val qb = (if (exNeg) { BIAS10 - ex } else { BIAS10 + ex }) - fd
+  val (bits, ok) = eiselLemire(w, qb, neg)
+  if (ok) { return (p, word(100, 0), bits) }
+  (p, word(82, p0), p - p0)
 }
 
 // A number that is not a 64-bit integer: 'd' and its double, or 'R' and its text.
@@ -1397,11 +1478,18 @@ private fun stage2Tape(inp: &Bytes, buf: &Bytes, idx: &Slice<U32>, n: U64,
       tape[t] = word(c, 0)
       t = t + 1
     } else {
-      val (e, intEnd, fracEnd) = paddedNumberEnd(inp, buf, p)
-      if (e == NO_RESULT) { return 0 }
-      val (w0, w1) = numberWords(buf, p, e, intEnd, fracEnd)
-      tape[t] = w0
-      tape[t + 1] = w1
+      val (fe, f0, f1) = fastNumber(inp, buf, p)
+      if (fe == NO_RESULT) { return 0 }
+      if (fe != 0) {
+        tape[t] = f0
+        tape[t + 1] = f1
+      } else {
+        val (e, intEnd, fracEnd) = paddedNumberEnd(inp, buf, p)
+        if (e == NO_RESULT) { return 0 }
+        val (w0, w1) = numberWords(buf, p, e, intEnd, fracEnd)
+        tape[t] = w0
+        tape[t + 1] = w1
+      }
       t = t + 2
     }
     if (scalar) {
