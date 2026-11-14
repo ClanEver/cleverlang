@@ -671,7 +671,11 @@ partial def step (i : Inst) (s : S) : WM (List Inst × S) := do
         eqFacts ((Lin.atom x) - (Lin.atom bo).scale ((2 ^ w.bits : Nat) : Int)) (la - lb - lc)
       pure ([i], ← carryDef s sd bd bo w.bits [(la, w.bits), (lb, w.bits), (lc, 1)] ax)
     | _, _, _ =>
-      let s ← ds.foldlM (fun s d => fresh s d .opaque) s
+      -- a result with a bound from the primitive's semantics (`Prim.resultMax`) gets it as
+      -- the atom's axiom
+      let s ← ds.zipIdx.foldlM (fun s (d, k) => match p.resultMax k with
+        | some m => fresh s d .opaque fun x => [LFact.le (Lin.atom x) (Lin.ofInt (m : Int))]
+        | none => fresh s d .opaque) s
       pure ([i], s)
   | .assume c o =>
     match (← read).probe with

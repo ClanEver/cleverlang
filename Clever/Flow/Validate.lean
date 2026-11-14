@@ -663,7 +663,12 @@ partial def advance (side : Nat) (xs : List Inst) (s : Side) :
           let e ← mk (.op ("prim:" ++ toString (repr p)) ts []) anyRng
           let mut k := 0
           for d in ds do
-            s := bind s d (← mk (.res e k) (rngOfTy (← tyOf side d)))
+            -- the bound of the primitive's semantics, where it is tighter (`Prim.resultMax`)
+            let r := rngOfTy (← tyOf side d)
+            let r := match p.resultMax k with
+              | some m => Rng.meet r ⟨0, m⟩
+              | none => r
+            s := bind s d (← mk (.res e k) r)
             k := k + 1
       | .ite c t e =>
         -- a guard the linear engine removed: both sides learn that it does not fire, at

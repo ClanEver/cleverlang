@@ -1953,6 +1953,16 @@ the text: if a rule turns out wrong or unimplementable, amend first, then implem
 - 2026-11-14 (Vector, for `bench/json`): `compressLanes` (§7.1, with its reason for a bit
   mask and for its name) and the intrinsic `clmulLo` of §8.2, which was specified and not
   implemented (§8.4).
+- 2026-11-14 (Vector, for `bench/json`): the bounds of primitive results. The optimizer's
+  intervals, the linear engine (as the result atom's axiom) and the translation validator
+  took every primitive result as ranging over its whole type. `Prim.resultMax` gives the
+  bound the reference semantics guarantees where it is tighter: `ctz` and `clz` at most the
+  width, the count of `compressLanes` at most 16, `laneMask` of `n` lanes below `2^n`.
+  With it a check such as `t[ctz(m)]` on a 65-entry table, or a store at an offset summed
+  from counts, is removed by the existing range rules. The bound is *tested*, not proven:
+  `Clever/Tests/PrimBounds.lean` checks it against `eval` at and around the inputs where it
+  is reached (every width, every 16-bit mask, every lane), in the optimizer section of
+  `tests/run.sh`.
 
 ---
 

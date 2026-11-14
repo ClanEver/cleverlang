@@ -67,6 +67,11 @@ def typeOf (name : String) (form : Form) (args : List ArgInfo) :
       | some r => some (r.map (lift .ct))
       | none => (FloatPrim.typeOf name form args).map (·.map (lift .float))
 
+/-- An upper bound of result `k` of the primitive, tighter than its type's (`none`: only
+the type's). -/
+def resultMax : Prim → Nat → Option Nat
+  | .scalar p => p.resultMax | .vec p => p.resultMax | _ => fun _ => none
+
 def flowSig : Prim → Sig
   | .scalar p => p.flowSig | .vec p => p.flowSig | .ct p => p.flowSig | .float p => p.flowSig
 

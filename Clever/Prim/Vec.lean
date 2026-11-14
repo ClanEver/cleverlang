@@ -465,6 +465,15 @@ def typeOf (name : String) (form : Form) (args : List ArgInfo) : R :=
         | _ => err s!"`{name}` takes 1 argument, got {args.length}"
       | none, none => none
 
+/-- An upper bound of result `k`, where it is below the type's: the count of
+`compressLanes` is at most 16 and `laneMask` of `n` lanes is below `2^n`. Used by the
+optimizer's intervals, the linear engine and the translation validator;
+`Clever/Tests/PrimBounds.lean` tests it against `eval`. -/
+def resultMax : VecPrim → Nat → Option Nat
+  | .compress, 1 => some 16
+  | .reduce .mask _ n, 0 => some (2 ^ n - 1)
+  | _, _ => none
+
 def flowSig : VecPrim → Sig
   | .cons l n => ⟨List.replicate n (.bv l), [.vec l n]⟩
   | .splat l n => ⟨[.bv l], [.vec l n]⟩

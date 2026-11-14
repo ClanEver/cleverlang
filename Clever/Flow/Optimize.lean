@@ -588,7 +588,10 @@ partial def foldBody (f : LocalIx) (xs : List Inst) : StateM Facts (List Inst) :
           known f s d v (some (match v with | .imm _ n => exact n | _ => ⟨0, 0⟩))) s)
       | none =>
         emitted := [.prim ds p args]
-        set (forget s ds)
+        -- the bounds the primitive's semantics put on its results (`Prim.resultMax`)
+        set (ds.zipIdx.foldl (fun s (d, k) => match p.resultMax k with
+          | some m => { s with ranges := s.ranges.insert d ⟨0, m⟩ }
+          | none => s) (forget s ds))
     | .vload d l n a => emitted := [.vload d l n (ad a)]; set (forget s [d])
     | .vstore l n a v => emitted := [.vstore l n (ad a) (op v)]
     | .assume c o =>

@@ -33,6 +33,13 @@ namespace ScalarPrim
 /-- Surface names (reserved like `mulHi`). -/
 def names : List String := ["addCarry", "subBorrow", "byteSwap", "select", "ctz", "clz"]
 
+/-- An upper bound of result `k`, where it is below the type's: `ctz` and `clz` are at
+most the width (SPEC-v1 §5). Used by the optimizer's intervals, the linear engine and the
+translation validator; `Clever/Tests/PrimBounds.lean` tests it against `eval`. -/
+def resultMax : ScalarPrim → Nat → Option Nat
+  | .ctz w, 0 | .clz w, 0 => some w.bits
+  | _, _ => none
+
 def name : ScalarPrim → String
   | .addCarry _ => "addCarry" | .subBorrow _ => "subBorrow" | .byteSwap _ => "byteSwap"
   | .select _ => "select" | .ctz _ => "ctz" | .clz _ => "clz"

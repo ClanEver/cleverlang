@@ -133,8 +133,9 @@ python3 tests/hw/check.py
 python3 tests/hw/keccak.py
 
 @@ Flow optimizer: interval samples, promotion, the wasm steps (docs/guides/OPTIMIZER.md)
-inputs: Clever/Tests/Optimize.lean
+inputs: Clever/Tests/Optimize.lean Clever/Tests/PrimBounds.lean
 .lake/build/bin/test-optimize | tail -n 1
+lake env lean Clever/Tests/PrimBounds.lean
 
 @@ translation validation of the optimizer: accepted and rejected rewrites, axiom audit (SPEC-v3 §6.12)
 inputs: Clever/Tests/Validate.lean Clever/Flow/Validate.lean Clever/Flow/ValidateRules.lean Clever/Flow/ValidateProofs.lean proofs/validate_audit.lean
