@@ -1776,7 +1776,18 @@ structure LawPart where
   /-- Proven by a Clever script (SPEC-v3 §9.3): stated as the axiom `kernel.L`, which
   `clever prove` discharges with Clever's kernel; Lean proofs may use it as a lemma. -/
   kernel   : Bool := false
+  /-- Lean names of the functions and constants the statement reaches (its calls, followed
+  through bodies and `requires`), and of the statement's universally bound parameters, in
+  order: what `clever prove --via lean` unfolds and introduces (SPEC-v3 §9.3 K4). -/
+  unfold   : List String := []
+  params   : List String := []
   deriving Inhabited
+
+/-- Lean names of the functions and constants reachable from `es` (`LawPart.unfold`). -/
+def reachNames (env : Env) (es : List Expr) (roots : List String := []) : List String :=
+  let fs := env.prog.reach (roots ++ es.flatMap Expr.callees)
+  let cs := env.prog.constsOf es fs
+  (fs.filterMap fun n => (env.sig? n).map (·.lname)) ++ cs.map env.gname
 
 /-- The theorem of a law: after all statements. -/
 def LawPart.theorem (l : LawPart) : String :=
@@ -1836,7 +1847,8 @@ def emitLaw (env : Env) (l : Law) : Except String LawPart := do
   let check := s!"/-- Evaluate the claim of law `{l.name}` (`false` if it traps). -/\n" ++
     s!"def {lname}.check{bs} : Bool :=\n{checkBody}\n"
   return { name := l.name, lean := lname, kind := "law", stmt := stmtDef, proof, unproved,
-           extra := check, kernel }
+           extra := check, kernel, unfold := reachNames env [l.claim],
+           params := l.params.map fun q => (locals.lookup q.name).getD (quoteIdent q.name) }
 
 /-- Lean name of the theorem for the `k`-th `ensures` clause of `f` (the law
 `f.ensures.k`; a numeral is not a Lean name component). -/
@@ -1906,7 +1918,9 @@ def emitEnsures (env : Env) (f : Func) (k : Nat) (e : Ensures) : Except String L
     s!"def {lean}.stmt : Prop :={allBs}{claim}\n"
   return { name := ensuresName f.name k, lean, kind := "ensures", function := some f.name,
            index := k, stmt := stmtDef, proof, unproved, kernel := proofIsKernel e.proof,
-           binders := bs, resName := binder "_r", resTy, claim }
+           binders := bs, resName := binder "_r", resTy, claim,
+           unfold := reachNames env [e.claim] [f.name],
+           params := f.params.map (binder ·.name) ++ (if sig.mayTrap then [binder "_r"] else []) }
 
 /-- Lean names of the satisfiable contract of extern `f` (SPEC-v3 §4.7). -/
 def existsLean (env : Env) (f : String) : String := s!"{env.gname f}.satisfiable"

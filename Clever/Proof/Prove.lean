@@ -140,6 +140,62 @@ def errorLines (out : String) : List (Nat × String) :=
       | _ => none
     | _ => none
 
+/-- What Lean says about a model: the laws whose proofs failed (with the first error), the
+audit's lines for the laws `laws` (Clever name, Lean name), and the declarations proof text
+added (`EXTRA`). A law that fails is replaced by `sorry` so that the rest can be audited; an
+error outside every proof is a compiler bug. -/
+def runModel (parts : ModelParts) (laws : List (String × String)) :
+    IO (List (String × String) × List String × List String) := do
+  let tmp ← IO.FS.createTempDir
+  let real := tmp / "real"
+  let skel := tmp / "skel"
+  IO.FS.createDirAll real
+  IO.FS.createDirAll skel
+  let text := parts.render
+  IO.FS.writeFile (real / "Model.lean") text
+  if let some keep ← IO.getEnv "CLEVER_KEEP_MODEL" then IO.FS.writeFile keep text
+  let out ← compileModel real
+  -- attribute errors to laws by position: a theorem's text runs to the next theorem
+  let lines := text.splitOn "\n"
+  let starts := laws.filterMap fun (n, lean) =>
+    (lines.findIdx? (·.startsWith s!"theorem {lean} :")).map fun i => (i + 1, n)
+  let lawAt (n : Nat) : Option String :=
+    (starts.filter (·.1 ≤ n)).getLast?.map (·.2)
+  let errs := errorLines out
+  let mut failed : List (String × String) := []
+  for (n, msg) in errs do
+    match lawAt n with
+    | some l => unless failed.any (·.1 == l) do failed := failed ++ [(l, s!"line {n}: {msg}")]
+    | none =>
+      IO.FS.removeDirAll tmp
+      throw (IO.userError s!"the Lean model does not check outside any proof (line {n}: {msg}); this is a compiler bug")
+  -- laws that failed are replaced by `sorry`, so that the rest can be audited
+  unless failed.isEmpty do
+    let bad := failed.map (·.1)
+    let laws2 := parts.laws.map fun (l : LawPart) =>
+      if bad.contains l.name then { l with unproved := true } else l
+    IO.FS.writeFile (real / "Model.lean") ({ parts with laws := laws2 } : ModelParts).render
+    let out2 ← compileModel real
+    unless (errorLines out2).isEmpty do
+      IO.FS.removeDirAll tmp
+      throw (IO.userError s!"the Lean model still fails after removing the failing proofs:\n{out2}")
+  IO.FS.writeFile (skel / "Model.lean") (parts.render true)
+  let outS ← compileModel skel
+  unless (errorLines outS).isEmpty do
+    IO.FS.removeDirAll tmp
+    throw (IO.userError s!"the Lean model does not check (compiler bug):\n{outS}")
+  let audit ← IO.Process.output {
+    cmd := ← leanCmd
+    args := #["--run", ← findAudit, real.toString, skel.toString] ++
+      (laws.map fun (_, lean) => s!"{modelName}.{lean}").toArray }
+  IO.FS.removeDirAll tmp
+  let alines := audit.stdout.splitOn "\n"
+  let extras := alines.filterMap fun l =>
+    if l.startsWith "EXTRA " then some (l.drop 6).toString else none
+  if audit.exitCode != 0 then
+    throw (IO.userError s!"proof audit failed: {audit.stderr}")
+  pure (failed, alines, extras)
+
 /-- Check every law of `core` with Lean and the audit. Returns the manifest entries and
 whether Lean was started. -/
 def checkLaws (core : Core.Program) (cacheDir : System.FilePath) (verify : Bool) :
@@ -174,54 +230,7 @@ def checkLaws (core : Core.Program) (cacheDir : System.FilePath) (verify : Bool)
       else cached := cached ++ [none]
   if cached.all (·.isSome) then return (ver, cached.filterMap id, false)
   if let .error why := found then throw (IO.userError (leanNotFound why))
-  -- run Lean: the real model and the skeleton (every proof `sorry`)
-  let tmp ← IO.FS.createTempDir
-  let real := tmp / "real"
-  let skel := tmp / "skel"
-  IO.FS.createDirAll real
-  IO.FS.createDirAll skel
-  let text := parts.render
-  IO.FS.writeFile (real / "Model.lean") text
-  let out ← compileModel real
-  -- attribute errors to laws by position: a theorem's text runs to the next theorem
-  let lines := text.splitOn "\n"
-  let starts := ks.filterMap fun k =>
-    (lines.findIdx? (·.startsWith s!"theorem {k.law.lean} :")).map fun i => (i + 1, k.law.name)
-  let lawAt (n : Nat) : Option String :=
-    (starts.filter (·.1 ≤ n)).getLast?.map (·.2)
-  let errs := errorLines out
-  let mut failed : List (String × String) := []
-  for (n, msg) in errs do
-    match lawAt n with
-    | some l => unless failed.any (·.1 == l) do failed := failed ++ [(l, s!"line {n}: {msg}")]
-    | none =>
-      IO.FS.removeDirAll tmp
-      throw (IO.userError s!"the Lean model does not check outside any proof (line {n}: {msg}); this is a compiler bug")
-  -- laws that failed are replaced by `sorry`, so that the rest can be audited
-  unless failed.isEmpty do
-    let bad := failed.map (·.1)
-    let laws2 := parts.laws.map fun (l : LawPart) =>
-      if bad.contains l.name then { l with unproved := true } else l
-    IO.FS.writeFile (real / "Model.lean") ({ parts with laws := laws2 } : ModelParts).render
-    let out2 ← compileModel real
-    unless (errorLines out2).isEmpty do
-      IO.FS.removeDirAll tmp
-      throw (IO.userError s!"the Lean model still fails after removing the failing proofs:\n{out2}")
-  IO.FS.writeFile (skel / "Model.lean") (parts.render true)
-  let outS ← compileModel skel
-  unless (errorLines outS).isEmpty do
-    IO.FS.removeDirAll tmp
-    throw (IO.userError s!"the Lean model does not check (compiler bug):\n{outS}")
-  let audit ← IO.Process.output {
-    cmd := ← leanCmd
-    args := #["--run", ← findAudit, real.toString, skel.toString] ++
-      (ks.map fun k => s!"{modelName}.{k.law.lean}").toArray }
-  IO.FS.removeDirAll tmp
-  let alines := audit.stdout.splitOn "\n"
-  let extras := alines.filterMap fun l =>
-    if l.startsWith "EXTRA " then some (l.drop 6).toString else none
-  if audit.exitCode != 0 then
-    throw (IO.userError s!"proof audit failed: {audit.stderr}")
+  let (failed, alines, extras) ← runModel parts (ks.map fun k => (k.law.name, k.law.lean))
   let mut entries : List Entry := []
   for k in ks do
     if k.law.unproved then entries := entries ++ [entryOf k "unproven" []]
@@ -522,8 +531,10 @@ def describe (e : Entry) : String :=
     else s!"FAILED         {e.name}  {e.message}"
 
 /-- `clever prove F.clv [-o M] [--cache DIR] [--verify M]`. Exit 0 if no law failed, 4 if
-one did (and, with `--verify`, if the manifest differs from what Lean says). -/
-def cmdProve (file : String) (out cache verifyAgainst : Option String) : IO UInt32 := do
+one did (and, with `--verify`, if the manifest differs from what Lean says). `after` runs on
+the verdicts (`--via lean`, `Clever/Proof/ViaLean.lean`); `false` makes the exit code 4. -/
+def cmdProve (file : String) (out cache verifyAgainst : Option String)
+    (after : Core.Program → List Entry → IO Bool := fun _ _ => pure true) : IO UInt32 := do
   let src ← Driver.loadSource file
   let core ← match Driver.frontend src with
     | .ok c => pure c
@@ -536,6 +547,8 @@ def cmdProve (file : String) (out cache verifyAgainst : Option String) : IO UInt
   let entries := kernelDeps entries
   for e in entries do IO.println (describe e)
   IO.println s!"{entries.length} laws; Lean {ver} {if ranLean then "ran" else "was not started (all keys cached)"}"
+  let afterOk ← try after core entries
+    catch e => IO.eprintln s!"clever prove: {e}"; pure false
   -- `@noabort` obligations (SPEC-v3 §4.3), on the C pipeline with the laws just proven
   let mut noabortOk := true
   if core.funcs.any (·.noabort) then
@@ -557,7 +570,7 @@ def cmdProve (file : String) (out cache verifyAgainst : Option String) : IO UInt
     let path := out.getD ((file.dropEnd 4).toString ++ ".proofs.json")
     IO.FS.writeFile path (manifestText ver file entries)
     IO.println s!"wrote {path}"
-  return (if entries.any (·.status == "failed") || !noabortOk then 4 else 0)
+  return (if entries.any (·.status == "failed") || !noabortOk || !afterOk then 4 else 0)
 
 /-- The `ensures` clauses of `core` a manifest file proves (`Proof.accepted`). -/
 def loadProven (core : Core.Program) (manifest : String) :

@@ -1,10 +1,12 @@
-import Clever.Proof.Prove
+import Clever.Proof.ViaLean
 
 /-!
 # Clever.Cli.Core — `clever prove` (SPEC-v1 §11.4, §11.5)
 
     clever prove F.clv [-o F.proofs.json] [--cache DIR]
     clever prove F.clv --verify M        rerun Lean ignoring the cache; fail on any difference
+    clever prove F.clv --via lean        also prove every law the Clever kernel proved in Lean,
+                                         against the model (SPEC-v3 §9.3 K4); a disagreement fails
 
 `clever trust` is in `Clever/Cli/Trust.lean` (SPEC-v3 §6.1).
 -/
@@ -12,7 +14,7 @@ import Clever.Proof.Prove
 namespace Clever.Cli.Core
 
 def usage : List String :=
-  ["clever prove F [-o F.proofs.json] [--cache DIR] [--verify M]"]
+  ["clever prove F [-o F.proofs.json] [--cache DIR] [--verify M] [--via lean]"]
 
 /-- The value of option `name` and the remaining arguments. -/
 def takeOpt (name : String) : List String → Option String × List String
@@ -27,9 +29,11 @@ def dispatch (argv : List String) : Option (IO UInt32) :=
     let (out, rest) := takeOpt "-o" rest
     let (cache, rest) := takeOpt "--cache" rest
     let (verify, rest) := takeOpt "--verify" rest
-    match rest with
-    | [file] => some (Proof.cmdProve file out cache verify)
-    | _ => none
+    let (via, rest) := takeOpt "--via" rest
+    match rest, via with
+    | [file], none => some (Proof.cmdProve file out cache verify)
+    | [file], some "lean" => some (Proof.cmdProve file out cache verify Proof.ViaLean.report)
+    | _, _ => none
   | _ => none
 
 end Clever.Cli.Core
