@@ -21,6 +21,17 @@ theorem bind_ok {α β} {x : M α} {f : α → M β} {s s'' : St} {b : β}
     refine ⟨a, s', rfl, ?_⟩
     simpa only [hx, Except.bind] using h
 
+theorem map_ok {α β} {f : α → β} {x : M α} {s s' : St} {b : β}
+    (h : (f <$> x) s = .ok (b, s')) : ∃ a, x s = .ok (a, s') ∧ b = f a := by
+  simp only [Functor.map, StateT.map] at h
+  cases hx : x s with
+  | error e => simp only [hx, bind, Except.bind] at h; cases h
+  | ok p =>
+    obtain ⟨a, s1⟩ := p
+    simp only [hx, bind, Except.bind, pure, Except.pure, Except.ok.injEq, Prod.mk.injEq] at h
+    obtain ⟨rfl, rfl⟩ := h
+    exact ⟨a, rfl, rfl⟩
+
 theorem pure_ok {α} {a b : α} {s s' : St} (h : (pure a : M α) s = .ok (b, s')) : b = a ∧ s' = s := by
   simp only [pure, StateT.pure, Except.pure, Except.ok.injEq, Prod.mk.injEq] at h
   exact ⟨h.1.symm, h.2.symm⟩
@@ -548,6 +559,60 @@ theorem binop_bv_ok {op : BinOp} {w : Nat} {xa : Tm (.bv w)} {b k : KT} {s s' : 
               simp only [hc, decide_true, decide_false, ite_true, ite_false, Option.some.injEq,
                 exists_eq_left', true_and, Option.isSome_none, Bool.false_eq_true] <;>
               exact bv_mul_toNat hc))
+
+theorem Width.bits_inj {a b : Width} (h : a.bits = b.bits) : a = b := by
+  cases a <;> cases b <;> simp_all [Width.bits]
+
+theorem evalBin_unit_l {op : BinOp} {y : Value} : CoreSem.evalBin op .unit y = .err := by
+  cases y <;> rfl
+
+theorem evalBin_unit_r {op : BinOp} {x : Value} : CoreSem.evalBin op x .unit = .err := by
+  cases x <;> rfl
+
+/-- `binop`: strict in both operands, and the value `evalBin` gives. -/
+theorem binop_ok {op : BinOp} {a b k : KT} {s s' : St} (h : binop op a b s = .ok (k, s'))
+    (hop : op ≠ .and ∧ op ≠ .or) :
+    s' = s ∧ ∀ A, (kOk A k = true → kOk A a = true ∧ kOk A b = true) ∧
+      ∀ x y, Rel A x a → Rel A y b → OutV A (CoreSem.evalBin op x y) k := by
+  obtain ⟨ta, xa⟩ := a
+  cases ta with
+  | bool =>
+    have hb : ∃ xb, b = ⟨.bool, xb⟩ := by
+      unfold binop at h
+      obtain ⟨_, _, _, h2⟩ := bind_ok h
+      obtain ⟨y, _, h3, _⟩ := bind_ok h2
+      exact ⟨y, (asBool_ok h3).2⟩
+    obtain ⟨xb, rfl⟩ := hb
+    obtain ⟨rfl, hs⟩ := binop_bool_ok h hop
+    refine ⟨rfl, fun A => ⟨(hs A).1, fun x y hx hy => ?_⟩⟩
+    cases x with
+    | unit => simp only [evalBin_unit_l, OutV_err]
+    | bool bx =>
+      cases y with
+      | unit => simp only [evalBin_unit_r, OutV_err]
+      | bool by_ => exact (hs A).2 _ _ (rel_bool.1 hx) (rel_bool.1 hy)
+      | uint _ _ => exact absurd hy rel_uint_bool
+      | _ => exact hy.elim
+    | uint _ _ => exact absurd hx rel_uint_bool
+    | _ => exact hx.elim
+  | bv w =>
+    obtain ⟨xb, rfl, rfl, hs⟩ := binop_bv_ok h
+    refine ⟨rfl, fun A => ⟨(hs A).1, fun x y hx hy => ?_⟩⟩
+    cases x with
+    | unit => simp only [evalBin_unit_l, OutV_err]
+    | bool _ => exact absurd hx rel_bool_bv
+    | uint wd n =>
+      obtain ⟨X, hX, hw, rfl⟩ := rel_uint.1 hx
+      cases y with
+      | unit => simp only [evalBin_unit_r, OutV_err]
+      | bool _ => exact absurd hy rel_bool_bv
+      | uint wd' n' =>
+        obtain ⟨Y, hY, hw', rfl⟩ := rel_uint.1 hy
+        have := Width.bits_inj (hw.symm.trans hw')
+        subst this
+        exact (hs A).2 wd X Y hw.symm hX hY
+      | _ => exact hy.elim
+    | _ => exact hx.elim
 
 /-! ## The statements, one per function of the translation -/
 
@@ -1222,5 +1287,349 @@ theorem pstmt_succ {n : Nat} (ih : All n) : PStmt (n + 1) := by
         · simp only [hb2, ite_false]; trivial
       · simp only [ha, ite_false]; trivial
   | _ => simp only [stmt] at h; exact absurd h refuse_ne
+
+/-! ## Calls -/
+
+theorem refuse_bind_ne {α β} {w : String} {k : α → M β} {s : St} {p : β × St} :
+    ¬ ((refuse w >>= k) s = .ok p) := by
+  intro h; obtain ⟨_, _, g, _⟩ := bind_ok h; exact refuse_ne g
+
+theorem throw_bind_ne {α β} {w : String} {k : α → M β} {s : St} {p : β × St} :
+    ¬ ((throw w >>= k) s = .ok p) := by
+  intro h; obtain ⟨_, _, g, _⟩ := bind_ok h; exact throw_ne g
+
+theorem EnvRel.zip {A : Env} : ∀ (ps : List Param) {vs : List Value} {ks : List KT},
+    Forall2 (Rel A) vs ks →
+    EnvRel A (ps.zip vs |>.map fun (q, v) => (q.name, v)) (ps.zip ks |>.map fun (q, v) => (q.name, v))
+  | [], _, _, _ => fun x => by simp [ER, List.lookup]
+  | p :: ps, [], [], _ => fun x => by simp [ER, List.lookup]
+  | p :: ps, v :: vs, k :: ks, ⟨hv, hr⟩ => fun x => by
+    have ih := EnvRel.zip ps hr x
+    simp only [List.zip_cons_cons, List.map_cons, List.lookup_cons]
+    by_cases hx : x = p.name
+    · simp [hx, ER, hv]
+    · have : (x == p.name) = false := by simpa using hx
+      simp only [this]; exact ih
+  | _ :: _, [], _ :: _, h => absurd h (by simp [Forall2])
+  | _ :: _, _ :: _, [], h => absurd h (by simp [Forall2])
+
+theorem Forall2.length {α β} {r : α → β → Prop} : ∀ {xs : List α} {ys : List β}, Forall2 r xs ys →
+    xs.length = ys.length
+  | [], [], _ => rfl
+  | _ :: _, _ :: _, ⟨_, h⟩ => by simp [Forall2.length h]
+  | [], _ :: _, h => absurd h (by simp [Forall2])
+  | _ :: _, [], h => absurd h (by simp [Forall2])
+
+theorem effOk_append {A : Env} {s1 s2 : St} :
+    effOk A { s1 with eff := s1.eff ++ s2.eff } ↔ effOk A s1 ∧ effOk A s2 := by
+  simp [effOk, allOk, List.all_append]
+
+theorem pcall_succ {n : Nat} (ih : All n) : PCall (n + 1) := by
+  intro cx callee args s s' r h
+  simp only [call] at h
+  cases hf : cx.prog.findFunc? callee with
+  | none => simp only [hf] at h; exact absurd h throw_ne
+  | some f =>
+  simp only [hf] at h
+  by_cases c1 : cx.depth ≥ maxDepth
+  · simp only [c1, ite_true] at h; exact absurd h refuse_bind_ne
+  simp only [c1, ite_false] at h
+  by_cases c2 : (!f.recGroup.isEmpty) = true
+  · simp only [c2, ite_true] at h; exact absurd h refuse_bind_ne
+  simp only [c2, ite_false] at h
+  by_cases c3 : f.isExtern = true
+  · simp only [c3, ite_true] at h; exact absurd h refuse_bind_ne
+  simp only [c3, ite_false] at h
+  by_cases c4 : f.isSuspend = true
+  · simp only [c4, ite_true] at h; exact absurd h refuse_bind_ne
+  simp only [c4, ite_false] at h
+  by_cases c5 : (f.hw.isSome && f.body.isNone) = true
+  · simp only [c5, ite_true] at h; exact absurd h refuse_bind_ne
+  simp only [c5, ite_false] at h
+  cases hb : f.body with
+  | none => simp only [hb] at h; exact absurd h refuse_ne
+  | some body =>
+  simp only [hb] at h
+  obtain ⟨vals, s1, h1, h2⟩ := bind_ok h
+  by_cases c6 : f.params.any (·.mode == .refMut) = true
+  · simp only [c6, ite_true] at h2; exact absurd h2 refuse_bind_ne
+  simp only [c6, ite_false] at h2
+  obtain ⟨outer, s2, h3, h4⟩ := bind_ok h2
+  obtain ⟨rfl, rfl⟩ := get_ok h3
+  obtain ⟨_, s3, h5, h6⟩ := bind_ok h4
+  have := set_ok h5; subst this
+  obtain ⟨_, s4, h7, h8⟩ := bind_ok h6
+  obtain ⟨v, s5, h9, h10⟩ := bind_ok h8
+  obtain ⟨inner, s6, h11, h12⟩ := bind_ok h10
+  obtain ⟨rfl, rfl⟩ := get_ok h11
+  obtain ⟨_, s7, h13, h14⟩ := bind_ok h12
+  have := set_ok h13; subst this
+  obtain ⟨rfl, rfl⟩ := pure_ok h14
+  obtain ⟨xa, oa⟩ := ih.args cx callee args s _ vals h1
+  obtain ⟨xr, or⟩ := ih.reqs _ f.requires _ s4 () h7
+  obtain ⟨xb, ob⟩ := ih.body _ body s4 _ _ h9
+  refine ⟨xa.trans ⟨_, Array.toList_append ..⟩, fun A ρ m hρ hok => ?_⟩
+  have o1 := oa A ρ m hρ hok
+  simp only [callE]
+  cases hv : CoreSem.evalArgs m cx.prog ρ args with
+  | err => trivial
+  | trap =>
+    simp only [hv, OutA] at o1
+    simp only [CoreSem.trap_bind, OutE, effOk_append]
+    exact fun ⟨⟨hk, _⟩, _⟩ => o1 hk
+  | ok p =>
+    obtain ⟨vs, ρ1⟩ := p
+    simp only [hv, OutA] at o1
+    obtain ⟨hk1, hr1, hρ1⟩ := o1
+    simp only [CoreSem.ok_bind]
+    cases m with
+    | zero => simp only [CoreSem.callFn, CoreSem.err_bind]; trivial
+    | succ m =>
+    simp only [CoreSem.callFn, hf]
+    have c3' : f.isExtern = false := by simpa using c3
+    have c4' : f.isSuspend = false := by simpa using c4
+    have c6' : f.params.any (·.mode == .refMut) = false := by simpa using c6
+    simp only [c3', c4', c6', Bool.false_or]
+    by_cases hlen : (f.params.length != vs.length) = true
+    · simp only [hlen, ite_true, CoreSem.err_bind]; trivial
+    simp only [hlen, ite_false, hb]
+    have hρc := EnvRel.zip f.params hr1
+    have hokc : effOk A ({ env := (f.params.zip vals).map fun (q, v) => (q.name, v), eff := #[] } : St) := by
+      simp [effOk, allOk]
+    have o2 := or A _ m hρc hokc
+    cases hq : CoreSem.checkReqs m cx.prog ((f.params.zip vs).map fun (q, v) => (q.name, v)) f.requires with
+    | err => trivial
+    | trap =>
+      simp only [hq, OutS] at o2
+      simp only [CoreSem.trap_bind, OutE, effOk_append]
+      exact fun ⟨⟨_, hk⟩, _⟩ => o2 (xb.effOk hk)
+    | ok ρ2 =>
+      simp only [hq, OutS] at o2
+      obtain ⟨hk2, hρ2⟩ := o2
+      have o3 := ob A ρ2 m hρ2 hk2
+      simp only [CoreSem.ok_bind]
+      cases hbv : CoreSem.evalBody m cx.prog ρ2 body with
+      | err => trivial
+      | trap =>
+        simp only [hbv, OutE] at o3
+        simp only [CoreSem.trap_bind, OutE, effOk_append]
+        exact fun ⟨⟨_, hk⟩, hr⟩ => o3 ⟨hk, hr⟩
+      | ok q =>
+        obtain ⟨u, ρ3⟩ := q
+        simp only [hbv, OutE] at o3
+        obtain ⟨hk3, hr3, -⟩ := o3
+        simp only [CoreSem.ok_bind, CoreSem.pure_ok, OutE, effOk_append]
+        exact ⟨⟨hk1, hk3⟩, hr3, hρ1⟩
+
+/-! ## Expressions -/
+
+/-- The statement `PE` for one expression `e` at fuel `n + 1`. -/
+def PE1 (n : Nat) (cx : Ctx) (e : Expr) : Prop := ∀ (s s' : St) (r : Option KT),
+  expr (n + 1) cx e s = .ok (r, s') → Ext s s' ∧ ∀ A ρ m, EnvRel A ρ s.env → effOk A s →
+    OutE A (CoreSem.eval m cx.prog ρ e) s' r
+
+theorem pe_lit {n : Nat} {cx : Ctx} {t : Core.Ty} {k : Nat} : PE1 n cx (.lit t k) := by
+  intro s s' r h
+  simp only [expr] at h
+  obtain ⟨ty?, s1, h1, h2⟩ := bind_ok h
+  obtain ⟨rfl, ht⟩ := tyOf_ok h1
+  rcases ht with ⟨rfl, rfl⟩ | ⟨w, rfl, rfl⟩ | ⟨rfl, rfl⟩
+  · exact absurd h2 refuse_ne
+  · simp only at h2
+    obtain ⟨rfl, rfl⟩ := pure_ok h2
+    refine ⟨Ext.refl _, fun A ρ m hρ hok => ?_⟩
+    cases m with
+    | zero => trivial
+    | succ m =>
+      simp only [CoreSem.eval]
+      by_cases hk : k < 2 ^ w.bits
+      · simp only [hk, ite_true, OutE, RelO, Rel]; exact ⟨hok, denK_lit A _ _ hk, hρ⟩
+      · simp only [hk, ite_false]; trivial
+  · exact absurd h2 refuse_ne
+
+theorem pe_boolLit {n : Nat} {cx : Ctx} {t : Core.Ty} {b : Bool} : PE1 n cx (.boolLit t b) := by
+  intro s s' r h
+  simp only [expr] at h
+  obtain ⟨rfl, rfl⟩ := pure_ok h
+  refine ⟨Ext.refl _, fun A ρ m hρ hok => ?_⟩
+  cases m with
+  | zero => trivial
+  | succ m => simp only [CoreSem.eval, OutE, RelO, rel_bool, den]; exact ⟨hok, trivial, hρ⟩
+
+theorem pe_unit {n : Nat} {cx : Ctx} {t : Core.Ty} : PE1 n cx (.unit t) := by
+  intro s s' r h
+  simp only [expr] at h
+  obtain ⟨rfl, rfl⟩ := pure_ok h
+  refine ⟨Ext.refl _, fun A ρ m hρ hok => ?_⟩
+  cases m with
+  | zero => trivial
+  | succ m => simp only [CoreSem.eval, OutE, RelO]; exact ⟨hok, trivial, hρ⟩
+
+theorem pe_var {n : Nat} {cx : Ctx} {t : Core.Ty} {x : String} {mode : BorrowMode} :
+    PE1 n cx (.var t x mode) := by
+  intro s s' r h
+  simp only [expr] at h
+  split at h
+  · obtain ⟨_, _, g, _⟩ := bind_ok h; exact absurd g refuse_ne
+  obtain ⟨k, s1, h1, h2⟩ := bind_ok (show (lookupVar x >>= fun k => pure (some k)) s = _ from h)
+  obtain ⟨rfl, hl⟩ := lookupVar_ok h1
+  obtain ⟨rfl, rfl⟩ := pure_ok h2
+  refine ⟨Ext.refl _, fun A ρ m hρ hok => ?_⟩
+  cases m with
+  | zero => trivial
+  | succ m =>
+    simp only [CoreSem.eval]
+    have := hρ x
+    rw [hl] at this
+    cases hx : ρ.lookup x with
+    | none => simp [hx, ER] at this
+    | some v => simp only [hx, ER] at this ⊢; exact ⟨hok, this, hρ⟩
+
+theorem pe_const {n : Nat} {cx : Ctx} {t : Core.Ty} {x : String} : PE1 n cx (.const t x) := by
+  intro s s' r h
+  simp only [expr] at h
+  cases hc0 : cx.prog.findConst? x with
+  | none => simp only [hc0] at h; exact absurd h throw_ne
+  | some c =>
+  simp only [hc0] at h
+  obtain ⟨k, h1, rfl⟩ := map_ok h
+  have hc : s' = s ∧ ∀ A, match CoreSem.constVal cx.prog x with
+      | .ok v => Rel A v k
+      | _ => True := const_ok (show (match cx.prog.findConst? x with
+        | some c => constValue c.value
+        | none => throw s!"kernel translation: unknown constant {x}") s = _ by rw [hc0]; exact h1)
+  obtain ⟨rfl, hc⟩ := hc
+  refine ⟨Ext.refl _, fun A ρ m hρ hok => ?_⟩
+  cases m with
+  | zero => trivial
+  | succ m =>
+    simp only [CoreSem.eval]
+    have := hc A
+    cases hv : CoreSem.constVal cx.prog x with
+    | ok v => simp only [hv] at this; simp only [CoreSem.ok_bind, CoreSem.pure_ok, OutE, RelO]; exact ⟨hok, this, hρ⟩
+    | trap => exact absurd hv constVal_ne_trap
+    | err => trivial
+
+theorem pe_call {n : Nat} (ih : All n) {cx : Ctx} {t : Core.Ty} {pos : Pos} {f : String}
+    {args : List CallArg} : PE1 n cx (.call t pos f args) := by
+  intro s s' r h
+  simp only [expr] at h
+  obtain ⟨ex, o⟩ := ih.call cx f args s s' r h
+  refine ⟨ex, fun A ρ m hρ hok => ?_⟩
+  cases m with
+  | zero => trivial
+  | succ m => exact o A ρ m hρ hok
+
+theorem pe_block {n : Nat} (ih : All n) {cx : Ctx} {t : Core.Ty} {ss : List Stmt} {res : Expr} :
+    PE1 n cx (.block t ss res) := by
+  intro s s' r h
+  simp only [expr] at h
+  obtain ⟨d, s1, h1, h2⟩ := bind_ok h
+  obtain ⟨rfl, rfl⟩ := get_ok h1
+  obtain ⟨_, s2, h3, h4⟩ := bind_ok h2
+  obtain ⟨v, s3, h5, h6⟩ := bind_ok h4
+  obtain ⟨_, s4, h7, h8⟩ := bind_ok h6
+  have := modify_ok h7; subst this
+  obtain ⟨rfl, rfl⟩ := pure_ok h8
+  obtain ⟨x1, o1⟩ := ih.stmts cx ss _ s2 () h3
+  obtain ⟨x2, o2⟩ := ih.e cx res s2 s3 _ h5
+  refine ⟨x1.trans (x2.trans ⟨[], by simp⟩), fun A ρ m hρ hok => ?_⟩
+  cases m with
+  | zero => trivial
+  | succ m =>
+    simp only [CoreSem.eval]
+    have p1 := o1 A ρ m hρ hok
+    cases hv : CoreSem.execs m cx.prog ρ ss with
+    | err => trivial
+    | trap =>
+      simp only [hv, OutS] at p1
+      simp only [CoreSem.trap_bind, OutE]
+      exact fun ⟨hk, _⟩ => p1 (x2.effOk hk)
+    | ok ρ1 =>
+      simp only [hv, OutS] at p1
+      have p2 := o2 A ρ1 m p1.2 p1.1
+      simp only [CoreSem.ok_bind]
+      cases hw : CoreSem.eval m cx.prog ρ1 res with
+      | err => trivial
+      | trap => simp only [hw, OutE] at p2; simp only [CoreSem.trap_bind, OutE]; exact p2
+      | ok q =>
+        obtain ⟨u, ρ2⟩ := q
+        simp only [hw, OutE] at p2
+        simp only [CoreSem.ok_bind, CoreSem.pure_ok, OutE]
+        exact ⟨p2.1, p2.2.1, hρ.restore p2.2.2⟩
+
+theorem pe_unary {n : Nat} (ih : All n) {cx : Ctx} {t : Core.Ty} {op : UnOp} {a : Expr} :
+    PE1 n cx (.unary t op a) := by
+  intro s s' r h
+  simp only [expr] at h
+  obtain ⟨r?, s1, h1, h2⟩ := bind_ok h
+  obtain ⟨x1, o1⟩ := ih.e cx a s s1 r? h1
+  cases r? with
+  | none => exact absurd h2 refuse_ne
+  | some v =>
+  obtain ⟨ty, tv⟩ := v
+  cases op <;> cases ty <;> simp only at h2 <;> try exact absurd h2 refuse_ne
+  · -- `~x`
+    rename_i w
+    obtain ⟨t1, s2, h3, h4⟩ := bind_ok h2
+    obtain ⟨rfl, ht⟩ := asBV_ok h3
+    simp only [Sigma.mk.injEq, heq_eq_eq, true_and] at ht; subst ht
+    obtain ⟨rfl, rfl⟩ := pure_ok h4
+    refine ⟨x1, fun A ρ m hρ hok => ?_⟩
+    cases m with
+    | zero => trivial
+    | succ m =>
+    have o := o1 A ρ m hρ hok
+    simp only [CoreSem.eval]
+    cases hv : CoreSem.eval m cx.prog ρ a with
+    | err => trivial
+    | trap =>
+      simp only [hv, OutE, rOk, kOk] at o
+      simp only [CoreSem.trap_bind, OutE, rOk, kOk, den]
+      intro ⟨hk, hr⟩; apply o ⟨hk, ?_⟩
+      revert hr; rw [den_eq A tv]; cases ok A tv <;> simp
+    | ok p =>
+      obtain ⟨u, ρ1⟩ := p
+      simp only [hv, OutE, RelO] at o
+      obtain ⟨hk1, hr1, hρ1⟩ := o
+      simp only [CoreSem.ok_bind]
+      cases u with
+      | uint wd k =>
+        obtain ⟨X, hX, rfl, rfl⟩ := rel_uint.1 hr1
+        simp only [CoreSem.pure_ok, OutE, RelO, rel_uint, den, hX, Option.bind_eq_bind,
+          Option.bind_some, Option.pure_def, Option.some.injEq, exists_eq_left', true_and,
+          BitVec.toNat_not]
+        exact ⟨hk1, hρ1⟩
+      | _ => trivial
+  · -- `!b`
+    obtain ⟨t1, s2, h3, h4⟩ := bind_ok h2
+    obtain ⟨rfl, ht⟩ := asBool_ok h3
+    simp only [Sigma.mk.injEq, heq_eq_eq, true_and] at ht; subst ht
+    obtain ⟨rfl, rfl⟩ := pure_ok h4
+    refine ⟨x1, fun A ρ m hρ hok => ?_⟩
+    cases m with
+    | zero => trivial
+    | succ m =>
+    have o := o1 A ρ m hρ hok
+    simp only [CoreSem.eval]
+    cases hv : CoreSem.eval m cx.prog ρ a with
+    | err => trivial
+    | trap =>
+      simp only [hv, OutE, rOk, kOk] at o
+      simp only [CoreSem.trap_bind, OutE, rOk, kOk, den]
+      intro ⟨hk, hr⟩; apply o ⟨hk, ?_⟩
+      revert hr; rw [den_eq A tv]; cases ok A tv <;> simp
+    | ok p =>
+      obtain ⟨u, ρ1⟩ := p
+      simp only [hv, OutE, RelO] at o
+      obtain ⟨hk1, hr1, hρ1⟩ := o
+      simp only [CoreSem.ok_bind]
+      cases u with
+      | bool b =>
+        have := rel_bool.1 hr1
+        simp only [CoreSem.pure_ok, OutE, RelO, rel_bool, den, this, Option.bind_eq_bind,
+          Option.bind_some, Option.pure_def]
+        exact ⟨hk1, trivial, hρ1⟩
+      | _ => trivial
 
 end Clever.Kernel.FromCoreSound
