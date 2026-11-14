@@ -47,3 +47,7 @@ simplifier and the bridge to the word kernel. -/
 #print axioms Clever.Kernel.Rec.valid_gnorm
 #print axioms Clever.Kernel.Rec.valid_unfold
 #print axioms Clever.Kernel.Rec.valid_induct
+#print axioms Clever.Kernel.Rec.valid_measure
+#print axioms Clever.Kernel.Rec.valid_minduct
+#print axioms Clever.Kernel.Rec.valid_ecases
+#print axioms Clever.Kernel.Rec.checkGoals_sound

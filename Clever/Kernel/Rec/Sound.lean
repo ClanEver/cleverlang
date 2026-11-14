@@ -671,6 +671,328 @@ theorem valid_induct {S : Sig} {Δ : List Law} {Γ : List Ty} {c : Tm} {x d : Na
         exact hn
   exact key ((B0 x).size + 1) B0 hB0 (fun _ _ _ => rfl) (Nat.lt_succ_self _)
 
+/-! ## Induction on a measure (and over a word) -/
+
+theorem holds_ult_inv {S : Sig} {A : Env} {a b : Tm} {w : Nat} {v : BitVec w}
+    (hb : ∀ n, den S n A b = .ok (.bv w v)) (h : Holds S A (.op2 (.cmp .ult) a b)) :
+    ∃ u : BitVec w, (∃ n, den S n A a = .ok (.bv w u)) ∧ u.toNat < v.toNat := by
+  obtain ⟨n, hn⟩ := h
+  have hbn := hb n
+  simp only [den, denWith] at hn hbn
+  rcases Res.bind_inv hn (by simp) with ⟨x, hx, hf⟩ | ⟨_, h⟩
+  · rw [hbn] at hf
+    simp only [Res.bind] at hf
+    cases x with
+    | bv w1 x1 =>
+      simp only [Op2.eval] at hf
+      split at hf
+      · rename_i hw
+        subst hw
+        simp [Res.ofOption, Clever.Kernel.COp.eval, BitVec.ult] at hf
+        exact ⟨x1, ⟨n, hx⟩, hf⟩
+      · simp [Res.ofOption] at hf
+    | _ => simp [Op2.eval, Res.ofOption] at hf
+  · cases h
+
+theorem typed_prefix {S : Sig} {A : Env} {Γ Γ' : List Ty} (h : Typed S A (Γ ++ Γ')) :
+    Typed S A Γ := fun i T hT =>
+  h i T (by rw [List.getElem?_append_left (List.getElem?_eq_some_iff.mp hT).1]; exact hT)
+
+theorem valid_measure {S : Sig} (hS : S.ok = true) {Δ : List Law} {Γ : List Ty} {c m : Tm}
+    {w : Nat} {G : List Nat} (hG : ∀ i ∈ G, i < Γ.length)
+    (hΔ : ∀ L ∈ Δ, ∀ i ∈ L.rigid, i ∉ G ∧ i < Γ.length)
+    (hc : c.varBound ≤ Γ.length) (hm : m.varBound ≤ Γ.length) (hw : wt S Γ m = some (.bv w))
+    (hd : Goal.Valid S ⟨Δ, Γ, [], m.defined⟩)
+    (hp : Goal.Valid S ⟨Δ ++ [measureLaw Γ G c m w], Γ ++ [.bv w], [.eq m (.var Γ.length)], c⟩) :
+    Goal.Valid S ⟨Δ, Γ, [], c⟩ := by
+  intro B0 hB0 hΔ0 _
+  have key : ∀ n, ∀ B, Typed S B Γ → (∀ i, i < Γ.length → i ∉ G → B i = B0 i) →
+      ∀ v : BitVec w, (∃ k, den S k B m = .ok (.bv w v)) → v.toNat < n → Holds S B c := by
+    intro n
+    induction n with
+    | zero => intro B _ _ v _ h; omega
+    | succ n ih =>
+      intro B hB hagree v ⟨k, hk⟩ hv
+      let B' : Env := fun i => if i = Γ.length then .bv w v else B i
+      have hin : ∀ i, i < Γ.length → B' i = B i := fun i hi => by
+        simp only [B', show i ≠ Γ.length by omega, ite_false]
+      have hz : B' Γ.length = .bv w v := by simp only [B', ite_true]
+      have hB' : Typed S B' (Γ ++ [.bv w]) := by
+        intro i U hU
+        by_cases hi : i < Γ.length
+        · rw [List.getElem?_append_left hi] at hU
+          rw [hin i hi]; exact hB i U hU
+        · have hlt := (List.getElem?_eq_some_iff.mp hU).1
+          simp only [List.length_append, List.length_cons, List.length_nil] at hlt
+          have hiz : i = Γ.length := by omega
+          subst hiz
+          simp at hU
+          subst hU
+          rw [hz]; exact .bv w v
+      have hmB' : ∀ j, den S j B' m = den S j B m := fun j =>
+        den_congr S j B' B m (fun i hi => hin i (by omega))
+      have hH : ∀ h ∈ [Tm.eq m (.var Γ.length)], Holds S B' h := by
+        intro h hh
+        simp only [List.mem_cons, List.not_mem_nil, or_false] at hh
+        subst hh
+        have := hmB' k
+        rw [hk] at this
+        simp only [den] at this
+        exact ⟨k, by simp [Tm.eq, den, denWith, this, hz, Res.bind, Op2.eval, Res.ofOption]⟩
+      have hΔ' : ∀ L ∈ Δ ++ [measureLaw Γ G c m w], L.HoldsAt S B' := by
+        intro L hL
+        rcases List.mem_append.mp hL with hL | hL
+        · intro A hA hrig hh
+          refine hΔ0 L hL A hA (fun i hi => ?_) hh
+          have hir := hΔ L hL i hi
+          rw [hrig i hi, hin i hir.2]
+          exact hagree i hir.2 hir.1
+        · simp only [List.mem_cons, List.not_mem_nil, or_false] at hL
+          subst hL
+          intro A hA hrig hh
+          have hrigMem : ∀ i, i ≤ Γ.length → i ∉ G → i ∈ (measureLaw Γ G c m w).rigid := by
+            intro i hi hiG
+            simp only [measureLaw, List.mem_filter, List.mem_range, List.contains_eq_mem,
+              Bool.not_eq_true', decide_eq_false_iff_not]
+            exact ⟨by omega, hiG⟩
+          have hzG : Γ.length ∉ G := fun h => by have := hG _ h; omega
+          have hAz : A Γ.length = .bv w v := by
+            rw [hrig _ (hrigMem _ (Nat.le_refl _) hzG)]; exact hz
+          have hult := hh (.op2 (.cmp .ult) m (.var Γ.length)) (by simp [measureLaw])
+          obtain ⟨u, hu, hlt⟩ := holds_ult_inv (w := w) (v := v) (fun j => by simp [den, denWith, hAz]) hult
+          refine ih A (typed_prefix hA) (fun i hi hiG => ?_) u hu (by omega)
+          rw [hrig i (hrigMem i (by omega) hiG), hin i hi]
+          exact hagree i hi hiG
+      obtain ⟨n0, h0⟩ := hp B' hB' hΔ' hH
+      exact ⟨n0, by rw [← den_congr S n0 B' B c (fun i hi => hin i (by omega))]; exact h0⟩
+  obtain ⟨u, ⟨n, hn⟩, _⟩ := holds_eq_inv (hd B0 hB0 hΔ0 (by simp))
+  have hu := den_pres S hS hB0 hw hn
+  cases hu with
+  | bv _ v => exact key (v.toNat + 1) B0 hB0 (fun _ _ _ => rfl) v ⟨n, hn⟩ (by omega)
+
+/-! ## Mutual induction -/
+
+theorem getElem?_set_ty (Γ : List Ty) (x : Nat) (T : Ty) (i : Nat) :
+    (Γ.set x T)[i]? = if i = x then (if x < Γ.length then some T else none) else Γ[i]? := by
+  rw [List.getElem?_set]
+  by_cases h : x = i
+  · subst h; simp
+  · simp [h, Ne.symm h]
+
+theorem set_self_ty {Γ : List Ty} {x : Nat} {T : Ty} (h : Γ[x]? = some T) : Γ.set x T = Γ := by
+  apply List.ext_getElem?
+  intro i
+  rw [getElem?_set_ty]
+  have hx := (List.getElem?_eq_some_iff.mp h).1
+  by_cases hi : i = x
+  · subst hi
+    rw [List.getElem?_eq_getElem hx] at h
+    cases h
+    simp [hx]
+  · simp [hi]
+
+theorem valid_minduct {S : Sig} {Δ : List Law} {Γ : List Ty} {c : Tm} {x d : Nat}
+    {fam : List (Nat × Tm)} {G : List Nat} (hx : Γ[x]? = some (.data d)) (hfam : (d, c) ∈ fam)
+    (hGx : x ∈ G) (hG : ∀ i ∈ G, i < Γ.length)
+    (hΔ : ∀ L ∈ Δ, ∀ i ∈ L.rigid, i ∉ G ∧ i < Γ.length)
+    (hc : ∀ q ∈ fam, q.2.varBound ≤ Γ.length)
+    (hprem : ∀ g ∈ mcases S Δ Γ G x fam, Goal.Valid S g) :
+    Goal.Valid S ⟨Δ, Γ, [], c⟩ := by
+  intro B0 hB0 hΔ0 _
+  have hxlt : x < Γ.length := (List.getElem?_eq_some_iff.mp hx).1
+  have hlenset : ∀ T, (Γ.set x T).length = Γ.length := fun T => List.length_set
+  have key : ∀ m, ∀ q ∈ fam, ∀ B, Typed S B (Γ.set x (.data q.1)) →
+      (∀ i, i < Γ.length → i ∉ G → B i = B0 i) → (B x).size < m → Holds S B q.2 := by
+    intro m
+    induction m with
+    | zero => intro q _ B _ _ h; omega
+    | succ m ih =>
+      intro q hq B hB hagree hsz
+      have hxty := hB x (.data q.1) (by rw [getElem?_set_ty]; simp [hxlt])
+      generalize hbx : B x = bx at hxty
+      cases hxty with
+      | tag hcs hk hv =>
+        rename_i k cs T v
+        obtain ⟨hty, hden⟩ := spine_ok S T v hv
+        let Γj := Γ.set x (.data q.1)
+        have hΓj : Γj.length = Γ.length := hlenset _
+        let B' : Env := fun i =>
+          if Γ.length ≤ i then ((spineVals T v)[i - Γ.length]?).getD (B i) else B i
+        have hB'in : ∀ i, i < Γ.length → B' i = B i := fun i hi => by
+          simp only [B', show ¬ Γ.length ≤ i by omega, ite_false]
+        have hB'z : ∀ j u, (spineVals T v)[j]? = some u → B' (Γ.length + j) = u := by
+          intro j u hj
+          simp only [B', Nat.le_add_right, ite_true, Nat.add_sub_cancel_left, hj, Option.getD_some]
+        have hB' : Typed S B' (Γj ++ spine T) := by
+          intro i U hU
+          by_cases hi : i < Γ.length
+          · rw [List.getElem?_append_left (by omega)] at hU
+            rw [hB'in i hi]; exact hB i U hU
+          · rw [List.getElem?_append_right (by omega)] at hU
+            rw [hΓj] at hU
+            obtain ⟨u, hu, hut, _⟩ := hty _ U hU
+            have := hB'z _ u hu
+            rw [show Γ.length + (i - Γ.length) = i by omega] at this
+            rw [this]; exact hut
+        have hΔ' : ∀ L ∈ Δ ++ mihLaws fam (Γj ++ spine T) G x Γ.length T, L.HoldsAt S B' := by
+          intro L hL
+          rcases List.mem_append.mp hL with hL | hL
+          · intro A hA hrig hh
+            refine hΔ0 L hL A hA (fun i hi => ?_) hh
+            have hir := hΔ L hL i hi
+            rw [hrig i hi, hB'in i hir.2]
+            exact hagree i hir.2 hir.1
+          · simp only [mihLaws, List.mem_filterMap] at hL
+            obtain ⟨⟨Tj, j⟩, hmem, hf⟩ := hL
+            cases Tj with
+            | data d' =>
+              simp only [Option.map_eq_some_iff] at hf
+              obtain ⟨q', hfind, rfl⟩ := hf
+              have hq' : q' ∈ fam := List.mem_of_find?_eq_some hfind
+              have hq'd : q'.1 = d' := by simpa using List.find?_some hfind
+              have hj : (spine T)[j]? = some (.data d') := by
+                have := List.mem_zipIdx_iff_getElem?.mp hmem
+                simpa using this
+              obtain ⟨u, hu, hut, hus⟩ := hty j _ hj
+              intro A hA hrig _
+              have hrigMem : ∀ i, i < Γ.length + (spine T).length → i ∉ G →
+                  i ∈ (List.range (Γj ++ spine T).length).filter (fun i => !G.contains i) := by
+                intro i hi hiG
+                simp only [List.mem_filter, List.mem_range, List.length_append, hΓj,
+                  List.contains_eq_mem, Bool.not_eq_true', decide_eq_false_iff_not]
+                exact ⟨hi, hiG⟩
+              have hjlt : j < (spine T).length := (List.getElem?_eq_some_iff.mp hj).1
+              have hzG : Γ.length + j ∉ G := fun h => by have := hG _ h; omega
+              have hz : A (Γ.length + j) = u := by
+                rw [hrig _ (hrigMem _ (by omega) hzG)]; exact hB'z j u hu
+              let A2 : Env := fun i => if i = x then u else A i
+              have hA2 : Typed S A2 (Γ.set x (.data q'.1)) := by
+                intro i U hU
+                rw [getElem?_set_ty] at hU
+                by_cases hi : i = x
+                · subst hi
+                  simp [hxlt] at hU
+                  subst hU
+                  simp only [A2, ite_true]; rw [hq'd]; exact hut
+                · simp only [hi, ite_false] at hU
+                  simp only [A2, hi, ite_false]
+                  have hlt := (List.getElem?_eq_some_iff.mp hU).1
+                  refine hA i U ?_
+                  rw [List.getElem?_append_left (by rw [hΓj]; exact hlt), getElem?_set_ty]
+                  simp [hi, hU]
+              have hag2 : ∀ i, i < Γ.length → i ∉ G → A2 i = B0 i := by
+                intro i hi hiG
+                have hix : i ≠ x := fun e => hiG (e ▸ hGx)
+                simp only [A2, hix, ite_false]
+                rw [hrig i (hrigMem i (by omega) hiG), hB'in i hi]
+                exact hagree i hi hiG
+              have hsz2 : (A2 x).size < m := by
+                simp only [A2, ite_true]
+                rw [hbx] at hsz
+                simp only [Val.size] at hsz
+                omega
+              have hh := ih q' hq' A2 hA2 hag2 hsz2
+              have r := map_refine S .var (fun i => if i = x then .var (Γ.length + j) else .var i) A2 A
+                (by
+                  intro i
+                  by_cases hi : i = x
+                  · subst hi
+                    simp only [ite_true]
+                    exact refines_of_same (v := u) ⟨0, by simp [den, denWith, A2]⟩
+                      ⟨0, by simp [den, denWith, hz]⟩
+                  · simp only [hi, ite_false]
+                    exact refines_of_same (v := A i) ⟨0, by simp [den, denWith, A2, hi]⟩ ⟨0, rfl⟩) q'.2
+              rw [mapVars_var] at r
+              exact r.holds hh
+            | _ => simp at hf
+        have hmem : (⟨Δ ++ mihLaws fam (Γj ++ spine T) G x Γ.length T, Γj ++ spine T, [],
+            q.2.subst1 x (.op1 (.tag q.1 k) (spineTm Γ.length T))⟩ : Goal) ∈ mcases S Δ Γ G x fam := by
+          simp only [mcases, List.mem_flatMap]
+          refine ⟨q, hq, ?_⟩
+          rw [hcs]
+          simp only [List.mem_map]
+          exact ⟨(T, k), List.mem_zipIdx_iff_getElem?.mpr (by simpa using hk), rfl⟩
+        have hcase := hprem _ hmem B' hB' hΔ' (by simp)
+        let B2 : Env := fun i => if i = x then .tag q.1 k v else B' i
+        have hpay := hden (run S 0) B' Γ.length hB'z
+        have r := map_refine S
+          (fun i => if i = x then .op1 (.tag q.1 k) (spineTm Γ.length T) else .var i) .var B' B2
+          (by
+            intro i
+            by_cases hi : i = x
+            · subst hi
+              simp only [ite_true]
+              exact refines_of_same (v := .tag q.1 k v)
+                ⟨0, by simp [den, denWith, hpay, Res.bind, Op1.eval, Res.ofOption]⟩
+                ⟨0, by simp [den, denWith, B2]⟩
+            · simp only [hi, ite_false]
+              exact refines_of_same (v := B' i) ⟨0, rfl⟩ ⟨0, by simp [den, denWith, B2, hi]⟩) q.2
+        rw [mapVars_var] at r
+        obtain ⟨n, hn⟩ := r.holds hcase
+        refine ⟨n, ?_⟩
+        rw [den_congr S n B B2 q.2 (by
+          intro i hi
+          have := hc q hq
+          by_cases hix : i = x
+          · subst hix; simp only [B2, ite_true]; exact hbx
+          · simp only [B2, hix, ite_false]; exact (hB'in i (by omega)).symm)]
+        exact hn
+  exact key ((B0 x).size + 1) (d, c) hfam B0 (by rw [set_self_ty hx]; exact hB0)
+    (fun _ _ _ => rfl) (Nat.lt_succ_self _)
+
+/-! ## Case analysis of a term -/
+
+theorem valid_ecases {S : Sig} (hS : S.ok = true) {Δ : List Law} {Γ : List Ty} {H : List Tm}
+    {c e : Tm} {d : Nat} (hw : wt S Γ e = some (.data d))
+    (hc : c.varBound ≤ Γ.length) (hH : ∀ h ∈ H, h.varBound ≤ Γ.length)
+    (hΔ : ∀ L ∈ Δ, ∀ i ∈ L.rigid, i < Γ.length) (he : e.varBound ≤ Γ.length)
+    (hd : Goal.Valid S ⟨Δ, Γ, H, e.defined⟩)
+    (hprem : ∀ g ∈ ecaseGoals S Δ Γ H c e, Goal.Valid S g) :
+    Goal.Valid S ⟨Δ, Γ, H, c⟩ := by
+  intro B hB hΔB hHB
+  obtain ⟨u, ⟨n, hn⟩, _⟩ := holds_eq_inv (hd B hB hΔB hHB)
+  have hu := den_pres S hS hB hw hn
+  generalize hue : u = u' at hu
+  cases hu with
+  | tag hcs hk hv =>
+    rename_i k cs T v
+    subst hue
+    obtain ⟨hty, hden⟩ := spine_ok S T v hv
+    let B' : Env := fun i =>
+      if Γ.length ≤ i then ((spineVals T v)[i - Γ.length]?).getD (B i) else B i
+    have hin : ∀ i, i < Γ.length → B' i = B i := fun i hi => by
+      simp only [B', show ¬ Γ.length ≤ i by omega, ite_false]
+    have hB'z : ∀ j u, (spineVals T v)[j]? = some u → B' (Γ.length + j) = u := by
+      intro j u hj
+      simp only [B', Nat.le_add_right, ite_true, Nat.add_sub_cancel_left, hj, Option.getD_some]
+    have hB' : Typed S B' (Γ ++ spine T) := by
+      intro i U hU
+      by_cases hi : i < Γ.length
+      · rw [List.getElem?_append_left hi] at hU
+        rw [hin i hi]; exact hB i U hU
+      · rw [List.getElem?_append_right (Nat.le_of_not_lt hi)] at hU
+        obtain ⟨w, hw', hwt, _⟩ := hty _ U hU
+        have := hB'z _ w hw'
+        rw [show Γ.length + (i - Γ.length) = i by omega] at this
+        rw [this]; exact hwt
+    have hmem : (⟨Δ, Γ ++ spine T, H ++ [.eq e (.op1 (.tag d k) (spineTm Γ.length T))], c⟩ : Goal)
+        ∈ ecaseGoals S Δ Γ H c e := by
+      simp only [ecaseGoals, hw, hcs, List.mem_map]
+      exact ⟨(T, k), List.mem_zipIdx_iff_getElem?.mpr (by simpa using hk), rfl⟩
+    have hen : den S n B' e = .ok (.tag d k v) := by
+      rw [den_congr S n B' B e (fun i hi => hin i (by omega))]; exact hn
+    have hpay := hden (run S n) B' Γ.length hB'z
+    have hH' : ∀ h ∈ H ++ [.eq e (.op1 (.tag d k) (spineTm Γ.length T))], Holds S B' h := by
+      refine hyps_snoc (fun h hh => ?_) ⟨n, ?_⟩
+      · obtain ⟨m, hm⟩ := hHB h hh
+        exact ⟨m, by rw [den_congr S m B' B h (fun i hi => hin i (by have := hH h hh; omega))]; exact hm⟩
+      · simp only [den] at hen
+        simp [Tm.eq, den, denWith, hen, hpay, Res.bind, Op1.eval, Op2.eval, Res.ofOption]
+    obtain ⟨m, hm⟩ := hprem _ hmem B' hB'
+      (fun L hL A hA hrig hh => hΔB L hL A hA (fun i hi => by rw [hrig i hi, hin i (hΔ L hL i hi)]) hh)
+      hH'
+    exact ⟨m, by rw [← den_congr S m B' B c (fun i hi => hin i (by omega))]; exact hm⟩
+
 /-! ## The checker is sound -/
 
 mutual
@@ -800,6 +1122,52 @@ theorem check_sound (S : Sig) (hS : S.ok = true) : ∀ (p : Proof) (Δ : List La
           simpa using this
       · cases hm
     · cases hm
+
+  | .measure m w G pd p, Δ, Γ, H, c, h => by
+    simp only [check, Bool.and_eq_true, decide_eq_true_eq, List.all_eq_true, List.isEmpty_iff,
+      List.contains_eq_mem] at h
+    obtain ⟨⟨⟨⟨⟨⟨⟨hH, hG⟩, hΔ⟩, hc⟩, hm⟩, hw⟩, hd⟩, hp⟩ := h
+    subst hH
+    refine valid_measure hS hG ?_ hc hm hw (check_sound S hS pd _ _ _ _ hd)
+      (check_sound S hS p _ _ _ _ hp)
+    intro L hL i hi
+    have := hΔ L hL i hi
+    simp only [Bool.not_eq_true', decide_eq_false_iff_not] at this
+    exact this
+  | .minduct x G fam ps, Δ, Γ, H, c, h => by
+    simp only [check, Bool.and_eq_true, decide_eq_true_eq, List.all_eq_true, List.isEmpty_iff,
+      List.contains_eq_mem] at h
+    obtain ⟨⟨⟨⟨⟨⟨hH, hGx⟩, hG⟩, hΔ⟩, hc⟩, hm⟩, hps⟩ := h
+    subst hH
+    split at hm
+    · rename_i d hx
+      simp only [decide_eq_true_eq] at hm
+      refine valid_minduct hx hm hGx hG ?_ hc (checkGoals_sound S hS _ ps hps)
+      intro L hL i hi
+      have := hΔ L hL i hi
+      simp only [Bool.not_eq_true', decide_eq_false_iff_not] at this
+      exact this
+    · cases hm
+  | .ecases e pd ps, Δ, Γ, H, c, h => by
+    simp only [check, Bool.and_eq_true, decide_eq_true_eq, List.all_eq_true] at h
+    obtain ⟨⟨⟨⟨⟨⟨hc, hH⟩, hΔ⟩, he⟩, hw⟩, hd⟩, hps⟩ := h
+    split at hw
+    · rename_i d hwd
+      exact valid_ecases hS hwd hc hH hΔ he (check_sound S hS pd _ _ _ _ hd)
+        (checkGoals_sound S hS _ ps hps)
+    · cases hw
+
+theorem checkGoals_sound (S : Sig) (hS : S.ok = true) : ∀ (gs : List Goal) (ps : List Proof),
+    checkGoals S gs ps = true → ∀ g ∈ gs, Goal.Valid S g
+  | [], [], _ => by intro g hg; cases hg
+  | g :: gs, p :: ps, h => by
+    simp only [checkGoals, Bool.and_eq_true] at h
+    intro g' hg'
+    rcases List.mem_cons.mp hg' with e | e
+    · subst e; exact check_sound S hS p _ _ _ _ h.1
+    · exact checkGoals_sound S hS gs ps h.2 g' e
+  | [], _ :: _, h => by simp [checkGoals] at h
+  | _ :: _, [], h => by simp [checkGoals] at h
 
 theorem checkList_sound (S : Sig) (hS : S.ok = true) : ∀ (gs : List Tm) (ps : List Proof)
     (Δ : List Law) (Γ : List Ty) (H : List Tm), checkList S Δ Γ H gs ps = true →

@@ -100,6 +100,58 @@ def refl8 : Law := { tys := [u8], claim := .eq (.var 0) (.var 0) }
   (.induct 0 [0] [.unfold false (.eq (.var 9) (n64 0)) 9 0 nil .simpleDef (.norm .tt (.eval 0)),
     .inst 0 [cons (.var 1) (.var 2), .var 1, .var 2] [.simpleDef, .simpleDef, .simpleDef] []])
 
+-- measure: well-founded induction on a word measure shown to evaluate, of the declared width
+#guard ok? [] [u8] (.eq (.var 0) (.var 0)) (.measure (.var 0) 8 [0] .simpleDef .simpleDef)
+#guard !ok? [] [u8] (.eq (.var 0) (.var 0)) (.measure (.var 0) 16 [0] .simpleDef .simpleDef)
+#guard !ok? [] [listT] (.eq (.var 0) (.var 0)) (.measure (len (.var 0)) 64 [0] .simpleDef .simpleDef)
+-- the hypothesis is the claim below the measure only: `x == 0` "by" the claim at `x` itself
+-- needs `x < x`, and the case has `x == z`, not that
+#guard !ok? [] [u8] (.eq (.var 0) (.bvLit 8 0))
+  (.measure (.var 0) 8 [0] .simpleDef (.inst 0 [.var 0, .var 1] [.simpleDef, .simpleDef] [.hyp 0]))
+-- a variable not generalized stays fixed in the hypothesis
+#guard !ok? [] [u8] (.eq (.var 0) (.bvLit 8 0))
+  (.measure (.var 0) 8 [] .simpleDef
+    (.inst 0 [.bvLit 8 0, .var 1] [.simpleDef, .simpleDef] [.hyp 0]))
+
+-- ecases: one case per constructor of a term of a datatype, with `e == C(fields)`
+def isNil (t : Tm) : Tm := .op1 (.isTag 0) t
+def isCons (t : Tm) : Tm := .op1 (.isTag 1) t
+def byCaseHyp (c : Tm) (k : Nat) (pay : Tm) : Proof :=
+  .rw false (c.subst1 0 (.var 9)) 9 (.var 0) (.op1 (.tag 0 k) pay) (.hyp 0) (.norm .tt (.eval 0))
+#guard ok? [] [listT] (.bor (isNil (.var 0)) (isCons (.var 0)))
+  (.ecases (.var 0) .simpleDef [byCaseHyp (.bor (isNil (.var 0)) (isCons (.var 0))) 0 (.lit .unit),
+    byCaseHyp (.bor (isNil (.var 0)) (isCons (.var 0))) 1 (.op2 .pair (.var 1) (.var 2))])
+#guard !ok? [] [listT] (.bor (isNil (.var 0)) (isCons (.var 0)))
+  (.ecases (.var 0) .simpleDef [byCaseHyp (.bor (isNil (.var 0)) (isCons (.var 0))) 0 (.lit .unit)])
+-- false: a list is not always empty
+#guard !ok? [] [listT] (isNil (.var 0))
+  (.ecases (.var 0) .simpleDef [byCaseHyp (isNil (.var 0)) 0 (.lit .unit),
+    byCaseHyp (isNil (.var 0)) 1 (.op2 .pair (.var 1) (.var 2))])
+-- not a term of a datatype (no case at all would prove anything)
+#guard !ok? [] [u8] .ff (.ecases (.var 0) .simpleDef [])
+-- a term not shown to evaluate
+#guard !ok? [] [listT] .ff (.ecases (.op1 (.untag 1) (.var 0)) .simpleDef [])
+
+-- minduct: a tree whose children are a forest, and the forest
+def tree : Ty := .data 0
+def forest : Ty := .data 1
+def S2 : Sig := { datas := [[.pair u8 forest], [.unit, .pair tree forest]] }
+def ok2? (Γ : List Ty) (c : Tm) (p : Proof) : Bool := checkLaw S2 [] { tys := Γ, claim := c } p
+def refl0 : Tm := .eq (.var 0) (.var 0)
+#guard ok2? [tree] refl0 (.minduct 0 [0] [(0, refl0), (1, refl0)] [.simpleDef, .simpleDef, .simpleDef])
+-- every constructor of every member needs its case
+#guard !ok2? [tree] refl0 (.minduct 0 [0] [(0, refl0), (1, refl0)] [.simpleDef, .simpleDef])
+-- the goal's claim must be a member, the variable of its datatype, and generalized
+#guard !ok2? [tree] refl0 (.minduct 0 [0] [(0, .tt), (1, refl0)] [.eval 0, .simpleDef, .simpleDef])
+#guard !ok2? [forest] refl0 (.minduct 0 [0] [(0, refl0)] [.simpleDef])
+#guard !ok2? [tree] refl0 (.minduct 0 [] [(0, refl0), (1, refl0)] [.simpleDef, .simpleDef, .simpleDef])
+-- false: a forest is not always empty; the hypothesis at the rest of a forest (lemma 1 of the
+-- case `Cons`) is about the rest, not about the forest itself
+#guard !ok2? [forest] (isNil (.var 0))
+  (.minduct 0 [0] [(1, isNil (.var 0)), (0, .tt)]
+    [.norm .tt (.eval 0), .inst 1 [.var 1, .var 1, .var 2] [.simpleDef, .simpleDef, .simpleDef] [],
+     .eval 0])
+
 -- bv: a certificate is checked; the claim must be over words
 #guard !ok? [] [u8] (.eq (.var 0) (.var 0)) (.bv "")
 #guard !ok? [] [listT] (.eq (.var 0) (.var 0)) (.bv "")

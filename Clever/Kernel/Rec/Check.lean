@@ -36,6 +36,15 @@ satisfies the lemmas and makes every hypothesis hold, the claim holds (`Goal.Val
 * `induct x G ps` — structural induction on a variable of a datatype, generalizing the
   variables `G`: one case per constructor, its fields new variables, with the claim at each
   field of the datatype itself as a lemma.
+* `measure m w G pd p` — well-founded induction on a `w`-bit measure `m` (shown to evaluate),
+  generalizing `G`: the claim, with the measure's value a new variable `z` (`m == z` a
+  hypothesis) and the claim at every assignment whose measure is below `z` as a lemma.
+  `m = x` is induction over a word;
+* `minduct x G fam ps` — mutual structural induction: `fam` pairs datatypes with claims (the
+  goal's among them), one case per constructor of each, with each member's claim at every
+  field of a member datatype as a lemma (an enum that reaches itself through another);
+* `ecases e pd ps` — case analysis of a term of a datatype shown to evaluate: one case per
+  constructor, its fields new variables and `e == C(fields)` a hypothesis.
 
 A lemma (`Law`) is a claim over its own variables. Its `rigid` variables are not quantified:
 they stand for the goal's variables of the same number (an induction hypothesis fixes the
@@ -94,6 +103,9 @@ inductive Proof where
   | gnorm (P : Tm) (ss : List Tm) (pds : List Proof) (p : Proof)
   | bv (cert : String)
   | induct (x : Nat) (G : List Nat) (ps : List Proof)
+  | measure (m : Tm) (w : Nat) (G : List Nat) (pd p : Proof)
+  | minduct (x : Nat) (G : List Nat) (fam : List (Nat × Tm)) (ps : List Proof)
+  | ecases (e : Tm) (pd : Proof) (ps : List Proof)
   deriving Repr, Inhabited
 
 /-! ## The fields of a constructor's payload -/
@@ -120,6 +132,51 @@ def ihLaws (Γ' : List Ty) (G : List Nat) (c : Tm) (x d base : Nat) (T : Ty) : L
 /-- The claim of constructor `k`'s case. -/
 def caseClaim (c : Tm) (x d k base : Nat) (T : Ty) : Tm :=
   c.subst1 x (.op1 (.tag d k) (spineTm base T))
+
+/-! ## Induction on a measure, mutual induction, case analysis of a term -/
+
+/-- The induction hypothesis of `measure`: the claim at every assignment of the generalized
+variables whose measure is below the current one, which is variable `Γ.length` (rigid, like
+every variable not generalized). -/
+def measureLaw (Γ : List Ty) (G : List Nat) (c m : Tm) (w : Nat) : Law :=
+  { tys := Γ ++ [.bv w], hyps := [.op2 (.cmp .ult) m (.var Γ.length)], claim := c,
+    rigid := (List.range (Γ.length + 1)).filter fun i => !G.contains i }
+
+/-- The induction hypotheses of a case of a mutual induction: for each field of a datatype of
+the family, that datatype's claim at the field. -/
+def mihLaws (fam : List (Nat × Tm)) (Γ' : List Ty) (G : List Nat) (x base : Nat) (T : Ty) :
+    List Law :=
+  (spine T).zipIdx.filterMap fun p =>
+    match p.1 with
+    | .data d' =>
+      (fam.find? (·.1 == d')).map fun q =>
+        { tys := Γ', hyps := [], claim := q.2.subst1 x (.var (base + p.2)),
+          rigid := (List.range Γ'.length).filter fun i => !G.contains i }
+    | _ => none
+
+/-- The cases of a mutual induction on variable `x`: for each member `(d, c)` of the family
+(variable `x` of datatype `d` in claim `c`) and each constructor of `d`, the claim at that
+constructor applied to new variables, with the hypotheses `mihLaws`. -/
+def mcases (S : Sig) (Δ : List Law) (Γ : List Ty) (G : List Nat) (x : Nat)
+    (fam : List (Nat × Tm)) : List Goal :=
+  fam.flatMap fun q =>
+    match S.datas[q.1]? with
+    | some cs => cs.zipIdx.map fun p =>
+        ⟨Δ ++ mihLaws fam (Γ.set x (.data q.1) ++ spine p.1) G x Γ.length p.1,
+          Γ.set x (.data q.1) ++ spine p.1, [],
+          q.2.subst1 x (.op1 (.tag q.1 p.2) (spineTm Γ.length p.1))⟩
+    | none => []
+
+/-- The cases of a term `e` of a datatype: one per constructor, its fields new variables and
+`e == C(fields)` a new hypothesis. -/
+def ecaseGoals (S : Sig) (Δ : List Law) (Γ : List Ty) (H : List Tm) (c e : Tm) : List Goal :=
+  match wt S Γ e with
+  | some (.data d) =>
+    match S.datas[d]? with
+    | some cs => cs.zipIdx.map fun p =>
+        ⟨Δ, Γ ++ spine p.1, H ++ [.eq e (.op1 (.tag d p.2) (spineTm Γ.length p.1))], c⟩
+    | none => []
+  | _ => []
 
 /-! ## The checker -/
 
@@ -196,11 +253,41 @@ def check (S : Sig) (Δ : List Law) (Γ : List Ty) (H : List Tm) (c : Tm) : Proo
         | some cs => checkCases S Δ Γ G c x d 0 cs ps
         | none => false)
      | _ => false)
+  | .measure m w G pd p =>
+    H.isEmpty && G.all (fun i => decide (i < Γ.length)) &&
+    Δ.all (fun L => L.rigid.all fun i => !G.contains i && decide (i < Γ.length)) &&
+    decide (c.varBound ≤ Γ.length) && decide (m.varBound ≤ Γ.length) &&
+    decide (wt S Γ m = some (.bv w)) &&
+    check S Δ Γ [] m.defined pd &&
+    check S (Δ ++ [measureLaw Γ G c m w]) (Γ ++ [.bv w]) [.eq m (.var Γ.length)] c p
+  | .minduct x G fam ps =>
+    H.isEmpty && G.contains x && G.all (fun i => decide (i < Γ.length)) &&
+    Δ.all (fun L => L.rigid.all fun i => !G.contains i && decide (i < Γ.length)) &&
+    fam.all (fun q => decide (q.2.varBound ≤ Γ.length)) &&
+    (match Γ[x]? with
+     | some (.data d) => decide ((d, c) ∈ fam)
+     | _ => false) &&
+    checkGoals S (mcases S Δ Γ G x fam) ps
+  | .ecases e pd ps =>
+    decide (c.varBound ≤ Γ.length) && H.all (fun h => decide (h.varBound ≤ Γ.length)) &&
+    Δ.all (fun L => L.rigid.all fun i => decide (i < Γ.length)) &&
+    decide (e.varBound ≤ Γ.length) &&
+    (match wt S Γ e with
+     | some (.data _) => true
+     | _ => false) &&
+    check S Δ Γ H e.defined pd &&
+    checkGoals S (ecaseGoals S Δ Γ H c e) ps
 
 /-- Each proof proves the goal of the same position. -/
 def checkList (S : Sig) (Δ : List Law) (Γ : List Ty) (H : List Tm) : List Tm → List Proof → Bool
   | [], [] => true
   | g :: gs, p :: ps => check S Δ Γ H g p && checkList S Δ Γ H gs ps
+  | _, _ => false
+
+/-- Each proof proves the goal of the same position (goals with their own context). -/
+def checkGoals (S : Sig) : List Goal → List Proof → Bool
+  | [], [] => true
+  | g :: gs, p :: ps => check S g.lemmas g.tys g.hyps g.claim p && checkGoals S gs ps
   | _, _ => false
 
 /-- One proof per constructor, counting from `k`. -/
