@@ -126,7 +126,7 @@ def program_files(src):
     if rel.startswith("tests/packages/"):
         pats += ["tests/packages/", "lib/"]
     if name.startswith("poseidon2"):
-        pats += ["ref/"]
+        pats += ["tests/vectors/"]
     return pats
 
 

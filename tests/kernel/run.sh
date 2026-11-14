@@ -119,36 +119,17 @@ else
 fi
 
 echo "== fromCore against the interpreter (clever kernel diff)"
-dbad=0; dfun=0; dcall=0
-for f in lib/crypto/*.clv examples/*.clv tests/cases/*.clv; do
-  case "$(basename "$f")" in err_*) continue ;; esac
-  out=$("$CLEVER" kernel diff "$f" 2>&1) || {
-    if grep -q MISMATCH <<<"$out"; then echo "$out" | head -20; dbad=1
-    fi
-    continue
-  }
-  s=$(tail -n 1 <<<"$out")
-  dfun=$((dfun + $(awk '{print $2}' <<<"$s")))
-  dcall=$((dcall + $(awk '{print $4}' <<<"$s")))
-done
-if [[ $dbad -ne 0 ]]; then echo "FAIL: fromCore disagrees with the interpreter"; fail=1
-else echo "ok ($dfun function translations, $dcall calls, 0 mismatches)"; fi
+# every program in parallel (tests/kernel/sweep.py adds up the per-program summaries)
+if out=$(python3 tests/kernel/sweep.py diff "$CLEVER" lib/crypto/*.clv examples/*.clv tests/cases/*.clv); then
+  echo "ok (${out##*$'\n'})"
+else echo "$out"; echo "FAIL: fromCore disagrees with the interpreter"; fail=1; fi
 
 echo "== the data kernel's translation against the interpreter (clever kernel rec-diff)"
 # every function the data kernel translates (enums, records, tuples, recursion), 20 inputs
-# each; a file that takes more than 60 s is cut (the fuel bounds the depth of calls only)
-dbad=0; dfun=0; dcall=0
-for f in lib/crypto/*.clv lib/std/*.clv examples/*.clv tests/cases/*.clv apps/kv/*.clv tests/kernel/data.clv; do
-  case "$(basename "$f")" in err_*) continue ;; esac
-  out=$(perl -e 'alarm 60; exec @ARGV' "$CLEVER" kernel rec-diff "$f" --n 20 2>&1) || {
-    if grep -qE 'MISMATCH|does not type-check' <<<"$out"; then echo "$out" | head -20 | cut -c1-400; dbad=1; fi
-    continue
-  }
-  s=$(tail -n 1 <<<"$out")
-  dfun=$((dfun + $(awk '{print $2}' <<<"$s")))
-  dcall=$((dcall + $(awk '{print $4}' <<<"$s")))
-done
-if [[ $dbad -ne 0 ]]; then echo "FAIL: the data kernel's translation disagrees with the interpreter"; fail=1
-else echo "ok ($dfun function translations, $dcall calls, 0 mismatches)"; fi
+# each; a program that takes more than 60 s is cut (the fuel bounds the depth of calls only)
+if out=$(python3 tests/kernel/sweep.py rec-diff "$CLEVER" --n 20 --timeout 60 \
+    lib/crypto/*.clv lib/std/*.clv examples/*.clv tests/cases/*.clv apps/kv/*.clv tests/kernel/data.clv); then
+  echo "ok (${out##*$'\n'})"
+else echo "$out"; echo "FAIL: the data kernel's translation disagrees with the interpreter"; fail=1; fi
 
 [[ $fail -eq 0 ]] && echo "KERNEL OK" || { echo "KERNEL FAILED"; exit 1; }

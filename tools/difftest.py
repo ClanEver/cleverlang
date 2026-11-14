@@ -52,6 +52,7 @@ Prints a table (one row per program, one column per target) and exits 1 on any f
 import argparse
 import concurrent.futures as cf
 import glob
+import hashlib
 import json
 import os
 import re
@@ -250,6 +251,95 @@ class Cell:
         if self.total == 0:
             return "-"
         return f"{'ok' if self.ok == self.total else 'FAIL'} {self.ok}/{self.total}"
+
+
+# ---------------------------------------------------------------- result cache
+#
+# A program whose every cell passed is recorded under a key that hashes everything the
+# result can depend on: the compiler binary, the runtime, the harness, the toolchain
+# versions and the options, every program a test can import (lib/ and examples/), the
+# program's own source, expectations and package, and the Poseidon2 vectors. A later run
+# with the same key reuses the recorded cells instead of running the program. Failures are
+# never recorded, so a failing program always runs again. `--no-cache` (or
+# CLEVER_DIFFTEST_CACHE=0) runs everything.
+
+CACHE_VERSION = "2"
+CACHE_DIR = os.path.join(ROOT, "out", "difftest-cache")
+
+
+def _digest_files(h, paths):
+    for path in sorted(paths):
+        h.update(os.path.relpath(path, ROOT).encode() + b"\0")
+        with open(path, "rb") as f:
+            for chunk in iter(lambda: f.read(1 << 20), b""):
+                h.update(chunk)
+        h.update(b"\0")
+
+
+def _tree(rel, exts):
+    out = []
+    for dp, _, fs in os.walk(os.path.join(ROOT, rel)):
+        out += [os.path.join(dp, f) for f in fs if f.endswith(exts)]
+    return out
+
+
+def _version(cmd):
+    try:
+        p = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
+        return p.stdout + p.stderr
+    except (OSError, subprocess.TimeoutExpired):
+        return "none"
+
+
+def cache_base_key(o):
+    """The part of every program's key that does not depend on the program."""
+    h = hashlib.sha256(CACHE_VERSION.encode())
+    files = [o.clever, os.path.join(ROOT, "lean-toolchain"), os.path.join(ROOT, "lakefile.toml"),
+             os.path.join(ROOT, "lake-manifest.json")]
+    files += [os.path.join(TOOLS, f) for f in ("difftest.py", "c_harness.py", "clvsig.py", "tiers.py",
+                                                "wasm_run.mjs")]
+    files += _tree("runtime", ("",))
+    files += _tree("Clever", (".lean", ".clv"))  # the model prelude and what the Lean models import
+    files += _tree("lib", (".clv", ".toml"))
+    files += _tree("examples", (".clv", ".toml", ".expect"))
+    files += [os.path.join(ROOT, "tests", "vectors", "poseidon2_perm_vectors.txt")]
+    _digest_files(h, [f for f in files if os.path.isfile(f)])
+    for cmd in ([o.cc, "--version"], [o.node, "--version"], ["wasm-validate", "--version"]):
+        h.update(_version(cmd).encode())
+    for var in ("CC", "CLEVER_CC", "CLEVER_TV", "CFLAGS", "CLEVER_THREADS"):
+        h.update(f"{var}={os.environ.get(var, '')}\0".encode())
+    h.update(json.dumps([o.no_opt, o.debug_info, o.interp_max_perms, o.batch, o.timeout]).encode())
+    return h.hexdigest()
+
+
+def cache_key(base, src, targets):
+    """The key of one program on these targets."""
+    h = hashlib.sha256(base.encode())
+    h.update(json.dumps(sorted(targets)).encode())
+    # the program's own path: programs of one package hash the same package tree
+    h.update(os.path.relpath(src, ROOT).encode() + b"\0")
+    stem = expect_stem(src)
+    files = [src] + [stem + ext for ext in (".expect", ".native.expect", ".err") if os.path.exists(stem + ext)]
+    # a program of a package: the package's sources (the nearest clever.toml at or above
+    # it), which it may import; the other programs' expectations are not inputs
+    d = os.path.dirname(src)
+    while d.startswith(ROOT) and d != ROOT:
+        if os.path.exists(os.path.join(d, "clever.toml")):
+            files += _tree(os.path.relpath(d, ROOT), (".clv", ".toml"))
+            break
+        d = os.path.dirname(d)
+    _digest_files(h, set(f for f in files if os.path.isfile(f)))
+    return h.hexdigest()
+
+
+def cell_to_json(c):
+    return {"ok": c.ok, "total": c.total, "status": c.status, "note": c.note}
+
+
+def cell_from_json(d):
+    c = Cell()
+    c.ok, c.total, c.status, c.note = d["ok"], d["total"], d["status"], d["note"]
+    return c
 
 
 # ---------------------------------------------------------------- per-target runners
@@ -641,6 +731,8 @@ def main(argv):
     ap.add_argument("--slowest", type=int, default=0, metavar="N",
                     help="list the N slowest (program, target) pairs")
     ap.add_argument("-v", "--verbose", action="store_true", help="list every failing call")
+    ap.add_argument("--no-cache", dest="cache", action="store_false",
+                    help="run every program, ignoring results recorded in out/difftest-cache")
     o = ap.parse_args(argv)
     clvsig.CLEVER = o.clever
     targets = [t for t in o.targets.split(",") if t]
@@ -814,6 +906,33 @@ def main(argv):
             rows.append((label, "run", ec))
         return rows, notes
 
+    use_cache = o.cache and os.environ.get("CLEVER_DIFFTEST_CACHE", "1") != "0"
+    base_key = cache_base_key(o) if use_cache else None
+    keys, from_cache = {}, set()
+
+    def program_targets(src):
+        if o.tier == "land" and not land_full(src):
+            return [t for t in all_targets if t in land_every or t not in TARGETS]
+        return all_targets
+
+    def cached_program(src, name):
+        if not use_cache:
+            return program(src, name)
+        key = keys[src] = cache_key(base_key, src, program_targets(src))
+        path = os.path.join(CACHE_DIR, key + ".json")
+        try:
+            rec = json.load(open(path))
+            if rec["src"] != os.path.relpath(src, ROOT):
+                raise ValueError("record of another program")
+            rows_ = [(label, kind, {c: cell_from_json(v) for c, v in cells.items()})
+                     for label, kind, cells in rec["rows"]]
+            from_cache.add(src)
+            if o.tier == "land" and program_targets(src) != all_targets:
+                land_narrowed.append(src)
+            return rows_, rec["notes"]
+        except (OSError, ValueError, KeyError):
+            return program(src, name)
+
     rows = []  # (label, kind, {"check": Cell, target: Cell})
     # programs run in parallel (each child process takes one of the --jobs slots); rows keep
     # the programs' order
@@ -826,14 +945,31 @@ def main(argv):
     rels = [os.path.relpath(p, ROOT) for p in progs]
     order = sorted(range(len(progs)), key=lambda i: -last.get(rels[i], 1e9))
     with cf.ThreadPoolExecutor(max(1, o.jobs)) as ex:
-        futs = {i: ex.submit(program, progs[i], names[i]) for i in order}
+        futs = {i: ex.submit(cached_program, progs[i], names[i]) for i in order}
+        per_prog = {}
         for i in range(len(progs)):
             prog_rows, prog_notes = futs[i].result()
+            per_prog[i] = (prog_rows, prog_notes)
             rows += prog_rows
             notes += prog_notes
     for j in lean_jobs:
         j.result()
     lean_pool.shutdown()
+    # record the programs that passed everywhere (after the Lean jobs: their cells are final)
+    if use_cache:
+        os.makedirs(CACHE_DIR, exist_ok=True)
+        for i, (prog_rows, prog_notes) in per_prog.items():
+            src = progs[i]
+            if src in from_cache or src not in keys:
+                continue
+            if any(cells[c].failed for _, _, cells in prog_rows for c in cells):
+                continue
+            rec = {"src": os.path.relpath(src, ROOT), "rows": [(label, kind, {c: cell_to_json(v) for c, v in cells.items()})
+                            for label, kind, cells in prog_rows], "notes": prog_notes}
+            tmp = os.path.join(CACHE_DIR, keys[src] + f".tmp{os.getpid()}")
+            with open(tmp, "w") as f:
+                json.dump(rec, f)
+            os.replace(tmp, os.path.join(CACHE_DIR, keys[src] + ".json"))
     took = dict(last)
     for rel in set(rels):
         took[rel] = 0.0
@@ -883,6 +1019,9 @@ def main(argv):
               f"(tools/tiers.py; the full tier runs them)")
     for dt, label, t in sorted(TIMINGS, reverse=True)[:o.slowest]:
         print(f"slowest: {dt:7.1f}s  {label} / {t}")
+    if from_cache:
+        print(f"{len(from_cache)} of {len(progs)} program(s) unchanged since a passing run: "
+              f"results reused from out/difftest-cache (--no-cache runs them)")
     total = len(rows)
     print(f"{total - nfail}/{total} programs passed on all targets "
           f"({', '.join(targets)}) in {time.time() - t_start:.1f}s")

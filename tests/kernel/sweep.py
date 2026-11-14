@@ -1,0 +1,59 @@
+#!/usr/bin/env python3
+"""Run `clever kernel diff` or `clever kernel rec-diff` on many programs in parallel
+(tests/kernel/run.sh, sections 6 and 7) and add up their summary lines.
+
+  python3 tests/kernel/sweep.py diff|rec-diff CLEVER [--timeout S] [--n N] [--jobs J] FILE...
+
+A program the translation does not cover exits nonzero without a mismatch: it is left out,
+as before. A MISMATCH (or, for rec-diff, a signature that does not type-check) fails the
+sweep, and its output is printed. Exit 1 on any failure."""
+import argparse
+import concurrent.futures as cf
+import os
+import re
+import subprocess
+import sys
+
+
+def main(argv):
+    ap = argparse.ArgumentParser()
+    ap.add_argument("mode", choices=["diff", "rec-diff"])
+    ap.add_argument("clever")
+    ap.add_argument("files", nargs="+")
+    ap.add_argument("--timeout", type=float, default=None)
+    ap.add_argument("--n", type=int, default=None)
+    ap.add_argument("--jobs", type=int, default=os.cpu_count() or 4)
+    o = ap.parse_args(argv)
+    bad_re = re.compile(r"MISMATCH" if o.mode == "diff" else r"MISMATCH|does not type-check")
+
+    def one(f):
+        cmd = [o.clever, "kernel", o.mode, f] + (["--n", str(o.n)] if o.n else [])
+        try:
+            p = subprocess.run(cmd, capture_output=True, text=True, timeout=o.timeout)
+            out, code = p.stdout + p.stderr, p.returncode
+        except subprocess.TimeoutExpired as e:
+            out = (e.stdout or b"").decode(errors="replace") if isinstance(e.stdout, bytes) else (e.stdout or "")
+            code = -1
+        return f, code, out
+
+    files = [f for f in o.files if not os.path.basename(f).startswith("err_")]
+    funs = calls = 0
+    bad = []
+    with cf.ThreadPoolExecutor(max(1, o.jobs)) as ex:
+        for f, code, out in ex.map(one, files):
+            if code != 0:
+                if bad_re.search(out):
+                    bad.append((f, out))
+                continue
+            m = re.search(r": (\d+) functions, (\d+) calls", out.strip().splitlines()[-1] if out.strip() else "")
+            if m:
+                funs += int(m.group(1))
+                calls += int(m.group(2))
+    for f, out in bad:
+        print("\n".join(l[:400] for l in out.splitlines()[:20]))
+    print(f"{len(files)} programs, {funs} function translations, {calls} calls, {len(bad)} with mismatches")
+    return 1 if bad else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
