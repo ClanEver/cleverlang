@@ -1962,4 +1962,176 @@ theorem pe_or {n : Nat} (ih : All n) {cx : Ctx} {t : Core.Ty} {pos : Pos} {l r0 
           | _ => trivial
     | _ => trivial
 
+/-! ### `if` -/
+
+theorem ite_value {ct : Tm .bool} {va vb r : Option KT} {st st' : St}
+    (h : (match va, vb with
+      | some x, some y => some <$> mkIte ct x y
+      | none, none => pure none
+      | _, _ => throw "kernel translation: branches of different types" : M (Option KT)) st =
+        .ok (r, st')) :
+    st' = st ∧ ((va = none ∧ vb = none ∧ r = none) ∨
+      ∃ x y k, va = some x ∧ vb = some y ∧ r = some k ∧
+        ∀ A cb, den A ct = some cb → denK A k = denK A (if cb then x else y)) := by
+  cases va <;> cases vb <;> simp only at h
+  · obtain ⟨rfl, rfl⟩ := pure_ok h; exact ⟨rfl, .inl ⟨rfl, rfl, rfl⟩⟩
+  · exact absurd h throw_ne
+  · exact absurd h throw_ne
+  · obtain ⟨k, h1, rfl⟩ := map_ok h
+    obtain ⟨rfl, -, -, hk⟩ := mkIte_ok h1
+    exact ⟨rfl, .inr ⟨_, _, k, rfl, rfl, rfl, hk⟩⟩
+
+/-- The effects after an `if`: the condition's state, then the branch taken's effects. -/
+theorem ite_effs {A : Env} {ct : Tm .bool} {cb : Bool} {saved sa sb : St} {e : List (String × KT)}
+    (hc : den A ct = some cb) :
+    effOk A ({ env := e, eff := if sa.eff.isEmpty && sb.eff.isEmpty then saved.eff
+        else saved.eff.push ⟨.bool, .ite ct (effTerm sa.eff) (effTerm sb.eff)⟩ } : St) ↔
+      effOk A saved ∧ effOk A (if cb then sa else sb) := by
+  split
+  · rename_i he
+    simp only [Bool.and_eq_true, Array.isEmpty_iff] at he
+    have ha : effOk A sa := by simp [effOk, allOk, he.1]
+    have hb : effOk A sb := by simp [effOk, allOk, he.2]
+    cases cb <;> simp only [ite_true, Bool.false_eq_true, ite_false] <;>
+      exact ⟨fun h => ⟨h, by assumption⟩, fun h => h.1⟩
+  · rw [effOk_push]
+    simp only [kOk, den, hc, Option.bind_eq_bind, Option.bind_some]
+    cases cb <;> simp [den_effTerm] <;> split <;> simp_all
+
+theorem ite_effs_saved {A : Env} {x : KT} {saved sa sb : St} {e : List (String × KT)}
+    (h : effOk A ({ env := e, eff := if sa.eff.isEmpty && sb.eff.isEmpty then saved.eff
+        else saved.eff.push x } : St)) : effOk A saved := by
+  revert h; split
+  · exact id
+  · intro h; exact (effOk_push.1 h).1
+
+theorem pe_ite {n : Nat} (ih : All n) {cx : Ctx} {t : Core.Ty} {c a b : Expr} :
+    PE1 n cx (.ite t c a b) := by
+  intro s s' r h
+  simp only [expr] at h
+  obtain ⟨rc?, s1, h1, h2⟩ := bind_ok h
+  obtain ⟨x1, o1⟩ := ih.e cx c s s1 rc? h1
+  cases rc? with
+  | none => exact absurd h2 refuse_ne
+  | some cv =>
+  simp only at h2
+  obtain ⟨ct, s2, h3, h4⟩ := bind_ok h2
+  obtain ⟨hs2, hcv⟩ := asBool_ok h3
+  subst hcv
+  rw [hs2] at h4
+  obtain ⟨_, s3, h5, h6⟩ := bind_ok h4
+  obtain ⟨renv, rext, reff⟩ := record_ok h5
+  obtain ⟨saved, s4, h7, h8⟩ := bind_ok h6
+  obtain ⟨rfl, rfl⟩ := get_ok h7
+  obtain ⟨_, s5, h9, h10⟩ := bind_ok h8
+  have := set_ok h9; subst this
+  obtain ⟨va, sa, h11, h12⟩ := bind_ok h10
+  obtain ⟨xa, oa⟩ := ih.e cx a _ sa va h11
+  obtain ⟨sa', s6, h13, h14⟩ := bind_ok h12
+  obtain ⟨rfl, rfl⟩ := get_ok h13
+  obtain ⟨_, s7, h15, h16⟩ := bind_ok h14
+  have := set_ok h15; subst this
+  obtain ⟨vb, sb, h17, h18⟩ := bind_ok h16
+  obtain ⟨xb, ob⟩ := ih.e cx b _ sb vb h17
+  obtain ⟨sb', s8, h19, h20⟩ := bind_ok h18
+  obtain ⟨rfl, rfl⟩ := get_ok h19
+  obtain ⟨env, s9, h21, h22⟩ := bind_ok h20
+  obtain ⟨rfl, -⟩ := mergeEnv_ok h21
+  obtain ⟨_, s10, h23, h24⟩ := bind_ok h22
+  have := set_ok h23; subst this
+  obtain ⟨rfl, hv⟩ := ite_value h24
+  refine ⟨x1.trans (rext.trans ?_), fun A ρ m hρ hok => ?_⟩
+  · split
+    · exact Ext.refl _
+    · exact ⟨_, Array.toList_push ..⟩
+  cases m with
+  | zero => trivial
+  | succ m =>
+  have p1 := o1 A ρ m hρ hok
+  simp only [CoreSem.eval]
+  cases hc : CoreSem.eval m cx.prog ρ c with
+  | err => trivial
+  | trap =>
+    simp only [hc, OutE, rOk] at p1
+    simp only [CoreSem.trap_bind, OutE]
+    intro ⟨hk, _⟩
+    have := (reff A).1 (ite_effs_saved hk)
+    exact p1 ⟨this.1, this.2⟩
+  | ok q =>
+    obtain ⟨v, ρ1⟩ := q
+    simp only [hc, OutE, RelO] at p1
+    obtain ⟨hk1, hr1, hρ1⟩ := p1
+    simp only [CoreSem.ok_bind]
+    cases v with
+    | bool cb =>
+      have hcb := rel_bool.1 hr1
+      have hk4 : effOk A s4 := (reff A).2 ⟨hk1, by simp [kOk, hcb]⟩
+      have hρ4 : EnvRel A ρ1 s4.env := renv ▸ hρ1
+      have hok0 : effOk A ({ env := s4.env } : St) := by simp [effOk, allOk]
+      have hfin := ite_effs (e := env) (saved := s4) (sa := s6) (sb := s9) hcb
+      cases cb with
+      | true =>
+        simp only [ite_true] at hfin
+        have p2 := oa A ρ1 m hρ4 hok0
+        simp only
+        cases hw : CoreSem.eval m cx.prog ρ1 a with
+        | err => trivial
+        | trap =>
+          simp only [hw, OutE] at p2
+          simp only [CoreSem.trap_bind, OutE]
+          intro ⟨hk, hr⟩
+          have hk6 := (hfin.1 hk).2
+          rcases hv with ⟨rfl, rfl, rfl⟩ | ⟨x, y, k, rfl, rfl, rfl, hkx⟩
+          · exact p2 ⟨hk6, rfl⟩
+          · apply p2 ⟨hk6, ?_⟩
+            have := hkx A true hcb
+            simp only [ite_true] at this
+            simp only [rOk] at hr ⊢
+            rw [← denK_isSome, this, denK_isSome] at hr; exact hr
+        | ok q2 =>
+          obtain ⟨u, ρ2⟩ := q2
+          simp only [hw, OutE] at p2
+          obtain ⟨hk6, hr6, hρ6⟩ := p2
+          simp only [CoreSem.ok_bind, CoreSem.pure_ok, OutE]
+          refine ⟨hfin.2 ⟨hk4, hk6⟩, ?_, ?_⟩
+          · rcases hv with ⟨rfl, rfl, rfl⟩ | ⟨x, y, k, rfl, rfl, rfl, hkx⟩
+            · exact hr6
+            · have := hkx A true hcb
+              simp only [ite_true] at this
+              exact rel_congr this.symm hr6
+          · have := EnvRel.merge (cb := true) (ρb := ρ1) hρ4 (fun _ => hρ6) (fun h => nomatch h) h21 hcb
+            simpa using this
+      | false =>
+        simp only [Bool.false_eq_true, ite_false] at hfin
+        have p2 := ob A ρ1 m hρ4 hok0
+        simp only
+        cases hw : CoreSem.eval m cx.prog ρ1 b with
+        | err => trivial
+        | trap =>
+          simp only [hw, OutE] at p2
+          simp only [CoreSem.trap_bind, OutE]
+          intro ⟨hk, hr⟩
+          have hk9 := (hfin.1 hk).2
+          rcases hv with ⟨rfl, rfl, rfl⟩ | ⟨x, y, k, rfl, rfl, rfl, hkx⟩
+          · exact p2 ⟨hk9, rfl⟩
+          · apply p2 ⟨hk9, ?_⟩
+            have := hkx A false hcb
+            simp only [Bool.false_eq_true, ite_false] at this
+            simp only [rOk] at hr ⊢
+            rw [← denK_isSome, this, denK_isSome] at hr; exact hr
+        | ok q2 =>
+          obtain ⟨u, ρ2⟩ := q2
+          simp only [hw, OutE] at p2
+          obtain ⟨hk9, hr9, hρ9⟩ := p2
+          simp only [CoreSem.ok_bind, CoreSem.pure_ok, OutE]
+          refine ⟨hfin.2 ⟨hk4, hk9⟩, ?_, ?_⟩
+          · rcases hv with ⟨rfl, rfl, rfl⟩ | ⟨x, y, k, rfl, rfl, rfl, hkx⟩
+            · exact hr9
+            · have := hkx A false hcb
+              simp only [Bool.false_eq_true, ite_false] at this
+              exact rel_congr this.symm hr9
+          · have := EnvRel.merge (cb := false) (ρa := ρ1) hρ4 (fun h => nomatch h) (fun _ => hρ9) h21 hcb
+            simpa using this
+    | _ => trivial
+
 end Clever.Kernel.FromCoreSound
