@@ -195,7 +195,8 @@ law triGauss(n: U8): tri(n) *% 2u16 == n.toU16() *% (n.toU16() +% 1u16)
     induction n
     simp
 
-fun span(lo: U8, hi: U8): U16 decreases (hi -% lo) = if (lo >= hi) 0u16 else 1u16 +% span(lo + 1u8, hi)
+fun span(lo: U8, hi: U8): U16 decreases (hi -% lo) =
+  if (lo >= hi) 0u16 else 1u16 +% span(lo + 1u8, hi)
 
 // on the function's own measure, every parameter generalized
 law spanLen(lo: U8, hi: U8): span(lo, hi) == (if (lo >= hi) 0u16 else (hi - lo).toU16())
