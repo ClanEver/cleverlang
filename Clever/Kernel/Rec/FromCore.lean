@@ -1,4 +1,5 @@
 import Clever.Core.Core
+import Clever.Core.Strings
 import Clever.Kernel.Rec.Check
 
 /-!
@@ -53,6 +54,9 @@ structure St where
   env : List (String × TT) := []
   /-- Effects recorded so far, oldest first. -/
   eff : Array Tm := #[]
+  /-- A `when` scrutinee that is a call, bound to a hidden local while its arms are
+  translated (the arms read its payload through the same expression). -/
+  memo : List (Expr × String) := []
 
 abbrev M := StateT St (Except String)
 
@@ -92,6 +96,10 @@ def sizeUpTo (budget : Nat) : Tm → Nat
     if x + y > budget then x + y else x + y + sizeUpTo (budget - x - y) b + 1
 
 def maxSize : Nat := 100000
+
+/-- Translate a function without loops, `return` or `&mut` with join points too when a local
+is bound to a call (so the call is evaluated once). -/
+def sharePlain : Bool := true
 
 def checkSize (t : Tm) : M Unit :=
   if sizeUpTo maxSize t > maxSize then refuse s!"a term of more than {maxSize} nodes" else pure ()
@@ -171,7 +179,9 @@ def asBool (v : TT) : M Tm :=
 /-! ## Types -/
 
 /-- The kernel type of a Core type; an enum is registered as a datatype the first time. -/
-partial def tyOf (p : Program) (t : CTy) : M RTy := do
+partial def tyOf (p : Program) (t0 : CTy) : M RTy := do
+  -- `String`, `Map` and `Set` are `Bytes` (a record's field types are not erased)
+  let t := Clever.Core.Strings.eraseTy t0
   match t with
   | .bool => pure .bool
   | .uint w | .sint w => pure (.bv w.bits)
@@ -615,6 +625,91 @@ partial def exprRet : Expr → Bool
   | _ => false
 end
 
+/-- The scalar and constant-time primitives (`Clever/Prim/Scalar.lean`, `Ct.lean`), by their
+reference semantics (`eval`). Both operands of `select` are evaluated. -/
+def primE (p : Program) (t : CTy) (pr : Clever.Prim) (vs : List TT) : M TT := do
+  let bin' (o : BOp) (a b : Tm) : Tm := .op2 (.bin o) a b
+  let ult (a b : Tm) : Tm := .op2 (.cmp .ult) a b
+  let ofBool (w : Nat) (c : Tm) : Tm := .ite c (.bvLit w 1) (.bvLit w 0)
+  let sum (w : Nat) (ts : List Tm) : Tm := ts.foldl (bin' .add) (.bvLit w 0)
+  match pr, vs with
+  | .scalar (.addCarry _), [a, b, c] =>
+    let .bv w := a.ty | refuse "addCarry"
+    let wide (x : Tm) : Tm := .op1 (.cast (2 * w)) x
+    let s := bin' .add (bin' .add (wide a.tm) (wide b.tm)) (ofBool (2 * w) c.tm)
+    pure ⟨pairTm (.op1 (.cast w) s) (.eq (.op1 (.extract w 1) s) (.bvLit 1 1)), ← tyOf p t⟩
+  | .scalar (.subBorrow _), [a, b, c] =>
+    let .bv w := a.ty | refuse "subBorrow"
+    let wide (x : Tm) : Tm := .op1 (.cast (2 * w)) x
+    let d := bin' .sub (bin' .sub a.tm b.tm) (ofBool w c.tm)
+    pure ⟨pairTm d (ult (wide a.tm) (bin' .add (wide b.tm) (ofBool (2 * w) c.tm))), ← tyOf p t⟩
+  | .scalar (.byteSwap _), [a] =>
+    let .bv w := a.ty | refuse "byteSwap"
+    let k := w / 8
+    let byte (j : Nat) : Tm :=
+      bin' .shl (.op1 (.cast w) (.op1 (.extract (8 * j) 8) a.tm)) (.bvLit w (8 * (k - 1 - j)))
+    pure ⟨(List.range k).foldl (fun acc j => if j == 0 then byte 0 else bin' .or acc (byte j)) (.bvLit w 0), a.ty⟩
+  | .scalar (.select _), [c, x, y] =>
+    pure ⟨.seq x.tm (.seq y.tm (.ite c.tm x.tm y.tm)), x.ty⟩
+  | .scalar (.clz _), [a] =>
+    -- the number of `k < w` with `a < 2^k`
+    let .bv w := a.ty | refuse "clz"
+    pure ⟨sum w ((List.range w).map fun k => ofBool w (ult a.tm (.bvLit w (2 ^ k)))), a.ty⟩
+  | .scalar (.ctz _), [a] =>
+    -- the number of `1 ≤ k ≤ w` with `a mod 2^k = 0`
+    let .bv w := a.ty | refuse "ctz"
+    pure ⟨sum w ((List.range w).map fun k =>
+      ofBool w (.eq (bin' .and a.tm (.bvLit w (2 ^ (k + 1) - 1))) (.bvLit w 0))), a.ty⟩
+  | .ct (.declassify _), [x] => pure x
+  | .ct .ctBool, [c] => pure ⟨ofBool 64 c.tm, .bv 64⟩
+  | .ct (.ctSelect _), [m, a, b] =>
+    match a.ty with
+    | .bv w =>
+      let mask := bin' .sub (.bvLit w 0) (.op1 (.cast w) m.tm)
+      pure ⟨bin' .xor b.tm (bin' .and (bin' .xor a.tm b.tm) mask), a.ty⟩
+    | .bool =>
+      let bit := .eq (.op1 (.extract 0 1) m.tm) (.bvLit 1 1)
+      pure ⟨.ite bit a.tm b.tm, .bool⟩
+    | _ => refuse "ctSelect of vectors"
+  | pr, _ => refuse s!"the primitive {pr.name} (vector and float primitives are not translated; a law over them is tested by `clever test`, not proven)"
+
+mutual
+/-- Does the expression contain a call (of a user function, or of a sequence operation:
+an element, a length, a load), which costs more than a step? -/
+partial def exprCalls : Expr → Bool
+  | .call .. | .ofPlace .. => true
+  | .sliceOp _ _ op _ _ _ => !(op matches .bufNew | .bufLit _ | .bufShare)
+  | .block _ ss r => ss.any stmtCalls || exprCalls r
+  | .ite _ c a b => exprCalls c || exprCalls a || exprCalls b
+  | .cases _ s arms d => exprCalls s || arms.any (fun | .mk _ b => exprCalls b) || (match d with | some e => exprCalls e | none => false)
+  | .binary _ _ _ a b => exprCalls a || exprCalls b
+  | .unary _ _ a | .cast _ _ a | .field _ a _ _ _ | .variantField _ a _ _ => exprCalls a
+  | .tuple _ es | .record _ _ es | .construct _ _ es | .arrayLit _ es | .intrinsic _ _ es
+  | .prim _ _ es => es.any exprCalls
+  | .index .. => true
+  | _ => false
+partial def stmtCalls : Stmt → Bool
+  | .let _ _ _ _ e | .assign _ _ e | .expr _ e | .letTuple _ _ e | .ret _ e => exprCalls e
+  | .forRange _ _ _ lo hi b => exprCalls lo || exprCalls hi || b.any stmtCalls
+  | .while _ c _ b => exprCalls c || b.any stmtCalls
+  | _ => false
+end
+
+mutual
+/-- Is a local bound to a call (which the plain translation would evaluate at every use)? -/
+partial def exprLetsCall : Expr → Bool
+  | .block _ ss r => ss.any stmtLetsCall || exprLetsCall r
+  | .ite _ _ a b => exprLetsCall a || exprLetsCall b
+  | .cases _ s arms d =>
+    exprCalls s || arms.any (fun | .mk _ b => exprLetsCall b) || (match d with | some e => exprLetsCall e | none => false)
+  | _ => false
+partial def stmtLetsCall : Stmt → Bool
+  | .let _ _ _ _ e | .assign _ (.var ..) e => exprCalls e || exprLetsCall e
+  | .expr _ e => exprLetsCall e
+  | .forRange _ _ _ _ _ b | .while _ _ _ b => b.any stmtLetsCall
+  | _ => false
+end
+
 /-- Does a function body need the continuation-passing translation? (a `return` as its last
 statement does not) -/
 def bodyNeedsK (p : Program) : Expr → Bool
@@ -649,6 +744,9 @@ structure Ctx where
   muts : List String := []
   /-- The type of `self`'s result in the kernel (with the `&mut` values). -/
   finalTy : RTy := .unit
+  /-- Share: every block is split at its statements and every loop is a loop function (the
+  translation of a body whose terms grow too large without it). -/
+  share : Bool := false
 
 /-- Where `break` and `return` go in the continuation-passing translation, and the type of
 the term it builds there (a function's result, a loop's, or a law's `Bool`). -/
@@ -695,7 +793,7 @@ def mkJoin (name : String) (resTy : RTy) (withLocals : Bool) (extraTys : List RT
   let b ← body i extras
   checkSize b
   let inner ← get
-  set { inner with env := saved.env, eff := saved.eff,
+  set { inner with env := saved.env, eff := saved.eff, memo := saved.memo,
                    fns := inner.fns.set! i (nm, { arg, ret := resTy, body := b }) }
   pure (i, locals.map (·.1))
 
@@ -712,6 +810,8 @@ mutual
 
 partial def expr (cx : Ctx) (e : Expr) : M TT := do
   let p := cx.prog
+  if e matches .call .. then
+    if let some x := (← get).memo.lookup e then return ← lookupVar x
   match e with
   | .lit t n =>
     match ← tyOf p t with
@@ -890,7 +990,9 @@ partial def expr (cx : Ctx) (e : Expr) : M TT := do
       anyEff := anyEff || !effA.isEmpty
     set { st with env := envR, eff := if anyEff then saved.eff.push effR else saved.eff }
     pure res
-  | _ => refuse "this expression (arrays, slices, heap values and Vec operations are not translated; a law over them is tested by `clever test`, not proven)"
+  | .prim t pr args =>
+    let vs ← args.mapM (expr cx)
+    primE p t pr vs
 
 /-- The value at a place that is read (`&` arguments). -/
 partial def place (cx : Ctx) (pl : Place) : M TT := do
@@ -950,21 +1052,30 @@ partial def fnIndex (cx : Ctx) (name : String) : M Nat := do
     set { outer with env := penv, eff := #[] }
     let cx' : Ctx := { cx with self := some f, selfEnv := penv, muts := muts.map (·.name),
                                finalTy := ret }
-    let bodyTm ← if muts.isEmpty && !bodyNeedsK p body then do
-        for r in f.requires do
-          let c ← expr cx' r.clause
-          pushEff (.assert .bool (← asBool c) .tt)
-        let v ← fnBody cx' body
-        pure (seqs (← get).eff.toList v.tm)
-      else do
-        -- the continuation-passing translation (`exprK`): `return`, loops, `&mut` calls
-        if !f.decreases.isEmpty then
-          for (q, v) in penv do bindVar ("$entry." ++ q) v
-        for r in f.requires do
-          let c ← expr cx' r.clause
-          pushEff (.assert .bool (← asBool c) .tt)
-        let k : K := { resTy := ret, ret := some emit }
-        exprK cx' k body fun v => do emit (← finalOf cx' v)
+    let cps (cx' : Ctx) : M Tm := do
+      -- the continuation-passing translation (`exprK`): `return`, loops, `&mut` calls
+      if !f.decreases.isEmpty then
+        for (q, v) in penv do bindVar ("$entry." ++ q) v
+      for r in f.requires do
+        let c ← expr cx' r.clause
+        pushEff (.assert .bool (← asBool c) .tt)
+      let k : K := { resTy := ret, ret := some emit }
+      exprK cx' k body fun v => do emit (← finalOf cx' v)
+    -- (a body with a local bound to a call is translated with sharing: SPEC-v3 §9.7)
+    let bodyTm ← if !muts.isEmpty || bodyNeedsK p body then cps { cx' with share := exprLetsCall body }
+      else if exprLetsCall body && (body matches .block ..) && sharePlain then cps { cx' with share := true }
+      else
+        tryCatch (do
+          for r in f.requires do
+            let c ← expr cx' r.clause
+            pushEff (.assert .bool (← asBool c) .tt)
+          let v ← fnBody cx' body
+          let t := seqs (← get).eff.toList v.tm
+          checkSize t
+          pure t)
+          fun e =>
+            -- too large: again with sharing
+            if (e.splitOn "more than").length > 1 then cps { cx' with share := true } else throw e
     let inner ← get
     checkSize bodyTm
     set { inner with env := outer.env, eff := outer.eff,
@@ -1175,7 +1286,14 @@ partial def assignPlace (cx : Ctx) (pl : Place) (v : TT) : M Unit := do
     let o ← expr cx off
     let (d, _) ← listElem b.ty
     assignPlace cx base ⟨← spliceTm d b.tm (← idx64 o) v.tm, b.ty⟩
-  | _ => refuse "assignment to a field or a record of a slice"
+  | .field _ base rname _ index =>
+    -- a field of a record reached through a `&mut` parameter or a local (`t.ar[i] = v`):
+    -- the record with that component replaced
+    let b ← place cx base
+    let n ← recordArity cx.prog rname
+    let cs := (List.range n).map fun j => if j == index then v.tm else proj n j b.tm
+    assignPlace cx base ⟨tupleTm cs, b.ty⟩
+  | _ => refuse "assignment to a payload or a record of a slice"
 
 /-- The operations of `SliceOp` on lists (places first, then the arguments). -/
 partial def sliceOpE (cx : Ctx) (t : CTy) (op : SliceOp) (pls : List Place) (args : List Expr)
@@ -1305,7 +1423,8 @@ partial def finalOf (cx : Ctx) (v : TT) : M Tm := do
 
 partial def exprK (cx : Ctx) (k : K) (e : Expr) (kv : TT → M Tm) : M Tm := do
   let p := cx.prog
-  if !exprK? p e then return ← kv (← expr cx e)
+  if !exprK? p e && !(cx.share && (e matches .block .. | .ite .. | .cases ..) && exprLetsCall e) then
+    return ← kv (← expr cx e)
   match e with
   | .block _ ss result =>
     let names := (← get).env.map (·.1)
@@ -1319,14 +1438,26 @@ partial def exprK (cx : Ctx) (k : K) (e : Expr) (kv : TT → M Tm) : M Tm := do
     let s ← expr cx scrut
     record s.tm
     let T ← tyOf p t
-    let armOf : CaseArm → Tm × Expr := fun a => match a with
+    let arms' (s : Tm) := arms.map fun a => match a with
       | .mk vs body =>
-        let cond := match vs.map (fun k => Tm.op1 (.isTag k) s.tm) with
+        let cond := match vs.map (fun k => Tm.op1 (.isTag k) s) with
           | [] => Tm.ff
           | c :: cs => cs.foldl Tm.bor c
         (cond, body)
-    let arms' := arms.map armOf
-    branchesK cx k T arms' dflt kv
+    if exprCalls scrut && (scrut matches .call ..) then
+      -- a call (`f(x)?` reads the payload through the same call): a join point takes its
+      -- value, a hidden local stands for it in the arms
+      let tmp := s!"$scrut{(← get).fns.size}"
+      let (j, ls) ← mkJoin (cx.self.map (·.name) |>.getD "law") k.resTy true [s.ty] fun _ xs => do
+        let v := xs.headD s
+        bindVar tmp v
+        modify fun st => { st with memo := (scrut, tmp) :: st.memo }
+        branchesK cx k T (arms' v.tm) dflt fun r => do
+          modify fun st => { st with memo := st.memo.filter (·.2 != tmp),
+                                     env := st.env.filter (·.1 != tmp) }
+          kv r
+      emit (.call j (← localsTuple ls [s.tm]))
+    else branchesK cx k T (arms' s.tm) dflt kv
   | .call _ _ callee args =>
     if args.any (fun | .val e | .refTemp e => exprK? p e | _ => false) then
       refuse "a loop or `return` in an argument"
@@ -1399,8 +1530,26 @@ partial def stmtsK (cx : Ctx) (k : K) (ss : List Stmt) (next : M Tm) : M Tm := d
   match ss with
   | [] => next
   | s :: rest =>
-    if !stmtK? p s then
+    -- (in this translation every `for` is a loop function: unrolled, a loop whose body
+    -- updates a local from itself grows exponentially)
+    if !stmtK? p s && !(s matches .forRange ..) then
       stmt cx s
+      -- a checkpoint: when the locals' terms grow large, the rest becomes a join point of
+      -- them, so that each is computed once
+      -- (also when a local was just bound to a call: it is computed once, not at every use)
+      let boundCall ← match s with
+        | .let _ n _ _ _ | .assign _ (.var _ n _) _ => do
+          let fns := (← get).fns
+          let v ← lookupVar n
+          pure (mayFailT (fun f => match fns[f]? with
+            | some (nm, _) => totalHelper nm
+            | none => false) v.tm && !(v.tm matches .var _))
+        | _ => pure false
+      if (boundCall ||
+          (← get).env.foldl (fun n (_, v) => n + sizeUpTo 2000 v.tm) 0 > 2000) then
+        let (j, ls) ← mkJoin (cx.self.map (·.name) |>.getD "law") k.resTy true [] fun _ _ =>
+          stmtsK cx k rest next
+        return ← emit (.call j (← localsTuple ls []))
       return ← stmtsK cx k rest next
     match s with
     | .ret _ e =>
@@ -1495,6 +1644,8 @@ partial def loopK (cx : Ctx) (k : K) (forB : Option (String × Nat × TT × TT))
       let bodyTm ← match measure, mw with
         | some m, some w => do
           let mv ← expr cx m
+          -- the measure is evaluated on every pass, also the first (its traps are traps)
+          record mv.tm
           let first ← lookupVar hFirst
           let prev ← lookupVar hPrev
           bindVar hPrev mv

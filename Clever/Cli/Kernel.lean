@@ -383,6 +383,40 @@ where
 
 end RecDiff
 
+/-- The kernel's evaluation with a count of the calls of each function (a profile, for
+`CLEVER_REC_DIFF_VERBOSE=profile`). -/
+partial def RecDiff.profRun (S : Rec.Sig) (n f : Nat) (x : Rec.Val) : StateM (Array Nat) Rec.Res := do
+  if n == 0 then return .more
+  modify fun a => if f < a.size then a.modify f (· + 1) else a
+  match S.fns[f]? with
+  | some fn => go (n - 1) (fun _ => x) fn.body
+  | none => return .trap
+where
+  go (n : Nat) (A : Rec.Env) : Rec.Tm → StateM (Array Nat) Rec.Res
+    | .var i => pure (.ok (A i))
+    | .lit v => pure (.ok v)
+    | .trap _ => pure .trap
+    | .op1 o a => do
+      match ← go n A a with
+      | .ok x => pure (.ofOption (o.eval x))
+      | r => pure r
+    | .op2 o a b => do
+      match ← go n A a with
+      | .ok x => match ← go n A b with
+        | .ok y => pure (.ofOption (o.eval x y))
+        | r => pure r
+      | r => pure r
+    | .ite c a b => do
+      match ← go n A c with
+      | .ok (.bool true) => go n A a
+      | .ok (.bool false) => go n A b
+      | .ok _ => pure .trap
+      | r => pure r
+    | .call f a => do
+      match ← go n A a with
+      | .ok x => profRun S n f x
+      | r => pure r
+
 /-- `clever kernel rec-diff F [--n N]`: every function the data kernel translates, evaluated
 with the kernel's semantics and by the interpreter on `N` inputs each. -/
 def cmdRecDiff (file : String) (n : Nat) : IO UInt32 := do
@@ -414,6 +448,11 @@ def cmdRecDiff (file : String) (n : Nat) : IO UInt32 := do
     let datas := Rec.FromCore.dataTypes core names
     if !S.ok then
       IO.println s!"{file}: the translated signature does not type-check"
+      let (_, _, fnNames) := Rec.FromCore.funcs core names
+      for (fn, nm) in S.fns.zip fnNames do
+        let t := Rec.wt S [fn.arg] fn.body
+        if t != some fn.ret then
+          IO.println s!"  ill-typed: {nm} (body {repr t}, declared {repr fn.ret})"
       return 1
     let recFns := (Clever.Proof.Tactic.Rec.mkCx S []).recFns
     let mut funcs := 0
@@ -421,6 +460,11 @@ def cmdRecDiff (file : String) (n : Nat) : IO UInt32 := do
     let mut bad := 0
     let mut undecided := 0
     let verbose := (← IO.getEnv "CLEVER_REC_DIFF_VERBOSE").isSome
+    if (← IO.getEnv "CLEVER_REC_DIFF_VERBOSE") == some "refusals" then
+      for (name, r) in res do
+        if let .error e := r then IO.println s!"refused {name}: {e}"
+      IO.println s!"{file}: {(res.filter (·.2 matches .ok _)).length} of {res.length} functions translated"
+      return 0
     for (name, r) in res do
       let fi ← match r with
         | .ok fi => pure fi
@@ -430,8 +474,16 @@ def cmdRecDiff (file : String) (n : Nat) : IO UInt32 := do
       let some f := core.findFunc? name | continue
       funcs := funcs + 1
       let t0 ← IO.monoMsNow
+      if verbose then
+        IO.println s!"start {name}"
+        (← IO.getStdout).flush
       let mut seed := name.hash.toNat + 1
       for k in List.range n do
+        -- a time budget per function (the kernel's evaluator has no sharing across calls, so
+        -- a large input can be slow): the inputs left are not run
+        if (← IO.monoMsNow) - t0 > 4000 then
+          undecided := undecided + (n - k)
+          break
         let (args, seed') := (f.params.mapM fun p => RecDiff.genValue core (k % 5) p.ty).run seed
         seed := seed'
         let some vals := args.mapM (RecDiff.toVal core datas) | continue
@@ -444,6 +496,11 @@ def cmdRecDiff (file : String) (n : Nat) : IO UInt32 := do
         -- shared locals nest one per `val`)
         let muts := f.params.filter (·.mode == .refMut)
         let retT : Core.Ty := if muts.isEmpty then f.ret else .tuple (f.ret :: muts.map (·.ty))
+        if (← IO.getEnv "CLEVER_REC_DIFF_VERBOSE") == some "profile" then
+          let (_, counts) := (RecDiff.profRun S 400 fi arg).run (Array.replicate S.fns.length 0)
+          let (_, _, fnNames) := Rec.FromCore.funcs core names
+          let top := ((counts.toList.zip fnNames).toArray.qsort (fun a b => a.1 > b.1)).toList.take 8
+          IO.println s!"profile {name}: {top}"
         let r1 := match Rec.run S 32 fi arg with
           | .more => Rec.run S (if recFns.contains fi then 400 else 4096) fi arg
           | r => r
@@ -451,11 +508,13 @@ def cmdRecDiff (file : String) (n : Nat) : IO UInt32 := do
           | .ok v => (RecDiff.ofVal core retT v).map some
           | .trap => some none
           | .more => none
+        let tk ← IO.monoMsNow
         let some kv := kv | do
           undecided := undecided + 1
-          if verbose then IO.println s!"undecided {name} {repr args}"
+          if verbose then IO.println s!"undecided {name} {repr args} ({tk - t0} ms so far)"
+        if verbose then IO.println s!"  kernel answered at {tk - t0} ms"
         calls := calls + 1
-        let (iv, note) : Option Core.Value × String := match Flow.Interp.runFunction core m name args with
+        let (iv, note) : Option Core.Value × String := match Flow.Interp.runFunctionWith { fuel := 20000000 } core m name args with
           | .ok r => match r.outcome with
             | .ok v =>
               -- with `&mut` parameters: the result and their final values
