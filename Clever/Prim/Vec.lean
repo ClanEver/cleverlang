@@ -744,7 +744,7 @@ def emitC (p : VecPrim) (_wasm : Bool) (dsts args : List String) : Except String
     let base := if hi then n / 2 else 0
     .ok [s!"{d} = __builtin_shufflevector({a}, {a}, {commas ((List.range (n / 2)).map fun i => toString (base + i))});"]
   | .compress, [d, c], [v, k] =>
-    .ok [s!"{c} = (uint64_t)__builtin_popcountll((uint64_t)({k}) & 0xFFFFu);",
+    .ok [s!"{c} = (uint64_t)clv_compress_count[(uint64_t)({k}) & 255] + clv_compress_count[((uint64_t)({k}) >> 8) & 255];",
          s!"{d} = clv_compress16({v}, (uint64_t)({k}));"]
   | _, _, _ => bad
 
@@ -802,8 +802,10 @@ as in simdjson's minifier: each half of the 16-bit mask selects from `clv_compre
 eight indices of its kept lanes, in order, followed by `0x80` (an index beyond the table:
 `TBL` and `PSHUFB` both give 0); the high half's indices get 8 added. The first `TBL`
 packs each half in place; the second, by the row of `clv_compress_join` for the low half's
-count `c`, moves the high half's lanes down to `c ..` and leaves 0 above them. The portable
-arm is a loop over the lanes. -/
+count `c`, moves the high half's lanes down to `c ..` and leaves 0 above them. The counts
+come from `clv_compress_count` (the population count of a byte: one load instead of a
+move to a vector register, `CNT`, `ADDV` and a move back). The portable arm is a loop over
+the lanes. -/
 def compressHelper : List String :=
   let thin (b : Nat) : String :=
     let kept := (List.range 8).filter fun i => (b >>> i) % 2 == 1
@@ -818,8 +820,12 @@ def compressHelper : List String :=
     xs.zipIdx.map fun (x, i) => if i + 1 == xs.length then x else x ++ ","
   let thinRows := (List.range 32).map fun r =>
     "  " ++ commas ((List.range 8).map fun c => thin (8 * r + c))
+  let countRows := (List.range 16).map fun r =>
+    "  " ++ commas ((List.range 16).map fun c => toString ((Nat.toDigits 2 (16 * r + c)).filter (· == '1')).length)
   [s!"static const uint64_t clv_compress_thin[256] __attribute__((unused, aligned(64))) = \{"] ++
   rows thinRows ++ ["};",
+   s!"static const uint8_t clv_compress_count[256] __attribute__((unused, aligned(64))) = \{"] ++
+  rows countRows ++ ["};",
    s!"static const uint8_t clv_compress_join[9][16] __attribute__((unused, aligned(16))) = \{"] ++
   rows ((List.range 9).map join) ++ ["};",
    s!"{inl} {cTy .w8 16} clv_compress16({cTy .w8 16} v, uint64_t k) \{",
@@ -827,12 +833,12 @@ def compressHelper : List String :=
    "  uint64_t lo = clv_compress_thin[k & 255];",
    "  uint64_t hi = clv_compress_thin[(k >> 8) & 255] + 0x0808080808080808ull;",
    "  uint8x16_t t = vqtbl1q_u8((uint8x16_t)v, vcombine_u8(vcreate_u8(lo), vcreate_u8(hi)));",
-   s!"  return ({cTy .w8 16})vqtbl1q_u8(t, vld1q_u8(clv_compress_join[__builtin_popcountll(k & 255)]));",
+   s!"  return ({cTy .w8 16})vqtbl1q_u8(t, vld1q_u8(clv_compress_join[clv_compress_count[k & 255]]));",
    "#el" ++ ssse3If.drop 1,
    "  uint64_t lo = clv_compress_thin[k & 255];",
    "  uint64_t hi = clv_compress_thin[(k >> 8) & 255] + 0x0808080808080808ull;",
    "  __m128i t = _mm_shuffle_epi8((__m128i)v, _mm_set_epi64x((long long)hi, (long long)lo));",
-   s!"  return ({cTy .w8 16})_mm_shuffle_epi8(t, _mm_loadu_si128((const __m128i *)clv_compress_join[__builtin_popcountll(k & 255)]));",
+   s!"  return ({cTy .w8 16})_mm_shuffle_epi8(t, _mm_loadu_si128((const __m128i *)clv_compress_join[clv_compress_count[k & 255]]));",
    "#else",
    s!"  {cTy .w8 16} r = \{0};",
    "  int c = 0;",

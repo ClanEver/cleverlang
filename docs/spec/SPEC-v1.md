@@ -868,7 +868,9 @@ each byte of the mask selects from a 256-entry table the eight indices of its ke
 followed by `0x80` (beyond the table, so `TBL` gives 0), the high byte's with 8 added, and
 the first `TBL` packs each half of `v` in place; the second, by a row chosen by the low
 byte's count, moves the high half's lanes down next to the low half's and gives 0 above
-them. The count is `__builtin_popcountll` of the low 16 bits (NEON `CNT` and `ADDV`). On x86
+them. The count, and the low byte's count that picks the row, are loads from a 256-entry
+table of byte population counts (one load each, instead of `CNT` and `ADDV` and two moves
+between register files; measured on `bench/json`'s minifier). On x86
 with SSSE3 the same tables drive two `PSHUFB`, whose rule for an index with the top bit
 set is the same 0. Elsewhere, and with `-DCLEVER_NO_HW`, it is a loop over the lanes. The
 targets without vectors compare the running count of kept lanes below each lane with each
