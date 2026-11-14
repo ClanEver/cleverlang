@@ -49,8 +49,8 @@ compares optimized code against an unoptimized oracle.
   scalar helpers are flattened callee first (`inlineScalars`, at most 48 Flow instructions),
   `zext(c) * y` becomes `select c y 0`, and small speculatable `ite`s are if-converted with
   their trap guards re-guarded (`ifConvert`). See
-  [PERF.md](../perf/PERF.md#the-two-wasm-routes). These steps serve the direct emitter
-  (`clever wasm --direct`), the reference path; the default `clever wasm` goes through LLVM.
+  [PERF.md](../perf/PERF.md#the-two-wasm-routes). They were written for the direct wasm emitter,
+  removed on 2026-11-14; `clever wasm` goes through LLVM.
 - **C only: scheduling** (`Flow/Sched.lean`, SPEC-v2 §6, after `Optimize` and before
   `Legalize`): list scheduling of each straight-line region by latency height, interleaving
   independent chains; inlined calls move whole. Every reordered function is checked by an

@@ -37,7 +37,7 @@ Requirements:
 - clang (Apple clang or Homebrew LLVM). `clever wasm` and the `wasm` test
   target need a clang with the wasm32 target and `wasm-ld` (Homebrew `llvm`
   and `lld`; tested with clang 23.1.4), found automatically or given by
-  `CLEVER_CC`. `clever wasm --direct` needs no clang.
+  `CLEVER_CC`.
 - Node 24, to run wasm.
 - Python 3.9+, for the test tools.
 - Optional: wabt (`wasm-validate`, `wasm-objdump`) for the wasm unit tests,
@@ -56,7 +56,6 @@ clever check F.clv                         # parse, elaborate, ownership check
 clever run F.clv fn args...                # run in the reference interpreter
 clever c F.clv -o out.c                    # C (build with clang -std=c11 -O3)
 clever wasm F.clv -o out.wasm              # wasm through wasm32 C + clang (CLEVER_CC)
-clever wasm F.clv -o out.wasm --direct     # wasm by the reference emitter, no clang
 clever wasm-c F.clv -o out.c               # the wasm32 C that `clever wasm` links
 clever js F.clv -o out.mjs                  # an ES module (32-bit limbs; SPEC-v3 §11.2)
 clever lean F.clv -o Model.lean [--calls CALLS]   # Lean model with laws as theorems

@@ -22,8 +22,8 @@ multiply, which wasm32 only has as the runtime call `__multi3`), self-contained
 `memcpy`/`memmove`/`memset`/`__multi3` definitions (LLVM still calls `__multi3` for the
 multiplies it introduces itself), and wasm export / import names as `export_name` /
 `import_module` + `import_name` attributes on mangled C names. With `-mmultivalue` and the
-experimental-mv ABI the linked module has the direct backend's wasm ABI
-(`Clever.Backend.Wasm`).
+experimental-mv ABI the linked module has Clever's wasm ABI (tools/README.md: U128 as an
+`(lo, hi)` `i64` pair, multi-value results).
 
 ## C ABI (also written as a comment at the top of every generated file)
 * `bv 1` ↦ `bool` (0/1), `bv 8/16/32/64` ↦ `uint8_t … uint64_t`, `bv 128` ↦ `clv_u128`
@@ -82,7 +82,7 @@ inductive Dialect where
   /-- Hosted C11 for a 64-bit target, from a module legalized for `Target.c`. -/
   | native
   /-- Freestanding C11 for `clang --target=wasm32`, from a module legalized for `Target.wasm`
-  (no 128-bit values), with the wasm ABI of `Clever.Backend.Wasm`. -/
+  (no 128-bit values), with Clever's wasm ABI. -/
   | wasm32
   deriving BEq, Repr, Inhabited
 
@@ -972,7 +972,7 @@ def wasm32AbiComment (exports : List String) (imports : List String) : List Stri
    " * Freestanding C for clang --target=wasm32 -mcpu=mvp -mmultivalue",
    " * -Xclang -target-abi -Xclang experimental-mv (`clever wasm` adds the rest).",
    " * The module was legalized for wasm, so it has no 128-bit values and no runtime helpers;",
-   " * the linked module has the wasm ABI of the direct backend (Clever.Backend.Wasm):",
+   " * the linked module has Clever's wasm ABI:",
    " *   Bool, U8, U16, U32 -> i32; U64 -> i64; U128 -> (lo, hi) i64 pair, a U128 result is",
    " *   two i64 results (multi-value: struct clv_ret_... under the experimental-mv ABI);",
    " *   arrays and records -> i32 pointer into the exported memory; an aggregate result is",

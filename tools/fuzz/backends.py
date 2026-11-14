@@ -12,20 +12,19 @@ Targets (all compared with the reference interpreter, which is compared with the
           emitted C shows up as `ERROR exit N`, not as a trap)
   wasm    `clever wasm` (the default LLVM route: wasm32 C linked by clang) + Node
           (tools/wasm_run.mjs)
-  wasm-direct  `clever wasm --direct` (the reference wasm emitter) + Node, the same harness
   lean    (optional, not in the default set: ~2 s per program) `clever lean --calls` +
           `lake env lean`; the Lean model is emitted from Core, so it is independent of
           Lower / Legalize. Compared exactly with the interpreter, like `interp`.
 
-Optimizer targets (OPT_TARGETS, `fuzz.py --targets opt`): c0, c2, csan, wasm and
-wasm-direct above compile with Flow.Optimize on (the default); these add the unoptimized builds and the
+Optimizer targets (OPT_TARGETS, `fuzz.py --targets opt`): c0, c2, csan and wasm
+above compile with Flow.Optimize on (the default); these add the unoptimized builds and the
 optimized Flow itself:
 
-  c0n c2n wasmn wasm-directn  the same as c0 / c2 / wasm / wasm-direct with `--no-opt`
+  c0n c2n wasmn  the same as c0 / c2 / wasm with `--no-opt`
   iopt    `clever run --target c`: the interpreter runs the Flow the C backend prints
           (loops expanded, optimized). Compared exactly with `interp`, trap reasons
           included, so a trap the optimizer drops, adds or reorders shows up by name.
-  iwopt   `clever run --target wasm`: the same for the wasm Flow of the direct emitter
+  iwopt   `clever run --target wasm`: the same for the wasm-legalized Flow
           (optimized, legalized to i32/i64, folded again).
 
 V2 targets (V2_TARGETS, `fuzz.py --targets v2`) add `ielide` / `iwelide`: `clever run
@@ -55,27 +54,25 @@ CLEVER = os.environ.get("CLEVER", os.path.join(ROOT, ".lake", "build", "bin", "c
 CC = os.environ.get("CC", "clang")
 NODE = os.environ.get("NODE", "node")
 LAKE = os.environ.get("LAKE", os.path.join(os.path.expanduser("~"), ".elan", "bin", "lake"))
-ALL_TARGETS = ("interp", "ispec", "c0", "c2", "csan", "wasm", "wasm-direct")
-OPT_TARGETS = ("interp", "ispec", "iopt", "iwopt", "c0", "c2", "csan", "wasm", "wasm-direct",
-               "c0n", "c2n", "wasmn", "wasm-directn")
+ALL_TARGETS = ("interp", "ispec", "c0", "c2", "csan", "wasm")
+OPT_TARGETS = ("interp", "ispec", "iopt", "iwopt", "c0", "c2", "csan", "wasm",
+               "c0n", "c2n", "wasmn")
 # wasm targets: name -> extra `clever wasm` flags. A failing compile is reported under
 # the stage "clever wasm" + flags.
-WASM_TARGETS = {"wasm": [], "wasmn": ["--no-opt"],
-                "wasm-direct": ["--direct"], "wasm-directn": ["--direct", "--no-opt"]}
+WASM_TARGETS = {"wasm": [], "wasmn": ["--no-opt"]}
 WASM_STAGE = {t: " ".join(["clever wasm"] + f) for t, f in WASM_TARGETS.items()}
 C_FLAGS = {"c0": ["-O0"], "c2": ["-O2"],
            "csan": ["-O1", "-fsanitize=address,undefined", "-fno-sanitize-recover=all",
                     "-fno-omit-frame-pointer"],
            "c0n": ["-O0"], "c2n": ["-O2"]}
-NO_OPT = {"c0n", "c2n", "wasmn", "wasm-directn"}
+NO_OPT = {"c0n", "c2n", "wasmn"}
 # `clever run --target T` targets: the interpreter on the optimized Flow of target T.
 FLOW_INTERP = {"ispec": ["--interp=check"],
                "iopt": ["--target", "c"], "iwopt": ["--target", "wasm"],
                "ielide": ["--target", "c", "--check-elisions"],
                "iwelide": ["--target", "wasm", "--check-elisions"]}
 # `fuzz.py --targets v2` (with `--profile v2`): the optimizer's removals checked as assumptions
-V2_TARGETS = ("interp", "ispec", "iopt", "iwopt", "ielide", "iwelide", "c0", "c2", "csan", "wasm",
-              "wasm-direct")
+V2_TARGETS = ("interp", "ispec", "iopt", "iwopt", "ielide", "iwelide", "c0", "c2", "csan", "wasm")
 NATIVE = ("c0", "c2", "csan", "c0n", "c2n") + tuple(WASM_TARGETS)
 EXACT = ("lean", "ispec", "iopt", "iwopt", "ielide", "iwelide")
 

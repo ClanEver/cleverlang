@@ -6,7 +6,7 @@ import Clever.Trust.Report
 # Clever.Cli.Trust — `clever trust`, `clever hash`, `--trust-report` (SPEC-v3 §6.1, §6.4)
 
     clever hash F.clv        name sha256:<code> spec sha256:<spec>, one line per definition
-    clever trust F.clv [--target c|wasm|wasm-direct] [--use-proofs M] [--json] [--no-env]
+    clever trust F.clv [--target c|wasm] [--use-proofs M] [--json] [--no-env]
                        [--no-opt] [--opt-off P1,..] [--check-elisions]
     clever c F.clv ... --trust-report R [--no-env]
     clever wasm F.clv -o F.wasm ... --trust-report R [--no-env]
@@ -27,7 +27,7 @@ open Clever.Trust
 
 def usage : List String :=
   ["clever hash F",
-   "clever trust F [--target c|wasm|wasm-direct] [--use-proofs M] [--json] [--no-env] [--no-opt]",
+   "clever trust F [--target c|wasm] [--use-proofs M] [--json] [--no-env] [--no-opt]",
    "clever c F ... --trust-report R [--no-env]   (also clever wasm; R.json for JSON)"]
 
 /-- The value of option `name` and the remaining arguments. -/
@@ -132,10 +132,10 @@ def cmdTrust (args : List String) : IO UInt32 := do
   let (noOpt, args) := takeFlag "--no-opt" args
   let (ce, args) := takeFlag "--check-elisions" args
   let [file] := args
-    | IO.eprintln "usage: clever trust F [--target c|wasm|wasm-direct] [--use-proofs M] [--json] [--no-env]"
+    | IO.eprintln "usage: clever trust F [--target c|wasm] [--use-proofs M] [--json] [--no-env]"
       return 2
   let some route := (t.getD "c") |> Route.ofString?
-    | IO.eprintln s!"clever trust: unknown target {t.getD ""} (c, wasm, wasm-direct)"; return 2
+    | IO.eprintln s!"clever trust: unknown target {t.getD ""} (c, wasm)"; return 2
   let o : Opts := { route, manifest := m, json, noEnv, optimize := !noOpt, checkElisions := ce,
                     optOff := ((off.getD "").splitOn ",").filter (· != ""), host }
   match ← makeReport file o with
@@ -160,7 +160,7 @@ def withReport (argv : List String) (k : List String → IO UInt32) : IO UInt32 
     | IO.eprintln "clever: --trust-report needs a path"; return 2
   let route ← match rest.head? with
     | some "c" => pure Route.c
-    | some "wasm" => pure (if rest.contains "--direct" then Route.wasmDirect else Route.wasmC)
+    | some "wasm" => pure Route.wasmC
     | _ => IO.eprintln "clever: --trust-report is an option of `clever c` and `clever wasm`"; return 2
   let code ← k rest
   if code != 0 then return code

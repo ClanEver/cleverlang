@@ -2,9 +2,9 @@
 
 Known-answer tests for the primitives in `lib/crypto/`. `tests/run.sh` runs them with the
 rest of the differential suite: for `lib/crypto/NAME.clv` the calls in
-`tests/crypto/NAME.expect` run on every target (interpreter, C, wasm, wasm-direct, Lean
+`tests/crypto/NAME.expect` run on every target (interpreter, C, wasm, JS, Lean
 model) and the calls in `tests/crypto/NAME.native.expect`, which are too many or too long
-for the interpreter, on C and both wasm routes only.
+for the interpreter, on C and wasm only.
 
 Expected values never come from Clever (SPEC-v1 §1.2 rule 5). Each `NAME_ref.py` holds the
 published vectors, an independent Python model of the primitive, and writes the `.expect`

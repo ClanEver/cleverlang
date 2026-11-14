@@ -8,7 +8,7 @@ import Clever.Trust.Legalize
 /-!
 # Clever.Trust.Report — the per-build trust report (SPEC-v3 §6.1)
 
-`clever trust F.clv [--target c|wasm|wasm-direct] [--use-proofs M] [--json] [--no-env]`,
+`clever trust F.clv [--target c|wasm] [--use-proofs M] [--json] [--no-env]`,
 and the same report written by `clever c` / `clever wasm` with `--trust-report PATH`
 (JSON when `PATH` ends in `.json`).
 
@@ -47,25 +47,23 @@ open Clever.Backend.LeanModel (modelParts)
 
 /-! ## Routes and builds -/
 
-/-- What a report is about: the native C route, the LLVM wasm route (the consensus route,
-SPEC-v3 §0.4) or the frozen direct wasm emitter. -/
+/-- What a report is about: the native C route or the LLVM wasm route (the consensus route,
+SPEC-v3 §0.4). -/
 inductive Route where
-  | c | wasmC | wasmDirect
+  | c | wasmC
   deriving BEq, Inhabited
 
 def Route.ofString? : String → Option Route
   | "c" => some .c
   | "wasm" | "wasm-c" => some .wasmC
-  | "wasm-direct" => some .wasmDirect
   | _ => none
 
 def Route.name : Route → String
-  | .c => "c" | .wasmC => "wasm-c" | .wasmDirect => "wasm-direct"
+  | .c => "c" | .wasmC => "wasm-c"
 
 def Route.describe : Route → String
   | .c => "c (native; C printed for the host's C compiler)"
   | .wasmC => "wasm-c (consensus route, SPEC-v3 §0.4: wasm32 C linked by clang/LLVM)"
-  | .wasmDirect => "wasm-direct (the frozen reference emitter, SPEC-v3 §0.4)"
 
 /-- A build plus the module as it was before legalization (for the rewrite accounting of
 §6.2). -/
@@ -74,16 +72,13 @@ structure Build where
   preLegal : Flow.Module
 
 /-- The build a route compiles: the same passes as `Driver.compileC`,
-`Driver.compileWasmC` and `Driver.compileWasm`, keeping what the report needs. -/
+`Driver.compileWasmC`, keeping what the report needs. -/
 def build (core : Core.Program) (r : Route) (optimize : Bool)
     (proven : List (String × Nat × String)) (opts : Flow.Optimize.Options) :
     Except String Build := do
   match r with
   | .c =>
     let b ← Driver.buildFlow core .c optimize proven opts
-    pure { built := b, preLegal := b.module }
-  | .wasmDirect =>
-    let b ← Driver.buildFlow core .wasm optimize proven opts
     pure { built := b, preLegal := b.module }
   | .wasmC =>
     -- `Driver.toFlowWasmC`, with the optimizer's log
@@ -403,7 +398,6 @@ def rows (i : Input) (statuses : List (String × String × List String)) : List 
   let leg := match i.route with
     | .c => []
     | .wasmC => Legalize.uses false i.build.preLegal
-    | .wasmDirect => Legalize.uses true i.build.preLegal
   let withLemma := leg.filter (·.lemma.isSome)
   unless withLemma.isEmpty do
     rs := add { sec := "proven", label := "legalization",
@@ -450,11 +444,10 @@ def rows (i : Input) (statuses : List (String × String × List String)) : List 
     ["Effects", "Secrecy"] ++ (if par then ["ParOutline"] else []) ++
     ["Ownership", "Moves"] ++ (if insts.isEmpty then [] else ["Mono"]) ++ ["Lower"] ++
     (if i.optimize then ["Optimize (" ++ (if tv.any (!·.inlining) then "inlining in some functions, " else "") ++
-      (if i.route == .wasmDirect then "if-conversion, " else "") ++
       "loop expansion in Lower: not validated)"] else []) ++
     (if built.sched.isEmpty then [] else ["Sched"]) ++ ["Legalize"] ++
     [match i.route with
-     | .c => "C printer" | .wasmC => "C printer (wasm32)" | .wasmDirect => "wasm emitter"]
+     | .c => "C printer" | .wasmC => "C printer (wasm32)"]
   rs := add { sec := "tested", label := "passes",
               text := ", ".intercalate passes ++ " (differential: interp, c, wasm, lean)",
               items := passes.map .str } rs
@@ -543,7 +536,6 @@ def rows (i : Input) (statuses : List (String × String × List String)) : List 
       | some (p, h) => s!"{p} sha256:{h}"
       | none => "the linker clang runs (identity left out: --no-env)"
     tr := tr ++ [("clang/LLVM", ccText ++ " (not validated: SPEC-v3 §6.8)"), ("wasm-ld", ldText)]
-  | .wasmDirect => pure ()
   let runtimes := (if heap then [if i.host.trapReturn || i.host.heapHost then "clever_heap_host.h" else "clever_heap.h"] else []) ++ (if par then ["clever_rt.c"] else [])
   unless runtimes.isEmpty do
     tr := tr ++ [("runtimes", ", ".intercalate runtimes)]

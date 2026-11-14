@@ -3,12 +3,11 @@
 
 Sources: examples/poseidon2.clv (canonical field elements) and examples/poseidon2_lazy.clv
 (noncanonical words, proven field laws); more with `--variant name=path.clv`.
-Every Clever source is built four ways:
+Every Clever source is built three ways:
   * native `c-O3`:    `clever c` + clang -O3 (the plain build);
   * native `c-it100`: the same C with -O3 -mllvm -inline-threshold=100 (a tuned build,
                       reported separately because Rust is not tuned to match);
   * `wasm`:           `clever wasm` (the default LLVM route, its default flags);
-  * `wasm-direct`:    `clever wasm --direct` (the reference emitter).
 Rust is bench/poseidon2/rust (Plonky3 p3-goldilocks 0.8.0), its release profile with no extra
 flags, as a static library linked into the same C bench driver (native) and as a
 wasm32-unknown-unknown module (wasm).
@@ -92,8 +91,6 @@ def main():
             native.append((f"{name}.{tag}", exe))
         run([compiler, "wasm", src, "-o", dest / "llvm.wasm"], wasm_env)
         wasm.append((f"{name}.wasm", dest / "llvm.wasm"))
-        run([compiler, "wasm", src, "--direct", "-o", dest / "direct.wasm"])
-        wasm.append((f"{name}.wasm-direct", dest / "direct.wasm"))
 
     manifest = ROOT / "bench/poseidon2/rust/Cargo.toml"
     target = out / "rust" / "target"

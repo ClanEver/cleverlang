@@ -3,8 +3,7 @@
 # answers in tests/crypto/, see tests/crypto/README.md) and fixed fuzz regression
 # (tests/fuzz/regressions/*.clv not listed in its OPEN file) through the interpreter
 # (`clever run`), the C path (`clever c` + clang + generated driver), the wasm path
-# (`clever wasm`, the LLVM route, + Node), the reference wasm emitter
-# (`clever wasm --direct` + Node), the JS printer (`clever js` + Node, SPEC-v3 §11.2) and the
+# (`clever wasm`, the LLVM route, + Node), the JS printer (`clever js` + Node, SPEC-v3 §11.2) and the
 # Lean model (`clever lean --calls` + `lake env lean`),
 # compared with the .expect / .err files, the Poseidon2 reference vectors and the Rust
 # oracle. Prints a table; exits nonzero on any mismatch.
@@ -22,9 +21,9 @@
 #   tests/run.sh --jobs 12            # child processes of the differential run (default:
 #                                     # all cores); sections run --section-jobs at a time (6)
 #   tests/run.sh goldilocks u128      # only programs whose name contains these
-#   tests/run.sh --targets interp     # one target (interp,c,wasm,wasm-direct,js,lean)
+#   tests/run.sh --targets interp     # one target (interp,c,wasm,js,lean)
 #   tests/run.sh -v                   # list every failing call
-#   tests/run.sh --no-opt             # c / wasm / wasm-direct without the Flow optimizer
+#   tests/run.sh --no-opt             # c / wasm without the Flow optimizer
 #   tests/run.sh --interp-max-perms 10   # longer Poseidon2 chains in the interpreter too
 #
 # Environment: CC (default clang), NODE (default node), LAKE (default lake), CLEVER_CC

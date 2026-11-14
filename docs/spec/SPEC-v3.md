@@ -194,6 +194,14 @@ builds". The user has frozen that emitter (SPEC-v2 §0.3 rule 7). The two cannot
 `DESIGN.md` §5, §8, §14 and `ROADMAP.md` (Gate 3, risks) are updated in the same commit as
 this file to say so.
 
+**Amendment (2026-11-14, user decision): the direct emitter is removed.** It was a
+distraction: no feature needed it, and as a differential oracle it duplicated the wasm-c
+route at the cost of a seventh target on every program. `Clever/Backend/Wasm.lean`,
+`clever wasm --direct`, `clever trust --target wasm-direct`, the `wasm-direct` target of
+`tools/difftest.py` and the fuzzer, and `tests/wasm/` are deleted (git history keeps them).
+The wasm-direct rows of the tables in this file and in SPEC-v1/v2 are history. The Flow
+target `.wasm` and its legalizer stay: wasm-c is legalized for it (`Legalize.legalizeWasmC`).
+
 ### 0.5 Owner keys
 
 | Key | Builds | Wave |

@@ -77,7 +77,7 @@ def main():
         run([compiler, "c", source, *flags, "-o", dest / "program.c"])
         run([args.cc, "-std=c11", "-O3", "-c", dest / "program.c", "-o", dest / "program.o"])
         run([args.cc, "-std=c11", "-O2", "-w", harness, dest / "program.o", "-o", dest / "bench"])
-        run([compiler, "wasm", source, "--direct", *flags, "-o", dest / "program.wasm"])
+        run([compiler, "wasm", source, *flags, "-o", dest / "program.wasm"])
         spec = {"wasm": str(dest / "program.wasm"), "sigs": {FN: sig.json()},
                 "calls": [[FN, [str(args.n)]]], "bench": True, "reps": 1}
         (dest / "spec.json").write_text(json.dumps(spec))

@@ -233,7 +233,8 @@ input half. Without the `asm`, LLVM recognizes the textbook expansion, folds it 
 multiplies stay inline. No trap check is involved in this; it only changes how one
 arithmetic operation is lowered.
 
-`clever wasm F --direct -o out.wasm` is Clever's own binary emitter. It needs no clang, has
+(Removed on 2026-11-14: the direct emitter and `--direct` no longer exist; this section
+records what it measured.) `clever wasm F --direct -o out.wasm` was Clever's own binary emitter. It needs no clang, has
 the same exports, imports, ABI and feature set, and is the **reference path**: it is kept
 correct and tested on every program, and it is not where tuning effort goes. Five wasm-only
 optimizer steps were added to it before the LLVM route existed (scalar helper flattening,
@@ -340,5 +341,5 @@ Findings from those investigations that still hold:
   machine code (27,416 against 4,236 bytes of `__text`).
 
 Older scripts that produced these numbers remain in `tools/`
-(`bench_optimizer.py`, `bench_lazy_field.py`, `bench_wasm_backends.py`,
+(`bench_optimizer.py`, `bench_lazy_field.py`,
 `rust-baseline/bench.sh`); new claims should come from `bench/poseidon2/bench_perf.py`.

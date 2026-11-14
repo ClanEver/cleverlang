@@ -16,7 +16,6 @@ import Clever.Flow.Sched
 import Clever.Flow.Interp
 import Clever.Flow.InterpFast
 import Clever.Backend.C
-import Clever.Backend.Wasm
 import Clever.Backend.LeanModel
 import Clever.Backend.WGSL
 import Clever.Backend.Js
@@ -710,12 +709,6 @@ The `__int128` C route was fastest with `-O3 -mllvm -inline-threshold=100`. On t
 plain `-O3` ties on noncanonical Poseidon2 and is 9-13% faster on canonical Poseidon2, at the
 same size (docs/perf/PERF.md). -/
 def wasmCOptFlags : List String := ["-O3"]
-
-def compileWasm (src : String) (optimize : Bool := true)
-    (proven : List (String × Nat × String) := []) (opts : Flow.Optimize.Options := {}) :
-    Except String ByteArray := do
-  let core ← frontend src
-  Backend.Wasm.emitWasm (← toFlow core .wasm optimize proven opts)
 
 /-- `clever metal`: the host C with the launch stubs appended. Link it with
 `runtime/clever_metal.m` (`-fobjc-arc -framework Metal -framework Foundation`). -/

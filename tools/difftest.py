@@ -20,26 +20,22 @@ the open regressions listed in tests/fuzz/regressions/OPEN, whose bug is not fix
                 scalar, Unit, a tuple or an array (records stay interpreter-only);
       - wasm:   `clever wasm` (the default LLVM route: wasm32 C linked by clang) + Node
                 (tools/wasm_run.mjs), the same exports;
-      - wasm-direct: `clever wasm --direct` (the reference emitter) + Node, the same
-                harness and ABI as wasm;
       - js:     `clever js` (SPEC-v3 §11.2, the module legalized for w32) + Node, the same
                 harness (tools/wasm_run.mjs with the w32 ABI); traps must give the
                 interpreter's reason exactly;
-    both wasm modules are first checked with `wasm-validate` (WABT) restricted to MVP plus
+    the wasm module is first checked with `wasm-validate` (WABT) restricted to MVP plus
     multi-value, when it is installed;
       - lean:   `clever lean --calls` + `lake env lean`: the Lean model must check (laws
                 proved, `sorry` only on the laws it reports as unproved, no other
                 diagnostics) and its `#eval` of every call must print exactly the expected
                 block, trap reasons included;
-    on c / wasm / wasm-direct an expected `trap: ...` only has to trap (the reason is
+    on c / wasm an expected `trap: ...` only has to trap (the reason is
     interpreter-only), and only the signal of `__builtin_trap()` / a wasm `unreachable`
     counts: any other crash is an ERROR. Programs that take buffers are also built with
     ASan + UBSan, and programs with assumptions with `-DCLEVER_CHECK_ASSUMES`; programs
     with a guard the linear engine removed are also built with `clever c --check-elisions`
-    (every such removal kept as a checked assumption, SPEC-v2 §1.7); a
-    wasm-direct build that fails with "not supported by the reference wasm emitter" is a
-    skip (SPEC-v1 §2 F6).
-c and both wasm routes are compiled with the Flow optimizer (the default); `--no-opt` passes
+    (every such removal kept as a checked assumption, SPEC-v2 §1.7).
+c and wasm are compiled with the Flow optimizer (the default); `--no-opt` passes
 `--no-opt` to `clever c` / `clever wasm` instead, so both pipelines can be checked against the same
 unoptimized interpreter. The interpreter and the Lean model are never optimized.
 examples/poseidon2.clv and the noncanonical variant examples/poseidon2_lazy.clv are also
@@ -76,7 +72,7 @@ import jobserver  # noqa: E402
 MVP_MULTIVALUE = ["--disable-bulk-memory", "--disable-sign-extension", "--disable-mutable-globals",
                   "--disable-saturating-float-to-int", "--disable-reference-types",
                   "--disable-simd", "--disable-tail-call"]
-TARGETS = ["interp", "interp-spec", "c", "wasm", "wasm-direct", "js", "lean"]
+TARGETS = ["interp", "interp-spec", "c", "wasm", "js", "lean"]
 # Not run by default: the interpreter on the Flow `clever js` prints (legalized for w32,
 # SPEC-v3 §11.2 interp row), so the 32-bit limb rewrites are tested in the reference
 # semantics, trap reasons included (tests/js/run.sh).
@@ -207,8 +203,6 @@ def native_expect(text):
 # Programs also built with ASan + UBSan (SPEC-v1 §2 F6): the features that take buffers.
 SANITIZED = ("sl_", "vec_", "req_", "par_", "tup_", "carry_", "view_", "heap_", "mem_limit_")
 SANITIZE = ["-fsanitize=address,undefined", "-fno-sanitize-recover=all"]
-# A target that fails to compile with this text is skipped, not failed (SPEC-v1 §2 F6).
-REFERENCE_ONLY = "not supported by the reference wasm emitter"
 # Traps the Lean model does not model (SPEC-v3 §2.5): those calls are skipped there.
 RESOURCE_TRAPS = ("trap: out of memory", "trap: stack overflow")
 # Interpreter calls per `clever run --calls` process, at least (a program's calls are split in
@@ -494,24 +488,19 @@ class Runner:
                 cell.add(got == w, f"{fn} {' '.join(args)}{tag}: want {short(w, 120)!r}, "
                                    f"got {short(got, 120)!r}")
 
-    # -- wasm (the default LLVM route, or the reference emitter with direct)
-    def wasm(self, name, src, sigs, calls, cell, direct=False):
-        tag = ".direct" if direct else ""
-        wfile = os.path.join(self.out, name + tag + ".wasm")
-        extra = ["--direct"] if direct else []
-        # `-g` is the C route's; the reference emitter builds the same unoptimized Flow
-        flags = ["--no-opt"] if direct and self.o.debug_info else self.flags
-        code, so, se = sh([self.o.clever, "wasm", src, *flags, *extra, "-o", wfile])
-        if code == 1 and direct and REFERENCE_ONLY in se:
-            return cell.skip(short(se))
+    # -- wasm (the LLVM route: wasm32 C linked by clang)
+    def wasm(self, name, src, sigs, calls, cell):
+        tag = ""
+        wfile = os.path.join(self.out, name + ".wasm")
+        code, so, se = sh([self.o.clever, "wasm", src, *self.flags, "-o", wfile])
         if code != 0:
-            return cell.err(f"clever wasm{' --direct' if direct else ''}: {short(se or so)}")
+            return cell.err(f"clever wasm: {short(se or so)}")
         if self.wasm_validate:
             # a module that holds a `Vec` is built with -msimd128 (SPEC-v1 §7.4); every
             # other module must stay MVP plus multi-value
             feats = MVP_MULTIVALUE
             # (the whole build: a package program reaches `Vec`s through its imports)
-            if not direct and "Vec<" in clvsig.load_source(src):
+            if "Vec<" in clvsig.load_source(src):
                 feats = [f for f in feats if f != "--disable-simd"]
             code, so, se = sh([self.wasm_validate, *feats, wfile])
             if code != 0:
@@ -535,9 +524,6 @@ class Runner:
             got = sigs[fn].native_got(lines[i]) if i < len(lines) else f"<missing> {short(se, 200)}"
             w = native_expect(want)
             cell.add(got == w, f"{fn} {' '.join(args)}: want {short(w, 120)!r}, got {short(got, 120)!r}")
-
-    def wasm_direct(self, name, src, sigs, calls, cell):
-        return self.wasm(name, src, sigs, calls, cell, direct=True)
 
     # -- JS (SPEC-v3 §11.2): the ES module `clever js` prints, run by Node
     def js(self, name, src, sigs, calls, cell):
@@ -720,9 +706,9 @@ def main(argv):
                          "and the Lean model")
     ap.add_argument("--debug-info", action="store_true",
                     help="compile c / wasm / js with `-g` (SPEC-v3 §6.6: #line, DWARF, source "
-                         "maps; unoptimized Flow), wasm-direct with `--no-opt`")
+                         "maps; unoptimized Flow)")
     ap.add_argument("--no-opt", action="store_true",
-                    help="compile c / wasm / wasm-direct with `--no-opt` (unoptimized Flow)")
+                    help="compile c / wasm with `--no-opt` (unoptimized Flow)")
     ap.add_argument("--tier", choices=["full", "land"], default="full",
                     help="land: every program on interp and c, the other targets only where "
                          "the change since the merge-base with --base can reach them "
@@ -745,7 +731,7 @@ def main(argv):
     if not os.path.exists(o.clever):
         print(f"clever binary not found: {o.clever} (run `lake build` first)")
         return 2
-    missing = [t for t, tool in (("c", o.cc), ("wasm", o.node), ("wasm-direct", o.node),
+    missing = [t for t, tool in (("c", o.cc), ("wasm", o.node),
                                  ("js", o.node), ("lean", o.lake))
                if t in targets and not shutil.which(tool)]
     if missing:
@@ -866,7 +852,7 @@ def main(argv):
             cells["interp-spec"].skip()
         if "interp-w32" in targets:
             work.append(lambda: timed(rel, "interp-w32", r.interp, rel, calls, cells["interp-w32"], ["--target", "js"]))
-        for t, fn in (("c", r.c), ("wasm", r.wasm), ("wasm-direct", r.wasm_direct), ("js", r.js)):
+        for t, fn in (("c", r.c), ("wasm", r.wasm), ("js", r.js)):
             if t in targets:
                 work.append(lambda t=t, fn=fn: timed(rel, t, fn, name, rel, sigs, native, cells[t]))
             else:
@@ -895,7 +881,7 @@ def main(argv):
                 ec["interp-spec"].skip()
             if "interp-w32" in targets:
                 r.interp(rel, esmall, ec["interp-w32"], ["--target", "js"])
-            for t, fn in (("c", r.c), ("wasm", r.wasm), ("wasm-direct", r.wasm_direct), ("js", r.js)):
+            for t, fn in (("c", r.c), ("wasm", r.wasm), ("js", r.js)):
                 if t in targets:
                     fn(name + "_extra", rel, sigs, ecalls, ec[t])
                 else:
@@ -1011,10 +997,6 @@ def main(argv):
                 print(f"[{label} / {c}] ... {len(cell.fails) - limit} more (use -v)")
     if open_regs:
         print(f"not run, listed in tests/fuzz/regressions/OPEN: {', '.join(open_regs)}")
-    skips = sum(1 for _, kind, cells in rows if kind == "run" and cells["wasm-direct"].status == "skip"
-                and "wasm-direct" in targets and REFERENCE_ONLY in cells["wasm-direct"].note)
-    if skips:
-        print(f"{skips} program(s) skipped on wasm-direct: not supported by the reference wasm emitter")
     if land_narrowed:
         cut = sorted(set(all_targets) - set(land_every))
         print(f"land tier: {', '.join(cut)} not run on {len(land_narrowed)} unchanged program(s) "

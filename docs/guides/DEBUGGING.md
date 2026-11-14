@@ -70,7 +70,6 @@ The module is built from the same `#line` C, with `-g -O1`: it has DWARF section
 functions, and a DWARF-aware debugger (Chrome DevTools with the C/C++ DWARF extension,
 lldb's wasm support) shows `.clv` lines. (`-O1` rather than `-O0`: unoptimized wasm32
 code uses much more of the shadow stack, and deep recursion overflowed it.)
-`--direct` (the reference emitter) has no `-g`.
 
 ## JavaScript: `clever js -g`
 

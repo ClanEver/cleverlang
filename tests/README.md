@@ -91,9 +91,7 @@ the table):
    wasm32 C linked by clang; `CLEVER_CC` picks the clang), check it with `wasm-validate`
    restricted to MVP + multi-value (if WABT is installed), run each call with Node 24 (fresh
    instance per call, `unreachable` ⇒ trap), compare.
-5. **wasm-direct**: the same for `clever wasm NAME.clv --direct -o
-   out/difftest/NAME.direct.wasm` (the reference emitter, no clang).
-6. **lean**: `clever lean NAME.clv -o out/difftest/lean/NAME.lean --calls CALLS` and
+5. **lean**: `clever lean NAME.clv -o out/difftest/lean/NAME.lean --calls CALLS` and
    `lake env lean` it. The model must check with no diagnostics except a `sorry` warning on
    each law it lists as unproved (laws without a proof), and its `#eval` of every call must
    print exactly the `.expect` block, trap reasons included.
@@ -137,11 +135,11 @@ the failures with the end of the first failure's output.
   the files changed since the merge-base with main (`--base B`; committed, uncommitted and
   untracked), as `tools/tiers.py` maps them:
   - the differential run on **every** program: `clever check` (every `err_` case) and the
-    **interp** and **C** targets always; **lean**, **wasm**, **wasm-direct** and **js**
+    **interp** and **C** targets always; **lean**, **wasm** and **js**
     for a program whose own files changed (its `.clv`, `.expect`, `.native.expect`,
     `.err`; for `lib/` and package programs any file of `lib/` or `tests/packages/`), and
     for every program when a compiler file those targets read changed: `Backend/C.lean`
-    adds wasm, `Backend/Wasm.lean` wasm-direct, `Backend/Js.lean` js, `Backend/LeanModel*`
+    adds wasm, `Backend/Js.lean` js, `Backend/LeanModel*`
     lean, `Flow/Interp.lean` and `Flow/InterpFast.lean` interp-spec, and **any other
     compiler file** (`Clever/` outside `Clever/Tests/`, `Main.lean`,
     `runtime/`) adds every target;

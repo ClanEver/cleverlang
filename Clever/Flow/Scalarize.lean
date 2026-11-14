@@ -2,9 +2,9 @@ import Std.Data.HashMap
 import Clever.Flow.IR
 
 /-!
-# Clever.Flow.Scalarize — vectors as lanes, for the reference wasm emitter
+# Clever.Flow.Scalarize — vectors as lanes, for the scalar targets
 
-The reference wasm emitter (`clever wasm --direct`) has no SIMD. Before its legalization,
+The JS printer's 32-bit target (`.w32`, SPEC-v3 §11.2) has no SIMD. Before its legalization,
 this pass rewrites every `Vec` value into one scalar local per lane (SPEC-v1 §7.4, "later,
 optional: scalarize every lane in Legalize"), so programs that use vectors, among them every
 program that uses a hardware intrinsic of the prelude (§8.1), run there through the same
