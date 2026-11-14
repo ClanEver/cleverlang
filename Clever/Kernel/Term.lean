@@ -81,6 +81,8 @@ inductive Tm : Ty → Type where
   | seq (a : Tm s) (b : Tm t) : Tm t
   deriving Repr
 
+deriving instance DecidableEq for Tm
+
 /-- The assignments of variables: the ones `bv_decide`'s soundness theorem ranges over. -/
 abbrev Env := BVExpr.Assignment
 

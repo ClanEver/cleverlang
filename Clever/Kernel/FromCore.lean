@@ -120,7 +120,7 @@ def record (k : KT) : M Unit := do
 def mkIte (c : Tm .bool) (a b : KT) : M KT := do
   if h : a.1 = b.1 then
     let b2 := h ▸ b.2
-    if a.2.sizeUpTo 2000 ≤ 2000 && b2.sizeUpTo 2000 ≤ 2000 && a.2.render == b2.render then
+    if a.2.sizeUpTo 2000 ≤ 2000 && b2.sizeUpTo 2000 ≤ 2000 && decide (a.2 = b2) then
       return a
     return ⟨a.1, .ite c a.2 (h ▸ b.2)⟩
   else throw "kernel translation: branches of different types"
@@ -192,7 +192,7 @@ def rot (left : Bool) (x k : Tm (.bv w)) : Tm (.bv w) :=
   if left then .bin .or (.bin .shl x m) (.bin .lshr x r)
   else .bin .or (.bin .lshr x m) (.bin .shl x r)
 
-/-- The names a statement list assigns (for merging branches). -/
+/-- The value of local `n`. -/
 def lookupVar (n : String) : M KT := do
   match (← get).env.lookup n with
   | some v => pure v
@@ -202,47 +202,73 @@ def bindVar (n : String) (v : KT) : M Unit := do
   checkSize v
   modify fun s => { s with env := (n, v) :: s.env.filter (·.1 != n) }
 
+/-- Leaving a scope: the locals of `saved` take their values in `env`; the others go out of
+scope. -/
+def restore (saved env : List (String × KT)) : List (String × KT) :=
+  saved.map fun (n, v0) => (n, (env.lookup n).getD v0)
+
+/-- Joining two branches under condition `c`: each local of `saved` takes the value it has in
+the branch taken. -/
+def mergeEnv (c : Tm .bool) (ea eb : List (String × KT)) :
+    List (String × KT) → M (List (String × KT))
+  | [] => pure []
+  | (n, v0) :: rest => do
+    let m ← mkIte c ((ea.lookup n).getD v0) ((eb.lookup n).getD v0)
+    let r ← mergeEnv c ea eb rest
+    pure ((n, m) :: r)
+
+/-- The translation is a structural recursion on a budget that bounds its nesting depth (not
+its work); no program of the corpus comes near it. -/
+def fuel : Nat := 100000
+
+def tooDeep {α} : M α := throw "kernel translation: nested too deeply"
+
 mutual
 
 /-- Translate an expression; `none` for a `Unit` value. -/
-partial def expr (cx : Ctx) (e : Expr) : M (Option KT) := do
+def expr : Nat → Ctx → Expr → M (Option KT)
+  | 0, _, _ => tooDeep
+  | n + 1, cx, e => do
   match e with
-  | .lit t n =>
+  | .lit t k =>
     match ← tyOf t with
-    | some (.bv w) => pure (some (lit w n))
+    | some (.bv w) => pure (some (lit w k))
     | _ => refuse "literal"
   | .boolLit _ b => pure (some ⟨.bool, .blit b⟩)
   | .unit _ => pure none
-  | .var _ n mode =>
+  | .var _ x mode =>
     if mode == .refMut then refuse "`&mut` parameters"
-    some <$> lookupVar n
-  | .const _ n =>
-    match cx.prog.findConst? n with
+    some <$> lookupVar x
+  | .const _ x =>
+    match cx.prog.findConst? x with
     | some c => some <$> constValue c.value
-    | none => throw s!"kernel translation: unknown constant {n}"
+    | none => throw s!"kernel translation: unknown constant {x}"
   | .unary _ op a =>
-    let some v ← expr cx a | refuse "unit operand"
+    let some v ← expr n cx a | refuse "unit operand"
     match op, v.1 with
     | .bnot, .bv w => pure (some ⟨.bv w, .not (← asBV w v)⟩)
     | .not, .bool => pure (some ⟨.bool, .bnot (← asBool v)⟩)
     | _, _ => refuse "unary operator"
   | .binary _ _ op l r =>
-    let some a ← expr cx l | refuse "unit operand"
-    -- `&&` / `||` evaluate the right operand lazily: its effects are guarded
+    let some a ← expr n cx l | refuse "unit operand"
+    -- `&&` / `||` evaluate the right operand only when the left one does not decide: its
+    -- effects are guarded, and the locals it assigns take their new values only then
     if op == .and || op == .or then
       let x ← asBool a
       let saved ← get
       set { saved with eff := #[] }
-      let some b ← expr cx r | refuse "unit operand"
+      let some b ← expr n cx r | refuse "unit operand"
       let y ← asBool b
-      let effR := (← get).eff
-      set saved
-      let y := seqs effR.toList y
+      let sr ← get
+      let env ← if op == .and then mergeEnv x sr.env saved.env saved.env
+        else mergeEnv x saved.env sr.env saved.env
+      set { saved with env }
+      let y := seqs sr.eff.toList y
       return some ⟨.bool, if op == .and then .band x y else .bor x y⟩
-    let some b ← expr cx r | refuse "unit operand"
+    let some b ← expr n cx r | refuse "unit operand"
     some <$> binop op a b
   | .cast t k a =>
-    let some v ← expr cx a | refuse "unit operand"
+    let some v ← expr n cx a | refuse "unit operand"
     let some (.bv tw) ← tyOf t | refuse "cast to a non-word type"
     match k, v.1 with
     | .boolToUInt, .bool =>
@@ -256,7 +282,7 @@ partial def expr (cx : Ctx) (e : Expr) : M (Option KT) := do
       else pure (some ⟨.bv tw, .cast tw x⟩)
     | _, _ => refuse "this cast"
   | .intrinsic t op args =>
-    let vs ← args.mapM (expr cx)
+    let vs ← exprs n cx args
     let some (.bv tw) ← tyOf t | refuse "intrinsic result"
     match op, vs with
     | .mulHi, [some a, some b] =>
@@ -269,38 +295,35 @@ partial def expr (cx : Ctx) (e : Expr) : M (Option KT) := do
     | .rotl, [some a, some b] => pure (some ⟨.bv tw, rot true (← asBV tw a) (← asBV tw b)⟩)
     | .rotr, [some a, some b] => pure (some ⟨.bv tw, rot false (← asBV tw a) (← asBV tw b)⟩)
     | _, _ => refuse s!"intrinsic {op.name}"
-  | .call _ _ callee args => call cx callee args
+  | .call _ _ callee args => call n cx callee args
   | .ite _ c a b =>
-    let some cv ← expr cx c | refuse "unit condition"
+    let some cv ← expr n cx c | refuse "unit condition"
     let ct ← asBool cv
     -- the condition is evaluated before either branch: its trap is an effect even when the
     -- branches agree and the `if` is merged away (`mkIte`)
     record cv
     let saved ← get
     set { saved with eff := #[] }
-    let va ← expr cx a
+    let va ← expr n cx a
     let sa ← get
     set { saved with eff := #[] }
-    let vb ← expr cx b
+    let vb ← expr n cx b
     let sb ← get
     -- merge: the outer locals take the value of the branch taken
-    let mut env : List (String × KT) := []
-    for (n, v0) in saved.env do
-      let a := (sa.env.lookup n).getD v0
-      let b := (sb.env.lookup n).getD v0
-      env := env ++ [(n, ← mkIte ct a b)]
+    let env ← mergeEnv ct sa.env sb.env saved.env
     let effs := if sa.eff.isEmpty && sb.eff.isEmpty then saved.eff
       else saved.eff.push ⟨.bool, .ite ct (effTerm sa.eff) (effTerm sb.eff)⟩
     set ({ env, eff := effs } : St)
     match va, vb with
     | some x, some y => some <$> mkIte ct x y
-    | _, _ => pure none
-  | .block _ stmts result =>
+    | none, none => pure none
+    | _, _ => throw "kernel translation: branches of different types"
+  | .block _ ss result =>
     let saved := (← get).env
-    for s in stmts do stmt cx s
-    let v ← expr cx result
+    stmts n cx ss
+    let v ← expr n cx result
     -- locals of the block go out of scope; outer locals keep their new values
-    modify fun s => { s with env := saved.map fun (n, v0) => (n, (s.env.lookup n).getD v0) }
+    modify fun s => { s with env := restore saved s.env }
     pure v
   | .unreachable t =>
     match ← tyOf t with
@@ -309,9 +332,44 @@ partial def expr (cx : Ctx) (e : Expr) : M (Option KT) := do
     | none => pure none
   | _ => refuse "this expression (arrays, records, tuples, slices, enums, heap values and Vec operations are not translated; a law over them is tested by `clever test`, not proven)"
 
+/-- The operands of an intrinsic, left to right. -/
+def exprs : Nat → Ctx → List Expr → M (List (Option KT))
+  | 0, _, _ => tooDeep
+  | _ + 1, _, [] => pure []
+  | n + 1, cx, e :: es => do
+    let v ← expr n cx e
+    let vs ← exprs n cx es
+    pure (v :: vs)
+
+/-- The arguments of a call of `callee`, left to right; each trap is an effect. -/
+def argVals : Nat → Ctx → String → List CallArg → M (List KT)
+  | 0, _, _, _ => tooDeep
+  | _ + 1, _, _, [] => pure []
+  | n + 1, cx, callee, a :: as => do
+    let v ← match a with
+      | .val e | .refTemp e => do
+        let some v ← expr n cx e | refuse "unit argument"
+        record v
+        pure v
+      -- a shared borrow of a scalar is its value (it cannot change during the call)
+      | .ref (.var ty x mode) => do
+        if mode == .refMut then refuse s!"`&mut` arguments (call of {callee})"
+        let _ ← tyOf ty
+        lookupVar x
+      | .ref (.const ty x) => do
+        let _ ← tyOf ty
+        match cx.prog.findConst? x with
+        | some c => constValue c.value
+        | none => throw s!"kernel translation: unknown constant {x}"
+      | _ => refuse s!"borrowed arguments other than scalars (call of {callee})"
+    let vs ← argVals n cx callee as
+    pure (v :: vs)
+
 /-- Unfold a call: arguments are evaluated in order (their traps are effects), then the
 callee's `requires` (each traps when false), then its body. -/
-partial def call (cx : Ctx) (callee : String) (args : List CallArg) : M (Option KT) := do
+def call : Nat → Ctx → String → List CallArg → M (Option KT)
+  | 0, _, _, _ => tooDeep
+  | n + 1, cx, callee, args => do
   let some f := cx.prog.findFunc? callee | throw s!"kernel translation: unknown function {callee}"
   if cx.depth ≥ maxDepth then refuse "calls nested deeper than 64"
   if !f.recGroup.isEmpty then refuse s!"recursive function {callee}"
@@ -320,74 +378,83 @@ partial def call (cx : Ctx) (callee : String) (args : List CallArg) : M (Option 
   if f.isSuspend then refuse s!"suspend function {callee}"
   if f.hw.isSome && f.body.isNone then refuse s!"hardware intrinsic {callee}"
   let some body := f.body | refuse s!"function {callee} without a body"
-  let mut vals : List KT := []
-  for a in args do
-    match a with
-    | .val e | .refTemp e =>
-      let some v ← expr cx e | refuse "unit argument"
-      record v
-      vals := vals ++ [v]
-    -- a shared borrow of a scalar is its value (it cannot change during the call)
-    | .ref (.var ty n mode) =>
-      if mode == .refMut then refuse s!"`&mut` arguments (call of {callee})"
-      let _ ← tyOf ty
-      vals := vals ++ [← lookupVar n]
-    | .ref (.const ty n) =>
-      let _ ← tyOf ty
-      match cx.prog.findConst? n with
-      | some c => vals := vals ++ [← constValue c.value]
-      | none => throw s!"kernel translation: unknown constant {n}"
-    | _ => refuse s!"borrowed arguments other than scalars (call of {callee})"
+  let vals ← argVals n cx callee args
   if f.params.any (·.mode == .refMut) then refuse s!"`&mut` parameters ({callee})"
   let outer ← get
   set ({ env := f.params.zip vals |>.map (fun (p, v) => (p.name, v)), eff := #[] } : St)
   let cx' : Ctx := { cx with depth := cx.depth + 1 }
-  for r in f.requires do
-    let some c ← expr cx' r.clause | refuse "unit requires"
-    pushEff ⟨.bool, .assert (← asBool c) (.blit true)⟩
-  let v ← fnBody cx' body
+  reqs n cx' f.requires
+  let v ← fnBody n cx' body
   let inner ← get
   set { outer with eff := outer.eff ++ inner.eff }
   pure v
 
-/-- A function body: a `return` is accepted only as its last statement. -/
-partial def fnBody (cx : Ctx) (body : Expr) : M (Option KT) := do
-  match body with
-  | .block _ stmts result =>
-    match stmts.getLast? with
-    | some (.ret _ v) =>
-      for s in stmts.dropLast do stmt cx s
-      expr cx v
-    | _ =>
-      for s in stmts do stmt cx s
-      expr cx result
-  | e => expr cx e
+/-- The `requires` clauses of a callee, in order: each traps when false. -/
+def reqs : Nat → Ctx → List Requires → M Unit
+  | 0, _, _ => tooDeep
+  | _ + 1, _, [] => pure ()
+  | n + 1, cx, r :: rs => do
+    let some c ← expr n cx r.clause | refuse "unit requires"
+    pushEff ⟨.bool, .assert (← asBool c) (.blit true)⟩
+    reqs n cx rs
 
-partial def stmt (cx : Ctx) (s : Stmt) : M Unit := do
+/-- A function body: a `return` is accepted only as its last statement. -/
+def fnBody : Nat → Ctx → Expr → M (Option KT)
+  | 0, _, _ => tooDeep
+  | n + 1, cx, body =>
+  match body with
+  | .block _ ss result =>
+    match ss.getLast? with
+    | some (.ret _ v) => do
+      stmts n cx ss.dropLast
+      expr n cx v
+    | _ => do
+      stmts n cx ss
+      expr n cx result
+  | e => expr n cx e
+
+/-- Statements, in order. -/
+def stmts : Nat → Ctx → List Stmt → M Unit
+  | 0, _, _ => tooDeep
+  | _ + 1, _, [] => pure ()
+  | n + 1, cx, s :: ss => do
+    stmt n cx s
+    stmts n cx ss
+
+def stmt : Nat → Ctx → Stmt → M Unit
+  | 0, _, _ => tooDeep
+  | n + 1, cx, s => do
   match s with
-  | .let _ n _ _ init =>
-    let some v ← expr cx init | bindVar n ⟨.bool, .blit true⟩
+  | .let _ x _ _ init =>
+    let some v ← expr n cx init | bindVar x ⟨.bool, .blit true⟩
     record v
-    bindVar n v
-  | .assign _ (.var _ n _) value =>
-    let some v ← expr cx value | refuse "unit assignment"
+    bindVar x v
+  | .assign _ (.var _ x _) value =>
+    let some v ← expr n cx value | refuse "unit assignment"
     record v
-    bindVar n v
+    bindVar x v
   | .assign .. => refuse "assignment to an element or a field"
   | .expr _ e =>
-    if let some v ← expr cx e then record v
+    if let some v ← expr n cx e then record v
   | .forRange _ x w lo hi body =>
     let (.lit _ a, .lit _ b) := (lo, hi) | refuse "`for` with bounds that are not literals"
     if b > a + maxUnroll then refuse s!"`for` with more than {maxUnroll} iterations"
     let saved := (← get).env
-    for i in List.range (b - a) do
-      bindVar x (lit w.bits (a + i))
-      for s in body do stmt cx s
-    modify fun st => { st with env := saved.map fun (n, v0) => (n, (st.env.lookup n).getD v0) }
+    unroll n cx x w body (List.range' a (b - a))
+    modify fun st => { st with env := restore saved st.env }
   | .ret .. => refuse "`return` before the end of a function"
   | .while .. => refuse "`while`"
   | .brk .. => refuse "`break`"
   | _ => refuse "this statement"
+
+/-- A `for` over literal bounds, unrolled: the body once per value of the loop variable. -/
+def unroll : Nat → Ctx → String → Width → List Stmt → List Nat → M Unit
+  | 0, _, _, _, _, _ => tooDeep
+  | _ + 1, _, _, _, _, [] => pure ()
+  | n + 1, cx, x, w, body, k :: ks => do
+    bindVar x (lit w.bits k)
+    stmts n cx body
+    unroll n cx x w body ks
 
 end
 
@@ -415,7 +482,7 @@ def bindParams (ps : List Param) : M (List (String × Kernel.Ty)) := do
 def law (p : Program) (l : Law) : Except String KLaw := do
   let act : M KLaw := do
     let ps ← bindParams l.params
-    let some v ← expr { prog := p } l.claim | refuse "a Unit claim"
+    let some v ← expr fuel { prog := p } l.claim | refuse "a Unit claim"
     let c ← asBool v
     let claim := seqs (← get).eff.toList c
     checkSize ⟨.bool, claim⟩
@@ -429,7 +496,7 @@ def func (p : Program) (name : String) : Except String (List (String × Kernel.T
   let act : M (List (String × Kernel.Ty) × Option KT) := do
     let ps ← bindParams f.params
     let args := f.params.map fun q => CallArg.val (.var q.ty q.name .own)
-    let v ← call { prog := p } name args
+    let v ← call fuel { prog := p } name args
     let effs := (← get).eff.toList
     let r := v.map fun k => (⟨k.1, seqs effs k.2⟩ : KT)
     if let some k := r then checkSize k
@@ -474,7 +541,7 @@ def ensuresLaw (p : Program) (fname : String) (k : Nat) : Except String KLaw := 
   let act : M KLaw := do
     let ps ← bindParams f.params
     let args := f.params.map fun q => CallArg.val (.var q.ty q.name .own)
-    let some r ← call { prog := p } fname args | refuse "a function returning Unit"
+    let some r ← call fuel { prog := p } fname args | refuse "a function returning Unit"
     let effs := (← get).eff.toList
     let full : KT := ⟨r.1, seqs effs r.2⟩
     let okc := okTm full.2
@@ -484,7 +551,7 @@ def ensuresLaw (p : Program) (fname : String) (k : Nat) : Except String KLaw := 
       let some t ← tyOf q.ty | refuse "Unit parameters"
       bindVar q.name (paramTerm i t)
     bindVar "result" ⟨full.1, strip full.2⟩
-    let some v ← expr { prog := p } e.claim | refuse "a Unit claim"
+    let some v ← expr fuel { prog := p } e.claim | refuse "a Unit claim"
     let c ← asBool v
     let claim := Tm.bor (.bnot okc) (seqs (← get).eff.toList c)
     checkSize ⟨.bool, claim⟩

@@ -27,8 +27,6 @@ namespace Clever.Kernel
 
 open Std.Tactic.BVDecide
 
-deriving instance DecidableEq for Tm
-
 /-- The value variable `i` has when read at width `w`. -/
 abbrev read (A : Env) (i w : Nat) : BitVec w := (A.get i).bv.truncate w
 
