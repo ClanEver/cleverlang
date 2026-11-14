@@ -1632,4 +1632,334 @@ theorem pe_unary {n : Nat} (ih : All n) {cx : Ctx} {t : Core.Ty} {op : UnOp} {a 
         exact ⟨hk1, trivial, hρ1⟩
       | _ => trivial
 
+theorem eval_binary {m : Nat} {p : Program} {ρ : VEnv} {t : Core.Ty} {pos : Pos} {op : BinOp}
+    {a b : Expr} (hop : op ≠ .and ∧ op ≠ .or) :
+    CoreSem.eval (m + 1) p ρ (.binary t pos op a b) = (do
+      let (x, ρ1) ← CoreSem.eval m p ρ a
+      let (y, ρ2) ← CoreSem.eval m p ρ1 b
+      let r ← CoreSem.evalBin op x y
+      pure (r, ρ2)) := by
+  cases op <;> first | rfl | (exfalso; simp at hop)
+
+theorem andor_false {op : BinOp} (hop : op ≠ .and ∧ op ≠ .or) : (op == .and || op == .or) = false := by
+  cases op <;> first | rfl | (exfalso; simp at hop)
+
+theorem pe_binary_gen {n : Nat} (ih : All n) {cx : Ctx} {t : Core.Ty} {pos : Pos} {op : BinOp}
+    {l r0 : Expr} (hop : op ≠ .and ∧ op ≠ .or) : PE1 n cx (.binary t pos op l r0) := by
+  intro s s' r h
+  simp only [expr] at h
+  obtain ⟨ra?, s1, h1, h2⟩ := bind_ok h
+  obtain ⟨x1, o1⟩ := ih.e cx l s s1 ra? h1
+  cases ra? with
+  | none => exact absurd h2 refuse_ne
+  | some ka =>
+  have hop' := andor_false hop
+  simp only [hop', Bool.false_eq_true, ite_false] at h2
+  obtain ⟨rb?, s2, h3, h4⟩ := bind_ok h2
+  obtain ⟨x2, o2⟩ := ih.e cx r0 s1 s2 rb? h3
+  cases rb? with
+  | none => exact absurd h4 refuse_ne
+  | some kb =>
+  simp only at h4
+  obtain ⟨k, h5, rfl⟩ := map_ok h4
+  obtain ⟨rfl, hb⟩ := binop_ok h5 hop
+  refine ⟨x1.trans x2, fun A ρ m hρ hok => ?_⟩
+  cases m with
+  | zero => trivial
+  | succ m =>
+  rw [eval_binary hop]
+  have p1 := o1 A ρ m hρ hok
+  have hstrict := (hb A).1
+  cases hv : CoreSem.eval m cx.prog ρ l with
+  | err => trivial
+  | trap =>
+    simp only [hv, OutE, rOk] at p1
+    simp only [CoreSem.trap_bind, OutE, rOk]
+    exact fun ⟨hk, hr⟩ => p1 ⟨x2.effOk hk, (hstrict hr).1⟩
+  | ok q =>
+    obtain ⟨x, ρ1⟩ := q
+    simp only [hv, OutE, RelO] at p1
+    obtain ⟨hk1, hr1, hρ1⟩ := p1
+    have p2 := o2 A ρ1 m hρ1 hk1
+    simp only [CoreSem.ok_bind]
+    cases hw : CoreSem.eval m cx.prog ρ1 r0 with
+    | err => trivial
+    | trap =>
+      simp only [hw, OutE, rOk] at p2
+      simp only [CoreSem.trap_bind, OutE, rOk]
+      exact fun ⟨hk, hr⟩ => p2 ⟨hk, (hstrict hr).2⟩
+    | ok q2 =>
+      obtain ⟨y, ρ2⟩ := q2
+      simp only [hw, OutE, RelO] at p2
+      obtain ⟨hk2, hr2, hρ2⟩ := p2
+      have := (hb A).2 x y hr1 hr2
+      simp only [CoreSem.ok_bind]
+      cases he : CoreSem.evalBin op x y with
+      | err => trivial
+      | trap =>
+        simp only [he, OutV_trap] at this
+        simp only [CoreSem.trap_bind, OutE, rOk, this]
+        simp
+      | ok v =>
+        simp only [he, OutV_ok] at this
+        simp only [CoreSem.ok_bind, CoreSem.pure_ok, OutE, RelO]
+        exact ⟨hk2, this, hρ2⟩
+
+/-! ### Joining two paths -/
+
+theorem rel_congr {A : Env} {v : Value} {k k' : KT} (h : denK A k = denK A k') (hv : Rel A v k) :
+    Rel A v k' := by
+  cases v <;> simp only [Rel] at hv ⊢ <;> try (rw [← h]; exact hv)
+  all_goals first | exact hv.elim | (rw [← denK_isSome, ← h, denK_isSome]; exact hv)
+
+theorem EnvRel.of_lookup {A : Env} {ρ ρ' : VEnv} {env : List (String × KT)}
+    (h : EnvRel A ρ env) (he : ∀ x, ρ'.lookup x = ρ.lookup x) : EnvRel A ρ' env := by
+  intro x; rw [he x]; exact h x
+
+theorem restore_self (ρ : VEnv) (x : String) : (CoreSem.restore ρ ρ).lookup x = ρ.lookup x := by
+  rw [restoreV_lookup]; cases ρ.lookup x <;> rfl
+
+/-- After `mergeEnv c ea eb saved`, the locals are those of the path `c` chose. -/
+theorem EnvRel.merge {A : Env} {c : Tm .bool} {cb : Bool} {ρs ρa ρb : VEnv}
+    {saved ea eb res : List (String × KT)} {s s' : St}
+    (hs : EnvRel A ρs saved) (ha : cb = true → EnvRel A ρa ea) (hb : cb = false → EnvRel A ρb eb)
+    (hm : mergeEnv c ea eb saved s = .ok (res, s')) (hc : den A c = some cb) :
+    EnvRel A (CoreSem.restore ρs (if cb then ρa else ρb)) res := by
+  obtain ⟨-, hr⟩ := mergeEnv_ok hm
+  intro x
+  obtain ⟨hdom, hval⟩ := hr x
+  have h1 := hs x
+  rw [restoreV_lookup]
+  cases hsx : saved.lookup x with
+  | none =>
+    rw [hsx] at h1 hdom
+    have : res.lookup x = none := by simpa using hdom
+    rw [this]
+    cases hρ : ρs.lookup x <;> simp_all [ER]
+  | some v0 =>
+    rw [hsx] at h1
+    cases hρ : ρs.lookup x with
+    | none => rw [hρ] at h1; exact h1.elim
+    | some w0 =>
+      rw [hρ] at h1
+      cases hrx : res.lookup x with
+      | none => simp [hrx, hsx] at hdom
+      | some k =>
+        have hk := hval k v0 hrx hsx A cb hc
+        simp only [Option.map_some, ER]
+        apply rel_congr hk.symm
+        cases cb with
+        | true =>
+          have := ha rfl x
+          simp only [ite_true]
+          cases hax : ρa.lookup x <;> cases hex : ea.lookup x <;> simp_all [ER]
+        | false =>
+          have := hb rfl x
+          simp only [Bool.false_eq_true, ite_false]
+          cases hax : ρb.lookup x <;> cases hex : eb.lookup x <;> simp_all [ER]
+
+theorem pe_and {n : Nat} (ih : All n) {cx : Ctx} {t : Core.Ty} {pos : Pos} {l r0 : Expr} :
+    PE1 n cx (.binary t pos .and l r0) := by
+  intro s s' r h
+  simp only [expr] at h
+  obtain ⟨ra?, s1, h1, h2⟩ := bind_ok h
+  obtain ⟨x1, o1⟩ := ih.e cx l s s1 ra? h1
+  cases ra? with
+  | none => exact absurd h2 refuse_ne
+  | some ka =>
+  have e1 : (BinOp.and == BinOp.and || BinOp.and == BinOp.or) = true := rfl
+  have e2 : (BinOp.and == BinOp.and) = true := rfl
+  simp only [e1, e2, ite_true] at h2
+  obtain ⟨x, s2, h3, h4⟩ := bind_ok h2
+  obtain ⟨rfl, hx⟩ := asBool_ok h3
+  subst hx
+  obtain ⟨saved, s3, h5, h6⟩ := bind_ok h4
+  obtain ⟨rfl, rfl⟩ := get_ok h5
+  obtain ⟨_, s4, h7, h8⟩ := bind_ok h6
+  have := set_ok h7; subst this
+  obtain ⟨rb?, s5, h9, h10⟩ := bind_ok h8
+  obtain ⟨x2, o2⟩ := ih.e cx r0 _ s5 rb? h9
+  cases rb? with
+  | none =>
+    simp only at h10
+    exact absurd h10 refuse_bind_ne
+  | some kb =>
+  simp only at h10
+  obtain ⟨y, s6, h11, h12⟩ := bind_ok h10
+  obtain ⟨rfl, hy⟩ := asBool_ok h11
+  subst hy
+  obtain ⟨sr, s7, h13, h14⟩ := bind_ok h12
+  obtain ⟨rfl, rfl⟩ := get_ok h13
+  obtain ⟨env, s8, h15, h16⟩ := bind_ok h14
+  obtain ⟨rfl, -⟩ := mergeEnv_ok h15
+  obtain ⟨_, s9, h17, h18⟩ := bind_ok h16
+  have := set_ok h17; subst this
+  obtain ⟨rfl, rfl⟩ := pure_ok h18
+  refine ⟨x1.trans ⟨[], by simp⟩, fun A ρ m hρ hok => ?_⟩
+  cases m with
+  | zero => trivial
+  | succ m =>
+  have p1 := o1 A ρ m hρ hok
+  simp only [CoreSem.eval]
+  cases hv : CoreSem.eval m cx.prog ρ l with
+  | err => trivial
+  | trap =>
+    simp only [hv, OutE, rOk, kOk] at p1
+    simp only [CoreSem.trap_bind, OutE, rOk, kOk, den]
+    intro ⟨hk, hr⟩; apply p1 ⟨hk, ?_⟩
+    revert hr; rw [den_eq A x]; cases ok A x <;> simp
+  | ok q =>
+    obtain ⟨u, ρ1⟩ := q
+    simp only [hv, OutE, RelO] at p1
+    obtain ⟨hk1, hr1, hρ1⟩ := p1
+    simp only [CoreSem.ok_bind]
+    cases u with
+    | bool b =>
+      have hxb := rel_bool.1 hr1
+      cases b with
+      | false =>
+        simp only [CoreSem.pure_ok, OutE, RelO, rel_bool, den, hxb, Option.bind_eq_bind,
+          Option.bind_some, Bool.false_eq_true, ite_false]
+        refine ⟨hk1, by simp, ?_⟩
+        have := EnvRel.merge (cb := false) (ρa := ρ1) hρ1 (fun h => nomatch h) (fun _ => hρ1) h15 hxb
+        simp only [Bool.false_eq_true, ite_false] at this
+        exact this.of_lookup (fun z => (restore_self ρ1 z).symm)
+      | true =>
+        simp only
+        have hok2 : effOk A ({ env := s3.env } : St) := by simp [effOk, allOk]
+        have p2 := o2 A ρ1 m hρ1 hok2
+        cases hw : CoreSem.eval m cx.prog ρ1 r0 with
+        | err => trivial
+        | trap =>
+          simp only [hw, OutE, rOk, kOk] at p2
+          simp only [CoreSem.trap_bind, OutE, rOk, kOk, den, hxb, Option.bind_eq_bind,
+            Option.bind_some, ite_true, den_seqs]
+          intro ⟨_, hr⟩
+          apply p2
+          revert hr
+          split
+          · rename_i hall
+            intro hr
+            refine ⟨hall, ?_⟩
+            revert hr; rw [den_eq A y]; cases ok A y <;> simp
+          · simp
+        | ok q2 =>
+          obtain ⟨u2, ρ2⟩ := q2
+          simp only [hw, OutE, RelO] at p2
+          obtain ⟨hk2, hr2, hρ2⟩ := p2
+          simp only [CoreSem.ok_bind]
+          cases u2 with
+          | bool c =>
+            have hyc := rel_bool.1 hr2
+            simp only [CoreSem.pure_ok, OutE, RelO, rel_bool, den, hxb, Option.bind_eq_bind,
+              Option.bind_some, ite_true, den_seqs]
+            simp only [effOk] at hk2
+            refine ⟨hk1, by simp [hk2, hyc], ?_⟩
+            have := EnvRel.merge (cb := true) (ρb := ρ1) hρ1 (fun _ => hρ2) (fun h => nomatch h) h15 hxb
+            simpa using this
+          | _ => trivial
+    | _ => trivial
+
+theorem pe_or {n : Nat} (ih : All n) {cx : Ctx} {t : Core.Ty} {pos : Pos} {l r0 : Expr} :
+    PE1 n cx (.binary t pos .or l r0) := by
+  intro s s' r h
+  simp only [expr] at h
+  obtain ⟨ra?, s1, h1, h2⟩ := bind_ok h
+  obtain ⟨x1, o1⟩ := ih.e cx l s s1 ra? h1
+  cases ra? with
+  | none => exact absurd h2 refuse_ne
+  | some ka =>
+  have e1 : (BinOp.or == BinOp.and || BinOp.or == BinOp.or) = true := rfl
+  have e2 : (BinOp.or == BinOp.and) = false := rfl
+  simp only [e1, e2, ite_true, Bool.false_eq_true, ite_false] at h2
+  obtain ⟨x, s2, h3, h4⟩ := bind_ok h2
+  obtain ⟨rfl, hx⟩ := asBool_ok h3
+  subst hx
+  obtain ⟨saved, s3, h5, h6⟩ := bind_ok h4
+  obtain ⟨rfl, rfl⟩ := get_ok h5
+  obtain ⟨_, s4, h7, h8⟩ := bind_ok h6
+  have := set_ok h7; subst this
+  obtain ⟨rb?, s5, h9, h10⟩ := bind_ok h8
+  obtain ⟨x2, o2⟩ := ih.e cx r0 _ s5 rb? h9
+  cases rb? with
+  | none =>
+    simp only at h10
+    exact absurd h10 refuse_bind_ne
+  | some kb =>
+  simp only at h10
+  obtain ⟨y, s6, h11, h12⟩ := bind_ok h10
+  obtain ⟨rfl, hy⟩ := asBool_ok h11
+  subst hy
+  obtain ⟨sr, s7, h13, h14⟩ := bind_ok h12
+  obtain ⟨rfl, rfl⟩ := get_ok h13
+  obtain ⟨env, s8, h15, h16⟩ := bind_ok h14
+  obtain ⟨rfl, -⟩ := mergeEnv_ok h15
+  obtain ⟨_, s9, h17, h18⟩ := bind_ok h16
+  have := set_ok h17; subst this
+  obtain ⟨rfl, rfl⟩ := pure_ok h18
+  refine ⟨x1.trans ⟨[], by simp⟩, fun A ρ m hρ hok => ?_⟩
+  cases m with
+  | zero => trivial
+  | succ m =>
+  have p1 := o1 A ρ m hρ hok
+  simp only [CoreSem.eval]
+  cases hv : CoreSem.eval m cx.prog ρ l with
+  | err => trivial
+  | trap =>
+    simp only [hv, OutE, rOk, kOk] at p1
+    simp only [CoreSem.trap_bind, OutE, rOk, kOk, den]
+    intro ⟨hk, hr⟩; apply p1 ⟨hk, ?_⟩
+    revert hr; rw [den_eq A x]; cases ok A x <;> simp
+  | ok q =>
+    obtain ⟨u, ρ1⟩ := q
+    simp only [hv, OutE, RelO] at p1
+    obtain ⟨hk1, hr1, hρ1⟩ := p1
+    simp only [CoreSem.ok_bind]
+    cases u with
+    | bool b =>
+      have hxb := rel_bool.1 hr1
+      cases b with
+      | true =>
+        simp only [CoreSem.pure_ok, OutE, RelO, rel_bool, den, hxb, Option.bind_eq_bind,
+          Option.bind_some, ite_true]
+        refine ⟨hk1, by simp, ?_⟩
+        have := EnvRel.merge (cb := true) (ρb := ρ1) hρ1 (fun _ => hρ1) (fun h => nomatch h) h15 hxb
+        simp only [ite_true] at this
+        exact this.of_lookup (fun z => (restore_self ρ1 z).symm)
+      | false =>
+        simp only
+        have hok2 : effOk A ({ env := s3.env } : St) := by simp [effOk, allOk]
+        have p2 := o2 A ρ1 m hρ1 hok2
+        cases hw : CoreSem.eval m cx.prog ρ1 r0 with
+        | err => trivial
+        | trap =>
+          simp only [hw, OutE, rOk, kOk] at p2
+          simp only [CoreSem.trap_bind, OutE, rOk, kOk, den, hxb, Option.bind_eq_bind,
+            Option.bind_some, Bool.false_eq_true, ite_false, den_seqs]
+          intro ⟨_, hr⟩
+          apply p2
+          revert hr
+          split
+          · rename_i hall
+            intro hr
+            refine ⟨hall, ?_⟩
+            revert hr; rw [den_eq A y]; cases ok A y <;> simp
+          · simp
+        | ok q2 =>
+          obtain ⟨u2, ρ2⟩ := q2
+          simp only [hw, OutE, RelO] at p2
+          obtain ⟨hk2, hr2, hρ2⟩ := p2
+          simp only [CoreSem.ok_bind]
+          cases u2 with
+          | bool c =>
+            have hyc := rel_bool.1 hr2
+            simp only [CoreSem.pure_ok, OutE, RelO, rel_bool, den, hxb, Option.bind_eq_bind,
+              Option.bind_some, Bool.false_eq_true, ite_false, den_seqs]
+            simp only [effOk] at hk2
+            refine ⟨hk1, by simp [hk2, hyc], ?_⟩
+            have := EnvRel.merge (cb := false) (ρa := ρ1) hρ1 (fun h => nomatch h) (fun _ => hρ2) h15 hxb
+            simpa using this
+          | _ => trivial
+    | _ => trivial
+
 end Clever.Kernel.FromCoreSound
