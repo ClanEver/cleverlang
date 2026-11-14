@@ -166,7 +166,12 @@ def crossCheck (core : Core.Program) (entries : List Entry) : IO (List Row) := d
   for l in ls do
     match failed.lookup l.name with
     | some msg =>
-      if (msg.splitOn "counterexample").length > 1 || (msg.splitOn "refuted:").length > 1 then
+      -- a refutation counts only for a statement Lean took as a whole: after an induction the
+      -- goals are weaker than the law, and a counterexample over abstracted terms (a call left
+      -- folded) is reported by `bv_decide` as "potentially spurious"
+      let whole := (l.proof.all fun t => !t.startsWith "induction")
+      let has (sub : String) := (msg.splitOn sub).length > 1
+      if whole && ((has "counterexample" && !has "spurious") || has "refuted:") then
         rows := rows ++ [{ name := l.name, verdict := "disagree", detail := msg }]
       else rows := rows ++ [{ name := l.name, verdict := "lean-unproven", detail := msg }]
     | none =>
