@@ -112,6 +112,11 @@ inductive VecPrim where
   /-- `lowHalf(a)` / `highHalf(a)`: lanes `0 .. n/2-1` / `n/2 .. n-1` of a vector of `n`
   lanes. -/
   | half (hi : Bool) (l : W) (n : Nat)
+  /-- `compressLanes(v, keep)`: the lanes `i` of a `Vec<U8, 16>` whose bit `i` of the `U64`
+  `keep` is set, moved in order to the low lanes; the other lanes are 0. The second result
+  is their number, the population count of `keep`'s low 16 bits (bits 16 .. 63 are
+  ignored). -/
+  | compress
   deriving Repr, BEq, Inhabited
 
 namespace VecPrim
@@ -123,7 +128,7 @@ def names : List String :=
    "eor3", "rax1", "xar", "bcax", "lookup16", "lookup32", "lookup64", "deinterleave3", "interleave4",
    "anyNonZero", "allNonZero", "orLanes", "maxLane", "minLane", "laneMask",
    "blend", "min", "max", "minS", "maxS", "addSat", "subSat", "addSatS", "subSatS",
-   "countBits", "concat", "lowHalf", "highHalf"]
+   "countBits", "concat", "lowHalf", "highHalf", "compressLanes"]
 
 def binName : VBin → String
   | .add => "+%" | .sub => "-%" | .mul => "*%" | .and => "&" | .or => "|" | .xor => "^"
@@ -157,6 +162,7 @@ def name : VecPrim → String
   | .deinterleave3 => "deinterleave3" | .interleave4 => "interleave4"
   | .reduce op .. => redName op | .blend .. => "blend" | .popcount .. => "countBits"
   | .concat .. => "concat" | .half hi .. => if hi then "highHalf" else "lowHalf"
+  | .compress => "compressLanes"
 
 /-- Flow width ↦ Core width (lanes are never `w1`). -/
 def cw : W → Core.Width
@@ -304,7 +310,7 @@ def typeOf (name : String) (form : Form) (args : List ArgInfo) : R :=
           -- the functions of SPEC-v1 §7.1 are not methods: say how to write them
           if ["rotl", "rotr", "sar", "mulHi", "mulWideLo", "mulWideHi", "mulHiDbl",
               "mulHiDblRound", "shuffle2", "eor3", "rax1", "xar", "bcax", "select", "blend",
-              "countBits", "concat", "lowHalf", "highHalf",
+              "countBits", "concat", "lowHalf", "highHalf", "compressLanes",
               "lookup16", "lookup32", "lookup64"].contains m ||
               (binFns.lookup m).isSome || (redFns.lookup m).isSome then
             err s!"`{m}` on {t} is a function, not a method: write `{m}(a, ...)` (SPEC-v1 §7.1)"
@@ -418,6 +424,15 @@ def typeOf (name : String) (form : Form) (args : List ArgInfo) : R :=
           else err s!"`{name}` needs a vector of 256 or 512 bits, found {vty l n}"
         | none => err s!"`{name}` needs a vector, found {tyName a}"
       | _ => err s!"`{name}` takes 1 argument, got {args.length}"
+    | "compressLanes" =>
+      match args with
+      | [v, k] =>
+        if vecOf? v != some (.w8, 16) then
+          err s!"`compressLanes` needs a Vec<U8, 16>, found {tyName v}"
+        else if !(k.ty == some .u64 || k.ty == none) then
+          err s!"`compressLanes` needs the lanes to keep as a U64 bit mask (bit i keeps lane i), found {tyName k}"
+        else ok .compress [vty .w8 16, .u64] (.tuple [vty .w8 16, .u64])
+      | _ => err s!"`compressLanes` takes a vector and a U64 bit mask, got {args.length} arguments"
     | "eor3" => sha3 name args .eor3 3
     | "rax1" => sha3 name args .rax1 2
     | "bcax" => sha3 name args .bcax 3
@@ -475,6 +490,7 @@ def flowSig : VecPrim → Sig
   | .popcount l n => ⟨[.vec l n], [.vec l n]⟩
   | .concat l n => ⟨[.vec l n, .vec l n], [.vec l (2 * n)]⟩
   | .half _ l n => ⟨[.vec l n], [.vec l (n / 2)]⟩
+  | .compress => ⟨[.vec .w8 16, .bv .w64], [.vec .w8 16, .bv .w64]⟩
 
 /-! ## Reference semantics -/
 
@@ -592,6 +608,10 @@ def eval : VecPrim → List PVal → List PVal
   | .concat l _, [.vec _ a, .vec _ b] => [.vec l (a ++ b)]
   | .half hi l n, [.vec _ a] =>
     [.vec l ((Array.range (n / 2)).map fun i => a[(if hi then n / 2 else 0) + i]!)]
+  | .compress, [.vec _ v, .bv _ k] =>
+    let kept := (Array.range 16).foldl (fun acc i =>
+      if (k >>> i) % 2 == 1 then acc.push v[i]! else acc) #[]
+    [.vec .w8 (kept ++ Array.replicate (16 - kept.size) 0), .bv .w64 kept.size]
   | _, _ => []
 
 /-! ## C -/
@@ -621,6 +641,7 @@ def cTypes : VecPrim → List (W × Nat)
   | .reduce .mask l _ => [(l, 128 / l.bits)]
   | .concat l n => [(l, n), (l, 2 * n)]
   | .half _ l n => [(l, n), (l, n / 2)]
+  | .compress => [(.w8, 16)]
   | _ => []
 
 private def commas (xs : List String) : String := ", ".intercalate xs
@@ -644,7 +665,7 @@ private def redHelperName (op : VRed) (l : W) (n : Nat) : String :=
 def usesNeon : VecPrim → Bool
   | .bin .mulHiDbl l n | .bin .mulHiDblRound l n => l.bits * n == 128
   | .eor3 | .rax1 | .xar _ | .bcax => true
-  | .lookup .. => true
+  | .lookup .. | .compress => true
   | .reduce .mask .w8 n => n == 32 || n == 64
   | _ => false
 
@@ -722,6 +743,9 @@ def emitC (p : VecPrim) (_wasm : Bool) (dsts args : List String) : Except String
   | .half hi _ n, [d], [a] =>
     let base := if hi then n / 2 else 0
     .ok [s!"{d} = __builtin_shufflevector({a}, {a}, {commas ((List.range (n / 2)).map fun i => toString (base + i))});"]
+  | .compress, [d, c], [v, k] =>
+    .ok [s!"{c} = (uint64_t)__builtin_popcountll((uint64_t)({k}) & 0xFFFFu);",
+         s!"{d} = clv_compress16({v}, (uint64_t)({k}));"]
   | _, _, _ => bad
 
 private def inl : String := "static inline __attribute__((always_inline, unused))"
@@ -773,11 +797,55 @@ private def mulHelper (op : VBin) (l : W) (n : Nat) : List String :=
       ["#endif", "}"]
     else [head] ++ portable ++ ["}"]
 
+/-- `compressLanes` in C. On NEON (and x86 with SSSE3) it is two table lookups of the data,
+as in simdjson's minifier: each half of the 16-bit mask selects from `clv_compress_thin` the
+eight indices of its kept lanes, in order, followed by `0x80` (an index beyond the table:
+`TBL` and `PSHUFB` both give 0); the high half's indices get 8 added. The first `TBL`
+packs each half in place; the second, by the row of `clv_compress_join` for the low half's
+count `c`, moves the high half's lanes down to `c ..` and leaves 0 above them. The portable
+arm is a loop over the lanes. -/
+def compressHelper : List String :=
+  let thin (b : Nat) : String :=
+    let kept := (List.range 8).filter fun i => (b >>> i) % 2 == 1
+    let bytes := kept ++ List.replicate (8 - kept.length) 0x80
+    let v := (bytes.zipIdx.map fun (x, j) => x <<< (8 * j)).foldl (· + ·) 0
+    s!"0x{String.mk ((Nat.toDigits 16 v).reverse ++ List.replicate 16 '0' |>.take 16).reverse}ull"
+  let join (c : Nat) : String :=
+    let row := (List.range 16).map fun j =>
+      if j < c then j else if j < c + 8 then 8 + j - c else 0x80
+    s!"  \{{commas (row.map toString)}}"
+  let rows (xs : List String) : List String :=
+    xs.zipIdx.map fun (x, i) => if i + 1 == xs.length then x else x ++ ","
+  let thinRows := (List.range 32).map fun r =>
+    "  " ++ commas ((List.range 8).map fun c => thin (8 * r + c))
+  [s!"static const uint64_t clv_compress_thin[256] __attribute__((unused, aligned(64))) = \{"] ++
+  rows thinRows ++ ["};",
+   s!"static const uint8_t clv_compress_join[9][16] __attribute__((unused, aligned(16))) = \{"] ++
+  rows ((List.range 9).map join) ++ ["};",
+   s!"{inl} {cTy .w8 16} clv_compress16({cTy .w8 16} v, uint64_t k) \{",
+   neonIf,
+   "  uint64_t lo = clv_compress_thin[k & 255];",
+   "  uint64_t hi = clv_compress_thin[(k >> 8) & 255] + 0x0808080808080808ull;",
+   "  uint8x16_t t = vqtbl1q_u8((uint8x16_t)v, vcombine_u8(vcreate_u8(lo), vcreate_u8(hi)));",
+   s!"  return ({cTy .w8 16})vqtbl1q_u8(t, vld1q_u8(clv_compress_join[__builtin_popcountll(k & 255)]));",
+   "#el" ++ ssse3If.drop 1,
+   "  uint64_t lo = clv_compress_thin[k & 255];",
+   "  uint64_t hi = clv_compress_thin[(k >> 8) & 255] + 0x0808080808080808ull;",
+   "  __m128i t = _mm_shuffle_epi8((__m128i)v, _mm_set_epi64x((long long)hi, (long long)lo));",
+   s!"  return ({cTy .w8 16})_mm_shuffle_epi8(t, _mm_loadu_si128((const __m128i *)clv_compress_join[__builtin_popcountll(k & 255)]));",
+   "#else",
+   s!"  {cTy .w8 16} r = \{0};",
+   "  int c = 0;",
+   "  for (int i = 0; i < 16; i++) if ((k >> i) & 1) r[c++] = v[i];",
+   "  return r;",
+   "#endif", "}"]
+
 /-- C definitions the emitted statements need (helper functions; the typedefs come from the
 C printer, see `cTypes`). -/
 def cPrelude (_wasm : Bool) (used : List VecPrim) : List String :=
   let incl := (if used.any usesNeon then neonInclude else []) ++
-    (if used.any (· matches .lookup ..) then [ssse3If, "#include <tmmintrin.h>", "#endif"] else [])
+    (if used.any (fun p => p matches .lookup .. || p == .compress) then
+      [ssse3If, "#include <tmmintrin.h>", "#endif"] else [])
   let muls := used.flatMap fun
     | .bin op l n => if op == .mulHi || op == .mulHiDbl || op == .mulHiDblRound
         then mulHelper op l n else []
@@ -955,7 +1023,8 @@ def cPrelude (_wasm : Bool) (used : List VecPrim) : List String :=
      s!"  {t} r;",
      s!"  for (int k = 0; k < {n}; k++) r[k] = ({cLane l})__builtin_popcountll(a[k]);",
      "  return r;", "#endif", "}"]
-  incl ++ muls ++ eor3 ++ rax1 ++ xar ++ bcax ++ lookups ++ binHelpers ++ redHelpers ++ popcounts
+  incl ++ muls ++ eor3 ++ rax1 ++ xar ++ bcax ++ lookups ++ binHelpers ++ redHelpers ++ popcounts ++
+    (if used.contains .compress then compressHelper else [])
 
 /-! ## Lean model -/
 
@@ -1058,6 +1127,10 @@ def emitLean (p : VecPrim) (args : List String) : String :=
   | .half hi l n, [a] =>
     let base := if hi then n / 2 else 0
     s!"(let va := {a}; (#v[{commas ((List.range (n / 2)).map fun i => s!"idxU va {base + i}")}] : {lvec l (n / 2)}))"
+  | .compress, [v, k] =>
+    s!"(let vv := {v}; let kk := ({k}).toNat; " ++
+      s!"(clvVecOf 16 UInt8.ofNat (clvCompress (vv.toList.map (·.toNat)) kk), " ++
+      "UInt64.ofNat (16 - clvZeros kk)))"
   | .blend l _, [m, a, b] =>
     let u := lu l
     s!"(let vm := {m}; {zip u "x ||| y" (zip u "x &&& y" "vm" a) (zip u "~~~x &&& y" "vm" b)})"
@@ -1122,7 +1195,16 @@ def leanPrelude (used : List VecPrim) : List String :=
    "",
    "/-- The number of set bits of `x` (below `2^64`). -/",
    "def clvPopcount (x : Nat) : Nat :=",
-   "  (List.range 64).foldl (fun acc i => acc + (x >>> i) % 2) 0"]
+   "  (List.range 64).foldl (fun acc i => acc + (x >>> i) % 2) 0",
+   "",
+   "/-- The lanes `xs[i]` with bit `i` of `k` set, in order, then 0 up to 16 lanes. -/",
+   "def clvCompress (xs : List Nat) (k : Nat) : List Nat :=",
+   "  let kept := (xs.zipIdx.filter fun (_, i) => (k >>> i) % 2 == 1).map (·.1)",
+   "  kept ++ List.replicate (16 - kept.length) 0",
+   "",
+   "/-- The number of clear bits among the low 16 bits of `k`. -/",
+   "def clvZeros (k : Nat) : Nat :=",
+   "  ((List.range 16).filter fun i => (k >>> i) % 2 == 0).length"]
 
 def expand? (_p : VecPrim) (_dsts : List LocalId) (_args : List Operand) (_fresh : LocalId) :
     Option Expansion := none

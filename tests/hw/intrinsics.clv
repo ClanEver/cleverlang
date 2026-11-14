@@ -44,3 +44,10 @@ export fun hw_sha512Sched2(out: &mut Bytes, inp: &Bytes) {
     w.storeLe(out, 16 * i)
   }
 }
+
+// (a, b) -> clmulLo(a, b): 32 bytes in, 16 out
+export fun hw_clmulLo(out: &mut Bytes, inp: &Bytes) {
+  for (i, r in inp.chunksExact(32)) {
+    clmulLo(Vec<U64, 2>.loadLe(r, 0), Vec<U64, 2>.loadLe(r, 16)).storeLe(out, 16 * i)
+  }
+}

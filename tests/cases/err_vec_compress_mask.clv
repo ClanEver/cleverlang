@@ -1,0 +1,2 @@
+// the lanes `compressLanes` keeps are a U64 bit mask, not a vector mask (SPEC-v1 §7.1)
+fun f(a: Vec<U8, 16>, m: Vec<U8, 16>): Vec<U8, 16> { val (v, n) = compressLanes(a, m); v }

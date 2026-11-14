@@ -980,3 +980,110 @@ def register(m):
         ("swapHalves", s_swap, [[[0] * 32, i[:32]] for i in S64[:3] + S64[-1:]]),
         ("bits", s_bits, [[i] for i in S64] + [[S64[0][:63]]]),
     ]
+
+    # ------------------------------------------------------------------ vec_compress
+
+    def compress(v, keep):
+        """`compressLanes`: the lanes whose bit of `keep` is set, in order, then zeros; and
+        their number. Only bits 0 .. 15 of `keep` count."""
+        kept = [x for i, x in enumerate(v) if keep >> i & 1]
+        return kept + [0] * (16 - len(kept)), len(kept)
+
+    def c_pack(out, inp, keep):
+        out = list(out)
+        r, n = compress(lde(inp, 0, 16), keep)
+        ste(out, 0, r)
+        return Out(n, ("out", out))
+
+    def c_twice(out, inp, keep):
+        out = list(out)
+        v, n = compress(lde(inp, 0, 16), keep)
+        w, k = compress(v, keep >> 16)
+        ste(out, 0, w)
+        return Out(n * 100 + k, ("out", out))
+
+    def spaces_kept(v):
+        return M64 ^ sum(1 << i for i, x in enumerate(v) if x == 32)
+
+    def c_nospaces(out, inp):
+        out = list(out)
+        v = lde(inp, 0, 16)
+        r, n = compress(v, spaces_kept(v))
+        ste(out, 0, r)
+        return Out(n, ("out", out))
+
+    def c_squeeze(out, inp):
+        out = list(out)
+        o = 0
+        for k in range(len(inp) // 16):
+            v = list(inp[16 * k:16 * k + 16])
+            r, n = compress(v, spaces_kept(v))
+            ste(out, o, r)
+            o = add(64, o, n)
+        return Out(o, ("out", out))
+
+    V16 = list(range(1, 17))
+    R16 = lcg_bytes(700, 16)
+    KEEPS = ([0, 0xFFFF, 1, 0x8000, 0xAAAA, 0x5555, 0x00FF, 0xFF00, 0x0FF0, 0xF00F, 0x1F0A5,
+              0xFFFF0000, M64, 1 << 63, 0x12345678_9ABCDEF0] +
+             [1 << i for i in range(16)] + [0xFFFF ^ (1 << i) for i in range(16)] +
+             [(1 << i) - 1 for i in range(1, 16)] +
+             [int.from_bytes(bytes(lcg_bytes(710 + k, 8)), "little") for k in range(8)])
+    text = list(b"{ \"a\" : [1, 2 ,  3 ] ,\n \"b\":   \"x y\"   }  ") + list(b"   ") * 7
+    CASE["vec_compress"] = [
+        ("pack", c_pack, [[[0] * 16, V16, k] for k in KEEPS] +
+         [[[0] * 16, R16, k] for k in KEEPS[:12]] +
+         [[[0] * 15, V16, 1], [[0] * 16, V16[:15], 1], [[0] * 20, V16 + [99] * 4, 0x2468]]),
+        ("twice", c_twice, [[[0] * 16, V16, k] for k in
+                            [0xFFFFFFFF, 0x0000FFFF, 0xFFFF0000, 0x00FF00FF, 0x0F0FAAAA,
+                             0x5555_5555, M64, 0x1234_5678]]),
+        ("noSpaces", c_nospaces, [[[0] * 16, list(b"a b c d e f g h ")], [[0] * 16, [32] * 16],
+                                  [[0] * 16, list(b"0123456789abcdef")],
+                                  [[0] * 16, list(b"  x  y  z    w  ")], [[0] * 16, R16]]),
+        ("squeeze", c_squeeze, [[[0] * (len(text) + 16), text],
+                                [[0] * 64, list(b"no spaces at all, none, nil.....") * 1],
+                                [[0] * 16, [32] * 32],
+                                [[0] * 20, list(b"   a")],
+                                [[0] * 31, list(b"0123456789abcdef0123456789abcdef")]]),
+    ]
+
+    # ------------------------------------------------------------------ vec_clmul
+
+    def clm(a, b):
+        """The product of two polynomials over GF(2), bit i the coefficient of x^i."""
+        r = 0
+        while b:
+            if b & 1:
+                r ^= a
+            a <<= 1
+            b >>= 1
+        return r
+
+    def cl_clmul(out, inp):
+        out = list(out)
+        a, b = ld(inp, 0, 64, 2), ld(inp, 16, 64, 2)
+        p = clm(a[0], b[0])
+        st(out, 0, 64, [p & M64, p >> 64])
+        return Out(None, ("out", out))
+
+    def cl_prefix(x):
+        r, acc = 0, 0
+        for i in range(64):
+            acc ^= x >> i & 1
+            r |= acc << i
+        return r
+
+    CL = [0, 1, M64, 1 << 63, 0x8000000000000001, 0xAAAAAAAAAAAAAAAA, 0x5555555555555555,
+          0x0123456789ABCDEF, 0x87, 0xC200000000000000]
+    rnd = [int.from_bytes(bytes(lcg_bytes(800 + k, 8)), "little") for k in range(10)]
+    CASE["vec_clmul"] = [
+        ("clmul", cl_clmul, [[[0] * 16, list((a).to_bytes(8, "little")) + lcg_bytes(810 + i, 8) +
+                              list((b).to_bytes(8, "little")) + lcg_bytes(820 + i, 8)]
+                             for i, (a, b) in enumerate(
+                                 [(x, y) for x in CL[:5] for y in CL[:5]] + list(zip(CL, rnd)) +
+                                 list(zip(rnd, rnd[::-1])))] +
+         [[[0] * 15, [0] * 32], [[0] * 16, [0] * 31]]),
+        ("prefixXor", cl_prefix, [[x] for x in CL + rnd + [1 << i for i in range(0, 64, 7)]]),
+        ("high", lambda a, b, j: clm(a, b) >> 64,
+         [[a, b, j] for a, b, j in zip(CL + rnd, rnd + CL, rnd[3:] + CL + rnd[:3])]),
+    ]

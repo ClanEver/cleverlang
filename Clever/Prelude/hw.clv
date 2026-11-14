@@ -249,3 +249,28 @@ fun keccakP1600x2(s0: &mut Array<U64, 25>, s1: &mut Array<U64, 25>) {
   hwKeccakF1600(s0)
   hwKeccakF1600(s1)
 }
+
+// ---- Carry-less multiplication (PMULL) -----------------------------------------------
+
+// The carry-less (GF(2)[x]) product of lane 0 of `a` and lane 0 of `b`: bit k of the
+// 128-bit result is the xor of a_i b_j over i + j = k; the low 64 bits in lane 0, the high
+// in lane 1. Lane 1 of each operand is ignored. The body shifts the 128-bit `(xh, x)` =
+// `a << i` one place per bit of `b` and adds it where that bit is set, with masks, so it
+// is constant time. Arm: PMULL (`vmull_p64`).
+@hw("clmulLo")
+fun clmulLo(a: Vec<U64, 2>, b: Vec<U64, 2>): Vec<U64, 2> {
+  var x: U64 = a.lane(0)
+  var xh: U64 = 0u64
+  var y: U64 = b.lane(0)
+  var lo: U64 = 0u64
+  var hi: U64 = 0u64
+  for (i in 0 until 64) {
+    val m = 0u64 -% (y & 1u64)
+    lo = lo ^ (x & m)
+    hi = hi ^ (xh & m)
+    xh = (xh << 1) | (x >> 63)
+    x = x << 1
+    y = y >> 1
+  }
+  Vec<U64, 2>(lo, hi)
+}

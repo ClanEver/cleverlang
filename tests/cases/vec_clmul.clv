@@ -1,0 +1,15 @@
+// `clmulLo(a, b)` (SPEC-v1 §8.2): the carry-less product of lane 0 of `a` and lane 0 of `b`,
+// the low 64 bits in lane 0 and the high 64 in lane 1; lane 1 of each operand is ignored.
+
+export fun clmul(out: &mut Bytes, inp: &Bytes) {
+  clmulLo(Vec<U64, 2>.loadLe(inp, 0), Vec<U64, 2>.loadLe(inp, 16)).storeLe(out, 0)
+}
+
+// the prefix xor: bit i is the xor of bits 0 .. i of `x` (the inside of quotes, from the
+// quote bits)
+export fun prefixXor(x: U64): U64 =
+  clmulLo(Vec<U64, 2>(x, 0u64), Vec<U64, 2>.splat(0xFFFF_FFFF_FFFF_FFFFu64)).lane(0)
+
+// the product's high half, and the lanes the product ignores
+export fun high(a: U64, b: U64, junk: U64): U64 =
+  clmulLo(Vec<U64, 2>(a, junk), Vec<U64, 2>(b, ~junk)).lane(1)

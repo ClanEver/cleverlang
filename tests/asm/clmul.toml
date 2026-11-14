@@ -1,0 +1,12 @@
+# SPEC-v1 §8: the intrinsic clmulLo (Clever/Prelude/hw.clv, arm in Clever/Prim/Hw.lean) on
+# an arm64 CPU with the AES extension is one PMULL of the two low lanes, with no call and no
+# loop of the reference body.
+source = "tests/hw/clmul_kernel.clv"
+function = "prefixXor"
+arch = "arm64"
+flags = ["-O3", "-march=armv8.2-a+aes"]
+forbid = ["bl"]
+no_branches = true
+report = ["pmull", "fmov"]
+[count]
+pmull = 1

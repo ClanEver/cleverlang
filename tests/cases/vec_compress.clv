@@ -1,0 +1,38 @@
+// `compressLanes(v, keep)` (SPEC-v1 §7.1): the lanes `i` of a Vec<U8, 16> whose bit `i` of
+// the U64 `keep` is set, in order, in the low lanes, the other lanes 0; and their number.
+// Bits 16 .. 63 of `keep` are ignored.
+
+export fun pack(out: &mut Slice<U8>, inp: &Slice<U8>, keep: U64): U64 {
+  val (v, n) = compressLanes(Vec<U8, 16>.load(inp, 0), keep)
+  v.store(out, 0)
+  n
+}
+
+// a compressed vector compressed again, by the upper 16 bits of the same mask
+export fun twice(out: &mut Slice<U8>, inp: &Slice<U8>, keep: U64): U64 {
+  val (v, n) = compressLanes(Vec<U8, 16>.load(inp, 0), keep)
+  val (w, m) = compressLanes(v, keep >> 16)
+  w.store(out, 0)
+  n * 100u64 + m
+}
+
+// the mask from a comparison: drop the spaces of 16 bytes
+export fun noSpaces(out: &mut Slice<U8>, inp: &Slice<U8>): U64 {
+  val v = Vec<U8, 16>.load(inp, 0)
+  val (r, n) = compressLanes(v, ~laneMask(v.eq(Vec<U8, 16>.splat(32u8))))
+  r.store(out, 0)
+  n
+}
+
+// a minifier's loop: every 16 bytes stored whole at the running offset, which advances by
+// the count, so `out` needs 16 bytes beyond the result; returns the result's length
+export fun squeeze(out: &mut Slice<U8>, inp: &Slice<U8>): U64 {
+  var o = 0u64
+  for (k, c in inp.chunksExact(16)) {
+    val v = Vec<U8, 16>.load(c, 0)
+    val (r, n) = compressLanes(v, ~laneMask(v.eq(Vec<U8, 16>.splat(32u8))))
+    r.store(out, o)
+    o = o + n
+  }
+  o
+}

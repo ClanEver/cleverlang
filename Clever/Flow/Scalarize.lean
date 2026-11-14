@@ -307,6 +307,26 @@ def prim (ds : List LocalId) (p : VecPrim) (args : List Operand) : SM Unit := do
       let r ← if l == .w8 then pure x
         else bin .lshr l (← bin .mul l x (rep 0x01)) (imm l (l.bits - 8))
       set i r
+  | .compress =>
+    -- `before[i]`: how many lanes below `i` are kept; output lane `j` is the kept lane `i`
+    -- with `before[i] = j` (only `i >= j` can be), or 0; the count is the last running sum
+    let k ← scalarOf (as[1]?.getD [])
+    let mut cnt : Operand := imm .w64 0
+    let mut keep : Array Operand := #[]
+    let mut before : Array Operand := #[]
+    for i in List.range 16 do
+      let b ← bin .and .w64 (← bin .lshr .w64 k (imm .w64 i)) (imm .w64 1)
+      keep := keep.push (← bin .ne .w64 b (imm .w64 0))
+      before := before.push cnt
+      cnt ← bin .add .w64 cnt b
+    for j in List.range 16 do
+      let mut acc : Operand := imm .w8 0
+      for i in (List.range 16).drop j do
+        let c ← bin .and .w1 keep[i]! (← bin .eq .w64 before[i]! (imm .w64 j))
+        acc ← sel .w8 c (lane 0 i) acc
+      set j acc
+    let some cd := (outs[1]?.getD []).head? | throw "Scalarize: `compressLanes` without a count"
+    emit (.mov cd cnt)
   | .concat _ n =>
     for i in List.range (2 * n) do set i (if i < n then lane 0 i else lane 1 (i - n))
   | .half hi _ n =>

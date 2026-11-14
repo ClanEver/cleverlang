@@ -10,6 +10,7 @@ void hw_sha256Rounds4(uint8_t *out, uint64_t out_len, const uint8_t *inp, uint64
 void hw_sha256Sched4(uint8_t *out, uint64_t out_len, const uint8_t *inp, uint64_t inp_len);
 void hw_sha512Rounds2(uint8_t *out, uint64_t out_len, const uint8_t *inp, uint64_t inp_len);
 void hw_sha512Sched2(uint8_t *out, uint64_t out_len, const uint8_t *inp, uint64_t inp_len);
+void hw_clmulLo(uint8_t *out, uint64_t out_len, const uint8_t *inp, uint64_t inp_len);
 
 static const struct {
   const char *name;
@@ -20,6 +21,7 @@ static const struct {
   {"sha256Sched4", hw_sha256Sched4, 64, 16},
   {"sha512Rounds2", hw_sha512Rounds2, 80, 64},
   {"sha512Sched2", hw_sha512Sched2, 80, 16},
+  {"clmulLo", hw_clmulLo, 32, 16},
 };
 
 int main(int argc, char **argv) {

@@ -176,8 +176,20 @@ def keccakP1600x2 : Intrinsic where
          s!"  clv_st64({s1} + {8*i}, vgetq_lane_u64(hw_a{i}, 1));"])
     | _ => ["#error \"keccakP1600x2: wrong arity\""]
 
+/-- The carry-less product of the low lanes: PMULL `Vd.1Q, Vn.1D, Vm.1D`, whose 128-bit result
+is the low 64 bits in lane 0 and the high in lane 1. ACLE: `vmull_p64(poly64_t, poly64_t)`
+returns a `poly128_t`; the AES feature macro covers PMULL on 64-bit elements. -/
+def clmulLo : Intrinsic where
+  name := "clmulLo"
+  feature := "__ARM_FEATURE_AES"
+  uses := ["vmull_p64"]
+  body ps _ := match ps with
+    | [a, b] =>
+      [s!"  return (clv_v2u64)vreinterpretq_u64_p128(vmull_p64((poly64_t)vgetq_lane_u64({u64x2 a}, 0), (poly64_t)vgetq_lane_u64({u64x2 b}, 0)));"]
+    | _ => ["#error \"clmulLo: wrong arity\""]
+
 def table : List Intrinsic :=
-  [sha256Rounds4, sha256Sched4, sha512Rounds2, sha512Sched2, keccakP1600, keccakP1600x2]
+  [sha256Rounds4, sha256Sched4, sha512Rounds2, sha512Sched2, keccakP1600, keccakP1600x2, clmulLo]
 
 def find? (name : String) : Option Intrinsic := table.find? (·.name == name)
 

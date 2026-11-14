@@ -740,6 +740,7 @@ Lane 0 is the lowest-addressed lane in memory.
 | `lookup16(table, idx)`, `lookup32(table, idx)`, `lookup64(table, idx)` | `Vec<U8, N>`; `table: Vec<U8, M>` (`M` = 16, 32, 64), `idx: Vec<U8, N>` | result lane `j` = `table` lane `idx[j]` when `idx[j] < M`, else 0; the indices are run-time values |
 | `deinterleave3(w)` | `(Vec<U8, 16>, Vec<U8, 16>, Vec<U8, 16>)`; `w: Vec<U8, 48>` | results `a`, `b`, `c` with `a[i] = w[3i]`, `b[i] = w[3i+1]`, `c[i] = w[3i+2]` |
 | `interleave4(a, b, c, d)` | `Vec<U8, 64>`; four `Vec<U8, 16>` | result lane `4i + k` = lane `i` of the `k`-th operand |
+| `compressLanes(v, keep)` | `(Vec<U8, 16>, U64)`; `v: Vec<U8, 16>`, `keep: U64` | the lanes `i` of `v` with bit `i` of `keep` set, in order, in lanes `0..c-1`, and 0 in lanes `c..15`; and `c`, the number of set bits among bits `0..15` of `keep` (bits `16..63` are ignored) |
 | `Vec<U,M>.from(a)` | `Vec<U,M>`, same total bits | reinterpret the little-endian byte image |
 | `select(c, a, b)` | same | scalar `Bool` condition (§5) |
 | `Vec<T,N>.loadLe(b, off)`, `Vec<T,N>.loadBe(b, off)` | | from a byte place; each lane little/big-endian |
@@ -851,6 +852,33 @@ and bytes in place. `concat` and the halves move whole lanes between the vector 
 group of 128-bit registers. Tests: `tests/cases/vec_split` (every backend),
 `err_vec_concat_size`, `err_vec_concat_mixed`, `err_vec_half_size`, `err_vec_half_type`,
 `err_vec_countbits_method`.
+
+`compressLanes` (amendment, 2026-11-14) is the stream compaction of a minifier or a
+tokenizer: the bytes to keep move to the front, in order, and the count says how far the
+output advances; a loop stores all 16 lanes at its running offset and adds the count, so
+the next store overwrites the zero lanes. It is pure and never traps. The lanes to keep are
+a `U64` bit mask, bit `i` for lane `i` (AVX-512's `VPCOMPRESSB` takes the same mask), not a
+vector, because that is the form a scanner has them in: a byte class of 64 bytes is one
+`U64` built from `laneMask` and combined with other masks, such as the inside of strings
+from `clmulLo`, in scalar code; of a comparison `v.eq(x)` the mask is `laneMask(v.eq(x))`.
+The name is not `compress`, which `lib/crypto` and the examples use for their own block
+functions. Only `Vec<U8, 16>` exists, the width of the instructions below; a wider block
+is compressed 16 bytes at a time. In C on NEON it is two `TBL`, as in simdjson's minifier:
+each byte of the mask selects from a 256-entry table the eight indices of its kept lanes
+followed by `0x80` (beyond the table, so `TBL` gives 0), the high byte's with 8 added, and
+the first `TBL` packs each half of `v` in place; the second, by a row chosen by the low
+byte's count, moves the high half's lanes down next to the low half's and gives 0 above
+them. The count is `__builtin_popcountll` of the low 16 bits (NEON `CNT` and `ADDV`). On x86
+with SSSE3 the same tables drive two `PSHUFB`, whose rule for an index with the top bit
+set is the same 0. Elsewhere, and with `-DCLEVER_NO_HW`, it is a loop over the lanes. The
+targets without vectors compare the running count of kept lanes below each lane with each
+result lane. All 65,536 masks (with random upper bits) on four vectors give the same lanes
+and count on the NEON, x86-64 (Rosetta 2) and portable arms as a scalar reference, also
+under ASan and UBSan; `tests/asm/compress.toml` pins the two `TBL`. Tests:
+`tests/cases/vec_compress` (every backend, against a Python model; every single lane, every
+prefix, masks with upper bits set, a compaction loop that runs out of room),
+`err_vec_compress_type`, `err_vec_compress_mask`, `err_vec_compress_width`,
+`err_vec_compress_method`, `err_vec_compress_reserved`, `err_vec_compress_result`.
 
 `deinterleave3` and `interleave4` (amendment, 2026-11-13) split and merge byte streams that
 take turns in memory (RGB pixels, the 3-to-4 regrouping of Base64). Both are pure and never
@@ -1037,7 +1065,7 @@ a secret-AES program fails to compile with `-DCLEVER_NO_HW` alone.
 
 | Claim | Status |
 |---|---|
-| Reference body is the AES / SHA / GHASH primitive | SHA: tested against an independent FIPS 180-4 model and, through `lib/crypto`, the NIST vectors. AES, GHASH: not implemented |
+| Reference body is the AES / SHA / GHASH primitive | SHA: tested against an independent FIPS 180-4 model and, through `lib/crypto`, the NIST vectors. `clmulLo`: tested against a schoolbook GF(2) product. AES, `clmulHi`, GHASH: not implemented |
 | Instruction equals reference | **assumed**, tested as below; listed by `clever trust` (C target) |
 | Fallback is used when the feature is absent | tested with `-DCLEVER_NO_HW` |
 
@@ -1061,6 +1089,14 @@ body runs at the speed of the scalar code. Status of the tests below:
   separate `examples/sha*_hw.clv`.
 - On Linux aarch64 clang targets plain armv8-a, so the hardware builds name
   `-march=armv8.2-a+sha2+sha3`; Apple clang's default arm64 CPU has the extensions.
+- **`clmulLo` (2026-11-14).** The prelude's `clmulLo` is the carry-less product of the low
+  lanes, a constant-time loop of 64 masked shift-and-xor steps; its C arm under
+  `__ARM_FEATURE_AES` is one `vmull_p64` (PMULL). It is the prefix xor of a JSON scanner's
+  quote bits (`bench/json`). Tested by `tests/hw/check.py` (10,000 records against a
+  schoolbook model, both builds, and the interpreter on 200; the hardware build now names
+  `-march=armv8.2-a+sha2+sha3+aes`), `tests/cases/vec_clmul` (every backend) and
+  `tests/asm/clmul.toml` (the prefix xor is one `pmull`, no loop). `clmulHi` is not
+  written; nothing uses it yet.
 - **Keccak (2026-11-11, `crypto-speed`).** `keccakP1600(s)` and `keccakP1600x2(s0, s1)`
   on `&mut Array<U64, 25>`: reference body the scalar FIPS 202 round; C arm (under
   `__ARM_FEATURE_SHA3`) one `uint64x2_t` per lane, a round in 10 EOR3, 5 RAX1, 24 XAR, 25
@@ -1911,6 +1947,10 @@ the text: if a rule turns out wrong or unimplementable, amend first, then implem
     replaces the `Bool` of `forChunks` (no coercion to `Bool`: every pass names the mode), Lower reports
     the gpu loops in `Notes`, `Driver.frontend` runs the Metal check, `Main.lean` falls
     through to `Cli.Metal.dispatch`.
+
+- 2026-11-14 (Vector, for `bench/json`): `compressLanes` (§7.1, with its reason for a bit
+  mask and for its name) and the intrinsic `clmulLo` of §8.2, which was specified and not
+  implemented (§8.4).
 
 ---
 

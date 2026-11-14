@@ -32,5 +32,5 @@ python3 tests/hw/keccak.py
 echo "== SHA-256 / SHA-512 known answers (tests/crypto/sha2_kat.py)"
 python3 tests/crypto/sha2_kat.py
 echo "== assembly (tests/asm/sha256_hw.toml, sha512_hw.toml)"
-python3 tools/check_asm.py sha256_hw sha512_hw keccak_x2
+python3 tools/check_asm.py sha256_hw sha512_hw keccak_x2 clmul
 echo "hw: all checks passed"

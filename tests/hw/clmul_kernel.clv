@@ -1,0 +1,4 @@
+// The prefix xor of a 64-bit word (bit i of the result is the xor of bits 0 .. i), as the
+// carry-less product by all ones: the quote mask of a JSON scanner (tests/asm/clmul.toml).
+export fun prefixXor(x: U64): U64 =
+  clmulLo(Vec<U64, 2>(x, 0u64), Vec<U64, 2>.splat(0xFFFF_FFFF_FFFF_FFFFu64)).lane(0)

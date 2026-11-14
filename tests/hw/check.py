@@ -4,7 +4,7 @@
 tests/hw/intrinsics.clv exports every intrinsic of the prelude behind a byte buffer. Its C
 is built twice:
 
-  hw     clang -O2 for a CPU with the extensions (on arm64: -march=armv8.2-a+sha2+sha3),
+  hw     clang -O2 for a CPU with the extensions (on arm64: -march=armv8.2-a+sha2+sha3+aes),
          so each intrinsic is its instruction
   no-hw  the same with -DCLEVER_NO_HW, so each intrinsic is its reference body
 
@@ -33,7 +33,7 @@ ROOT = os.path.dirname(os.path.dirname(HERE))
 OUT = os.path.join(ROOT, "out", "hw")
 CLEVER = os.path.join(ROOT, ".lake", "build", "bin", "clever")
 ARM64 = platform.machine() in ("arm64", "aarch64")
-HW_ARCH = ["-march=armv8.2-a+sha2+sha3"] if ARM64 else []
+HW_ARCH = ["-march=armv8.2-a+sha2+sha3+aes"] if ARM64 else []
 
 # ---- FIPS 180-4 model ------------------------------------------------------------------
 
@@ -104,12 +104,23 @@ def m_sha512Sched2(r):
     return pack(schedule(w, 2, sml0_512, sml1_512, M64), 8)
 
 
+def m_clmulLo(r):
+    # the polynomial product over GF(2) of lane 0 of each operand, schoolbook
+    a, b = words(r[0:8], 8)[0], words(r[16:24], 8)[0]
+    p = 0
+    for i in range(64):
+        if (b >> i) & 1:
+            p ^= a << i
+    return p.to_bytes(16, "little")
+
+
 # (name, input bytes per record, output bytes per record, model, lane bytes)
 INTRINSICS = [
     ("sha256Rounds4", 48, 32, m_sha256Rounds4, 4),
     ("sha256Sched4", 64, 16, m_sha256Sched4, 4),
     ("sha512Rounds2", 80, 64, m_sha512Rounds2, 8),
     ("sha512Sched2", 80, 16, m_sha512Sched2, 8),
+    ("clmulLo", 32, 16, m_clmulLo, 8),
 ]
 
 
