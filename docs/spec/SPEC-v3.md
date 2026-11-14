@@ -1752,8 +1752,10 @@ derived `Eq` on a non-generic record or enum whose fields are integers, `Bool` o
 from it by the prelude tactic `clever_eq_laws` (`law reflexive proof by lean: clever_eq_laws`,
 written in `ord.clv` for the signed impls and added by `Core.Derive` to such derived impls);
 `clever prove` reports `Eq.lawful<T>` like any law (docs/guides/PROOF_STATUS.md; `proofs/eq_lawful.py`,
-`tests/cases/derive_eq_lawful.clv`). The rest are tested, not proven: the `Ord` laws (the
-kernel fragment has no enums, so no `Ordering`), the `Eq` laws of derived impls on generic or
+`tests/cases/derive_eq_lawful.clv`). The three `Ord` laws of the prelude impls for `Bool`,
+`U8`..`U128` and `I8`..`I128` are proven by the data kernel (`law consistent proof by simp`
+in the impl, stream `kernel`, 2026-11-15, §9.7: `Ordering` is an enum). The rest are tested,
+not proven: the `Ord` laws of derived and hand-written impls, the `Eq` laws of derived impls on generic or
 recursive types or with other fields, of hand-written impls, and of a generic impl
 (`Eq for Box<T>`), which are stated only through its users' instances, not generically.
 **Not built yet:** `Option`/`Result` as

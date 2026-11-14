@@ -23,7 +23,9 @@ trait Ord: Eq {
 
   // a total order agreeing with `eq` (SPEC-v3 §3.4): `compare(a, b)` is `Equal` exactly
   // when `eq(a, b)`, swapping the operands swaps `Less` and `Greater` (antisymmetry and
-  // totality, `compare` being a function), and `<=` is transitive
+  // totality, `compare` being a function), and `<=` is transitive; stated for every impl,
+  // tested by `clever test`; the impls for `Bool` and the integers prove them with the
+  // data kernel (§9.7, `Ordering` is an enum)
   law consistent(a: This, b: This): orderingIs(compare(a, b), 1u8) == eq(a, b)
   law antisymmetric(a: This, b: This): orderingIs(compare(a, b), 0u8) ==
     orderingIs(compare(b, a), 2u8)
@@ -49,6 +51,9 @@ impl Eq for Bool {
 impl Ord for Bool {
   fun compare(&this, other: &Bool): Ordering =
     if (this == other) Ordering.Equal else if (other) Ordering.Less else Ordering.Greater
+  law consistent proof by simp
+  law antisymmetric proof by simp
+  law leTransitive proof by simp
 }
 
 impl Eq for U8 {
@@ -61,6 +66,9 @@ impl Eq for U8 {
 impl Ord for U8 {
   fun compare(&this, other: &U8): Ordering =
     if (this < other) Ordering.Less else if (this == other) Ordering.Equal else Ordering.Greater
+  law consistent proof by simp
+  law antisymmetric proof by simp
+  law leTransitive proof by simp
 }
 
 impl Eq for U16 {
@@ -73,6 +81,9 @@ impl Eq for U16 {
 impl Ord for U16 {
   fun compare(&this, other: &U16): Ordering =
     if (this < other) Ordering.Less else if (this == other) Ordering.Equal else Ordering.Greater
+  law consistent proof by simp
+  law antisymmetric proof by simp
+  law leTransitive proof by simp
 }
 
 impl Eq for U32 {
@@ -85,6 +96,9 @@ impl Eq for U32 {
 impl Ord for U32 {
   fun compare(&this, other: &U32): Ordering =
     if (this < other) Ordering.Less else if (this == other) Ordering.Equal else Ordering.Greater
+  law consistent proof by simp
+  law antisymmetric proof by simp
+  law leTransitive proof by simp
 }
 
 impl Eq for U64 {
@@ -97,6 +111,9 @@ impl Eq for U64 {
 impl Ord for U64 {
   fun compare(&this, other: &U64): Ordering =
     if (this < other) Ordering.Less else if (this == other) Ordering.Equal else Ordering.Greater
+  law consistent proof by simp
+  law antisymmetric proof by simp
+  law leTransitive proof by simp
 }
 
 impl Eq for U128 {
@@ -109,6 +126,9 @@ impl Eq for U128 {
 impl Ord for U128 {
   fun compare(&this, other: &U128): Ordering =
     if (this < other) Ordering.Less else if (this == other) Ordering.Equal else Ordering.Greater
+  law consistent proof by simp
+  law antisymmetric proof by simp
+  law leTransitive proof by simp
 }
 
 impl Eq for I8 {
@@ -121,6 +141,9 @@ impl Eq for I8 {
 impl Ord for I8 {
   fun compare(&this, other: &I8): Ordering =
     if (this < other) Ordering.Less else if (this == other) Ordering.Equal else Ordering.Greater
+  law consistent proof by simp
+  law antisymmetric proof by simp
+  law leTransitive proof by simp
 }
 
 impl Eq for I16 {
@@ -133,6 +156,9 @@ impl Eq for I16 {
 impl Ord for I16 {
   fun compare(&this, other: &I16): Ordering =
     if (this < other) Ordering.Less else if (this == other) Ordering.Equal else Ordering.Greater
+  law consistent proof by simp
+  law antisymmetric proof by simp
+  law leTransitive proof by simp
 }
 
 impl Eq for I32 {
@@ -145,6 +171,9 @@ impl Eq for I32 {
 impl Ord for I32 {
   fun compare(&this, other: &I32): Ordering =
     if (this < other) Ordering.Less else if (this == other) Ordering.Equal else Ordering.Greater
+  law consistent proof by simp
+  law antisymmetric proof by simp
+  law leTransitive proof by simp
 }
 
 impl Eq for I64 {
@@ -157,6 +186,9 @@ impl Eq for I64 {
 impl Ord for I64 {
   fun compare(&this, other: &I64): Ordering =
     if (this < other) Ordering.Less else if (this == other) Ordering.Equal else Ordering.Greater
+  law consistent proof by simp
+  law antisymmetric proof by simp
+  law leTransitive proof by simp
 }
 
 impl Eq for I128 {
@@ -169,4 +201,7 @@ impl Eq for I128 {
 impl Ord for I128 {
   fun compare(&this, other: &I128): Ordering =
     if (this < other) Ordering.Less else if (this == other) Ordering.Equal else Ordering.Greater
+  law consistent proof by simp
+  law antisymmetric proof by simp
+  law leTransitive proof by simp
 }

@@ -132,6 +132,11 @@ def byCaseHyp (c : Tm) (k : Nat) (pay : Tm) : Proof :=
 -- a term not shown to evaluate
 #guard !ok? [] [listT] .ff (.ecases (.op1 (.untag 1) (.var 0)) .simpleDef [])
 
+-- norm moves a test into the branches of an `if`; the condition must still be a Boolean
+#guard ok? [] [.bool] (isNil (.ite (.var 0) nil nil)) (.norm (.ite (.var 0) .tt .tt) .simpleDef)
+#guard !ok? [] [u8] (isNil (.ite (.var 0) nil nil)) (.norm .tt (.eval 0))
+#guard !ok? [] [.bool] (isNil (.ite (.var 0) nil (cons (.bvLit 8 1) nil))) (.norm .tt (.eval 0))
+
 -- minduct: a tree whose children are a forest, and the forest
 def tree : Ty := .data 0
 def forest : Ty := .data 1

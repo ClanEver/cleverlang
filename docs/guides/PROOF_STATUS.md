@@ -249,7 +249,14 @@ statuses on `tests/cases/derive_eq_lawful.clv` (records, an enum with a record p
 record nesting both, an empty record, the signed impls) and plants three one-token bugs in a
 hand-written impl that claims the same proofs (an equality that ignores a field, a `!=`, an
 `||`): each makes a law fail. Not claimed: that `Core.Derive` writes the `eq` it documents
-(the proofs are about the `eq` it wrote, whatever it is), and the `Ord` laws (tested).
+(the proofs are about the `eq` it wrote, whatever it is), and the `Ord` laws of derived and
+hand-written impls (tested).
+
+The `Ord` laws (`consistent`, `antisymmetric`, `leTransitive`, `Clever/Prelude/ord.clv`) of the
+prelude impls for `Bool`, `U8` .. `U128` and `I8` .. `I128` are **kernel** (`law .. proof by
+simp` in the impl, the data kernel: `compare` returns the enum `Ordering`; 33 laws, tested
+only before 2026-11-15). `clever prove` reports them `proven (clever kernel)` in every program
+that includes the prelude (`tests/kernel/data.clv` is one).
 
 ## Other laws in the repository (not part of this track)
 

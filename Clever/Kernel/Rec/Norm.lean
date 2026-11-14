@@ -42,7 +42,7 @@ theorem isVal_ok (c : Nat → Val → Res) (A : Env) :
   | ite cnd a b _ _ _ => intro h; simp [Tm.isVal] at h
   | call f a _ => intro h; simp [Tm.isVal] at h
 
-def norm1Op1 (o : Op1) (a : Tm) : Tm :=
+def norm1Op1Base (o : Op1) (a : Tm) : Tm :=
   match a with
   | .lit v =>
     match o.eval v with
@@ -59,6 +59,12 @@ def norm1Op1 (o : Op1) (a : Tm) : Tm :=
     | .untag k => if j = k then x else .op1 o a
     | _ => .op1 o a
   | _ => .op1 o a
+
+/-- A strict operation of one operand moves into the branches of an `if` (so that a test of
+the constructor an `if` returns is decided in each branch). -/
+def norm1Op1 (o : Op1) : Tm → Tm
+  | .ite c x y => .ite c (norm1Op1 o x) (norm1Op1 o y)
+  | a => norm1Op1Base o a
 
 def norm1Op2 (o : Op2) (a b : Tm) : Tm :=
   match a, b with
@@ -82,9 +88,9 @@ def Tm.norm : Tm → Tm
   | .call f a => .call f a.norm
   | t => t
 
-theorem norm1Op1_exact (c : Nat → Val → Res) (A : Env) (o : Op1) (a : Tm) :
-    denWith c A (norm1Op1 o a) = denWith c A (.op1 o a) := by
-  unfold norm1Op1
+theorem norm1Op1Base_exact (c : Nat → Val → Res) (A : Env) (o : Op1) (a : Tm) :
+    denWith c A (norm1Op1Base o a) = denWith c A (.op1 o a) := by
+  unfold norm1Op1Base
   split
   · rename_i v
     split
@@ -122,6 +128,26 @@ theorem norm1Op1_exact (c : Nat → Val → Res) (A : Env) (o : Op1) (a : Tm) :
       · rfl
     · rfl
   · rfl
+
+theorem op1_ite (c : Nat → Val → Res) (A : Env) (o : Op1) (cnd x y : Tm) :
+    denWith c A (.ite cnd (.op1 o x) (.op1 o y)) = denWith c A (.op1 o (.ite cnd x y)) := by
+  simp only [denWith]
+  cases denWith c A cnd with
+  | ok v =>
+    cases v with
+    | bool b => cases b <;> simp [Res.bind, Res.sel]
+    | _ => simp [Res.bind, Res.sel]
+  | trap => simp [Res.bind]
+  | more => simp [Res.bind]
+
+theorem norm1Op1_exact (c : Nat → Val → Res) (A : Env) (o : Op1) (a : Tm) :
+    denWith c A (norm1Op1 o a) = denWith c A (.op1 o a) := by
+  induction a with
+  | ite cnd x y _ ihx ihy =>
+    simp only [norm1Op1]
+    rw [← op1_ite]
+    simp only [denWith, ihx, ihy]
+  | _ => simp only [norm1Op1]; exact norm1Op1Base_exact c A o _
 
 theorem norm1Op2_exact (c : Nat → Val → Res) (A : Env) (o : Op2) (a b : Tm) :
     denWith c A (norm1Op2 o a b) = denWith c A (.op2 o a b) := by
