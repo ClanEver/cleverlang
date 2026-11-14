@@ -1,0 +1,341 @@
+import Clever.Core.Core
+
+/-!
+# Clever.Kernel.CoreSem — a total reference semantics of Core's scalar code (SPEC-v3 §9.6)
+
+The meaning `fromCore` (`Clever/Kernel/FromCore.lean`) is proved to preserve
+(`Clever/Kernel/FromCoreSound.lean`). It is a big-step evaluator over elaborated Core,
+written to be read: values are Core `Value`s (`Bool`, `U8`..`U128` as numbers below
+`2^w`), each operator is its arithmetic on `Nat` (as in the Core evaluator of
+`Clever/Core/Elab.lean`, `Eval.evalBin`), and every outcome is a value, a **trap** (checked
+arithmetic, division by zero, a shift amount out of range, a failed checked cast, a false
+`requires`), or `err`.
+
+`err` means "not described here": a construct outside the scalar fragment (signed
+integers, arrays, records, enums, heap values, loops other than `for`, `break`, `return`
+before the end of a function, externs), ill-typed Core, a failed elided check (`udivNZ` by
+zero: a compiler bug, never a trap), `unreachable`, or running out of fuel. The preservation
+theorem says nothing about an `err` run.
+
+Why a semantics of its own rather than an existing interpreter: the reference interpreter
+(`Clever/Flow/Interp.lean`) runs Flow, the IR after `Lower`, so a theorem against it would
+have to prove lowering correct too; the Core evaluator `Eval.evalE` is `partial` (Lean
+cannot reason about it) and leaves `requires` unchecked (it evaluates constants). This file
+is the scalar fragment of Core's documented semantics (`Clever/Core/Core.lean`, *Evaluation
+order*, *Contracts*), made total by fuel. That it agrees with the interpreter is **tested**:
+`clever kernel diff` runs every translated function with `CoreSem.run` and with the
+interpreter (`tests/kernel/run.sh`).
+
+Scoping: a block, a branch of an `if`, the right operand of `&&`/`||`, a `for` and a call
+each keep the locals in scope before them, with their new values; the locals they declare
+go out of scope (`restore`). A call sees only its parameters.
+-/
+
+namespace Clever.Kernel.CoreSem
+
+open Clever.Core
+
+/-- An outcome: a result, a trap, or not described (`err`). -/
+inductive R (α : Type) where
+  | ok (a : α)
+  | trap
+  | err
+  deriving Repr, Inhabited
+
+instance : Monad R where
+  pure := .ok
+  bind x f := match x with
+    | .ok a => f a
+    | .trap => .trap
+    | .err => .err
+
+@[simp] theorem ok_bind {α β} (a : α) (f : α → R β) : (R.ok a >>= f) = f a := rfl
+@[simp] theorem trap_bind {α β} (f : α → R β) : ((R.trap : R α) >>= f) = .trap := rfl
+@[simp] theorem err_bind {α β} (f : α → R β) : ((R.err : R α) >>= f) = .err := rfl
+@[simp] theorem pure_ok {α} (a : α) : (pure a : R α) = .ok a := rfl
+
+/-- The values of the locals in scope. -/
+abbrev VEnv := List (String × Value)
+
+def setVar (ρ : VEnv) (x : String) (v : Value) : VEnv := (x, v) :: ρ.filter (·.1 != x)
+
+/-- Leaving a scope (see the module doc). -/
+def restore (saved ρ : VEnv) : VEnv := saved.map fun (x, v0) => (x, (ρ.lookup x).getD v0)
+
+/-- A scalar value as Core requires it: a `Bool`, or a word below `2^w`. -/
+def scalar : Value → Bool
+  | .bool _ => true
+  | .uint w n => n < 2 ^ w.bits
+  | _ => false
+
+/-- A binary operator on two scalar values (`Eval.evalBin`, unsigned and Boolean). -/
+def evalBin (op : BinOp) : Value → Value → R Value
+  | .uint w x, .uint w' y =>
+    if w != w' then .err else
+    let m := 2 ^ w.bits
+    let u (n : Nat) : R Value := .ok (.uint w n)
+    let bo (c : Bool) : R Value := .ok (.bool c)
+    match op with
+    | .addChecked => if x + y < m then u (x + y) else .trap
+    | .subChecked => if y ≤ x then u (x - y) else .trap
+    | .mulChecked => if x * y < m then u (x * y) else .trap
+    | .addWrap => u ((x + y) % m)
+    | .subWrap => u ((x + m - y) % m)
+    | .mulWrap => u ((x * y) % m)
+    | .udivChecked => if y = 0 then .trap else u (x / y)
+    | .uremChecked => if y = 0 then .trap else u (x % y)
+    | .udivNZ => if y = 0 then .err else u (x / y)
+    | .uremNZ => if y = 0 then .err else u (x % y)
+    | .band => u (x &&& y)
+    | .bor => u (x ||| y)
+    | .bxor => u (x ^^^ y)
+    | .shlChecked => if y < w.bits then u ((x <<< y) % m) else .trap
+    | .lshrChecked => if y < w.bits then u (x >>> y) else .trap
+    | .shlInRange => if y < w.bits then u ((x <<< y) % m) else .err
+    | .lshrInRange => if y < w.bits then u (x >>> y) else .err
+    | .eq => bo (x == y)
+    | .ne => bo (x != y)
+    | .ult => bo (decide (x < y))
+    | .ule => bo (decide (x ≤ y))
+    | .ugt => bo (decide (y < x))
+    | .uge => bo (decide (y ≤ x))
+    | _ => .err
+  | .bool x, .bool y =>
+    match op with
+    | .band | .and => .ok (.bool (x && y))
+    | .bor | .or => .ok (.bool (x || y))
+    | .bxor | .ne => .ok (.bool (x != y))
+    | .eq => .ok (.bool (x == y))
+    | _ => .err
+  | _, _ => .err
+
+/-- Rotation left by `k mod w` (`Eval.rotl`). -/
+def rotl (w : Nat) (x k : Nat) : Nat :=
+  let k := k % w
+  if k = 0 then x else ((x <<< k) % 2 ^ w) ||| (x >>> (w - k))
+
+/-- An intrinsic on scalar values; `t` is the result type. -/
+def evalIntrinsic (t : Ty) (op : Intrinsic) (vs : List Value) : R Value :=
+  match op, vs, t with
+  | .mulHi, [.uint w x, .uint w' y], .uint wt =>
+    if w = w' ∧ w = wt then .ok (.uint w ((x * y) >>> w.bits)) else .err
+  | .mulWide, [.uint w x, .uint w' y], .uint wt =>
+    if w = w' ∧ x * y < 2 ^ wt.bits then .ok (.uint wt (x * y)) else .err
+  | .rotl, [.uint w x, .uint w' k], .uint wt =>
+    if w = w' ∧ w = wt then .ok (.uint w (rotl w.bits x k)) else .err
+  | .rotr, [.uint w x, .uint w' k], .uint wt =>
+    if w = w' ∧ w = wt then .ok (.uint w (rotl w.bits x (w.bits - k % w.bits))) else .err
+  | _, _, _ => .err
+
+/-- A conversion of a scalar value to type `t`. -/
+def evalCast (t : Ty) (k : CastKind) (v : Value) : R Value :=
+  match k, v, t with
+  | .boolToUInt, .bool b, .uint w => .ok (.uint w (if b then 1 else 0))
+  | .zext, .uint _ n, .uint w => if n < 2 ^ w.bits then .ok (.uint w n) else .err
+  | .trunc, .uint _ n, .uint w => .ok (.uint w (n % 2 ^ w.bits))
+  | .checked, .uint _ n, .uint w => if n < 2 ^ w.bits then .ok (.uint w n) else .trap
+  | _, _, _ => .err
+
+/-- A constant's value, if it is a scalar. -/
+def constVal (p : Program) (x : String) : R Value :=
+  match p.findConst? x with
+  | some c => if scalar c.value then .ok c.value else .err
+  | none => .err
+
+mutual
+
+/-- Evaluate an expression: its value and the locals after it. -/
+def eval : Nat → Program → VEnv → Expr → R (Value × VEnv)
+  | 0, _, _, _ => .err
+  | n + 1, p, ρ, e =>
+  match e with
+  | .lit (.uint w) k => if k < 2 ^ w.bits then .ok (.uint w k, ρ) else .err
+  | .boolLit _ b => .ok (.bool b, ρ)
+  | .unit _ => .ok (.unit, ρ)
+  | .var _ x _ =>
+    match ρ.lookup x with
+    | some v => .ok (v, ρ)
+    | none => .err
+  | .const _ x => do let v ← constVal p x; pure (v, ρ)
+  | .unary _ op a => do
+    let (v, ρ1) ← eval n p ρ a
+    match op, v with
+    | .bnot, .uint w x => pure (.uint w (2 ^ w.bits - 1 - x), ρ1)
+    | .not, .bool b => pure (.bool !b, ρ1)
+    | _, _ => .err
+  | .binary _ _ .and a b => do
+    let (v, ρ1) ← eval n p ρ a
+    match v with
+    | .bool true => do
+      let (u, ρ2) ← eval n p ρ1 b
+      match u with
+      | .bool c => pure (.bool c, restore ρ1 ρ2)
+      | _ => .err
+    | .bool false => pure (.bool false, ρ1)
+    | _ => .err
+  | .binary _ _ .or a b => do
+    let (v, ρ1) ← eval n p ρ a
+    match v with
+    | .bool false => do
+      let (u, ρ2) ← eval n p ρ1 b
+      match u with
+      | .bool c => pure (.bool c, restore ρ1 ρ2)
+      | _ => .err
+    | .bool true => pure (.bool true, ρ1)
+    | _ => .err
+  | .binary _ _ op a b => do
+    let (x, ρ1) ← eval n p ρ a
+    let (y, ρ2) ← eval n p ρ1 b
+    let r ← evalBin op x y
+    pure (r, ρ2)
+  | .cast t k a => do
+    let (v, ρ1) ← eval n p ρ a
+    let r ← evalCast t k v
+    pure (r, ρ1)
+  | .intrinsic t op args => do
+    let (vs, ρ1) ← evals n p ρ args
+    let r ← evalIntrinsic t op vs
+    pure (r, ρ1)
+  | .call _ _ f args => do
+    let (vs, ρ1) ← evalArgs n p ρ args
+    let r ← callFn n p f vs
+    pure (r, ρ1)
+  | .ite _ c a b => do
+    let (v, ρ1) ← eval n p ρ c
+    match v with
+    | .bool true => do let (r, ρ2) ← eval n p ρ1 a; pure (r, restore ρ1 ρ2)
+    | .bool false => do let (r, ρ2) ← eval n p ρ1 b; pure (r, restore ρ1 ρ2)
+    | _ => .err
+  | .block _ ss r => do
+    let ρ1 ← execs n p ρ ss
+    let (v, ρ2) ← eval n p ρ1 r
+    pure (v, restore ρ ρ2)
+  | _ => .err
+
+/-- Expressions left to right. -/
+def evals : Nat → Program → VEnv → List Expr → R (List Value × VEnv)
+  | 0, _, _, _ => .err
+  | _ + 1, _, ρ, [] => .ok ([], ρ)
+  | n + 1, p, ρ, e :: es => do
+    let (v, ρ1) ← eval n p ρ e
+    let (vs, ρ2) ← evals n p ρ1 es
+    pure (v :: vs, ρ2)
+
+/-- Call arguments left to right: by value, or a shared borrow of a local or a constant
+(its value: it cannot change during the call). -/
+def evalArgs : Nat → Program → VEnv → List CallArg → R (List Value × VEnv)
+  | 0, _, _, _ => .err
+  | _ + 1, _, ρ, [] => .ok ([], ρ)
+  | n + 1, p, ρ, a :: as => do
+    let (v, ρ1) ← match a with
+      | .val e | .refTemp e => eval n p ρ e
+      | .ref (.var _ x _) =>
+        match ρ.lookup x with
+        | some v => .ok (v, ρ)
+        | none => .err
+      | .ref (.const _ x) => do let v ← constVal p x; pure (v, ρ)
+      | _ => .err
+    let (vs, ρ2) ← evalArgs n p ρ1 as
+    pure (v :: vs, ρ2)
+
+/-- Call `f` on argument values: its parameters bound, its `requires` checked in order (a
+false one traps), then its body. -/
+def callFn : Nat → Program → String → List Value → R Value
+  | 0, _, _, _ => .err
+  | n + 1, p, f, vs =>
+    match p.findFunc? f with
+    | none => .err
+    | some fn =>
+      if fn.isExtern || fn.isSuspend || fn.params.any (·.mode == .refMut) ||
+          fn.params.length != vs.length then .err
+      else match fn.body with
+        | none => .err
+        | some body => do
+          let ρ ← checkReqs n p (fn.params.zip vs |>.map fun (q, v) => (q.name, v)) fn.requires
+          let (v, _) ← evalBody n p ρ body
+          pure v
+
+def checkReqs : Nat → Program → VEnv → List Requires → R VEnv
+  | 0, _, _, _ => .err
+  | _ + 1, _, ρ, [] => .ok ρ
+  | n + 1, p, ρ, r :: rs => do
+    let (v, ρ1) ← eval n p ρ r.clause
+    match v with
+    | .bool true => checkReqs n p ρ1 rs
+    | .bool false => .trap
+    | _ => .err
+
+/-- A function body; a `return` as its last statement returns. -/
+def evalBody : Nat → Program → VEnv → Expr → R (Value × VEnv)
+  | 0, _, _, _ => .err
+  | n + 1, p, ρ, body =>
+    match body with
+    | .block _ ss r =>
+      match ss.getLast? with
+      | some (.ret _ v) => do
+        let ρ1 ← execs n p ρ ss.dropLast
+        eval n p ρ1 v
+      | _ => do
+        let ρ1 ← execs n p ρ ss
+        eval n p ρ1 r
+    | e => eval n p ρ e
+
+def execs : Nat → Program → VEnv → List Stmt → R VEnv
+  | 0, _, _, _ => .err
+  | _ + 1, _, ρ, [] => .ok ρ
+  | n + 1, p, ρ, s :: ss => do
+    let ρ1 ← exec n p ρ s
+    execs n p ρ1 ss
+
+def exec : Nat → Program → VEnv → Stmt → R VEnv
+  | 0, _, _, _ => .err
+  | n + 1, p, ρ, s =>
+  match s with
+  | .let _ x _ _ init => do
+    let (v, ρ1) ← eval n p ρ init
+    pure (setVar ρ1 x v)
+  | .assign _ (.var _ x _) value => do
+    let (v, ρ1) ← eval n p ρ value
+    pure (setVar ρ1 x v)
+  | .expr _ e => do
+    let (_, ρ1) ← eval n p ρ e
+    pure ρ1
+  | .forRange _ x w lo hi body => do
+    let (l, ρ1) ← eval n p ρ lo
+    let (h, ρ2) ← eval n p ρ1 hi
+    match l, h with
+    | .uint wl a, .uint wh b =>
+      if wl = w ∧ wh = w then do
+        let ρ3 ← loop n p ρ2 x w body a b
+        pure (restore ρ2 ρ3)
+      else .err
+    | _, _ => .err
+  | _ => .err
+
+/-- `for (x in k until hi) body`. -/
+def loop : Nat → Program → VEnv → String → Width → List Stmt → Nat → Nat → R VEnv
+  | 0, _, _, _, _, _, _, _ => .err
+  | n + 1, p, ρ, x, w, body, k, hi =>
+    if k < hi then do
+      let ρ1 ← execs n p (setVar ρ x (.uint w k)) body
+      loop n p ρ1 x w body (k + 1) hi
+    else .ok ρ
+
+end
+
+/-- The fuel `run` and `law` use. -/
+def fuel : Nat := 100000
+
+/-- Run function `f` on argument values (`clever kernel diff` compares it with the
+interpreter). -/
+def run (p : Program) (f : String) (args : List Value) : R Value := callFn fuel p f args
+
+/-- Evaluate the claim of a law at argument values. -/
+def law (n : Nat) (p : Program) (l : Law) (args : List Value) : R Bool :=
+  match eval n p (l.params.zip args |>.map fun (q, v) => (q.name, v)) l.claim with
+  | .ok (.bool b, _) => .ok b
+  | .ok _ => .err
+  | .trap => .trap
+  | .err => .err
+
+end Clever.Kernel.CoreSem
