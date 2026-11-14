@@ -8,24 +8,12 @@ Apple M5 Max unless stated.
 
 ## Baselines (measured)
 
-quantus runtime, Bend-compiled wasm vs the real Rust Substrate runtime (wasm):
-
-| Workload | Bend wasm | Rust wasm |
-|---|---|---|
-| Empty block | 0.93 ms | 0.31 ms |
-| 1 transfer | 2.01 ms | 0.83 ms |
-| 10 transfers | 10.77 ms | 5.52 ms |
-| 50 transfers | 48.3 ms | 27.0 ms |
-
-Other measured points:
-- Poseidon2 per 10 transfers: Bend 1.84 ms vs Rust 2.51 ms. Rust's wasm build spends ~45% of
-  Poseidon2 time in `__multi3` (software 128-bit multiply).
-- Keccak, 1e6 permutations: Bend asm 0.272 s vs Rust 0.40 s.
-- Native pre-verified Bend STF: 1.40 ms vs real wasm 5.5 ms per 10 transfers.
+- Rust's wasm build of Poseidon2 (`qp-poseidon-core`) spends ~45% of its time in `__multi3`
+  (software 128-bit multiply).
 - Bend checker: 12,800 definitions in 0.3 s; Lean on the same: 36 s.
 
-Note: a second run of the 50-transfer Bend block measured 46.4 ms. Week 3's target is stated
-against Rust's 27 ms, so the difference does not change the gate.
+Current Clever measurements against Rust, C and other competitors are in `PERF.md` and
+`perf/SCOREBOARD.md`.
 
 ---
 
@@ -60,30 +48,27 @@ Lean is the proof engine for v0: laws are emitted as Lean theorems. Language sub
 
 **Exit**: all oracle vectors match on all backends; benchmark published, whatever it says.
 
-### Week 2 — enough language for a real state-transition core
+### Week 2 — enough language for real programs
 - `Bytes`, `data`/enums, `when`, `Option`/`Result`, a `Storage` interface, `extern`.
-- Port the quantus transfer core to Clever; link it into the Bend runtime.
 
-**Exit**: identical results on all existing quantus harnesses (598 / 543 / 355 / 755 checks,
-240 wormhole steps, 320/320 APIs, 20-block chain).
+**Exit**: each feature passes the differential tests on every backend.
 
 ### Week 3 — proofs remove checks
-- Prove conservation, fee split, overflow freedom, bounds for the transfer path.
+- Prove overflow freedom and bounds for benchmarked kernels.
 - Remove the corresponding runtime checks, driven by the proofs.
 
-**Exit**: 50-transfer wasm block faster than Rust's 27.0 ms (Bend today: 46.4–48.3 ms).
+**Exit**: a benchmarked kernel gets faster because a proof removed its checks.
 
 ### Week 4 — GPU (Metal) and scorecard
 - Metal first (SPEC-v3 §5): Poseidon2 as AOT-compiled Metal kernels on the host, bit-identical
   to the CPU build. WGSL/WebGPU is specified (SPEC-v3 §5.8) and built later.
-- Publish a scorecard: correctness (harness parity), proofs (count, what is assumed), speed vs
-  Rust, code size, trust report.
+- Publish a scorecard: correctness, proofs (count, what is assumed), speed vs Rust, code size,
+  trust report.
 
 **Kill criteria for Clever Zero**:
-- If after week 3 the STF is not within ~1.5x of Rust *and* there is no identified path to parity,
-  stop optimising and reassess whether the speed claim in `PITCH.md` holds. (Threshold is a judgement call.)
-- If harness parity cannot be reached in week 2, the "matches the original exactly" claim is not
-  yet supported; do not proceed to proofs until it is.
+- If after week 3 the benchmarked kernels are not within ~1.5x of Rust *and* there is no
+  identified path to parity, stop optimising and reassess whether the speed claim in `PITCH.md`
+  holds. (Threshold is a judgement call.)
 
 ---
 
@@ -105,10 +90,10 @@ does `defs_12800` in 0.283 s in the same session, but the inputs are not compara
 certificates of bit-vector laws against dependent definitions), so no ratio is claimed and the
 kill criterion is not evaluated. Builds that check no proofs are not slower (0.995).
 
-## Gate 2 — STF wasm ≤ Rust
+## Gate 2 — a real program ≤ Rust
 
-The full quantus state-transition function compiled by Clever runs in wasm at or below the real
-Rust runtime's time, on the same blocks, with harness parity.
+A complete application compiled by Clever runs at or below its Rust counterpart's time on the
+same inputs, with identical results.
 
 **Kill criterion**: if Gate 2 fails with proofs in place, narrow the speed claim to the
 components where Clever wins (e.g. hashing) and say so publicly.

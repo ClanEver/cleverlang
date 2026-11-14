@@ -152,4 +152,5 @@ the failures with the end of the first failure's output.
 - `examples/goldilocks.clv`, `examples/u128.clv`: small hand-checked vectors in `cases/`.
 - `examples/poseidon2.clv`: chained permutations compared against
   `ref/poseidon2_perm_vectors.txt` (and the native oracle
-  `~/.cache/quantus-m5/oracle-target/release/quantus-oracle perm N`).
+  `tools/poseidon2-oracle`, `poseidon2-oracle perm N`, which `tests/run.sh` builds when cargo is
+  installed; `CLEVER_POSEIDON2_ORACLE` points at another binary).

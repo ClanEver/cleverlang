@@ -15,7 +15,7 @@ N="${1:-100000}"
 REPS="${REPS:-5}"
 CC="${CC:-clang}"
 NODE="${NODE:-node}"
-ORACLE="$HOME/.cache/quantus-m5/oracle-target/release/quantus-oracle"
+ORACLE="${CLEVER_POSEIDON2_ORACLE:-tools/poseidon2-oracle/target/release/poseidon2-oracle}"
 OUT=out/bench
 mkdir -p "$OUT"
 

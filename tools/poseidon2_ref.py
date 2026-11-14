@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Python reference for Poseidon2 (Goldilocks, width 12) as in qp-poseidon-core 3.1.0.
 
-Mirrors the round structure of quantus/poseidon2/gen.py (which is bit-exact against the
-crate): initial external linear layer, 4 initial external rounds, 22 internal rounds,
-4 terminal external rounds. Used to produce expected values for examples/poseidon2.clv and
+Follows the round structure of the crate (checked bit-exact against it through
+tools/poseidon2-oracle by tools/difftest.py): initial external linear layer, 4 initial
+external rounds, 22 internal rounds, 4 terminal external rounds. Used to produce expected values for examples/poseidon2.clv and
 to cross-check ref/poseidon2_perm_vectors.txt.
 
   python3 tools/poseidon2_ref.py perm N          # N chained perms from [0..11], 12 lines

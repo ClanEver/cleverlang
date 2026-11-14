@@ -92,11 +92,9 @@ What is not done, and what comes next (per [docs/ROADMAP.md](docs/ROADMAP.md)):
   differential test; `node f.mjs FN ARGS` runs it like `clever run`. Its speed against
   wasm and @noble is in [docs/perf/JS.md](docs/perf/JS.md).
 - **Week 2**: add `Bytes`, enums, `Option` / `Result` and a `Storage`
-  interface. Then port the quantus transfer core and reach parity on the
-  existing quantus harnesses.
-- **Week 3**: prove conservation, fee split, overflow freedom and bounds on
-  the transfer path, and remove the checks those proofs cover. The target
-  is a 50-transfer wasm block faster than Rust's 27.0 ms.
+  interface.
+- **Week 3**: prove overflow freedom and bounds on benchmarked kernels, and
+  remove the checks those proofs cover.
 - **Week 4**: Poseidon2 on WebGPU through WGSL, and a public scorecard.
 - **Not yet trusted**: the backends and passes are not proven. Their agreement
   with the interpreter is tested, not proven, and so is the agreement of the

@@ -17,7 +17,7 @@ crate-type = ["cdylib", "staticlib", "rlib"]
 
 [dependencies]
 # Exactly the version (and features: none) the Rust oracle uses
-# (quantus/oracle/Cargo.toml, pinned to the chain's Cargo.lock).
+# (tools/poseidon2-oracle/Cargo.toml).
 qp-poseidon-core = "=3.1.0"
 
 [profile.release]

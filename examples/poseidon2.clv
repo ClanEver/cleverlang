@@ -3,8 +3,8 @@ package examples
 // Poseidon2 over Goldilocks (p = 2^64 - 2^32 + 1), width 12: 8 external rounds (4 initial,
 // 4 terminal) and 22 internal rounds, bit-exact with qp-poseidon-core 3.1.0.
 //
-// Structure follows /Users/betterclever/projects/quantus/poseidon2/gen.py (and
-// tools/poseidon2_ref.py): initial external linear layer, then
+// Structure follows tools/poseidon2_ref.py (the round structure of qp-poseidon-core 3.1.0):
+// initial external linear layer, then
 //   external round: s[i] = (s[i] + rc[i])^7 for all i, then the external linear layer
 //   internal round: s[0] = (s[0] + rc)^7, then s[i] = s[i] * diag[i] + sum(s)
 //

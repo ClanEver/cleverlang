@@ -57,6 +57,13 @@ if [[ "${SKIP_BUILD:-0}" != 1 ]]; then
   echo "== lake build clever"
   lake build clever 2>&1 | tail -n 3
 fi
+# the Poseidon2 reference the differential run compares against (tools/poseidon2-oracle,
+# qp-poseidon-core 3.1.0): built here when cargo is installed; without it that comparison is
+# reported as skipped and the reference vectors in ref/ still run
+if [[ -z "${CLEVER_POSEIDON2_ORACLE:-}" ]] && PATH="$HOME/.cargo/bin:$PATH" command -v cargo >/dev/null; then
+  (cd tools/poseidon2-oracle && PATH="$HOME/.cargo/bin:$PATH" cargo build --release --quiet) \
+    || echo "warning: tools/poseidon2-oracle did not build; the Rust oracle comparison will be skipped"
+fi
 # the Lean unit tests that run code, compiled (`lake env lean --run` interprets the compiler)
 lake build test-sched test-optimize test-linear test-validate 2>&1 | tail -n 1
 

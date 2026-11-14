@@ -14,7 +14,7 @@ a manifest is a build input, and a misspelt key must not be silently ignored.
 
 ```toml
 [package]
-name = "quantus.balances"
+name = "ledger.balances"
 [deps]
 std   = { hash = "sha256:…" }                       # the content hash pins it
 codec = { path = "../codec", hash = "sha256:…" }

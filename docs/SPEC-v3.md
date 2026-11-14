@@ -9,8 +9,7 @@ v1 and v2 made Clever a fast, checkable language for register-resident cryptogra
 heap, no sum types, no polymorphism, no effects, one file per program. v3 is everything else
 that `DESIGN.md` promises, specified so that eleven streams can build it in parallel and the
 result is **feature complete**: every promise of `DESIGN.md` is either built by a section of
-this file or listed in §14 with the reason it is not, and the quantus transfer core (§12)
-is the acceptance test that the pieces fit.
+this file or listed in §14 with the reason it is not, and §13 says how a stage is accepted.
 
 Contents: [0 Scope, ground rules, waves](#0-scope-ground-rules-waves) ·
 [1 data](#1-data-sum-types-option-result-and-kotlin-ergonomics) ·
@@ -21,7 +20,6 @@ Contents: [0 Scope, ground rules, waves](#0-scope-ground-rules-waves) ·
 [7 script](#7-script-cleverscript-comptime-tools) · [8 packages](#8-packages) ·
 [9 kernel](#9-kernel-gate-1) · [10 concurrency](#10-concurrency) ·
 [11 js](#11-js-target-unsafe-code-assembly-validation) ·
-[12 quantus](#12-quantus-acceptance-stream) ·
 [13 Acceptance and order of work](#13-acceptance-and-order-of-work) ·
 [14 Not in v3](#14-not-in-v3) · [15 Amendments](#15-amendments) ·
 [16 curvekit](#16-curvekit-fields-and-curves) · [17 std](#17-std-the-standard-library) ·
@@ -211,7 +209,6 @@ this file to say so.
 | `concurrency` | `suspend fun`, structured concurrency, actors, parallel `let`, deterministic simulation | 3 |
 | `kernel` | Gate 1: Clever's kernel and fast checker behind a calculus interface fixed by Gate 0 | 3 (interface in 2) |
 | `js` | JS printer, `unsafe` with permission tokens and refinement proofs, assembly validation feasibility | 3 |
-| `quantus` | acceptance: the quantus transfer core in Clever, harness parity, 50-transfer block vs Rust | 1–3 (§12.5) |
 
 ### 0.6 Waves and dependencies
 
@@ -226,7 +223,6 @@ wave 2:  gpu (needs the metal kickoff on main, poly traits for reductions)
 wave 3:  concurrency (needs effects, bytes heap, poly closures)
          kernel (needs Gate 0's docs/GATE0.md; interface stage K0 may start in wave 2)
          js (needs bytes heap for the JS runtime; unsafe needs poly)
-quantus: Q0–Q1 start with wave 1 (oracles, harness adapter), Q2 needs data+bytes+poly+effects
 ```
 
 Hard dependencies (a stage may not land before): `bytes` stage B3 (`Map`) after `poly`
@@ -234,8 +230,7 @@ stage P2; `bytes` B4 (yield accessors) after `poly` P4 (templates); `data` stage
 enums) after `bytes` B1 (heap); `effects` stage E3 (`cap class`) after `data` D2 and
 `bytes` B3 (its `MapStorage` model is a `Map<Bytes, Bytes>`); `gpu` G3 (reductions) after
 `poly` P3 (traits with laws); `trust` T3 (Mono validation) after `poly` P2; `packages` PK3
-after `trust` T4 (hashes); `concurrency` after `effects` E2 and `bytes` B2; `quantus` Q2
-after `bytes` B3 and either `poly` P5 (derived codecs) or Q1's hand-written codecs.
+after `trust` T4 (hashes); `concurrency` after `effects` E2 and `bytes` B2.
 Structural recursion (§3.7, poly) may land after P1 but its tests over recursive enums
 (§3.10) land after `data` D4; until then it is tested on measures only. Everything else
 runs in parallel.
@@ -1002,7 +997,7 @@ that no block is left (the leak check of §2.9).
 
 **Traps in a long-running host, and reset.** By default a C or wasm-c trap is
 `__builtin_trap()` and ends the process or instance. A host that keeps serving after a
-failed request (the quantus native STF, §12.2) builds with **`--trap=return`**: every
+failed request (a native host serving requests) builds with **`--trap=return`**: every
 export returns a status word (0 = ok, else the trap reason's index) in addition to its
 results, implemented with a per-module trap flag checked after each call on the C side
 (no `setjmp`, so it also works freestanding on wasm). After a trap the heap may hold
@@ -1593,7 +1588,7 @@ model uses it); `.mono` theorems for a generic function with structural recursio
 with `decreases`; derive of each kind on records, enums
 and value classes; `Codec<Scale>` against the vectors of `parity-scale-codec` (compact
 integers at every boundary 2^6, 2^14, 2^30, 2^64-1, `Vec<u8>` lengths, `Option`, enums)
-recorded in `tests/vectors/scale/` from the Rust crate (the quantus `scale/` oracle), and
+recorded in `tests/vectors/scale/` from the Rust `parity-scale-codec` crate, and
 every non-canonical compact rejected with `Err`; structural recursion over a recursive
 enum of depth 10^4; mutual recursion; `decreases` with lexicographic measures; a measure
 that does not decrease (trap). `err_poly_*.clv`: uninferable type argument, body using an
@@ -2914,7 +2909,7 @@ changes.
 ### 6.9 Required tests and stages
 
 Tests: golden trust reports (text and JSON) for `examples/goldilocks_contracts.clv`, a
-data/bytes/effects program and the quantus core (§12) (these goldens are produced by
+data/bytes/effects program (these goldens are produced by
 Clever, so they are **regression tests**, reviewed by hand when they change, not
 oracles); hash invariance (§6.4); cache byte-identity and incrementality (§6.5),
 including a rebuild after editing only a `requires`, only a proof status in the
@@ -3638,7 +3633,7 @@ Owner: `packages`.
 
 ```toml
 [package]
-name = "quantus.balances"
+name = "ledger.balances"
 [deps]
 std   = { hash = "sha256:…" }                       # the content hash pins it
 codec = { path = "../codec", hash = "sha256:…" }
@@ -3869,7 +3864,7 @@ whether acceleration agreement (§9.5) is stated per type or per operation (DESI
 | K0 | `Calculus`/`LawfulCalculus` interface; a `Calculus` (not lawful) instance that *is* today's route (Lean export: `infer` calls Lean's kernel on the emitted model), so `clever prove` goes through the interface with no behaviour change | — (wave 2) |
 | K1 | `fromCore` for the logic fragment of v0–v3 Core to Gate 0's terms; the kernel type-checks every definition of `lib/` and `examples/` | GATE0.md |
 | K2 | Clever proof terms and a small tactic layer producing them (`intro`, `exact`, `cases`, `induction`, `rewrite`, `simp` with a fixed lemma set, `decide`, `bv` = certificate-checked bit-blasting where feasible); `proof by` text is Clever unless it starts with `lean:`, which keeps the export route | K1 |
-| K3 | fast checker (optimised, not proven, in Lean) whose results the small kernel rechecks; **Gate 1 measurement**: within ~3x of Bend's checker on comparable input (the corpus is `lib/`, `examples/` and the quantus port, ≥ 10,000 definitions; Bend's 12,800-definition figure is the reference point, re-measured on the host in the same session where Bend is available) | K2 |
+| K3 | fast checker (optimised, not proven, in Lean) whose results the small kernel rechecks; **Gate 1 measurement**: within ~3x of Bend's checker on comparable input (the corpus is `lib/` and `examples/`, ≥ 10,000 definitions; Bend's 12,800-definition figure is the reference point, re-measured on the host in the same session where Bend is available) | K2 |
 | K4 | `clever prove` defaults to the Clever kernel; Lean export kept as a cross-check (`--via lean`) | K3 |
 
 Gate 1's kill criterion (ROADMAP) applies to K3: not within ~10x means stop and
@@ -5149,120 +5144,12 @@ clang), as today.
 
 ---
 
-## 12. quantus: acceptance stream
+## 12. (removed) application port
 
-Owner: `quantus`. Repository `/Users/betterclever/projects/quantus` (read only for other
-streams). The acceptance test for v3 is ROADMAP weeks 2–3: **port the quantus transfer
-core to Clever, reach parity on the existing harnesses, prove the transfer laws, remove
-the checks they cover, and run a 50-transfer block faster than the Rust runtime.**
-
-### 12.1 What is ported
-
-The signed-extrinsic transfer path of `quantus/stf/tx/tx.bend` (see its README, "Pipeline
-as implemented"): decode of the signed extrinsic (SCALE: signer, era, compact nonce,
-compact tip, mode, call `Balances.transfer_keep_alive`/`transfer_allow_death` with
-`MultiAddress::Id` and `Compact<u128>` amount); `CheckNonce`; `ChargeTransactionPayment`
-withdraw; the transfer with existential deposit, reaping and new-account creation; events;
-declared and actual weights, fee computation and refund, `TotalIssuance` and
-`MiningRewards` updates; `BlockWeight`/`AllExtrinsicsLen` bookkeeping; the
-`ApplyExtrinsicResult` output; and **step 5 of the README pipeline, the wormhole
-post-dispatch** (on `Ok` only): the extra block weight `8e6 + 1e6 * EventCount + 1e4 *
-len(Events)` (the event-scan weight, which depends on the event count and bytes so far)
-is ported, and `T.record` (TransferCount, the ZkTree leaf with its Poseidon2 hash,
-LeafInserted, NativeTransferred) stays in Bend and is called back from the Clever core
-as a host effect with the transfer's `(from, to, amount)`, so the event order and weights
-match. Not ported in v3 (stays in Bend and is called): ML-DSA-87 signature verification
-and the Poseidon2 account-id hash (the Clever path receives the verdict), `T.record` as
-above, wormhole proof verification, governance, multisig, reversible transfers,
-scheduler.
-
-### 12.2 How it links
-
-ROADMAP week 2: "link it into the Bend runtime". The Bend runtime is compiled to C and
-linked by clang for wasm32 (`quantus/stf/build.sh`, `wasm/subrt.c`); the Clever core is
-compiled by `clever wasm-c` (with `--caps=host --heap=host`) and linked into the same
-blob. The Bend side calls the Clever entry points as host effects (the pattern of
-`stf/host/eff_*.c`); the Clever side reaches storage through `cap class HostStorage`
-whose members are the Clever adapters of §4.8 over Substrate's `ext_storage_*` imports
-(and the `ext_storage_start/commit/rollback_transaction` layers), and allocates through
-`ext_allocator_*`. The core is built with `--trap=return` where the host keeps serving
-after a failed extrinsic (§2.4).
-
-**Native build.** The node also runs the STF natively (`quantus/native`: Bend → C
-compiled by clang and linked with the native host into `build/qnative`, where every
-effect is an `nh_*` function instead of an `env.ext_*` import, and recent quantus commits
-keep a native twin of every effect). The Clever core therefore also has a **native host
-mode**: `clever c --caps=host --heap=host --trap=return --host-abi=native` emits C whose
-raw imports are bound to the `nh_*` symbols by a symbol map in
-`ports/quantus/native.map` (one line per raw import; trusted, listed in the trust report),
-linked into `qnative` by quantus's `link.sh`. A trap marks the request failed, the host
-calls `clv_reset` (§2.4), and the process keeps serving, as `native/README.md` requires.
-
-**Cache coherence.** The Bend side keeps its own storage caches and modes (`PV.append`,
-`read_from`, the pre-verified mode). A Clever write through `ext_storage_*` (or `nh_*`)
-bypasses any Bend-side cache of the same key. Q0 lists every such cache on the transfer
-path and, for each, how coherence is kept (the Clever core reads and writes only keys
-the Bend side does not cache during the call, or the Bend side invalidates the keys the
-Clever call reports as written); Q3 tests it with a block that reads a key from Bend
-after Clever wrote it.
-
-### 12.3 Acceptance criteria
-
-1. **Parity**: every harness of `quantus/stf/README.md` "Status pass 4", at the quantus
-   commit recorded when the port starts, is identical with the Clever core linked in:
-   `wasm/diffexec` (18/18), `diffrun` (20 blocks), `wasm/diffexec2` (465/465, validate
-   89/89, 22 real-built blocks executed), `diffexec_canon` (14/14), `diffexec_rt`
-   (543/543), `diffexec_ms` (339/339), `diffexec_gov` (705/705), `diffexec_misc` (320/320,
-   4/4), `diffexec_wh` (240 steps); and natively, `qnative.py check` on `t1`, `t10`,
-   `t100`, `mix` (Q3n). (ROADMAP's 598/543/355/755 are the earlier counts; the
-   current README's are the gate.) Non-canonical inputs trap exactly where the real blob
-   traps (consensus parity overrides §1.2's "reject, do not trap" for those entry points:
-   the trap is the specified behaviour there, written as an explicit `trap` with a
-   comment citing the real runtime).
-2. **Proofs** (ROADMAP week 3), about the model (§4.6): conservation (total issuance plus
-   burned fees is unchanged by a transfer), fee split, no overflow on the transfer path
-   (`@noabort` on the arithmetic helpers), bounds of every storage-derived index; the
-   corresponding checks removed by `--use-proofs`, each removal in the trust report.
-3. **Speed**: `Core_execute_block` of the 50-transfer block (`diffexec2` case c22) with
-   the Clever core is faster than the real Rust blob **in the same session on the host**,
-   alternating, load recorded, with the same harness. ROADMAP's 27.0 ms (Rust, 50
-   transfers) and `stf/README.md`'s 58.8 ms (real blob, c22, `diffexec2`) come from
-   different harnesses; neither is compared with a new number from another harness. Both
-   blobs are re-measured together, and the ratio is reported with the thread count (1).
-   ML-DSA verification dominates the Bend blob's time (README: about 5 ms per transfer),
-   so the result is also reported for the Clever core alone (transfer path, signature
-   verdict precomputed) against the same path in the real runtime where it can be
-   isolated; a loss is reported as plainly as a win.
-
-### 12.4 What the port needs from each stream
-
-| Stream | Needs | Stage needed |
-|---|---|---|
-| data | enums for `Call`, `DispatchError`, `TransactionValidityError`, `Event`; `Result` + `?`; `T?`; exhaustive `when`; value classes `AccountId`, `Balance`, `Nonce`; named/default arguments for event records | D1–D3 |
-| bytes | `Bytes`, `Buf<U8>` output buffers, `Map` for the overlay and event lists, `--heap=host`, `@limits` (consensus) | B1–B3 |
-| poly | `Codec<Scale>` derive with `roundtrip`/`canonical` laws, `Compact<T>`, `Ord` for keys, templates for iteration | P1–P5 |
-| effects | `cap class HostStorage models MapStorage` with transaction layers; `pure extern` hashes (`blake2_128/256`, `twox_64/128`) with Clever models; export capability parameters; `@noabort` | E1–E3 |
-| trust | trust report of the blob; consensus route (§0.4) | T1, T4 |
-| script | fixture and vector generation as scripts (replacing Python generators where Clever can do it) | S3 |
-| crypto (in `lib/`, by `quantus`) | BLAKE2b with the full RFC 7693 parameter block (output length 1..64, key, salt, 16-byte personalization, incremental update), of which Blake2b-256/128 are instances, and xxHash64 (twox) in Clever, bit-exact against RFC 7693, the official keyed BLAKE2b KAT, and the `quantus/chain` and `quantus/storage` vectors; Poseidon2 exists | Q1 |
-| packages, gpu, kernel, concurrency, js | nothing for acceptance | — |
-
-### 12.5 Stages
-
-| Stage | Content | Can start |
-|---|---|---|
-| Q0 | inventory of the Bend transfer path (including the wormhole post-dispatch step and every Bend-side storage cache, §12.2); a harness adapter that runs any blob through the harnesses and prints the counts; Python models of fee/weight arithmetic from the README's constants table | wave 1, now |
-| Q1 | `lib/crypto/{blake2b,xxhash}.clv`; SCALE codecs for the transfer types (hand-written first, derive when P5 lands) against the quantus `scale/` oracle vectors | wave 1 |
-| Q2 | the transfer core over `MapStorage` (model mode), differential against recorded real traces (storage key/value diffs per extrinsic) | after data D2, bytes B3, poly P3 (and P5, or Q1's hand-written codecs), effects E3 |
-| Q3 | host mode, linked into `runtime_tx.wasm`; full harness parity (§12.3.1); cache-coherence test | after Q2 |
-| Q3n | native host mode linked into `qnative` (§12.2); `qnative.py check` parity on `t1`, `t10`, `t100` and `mix` in both `--mode full` and `--mode pv`, and a trap-then-continue request sequence | after Q3, bytes B2 (`--trap=return`) |
-| Q4 | proofs and check removal (§12.3.2) | after Q3 |
-| Q5 | measurement (§12.3.3) | after Q4 |
-
-Files: `ports/quantus/` in the Clever repository (the Clever sources, harness adapter
-scripts), `lib/crypto/{blake2b,xxhash}.clv`; nothing is committed to the quantus
-repository by this stream except, if needed, a build option there to link the Clever
-object (recorded in its README).
+This section specified an application port as v3's acceptance test. The port is not part of
+this repository: it lives in its own project, and this file no longer depends on it. The
+section number is kept so that the cross-references of §15 and the appendices still resolve;
+nothing in v3 waits on it. v3's acceptance is §13 alone.
 
 ---
 
@@ -5275,7 +5162,6 @@ of that code is merged and is plainer (SPEC-v2 §0.3 rule 4). Readability rewrit
 | Stream | Rewrite that must get plainer |
 |---|---|
 | data | trap-on-malformed helpers in `lib/crypto` decoders (Ed25519 point/scalar decoding) return `Result` |
-| bytes | the quantus core's byte-list handling (the Bend `T.len`/take/drop pattern) as `Bytes` |
 | poly | `lib/crypto/pasta.clv` field ops through `operator fun` and a `Field` trait; v2 `module` stays for constants |
 | effects | `clever run` drivers that fake I/O through exports become `main(io)` programs |
 | script | `tools/gen_poseidon2_consts.py` deleted (comptime) |
@@ -5283,14 +5169,14 @@ of that code is merged and is plainer (SPEC-v2 §0.3 rule 4). Readability rewrit
 
 Order (columns run in parallel; a row is roughly a week of one stream, an estimate):
 
-| Step | data | bytes | poly | effects | quantus | wave 2 / 3 |
-|---|---|---|---|---|---|---|
-| 0 | foundation F0–F7, F3b | models, interp heap | models, SCALE vectors | models | Q0 | `metal` kickoff lands; trust T1, script S1 |
-| 1 | D1 enums, `when` | B1 `Buf`, `Bytes` | P1 generic funs | E1 fragments | Q1 | trust T2, kernel K0 |
-| 2 | D2 `T?`, `Result` | B2 limits, arenas | P2 generic data | E2 externs, `main` | Q1 | gpu G1–G2, trust T3–T4 |
-| 3 | D3 ergonomics | B3 `Map`, strings | P3 traits | E3 `cap class` | Q2 | packages PK1–PK3, script S2–S3, js J1–J2 |
-| 4 | D4 recursive enums | B4 accessors | P4 templates, P5 derive | E4 interop | Q2–Q3 | gpu G3–G4, concurrency C1–C2, kernel K1 (after GATE0.md) |
-| 5 | | | P6 closures | | Q3–Q5 | packages PK4–PK5, concurrency C3–C5, trust T5–T6, script S4–S6, js J3–J4, kernel K2–K4 |
+| Step | data | bytes | poly | effects | wave 2 / 3 |
+|---|---|---|---|---|---|
+| 0 | foundation F0–F7, F3b | models, interp heap | models, SCALE vectors | models | `metal` kickoff lands; trust T1, script S1 |
+| 1 | D1 enums, `when` | B1 `Buf`, `Bytes` | P1 generic funs | E1 fragments | trust T2, kernel K0 |
+| 2 | D2 `T?`, `Result` | B2 limits, arenas | P2 generic data | E2 externs, `main` | gpu G1–G2, trust T3–T4 |
+| 3 | D3 ergonomics | B3 `Map`, strings | P3 traits | E3 `cap class` | packages PK1–PK3, script S2–S3, js J1–J2 |
+| 4 | D4 recursive enums | B4 accessors | P4 templates, P5 derive | E4 interop | gpu G3–G4, concurrency C1–C2, kernel K1 (after GATE0.md) |
+| 5 | | | P6 closures | | packages PK4–PK5, concurrency C3–C5, trust T5–T6, script S4–S6, js J3–J4, kernel K2–K4 |
 
 ---
 
@@ -5670,6 +5556,12 @@ in the commit.
   (as §9.7's word kernel), not BendTT; `fromCore` for data is a second translation, tested by
   `clever kernel rec-diff`. `proof by` scripts over data: `induction x [generalizing ..]`,
   `cases x`, `simp [..]`, `rfl`, `decide`, `intro`.
+- 2026-11-14: §12 removed, with every reference to it (the overview, the stream and wave
+  tables, the order of work, the decisions, risks and review rows): the application port that was v3's acceptance test is a separate
+  project and not part of this repository; v3's acceptance is §13. The Poseidon2 reference the
+  differential tests compare against is `tools/poseidon2-oracle` (qp-poseidon-core 3.1.0).
+
+---
 
 ## 16. curvekit: fields and curves
 
@@ -6357,7 +6249,7 @@ Choices this specification makes that the design documents left open, with the r
 | A21 | Cross-package bodies opaque to proofs, `transparent fun` to unfold (§8.1) | DESIGN §10 modules opaque by default |
 | A22 | Kernel interface parametric (`Calculus` class) with a K0 instance that is today's Lean route (§9.2) | lets Gate 1 work start before Gate 0 lands without guessing the calculus |
 | A23 | JS via the existing width-generic limb legalization, its 32-bit target renamed `w32` (§11.1) | one set of proofs for JS and the later WGSL; no duplicate legalization file |
-| A24 | `quantus` parity gate uses the current harness counts; speed is re-measured for both blobs in one session (§12.3) | ROADMAP's numbers come from different harnesses |
+| A24 | (removed with §12: a decision about the application port) | — |
 | A25 | Foundation lands every wave-1 Core constructor with failing arms in every pass, and moves the Elab and Lower monads out first (F0, F2, F3b) | streams add no constructor that breaks another stream's pass, and hook files avoid import cycles |
 | A26 | Boundary validation: enum tags, `Bool` bytes and value-class invariants are checked where values enter from the host (trap `boundary`) or from decoders (`Err`) (§1.2, §1.3) | facts derived from invariants remove checks, so every entry point must establish them |
 | A27 | `--trap=return` and `clv_reset` for hosts that keep serving after a trap (§2.4) | the `out of memory` point must not depend on earlier failed requests |
@@ -6374,8 +6266,7 @@ Choices this specification makes that the design documents left open, with the r
 | Abstract stack bound vs real stack | clang frames can exceed the abstract cost | real stack sized at 8x plus `--check-stack` per build (§2.5, §6.6) |
 | Lean model gaps: resource traps, program fragment, floats | proofs say nothing about those runs | stated per law in the trust report; lean target reports `skip` with the reason, never pass |
 | Gate 0 may change the fragment or state-passing rules | §4.2/§4.6 assume they are sound | kernel stays parametric; if Gate 0 rejects a rule, §4 is amended before E3 lands |
-| SCALE parity requires traps where DESIGN prefers `Err` | consensus parity wins over style | explicit, commented traps at the cited entry points (§12.3) |
-| quantus speed gate may not be reachable while ML-DSA stays in Bend | ML-DSA dominates block time | report the transfer path alone too; porting ML-DSA (a `mlkem`-style stream) is the follow-up |
+| SCALE parity requires traps where DESIGN prefers `Err` | consensus parity wins over style | explicit, commented traps at the entry points that need them |
 | Exact F32 on Metal is slow | the device flushes subnormals, so every F32 operation is tested and may run in software; no `F64` on the GPU | measured (§5.11); the hardware path is kept whenever the test proves it exact; `FastF32` with tolerance tests |
 | Translation validation of LLVM output may be infeasible | clang stays in the consensus TCB | feasibility gate with a recorded outcome (§6.8); the decision of §0.4 does not depend on it |
 | Template specialisation can blow up code size | one copy per call site | code-size budget (§6.7); Mono instance limit |
@@ -6421,13 +6312,13 @@ further consumer, Z). Each item: the outcome and where it is fixed, or why it is
 | B2 generic records, `isHeap` | fixed: `record` gains `args`; `isHeap env`/`isAffine env`; `Eff` derives; Option/Result special case explicit (§0.7, §0.8) |
 | B3 reductions vs MSM | fixed: fixed-tree meaning without laws (§5.4) |
 | B4 trap and reset contract | fixed: `--trap=return`, `clv_reset` (§2.4, §4.8, §2.11) |
-| B5 Substrate ABI | fixed: `@raw` imports and Clever adapters, buffer ownership stated, adapter in the trust report (§4.8, §12.2) |
-| B6 quantus pipeline gaps | fixed: wormhole post-dispatch step, native host mode and stage Q3n, cache-coherence inventory and test (§12.1, §12.2, §12.5) |
+| B5 Substrate ABI | fixed: `@raw` imports and Clever adapters, buffer ownership stated, adapter in the trust report (§4.8) |
+| B6 application-port pipeline gaps | moot: §12 removed |
 | B7 WGSL leftovers, stale Metal text | fixed: stub dormant and `clever wgsl` disabled in J1, `.wgsl` renamed `.w32` and `LegalizeLimb` extended, ROADMAP week 4 targets Metal, §0.1 and §5 state that the kickoff is on `main` (§0.1, §5, §5.8, §11.1, ROADMAP) |
 | B8 Metal floats, rendering | fixed with S18; floats render as bit patterns (§0.8 F7) |
 | B9 `?.` vs `?` | fixed: longest match stated; `?.` on a `Result` is an error suggesting `(e?).f` (§0.8 F1, §1.2). Rejected alternative: making `e?.f` propagate on `Result` would give one spelling two meanings by type |
 | B10 coherence breaks `Codec<F>` | fixed: impls keyed by marker arguments; static calls `T.decode` (§3.4) |
-| B11 dependency graph | fixed: E3 and Q2 after B3, Q2 after P5 or hand codecs, structural-recursion tests after D4 (§0.6, §3.10, §3.11, §12.5) |
+| B11 dependency graph | fixed: E3 after B3, structural-recursion tests after D4 (§0.6, §3.10, §3.11) |
 | B12 recursive drops overflow the stack | fixed: iterative drops for recursive types, 10^6-deep test (§2.4, §2.11) |
 | B13 moving out of a record field | fixed with S9; `for` binds borrows (§2.3) |
 | B14 header size ambiguous | fixed: 32 bytes for every block, `size` includes it (§2.4) |
@@ -6447,7 +6338,7 @@ further consumer, Z). Each item: the outcome and where it is fixed, or why it is
 | B19 `null` branch order | fixed: elaborated after the other branches (§1.2) |
 | B tests: Clever-produced goldens | fixed: trust reports, LSP transcripts and `laws --explain` labelled regression goldens (§6.9, §7.6, §7.7) |
 | B tests: `mem_limit_*` model, user-monoid oracle | fixed: independent Python model of drops, growth and header (§2.11); Python fold/tree model in `tools/expects/gpu.py` (§5.9) |
-| Z BLAKE2b parameter block | accepted: Q1's BLAKE2b is the full RFC 7693 function with key, salt, personalization and incremental update (§12.4) |
+| Z BLAKE2b parameter block | accepted: `lib/crypto/blake2b.clv` is the full RFC 7693 function with key, salt, personalization and incremental update |
 | Z deterministic reduction for MSM | accepted with B3 (§5.4) |
 | Z O(log n) map | rejected for v3: the sorted-array `Map` stays (A20); recorded as a risk (Appendix B) because no v3 consumer needs 10^6-key maps |
 | Z CompactSize `Codec` format | rejected for v3: no consumer named in DESIGN.md, ROADMAP.md or §12; any package can add it as a `Codec` marker with its canonicality law without a spec change |

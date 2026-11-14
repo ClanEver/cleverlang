@@ -11,7 +11,7 @@
 #   wasm  rust   perm_chain_xor                          (wasm32-unknown-unknown)
 #   native clever perm_chain_xor_fast / perm_chain_xor  (`clever c` + clang)
 #   native rust   perm_chain_xor                         (staticlib, same driver)
-#   native rust oracle `quantus-oracle perm N`, if present (its own timer)
+#   native rust oracle `poseidon2-oracle perm N` (tools/poseidon2-oracle), if present (its own timer)
 # Each run is a fresh process: one untimed warm-up call, then one timed
 # call. REPS rounds of all targets, interleaved; the table shows the median. Every xor must agree (and equal the
 # oracle's when it is present); exit 1 otherwise.
@@ -27,7 +27,7 @@ REPS="${REPS:-5}"
 CC="${CC:-clang}"
 CFLAGS="${CFLAGS:--O3}"
 NODE="${NODE:-node}"
-ORACLE="${ORACLE:-$HOME/.cache/quantus-m5/oracle-target/release/quantus-oracle}"
+ORACLE="${ORACLE:-$ROOT/tools/poseidon2-oracle/target/release/poseidon2-oracle}"
 OUT="$ROOT/out/rust-baseline"
 SRC="$ROOT/examples/poseidon2.clv"
 mkdir -p "$OUT"

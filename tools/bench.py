@@ -3,7 +3,7 @@
 
 Times `perm_chain_xor(N)` from examples/poseidon2.clv compiled to C (clang -O3, generated
 driver from tools/c_harness.py) and to wasm (Node, tools/wasm_run.mjs), against the Rust
-oracle `quantus-oracle perm N` (its own internal timer). Best of REPS runs each. Every
+oracle `poseidon2-oracle perm N` (tools/poseidon2-oracle) (its own internal timer). Best of REPS runs each. Every
 result must equal the xor of the oracle's 12 output elements; exit 1 otherwise.
 """
 import argparse
@@ -96,7 +96,8 @@ def main(argv):
     ap.add_argument("--cflags", default="-O3")
     ap.add_argument("--node", default="node")
     ap.add_argument("--oracle",
-                    default=os.path.expanduser("~/.cache/quantus-m5/oracle-target/release/quantus-oracle"))
+                    default=os.environ.get("CLEVER_POSEIDON2_ORACLE", os.path.join(
+                        ROOT, "tools/poseidon2-oracle/target/release/poseidon2-oracle")))
     ap.add_argument("--out", default=os.path.join(ROOT, "out", "bench"))
     ap.add_argument("--reps", type=int, default=5)
     o = ap.parse_args(argv)

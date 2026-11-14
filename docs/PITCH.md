@@ -21,28 +21,17 @@ partly a target** (see below).
 
 - **zebend**: a Zcash node in Bend. ~710k lines; 343 laws rechecked in Lean; 392,806 / 392,806
   Halo 2 bundles agree with `halo2_proofs`. ~3 weeks, one person + Claude.
-- **quantus**: the Quantus Substrate L1 runtime in Bend in ~2 days of agent sessions; identical to
-  the real runtime on 9 harnesses (598 / 543 / 355 / 755 checks, 240 wormhole steps, 320/320
-  runtime APIs, a 20-block chain).
 
-So "AI rewrites large critical systems in days, matching the original" has been done twice. What
-has **not** been done yet is "and faster":
+So "AI rewrites a large critical system in weeks, matching the original" has been done. What
+had **not** been done in Bend is "and faster": Bend has no machine integers, represents bytes as
+cons lists (byte-list arithmetic dominates its heap and native time) and compiles to giant
+segment switches. These are language defects Clever's design removes.
 
-| quantus, wasm, M5 Max | Bend | Rust |
-|---|---|---|
-| Empty block | 0.93 ms | 0.31 ms |
-| 50 transfers | 48.3 ms | 27.0 ms |
+Clever's own measurements against Rust, C and other competitors (`PERF.md`,
+`perf/SCOREBOARD.md`) are where the speed claim now stands or falls. For example, Rust's wasm
+Poseidon2 spends ~45% of its time in `__multi3`, which Clever's wasm keeps inline.
 
-Bend is ~1.8–3x **slower** end-to-end. The diagnosis (measured): no machine integers, bytes as
-cons lists (35% of heap cells are byte-list arithmetic; term drop and span fade are 35% of native
-time), giant segment switches. These are language defects Clever's design removes.
-
-Where Bend already wins (measured):
-- Poseidon2: 1.84 ms vs Rust 2.51 ms per 10 transfers — Rust's wasm spends ~45% in `__multi3`.
-- Keccak: 0.272 s vs 0.40 s per 1e6 permutations (Bend asm vs Rust).
-- Native pre-verified STF: 1.40 ms vs 5.5 ms (real wasm) per 10 transfers.
-
-The bet: keep these wins, remove the walls, and the end-to-end number crosses Rust's. That is
+The bet: remove the walls, keep the wins, and a complete program crosses Rust's time. That is
 Gate 2 in `ROADMAP.md`; it is **not yet shown**.
 
 ---

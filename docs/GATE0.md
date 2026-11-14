@@ -107,7 +107,7 @@ only through `EvSound`.
 `u64.add`, `u64.mul` (the nat result reduced mod 2^64 by a counting loop), `bytes.append`,
 `bytes.length`. No type or operation is added to the kernel. Run directly, `den` is the
 *reference evaluator* and it is unary: `u64.add (2^64-1) 1` takes more than 2^64 steps. That is
-the wall the zebend and quantus ports hit (`2^16` overflowing Bend's checker).
+the wall the zebend port hit (`2^16` overflowing Bend's checker).
 
 **Accelerate.** `Accel.lean` gives the evaluator a fast representation of values, `AVal`:
 naturals in binary (`Bin`, with ripple-carry addition and shift-and-add multiplication proved

@@ -43,7 +43,7 @@ c and both wasm routes are compiled with the Flow optimizer (the default); `--no
 `--no-opt` to `clever c` / `clever wasm` instead, so both pipelines can be checked against the same
 unoptimized interpreter. The interpreter and the Lean model are never optimized.
 examples/poseidon2.clv and the noncanonical variant examples/poseidon2_lazy.clv are also
-checked against ref/poseidon2_perm_vectors.txt and the Rust oracle (`quantus-oracle perm N`)
+checked against ref/poseidon2_perm_vectors.txt and the Rust oracle (`tools/poseidon2-oracle`, `poseidon2-oracle perm N`)
 for chained permutations (each through the `perm_chain_*` functions it exports).
 
 Prints a table (one row per program, one column per target) and exits 1 on any failure.
@@ -69,7 +69,9 @@ import c_harness  # noqa: E402
 import tiers  # noqa: E402
 import clvsig  # noqa: E402
 
-ORACLE = os.path.expanduser("~/.cache/quantus-m5/oracle-target/release/quantus-oracle")
+# the Poseidon2 reference (tools/poseidon2-oracle, qp-poseidon-core 3.1.0); built by tests/run.sh
+ORACLE = os.environ.get("CLEVER_POSEIDON2_ORACLE",
+                        os.path.join(ROOT, "tools/poseidon2-oracle/target/release/poseidon2-oracle"))
 # wasm-validate flags for the feature set both wasm routes promise: MVP plus multi-value.
 MVP_MULTIVALUE = ["--disable-bulk-memory", "--disable-sign-extension", "--disable-mutable-globals",
                   "--disable-saturating-float-to-int", "--disable-reference-types",

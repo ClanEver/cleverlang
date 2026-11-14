@@ -2,8 +2,8 @@
 
 Status: design agreed, implementation starting (Clever Zero, see `ROADMAP.md`). This document
 describes the **target** language. Where Clever Zero (v0, specified in `../BRIEF.md`) implements
-only a subset, that is called out. Numbers marked *measured* come from the zebend and quantus
-projects; numbers marked *estimate* are guesses to be replaced by measurements.
+only a subset, that is called out. Numbers marked *measured* come from the zebend
+project; numbers marked *estimate* are guesses to be replaced by measurements.
 
 ---
 
@@ -23,12 +23,11 @@ what was assumed, and what was trusted.
 
 ## 1. Where this comes from
 
-Clever is the result of two large ports into Bend 2 and a list of walls they hit.
+Clever is the result of a large port into Bend 2 and a list of walls it hit.
 
 | Project | What | Result (*measured*) |
 |---|---|---|
 | **zebend** | Zcash node in Bend | ~710k lines of `.bend`; 343 laws rechecked in Lean; 392,806 / 392,806 Halo 2 bundles agree with `halo2_proofs`; ~3 weeks, one person + Claude |
-| **quantus** | Quantus Substrate L1 runtime in Bend | ~2 days of agent sessions; identical to the real runtime on 9 harnesses (598 / 543 / 355 / 755 checks, 240 wormhole steps, 320/320 runtime APIs, 20-block chain) |
 
 ### 1.1 What Bend 2 got right (kept)
 
@@ -41,10 +40,10 @@ Clever is the result of two large ports into Bend 2 and a list of walls they hit
 
 ### 1.2 What broke (fixed by design)
 
-| Wall (*measured* in zebend / quantus) | Clever's answer (section) |
+| Wall (*measured* in Bend) | Clever's answer (section) |
 |---|---|
 | No `u64`/`u128`; 128-bit work emulated | Defined-in-logic machine ints, accelerated (§3) |
-| Bytes as cons lists: quantus spends 12,626 heap cells and 16,270 frees per transfer; 35% of cells are byte-list arithmetic; `term_drop` + `span_fade` are 35% of native time | `Bytes` defined as `List<U8>`, represented as copy-on-write buffers (§3, §6) |
+| Bytes as cons lists: byte-list arithmetic dominates heap cells, and `term_drop` + `span_fade` dominate native time | `Bytes` defined as `List<U8>`, represented as copy-on-write buffers (§3, §6) |
 | Unary `Nat` in checker/kernel: `2^16` overflows; curve moduli unprovable | Binary `Nat` acceleration in the kernel evaluator (§3) |
 | `let`-DAG checker blowup: 22 lets = 27 s, doubling per let; > 12 GB | Sharing-aware elaboration; feature budget forbids non-local work (§9) |
 | ~20 C/asm primitives trusted by name swap | Primitives refined against models; asm translation-validated (§7) |
