@@ -273,6 +273,9 @@ partial def expr (cx : Ctx) (e : Expr) : M (Option KT) := do
   | .ite _ c a b =>
     let some cv ← expr cx c | refuse "unit condition"
     let ct ← asBool cv
+    -- the condition is evaluated before either branch: its trap is an effect even when the
+    -- branches agree and the `if` is merged away (`mkIte`)
+    record cv
     let saved ← get
     set { saved with eff := #[] }
     let va ← expr cx a

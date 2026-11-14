@@ -36,6 +36,13 @@ law contract(x: U32): positive(x) < x
 law wrap_monotone(a: U16, b: U16): a +% b >= a
   proof by bv
 
+// the condition traps (division by zero) although both branches are 5: found by
+// `clever prove --via lean` (the kernel's translation once dropped the condition's trap)
+fun pick(x: U8): U8 = if (x / 0u8 == 1u8) 5u8 else 5u8
+
+law cond_trap(x: U8): pick(x) == 5u8
+  proof by bv
+
 // a true law next to them, so the file is not all failures
 law canon_lt(x: U64): canon(x) < P
   proof by bv
