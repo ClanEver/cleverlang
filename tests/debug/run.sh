@@ -71,5 +71,5 @@ echo "ok   clever wasm -g: DWARF lines and names"
 
 # 5. every program of the differential run, built with `-g` (`tools/difftest.py
 #    --debug-info`: C, wasm and JS), gives the same answers
-python3 tools/difftest.py --debug-info --targets c,wasm,js --jobs "${DEBUG_JOBS:-8}" \
+python3 tools/difftest.py --debug-info --under tests/cases,examples --targets c,wasm,js --jobs "${DEBUG_JOBS:-8}" \
   | tail -n 1

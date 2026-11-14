@@ -119,7 +119,7 @@ program's own path, source and expectation files (for a program of a package, th
 sources). A later run with the same key reuses the result instead of running the program; a
 failure is never recorded. `--no-cache` (or `CLEVER_DIFFTEST_CACHE=0`) runs every program.
 
-## Tiers (`tests/run.sh --tier land|full`)
+## Tiers (`tests/run.sh --tier quick|land|full`)
 
 `tests/run.sh` runs its sections (every `@@` block in it: the consistency checks, the Lean
 unit tests, each `tests/*/run.sh`, and the differential run) in parallel through
@@ -128,9 +128,22 @@ times recorded in `out/test-times.json`. Each section's output is printed as one
 it ends, with a line `-- TITLE: ok|FAIL in S s`; the end lists every section's time, then
 the failures with the end of the first failure's output.
 
-* `--tier full` (the default when no tier is given): everything. It gates every batch of
-  work: the status agent of a workflow runs it after each batch, and it runs nightly. Main
-  is **green** only at a commit where the full tier passed (SPEC-v3 §0.3 rule 9).
+* `--tier quick` (the default when no tier is given, since 2026-11-14): for day-to-day
+  work. Against the files changed since the merge-base with main: every program on the
+  interpreter and C, each C program built once (no assumption, elision, sanitizer or TSan
+  rebuilds); the other targets for a program whose own files changed, and an emitter's
+  target when that emitter changed (`tools/tiers.py` `BACKEND_TARGETS`); a section that
+  took over 30 s last time (`tiers.HEAVY_SECONDS`, from `out/test-times.json`) only when
+  one of its own inputs changed, the others as in the land tier. An unchanged `lib/`
+  program runs on the interpreter only (its C and wasm builds take minutes each).
+* `--tier full`: everything. Run it before merging to main; main is **green** only at a
+  commit where the full tier passed (SPEC-v3 §0.3 rule 9).
+* Every tier leaves out a few checks that cost much and found little (2026-11-14): the
+  reference interpreter (interp-spec) does not run `lib/` programs, `lib/` programs are not
+  rebuilt under ASan + UBSan, the Lean model of a `lib/` program runs its first 8 calls
+  (`difftest.LEAN_LIB_CALLS`), the `-g` differential run of tests/debug covers
+  `tests/cases` and `examples`, kv's laws run 50-100 random inputs (were 150-300), and the
+  concurrency section runs each TSan build 3 times per thread count (was 20).
 * `--tier land`: the landing suite every agent runs before a fast-forward to main. Against
   the files changed since the merge-base with main (`--base B`; committed, uncommitted and
   untracked), as `tools/tiers.py` maps them:

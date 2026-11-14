@@ -22,7 +22,9 @@ running at once do not each start one child per core. Tools without a token get
 CLEVER_JOBS = cores / jobs.
 
 With --tier land, a section runs only when tools/tiers.py says its inputs changed since the
-merge-base with --base (a skipped section is listed as such); --tier full runs every section.
+merge-base with --base (a skipped section is listed as such); --tier quick also skips a
+section that took over tiers.HEAVY_SECONDS last time unless its own inputs changed; --tier
+full runs every section.
 """
 import argparse
 import concurrent.futures as cf
@@ -69,7 +71,7 @@ def main(argv):
     ap.add_argument("--jobs", type=int, default=6)
     ap.add_argument("--cores", type=int, default=os.cpu_count() or 4,
                     help="child processes the sections' parallel tools start between them")
-    ap.add_argument("--tier", choices=["full", "land"], default="full")
+    ap.add_argument("--tier", choices=["full", "land", "quick"], default="full")
     ap.add_argument("--base", default="main")
     o = ap.parse_args(argv)
     sections = parse(sys.stdin.read())
@@ -79,15 +81,22 @@ def main(argv):
     except (OSError, ValueError):
         times = {}
 
-    if o.tier == "land":
+    if o.tier in ("land", "quick"):
         changed = tiers.changed_files(o.base)
         claimed = [p for s in sections for p in s["inputs"]]
         if changed is None:
-            print(f"land tier: cannot list the changes since the merge-base with {o.base}: running every section")
+            print(f"{o.tier} tier: cannot list the changes since the merge-base with {o.base}: running every section")
         else:
-            print(f"land tier: {len(changed)} file(s) changed since the merge-base with {o.base}")
-        run = [s for s in sections if not s["inputs"] or s["inputs"] == ["*"]
-               or tiers.section_selected(s["inputs"], changed, claimed)]
+            print(f"{o.tier} tier: {len(changed)} file(s) changed since the merge-base with {o.base}")
+        quick = o.tier == "quick"
+
+        def heavy(s):
+            return times.get(s["title"], s["weight"]) > tiers.HEAVY_SECONDS
+
+        run = [s for s in sections if s["inputs"] == ["*"]
+               or (not s["inputs"] and not (quick and heavy(s)))
+               or (s["inputs"] and tiers.section_selected(s["inputs"], changed, claimed,
+                                                          quick=quick, heavy=heavy(s)))]
     else:
         run = list(sections)
     skipped = [s for s in sections if s not in run]
@@ -140,7 +149,7 @@ def main(argv):
     print("\n== section times")
     for s in sections:
         if s in skipped:
-            print(f"  skip  {'':>7}  {s['title']}  (land tier: inputs unchanged)")
+            print(f"  skip  {'':>7}  {s['title']}  ({o.tier} tier: inputs unchanged)")
         else:
             ok, dt, _, _, _ = results[s["title"]]
             print(f"  {'ok  ' if ok else 'FAIL'}  {dt:6.1f}s  {s['title']}")

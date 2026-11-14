@@ -12,8 +12,13 @@
 # parallel by tools/run_sections.py together with the differential run: grouped output, a
 # timing line per section, the first failure repeated at the end (tests/README.md, "Tiers").
 #
-#   tests/run.sh                      # everything (the full tier)
-#   tests/run.sh --tier full          # the same: it gates every batch and decides "green"
+#   tests/run.sh                      # the quick tier (the default, for day-to-day work):
+#                                     # every program on interp and C, built once; the other
+#                                     # targets for programs whose own files changed (and an
+#                                     # emitter's target when it changed); sections that took
+#                                     # over 30 s only when their own inputs changed
+#   tests/run.sh --tier full          # everything: run it before merging to main; it
+#                                     # decides "green"
 #   tests/run.sh --tier land          # the landing suite: every err_ case and every program
 #                                     # on interp and C; the Lean model, wasm and JS routes
 #                                     # and the other sections only where the change since
@@ -34,7 +39,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 export PATH="$HOME/.elan/bin:$PATH"
 
-tier=full
+tier=quick
 section_jobs=6
 dt_args=()
 kat_flags=()
@@ -48,7 +53,7 @@ while [[ $# -gt 0 ]]; do
     *) dt_args+=("$1"); shift ;;
   esac
 done
-case "$tier" in full|land) ;; *) echo "tests/run.sh: --tier is full or land, not $tier" >&2; exit 2 ;; esac
+case "$tier" in full|land|quick) ;; *) echo "tests/run.sh: --tier is quick, land or full, not $tier" >&2; exit 2 ;; esac
 base=${base:-main}
 dt_args+=(--tier "$tier" --base "$base")
 

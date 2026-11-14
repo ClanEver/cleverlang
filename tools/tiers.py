@@ -18,6 +18,9 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 ALL_TARGETS = ("interp", "interp-spec", "c", "wasm", "js", "lean")
 LAND_TARGETS = ("interp", "c")
+# The quick tier (the default of tests/run.sh) skips a section that took longer than this
+# unless its own inputs changed.
+HEAVY_SECONDS = 30
 
 # Files that change nothing a test runs.
 INERT = ("docs/", "bench/", "ports/", "work/", "*.md", ".gitignore")
@@ -86,9 +89,15 @@ def run_everything(changed):
     return changed is None or any(any_match(f, EVERYTHING) for f in changed)
 
 
-def section_selected(inputs, changed, claimed_by_any):
+def section_selected(inputs, changed, claimed_by_any, quick=False, heavy=False):
     """Does the land tier run a section with these input patterns? `claimed_by_any` is
-    every section's patterns together: a changed file nothing claims runs everything."""
+    every section's patterns together: a changed file nothing claims runs everything.
+
+    The quick tier runs a heavy section (one that took more than HEAVY_SECONDS last time)
+    only when one of its own inputs changed: a compiler or harness change alone does not
+    run it. Other sections run as in the land tier."""
+    if quick and heavy:
+        return changed is None or any(any_match(f, inputs) for f in changed)
     if run_everything(changed):
         return True
     for f in changed:
@@ -129,9 +138,23 @@ def program_files(src):
     return pats
 
 
-def difftest_plan(changed):
+def difftest_plan(changed, quick=False):
     """(targets for every program, predicate `src -> True` for programs that run every
-    target) for the land tier."""
+    target) for the land tier.
+
+    The quick tier: every program on the interpreter and C, plus the target of an emitter
+    that changed (`BACKEND_TARGETS`); a program whose own files changed on every target. A
+    harness or other compiler change adds nothing (the full tier runs it)."""
+    if quick:
+        if changed is None:
+            return set(ALL_TARGETS), lambda src: True
+        every = set(LAND_TARGETS)
+        for f in changed:
+            for pat, ts in BACKEND_TARGETS:
+                if matches(f, pat):
+                    every |= set(ts)
+        changed_q = list(changed)
+        return every, lambda src: any(any_match(f, program_files(src)) for f in changed_q)
     if run_everything(changed):
         return set(ALL_TARGETS), lambda src: True
     every = set(LAND_TARGETS)

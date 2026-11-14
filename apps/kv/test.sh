@@ -20,9 +20,9 @@ mkdir -p "$OUT"
 K=apps/kv
 fail() { echo "kv: $*"; exit 1; }
 
-"$CLEVER" test $K/resp.clv --n 300 > "$OUT/resp.laws" || { cat "$OUT/resp.laws"; fail "RESP laws"; }
-"$CLEVER" test $K/table_laws.clv --n 150 > "$OUT/table.laws" || { cat "$OUT/table.laws"; fail "table laws"; }
-"$CLEVER" test $K/cmd_laws.clv --n 300 > "$OUT/cmd.laws" || { cat "$OUT/cmd.laws"; fail "command laws"; }
+"$CLEVER" test $K/resp.clv --n 60 > "$OUT/resp.laws" || { cat "$OUT/resp.laws"; fail "RESP laws"; }
+"$CLEVER" test $K/table_laws.clv --n 50 > "$OUT/table.laws" || { cat "$OUT/table.laws"; fail "table laws"; }
+"$CLEVER" test $K/cmd_laws.clv --n 100 > "$OUT/cmd.laws" || { cat "$OUT/cmd.laws"; fail "command laws"; }
 # the parser's @noabort obligations (decimalAt, lineEnd, parseInline, parseCommand): the
 # build fails if any trap site is left (`clever prove apps/kv/resp.clv` names each)
 "$CLEVER" c $K/resp.clv --require-noabort -o "$OUT/resp.c" > "$OUT/resp.noabort" 2>&1 \

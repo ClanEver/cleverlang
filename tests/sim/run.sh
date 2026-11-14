@@ -44,6 +44,10 @@ python3 tests/sim/check.py "$B" "$OUT" || fail=1
 # parallel `let` (SPEC-v3 §10.4) on the `par for` pool under ThreadSanitizer: the components
 # run on several workers and must not race (pthread pool, as in tests/par/run.sh)
 export TSAN_OPTIONS="halt_on_error=1 exitcode=66"
+# repeated runs look for schedule-dependent results: 20 of each plain build, 3 under TSan (a
+# TSan run is ~30x slower, and its happens-before analysis reports a race from any run in
+# which both accesses happen, without needing the interleaving that breaks the result)
+runs() { if [[ $1 == *tsan* ]]; then echo 3; else echo 20; fi; }
 $B c tests/cases/conc_parlet.clv -o "$OUT/parlet.c"
 cat > "$OUT/parlet_main.c" <<'C'
 #include <stdint.h>
@@ -77,7 +81,7 @@ for b in "pthread|-O2 -DCLEVER_RT_FORCE_PTHREAD" "pthread-tsan|-O1 -g -fsanitize
 done
 # suspend tasks on the multi-core executor (SPEC-v3 §10.9 C5): tests/sim/workers.clv and the
 # atomic bank built without -DCLEVER_SIM, on 1, 4 and 16 threads, with and without
-# ThreadSanitizer, 20 runs each: every result is the interpreter's (they hold for every
+# ThreadSanitizer, 20 runs each (3 under TSan, `runs`): every result is the interpreter's (they hold for every
 # schedule), and TSan stays silent (halt_on_error); the -DCLEVER_SIM build gives the same
 $B c tests/sim/workers.clv -o "$OUT/workers.c"
 $B c tests/sim/bank.clv -o "$OUT/bank_par.c"
@@ -101,7 +105,7 @@ for b in "executor|-O2" "executor-tsan|-O1 -g -fsanitize=thread" "sim|-O2 -DCLEV
   $CC -std=c11 -w "${flags[@]}" "$OUT/workers.c" "$OUT/workers_main.c" runtime/clever_rt.c -o "$OUT/workers_$name" -lpthread
   $CC -std=c11 -w "${flags[@]}" "$OUT/bank_par.c" "$OUT/bank_atomic_main.c" runtime/clever_rt.c -o "$OUT/bankpar_$name" -lpthread
   for threads in 1 4 16; do
-    for run in $(seq 1 20); do
+    for run in $(seq 1 "$(runs "$name")"); do
       if ! got=$(CLEVER_THREADS=$threads "$OUT/workers_$name" 2>&1) || [[ $got != "$want_w" ]]; then
         echo "FAIL workers ($name, CLEVER_THREADS=$threads): got $got, want $want_w"; fail=1; break
       fi
@@ -110,7 +114,7 @@ for b in "executor|-O2" "executor-tsan|-O1 -g -fsanitize=thread" "sim|-O2 -DCLEV
       fi
     done
   done
-  echo "ok   suspend tasks ($name): workers.clv and the atomic bank, 1, 4 and 16 threads, 20 runs each"
+  echo "ok   suspend tasks ($name): workers.clv and the atomic bank, 1, 4 and 16 threads, $(runs "$name") runs each"
 done
 # shared state (SPEC-v3 §10.12): atomics and a locked class from four tasks, natively on 1, 4
 # and 16 threads, under ThreadSanitizer and on the seeded scheduler, against the interpreter
@@ -122,13 +126,13 @@ for b in "executor|-O2" "executor-tsan|-O1 -g -fsanitize=thread" "sim|-O2 -DCLEV
   read -r -a flags <<<"${b#*|}"
   $CC -std=c11 -w "${flags[@]}" "$OUT/shared.c" "$OUT/shared_main.c" runtime/clever_rt.c -o "$OUT/shared_$name" -lpthread
   for threads in 1 4 16; do
-    for run in $(seq 1 20); do
+    for run in $(seq 1 "$(runs "$name")"); do
       if ! got=$(CLEVER_THREADS=$threads "$OUT/shared_$name" 2>&1) || [[ $got != "$want_s" ]]; then
         echo "FAIL shared state ($name, CLEVER_THREADS=$threads): got $got, want $want_s"; fail=1; break
       fi
     done
   done
-  echo "ok   shared state ($name): atomics and a locked class, 1, 4 and 16 threads, 20 runs each"
+  echo "ok   shared state ($name): atomics and a locked class, 1, 4 and 16 threads, $(runs "$name") runs each"
 done
 # the benchmark programs (bench/tasks) at -O3, where the C compiler reorders the most (the
 # shared state must not be read across the task lock), 1, 4 and 18 threads, 10 runs each

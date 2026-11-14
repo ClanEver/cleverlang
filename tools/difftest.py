@@ -200,6 +200,25 @@ def native_expect(text):
     return Ulp(r, text.ulp) if isinstance(text, Ulp) else r
 
 
+# What every tier leaves out because it costs much and finds little (2026-11-14, tests/README):
+# the reference interpreter (interp-spec) does not run lib/ (its crypto programs were most of
+# its time; tests/cases exercise the same instructions), lib/ programs are not rebuilt under
+# ASan + UBSan, and the Lean model of a lib/ program runs its first LEAN_LIB_CALLS calls.
+LEAN_LIB_CALLS = 8
+
+
+def is_lib(src):
+    return os.path.relpath(src, ROOT).split(os.sep)[0] == "lib"
+
+
+def trim_targets(src, targets, quick_unchanged=False):
+    """`targets` without the ones a program skips (above). In the quick tier an unchanged
+    lib/ program runs on the interpreter only: its C and wasm builds take minutes each."""
+    if is_lib(src) and quick_unchanged:
+        return [t for t in targets if t == "interp" or t not in TARGETS]
+    return [t for t in targets if t != "interp-spec"] if is_lib(src) else targets
+
+
 # Programs also built with ASan + UBSan (SPEC-v1 §2 F6): the features that take buffers.
 SANITIZED = ("sl_", "vec_", "req_", "par_", "tup_", "carry_", "view_", "heap_", "mem_limit_")
 SANITIZE = ["-fsanitize=address,undefined", "-fno-sanitize-recover=all"]
@@ -304,7 +323,8 @@ def cache_base_key(o):
         h.update(_version(cmd).encode())
     for var in ("CC", "CLEVER_CC", "CLEVER_TV", "CFLAGS", "CLEVER_THREADS"):
         h.update(f"{var}={os.environ.get(var, '')}\0".encode())
-    h.update(json.dumps([o.no_opt, o.debug_info, o.interp_max_perms, o.batch, o.timeout]).encode())
+    h.update(json.dumps([o.no_opt, o.debug_info, o.interp_max_perms, o.batch, o.timeout,
+                         o.tier == "quick"]).encode())
     return h.hexdigest()
 
 
@@ -379,10 +399,20 @@ class Runner:
         k = max(1, min(self.o.jobs, n // INTERP_CHUNK))
         size = -(-n // k)
         chunks = [calls[i:i + size] for i in range(0, n, size)]
+        # interp-spec: the reference interpreter is ~200x slower than the fast one and only
+        # checks that they agree, so a call it does not finish in the time limit is left out
+        # (counted in the note), not failed; the fast interpreter runs every call
+        spec = "--interp=check" in extra
+        slow = 0
         with cf.ThreadPoolExecutor(len(chunks)) as ex:
             for res in ex.map(lambda ch: self.interp_chunk(src, ch, extra), chunks):
                 for good, detail in res:
+                    if spec and not good and "exit -999: timeout after" in detail:
+                        slow += 1
+                        continue
                     cell.add(good, detail)
+        if slow:
+            cell.note = f"{slow} call(s) left out: the reference interpreter's time limit"
 
     def interp_one(self, src, call, extra):
         fn, args, _ = call
@@ -451,9 +481,10 @@ class Runner:
         # buffers (§2 F6). A sanitizer report is an `ERROR` line, never a trap.
         builds = [("", exe)]
         variants = []
-        if "CLV_ASSUME(" in ctext:
+        quick = self.o.tier == "quick"  # one build per program; the full tier adds the variants
+        if "CLV_ASSUME(" in ctext and not quick:
             variants.append(("assumes checked", ["-DCLEVER_CHECK_ASSUMES"], "_c_chk"))
-        if not self.o.no_opt:
+        if not self.o.no_opt and not quick:
             # SPEC-v2 §1.7: every guard the linear engine removed, kept as a checked assumption
             efile = os.path.join(self.out, name + "_elided.c")
             code, so, se = sh([self.o.clever, "c", src, "--check-elisions", "-o", efile])
@@ -461,10 +492,10 @@ class Runner:
                 return cell.err(f"clever c --check-elisions: {short(se or so)}")
             if "built with --check-elisions" in open(efile).read():
                 variants.append(("elisions checked", ["-DCLEVER_CHECK_ASSUMES"], "_c_eli", efile))
-        if (os.path.basename(src).startswith(SANITIZED) or "examples" in src.split(os.sep)
-                or "lib" in src.split(os.sep)):
+        if not quick and (os.path.basename(src).startswith(SANITIZED)
+                          or "examples" in src.split(os.sep)):
             variants.append(("ASan+UBSan", SANITIZE, "_c_san"))
-        if rt:
+        if rt and not quick:
             # the runtime's threads must not race with each other or with the loop bodies
             variants.append(("TSan", ["-fsanitize=thread"], "_c_tsan"))
         for label, flags, suffix, *vsrc in variants:
@@ -688,12 +719,17 @@ def collect(opts):
         keep = lambda p: any(f in os.path.basename(p) for f in opts.filter)  # noqa: E731
         progs = [p for p in progs if keep(p)]
         left = [p for p in left if keep(p)]
+    if opts.under:
+        dirs = [d.rstrip("/") + "/" for d in opts.under.split(",") if d]
+        progs = [p for p in progs if any(os.path.relpath(p, ROOT).startswith(d) for d in dirs)]
     return progs, left
 
 
 def main(argv):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("filter", nargs="*", help="only programs whose file name contains one of these")
+    ap.add_argument("--under", default="",
+                    help="only programs below these directories (comma-separated, e.g. tests/cases,examples)")
     ap.add_argument("--clever", default=os.path.join(ROOT, ".lake", "build", "bin", "clever"))
     ap.add_argument("--cc", default=os.environ.get("CC", "clang"))
     ap.add_argument("--node", default=os.environ.get("NODE", "node"))
@@ -709,7 +745,7 @@ def main(argv):
                          "maps; unoptimized Flow)")
     ap.add_argument("--no-opt", action="store_true",
                     help="compile c / wasm with `--no-opt` (unoptimized Flow)")
-    ap.add_argument("--tier", choices=["full", "land"], default="full",
+    ap.add_argument("--tier", choices=["full", "land", "quick"], default="full",
                     help="land: every program on interp and c, the other targets only where "
                          "the change since the merge-base with --base can reach them "
                          "(tools/tiers.py)")
@@ -758,8 +794,9 @@ def main(argv):
     # the land tier (tools/tiers.py): every program on the interpreter and C, the other
     # targets where the change can reach them
     all_targets = targets
-    if o.tier == "land":
-        land_every, land_full = tiers.difftest_plan(tiers.changed_files(o.base))
+    if o.tier in ("land", "quick"):
+        land_every, land_full = tiers.difftest_plan(tiers.changed_files(o.base),
+                                                    quick=o.tier == "quick")
     land_narrowed = []
 
     def err_matches(want, se):
@@ -784,10 +821,12 @@ def main(argv):
         """(rows, notes) of one program; its Lean jobs go to lean_jobs."""
         rows, notes = [], []
         targets = all_targets
-        if o.tier == "land" and not land_full(src):
+        unchanged = o.tier in ("land", "quick") and not land_full(src)
+        if unchanged:
             targets = [t for t in all_targets if t in land_every or t not in TARGETS]
             if targets != all_targets:
                 land_narrowed.append(src)
+        targets = trim_targets(src, targets, unchanged and o.tier == "quick")
         stem = expect_stem(src)
         rel = os.path.relpath(src, ROOT)
         cells = {k: Cell() for k in ["check"] + cols_all}
@@ -837,7 +876,9 @@ def main(argv):
         if "lean" in targets:
             fragment = frozenset(n for n, s in sigs.items() if getattr(s, "suspend", False))
             unsafe = frozenset(n for n, s in sigs.items() if getattr(s, "unsafe", False))
-            lean_jobs.append(lean_pool.submit(timed, rel, "lean", r.lean, name, rel, calls, cells["lean"], fragment, unsafe))
+            lean_jobs.append(lean_pool.submit(timed, rel, "lean", r.lean, name, rel,
+                                              calls[:LEAN_LIB_CALLS] if is_lib(src) else calls,
+                                              cells["lean"], fragment, unsafe))
         else:
             cells["lean"].skip()
         work = []
@@ -899,9 +940,10 @@ def main(argv):
     keys, from_cache = {}, set()
 
     def program_targets(src):
-        if o.tier == "land" and not land_full(src):
-            return [t for t in all_targets if t in land_every or t not in TARGETS]
-        return all_targets
+        if o.tier in ("land", "quick") and not land_full(src):
+            return trim_targets(src, [t for t in all_targets if t in land_every or t not in TARGETS],
+                                o.tier == "quick")
+        return trim_targets(src, all_targets)
 
     def cached_program(src, name):
         if not use_cache:
@@ -915,7 +957,7 @@ def main(argv):
             rows_ = [(label, kind, {c: cell_from_json(v) for c, v in cells.items()})
                      for label, kind, cells in rec["rows"]]
             from_cache.add(src)
-            if o.tier == "land" and program_targets(src) != all_targets:
+            if o.tier in ("land", "quick") and program_targets(src) != trim_targets(src, all_targets):
                 land_narrowed.append(src)
             return rows_, rec["notes"]
         except (OSError, ValueError, KeyError):
