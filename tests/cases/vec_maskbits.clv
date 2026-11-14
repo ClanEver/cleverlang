@@ -1,0 +1,17 @@
+// `maskBits(a)` (SPEC-v1 §7.1): bit i of the U64 result is bit i % 8 of byte lane i, for
+// 16, 32 and 64 lanes; on lanes of 0 or 0xFF it is `laneMask`.
+
+export fun bits16(inp: &Bytes): U64 = maskBits(Vec<U8, 16>.loadLe(inp, 0))
+
+export fun bits32(inp: &Bytes): U64 = maskBits(Vec<U8, 32>.loadLe(inp, 0))
+
+export fun bits64(inp: &Bytes): U64 = maskBits(Vec<U8, 64>.loadLe(inp, 0))
+
+// a mask from a table lookup (0 or 0xFF): the whitespace of 64 bytes, as laneMask gives it
+export fun spaces(inp: &Bytes): U64 {
+  val v = Vec<U8, 64>.loadLe(inp, 0)
+  val t = Vec<U8, 16>(0, 0, 0, 0, 0, 0, 0, 0, 0, 255, 255, 0, 0, 255, 0, 0)
+  val m = lookup16(t, v) | v.eq(Vec<U8, 64>.splat(32))
+  if (maskBits(m) != laneMask(m)) { return 0xFFFF_FFFF_FFFF_FFFFu64 }
+  maskBits(m)
+}

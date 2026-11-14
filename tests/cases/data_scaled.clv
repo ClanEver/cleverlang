@@ -1,0 +1,25 @@
+// Elements of constant tables read at a run-time index (2-, 4- and 8-byte elements): the C
+// backend prints such an address as typed pointer arithmetic on the aligned data segment
+// (SPEC-v1 §17, 2026-11-15); the values must not change.
+
+const T16: Array<U16, 8> = [1, 0x8000, 0xFFFF, 3, 0x1234, 0, 7, 0xABCD]
+const T32: Array<U32, 4> = [0xDEADBEEF, 1, 0x80000000, 42]
+const T64: Array<U64, 6> = [0x0123456789ABCDEF, 0xFFFFFFFFFFFFFFFF, 0, 1, 0x8000000000000000, 99]
+
+export fun at16(i: U64): U16 = T16[i]
+
+export fun at32(i: U64): U32 = T32[i]
+
+export fun at64(i: U64): U64 = T64[i]
+
+const T8: Array<U64, 8> = [10, 20, 30, 40, 50, 60, 70, 0xFFFFFFFFFFFFFFFF]
+
+// a bit field of a word picks the element, as a minifier's table lookup does
+export fun byField(k: U64): U64 = T8[(k >> 8) & 7] ^ T8[k & 7]
+
+// the sum of a range: index and offset together
+export fun sum64(lo: U64, n: U64): U64 {
+  var s = 0u64
+  for (j in 0u64 until n) { s = s +% T64[lo + j] }
+  s
+}

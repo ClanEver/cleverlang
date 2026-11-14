@@ -35,7 +35,8 @@ def names : List String := ["addCarry", "subBorrow", "byteSwap", "select", "ctz"
 
 /-- An upper bound of result `k`, where it is below the type's: `ctz` and `clz` are at
 most the width (SPEC-v1 §5). Used by the optimizer's intervals, the linear engine and the
-translation validator; `Clever/Tests/PrimBounds.lean` tests it against `eval`. -/
+translation validator; proven against `eval` in `Clever/Prim/BoundsProofs.lean`
+(`resultMax_sound`) and tested by `Clever/Tests/PrimBounds.lean`. -/
 def resultMax : ScalarPrim → Nat → Option Nat
   | .ctz w, 0 | .clz w, 0 => some w.bits
   | _, _ => none

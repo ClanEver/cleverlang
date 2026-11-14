@@ -1,0 +1,1 @@
+`maskBits` on Vec<U8, 16> is a function, not a method: write `maskBits(a, ...)` (SPEC-v1 §7.1)

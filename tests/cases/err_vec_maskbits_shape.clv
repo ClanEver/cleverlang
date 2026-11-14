@@ -1,0 +1,2 @@
+// `maskBits` of a 48-lane vector is not defined (SPEC-v1 §7.1)
+fun f(a: Vec<U8, 48>): U64 = maskBits(a)

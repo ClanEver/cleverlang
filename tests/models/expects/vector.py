@@ -1087,3 +1087,66 @@ def register(m):
         ("high", lambda a, b, j: clm(a, b) >> 64,
          [[a, b, j] for a, b, j in zip(CL + rnd, rnd + CL, rnd[3:] + CL + rnd[:3])]),
     ]
+
+    # ------------------------------------------------------------------ vec_maskbits
+
+    def maskbits(v):
+        """`maskBits`: bit i is bit i % 8 of lane i."""
+        r = 0
+        for i, x in enumerate(v):
+            if x >> (i % 8) & 1:
+                r |= 1 << i
+        return r
+
+    def mb_fn(n):
+        return lambda inp: maskbits(ld(inp, 0, 8, n))
+
+    def mb_spaces(inp):
+        v = ld(inp, 0, 8, 64)
+        m = [255 if x in (9, 10, 13, 32) else 0 for x in v]
+        return maskbits(m)
+
+    MB = [lcg_bytes(900 + k, 64) for k in range(6)] + [[0] * 64, [255] * 64,
+          [1 << (k % 8) for k in range(64)], [(1 << (k % 8)) ^ 255 for k in range(64)],
+          [0x80] * 64, [0x7F] * 64, list(range(64)), [255 if k % 3 == 0 else 0 for k in range(64)]]
+    text = list(b'{"a" : [1,\t2 ,\n 3],\r\n  "b c": "x"  }' + b" " * 24)[:64]
+    CASE["vec_maskbits"] = [
+        ("bits16", mb_fn(16), [[v[:16]] for v in MB] + [[MB[0][:15]]]),
+        ("bits32", mb_fn(32), [[v[:32]] for v in MB] + [[MB[0][:31]]]),
+        ("bits64", mb_fn(64), [[v] for v in MB] + [[MB[0][:63]]]),
+        ("spaces", mb_spaces, [[text], [lcg_bytes(950, 64)], [[32] * 64], [[9, 10, 13, 32] * 16]]),
+    ]
+
+    # ------------------------------------------------------------------ data_scaled
+
+    T16 = [1, 0x8000, 0xFFFF, 3, 0x1234, 0, 7, 0xABCD]
+    T32 = [0xDEADBEEF, 1, 0x80000000, 42]
+    T64 = [0x0123456789ABCDEF, M64, 0, 1, 1 << 63, 99]
+
+    def at(t):
+        def f(i):
+            if i >= len(t):
+                raise Trap(OOB)
+            return t[i]
+        return f
+
+    T8 = [10, 20, 30, 40, 50, 60, 70, M64]
+
+    def by_field(k):
+        return T8[(k >> 8) & 7] ^ T8[k & 7]
+
+    def sum64(lo, n):
+        s = 0
+        for j in range(n):
+            if lo + j >= len(T64):
+                raise Trap(OOB)
+            s = (s + T64[lo + j]) & M64
+        return s
+
+    CASE["data_scaled"] = [
+        ("at16", at(T16), [[i] for i in range(9)] + [[M64]]),
+        ("at32", at(T32), [[i] for i in range(5)] + [[1 << 32]]),
+        ("at64", at(T64), [[i] for i in range(7)] + [[M64]]),
+        ("byField", by_field, [[k] for k in (0, 0x0102, 0xFFFF, 0x1234_5678, M64, 0x0305)]),
+        ("sum64", sum64, [[0, 6], [2, 3], [5, 1], [0, 0], [4, 3], [6, 0]]),
+    ]

@@ -734,6 +734,7 @@ Lane 0 is the lowest-addressed lane in memory.
 | `anyNonZero(a)`, `allNonZero(a)` | `Bool` | is some lane / is every lane non-zero |
 | `orLanes(a)`, `maxLane(a)`, `minLane(a)` | `T` | the bitwise or, the unsigned maximum and the unsigned minimum of all lanes |
 | `laneMask(a)` | `U64` | bit `i` is the top bit of lane `i`, for `i < N`; bits `N .. 63` are 0 |
+| `maskBits(a)` | `U64`; `a: Vec<U8, N>`, `N` = 16, 32, 64 | bit `i` is bit `i mod 8` of lane `i`, for `i < N`; bits `N .. 63` are 0 |
 | `a.lane(i)`, `a.withLane(i, x)` | `T` / same | `i` constant, `i < N` |
 | `a.shuffle(i0, ..., iN-1)` | same | result lane `j` = `a` lane `ij`; constants `< N` |
 | `shuffle2(a, b, i0, ..., iN-1)` | same | index `< N` picks from `a`, `N..2N-1` from `b`; constants |
@@ -881,6 +882,20 @@ under ASan and UBSan; `tests/asm/compress.toml` pins the two `TBL`. Tests:
 prefix, masks with upper bits set, a compaction loop that runs out of room),
 `err_vec_compress_type`, `err_vec_compress_mask`, `err_vec_compress_width`,
 `err_vec_compress_method`, `err_vec_compress_reserved`, `err_vec_compress_result`.
+
+`maskBits` (amendment, 2026-11-15) packs a byte mask whose lanes are 0 or 0xFF into a
+`U64`, as `laneMask` does, but reads bit `i mod 8` of lane `i` instead of its top bit, so on
+NEON it is the AND with the lanes' bit weights and three pairwise adds, without the `CMLT`
+that `laneMask` needs for a mask LLVM cannot see to be 0 or 0xFF (a table lookup's result:
+the whitespace of `bench/json`'s minifier is one `lookup16`, one comparison and
+`maskBits`). On lanes of 0 or 0xFF both give the same; on others `maskBits` is still
+defined, by its bits. It is pure and never traps; the other arm and `-DCLEVER_NO_HW` are a
+loop over the lanes; the targets without vectors shift, mask and or the lanes. 200,000
+random vectors agree on the NEON, portable, ASan/UBSan and x86-64 (Rosetta 2) builds.
+Tests: `tests/cases/vec_maskbits` (every backend, against a Python model; 16, 32 and 64
+lanes, every lane alone, a table-lookup mask compared with `laneMask`),
+`err_vec_maskbits_type`, `err_vec_maskbits_shape`, `err_vec_maskbits_method`,
+`err_vec_maskbits_reserved`.
 
 `deinterleave3` and `interleave4` (amendment, 2026-11-13) split and merge byte streams that
 take turns in memory (RGB pixels, the 3-to-4 regrouping of Base64). Both are pure and never
@@ -1959,10 +1974,21 @@ the text: if a rule turns out wrong or unimplementable, amend first, then implem
   bound the reference semantics guarantees where it is tighter: `ctz` and `clz` at most the
   width, the count of `compressLanes` at most 16, `laneMask` of `n` lanes below `2^n`.
   With it a check such as `t[ctz(m)]` on a 65-entry table, or a store at an offset summed
-  from counts, is removed by the existing range rules. The bound is *tested*, not proven:
-  `Clever/Tests/PrimBounds.lean` checks it against `eval` at and around the inputs where it
-  is reached (every width, every 16-bit mask, every lane), in the optimizer section of
-  `tests/run.sh`.
+  from counts, is removed by the existing range rules. The bound is *proven* against `eval`
+  (amended 2026-11-15): `Clever/Prim/BoundsProofs.lean` (`resultMax_sound`, standard axioms
+  only, in `proofs/validate_audit.lean`), for `laneMask` on vectors of at most `n` lanes
+  each below `2^bits`, which the interpreter's checker guarantees of every well-typed
+  program. `Clever/Tests/PrimBounds.lean` still checks it at and around the inputs where it
+  is reached (every width, every 16-bit mask, every lane).
+
+- 2026-11-15 (Vector, for `bench/json`): `maskBits` (§7.1). The C backend prints a scaled
+  index into a data segment aligned to at least the element as typed pointer arithmetic,
+  `(uint8_t *)(void *)((const uint64_t *)(const void *)base + i)` (likewise 2- and 4-byte
+  elements), when every write of the base pointer is the segment's address: the access
+  itself is still the `memcpy` helper through `uint8_t *`, so aliasing is unchanged, and
+  the pointer converted is aligned. LLVM then keeps the index and scales it in the load
+  (`ldr x, [base, w, uxtw #3]` after `ubfx`) instead of folding a byte index's mask and
+  shift into two instructions; `bench/json`'s minifier loses 8 instructions per 64 bytes.
 
 ---
 

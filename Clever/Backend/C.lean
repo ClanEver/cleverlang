@@ -229,6 +229,10 @@ structure FCtx where
   in `mayTrap` after the callee returned with the flag set. -/
   trapRet : Bool := false
   mayTrap : Std.HashMap String Unit := {}
+  /-- Pointer locals whose every write is the address of a data segment, with the smallest
+  alignment of those segments: a scaled index from them is printed as typed pointer
+  arithmetic (`addrExpr`). -/
+  aligned : Std.HashMap LocalId Nat := {}
 
 /-- Module-level context. -/
 structure MCtx where
@@ -238,6 +242,8 @@ structure MCtx where
   imports : Std.HashMap String (String × Import)
   /-- Data segment name ↦ C name. -/
   datas   : Std.HashMap String String
+  /-- Data segment name ↦ its alignment in bytes. -/
+  dataAlign : Std.HashMap String Nat := {}
   /-- Printing the `wasm32` dialect. -/
   wasm    : Bool := false
   /-- The counting build (`clever c --count-checks`, SPEC-v2 §7.3): a counter increment
@@ -374,7 +380,25 @@ def addrExpr (fc : FCtx) (a : Addr) : M String := do
       | .imm _ n => off := off + n * a.scale
       | .local _ =>
         let i ← plain fc ix
-        terms := terms ++ [if a.scale == 1 then s!"(size_t){i}" else s!"(size_t){i} * {a.scale}u"]
+        -- an element of a data segment (aligned to at least the element): typed pointer
+        -- arithmetic, so that LLVM keeps the index and scales it in the load (`ldr x,
+        -- [base, i, lsl #3]`) instead of folding a byte index's mask and shift into two
+        -- instructions; nothing is accessed through the typed pointer
+        let alignedBase : Option Nat := match a.base with
+          | .local id => fc.aligned.get? id
+          | _ => none
+        let ty? : Option String := match a.scale with
+          | 2 => some "uint16_t" | 4 => some "uint32_t" | 8 => some "uint64_t" | _ => none
+        match alignedBase, ty? with
+        | some al, some ty =>
+          if al ≥ a.scale && off % a.scale == 0 then
+            let base' := s!"(uint8_t *)(void *)((const {ty} *)(const void *){base} + (size_t){i})"
+            off := off % 2 ^ 64
+            return if off == 0 then base' else s!"{base'} + {off}u"
+          else
+            terms := terms ++ [s!"(size_t){i} * {a.scale}u"]
+        | _, _ =>
+          terms := terms ++ [if a.scale == 1 then s!"(size_t){i}" else s!"(size_t){i} * {a.scale}u"]
   off := off % 2 ^ 64
   if off != 0 then terms := terms ++ [s!"{off}u"]
   match terms with
@@ -803,6 +827,24 @@ def signature (cname : String) (f : Func) (locals : Std.HashMap LocalId Local) :
   let ps := if ps.isEmpty then "void" else ", ".intercalate ps
   return s!"{retTyName f.results} {cname}({ps})"
 
+/-- The pointer locals of `f` written only by `dataAddr`, with the smallest alignment of the
+segments they get (see `FCtx.aligned`). A local with any other write is left out. -/
+partial def dataAligned (mc : MCtx) (f : Func) : Std.HashMap LocalId Nat := Id.run do
+  let rec go (xs : List Inst) (acc : Std.HashMap LocalId Nat × List LocalId) :
+      Std.HashMap LocalId Nat × List LocalId :=
+    xs.foldl (fun (m, bad) i => match i with
+      | .dataAddr d seg =>
+        let al := (mc.dataAlign.get? seg).getD 1
+        (m.insert d (min al ((m.get? d).getD al)), bad)
+      | .block _ b | .loop _ b => go b (m, bad)
+      | .ite _ t e => go e (go t (m, bad))
+      | .bin d .. | .not d .. | .zext d .. | .sext d .. | .trunc d .. | .select d ..
+      | .mov d .. | .alloca d .. | .addr d .. | .load d .. | .vload d .. => (m, d :: bad)
+      | .call _ ds .. | .prim ds .. => (m, ds ++ bad)
+      | _ => (m, bad)) acc
+  let (m, bad) := go f.body ({}, f.params)
+  return bad.foldl (fun m d => m.erase d) m
+
 def emitFunc (mc : MCtx) (cname : String) (f : Func) : Except String (List String) := do
   let mut locals : Std.HashMap LocalId Local := {}
   for l in f.locals do
@@ -826,7 +868,8 @@ def emitFunc (mc : MCtx) (cname : String) (f : Func) : Except String (List Strin
     labels := labels.insert l s!"L{k}_{sanitize l}"
   let used : Std.HashMap String Unit := uses.foldl (fun m l => m.insert l ()) {}
   let fc : FCtx := { fname := f.name, locals, results := f.results, labels, used, wasm := mc.wasm,
-                     readOnly := f.readOnly, trapRet := mc.trapRet, mayTrap := mc.mayTrap }
+                     readOnly := f.readOnly, trapRet := mc.trapRet, mayTrap := mc.mayTrap,
+                     aligned := dataAligned mc f }
   let body : M Unit := do
     if let some k := mc.count.bind (·.get? f.name) then emit s!"  __atomic_fetch_add(&clv_fcnt[{k}], 1, __ATOMIC_RELAXED);"
     insts mc fc "  " [] f.body
@@ -1347,7 +1390,9 @@ def emitCWith (dialect : Dialect) (m : Flow.Module) (count : Bool := false)
     if datas.contains d.name then throw s!"C backend: duplicate data segment `{d.name}`"
     datas := datas.insert d.name s!"clv_d{k}_{sanitize d.name}"
   let fidx : Std.HashMap String Nat := m.funcs.zipIdx.foldl (fun h (f, k) => h.insert f.name k) {}
-  let mc : MCtx := { funcs, imports, datas, wasm, debugFile := host.debugFile,
+  let dataAlign : Std.HashMap String Nat :=
+    m.datas.foldl (fun h d => h.insert d.name (nextPow2 (max d.align 1))) {}
+  let mc : MCtx := { funcs, imports, datas, dataAlign, wasm, debugFile := host.debugFile,
                      count := if count then some fidx else none,
                      trapRet := host.trapReturn, mayTrap }
   -- structs for multi-result functions / imports

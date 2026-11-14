@@ -307,6 +307,17 @@ def prim (ds : List LocalId) (p : VecPrim) (args : List Operand) : SM Unit := do
       let r ← if l == .w8 then pure x
         else bin .lshr l (← bin .mul l x (rep 0x01)) (imm l (l.bits - 8))
       set i r
+  | .maskBits n =>
+    -- bit `i % 8` of lane `i`, widened, at bit `i`
+    let some d := ds.head? | throw "Scalarize: `maskBits` without a result"
+    let mut acc : Operand := imm .w64 0
+    for i in List.range n do
+      let b ← bin .and .w8 (← bin .lshr .w8 (lane 0 i) (imm .w8 (i % 8))) (imm .w8 1)
+      let z ← fresh (.bv .w64) "lane"
+      emit (.zext z .w8 .w64 b)
+      let sh ← if i == 0 then pure (Operand.local z) else bin .shl .w64 (.local z) (imm .w64 i)
+      acc ← bin .or .w64 acc sh
+    emit (.mov d acc)
   | .compress =>
     -- `before[i]`: how many lanes below `i` are kept; output lane `j` is the kept lane `i`
     -- with `before[i] = j` (only `i >= j` can be), or 0; the count is the last running sum

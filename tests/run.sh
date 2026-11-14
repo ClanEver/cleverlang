@@ -138,7 +138,7 @@ inputs: Clever/Tests/Optimize.lean Clever/Tests/PrimBounds.lean
 lake env lean Clever/Tests/PrimBounds.lean
 
 @@ translation validation of the optimizer: accepted and rejected rewrites, axiom audit (SPEC-v3 §6.12)
-inputs: Clever/Tests/Validate.lean Clever/Flow/Validate.lean Clever/Flow/ValidateRules.lean Clever/Flow/ValidateProofs.lean proofs/validate_audit.lean
+inputs: Clever/Tests/Validate.lean Clever/Flow/Validate.lean Clever/Flow/ValidateRules.lean Clever/Flow/ValidateProofs.lean Clever/Prim/BoundsProofs.lean proofs/validate_audit.lean
 .lake/build/bin/test-validate | tail -n 1
 lake env lean --run proofs/validate_audit.lean | tail -n 1
 

@@ -1,0 +1,72 @@
+>>> at16 0
+1
+>>> at16 1
+32768
+>>> at16 2
+65535
+>>> at16 3
+3
+>>> at16 4
+4660
+>>> at16 5
+0
+>>> at16 6
+7
+>>> at16 7
+43981
+>>> at16 8
+trap: index out of bounds
+>>> at16 18446744073709551615
+trap: index out of bounds
+>>> at32 0
+3735928559
+>>> at32 1
+1
+>>> at32 2
+2147483648
+>>> at32 3
+42
+>>> at32 4
+trap: index out of bounds
+>>> at32 4294967296
+trap: index out of bounds
+>>> at64 0
+81985529216486895
+>>> at64 1
+18446744073709551615
+>>> at64 2
+0
+>>> at64 3
+1
+>>> at64 4
+9223372036854775808
+>>> at64 5
+99
+>>> at64 6
+trap: index out of bounds
+>>> at64 18446744073709551615
+trap: index out of bounds
+>>> byField 0
+0
+>>> byField 258
+10
+>>> byField 65535
+0
+>>> byField 305419896
+76
+>>> byField 18446744073709551615
+0
+>>> byField 773
+20
+>>> sum64 0 6
+9305357566071262802
+>>> sum64 2 3
+9223372036854775809
+>>> sum64 5 1
+99
+>>> sum64 0 0
+0
+>>> sum64 4 3
+trap: index out of bounds
+>>> sum64 6 0
+0
