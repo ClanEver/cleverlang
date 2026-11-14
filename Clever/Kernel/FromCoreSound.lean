@@ -2774,4 +2774,178 @@ theorem law_valid {p : Program} {l : Law} {kl : KLaw} (h : law p l = .ok kl) (hv
   | trap => intro hs; rw [hd] at hs; cases hs
   | err => intro _; exact .inr rfl
 
+/-! ## `ensures` clauses -/
+
+theorem den_strip (A : Env) (t : Tm ty) : den A (strip t) = some (val A t) := by
+  induction t with
+  | var | lit | blit => rfl
+  | _ => simp_all [strip, den, Kernel.val] <;> split <;> simp_all
+
+theorem den_okTm (A : Env) (t : Tm ty) : den A (okTm t) = some (ok A t) := by
+  induction t with
+  | var | lit | blit => rfl
+  | _ => simp_all [okTm, den, Kernel.ok, den_strip] <;> split <;> simp_all <;> split <;> simp_all
+
+theorem denK_strip {A : Env} {ty : Ty} {t : Tm ty} (h : ok A t = true) :
+    denK A ⟨ty, strip t⟩ = denK A ⟨ty, t⟩ := by
+  cases ty <;> simp [denK, den_strip, den_eq A t, h]
+
+theorem den_seqs_ok {A : Env} {l : List KT} {t : Tm ty} (h : allOk A l = true) :
+    den A (seqs l t) = den A t := by
+  rw [den_seqs, h]; rfl
+
+theorem callE_fst {m : Nat} {p : Program} {ρ : VEnv} {f : String} {args : List CallArg} :
+    (do let (vs, _) ← CoreSem.evalArgs m p ρ args; CoreSem.callFn m p f vs : R Value) =
+      match callE m p ρ f args with
+      | .ok (v, _) => .ok v
+      | .trap => .trap
+      | .err => .err := by
+  simp only [callE]
+  cases CoreSem.evalArgs m p ρ args with
+  | ok q => obtain ⟨vs, ρ1⟩ := q; simp only [CoreSem.ok_bind]; cases CoreSem.callFn m p f vs <;> rfl
+  | trap => rfl
+  | err => rfl
+
+/-- **Soundness of `fromCore` for an `ensures` clause**: if the translation of clause `k` of
+`f` succeeds, its claim denotes what `CoreSem.ensures` gives (the clause's Boolean, `true`
+when the call traps), or traps with it. -/
+theorem ensures_sound {p : Program} {fname : String} {k : Nat} {kl : KLaw}
+    (h : ensuresLaw p fname k = .ok kl) (A : Env) (args : List Value)
+    (hargs : ArgsRel A 0 kl.params args) (m : Nat) :
+    match CoreSem.ensures m p fname k args with
+    | .ok b => den A kl.claim = some b
+    | .trap => den A kl.claim = none
+    | .err => True := by
+  unfold ensuresLaw at h
+  cases hf : p.findFunc? fname with
+  | none => simp only [hf] at h; cases h
+  | some f =>
+  simp only [hf] at h
+  cases he : f.ensures[k]? with
+  | none => simp only [he] at h; cases h
+  | some e =>
+  simp only [he] at h
+  simp only [Functor.map, Except.map] at h
+  split at h
+  · cases h
+  rename_i q hq
+  obtain ⟨kl', s'⟩ := q
+  simp only [Except.ok.injEq] at h
+  subst h
+  simp only [StateT.run] at hq
+  obtain ⟨ps, s1, h1, h2⟩ := bind_ok hq
+  obtain ⟨r?, s2, h3, h4⟩ := bind_ok h2
+  cases r? with
+  | none => exact absurd h4 refuse_ne
+  | some r =>
+  simp only at h4
+  obtain ⟨st2, s3, h5, h6⟩ := bind_ok h4
+  obtain ⟨rfl, rfl⟩ := get_ok h5
+  obtain ⟨_, s4, h7, h8⟩ := bind_ok h6
+  have := set_ok h7; subst this
+  obtain ⟨ps2, s5, h9, h10⟩ := bind_ok h8
+  obtain ⟨_, s6, h11, h12⟩ := bind_ok h10
+  have := bindVar_ok h11; subst this
+  obtain ⟨v?, s7, h13, h14⟩ := bind_ok h12
+  cases v? with
+  | none => exact absurd h14 refuse_ne
+  | some v =>
+  simp only at h14
+  obtain ⟨c, s8, h15, h16⟩ := bind_ok h14
+  obtain ⟨rfl, hc⟩ := asBool_ok h15
+  subst hc
+  obtain ⟨st8, s9, h17, h18⟩ := bind_ok h16
+  obtain ⟨rfl, rfl⟩ := get_ok h17
+  obtain ⟨_, s10, h19, h20⟩ := bind_ok h18
+  obtain rfl := checkSize_ok h19
+  obtain ⟨rfl, rfl⟩ := pure_ok h20
+  simp only at hargs ⊢
+  have hρ0 : EnvRel A [] ([] : List (String × KT)) := fun x => by simp [ER, List.lookup]
+  obtain ⟨he1, hρ1⟩ := bindParams_ok f.params 0 {} s1 ps [] args h1 hargs hρ0
+  have hok1 : effOk A s1 := by simp [effOk, allOk, he1]
+  obtain ⟨-, oc⟩ := (all fuel).call { prog := p } fname _ s1 _ _ h3
+  have oc' := oc A _ m hρ1 hok1
+  -- the second binding of the parameters (for the clause) is the first one again
+  rw [h1] at h9
+  simp only [Except.ok.injEq, Prod.mk.injEq] at h9
+  obtain ⟨rfl, rfl⟩ := h9
+  simp only [CoreSem.ensures, hf, he]
+  rw [callE_fst]
+  cases hce : callE m p (CoreSem.bindArgs f.params args []) fname
+      (f.params.map fun q => .val (.var q.ty q.name .own)) with
+  | err => trivial
+  | trap =>
+    simp only [hce, OutE, rOk] at oc'
+    -- the call traps: `!ok(f(x̄))` holds
+    have hnok : ok A (seqs s3.eff.toList r.2) = false := by
+      rw [← ok_isSome, den_seqs]
+      split
+      · rename_i hall
+        have : kOk A r = false := by
+          cases hk : kOk A r
+          · rfl
+          · exact absurd ⟨hall, hk⟩ oc'
+        simpa [kOk] using this
+      · rfl
+    simp only [den, den_okTm, hnok, Option.bind_eq_bind, Option.bind_some, Bool.not_false,
+      ite_true, Option.pure_def]
+  | ok q =>
+    obtain ⟨vr, ρ1⟩ := q
+    simp only [hce, OutE, RelO] at oc'
+    obtain ⟨hk2, hr2, -⟩ := oc'
+    have hok : ok A (seqs s3.eff.toList r.2) = true := by
+      rw [← ok_isSome, den_seqs_ok hk2]; have := hr2.ok; simpa [kOk] using this
+    have hrel : Rel A vr ⟨r.1, strip (seqs s3.eff.toList r.2)⟩ := by
+      apply rel_congr _ hr2
+      rw [denK_strip hok]
+      obtain ⟨rt, rx⟩ := r
+      cases rt <;> simp [denK, den_seqs_ok hk2]
+    have hρ6 := hρ1.set (x := "result") hrel
+    obtain ⟨-, ocl⟩ := (all fuel).e { prog := p } e.claim _ _ _ h13
+    have ocl' := ocl A _ m hρ6 hok1
+    simp only
+    cases hcl : CoreSem.eval m p (CoreSem.setVar (CoreSem.bindArgs f.params args []) "result" vr) e.claim with
+    | err => trivial
+    | trap =>
+      simp only [hcl, OutE, rOk, kOk] at ocl'
+      simp only [den, den_okTm, hok, Option.bind_eq_bind, Option.bind_some, Bool.not_true,
+        Bool.false_eq_true, ite_false, Option.pure_def, den_seqs]
+      split
+      · rename_i hall
+        rw [den_eq]
+        have : ok A c = false := by
+          rw [← ok_isSome]; cases hd : den A c <;> simp_all
+        simp [this]
+      · rfl
+    | ok q2 =>
+      obtain ⟨u, ρ2⟩ := q2
+      simp only [hcl, OutE, RelO] at ocl'
+      obtain ⟨hk3, hr3, -⟩ := ocl'
+      cases u with
+      | bool b =>
+        simp only [effOk] at hk3
+        simp only [den, den_okTm, hok, Option.bind_eq_bind, Option.bind_some, Bool.not_true,
+          Bool.false_eq_true, ite_false, Option.pure_def, den_seqs, hk3, ite_true]
+        exact rel_bool.1 hr3
+      | _ => trivial
+
+/-- A valid kernel `ensures` law: the clause holds of every call of `f` at well-typed
+arguments that returns (or `CoreSem` does not describe the run). -/
+theorem ensures_valid {p : Program} {fname : String} {k : Nat} {kl : KLaw}
+    (h : ensuresLaw p fname k = .ok kl) (hv : Valid kl.claim) (args : List Value)
+    (hargs : Forall2 (fun (pt : String × Kernel.Ty) v => ArgOk pt.2 v) kl.params args) (m : Nat) :
+    CoreSem.ensures m p fname k args = .ok true ∨ CoreSem.ensures m p fname k args = .err := by
+  let A := mkAssign (args.map pack) 0
+  have hA : ∀ j (hj : j < args.length), A.get (0 + j) = pack args[j] := by
+    intro j hj
+    have := mkAssign_get (args.map pack) 0 j (by simpa using hj)
+    simpa using this
+  have hs := ensures_sound h A args (argsRel_of kl.params args 0 hargs hA) m
+  have hd := hv A
+  revert hs
+  cases CoreSem.ensures m p fname k args with
+  | ok b => intro hs; rw [hd] at hs; cases hs; exact .inl rfl
+  | trap => intro hs; rw [hd] at hs; cases hs
+  | err => intro _; exact .inr rfl
+
 end Clever.Kernel.FromCoreSound

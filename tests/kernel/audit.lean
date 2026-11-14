@@ -59,3 +59,5 @@ included (`Clever/Kernel/FromCoreSound.lean`, SPEC-v3 §9.7). -/
 #print axioms Clever.Kernel.FromCoreSound.all
 #print axioms Clever.Kernel.FromCoreSound.law_sound
 #print axioms Clever.Kernel.FromCoreSound.law_valid
+#print axioms Clever.Kernel.FromCoreSound.ensures_sound
+#print axioms Clever.Kernel.FromCoreSound.ensures_valid

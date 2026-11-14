@@ -355,4 +355,28 @@ def law (n : Nat) (p : Program) (l : Law) (args : List Value) : R Bool :=
   | .trap => .trap
   | .err => .err
 
+/-- Clause `k` of the `ensures` of `f` at argument values: the call `f(x̄)` evaluated with
+the parameters bound to the arguments; when it returns `r`, the clause evaluated with the
+parameters and `result := r`; a call that traps satisfies the clause. -/
+def ensures (n : Nat) (p : Program) (f : String) (k : Nat) (args : List Value) : R Bool :=
+  match p.findFunc? f with
+  | none => .err
+  | some fn =>
+    match fn.ensures[k]? with
+    | none => .err
+    | some e =>
+      let ρ0 := bindArgs fn.params args []
+      let call : R Value := do
+        let (vs, _) ← evalArgs n p ρ0 (fn.params.map fun q => .val (.var q.ty q.name .own))
+        callFn n p f vs
+      match call with
+      | .ok r =>
+        match eval n p (setVar ρ0 "result" r) e.claim with
+        | .ok (.bool b, _) => .ok b
+        | .ok _ => .err
+        | .trap => .trap
+        | .err => .err
+      | .trap => .ok true
+      | .err => .err
+
 end Clever.Kernel.CoreSem

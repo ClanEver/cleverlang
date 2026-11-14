@@ -562,9 +562,7 @@ def ensuresLaw (p : Program) (fname : String) (k : Nat) : Except String KLaw := 
     let okc := okTm full.2
     -- the clause, with `result` bound to the value the call returns
     set ({} : St)
-    for (q, i) in f.params.zip (List.range f.params.length) do
-      let some t ← tyOf q.ty | refuse "Unit parameters"
-      bindVar q.name (paramTerm i t)
+    let _ ← bindParams f.params
     bindVar "result" ⟨full.1, strip full.2⟩
     let some v ← expr fuel { prog := p } e.claim | refuse "a Unit claim"
     let c ← asBool v
