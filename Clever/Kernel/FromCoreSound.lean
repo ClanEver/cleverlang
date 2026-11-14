@@ -2134,4 +2134,168 @@ theorem pe_ite {n : Nat} (ih : All n) {cx : Ctx} {t : Core.Ty} {c a b : Expr} :
             simpa using this
     | _ => trivial
 
+/-! ### Conversions -/
+
+/-- An operation of one operand: strict in it, and `f` of its value. -/
+theorem lift1 {p : Program} {a : Expr} {s1 : St} {v k : KT} {A : Env} {ρ : VEnv} {m : Nat}
+    {f : Value → R Value} (o : OutE A (CoreSem.eval m p ρ a) s1 (some v))
+    (hstrict : kOk A k = true → kOk A v = true) (hval : ∀ x, Rel A x v → OutV A (f x) k) :
+    OutE A (do let (x, ρ1) ← CoreSem.eval m p ρ a; let r ← f x; pure (r, ρ1)) s1 (some k) := by
+  cases hv : CoreSem.eval m p ρ a with
+  | err => trivial
+  | trap =>
+    simp only [hv, OutE, rOk] at o
+    simp only [CoreSem.trap_bind, OutE, rOk]
+    exact fun ⟨hk, hr⟩ => o ⟨hk, hstrict hr⟩
+  | ok q =>
+    obtain ⟨x, ρ1⟩ := q
+    simp only [hv, OutE, RelO] at o
+    obtain ⟨hk1, hr1, hρ1⟩ := o
+    have := hval x hr1
+    simp only [CoreSem.ok_bind]
+    cases he : f x with
+    | err => trivial
+    | trap =>
+      simp only [he, OutV_trap] at this
+      simp only [CoreSem.trap_bind, OutE, rOk, this]; simp
+    | ok u =>
+      simp only [he, OutV_ok] at this
+      simp only [CoreSem.ok_bind, CoreSem.pure_ok, OutE, RelO]
+      exact ⟨hk1, this, hρ1⟩
+
+theorem ok_of_kOk {A : Env} {ty : Ty} {t : Tm ty} : kOk A ⟨ty, t⟩ = ok A t := by
+  simp [kOk, ok_isSome]
+
+theorem pe_cast {n : Nat} (ih : All n) {cx : Ctx} {t : Core.Ty} {ck : CastKind} {a : Expr} :
+    PE1 n cx (.cast t ck a) := by
+  intro s s' r h
+  simp only [expr] at h
+  obtain ⟨r?, s1, h1, h2⟩ := bind_ok h
+  obtain ⟨x1, o1⟩ := ih.e cx a s s1 r? h1
+  cases r? with
+  | none => exact absurd h2 refuse_ne
+  | some v =>
+  simp only at h2
+  obtain ⟨ty?, s2, h3, h4⟩ := bind_ok h2
+  obtain ⟨rfl, hty⟩ := tyOf_ok h3
+  rcases hty with ⟨rfl, rfl⟩ | ⟨wt, rfl, rfl⟩ | ⟨rfl, rfl⟩
+  all_goals try (exact absurd h4 refuse_ne)
+  obtain ⟨vty, tv⟩ := v
+  have hev : ∀ m ρ, CoreSem.eval (m + 1) cx.prog ρ (.cast (.uint wt) ck a) = (do
+      let (x, ρ1) ← CoreSem.eval m cx.prog ρ a
+      let r ← CoreSem.evalCast (.uint wt) ck x
+      pure (r, ρ1)) := fun _ _ => rfl
+  cases ck <;> cases vty <;> simp only at h4 <;> try exact absurd h4 refuse_ne
+  · -- zext
+    rename_i fw
+    obtain ⟨x, s3, h5, h6⟩ := bind_ok h4
+    obtain ⟨rfl, hx⟩ := asBV_ok h5
+    simp only [Sigma.mk.injEq, heq_eq_eq, true_and] at hx; subst hx
+    obtain ⟨rfl, rfl⟩ := pure_ok h6
+    refine ⟨x1, fun A ρ m hρ hok => ?_⟩
+    cases m with
+    | zero => trivial
+    | succ m =>
+    rw [hev]
+    refine lift1 (o1 A ρ m hρ hok) (fun hk => by simpa [ok_of_kOk, Kernel.ok] using hk) (fun u hu => ?_)
+    cases u with
+    | uint wf nf =>
+      obtain ⟨X, hX, rfl, rfl⟩ := rel_uint.1 hu
+      simp only [CoreSem.evalCast]
+      by_cases hn : X.toNat < 2 ^ wt.bits
+      · simp only [hn, ite_true, OutV_ok, rel_uint, den, hX, Option.bind_eq_bind, Option.bind_some,
+          Option.pure_def, Option.some.injEq, exists_eq_left', true_and, BitVec.toNat_setWidth,
+          Nat.mod_eq_of_lt hn]
+      · simp only [hn, ite_false, OutV_err]
+    | _ => simp [CoreSem.evalCast]
+  · -- trunc
+    rename_i fw
+    obtain ⟨x, s3, h5, h6⟩ := bind_ok h4
+    obtain ⟨rfl, hx⟩ := asBV_ok h5
+    simp only [Sigma.mk.injEq, heq_eq_eq, true_and] at hx; subst hx
+    obtain ⟨rfl, rfl⟩ := pure_ok h6
+    refine ⟨x1, fun A ρ m hρ hok => ?_⟩
+    cases m with
+    | zero => trivial
+    | succ m =>
+    rw [hev]
+    refine lift1 (o1 A ρ m hρ hok) (fun hk => by simpa [ok_of_kOk, Kernel.ok] using hk) (fun u hu => ?_)
+    cases u with
+    | uint wf nf =>
+      obtain ⟨X, hX, rfl, rfl⟩ := rel_uint.1 hu
+      simp only [CoreSem.evalCast, OutV_ok, rel_uint, den, hX, Option.bind_eq_bind, Option.bind_some,
+          Option.pure_def, Option.some.injEq, exists_eq_left', true_and, BitVec.toNat_setWidth]
+    | _ => simp [CoreSem.evalCast]
+  · -- Bool to a word
+    obtain ⟨x, s3, h5, h6⟩ := bind_ok h4
+    obtain ⟨rfl, hx⟩ := asBool_ok h5
+    simp only [Sigma.mk.injEq, heq_eq_eq, true_and] at hx; subst hx
+    obtain ⟨rfl, rfl⟩ := pure_ok h6
+    refine ⟨x1, fun A ρ m hρ hok => ?_⟩
+    cases m with
+    | zero => trivial
+    | succ m =>
+    rw [hev]
+    refine lift1 (o1 A ρ m hρ hok) (fun hk => by
+      simp only [ok_of_kOk, Kernel.ok, Bool.and_eq_true] at hk ⊢; exact hk.1) (fun u hu => ?_)
+    cases u with
+    | bool b =>
+      have hb := rel_bool.1 hu
+      have h1w : 1 < 2 ^ wt.bits := Nat.one_lt_two_pow (by cases wt <;> simp [Width.bits])
+      cases b <;> simp [CoreSem.evalCast, rel_uint, den, hb, Nat.mod_eq_of_lt h1w]
+    | _ => simp [CoreSem.evalCast]
+  · -- checked
+    rename_i fw
+    obtain ⟨x, s3, h5, h6⟩ := bind_ok h4
+    obtain ⟨rfl, hx⟩ := asBV_ok h5
+    simp only [Sigma.mk.injEq, heq_eq_eq, true_and] at hx; subst hx
+    split at h6
+    · obtain ⟨_, _, g, _⟩ := bind_ok h6; exact absurd g refuse_ne
+    by_cases hlt : wt.bits < fw
+    · simp only [hlt, ite_true] at h6
+      obtain ⟨rfl, rfl⟩ := pure_ok h6
+      refine ⟨x1, fun A ρ m hρ hok => ?_⟩
+      cases m with
+      | zero => trivial
+      | succ m =>
+      rw [hev]
+      refine lift1 (o1 A ρ m hρ hok) (fun hk => by
+        simp only [ok_of_kOk, Kernel.ok, Bool.and_eq_true] at hk ⊢; exact hk.1.1.1) (fun u hu => ?_)
+      cases u with
+      | uint wf nf =>
+        obtain ⟨X, hX, rfl, rfl⟩ := rel_uint.1 hu
+        have hp : 2 ^ wt.bits - 1 < 2 ^ wf.bits := by
+          have h2 : 2 ^ wt.bits ≤ 2 ^ wf.bits := Nat.pow_le_pow_right (by decide) (by omega)
+          have h3 : 0 < 2 ^ wt.bits := Nat.two_pow_pos _
+          omega
+        simp only [CoreSem.evalCast]
+        by_cases hn : X.toNat < 2 ^ wt.bits
+        · have hle : X.toNat ≤ 2 ^ wt.bits - 1 := by omega
+          simp only [hn, ite_true, OutV_ok, rel_uint, den, hX, Option.bind_eq_bind, Option.bind_some,
+            COp.eval, BitVec.ule, BitVec.toNat_ofNat, Nat.mod_eq_of_lt hp, hle, decide_true,
+            ite_true, Option.some.injEq, exists_eq_left', true_and, BitVec.toNat_setWidth,
+            Nat.mod_eq_of_lt hn, Option.pure_def]
+        · have hle : ¬ X.toNat ≤ 2 ^ wt.bits - 1 := by have := Nat.two_pow_pos wt.bits; omega
+          simp only [hn, ite_false, OutV_trap, kOk, den, hX, Option.bind_eq_bind, Option.bind_some,
+            COp.eval, BitVec.ule, BitVec.toNat_ofNat, Nat.mod_eq_of_lt hp, hle, decide_false,
+            Bool.false_eq_true, ite_false, Option.isSome_none, Option.pure_def]
+      | _ => simp [CoreSem.evalCast]
+    · simp only [hlt, ite_false] at h6
+      obtain ⟨rfl, rfl⟩ := pure_ok h6
+      refine ⟨x1, fun A ρ m hρ hok => ?_⟩
+      cases m with
+      | zero => trivial
+      | succ m =>
+      rw [hev]
+      refine lift1 (o1 A ρ m hρ hok) (fun hk => by simpa [ok_of_kOk, Kernel.ok] using hk) (fun u hu => ?_)
+      cases u with
+      | uint wf nf =>
+        obtain ⟨X, hX, rfl, rfl⟩ := rel_uint.1 hu
+        have hn : X.toNat < 2 ^ wt.bits :=
+          Nat.lt_of_lt_of_le X.isLt (Nat.pow_le_pow_right (by decide) (by omega))
+        simp only [CoreSem.evalCast, hn, ite_true, OutV_ok, rel_uint, den, hX, Option.bind_eq_bind,
+          Option.bind_some, Option.pure_def, Option.some.injEq, exists_eq_left', true_and,
+          BitVec.toNat_setWidth, Nat.mod_eq_of_lt hn]
+      | _ => simp [CoreSem.evalCast]
+
 end Clever.Kernel.FromCoreSound
