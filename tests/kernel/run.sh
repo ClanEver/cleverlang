@@ -6,6 +6,8 @@
 #  2. the laws moved to the kernel are `proven (clever kernel)`: examples/goldilocks.clv and
 #     examples/u128.clv here (goldilocks_laws.clv, sha256, sha512 and mlkem768 are checked by
 #     proofs/check.sh and tests/crypto/sha2_proofs.py with their mutants);
+#  2b. `clever prove --via lean` proves the kernel laws of examples/u128.clv in Lean too, against
+#     the model, and the two verdicts agree;
 #  3. planted false laws are refused (tests/kernel/false_laws.clv vs .expect);
 #  3b. Clever proof scripts (SPEC-v3 §9.3 K2): laws used as lemmas, rewrite, simp, use, cases,
 #     induction, decide, ensures clauses, a Lean proof using kernel laws, and planted wrong
@@ -21,7 +23,8 @@
 #  5. certificates cached by `clever prove` are rechecked by the kernel, and a wrong one makes
 #     the solver run again;
 #  6. fromCore is tested against the interpreter: `clever kernel diff` on every program of
-#     lib/, examples/ and tests/cases/ (every translatable function, 40 inputs each);
+#     lib/, examples/ and tests/cases/ (every translatable function, 40 inputs each), and so is
+#     CoreSem, the semantics fromCore is proven to preserve (FromCoreSound);
 #  7. the data kernel's translation likewise: `clever kernel rec-diff` (20 inputs each).
 set -euo pipefail
 export PATH="$HOME/.elan/bin:$PATH"
@@ -51,6 +54,14 @@ for f in examples/goldilocks.clv examples/u128.clv; do
   if [[ "$nk" -eq 0 || "$nk" -ne "$nl" ]]; then echo "$pout"; echo "FAIL: $f"; fail=1
   else echo "ok $f ($nk laws)"; fi
 done
+
+echo "== kernel laws proved again by Lean against the model (clever prove --via lean, K4)"
+# the two translations of the same Core (fromCore's terms, the Lean model) must not disagree:
+# a law the kernel proved and Lean refutes fails the run (exit 4)
+if vout=$("$CLEVER" prove examples/u128.clv -o "$OUT/u128.via.proofs.json" --cache "$OUT/cache" --via lean) \
+    && grep -q '^2 kernel laws: 2 proven both ways, 0 not proven by Lean, 0 disagree$' <<<"$vout"; then
+  echo "ok examples/u128.clv (2 laws both ways)"
+else echo "$vout"; echo "FAIL: --via lean"; fail=1; fi
 
 echo "== planted false laws are refused"
 pout=$("$CLEVER" prove tests/kernel/false_laws.clv -o "$OUT/false.proofs.json" --cache "$OUT/cache" || true)

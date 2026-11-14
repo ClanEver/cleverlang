@@ -1,5 +1,6 @@
 import Clever.Driver
 import Clever.Kernel.FromCore
+import Clever.Kernel.CoreSem
 import Clever.Proof.Tactic.BV
 import Clever.Proof.Tactic.Rec
 
@@ -12,8 +13,8 @@ clever kernel rec F                 the data kernel's view of F: datatypes, func
 clever kernel rec-diff F [--n N]    evaluate every function the data kernel translates with its
                                     semantics and with the interpreter on N inputs each
 clever kernel diff F [--n N]        evaluate every translated function with the kernel's
-                                    semantics and with the interpreter on N inputs each
-                                    (edge values, then pseudo-random); exit 1 on a mismatch
+                                    semantics, with CoreSem and with the interpreter on N inputs
+                                    each (edge values, then pseudo-random); exit 1 on a mismatch
 clever kernel eval F fn args...     the kernel's value of `fn` (`trap` when it traps)
 clever kernel cnf F law [-o OUT]    the DIMACS the kernel bit-blasts for `law`'s `bv` proof
 clever kernel check F law CERT      check an LRAT certificate for `law` with the kernel only
@@ -22,8 +23,11 @@ clever kernel bench F...            time the checker on every `proof by bv` law 
                                     function; one line per law, read by bench/compiler/bench_checker.py
 ```
 
-`diff` is the test of `fromCore` that §9.6 asks for: the translation is trusted, so it is
-compared with the interpreter (the reference semantics) on every function it covers.
+`diff` tests the word layer against the interpreter (the reference semantics) on every
+function `fromCore` covers, twice: the translated term's meaning (`den`), and `CoreSem`, the
+Core semantics `fromCore` is proved to preserve (`Clever/Kernel/FromCoreSound.lean`). With the
+proof, the second comparison is what the word translation still rests on: that `CoreSem`
+means what the interpreter does.
 -/
 
 namespace Clever.Cli.Kernel
@@ -139,6 +143,8 @@ def cmdDiff (file : String) (n : Nat) : IO UInt32 := do
     let mut funcs := 0
     let mut calls := 0
     let mut bad := 0
+    let mut badS := 0
+    let mut errS := 0
     for f in candidates core do
       let .ok (ps, some k) := FromCore.func core f.name | continue
       funcs := funcs + 1
@@ -154,8 +160,18 @@ def cmdDiff (file : String) (n : Nat) : IO UInt32 := do
           bad := bad + 1
           if bad ≤ 20 then
             IO.println s!"MISMATCH {f.name} {" ".intercalate (xs.map toString)}: kernel {kv}, interpreter {iv}"
-    IO.println s!"{file}: {funcs} functions, {calls} calls, {bad} mismatches"
-    return (if bad == 0 then 0 else 1)
+        match CoreSem.run core f.name (coreArgs f xs) with
+        | .err => errS := errS + 1
+        | r =>
+          let sv := match r with
+            | .ok v => (interpVal v).getD "?"
+            | _ => "trap"
+          if sv != iv then
+            badS := badS + 1
+            if badS ≤ 20 then
+              IO.println s!"MISMATCH {f.name} {" ".intercalate (xs.map toString)}: CoreSem {sv}, interpreter {iv}"
+    IO.println s!"{file}: {funcs} functions, {calls} calls, {bad} mismatches, CoreSem: {badS} mismatches, {errS} not described"
+    return (if bad == 0 && badS == 0 then 0 else 1)
 
 def cmdEval (file fn : String) (args : List String) : IO UInt32 := do
   match ← load file with

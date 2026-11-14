@@ -332,6 +332,20 @@ def functionBlocks (i : Input) (statuses : List (String × String × List String
         .obj [("regions", .num l.regions), ("items", .num l.items), ("skipped", .num l.skipped)]))]]
   return (lines, js)
 
+/-- Was kernel law `n` proved by the word kernel, whose translation from Core is proven
+(`Clever/Kernel/FromCoreSound.lean`)? The other kernel laws (over data, and the facts of
+derived instances, which have no proof text) went to the data kernel, whose translation is
+tested. -/
+def wordTranslated (core : Core.Program) (n : String) : Bool :=
+  match core.findLaw? n with
+  | some l => l.proof.isSome && (Kernel.FromCore.law core l).isOk
+  | none =>
+    match n.splitOn ".ensures." with
+    | [f, k] => match k.toNat? with
+      | some k => (Kernel.FromCore.ensuresLaw core f k).isOk
+      | none => false
+    | _ => false
+
 /-- The rows of the report. -/
 def rows (i : Input) (statuses : List (String × String × List String)) : List Row := Id.run do
   let core := i.core
@@ -371,6 +385,11 @@ def rows (i : Input) (statuses : List (String × String × List String)) : List 
                 items := proven.map fun (n, st, axs) =>
                   .obj [("name", .str n), ("status", .str st), ("axioms", .arr (axs.map .str)),
                         ("about", .str "model")] } rs
+    let word := kernel.filter fun (n, _, _) => wordTranslated core n
+    unless word.isEmpty do
+      rs := add { sec := "proven", label := "kernel translation",
+                  text := s!"{word.length} of the {kernel.length} kernel laws: fromCore preserves the meaning of Core (CoreSem), traps included (Lean: FromCoreSound.law_sound, ensures_sound)",
+                  items := word.map fun (n, _, _) => .str n } rs
   let checksOut := built.elisions.filter (·.reason != .contract)
   unless checksOut.isEmpty do
     rs := add { sec := "proven", label := "removed checks",
@@ -516,7 +535,13 @@ def rows (i : Input) (statuses : List (String × String × List String)) : List 
   unless (proven.length == kernelLaws.length) && !monoProven do
     tr := tr ++ [("Lean kernel", "checks every proof listed as proven")]
   unless kernelLaws.isEmpty do
-    tr := tr ++ [("Clever kernel", s!"checks {kernelLaws.length} laws (SPEC-v3 §9): Lean's verified bit-blaster and LRAT checker, run compiled; the Core translation (fromCore) is tested, not proven")]
+    tr := tr ++ [("Clever kernel", s!"checks {kernelLaws.length} laws (SPEC-v3 §9): Lean's verified bit-blaster and LRAT checker, run compiled")]
+    let word := kernelLaws.filter fun (n, _, _) => wordTranslated core n
+    let data := kernelLaws.length - word.length
+    unless word.isEmpty do
+      tr := tr ++ [("CoreSem", s!"the semantics the translation of {word.length} kernel laws is proven against: tested against the interpreter (clever kernel diff), not proven")]
+    unless data == 0 do
+      tr := tr ++ [("kernel translation", s!"{data} kernel laws over data: Rec.FromCore is tested against the interpreter (clever kernel rec-diff), not proven")]
   let nativeLaws := proven.filter (·.2.1 == "proven-native")
   unless nativeLaws.isEmpty do
     tr := tr ++ [("Lean compiler", s!"bv_decide native: {nativeLaws.length} laws")]

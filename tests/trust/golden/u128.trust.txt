@@ -1,0 +1,59 @@
+build      program                  sha256:a662c54c97e4b53b8d477617c589faf190b16970de564883ca032a875a144e68  (Core hash of the program, SPEC-v3 §6.4; `clever hash` per definition)
+target     route                    c (native; C printed for the host's C compiler)
+proven     laws                     2 (of which 0 assuming extern axioms, 0 native, 2 by the Clever kernel); statements about the model: no resource traps, program fragment opaque
+           kernel translation       2 of the 2 kernel laws: fromCore preserves the meaning of Core (CoreSem), traps included (Lean: FromCoreSound.law_sound, ensures_sound)
+           removed checks           4 (overflow 1, div 3)
+checked    trap sites               20 (overflow 14, div 4, shift 2)
+           scheduled order          9 regions reordered, each validated against the dependency table at compile time (SPEC-v2 §6)
+           optimizer                40 of 40 functions: the output refines the input, checked at compile time (SPEC-v3 §6.12); inlining (in 40 of 40; the inliners emit a certificate), fold, prune, promote, zero fills, ghost code: validated (unproved checker, proven value rules); linear removals: validated (proven certificate checker)
+tested     passes                   Parser, Elab, Effects, Secrecy, Ownership, Moves, Lower, Optimize (loop expansion in Lower: not validated), Sched, Legalize, C printer (differential: interp, c, wasm, lean)
+           LeanModel printer        links "proven about the model" to the code (the model runs every test call)
+trusted    Lean kernel              checks every proof listed as proven
+           Clever kernel            checks 2 laws (SPEC-v3 §9): Lean's verified bit-blaster and LRAT checker, run compiled
+           CoreSem                  the semantics the translation of 2 kernel laws is proven against: tested against the interpreter (clever kernel diff), not proven
+           C compiler               the host's C compiler (identity left out: --no-env)
+           CPU                      executes the instructions as documented
+manifest   proofs                   OUT/u128.proofs.json (not re-verified: `clever prove --verify OUT/u128.proofs.json`)
+
+function add128  (examples/u128.clv:14)
+  checks      remaining      overflow 1
+function sub128  (examples/u128.clv:15)
+  checks      remaining      overflow 1
+  schedule    reordered      1 regions (3 items), validated
+function mul128  (examples/u128.clv:16)
+  checks      remaining      overflow 1
+function div128  (examples/u128.clv:17)
+  checks      remaining      div 1
+function rem128  (examples/u128.clv:18)
+  checks      remaining      div 1
+function neg128  (examples/u128.clv:22)
+  checks      remaining      overflow 1
+  schedule    reordered      1 regions (3 items), validated
+function shl128  (examples/u128.clv:30)
+  checks      remaining      shift 1
+function shr128  (examples/u128.clv:31)
+  checks      remaining      shift 1
+function fib128  (examples/u128.clv:67)
+  checks      remaining      overflow 1
+  schedule    reordered      1 regions (6 items), validated
+function fact128  (examples/u128.clv:79)
+  checks      remaining      overflow 2
+  schedule    reordered      2 regions (8 items), validated
+function isqrt128  (examples/u128.clv:88)
+  checks      remaining      overflow 1
+function popcount128  (examples/u128.clv:99)
+  checks      remaining      overflow 1
+function clz128  (examples/u128.clv:108)
+  checks      remaining      none
+              removed        overflow (linear (1 facts, certificate checked)) 1
+  schedule    reordered      1 regions (5 items), validated
+function sum_squares  (examples/u128.clv:123)
+  checks      remaining      overflow 1
+  schedule    reordered      1 regions (7 items), validated
+function divmod_ok  (examples/u128.clv:133)
+  checks      remaining      div 1, overflow 2
+              removed        div (branch) 1
+function mulmod128  (examples/u128.clv:137)
+  checks      remaining      div 1, overflow 2
+              removed        div (branch) 2
+  schedule    reordered      2 regions (12 items), validated

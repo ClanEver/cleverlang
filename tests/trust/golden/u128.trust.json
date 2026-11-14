@@ -1,0 +1,394 @@
+{
+  "version": 3,
+  "file": "examples/u128.clv",
+  "target": "wasm-c",
+  "rows": [
+    {
+      "section": "build",
+      "label": "program",
+      "text": "sha256:a662c54c97e4b53b8d477617c589faf190b16970de564883ca032a875a144e68  (Core hash of the program, SPEC-v3 §6.4; `clever hash` per definition)",
+      "items": [
+        {"hash": "a662c54c97e4b53b8d477617c589faf190b16970de564883ca032a875a144e68", "definitions": 44}
+      ]
+    },
+    {
+      "section": "target",
+      "label": "route",
+      "text": "wasm-c (consensus route, SPEC-v3 §0.4: wasm32 C linked by clang/LLVM)",
+      "items": ["wasm-c"]
+    },
+    {
+      "section": "proven",
+      "label": "laws",
+      "text": "2 (of which 0 assuming extern axioms, 0 native, 2 by the Clever kernel); statements about the model: no resource traps, program fragment opaque",
+      "items": [
+        {
+          "name": "add_sub",
+          "status": "proven (clever kernel)",
+          "axioms": [],
+          "about": "model"
+        },
+        {
+          "name": "make_split",
+          "status": "proven (clever kernel)",
+          "axioms": [],
+          "about": "model"
+        }
+      ]
+    },
+    {
+      "section": "proven",
+      "label": "kernel translation",
+      "text": "2 of the 2 kernel laws: fromCore preserves the meaning of Core (CoreSem), traps included (Lean: FromCoreSound.law_sound, ensures_sound)",
+      "items": ["add_sub", "make_split"]
+    },
+    {
+      "section": "proven",
+      "label": "removed checks",
+      "text": "4 (overflow 1, div 3)",
+      "items": [
+        {"function": "clz128", "reason": "overflow", "by": "linear (1 facts, certificate checked)"},
+        {"function": "divmod_ok", "reason": "div", "by": "branch"},
+        {"function": "mulmod128", "reason": "div", "by": "branch"},
+        {"function": "mulmod128", "reason": "div", "by": "branch"}
+      ]
+    },
+    {
+      "section": "proven",
+      "label": "legalization",
+      "text": "8 rewrites with a lemma: narrow not, pair add, pair bitwise, pair compare, pair lshr, pair mul, pair shl, pair sub (the algorithm; its emission as Flow is tested)",
+      "items": [
+        {"rewrite": "narrow not", "lemma": "Legalize.Proofs.narrow_not", "uses": 1},
+        {"rewrite": "pair add", "lemma": "Legalize.Proofs.pairAdd_correct", "uses": 7},
+        {"rewrite": "pair bitwise", "lemma": "Legalize.Proofs.pairBitwise_correct", "uses": 8},
+        {"rewrite": "pair compare", "lemma": "Legalize.Proofs.pairCmp_correct", "uses": 34},
+        {"rewrite": "pair lshr", "lemma": "Legalize.Proofs.pairShr_correct", "uses": 5},
+        {"rewrite": "pair mul", "lemma": "Legalize.Proofs.pairMul_correct", "uses": 8},
+        {"rewrite": "pair shl", "lemma": "Legalize.Proofs.pairShl_correct", "uses": 3},
+        {"rewrite": "pair sub", "lemma": "Legalize.Proofs.pairSub_correct", "uses": 3}
+      ]
+    },
+    {
+      "section": "checked",
+      "label": "trap sites",
+      "text": "20 (overflow 14, div 4, shift 2)",
+      "items": [
+        {"overflow": 14, "div": 4, "shift": 2}
+      ]
+    },
+    {
+      "section": "checked",
+      "label": "optimizer",
+      "text": "40 of 40 functions: the output refines the input, checked at compile time (SPEC-v3 §6.12); inlining (in 40 of 40; the inliners emit a certificate), fold, prune, promote, zero fills, ghost code: validated (unproved checker, proven value rules); linear removals: validated (proven certificate checker)",
+      "items": [
+        {"function": "add128", "validated": true, "inlining": true, "why": "", "inliningWhy": ""},
+        {"function": "sub128", "validated": true, "inlining": true, "why": "", "inliningWhy": ""},
+        {"function": "mul128", "validated": true, "inlining": true, "why": "", "inliningWhy": ""},
+        {"function": "div128", "validated": true, "inlining": true, "why": "", "inliningWhy": ""},
+        {"function": "rem128", "validated": true, "inlining": true, "why": "", "inliningWhy": ""},
+        {"function": "addw128", "validated": true, "inlining": true, "why": "", "inliningWhy": ""},
+        {"function": "subw128", "validated": true, "inlining": true, "why": "", "inliningWhy": ""},
+        {"function": "mulw128", "validated": true, "inlining": true, "why": "", "inliningWhy": ""},
+        {"function": "neg128", "validated": true, "inlining": true, "why": "", "inliningWhy": ""},
+        {"function": "and128", "validated": true, "inlining": true, "why": "", "inliningWhy": ""},
+        {"function": "or128", "validated": true, "inlining": true, "why": "", "inliningWhy": ""},
+        {"function": "xor128", "validated": true, "inlining": true, "why": "", "inliningWhy": ""},
+        {"function": "not128", "validated": true, "inlining": true, "why": "", "inliningWhy": ""},
+        {"function": "shl128", "validated": true, "inlining": true, "why": "", "inliningWhy": ""},
+        {"function": "shr128", "validated": true, "inlining": true, "why": "", "inliningWhy": ""},
+        {"function": "rotl128", "validated": true, "inlining": true, "why": "", "inliningWhy": ""},
+        {"function": "rotr128", "validated": true, "inlining": true, "why": "", "inliningWhy": ""},
+        {"function": "lt128", "validated": true, "inlining": true, "why": "", "inliningWhy": ""},
+        {"function": "le128", "validated": true, "inlining": true, "why": "", "inliningWhy": ""},
+        {"function": "gt128", "validated": true, "inlining": true, "why": "", "inliningWhy": ""},
+        {"function": "ge128", "validated": true, "inlining": true, "why": "", "inliningWhy": ""},
+        {"function": "eq128", "validated": true, "inlining": true, "why": "", "inliningWhy": ""},
+        {"function": "ne128", "validated": true, "inlining": true, "why": "", "inliningWhy": ""},
+        {"function": "cmp128", "validated": true, "inlining": true, "why": "", "inliningWhy": ""},
+        {"function": "mulwide64", "validated": true, "inlining": true, "why": "", "inliningWhy": ""},
+        {"function": "lo64", "validated": true, "inlining": true, "why": "", "inliningWhy": ""},
+        {"function": "hi64", "validated": true, "inlining": true, "why": "", "inliningWhy": ""},
+        {"function": "make128", "validated": true, "inlining": true, "why": "", "inliningWhy": ""},
+        {"function": "widen8", "validated": true, "inlining": true, "why": "", "inliningWhy": ""},
+        {"function": "narrow8", "validated": true, "inlining": true, "why": "", "inliningWhy": ""},
+        {"function": "glmul128", "validated": true, "inlining": true, "why": "", "inliningWhy": ""},
+        {"function": "fib128", "validated": true, "inlining": true, "why": "", "inliningWhy": ""},
+        {"function": "fact128", "validated": true, "inlining": true, "why": "", "inliningWhy": ""},
+        {"function": "isqrt128", "validated": true, "inlining": true, "why": "", "inliningWhy": ""},
+        {"function": "popcount128", "validated": true, "inlining": true, "why": "", "inliningWhy": ""},
+        {"function": "clz128", "validated": true, "inlining": true, "why": "", "inliningWhy": ""},
+        {"function": "sum_squares", "validated": true, "inlining": true, "why": "", "inliningWhy": ""},
+        {"function": "divmod_ok", "validated": true, "inlining": true, "why": "", "inliningWhy": ""},
+        {"function": "mulmod128", "validated": true, "inlining": true, "why": "", "inliningWhy": ""},
+        {"function": "max128", "validated": true, "inlining": true, "why": "", "inliningWhy": ""}
+      ]
+    },
+    {
+      "section": "tested",
+      "label": "passes",
+      "text": "Parser, Elab, Effects, Secrecy, Ownership, Moves, Lower, Optimize (loop expansion in Lower: not validated), Legalize, C printer (wasm32) (differential: interp, c, wasm, lean)",
+      "items": [
+        "Parser",
+        "Elab",
+        "Effects",
+        "Secrecy",
+        "Ownership",
+        "Moves",
+        "Lower",
+        "Optimize (loop expansion in Lower: not validated)",
+        "Legalize",
+        "C printer (wasm32)"
+      ]
+    },
+    {
+      "section": "tested",
+      "label": "LeanModel printer",
+      "text": "links \"proven about the model\" to the code (the model runs every test call)",
+      "items": []
+    },
+    {
+      "section": "tested",
+      "label": "legalization",
+      "text": "4 rewrites without a lemma: pair division (helper __clever_udivmod128), pair not, pair rotate, pair width conversion",
+      "items": [
+        {"rewrite": "pair division (helper __clever_udivmod128)", "uses": 12},
+        {"rewrite": "pair not", "uses": 1},
+        {"rewrite": "pair rotate", "uses": 2},
+        {"rewrite": "pair width conversion", "uses": 23}
+      ]
+    },
+    {
+      "section": "trusted",
+      "label": "Lean kernel",
+      "text": "checks every proof listed as proven",
+      "items": []
+    },
+    {
+      "section": "trusted",
+      "label": "Clever kernel",
+      "text": "checks 2 laws (SPEC-v3 §9): Lean's verified bit-blaster and LRAT checker, run compiled",
+      "items": []
+    },
+    {
+      "section": "trusted",
+      "label": "CoreSem",
+      "text": "the semantics the translation of 2 kernel laws is proven against: tested against the interpreter (clever kernel diff), not proven",
+      "items": []
+    },
+    {
+      "section": "trusted",
+      "label": "clang/LLVM",
+      "text": "clang/LLVM with the wasm32 target (identity left out: --no-env) (not validated: SPEC-v3 §6.8)",
+      "items": []
+    },
+    {
+      "section": "trusted",
+      "label": "wasm-ld",
+      "text": "the linker clang runs (identity left out: --no-env)",
+      "items": []
+    },
+    {
+      "section": "trusted",
+      "label": "wasm engine",
+      "text": "the host engine runs the module as the wasm specification says",
+      "items": []
+    },
+    {
+      "section": "trusted",
+      "label": "CPU",
+      "text": "executes the instructions as documented",
+      "items": []
+    },
+    {
+      "section": "manifest",
+      "label": "proofs",
+      "text": "OUT/u128.proofs.json (not re-verified: `clever prove --verify OUT/u128.proofs.json`)",
+      "items": []
+    }
+  ],
+  "functions": [
+    {
+      "name": "add128",
+      "line": 14,
+      "laws": [],
+      "remaining": {"overflow": 1},
+      "removed": [],
+      "discharged": [],
+      "assumptions": [],
+      "notUsed": [],
+      "scheduled": []
+    },
+    {
+      "name": "sub128",
+      "line": 15,
+      "laws": [],
+      "remaining": {"overflow": 1},
+      "removed": [],
+      "discharged": [],
+      "assumptions": [],
+      "notUsed": [],
+      "scheduled": []
+    },
+    {
+      "name": "mul128",
+      "line": 16,
+      "laws": [],
+      "remaining": {"overflow": 1},
+      "removed": [],
+      "discharged": [],
+      "assumptions": [],
+      "notUsed": [],
+      "scheduled": []
+    },
+    {
+      "name": "div128",
+      "line": 17,
+      "laws": [],
+      "remaining": {"div": 1},
+      "removed": [],
+      "discharged": [],
+      "assumptions": [],
+      "notUsed": [],
+      "scheduled": []
+    },
+    {
+      "name": "rem128",
+      "line": 18,
+      "laws": [],
+      "remaining": {"div": 1},
+      "removed": [],
+      "discharged": [],
+      "assumptions": [],
+      "notUsed": [],
+      "scheduled": []
+    },
+    {
+      "name": "neg128",
+      "line": 22,
+      "laws": [],
+      "remaining": {"overflow": 1},
+      "removed": [],
+      "discharged": [],
+      "assumptions": [],
+      "notUsed": [],
+      "scheduled": []
+    },
+    {
+      "name": "shl128",
+      "line": 30,
+      "laws": [],
+      "remaining": {"shift": 1},
+      "removed": [],
+      "discharged": [],
+      "assumptions": [],
+      "notUsed": [],
+      "scheduled": []
+    },
+    {
+      "name": "shr128",
+      "line": 31,
+      "laws": [],
+      "remaining": {"shift": 1},
+      "removed": [],
+      "discharged": [],
+      "assumptions": [],
+      "notUsed": [],
+      "scheduled": []
+    },
+    {
+      "name": "fib128",
+      "line": 67,
+      "laws": [],
+      "remaining": {"overflow": 1},
+      "removed": [],
+      "discharged": [],
+      "assumptions": [],
+      "notUsed": [],
+      "scheduled": []
+    },
+    {
+      "name": "fact128",
+      "line": 79,
+      "laws": [],
+      "remaining": {"overflow": 2},
+      "removed": [],
+      "discharged": [],
+      "assumptions": [],
+      "notUsed": [],
+      "scheduled": []
+    },
+    {
+      "name": "isqrt128",
+      "line": 88,
+      "laws": [],
+      "remaining": {"overflow": 1},
+      "removed": [],
+      "discharged": [],
+      "assumptions": [],
+      "notUsed": [],
+      "scheduled": []
+    },
+    {
+      "name": "popcount128",
+      "line": 99,
+      "laws": [],
+      "remaining": {"overflow": 1},
+      "removed": [],
+      "discharged": [],
+      "assumptions": [],
+      "notUsed": [],
+      "scheduled": []
+    },
+    {
+      "name": "clz128",
+      "line": 108,
+      "laws": [],
+      "remaining": {},
+      "removed": [
+        {"reason": "overflow", "by": "linear (1 facts, certificate checked)"}
+      ],
+      "discharged": [],
+      "assumptions": [],
+      "notUsed": [],
+      "scheduled": []
+    },
+    {
+      "name": "sum_squares",
+      "line": 123,
+      "laws": [],
+      "remaining": {"overflow": 1},
+      "removed": [],
+      "discharged": [],
+      "assumptions": [],
+      "notUsed": [],
+      "scheduled": []
+    },
+    {
+      "name": "divmod_ok",
+      "line": 133,
+      "laws": [],
+      "remaining": {"div": 1, "overflow": 2},
+      "removed": [
+        {"reason": "div", "by": "branch"}
+      ],
+      "discharged": [],
+      "assumptions": [],
+      "notUsed": [],
+      "scheduled": []
+    },
+    {
+      "name": "mulmod128",
+      "line": 137,
+      "laws": [],
+      "remaining": {"div": 1, "overflow": 2},
+      "removed": [
+        {"reason": "div", "by": "branch"},
+        {"reason": "div", "by": "branch"}
+      ],
+      "discharged": [],
+      "assumptions": [],
+      "notUsed": [],
+      "scheduled": []
+    }
+  ]
+}

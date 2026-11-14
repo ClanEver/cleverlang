@@ -3,7 +3,8 @@
 #
 # * Golden trust reports (tests/trust/golden/): for every lib/crypto program the report
 #   `clever c` and `clever wasm` write with `--trust-report R --no-env`, and the text and
-#   JSON reports of examples/goldilocks_contracts.clv and tests/cases/eff_stf.clv built
+#   JSON reports of examples/goldilocks_contracts.clv, tests/cases/eff_stf.clv and
+#   examples/u128.clv (laws proven by the Clever kernel, their translation proven) built
 #   with the manifest `clever prove` writes for them. The goldens are produced by Clever,
 #   so they are regression tests, reviewed by hand when they change (§6.9), not oracles:
 #   after a deliberate change run `tests/trust/check.sh --update` and read the diff.
@@ -45,7 +46,7 @@ for src in lib/crypto/*.clv; do
     n=$((n + 1))
   done
 done
-for src in examples/goldilocks_contracts.clv tests/cases/eff_stf.clv; do
+for src in examples/goldilocks_contracts.clv tests/cases/eff_stf.clv examples/u128.clv; do
   name=$(basename "$src" .clv)
   "$CLEVER" prove "$src" -o "$OUT/$name.proofs.json" --cache "$OUT/cache" > "$OUT/$name.prove.log" 2>&1 \
     || { echo "clever prove $src failed (log: $OUT/$name.prove.log)"; bad=1; continue; }
