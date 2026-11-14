@@ -14,6 +14,9 @@ import re
 import subprocess
 import sys
 
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "tools"))
+import jobserver  # noqa: E402
+
 
 def main(argv):
     ap = argparse.ArgumentParser()
@@ -29,7 +32,8 @@ def main(argv):
     def one(f):
         cmd = [o.clever, "kernel", o.mode, f] + (["--n", str(o.n)] if o.n else [])
         try:
-            p = subprocess.run(cmd, capture_output=True, text=True, timeout=o.timeout)
+            with jobserver.slot():  # a core shared with the other sections (tests/run.sh)
+                p = subprocess.run(cmd, capture_output=True, text=True, timeout=o.timeout)
             out, code = p.stdout + p.stderr, p.returncode
         except subprocess.TimeoutExpired as e:
             out = (e.stdout or b"").decode(errors="replace") if isinstance(e.stdout, bytes) else (e.stdout or "")

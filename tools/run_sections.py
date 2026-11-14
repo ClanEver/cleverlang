@@ -16,6 +16,11 @@ printed as one block when it finishes, followed by a line `-- TITLE: ok|FAIL in 
 end: one timing line per section, then the failures, the first one's output tail repeated.
 Exits 1 if any section failed.
 
+The sections share --cores (default: every core) through a token pool (tools/jobserver.py):
+tools/difftest.py and tests/kernel/sweep.py take a token per child process, so the sections
+running at once do not each start one child per core. Tools without a token get
+CLEVER_JOBS = cores / jobs.
+
 With --tier land, a section runs only when tools/tiers.py says its inputs changed since the
 merge-base with --base (a skipped section is listed as such); --tier full runs every section.
 """
@@ -31,6 +36,7 @@ import time
 TOOLS = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(TOOLS)
 sys.path.insert(0, TOOLS)
+import jobserver  # noqa: E402
 import tiers  # noqa: E402
 
 TIMES = os.path.join(ROOT, "out", "test-times.json")
@@ -61,6 +67,8 @@ def parse(text):
 def main(argv):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--jobs", type=int, default=6)
+    ap.add_argument("--cores", type=int, default=os.cpu_count() or 4,
+                    help="child processes the sections' parallel tools start between them")
     ap.add_argument("--tier", choices=["full", "land"], default="full")
     ap.add_argument("--base", default="main")
     o = ap.parse_args(argv)
@@ -89,10 +97,18 @@ def main(argv):
     results = {}
     t0 = time.time()
 
+    # the cores the sections share (tools/jobserver.py): difftest and the kernel sweeps take
+    # a token per child; tools without one (tests/trust/check.sh) get an even share
+    pool_path = os.path.join(ROOT, "out", f"jobserver.{os.getpid()}")
+    os.makedirs(os.path.dirname(pool_path), exist_ok=True)
+    pool_fd = jobserver.create(pool_path, max(1, o.cores))
+    env = dict(os.environ, **{jobserver.ENV: pool_path,
+                              "CLEVER_JOBS": str(max(2, o.cores // max(1, o.jobs)))})
+
     def one(s):
         start = time.time()
         script = "set -euo pipefail\n" + "\n".join(s["script"]) + "\n"
-        p = subprocess.run(["bash", "-c", script], cwd=ROOT, stdout=subprocess.PIPE,
+        p = subprocess.run(["bash", "-c", script], cwd=ROOT, env=env, stdout=subprocess.PIPE,
                            stderr=subprocess.STDOUT, text=True, errors="replace")
         dt = time.time() - start
         ok = p.returncode == 0
@@ -109,6 +125,9 @@ def main(argv):
             one(s)
     with cf.ThreadPoolExecutor(max(1, o.jobs)) as ex:
         list(ex.map(one, [s for s in order if not s["exclusive"]]))
+
+    os.close(pool_fd)
+    os.remove(pool_path)
 
     for s in run:
         times[s["title"]] = round(results[s["title"]][1], 1)

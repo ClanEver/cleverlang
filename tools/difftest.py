@@ -70,6 +70,7 @@ sys.path.insert(0, TOOLS)
 import c_harness  # noqa: E402
 import tiers  # noqa: E402
 import clvsig  # noqa: E402
+import jobserver  # noqa: E402
 
 # wasm-validate flags for the feature set both wasm routes promise: MVP plus multi-value.
 MVP_MULTIVALUE = ["--disable-bulk-memory", "--disable-sign-extension", "--disable-mutable-globals",
@@ -85,12 +86,13 @@ EXTRA_TARGETS = ["interp-w32"]
 # ---------------------------------------------------------------- helpers
 
 # At most --jobs child processes at a time, however many programs and call chunks are in
-# flight (set by main).
+# flight (set by main), and under tests/run.sh one of the cores the sections share
+# (tools/jobserver.py).
 SLOTS = threading.BoundedSemaphore(os.cpu_count() or 4)
 
 
 def sh(cmd, inp=None, timeout=600, cwd=ROOT):
-    with SLOTS:
+    with SLOTS, jobserver.slot():
         try:
             p = subprocess.run(cmd, input=inp, capture_output=True, text=True, timeout=timeout,
                                cwd=cwd)
