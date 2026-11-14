@@ -28,13 +28,22 @@ golden() {  # golden <name> <file produced>
   fi
 }
 n=0
+# the lib/crypto builds are independent: run them in parallel, then compare in order
+build() {  # build <c|wasm> <src>
+  local name; name=$(basename "$2" .clv)
+  "$CLEVER" "$1" "$2" -o "$OUT/$name.$1" --trust-report "$OUT/$name.$1.txt" --no-env \
+    > "$OUT/$name.$1.log" 2>&1 || { echo "clever $1 $2 failed (log: $OUT/$name.$1.log)"; return 1; }
+}
+export -f build
+JOBS=${CLEVER_JOBS:-$(sysctl -n hw.ncpu 2>/dev/null || nproc)}
+for src in lib/crypto/*.clv; do printf '%s\0%s\0' c "$src" wasm "$src"; done \
+  | CLEVER="$CLEVER" OUT="$OUT" xargs -0 -n 2 -P "$JOBS" bash -c 'build "$0" "$1"' || bad=1
 for src in lib/crypto/*.clv; do
   name=$(basename "$src" .clv)
-  "$CLEVER" c "$src" -o "$OUT/$name.c" --trust-report "$OUT/$name.c.txt" --no-env
-  golden "$name.c.txt" "$OUT/$name.c.txt"
-  "$CLEVER" wasm "$src" -o "$OUT/$name.wasm" --trust-report "$OUT/$name.wasm.txt" --no-env 2> "$OUT/$name.wasm.log"
-  golden "$name.wasm.txt" "$OUT/$name.wasm.txt"
-  n=$((n + 2))
+  for t in c wasm; do
+    [[ -f $OUT/$name.$t.txt ]] && golden "$name.$t.txt" "$OUT/$name.$t.txt"
+    n=$((n + 1))
+  done
 done
 for src in examples/goldilocks_contracts.clv tests/cases/eff_stf.clv; do
   name=$(basename "$src" .clv)

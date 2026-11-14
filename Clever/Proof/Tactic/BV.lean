@@ -70,13 +70,25 @@ def solve (claim : Tm .bool) (timeout : Nat) : IO SolverResult := do
   IO.FS.removeDirAll dir
   return res
 
-/-- Have the kernel check a certificate; returns the verdict and the kernel time (ms). -/
+/-- Turn Lean's panic messages off or on (`lean_set_panic_messages`, lean.h). -/
+@[extern c inline "(lean_set_panic_messages(#1), lean_io_result_mk_ok(lean_box(0)))"]
+opaque setPanicMessages (on : Bool) : IO Unit
+
+/-- Have the kernel check a certificate; returns the verdict and the kernel time (ms).
+
+A certificate written for another formula (a cache entry of another law, a corrupt file)
+names clauses the formula does not have. Lean's LRAT checker reads them with `get!`, whose
+out-of-range default its soundness proof covers, so the verdict is still a rejection, but
+every such read prints a panic message with a symbolized backtrace: 60,000 of them took 190 s
+on a 13-node law. Panic messages are off for the duration of the check. -/
 def recheck (claim : Tm .bool) (cert : String) : IO (Except String Unit × Nat) := do
+  setPanicMessages false
   let t0 ← IO.monoMsNow
   let res := checkLaw [] claim (.bv claim cert)
   -- force the check before reading the clock
   let ok := match res with | .ok () => true | .error _ => false
   let t1 ← IO.monoMsNow
+  setPanicMessages true
   return (if ok then res else res.mapError ("the kernel rejected the certificate: " ++ ·), t1 - t0)
 
 /-- Prove `claim` by `bv` and have the kernel check it. Returns the status message, the
