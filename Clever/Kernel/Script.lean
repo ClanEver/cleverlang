@@ -24,11 +24,13 @@ Clever's kernel checks, `Clever/Kernel/Kernel.lean`):
   closing tactic; laws are first-order, so there is nothing else to introduce);
 * `cases e` — split on the Boolean expression `e`: goals `!e || C` and `e || C`;
 * `induction x` — over the word parameter `x`: goals `C[x := 0]` and `!C || C[x := x +% 1]`.
+  Over data also `induction x with L, ..` (mutual) and `induction decreasing e` (a measure).
 
 A law over data (enums, recursive functions: outside the word kernel's fragment) is proven by
 the data kernel (`Clever/Kernel/Rec/`), whose tactics are `induction x` (structural, on an
-enum parameter; `induction x generalizing y, z`), `cases x`, `simp`, `simp [L, ..]`, `rfl`,
-`decide` and `intro` (`Clever/Proof/Tactic/Rec.lean`).
+enum parameter; `induction x generalizing y, z`; over a word; `induction x with L, ..` mutual;
+`induction decreasing e` on a measure), `cases x` and `cases e`, `simp`, `simp [L, ..]`, `rfl`,
+`decide`, `intro`, `exact`, `use`, `rewrite` (`Clever/Proof/Tactic/Rec.lean`).
 
 Expressions `e` are Clever expressions over the law's parameters; `L` names a law of the
 file (a law used as a lemma: SPEC-v3 §9.3), proven by the kernel or by Lean.
@@ -146,15 +148,32 @@ def parseTactic (txt : String) : Except String Tactic := do
     return .simp ls
   | "cases" => if rest.isEmpty then throw "`cases` needs a Boolean expression" else return .cases rest
   | "induction" =>
-    -- `induction x`, or over data `induction x generalizing y, z`
+    -- `induction x`, or over data `induction x generalizing y, z`, `induction x with L, ..`
+    -- (mutual: the laws `L` are the claims for the other enums) and `induction decreasing e`
+    -- (on a word measure `e`, every parameter generalized)
+    if rest.startsWith "decreasing " then
+      let e := trim (rest.drop 11).toString
+      if e.isEmpty then throw "`induction decreasing e` needs a measure" else
+      return .induction ("decreasing " ++ e)
     let ws := (rest.replace "," " ").splitOn " " |>.filter (· != "")
+    let usage := "`induction x`, `induction x generalizing y, z`, `induction x with L, ..` or `induction decreasing e`"
     match ws with
-    | [x] => if isIdent x then return .induction x else throw "`induction` needs a parameter name"
-    | x :: "generalizing" :: ys =>
-      if isIdent x && !ys.isEmpty && ys.all isIdent then
-        return .induction (x ++ " generalizing " ++ ", ".intercalate ys)
-      else throw "`induction x generalizing y, z` needs parameter names"
-    | _ => throw "`induction` needs a parameter name"
+    | x :: more =>
+      unless isIdent x do throw usage
+      let (gen, more) := match more with
+        | "generalizing" :: ys => (ys.takeWhile (· != "with"), ys.dropWhile (· != "with"))
+        | m => ([], m)
+      let withs ← match more with
+        | [] => pure []
+        | "with" :: ls => if ls.isEmpty then throw usage else pure ls
+        | _ => throw usage
+      unless gen.all isIdent && withs.all isIdent do throw usage
+      if (more.headD "" == "generalizing") then throw usage
+      let g := if gen.isEmpty then "" else " generalizing " ++ ", ".intercalate gen
+      let w := if withs.isEmpty then "" else " with " ++ ", ".intercalate withs
+      if g.isEmpty && w.isEmpty && rest.contains ' ' then throw usage
+      return .induction (x ++ g ++ w)
+    | _ => throw usage
   | _ => throw (unknownTactic t)
 
 /-- Strip a `//` comment. -/

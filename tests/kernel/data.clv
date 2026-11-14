@@ -184,3 +184,126 @@ law wrongShr(x: I8): x >> 1u8 >= 0i8
 // 128 does not fit I8: the conversion traps
 law wrongCast(x: I16): x < -128i16 || x > 128i16 || x.checkedI8().toI16() == x
   proof by simp
+
+// ---- induction over a word and on a `decreases` measure (the rule `measure`) ----
+
+fun tri(n: U8): U16 decreases (n) = if (n == 0u8) 0u16 else n.toU16() +% tri(n - 1u8)
+
+// over a word: the hypothesis holds below `n`, at the call `tri(n - 1)`
+law triGauss(n: U8): tri(n) *% 2u16 == n.toU16() *% (n.toU16() +% 1u16)
+  proof by
+    induction n
+    simp
+
+fun span(lo: U8, hi: U8): U16 decreases (hi -% lo) = if (lo >= hi) 0u16 else 1u16 +% span(lo + 1u8, hi)
+
+// on the function's own measure, every parameter generalized
+law spanLen(lo: U8, hi: U8): span(lo, hi) == (if (lo >= hi) 0u16 else (hi - lo).toU16())
+  proof by
+    induction decreasing hi -% lo
+    simp
+
+// ---- mutual induction: a rose tree reaches itself through a forest (the rule `minduct`) ----
+
+enum Rose { Node(val v: U8, val kids: Forest) }
+enum Forest { Empty, More(val first: Rose, val rest: Forest) }
+
+fun rsize(r: &Rose): U64 = when (r) { is Rose.Node -> 1u64 +% fsize(r.kids) }
+fun fsize(f: &Forest): U64 = when (f) {
+  Forest.Empty -> 0u64
+  is Forest.More -> rsize(f.first) +% fsize(f.rest)
+}
+fun rinc(r: &Rose): Rose = when (r) { is Rose.Node -> Rose.Node(r.v +% 1u8, finc(r.kids)) }
+fun finc(f: &Forest): Forest = when (f) {
+  Forest.Empty -> Forest.Empty
+  is Forest.More -> Forest.More(rinc(f.first), finc(f.rest))
+}
+
+// each law names the other as the claim for the other enum
+law rincSize(r: Rose): rsize(rinc(r)) == rsize(r)
+  proof by
+    induction r with fincSize
+    simp
+
+law fincSize(f: Forest): fsize(finc(f)) == fsize(f)
+  proof by
+    induction f with rincSize
+    simp
+
+// ---- tactics with arguments over data: exact, use, rewrite, cases on an expression ----
+
+fun pop(a: &L): L = when (a) {
+  L.Nil -> L.Nil
+  is L.Cons -> a.tail.share()
+}
+
+fun nonEmpty(a: &L): U64 = when (a) {
+  L.Nil -> 0u64
+  is L.Cons -> 1u64
+}
+
+law exactLen(a: L, b: L): len(app(a, b)) == len(a) +% len(b)
+  proof by exact appLen
+
+law useLen(a: L): len(app(a, a)) == len(a) *% 2u64
+  proof by
+    use appLen(a, a)
+    simp
+
+law rewriteLen(a: L, b: L): len(app(app(a, b), b)) == len(a) +% len(b) +% len(b)
+  proof by rewrite appLen
+
+// the case `app(a, b) == Cons(h, t)` (the rule `ecases`)
+law popLen(a: L, b: L): len(pop(app(a, b))) == len(app(a, b)) -% nonEmpty(app(a, b))
+  proof by
+    cases app(a, b)
+    simp
+
+law casesBool(a: L): len(a) == 0u64 || sum(a) >= 0u64
+  proof by
+    cases len(a) == 0u64
+    simp
+
+// ---- planted (induction and tactics): each must be refused ----
+
+// false
+law wrongTri(n: U8): tri(n) == n.toU16()
+  proof by
+    induction n
+    simp
+
+// true, but `lo` grows at the recursive call: no hypothesis applies
+law wrongMeasure(lo: U8, hi: U8): span(lo, hi) == (if (lo >= hi) 0u16 else (hi - lo).toU16())
+  proof by
+    induction decreasing lo
+    simp
+
+// true, but without the forest's claim the children get no hypothesis
+law wrongNoMutual(r: Rose): rsize(rinc(r)) == rsize(r)
+  proof by
+    induction r
+    simp
+
+// the forest's claim named is false
+law wrongCompanion(r: Rose): rsize(rinc(r)) == rsize(r)
+  proof by
+    induction r with wrongForest
+    simp
+
+law wrongForest(f: Forest): fsize(finc(f)) == 0u64
+
+law wrongExact(a: L, b: L): len(app(a, b)) == len(b)
+  proof by exact appLen
+
+law wrongUse(a: L): len(app(a, a)) == len(a)
+  proof by
+    use appLen(a, a)
+    simp
+
+law wrongRewrite(a: L, b: L): len(app(a, b)) == len(a)
+  proof by rewrite appLen
+
+law wrongCases(a: L, b: L): len(pop(app(a, b))) == len(app(a, b))
+  proof by
+    cases app(a, b)
+    simp

@@ -24,3 +24,20 @@ FAILED         wrongNeg  simp cannot close the goal
 FAILED         wrongRem  simp cannot close the goal
 FAILED         wrongShr  simp cannot close the goal
 FAILED         wrongCast  simp cannot close the goal
+proven (clever kernel)  triGauss [hash; script (data)]
+proven (clever kernel)  spanLen [hash; script (data)]
+proven (clever kernel)  rincSize [hash; script (data)]
+proven (clever kernel)  fincSize [hash; script (data)]
+proven (clever kernel)  exactLen [hash; script (data); uses appLen]
+proven (clever kernel)  useLen [hash; script (data); uses appLen]
+proven (clever kernel)  rewriteLen [hash; script (data); uses appLen]
+proven (clever kernel)  popLen [hash; script (data)]
+proven (clever kernel)  casesBool [hash; script (data)]
+FAILED         wrongTri  simp cannot close the goal
+FAILED         wrongMeasure  simp cannot close the goal
+FAILED         wrongNoMutual  simp cannot close the goal
+FAILED         wrongCompanion  simp cannot close the goal
+FAILED         wrongExact  `appLen` does not match the goal
+FAILED         wrongUse  simp cannot close the goal
+FAILED         wrongRewrite  the script ends with an open goal
+FAILED         wrongCases  simp cannot close the goal

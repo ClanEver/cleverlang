@@ -702,6 +702,41 @@ def laws (p : Program) (ls : List Core.Law) : Sig × List (String × Except Stri
       | .error e => (st, out ++ [(l.name, .error e)])
   (sigOf st, out, st.fns.toList.map (·.1))
 
+/-- The expression of a proof script's argument: the program was elaborated with a helper law
+`law clever_kernel_expr_i(<the law's parameters>): { val clever_e = (e); true }`, whose
+`val`'s initializer is the expression; it is translated over the parameters, its effects
+first. -/
+def exprM (p : Program) (l : Core.Law) : M Tm := do
+  let saved ← get
+  set { saved with env := [], eff := #[] }
+  for (q, i) in l.params.zipIdx do
+    if q.mode == .refMut then refuse "`&mut` parameters"
+    bindVar q.name ⟨.var i, ← tyOf p q.ty⟩
+  let init ← match l.claim with
+    | .block _ [.let _ _ _ _ init] _ => pure init
+    | _ => throw "kernel translation: not a script expression"
+  let v ← expr { prog := p } init
+  let t := seqs (← get).eff.toList v.tm
+  checkSize t
+  modify fun s => { s with env := saved.env, eff := saved.eff }
+  pure t
+
+/-- `laws`, and then the expressions of proof scripts (helper laws, see `exprM`) in the same
+signature, so that a script's terms call the functions its law calls. -/
+def lawsAndExprs (p : Program) (ls : List Core.Law) (es : List Core.Law) :
+    Sig × List (String × Except String RLaw) × List String × List (String × Except String Tm) :=
+  let (st, out) := ls.foldl (init := (({} : St), ([] : List (String × Except String RLaw))))
+    fun (st, out) l =>
+      match (lawM p l).run st with
+      | .ok (r, st') => (st', out ++ [(l.name, .ok r)])
+      | .error e => (st, out ++ [(l.name, .error e)])
+  let (st, outE) := es.foldl (init := (st, ([] : List (String × Except String Tm))))
+    fun (st, out) l =>
+      match (exprM p l).run st with
+      | .ok (t, st') => (st', out ++ [(l.name, .ok t)])
+      | .error e => (st, out ++ [(l.name, .error e)])
+  (sigOf st, out, st.fns.toList.map (·.1), outE)
+
 /-- Translate functions into one signature (for testing the translation against the
 interpreter): each function's index, or its refusal. -/
 def funcs (p : Program) (names : List String) : Sig × List (String × Except String Nat) × List String :=

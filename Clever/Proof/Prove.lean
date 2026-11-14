@@ -302,6 +302,55 @@ def elabKernelExpr (src : String) (ps : List (String × Kernel.Ty)) (e : String)
       | .beq a _ => return .ok ⟨.bool, a⟩
       | _ => return .error "the expression may trap (a lemma argument or a case must not)"
 
+def recExprPrefix : String := "clever_kernel_expr_"
+
+/-- The expression arguments of a script (`use L(e, ..)`, `exact L(e, ..)`, `cases e`,
+`induction decreasing e`). -/
+def scriptExprs (ts : List Kernel.Tactic) : List String :=
+  (ts.flatMap fun t => match t with
+    | .use _ as => as
+    | .exact _ (some as) => as
+    | .cases e => [e]
+    | .induction spec => if spec.startsWith "decreasing " then [(spec.drop 11).toString] else []
+    | _ => []).eraseDups
+
+/-- The text of a law's parameter list in the source (`law NAME(..)`). -/
+def lawParamText (src : String) (name : String) : Option String := do
+  let pre := s!"law {name}("
+  let parts := src.splitOn pre
+  let rest ← parts[1]?
+  let mut depth := 1
+  let mut out : List Char := []
+  for c in rest.toList do
+    if c == '(' then depth := depth + 1
+    if c == ')' then depth := depth - 1
+    if depth == 0 then return String.ofList out.reverse
+    out := c :: out
+  none
+
+/-- The data kernel's view of the scripts' expressions: the program elaborated again with one
+helper law per expression, `law clever_kernel_expr_i(<the law's parameters>): { val clever_e =
+(e); true }` (`Rec.FromCore.exprM` translates the `val`), and the helpers as (law, expression,
+helper name). An expression that does not elaborate is left out (the tactic naming it fails). -/
+def recScriptExprs (src : String) (core : Core.Program) (scripts : List (String × List Kernel.Tactic)) :
+    IO (Core.Program × List (String × String × String)) := do
+  let mut reqs : List (String × String × String × String) := []
+  for (n, ts) in scripts do
+    let some ps := lawParamText src n | continue
+    for e in scriptExprs ts do
+      let h := s!"{recExprPrefix}{reqs.length}"
+      reqs := reqs ++ [(n, e, h, s!"\nlaw {h}({ps}): \{ val clever_e = ({e}); true }\n")]
+  if reqs.isEmpty then return (core, [])
+  let all := src ++ String.join (reqs.map (·.2.2.2))
+  match Driver.frontend all with
+  | .ok c => return (c, reqs.map fun (n, e, h, _) => (n, e, h))
+  | .error _ =>
+    -- keep the ones that elaborate on their own
+    let good := reqs.filter fun (_, _, _, txt) => (Driver.frontend (src ++ txt)).toOption.isSome
+    match Driver.frontend (src ++ String.join (good.map (·.2.2.2))) with
+    | .ok c => return (c, good.map fun (n, e, h, _) => (n, e, h))
+    | .error _ => return (core, [])
+
 /-- Laws and `ensures` clauses whose `proof by` text is a Clever proof (SPEC-v3 §9.3): the
 Lean model states them as kernel axioms, and here Clever's kernel checks them, in an order
 where every law a script names (a lemma) comes first. A law named as a lemma that Lean
@@ -343,13 +392,26 @@ def kernelEntries (src : String) (core : Core.Program) (entries : List Entry)
   let mut ctx : Array (String × Kernel.FromCore.KLaw) := #[]
   -- Lean-proven laws a script names
   let used := (scripts.flatMap fun (_, ts) => Kernel.scriptLaws ts).eraseDups
-  -- the data kernel (SPEC-v3 §9.3 K1): the laws outside the word fragment, in one signature
-  let (recSig, recRes, recFns) := Kernel.Rec.FromCore.laws core core.laws
+  -- the data kernel (SPEC-v3 §9.3 K1): the laws outside the word fragment, in one signature,
+  -- with the expressions the scripts name (`recExprsOf`)
+  let (core', helpers) ← recScriptExprs src core scripts
+  let (recSig, recRes, recFns, recExprRes) := Kernel.Rec.FromCore.lawsAndExprs core'
+    (core'.laws.filter fun l => !l.name.startsWith recExprPrefix)
+    (helpers.filterMap fun (_, _, h) => core'.findLaw? h)
+  let recExprsOf (n : String) : List (String × Kernel.Rec.Tm) :=
+    helpers.filterMap fun (ln, e, h) =>
+      if ln != n then none else
+      match recExprRes.lookup h with
+      | some (.ok t) => some (e, t)
+      | _ => none
   let recSigOk := recSig.ok
   let recBV (t : Kernel.Tm .bool) : IO (Option String) := do
     let (r, _, _, cert) ← Tactic.proveBV t 20 none
     pure (if r.isOk then cert else none)
-  let recCx := Tactic.Rec.mkCx recSig recFns recBV
+  let recCx := { Tactic.Rec.mkCx recSig recFns recBV with
+    stmts := recRes.filterMap fun (n, r) => match r with
+      | .ok rl => some (n, rl)
+      | .error _ => none }
   let recLaw? (n : String) : Option Kernel.Rec.FromCore.RLaw :=
     match recRes.lookup n with
     | some (.ok r) => some r
@@ -383,7 +445,7 @@ def kernelEntries (src : String) (core : Core.Program) (entries : List Entry)
         if !recSigOk then
           out := out.insert n (fail "internal error: the data kernel's signature does not type-check (`clever kernel rec F` shows it)")
         else
-          match ← (Tactic.Rec.prove recCx recCtx.toList rl ts).run with
+          match ← (Tactic.Rec.prove recCx recCtx.toList rl ts (recExprsOf n)).run with
           | .error m2 => out := out.insert n (fail m2)
           | .ok proof =>
             let t0 ← IO.monoMsNow

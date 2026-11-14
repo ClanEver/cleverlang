@@ -134,6 +134,8 @@ structure Cx where
   /-- The solver: a certificate the word kernel accepts for a claim over words, if it finds
   one (`Clever/Proof/Tactic/BV.lean`). -/
   bv : Clever.Kernel.Tm .bool → IO (Option String) := fun _ => pure none
+  /-- The statements of the laws (the claims a mutual induction may name). -/
+  stmts : List (String × FromCore.RLaw) := []
 
 /-- The functions a term calls. -/
 partial def callees (t : Tm) : List Nat :=
@@ -171,6 +173,8 @@ structure G where
   names : List String
   hyps : List Tm
   claim : Tm
+  /-- The script's expression arguments, translated over the law's parameters. -/
+  exprs : List (String × Tm) := []
 
 /-! ## Printing -/
 
@@ -289,6 +293,12 @@ partial def genClose (cx : Cx) (g : G) (target : Tm) (depth : Nat) : Option Proo
 partial def instP (cx : Cx) (g : G) (k : Nat) (L : Law) (σ0 : Array (Option Tm)) (depth : Nat) :
     Option (Tm × Proof) := do
   if !L.hyps.isEmpty then none
+  let (σ, pds) ← instArgs cx g L σ0 depth
+  pure (L.claim.subst σ, .inst k σ pds [])
+
+/-- The arguments of a lemma at the matched substitution, each shown to evaluate. -/
+partial def instArgs (cx : Cx) (g : G) (L : Law) (σ0 : Array (Option Tm)) (depth : Nat) :
+    Option (List Tm × List Proof) := do
   let mut σ : List Tm := []
   for i in List.range L.tys.length do
     if L.rigid.contains i then σ := σ ++ [.var i]
@@ -301,7 +311,7 @@ partial def instP (cx : Cx) (g : G) (k : Nat) (L : Law) (σ0 : Array (Option Tm)
   for (s, T) in σ.zip L.tys do
     if wt cx.S g.tys s != some T then none
     pds := pds ++ [← defP cx g s depth]
-  pure (L.claim.subst σ, .inst k σ pds [])
+  pure (σ, pds)
 
 end
 
@@ -322,6 +332,7 @@ def boolP (cx : Cx) (g : G) (b : Tm) : Option Proof :=
 
 /-! ## Normalizing around calls that evaluate -/
 
+mutual
 /-- The claim with its evaluating outermost calls abstracted: `(P, ss, pds)` with
 `claim = P.subst (vars ++ ss)`. -/
 partial def definedCalls (cx : Cx) (g : G) (t : Tm) : List (Tm × Proof) :=
@@ -330,10 +341,31 @@ partial def definedCalls (cx : Cx) (g : G) (t : Tm) : List (Tm × Proof) :=
     match defP cx g t with
     | some pd => [(t, pd)]
     | none => definedCalls cx g a
+  -- the payload of a constructor tested or read, and the component a projection drops: once
+  -- they are values, `norm` decides the test or the projection
+  | .op1 o (.op1 (.tag d j) x) =>
+    match o with
+    | .isTag _ | .untag _ => valParts cx g x
+    | _ => definedCalls cx g (.op1 (.tag d j) x)
+  | .op1 .fst (.op2 .pair x y) | .op1 .snd (.op2 .pair y x) =>
+    definedCalls cx g x ++ valParts cx g y
   | .op1 _ a => definedCalls cx g a
   | .op2 _ a b => definedCalls cx g a ++ definedCalls cx g b
   | .ite c a b => definedCalls cx g c ++ definedCalls cx g a ++ definedCalls cx g b
   | _ => []
+
+/-- The parts of a constructor or tuple term that are not values, each shown to evaluate
+(abstracting them makes the term a value), or else the calls inside them. -/
+partial def valParts (cx : Cx) (g : G) (t : Tm) : List (Tm × Proof) :=
+  if t.isVal then [] else
+  match t with
+  | .op2 .pair a b => valParts cx g a ++ valParts cx g b
+  | .op1 (.tag _ _) a => valParts cx g a
+  | _ =>
+    match defP cx g t with
+    | some pd => [(t, pd)]
+    | none => definedCalls cx g t
+end
 
 /-- The calls shown to evaluate that have no call in their argument. -/
 partial def innerDefinedCalls (cx : Cx) (g : G) (t : Tm) : List (Tm × Proof) :=
@@ -421,10 +453,25 @@ def bvClose (cx : Cx) (g : G) : IO (Option Proof) := do
 
 /-! ## The simplifier -/
 
-partial def simp (cx : Cx) (lemmas : List String) (g : G) (fuel : Nat := 200) : EM Proof := do
+partial def simp (cx : Cx) (lemmas : List String) (g : G) (fuel : Nat := 200)
+    (withHyps : Bool := true) : EM Proof := do
   if fuel == 0 then throw s!"simp: no progress after 200 steps\n{g.show cx}"
   let c := g.claim
-  let step (g' : G) : EM Proof := simp cx lemmas g' (fuel - 1)
+  let step (g' : G) : EM Proof := simp cx lemmas g' (fuel - 1) withHyps
+  -- a lemma with hypotheses (a measure's induction hypothesis): each hypothesis at the
+  -- instance must be proven by `simp` here, without such lemmas
+  let instH (k : Nat) (L : Law) (σ0 : Array (Option Tm)) : EM (Option (Tm × Proof)) := do
+    if L.hyps.isEmpty then return instP cx g k L σ0 6
+    if !withHyps then return none
+    let some (σ, pds) := instArgs cx g L σ0 6 | return none
+    let mut phs : List Proof := []
+    for h in L.hyps.map (Tm.subst σ) do
+      let r : Option Proof ← tryCatch (some <$> simp cx lemmas { g with claim := h } 40 false)
+        (fun _ => pure none)
+      match r with
+      | some p => phs := phs ++ [p]
+      | none => return none
+    return some (L.claim.subst σ, .inst k σ pds phs)
   -- 1. close
   if c == .tt then return .eval 0
   if let some i := g.hyps.idxOf? c then return .hyp i
@@ -467,14 +514,18 @@ partial def simp (cx : Cx) (lemmas : List String) (g : G) (fuel : Nat := 200) : 
     -- the induction hypotheses, the laws named, and the facts (not equations) of derived
     -- instances (`Eq.reflexive<E>`)
     let isEq := (eqSides L.claim).isSome
-    if (name == "ih" || lemmas.contains name || (name.contains '<' && !isEq)) && L.hyps.isEmpty then
+    if (name == "ih" || lemmas.contains name || (name.contains '<' && !isEq)) &&
+        (L.hyps.isEmpty || name == "ih") then
       let pat := (match eqSides L.claim with
         | some (l, _) => l
         | none => L.claim).norm
+      -- an induction hypothesis is also matched at its calls (`f(x) *% 2 == ..` at `f(y)`)
+      let pats := pat :: (if name == "ih" then (allCalls L.claim.norm).filter (· != pat) else [])
+      for pat in pats do
       if let .var _ := pat then continue
       for u in subterms c do
         if let some σ0 := mtch (lemmaIsPat L) pat u (Array.replicate L.tys.length none) then
-          if let some (inst, pinst) := instP cx g k L σ0 6 then
+          if let some (inst, pinst) ← instH k L σ0 then
             -- the instance in normal form, as the goal is
             let instN := inst.norm
             let pN := if instN == inst then pinst else Proof.norm inst pinst
@@ -491,12 +542,18 @@ partial def simp (cx : Cx) (lemmas : List String) (g : G) (fuel : Nat := 200) : 
           let decided := match nb with
             | .ite .. => false
             | _ => true
-          if !cx.recFns.contains f || decided then
+          -- in a measure induction, a recursive call at variables is unfolded: the calls of
+          -- its body are at smaller measures, where the hypothesis applies
+          let atVars := (allCalls a).isEmpty && a.isVal &&
+            g.lemmas.any fun (n, L) => n == "ih" && !L.hyps.isEmpty
+          if !cx.recFns.contains f || decided || atVars then
             let y := freshFor [c] g
             let P := replaceT u (.var y) c
             return .unfold false P y f a pd (← step { g with claim := P.subst1 y body })
-  -- 6. words: the solver
+  -- 6. words: the solver; or hypotheses over words that contradict each other
   if let some p ← bvClose cx g then return p
+  if !g.hyps.isEmpty then
+    if let some p ← bvClose cx { g with claim := .ff } then return .absurd p
   -- 7. split the claim
   match c with
   | .ite h c₀ (.lit (.bool true)) =>
@@ -548,31 +605,171 @@ def paramIdx (g : G) (n : String) : EM Nat :=
   | some i => pure i
   | none => throw s!"`{n}` is not a variable of the goal ({", ".intercalate g.names})"
 
+/-- Well-founded induction on the `w`-bit measure `m`, generalizing `G`: the case has the
+measure's value as a new variable `z`, the hypothesis `m == z`, and the lemma `ih`: the claim
+wherever the measure is below `z`. -/
+def measureP (cx : Cx) (g : G) (m : Tm) (gen : List Nat) (k : G → EM Proof) : EM Proof := do
+  unless g.hyps.isEmpty do throw "induction: the goal has hypotheses (use it before `intro`)"
+  let some (.bv w) := wt cx.S g.tys m | throw "induction: the measure is not a word"
+  let some pd := defP cx g m | throw "induction: cannot show that the measure evaluates"
+  let z := g.tys.length
+  let L := measureLaw g.tys gen g.claim m w
+  let p ← k { g with lemmas := g.lemmas ++ [("ih", L)], tys := g.tys ++ [.bv w],
+                     names := g.names ++ ["measure"], hyps := [.eq m (.var z)] }
+  return .measure m w gen pd p
+
+/-- Mutual induction on `x` with the family `fam` (its first member the goal's). -/
+def minductFam (cx : Cx) (g : G) (x : Nat) (gen : List Nat) (fam : List (Nat × Tm))
+    (k : G → EM Proof) : EM Proof := do
+  let Gs := x :: gen
+  let xn := (g.names[x]?).getD s!"x{x}"
+  let mut ps : List Proof := []
+  for q in fam do
+    let some cs := cx.S.datas[q.1]? | throw "induction: unknown datatype"
+    for (T, kk) in cs.zipIdx do
+      let fields := spine T
+      let Γ' := g.tys.set x (.data q.1) ++ fields
+      let ihs := mihLaws fam Γ' Gs x g.tys.length T
+      ps := ps ++ [← k {
+        lemmas := g.lemmas ++ ihs.map fun L => ("ih", L)
+        tys := Γ'
+        names := g.names ++ (List.range fields.length).map fun j => s!"{xn}.{j}"
+        hyps := []
+        claim := q.2.subst1 x (.op1 (.tag q.1 kk) (spineTm g.tys.length T))
+        exprs := g.exprs }]
+  return .minduct x Gs fam ps
+
+/-- Mutual induction on `x`: the goal's claim and, for each law named, its claim for another
+enum (its parameters matched by name with the goal's, the one of an enum type left over
+becoming `x`); the cases are those of `mcases`, with every member's claim at the fields of a
+member type as `ih`. -/
+def minductP (cx : Cx) (g : G) (x : Nat) (gen : List Nat) (withs : List String)
+    (k : G → EM Proof) : EM Proof := do
+  unless g.hyps.isEmpty do throw "induction: the goal has hypotheses (use it before `intro`)"
+  let some (.data d) := g.tys[x]? | throw "induction: the parameter is not of an enum type"
+  let mut fam : List (Nat × Tm) := [(d, g.claim)]
+  for ln in withs do
+    let some rl := cx.stmts.lookup ln | throw s!"induction: `{ln}` is not a law the data kernel translated"
+    let mut σ : List Tm := []
+    let mut dj : Option Nat := none
+    for (pn, T) in rl.params do
+      match g.names.idxOf? pn with
+      | some i =>
+        if i != x && g.tys[i]? == some T then σ := σ ++ [.var i]
+        else match T with
+          | .data d' => if dj.isNone then dj := some d'; σ := σ ++ [.var x] else throw s!"induction: `{ln}` has two parameters of enum types not in the goal"
+          | _ => throw s!"induction: parameter `{pn}` of `{ln}` does not match the goal's"
+      | none =>
+        match T with
+        | .data d' =>
+          if dj.isNone then dj := some d'; σ := σ ++ [.var x]
+          else throw s!"induction: `{ln}` has two parameters of enum types not in the goal"
+        | _ => throw s!"induction: parameter `{pn}` of `{ln}` is not a parameter of the goal"
+    let some d' := dj | throw s!"induction: `{ln}` has no parameter of another enum type"
+    fam := fam ++ [(d', rl.law.claim.subst σ)]
+  minductFam cx g x gen fam k
+
+/-- A lemma by name: its position in the goal's lemmas. -/
+def lemmaIdx (g : G) (n : String) : EM (Nat × Law) :=
+  match (g.lemmas.zipIdx.reverse.find? (·.1.1 == n)) with
+  | some ((_, L), k) => pure (k, L)
+  | none => throw s!"`{n}` is not a law proven before this one (over data, a lemma must be proven by the data kernel or translated by it)"
+
+/-- Law `n` at the script's argument expressions, or (`args = none`) matched against `target`:
+the instance and its proof. Hypotheses of the lemma are proven by `simp`. -/
+def lemmaInst (cx : Cx) (g : G) (n : String) (args : Option (List String)) (target : Option Tm) :
+    EM (Tm × Proof) := do
+  let (k, L) ← lemmaIdx g n
+  let σ0 ← match args with
+    | some as =>
+      let ts ← as.mapM fun a => match g.exprs.lookup a with
+        | some t => pure t
+        | none => throw s!"`{a}`: the data kernel could not translate this expression"
+      if ts.length != (L.tys.length - L.rigid.length) then
+        throw s!"`{n}` takes {L.tys.length} arguments"
+      pure ((ts.map some).toArray)
+    | none =>
+      let some t := target | throw s!"`{n}` needs arguments here"
+      let pats := [(L.claim, t), (L.claim.norm, t.norm)]
+      match firstSome pats fun (pat, u) => mtch (lemmaIsPat L) pat u (Array.replicate L.tys.length none) with
+      | some σ0 => pure σ0
+      | none => throw s!"`{n}` does not match the goal\n{g.show cx}"
+  let some (σ, pds) := instArgs cx g L σ0 6
+    | throw s!"`{n}`: cannot show that its arguments evaluate (or they have the wrong types)"
+  let mut phs : List Proof := []
+  for h in L.hyps.map (Tm.subst σ) do
+    phs := phs ++ [← simp cx [] { g with claim := h } 40 false]
+  return (L.claim.subst σ, .inst k σ pds phs)
+
+/-- Close a goal that is `true` or `s == s` after normalizing, if it is. -/
+def closeTrivial (cx : Cx) (g : G) : Option Proof :=
+  if g.claim == .tt then some (.eval 0)
+  else if g.claim.norm == .tt then some (.norm .tt (.eval 0))
+  else match g.claim with
+    | .op2 .eq a b => if a == b then defP cx g a else none
+    | _ => none
+
 partial def run (cx : Cx) (ts : List Clever.Kernel.Tactic) (g : G) : EM Proof := do
   match ts with
   | [] => throw s!"the script ends with an open goal\n{g.show cx}"
   | t :: rest =>
     match t with
     | .induction spec =>
+      if spec.startsWith "decreasing " then
+        let e := (spec.drop 11).toString
+        let some m := g.exprs.lookup e | throw s!"induction: the data kernel could not translate the measure `{e}`"
+        -- every variable is generalized but those a lemma fixes
+        let fixed := g.lemmas.flatMap (·.2.rigid)
+        let Gs := (List.range g.tys.length).filter (!fixed.contains ·)
+        return ← measureP cx g m Gs (run cx rest)
       let ws := (spec.replace "," " ").splitOn " " |>.filter (· != "")
       match ws with
       | x :: more =>
         let gen ← match more with
-          | [] => pure []
-          | "generalizing" :: ys => ys.mapM (paramIdx g)
-          | _ => throw "`induction x` or `induction x generalizing y, z`"
-        inductP cx g (← paramIdx g x) gen true (run cx rest)
+          | "generalizing" :: ys => (ys.takeWhile (· != "with")).mapM (paramIdx g)
+          | _ => pure []
+        let withs := (more.dropWhile (· != "with")).drop 1
+        let xi ← paramIdx g x
+        match g.tys[xi]? with
+        | some (.bv _) =>
+          unless withs.isEmpty do throw "induction: `with` is for enums"
+          measureP cx g (.var xi) (xi :: gen) (run cx rest)
+        | _ =>
+          if withs.isEmpty then inductP cx g xi gen true (run cx rest)
+          else minductP cx g xi gen withs (run cx rest)
       | [] => throw "`induction` needs a parameter name"
     | .cases e =>
-      let x ← paramIdx g e
-      match g.tys[x]? with
-      | some (.data _) => inductP cx g x [] false (run cx rest)
-      | some .bool =>
-        let b : Tm := .var x
-        let pt ← run cx rest { g with hyps := g.hyps ++ [b] }
-        let pf ← run cx rest { g with hyps := g.hyps ++ [b.bnot] }
-        pure (.cases b .simpleDef pt pf)
-      | _ => throw s!"cases: `{e}` is neither of an enum type nor a Bool"
+      match g.names.idxOf? e with
+      | some x =>
+        match g.tys[x]? with
+        | some (.data _) => inductP cx g x [] false (run cx rest)
+        | some .bool =>
+          let b : Tm := .var x
+          let pt ← run cx rest { g with hyps := g.hyps ++ [b] }
+          let pf ← run cx rest { g with hyps := g.hyps ++ [b.bnot] }
+          pure (.cases b .simpleDef pt pf)
+        | _ => throw s!"cases: `{e}` is neither of an enum type nor a Bool"
+      | none =>
+        let some b := g.exprs.lookup e
+          | throw s!"cases: `{e}` is not a parameter, and the data kernel could not translate it"
+        match wt cx.S g.tys b with
+        | some .bool =>
+          let some pd := boolP cx g b | throw s!"cases: cannot show that `{e}` evaluates"
+          let pt ← run cx rest { g with hyps := g.hyps ++ [b] }
+          let pf ← run cx rest { g with hyps := g.hyps ++ [b.bnot] }
+          pure (.cases b pd pt pf)
+        | some (.data d) =>
+          let some pd := defP cx g b | throw s!"cases: cannot show that `{e}` evaluates"
+          let some cs := cx.S.datas[d]? | throw "cases: unknown datatype"
+          let mut ps : List Proof := []
+          for (T, kk) in cs.zipIdx do
+            let fields := spine T
+            ps := ps ++ [← run cx rest { g with
+              tys := g.tys ++ fields
+              names := g.names ++ (List.range fields.length).map fun j => s!"_{e}.{j}"
+              hyps := g.hyps ++ [.eq b (.op1 (.tag d kk) (spineTm g.tys.length T))] }]
+          pure (.ecases b pd ps)
+        | _ => throw s!"cases: `{e}` is neither a Bool nor of an enum type"
     | .simp ls => simp cx ls g
     | .rfl =>
       match g.claim with
@@ -593,7 +790,51 @@ partial def run (cx : Cx) (ts : List Clever.Kernel.Tactic) (g : G) : EM Proof :=
         | some pd => pure (.intro pd (← run cx rest { g with hyps := g.hyps ++ [h], claim := c₀ }))
         | none => throw s!"intro: cannot show that the hypothesis is a Boolean\n{g.show cx}"
       | _ => throw s!"intro: the goal is not an implication\n{g.show cx}"
-    | t => throw s!"`{t.render}` is not available for laws over data yet (the data kernel knows `induction`, `cases`, `simp`, `rfl`, `decide`, `intro`)"
+    | .exact n args =>
+      unless rest.isEmpty do throw "`exact` closes the goal: nothing may follow it"
+      let (inst, p) ← lemmaInst cx g n args (some g.claim)
+      if inst == g.claim then pure p
+      else if inst.norm == g.claim.norm then pure (.norm inst p)
+      else throw s!"exact: `{n}` is not the goal\n{g.show cx}"
+    | .use n args =>
+      let (inst, p) ← lemmaInst cx g n (some args) none
+      pure (.cut inst p (← run cx rest { g with hyps := g.hyps ++ [inst] }))
+    | .rewrite ls =>
+      let mut g := g
+      let mut wraps : List (Proof → Proof) := []
+      for n in ls do
+        let (_, L) ← lemmaIdx g n
+        let .op2 .eq l _ := L.claim
+          | throw s!"rewrite: `{n}` is not an equation the data kernel can rewrite with (`==` of words, Booleans or tuples)"
+        -- every instance of the left side in the goal, again in what the rewriting produced
+        -- (a few rounds: an equation that reproduces its left side does not loop)
+        let insts0 := (subterms g.claim).filter fun u =>
+          (mtch (lemmaIsPat L) l u (Array.replicate L.tys.length none)).isSome
+        if insts0.isEmpty then throw s!"rewrite: no instance of the left side of `{n}`\n{g.show cx}"
+        for _ in List.range 8 do
+        let insts := (subterms g.claim).filter fun u =>
+          (mtch (lemmaIsPat L) l u (Array.replicate L.tys.length none)).isSome
+        if insts.isEmpty then break
+        for u in insts.eraseDups do
+          if !occurs u g.claim then continue
+          let some σ0 := mtch (lemmaIsPat L) l u (Array.replicate L.tys.length none) | continue
+          let (inst, pinst) ← lemmaInst cx g n none (some u) <|> (do
+            let (k, L) ← lemmaIdx g n
+            let some (σ, pds) := instArgs cx g L σ0 6
+              | throw s!"rewrite: cannot show that the arguments of `{n}` evaluate"
+            pure (L.claim.subst σ, Proof.inst k σ pds []))
+          let .op2 .eq lσ rσ := inst | throw "rewrite: internal error"
+          if lσ != u then continue
+          let y := freshFor [g.claim] g
+          let P := replaceT u (.var y) g.claim
+          wraps := wraps ++ [fun pb => Proof.rw false P y lσ rσ pinst pb]
+          g := { g with claim := P.subst1 y rσ }
+      let pb ← match rest, closeTrivial cx g with
+        | [], some p => pure p
+        | [], none => throw s!"the script ends with an open goal\n{g.show cx}"
+        | _, _ => run cx rest g
+      pure (wraps.foldr (fun w p => w p) pb)
+    | t => throw s!"`{t.render}` is not available for laws over data yet"
 
 /-! ## Proofs nobody wrote -/
 
@@ -628,12 +869,28 @@ def autoTotals (cx : Cx) : IO (List (String × Law)) := do
         if checkLaw cx.S (out.map (·.2)) L p then
           out := out ++ [((cx.fnNames[f]?).getD s!"f{f}" ++ ".total", L)]
           done := f :: done
+  -- functions of one enum argument that call each other through another enum (a tree and a
+  -- forest): mutual induction, with the totality of one function of each other enum
+  for (fn, f) in (cx.S.fns.zipIdx).reverse do
+    if done.contains f then continue
+    let .data d := fn.arg | continue
+    let mut fam : List (Nat × Tm) := [(d, (totalLaw f fn).claim)]
+    for (fn', f') in cx.S.fns.zipIdx do
+      if let .data d' := fn'.arg then
+        if f' != f && !fam.any (·.1 == d') then fam := fam ++ [(d', (totalLaw f' fn').claim)]
+    if fam.length < 2 then continue
+    let L := totalLaw f fn
+    let g : G := { lemmas := out, tys := L.tys, names := ["a0"], hyps := [], claim := L.claim }
+    if let .ok p ← (minductFam cx g 0 [] fam (fun g' => simp cx [] g' 80)).run then
+      if checkLaw cx.S (out.map (·.2)) L p then
+        out := out ++ [((cx.fnNames[f]?).getD s!"f{f}" ++ ".total", L)]
+        done := f :: done
   return out
 
 /-- Run a script on a translated law, with the laws proven before as lemmas. -/
 def prove (cx : Cx) (lemmas : List (String × Law)) (l : FromCore.RLaw)
-    (ts : List Clever.Kernel.Tactic) : EM Proof :=
+    (ts : List Clever.Kernel.Tactic) (exprs : List (String × Tm) := []) : EM Proof :=
   run cx ts { lemmas, tys := l.law.tys, names := l.params.map (·.1), hyps := l.law.hyps,
-              claim := l.law.claim }
+              claim := l.law.claim, exprs }
 
 end Clever.Proof.Tactic.Rec
