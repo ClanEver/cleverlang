@@ -1,6 +1,7 @@
 import Clever.Kernel.Kernel
 import Clever.Kernel.LeanRoute
 import Clever.Kernel.Rec.Sound
+import Clever.Kernel.FromCoreSound
 
 /-! The axioms of the Clever kernel's metatheory (SPEC-v3 §9.2, §9.6): soundness of `infer`,
 of the `bv` rule, of every rule of `inferP` and of `checkLaw`/`checkLaws` (what `clever
@@ -51,3 +52,10 @@ simplifier and the bridge to the word kernel. -/
 #print axioms Clever.Kernel.Rec.valid_minduct
 #print axioms Clever.Kernel.Rec.valid_ecases
 #print axioms Clever.Kernel.Rec.checkGoals_sound
+
+/-! The word translation `fromCore` preserves the meaning of Core (`CoreSem`), traps
+included (`Clever/Kernel/FromCoreSound.lean`, SPEC-v3 §9.7). -/
+
+#print axioms Clever.Kernel.FromCoreSound.all
+#print axioms Clever.Kernel.FromCoreSound.law_sound
+#print axioms Clever.Kernel.FromCoreSound.law_valid

@@ -481,14 +481,17 @@ def paramTerm (i : Nat) : Kernel.Ty → KT
   | .bv w => ⟨.bv w, .var i w⟩
   | .bool => ⟨.bool, .cmp .eq (.var i 1) (.lit 1 1)⟩
 
-def bindParams (ps : List Param) : M (List (String × Kernel.Ty)) := do
-  let mut out := []
-  for (p, i) in ps.zip (List.range ps.length) do
+/-- Bind parameters `i, i+1, ..` to their variables. -/
+def bindParamsFrom (i : Nat) : List Param → M (List (String × Kernel.Ty))
+  | [] => pure []
+  | p :: ps => do
     if p.mode == .refMut then refuse "`&mut` parameters"
     let some t ← tyOf p.ty | refuse "Unit parameters"
     bindVar p.name (paramTerm i t)
-    out := out ++ [(p.name, t)]
-  pure out
+    let rest ← bindParamsFrom (i + 1) ps
+    pure ((p.name, t) :: rest)
+
+def bindParams (ps : List Param) : M (List (String × Kernel.Ty)) := bindParamsFrom 0 ps
 
 /-- Translate a law's claim. -/
 def law (p : Program) (l : Law) : Except String KLaw := do

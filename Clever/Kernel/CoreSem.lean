@@ -342,9 +342,14 @@ def fuel : Nat := 100000
 interpreter). -/
 def run (p : Program) (f : String) (args : List Value) : R Value := callFn fuel p f args
 
+/-- Bind a law's parameters to argument values, in order. -/
+def bindArgs : List Param → List Value → VEnv → VEnv
+  | q :: qs, v :: vs, ρ => bindArgs qs vs (setVar ρ q.name v)
+  | _, _, ρ => ρ
+
 /-- Evaluate the claim of a law at argument values. -/
 def law (n : Nat) (p : Program) (l : Law) (args : List Value) : R Bool :=
-  match eval n p (l.params.zip args |>.map fun (q, v) => (q.name, v)) l.claim with
+  match eval n p (bindArgs l.params args []) l.claim with
   | .ok (.bool b, _) => .ok b
   | .ok _ => .err
   | .trap => .trap
