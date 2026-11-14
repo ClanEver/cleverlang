@@ -1,18 +1,18 @@
-// `popcount(a)` (the set bits of every lane), `concat(a, b)` (the lanes of `a`, then of
+// `countBits(a)` (the set bits of every lane), `concat(a, b)` (the lanes of `a`, then of
 // `b`, as one vector of twice the size) and `lowHalf(a)` / `highHalf(a)` (SPEC-v1 §7.1).
 
 export fun pop128(out: &mut Bytes, inp: &Bytes) {
-  popcount(Vec<U8, 16>.loadLe(inp, 0)).storeLe(out, 0)
-  popcount(Vec<U16, 8>.loadLe(inp, 0)).storeLe(out, 16)
-  popcount(Vec<U32, 4>.loadLe(inp, 0)).storeLe(out, 32)
-  popcount(Vec<U64, 2>.loadLe(inp, 0)).storeLe(out, 48)
+  countBits(Vec<U8, 16>.loadLe(inp, 0)).storeLe(out, 0)
+  countBits(Vec<U16, 8>.loadLe(inp, 0)).storeLe(out, 16)
+  countBits(Vec<U32, 4>.loadLe(inp, 0)).storeLe(out, 32)
+  countBits(Vec<U64, 2>.loadLe(inp, 0)).storeLe(out, 48)
 }
 
 export fun popWide(out: &mut Bytes, inp: &Bytes) {
-  popcount(Vec<U8, 64>.loadLe(inp, 0)).storeLe(out, 0)
-  popcount(Vec<U64, 8>.loadLe(inp, 0)).storeLe(out, 64)
-  popcount(Vec<U16, 16>.loadLe(inp, 0)).storeLe(out, 128)
-  popcount(Vec<U8, 48>.loadLe(inp, 0)).storeLe(out, 160)
+  countBits(Vec<U8, 64>.loadLe(inp, 0)).storeLe(out, 0)
+  countBits(Vec<U64, 8>.loadLe(inp, 0)).storeLe(out, 64)
+  countBits(Vec<U16, 16>.loadLe(inp, 0)).storeLe(out, 128)
+  countBits(Vec<U8, 48>.loadLe(inp, 0)).storeLe(out, 160)
 }
 
 export fun join(out: &mut Bytes, inp: &Bytes) {
@@ -44,7 +44,7 @@ export fun swapHalves(out: &mut Bytes, inp: &Bytes) {
 
 // the number of set bits of 64 bytes
 export fun bits(inp: &Bytes): U64 {
-  val c = popcount(Vec<U64, 8>.loadLe(inp, 0))
+  val c = countBits(Vec<U64, 8>.loadLe(inp, 0))
   val s = lowHalf(c) +% highHalf(c)
   val t = lowHalf(s) +% highHalf(s)
   t.lane(0) + t.lane(1)

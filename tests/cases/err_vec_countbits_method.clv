@@ -1,0 +1,2 @@
+// `countBits` is a function, not a method (SPEC-v1 §7.1)
+fun f(a: Vec<U8, 16>): Vec<U8, 16> = a.countBits()

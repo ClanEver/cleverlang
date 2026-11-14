@@ -1,0 +1,1 @@
+`countBits` on Vec<U8, 16> is a function, not a method: write `countBits(a, ...)` (SPEC-v1 §7.1)

@@ -104,7 +104,7 @@ inductive VecPrim where
   /-- `blend(m, a, b)`: every bit of the result is the bit of `a` where the bit of `m` is
   set, and the bit of `b` where it is clear: `(m & a) | (~m & b)`. -/
   | blend (l : W) (n : Nat)
-  /-- `popcount(a)`: every lane becomes the number of its set bits. -/
+  /-- `countBits(a)`: every lane becomes the number of its set bits. -/
   | popcount (l : W) (n : Nat)
   /-- `concat(a, b)`: two vectors of `n` lanes to one of `2n`: the lanes of `a`, then the
   lanes of `b`. -/
@@ -123,7 +123,7 @@ def names : List String :=
    "eor3", "rax1", "xar", "bcax", "lookup16", "lookup32", "lookup64", "deinterleave3", "interleave4",
    "anyNonZero", "allNonZero", "orLanes", "maxLane", "minLane", "laneMask",
    "blend", "min", "max", "minS", "maxS", "addSat", "subSat", "addSatS", "subSatS",
-   "popcount", "concat", "lowHalf", "highHalf"]
+   "countBits", "concat", "lowHalf", "highHalf"]
 
 def binName : VBin → String
   | .add => "+%" | .sub => "-%" | .mul => "*%" | .and => "&" | .or => "|" | .xor => "^"
@@ -155,7 +155,7 @@ def name : VecPrim → String
   | .shuffle2 .. => "shuffle2" | .cast .. => "from" | .eor3 => "eor3" | .rax1 => "rax1"
   | .xar _ => "xar" | .bcax => "bcax" | .lookup tn _ => s!"lookup{tn}"
   | .deinterleave3 => "deinterleave3" | .interleave4 => "interleave4"
-  | .reduce op .. => redName op | .blend .. => "blend" | .popcount .. => "popcount"
+  | .reduce op .. => redName op | .blend .. => "blend" | .popcount .. => "countBits"
   | .concat .. => "concat" | .half hi .. => if hi then "highHalf" else "lowHalf"
 
 /-- Flow width ↦ Core width (lanes are never `w1`). -/
@@ -304,7 +304,7 @@ def typeOf (name : String) (form : Form) (args : List ArgInfo) : R :=
           -- the functions of SPEC-v1 §7.1 are not methods: say how to write them
           if ["rotl", "rotr", "sar", "mulHi", "mulWideLo", "mulWideHi", "mulHiDbl",
               "mulHiDblRound", "shuffle2", "eor3", "rax1", "xar", "bcax", "select", "blend",
-              "popcount", "concat", "lowHalf", "highHalf",
+              "countBits", "concat", "lowHalf", "highHalf",
               "lookup16", "lookup32", "lookup64"].contains m ||
               (binFns.lookup m).isSome || (redFns.lookup m).isSome then
             err s!"`{m}` on {t} is a function, not a method: write `{m}(a, ...)` (SPEC-v1 §7.1)"
@@ -393,14 +393,14 @@ def typeOf (name : String) (form : Form) (args : List ArgInfo) : R :=
         | _, _, _ =>
           err s!"`blend` needs a mask and two vectors of the same type, found {tyName m}, {tyName a} and {tyName b}; for a `Bool` condition use `select(c, a, b)`"
       | _ => err s!"`blend` takes 3 arguments, got {args.length}"
-    | "popcount" =>
+    | "countBits" =>
       match args with
       | [a] =>
         match vecOf? a with
         | some (l, n) => ok (.popcount l n) [vty l n] (vty l n)
-        -- the scalar `popcount`, if any, is not a vector primitive
+        -- not a vector: no primitive
         | none => none
-      | _ => err s!"`popcount` takes 1 argument, got {args.length}"
+      | _ => err s!"`countBits` takes 1 argument, got {args.length}"
     | "concat" =>
       match same2 args "`concat`" (fun l n =>
           if l.bits * n == 128 || l.bits * n == 256 then
@@ -945,7 +945,7 @@ def cPrelude (_wasm : Bool) (used : List VecPrim) : List String :=
       else [builtinIf]
     [s!"{inl} {ret} {redHelperName op l n}({t} a) \{"] ++ neonMask ++ builtin ++ ["#else"] ++
     portable ++ ["#endif", "}"]
-  -- `popcount`: the builtin (NEON `CNT` on bytes), or the bit count of every lane
+  -- `countBits`: the builtin (NEON `CNT` on bytes), or the bit count of every lane
   let popcounts := (used.filterMap fun | .popcount l n => some (l, n) | _ => none).eraseDups.flatMap
     fun (l, n) =>
     let t := cTy l n
