@@ -2,7 +2,7 @@
 
 Status: **contract for implementers.** Nothing in this file is implemented unless §15 says
 so. It extends [`SPEC-v2.md`](SPEC-v2.md), [`SPEC-v1.md`](SPEC-v1.md) and
-[`../BRIEF.md`](SPEC-v0.md); where they disagree about a v3 feature, this file wins. The
+[`SPEC-v0.md`](SPEC-v0.md); where they disagree about a v3 feature, this file wins. The
 reasons are in [`THESIS.md`](../vision/THESIS.md) and [`DESIGN.md`](../vision/DESIGN.md).
 
 v1 and v2 made Clever a fast, checkable language for register-resident cryptography: no
@@ -5561,6 +5561,14 @@ in the commit.
   project and not part of this repository; v3's acceptance is §13. The Poseidon2 reference the
   differential tests compare against is `bench/poseidon2/oracle` (qp-poseidon-core 3.1.0).
 
+- 2026-11-14: Poseidon2 (examples/poseidon2*.clv, the GPU case, the lazy-field Lean table) is
+  Plonky3's width-12 Goldilocks instance, `default_goldilocks_poseidon2_12` of p3-goldilocks
+  0.8.0, instead of `qp-poseidon-core` 3.1.0's: the same round structure, Plonky3's round
+  constants (computed at compile time by examples/poseidon2_rc.clv from the Grain LFSR of the
+  Poseidon paper, as Plonky3's generator does) and internal diagonal. The tests compare with
+  Plonky3's recorded outputs (tests/vectors/) and build no Rust; the one Rust crate left is the
+  benchmark competitor, bench/poseidon2/rust. Poseidon2 timings before this date are of the
+  other instance and are not comparable with later ones.
 ---
 
 ## 16. curvekit: fields and curves

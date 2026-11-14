@@ -43,8 +43,9 @@ c and both wasm routes are compiled with the Flow optimizer (the default); `--no
 `--no-opt` to `clever c` / `clever wasm` instead, so both pipelines can be checked against the same
 unoptimized interpreter. The interpreter and the Lean model are never optimized.
 examples/poseidon2.clv and the noncanonical variant examples/poseidon2_lazy.clv are also
-checked against tests/vectors/poseidon2_perm_vectors.txt and the Rust oracle (`bench/poseidon2/oracle`, `poseidon2-oracle perm N`)
-for chained permutations (each through the `perm_chain_*` functions it exports).
+checked against tests/vectors/poseidon2_perm_vectors.txt (the outputs of Plonky3's
+`default_goldilocks_poseidon2_12`, recorded once) for chained permutations, through the
+`perm_chain_*` functions each exports.
 
 Prints a table (one row per program, one column per target) and exits 1 on any failure.
 """
@@ -69,9 +70,6 @@ import c_harness  # noqa: E402
 import tiers  # noqa: E402
 import clvsig  # noqa: E402
 
-# the Poseidon2 reference (bench/poseidon2/oracle, qp-poseidon-core 3.1.0); built by tests/run.sh
-ORACLE = os.environ.get("CLEVER_POSEIDON2_ORACLE",
-                        os.path.join(ROOT, "bench/poseidon2/oracle/target/release/poseidon2-oracle"))
 # wasm-validate flags for the feature set both wasm routes promise: MVP plus multi-value.
 MVP_MULTIVALUE = ["--disable-bulk-memory", "--disable-sign-extension", "--disable-mutable-globals",
                   "--disable-saturating-float-to-int", "--disable-reference-types",
@@ -550,54 +548,26 @@ def read_vectors():
     return out
 
 
-def oracle_perm(oracle, n):
-    code, so, _ = sh([oracle, "perm", str(n)], timeout=600)
-    if code != 0:
-        return None
-    vals = [int(l) for l in so.split() if l.isdigit()]
-    return vals if len(vals) == 12 else None
-
-
 POSEIDON_PROGRAMS = ("poseidon2", "poseidon2_lazy")
 
 
 def poseidon_calls(source_name, opts, exported):
     """Extra rows for a Poseidon2 program: [(row label, calls, interpreter / Lean subset,
-    problem)], restricted to the `perm_chain_*` functions in `exported`.
-
-    `problem` is None, ("skip", why) when the Rust oracle is disabled or not installed, or
-    ("ERR", why) when it fails for some N; those rows show the reason instead of silently
-    disappearing (a missing oracle is not a failure: the reference vectors still run)."""
-    rows = []
+    problem)], restricted to the `perm_chain_*` functions in `exported`: every output element
+    and the xor of every `perm N` line of tests/vectors/poseidon2_perm_vectors.txt (the outputs
+    of Plonky3's `default_goldilocks_poseidon2_12`, recorded once)."""
     vec = read_vectors()
     calls = [(fn, [str(n), str(i)], str(v))
              for fn in ("perm_chain_out", "perm_chain_out_fast") if fn in exported
              for n, vals in sorted(vec.items()) for i, v in enumerate(vals)]
+    for n, vals in sorted(vec.items()):
+        x = 0
+        for v in vals:
+            x ^= v
+        calls += [(fn, [str(n)], str(x))
+                  for fn in ("perm_chain_xor", "perm_chain_xor_fast") if fn in exported]
     small = [c for c in calls if int(c[1][0]) <= opts.interp_max_perms]
-    rows.append((f"{source_name} vs ref vectors", calls, small, None))
-    label = f"{source_name} vs Rust oracle"
-    if opts.no_oracle:
-        rows.append((label, [], [], ("skip", "--no-oracle")))
-    elif not os.path.exists(opts.oracle):
-        rows.append((label, [], [], ("skip", f"Rust oracle not found: {opts.oracle}")))
-    else:
-        ocalls, failed = [], []
-        for n in opts.oracle_perms:
-            vals = oracle_perm(opts.oracle, n)
-            if vals is None:
-                failed.append(n)
-                continue
-            out_fn = "perm_chain_out" if "perm_chain_out" in exported else "perm_chain_out_fast"
-            ocalls += [(out_fn, [str(n), str(i)], str(v)) for i, v in enumerate(vals)]
-            x = 0
-            for v in vals:
-                x ^= v
-            ocalls += [(fn, [str(n)], str(x))
-                       for fn in ("perm_chain_xor", "perm_chain_xor_fast") if fn in exported]
-        osmall = [c for c in ocalls if int(c[1][0]) <= opts.interp_max_perms]
-        problem = ("ERR", f"`{opts.oracle} perm N` failed for N in {failed}") if failed else None
-        rows.append((label, ocalls, osmall, problem))
-    return rows
+    return [(f"{source_name} vs ref vectors", calls, small, None)]
 
 
 # ---------------------------------------------------------------- main
@@ -656,10 +626,6 @@ def main(argv):
     ap.add_argument("--interp-max-perms", type=int, default=2,
                     help="largest chained-permutation count run in the interpreter "
                          "and the Lean model")
-    ap.add_argument("--oracle-perms", type=lambda s: [int(x) for x in s.split(",")],
-                    default=[1, 3, 100, 5000])
-    ap.add_argument("--oracle", default=ORACLE, help="Rust oracle binary (`ORACLE perm N`)")
-    ap.add_argument("--no-oracle", action="store_true")
     ap.add_argument("--debug-info", action="store_true",
                     help="compile c / wasm / js with `-g` (SPEC-v3 §6.6: #line, DWARF, source "
                          "maps; unoptimized Flow), wasm-direct with `--no-opt`")

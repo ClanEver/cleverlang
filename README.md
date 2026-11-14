@@ -41,7 +41,7 @@ Requirements:
 - Node 24, to run wasm.
 - Python 3.9+, for the test tools.
 - Optional: wabt (`wasm-validate`, `wasm-objdump`) for the wasm unit tests,
-  and Rust 1.98.1 (pinned in `bench/poseidon2/rust-baseline/rust-toolchain.toml`,
+  and Rust 1.98.1 (pinned in `bench/poseidon2/rust/rust-toolchain.toml`,
   with the `wasm32-unknown-unknown` target) for the Rust baseline.
 
 ```

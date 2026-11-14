@@ -3,7 +3,7 @@
 
 Times `perm_chain_xor(N)` from examples/poseidon2.clv compiled to C (clang -O3, generated
 driver from tools/c_harness.py) and to wasm (Node, tools/wasm_run.mjs), against the Rust
-oracle `poseidon2-oracle perm N` (bench/poseidon2/oracle) (its own internal timer). Best of REPS runs each. Every
+oracle `oracle perm N` (bench/poseidon2/rust) (its own internal timer). Best of REPS runs each. Every
 result must equal the xor of the oracle's 12 output elements; exit 1 otherwise.
 """
 import argparse
@@ -98,7 +98,7 @@ def main(argv):
     ap.add_argument("--node", default="node")
     ap.add_argument("--oracle",
                     default=os.environ.get("CLEVER_POSEIDON2_ORACLE", os.path.join(
-                        ROOT, "bench/poseidon2/oracle/target/release/poseidon2-oracle")))
+                        ROOT, "bench/poseidon2/rust/target/release/oracle")))
     ap.add_argument("--out", default=os.path.join(ROOT, "out", "bench"))
     ap.add_argument("--reps", type=int, default=5)
     o = ap.parse_args(argv)
@@ -110,11 +110,11 @@ def main(argv):
     if os.path.exists(o.oracle):
         try:
             want, ms = bench_oracle(o)
-            results.append(("rust oracle (qp-poseidon-core)", want, ms, ""))
+            results.append(("rust oracle (Plonky3)", want, ms, ""))
         except RuntimeError as e:
-            results.append(("rust oracle (qp-poseidon-core)", None, None, str(e)))
+            results.append(("rust oracle (Plonky3)", None, None, str(e)))
     else:
-        results.append(("rust oracle (qp-poseidon-core)", None, None, f"not found: {o.oracle}"))
+        results.append(("rust oracle (Plonky3)", None, None, f"not found: {o.oracle}"))
     for label, build, f in ((f"C ({o.cc} {o.cflags})", build_c, bench_c),
                             (f"wasm ({o.node})", build_wasm, bench_wasm)):
         try:

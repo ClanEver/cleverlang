@@ -1,4 +1,4 @@
-/* Native timing driver for bench/poseidon2/rust-baseline/bench.sh.
+/* Native timing driver for bench/poseidon2/bench_baseline.sh.
  *
  * Calls FN(n) (a `uint64_t FN(uint32_t)` symbol: Clever's emitted C, or the
  * Rust staticlib) once untimed as a warm-up, then REPS timed times, printing

@@ -1,7 +1,7 @@
 # Clever v1: specification
 
 Status: **contract for implementers.** Nothing in this file is implemented yet unless §1 says
-so. It extends the v0 language in [`../BRIEF.md`](SPEC-v0.md); where the two disagree about a
+so. It extends the v0 language in [`SPEC-v0.md`](SPEC-v0.md); where the two disagree about a
 v1 feature, this file wins. The reason for every choice is in [`THESIS.md`](../vision/THESIS.md).
 
 The goal of v1 is the smallest language that makes real cryptography fast and checkable:
@@ -1740,7 +1740,7 @@ instructions or not) and record it; crate versions are pinned by `Cargo.lock`.
 | 256-bit and 381-bit Montgomery multiplication | carries, contracts | `p256` / `ark-ff`; `blst` |
 | ML-KEM-768 NTT and inverse NTT | vectors (`mulHiDblRound`, `sar`), `inline fun` | `ml-kem`; `libcrux-ml-kem` |
 | Hash 2^20 64-byte leaves (SHA-256) | `par for` over `chunksExact` | the SHA-256 baseline under `rayon` |
-| Poseidon2 (existing) | contracts removing checks | `qp-poseidon-core` (existing fixture) |
+| Poseidon2 (existing) | contracts removing checks | Plonky3 (`bench/poseidon2/rust`) |
 
 ### 14.3 What may be claimed
 

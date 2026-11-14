@@ -470,7 +470,7 @@ open Clever.Core in
 
 /-! ## Poseidon2 over Goldilocks, written in Flow
 
-Mirrors `tests/models/poseidon2_ref.py` (qp-poseidon-core 3.1.0):
+Mirrors `tests/models/poseidon2_ref.py` (Plonky3's width-12 Goldilocks instance):
 `gl_add`/`gl_mul` are Flow functions (canonical inputs and outputs), `permute(s)` is
 straight-line code over a `&mut Array<U64, 12>`, `perms(s, n)` applies it `n` times. -/
 

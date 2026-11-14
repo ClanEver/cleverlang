@@ -8,7 +8,7 @@ Apple M5 Max unless stated.
 
 ## Baselines (measured)
 
-- Rust's wasm build of Poseidon2 (`qp-poseidon-core`) spends ~45% of its time in `__multi3`
+- Rust's wasm build of Poseidon2 (measured with `qp-poseidon-core`) spent ~45% of its time in `__multi3`
   (software 128-bit multiply).
 - Bend checker: 12,800 definitions in 0.3 s; Lean on the same: 36 s.
 
@@ -37,11 +37,11 @@ open points and the Gate 1 kernel design: [GATE0.md](../spec/GATE0.md).
 
 ## Clever Zero — this repo (~4 weeks, estimate)
 
-Lean is the proof engine for v0: laws are emitted as Lean theorems. Language subset in `../BRIEF.md`.
+Lean is the proof engine for v0: laws are emitted as Lean theorems. Language subset in `../spec/SPEC-v0.md`.
 
 ### Week 1 — skeleton and first bit-exact programs
 - Lexer, parser, elaborator, ownership check, Flow IR, interpreter, C and wasm backends, Lean model.
-- `goldilocks.clv`, `poseidon2.clv` (width 12, bit-exact vs `qp-poseidon-core 3.1.0` oracle
+- `goldilocks.clv`, `poseidon2.clv` (width 12, bit-exact vs the Rust reference's
   vectors), `u128.clv` exercising legalization.
 - Differential tests: interpreter = C = wasm, bit-for-bit.
 - Benchmark Poseidon2 vs Rust (native and wasm).

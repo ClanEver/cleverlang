@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Build, validate, time and size equivalent two-export Clever/Rust Poseidon2 kernels.
 
-Needs the built Lean compiler, cached qp-poseidon-core 3.1.0, Rust native/wasm targets,
+Needs the built Lean compiler, cached Plonky3 p3-goldilocks 0.8.0, Rust native/wasm targets,
 Clang with a Wasm linker, Node, wasm-strip, and macOS size/strip. No network is used.
 """
 import argparse
@@ -41,7 +41,7 @@ def main():
     out.mkdir(parents=True, exist_ok=True)
     compiler = ROOT / '.lake/build/bin/clever'
     source = ROOT / 'examples/poseidon2_lazy.clv'
-    manifest = ROOT / 'bench/poseidon2/rust-fixture/Cargo.toml'
+    manifest = ROOT / 'bench/poseidon2/rust/Cargo.toml'
     sysroot = Path(run(['rustc', '--print', 'target-libdir', '--target', 'wasm32-unknown-unknown']).strip())
     builtins = next(sysroot.glob('libcompiler_builtins-*.rlib'))
     proof = (ROOT / 'Clever/Tests/LazyFieldConstants.lean').read_text()
@@ -114,7 +114,6 @@ export fun field_reduce(lo: U64, hi: U64): U64 = canon(reduceRaw(lo,hi))
     # -inlinehint-threshold (alone, -inline-threshold=100 leaves Rust's output unchanged).
     for name, features, rustflags in [
         ('rust-standard', [], None),
-        ('rust-minimal', ['--features', 'minimal-runtime'], None),
         ('rust-balanced', [], '-C llvm-args=-inline-threshold=100 -C llvm-args=-inlinehint-threshold=100'),
     ]:
         dest = out / name
@@ -130,9 +129,9 @@ export fun field_reduce(lo: U64, hi: U64): U64 = canon(reduceRaw(lo,hi))
         run(cargo, env)
         native = dest / 'native'
         run(['clang', '-std=c11', '-O2', '-w', '-Wl,-dead_strip', harness,
-             target / 'release/libposeidon_wasm_comparison.a', '-o', native])
+             target / 'release/libposeidon2_rust.a', '-o', native])
         cases.append(dict(name=name, native=str(native), rustflags=rustflags, wasm=str(
-            target / 'wasm32-unknown-unknown/release/poseidon_wasm_comparison.wasm')))
+            target / 'wasm32-unknown-unknown/release/poseidon2_rust.wasm')))
     for c in cases:
         native = Path(c['native'])
         wasm = Path(c['wasm'])

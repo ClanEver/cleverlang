@@ -1,10 +1,13 @@
 #!/usr/bin/env python3
-"""Python reference for Poseidon2 (Goldilocks, width 12) as in qp-poseidon-core 3.1.0.
+"""Python reference for Poseidon2 (Goldilocks, width 12): Plonky3's instance
+(`default_goldilocks_poseidon2_12`, p3-goldilocks 0.8.0), with the constants of
+tests/vectors/poseidon2_constants.json.
 
-Follows the round structure of the crate (checked bit-exact against it through
-bench/poseidon2/oracle by tools/difftest.py): initial external linear layer, 4 initial
-external rounds, 22 internal rounds, 4 terminal external rounds. Used to produce expected values for examples/poseidon2.clv and
-to cross-check tests/vectors/poseidon2_perm_vectors.txt.
+Initial external linear layer, 4 initial external rounds, 22 internal rounds, 4 terminal
+external rounds (the round structure of the Poseidon2 paper, eprint 2023/323). `check`
+compares it with the outputs Plonky3 itself produced (tests/vectors/poseidon2_perm_vectors.txt);
+`expect` and `expect-lazy` print the expected outputs of examples/poseidon2.clv and
+examples/poseidon2_lazy.clv.
 
   python3 tests/models/poseidon2_ref.py perm N          # N chained perms from [0..11], 12 lines
   python3 tests/models/poseidon2_ref.py check           # compare with tests/vectors/poseidon2_perm_vectors.txt
@@ -119,9 +122,27 @@ def expect():
     print("\n".join(out))
 
 
+def expect_lazy():
+    """examples/poseidon2_lazy.expect: every output element and the xor, for 0, 1 and 3
+    chained permutations."""
+    out = []
+    for n in (0, 1, 3):
+        s = chain(n)
+        for i in range(12):
+            out += [f">>> perm_chain_out_fast {n} {i}", str(s[i])]
+        x = 0
+        for v in s:
+            x ^= v
+        out += [f">>> perm_chain_xor_fast {n}", str(x)]
+    print("\n".join(out))
+
+
 def main(argv):
     if argv == ["expect"]:
         expect()
+        return 0
+    if argv == ["expect-lazy"]:
+        expect_lazy()
         return 0
     if len(argv) >= 2 and argv[0] == "perm":
         for v in chain(int(argv[1])):

@@ -1,7 +1,7 @@
 # Clever — Language Design
 
 Status: design agreed, implementation starting (Clever Zero, see `ROADMAP.md`). This document
-describes the **target** language. Where Clever Zero (v0, specified in `../BRIEF.md`) implements
+describes the **target** language. Where Clever Zero (v0, specified in `../spec/SPEC-v0.md`) implements
 only a subset, that is called out. Numbers marked *measured* come from the zebend
 project; numbers marked *estimate* are guesses to be replaced by measurements.
 
@@ -268,7 +268,7 @@ law transfer_conserves(s: Storage, f: AccountId, t: AccountId, x: U128):
   proof by ...
 ```
 
-(Illustrative only. v0 syntax is in `../BRIEF.md`; `Result`, `?`, enums and `Storage` arrive in
+(Illustrative only. v0 syntax is in `../spec/SPEC-v0.md`; `Result`, `?`, enums and `Storage` arrive in
 week 2.)
 
 ---

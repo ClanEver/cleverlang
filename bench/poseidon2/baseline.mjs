@@ -1,4 +1,4 @@
-// Wasm timing driver for bench/poseidon2/rust-baseline/bench.sh (Node 24).
+// Wasm timing driver for bench/poseidon2/bench_baseline.sh (Node 24).
 //
 //   node bench.mjs N REPS FILE.wasm EXPORT
 //

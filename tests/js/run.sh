@@ -72,6 +72,6 @@ fi
 grep -q "WGSL is not built in v3 (SPEC-v3 §5.8)" <<<"$msg" \
   || { echo "clever wgsl: unexpected message: $msg"; exit 1; }
 
-python3 tools/difftest.py --targets interp-w32 --clever "$C" --no-oracle \
+python3 tools/difftest.py --targets interp-w32 --clever "$C" \
   arith_ bitwise carry_ casts compare shifts sgn_ heap_ mem_limit_ par_ u128 sha512 \
   goldilocks mont blake2b flt_ | tail -n 1

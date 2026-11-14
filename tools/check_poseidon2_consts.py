@@ -4,7 +4,7 @@ generate; since SPEC-v3 §7.3 the round constants are computed at compile time b
 examples/poseidon2_rc.clv):
 
 * the round constants `clever const` reports for examples/poseidon2.clv and
-  examples/poseidon2_lazy.clv are the ones qp-poseidon-core 3.1.0 publishes
+  examples/poseidon2_lazy.clv are the ones Plonky3 (p3-goldilocks 0.8.0) publishes
   (tests/vectors/poseidon2_constants.json), and so is the DIAG table;
 * the table of Clever/Tests/LazyFieldConstants.lean (whose `decide` proof checks `b < P`
   for every round constant) lists the same values;

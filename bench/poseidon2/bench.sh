@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Poseidon2 (Goldilocks, width 12) chained-permutation benchmark:
-# Clever -> C (clang -O3), Clever -> wasm (Node), and the Rust oracle (qp-poseidon-core).
+# Clever -> C (clang -O3), Clever -> wasm (Node), and the Rust oracle (Plonky3, bench/poseidon2/rust).
 # All three must agree on the result (xor of the 12 output elements after N permutations).
 #
 #   bench/poseidon2/bench.sh            # N = 100000
@@ -15,7 +15,7 @@ N="${1:-100000}"
 REPS="${REPS:-5}"
 CC="${CC:-clang}"
 NODE="${NODE:-node}"
-ORACLE="${CLEVER_POSEIDON2_ORACLE:-tools/poseidon2-oracle/target/release/poseidon2-oracle}"
+ORACLE="${CLEVER_POSEIDON2_ORACLE:-bench/poseidon2/rust/target/release/oracle}"
 OUT=out/bench
 mkdir -p "$OUT"
 

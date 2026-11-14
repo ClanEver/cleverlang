@@ -103,10 +103,10 @@ interpreter (UInt64/BitVec arithmetic; checked ops as `Option`/`Except` or a tra
 ## First programs (bit-exact targets)
 - `examples/goldilocks.clv`: p = 2^64 - 2^32 + 1; add, sub, mul (via mulHi + reduce), canonical.
 - `examples/poseidon2.clv`: Poseidon2 width 12 over Goldilocks, bit-exact against
-  `qp-poseidon-core 3.1.0`. Reference: `tests/models/poseidon2_ref.py`, constants `tests/vectors/poseidon2_constants.json`, oracle outputs
-  `tests/vectors/poseidon2_perm_vectors.txt` (chained permutations from state [0..11]; `perm N` = 12 u64).
-  Oracle binary: `bench/poseidon2/oracle` (`poseidon2-oracle perm N`, Rust, native; built by
-  `tests/run.sh`).
+  Plonky3's `default_goldilocks_poseidon2_12` (p3-goldilocks 0.8.0; until 2026-11-14 the instance
+  of `qp-poseidon-core 3.1.0`). Reference: `tests/models/poseidon2_ref.py`, constants
+  `tests/vectors/poseidon2_constants.json`, Plonky3's outputs `tests/vectors/poseidon2_perm_vectors.txt`
+  (chained permutations from state [0..11]; `perm N` = 12 u64).
 - `examples/u128.clv`: 128-bit arithmetic exercising legalization.
 
 ## Rules for agents

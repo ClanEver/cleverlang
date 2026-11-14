@@ -1,9 +1,10 @@
 package examples
 
 // Poseidon2 over Goldilocks (p = 2^64 - 2^32 + 1), width 12: 8 external rounds (4 initial,
-// 4 terminal) and 22 internal rounds, bit-exact with qp-poseidon-core 3.1.0.
+// 4 terminal) and 22 internal rounds, bit-exact with Plonky3's `default_goldilocks_poseidon2_12`
+// (p3-goldilocks 0.8.0).
 //
-// Structure follows tests/models/poseidon2_ref.py (the round structure of qp-poseidon-core 3.1.0):
+// Structure follows tests/models/poseidon2_ref.py (the round structure of the Poseidon2 paper):
 // initial external linear layer, then
 //   external round: s[i] = (s[i] + rc[i])^7 for all i, then the external linear layer
 //   internal round: s[0] = (s[0] + rc)^7, then s[i] = s[i] * diag[i] + sum(s)
@@ -79,7 +80,7 @@ private fun exp7(x: U64): U64 {
 // END FIELD
 
 // BEGIN CONSTANTS
-// The constants of qp-poseidon-core 3.1.0. The round constants are computed at compile
+// The constants of Plonky3's width-12 Goldilocks Poseidon2 (p3-goldilocks 0.8.0). The round constants are computed at compile
 // time (SPEC-v3 §7.3) by the comptime functions of examples/poseidon2_rc.clv (in this
 // package); tests/run.sh checks them against tests/vectors/poseidon2_constants.json.
 // initial external round constants, 4 rounds x 12
@@ -88,12 +89,12 @@ private const INITIAL_RC: Array<U64, 48> = initialRc()
 private const INTERNAL_RC: Array<U64, 22> = internalRc()
 // terminal external round constants, 4 rounds x 12
 private const TERMINAL_RC: Array<U64, 48> = terminalRc()
-// internal linear layer diagonal (Plonky3's MATRIX_DIAG_12_GOLDILOCKS, the published values
-// of tests/vectors/poseidon2_constants.json)
+// internal linear layer diagonal (MATRIX_DIAG_12_GOLDILOCKS of p3-goldilocks 0.8.0: -2, 1, 2, 1/2,
+// 3, 4, -1/2, -3, -4, 1/4, -1/4, 1/8 mod p; the values of tests/vectors/poseidon2_constants.json)
 private const DIAG: Array<U64, 12> = [
-  0xC3B6C08E23BA9300u64, 0xD84B5DE94A324FB6u64, 0x0D0C371C5B35B84Fu64, 0x7964F570E7188037u64,
-  0x5DAF18BBD996604Bu64, 0x6743BC47B9595257u64, 0x5528B9362C59BB70u64, 0xAC45E25B7127B68Bu64,
-  0xA2077D7DFBB606B5u64, 0xF3FAAC6FAEE378AEu64, 0x0C6388B51545E883u64, 0xD27DBB6944917B60u64
+  0xFFFFFFFEFFFFFFFFu64, 0x0000000000000001u64, 0x0000000000000002u64, 0x7FFFFFFF80000001u64,
+  0x0000000000000003u64, 0x0000000000000004u64, 0x7FFFFFFF80000000u64, 0xFFFFFFFEFFFFFFFEu64,
+  0xFFFFFFFEFFFFFFFDu64, 0xBFFFFFFF40000001u64, 0x3FFFFFFFC0000000u64, 0xDFFFFFFF20000001u64
 ]
 // END CONSTANTS
 

@@ -1,5 +1,7 @@
 # Performance: Clever against Rust
 
+> **2026-11-14:** Poseidon2 is now Plonky3's instance (`default_goldilocks_poseidon2_12`, p3-goldilocks 0.8.0), and the Rust competitor is Plonky3 itself. The results below were measured with the instance of `qp-poseidon-core` 3.1.0 and are not comparable with later runs.
+
 This file is the single source of truth for Clever's performance claims. It replaces
 `BENCH.md`, `WASM-PERFORMANCE.md` and `LAZY-FIELD-EXPERIMENT.md`; what those found is
 summarized under [History](#history), and their raw data is in `docs/perf/data/history/`.

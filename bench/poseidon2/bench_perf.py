@@ -9,7 +9,7 @@ Every Clever source is built four ways:
                       reported separately because Rust is not tuned to match);
   * `wasm`:           `clever wasm` (the default LLVM route, its default flags);
   * `wasm-direct`:    `clever wasm --direct` (the reference emitter).
-Rust is bench/poseidon2/rust-fixture (qp-poseidon-core 3.1.0), its release profile with no extra
+Rust is bench/poseidon2/rust (Plonky3 p3-goldilocks 0.8.0), its release profile with no extra
 flags, as a static library linked into the same C bench driver (native) and as a
 wasm32-unknown-unknown module (wasm).
 
@@ -95,7 +95,7 @@ def main():
         run([compiler, "wasm", src, "--direct", "-o", dest / "direct.wasm"])
         wasm.append((f"{name}.wasm-direct", dest / "direct.wasm"))
 
-    manifest = ROOT / "bench/poseidon2/rust-fixture/Cargo.toml"
+    manifest = ROOT / "bench/poseidon2/rust/Cargo.toml"
     target = out / "rust" / "target"
     env = dict(os.environ)
     env.pop("RUSTFLAGS", None)
@@ -104,9 +104,9 @@ def main():
     run([*cargo, "--target", "wasm32-unknown-unknown"], env)
     run(cargo, env)
     run([opts.cc, "-std=c11", "-O2", "-w", "-Wl,-dead_strip", harness,
-         target / "release/libposeidon_wasm_comparison.a", "-o", out / "rust" / "native"])
+         target / "release/libposeidon2_rust.a", "-o", out / "rust" / "native"])
     native.append(("rust", out / "rust" / "native"))
-    wasm.append(("rust", target / "wasm32-unknown-unknown/release/poseidon_wasm_comparison.wasm"))
+    wasm.append(("rust", target / "wasm32-unknown-unknown/release/poseidon2_rust.wasm"))
 
     load_before = os.getloadavg()
     spec = out / "wasm-spec.json"

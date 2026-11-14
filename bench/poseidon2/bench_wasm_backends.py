@@ -7,7 +7,7 @@ builds the direct backend (`clever wasm --direct`, optimized and `--no-opt`), th
 for reference, the older route this replaced (`clever c` with `unsigned __int128` + clang
 --target=wasm32 -O3 -mllvm -inline-threshold=100, linked with Rust's compiler-builtins for
 `__multi3`; Binaryen off, like the LLVM route), plus the default Rust build of
-bench/poseidon2/rust-fixture. All modules are timed in one Node process, alternating order per
+bench/poseidon2/rust. All modules are timed in one Node process, alternating order per
 sample (bench/compiler/bench_kernel_wasm.mjs), after it checks all 12 output lanes of every module
 against the first at several chain lengths. Build first with `lake build`. Output:
 out/wasm-backends/results.json.
@@ -43,9 +43,9 @@ def main():
     builtins = next(sysroot.glob("libcompiler_builtins-*.rlib"))
     target = out / "rust-target"
     run(["cargo", "build", "--offline", "--release", "--lib", "--manifest-path",
-         ROOT / "bench/poseidon2/rust-fixture/Cargo.toml", "--target-dir", target,
+         ROOT / "bench/poseidon2/rust/Cargo.toml", "--target-dir", target,
          "--target", "wasm32-unknown-unknown"])
-    cases = [("rust-standard", target / "wasm32-unknown-unknown/release/poseidon_wasm_comparison.wasm")]
+    cases = [("rust-standard", target / "wasm32-unknown-unknown/release/poseidon2_rust.wasm")]
     for src in ["poseidon2", "poseidon2_lazy"]:
         clv = ROOT / "examples" / f"{src}.clv"
         run([compiler, "wasm", clv, "--direct", "--no-opt", "-o",

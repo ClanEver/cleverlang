@@ -25,7 +25,7 @@
 #   tests/run.sh --targets interp     # one target (interp,c,wasm,wasm-direct,js,lean)
 #   tests/run.sh -v                   # list every failing call
 #   tests/run.sh --no-opt             # c / wasm / wasm-direct without the Flow optimizer
-#   tests/run.sh --interp-max-perms 10 --oracle-perms 1,3,100,100000
+#   tests/run.sh --interp-max-perms 10   # longer Poseidon2 chains in the interpreter too
 #
 # Environment: CC (default clang), NODE (default node), LAKE (default lake), CLEVER_CC
 # (clang with wasm32 for wasm; default: Homebrew LLVM),
@@ -56,13 +56,6 @@ dt_args+=(--tier "$tier" --base "$base")
 if [[ "${SKIP_BUILD:-0}" != 1 ]]; then
   echo "== lake build clever"
   lake build clever 2>&1 | tail -n 3
-fi
-# the Poseidon2 reference the differential run compares against (bench/poseidon2/oracle,
-# qp-poseidon-core 3.1.0): built here when cargo is installed; without it that comparison is
-# reported as skipped and the reference vectors in ref/ still run
-if [[ -z "${CLEVER_POSEIDON2_ORACLE:-}" ]] && PATH="$HOME/.cargo/bin:$PATH" command -v cargo >/dev/null; then
-  (cd bench/poseidon2/oracle && PATH="$HOME/.cargo/bin:$PATH" cargo build --release --quiet) \
-    || echo "warning: bench/poseidon2/oracle did not build; the Rust oracle comparison will be skipped"
 fi
 # the Lean unit tests that run code, compiled (`lake env lean --run` interprets the compiler)
 lake build test-sched test-optimize test-linear test-validate 2>&1 | tail -n 1
@@ -96,6 +89,8 @@ python3 tests/models/u128_ref.py | diff -q - examples/u128.expect >/dev/null \
   || { echo "examples/u128.expect is out of date (tests/models/u128_ref.py)"; exit 1; }
 python3 tests/models/poseidon2_ref.py expect | diff -q - examples/poseidon2.expect >/dev/null \
   || { echo "examples/poseidon2.expect is out of date (tests/models/poseidon2_ref.py expect)"; exit 1; }
+python3 tests/models/poseidon2_ref.py expect-lazy | diff -q - examples/poseidon2_lazy.expect >/dev/null \
+  || { echo "examples/poseidon2_lazy.expect is out of date (tests/models/poseidon2_ref.py expect-lazy)"; exit 1; }
 python3 tests/models/poseidon2_ref.py check >/dev/null \
   || { echo "tests/models/poseidon2_ref.py disagrees with tests/vectors/poseidon2_perm_vectors.txt"; exit 1; }
 python3 tests/models/mont_ref.py | diff -q - examples/mont.expect >/dev/null \

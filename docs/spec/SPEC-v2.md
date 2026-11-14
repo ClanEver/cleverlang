@@ -1,7 +1,7 @@
 # Clever v2: specification
 
 Status: **contract for implementers.** Nothing in this file is implemented unless §11 says
-so. It extends [`SPEC-v1.md`](SPEC-v1.md) (and through it [`../BRIEF.md`](SPEC-v0.md));
+so. It extends [`SPEC-v1.md`](SPEC-v1.md) (and through it [`SPEC-v0.md`](SPEC-v0.md));
 where they disagree about a v2 feature, this file wins. The reasons are in
 [`THESIS.md`](../vision/THESIS.md) and in the measurements of §0.1.
 

@@ -7,7 +7,7 @@ same result before it reports a time.
 | Folder | What | Compared against |
 |---|---|---|
 | `scoreboard.py`, `scoreboard/` | the overall scoreboard ([docs/perf/SCOREBOARD.md](../docs/perf/SCOREBOARD.md)) | Rust crates, AWS-LC, OpenSSL |
-| `poseidon2/` | Poseidon2 permutation: native, wasm, both wasm routes, the lazy-field variant | Rust (`rust-baseline/`, `rust-fixture/`, `oracle/`) |
+| `poseidon2/` | Poseidon2 permutation: native, wasm, both wasm routes, the lazy-field variant | Plonky3, Rust (`rust/`) |
 | `crypto/` | `pasta`, `sha2`, `x25519`, `blake2b`, `fields` (prime-field arithmetic) | Rust crates, AWS-LC, OpenSSL |
 | `base64/`, `utf8/` | Base64 encoding, UTF-8 validation | simdutf |
 | `map/`, `tasks/`, `forkjoin/` | ordered maps, the task runtime, fork-join | Rust `BTreeMap`, tokio, rayon |

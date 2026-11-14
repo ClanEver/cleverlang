@@ -15,7 +15,7 @@ Laws are claims written next to Clever code. A law has one of two kinds of proof
   about the generated model of the program, with that text as its proof.
 
 This directory holds the workflow for checking them. The status of every law is in
-`../PROOF_STATUS.md`.
+`../docs/guides/PROOF_STATUS.md`.
 
 Current targets, all proven with no `sorry` (the Lean model states the kernel laws with
 `sorry`, since they are not Lean proofs; `proofs/check.sh` requires `clever prove` to report

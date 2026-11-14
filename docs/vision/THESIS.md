@@ -81,7 +81,7 @@ improvement by this metric, and we say so.
 
 ## Where this stands
 
-Read [PERF.md](../perf/PERF.md) and [../PROOF_STATUS.md](../guides/PROOF_STATUS.md) before quoting any
+Read [PERF.md](../perf/PERF.md) and [PROOF_STATUS.md](../guides/PROOF_STATUS.md) before quoting any
 claim. Today the compiler passes are tested and not proven, no proven law removes a check
 yet, and native code ties Rust at best. [SPEC-v1.md](../spec/SPEC-v1.md) is the contract for the
 features that are meant to change that.

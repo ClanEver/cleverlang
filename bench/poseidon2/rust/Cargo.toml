@@ -1,0 +1,32 @@
+[package]
+name = "poseidon2-rust"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "The Rust Poseidon2 the Clever benchmarks compare against: Plonky3's width-12 Goldilocks instance"
+
+# The crate is its own workspace so it never joins a parent one.
+[workspace]
+
+[lib]
+name = "poseidon2_rust"
+# cdylib: the wasm32-unknown-unknown module; staticlib: linked into the C timing drivers;
+# rlib: cargo test and the `oracle` binary.
+crate-type = ["cdylib", "staticlib", "rlib"]
+
+[[bin]]
+name = "oracle"
+path = "src/bin/oracle.rs"
+
+[dependencies]
+# Plonky3, pinned exactly: `default_goldilocks_poseidon2_12` is the instance whose constants
+# and outputs are recorded in tests/vectors/poseidon2_*.
+p3-goldilocks = "=0.8.0"
+p3-field = "=0.8.0"
+p3-symmetric = "=0.8.0"
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+panic = "abort"

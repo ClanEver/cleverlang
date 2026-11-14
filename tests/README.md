@@ -151,6 +151,5 @@ the failures with the end of the first failure's output.
 
 - `examples/goldilocks.clv`, `examples/u128.clv`: small hand-checked vectors in `cases/`.
 - `examples/poseidon2.clv`: chained permutations compared against
-  `tests/vectors/poseidon2_perm_vectors.txt` (and the native oracle
-  `bench/poseidon2/oracle`, `poseidon2-oracle perm N`, which `tests/run.sh` builds when cargo is
-  installed; `CLEVER_POSEIDON2_ORACLE` points at another binary).
+  `tests/vectors/poseidon2_perm_vectors.txt` (the outputs of Plonky3's
+  `default_goldilocks_poseidon2_12`, recorded once; no Rust is built or run by the tests).

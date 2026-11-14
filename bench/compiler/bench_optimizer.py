@@ -40,7 +40,7 @@ def timed(output):
 
 
 def oracle_timed(output):
-    """`poseidon2-oracle perm N`: 12 lanes, then `# perm xN: T ms, ...`."""
+    """`oracle perm N` (bench/poseidon2/rust): 12 lanes, then `# perm xN: T ms, ...`."""
     lanes = [int(x) for x in output.splitlines() if x.isdecimal()]
     time = re.search(r"# perm x\d+: ([\d.]+) ms", output)
     if len(lanes) != 12 or not time:
@@ -65,7 +65,7 @@ def main():
     args.out.mkdir(parents=True, exist_ok=True)
     source = ROOT / "examples/poseidon2.clv"
     compiler = ROOT / ".lake/build/bin/clever"
-    oracle = ROOT / "bench/poseidon2/oracle/target/release/poseidon2-oracle"
+    oracle = ROOT / "bench/poseidon2/rust/target/release/oracle"
     sig = clvsig.signatures(source.read_text())[FN]
     harness = args.out / "harness.c"
     harness.write_text(c_harness.generate([sig], [], bench=True))

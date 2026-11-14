@@ -27,7 +27,7 @@ Implementations of a row:
                  X25519 /  dalek (-C target-cpu=native) and AWS-LC s2n-bignum assembly,
                  Ed25519   its `_alt` code (the Apple-core path, rust-awslc/src/lib.rs)
                  ML-KEM    libcrux-ml-kem 0.0.11, NEON instantiation
-                 Poseidon2 qp-poseidon-core 3.1.0 (bench/poseidon2/rust-baseline)
+                 Poseidon2 Plonky3 p3-goldilocks 0.8.0 (bench/poseidon2/rust)
                  Pasta     zakura-pasta-curves 4.0.0 as Zakura deploys it on aarch64
                            (assembly field multiply; the generic GLV multiexp)
                  secp256k1 RustCrypto k256 0.13.4 and p256 0.13.2 (-C target-cpu=native;
@@ -149,10 +149,10 @@ ROWS = hash_rows() + [
 ] + [
     Row("poseidon2", "poseidon2", "Poseidon2 permutation (Goldilocks, width 12), canonical",
         "examples/poseidon2.clv", "perm", "perm_chain_xor", lambda it: ["1000", str(it)], 4,
-        [("qp-poseidon-core", "poseidon", "perm_chain_xor")], per_iter=1000),
+        [("Plonky3", "poseidon", "perm_chain_xor")], per_iter=1000),
     Row("poseidon2-lazy", "poseidon2", "Poseidon2 permutation, lazy reduction",
         "examples/poseidon2_lazy.clv", "perm", "perm_chain_xor_fast", lambda it: ["1000", str(it)], 4,
-        [("qp-poseidon-core", "poseidon", "perm_chain_xor")], per_iter=1000),
+        [("Plonky3", "poseidon", "perm_chain_xor")], per_iter=1000),
 ] + [
     Row(f"{f}-{op}", "pasta", f"Pasta {f.upper()} {title}", "lib/crypto/pasta.clv", "pasta", None,
         (lambda f, op: lambda it: ["field", "@impl", f, op, str(it)])(f, op), 200_000,
@@ -283,7 +283,7 @@ def competitor_libs(o, keys):
         "dalek": lambda: [cargo(os.path.join(X255, "rust"), "dalek-native", native)],
         "awslc": lambda: [cargo(os.path.join(X255, "rust-awslc"), "awslc")],
         "libcrux": lambda: [cargo(os.path.join(SB, "rust-mlkem"), "mlkem", native)],
-        "poseidon": lambda: [cargo(os.path.join(ROOT, "bench", "poseidon2", "rust-baseline"), "poseidon", native)],
+        "poseidon": lambda: [cargo(os.path.join(ROOT, "bench", "poseidon2", "rust"), "poseidon", native)],
         "zakura": lambda: [cargo(os.path.join(PASTA, "rust"), "zakura")],
         "rust-curves": lambda: [cargo(os.path.join(SB, "rust-curves"), "curves", native)],
     }
