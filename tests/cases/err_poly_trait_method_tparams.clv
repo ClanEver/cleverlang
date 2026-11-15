@@ -1,0 +1,5 @@
+// an impl method must have the trait method's own type parameters, by name (SPEC-v3 §17.11)
+trait Hasher { fun writeU64(&mut this, x: U64) }
+trait Hash { fun <H: Hasher> hash(&this, h: &mut H) }
+impl Hash for U64 { fun <G: Hasher> hash(&this, h: &mut G) { h.writeU64(this) } }
+export fun f(x: U64): U64 = x

@@ -1325,11 +1325,27 @@ partial def compileCall (fc : FCtx) (ty : Ty) (callee : String) (args : List Cal
     | some (_, _, args) =>
       String.join ((sig.tparams.zip args).map fun (t, a) => s!" ({quoteIdent t} := {tyStr fc.env a})")
     | none => ""
+  -- a method with type parameters of its own at a concrete type, inside a generic body
+  -- (SPEC-v3 §17.11): the impl's generic method itself, so it needs no instance declared
+  -- before this definition
+  let implDirect : Option String :=
+    match traitMethod? fc.env.prog sig.name, fc.env.prog.instances.find? (·.1 == callee) with
+    | some (tr, m), some (_, _, h :: rest) =>
+      if h.hasTvar || rest.isEmpty then none else
+      let gn := s!"{tr}.{m}<{toString h}>"
+      match fc.env.prog.generics.find? (·.name == gn) with
+      | some gf =>
+        if gf.tparams.length != rest.length then none else
+        some (fc.env.gname gn ++ String.join ((gf.tparams.zip rest).map fun (t, a) =>
+          s!" ({quoteIdent t} := {tyStr fc.env a})"))
+      | none => none
+    | _, _ => none
   -- a trait method is called through its class (SPEC-v3 §3.8): `Tr.m (This := T)`
-  let head := match traitMethod? fc.env.prog sig.name with
-    | some (tr, m) => s!"{quoteIdent tr}.{quoteIdent m}" ++ tyArgs
-    | none => sig.lname ++ tyArgs
-  let callTerm := if ts.isEmpty && tyArgs.isEmpty then head
+  let head := match implDirect, traitMethod? fc.env.prog sig.name with
+    | some d, _ => d
+    | none, some (tr, m) => s!"{quoteIdent tr}.{quoteIdent m}" ++ tyArgs
+    | none, none => sig.lname ++ tyArgs
+  let callTerm := if ts.isEmpty && tyArgs.isEmpty && implDirect.isNone then head
     else if ts.isEmpty then s!"({head})"
     else s!"({head} {" ".intercalate (ts.map (·.term))})"
   -- SPEC-v3 §3.7: a call into the recursive group runs only when the callee's measure on
@@ -3217,7 +3233,11 @@ def modelParts (p : Core.Program) (moduleName : String) : Except String ModelPar
       let some g := p.generics.find? (·.name == s!"{tr}.{m}") | continue
       let ps := g.params.map fun q => tyStr env q.ty
       let res := tupleTy env (resultTys g.ret g.params)
-      fields := fields ++ [s!"  {quoteIdent m} : {String.join (ps.map (· ++ " → "))}Except Trap {res}"]
+      -- a method's own type parameters (SPEC-v3 §17.11): the field is polymorphic in them
+      let own := String.join ((g.tparams.drop 1).map fun t =>
+        s!"\{{quoteIdent t} : Type} → [Inhabited {quoteIdent t}] → " ++
+          String.join (((g.bounds.lookup t).getD []).map fun b => s!"[{quoteIdent b} {quoteIdent t}] → "))
+      fields := fields ++ [s!"  {quoteIdent m} : {own}{String.join (ps.map (· ++ " → "))}Except Trap {res}"]
     fs := fs ++ [s!"/-- Clever: `trait {tr}` (SPEC-v3 §3.4). -/\nclass {quoteIdent tr} (This : Type) where\n" ++
       "\n".intercalate fields ++ "\n"]
   -- a generic impl is an instance with the impl's type parameters and bounds (SPEC-v3
@@ -3231,8 +3251,17 @@ def modelParts (p : Core.Program) (moduleName : String) : Except String ModelPar
       s!"  {quoteIdent m} := {env.gname s!"{tr}.{m}<{toString h}>"}{targs}"
     s!"instance {tparamBinders tps bs} : {quoteIdent tr} {tyStr env h} where\n" ++
       "\n".intercalate fields ++ "\n"
+  let plainInst (tr : String) (h : Ty) : String :=
+    let ms := (p.traits.lookup tr).getD []
+    let fields := ms.map fun (m, _) =>
+      s!"  {quoteIdent m} := {env.gname s!"{tr}.{m}<{toString h}>"}"
+    s!"instance : {quoteIdent tr} {tyStr env h} where\n" ++ "\n".intercalate fields ++ "\n"
   let mut emitted : List String := []
   let mut instDone : List Nat := []
+  let mut plainDone : List Nat := []
+  -- does a trait method have type parameters of its own (SPEC-v3 §17.11)? Then a generic
+  -- body may call a trait at a concrete type, so plain instances come as early as they can
+  let ownTparams := p.generics.any fun g => (traitMethod? p g.name).isSome && g.tparams.length > 1
   for f in funcs do
     if done.contains f.name then continue
     -- a trait method without a default is only its class's field
@@ -3260,15 +3289,22 @@ def modelParts (p : Core.Program) (moduleName : String) : Except String ModelPar
       if names.all emitted.contains then
         fs := fs ++ [genInst tr h tps bs]
         instDone := k :: instDone
+    -- a plain impl whose methods are all defined: its instance right away when some trait
+    -- method has type parameters of its own (`ownTparams`)
+    for ((tr, h), k) in p.impls.zipIdx do
+      if plainDone.contains k then continue
+      let ms := (p.traits.lookup tr).getD []
+      let names := ms.map fun (m, _) => s!"{tr}.{m}<{toString h}>"
+      if ownTparams && names.all emitted.contains then
+        fs := fs ++ [plainInst tr h]
+        plainDone := k :: plainDone
   -- SPEC-v3 §3.8, §6.3: each instance, printed from Mono's output, equals its generic at
   -- the type arguments
   -- each impl is an instance of its class, filled with the impl's functions and the
   -- instances of the defaults it does not override (SPEC-v3 §3.8)
-  for (tr, h) in p.impls do
-    let ms := (p.traits.lookup tr).getD []
-    let fields := ms.map fun (m, _) =>
-      s!"  {quoteIdent m} := {env.gname s!"{tr}.{m}<{toString h}>"}"
-    fs := fs ++ [s!"instance : {quoteIdent tr} {tyStr env h} where\n" ++ "\n".intercalate fields ++ "\n"]
+  for ((tr, h), k) in p.impls.zipIdx do
+    if plainDone.contains k then continue
+    fs := fs ++ [plainInst tr h]
 
   let monos ← emitMonos env funcs
   fs := fs ++ monos
