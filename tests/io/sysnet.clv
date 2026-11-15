@@ -1,0 +1,103 @@
+// SPEC-v3 §4.13 (2026-11-15): the network additions. `sysnet server PORT ADDR` listens on
+// the address ADDR given explicitly (`listenOn`; real sockets in the tests bind 127.0.0.1 or
+// ::1 only, `0.0.0.0` appears only under the oracle, which binds nothing),
+// answers the first connection's line in capitals through lib/std/io.clv's reader and
+// `writeAll`, turns Nagle off, shuts its write half (a send after that fails), and gives the
+// second connection 100 ms to say something (`recvTimeout`). `sysnet client HOST PORT` is its
+// client (`connectTimeout`, `peerAddr`). tests/io/sys.sh runs both natively over loopback
+// TCP and the server on the three hosts under the network oracle.
+import std.*
+
+fun decimal(b: &Bytes): U64 {
+  var x = 0u64
+  for (i in 0u64 until b.len) {
+    if (b[i] >= 48u8 && b[i] <= 57u8) { x = x *% 10 +% (b[i] - 48u8).toU64() }
+  }
+  x
+}
+
+// the host part of a peer address (`1.2.3.4:5` -> `1.2.3.4`, `[::1]:5` -> `[::1]`)
+fun hostOf(b: &Bytes): Bytes {
+  var k = b.len
+  for (i in 0u64 until b.len) { if (b[i] == 58u8) { k = i } }
+  var o = Bytes()
+  o.append(b.sub(0, k))
+  o
+}
+
+fun say(out: &mut Out, what: &Bytes, v: U64) {
+  out.write(what)
+  out.write(b" ")
+  out.printU64(v)
+}
+
+partial fun server(net: &mut Net, out: &mut Out, err: &mut Out, port: U64, addr: &Bytes): U8 {
+  val l = net.listenOn(addr, port)
+  if (l == 0) {
+    err.println(b"cannot listen")
+    return 1u8
+  }
+  err.println(b"listening")
+  val c = net.accept(l)
+  var pa = Bytes.zeros(64)
+  val n = net.peerAddr(c, pa)
+  out.write(b"peer ")
+  out.println(hostOf(pa.sub(0, n)))
+  say(out, b"nodelay", net.setNoDelay(c, 1))
+  var r = bufReaderWith(c, 4)
+  var line = Bytes()
+  r.readLine(net, line)
+  out.write(b"got ")
+  out.write(line)
+  var up = Bytes()
+  for (i in 0u64 until line.len) {
+    val x = line[i]
+    up.push(if (x >= 97u8 && x <= 122u8) { x - 32u8 } else { x })
+  }
+  say(out, b"sent", writeAll(net, c, up))
+  say(out, b"shutdown", net.shutdown(c))
+  say(out, b"send after shutdown", net.send(c, b"late"))
+  val c2 = net.accept(l)
+  var buf = Bytes.zeros(16)
+  val got = net.recvTimeout(c2, buf, 100)
+  if (got == netAgain) { out.println(b"second: timed out") } else { say(out, b"second: got", got) }
+  net.close(c2)
+  net.close(c)
+  net.close(l)
+  0u8
+}
+
+partial fun client(net: &mut Net, out: &mut Out, host: &Bytes, port: U64): U8 {
+  val c = net.connectTimeout(host, port, 2000)
+  if (c == 0) {
+    out.println(b"cannot connect")
+    return 1u8
+  }
+  var pa = Bytes.zeros(64)
+  val n = net.peerAddr(c, pa)
+  out.write(b"server ")
+  out.println(hostOf(pa.sub(0, n)))
+  writeAll(net, c, b"hello there\n")
+  var r = bufReader(c)
+  var reply = Bytes()
+  r.readAll(net, reply)
+  out.write(b"reply ")
+  out.write(reply)
+  val c2 = net.connect(host, port)
+  var buf = Bytes.zeros(16)
+  say(out, b"second closed", net.recv(c2, buf))
+  net.close(c2)
+  net.close(c)
+  0u8
+}
+
+partial fun main(io: Io): U8 {
+  val (out, err, inp, fs, clock, rng, net, args) = io
+  if (args.len() < 3) {
+    err.println(b"usage: sysnet server PORT ADDR | sysnet client HOST PORT")
+    return 2u8
+  }
+  val mode = args.bytes(0)
+  if (mode == b"server") { return server(net, out, err, decimal(args.bytes(1)), args.bytes(2)) }
+  client(net, out, args.bytes(1), decimal(args.bytes(2)))
+}

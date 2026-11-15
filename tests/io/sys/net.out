@@ -1,0 +1,7 @@
+peer 127.0.0.1
+nodelay 0
+got hello oracle
+sent 13
+shutdown 0
+send after shutdown 18446744073709551615
+second: got 11
