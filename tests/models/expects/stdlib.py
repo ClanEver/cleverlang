@@ -857,7 +857,39 @@ def register_collections(m):
         ("laws", lambda n, mm, p, s: 15, [list(t) for t in pats[:12]]),
         ("vecOps", lambda n, k: c_vec_ops(n, k), [[0, 0], [1, 5], [10, 3], [100, 77], [500, 1234]]),
         ("bytesSort", c_bytes_sort, [[js("hello world")], [js("")], [js("zyx")]]),
+        ("badOrders", lambda n, w, s: c_bag(c_gen(n, 50, 0, s)),
+         [[n, w, s] for (n, s) in [(0, 1), (2, 2), (21, 3), (300, 4), (3000, 5)] for w in range(6)]),
+        ("swapAt", lambda n, i, j: c_swap_at(m, n, i, j), [[10, 0, 9], [10, 3, 3], [100, 99, 0], [1, 0, 0], [10, 10, 0],
+                               [10, 0, 10], [0, 0, 0]]),
+        ("badStrings", c_bad_strings, [[0, 0], [1, 1], [30, 0], [30, 1], [700, 0], [700, 1]]),
     ]
+
+
+def c_bag(b):
+    s = x = q = 0
+    for v in b:
+        s = (s + v) & M64
+        x ^= v
+        q = (q + v * v) & M64
+    return ((((len(b) * 1000003 + s) & M64) * 1000003 + x) * 1000003 + q) & M64
+
+
+def c_swap_at(m, n, i, j):
+    b = c_gen(n, 1000, 0, 3)
+    c = list(b)
+    if i >= n or j >= n:
+        raise m.Trap(m.OOB)
+    b[i], b[j] = b[j], b[i]
+    return (c_digest(b) * 3 + c_digest(c)) & M64
+
+
+def c_bad_strings(n, which):
+    g = c_gen(n, 1000, 0, 7)
+    strs = ["s%d" % v for v in g]
+    h = c_bag([len(t) for t in strs])
+    for t in sorted(strs):
+        h = (h * 31 + len(t)) & M64
+    return h
 
 
 def c_vec_ops(n, k):

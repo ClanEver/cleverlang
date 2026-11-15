@@ -184,3 +184,58 @@ export fun bytesSort(s: String): String {
   val i = b.binarySearch(108u8) ?: 99u64
   "$b $i"
 }
+
+// an order-independent digest: the count, sum, xor and sum of squares of the values
+fun bagDigest(b: &Buf<U64>): U64 {
+  var s = 0u64
+  var x = 0u64
+  var q = 0u64
+  for (i in 0u64 until b.len) {
+    s = s +% b[i]
+    x = x ^ b[i]
+    q = q +% b[i] *% b[i]
+  }
+  ((b.len *% 1000003u64 +% s) *% 1000003u64 +% x) *% 1000003u64 +% q
+}
+
+// comparators that are no strict weak order (always true, `<=`, an inconsistent one): the
+// order is unspecified, but the result is a permutation and nothing goes out of bounds
+// (SPEC-v3 §17.4); `which` 0..2 through sortBy, 3..5 through sortUnstableBy
+export fun badOrders(n: U64, which: U64, seed: U64): U64 {
+  var b = gen(n, 50u64, 0u64, seed)
+  val k = which % 3u64
+  if (which < 3u64) {
+    if (k == 0u64) { b.sortBy { x, y -> true } }
+    else if (k == 1u64) { b.sortBy { x, y -> x <= y } }
+    else { b.sortBy { x, y -> (x ^ y) % 3u64 == 0u64 } }
+  } else {
+    if (k == 0u64) { b.sortUnstableBy { x, y -> true } }
+    else if (k == 1u64) { b.sortUnstableBy { x, y -> x <= y } }
+    else { b.sortUnstableBy { x, y -> (x ^ y) % 3u64 == 0u64 } }
+  }
+  bagDigest(b)
+}
+
+// the built-in swap (SPEC-v3 §2.2): exchanges two elements of a unique copy (a share made
+// before keeps the old order); traps past the end
+export fun swapAt(n: U64, i: U64, j: U64): U64 {
+  var b = gen(n, 1000u64, 0u64, 3u64)
+  val c = b.share()
+  b.swap(i, j)
+  digest(b) *% 3u64 +% digest(c)
+}
+
+// strings sorted by a bad comparator through both sorts, then the sorted strings' lengths:
+// a permutation of the heap elements, none lost or freed twice
+export fun badStrings(n: U64, which: U64): U64 {
+  var b = Buf<String>()
+  val g = gen(n, 1000u64, 0u64, 7u64)
+  for (i in 0u64 until n) { b.push("s${g[i]}") }
+  if (which == 0u64) { b.sortBy { x, y -> x.len <= y.len } } else { b.sortUnstableBy { x, y -> x.len <= y.len } }
+  var lens = Buf<U64>()
+  for (i in 0u64 until b.len) { lens.push(b[i].len) }
+  b.sort()
+  var h = bagDigest(lens)
+  for (i in 0u64 until b.len) { h = h *% 31u64 +% b[i].len }
+  h
+}
