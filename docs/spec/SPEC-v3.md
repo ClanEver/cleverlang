@@ -6614,6 +6614,173 @@ text.
   and beyond 2^31 seconds, leap days and centuries, weekdays, offsets, fractions, 13 malformed
   texts with their offsets, durations from 0 to 2^64 - 1 ns.
 
+### 17.11 Hashing and HashMap: `lib/std/hash.clv`, `lib/std/hashmap.clv`
+
+Owner: `std-hash` (2026-11-15). A `Hash` trait with two hashers, and `HashMap<K, V>` /
+`HashSet<K>` in the SwissTable layout (Abseil's `flat_hash_map`, Rust's hashbrown). This
+section supersedes the sentence "No hash map exists in v3" of §2.2: `Map` stays the ordered,
+deterministic map; `HashMap` is the fast one, with deterministic iteration for a given seed,
+hasher and history. Everything is ordinary Clever in package `std`, so it runs on interp,
+interp-spec, C, wasm-c, JS and the Lean model (`tests/cases/std_hash`, `std_hashmap`).
+
+**Hashing (`hash.clv`).**
+
+| Item | Surface |
+|---|---|
+| traits | `trait Hasher { writeWord(&mut this, x: U64, n: U64)` (the `n` low bytes of `x`, little-endian), `writeBytes(&mut this, b: &Bytes)`, `finish(&this): U64 }`; `trait Hash { fun <H: Hasher> hash(&this, h: &mut H) }`: one impl per type serves every hasher (a trait method with type parameters of its own, below) |
+| impls | `Bool` (1 byte), `U8`..`U128`, `I8`..`I64` (their little-endian bytes, `U128` two words), `Bytes` and `String` (the length as 8 bytes, then the bytes: prefix-free); Rust's byte stream for the same values. Not `I128` (the Lean model's `I128` and `U128` are both `BitVec 128`, two instances would collide: hash `x.truncU128()`), not tuples (no impl head, §3.4), not floats |
+| derive | `@derive(Hash)` on records (the fields in order) and enums (the variant index as an 8-byte word, then its fields), generic types with `T: Hash` bounds (`Core/Derive.lean`) |
+| `FoldHasher` | the fast default, foldhash/wyhash style: `foldHasherOf(seed)`; each word `acc = foldMul(acc ^ x, K)` (`foldMul`: the 128-bit product's halves xor-ed), bytes 8 at a time, a tail word with its length; `finish` is `hashFin`, a bijection of `U64` (`(x ^ x >> 32) *% M`, then `^ >> 29`), whose inverse `hashUnfin` is exhibited. `foldHash(x, seed)` |
+| `SipHasher` | streaming SipHash-c-d: `sipHasher13(k0, k1)` (Rust's default), `sipHasher24(k0, k1)` (the reference); `sipHash13(k0, k1, msg)`, `sipHash24(..)` over bytes, block by block; `sipHashOf(x, k0, k1)` |
+
+**HashMap and HashSet (`hashmap.clv`).** Keys are any type with `Hash` and `Eq`, values any
+type a `Buf` holds (§2.13: records, `String`, `Bytes`, buffers).
+
+| Item | Surface |
+|---|---|
+| construction | `hashMapOf<K, V>()` (FoldHasher under a fixed seed: deterministic across runs), `hashMapWithSeed(seed)` (e.g. `io.rng.nextU64()`; `lib/std` does not name `Rng` itself, §17.6), `hashMapSip(k0, k1)` (SipHash-1-3, for adversarial keys); `hashSetOf`, `hashSetWithSeed`, `hashSetSip` |
+| map | `insert(k, v): V?` (the old value), `set(k, v)`, `get(&k): V?`, `contains(&k)`, `remove(&k): V?`, `update(&k) { v -> .. }: Bool` (the value lent `&mut`), `getOrInsert(k, v): V`, `len()`, `isEmpty()`, `capacity()`, `clear()` (keeps the table), `reserve(n)`, `forEach { k, v -> }`, `keyList()`, `valueList()`, the cursor `slotCount()` / `nextFull(s)` / `keyAt(s)` / `valueAt(s)`, `retain { k, v -> Bool }`, `sameAs(&other)` and `impl Eq` (the same items, whatever the seeds, hashers and slot orders) |
+| set | `add(k): Bool` (new?), `contains`, `remove(&k): Bool`, `len`, `isEmpty`, `clear`, `reserve`, `forEach`, `toBuf`, `retain`, `sameAs`, `impl Eq` |
+| iteration | slot order, group by group: unspecified, deterministic for the same seed, hasher and history |
+
+- **Layout.** Two buffers. `ctrl: Buf<U64>`: 6 header words (tombstones, growth left,
+  groups, the two hash keys, the hasher), then one word per group of 8 slots, byte `j` of
+  word `g` the control byte of slot `8g + j`: `EMPTY` 0xFF, `DELETED` 0x80 or the tag
+  (H2: the top 7 bits of the hash). `ents: Buf<HEntry<K, V>>`: key and value side by side,
+  as hashbrown's buckets, one per slot after the first insertion (`Buf` has no
+  uninitialised slots, so the first insertion fills every slot with shares of its entry; a
+  removed entry stays referenced until its slot is reused or the table rebuilt). The
+  items are `7 · groups − growth − tombstones`, so an insertion or removal writes one
+  header word. The empty map is two empty buffers and allocates nothing.
+- **Probing.** H1 = the low bits of the hash pick the first group; groups are probed with
+  SWAR word operations, 8 slots per step (`matchByte`: `zeroBytes(g ^ repeatByte(tag))`,
+  exact, no false positives; `matchEmpty`, `matchEmptyOrDeleted`, `matchFull`), the same
+  code on every target, including JS, which has no 64-bit SIMD (hashbrown's aarch64 group is
+  8 bytes too; 16-lane `Vec<U8, 16>` groups would need a target switch the language does not
+  have). The sequence is triangular over groups (g, g+1, g+3, ...), which visits every group
+  of a power-of-two table. Insertion probes once (`findOrFree`: the key's slot or the first
+  free one). Growth when the growth budget (7/8 of the slots) is spent: doubling when more
+  than half the slots would be live, else a rebuild in place that clears the tombstones.
+  Removal leaves `EMPTY` (growth back) when the slot's group still has an empty slot (no
+  probe passes such a group), else a tombstone.
+- **Model.** The logical meaning of a `HashMap<K, V>` is the finite map `Clever.Model.Map`
+  denotes (the same as `Map`'s, §17.1): `hmAgrees(m, r)` relates a table to a `Map`.
+
+**Laws.**
+
+| Law | Where | Status |
+|---|---|---|
+| `hash_xs32_inv`, `hash_xs29_inv`, `hash_xs29_inv2`: the xorshift steps undo each other | hash.clv | proven (kernel, `bv`) |
+| `hash_mul_inv`, `hash_mul_inv2`: `*% M` and `*% M⁻¹` undo each other | hash.clv | proven (Lean: `UInt64.mul_assoc`, `M · M⁻¹ = 1`); CaDiCaL does not refute two 64-bit multipliers in 120 s |
+| `hash_fin_inv`, `hash_fin_inv2`: `hashUnfin ∘ hashFin = id = hashFin ∘ hashUnfin`, so the finalizer is a bijection of `U64` | hash.clv | proven (kernel script: `rewrite` with the five laws above) |
+| `sip_round_spec0..3`: the closed-form SipRound the code runs equals the paper's statement-by-statement round, word by word | hash.clv | proven (kernel, `bv`) |
+| SipHash-2-4 and SipHash-1-3 equal the published vectors (64 messages each), streaming in pieces too | tests/cases/std_hash | tested on every target |
+| `match_byte_spec`, `match_empty_spec` (for words of valid control bytes), `match_empty_or_deleted_spec`, `match_full_spec`: each group match equals its bytewise specification | hashmap.clv | proven (kernel, `bv`) |
+| `hash_tag_full`, `hash_split`, `hash_group_range`, `hash_group_tag_free`: H2 is a full control byte, H2 and the low 57 bits give the hash back, H1 is in the table and independent of the tag bits for up to 2^57 groups | hashmap.clv | proven (kernel, `bv`) |
+| `set_ctrl_byte`: writing a control byte changes that byte only | hashmap.clv | proven (kernel, `bv`) |
+| `probe_covers_1..32`: the step function `probeNext` visits every group of a table of 1, 2, 4, .., 32 groups in that many steps, from each first group | hashmap.clv | proven (kernel, `decide`; larger tables unroll past the 100,000-node limit) |
+| `tri_distinct_16`: the triangular numbers i(i+1)/2 for i < 2^16 are distinct modulo 2^16 (the number theory behind coverage of 2^16 groups) | hashmap.clv | proven (kernel, `bv`) |
+| `hm_model`: the table built by a sequence of sets and removes holds the items of the `Map` built by the same operations | hashmap.clv | tested (`clever test`, tests/std) |
+| `hm_get_after_set`, `hm_get_after_remove`, `hm_len_new_key`, `hm_iter_once` (iteration visits each key exactly once) | hashmap.clv | tested |
+
+The whole-table laws wait for loop invariants (§9, stream `kernel-invariant`): the per-step
+pieces they need are separate functions already (`findSlot`, `findOrFree`, `freeSlot`,
+`putAt`, `eraseAt`, `probeNext`, the matches). `tests/std/run.sh` runs the tested laws and
+checks with `clever prove` that every law with a proof is proven.
+
+**Tests.** `tests/cases/std_hash` (207 calls on every target against
+`tests/models/expects/hashing.py`, which holds the reference vectors and an independent
+SipHash and fold model checked against them): both SipHash vectors tables, the streaming
+hasher fed a byte, a word and the rest, the byte stream of every impl, derived records and
+enums, the fold hash, the finalizer and its inverse. `tests/cases/std_hashmap` (38 calls
+against Python's `dict` and `set`): random churn under each hasher (up to 5,000 operations),
+a key type with a constant hash (every key collides), growth across resizes (up to 5,000
+keys: length, capacity, slots), `String` keys and values, `Bytes` keys under SipHash, record
+keys with `Buf` values, set churn, the surface, and the whole-table laws on chosen inputs.
+
+**Benchmark** (`bench/hashmap/run.sh 5`, 2026-11-15, Apple M5 Max, load 2.4–2.8, the bench
+lock held): `HashMap<U64, U64>` with random keys (splitmix64), `clever c` + clang -O3,
+best of 5, against Rust 1.98.1 `std::collections::HashMap` (hashbrown) under its default
+SipHash-1-3, under `foldhash::fast::FixedState` and under `ahash::RandomState`
+(`cargo --release`), and against Clever's own `Map`. As in §17.1.1 every row builds the map
+first (`lookup`: n lookups, half hits; `remove`: every key in another order; `iterate`: 10
+full iterations; `bytes`: 16-byte `Bytes` keys, n insertions and n lookups).
+
+| op | n | fold | sip | Map | Rust sip | Rust foldhash | fold / foldhash | sip / Rust sip | Map / fold |
+|---|---|---|---|---|---|---|---|---|---|
+| insert | 10^4 | 0.161 ms | 0.202 ms | 0.639 ms | 0.250 ms | 0.086 ms | 1.87 | 0.81 | 3.97 |
+| insert | 10^5 | 1.54 ms | 1.96 ms | 8.29 ms | 2.17 ms | 0.910 ms | 1.69 | 0.90 | 5.38 |
+| insert | 10^6 | 22.2 ms | 27.7 ms | 111 ms | 31.7 ms | 13.7 ms | 1.62 | 0.87 | 5.00 |
+| lookup | 10^5 | 2.19 ms | 2.95 ms | 13.5 ms | 3.26 ms | 1.37 ms | 1.60 | 0.91 | 6.17 |
+| lookup | 10^6 | 27.5 ms | 37.7 ms | 193 ms | 44.5 ms | 17.1 ms | 1.60 | 0.85 | 7.00 |
+| remove | 10^5 | 2.75 ms | 3.51 ms | 24.9 ms | 3.81 ms | 1.87 ms | 1.47 | 0.92 | 9.06 |
+| remove | 10^6 | 33.5 ms | 43.4 ms | 328 ms | 50.5 ms | 22.1 ms | 1.51 | 0.86 | 9.78 |
+| iterate | 10^5 | 2.18 ms | 2.47 ms | 9.15 ms | 3.33 ms | 2.10 ms | 1.04 | 0.74 | 4.20 |
+| iterate | 10^6 | 38.8 ms | 43.0 ms | 130 ms | 50.4 ms | 32.2 ms | 1.21 | 0.85 | 3.34 |
+| bytes | 10^5 | 4.33 ms | 5.93 ms | 30.7 ms | 5.54 ms | 3.72 ms | 1.16 | 1.07 | 7.08 |
+| bytes | 10^6 | 120 ms | 149 ms | 620 ms | 105 ms | 66.7 ms | 1.79 | 1.42 | 5.18 |
+
+(ahash is 2–15% slower than foldhash on every row; the full table, 10^3 included, is what
+`run.sh` prints.) With SipHash-1-3 on both sides the Clever map is 0.7–0.9× Rust's default
+`HashMap`; against hashbrown with foldhash it is 1.5–1.9× for insertion, lookup and
+removal, at parity to 1.2× for iteration, 1.1–1.8× with byte-string keys; it is 3–10×
+faster than the B+tree `Map`. The row of a 10^5-key insertion into a reserved table (no
+growth), timed alone, is 2.3× hashbrown: the gap is in the insertion path, and it is code
+generation, not the algorithm:
+
+- **Copy-on-write checks on every write.** Each `b[i] = v` reloads the buffer's handle and
+  checks `rc == 1 && len <= cap` (Lower's inline fast case of `reserve`), so an insertion
+  pays it three times (control word, header word, entry). A Flow fact "this block is
+  unique and its length unchanged since the last write to it in this function" (no `share`,
+  call or store of the handle in between) would keep the first check and drop the others.
+- **Bounds checks the table's invariant implies.** `ctrl[6 + g]` with `g <= groups - 1`,
+  `ents[8g + j]`: every access is checked, because the relation `ctrl.len == 6 + groups`,
+  `ents.len == 8 · groups` lives in no type. Record invariants (a `requires` over fields,
+  proven preserved, once the kernel has loop invariants) would let the linear engine
+  remove them.
+- **No uninitialised slots.** The first insertion and every rebuild fill all `8 · groups`
+  entries (16 bytes each for `U64` → `U64`) before use; hashbrown writes only the control
+  bytes. An unsafe `Buf.reserveUninit` with a written-before-read discipline (§11.4) would
+  remove that traffic.
+
+**Compiler changes made for this section** (each with its tests, all targets):
+
+- **`r.f[i] = v`** (`Elab.elabBufFieldLValue`): an element of a `Buf` field of a record
+  held in a `var` or a `&mut` parameter (or a field of such a field, generic records
+  included) is assignable, as `r.f.push(v)` already was; record fields themselves stay
+  immutable. Lower's `Buf` place makes the block unique first (copy-on-write holds).
+  `tests/cases/heap_field_write`.
+- **Trait methods with type parameters of their own** (`Core/Traits.lean`, `Core/Mono.lean`,
+  `Backend/LeanModel.lean`): `fun <H: Hasher> hash(&this, h: &mut H)` in a trait; the impl
+  method has the same type parameters by name (error otherwise); Mono maps
+  `Hash.hash<U64, Fold>` to the impl's generic method at `H = Fold` (plain and generic
+  impls); the Lean class field is polymorphic in `H` with its instances, a call at a
+  concrete head inside a generic body names the impl's generic directly (and depends on
+  it), and plain instances come as early as their methods. A default body for such a
+  method is not built (an error). `tests/cases/poly_trait_method_generic`,
+  `err_poly_trait_method_tparams`, `err_poly_trait_method_default`.
+- **`@derive(Hash)`** (`Core/Derive.lean`); `err_derive_unknown` now derives `Default`.
+- **The Flow inliner never inlines `clv$buf$reserve`**, the slow path of a `Buf` write (it
+  inlined a copy at every write, which pushed callers past LLVM's inlining threshold). C
+  changes only where a `Buf` is written (`lib/crypto/blake2b`, `ed448`, `bench/map` among
+  `lib/crypto`, `examples` and the benches); speed guard on `blake2b-*` against main: same
+  (1.006×, 0.998×, 0.997×); `bench/map` (§17.1.1) is as fast or faster on every row.
+
+**Not built.** `HashMap` ↔ `Map` conversions in the library (a `Map<K, V>` whose value is a
+type parameter is not supported yet, §2.13; the laws build both in concrete code); the
+`==` operator on maps (`==` on a heap record is not built, §2.3, and does not dispatch to
+the `Eq` impl: use `sameAs` or `Eq.eq` through a bound); 16-lane SIMD groups; DoS
+resistance of `FoldHasher` (it is seeded, not a pseudorandom function: use `hashMapSip` for adversarial
+keys); the inverse of SipRound as a law (stated, it unfolds four rounds into one term that
+the word kernel does not finish; the round's equality with the paper is proven instead);
+`Hash` for `I128`, tuples, floats, `Option`; shrinking the table; laws over the compiled
+tables proven (tested, above).
+
+**Change log.**
+- 2026-11-15: §17.11 added (stream `std-hash`): `hash.clv`, `hashmap.clv`, the four
+  compiler changes above, `bench/hashmap`.
+
+
 ---
 
 ## Appendix A. Decisions
