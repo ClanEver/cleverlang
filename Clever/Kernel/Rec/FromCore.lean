@@ -99,7 +99,7 @@ def maxSize : Nat := 100000
 
 /-- Translate a function without loops, `return` or `&mut` with join points too when a local
 is bound to a call (so the call is evaluated once). -/
-def sharePlain : Bool := true
+def sharePlain : Bool := false
 
 def checkSize (t : Tm) : M Unit :=
   if sizeUpTo maxSize t > maxSize then refuse s!"a term of more than {maxSize} nodes" else pure ()
@@ -883,6 +883,9 @@ partial def expr (cx : Ctx) (e : Expr) : M TT := do
   | .ite _ c a b =>
     let cv ← expr cx c
     let ct ← asBool cv
+    -- the condition's trap is an effect: when the branches merge (`mkIte` of equal terms)
+    -- the condition is gone from the value
+    record ct
     let saved ← get
     set { saved with eff := #[] }
     let va ← expr cx a

@@ -15,3 +15,6 @@ proven (clever kernel)  pushLen [hash; script (data)]
 FAILED         idxAll  simp cannot close the goal
 FAILED         loadPast  the kernel rejected the proof
 FAILED         pushSame  simp cannot close the goal
+FAILED         ifCondTraps  simp cannot close the goal
+FAILED         ifCondTrapsStmt  simp cannot close the goal
+FAILED         ifCondTrapsRet  simp cannot close the goal

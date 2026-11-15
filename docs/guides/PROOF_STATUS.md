@@ -268,6 +268,35 @@ simp` in the impl, the data kernel: `compare` returns the enum `Ordering`; 33 la
 only before 2026-11-15). `clever prove` reports them `proven (clever kernel)` in every program
 that includes the prelude (`tests/kernel/data.clv` is one).
 
+## Imperative and heap code (`tests/kernel/imperative.clv`, data kernel, SPEC-v3 §9.7)
+
+`&mut` parameters by state passing, early `return`, loops, arrays and `Bytes` as lists, in
+the data kernel (`proof by` scripts, `clever prove` reports `proven (clever kernel)`):
+
+| law | status | statement | method |
+|---|---|---|---|
+| `bumpAdds` | **kernel** | a `&mut` update and the result of the same call | `simp` |
+| `twoWrap` | **kernel** | two `&mut` values (a word and a `Buf`) and a `Bool` result | `simp` |
+| `clampLe` | **kernel** | an early `return` bounds the result | `simp` |
+| `sumKnown`, `whileKnown`, `firstKnown`, `breakKnown` | **kernel** | a `for` over `b.len`, a `while` with a measure, `return` inside a loop, `break`: closed claims | `decide` |
+| `idxSmall` | **kernel** | an index below the length of an array literal | `simp` |
+| `loadKnown` | **kernel** | `loadLe16` of two bytes | `decide` |
+| `pushLen` | **kernel** | `push` adds one to the length, every `Bytes` | `induction b; simp` |
+
+Planted and refused in the same file: `bumpForgot`, `clampLt`, `whileWrong`, `firstWrong`,
+`idxAll` (index 4 of four traps), `loadPast` (a load past the end traps), `pushSame`, and `ifCondTraps`, `ifCondTrapsStmt`, `ifCondTrapsRet` (an `if` whose branches agree still traps in its condition: a fault of the translation, fixed).
+
+**Tested, not proven** (they translate: every `apps/kv` law and the heap laws of `lib/std`
+except the float ones): `apps/kv/cmd_laws.clv` (`starAll`, `escapedExact`, `questionOne`,
+`prefixStar`, `intRoundTrip`), `apps/kv/table_laws.clv` (`tableIsModel`, `getAfterSet`,
+`delRemoves`), `apps/kv/resp.clv` (7 laws), `lib/std/collections.clv` (4), `lib/std/strings.clv`
+(7 of 9; `f64_roundtrip`, `f32_roundtrip` read floats), `lib/std/time.clv`'s `iso_roundtrip`.
+Each runs a loop over a run-time bound, and a proof about a loop needs a lemma about its loop
+function, which a script cannot name yet (SPEC-v3 §9.7 Not built: the proposed loop
+`invariant`); `starAll` and `questionOne` also overflow `globMatch`'s checked guard
+`(pl + 2) * (sl + 2)` at lengths near `2^64`, which a list type allows. `lib/std/json.clv`'s
+laws read `F64`.
+
 ## Other laws in the repository (not part of this track)
 
 | law | file | status | why |

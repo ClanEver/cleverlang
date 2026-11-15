@@ -4131,8 +4131,9 @@ checks that each `proof by` text is `lean:` or a known Clever tactic.
     fields, constructors, `x.share()`, calls of functions with by-value and `&` parameters
     (a function is a function of the tuple of its parameters; `requires` traps at entry),
     structural recursion, and measured recursion with the `recMeasure` guard `Lower` emits.
-    Refused: `&mut` parameters, heap values (`Buf`, `Bytes`, `Map`), arrays, slices,
-    `while`, `for` over bounds that are not literals, early `return`, externs, `suspend`.
+    Refused: externs, `suspend` (and, until the imperative translation below: `&mut`
+    parameters, heap values, arrays, slices, `while`, `for` over run-time bounds, early
+    `return`).
     **Sharing** (2026-11-15): at the top level of a function body, a `val` or an assignment
     bound to a term with a call or of more than 32 nodes, and locals grown large in the
     branches of an `if`, are passed to the rest of the body, which becomes a function of the
@@ -4260,17 +4261,95 @@ checks that each `proof by` text is `lean:` or a known Clever tactic.
   the generic text). Before the fix of the `if`-condition trap (above) the cross-check
   reported `DISAGREE` on a law of that shape: it is how the fault was found.
   `tests/kernel/run.sh` cross-checks `examples/u128.clv`.
+- **K1 for imperative and heap code** (stream `kernel-imperative`, 2026-11-15). The data
+  kernel's translation (`Rec/FromCore.lean`, new sections "Sequences" and "The
+  continuation-passing translation"; the kernel, its rules and `Sound.lean` are unchanged:
+  every construct is translated to terms and functions of the existing language, so
+  `check_sound`, `checkLaws_sound` and `consistent` hold as before and `#print axioms` is
+  unchanged) now covers:
+  - **`&mut` parameters, by state passing** (DESIGN.md): a function with `&mut` parameters
+    answers the tuple of its result and the final values of those parameters, in order; a
+    call writes each value back to its place (a local, an element `a[i]`, a sub-slice
+    `b.sub(o, n)` by splicing, a record field). A call at the top of a statement is bound by
+    a join point (below), so it is evaluated once.
+  - **Early `return` and `break`**, by a continuation-passing translation: a body that needs
+    it (a `return` before the end, a `break`, a loop, a `&mut` call, a local bound to a call)
+    is translated with a continuation that builds the rest of the function; where two paths
+    continue into the same code, the rest becomes a **join point**, a new function of the
+    signature taking the locals in scope (and a value), so nothing is translated twice and
+    every local is computed once. A continuation reads the locals only from the state, never a
+    captured term, so it stays valid inside the join points and loop functions it ends up in
+    (a loop's counter, bound and measure and the parameters at entry for the measure guard
+    are hidden locals). A `when` on a call (`f(x)?`) binds the call once.
+  - **Loops**: `for (x in lo until hi)` (any bounds, also literal ones in this translation)
+    and `while (c) decreases (m)` become recursive functions of the locals; the counter of a
+    `for` and the measure of a `while` are state (`first`, `prev` as SPEC-v2 §5.2: the
+    measure is evaluated on every pass and the loop traps unless it decreased). A loop whose
+    body can `return` answers a datatype `[Done(locals), Ret(result)]`. Nothing is assumed
+    about termination: the fuel semantics is the least fixed point, the same treatment the
+    Lean model's fuel gets (SPEC-v2 §5.4: its fuel branch is dead for a loop that decreases;
+    a `while` without a measure, in a `partial fun`, never reaches a law).
+  - **Arrays, slices, `Buf<T>`, `Bytes`, `String` and `Map`** (the last two erased to
+    `Bytes`, so `Map`'s B+tree is ordinary code over bytes) are **lists**, one datatype
+    `[Nil, Cons(T, list)]` per element type (a `Buf` is copy-on-write: value semantics). The
+    operations are functions of the signature: `len`, `get` and `set` (trap past the end, as
+    the interpreter), `app`, `take`, `drop`, `rep`, the integer loads and stores of `Bytes`
+    with the bounds check `SliceOp` states (`off > len || k > len - off`), `push`,
+    `pushLe/Be`, `append`, `resize`, `truncate`, `copyFrom` (lengths equal), `fill`,
+    `sub` (bounds checked), the `disjoint` check, literals and `zeros`. An array parameter of
+    a law gets the hypothesis that its length is its type's. The scalar and constant-time
+    primitives (`addCarry`, `subBorrow`, `select`, `clz`, `ctz`, `byteSwap`, `ctBool`,
+    `ctSelect`) are translated by their reference semantics. Memory is unbounded, as in the
+    Lean model (an out-of-memory trap of a program with a heap limit is not a value).
+  - **Tested** like the rest of the translation: `clever kernel rec-diff` passes sequences
+    (up to 9 elements, a third of the bytes from the RESP and glob syntax), small integers as
+    well, compares the `&mut` outputs (`RunResult.mutated`), gives fuel 400 when 32 does not
+    suffice for a function that loops, runs the interpreter with 2·10^7 steps and stops a
+    function after 4 s: SWEEP_NUMBERS. The sweep found two wrong translations, fixed: a
+    `while` measure that trapped on the first pass did not (the check short-circuits on
+    `first`), and a record field typed `String` keyed a second datatype (an ill-typed
+    signature). **A soundness fault of the data kernel's translation, fixed**: the fault the
+    word translation's proof found (`kernel-trust`, above) was in `Rec/FromCore.lean` too: an
+    `if` whose branches give one term (or assign the same values) dropped the trap of its
+    condition, so `(if (b[i] == 0) 5 else 5) == 5` was proven; the condition is now recorded
+    as an effect, and `tests/kernel/imperative.clv` plants it three ways (an expression, a
+    statement whose branches assign alike, a `return`), all refused.
+  - **Tests**: `tests/kernel/imperative.clv` (in `tests/kernel/run.sh`): 10 laws proven
+    (state passing with one and two `&mut` values, an early `return`, a `for` over a
+    run-time bound, a `while` with a measure, `break`, `return` inside a loop, an index into
+    an array, a load from `Bytes`, the length of a push by induction over `Bytes`) and 7
+    planted false laws or wrong proofs refused (a forgotten `&mut` update, an off-by-one
+    return, wrong values of a `while` and of a loop's `return`, an index out of bounds, a
+    load past the end, a push that keeps the length), and the three `if`-condition traps. The tactics (untrusted) gained two
+    steps: a projection of a pair keeps its evaluating component as a value, and `simp`
+    unfolds a recursive call whose first test is decided after the solver fails.
+  - **Laws moved from tested to proven**: none of `apps/kv` or `lib/std` (Not built, below).
+    All 15 laws of `apps/kv` and the heap laws of `lib/std` now translate.
 
 **Not built**:
 
 - **The data kernel's translation, proven.** `Rec/FromCore.lean` stays trusted and tested
   (`rec-diff`); only the word layer is proven. The same method applies (a total translator
   and a `CoreSem` for enums and recursion), with the fuel of `Rec.den` in the statement.
-- **K1 for imperative and heap code.** The data kernel translates enums, records, tuples and
-  recursive functions (above), not `&mut` parameters, loops over run-time bounds, early
-  `return`, `Buf`/`Bytes`/`Map` or arrays; so the laws of `apps/kv` (a table against its
-  model, a glob matcher, an integer parser, the RESP codec: 15 laws) and the heap laws of
-  `lib/std` are still tested, not proven. The kernel does not type-check every definition of
+- **K1 for imperative and heap code, what is left.** The translation (above) covers `&mut`,
+  early `return`, loops, arrays, slices and heap values, but the laws of `apps/kv` and the
+  heap laws of `lib/std` stay tested: every one of them runs a loop over a run-time bound
+  (`globMatch`, `parseI64`, the RESP decoder, the table's probes and the `Map` B+tree, sorting,
+  splitting), and a proof about a loop needs a lemma about its loop function, which no source
+  text can name. **Proposed (smallest addition)**: `for (..) invariant (e) { .. }` and
+  `while (c) invariant (e) decreases (m) { .. }`, `e` a `Bool` over the locals in scope; the
+  translation states, for the loop function, "`e` at entry and preserved by one pass implies
+  `e` at the exit" as a law the script proves by `induction decreasing` on the loop's
+  measure (`hi - i` for a `for`), and the function's laws use it as a lemma. Not built: it
+  needs the parser, Elab, Core and the Lean model to carry the clause. Also left: a law over
+  a `Bytes`/`Buf` quantifies over every list, so a list of `2^64` or more elements is a value
+  of the law's type: where a program's arithmetic on a length can overflow
+  (`globMatch`'s guard `(pl + 2) * (sl + 2)`, checked), the law is false in the kernel at
+  those lengths and unprovable as stated (a length hypothesis would need a rule that moves a
+  hypothesis into the claim before `induction`); vector, float and raw-pointer operations,
+  `forChunks` loops and `val (a, b) =` of a loop's or `&mut` call's result are refused; the
+  kernel's evaluator has no sharing across calls, so `rec-diff` stops a function after 4 s
+  (its remaining inputs undecided). The kernel does not type-check every definition of
   `lib/` and `examples/`. `clever kernel fragment F` and `clever kernel rec F` list what the
   two layers cover.
 - **Induction, what is left.** Signed arithmetic, induction over a word and on a measure,

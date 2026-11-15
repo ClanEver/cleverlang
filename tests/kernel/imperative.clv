@@ -31,14 +31,14 @@ fun useTwo(a: U64): U64 {
 }
 
 law bumpAdds(a: U64): useBump(a) == a +% 6u64
-proof by simp
+  proof by simp
 
 law twoWrap(a: U64): useTwo(a) == (if (a == 18446744073709551615u64) 1u64 else a +% 1u64)
-proof by simp
+  proof by simp
 
 // planted: the update of `y` forgotten
 law bumpForgot(a: U64): useBump(a) == a +% 3u64
-proof by simp
+  proof by simp
 
 // ---- early `return` ----
 
@@ -48,11 +48,11 @@ fun clampRet(x: U64): U64 {
 }
 
 law clampLe(x: U64): clampRet(x) <= 10u64
-proof by simp
+  proof by simp
 
 // planted: off by one
 law clampLt(x: U64): clampRet(x) < 10u64
-proof by simp
+  proof by simp
 
 // ---- loops: `for` over a run-time bound, `while` with a measure, `break`, `return` ----
 
@@ -89,52 +89,52 @@ fun prefixSum(b: &Bytes): U64 {
 }
 
 law sumKnown(): sumAll(x"01020304") == 10u64
-proof by decide
+  proof by decide
 
 law whileKnown(): countDown(4u64) == 10u64
-proof by decide
+  proof by decide
 
 law firstKnown(): firstBig(x"010902", 5u8) == 1u64
-proof by decide
+  proof by decide
 
 law breakKnown(): prefixSum(x"0a0b") == 21u64
-proof by decide
+  proof by decide
 
 // planted: wrong values
 law whileWrong(): countDown(4u64) == 9u64
-proof by decide
+  proof by decide
 
 law firstWrong(): firstBig(x"010902", 5u8) == 2u64
-proof by decide
+  proof by decide
 
 // ---- arrays and `Bytes`: lists; an access out of bounds traps ----
 
 law idxSmall(i: U64): i >= 4u64 || [1u8, 2u8, 3u8, 4u8][i] < 5u8
-proof by simp
+  proof by simp
 
 law loadKnown(): {
   val b = x"0102"
   b.loadLe16(0u64) == 513u16
 }
-proof by decide
+  proof by decide
 
 law pushLen(b: Bytes, x: U8): {
   var c = b.share()
   c.push(x)
   c.len == b.len +% 1u64
 }
-proof by induction b; simp
+  proof by induction b; simp
 
 // planted: index 4 of four elements traps
 law idxAll(i: U64): [1u8, 2u8, 3u8, 4u8][i] < 5u8
-proof by simp
+  proof by simp
 
 // planted: a load past the end traps
 law loadPast(): {
   val b = x"0102"
   b.loadLe16(1u64) == b.loadLe16(1u64)
 }
-proof by decide
+  proof by decide
 
 // planted: a push does not keep the length
 law pushSame(b: Bytes, x: U8): {
@@ -142,4 +142,26 @@ law pushSame(b: Bytes, x: U8): {
   c.push(x)
   c.len == b.len
 }
-proof by induction b; simp
+  proof by induction b; simp
+
+// planted: the condition of an `if` whose branches are equal still traps (an index out of
+// bounds, here: the plain translation merges the branches, the continuation one keeps the `if`)
+law ifCondTraps(b: Bytes, i: U64): (if (b[i] == 0u8) 5u64 else 5u64) == 5u64
+  proof by simp
+
+fun sameBoth(b: &Bytes, i: U64): U64 {
+  var y = 0u64
+  if (b[i] == 0u8) { y = 5u64 } else { y = 5u64 }
+  y
+}
+
+law ifCondTrapsStmt(b: Bytes, i: U64): sameBoth(b, i) == 5u64
+  proof by simp
+
+fun sameRet(b: &Bytes, i: U64): U64 {
+  if (b[i] == 0u8) { return 5u64 }
+  5u64
+}
+
+law ifCondTrapsRet(b: Bytes, i: U64): sameRet(b, i) == 5u64
+  proof by simp

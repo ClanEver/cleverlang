@@ -455,6 +455,23 @@ def cmdRecDiff (file : String) (n : Nat) : IO UInt32 := do
           IO.println s!"  ill-typed: {nm} (body {repr t}, declared {repr fn.ret})"
       return 1
     let recFns := (Clever.Proof.Tactic.Rec.mkCx S []).recFns
+    -- the functions that reach a recursive one (a loop function, too)
+    let callsOf (f : Nat) : List Nat := match S.fns[f]? with
+      | some fn => Clever.Proof.Tactic.Rec.callees fn.body
+      | none => []
+    let reachesRec (f : Nat) : Bool := Id.run do
+      let mut seen : List Nat := []
+      let mut todo := [f]
+      for _ in List.range S.fns.length do
+        match todo with
+        | [] => break
+        | g :: rest =>
+          todo := rest
+          if seen.contains g then continue
+          seen := g :: seen
+          if recFns.contains g then return true
+          todo := todo ++ callsOf g
+      return false
     let mut funcs := 0
     let mut calls := 0
     let mut bad := 0
@@ -502,7 +519,7 @@ def cmdRecDiff (file : String) (n : Nat) : IO UInt32 := do
           let top := ((counts.toList.zip fnNames).toArray.qsort (fun a b => a.1 > b.1)).toList.take 8
           IO.println s!"profile {name}: {top}"
         let r1 := match Rec.run S 32 fi arg with
-          | .more => Rec.run S (if recFns.contains fi then 400 else 4096) fi arg
+          | .more => Rec.run S (if reachesRec fi then 400 else 4096) fi arg
           | r => r
         let kv : Option (Option Core.Value) := match r1 with
           | .ok v => (RecDiff.ofVal core retT v).map some
