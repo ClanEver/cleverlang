@@ -450,7 +450,13 @@ private fun <T> mergeRuns(
 
 // stable merge sort of a[lo, hi) (scratch s[lo, hi)): insertion sort of runs of 20, then
 // bottom-up merges
-private fun <T> mergeSortRange(a: &mut Buf<T>, s: &mut Buf<T>, lo: U64, hi: U64, less: (&T, &T) -> Bool) {
+private fun <T> mergeSortRange(
+  a: &mut Buf<T>,
+  s: &mut Buf<T>,
+  lo: U64,
+  hi: U64,
+  less: (&T, &T) -> Bool
+) {
   var r = lo
   while (r < hi) decreases (hi - r) {
     val e = if (hi - r > 20u64) { r + 20u64 } else { hi }
