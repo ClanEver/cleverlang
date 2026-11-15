@@ -39,7 +39,8 @@ satisfies the lemmas and makes every hypothesis hold, the claim holds (`Goal.Val
 * `measure m w G pd p` — well-founded induction on a `w`-bit measure `m` (shown to evaluate),
   generalizing `G`: the claim, with the measure's value a new variable `z` (`m == z` a
   hypothesis) and the claim at every assignment whose measure is below `z` as a lemma.
-  `m = x` is induction over a word;
+  `m = x` is induction over a word. The goal's hypotheses stay hypotheses, and the lemma
+  holds where they hold (2026-11-15: an induction under hypotheses, for loop invariants);
 * `minduct x G fam ps` — mutual structural induction: `fam` pairs datatypes with claims (the
   goal's among them), one case per constructor of each, with each member's claim at every
   field of a member datatype as a lemma (an enum that reaches itself through another);
@@ -136,10 +137,10 @@ def caseClaim (c : Tm) (x d k base : Nat) (T : Ty) : Tm :=
 /-! ## Induction on a measure, mutual induction, case analysis of a term -/
 
 /-- The induction hypothesis of `measure`: the claim at every assignment of the generalized
-variables whose measure is below the current one, which is variable `Γ.length` (rigid, like
-every variable not generalized). -/
-def measureLaw (Γ : List Ty) (G : List Nat) (c m : Tm) (w : Nat) : Law :=
-  { tys := Γ ++ [.bv w], hyps := [.op2 (.cmp .ult) m (.var Γ.length)], claim := c,
+variables that satisfies the goal's hypotheses `H` and whose measure is below the current one,
+which is variable `Γ.length` (rigid, like every variable not generalized). -/
+def measureLaw (Γ : List Ty) (G : List Nat) (c m : Tm) (w : Nat) (H : List Tm := []) : Law :=
+  { tys := Γ ++ [.bv w], hyps := H ++ [.op2 (.cmp .ult) m (.var Γ.length)], claim := c,
     rigid := (List.range (Γ.length + 1)).filter fun i => !G.contains i }
 
 /-- The induction hypotheses of a case of a mutual induction: for each field of a datatype of
@@ -254,12 +255,12 @@ def check (S : Sig) (Δ : List Law) (Γ : List Ty) (H : List Tm) (c : Tm) : Proo
         | none => false)
      | _ => false)
   | .measure m w G pd p =>
-    H.isEmpty && G.all (fun i => decide (i < Γ.length)) &&
+    H.all (fun h => decide (h.varBound ≤ Γ.length)) && G.all (fun i => decide (i < Γ.length)) &&
     Δ.all (fun L => L.rigid.all fun i => !G.contains i && decide (i < Γ.length)) &&
     decide (c.varBound ≤ Γ.length) && decide (m.varBound ≤ Γ.length) &&
     decide (wt S Γ m = some (.bv w)) &&
-    check S Δ Γ [] m.defined pd &&
-    check S (Δ ++ [measureLaw Γ G c m w]) (Γ ++ [.bv w]) [.eq m (.var Γ.length)] c p
+    check S Δ Γ H m.defined pd &&
+    check S (Δ ++ [measureLaw Γ G c m w H]) (Γ ++ [.bv w]) (H ++ [.eq m (.var Γ.length)]) c p
   | .minduct x G fam ps =>
     H.isEmpty && G.contains x && G.all (fun i => decide (i < Γ.length)) &&
     Δ.all (fun L => L.rigid.all fun i => !G.contains i && decide (i < Γ.length)) &&

@@ -136,6 +136,10 @@ structure Cx where
   bv : Clever.Kernel.Tm .bool → IO (Option String) := fun _ => pure none
   /-- The statements of the laws (the claims a mutual induction may name). -/
   stmts : List (String × FromCore.RLaw) := []
+  /-- The loop invariants of the signature (SPEC-v3 §9.7): `simp` uses the exit law of a loop
+  (named as the invariant) where the loop function is called, proving the invariant on entry
+  with the invariant's `start` script. -/
+  invs : List FromCore.InvGen := []
 
 /-- The functions a term calls. -/
 partial def callees (t : Tm) : List Nat :=
@@ -244,7 +248,6 @@ partial def defP (cx : Cx) (g : G) (s : Tm) (depth : Nat := 6) : Option Proof :=
   | none =>
   -- an evaluated position of a lemma instance
   let viaLemma := firstSome g.lemmas.zipIdx fun ((_, L), k) =>
-    if !L.hyps.isEmpty then none else
     firstSome (subterms L.claim) fun u =>
       match u with
       | .call .. =>
@@ -292,9 +295,10 @@ partial def genClose (cx : Cx) (g : G) (target : Tm) (depth : Nat) : Option Proo
 /-- Lemma `k` at the matched substitution: the instance and its proof. -/
 partial def instP (cx : Cx) (g : G) (k : Nat) (L : Law) (σ0 : Array (Option Tm)) (depth : Nat) :
     Option (Tm × Proof) := do
-  if !L.hyps.isEmpty then none
   let (σ, pds) ← instArgs cx g L σ0 depth
-  pure (L.claim.subst σ, .inst k σ pds [])
+  -- a lemma's hypotheses must be hypotheses of the goal (an in-bounds fact, `i < len(b)`)
+  let phs ← L.hyps.mapM fun h => (g.hyps.idxOf? (h.subst σ)).map Proof.hyp
+  pure (L.claim.subst σ, .inst k σ pds phs)
 
 /-- The arguments of a lemma at the matched substitution, each shown to evaluate. -/
 partial def instArgs (cx : Cx) (g : G) (L : Law) (σ0 : Array (Option Tm)) (depth : Nat) :
@@ -332,12 +336,25 @@ def boolP (cx : Cx) (g : G) (b : Tm) : Option Proof :=
 
 /-! ## Normalizing around calls that evaluate -/
 
+/-- A projection of a pair or a test or payload of a constructor application, inside `t`. -/
+partial def hasRedex (t : Tm) : Bool :=
+  match t with
+  | .op1 .fst (.op2 .pair ..) | .op1 .snd (.op2 .pair ..) => true
+  | .op1 (.isTag _) (.op1 (.tag ..) _) | .op1 (.untag _) (.op1 (.tag ..) _) => true
+  | .op1 _ a | .call _ a => hasRedex a
+  | .op2 _ a b => hasRedex a || hasRedex b
+  | .ite c a b => hasRedex c || hasRedex a || hasRedex b
+  | _ => false
+
 mutual
 /-- The claim with its evaluating outermost calls abstracted: `(P, ss, pds)` with
 `claim = P.subst (vars ++ ss)`. -/
 partial def definedCalls (cx : Cx) (g : G) (t : Tm) : List (Tm × Proof) :=
   match t with
   | .call _ a =>
+    -- an argument with a projection of a pair or a test of a constructor: normalized first
+    -- (`len((b, i + 1).0)` is `len(b)`), so the call is not kept with it
+    if hasRedex a then definedCalls cx g a else
     match defP cx g t with
     | some pd => [(t, pd)]
     | none => definedCalls cx g a
@@ -451,11 +468,40 @@ def bvClose (cx : Cx) (g : G) : IO (Option Proof) := do
     return some (hsel.foldl (fun p (h, i) => Proof.mp h p (.hyp i)) pF)
   | _ => return none
 
+/-! ## Conjunctions among the hypotheses -/
+
+/-- The goal with its hypotheses at `todo` split at their conjunctions: from `a && b` (`if a
+then b else false`), `a` (by cases on `a`: when it is false the hypothesis is `false`) and
+`b` (the hypothesis with `a` true), so that `simp` can use them one by one. -/
+partial def splitHyps (cx : Cx) (g : G) (todo : List Nat) (k : G → EM Proof) : EM Proof := do
+  match todo with
+  | [] => k g
+  | ih :: rest =>
+    let some h := g.hyps[ih]? | splitHyps cx g rest k
+    match h with
+    | .ite a b (.lit (.bool false)) =>
+      if a == .tt || a == .ff then return ← splitHyps cx g rest k
+      let some pd := boolP cx g a | return ← splitHyps cx g rest k
+      let y := freshFor [h] g
+      let P := replaceT a (.var y) h
+      let n := g.hyps.length
+      let pA : Proof := .cases a pd (.hyp n)
+        (.absurd (.norm (P.subst1 y .ff) (.rwBool true false P y a (.hyp n) (.hyp ih))))
+      let g1 := { g with hyps := g.hyps ++ [a] }
+      let bt := (P.subst1 y .tt).norm
+      if bt.norm != bt || bt == .tt || g1.hyps.contains bt then
+        return .cut a pA (← splitHyps cx g1 (rest ++ [n]) k)
+      let pB : Proof := .norm (P.subst1 y .tt) (.rwBool true true P y a (.hyp n) (.hyp ih))
+      let g2 := { g1 with hyps := g1.hyps ++ [bt] }
+      return .cut a pA (.cut bt pB (← splitHyps cx g2 (rest ++ [n, n + 1]) k))
+    | _ => splitHyps cx g rest k
+
 /-! ## The simplifier -/
 
 partial def simp (cx : Cx) (lemmas : List String) (g : G) (fuel : Nat := 200)
     (withHyps : Bool := true) : EM Proof := do
   if fuel == 0 then throw s!"simp: no progress after 200 steps\n{g.show cx}"
+  if (← IO.getEnv "CLEVER_SIMP_TRACE").isSome then IO.eprintln s!"--- simp {fuel}\n{g.show cx}"
   let c := g.claim
   let step (g' : G) : EM Proof := simp cx lemmas g' (fuel - 1) withHyps
   -- a lemma with hypotheses (a measure's induction hypothesis): each hypothesis at the
@@ -509,6 +555,53 @@ partial def simp (cx : Cx) (lemmas : List String) (g : G) (fuel : Nat := 200)
         let y := freshFor [c] g
         let P := replaceT b (.var y) c
         return .rwBool false false P y b (.hyp i) (← step { g with claim := P.subst1 y .ff })
+  -- 3b. an implication among the hypotheses (`if a then b else true`, an induction hypothesis
+  -- or a lemma instance) whose premise is a hypothesis or follows from them over words: `b`
+  if withHyps then
+    for (h, i) in g.hyps.zipIdx do
+      if let .ite a b (.lit (.bool true)) := h then
+        if b == .tt || isLit a then continue
+        let y := freshFor [h] g
+        let P := replaceT a (.var y) h
+        let bt := (P.subst1 y .tt).norm
+        if bt.norm != bt || g.hyps.contains bt || bt == .tt then continue
+        let pa? : Option Proof ← match g.hyps.idxOf? a with
+          | some j => pure (some (.hyp j))
+          | none => bvClose cx { g with claim := a }
+        if let some pa := pa? then
+          let n := g.hyps.length
+          let pB : Proof := .cut a pa (.norm (P.subst1 y .tt) (.rwBool true true P y a (.hyp n) (.hyp i)))
+          return .cut bt pB (← step { g with hyps := g.hyps ++ [bt] })
+  -- 3c. calls of one function whose arguments differ in words the solver shows equal
+  -- (`f(b, (i + 1) - 1)` in the claim, `f(b, i)` in a hypothesis): the claim's word becomes the
+  -- other one, so that the calls are one term
+  if withHyps then
+    let callsC := allCalls c
+    let callsAll := (callsC ++ g.hyps.flatMap allCalls).eraseDups
+    let rec parts (t : Tm) : List Tm :=
+      match t with
+      | .op2 .pair x y => x :: parts y
+      | t => [t]
+    for u in callsC do
+      let .call f a := u | continue
+      for v in callsAll do
+        let .call f' a' := v | continue
+        if f != f' || u == v then continue
+        let (pa, pb) := (parts a, parts a')
+        if pa.length != pb.length then continue
+        let diffs := (pa.zip pb).filter fun (x, y) => x != y
+        let some (x, y) := diffs.head? | continue
+        if diffs.length != 1 then continue
+        -- `x` (in the claim) becomes the simpler `y`
+        if y.size ≥ x.size then continue
+        let some (.bv _) := wt cx.S g.tys x | continue
+        if (wt cx.S g.tys y).isNone then continue
+        let eqT := Tm.eq x y
+        if let some pe ← bvClose cx { g with claim := eqT } then
+          let n := g.hyps.length
+          let z := freshFor [c, x, y] g
+          let P := replaceT x (.var z) c
+          return .cut eqT pe (.rw false P z x y (.hyp n) (← step { g with hyps := g.hyps ++ [eqT], claim := P.subst1 z y }))
   -- 4. instantiate lemmas
   for ((name, L), k) in g.lemmas.zipIdx do
     -- the induction hypotheses, the laws named, and the facts (not equations) of derived
@@ -532,6 +625,58 @@ partial def simp (cx : Cx) (lemmas : List String) (g : G) (fuel : Nat := 200)
             if instN == c then return pN
             if !g.hyps.contains instN && instN != .tt then
               return .cut instN pN (← step { g with hyps := g.hyps ++ [instN] })
+  -- 4b. a loop with an invariant (SPEC-v3 §9.7): its exit law where the loop function is
+  -- called, the invariant on entry proven by its `start` script (or `simp`), the other
+  -- hypothesis (`i <= hi`, or the `while` guard) by `simp`; the facts it gives are split
+  if withHyps then
+    for ig in cx.invs do
+      let some (k, L) := g.lemmas.zipIdx.reverse.findSome? fun ((n, L), k) =>
+        if n == ig.name then some (k, L) else none | continue
+      let pat := Tm.call ig.lf (FromCore.tupleTm ((List.range ig.names.length).map Tm.var))
+      for u in allCalls c do
+        let .call f _ := u | continue
+        if f != ig.lf then continue
+        let tr := (← IO.getEnv "CLEVER_SIMP_TRACE").isSome
+        -- (a literal tuple of the locals, folded by `norm`, as a tuple of literals)
+        let rec explode (t : Tm) : Tm :=
+          match t with
+          | .lit (.pair a b) => .op2 .pair (explode (.lit a)) (explode (.lit b))
+          | .op2 .pair a b => .op2 .pair (explode a) (explode b)
+          | .call f a => .call f (explode a)
+          | t => t
+        let some σ0 := mtch (lemmaIsPat L) pat (explode u) (Array.replicate L.tys.length none)
+          | if tr then IO.eprintln s!"4b {ig.name}: no match {render cx g.names u}"
+            continue
+        let some (σ, pds) := instArgs cx g L σ0 6
+          | if tr then IO.eprintln s!"4b {ig.name}: arguments"
+            continue
+        let inst := L.claim.subst σ
+        if g.hyps.contains inst then continue
+        let mut phs : List Proof := []
+        let mut ok := true
+        for (h, j) in (L.hyps.map (Tm.subst σ)).zipIdx do
+          let ts : List Clever.Kernel.Tactic := match (if j == 0 then ig.start? else none).map Clever.Kernel.parseScript with
+            | some (.ok ts) => ts
+            | _ => [.simp []]
+          let gh := { g with claim := h }
+          let r : Option Proof ← tryCatch (do
+              match ts with
+              | [.simp ls] => some <$> simp cx (lemmas ++ ls) gh 60 false
+              | [.bv _] => bvClose cx gh
+              | [.decide] => pure (if h.varBound == 0 then some (.eval 10000) else none)
+              | _ => some <$> simp cx lemmas gh 60 false)
+            (fun _ => pure none)
+          match r with
+          | some p => phs := phs ++ [p]
+          | none =>
+            if tr then IO.eprintln s!"4b {ig.name}: hypothesis {j} not proven: {render cx g.names h}"
+            ok := false; break
+        if !ok then continue
+        let pI : Proof := .inst k σ pds phs
+        let instN := inst.norm
+        let (inst, pI) := if instN != inst && instN.norm == instN then (instN, Proof.norm inst pI) else (inst, pI)
+        if g.hyps.contains inst then continue
+        return .cut inst pI (← splitHyps cx { g with hyps := g.hyps ++ [inst] } [g.hyps.length] step)
   -- 5. unfold
   for u in (allCalls c).reverse ++ allCalls c do
     if let .call f a := u then
@@ -545,7 +690,9 @@ partial def simp (cx : Cx) (lemmas : List String) (g : G) (fuel : Nat := 200)
           -- in a measure induction, a recursive call at variables is unfolded: the calls of
           -- its body are at smaller measures, where the hypothesis applies
           let atVars := (allCalls a).isEmpty && a.isVal &&
-            g.lemmas.any fun (n, L) => n == "ih" && !L.hyps.isEmpty
+            g.lemmas.any (fun (n, L) => n == "ih" && !L.hyps.isEmpty) &&
+            -- (not the sequence operations: the induction is not on them)
+            !((cx.fnNames[f]?).getD "").startsWith "$"
           if !cx.recFns.contains f || decided || atVars then
             let y := freshFor [c] g
             let P := replaceT u (.var y) c
@@ -569,6 +716,40 @@ partial def simp (cx : Cx) (lemmas : List String) (g : G) (fuel : Nat := 200)
             let y := freshFor [c] g
             let P := replaceT u (.var y) c
             return .unfold false P y f a pd (← step { g with claim := P.subst1 y body })
+  -- 6c. unfold a recursive call whose first test follows from the hypotheses over words (a
+  -- spec function at `i + 1` under `i < len`), or whose negation does
+  if withHyps then
+    for u in (allCalls c).reverse do
+      if let .call f a := u then
+        if !cx.recFns.contains f then continue
+        if let some fn := cx.S.fns[f]? then
+          if let some pd := defP cx g a then
+            let body := fn.body.subst [a]
+            -- the first test with the argument's parts as values (so that its projections
+            -- go), then the parts put back
+            let base := freshFor [c, a] g
+            let rec absArg (t : Tm) (k : Nat) : Tm × List Tm × Nat :=
+              match t with
+              | .op2 .pair x y =>
+                let (x', xs, k) := absArg x k
+                let (y', ys, k) := absArg y k
+                (.op2 .pair x' y', xs ++ ys, k)
+              | .var _ | .lit _ => (t, [], k)
+              | _ => (.var k, [t], k + 1)
+            let (a', parts, _) := absArg a base
+            let nb := (fn.body.subst [a']).norm
+            let back (t : Tm) : Tm := parts.zipIdx.foldl (fun acc (pt, j) => acc.subst1 (base + j) pt) t
+            if let .ite c0' _ _ := nb then
+              let c0 := back c0'
+              if g.hyps.contains c0 || g.hyps.contains c0.bnot then continue
+              if g.hyps.contains c0 || g.hyps.contains c0.bnot then continue
+              let dec ← (do
+                if (← bvClose cx { g with claim := c0 }).isSome then return true
+                return (← bvClose cx { g with claim := c0.bnot }).isSome)
+              if dec then
+                let y := freshFor [c] g
+                let P := replaceT u (.var y) c
+                return .unfold false P y f a pd (← step { g with claim := P.subst1 y body })
   -- 7. split the claim
   match c with
   | .ite h c₀ (.lit (.bool true)) =>
@@ -624,13 +805,13 @@ def paramIdx (g : G) (n : String) : EM Nat :=
 measure's value as a new variable `z`, the hypothesis `m == z`, and the lemma `ih`: the claim
 wherever the measure is below `z`. -/
 def measureP (cx : Cx) (g : G) (m : Tm) (gen : List Nat) (k : G → EM Proof) : EM Proof := do
-  unless g.hyps.isEmpty do throw "induction: the goal has hypotheses (use it before `intro`)"
   let some (.bv w) := wt cx.S g.tys m | throw "induction: the measure is not a word"
   let some pd := defP cx g m | throw "induction: cannot show that the measure evaluates"
   let z := g.tys.length
-  let L := measureLaw g.tys gen g.claim m w
+  -- the goal's hypotheses stay, and the induction hypothesis holds where they hold
+  let L := measureLaw g.tys gen g.claim m w g.hyps
   let p ← k { g with lemmas := g.lemmas ++ [("ih", L)], tys := g.tys ++ [.bv w],
-                     names := g.names ++ ["measure"], hyps := [.eq m (.var z)] }
+                     names := g.names ++ ["measure"], hyps := g.hyps ++ [.eq m (.var z)] }
   return .measure m w gen pd p
 
 /-- Mutual induction on `x` with the family `fam` (its first member the goal's). -/
@@ -849,7 +1030,175 @@ partial def run (cx : Cx) (ts : List Clever.Kernel.Tactic) (g : G) : EM Proof :=
         | [], none => throw s!"the script ends with an open goal\n{g.show cx}"
         | _, _ => run cx rest g
       pure (wraps.foldr (fun w p => w p) pb)
-    | t => throw s!"`{t.render}` is not available for laws over data yet"
+    | .bv _ =>
+      unless rest.isEmpty do throw "`bv` closes the goal: nothing may follow it"
+      match ← bvClose cx g with
+      | some p => pure p
+      | none => throw s!"bv: not a claim over words the solver refutes\n{g.show cx}"
+
+/-! ## Loop invariants (SPEC-v3 §9.7)
+
+An invariant's two laws (`FromCore.InvGen`): the **step** law is proven by the invariant's
+`step` script (default `simp`); the **exit** law by induction on the loop's measure (`hi -% i`,
+or for a `while` `first ? 2^w : prev` at `w + 1` bits), here: unfold the loop function at the
+variables, split on its test, use the step law at the variables, split on the pass's answer
+(`Next`, `Brk`, `Ret`), and close each case with `simp` and the induction hypothesis (at
+`Next`) or the step law's fact. Everything is checked by the kernel; a script or a step here
+that does not hold makes the kernel refuse, never accept. -/
+
+/-- The goal of one of an invariant's laws (its script's expressions are the loop's locals). -/
+def invGoal (ig : FromCore.InvGen) (lemmas : List (String × Law)) (L : Law) : G :=
+  { lemmas, tys := L.tys, names := ig.names, hyps := L.hyps, claim := L.claim,
+    exprs := ig.names.zipIdx.map fun (n, j) => (n, .var j) }
+
+/-- Continue with `c.norm` when the normal form is a fixed point (the kernel's `norm` rule
+compares normal forms), else with `c`. -/
+def normTo (g : G) (k : G → EM Proof) : EM Proof := do
+  let c' := g.claim.norm
+  if c' != g.claim && c'.norm == c' then return .norm c' (← k { g with claim := c' })
+  k g
+
+/-- Replace `s` by `r` in the claim, from the hypothesis `s == r` at `i`. -/
+def rwHyp (g : G) (s r : Tm) (i : Nat) (k : G → EM Proof) : EM Proof := do
+  let y := freshFor [g.claim, s, r] g
+  let P := replaceT s (.var y) g.claim
+  return .rw false P y s r (.hyp i) (← k { g with claim := P.subst1 y r })
+
+/-- Replace the condition `b` by `val` in the claim, from the hypothesis `b` / `!b` at `i`. -/
+def rwCond (g : G) (b : Tm) (val : Bool) (i : Nat) (k : G → EM Proof) : EM Proof := do
+  let y := freshFor [g.claim, b] g
+  let P := replaceT b (.var y) g.claim
+  return .rwBool false val P y b (.hyp i) (← k { g with claim := P.subst1 y (.lit (.bool val)) })
+
+/-- Hypothesis `j` with the condition `b` replaced by `val` (from hypothesis `i`), normalized,
+as a new hypothesis (when its normal form is a fixed point). -/
+def cutCond (g : G) (j : Nat) (b : Tm) (val : Bool) (i : Nat) (k : G → EM Proof) : EM Proof := do
+  let some h := g.hyps[j]? | k g
+  let y := freshFor [h, b] g
+  let P := replaceT b (.var y) h
+  let raw := P.subst1 y (.lit (.bool val))
+  let t := raw.norm
+  if t.norm != t || g.hyps.contains t then return ← k g
+  return .cut t (.norm raw (.rwBool true val P y b (.hyp i) (.hyp j)))
+    (← k { g with hyps := g.hyps ++ [t] })
+
+/-- Unfold the (non-recursive) call of `f` in the claim at an argument that is simple. -/
+def unfoldCall (cx : Cx) (g : G) (f : Nat) (k : G → EM Proof) : EM Proof := do
+  let some u := (allCalls g.claim).find? fun | .call f' _ => f' == f | _ => false
+    | throw s!"invariant: no call to unfold\n{g.show cx}"
+  let .call _ a := u | throw "invariant: internal error"
+  let some fn := cx.S.fns[f]? | throw "invariant: unknown function"
+  let some pd := defP cx g a | throw s!"invariant: cannot show the argument evaluates\n{g.show cx}"
+  let y := freshFor [g.claim] g
+  let P := replaceT u (.var y) g.claim
+  return .unfold false P y f a pd (← k { g with claim := P.subst1 y (fn.body.subst [a]) })
+
+/-- The pass's answer: the step law at the variables, then one case per answer, each closed by
+`simp` (the induction hypothesis at `Next`). `ci` is the hypothesis of the loop's test. -/
+def invPassCases (cx : Cx) (ig : FromCore.InvGen) (stepIdx : Nat) (lemmas : List String) (g : G)
+    (ci : Nat) : EM Proof := do
+  let n := ig.names.length
+  let vs := (List.range n).map Tm.var
+  let some (_, stepL) := g.lemmas[stepIdx]? | throw "invariant: no step law"
+  let F := stepL.claim.subst vs
+  let pF : Proof := .inst stepIdx vs (vs.map fun _ => .simpleDef) [.hyp 0, .hyp ci]
+  let e := Tm.call ig.pass (FromCore.tupleTm vs)
+  let g1 := { g with hyps := g.hyps ++ [F] }
+  let fi := g.hyps.length
+  let some pd := defP cx g1 e | throw s!"invariant: cannot show the pass evaluates\n{g1.show cx}"
+  let some cs := cx.S.datas[ig.passData]? | throw "invariant: no pass datatype"
+  let mut ps : List Proof := []
+  for (T, kk) in cs.zipIdx do
+    let fields := spine T
+    let base := g1.tys.length
+    let tag := Tm.op1 (.tag ig.passData kk) (spineTm base T)
+    let fnames : List String := (List.range fields.length).map fun j => "pass." ++ toString j
+    let gk : G := { g1 with tys := g1.tys ++ fields, names := g1.names ++ fnames,
+                            hyps := g1.hyps ++ [Tm.eq e tag] }
+    let ei := g1.hyps.length
+    -- the step law's fact at this answer
+    let y := freshFor [F, e] gk
+    let P := replaceT e (.var y) F
+    let raw := P.subst1 y tag
+    let pRaw : Proof := .rw true P y e tag (.hyp ei) (.hyp fi)
+    let t := raw.norm
+    let (facts, wrap) : List Tm × (Proof → Proof) :=
+      if t.norm == t && t != raw then ([raw, t], fun p => .cut raw pRaw (.cut t (.norm raw (.hyp (ei + 1))) p))
+      else ([raw], fun p => .cut raw pRaw p)
+    let gk := { gk with hyps := gk.hyps ++ facts }
+    let p ← rwHyp gk e tag ei fun g2 => normTo g2 fun g3 => unfoldCall cx g3 ig.disp fun g4 =>
+      normTo g4 fun g5 => splitHyps cx g5 [g5.hyps.length - 1] fun g6 => simp cx lemmas g6
+    ps := ps ++ [wrap p]
+  return .cut F pF (.ecases e pd ps)
+
+/-- The exit law of an invariant, given the step law at `stepIdx` of the lemmas. -/
+def proveExit (cx : Cx) (lemmas : List (String × Law)) (stepIdx : Nat) (ig : FromCore.InvGen)
+    (simpLemmas : List String) : EM Proof := do
+  let n := ig.names.length
+  let vs := (List.range n).map Tm.var
+  let g0 := invGoal ig lemmas ig.exit
+  let gen := (List.range n).filter (· ≥ ig.nro)
+  measureP cx g0 ig.meas gen fun g1 => do
+    let some fn := cx.S.fns[ig.lf]? | throw "invariant: no loop function"
+    let a := FromCore.tupleTm vs
+    let y := freshFor [g1.claim] g1
+    let P := replaceT (.call ig.lf a) (.var y) g1.claim
+    let body := fn.body.subst [a]
+    let pU (k : G → EM Proof) : EM Proof := do
+      return .unfold false P y ig.lf a .simpleDef (← normTo { g1 with claim := P.subst1 y body } k)
+    let .ite c0 _ _ := fn.body | throw "invariant: the loop function is not a test"
+    let cond := (c0.subst [a]).norm
+    pU fun g2 => do
+      let some pd := boolP cx g2 cond | throw s!"invariant: cannot show the loop's test is a Boolean\n{g2.show cx}"
+      let ci := g2.hyps.length
+      -- the test holds: one pass
+      let gt := { g2 with hyps := g2.hyps ++ [cond] }
+      let pt ← rwCond gt cond true ci fun g3 => normTo g3 fun g4 => do
+        if ig.isFor then invPassCases cx ig stepIdx simpLemmas g4 ci
+        else
+          -- `while`: the guard with the test true, then cases on `first`
+          cutCond g4 1 cond true ci fun g5 => do
+            let gi := g5.hyps.length - 1
+            let first := Tm.var ig.nro
+            let prev := Tm.var (ig.nro + 1)
+            let mv := ((match fn.body with
+              | .ite _ (.op1 .snd (.op2 .pair mm _)) _ => mm
+              | _ => .lit .unit).subst [a]).norm
+            let afterSeq (g6 : G) : EM Proof := do
+              -- `seq(m, X)`: `m` evaluates (a hypothesis), so the pair's first part goes
+              let z := g6.tys.length
+              let Q := replaceT mv (.var z) g6.claim
+              let some pdm := defP cx g6 mv | throw s!"invariant: cannot show the measure evaluates\n{g6.show cx}"
+              let c' := Q.norm.subst (idSubst g6 [mv])
+              return .gnorm Q [mv] [pdm] (← normTo { g6 with claim := c' } fun g7 => invPassCases cx ig stepIdx simpLemmas g7 ci)
+            let pT ← rwCond { g5 with hyps := g5.hyps ++ [first] } first true g5.hyps.length fun g6 =>
+              cutCond g6 gi first true g5.hyps.length fun g7 => normTo g7 afterSeq
+            let pF ← rwCond { g5 with hyps := g5.hyps ++ [first.bnot] } first false g5.hyps.length fun g6 =>
+              cutCond g6 gi first false g5.hyps.length fun g7 => normTo g7 fun g8 => do
+                let lt := Tm.op2 (.cmp .ult) mv prev
+                match g8.hyps.idxOf? lt with
+                | some li => rwCond g8 lt true li fun g9 => normTo g9 afterSeq
+                | none => throw s!"invariant: no measure fact\n{g8.show cx}"
+            return .cases first .simpleDef pT pF
+      -- the test fails: the loop's answer
+      let gf := { g2 with hyps := g2.hyps ++ [cond.bnot] }
+      let pf ← rwCond gf cond false ci fun g3 => normTo g3 fun g4 => do
+        if ig.isFor && !ig.hasBrk then
+          let eqT := Tm.eq ig.hiT (.var ig.nro)
+          match ← bvClose cx { g4 with claim := eqT } with
+          | some pe => return .cut eqT pe (← simp cx simpLemmas { g4 with hyps := g4.hyps ++ [eqT] })
+          | none => throw s!"invariant: cannot show i == hi at the exit\n{g4.show cx}"
+        else simp cx simpLemmas g4
+      return .cases cond pd pt pf
+
+/-- The step law's proof, by the invariant's `step` script (default `simp`). -/
+def proveStep (cx : Cx) (lemmas : List (String × Law)) (ig : FromCore.InvGen) : EM Proof := do
+  let ts ← match ig.step? with
+    | none => pure [Clever.Kernel.Tactic.simp []]
+    | some t => match Clever.Kernel.parseScript t with
+      | .ok ts => pure ts
+      | .error e => throw e
+  run cx ts (invGoal ig lemmas ig.step)
 
 /-! ## Proofs nobody wrote -/
 
@@ -871,7 +1220,8 @@ def autoProve (cx : Cx) (lemmas : List (String × Law)) (L : Law) (names : List 
 /-- The totality lemmas the kernel accepts, for the functions of the signature (callees
 first; two rounds, so that a function may use the totality of one translated after it). -/
 def autoTotals (cx : Cx) : IO (List (String × Law)) := do
-  -- no solver here: totality is structural
+  -- no solver here: totality is structural (the bounds lemmas below use it)
+  let bvSolver := cx.bv
   let cx := { cx with bv := fun _ => pure none }
   let mut out : List (String × Law) := []
   let mut done : List Nat := []
@@ -884,6 +1234,42 @@ def autoTotals (cx : Cx) : IO (List (String × Law)) := do
         if checkLaw cx.S (out.map (·.2)) L p then
           out := out ++ [((cx.fnNames[f]?).getD s!"f{f}" ++ ".total", L)]
           done := f :: done
+  -- in bounds, an element read evaluates: `i < len(xs) → get(xs, i)` (by induction on `xs`,
+  -- the index generalized), then the same with the bound a hypothesis (`defP` uses it)
+  for (fn, f) in cx.S.fns.zipIdx do
+    let some nm := cx.fnNames[f]? | continue
+    if !nm.startsWith "$get" then continue
+    let .pair (.data d) (.bv 64) := fn.arg | continue
+    let some lenF := cx.fnNames.idxOf? s!"$len{d}" | continue
+    if lenF ≥ cx.S.fns.length then continue
+    let cond := Tm.op2 (.cmp .ult) (.var 1) (.call lenF (.var 0))
+    let dget := Tm.defined (.call f (.op2 .pair (.var 0) (.var 1)))
+    let L0 : Law := { tys := [.data d, .bv 64], claim := .ite cond dget .tt }
+    let g : G := { lemmas := out, tys := L0.tys, names := ["xs", "i"], hyps := [], claim := L0.claim }
+    let cxb := { cx with bv := bvSolver }
+    -- per constructor: on `Cons`, the index zero or not first
+    let byCase (g' : G) : EM Proof := do
+      if g'.tys.length ≤ 2 then return ← simp cxb [] g' 80
+      let z := Tm.eq (.var 1) (.bvLit 64 0)
+      -- the bound a hypothesis first, so that the induction hypothesis's premise follows
+      unfoldCall cxb g' lenF fun g1 => normTo g1 fun g1 => do
+        let .ite h c₀ (.lit (.bool true)) := g1.claim | throw "inbounds: not an implication"
+        let some ph := boolP cxb g1 h | throw "inbounds: the bound is not a Boolean"
+        let g2 := { g1 with hyps := g1.hyps ++ [h], claim := c₀ }
+        let pt ← simp cxb [] { g2 with hyps := g2.hyps ++ [z] } 80
+        let pf ← simp cxb [] { g2 with hyps := g2.hyps ++ [z.bnot] } 80
+        return .intro ph (.cases z .simpleDef pt pf)
+    let r ← (inductP cxb g 0 [1] true byCase).run
+    if let .error m := r then
+      if (← IO.getEnv "CLEVER_KERNEL_DEBUG").isSome then IO.eprintln s!"inbounds {nm}: {m}"
+    if let .ok p := r then
+      if !checkLaw cx.S (out.map (·.2)) L0 p then
+        if (← IO.getEnv "CLEVER_KERNEL_DEBUG").isSome then IO.eprintln s!"inbounds {nm}: kernel rejected"
+      if checkLaw cx.S (out.map (·.2)) L0 p then
+        out := out ++ [(nm ++ ".inbounds0", L0)]
+        let L1 : Law := { tys := L0.tys, hyps := [cond], claim := dget }
+        let p1 : Proof := .mp cond (.inst (out.length - 1) [.var 0, .var 1] [.simpleDef, .simpleDef] []) (.hyp 0)
+        if checkLaw cx.S (out.map (·.2)) L1 p1 then out := out ++ [(nm ++ ".inbounds", L1)]
   -- functions of one enum argument that call each other through another enum (a tree and a
   -- forest): mutual induction, with the totality of one function of each other enum
   for (fn, f) in (cx.S.fns.zipIdx).reverse do

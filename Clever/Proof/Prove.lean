@@ -404,9 +404,15 @@ def kernelEntries (src : String) (core : Core.Program) (entries : List Entry)
   -- the data kernel (SPEC-v3 §9.3 K1): the laws outside the word fragment, in one signature,
   -- with the expressions the scripts name (`recExprsOf`)
   let (core', helpers) ← recScriptExprs src core scripts
-  let (recSig, recRes, recFns, recExprRes) := Kernel.Rec.FromCore.lawsAndExprs core'
+  -- the `ensures` clauses with Clever proofs, as laws over data too (the word kernel takes
+  -- the ones it can state)
+  let recEns := core'.funcs.flatMap fun f => (f.ensures.zipIdx.filter fun (e, _) =>
+      match Kernel.route e.proof with
+      | .ok (.clever _) => true
+      | _ => false).map fun (_, k) => (f.name, k)
+  let (recSig, recRes, recFns, recExprRes, recInvs, invRefused) := Kernel.Rec.FromCore.lawsAndExprsInv core'
     (core'.laws.filter fun l => !l.name.startsWith recExprPrefix)
-    (helpers.filterMap fun (_, _, h) => core'.findLaw? h)
+    (helpers.filterMap fun (_, _, h) => core'.findLaw? h) recEns
   let recExprsOf (n : String) : List (String × Kernel.Rec.Tm) :=
     helpers.filterMap fun (ln, e, h) =>
       if ln != n then none else
@@ -418,9 +424,10 @@ def kernelEntries (src : String) (core : Core.Program) (entries : List Entry)
     let (r, _, _, cert) ← Tactic.proveBV t 20 none
     pure (if r.isOk then cert else none)
   let recCx := { Tactic.Rec.mkCx recSig recFns recBV with
-    stmts := recRes.filterMap fun (n, r) => match r with
+    stmts := recRes.filterMap (fun (n, r) => match r with
       | .ok rl => some (n, rl)
-      | .error _ => none }
+      | .error _ => none)
+    invs := recInvs }
   let recLaw? (n : String) : Option Kernel.Rec.FromCore.RLaw :=
     match recRes.lookup n with
     | some (.ok r) => some r
@@ -429,6 +436,8 @@ def kernelEntries (src : String) (core : Core.Program) (entries : List Entry)
   -- argument, then the laws of derived instances over enums (`Eq.reflexive<E>`, ..)
   let mut recCtx : Array (String × Kernel.Rec.Law) := #[]
   if recSigOk then recCtx := (← Tactic.Rec.autoTotals recCx).toArray
+  if (← IO.getEnv "CLEVER_KERNEL_TIMES").isSome then
+    IO.eprintln s!"kernel: automatic lemmas: {", ".intercalate (recCtx.toList.map (·.1))}"
   if recSigOk then
     for e in entries do
       if e.kind == "law" && (proofTextOf core e).isNone && e.name.contains '<' then
@@ -442,7 +451,56 @@ def kernelEntries (src : String) (core : Core.Program) (entries : List Entry)
     if used.contains e.name && !names.contains e.name && e.status == "proven" then
       if let .ok kl := kernelLaw core e then ctx := ctx.push (e.name, kl)
       if let some r := recLaw? e.name then recCtx := recCtx.push (e.name, r.law)
-  for n in order do
+  -- loop invariants (SPEC-v3 §9.7): each is proven before the first law in `order` that is
+  -- not a law its scripts name, so that the laws after it can use its exit law
+  let invKey (ig : Kernel.Rec.FromCore.InvGen) : String :=
+    "sha256:" ++ Sha256.hexOfString ("\x00".intercalate
+      ["clever-invariant-v1", src, ig.name, (ig.start?.getD ""), (ig.step?.getD "")])
+  let invDeps (ig : Kernel.Rec.FromCore.InvGen) : List String :=
+    ([ig.start?, ig.step?].filterMap id).flatMap fun t =>
+      match Kernel.parseScript t with
+      | .ok ts => Kernel.scriptLaws ts
+      | .error _ => []
+  let mut invOut : Array Entry := #[]
+  for (nm, why) in invRefused do
+    let fe : Entry := { name := nm, kind := "invariant", function := some ((nm.splitOn ".invariant.").headD nm),
+                        key := "sha256:" ++ Sha256.hexOfString (src ++ nm), status := "failed", message := why }
+    invOut := invOut.push fe
+  let mut invPending := if recSigOk then recInvs else []
+  for n in order ++ [""] do
+    -- the invariants whose scripts' laws are done (all of them before the end)
+    let ready := invPending.filter fun ig => n == "" || !(invDeps ig).contains n
+    invPending := invPending.filter fun ig => !(ready.any (·.name == ig.name))
+    for ig in ready do
+      let fail (msg : String) : Entry :=
+        { name := ig.name, kind := "invariant", function := some ig.fname,
+          key := invKey ig, status := "failed", message := msg }
+      let t0 ← IO.monoMsNow
+      match ← (Tactic.Rec.proveStep recCx recCtx.toList ig).run with
+      | .error m => invOut := invOut.push (fail s!"step: {m}")
+      | .ok ps =>
+        if !Kernel.Rec.checkLaw recSig (recCtx.toList.map (·.2)) ig.step ps then
+          invOut := invOut.push (fail "step: the kernel rejected the proof")
+        else
+          let stepName := ig.name ++ ".step"
+          let ctx1 := recCtx.toList ++ [(stepName, ig.step)]
+          match ← (Tactic.Rec.proveExit recCx ctx1 recCtx.size ig []).run with
+          | .error m => invOut := invOut.push (fail s!"exit: {m}")
+          | .ok pe =>
+            if !Kernel.Rec.checkLaw recSig (ctx1.map (·.2)) ig.exit pe then
+              invOut := invOut.push (fail "exit: the kernel rejected the proof")
+            else
+              recCtx := recCtx.push (stepName, ig.step) |>.push (ig.name, ig.exit)
+              let t1 ← IO.monoMsNow
+              if (← IO.getEnv "CLEVER_KERNEL_TIMES").isSome then
+                IO.eprintln s!"kernel: {ig.name}: invariant proven in {t1 - t0} ms"
+              let lem := invDeps ig
+              let ok : Entry :=
+                { name := ig.name, kind := "invariant", function := some ig.fname,
+                  key := invKey ig, status := kernelStatus,
+                  message := "invariant (data)" ++ (if lem.isEmpty then "" else s!"; uses {", ".intercalate lem}") }
+              invOut := invOut.push ok
+    if n == "" then continue
     let some e := entries.find? (·.name == n) | continue
     let some ts := scripts.lookup n | continue
     match kernelLaw core e with
@@ -515,7 +573,7 @@ def kernelEntries (src : String) (core : Core.Program) (entries : List Entry)
           let msg := (if ts == [.bv 60] || (ts.length == 1 && match ts with | [.bv _] => true | _ => false)
             then "bv" else "script") ++ (if lem.isEmpty then "" else s!"; uses {", ".intercalate lem}")
           out := out.insert n { e with status := kernelStatus, axioms := [], message := msg }
-  pure (entries.map fun e => (out.get? e.name).getD e)
+  pure (entries.map (fun e => (out.get? e.name).getD e) ++ invOut.toList)
 
 def describe (e : Entry) : String :=
   let key := s!"[{e.key.take 19}…"

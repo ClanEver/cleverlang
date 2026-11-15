@@ -939,6 +939,10 @@ structure FState where
   bindLabels : List (String × Labels) := []
   /-- The loops around the current statement, innermost first (`break`, SPEC-v2 §5.1). -/
   loops : List LoopKind := []
+  /-- The `invariant` clauses of the function's loops as parsed, by loop position, and those
+  elaborated so far (SPEC-v3 §9.7). -/
+  invsAst : List (Pos × Syntax.LoopInv) := []
+  invsOut : List LoopInv := []
   /-- Elaborating the body of a `const fun` (v2 §3.1, SPEC-v3 §16.9.3). -/
   inConstFun : Bool := false
   /-- Smart casts in force, by unique name (SPEC-v3 §1.2). -/
@@ -2677,12 +2681,12 @@ partial def elabFunc (d : Syntax.FunDecl) : ElabM Unit := do
   if d.isExtern && d.isExport then
     throwAt d.pos s!"function `{d.name}` cannot be both `extern` and `export`"
   if d.isSuspend then checkSuspendDecl d
-  let (body, ret, calls, bindLabels) ← withFState
+  let (body, ret, calls, bindLabels, loopInvs) ← withFState
       { ctx := .func, ret := retAnn, inConstFun := d.isConst, inPartial := d.isPartial,
         inComptime := d.isComptime, fname := d.name, inSuspend := d.isSuspend,
         capMember := if d.isExtern then none else d.capOf, inUnsafe := d.isUnsafe,
         paramLabels := params.map fun q => (q.name, q.labels),
-        fnParams := (tpl.map (·.binds)).getD [] } do
+        fnParams := (tpl.map (·.binds)).getD [], invsAst := d.loopInvs } do
     for q in params do
       let _ ← bindLocal q.pos q.name q.ty (.param q.mode)
     -- a capability parameter taken by value is owned: it is rebound as a `var`, so it may be
@@ -2698,7 +2702,7 @@ partial def elabFunc (d : Syntax.FunDecl) : ElabM Unit := do
         | .block t ss r => .block t (capLets ++ ss) r
         | b => .block b.ty capLets b
     let r ← (do match d.body with
-    | .none => pure (none, retAnn.getD .unit, [], [])
+    | .none => pure (none, retAnn.getD .unit, [], [], [])
     | .expr e =>
       let b ← withTupleOk true (elabExpr e retAnn)
       let r := retAnn.getD b.ty
@@ -2707,13 +2711,13 @@ partial def elabFunc (d : Syntax.FunDecl) : ElabM Unit := do
         | .unreachable _ => b
         | .block _ _ (.unreachable _) => b
         | _ => if divE b then .block r [.expr e.pos b] (.unreachable r) else b
-      pure (some b, r, (← get).f.calls, (← get).f.bindLabels)
+      pure (some b, r, (← get).f.calls, (← get).f.bindLabels, (← get).f.invsOut)
     | .block p ss =>
       let r := retAnn.getD .unit
       let b ← withTupleOk true (elabBlock p ss (some r))
-      pure (some b, r, (← get).f.calls, (← get).f.bindLabels))
-    let (b, r, cs, bl) := r
-    pure (wrap b, r, cs, bl)
+      pure (some b, r, (← get).f.calls, (← get).f.bindLabels, (← get).f.invsOut))
+    let (b, r, cs, bl, invs) := r
+    pure (wrap b, r, cs, bl, invs)
   -- an inferred result type is subject to the same rules as a written one
   if retAnn.isNone then checkTyUse d.pos (.result host) ret
   -- contracts (v1 §6): clauses over the parameters, elaborated in a scope of their own
@@ -2776,7 +2780,7 @@ partial def elabFunc (d : Syntax.FunDecl) : ElabM Unit := do
       (q.pos, q.name, q.default, prm))
   let fn : Func := { pos := d.pos, name := d.name, params, ret, body,
                      isExport := d.isExport, isExtern := d.isExtern, isInline := d.isInline,
-                     hw := d.hw, requires, ensures, bindLabels, decreases, tparams,
+                     hw := d.hw, requires, ensures, loopInvs, bindLabels, decreases, tparams,
                      isPartial := d.isPartial, isKernel := d.isKernel, isSuspend := d.isSuspend,
                      noabort := d.noabort, noabortStrict := d.noabortStrict,
                      isPure := d.isPure, models := d.models.map (·.2), comptime := d.isComptime,
@@ -7923,6 +7927,16 @@ partial def elabValTuple (p : Pos) (pats : List (Option String)) (init : Syntax.
       | none => names := names ++ [(none, t)]
     pure [.letTuple p names init']
 
+/-- The `invariant` clause of the loop at `p`, if it has one (SPEC-v3 §9.7): a `Bool` over the
+locals in scope here (the loop variable bound), recorded for `Func.loopInvs`. -/
+partial def elabLoopInv (p : Pos) : ElabM Unit := do
+  let some (_, li) := (← get).f.invsAst.find? (·.1 == p) | return
+  let ce ← elabExpr li.claim (some .bool)
+  if writesAnyE ce then throwAt li.claim.pos "a loop invariant cannot assign or pass `&mut` arguments"
+  let inv : LoopInv := { pos := p, claim := ce, text := exprText li.claim, start := li.start,
+                         step := li.step, proofPos := li.proofPos }
+  modifyF fun f => { f with invsOut := f.invsOut.filter (·.pos != p) ++ [inv] }
+
 partial def elabStmt (s : Syntax.Stmt) : ElabM (List Stmt) := withTupleOk false do
   match s with
   | .valTuple p pats (.call cp "par" args) => do
@@ -8139,6 +8153,7 @@ partial def elabStmt (s : Syntax.Stmt) : ElabM (List Stmt) := withTupleOk false 
     pushScope
     let l ← bindLocal p n lo'.ty .forVar
     setRange l.uname ⟨min rl.lo (rh.hi - 1), rh.hi - 1⟩
+    elabLoopInv p
     pushScope
     let body' ← inLoop .seq (elabStmtList body)
     popScope
@@ -8149,6 +8164,8 @@ partial def elabStmt (s : Syntax.Stmt) : ElabM (List Stmt) := withTupleOk false 
     unless (← get).f.inPartial do
       throwAt p "a `while` loop needs a termination measure: `while (c) decreases (m) { ... }`, where `m` is an unsigned integer that every iteration makes smaller (or declare the function `partial fun`, which may diverge)"
     let c' ← elabExpr c (some .bool)
+    if (← get).f.invsAst.any (·.1 == p) then
+      throwAt p "an `invariant` needs a loop that ends: `while (c) invariant (e) decreases (m) { .. }`"
     pushScope
     let body' ← inLoop .seq (elabStmtList body)
     popScope
@@ -8163,6 +8180,7 @@ partial def elabStmt (s : Syntax.Stmt) : ElabM (List Stmt) := withTupleOk false 
       throwAt m.pos "the `decreases` measure must be U8, U16, U32 or U64, found U128 (the Lean model bounds a loop by 2^w + 1 iterations)"
     | .uint _ => pure ()
     | t => throwAt m.pos s!"the `decreases` measure must be an unsigned integer (U8, U16, U32 or U64), found {t}"
+    elabLoopInv p
     pushScope
     let body' ← inLoop .seq (elabStmtList body)
     popScope

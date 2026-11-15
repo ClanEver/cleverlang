@@ -698,21 +698,24 @@ theorem typed_prefix {S : Sig} {A : Env} {Γ Γ' : List Ty} (h : Typed S A (Γ +
     Typed S A Γ := fun i T hT =>
   h i T (by rw [List.getElem?_append_left (List.getElem?_eq_some_iff.mp hT).1]; exact hT)
 
-theorem valid_measure {S : Sig} (hS : S.ok = true) {Δ : List Law} {Γ : List Ty} {c m : Tm}
+theorem valid_measure {S : Sig} (hS : S.ok = true) {Δ : List Law} {Γ : List Ty} {H : List Tm}
+    {c m : Tm}
     {w : Nat} {G : List Nat} (hG : ∀ i ∈ G, i < Γ.length)
     (hΔ : ∀ L ∈ Δ, ∀ i ∈ L.rigid, i ∉ G ∧ i < Γ.length)
+    (hHb : ∀ h ∈ H, h.varBound ≤ Γ.length)
     (hc : c.varBound ≤ Γ.length) (hm : m.varBound ≤ Γ.length) (hw : wt S Γ m = some (.bv w))
-    (hd : Goal.Valid S ⟨Δ, Γ, [], m.defined⟩)
-    (hp : Goal.Valid S ⟨Δ ++ [measureLaw Γ G c m w], Γ ++ [.bv w], [.eq m (.var Γ.length)], c⟩) :
-    Goal.Valid S ⟨Δ, Γ, [], c⟩ := by
-  intro B0 hB0 hΔ0 _
+    (hd : Goal.Valid S ⟨Δ, Γ, H, m.defined⟩)
+    (hp : Goal.Valid S ⟨Δ ++ [measureLaw Γ G c m w H], Γ ++ [.bv w], H ++ [.eq m (.var Γ.length)], c⟩) :
+    Goal.Valid S ⟨Δ, Γ, H, c⟩ := by
+  intro B0 hB0 hΔ0 hH0
   have key : ∀ n, ∀ B, Typed S B Γ → (∀ i, i < Γ.length → i ∉ G → B i = B0 i) →
+      (∀ h ∈ H, Holds S B h) →
       ∀ v : BitVec w, (∃ k, den S k B m = .ok (.bv w v)) → v.toNat < n → Holds S B c := by
     intro n
     induction n with
-    | zero => intro B _ _ v _ h; omega
+    | zero => intro B _ _ _ v _ h; omega
     | succ n ih =>
-      intro B hB hagree v ⟨k, hk⟩ hv
+      intro B hB hagree hHB v ⟨k, hk⟩ hv
       let B' : Env := fun i => if i = Γ.length then .bv w v else B i
       have hin : ∀ i, i < Γ.length → B' i = B i := fun i hi => by
         simp only [B', show i ≠ Γ.length by omega, ite_false]
@@ -731,15 +734,18 @@ theorem valid_measure {S : Sig} (hS : S.ok = true) {Δ : List Law} {Γ : List Ty
           rw [hz]; exact .bv w v
       have hmB' : ∀ j, den S j B' m = den S j B m := fun j =>
         den_congr S j B' B m (fun i hi => hin i (by omega))
-      have hH : ∀ h ∈ [Tm.eq m (.var Γ.length)], Holds S B' h := by
+      have hH : ∀ h ∈ H ++ [Tm.eq m (.var Γ.length)], Holds S B' h := by
         intro h hh
+        rcases List.mem_append.mp hh with hh | hh
+        · obtain ⟨j, hj⟩ := hHB h hh
+          exact ⟨j, by rw [den_congr S j B' B h (fun i hi => hin i (by have := hHb h hh; omega))]; exact hj⟩
         simp only [List.mem_cons, List.not_mem_nil, or_false] at hh
         subst hh
         have := hmB' k
         rw [hk] at this
         simp only [den] at this
         exact ⟨k, by simp [Tm.eq, den, denWith, this, hz, Res.bind, Op2.eval, Res.ofOption]⟩
-      have hΔ' : ∀ L ∈ Δ ++ [measureLaw Γ G c m w], L.HoldsAt S B' := by
+      have hΔ' : ∀ L ∈ Δ ++ [measureLaw Γ G c m w H], L.HoldsAt S B' := by
         intro L hL
         rcases List.mem_append.mp hL with hL | hL
         · intro A hA hrig hh
@@ -750,7 +756,7 @@ theorem valid_measure {S : Sig} (hS : S.ok = true) {Δ : List Law} {Γ : List Ty
         · simp only [List.mem_cons, List.not_mem_nil, or_false] at hL
           subst hL
           intro A hA hrig hh
-          have hrigMem : ∀ i, i ≤ Γ.length → i ∉ G → i ∈ (measureLaw Γ G c m w).rigid := by
+          have hrigMem : ∀ i, i ≤ Γ.length → i ∉ G → i ∈ (measureLaw Γ G c m w H).rigid := by
             intro i hi hiG
             simp only [measureLaw, List.mem_filter, List.mem_range, List.contains_eq_mem,
               Bool.not_eq_true', decide_eq_false_iff_not]
@@ -760,15 +766,15 @@ theorem valid_measure {S : Sig} (hS : S.ok = true) {Δ : List Law} {Γ : List Ty
             rw [hrig _ (hrigMem _ (Nat.le_refl _) hzG)]; exact hz
           have hult := hh (.op2 (.cmp .ult) m (.var Γ.length)) (by simp [measureLaw])
           obtain ⟨u, hu, hlt⟩ := holds_ult_inv (w := w) (v := v) (fun j => by simp [den, denWith, hAz]) hult
-          refine ih A (typed_prefix hA) (fun i hi hiG => ?_) u hu (by omega)
+          refine ih A (typed_prefix hA) (fun i hi hiG => ?_) (fun h hh' => hh h (by simp only [measureLaw]; exact List.mem_append_left _ hh')) u hu (by omega)
           rw [hrig i (hrigMem i (by omega) hiG), hin i hi]
           exact hagree i hi hiG
       obtain ⟨n0, h0⟩ := hp B' hB' hΔ' hH
       exact ⟨n0, by rw [← den_congr S n0 B' B c (fun i hi => hin i (by omega))]; exact h0⟩
-  obtain ⟨u, ⟨n, hn⟩, _⟩ := holds_eq_inv (hd B0 hB0 hΔ0 (by simp))
+  obtain ⟨u, ⟨n, hn⟩, _⟩ := holds_eq_inv (hd B0 hB0 hΔ0 hH0)
   have hu := den_pres S hS hB0 hw hn
   cases hu with
-  | bv _ v => exact key (v.toNat + 1) B0 hB0 (fun _ _ _ => rfl) v ⟨n, hn⟩ (by omega)
+  | bv _ v => exact key (v.toNat + 1) B0 hB0 (fun _ _ _ => rfl) hH0 v ⟨n, hn⟩ (by omega)
 
 /-! ## Mutual induction -/
 
@@ -1127,8 +1133,7 @@ theorem check_sound (S : Sig) (hS : S.ok = true) : ∀ (p : Proof) (Δ : List La
     simp only [check, Bool.and_eq_true, decide_eq_true_eq, List.all_eq_true, List.isEmpty_iff,
       List.contains_eq_mem] at h
     obtain ⟨⟨⟨⟨⟨⟨⟨hH, hG⟩, hΔ⟩, hc⟩, hm⟩, hw⟩, hd⟩, hp⟩ := h
-    subst hH
-    refine valid_measure hS hG ?_ hc hm hw (check_sound S hS pd _ _ _ _ hd)
+    refine valid_measure hS hG ?_ hH hc hm hw (check_sound S hS pd _ _ _ _ hd)
       (check_sound S hS p _ _ _ _ hp)
     intro L hL i hi
     have := hΔ L hL i hi

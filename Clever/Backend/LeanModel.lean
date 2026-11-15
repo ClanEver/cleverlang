@@ -1680,7 +1680,11 @@ def emitMeasure (env : Env) (f : Func) : Except String String := do
 /-- Emit one function; a recursive one ends with its termination proof (SPEC-v3 §3.7):
 `termination_by` its measure, `decreasing_by` the `_hrec` hypothesis of each guarded call. -/
 def emitFunc (env : Env) (f : Func) : Except String String := do
-  let body ← emitFuncBody env f
+  -- loop invariants (SPEC-v3 §9.7) are erased: a comment, the Clever kernel proves them
+  let invs := String.join (f.loopInvs.map fun li =>
+    let t := (li.text.replace "\n" " ").replace "-/" "- /"
+    s!"-- Clever loop invariant (loop at {li.pos.line}:{li.pos.col}, erased; proven by the Clever kernel, SPEC-v3 §9.7): {t}\n")
+  let body := invs ++ (← emitFuncBody env f)
   if f.recGroup.isEmpty || f.body.isNone then return body
   -- every recursive call may have become the trap (fixed arguments): not recursive in Lean
   if (body.splitOn "_hrec :").length ≤ 1 then return body

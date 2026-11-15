@@ -244,7 +244,10 @@ def renameDecl (env : Env) : Decl → M Decl
     let ensures ← d.ensures.mapM fun e => do
       let claim ← renameE ens e.claim
       return { e with claim }
-    return .func { d with name := env.pfx ++ d.name, params, ret, body, requires, ensures }
+    let invEnv := inner.bind (match d.body with | .block _ ss => Syntax.stmtNames ss | _ => [])
+    let loopInvs ← d.loopInvs.mapM fun (lp, li) => do
+      return (lp, { li with claim := ← renameE invEnv li.claim })
+    return .func { d with name := env.pfx ++ d.name, params, ret, body, requires, ensures, loopInvs }
   | .law d => do
     let inner := env.bind (d.params.map (·.name))
     let params ← d.params.mapM (renameParam env)
