@@ -1,0 +1,5 @@
+// A heap element has no zero value (SPEC-v3 §2.13).
+export fun f(n: U64): U64 {
+  val b = Buf<String>.zeros(n)
+  b.len
+}

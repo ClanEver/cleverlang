@@ -638,9 +638,29 @@ def DropItem.shift (k : Nat) : DropItem → DropItem
   | .enm o t => .enm (o + k) t
   | .cell o t => .cell (o + k) t
 
-/-- The drop items of a value of type `t` (empty for a value with no heap part). -/
+/-- A heap value of any kind with a drop of its own (SPEC-v3 §2.3): a handle, a record or
+an enum holding one. Used to decide whether the elements of a `Buf` are heap values. -/
+partial def RecordEnv.holdsHeap (env : RecordEnv) (t : Ty) : Bool :=
+  t.isHeap || env.isHeapEnum t || !(env.handleOffsets t).isEmpty ||
+    (match t with
+     | .record n => match env.find? n with
+       | some d => !d.isEnum && d.fields.any fun f => env.holdsHeap f.ty
+       | none => false
+     | _ => false)
+
+/-- A `Buf<E>` whose elements are heap values (SPEC-v3 §2.13): dropping its last reference
+drops every element, and a copy made for uniqueness shares them, so its drop is a generated
+function (`Flow/HeapEnum.lean`), like a heap enum's. -/
+def RecordEnv.isHeapBuf (env : RecordEnv) (t : Ty) : Bool :=
+  match t with
+  | .buf e => env.holdsHeap e
+  | _ => false
+
+/-- The drop items of a value of type `t` (empty for a value with no heap part). A `Buf` of
+heap elements is dropped by its generated function (an `enm` item). -/
 partial def RecordEnv.dropItems (env : RecordEnv) (t : Ty) : List DropItem :=
-  if t.isHeap then [.handle 0]
+  if env.isHeapBuf t then [.enm 0 t]
+  else if t.isHeap then [.handle 0]
   else if env.isHeapEnum t then [.enm 0 t]
   else match t with
     | .record n => match env.find? n with

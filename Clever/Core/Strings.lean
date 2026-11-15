@@ -1,4 +1,5 @@
 import Clever.Core.Mono
+import Clever.Core.MapGen
 
 /-!
 # Clever.Core.Strings — `String` after elaboration (SPEC-v3 §2.2, §2.7; owner `bytes`)
@@ -19,7 +20,11 @@ namespace Clever.Core.Strings
 
 /-- `Ty.str` replaced by `Bytes`, inside any type. -/
 partial def eraseTy : Ty → Ty
-  | .str | .adt "std$Map" _ | .adt "std$Set" _ => .buf .u8
+  -- a wide map (SPEC-v3 §2.13) is its record
+  | .adt "std$Map" [k, v] =>
+    if MapGen.wide (MapGen.tyText v) then .record (MapGen.wideRec (toString k) (MapGen.tyText v))
+    else .buf .u8
+  | .str | .adt "std$Set" _ => .buf .u8
   | .array e n => .array (eraseTy e) n
   | .slice e => .slice (eraseTy e)
   | .tuple ts => .tuple (ts.map eraseTy)

@@ -1280,6 +1280,130 @@ record field cannot be destructured yet; smart-cast payload variants neither). N
 | B3 | `Map`, `Set` (after poly P2), `String` and templates |
 | B4 | yield accessors (after poly P4), `Show` formatting |
 
+Status of heap elements (2026-11-15, stream `std-containers`): **built**, see §2.13. `Buf<T>`
+now holds records, enums (`T?` and `Result` included), fixed arrays and heap values (`String`,
+`Bytes`, `Buf<U>`, `Map`, records holding them), and `Map<K, V>` takes any value type except
+an optional one, on interp, interp-spec, C, wasm-c, JS and the Lean model. What is still not
+built is listed at the end of §2.13.
+
+### 2.13 Containers of any element type (stream `std-containers`, 2026-11-15)
+
+`Buf<T>` takes any value type `T` except a slice, a bare tuple, `Unit` and (as before) a
+capability or `Secret`; `Map<K, V>` takes any value type `V` except an optional one. Tuples
+cannot be type arguments (§16.9.1): a `Buf` of pairs is a `Buf` of a record.
+
+**Layout.** Elements are inline, `sizeOf(T)` bytes each (`Ty.sizeOf`, §1.3 for enums; a
+handle is an 8-byte slot), after the 32-byte header of §2.4, so the growth policy, `reserve`
+and the accounting of §2.4 are unchanged, with `esz = max(1, sizeOf(T))` and the minimum
+capacity `⌈32 / esz⌉`. `Buf<P>` for a 24-byte record is an array of 24-byte records; a
+`Buf<String>` an array of handles.
+
+**Rules for heap elements** (`T` is a heap type, §2.3; `RecordEnv.holdsHeap`):
+
+- `b.push(x)` moves `x` in; `b[i] = x` drops the old element after the new value is made
+  (the block is made unique first); `pop()`, `removeAt(i)`, `swapRemove(i)` move the element
+  out; `truncate`, `clear` and a shrinking `resize` drop the removed elements, in index
+  order, before the next allocation; `resize(n, fill)` moves `fill` into the first new
+  element and shares it into the others (no growth: `fill` is dropped).
+- `b[i]` is a place, like a heap field (§2.3): `b[i].len`, `b[i].share()`, `&b[i]` and
+  `&mut b[i]` arguments, `b[i].push(..)` on a `Buf` of buffers (the outer block made unique
+  first), `b[i][j] = v`, `b[i] == s`, `"${b[i]}"`, `b[i].utf8`. Reading it as a value in user
+  code is the error ``cannot move an element of type T out of `b`; share it (`b[i].share()`),
+  borrow it (`&b[i]`), or take it out (`pop()`, `removeAt(i)`, `swapRemove(i)`)``
+  (`Core/Moves.lean`). `get(i)` and `for (x in b)` give second references (dropped with
+  their binding), `copyRange`, `append` and `toBuf` share the copied elements.
+  `Buf<T>.zeros(n)` is an error (a heap value has no zero bytes).
+- **Generic code reads elements by sharing.** In an instance of a generic function or a
+  copy of a generic template (`Func.instOf`, `Func.genericBody`), `val x = b[i]` with a heap
+  `T` is a second reference (`clv$buf$share` of each handle), so the algorithms of
+  `lib/std/collections.clv`, written once over `T`, are correct for every `T`: a copy is a
+  share, an overwrite a drop. Their cost is reference-count traffic, not copies.
+- **Drop.** The last reference to a `Buf` of heap elements drops every element and then
+  frees the block: the generated function `clv$hrel$i` of the type (`Flow/HeapEnum.lean`, the
+  family of the heap enums of §1.7), a loop over the elements releasing each one's handles
+  into the drop worklist, so nesting costs no real stack per element (a `Buf<Buf<String>>`
+  of 10^5 elements included). A reference that is not the last one only decrements `rc`.
+- **Copy-on-write.** `reserve` of a shared block (`rc ≠ 1` or immortal) copies the element
+  bytes and then gives every heap part of every copied element a second reference
+  (`clv$eshare$i`); growth of a unique block moves the elements (the old block is freed
+  without dropping them). Every `&mut` view of §2.3 goes through `reserve`, so a write to one
+  reference never shows through another, at any nesting depth.
+
+**Map of any value** (`Core/MapGen.lean`). A value of a type the tree does not store inline
+(anything but `U8`..`U64` and `Bool`: records, enums, `U128`, signed integers, floats, heap
+values) makes a *wide* map: the generated record
+`clvMapW_K_V_R(val t: Bytes, val v: Buf<V?>, val f: Buf<U64>)`, where `t` is the B+tree of
+`Map<K, U64>` (§17.1) from each key to the index of its value in `v`, and `f` lists the free
+slots (`null`) of `v`. `Core/Strings.lean` erases `Map<K, V>` to that record, so its moves,
+drops, `share()` (O(1): three counts) and copy-on-write are a heap record's; dropping a map
+drops its values. `get` gives a second reference; `set` of an existing key drops the old
+value; `remove` moves the value out and frees its slot for reuse (a map emptied by removals
+releases `v` and `f`, so it is the empty map again); `update(k) { v -> .. }` lends the value
+as `&mut V` (it is taken out of its slot, so it is unique, and put back); iteration is in key
+order and binds each value as a second reference. Costs are §17.1's plus one indexed access;
+a slot is `sizeOf(V?)` bytes. Keys are still `U8`..`U64`, `Bool`, `Bytes` and `String`.
+
+**`Eq` and `Ord` of text** (`Clever/Prelude/ord_text.clv`): `String` and `Bytes` implement
+`Eq` and `Ord` (bytewise, codepoint order for `String`), so `Buf<String>` sorts, searches and
+deduplicates through `collections.clv`. The impls are appended to a program that names
+`String` or `Bytes` as a type argument; their trait laws are tested, not proven. `==` and
+`<` on two buffers (§2.2) take elements with an `Eq` / `Ord` impl (records, enums, text).
+
+**`collections.clv` (§17.4) generalised** with minimal changes: the `less`, `keep` lambdas
+take borrowed elements (`(&T, &T) -> Bool`, `(&T) -> Bool`; existing calls are unchanged),
+`lowerBound`, `upperBound`, `binarySearch`, `contains` and `indexOf` borrow their argument,
+`insertAt` no longer uses its argument twice, and `Deque`'s growth fills free slots with
+second references to an element instead of copies of the pushed value. A `Deque` of heap
+values keeps a second reference to a popped element in its vacated slot until the slot is
+reused or the deque is dropped (the generic ring has no empty slot value); every other
+operation drops exactly.
+
+**Lean model and kernel.** Nothing new: a `Buf T` is `Array T` for every `T` and `share` is
+the identity, so laws over these types export as before; a wide map is its record. Clever's
+kernel (`Kernel/Rec`) already translated a `Buf` of any element as a list: `push` adds one
+element to a `Buf<P>`, a `Buf<String>` and a `Buf<Buf<String>>` are proven
+(`push_len_proven`, `push_len_string_proven`, `push_len_nested_proven`, `proof by
+induction b; simp`). `pop` after `push` is not: the kernel's lengths wrap at 2^64, so the
+index `len + 1 - 1` of the pushed element is not simplified (tested instead).
+
+**Laws** (`tests/cases/heap_elem_records`, `heap_elem_strings`):
+
+| Law | Status |
+|---|---|
+| `push_len_proven` (`Buf<P>`), `push_len_string_proven` (`Buf<String>`), `push_len_nested_proven` (`Buf<Buf<String>>`) | proven (Clever kernel) |
+| `push_pop`: `pop` after `push` gives the record back and the buffer is unchanged | tested (`clever test`) |
+| `len_after_push` (`Buf<P>` built by the law) | tested |
+| `sort_by_key_sorted_permutation`: `sortBy` a field gives ascending keys and a permutation | tested |
+| `string_pop_after_push`, `string_sort_sorted_permutation` | tested |
+
+**Tests.** `tests/cases/heap_elem_records` (records, enums, options, results, arrays, U128 and
+signed fields; every `Buf` operation, the sorts, searches, edits, `Deque`, `MinHeap`),
+`heap_elem_strings` (`Buf<String>`, `Buf<Buf<U64>>`, `Buf<Buf<String>>`, records holding
+strings and buffers, `Buf<String?>`), `heap_elem_map` (`Map<String, Buf<U64>>` as a multimap,
+`Map<U64, User>`, `Map<String, String>`, record, `U128` and `I64` values, churn to empty),
+`heap_elem_deep` (a `Buf<Buf<String>>` of 10^5 elements dropped), `mem_limit_heap_elem`
+(`out of memory` at the predicted allocation for nested buffers: growth, copy-on-write of the
+outer and inner blocks, truncation freeing elements), `err_heap_elem_{move,zeros,map_option}`;
+models in `tests/models/expects/containers.py` (its own heap model with nested blocks). Every
+call runs on interp, interp-spec, C (with ASan + UBSan), wasm-c, JS and the Lean model.
+
+**Benchmark** (`bench/vec/run.sh`): BENCH_TABLE
+
+**Not built** (each an error where the surface allows writing it):
+
+- a `Buf` of heap elements at an export or extern boundary or in a constant: ``not
+  implemented yet: Buf<String>, a Buf of heap elements, at an export or extern boundary``;
+  sent between tasks: ``not implemented yet: a Buf of heap elements (..) sent between tasks``;
+- optional map values: ``not implemented yet: map values of type U64? (an optional value:
+  wrap it in a record)``; a wide map whose value type names a type the program does not
+  declare itself (a type parameter, a type of another package): ``not implemented yet: map
+  values of type T here (write the type `Map<K, T>` with names the program declares)``;
+- map and set keys other than `U8`..`U64`, `Bool`, `Bytes` and `String`: ``not implemented
+  yet: map and set keys of type P (U8, U16, U32, U64, Bool, Bytes and String for now)``
+  (records as keys need an order-preserving encoding of the derived `Ord`);
+- `&Slice<T>` parameters of heap elements (`Slice<T>` is still scalars and plain records);
+- heap elements in `par for` bodies (§2.3: no reference counting in parallel regions).
+
 ---
 
 ## 3. poly: polymorphism, traits, derive, templates, recursion
@@ -5791,6 +5915,14 @@ in the commit.
   Plonky3's recorded outputs (tests/vectors/) and build no Rust; the one Rust crate left is the
   benchmark competitor, bench/poseidon2/rust. Poseidon2 timings before this date are of the
   other instance and are not comparable with later ones.
+- 2026-11-15 (`std-containers`): §2.13 (new) and §2.12's status: `Buf<T>` of records, enums,
+  `Option`, `Result`, arrays and heap values (exact drops, element sharing at copy-on-write,
+  moves out by `pop`/`removeAt`/`swapRemove`, elements as places, generic code reading
+  elements by sharing), `Map<K, V>` of any non-optional value (a wide map: a tree of slot
+  indices and a `Buf<V?>`), `Eq`/`Ord` of `String` and `Bytes` (`Clever/Prelude/ord_text.clv`),
+  `==`/`<` on buffers through `Eq`/`Ord`, and the minimal generalisation of
+  `lib/std/collections.clv` (borrowed lambda and search parameters). `bench/vec`.
+
 ---
 
 ## 16. curvekit: fields and curves

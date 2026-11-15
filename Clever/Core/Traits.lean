@@ -164,7 +164,7 @@ def scalarNames : List String :=
 /-- The built-in heap types an impl may name as its head (SPEC-v3 §3.4, §3.6: the heap
 codecs). Not `String`: the Lean model's `String` is its bytes, so an impl for it would be a
 second instance for `Buf<U8>`. -/
-def heapHeads : List String := ["Bytes", "Buf"]
+def heapHeads : List String := ["Bytes", "Buf", "String"]
 
 /-- The supertraits of `t`, transitively, in order; an error on a cycle or an unknown name. -/
 partial def superClosure (traits : List TraitDecl) (t : TraitDecl) (path : List String := []) :

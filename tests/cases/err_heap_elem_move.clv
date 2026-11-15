@@ -1,0 +1,8 @@
+// A heap element is a place: reading it as a value would move it out of the buffer
+// (SPEC-v3 §2.13); share it, borrow it or take it out with pop/removeAt/swapRemove.
+export fun f(n: U64): U64 {
+  var b = Buf<Bytes>()
+  b.push(Bytes.zeros(n))
+  val x = b[0u64]
+  x.len
+}

@@ -1,0 +1,102 @@
+// Container benchmark (SPEC-v3 §2.13): `Buf<record>`, `Buf<String>` and `Map<String, Buf<U64>>`
+// against Rust's `Vec` and `BTreeMap` doing the same work (bench/vec/rust). bench/vec/run.sh
+// times each export natively (`clever c` + clang -O3). Values come from splitmix64, as in the
+// Rust program; each export returns a checksum both sides must agree on.
+import std.*
+
+@limits(heap = 2048 MiB)
+
+data Rec(val k: U64, val v: U64, val w: U32)
+
+fun mix(s: U64): U64 {
+  var z = s
+  z = (z ^ (z >> 30)) *% 13787848793156543929u64
+  z = (z ^ (z >> 27)) *% 10723151780598845931u64
+  z ^ (z >> 31)
+}
+
+const golden: U64 = 11400714819323198485u64
+
+fun recs(n: U64): Buf<Rec> {
+  var b = Buf<Rec>()
+  for (i in 0u64 until n) { b.push(Rec(mix(i *% golden), i, i.truncU32())) }
+  b
+}
+
+// n pushes of a 24-byte record
+export fun recPush(n: U64): U64 {
+  val b = recs(n)
+  b.len +% b[n / 2u64].k
+}
+
+// n pushes, then 10 passes over the records
+export fun recIter(n: U64): U64 {
+  val b = recs(n)
+  var s = 0u64
+  for (r in 0u64 until 10u64) {
+    for (x in b) { s = s +% (x.k ^ x.v) +% x.w.toU64() }
+  }
+  s
+}
+
+// n pushes, then a stable sort by key
+export fun recSort(n: U64): U64 {
+  var b = recs(n)
+  b.sortBy { x, y -> x.k < y.k }
+  b[0u64].v +% b[n / 2u64].v *% 3u64 +% b[n - 1u64].v *% 7u64
+}
+
+fun strs(n: U64): Buf<String> {
+  var b = Buf<String>()
+  for (i in 0u64 until n) { b.push("s${mix(i *% golden) % 1000000007u64}") }
+  b
+}
+
+// n strings made and pushed
+export fun strPush(n: U64): U64 {
+  val b = strs(n)
+  b.len +% b[n / 2u64].len
+}
+
+// n strings, then a stable sort (bytewise)
+export fun strSort(n: U64): U64 {
+  var b = strs(n)
+  b.sort()
+  val last = b[n - 1u64].utf8
+  b[0u64].len +% b[n / 2u64].len *% 3u64 +% last[1u64].toU64()
+}
+
+fun key(i: U64, m: U64): String = "k${mix(i *% golden) % m}"
+
+fun groups(n: U64): Map<String, Buf<U64>> {
+  var m = Map<String, Buf<U64>>()
+  val g = n / 4u64 + 1u64
+  for (i in 0u64 until n) {
+    val k = key(i, g)
+    if (!m.update(k) { v -> v.push(i) }) {
+      var b = Buf<U64>()
+      b.push(i)
+      m.set(k, b)
+    }
+  }
+  m
+}
+
+// n insertions into n/4 groups (a list per key)
+export fun mapInsert(n: U64): U64 {
+  val m = groups(n)
+  m.len
+}
+
+// the groups, then n lookups (each key built again, about 3 in 4 hit)
+export fun mapLookup(n: U64): U64 {
+  val m = groups(n)
+  var s = 0u64
+  val g = n / 4u64 + 1u64
+  for (i in 0u64 until n) {
+    val k = key(i +% 7u64, g + g / 3u64)
+    val v = m.get(k)
+    if (v != null) { s = s +% v.len }
+  }
+  s
+}

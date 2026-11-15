@@ -632,7 +632,9 @@ def Place.viaSlice : Place → Bool
   | .var t .. => t.isSlice || t.isBuf
   | .const .. => false
   | .sub .. | .records .. => true
-  | .index _ _ b _ _ | .field _ b _ _ _ | .variantField _ b _ _ => b.viaSlice
+  -- an element of a `Buf` or slice field of a record (SPEC-v3 §2.13)
+  | .index _ _ b _ _ => b.ty.isSlice || b.ty.isBuf || b.viaSlice
+  | .field _ b _ _ _ | .variantField _ b _ _ => b.viaSlice
 
 def CallArg.mode : CallArg → BorrowMode
   | .val _ => .own | .ref _ => .ref | .refMut _ => .refMut | .refTemp _ => .ref
@@ -769,6 +771,9 @@ structure Func where
   tparams : List String := []
   /-- For an instance made by Mono: the generic function and the type arguments. -/
   instOf : Option (String × List Ty) := none
+  /-- A copy of a generic template at concrete types (SPEC-v3 §3.5): its body is generic
+  code, like an instance's (SPEC-v3 §2.13: a heap element read there is a share). -/
+  genericBody : Bool := false
   /-- `<T: A + B>` (SPEC-v3 §3.4): the traits each type parameter implements. -/
   bounds : List (String × List String) := []
   /-- The parameter and result types as declared, when they mention `String` (SPEC-v3 §2.2):

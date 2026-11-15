@@ -1,0 +1,1 @@
+cannot move an element of type Bytes out of `b`; share it (`b[i].share()`)

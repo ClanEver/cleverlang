@@ -2,9 +2,10 @@ package std
 
 // Collections and algorithms over `Buf<T>` (SPEC-v3 §17.4): stable and unstable sorting,
 // binary search, dedup, a double-ended queue and a binary heap. `T` is any element type a
-// `Buf` holds (integers, `Bool`, floats); the orderings come from `Ord` (`sort`) or from a
-// `less` lambda (`sortBy`: floats, reversed or keyed orders). `Bytes` is `Buf<U8>`: every
-// method here works on it too.
+// `Buf` holds (scalars, records, enums, arrays, and heap values such as `String`, §2.13: in
+// this generic code an element read as a value is a second reference); the orderings come
+// from `Ord` (`sort`) or from a `less` lambda over borrowed elements (`sortBy`: floats,
+// reversed or keyed orders). `Bytes` is `Buf<U8>`: every method here works on it too.
 
 // ---- queries --------------------------------------------------------------------------------
 
@@ -16,7 +17,7 @@ fun <T: Ord> Buf<T>.isSorted(&this): Bool {
   true
 }
 
-fun <T> Buf<T>.isSortedBy(&this, less: (T, T) -> Bool): Bool {
+fun <T> Buf<T>.isSortedBy(&this, less: (&T, &T) -> Bool): Bool {
   for (i in 1u64 until this.len) {
     if (less(this[i], this[i - 1u64])) { return false }
   }
@@ -24,7 +25,7 @@ fun <T> Buf<T>.isSortedBy(&this, less: (T, T) -> Bool): Bool {
 }
 
 // The first index whose element is not below `x` (len if none) in a sorted buffer.
-fun <T: Ord> Buf<T>.lowerBound(&this, x: T): U64 {
+fun <T: Ord> Buf<T>.lowerBound(&this, x: &T): U64 {
   var lo = 0u64
   var hi = this.len
   while (lo < hi) decreases (hi - lo) {
@@ -35,7 +36,7 @@ fun <T: Ord> Buf<T>.lowerBound(&this, x: T): U64 {
 }
 
 // The first index whose element is above `x` (len if none) in a sorted buffer.
-fun <T: Ord> Buf<T>.upperBound(&this, x: T): U64 {
+fun <T: Ord> Buf<T>.upperBound(&this, x: &T): U64 {
   var lo = 0u64
   var hi = this.len
   while (lo < hi) decreases (hi - lo) {
@@ -46,7 +47,7 @@ fun <T: Ord> Buf<T>.upperBound(&this, x: T): U64 {
 }
 
 // An index of `x` in a sorted buffer (the first one), or null.
-fun <T: Ord> Buf<T>.binarySearch(&this, x: T): U64? {
+fun <T: Ord> Buf<T>.binarySearch(&this, x: &T): U64? {
   val i = this.lowerBound(x)
   if (i < this.len && this[i] == x) { i } else { null }
 }
@@ -90,7 +91,7 @@ fun <T> Buf<T>.first(&this): T? = if (this.len > 0u64) { this[0u64] } else { nul
 fun <T> Buf<T>.last(&this): T? = if (this.len > 0u64) { this[this.len - 1u64] } else { null }
 
 // Is some element equal to `x`?
-fun <T: Eq> Buf<T>.contains(&this, x: T): Bool {
+fun <T: Eq> Buf<T>.contains(&this, x: &T): Bool {
   for (i in 0u64 until this.len) {
     if (this[i] == x) { return true }
   }
@@ -98,7 +99,7 @@ fun <T: Eq> Buf<T>.contains(&this, x: T): Bool {
 }
 
 // The index of the first element equal to `x`, or null.
-fun <T: Eq> Buf<T>.indexOf(&this, x: T): U64? {
+fun <T: Eq> Buf<T>.indexOf(&this, x: &T): U64? {
   for (i in 0u64 until this.len) {
     if (this[i] == x) { return i }
   }
@@ -120,11 +121,12 @@ fun <T> Buf<T>.insertAt(&mut this, i: U64, x: T) {
   }
   this.push(x)
   var j = this.len - 1u64
+  val y = this[j]
   while (j > i) decreases (j) {
     this[j] = this[j - 1u64]
     j = j - 1u64
   }
-  this[i] = x
+  this[i] = y
 }
 
 // Remove the element at `i`, moving the rest down: the element, or null past the end.
@@ -151,7 +153,7 @@ fun <T> Buf<T>.extend(&mut this, other: &Buf<T>) {
 }
 
 // Keep only the elements for which `keep` holds, in order.
-fun <T> Buf<T>.retain(&mut this, keep: (T) -> Bool) {
+fun <T> Buf<T>.retain(&mut this, keep: (&T) -> Bool) {
   var w = 0u64
   for (i in 0u64 until this.len) {
     val x = this[i]
@@ -170,7 +172,7 @@ fun <T> Buf<T>.retain(&mut this, keep: (T) -> Bool) {
 // elements of memory.
 fun <T: Ord> Buf<T>.sort(&mut this) { this.sortBy { a, b -> a < b } }
 
-fun <T> Buf<T>.sortBy(&mut this, less: (T, T) -> Bool) {
+fun <T> Buf<T>.sortBy(&mut this, less: (&T, &T) -> Bool) {
   val n = this.len
   if (n < 2u64) { return }
   val run = 24u64
@@ -209,7 +211,7 @@ fun <T> Buf<T>.sortBy(&mut this, less: (T, T) -> Bool) {
 }
 
 // sort [s, e) by insertion (stable)
-private fun <T> insertionRange(a: &mut Buf<T>, s: U64, e: U64, less: (T, T) -> Bool) {
+private fun <T> insertionRange(a: &mut Buf<T>, s: U64, e: U64, less: (&T, &T) -> Bool) {
   var i = s + 1u64
   while (i < e) decreases (e - i) {
     val x = a[i]
@@ -231,7 +233,7 @@ private fun <T> mergeInto(
   lo: U64,
   mid: U64,
   hi: U64,
-  less: (T, T) -> Bool
+  less: (&T, &T) -> Bool
 ) {
   var i = lo
   var j = mid
@@ -256,7 +258,7 @@ private fun <T> mergeInto(
 // cost linear time), and heapsort after log2(n) unbalanced partitions (so O(n log n) always).
 fun <T: Ord> Buf<T>.sortUnstable(&mut this) { this.sortUnstableBy { a, b -> a < b } }
 
-fun <T> Buf<T>.sortUnstableBy(&mut this, less: (T, T) -> Bool) {
+fun <T> Buf<T>.sortUnstableBy(&mut this, less: (&T, &T) -> Bool) {
   val n = this.len
   if (n < 2u64) { return }
   var limit = 0u64
@@ -331,7 +333,7 @@ private fun <T> swapAt(a: &mut Buf<T>, i: U64, j: U64) {
 }
 
 // order a[i] <= a[j] <= a[k] by the middle one: the median ends at j
-private fun <T> median3(a: &mut Buf<T>, i: U64, j: U64, k: U64, less: (T, T) -> Bool) {
+private fun <T> median3(a: &mut Buf<T>, i: U64, j: U64, k: U64, less: (&T, &T) -> Bool) {
   if (less(a[j], a[i])) { swapAt(a, i, j) }
   if (less(a[k], a[j])) {
     swapAt(a, j, k)
@@ -340,7 +342,7 @@ private fun <T> median3(a: &mut Buf<T>, i: U64, j: U64, k: U64, less: (T, T) -> 
 }
 
 // the pivot a[lo]: elements below it to its left, the rest to its right; its final index
-private fun <T> partitionRight(a: &mut Buf<T>, lo: U64, hi: U64, less: (T, T) -> Bool): U64 {
+private fun <T> partitionRight(a: &mut Buf<T>, lo: U64, hi: U64, less: (&T, &T) -> Bool): U64 {
   val pivot = a[lo]
   var i = lo + 1u64
   var j = hi
@@ -363,7 +365,7 @@ private fun <T> partitionRight(a: &mut Buf<T>, lo: U64, hi: U64, less: (T, T) ->
 
 // the pivot a[lo]: elements at most it to its left; the last index of that part (a[that] =
 // pivot, everything after it greater)
-private fun <T> partitionLeft(a: &mut Buf<T>, lo: U64, hi: U64, less: (T, T) -> Bool): U64 {
+private fun <T> partitionLeft(a: &mut Buf<T>, lo: U64, hi: U64, less: (&T, &T) -> Bool): U64 {
   val pivot = a[lo]
   var i = lo + 1u64
   var j = hi
@@ -384,7 +386,7 @@ private fun <T> partitionLeft(a: &mut Buf<T>, lo: U64, hi: U64, less: (T, T) -> 
 }
 
 // heapsort of [lo, hi)
-private fun <T> heapRange(a: &mut Buf<T>, lo: U64, hi: U64, less: (T, T) -> Bool) {
+private fun <T> heapRange(a: &mut Buf<T>, lo: U64, hi: U64, less: (&T, &T) -> Bool) {
   val n = hi - lo
   var start = n / 2u64
   while (start > 0u64) decreases (start) {
@@ -400,7 +402,7 @@ private fun <T> heapRange(a: &mut Buf<T>, lo: U64, hi: U64, less: (T, T) -> Bool
 }
 
 // restore the max-heap order below `root` in a[base, base + n)
-private fun <T> siftDown(a: &mut Buf<T>, base: U64, root: U64, n: U64, less: (T, T) -> Bool) {
+private fun <T> siftDown(a: &mut Buf<T>, base: U64, root: U64, n: U64, less: (&T, &T) -> Bool) {
   var r = root
   var go = true
   while (go && 2u64 * r + 1u64 < n) decreases (n - r) {
@@ -430,12 +432,21 @@ fun <T> Deque<T>.size(&this): U64 = this.count
 fun <T> Deque<T>.get(&this, i: U64): T? =
   if (i < this.count) { this.slots[(this.head + i) % this.slots.len] } else { null }
 
-// the ring with room for one more: its elements in order from 0, the capacity 2n + 1 (the
-// free slots hold copies of `x`)
-private fun <T> dequeGrown(s: &Buf<T>, head: U64, n: U64, x: T): Buf<T> {
+// the ring with room for one more and `x` added at the front or the back: its elements in
+// order from 0, the capacity 2n + 1 (the free slots hold copies of its first element)
+private fun <T> dequeGrown(s: &Buf<T>, head: U64, n: U64, x: T, front: Bool): Buf<T> {
   var nb = Buf<T>.withCapacity(2u64 * n + 1u64)
-  for (i in 0u64 until n) { nb.push(s[(head + i) % s.len]) }
-  for (i in n until 2u64 * n + 1u64) { nb.push(x) }
+  if (front) {
+    nb.push(x)
+    for (i in 0u64 until n) { nb.push(s[(head + i) % s.len]) }
+  } else {
+    for (i in 0u64 until n) { nb.push(s[(head + i) % s.len]) }
+    nb.push(x)
+  }
+  while (nb.len < 2u64 * n + 1u64) decreases (2u64 * n + 1u64 - nb.len) {
+    val c = nb[0u64]
+    nb.push(c)
+  }
   nb
 }
 
@@ -445,10 +456,11 @@ fun <T> Deque<T>.pushBack(&mut this, x: T) {
   val n = this.count
   this = Deque(Buf<T>(), 0u64, 0u64)
   if (n == s.len) {
-    s = dequeGrown(s, h, n, x)
+    s = dequeGrown(s, h, n, x, false)
     h = 0u64
+  } else {
+    s[(h + n) % s.len] = x
   }
-  s[(h + n) % s.len] = x
   this = Deque(s, h, n + 1u64)
 }
 
@@ -458,11 +470,12 @@ fun <T> Deque<T>.pushFront(&mut this, x: T) {
   val n = this.count
   this = Deque(Buf<T>(), 0u64, 0u64)
   if (n == s.len) {
-    s = dequeGrown(s, h, n, x)
+    s = dequeGrown(s, h, n, x, true)
     h = 0u64
+  } else {
+    h = (h + s.len - 1u64) % s.len
+    s[h] = x
   }
-  h = (h + s.len - 1u64) % s.len
-  s[h] = x
   this = Deque(s, h, n + 1u64)
 }
 

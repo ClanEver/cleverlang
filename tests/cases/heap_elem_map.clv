@@ -1,0 +1,98 @@
+// `Map<K, V>` of any value type (SPEC-v3 §2.13): records, `U128`, signed integers, and heap
+// values (`String`, `Buf<U64>`, records holding them) stored out of line, in a wide map. Set,
+// get (a second reference), replace (the old value dropped), remove (the value moved out),
+// update through `&mut V`, iteration in key order, share and copy-on-write, and the drop of
+// a map dropping its values. Model: tests/models/expects/containers.py.
+
+data User(val name: String, val age: U32)
+data Pt(val x: I32, val y: I32)
+
+fun lcg(x: U64): U64 = x *% 6364136223846793005u64 +% 1442695040888963407u64
+
+fun word(i: U64): String = "k${i % 97u64}"
+
+// a multimap: the positions of each word in a generated text
+export fun index(n: U64, seed: U64): U64 {
+  var m = Map<String, Buf<U64>>()
+  var x = seed
+  for (i in 0u64 until n) {
+    x = lcg(x)
+    val w = word((x >> 33) % 23u64)
+    if (!m.update(w) { v -> v.push(i) }) {
+      var b = Buf<U64>()
+      b.push(i)
+      m.set(w, b)
+    }
+  }
+  var h = m.len
+  for ((k, v) in m) {
+    h = h *% 1000003u64 +% k.len
+    for (p in v) { h = h *% 31u64 +% p }
+  }
+  val c = m.share()
+  val removed = m.remove(word(5u64))
+  m.set(word(7u64), Buf<U64>())
+  val g = m.get(word(7u64))
+  val gc = c.get(word(7u64))
+  h +% (if (removed != null) removed.len else 77u64) *% 3u64 +% (if (g != null) g.len else 88u64) *% 5u64 +%
+    (if (gc != null) gc.len else 99u64) *% 7u64 +% m.len *% 11u64 +% c.len *% 13u64
+}
+
+export fun users(n: U64): U64 {
+  var m = Map<U64, User>()
+  for (i in 0u64 until n) { m.set(i * 7u64 % 13u64, User("user$i", i.truncU32())) }
+  m.set(3u64, User("three", 3u32))
+  val r = m.remove(5u64)
+  val miss = m.remove(1000u64)
+  var h = 0u64
+  for ((k, u) in m) { h = h *% 131u64 +% k *% 7u64 +% u.name.len +% u.age.toU64() }
+  val g = m.get(3u64)
+  h +% (if (r != null) r.name.len else 1u64) *% 3u64 +% (if (miss == null) 5u64 else 0u64) +%
+    (if (g != null) g.name.len *% 11u64 else 13u64) +% (m.first() ?: 17u64) +% (m.last() ?: 19u64)
+}
+
+export fun strings(n: U64): U64 {
+  var m = Map<String, String>()
+  for (i in 0u64 until n) { m.set(word(i), "v$i") }
+  val c = m.share()
+  for (i in 0u64 until n) { if (i % 3u64 == 0u64) { val gone = m.remove(word(i)) } }
+  m.update(word(1u64)) { v -> v = "updated" }
+  var h = 0u64
+  for ((k, v) in m) { h = h *% 31u64 +% k.len *% 7u64 +% v.len }
+  for ((k, v) in c) { h = h *% 37u64 +% v.len }
+  val drain = Map<String, String>()
+  h +% m.len *% 3u64 +% c.len *% 5u64 +% drain.len
+}
+
+// values of fixed size that are not U8..U64 or Bool
+export fun wide(n: U64): U64 {
+  var a = Map<U32, Pt>()
+  var b = Map<U64, U128>()
+  var c = Map<U16, I64>()
+  for (i in 0u64 until n) {
+    a.set(i.truncU32() % 10u32, Pt(i.truncI32() - 5i32, 7i32))
+    b.set(i % 9u64, i.toU128() << 64)
+    c.set(i.truncU16() % 5u16, 0i64 - i.truncI64())
+  }
+  var h = 0u64
+  for ((k, p) in a) { h = h *% 31u64 +% k.toU64() +% (if (p.x < 0i32) 1000u64 else p.x.truncU32().toU64()) }
+  for ((k, v) in b) { h = h *% 37u64 +% (v >> 64).truncU64() +% k }
+  for ((k, v) in c) { h = h *% 41u64 +% (0i64 - v).truncU64() +% k.toU64() }
+  val r = a.remove(3u32)
+  h +% (if (r != null) r.y.truncU32().toU64() else 2u64) +% a.len +% b.len +% c.len
+}
+
+// a map emptied by removals is empty again, and refilled
+export fun churn(n: U64): U64 {
+  var m = Map<U64, String>()
+  var t = 0u64
+  for (round in 0u64 until 3u64) {
+    for (i in 0u64 until n) { m.set(i, word(i + round)) }
+    for (i in 0u64 until n) {
+      val v = m.remove(i)
+      t = t + (if (v != null) v.len else 0u64)
+    }
+    t = t + m.len
+  }
+  t
+}

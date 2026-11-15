@@ -1,0 +1,5 @@
+// A wide map does not take an optional value yet (SPEC-v3 §2.13): wrap it in a record.
+export fun f(n: U64): U64 {
+  var m = Map<U64, U64?>()
+  m.len
+}
