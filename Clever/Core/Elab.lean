@@ -7823,7 +7823,9 @@ partial def elabLValue : Syntax.LValue → ElabM Place
       | some _ => throwAt p s!"cannot assign to `{n}`: it is not a variable"
       | none => unknownVar p n
   | .index p b i => do
-    let b' ← elabLValue b
+    let b' ← match b with
+      | .field fp rb f => elabBufFieldLValue fp rb f
+      | _ => elabLValue b
     match b'.ty with
     | .array et len =>
       let i' ← elabIndex i
@@ -7841,6 +7843,26 @@ partial def elabLValue : Syntax.LValue → ElabM Place
     let dd ← getData p rn
     let some (idx, ft) := dd.field? f | throwAt p (Diag.withHelp? s!"record `{rn}` has no field `{f}`" (Diag.didYouMean? f (dd.fields.map (·.name))))
     pure (.field ft b' rn f idx)
+
+/-- The record field `rb.f` as the base of an element write `rb.f[i] = v`: a `Buf` field of
+a record held in a `var` or a `&mut` parameter (or a field of such a field) is written in
+place, as `rb.f.push(..)` is (SPEC-v3 §2.2: "a write needs a `var`, a `&mut Buf` or a `&mut`
+record field"; copy-on-write makes the buffer unique first). Any other field is immutable. -/
+partial def elabBufFieldLValue (p : Pos) (rb : Syntax.LValue) (f : String) : ElabM Place := do
+  let b' ← match rb with
+    | .field fp rb' f' => elabBufFieldLValue fp rb' f'
+    | _ => elabLValue rb
+  if b'.viaSlice then return ← elabLValue (.field p rb f)
+  let dd? ← match b'.ty with
+    | .record rn => some <$> getData p rn
+    | t => pure (RecordEnv.genericRecord? (← get).datas t)
+  let some dd := dd?
+    | throwAt p s!"cannot assign to field `{f}` of a value of type {b'.ty}"
+  let some (idx, ft) := dd.field? f
+    | throwAt p (Diag.withHelp? s!"record `{dd.name}` has no field `{f}`" (Diag.didYouMean? f (dd.fields.map (·.name))))
+  match ft with
+  | .buf _ | .record _ | .adt .. => pure (.field ft b' dd.name f idx)
+  | _ => throwAt p s!"cannot assign to field `{f}`: record fields are immutable; build a new record with `.copy({f} = ...)`"
 
 /-- Bind index expressions with effects to temporaries (root first), for compound assignment. -/
 partial def hoistPlace (pl : Place) : ElabM (List Stmt × Place) := do

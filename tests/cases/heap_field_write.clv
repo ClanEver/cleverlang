@@ -1,0 +1,56 @@
+// `r.f[i] = v` writes element `i` of a `Buf` field of a record held in a `var` or a `&mut`
+// parameter in place (SPEC-v3 §2.2, §17.11), as `r.f.push(v)` does; copy-on-write makes the
+// buffer unique first, so a share taken before keeps the old contents.
+
+data Table(val tags: Bytes, val keys: Buf<U64>, val count: U64)
+data Outer(val t: Table, val n: U64)
+data Gen<K>(val ks: Buf<K>, val n: U64)
+
+fun Table.mark(&mut this, i: U64, k: U64) {
+  this.tags[i] = 1u8
+  this.keys[i] = k
+}
+
+fun setAt(t: &mut Table, i: U64, v: U8) { t.tags[i] = v }
+
+fun <K> Gen<K>.put(&mut this, i: U64, k: K) { this.ks[i] = k }
+
+fun table(n: U64): Table {
+  var ks = Buf<U64>()
+  for (i in 0u64 until n) { ks.push(0u64) }
+  Table(Bytes.zeros(n), ks, 0u64)
+}
+
+// writes through `&mut this`, a `&mut` parameter and a local `var`
+export fun writes(i: U64, k: U64): U64 {
+  var t = table(8u64)
+  t.mark(i, k)
+  setAt(t, 7u64, 9u8)
+  t.keys[0u64] = t.keys[0u64] + 5u64
+  t.keys[i] + t.tags[i].toU64() + t.tags[7u64].toU64() * 100u64 + t.keys[0u64] * 1000u64
+}
+
+// a write past the end traps
+export fun outOfBounds(i: U64): U64 {
+  var t = table(4u64)
+  t.tags[i] = 1u8
+  t.tags.len
+}
+
+// a share taken before the write keeps the old element
+export fun cow(k: U64): U64 {
+  var t = table(4u64)
+  val old = t.keys.share()
+  t.keys[1u64] = k
+  old[1u64] * 1000u64 + t.keys[1u64]
+}
+
+// a field of a field, and a generic record
+export fun nested(k: U64): U64 {
+  var o = Outer(table(3u64), 1u64)
+  o.t.keys[2u64] = k
+  var g = Gen<U32>(Buf<U32>(), 0u64)
+  g.ks.push(1u32)
+  g.put(0u64, 41u32)
+  o.t.keys[2u64] + g.ks[0u64].toU64()
+}
