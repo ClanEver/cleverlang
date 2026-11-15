@@ -34,8 +34,10 @@ export fun index(n: U64, seed: U64): U64 {
   m.set(word(7u64), Buf<U64>())
   val g = m.get(word(7u64))
   val gc = c.get(word(7u64))
-  h +% (if (removed != null) removed.len else 77u64) *% 3u64 +% (if (g != null) g.len else 88u64) *% 5u64 +%
-    (if (gc != null) gc.len else 99u64) *% 7u64 +% m.len *% 11u64 +% c.len *% 13u64
+  val a = if (removed != null) removed.len else 77u64
+  val b = if (g != null) g.len else 88u64
+  val d = if (gc != null) gc.len else 99u64
+  h +% a *% 3u64 +% b *% 5u64 +% d *% 7u64 +% m.len *% 11u64 +% c.len *% 13u64
 }
 
 export fun users(n: U64): U64 {
@@ -47,8 +49,10 @@ export fun users(n: U64): U64 {
   var h = 0u64
   for ((k, u) in m) { h = h *% 131u64 +% k *% 7u64 +% u.name.len +% u.age.toU64() }
   val g = m.get(3u64)
-  h +% (if (r != null) r.name.len else 1u64) *% 3u64 +% (if (miss == null) 5u64 else 0u64) +%
-    (if (g != null) g.name.len *% 11u64 else 13u64) +% (m.first() ?: 17u64) +% (m.last() ?: 19u64)
+  val a = if (r != null) r.name.len else 1u64
+  val b = if (miss == null) 5u64 else 0u64
+  val d = if (g != null) g.name.len *% 11u64 else 13u64
+  h +% a *% 3u64 +% b +% d +% (m.first() ?: 17u64) +% (m.last() ?: 19u64)
 }
 
 export fun strings(n: U64): U64 {
@@ -75,7 +79,10 @@ export fun wide(n: U64): U64 {
     c.set(i.truncU16() % 5u16, 0i64 - i.truncI64())
   }
   var h = 0u64
-  for ((k, p) in a) { h = h *% 31u64 +% k.toU64() +% (if (p.x < 0i32) 1000u64 else p.x.truncU32().toU64()) }
+  for ((
+    k,
+    p
+  ) in a) { h = h *% 31u64 +% k.toU64() +% (if (p.x < 0i32) 1000u64 else p.x.truncU32().toU64()) }
   for ((k, v) in b) { h = h *% 37u64 +% (v >> 64).truncU64() +% k }
   for ((k, v) in c) { h = h *% 41u64 +% (0i64 - v).truncU64() +% k.toU64() }
   val r = a.remove(3u32)
