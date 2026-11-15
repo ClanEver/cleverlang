@@ -744,8 +744,9 @@ fun @P@set(m: &mut @R@, k: @KP@, x: @V@) {
 
 // remove `k`: its value, moved out
 fun @P@remove(m: &mut @R@, k: @KP@): @V@? {
-  if (!@T@has(m.t, k)) { return null }
-  val i = @T@get(m.t, k) ?: 0u64
+  // one lookup: no value index is 2^64 - 1
+  val i = @T@get(m.t, k) ?: 18446744073709551615u64
+  if (i == 18446744073709551615u64) { return null }
   var t = m.t.share()
   var v = m.v.share()
   var f = m.f.share()
@@ -765,8 +766,9 @@ fun @P@remove(m: &mut @R@, k: @KP@): @V@? {
 
 // SPEC-v3 §2.8: lend the value at `k` to `g` as `&mut`, if present; whether it was
 fun @P@update(m: &mut @R@, k: @KU@, g: (&mut @V@) -> Unit): Bool {
-  if (!@T@has(m.t, k)) { return false }
-  val i = @T@get(m.t, k) ?: 0u64
+  // one lookup: no value index is 2^64 - 1
+  val i = @T@get(m.t, k) ?: 18446744073709551615u64
+  if (i == 18446744073709551615u64) { return false }
   var t = m.t.share()
   var v = m.v.share()
   var f = m.f.share()
