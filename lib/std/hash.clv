@@ -1,0 +1,402 @@
+package std
+
+// Hashing (SPEC-v3 §17.11): the `Hash` trait feeds a value into a `Hasher`, as Rust's
+// `Hash::hash<H: Hasher>` does; one impl per type serves every hasher. Two hashers:
+//
+// * `FoldHasher`, the fast default (foldhash/wyhash style): each word is folded into the
+//   state by a 64x64->128 multiply whose halves are xor-ed; `finish` applies `fin`, a
+//   bijection of `U64` (its inverse `unfin` is exhibited and both directions are proven).
+//   Keyed by a seed: a fixed one for determinism or one from `io.rng.nextU64()`.
+// * `SipHasher`, SipHash-1-3 (Rust's default) or SipHash-2-4 (the reference), for keys an
+//   adversary chooses. `sipHash13` / `sipHash24` hash a byte string directly (the published
+//   vectors are tests/models/expects/hashing.py's).
+//
+// The byte stream a value writes is Rust's: an integer its little-endian bytes (`U128` two
+// words), `Bool` one byte, `Bytes` and `String` their length as a `U64` and then their bytes
+// (so a sequence of them is prefix-free). `@derive(Hash)` hashes the fields in order, an
+// enum its variant index first.
+
+// ---- the traits -----------------------------------------------------------------------------
+
+trait Hasher {
+  // the `n` low bytes of `x` (n = 1, 2, 4 or 8), little-endian
+  fun writeWord(&mut this, x: U64, n: U64)
+  fun writeBytes(&mut this, b: &Bytes)
+  fun finish(&this): U64
+}
+
+trait Hash {
+  fun <H: Hasher> hash(&this, h: &mut H)
+}
+
+impl Hash for Bool {
+  fun <H: Hasher> hash(&this, h: &mut H) { h.writeWord(if (this) 1u64 else 0u64, 1u64) }
+}
+
+impl Hash for U8 {
+  fun <H: Hasher> hash(&this, h: &mut H) { h.writeWord(this.toU64(), 1u64) }
+}
+
+impl Hash for U16 {
+  fun <H: Hasher> hash(&this, h: &mut H) { h.writeWord(this.toU64(), 2u64) }
+}
+
+impl Hash for U32 {
+  fun <H: Hasher> hash(&this, h: &mut H) { h.writeWord(this.toU64(), 4u64) }
+}
+
+impl Hash for U64 {
+  fun <H: Hasher> hash(&this, h: &mut H) { h.writeWord(this, 8u64) }
+}
+
+impl Hash for U128 {
+  fun <H: Hasher> hash(&this, h: &mut H) {
+    h.writeWord(this.truncU64(), 8u64)
+    h.writeWord((this >> 64).truncU64(), 8u64)
+  }
+}
+
+impl Hash for I8 {
+  fun <H: Hasher> hash(&this, h: &mut H) { h.writeWord(this.truncU8().toU64(), 1u64) }
+}
+
+impl Hash for I16 {
+  fun <H: Hasher> hash(&this, h: &mut H) { h.writeWord(this.truncU16().toU64(), 2u64) }
+}
+
+impl Hash for I32 {
+  fun <H: Hasher> hash(&this, h: &mut H) { h.writeWord(this.truncU32().toU64(), 4u64) }
+}
+
+impl Hash for I64 {
+  fun <H: Hasher> hash(&this, h: &mut H) { h.writeWord(this.truncU64(), 8u64) }
+}
+
+impl Hash for I128 {
+  fun <H: Hasher> hash(&this, h: &mut H) {
+    h.writeWord(this.truncU64(), 8u64)
+    h.writeWord((this >> 64).truncU64(), 8u64)
+  }
+}
+
+impl Hash for Bytes {
+  fun <H: Hasher> hash(&this, h: &mut H) {
+    h.writeWord(this.len, 8u64)
+    h.writeBytes(this)
+  }
+}
+
+// `String` has no impl of its own (the Lean model's `String` is its bytes, so it would be a
+// second instance for `Buf<U8>`, Traits.heapHeads): a `String` hashes as its `utf8` bytes,
+// which is what `@derive(Hash)` writes for a `String` field and `stringHash` below computes.
+fun <H: Hasher> hashString(s: &String, h: &mut H) { s.utf8.hash(h) }
+
+// ---- the fast hasher: fold and finalize -----------------------------------------------------
+
+const HASH_FOLD_K: U64 = 0xD6E8FEB86659FD93u64
+const HASH_FIN_M: U64 = 0x9E3779B97F4A7C15u64
+// the inverse of HASH_FIN_M modulo 2^64
+const HASH_FIN_MINV: U64 = 0xF1DE83E19937733Du64
+// the seed of `hashMapOf()` and `foldHasherOf(HASH_DEFAULT_SEED)`: the digits of pi
+const HASH_DEFAULT_SEED: U64 = 0x243F6A8885A308D3u64
+
+// the 128-bit product's halves xor-ed (foldhash's folded multiply)
+inline fun foldMul(a: U64, b: U64): U64 {
+  val p = mulWide(a, b)
+  p.truncU64() ^ (p >> 64).truncU64()
+}
+
+// one word into the state
+inline fun foldStep(acc: U64, x: U64): U64 = foldMul(acc ^ x, HASH_FOLD_K)
+
+// the steps of the finalizer, each a bijection with its inverse beside it
+inline fun xorShift32(x: U64): U64 = x ^ (x >> 32)
+inline fun xorShift29(x: U64): U64 = x ^ (x >> 29)
+inline fun unXorShift29(x: U64): U64 = x ^ (x >> 29) ^ (x >> 58)
+inline fun mulFin(x: U64): U64 = x *% HASH_FIN_M
+inline fun unMulFin(x: U64): U64 = x *% HASH_FIN_MINV
+
+// The finalizer: a bijection of U64 with full avalanche on the low bits a table indexes by.
+fun hashFin(x: U64): U64 = xorShift29(mulFin(xorShift32(x)))
+
+// Its inverse.
+fun hashUnfin(x: U64): U64 = xorShift32(unMulFin(unXorShift29(x)))
+
+data FoldHasher(val acc: U64)
+
+fun foldHasherOf(seed: U64): FoldHasher = FoldHasher(seed)
+
+impl Hasher for FoldHasher {
+  fun writeWord(&mut this, x: U64, n: U64) { this = FoldHasher(foldStep(this.acc, x)) }
+  fun writeBytes(&mut this, b: &Bytes) {
+    var a = this.acc
+    val n = b.len
+    val full = n - n % 8u64
+    var i = 0u64
+    while (i < full) decreases (full - i) {
+      a = foldStep(a, b.getLe64(i) ?: 0u64)
+      i = i + 8u64
+    }
+    if (i < n) {
+      var t = 0u64
+      var j = n
+      while (j > i) decreases (j) {
+        j = j - 1u64
+        t = (t << 8) | b[j].toU64()
+      }
+      a = foldStep(a, t ^ ((n - i) << 56))
+    }
+    this = FoldHasher(a)
+  }
+  fun finish(&this): U64 = hashFin(this.acc)
+}
+
+// The fold hash of a value under a seed.
+fun <T: Hash> foldHash(x: &T, seed: U64): U64 {
+  var h = FoldHasher(seed)
+  x.hash(h)
+  h.finish()
+}
+
+// ---- SipHash ------------------------------------------------------------------------------------
+
+// Word `k` (0..3) of the state after one SipRound of (v0, v1, v2, v3), written in closed form.
+// Every caller takes all four words; the C compiler shares the common subterms.
+inline fun sipRoundW(v0: U64, v1: U64, v2: U64, v3: U64, k: U8): U64 {
+  val a0 = v0 +% v1
+  val b1 = rotl(v1, 13) ^ a0
+  val a2 = v2 +% v3
+  val b3 = rotl(v3, 16) ^ a2
+  val d0 = rotl(a0, 32) +% b3
+  val d2 = a2 +% b1
+  if (k == 0u8) { d0 } else if (k == 1u8) { rotl(b1, 17) ^ d2 } else if (k == 2u8) {
+    rotl(d2, 32) } else { rotl(b3, 21) ^ d0 }
+}
+
+// The SipRound of the paper (Aumasson and Bernstein, 2012, §2.1), statement by statement.
+fun sipRoundSpec(v0: U64, v1: U64, v2: U64, v3: U64, k: U8): U64 {
+  var a = v0
+  var b = v1
+  var c = v2
+  var d = v3
+  a = a +% b
+  b = rotl(b, 13)
+  b = b ^ a
+  a = rotl(a, 32)
+  c = c +% d
+  d = rotl(d, 16)
+  d = d ^ c
+  a = a +% d
+  d = rotl(d, 21)
+  d = d ^ a
+  c = c +% b
+  b = rotl(b, 17)
+  b = b ^ c
+  c = rotl(c, 32)
+  if (k == 0u8) { a } else if (k == 1u8) { b } else if (k == 2u8) { c } else { d }
+}
+
+// Word `k` of the state before the round that gave (v0, v1, v2, v3): SipRound is a permutation.
+fun sipUnroundW(v0: U64, v1: U64, v2: U64, v3: U64, k: U8): U64 {
+  val c = rotr(v2, 32)
+  val b = rotr(v1 ^ c, 17)
+  val d = rotr(v3 ^ v0, 21)
+  val a = v0 -% d
+  val c2 = c -% b
+  val d2 = rotr(d ^ c2, 16)
+  val a2 = rotr(a, 32)
+  val b2 = rotr(b ^ a2, 13)
+  if (k == 0u8) { a2 -% b2 } else if (k == 1u8) { b2 } else if (k == 2u8) { c2 -% d2 } else { d2 }
+}
+
+data SipHasher(val v0: U64, val v1: U64, val v2: U64, val v3: U64, val tail: U64,
+  val ntail: U64, val len: U64, val c: U64, val d: U64)
+
+// SipHash-c-d keyed by (k0, k1).
+fun sipHasherOf(k0: U64, k1: U64, c: U64, d: U64): SipHasher =
+  SipHasher(k0 ^ 0x736f6d6570736575u64, k1 ^ 0x646f72616e646f6du64,
+    k0 ^ 0x6c7967656e657261u64, k1 ^ 0x7465646279746573u64, 0u64, 0u64, 0u64, c, d)
+
+fun sipHasher13(k0: U64, k1: U64): SipHasher = sipHasherOf(k0, k1, 1u64, 3u64)
+fun sipHasher24(k0: U64, k1: U64): SipHasher = sipHasherOf(k0, k1, 2u64, 4u64)
+
+// `r` SipRounds
+inline fun sipRounds(v0: U64, v1: U64, v2: U64, v3: U64, r: U64): (U64, U64, U64, U64) {
+  var a = v0
+  var b = v1
+  var c = v2
+  var d = v3
+  for (i in 0u64 until r) {
+    val a1 = sipRoundW(a, b, c, d, 0u8)
+    val b1 = sipRoundW(a, b, c, d, 1u8)
+    val c1 = sipRoundW(a, b, c, d, 2u8)
+    val d1 = sipRoundW(a, b, c, d, 3u8)
+    a = a1
+    b = b1
+    c = c1
+    d = d1
+  }
+  (a, b, c, d)
+}
+
+// one message word into the state
+fun SipHasher.compress(&mut this, m: U64) {
+  val (a, b, c, d) = sipRounds(this.v0, this.v1, this.v2, this.v3 ^ m, this.c)
+  this = SipHasher(a ^ m, b, c, d, this.tail, this.ntail, this.len, this.c, this.d)
+}
+
+impl Hasher for SipHasher {
+  fun writeWord(&mut this, x: U64, n: U64) {
+    val nt = this.ntail
+    val x2 = if (n >= 8u64) { x } else { x & ((1u64 << (8u64 * n)) -% 1u64) }
+    val all = this.tail | (x2 << (8u64 * nt))
+    if (nt + n < 8u64) {
+      this = SipHasher(this.v0, this.v1, this.v2, this.v3, all, nt + n, this.len + n, this.c,
+        this.d)
+    } else {
+      // the bytes of x that did not fit
+      val rest = if (nt == 0u64) { 0u64 } else { x2 >> (64u64 - 8u64 * nt) }
+      this.compress(all)
+      this = SipHasher(this.v0, this.v1, this.v2, this.v3, rest, nt + n - 8u64, this.len + n,
+        this.c, this.d)
+    }
+  }
+
+  fun writeBytes(&mut this, b: &Bytes) {
+    val n = b.len
+    var i = 0u64
+    while (i < n && this.ntail != 0u64) decreases (n - i) {
+      this.writeWord(b[i].toU64(), 1u64)
+      i = i + 1u64
+    }
+    while (i + 8u64 <= n) decreases (n - i) {
+      this.compress(b.getLe64(i) ?: 0u64)
+      this = this.copy(len = this.len + 8u64)
+      i = i + 8u64
+    }
+    while (i < n) decreases (n - i) {
+      this.writeWord(b[i].toU64(), 1u64)
+      i = i + 1u64
+    }
+  }
+
+  fun finish(&this): U64 {
+    var s = this
+    val m = this.tail | ((this.len & 0xFFu64) << 56)
+    s.compress(m)
+    val (a, b, c, d) = sipRounds(s.v0, s.v1, s.v2 ^ 0xFFu64, s.v3, s.d)
+    a ^ b ^ c ^ d
+  }
+}
+
+// SipHash-c-d of the bytes `msg` under the key (k0, k1), block by block.
+fun sipHash(k0: U64, k1: U64, msg: &Bytes, c: U64, d: U64): U64 {
+  var v0 = k0 ^ 0x736f6d6570736575u64
+  var v1 = k1 ^ 0x646f72616e646f6du64
+  var v2 = k0 ^ 0x6c7967656e657261u64
+  var v3 = k1 ^ 0x7465646279746573u64
+  val n = msg.len
+  val full = n - n % 8u64
+  var i = 0u64
+  while (i < full) decreases (full - i) {
+    val m = msg.getLe64(i) ?: 0u64
+    val (a, b, cc, dd) = sipRounds(v0, v1, v2, v3 ^ m, c)
+    v0 = a ^ m
+    v1 = b
+    v2 = cc
+    v3 = dd
+    i = i + 8u64
+  }
+  var t = (n & 0xFFu64) << 56
+  var j = n
+  while (j > full) decreases (j) {
+    j = j - 1u64
+    t = t | (msg[j].toU64() << (8u64 * (j - full)))
+  }
+  val (a, b, cc, dd) = sipRounds(v0, v1, v2, v3 ^ t, c)
+  val (a2, b2, c2, d2) = sipRounds(a ^ t, b, cc ^ 0xFFu64, dd, d)
+  a2 ^ b2 ^ c2 ^ d2
+}
+
+fun sipHash13(k0: U64, k1: U64, msg: &Bytes): U64 = sipHash(k0, k1, msg, 1u64, 3u64)
+fun sipHash24(k0: U64, k1: U64, msg: &Bytes): U64 = sipHash(k0, k1, msg, 2u64, 4u64)
+
+// The SipHash-1-3 hash of a value under (k0, k1).
+fun <T: Hash> sipHashOf(x: &T, k0: U64, k1: U64): U64 {
+  var h = sipHasher13(k0, k1)
+  x.hash(h)
+  h.finish()
+}
+
+// ---- laws: the mixing primitives ------------------------------------------------------------
+// Proven by Clever's kernel (`bv`, and scripts over those laws) except the two products by an
+// odd constant and its inverse, which CaDiCaL does not refute in minutes (two 64-bit
+// multipliers); Lean proves them from `UInt64.mul_assoc` and `M * MINV = 1`.
+
+law hash_xs32_inv(x: U64): xorShift32(xorShift32(x)) == x
+  proof by bv
+
+law hash_xs29_inv(x: U64): unXorShift29(xorShift29(x)) == x
+  proof by bv
+
+law hash_xs29_inv2(x: U64): xorShift29(unXorShift29(x)) == x
+  proof by bv
+
+law hash_mul_inv(x: U64): unMulFin(mulFin(x)) == x
+  proof by lean:
+    intro x
+    simp only [beq_iff_eq]
+    delta unMulFin mulFin
+    have h : HASH_FIN_M * HASH_FIN_MINV = 1 := by decide
+    rw [UInt64.mul_assoc, h, UInt64.mul_one]
+
+law hash_mul_inv2(x: U64): mulFin(unMulFin(x)) == x
+  proof by lean:
+    intro x
+    simp only [beq_iff_eq]
+    delta unMulFin mulFin
+    have h : HASH_FIN_MINV * HASH_FIN_M = 1 := by decide
+    rw [UInt64.mul_assoc, h, UInt64.mul_one]
+
+// the finalizer is a bijection: `hashUnfin` undoes it, and it undoes `hashUnfin`
+law hash_fin_inv(x: U64): hashUnfin(hashFin(x)) == x
+  proof by
+    rewrite hash_xs29_inv, hash_mul_inv, hash_xs32_inv
+    rfl
+
+law hash_fin_inv2(x: U64): hashFin(hashUnfin(x)) == x
+  proof by
+    rewrite hash_xs32_inv, hash_mul_inv2, hash_xs29_inv2
+    rfl
+
+// the closed-form round is the paper's SipRound, word by word
+law sip_round_spec0(a: U64, b: U64, c: U64, d: U64): sipRoundW(a, b, c, d, 0u8) ==
+  sipRoundSpec(a, b, c, d, 0u8)
+  proof by bv
+law sip_round_spec1(a: U64, b: U64, c: U64, d: U64): sipRoundW(a, b, c, d, 1u8) ==
+  sipRoundSpec(a, b, c, d, 1u8)
+  proof by bv
+law sip_round_spec2(a: U64, b: U64, c: U64, d: U64): sipRoundW(a, b, c, d, 2u8) ==
+  sipRoundSpec(a, b, c, d, 2u8)
+  proof by bv
+law sip_round_spec3(a: U64, b: U64, c: U64, d: U64): sipRoundW(a, b, c, d, 3u8) ==
+  sipRoundSpec(a, b, c, d, 3u8)
+  proof by bv
+
+// SipRound is a permutation of the state: `sipUnroundW` undoes it, word by word
+law sip_round_inv0(a: U64, b: U64, c: U64, d: U64):
+  sipUnroundW(sipRoundW(a, b, c, d, 0u8), sipRoundW(a, b, c, d, 1u8), sipRoundW(a, b, c, d, 2u8),
+    sipRoundW(a, b, c, d, 3u8), 0u8) == a
+  proof by bv
+law sip_round_inv1(a: U64, b: U64, c: U64, d: U64):
+  sipUnroundW(sipRoundW(a, b, c, d, 0u8), sipRoundW(a, b, c, d, 1u8), sipRoundW(a, b, c, d, 2u8),
+    sipRoundW(a, b, c, d, 3u8), 1u8) == b
+  proof by bv
+law sip_round_inv2(a: U64, b: U64, c: U64, d: U64):
+  sipUnroundW(sipRoundW(a, b, c, d, 0u8), sipRoundW(a, b, c, d, 1u8), sipRoundW(a, b, c, d, 2u8),
+    sipRoundW(a, b, c, d, 3u8), 2u8) == c
+  proof by bv
+law sip_round_inv3(a: U64, b: U64, c: U64, d: U64):
+  sipUnroundW(sipRoundW(a, b, c, d, 0u8), sipRoundW(a, b, c, d, 1u8), sipRoundW(a, b, c, d, 2u8),
+    sipRoundW(a, b, c, d, 3u8), 3u8) == d
+  proof by bv

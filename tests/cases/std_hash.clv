@@ -1,0 +1,14 @@
+import std.*
+export fun s24(n: U64): U64 {
+  var b = Bytes()
+  for (i in 0u64 until n) { b.push(i.truncU8()) }
+  sipHash24(0x0706050403020100u64, 0x0f0e0d0c0b0a0908u64, b)
+}
+export fun s13s(n: U64): U64 {
+  var h = sipHasher13(0x0706050403020100u64, 0x0f0e0d0c0b0a0908u64)
+  var b = Bytes()
+  for (i in 0u64 until n) { b.push(i.truncU8()) }
+  h.writeBytes(b)
+  h.finish()
+}
+export fun fh(x: U64): U64 = foldHash(x, 1u64)
