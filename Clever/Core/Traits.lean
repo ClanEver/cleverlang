@@ -164,7 +164,7 @@ def scalarNames : List String :=
 /-- The built-in heap types an impl may name as its head (SPEC-v3 §3.4, §3.6: the heap
 codecs). Not `String`: the Lean model's `String` is its bytes, so an impl for it would be a
 second instance for `Buf<U8>`. -/
-def heapHeads : List String := ["Bytes", "Buf"]
+def heapHeads : List String := ["Bytes", "Buf", "String"]
 
 /-- The supertraits of `t`, transitively, in order; an error on a cycle or an unknown name. -/
 partial def superClosure (traits : List TraitDecl) (t : TraitDecl) (path : List String := []) :
@@ -329,8 +329,12 @@ def desugar (prog : Program) : Except String (Program × List TraitInfo × List 
       for m in t.methods do
         if seen.contains m.name then errAt m.pos s!"trait `{t.name}` declares `{m.name}` twice"
         seen := m.name :: seen
-        unless m.tparams.isEmpty do
-          errAt m.pos s!"not implemented yet: type parameters on trait method `{t.name}.{m.name}`"
+        -- a method with type parameters of its own (`fun <H: Hasher> hash(&this, h: &mut H)`,
+        -- SPEC-v3 §3.2, §17.11): `Tr.m` is generic in `This` and then in them
+        if m.tparams.any (·.2 == "This") then
+          errAt m.pos s!"trait method `{t.name}.{m.name}`: `This` is not a type parameter name"
+        if !m.tparams.isEmpty && !m.traitReq then
+          errAt m.pos s!"not implemented yet: a default body for `{t.name}.{m.name}`, which has type parameters of its own (each impl gives it, SPEC-v3 §17.11)"
         if m.isExport || m.isExtern || m.hw.isSome || m.isConst then
           errAt m.pos s!"trait method `{t.name}.{m.name}` cannot be `export`, `extern`, `const` or `@hw`"
         if let some q := (m.params.drop 1).find? (·.name == "this") then
@@ -342,7 +346,8 @@ def desugar (prog : Program) : Except String (Program × List TraitInfo × List 
         let sups := (supersOf.lookup t.name).getD []
         let bs : List (String × List String) := [("This", sups ++ [t.name])]
         let body := qualBody (ownMethods traits t sups) "This" m.body
-        fs := fs.push (.func { m with name := gname, tparams := [(t.pos, "This")], bounds := bs, body })
+        fs := fs.push (.func { m with name := gname, tparams := (t.pos, "This") :: m.tparams,
+                                      bounds := bs ++ m.bounds, body })
       infos := infos ++ [{ pos := t.pos, name := t.name,
                            methods := t.methods.map (fun m => (m.name, !m.traitReq)),
                            supers := (supersOf.lookup t.name).getD [],
@@ -382,8 +387,10 @@ def desugar (prog : Program) : Except String (Program × List TraitInfo × List 
           errAt m.pos s!"`impl {i.trait} for {h}` defines `{m.name}`, which trait `{i.trait}` does not declare"
         if (i.methods.filter (·.name == m.name)).length > 1 then
           errAt m.pos s!"`impl {i.trait} for {h}` defines `{m.name}` twice"
-        unless m.tparams.isEmpty do
-          errAt m.pos s!"not implemented yet: type parameters on impl method `{m.name}`"
+        -- an impl method has the trait method's own type parameters, by the same names
+        if let some tm := t.methods.find? (·.name == m.name) then
+          unless m.tparams.map (·.2) == tm.tparams.map (·.2) do
+            errAt m.pos s!"`{m.name}` of `impl {i.trait} for {h}` must have the type parameters of `{i.trait}.{m.name}`: <{", ".intercalate (tm.tparams.map (·.2))}>"
       for tm in t.methods do
         if tm.traitReq && !(i.methods.any (·.name == tm.name)) then
           errAt i.pos s!"`impl {i.trait} for {h}` does not define `{tm.name}`, which has no default"
@@ -408,7 +415,8 @@ def desugar (prog : Program) : Except String (Program × List TraitInfo × List 
         let body := if copied.any (·.name == m.name) && !i.methods.any (·.name == m.name)
           then qualBody own "This" m.body else qualBody ownImpl "This" m.body
         out := out.push (.func { m with name := fname, params, ret, body,
-                                        tparams := i.tparams, bounds := i.bounds })
+                                        tparams := i.tparams ++ m.tparams,
+                                        bounds := i.bounds ++ m.bounds })
       -- SPEC-v3 §3.4: each law of the trait, stated for a plain impl's head (proven when the
       -- impl gives a proof; otherwise tested like any law)
       if tps.isEmpty then

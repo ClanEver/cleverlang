@@ -2082,8 +2082,8 @@ partial def resolveTyL : Syntax.TypeExpr → ElabM (Ty × Labels)
       throwAt p s!"capability `{c}` cannot be an element of a `Buf` (SPEC-v3 §4.4)"
     -- a type parameter: generic code over buffers (Mono rejects an instance whose element
     -- is not a scalar, `Mono.badBufElem?`)
-    unless t.isBool || t.isInt || t.isFloat || t matches .tvar _ do
-      throwAt p s!"not implemented yet: `Buf<{t}>` (elements of type Bool, U8..U128, I8..I128, F32 or F64)"
+    if t.isSlice || t.isTupleLike || t == .unit then
+      throwAt p s!"`Buf<{t}>`: a Buf holds values (not a slice, a bare tuple or Unit)"
     pure (.buf t, .pub)
   | .app p "Secret" [a] => do
     let (t, l) ← resolveTyL a
@@ -2356,6 +2356,14 @@ partial def checkHeapRecUse (p : Pos) (u : TyUse) (t : Ty) : ElabM Unit := do
     | .paramOwn true | .paramRef true | .result true =>
       throwAt p s!"not implemented yet: {t}, an enum holding heap values (a recursive enum), at an export or extern boundary"
     | _ => pure ()
+  -- a `Buf` of heap elements (SPEC-v3 §2.13): the host interface has no nested blocks yet
+  if let .buf e := t then
+    if (← heapTyE e) then
+      match u with
+      | .constTy => throwAt p s!"not implemented yet: constants of {t}, a Buf of heap elements"
+      | .paramOwn true | .paramRef true | .result true =>
+        throwAt p s!"not implemented yet: {t}, a Buf of heap elements, at an export or extern boundary"
+      | _ => pure ()
   if (← heapRecE t) then
     match u with
     | .constTy => throwAt p s!"not implemented yet: constants of {t}, a record holding heap values"
@@ -2783,6 +2791,7 @@ partial def elabFunc (d : Syntax.FunDecl) : ElabM Unit := do
                      existsProof := d.existsProof.map (·.2), hostSymbol := d.hostSymbol,
                      eff := { «partial» := d.isPartial },
                      bounds := tbs,
+                     genericBody := tpl.any (!·.tsubst.isEmpty),
                      retLabels := (retAnnL.map (·.2)).getD .pub }
   if d.isSuspend then
     if let some b := body then
@@ -5184,7 +5193,8 @@ partial def elabSub (p : Pos) (r : Syntax.Expr) (args : List Syntax.Arg)
   let [o, n] := args.map (·.value) | throwAt p "`sub` takes 2 arguments: `X.sub(offset, count)`"
   let (b, k) ← elabPlaceExpr r
   let some et := b.elemTy? | throwAt p s!"`sub` needs a slice or an array, found {b.ty}"
-  unless sliceElem et || (b.ty.isSlice && et matches .record _) do
+  -- a run of a `Buf` of any elements (SPEC-v3 §2.13: `copyRange`, `append` of a part)
+  unless sliceElem et || (b.ty.isSlice && et matches .record _) || b.ty.isBuf do
     throwAt p s!"`sub` needs elements of type U8, U16, U32 or U64, found {et}"
   let o' ← elabExpr o (some .u64)
   let n' ← elabExpr n (some .u64)
@@ -5939,6 +5949,8 @@ partial def elabBufStatic (p : Pos) (et : Ty) (m : String) (args : List Syntax.A
     expectTy p exp bt
     pure (.sliceOp bt p .bufWithCap [] [n'] false)
   | "zeros", [n] =>
+    if ← heapTyE et then
+      throwAt p s!"`{bt}.zeros(n)`: a heap element has no zero value; use `{bt}.withCapacity(n)` and `push`, or `resize(n, fill)`"
     let n' ← elabExpr n (some .u64)
     expectTy p exp bt
     pure (.sliceOp bt p .bufZeros [] [n'] false)
@@ -5963,19 +5975,26 @@ partial def elabBufMethod (p : Pos) (recv : Syntax.Expr) (m : String) (args : Li
       throwAt p "`toBuf()` copies a slice or array place (a variable, a parameter, or `X.sub(..)`)"
     let (pl, _) ← elabPlaceExpr recv
     let some et := pl.elemTy? | throwAt p s!"`toBuf()` needs a slice or an array, found {pl.ty}"
-    unless et.isBool || et.isInt do
-      throwAt p s!"not implemented yet: `toBuf()` of elements of type {et}"
+    if et.isSlice || et.isTupleLike || et == .unit then
+      throwAt p s!"`toBuf()` of elements of type {et}"
     unless vals.isEmpty do throwAt p "`toBuf` takes no arguments"
     expectTy p exp (.buf et)
     return some (.sliceOp (.buf et) p .bufOfSlice [pl] [] false)
   unless ← isPlaceSyntax recv do
     throwAt p s!"`{m}` needs a Buf variable or parameter"
   let (pl, k) ← elabPlaceExpr recv
-  if m == "share" && !pl.ty.isBuf && (← heapTyE pl.ty) then
-    -- `x.share()` of a heap record or heap enum (SPEC-v3 §2.3)
+  if m == "share" && !pl.ty.isBuf && !pl.ty.isSlice && (← capInTy? pl.ty).isNone &&
+      pl.ty != .record "Perm" then
+    -- `x.share()` of a heap record or heap enum (SPEC-v3 §2.3); of any other value, a copy
+    -- (SPEC-v3 §2.13: code over values of any type, such as a wide map's, shares them)
     unless vals.isEmpty do throwAt p "`share` takes no arguments"
     expectTy p exp pl.ty
     return some (← shareOwned p pl)
+  if m == "share" && pl.ty.isBuf then
+    -- a whole buffer, or a `Buf` element of a `Buf` (SPEC-v3 §2.13)
+    unless vals.isEmpty do throwAt p "`share` takes no arguments"
+    expectTy p exp pl.ty
+    return some (.sliceOp pl.ty p .bufShare [pl] [] false)
   let .buf et := pl.ty
     | if pl.ty == .slice .u8 && m != "share" then
         throwAt p s!"cannot grow `{syntaxRoot recv}` with `{m}`: `&mut Bytes` is a byte view of fixed length; declare the parameter `&mut Buf<U8>` to grow it"
@@ -5984,6 +6003,8 @@ partial def elabBufMethod (p : Pos) (recv : Syntax.Expr) (m : String) (args : Li
   let rec wholeBuf : Place → Bool
     | .var .. => true
     | .field _ b .. | .variantField _ b _ _ => wholeBuf b
+    -- an element of a `Buf` of buffers (SPEC-v3 §2.13)
+    | .index _ _ b _ _ => b.ty.isBuf && wholeBuf b
     | _ => false
   unless wholeBuf pl do
     throwAt p s!"`{m}` needs a whole Buf variable, parameter or record field"
@@ -6113,6 +6134,11 @@ partial def peekTy? (e : Syntax.Expr) : ElabM (Option Ty) := do
   set st
   pure t
 
+/-- An element `e` (an index place of a `Buf` with elements of type `et`) read as a value:
+a second reference for a heap element (SPEC-v3 §2.13), the element itself otherwise. -/
+partial def elemReadSyntax (p : Pos) (et : Ty) (e : Syntax.Expr) : ElabM Syntax.Expr := do
+  if ← heapTyE et then pure (.methodCall p e "share" []) else pure e
+
 /-- `getLe32` ↦ `(false, w32)`, `getBe16` ↦ `(true, w16)`. -/
 partial def bufGetInt? (m : String) : Option (Bool × Width) :=
   [Width.w16, .w32, .w64, .w128].findSome? fun w =>
@@ -6142,10 +6168,11 @@ partial def elabBufRead? (p : Pos) (recv : Syntax.Expr) (m : String) (args : Lis
   | "get" =>
     -- `{ val i = arg; if (i < b.len) Some(b[i]) else null }`
     let [i] := vals | throwAt p "`get` takes 1 argument: `b.get(i)`"
+    let elt ← elemReadSyntax p et (.index p recv (I "get$i"))
     let body : Syntax.Expr := .block p [
       .valDecl p "get$i" (some (.named p "U64")) i,
       .expr p (.ifE p (.binary p .lt (I "get$i") len)
-        (.call p "Some" [.mk p none (.index p recv (I "get$i"))]) (some (.null p)))]
+        (.call p "Some" [.mk p none elt]) (some (.null p)))]
     some <$> elabExpr body (some (exp.getD (.adt "Option" [et])))
   | "pop" =>
     -- `{ val n = b.len; if (n > 0) { val x = b[n - 1]; b.truncate(n - 1); Some(x) } else null }`
@@ -6155,7 +6182,7 @@ partial def elabBufRead? (p : Pos) (recv : Syntax.Expr) (m : String) (args : Lis
       .valDecl p "pop$n" none len,
       .expr p (.ifE p (.binary p .gt (I "pop$n") (N 0))
         (.block p [
-          .valDecl p "pop$x" none (.index p recv (.binary p .sub (I "pop$n") (N 1))),
+          .valDecl p "pop$x" none (← elemReadSyntax p et (.index p recv (.binary p .sub (I "pop$n") (N 1)))),
           .expr p (.methodCall p recv "truncate" [.mk p none (.binary p .sub (I "pop$n") (N 1))]),
           .expr p (.call p "Some" [.mk p none (I "pop$x")])])
         (some (.null p)))]
@@ -6211,10 +6238,16 @@ partial def bufCompareSyntax (p : Pos) (op : Option Syntax.BinOp) (a b : Syntax.
   let mut pre : List Syntax.Stmt := []
   let mut a' := a
   let mut b' := b
+  -- an operand that is not a variable is bound first; an element of a `Buf` of buffers to a
+  -- second reference (SPEC-v3 §2.13)
+  let bindOf (x : Syntax.Expr) : ElabM Syntax.Expr := do
+    if x matches .index .. then
+      if ← isPlaceSyntax x then return .methodCall p x "share" []
+    pure x
   unless ← bufPlaceSyntax? a do
-    pre := pre ++ [.valDecl p "cmp$a" none a]; a' := I "cmp$a"
+    pre := pre ++ [.valDecl p "cmp$a" none (← bindOf a)]; a' := I "cmp$a"
   unless ← bufPlaceSyntax? b do
-    pre := pre ++ [.valDecl p "cmp$b" none b]; b' := I "cmp$b"
+    pre := pre ++ [.valDecl p "cmp$b" none (← bindOf b)]; b' := I "cmp$b"
   let la : Syntax.Expr := .field p a' "len"
   let lb : Syntax.Expr := .field p b' "len"
   let elt (x : Syntax.Expr) : Syntax.Expr := .index p x (I "cmp$i")
@@ -6282,8 +6315,13 @@ partial def elabBufCompare? (p : Pos) (op : Syntax.BinOp) (l r : Syntax.Expr) :
   let (some el, some er) := (← elemOf l, ← elemOf r)
     | throwAt p s!"`{op.toString}` compares two buffers or byte views (`Bytes`, `Buf<T>`, `&Bytes`, `&Slice<T>`)"
   unless el == er do throwAt p s!"`{op.toString}`: the element types differ ({el} and {er})"
-  unless el.isInt || (el.isBool && (op == .eq || op == .ne)) do
-    throwAt p s!"`{op.toString}` on buffers needs integer elements{if el.isBool then " (Bool elements have `==` and `!=` only)" else ""}, found {el}"
+  -- integers and `Bool` with the built-in operators; any other element through its `Eq`
+  -- (`==`, `!=`) or `Ord` impl (SPEC-v3 §2.13)
+  let isEq := op == .eq || op == .ne
+  let byTrait ← if el.isInt || el.isBool || el.isFloat then pure false
+    else implements el (if isEq then "Eq" else "Ord")
+  unless el.isInt || (el.isBool && isEq) || byTrait do
+    throwAt p s!"`{op.toString}` on buffers needs integer elements{if el.isBool then " (Bool elements have `==` and `!=` only)" else ""} or elements with {if isEq then "an `Eq`" else "an `Ord`"} impl, found {el}"
   some <$> elabExpr (← bufCompareSyntax p (some op) l r) (some .bool)
 
 -- #### Strings (SPEC-v3 §2.2, §2.7)
@@ -6308,8 +6346,9 @@ partial def strOperand (p : Pos) (e : Syntax.Expr) (n : String) : ElabM (List St
       if l.ty == .str then
         bindStrView n l
         return []
-  -- a `String` field of a record held in a local: a second reference to its bytes
-  if let .field .. := e then
+  -- a `String` field of a record held in a local, or a `String` element of a `Buf`
+  -- (SPEC-v3 §2.13): a second reference to its bytes
+  if e matches .field .. || e matches .index .. then
     if ← isPlaceSyntax e then
       let st ← get
       let pt ← tryCatch (do pure (some (← elabPlaceExpr e).1.ty)) (fun _ => pure none)
@@ -6338,8 +6377,9 @@ partial def elabStrCompare (p : Pos) (op : Option Syntax.BinOp) (a b : Syntax.Ex
 
 /-- `s.utf8`: the bytes of a `String` variable, as a second reference (O(1), SPEC-v3 §2.2). -/
 partial def elabStrUtf8? (p : Pos) (r : Syntax.Expr) (exp : Option Ty) : ElabM (Option Expr) := do
-  -- a `String` field of a record held in a local (SPEC-v3 §2.3)
-  if let .field .. := r then
+  -- a `String` field of a record held in a local (SPEC-v3 §2.3), or a `String` element of a
+  -- `Buf` (§2.13)
+  if r matches .field .. || r matches .index .. then
     if ← isPlaceSyntax r then
       let st ← get
       let pt ← tryCatch (do pure (some (← elabPlaceExpr r).1)) (fun _ => pure none)
@@ -6473,8 +6513,15 @@ partial def mapTy (p : Pos) (k : Ty) (v : Option Ty) : ElabM Ty := do
     throwAt p s!"not implemented yet: map and set keys of type {k} (U8, U16, U32, U64, Bool, Bytes and String for now)"
   match v with
   | some v =>
+    -- any other value is stored out of line, in a wide map (SPEC-v3 §2.13)
     unless ok v do
-      throwAt p s!"not implemented yet: map values of type {v} (U8, U16, U32, U64 and Bool for now)"
+      if v matches .adt "Option" _ || v.isSlice || v.isTupleLike || v == .unit || v matches .tvar _ then
+        throwAt p s!"not implemented yet: map values of type {v} (an optional value: wrap it in a record)"
+      if let some c ← capInTy? v then
+        throwAt p s!"capability `{c}` cannot be a map value (SPEC-v3 §4.4)"
+      let rn := MapGen.wideRec (toString k) (MapGen.tyText v)
+      unless (← findDecl? rn).isSome do
+        throwAt p s!"not implemented yet: map values of type {v} here (write the type `Map<{k}, {v}>` with names the program declares)"
     pure (.adt "std$Map" [k, v])
   | none => pure (.adt "std$Set" [k])
 
@@ -6488,11 +6535,29 @@ partial def elabMapNew (p : Pos) (f : String) (tas : List Syntax.TypeExpr)
     | _, _ => throwAt p (if f == "Map" then "`Map` takes two type arguments: `Map<K, V>()`"
         else "`Set` takes one type argument: `Set<K>()`")
   expectTy p exp t
-  pure (.sliceOp t p .bufNew [] [] false)
+  pure (emptyMapE p t)
+
+/-- The empty map or set of type `t` (no allocation): the empty buffer, or for a wide map
+(SPEC-v3 §2.13) its record of empty buffers. -/
+partial def emptyMapE (p : Pos) (t : Ty) : Expr :=
+  match t, wideMapRec? t with
+  | .adt _ [_, v], some rn =>
+    .record t rn [.sliceOp (.buf .u8) p .bufNew [] [] false,
+      .sliceOp (.buf (.adt "Option" [v])) p .bufNew [] [] false, .sliceOp (.buf .u64) p .bufNew [] [] false]
+  | _, _ => .sliceOp t p .bufNew [] [] false
+
+/-- The record of a wide map type (SPEC-v3 §2.13), `none` for any other type. -/
+partial def wideMapRec? (t : Ty) : Option String :=
+  match t with
+  | .adt "std$Map" [k, v] => if MapGen.wide (MapGen.tyText v) then some (MapGen.wideRec (toString k) (MapGen.tyText v)) else none
+  | _ => none
 
 /-- Bind `n` to the bytes of the map or set variable `l` (writable when `l` is). -/
 partial def bindMapView (n : String) (l : Local) : ElabM Unit := do
-  let v : Local := { l with ty := .buf .u8 }
+  -- a wide map is viewed as its record (SPEC-v3 §2.13)
+  let v : Local := { l with ty := match wideMapRec? l.ty with
+    | some rn => .record rn
+    | none => .buf .u8 }
   modifyF fun f => { f with scopes := ((n, v) :: f.scopes.headD []) :: f.scopes.tail }
 
 /-- The methods of a map or set variable; `none`: not one. -/
@@ -6525,10 +6590,14 @@ partial def elabMapMethod? (p : Pos) (recv : Syntax.Expr) (m : String) (args : L
   if m == "share" then
     arity 0 "m.share()"
     expectTy p exp l.ty
+    if (wideMapRec? l.ty).isSome then return some (← shareOwned p (.var l.ty l.uname l.mode))
     return some (.sliceOp l.ty p .bufShare [.var (.buf .u8) l.uname l.mode] [] false)
   if m == "clear" then
     arity 0 "m.clear()"
     expectTy p exp .unit
+    if (wideMapRec? l.ty).isSome then
+      return some (.block .unit [.assign p (.var l.ty l.uname l.mode)
+        (emptyMapE p l.ty)] (.unit .unit))
     return some (.sliceOp .unit p .bufTruncate [.var (.buf .u8) l.uname l.mode] [.lit .u64 0] false)
   let e : Syntax.Expr ← match m, isSet with
     | "len", _ => pure (call "len" [])
@@ -7823,7 +7892,9 @@ partial def elabLValue : Syntax.LValue → ElabM Place
       | some _ => throwAt p s!"cannot assign to `{n}`: it is not a variable"
       | none => unknownVar p n
   | .index p b i => do
-    let b' ← elabLValue b
+    let b' ← match b with
+      | .field fp rb f => elabBufFieldLValue fp rb f
+      | _ => elabLValue b
     match b'.ty with
     | .array et len =>
       let i' ← elabIndex i
@@ -7841,6 +7912,26 @@ partial def elabLValue : Syntax.LValue → ElabM Place
     let dd ← getData p rn
     let some (idx, ft) := dd.field? f | throwAt p (Diag.withHelp? s!"record `{rn}` has no field `{f}`" (Diag.didYouMean? f (dd.fields.map (·.name))))
     pure (.field ft b' rn f idx)
+
+/-- The record field `rb.f` as the base of an element write `rb.f[i] = v`: a `Buf` field of
+a record held in a `var` or a `&mut` parameter (or a field of such a field) is written in
+place, as `rb.f.push(..)` is (SPEC-v3 §2.2: "a write needs a `var`, a `&mut Buf` or a `&mut`
+record field"; copy-on-write makes the buffer unique first). Any other field is immutable. -/
+partial def elabBufFieldLValue (p : Pos) (rb : Syntax.LValue) (f : String) : ElabM Place := do
+  let b' ← match rb with
+    | .field fp rb' f' => elabBufFieldLValue fp rb' f'
+    | _ => elabLValue rb
+  if b'.viaSlice then return ← elabLValue (.field p rb f)
+  let dd? ← match b'.ty with
+    | .record rn => some <$> getData p rn
+    | t => pure (RecordEnv.genericRecord? (← get).datas t)
+  let some dd := dd?
+    | throwAt p s!"cannot assign to field `{f}` of a value of type {b'.ty}"
+  let some (idx, ft) := dd.field? f
+    | throwAt p (Diag.withHelp? s!"record `{dd.name}` has no field `{f}`" (Diag.didYouMean? f (dd.fields.map (·.name))))
+  match ft with
+  | .buf _ | .record _ | .adt .. => pure (.field ft b' dd.name f idx)
+  | _ => throwAt p s!"cannot assign to field `{f}`: record fields are immutable; build a new record with `.copy({f} = ...)`"
 
 /-- Bind index expressions with effects to temporaries (root first), for compound assignment. -/
 partial def hoistPlace (pl : Place) : ElabM (List Stmt × Place) := do
@@ -8106,8 +8197,11 @@ partial def elabStmt (s : Syntax.Stmt) : ElabM (List Stmt) := withTupleOk false 
       throwAt sp s!"`for (x in {n})` iterates a Buf, Bytes, slice, Map or Set, found {l.ty}; write `for (i in lo until hi)` for a range"
     let idx := s!"for${x}"
     let u64 : Syntax.TypeExpr := .named p "U64"
+    -- a heap element is bound to a second reference, dropped after each iteration
+    -- (SPEC-v3 §2.13; the loop cannot change `b`, so it reads the element in place)
+    let elt ← elemReadSyntax sp ((tyElem? l.ty).getD .unit) (.index sp src (.ident p idx))
     let desugared : Syntax.Stmt := .forRange p idx (some u64) (.intLit p 0 (some .u64))
-      (.field sp src "len") (.valDecl p x none (.index sp src (.ident p idx)) :: body)
+      (.field sp src "len") (.valDecl p x none elt :: body)
     let ss ← elabStmt desugared
     if ss.any (writesRootS l.uname) then
       throwAt sp s!"`{n}` cannot be changed inside `for (.. in {n})`: the loop variable borrows its elements; collect the changes and apply them after the loop"

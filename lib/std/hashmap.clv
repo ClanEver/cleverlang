@@ -1,0 +1,651 @@
+package std
+
+// `HashMap<K, V>` and `HashSet<K>` (SPEC-v3 §17.11): open addressing in the SwissTable layout
+// (Abseil's flat_hash_map, Rust's hashbrown). Keys are any type with `Hash` and `Eq`, values
+// any type a `Buf` holds (§2.13: records, `String`, `Bytes`, buffers included).
+//
+// Layout: two buffers.
+// * `ctrl: Buf<U64>`: `HT_HDR` header words (tombstones, growth left, groups, the two hash keys,
+//   the hasher), then one word per group of 8 slots: byte `j` of word `g` is the control
+//   byte of slot `8g + j`: `EMPTY` (0xFF), `DELETED` (0x80, a tombstone) or the slot's tag,
+//   the top 7 bits of its key's hash (0..0x7F, `hashTag`).
+// * `ents: Buf<HEntry<K, V>>`: slot `s` holds a key and its value side by side when its
+//   control byte is a tag. It is empty until the first insertion and then has one entry per
+//   slot; a slot that is not full holds second references to some entry's key and value,
+//   never read (a removed value stays referenced until its slot is reused or the table is
+//   rebuilt or dropped: `Buf` has no uninitialised slots).
+// The empty map is two empty buffers and allocates nothing.
+//
+// A group is probed with SWAR word operations (`matchByte`, `matchEmpty`, the laws below):
+// the same code on every target, 8 bytes per step (hashbrown's NEON group is 8 bytes too).
+// Probing is triangular over groups: g, g+1, g+3, g+6, ... modulo the number of groups, a
+// power of two, which visits every group (`probe_covers_*`). The table grows when 7/8 of its
+// slots are used (tombstones count until a rebuild), doubling, or rebuilding in place when
+// at most half the slots are live.
+//
+// Iteration (`forEach`, `keyList`, `valueList`, the cursor `nextFull`/`keyAt`/`valueAt`) is in slot
+// order: unspecified, but the same for the same seed, hasher and history of operations.
+
+const HT_HDR: U64 = 6u64
+// header words
+// tombstones (DELETED slots); the items are 7 * groups - growth left - tombstones, so
+// every insertion and removal writes one header word
+const HT_TOMBS: U64 = 0u64
+const HT_GROWTH: U64 = 1u64
+const HT_GROUPS: U64 = 2u64
+const HT_K0: U64 = 3u64
+const HT_K1: U64 = 4u64
+const HT_MODE: U64 = 5u64
+
+const CTRL_EMPTY: U64 = 0xFFu64
+const CTRL_DELETED: U64 = 0x80u64
+const LO_BITS: U64 = 0x0101010101010101u64
+const HI_BITS: U64 = 0x8080808080808080u64
+const LOW7_BITS: U64 = 0x7F7F7F7F7F7F7F7Fu64
+const ALL_EMPTY: U64 = 0xFFFFFFFFFFFFFFFFu64
+// "no slot"
+const HT_NONE: U64 = 0xFFFFFFFFFFFFFFFFu64
+// `findOrFree`'s mark of a free slot
+const HT_FREE: U64 = 0x8000000000000000u64
+
+// ---- word-level pieces: each a function of its own, with its laws at the end -----------------
+
+// H2: the tag of a hash, its top 7 bits (a control byte of a full slot)
+inline fun hashTag(h: U64): U64 = h >> 57
+
+// H1: the first group probed, from the low bits (`groups` is a power of two)
+inline fun hashGroup(h: U64, groups: U64): U64 = h & (groups -% 1u64)
+
+// the byte `b` in every byte of a word
+inline fun repeatByte(b: U64): U64 {
+  val x = b | (b << 8)
+  val y = x | (x << 16)
+  y | (y << 32)
+}
+
+// bit 8j+7 set exactly for the zero bytes j of `x` (no carry crosses a byte)
+inline fun zeroBytes(x: U64): U64 = ~(((x & LOW7_BITS) +% LOW7_BITS) | x | LOW7_BITS)
+
+// the slots of group word `g` whose control byte is `tag` (bit 8j+7 for slot j)
+inline fun matchByte(g: U64, tag: U64): U64 = zeroBytes(g ^ repeatByte(tag))
+
+// the EMPTY slots: 0xFF has bits 7 and 6, DELETED (0x80) only bit 7, a tag not bit 7
+inline fun matchEmpty(g: U64): U64 = g & (g << 1) & HI_BITS
+
+// the EMPTY or DELETED slots
+inline fun matchEmptyOrDeleted(g: U64): U64 = g & HI_BITS
+
+// the full slots
+inline fun matchFull(g: U64): U64 = ~g & HI_BITS
+
+// the slot (0..7) of the lowest bit of a non-zero match
+inline fun lowestSlot(m: U64): U64 = ctz(m) >> 3
+
+// group word `g` with the control byte of slot `j` set to `c`
+inline fun setCtrlByte(g: U64, j: U64, c: U64): U64 =
+  (g & ~(0xFFu64 << (8u64 * j))) | (c << (8u64 * j))
+
+// the next group of the probe sequence: the `step`-th move adds `step` (triangular numbers)
+inline fun probeNext(g: U64, step: U64, groups: U64): U64 = (g +% step) & (groups -% 1u64)
+
+// the hash of a key under the map's keys and hasher (0: FoldHasher, 1: SipHash-1-3)
+inline fun <K: Hash> tableHash(k: &K, k0: U64, k1: U64, mode: U64): U64 =
+  if (mode == 0u64) { foldHash(k, k0) } else { sipHashOf(k, k0, k1) }
+
+// the number of groups for at least `n` items at 7/8 load: a power of two, at least 1
+fun groupsFor(n: U64): U64 {
+  var g = 1u64
+  while (7u64 * g < n) decreases (n - 7u64 * g) { g = g * 2u64 }
+  g
+}
+
+// ---- the map ----------------------------------------------------------------------------------
+
+// a slot's key and value, side by side (one cache line for both, as hashbrown's buckets)
+data HEntry<K, V>(val k: K, val v: V)
+
+data HashMap<K, V>(val ctrl: Buf<U64>, val ents: Buf<HEntry<K, V>>)
+
+// An empty map with the fixed default seed (FoldHasher): deterministic across runs.
+fun <K, V> hashMapOf(): HashMap<K, V> = HashMap(Buf<U64>(), Buf<HEntry<K, V>>())
+
+// An empty map whose FoldHasher is keyed by `seed` (for example `io.rng.nextU64()`).
+fun <K, V> hashMapWithSeed(seed: U64): HashMap<K, V> = HashMap(tableHeader(seed, 0u64, 0u64),
+  Buf<HEntry<K, V>>())
+
+// An empty map hashing with SipHash-1-3 under (k0, k1): for keys an adversary chooses.
+fun <K, V> hashMapSip(k0: U64, k1: U64): HashMap<K, V> = HashMap(tableHeader(k0, k1, 1u64),
+  Buf<HEntry<K, V>>())
+
+// a header without groups
+fun tableHeader(k0: U64, k1: U64, mode: U64): Buf<U64> {
+  var c = Buf<U64>.withCapacity(HT_HDR)
+  c.push(0u64)
+  c.push(0u64)
+  c.push(0u64)
+  c.push(k0)
+  c.push(k1)
+  c.push(mode)
+  c
+}
+
+fun <K, V> HashMap<K, V>.len(&this): U64 =
+  if (this.ctrl.len <= HT_HDR) { 0u64 } else {
+    7u64 * this.ctrl[HT_GROUPS] - this.ctrl[HT_GROWTH] - this.ctrl[HT_TOMBS] }
+
+fun <K, V> HashMap<K, V>.isEmpty(&this): Bool = this.len() == 0u64
+
+// the number of slots (8 per group); `nextFull` and the cursor count in them
+fun <K, V> HashMap<K, V>.slotCount(&this): U64 =
+  if (this.ctrl.len == 0u64) { 0u64 } else { 8u64 * this.ctrl[HT_GROUPS] }
+
+// how many items fit before the table grows
+fun <K, V> HashMap<K, V>.capacity(&this): U64 =
+  if (this.ctrl.len <= HT_HDR) { 0u64 } else { 7u64 * this.ctrl[HT_GROUPS] - this.ctrl[HT_TOMBS] }
+
+// (the FoldHasher path first and alone, so it inlines into the probe loops)
+fun <K: Hash, V> HashMap<K, V>.hashKey(&this, k: &K): U64 {
+  if (this.ctrl.len < HT_HDR) { return foldHash(k, HASH_DEFAULT_SEED) }
+  if (this.ctrl[HT_MODE] == 0u64) { return foldHash(k, this.ctrl[HT_K0]) }
+  sipHashOf(k, this.ctrl[HT_K0], this.ctrl[HT_K1])
+}
+
+// The slot holding `k` (hash `h`), or HT_NONE.
+fun <K: Hash + Eq, V> HashMap<K, V>.findSlot(&this, k: &K, h: U64): U64 {
+  if (this.ctrl.len <= HT_HDR) { return HT_NONE }
+  val groups = this.ctrl[HT_GROUPS]
+  val tag = hashTag(h)
+  var g = hashGroup(h, groups)
+  for (step in 1u64 until groups + 1u64) {
+    val w = this.ctrl[HT_HDR +% g]
+    var m = matchByte(w, tag)
+    while (m != 0u64) decreases (m) {
+      val s = (g << 3) +% lowestSlot(m)
+      if (this.ents[s].k == k) { return s }
+      m = m & (m -% 1u64)
+    }
+    if (matchEmpty(w) != 0u64) { return HT_NONE }
+    g = probeNext(g, step, groups)
+  }
+  HT_NONE
+}
+
+// One probe for an insertion: the slot holding `k`, or else HT_FREE | the first EMPTY or
+// DELETED slot of the probe sequence (hashbrown's find_or_find_insert_slot). The table has
+// groups.
+fun <K: Hash + Eq, V> HashMap<K, V>.findOrFree(&this, k: &K, h: U64): U64 {
+  val groups = this.ctrl[HT_GROUPS]
+  val tag = hashTag(h)
+  var g = hashGroup(h, groups)
+  var free = HT_NONE
+  for (step in 1u64 until groups + 1u64) {
+    val w = this.ctrl[HT_HDR +% g]
+    var m = matchByte(w, tag)
+    while (m != 0u64) decreases (m) {
+      val s = (g << 3) +% lowestSlot(m)
+      if (this.ents[s].k == k) { return s }
+      m = m & (m -% 1u64)
+    }
+    if (free == HT_NONE) {
+      val e = matchEmptyOrDeleted(w)
+      if (e != 0u64) { free = (g << 3) +% lowestSlot(e) }
+    }
+    if (matchEmpty(w) != 0u64) { return HT_FREE | free }
+    g = probeNext(g, step, groups)
+  }
+  HT_FREE | free
+}
+
+// The first EMPTY or DELETED slot on the probe sequence of `h` (one exists: at most 7/8 of the
+// slots are ever used).
+fun <K, V> HashMap<K, V>.freeSlot(&this, h: U64): U64 {
+  val groups = this.ctrl[HT_GROUPS]
+  var g = hashGroup(h, groups)
+  for (step in 1u64 until groups + 1u64) {
+    val m = matchEmptyOrDeleted(this.ctrl[HT_HDR +% g])
+    if (m != 0u64) { return (g << 3) +% lowestSlot(m) }
+    g = probeNext(g, step, groups)
+  }
+  HT_NONE
+}
+
+// the control byte of slot `s`
+inline fun <K, V> HashMap<K, V>.ctrlAt(&this, s: U64): U64 =
+  (this.ctrl[HT_HDR +% (s >> 3)] >> ((s & 7u64) << 3)) & 0xFFu64
+
+inline fun <K, V> HashMap<K, V>.setCtrl(&mut this, s: U64, c: U64) {
+  val i = HT_HDR +% (s >> 3)
+  this.ctrl[i] = setCtrlByte(this.ctrl[i], s & 7u64, c)
+}
+
+// Put `k` and `v` into the free slot `s` with tag `tag` (the table has room).
+inline fun <K, V> HashMap<K, V>.putAt(&mut this, s: U64, tag: U64, k: K, v: V) {
+  val wasEmpty = this.ctrlAt(s) == CTRL_EMPTY
+  this.setCtrl(s, tag)
+  if (wasEmpty) { this.ctrl[HT_GROWTH] = this.ctrl[HT_GROWTH] -% 1u64 } else {
+    this.ctrl[HT_TOMBS] = this.ctrl[HT_TOMBS] -% 1u64 }
+  if (this.ents.len == 0u64) { this.fillSlots(k, v) } else { this.ents[s] = HEntry(k, v) }
+}
+
+// The first item of a table: every slot gets the entry (shares of the key and the value), so
+// the buffer has one element per slot. Out of `putAt`, which stays small enough to inline.
+fun <K, V> HashMap<K, V>.fillSlots(&mut this, k: K, v: V) {
+  val n = this.ctrl[HT_GROUPS] << 3
+  this.ents.push(HEntry(k, v))
+  val f = this.ents[0u64]
+  this.ents.resize(n, f)
+}
+
+// An empty table of `groups` groups with the hash keys and hasher of `this`.
+fun <K, V> HashMap<K, V>.emptyTable(&this, groups: U64): HashMap<K, V> {
+  var c = Buf<U64>.withCapacity(HT_HDR + groups)
+  c.push(0u64)
+  c.push(7u64 * groups)
+  c.push(groups)
+  if (this.ctrl.len == 0u64) {
+    c.push(HASH_DEFAULT_SEED)
+    c.push(0u64)
+    c.push(0u64)
+  } else {
+    c.push(this.ctrl[HT_K0])
+    c.push(this.ctrl[HT_K1])
+    c.push(this.ctrl[HT_MODE])
+  }
+  for (i in 0u64 until groups) { c.push(ALL_EMPTY) }
+  HashMap(c, Buf<HEntry<K, V>>())
+}
+
+// Rehash every item into a table of `groups` groups (which holds them all).
+fun <K: Hash, V> HashMap<K, V>.rebuild(&mut this, groups: U64) {
+  var t = this.emptyTable(groups)
+  val n = this.slotCount()
+  for (s in 0u64 until n) {
+    if (this.ctrlAt(s) < 0x80u64) {
+      val k = this.ents[s].k
+      val h = t.hashKey(k)
+      val f = t.freeSlot(h)
+      t.putAt(f, hashTag(h), k, this.ents[s].v)
+    }
+  }
+  this = t
+}
+
+// Make room for one more item: grow (double) when more than half the slots are live, else
+// rebuild in place to clear the tombstones.
+fun <K: Hash, V> HashMap<K, V>.makeRoom(&mut this) {
+  if (this.ctrl.len <= HT_HDR) { this.rebuild(1u64); return }
+  val groups = this.ctrl[HT_GROUPS]
+  if (2u64 * (this.len() + 1u64) > 7u64 * groups) { this.rebuild(2u64 * groups) }
+  else { this.rebuild(groups) }
+}
+
+// Insert a key known to be absent, with hash `h`.
+fun <K: Hash, V> HashMap<K, V>.insertNew(&mut this, k: K, v: V, h: U64) {
+  if (this.ctrl.len <= HT_HDR) { this.makeRoom() }
+  var s = this.freeSlot(h)
+  if (this.ctrl[HT_GROWTH] == 0u64 && this.ctrlAt(s) == CTRL_EMPTY) {
+    this.makeRoom()
+    s = this.freeSlot(h)
+  }
+  this.putAt(s, hashTag(h), k, v)
+}
+
+// Replace the value of the full slot `s`.
+inline fun <K, V> HashMap<K, V>.setValue(&mut this, s: U64, v: V) {
+  val k = this.ents[s].k
+  this.ents[s] = HEntry(k, v)
+}
+
+// Insert a key known to be absent into the free slot `f` its probe found (`findOrFree`),
+// unless the table must grow first.
+fun <K: Hash, V> HashMap<K, V>.insertFree(&mut this, f: U64, k: K, v: V, h: U64) {
+  if (this.ctrl[HT_GROWTH] == 0u64 && this.ctrlAt(f) == CTRL_EMPTY) {
+    this.makeRoom()
+    this.putAt(this.freeSlot(h), hashTag(h), k, v)
+  } else {
+    this.putAt(f, hashTag(h), k, v)
+  }
+}
+
+// Insert or replace: the value `k` had, or null.
+fun <K: Hash + Eq, V> HashMap<K, V>.insert(&mut this, k: K, v: V): V? {
+  val h = this.hashKey(k)
+  if (this.ctrl.len <= HT_HDR) {
+    this.insertNew(k, v, h)
+    return null
+  }
+  val s = this.findOrFree(k, h)
+  if (s < HT_FREE) {
+    val old = this.ents[s].v
+    this.setValue(s, v)
+    return old
+  }
+  this.insertFree(s ^ HT_FREE, k, v, h)
+  null
+}
+
+// Insert or replace (`Map.set`'s name).
+fun <K: Hash + Eq, V> HashMap<K, V>.set(&mut this, k: K, v: V) {
+  val h = this.hashKey(k)
+  if (this.ctrl.len <= HT_HDR) {
+    this.insertNew(k, v, h)
+    return
+  }
+  val s = this.findOrFree(k, h)
+  if (s < HT_FREE) { this.setValue(s, v) } else { this.insertFree(s ^ HT_FREE, k, v, h) }
+}
+
+fun <K: Hash + Eq, V> HashMap<K, V>.get(&this, k: &K): V? {
+  val s = this.findSlot(k, this.hashKey(k))
+  if (s == HT_NONE) { return null }
+  this.ents[s].v
+}
+
+fun <K: Hash + Eq, V> HashMap<K, V>.contains(&this, k: &K): Bool =
+  this.findSlot(k, this.hashKey(k)) != HT_NONE
+
+// Remove `k`: its value, or null. A slot in a group that still has an EMPTY slot becomes
+// EMPTY (no probe sequence passes such a group), any other a tombstone.
+fun <K: Hash + Eq, V> HashMap<K, V>.remove(&mut this, k: &K): V? {
+  val s = this.findSlot(k, this.hashKey(k))
+  if (s == HT_NONE) { return null }
+  val old = this.ents[s].v
+  this.eraseAt(s)
+  old
+}
+
+fun <K, V> HashMap<K, V>.eraseAt(&mut this, s: U64) {
+  if (matchEmpty(this.ctrl[HT_HDR + (s >> 3)]) != 0u64) {
+    this.setCtrl(s, CTRL_EMPTY)
+    this.ctrl[HT_GROWTH] = this.ctrl[HT_GROWTH] +% 1u64
+  } else {
+    this.setCtrl(s, CTRL_DELETED)
+    this.ctrl[HT_TOMBS] = this.ctrl[HT_TOMBS] +% 1u64
+  }
+}
+
+// Change the value of `k` in place: whether `k` was present.
+fun <K: Hash + Eq, V> HashMap<K, V>.update(&mut this, k: &K, f: (&mut V) -> Unit): Bool {
+  val s = this.findSlot(k, this.hashKey(k))
+  if (s == HT_NONE) { return false }
+  f(this.ents[s].v)
+  true
+}
+
+// The value of `k`, inserting `v` first when `k` is absent.
+fun <K: Hash + Eq, V> HashMap<K, V>.getOrInsert(&mut this, k: K, v: V): V {
+  val h = this.hashKey(k)
+  val s = this.findSlot(k, h)
+  if (s != HT_NONE) { return this.ents[s].v }
+  this.insertNew(k, v, h)
+  this.ents[this.findSlot(k, h)].v
+}
+
+// Remove every item, keeping the table (and dropping the keys and values).
+fun <K, V> HashMap<K, V>.clear(&mut this) {
+  if (this.ctrl.len <= HT_HDR) { return }
+  val groups = this.ctrl[HT_GROUPS]
+  for (g in 0u64 until groups) { this.ctrl[HT_HDR + g] = ALL_EMPTY }
+  this.ctrl[HT_TOMBS] = 0u64
+  this.ctrl[HT_GROWTH] = 7u64 * groups
+  this.ents.clear()
+}
+
+// Make room for `n` more items without further growth.
+fun <K: Hash, V> HashMap<K, V>.reserve(&mut this, n: U64) {
+  val need = this.len() + n
+  if (need <= this.capacity() && (this.ctrl.len > HT_HDR || need == 0u64)) { return }
+  this.rebuild(groupsFor(need))
+}
+
+// ---- iteration ----------------------------------------------------------------------------------
+
+// The first full slot at or after `s`, or `slotCount()`.
+fun <K, V> HashMap<K, V>.nextFull(&this, s: U64): U64 {
+  val n = this.slotCount()
+  if (s >= n) { return n }
+  var g = s >> 3
+  var m = matchFull(this.ctrl[HT_HDR + g]) & (ALL_EMPTY << (8u64 * (s & 7u64)))
+  val groups = n >> 3
+  while (m == 0u64 && g + 1u64 < groups) decreases (groups - g) {
+    g = g + 1u64
+    m = matchFull(this.ctrl[HT_HDR + g])
+  }
+  if (m == 0u64) { n } else { 8u64 * g + lowestSlot(m) }
+}
+
+fun <K, V> HashMap<K, V>.keyAt(&this, s: U64): K = this.ents[s].k
+
+fun <K, V> HashMap<K, V>.valueAt(&this, s: U64): V = this.ents[s].v
+
+// `f` on every (key, value), in slot order: group by group, the full slots of each from its
+// control word.
+fun <K, V> HashMap<K, V>.forEach(&this, f: (&K, &V) -> Unit) {
+  val groups = if (this.ctrl.len <= HT_HDR) { 0u64 } else { this.ctrl[HT_GROUPS] }
+  for (g in 0u64 until groups) {
+    var m = matchFull(this.ctrl[HT_HDR +% g])
+    while (m != 0u64) decreases (m) {
+      val s = (g << 3) +% lowestSlot(m)
+      f(this.ents[s].k, this.ents[s].v)
+      m = m & (m -% 1u64)
+    }
+  }
+}
+
+fun <K, V> HashMap<K, V>.keyList(&this): Buf<K> {
+  var b = Buf<K>.withCapacity(this.len())
+  this.forEach { k, v -> b.push(k) }
+  b
+}
+
+fun <K, V> HashMap<K, V>.valueList(&this): Buf<V> {
+  var b = Buf<V>.withCapacity(this.len())
+  this.forEach { k, v -> b.push(v) }
+  b
+}
+
+// Keep only the items for which `keep` holds.
+fun <K, V> HashMap<K, V>.retain(&mut this, keep: (&K, &V) -> Bool) {
+  val n = this.slotCount()
+  var s = this.nextFull(0u64)
+  while (s < n) decreases (n - s) {
+    if (!keep(this.ents[s].k, this.ents[s].v)) { this.eraseAt(s) }
+    s = this.nextFull(s + 1u64)
+  }
+}
+
+// The same items, whatever the seeds, hashers and slot order.
+fun <K: Hash + Eq, V: Eq> HashMap<K, V>.sameAs(&this, other: &HashMap<K, V>): Bool {
+  if (this.len() != other.len()) { return false }
+  val n = this.slotCount()
+  var s = this.nextFull(0u64)
+  while (s < n) decreases (n - s) {
+    val o = other.findSlot(this.ents[s].k, other.hashKey(this.ents[s].k))
+    if (o == HT_NONE) { return false }
+    if (other.ents[o].v != this.ents[s].v) { return false }
+    s = this.nextFull(s + 1u64)
+  }
+  true
+}
+
+impl<K: Hash + Eq, V: Eq> Eq for HashMap<K, V> {
+  fun eq(&this, other: &HashMap<K, V>): Bool = this.sameAs(other)
+}
+
+// ---- the set ------------------------------------------------------------------------------------
+
+data HashSet<K>(val m: HashMap<K, Bool>)
+
+fun <K> hashSetOf(): HashSet<K> = HashSet(hashMapOf<K, Bool>())
+fun <K> hashSetWithSeed(seed: U64): HashSet<K> = HashSet(hashMapWithSeed<K, Bool>(seed))
+fun <K> hashSetSip(k0: U64, k1: U64): HashSet<K> = HashSet(hashMapSip<K, Bool>(k0, k1))
+
+fun <K> HashSet<K>.len(&this): U64 = this.m.len()
+
+fun <K> HashSet<K>.isEmpty(&this): Bool = this.m.len() == 0u64
+
+// Add `k`: whether it was new.
+fun <K: Hash + Eq> HashSet<K>.add(&mut this, k: K): Bool {
+  val h = this.m.hashKey(k)
+  if (this.m.ctrl.len <= HT_HDR) {
+    this.m.insertNew(k, true, h)
+    return true
+  }
+  val s = this.m.findOrFree(k, h)
+  if (s < HT_FREE) { return false }
+  this.m.insertFree(s ^ HT_FREE, k, true, h)
+  true
+}
+
+fun <K: Hash + Eq> HashSet<K>.contains(&this, k: &K): Bool = this.m.contains(k)
+
+// Remove `k`: whether it was there.
+fun <K: Hash + Eq> HashSet<K>.remove(&mut this, k: &K): Bool = this.m.remove(k) != null
+
+fun <K> HashSet<K>.clear(&mut this) { this.m.clear() }
+
+fun <K: Hash> HashSet<K>.reserve(&mut this, n: U64) { this.m.reserve(n) }
+
+fun <K> HashSet<K>.forEach(&this, f: (&K) -> Unit) {
+  val n = this.m.slotCount()
+  var s = this.m.nextFull(0u64)
+  while (s < n) decreases (n - s) {
+    f(this.m.ents[s].k)
+    s = this.m.nextFull(s + 1u64)
+  }
+}
+
+fun <K> HashSet<K>.toBuf(&this): Buf<K> = this.m.keyList()
+
+fun <K> HashSet<K>.retain(&mut this, keep: (&K) -> Bool) {
+  val n = this.m.slotCount()
+  var s = this.m.nextFull(0u64)
+  while (s < n) decreases (n - s) {
+    if (!keep(this.m.ents[s].k)) { this.m.eraseAt(s) }
+    s = this.m.nextFull(s + 1u64)
+  }
+}
+
+fun <K: Hash + Eq> HashSet<K>.sameAs(&this, other: &HashSet<K>): Bool = this.m.sameAs(other.m)
+
+impl<K: Hash + Eq> Eq for HashSet<K> {
+  fun eq(&this, other: &HashSet<K>): Bool = this.m.sameAs(other.m)
+}
+
+// ---- laws: the word-level pieces (proven by Clever's kernel) ------------------------------------
+// The whole-table laws (get after set, ...) are stated over real maps in
+// tests/cases/std_hashmap_laws.clv and tested; they wait for loop invariants (SPEC-v3 §9).
+
+// byte `j` of `w`
+fun byteOf(w: U64, j: U64): U64 = (w >> (8u64 * (j & 7u64))) & 0xFFu64
+
+// the bytewise specifications of the group matches: bit 8j+7 for each byte j that qualifies
+fun matchByteSpec(g: U64, tag: U64): U64 {
+  var r = 0u64
+  for (j in 0u64 until 8u64) {
+    if (byteOf(g, j) == tag) { r = r | (0x80u64 << (8u64 * j)) }
+  }
+  r
+}
+
+fun matchEmptySpec(g: U64): U64 {
+  var r = 0u64
+  for (j in 0u64 until 8u64) {
+    if (byteOf(g, j) == CTRL_EMPTY) { r = r | (0x80u64 << (8u64 * j)) }
+  }
+  r
+}
+
+fun matchEmptyOrDeletedSpec(g: U64): U64 {
+  var r = 0u64
+  for (j in 0u64 until 8u64) {
+    if (byteOf(g, j) >= 0x80u64) { r = r | (0x80u64 << (8u64 * j)) }
+  }
+  r
+}
+
+fun matchFullSpec(g: U64): U64 {
+  var r = 0u64
+  for (j in 0u64 until 8u64) {
+    if (byteOf(g, j) < 0x80u64) { r = r | (0x80u64 << (8u64 * j)) }
+  }
+  r
+}
+
+law match_byte_spec(g: U64, t: U8): matchByte(g, t.toU64()) == matchByteSpec(g, t.toU64())
+  proof by bv
+// every byte of `g` a control byte: EMPTY, DELETED or a tag
+fun validCtrl(g: U64): Bool {
+  var ok = true
+  for (j in 0u64 until 8u64) {
+    val b = byteOf(g, j)
+    if (b > 0x80u64 && b != CTRL_EMPTY) { ok = false }
+  }
+  ok
+}
+
+// (on any other byte, 0xC0 say, `matchEmpty` would answer too: it reads bits 7 and 6)
+law match_empty_spec(g: U64): !validCtrl(g) || matchEmpty(g) == matchEmptySpec(g)
+  proof by bv
+law match_empty_or_deleted_spec(g: U64): matchEmptyOrDeleted(g) == matchEmptyOrDeletedSpec(g)
+  proof by bv
+law match_full_spec(g: U64): matchFull(g) == matchFullSpec(g)
+  proof by bv
+
+// H1/H2: the tag is a full control byte (not EMPTY or DELETED); tag and the low 57 bits give
+// the hash back; the first group is in the table and, for up to 2^57 groups, does not
+// depend on the tag bits
+law hash_tag_full(h: U64): hashTag(h) < 0x80u64
+  proof by bv
+law hash_split(h: U64): (hashTag(h) << 57) | (h & 0x01FFFFFFFFFFFFFFu64) == h
+  proof by bv
+law hash_group_range(h: U64, k: U8): k > 57u8 || hashGroup(h, 1u64 << k.toU64()) < 1u64 << k.toU64()
+  proof by bv
+law hash_group_tag_free(h: U64, k: U8): k > 57u8 ||
+  hashGroup(h, 1u64 << k.toU64()) == hashGroup(h & 0x01FFFFFFFFFFFFFFu64, 1u64 << k.toU64())
+  proof by bv
+
+// writing a control byte changes that byte only
+law set_ctrl_byte(g: U64, j: U8, c: U8, i: U8): j > 7u8 || i > 7u8 ||
+  byteOf(setCtrlByte(g, j.toU64(), c.toU64()), i.toU64()) ==
+  (if (i == j) { c.toU64() } else { byteOf(g, i.toU64()) })
+  proof by bv
+
+// the probe sequence (the step function `probeNext` itself) visits every group of a table of
+// 2^k groups in 2^k steps, from any first group; by evaluation, k = 0..5 (larger tables
+// unroll past the kernel's term limit; `tri_distinct_16` below covers 2^16 groups)
+fun probeCovers(g0: U64, groups: U64): Bool {
+  var seen = 0u64
+  var g = g0 & (groups -% 1u64)
+  for (step in 1u64 until 33u64) {
+    // only the first `groups` probes count: `keep` is all ones while step <= groups (a mask,
+    // not a branch, so the kernel's unrolled term stays small)
+    val keep = ((groups -% step) >> 63) -% 1u64
+    seen = seen | ((1u64 << (g & 63u64)) & keep)
+    g = probeNext(g, step, groups)
+  }
+  seen == (1u64 << groups) -% 1u64
+}
+
+law probe_covers_1(g0: U8): probeCovers(g0.toU64(), 16u64)
+  proof by decide
+law probe_covers_2(g0: U8): probeCovers(g0.toU64(), 16u64)
+  proof by decide
+law probe_covers_4(g0: U8): probeCovers(g0.toU64(), 16u64)
+  proof by decide
+law probe_covers_8(g0: U8): probeCovers(g0.toU64(), 8u64)
+  proof by decide
+law probe_covers_16(g0: U8): probeCovers(g0.toU64(), 16u64)
+  proof by decide
+law probe_covers_32(g0: U8): probeCovers(g0.toU64(), 32u64)
+  proof by decide
+
+// the number theory behind it, for 2^16 groups: the triangular numbers i(i+1)/2,
+// i < 2^16, are distinct modulo 2^16 (so 2^16 probes visit 2^16 distinct groups)
+fun triMod16(i: U16): U32 {
+  val x = i.toU32()
+  ((x *% (x +% 1u32)) >> 1) & 0xFFFFu32
+}
+
+law tri_distinct_16(i: U16, j: U16): triMod16(i) != triMod16(j) || i == j
+  proof by bv(timeout = 300)

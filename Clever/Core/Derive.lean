@@ -130,6 +130,22 @@ private def showMethod (p : Pos) (body : List Stmt) : FunDecl :=
     ret := none, body := .block p (body ++ [.expr p (.unitLit p)]) }
 
 
+/-! ### `Hash` (SPEC-v3 §17.11): each field into the hasher, in declaration order; an
+enum its variant's index first (an 8-byte word), then the variant's fields. -/
+
+private def hashFieldStmts (p : Pos) (recv : String) (fs : List FieldDecl) : List Stmt :=
+  fs.map fun f => .expr p (.methodCall p (fld p recv f.name) "hash" [arg p (I p "h")])
+
+private def hashMethod (p : Pos) (body : List Stmt) : FunDecl :=
+  { pos := p, name := "hash", tparams := [(p, "H")], bounds := [("H", ["Hasher"])],
+    params := [{ pos := p, name := "this", mode := .ref, ty := .named p "This" },
+               { pos := p, name := "h", mode := .refMut, ty := .named p "H" }],
+    ret := none, body := .block p (body ++ [.expr p (.unitLit p)]) }
+
+private def hashWord (p : Pos) (k : Nat) : Stmt :=
+  .expr p (.methodCall p (I p "h") "writeWord"
+    [arg p (.intLit p k (some .u64)), arg p (.intLit p 8 (some .u64))])
+
 /-! ### `Codec<F>` (SPEC-v3 §3.6): field by field, through each field type's `Codec<F>`.
 
 `encode` appends each field's encoding in order; `decode` reads them in order from the
@@ -477,13 +493,15 @@ def deriveData (d : DataDecl) : Except String (List Decl) := do
         (method p "compare" head (.named p "Ordering") (.block p (lexCompare p "this" "other" fs 0))))
     | "Show" =>
       pure (implOf p "Show" d.name d.tparams (showMethod p (← showFields p 0 d.name "this" d.fields)))
+    | "Hash" =>
+      pure (implOf p "Hash" d.name d.tparams (hashMethod p (hashFieldStmts p "this" d.fields)))
     | "Arbitrary" =>
       errAt p s!"not implemented yet: `@derive({tr})` (SPEC-v3 §3.6)"
     | "Codec" =>
       errAt p "`@derive(Codec)` names its format: `@derive(Codec<Scale>)` (SPEC-v3 §3.6)"
     | _ =>
       if isCodec tr then deriveCodecData p tr d
-      else errAt p s!"`{tr}` cannot be derived; derivable traits are Eq, Ord, Show and Codec<F> (SPEC-v3 §3.6)"
+      else errAt p s!"`{tr}` cannot be derived; derivable traits are Eq, Ord, Show, Hash and Codec<F> (SPEC-v3 §3.6)"
 
 /-- Does the type mention the type named `n`? -/
 private partial def mentionsName (n : String) : TypeExpr → Bool
@@ -543,6 +561,11 @@ def deriveEnum (d : EnumDecl) : Except String (List Decl) := do
         arms := arms ++ [WhenSArm.mk p [pat p en v] (.block p (ss ++ [.expr p (.unitLit p)]))]
       let body : List Stmt := [.expr p (.whenS p (I p "this") arms none)]
       pure [implOf p "Show" en d.tparams (showMethod p body)]
+    | "Hash" =>
+      let arms := d.variants.zipIdx.map fun (v, k) =>
+        WhenSArm.mk p [pat p en v] (.block p (hashWord p k :: hashFieldStmts p "this" v.fields ++
+          [.expr p (.unitLit p)]))
+      pure [implOf p "Hash" en d.tparams (hashMethod p [.expr p (.whenS p (I p "this") arms none)])]
     | "Arbitrary" =>
       errAt p s!"not implemented yet: `@derive({tr})` (SPEC-v3 §3.6)"
     | _ =>
@@ -612,7 +635,7 @@ def deriveEnum (d : EnumDecl) : Except String (List Decl) := do
               if m.name == "decode" then { m with body := .block p start } else m }
           | x => x
         pure [Decl.func fuelled, impl]
-      else errAt p s!"`{tr}` cannot be derived; derivable traits are Eq, Ord, Show and Codec<F> (SPEC-v3 §3.6)"
+      else errAt p s!"`{tr}` cannot be derived; derivable traits are Eq, Ord, Show, Hash and Codec<F> (SPEC-v3 §3.6)"
   pure ds.flatten
 
 /-- The types whose derived `Eq` is equality (SPEC-v3 §3.4 `Eq.lawful`): non-generic records

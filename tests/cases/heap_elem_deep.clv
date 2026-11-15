@@ -1,0 +1,22 @@
+// A `Buf<Buf<String>>` of 10^5 elements dropped at the end of its scope (SPEC-v3 §2.13): the
+// drop of the outer buffer drops every inner buffer and every string, in a loop (no
+// recursion per element, so the real stack stays constant); the interpreter checks that
+// nothing leaks and nothing is freed twice. Also a copy-on-write of the outer block (each
+// inner buffer then has two references, released one by one).
+
+fun word(i: U64): String = "w$i"
+
+export fun deep(n: U64): U64 {
+  var b = Buf<Buf<String>>()
+  for (i in 0u64 until n) {
+    var row = Buf<String>()
+    row.push("x")
+    if (i % 1000u64 == 0u64) { row.push(word(i)) }
+    b.push(row)
+  }
+  var t = 0u64
+  for (r in b) { t = t + r.len }
+  val c = b.share()
+  b.push(Buf<String>())
+  t + b.len + c.len
+}

@@ -71,12 +71,42 @@ def store (t b off x : String) : String :=
   | "U8" => s!"{b}[{off}] = {x}"
   | _ => s!"{b}.storeLe{(sizeOf? t).getD 8 * 8}({off}, {x})"
 
+/-! ## Maps of any value type (SPEC-v3 §2.13)
+
+A value type the tree does not store inline (a record, an enum, `U128`, a signed integer, a
+float, a heap value such as `String`, `Buf<T>` or another `Map`) makes a *wide* map: the
+record `R(val t: Bytes, val v: Buf<V?>, val f: Buf<U64>)`, whose tree `t` maps each key to
+the index of its value in `v`, `f` listing the free slots of `v` (`null`) for reuse. Elab
+types it `std$Map [K, V]` like any map; `Core/Strings.lean` erases it to the record, so its
+moves, drops, `share()` and copy-on-write are a heap record's (§2.3), and dropping a map drops
+its values. The helpers (`clvMapW_<K>_<V>_…`) are Clever over the tree of `Map<K, U64>`. -/
+
+/-- A map value type stored out of line (a wide map). -/
+def wide (v : String) : Bool := (sizeOf? v).isNone
+
+/-- `v` as a part of an identifier: `Buf<U64>` ↦ `BufLU64G`. -/
+def mangle (v : String) : String :=
+  String.join (v.toList.filterMap fun c =>
+    if c.isAlphanum || c == '_' then some c.toString
+    else match c with
+      | '<' => some "L" | '>' => some "G" | ',' => some "C" | '?' => some "Q" | '[' => some "S"
+      | ']' => some "E" | ' ' => none | _ => some "X")
+
+/-- The prefix of the helpers of a wide `Map<k, v>` and the name of its record. -/
+def widePrefix (k v : String) : String := s!"clvMapW_{k}_{mangle v}_"
+def wideRec (k v : String) : String := widePrefix k v ++ "R"
+
+/-- A type's text as it is written, without spaces (`Map<String, U64>` ↦
+`Map<String,U64>`), the form `wide*` names are made from. -/
+def tyText (t : Clever.Core.Ty) : String := String.join ((toString t).splitOn " ")
+
 /-- The helper prefix and entry size of a map or set type (Elab's `std$Map` / `std$Set`). -/
 def info? : Clever.Core.Ty → Option (String × Nat)
   | .adt "std$Map" [k, v] =>
     let ks := (sizeOf? (toString k)).getD 0
     let vs := (sizeOf? (toString v)).getD 0
-    some (prefixOf (toString k) (some (toString v)), ks + vs)
+    if wide (tyText v) then some (widePrefix (toString k) (tyText v), ks + 8)
+    else some (prefixOf (toString k) (some (toString v)), ks + vs)
   | .adt "std$Set" [k] =>
     some (prefixOf (toString k) none, (sizeOf? (toString k)).getD 0)
   | _ => none
@@ -662,19 +692,163 @@ def source (k : String) (v : Option String) : String :=
     ("@NB@", n nb), ("@CAP@", n cap), ("@HALF@", n half), ("@K@", k), ("@P@", prefixOf k v)]
   subst.foldl (fun s (a, b) => s.replace a b) text
 
+/-- The Clever source of the helpers of a wide `Map<k, v>` (`v` as written). -/
+def wideSource (k v : String) : String :=
+  let bytes := byteKey k
+  let kp := if bytes then "&Bytes" else k
+  let ku := if bytes then "&Buf<U8>" else k
+  let T := prefixOf k (some "U64")
+  let P := widePrefix k v
+  let R := wideRec k v
+  let subst : List (String × String) :=
+    [("@T@", T), ("@P@", P), ("@R@", R), ("@V@", v), ("@KP@", kp), ("@KU@", ku), ("@K@", k)]
+  subst.foldl (fun s (a, b) => s.replace a b) r#"
+data @R@(val t: Bytes, val v: Buf<@V@?>, val f: Buf<U64>)
+
+fun @P@len(m: &@R@): U64 = @T@len(m.t)
+fun @P@has(m: &@R@, k: @KP@): Bool = @T@has(m.t, k)
+fun @P@first(m: &@R@): @K@? = @T@first(m.t)
+fun @P@last(m: &@R@): @K@? = @T@last(m.t)
+fun @P@cur0(m: &@R@): U64 = @T@cur0(m.t)
+fun @P@next(m: &@R@, c: U64): U64 = @T@next(m.t, c)
+fun @P@key(m: &@R@, c: U64): @K@ = @T@key(m.t, c)
+fun @P@span(m: &@R@, lo: @KP@, hi: @KP@): (U64, U64) = @T@span(m.t, lo, hi)
+fun @P@value(m: &@R@, c: U64): @V@ = m.v[@T@value(m.t, c)].share()!!
+
+fun @P@get(m: &@R@, k: @KP@): @V@? {
+  val i = @T@get(m.t, k)
+  if (i == null) { null } else { m.v[i].share() }
+}
+
+// insert or replace (the old value is dropped)
+fun @P@set(m: &mut @R@, k: @KP@, x: @V@) {
+  var t = m.t.share()
+  var v = m.v.share()
+  var f = m.f.share()
+  m = @R@(Bytes(), Buf<@V@?>(), Buf<U64>())
+  val i = @T@get(t, k)
+  if (i != null) {
+    v[i] = x
+  } else {
+    val j = f.pop()
+    if (j != null) {
+      v[j] = x
+      @T@set(t, k, j)
+    } else {
+      @T@set(t, k, v.len)
+      v.push(x)
+    }
+  }
+  m = @R@(t, v, f)
+}
+
+// remove `k`: its value, moved out
+fun @P@remove(m: &mut @R@, k: @KP@): @V@? {
+  // one lookup: no value index is 2^64 - 1
+  val i = @T@get(m.t, k) ?: 18446744073709551615u64
+  if (i == 18446744073709551615u64) { return null }
+  var t = m.t.share()
+  var v = m.v.share()
+  var f = m.f.share()
+  m = @R@(Bytes(), Buf<@V@?>(), Buf<U64>())
+  val old = v[i].share()
+  v[i] = null
+  val gone = @T@remove(t, k)
+  if (@T@len(t) == 0u64) {
+    v = Buf<@V@?>()
+    f = Buf<U64>()
+  } else {
+    f.push(i)
+  }
+  m = @R@(t, v, f)
+  old
+}
+
+// SPEC-v3 §2.8: lend the value at `k` to `g` as `&mut`, if present; whether it was
+fun @P@update(m: &mut @R@, k: @KU@, g: (&mut @V@) -> Unit): Bool {
+  // one lookup: no value index is 2^64 - 1
+  val i = @T@get(m.t, k) ?: 18446744073709551615u64
+  if (i == 18446744073709551615u64) { return false }
+  var t = m.t.share()
+  var v = m.v.share()
+  var f = m.f.share()
+  m = @R@(Bytes(), Buf<@V@?>(), Buf<U64>())
+  val s = v[i].share()
+  v[i] = null
+  var x = s!!
+  g(x)
+  v[i] = x
+  m = @R@(t, v, f)
+  true
+}
+"#
+
+/-- `txt` followed by an optional `?` at `j`. -/
+def optAt (toks : Array Syntax.Token) (txt : String) (ns : List String) (j : Nat) :
+    String × List String × Nat :=
+  match (toks[j]?.map (·.tok) : Option Syntax.Tok) with
+  | some .question => (txt ++ "?", ns, j + 1)
+  | _ => (txt, ns, j)
+
+mutual
+/-- Parse a type written in `toks` from `i`: its text without spaces, the names it uses and
+the index after it (`none` if it is not a type). -/
+partial def typeAt (toks : Array Syntax.Token) (i : Nat) : Option (String × List String × Nat) :=
+  match (toks[i]?.map (·.tok) : Option Syntax.Tok) with
+  | some (.ident n) =>
+    match (toks[i + 1]?.map (·.tok) : Option Syntax.Tok) with
+    | some .lt =>
+      match typeArgs toks (i + 2) (n ++ "<") [n] with
+      | some (txt, ns, j) => some (optAt toks txt ns j)
+      | none => none
+    | _ => some (optAt toks n [n] (i + 1))
+  | _ => none
+
+/-- The arguments of a type from `j` (after its `<`) to its `>`. -/
+partial def typeArgs (toks : Array Syntax.Token) (j : Nat) (acc : String) (ns : List String) :
+    Option (String × List String × Nat) := do
+  let (a, ns', j') ← match (toks[j]?.map (·.tok) : Option Syntax.Tok) with
+    | some (.intLit v _ _) => some (toString v, [], j + 1)
+    | _ => typeAt toks j
+  match (toks[j']?.map (·.tok) : Option Syntax.Tok) with
+  | some .comma => typeArgs toks (j' + 1) (acc ++ a ++ ",") (ns ++ ns')
+  | some .gt => some (acc ++ a ++ ">", ns ++ ns', j' + 1)
+  | _ => none
+end
+
+/-- Type names a wide map's value may use: the built-in ones (with the declared ones of the
+program, `known`). -/
+def builtinTypes : List String :=
+  ["Bool", "U8", "U16", "U32", "U64", "U128", "I8", "I16", "I32", "I64", "I128", "F32", "F64",
+   "Bytes", "String", "Buf", "Map", "Set", "Array", "Option", "Result"]
+
 /-- The map and set types a program names, from its tokens: `Map<K, V>` and `Set<K>` with
-`K` and `V` simple type names (others are reported by Elab). -/
-def instancesOf (toks : Array Syntax.Token) : List (String × Option String) := Id.run do
+`K` a simple type name and `V` a type whose names are built in or in `known` (the types the
+program declares; others, such as type parameters, are reported by Elab). A wide map also
+needs the tree of `Map<K, U64>`. -/
+def instancesOf (toks : Array Syntax.Token) (known : List String := []) :
+    List (String × Option String) := Id.run do
   let mut out : List (String × Option String) := []
+  -- `Map<K, Buf<Buf<U64>>>` ends in `>>` and `>`: split the `>>`
+  let toks := toks.flatMap fun tk => if tk.tok == .shr then #[{ tk with tok := .gt }, { tk with tok := .gt }] else #[tk]
   let t (i : Nat) : Syntax.Tok := (toks[i]?.map (·.tok)).getD .eof
   for i in [0:toks.size] do
-    match t i, t (i + 1), t (i + 2), t (i + 3), t (i + 4), t (i + 5) with
-    | .ident "Map", .lt, .ident k, .comma, .ident v, .gt =>
-      if ((sizeOf? k).isSome || byteKey k) && (sizeOf? v).isSome && !out.contains (k, some v) then
-        out := out ++ [(k, some v)]
-    | .ident "Set", .lt, .ident k, .gt, _, _ =>
+    match t i, t (i + 1), t (i + 2), t (i + 3) with
+    | .ident "Map", .lt, .ident k, .comma =>
+      if (sizeOf? k).isSome || byteKey k then
+        match typeAt toks (i + 4) with
+        | some (v0, ns, j) =>
+          let v := if v0 == "Buf<U8>" then "Bytes" else v0
+          if t j == .gt && ns.all (fun n => builtinTypes.contains n || known.contains n) &&
+              !v.endsWith "?" then
+            if wide v then
+              if !out.contains (k, some "U64") then out := out ++ [(k, some "U64")]
+              if !out.contains (k, some ("wide:" ++ v)) then out := out ++ [(k, some ("wide:" ++ v))]
+            else if !out.contains (k, some v) then out := out ++ [(k, some v)]
+        | none => pure ()
+    | .ident "Set", .lt, .ident k, .gt =>
       if ((sizeOf? k).isSome || byteKey k) && !out.contains (k, none) then out := out ++ [(k, none)]
-    | _, _, _, _, _, _ => pure ()
+    | _, _, _, _ => pure ()
   out
 
 end Clever.Core.MapGen

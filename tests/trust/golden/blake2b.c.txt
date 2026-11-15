@@ -4,7 +4,7 @@ target     route                    c (native; C printed for the host's C compil
 proven     removed checks           2340 (bounds 2336, overflow 4)
            preconditions            2 discharged at the call site
 checked    trap sites               204 (bounds 196, precondition 7, out of memory 1)
-           scheduled order          146 regions reordered, each validated against the dependency table at compile time (SPEC-v2 §6)
+           scheduled order          143 regions reordered, each validated against the dependency table at compile time (SPEC-v2 §6)
            optimizer                41 of 41 functions: the output refines the input, checked at compile time (SPEC-v3 §6.12); inlining (in 41 of 41; the inliners emit a certificate), fold, prune, promote, zero fills, ghost code: validated (unproved checker, proven value rules); linear removals: validated (proven certificate checker)
 tested     passes                   Parser, Elab, Effects, Secrecy, Ownership, Moves, Lower, Optimize (loop expansion in Lower: not validated), Sched, Legalize, C printer (differential: interp, c, wasm, lean)
            heap runtime             refines the model (Flow helpers and allocator; differential and sanitizer builds)
@@ -32,7 +32,7 @@ function hashWords  (lib/crypto/blake2b.clv:88)
 function blake2bInto  (lib/crypto/blake2b.clv:121)
   checks      remaining      precondition 3
               removed        bounds (linear (4 facts, certificate checked)) 2
-  schedule    reordered      5 regions (42 items), validated
+  schedule    reordered      3 regions (30 items), validated
 function blake2b  (lib/crypto/blake2b.clv:132)
   checks      remaining      none
   schedule    reordered      1 regions (13 items), validated
@@ -45,7 +45,7 @@ function blake2b512  (lib/crypto/blake2b.clv:150)
   schedule    reordered      1 regions (24 items), validated
 function selftestSeq  (lib/crypto/blake2b.clv:158)
   checks      remaining      none
-  schedule    reordered      3 regions (26 items), validated
+  schedule    reordered      2 regions (20 items), validated
 function selftest  (lib/crypto/blake2b.clv:174)
   checks      remaining      none
   schedule    reordered      1 regions (538 items), validated

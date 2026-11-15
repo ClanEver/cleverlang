@@ -1,0 +1,32 @@
+>>> fill 0 0
+0
+>>> fill 100 0
+100
+>>> fill 3 100
+3
+>>> fill 55 16
+55
+>>> fill 56 16
+trap: out of memory
+>>> fill 8 448
+8
+>>> fill 8 449
+trap: out of memory
+>>> cow 1 1
+11
+>>> cow 4 20
+14
+>>> cow 49 8
+59
+>>> cow 50 8
+trap: out of memory
+>>> cow 3 928
+13
+>>> cow 3 929
+trap: out of memory
+>>> shrink 1 10 10
+11
+>>> shrink 10 200 3664
+3665
+>>> shrink 10 200 3665
+trap: out of memory

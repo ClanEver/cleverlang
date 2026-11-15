@@ -1,0 +1,229 @@
+// `Buf<T>` of heap elements (SPEC-v3 §2.13): `String`, `Bytes`, `Buf<U64>`, `Buf<String>` and
+// records holding them. A push moves the element in; `pop`, `removeAt` and `swapRemove`
+// move it out; `b[i]` is a place (`b[i].len`, `&b[i]`, `b[i].share()`, `b[i].push(..)`);
+// `get`, `for (x in b)` and `copyRange` give second references; truncate, clear, set and the
+// last drop drop the elements exactly; `share()` is O(1) and a write through either copy
+// first copies the block, sharing its elements. The interpreter's use-after-free,
+// double-free and leak checks run on every call. Model: tests/models/expects/containers.py.
+import std.*
+
+data User(val name: String, val id: U32)
+data Doc(val title: String, val tags: Buf<String>, val body: Bytes)
+
+fun lcg(x: U64): U64 = x *% 6364136223846793005u64 +% 1442695040888963407u64
+
+fun word(i: U64): String = "w${i % 97u64}x$i"
+
+fun words(n: U64): Buf<String> {
+  var b = Buf<String>()
+  for (i in 0u64 until n) { b.push(word(i * 7u64 % (n + 1u64))) }
+  b
+}
+
+// a digest of the strings, in order
+fun hashStrs(b: &Buf<String>): U64 {
+  var h = b.len
+  for (s in b) {
+    h = h *% 1000003u64 +% s.len
+    val u = s.utf8
+    for (i in 0u64 until u.len) { h = h *% 131u64 +% u[i].toU64() }
+  }
+  h
+}
+
+export fun basics(n: U64): U64 {
+  var b = words(n)
+  val h0 = hashStrs(b)
+  val c = b.share()
+  if (b.len > 0u64) { b[0u64] = "zero" }
+  b.push("more")
+  val p = b.pop()
+  val g = b.get(1u64)
+  val first = if (b.len > 0u64) b[0u64].len else 0u64
+  b.truncate(2u64)
+  h0 +% hashStrs(b) *% 3u64 +% hashStrs(c) *% 5u64 +% (p?.len ?: 7u64) *% 11u64 +%
+    (g?.len ?: 13u64) *% 17u64 +% first
+}
+
+// the operations of SPEC-v3 §2.2 on strings
+export fun ops(n: U64, k: U64): U64 {
+  var b = words(n)
+  val c = b.copyRange(1u64, 3u64)
+  val hc = if (c != null) hashStrs(c) else 1u64
+  b.resize(k, "fill")
+  val h1 = hashStrs(b)
+  var a = Buf<String>()
+  a.append(b)
+  a.append(b)
+  val eq = if (a == b) 1u64 else 0u64
+  a.truncate(b.len)
+  val eq2 = if (a == b) 1u64 else 0u64
+  val lt = if (a < b) 1u64 else 0u64
+  a.push("z")
+  val gt = if (a > b) 1u64 else 0u64
+  b.clear()
+  hc +% h1 *% 3u64 +% eq *% 5u64 +% eq2 *% 7u64 +% lt *% 11u64 +% gt *% 13u64 +% b.len
+}
+
+export fun sorts(n: U64, seed: U64): U64 {
+  var b = Buf<String>()
+  var x = seed
+  for (i in 0u64 until n) {
+    x = lcg(x)
+    b.push(word((x >> 33) % 50u64))
+  }
+  var a = b.share()
+  a.sort()
+  var d = b.share()
+  d.sortBy { s, t -> s.len < t.len }
+  var u = b.share()
+  u.sortUnstable()
+  val ok = if (a.isSorted() && a == u) 1u64 else 0u64
+  var e = a.share()
+  e.dedup()
+  val at = a.binarySearch(word(3u64)) ?: 999u64
+  hashStrs(a) +% hashStrs(d) *% 3u64 +% hashStrs(e) *% 5u64 +% ok *% 7u64 +% at *% 11u64 +%
+    hashStrs(b) *% 13u64
+}
+
+export fun edits(n: U64): U64 {
+  var b = words(n)
+  b.insertAt(0u64, "head")
+  b.insertAt(b.len, "tail")
+  val r = b.removeAt(1u64)
+  val s = b.swapRemove(0u64)
+  b.retain { w -> w.len % 2u64 == 0u64 }
+  b.reverse()
+  if (b.len >= 2u64) { b.swap(0u64, b.len - 1u64) }
+  val has = if (b.contains("tail")) 1u64 else 0u64
+  val ix = b.indexOf("tail") ?: 999u64
+  var e = Buf<String>()
+  e.extend(b)
+  e.extend(b)
+  hashStrs(b) +% hashStrs(e) *% 3u64 +% has *% 5u64 +% ix *% 7u64 +% (r?.len ?: 1u64) *% 11u64 +%
+    (s?.len ?: 2u64) *% 13u64 +% (b.first()?.len ?: 3u64) *% 17u64 +% (b.last()?.len ?: 4u64)
+}
+
+// buffers of buffers: growth of an element, copy-on-write of the outer and inner blocks
+export fun nested(n: U64): U64 {
+  var b = Buf<Buf<U64>>()
+  for (i in 0u64 until n) {
+    var inner = Buf<U64>()
+    for (j in 0u64 until i % 5u64) { inner.push(i * 10u64 + j) }
+    b.push(inner)
+  }
+  val c = b.share()
+  if (b.len > 1u64) {
+    b[1u64].push(77u64)
+    b[0u64] = Buf<U64>()
+  }
+  var s = 0u64
+  for (x in b) { for (v in x) { s = s *% 31u64 +% v } }
+  for (x in c) { for (v in x) { s = s *% 37u64 +% v } }
+  val q = b.pop()
+  s +% (if (q != null) q.len else 9u64) +% b.len
+}
+
+export fun grid(n: U64): U64 {
+  var g = Buf<Buf<String>>()
+  for (i in 0u64 until n) {
+    var row = Buf<String>()
+    for (j in 0u64 until i % 4u64) { row.push(word(i + j)) }
+    g.push(row)
+  }
+  val c = g.share()
+  if (g.len > 2u64) {
+    g[2u64].push("extra")
+    g[2u64][0u64] = "changed"
+  }
+  var h = 0u64
+  for (row in g) { h = h *% 7u64 +% hashStrs(row) }
+  for (row in c) { h = h *% 11u64 +% hashStrs(row) }
+  g.truncate(1u64)
+  h +% g.len
+}
+
+// records holding heap values
+export fun users(n: U32): U64 {
+  var b = Buf<User>()
+  for (i in 0u32 until n) { b.push(User("user$i", i)) }
+  var t = 0u64
+  for (u in b) { t = t + u.name.len * 100u64 + u.id.toU64() }
+  val c = b.share()
+  if (b.len > 0u64) { b[0u64] = User("a longer name", 99u32) }
+  val q = b.pop()
+  b.resize(n.toU64() + 2u64, User("fill", 1u32))
+  b.sortBy { x, y -> x.name < y.name }
+  var h = 0u64
+  for (u in b) { h = h *% 131u64 +% u.name.len *% 7u64 +% u.id.toU64() }
+  val c0 = if (c.len > 0u64) c[0u64].name.len else 5u64
+  t +% h *% 3u64 +% c0 *% 5u64 +% (q?.id?.toU64() ?: 6u64) *% 7u64
+}
+
+export fun docs(n: U64): U64 {
+  var b = Buf<Doc>()
+  for (i in 0u64 until n) {
+    var tags = Buf<String>()
+    for (j in 0u64 until i % 3u64) { tags.push(word(j)) }
+    b.push(Doc(word(i), tags, Bytes.zeros(i)))
+  }
+  val c = b.share()
+  if (b.len > 1u64) { b.swap(0u64, 1u64) }
+  val r = b.removeAt(0u64)
+  var h = 0u64
+  for (d in b) { h = h *% 31u64 +% d.title.len +% hashStrs(d.tags) +% d.body.len }
+  for (d in c) { h = h *% 37u64 +% d.title.len +% d.tags.len }
+  h +% (if (r != null) r.body.len *% 1000u64 +% r.tags.len else 3u64)
+}
+
+// option and result elements that hold heap values
+export fun optional(n: U64): U64 {
+  var b = Buf<String?>()
+  for (i in 0u64 until n) { b.push(if (i % 3u64 == 0u64) null else word(i)) }
+  val c = b.share()
+  if (b.len > 1u64) { b[1u64] = "set" }
+  var t = 0u64
+  for (x in b) { t = t * 3u64 % 1000000007u64 + (if (x != null) x.len else 50u64) }
+  for (x in c) { t = t * 5u64 % 1000000007u64 + (if (x != null) x.len else 60u64) }
+  val p = b.pop()
+  t + (if (p != null)(if (p != null) 1u64 else 2u64) else 3u64)
+}
+
+// ---- laws (over buffers built inside the law: laws take no heap parameters) ------------
+
+fun pushPopString(n: U64): Bool {
+  var b = words(n % 30u64)
+  val k = b.len
+  b.push(word(n))
+  val grew = b.len == k + 1u64
+  val p = b.pop()
+  grew && b.len == k && (p ?: "") == word(n)
+}
+
+fun sortedPermutation(n: U64): Bool {
+  val b = words(n % 40u64)
+  var a = b.share()
+  a.sort()
+  var ok = a.isSorted() && a.len == b.len
+  for (s in b) { if (!a.contains(s)) { ok = false } }
+  ok
+}
+
+law string_pop_after_push(n: U64): pushPopString(n)
+law string_sort_sorted_permutation(n: U64): sortedPermutation(n)
+
+// proven by Clever's kernel (`clever prove`): a push adds one element to any buffer of strings,
+// and to any buffer of buffers of strings
+law push_len_string_proven(b: Buf<String>, x: String): {
+  var c = b.share()
+  c.push(x)
+  c.len == b.len +% 1u64
+}
+  proof by induction b; simp
+
+law push_len_nested_proven(b: Buf<Buf<String>>, x: Buf<String>): {
+  var c = b.share()
+  c.push(x)
+  c.len == b.len +% 1u64
+}
+  proof by induction b; simp

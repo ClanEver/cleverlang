@@ -260,8 +260,13 @@ def withPrelude (prog : Syntax.Program) (src : String)
         want := want ++ [m]
   -- the helpers of each `Map<K, V>` / `Set<K>` the program names (SPEC-v3 §2.2)
   let mut maps : List Syntax.Decl := []
-  for (k, v) in Core.MapGen.instancesOf userToks do
-    let p ← (Syntax.Parser.parseProgram (Core.MapGen.source k v)).mapError
+  for (k, v) in Core.MapGen.instancesOf userToks own do
+    -- a wide map (SPEC-v3 §2.13): its record and helpers over the tree of `Map<K, U64>`
+    let src := match v with
+      | some w => if w.startsWith "wide:" then Core.MapGen.wideSource k (w.drop 5).toString
+        else Core.MapGen.source k v
+      | none => Core.MapGen.source k v
+    let p ← (Syntax.Parser.parseProgram src).mapError
       (s!"internal error in the helpers of {if v.isSome then "Map" else "Set"}<{k}, ..>: " ++ ·)
     maps := maps ++ p.decls
   if taken.isEmpty && maps.isEmpty then return prog
@@ -271,6 +276,10 @@ def withPrelude (prog : Syntax.Program) (src : String)
 integers and `Bool` (SPEC-v3 §3.4, §3.6); the `Eq` laws of `Bool` and the unsigned impls carry
 Clever proofs (§9.3). (`include_str` is not a tracked input: edit this comment with the file.) -/
 def ordPrelude : String := include_str "Prelude/ord.clv"
+
+/-- The text of `Clever/Prelude/ord_text.clv`: `Eq` and `Ord` of `String` and `Bytes` (SPEC-v3
+§2.13). (`include_str` is not a tracked input: edit this comment with the file.) -/
+def ordTextPrelude : String := include_str "Prelude/ord_text.clv"
 
 /-- `prog` with `Clever/Prelude/ord.clv` appended when it names `Eq`, `Ord` or `Ordering` or
 derives a trait, and declares none of the three itself; a program that does neither is
@@ -288,7 +297,16 @@ def withOrdPrelude (prog : Syntax.Program) (src : String)
     | none => Syntax.Lexer.tokenize src
   unless derives || (identsOf userToks).any names.contains do return prog
   let pre ← (Syntax.Parser.parseProgram ordPrelude).mapError (s!"Clever/Prelude/ord.clv:" ++ ·)
-  return ⟨prog.decls ++ pre.decls⟩
+  -- `Eq`/`Ord` of `String` and `Bytes` for a program that names one as a type argument
+  -- (SPEC-v3 §2.13: `Buf<String>` sorts); others are unchanged
+  let textArg := (List.range userToks.size).any fun i =>
+    (userToks[i]?.map (·.tok)) == some .lt &&
+      ((userToks[i + 1]?.map (·.tok)) == some (.ident "String") ||
+       (userToks[i + 1]?.map (·.tok)) == some (.ident "Bytes"))
+  let text ← if textArg then
+      (Syntax.Parser.parseProgram ordTextPrelude).mapError (s!"Clever/Prelude/ord_text.clv:" ++ ·)
+    else pure ⟨[]⟩
+  return ⟨prog.decls ++ pre.decls ++ text.decls⟩
 
 /-- The text of `Clever/Prelude/show.clv`: `Show` and its impls for integers and `Bool`
 (SPEC-v3 §3.4, §3.6). -/

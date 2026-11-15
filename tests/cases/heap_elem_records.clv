@@ -1,0 +1,225 @@
+// `Buf<T>` of fixed-size values that are not scalars (SPEC-v3 §2.13): records, enums,
+// `Option`, `Result` and arrays, inline at `sizeOf(T)` bytes each. Every `Buf` operation
+// (push, pop, get, `[]` read and write, for-in, share and copy-on-write, truncate, resize,
+// append, copyRange, `==` and `<` through `Eq` / `Ord`) and the `lib/std/collections.clv`
+// extensions (sorts, searches, edits, Deque, MinHeap) on them, against
+// tests/models/expects/containers.py on every target. Laws at the end: proven ones by the
+// kernel, the others checked by `clever test`.
+import std.*
+
+@derive(Eq, Ord)
+data P(val k: U32, val v: U64)
+
+@derive(Eq, Ord)
+enum Shape { Dot, Circle(val r: U32), Rect(val w: U32, val h: U32) }
+
+data Wide(val a: U128, val b: I16, val f: Bool)
+
+fun lcg(x: U64): U64 = x *% 6364136223846793005u64 +% 1442695040888963407u64
+
+// n records: a key below m from the generator, the index as the value
+fun gen(n: U64, m: U64, seed: U64): Buf<P> {
+  var b = Buf<P>()
+  var x = seed
+  for (i in 0u64 until n) {
+    x = lcg(x)
+    b.push(P(((x >> 33) % m).truncU32(), i))
+  }
+  b
+}
+
+fun digest(b: &Buf<P>): U64 {
+  var h = b.len
+  for (p in b) { h = h *% 1000003u64 +% p.k.toU64() *% 65599u64 +% p.v }
+  h
+}
+
+// push, read, write, pop, get, share and copy-on-write
+export fun basics(n: U64): U64 {
+  var b = Buf<P>()
+  for (i in 0u64 until n) { b.push(P(i.truncU32(), i * 10u64)) }
+  var s = 0u64
+  for (i in 0u64 until b.len) { s = s + b[i].v + b[i].k.toU64() }
+  val c = b.share()
+  if (b.len > 0u64) { b[0u64] = P(77u32, 700u64) }
+  val q = b.pop()
+  val g = b.get(1u64)
+  val miss = b.get(n + 5u64)
+  b.push(P(5u32, 5u64))
+  val c0 = if (c.len > 0u64) c[0u64].v else 999u64
+  val b0 = if (b.len > 0u64) b[0u64].v else 999u64
+  s * 1000u64 + c0 + b0 + c.len * 7u64 + b.len * 11u64 + (q?.v ?: 3u64) + (g?.k?.toU64() ?: 4u64) +
+    (if (miss == null) 100000u64 else 0u64)
+}
+
+// the buffer operations of SPEC-v3 §2.2 on records
+export fun ops(n: U64, k: U64): U64 {
+  var b = gen(n, 50u64, 9u64)
+  b.truncate(k)
+  val t1 = digest(b)
+  b.resize(k + 3u64, P(1u32, 2u64))
+  val t2 = digest(b)
+  val c = b.copyRange(1u64, 2u64)
+  val cl = if (c != null) digest(c) else 1u64
+  var a = Buf<P>.withCapacity(2u64)
+  a.append(b)
+  a.append(b)
+  val eq = if (a == b) 1u64 else 0u64
+  a.truncate(b.len)
+  val eq2 = if (a == b) 1u64 else 0u64
+  a.clear()
+  t1 +% t2 *% 3u64 +% cl *% 5u64 +% eq *% 7u64 +% eq2 *% 11u64 +% a.len
+}
+
+// sorts: stable by Ord, by a key lambda (descending), unstable; then searches
+export fun sorts(n: U64, m: U64, seed: U64): U64 {
+  var a = gen(n, m, seed)
+  a.sort()
+  var b = gen(n, m, seed)
+  b.sortBy { x, y -> y.k < x.k }
+  var c = gen(n, m, seed)
+  c.sortUnstable()
+  val sorted = if (a.isSorted() && c.isSorted() && a == c) 1u64 else 0u64
+  val i = a.lowerBound(P((m / 2u64).truncU32(), 0u64))
+  val j = a.upperBound(P((m / 2u64).truncU32(), 0u64))
+  digest(a) +% digest(b) *% 3u64 +% sorted *% 5u64 +% i *% 7u64 +% j *% 11u64
+}
+
+// the editing extensions of collections.clv
+export fun edits(n: U64, seed: U64): U64 {
+  var b = gen(n, 6u64, seed)
+  b.insertAt(1u64, P(99u32, 99u64))
+  val r = b.removeAt(2u64)
+  val s = b.swapRemove(0u64)
+  b.retain { p -> p.k % 2u32 == 0u32 }
+  b.reverse()
+  if (b.len >= 2u64) { b.swap(0u64, 1u64) }
+  val has = if (b.contains(P(99u32, 99u64))) 1u64 else 0u64
+  val ix = b.indexOf(P(99u32, 99u64)) ?: 1000u64
+  var e = Buf<P>()
+  e.extend(b)
+  e.sort()
+  e.dedup()
+  digest(b) +% digest(e) *% 3u64 +% has *% 5u64 +% ix *% 7u64 +% (r?.v ?: 13u64) *% 11u64 +%
+    (s?.v ?: 17u64) *% 13u64 +% (b.first()?.v ?: 19u64) +% (b.last()?.v ?: 23u64) *% 17u64
+}
+
+// a Deque and a MinHeap of records
+export fun queues(n: U64, seed: U64): U64 {
+  var d = dequeOf<P>()
+  var h = minHeapOf<P>()
+  var x = seed
+  var t = 0u64
+  for (i in 0u64 until n) {
+    x = lcg(x)
+    val op = (x >> 40) % 5u64
+    val p = P(((x >> 20) % 100u64).truncU32(), i)
+    if (op == 0u64) { d.pushBack(p) }
+    else if (op == 1u64) { d.pushFront(p) }
+    else if (op == 2u64) { t = t *% 31u64 +% (d.popFront()?.v ?: 7u64) }
+    else if (op == 3u64) { t = t *% 37u64 +% (d.popBack()?.v ?: 11u64) }
+    else { h.push(p) }
+  }
+  while (h.size() > 0u64) decreases (h.size()) { t = t *% 41u64 +% (h.pop()?.v ?: 0u64) }
+  t +% d.size()
+}
+
+// enums, options, results and arrays as elements
+export fun shapes(n: U32): U64 {
+  var b = Buf<Shape>()
+  for (i in 0u32 until n) {
+    b.push(when (i % 3u32) {
+      0u32 -> Shape.Circle(i)
+      1u32 -> Shape.Rect(i, 2u32)
+      else -> Shape.Dot
+    })
+  }
+  var s = 0u64
+  for (x in b) {
+    s = s + when (x) {
+      is Shape.Circle -> x.r.toU64()
+      is Shape.Rect -> (x.w * x.h).toU64()
+      Shape.Dot -> 1u64
+    }
+  }
+  b.sort()
+  var order = 0u64
+  for (x in b) { order = order * 3u64 % 1000000007u64 + (when (x) { Shape.Dot -> 0u64; is Shape.Circle -> 1u64; is Shape.Rect -> 2u64 }) }
+  s * 1000000u64 + order % 1000000u64
+}
+
+export fun options(n: U32): U64 {
+  var b = Buf<U32?>()
+  for (i in 0u32 until n) { b.push(if (i % 3u32 == 0u32) null else i) }
+  var s = 0u64
+  for (x in b) { s = s + (x ?: 100u32).toU64() }
+  var r = Buf<Result<U32, U8>>()
+  for (i in 0u32 until n) { r.push(if (i % 2u32 == 0u32) Ok(i) else Err(i.truncU8())) }
+  for (x in r) {
+    s = s + when (x) {
+      is Ok -> x.value.toU64()
+      is Err -> 1000u64 + x.error.toU64()
+    }
+  }
+  s
+}
+
+export fun arrays(n: U32): U64 {
+  var b = Buf<Array<U32, 3>>()
+  for (i in 0u32 until n) { b.push([i, i * 2u32, i * 3u32]) }
+  if (b.len > 1u64) { b[1u64] = [7u32, 8u32, 9u32] }
+  var s = 0u64
+  for (i in 0u64 until b.len) { s = s * 7u64 % 1000000007u64 + b[i][0].toU64() + b[i][2].toU64() }
+  var w = Buf<Wide>()
+  for (i in 0u32 until n) { w.push(Wide(
+    i.toU128() << 100,
+    if (i % 2u32 == 0u32) -5i16 else 5i16,
+    i % 2u32 == 0u32
+  )) }
+  for (x in w) { s = s + (x.a >> 100).truncU64() + (if (x.f) 1u64 else 0u64) + (if (x.b < 0i16) 2u64 else 0u64) }
+  s
+}
+
+// ---- laws ----------------------------------------------------------------------------------
+
+fun lastIs(b: &Buf<P>, x: P): Bool = b.len > 0u64 && b[b.len - 1u64] == x
+
+// `pop` after `push` gives the element back, `len` after `push` grows by one
+fun pushPop(b: &Buf<P>, x: P): Bool {
+  var c = b.share()
+  c.push(x)
+  val grew = c.len == b.len + 1u64 && lastIs(c, x)
+  val y = c.pop()
+  grew && y == x && c == b
+}
+
+// a sort by key gives a sorted permutation: the keys ascend and the values are those of `b`
+fun sortedByKey(b: &Buf<P>): Bool {
+  var c = b.share()
+  c.sortBy { x, y -> x.k < y.k }
+  var ok = c.len == b.len
+  for (i in 1u64 until c.len) { if (c[i].k < c[i - 1u64].k) { ok = false } }
+  var seen = Buf<Bool>()
+  seen.resize(b.len, false)
+  for (p in c) {
+    if (p.v < b.len && !seen[p.v]) { seen[p.v] = true } else { ok = false }
+  }
+  ok
+}
+
+law push_pop(n: U64, x: P): pushPop(gen(n % 40u64, 10u64, n), x)
+law len_after_push(n: U64, x: P): {
+  var b = gen(n % 40u64, 10u64, n)
+  val k = b.len
+  b.push(x)
+  b.len == k + 1u64
+}
+law sort_by_key_sorted_permutation(n: U64): sortedByKey(gen(n % 60u64, 8u64, n))
+
+// proven by Clever's kernel (`clever prove`): a push adds one element to any buffer of records
+law push_len_proven(b: Buf<P>, x: P): {
+  var c = b.share()
+  c.push(x)
+  c.len == b.len +% 1u64
+}
+  proof by induction b; simp
