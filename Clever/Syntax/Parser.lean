@@ -52,6 +52,9 @@ structure PState where
   /-- `@unroll` (`true`) / `@rolled` (`false`) by the position of the `for` they precede
   (SPEC-v2 §7.2); `parseProgramP` returns them as one `Decl.loopHints`. -/
   loopHints : Array (Pos × Bool) := #[]
+  /-- The `invariant` clauses of the loops of the function being parsed, by the position of
+  the loop's keyword (SPEC-v3 §9.7); `parseFun` moves them into `FunDecl.loopInvs`. -/
+  loopInvs : Array (Pos × LoopInv) := #[]
   /-- The syntax errors recovered from so far (SPEC-v3 §7.10): a statement or a declaration
   with an error is skipped up to the next one (`recoverStmt`, `recoverDecl`). -/
   errs : Array String := #[]
@@ -1091,11 +1094,76 @@ partial def parseFor (par : ParMode) : P Stmt := do
     expect_ .rparen "`)` to close the `for` header"
     pure (v, ty, lo, some hi)
   skipNls
+  if hi?.isSome then parseLoopInv? t.pos
   let body ← if (← peekTok) == .lbrace then (·.2) <$> parseBlock
     else do let st ← parseStmt; pure [st]
   match hi? with
   | some hi => return .forRange t.pos v ty lo hi body
   | none => return .forIn t.pos [v] lo body
+
+/-- The proofs of a loop invariant from its proof token: `proof by T` (both goals), or a
+`proof` block of `start by T` / `step by T` lines (`Lexer.invariantBlockMark`). -/
+partial def invProofs (p : Pos) (txt : String) : P (Option String × Option String) := do
+  if !txt.startsWith Lexer.invariantBlockMark then
+    if txt.isEmpty then failAt p "expected tactics after `proof by`"
+    return (some txt, some txt)
+  let body := (txt.drop Lexer.invariantBlockMark.length).toString
+  let mut start : Option String := none
+  let mut step : Option String := none
+  let mut cur : Option (String × List String) := none
+  let flush (cur : Option (String × List String)) (start step : Option String) :
+      P (Option String × Option String) := do
+    match cur with
+    | none => pure (start, step)
+    | some (k, ls) =>
+      let t := Lexer.trimStr ("\n".intercalate ls.reverse)
+      if t.isEmpty then failAt p s!"expected tactics after `{k} by`"
+      -- the continuation lines keep their own indentation; the first line's text is trimmed
+      if k == "start" then
+        if start.isSome then failAt p "two `start by` proofs"
+        pure (some t, step)
+      else
+        if step.isSome then failAt p "two `step by` proofs"
+        pure (start, some t)
+  for l in body.splitOn "\n" do
+    let indented := l.startsWith " " || l.startsWith "\t"
+    let t := Lexer.trimStr l
+    if !indented && (t.startsWith "start by" || t.startsWith "step by" || t == "start by" || t == "step by") then
+      (start, step) ← flush cur start step
+      let k := if t.startsWith "start" then "start" else "step"
+      let rest := Lexer.trimStr ((t.drop (k.length + 3)).toString)
+      cur := some (k, if rest.isEmpty then [] else [rest])
+    else if t.isEmpty then
+      cur := cur.map fun (k, ls) => (k, "" :: ls)
+    else
+      match cur with
+      | some (k, ls) => cur := some (k, t :: ls)
+      | none => failAt p "a loop invariant's `proof` block holds `start by ..` and `step by ..` (or write `proof by T` for both)"
+  (start, step) ← flush cur start step
+  return (start, step)
+
+/-- `invariant (e) [proof ..]` after a loop header (SPEC-v3 §9.7), recorded for the loop at
+`loopPos`; nothing when the next word is not `invariant`. -/
+partial def parseLoopInv? (loopPos : Pos) : P Unit := do
+  skipNls
+  let n ← peek
+  unless n.tok == .ident "invariant" do return
+  bump_
+  if (← get).loopInvs.any (·.1 == loopPos) then failAt n.pos "a loop has one `invariant` clause (join the claims with `&&`)"
+  expect_ .lparen "`(` after `invariant`"
+  let e ← withNl true do
+    let e ← parseExpr
+    expect_ .rparen "`)` to close the invariant"
+    pure e
+  let (pt, j) ← peekPastNl
+  let (start, step, pp) ← match pt.tok with
+    | .proofText txt =>
+      jumpTo (j + 1)
+      let (a, b) ← invProofs pt.pos txt
+      pure (a, b, pt.pos)
+    | _ => pure (none, none, n.pos)
+  modify fun s => { s with loopInvs := s.loopInvs.push (loopPos, { pos := n.pos, claim := e, start, step, proofPos := pp }) }
+  skipNls
 
 /-- `while (c) decreases (m) body` (SPEC-v2 §5.1); `decreases` is a contextual keyword. Without
 the clause the loop is unmeasured (`measure = none`), which Elab accepts only in a
@@ -1119,6 +1187,18 @@ partial def parseWhile : P Stmt := do
       skipNls
       pure (some m)
     else pure none
+  -- `while (c) invariant (e) decreases (m)` (SPEC-v3 §9.7); also after the measure
+  parseLoopInv? t.pos
+  let m ← if m.isNone && (← peek).tok == .ident "decreases" then do
+      bump_
+      expect_ .lparen "`(` after `decreases`"
+      let m ← withNl true do
+        let m ← parseExpr
+        expect_ .rparen "`)` to close the `decreases` measure"
+        pure m
+      skipNls
+      pure (some m)
+    else pure m
   let body ← if (← peekTok) == .lbrace then (·.2) <$> parseBlock
     else do let st ← parseStmt; pure [st]
   return .whileLoop t.pos c m body
@@ -1370,6 +1450,8 @@ def parseFun (start : Pos) (isExport isExtern : Bool) (isInline : Bool := false)
   if inTrait && n.tok != .assign && n.tok != .lbrace then
     return { pos := start, name, params, ret, body := .none, requires, ensures,
              decreases := dec, decreasesPos := decPos, tparams, bounds, traitReq := true }
+  let outerInvs := (← get).loopInvs
+  modify fun s => { s with loopInvs := #[] }
   let body ← match n.tok with
     | .assign =>
       jumpTo (j + 1)
@@ -1382,8 +1464,10 @@ def parseFun (start : Pos) (isExport isExtern : Bool) (isInline : Bool := false)
       pure (FunBody.block p ss)
     | _ => failAt n.pos s!"expected `=` or `{"{"}` to start the body of `{name}`, got \
         {n.tok.describe}"
+  let loopInvs := (← get).loopInvs.toList
+  modify fun s => { s with loopInvs := outerInvs }
   return { pos := start, name, params, ret, body, isExport, isExtern, isInline, requires, ensures,
-           decreases := dec, decreasesPos := decPos, tparams, bounds }
+           decreases := dec, decreasesPos := decPos, tparams, bounds, loopInvs }
 
 /-- One member function of a `data`, `enum` or `value class` body (SPEC-v3 §1.2): `fun f(this,
 ..)` (also `inline fun`), the function `Name$f` whose first parameter is the receiver. -/

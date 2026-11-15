@@ -1,0 +1,268 @@
+// Loop invariants (SPEC-v3 §9.7, "Loop invariants"): laws about loops whose number of passes
+// is known only at run time, proven by Clever's kernel. A loop's `invariant (e)` gives two
+// laws the kernel checks: one pass keeps it (`step`, by the invariant's script), and the loop
+// ends with it (`exit`, by induction on the loop's measure); a law about the function uses
+// the exit law where the loop is called, proving the invariant on entry (`start`).
+// Each loop has a law proven with it and a planted false invariant, wrong proof or false law
+// refused. tests/kernel/run.sh compares `clever prove` with invariant.expect.
+
+// ---- a sum over Bytes, as an `ensures` -----------------------------------------------------
+
+fun sumTo(b: &Bytes, n: U64): U64
+  decreases (n)
+{
+  if (n == 0u64 || n > b.len) { 0u64 } else { sumTo(b, n - 1u64) +% b[n - 1u64].toU64() }
+}
+
+fun sum(b: &Bytes): U64
+  ensures result == sumTo(b, b.len)
+    proof by simp
+{
+  var s = 0u64
+  for (i in 0u64 until b.len)
+    invariant (s == sumTo(b, i))
+  {
+    s = s +% b[i].toU64()
+  }
+  s
+}
+
+// planted: the invariant is not kept (it forgets the byte just added)
+fun sumBad(b: &Bytes): U64 {
+  var s = 0u64
+  for (i in 0u64 until b.len)
+    invariant (s == sumTo(b, i) +% 1u64)
+  {
+    s = s +% b[i].toU64()
+  }
+  s
+}
+
+// ---- isSorted: what it means, with a `return` inside the loop -----------------------------
+
+// (`n` is the buffer's length: a function's measure reads by-value parameters only)
+fun sortedFrom(b: &Buf<U64>, n: U64, i: U64): Bool
+  decreases (n -% i)
+{
+  if (i == 0u64 || i >= n || n != b.len) { true } else { b[i - 1u64] <= b[i] && sortedFrom(
+    b,
+    n,
+    i + 1u64
+  ) }
+}
+
+fun isSorted(b: &Buf<U64>): Bool
+  ensures result == sortedFrom(b, b.len, 1u64)
+    proof by simp
+{
+  for (i in 1u64 until b.len)
+    invariant (sortedFrom(b, b.len, 1u64) == sortedFrom(b, b.len, i))
+  {
+    if (b[i] < b[i - 1u64]) { return false }
+  }
+  true
+}
+
+// planted: a `return` must prove the function's `ensures` (here it returns the wrong value)
+fun isSortedBad(b: &Buf<U64>): Bool
+  ensures result == sortedFrom(b, b.len, 1u64)
+    proof by simp
+{
+  for (i in 1u64 until b.len)
+    invariant (sortedFrom(b, b.len, 1u64) == sortedFrom(b, b.len, i))
+  {
+    if (b[i] < b[i - 1u64]) { return true }
+  }
+  true
+}
+
+// ---- lowerBound: the result splits the buffer, a `while` with a measure ------------------
+
+// the element before `k` is below `x` (none before 0)
+fun belowAt(b: &Buf<U64>, x: U64, k: U64): Bool =
+  if (k == 0u64) true else if (k > b.len) false else b[k - 1u64] < x
+
+// the element at `k` is not below `x` (none at len)
+fun notBelowAt(b: &Buf<U64>, x: U64, k: U64): Bool =
+  if (k == b.len) true else if (k > b.len) false else b[k] >= x
+
+fun lowerBound(b: &Buf<U64>, x: U64): U64
+  ensures belowAt(b, x, result) && notBelowAt(b, x, result)
+    proof by simp
+{
+  var lo = 0u64
+  var hi = b.len
+  while (lo < hi)
+    invariant (lo <= hi && hi <= b.len && belowAt(b, x, lo) && notBelowAt(b, x, hi))
+    decreases (hi - lo)
+  {
+    val mid = lo + (hi - lo) / 2u64
+    if (b[mid] < x) { lo = mid + 1u64 } else { hi = mid }
+  }
+  lo
+}
+
+// planted: an off-by-one search (`hi = mid - 1` skips an element) breaks the invariant
+fun lowerBoundBad(b: &Buf<U64>, x: U64): U64 {
+  var lo = 0u64
+  var hi = b.len
+  while (lo < hi)
+    invariant (lo <= hi && hi <= b.len && belowAt(b, x, lo) && notBelowAt(b, x, hi))
+    decreases (hi - lo)
+  {
+    val mid = lo + (hi - lo) / 2u64
+    if (b[mid] < x) { lo = mid + 1u64 } else { hi = mid -% 1u64 }
+  }
+  lo
+}
+
+// ---- contains: a search with `return` ----------------------------------------
+
+fun containsFrom(b: &Bytes, n: U64, x: U8, i: U64): Bool
+  decreases (n -% i)
+{
+  i < n && n == b.len && (b[i] == x || containsFrom(b, n, x, i + 1u64))
+}
+
+fun contains(b: &Bytes, x: U8): Bool
+  ensures result == containsFrom(b, b.len, x, 0u64)
+    proof by simp
+{
+  for (i in 0u64 until b.len)
+    invariant (containsFrom(b, b.len, x, 0u64) == containsFrom(b, b.len, x, i))
+  {
+    if (b[i] == x) { return true }
+  }
+  false
+}
+
+// planted: a wrong proof script (`decide` needs a closed claim)
+fun containsBad(b: &Bytes, x: U8): Bool {
+  for (i in 0u64 until b.len)
+    invariant (containsFrom(b, b.len, x, 0u64) == containsFrom(b, b.len, x, i))
+    proof by decide
+  {
+    if (b[i] == x) { return true }
+  }
+  false
+}
+
+// ---- a `while` with `decreases`: counting down -------------------------------------------
+
+fun countDown(n: U64): U64 {
+  var i = n
+  var c = 0u64
+  while (i > 0u64)
+    invariant (c +% i == n)
+    decreases (i)
+  {
+    c = c +% 1u64
+    i = i - 1u64
+  }
+  c
+}
+
+law countDownId(n: U64): countDown(n) == n
+  proof by simp
+
+// planted: the start fails (the invariant does not hold on entry), so the law is refused
+fun countDownBad(n: U64): U64 {
+  var i = n
+  var c = 0u64
+  while (i > 0u64)
+    invariant (c +% i == n +% 1u64)
+    decreases (i)
+  {
+    c = c +% 1u64
+    i = i - 1u64
+  }
+  c
+}
+
+law countDownBadId(n: U64): countDownBad(n) == n +% 1u64
+  proof by simp
+
+// ---- a loop with `break`: the invariant holds where it breaks ----------------------------
+
+fun firstZero(b: &Bytes): U64 {
+  var k = b.len
+  for (i in 0u64 until b.len)
+    invariant (k <= b.len && (k == b.len || b[k] == 0u8))
+  {
+    if (b[i] == 0u8) { k = i; break }
+  }
+  k
+}
+
+law firstZeroIs(b: Bytes): firstZero(b) == b.len || b[firstZero(b)] == 0u8
+  proof by simp
+
+// planted: the invariant does not hold at the `break`
+fun firstZeroBad(b: &Bytes): U64 {
+  var k = b.len
+  for (i in 0u64 until b.len)
+    invariant (k == b.len)
+  {
+    if (b[i] == 0u8) { k = i; break }
+  }
+  k
+}
+
+// ---- Adler-32 ------------------------------------------------------------------------------
+
+fun adlerA(d: &Bytes, n: U64): U32
+  decreases (n)
+{
+  if (n == 0u64 || n > d.len) { 1u32 } else { (adlerA(
+    d,
+    n - 1u64
+  ) + d[n - 1u64].toU32()) % 65521u32 }
+}
+
+fun adlerB(d: &Bytes, n: U64): U32
+  decreases (n)
+{
+  if (n == 0u64 || n > d.len) { 0u32 } else { (adlerB(d, n - 1u64) + adlerA(d, n)) % 65521u32 }
+}
+
+fun adler32(dat: &Bytes): U32
+  ensures result == (adlerB(dat, dat.len) << 16u32) | adlerA(dat, dat.len)
+    proof by simp
+{
+  var a = 1u32
+  var b = 0u32
+  for (i in 0u64 until dat.len)
+    invariant (a == adlerA(dat, i) && b == adlerB(dat, i) && a < 65521u32 && b < 65521u32)
+  {
+    a = (a + dat[i].toU32()) % 65521u32
+    b = (b + a) % 65521u32
+  }
+  (b << 16u32) | a
+}
+
+// planted: the sums swapped in the result
+fun adler32Bad(dat: &Bytes): U32
+  ensures result == (adlerB(dat, dat.len) << 16u32) | adlerA(dat, dat.len)
+    proof by simp
+{
+  var a = 1u32
+  var b = 0u32
+  for (i in 0u64 until dat.len)
+    invariant (a == adlerA(dat, i) && b == adlerB(dat, i) && a < 65521u32 && b < 65521u32)
+  {
+    a = (a + dat[i].toU32()) % 65521u32
+    b = (b + a) % 65521u32
+  }
+  (a << 16u32) | b
+}
+
+fun main(): U64 {
+  var u = Buf<U64>()
+  u.push(1u64)
+  u.push(3u64)
+  u.push(5u64)
+  val d = x"57696b6970656469610a"
+  sum(d) +% lowerBound(u, 4u64) +% (if (isSorted(u)) 1u64 else 0u64)
+    +% (if (contains(d, 0x0au8)) 1u64 else 0u64) +% countDown(7u64)
+    +% firstZero(x"0100") +% adler32(d).toU64()
+}

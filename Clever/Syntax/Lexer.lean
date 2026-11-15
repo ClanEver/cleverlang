@@ -37,6 +37,9 @@ structure LState where
   toks  : Array Token := #[]
   /-- Inside a `law` declaration (so `proof by` starts a proof text). -/
   inLaw : Bool := false
+  /-- After the word `invariant` (a loop invariant, SPEC-v3 §9.7): `proof` alone at the end of
+  a line starts a block of `start by` / `step by` proofs (`invariantBlockMark`). -/
+  inInv : Bool := false
   /-- The errors so far: the lexer skips past a bad character or the rest of the line of a
   malformed literal and goes on, so one run reports them all (SPEC-v3 §7.10). -/
   errs  : Array String := #[]
@@ -289,6 +292,20 @@ def lexProof (s : LState) (afterBy : Nat) : LState :=
   let s := s.advTo endIdx
   { s.push (.proofText text) p with inLaw := false }
 
+/-- The start of the payload of a loop invariant's `proof` block (`start by ..` / `step by ..`
+lines, SPEC-v3 §9.7). -/
+def invariantBlockMark : String := "\x00invariant "
+
+/-- Lex a `proof` block of a loop invariant: `proof` alone at the end of its line, then the
+lines indented more (as `lexProof`, the payload marked with `invariantBlockMark`). -/
+def lexInvBlock (s : LState) (afterProof : Nat) : LState :=
+  let s' := lexProof s afterProof
+  match s'.toks.back? with
+  | some t@{ tok := .proofText txt, .. } =>
+    { s' with toks := s'.toks.pop.push { t with tok := .proofText (invariantBlockMark ++ txt) },
+              inInv := false }
+  | _ => { s' with inInv := false }
+
 /-- The start of the payload of an `exists by` proof text (SPEC-v3 §4.7). -/
 def existsMark : String := "\x00exists "
 
@@ -299,8 +316,11 @@ def lexWord (s : LState) : LState :=
   let w := sliceStr s.src s.i j
   if w == "proof" && s.inLaw then
     match proofByEnd? s.src s.i with
-    | some k => lexProof s k
-    | none => (s.advTo j).push (.ident w) p
+    | some k => { lexProof s k with inInv := false }
+    | none =>
+      -- `proof` alone at the end of the line, after `invariant`: a block of proofs
+      if s.inInv && isBlank (sliceStr s.src j (lineEnd s.src j)) then lexInvBlock s j
+      else (s.advTo j).push (.ident w) p
   -- SPEC-v3 §4.7: `ensures P exists by <tactics>` on a `pure extern`: the word `exists`,
   -- then the tactic text as a proof token
   else if w == "exists" && s.inLaw then
@@ -327,8 +347,9 @@ def lexWord (s : LState) : LState :=
     | none =>
       -- read `inLaw` before the push: `s'` must be dead when `push` runs, or the token
       -- array is shared and every identifier copies it (see `LState.push`)
-      let inLaw := s'.inLaw || w == "ensures"
-      { s'.push (.ident w) p with inLaw }
+      let inLaw := s'.inLaw || w == "ensures" || w == "invariant"
+      let inInv := s'.inInv || w == "invariant"
+      { s'.push (.ident w) p with inLaw, inInv }
 
 /-- Lex a byte-string literal (SPEC-v3 §2.1) starting at its prefix letter (index `s.i`):
 `b"text"` is the UTF-8 bytes of `text` with the escapes `\n \t \r \0 \\ \" \xHH`;

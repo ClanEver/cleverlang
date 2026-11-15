@@ -385,10 +385,15 @@ def Env.func (env : Env) (f : FunDecl) (name : String) (keepProofs : Bool) : R F
   let ensures ← f.ensures.mapM fun e => do
     let claim ← ens.expr e.claim
     return { e with claim, proof := if keepProofs then e.proof else none }
+  let invEnv := inner.bind (match f.body with | .block _ ss => Syntax.stmtNames ss | _ => [])
+  let loopInvs ← f.loopInvs.mapM fun (lp, li) => do
+    let claim ← invEnv.expr li.claim
+    return (lp, { li with claim, start := if keepProofs then li.start else none,
+                          step := if keepProofs then li.step else none })
   let decreases ← f.decreases.mapM inner.expr
   let models ← f.models.mapM fun (p, g) => return (p, ← env.name p g)
   let bounds ← f.bounds.mapM fun (tv, trs) => return (tv, ← trs.mapM (env.name f.pos))
-  return { f with name, params, ret, body, requires, ensures, decreases, models, bounds }
+  return { f with name, params, ret, body, requires, ensures, loopInvs, decreases, models, bounds }
 
 /-- The new name of an extension function or operator `R$m`. -/
 def Env.extName (env : Env) (p : Pos) (n : String) : R String := do

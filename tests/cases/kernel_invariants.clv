@@ -1,0 +1,54 @@
+// Loop invariants (SPEC-v3 §9.7) next to code: a `for` with an invariant and a proof block, a
+// `while` with an invariant and a measure, a `break` and a `return` inside loops with
+// invariants. An invariant has no run-time effect: every target runs the exports as without
+// one, and the Lean model shows it as a comment (`clever prove` proves it with the kernel).
+
+fun triangle(n: U64): U64 = n *% (n +% 1u64) / 2u64
+
+export fun gauss(n: U32): U64 {
+  var s = 0u64
+  for (i in 0u64 until n.toU64() + 1u64)
+    invariant (s == triangle(i) -% i)
+    proof
+      start by simp
+      step by simp
+  {
+    s = s +% i
+  }
+  s
+}
+
+export fun countDown(n: U64): U64 {
+  var i = n
+  var c = 0u64
+  while (i > 0u64)
+    invariant (c +% i == n)
+    decreases (i)
+  {
+    c = c +% 1u64
+    i = i - 1u64
+  }
+  c
+}
+
+// the lowest set bit of `x` (64 when none), by `break`
+export fun lowestBit(x: U64): U64 {
+  var k = 64u64
+  for (j in 0u64 until 64u64)
+    invariant (k == 64u64 || k < 64u64)
+  {
+    if ((x >> j) & 1u64 == 1u64) { k = j; break }
+  }
+  k
+}
+
+// the first `j` below `n` with `j * j >= m`, by `return`
+export fun isqrtUp(m: U64, n: U64): U64 {
+  for (j in 0u64 until n)
+    invariant (j <= n)
+    proof by simp
+  {
+    if (j *% j >= m) { return j }
+  }
+  n
+}

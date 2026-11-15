@@ -1,0 +1,24 @@
+proven (clever kernel)  countDownId [hash; script (data)]
+FAILED         countDownBadId  simp cannot close the goal
+proven (clever kernel)  firstZeroIs [hash; script (data)]
+proven (clever kernel)  sum.ensures.0 [hash; script (data)]
+proven (clever kernel)  isSorted.ensures.0 [hash; script (data)]
+FAILED         isSortedBad.ensures.0  simp cannot close the goal
+proven (clever kernel)  lowerBound.ensures.0 [hash; script (data)]
+proven (clever kernel)  contains.ensures.0 [hash; script (data)]
+proven (clever kernel)  adler32.ensures.0 [hash; script (data)]
+FAILED         adler32Bad.ensures.0  simp cannot close the goal
+proven (clever kernel)  countDown.invariant.0 [hash; invariant (data)]
+FAILED         countDownBad.invariant.0  start: simp cannot close the goal
+proven (clever kernel)  firstZero.invariant.0 [hash; invariant (data)]
+proven (clever kernel)  sum.invariant.0 [hash; invariant (data)]
+proven (clever kernel)  isSorted.invariant.0 [hash; invariant (data)]
+FAILED         isSortedBad.invariant.0  step: simp cannot close the goal
+proven (clever kernel)  lowerBound.invariant.0 [hash; invariant (data)]
+proven (clever kernel)  contains.invariant.0 [hash; invariant (data)]
+proven (clever kernel)  adler32.invariant.0 [hash; invariant (data)]
+proven (clever kernel)  adler32Bad.invariant.0 [hash; invariant (data)]
+FAILED         sumBad.invariant.0  start: simp cannot close the goal
+FAILED         lowerBoundBad.invariant.0  step: simp cannot close the goal
+FAILED         containsBad.invariant.0  start: decide: the claim has variables (laws over data are decided only when closed)
+FAILED         firstZeroBad.invariant.0  step: simp cannot close the goal

@@ -50,8 +50,9 @@ def perturb(text, seed):
                     k += 1
             out.append(line)
             continue
-        # `exists by` (SPEC-v3 §4.7) starts a proof block like `proof by`
-        if re.search(r"\b(proof|exists)\s+by\b", line):
+        # `exists by` (SPEC-v3 §4.7) starts a proof block like `proof by`, and so does `proof`
+        # alone at the end of a line (a loop invariant's `start by` / `step by` block, §9.7)
+        if re.search(r"\b(proof|exists)\s+by\b", line) or re.search(r"(^|\s)proof\s*$", line):
             proof_indent = indent
             out.append(line)
             continue

@@ -534,7 +534,7 @@
     "contextual": {
       "patterns": [
         {
-          "match": "(?:^|(?<=[\\s)]))(requires|ensures|decreases)\\b",
+          "match": "(?:^|(?<=[\\s)]))(requires|ensures|decreases|invariant)\\b",
           "name": "keyword.other.contract.clever"
         },
         {

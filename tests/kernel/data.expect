@@ -34,7 +34,7 @@ proven (clever kernel)  rewriteLen [hash; script (data); uses appLen]
 proven (clever kernel)  popLen [hash; script (data)]
 proven (clever kernel)  casesBool [hash; script (data)]
 FAILED         wrongTri  simp cannot close the goal
-FAILED         wrongMeasure  simp: no progress after 200 steps
+FAILED         wrongMeasure  simp cannot close the goal
 FAILED         wrongNoMutual  simp cannot close the goal
 FAILED         wrongCompanion  simp cannot close the goal
 FAILED         wrongExact  `appLen` does not match the goal

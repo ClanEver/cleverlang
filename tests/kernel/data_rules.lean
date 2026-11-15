@@ -113,6 +113,23 @@ def refl8 : Law := { tys := [u8], claim := .eq (.var 0) (.var 0) }
   (.measure (.var 0) 8 [] .simpleDef
     (.inst 0 [.bvLit 8 0, .var 1] [.simpleDef, .simpleDef] [.hyp 0]))
 
+-- measure under hypotheses (2026-11-15, loop invariants): the goal's hypotheses stay
+-- hypotheses of the case, and the induction hypothesis holds only where they hold
+def okH? (Δ : List Law) (Γ : List Ty) (H : List Tm) (c : Tm) (p : Proof) : Bool :=
+  checkLaw S Δ { tys := Γ, hyps := H, claim := c } p
+def lt10 : Tm := .op2 (.cmp .ult) (.var 0) (.bvLit 8 10)
+#guard okH? [] [u8] [lt10] lt10 (.measure (.var 0) 8 [0] .simpleDef (.hyp 0))
+-- the hypothesis `m == z` comes after the goal's own
+#guard !okH? [] [u8] [lt10] lt10 (.measure (.var 0) 8 [0] .simpleDef (.hyp 1))
+-- the induction hypothesis at the variables needs the goal's hypotheses there too
+#guard !okH? [] [u8] [lt10] (.eq (.var 0) (.bvLit 8 0))
+  (.measure (.var 0) 8 [0] .simpleDef (.inst 0 [.var 0, .var 1] [.simpleDef, .simpleDef] [.hyp 0]))
+#guard !okH? [] [u8] [lt10] (.eq (.var 0) (.bvLit 8 0))
+  (.measure (.var 0) 8 [0] .simpleDef (.inst 0 [.var 0, .var 1] [.simpleDef, .simpleDef] [.hyp 0, .hyp 0]))
+-- a hypothesis over a variable the goal does not have is refused
+#guard !okH? [] [u8] [.op2 (.cmp .ult) (.var 1) (.bvLit 8 10)] (.eq (.var 0) (.var 0))
+  (.measure (.var 0) 8 [0] .simpleDef .simpleDef)
+
 -- ecases: one case per constructor of a term of a datatype, with `e == C(fields)`
 def isNil (t : Tm) : Tm := .op1 (.isTag 0) t
 def isCons (t : Tm) : Tm := .op1 (.isTag 1) t

@@ -110,6 +110,7 @@ def mapFunc (ft : Ty → Ty) (fc : String → String) (f : Func) : Func :=
     body := f.body.map (mapExpr ft fc)
     requires := f.requires.map fun r => { r with clause := mapExpr ft fc r.clause }
     ensures := f.ensures.map fun e => { e with claim := mapExpr ft fc e.claim }
+    loopInvs := f.loopInvs.map fun e => { e with claim := mapExpr ft fc e.claim }
     decreases := f.decreases.map (mapExpr ft fc) }
 
 

@@ -685,6 +685,19 @@ structure Ensures where
   proofPos : Pos := {}
   deriving Repr, BEq, Inhabited
 
+/-- A loop invariant (SPEC-v3 §9.7): `claim` (a `Bool` over the locals in scope at the loop
+`pos`, the position of its `for`/`while` keyword, and the loop variable) holds on entry and
+after every pass. No run-time effect: no backend reads it; the data kernel proves it
+(`Kernel/Rec/FromCore.lean`, "Loop invariants") and the Lean model shows it as a comment. -/
+structure LoopInv where
+  pos      : Pos := {}
+  claim    : Expr
+  text     : String := ""
+  start    : Option String := none
+  step     : Option String := none
+  proofPos : Pos := {}
+  deriving Repr, BEq, Inhabited
+
 /-- The effects of a function (SPEC-v3 §4.3): `partial` (may diverge: the program fragment),
 `suspend` (may suspend, §10) and `abort` (may trap). Inferred bottom-up over the call graph by
 `Core.Effects.infer`; until then every function is `{abort}`. -/
@@ -726,6 +739,8 @@ structure Func where
   requires : List Requires := []
   /-- Laws about the function; no run-time effect (v1 §6.2). -/
   ensures  : List Ensures := []
+  /-- The invariants of the body's loops (SPEC-v3 §9.7); no run-time effect. -/
+  loopInvs : List LoopInv := []
   /-- Declared secrecy labels of the result (v1 §9.5). -/
   retLabels : Labels := .pub
   /-- Declared secrecy labels of annotated `val` / `var` bindings, by (unique) binder name. -/

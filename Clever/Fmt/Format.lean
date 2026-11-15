@@ -175,7 +175,7 @@ def startsUpper : Tok → Bool
   | _ => false
 
 /-- Contextual words written with a space before their `(` (`decreases (m)`). -/
-def spacedIdents : List String := ["decreases", "requires", "ensures", "models"]
+def spacedIdents : List String := ["decreases", "requires", "ensures", "models", "invariant"]
 
 def isBinaryOpTok : Tok → Bool
   | .plus | .minus | .star | .slash | .percent | .plusWrap | .minusWrap | .starWrap

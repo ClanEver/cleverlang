@@ -14,6 +14,10 @@
 #     proofs refused (tests/kernel/lemmas.clv vs .expect);
 #  3d. imperative and heap code in the data kernel: `&mut` by state passing, early return,
 #     loops, arrays and Bytes, each with a planted false law refused (tests/kernel/imperative.clv);
+#  3e. loop invariants (SPEC-v3 §9.7): laws about loops over run-time bounds proven through
+#     `invariant` clauses (sum, count, isSorted, lowerBound, contains, indexOf, a `while`, a
+#     `break`, Adler-32), each with a planted false invariant, start or law refused
+#     (tests/kernel/invariant.clv);
 #  3c. the data kernel (SPEC-v3 §9.3 K1): hand-built wrong proof objects refused
 #     (tests/kernel/data_rules.lean); laws over enums, recursive functions and signed words
 #     proven by structural, word, measure and mutual induction, case analysis, simp, exact,
@@ -93,6 +97,12 @@ got=$(grep -E '^(proven|FAILED)' <<<"$pout" | sed 's/  \[sha256:[0-9a-f]*…/ [h
 if ! diff <(echo "$got") tests/kernel/imperative.expect; then echo "FAIL: laws over imperative code"; fail=1
 else echo "ok ($(grep -c '^proven' <<<"$got") proven, $(grep -c '^FAILED' <<<"$got") refused)"; fi
 
+echo "== loop invariants: laws about loops over run-time bounds"
+pout=$("$CLEVER" prove tests/kernel/invariant.clv -o "$OUT/invariant.proofs.json" --cache "$OUT/cache" || true)
+got=$(grep -E '^(proven|FAILED)' <<<"$pout" | sed 's/  \[sha256:[0-9a-f]*…/ [hash/' | grep -vE '<(Bool|[UI][0-9]+)>' || true)
+if ! diff <(echo "$got") tests/kernel/invariant.expect; then echo "FAIL: loop invariants"; fail=1
+else echo "ok ($(grep -c '^proven' <<<"$got") proven, $(grep -c '^FAILED' <<<"$got") refused)"; fi
+
 echo "== certificates are checked"
 cadical=$(lean --print-prefix)/bin/cadical
 "$CLEVER" kernel cnf examples/goldilocks.clv add_comm -o "$OUT/add_comm.cnf"
@@ -154,7 +164,7 @@ SLOW_REC="lib/crypto/bls12381.clv lib/crypto/ecdsa.clv lib/crypto/ed448.clv lib/
   tests/cases/heap_map.clv tests/cases/poly_rec_measure.clv"
 rec_files=()
 for f in lib/crypto/*.clv lib/std/*.clv examples/*.clv tests/cases/*.clv apps/kv/*.clv tests/kernel/data.clv \
-    tests/kernel/imperative.clv; do
+    tests/kernel/imperative.clv tests/kernel/invariant.clv; do
   [[ " $(echo $SLOW_REC) " == *" $f "* ]] || rec_files+=("$f")
 done
 if out=$(python3 tests/kernel/sweep.py rec-diff "$CLEVER" --n 10 --timeout 60 "${rec_files[@]}"); then

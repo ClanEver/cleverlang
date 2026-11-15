@@ -1,0 +1,22 @@
+>>> gauss 0
+0
+>>> gauss 4
+10
+>>> gauss 100000
+5000050000
+>>> countDown 0
+0
+>>> countDown 1000
+1000
+>>> lowestBit 0
+64
+>>> lowestBit 40
+3
+>>> lowestBit 9223372036854775808
+63
+>>> isqrtUp 50 100
+8
+>>> isqrtUp 50 5
+5
+>>> isqrtUp 0 10
+0

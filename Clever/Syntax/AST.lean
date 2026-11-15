@@ -249,6 +249,21 @@ instance : Inhabited ChunkSrc := ⟨.mk {} "" default default true false⟩
 instance : Inhabited LValue := ⟨.var {} ""⟩
 instance : Inhabited Stmt := ⟨.expr {} default⟩
 
+/-- The names a body's statements declare (also inside loop bodies): the locals a loop
+invariant may read (SPEC-v3 §9.7), kept as they are when its claim is resolved. -/
+partial def stmtNames : List Stmt → List String
+  | [] => []
+  | s :: rest =>
+    (match s with
+      | .valDecl _ n _ _ | .varDecl _ n _ _ => [n]
+      | .valTuple _ pats _ => pats.filterMap id
+      | .forRange _ v _ _ _ b | .lanesFor _ _ v _ _ _ b => v :: stmtNames b
+      | .whileLoop _ _ _ b => stmtNames b
+      | .forIn _ vs _ b => vs ++ stmtNames b
+      | .forChunks _ _ idx srcs b => idx :: srcs.map (fun (.mk _ n _ _ _ _) => n) ++ stmtNames b
+      | _ => []) ++ stmtNames rest
+
+
 def Expr.pos : Expr → Pos
   | .intLit p .. | .floatLit p .. | .boolLit p .. | .unitLit p | .ident p .. | .unary p .. | .binary p ..
   | .call p .. | .tyCall p .. | .methodCall p .. | .field p .. | .index p .. | .ifE p .. | .whenE p ..
@@ -330,6 +345,18 @@ structure EnsuresDecl where
   proofPos : Pos := {}
   deriving Repr, BEq, Inhabited
 
+/-- `invariant (claim) [proof by T | proof <start by T, step by T>]` on a `for (i in lo until
+hi)` or `while` loop (SPEC-v3 §9.7, "Loop invariants"): a `Bool` over the locals in scope (and
+the loop variable). `start` proves it on entry, `step` that one pass keeps it; `proof by T`
+gives both the same script, and with no proof both are `simp`. Erased at run time. -/
+structure LoopInv where
+  pos      : Pos
+  claim    : Expr
+  start    : Option String := none
+  step     : Option String := none
+  proofPos : Pos := {}
+  deriving Repr, BEq, Inhabited
+
 /-- `[export|extern|inline] fun name(params): ret contract* body`. `ret = none` means `Unit`
 for block bodies; for expression bodies Elab may infer it from the expression. -/
 structure FunDecl where
@@ -355,6 +382,9 @@ structure FunDecl where
   decreases : List Expr := []
   /-- Position of the `decreases` keyword. -/
   decreasesPos : Pos := {}
+  /-- The `invariant` clauses of the body's loops, by the position of the loop's keyword
+  (SPEC-v3 §9.7). -/
+  loopInvs : List (Pos × LoopInv) := []
   /-- `partial fun` (SPEC-v3 §4.2): the program fragment; may diverge. -/
   isPartial : Bool := false
   /-- `unsafe fun` (SPEC-v3 §11.4): may use `RawPtr` and its operations; callable only from

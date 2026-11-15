@@ -157,7 +157,8 @@ def substFunc (f : Func) : Func :=
     ret := substTy ty f.ret
     body := f.body.map (substE ty callee rec args)
     requires := f.requires.map fun r => { r with clause := substE ty callee rec args r.clause }
-    ensures := f.ensures.map fun e => { e with claim := substE ty callee rec args e.claim } }
+    ensures := f.ensures.map fun e => { e with claim := substE ty callee rec args e.claim }
+    loopInvs := f.loopInvs.map fun e => { e with claim := substE ty callee rec args e.claim } }
 
 end Subst
 

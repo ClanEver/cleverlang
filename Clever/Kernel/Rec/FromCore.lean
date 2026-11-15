@@ -45,6 +45,60 @@ structure TT where
   ty : RTy
   deriving Inhabited
 
+/-- A loop invariant's laws (SPEC-v3 §9.7, "Loop invariants"; built by `loopInvK`). The
+variables of both laws are the loop's locals in the order of `names`: the ones a pass does not
+change (`ro`, `hi` of a `for` among them), the counter (`for`) or `first` and `prev` (`while`),
+then the ones a pass changes (`rw`).
+
+* `step`: the invariant and the loop's test (`i < hi`, or `c`) imply the invariant after one
+  pass (`pass(..)` is `Next(rw')`: at `i + 1`, and for a `while` with `c` again the measure
+  below this pass's), at a `break` (`Brk(rw')`), and the function's `ensures` at a `return`
+  (`Ret(v)`, when it has them);
+* `exit`: the invariant (and `i ≤ hi`, or for a `while` "`c` evaluates, and the measure
+  decreased unless `first`") implies the invariant of the loop function's answer, at `i = hi`
+  (without a `break`) and with `!c` (a `while` without `break`).
+
+Both are ordinary laws over the signature, checked by the kernel; nothing here is trusted
+except, like the rest of this file, that the loop function is the loop. -/
+structure InvGen where
+  name : String
+  fname : String
+  isFor : Bool
+  /-- The loop function, the pass function and the dispatch of a pass's answer. -/
+  lf : Nat
+  pass : Nat
+  disp : Nat
+  passData : Nat
+  /-- `[Done(state), Ret(final)]` when the body can `return`. -/
+  ctl : Option Nat
+  names : List String
+  tys : List Ty
+  /-- The number of locals a pass does not change, and of those it changes. -/
+  nro : Nat
+  nrw : Nat
+  /-- A `for`'s bound over the variables (a variable of its own, or the bound's term when it
+  reads only locals no pass changes). -/
+  hiT : Tm
+  /-- The width of the counter (`for`) or of the measure (`while`). -/
+  w : Nat
+  hasBrk : Bool
+  /-- The invariant, the condition and the measure (`hi -% i` for a `for`) over the variables. -/
+  inv : Tm
+  cond : Tm
+  meas : Tm
+  /-- The function's `ensures` at variable `names.length` (the result), at a `return`. -/
+  retFact : Option Tm
+  step : Law
+  exit : Law
+  /-- The invariant on entry as a law over the function's parameters (under its `requires`),
+  when the loop is reached on every path of the function's own body; otherwise the start is
+  proven where a law reaches the loop. -/
+  start : Option Law := none
+  startNames : List String := []
+  start? : Option String
+  step? : Option String
+  deriving Inhabited
+
 structure St where
   /-- Datatypes by their Core type; the payload types of the constructors. -/
   datas : Array (CTy × List RTy) := #[]
@@ -57,6 +111,15 @@ structure St where
   /-- A `when` scrutinee that is a call, bound to a hidden local while its arms are
   translated (the arms read its payload through the same expression). -/
   memo : List (Expr × String) := []
+  /-- The laws of the loop invariants translated so far (SPEC-v3 §9.7). -/
+  invs : Array InvGen := #[]
+  /-- The loops (by the id `loopInvK` gives them) whose body has a `break`. -/
+  broke : List Nat := []
+  /-- The dispatch function `loopInvK` made last. -/
+  dispN : Nat := 0
+  /-- The `decreases` measure of each function that has one (a single word), over one
+  variable per parameter: the induction its totality lemma is proven by. -/
+  measures : Array (Nat × Tm) := #[]
 
 abbrev M := StateT St (Except String)
 
@@ -804,6 +867,45 @@ def ctlData (state final : RTy) : M Nat := do
   pure i
 
 
+/-- A new datatype `[Next(rw), Brk(rw), Ret(final)]`: what one pass of an invariant loop's body
+answers (SPEC-v3 §9.7). -/
+def passData (rw final : RTy) : M Nat := do
+  let i := (← get).datas.size
+  modify fun s => { s with datas := s.datas.push (.adt s!"$pass{i}" [], [rw, rw, final]) }
+  pure i
+
+/-- The locals a statement can write (an over-approximation): the roots of its assignments,
+of the `&mut` arguments of its calls, of the places of its sequence operations and of its
+chunk loops, also inside nested blocks and loops. The translation changes a local only where
+it stores to a place rooted at it (`assignPlace`), and every such store comes from one of
+these. -/
+partial def stmtAssigns : Stmt → List String
+  | .assign _ pl _ => [pl.root]
+  | .forRange _ _ _ _ _ b | .while _ _ _ b => b.flatMap stmtAssigns
+  | .forChunks _ _ _ srcs b => srcs.map (·.src.root) ++ b.flatMap stmtAssigns
+  | _ => []
+
+/-- The locals an expression reads (variables and the roots of the places it reads). -/
+def readLocals (e : Expr) : List String :=
+  (foldExpr (fun acc x => match x with
+    | .var _ n _ => n :: acc
+    | .ofPlace _ pl => pl.root :: acc
+    | .call _ _ _ args => args.filterMap (fun | .ref pl | .refMut pl => some pl.root | _ => none) ++ acc
+    | .sliceOp _ _ _ ps _ _ => ps.map (·.root) ++ acc
+    | _ => acc) [] e).eraseDups
+
+def writeRoots (body : List Stmt) : List String :=
+  let hit (acc : List String) : Expr → List String
+    | .block _ ss _ => acc ++ ss.flatMap stmtAssigns
+    | .call _ _ _ args => acc ++ args.filterMap fun | .refMut pl => some pl.root | _ => none
+    | .sliceOp _ _ _ ps _ _ => acc ++ ps.map (·.root)
+    | _ => acc
+  (body.flatMap stmtAssigns ++ body.foldl (foldStmt hit) []).eraseDups
+
+/-- The invariant of the loop at `pos` of the function being translated, with its number. -/
+def invAt (cx : Ctx) (pos : Pos) : Option (LoopInv × Nat) :=
+  cx.self.bind fun f => (f.loopInvs.zipIdx.find? (·.1.pos == pos))
+
 /-! ## Expressions, statements, functions -/
 
 mutual
@@ -1065,7 +1167,7 @@ partial def fnIndex (cx : Ctx) (name : String) : M Nat := do
       let k : K := { resTy := ret, ret := some emit }
       exprK cx' k body fun v => do emit (← finalOf cx' v)
     -- (a body with a local bound to a call is translated with sharing: SPEC-v3 §9.7)
-    let bodyTm ← if !muts.isEmpty || bodyNeedsK p body then cps { cx' with share := exprLetsCall body }
+    let bodyTm ← if !muts.isEmpty || bodyNeedsK p body || !f.loopInvs.isEmpty then cps { cx' with share := exprLetsCall body }
       else if exprLetsCall body && (body matches .block ..) && sharePlain then cps { cx' with share := true }
       else
         tryCatch (do
@@ -1083,6 +1185,50 @@ partial def fnIndex (cx : Ctx) (name : String) : M Nat := do
     checkSize bodyTm
     set { inner with env := outer.env, eff := outer.eff,
                      fns := inner.fns.set! i (name, { arg, ret, body := bodyTm }) }
+    -- the start of each loop invariant of this function reached on every path of its body:
+    -- the invariant at the loop's arguments, over the parameters, under the `requires`
+    let st2 ← get
+    let pn := f.params.length
+    let pvars := tupleTm ((List.range pn).map Tm.var)
+    let rec strict (t : Tm) : List Tm :=
+      match t with
+      | .call _ a => strict a ++ [t]
+      | .op1 _ a => strict a
+      | .op2 _ a b => strict a ++ strict b
+      | .ite c _ _ => strict c
+      | _ => []
+    let calls := strict bodyTm
+    let mut invs := st2.invs
+    for (ig, k) in st2.invs.toList.zipIdx do
+      if ig.fname != name || ig.start.isSome then continue
+      let some a := calls.findSome? fun | .call g a => if g == ig.lf then some a else none | _ => none
+        | continue
+      -- the requires over the parameters
+      let s0 ← get
+      set { s0 with env := f.params.zipIdx.map (fun ((q : Param), j) => (q.name, (⟨.var j, (ptys[j]?).getD .unit⟩ : TT))), eff := #[] }
+      let hs ← tryCatch (some <$> f.requires.mapM fun r => do
+          let c ← expr cx' r.clause
+          let t := seqs (← get).eff.toList c.tm
+          modify fun st => { st with eff := #[] }
+          pure t) (fun _ => pure none)
+      let s1 ← get
+      set { s1 with env := s0.env, eff := s0.eff, memo := s0.memo }
+      let some hs := hs | continue
+      let args := (a.subst [pvars]).norm
+      let comps := (List.range ig.names.length).map fun j => (proj ig.names.length j args).norm
+      invs := invs.set! k { ig with start := some { tys := ptys, hyps := hs, claim := ig.inv.subst comps },
+                                    startNames := f.params.map (·.name) }
+    modify fun st => { st with invs := invs }
+    -- the measure over the parameters, for the totality lemma (`Tactic.Rec.autoTotals`)
+    if let [m] := f.decreases then
+      let s0 ← get
+      let menv : List (String × TT) := f.params.zipIdx.map fun ((q : Param), j) => (q.name, ⟨.var j, (ptys[j]?).getD .unit⟩)
+      set { s0 with env := menv, eff := #[] }
+      let mt ← tryCatch (some <$> expr cx m) (fun _ => pure none)
+      let st1 ← get
+      set { st1 with env := s0.env, eff := s0.eff, memo := s0.memo }
+      if let some v := mt then
+        if st1.eff.isEmpty then modify fun st => { st with measures := st.measures.push (i, v.tm) }
     pure i
 
 /-- A call: the arguments in order, then the function. Inside a measured recursive group the
@@ -1567,11 +1713,16 @@ partial def stmtsK (cx : Ctx) (k : K) (ss : List Stmt) (next : M Tm) : M Tm := d
     | .expr _ e => exprK cx k e fun v => do record v.tm; stmtsK cx k rest next
     | .let _ n _ _ e => exprK cx k e fun v => do record v.tm; bindVar n v; stmtsK cx k rest next
     | .assign _ pl e => exprK cx k e fun v => do assignPlace cx pl v; stmtsK cx k rest next
-    | .forRange _ x w lo hi body =>
+    | .forRange pos x w lo hi body =>
       let a ← expr cx lo
       let b ← expr cx hi
-      loopK cx k (some (x, w.bits, a, b)) none none body (stmtsK cx k rest next)
-    | .while _ c m body => loopK cx k none (some c) m body (stmtsK cx k rest next)
+      match invAt cx pos with
+      | some (li, ix) => loopInvK cx k li ix (some (x, w.bits, a, b)) none none body (stmtsK cx k rest next) (some hi) (some lo)
+      | none => loopK cx k (some (x, w.bits, a, b)) none none body (stmtsK cx k rest next)
+    | .while pos c m body =>
+      match invAt cx pos with
+      | some (li, ix) => loopInvK cx k li ix none (some c) m body (stmtsK cx k rest next) none none
+      | none => loopK cx k none (some c) m body (stmtsK cx k rest next)
     | _ => refuse "this statement (chunk loops, tuple bindings of a loop's result)"
 
 /-- A loop: a recursive function of the locals. `for (x in lo until hi)` keeps the counter and
@@ -1684,6 +1835,245 @@ partial def loopK (cx : Ctx) (k : K) (forB : Option (String × Nat × TT × TT))
       after
   emit (.call j (.call lf callTm))
 
+/-- A loop with an `invariant` (SPEC-v3 §9.7). The same loop as `loopK`, factored so that its
+laws (`InvGen`) can be stated and proven by induction: the locals are split into those no
+pass changes (`ro`: the same at every pass, found by translating the body once and comparing
+each local's term at every way out of it with its term at entry) and the others (`rw`); the
+body is a function `pass(state)` answering `Next(rw')`, `Brk(rw')` or `Ret(v)`; the loop
+function is
+
+    loop(ro, i, rw) = if (i < hi) next(ro, i, pass(ro, i, rw)) else (i, rw)
+    loop(ro, first, prev, rw) = if (c) { m; if (first || m < prev) next(ro, m, pass(..)) else trap } else rw
+
+with `next` continuing at `Next` (`i + 1`, or `first = false, prev = m`), answering at `Brk`
+and returning at `Ret`; the rest of the function is a join point of `ro` (their values at
+entry) and the loop's answer. -/
+partial def loopInvK (cx : Ctx) (k : K) (li : LoopInv) (ix : Nat) (forB : Option (String × Nat × TT × TT))
+    (cond : Option Expr) (measure : Option Expr) (body : List Stmt) (after : M Tm)
+    (hiE : Option Expr) (loE : Option Expr) : M Tm := do
+  let p := cx.prog
+  let some self := cx.self | refuse "a loop invariant outside a function"
+  let id := (← get).fns.size
+  let hI := s!"$loop{id}.i"; let hHi := s!"$loop{id}.hi"
+  let hFirst := s!"$loop{id}.first"; let hPrev := s!"$loop{id}.prev"
+  let hidden := [hI, hHi, hFirst, hPrev]
+  let isFor := forB.isSome
+  -- which locals a pass can change: those it stores to (`writeRoots`)
+  let changed := writeRoots body
+  -- a `for`'s bound that reads only locals no pass changes is the same at every pass: the loop
+  -- function computes it from them (evaluating it again is evaluating the same term at the
+  -- same values: it neither traps nor changes), and the laws state `i < bound` with it
+  let stableHi := match hiE with
+    | some e => (readLocals e).all (!changed.contains ·)
+    | none => false
+  -- likewise its start: then `lo <= i` holds at every pass, and the laws say so
+  let stableLo := match loE with
+    | some e => (readLocals e).all (!changed.contains ·)
+    | none => false
+  let w ← match forB, measure with
+    | some (_, w, a, b), _ => do
+      bindVar hI a
+      if !stableHi then bindVar hHi b
+      pure w
+    | none, some m => do
+      let .bv w ← tyOf p m.ty | refuse "a measure that is not a word"
+      bindVar hFirst (boolT .tt)
+      bindVar hPrev (bvLit w 0)
+      pure w
+    | none, none => refuse "a loop invariant on a `while` without a measure"
+  let ctrNames := if isFor then [hI] else [hFirst, hPrev]
+  let entry := (← get).env
+  let ro := entry.filter fun (x, _) => !changed.contains x && !ctrNames.contains x
+  let rw := entry.filter fun (x, _) => changed.contains x && !ctrNames.contains x
+  let ctr := ctrNames.filterMap fun x => (entry.lookup x).map (x, ·)
+  let lay := ro ++ ctr ++ rw
+  let n := lay.length
+  let nro := ro.length
+  let nc := ctr.length
+  let nrw := rw.length
+  let roTys := ro.map (·.2.ty)
+  let rwTy := tupleTy (rw.map (·.2.ty))
+  let fname := self.name
+  let hasRet := body.any stmtRet
+  let pd ← passData rwTy cx.finalTy
+  let nres := (if isFor then 1 else 0) + nrw
+  let resCore : RTy := tupleTy ((if isFor then [Ty.bv w] else []) ++ rw.map (·.2.ty))
+  let ctl ← if hasRet then some <$> ctlData resCore cx.finalTy else pure none
+  let resTy : RTy := match ctl with | some d => .data d | none => resCore
+  let rwOf (r : Tm) : List Tm := (List.range nrw).map fun j => proj nrw j r
+  let doneOf (res : Tm) : Tm := match ctl with | some d => .op1 (.tag d 0) res | none => res
+  -- the laws' terms: over one variable per local, in the order of `lay`
+  let lawEnv : List (String × TT) := lay.zipIdx.map fun ((x, v), j) => (x, ⟨.var j, v.ty⟩)
+  let term (e : Expr) (extra : List (String × TT)) : M Tm := do
+    let s0 ← get
+    set { s0 with env := lawEnv, eff := #[] }
+    for (x, v) in extra do bindVar x v
+    let v ← expr cx e
+    let t := seqs (← get).eff.toList v.tm
+    modify fun s => { s with env := s0.env, eff := s0.eff, memo := s0.memo }
+    pure t
+  let loopVar : List (String × TT) := match forB with
+    | some (x, w, _, _) => [(x, ⟨.var nro, .bv w⟩)]
+    | none => []
+  let nf (t : Tm) : Tm := Id.run do
+    let mut t := t
+    for _ in [0:4] do
+      let t' := t.norm
+      if t' == t then break
+      t := t'
+    return t
+  let invTm := nf (← term li.claim loopVar)
+  let cTm ← match cond with
+    | some c => nf <$> term c []
+    | none => pure .tt
+  let mTm ← match measure with
+    | some m => nf <$> term m []
+    | none => pure .tt
+  let hiTm ← match hiE, stableHi with
+    | some e, true => nf <$> term e []
+    | _, _ => pure .tt
+  let loHyp : List Tm ← match loE, stableLo with
+    | some e, true => do pure [Tm.op2 (.cmp .ule) (nf (← term e [])) (.var nro)]
+    | _, _ => pure []
+  -- the function's `ensures` at a `return` (the result is variable `n`)
+  let retFact ← if hasRet && cx.muts.isEmpty && !self.ensures.isEmpty &&
+      self.params.all (fun q => ro.any (·.1 == q.name)) then
+      tryCatch (do
+        let cs ← self.ensures.mapM fun e => term e.claim [("result", ⟨.var n, cx.finalTy⟩)]
+        pure (some (cs.foldr (fun c acc => if acc == .tt then c else Tm.band c acc) .tt)))
+        fun _ => pure none
+    else pure none
+  -- the pass
+  modify fun s => { s with env := lay }
+  let (pf, _) ← mkJoin s!"{fname}$pass" (.data pd) true [] fun _ _ => do
+    let names := (← get).env.map (·.1)
+    if let some (x, _, _, _) := forB then bindVar x (← lookupVar hI)
+    let packRw : M Tm := localsTuple (rw.map (·.1)) []
+    let k' : K := {
+      resTy := .data pd
+      brk := some (do
+        modify fun s => { s with broke := id :: s.broke }
+        restoreScope names
+        emit (.op1 (.tag pd 1) (← packRw)))
+      ret := some fun fin => emit (.op1 (.tag pd 2) fin) }
+    stmtsK cx k' body (do restoreScope names; emit (.op1 (.tag pd 0) (← packRw)))
+  let hasBrk := (← get).broke.contains id
+  -- the loop and the dispatch of a pass's answer
+  modify fun s => { s with env := lay }
+  let (lf, _) ← mkJoin s!"{fname}$loop" resTy true [] fun me _ => do
+    let allT := (← get).env.map (·.2.tm)
+    let roT := allT.take nro
+    let passCall : Tm := .call pf (tupleTm allT)
+    let (dp, _) ← mkJoin s!"{fname}$next" resTy false (roTys ++ [.bv w, .data pd]) fun _ xs => do
+      let xt := xs.map (·.tm)
+      let ro' := xt.take nro
+      let c := xt[nro]!
+      let r := xt[nro + 1]!
+      let nextSt := if isFor then ro' ++ [.op2 (.bin .add) c (.bvLit w 1)] ++ rwOf (.op1 (.untag 0) r)
+        else ro' ++ [Tm.ff, c] ++ rwOf (.op1 (.untag 0) r)
+      let brkRes := tupleTm ((if isFor then [c] else []) ++ rwOf (.op1 (.untag 1) r))
+      let retT := match ctl with
+        | some d => .op1 (.tag d 1) (.op1 (.untag 2) r)
+        | none => .trap resTy
+      pure (.ite (.op1 (.isTag 0) r) (.call me (tupleTm nextSt))
+        (.ite (.op1 (.isTag 1) r) (doneOf brkRes) retT))
+    modify fun s => { s with dispN := dp }
+    if isFor then
+      let i := allT[nro]!
+      let envNow := (← get).env
+      let hi := if stableHi then hiTm.subst allT
+        else (envNow.lookup hHi).map (·.tm) |>.getD (.trap (.bv w))
+      pure (.ite (.op2 (.cmp .ult) i hi) (.call dp (tupleTm (roT ++ [i, passCall])))
+        (doneOf (tupleTm (allT.drop nro))))
+    else
+      let first := allT[nro]!
+      let prev := allT[nro + 1]!
+      let c := cTm.subst allT
+      let m := mTm.subst allT
+      pure (.ite c (Tm.seq m (.ite (Tm.bor first (.op2 (.cmp .ult) m prev))
+          (.call dp (tupleTm (roT ++ [m, passCall]))) (.trap resTy)))
+        (doneOf (tupleTm (allT.drop (nro + 2)))))
+  let dp := (← get).dispN
+  -- the rest of the function: a join point of `ro` (at entry) and the loop's answer
+  modify fun s => { s with env := entry }
+  let (j, _) ← mkJoin s!"{fname}$after" k.resTy false (roTys ++ [resTy]) fun _ xs => do
+    let r := (xs[nro]?.map (·.tm)).getD (.lit .unit)
+    let off := if isFor then 1 else 0
+    let bindState (stt : Tm) : M Unit := do
+      let env' : List (String × TT) := (ro.zip (xs.take nro)).map (fun ((x, _), v) => (x, v)) ++
+        rw.zipIdx.map (fun ((x, v), jj) => (x, (⟨proj nres (off + jj) stt, v.ty⟩ : TT)))
+      modify fun s => { s with env := env' }
+      restoreScope ((← get).env.map (·.1) |>.filter fun x => !hidden.contains x)
+    match ctl with
+    | some _ =>
+      let retTm ← match k.ret with
+        | some f => f (.op1 (.untag 1) r)
+        | none => refuse "`return` outside a function"
+      bindState (.op1 (.untag 0) r)
+      let cont ← after
+      pure (.ite (.op1 (.isTag 1) r) retTm cont)
+    | none =>
+      bindState r
+      after
+  -- the laws
+  let vs : List Tm := (List.range n).map Tm.var
+  let iV : Tm := .var nro
+  let hiIdx := (lay.map (·.1)).idxOf hHi
+  let hiV : Tm := if stableHi then hiTm else .var hiIdx
+  let retF (v : Tm) : Tm := match retFact with
+    | some t => t.subst (vs ++ [v])
+    | none => .tt
+  let passR : Tm := .call pf (tupleTm vs)
+  -- a pass of a body without `break` (`return`) never answers `Brk` (`Ret`): the step law
+  -- claims so, which the exit law's proof needs
+  let brkF (t : Tm) : Tm := if hasBrk then t else .ff
+  let retF' (v : Tm) : Tm := if hasRet then retF v else .ff
+  let step : Clever.Kernel.Rec.Law :=
+    if isFor then
+      let σN := vs.take nro ++ [.op2 (.bin .add) iV (.bvLit w 1)] ++ rwOf (.op1 (.untag 0) passR)
+      let σB := vs.take (nro + 1) ++ rwOf (.op1 (.untag 1) passR)
+      { tys := lay.map (·.2.ty), hyps := [invTm, .op2 (.cmp .ult) iV hiV] ++ loHyp,
+        claim := .ite (.op1 (.isTag 0) passR) (invTm.subst σN)
+          (.ite (.op1 (.isTag 1) passR) (brkF (invTm.subst σB)) (retF' (.op1 (.untag 2) passR))) }
+    else
+      let σN := vs.take nro ++ [Tm.ff, mTm] ++ rwOf (.op1 (.untag 0) passR)
+      let σB := vs.take (nro + 2) ++ rwOf (.op1 (.untag 1) passR)
+      let nextOk := Tm.band (invTm.subst σN)
+        (.ite (cTm.subst σN) (.op2 (.cmp .ult) (mTm.subst σN) mTm) .tt)
+      { tys := lay.map (·.2.ty), hyps := [invTm, cTm],
+        claim := .ite (.op1 (.isTag 0) passR) nextOk
+          (.ite (.op1 (.isTag 1) passR) (brkF (invTm.subst σB)) (retF' (.op1 (.untag 2) passR))) }
+  let loopR : Tm := .call lf (tupleTm vs)
+  let rc : Tm := match ctl with
+    | some _ => .op1 (.untag 0) loopR
+    | none => loopR
+  let exitQ : Tm :=
+    if isFor then
+      let ctrE := if hasBrk then proj nres 0 rc else hiV
+      invTm.subst (vs.take nro ++ [ctrE] ++ (List.range nrw).map fun jj => proj nres (1 + jj) rc)
+    else
+      let σE := vs.take (nro + 2) ++ (List.range nrw).map fun jj => proj nres jj rc
+      if hasBrk then invTm.subst σE else Tm.band (invTm.subst σE) (Tm.bnot (cTm.subst σE))
+  let exitClaim := match ctl with
+    | some _ => .ite (.op1 (.isTag 1) loopR) (retF (.op1 (.untag 1) loopR)) exitQ
+    | none => exitQ
+  let firstV : Tm := .var nro
+  let prevV : Tm := .var (nro + 1)
+  let guardW : Tm := .ite cTm (.ite firstV (Tm.defined mTm) (.op2 (.cmp .ult) mTm prevV)) .tt
+  let exit : Clever.Kernel.Rec.Law :=
+    { tys := lay.map (·.2.ty),
+      hyps := if isFor then [invTm, .op2 (.cmp .ule) iV hiV] ++ loHyp else [invTm, guardW],
+      claim := exitClaim }
+  let meas : Tm := if isFor then .op2 (.bin .sub) hiV iV
+    else .ite firstV (.bvLit (w + 1) (2 ^ w)) (.op1 (.cast (w + 1)) prevV)
+  modify fun s => { s with invs := s.invs.push {
+    name := s!"{fname}.invariant.{ix}", fname, isFor, lf, pass := pf, disp := dp, passData := pd,
+    ctl, names := lay.map (fun (x, _) => if x == hI then (forB.map (·.1)).getD x else if x == hHi then "$hi" else x),
+    tys := lay.map (·.2.ty), nro, nrw, hiT := hiV, w, hasBrk,
+    inv := invTm, cond := if isFor then .op2 (.cmp .ult) iV hiV else cTm, meas, retFact,
+    step, exit, start? := li.start, step? := li.step } }
+  emit (.call j (tupleTm (ro.map (·.2.tm) ++ [.call lf (tupleTm (lay.map (·.2.tm)))])))
+
 end
 
 /-! ## Laws -/
@@ -1719,6 +2109,40 @@ def lawM (p : Program) (l : Core.Law) : M RLaw := do
   modify fun s => { s with env := saved.env, eff := saved.eff }
   pure { name := l.name, params := ps, law := { tys := ps.map (·.2), hyps, claim } }
 
+/-- The `k`-th `ensures` clause of `f` as a law over `f`'s parameters (SPEC-v3 §9.7): under its
+`requires` clauses (hypotheses), the clause holds with `result` the call `f(x̄)`. Where the
+claim reads `result` the call must evaluate; where it is never read nothing is claimed about
+the call, as `f(x̄) = .ok r → claim` of the Lean model. -/
+def ensuresM (p : Program) (fname : String) (k : Nat) : M RLaw := do
+  let some f := p.findFunc? fname | throw s!"unknown function {fname}"
+  let some e := f.ensures[k]? | throw s!"{fname} has no ensures clause {k}"
+  let saved ← get
+  set { saved with env := [], eff := #[] }
+  let mut ps : List (String × RTy) := []
+  let mut hyps : List Tm := []
+  for (q, i) in f.params.zipIdx do
+    if q.mode == .refMut then refuse "`ensures` of a function with `&mut` parameters"
+    let T ← tyOf p q.ty
+    bindVar q.name ⟨.var i, T⟩
+    ps := ps ++ [(q.name, T)]
+    if let .array _ n := q.ty then
+      let (d, _) ← listElem T
+      hyps := hyps ++ [.eq (← lenTm d (.var i)) (u64 n)]
+  for r in f.requires do
+    let c ← expr { prog := p } r.clause
+    hyps := hyps ++ [seqs (← get).eff.toList (← asBool c)]
+    modify fun s => { s with eff := #[] }
+  let args := f.params.map fun q => CallArg.val (.var q.ty q.name .own)
+  let r ← call { prog := p } fname args
+  let effs := (← get).eff
+  modify fun s => { s with eff := #[] }
+  bindVar "result" ⟨seqs effs.toList r.tm, r.ty⟩
+  let v ← expr { prog := p } e.claim
+  let claim := seqs (← get).eff.toList (← asBool v)
+  checkSize claim
+  modify fun s => { s with env := saved.env, eff := saved.eff }
+  pure { name := ensuresName fname k, params := ps, law := { tys := ps.map (·.2), hyps, claim } }
+
 /-- Translate laws into one signature. A law outside the fragment gets its refusal; the
 others are unaffected. -/
 def laws (p : Program) (ls : List Core.Law) : Sig × List (String × Except String RLaw) × List String :=
@@ -1748,21 +2172,42 @@ def exprM (p : Program) (l : Core.Law) : M Tm := do
   modify fun s => { s with env := saved.env, eff := saved.eff }
   pure t
 
-/-- `laws`, and then the expressions of proof scripts (helper laws, see `exprM`) in the same
-signature, so that a script's terms call the functions its law calls. -/
-def lawsAndExprs (p : Program) (ls : List Core.Law) (es : List Core.Law) :
-    Sig × List (String × Except String RLaw) × List String × List (String × Except String Tm) :=
+/-- `lawsAndExprs`, with the `ensures` clauses `ens` as laws (`ensuresM`), and the laws of the
+loop invariants (`InvGen`) of every function with one (each translated, whether or not a law
+reaches it), with the refusals of those that do not translate. -/
+def lawsAndExprsInv (p : Program) (ls : List Core.Law) (es : List Core.Law)
+    (ens : List (String × Nat) := []) :
+    Sig × List (String × Except String RLaw) × List String × List (String × Except String Tm) ×
+      List InvGen × List (String × String) × List (Nat × Tm) :=
   let (st, out) := ls.foldl (init := (({} : St), ([] : List (String × Except String RLaw))))
     fun (st, out) l =>
       match (lawM p l).run st with
       | .ok (r, st') => (st', out ++ [(l.name, .ok r)])
       | .error e => (st, out ++ [(l.name, .error e)])
+  let (st, out) := ens.foldl (init := (st, out)) fun (st, out) (f, k) =>
+    match (ensuresM p f k).run st with
+    | .ok (r, st') => (st', out ++ [(ensuresName f k, .ok r)])
+    | .error e => (st, out ++ [(ensuresName f k, .error e)])
+  -- the functions with loop invariants
+  let (st, refused) := (p.funcs.filter (!·.loopInvs.isEmpty)).foldl (init := (st, ([] : List (String × String))))
+    fun (st, rf) f =>
+      match (fnIndex { prog := p } f.name).run st with
+      | .ok (_, st') => (st', rf)
+      | .error e => (st, rf ++ (List.range f.loopInvs.length).map fun i => (s!"{f.name}.invariant.{i}", e))
   let (st, outE) := es.foldl (init := (st, ([] : List (String × Except String Tm))))
     fun (st, out) l =>
       match (exprM p l).run st with
       | .ok (t, st') => (st', out ++ [(l.name, .ok t)])
       | .error e => (st, out ++ [(l.name, .error e)])
-  (sigOf st, out, st.fns.toList.map (·.1), outE)
+  (sigOf st, out, st.fns.toList.map (·.1), outE, st.invs.toList, refused, st.measures.toList)
+
+/-- `laws`, and then the expressions of proof scripts (helper laws, see `exprM`) in the same
+signature, so that a script's terms call the functions its law calls. -/
+def lawsAndExprs (p : Program) (ls : List Core.Law) (es : List Core.Law)
+    (ens : List (String × Nat) := []) :
+    Sig × List (String × Except String RLaw) × List String × List (String × Except String Tm) :=
+  let (s, out, names, outE, _, _, _) := lawsAndExprsInv p ls es ens
+  (s, out, names, outE)
 
 /-- Translate functions into one signature (for testing the translation against the
 interpreter): each function's index, or its refusal. -/
