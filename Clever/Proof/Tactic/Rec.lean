@@ -369,7 +369,22 @@ def boolP (cx : Cx) (g : G) (b : Tm) : Option Proof :=
     | some i =>
       let y := freshFor [b] g
       some (.rwBool false false (.ite (.var y) .tt .tt) y b (.hyp i) (.norm .tt (.eval 0)))
-    | none => genClose cx g b.isBool 6
+    | none =>
+      match genClose cx g b.isBool 6 with
+      | some p => some p
+      | none =>
+        -- at an evaluated position of a hypothesis (the test of a conjunction that holds):
+        -- it evaluates, so as a new Boolean variable it is a Boolean
+        if wt cx.S g.tys b != some .bool then none else
+        firstSome g.hyps.zipIdx fun (h, i) =>
+          if !occurs b h then none else
+          let y := freshFor [h, b] g
+          let P := replaceT b (.var y) h
+          if !P.strictIn y then none else
+          let z := g.tys.length
+          if !(g.hyps.all fun h => h.varBound ≤ z) then none else
+          if !(g.lemmas.all fun (_, L) => L.rigid.all (· < z)) then none else
+          some (.gen (.ite (.var z) .tt .tt) .bool b (.defSub P y (.hyp i)) .simpleDef)
 
 /-- `boolP`, also for a condition that is itself an `if` (`a && b`, `a || b`) whose branches are
 Booleans only under its own test (`lo == 0 || b[lo - 1] < x`): by cases on the test. -/
@@ -784,6 +799,40 @@ partial def simp (cx : Cx) (lemmas : List String) (g : G) (fuel : Nat := 200)
         let (inst, pI) := if instN != inst && instN.norm == instN then (instN, Proof.norm inst pI) else (inst, pI)
         if g.hyps.contains inst then continue
         return .cut inst pI (← splitHyps cx { g with hyps := g.hyps ++ [inst] } [g.hyps.length] step)
+  -- 3c. calls of one function whose arguments differ in words the solver shows equal
+  -- (`f(b, (i + 1) - 1)` in the claim, `f(b, i)` in a hypothesis): the claim's word becomes the
+  -- other one, so that the calls are one term
+  if withHyps then
+    let callsC := allCalls c
+    let callsAll := (callsC ++ g.hyps.flatMap allCalls).eraseDups
+    let rec parts (t : Tm) : List Tm :=
+      match t with
+      | .op2 .pair x y => x :: parts y
+      | t => [t]
+    for u in callsC do
+      let .call f a := u | continue
+      for v in callsAll do
+        let .call f' a' := v | continue
+        if f != f' || u == v then continue
+        -- (here before unfolding: functions that are not recursive, which `5` would unfold)
+        if cx.recFns.contains f then continue
+        let (pa, pb) := (parts a, parts a')
+        if pa.length != pb.length then continue
+        let diffs := (pa.zip pb).filter fun (x, y) => x != y
+        let some (x, y) := diffs.head? | continue
+        if diffs.length != 1 then continue
+        -- `x` (in the claim) becomes `y` (no larger: the claim's call is then the other one)
+        if y.size > x.size then continue
+        if !callsC.contains u then continue
+        if y.size == x.size && callsC.contains v then continue
+        let some (.bv _) := wt cx.S g.tys x | continue
+        if (wt cx.S g.tys y).isNone then continue
+        let eqT := Tm.eq x y
+        if let some pe ← bvClose cx { g with claim := eqT } then
+          let n := g.hyps.length
+          let z := freshFor [c, x, y] g
+          let P := replaceT x (.var z) c
+          return .cut eqT pe (.rw false P z x y (.hyp n) (← step { g with hyps := g.hyps ++ [eqT], claim := P.subst1 z y }))
   -- 5. unfold
   for u in (allCalls c).reverse ++ allCalls c do
     if let .call f a := u then
@@ -814,7 +863,8 @@ partial def simp (cx : Cx) (lemmas : List String) (g : G) (fuel : Nat := 200)
   if withHyps then
     for b in (iteConds c).eraseDups do
       if g.hyps.contains b || g.hyps.contains b.bnot then continue
-      if (definedCalls cx g b).length > 4 then continue
+      -- (small conditions over words only: the guards of checked arithmetic)
+      if !b.simple || b.size > 12 then continue
       if let some pb ← bvClose cx { g with claim := b } then
         return .cut b pb (← step { g with hyps := g.hyps ++ [b] })
       if let some pb ← bvClose cx { g with claim := b.bnot } then
@@ -849,22 +899,22 @@ partial def simp (cx : Cx) (lemmas : List String) (g : G) (fuel : Nat := 200)
           let n := g.hyps.length
           let pB : Proof := .cut a pa (.norm (P.subst1 y .tt) (.rwBool true true P y a (.hyp n) (.hyp i)))
           return .cut bt pB (← step { g with hyps := g.hyps ++ [bt] })
-  -- 3c. calls of one function whose arguments differ in words the solver shows equal
+  -- 3c (recursive functions). calls of one function whose arguments differ in words the solver shows equal
   -- (`f(b, (i + 1) - 1)` in the claim, `f(b, i)` in a hypothesis): the claim's word becomes the
   -- other one, so that the calls are one term
   if withHyps then
     let callsC := allCalls c
     let callsAll := (callsC ++ g.hyps.flatMap allCalls).eraseDups
-    let rec parts (t : Tm) : List Tm :=
+    let rec parts2 (t : Tm) : List Tm :=
       match t with
-      | .op2 .pair x y => x :: parts y
+      | .op2 .pair x y => x :: parts2 y
       | t => [t]
     for u in callsC do
       let .call f a := u | continue
       for v in callsAll do
         let .call f' a' := v | continue
         if f != f' || u == v then continue
-        let (pa, pb) := (parts a, parts a')
+        let (pa, pb) := (parts2 a, parts2 a')
         if pa.length != pb.length then continue
         let diffs := (pa.zip pb).filter fun (x, y) => x != y
         let some (x, y) := diffs.head? | continue
@@ -887,6 +937,12 @@ partial def simp (cx : Cx) (lemmas : List String) (g : G) (fuel : Nat := 200)
     for u in (strictCalls c).reverse do
       if let .call f a := u then
         if !cx.recFns.contains f then continue
+        -- (not at variables alone: the claim is about the call as it is)
+        let rec onlyVars : Tm → Bool
+          | .var _ => true
+          | .op2 .pair x y => onlyVars x && onlyVars y
+          | _ => false
+        if onlyVars a then continue
         -- (not the function an induction hypothesis is about: that one is for it)
         if g.lemmas.any (fun (n, L) => n == "ih" && (allCalls L.claim).any fun | .call f' _ => f' == f | _ => false) then continue
         if let some fn := cx.S.fns[f]? then
@@ -928,7 +984,10 @@ partial def simp (cx : Cx) (lemmas : List String) (g : G) (fuel : Nat := 200)
           let headDecided := match nb, body with
             | .ite c' .., .ite c0 .. => c' != c0 && c' != c0.norm && c' != (gnormOf cx g c0).1
             | _, _ => false
-          if cx.recFns.contains f && headDecided then
+          let ihFn := g.lemmas.any fun (n, L) => n == "ih" && (allCalls L.claim).any fun | .call f' _ => f' == f | _ => false
+          -- (the function an induction hypothesis is about is unfolded only at a constructor)
+          let atCtor := (subterms a).any fun | .op1 (.tag ..) _ => true | _ => false
+          if cx.recFns.contains f && headDecided && (!ihFn || atCtor) then
             let y := freshFor [c] g
             let P := replaceT u (.var y) c
             return .unfold false P y f a pd (← step { g with claim := P.subst1 y body })

@@ -4431,6 +4431,19 @@ checks that each `proof by` text is `lean:` or a known Clever tactic.
     `decreases`). The solver's answers are kept per claim, a claim false at one of 24 fixed
     or pseudo-random assignments is not sent to it, and its timeout inside `simp` is 4 s.
 
+- **Actor invariants: design, not built** (stream `kernel-invariant`, 2026-11-15). Surface:
+  `actor class A(var f: T, ..) invariant (e) { .. }`, `e` a `Bool` over the state fields.
+  The cheap route exists because `Core/Actors.lean` already makes every member an ordinary
+  function of the state by `&mut` (`A$m(f: &mut T, .., args)`), which the data kernel
+  translates by state passing: the desugaring would add, per member `m`, the law
+  `law A$m$invariant(f: T, .., args): !(e) || { var f' = f; ..; A$m(f', .., args); e[f := f'] }`
+  (one pass of the member keeps it; `e` evaluated where it holds), proven by the clause's
+  script, and for the initial state a `requires e` on the record constructor `A(..)` (the
+  value-class mechanism of §1.2), so every `A(..).start()` proves or checks it. A `suspend`
+  member (an `await` inside) is in the program fragment, which the kernel refuses: such a
+  member would need its invariant at each suspension point too, and is left out of the
+  design. Not built for want of time; nothing in the kernel needs to change for it.
+
 **Not built**:
 
 - **The data kernel's translation, proven.** `Rec/FromCore.lean` stays trusted and tested
@@ -5889,6 +5902,13 @@ in the commit.
   benchmark competitor, bench/poseidon2/rust. Poseidon2 timings before this date are of the
   other instance and are not comparable with later ones.
 ---
+- 2026-11-15 (`kernel-invariant`): §9.7 "Loop invariants": `for (..) invariant (e)` and
+  `while (c) invariant (e) decreases (m)` with `proof by T` or a `start by` / `step by`
+  block; the data kernel states a step and an exit law per invariant (and a start law when
+  the loop is reached on every path) and uses the exit law wherever a law reaches the loop;
+  `measure` keeps the goal's hypotheses (proven, no new axiom); `ensures` over data; the
+  invariant is erased (a comment in the Lean model). The proposal of §9.7 "Not built" is
+  replaced by it; actor invariants designed, not built.
 
 ## 16. curvekit: fields and curves
 
