@@ -4431,6 +4431,40 @@ checks that each `proof by` text is `lean:` or a known Clever tactic.
     `decreases`). The solver's answers are kept per claim, a claim false at one of 24 fixed
     or pseudo-random assignments is not sent to it, and its timeout inside `simp` is 4 s.
 
+  - **Tests.** `tests/kernel/invariant.clv` (in `tests/kernel/run.sh`, about 20 s of CPU):
+    15 laws proven, the 8 invariants and 7 laws over the loops (`sum` against a recursive
+    `sumTo`, `isSorted` against `sortedFrom` with a `return` in the loop, `lowerBound`'s
+    result splitting the buffer (a `while` with `decreases`), `contains` with a `return`,
+    `countDown` (a `while`), the first zero byte by `break`, Adler-32 against its recursive
+    definition, as `ensures` or laws); 9 refused: an invariant false on entry (two, one with
+    the law that uses it), not kept by a pass (an off-by-one `lowerBound`), false at a
+    `break`, a `return` that does not prove the `ensures`, a wrong result (Adler-32's sums
+    swapped), a wrong proof script. `tests/kernel/data_rules.lean`: the `measure` rule under
+    hypotheses. `tests/cases/kernel_invariants.clv`: invariants (a proof block, a `while`, a
+    `break`, a `return`) on every target, same answers as without them. `rec-diff` over
+    both: no mismatch (27 functions, 262 calls). `clever fmt` keeps the clause and its block
+    (`tests/fmt/perturb.py` leaves a `proof` block alone).
+  - **Laws moved from tested to proven: none** of `lib/std` or `apps/kv`. Their laws need
+    more than invariants over one loop: `sort`'s and `dedup`'s permutation and order
+    (a multiset and pointwise order over a whole buffer, quantified), `split`/`join`,
+    `trim`, `replace` and `find` (loops over two buffers and a spec of the found index),
+    `radix_roundtrip` (two loops, digits and parsing), the float laws (no floats in the
+    kernel), `glob` (a dynamic program; its length guard overflows, above), the RESP codec
+    (recursive decoding of nested values) and the table (a model over operation lists). The
+    tactics fall short before the calculus does; what is missing, by what the attempts hit:
+    a lemma library over lists (`get` of `set`, `take`/`append`, extensionality), `simp`
+    keeping a recursive call folded when a hypothesis is about it (the `count` and `indexOf`
+    variants of the tests' loops unfold their spec function instead of using the
+    invariant), and quantified invariants (a `forall` over indices, or the user's own
+    recursive `allBelow(b, i)`, with the lemmas that relate it to `get`). `reverse` twice
+    needs the list lemmas.
+  - **Not built**: the fact engine (§17, SPEC-v2's bounds-check optimizer) does not use a
+    proven invariant: it reads the Lean manifest's `proven` `ensures` only
+    (`Proof.accepted`), and kernel verdicts are not in that manifest's trust chain yet; a
+    `--via lean` route for the invariant laws (the model has the comment only); an invariant
+    on `for (x in buf)` and chunk loops; a `for` over literal bounds inside a nested block
+    is unrolled, its invariant unused.
+
 - **Actor invariants: design, not built** (stream `kernel-invariant`, 2026-11-15). Surface:
   `actor class A(var f: T, ..) invariant (e) { .. }`, `e` a `Bool` over the state fields.
   The cheap route exists because `Core/Actors.lean` already makes every member an ordinary
