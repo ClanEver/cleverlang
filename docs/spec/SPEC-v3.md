@@ -6680,13 +6680,16 @@ type a `Buf` holds (§2.13: records, `String`, `Bytes`, buffers).
 | `set_ctrl_byte`: writing a control byte changes that byte only | hashmap.clv | proven (kernel, `bv`) |
 | `probe_covers_1..32`: the step function `probeNext` visits every group of a table of 1, 2, 4, .., 32 groups in that many steps, from each first group | hashmap.clv | proven (kernel, `decide`; larger tables unroll past the 100,000-node limit) |
 | `tri_distinct_16`: the triangular numbers i(i+1)/2 for i < 2^16 are distinct modulo 2^16 (the number theory behind coverage of 2^16 groups) | hashmap.clv | proven (kernel, `bv`) |
-| `hm_model`: the table built by a sequence of sets and removes holds the items of the `Map` built by the same operations | hashmap.clv | tested (`clever test`, tests/std) |
-| `hm_get_after_set`, `hm_get_after_remove`, `hm_len_new_key`, `hm_iter_once` (iteration visits each key exactly once) | hashmap.clv | tested |
+| `hm_model`: the table built by a sequence of sets and removes holds the items of the `Map` built by the same operations | tests/cases/std_hashmap.clv | tested (`clever test`, tests/std) |
+| `hm_get_after_set`, `hm_get_after_remove`, `hm_len_new_key`, `hm_iter_once` (iteration visits each key exactly once) | tests/cases/std_hashmap.clv | tested |
 
 The whole-table laws wait for loop invariants (§9, stream `kernel-invariant`): the per-step
 pieces they need are separate functions already (`findSlot`, `findOrFree`, `freeSlot`,
-`putAt`, `eraseAt`, `probeNext`, the matches). `tests/std/run.sh` runs the tested laws and
-checks with `clever prove` that every law with a proof is proven.
+`putAt`, `eraseAt`, `probeNext`, the matches). The tested laws are stated in the test
+program, not in `hashmap.clv`: there their functions joined the data kernel's signature of
+`clever prove lib/std/hashmap.clv`, whose translation of them (`Kernel/Rec`, `Tm.size`) did
+not finish in 80 minutes. `tests/std/run.sh` runs the tested laws and checks with
+`clever prove` that every law with a proof is proven.
 
 **Tests.** `tests/cases/std_hash` (207 calls on every target against
 `tests/models/expects/hashing.py`, which holds the reference vectors and an independent
@@ -6764,7 +6767,9 @@ generation, not the algorithm:
   inlined a copy at every write, which pushed callers past LLVM's inlining threshold). C
   changes only where a `Buf` is written (`lib/crypto/blake2b`, `ed448`, `bench/map` among
   `lib/crypto`, `examples` and the benches); speed guard on `blake2b-*` against main: same
-  (1.006×, 0.998×, 0.997×); `bench/map` (§17.1.1) is as fast or faster on every row.
+  (1.006×, 0.998×, 0.997×); `bench/map` (§17.1.1) is as fast or faster on every row. The
+  trust goldens of `blake2b` and `ed448` record fewer scheduled regions (the slow path's
+  regions are gone).
 
 **Not built.** `HashMap` ↔ `Map` conversions in the library (a `Map<K, V>` whose value is a
 type parameter is not supported yet, §2.13; the laws build both in concrete code); the

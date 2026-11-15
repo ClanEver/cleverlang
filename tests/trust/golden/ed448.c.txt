@@ -3,7 +3,7 @@ target     route                    c (native; C printed for the host's C compil
            limits                   heap 64 MiB (SPEC-v3 §2.5)
 proven     removed checks           136 (overflow 37, bounds 59, div 28, shift 12)
 checked    trap sites               236 (overflow 199, precondition 4, div 4, bounds 28, out of memory 1)
-           scheduled order          754 regions reordered, each validated against the dependency table at compile time (SPEC-v2 §6)
+           scheduled order          745 regions reordered, each validated against the dependency table at compile time (SPEC-v2 §6)
            optimizer                186 of 186 functions: the output refines the input, checked at compile time (SPEC-v3 §6.12); inlining (in 186 of 186; the inliners emit a certificate), fold, prune, promote, zero fills, ghost code: validated (unproved checker, proven value rules); linear removals: validated (proven certificate checker)
 tested     passes                   Parser, Elab, Effects, Secrecy, Ownership, Moves, Lower, Optimize (loop expansion in Lower: not validated), Sched, Legalize, C printer (differential: interp, c, wasm, lean)
            heap runtime             refines the model (Flow helpers and allocator; differential and sanitizer builds)
@@ -347,7 +347,7 @@ function ed448Reduce  (lib/crypto/ed448.clv:36)
 function ed448Verify  (lib/crypto/ed448.clv:47)
   checks      remaining      overflow 1, bounds 1
               removed        overflow (range) 1, bounds (loop) 2, overflow (linear (1 facts, certificate checked)) 1
-  schedule    reordered      21 regions (201 items), validated
+  schedule    reordered      12 regions (147 items), validated
 function ed448_mulb  (lib/crypto/ed448.clv:80)
   checks      remaining      none
   schedule    reordered      1 regions (12 items), validated

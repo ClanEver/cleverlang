@@ -283,7 +283,7 @@ def growth(n):
     return ((((n * 1000000 + 7 * g) * 1000000) + 8 * g) * 10 + 1) & M64
 
 
-def text(i):
+def key_text(i):
     b, x = [107], i
     for _ in range(1 + i % 7):
         b.append(97 + x % 26)
@@ -294,13 +294,13 @@ def text(i):
 def strings(n):
     m = {}
     for i in range(n):
-        m[text(i)] = text(3 * i)
+        m[key_text(i)] = key_text(3 * i)
     for i in range(n // 3):
-        m.pop(text(3 * i), None)
+        m.pop(key_text(3 * i), None)
     d = len(m)
     for i in range(n + 5):
-        v = m.get(text(i))
-        r = NONE if v is None else len(v) + (1000 if v == text(3 * i) else 0)
+        v = m.get(key_text(i))
+        r = NONE if v is None else len(v) + (1000 if v == key_text(3 * i) else 0)
         d = (d * 1000003 + r) & M64
     return d
 
@@ -308,11 +308,11 @@ def strings(n):
 def bytes_keys(n):
     m = {}
     for i in range(n):
-        k = text(i % 50)
+        k = key_text(i % 50)
         m[k] = m.get(k, 0) + 1
     d = len(m)
     for i in range(60):
-        d = (d * 1000003 + m.get(text(i), NONE)) & M64
+        d = (d * 1000003 + m.get(key_text(i), NONE)) & M64
     return d
 
 

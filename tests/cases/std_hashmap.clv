@@ -26,8 +26,9 @@ export fun churn(ops: U64, keys: U64, seed: U64, mode: U64): U64 {
     x = lcg(x)
     val op = (x >> 60) % 4u64
     val k = (x >> 20) % keys
-    val r = if (op < 2u64) { m.insert(k, i) ?: NONE } else if (op == 2u64) { m.remove(k) ?: NONE } else {
-      m.get(k) ?: NONE }
+    val r =
+      if (op < 2u64) { m.insert(k, i) ?: NONE } else if (op == 2u64) { m.remove(k) ?: NONE } else {
+        m.get(k) ?: NONE }
     d = d *% 1000003u64 +% r
   }
   var s = 0u64
@@ -203,7 +204,92 @@ export fun lists(n: U64): U64 {
     (if (eq3) { 4u64 } else { 0u64 }) +% (ks.len << 40)
 }
 
-// the laws of hashmap.clv on chosen inputs (all hold: true)
+// ---- laws over whole tables (tested by `clever test`, tests/std/run.sh) -----------------------
+// The logical meaning of a HashMap is the finite map `Map` denotes (Clever/Model/Map.lean):
+// each law relates a real table to that meaning. They are tested, not proven: the proofs need
+// loop invariants over the probe loops (SPEC-v3 §9, stream kernel-invariant). They live here,
+// not in lib/std/hashmap.clv: in the library their functions join the data kernel's signature
+// of every `clever prove lib/std/hashmap.clv`, whose translation of them does not finish.
+
+// the operations a buffer of words stands for: x % 4 == 3 removes key (x >> 2) % 61, any
+// other x sets that key to x
+fun hmBuild(b: &Buf<U64>, seed: U64): HashMap<U64, U64> {
+  var m = hashMapWithSeed<U64, U64>(seed)
+  for (i in 0u64 until b.len) {
+    val x = b[i]
+    val k = (x >> 2) % 61u64
+    if (x % 4u64 == 3u64) { m.remove(k) } else { m.set(k, x) }
+  }
+  m
+}
+
+fun mapBuild(b: &Buf<U64>): Map<U64, U64> {
+  var m = Map<U64, U64>()
+  for (i in 0u64 until b.len) {
+    val x = b[i]
+    val k = (x >> 2) % 61u64
+    if (x % 4u64 == 3u64) { m.remove(k) } else { m.set(k, x) }
+  }
+  m
+}
+
+// the table and the Map built by the same operations hold the same items
+fun hmAgrees(m: &HashMap<U64, U64>, r: &Map<U64, U64>): Bool {
+  if (m.len() != r.len) { return false }
+  for ((k, v) in r) {
+    if ((m.get(k) ?: v +% 1u64) != v) { return false }
+  }
+  true
+}
+
+fun hmModelLaw(b: &Buf<U64>, seed: U64): Bool = hmAgrees(hmBuild(b, seed), mapBuild(b))
+
+fun hmGetAfterSetLaw(b: &Buf<U64>, k: U64, v: U64): Bool {
+  var m = hmBuild(b, 7u64)
+  var r = mapBuild(b)
+  m.set(k, v)
+  r.set(k, v)
+  (m.get(k) ?: v +% 1u64) == v && hmAgrees(m, r)
+}
+
+fun hmGetAfterRemoveLaw(b: &Buf<U64>, k: U64): Bool {
+  var m = hmBuild(b, 7u64)
+  var r = mapBuild(b)
+  val had = m.get(k)
+  val gone = m.remove(k)
+  r.remove(k)
+  m.get(k) == null && had == gone && hmAgrees(m, r)
+}
+
+fun hmLenNewKeyLaw(b: &Buf<U64>, k: U64): Bool {
+  var m = hmBuild(b, 7u64)
+  val n = m.len()
+  val fresh = !m.contains(k)
+  m.insert(k, 1u64)
+  if (fresh) { m.len() == n + 1u64 } else { m.len() == n }
+}
+
+// iteration visits each key exactly once
+fun hmIterOnceLaw(b: &Buf<U64>): Bool {
+  val m = hmBuild(b, 7u64)
+  var seen = Map<U64, U64>()
+  var count = 0u64
+  m.forEach { k, v ->
+      seen.set(k, (seen.get(k) ?: 0u64) + 1u64)
+    count = count + 1u64
+  }
+  var once = true
+  for ((k, c) in seen) { if (c != 1u64) { once = false } }
+  once && count == m.len() && seen.len == m.len()
+}
+
+law hm_model(b: Buf<U64>, seed: U64): hmModelLaw(b, seed)
+law hm_get_after_set(b: Buf<U64>, k: U64, v: U64): hmGetAfterSetLaw(b, k % 64u64, v)
+law hm_get_after_remove(b: Buf<U64>, k: U64): hmGetAfterRemoveLaw(b, k % 64u64)
+law hm_len_new_key(b: Buf<U64>, k: U64): hmLenNewKeyLaw(b, k % 64u64)
+law hm_iter_once(b: Buf<U64>): hmIterOnceLaw(b)
+
+// the laws above on chosen inputs (all hold: true)
 fun pattern(n: U64, seed: U64): Buf<U64> {
   var b = Buf<U64>()
   var x = seed

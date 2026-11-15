@@ -114,7 +114,10 @@ export fun bytesLookup(n: U64, mode: U64): U64 {
     }
     return hits
   }
-  var m = if (mode == 0u64) { hashMapWithSeed<Bytes, U64>(7u64) } else { hashMapSip<Bytes, U64>(1u64, 2u64) }
+  var m = if (mode == 0u64) { hashMapWithSeed<Bytes, U64>(7u64) } else { hashMapSip<Bytes, U64>(
+    1u64,
+    2u64
+  ) }
   for (i in 0u64 until n) { m.set(key16(mix(1u64 +% i *% golden)), i) }
   for (i in 0u64 until n) {
     val k = if (i % 2u64 == 0u64) { mix(1u64 +% i *% golden) } else { mix(2u64 +% i *% golden) }
