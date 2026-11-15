@@ -54,6 +54,10 @@ partial def collectTypes (env : RecordEnv) (seeds : List Ty) : List Ty × List T
     seen := seen.insert t
     match t with
     | .array e _ => todo := e :: todo
+    | .buf e =>
+      -- a `Buf` of heap elements (SPEC-v3 §2.13) drops and shares them by its functions
+      if env.isHeapBuf t then heap := heap.push t
+      todo := e :: todo
     | .record n =>
       if let some d := env.find? n then
         if !d.isEnum then todo := d.fields.map (·.ty) ++ todo
@@ -112,19 +116,89 @@ def onItems (tb : Tables) (t : Ty) (a : Operand) (k : DropItem → BM Unit) : BM
     | none => pure ()
   | _ => (tb.env.dropItems t).forM k
 
+/-- Release one drop item of the value at `a` into the worklist `wl`. -/
+def relItem (tb : Tables) (a wl : Operand) : DropItem → BM Unit
+  | .handle o => do emit (.call .direct [] dropFn [← ldp a o])
+  | .cell o ct => do emit (.call .direct [] cellRelFn [← ldp a o, wl, i64 (tb.cellId ct)])
+  | .enm o et => do emit (.call .direct [] (relName (tb.idx et)) [← addrOf a o, wl])
+
+/-- A second reference to one drop item of the value at `a`. -/
+def shareItem (tb : Tables) (a : Operand) : DropItem → BM Unit
+  | .handle o | .cell o _ => do emit (.call .direct [] shareFn [← ldp a o])
+  | .enm o et => do emit (.call .direct [] (shareName (tb.idx et)) [← addrOf a o])
+
+/-- `for (k in from until to) { body(address of element k of block h) }` over elements of
+`esz` bytes. -/
+def forElems (h fromK toK : Operand) (esz : Nat) (body : Operand → BM Unit) : BM Unit := do
+  let k ← fresh (.bv .w64) "k" (mutable := true)
+  emit (.mov k fromK)
+  let inner ← collect do
+    let done ← bin .uge .w64 (.local k) toK
+    emit (.brIf done "elems_end")
+    let ea ← fresh .ptr "e"
+    emit (.addr ea { base := h, index := some (.local k), scale := esz, offset := offData })
+    body (.local ea)
+    emit (.bin k .add .w64 (.local k) (i64 1))
+    emit (.br "elems")
+  emit (.block "elems_end" [.loop "elems" inner])
+
+/-- The element type and size of a `Buf` of heap elements. -/
+def bufElem (tb : Tables) (t : Ty) : Ty × Nat :=
+  match t with
+  | .buf e => (e, max 1 (Core.Ty.sizeOf tb.env e))
+  | _ => (.unit, 1)
+
 def relFunc (tb : Tables) (t : Ty) : Func :=
   mkFunc (relName (tb.idx t)) [("a", .ptr), ("wl", .ptr)] [] fun
-    | [a, wl] => onItems tb t a fun
-      | .handle o => do emit (.call .direct [] dropFn [← ldp a o])
-      | .cell o ct => do emit (.call .direct [] cellRelFn [← ldp a o, wl, i64 (tb.cellId ct)])
-      | .enm o et => do emit (.call .direct [] (relName (tb.idx et)) [← addrOf a o, wl])
+    | [a, wl] =>
+      if tb.env.isHeapBuf t then do
+        -- the handle at `a`: its last reference releases every element, then the block
+        let (e, esz) := bufElem tb t
+        let h ← ldp a 0
+        let rc ← ld h offRc "rc"
+        let imm ← bin .uge .w64 rc (i64 immortal)
+        emit (.ite imm [.ret []] [])
+        let one ← bin .eq .w64 rc (i64 1)
+        let last ← collect do
+          let len ← ld h offLen "len"
+          forElems h (i64 0) len esz fun ea => onItems tb e ea (relItem tb ea wl)
+          emit (.hfree h)
+        let dec ← collect do st h offRc (← bin .sub .w64 rc (i64 1))
+        emit (.ite one last dec)
+      else onItems tb t a (relItem tb a wl)
     | _ => pure ()
 
 def shareFunc (tb : Tables) (t : Ty) : Func :=
   mkFunc (shareName (tb.idx t)) [("a", .ptr)] [] fun
-    | [a] => onItems tb t a fun
-      | .handle o | .cell o _ => do emit (.call .direct [] shareFn [← ldp a o])
-      | .enm o et => do emit (.call .direct [] (shareName (tb.idx et)) [← addrOf a o])
+    | [a] =>
+      -- a `Buf`'s elements are reached through its block: one more reference to it
+      if tb.env.isHeapBuf t then do emit (.call .direct [] shareFn [← ldp a 0])
+      else onItems tb t a (shareItem tb a)
+    | _ => pure ()
+
+def eshareName (i : Nat) : String := s!"clv$eshare${i}"
+def edropName (i : Nat) : String := s!"clv$edrop${i}"
+
+/-- `clv$eshare$i(h, from, to)`: a second reference to every heap part of the elements
+`from ≤ k < to` of the block `h` of the heap-element `Buf` type `i` (their bytes were just
+copied: growth from a shared block, `append`, `copyRange`, `resize`). -/
+def eshareFunc (tb : Tables) (t : Ty) : Func :=
+  mkFunc (eshareName (tb.idx t)) [("h", .ptr), ("from", .bv .w64), ("to", .bv .w64)] [] fun
+    | [h, f, to] => do
+      let (e, esz) := bufElem tb t
+      forElems h f to esz fun ea => onItems tb e ea (shareItem tb ea)
+    | _ => pure ()
+
+/-- `clv$edrop$i(h, from, to)`: drop the elements `from ≤ k < to` of the unique block `h`
+(`truncate`, `clear`, a shrinking `resize`). -/
+def edropFunc (tb : Tables) (t : Ty) : Func :=
+  mkFunc (edropName (tb.idx t)) [("h", .ptr), ("from", .bv .w64), ("to", .bv .w64)] [] fun
+    | [h, f, to] => do
+      let (e, esz) := bufElem tb t
+      let wl ← fresh .ptr "wl"
+      emit (.alloca wl 16 16)
+      forElems h f to esz fun ea => onItems tb e ea (relItem tb ea (.local wl))
+      emit (.call .direct [] drainFn [.local wl])
     | _ => pure ()
 
 def dropFunc' (tb : Tables) (t : Ty) : Func :=
@@ -232,7 +306,8 @@ def nilDatas (tb : Tables) : List DataSeg :=
 
 /-- Every function of this module for the types of `tb`. -/
 def funcs (tb : Tables) : List Func :=
-  tb.heap.flatMap (fun t => [relFunc tb t, shareFunc tb t, dropFunc' tb t]) ++
+  tb.heap.flatMap (fun t => [relFunc tb t, shareFunc tb t, dropFunc' tb t] ++
+      (if tb.env.isHeapBuf t then [eshareFunc tb t, edropFunc tb t] else [])) ++
     [cellRelFunc, drainFunc tb]
 
 end Clever.Flow.HeapEnum

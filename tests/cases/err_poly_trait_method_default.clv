@@ -1,0 +1,14 @@
+// a default body for a trait method with type parameters of its own is not built (SPEC-v3 §17.11)
+trait Hasher { fun writeU64(&mut this, x: U64) }
+data Fold(val acc: U64)
+impl Hasher for Fold { fun writeU64(&mut this, x: U64) { this = Fold(this.acc +% x) } }
+trait Hash {
+  fun word(&this): U64
+  fun <H: Hasher> hash(&this, h: &mut H) { h.writeU64(this.word()) }
+}
+impl Hash for U64 { fun word(&this): U64 = this }
+export fun f(x: U64): U64 {
+  var h = Fold(1u64)
+  x.hash(h)
+  h.acc
+}

@@ -1,0 +1,12 @@
+>>> writes 3 40
+5941
+>>> writes 0 7
+12913
+>>> outOfBounds 3
+4
+>>> outOfBounds 4
+trap: index out of bounds
+>>> cow 6
+6
+>>> nested 1
+42

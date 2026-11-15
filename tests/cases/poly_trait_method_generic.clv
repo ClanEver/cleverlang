@@ -1,0 +1,67 @@
+// A trait method with type parameters of its own (SPEC-v3 §3.4, §17.11): `Hash.hash` is
+// generic in the hasher `H`, so one impl per key type serves every hasher; plain impls, a
+// generic impl (`Wrap<T>`), calls from generic code and two hashers at once, on every
+// target (the Lean class field is polymorphic in `H`).
+
+trait Hasher {
+  fun writeU64(&mut this, x: U64)
+  fun finish(&this): U64
+}
+
+trait Hash {
+  fun <H: Hasher> hash(&this, h: &mut H)
+}
+
+data Fold(val acc: U64)
+
+impl Hasher for Fold {
+  fun writeU64(&mut this, x: U64) { this = Fold((this.acc ^ x) *% 0x9E3779B97F4A7C15u64) }
+  fun finish(&this): U64 = this.acc
+}
+
+// a second hasher: a sum of rotated words
+data Sum(val acc: U64, val n: U64)
+
+impl Hasher for Sum {
+  fun writeU64(&mut this, x: U64) { this = Sum(this.acc +% rotl(x, this.n), this.n + 1u64) }
+  fun finish(&this): U64 = this.acc
+}
+
+impl Hash for U64 {
+  fun <H: Hasher> hash(&this, h: &mut H) { h.writeU64(this) }
+}
+
+data P(val a: U64, val b: U64)
+
+impl Hash for P {
+  fun <H: Hasher> hash(&this, h: &mut H) {
+    this.a.hash(h)
+    this.b.hash(h)
+  }
+}
+
+data Wrap<T>(val x: T, val tag: U64)
+
+impl<T: Hash> Hash for Wrap<T> {
+  fun <H: Hasher> hash(&this, h: &mut H) {
+    h.writeU64(this.tag)
+    this.x.hash(h)
+  }
+}
+
+fun <K: Hash> foldOf(k: &K): U64 {
+  var h = Fold(7u64)
+  k.hash(h)
+  h.finish()
+}
+
+fun <K: Hash> sumOf(k: &K): U64 {
+  var h = Sum(0u64, 0u64)
+  k.hash(h)
+  h.finish()
+}
+
+export fun f(x: U64): U64 = foldOf(x)
+export fun g(x: U64, y: U64): U64 = foldOf(P(x, y))
+export fun s(x: U64, y: U64): U64 = sumOf(P(x, y))
+export fun w(x: U64, y: U64): U64 = foldOf(Wrap(P(x, y), 9u64)) ^ sumOf(Wrap(x, y))

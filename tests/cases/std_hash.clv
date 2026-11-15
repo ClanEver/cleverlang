@@ -1,0 +1,88 @@
+// lib/std/hash.clv (SPEC-v3 §17.11): SipHash-2-4 and SipHash-1-3 against the published
+// vectors (key 00..0f, message 00..n-1: the reference implementation's vectors.h and Rust's
+// SipHasher13 tests), the streaming SipHasher fed in pieces, the byte stream every `Hash`
+// impl writes (checked through SipHash-1-3 against tests/models/expects/hashing.py), the
+// fold hash, the finalizer and its inverse, and `@derive(Hash)`.
+import std.*
+
+const K0: U64 = 0x0706050403020100u64
+const K1: U64 = 0x0f0e0d0c0b0a0908u64
+
+fun msg(n: U64): Bytes {
+  var b = Bytes()
+  for (i in 0u64 until n) { b.push(i.truncU8()) }
+  b
+}
+
+export fun sip24(n: U64): U64 = sipHash24(K0, K1, msg(n))
+
+export fun sip13(n: U64): U64 = sipHash13(K0, K1, msg(n))
+
+// the streaming hasher, the message written as a byte, a word of `w` bytes, then the rest
+export fun sipStream(n: U64, w: U64, rounds: U64): U64 {
+  val m = msg(n)
+  var h = if (rounds == 13u64) { sipHasher13(K0, K1) } else { sipHasher24(K0, K1) }
+  var i = 0u64
+  if (n > 0u64) {
+    h.writeWord(m[0u64].toU64(), 1u64)
+    i = 1u64
+  }
+  if (i + w <= n) {
+    var x = 0u64
+    for (j in 0u64 until w) { x = x | (m[i + j].toU64() << (8u64 * j)) }
+    h.writeWord(x, w)
+    i = i + w
+  }
+  val rest = m.copyRange(i, n - i) ?: Bytes()
+  h.writeBytes(rest)
+  h.finish()
+}
+
+// the SipHash-1-3 hash of the byte stream each impl writes
+export fun hashU8(x: U8): U64 = sipHashOf(x, K0, K1)
+export fun hashU16(x: U16): U64 = sipHashOf(x, K0, K1)
+export fun hashU32(x: U32): U64 = sipHashOf(x, K0, K1)
+export fun hashU64(x: U64): U64 = sipHashOf(x, K0, K1)
+export fun hashU128(x: U128): U64 = sipHashOf(x, K0, K1)
+export fun hashI8(x: I8): U64 = sipHashOf(x, K0, K1)
+export fun hashI16(x: I16): U64 = sipHashOf(x, K0, K1)
+export fun hashI32(x: I32): U64 = sipHashOf(x, K0, K1)
+export fun hashI64(x: I64): U64 = sipHashOf(x, K0, K1)
+export fun hashI128(x: I128): U64 = sipHashOf(x.truncU128(), K0, K1)
+export fun hashBool(x: Bool): U64 = sipHashOf(x, K0, K1)
+export fun hashBytes(n: U64): U64 = sipHashOf(msg(n), K0, K1)
+
+fun text(n: U64): String {
+  var b = Bytes()
+  for (i in 0u64 until n) { b.push(97u8 + (i % 26u64).truncU8()) }
+  String.fromUtf8(b) ?: ""
+}
+
+export fun hashString(n: U64): U64 = sipHashOf(text(n), K0, K1)
+
+// the fold hash
+export fun foldU64(x: U64, seed: U64): U64 = foldHash(x, seed)
+export fun foldBytes(n: U64, seed: U64): U64 = foldHash(msg(n), seed)
+export fun foldU128(x: U128, seed: U64): U64 = foldHash(x, seed)
+export fun foldString(n: U64, seed: U64): U64 = foldHash(text(n), seed)
+
+// the finalizer and its inverse
+export fun fin(x: U64): U64 = hashFin(x)
+export fun unfin(x: U64): U64 = hashUnfin(x)
+export fun finRoundTrip(x: U64): Bool = hashUnfin(hashFin(x)) == x && hashFin(hashUnfin(x)) == x
+
+// `@derive(Hash)`: the fields in order; an enum its variant index (8 bytes) first
+@derive(Eq, Hash)
+data Point(val x: U32, val y: I64, val name: String, val on: Bool)
+
+@derive(Eq, Hash)
+enum Shape { Dot, Circle(val r: U16), Box(val w: U8, val h: U8) }
+
+export fun hashPoint(x: U32, y: I64, n: U64, on: Bool): U64 =
+  sipHashOf(Point(x, y, text(n), on), K0, K1)
+
+export fun hashShape(k: U8, a: U8, b: U8): U64 {
+  val s = if (k == 0u8) { Shape.Dot } else if (k == 1u8) { Shape.Circle(a.toU16() * 300u16) } else {
+    Shape.Box(a, b) }
+  sipHashOf(s, K0, K1)
+}

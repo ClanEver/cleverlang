@@ -117,7 +117,7 @@ def mapFunc (ft : Ty → Ty) (fc : String → String) (f : Func) : Func :=
 /-- The element type of a `Buf` inside `t` that is not a scalar, if any (generic code may
 write `Buf<T>`; an instance must not put a record or a heap value there). -/
 partial def badBufElem? : Ty → Option Ty
-  | .buf e => if e.isBool || e.isInt || e.isFloat then none else some e
+  | .buf e => if e.isSlice || e == .unit then some e else none
   | .array e _ | .slice e => badBufElem? e
   | .tuple ts | .adt _ ts => ts.findSome? badBufElem?
   | _ => none
@@ -189,12 +189,21 @@ partial def run (p : Program) : Except String Program := do
       throw s!"Mono: internal error: instance `{n}` of monomorphic code mentions a type parameter"
     -- a trait method at a type whose impl is generic (SPEC-v3 §3.4): the impl's generic
     -- method, at the arguments its head matches
+    -- A trait method with type parameters of its own (SPEC-v3 §17.11) has them after
+    -- `This`: the impl's method is generic in them (after a generic impl's own).
+    let isTraitM := p.traits.any fun (tr, ms) => ms.any fun (m, _) => g == s!"{tr}.{m}"
     let viaImpl : Option (Func × List (String × Ty)) := match args with
-      | [h] => p.genericImpls.findSome? fun (tr, pat, tps, _) =>
+      | h :: rest => (if rest.isEmpty then none else
+          if !isTraitM then none else
+          (p.generics.find? (·.name == s!"{g}<{toString h}>")).bind fun f =>
+            if f.tparams.length == rest.length then some (f, f.tparams.zip rest) else none) <|>
+        p.genericImpls.findSome? fun (tr, pat, tps, _) =>
           match matchTy tps [] pat h with
           | some σ =>
             if g.startsWith (tr ++ ".") then
-              (p.generics.find? (·.name == s!"{g}<{toString pat}>")).map (·, σ)
+              (p.generics.find? (·.name == s!"{g}<{toString pat}>")).bind fun f =>
+                let more := f.tparams.drop tps.length
+                if more.length == rest.length then some (f, σ ++ more.zip rest) else none
             else none
           | none => none
       | _ => none

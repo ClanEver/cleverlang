@@ -48,6 +48,9 @@ structure Ctx where
   caps : Bool := false
   /-- The states at the `break`s of the innermost loop are collected here. -/
   inLoop : Bool := false
+  /-- An instance of a generic function (SPEC-v3 §2.13): reading a heap element of a `Buf`
+  as a value is a second reference there; user code writes `share()`. -/
+  inst : Bool := false
 
 structure St where
   cur : State := some []
@@ -271,7 +274,13 @@ partial def expr (p : Pos) : Expr → MM Unit
     expr p b
     modify fun s => { s with cur := join s1 s.cur }
   | .block _ ss r => do ss.forM (stmt p); expr p r
-  | .ofPlace _ pl => place p pl
+  | .ofPlace ft pl => do
+    -- a heap element of a `Buf` is never moved out by a read (SPEC-v3 §2.13)
+    if (← read).env ft && !(← read).inst && !(← read).caps then
+      if let .index _ _ b _ _ := pl then
+        if b.ty.isBuf then
+          err p s!"cannot move an element of type {ft} out of `{displayName b.root}`; share it (`{displayName b.root}[i].share()`), borrow it (`&{displayName b.root}[i]`), or take it out (`pop()`, `removeAt(i)`, `swapRemove(i)`)"
+    place p pl
   | .construct _ _ as => as.forM (expr p)
   | .variantField ft e _ _ => do
     -- a variant field is read in place; a heap payload is moved out of an owned value only
@@ -432,7 +441,9 @@ def checkProgram (prog : Program) : Except String Unit := do
         if let some what := parBad callees direct then parErr q what
   for f in prog.funcs do
     if let some b := f.body then
-      ((expr f.pos b).run { where_ := s!"function `{f.name}`", env := (RecordEnv.isHeapTy prog.datas) }).run' {}
+      let ctx : Ctx := { where_ := s!"function `{f.name}`", env := (RecordEnv.isHeapTy prog.datas),
+                         inst := f.instOf.isSome || f.genericBody }
+      ((expr f.pos b).run ctx).run' {}
   -- a heap value cannot be moved by a contract clause (Elab rejects it; checked again here)
   for f in prog.funcs do
     for r in f.requires do

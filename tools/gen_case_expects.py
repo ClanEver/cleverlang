@@ -1148,7 +1148,7 @@ CASE["wasm_speculation"] = [
 def load_owner_cases():
     import importlib.util
     for owner in ("core", "vector", "safety", "views", "signed", "checks", "loops", "generics", "sched", "metal", "poly", "data",
-                  "bytes", "effects", "gpu", "floats", "script", "concurrency", "stdlib"):
+                  "bytes", "effects", "gpu", "floats", "script", "concurrency", "stdlib", "containers", "hashing"):
         path = os.path.join(ROOT, "tests", "models", "expects", owner + ".py")
         if not os.path.exists(path):
             continue
