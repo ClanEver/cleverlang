@@ -193,7 +193,7 @@ partial def sumExpr (s : Summary) : Expr → Summary
   | .sliceOp _ _ op ps args checked =>
     let s := args.foldl sumExpr (ps.foldl sumPlace s)
     let s := if checked then { s with traps := true } else s
-    if op.writes then { s with assigned := s.assigned ++ (ps.head?.map (·.root)).toList } else s
+    { s with assigned := s.assigned ++ (op.written ps).map (·.root) }
 
 partial def sumArg (s : Summary) : CallArg → Summary
   | .val e | .refTemp e => sumExpr s e
@@ -1240,6 +1240,26 @@ partial def compileExpr2 (fc : FCtx) : Expr → CM CE
       pure { lines := lines ++ pl ++
                [.line s!"chkIdx {ni} {cur}.size", .line s!"chkIdx {nj} {cur}.size",
                 .line s!"{root} := {setPath fc.env root path s!"(bufSwap {cur} {ni} {nj})"}"],
+             term := "()" }
+    | .bufSwap, [p, q], [i, j] =>
+      -- `p.swapWith(i, q, j)` (two different roots): `i` checked, then `j`, then exchanged
+      let ci ← compileExpr fc i
+      let cj ← compileExpr fc j
+      let (lines, ts) ← seqCEs [ci, cj]
+      let (it, jt, _) := pair2 ts
+      let (pl, root, path) ← compilePlace fc p
+      let (ql, qroot, qpath) ← compilePlace fc q
+      let cur := getPath fc.env root path
+      let qcur := getPath fc.env qroot qpath
+      let ni := natOf i it
+      let nj := natOf j jt
+      let x ← fresh
+      let y ← fresh
+      pure { lines := lines ++ pl ++ ql ++
+               [.line s!"chkIdx {ni} {cur}.size", .line s!"chkIdx {nj} {qcur}.size",
+                .line s!"let {x} := aidxU {cur} {ni}", .line s!"let {y} := aidxU {qcur} {nj}",
+                .line s!"{root} := {setPath fc.env root path s!"(aset {cur} {ni} {y})"}",
+                .line s!"{qroot} := {setPath fc.env qroot qpath s!"(aset {qcur} {nj} {x})"}"],
              term := "()" }
     | .bufOfSlice, [p], [] =>
       let (pl, root, path) ← compilePlace fc p

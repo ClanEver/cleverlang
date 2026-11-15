@@ -1,0 +1,24 @@
+>>> sortMem 32769 true
+8825508458395
+>>> sortMem 32769 false
+8825508458395
+>>> sortMem 50000 true
+8808237878567
+>>> sortMem 50000 false
+8808237878567
+>>> afterSort 20000 80000
+986928720
+>>> stableRecs 1000
+1805726686002342483
+>>> swapWith 0 2
+2323
+>>> swapWith 2 0
+2222
+>>> swapWith 3 0
+trap: index out of bounds
+>>> swapWith 0 3
+trap: index out of bounds
+>>> swapWithU16 1 3
+10131102120301
+>>> swapWithU16 4 0
+trap: index out of bounds

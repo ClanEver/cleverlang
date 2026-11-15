@@ -344,7 +344,9 @@ inductive SliceOp where
   /-- `b.swap(i, j)`: places `[b]`, args `[i, j : U64]`; makes `b` unique (copy-on-write),
   traps `outOfBounds` unless `i < len` and then unless `j < len`, and exchanges elements
   `i` and `j`. The elements move: no reference count changes (SPEC-v3 §2.13), so permuting
-  a `Buf` of heap values (sorting it) costs no refcount traffic. -/
+  a `Buf` of heap values (sorting it) costs no refcount traffic. With places `[a, b]` (two
+  different roots, `a.swapWith(i, b, j)`): `i < a.len` then `j < b.len` checked, both made
+  unique, and `a[i]` exchanged with `b[j]`. -/
   | bufSwap
   /-- `s.toBuf()`: places `[s]`, a slice or array place; a new `Buf` with a copy of its
   elements (capacity exactly the length). -/
@@ -597,6 +599,14 @@ def Place.root : Place → String
   | .const _ n => n
   | .index _ _ b _ _ | .field _ b _ _ _ | .sub _ _ b _ _ _ | .records _ _ b _ _ _ => b.root
   | .variantField _ b _ _ => b.root
+
+/-- The places the operation writes: its first one when it `writes`, both for the two-buffer
+`bufSwap` (`a.swapWith(i, b, j)`). -/
+def SliceOp.written (op : SliceOp) (ps : List Place) : List Place :=
+  if !op.writes then []
+  else match op with
+    | .bufSwap => ps.take 2
+    | _ => ps.take 1
 
 /-- Borrow mode of the root: the binder's mode for a variable, `ref` (read-only) for a
 `const`. -/

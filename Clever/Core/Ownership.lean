@@ -142,7 +142,7 @@ partial def writesE (r : String) : Expr → Bool
   | .prim _ _ as | .tuple _ as => as.any (writesE r)
   | .ofPlace _ p => writesP r p
   | .sliceOp _ _ op ps as _ =>
-    (op.writes && (ps.head?.map (·.root == r)).getD false) ||
+    (op.written ps).any (·.root == r) ||
       ps.any (writesP r) || as.any (writesE r)
   | _ => false
 
@@ -233,8 +233,7 @@ partial def chkE' (pairs : List (Place × Place)) (p : Pos) : Expr → OwnM Unit
     let q := pick q p
     ps.forM (chkPlace q)
     as.forM (chkE q)
-    if op.writes then
-      if let some dst := ps.head? then checkMutRoot q "cannot write through" dst
+    for dst in op.written ps do checkMutRoot q "cannot write through" dst
     -- `copyFrom`: the two ranges must not overlap: different roots, or two range views of
     -- one root whose overlap check precedes it (v2 §4.2)
     if let (.copyFrom, [dst, src]) := (op, ps) then

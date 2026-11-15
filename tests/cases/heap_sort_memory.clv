@@ -1,0 +1,72 @@
+// The stable sort's memory (SPEC-v3 §2.13): its scratch is a separate buffer of exactly n
+// elements, so a sort needs the buffer plus n elements, as before driftsort, and the sorted
+// buffer keeps its capacity (review: a scratch pushed onto the buffer doubled its capacity,
+// so 3x the data was live during the sort and 2x after it, and inputs that sorted before
+// trapped `out of memory`). `a.swapWith(i, b, j)` exchanges elements of two buffers: a
+// move, no reference count changes; both indices checked.
+import std.*
+@limits(heap = 1 MiB)
+
+fun lcg(x: U64): U64 = x *% 6364136223846793005u64 +% 1442695040888963407u64
+
+fun filled(n: U64): Buf<U64> {
+  var b = Buf<U64>()
+  var x = 1u64
+  for (i in 0u64 until n) { x = lcg(x); b.push(x >> 20) }
+  b
+}
+
+// 32769 elements: capacity 65536 (512 KiB) plus an n-element scratch fits in 1 MiB
+export fun sortMem(n: U64, stable: Bool): U64 {
+  var b = filled(n)
+  if (stable) { b.sortBy { p, q -> p < q } } else { b.sortUnstableBy { p, q -> p < q } }
+  var ok = 1u64
+  for (i in 1u64 until b.len) { if (b[i] < b[i - 1u64]) { ok = 0u64 } }
+  b[n / 2u64] +% ok
+}
+
+// after the sort, a 640 KiB allocation still fits next to the sorted 256 KiB block
+export fun afterSort(n: U64, m: U64): U64 {
+  var b = filled(n)
+  b.sortBy { p, q -> p < q }
+  var c = Buf<U64>.withCapacity(m)
+  for (i in 0u64 until m) { c.push(i) }
+  b[0u64] +% c[m - 1u64] +% b.len
+}
+
+// a stable sort of records by one key: equal keys keep their order
+data Rec(val key: U64, val tag: String)
+
+export fun stableRecs(n: U64): U64 {
+  var b = Buf<Rec>()
+  var x = 7u64
+  for (i in 0u64 until n) { x = lcg(x); b.push(Rec(x >> 60, "t$i")) }
+  b.sortBy { p, q -> p.key < q.key }
+  var h = 0u64
+  var ok = 1u64
+  for (i in 0u64 until b.len) {
+    h = h *% 1000003u64 +% b[i].key *% 31u64 +% b[i].tag.len
+    if (i > 0u64 && b[i].key < b[i - 1u64].key) { ok = 0u64 }
+  }
+  h +% ok
+}
+
+export fun swapWith(i: U64, j: U64): U64 {
+  var a = Buf<String>()
+  var b = Buf<String>()
+  for (k in 0u64 until 3u64) { a.push("a$k"); b.push("bb$k") }
+  // a shared copy: the swap makes `a` unique first, `c` is unchanged
+  val c = a.share()
+  a.swapWith(i, b, j)
+  a[0u64].len *% 100u64 +% a[1u64].len *% 10u64 +% b[0u64].len +% c[i].len *% 1000u64
+}
+
+export fun swapWithU16(i: U64, j: U64): U64 {
+  var a = Buf<U16>()
+  var b = Buf<U16>()
+  for (k in 0u64 until 4u64) { a.push(k.truncU16()); b.push((10u64 + k).truncU16()) }
+  a.swapWith(i, b, j)
+  var h = 0u64
+  for (k in 0u64 until 4u64) { h = h * 100u64 + a[k].toU64(); h = h * 100u64 + b[k].toU64() }
+  h
+}

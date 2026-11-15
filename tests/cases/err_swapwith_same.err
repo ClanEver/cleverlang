@@ -1,0 +1,1 @@
+`swapWith`: both buffers are `t`; use `b.swap(i, j)` within one buffer

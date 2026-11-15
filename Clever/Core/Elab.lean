@@ -259,7 +259,7 @@ partial def writesRootE (r : String) (e : Expr) : Bool :=
   foldExpr (fun acc x => acc || writesRootHit r x) false e
 
 partial def writesRootHit (r : String) : Expr → Bool
-  | .sliceOp _ _ op ps _ _ => op.writes && ps.head?.any (·.root == r)
+  | .sliceOp _ _ op ps _ _ => (op.written ps).any (·.root == r)
   | .call _ _ _ args => args.any fun
     | .refMut p => p.root == r
     | _ => false
@@ -5972,11 +5972,12 @@ partial def bufPushInt? (m : String) : Option (Bool × Width) :=
 `pushLe…`/`pushBe…`) and `toBuf()` of a slice or array place; `none`: not one of them. -/
 partial def elabBufMethod (p : Pos) (recv : Syntax.Expr) (m : String) (args : List Syntax.Arg)
     (exp : Option Ty) : ElabM (Option Expr) := do
-  let names := ["push", "append", "resize", "truncate", "clear", "share", "toBuf", "swap"]
+  let names := ["push", "append", "resize", "truncate", "clear", "share", "toBuf", "swap",
+    "swapWith"]
   unless names.contains m || (bufPushInt? m).isSome do return none
   -- `swap` is also a method of `Atomic<T>` and may be a member or extension of other types:
   -- only a `Buf` place is taken here
-  if m == "swap" then
+  if m == "swap" || m == "swapWith" then
     let st ← get
     let isBuf ← if ← isPlaceSyntax recv then
         tryCatch (do pure (← elabPlaceExpr recv).1.ty.isBuf) (fun _ => pure false)
@@ -6081,6 +6082,27 @@ partial def elabBufMethod (p : Pos) (recv : Syntax.Expr) (m : String) (args : Li
     let j' ← elabExpr (vals.getD 1 default) (some .u64)
     expectTy p exp .unit
     pure (some (.sliceOp .unit p .bufSwap [pl] [i', j'] true))
+  | "swapWith" =>
+    -- `a.swapWith(i, b, j)`: exchanges `a[i]` and `b[j]` of two buffers with different
+    -- roots; a move, as `swap` (SPEC-v3 §2.13)
+    needWritable; arity 3 "a.swapWith(i, b, j)"
+    let i' ← elabExpr (vals.headD default) (some .u64)
+    let other := vals.getD 1 default
+    unless ← isPlaceSyntax other do
+      throwAt p "`swapWith`: the second buffer must be a Buf variable or parameter"
+    let (ql, qk) ← elabPlaceExpr other
+    unless ql.ty == pl.ty do
+      throwAt p s!"`swapWith`: both buffers must have one type, found {pl.ty} and {ql.ty}"
+    unless wholeBuf ql do
+      throwAt p "`swapWith` needs a whole Buf variable, parameter or record field"
+    match qk with
+    | some .var | some (.param .refMut) => pure ()
+    | k => throwAt p s!"cannot change `{syntaxRoot other}` with `swapWith`: it is {describeKind k}"
+    if ql.root == pl.root then
+      throwAt p s!"`swapWith`: both buffers are `{syntaxRoot recv}`; use `b.swap(i, j)` within one buffer"
+    let j' ← elabExpr (vals.getD 2 default) (some .u64)
+    expectTy p exp .unit
+    pure (some (.sliceOp .unit p .bufSwap [pl, ql] [i', j'] true))
   | _ =>
     let some (be, w) := bufPushInt? m | throwAt p s!"unknown method `{m}`"
     needWritable; arity 1 s!"b.{m}(v)"

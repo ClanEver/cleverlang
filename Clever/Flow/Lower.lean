@@ -1776,6 +1776,45 @@ partial def bufOp (ty : Ty) (op : Core.SliceOp) (places : List Core.Place) (args
         storeTy et ai y
         storeTy et aj x
     pure none
+  | .bufSwap, [p, q], [i, j] =>
+    -- `p.swapWith(i, q, j)` (two different roots): `i < p.len` then `j < q.len` checked,
+    -- both blocks made unique (`p` first), then `p[i]` and `q[j]` exchanged: a move (§2.13)
+    let et ← elemOf p.ty
+    let ops ← scalars [i, j]
+    let iv ← stabilize (← need (ops.getD 0 none))
+    let jv ← stabilize (← need (ops.getD 1 none))
+    let cp ← cellOf p
+    let cq ← cellOf q
+    let hp ← cellHandle cp
+    let lp ← lenOf hp
+    assumeStableLen p lp
+    let hq ← cellHandle cq
+    let lq ← lenOf hq
+    assumeStableLen q lq
+    let ci ← bin .uge .w64 iv lp "oob"
+    trapIf ci .outOfBounds
+    let cj ← bin .uge .w64 jv lq "oob"
+    trapIf cj .outOfBounds
+    let hp ← uniqueH cp hp lp et
+    let hq ← uniqueH cq hq lq et
+    let n ← sizeOf et
+    if n > 0 then
+      let ai ← elemAddr hp iv et
+      let aj ← elemAddr hq jv et
+      if et.isAggregate then
+        for (off, w) in swapChunks n do
+          let x ← fresh (.bv w) "swx"
+          let y ← fresh (.bv w) "swy"
+          emit (.load x w (addOffset ai off))
+          emit (.load y w (addOffset aj off))
+          emit (.store w (addOffset ai off) (.local y))
+          emit (.store w (addOffset aj off) (.local x))
+      else
+        let x ← loadTy et ai
+        let y ← loadTy et aj
+        storeTy et ai y
+        storeTy et aj x
+    pure none
   | .bufOfSlice, [p], [] =>
     let et ← elemOf ty
     let (sa, slen) ← slicePlace p

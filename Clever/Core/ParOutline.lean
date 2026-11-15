@@ -86,7 +86,7 @@ partial def evE : Expr → List Ev
   | .block _ ss r => evS ss ++ evE r
   | .ofPlace _ p => evP p
   | .sliceOp _ _ op ps as _ =>
-    (if op.writes then (ps.head?.map fun p => [Ev.write p.root]).getD [] else []) ++
+    (op.written ps).map (fun p => Ev.write p.root) ++
     ps.flatMap evP ++ as.flatMap evE
   | .construct _ _ as => as.flatMap evE
   | .cases _ s arms d => evE s ++ arms.flatMap (evE ·.body) ++ (d.map evE).getD []
