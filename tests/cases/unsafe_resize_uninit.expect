@@ -1,0 +1,28 @@
+>>> plain 5
+203362402006
+>>> plain 0
+7001
+>>> plain 100
+739126654643877805
+>>> records 4
+367818004
+>>> records 0
+0
+>>> records 33
+242186730225223233
+>>> shrink 5 2
+3002
+>>> shrink 5 5
+15005
+>>> shrink 2 6
+403006
+>>> shrink 0 3
+300003
+>>> heap 4
+10002
+>>> heap 0
+trap: index out of bounds
+>>> heap 1
+1002
+>>> heap 40
+118002

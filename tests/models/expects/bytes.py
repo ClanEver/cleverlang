@@ -1298,3 +1298,180 @@ def register(m):
          [[1, 1499, 77, 5, 78], [2, 1000, 4095, 0, 4095], [3, 600, 0, M64x, 1], [4, 33, 1, 1, 1],
           [5, 0, 0, 0, 0], [6, 1400, 2000, 9, 2001]]),
     ]
+
+    # ------------------------------------------------------------------ heap_cow_facts
+    # value semantics: a second reference keeps the value it had when taken, whatever the
+    # writes after it (the copy-on-write checks the compiled code skips change nothing)
+
+    W64 = 2**64
+
+    def cf_build(n):
+        return [i + 1 for i in range(n)]
+
+    def cf_set(b, i, v):
+        if i >= len(b):
+            raise Trap(m.OOB)
+        b[i] = v
+
+    def cf_both(c, b):
+        return (sum(c) % W64 * 1000000 + sum(b)) % W64
+
+    def cf_between(n):
+        b = cf_build(n)
+        cf_set(b, 0, 100)
+        c = list(b)
+        cf_set(b, 1, 200)
+        return cf_both(c, b)
+
+    def cf_in_callee(n):
+        b = cf_build(n)
+        cf_set(b, 1, 9)
+        cf_set(b, 0, 5)
+        o = list(b)
+        cf_set(b, 1, 7)
+        return cf_both(o, b)
+
+    def cf_callee_writes(n):
+        b = cf_build(n)
+        c = list(b)
+        cf_set(b, 0, 50)
+        cf_set(b, 1, 60)
+        b[0], b[1] = b[1], b[0]
+        return cf_both(c, b)
+
+    def cf_record(n):
+        b = cf_build(n)
+        cf_set(b, 0, 11)
+        keep = list(b)
+        cf_set(b, 1, 22)
+        cf_set(b, 0, 33)
+        return cf_both(keep, b)
+
+    def cf_loop(n, k):
+        b = cf_build(n)
+        keep = []
+        cf_set(b, 0, 1)
+        for i in range(len(b)):
+            b[i] = b[i] * 3 % W64
+            if i == k:
+                keep = list(b)
+        return cf_both(keep, b)
+
+    def cf_branch(n, flag):
+        b = cf_build(n)
+        keep = []
+        cf_set(b, 0, 4)
+        if flag:
+            keep = list(b)
+        else:
+            cf_set(b, 1, 8)
+        cf_set(b, 2, 16)
+        return cf_both(keep, b)
+
+    def cf_shadowed(n):
+        b = cf_build(n)
+        c = list(b)
+        cf_set(b, 0, 3)
+        return cf_both(c, b)
+
+    def cf_lambda(n, k):
+        b = cf_build(n)
+        keep = []
+        cf_set(b, 0, 9)
+        for _ in range(k):
+            keep = list(b)
+        cf_set(b, 1, 10)
+        return cf_both(keep, b)
+
+    def cf_nested(n):
+        bb = [cf_build(n), cf_build(n)]
+        cf_set(bb[0], 0, 70)
+        c = list(bb[0])
+        cf_set(bb[0], 1, 80)
+        cf_set(bb[1], 0, 90)
+        return (cf_both(c, bb[0]) * 7 + sum(bb[1])) % W64
+
+    def cf_empty(n):
+        b = [i + 2 for i in range(n)]
+        cf_set(b, 0, 5)
+        return sum(b)
+
+    def cf_swap(n):
+        b = cf_build(n)
+        if 0 >= len(b) or 1 >= len(b):
+            raise Trap(m.OOB)
+        b[0], b[1] = b[1], b[0]
+        c = list(b)
+        if 1 >= len(b) or 2 >= len(b):
+            raise Trap(m.OOB)
+        b[1], b[2] = b[2], b[1]
+        cf_set(b, 0, 1000)
+        return cf_both(c, b)
+
+    CASE["heap_cow_facts"] = [
+        ("shareBetween", cf_between, [[5], [2], [1]]),
+        ("shareByCall", cf_between, [[5], [3]]),
+        ("shareInCallee", cf_in_callee, [[5], [2], [1]]),
+        ("calleeWrites", cf_callee_writes, [[5], [2], [1]]),
+        ("recordCopy", cf_record, [[5], [2], [1]]),
+        ("shareInLoop", cf_loop, [[6, 2], [6, 0], [6, 5], [6, 9], [1, 0]]),
+        ("shareOnBranch", cf_branch, [[4, True], [4, False], [3, True], [2, False]]),
+        ("shadowed", cf_shadowed, [[3], [1], [0]]),
+        ("shareInLambda", cf_lambda, [[4, 1], [4, 0], [4, 3], [1, 2]]),
+        ("nested", cf_nested, [[3], [2], [1]]),
+        ("emptyShared", cf_empty, [[3], [1], [0]]),
+        ("swapAfterShare", cf_swap, [[4], [3], [2]]),
+    ]
+
+    # ------------------------------------------------------------------ unsafe_resize_uninit
+    # `resizeUninit` is `resize` in the reference semantics; every slot is written before
+    # it is read, so the fill value never shows (except for heap elements, always filled)
+
+    def ru_resize(b, n, f):
+        return b[:n] if n <= len(b) else b + [f] * (n - len(b))
+
+    def ru_plain(n):
+        b = ru_resize([7], n + 1, 0)
+        for i in range(n, 0, -1):
+            b[i] = i * 3 % W64
+        t = 0
+        for x in b:
+            t = (t * 31 + x) % W64
+        return (t * 1000 + len(b)) % W64
+
+    def ru_records(n):
+        b = ru_resize([], n, (0, 0))
+        for k in range(len(b)):
+            b[k] = (k, k * k % W64)
+        keep = list(b)
+        b = ru_resize(b, 2 * n, (1, 1))
+        for k in range(n, len(b)):
+            b[k] = (k + 1, 2)
+        t = 0
+        for (a, c) in b:
+            t = (t * 7 + a + c) % W64
+        return (t * 1000 + len(keep)) % W64
+
+    def ru_shrink(n, mm):
+        b = ru_resize([k + 1 for k in range(n)], mm, 0)
+        t = 0
+        for k in range(len(b)):
+            if k >= n:
+                b[k] = 100
+            t = (t + b[k]) % W64
+        return (t * 1000 + len(b)) % W64
+
+    def ru_heap(n):
+        b = ru_resize([b"x"], n, b"abc")
+        t = sum(len(x) for x in b)
+        if len(b) == 0:
+            raise Trap(m.OOB)
+        b[0] = b"zz"
+        return (t * 1000 + len(b[0])) % W64
+
+    CASE["unsafe_resize_uninit"] = [
+        ("plain", ru_plain, [[5], [0], [100]]),
+        ("records", ru_records, [[4], [0], [33]]),
+        ("shrink", ru_shrink, [[5, 2], [5, 5], [2, 6], [0, 3]]),
+        ("heap", ru_heap, [[4], [0], [1], [40]]),
+    ]

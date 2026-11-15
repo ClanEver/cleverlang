@@ -1,0 +1,168 @@
+// Copy-on-write facts (Lower, SPEC-v3 §2.13): after one write makes a buffer's block unique,
+// later writes in the same function skip the check, until something may share the block.
+// Each export writes `b`, lets something take a second reference (or not), writes again,
+// and reports the second reference's sum (which must keep the value it had when taken)
+// with the writer's. The reference interpreter checks every write; the compiled targets
+// skip the checks the facts allow, so any check skipped wrongly shows as a difference.
+
+fun build(n: U64): Buf<U64> {
+  var b = Buf<U64>()
+  for (i in 0u64 until n) { b.push(i + 1u64) }
+  b
+}
+
+fun total(b: &Buf<U64>): U64 {
+  var t = 0u64
+  for (i in 0u64 until b.len) { t = t +% b[i] }
+  t
+}
+
+fun both(c: &Buf<U64>, b: &Buf<U64>): U64 = total(c) *% 1000000u64 +% total(b)
+
+// a share between two writes
+export fun shareBetween(n: U64): U64 {
+  var b = build(n)
+  b[0] = 100u64
+  val c = b.share()
+  b[1] = 200u64
+  both(c, b)
+}
+
+// a callee that returns a share
+fun grab(b: &Buf<U64>): Buf<U64> = b.share()
+
+export fun shareByCall(n: U64): U64 {
+  var b = build(n)
+  b[0] = 100u64
+  val c = grab(b)
+  b[1] = 200u64
+  both(c, b)
+}
+
+// a callee that writes, then keeps a share in another parameter
+fun stash(b: &mut Buf<U64>, out: &mut Buf<U64>) {
+  b[0] = 5u64
+  out = b.share()
+}
+
+export fun shareInCallee(n: U64): U64 {
+  var b = build(n)
+  var o = Buf<U64>()
+  b[1] = 9u64
+  stash(b, o)
+  b[1] = 7u64
+  both(o, b)
+}
+
+// a callee that only writes: the caller's next write needs no check, also after a share
+// taken before the call (the callee's own check copies)
+fun setAt(b: &mut Buf<U64>, i: U64, v: U64) { b[i] = v }
+
+export fun calleeWrites(n: U64): U64 {
+  var b = build(n)
+  val c = b.share()
+  setAt(b, 0u64, 50u64)
+  b[1] = 60u64
+  b.swap(0u64, 1u64)
+  both(c, b)
+}
+
+// a record with a buffer field, copied whole between two writes
+data Holder(val v: Buf<U64>, val tag: U64)
+
+fun fieldWrite(h: &mut Holder, i: U64, x: U64) { h.v[i] = x }
+
+export fun recordCopy(n: U64): U64 {
+  var h = Holder(build(n), 1u64)
+  h.v[0] = 11u64
+  val keep = h.share()
+  h.v[1] = 22u64
+  fieldWrite(h, 0u64, 33u64)
+  both(keep.v, h.v)
+}
+
+// a share taken on one iteration of a loop that writes on every iteration
+export fun shareInLoop(n: U64, k: U64): U64 {
+  var b = build(n)
+  var keep = Buf<U64>()
+  b[0] = 1u64
+  for (i in 0u64 until b.len) {
+    b[i] = b[i] *% 3u64
+    if (i == k) { keep = b.share() }
+  }
+  both(keep, b)
+}
+
+// a share on one branch
+export fun shareOnBranch(n: U64, flag: Bool): U64 {
+  var b = build(n)
+  var keep = Buf<U64>()
+  b[0] = 4u64
+  if (flag) { keep = b.share() } else { b[1] = 8u64 }
+  b[2] = 16u64
+  both(keep, b)
+}
+
+// a new binding of the same name in an inner block
+export fun shadowed(n: U64): U64 {
+  var b = build(n)
+  val c = b.share()
+  {
+    var b = build(2u64)
+    b[0] = 7u64
+    b[1] = 8u64
+  }
+  b[0] = 3u64
+  both(c, b)
+}
+
+// a lambda that takes the share
+fun times(n: U64, f: (U64) -> Unit) {
+  for (i in 0u64 until n) { f(i) }
+}
+
+export fun shareInLambda(n: U64, k: U64): U64 {
+  var b = build(n)
+  var keep = Buf<U64>()
+  b[0] = 9u64
+  times(k) { i -> keep = grab(b) }
+  b[1] = 10u64
+  both(keep, b)
+}
+
+// a buffer of buffers: sharing an inner buffer leaves the outer one unique
+export fun nested(n: U64): U64 {
+  var bb = Buf<Buf<U64>>()
+  bb.push(build(n))
+  bb.push(build(n))
+  bb[0][0] = 70u64
+  val c = bb[0].share()
+  bb[0][1] = 80u64
+  bb[1][0] = 90u64
+  both(c, bb[0]) *% 7u64 +% total(bb[1])
+}
+
+// an empty block shared: a write of a view of it does nothing, a push copies
+fun zeroAll(s: &mut Buf<U64>) {
+  for (i in 0u64 until s.len) { s[i] = 0u64 }
+}
+
+export fun emptyShared(n: U64): U64 {
+  var b = Buf<U64>.withCapacity(4u64)
+  val c = b.share()
+  zeroAll(b)
+  b.fill(1u64)
+  for (i in 0u64 until n) { b.push(i + 2u64) }
+  b[0] = 5u64
+  c.len *% 1000u64 +% total(b)
+}
+
+// a swap after a share
+export fun swapAfterShare(n: U64): U64 {
+  var b = build(n)
+  b.swap(0u64, 1u64)
+  val c = b.share()
+  b.swap(1u64, 2u64)
+  b[0] = 1000u64
+  both(c, b)
+}

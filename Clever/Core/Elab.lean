@@ -1838,7 +1838,7 @@ would never be called, SPEC-v3 §1.2)? -/
 def builtinMethod (h m : String) : Bool :=
   let ints := ["U8", "U16", "U32", "U64", "U128", "I8", "I16", "I32", "I64", "I128"]
   let places := ["len", "sub", "records", "copyFrom", "fill", "toBuf", "share", "push",
-    "append", "clear", "resize", "truncate", "get"]
+    "append", "clear", "resize", "resizeUninit", "truncate", "get"]
   (ints.contains h && ((convTarget? m).isSome || Prim.names.contains m || m == "toF32" || m == "toF64")) ||
   ((h == "F32" || h == "F64") && ((convTarget? m).isSome ||
     ["toF32", "toF64", "toBits", "sqrt", "abs", "fma", "fast"].contains m)) ||
@@ -5972,8 +5972,8 @@ partial def bufPushInt? (m : String) : Option (Bool × Width) :=
 `pushLe…`/`pushBe…`) and `toBuf()` of a slice or array place; `none`: not one of them. -/
 partial def elabBufMethod (p : Pos) (recv : Syntax.Expr) (m : String) (args : List Syntax.Arg)
     (exp : Option Ty) : ElabM (Option Expr) := do
-  let names := ["push", "append", "resize", "truncate", "clear", "share", "toBuf", "swap",
-    "swapWith"]
+  let names := ["push", "append", "resize", "resizeUninit", "truncate", "clear", "share", "toBuf",
+    "swap", "swapWith"]
   unless names.contains m || (bufPushInt? m).isSome do return none
   -- `swap` is also a method of `Atomic<T>` and may be a member or extension of other types:
   -- only a `Buf` place is taken here
@@ -6066,6 +6066,15 @@ partial def elabBufMethod (p : Pos) (recv : Syntax.Expr) (m : String) (args : Li
     let f' ← elabExpr (vals.getD 1 default) (some et)
     expectTy p exp .unit
     pure (some (.sliceOp .unit p .bufResize [pl] [n', f'] false))
+  | "resizeUninit" =>
+    -- SPEC-v3 §11.4: compiled code may leave the new slots unfilled (`bufResizeUninit`)
+    unless (← get).f.inUnsafe do
+      throwAt p "`resizeUninit` leaves slots unfilled: use it in `unsafe { .. }` or an `unsafe fun` (SPEC-v3 §11.4)"
+    needWritable; arity 2 "b.resizeUninit(n, fill)"
+    let n' ← elabExpr (vals.headD default) (some .u64)
+    let f' ← elabExpr (vals.getD 1 default) (some et)
+    expectTy p exp .unit
+    pure (some (.sliceOp .unit p .bufResizeUninit [pl] [n', f'] false))
   | "truncate" =>
     needWritable; arity 1 "b.truncate(n)"
     let n' ← elabExpr (vals.headD default) (some .u64)

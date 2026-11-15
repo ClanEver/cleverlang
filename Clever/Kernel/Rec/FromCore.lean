@@ -1533,7 +1533,7 @@ partial def sliceOpE (cx : Ctx) (t : CTy) (op : SliceOp) (pls : List Place) (arg
     let (d, _) ← listElem b.ty
     assignPlace cx pb ⟨← appTm d b.tm c.tm, b.ty⟩
     pure unitT
-  | .bufResize, [pl], [n, fill] =>
+  | .bufResize, [pl], [n, fill] | .bufResizeUninit, [pl], [n, fill] =>
     let b ← place cx pl
     let x ← expr cx n
     let f ← expr cx fill

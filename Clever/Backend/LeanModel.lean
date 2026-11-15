@@ -1210,7 +1210,8 @@ partial def compileExpr2 (fc : FCtx) : Expr → CM CE
       let cur := getPath fc.env root path
       pure { lines := sl ++ pl ++ [.line s!"{root} := {setPath fc.env root path s!"({cur} ++ {s})"}"],
              term := "()" }
-    | .bufResize, [p], [n, f] =>
+    | .bufResize, [p], [n, f] | .bufResizeUninit, [p], [n, f] =>
+      -- `resizeUninit` fills like `resize` here (its reference semantics)
       let cn ← compileExpr fc n
       let cf ← compileExpr fc f
       let (lines, ts) ← seqCEs [cn, cf]

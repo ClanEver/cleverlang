@@ -1,0 +1,59 @@
+// `b.resizeUninit(n, fill)` (SPEC-v3 §11.4, unsafe code only): `resize` in the reference
+// semantics; compiled code leaves the added slots of elements without heap values unfilled.
+// Every slot here is written before it is read, so all targets agree; elements holding heap
+// values (`Bytes`) are filled on every target, so their drops (ASan in the C target) see
+// values. Shrinking and keeping the length are as `resize`.
+
+data Pair(val a: U64, val b: U64)
+
+// grow by `n`, write the new slots back to front, then read them all
+export fun plain(n: U64): U64 {
+  var b = Buf<U64>()
+  b.push(7u64)
+  unsafe { b.resizeUninit(n + 1u64, 0u64) }
+  var i = n
+  while (i > 0u64) decreases (i) {
+    b[i] = i *% 3u64
+    i = i - 1u64
+  }
+  var t = 0u64
+  for (k in 0u64 until b.len) { t = t *% 31u64 +% b[k] }
+  t *% 1000u64 +% b.len
+}
+
+// records, grown twice, the second time from a shared block (copy-on-write first)
+export fun records(n: U64): U64 {
+  var b = Buf<Pair>()
+  unsafe { b.resizeUninit(n, Pair(0u64, 0u64)) }
+  for (k in 0u64 until b.len) { b[k] = Pair(k, k *% k) }
+  val keep = b.share()
+  unsafe { b.resizeUninit(2u64 * n, Pair(1u64, 1u64)) }
+  for (k in n until b.len) { b[k] = Pair(k +% 1u64, 2u64) }
+  var t = 0u64
+  for (k in 0u64 until b.len) { t = t *% 7u64 +% b[k].a +% b[k].b }
+  t *% 1000u64 +% keep.len
+}
+
+// shrink and equal length: the elements kept, the others dropped
+export fun shrink(n: U64, m: U64): U64 {
+  var b = Buf<U64>()
+  for (k in 0u64 until n) { b.push(k + 1u64) }
+  unsafe { b.resizeUninit(m, 0u64) }
+  var t = 0u64
+  for (k in 0u64 until b.len) {
+    if (k >= n) { b[k] = 100u64 }
+    t = t +% b[k]
+  }
+  t *% 1000u64 +% b.len
+}
+
+// heap elements: every new slot holds a share of the fill value
+export fun heap(n: U64): U64 {
+  var b = Buf<Bytes>()
+  b.push(b"x")
+  unsafe { b.resizeUninit(n, b"abc") }
+  var t = 0u64
+  for (k in 0u64 until b.len) { t = t +% b[k].len }
+  b[0u64] = b"zz"
+  t *% 1000u64 +% b[0u64].len
+}

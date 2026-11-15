@@ -98,6 +98,29 @@ inductive Loc where
   | mem (a : Addr)
   deriving Inhabited
 
+/-- A place as a variable and record field names. -/
+abbrev CowKey := List String
+
+/-- One place is a prefix of the other: changing one may change the other. -/
+def cowRelated (a b : CowKey) : Bool := a.isPrefixOf b || b.isPrefixOf a
+
+/-- What a piece of code may kill: every key related to one of `keys`, or everything. -/
+structure CowKill where
+  top : Bool := false
+  keys : List CowKey := []
+  deriving Inhabited
+
+def CowKill.add (k : CowKill) (key : CowKey) : CowKill := { k with keys := key :: k.keys }
+def CowKill.union (a b : CowKill) : CowKill := { top := a.top || b.top, keys := a.keys ++ b.keys }
+def CowKill.hits (k : CowKill) (key : CowKey) : Bool := k.top || k.keys.any (cowRelated key)
+
+/-- A function's copy-on-write summary (above). Keys start with a parameter name. -/
+structure CowSum where
+  top : Bool := false
+  kills : List CowKey := []
+  est : List CowKey := []
+  deriving Inhabited
+
 structure Ctx where
   env    : RecordEnv
   funcs  : Std.HashMap String Core.Func
@@ -150,6 +173,14 @@ structure Ctx where
   /-- `-g` (SPEC-v3 §6.6): wrap each statement's code in a block labelled `line$N$k` (`N`
   its line), which the C printer precedes with `#line N "file"`. -/
   debugLines : Bool := false
+  /-- Copy-on-write facts are used (the optimized pipeline, not a `suspend` function): a
+  write to a `Buf` place another write already made unique skips the check (below). -/
+  cowOn : Bool := false
+  /-- The copy-on-write summary of every function (`cowSummaries`). -/
+  cowSums : Std.HashMap String CowSum := {}
+  /-- Inside a statement: everything the enclosing statements may kill. No fact on such a
+  place is added (`none`: outside every statement, none is added at all). -/
+  cowPoison : Option CowKill := none
 
 mutual
 /-- Does a `break` in these statements (or their expression blocks) leave the loop whose body
@@ -245,6 +276,8 @@ structure St where
   once at entry (SPEC-v3 §1.2): `p.v` reads this local, so the invariant, assumed as ghost
   code on it, is a fact about every read (the parameter's memory is never written). -/
   vcFields : Std.HashMap String Operand := {}
+  /-- The `Buf` places whose block is unique or empty here (copy-on-write facts). -/
+  cowFacts : List CowKey := []
 
 abbrev M := ReaderT Ctx (StateT St (Except String))
 
@@ -261,14 +294,48 @@ def fresh (ty : VTy) (name : String := "t") (mutable : Bool := false) : M LocalI
 
 def emit (i : Inst) : M Unit := modify fun s => { s with code := s.code.push i }
 
-/-- Run `k` with an empty instruction buffer; return what it emitted. -/
+/-- Run `k` with an empty instruction buffer; return what it emitted. The code may run
+conditionally, repeatedly or elsewhere: afterwards only the copy-on-write facts that held
+before and still hold are kept (`cowFacts`). -/
 def collect {α : Type} (k : M α) : M (α × List Inst) := do
+  let saved := (← get).code
+  let facts := (← get).cowFacts
+  modify fun s => { s with code := #[] }
+  let r ← k
+  let body := (← get).code
+  modify fun s => { s with code := saved, cowFacts := facts.filter s.cowFacts.contains }
+  pure (r, body.toList)
+
+/-- `collect` of code that is emitted right away, in place, and entered only at its start
+(a block that only wraps it): its facts are kept. -/
+def collectSeq {α : Type} (k : M α) : M (α × List Inst) := do
   let saved := (← get).code
   modify fun s => { s with code := #[] }
   let r ← k
   let body := (← get).code
   modify fun s => { s with code := saved }
   pure (r, body.toList)
+
+/-- Forget the copy-on-write facts `k` may kill. -/
+def cowKill (k : CowKill) : M Unit :=
+  modify fun s => { s with cowFacts := s.cowFacts.filter (!k.hits ·) }
+
+/-- Is the block of place `key` known to be unique (or empty)? -/
+def cowKnown (key : Option CowKey) : M Bool := do
+  let some key := key | return false
+  unless (← read).cowOn do return false
+  if (← get).ghost then return false
+  return (← get).cowFacts.contains key
+
+/-- The block of place `key` was just made unique (or is empty): a fact, unless an
+enclosing statement may kill it. -/
+def cowAdd (key : Option CowKey) : M Unit := do
+  let some key := key | return
+  unless (← read).cowOn do return
+  if (← get).ghost || (← read).parUniqueBufs then return
+  let some poison := (← read).cowPoison | return
+  if poison.hits key then return
+  modify fun s => { s with cowFacts := if s.cowFacts.contains key then s.cowFacts else key :: s.cowFacts }
 
 def newLabel (pfx : String) : M String := do
   let s ← get
@@ -777,7 +844,7 @@ its exit. -/
 
 /-- Does `op` change the length of its first place? -/
 def lenOp : Core.SliceOp → Bool
-  | .bufPush | .bufPushInt .. | .bufAppend | .bufResize | .bufTruncate => true
+  | .bufPush | .bufPushInt .. | .bufAppend | .bufResize | .bufResizeUninit | .bufTruncate => true
   | _ => false
 
 /-- The `Buf` variables a place names: itself, or the base of an element or a view of it. -/
@@ -844,6 +911,245 @@ def stableBufs (s : Core.Stmt) : List (String × Ty × Core.BorrowMode) := Id.ru
     if sc.changed.contains n || sc.binds.contains n || out.any (·.1 == n) then continue
     out := out ++ [(n, t, m)]
   return out
+
+/-! ### Copy-on-write facts (the optimized pipeline, SPEC-v3 §2.13)
+
+A write to a `Buf` place (`b[i] = v`, `b.swap`, a writable view) first makes its block
+unique: `reserve(h, len)` unless `rc = 1` (`reserveH`, `uniqueH`). Afterwards the block in
+the place's cell is unique, or its length is 0 (`reserve(h, 0)` of an empty block is the
+block itself, Heap.lean). That stays true until something takes a second reference to the
+block or puts another block in the cell: a read of the place (or of a record containing it)
+as a value, `bufShare`, an assignment of the place (or of an enclosing place), a new binding
+of its variable, or a call that may do one of these. Every later write to the place may then
+skip the check: with `rc = 1` it would do nothing, and with length 0 no element is written.
+
+A place is a variable followed by record fields (`CowKey`: `[root, field, ...]`); elements
+of buffers are not tracked. The facts live in `St.cowFacts`; Lower adds one after the check
+of a write and consults them at the next one. A statement first forgets every fact it may
+kill anywhere in it (`cowS`, its kill set), and no fact on a key in the kill set of an
+enclosing statement is added inside it (`Ctx.cowPoison`), so nothing between the check and
+a write that skips it can share the block. Code lowered by `collect` (branch arms, loop
+bodies, code placed elsewhere) keeps the facts it had before and lost nothing of, never
+what it added: a fact reaches a loop body from the loop's entry only, and the body cannot
+kill it (it is in the loop statement's kill set otherwise).
+
+Calls: `CowSum` summarizes a function: the parameter places its code may kill (`top`: it
+may reach anything, an `extern`, a recursive call, a `suspend` function or unsafe code),
+and the `&mut` parameter places it leaves unique at every return (`est`). -/
+
+/-- A variable and its fields, as an expression. -/
+partial def cowChainE : Core.Expr → Option CowKey
+  | .var _ n _ => some [n]
+  | .field _ r _ name _ => (cowChainE r).map (· ++ [name])
+  | _ => none
+
+/-- A variable and its fields, as a place. -/
+partial def cowChainP : Core.Place → Option CowKey
+  | .var _ n _ => some [n]
+  | .field _ b _ name _ => (cowChainP b).map (· ++ [name])
+  | _ => none
+
+/-- Operations that neither share nor replace the blocks of their places (a write makes a
+block unique, growth replaces it by a unique one). -/
+def cowKeeps : Core.SliceOp → Bool
+  | .len | .load .. | .store .. | .copyFrom | .fill | .vload .. | .vstore .. | .disjoint => true
+  | .bufPush | .bufPushInt .. | .bufAppend | .bufResize | .bufResizeUninit | .bufTruncate
+  | .bufSwap => true
+  | _ => false
+
+/-- The parameters and the summary of a callee, when known. -/
+abbrev CowLook := String → Option (List Core.Param × CowSum)
+
+mutual
+/-- The kill set of evaluating `e`, added to `acc`. -/
+partial def cowE (look : CowLook) (acc : CowKill) (e : Core.Expr) : CowKill :=
+  match cowChainE e with
+  | some c => acc.add c
+  | none =>
+  match e with
+  | .lit .. | .boolLit .. | .unit _ | .const .. | .unreachable _ | .unwrapFail .. | .var .. => acc
+  | .field _ a .. | .unary _ _ a | .cast _ _ a | .arrayRepeat _ a _ | .variantField _ a _ _ =>
+    cowE look acc a
+  | .index _ _ a i _ =>
+    -- an element read: no second reference to the buffer itself
+    let acc := if (cowChainE a).isSome then acc else cowE look acc a
+    cowE look acc i
+  | .binary _ _ _ l r => cowE look (cowE look acc l) r
+  | .intrinsic _ _ as | .record _ _ as | .arrayLit _ as | .prim _ _ as | .tuple _ as
+  | .construct _ _ as => as.foldl (cowE look) acc
+  | .ite _ c t f => cowE look (cowE look (cowE look acc c) t) f
+  | .block _ ss r => cowE look (ss.foldl (cowS look) acc) r
+  | .ofPlace _ p =>
+    match cowChainP p with
+    | some c => acc.add c
+    | none => cowPl look acc p
+  | .sliceOp _ _ op ps as _ =>
+    let acc := if op.isRaw then { acc with top := true } else acc
+    let acc := ps.foldl (fun acc p =>
+      let acc := cowPl look acc p
+      if cowKeeps op then acc else
+      match cowChainP p with
+      | some c => acc.add c
+      | none => acc) acc
+    as.foldl (cowE look) acc
+  | .cases _ sc arms d =>
+    let acc := arms.foldl (fun acc a => match a with
+      | .mk _ b => cowE look acc b) (cowE look acc sc)
+    match d with
+    | some d => cowE look acc d
+    | none => acc
+  | .call _ _ g args => cowCall look acc g args
+
+/-- The kill set of the expressions inside place `p` (its indices, offsets and lengths), not
+of `p` itself. -/
+partial def cowPl (look : CowLook) (acc : CowKill) : Core.Place → CowKill
+  | .var .. | .const .. => acc
+  | .index _ _ b i _ => cowE look (cowPl look acc b) i
+  | .field _ b .. | .variantField _ b .. => cowPl look acc b
+  | .sub _ _ b o n _ | .records _ _ b o n _ => cowE look (cowE look (cowPl look acc b) o) n
+
+/-- The kill set of a call of `g`: its arguments, then what `g` kills of the places lent to
+it (everything when `g` is unknown or may reach anything). -/
+partial def cowCall (look : CowLook) (acc : CowKill) (g : String) (args : List Core.CallArg) :
+    CowKill :=
+  match look g with
+  | none => { acc with top := true }
+  | some (ps, sum) =>
+    if sum.top || ps.length != args.length then { acc with top := true } else
+    (ps.zip args).foldl (fun acc (p, a) => match a with
+      | .val e | .refTemp e => cowE look acc e
+      | .ref pl | .refMut pl =>
+        let acc := cowPl look acc pl
+        match cowChainP pl with
+        | some q => sum.kills.foldl (fun acc k =>
+            if k.head? == some p.name then acc.add (q ++ k.drop 1) else acc) acc
+        | none => acc) acc
+
+/-- The kill set of statement `s` (through nested bodies and blocks). -/
+partial def cowS (look : CowLook) (acc : CowKill) : Core.Stmt → CowKill
+  | .let _ n _ _ e => cowE look (acc.add [n]) e
+  | .letTuple _ ns e => cowE look (ns.foldl (fun acc (n?, _) => match n? with
+      | some n => acc.add [n]
+      | none => acc) acc) e
+  | .assign _ p v =>
+    let acc := cowPl look acc p
+    -- a whole place replaced (an element written is not a new block)
+    let acc := match cowChainP p with
+      | some c => acc.add c
+      | none => acc
+    cowE look acc v
+  | .forRange _ v _ lo hi body => body.foldl (cowS look) (cowE look (cowE look (acc.add [v]) lo) hi)
+  | .forChunks _ _ idx srcs body =>
+    let acc := srcs.foldl (fun acc (Core.ChunkBind.mk n src _ _ _) =>
+      cowPl look (acc.add [n]) src) (acc.add [idx])
+    body.foldl (cowS look) acc
+  | .while _ c m body =>
+    let acc := cowE look acc c
+    let acc := match m with
+      | some m => cowE look acc m
+      | none => acc
+    body.foldl (cowS look) acc
+  | .ret _ e | .expr _ e => cowE look acc e
+  | .brk _ => acc
+end
+
+mutual
+/-- Does `s` contain a `return`? -/
+partial def cowRetS : Core.Stmt → Bool
+  | .ret .. => true
+  | .let _ _ _ _ e | .letTuple _ _ e | .expr _ e => cowRetE e
+  | .assign _ _ v => cowRetE v
+  | .forRange _ _ _ lo hi b => cowRetE lo || cowRetE hi || b.any cowRetS
+  | .forChunks _ _ _ _ b => b.any cowRetS
+  | .while _ c m b => cowRetE c || m.any cowRetE || b.any cowRetS
+  | .brk _ => false
+
+partial def cowRetE (e : Core.Expr) : Bool :=
+  Core.foldExpr (fun b e => b || match e with
+    | .block _ ss _ => ss.any cowRetS
+    | _ => false) false e
+end
+
+/-- The `Buf` place a write to `p` makes unique (its outermost buffer with a chain). -/
+partial def cowWriteChain : Core.Place → Option CowKey
+  | .index _ _ b _ _ | .sub _ _ b _ _ _ | .records _ _ b _ _ _ =>
+    if b.ty.isBuf then
+      match cowChainP b with
+      | some c => some c
+      | none => cowWriteChain b
+    else cowWriteChain b
+  | .field _ b .. => cowWriteChain b
+  | _ => none
+
+/-- The keys a top-level statement leaves unique when it completes (none for one whose
+writes may not all happen: branches, loops). -/
+def cowAdds (look : CowLook) : Core.Stmt → List CowKey
+  | .assign _ p _ => (cowWriteChain p).toList
+  | .expr _ (.call _ _ g args) => match look g with
+    | some (ps, sum) =>
+      (ps.zip args).flatMap fun (q, a) => match a with
+        | .refMut pl => match cowChainP pl with
+          | some c => (sum.est.filter (·.head? == some q.name)).map (c ++ ·.drop 1)
+          | none => []
+        | _ => []
+    | none => []
+  | .expr _ (.sliceOp _ _ op ps _ _) =>
+    match op with
+    | .bufSwap | .bufPush | .bufPushInt .. | .store .. | .fill | .copyFrom | .vstore .. =>
+      (op.written ps).filterMap fun p => if p.ty.isBuf then cowChainP p else none
+    | _ => []
+  | _ => []
+
+/-- The summary of `f` (a function with a body), from those of its callees (`look`). -/
+def cowSummary (look : CowLook) (f : Core.Func) : CowSum := Id.run do
+  let some body := f.body | return { top := true }
+  if f.isSuspend || f.isExtern then return { top := true }
+  let k := cowE look {} body
+  if k.top then return { top := true }
+  let ps := f.params.filter (·.mode != .own)
+  let kills := k.keys.filter fun key => ps.any fun q => key.head? == some q.name
+  let .block _ ss r := body | return { kills }
+  let mut est : List CowKey := []
+  let mut cap : Option (List CowKey) := none
+  for s in ss do
+    let ks := cowS look {} s
+    est := est.filter (!ks.hits ·)
+    if cowRetS s then cap := some ((cap.getD est).filter est.contains)
+    est := est ++ (cowAdds look s).filter (!ks.hits ·)
+  let kr := cowE look {} r
+  est := est.filter (!kr.hits ·)
+  if cowRetE r then cap := some ((cap.getD est).filter est.contains)
+  let atExit := match cap with
+    | some c => est.filter c.contains
+    | none => est
+  -- `&mut` parameters only, and not names a binding inside reuses
+  let bound := (k.keys.filter (·.length == 1)).filterMap (·.head?)
+  let est' := atExit.filter fun key => f.params.any fun q =>
+    q.mode == .refMut && key.head? == some q.name && !bound.contains q.name
+  return { kills, est := est' }
+
+/-- Summarize `n` after its callees (a callee still being summarized, i.e. a recursive call,
+counts as `top`). -/
+partial def cowVisit (funcs : Std.HashMap String Core.Func) (n : String)
+    (st : Std.HashMap String CowSum × List String) : Std.HashMap String CowSum × List String :=
+  if st.1.contains n || st.2.contains n then st else
+  match funcs[n]? with
+  | none => st
+  | some f =>
+    let st := (st.1, n :: st.2)
+    let cs := match f.body with
+      | some b => b.callees
+      | none => []
+    let st := cs.foldl (fun st c => cowVisit funcs c st) st
+    let look : CowLook := fun g => do
+      let gf ← funcs[g]?
+      let s ← st.1[g]?
+      pure (gf.params, s)
+    (st.1.insert n (cowSummary look f), st.2)
+
+/-- The summaries of every function. -/
+def cowSummaries (funcs : Std.HashMap String Core.Func) : Std.HashMap String CowSum :=
+  (funcs.fold (fun st n _ => cowVisit funcs n st) ({}, [])).1
 
 mutual
 /-- Can evaluating `e` write a local slot? (`false` is conservative: calls and blocks.) -/
@@ -1069,6 +1375,39 @@ def assumeEnsures (f : Core.Func) (ops : List Operand) (results : List Operand) 
       unless used do
         modify fun s => { s with notUsed := s.notUsed.push (law, unusableWhy c) }
 
+/-- The callees' parameters and copy-on-write summaries. -/
+def cowLookM : M CowLook := do
+  let ctx ← read
+  pure fun g => do
+    let f ← ctx.funcs[g]?
+    let s ← ctx.cowSums[g]?
+    pure (f.params, s)
+
+/-- Run `k`, the code of a statement or of an expression evaluated on its own (`kill`, its
+kill set): the facts it may kill are forgotten first, and none is added inside. -/
+def cowScope {α : Type} (kill : CowKill) (k : M α) : M α := do
+  cowKill kill
+  let poison := match (← read).cowPoison with
+    | some p => p.union kill
+    | none => kill
+  withReader ({ · with cowPoison := some poison }) k
+
+/-- `k`, the evaluation of `e` outside any statement of its own (a function body, the result
+of a block); a block's statements are scopes themselves. -/
+def cowUnit {α : Type} (e : Core.Expr) (k : M α) : M α := do
+  if !(← read).cowOn || e matches .block .. then return ← k
+  cowScope (cowE (← cowLookM) {} e) k
+
+/-- After a call of `g`: the `&mut` places it leaves unique (`CowSum.est`). -/
+def cowAfterCall (g : String) (args : List Core.CallArg) : M Unit := do
+  unless (← read).cowOn do return
+  let some (ps, sum) := (← cowLookM) g | return
+  for (q, a) in ps.zip args do
+    let .refMut pl := a | continue
+    let some c := cowChainP pl | continue
+    for k in sum.est do
+      if k.head? == some q.name then cowAdd (some (c ++ k.drop 1))
+
 mutual
 
 /-- Evaluate a scalar (or `Unit`) expression. -/
@@ -1203,9 +1542,7 @@ partial def scalar (e : Core.Expr) : M (Option Operand) := do
       let (_, eb) ← collect (do emit (.mov s (← need (← scalar el))))
       emit (.ite cv tb eb)
       pure (some (.local s))
-  | .block _ ss r => withHeapScope do
-    ss.forM stmt
-    scalar r
+  | .block _ ss r => cowBlock ss r scalar
   | .unreachable t =>
     trapNow .unreachable
     dummy t
@@ -1314,9 +1651,7 @@ partial def multi (e : Core.Expr) : M (List Operand) := do
       let (_, eb) ← collect (arm el)
       emit (.ite cv tb eb)
       pure (slots.map Operand.local)
-    | .block _ ss r => withHeapScope do
-      ss.forM stmt
-      multi r
+    | .block _ ss r => cowBlock ss r multi
     | .unreachable _ =>
       trapNow .unreachable
       (← ts.mapM dummy).mapM need
@@ -1394,9 +1729,11 @@ partial def slicePlace (p : Core.Place) (write : Bool := false) : M (Addr × Ope
       -- (an element of a `Buf` of buffers: the outer block is made unique first, §2.13)
       let .mem cell ← placeLoc p write | fail "Buf place that is not in memory"
       let h ← cellHandle cell
-      let h ← if write && !(← read).parUniqueBufs then do
-          let h' ← reserveH h (← lenOf h) et
-          emit (.store .w64 cell h')
+      -- (the optimized pipeline: not when an earlier write made it unique, `cowFacts`)
+      let key := cowChainP p
+      let h ← if write && !(← read).parUniqueBufs && !(← cowKnown key) then do
+          let h' ← uniqueH cell h (← lenOf h) et
+          cowAdd key
           pure h'
         else pure h
       let len ← lenOf h
@@ -1619,6 +1956,7 @@ partial def bufOp (ty : Ty) (op : Core.SliceOp) (places : List Core.Place) (args
     let len1 ← bin .add .w64 len (.imm .w64 1) "len"
     let h ← reserveH h len1 et
     emit (.store .w64 cell h)
+    cowAdd (cowChainP p)
     match tmp with
     | some t =>
       let n ← sizeOf et
@@ -1641,6 +1979,7 @@ partial def bufOp (ty : Ty) (op : Core.SliceOp) (places : List Core.Place) (args
     let len1 ← bin .add .w64 len (.imm .w64 w.bytes) "len"
     let h ← reserveH h len1 .u8
     emit (.store .w64 cell h)
+    cowAdd (cowChainP p)
     emit (.store fw { base := h, index := some len, scale := 1, offset := Heap.offData } x)
     emit (.store .w64 { base := h, offset := Heap.offLen } len1)
     pure none
@@ -1666,12 +2005,15 @@ partial def bufOp (ty : Ty) (op : Core.SliceOp) (places : List Core.Place) (args
       heapRange true h len total et
     emit (.ite some_ body [])
     pure none
-  | .bufResize, [p], [n, fill] =>
+  | .bufResize, [p], [n, fill] | .bufResizeUninit, [p], [n, fill] =>
     let et ← elemOf p.ty
     let k ← need (← scalar n)
     let k ← stabilize k
     let agg := et.isAggregate
     let hp := (← read).env.holdsHeap et
+    -- `resizeUninit` (unsafe code, SPEC-v3 §11.4): compiled code leaves the new slots of
+    -- plain elements unfilled; the reference path fills them as `resize`
+    let uninit := op == .bufResizeUninit && (← read).assumes && !hp
     -- the fill value: a scalar or handle in a local, an aggregate in a temporary
     let f ← if agg then pure none else some <$> (stabilize (← need (← scalar fill)))
     let ftmp ← if agg then some <$> aggCopy fill else pure none
@@ -1697,7 +2039,8 @@ partial def bufOp (ty : Ty) (op : Core.SliceOp) (places : List Core.Place) (args
       let h' ← reserveH h k et
       emit (.store .w64 cell h')
       let esz ← elemSize et
-      if esz == 1 && et != .bool && !agg then
+      if uninit then pure ()
+      else if esz == 1 && et != .bool && !agg then
         let cnt ← bin .sub .w64 k len "cnt"
         let at_ ← materialize (← elemAddr h' len et)
         emit (.fillBytes { base := at_ } (f.getD (.imm .w8 0)) cnt)
@@ -1756,7 +2099,8 @@ partial def bufOp (ty : Ty) (op : Core.SliceOp) (places : List Core.Place) (args
     trapIf ci .outOfBounds
     let cj ← bin .uge .w64 jv len "oob"
     trapIf cj .outOfBounds
-    let h ← uniqueH cell h len et
+    let h ← if ← cowKnown (cowChainP p) then pure h else uniqueH cell h len et
+    cowAdd (cowChainP p)
     let n ← sizeOf et
     if n > 0 then
       let ai ← elemAddr h iv et
@@ -1795,8 +2139,10 @@ partial def bufOp (ty : Ty) (op : Core.SliceOp) (places : List Core.Place) (args
     trapIf ci .outOfBounds
     let cj ← bin .uge .w64 jv lq "oob"
     trapIf cj .outOfBounds
-    let hp ← uniqueH cp hp lp et
-    let hq ← uniqueH cq hq lq et
+    let hp ← if ← cowKnown (cowChainP p) then pure hp else uniqueH cp hp lp et
+    cowAdd (cowChainP p)
+    let hq ← if ← cowKnown (cowChainP q) then pure hq else uniqueH cq hq lq et
+    cowAdd (cowChainP q)
     let n ← sizeOf et
     if n > 0 then
       let ai ← elemAddr hp iv et
@@ -2018,9 +2364,7 @@ partial def aggPtr (e : Core.Expr) : M Addr := do
     -- an aggregate behind a slice (an element of a record slice, v2 §4.4)
     let .mem a ← placeLoc pl | fail "aggregate place that is not in memory"
     pure a
-  | .block _ ss r => withHeapScope do
-    ss.forM stmt
-    aggPtr r
+  | .block _ ss r => cowBlock ss r aggPtr
   | .unreachable t =>
     trapNow .unreachable
     pure { base := ← allocaTy t "dead" }
@@ -2167,9 +2511,7 @@ partial def aggInto (e : Core.Expr) (dst : Addr) (isFresh : Bool) : M Unit := do
     let (_, tb) ← collect (aggInto th dst isFresh)
     let (_, eb) ← collect (aggInto el dst isFresh)
     emit (.ite cv tb eb)
-  | .block _ ss r => withHeapScope do
-    ss.forM stmt
-    aggInto r dst isFresh
+  | .block _ ss r => cowBlock ss r (aggInto · dst isFresh)
   | .unreachable _ => trapNow .unreachable
   | _ => fail "scalar expression in aggregate position"
 
@@ -2281,17 +2623,20 @@ partial def callE (t : Ty) (callee : String) (args : List Core.CallArg) (dst : O
       | none => allocaTy t "ret"
     emit (.call kind [] (callTarget f) (p :: ops))
     post.forM emit
+    cowAfterCall callee args
     assumeEnsures f ops []
     pure (some p)
   else if t.isUnit then
     emit (.call kind [] (callTarget f) ops)
     post.forM emit
+    cowAfterCall callee args
     assumeEnsures f ops []
     pure none
   else
     let d ← fresh (← vtyOf t) "call"
     emit (.call kind [d] (callTarget f) ops)
     post.forM emit
+    cowAfterCall callee args
     assumeEnsures f ops [.local d]
     if callee.startsWith "clv$await$" && t.isHeap then
       -- every `await` of a task gets its own copy of the result (SPEC-v3 §10.11): several
@@ -2518,11 +2863,32 @@ partial def stmt (s : Core.Stmt) : M Unit := do
       | some m => s!"while ({exprText 3 c}) decreases ({exprText 3 m})"
       | none => s!"while ({exprText 3 c})"
     | _ => ""
-  if (← read).debugLines && !s.pos.isNone then
-    let lab ← newLabel s!"line${s.pos.line}$"
-    let (_, body) ← collect (atSite s.pos text (stmt1 s))
-    emit (.block lab body)
-  else atSite s.pos text (stmt1 s)
+  let outer := (← read).cowPoison
+  let lower : M Unit := do
+    if (← read).debugLines && !s.pos.isNone then
+      let lab ← newLabel s!"line${s.pos.line}$"
+      let (_, body) ← collectSeq (atSite s.pos text (stmt1 s))
+      emit (.block lab body)
+    else atSite s.pos text (stmt1 s)
+  if !(← read).cowOn then return ← lower
+  cowScope (cowS (← cowLookM) {} s) lower
+  -- `var b = Buf<T>()`, `withCapacity(n)`, `zeros(n)`: a new block (or the empty one)
+  if let .let _ n ty _ (.sliceOp _ _ op [] _ _) := s then
+    if ty.isBuf && (op matches .bufNew | .bufWithCap | .bufZeros) then
+      withReader ({ · with cowPoison := some (outer.getD {}) }) (cowAdd (some [n]))
+
+/-- A block expression: its statements, then its result `k r`; its bindings end with it. -/
+partial def cowBlock {α : Type} (ss : List Core.Stmt) (r : Core.Expr) (k : Core.Expr → M α) :
+    M α := withHeapScope do
+  ss.forM stmt
+  let v ← cowUnit r (k r)
+  if (← read).cowOn then
+    let names := ss.flatMap fun
+      | .let _ n .. => [n]
+      | .letTuple _ ns _ => ns.filterMap (·.1)
+      | _ => []
+    cowKill { keys := names.map ([·]) }
+  pure v
 
 partial def stmt1 (s : Core.Stmt) : M Unit := do
   -- a loop that keeps the length of some `Buf` variables (`stableBufs`): their lengths
@@ -2870,7 +3236,8 @@ def lowerFunc (ctx : Ctx) (f : Core.Func) (name : String) (part : Part) (exporte
     Except String (Func × Notes × List Func × Array Site) := do
   let sret := f.ret.isAggregate
   -- the sret pointer, if any, is the first local allocated (id 0)
-  let ctx := { ctx with sret := if sret then some (.local 0) else none, fname := name }
+  let ctx := { ctx with sret := if sret then some (.local 0) else none, fname := name
+                        cowOn := ctx.assumes && !f.isSuspend }
   let act : M (List LocalId × List LocalId) := do
     let mut ps : Array LocalId := #[]
     let mut ro : Array LocalId := #[]
@@ -2971,13 +3338,13 @@ def lowerFunc (ctx : Ctx) (f : Core.Func) (name : String) (part : Part) (exporte
                 modify fun s => { s with ghost := false }
                 if let some v := v then emit (.assume v s!"ghost requires {r.text}")
               emit (.block lbl code)
-        if f.recGroup.isEmpty then retE b
+        if f.recGroup.isEmpty then cowUnit b (retE b)
         else
           -- SPEC-v3 §3.7: the caller's measure, compared at every call into the group
           let ms ← f.decreases.mapM fun m => do
             let v ← need (← scalar m)
             pure (← stabilize v, ← wOfTy m.ty)
-          withReader ({ · with recGroup := f.recGroup, measure := ms }) (retE b)
+          withReader ({ · with recGroup := f.recGroup, measure := ms }) (cowUnit b (retE b))
     | .wrapper target kind =>
       -- an export first checks the enums the host passed (SPEC-v3 §1.3)
       if exported then
@@ -3110,6 +3477,8 @@ def lowerProgramWith (p : Core.Program) (unroll : Bool := false) (unrollInnermos
     loopHints := p.loopHints.foldl (fun m (q, u) =>
       m.insert q (if u then ExpandCost.Hint.unroll else .rolled)) {}
     funcs := p.funcs.foldl (fun m f => m.insert f.name f) {}
+    cowSums := if assumes then cowSummaries (p.funcs.foldl (fun m f => m.insert f.name f) {})
+      else {}
     consts := p.consts.foldl (fun m c => m.insert c.name c) {}
     lits := (bytesLiterals p).zipIdx.map fun (bs, k) => (bs, s!"clv$bytes{k}")
     heapTb := heapTables p }

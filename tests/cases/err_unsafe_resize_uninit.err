@@ -1,0 +1,1 @@
+`resizeUninit` leaves slots unfilled: use it in `unsafe { .. }`

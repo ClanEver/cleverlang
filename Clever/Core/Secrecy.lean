@@ -370,7 +370,8 @@ partial def exprCore (e : Expr) : M (Expr × Labels) := do
       pure (e', .pub)
     -- `Buf` operations (SPEC-v3 §2.2): a `Buf`'s elements are public; its length and
     -- capacity decide allocations, so no secret may reach them
-    | .bufPush | .bufPushInt .. | .bufResize | .bufAppend | .bufTruncate | .bufWithCap
+    | .bufPush | .bufPushInt .. | .bufResize | .bufResizeUninit | .bufAppend | .bufTruncate
+    | .bufWithCap
     | .bufZeros | .bufOfSlice | .bufSwap =>
       if (List.range args.length).any (sec ∘ al) then
         reject "no leak by typing" "secret value stored into a Buf (its elements are public)"

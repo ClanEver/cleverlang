@@ -338,6 +338,12 @@ inductive SliceOp where
   | bufAppend
   /-- `b.resize(n, fill)`: places `[b]`, args `[n : U64, fill]`. -/
   | bufResize
+  /-- `b.resizeUninit(n, fill)` (unsafe code only, SPEC-v3 §11.4): `resize` in the reference
+  semantics (the interpreter, the Lean model, the kernel); compiled code (the optimized
+  pipeline: C, wasm, JS) leaves the slots it adds unfilled when the elements hold no heap
+  values, so their contents are unspecified until written. Elements holding heap values
+  are always filled (a slot is dropped with the buffer, so it must hold a value). -/
+  | bufResizeUninit
   /-- `b.truncate(n)` (`b.clear()` is `truncate(0)`): places `[b]`, args `[n : U64]`; the
   length becomes `min(n, len)`. -/
   | bufTruncate
@@ -377,7 +383,8 @@ inductive SliceOp where
 /-- Does the operation write its first place? -/
 def SliceOp.writes : SliceOp → Bool
   | .store .. | .copyFrom | .fill | .vstore .. => true
-  | .bufPush | .bufPushInt .. | .bufAppend | .bufResize | .bufTruncate | .bufSwap => true
+  | .bufPush | .bufPushInt .. | .bufAppend | .bufResize | .bufResizeUninit | .bufTruncate
+  | .bufSwap => true
   -- not a write of the place, but never pure: memory changes, or a new block each time
   | .rawAlloc | .rawFree | .rawStore => true
   | _ => false
@@ -395,13 +402,13 @@ def SliceOp.isAtomic : SliceOp → Bool
 /-- A `Buf` operation (SPEC-v3 §2.2)? -/
 def SliceOp.isBuf : SliceOp → Bool
   | .bufNew | .bufWithCap | .bufZeros | .bufLit _ | .bufShare | .bufPush | .bufPushInt ..
-  | .bufAppend | .bufResize | .bufTruncate | .bufSwap | .bufOfSlice => true
+  | .bufAppend | .bufResize | .bufResizeUninit | .bufTruncate | .bufSwap | .bufOfSlice => true
   | _ => false
 
 /-- Does the operation allocate heap memory (or may it, when it grows)? -/
 def SliceOp.allocates : SliceOp → Bool
   | .bufWithCap | .bufZeros | .bufPush | .bufPushInt .. | .bufAppend | .bufResize
-  | .bufTruncate | .bufSwap | .bufOfSlice | .rawAlloc => true
+  | .bufResizeUninit | .bufTruncate | .bufSwap | .bufOfSlice | .rawAlloc => true
   | _ => false
 
 mutual

@@ -1,0 +1,78 @@
+>>> shareBetween 5
+114000312
+>>> shareBetween 2
+102000300
+>>> shareBetween 1
+trap: index out of bounds
+>>> shareByCall 5
+114000312
+>>> shareByCall 3
+105000303
+>>> shareInCallee 5
+26000024
+>>> shareInCallee 2
+14000012
+>>> shareInCallee 1
+trap: index out of bounds
+>>> calleeWrites 5
+15000122
+>>> calleeWrites 2
+3000110
+>>> calleeWrites 1
+trap: index out of bounds
+>>> recordCopy 5
+25000067
+>>> recordCopy 2
+13000055
+>>> recordCopy 1
+trap: index out of bounds
+>>> shareInLoop 6 2
+33000063
+>>> shareInLoop 6 0
+23000063
+>>> shareInLoop 6 5
+63000063
+>>> shareInLoop 6 9
+63
+>>> shareInLoop 1 0
+3000003
+>>> shareOnBranch 4 true
+13000026
+>>> shareOnBranch 4 false
+32
+>>> shareOnBranch 3 true
+9000022
+>>> shareOnBranch 2 false
+trap: index out of bounds
+>>> shadowed 3
+6000008
+>>> shadowed 1
+1000003
+>>> shadowed 0
+trap: index out of bounds
+>>> shareInLambda 4 1
+18000026
+>>> shareInLambda 4 0
+26
+>>> shareInLambda 4 3
+18000026
+>>> shareInLambda 1 2
+trap: index out of bounds
+>>> nested 3
+525001166
+>>> nested 2
+504001142
+>>> nested 1
+trap: index out of bounds
+>>> emptyShared 3
+12
+>>> emptyShared 1
+5
+>>> emptyShared 0
+trap: index out of bounds
+>>> swapAfterShare 4
+10001008
+>>> swapAfterShare 3
+6001004
+>>> swapAfterShare 2
+trap: index out of bounds

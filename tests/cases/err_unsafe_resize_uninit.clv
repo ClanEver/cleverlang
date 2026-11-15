@@ -1,0 +1,6 @@
+// SPEC-v3 §11.4: `resizeUninit` leaves slots unfilled, so it is unsafe code only
+export fun f(n: U64): U64 {
+  var b = Buf<U64>()
+  b.resizeUninit(n, 0u64)
+  b.len
+}

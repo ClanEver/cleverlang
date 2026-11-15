@@ -873,6 +873,7 @@ attribute `@limits(heap = N unit, stack = N unit)` with units `B`, `KiB`, `MiB`.
 | `b.truncate(n)`, `b.clear()` | `Unit` (truncate to `min(n, len)`) | |
 | `b.swap(i, j)` | `Unit`: exchanges elements `i` and `j` (`i` checked first, then `j`; then the block is made unique). The elements move: no reference count changes for heap elements (`SliceOp.bufSwap`, every backend and the Lean model; 2026-11-15) | `index out of bounds` |
 | `a.swapWith(i, b, j)` | `Unit`: exchanges `a[i]` and `b[j]` of two buffers of one type with different roots (`b` writable; one root is rejected, use `swap`); `i < a.len` checked first, then `j < b.len`, then both blocks made unique (`a` first). A move, as `swap` (`SliceOp.bufSwap` with two places, every backend and the Lean model; 2026-11-16) | `index out of bounds` |
+| `b.resizeUninit(n, fill)` (unsafe code only, §11.4) | `Unit`: `resize(n, fill)` in the reference semantics (interpreter, Lean model, kernel); compiled code (C, wasm, JS) leaves the added slots unfilled when `T` holds no heap values, so their contents are unspecified until written. A `T` holding heap values is always filled: every slot is dropped with the buffer, so it must hold a value (`SliceOp.bufResizeUninit`; 2026-11-16, `tests/cases/unsafe_resize_uninit`) | `out of memory` |
 | `b.copyRange(off, n)` | `Buf<T>?` (`None` if out of range) | `out of memory` |
 | `b.share()` | a second reference to the same contents | |
 | `b.toArray()`, `a.toBuf()` | `Array<T, N>?` with `N` taken from the expected type (an annotation or parameter; a builtin rule, since §3.2 has no constant type parameters), `Buf<T>` | `out of memory` (toBuf) |
@@ -1331,6 +1332,26 @@ capacity `⌈32 / esz⌉`. `Buf<P>` for a 24-byte record is an array of 24-byte 
   (`clv$eshare$i`); growth of a unique block moves the elements (the old block is freed
   without dropping them). Every `&mut` view of §2.3 goes through `reserve`, so a write to one
   reference never shows through another, at any nesting depth.
+- **Copy-on-write facts** (the optimized pipeline, `Lower`, 2026-11-16). After a write to a
+  `Buf` place (a variable and record fields: `b`, `this.ctrl`) has made its block unique,
+  the block stays unique (or empty: `reserve(h, 0)` of an empty block is the block itself)
+  until something may take a second reference or put another block in the cell: a read of
+  the place or of an enclosing record as a value, `share()`, an assignment of it or of an
+  enclosing place, a new binding of the name, or a call that may do one of these. Later
+  writes in the same function (`b[i] = v`, `swap`, a writable view) skip the check. Each
+  statement first forgets what it may kill anywhere inside it and adds no fact on those
+  places; code that runs conditionally, repeatedly or elsewhere (branch arms, loop bodies)
+  keeps only the facts it had on entry, so a fact reaches a loop body only from the loop's
+  entry, where the body cannot kill it. A call uses the callee's summary (`CowSum`): the
+  parameter places it may kill (every fact when it is unknown: an `extern`, a recursive
+  call, a `suspend` function or unsafe code) and the `&mut` places it leaves unique at every
+  return (a `HashMap` insertion now checks `ctrl` once, in `setCtrl`, and `ents` once). The
+  reference interpreter keeps every check, so the differential tests compare the two
+  (`tests/cases/heap_cow_facts`: shares between writes, through calls, callees, record
+  copies, loops, branches, shadowing, lambdas, nested buffers, an empty shared block).
+  Like the loop length facts of §6.4 this is an argument Lower makes, tested, not proved.
+  The check of a write that keeps the length is `rc == 1` alone (`uniqueH`: a block's
+  length never exceeds its capacity).
 
 **Map of any value** (`Core/MapGen.lean`). A value of a type the tree does not store inline
 (anything but `U8`..`U64` and `Bool`: records, enums, `U128`, signed integers, floats, heap
@@ -5655,6 +5676,13 @@ modeled.
   `free`, a second holder, minting outside unsafe code, `store` through `&Perm`, `RawPtr` at
   an export, a secret offset).
 
+- `b.resizeUninit(n, fill)` (2026-11-16, §2.2): a `Buf` operation of unsafe code only
+  (`` `resizeUninit` leaves slots unfilled: use it in `unsafe { .. }` ``), `resize` in the
+  reference semantics, the added slots unfilled in compiled code when the elements hold no
+  heap values. Restricted that way because a slot of a heap element type is dropped with
+  the buffer and must hold a value. Used by `HashMap.fillSlots` (§17.11).
+  `tests/cases/unsafe_resize_uninit`, `err_unsafe_resize_uninit`.
+
 **Not built:** the Lean model of unsafe code (U2's memory model is not wired to the
 emitter: a program with unsafe code reports `skip: unsafe code` in the Lean column); Lower
 calling `lib/std/unsafe_buf.clv` instead of the Flow helpers of `Clever/Flow/Heap.lean` (the
@@ -6899,6 +6927,12 @@ generation, not the algorithm:
   entries (16 bytes each for `U64` → `U64`) before use; hashbrown writes only the control
   bytes. An unsafe `Buf.reserveUninit` with a written-before-read discipline (§11.4) would
   remove that traffic.
+
+Two of these are done (2026-11-16): the copy-on-write facts of §2.13 leave one check per
+buffer per insertion (`ctrl` in `setCtrl`, `ents` at the entry), and `fillSlots` grows
+`ents` with `unsafe { resizeUninit(n, f) }` (§2.2), which compiled code does not fill when
+the entries hold no heap values (only slots with a tag control byte are read, and each is
+written when it gets its tag; entries holding heap values are still filled with shares).
 
 **Compiler changes made for this section** (each with its tests, all targets):
 
