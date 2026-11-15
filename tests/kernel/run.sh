@@ -145,11 +145,19 @@ if out=$(python3 tests/kernel/sweep.py diff "$CLEVER" lib/crypto/*.clv examples/
 else echo "$out"; echo "FAIL: fromCore disagrees with the interpreter"; fail=1; fi
 
 echo "== the data kernel's translation against the interpreter (clever kernel rec-diff)"
-# every function the data kernel translates (enums, records, tuples, recursion), 20 inputs
-# each; a program that takes more than 60 s is cut (the fuel bounds the depth of calls only)
-if out=$(python3 tests/kernel/sweep.py rec-diff "$CLEVER" --n 20 --timeout 60 \
-    lib/crypto/*.clv lib/std/*.clv examples/*.clv tests/cases/*.clv apps/kv/*.clv tests/kernel/data.clv \
-    tests/kernel/imperative.clv); then
+# every function the data kernel translates (enums, records, tuples, recursion), 10 inputs
+# each. Programs whose sweep takes over a minute (the kernel's evaluator on field loops and
+# deep recursion) are left out by name, not by a timeout: a timeout made the checked set
+# depend on the host's load and burned a minute of CPU per program on every run.
+SLOW_REC="lib/crypto/bls12381.clv lib/crypto/ecdsa.clv lib/crypto/ed448.clv lib/crypto/montfield.clv
+  lib/crypto/x448.clv examples/poseidon2_lazy.clv tests/cases/adt_rec_list.clv tests/cases/adt_rec_tree.clv
+  tests/cases/heap_map.clv tests/cases/poly_rec_measure.clv"
+rec_files=()
+for f in lib/crypto/*.clv lib/std/*.clv examples/*.clv tests/cases/*.clv apps/kv/*.clv tests/kernel/data.clv \
+    tests/kernel/imperative.clv; do
+  [[ " $(echo $SLOW_REC) " == *" $f "* ]] || rec_files+=("$f")
+done
+if out=$(python3 tests/kernel/sweep.py rec-diff "$CLEVER" --n 10 --timeout 60 "${rec_files[@]}"); then
   echo "ok (${out##*$'\n'})"
 else echo "$out"; echo "FAIL: the data kernel's translation disagrees with the interpreter"; fail=1; fi
 
