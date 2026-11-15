@@ -417,35 +417,29 @@ fun <K, V> HashMap<K, V>.keyAt(&this, s: U64): K = this.ents[s].k
 
 fun <K, V> HashMap<K, V>.valueAt(&this, s: U64): V = this.ents[s].v
 
-// `f` on every (key, value), in slot order.
+// `f` on every (key, value), in slot order: group by group, the full slots of each from its
+// control word.
 fun <K, V> HashMap<K, V>.forEach(&this, f: (&K, &V) -> Unit) {
-  val n = this.slotCount()
-  var s = this.nextFull(0u64)
-  while (s < n) decreases (n - s) {
-    f(this.ents[s].k, this.ents[s].v)
-    s = this.nextFull(s + 1u64)
+  val groups = if (this.ctrl.len <= HT_HDR) { 0u64 } else { this.ctrl[HT_GROUPS] }
+  for (g in 0u64 until groups) {
+    var m = matchFull(this.ctrl[HT_HDR +% g])
+    while (m != 0u64) decreases (m) {
+      val s = (g << 3) +% lowestSlot(m)
+      f(this.ents[s].k, this.ents[s].v)
+      m = m & (m -% 1u64)
+    }
   }
 }
 
 fun <K, V> HashMap<K, V>.keyList(&this): Buf<K> {
   var b = Buf<K>.withCapacity(this.len())
-  val n = this.slotCount()
-  var s = this.nextFull(0u64)
-  while (s < n) decreases (n - s) {
-    b.push(this.ents[s].k)
-    s = this.nextFull(s + 1u64)
-  }
+  this.forEach { k, v -> b.push(k) }
   b
 }
 
 fun <K, V> HashMap<K, V>.valueList(&this): Buf<V> {
   var b = Buf<V>.withCapacity(this.len())
-  val n = this.slotCount()
-  var s = this.nextFull(0u64)
-  while (s < n) decreases (n - s) {
-    b.push(this.ents[s].v)
-    s = this.nextFull(s + 1u64)
-  }
+  this.forEach { k, v -> b.push(v) }
   b
 }
 
