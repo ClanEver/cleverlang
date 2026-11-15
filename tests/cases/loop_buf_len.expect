@@ -1,0 +1,30 @@
+>>> stable 0 0
+0
+>>> stable 1 0
+4000140
+>>> stable 10 0
+9820968629222025
+>>> stable 10 3
+9514092877427769
+>>> stable 10 10
+9514063015651555
+>>> stable 10 11
+9514063015651555
+>>> stable 300 7
+11781540980493920618
+>>> shrinking 5 9 0
+85
+>>> shrinking 5 0 0
+trap: index out of bounds
+>>> shrinking 5 1 0
+trap: index out of bounds
+>>> shrinking 5 3 0
+trap: index out of bounds
+>>> shrinking 5 3 1
+trap: index out of bounds
+>>> shrinking 5 3 2
+trap: index out of bounds
+>>> shrinking 5 0 2
+trap: index out of bounds
+>>> shrinking 0 0 0
+0

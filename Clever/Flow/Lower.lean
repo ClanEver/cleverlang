@@ -136,6 +136,13 @@ structure Ctx where
   here does not check its count again (that check would store the handle from several
   threads at once, SPEC-v3 §2.3). -/
   parUniqueBufs : Bool := false
+  /-- With `assumes`: the `Buf` variables whose length no code of an enclosing loop (or of
+  the function's body, for a parameter) can change (`stableBufs`), each with its length
+  loaded at that loop's entry in ghost code. Every load of such a variable's length inside
+  is followed by the ghost `assume(len == bound)`, so a `b[i]` under
+  `for (i in lo until b.len)` or `while (i < b.len)`, or one a `requires … <= b.len` bounds,
+  loses its bounds check. The ghost code is gone before C, wasm or JS is emitted. -/
+  stableLens : List (String × Operand) := []
   /-- The data segment of each `Bytes` literal, by contents (SPEC-v3 §2.3: immortal). -/
   lits : List (List Nat × String) := []
   /-- The heap enums and cell types of the module, numbered (`Flow/HeapEnum.lean`). -/
@@ -646,6 +653,40 @@ def reserveH (h : Operand) (need : Operand) (t : Ty) : M Operand := do
   emit (.ite ok [.mov d h] slow)
   pure (.local d)
 
+/-- The block `h` of the `Buf` in `cell`, made unique for a write that keeps its length
+(`b.swap`): `reserve(h, len)` (which copies a shared block) unless its count is 1. The
+capacity test of `reserveH` is left out (a block's length never exceeds its capacity), and
+the cell is stored only when the block changed. -/
+def uniqueH (cell : Addr) (h : Operand) (len : Operand) (t : Ty) : M Operand := do
+  let esz ← elemSize t
+  let rc ← fresh (.bv .w64) "rc"
+  emit (.load rc .w64 { base := h, offset := Heap.offRc })
+  let uniq ← bin .eq .w64 (.local rc) (.imm .w64 1) "uniq"
+  let d ← fresh .ptr "hd" (mutable := true)
+  let mut slow : List Inst :=
+    [.call .direct [d] Heap.reserveFn [h, len, .imm .w64 esz, .imm .w64 (Heap.minCap esz)]]
+  if (← read).env.holdsHeap t then
+    -- a copy of the shared block shares its heap elements (as in `reserveH`)
+    let bt := Ty.buf t
+    let i := (← read).heapTb.idx bt
+    slow := slow ++ [.call .direct [] (HeapEnum.eshareName i) [.local d, .imm .w64 0, len]]
+  slow := slow ++ [.store .w64 cell (.local d)]
+  emit (.ite uniq [.mov d h] slow)
+  pure (.local d)
+
+/-- The words a `b.swap` exchanges an element of `n` bytes in: 8 bytes at a time, then 4, 2
+and 1 for the rest, as (offset, width). -/
+def swapChunks (n : Nat) : List (Nat × W) :=
+  let w8 := (List.range (n / 8)).map fun k => (8 * k, W.w64)
+  let r := n % 8
+  let o := n - r
+  let w4 := if r ≥ 4 then [(o, W.w32)] else []
+  let o2 := o + (if r ≥ 4 then 4 else 0)
+  let r2 := r % 4
+  let w2 := if r2 ≥ 2 then [(o2, W.w16)] else []
+  let w1 := if r2 % 2 == 1 then [(o2 + (if r2 ≥ 2 then 2 else 0), W.w8)] else []
+  w8 ++ w4 ++ w2 ++ w1
+
 /-- `alloc(cap, len)` for elements of type `t`. -/
 def allocH (cap len : Operand) (t : Ty) : M Operand := do
   let d ← fresh .ptr "hd"
@@ -657,6 +698,21 @@ def lenOf (h : Operand) : M Operand := do
   let d ← fresh (.bv .w64) "blen"
   emit (.load d .w64 { base := h, offset := Heap.offLen })
   pure (.local d)
+
+/-- After a load `len` of the length of `Buf` place `p`: inside a loop that keeps the
+length of `p` (`Ctx.stableLens`), the length is the one loaded at the loop's entry. -/
+def assumeStableLen (p : Core.Place) (len : Operand) : M Unit := do
+  let .var _ n _ := p | return
+  unless (← read).assumes do return
+  let some b := (← read).stableLens.lookup n | return
+  if b == len then return
+  -- ghost code (SPEC-v2 §1.3): read by the fact engines, deleted before code is emitted
+  let lbl ← newLabel "ghost$len"
+  let (_, code) ← collect do
+    let d ← fresh (.bv .w1) "samelen"
+    emit (.bin d .eq .w64 len b)
+    emit (.assume (.local d) s!"ghost: `{n}.len` unchanged in the loop")
+  emit (.block lbl code)
 
 /-- The `Buf` places whose chunks the loop `ParOutline` leaves for `par for (i, c in
 X.chunks(n))` passes as `&mut` slices, in argument order. -/
@@ -708,6 +764,86 @@ def parRegion (count : Operand) (idxName : String) (body0 : Operand → M Unit) 
   modify fun s => { s with prologue := s.prologue.push (.alloca ctx t.size 16) }
   (t.pack (.local ctx)).forM emit
   emit (.par name (.local ctx) count)
+
+/-! ### Loops that keep a `Buf`'s length
+
+A `Buf` variable's length changes only by `push`, `pushLe…`/`pushBe…`, `append`,
+`resize`, `truncate`/`clear` on the variable itself, by an assignment of the whole variable,
+or by passing the variable as `&mut` to a call (Core has no other way to write a variable;
+`b[i] = v`, `b.swap(i, j)` and a write through `&mut b[i]` or `b.sub(..)` keep its length,
+and copy-on-write copies keep the length). Unsafe code is excluded altogether. A loop whose
+condition, bounds and body do none of these to `b` sees one length of `b` from its entry to
+its exit. -/
+
+/-- Does `op` change the length of its first place? -/
+def lenOp : Core.SliceOp → Bool
+  | .bufPush | .bufPushInt .. | .bufAppend | .bufResize | .bufTruncate => true
+  | _ => false
+
+/-- The `Buf` variables a place names: itself, or the base of an element or a view of it. -/
+partial def bufVarsP : Core.Place → List (String × Ty × Core.BorrowMode)
+  | .var t n m => if t.isBuf then [(n, t, m)] else []
+  | .index _ _ b _ _ | .field _ b .. | .variantField _ b _ _ | .sub _ _ b _ _ _
+  | .records _ _ b _ _ _ => bufVarsP b
+  | .const .. => []
+
+/-- What a loop does to variables: the places it names, the variables whose length it may
+change, the names it binds, and whether it contains unsafe code. -/
+structure LenScan where
+  places : List Core.Place := []
+  changed : List String := []
+  binds : List String := []
+  raw : Bool := false
+
+/-- The statement-level part of the scan (assignment targets, bound names, chunk sources),
+through nested loop bodies; expressions are scanned by `lenScanE`. -/
+partial def lenScanStmts (acc : LenScan) (ss : List Core.Stmt) : LenScan :=
+  ss.foldl (fun acc s => match s with
+    | .assign _ p _ =>
+      let acc := { acc with places := p :: acc.places }
+      match p with
+      | .var _ m _ => { acc with changed := m :: acc.changed }
+      | _ => acc
+    | .let _ m .. => { acc with binds := m :: acc.binds }
+    | .letTuple _ ns _ => { acc with binds := ns.filterMap (·.1) ++ acc.binds }
+    | .forRange _ v _ _ _ b => lenScanStmts { acc with binds := v :: acc.binds } b
+    | .forChunks _ _ idx srcs b =>
+      let acc := srcs.foldl (fun acc (Core.ChunkBind.mk n src _ _ _) =>
+        { acc with places := src :: acc.places, binds := n :: acc.binds }) acc
+      lenScanStmts { acc with binds := idx :: acc.binds } b
+    | .while _ _ _ b => lenScanStmts acc b
+    | _ => acc) acc
+
+/-- The expression-level part of the scan, for one node (`Core.foldStmt` visits them all). -/
+partial def lenScanE (acc : LenScan) (e : Core.Expr) : LenScan :=
+  match e with
+  | .sliceOp _ _ op ps _ _ =>
+    let acc := { acc with places := ps ++ acc.places, raw := acc.raw || op.isRaw }
+    match lenOp op, ps with
+    | true, .var _ m _ :: _ => { acc with changed := m :: acc.changed }
+    | _, _ => acc
+  | .ofPlace _ p => { acc with places := p :: acc.places }
+  | .call _ _ _ args => args.foldl (fun acc a => match a with
+      | .ref p => { acc with places := p :: acc.places }
+      | .refMut p =>
+        let acc := { acc with places := p :: acc.places }
+        match p with
+        | .var _ m _ => { acc with changed := m :: acc.changed }
+        | _ => acc
+      | _ => acc) acc
+  | .block _ ss _ => lenScanStmts acc ss
+  | _ => acc
+
+/-- The `Buf` variables the loop statement `s` reads or indexes whose length nothing in
+`s` (its bounds or condition and measure, and its body) can change. -/
+def stableBufs (s : Core.Stmt) : List (String × Ty × Core.BorrowMode) := Id.run do
+  let sc := Core.foldStmt lenScanE (lenScanStmts {} [s]) s
+  if sc.raw then return []
+  let mut out : List (String × Ty × Core.BorrowMode) := []
+  for (n, t, m) in sc.places.flatMap bufVarsP do
+    if sc.changed.contains n || sc.binds.contains n || out.any (·.1 == n) then continue
+    out := out ++ [(n, t, m)]
+  return out
 
 mutual
 /-- Can evaluating `e` write a local slot? (`false` is conservative: calls and blocks.) -/
@@ -1263,7 +1399,9 @@ partial def slicePlace (p : Core.Place) (write : Bool := false) : M (Addr × Ope
           emit (.store .w64 cell h')
           pure h'
         else pure h
-      pure ({ base := h, offset := Heap.offData }, ← lenOf h)
+      let len ← lenOf h
+      assumeStableLen p len
+      pure ({ base := h, offset := Heap.offData }, len)
     | t => fail s!"slice place of type {t}"
 
 /-- The operations of unsafe code on `RawPtr` (SPEC-v3 §11.4): heap blocks, loads and stores
@@ -1602,6 +1740,41 @@ partial def bufOp (ty : Ty) (op : Core.SliceOp) (places : List Core.Place) (args
       emit (.store .w64 { base := h', offset := Heap.offLen } k)
       heapRange false h' k len et
     emit (.ite shrink sb [])
+    pure none
+  | .bufSwap, [p], [i, j] =>
+    -- both indices checked against the length (`i` first), then the block made unique, then
+    -- the two elements exchanged as bytes: a move, no reference count changes (§2.13)
+    let et ← elemOf p.ty
+    let ops ← scalars [i, j]
+    let iv ← stabilize (← need (ops.getD 0 none))
+    let jv ← stabilize (← need (ops.getD 1 none))
+    let cell ← cellOf p
+    let h ← cellHandle cell
+    let len ← lenOf h
+    assumeStableLen p len
+    let ci ← bin .uge .w64 iv len "oob"
+    trapIf ci .outOfBounds
+    let cj ← bin .uge .w64 jv len "oob"
+    trapIf cj .outOfBounds
+    let h ← uniqueH cell h len et
+    let n ← sizeOf et
+    if n > 0 then
+      let ai ← elemAddr h iv et
+      let aj ← elemAddr h jv et
+      if et.isAggregate then
+        -- word by word, both words loaded before either is stored (`i = j` is a no-op)
+        for (off, w) in swapChunks n do
+          let x ← fresh (.bv w) "swx"
+          let y ← fresh (.bv w) "swy"
+          emit (.load x w (addOffset ai off))
+          emit (.load y w (addOffset aj off))
+          emit (.store w (addOffset ai off) (.local y))
+          emit (.store w (addOffset aj off) (.local x))
+      else
+        let x ← loadTy et ai
+        let y ← loadTy et aj
+        storeTy et ai y
+        storeTy et aj x
     pure none
   | .bufOfSlice, [p], [] =>
     let et ← elemOf ty
@@ -2313,6 +2486,38 @@ partial def stmt (s : Core.Stmt) : M Unit := do
   else atSite s.pos text (stmt1 s)
 
 partial def stmt1 (s : Core.Stmt) : M Unit := do
+  -- a loop that keeps the length of some `Buf` variables (`stableBufs`): their lengths
+  -- loaded at its entry, for `assumeStableLen` (the optimized pipeline only)
+  let loopOf : Option (List Core.Stmt) := match s with
+    | .forRange _ _ _ _ _ b | .while _ _ _ b => some b
+    | _ => none
+  if let some body := loopOf then
+    if (← read).assumes && !Core.ParOutline.isParBody body then
+      let bounds ← stableBounds s
+      if !bounds.isEmpty then
+        return ← withReader (fun c => { c with stableLens := bounds ++ c.stableLens }) (stmtLower s)
+  stmtLower s
+
+/-- The lengths, loaded here, of the `Buf` variables in scope that `s` keeps
+(`stableBufs`) and no enclosing loop has loaded already. -/
+partial def stableBounds (s : Core.Stmt) : M (List (String × Operand)) := do
+  let mut bounds : List (String × Operand) := []
+  for (n, t, m) in stableBufs s do
+    let some (.mem _) := (← get).vars[n]? | continue
+    if (← read).stableLens.any (·.1 == n) then continue
+    -- ghost code, like the `assume`s that use it (`assumeStableLen`)
+    let lbl ← newLabel "ghost$len"
+    let wasGhost := (← get).ghost
+    let (len, code) ← collect do
+      modify fun s => { s with ghost := true }
+      let (_, len) ← slicePlace (.var t n m)
+      modify fun s => { s with ghost := wasGhost }
+      pure len
+    emit (.block lbl code)
+    bounds := bounds ++ [(n, len)]
+  return bounds
+
+partial def stmtLower (s : Core.Stmt) : M Unit := do
   match s with
   | .let _ name ty mutable init =>
     if ty.isUnit then
@@ -2673,6 +2878,8 @@ def lowerFunc (ctx : Ctx) (f : Core.Func) (name : String) (part : Part) (exporte
       | _ => fail s!"parameter {p.name}: unsupported type {p.ty}"
     match part with
     | .body b =>
+      -- the `Buf` parameters whose length the body never changes: one length for the whole
+      -- body (`assumeStableLen`), so a `requires` on it reaches every loop
       -- §6.4 item 2: every path into `f$impl` passed the checks (or a discharged copy), so
       -- the body may assume the usable `requires` conjuncts. Sound without any proof.
       if (← read).assumes then
@@ -2685,49 +2892,53 @@ def lowerFunc (ctx : Ctx) (f : Core.Func) (name : String) (part : Part) (exporte
           | _ => none
         for r in f.requires do
           let _ ← assumeConjunct var len r.clause s!"requires {r.text}"
-        -- SPEC-v3 §1.2: a value class's invariant holds of every value of it (each one is
-        -- built by `C$new` or checked at the boundary): for a parameter that is not `&mut`,
-        -- its field is loaded once and the class's `requires`, over that local, is ghost code
-        for q in f.params do
-          let .record rn := q.ty | continue
-          if q.mode == .refMut then continue
-          let some nf := (← read).funcs[rn ++ "$new"]? | continue
-          let [fp] := nf.params | continue
-          if nf.requires.isEmpty then continue
-          let some (.mem ptr) := (← get).vars[q.name]? | continue
-          let v ← loadTy fp.ty (addOffset { base := ptr } (← fieldOff rn 0))
-          let some v := v | continue
-          let saved := (← get).vars
-          let savedVc := (← get).vcFields
-          bindVar fp.name (.val (some v))
-          for r in nf.requires do
+      -- (after those `assume`s: the translation validator matches them first)
+      let fb ← if (← read).assumes then stableBounds (.expr {} b) else pure []
+      withReader (fun c => { c with stableLens := fb ++ c.stableLens }) do
+        if (← read).assumes then
+          -- SPEC-v3 §1.2: a value class's invariant holds of every value of it (each one is
+          -- built by `C$new` or checked at the boundary): for a parameter that is not `&mut`,
+          -- its field is loaded once and the class's `requires`, over that local, is ghost code
+          for q in f.params do
+            let .record rn := q.ty | continue
+            if q.mode == .refMut then continue
+            let some nf := (← read).funcs[rn ++ "$new"]? | continue
+            let [fp] := nf.params | continue
+            if nf.requires.isEmpty then continue
+            let some (.mem ptr) := (← get).vars[q.name]? | continue
+            let v ← loadTy fp.ty (addOffset { base := ptr } (← fieldOff rn 0))
+            let some v := v | continue
+            let saved := (← get).vars
+            let savedVc := (← get).vcFields
+            bindVar fp.name (.val (some v))
+            for r in nf.requires do
+              for c in conjuncts r.clause do
+                let lbl ← newLabel "ghost$"
+                let (_, code) ← collect do
+                  modify fun s => { s with ghost := true }
+                  let g ← scalar c
+                  modify fun s => { s with ghost := false }
+                  if let some g := g then emit (.assume g s!"ghost invariant {rn}: {r.text}")
+                emit (.block lbl code)
+            modify fun s => { s with vars := saved, vcFields := savedVc.insert q.name v }
+          -- SPEC-v2 §1.3: every conjunct, lowered as the wrapper lowers it, as ghost code in
+          -- a `ghost$` block that the optimizer reads and then deletes (no code is emitted)
+          for r in f.requires do
             for c in conjuncts r.clause do
               let lbl ← newLabel "ghost$"
               let (_, code) ← collect do
                 modify fun s => { s with ghost := true }
-                let g ← scalar c
+                let v ← scalar c
                 modify fun s => { s with ghost := false }
-                if let some g := g then emit (.assume g s!"ghost invariant {rn}: {r.text}")
+                if let some v := v then emit (.assume v s!"ghost requires {r.text}")
               emit (.block lbl code)
-          modify fun s => { s with vars := saved, vcFields := savedVc.insert q.name v }
-        -- SPEC-v2 §1.3: every conjunct, lowered as the wrapper lowers it, as ghost code in
-        -- a `ghost$` block that the optimizer reads and then deletes (no code is emitted)
-        for r in f.requires do
-          for c in conjuncts r.clause do
-            let lbl ← newLabel "ghost$"
-            let (_, code) ← collect do
-              modify fun s => { s with ghost := true }
-              let v ← scalar c
-              modify fun s => { s with ghost := false }
-              if let some v := v then emit (.assume v s!"ghost requires {r.text}")
-            emit (.block lbl code)
-      if f.recGroup.isEmpty then retE b
-      else
-        -- SPEC-v3 §3.7: the caller's measure, compared at every call into the group
-        let ms ← f.decreases.mapM fun m => do
-          let v ← need (← scalar m)
-          pure (← stabilize v, ← wOfTy m.ty)
-        withReader ({ · with recGroup := f.recGroup, measure := ms }) (retE b)
+        if f.recGroup.isEmpty then retE b
+        else
+          -- SPEC-v3 §3.7: the caller's measure, compared at every call into the group
+          let ms ← f.decreases.mapM fun m => do
+            let v ← need (← scalar m)
+            pure (← stabilize v, ← wOfTy m.ty)
+          withReader ({ · with recGroup := f.recGroup, measure := ms }) (retE b)
     | .wrapper target kind =>
       -- an export first checks the enums the host passed (SPEC-v3 §1.3)
       if exported then

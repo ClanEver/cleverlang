@@ -609,6 +609,18 @@ to `clever lean`):
 4. `Optimize` folds guards with the fact set (§6.5) and interval analysis. A `requires`
    guard that folds is a **discharged precondition**; any other guard that folds is a
    removed check. Both are logged with their justification.
+5. **Loops that keep a `Buf`'s length** (2026-11-15, `Lower.stableBufs`). A `Buf` variable's
+   length changes only by `push`/`pushLe…`/`pushBe…`/`append`/`resize`/`truncate`/`clear`
+   on the variable itself, an assignment of the whole variable, or passing it as `&mut` to a
+   call (element writes, `swap`, `&mut b[i]`, `b.sub(..)` and copy-on-write keep it). For a
+   loop (its bounds or condition and measure, and its body) that does none of these to `b`,
+   and has no unsafe code, Lower loads `b.len` once at the loop's entry and asserts after
+   every load of `b.len` inside that it equals that value; for a parameter the body never
+   resizes, the same holds over the whole body (so a `requires … <= b.len` reaches the
+   loops). Both are ghost code (SPEC-v2 §1.3): the fact engines read them, and they are
+   deleted before C, wasm or JS is emitted, so no code is added. `b[i]` under
+   `for (i in lo until b.len)` or `while (i < b.len)` then needs no bounds check
+   (`tests/cases/loop_buf_len`, pinned in `tests/perf/expect/checks.toml`).
 
 The interpreter stays total: when it runs optimized Flow (`clever run --target c
 [--use-proofs M]`), a false `assume` is an error, not a trap. That run is part of the test

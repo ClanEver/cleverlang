@@ -1549,6 +1549,19 @@ partial def sliceOpE (cx : Ctx) (t : CTy) (op : SliceOp) (pls : List Place) (arg
     let (d, _) ← listElem b.ty
     assignPlace cx pl ⟨.call (← takeFn d) (pairTm b.tm (← idx64 x)), b.ty⟩
     pure unitT
+  | .bufSwap, [pl], [i, j] =>
+    let b ← place cx pl
+    let iv ← expr cx i
+    let jv ← expr cx j
+    let (d, E) ← listElem b.ty
+    let ii ← idx64 iv
+    let jj ← idx64 jv
+    -- `get` traps past the end: `i` first, then `j`, as the operation checks them
+    let x := Tm.call (← getFn d E) (pairTm b.tm ii)
+    let y := Tm.call (← getFn d E) (pairTm b.tm jj)
+    let set1 := Tm.call (← setFn d E) (pairTm b.tm (pairTm ii y))
+    assignPlace cx pl ⟨.call (← setFn d E) (pairTm set1 (pairTm jj x)), b.ty⟩
+    pure unitT
   | _, _, _ => refuse s!"the slice operation {repr op} (vectors, raw pointers and atomics are not translated)"
 
 /- The continuation-passing translation: `return`, `break`, loops, shared results

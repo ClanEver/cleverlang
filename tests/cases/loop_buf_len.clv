@@ -1,0 +1,65 @@
+// A loop that does not change a `Buf`'s length sees one length (Lower.stableBufs, SPEC-v1
+// §6.4): `b[i]` under `for (i in lo until b.len)`, under `while (i < b.len)`, or in a function
+// whose `requires` bounds the index by the length of a parameter it never resizes, needs no
+// bounds check, also when the loop writes elements or swaps them (tests/perf/expect pins the
+// trap sites left). A loop that may shrink or replace the buffer keeps its checks, and they
+// fire: through `truncate`, an `&mut` call and an assignment.
+
+fun filled(n: U64): Buf<U64> {
+  var b = Buf<U64>()
+  for (i in 0u64 until n) { b.push(i *% 7u64 +% 3u64) }
+  b
+}
+
+fun sumFrom(b: &Buf<U64>, lo: U64): U64 {
+  var s = 0u64
+  for (i in lo until b.len) { s = s +% b[i] }
+  s
+}
+
+fun bump(b: &mut Buf<U64>) {
+  for (i in 0u64 until b.len) { b[i] = b[i] +% 1u64 }
+}
+
+fun rotate(b: &mut Buf<U64>) {
+  for (i in 1u64 until b.len) { b.swap(i - 1u64, i) }
+}
+
+fun sumWhile(b: &Buf<U64>): U64 {
+  var s = 0u64
+  var i = 0u64
+  while (i < b.len) decreases (b.len - i) {
+    s = s *% 31u64 +% b[i]
+    i = i + 1u64
+  }
+  s
+}
+
+fun sumRange(b: &Buf<U64>, lo: U64, hi: U64): U64 requires lo <= hi && hi <= b.len {
+  var s = 0u64
+  for (i in lo until hi) { s = s *% 31u64 +% b[i] }
+  s
+}
+
+export fun stable(n: U64, lo: U64): U64 {
+  var b = filled(n)
+  bump(b)
+  rotate(b)
+  val h = if (lo <= b.len) { sumRange(b, lo, b.len) } else { 0u64 }
+  sumFrom(b, lo) *% 1000003u64 +% sumWhile(b) *% 31u64 +% h
+}
+
+fun cut(b: &mut Buf<U64>) { b.truncate(1u64) }
+
+// the length changes inside the loop: the checks stay and trap at index k (past the new end)
+export fun shrinking(n: U64, k: U64, how: U64): U64 {
+  var b = filled(n)
+  var s = 0u64
+  for (i in 0u64 until b.len) {
+    if (i == k) {
+      if (how == 0u64) { b.truncate(1u64) } else if (how == 1u64) { cut(b) } else { b = filled(1u64) }
+    }
+    s = s +% b[i]
+  }
+  s
+}

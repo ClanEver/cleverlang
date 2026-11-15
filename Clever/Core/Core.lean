@@ -341,6 +341,11 @@ inductive SliceOp where
   /-- `b.truncate(n)` (`b.clear()` is `truncate(0)`): places `[b]`, args `[n : U64]`; the
   length becomes `min(n, len)`. -/
   | bufTruncate
+  /-- `b.swap(i, j)`: places `[b]`, args `[i, j : U64]`; makes `b` unique (copy-on-write),
+  traps `outOfBounds` unless `i < len` and then unless `j < len`, and exchanges elements
+  `i` and `j`. The elements move: no reference count changes (SPEC-v3 §2.13), so permuting
+  a `Buf` of heap values (sorting it) costs no refcount traffic. -/
+  | bufSwap
   /-- `s.toBuf()`: places `[s]`, a slice or array place; a new `Buf` with a copy of its
   elements (capacity exactly the length). -/
   | bufOfSlice
@@ -370,7 +375,7 @@ inductive SliceOp where
 /-- Does the operation write its first place? -/
 def SliceOp.writes : SliceOp → Bool
   | .store .. | .copyFrom | .fill | .vstore .. => true
-  | .bufPush | .bufPushInt .. | .bufAppend | .bufResize | .bufTruncate => true
+  | .bufPush | .bufPushInt .. | .bufAppend | .bufResize | .bufTruncate | .bufSwap => true
   -- not a write of the place, but never pure: memory changes, or a new block each time
   | .rawAlloc | .rawFree | .rawStore => true
   | _ => false
@@ -388,13 +393,13 @@ def SliceOp.isAtomic : SliceOp → Bool
 /-- A `Buf` operation (SPEC-v3 §2.2)? -/
 def SliceOp.isBuf : SliceOp → Bool
   | .bufNew | .bufWithCap | .bufZeros | .bufLit _ | .bufShare | .bufPush | .bufPushInt ..
-  | .bufAppend | .bufResize | .bufTruncate | .bufOfSlice => true
+  | .bufAppend | .bufResize | .bufTruncate | .bufSwap | .bufOfSlice => true
   | _ => false
 
 /-- Does the operation allocate heap memory (or may it, when it grows)? -/
 def SliceOp.allocates : SliceOp → Bool
   | .bufWithCap | .bufZeros | .bufPush | .bufPushInt .. | .bufAppend | .bufResize
-  | .bufTruncate | .bufOfSlice | .rawAlloc => true
+  | .bufTruncate | .bufSwap | .bufOfSlice | .rawAlloc => true
   | _ => false
 
 mutual

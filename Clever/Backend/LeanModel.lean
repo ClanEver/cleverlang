@@ -1227,6 +1227,20 @@ partial def compileExpr2 (fc : FCtx) : Expr → CM CE
       pure { lines := cn.lines ++ pl ++
                [.line s!"{root} := {setPath fc.env root path s!"({cur}.extract 0 {cn.term}.toNat)"}"],
              term := "()" }
+    | .bufSwap, [p], [i, j] =>
+      -- `b.swap(i, j)`: both indices checked (i first), then the two elements exchanged
+      let ci ← compileExpr fc i
+      let cj ← compileExpr fc j
+      let (lines, ts) ← seqCEs [ci, cj]
+      let (it, jt, _) := pair2 ts
+      let (pl, root, path) ← compilePlace fc p
+      let cur := getPath fc.env root path
+      let ni := natOf i it
+      let nj := natOf j jt
+      pure { lines := lines ++ pl ++
+               [.line s!"chkIdx {ni} {cur}.size", .line s!"chkIdx {nj} {cur}.size",
+                .line s!"{root} := {setPath fc.env root path s!"(bufSwap {cur} {ni} {nj})"}"],
+             term := "()" }
     | .bufOfSlice, [p], [] =>
       let (pl, root, path) ← compilePlace fc p
       let some et := p.elemTy? | throw "LeanModel: toBuf of a non-slice"
@@ -2542,6 +2556,10 @@ def bufPushLe (a : Array UInt8) (k v : Nat) : Array UInt8 :=
 /-- `b.pushBe<8k>(v)`: the `k` big-endian bytes of `v`. -/
 def bufPushBe (a : Array UInt8) (k v : Nat) : Array UInt8 :=
   (List.range k).foldl (fun a i => a.push (UInt8.ofNat (v >>> (8 * (k - 1 - i))))) a
+
+/-- `b.swap(i, j)` (both in range). -/
+def bufSwap {α : Type} [Inhabited α] (a : Array α) (i j : Nat) : Array α :=
+  aset (aset a i (aidxU a j)) j (aidxU a i)
 
 /-- `b.resize(n, fill)`. -/
 def bufResize {α : Type} (a : Array α) (n : Nat) (x : α) : Array α :=

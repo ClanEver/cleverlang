@@ -69,3 +69,16 @@ kind  = "static"
 build = "clever c tests/cases/adt_vc_facts.clv"
 value = 9
 tolerance = 0
+
+# SPEC-v1 §6.4: a loop that does not change a `Buf` variable's length sees one length
+# (Lower.stableBufs, 2026-11-15): in tests/cases/loop_buf_len.clv the bounds checks of
+# `sumFrom` (`for (i in lo until b.len)`), `bump` (read and write of `b[i]`), `rotate` (the
+# two of `b.swap(i - 1, i)`), `sumWhile` (`while (i < b.len)`, and its measure's overflow
+# check) and `sumRange` (`requires hi <= b.len`, `for (i in lo until hi)`) go; the check of
+# `shrinking`, whose loop may truncate or replace the buffer, stays.
+[[expect]]
+name  = "loop length facts: loop_buf_len static trap sites"
+kind  = "static"
+build = "clever c tests/cases/loop_buf_len.clv"
+value = 12
+tolerance = 0

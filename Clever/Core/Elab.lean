@@ -1845,6 +1845,7 @@ def builtinMethod (h m : String) : Bool :=
   (h == "FastF32" && ["sqrt", "abs", "fma", "exact"].contains m) ||
   ((h == "Array" || h == "Bytes" || h == "Buf") &&
     (places.contains m || (sliceLoadStore? m).isSome || m.startsWith "push")) ||
+  ((h == "Bytes" || h == "Buf") && m == "swap") ||
   ((h == "Option" || h == "Result") &&
     ["isSome", "isNull", "isOk", "isErr", "ok", "unwrapOr"].contains m) ||
   (h == "String" && ["len", "utf8", "share", "compareTo", "codepoints"].contains m) ||
@@ -5971,8 +5972,17 @@ partial def bufPushInt? (m : String) : Option (Bool × Width) :=
 `pushLe…`/`pushBe…`) and `toBuf()` of a slice or array place; `none`: not one of them. -/
 partial def elabBufMethod (p : Pos) (recv : Syntax.Expr) (m : String) (args : List Syntax.Arg)
     (exp : Option Ty) : ElabM (Option Expr) := do
-  let names := ["push", "append", "resize", "truncate", "clear", "share", "toBuf"]
+  let names := ["push", "append", "resize", "truncate", "clear", "share", "toBuf", "swap"]
   unless names.contains m || (bufPushInt? m).isSome do return none
+  -- `swap` is also a method of `Atomic<T>` and may be a member or extension of other types:
+  -- only a `Buf` place is taken here
+  if m == "swap" then
+    let st ← get
+    let isBuf ← if ← isPlaceSyntax recv then
+        tryCatch (do pure (← elabPlaceExpr recv).1.ty.isBuf) (fun _ => pure false)
+      else pure false
+    set st
+    unless isBuf do return none
   let vals := args.map (·.value)
   if m == "toBuf" then
     unless ← isPlaceSyntax recv do
@@ -6064,6 +6074,13 @@ partial def elabBufMethod (p : Pos) (recv : Syntax.Expr) (m : String) (args : Li
     needWritable; arity 0 "b.clear()"
     expectTy p exp .unit
     pure (some (.sliceOp .unit p .bufTruncate [pl] [.lit .u64 0] false))
+  | "swap" =>
+    -- the elements move, no reference count changes (SPEC-v3 §2.13)
+    needWritable; arity 2 "b.swap(i, j)"
+    let i' ← elabExpr (vals.headD default) (some .u64)
+    let j' ← elabExpr (vals.getD 1 default) (some .u64)
+    expectTy p exp .unit
+    pure (some (.sliceOp .unit p .bufSwap [pl] [i', j'] true))
   | _ =>
     let some (be, w) := bufPushInt? m | throwAt p s!"unknown method `{m}`"
     needWritable; arity 1 s!"b.{m}(v)"

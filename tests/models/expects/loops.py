@@ -402,3 +402,40 @@ def register(m):
         ("nested", hinted_nested, [[0], [3], [M64 // 3 ** 12], [M64 // 3 ** 11]]),
         ("prefix", prefix, [[0], [2], [4], [5], [M64]]),
     ]
+
+    # loop_buf_len (Lower.stableBufs): the same values with the checks the source has
+    def lbl_filled(n):
+        return [(i * 7 + 3) & M64 for i in range(n)]
+
+    def lbl_stable(n, lo):
+        b = [(x + 1) & M64 for x in lbl_filled(n)]
+        for i in range(1, len(b)):
+            b[i - 1], b[i] = b[i], b[i - 1]
+        sf = 0
+        for i in range(lo, len(b)):
+            sf = (sf + b[i]) & M64
+        sw = 0
+        for x in b:
+            sw = (sw * 31 + x) & M64
+        h = 0
+        if lo <= len(b):
+            for i in range(lo, len(b)):
+                h = (h * 31 + b[i]) & M64
+        return (sf * 1000003 + sw * 31 + h) & M64
+
+    def lbl_shrinking(n, k, how):
+        b = lbl_filled(n)
+        s = 0
+        for i in range(len(b)):
+            if i == k:
+                b = b[:1] if how != 2 else lbl_filled(1)
+            if i >= len(b):
+                raise Trap(OOB)
+            s = (s + b[i]) & M64
+        return s
+
+    CASE["loop_buf_len"] = [
+        ("stable", lbl_stable, [[0, 0], [1, 0], [10, 0], [10, 3], [10, 10], [10, 11], [300, 7]]),
+        ("shrinking", lbl_shrinking, [[5, 9, 0], [5, 0, 0], [5, 1, 0], [5, 3, 0], [5, 3, 1],
+                                      [5, 3, 2], [5, 0, 2], [0, 0, 0]]),
+    ]

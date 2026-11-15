@@ -1,9 +1,9 @@
 build      program                  sha256:eaa43b325f00e6d815dba18765f2c46a7647d5436262d3de1cfdfdf725400ba8  (Core hash of the program, SPEC-v3 §6.4; `clever hash` per definition)
 target     route                    wasm-c (consensus route, SPEC-v3 §0.4: wasm32 C linked by clang/LLVM)
            limits                   heap 64 MiB (SPEC-v3 §2.5)
-proven     removed checks           136 (overflow 37, bounds 59, div 28, shift 12)
+proven     removed checks           137 (overflow 37, bounds 60, div 28, shift 12)
            legalization             11 rewrites with a lemma: mulhiU 32 via a 64-bit product, narrow compare, narrow masked op, narrow not, narrow unmasked op, pair add, pair bitwise, pair compare, pair lshr, pair mul, pair shl (the algorithm; its emission as Flow is tested)
-checked    trap sites               236 (overflow 199, precondition 4, div 4, bounds 28, out of memory 1)
+checked    trap sites               235 (overflow 199, precondition 4, div 4, bounds 27, out of memory 1)
            optimizer                186 of 186 functions: the output refines the input, checked at compile time (SPEC-v3 §6.12); inlining (in 186 of 186; the inliners emit a certificate), fold, prune, promote, zero fills, ghost code: validated (unproved checker, proven value rules); linear removals: validated (proven certificate checker)
 tested     passes                   Parser, Elab, Effects, Secrecy, Ownership, Moves, Lower, Optimize (loop expansion in Lower: not validated), Legalize, C printer (wasm32) (differential: interp, c, wasm, lean)
            legalization             7 rewrites without a lemma: narrow memory access (relaxed form), narrow width conversion, pair division (helper __clever_udivmod128), pair width conversion, primitive expansion, sign extension desugaring, signed 128-bit desugaring
@@ -69,8 +69,8 @@ function Ed448.decode  (lib/crypto/ed448.clv:2362)
 function ed448Reduce  (lib/crypto/ed448.clv:36)
   checks      remaining      bounds 1
 function ed448Verify  (lib/crypto/ed448.clv:47)
-  checks      remaining      overflow 1, bounds 1
-              removed        overflow (range) 1, bounds (loop) 2, overflow (linear (1 facts, certificate checked)) 1
+  checks      remaining      overflow 1
+              removed        overflow (range) 1, bounds (loop) 2, overflow (linear (1 facts, certificate checked)) 1, bounds (linear (4 facts, certificate checked)) 1
 function crypto::keccakXorLanes  (lib/crypto/ed448.clv:2428)
   checks      remaining      bounds 3
               removed        bounds (branch) 1
