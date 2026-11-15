@@ -4305,7 +4305,12 @@ checks that each `proof by` text is `lean:` or a known Clever tactic.
     (up to 9 elements, a third of the bytes from the RESP and glob syntax), small integers as
     well, compares the `&mut` outputs (`RunResult.mutated`), gives fuel 400 when 32 does not
     suffice for a function that loops, runs the interpreter with 2·10^7 steps and stops a
-    function after 4 s: SWEEP_NUMBERS. The sweep found two wrong translations, fixed: a
+    function after 4 s: over `lib/`, `examples/`, `tests/cases/`, `apps/kv/` and `tests/kernel/` (239 programs,
+    20 inputs each), **9,133 function translations, 160,542 calls, no mismatch** (before:
+    3,188 and 62,405); 102 refusals for size (counted per program), and 7 programs cut by the
+    sweep's 60 s timeout (the elliptic-curve libraries `bls12381`, `ecdsa`, `ed448`,
+    `montfield`, `x448`, whose field loops the evaluator runs slowly, and two recursion tests),
+    2026-11-15. The sweep found two wrong translations, fixed: a
     `while` measure that trapped on the first pass did not (the check short-circuits on
     `first`), and a record field typed `String` keyed a second datatype (an ill-typed
     signature). **A soundness fault of the data kernel's translation, fixed**: the fault the
