@@ -146,5 +146,133 @@ def register_paths(m):
     ]
 
 
+# ---- buffered I/O ------------------------------------------------------------------------
+
+
+def shown(b):
+    return bytes(b).decode("utf-8").replace("\n", "$")
+
+
+def b_records(b, delim):
+    # what the records are does not depend on how the stream or the buffer cut the bytes
+    out, cur = [], bytearray()
+    for x in b:
+        cur.append(x)
+        if x == delim:
+            out.append(bytes(cur))
+            cur = bytearray()
+    if cur:
+        out.append(bytes(cur))
+    return "".join(shown(r) + "|" for r in out)
+
+
+def b_reads(b, size, chunk, cap):
+    """BufReader.read: buffered bytes first; an empty buffer is refilled by one read of the
+    stream, except that a request of at least `cap` bytes reads the stream directly."""
+    pos, buf, out = 0, b"", []
+    cap = max(cap, 1)
+
+    def stream(n):
+        nonlocal pos
+        k = min(len(b) - pos, n)
+        if chunk:
+            k = min(k, chunk)
+        r = b[pos:pos + k]
+        pos += k
+        return r
+
+    for _ in range(len(b) + 1):
+        if not buf:
+            if size >= cap:
+                n = len(stream(size))
+                out.append(n)
+                if n == 0:
+                    break
+                continue
+            buf = stream(cap)
+            if not buf:
+                out.append(0)
+                break
+        k = min(len(buf), size)
+        buf = buf[k:]
+        out.append(k)
+    return "".join(f"{n} " for n in out)
+
+
+def b_writer(b, piece, chunk, cap):
+    """BufWriter: a write that does not fit flushes first; one of at least `cap` bytes goes
+    to the stream directly; each flush or direct write is `writeAll` (one write per `chunk`)."""
+    cap = max(cap, 1)
+    piece = max(piece, 1)
+    sink, writes, buf = bytearray(), 0, b""
+
+    def write_all(x):
+        nonlocal writes
+        for i in range(0, len(x), chunk or max(len(x), 1)):
+            sink.extend(x[i:i + (chunk or len(x))])
+            writes += 1
+
+    for off in range(0, len(b), piece):
+        src = b[off:off + piece]
+        if len(buf) + len(src) > cap:
+            write_all(buf)
+            buf = b""
+        if len(src) >= cap:
+            write_all(src)
+        else:
+            buf += src
+    before = writes
+    write_all(buf)
+    return f"{shown(sink)} {before} {writes} 0"
+
+
+def b_write_all(b, chunk):
+    w = 0 if not b else (len(b) + chunk - 1) // chunk if chunk else 1
+    return f"{len(b)} {w} {shown(b)}"
+
+
+def calendar(ns):
+    import datetime
+    secs, nanos = divmod(ns, 10 ** 9)
+    d = datetime.datetime(1970, 1, 1) + datetime.timedelta(seconds=secs)
+    frac = ("." + f"{nanos:09d}".rstrip("0")) if nanos else ""
+    return d.strftime("%Y-%m-%dT%H:%M:%S") + frac + "Z"
+
+
+TEXTS = [b"", b"a", b"\n", b"a\nbb\n\nc", b"line one\nline two\n", b"abcdefghij",
+         b"x\ny\nz\n\n\n", b"no newline at all here"]
+
+
+def register_io(m):
+    rec_args = [[bs(t), d, ch, cap] for t in TEXTS for d in (10, 98) for (ch, cap) in ((0, 1), (1, 3), (2, 8), (3, 2))]
+    m.CASE["std_io_buf"] = [
+        ("records", lambda b, d, ch, cap: StrV(b_records(eval_bytes(b), d)), rec_args),
+        ("exact", lambda b, n, ch, cap: StrV(exact(eval_bytes(b), n)),
+         [[bs(t), n, ch, cap] for t in TEXTS[2:6] for n in (0, 1, 3, 30) for (ch, cap) in ((0, 1), (1, 2), (4, 3))]),
+        ("reads", lambda b, size, ch, cap: StrV(b_reads(eval_bytes(b), size, ch, cap)),
+         [[bs(t), size, ch, cap] for t in (b"abcde", b"abcdefghij", b"") for (size, ch, cap) in
+          ((2, 0, 3), (3, 0, 3), (5, 0, 3), (1, 2, 4), (4, 1, 2), (7, 3, 5), (2, 0, 1))]),
+        ("writer", lambda b, piece, ch, cap: StrV(b_writer(eval_bytes(b), piece, ch, cap)),
+         [[bs(t), piece, ch, cap] for t in (b"abcdefg", b"hello, world", b"") for (piece, ch, cap) in
+          ((2, 0, 3), (1, 0, 4), (5, 0, 4), (3, 2, 8), (7, 3, 2), (4, 1, 4))]),
+        ("writeAllTo", lambda b, ch: StrV(b_write_all(eval_bytes(b), ch)),
+         [[bs(t), ch] for t in (b"abcde", b"", b"x") for ch in (0, 1, 2, 7)]),
+        ("laws", lambda b, ch, cap, n: 15,
+         [[bs(t), ch, cap, n] for t in TEXTS for (ch, cap, n) in ((0, 1, 0), (1, 2, 3), (3, 5, 2), (2, 1, 9))]),
+        ("calendar", lambda ns: StrV(calendar(ns)),
+         [[0], [1763018465123000000], [951825600000000001], [4102444800999999999]]),
+    ]
+
+
+def eval_bytes(text):
+    return bytes(json.loads(text))
+
+
+def exact(b, n):
+    k = min(n, len(b))
+    return f"{k} {shown(b[:k])} {len(b) - k} {shown(b[k:])}"
+
+
 def register(m):
     register_paths(m)
+    register_io(m)
