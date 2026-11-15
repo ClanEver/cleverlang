@@ -523,11 +523,25 @@ def withHeapScope {α : Type} (k : M α) : M α := do
   dropCells cells
   pure r
 
-/-- A fresh cell for a heap binding in the innermost scope, holding `h`. -/
-def newCell (h : Operand) (name : String) : M Operand := do
+/-- The generated drop and share functions of a `Buf` of heap elements (SPEC-v3 §2.13), or
+`none` for any other handle (dropped by `clv$buf$drop`). -/
+def heapBufFns? (t : Ty) : M (Option (String × String)) := do
+  if (← read).env.isHeapBuf t then some <$> heapEnumFns t else pure none
+
+/-- Drop the handle `h` of type `t` (a `Buf` of heap elements drops its elements). -/
+def dropHandleTy (t : Ty) (h : Operand) : M Unit := do
+  match ← heapBufFns? t with
+  | some (d, _) =>
+    let tmp ← allocaTy (.buf .u8) "drop"
+    emit (.store .w64 { base := tmp } h)
+    emit (.call .direct [] d [tmp])
+  | none => dropHandle h
+
+/-- A fresh cell for a heap binding of type `t` in the innermost scope, holding `h`. -/
+def newCell (h : Operand) (name : String) (t : Ty := .buf .u8) : M Operand := do
   let cell ← allocaTy (.buf .u8) name
   emit (.store .w64 { base := cell } h)
-  pushCell (cell, none)
+  pushCell (cell, (← heapBufFns? t).map (·.1))
   pure cell
 
 /-! A *heap record* (a record holding heap handles, `RecordEnv.isHeapRecord`) lives in
@@ -598,7 +612,10 @@ def flatEsz (env : RecordEnv) (t : Ty) : Nat :=
 /-- The element size of a heap value moved between tasks (`Buf<T>` of a scalar, `String`). -/
 def taskEsz (t : Ty) : M Nat := do
   match t with
-  | .buf e => elemSize e
+  | .buf e =>
+    if (← read).env.holdsHeap e then
+      fail s!"not implemented yet: a Buf of heap elements ({t}) sent between tasks"
+    elemSize e
   | _ => pure 1
 
 /-- `reserve(h, need)` for elements of type `t`, with its first case inline: a unique
@@ -613,8 +630,20 @@ def reserveH (h : Operand) (need : Operand) (t : Ty) : M Operand := do
   let fits ← bin .ule .w64 need (.local cap) "fits"
   let ok ← bin .and .w1 uniq fits "inplace"
   let d ← fresh .ptr "hd" (mutable := true)
-  emit (.ite ok [.mov d h]
-    [.call .direct [d] Heap.reserveFn [h, need, .imm .w64 esz, .imm .w64 (Heap.minCap esz)]])
+  let mut slow : List Inst :=
+    [.call .direct [d] Heap.reserveFn [h, need, .imm .w64 esz, .imm .w64 (Heap.minCap esz)]]
+  if (← read).env.holdsHeap t then
+    -- heap elements (SPEC-v3 §2.13): a copy of a shared block shares them; a copy of a
+    -- unique one (growth) moves them, the old block being freed without its elements
+    let bt := Ty.buf t
+    let (_, more) ← collect do
+      let i := (← read).heapTb.idx bt
+      let shared ← bin .ne .w64 (.local rc) (.imm .w64 1) "shared"
+      let len ← fresh (.bv .w64) "blen"
+      emit (.load len .w64 { base := .local d, offset := Heap.offLen })
+      emit (.ite shared [.call .direct [] (HeapEnum.eshareName i) [.local d, .imm .w64 0, .local len]] [])
+    slow := slow ++ more
+  emit (.ite ok [.mov d h] slow)
   pure (.local d)
 
 /-- `alloc(cap, len)` for elements of type `t`. -/
@@ -1055,7 +1084,12 @@ partial def scalar (e : Core.Expr) : M (Option Operand) := do
   | .tuple .. => fail "tuple expression in scalar position"
   | .ofPlace t p =>
     match ← placeLoc p with
-    | .mem a => loadTy t a
+    | .mem a =>
+      let v ← loadTy t a
+      -- a heap element read as a value is a second reference (SPEC-v3 §2.13: generic code
+      -- copies elements; user code reaches here through `share()` only)
+      if t.isHeap then emit (.call .direct [] Heap.shareFn [← need v])
+      pure v
     | .val o => pure o
     | .slot id _ => pure (some (.local id))
   | .sliceOp t pos op places args chk => atSite pos (exprText 4 e) do
@@ -1221,7 +1255,8 @@ partial def slicePlace (p : Core.Place) (write : Bool := false) : M (Addr × Ope
     | .buf et =>
       -- a `Buf` is a slice of its elements; a writable view makes it unique first
       -- (SPEC-v3 §2.3: copy-on-write when a mutable view is created)
-      let .mem cell ← placeLoc p | fail "Buf place that is not in memory"
+      -- (an element of a `Buf` of buffers: the outer block is made unique first, §2.13)
+      let .mem cell ← placeLoc p write | fail "Buf place that is not in memory"
       let h ← cellHandle cell
       let h ← if write && !(← read).parUniqueBufs then do
           let h' ← reserveH h (← lenOf h) et
@@ -1399,9 +1434,11 @@ partial def sliceOp (op : Core.SliceOp) (places : List Core.Place) (args : List 
 buffer's handle; writes make it unique (and grow it) through `Heap.reserveFn`. -/
 partial def bufOp (ty : Ty) (op : Core.SliceOp) (places : List Core.Place) (args : List Core.Expr) :
     M (Option Operand) := do
-  -- the cell of a `Buf` place (a local, or the caller's cell behind a `&`/`&mut` parameter)
+  -- the cell of a `Buf` place (a local, or the caller's cell behind a `&`/`&mut` parameter;
+  -- an element of a `Buf` of buffers is a cell in a block made unique first, §2.13)
   let cellOf (p : Core.Place) : M Addr := do
-    let .mem a ← placeLoc p | fail "Buf place that is not in memory"
+    let write := op != .bufShare
+    let .mem a ← placeLoc p write | fail "Buf place that is not in memory"
     pure a
   let elemOf (t : Ty) : M Ty := match t with
     | .buf e => pure e
@@ -1409,6 +1446,13 @@ partial def bufOp (ty : Ty) (op : Core.SliceOp) (places : List Core.Place) (args
   -- element `i` of the block `h`
   let elemAddr (h : Operand) (i : Operand) (et : Ty) : M Addr := do
     pure { base := h, index := some i, scale := ← elemSize et, offset := Heap.offData }
+  -- heap elements (SPEC-v3 §2.13): a second reference to, or a drop of, the heap parts of
+  -- the elements `from ≤ k < to` of the block `h` (nothing for other elements)
+  let heapRange (share : Bool) (h : Operand) (from_ to : Operand) (et : Ty) : M Unit := do
+    if (← read).env.holdsHeap et then
+      let i := (← read).heapTb.idx (Ty.buf et)
+      emit (.call .direct [] (if share then HeapEnum.eshareName i else HeapEnum.edropName i)
+        [h, from_, to])
   match op, places, args with
   | .bufNew, [], [] => some <$> emptyBlock
   | .bufLit bytes, [], [] =>
@@ -1427,15 +1471,21 @@ partial def bufOp (ty : Ty) (op : Core.SliceOp) (places : List Core.Place) (args
     pure (some h)
   | .bufPush, [p], [v] =>
     let et ← elemOf p.ty
-    let x ← need (← scalar v)
-    let x ← stabilize x
+    -- the element first (an aggregate into a temporary, moved into the buffer after the
+    -- reserve: its handles change owner, so the temporary is not a cell)
+    let x ← if et.isAggregate then pure none else some <$> (stabilize (← need (← scalar v)))
+    let tmp ← if et.isAggregate then some <$> aggCopy v else pure none
     let cell ← cellOf p
     let h ← cellHandle cell
     let len ← lenOf h
     let len1 ← bin .add .w64 len (.imm .w64 1) "len"
     let h ← reserveH h len1 et
     emit (.store .w64 cell h)
-    storeTy et (← elemAddr h len et) (some x)
+    match tmp with
+    | some t =>
+      let n ← sizeOf et
+      if n > 0 then emit (.memcpy (← elemAddr h len et) t n)
+    | none => storeTy et (← elemAddr h len et) x
     emit (.store .w64 { base := h, offset := Heap.offLen } len1)
     pure none
   | .bufPushInt w be, [p], [v] =>
@@ -1475,14 +1525,25 @@ partial def bufOp (ty : Ty) (op : Core.SliceOp) (places : List Core.Place) (args
       let dst ← materialize (← elemAddr h len et)
       emit (.copyBytes { base := dst } { base := sp } bytes)
       emit (.store .w64 { base := h, offset := Heap.offLen } total)
+      heapRange true h len total et
     emit (.ite some_ body [])
     pure none
   | .bufResize, [p], [n, fill] =>
     let et ← elemOf p.ty
     let k ← need (← scalar n)
     let k ← stabilize k
-    let f ← need (← scalar fill)
-    let f ← stabilize f
+    let agg := et.isAggregate
+    let hp := (← read).env.holdsHeap et
+    -- the fill value: a scalar or handle in a local, an aggregate in a temporary
+    let f ← if agg then pure none else some <$> (stabilize (← need (← scalar fill)))
+    let ftmp ← if agg then some <$> aggCopy fill else pure none
+    -- a fill value no element takes (no growth) is dropped (SPEC-v3 §2.13)
+    let dropFill : M Unit := do
+      if hp then
+        match ftmp, f with
+        | some t, _ => dropSlots t et
+        | none, some x => dropHandleTy et x
+        | _, _ => pure ()
     let cell ← cellOf p
     let h ← cellHandle cell
     let len ← lenOf h
@@ -1492,14 +1553,16 @@ partial def bufOp (ty : Ty) (op : Core.SliceOp) (places : List Core.Place) (args
       let h' ← reserveH h len et
       emit (.store .w64 cell h')
       emit (.store .w64 { base := h', offset := Heap.offLen } k)
+      heapRange false h' k len et
+      dropFill
     let (_, gb) ← collect do
       let h' ← reserveH h k et
       emit (.store .w64 cell h')
       let esz ← elemSize et
-      if esz == 1 && et != .bool then
+      if esz == 1 && et != .bool && !agg then
         let cnt ← bin .sub .w64 k len "cnt"
         let at_ ← materialize (← elemAddr h' len et)
-        emit (.fillBytes { base := at_ } f cnt)
+        emit (.fillBytes { base := at_ } (f.getD (.imm .w8 0)) cnt)
       else
         let i ← fresh (.bv .w64) "fill" true
         emit (.mov i len)
@@ -1508,12 +1571,21 @@ partial def bufOp (ty : Ty) (op : Core.SliceOp) (places : List Core.Place) (args
         let (_, body) ← collect do
           let c ← bin .uge .w64 (.local i) k
           emit (.brIf c exit)
-          storeTy et (← elemAddr h' (.local i) et) (some f)
+          match ftmp with
+          | some t =>
+            let sz ← sizeOf et
+            if sz > 0 then emit (.memcpy (← elemAddr h' (.local i) et) t sz)
+          | none => storeTy et (← elemAddr h' (.local i) et) f
           emit (.bin i .add .w64 (.local i) (.imm .w64 1))
           emit (.br lp)
         emit (.block exit [.loop lp body])
       emit (.store .w64 { base := h', offset := Heap.offLen } k)
-    emit (.ite shrink sb [.ite grow gb []])
+      -- the fill value moved into the first new element; the others are second references
+      if hp then
+        let l1 ← bin .add .w64 len (.imm .w64 1) "first"
+        heapRange true h' l1 k et
+    let (_, eqb) ← collect dropFill
+    emit (.ite shrink sb [.ite grow gb eqb])
     pure none
   | .bufTruncate, [p], [n] =>
     let et ← elemOf p.ty
@@ -1526,7 +1598,9 @@ partial def bufOp (ty : Ty) (op : Core.SliceOp) (places : List Core.Place) (args
     let (_, sb) ← collect do
       let h' ← reserveH h len et
       emit (.store .w64 cell h')
+      -- the length first, so that the dropped elements are gone from the buffer
       emit (.store .w64 { base := h', offset := Heap.offLen } k)
+      heapRange false h' k len et
     emit (.ite shrink sb [])
     pure none
   | .bufOfSlice, [p], [] =>
@@ -1537,6 +1611,7 @@ partial def bufOp (ty : Ty) (op : Core.SliceOp) (places : List Core.Place) (args
     let esz ← elemSize et
     let bytes ← if esz == 1 then pure slen else bin .mul .w64 slen (.imm .w64 esz) "nbytes"
     emit (.copyBytes { base := h, offset := Heap.offData } { base := sp } bytes)
+    heapRange true h (.imm .w64 0) slen et
     pure (some h)
   | _, _, _ => fail "malformed Buf operation"
 
@@ -1763,7 +1838,13 @@ partial def aggInto (e : Core.Expr) (dst : Addr) (isFresh : Bool) : M Unit := do
       let d ← enumDef x.ty
       let boxed := ((d.variants[v]?).bind (·.fields[k]?)).any (·.boxed)
       if boxed then shareSlots dst t else resetSlots src t
-  | .var .. | .const .. | .field .. | .index .. | .ofPlace .. =>
+  | .ofPlace .. =>
+    let src ← aggPtr e
+    let n ← sizeOf e.ty
+    if n > 0 then emit (.memcpy dst src n)
+    -- a heap element copied out is a second reference to each of its handles (§2.13)
+    if ← isHeapRec e.ty then shareSlots dst e.ty
+  | .var .. | .const .. | .field .. | .index .. =>
     let src ← aggPtr e
     let n ← sizeOf e.ty
     if n > 0 then emit (.memcpy dst src n)
@@ -1935,7 +2016,7 @@ partial def effect (e : Core.Expr) : M Unit := do
   else if e.ty.isTuple then let _ ← multi e
   else if e.ty.isHeap then
     -- a heap value nobody takes is dropped right away (SPEC-v3 §2.3)
-    dropHandle (← need (← scalar e))
+    dropHandleTy e.ty (← need (← scalar e))
   else let _ ← scalar e
 
 /-- Call `callee`. For an aggregate result, `dst` (if given) receives it in place and the
@@ -2076,7 +2157,7 @@ partial def callArgs : List (Core.Param × Core.CallArg) → M (List Operand × 
           let h ← need (← scalar e)
           let len ← lenOf h
           let d ← materialize { base := h, offset := Heap.offData }
-          let (_, post) ← collect (dropHandle h)
+          let (_, post) ← collect (dropHandleTy e.ty h)
           pure ([d, len], post)
         else do
           let tmp ← allocaTy e.ty "reft"
@@ -2085,7 +2166,7 @@ partial def callArgs : List (Core.Param × Core.CallArg) → M (List Operand × 
           -- a heap temporary lent to the call is dropped after it (SPEC-v3 §2.3)
           let hr ← isHeapRec e.ty
           let (_, post) ← collect do
-            if e.ty.isHeap then dropHandle (← cellHandle { base := tmp })
+            if e.ty.isHeap then dropHandleTy e.ty (← cellHandle { base := tmp })
             if hr then dropSlots { base := tmp } e.ty
           pure ([tmp], post)
     let (ops, post') ← callArgs rest
@@ -2164,9 +2245,10 @@ partial def placeLoc (p : Core.Place) (write : Bool := false) : M Loc := do
 partial def assign (p : Core.Place) (v : Core.Expr) : M Unit := do
   if p.ty.isHeap then
     -- a whole heap variable (SPEC-v3 §2.3): the new value, then the old one is dropped
-    let .mem a ← placeLoc p | fail "heap place that is not in memory"
+    -- (an element of a `Buf` is written through a unique block, SPEC-v3 §2.13)
+    let .mem a ← placeLoc p true | fail "heap place that is not in memory"
     let h ← need (← scalar v)
-    dropHandle (← cellHandle a)
+    dropHandleTy p.ty (← cellHandle a)
     emit (.store .w64 a h)
     return
   if ← isHeapRec p.ty then
@@ -2238,7 +2320,7 @@ partial def stmt1 (s : Core.Stmt) : M Unit := do
       bindVar name (.val none)
     else if ty.isHeap then
       let h ← need (← scalar init)
-      bindVar name (.mem (← newCell h name))
+      bindVar name (.mem (← newCell h name ty))
     else if ty.isAggregate then
       let p ← allocaTy ty name
       aggInto init { base := p } true
@@ -2554,7 +2636,7 @@ def lowerFunc (ctx : Ctx) (f : Core.Func) (name : String) (part : Part) (exporte
     for p in f.params do
       if p.mode == .own && p.ty.isHeap then
         let id ← fresh .ptr p.name
-        bindVar p.name (.mem (← newCell (.local id) p.name))
+        bindVar p.name (.mem (← newCell (.local id) p.name p.ty))
         ps := ps.push id
         continue
       -- an address of unsafe code is a value, not a pointer to one (SPEC-v3 §11.4)

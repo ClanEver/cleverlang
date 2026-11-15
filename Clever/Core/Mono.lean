@@ -116,7 +116,7 @@ def mapFunc (ft : Ty → Ty) (fc : String → String) (f : Func) : Func :=
 /-- The element type of a `Buf` inside `t` that is not a scalar, if any (generic code may
 write `Buf<T>`; an instance must not put a record or a heap value there). -/
 partial def badBufElem? : Ty → Option Ty
-  | .buf e => if e.isBool || e.isInt || e.isFloat then none else some e
+  | .buf e => if e.isSlice || e == .unit then some e else none
   | .array e _ | .slice e => badBufElem? e
   | .tuple ts | .adt _ ts => ts.findSome? badBufElem?
   | _ => none

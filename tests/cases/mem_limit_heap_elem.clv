@@ -1,0 +1,29 @@
+// The heap limit with nested containers (SPEC-v3 §2.5, §2.13): `out of memory` at exactly the
+// allocation the abstract accounting predicts when a `Buf` holds heap elements. Each inner
+// buffer is a block of its own; the outer block grows by the policy of §2.4 (both blocks
+// counted at the copy, the elements moved, not copied); a write through a shared outer
+// buffer copies the outer block (sharing the elements, no allocation for them) and then the
+// inner block written; truncation frees the dropped elements before the next allocation.
+@limits(heap = 4 KiB)
+
+export fun fill(n: U64, k: U64): U64 {
+  var b = Buf<Bytes>()
+  for (i in 0u64 until n) { b.push(Bytes.zeros(k)) }
+  b.len
+}
+
+export fun cow(n: U64, k: U64): U64 {
+  var b = Buf<Bytes>.withCapacity(n)
+  for (i in 0u64 until n) { b.push(Bytes.zeros(k)) }
+  val c = b.share()
+  b[0u64][0u64] = 1u8
+  b.len + c[0u64][0u64].toU64() + b[0u64][0u64].toU64() * 10u64
+}
+
+export fun shrink(n: U64, k: U64, big: U64): U64 {
+  var b = Buf<Bytes>.withCapacity(n)
+  for (i in 0u64 until n) { b.push(Bytes.zeros(k)) }
+  b.truncate(1u64)
+  val z = Bytes.zeros(big)
+  b.len + z.len
+}

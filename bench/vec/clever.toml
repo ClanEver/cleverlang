@@ -1,0 +1,6 @@
+# bench/vec (SPEC-v3 §2.13): the standard library for sortBy and sort.
+[package]
+name = "vecbench"
+
+[deps]
+std = { path = "../../lib/std" }
