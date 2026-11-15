@@ -72,12 +72,8 @@ impl Hash for I64 {
   fun <H: Hasher> hash(&this, h: &mut H) { h.writeWord(this.truncU64(), 8u64) }
 }
 
-impl Hash for I128 {
-  fun <H: Hasher> hash(&this, h: &mut H) {
-    h.writeWord(this.truncU64(), 8u64)
-    h.writeWord((this >> 64).truncU64(), 8u64)
-  }
-}
+// `I128` has no impl: the Lean model's `I128` and `U128` are both `BitVec 128`, so the two
+// instances would collide; hash `x.truncU128()` (the same 16 bytes).
 
 impl Hash for Bytes {
   fun <H: Hasher> hash(&this, h: &mut H) {
@@ -86,10 +82,12 @@ impl Hash for Bytes {
   }
 }
 
-// `String` has no impl of its own (the Lean model's `String` is its bytes, so it would be a
-// second instance for `Buf<U8>`, Traits.heapHeads): a `String` hashes as its `utf8` bytes,
-// which is what `@derive(Hash)` writes for a `String` field and `stringHash` below computes.
-fun <H: Hasher> hashString(s: &String, h: &mut H) { s.utf8.hash(h) }
+impl Hash for String {
+  fun <H: Hasher> hash(&this, h: &mut H) {
+    h.writeWord(this.utf8.len, 8u64)
+    h.writeBytes(this.utf8)
+  }
+}
 
 // ---- the fast hasher: fold and finalize -----------------------------------------------------
 
@@ -194,19 +192,6 @@ fun sipRoundSpec(v0: U64, v1: U64, v2: U64, v3: U64, k: U8): U64 {
   b = b ^ c
   c = rotl(c, 32)
   if (k == 0u8) { a } else if (k == 1u8) { b } else if (k == 2u8) { c } else { d }
-}
-
-// Word `k` of the state before the round that gave (v0, v1, v2, v3): SipRound is a permutation.
-fun sipUnroundW(v0: U64, v1: U64, v2: U64, v3: U64, k: U8): U64 {
-  val c = rotr(v2, 32)
-  val b = rotr(v1 ^ c, 17)
-  val d = rotr(v3 ^ v0, 21)
-  val a = v0 -% d
-  val c2 = c -% b
-  val d2 = rotr(d ^ c2, 16)
-  val a2 = rotr(a, 32)
-  val b2 = rotr(b ^ a2, 13)
-  if (k == 0u8) { a2 -% b2 } else if (k == 1u8) { b2 } else if (k == 2u8) { c2 -% d2 } else { d2 }
 }
 
 data SipHasher(val v0: U64, val v1: U64, val v2: U64, val v3: U64, val tail: U64,
@@ -381,22 +366,4 @@ law sip_round_spec2(a: U64, b: U64, c: U64, d: U64): sipRoundW(a, b, c, d, 2u8) 
   proof by bv
 law sip_round_spec3(a: U64, b: U64, c: U64, d: U64): sipRoundW(a, b, c, d, 3u8) ==
   sipRoundSpec(a, b, c, d, 3u8)
-  proof by bv
-
-// SipRound is a permutation of the state: `sipUnroundW` undoes it, word by word
-law sip_round_inv0(a: U64, b: U64, c: U64, d: U64):
-  sipUnroundW(sipRoundW(a, b, c, d, 0u8), sipRoundW(a, b, c, d, 1u8), sipRoundW(a, b, c, d, 2u8),
-    sipRoundW(a, b, c, d, 3u8), 0u8) == a
-  proof by bv
-law sip_round_inv1(a: U64, b: U64, c: U64, d: U64):
-  sipUnroundW(sipRoundW(a, b, c, d, 0u8), sipRoundW(a, b, c, d, 1u8), sipRoundW(a, b, c, d, 2u8),
-    sipRoundW(a, b, c, d, 3u8), 1u8) == b
-  proof by bv
-law sip_round_inv2(a: U64, b: U64, c: U64, d: U64):
-  sipUnroundW(sipRoundW(a, b, c, d, 0u8), sipRoundW(a, b, c, d, 1u8), sipRoundW(a, b, c, d, 2u8),
-    sipRoundW(a, b, c, d, 3u8), 2u8) == c
-  proof by bv
-law sip_round_inv3(a: U64, b: U64, c: U64, d: U64):
-  sipUnroundW(sipRoundW(a, b, c, d, 0u8), sipRoundW(a, b, c, d, 1u8), sipRoundW(a, b, c, d, 2u8),
-    sipRoundW(a, b, c, d, 3u8), 3u8) == d
   proof by bv

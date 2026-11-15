@@ -2690,9 +2690,18 @@ def buildEnv (p : Program) (moduleName : String) : Except String (Env × List Fu
   -- each other's trait at `T` are no cycle)
   let atTvar (c : String) : Bool :=
     ((p.instances.find? (·.1 == c)).map (·.2.2.any Ty.hasTvar)).getD false
+  -- a call of a method with type parameters of its own at a concrete head inside a generic
+  -- body (SPEC-v3 §17.11) names the impl's generic method directly (`compileCall`)
+  let implDirectDep (c : String) : List String :=
+    match p.instances.find? (·.1 == c) with
+    | some (_, g, h :: _ :: _) =>
+      if h.hasTvar || (traitMethod? p g).isNone then [] else
+      let gn := s!"{g}<{toString h}>"
+      if p.generics.any (·.name == gn) then [gn] else []
+    | _ => []
   let deps (n : String) := ((sums.lookup n).map (·.calls.flatMap fun c =>
     let c' := normCallee p c
-    if atTvar c then [c'] else
+    if atTvar c then c' :: implDirectDep c else
     c' :: ((((traitMethod? p c').map fun (tr, _) => implFns tr).getD []).filter
       fun x => !(siblings n).contains x))).getD []
   for (fn, s) in sums do
