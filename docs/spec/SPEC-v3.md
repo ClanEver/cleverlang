@@ -2075,6 +2075,33 @@ to be zero, and only then is the report line plain `noabort: proven`. `clever c`
   `split()`). Their externs are provided by
   `runtime/clever_io.c` (C), by the interpreter (`clever run` with a sandbox root and
   seeded oracles: `--clock`, `--seed`), and by host imports on wasm.
+- **Amended 2026-11-15 (stream `std-sys`): the system half.** The capabilities grow, each
+  new member with its model function (an oracle answer, like the old ones), so the rule
+  above holds unchanged: one host resource, one model value, and the interpreter, the C
+  host and the wasm host give the same answers.
+  - `Fs`: mode 3 of `open` (read and write, created if missing, not truncated); random
+    access `readAt(h, off, buf)` / `writeAt(h, off, src)` (pread/pwrite: the position does
+    not move; `writeAt` refuses an appending handle, whose writes always go to the end),
+    `seek(h, off)`; `truncate(h, len)`; `sync(h)` (fsync; `F_FULLFSYNC` on macOS) and
+    `syncDir(path)` (`.`: the view's own directory); `rename(from, to)` (files, both paths
+    confined to the view, replacing `to` atomically); `mtime(path)` (wall-clock
+    nanoseconds). Paths keep the rule of §4.13: relative, no empty, `.` or `..` component.
+  - `Clock.wallNow()`: the wall clock (`SystemTime`), nanoseconds since the Unix epoch.
+    Its model is the oracle `ioWall(stream, n)`; a reading of either clock counts in the one
+    sequence `next`. The monotonic `now()` stays the only clock for durations.
+  - `In.read(buf)`: standard input as a stream (fills `buf` unless the input ends).
+  - `Net.listenOn(addr, port)`: a listener on an explicitly named IPv4 or IPv6 address
+    (`0.0.0.0`, `::`, a host address); `listen(port)` stays loopback-only, so binding beyond
+    loopback is always written out. `connect` takes IPv6 literals; `connectTimeout(host,
+    port, ms)`, `recvTimeout(c, buf, ms)` (`netAgain` when the time passed; poll(2));
+    `shutdown(c)` (the write half); `setNoDelay(c, on)`; `peerAddr(c, buf)` (`1.2.3.4:5`,
+    `[::1]:5`).
+  - `Args.env(name): Bytes?` over the pure externs `ioEnvLen` / `ioEnvByte` (read only,
+    fixed for a run like the arguments). `Io.env(..)` as a method is not possible: a
+    function taking an `Io` other than `main` is refused (§4.5 rule 1), so the String form is
+    `io.args.envString(name)` (lib/std/io.clv).
+  - `main(io: Io): U8`: the value is the process's exit status (interpreter, native, wasm);
+    `main(io: Io)` without a result exits 0 as before.
 
 ### 4.5 No ambient authority
 
@@ -2406,6 +2433,40 @@ results and `Map`); templates with `partial` lambdas (needs poly P4); `suspend` 
 enums at the boundary of `clever header` (needs the tag validation of §1.3). The capability
 model is a plain record until `bytes` lands `Map<Bytes, Bytes>`; then `MapStorage` of §4.1 is
 an ordinary model.
+
+- **System I/O** (stream `std-sys`, 2026-11-15; the surface is §4.4's amendment, the
+  libraries §17.12). Models and hosts:
+
+  | member | model (oracle) | interpreter | C (`runtime/clever_io.c`) | wasm (`tests/io/main.mjs`) |
+  |---|---|---|---|---|
+  | `Fs.readAt/writeAt/seek/truncate/sync/syncDir/rename/mtime`, mode 3 | `answer`/`answerInto` | in-memory tree (`fsCall`) | POSIX (pread, pwrite, lseek, ftruncate, fsync, rename, stat) | Node `fs`, a position per handle |
+  | `Clock.wallNow` | `ioWall(stream, n)` | `--clock T`: `T + n` | `CLEVER_CLOCK=T`: `T + n`, else `CLOCK_REALTIME` | the same |
+  | `In.read` | `ioInput` bytes | standard input | `fread` | standard input |
+  | `Args.env` | `ioEnvLen`/`ioEnvByte` | only `--env NAME=VALUE` (hermetic) | `getenv` | `process.env` |
+  | `Net.listenOn/connectTimeout/recvTimeout/shutdown/setNoDelay/peerAddr` | `answer`, `recv` | oracle | sockets, or the oracle (`CLEVER_NET`) | oracle only |
+  | exit status of `main(io: Io): U8` | — | exit code | `return` of `main` | `process.exitCode` |
+
+  **Determinism.** Under the oracles every new member is a function of the world: the
+  interpreter's file times are the tree's (`--root` reads them) and `T` for a file the run
+  writes; a crash never happens there; under the network oracle peer `k` is at
+  `127.0.0.1:(50000 + k)`, `listenOn` binds nothing, `recvTimeout` never times out (the
+  oracle's peer has sent everything it will), `shutdown` makes later `send`s fail. A
+  native run without `CLEVER_CLOCK` / `CLEVER_NET` is the real world and not replayable,
+  as before. `tests/io/sys.sh` (in `tests/io/run.sh`) runs `sysfs.clv` (every `Fs` member,
+  the readers and writers, the log over `Fs`, the clocks, the environment, standard input,
+  exit status 5) and `sysnet.clv` under the oracle on the interpreter (twice), native and
+  wasm with byte-identical output and files, then natively over TCP on 127.0.0.1 and `::1`
+  (skipped when the host has no IPv6 loopback) on ephemeral ports. **JS** does not run
+  `main(io: Io)` programs (unchanged, above), so none of this is on JS; the libraries of
+  §17.12 run on JS over in-memory streams. The Lean model calls the model functions
+  (§4.6).
+- Fixed on the way: the Lean model printed an `impl` for a capability (`impl Read for Fs`)
+  as an instance for the capability type, which the model does not have; it is now the
+  instance for its model (`Read FsAt`).
+- Not built: rename of directories; `mtime` of a file the interpreter writes is `T`, not a
+  reading of its clock; `In.read` blocks until the buffer is full or the input ends (the
+  model has no notion of "available now"); a non-blocking `connect` through the poller
+  (`connectTimeout` blocks the caller up to its limit).
 
 ---
 
@@ -6784,6 +6845,66 @@ tables proven (tested, above).
 **Change log.**
 - 2026-11-15: §17.11 added (stream `std-hash`): `hash.clv`, `hashmap.clv`, the four
   compiler changes above, `bench/hashmap`.
+
+### 17.12 System I/O: `lib/std/io.clv`, `path.clv`, `log.clv`
+
+Owner: `std-sys`. Motivation: a long-running server (a database, a network node) written
+entirely in Clever. The capabilities are §4.4 (amended 2026-11-15); these modules build on
+them and are pure Clever over trait parameters, so they run on every target over streams in
+memory.
+
+- **`io.clv`.** Traits `Read { readSome(h, buf) }` and `Write { writeSome(h, src) }` with
+  impls for `Fs`, `Net`, `In` (read) and `Out` (write), and `MemStream` (bytes as a stream,
+  at most `chunk` bytes per call, for short reads and writes). `BufReader` (`bufReader(h)`,
+  `bufReaderWith(h, cap)`): `read`, `readUntil(byte)`, `readLine` (keeps the `\n`),
+  `readExact(n)`, `readAll`; `BufWriter`: `write`, `flush`; `writeAll` loops over short
+  writes and stops at `fsFail` / `netAgain` with the count written. The stream is an
+  argument of every call (`r.readLine(fs, line)`): a record cannot hold a capability.
+  Errors are the stream's answers (`fsFail`, `netAgain`), never traps. Also
+  `Args.envString`, `dateTimeOfNanos(ns)` and `Clock.wallDateTime()` (the wall clock as
+  §17.6's `DateTime`). Loops are bounded (by the input, or a budget of 2^64 - 1 steps), so
+  everything is in the logic fragment.
+- **`path.clv`.** `pathJoin`, `pathParent`, `pathFileName`, `pathExtension`, `pathStem`,
+  `pathComponents`, `pathIsAbsolute`, `pathNormalize` (drops empty and `.` components,
+  resolves `..` lexically, never above the start: a leading `..` is dropped) and `pathToFs`
+  (the normalized path as an `Fs` path, or null). Rust's `std::path` conventions where they
+  agree.
+- **`log.clv`.** A crash-safe record log over a trait `Store` (impls: `Fs`, and `MemDisk`, a
+  file system in memory that loses every change after a budget of units: one per created
+  or truncated file, per byte written, per rename). Records are framed `len (u32 LE),
+  CRC-32 of the len's bytes and the payload (u32 LE), payload`; `commit` syncs, writes the
+  committed length and its CRC to `B.tmp`, syncs it, renames it over `B.ptr`, syncs the
+  directory; `logOpen` keeps the whole valid records inside the committed length and
+  truncates the file after them (a torn tail and uncommitted records go).
+
+**Proven, tested.** No law here is proven: the Clever kernel's fragment is scalar (§9.7:
+no strings, buffers or run-time loops), and loop invariants are another stream's (§9.7);
+until they land these are tested `law`s, `clever test` (tests/std/run.sh), plus the chosen
+and exhaustive inputs of the cases below on every target.
+
+| law | statement | status |
+|---|---|---|
+| `path_normalize_idempotent` | normalizing twice is normalizing once | tested |
+| `path_normalize_clean` | no empty, `.` or `..` component; absolute stays absolute | tested |
+| `path_join_parent_name` | a normalized path is `join(parent, fileName)` | tested |
+| `path_stem_extension` | `stem + "." + ext` (or `stem`) is the file name | tested |
+| `path_join_name` | joining a name gives that file name and that parent | tested |
+| `path_components_join` | the components, joined, are the normalized path | tested |
+| `path_to_fs`, `path_laws_seeded` | `pathToFs` is accepted by `Fs`; all of the above over seeded paths of `a b . /` | tested; every path of up to 6 characters over `a . /` in `std_path` |
+| `io_lines_concat`, `io_lines_seeded` | the lines read, concatenated, are the stream (any chunk, any buffer) | tested |
+| `io_exact_rest` | `readExact(n)` then `readAll` is the stream | tested |
+| `io_writer_concat`, `io_write_all` | buffered or `writeAll` writes leave exactly the bytes | tested |
+| `log_crash_recovers` | after a crash after any number of units, recovery gives exactly the records committed before it, and the log takes a new commit | tested; every crash point of eight workloads in `std_log`; a mutant recovery that ignores the pointer is refuted |
+
+**Tests.** `tests/cases/std_path.clv`, `std_io_buf.clv`, `std_log.clv` on interp, C, wasm,
+JS and Lean, expectations from `tests/models/expects/sysio.py` (Python string code for
+paths; the records independent of chunking; a Python model of the disk, the cost rules and
+recovery with zlib's CRC-32 for the log: it agrees with Clever on the number of crash
+points and on the records recovered summed over all of them). `tests/io/sys.sh` (§4.13)
+for the capabilities on the three hosts.
+
+**Change log.**
+- 2026-11-15: §17.12 added (stream `std-sys`).
 
 
 ---
