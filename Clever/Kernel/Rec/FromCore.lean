@@ -90,6 +90,11 @@ structure InvGen where
   retFact : Option Tm
   step : Law
   exit : Law
+  /-- The invariant on entry as a law over the function's parameters (under its `requires`),
+  when the loop is reached on every path of the function's own body; otherwise the start is
+  proven where a law reaches the loop. -/
+  start : Option Law := none
+  startNames : List String := []
   start? : Option String
   step? : Option String
   deriving Inhabited
@@ -112,6 +117,9 @@ structure St where
   broke : List Nat := []
   /-- The dispatch function `loopInvK` made last. -/
   dispN : Nat := 0
+  /-- The `decreases` measure of each function that has one (a single word), over one
+  variable per parameter: the induction its totality lemma is proven by. -/
+  measures : Array (Nat × Tm) := #[]
 
 abbrev M := StateT St (Except String)
 
@@ -1177,6 +1185,50 @@ partial def fnIndex (cx : Ctx) (name : String) : M Nat := do
     checkSize bodyTm
     set { inner with env := outer.env, eff := outer.eff,
                      fns := inner.fns.set! i (name, { arg, ret, body := bodyTm }) }
+    -- the start of each loop invariant of this function reached on every path of its body:
+    -- the invariant at the loop's arguments, over the parameters, under the `requires`
+    let st2 ← get
+    let pn := f.params.length
+    let pvars := tupleTm ((List.range pn).map Tm.var)
+    let rec strict (t : Tm) : List Tm :=
+      match t with
+      | .call _ a => strict a ++ [t]
+      | .op1 _ a => strict a
+      | .op2 _ a b => strict a ++ strict b
+      | .ite c _ _ => strict c
+      | _ => []
+    let calls := strict bodyTm
+    let mut invs := st2.invs
+    for (ig, k) in st2.invs.toList.zipIdx do
+      if ig.fname != name || ig.start.isSome then continue
+      let some a := calls.findSome? fun | .call g a => if g == ig.lf then some a else none | _ => none
+        | continue
+      -- the requires over the parameters
+      let s0 ← get
+      set { s0 with env := f.params.zipIdx.map (fun ((q : Param), j) => (q.name, (⟨.var j, (ptys[j]?).getD .unit⟩ : TT))), eff := #[] }
+      let hs ← tryCatch (some <$> f.requires.mapM fun r => do
+          let c ← expr cx' r.clause
+          let t := seqs (← get).eff.toList c.tm
+          modify fun st => { st with eff := #[] }
+          pure t) (fun _ => pure none)
+      let s1 ← get
+      set { s1 with env := s0.env, eff := s0.eff, memo := s0.memo }
+      let some hs := hs | continue
+      let args := (a.subst [pvars]).norm
+      let comps := (List.range ig.names.length).map fun j => (proj ig.names.length j args).norm
+      invs := invs.set! k { ig with start := some { tys := ptys, hyps := hs, claim := ig.inv.subst comps },
+                                    startNames := f.params.map (·.name) }
+    modify fun st => { st with invs := invs }
+    -- the measure over the parameters, for the totality lemma (`Tactic.Rec.autoTotals`)
+    if let [m] := f.decreases then
+      let s0 ← get
+      let menv : List (String × TT) := f.params.zipIdx.map fun ((q : Param), j) => (q.name, ⟨.var j, (ptys[j]?).getD .unit⟩)
+      set { s0 with env := menv, eff := #[] }
+      let mt ← tryCatch (some <$> expr cx m) (fun _ => pure none)
+      let st1 ← get
+      set { st1 with env := s0.env, eff := s0.eff, memo := s0.memo }
+      if let some v := mt then
+        if st1.eff.isEmpty then modify fun st => { st with measures := st.measures.push (i, v.tm) }
     pure i
 
 /-- A call: the arguments in order, then the function. Inside a measured recursive group the
@@ -1665,11 +1717,11 @@ partial def stmtsK (cx : Ctx) (k : K) (ss : List Stmt) (next : M Tm) : M Tm := d
       let a ← expr cx lo
       let b ← expr cx hi
       match invAt cx pos with
-      | some (li, ix) => loopInvK cx k li ix (some (x, w.bits, a, b)) none none body (stmtsK cx k rest next) (some hi)
+      | some (li, ix) => loopInvK cx k li ix (some (x, w.bits, a, b)) none none body (stmtsK cx k rest next) (some hi) (some lo)
       | none => loopK cx k (some (x, w.bits, a, b)) none none body (stmtsK cx k rest next)
     | .while pos c m body =>
       match invAt cx pos with
-      | some (li, ix) => loopInvK cx k li ix none (some c) m body (stmtsK cx k rest next) none
+      | some (li, ix) => loopInvK cx k li ix none (some c) m body (stmtsK cx k rest next) none none
       | none => loopK cx k none (some c) m body (stmtsK cx k rest next)
     | _ => refuse "this statement (chunk loops, tuple bindings of a loop's result)"
 
@@ -1798,7 +1850,7 @@ and returning at `Ret`; the rest of the function is a join point of `ro` (their 
 entry) and the loop's answer. -/
 partial def loopInvK (cx : Ctx) (k : K) (li : LoopInv) (ix : Nat) (forB : Option (String × Nat × TT × TT))
     (cond : Option Expr) (measure : Option Expr) (body : List Stmt) (after : M Tm)
-    (hiE : Option Expr) : M Tm := do
+    (hiE : Option Expr) (loE : Option Expr) : M Tm := do
   let p := cx.prog
   let some self := cx.self | refuse "a loop invariant outside a function"
   let id := (← get).fns.size
@@ -1812,6 +1864,10 @@ partial def loopInvK (cx : Ctx) (k : K) (li : LoopInv) (ix : Nat) (forB : Option
   -- function computes it from them (evaluating it again is evaluating the same term at the
   -- same values: it neither traps nor changes), and the laws state `i < bound` with it
   let stableHi := match hiE with
+    | some e => (readLocals e).all (!changed.contains ·)
+    | none => false
+  -- likewise its start: then `lo <= i` holds at every pass, and the laws say so
+  let stableLo := match loE with
     | some e => (readLocals e).all (!changed.contains ·)
     | none => false
   let w ← match forB, measure with
@@ -1876,6 +1932,9 @@ partial def loopInvK (cx : Ctx) (k : K) (li : LoopInv) (ix : Nat) (forB : Option
   let hiTm ← match hiE, stableHi with
     | some e, true => nf <$> term e []
     | _, _ => pure .tt
+  let loHyp : List Tm ← match loE, stableLo with
+    | some e, true => do pure [Tm.op2 (.cmp .ule) (nf (← term e [])) (.var nro)]
+    | _, _ => pure []
   -- the function's `ensures` at a `return` (the result is variable `n`)
   let retFact ← if hasRet && cx.muts.isEmpty && !self.ensures.isEmpty &&
       self.params.all (fun q => ro.any (·.1 == q.name)) then
@@ -1973,7 +2032,7 @@ partial def loopInvK (cx : Ctx) (k : K) (li : LoopInv) (ix : Nat) (forB : Option
     if isFor then
       let σN := vs.take nro ++ [.op2 (.bin .add) iV (.bvLit w 1)] ++ rwOf (.op1 (.untag 0) passR)
       let σB := vs.take (nro + 1) ++ rwOf (.op1 (.untag 1) passR)
-      { tys := lay.map (·.2.ty), hyps := [invTm, .op2 (.cmp .ult) iV hiV],
+      { tys := lay.map (·.2.ty), hyps := [invTm, .op2 (.cmp .ult) iV hiV] ++ loHyp,
         claim := .ite (.op1 (.isTag 0) passR) (invTm.subst σN)
           (.ite (.op1 (.isTag 1) passR) (brkF (invTm.subst σB)) (retF' (.op1 (.untag 2) passR))) }
     else
@@ -1996,14 +2055,14 @@ partial def loopInvK (cx : Ctx) (k : K) (li : LoopInv) (ix : Nat) (forB : Option
       let σE := vs.take (nro + 2) ++ (List.range nrw).map fun jj => proj nres jj rc
       if hasBrk then invTm.subst σE else Tm.band (invTm.subst σE) (Tm.bnot (cTm.subst σE))
   let exitClaim := match ctl with
-    | some _ => .ite (.op1 (.isTag 0) loopR) exitQ (retF (.op1 (.untag 1) loopR))
+    | some _ => .ite (.op1 (.isTag 1) loopR) (retF (.op1 (.untag 1) loopR)) exitQ
     | none => exitQ
   let firstV : Tm := .var nro
   let prevV : Tm := .var (nro + 1)
   let guardW : Tm := .ite cTm (.ite firstV (Tm.defined mTm) (.op2 (.cmp .ult) mTm prevV)) .tt
   let exit : Clever.Kernel.Rec.Law :=
     { tys := lay.map (·.2.ty),
-      hyps := if isFor then [invTm, .op2 (.cmp .ule) iV hiV] else [invTm, guardW],
+      hyps := if isFor then [invTm, .op2 (.cmp .ule) iV hiV] ++ loHyp else [invTm, guardW],
       claim := exitClaim }
   let meas : Tm := if isFor then .op2 (.bin .sub) hiV iV
     else .ite firstV (.bvLit (w + 1) (2 ^ w)) (.op1 (.cast (w + 1)) prevV)
@@ -2119,7 +2178,7 @@ reaches it), with the refusals of those that do not translate. -/
 def lawsAndExprsInv (p : Program) (ls : List Core.Law) (es : List Core.Law)
     (ens : List (String × Nat) := []) :
     Sig × List (String × Except String RLaw) × List String × List (String × Except String Tm) ×
-      List InvGen × List (String × String) :=
+      List InvGen × List (String × String) × List (Nat × Tm) :=
   let (st, out) := ls.foldl (init := (({} : St), ([] : List (String × Except String RLaw))))
     fun (st, out) l =>
       match (lawM p l).run st with
@@ -2140,14 +2199,14 @@ def lawsAndExprsInv (p : Program) (ls : List Core.Law) (es : List Core.Law)
       match (exprM p l).run st with
       | .ok (t, st') => (st', out ++ [(l.name, .ok t)])
       | .error e => (st, out ++ [(l.name, .error e)])
-  (sigOf st, out, st.fns.toList.map (·.1), outE, st.invs.toList, refused)
+  (sigOf st, out, st.fns.toList.map (·.1), outE, st.invs.toList, refused, st.measures.toList)
 
 /-- `laws`, and then the expressions of proof scripts (helper laws, see `exprM`) in the same
 signature, so that a script's terms call the functions its law calls. -/
 def lawsAndExprs (p : Program) (ls : List Core.Law) (es : List Core.Law)
     (ens : List (String × Nat) := []) :
     Sig × List (String × Except String RLaw) × List String × List (String × Except String Tm) :=
-  let (s, out, names, outE, _, _) := lawsAndExprsInv p ls es ens
+  let (s, out, names, outE, _, _, _) := lawsAndExprsInv p ls es ens
   (s, out, names, outE)
 
 /-- Translate functions into one signature (for testing the translation against the

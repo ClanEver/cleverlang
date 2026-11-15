@@ -4331,6 +4331,106 @@ checks that each `proof by` text is `lean:` or a known Clever tactic.
   - **Laws moved from tested to proven**: none of `apps/kv` or `lib/std` (Not built, below).
     All 15 laws of `apps/kv` and the heap laws of `lib/std` now translate.
 
+- **Loop invariants** (stream `kernel-invariant`, 2026-11-15). Laws about loops whose number
+  of passes is known only at run time are proven by the kernel.
+  - **Surface.** After a `for (i in lo until hi)` header or a `while (c)` condition (before
+    or after `decreases (m)`):
+
+    ```kotlin
+    for (i in 0u64 until b.len)
+      invariant (s == sumTo(b, i))            // default proof: `simp` for both goals
+    { s = s +% b[i].toU64() }
+
+    while (i > 0u64)
+      invariant (c +% i == n)
+        proof by simp                        // one script for start and step
+      decreases (i)
+    { .. }
+
+    for (i in 0u64 until b.len)
+      invariant (c == countTo(b, x, i) && c <= i)
+        proof
+          start by simp                      // the goals separately
+          step by simp
+    { .. }
+    ```
+
+    `e` is a `Bool` over the locals in scope at the loop and the loop variable (elaborated
+    there, `Func.loopInvs`, by the position of the loop's keyword; it cannot assign). A loop
+    has one clause (join claims with `&&`); a `while` needs its `decreases`; `for (x in buf)`
+    and chunk loops have none. `invariant` is a contextual word (the lexer reads `proof by`
+    and `proof` + a block of `start by` / `step by` lines after it, as after `ensures`;
+    `clever fmt` keeps the block verbatim). **Erased**: no backend reads `loopInvs`, so the C,
+    wasm, JS and interpreter code is the same with or without one; the Lean model shows each
+    as a comment (`-- Clever loop invariant (loop at L:C, erased; proven by the Clever kernel)`)
+    above the function, since the kernel, not Lean, proves it (`--via lean` leaves the laws
+    that use it to the kernel's verdict).
+  - **Translation** (`Rec/FromCore.lean`, `loopInvK`; trusted and tested like the rest). The
+    loop is the same loop as `loopK` makes, factored so that its laws can be stated: the
+    locals are split into those no pass changes (`ro`: no assignment, `&mut` argument,
+    sequence operation or chunk loop of the body is rooted at them, `writeRoots`) and the
+    others (`rw`); the body is a function `pass(ro, i, rw)` answering `Next(rw')`,
+    `Brk(rw')` or `Ret(v)`; `loop(ro, i, rw) = if (i < hi) next(ro, i, pass(..)) else (i, rw)`
+    (a `while`: `if (c) { m; if (first || m < prev) next(ro, m, pass(..)) else trap } else rw`),
+    `next` continuing at `i + 1` (`first = false, prev = m`), answering at `Brk` and
+    returning at `Ret`; the rest of the function is a join point of `ro` at entry and the
+    loop's answer. A bound (or start) that reads only `ro` is the same term at every pass: the
+    loop function computes it from `ro` and the laws state `i < b.len`, not `i < hi`.
+  - **The goals.** Two laws per invariant, over one variable per local (`InvGen`):
+    - **step** (`f.invariant.k.step`): hypotheses the invariant, the test (`i < hi`, or
+      `c`) and `lo <= i` (a `for` from a fixed start); claim: the pass answers `Next(rw')`
+      with the invariant at `(ro, i + 1, rw')` (a `while`: and, if `c` holds again, the measure
+      below this pass's), or `Brk(rw')` with the invariant at `(ro, i, rw')` (`false` when the
+      body has no `break`), or `Ret(v)` with the function's `ensures` at `v` (`false` without
+      a `return`; `true` when the function has no `ensures`). Proven by the `step` script
+      (default `simp`).
+    - **exit** (`f.invariant.k`): hypotheses the invariant and `i <= hi` (`lo <= i`), or for
+      a `while` "`c` evaluates, and unless `first` the measure is below `prev`"; claim: the
+      loop's answer satisfies the invariant at `i = hi` (without `break`; with `break` at its
+      counter), for a `while` also `!c` (without `break`), and at `Ret(v)` the `ensures`.
+      Proven, by a fixed proof (`Tactic.Rec.proveExit`), by **induction on the loop's
+      measure** (`hi -% i`; a `while`'s `first ? 2^w : prev` at `w + 1` bits) under the
+      hypotheses: unfold the loop at the variables, split on the test, use the step law,
+      split on the pass's answer, and close `Next` with the induction hypothesis.
+    - **start**: wherever a law reaches the loop (`simp` meets `loop(args)`), the exit law at
+      `args`: its hypotheses are the invariant on entry (by the `start` script, default
+      `simp`) and `lo <= hi` (when it does not follow, `simp` splits on it: otherwise the loop
+      does not run); the exit facts become hypotheses, split at their conjunctions.
+
+    Example, `sum` above: step `s == sumTo(b, i), i < b.len, 0 <= i ⊢ pass(b, i, s) is
+    Next(s') && s' == sumTo(b, i + 1)`; exit `s == sumTo(b, i), i <= b.len ⊢ loop(b, i, s).1
+    == sumTo(b, b.len)`; start, in `sum.ensures.0`: `0 == sumTo(b, 0)`.
+  - **Soundness.** No new rule and no axiom. One rule is generalized, proven in Lean: `measure`
+    keeps the goal's hypotheses `H` (the case has `H ++ [m == z]`, the induction hypothesis
+    holds at the assignments where `H` holds and the measure is smaller; `valid_measure`,
+    `check_sound`), which an induction over a loop needs (the invariant is a hypothesis, and
+    may trap where it is not meant to hold). Every existing proof object is still accepted
+    (with `H = []` the rule is the old one). The step and exit laws are ordinary laws of the
+    signature, checked by `checkLaw` before any law that uses them, so `checkLaws_sound`
+    covers them; a law that uses an exit law is valid because the exit law is. What is
+    trusted is what was: the translation of the loop (now factored), tested by `rec-diff`
+    (`tests/kernel/invariant.clv` is in its sweep). An invariant that is false, not kept, or
+    not true at a `break` fails its step law or the start where it is used; it never makes a
+    false law provable. `#print axioms`: `propext`, `Classical.choice`, `Quot.sound`
+    (`tests/kernel/audit.lean`); `tests/kernel/data_rules.lean` has hand-built objects for the
+    rule under hypotheses (the case's hypotheses in order, the induction hypothesis needs
+    them at its instance, a hypothesis over a variable the goal does not have), all refused.
+  - **`ensures` over data** (needed by these laws): an `ensures` clause the word kernel cannot
+    state is a law of the data kernel (`FromCore.ensuresM`): under its `requires` clauses
+    (hypotheses), the claim with `result` the call; where the claim reads `result` the call
+    must evaluate.
+  - **Tactics** (untrusted, `Clever/Proof/Tactic/Rec.lean`). `simp` gained: the exit law at
+    a loop call; conjunctions and implications among the hypotheses split or applied (their
+    premise a hypothesis or shown over words by the solver); a hypothesis `if a then x else
+    y` with `a` known; element reads whose bound follows from the hypotheses (the bound cut,
+    then the in-bounds lemma); calls of one function whose word arguments the solver shows
+    equal made one; a recursive call unfolded when the solver decides its first test; a
+    condition that is itself an `if` shown Boolean by cases. `bv` closes a goal over data
+    (its calls words). Lemmas nobody writes: `get` in bounds evaluates (`$get.inbounds`, by
+    induction), and a measured function evaluates (`f.total`, by induction on its
+    `decreases`). The solver's answers are kept per claim, a claim false at one of 24 fixed
+    or pseudo-random assignments is not sent to it, and its timeout inside `simp` is 4 s.
+
 **Not built**:
 
 - **The data kernel's translation, proven.** `Rec/FromCore.lean` stays trusted and tested
@@ -4341,12 +4441,9 @@ checks that each `proof by` text is `lean:` or a known Clever tactic.
   heap laws of `lib/std` stay tested: every one of them runs a loop over a run-time bound
   (`globMatch`, `parseI64`, the RESP decoder, the table's probes and the `Map` B+tree, sorting,
   splitting), and a proof about a loop needs a lemma about its loop function, which no source
-  text can name. **Proposed (smallest addition)**: `for (..) invariant (e) { .. }` and
-  `while (c) invariant (e) decreases (m) { .. }`, `e` a `Bool` over the locals in scope; the
-  translation states, for the loop function, "`e` at entry and preserved by one pass implies
-  `e` at the exit" as a law the script proves by `induction decreasing` on the loop's
-  measure (`hi - i` for a `for`), and the function's laws use it as a lemma. Not built: it
-  needs the parser, Elab, Core and the Lean model to carry the clause. Also left: a law over
+  text can name. **Built since** (2026-11-15, *Loop invariants* above): `invariant (e)` on a
+  `for` or `while`, its step and exit laws, the start at each use. What the laws of `apps/kv`
+  and `lib/std` still need is listed there. Also left: a law over
   a `Bytes`/`Buf` quantifies over every list, so a list of `2^64` or more elements is a value
   of the law's type: where a program's arithmetic on a length can overflow
   (`globMatch`'s guard `(pl + 2) * (sl + 2)`, checked), the law is false in the kernel at

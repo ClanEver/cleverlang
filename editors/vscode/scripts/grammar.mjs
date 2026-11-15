@@ -39,7 +39,7 @@ export const contextual = {
   packageWord: ["package", "import"],
   visibility: ["private", "internal", "transparent"],
   // contracts and loop measures (v1 §6, v2 §5)
-  contract: ["requires", "ensures", "decreases"],
+  contract: ["requires", "ensures", "decreases", "invariant"],
   // parallel and structured concurrency forms (v1 §10, v2 §6.3, v3 §5.4, §10.1)
   parallel: ["par", "reduce", "gpu", "grain", "lanes", "scope", "spawn"],
   // `proof by ...` (law proofs), `exists by ...` (v3 §4.7)
