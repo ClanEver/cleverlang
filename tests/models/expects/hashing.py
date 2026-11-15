@@ -226,5 +226,168 @@ def register_hash(m):
     m.CASE["std_hash"] = calls
 
 
+# ---- HashMap and HashSet against dict and set --------------------------------------------------
+
+NONE = 999999999
+GOLD = 0x9E3779B97F4A7C15
+
+
+def lcg(x):
+    return (x * 6364136223846793005 + 1442695040888963407) & M64
+
+
+def mix(k, v):
+    return fold_mul(k ^ GOLD, v | 1)
+
+
+def churn(ops, keys, seed, mode):
+    m, x, d = {}, seed, 0
+    for i in range(ops):
+        x = lcg(x)
+        op, k = (x >> 60) % 4, (x >> 20) % keys
+        if op < 2:
+            r = m.get(k, NONE)
+            m[k] = i
+        elif op == 2:
+            r = m.pop(k, NONE)
+        else:
+            r = m.get(k, NONE)
+        d = (d * 1000003 + r) & M64
+    s = sum(mix(k, v) for k, v in m.items()) & M64
+    return d ^ s ^ ((len(m) << 48) & M64)
+
+
+def collide(n):
+    m = {}
+    for i in range(n):
+        m[(i * 31) & M64] = i
+    for i in range(n // 2):
+        m.pop((2 * i * 31) & M64, None)
+    for i in range(n // 4):
+        m[(i * 31) & M64] = 1000 + i
+    d = len(m)
+    for i in range(n + 3):
+        d = (d * 1000003 + m.get((i * 31) & M64, NONE)) & M64
+    return d
+
+
+def groups_for(n):
+    g = 1
+    while 7 * g < n:
+        g *= 2
+    return g
+
+
+def growth(n):
+    g = groups_for(n) if n > 0 else 0
+    return ((((n * 1000000 + 7 * g) * 1000000) + 8 * g) * 10 + 1) & M64
+
+
+def text(i):
+    b, x = [107], i
+    for _ in range(1 + i % 7):
+        b.append(97 + x % 26)
+        x //= 26
+    return bytes(b)
+
+
+def strings(n):
+    m = {}
+    for i in range(n):
+        m[text(i)] = text(3 * i)
+    for i in range(n // 3):
+        m.pop(text(3 * i), None)
+    d = len(m)
+    for i in range(n + 5):
+        v = m.get(text(i))
+        r = NONE if v is None else len(v) + (1000 if v == text(3 * i) else 0)
+        d = (d * 1000003 + r) & M64
+    return d
+
+
+def bytes_keys(n):
+    m = {}
+    for i in range(n):
+        k = text(i % 50)
+        m[k] = m.get(k, 0) + 1
+    d = len(m)
+    for i in range(60):
+        d = (d * 1000003 + m.get(text(i), NONE)) & M64
+    return d
+
+
+def records(n):
+    m = {}
+    for i in range(n):
+        p = (i % 13 - 6, i % 7)
+        m.setdefault(p, []).append(i)
+    d = len(m)
+    for a in range(13):
+        for c in range(7):
+            b = m.get((a - 6, c), [])
+            s = len(b)
+            for x in b:
+                s = (s * 31 + x) & M64
+            d = (d * 1000003 + s) & M64
+    return d
+
+
+def set_churn(ops, keys, seed):
+    st, x, d = set(), seed, 0
+    for _ in range(ops):
+        x = lcg(x)
+        op, k = (x >> 61) % 3, (x >> 20) % keys
+        if op == 0:
+            r = k not in st
+            st.add(k)
+        elif op == 1:
+            r = k in st
+            st.discard(k)
+        else:
+            r = k in st
+        d = (d * 3 + int(r)) & M64
+    t = sum(mix(k, 1) for k in st) & M64
+    return d ^ t ^ ((len(st) << 50) & M64)
+
+
+def surface(n):
+    m = {i: i for i in range(n)}
+    hits = 0
+    for i in range(n + 10):
+        if i in m:
+            m[i] = (m[i] * 2 + 1) & M64
+            hits += 1
+    g = 0
+    for i in range(n + 10):
+        g = (g + m.setdefault(i, 7)) & M64
+    m = {k: v for k, v in m.items() if k % 3 != 0}
+    after_retain = len(m)
+    s = sum(mix(k, v) for k, v in m.items()) & M64
+    x = ((((hits * 1000 + g) * 1000 + after_retain) * 1000 + 0) & M64) ^ s
+    return (x + 50 + (1 << 60)) & M64
+
+
+def lists(n):
+    s = sum(mix((i * 7) & M64, i) for i in range(n)) & M64
+    return (s + 1 + 4 + (n << 40)) & M64
+
+
+def register_map(m):
+    m.CASE["std_hashmap"] = [
+        ("churn", churn, [[200, 30, 1, 0], [2000, 100, 2, 0], [2000, 100, 3, 1], [1500, 50, 4, 2],
+                          [5000, 2000, 5, 0], [3000, 3000, 6, 2]]),
+        ("collide", collide, [[0], [1], [40], [200]]),
+        ("growth", growth, [[0], [1], [7], [8], [56], [57], [1000], [5000]]),
+        ("strings", strings, [[0], [30], [300]]),
+        ("bytesKeys", bytes_keys, [[0], [120], [500]]),
+        ("records", records, [[0], [50], [300]]),
+        ("setChurn", set_churn, [[200, 20, 3], [3000, 500, 4]]),
+        ("surface", surface, [[0], [30], [200]]),
+        ("lists", lists, [[0], [20], [100]]),
+        ("laws", lambda n, s, k: True, [[0, 1, 3], [50, 3, 7], [200, 5, 60]]),
+    ]
+
+
 def register(m):
     register_hash(m)
+    register_map(m)

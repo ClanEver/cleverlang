@@ -33,6 +33,16 @@ for l in 'Codec<Json>.roundtrip<Point>' 'Codec<Json>.canonical<Point>' 'Codec<Js
     fail=1
   fi
 done
+# hash.clv and hashmap.clv (SPEC-v3 §17.11): every law with a proof is proven, by Clever's
+# kernel or by Lean (`clever prove`); the others are the tested whole-table laws above
+for f in lib/std/hash.clv lib/std/hashmap.clv; do
+  out=$("$CLEVER" prove "$f" 2>&1) || true
+  rm -f "${f%.clv}.proofs.json"
+  for l in $(awk '/^law /{n=$2; sub(/\(.*/, "", n)} /^  proof by/{if (n != "") print n; n=""}' "$f"); do
+    if grep -q "^proven.* $l " <<<"$out"; then echo "ok   $f: $l proven"; else
+      echo "FAIL $f: $l not proven"; grep " $l " <<<"$out" | head -2; fail=1; fi
+  done
+done
 # math.clv: the 2/pi table, and every function within its documented bound on random inputs
 python3 tests/models/mathref.py check || fail=1
 python3 tests/models/mathref.py bound 300 || fail=1
