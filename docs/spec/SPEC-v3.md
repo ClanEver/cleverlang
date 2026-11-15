@@ -1400,20 +1400,20 @@ pushed; `strSort`: then `sort()`; `mapInsert`: n insertions into n/4 groups of a
 
 | op | n = 10^4 | 10^5 | 10^6 | Rust 10^6 | Clever / Rust at 10^6 |
 |---|---|---|---|---|---|
-| recPush | 0.080 | 0.416 | 2.18 | 1.73 | 1.26 |
-| recIter | 0.054 | 0.440 | 4.38 | 4.03 | 1.09 |
-| recSort | 0.398 | 6.48 | 75.6 | 23.2 | 3.26 |
-| strPush | 0.157 | 1.61 | 15.9 | 32.0 | 0.50 |
-| strSort | 1.05 | 15.0 | 230 | 92.0 | 2.50 |
-| mapInsert | 3.31 | 23.2 | 366 | 194 | 1.89 |
-| mapLookup | 2.60 | 38.3 | 638 | 365 | 1.75 |
+| recPush | 0.046 | 0.383 | 2.19 | 1.67 | 1.31 |
+| recIter | 0.056 | 0.458 | 4.49 | 4.13 | 1.09 |
+| recSort | 0.439 | 7.04 | 77.9 | 23.7 | 3.29 |
+| strPush | 0.157 | 1.63 | 16.3 | 34.0 | 0.48 |
+| strSort | 1.06 | 15.4 | 239 | 93.6 | 2.55 |
+| mapInsert | 1.60 | 22.8 | 366 | 194 | 1.88 |
+| mapLookup | 2.59 | 37.9 | 635 | 364 | 1.75 |
 
 Pushing and iterating records is within 1.1–1.3× of `Vec` at 10^6 (more at small sizes,
 where the growth policy's copies and the checked accesses dominate); making strings is twice
-as fast as `format!`. The sorts are 2.5–3.8× slower: the generic merge sort of
+as fast as `format!`. The sorts are 2.2–4× slower: the generic merge sort of
 `collections.clv` moves elements through checked buffer accesses and the `less` template,
 and a `Buf<String>`'s moves are shares and drops (reference-count traffic on each string's
-header). The wide map is 1.75–1.9× `BTreeMap<String, Vec<u64>>`: each `update` takes the
+header). The wide map is 1.4–1.9× `BTreeMap<String, Vec<u64>>`: each `update` takes the
 value out of its slot and puts it back (three counts and a record rebuilt), and a key is
 looked up in the tree and then its value in `v`. These are the first numbers; nothing here is
 tuned beyond the single lookup per `update`/`remove`.
