@@ -211,7 +211,12 @@ partial def inlineBody (m : Module) (depth : Nat) (xs : List Inst) :
         let lockName := name == "clv$dispatch" || name.startsWith "clv$atomic$" ||
           name == "clv$locked$lock" || name == "clv$locked$unlock" ||
           ["lock", "unlock", "waitid", "waitptr", "sigid", "sigptr"].any (name == "clv$sched$" ++ ·)
-        if depth > 0 && f.hw.isNone && !lockName && cost f.body ≤ 180 && cost f.body ≤ st.budget &&
+        -- nor the slow path of a Buf write (`clv$buf$reserve`: copy a shared block or grow
+        -- it, SPEC-v3 §2.3): Lower already inlines its fast case (a unique block that fits),
+        -- so a copy of the rest at every write only grows the caller, which LLVM then
+        -- declines to inline (SPEC-v3 §17.11)
+        let coldName := name == "clv$buf$reserve"
+        if depth > 0 && f.hw.isNone && !lockName && !coldName && cost f.body ≤ 180 && cost f.body ≤ st.budget &&
             f.paramTys.contains .ptr && !hasStackOrLoop f.body then
           let base := st.next
           let newLocals := f.locals.map fun l => { l with id := base + l.id }
