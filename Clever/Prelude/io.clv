@@ -332,10 +332,12 @@ cap class Net models NetAt {
   // (port 0: any free port; 0 on failure). `listen(port)` is `listenOn(b"127.0.0.1", port)`.
   extern fun listenOn(&mut this, addr: &Bytes, port: U64): U64 = "clever_net_listen_on"
   // `connect`, giving up after `ms` milliseconds (0 then)
-  extern fun connectTimeout(&mut this, host: &Bytes, port: U64, ms: U64): U64 = "clever_net_connect_timeout"
+  @symbol("clever_net_connect_timeout")
+  extern fun connectTimeout(&mut this, host: &Bytes, port: U64, ms: U64): U64
   // `recv`, waiting at most `ms` milliseconds for the first byte: `netAgain` when the time
   // passed
-  extern fun recvTimeout(&mut this, c: U64, buf: &mut Bytes, ms: U64): U64 = "clever_net_recv_timeout"
+  @symbol("clever_net_recv_timeout")
+  extern fun recvTimeout(&mut this, c: U64, buf: &mut Bytes, ms: U64): U64
   // the write half of a connection closed: the peer reads the end of the stream, this side
   // can still `recv` (fsFail on failure)
   extern fun shutdown(&mut this, c: U64): U64 = "clever_net_shutdown"
