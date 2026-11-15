@@ -1,0 +1,56 @@
+// lib/std/log.clv (SPEC-v3 §17.12): the crash-safe record log on the model disk `MemDisk`:
+// the frame of a record and of the pointer (CRC-32), how many units of changes a workload
+// asks for, the records a recovery finds after a crash after any number of them, and the
+// crash law at every crash point of chosen workloads (`crashAll`). Compared on every target
+// with tests/models/expects/sysio.py, which runs the workload on its own model of the disk
+// (zlib's CRC-32, the cost rules of log.clv) and recovers by the stated rules.
+import std.*
+
+// a record's bytes on disk: length, checksum, payload
+export fun frame(payload: Bytes): Bytes {
+  var d = memDisk(18446744073709551615u64)
+  val lo = logOpen(d, b"f")
+  if (lo == null) { return Bytes() }
+  var log: Log = lo
+  log.append(d, payload)
+  d.contents(b"f.log")
+}
+
+// the pointer file after a commit of `n` records of length 0 (8 bytes each)
+export fun pointer(n: U64): Bytes {
+  var d = memDisk(18446744073709551615u64)
+  val lo = logOpen(d, b"f")
+  if (lo == null) { return Bytes() }
+  var log: Log = lo
+  for (i in 0u64 until n) { log.append(d, b"") }
+  log.commit(d)
+  d.contents(b"f.ptr")
+}
+
+export fun units(seed: U64): U64 = logWorkloadUnits(seed)
+
+// the records recovered after a crash after `cut` units, and how many the workload had
+// committed by then
+export fun replayAfter(seed: U64, cut: U64): String {
+  val (d0, durable) = logRunWorkload(seed, cut)
+  var d = d0.restarted()
+  val got = logReplay(d)
+  val text = String.fromUtf8(got) ?: "<bad>"
+  "$durable $text"
+}
+
+// every crash point 0..units of the workload: how many, the records recovered over all of
+// them, and how many broke the crash law
+export fun crashAll(seed: U64): String {
+  val n = logWorkloadUnits(seed)
+  var recovered = 0u64
+  var bad = 0u64
+  for (cut in 0u64 until n + 1u64) {
+    val (d0, durable) = logRunWorkload(seed, cut)
+    var d = d0.restarted()
+    val got = logReplay(d)
+    for (i in 0u64 until got.len) { if (got[i] == 124u8) { recovered = recovered + 1u64 } }
+    if (!logCrashRecovers(seed, cut)) { bad = bad + 1u64 }
+  }
+  "points ${n + 1u64} recovered $recovered bad $bad"
+}

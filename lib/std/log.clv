@@ -49,132 +49,121 @@ impl Store for Fs {
   fun storeSyncDir(&mut this): U64 = this.syncDir(b".")
 }
 
-// A file of a `MemDisk`: its name and bytes; `live` when it exists.
-data MemFile(val name: Bytes, val bytes: Bytes, val live: Bool)
-
-// A file system in memory of at most four files, with a crash: every change costs units
-// (creating or truncating a file one, writing one per byte, renaming one) and only the first
-// `budget` units take effect; the ones after are lost, as if the machine had stopped there
-// while the program went on. `used` counts the units asked for. Handle `k + 1` is file slot
-// `k`. `restarted()` is the disk after the crash, with no budget left to lose.
-data MemDisk(val f0: MemFile, val f1: MemFile, val f2: MemFile, val f3: MemFile, val budget: U64, val used: U64)
-
-private fun memNone(): MemFile = MemFile(Bytes(), Bytes(), false)
+// A file system in memory, with a crash: every change costs units (creating or truncating a
+// file one, writing one per byte, renaming one) and only the first `budget` units take
+// effect; the ones after are lost, as if the machine had stopped there while the program
+// went on. `used` counts the units asked for. File `k` is named `names[k]`, holds
+// `files[k]` and exists when `live[k]`; its handle is `k + 1`. `restarted()` is the disk
+// after the crash, with no budget left to lose.
+data MemDisk(
+  val names: Buf<Bytes>,
+  val files: Buf<Bytes>,
+  val live: Buf<Bool>,
+  val budget: U64,
+  val used: U64
+)
 
 // an empty disk on which the first `budget` units of changes happen
-fun memDisk(budget: U64): MemDisk = MemDisk(memNone(), memNone(), memNone(), memNone(), budget, 0u64)
+fun memDisk(budget: U64): MemDisk = MemDisk(Buf<Bytes>(), Buf<Bytes>(), Buf<Bool>(), budget, 0u64)
 
-fun MemDisk.slot(&this, k: U64): MemFile =
-  if (k == 0u64) { this.f0 } else if (k == 1u64) { this.f1 } else if (k == 2u64) { this.f2 } else { this.f3 }
-
-fun MemDisk.withSlot(&this, k: U64, f: MemFile): MemDisk =
-  if (k == 0u64) { MemDisk(f, this.f1, this.f2, this.f3, this.budget, this.used) }
-  else if (k == 1u64) { MemDisk(this.f0, f, this.f2, this.f3, this.budget, this.used) }
-  else if (k == 2u64) { MemDisk(this.f0, this.f1, f, this.f3, this.budget, this.used) }
-  else { MemDisk(this.f0, this.f1, this.f2, f, this.budget, this.used) }
-
-// the slot of the live file `path`, 4 when there is none
+// the live file `path`, `names.len` when there is none
 fun MemDisk.find(&this, path: &Bytes): U64 {
-  var r = 4u64
-  for (k in 0u64 until 4u64) {
-    val f = this.slot(3u64 - k)
-    if (f.live && f.name == path) { r = 3u64 - k }
+  var r = this.names.len
+  for (k in 0u64 until this.names.len) {
+    val j = this.names.len - 1u64 - k
+    if (this.live[j] && this.names[j] == path) { r = j }
   }
   r
 }
 
-// how many of `n` more units take effect (and they are used)
+// how many of `n` more units take effect (all of them are counted as used)
 fun MemDisk.spend(&mut this, n: U64): U64 {
   val left = if (this.used >= this.budget) { 0u64 } else { this.budget - this.used }
-  this = this.copy(used = this.used + n)
+  this =
+    MemDisk(this.names.share(), this.files.share(), this.live.share(), this.budget, this.used + n)
   if (n < left) { n } else { left }
 }
 
 // the disk as it is after the crash, ready to be used again
-fun MemDisk.restarted(&this): MemDisk = MemDisk(this.f0, this.f1, this.f2, this.f3, 18446744073709551615u64, 0u64)
+fun MemDisk.restarted(&this): MemDisk =
+  MemDisk(this.names.share(), this.files.share(), this.live.share(), 18446744073709551615u64, 0u64)
 
 // the bytes of the live file `path` (empty when there is none)
 fun MemDisk.contents(&this, path: &Bytes): Bytes {
   val k = this.find(path)
-  if (k == 4u64) { return Bytes() }
-  this.slot(k).bytes
+  if (k == this.names.len) { return Bytes() }
+  this.files[k].share()
 }
 
 impl Store for MemDisk {
   fun storeOpen(&mut this, path: &Bytes, mode: U64): U64 {
     val k = this.find(path)
-    if (k < 4u64) {
-      if (mode == 1u64 && this.spend(1u64) == 1u64) {
-        val f = this.slot(k)
-        this = this.withSlot(k, MemFile(f.name, Bytes(), true))
-      }
+    if (k < this.names.len) {
+      if (mode == 1u64 && this.spend(1u64) == 1u64) { this.files[k] = Bytes() }
       return k + 1u64
     }
     if (mode != 1u64 && mode != 3u64) { return 0u64 }
-    // a free slot; the file exists only if the unit takes effect
-    var free = 4u64
-    for (j in 0u64 until 4u64) { if (!this.slot(3u64 - j).live) { free = 3u64 - j } }
-    if (free == 4u64) { return 0u64 }
+    // a new file; it exists only if the unit takes effect
     var name = Bytes()
     name.append(path)
-    if (this.spend(1u64) == 1u64) { this = this.withSlot(free, MemFile(name, Bytes(), true)) }
-    else { this = this.withSlot(free, MemFile(name, Bytes(), false)) }
-    free + 1u64
+    val ok = this.spend(1u64) == 1u64
+    this.names.push(name)
+    this.files.push(Bytes())
+    this.live.push(ok)
+    this.names.len
   }
   fun storeReadAt(&mut this, h: U64, off: U64, buf: &mut Bytes): U64 {
-    if (h == 0u64 || h > 4u64) { return fsFail }
-    val f = this.slot(h - 1u64)
-    if (!f.live) { return fsFail }
+    if (h == 0u64 || h > this.names.len) { return fsFail }
+    if (!this.live[h - 1u64]) { return fsFail }
+    val f = this.files[h - 1u64].share()
     var n = 0u64
-    if (off < f.bytes.len) { n = f.bytes.len - off }
+    if (off < f.len) { n = f.len - off }
     if (n > buf.len) { n = buf.len }
-    for (i in 0u64 until n) { buf[i] = f.bytes[off + i] }
+    for (i in 0u64 until n) { buf[i] = f[off + i] }
     n
   }
   fun storeWriteAt(&mut this, h: U64, off: U64, src: &Bytes): U64 {
-    if (h == 0u64 || h > 4u64) { return fsFail }
+    if (h == 0u64 || h > this.names.len) { return fsFail }
     val k = this.spend(src.len)
-    val f = this.slot(h - 1u64)
-    if (!f.live || k == 0u64) { return src.len }
-    var b = f.bytes.share()
+    if (!this.live[h - 1u64] || k == 0u64) { return src.len }
+    var b = Bytes()
+    b.append(this.files[h - 1u64])
     while (b.len < off) decreases (off - b.len) { b.push(0u8) }
     for (i in 0u64 until k) {
       if (off + i < b.len) { b[off + i] = src[i] } else { b.push(src[i]) }
     }
-    this = this.withSlot(h - 1u64, MemFile(f.name, b, true))
+    this.files[h - 1u64] = b
     src.len
   }
   fun storeTruncate(&mut this, h: U64, len: U64): U64 {
-    if (h == 0u64 || h > 4u64) { return fsFail }
+    if (h == 0u64 || h > this.names.len) { return fsFail }
     val k = this.spend(1u64)
-    val f = this.slot(h - 1u64)
-    if (!f.live || k == 0u64) { return 0u64 }
-    var b = f.bytes.share()
+    if (!this.live[h - 1u64] || k == 0u64) { return 0u64 }
+    var b = Bytes()
+    b.append(this.files[h - 1u64])
     b.truncate(len)
     while (b.len < len) decreases (len - b.len) { b.push(0u8) }
-    this = this.withSlot(h - 1u64, MemFile(f.name, b, true))
+    this.files[h - 1u64] = b
     0u64
   }
-  fun storeSync(&mut this, h: U64): U64 = if (h == 0u64 || h > 4u64) { fsFail } else { 0u64 }
-  fun storeClose(&mut this, h: U64): U64 = if (h == 0u64 || h > 4u64) { fsFail } else { 0u64 }
+  fun storeSync(&mut this, h: U64): U64 =
+    if (h == 0u64 || h > this.names.len) { fsFail } else { 0u64 }
+  fun storeClose(&mut this, h: U64): U64 =
+    if (h == 0u64 || h > this.names.len) { fsFail } else { 0u64 }
   fun storeSize(&mut this, path: &Bytes): U64 {
     val k = this.find(path)
-    if (k == 4u64) { return fsFail }
-    this.slot(k).bytes.len
+    if (k == this.names.len) { return fsFail }
+    this.files[k].len
   }
   fun storeRename(&mut this, from: &Bytes, to: &Bytes): U64 {
     val k = this.find(from)
-    if (k == 4u64) { return fsFail }
+    if (k == this.names.len) { return fsFail }
     if (this.spend(1u64) == 0u64) { return 0u64 }
     val old = this.find(to)
-    if (old < 4u64 && old != k) {
-      val g = this.slot(old)
-      this = this.withSlot(old, MemFile(g.name, Bytes(), false))
-    }
+    if (old < this.names.len && old != k) { this.live[old] = false }
     var name = Bytes()
     name.append(to)
-    val f = this.slot(k)
-    this = this.withSlot(k, MemFile(name, f.bytes, true))
+    this.names[k] = name
     0u64
   }
   fun storeSyncDir(&mut this): U64 = 0u64
@@ -311,7 +300,8 @@ fun <S: Store> Log.commit(&mut this, st: &mut S): Bool {
 
 // The record at offset `off` appended to `out` (offsets: 0, then each answer): the offset of
 // the next record, or fsFail after the last one.
-fun <S: Store> Log.recordAt(&this, st: &mut S, off: U64, out: &mut Buf<U8>): U64 = logRecordAt(st, this.h, off, this.end, out)
+fun <S: Store> Log.recordAt(&this, st: &mut S, off: U64, out: &mut Buf<U8>): U64 =
+  logRecordAt(st, this.h, off, this.end, out)
 
 fun <S: Store> Log.close(&mut this, st: &mut S): U64 = st.storeClose(this.h)
 
@@ -357,10 +347,10 @@ fun logReplay(d: &mut MemDisk): Bytes {
   var off = 0u64
   var go = true
   while (go) decreases (log.end + 1u64 - off) {
-    var rec = Bytes()
-    val next = log.recordAt(d, off, rec)
+    var item = Bytes()
+    val next = log.recordAt(d, off, item)
     if (next == fsFail || next <= off) { go = false } else {
-      out.append(rec)
+      out.append(item)
       out.push(124u8)
       off = next
     }

@@ -273,6 +273,139 @@ def exact(b, n):
     return f"{k} {shown(b[:k])} {len(b) - k} {shown(b[k:])}"
 
 
+# ---- the record log ----------------------------------------------------------------------
+
+
+class BytesV:
+    """A `Bytes` result: rendered x"hex"."""
+
+    def __init__(self, b):
+        self.b = bytes(b)
+
+    def __str__(self):
+        return 'x"' + self.b.hex() + '"'
+
+
+def l_frame(payload):
+    head = len(payload).to_bytes(4, "little")
+    return head + zlib.crc32(head + payload).to_bytes(4, "little") + payload
+
+
+def l_ptr(n):
+    b = n.to_bytes(8, "little")
+    return b + zlib.crc32(b).to_bytes(4, "little")
+
+
+def l_workload(seed):
+    n = 1 + seed % 4
+    recs = [bytes([65 + i]) * ((seed >> (2 + 3 * i)) % 6) for i in range(n)]
+    commits = [(seed >> (16 + i)) & 1 == 1 for i in range(n)]
+    return recs, commits
+
+
+def l_events(seed):
+    """The workload's changes, one per unit (log.clv's cost rules): creating `db.log` and
+    truncating it to 0 (the first open), a byte at a time for each record and for the
+    pointer written to `db.tmp`, creating (or truncating) `db.tmp`, renaming it over `db.ptr`.
+    Also, after each event, how many records a crash just after it leaves committed."""
+    recs, commits = l_workload(seed)
+    ev = [("create", "db.log"), ("trunc", "db.log")]
+    durable_after = [0, 0]
+    end, durable = 0, 0
+    for i, r in enumerate(recs):
+        for k, x in enumerate(l_frame(r)):
+            ev.append(("byte", "db.log", end + k, x))
+            durable_after.append(durable)
+        end += 8 + len(r)
+        if commits[i]:
+            ev.append(("create", "db.tmp"))
+            durable_after.append(durable)
+            for k, x in enumerate(l_ptr(end)):
+                ev.append(("byte", "db.tmp", k, x))
+                durable_after.append(durable)
+            ev.append(("rename", "db.tmp", "db.ptr"))
+            durable = i + 1
+            durable_after.append(durable)
+    return recs, ev, durable_after
+
+
+def l_recover(files):
+    """The records a recovery keeps: whole records with a valid checksum inside the length
+    the pointer commits (0 without a valid 12-byte pointer)."""
+    ptr = files.get("db.ptr", b"")
+    committed = 0
+    if len(ptr) == 12 and zlib.crc32(bytes(ptr[:8])) == int.from_bytes(ptr[8:], "little"):
+        committed = int.from_bytes(ptr[:8], "little")
+    log = bytes(files.get("db.log", b""))
+    limit = min(len(log), committed)
+    out, off = [], 0
+    while limit - off >= 8:
+        n = int.from_bytes(log[off:off + 4], "little")
+        if limit - off - 8 < n:
+            break
+        body = log[off + 8:off + 8 + n]
+        if zlib.crc32(log[off:off + 4] + body) != int.from_bytes(log[off + 4:off + 8], "little"):
+            break
+        out.append(body)
+        off += 8 + n
+    return out
+
+
+def l_crash(seed, cut):
+    recs, ev, durable_after = l_events(seed)
+    files = {}
+    for e in ev[:cut]:
+        if e[0] == "create":
+            files[e[1]] = bytearray()
+        elif e[0] == "trunc":
+            files[e[1]] = bytearray()
+        elif e[0] == "byte":
+            f = files[e[1]]
+            while len(f) < e[2]:
+                f.append(0)
+            if e[2] < len(f):
+                f[e[2]] = e[3]
+            else:
+                f.append(e[3])
+        else:
+            files[e[2]] = files.pop(e[1])
+    durable = durable_after[cut - 1] if cut > 0 else 0
+    return durable, l_recover(files), recs
+
+
+def l_replay(seed, cut):
+    durable, got, _ = l_crash(seed, cut)
+    return f"{durable} " + "".join(r.decode() + "|" for r in got)
+
+
+def l_crash_all(seed):
+    n = len(l_events(seed)[1])
+    recovered = bad = 0
+    for cut in range(n + 1):
+        durable, got, recs = l_crash(seed, cut)
+        recovered += len(got)
+        if got != recs[:durable]:
+            bad += 1
+    return f"points {n + 1} recovered {recovered} bad {bad}"
+
+
+SEEDS = [0, 1, 196613, 0b1111 << 16 | 0xFFFF, 0b0101 << 16 | 0x2D7B, 3 | 0b1000 << 16 | 0x7C8,
+         2 | 0b0110 << 16 | 0x1234, 3 | 0b1111 << 16]
+
+
+def register_log(m):
+    m.CASE["std_log"] = [
+        ("frame", lambda b: BytesV(l_frame(eval_bytes(b))), [[bs(t)] for t in (b"", b"hi", b"hello, log", bytes(range(20)))]),
+        ("pointer", lambda n: BytesV(l_ptr(8 * n)), [[0], [2], [100]]),
+        ("units", lambda seed: len(l_events(seed)[1]), [[s] for s in SEEDS]),
+        ("replayAfter", lambda seed, cut: StrV(l_replay(seed, cut)),
+         [[s, c] for s in SEEDS[2:5] for c in (0, 1, 2, 9, 10, 11, 24, 25, 26, 30, 46, 47, 48, 60, 200)
+          if c <= len(l_events(s)[1])]),
+        ("crashAll", lambda seed: StrV(l_crash_all(seed)), [[s] for s in SEEDS]),
+    ]
+
+
 def register(m):
     register_paths(m)
     register_io(m)
+    register_log(m)
