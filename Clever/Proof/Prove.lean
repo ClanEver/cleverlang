@@ -261,9 +261,6 @@ def checkLaws (core : Core.Program) (cacheDir : System.FilePath) (verify : Bool)
         (e.json ++ "\n" ++ s!"\"axiomlist\": {jsonStr (" ".intercalate e.axioms)}\n")
   pure (ver, entries, true)
 
-/-- The status word of a law checked by Clever's kernel (SPEC-v3 §9.6). -/
-def kernelStatus : String := "proven (clever kernel)"
-
 /-- The proof text of an entry (a law or an `ensures` clause). -/
 def proofTextOf (core : Core.Program) (e : Entry) : Option String :=
   if e.kind == "law" then (core.findLaw? e.name).bind (·.proof)
@@ -496,8 +493,7 @@ def kernelEntries (src : String) (core : Core.Program) (entries : List Entry)
   -- loop invariants (SPEC-v3 §9.7): each is proven before the first law in `order` that is
   -- not a law its scripts name, so that the laws after it can use its exit law
   let invKey (ig : Kernel.Rec.FromCore.InvGen) : String :=
-    "sha256:" ++ Sha256.hexOfString ("\x00".intercalate
-      ["clever-invariant-v1", src, ig.name, (ig.start?.getD ""), (ig.step?.getD "")])
+    invariantKey src ig.name ig.start? ig.step?
   let invDeps (ig : Kernel.Rec.FromCore.InvGen) : List String :=
     ([ig.start?, ig.step?].filterMap id).flatMap fun t =>
       match Kernel.parseScript t with
@@ -679,7 +675,7 @@ def cmdProve (file : String) (out cache verifyAgainst : Option String)
   -- `@noabort` obligations (SPEC-v3 §4.3), on the C pipeline with the laws just proven
   let mut noabortOk := true
   if core.funcs.any (·.noabort) then
-    let proven := (accepted core (manifestText ver file entries)).toOption.getD []
+    let proven := (accepted core (manifestText ver file entries (sourceHash src)) src).toOption.getD []
     match Driver.buildFlow core .c true proven with
     | .error e => IO.eprintln (Driver.formatError file e); return 1
     | .ok built =>
@@ -695,15 +691,16 @@ def cmdProve (file : String) (out cache verifyAgainst : Option String)
     else IO.eprintln s!"clever prove: {m} does not match what Lean {ver} reports for {file}"; return 4
   | none =>
     let path := out.getD ((file.dropEnd 4).toString ++ ".proofs.json")
-    IO.FS.writeFile path (manifestText ver file entries)
+    IO.FS.writeFile path (manifestText ver file entries (sourceHash src))
     IO.println s!"wrote {path}"
   return (if entries.any (·.status == "failed") || !noabortOk || !afterOk then 4 else 0)
 
-/-- The `ensures` clauses of `core` a manifest file proves (`Proof.accepted`). -/
-def loadProven (core : Core.Program) (manifest : String) :
+/-- The `ensures` clauses (and, for the kernel's verdicts, the loop invariants) of `core` a
+manifest file proves for the source `src` (`Proof.accepted`). -/
+def loadProven (core : Core.Program) (manifest : String) (src : String := "") :
     IO (List (String × Nat × String) × List Entry) := do
   let text ← IO.FS.readFile manifest
-  match accepted core text with
+  match accepted core text src with
   | .ok ps => pure (ps, (parseManifest text).2)
   | .error e => throw (IO.userError e)
 

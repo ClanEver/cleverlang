@@ -83,7 +83,7 @@ def run (file : String) (o : Opts) : IO UInt32 := do
       match Driver.frontend src with
       | .error e => IO.eprintln (Driver.formatError file e); return 1
       | .ok core =>
-        try pure (← Proof.loadProven core m).1
+        try pure (← Proof.loadProven core m src).1
         catch e => IO.eprintln s!"clever: cannot use {m}: {e}"; return 1
   let r : Except String String ← if o.msl then pure (Driver.compileMSL src o.optimize proven)
     else if o.mslSource then pure (Driver.compileMetal src o.optimize proven)

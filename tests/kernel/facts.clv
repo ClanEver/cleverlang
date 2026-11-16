@@ -1,0 +1,128 @@
+// Kernel verdicts as facts of the optimizer (SPEC-v3 §9.7, "Kernel facts"): with
+// `--use-proofs M`, a loop invariant the Clever kernel proved (start on every path, and step)
+// is assumed at the start of each pass, and a kernel-proven `ensures` after each call, so the
+// fact engine removes the checks they imply. tests/kernel/run.sh proves this file, counts the
+// bounds checks of the C built with and without the manifest, and checks that a refused
+// invariant, an invariant whose start is proven only where a law uses it, and a manifest of
+// another source (the same file with one comment more) remove none.
+
+// ---- a merge: `k - i == j` says which side still has elements -------------------------------
+
+fun merge(a: &Buf<U64>, c: &Buf<U64>): Buf<U64>
+  requires a.len < 0x100000000u64 && c.len < 0x100000000u64
+{
+  var out = Buf<U64>()
+  var i = 0u64
+  var j = 0u64
+  val n = a.len +% c.len
+  for (k in 0u64 until n)
+    invariant (i <= k && k - i == j && i <= a.len && j <= c.len && n == a.len +% c.len && a.len <= n)
+  {
+    if (j >= c.len) {
+      // `i < a.len` only through the invariant: the check goes with the proof
+      out.push(a[i])
+      i = i + 1u64
+    } else if (i >= a.len) {
+      out.push(c[j])
+      j = j + 1u64
+    } else if (a[i] <= c[j]) {
+      out.push(a[i])
+      i = i + 1u64
+    } else {
+      out.push(c[j])
+      j = j + 1u64
+    }
+  }
+  out
+}
+
+// ---- an `ensures` over the result, used at the call ----------------------------------------
+
+fun lastBelow(n: U64, x: U64): U64
+  requires n > 0u64
+  ensures result < n
+    proof by simp
+{
+  var i = 0u64
+  while (i + 1u64 < n && i < x)
+    invariant (i < n)
+    decreases (n - i)
+  {
+    i = i + 1u64
+  }
+  i
+}
+
+// `b[k]` loses its check through `lastBelow.ensures.0`
+fun at(b: &Buf<U64>, x: U64): U64 {
+  val k = lastBelow(b.len, x)
+  b[k]
+}
+
+// ---- planted: a false invariant (refused) must not remove the check it would imply ---------
+
+// `j` runs one ahead of `i`: the last pass reads `b[b.len]` and traps (on every target)
+fun sumAhead(b: &Buf<U64>): U64 {
+  var s = 0u64
+  var j = 1u64
+  for (i in 0u64 until b.len)
+    invariant (j == i)
+  {
+    s = s +% b[j]
+    j = j + 1u64
+  }
+  s
+}
+
+// ---- an invariant whose start is proven only where a law uses it: not a fact -------------
+
+// `merge`'s loop, reached only when `doIt` holds: the kernel proves its step, but its start
+// only where a law reaches the loop (`start where used`), so its check stays
+fun mergeIf(a: &Buf<U64>, c: &Buf<U64>, doIt: Bool): U64
+  requires a.len < 0x100000000u64 && c.len < 0x100000000u64
+{
+  var h = 0u64
+  if (doIt) {
+    var i = 0u64
+    var j = 0u64
+    val n = a.len +% c.len
+    for (k in 0u64 until n)
+      invariant (i <= k && k - i == j && i <= a.len && j <= c.len && n == a.len +% c.len && a.len <= n)
+    {
+      if (j >= c.len) {
+        h = h +% a[i]
+        i = i + 1u64
+      } else if (i >= a.len) {
+        h = h +% c[j]
+        j = j + 1u64
+      } else if (a[i] <= c[j]) {
+        h = h +% a[i]
+        i = i + 1u64
+      } else {
+        h = h +% c[j]
+        j = j + 1u64
+      }
+    }
+  }
+  h
+}
+
+export fun go(n: U64, x: U64): U64 {
+  var a = Buf<U64>()
+  var c = Buf<U64>()
+  for (i in 0u64 until n) {
+    a.push(2u64 *% i)
+    c.push(3u64 *% i +% 1u64)
+  }
+  val m = merge(a, c)
+  var h = 0u64
+  for (i in 0u64 until m.len) { h = h *% 31u64 +% m[i] }
+  h +% at(m, x) +% mergeIf(a, c, x % 2u64 == 0u64)
+}
+
+// traps: `sumAhead` reads one past the end
+export fun ahead(n: U64): U64 {
+  var b = Buf<U64>()
+  for (i in 0u64 until n) { b.push(i) }
+  sumAhead(b)
+}

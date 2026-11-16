@@ -1,0 +1,5 @@
+proven (clever kernel)  lastBelow.ensures.0 [hash; script (data)]
+proven (clever kernel)  lastBelow.invariant.0 [hash; invariant (data)]
+proven (clever kernel)  merge.invariant.0 [hash; invariant (data)]
+FAILED         sumAhead.invariant.0  start: simp cannot close the goal
+proven (clever kernel)  mergeIf.invariant.0 [hash; invariant (data), start where used]

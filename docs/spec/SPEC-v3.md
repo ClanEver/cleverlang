@@ -4640,12 +4640,39 @@ checks that each `proof by` text is `lean:` or a known Clever tactic.
     invariant), and quantified invariants (a `forall` over indices, or the user's own
     recursive `allBelow(b, i)`, with the lemmas that relate it to `get`). `reverse` twice
     needs the list lemmas.
-  - **Not built**: the fact engine (§17, SPEC-v2's bounds-check optimizer) does not use a
-    proven invariant: it reads the Lean manifest's `proven` `ensures` only
-    (`Proof.accepted`), and kernel verdicts are not in that manifest's trust chain yet; a
-    `--via lean` route for the invariant laws (the model has the comment only); an invariant
-    on `for (x in buf)` and chunk loops; a `for` over literal bounds inside a nested block
-    is unrolled, its invariant unused.
+  - **Kernel facts** (stream `perf-containers`, 2026-11-16). With `--use-proofs M` the
+    optimized pipeline (C, wasm, JS; never the interpreter or `--no-opt`) uses the kernel's
+    verdicts as facts, as it uses Lean-proven `ensures` (SPEC-v1 §6.4):
+    - a **loop invariant** whose step was proven and whose start was proven on every path
+      (not `start where used`) is assumed at the start of each pass: its conjuncts without a
+      call are lowered as ghost code in a `ghost$inv` block (`Lower.assumeInvariant`; the
+      fact engine reads it, the optimizer deletes it). Sound because the start and step laws
+      say the invariant evaluates to `true`, without a trap, at every loop head, and the
+      loop's test changes no local; the checks inside a conjunct become assumptions, as in a
+      `requires`'s ghost code;
+    - an **`ensures`** clause `proven (clever kernel)` is assumed after each call, through the
+      same usable conjuncts as a Lean-proven one (`assumeEnsures`).
+    **Staleness.** `clever prove` records `source_sha256`, the SHA-256 of the source it read
+    (imports included). `Proof.accepted` takes a kernel verdict only if that hash is the one
+    of the source being compiled, its key matches (the model key for an `ensures`;
+    `invariantKey`, over the source, the name and the scripts, for an invariant) and its
+    status is `proven (clever kernel)`: any edit of the source drops every kernel fact, a
+    refused or unproven claim never yields one, and a manifest written before this change
+    (no `source_sha256`) yields only its Lean verdicts. Lean verdicts keep their key check
+    alone. Not covered: a change of the compiler itself between `clever prove` and the
+    build (the manifest records the Lean version, not Clever's), as for Lean verdicts.
+    Tests: `tests/kernel/facts.clv` (in `tests/kernel/run.sh`): a merge whose `a[i]` is in
+    bounds only through its invariant and a call whose `b[k]` is in bounds only through the
+    callee's `ensures` lose their checks (4 bounds checks without the manifest, 2 with it); a
+    refused invariant (`sumAhead`, whose read past the end must still trap), an invariant
+    proven with `start where used` and the manifest of the same file with one more comment
+    remove none; every target agrees with the interpreter, and the C with the facts passes
+    ASan + UBSan with every removed guard checked (`--check-elisions`).
+  - **Not built**: a `--via lean` route for the invariant laws (the model has the comment
+    only); an invariant on `for (x in buf)` and chunk loops; a `for` over literal bounds
+    inside a nested block is unrolled, its invariant unused; facts from an `ensures` over a
+    field of a `&` record (`result < this.ents.len`: `assumeEnsures` reads by-value scalars,
+    slice lengths and the result only).
 
 - **Actor invariants: design, not built** (stream `kernel-invariant`, 2026-11-15). Surface:
   `actor class A(var f: T, ..) invariant (e) { .. }`, `e` a `Bool` over the state fields.
@@ -6143,6 +6170,10 @@ in the commit.
   `measure` keeps the goal's hypotheses (proven, no new axiom); `ensures` over data; the
   invariant is erased (a comment in the Lean model). The proposal of §9.7 "Not built" is
   replaced by it; actor invariants designed, not built.
+- 2026-11-16 (`perf-containers`): §9.7 "Kernel facts": with `--use-proofs`, kernel-proven
+  loop invariants (start on every path) are ghost assumptions at each pass and kernel-proven
+  `ensures` assumptions after each call; the manifest records `source_sha256`, and a kernel
+  verdict counts only for exactly that source. §17.11: why the HashMap's shape checks stay.
 
 ## 16. curvekit: fields and curves
 
@@ -6940,6 +6971,30 @@ slots with the first entry while compiled code left zeros, or entries from befor
 `clear` (removed data), so safe code got different results per target
 (`tests/cases/hashmap_slots_public`). Doing it soundly needs the slots out of safe reach:
 field visibility (`private val`) or a slot type that safe code cannot read.
+
+The bounds checks the table's shape implies stay (2026-11-16, stream `perf-containers`),
+although kernel-proven invariants and `ensures` now reach the fact engine (§9.7, *Kernel
+facts*). Two things stand in the way, the first one of soundness:
+
+- **The shape is no fact of the type.** `ctrl.len == 6 + groups` and `ents.len == 8 · groups`
+  (or `0`, before the first insertion and after `clear`) hold for every map the methods
+  build, but the fields are public, so safe code can break them (`m.ctrl.push(0)`); a
+  method cannot assume them, only check them. Checked as a `requires` of the probe (the
+  caller pays one comparison per term per call), they replace about as many checks as they
+  add at this load (one group probed, about one tag match per lookup). Record invariants need
+  field visibility first, as the uninitialised slots do.
+- **The probe loop is not provable yet.** Even with that `requires`
+  (`groups >= 1 && groups < 2^32 && t.ctrl.len == 6 + groups && t.ents.len == groups << 3`)
+  and the invariant `g < groups && t.ctrl.len == 6 +% groups && t.ents.len == groups << 3 &&
+  groups < 2^32` on the outer loop, the kernel proves the inner (tag-matching) loop's
+  invariant in 0.3 to 0.5 s but not the outer one's step: `simp` leaves the case where the
+  inner loop found the key unreduced, with the goal
+  `(#2(scanGroup$loop$4(..).0).as#0 < groups)` when the inner loop's answer is a state, and
+  `(L.as#1, probe$12(L.as#1, ..)).1 is #0` (`L` the inner loop's call) when it `return`s:
+  the payload of a loop's answer is not shown to evaluate, so the constructor test is not
+  decided. With `ctz` in the slot index (`lowestSlot`) the same attempt ran out of memory (over
+  4 GB in 17 s); `m & 7` stood in for it in these attempts. `lib/std/hashmap.clv` is
+  unchanged.
 
 **Compiler changes made for this section** (each with its tests, all targets):
 

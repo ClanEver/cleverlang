@@ -143,6 +143,15 @@ structure Ctx where
   /-- `(function, k, key)` for every `ensures` clause accepted as proven (`--use-proofs`:
   a manifest entry with `status: proven` whose key matches the code being compiled). -/
   proven : List (String × Nat × String) := []
+  /-- `(function, k)` for every loop invariant (`Func.loopInvs`) Clever's kernel proved, with
+  its start on every path, for exactly this source (`Proof.accepted`: the entries whose key
+  starts with `invariant `). -/
+  provenInvs : List (String × Nat) := []
+  /-- In the body of a function: its proven loop invariants, by the position of the loop, with
+  the origin the assumptions name. At the start of each pass the invariant holds (its start
+  and step laws, checked by the kernel, say that it is true, without a trap, at every loop
+  head), so its conjuncts are ghost code there (`assumeInvariant`). -/
+  loopInvsHere : List (Clever.Pos × Core.Expr × String) := []
   /-- The label a `break` branches to: the exit of the innermost loop (SPEC-v2 §5.3). -/
   brk : Option String := none
   /-- The recursive group of the function being lowered (`Core.Func.recGroup`, SPEC-v3
@@ -2922,6 +2931,29 @@ partial def stableBounds (s : Core.Stmt) : M (List (String × Operand)) := do
     bounds := bounds ++ [(n, len)]
   return bounds
 
+/-- At the start of a pass of the loop at `pos` (the optimized pipeline): the conjuncts of
+its proven invariant (`Ctx.loopInvsHere`) as ghost code, each in a `ghost$inv` block the
+fact engine reads and the optimizer deletes. The kernel proved that the invariant evaluates
+to `true`, without trapping, at every loop head (start and step laws, SPEC-v3 §9.7), and the
+test that let this pass run changed no local, so lowering a conjunct as ghost code (its own
+checks become assumptions, as for a `requires`) assumes only what holds. A conjunct with a
+call or `old` is skipped. -/
+partial def assumeInvariant (pos : Clever.Pos) : M Unit := do
+  let ctx ← read
+  unless ctx.assumes do return
+  let some (_, claim, origin) := ctx.loopInvsHere.find? (·.1 == pos) | return
+  for c in conjuncts claim do
+    if hasCall c || mentionsOld c then continue
+    let lbl ← newLabel "ghost$inv"
+    let wasGhost := (← get).ghost
+    let (_, code) ← collect do
+      modify fun s => { s with ghost := true }
+      let v ← scalar c
+      modify fun s => { s with ghost := wasGhost }
+      if let some v := v then emit (.assume v s!"ghost {origin}: {exprText 3 c}")
+    emit (.block lbl code)
+    modify fun s => { s with assumed := s.assumed.push origin }
+
 partial def stmtLower (s : Core.Stmt) : M Unit := do
   match s with
   | .let _ name ty mutable init =>
@@ -3052,6 +3084,7 @@ partial def stmtLower (s : Core.Stmt) : M Unit := do
       let c ← bin .uge fw (.local i) hv
       emit (.brIf c exit)
       bindVar var (.val (some (.local i)))
+      assumeInvariant pos
       let n ← pure (← get).heapScopes.length
       withReader ({ · with brk := some exit, brkScopes := n }) (withHeapScope (body.forM stmt))
       -- cannot wrap: i < hi ≤ 2^w - 1
@@ -3079,7 +3112,7 @@ partial def stmtLower (s : Core.Stmt) : M Unit := do
       withReader ({ · with brk := some exit, brkScopes := n }) (withHeapScope (body.forM stmt))
       emit (.br lp)
     emit (.block exit [.loop lp b])
-  | .while _ c (some m) body =>
+  | .while wpos c (some m) body =>
     -- SPEC-v2 §5.3: condition, measure, the measure check (not on the first iteration),
     -- body. `break` is `br exit`.
     let mw ← wOfTy m.ty
@@ -3103,6 +3136,7 @@ partial def stmtLower (s : Core.Stmt) : M Unit := do
       emit (.ite (.local first) [] chk)
       emit (.mov prev cur)
       emit (.mov first (.imm .w1 0))
+      assumeInvariant wpos
       let n ← pure (← get).heapScopes.length
       withReader ({ · with brk := some exit, brkScopes := n }) (withHeapScope (body.forM stmt))
       -- the optimized pipeline: a probe for removing the measure check (SPEC-v2 §5.3), the
@@ -3237,7 +3271,12 @@ def lowerFunc (ctx : Ctx) (f : Core.Func) (name : String) (part : Part) (exporte
   let sret := f.ret.isAggregate
   -- the sret pointer, if any, is the first local allocated (id 0)
   let ctx := { ctx with sret := if sret then some (.local 0) else none, fname := name
-                        cowOn := ctx.assumes && !f.isSuspend }
+                        cowOn := ctx.assumes && !f.isSuspend
+                        loopInvsHere := if !ctx.assumes then [] else
+                          f.loopInvs.zipIdx.filterMap fun (li, k) =>
+                            if ctx.provenInvs.contains (f.name, k) then
+                              some (li.pos, li.claim, s!"invariant {f.name}.invariant.{k}")
+                            else none }
   let act : M (List LocalId × List LocalId) := do
     let mut ps : Array LocalId := #[]
     let mut ro : Array LocalId := #[]
@@ -3471,8 +3510,12 @@ def lowerProgramWith (p : Core.Program) (unroll : Bool := false) (unrollInnermos
     (debugLines : Bool := false) :
     Except String (Module × Notes) := do
   let env := p.recordEnv
+  -- the kernel's loop invariants travel in the same list, marked by their key
+  let provenInvs := proven.filterMap fun (f, k, key) =>
+    if key.startsWith "invariant " then some (f, k) else none
+  let proven := proven.filter fun (_, _, key) => !key.startsWith "invariant "
   let ctx : Ctx := {
-    env, unroll, unrollInnermost, assumes, proven, debugLines
+    env, unroll, unrollInnermost, assumes, proven, provenInvs, debugLines
     inlineCost := if unroll then ExpandCost.inlineCosts p else {}
     loopHints := p.loopHints.foldl (fun m (q, u) =>
       m.insert q (if u then ExpandCost.Hint.unroll else .rolled)) {}

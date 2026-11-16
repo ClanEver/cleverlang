@@ -194,7 +194,9 @@ def emitWith (file : String) (out : Option String) (k : String → Except String
     | .error e => reportError file e
 
 /-- The `ensures` clauses a `--use-proofs` manifest proves for this source: entries with
-`status: proven` whose key matches the code being compiled (`Proof.accepted`). -/
+`status: proven` whose key matches the code being compiled, and the kernel's verdicts
+(`ensures` and loop invariants) when the manifest was written for exactly this source
+(`Proof.accepted`). -/
 def provenOf (file : String) (src : String) (manifest : Option String) :
     IO (Except String (List (String × Nat × String))) := do
   match manifest with
@@ -203,7 +205,7 @@ def provenOf (file : String) (src : String) (manifest : Option String) :
     match Driver.frontend src with
     | .error e => pure (.error (Driver.formatError file e))
     | .ok core =>
-      try pure (.ok (← Proof.loadProven core m).1)
+      try pure (.ok (← Proof.loadProven core m src).1)
       catch e => pure (.error s!"clever: cannot use {m}: {e}")
 
 /-- `emitWith` for the commands that accept `--use-proofs`. -/

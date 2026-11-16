@@ -15,11 +15,36 @@ The **manifest** is the JSON file `clever prove` writes: one line per law. `acce
 recomputes the keys from the source being compiled and keeps the `ensures` laws whose
 entry has that exact key and `status: proven`; only those license an assumption (§6.4).
 A `proven-native` entry never does.
+
+Verdicts of Clever's kernel (`proven (clever kernel)`, SPEC-v3 §9.7) license assumptions
+too, for `ensures` clauses and loop invariants, but only when the manifest's
+`source_sha256` is the SHA-256 of the very source being compiled (the text `clever prove`
+read, imports included): the kernel checks the Core program, which a model-text key does
+not cover in every detail (the Lean model leaves out `suspend` functions, for one), so any
+edit of the source drops every kernel verdict. An invariant also needs its start proven on
+every path (`start` in the entry's message is not `where used`); its key covers the source,
+the invariant's name and its scripts (`invariantKey`).
 -/
 
 namespace Clever.Proof
 
 open Clever.Backend.LeanModel (ModelParts LawPart modelParts)
+
+/-- The status word of a law checked by Clever's kernel (SPEC-v3 §9.6). -/
+def kernelStatus : String := "proven (clever kernel)"
+
+/-- The hash a manifest records of the source it was proven from (`source_sha256`). -/
+def sourceHash (src : String) : String := "sha256:" ++ Sha256.hexOfString src
+
+/-- The key of loop invariant `name` (`f.invariant.k`) of `src` with its `start` and `step`
+scripts: any edit of the source changes it. -/
+def invariantKey (src name : String) (start step : Option String) : String :=
+  "sha256:" ++ Sha256.hexOfString ("\x00".intercalate
+    ["clever-invariant-v1", src, name, start.getD "", step.getD ""])
+
+/-- The marker of an invariant in the list `accepted` returns: `(f, k, invMark ++ key)` is
+loop invariant `k` of `f` (`Func.loopInvs`), every other entry an `ensures` clause. -/
+def invMark : String := "invariant "
 
 /-- The module name every model is checked under (keys must not depend on a file name). -/
 def modelName : String := "Model"
@@ -67,8 +92,10 @@ def Entry.json (e : Entry) : String :=
   "{ " ++ ", ".intercalate fields ++ " }"
 
 /-- The manifest file: one law per line (the reader relies on that). -/
-def manifestText (leanVersion source : String) (es : List Entry) : String :=
+def manifestText (leanVersion source : String) (es : List Entry) (srcHash : String := "") :
+    String :=
   "{ \"version\": 1, \"lean\": " ++ jsonStr leanVersion ++ ", \"source\": " ++ jsonStr source ++
+    (if srcHash.isEmpty then "" else ", \"source_sha256\": " ++ jsonStr srcHash) ++
     ",\n  \"laws\": [\n    " ++ ",\n    ".intercalate (es.map (·.json)) ++ " ] }\n"
 
 /-- The string value of `"field": "value"` in one line of JSON. -/
@@ -91,17 +118,43 @@ def parseManifest (text : String) : String × List Entry :=
 
 /-- The `ensures` clauses the manifest proves for **this** program: `(function, k, key)`
 for every entry with `status: proven` whose key equals the key recomputed from `core`
-under the manifest's Lean version. A stale, edited or foreign manifest matches nothing. -/
-def accepted (core : Core.Program) (manifest : String) :
+under the manifest's Lean version. A stale, edited or foreign manifest matches nothing.
+
+With `src` (the source `core` was elaborated from), also the verdicts of Clever's kernel,
+if the manifest was written for exactly that source (`source_sha256`): `ensures` clauses
+`proven (clever kernel)` with a matching key, and loop invariants `(f, k, invMark ++ key)`
+whose key is `invariantKey` of this source and whose start was proven on every path. -/
+def accepted (core : Core.Program) (manifest : String) (src : String := "") :
     Except String (List (String × Nat × String)) := do
   let (lean, entries) := parseManifest manifest
+  let lines := manifest.splitOn "\n"
+  let recorded := (lines.findSome? fun l => fieldOf l "source_sha256").getD ""
+  let kernelOk := !src.isEmpty && !recorded.isEmpty && recorded == sourceHash src
   let parts ← modelParts core modelName
-  pure <| (keys lean parts).filterMap fun k =>
+  let ens := (keys lean parts).filterMap fun k =>
     match k.law.function with
     | some f =>
       if k.law.kind == "ensures" &&
-          entries.any (fun e => e.name == k.law.name && e.key == k.key && e.status == "proven")
+          entries.any (fun e => e.name == k.law.name && e.key == k.key &&
+            (e.status == "proven" || (kernelOk && e.status == kernelStatus)))
       then some (f, k.law.index, k.key) else none
     | none => none
+  if !kernelOk then return ens
+  -- the invariants: the message is on the entry's line (`parseManifest` keeps only the fields
+  -- it needs), so the line is looked up again
+  let invLine (name key : String) : Option String := lines.find? fun l =>
+    fieldOf l "name" == some name && fieldOf l "key" == some key &&
+      fieldOf l "status" == some kernelStatus && fieldOf l "kind" == some "invariant"
+  let invs := core.funcs.flatMap fun f => f.loopInvs.zipIdx.filterMap fun (li, k) =>
+    let name := s!"{f.name}.invariant.{k}"
+    let key := invariantKey src name li.start li.step
+    match invLine name key with
+    | some l =>
+      let msg := (fieldOf l "message").getD ""
+      if msg.startsWith "invariant (data)" && (msg.splitOn "start where used").length == 1 then
+        some (f.name, k, invMark ++ key)
+      else none
+    | none => none
+  return ens ++ invs
 
 end Clever.Proof

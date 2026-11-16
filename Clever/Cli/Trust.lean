@@ -93,7 +93,7 @@ def makeReport (file : String) (o : Opts) : IO (Except String String) := do
     | some m =>
       try
         let text ← IO.FS.readFile m
-        match Proof.accepted core text with
+        match Proof.accepted core text src with
         | .ok ps => pure (ps, some (m, text))
         | .error e => return .error s!"clever trust: {e}"
       catch e => return .error s!"clever trust: cannot read {m}: {e}"

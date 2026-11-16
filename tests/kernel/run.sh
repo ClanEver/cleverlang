@@ -18,6 +18,10 @@
 #     `invariant` clauses (sum, count, isSorted, lowerBound, contains, indexOf, a `while`, a
 #     `break`, Adler-32), each with a planted false invariant, start or law refused
 #     (tests/kernel/invariant.clv);
+#  3f. kernel verdicts as optimizer facts (`--use-proofs`): a proven invariant and a proven
+#     `ensures` remove bounds checks; a refused invariant, a `start where used` one and a
+#     manifest of another source remove none; all targets agree; ASan + UBSan with every removed
+#     guard checked (tests/kernel/facts.clv);
 #  3c. the data kernel (SPEC-v3 §9.3 K1): hand-built wrong proof objects refused
 #     (tests/kernel/data_rules.lean); laws over enums, recursive functions and signed words
 #     proven by structural, word, measure and mutual induction, case analysis, simp, exact,
@@ -102,6 +106,58 @@ pout=$("$CLEVER" prove tests/kernel/invariant.clv -o "$OUT/invariant.proofs.json
 got=$(grep -E '^(proven|FAILED)' <<<"$pout" | sed 's/  \[sha256:[0-9a-f]*…/ [hash/' | grep -vE '<(Bool|[UI][0-9]+)>' || true)
 if ! diff <(echo "$got") tests/kernel/invariant.expect; then echo "FAIL: loop invariants"; fail=1
 else echo "ok ($(grep -c '^proven' <<<"$got") proven, $(grep -c '^FAILED' <<<"$got") refused)"; fi
+
+echo "== kernel verdicts as optimizer facts (--use-proofs, tests/kernel/facts.clv)"
+# a proven invariant and a proven `ensures` each remove a bounds check; a refused invariant, one
+# whose start is proven only where used, and the manifest of another source remove none; the
+# programs agree on every target, and the C with the facts passes ASan + UBSan with every
+# removed guard kept as a checked assumption (`--check-elisions`)
+FF=tests/kernel/facts.clv
+FM="$OUT/facts.proofs.json"
+pout=$("$CLEVER" prove "$FF" -o "$FM" --cache "$OUT/cache" || true)
+got=$(grep -E '^(proven|FAILED)' <<<"$pout" | sed 's/  \[sha256:[0-9a-f]*…/ [hash/' || true)
+nb() { grep -c 'index out of bounds' "$1" || true; }
+"$CLEVER" c "$FF" -o "$OUT/facts0.c"
+"$CLEVER" c "$FF" --use-proofs "$FM" -o "$OUT/facts1.c"
+{ cat "$FF"; echo "// one comment more: another source"; } > "$OUT/facts_stale.clv"
+"$CLEVER" c "$OUT/facts_stale.clv" --use-proofs "$FM" -o "$OUT/facts2.c"
+counts="$(nb "$OUT/facts0.c") $(nb "$OUT/facts1.c") $(nb "$OUT/facts2.c")"
+ffail=0
+if ! diff <(echo "$got") tests/kernel/facts.expect; then ffail=1; fi
+if [[ "$counts" != "4 2 4" ]]; then echo "bounds checks without / with / stale: $counts, expected 4 2 4"; ffail=1; fi
+cat > "$OUT/facts_main.c" <<'EOF'
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+uint64_t go(uint64_t, uint64_t);
+uint64_t ahead(uint64_t);
+int main(int argc, char **argv) {
+  uint64_t a = strtoull(argv[2], 0, 10), b = argc > 3 ? strtoull(argv[3], 0, 10) : 0;
+  printf("%llu\n", (unsigned long long)(argv[1][0] == 'g' ? go(a, b) : ahead(a)));
+  return 0;
+}
+EOF
+"$CLEVER" c "$FF" --use-proofs "$FM" --check-elisions -o "$OUT/facts_eli.c"
+${CC:-clang} -std=c11 -O1 -w -DCLEVER_CHECK_ASSUMES -fsanitize=address,undefined -fno-sanitize-recover=all \
+  "$OUT/facts_eli.c" "$OUT/facts_main.c" -o "$OUT/facts_san" || ffail=1
+for args in "1 0" "5 3" "17 40" "40 7" "64 1000"; do
+  want=$("$CLEVER" run "$FF" go $args)
+  for t in c wasm js; do
+    have=$("$CLEVER" run "$FF" go $args --target $t --use-proofs "$FM" 2>&1)
+    [[ "$have" == "$want" ]] || { echo "go $args: $t with the facts gives $have, the interpreter $want"; ffail=1; }
+  done
+  have=$("$OUT/facts_san" go $args 2>&1) || true
+  [[ "$have" == "$want" ]] || { echo "go $args: ASan build with the facts gives $have, the interpreter $want"; ffail=1; }
+done
+# the refused invariant would have removed the check that catches this read past the end
+for t in c wasm js; do
+  have=$("$CLEVER" run "$FF" ahead 4 --target $t --use-proofs "$FM" 2>&1 | head -1 || true)
+  [[ "$have" == "trap: index out of bounds" ]] || { echo "ahead 4: $t with the facts gives $have"; ffail=1; }
+done
+if sout=$("$OUT/facts_san" ahead 4 2>&1); then echo "ahead 4: the ASan build did not trap ($sout)"; ffail=1
+elif grep -q "Sanitizer" <<<"$sout"; then echo "$sout"; ffail=1; fi
+if [[ $ffail -ne 0 ]]; then echo "FAIL: kernel facts"; fail=1
+else echo "ok (bounds checks 4 without, 2 with the facts, 4 with another source's manifest)"; fi
 
 echo "== certificates are checked"
 cadical=$(lean --print-prefix)/bin/cadical
