@@ -5680,7 +5680,10 @@ modeled.
   (`` `resizeUninit` leaves slots unfilled: use it in `unsafe { .. }` ``), `resize` in the
   reference semantics, the added slots unfilled in compiled code when the elements hold no
   heap values. Restricted that way because a slot of a heap element type is dropped with
-  the buffer and must hold a value. Used by `HashMap.fillSlots` (§17.11).
+  the buffer and must hold a value. `HashMap.fillSlots` used it for a day and went back to
+  `resize` (§17.11): an unfilled slot that safe code can reach (there, through a public
+  field) gives different results on different targets, so `resizeUninit` belongs only where
+  every slot is written before anything can read it.
   `tests/cases/unsafe_resize_uninit`, `err_unsafe_resize_uninit`.
 
 **Not built:** the Lean model of unsafe code (U2's memory model is not wired to the
@@ -6928,11 +6931,15 @@ generation, not the algorithm:
   bytes. An unsafe `Buf.reserveUninit` with a written-before-read discipline (§11.4) would
   remove that traffic.
 
-Two of these are done (2026-11-16): the copy-on-write facts of §2.13 leave one check per
-buffer per insertion (`ctrl` in `setCtrl`, `ents` at the entry), and `fillSlots` grows
-`ents` with `unsafe { resizeUninit(n, f) }` (§2.2), which compiled code does not fill when
-the entries hold no heap values (only slots with a tag control byte are read, and each is
-written when it gets its tag; entries holding heap values are still filled with shares).
+One of these is done (2026-11-16): the copy-on-write facts of §2.13 leave one check per
+buffer per insertion (`ctrl` in `setCtrl`, `ents` at the entry). The uninitialised slots
+were tried and reverted the same day: `fillSlots` grew `ents` with
+`unsafe { resizeUninit(n, f) }` (§2.2), but `HashMap`'s fields are public `val`s, so safe
+code can read `m.ents[s]` for every slot; the interpreter and the Lean model filled the
+slots with the first entry while compiled code left zeros, or entries from before a
+`clear` (removed data), so safe code got different results per target
+(`tests/cases/hashmap_slots_public`). Doing it soundly needs the slots out of safe reach:
+field visibility (`private val`) or a slot type that safe code cannot read.
 
 **Compiler changes made for this section** (each with its tests, all targets):
 

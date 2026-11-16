@@ -11,10 +11,11 @@ package std
 //   the top 7 bits of its key's hash (0..0x7F, `hashTag`).
 // * `ents: Buf<HEntry<K, V>>`: slot `s` holds a key and its value side by side when its
 //   control byte is a tag. It is empty until the first insertion and then has one entry per
-//   slot; a slot that is not full is never read: unfilled in compiled code when the entries
-//   hold no heap values (`fillSlots`), else a second reference to some entry's key and value
-//   (a removed value stays referenced until its slot is reused or the table is rebuilt or
-//   dropped).
+//   slot; a slot that is not full holds second references to some entry's key and value,
+//   never read by the map (a removed value stays referenced until its slot is reused or the
+//   table is rebuilt or dropped). Every slot is filled on every target: the fields are
+//   public, so safe code can read any slot and must see the same values everywhere
+//   (`tests/cases/hashmap_slots_public`).
 // The empty map is two empty buffers and allocates nothing.
 //
 // A group is probed with SWAR word operations (`matchByte`, `matchEmpty`, the laws below):
@@ -225,21 +226,19 @@ inline fun <K, V> HashMap<K, V>.putAt(&mut this, s: U64, tag: U64, k: K, v: V) {
   this.setCtrl(s, tag)
   if (wasEmpty) { this.ctrl[HT_GROWTH] = this.ctrl[HT_GROWTH] -% 1u64 } else {
     this.ctrl[HT_TOMBS] = this.ctrl[HT_TOMBS] -% 1u64 }
-  if (this.ents.len == 0u64) { this.fillSlots(s, k, v) } else { this.ents[s] = HEntry(k, v) }
+  if (this.ents.len == 0u64) { this.fillSlots(k, v) } else { this.ents[s] = HEntry(k, v) }
 }
 
-// The first item of a table, in slot `s`: the buffer gets one element per slot (the entry
-// pushed as element 0, then moved to `s`). Only slots whose control byte is a tag are ever
-// read, and each is written when it gets its tag, so the others need no value:
-// `resizeUninit` leaves them unfilled in compiled code when the entries hold no heap values
-// (SPEC-v3 §11.4); otherwise, and in the reference semantics, every slot gets the entry
-// (shares of the key and the value). Out of `putAt`, which stays small enough to inline.
-fun <K, V> HashMap<K, V>.fillSlots(&mut this, s: U64, k: K, v: V) {
+// The first item of a table: every slot gets the entry (shares of the key and the value), so
+// the buffer has one element per slot. Not `unsafe { resizeUninit }`: safe code can read
+// every slot through the public `ents` field, and unfilled slots would differ between the
+// reference semantics and compiled code (and show entries from before a `clear`). Out of
+// `putAt`, which stays small enough to inline.
+fun <K, V> HashMap<K, V>.fillSlots(&mut this, k: K, v: V) {
   val n = this.ctrl[HT_GROUPS] << 3
   this.ents.push(HEntry(k, v))
   val f = this.ents[0u64]
-  unsafe { this.ents.resizeUninit(n, f) }
-  this.ents.swap(0u64, s)
+  this.ents.resize(n, f)
 }
 
 // An empty table of `groups` groups with the hash keys and hasher of `this`.
