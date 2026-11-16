@@ -7,7 +7,11 @@
 // module are the program's (`Io.args`). Files (`Fs`) are confined to CLEVER_ROOT (else the
 // current directory) with the path rules of runtime/clever_io.c; the network (`Net`) is the
 // oracle of CLEVER_NET, as in the interpreter: Node has no blocking sockets, so without
-// CLEVER_NET every network operation fails.
+// CLEVER_NET every network operation fails. Added 2026-11-15 (SPEC-v3 §4.13): `In.read`,
+// `Clock.wallNow`, mode 3, `readAt`/`writeAt`/`seek`/`truncate`/`sync`/`syncDir`/`rename`/
+// `mtime` (each handle keeps its own position, as a file descriptor does), the environment
+// (`Io.args.env`), the oracle's `listenOn`/`connectTimeout`/`recvTimeout`/`shutdown`/
+// `setNoDelay`/`peerAddr`, and the exit status of `main(io: Io): U8`.
 import * as fs from "node:fs";
 import { readFileSync, writeSync } from "node:fs";
 import { join } from "node:path";
@@ -37,7 +41,7 @@ const FAIL = (1n << 64n) - 1n;
 const progArgs = process.argv.slice(3).map((a) => Buffer.from(a));
 const root = process.env.CLEVER_ROOT || ".";
 const dirs = [""];
-const fdOf = new Map();   // handle -> { fd }
+const fdOf = new Map();   // handle -> { fd, mode, pos }
 let nextH = 1;
 function relPath(dir, p, n) {
   const rel = Buffer.from(bytes(p, n)).toString("utf8");
@@ -46,6 +50,22 @@ function relPath(dir, p, n) {
   return dirs[Number(dir)] ? dirs[Number(dir)] + "/" + rel : rel;
 }
 const host = (rel) => join(root, rel);
+// the view's own directory for `.`, else the path below it
+const selfOrPath = (o, p, n) => {
+  const raw = Buffer.from(bytes(p, n));
+  if (raw.length === 1 && raw[0] === 46) return Number(ld(o)) < dirs.length ? dirs[Number(ld(o))] : null;
+  return relPath(ld(o), p, n);
+};
+// up to buf.length bytes at `pos` (as far as the file goes)
+const preadAll = (fd, buf, pos) => {
+  let got = 0;
+  while (got < buf.length) {
+    const r = fs.readSync(fd, buf, got, buf.length - got, pos + got);
+    if (r === 0) break;
+    got += r;
+  }
+  return got;
+};
 const fsOp = (o) => { st(o + 16, ld(o + 16) + 1n); return ld(o + 8) !== 0n; };
 const statOf = (p) => { try { return fs.statSync(p); } catch { return null; } };
 // the network oracle
@@ -74,7 +94,8 @@ let nextPeer = 0;
 const netOp = (o) => st(o + 8, ld(o + 8) + 1n);
 const peer = () => {
   if (!peers || nextPeer >= peers.length) return 0n;
-  netHs.push({ data: peers[nextPeer++], pos: 0 });
+  netHs.push({ data: peers[nextPeer], pos: 0, idx: nextPeer, shut: false });
+  nextPeer++;
   return BigInt(netHs.length);
 };
 const netGet = (h) => (h >= 1n && h <= BigInt(netHs.length) ? netHs[Number(h) - 1] : null);
@@ -88,7 +109,22 @@ const escape = (b) => {
   }
   return s;
 };
+const recv = (o, c, b, n) => {
+  netOp(o);
+  const h = netGet(c);
+  if (!h || h.listener || h.poller) return FAIL;
+  const k = Math.min(h.data.length - h.pos, Number(n));
+  bytes(b, n).set(h.data.subarray(h.pos, h.pos + k));
+  h.pos += k;
+  return BigInt(k);
+};
+const envOf = (p, n) => {
+  const v = process.env[Buffer.from(bytes(p, n)).toString("utf8")];
+  return v === undefined ? null : Buffer.from(v);
+};
 const imports = { env: {
+  ioEnvLen: (p, n) => { const v = envOf(p, n); return v === null ? FAIL : BigInt(v.length); },
+  ioEnvByte: (p, n, k) => { const v = envOf(p, n); return v !== null && k < BigInt(v.length) ? BigInt(v[Number(k)]) : 0n; },
   ioArgCount: () => BigInt(progArgs.length),
   ioArgLen: (i) => (i < BigInt(progArgs.length) ? BigInt(progArgs[Number(i)].length) : 0n),
   ioArgByte: (i, k) => {
@@ -103,42 +139,93 @@ const imports = { env: {
     let fd = -1;
     try {
       if (mode === 0n) { if (s && s.isFile()) fd = fs.openSync(host(rel), "r"); }
-      else if (!ro && (mode === 1n || mode === 2n) && !(s && s.isDirectory()))
-        fd = fs.openSync(host(rel), mode === 1n ? "w" : "a");
+      else if (!ro && (mode === 1n || mode === 2n || mode === 3n) && !(s && s.isDirectory()))
+        fd = fs.openSync(host(rel), mode === 1n ? "w" : mode === 2n ? "a" : s ? "r+" : "w+");
     } catch { fd = -1; }
     if (fd < 0) return 0n;
-    fdOf.set(nextH, fd);
+    fdOf.set(nextH, { fd, mode: Number(mode), pos: 0 });
     return BigInt(nextH++);
   },
   clever_fs_read: (o, h, b, n) => {
     fsOp(o);
-    const fd = fdOf.get(Number(h));
-    if (fd === undefined) return FAIL;
-    let got = 0;
-    const buf = bytes(b, n);
-    while (got < buf.length) {
-      const r = fs.readSync(fd, buf, got, buf.length - got, null);
-      if (r === 0) break;
-      got += r;
-    }
+    const f = fdOf.get(Number(h));
+    if (f === undefined || (f.mode !== 0 && f.mode !== 3)) return FAIL;
+    const got = preadAll(f.fd, bytes(b, n), f.pos);
+    f.pos += got;
     return BigInt(got);
   },
   clever_fs_write: (o, h, b, n) => {
     fsOp(o);
-    const fd = fdOf.get(Number(h));
-    if (fd === undefined) return FAIL;
+    const f = fdOf.get(Number(h));
+    if (f === undefined || f.mode === 0) return FAIL;
     const buf = bytes(b, n);
     let put = 0;
-    while (put < buf.length) put += fs.writeSync(fd, buf, put, buf.length - put);
+    while (put < buf.length) put += fs.writeSync(f.fd, buf, put, buf.length - put, f.mode === 2 ? null : f.pos + put);
+    if (f.mode !== 2) f.pos += put;
     return BigInt(put);
   },
   clever_fs_close: (o, h) => {
     fsOp(o);
-    const fd = fdOf.get(Number(h));
-    if (fd === undefined) return FAIL;
-    fs.closeSync(fd);
+    const f = fdOf.get(Number(h));
+    if (f === undefined) return FAIL;
+    fs.closeSync(f.fd);
     fdOf.delete(Number(h));
     return 0n;
+  },
+  clever_fs_read_at: (o, h, off, b, n) => {
+    fsOp(o);
+    const f = fdOf.get(Number(h));
+    if (f === undefined || (f.mode !== 0 && f.mode !== 3)) return FAIL;
+    return BigInt(preadAll(f.fd, bytes(b, n), Number(off)));
+  },
+  clever_fs_write_at: (o, h, off, b, n) => {
+    fsOp(o);
+    const f = fdOf.get(Number(h));
+    if (f === undefined || (f.mode !== 1 && f.mode !== 3)) return FAIL;
+    const buf = bytes(b, n);
+    let put = 0;
+    while (put < buf.length) put += fs.writeSync(f.fd, buf, put, buf.length - put, Number(off) + put);
+    return BigInt(put);
+  },
+  clever_fs_seek: (o, h, off) => {
+    fsOp(o);
+    const f = fdOf.get(Number(h));
+    if (f === undefined || f.mode === 2) return FAIL;
+    f.pos = Number(off);
+    return off;
+  },
+  clever_fs_truncate: (o, h, len) => {
+    fsOp(o);
+    const f = fdOf.get(Number(h));
+    if (f === undefined || f.mode === 0) return FAIL;
+    try { fs.ftruncateSync(f.fd, Number(len)); return 0n; } catch { return FAIL; }
+  },
+  clever_fs_sync: (o, h) => {
+    fsOp(o);
+    const f = fdOf.get(Number(h));
+    if (f === undefined) return FAIL;
+    try { fs.fsyncSync(f.fd); return 0n; } catch { return FAIL; }
+  },
+  clever_fs_sync_dir: (o, p, n) => {
+    fsOp(o);
+    const rel = selfOrPath(o, p, n);
+    const s = rel === null ? null : statOf(host(rel));
+    if (!s || !s.isDirectory()) return FAIL;
+    try { const fd = fs.openSync(host(rel), "r"); fs.fsyncSync(fd); fs.closeSync(fd); return 0n; } catch { return FAIL; }
+  },
+  clever_fs_rename: (o, p, n, q, m) => {
+    const ro = fsOp(o);
+    const from = relPath(ld(o), p, n), to = relPath(ld(o), q, m);
+    if (from === null || to === null || ro) return FAIL;
+    const s = statOf(host(from)), t = statOf(host(to));
+    if (!s || !s.isFile() || (t && t.isDirectory())) return FAIL;
+    try { fs.renameSync(host(from), host(to)); return 0n; } catch { return FAIL; }
+  },
+  clever_fs_mtime: (o, p, n) => {
+    fsOp(o);
+    const rel = selfOrPath(o, p, n);
+    if (rel === null) return FAIL;
+    try { return BigInt.asUintN(64, fs.statSync(host(rel), { bigint: true }).mtimeNs); } catch { return FAIL; }
   },
   clever_fs_size: (o, p, n) => {
     fsOp(o);
@@ -200,19 +287,34 @@ const imports = { env: {
   },
   clever_net_port: (o, l) => { netOp(o); const h = netGet(l); return h && h.listener ? h.port : 0n; },
   clever_net_accept: (o, l) => { netOp(o); const h = netGet(l); return h && h.listener ? peer() : 0n; },
-  clever_net_recv: (o, c, b, n) => {
+  clever_net_recv: (o, c, b, n) => recv(o, c, b, n),
+  clever_net_recv_timeout: (o, c, b, n) => recv(o, c, b, n),
+  clever_net_listen_on: (o, a, an, port) => imports.env.clever_net_listen(o, port),
+  clever_net_connect_timeout: (o) => { netOp(o); return peer(); },
+  clever_net_shutdown: (o, c) => {
     netOp(o);
     const h = netGet(c);
     if (!h || h.listener || h.poller) return FAIL;
-    const k = Math.min(h.data.length - h.pos, Number(n));
-    bytes(b, n).set(h.data.subarray(h.pos, h.pos + k));
-    h.pos += k;
-    return BigInt(k);
+    h.shut = true;
+    return 0n;
+  },
+  clever_net_set_nodelay: (o, c, on) => {
+    netOp(o);
+    const h = netGet(c);
+    return !h || h.listener || h.poller || on > 1n ? FAIL : 0n;
+  },
+  clever_net_peer_addr: (o, c, b, n) => {
+    netOp(o);
+    const h = netGet(c);
+    if (!h || h.listener || h.poller) return FAIL;
+    const t = Buffer.from(`127.0.0.1:${50000 + h.idx}`);
+    bytes(b, n).set(t.subarray(0, Math.min(Number(n), t.length)));
+    return BigInt(t.length);
   },
   clever_net_send: (o, c, b, n) => {
     netOp(o);
     const h = netGet(c);
-    if (!h || h.listener || h.poller) return FAIL;
+    if (!h || h.listener || h.poller || h.shut) return FAIL;
     writeSync(2, `net ${c}: ${escape(bytes(b, n))}\n`);
     return n;
   },
@@ -272,6 +374,19 @@ const imports = { env: {
     const t0 = env("CLEVER_CLOCK");
     return t0 !== null ? BigInt.asUintN(64, t0 + n) : process.hrtime.bigint() & M64;
   },
+  clever_io_wall_now: (o) => {
+    const n = ld(o); st(o, n + 1n);
+    const t0 = env("CLEVER_CLOCK");
+    return t0 !== null ? BigInt.asUintN(64, t0 + n) : BigInt(Date.now()) * 1000000n;
+  },
+  clever_io_read: (o, d, n) => {
+    const pos = ld(o + 8);
+    if (ld(o) !== 0n) return 0n;
+    const k = Math.max(0, Math.min(Number(n), input.length - Number(pos)));
+    bytes(d, n).set(input.subarray(Number(pos), Number(pos) + k));
+    st(o + 8, pos + BigInt(k));
+    return BigInt(k);
+  },
   clever_io_random: (o) => {
     const n = ld(o); st(o, n + 1n);
     const seed = env("CLEVER_SEED");
@@ -287,4 +402,5 @@ const io = base;
 st(io, 1n); st(io + 24, 2n);   // OutLog streams of out and err (the rest of Io is zero)
 const args = [io];
 for (let k = 1; k < x.clever_main.length; k++) args.push(base + 4096 * k);
-x.clever_main(...args);
+const status = x.clever_main(...args);
+if (typeof status === "number") process.exitCode = status & 255;

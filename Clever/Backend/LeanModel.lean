@@ -3307,7 +3307,12 @@ def modelParts (p : Core.Program) (moduleName : String) : Except String ModelPar
     let ms := (p.traits.lookup tr).getD []
     let fields := ms.map fun (m, _) =>
       s!"  {quoteIdent m} := {env.gname s!"{tr}.{m}<{toString h}>"}"
-    s!"instance : {quoteIdent tr} {tyStr env h} where\n" ++ "\n".intercalate fields ++ "\n"
+    -- an impl for a capability is an instance for its model (SPEC-v3 §4.6: the Lean model
+    -- has the model type where the program has the capability)
+    let hm := match h with
+      | .record n => ((p.caps.lookup n).map Ty.record).getD h
+      | _ => h
+    s!"instance : {quoteIdent tr} {tyStr env hm} where\n" ++ "\n".intercalate fields ++ "\n"
   let mut emitted : List String := []
   let mut instDone : List Nat := []
   let mut plainDone : List Nat := []

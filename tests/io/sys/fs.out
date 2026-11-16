@@ -1,0 +1,35 @@
+writeAt 4
+writeAt 2
+readAt 7
+YZ
+truncate 0
+seek 2
+write 2
+sync 0
+rename 0
+gone 18446744073709551615
+syncDir 0
+mtime known 1
+mtime missing 18446744073709551615
+size 7
+readAt on append 18446744073709551615
+flush 0
+lines 5
+line number 0
+line number 1
+line number 2
+line number 3
+line number 4
+record first
+record second
+record third
+log size 40
+1763018465000000000
+2025-11-13T07:21:05.000000001Z
+2025-11-13T07:21:05.000000002Z
+clever
+unset is null
+stdin bytes 14
+one
+two
+three

@@ -123,13 +123,21 @@ structure World where
   /-- The network oracle (`--net FILE`): the bytes each peer sends, one entry per connection
   in the order connections are made (connected or accepted). -/
   peers : Array ByteArray := #[]
+  /-- The environment (`Io.args.env`): `clever run --env NAME=VALUE`, nothing else, so a run
+  does not depend on the interpreter's own environment. -/
+  env : Array (String × ByteArray) := #[]
+  /-- When each file and directory of `files` and `dirs` was last modified (wall-clock
+  nanoseconds; `clever run --root` reads them from the tree). A file the run writes is
+  modified at `clock`. -/
+  mtimes : Array (String × Nat) := #[]
   deriving Inhabited
 
 /-- A network handle of the oracle network: a listener, or a connection with the peer's
 bytes and how many were received. -/
 inductive NetH where
   | listener (port : Nat)
-  | conn (bytes : ByteArray) (pos : Nat)
+  /-- A connection to the oracle's peer number `idx`; `shut` once its write half is closed. -/
+  | conn (bytes : ByteArray) (pos : Nat) (idx : Nat) (shut : Bool)
   /-- A readiness poller (SPEC-v3 §4.13). -/
   | poller
   deriving Inhabited
@@ -150,6 +158,8 @@ structure WState where
   peer   : Nat := 0
   /-- Watched network handles: handle ↦ (poller, interest). -/
   netW   : Array (Nat × Nat × Nat) := #[]
+  /-- Modification times of the paths written during the run (the world's `mtimes` else). -/
+  mtimes : Array (String × Nat) := #[]
   deriving Inhabited
 
 /-- Interpreter configuration. -/
@@ -979,7 +989,7 @@ receives the address of its `FsAt {dir, ro, ops}` and counts the operation. -/
 def fsCall (w : World) (name : String) (args : List Val) (M : Mem)
     (rd : Nat → Nat → Except String ByteArray)
     (wr : Mem → Nat → ByteArray → Except String Mem) : Except String (Outcome × Mem) := do
-  let ws := if M.ws.fsInit then M.ws else { M.ws with fsInit := true, files := w.files, dirs := w.dirs }
+  let ws := if M.ws.fsInit then M.ws else { M.ws with fsInit := true, files := w.files, dirs := w.dirs, mtimes := w.mtimes }
   let .ptr o :: rest := args | throw s!"Interp: {name}: bad arguments"
   let st ← rd o 24
   let dir := le64 st 0
@@ -990,9 +1000,16 @@ def fsCall (w : World) (name : String) (args : List Val) (M : Mem)
   let base? : Option String := ws.dirH[dir]?
   let isDir (ws : WState) (p : String) : Bool := p.isEmpty || ws.dirs.contains p
   let fileAt (ws : WState) (p : String) : Option ByteArray := (ws.files.find? (·.1 == p)).map (·.2)
+  let touch (ws : WState) (p : String) : WState :=
+    { ws with mtimes := (ws.mtimes.filter (·.1 != p)).push (p, w.clock % 2 ^ 64) }
   let setFile (ws : WState) (p : String) (b : ByteArray) : WState :=
-    if ws.files.any (·.1 == p) then { ws with files := ws.files.map fun (q, c) => if q == p then (q, b) else (q, c) }
-    else { ws with files := ws.files.push (p, b) }
+    touch (if ws.files.any (·.1 == p) then { ws with files := ws.files.map fun (q, c) => if q == p then (q, b) else (q, c) }
+    else { ws with files := ws.files.push (p, b) }) p
+  -- `c` with `bs` at `off` (zeros between its end and `off`)
+  let splice (c : ByteArray) (off : Nat) (bs : ByteArray) : ByteArray :=
+    let c := if c.size < off then c ++ ⟨Array.replicate (off - c.size) 0⟩ else c
+    c.extract 0 off ++ bs ++ c.extract (off + bs.size) c.size
+  let handle (h : Nat) : Option (String × Nat × Nat) := if h == 0 then none else (ws.fileH[h - 1]?).join
   let path (x n : Nat) : Except String (Option String) := do
     pure (base?.bind (fsJoin · (← rd x n)))
   match name, rest with
@@ -1006,20 +1023,21 @@ def fsCall (w : World) (name : String) (args : List Val) (M : Mem)
       else
         let ws := setFile ws p .empty
         ret M { ws with fileH := ws.fileH.push (some (p, 0, 1)) } (ws.fileH.size + 1)
-    | 2, c =>
+    | 2, c | 3, c =>
       if ro || !isDir ws (fsParent p) then ret M ws 0
       else
+        let ws := if c.isSome then ws else setFile ws p .empty
         let c := c.getD .empty
-        let ws := setFile ws p c
-        ret M { ws with fileH := ws.fileH.push (some (p, c.size, 2)) } (ws.fileH.size + 1)
+        ret M { ws with fileH := ws.fileH.push (some (p, if mode == 2 then c.size else 0, mode)) } (ws.fileH.size + 1)
     | _, _ => ret M ws 0
   | "clever_fs_read", [.bv _ h, .ptr x, .bv _ n] =>
-    match (ws.fileH[h - 1]?).join with
-    | some (p, pos, 0) =>
+    match handle h with
+    | some (p, pos, m) =>
+      if m != 0 && m != 3 then return ← ret M ws fsFail
       let c := (fileAt ws p).getD .empty
       let bs := c.extract pos (min c.size (pos + n))
       let M ← wr M x bs
-      ret M { ws with fileH := ws.fileH.set! (h - 1) (some (p, pos + bs.size, 0)) } bs.size
+      ret M { ws with fileH := ws.fileH.set! (h - 1) (some (p, pos + bs.size, m)) } bs.size
     | _ => ret M ws fsFail
   | "clever_fs_write", [.bv _ h, .ptr x, .bv _ n] =>
     match (ws.fileH[h - 1]?).join with
@@ -1027,8 +1045,9 @@ def fsCall (w : World) (name : String) (args : List Val) (M : Mem)
       if m == 0 || h == 0 then return ← ret M ws fsFail
       let bs ← rd x n
       let c := (fileAt ws p).getD .empty
-      let c' := c.extract 0 pos ++ bs ++ c.extract (pos + n) c.size
-      let ws := setFile ws p c'
+      -- an appending handle writes at the end, wherever the file's end is now
+      let pos := if m == 2 then c.size else pos
+      let ws := setFile ws p (splice c pos bs)
       ret M { ws with fileH := ws.fileH.set! (h - 1) (some (p, pos + n, m)) } n
     | _ => ret M ws fsFail
   | "clever_fs_close", [.bv _ h] =>
@@ -1071,6 +1090,61 @@ def fsCall (w : World) (name : String) (args : List Val) (M : Mem)
     let some p ← path x n | ret M ws fsFail
     if ws.dirs.contains p then ret M { ws with dirH := ws.dirH.push p } ws.dirH.size
     else ret M ws fsFail
+  | "clever_fs_read_at", [.bv _ h, .bv _ off, .ptr x, .bv _ n] =>
+    match handle h with
+    | some (p, _, m) =>
+      if m != 0 && m != 3 then return ← ret M ws fsFail
+      let c := (fileAt ws p).getD .empty
+      let bs := c.extract (min off c.size) (min c.size (off + n))
+      let M ← wr M x bs
+      ret M ws bs.size
+    | _ => ret M ws fsFail
+  | "clever_fs_write_at", [.bv _ h, .bv _ off, .ptr x, .bv _ n] =>
+    match handle h with
+    | some (p, _, m) =>
+      if m != 1 && m != 3 then return ← ret M ws fsFail
+      let bs ← rd x n
+      ret M (setFile ws p (splice ((fileAt ws p).getD .empty) off bs)) n
+    | _ => ret M ws fsFail
+  | "clever_fs_seek", [.bv _ h, .bv _ off] =>
+    match handle h with
+    | some (p, _, m) =>
+      if m == 2 then return ← ret M ws fsFail
+      ret M { ws with fileH := ws.fileH.set! (h - 1) (some (p, off, m)) } off
+    | _ => ret M ws fsFail
+  | "clever_fs_truncate", [.bv _ h, .bv _ len] =>
+    match handle h with
+    | some (p, _, m) =>
+      if m == 0 then return ← ret M ws fsFail
+      let c := (fileAt ws p).getD .empty
+      let c := if len ≤ c.size then c.extract 0 len else c ++ ⟨Array.replicate (len - c.size) 0⟩
+      ret M (setFile ws p c) 0
+    | _ => ret M ws fsFail
+  | "clever_fs_sync", [.bv _ h] =>
+    ret M ws (if (handle h).isSome then 0 else fsFail)
+  | "clever_fs_sync_dir", [.ptr x, .bv _ n] =>
+    let raw ← rd x n
+    let p? ← if raw.toList == [46] then pure base? else path x n
+    ret M ws (match p? with | some p => if isDir ws p then 0 else fsFail | none => fsFail)
+  | "clever_fs_rename", [.ptr x, .bv _ n, .ptr y, .bv _ m] =>
+    let some p ← path x n | ret M ws fsFail
+    let some q ← path y m | ret M ws fsFail
+    let some c := fileAt ws p | ret M ws fsFail
+    if ro || isDir ws q || !isDir ws (fsParent q) then return ← ret M ws fsFail
+    if p == q then return ← ret M ws 0
+    let t := ((ws.mtimes.find? (·.1 == p)).map (·.2)).getD 0
+    let ws := { ws with files := (ws.files.filter fun (r, _) => r != p && r != q).push (q, c)
+                        mtimes := (ws.mtimes.filter fun (r, _) => r != p && r != q).push (q, t)
+                        fileH := ws.fileH.map fun e => match e with
+                          | some (r, pos, md) => if r == p then some (q, pos, md) else e
+                          | none => none }
+    ret M ws 0
+  | "clever_fs_mtime", [.ptr x, .bv _ n] =>
+    let raw ← rd x n
+    let p? ← if raw.toList == [46] then pure base? else path x n
+    let some p := p? | ret M ws fsFail
+    if (fileAt ws p).isNone && !isDir ws p then return ← ret M ws fsFail
+    ret M ws (((ws.mtimes.find? (·.1 == p)).map (·.2)).getD (w.clock % 2 ^ 64))
   | _, _ => throw s!"Interp: {name}: bad arguments"
 
 /-- The network of the interpreter (SPEC-v3 §4.4): the oracle `World.peers`. A listener
@@ -1090,7 +1164,7 @@ def netCall (name : String) (args : List Val) (M : Mem)
   let peer (ws : WState) : Except String (Outcome × Mem) :=
     match peers[ws.peer]? with
     | none => ret ws M 0
-    | some b => ret { ws with peer := ws.peer + 1, netH := ws.netH.push (some (.conn b 0)) } M (ws.netH.size + 1)
+    | some b => ret { ws with peer := ws.peer + 1, netH := ws.netH.push (some (.conn b 0 ws.peer false)) } M (ws.netH.size + 1)
   match name, rest with
   | "clever_net_connect", [.ptr _, .bv _ _, .bv _ _] => peer ws
   | "clever_net_listen", [.bv _ port] =>
@@ -1103,18 +1177,19 @@ def netCall (name : String) (args : List Val) (M : Mem)
     match (ws.netH[l - 1]?).join with
     | some (.listener _) => if l == 0 then ret ws M 0 else peer ws
     | _ => ret ws M 0
-  | "clever_net_recv", [.bv _ c, .ptr x, .bv _ n] =>
+  | "clever_net_recv", [.bv _ c, .ptr x, .bv _ n]
+  | "clever_net_recv_timeout", [.bv _ c, .ptr x, .bv _ n, .bv _ _] =>
     match (ws.netH[c - 1]?).join with
-    | some (.conn b pos) =>
+    | some (.conn b pos i sh) =>
       if c == 0 then return ← ret ws M fsFail
       let bs := b.extract pos (min b.size (pos + n))
       let M ← wr M x bs
-      ret { ws with netH := ws.netH.set! (c - 1) (some (.conn b (pos + bs.size))) } M bs.size
+      ret { ws with netH := ws.netH.set! (c - 1) (some (.conn b (pos + bs.size) i sh)) } M bs.size
     | _ => ret ws M fsFail
   | "clever_net_send", [.bv _ c, .ptr x, .bv _ n] =>
     match (ws.netH[c - 1]?).join with
-    | some (.conn _ _) =>
-      if c == 0 then return ← ret ws M fsFail
+    | some (.conn _ _ _ sh) =>
+      if c == 0 || sh then return ← ret ws M fsFail
       let bs ← rd x n
       let line := s!"net {c}: {netEscape bs}\n"
       ret ws { M with err := M.err ++ line.toUTF8 } n
@@ -1127,7 +1202,7 @@ def netCall (name : String) (args : List Val) (M : Mem)
     ret { ws with netH := ws.netH.push (some .poller) } M (ws.netH.size + 1)
   | "clever_net_watch", [.bv _ p, .bv _ h, .bv _ i] =>
     match (ws.netH[p - 1]?).join, (ws.netH[h - 1]?).join with
-    | some .poller, some (.listener _) | some .poller, some (.conn _ _) =>
+    | some .poller, some (.listener _) | some .poller, some (.conn _ _ _ _) =>
       if p == 0 || h == 0 || i > 3 then return ← ret ws M fsFail
       let netW := ws.netW.filter (·.1 != h)
       ret { ws with netW := if i == 0 then netW else netW.push (h, p, i) } M 0
@@ -1141,7 +1216,7 @@ def netCall (name : String) (args : List Val) (M : Mem)
         if q != p then none else
         match (ws.netH[h - 1]?).join with
         | some (.listener _) => if i % 2 == 1 && ws.peer < peers.size then some (h, 1) else none
-        | some (.conn _ _) => some (h, i)
+        | some (.conn _ _ _ _) => some (h, i)
         | _ => none
       let evs := ready.extract 0 (n / 16)
       if evs.isEmpty then return ← ret ws M fsFail
@@ -1150,6 +1225,28 @@ def netCall (name : String) (args : List Val) (M : Mem)
       ret ws M evs.size
     | _ => ret ws M fsFail
   | "clever_net_pair", [] => ret ws M 0
+  | "clever_net_listen_on", [.ptr _, .bv _ _, .bv _ port] =>
+    ret { ws with netH := ws.netH.push (some (.listener (if port == 0 then 40000 else port))) } M (ws.netH.size + 1)
+  | "clever_net_connect_timeout", [.ptr _, .bv _ _, .bv _ _, .bv _ _] => peer ws
+  | "clever_net_shutdown", [.bv _ c] =>
+    match (ws.netH[c - 1]?).join with
+    | some (.conn b pos i _) =>
+      if c == 0 then return ← ret ws M fsFail
+      ret { ws with netH := ws.netH.set! (c - 1) (some (.conn b pos i true)) } M 0
+    | _ => ret ws M fsFail
+  | "clever_net_set_nodelay", [.bv _ c, .bv _ on] =>
+    match (ws.netH[c - 1]?).join with
+    | some (.conn _ _ _ _) => ret ws M (if c == 0 || on > 1 then fsFail else 0)
+    | _ => ret ws M fsFail
+  | "clever_net_peer_addr", [.bv _ c, .ptr x, .bv _ n] =>
+    match (ws.netH[c - 1]?).join with
+    | some (.conn _ _ i _) =>
+      if c == 0 then return ← ret ws M fsFail
+      -- the oracle's peer number `i` is at 127.0.0.1, port 50000 + i
+      let bs := s!"127.0.0.1:{50000 + i}".toUTF8
+      let M ← wr M x (bs.extract 0 (min n bs.size))
+      ret ws M bs.size
+    | _ => ret ws M fsFail
   | _, _ => throw s!"Interp: {name}: bad arguments"
 
 /-- A call of a standard capability member, if `name` is one. -/
@@ -1186,9 +1283,25 @@ def ioCall (w : World) (name : String) (args : List Val) (M : Mem) (sp roLo roHi
     if le64 st 0 != 0 || pos ≥ w.input.size then return (.returned [.bv .w64 256], M)
     let M ← wr M (o + 8) (le64Bytes (pos + 1))
     pure (.returned [.bv .w64 (w.input.get! pos).toNat], M)
-  | "clever_io_clock_now", [.ptr o] => some do
+  | "clever_io_clock_now", [.ptr o] | "clever_io_wall_now", [.ptr o] => some do
     let (n, M) ← next o
     pure (.returned [.bv .w64 ((w.clock + n) % 2 ^ 64)], M)
+  | "clever_io_read", [.ptr o, .ptr x, .bv _ n] => some do
+    let st ← rd o 16
+    let pos := le64 st 8
+    if le64 st 0 != 0 then return (.returned [.bv .w64 0], M)
+    let bs := w.input.extract (min pos w.input.size) (min w.input.size (pos + n))
+    let M ← wr M x bs
+    let M ← wr M (o + 8) (le64Bytes (pos + bs.size))
+    pure (.returned [.bv .w64 bs.size], M)
+  | "ioEnvLen", [.ptr x, .bv _ n] => some do
+    let k ← rd x n
+    let v := (w.env.find? (·.1.toUTF8.toList == k.toList)).map (·.2.size)
+    pure (.returned [.bv .w64 (v.getD fsFail)], M)
+  | "ioEnvByte", [.ptr x, .bv _ n, .bv _ i] => some do
+    let k ← rd x n
+    let v := ((w.env.find? (·.1.toUTF8.toList == k.toList)).bind (·.2[i]?)).map (·.toNat)
+    pure (.returned [.bv .w64 (v.getD 0)], M)
   | "clever_io_random", [.ptr o] => some do
     let (n, M) ← next o
     pure (.returned [.bv .w64 (splitMix64 w.seed n)], M)

@@ -68,11 +68,33 @@ fun InPos.readByte(&mut this): U64 {
   b
 }
 
+// up to `buf.len` bytes into `buf`: the buffer is filled unless the input ends first; how
+// many (0 at the end)
+fun InPos.read(&mut this, buf: &mut Bytes): U64 {
+  var p = this.pos
+  var ended = false
+  for (k in 0u64 until buf.len) {
+    if (!ended) {
+      val b = ioInput(this.stream, p)
+      if (b < 256) {
+        buf[k] = b.truncU8()
+        p = p + 1
+      } else { ended = true }
+    }
+  }
+  val n = p - this.pos
+  this = InPos(this.stream, p)
+  n
+}
+
 @world
 cap class In models InPos {
   // the next byte, or 256 at the end of the input
   @symbol("clever_io_read_byte")
   extern fun readByte(&mut this): U64
+  // standard input as a stream: `buf` filled from it, as far as the input goes; how many
+  // bytes (0 at the end)
+  extern fun read(&mut this, buf: &mut Bytes): U64 = "clever_io_read"
 }
 
 // ---- time and randomness ----------------------------------------------------------------
@@ -80,6 +102,9 @@ cap class In models InPos {
 // the world's clock: the `n`-th reading (nanoseconds) of clock `stream` (a split clock has
 // two independent sequences of readings)
 pure extern fun ioClock(stream: U64, n: U64): U64
+// the world's wall clock: the `n`-th reading of clock `stream`, in nanoseconds since the
+// Unix epoch (1970-01-01T00:00:00Z); readings of either kind count in one sequence
+pure extern fun ioWall(stream: U64, n: U64): U64
 
 data ClockAt(val next: U64, val stream: U64)
 
@@ -88,11 +113,21 @@ fun ClockAt.now(&mut this): U64 {
   this = ClockAt(this.next + 1, this.stream)
   t
 }
+fun ClockAt.wallNow(&mut this): U64 {
+  val t = ioWall(this.stream, this.next)
+  this = ClockAt(this.next + 1, this.stream)
+  t
+}
 
 @world
 cap class Clock models ClockAt {
+  // the monotonic clock (nanoseconds from an arbitrary start; never goes back)
   @symbol("clever_io_clock_now")
   extern fun now(&mut this): U64
+  // the wall clock: nanoseconds since the Unix epoch (`SystemTime`; it may jump when the
+  // host's time is set). `dateTimeOfUnix(t / 1000000000, ..)` of lib/std/time.clv is its
+  // calendar time; `wallTime(clock)` there does both.
+  extern fun wallNow(&mut this): U64 = "clever_io_wall_now"
 
   // two clocks for two concurrent users (attenuation: consumes this one); the model gives
   // each its own sequence of readings. The hosts read the time; `next` counts readings.
@@ -153,12 +188,22 @@ fun FsAt.mkdir(&mut this, path: &Bytes): U64 = this.answer()
 fun FsAt.remove(&mut this, path: &Bytes): U64 = this.answer()
 fun FsAt.entry(&mut this, path: &Bytes, k: U64, name: &mut Bytes): U64 = this.answerInto(name)
 fun FsAt.openDir(&mut this, path: &Bytes): U64 = this.answer()
+fun FsAt.readAt(&mut this, h: U64, off: U64, buf: &mut Bytes): U64 = this.answerInto(buf)
+fun FsAt.writeAt(&mut this, h: U64, off: U64, src: &Bytes): U64 = this.answer()
+fun FsAt.seek(&mut this, h: U64, off: U64): U64 = this.answer()
+fun FsAt.truncate(&mut this, h: U64, len: U64): U64 = this.answer()
+fun FsAt.sync(&mut this, h: U64): U64 = this.answer()
+fun FsAt.syncDir(&mut this, path: &Bytes): U64 = this.answer()
+fun FsAt.rename(&mut this, from: &Bytes, to: &Bytes): U64 = this.answer()
+fun FsAt.mtime(&mut this, path: &Bytes): U64 = this.answer()
 
 // Paths are relative to the view's directory: components separated by `/`, none empty, `.`
 // or `..`; anything else fails. A failure is `fsFail` (or 0 for `open`).
 @world
 cap class Fs models FsAt {
-  // a file: mode 0 reads, 1 writes (created or truncated), 2 appends; its handle, 0 on failure
+  // a file: mode 0 reads, 1 writes (created or truncated), 2 appends (created if missing;
+  // every write goes to the end), 3 reads and writes (created if missing, not truncated);
+  // its handle, 0 on failure. A handle has a position, where `read` and `write` start.
   extern fun open(&mut this, path: &Bytes, mode: U64): U64 = "clever_fs_open"
   // up to `buf.len` bytes at the file's position into `buf`: how many (0 at the end)
   extern fun read(&mut this, h: U64, buf: &mut Bytes): U64 = "clever_fs_read"
@@ -177,6 +222,29 @@ cap class Fs models FsAt {
   extern fun entry(&mut this, path: &Bytes, k: U64, name: &mut Bytes): U64 = "clever_fs_entry"
   // a directory's handle (fsFail: not a directory); what `under` is built on
   extern fun openDir(&mut this, path: &Bytes): U64 = "clever_fs_open_dir"
+
+  // random access (SPEC-v3 §4.13, 2026-11-15): up to `buf.len` bytes at offset `off` of a
+  // file opened to read (mode 0 or 3) into `buf`, as far as the file goes; how many. The
+  // position does not move.
+  extern fun readAt(&mut this, h: U64, off: U64, buf: &mut Bytes): U64 = "clever_fs_read_at"
+  // `src` at offset `off` of a file opened with mode 1 or 3 (a gap past the end reads as
+  // zeros): how many bytes were written. The position does not move.
+  extern fun writeAt(&mut this, h: U64, off: U64, src: &Bytes): U64 = "clever_fs_write_at"
+  // the position of a handle (mode 0, 1 or 3) set to `off`: `off` (fsFail on failure)
+  extern fun seek(&mut this, h: U64, off: U64): U64 = "clever_fs_seek"
+  // the file of a handle (mode 1, 2 or 3) cut, or extended with zeros, to `len` bytes
+  extern fun truncate(&mut this, h: U64, len: U64): U64 = "clever_fs_truncate"
+  // the file's data and size on the storage device (fsync) before it answers 0
+  extern fun sync(&mut this, h: U64): U64 = "clever_fs_sync"
+  // a directory's entries (`.`: the view's own) on the device: after a `rename`, so that the
+  // new name survives a crash
+  extern fun syncDir(&mut this, path: &Bytes): U64 = "clever_fs_sync_dir"
+  // the file `from` renamed to `to` (both below the view), replacing a file `to` atomically:
+  // a crash leaves either the old or the new `to`. A directory is not renamed (fsFail).
+  extern fun rename(&mut this, from: &Bytes, to: &Bytes): U64 = "clever_fs_rename"
+  // when a file or directory was last modified: wall-clock nanoseconds since the Unix epoch
+  // (fsFail: no such file)
+  extern fun mtime(&mut this, path: &Bytes): U64 = "clever_fs_mtime"
 
   // the view confined to the directory `path` (attenuation: consumes this view). A path
   // that is not a directory gives a view in which every operation fails.
@@ -243,15 +311,42 @@ fun NetAt.wait(&mut this, p: U64, events: &mut Bytes, ms: U64): U64 {
   r
 }
 fun NetAt.pair(&mut this): U64 = this.answer()
+fun NetAt.listenOn(&mut this, addr: &Bytes, port: U64): U64 = this.answer()
+fun NetAt.connectTimeout(&mut this, host: &Bytes, port: U64, ms: U64): U64 = this.answer()
+fun NetAt.recvTimeout(&mut this, c: U64, buf: &mut Bytes, ms: U64): U64 = this.recv(c, buf)
+fun NetAt.shutdown(&mut this, c: U64): U64 = this.answer()
+fun NetAt.setNoDelay(&mut this, c: U64, on: U64): U64 = this.answer()
+fun NetAt.peerAddr(&mut this, c: U64, buf: &mut Bytes): U64 = this.recv(c, buf)
 
 // TCP. Handles are numbers; 0 is a failure. A handle made non-blocking by `watch` never
 // blocks: `recv` and `send` answer `netAgain` and `accept` answers 0 when they would.
 @world
 cap class Net models NetAt {
-  // a connection to `host` (a name or an IPv4 address), port `port`
+  // a connection to `host` (a name, an IPv4 address or an IPv6 address such as `::1`), port
+  // `port`
   extern fun connect(&mut this, host: &Bytes, port: U64): U64 = "clever_net_connect"
   // a listener on the loopback interface (port 0: any free port)
   extern fun listen(&mut this, port: U64): U64 = "clever_net_listen"
+  // a listener on the interface of address `addr`, explicitly: `0.0.0.0` (every IPv4
+  // interface), a host's own IPv4 address, `::` (every interface, IPv6) or an IPv6 address
+  // (port 0: any free port; 0 on failure). `listen(port)` is `listenOn(b"127.0.0.1", port)`.
+  extern fun listenOn(&mut this, addr: &Bytes, port: U64): U64 = "clever_net_listen_on"
+  // `connect`, giving up after `ms` milliseconds (0 then)
+  @symbol("clever_net_connect_timeout")
+  extern fun connectTimeout(&mut this, host: &Bytes, port: U64, ms: U64): U64
+  // `recv`, waiting at most `ms` milliseconds for the first byte: `netAgain` when the time
+  // passed
+  @symbol("clever_net_recv_timeout")
+  extern fun recvTimeout(&mut this, c: U64, buf: &mut Bytes, ms: U64): U64
+  // the write half of a connection closed: the peer reads the end of the stream, this side
+  // can still `recv` (fsFail on failure)
+  extern fun shutdown(&mut this, c: U64): U64 = "clever_net_shutdown"
+  // Nagle's algorithm off (`on` = 1) or on (0) for a connection; accepted connections start
+  // with it off
+  extern fun setNoDelay(&mut this, c: U64, on: U64): U64 = "clever_net_set_nodelay"
+  // the peer's address as text (`1.2.3.4:5678`, `[::1]:5678`) into `buf`, as far as it fits:
+  // its length (fsFail: not a connection)
+  extern fun peerAddr(&mut this, c: U64, buf: &mut Bytes): U64 = "clever_net_peer_addr"
   // the port a listener listens on (0 on failure)
   extern fun port(&mut this, l: U64): U64 = "clever_net_port"
   // the next connection to a listener
@@ -288,6 +383,11 @@ pure extern fun ioArgCount(): U64
 pure extern fun ioArgLen(i: U64): U64
 pure extern fun ioArgByte(i: U64, k: U64): U64
 
+// the run's environment: the length of variable `name`'s value (fsFail: not set) and its
+// byte `k` (read only; fixed for the run, like the arguments)
+pure extern fun ioEnvLen(name: &Bytes): U64
+pure extern fun ioEnvByte(name: &Bytes, k: U64): U64
+
 // The program's arguments (a `Buf<String>` once `Buf` holds heap values, SPEC-v3 §4.13).
 data Args(val unused: U64)
 
@@ -302,6 +402,16 @@ fun Args.bytes(&this, i: U64): Bytes {
   b
 }
 // (as a String: `String.fromUtf8(args.bytes(i)) ?: ""`)
+
+// the value of environment variable `name`, `null` when it is not set
+fun Args.env(&this, name: &Bytes): Bytes? {
+  val n = ioEnvLen(name)
+  if (n == 18446744073709551615u64) { return null }
+  var b = Bytes()
+  for (k in 0u64 until n) { b.push(ioEnvByte(name, k).truncU8()) }
+  b
+}
+// (as a String: `io.env("NAME")` of lib/std/io.clv)
 
 // ---- the root ---------------------------------------------------------------------------
 

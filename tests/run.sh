@@ -233,7 +233,7 @@ inputs: tests/interop/ tests/heap/
 tests/interop/run.sh
 
 @@ main(io: Io): interpreter, native and wasm hosts, the end-to-end example (SPEC-v3 §4.5)
-inputs: tests/io/ runtime/clever_io.c Clever/Prelude/io.clv
+inputs: tests/io/ runtime/clever_io.c Clever/Prelude/io.clv lib/std/io.clv lib/std/log.clv lib/std/path.clv
 tests/io/run.sh
 
 @@ kv: the Redis-compatible server in Clever: laws, @noabort parser, network oracle on three hosts, TCP on localhost (apps/kv)

@@ -61,6 +61,7 @@ def usage : String :=
     c, wasm, wasm-c, js: [-g]  debug information for the .clv lines, unoptimized (docs/guides/DEBUGGING.md)
   clever run F main [--clock T] [--seed S]       main(io: Io) on this process's input
       [--root DIR] [--net FILE] [-- ARGS...]       its file system, network oracle, arguments
+      [--env NAME=VALUE ...]                       its environment (nothing else is visible)
   clever lean F [-o Model.lean] [--calls CALLS]
   clever js F [-o out.mjs] [--no-opt] [--opt-off P1,P2,...]
   clever ast F | clever core F | clever flow F [--target c|wasm|w32|interp] [--no-opt]
@@ -97,6 +98,8 @@ structure Opts where
   root : Option String := none
   /-- `--net FILE` (`clever run F main`): the network oracle, one peer per line. -/
   net : Option String := none
+  /-- `--env NAME=VALUE` (repeatable, with `clever run F main`): the run's environment. -/
+  env : List (String × String) := []
   /-- The program's arguments, after `--` (`clever run F main -- a b`). -/
   progArgs : List String := []
   /-- `--exe` (SPEC-v3 §4.5): `clever c` builds a native executable of `main(io: Io)`. -/
@@ -143,6 +146,9 @@ where
     | "--exe" :: rest, pos, o => go rest pos { o with exe := true }
     | "--root" :: d :: rest, pos, o => go rest pos { o with root := some d }
     | "--net" :: f :: rest, pos, o => go rest pos { o with net := some f }
+    | "--env" :: kv :: rest, pos, o =>
+      let k := (kv.splitOn "=").headD ""
+      go rest pos { o with env := o.env ++ [(k, (kv.drop (k.length + 1)).toString)] }
     | "--" :: rest, pos, o => (pos, { o with progArgs := rest })
     | "--stats" :: rest, pos, o => go rest pos { o with stats := true }
     | "-g" :: rest, pos, o => go rest pos { o with debug := true }
@@ -239,13 +245,14 @@ partial def readStdin : IO ByteArray := do
 /-- `clever run F main [--clock T] [--seed S] [--root DIR] [--net FILE] [-- ARGS]` (SPEC-v3
 §4.5): the program in the reference interpreter (`Driver.runWorld`). -/
 def cmdRunMain (file : String) (clock seed : Nat) (engine : Flow.InterpFast.Engine := .fast)
-    (root net : Option String := none) (progArgs : List String := []) :
+    (root net : Option String := none) (progArgs : List String := [])
+    (env : List (String × String) := []) :
     IO UInt32 :=
   withSource file fun src => do
     match Driver.frontend src with
     | .error e => reportError file e
     | .ok core =>
-      match ← Driver.runWorld core clock seed engine root net progArgs with
+      match ← Driver.runWorld core clock seed engine root net progArgs env with
       | .ok code => return code
       | .error e => reportError file e
 
@@ -489,7 +496,7 @@ def mainCompiler (argv : List String) : IO UInt32 := do
       let src ← Driver.loadSource file
       pure (match Driver.hasIoMain src with | .ok b => !b | .error _ => false)) <|> pure false
     if plain then cmdRun file "main" [] target optimize useProofs opts engine o.stats
-    else cmdRunMain file o.clock o.seed engine o.root o.net o.progArgs
+    else cmdRunMain file o.clock o.seed engine o.root o.net o.progArgs o.env
   | ["run", file] =>
     match calls with
     | some cf => cmdRunCalls file cf target optimize useProofs opts engine

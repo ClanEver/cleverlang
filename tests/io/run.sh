@@ -64,3 +64,4 @@ grep -q '^proven *transfer.ensures.0 ' "$OUT/ledger.prove" \
   || { echo "io: the transfer law of ledger.clv is not proven:"; cat "$OUT/ledger.prove"; exit 1; }
 echo "io: $n runs agree (interp, native, wasm, native --caps=host); ledger.clv's transfer law proven"
 tests/io/world.sh
+tests/io/sys.sh

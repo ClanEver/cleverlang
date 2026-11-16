@@ -1,0 +1,126 @@
+>>> frame []
+x"000000001cdf4421"
+>>> frame [104,105]
+x"02000000fb3840656869"
+>>> frame [104,101,108,108,111,44,32,108,111,103]
+x"0a00000035d1c53168656c6c6f2c206c6f67"
+>>> frame [0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19]
+x"140000006b4fa481000102030405060708090a0b0c0d0e0f10111213"
+>>> pointer 0
+x"000000000000000069df2265"
+>>> pointer 2
+x"100000000000000042ee9919"
+>>> pointer 100
+x"2003000000000000a2a7bcad"
+>>> units 0
+10
+>>> units 1
+18
+>>> units 196613
+47
+>>> units 1048575
+98
+>>> units 339323
+73
+>>> units 526283
+57
+>>> units 397878
+56
+>>> units 983043
+90
+>>> replayAfter 196613 0
+"0 "
+>>> replayAfter 196613 1
+"0 "
+>>> replayAfter 196613 2
+"0 "
+>>> replayAfter 196613 9
+"0 "
+>>> replayAfter 196613 10
+"0 "
+>>> replayAfter 196613 11
+"0 "
+>>> replayAfter 196613 24
+"0 "
+>>> replayAfter 196613 25
+"1 A|"
+>>> replayAfter 196613 26
+"1 A|"
+>>> replayAfter 196613 30
+"1 A|"
+>>> replayAfter 196613 46
+"1 A|"
+>>> replayAfter 196613 47
+"2 A||"
+>>> replayAfter 1048575 0
+"0 "
+>>> replayAfter 1048575 1
+"0 "
+>>> replayAfter 1048575 2
+"0 "
+>>> replayAfter 1048575 9
+"0 "
+>>> replayAfter 1048575 10
+"0 "
+>>> replayAfter 1048575 11
+"0 "
+>>> replayAfter 1048575 24
+"0 "
+>>> replayAfter 1048575 25
+"0 "
+>>> replayAfter 1048575 26
+"0 "
+>>> replayAfter 1048575 30
+"1 AAA|"
+>>> replayAfter 1048575 46
+"1 AAA|"
+>>> replayAfter 1048575 47
+"1 AAA|"
+>>> replayAfter 1048575 48
+"1 AAA|"
+>>> replayAfter 1048575 60
+"2 AAA|B|"
+>>> replayAfter 339323 0
+"0 "
+>>> replayAfter 339323 1
+"0 "
+>>> replayAfter 339323 2
+"0 "
+>>> replayAfter 339323 9
+"0 "
+>>> replayAfter 339323 10
+"0 "
+>>> replayAfter 339323 11
+"0 "
+>>> replayAfter 339323 24
+"0 "
+>>> replayAfter 339323 25
+"0 "
+>>> replayAfter 339323 26
+"1 AA|"
+>>> replayAfter 339323 30
+"1 AA|"
+>>> replayAfter 339323 46
+"1 AA|"
+>>> replayAfter 339323 47
+"1 AA|"
+>>> replayAfter 339323 48
+"1 AA|"
+>>> replayAfter 339323 60
+"1 AA|"
+>>> crashAll 0
+"points 11 recovered 0 bad 0"
+>>> crashAll 1
+"points 19 recovered 0 bad 0"
+>>> crashAll 196613
+"points 48 recovered 24 bad 0"
+>>> crashAll 1048575
+"points 99 recovered 146 bad 0"
+>>> crashAll 339323
+"points 74 recovered 72 bad 0"
+>>> crashAll 526283
+"points 58 recovered 4 bad 0"
+>>> crashAll 397878
+"points 57 recovered 47 bad 0"
+>>> crashAll 983043
+"points 91 recovered 136 bad 0"

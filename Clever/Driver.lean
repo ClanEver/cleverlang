@@ -371,7 +371,7 @@ def withJsonPrelude (prog : Syntax.Program) (toks : Array Syntax.Token) :
   return (⟨prog.decls ++ pre.decls⟩, toks ++ pt)
 
 /-- The text of `Clever/Prelude/io.clv`: the standard capabilities and `Io` (SPEC-v3 §4.4).
-Lake does not track `include_str`: change this file when the prelude changes (rev 10). -/
+Lake does not track `include_str`: change this file when the prelude changes (rev 15). -/
 def ioPrelude : String := include_str "Prelude/io.clv"
 
 /-- `prog` with every declaration of the io prelude appended when it names any of them
@@ -1195,6 +1195,12 @@ partial def loadTree (root : System.FilePath) (rel : String := "") :
     else files := files.push (r, ← IO.FS.readBinFile e.path)
   pure (files, dirs)
 
+/-- The modification times (wall-clock nanoseconds) of `paths` below `root`. -/
+def loadMtimes (root : System.FilePath) (paths : Array String) : IO (Array (String × Nat)) :=
+  paths.mapM fun (p : String) => do
+    let m ← (root / System.FilePath.mk p).metadata
+    pure (p, m.modified.sec.toNat * 1000000000 + m.modified.nsec.toNat)
+
 /-- A network oracle file (SPEC-v3 §4.4): one line per peer, the bytes it sends, with the
 escapes `\n`, `\\` and `\xHH`. -/
 def parseNetOracle (txt : String) : Array ByteArray := Id.run do
@@ -1247,16 +1253,21 @@ stays in memory), the network oracle of `net` and the arguments `progArgs`; prin
 wrote, then its result when that is not `Unit`. The exit code: 0, or 3 after a trap (the
 trap line on standard error). -/
 def runWorld (core : Core.Program) (clock seed : Nat) (engine : Flow.InterpFast.Engine)
-    (root net : Option String) (progArgs : List String) : IO (Except String UInt32) := do
+    (root net : Option String) (progArgs : List String) (env : List (String × String) := []) :
+    IO (Except String UInt32) := do
   let input ← readStdinAll
   let (files, dirs) ← match root with
     | some r => loadTree r
     | none => pure (#[], #[])
+  let mtimes ← match root with
+    | some r => loadMtimes r (files.map (·.1) ++ dirs)
+    | none => pure #[]
+  let env := env.toArray.map fun (k, v) => (k, v.toUTF8)
   let peers ← match net with
     | some f => pure (parseNetOracle (← IO.FS.readFile f))
     | none => pure #[]
   let args := progArgs.toArray.map (·.toUTF8)
-  match runMainCore core { input, clock, seed, args, files, dirs, peers } engine with
+  match runMainCore core { input, clock, seed, args, files, dirs, peers, env, mtimes } engine with
   | .error e => return .error e
   | .ok r =>
     let out ← IO.getStdout
@@ -1266,12 +1277,15 @@ def runWorld (core : Core.Program) (clock seed : Nat) (engine : Flow.InterpFast.
     err.write r.err
     if let some d := root then syncTree d files dirs r.world
     match r.outcome with
+    -- `main(io: Io): U8` (SPEC-v3 §4.13, 2026-11-15): the process's exit status
+    | .ok (.uint .w8 c) => return .ok c.toUInt32
     | .ok v =>
       if v != Core.Value.unit then IO.println (Core.Value.render v)
       return .ok 0
     | .error reason => IO.eprintln s!"trap: {reason}"; return .ok 3
 
-/-- `runtime/clever_io.c`: the C host of the standard capabilities. -/
+/-- `runtime/clever_io.c`: the C host of the standard capabilities. Lake does not track
+`include_str`: change this comment when the file changes (rev 1). -/
 def ioRuntimeC : String := include_str "../runtime/clever_io.c"
 
 /-- A native executable's C (`clever c F --exe`): the program's C, the standard
@@ -1282,7 +1296,8 @@ def compileExeCore (core : Core.Program) (optimize : Bool := true)
     (host : Backend.C.HostOpts := {}) : Except String String := do
   let some f := core.findFunc? "clever_main"
     | throw "--exe: the program has no `main(io: Io)` (SPEC-v3 §4.5)"
-  if !f.ret.isUnit then throw "--exe: `main` returns Unit"
+  let status := f.ret == .uint .w8
+  if !f.ret.isUnit && !status then throw "--exe: `main` returns Unit, or its exit status as U8"
   let c ← Backend.C.emitCWith .native (← toFlow core .c optimize proven opts) false host
   let env := core.recordEnv
   let args ← mainArgs core
@@ -1297,7 +1312,8 @@ def compileExeCore (core : Core.Program) (optimize : Bool := true)
     names := names ++ [n]
   let entry := ["", "/* clever c --exe (SPEC-v3 §4.5): the process entry point */",
     "int main(int argc, char **argv) {", "  clv_io_argc = argc - 1;", "  clv_io_argv = argv + 1;"] ++ decls ++
-    [s!"  clever_main({", ".intercalate names});", "  fflush(stdout);", "  return 0;", "}", ""]
+    (if status then [s!"  int clv_status = (int)clever_main({", ".intercalate names});", "  fflush(stdout);", "  return clv_status;", "}", ""]
+     else [s!"  clever_main({", ".intercalate names});", "  fflush(stdout);", "  return 0;", "}", ""])
   pure (c ++ "
 /* runtime/clever_io.c */
 " ++ ioRuntimeC ++ "

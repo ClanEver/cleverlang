@@ -26,13 +26,23 @@
  * Under the oracle a listener is readable while peers are left, a watched connection is
  * readable (and writable, when asked) until it is closed, and `wait` answers CLV_FAIL when no
  * watched handle will ever be ready (the network has ended). SIGPIPE is ignored.
- * Arguments (`Io.args`): the process's, after the program name. */
+ * Arguments (`Io.args`): the process's, after the program name; `Io.args.env` reads the
+ * process's environment.
+ *
+ * Added 2026-11-15 (SPEC-v3 §4.13, stream `std-sys`): `In.read` (standard input as a stream),
+ * `Clock.wallNow` (CLOCK_REALTIME; with CLEVER_CLOCK=T the n-th reading of either clock is
+ * T + n), files opened to read and write (mode 3), `readAt`/`writeAt` (pread/pwrite), `seek`,
+ * `truncate`, `sync` (F_FULLFSYNC on macOS, fsync elsewhere), `syncDir`, `rename`, `mtime`;
+ * `listenOn` (an explicit IPv4 or IPv6 address), IPv6 `connect`, `connectTimeout` and
+ * `recvTimeout` (poll(2)), `shutdown` (of the write half), `setNoDelay`, `peerAddr`. Under
+ * the network oracle peer k is at 127.0.0.1:(50000 + k), as in the interpreter. */
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <netdb.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
+#include <poll.h>
 #include <signal.h>
 #ifdef __linux__
 #include <sys/epoll.h>
@@ -70,6 +80,13 @@ void clever_io_print_u64(uint8_t *a0, uint64_t a1) {
   clv_io_out(a0, (const uint8_t *)buf, (uint64_t)n, 1);
 }
 
+uint64_t clever_io_read(uint8_t *a0, uint8_t *buf, uint64_t n) {
+  if (clv_io_ld(a0) != 0 || n == 0) return 0;
+  uint64_t k = (uint64_t)fread(buf, 1, (size_t)n, stdin);
+  clv_io_st(a0 + 8, clv_io_ld(a0 + 8) + k);
+  return k;
+}
+
 uint64_t clever_io_read_byte(uint8_t *a0) {
   if (clv_io_ld(a0) != 0) return 256;
   int c = getchar();
@@ -96,6 +113,16 @@ uint64_t clever_io_clock_now(uint8_t *a0) {
   if (clv_io_clock_set) return clv_io_clock0 + n;
   struct timespec ts;
   clock_gettime(CLOCK_MONOTONIC, &ts);
+  return (uint64_t)ts.tv_sec * 1000000000u + (uint64_t)ts.tv_nsec;
+}
+
+uint64_t clever_io_wall_now(uint8_t *a0) {
+  uint64_t n = clv_io_ld(a0);
+  clv_io_st(a0, n + 1);
+  if (clv_io_clock_set < 0) clv_io_clock_set = clv_io_env("CLEVER_CLOCK", &clv_io_clock0);
+  if (clv_io_clock_set) return clv_io_clock0 + n;
+  struct timespec ts;
+  clock_gettime(CLOCK_REALTIME, &ts);
   return (uint64_t)ts.tv_sec * 1000000000u + (uint64_t)ts.tv_nsec;
 }
 
@@ -126,12 +153,47 @@ uint64_t ioArgByte(uint64_t i, uint64_t k) {
   return i < (uint64_t)clv_io_argc && k < strlen(clv_io_argv[i]) ? (unsigned char)clv_io_argv[i][k] : 0;
 }
 
+/* the value of environment variable `name` (n bytes), or 0 when it is not set */
+static const char *clv_io_getenv(const uint8_t *p, uint64_t n) {
+  char name[256];
+  if (n >= sizeof name || memchr(p, 0, (size_t)n)) return 0;
+  memcpy(name, p, (size_t)n);
+  name[n] = 0;
+  return getenv(name);
+}
+uint64_t ioEnvLen(uint8_t *p, uint64_t n) {
+  const char *v = clv_io_getenv(p, n);
+  return v ? strlen(v) : UINT64_MAX;
+}
+uint64_t ioEnvByte(uint8_t *p, uint64_t n, uint64_t k) {
+  const char *v = clv_io_getenv(p, n);
+  return v && k < strlen(v) ? (unsigned char)v[k] : 0;
+}
+
 /* ---- files -------------------------------------------------------------------------- */
 
 #define CLV_FAIL UINT64_MAX
 #define CLV_AGAIN (UINT64_MAX - 1)
 static char **clv_fs_dirs;      /* directory handle -> path below the root ("" the root) */
 static size_t clv_fs_ndirs;
+static unsigned char *clv_fs_modes;   /* file descriptor -> the mode it was opened with */
+static size_t clv_fs_nmodes;
+
+static void clv_fs_set_mode(int fd, uint64_t mode) {
+  if ((size_t)fd >= clv_fs_nmodes) {
+    size_t m = (size_t)fd + 64;
+    clv_fs_modes = realloc(clv_fs_modes, m);
+    memset(clv_fs_modes + clv_fs_nmodes, 0, m - clv_fs_nmodes);
+    clv_fs_nmodes = m;
+  }
+  clv_fs_modes[fd] = (unsigned char)mode;   /* mode + 1; 0: not a file of Fs */
+}
+
+/* the mode of open file handle h (0..3), or -1 */
+static int clv_fs_mode(uint64_t h) {
+  if (h == 0 || h - 1 >= clv_fs_nmodes || !clv_fs_modes[h - 1]) return -1;
+  return clv_fs_modes[h - 1] - 1;
+}
 
 static const char *clv_fs_root(void) {
   const char *r = getenv("CLEVER_ROOT");
@@ -179,11 +241,12 @@ uint64_t clever_fs_open(uint8_t *fs, uint8_t *p, uint64_t n, uint64_t mode) {
   struct stat st;
   if (mode == 0) {
     if (stat(path, &st) == 0 && S_ISREG(st.st_mode)) fd = open(path, O_RDONLY);
-  } else if (!ro && (mode == 1 || mode == 2)) {
+  } else if (!ro && (mode == 1 || mode == 2 || mode == 3)) {
     if (!(stat(path, &st) == 0 && S_ISDIR(st.st_mode)))
-      fd = open(path, O_WRONLY | O_CREAT | (mode == 1 ? O_TRUNC : O_APPEND), 0666);
+      fd = open(path, (mode == 3 ? O_RDWR : O_WRONLY) | O_CREAT | (mode == 1 ? O_TRUNC : mode == 2 ? O_APPEND : 0), 0666);
   }
   free(path);
+  if (fd >= 0) clv_fs_set_mode(fd, mode + 1);
   return fd < 0 ? 0 : (uint64_t)fd + 1;
 }
 
@@ -212,8 +275,122 @@ uint64_t clever_fs_write(uint8_t *fs, uint64_t h, uint8_t *src, uint64_t n) {
   return put;
 }
 
+uint64_t clever_fs_read_at(uint8_t *fs, uint64_t h, uint64_t off, uint8_t *buf, uint64_t n) {
+  clv_fs_op(fs);
+  int m = clv_fs_mode(h);
+  if (m != 0 && m != 3) return CLV_FAIL;
+  uint64_t got = 0;
+  while (got < n) {
+    ssize_t r = pread((int)(h - 1), buf + got, (size_t)(n - got), (off_t)(off + got));
+    if (r < 0 && errno == EINTR) continue;
+    if (r < 0) return got ? got : CLV_FAIL;
+    if (r == 0) break;
+    got += (uint64_t)r;
+  }
+  return got;
+}
+
+uint64_t clever_fs_write_at(uint8_t *fs, uint64_t h, uint64_t off, uint8_t *src, uint64_t n) {
+  clv_fs_op(fs);
+  int m = clv_fs_mode(h);
+  if (m != 1 && m != 3) return CLV_FAIL;
+  uint64_t put = 0;
+  while (put < n) {
+    ssize_t r = pwrite((int)(h - 1), src + put, (size_t)(n - put), (off_t)(off + put));
+    if (r < 0 && errno == EINTR) continue;
+    if (r <= 0) return put ? put : CLV_FAIL;
+    put += (uint64_t)r;
+  }
+  return put;
+}
+
+uint64_t clever_fs_seek(uint8_t *fs, uint64_t h, uint64_t off) {
+  clv_fs_op(fs);
+  int m = clv_fs_mode(h);
+  if (m < 0 || m == 2 || off > (uint64_t)INT64_MAX) return CLV_FAIL;
+  return lseek((int)(h - 1), (off_t)off, SEEK_SET) < 0 ? CLV_FAIL : off;
+}
+
+uint64_t clever_fs_truncate(uint8_t *fs, uint64_t h, uint64_t len) {
+  clv_fs_op(fs);
+  int m = clv_fs_mode(h);
+  if (m <= 0 || len > (uint64_t)INT64_MAX) return CLV_FAIL;
+  return ftruncate((int)(h - 1), (off_t)len) == 0 ? 0 : CLV_FAIL;
+}
+
+static int clv_fs_fsync(int fd) {
+#ifdef F_FULLFSYNC
+  if (fcntl(fd, F_FULLFSYNC) == 0) return 0;   /* macOS: through the drive's cache */
+#endif
+  return fsync(fd);
+}
+
+uint64_t clever_fs_sync(uint8_t *fs, uint64_t h) {
+  clv_fs_op(fs);
+  if (clv_fs_mode(h) < 0) return CLV_FAIL;
+  return clv_fs_fsync((int)(h - 1)) == 0 ? 0 : CLV_FAIL;
+}
+
+/* the host path of the view's own directory (`.`) or of `p` below it */
+static char *clv_fs_path_or_self(uint64_t dir, const uint8_t *p, uint64_t n) {
+  if (!(n == 1 && p[0] == '.')) return clv_fs_path(dir, p, n);
+  clv_fs_init();
+  if (dir >= clv_fs_ndirs) return 0;
+  const char *root = clv_fs_root(), *base = clv_fs_dirs[dir];
+  size_t len = strlen(root) + strlen(base) + 2;
+  char *path = malloc(len);
+  snprintf(path, len, "%s%s%s", root, *base ? "/" : "", base);
+  return path;
+}
+
+uint64_t clever_fs_sync_dir(uint8_t *fs, uint8_t *p, uint64_t n) {
+  clv_fs_op(fs);
+  char *path = clv_fs_path_or_self(clv_io_ld(fs), p, n);
+  struct stat st;
+  uint64_t r = CLV_FAIL;
+  if (path && stat(path, &st) == 0 && S_ISDIR(st.st_mode)) {
+    int fd = open(path, O_RDONLY);
+    if (fd >= 0) {
+      r = clv_fs_fsync(fd) == 0 ? 0 : CLV_FAIL;
+      close(fd);
+    }
+  }
+  free(path);
+  return r;
+}
+
+uint64_t clever_fs_rename(uint8_t *fs, uint8_t *p, uint64_t n, uint8_t *q, uint64_t m) {
+  uint64_t ro = clv_fs_op(fs);
+  char *from = clv_fs_path(clv_io_ld(fs), p, n), *to = clv_fs_path(clv_io_ld(fs), q, m);
+  struct stat st;
+  uint64_t r = CLV_FAIL;
+  if (from && to && !ro && stat(from, &st) == 0 && S_ISREG(st.st_mode) &&
+      !(stat(to, &st) == 0 && S_ISDIR(st.st_mode)))
+    r = rename(from, to) == 0 ? 0 : CLV_FAIL;
+  free(from);
+  free(to);
+  return r;
+}
+
+uint64_t clever_fs_mtime(uint8_t *fs, uint8_t *p, uint64_t n) {
+  clv_fs_op(fs);
+  char *path = clv_fs_path_or_self(clv_io_ld(fs), p, n);
+  struct stat st;
+  uint64_t r = CLV_FAIL;
+#ifdef __APPLE__
+  if (path && stat(path, &st) == 0)
+    r = (uint64_t)st.st_mtimespec.tv_sec * 1000000000u + (uint64_t)st.st_mtimespec.tv_nsec;
+#else
+  if (path && stat(path, &st) == 0)
+    r = (uint64_t)st.st_mtim.tv_sec * 1000000000u + (uint64_t)st.st_mtim.tv_nsec;
+#endif
+  free(path);
+  return r;
+}
+
 uint64_t clever_fs_close(uint8_t *fs, uint64_t h) {
   clv_fs_op(fs);
+  if (clv_fs_mode(h) >= 0) clv_fs_set_mode((int)(h - 1), 0);
   return h && close((int)(h - 1)) == 0 ? 0 : CLV_FAIL;
 }
 
@@ -314,7 +491,8 @@ uint64_t clever_fs_open_dir(uint8_t *fs, uint8_t *p, uint64_t n) {
 
 /* the oracle (CLEVER_NET): each peer's bytes; handles from 1 in creation order */
 /* kind: 0 connection, 1 listener, 2 poller; watch/interest: the poller that reports it */
-typedef struct { int listener; uint64_t port; uint8_t *data; size_t len, pos; int open; uint64_t watch, interest; } clv_net_h;
+/* idx: the oracle's peer number of a connection; shut: its write half closed */
+typedef struct { int listener; uint64_t port; uint8_t *data; size_t len, pos; int open; uint64_t watch, interest; size_t idx; int shut; } clv_net_h;
 static int clv_net_mode = -1;   /* -1 unknown, 0 sockets, 1 oracle */
 static uint8_t **clv_net_peers;
 static size_t *clv_net_peer_len, clv_net_npeers, clv_net_next;
@@ -368,30 +546,57 @@ static clv_net_h *clv_net_get(uint64_t h) {
 
 static uint64_t clv_net_peer(void) {
   if (clv_net_next >= clv_net_npeers) return 0;
-  clv_net_h h = {0, 0, clv_net_peers[clv_net_next], clv_net_peer_len[clv_net_next], 0, 1, 0, 0};
+  clv_net_h h = {0, 0, clv_net_peers[clv_net_next], clv_net_peer_len[clv_net_next], 0, 1, 0, 0, clv_net_next, 0};
   clv_net_next++;
   return clv_net_new(h);
 }
 
 static void clv_net_op(uint8_t *net) { clv_io_st(net + 8, clv_io_ld(net + 8) + 1); clv_net_init(); }
 
-uint64_t clever_net_connect(uint8_t *net, uint8_t *host, uint64_t n, uint64_t port) {
-  clv_net_op(net);
-  if (clv_net_mode == 1) return clv_net_peer();
+/* a connection to host (n bytes; IPv6 when it contains `:`), port, waiting at most ms
+   milliseconds for it (UINT64_MAX: as long as connect(2) waits) */
+static uint64_t clv_net_dial(const uint8_t *host, uint64_t n, uint64_t port, uint64_t ms) {
   char name[256];
-  if (n >= sizeof name) return 0;
+  if (n >= sizeof name || port > 65535) return 0;
   memcpy(name, host, (size_t)n);
   name[n] = 0;
   char ps[16];
   snprintf(ps, sizeof ps, "%llu", (unsigned long long)port);
   struct addrinfo hints = {0}, *res;
-  hints.ai_family = AF_INET;
+  hints.ai_family = memchr(name, ':', (size_t)n) ? AF_INET6 : AF_INET;
   hints.ai_socktype = SOCK_STREAM;
   if (getaddrinfo(name, ps, &hints, &res) != 0) return 0;
   int fd = socket(res->ai_family, res->ai_socktype, res->ai_protocol);
-  if (fd >= 0 && connect(fd, res->ai_addr, res->ai_addrlen) != 0) { close(fd); fd = -1; }
+  if (fd >= 0 && ms == UINT64_MAX) {
+    if (connect(fd, res->ai_addr, res->ai_addrlen) != 0) { close(fd); fd = -1; }
+  } else if (fd >= 0) {
+    int fl = fcntl(fd, F_GETFL, 0);
+    fcntl(fd, F_SETFL, fl | O_NONBLOCK);
+    int r = connect(fd, res->ai_addr, res->ai_addrlen);
+    if (r != 0 && errno == EINPROGRESS) {
+      struct pollfd pf = {fd, POLLOUT, 0};
+      int err = 0;
+      socklen_t el = sizeof err;
+      r = poll(&pf, 1, ms > 1000000000 ? 1000000000 : (int)ms) == 1 &&
+          getsockopt(fd, SOL_SOCKET, SO_ERROR, &err, &el) == 0 && err == 0 ? 0 : -1;
+    }
+    if (r != 0) { close(fd); fd = -1; }
+    else fcntl(fd, F_SETFL, fl);
+  }
   freeaddrinfo(res);
   return fd < 0 ? 0 : (uint64_t)fd + 1;
+}
+
+uint64_t clever_net_connect(uint8_t *net, uint8_t *host, uint64_t n, uint64_t port) {
+  clv_net_op(net);
+  if (clv_net_mode == 1) return clv_net_peer();
+  return clv_net_dial(host, n, port, UINT64_MAX);
+}
+
+uint64_t clever_net_connect_timeout(uint8_t *net, uint8_t *host, uint64_t n, uint64_t port, uint64_t ms) {
+  clv_net_op(net);
+  if (clv_net_mode == 1) return clv_net_peer();
+  return clv_net_dial(host, n, port, ms);
 }
 
 uint64_t clever_net_listen(uint8_t *net, uint64_t port) {
@@ -415,6 +620,41 @@ uint64_t clever_net_listen(uint8_t *net, uint64_t port) {
   return (uint64_t)fd + 1;
 }
 
+uint64_t clever_net_listen_on(uint8_t *net, uint8_t *addr, uint64_t n, uint64_t port) {
+  clv_net_op(net);
+  if (clv_net_mode == 1) {
+    clv_net_h h = {1, port ? port : 40000, 0, 0, 0, 1, 0, 0};
+    return clv_net_new(h);
+  }
+  char text[64];
+  if (n >= sizeof text || port > 65535) return 0;
+  memcpy(text, addr, (size_t)n);
+  text[n] = 0;
+  struct sockaddr_storage ss = {0};
+  socklen_t sl;
+  struct sockaddr_in *a4 = (struct sockaddr_in *)&ss;
+  struct sockaddr_in6 *a6 = (struct sockaddr_in6 *)&ss;
+  if (inet_pton(AF_INET, text, &a4->sin_addr) == 1) {
+    a4->sin_family = AF_INET;
+    a4->sin_port = htons((uint16_t)port);
+    sl = sizeof *a4;
+  } else if (inet_pton(AF_INET6, text, &a6->sin6_addr) == 1) {
+    a6->sin6_family = AF_INET6;
+    a6->sin6_port = htons((uint16_t)port);
+    sl = sizeof *a6;
+  } else return 0;
+  int fd = socket(ss.ss_family, SOCK_STREAM, 0);
+  if (fd < 0) return 0;
+  int one = 1;
+  setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
+  if (ss.ss_family == AF_INET6) setsockopt(fd, IPPROTO_IPV6, IPV6_V6ONLY, &one, sizeof one);
+  if (bind(fd, (struct sockaddr *)&ss, sl) != 0 || listen(fd, 1024) != 0) {
+    close(fd);
+    return 0;
+  }
+  return (uint64_t)fd + 1;
+}
+
 uint64_t clever_net_port(uint8_t *net, uint64_t l) {
   clv_net_op(net);
   if (clv_net_mode == 1) {
@@ -422,10 +662,11 @@ uint64_t clever_net_port(uint8_t *net, uint64_t l) {
     return h && h->listener == 1 ? h->port : 0;
   }
   if (l == 0) return 0;
-  struct sockaddr_in a;
+  struct sockaddr_storage a;
   socklen_t len = sizeof a;
   if (getsockname((int)(l - 1), (struct sockaddr *)&a, &len) != 0) return 0;
-  return ntohs(a.sin_port);
+  return a.ss_family == AF_INET6 ? ntohs(((struct sockaddr_in6 *)&a)->sin6_port)
+                                 : ntohs(((struct sockaddr_in *)&a)->sin_port);
 }
 
 uint64_t clever_net_accept(uint8_t *net, uint64_t l) {
@@ -462,7 +703,7 @@ uint64_t clever_net_send(uint8_t *net, uint64_t c, uint8_t *src, uint64_t n) {
   clv_net_op(net);
   if (clv_net_mode == 1) {
     clv_net_h *h = clv_net_get(c);
-    if (!h || h->listener) return CLV_FAIL;
+    if (!h || h->listener || h->shut) return CLV_FAIL;
     fflush(stdout);
     fprintf(stderr, "net %llu: ", (unsigned long long)c);
     for (uint64_t i = 0; i < n; i++) {
@@ -485,6 +726,66 @@ uint64_t clever_net_send(uint8_t *net, uint64_t c, uint8_t *src, uint64_t n) {
     put += (uint64_t)r;
   }
   return put;
+}
+
+uint64_t clever_net_recv_timeout(uint8_t *net, uint64_t c, uint8_t *buf, uint64_t n, uint64_t ms) {
+  if (clv_net_mode != 1 && c != 0 && ms != UINT64_MAX) {
+    struct pollfd pf = {(int)(c - 1), POLLIN, 0};
+    int r;
+    do r = poll(&pf, 1, ms > 1000000000 ? 1000000000 : (int)ms);
+    while (r < 0 && errno == EINTR);
+    if (r == 0) { clv_net_op(net); return CLV_AGAIN; }
+  }
+  return clever_net_recv(net, c, buf, n);
+}
+
+uint64_t clever_net_shutdown(uint8_t *net, uint64_t c) {
+  clv_net_op(net);
+  if (clv_net_mode == 1) {
+    clv_net_h *h = clv_net_get(c);
+    if (!h || h->listener) return CLV_FAIL;
+    h->shut = 1;
+    return 0;
+  }
+  return c && shutdown((int)(c - 1), SHUT_WR) == 0 ? 0 : CLV_FAIL;
+}
+
+uint64_t clever_net_set_nodelay(uint8_t *net, uint64_t c, uint64_t on) {
+  clv_net_op(net);
+  if (on > 1) return CLV_FAIL;
+  if (clv_net_mode == 1) {
+    clv_net_h *h = clv_net_get(c);
+    return h && !h->listener ? 0 : CLV_FAIL;
+  }
+  int v = (int)on;
+  return c && setsockopt((int)(c - 1), IPPROTO_TCP, TCP_NODELAY, &v, sizeof v) == 0 ? 0 : CLV_FAIL;
+}
+
+uint64_t clever_net_peer_addr(uint8_t *net, uint64_t c, uint8_t *buf, uint64_t n) {
+  clv_net_op(net);
+  char text[80];
+  if (clv_net_mode == 1) {
+    clv_net_h *h = clv_net_get(c);
+    if (!h || h->listener) return CLV_FAIL;
+    snprintf(text, sizeof text, "127.0.0.1:%llu", (unsigned long long)(50000 + h->idx));
+  } else {
+    struct sockaddr_storage a;
+    socklen_t len = sizeof a;
+    char host[INET6_ADDRSTRLEN];
+    if (c == 0 || getpeername((int)(c - 1), (struct sockaddr *)&a, &len) != 0) return CLV_FAIL;
+    if (a.ss_family == AF_INET6) {
+      struct sockaddr_in6 *a6 = (struct sockaddr_in6 *)&a;
+      inet_ntop(AF_INET6, &a6->sin6_addr, host, sizeof host);
+      snprintf(text, sizeof text, "[%s]:%u", host, ntohs(a6->sin6_port));
+    } else {
+      struct sockaddr_in *a4 = (struct sockaddr_in *)&a;
+      inet_ntop(AF_INET, &a4->sin_addr, host, sizeof host);
+      snprintf(text, sizeof text, "%s:%u", host, ntohs(a4->sin_port));
+    }
+  }
+  uint64_t L = strlen(text);
+  memcpy(buf, text, (size_t)(L < n ? L : n));
+  return L;
 }
 
 uint64_t clever_net_close(uint8_t *net, uint64_t h) {

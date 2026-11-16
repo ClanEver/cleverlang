@@ -1,0 +1,397 @@
+package std
+
+// An append-only record log that survives crashes (SPEC-v3 §17.12): the reference use of the
+// file features of `Fs` (random access, `truncate`, `sync`, `rename`, `syncDir`).
+//
+// The log `B` is two files of a store: `B.log` holds the records one after another, each
+// framed as its length (4 bytes, little-endian), the CRC-32 (IEEE 802.3) of the length's
+// bytes and the payload (4 bytes, little-endian), then the payload; `B.ptr` holds the length
+// of the committed prefix of `B.log` (8 bytes, little-endian) and the CRC-32 of those bytes.
+// `append` writes a record at the end of `B.log`; `commit` makes everything appended so far
+// durable: it syncs `B.log`, writes the new length to `B.tmp`, syncs it, renames it over
+// `B.ptr` (atomic: a crash leaves the old or the new pointer) and syncs the directory.
+// `logOpen` recovers: it reads the committed length (0 without a valid pointer), keeps the
+// whole records with a valid checksum inside it, and truncates `B.log` after the last of
+// them, so a torn record and records appended but never committed are gone. A crash at any
+// moment therefore leaves, after `logOpen`, exactly the records of the last commit that
+// finished its rename (the law `log_crash_recovers`, over the model store `MemDisk`).
+//
+// The store is a trait, `Store`, with the operations of `Fs` the log uses: `impl Store for
+// Fs` is the real one; `MemDisk` is a file system in memory that can be told to crash after
+// a number of changes, for laws and tests.
+
+// ---- stores -------------------------------------------------------------------------------
+
+// The file operations the log needs, with `Fs`'s meaning (SPEC-v3 §4.4): handles, 0 on a
+// failed open, `fsFail` on a failed operation.
+trait Store {
+  fun storeOpen(&mut this, path: &Bytes, mode: U64): U64
+  fun storeReadAt(&mut this, h: U64, off: U64, buf: &mut Bytes): U64
+  fun storeWriteAt(&mut this, h: U64, off: U64, src: &Bytes): U64
+  fun storeTruncate(&mut this, h: U64, len: U64): U64
+  fun storeSync(&mut this, h: U64): U64
+  fun storeClose(&mut this, h: U64): U64
+  fun storeSize(&mut this, path: &Bytes): U64
+  fun storeRename(&mut this, from: &Bytes, to: &Bytes): U64
+  // the directory of the files synced (after a rename)
+  fun storeSyncDir(&mut this): U64
+}
+
+impl Store for Fs {
+  fun storeOpen(&mut this, path: &Bytes, mode: U64): U64 = this.open(path, mode)
+  fun storeReadAt(&mut this, h: U64, off: U64, buf: &mut Bytes): U64 = this.readAt(h, off, buf)
+  fun storeWriteAt(&mut this, h: U64, off: U64, src: &Bytes): U64 = this.writeAt(h, off, src)
+  fun storeTruncate(&mut this, h: U64, len: U64): U64 = this.truncate(h, len)
+  fun storeSync(&mut this, h: U64): U64 = this.sync(h)
+  fun storeClose(&mut this, h: U64): U64 = this.close(h)
+  fun storeSize(&mut this, path: &Bytes): U64 = this.size(path)
+  fun storeRename(&mut this, from: &Bytes, to: &Bytes): U64 = this.rename(from, to)
+  fun storeSyncDir(&mut this): U64 = this.syncDir(b".")
+}
+
+// A file system in memory, with a crash: every change costs units (creating or truncating a
+// file one, writing one per byte, renaming one) and only the first `budget` units take
+// effect; the ones after are lost, as if the machine had stopped there while the program
+// went on. `used` counts the units asked for. File `k` is named `names[k]`, holds
+// `files[k]` and exists when `live[k]`; its handle is `k + 1`. `restarted()` is the disk
+// after the crash, with no budget left to lose.
+data MemDisk(
+  val names: Buf<Bytes>,
+  val files: Buf<Bytes>,
+  val live: Buf<Bool>,
+  val budget: U64,
+  val used: U64
+)
+
+// an empty disk on which the first `budget` units of changes happen
+fun memDisk(budget: U64): MemDisk = MemDisk(Buf<Bytes>(), Buf<Bytes>(), Buf<Bool>(), budget, 0u64)
+
+// the live file `path`, `names.len` when there is none
+fun MemDisk.find(&this, path: &Bytes): U64 {
+  var r = this.names.len
+  for (k in 0u64 until this.names.len) {
+    val j = this.names.len - 1u64 - k
+    if (this.live[j] && this.names[j] == path) { r = j }
+  }
+  r
+}
+
+// how many of `n` more units take effect (all of them are counted as used)
+fun MemDisk.spend(&mut this, n: U64): U64 {
+  val left = if (this.used >= this.budget) { 0u64 } else { this.budget - this.used }
+  this =
+    MemDisk(this.names.share(), this.files.share(), this.live.share(), this.budget, this.used + n)
+  if (n < left) { n } else { left }
+}
+
+// the disk as it is after the crash, ready to be used again
+fun MemDisk.restarted(&this): MemDisk =
+  MemDisk(this.names.share(), this.files.share(), this.live.share(), 18446744073709551615u64, 0u64)
+
+// the bytes of the live file `path` (empty when there is none)
+fun MemDisk.contents(&this, path: &Bytes): Bytes {
+  val k = this.find(path)
+  if (k == this.names.len) { return Bytes() }
+  this.files[k].share()
+}
+
+impl Store for MemDisk {
+  fun storeOpen(&mut this, path: &Bytes, mode: U64): U64 {
+    val k = this.find(path)
+    if (k < this.names.len) {
+      if (mode == 1u64 && this.spend(1u64) == 1u64) { this.files[k] = Bytes() }
+      return k + 1u64
+    }
+    if (mode != 1u64 && mode != 3u64) { return 0u64 }
+    // a new file; it exists only if the unit takes effect
+    var name = Bytes()
+    name.append(path)
+    val ok = this.spend(1u64) == 1u64
+    this.names.push(name)
+    this.files.push(Bytes())
+    this.live.push(ok)
+    this.names.len
+  }
+  fun storeReadAt(&mut this, h: U64, off: U64, buf: &mut Bytes): U64 {
+    if (h == 0u64 || h > this.names.len) { return fsFail }
+    if (!this.live[h - 1u64]) { return fsFail }
+    val f = this.files[h - 1u64].share()
+    var n = 0u64
+    if (off < f.len) { n = f.len - off }
+    if (n > buf.len) { n = buf.len }
+    for (i in 0u64 until n) { buf[i] = f[off + i] }
+    n
+  }
+  fun storeWriteAt(&mut this, h: U64, off: U64, src: &Bytes): U64 {
+    if (h == 0u64 || h > this.names.len) { return fsFail }
+    val k = this.spend(src.len)
+    if (!this.live[h - 1u64] || k == 0u64) { return src.len }
+    var b = Bytes()
+    b.append(this.files[h - 1u64])
+    while (b.len < off) decreases (off - b.len) { b.push(0u8) }
+    for (i in 0u64 until k) {
+      if (off + i < b.len) { b[off + i] = src[i] } else { b.push(src[i]) }
+    }
+    this.files[h - 1u64] = b
+    src.len
+  }
+  fun storeTruncate(&mut this, h: U64, len: U64): U64 {
+    if (h == 0u64 || h > this.names.len) { return fsFail }
+    val k = this.spend(1u64)
+    if (!this.live[h - 1u64] || k == 0u64) { return 0u64 }
+    var b = Bytes()
+    b.append(this.files[h - 1u64])
+    b.truncate(len)
+    while (b.len < len) decreases (len - b.len) { b.push(0u8) }
+    this.files[h - 1u64] = b
+    0u64
+  }
+  fun storeSync(&mut this, h: U64): U64 =
+    if (h == 0u64 || h > this.names.len) { fsFail } else { 0u64 }
+  fun storeClose(&mut this, h: U64): U64 =
+    if (h == 0u64 || h > this.names.len) { fsFail } else { 0u64 }
+  fun storeSize(&mut this, path: &Bytes): U64 {
+    val k = this.find(path)
+    if (k == this.names.len) { return fsFail }
+    this.files[k].len
+  }
+  fun storeRename(&mut this, from: &Bytes, to: &Bytes): U64 {
+    val k = this.find(from)
+    if (k == this.names.len) { return fsFail }
+    if (this.spend(1u64) == 0u64) { return 0u64 }
+    val old = this.find(to)
+    if (old < this.names.len && old != k) { this.live[old] = false }
+    var name = Bytes()
+    name.append(to)
+    this.names[k] = name
+    0u64
+  }
+  fun storeSyncDir(&mut this): U64 = 0u64
+}
+
+// ---- checksums ----------------------------------------------------------------------------
+
+// the CRC-32 (IEEE 802.3, reflected, polynomial 0xEDB88320) register after the bytes
+// [from, from + n) of `b`, from register `c` (start: 0xFFFFFFFF; the checksum is the last
+// register with every bit inverted)
+fun logCrcUpdate(c0: U32, b: &Bytes, from: U64, n: U64): U32 {
+  var c = c0
+  for (i in from until from + n) {
+    c = c ^ b[i].toU32()
+    for (k in 0u64 until 8u64) {
+      c = if (c & 1u32 == 1u32) { (c >> 1) ^ 0xEDB88320u32 } else { c >> 1 }
+    }
+  }
+  c
+}
+
+fun logCrc(b: &Bytes, from: U64, n: U64): U32 = ~logCrcUpdate(0xFFFFFFFFu32, b, from, n)
+
+// ---- the log ------------------------------------------------------------------------------
+
+// An open log: the handle of `base.log`, where its records end (`end`, the next append's
+// offset) and how much of it is committed (`committed`).
+data Log(val h: U64, val end: U64, val committed: U64, val base: Bytes)
+
+// the frame of a record: 4 bytes of length, 4 of checksum
+const logHeader: U64 = 8u64
+// the size of the pointer file
+const logPtrSize: U64 = 12u64
+
+// `base` followed by `ext`
+fun logPath(base: &Bytes, ext: &Bytes): Bytes {
+  var p = Bytes()
+  p.append(base)
+  p.append(ext)
+  p
+}
+
+// the committed length the pointer file `base.ptr` holds: 0 when there is none or it is
+// not valid
+fun <S: Store> logReadPtr(st: &mut S, base: &Bytes): U64 {
+  val path = logPath(base, b".ptr")
+  if (st.storeSize(path) != logPtrSize) { return 0u64 }
+  val h = st.storeOpen(path, 0u64)
+  if (h == 0u64) { return 0u64 }
+  var b = Bytes.zeros(logPtrSize)
+  val n = st.storeReadAt(h, 0u64, b)
+  st.storeClose(h)
+  if (n != logPtrSize) { return 0u64 }
+  val len = b.getLe64(0u64) ?: 0u64
+  val crc = b.getLe32(8u64) ?: 0u32
+  if (crc != logCrc(b, 0u64, 8u64)) { return 0u64 }
+  len
+}
+
+// The record at offset `off` (below `limit`) of the log file `h` appended to `out`: the
+// offset after it, or fsFail when no whole record with a valid checksum is there.
+fun <S: Store> logRecordAt(st: &mut S, h: U64, off: U64, limit: U64, out: &mut Buf<U8>): U64 {
+  if (off > limit || limit - off < logHeader) { return fsFail }
+  var hd = Bytes.zeros(logHeader)
+  if (st.storeReadAt(h, off, hd) != logHeader) { return fsFail }
+  val len = (hd.getLe32(0u64) ?: 0u32).toU64()
+  val crc = hd.getLe32(4u64) ?: 0u32
+  if (limit - off - logHeader < len) { return fsFail }
+  var body = Bytes.zeros(len)
+  if (st.storeReadAt(h, off + logHeader, body) != len) { return fsFail }
+  val c = ~logCrcUpdate(logCrcUpdate(0xFFFFFFFFu32, hd, 0u64, 4u64), body, 0u64, len)
+  if (c != crc) { return fsFail }
+  out.append(body)
+  off + logHeader + len
+}
+
+// The log `base` opened and recovered (see the top of this file): null when `base.log`
+// cannot be opened or truncated.
+fun <S: Store> logOpen(st: &mut S, base: &Bytes): Log? {
+  val committed = logReadPtr(st, base)
+  val path = logPath(base, b".log")
+  val h = st.storeOpen(path, 3u64)
+  if (h == 0u64) { return null }
+  val size = st.storeSize(path)
+  val limit = if (size == fsFail) { 0u64 } else if (size < committed) { size } else { committed }
+  // the whole records inside the committed prefix
+  var end = 0u64
+  var go = true
+  while (go && end < limit) decreases (limit - end) {
+    var skip = Bytes()
+    val next = logRecordAt(st, h, end, limit, skip)
+    if (next == fsFail || next <= end) { go = false } else { end = next }
+  }
+  if (st.storeTruncate(h, end) != 0u64) {
+    st.storeClose(h)
+    return null
+  }
+  var b = Bytes()
+  b.append(base)
+  Log(h, end, end, b)
+}
+
+// `payload` appended as a record (not yet durable: `commit`): false when it could not be
+// written whole.
+fun <S: Store> Log.append(&mut this, st: &mut S, payload: &Bytes): Bool {
+  if (payload.len > 4294967295u64) { return false }
+  var r = Bytes.withCapacity(logHeader + payload.len)
+  r.pushLe32(payload.len.truncU32())
+  val c = ~logCrcUpdate(logCrcUpdate(0xFFFFFFFFu32, r, 0u64, 4u64), payload, 0u64, payload.len)
+  r.pushLe32(c)
+  r.append(payload)
+  if (st.storeWriteAt(this.h, this.end, r) != r.len) { return false }
+  this = this.copy(end = this.end + r.len)
+  true
+}
+
+// Everything appended so far made durable (see the top of this file): false when a step
+// failed (the records are then committed only if a later `commit` succeeds).
+fun <S: Store> Log.commit(&mut this, st: &mut S): Bool {
+  if (st.storeSync(this.h) != 0u64) { return false }
+  var p = Bytes()
+  p.pushLe64(this.end)
+  p.pushLe32(logCrc(p, 0u64, 8u64))
+  val tmp = logPath(this.base, b".tmp")
+  val t = st.storeOpen(tmp, 1u64)
+  if (t == 0u64) { return false }
+  val ok = st.storeWriteAt(t, 0u64, p) == p.len && st.storeSync(t) == 0u64
+  st.storeClose(t)
+  if (!ok || st.storeRename(tmp, logPath(this.base, b".ptr")) != 0u64) { return false }
+  st.storeSyncDir()
+  this = this.copy(committed = this.end)
+  true
+}
+
+// The record at offset `off` appended to `out` (offsets: 0, then each answer): the offset of
+// the next record, or fsFail after the last one.
+fun <S: Store> Log.recordAt(&this, st: &mut S, off: U64, out: &mut Buf<U8>): U64 =
+  logRecordAt(st, this.h, off, this.end, out)
+
+fun <S: Store> Log.close(&mut this, st: &mut S): U64 = st.storeClose(this.h)
+
+// ---- the crash law ------------------------------------------------------------------------
+
+// A workload from `seed`: 1 + seed % 4 records, record `i` of `(seed >> (2 + 3i)) % 6` bytes
+// (each `i + 65`, `A` for the first), a commit after record `i` when bit `16 + i` is set.
+fun logRecordOf(seed: U64, i: U64): Bytes {
+  var b = Bytes()
+  val n = (seed >> (2u64 + 3u64 * i)) % 6u64
+  for (k in 0u64 until n) { b.push((i + 65u64).truncU8()) }
+  b
+}
+fun logRecords(seed: U64): U64 = 1u64 + seed % 4u64
+fun logCommitsAfter(seed: U64, i: U64): Bool = (seed >> (16u64 + i)) & 1u64 == 1u64
+
+// The workload run on a disk on which only the first `budget` units of changes happen: the
+// disk left, and how many records the last commit whose rename took effect made durable.
+fun logRunWorkload(seed: U64, budget: U64): (MemDisk, U64) {
+  var d = memDisk(budget)
+  val base = b"db"
+  val lo = logOpen(d, base)
+  if (lo == null) { return (d, 0u64) }
+  var log: Log = lo
+  var durable = 0u64
+  for (i in 0u64 until logRecords(seed)) {
+    log.append(d, logRecordOf(seed, i))
+    if (logCommitsAfter(seed, i)) {
+      log.commit(d)
+      // the rename is the commit's last change: it took effect if no unit was lost
+      if (d.used <= d.budget) { durable = i + 1u64 }
+    }
+  }
+  (d, durable)
+}
+
+// the records of the log `db` on `d` after recovery, each followed by `|`
+fun logReplay(d: &mut MemDisk): Bytes {
+  var out = Bytes()
+  val lo = logOpen(d, b"db")
+  if (lo == null) { return out }
+  val log: Log = lo
+  var off = 0u64
+  var go = true
+  while (go) decreases (log.end + 1u64 - off) {
+    var item = Bytes()
+    val next = log.recordAt(d, off, item)
+    if (next == fsFail || next <= off) { go = false } else {
+      out.append(item)
+      out.push(124u8)
+      off = next
+    }
+  }
+  out
+}
+
+// the first `n` records of the workload, each followed by `|`
+fun logExpected(seed: U64, n: U64): Bytes {
+  var out = Bytes()
+  for (i in 0u64 until n) {
+    out.append(logRecordOf(seed, i))
+    out.push(124u8)
+  }
+  out
+}
+
+// After a crash after `cut` units of the workload of `seed`, recovery gives exactly the
+// records committed before the crash, and the recovered log takes a new committed record.
+fun logCrashRecovers(seed: U64, cut: U64): Bool {
+  val (d0, durable) = logRunWorkload(seed, cut)
+  var d = d0.restarted()
+  val got = logReplay(d)
+  if (got != logExpected(seed, durable)) { return false }
+  // the log goes on: one more record, committed, then a second recovery
+  val lo = logOpen(d, b"db")
+  if (lo == null) { return false }
+  var log: Log = lo
+  if (!log.append(d, b"Z") || !log.commit(d)) { return false }
+  var again = d.restarted()
+  var want = logExpected(seed, durable)
+  want.append(b"Z|")
+  logReplay(again) == want
+}
+
+// how many units the whole workload of `seed` asks for (a crash can come after any of them)
+fun logWorkloadUnits(seed: U64): U64 {
+  val (d, n) = logRunWorkload(seed, 18446744073709551615u64)
+  d.used
+}
+
+// Replaying the log after a crash at any byte of its writes (any number of units of the
+// workload) gives exactly the records committed before the crash.
+law log_crash_recovers(seed: U64, cut: U8): logCrashRecovers(seed, cut.toU64())
